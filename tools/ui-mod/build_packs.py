@@ -1814,12 +1814,13 @@ SERVICES_MAIN = """
 	property real scGcLastMs: 0
 	property var scGcProps: null
 	property bool scGcIdle: false
-	property var scGcState: ({armed: true, quietSince: 0, lastRun: -Infinity, loadSig: 0, loadSeq: 0, loadAt: 0, followAt: 0}) // start-up garbage counts as a stop
+	property var scGcState: ({armed: true, quietSince: 0, lastRun: -Infinity, loadSig: 0, loadSeq: 0, loadAt: 0, followAt: 0, pos: [], movedAt: []}) // start-up garbage counts as a stop
 	function scGcCheck() {
 		const now = Date.now(), g = scGcState
 		let p = scGcProps
 		if (!p) p = [{}, {}, {}, {}]
-		let playing = false, sig = 0
+		let playing = false, moving = false, sig = 0
+		if (!g.pos) { g.pos = []; g.movedAt = [] }
 		for (let d = 1; d <= 4; d++) {
 			// Playing also means a held CUE preview: PlayState stays false while it
 			// sounds and scrolls (scShadowTick's sample, own decks), or the Play command.
@@ -1828,6 +1829,9 @@ SERVICES_MAIN = """
 			if (!x.play) x.play = scTr("/Engine/Deck" + d + "/PlayState")
 			if (!x.cmd) x.cmd = scTr("/Engine/Deck" + d + "/Play")
 			if (!x.length) x.length = scTr("/Engine/Deck" + d + "/Track/TrackLength")
+			if (!x.pos) x.pos = scTr("/Engine/Deck" + d + "/Track/TrackPosition")
+			if (!x.touch) x.touch = scTr("/Engine/Deck" + d + "/ExternalScratchWheelTouch")
+			if (!x.platter) x.platter = scTr("/Engine/Deck" + d + "/PlatterUserAction")
 			if (d === 1) {
 				if (!x.play || !x.cmd || !x.length) {
 					if (typeof scGcIdle !== "undefined") scGcIdle = false
@@ -1836,6 +1840,13 @@ SERVICES_MAIN = """
 				scGcProps = p
 			}
 			if ((x.play && x.play.state) || (x.cmd && x.cmd.state) || (own && own.playing) || (s && s.playing && !s.stale)) playing = true
+			// Without shadow decks (four-deck off) scShadowTick never samples: a moving
+			// position (CUE preview, scratch, search) or a touched jog blocks it by itself.
+			// It only defers a load's collections: loading moves the position once too.
+			const pos = x.pos ? x.pos.value : undefined
+			if (pos !== undefined && pos !== g.pos[d]) g.movedAt[d] = now
+			g.pos[d] = pos
+			if ((x.touch && x.touch.state) || (x.platter && x.platter.state) || now - (g.movedAt[d] || 0) < 1500) moving = true
 			sig = sig * 31 + (x.length ? x.length.unnormalized || 0 : 0)
 		}
 		if (sig !== g.loadSig || scGcLoadSeq !== g.loadSeq) { g.loadSig = sig; g.loadSeq = scGcLoadSeq; g.loadAt = now }
@@ -1844,13 +1855,19 @@ SERVICES_MAIN = """
 			if (typeof scGcIdle !== "undefined") scGcIdle = false
 			return false
 		}
+		if (moving) {
+			g.armed = true; g.quietSince = 0
+			if (typeof scGcIdle !== "undefined") scGcIdle = false
+			return false
+		}
 		if (!g.quietSince) g.quietSince = now
 		// 1.5 s settle: a cue-play tap or a quick pause/play must not collect.
-		const stopped = g.armed && now - g.quietSince >= 1500
-		const loaded = g.loadAt > 0 && now - g.loadAt >= 1500
+		const settled = now - g.quietSince >= 1500
+		const stopped = g.armed && settled
+		const loaded = g.loadAt > 0 && now - g.loadAt >= 1500 && settled
 		// Engine keeps loading (waveform, analysis, library) for seconds after the
 		// length is known: collect once more 6 s on if the deck still rests.
-		const follow = g.followAt > 0 && now >= g.followAt
+		const follow = g.followAt > 0 && now >= g.followAt && settled
 		// 3 s apart: a load and its display data arriving a moment later both count.
 		if (!(stopped || loaded || follow) || now - g.lastRun < 3000) {
 			if (typeof scGcIdle !== "undefined") scGcIdle = !g.armed && !g.loadAt && !g.followAt
@@ -6704,6 +6721,9 @@ SERVICES_MAIN = """
 			else if (v.cue_countdown !== undefined) scCueCountdown = v.cue_countdown !== "0" && v.cue_countdown !== 0 && v.cue_countdown !== false
 			if (v.driveProtect !== undefined) scDriveProtect = !!v.driveProtect
 			else if (v.drive_protect !== undefined) scDriveProtect = v.drive_protect !== "0" && v.drive_protect !== 0 && v.drive_protect !== false
+			if (v.transitionHints !== undefined) scTransitionHints = !!v.transitionHints
+			if (v.hintSeconds !== undefined) scHintSeconds = root.scHintSecondsOf(v.hintSeconds)
+			if (v.hintSize !== undefined) scHintSize = root.scHintSizeOf(v.hintSize)
 			if (v.bpmDecimals !== undefined) scBpmDecimals = parseInt(v.bpmDecimals) === 1 ? 1 : 2
 			else if (v.bpm_decimals !== undefined) scBpmDecimals = parseInt(v.bpm_decimals) === 1 ? 1 : 2
 			if (v.browserDualColumn !== undefined) scDualColumn = !!v.browserDualColumn
@@ -6854,6 +6874,9 @@ SERVICES_MAIN = """
 		let searchFields = ["song", "artist"]
 		root.scStagelinqTimeout = 5 // never written at 5 s (stock)
 		let restoreBpm = false // assigned once below: no Off/On blink on the controller's centre LED
+		scTransitionHints = true
+		scHintSeconds = 15
+		scHintSize = 1
 		for (const line of (text || "").split("\\n")) {
 			const eq = line.indexOf("=")
 			if (eq < 0) continue
@@ -6864,6 +6887,9 @@ SERVICES_MAIN = """
 			else if (key === "rb_library_view") root.scRbLibraryView = (val === "folders" || val === "merged" || val === "device" || val === "onelibrary") ? val : "folders"
 			else if (key === "cue_countdown") root.scCueCountdown = val !== "0"
 			else if (key === "drive_protect") root.scDriveProtect = val !== "0" && val !== "false"
+			else if (key === "transition_hints") root.scTransitionHints = val !== "0"
+			else if (key === "hint_seconds") root.scHintSeconds = root.scHintSecondsOf(val)
+			else if (key === "hint_size") root.scHintSize = root.scHintSizeOf(val)
 			else if (key === "bpm_decimals") root.scBpmDecimals = val === "1" ? 1 : 2
 			else if (key === "sync_guard_pct") root.scSyncGuardPct = parseInt(val) || 0
 			else if (key === "stagelinq_timeout") root.scStagelinqTimeout = parseInt(val) || 5
@@ -7311,14 +7337,124 @@ SERVICES_MAIN = """
 	property real scRemoteAt: 0
 	property var scRemotePositions: ({}) // deck -> position at the last look (scRemoteBusy)
 	property var scRemoteMovedAt: ({}) // deck -> when its position last moved
+	// Transition hints: a crowd announcement the client sent with a load (or later by
+	// request id or deck number). One per deck, bound to the file the deck held when it
+	// arrived; it hides after scHintSeconds of audible play in one go (0: until the DJ
+	// taps it away). deck -> {id, short, long, wish, rev, showRev, held, audibleMs, hidden}
+	property var scHints: ({})
+	property real scHintAt: 0
+	property bool scTransitionHints: true
+	property int scHintSeconds: 15
+	property int scHintSize: 1 // Hint Text Size: 0 Small .. 3 Extra Large
+	// deck -> hint layers that can show its hint now (a horizontal deck waveform high
+	// enough). None (vertical layout, low lane): the hint waits instead of running out unseen.
+	property var scHintShowable: ({})
+	// Once a second at rest (the poll is EngineX's largest recurring GUI-thread job and
+	// most of its JS garbage), twice a second while a load waits for Engine. webui counts
+	// a deck report as fresh for 3 s (remoteStateTTL).
 	Timer {
-		interval: 500; repeat: true; running: root.scRemoteLoad
+		interval: root.scRemoteActive ? 500 : 1000; repeat: true; running: root.scRemoteLoad
 		onTriggered: root.scRemotePoll()
 		// Only when the switch turns off: no work at all while it stays off.
 		onRunningChanged: if (!running) root.scRemoteReset()
 	}
 	function scRemoteReset() {
 		if (scRemoteActive || scRemoteUpdates.length || scRemoteSent.length) { scRemoteActive = null; scRemoteUpdates = []; scRemoteSent = [] }
+		if (Object.keys(scHints).length) scHints = ({})
+		scHintAt = 0
+	}
+	// Audible: the deck plays, and Engine's channel level after the channel fader and the
+	// crossfader is up, unless the channel is on its line input. Without that level
+	// (no mixer) playing alone counts.
+	function scHintAudible(playing, level, line, hasLevel) { return !!playing && !line && (!hasLevel || level > 0.02) }
+	function scHintStep(h, audible, dtMs, seconds) {
+		const ms = audible ? h.audibleMs + dtMs : 0
+		return Object.assign({}, h, {audibleMs: ms, hidden: h.hidden || (seconds > 0 && ms >= seconds * 1000)})
+	}
+	function scHintFor(d) { return scHints[d] || null }
+	function scHintCan(d, on) {
+		const n = Object.assign({}, scHintShowable)
+		n[d] = Math.max(0, (n[d] || 0) + (on ? 1 : -1))
+		scHintShowable = n
+	}
+	function scHintSecondsOf(x) { const n = parseInt(x); return [0, 5, 10, 15, 30, 60].indexOf(n) >= 0 ? n : 15 }
+	function scHintSizeOf(x) { const n = parseInt(x); return n >= 0 && n <= 3 ? n : 1 }
+	// Pixel sizes of the short and the long text. A low lane (4-deck view) scales both
+	// down until two lines of each fit (line height ~1.3, 16 px of margins), 14 px at
+	// least; where even that does not fit, only the short text shows (both: false).
+	function scHintFont(size, height) {
+		const i = scHintSizeOf(size), s = [17, 21, 25, 30][i], l = [15, 18, 22, 26][i]
+		const f = Math.min(1, Math.max(0, (height - 16) / (2.6 * (s + l))))
+		const sp = Math.max(14, Math.floor(s * f)), lp = Math.max(14, Math.floor(l * f)) // not short/long: QML reserves them
+		if (2.6 * (sp + lp) + 16 <= height) return {short: sp, long: lp, both: true}
+		return {short: Math.max(14, Math.min(s, Math.floor((height - 16) / 2.6))), long: lp, both: false}
+	}
+	function scHintSet(d, h) {
+		const n = Object.assign({}, scHints)
+		if (h) n[d] = h
+		else delete n[d]
+		scHints = n
+	}
+	function scHintDismiss(d) {
+		const h = scHints[d]
+		if (h && !h.hidden) root.scHintSet(d, Object.assign({}, h, {hidden: true}))
+	}
+	function scHintAttach(d, id, hint, held) {
+		const t = hint || {}
+		root.scHintSet(d, {id: String(id), short: String(t.short || ""), long: String(t.long || ""), wish: !!t.wish,
+			rev: Number(t.rev) || 0, showRev: Number(t.showRev) || 0, held: held, audibleMs: 0, hidden: false})
+	}
+	function scHintSame(a, b) { return String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase() }
+	// A hints[] entry of the poll: an update for the hint a deck holds, or (with title and
+	// artist) a hint by deck number, taken only while that deck shows this very track: the
+	// same file when the client named it (path), else the same title and artist.
+	function scHintApply(e) {
+		const d = parseInt(e.deck)
+		if (!(d >= 1 && d <= 4)) return
+		const h = scHints[d]
+		if (e.title !== undefined && !(h && h.id === e.id)) {
+			const p = root.scShadowProperties(d), held = root.scRemoteHeld(d)
+			const same = e.path ? held !== "" && (held === e.path || root.scRemoteName(held) === root.scRemoteName(e.path))
+				: root.scHintSame(p.title.string, e.title) && root.scHintSame(p.artist.string, e.artist)
+			if (p.loaded.state && same) root.scHintAttach(d, e.id, e, held)
+			return
+		}
+		if (!h || h.id !== e.id) return
+		const n = Object.assign({}, h, {short: String(e.short || ""), long: String(e.long || ""), wish: !!e.wish, rev: Number(e.rev) || 0})
+		if ((Number(e.showRev) || 0) !== h.showRev) { n.showRev = Number(e.showRev) || 0; n.hidden = false; n.audibleMs = 0 }
+		root.scHintSet(d, n)
+	}
+	function scHintRevs() {
+		const revs = {}
+		for (const k of Object.keys(scHints)) revs[scHints[k].id] = scHints[k].rev
+		return revs
+	}
+	// Every poll: drop a hint whose deck now holds another file, count audible time.
+	// While Engine reloads (also the same file) the deck shows no track for a moment: an
+	// empty deck keeps its hint while SongLoading is set and for up to 10 s without it.
+	function scHintTick(now) {
+		const dt = scHintAt > 0 ? Math.min(1000, Math.max(0, now - scHintAt)) : 0
+		scHintAt = now
+		for (const k of Object.keys(scHints)) {
+			const d = Number(k), h = scHints[k]
+			const held = root.scRemoteHeld(d)
+			if (held === "") {
+				const loading = !!(root.scTr("/Engine/Deck" + d + "/Track/SongLoading") || {}).state
+				const since = loading ? 0 : (h.emptySince || now)
+				// empty: kept, but not drawn over a deck without its track
+				if (since > 0 && now - since > 10000) root.scHintSet(d, null)
+				else if (since !== (h.emptySince || 0) || !h.empty) root.scHintSet(d, Object.assign({}, h, {emptySince: since, empty: true}))
+				continue
+			}
+			if (held !== h.held) { root.scHintSet(d, null); continue }
+			if (h.empty) { root.scHintSet(d, Object.assign({}, h, {emptySince: 0, empty: false})); continue }
+			if (!root.scTransitionHints || h.hidden || !((root.scHintShowable[d] || 0) > 0)) continue
+			const level = root.scTr("/Engine/Mixer/Channel" + d + "/Crossfader/PostCrossfadeLevel")
+			const line = root.scTr("/Engine/Mixer/Channel" + d + "/Line")
+			const p = root.scShadowProperties(d)
+			const n = root.scHintStep(h, root.scHintAudible(p.play.state, level ? Number(level.value) : 0, !!(line && line.state), root.scHasMixer && !!level), dt, root.scHintSeconds)
+			if (n.hidden !== h.hidden || n.audibleMs !== h.audibleMs) root.scHintSet(d, n)
+		}
 	}
 	// Decks this unit may load: not held by a peer; on a player its own decks, on a
 	// 2-deck console decks 1 and 2 only.
@@ -7342,8 +7478,13 @@ SERVICES_MAIN = """
 		const decks = []
 		for (let d = 1; d <= 4; d++) {
 			const p = root.scShadowProperties(d)
-			decks.push({deck: d, local: root.scRemoteLocal(d), loaded: !!p.loaded.state, playing: root.scRemoteBusy(d),
-				title: String(p.title.string || ""), artist: String(p.artist.string || "")})
+			const e = {deck: d, local: root.scRemoteLocal(d), loaded: !!p.loaded.state, playing: root.scRemoteBusy(d),
+				title: String(p.title.string || ""), artist: String(p.artist.string || "")}
+			// The track as Engine names it and the hint it holds, only when there is one.
+			const held = root.scRemoteHeld(d)
+			if (held) e.path = held
+			if (root.scHints[d]) e.hint = root.scHints[d].id
+			decks.push(e)
 		}
 		return decks
 	}
@@ -7394,11 +7535,13 @@ SERVICES_MAIN = """
 		else if (now > a.until && (!loading || now > a.until + 55000)) { status = "failed"; reason = "timeout" }
 		if (!status) return
 		scRemoteActive = null
+		if (status === "loaded") root.scHintAttach(a.deck, a.id, a.hint, held)
 		root.scRemoteReport(a.id, status, reason)
 	}
 	function scRemotePoll() {
 		const now = Date.now()
 		root.scRemoteCheck(now)
+		root.scHintTick(now)
 		let x = scRemoteXhr
 		if (!x) {
 			x = new XMLHttpRequest()
@@ -7409,24 +7552,26 @@ SERVICES_MAIN = """
 			if (now - scRemoteAt < 5000) return
 			x.abort()
 		}
-		scRemoteSent = scRemoteSent.concat(scRemoteUpdates)
-		scRemoteUpdates = []
+		if (scRemoteUpdates.length) { scRemoteSent = scRemoteSent.concat(scRemoteUpdates); scRemoteUpdates = [] }
 		scRemoteAt = now
 		x.open("POST", "http://127.0.0.1:8080/v1/enginex/remote-load")
 		x.setRequestHeader("Content-Type", "application/json")
 		// active: the request this deck still waits for, so webui keeps it "loading"
 		// during a slow load instead of ending it with its 8 s backstop.
 		x.send(JSON.stringify({decks: root.scRemoteDecks(), lockPlayingDeck: root.scRemoteLock(), updates: scRemoteSent,
-			active: scRemoteActive ? scRemoteActive.id : ""}))
+			active: scRemoteActive ? scRemoteActive.id : "", hints: root.scHintRevs()}))
 	}
 	function scRemoteReply() {
 		const x = scRemoteXhr
 		if (!x || x.readyState !== 4) return
 		if (x.status !== 200) return // scRemoteSent goes out again with the next poll
 		scRemoteSent = []
-		let req = null
-		try { req = JSON.parse(x.responseText).request } catch (err) {}
-		if (req && req.id && root.scRemoteLoad) root.scRemoteExecute(req)
+		let reply = null
+		try { reply = JSON.parse(x.responseText) } catch (err) {}
+		if (!reply || !root.scRemoteLoad) return
+		for (const e of Array.isArray(reply.hints) ? reply.hints : []) root.scHintApply(e)
+		const req = reply.request
+		if (req && req.id) root.scRemoteExecute(req)
 	}
 	function scRemoteExecute(req) {
 		const deck = parseInt(req.deck)
@@ -7446,7 +7591,7 @@ SERVICES_MAIN = """
 		load.url = "file://" + encodeURI(req.file).replace(/#/g, "%23").replace(/[?]/g, "%3F")
 		let path = String(req.path)
 		if (path.normalize) path = path.normalize("NFC")
-		scRemoteActive = {id: req.id, deck: deck, file: String(req.file), path: path, until: Date.now() + 5000, before: before, fresh: false}
+		scRemoteActive = {id: req.id, deck: deck, file: String(req.file), path: path, until: Date.now() + 5000, before: before, fresh: false, hint: req.hint || null}
 	}
 	// Keep Engine's Performance Pads bar on screen and analytics off. ShowStemsList is
 	// left to the user's Settings -> Profile -> Application toggle (#381).
@@ -8726,7 +8871,23 @@ SERVICES_ENTRIES = (QUALITY_ENTRY
     + switch_entry("Live Stream", "scBroadcastOn", "broadcast", '\t\t\tobjectName: "ControlCenter_LiveStream"\n\t\t\tvisible: !root.scOff("dsp-guards")\n')
     + switch_entry("Pro DJ Link", "scProlinkShare", "prolinkShare", '\t\t\tvisible: !root.scOff("rb-bridge")\n')
     + STAGELINQ_TIMEOUT_ENTRY
-    + switch_entry("Remote Load (LAN API)", "scRemoteLoad", "remoteLoad"))
+    + switch_entry("Remote Load (LAN API)", "scRemoteLoad", "remoteLoad")
+    + switch_entry("Transition Hints", "scTransitionHints", "transitionHints", "\t\t\tvisible: root.scRemoteLoad\n") + """
+		EntryBase.ListEntry {
+			text: "Hint Duration"
+			visible: root.scRemoteLoad
+			values: ["5 s", "10 s", "15 s", "30 s", "60 s", "Until dismissed"]
+			currentValue: values[Math.max(0, [5, 10, 15, 30, 60, 0].indexOf(root.scHintSeconds))]
+			onSelected: function(index) { root.scCall("hintSeconds=" + [5, 10, 15, 30, 60, 0][index]) }
+		},
+		EntryBase.ListEntry {
+			text: "Hint Text Size"
+			visible: root.scRemoteLoad
+			values: ["Small", "Medium", "Large", "Extra Large"]
+			currentValue: values[root.scHintSizeOf(root.scHintSize)]
+			onSelected: function(index) { root.scCall("hintSize=" + index) }
+		},
+""")
 
 # User Profile -> Display: deck BPM decimal places (#229).
 DISPLAY_ENTRIES = """
@@ -11198,6 +11359,127 @@ PAIRED_EMPTY_LABEL = """
         }
     }
 """
+
+# A Remote Load crowd announcement, drawn as the last child of the stock SlipWaveform
+# (every deck waveform sits in one): above Denon's fade over the left edge and its pinch
+# area, and outside the waveform root the shadow layer disables for input.
+TRANSITION_HINT_LAYER = """
+    property bool scHintHost: false // RotateableSlipWaveform sets it: deck waveforms only, not Beat Grid Edit or Touch FX
+    Item {
+        id: scHintBox
+        objectName: "EngineX_TransitionHint"
+        // Short text on top, long at the bottom; each wraps to two lines.
+        readonly property var hint: typeof root !== "undefined" && !!root && root.scHintFor ? root.scHintFor(@OWNER@.deckIndex) : null
+        readonly property var px: typeof root !== "undefined" && !!root && root.scHintFont ? root.scHintFont(root.scHintSize, scHintBox.height) : ({short: 17, long: 15, both: true})
+        readonly property bool can: @OWNER@.scHintHost && @OWNER@.rotation === 0 && height >= 60
+        visible: !!hint && root.scTransitionHints && !hint.hidden && !hint.empty && (hint.short !== "" || hint.long !== "") && can
+        anchors.fill: parent
+        z: 100
+        // Tell root whether this deck's hint can be seen here: it only runs out while seen.
+        property int reg: 0
+        function sync(on) {
+            if (typeof root === "undefined" || !root || !root.scHintCan) return
+            const want = on && can ? @OWNER@.deckIndex : 0
+            if (want === reg) return
+            if (reg) root.scHintCan(reg, false)
+            if (want) root.scHintCan(want, true)
+            reg = want
+        }
+        onCanChanged: sync(true)
+        Connections { target: @OWNER@; function onDeckIndexChanged() { scHintBox.sync(true) } }
+        Component.onCompleted: sync(true)
+        Component.onDestruction: sync(false)
+        Rectangle {
+            visible: !!scHintBox.hint && scHintBox.hint.short !== ""
+            anchors { top: parent.top; left: parent.left; right: parent.right; topMargin: 2; leftMargin: 4; rightMargin: 44 }
+            height: scHintShort.implicitHeight + 6
+            radius: 3
+            color: "#c0000000"
+            Item {
+                id: scHintGift
+                objectName: "EngineX_TransitionHintGift"
+                readonly property real k: scHintBox.px.short / 17
+                visible: !!scHintBox.hint && scHintBox.hint.wish
+                width: visible ? 16 * k : 0
+                height: 16 * k
+                anchors { left: parent.left; leftMargin: visible ? 6 : 0; top: parent.top; topMargin: 3 + Math.max(0, (scHintShort.font.pixelSize * 1.2 - height) / 2) }
+                Item {
+                    width: 16; height: 16
+                    scale: scHintGift.k
+                    transformOrigin: Item.TopLeft
+                    Rectangle { y: 6; width: 16; height: 10; color: "#e0457b" }
+                    Rectangle { y: 3; width: 16; height: 4; color: "#ff6f9f" }
+                    Rectangle { x: 7; y: 3; width: 2; height: 13; color: "#ffd34d" }
+                    Rectangle { x: 3; y: 0; width: 5; height: 3; radius: 1; color: "#ffd34d" }
+                    Rectangle { x: 8; y: 0; width: 5; height: 3; radius: 1; color: "#ffd34d" }
+                }
+            }
+            Text {
+                id: scHintShort
+                anchors { left: scHintGift.right; right: parent.right; top: parent.top; leftMargin: 6; rightMargin: 6; topMargin: 3 }
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+                color: "#ffffff"
+                font.pixelSize: scHintBox.px.short
+                text: scHintBox.hint ? scHintBox.hint.short : ""
+            }
+        }
+        Rectangle {
+            visible: !!scHintBox.hint && scHintBox.hint.long !== "" && scHintBox.px.both
+            anchors { bottom: parent.bottom; left: parent.left; right: parent.right; bottomMargin: 2; leftMargin: 4; rightMargin: 4 }
+            height: scHintLong.implicitHeight + 6
+            radius: 3
+            color: "#c0000000"
+            Text {
+                id: scHintLong
+                anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 6; rightMargin: 6 }
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+                color: "#e6e6e6"
+                font.pixelSize: scHintBox.px.long
+                text: scHintBox.hint ? scHintBox.hint.long : ""
+            }
+        }
+        Rectangle {
+            // The close mark is drawn: Engine's font has no multiplication-x glyph.
+            objectName: "EngineX_TransitionHintClose"
+            width: 36
+            height: 30
+            radius: 3
+            anchors { top: parent.top; right: parent.right; topMargin: 2; rightMargin: 4 }
+            color: "#c0000000"
+            Rectangle { anchors.centerIn: parent; width: 18; height: 3; radius: 1; rotation: 45; color: "#ffffff" }
+            Rectangle { anchors.centerIn: parent; width: 18; height: 3; radius: 1; rotation: -45; color: "#ffffff" }
+            MouseArea {
+                anchors.centerIn: parent
+                width: 48
+                height: 44
+                onClicked: root.scHintDismiss(@OWNER@.deckIndex)
+            }
+        }
+    }
+"""
+
+
+def hint_layer(text: str) -> str:
+    """Append the transition hint to the stock SlipWaveform root (its id names the deck)."""
+    owner = re.search(r"(?m)^(?:    |\t)id:\s*([A-Za-z_]\w*)\s*$", text)
+    if owner is None or not re.search(r"(?m)^\s*property int deckIndex\b", text):
+        raise ValueError("SlipWaveform has no root id or deckIndex")
+    end = text.rfind("}")
+    return text[:end] + TRANSITION_HINT_LAYER.replace("@OWNER@", owner.group(1)) + text[end:]
+
+
+def hint_host(text: str) -> str:
+    """Mark the SlipWaveform of a deck waveform (RotateableSlipWaveform) as the hint's host."""
+    new, n = re.subn(r"(?m)^(\s*)id: slipWaveform\n", r"\g<0>\1scHintHost: true\n", text, count=1)
+    if n != 1:
+        raise ValueError("RotateableSlipWaveform has no slipWaveform")
+    return new
 
 
 def shadow_layer(text: str, kind: str, ring: bool = False) -> str:
@@ -17346,6 +17628,13 @@ def main():
         if text is None:
             text = (a.qrc / rel).read_text(encoding="utf-8")
         base[rel] = shadow_layer(text, kind, (a.qrc / "Skins/EngineOS/UI/Controls/ProgressRing.qml").is_file())
+    rel = ROOT + "Views/Common/Waveform/SlipWaveform.qml"
+    if (a.qrc / rel).is_file():
+        text = base.get(rel) or (a.qrc / rel).read_text(encoding="utf-8")
+        base[rel] = hint_layer(text)
+        rel = ROOT + "Views/Common/Waveform/RotateableSlipWaveform.qml"
+        text = base.get(rel) or (a.qrc / rel).read_text(encoding="utf-8")
+        base[rel] = hint_host(text)
     # A qrc path this base does not ship renders as a blank icon.
     for rel, text in base.items():
         for ref in re.findall(r'"qrc:/([^"$%{}+]+\.(?:png|svg|jpg|qml))"', text.replace("%20", " ")):
