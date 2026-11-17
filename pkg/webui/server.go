@@ -442,6 +442,8 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("GET /api/remote-load", s.remoteLoadStatus)
 	s.mux.HandleFunc("POST /api/remote-load", s.remoteLoadSubmit)
 	s.mux.HandleFunc("GET /api/remote-load/{id}", s.remoteLoadGet)
+	s.mux.HandleFunc("PATCH /api/remote-load/{id}", s.remoteLoadPatch)
+	s.mux.HandleFunc("PATCH /api/remote-load/deck/{n}", s.remoteLoadDeckPatch)
 	s.mux.HandleFunc("GET /peer/decks", s.peerDecksGet)
 	s.mux.HandleFunc("GET /peer/decks/{n}/audio", s.peerAudioGet)
 	s.mux.HandleFunc("GET /peer/decks/{n}/perf", s.peerPerfGet)
