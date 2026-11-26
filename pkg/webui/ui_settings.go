@@ -82,10 +82,13 @@ type uiCapabilities struct {
 	TrackSkipKeys bool `json:"trackSkipKeys"`
 	StemsEq       bool `json:"stemsEq"`
 	LineInAux     bool `json:"lineInAux"`
-	Gen2          bool `json:"gen2"`
-	RemoteStems   bool `json:"remoteStems"`
-	JogWheel      bool `json:"jogWheel"`
-	SDHighSpeed   bool `json:"sdHighSpeed"`
+	// StagelinqTimeout: the StageLinQ peer expiry site the UI hook can lengthen exists
+	// only in the SC LIVE 4's Engine (stagelinq-timeout, test_stagelinq_wlan.c).
+	StagelinqTimeout bool `json:"stagelinqTimeout"`
+	Gen2             bool `json:"gen2"`
+	RemoteStems      bool `json:"remoteStems"`
+	JogWheel         bool `json:"jogWheel"`
+	SDHighSpeed      bool `json:"sdHighSpeed"`
 }
 
 func boardCapabilities(board string) uiCapabilities {
@@ -105,17 +108,18 @@ func boardCapabilities(board string) uiCapabilities {
 	isMixstream := mixstreamBoards[board]
 	isAZ04 := az04Boards[board]
 	return uiCapabilities{
-		Mixer:         !isPlayer,
-		FourDeck:      fourDeckBoards[board],
-		AutoLoopKnob:  !isMixstream,
-		BeatJumpPads:  isMixstream,
-		TrackSkipKeys: !noTrackSkipKeyBoards[board],
-		StemsEq:       !isPlayer,
-		LineInAux:     board == "SCLIVE4",
-		Gen2:          dataBundleBoards[board],
-		RemoteStems:   !isAZ04,
-		JogWheel:      !isPlayer && !motorizedBoards[board],
-		SDHighSpeed:   !isAZ04,
+		Mixer:            !isPlayer,
+		FourDeck:         fourDeckBoards[board],
+		AutoLoopKnob:     !isMixstream,
+		BeatJumpPads:     isMixstream,
+		TrackSkipKeys:    !noTrackSkipKeyBoards[board],
+		StemsEq:          !isPlayer,
+		LineInAux:        board == "SCLIVE4",
+		StagelinqTimeout: board == "SCLIVE4",
+		Gen2:             dataBundleBoards[board],
+		RemoteStems:      !isAZ04,
+		JogWheel:         !isPlayer && !motorizedBoards[board],
+		SDHighSpeed:      !isAZ04,
 	}
 }
 
@@ -188,6 +192,8 @@ var (
 	uiStreamSortRoles  = []string{"default", "bpm", "key", "rating", "song", "artist", "length", "dateImported"}
 	uiStreamSortOrders = []string{"asc", "desc"}
 	uiSyncGuardPcts    = []int{0, 10, 15, 20}
+	// StageLinQ Timeout in s; 5 is Engine's own, the only ones the UI hook writes are the others.
+	uiStagelinqTimeouts = []int{5, 10, 15, 20, 30}
 	// UI Scale presets: the QML mod scales the loaded UI live (EmbeddedMain uiLoader).
 	uiUIScales            = []int{110, 105, 100, 95, 90, 85, 80, 75}
 	uiPioneerFxModes      = []string{"off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"}
@@ -434,7 +440,8 @@ type uiSettings struct {
 	DriveProtect      bool     `json:"driveProtect"`
 	BpmDecimals       int      `json:"bpmDecimals"`
 	SyncGuardPct      int      `json:"syncGuardPct"`
-	BtOut             int      `json:"btOut"` // output pair Bluetooth audio out sends (bt_out=, engine_ui_hook.c; 0 = Master / Layer A), named per model in bluetooth.go
+	StagelinqTimeout  int      `json:"stagelinqTimeout"` // s a StageLinQ peer may stay silent (stagelinq_timeout=, engine_ui_hook.c; 5 = stock)
+	BtOut             int      `json:"btOut"`            // output pair Bluetooth audio out sends (bt_out=, engine_ui_hook.c; 0 = Master / Layer A), named per model in bluetooth.go
 	SwapLoopOrder     bool     `json:"swapLoopOrder"`
 	LedBrightness     int      `json:"ledBrightness"`
 	// UIScale enlarges or shrinks Engine's whole interface; it takes effect at the next
@@ -574,6 +581,7 @@ func (s *Server) loadUI() uiSettings {
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxSlot: "all", UIScale: 100,
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
 		DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults),
+		StagelinqTimeout: 5,
 		// BeatJumpPads is off by default on every board, the four players' Shift + LOOP pad mode included (they have
 		// physical Beat Jump buttons): only beat_jump_pads=1 turns it on.
 	}
@@ -741,6 +749,10 @@ func (s *Server) loadUI() uiSettings {
 		case "sync_guard_pct":
 			if n, err := strconv.Atoi(val); err == nil && slices.Contains(uiSyncGuardPcts, n) {
 				v.SyncGuardPct = n
+			}
+		case "stagelinq_timeout":
+			if n, err := strconv.Atoi(val); err == nil && slices.Contains(uiStagelinqTimeouts, n) {
+				v.StagelinqTimeout = n
 			}
 		case "swap_loop_order":
 			v.SwapLoopOrder = val == "1" || strings.EqualFold(val, "true")
@@ -1021,6 +1033,9 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if v.SyncGuardPct != 0 {
 		text += "sync_guard_pct=" + strconv.Itoa(v.SyncGuardPct) + "\n"
+	}
+	if v.StagelinqTimeout != 5 && slices.Contains(uiStagelinqTimeouts, v.StagelinqTimeout) {
+		text += "stagelinq_timeout=" + strconv.Itoa(v.StagelinqTimeout) + "\n"
 	}
 	if v.SwapLoopOrder {
 		text += "swap_loop_order=1\n"
@@ -1871,6 +1886,15 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.SyncGuardPct = n
+	}
+	if q.Has("stagelinqTimeout") {
+		n, err := strconv.Atoi(q.Get("stagelinqTimeout"))
+		if err != nil || !slices.Contains(uiStagelinqTimeouts, n) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.StagelinqTimeout = n
 	}
 	if q.Has("ledBrightness") {
 		n, err := strconv.Atoi(q.Get("ledBrightness"))
