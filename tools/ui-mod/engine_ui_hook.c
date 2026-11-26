@@ -2655,6 +2655,31 @@ static uint32_t config_jump[2];
 static uint32_t shadow_sync_play_jump[2];
 static uint32_t reverb_time_jump[2]; // #207, see reverb_time.h
 
+// stagelinq-timeout: "movw r1, #<ms>" for the StageLinQ peer expiry chosen as StageLinQ
+// Timeout on the deck or in the console (settings.conf stagelinq_timeout=10|15|20|30, in s).
+// All zero (5 s, Engine's own and the default; no file, no key or any other value) leaves
+// the site stock. Read once at start-up, so a new time applies when Engine restarts.
+static uint32_t stagelinq_timeout_movw[1];
+static const char *stagelinq_timeout_conf = UI_ROOT "/settings.conf";
+AZ04_EXEMPT("hardware N/A: JP21 SC LIVE 4 only, the AZ04 decks have a wired port")
+A32_ONLY static void prepare_stagelinq_timeout(void) {
+    stagelinq_timeout_movw[0] = 0;
+    FILE *f = fopen(stagelinq_timeout_conf, "re");
+    if (!f) return;
+    char line[64];
+    unsigned s = 0;
+    while (fgets(line, sizeof line, f)) {
+        if (strncmp(line, "stagelinq_timeout=", 18)) continue;
+        line[strcspn(line, "\r\n")] = 0;
+        const char *v = line + 18;
+        s = !strcmp(v, "10") ? 10 : !strcmp(v, "15") ? 15 : !strcmp(v, "20") ? 20 : !strcmp(v, "30") ? 30 : 0;
+    }
+    fclose(f);
+    if (!s) return;
+    uint32_t ms = s * 1000;
+    stagelinq_timeout_movw[0] = 0xe3001000u | (ms & 0xf000) << 4 | (ms & 0xfff);
+}
+
 static void *rx_code(const void *code, size_t size, size_t page) {
     void *stub = mmap(NULL, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (stub == MAP_FAILED) _exit(127);
@@ -4234,6 +4259,7 @@ static const int az04_exempt_features[] __attribute__((unused)) = {
     HF_SWEEP_FX, AZ04_EXEMPT("stock AZ04 already enables Sweep FX natively; Color FX knob hooks are active on AZ04")
     HF_AUX_INPUT, AZ04_EXEMPT("hardware N/A: JP21 SC LIVE 4 AUX input only")
     HF_STAGELINQ_WLAN, AZ04_EXEMPT("hardware N/A: JP21 SC LIVE 4 only, the AZ04 decks have a wired port")
+    HF_STAGELINQ_TIMEOUT, AZ04_EXEMPT("hardware N/A: JP21 SC LIVE 4 only, its WLAN stalls; the AZ04 decks have a wired port")
     HF_FOUR_DECK, AZ04_EXEMPT("Batch 3: PRIME 4 G2 is 4-deck stock and SYSTEM ONE is 2-deck; shadow browse/regrid awaiting AZ04 RE")
     HF_REVERB_TAIL, AZ04_EXEMPT("Batch 2: Reverb tail hook awaiting AZ04 RE")
 };
@@ -4362,11 +4388,17 @@ static const struct engine_edit edits_540_sclive[] = {
     {0x8c8b8cu, "\xa3\xfe\xff\x0a", "\xa3\xfe\xff\xea", 4, EDIT_REC_STREAM, HF_REC_STREAMING},
     {0x8c9548u, "\x9b\xff\xff\x1a", "\x00\xf0\x20\xe3", 4, EDIT_REC_STREAM, HF_REC_STREAMING},
     {0xdb6da0u, "\x9f\x00\x00\x1a", "\x00\xf0\x20\xe3", 4, EDIT_REC_STREAM, HF_REC_STREAMING},
-    // StageLinQ over WLAN: the SC LIVE 4 has no wired port, and Engine skips every "wl*"
+    // This exact BuildID is 5.4.0-sclive4 (JP21), so the WLAN sites need no separate
+    // runtime board check. StageLinQ over WLAN: the SC LIVE 4 has no wired port, and Engine skips every "wl*"
     // interface. airNetworkDiscoverer::Sender (beacons) and the twin address filter at
     // 0x19e3714 then take "wl*" down loopback's accept path: bne <next> -> bne <accept>.
     {0x1932e9cu, "\x03\x00\x00\x1a", "\x28\xff\xff\x1a", 4, EDIT_STAGELINQ_WLAN, HF_STAGELINQ_WLAN},
     {0x19e3c08u, "\xb6\xff\xff\x1a", "\x1a\xff\xff\x1a", 4, EDIT_STAGELINQ_WLAN, HF_STAGELINQ_WLAN},
+    // StageLinQ peer expiry: HostAddressHelper::refresh restarts a 5000 ms timer per address on
+    // every announcement; on timeout all streams to that address close. A longer StageLinQ
+    // Timeout rides out the few-second receive stalls of the SC LIVE 4 on WLAN:
+    // movw r1, #5000 -> movw r1, #<chosen ms> (prepare_stagelinq_timeout).
+    {0x191173cu, "\x88\x13\x01\xe3", (const char *)stagelinq_timeout_movw, 4, EDIT_ONE, HF_STAGELINQ_TIMEOUT},
 };
 
 static const struct engine_build engine_builds[] = {
@@ -4832,6 +4864,7 @@ static void apply_engine_edits(uintptr_t base, size_t page) {
         if (e->replacement == (const char *)stems_feature_jump && !stems_feature_jump[1]) continue;
         if (e->replacement == (const char *)shadow_sync_play_jump && !shadow_sync_play_jump[1]) continue;
         if (e->replacement == (const char *)reverb_time_jump && !reverb_time_jump[1]) continue;
+        if (e->replacement == (const char *)stagelinq_timeout_movw && !stagelinq_timeout_movw[0]) continue;
         char *at = (char *)(base + e->offset);
         if (edit_state(base, e) != 1) continue;
         uintptr_t first = (uintptr_t)at - (uintptr_t)at % page;
@@ -5080,6 +5113,8 @@ __attribute__((constructor)) static void edit_engine(void) {
     prepare_shadow_sync_play(base, page);
     AZ04_EXEMPT("Batch 2: Reverb tail hook awaiting AZ04 RE")
     prepare_reverb_time(base, page);
+    AZ04_EXEMPT("hardware N/A: JP21 SC LIVE 4 only, the AZ04 decks have a wired port")
+    prepare_stagelinq_timeout();
     uint32_t expected_feature[2] = {build->feature_displaced ? build->feature_displaced : 0xe51b3340, 0xe3540000};
     if (build->feature_true && hf_on(HF_STEMS) && !memcmp((const void *)(base + build->feature_site), expected_feature, 8))
         AZ04_EXEMPT("stock AZ04: onboard Stems Pro; Batch 2 covers rekordbox analysis") prepare_stems_feature(base, page);
