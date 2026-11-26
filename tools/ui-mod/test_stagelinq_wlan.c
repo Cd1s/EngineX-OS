@@ -77,6 +77,63 @@ int main(int argc, char **argv) {
             assert(engine_builds[b].edits[i].group != EDIT_STAGELINQ_WLAN);
     }
     puts("Other Engine builds: no stagelinq-wlan site: PASS");
+
+    // stagelinq-timeout: HostAddressHelper::refresh restarts a per-address timer on
+    // every announcement; when it fires, every stream to that address is closed
+    // ("Disconnecting stream to"). Stock 5000 ms; a deck on WLAN that stalls ~5 s
+    // drops apps that announce twice a second. The site is "movw r1, #ms" right
+    // before the tail call to QTimer::start(int). The time comes from settings.conf
+    // (stagelinq_timeout=<s>, the deck's and the console's StageLinQ Timeout).
+    unsigned timeouts = 0;
+    for (unsigned i = 0; i < build->edit_count; i++) {
+        const struct engine_edit *e = &build->edits[i];
+        if (e->feature != HF_STAGELINQ_TIMEOUT) continue;
+        timeouts++;
+        assert(e->offset == 0x191173c && e->size == 4 && e->group == EDIT_ONE);
+        assert(e->replacement == (const char *)stagelinq_timeout_movw);
+        assert(edit_state((uintptr_t)image, e) == 1);
+        assert(word_at(image, e->offset) == 0xe3011388);     // movw r1, #5000
+        assert(word_at(image, e->offset - 4) == 0xe5940014); // ldr r0, [r4, #0x14] (the timer)
+    }
+    assert(timeouts == 1);
+    for (unsigned b = 0; b < sizeof engine_builds / sizeof *engine_builds; b++) {
+        if (&engine_builds[b] == build) continue;
+        for (unsigned i = 0; i < engine_builds[b].edit_count; i++)
+            assert(engine_builds[b].edits[i].feature != HF_STAGELINQ_TIMEOUT);
+    }
+
+    // 5 s (stock, the default), a missing file or key and any other value leave the site
+    // stock: the replacement stays all zero, which apply_engine_edits never writes.
+    char conf[] = "/tmp/stagelinq-timeout-XXXXXX";
+    int fd = mkstemp(conf); assert(fd >= 0); close(fd);
+    stagelinq_timeout_conf = conf;
+    static const struct { const char *text; uint32_t word; } cases[] = {
+        {"", 0},
+        {"lang=en\nstagelinq_timeout=5\n", 0},
+        {"stagelinq_timeout=10\n", 0xe3021710},              // movw r1, #10000
+        {"lang=en\nstagelinq_timeout=15\nwaveform=rgb\n", 0xe3031a98}, // movw r1, #15000
+        {"stagelinq_timeout=20", 0xe3041e20},                // movw r1, #20000, no newline
+        {"stagelinq_timeout=30\n", 0xe3071530},              // movw r1, #30000
+        {"stagelinq_timeout=12\n", 0},
+        {"stagelinq_timeout=150\n", 0},
+        {"stagelinq_timeout=15s\n", 0},
+        {"stagelinq_timeout=\n", 0},
+        {"xstagelinq_timeout=15\n", 0},
+    };
+    for (unsigned c = 0; c < sizeof cases / sizeof *cases; c++) {
+        f = fopen(conf, "w"); assert(f);
+        fputs(cases[c].text, f); fclose(f);
+        memset(stagelinq_timeout_movw, 0xff, sizeof stagelinq_timeout_movw);
+        prepare_stagelinq_timeout();
+        assert(stagelinq_timeout_movw[0] == cases[c].word);
+        unsigned ms = (cases[c].word >> 4 & 0xf000) | (cases[c].word & 0xfff);
+        assert(!cases[c].word || ((cases[c].word & 0xfff0f000) == 0xe3001000 && ms % 1000 == 0));
+    }
+    unlink(conf);
+    memset(stagelinq_timeout_movw, 0xff, sizeof stagelinq_timeout_movw);
+    prepare_stagelinq_timeout();
+    assert(stagelinq_timeout_movw[0] == 0);
+    puts("SC LIVE 4: StageLinQ peers expire after the chosen 10/15/20/30 s, 5 s or anything else stays stock: PASS");
     munmap(image, len);
     return 0;
 }

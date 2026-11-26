@@ -4594,6 +4594,7 @@ SERVICES_MAIN = """
 	property bool scDriveProtect: true
 	property int scBpmDecimals: 2
 	property int scSyncGuardPct: 0
+	property int scStagelinqTimeout: 5
 	property bool scSwapLoopOrder: false
 	property bool scReverseJogLeft: false
 	property bool scReverseJogRight: false
@@ -6631,6 +6632,7 @@ SERVICES_MAIN = """
 			else if (v.tracklist_waveform !== undefined) scTracklistWaveform = v.tracklist_waveform === "1" || v.tracklist_waveform === 1 || v.tracklist_waveform === true
 			if (v.syncGuardPct !== undefined) scSyncGuardPct = parseInt(v.syncGuardPct) || 0
 			else if (v.sync_guard_pct !== undefined) scSyncGuardPct = parseInt(v.sync_guard_pct) || 0
+			if (v.stagelinqTimeout !== undefined) scStagelinqTimeout = parseInt(v.stagelinqTimeout) || 5
 			if (v.swapLoopOrder !== undefined) scSwapLoopOrder = !!v.swapLoopOrder
 			else if (v.swap_loop_order !== undefined) scSwapLoopOrder = v.swap_loop_order === "1" || v.swap_loop_order === 1 || v.swap_loop_order === true
 			if (v.jogInvertLeft !== undefined) scReverseJogLeft = !!v.jogInvertLeft
@@ -6764,6 +6766,7 @@ SERVICES_MAIN = """
 		root.scPadModeSlots = ["Default", "Default", "Default", "Default"]
 		root.scShadowDebug = false
 		let searchFields = ["song", "artist"]
+		root.scStagelinqTimeout = 5 // never written at 5 s (stock)
 		let restoreBpm = false // assigned once below: no Off/On blink on the controller's centre LED
 		for (const line of (text || "").split("\\n")) {
 			const eq = line.indexOf("=")
@@ -6777,6 +6780,7 @@ SERVICES_MAIN = """
 			else if (key === "drive_protect") root.scDriveProtect = val !== "0" && val !== "false"
 			else if (key === "bpm_decimals") root.scBpmDecimals = val === "1" ? 1 : 2
 			else if (key === "sync_guard_pct") root.scSyncGuardPct = parseInt(val) || 0
+			else if (key === "stagelinq_timeout") root.scStagelinqTimeout = parseInt(val) || 5
 			else if (key === "swap_loop_order") root.scSwapLoopOrder = val === "1"
 			else if (key === "jog_invert_left") root.scReverseJogLeft = val === "1" || val === "true"
 			else if (key === "jog_invert_right") root.scReverseJogRight = val === "1" || val === "true"
@@ -8614,11 +8618,26 @@ def switch_entry(text, flag, key, extra=""):
             f'\t\t\tonClicked: root.scCall("{key}=" + (root.{flag} ? 0 : 1))\n\t\t}},\n')
 
 
+# SC LIVE 4 on WLAN: how long a StageLinQ app may stay silent before Engine drops it
+# (stagelinq-timeout). The UI hook reads stagelinq_timeout= when Engine starts, so a
+# new time goes through the restart prompt; 5 s is Engine's own and the default.
+STAGELINQ_TIMEOUT_ENTRY = """
+		EntryBase.ListEntry {
+			text: "StageLinQ Timeout"
+			visible: root.scBoard === "JP21" && !root.scOff("stagelinq-timeout")
+			readonly property var ids: [5, 10, 15, 20, 30]
+			values: ["5 s", "10 s", "15 s", "20 s", "30 s"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scStagelinqTimeout))]
+			onSelected: function(index) { if (ids[index] !== root.scStagelinqTimeout) root.scRestartCall("stagelinqTimeout=" + ids[index]) }
+		},
+"""
+
 # Settings -> Services: streaming, live stream and Pro DJ Link. The gate probe looks
 # for objectName ControlCenter_LiveStream (it was a Control Center tile up to #50).
 SERVICES_ENTRIES = (QUALITY_ENTRY
     + switch_entry("Live Stream", "scBroadcastOn", "broadcast", '\t\t\tobjectName: "ControlCenter_LiveStream"\n\t\t\tvisible: !root.scOff("dsp-guards")\n')
     + switch_entry("Pro DJ Link", "scProlinkShare", "prolinkShare", '\t\t\tvisible: !root.scOff("rb-bridge")\n')
+    + STAGELINQ_TIMEOUT_ENTRY
     + switch_entry("Remote Load (LAN API)", "scRemoteLoad", "remoteLoad"))
 
 # User Profile -> Display: deck BPM decimal places (#229).
