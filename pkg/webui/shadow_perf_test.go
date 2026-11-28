@@ -3,8 +3,10 @@ package webui
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -467,5 +469,90 @@ func TestShadowStreamedReloadAfterRowDroppedServesPerf(t *testing.T) {
 	load("analysing", "streaming://TIDAL/Track/427401371", time.Minute)
 	if w := perf("analysing"); w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("a streamed track one minute after its load: %d %q, want 503", w.Code, w.Body.String())
+	}
+}
+
+// execLib runs one statement on the test library file at dst.
+func execLib(t *testing.T, dst, stmt string, args ...any) {
+	t.Helper()
+	db, err := sql.Open("sqlite", dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(stmt, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Real decks, 2026-11-28: Engine stored a WebDAV track's grid, overview and BPM on the selected stick but left
+// isAnalyzed 0 (no key, no length), so the source answered 404 although the analysis was there.
+func TestShadowStreamedRowWithoutAnalysedFlagServesPerf(t *testing.T) {
+	dataRoot, mediaRoot := t.TempDir(), t.TempDir()
+	const sha = "614fea745ebf7dfe0eea7b34c2193fb6d2317e2c"
+	const uri = "streaming://TIDAL/Track/390326838"
+	audio := filepath.Join(dataRoot, "downloads", "TIDAL", sha+".mp3")
+	if err := os.MkdirAll(filepath.Dir(audio), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(audio, []byte("ID3 audio"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stick := filepath.Join(mediaRoot, "KDATA KF328", "Engine Library", "Database2", "m.db")
+	writeStreamLib(t, stick, sha, uri, 250, 2000)
+	execLib(t, stick, `UPDATE Track SET isAnalyzed = 0, key = -1, length = NULL`)
+	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	s.shadow.dataRoot, s.shadow.mediaRoot = dataRoot, mediaRoot
+	s.shadow.mu.Lock()
+	s.shadow.own = []deckState{{Deck: 2, Key: "anta", Path: audio, streamURI: uri, loadedAt: time.Now().Add(-time.Minute)}}
+	s.shadow.mu.Unlock()
+	req := httptest.NewRequest("GET", "/peer/decks/2/perf?key=anta&format=native", nil)
+	req.SetPathValue("n", "2")
+	w := httptest.NewRecorder()
+	s.peerPerfGet(w, req)
+	if w.Code != http.StatusOK || w.Body.Len() == 0 {
+		t.Fatalf("a stored streamed analysis with isAnalyzed 0: %d %q, want 200", w.Code, w.Body.String())
+	}
+}
+
+// Real decks, 2026-11-28: the left player browsed the right player's stick over Link, so its Engine stored its
+// streamed rows on that stick; the left's source had none (404) and the right's copy waited forever. The copy reads
+// the row from its own library, only for the same ID and title.
+func TestShadowCopyReadsSourceStreamedRowFromOwnLibrary(t *testing.T) {
+	dataRoot, mediaRoot := t.TempDir(), t.TempDir()
+	const uri = "streaming://TIDAL/Track/427401372"
+	stick := filepath.Join(mediaRoot, "KDATA KF328", "Engine Library", "Database2", "m.db")
+	writeStreamLib(t, stick, "7e5595e4d16838776a7143b800e1e6c51ee22046", uri, 250, 2000)
+	execLib(t, stick, `UPDATE Track SET title = ?, path = NULL, isAvailable = 0`, "Azu Tiwaline - Medium Time")
+	want, wantEXPF, _, err := dbPerfPairByCol(context.Background(), stick, "uri", uri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "not analysed", http.StatusNotFound)
+	}))
+	defer source.Close()
+	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	s.shadow.dataRoot, s.shadow.mediaRoot = dataRoot, mediaRoot
+	perfURL := source.URL + "/peer/decks/1/perf?key=k"
+	p := peerDeck{deckState: deckState{Deck: 1, Key: "k", Title: "Azu Tiwaline - Medium Time", StreamURI: uri}}
+	pair, err := s.peerAnalysisPair(context.Background(), perfURL, p)
+	if err != nil || !bytes.Equal(pair.expf, wantEXPF) {
+		t.Fatalf("copy of a streamed track the source has no row of: %v (%d EXPF bytes), want this deck's stick row", err, len(pair.expf))
+	}
+	if shadowIsPlayerBoard() && !bytes.Equal(pair.native, want) {
+		t.Fatalf("native analysis: %d bytes, want the stick row's %d", len(pair.native), len(want))
+	}
+	// Another player's track under the same ID (IDs are per player) is not taken.
+	p.Title = "Someone Else - Another Track"
+	if _, err := s.peerAnalysisPair(context.Background(), perfURL, p); !errors.Is(err, errAnalysisUnavailable) {
+		t.Fatalf("a row under the same ID with another title: %v, want the source's 404", err)
+	}
+	// A deck the source does not stream: the source's answer stands.
+	p.Title, p.StreamURI = "Azu Tiwaline - Medium Time", ""
+	if _, err := s.peerAnalysisPair(context.Background(), perfURL, p); !errors.Is(err, errAnalysisUnavailable) {
+		t.Fatalf("no stream ID: %v, want the source's 404", err)
 	}
 }

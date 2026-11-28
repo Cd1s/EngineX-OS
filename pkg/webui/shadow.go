@@ -190,6 +190,9 @@ type deckState struct {
 	// PerfGen names the analysis /perf serves for a rekordbox Link deck. The
 	// audio copy remains reusable while a changed generation refreshes its sidecars.
 	PerfGen string `json:"perfGen,omitempty"`
+	// StreamURI is a streamed deck's streaming:// ID, sent to peers only (ownForPeer): a copy looks for the row in
+	// its own libraries when the source has none (see peerAnalysisPair).
+	StreamURI string `json:"streamUri,omitempty"`
 	// GridGen names the beat grid (bpm + beatData) of an Engine library track.
 	// Peers update their already-loaded copy's grid in-place when it changes.
 	GridGen string `json:"gridGen,omitempty"`
@@ -1061,6 +1064,7 @@ func (sh *shadowState) ownForPeer(now time.Time) []deckState {
 	if len(sh.own) != 0 {
 		for _, d := range sh.own {
 			d.Path = ""
+			d.StreamURI = d.streamURI
 			d.Stale = now.Sub(sh.ownAt) >= 2*time.Second
 			if d.Playing && !d.Scratch {
 				// The QML posts only on a change and pings in between: carry the
@@ -2247,13 +2251,7 @@ func (s *Server) deckPerfSig(d deckState, libPath string, libErr error) (sig sha
 		}
 	}
 	if d.streamURI != "" {
-		sig.uri = d.streamURI
-		sig.uriSTMPath = filepath.Join(s.shadow.dataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library/Database2/stm.db")
-		sig.uriSTMID = shadowDBIdentity(sig.uriSTMPath)
-		for i, p := range streamedRowLibraries(s.shadow.dataRoot, s.shadow.mediaRoot) {
-			sig.uriLibPaths[i], sig.uriLibIDs[i] = p, shadowDBIdentity(p)
-			hasSource = hasSource || sig.uriLibIDs[i].ok
-		}
+		hasSource = setStreamLookup(&sig, s.shadow.dataRoot, s.shadow.mediaRoot, d.streamURI) || hasSource
 	}
 	if d.rbxAnalysis != "" {
 		if st, serr := os.Stat(d.rbxAnalysis); serr == nil && st.Mode().IsRegular() {
@@ -2726,7 +2724,7 @@ func freshestStreamRow(ctx context.Context, sig shadowDeckPerfSig) string {
 		}
 		var edit int64
 		err = db.QueryRowContext(ctx, `SELECT coalesce(t.lastEditTime, 0) FROM Track t JOIN PerformanceData p ON p.trackId = t.id
-			WHERE t.uri = ? AND t.isAnalyzed = 1 AND length(p.trackData) > 4 AND length(p.overviewWaveFormData) > 4 AND length(p.beatData) > 4
+			WHERE t.uri = ? AND length(p.trackData) > 4 AND length(p.overviewWaveFormData) > 4 AND length(p.beatData) > 4
 			ORDER BY t.id DESC LIMIT 1`, sig.uri).Scan(&edit)
 		db.Close()
 		if err == nil && edit > bestEdit {
@@ -2734,6 +2732,61 @@ func freshestStreamRow(ctx context.Context, sig shadowDeckPerfSig) string {
 		}
 	}
 	return best
+}
+
+// setStreamLookup points sig at every library that may hold uri's streamed row (stat only); true if one exists.
+func setStreamLookup(sig *shadowDeckPerfSig, dataRoot, mediaRoot, uri string) bool {
+	sig.uri = uri
+	sig.uriSTMPath = filepath.Join(dataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library/Database2/stm.db")
+	sig.uriSTMID = shadowDBIdentity(sig.uriSTMPath)
+	found := sig.uriSTMID.ok
+	for i, p := range streamedRowLibraries(dataRoot, mediaRoot) {
+		sig.uriLibPaths[i], sig.uriLibIDs[i] = p, shadowDBIdentity(p)
+		found = found || sig.uriLibIDs[i].ok
+	}
+	return found
+}
+
+// peerAnalysisPair is the source's analysis of p. For a streamed track the source holds no row of, it is the row
+// the source's Engine wrote into this deck's library: a player whose selected library is this deck's drive over
+// Link stores its streamed rows there (real decks, 2026-11-28), so the source itself can never serve them.
+func (s *Server) peerAnalysisPair(ctx context.Context, perfURL string, p peerDeck) (shadowAnalysisPair, error) {
+	pair, err := fetchShadowAnalysisPair(ctx, perfURL)
+	if err == nil || p.StreamURI == "" || !(errors.Is(err, errAnalysisUnavailable) || errors.Is(err, errPerfPending)) {
+		return pair, err
+	}
+	lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	var sig shadowDeckPerfSig
+	if !setStreamLookup(&sig, s.shadow.dataRoot, s.shadow.mediaRoot, p.StreamURI) {
+		return pair, err
+	}
+	lib := freshestStreamRow(lctx, sig)
+	if lib == "" || (p.Title != "" && streamRowTitle(lctx, lib, p.StreamURI) != p.Title) {
+		return pair, err // gateway IDs are per player: another track under the same ID is not the source's
+	}
+	nat, ex, gen, lerr := dbPerfPairByCol(lctx, lib, "uri", p.StreamURI)
+	if lerr != nil {
+		return pair, err
+	}
+	local := shadowAnalysisPair{expf: ex, native: nat, gen: gen}
+	if !shadowIsPlayerBoard() {
+		local.native, local.noFill = nil, "not a player"
+	}
+	log.Printf("stream-sync: shadow: analysis of %q from this deck's library %s (the source has none)", p.Title, lib)
+	return local, nil
+}
+
+// streamRowTitle is the title of uri's newest row in the library at mdb ("" if none).
+func streamRowTitle(ctx context.Context, mdb, uri string) string {
+	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: mdb}).String()+"?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(500)")
+	if err != nil {
+		return ""
+	}
+	defer db.Close()
+	var title sql.NullString
+	db.QueryRowContext(ctx, `SELECT title FROM Track WHERE uri = ? ORDER BY id DESC LIMIT 1`, uri).Scan(&title)
+	return title.String
 }
 
 // streamPerfMem is the last analysis read for one streamed track, with the size of the download it was read for.
@@ -2882,15 +2935,17 @@ func dbPerfPairByCol(ctx context.Context, mdb, col, val string) (native, expf []
 		return nil, nil, "", err
 	}
 	defer db.Close()
-	where := "t.path = ?"
+	where := "t.path = ? AND t.isAnalyzed = 1"
 	if col == "uri" {
+		// A streamed row's analysis is complete once stored: Engine saved the grid, overview and BPM of WebDAV
+		// tracks but left isAnalyzed 0 and no key or length (real deck, 2026-11-28), and showed the key from memory.
 		where = "t.uri = ?"
 	}
 	var bpm sql.NullFloat64
 	var p enginedb.Performance
 	err = db.QueryRowContext(ctx, `SELECT coalesce(t.bpmAnalyzed, t.bpm), p.trackData, p.overviewWaveFormData, p.beatData, p.quickCues, p.loops
 		FROM Track t JOIN PerformanceData p ON p.trackId = t.id
-		WHERE `+where+` AND t.isAnalyzed = 1 AND length(p.trackData) > 4 AND length(p.overviewWaveFormData) > 4 AND length(p.beatData) > 4
+		WHERE `+where+` AND length(p.trackData) > 4 AND length(p.overviewWaveFormData) > 4 AND length(p.beatData) > 4
 		ORDER BY t.id DESC LIMIT 1`, val).
 		Scan(&bpm, &p.TrackData, &p.Overview, &p.Beats, &p.QuickCues, &p.Loops)
 	if err != nil {
@@ -3515,7 +3570,7 @@ func (s *Server) shadowFetchPeer(key string, p peerDeck) {
 		// both EXPF and native format fetches.
 		perfURL := strings.Replace(audioURL, "/audio?", "/perf?", 1)
 		analysisCtx, analysisCancel := context.WithDeadline(ctx, cp.analysisDeadline)
-		pair, err := fetchShadowAnalysisPair(analysisCtx, perfURL)
+		pair, err := s.peerAnalysisPair(analysisCtx, perfURL, p)
 		analysisCancel()
 		if err != nil {
 			if errors.Is(err, errAnalysisUnavailable) && pair.noFill != "" && pair.noFill != "not a player" {
@@ -3644,7 +3699,7 @@ func (s *Server) shadowRefreshPeerGrid(key string, p peerDeck, local string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		pair, err := fetchShadowAnalysisPair(ctx, perfURL)
+		pair, err := s.peerAnalysisPair(ctx, perfURL, p)
 		if err != nil || !validPerf(pair.expf) {
 			sh.mu.Lock()
 			delete(sh.copyGridBusy, key)
@@ -3817,7 +3872,7 @@ func (s *Server) shadowRefreshPeerPerf(key string, p peerDeck, old string) {
 	gen := p.PerfGen
 	s.shadowFetchFor(key, p.Key, p.PerfGen, func(ctx context.Context, cp *shadowCopy) (string, error) {
 		analysisCtx, analysisCancel := context.WithDeadline(ctx, cp.analysisDeadline)
-		pair, err := fetchShadowAnalysisPair(analysisCtx, perfURL)
+		pair, err := s.peerAnalysisPair(analysisCtx, perfURL, p)
 		analysisCancel()
 		if err != nil {
 			return "", err
