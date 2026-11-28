@@ -2060,6 +2060,8 @@ type shadowDeckPerfSig struct {
 	uri        string
 	uriSTMPath string
 	uriSTMID   shadowDBFileID
+	uriLibPath string // the selected library's m.db when it, not stm.db, holds the streamed row
+	uriLibID   shadowDBFileID
 	rbxPath    string
 	rbxID      shadowFileIdentity
 	rbxOK      bool
@@ -2241,6 +2243,9 @@ func (s *Server) deckPerfSig(d deckState, libPath string, libErr error) (sig sha
 		sig.uri = d.streamURI
 		sig.uriSTMPath = filepath.Join(s.shadow.dataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library/Database2/stm.db")
 		sig.uriSTMID = shadowDBIdentity(sig.uriSTMPath)
+		if sig.uriLibPath = streamedRowLibrary(s.shadow.dataRoot, s.shadow.mediaRoot, d.streamURI); sig.uriLibPath != "" {
+			sig.uriLibID = shadowDBIdentity(sig.uriLibPath)
+		}
 	}
 	if d.rbxAnalysis != "" {
 		if st, serr := os.Stat(d.rbxAnalysis); serr == nil && st.Mode().IsRegular() {
@@ -2251,7 +2256,7 @@ func (s *Server) deckPerfSig(d deckState, libPath string, libErr error) (sig sha
 			err = serr
 		}
 	}
-	hasSource = sig.mdbID.ok || sig.stmID.ok || sig.uriSTMID.ok || sig.rbxOK
+	hasSource = sig.mdbID.ok || sig.stmID.ok || sig.uriSTMID.ok || sig.uriLibID.ok || sig.rbxOK
 	return sig, hasSource, err
 }
 
@@ -2275,6 +2280,9 @@ func (s *Server) ownReadyDeckPerfPair(ctx context.Context, d deckState, sig shad
 			return
 		}
 		if sig.uriSTMID.ok && sig.uri != "" && tryDB(sig.uriSTMPath, "uri", sig.uri) {
+			return
+		}
+		if sig.uriLibID.ok && sig.uri != "" && tryDB(sig.uriLibPath, "uri", sig.uri) {
 			return
 		}
 		if sig.rbxOK {
@@ -2662,6 +2670,39 @@ func (sh *shadowState) streamingDownload(ctx context.Context, uri string) stream
 
 // streamTrack is a streaming track's Engine download and its tags in stm.db.
 type streamTrack struct{ path, title, artist string }
+
+// streamedRowLibrary is the m.db that holds Engine's analysed row for a streamed track (TrackUri uri) outside stm.db.
+// With a USB/SD drive or the internal library selected, Engine 5.3.0 writes a streamed track's row into that library's
+// m.db (path ../../../data/downloads/TIDAL/<sha1>, no extension). Track.uri is indexed, so each check is one lookup.
+// shortcut: when several libraries hold the uri, the most recently written m.db wins (Engine writes the selected one
+// at load); read Engine's selected library instead if two decks ever disagree.
+func streamedRowLibrary(dataRoot, mediaRoot, uri string) string {
+	cands, _ := filepath.Glob(filepath.Join(mediaRoot, "*", "Engine Library", "Database2", "m.db"))
+	cands = append(cands, filepath.Join(dataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library/Database2/m.db"))
+	best, bestMod := "", time.Time{}
+	for _, c := range cands {
+		st, err := os.Stat(c)
+		if err != nil || !st.Mode().IsRegular() || (best != "" && !st.ModTime().After(bestMod)) {
+			continue
+		}
+		if analysedStreamRow(c, uri) {
+			best, bestMod = c, st.ModTime()
+		}
+	}
+	return best
+}
+
+func analysedStreamRow(mdb, uri string) bool {
+	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: mdb}).String()+"?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(500)")
+	if err != nil {
+		return false
+	}
+	defer db.Close()
+	var one int
+	return db.QueryRow(`SELECT 1 FROM Track t JOIN PerformanceData p ON p.trackId = t.id
+		WHERE t.uri = ? AND t.isAnalyzed = 1 AND length(p.trackData) > 4 AND length(p.overviewWaveFormData) > 4 AND length(p.beatData) > 4
+		LIMIT 1`, uri).Scan(&one) == nil
+}
 
 // displayFileName is "Artist - Title<ext>" without the characters a file name
 // cannot carry; "" when there is no title.

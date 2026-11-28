@@ -294,3 +294,69 @@ func TestShadowDisplayReusesWaveformAcrossReloads(t *testing.T) {
 		t.Fatalf("display metadata identity did not change on reload: %q vs %q", displayPeerID(p1), displayPeerID(p2))
 	}
 }
+
+// 11-28 real decks: with its USB stick selected as the library, the source deck's Engine keeps a streamed track's row
+// in the stick's m.db, not in stm.db. The copy on the other deck got 404 for the WebDAV and Deezer tracks and showed
+// "the source deck has no analysis data yet" instead of the scrolling waveform.
+func TestShadowStreamedRowOnSelectedDriveServesPerf(t *testing.T) {
+	dataRoot, mediaRoot := t.TempDir(), t.TempDir()
+	stick := filepath.Join(mediaRoot, "KDATA KF328", "Engine Library", "Database2")
+	dl := filepath.Join(dataRoot, "downloads", "TIDAL")
+	for _, d := range []string{stick, dl} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const sha = "e312428aae8d6889f9193baecb109df1e7f9c451"
+	audio := filepath.Join(dl, sha+".mp3")
+	if err := os.WriteFile(audio, []byte("ID3 audio"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := enginedb.EncodePerformance(rekordbox.Track{Duration: 4, SampleRate: 44100}, &rekordbox.Analysis{
+		Beats:     []rekordbox.Beat{{TimeMS: 250, BPM: 127, Number: 1}},
+		Waveforms: []rekordbox.Waveform{{Tag: "PWV7", EntryBytes: 3, Data: []byte{100, 50, 25}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const uri = "streaming://TIDAL/Track/390326841"
+	dbFile, _, db := testlibrary.Create(t)
+	if _, err := db.Exec(`INSERT INTO Track(path,filename,uri,bpmAnalyzed,isAnalyzed) VALUES(?,?,?,127,1)`,
+		"../../../data/downloads/TIDAL/"+sha, sha, uri); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE PerformanceData SET trackData=?,overviewWaveFormData=?,beatData=?,quickCues=?,loops=?`, p.TrackData, p.Overview, p.Beats, p.QuickCues, p.Loops); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(dbFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stick, "m.db"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	s.shadow.dataRoot, s.shadow.mediaRoot = dataRoot, mediaRoot
+	perf := func(key, streamURI, format string) *httptest.ResponseRecorder {
+		s.shadow.mu.Lock()
+		s.shadow.own = []deckState{{Deck: 2, Key: key, Path: audio, streamURI: streamURI, loadedAt: time.Now().Add(-time.Minute)}}
+		s.shadow.mu.Unlock()
+		req := httptest.NewRequest("GET", "/peer/decks/2/perf?key="+key+format, nil)
+		req.SetPathValue("n", "2")
+		w := httptest.NewRecorder()
+		s.peerPerfGet(w, req)
+		return w
+	}
+	if w := perf("into-the-void", uri, ""); w.Code != http.StatusOK || !strings.HasPrefix(w.Body.String(), "EXPF") {
+		t.Fatalf("EXPF for a streamed row on the selected drive: %d %q", w.Code, w.Body.String())
+	}
+	if w := perf("into-the-void", uri, "&format=native"); w.Code != http.StatusOK || w.Body.Len() == 0 {
+		t.Fatalf("native analysis for a streamed row on the selected drive: %d %q", w.Code, w.Body.String())
+	}
+	// No library holds the uri: still a plain 404.
+	if w := perf("other", "streaming://TIDAL/Track/1", ""); w.Code != http.StatusNotFound {
+		t.Fatalf("a uri no library holds: %d %q, want 404", w.Code, w.Body.String())
+	}
+}
