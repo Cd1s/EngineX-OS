@@ -23,6 +23,7 @@ import (
 	"github.com/Cd1s/EngineX-OS/internal/testlibrary"
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
 	"github.com/Cd1s/EngineX-OS/pkg/prolink"
+	"github.com/Cd1s/EngineX-OS/pkg/providers"
 	"github.com/Cd1s/EngineX-OS/pkg/rekordbox"
 )
 
@@ -324,7 +325,7 @@ func TestShadowStreamedRowOnSelectedDriveServesPerf(t *testing.T) {
 	defer s.Close()
 	s.shadow.dataRoot, s.shadow.mediaRoot = dataRoot, mediaRoot
 	setDeck := func(key, streamURI string) deckState {
-		d := deckState{Deck: 2, Key: key, Path: audio, streamURI: streamURI, loadedAt: time.Now().Add(-2 * shadowStreamAnalysisWait)}
+		d := deckState{Deck: 2, Key: key, Path: audio, Title: streamRowTitle, streamURI: streamURI, loadedAt: time.Now().Add(-2 * shadowStreamAnalysisWait)}
 		s.shadow.mu.Lock()
 		s.shadow.own = []deckState{d}
 		s.shadow.mu.Unlock()
@@ -376,8 +377,12 @@ func TestShadowStreamedRowOnSelectedDriveServesPerf(t *testing.T) {
 	}
 }
 
-// writeStreamLib puts one analysed streamed row (download sha, a 127 BPM grid from firstBeatMS, edited at edit) into the
-// m.db/stm.db at dst.
+// streamRowTitle is the title writeStreamLib gives its row. A source deck serves a streamed row only under the loaded
+// track's title (review 2026-11-29), so the source decks in these tests carry it too.
+const streamRowTitle = "Kangding Ray - Into The Void"
+
+// writeStreamLib puts one analysed streamed row (download sha, title streamRowTitle, a 127 BPM grid from firstBeatMS,
+// edited at edit) into the m.db/stm.db at dst.
 func writeStreamLib(t *testing.T, dst, sha, rowURI string, firstBeatMS, edit int64) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
@@ -392,8 +397,8 @@ func writeStreamLib(t *testing.T, dst, sha, rowURI string, firstBeatMS, edit int
 		t.Fatal(err)
 	}
 	dbFile, _, db := testlibrary.Create(t)
-	if _, err := db.Exec(`INSERT INTO Track(path,filename,uri,bpmAnalyzed,isAnalyzed) VALUES(?,?,?,127,1)`,
-		"../../../data/downloads/TIDAL/"+sha, sha, rowURI); err != nil {
+	if _, err := db.Exec(`INSERT INTO Track(path,filename,uri,title,bpmAnalyzed,isAnalyzed) VALUES(?,?,?,?,127,1)`,
+		"../../../data/downloads/TIDAL/"+sha, sha, rowURI, streamRowTitle); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`UPDATE PerformanceData SET trackData=?,overviewWaveFormData=?,beatData=?,quickCues=?,loops=?`, p.TrackData, p.Overview, p.Beats, p.QuickCues, p.Loops); err != nil {
@@ -440,7 +445,7 @@ func TestShadowStreamedReloadAfterRowDroppedServesPerf(t *testing.T) {
 	s.shadow.dataRoot, s.shadow.mediaRoot = dataRoot, mediaRoot
 	load := func(key, streamURI string, ago time.Duration) {
 		s.shadow.mu.Lock()
-		s.shadow.own = []deckState{{Deck: 1, Key: key, Path: audio, streamURI: streamURI, loadedAt: time.Now().Add(-ago)}}
+		s.shadow.own = []deckState{{Deck: 1, Key: key, Path: audio, Title: streamRowTitle, streamURI: streamURI, loadedAt: time.Now().Add(-ago)}}
 		s.shadow.mu.Unlock()
 	}
 	perf := func(key string) *httptest.ResponseRecorder {
@@ -521,7 +526,7 @@ func TestShadowStreamedRowWithoutAnalysedFlagServesPerf(t *testing.T) {
 	defer s.Close()
 	s.shadow.dataRoot, s.shadow.mediaRoot = dataRoot, mediaRoot
 	s.shadow.mu.Lock()
-	s.shadow.own = []deckState{{Deck: 2, Key: "anta", Path: audio, streamURI: uri, loadedAt: time.Now().Add(-time.Minute)}}
+	s.shadow.own = []deckState{{Deck: 2, Key: "anta", Path: audio, Title: streamRowTitle, streamURI: uri, loadedAt: time.Now().Add(-time.Minute)}}
 	s.shadow.mu.Unlock()
 	req := httptest.NewRequest("GET", "/peer/decks/2/perf?key=anta&format=native", nil)
 	req.SetPathValue("n", "2")
@@ -593,7 +598,7 @@ func TestShadowStreamedRowMustCoverTheTrack(t *testing.T) {
 	s.shadow.dataRoot, s.shadow.mediaRoot = dataRoot, mediaRoot
 	perf := func(key string, durationMS float64) int {
 		s.shadow.mu.Lock()
-		s.shadow.own = []deckState{{Deck: 2, Key: key, Path: audio, streamURI: uri, DurationMS: durationMS, loadedAt: time.Now().Add(-2 * shadowStreamAnalysisWait)}}
+		s.shadow.own = []deckState{{Deck: 2, Key: key, Path: audio, Title: streamRowTitle, streamURI: uri, DurationMS: durationMS, loadedAt: time.Now().Add(-2 * shadowStreamAnalysisWait)}}
 		s.shadow.mu.Unlock()
 		req := httptest.NewRequest("GET", "/peer/decks/2/perf?key="+key+"&format=native", nil)
 		req.SetPathValue("n", "2")
@@ -743,5 +748,161 @@ func TestShadowStreamedCopyRetriesWhenItsLibraryChanges(t *testing.T) {
 	run()
 	if n := calls.Load(); n != 2 {
 		t.Fatalf("attempts after the stick's library appeared: %d, want 2", n)
+	}
+}
+
+// Review 2026-11-29 (merge blocker): the source serves a streamed row only for the loaded track. The other player
+// browsed this deck's stick over Link and stored its own track there under the same ID (IDs are per player). With no
+// row of the loaded track, that row won by ID alone and the copy replayed another track's grid. The loaded track's
+// title is the one this player's gateway gave Engine for the ID, or the one the deck posted.
+func TestShadowSourceStreamedRowMustBeTheLoadedTrack(t *testing.T) {
+	for _, known := range []string{"the deck's post", "the gateway"} {
+		t.Run("title from "+known, func(t *testing.T) {
+			dataRoot, mediaRoot := t.TempDir(), t.TempDir()
+			const sha = "e312428aae8d6889f9193baecb109df1e7f9c451"
+			audio := filepath.Join(dataRoot, "downloads", "TIDAL", sha+".mp3")
+			if err := os.MkdirAll(filepath.Dir(audio), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(audio, []byte("ID3 audio"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+			defer s.Close()
+			s.shadow.dataRoot, s.shadow.mediaRoot = dataRoot, mediaRoot
+			uri, posted := "streaming://TIDAL/Track/390326841", streamRowTitle
+			if known == "the gateway" {
+				gid := s.tidal.addTrack(trackRef{track: providers.Track{ID: "dav-1", Provider: "TIDAL", Title: streamRowTitle}, file: audio, drive: filepath.Dir(audio)})
+				uri, posted = "streaming://TIDAL/Track/"+strconv.FormatInt(gid, 10), "" // Engine has not filled SongName yet
+			}
+			stick := filepath.Join(mediaRoot, "KDATA KF328", "Engine Library", "Database2", "m.db")
+			writeStreamLib(t, stick, "7e5595e4d16838776a7143b800e1e6c51ee22046", uri, 900, 5000)
+			execLib(t, stick, `UPDATE Track SET title = 'Someone Else - Another Track', path = NULL, isAvailable = 0`)
+			other, _, _, err := dbPerfPairByCol(context.Background(), stick, "uri", uri)
+			if err != nil {
+				t.Fatal(err)
+			}
+			perf := func(key, title, streamURI string) *httptest.ResponseRecorder {
+				s.shadow.mu.Lock()
+				s.shadow.own = []deckState{{Deck: 2, Key: key, Path: audio, Title: title, streamURI: streamURI, loadedAt: time.Now().Add(-2 * shadowStreamAnalysisWait)}}
+				s.shadow.mu.Unlock()
+				req := httptest.NewRequest("GET", "/peer/decks/2/perf?key="+key+"&format=native", nil)
+				req.SetPathValue("n", "2")
+				w := httptest.NewRecorder()
+				s.peerPerfGet(w, req)
+				return w
+			}
+			if w := perf("mine", posted, uri); w.Code != http.StatusNotFound {
+				t.Fatalf("only another track's row under the loaded track's ID: %d (the other track's analysis: %v), want 404", w.Code, bytes.Equal(w.Body.Bytes(), other))
+			}
+			// The loaded track's own row lands, edited before the other track's: it is the one served.
+			stm := filepath.Join(dataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library/Database2/stm.db")
+			writeStreamLib(t, stm, sha, uri, 250, 2000)
+			want, _, _, err := dbPerfPairByCol(context.Background(), stm, "uri", uri)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Equal(want, other) {
+				t.Fatal("fixture: the two rows encode alike")
+			}
+			s.shadow.streamLookupMu.Lock()
+			s.shadow.streamLookup = nil // as a second later: the libraries are listed again
+			s.shadow.streamLookupMu.Unlock()
+			if w := perf("mine-analysed", posted, uri); w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), want) {
+				t.Fatalf("the loaded track's row beside a newer row of another track: %d (the other track's analysis: %v), want the loaded track's", w.Code, bytes.Equal(w.Body.Bytes(), other))
+			}
+		})
+	}
+}
+
+// Review 2026-11-29: a streamed deck whose title nobody knows (no post yet, and an ID that is not the gateway's) gets no
+// row by ID: nothing tells its row from another track's.
+func TestShadowSourceStreamedRowNeedsATitle(t *testing.T) {
+	dataRoot, mediaRoot := t.TempDir(), t.TempDir()
+	const sha = "e312428aae8d6889f9193baecb109df1e7f9c451"
+	const uri = "streaming://TIDAL/Track/390326841"
+	audio := filepath.Join(dataRoot, "downloads", "TIDAL", sha+".mp3")
+	if err := os.MkdirAll(filepath.Dir(audio), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(audio, []byte("ID3 audio"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stick := filepath.Join(mediaRoot, "KDATA KF328", "Engine Library", "Database2", "m.db")
+	writeStreamLib(t, stick, sha, uri, 250, 2000)
+	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	s.shadow.dataRoot, s.shadow.mediaRoot = dataRoot, mediaRoot
+	perf := func(key, title string, ago time.Duration) int {
+		s.shadow.mu.Lock()
+		s.shadow.own = []deckState{{Deck: 2, Key: key, Path: audio, Title: title, streamURI: uri, loadedAt: time.Now().Add(-ago)}}
+		s.shadow.mu.Unlock()
+		req := httptest.NewRequest("GET", "/peer/decks/2/perf?key="+key+"&format=native", nil)
+		req.SetPathValue("n", "2")
+		w := httptest.NewRecorder()
+		s.peerPerfGet(w, req)
+		return w.Code
+	}
+	// Just loaded: the copy is told to ask again, and is served once the deck has posted its title.
+	if code := perf("untitled", "", time.Second); code != http.StatusServiceUnavailable {
+		t.Fatalf("a streamed deck without a title, just loaded: %d, want 503", code)
+	}
+	if code := perf("untitled", streamRowTitle, 3*time.Second); code != http.StatusOK {
+		t.Fatalf("the same deck once it has its title: %d, want 200", code)
+	}
+}
+
+// Review 2026-11-29 (merge blocker): the row lands on this deck's stick during the copy's last backoff. The call that
+// found the wait over recorded the libraries as they were by then, without looking for the row, so nothing changed
+// afterwards and the copy stayed on "stopped waiting" for good.
+func TestShadowStreamedCopyWakesForARowLandedInItsLastBackoff(t *testing.T) {
+	dataRoot, mediaRoot := t.TempDir(), t.TempDir()
+	const uri = "streaming://TIDAL/Track/427401372"
+	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	s.shadow.dataRoot, s.shadow.mediaRoot = dataRoot, mediaRoot
+	old := shadowStreamLibsEvery
+	shadowStreamLibsEvery = 0
+	defer func() { shadowStreamLibsEvery = old }()
+	var calls atomic.Int32
+	fetch := func(context.Context, *shadowCopy) (string, error) {
+		calls.Add(1)
+		return "", errPerfPending
+	}
+	run := func() {
+		s.shadow.mu.Lock()
+		s.shadowFetchFor("peer:k10", "k10", "", uri, fetch)
+		s.shadow.mu.Unlock()
+		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+			s.shadow.mu.Lock()
+			busy := s.shadow.busy["peer:k10"]
+			s.shadow.mu.Unlock()
+			if !busy {
+				return
+			}
+		}
+	}
+	run() // the source is still analysing: the copy backs off
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("attempts while the source analyses: %d, want 1", n)
+	}
+	// During that backoff the source's Engine stores the row on this deck's stick, and the wait runs out.
+	stick := filepath.Join(mediaRoot, "KDATA KF328", "Engine Library", "Database2", "m.db")
+	writeStreamLib(t, stick, "7e5595e4d16838776a7143b800e1e6c51ee22046", uri, 250, 2000)
+	s.shadow.mu.Lock()
+	c := s.shadow.copies["peer:k10"]
+	c.pendingSince = time.Now().Add(-2 * shadowStreamPendingTimeout)
+	c.retry = time.Time{}
+	s.shadow.mu.Unlock()
+	run() // finds the wait over and stops waiting, without an attempt
+	s.shadow.mu.Lock()
+	terminal := c.terminal
+	s.shadow.mu.Unlock()
+	if n := calls.Load(); !terminal || n != 1 {
+		t.Fatalf("the call that finds the wait over: stopped %v after %d attempts, want stopped after 1", terminal, n)
+	}
+	run() // the next compose: the stick's library is new since the last attempt
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("attempts after a row landed during the last backoff: %d, want 2 (the copy must look for the row)", n)
 	}
 }
