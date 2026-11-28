@@ -213,14 +213,16 @@ func TestWebDAVReviewFixBoundedCacheWriteAndCleanup(t *testing.T) {
 	defer cancel()
 
 	start := time.Now()
-	_, err := p.DownloadTrack(ctx, "/music/huge.mp3", destDir)
+	// The Link route's download: the limit is the caller's (webui passes 1 GiB).
+	// An ordinary DownloadTrack has none; download_limit_test.go covers that.
+	_, err := p.DownloadTrackLimited(ctx, "/music/huge.mp3", destDir, 1<<30)
 	elapsed := time.Since(start)
 
 	if err == nil {
-		t.Fatal("expected DownloadTrack to reject >1 GiB response")
+		t.Fatal("expected DownloadTrackLimited to reject >1 GiB response")
 	}
 	if !strings.Contains(err.Error(), "exceeds maximum allowed size") {
-		t.Fatalf("DownloadTrack error = %v (after %v), want size-limit rejection", err, elapsed)
+		t.Fatalf("DownloadTrackLimited error = %v (after %v), want size-limit rejection", err, elapsed)
 	}
 	entries, rerr := os.ReadDir(destDir)
 	if rerr != nil {

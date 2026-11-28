@@ -22,11 +22,7 @@ import (
 	"sync"
 )
 
-const (
-	defaultMaxCache = 5000
-	// DefaultMaxDownloadBytes caps track downloads saved into the local cache (1 GiB).
-	DefaultMaxDownloadBytes int64 = 1 << 30
-)
+const defaultMaxCache = 5000
 
 type NASConfig struct {
 	Protocol string `json:"protocol"` // "webdav", "subsonic", "plex", "smb"
@@ -48,7 +44,7 @@ type SelfHostedProvider struct {
 	plexPartMap      map[string]string          // ratingKey -> Part.key or Part.key -> Part.key
 	plexPartKeys     []string                   // FIFO eviction queue
 	maxCache         int                        // max entries for webdavCache and plexPartMap (<=0 uses defaultMaxCache)
-	maxDownloadBytes int64                      // max bytes for DownloadTrack (<=0 uses DefaultMaxDownloadBytes)
+	maxDownloadBytes int64                      // max bytes for DownloadTrack (<=0: no limit, the default)
 }
 
 // ErrNotWebDAV reports that an HTTP server returned HTML or non-DAV markup instead of a WebDAV multistatus response.
@@ -139,8 +135,12 @@ func (p *SelfHostedProvider) Search(ctx context.Context, query string) ([]Track,
 	}
 }
 
-// SetMaxDownloadBytes overrides the per-track download limit (<=0 restores DefaultMaxDownloadBytes).
+// SetMaxDownloadBytes sets a per-track size limit for this provider's downloads
+// (<=0 removes it). A provider has none unless this is called.
 func (p *SelfHostedProvider) SetMaxDownloadBytes(limit int64) {
+	if limit < 0 {
+		limit = 0
+	}
 	p.mu.Lock()
 	p.maxDownloadBytes = limit
 	p.mu.Unlock()
@@ -148,20 +148,21 @@ func (p *SelfHostedProvider) SetMaxDownloadBytes(limit int64) {
 
 func (p *SelfHostedProvider) maxDownloadLimit() int64 {
 	p.mu.RLock()
-	limit := p.maxDownloadBytes
-	p.mu.RUnlock()
-	if limit <= 0 {
-		return DefaultMaxDownloadBytes
-	}
-	return limit
+	defer p.mu.RUnlock()
+	return p.maxDownloadBytes
 }
 
+// DownloadTrack downloads trackID into destDir. The DJ's own servers have no size
+// limit: a long recorded set or a high-resolution file is an ordinary track. Only a
+// caller that serves another unit (the Link route) passes one, through
+// DownloadTrackLimited.
 func (p *SelfHostedProvider) DownloadTrack(ctx context.Context, trackID, destDir string) (string, error) {
 	return p.DownloadTrackLimited(ctx, trackID, destDir, 0)
 }
 
-// DownloadTrackLimited downloads trackID into destDir enforcing a strict maxBytes cap
-// (<=0 uses the provider's configured limit or DefaultMaxDownloadBytes).
+// DownloadTrackLimited is DownloadTrack with a size limit: a track larger than
+// maxBytes is refused with ErrDownloadTooLarge and leaves no file behind. maxBytes
+// <=0 uses the limit set with SetMaxDownloadBytes, which is none by default.
 func (p *SelfHostedProvider) DownloadTrackLimited(ctx context.Context, trackID, destDir string, maxBytes int64) (string, error) {
 	if maxBytes <= 0 {
 		maxBytes = p.maxDownloadLimit()
@@ -1642,14 +1643,10 @@ func extFromContentType(ct string) string {
 	}
 }
 
-func saveStreamToFile(destDir, filename string, r io.Reader) (string, error) {
-	return saveStreamToFileLimited(destDir, filename, r, DefaultMaxDownloadBytes)
-}
-
+// saveStreamToFileLimited writes r to destDir/filename through a temporary file. With
+// maxBytes > 0 a longer stream is refused with ErrDownloadTooLarge and nothing is
+// left behind; maxBytes <= 0 means no limit.
 func saveStreamToFileLimited(destDir, filename string, r io.Reader, maxBytes int64) (string, error) {
-	if maxBytes <= 0 {
-		maxBytes = DefaultMaxDownloadBytes
-	}
 	if err := os.MkdirAll(destDir, 0755); err != nil {
 		return "", err
 	}
@@ -1665,12 +1662,16 @@ func saveStreamToFileLimited(destDir, filename string, r io.Reader, maxBytes int
 		}
 	}()
 
-	n, err := io.Copy(tmp, io.LimitReader(r, maxBytes+1))
+	src := r
+	if maxBytes > 0 {
+		src = io.LimitReader(r, maxBytes+1)
+	}
+	n, err := io.Copy(tmp, src)
 	if err != nil {
 		_ = tmp.Close()
 		return "", err
 	}
-	if n > maxBytes {
+	if maxBytes > 0 && n > maxBytes {
 		_ = tmp.Close()
 		return "", ErrDownloadTooLarge
 	}
