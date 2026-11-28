@@ -332,10 +332,21 @@ func (g *tidalGateway) clearRealAuth() error {
 	return nil
 }
 
+// clearRealAuthIfRefresh removes the stored login after TIDAL refused its refresh grant.
+// It reports true when the store held exactly that grant, and false with a nil error when
+// no refresh grant is stored at all: in both cases the refusal stands. When the store
+// holds another grant by now, or cannot be read, it removes nothing and returns
+// errTidalGrantNotCurrent.
 func (g *tidalGateway) clearRealAuthIfRefresh(refresh string) (bool, error) {
 	g.authMu.Lock()
 	defer g.authMu.Unlock()
 	a, state := g.readAuthState()
+	if state == authStoreError {
+		return false, fmt.Errorf("TIDAL auth store unreadable: %w", errTidalGrantNotCurrent)
+	}
+	if state == authStoreLoaded && a.RefreshToken != refresh && !isSyntheticTidalToken(a.RefreshToken) {
+		return false, errTidalGrantNotCurrent
+	}
 	if state != authStoreLoaded || a.RefreshToken != refresh {
 		return false, nil
 	}
@@ -461,6 +472,11 @@ func (g *tidalGateway) updateRealAuth(in tidalAuth, fillOnly bool) error {
 var (
 	errTidalAuthInvalid = errors.New("TIDAL login expired")
 	errTidalTransient   = errors.New("temporary TIDAL connection error")
+	// errTidalGrantNotCurrent: TIDAL refused a refresh grant, but by then the store holds
+	// another grant (a new pairing, or a rotation another request finished) or cannot be
+	// read. The refusal says nothing about the login in use, so the store stays as it is
+	// and the request gets the temporary 503, never the 401 that logs Engine out.
+	errTidalGrantNotCurrent = fmt.Errorf("refused TIDAL grant is not the stored login: %w", errTidalTransient)
 )
 
 const tidalRetryBackoff = 150 * time.Millisecond
@@ -713,6 +729,11 @@ func (g *tidalGateway) tokenResponse(resp *http.Response, refresh, clientID stri
 		oauthErr = parseOAuthErrorCode(b)
 		if oauthErr == "invalid_grant" && !isSyntheticTidalToken(refresh) {
 			_, err := g.clearRealAuthIfRefresh(refresh)
+			if errors.Is(err, errTidalGrantNotCurrent) {
+				// TIDAL has answered for this grant, so nothing about it is uncertain
+				// any more; only its own marker goes, the stored login is not touched.
+				g.clearUncertainIfGrant(refresh)
+			}
 			return oauthErr, false, err
 		}
 		return oauthErr, false, nil
