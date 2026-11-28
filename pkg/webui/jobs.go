@@ -8,6 +8,7 @@ import (
 	"log"
 	"math"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -1207,6 +1208,9 @@ func (j *Jobs) fromSelfHosted(ctx context.Context, t providers.Track) (*deemixcl
 	}
 	p, err := sh.DownloadTrack(ctx, ref, j.p.Deemix.DownloadDir)
 	if err != nil {
+		if t.Provider == webdavScope {
+			log.Printf("stream-sync: webdav download failed: track=%s reason=%s", path.Base(ref), classifyLogError(err))
+		}
 		return nil, err
 	}
 	return j.finishDownloadedTrack(p)

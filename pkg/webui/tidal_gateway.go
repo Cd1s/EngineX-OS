@@ -35,6 +35,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Cd1s/EngineX-OS/pkg/compat"
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
 	"github.com/google/uuid"
@@ -99,6 +100,9 @@ func sourceFailedTitle(provider string, err error) string {
 	label := providerLabels[provider]
 	if label == "" {
 		label = provider
+	}
+	if errors.Is(err, providers.ErrNotWebDAV) {
+		return label + ": not a WebDAV address (try /dav/) / 不是 WebDAV 地址（试试 /dav/）"
 	}
 	var st providers.StatusError
 	if !errors.As(err, &st) {
@@ -179,6 +183,8 @@ type tidalGateway struct {
 	idsUnknown bool
 	// ceilingFailing: the last reservation could not be saved (logged once).
 	ceilingFailing bool
+	// webdavGridFix tracks whether pre-grid-fix WebDAV IDs have been retired.
+	webdavGridFix int
 
 	rbxBrowse rbxPrefetchQueue
 
@@ -237,6 +243,8 @@ type savedTracks struct {
 	Albums []savedAlbum `json:"albums,omitempty"`
 	// Root is the NAS root (nasRootID) of its NAS rows (#335).
 	Root string `json:"nasRoot,omitempty"`
+	// WebDAVGridFix records that pre-grid-fix WebDAV gateway IDs were retired.
+	WebDAVGridFix int `json:"webdavGridFix,omitempty"`
 }
 
 const trackSaveDelay = 3 * time.Second
@@ -290,14 +298,30 @@ func (g *tidalGateway) loadTracks(root string, known bool) {
 	}
 	g.loadCeiling(tableMax) // the file is one input of the bound, never the bound (#335 round 13)
 	if err != nil {
+		if !g.idsUnknown {
+			g.webdavGridFix = 1
+		}
 		return
 	}
+	g.webdavGridFix = v.WebDAVGridFix
 	// NAS rows of another root, or of a file from before the root was recorded, are
 	// not used (#335; maintainer, 2026-11-27: browse the NAS again once).
 	stale := v.Root == "" || v.Root != root
 	if !known {
 		g.nasRoot, stale = v.Root, false
 	}
+	retirePreFixWebDAV := !g.idsUnknown && g.webdavGridFix < 1
+	var shortWebDAV map[int64]bool
+	if !g.idsUnknown && !retirePreFixWebDAV {
+		candidates := make(map[int64]int64)
+		for _, r := range v.Tracks {
+			if r.Track.Provider == webdavScope && !(stale && isNASTrackRef(trackRef{track: r.Track, session: r.Session})) {
+				candidates[r.ID] = r.Track.DurationMS
+			}
+		}
+		shortWebDAV = libraryShortAnalyzedWebDAV(engineLibraryDir(), candidates)
+	}
+	retiredWebDAV := false
 	var secrets []string // cover URLs a released file saved with the NAS's auth
 	for _, r := range v.Tracks {
 		if clean := stripTrackAuth(r.Track); clean.CoverURL != r.Track.CoverURL {
@@ -308,9 +332,16 @@ func (g *tidalGateway) loadTracks(root string, known bool) {
 		if stale && isNASTrackRef(ref) {
 			continue
 		}
+		if ref.track.Provider == webdavScope && (retirePreFixWebDAV || shortWebDAV[r.ID]) {
+			retiredWebDAV = true
+			continue
+		}
 		g.tracks[r.ID], g.ids[refKey(ref)] = ref, r.ID
 		g.seq++
 		g.trackSeen[r.ID] = g.seq
+	}
+	if retirePreFixWebDAV {
+		g.webdavGridFix = 1
 	}
 	for _, l := range v.Lists {
 		ref := playlistRef{l.Session, l.Provider, l.List, l.Guest}
@@ -330,6 +361,8 @@ func (g *tidalGateway) loadTracks(root string, known bool) {
 	}
 	if len(secrets) > 0 {
 		g.scrubTracks(path, b, secrets)
+	} else if retiredWebDAV {
+		g.saveTracks()
 	}
 }
 
@@ -384,7 +417,7 @@ func (g *tidalGateway) writeTracks() error {
 	defer g.saveMu.Unlock()
 	g.mu.Lock()
 	g.saving = false
-	v := savedTracks{Next: g.next, Root: g.nasRoot, Tracks: make([]savedRef, 0, len(g.tracks))}
+	v := savedTracks{Next: g.next, Root: g.nasRoot, WebDAVGridFix: g.webdavGridFix, Tracks: make([]savedRef, 0, len(g.tracks))}
 	for id, ref := range g.tracks {
 		v.Tracks = append(v.Tracks, savedRef{id, stripTrackAuth(ref.track), ref.session, ref.guest, ref.file, ref.drive})
 	}
@@ -1093,6 +1126,10 @@ func (g *tidalGateway) addTrack(ref trackRef) int64 {
 	if id == 0 {
 		id = g.nextID()
 		g.ids[key] = id
+	} else if ref.track.Provider == webdavScope && ref.track.DurationMS == 0 {
+		if prev, ok := g.tracks[id]; ok && prev.track.DurationMS > 0 {
+			ref.track.DurationMS = prev.track.DurationMS
+		}
 	}
 	g.scheduleSave()
 	g.tracks[id] = ref
@@ -1501,10 +1538,7 @@ func (g *tidalGateway) logPlaylistOpenFailure(r *http.Request, status int, id st
 	if ref != nil {
 		provider = ref.provider
 	}
-	errText := fmt.Sprint(err)
-	if strings.ContainsAny(errText, "\r\n\x1b") {
-		errText = fmt.Sprintf("%q", errText)
-	}
+	errText := sanitizeLogErr(err)
 	log.Printf("stream-sync: playlist open failed route=%s status=%d scope=%s playlist=%s provider=%s session=%s source_id=%s error=%s", r.URL.Path, status, g.s.scope(), id, provider, playlistOpenSession(ref), playlistOpenSourceID(ref), errText)
 }
 func (g *tidalGateway) trackJSON(id int64, t providers.Track) map[string]any {
@@ -2313,8 +2347,56 @@ func (g *tidalGateway) playable(w http.ResponseWriter, r *http.Request, raw stri
 	}
 	return id, ref, ok
 }
+func (g *tidalGateway) setWebDAVDuration(id int64, ref trackRef, durMS, fileSize int64, rawID string, sh *providers.SelfHostedProvider) trackRef {
+	if durMS <= 0 {
+		return ref
+	}
+	ref.track.DurationMS = durMS
+	key := refKey(ref)
+	g.mu.Lock()
+	if cur, ok := g.tracks[id]; ok && refKey(cur) == key {
+		cur.track.DurationMS = durMS
+		g.tracks[id] = cur
+		g.scheduleSave()
+	}
+	g.mu.Unlock()
+	if sh != nil && rawID != "" {
+		sh.CacheWebDAVDuration(rawID, durMS, fileSize)
+	}
+	return ref
+}
+
+func (g *tidalGateway) ensureWebDAVDuration(ctx context.Context, id int64, ref trackRef) trackRef {
+	if ref.track.Provider != webdavScope || ref.track.DurationMS > 0 || g.s == nil || g.s.jobs == nil {
+		return ref
+	}
+	rawID := ref.track.ID
+	if _, _, ok := rowServer(ref.track); ok {
+		_, rawID, _ = splitServerID(ref.track.ID)
+	}
+	sh := g.s.jobs.selfHostedFor(ref.track)
+	if local := g.s.jobs.FileAt(ref.track, ref.gen); local != "" {
+		if durMS := compat.AudioDurationFile(local); durMS > 0 {
+			var fileSize int64
+			if st, err := os.Stat(local); err == nil {
+				fileSize = st.Size()
+			}
+			return g.setWebDAVDuration(id, ref, durMS, fileSize, rawID, sh)
+		}
+	}
+	if sh == nil {
+		return ref
+	}
+	if durMS := sh.ProbeWebDAVDurationMS(ctx, rawID); durMS > 0 {
+		// ProbeWebDAVDurationMS already recorded both durMS and the GET Content-Range/Length size.
+		return g.setWebDAVDuration(id, ref, durMS, 0, rawID, nil)
+	}
+	return ref
+}
+
 func (g *tidalGateway) trackInfo(w http.ResponseWriter, r *http.Request) {
 	if id, ref, ok := g.lookup(w, r.PathValue("id")); ok {
+		ref = g.ensureWebDAVDuration(r.Context(), id, ref)
 		// Lists preview a catalog tempo. A track on a deck is Engine's to analyse.
 		t := ref.track
 		if t.Provider != rekordboxScope {
@@ -2381,6 +2463,10 @@ func fetchFailStatus(err error) int {
 }
 
 func (g *tidalGateway) knownCodec(w http.ResponseWriter, r *http.Request, ref trackRef) bool {
+	return g.knownCodecAt(w, r, 0, ref)
+}
+
+func (g *tidalGateway) knownCodecAt(w http.ResponseWriter, r *http.Request, id int64, ref trackRef) bool {
 	j := g.s.jobs
 	if isNASKey(trackKey(ref.track)) && ref.gen != j.NASGen() { // also for a cached file (#335)
 		fail(w, http.StatusNotFound, errNASChanged)
@@ -2393,7 +2479,20 @@ func (g *tidalGateway) knownCodec(w http.ResponseWriter, r *http.Request, ref tr
 	if g.pause != nil {
 		g.pause("codec")
 	}
-	if ref.file != "" || ref.track.Provider == "spotify" || j == nil || j.FileAt(ref.track, ref.gen) != "" {
+	if ref.file != "" || ref.track.Provider == "spotify" || j == nil {
+		return true
+	}
+	if local := j.FileAt(ref.track, ref.gen); local != "" {
+		if ref.track.Provider == webdavScope && ref.track.DurationMS == 0 {
+			if id == 0 {
+				g.mu.Lock()
+				id = g.ids[refKey(ref)]
+				g.mu.Unlock()
+			}
+			if id != 0 {
+				g.ensureWebDAVDuration(r.Context(), id, ref)
+			}
+		}
 		return true
 	}
 	// These providers can deliver different codecs regardless of the quality setting.
@@ -2405,9 +2504,28 @@ func (g *tidalGateway) knownCodec(w http.ResponseWriter, r *http.Request, ref tr
 		}
 	}
 	http.NewResponseController(w).SetWriteDeadline(time.Time{})
-	if _, err := j.FetchAt(r.Context(), ref.session, ref.track, ref.guest, ref.gen); err != nil {
+	local, err := j.FetchAt(r.Context(), ref.session, ref.track, ref.guest, ref.gen)
+	if err != nil {
 		fail(w, fetchFailStatus(err), err)
 		return false
+	}
+	if ref.track.Provider == webdavScope && ref.track.DurationMS == 0 && local != "" {
+		if id == 0 {
+			g.mu.Lock()
+			id = g.ids[refKey(ref)]
+			g.mu.Unlock()
+		}
+		if id != 0 {
+			rawID := ref.track.ID
+			if _, _, ok := rowServer(ref.track); ok {
+				_, rawID, _ = splitServerID(ref.track.ID)
+			}
+			var fileSize int64
+			if st, statErr := os.Stat(local); statErr == nil {
+				fileSize = st.Size()
+			}
+			g.setWebDAVDuration(id, ref, compat.AudioDurationFile(local), fileSize, rawID, j.selfHostedFor(ref.track))
+		}
 	}
 	return true
 }
@@ -2420,7 +2538,7 @@ func (g *tidalGateway) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		g.rbxRefreshLoad(r.Context(), id)
 	}
 	log.Printf("stream-sync: load track=%d provider=%s scope=%s step=request api=manifest", id, ref.track.Provider, g.s.scope())
-	if !g.knownCodec(w, r, ref) {
+	if !g.knownCodecAt(w, r, id, ref) {
 		return
 	}
 	address, codec := g.streamTarget(r, id, ref)
@@ -2448,7 +2566,7 @@ func (g *tidalGateway) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	respond(w, map[string]any{"trackId": id, "assetPresentation": "FULL", "audioMode": "STEREO", "audioQuality": "LOSSLESS", "manifestMimeType": "application/vnd.tidal.bts", "manifestHash": "", "manifest": base64.StdEncoding.EncodeToString(manifest), "albumReplayGain": 0, "albumPeakAmplitude": 1, "trackReplayGain": 0, "trackPeakAmplitude": 1})
 }
 func (g *tidalGateway) streamURL(w http.ResponseWriter, r *http.Request) {
-	if id, ref, ok := g.playable(w, r, r.PathValue("id")); ok && g.knownCodec(w, r, ref) {
+	if id, ref, ok := g.playable(w, r, r.PathValue("id")); ok && g.knownCodecAt(w, r, id, ref) {
 		address, codec := g.streamTarget(r, id, ref)
 		if ref.file == "" && ref.track.Provider != rekordboxScope && ref.track.Provider != localProvider && g.s.jobs != nil {
 			if p := g.s.jobs.FileAt(ref.track, ref.gen); p != "" {

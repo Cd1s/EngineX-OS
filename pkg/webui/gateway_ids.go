@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
 )
 
 // Gateway track IDs never name two recordings (#335 rounds 9-13).
@@ -133,10 +135,7 @@ func (g *tidalGateway) loadCeiling(tableMax int64) {
 		copies[i] = n
 	}
 	g.next = max(g.next, tableMax, slices.Max(copies))
-	in := idsInUse{library: idFloorLibrary, cache: rbxAnalysisDir}
-	if in.library == "" {
-		in.library = filepath.Join(shadowDataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library/Database2")
-	}
+	in := idsInUse{library: engineLibraryDir(), cache: rbxAnalysisDir}
 	floor, err := in.floor(g.next)
 	if err != nil {
 		g.idsUnknown = true
@@ -161,6 +160,25 @@ func (g *tidalGateway) setBound(bound int64, copies []int64) {
 	log.Printf("stream-sync: gateway ID ceiling set from the IDs in use: new track IDs start above %d", bound)
 }
 
+// retireWebDAVLocked removes all WebDAV rows (when only == nil) or only the IDs in
+// only from g.tracks, g.ids, and g.trackSeen. Caller holds g.mu.
+func (g *tidalGateway) retireWebDAVLocked(only map[int64]bool) bool {
+	retired := false
+	for id, ref := range g.tracks {
+		if ref.track.Provider != webdavScope {
+			continue
+		}
+		if only != nil && !only[id] {
+			continue
+		}
+		delete(g.ids, refKey(ref))
+		delete(g.tracks, id)
+		delete(g.trackSeen, id)
+		retired = true
+	}
+	return retired
+}
+
 // retryBound reads the IDs in use again, after wait and then at growing intervals, until
 // they can be read or the server closes: only then are new IDs handed out (#335 round
 // 13: every start needs them, so a library that is busy for a moment must not cost the
@@ -178,7 +196,31 @@ func (g *tidalGateway) retryBound(in idsInUse, copies []int64, wait time.Duratio
 		if floor, err := in.floor(next); err == nil {
 			g.mu.Lock()
 			g.setBound(max(floor, g.next), copies)
+			needRetireAll := g.webdavGridFix < 1
+			var candidates map[int64]int64
+			retired := false
+			if needRetireAll {
+				g.webdavGridFix = 1
+				retired = g.retireWebDAVLocked(nil)
+			} else {
+				candidates = make(map[int64]int64)
+				for id, ref := range g.tracks {
+					if ref.track.Provider == webdavScope {
+						candidates[id] = ref.track.DurationMS
+					}
+				}
+			}
 			g.mu.Unlock()
+			if !needRetireAll && len(candidates) > 0 {
+				if short := libraryShortAnalyzedWebDAV(in.library, candidates); len(short) > 0 {
+					g.mu.Lock()
+					retired = g.retireWebDAVLocked(short)
+					g.mu.Unlock()
+				}
+			}
+			if retired {
+				g.saveTracks()
+			}
 			return
 		}
 	}
@@ -248,6 +290,88 @@ func (in idsInUse) floor(least int64) (int64, error) {
 // deck's own, under shadowDataRoot. Only tests set it. It is read at start-up only
 // (loadCeiling), never by background work.
 var idFloorLibrary string
+
+func engineLibraryDir() string {
+	if idFloorLibrary != "" {
+		return idFloorLibrary
+	}
+	return filepath.Join(shadowDataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library/Database2")
+}
+
+// libraryShortAnalyzedWebDAV scans Engine's stm.db read-only and returns candidate
+// WebDAV gateway IDs whose existing analysed row shows duration or PerformanceData
+// shorter than 50% of the candidate track's expected duration. When Track.length is
+// missing (NULL or <= 0), only rows with PerformanceData < 50% are retired.
+// stm.db is never written; callers retire matching gateway IDs so the next load gets a
+// fresh ID and a fresh OfflineAnalyzer run.
+func libraryShortAnalyzedWebDAV(libDir string, candidates map[int64]int64) map[int64]bool {
+	if len(candidates) == 0 || libDir == "" {
+		return nil
+	}
+	file := filepath.Join(libDir, "stm.db")
+	st, err := os.Stat(file)
+	if err != nil || !st.Mode().IsRegular() {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: file}).String()+"?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(2000)")
+	if err != nil {
+		return nil
+	}
+	defer db.Close()
+
+	var cols int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('Track') WHERE name IN ('uri','length','isAnalyzed')`).Scan(&cols); err != nil || cols < 3 {
+		return nil
+	}
+	var perfCols int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('PerformanceData') WHERE name IN ('trackId','trackData','beatData')`).Scan(&perfCols); err != nil || perfCols < 3 {
+		return nil
+	}
+	rows, err := db.QueryContext(ctx, `SELECT t.uri, t.length, p.trackData, p.beatData FROM Track t LEFT JOIN PerformanceData p ON p.trackId = t.id WHERE t.uri LIKE 'streaming://TIDAL/Track/%' AND IFNULL(t.isAnalyzed, 0) = 1`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+
+	stale := map[int64]bool{}
+	for rows.Next() {
+		var uri string
+		var length sql.NullInt64
+		var trackBlob, beatBlob []byte
+		if err := rows.Scan(&uri, &length, &trackBlob, &beatBlob); err != nil {
+			continue
+		}
+		if len(uri) <= len(streamingTrackURI) || !strings.EqualFold(uri[:len(streamingTrackURI)], streamingTrackURI) {
+			continue
+		}
+		id, err := strconv.ParseInt(path.Base(uri[len(streamingTrackURI):]), 10, 64)
+		if err != nil {
+			continue
+		}
+		expectedMS, ok := candidates[id]
+		if !ok || expectedMS < 10000 {
+			continue
+		}
+		expectedSec := float64(expectedMS) / 1000.0
+		trackSec, beatSec := enginedb.AnalyzedDurationSeconds(trackBlob, beatBlob)
+		analyzedSec := trackSec
+		if analyzedSec == 0 {
+			analyzedSec = beatSec
+		}
+		if length.Valid && length.Int64 > 0 {
+			if float64(length.Int64) < expectedSec*0.50 || (analyzedSec > 0 && analyzedSec < expectedSec*0.50) {
+				stale[id] = true
+			}
+			continue
+		}
+		if analyzedSec > 0 && analyzedSec < expectedSec*0.50 {
+			stale[id] = true
+		}
+	}
+	return stale
+}
 
 const streamingTrackURI = "streaming://TIDAL/Track/"
 

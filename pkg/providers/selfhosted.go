@@ -34,15 +34,20 @@ type NASConfig struct {
 }
 
 type SelfHostedProvider struct {
-	cfg          NASConfig
-	client       *http.Client
-	mu           sync.RWMutex
-	webdavCache  map[string]Track  // href/ID -> Track
-	webdavKeys   []string          // FIFO eviction queue
-	plexPartMap  map[string]string // ratingKey -> Part.key or Part.key -> Part.key
-	plexPartKeys []string          // FIFO eviction queue
-	maxCache     int               // max entries for webdavCache and plexPartMap (<=0 uses defaultMaxCache)
+	cfg            NASConfig
+	client         *http.Client
+	mu             sync.RWMutex
+	webdavCache    map[string]Track           // href/ID -> Track
+	webdavKeys     []string                   // FIFO eviction queue
+	webdavDurCache map[string]webdavCachedDur // href/ID -> header-probed duration
+	webdavDurKeys  []string                   // FIFO eviction queue
+	plexPartMap    map[string]string          // ratingKey -> Part.key or Part.key -> Part.key
+	plexPartKeys   []string                   // FIFO eviction queue
+	maxCache       int                        // max entries for webdavCache and plexPartMap (<=0 uses defaultMaxCache)
 }
+
+// ErrNotWebDAV reports that an HTTP server returned HTML or non-DAV markup instead of a WebDAV multistatus response.
+var ErrNotWebDAV = errors.New("webdav: address is not a WebDAV server")
 
 // NewSelfHostedProvider is a provider for the NAS cfg names. Every request it makes
 // carries the NAS's credentials (Subsonic's in the query, Plex's token header, WebDAV's
@@ -51,12 +56,18 @@ type SelfHostedProvider struct {
 // did not configure (#335).
 func NewSelfHostedProvider(cfg NASConfig, c *http.Client) *SelfHostedProvider {
 	return &SelfHostedProvider{
-		cfg:         cfg,
-		client:      LockRedirects(c),
-		webdavCache: make(map[string]Track),
-		plexPartMap: make(map[string]string),
-		maxCache:    defaultMaxCache,
+		cfg:            cfg,
+		client:         LockRedirects(c),
+		webdavCache:    make(map[string]Track),
+		webdavDurCache: make(map[string]webdavCachedDur),
+		plexPartMap:    make(map[string]string),
+		maxCache:       defaultMaxCache,
 	}
+}
+
+// RedactURLError strips query parameters, fragments, and userinfo from any *url.Error URL in err.
+func RedactURLError(err error) error {
+	return redactURLError(err)
 }
 
 func (p *SelfHostedProvider) Config() NASConfig {
@@ -326,23 +337,116 @@ func validateBaseURL(proto, raw string) (*url.URL, error) {
 	return u, nil
 }
 
+// sanitizeRawURLs scrubs embedded http(s)/smb URLs (stripping userinfo, queries, fragments)
+// from arbitrary error text so transport/parse errors never expose credentials or signed tokens.
+func sanitizeRawURLs(s string) string {
+	var b strings.Builder
+	i := 0
+	for i < len(s) {
+		idx := -1
+		for _, scheme := range []string{"https://", "http://", "smb://"} {
+			if j := strings.Index(s[i:], scheme); j >= 0 && (idx < 0 || j < idx) {
+				idx = j
+			}
+		}
+		if idx < 0 {
+			b.WriteString(s[i:])
+			break
+		}
+		b.WriteString(s[i : i+idx])
+		rest := s[i+idx:]
+		end := -1
+		if i+idx > 0 && (s[i+idx-1] == '"' || s[i+idx-1] == '\'') {
+			q := s[i+idx-1]
+			if k := strings.IndexByte(rest, q); k >= 0 {
+				end = k
+			}
+		}
+		if end < 0 {
+			end = strings.IndexAny(rest, " \t\r\n\"'<>[]()")
+		}
+		if end < 0 {
+			end = len(rest)
+		}
+		raw := rest[:end]
+		if parsed, err := url.Parse(raw); err == nil && parsed.Host != "" && parsed.Opaque == "" && !strings.ContainsAny(raw, " \t\r\n") {
+			b.WriteString((&url.URL{Scheme: parsed.Scheme, Host: parsed.Host, Path: parsed.Path}).String())
+		} else {
+			b.WriteString("<redacted>")
+		}
+		i += idx + end
+	}
+	return b.String()
+}
+
+type redactedWrapErr struct {
+	msg   string
+	inner error
+}
+
+func (e *redactedWrapErr) Error() string { return e.msg }
+func (e *redactedWrapErr) Unwrap() error { return e.inner }
+
 // redactURLError strips query parameters, fragments, and userinfo from any
-// *url.Error URL so transport errors never leak Subsonic/Plex/WebDAV credentials.
+// *url.Error URL and nested error text so transport errors never leak credentials.
 func redactURLError(err error) error {
+	if err == nil {
+		return nil
+	}
 	var ue *url.Error
 	for cur := err; errors.As(cur, &ue); cur = ue.Err {
-		if ue.URL == "" {
-			continue
+		if ue.URL != "" {
+			if parsed, perr := url.Parse(ue.URL); perr == nil && !strings.ContainsAny(ue.URL, " \t\r\n") {
+				ue.URL = (&url.URL{
+					Scheme: parsed.Scheme,
+					Host:   parsed.Host,
+					Path:   parsed.Path,
+				}).String()
+			} else {
+				ue.URL = "<redacted>"
+			}
 		}
-		if parsed, perr := url.Parse(ue.URL); perr == nil {
-			ue.URL = (&url.URL{
-				Scheme: parsed.Scheme,
-				Host:   parsed.Host,
-				Path:   parsed.Path,
-			}).String()
-		} else {
-			ue.URL = "<redacted>"
+		if ue.Err != nil {
+			ue.Err = redactNestedErr(ue.Err)
 		}
+	}
+	if raw := err.Error(); strings.Contains(raw, "://") || strings.Contains(raw, "@") || strings.Contains(raw, "?") || strings.Contains(raw, "Location header") {
+		if ue == nil {
+			if cleaned := redactNestedErr(err); cleaned != nil {
+				return cleaned
+			}
+		}
+		clean := sanitizeRawURLs(raw)
+		if clean != raw {
+			return &redactedWrapErr{msg: clean, inner: err}
+		}
+	}
+	return err
+}
+
+func redactNestedErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	var nestedUE *url.Error
+	if errors.As(err, &nestedUE) {
+		return redactURLError(err)
+	}
+	raw := err.Error()
+	if strings.Contains(raw, "Location header") {
+		return errors.New("invalid redirect location")
+	}
+	var escErr url.EscapeError
+	var hostErr url.InvalidHostError
+	if errors.As(err, &escErr) || errors.As(err, &hostErr) {
+		return errors.New("invalid URL")
+	}
+	if strings.Contains(raw, "parse \"") || strings.Contains(raw, "://") || strings.Contains(raw, "@") || strings.Contains(raw, "?") {
+		clean := sanitizeRawURLs(raw)
+		if strings.Contains(raw, "parse \"") || clean == raw {
+			return errors.New("invalid URL")
+		}
+		return &redactedWrapErr{msg: clean, inner: err}
 	}
 	return err
 }
@@ -605,7 +709,16 @@ func (p *SelfHostedProvider) setWebDAVAuth(req *http.Request) {
 	}
 }
 
-func (p *SelfHostedProvider) webdavPropfind(ctx context.Context, targetURL string) ([]davResponse, error) {
+// WebDAVProbeResult classifies a WebDAV endpoint probe during server save.
+type WebDAVProbeResult int
+
+const (
+	WebDAVProbeUnreachable WebDAVProbeResult = iota
+	WebDAVProbeOK
+	WebDAVProbeWebPage
+)
+
+func (p *SelfHostedProvider) webdavPropfindResponse(ctx context.Context, targetURL string) (*http.Response, error) {
 	if _, err := validateBaseURL("webdav", targetURL); err != nil {
 		return nil, err
 	}
@@ -629,21 +742,92 @@ func (p *SelfHostedProvider) webdavPropfind(ctx context.Context, targetURL strin
 	if err != nil {
 		return nil, fmt.Errorf("webdav: propfind %w", redactURLError(err))
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("webdav: propfind HTTP %d", resp.StatusCode)
-	}
+	return resp, nil
+}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+func isHTMLContentType(ct string) bool {
+	if ct == "" {
+		return false
+	}
+	mediaType, _, err := mime.ParseMediaType(ct)
+	if err != nil {
+		mediaType = strings.ToLower(strings.TrimSpace(strings.Split(ct, ";")[0]))
+	}
+	return mediaType == "text/html" || mediaType == "application/xhtml+xml"
+}
+
+func parseDavMultistatus(statusCode int, contentType string, r io.Reader) ([]davResponse, bool, error) {
+	if statusCode != http.StatusMultiStatus && isHTMLContentType(contentType) {
+		_, _ = io.Copy(io.Discard, io.LimitReader(r, 4<<10))
+		return nil, true, ErrNotWebDAV
+	}
+	body, err := io.ReadAll(io.LimitReader(r, 16<<20))
+	if err != nil {
+		return nil, false, redactURLError(err)
+	}
+	var multi davMultistatus
+	if err := xml.Unmarshal(body, &multi); err != nil || multi.XMLName.Local != "multistatus" || !strings.EqualFold(multi.XMLName.Space, "DAV:") {
+		return nil, statusCode >= 200 && statusCode < 300, ErrNotWebDAV
+	}
+	return multi.Responses, false, nil
+}
+
+func (p *SelfHostedProvider) webdavPropfind(ctx context.Context, targetURL string) ([]davResponse, error) {
+	resp, err := p.webdavPropfindResponse(ctx, targetURL)
 	if err != nil {
 		return nil, err
 	}
-
-	var multi davMultistatus
-	if err := xml.Unmarshal(body, &multi); err != nil {
-		return nil, fmt.Errorf("webdav: invalid XML: %w", err)
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		return nil, fmt.Errorf("%w (HTTP %d)", ErrNotWebDAV, resp.StatusCode)
 	}
-	return multi.Responses, nil
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("webdav: propfind HTTP %d", resp.StatusCode)
+	}
+	responses, _, err := parseDavMultistatus(resp.StatusCode, resp.Header.Get("Content-Type"), resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	return responses, nil
+}
+
+// ProbeWebDAV probes the configured WebDAV URL with Depth 1 PROPFIND (origin-locked).
+func (p *SelfHostedProvider) ProbeWebDAV(ctx context.Context) WebDAVProbeResult {
+	resp, err := p.webdavPropfindResponse(ctx, p.cfg.URL)
+	if err != nil {
+		return WebDAVProbeUnreachable
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		return WebDAVProbeWebPage
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return WebDAVProbeUnreachable
+	}
+	_, isWebPage, err := parseDavMultistatus(resp.StatusCode, resp.Header.Get("Content-Type"), resp.Body)
+	if err == nil {
+		return WebDAVProbeOK
+	}
+	if isWebPage {
+		return WebDAVProbeWebPage
+	}
+	return WebDAVProbeUnreachable
+}
+
+// ProbeWebDAVStrict207 probes the configured WebDAV URL and returns true only for a valid 207 Multi-Status DAV reply.
+func (p *SelfHostedProvider) ProbeWebDAVStrict207(ctx context.Context) bool {
+	resp, err := p.webdavPropfindResponse(ctx, p.cfg.URL)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusMultiStatus {
+		return false
+	}
+	_, _, err = parseDavMultistatus(resp.StatusCode, resp.Header.Get("Content-Type"), resp.Body)
+	return err == nil
 }
 
 func isDavCollection(resp davResponse) bool {
@@ -796,23 +980,23 @@ func resolveWebDAVURL(baseRaw, ref string) (*url.URL, error) {
 	return refU, nil
 }
 
-func (p *SelfHostedProvider) webdavPlaylistTracks(ctx context.Context, playlistID string) ([]Track, error) {
+func (p *SelfHostedProvider) webdavListTracks(ctx context.Context, playlistID string) ([]Track, map[string]int64, error) {
 	targetURL := p.cfg.URL
 	if playlistID != "" && playlistID != "root" {
 		subU, err := resolveWebDAVURL(p.cfg.URL, playlistID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		targetURL = subU.String()
 	} else {
 		if _, err := validateBaseURL("webdav", p.cfg.URL); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 
 	responses, err := p.webdavPropfind(ctx, targetURL)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	parsedTarget, _ := url.Parse(targetURL)
@@ -822,6 +1006,7 @@ func (p *SelfHostedProvider) webdavPlaylistTracks(ctx context.Context, playlistI
 	}
 
 	var tracks []Track
+	sizes := make(map[string]int64)
 	for _, resp := range responses {
 		parsedHref, err := url.Parse(resp.Href)
 		if err != nil {
@@ -841,10 +1026,22 @@ func (p *SelfHostedProvider) webdavPlaylistTracks(ctx context.Context, playlistI
 		ext := strings.ToLower(filepath.Ext(parsedHref.Path))
 		if webdavAudioExts[ext] {
 			t := p.davResponseToTrack(resp, playlistID)
+			if prop := getDavProp(resp); prop.ContentLength > 0 {
+				sizes[t.ID] = prop.ContentLength
+			}
 			p.cacheWebDAVTrack(t)
 			tracks = append(tracks, t)
 		}
 	}
+	return tracks, sizes, nil
+}
+
+func (p *SelfHostedProvider) webdavPlaylistTracks(ctx context.Context, playlistID string) ([]Track, error) {
+	tracks, sizes, err := p.webdavListTracks(ctx, playlistID)
+	if err != nil {
+		return nil, err
+	}
+	p.webdavProbeTrackDurations(ctx, tracks, sizes)
 	return tracks, nil
 }
 
@@ -856,9 +1053,9 @@ func (p *SelfHostedProvider) webdavSearch(ctx context.Context, query string) ([]
 	cachedCount := len(p.webdavCache)
 	p.mu.RUnlock()
 
-	// If cache is empty, prime it with root tracks
+	// If cache is empty, prime it with root tracks (no extra range probes during search).
 	if cachedCount == 0 {
-		_, _ = p.webdavPlaylistTracks(ctx, "root")
+		_, _, _ = p.webdavListTracks(ctx, "root")
 	}
 
 	return p.filenameSearch(query), nil
@@ -883,6 +1080,10 @@ func (p *SelfHostedProvider) filenameSearch(query string) []Track {
 // the NAS client's dialer still refuses the addresses it refuses for every request.
 func (p *SelfHostedProvider) webdavSignedDownload(ctx context.Context, redirect *http.Response) (*http.Response, error) {
 	loc, err := redirect.Location()
+	if redirect.Body != nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(redirect.Body, 4<<10))
+		redirect.Body.Close()
+	}
 	if err != nil || (loc.Scheme != "http" && loc.Scheme != "https") || loc.Host == "" || loc.User != nil {
 		return nil, errors.New("webdav: download redirect has no usable address")
 	}
@@ -890,7 +1091,13 @@ func (p *SelfHostedProvider) webdavSignedDownload(ctx context.Context, redirect 
 	if err != nil {
 		return nil, redactURLError(err)
 	}
-	return p.httpClient().Do(req)
+	c := *p.httpClient()
+	c.Jar = nil
+	resp, err := c.Do(req)
+	if err != nil {
+		return nil, redactURLError(err)
+	}
+	return resp, nil
 }
 
 func (p *SelfHostedProvider) webdavDownloadTrack(ctx context.Context, trackID, destDir string) (string, error) {
@@ -928,7 +1135,11 @@ func (p *SelfHostedProvider) webdavDownloadTrack(ctx context.Context, trackID, d
 		}
 	}
 	filename := nasCacheFilename(targetU, targetU.Path+"\x00"+targetU.RawQuery, ext)
-	return saveStreamToFile(destDir, filename, resp.Body)
+	saved, err := saveStreamToFile(destDir, filename, resp.Body)
+	if err != nil {
+		return "", fmt.Errorf("webdav: download %w", redactURLError(err))
+	}
+	return saved, nil
 }
 
 // ----------------------------------------------------------------------------
