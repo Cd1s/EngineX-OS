@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -355,6 +356,13 @@ func TestShadowStreamedRowOnSelectedDriveServesPerf(t *testing.T) {
 	if n := s.shadow.deckEncodeCount.Load() - before; n != 0 {
 		t.Fatalf("perfGen re-encoded %d times for an unchanged library set, want 0", n)
 	}
+	lookups := s.shadow.streamLookups.Load()
+	for i := 0; i < 5; i++ {
+		s.perfGen(context.Background(), d)
+	}
+	if n := s.shadow.streamLookups.Load() - lookups; n != 0 {
+		t.Fatalf("perfGen ran %d SQLite lookups for an unchanged library set, want 0", n)
+	}
 	// An older row for the same track left in stm.db (played earlier with a Link source selected) never wins over the
 	// stick's: the stm.db file appearing changes the library set, so the copy's next request reads the rows again.
 	writeLib(stm, uri, 900, 1000)
@@ -465,6 +473,13 @@ func TestShadowStreamedReloadAfterRowDroppedServesPerf(t *testing.T) {
 	if w := perf("replaced"); w.Code != http.StatusNotFound {
 		t.Fatalf("a different download under the same id: %d %q, want 404", w.Code, w.Body.String())
 	}
+	if err := os.WriteFile(audio, []byte("ID3 AUDIO"), 0o600); err != nil { // the first file's size, other bytes
+		t.Fatal(err)
+	}
+	load("same-size", uri, 2*shadowStreamAnalysisWait)
+	if w := perf("same-size"); w.Code != http.StatusNotFound {
+		t.Fatalf("another download of the same size under the same id: %d %q, want 404", w.Code, w.Body.String())
+	}
 	// A streamed track a minute into its analysis is still analysing (503), not missing (404): the copy keeps waiting.
 	load("analysing", "streaming://TIDAL/Track/427401371", time.Minute)
 	if w := perf("analysing"); w.Code != http.StatusServiceUnavailable {
@@ -554,5 +569,173 @@ func TestShadowCopyReadsSourceStreamedRowFromOwnLibrary(t *testing.T) {
 	p.Title, p.StreamURI = "Azu Tiwaline - Medium Time", ""
 	if _, err := s.peerAnalysisPair(context.Background(), perfURL, p); !errors.Is(err, errAnalysisUnavailable) {
 		t.Fatalf("no stream ID: %v, want the source's 404", err)
+	}
+}
+
+// Review 2026-11-29: the source tries every stored row newest first and skips one covering under half the track (the
+// duration-0 WebDAV bug stored grids of 48 to 112 s).
+func TestShadowStreamedRowMustCoverTheTrack(t *testing.T) {
+	dataRoot, mediaRoot := t.TempDir(), t.TempDir()
+	const sha = "614fea745ebf7dfe0eea7b34c2193fb6d2317e2c"
+	const uri = "streaming://TIDAL/Track/390326838"
+	audio := filepath.Join(dataRoot, "downloads", "TIDAL", sha+".mp3")
+	if err := os.MkdirAll(filepath.Dir(audio), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(audio, []byte("ID3 audio"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stick := filepath.Join(mediaRoot, "KDATA KF328", "Engine Library", "Database2", "m.db")
+	writeStreamLib(t, stick, sha, uri, 250, 2000) // the fixture analyses 4 s
+	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	s.shadow.dataRoot, s.shadow.mediaRoot = dataRoot, mediaRoot
+	perf := func(key string, durationMS float64) int {
+		s.shadow.mu.Lock()
+		s.shadow.own = []deckState{{Deck: 2, Key: key, Path: audio, streamURI: uri, DurationMS: durationMS, loadedAt: time.Now().Add(-2 * shadowStreamAnalysisWait)}}
+		s.shadow.mu.Unlock()
+		req := httptest.NewRequest("GET", "/peer/decks/2/perf?key="+key+"&format=native", nil)
+		req.SetPathValue("n", "2")
+		w := httptest.NewRecorder()
+		s.peerPerfGet(w, req)
+		return w.Code
+	}
+	if code := perf("four-minutes", 240000); code != http.StatusNotFound {
+		t.Fatalf("a 4 s analysis of a 4 min track: %d, want 404", code)
+	}
+	if code := perf("four-seconds", 4000); code != http.StatusOK {
+		t.Fatalf("a 4 s analysis of a 4 s track: %d, want 200", code)
+	}
+}
+
+// Review 2026-11-29: the copy matches the title and reads the very row it matched. A newer row of another player's
+// track under the same ID, in another library or as an incomplete row, never hides the source's row; no title, no
+// fallback.
+func TestShadowCopyStreamedRowNeedsItsTitle(t *testing.T) {
+	dataRoot, mediaRoot := t.TempDir(), t.TempDir()
+	const uri = "streaming://TIDAL/Track/427401372"
+	const title = "Azu Tiwaline - Medium Time"
+	stick := filepath.Join(mediaRoot, "KDATA KF328", "Engine Library", "Database2", "m.db")
+	writeStreamLib(t, stick, "7e5595e4d16838776a7143b800e1e6c51ee22046", uri, 250, 2000)
+	execLib(t, stick, `UPDATE Track SET title = ?`, title)
+	want, wantEXPF, _, err := dbPerfPairByCol(context.Background(), stick, "uri", uri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A newer incomplete row with the same title on the stick, and a newer complete row of another track in stm.db.
+	execLib(t, stick, `INSERT INTO Track(path, filename, uri, title, lastEditTime) VALUES('x', 'x', ?, ?, 9000)`, uri, title)
+	stm := filepath.Join(dataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library/Database2/stm.db")
+	writeStreamLib(t, stm, "aaaa", uri, 900, 5000)
+	execLib(t, stm, `UPDATE Track SET title = 'Someone Else - Another Track'`)
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "not analysed", http.StatusNotFound)
+	}))
+	defer source.Close()
+	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	s.shadow.dataRoot, s.shadow.mediaRoot = dataRoot, mediaRoot
+	perfURL := source.URL + "/peer/decks/1/perf?key=k"
+	p := peerDeck{deckState: deckState{Deck: 1, Key: "k", Title: title, StreamURI: uri}}
+	pair, err := s.peerAnalysisPair(context.Background(), perfURL, p)
+	if err != nil || !bytes.Equal(pair.expf, wantEXPF) {
+		t.Fatalf("the source's row under newer rows of the same ID: %v (%d EXPF bytes), want the stick's complete row", err, len(pair.expf))
+	}
+	if shadowIsPlayerBoard() && !bytes.Equal(pair.native, want) {
+		t.Fatalf("native analysis: %d bytes, want the stick row's %d", len(pair.native), len(want))
+	}
+	p.Title = ""
+	if _, err := s.peerAnalysisPair(context.Background(), perfURL, p); !errors.Is(err, errAnalysisUnavailable) {
+		t.Fatalf("a peer deck without a title: %v, want the source's 404", err)
+	}
+}
+
+// Review 2026-11-29: a grid refresh never takes this deck's own row. A source failing for a moment must not leave the
+// advertised grid generation recorded as applied (in-place grid update, ee936389).
+func TestShadowGridRefreshIgnoresOwnLibrary(t *testing.T) {
+	dataRoot, mediaRoot := t.TempDir(), t.TempDir()
+	const uri = "streaming://TIDAL/Track/427401372"
+	const title = "Azu Tiwaline - Medium Time"
+	stick := filepath.Join(mediaRoot, "KDATA KF328", "Engine Library", "Database2", "m.db")
+	writeStreamLib(t, stick, "7e5595e4d16838776a7143b800e1e6c51ee22046", uri, 250, 2000)
+	execLib(t, stick, `UPDATE Track SET title = ?`, title)
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "not analysed", http.StatusNotFound)
+	}))
+	defer source.Close()
+	u, _ := url.Parse(source.URL)
+	port, _ := strconv.Atoi(u.Port())
+	s := New(Config{UIDir: filepath.Join(t.TempDir(), "ui"), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	s.shadow.dataRoot, s.shadow.mediaRoot = dataRoot, mediaRoot
+	s.shadow.peerPort = port
+	s.shadow.regridSockPath = filepath.Join(t.TempDir(), "none.sock")
+	localDir := filepath.Join(s.shadowDir(), "peer-g7")
+	if err := os.MkdirAll(localDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	local := filepath.Join(localDir, "track.mp3")
+	if err := os.WriteFile(local, []byte("ID3"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.shadow.mu.Lock()
+	s.shadow.files["peer:k7"] = local
+	s.shadow.copyTrackIDs = map[string]int64{local: 7}
+	s.shadowRefreshPeerGrid("peer:k7", peerDeck{deckState: deckState{Deck: 1, Key: "k7", GridGen: "g7", Title: title, StreamURI: uri}, ip: "127.0.0.1"}, local)
+	s.shadow.mu.Unlock()
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		s.shadow.mu.Lock()
+		busy := s.shadow.copyGridBusy["peer:k7"]
+		s.shadow.mu.Unlock()
+		if !busy {
+			break
+		}
+	}
+	s.shadow.mu.Lock()
+	applied := s.shadow.copyGridGens["peer:k7"]
+	s.shadow.mu.Unlock()
+	if _, err := os.Stat(local + ".perf.regrid"); !os.IsNotExist(err) || applied == "g7" {
+		t.Fatalf("grid refresh with the source failing: regrid file %v, applied %q; want neither", err, applied)
+	}
+}
+
+// Review 2026-11-29: a streamed copy that stopped waiting tries again once one of its own libraries changes (the
+// source's Engine stores the row on this deck's stick), and not otherwise.
+func TestShadowStreamedCopyRetriesWhenItsLibraryChanges(t *testing.T) {
+	dataRoot, mediaRoot := t.TempDir(), t.TempDir()
+	const uri = "streaming://TIDAL/Track/427401372"
+	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	s.shadow.dataRoot, s.shadow.mediaRoot = dataRoot, mediaRoot
+	old := shadowStreamLibsEvery
+	shadowStreamLibsEvery = 0
+	defer func() { shadowStreamLibsEvery = old }()
+	var calls atomic.Int32
+	fetch := func(context.Context, *shadowCopy) (string, error) {
+		calls.Add(1)
+		return "", errAnalysisUnavailable
+	}
+	run := func() {
+		s.shadow.mu.Lock()
+		s.shadowFetchFor("peer:k9", "k9", "", uri, fetch)
+		s.shadow.mu.Unlock()
+		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+			s.shadow.mu.Lock()
+			busy := s.shadow.busy["peer:k9"]
+			s.shadow.mu.Unlock()
+			if !busy {
+				return
+			}
+		}
+	}
+	run()
+	run() // stopped waiting, nothing changed: no new attempt
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("attempts before any library changed: %d, want 1", n)
+	}
+	stick := filepath.Join(mediaRoot, "KDATA KF328", "Engine Library", "Database2", "m.db")
+	writeStreamLib(t, stick, "7e5595e4d16838776a7143b800e1e6c51ee22046", uri, 250, 2000)
+	run()
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("attempts after the stick's library appeared: %d, want 2", n)
 	}
 }

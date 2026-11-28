@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -141,8 +142,7 @@ func (q *streamOverviewQueue) runOne(ctx context.Context, job streamOverviewJob)
 		log.Printf("stream-sync: stream-overview track=%d provider=%s result=skip reason=cached", job.id, job.provider)
 		return false
 	}
-	pids := engineAnalysers()
-	if waitEngineIdle(ctx, pids) != nil {
+	if waitEngineIdle(ctx) != nil {
 		return false // a newer track or shutdown
 	}
 	started := time.Now()
@@ -150,15 +150,18 @@ func (q *streamOverviewQueue) runOne(ctx context.Context, job streamOverviewJob)
 	defer cancel()
 	ctx, pause := context.WithCancelCause(ctx)
 	defer pause(nil)
-	cpu, watch := analyserCPU, streamOverviewWatch
+	cpu, watch, list := analyserCPU, streamOverviewWatch, engineAnalysers
 	go func() {
-		for last := cpu(pids); len(pids) > 0 && sleepCtx(ctx, watch) == nil; {
-			now := cpu(pids)
-			if now-last > analyserBusyTicks {
+		// The processes are listed again at every look: Engine may start or restart its analysers meanwhile.
+		pids := list()
+		for last := cpu(pids); sleepCtx(ctx, watch) == nil; {
+			next := list()
+			now := cpu(next)
+			if slices.Equal(next, pids) && now-last > analyserBusyTicks {
 				pause(errEngineAnalysing)
 				return
 			}
-			last = now
+			pids, last = next, now
 		}
 	}()
 	var ov *analyzer.OverviewPeaks
@@ -241,20 +244,22 @@ func analyserTicks(pids []int) (n int64) {
 	return n
 }
 
-// waitEngineIdle returns once pids (Engine's analysers; none off the deck) have been idle for streamOverviewQuiet.
-func waitEngineIdle(ctx context.Context, pids []int) error {
-	if len(pids) == 0 {
+// waitEngineIdle returns once Engine's analysers (none off the deck) have been idle for streamOverviewQuiet. They are
+// listed again every second, so a late or restarted analyser counts too.
+func waitEngineIdle(ctx context.Context) error {
+	if len(engineAnalysers()) == 0 {
 		return ctx.Err()
 	}
 	if err := sleepCtx(ctx, streamOverviewGrace); err != nil {
 		return err
 	}
 	for quiet := time.Duration(0); quiet < streamOverviewQuiet; {
+		pids := engineAnalysers()
 		before := analyserCPU(pids)
 		if err := sleepCtx(ctx, time.Second); err != nil {
 			return err
 		}
-		if analyserCPU(pids)-before > analyserBusyTicks {
+		if now := engineAnalysers(); !slices.Equal(now, pids) || analyserCPU(now)-before > analyserBusyTicks {
 			quiet = 0
 		} else {
 			quiet += time.Second

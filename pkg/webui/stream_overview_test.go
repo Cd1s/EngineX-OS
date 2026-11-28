@@ -209,3 +209,59 @@ func TestStreamOverviewPausesWhenEngineStartsAnalysing(t *testing.T) {
 		t.Fatalf("no sidecar after the retry: %v", err)
 	}
 }
+
+// Review 2026-11-29: an analyser that Engine starts after the decode began is seen within a look, and the decode
+// pauses.
+func TestStreamOverviewSeesALateAnalyser(t *testing.T) {
+	tmp := t.TempDir()
+	var busy atomic.Bool
+	fakeEngineAnalysers(t, 0, 0, time.Millisecond, &busy)
+	var looks atomic.Int32
+	engineAnalysers = func() []int {
+		if looks.Add(1) <= 2 { // the wait's look and the watcher's first: no analyser yet
+			return nil
+		}
+		return []int{1}
+	}
+	busy.Store(true)
+	wav := filepath.Join(tmp, "long.wav")
+	writeTestWAV(t, wav, 120)
+	q := newStreamOverviewQueue(resourceguard.New(resourceguard.Config{Disabled: true}), filepath.Join(tmp, "ov"), &sync.WaitGroup{})
+	if again := q.runOne(context.Background(), streamOverviewJob{id: 1, provider: "webdav", path: wav}); !again {
+		t.Fatal("an analyser that started during the decode was not seen; want the decode paused")
+	}
+}
+
+// Review 2026-11-29: through the queue, a paused job runs again by itself once Engine is idle and writes its sidecar.
+func TestStreamOverviewQueueRetriesAPausedJob(t *testing.T) {
+	tmp := t.TempDir()
+	var busy atomic.Bool
+	busy.Store(true)
+	fakeEngineAnalysers(t, 0, 0, time.Millisecond, &busy)
+	wav := filepath.Join(tmp, "long.wav")
+	writeTestWAV(t, wav, 60)
+	fp, err := analyzer.OverviewFileFingerprint(wav)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	q := newStreamOverviewQueue(resourceguard.New(resourceguard.Config{Disabled: true}), filepath.Join(tmp, "ov"), &wg)
+	q.enqueue(streamOverviewJob{id: 1, provider: "webdav", path: wav})
+	time.Sleep(100 * time.Millisecond)
+	if _, err := os.Stat(filepath.Join(tmp, "ov", fp+".ov")); !os.IsNotExist(err) {
+		t.Fatalf("a sidecar while Engine was analysing: %v", err)
+	}
+	busy.Store(false)
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(filepath.Join(tmp, "ov", fp+".ov")); err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	q.close()
+	wg.Wait()
+	if _, err := os.Stat(filepath.Join(tmp, "ov", fp+".ov")); err != nil {
+		t.Fatalf("the paused job never ran again after Engine went idle: %v", err)
+	}
+}
