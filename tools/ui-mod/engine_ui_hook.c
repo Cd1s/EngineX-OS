@@ -3289,8 +3289,10 @@ static size_t utf16_to_utf8(const uint16_t *s, int n, char *out, size_t cap) {
     return o;
 }
 
+static const char *oa_log_path = OA_LOG;
+
 static void oa_log(const char *what, const char *path, long us) {
-    int fd = open(OA_LOG, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+    int fd = open(oa_log_path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
     if (fd < 0) return;
     char line[PATH_MAX + 96];
     int n = snprintf(line, sizeof line, "%ld %s %ldus %s\n", (long)time(NULL), what, us, path);
@@ -3709,6 +3711,7 @@ static void oa_activate_stream_ov(void *sender, const void *meta, int signal, vo
                 return;
             }
             oa_stream_ov_ctx.accum.passthrough = 1;
+            oa_log("stream-ov-passthrough", oa_stream_ov_ctx.path, chunk->size > 0 ? (long)chunk->size : 0);
             size_t pre_len = 0;
             if (sc_stream_ov_accum_finish(&oa_stream_ov_ctx.accum, &pre_len))
                 oa_emit_raw_ov(sender, meta, oa_stream_ov_ctx.accum.raw, pre_len);
@@ -3716,9 +3719,9 @@ static void oa_activate_stream_ov(void *sender, const void *meta, int signal, vo
                    !oa_stream_ov_ctx.accum.passthrough && !oa_stream_ov_ctx.emitted &&
                    oa_stream_ov_ctx.accum.bins > 0) {
             oa_stream_ov_ctx.emitted = 1;
-            int swapped = 0, status = 0;
-            if (signal == OA_DONE && oa_stream_ov_ctx.accum.bins == SC_STREAM_OV_BINS &&
-                !__atomic_load_n((uchar *)sender + OA_STOP, __ATOMIC_ACQUIRE)) {
+            int swapped = 0, status = SC_STREAM_OV_STATUS_MISS;
+            int stop = __atomic_load_n((uchar *)sender + OA_STOP, __ATOMIC_ACQUIRE);
+            if (signal == OA_DONE && oa_stream_ov_ctx.accum.bins == SC_STREAM_OV_BINS && !stop) {
                 uchar raw[SC_STREAM_OV_RAW_LEN];
                 if (sc_stream_ov_read_raw(oa_stream_ov_ctx.path, raw, &status) &&
                     oa_emit_raw_ov(sender, meta, raw, sizeof raw)) {
@@ -3730,9 +3733,11 @@ static void oa_activate_stream_ov(void *sender, const void *meta, int signal, vo
                 size_t out_len = 0;
                 if (sc_stream_ov_accum_finish(&oa_stream_ov_ctx.accum, &out_len))
                     oa_emit_raw_ov(sender, meta, oa_stream_ov_ctx.accum.raw, out_len);
-                oa_log(oa_stream_ov_ctx.accum.bins != SC_STREAM_OV_BINS ? "stream-ov-partial" :
-                       (status < 0 ? "stream-ov-bad" : "stream-ov-miss"),
-                       oa_stream_ov_ctx.path, (long)oa_stream_ov_ctx.accum.bins);
+                const char *tag = (signal != OA_DONE || stop) ? "stream-ov-stopped" :
+                                  (oa_stream_ov_ctx.accum.bins != SC_STREAM_OV_BINS) ? "stream-ov-partial" :
+                                  (status == SC_STREAM_OV_STATUS_BAD) ? "stream-ov-bad" :
+                                  (status == SC_STREAM_OV_STATUS_NO_AUDIO) ? "stream-ov-wait" : "stream-ov-miss";
+                oa_log(tag, oa_stream_ov_ctx.path, (long)oa_stream_ov_ctx.accum.bins);
             }
         }
     }
@@ -3742,26 +3747,56 @@ static void oa_activate_stream_ov(void *sender, const void *meta, int signal, vo
 static void oa_process(void *o, const struct oa_string *path, const uchar *prefs, int overview_size) {
     if (hf_on(HF_RB_BRIDGE) && oa_replay(o, path, prefs)) return;
     int armed = 0;
-    char utf8[PATH_MAX];
-    if (hf_on(HF_GATEWAY) && oa_stream_ov_slot && prefs && !prefs[12] && path && path->size > 0 &&
-        utf16_to_utf8(path->ptr, path->size, utf8, sizeof utf8) &&
-        sc_stream_ov_download_key(utf8, sc_stream_ov_downloads)) {
+    char utf8[PATH_MAX], canon[PATH_MAX], dl_canon[PATH_MAX];
+    const char *rpath = NULL;
+    const char *dl_prefix = sc_stream_ov_downloads;
+    if (path && path->size > 0 && utf16_to_utf8(path->ptr, path->size, utf8, sizeof utf8)) {
+        rpath = oa_resolve_path(utf8, canon, sizeof canon) ? canon : utf8;
+        if (dl_prefix && oa_resolve_path(dl_prefix, dl_canon, sizeof dl_canon)) {
+            size_t dlen = strlen(dl_canon);
+            if (dlen + 1 < sizeof dl_canon && dl_canon[dlen - 1] != '/') {
+                dl_canon[dlen] = '/';
+                dl_canon[dlen + 1] = '\0';
+            }
+            dl_prefix = dl_canon;
+        }
+    }
+    const char *matched_prefix = (rpath && dl_prefix && !strncmp(rpath, dl_prefix, strlen(dl_prefix))) ? dl_prefix :
+                                 (rpath && sc_stream_ov_downloads && !strncmp(rpath, sc_stream_ov_downloads, strlen(sc_stream_ov_downloads))) ?
+                                 sc_stream_ov_downloads : NULL;
+    if (matched_prefix) {
         int is_rbx = 0;
 #if !defined(__aarch64__)
         char rbx_perf[PATH_MAX + 8];
-        if (sc_rbx_replay_path(utf8, rbx_perf, sizeof rbx_perf)) is_rbx = 1;
+        if (sc_rbx_replay_path(rpath, rbx_perf, sizeof rbx_perf)) is_rbx = 1;
 #endif
-        if (!is_rbx) {
+        if (!hf_on(HF_GATEWAY)) {
+            oa_log("stream-ov-skip-disabled", rpath, 0);
+        } else if (!oa_stream_ov_slot) {
+            oa_log("stream-ov-skip-noslot", rpath, 0);
+        } else if (!prefs || prefs[12]) {
+            oa_log("stream-ov-skip-rgb", rpath, 0);
+        } else if (!sc_stream_ov_download_key(rpath, matched_prefix)) {
+            oa_log("stream-ov-skip-ext", rpath, 0);
+        } else if (is_rbx) {
+            oa_log("stream-ov-skip-rbx", rpath, 0);
+        } else {
             oa_stream_ov_ctx.obj = o;
             oa_stream_ov_ctx.emitted = 0;
             sc_stream_ov_accum_reset(&oa_stream_ov_ctx.accum);
-            snprintf(oa_stream_ov_ctx.path, sizeof oa_stream_ov_ctx.path, "%s", utf8);
+            snprintf(oa_stream_ov_ctx.path, sizeof oa_stream_ov_ctx.path, "%s", rpath);
             oa_stream_ov_ctx.active = 1;
             armed = 1;
         }
     }
     oa_orig(o, path, prefs, overview_size);
-    if (armed) oa_stream_ov_ctx.active = 0;
+    if (armed) {
+        oa_stream_ov_ctx.active = 0;
+        if (!oa_stream_ov_ctx.emitted && !oa_stream_ov_ctx.accum.passthrough) {
+            oa_log(__atomic_load_n((uchar *)o + OA_STOP, __ATOMIC_ACQUIRE) ? "stream-ov-stopped" : "stream-ov-empty",
+                   oa_stream_ov_ctx.path, (long)oa_stream_ov_ctx.accum.bins);
+        }
+    }
 }
 
 static int oa_main_bias(struct dl_phdr_info *info, size_t size, void *out) {
@@ -4188,12 +4223,54 @@ static void rbx_fill(void *db, long long track, const char *sql, int n) {
     if (result) fprintf(stderr, "engine-ui-hook: rekordbox analysis for track %lld (%lld): %s\n", track, id, result);
 }
 
+static pthread_mutex_t stream_ov_log_mu = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+    long long track;
+    char db[256];
+    char tag[32];
+    time_t at;
+} stream_ov_log_last;
+
+// Suppresses duplicate non-swap lines from Engine's back-to-back PerformanceData
+// binds during one load, plus immediate stream-ov-db-current after a swap.
+static void stream_ov_db_log(const char *db_path, long long track, const char *tag, const char *audio_path) {
+    const char *db_safe = db_path ? db_path : "";
+    time_t now = time(NULL);
+    int log_it = !strcmp(tag, "stream-ov-db-swap");
+    pthread_mutex_lock(&stream_ov_log_mu);
+    if (!log_it) {
+        int same = stream_ov_log_last.track == track && !strcmp(stream_ov_log_last.db, db_safe) &&
+                   now >= stream_ov_log_last.at && (now - stream_ov_log_last.at) < 5;
+        int after_swap = same && !strcmp(tag, "stream-ov-db-current") &&
+                         !strcmp(stream_ov_log_last.tag, "stream-ov-db-swap");
+        int same_tag = same && !strcmp(stream_ov_log_last.tag, tag);
+        log_it = !after_swap && !same_tag;
+    }
+    if (log_it) {
+        stream_ov_log_last.track = track;
+        snprintf(stream_ov_log_last.db, sizeof stream_ov_log_last.db, "%s", db_safe);
+        snprintf(stream_ov_log_last.tag, sizeof stream_ov_log_last.tag, "%s", tag);
+        stream_ov_log_last.at = now;
+    }
+    pthread_mutex_unlock(&stream_ov_log_mu);
+    if (!log_it) return;
+    char detail[PATH_MAX + 64];
+    snprintf(detail, sizeof detail, "%s track=%lld db=%s",
+             (audio_path && *audio_path) ? audio_path : "-", track, *db_safe ? db_safe : "-");
+    oa_log(tag, detail, 0);
+}
+
 static void stream_ov_fill(void *db, long long track) {
-    struct sc_stream_ov_sqlite q = {rbx_sqlite.exec, rbx_sqlite.filename};
+    struct sc_stream_ov_sqlite q = {rbx_sqlite.exec, rbx_sqlite.filename, rbx_sqlite.db_readonly};
+    char audio[PATH_MAX] = "";
     analysis_filling = 1;
-    const char *result = sc_stream_ov_fill_track(&q, db, track);
+    const char *result = sc_stream_ov_fill_track(&q, db, track, audio, sizeof audio);
     analysis_filling = 0;
-    if (result) fprintf(stderr, "engine-ui-hook: stream overview for track %lld: %s\n", track, result);
+    if (!result) return;
+    const char *db_path = rbx_sqlite.filename ? rbx_sqlite.filename(db, "main") : "";
+    stream_ov_db_log(db_path, track, result, audio);
+    if (!strcmp(result, "stream-ov-db-swap") || !strcmp(result, "stream-ov-db-err"))
+        fprintf(stderr, "engine-ui-hook: stream overview for track %lld: %s\n", track, result);
 }
 
 static void rbs_fill(void *db, const char *main, long long track, int allow_ondemand) {
@@ -4227,10 +4304,10 @@ static int rbx_bind(void *stmt, int i, long long value) {
         const char *drive = analysis_read && sc_rbs_enabled ? sc_rbs_drive(&rbx_sqlite, rbx_statement_db(stmt)) : NULL;
         if (drive)
             rbs_fill(rbx_statement_db(stmt), drive, value, 1);
-        else if (rbx_prepare_original && analysis_read) {
+        else if (rbx_prepare_original && analysis_read)
             rbx_fill(rbx_statement_db(stmt), value, NULL, 0);
-            if (perf_read) stream_ov_fill(rbx_statement_db(stmt), value);
-        }
+        if (rbx_prepare_original && perf_read)
+            stream_ov_fill(rbx_statement_db(stmt), value);
         if (shadow_analysis_enabled && track_read)
             shadow_fill(rbx_statement_db(stmt), value);
     }
