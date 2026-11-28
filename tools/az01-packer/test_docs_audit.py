@@ -100,7 +100,23 @@ class DocsAuditBH2A10Test(unittest.TestCase):
 
 
 
-
+class ChecklistClaimScope336Test(unittest.TestCase):
+    def test_search_fields_zero_allocation_claim_is_scoped_to_the_parser_336_s23(self):
+        # Measured (batch-8 re-check): parseSearchFieldsFile allocates nothing on a repeated
+        # cache hit; the whole loadUI() around it still allocates. The row must not credit
+        # loadUI(), or settings loads in general, with zero allocations.
+        checklist = (REPO_ROOT / "docs/REGRESSION-CHECKLIST.md").read_text(encoding="utf-8")
+        rows = [
+            line
+            for line in checklist.splitlines()
+            if line.startswith("| ") and "`#336` S23" in line and "parseSearchFieldsFile" in line
+        ]
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertIn("`0` incremental parser allocations on a repeated cache hit", row)
+        self.assertNotIn("`0` heap allocations/call on repeated unchanged custom settings loads", row)
+        self.assertNotRegex(row, r"`0`[^|;()]*allocations?[^|;()]*`loadUI\(\)`")
+        self.assertRegex(row, r"`loadUI\(\)`[^|;]*still allocates")
 
 
 if __name__ == "__main__":
