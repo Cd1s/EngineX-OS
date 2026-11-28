@@ -611,6 +611,24 @@ func healLockWait(ctx context.Context) time.Duration {
 	return wait
 }
 
+// mountShortBudget is the data-only budget below which a mount lets the bounded track
+// pass run before the snapshot manifest and the changed-library check. A variable so
+// a test can take that order on any host.
+var mountShortBudget = 250 * time.Millisecond
+
+// shortBudgetCheckStart, when a test sets it, runs before the check a short budget put
+// behind the track pass.
+var shortBudgetCheckStart func()
+
+// mountCheck is what the changed-library check asks of the mount's attempt loop.
+type mountCheck int
+
+const (
+	mountCheckDone  mountCheck = iota // carry on with this attempt
+	mountCheckRetry                   // m.db was restored: start the attempt again
+	mountCheckStop                    // return the report and the error
+)
+
 func healMountContext(ctx context.Context, mount string, opts MountOptions) (Report, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -1076,20 +1094,22 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 		// data-only budgets (< 250 ms remaining), defer manifest/snapshot
 		// preparation until after the bounded resumable track pass so short
 		// passes make forward progress instead of starving before Dropbox/NFD.
+		//
+		// Putting it off never skips it (#336 S4): the same check runs after the
+		// pass, and a mount with no budget left for it is reported deferred, so a
+		// library that collapsed since its snapshot is never reported ready
+		// unchecked.
 		shortBudget := false
 		if dataOnly {
-			if dl, hasDL := ctx.Deadline(); hasDL && time.Until(dl) < 250*time.Millisecond {
+			if dl, hasDL := ctx.Deadline(); hasDL && time.Until(dl) < mountShortBudget {
 				shortBudget = true
 			}
 		}
 		preChecked := false
-		var (
-			manifest    dbSnapshotManifest
-			hasManifest bool
-			manifestErr error
-		)
-		if !shortBudget {
-			manifest, hasManifest, manifestErr = loadSnapshotManifest(mount)
+		// As the library arrived: the track pass below rolls a hot journal back.
+		pendingJournal := hasPendingJournal(path)
+		changedLibraryCheck := func() (mountCheck, error) {
+			manifest, hasManifest, manifestErr := loadSnapshotManifest(mount)
 			lastManifestLoaded = manifestErr == nil
 			lastHasManifest = hasManifest
 			lastManifest = manifest
@@ -1098,18 +1118,18 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 					_ = db.Close()
 					r.Healthy = false
 					attachRestoreMeta(&r)
-					return r, recErr
+					return mountCheckStop, recErr
 				}
 			}
-		}
-		headerUnchanged := !shortBudget && hasManifest && manifestErr == nil && manifest.Current != nil &&
-			!hasPendingJournal(path) &&
-			manifest.Current.UUID == dbUUID &&
-			manifest.Current.Size == hdrSize &&
-			manifest.Current.ChangeCounter == hdrCounter &&
-			snapshotGenFilePresent(mount, *manifest.Current)
-
-		if !shortBudget && attempt == 0 && !restored && hasManifest && manifestErr == nil && manifest.Current != nil && !headerUnchanged && ctx.Err() == nil {
+			headerUnchanged := hasManifest && manifestErr == nil && manifest.Current != nil &&
+				!pendingJournal &&
+				manifest.Current.UUID == dbUUID &&
+				manifest.Current.Size == hdrSize &&
+				manifest.Current.ChangeCounter == hdrCounter &&
+				snapshotGenFilePresent(mount, *manifest.Current)
+			if attempt != 0 || restored || !hasManifest || manifestErr != nil || manifest.Current == nil || headerUnchanged || ctx.Err() != nil {
+				return mountCheckDone, nil
+			}
 			var chk string
 			chkErr := db.QueryRowContext(ctx, "PRAGMA quick_check").Scan(&chk)
 			if chkErr == nil && chk != "ok" {
@@ -1121,24 +1141,24 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 					r.Healthy = true
 					r.BaseHealDeferred = true
 					attachRestoreMeta(&r)
-					return r, nil
+					return mountCheckStop, nil
 				}
 				if isStructuralCorruption(chkErr) {
 					if qrel, meta, ok, rerr := restoreMainSnapshot(ctx, mount, path, chkErr.Error()); rerr != nil {
 						attachRestoreMeta(&r)
-						return r, rerr
+						return mountCheckStop, rerr
 					} else if ok {
 						restored = true
 						restoreWarnings = append(restoreWarnings, fmt.Sprintf(
 							"recovered corrupt m.db from verified snapshot (%d tracks, %d playlists); damaged copy quarantined in %s",
 							meta.Tracks, meta.Playlists, qrel,
 						))
-						continue
+						return mountCheckRetry, nil
 					}
 				}
 				r.Healthy = false
 				attachRestoreMeta(&r)
-				return r, chkErr
+				return mountCheckStop, chkErr
 			}
 			preChecked = true
 			if curStats, serr := readMainDBStats(ctx, db); serr != nil {
@@ -1148,11 +1168,11 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 						r.Healthy = true
 						r.BaseHealDeferred = true
 						attachRestoreMeta(&r)
-						return r, nil
+						return mountCheckStop, nil
 					}
 					r.Healthy = false
 					attachRestoreMeta(&r)
-					return r, serr
+					return mountCheckStop, serr
 				}
 			} else {
 				cp := curStats
@@ -1166,7 +1186,7 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 						qrel, _, ok, rerr := restoreMainSnapshot(ctx, mount, path, reason)
 						if rerr != nil {
 							attachRestoreMeta(&r)
-							return r, rerr
+							return mountCheckStop, rerr
 						}
 						if ok {
 							restored = true
@@ -1174,23 +1194,31 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 								"recovered truncated m.db (%d->%d tracks, %d->0 playlists) from verified snapshot; damaged copy quarantined in %s",
 								prev.Tracks, curStats.Tracks, prev.Playlists, qrel,
 							))
-							continue
+							return mountCheckRetry, nil
 						}
 						attachRestoreMeta(&r)
-						return r, fmt.Errorf("%s (%w)", reason, errDatabaseCorrupt)
+						return mountCheckStop, fmt.Errorf("%s (%w)", reason, errDatabaseCorrupt)
 					} else if ctx.Err() != nil {
 						_ = db.Close()
 						if dataOnly && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 							r.Healthy = true
 							r.BaseHealDeferred = true
 							attachRestoreMeta(&r)
-							return r, nil
+							return mountCheckStop, nil
 						}
 						r.Healthy = false
 						attachRestoreMeta(&r)
-						return r, ctx.Err()
+						return mountCheckStop, ctx.Err()
 					}
 				}
+			}
+			return mountCheckDone, nil
+		}
+		if !shortBudget {
+			if out, cerr := changedLibraryCheck(); out == mountCheckRetry {
+				continue
+			} else if out == mountCheckStop {
+				return r, cerr
 			}
 		}
 
@@ -1404,6 +1432,34 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 			}
 			return r, nil
 		}
+		if shortBudget {
+			// The check the short budget put behind the track pass. It restores a
+			// collapsed or corrupt library exactly as it does before the pass; with
+			// no budget left for it this mount is reported deferred, not ready.
+			if shortBudgetCheckStart != nil {
+				shortBudgetCheckStart()
+			}
+			out, cerr := changedLibraryCheck()
+			if out == mountCheckRetry {
+				continue
+			}
+			if out == mountCheckStop {
+				return r, cerr
+			}
+			if ctx.Err() != nil {
+				if !enteredCanceled && errors.Is(ctx.Err(), context.Canceled) {
+					_ = db.Close()
+					r.Healthy = false
+					attachRestoreMeta(&r)
+					return r, ctx.Err()
+				}
+				closeErr := db.Close()
+				r.BaseHealDeferred = true
+				r.Healthy = closeErr == nil
+				attachRestoreMeta(&r)
+				return r, closeErr
+			}
+		}
 		pathsFixed := r.PathsNormalized
 		var resizedIDs map[int64]bool
 		dropboxFixed := r.DropboxLocalized
@@ -1456,20 +1512,6 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 		}
 		closeErr := db.Close()
 		lastDBUUID = dbUUID
-		if shortBudget && ctx.Err() == nil {
-			if m, hasM, merr := loadSnapshotManifest(mount); merr == nil {
-				lastManifestLoaded = true
-				lastHasManifest = hasM
-				lastManifest = m
-				if hasM {
-					if recErr := reconcileStaleMP3GridMarkersForSnapshot(ctx, mount, path, hdrSize, hdrCounter, dbUUID, m); recErr != nil {
-						r.Healthy = false
-						attachRestoreMeta(&r)
-						return r, recErr
-					}
-				}
-			}
-		}
 		attachRestoreMeta(&r)
 		log.Printf("dbhealer: mount %s normalized %d track paths, %d remaining", mount, r.PathsNormalized, passRes.nfdRemaining)
 		if r.DropboxLocalized > 0 || passRes.dropboxRemaining > 0 {

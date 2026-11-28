@@ -126,7 +126,10 @@ runs `--watch`, so the flag stays accepted.
   (`-7,189 B` vs base `12,157,403 B`, `787.50 ms` vs `800.30 ms`) — warm
   process `rchar`, not a physical USB timing guarantee). Tight data-only mount budgets (`< 250 ms` remaining) defer
   snapshot manifest and pre-check work past the bounded resumable NFD/Dropbox
-  track pass so short mount windows still make forward progress. Intact
+  track pass so short mount windows still make forward progress. The check is
+  put off, never skipped: after the pass the same integrity and logical-collapse
+  check runs and restores from the verified snapshot, and a mount with no budget
+  left for it is reported deferred, not ready. Intact
   unrecognized or future schemas are preserved unchanged, operational read
   errors are returned unchanged, and snapshots never overwrite a live database
   whose readable UUID differs. After a confirmed user track or playlist
