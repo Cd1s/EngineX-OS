@@ -114,43 +114,170 @@ func LoadFile(file string) (*Snapshot, error) {
 	return LoadReader(f)
 }
 
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c *ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	if len(p) > 4096 {
+		p = p[:4096]
+	}
+	return c.r.Read(p)
+}
+
 // LoadReader reads and validates an encoded snapshot from r.
 func LoadReader(r io.Reader) (*Snapshot, error) {
-	b, err := io.ReadAll(io.LimitReader(r, maxSnapshot+1))
-	if err != nil {
+	return LoadReaderContext(context.Background(), r)
+}
+
+// LoadReaderContext reads and validates an encoded snapshot from r while observing ctx cancellation.
+func LoadReaderContext(ctx context.Context, r io.Reader) (*Snapshot, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if len(b) > maxSnapshot {
-		return nil, fmt.Errorf("rbstate: snapshot larger than %d bytes", maxSnapshot)
+	const chunkSize = 64 << 10
+	var buf bytes.Buffer
+	chunk := make([]byte, chunkSize)
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		n, err := r.Read(chunk)
+		if n > 0 {
+			if buf.Len()+n > maxSnapshot {
+				return nil, fmt.Errorf("rbstate: snapshot larger than %d bytes", maxSnapshot)
+			}
+			buf.Write(chunk[:n])
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return nil, err
+		}
 	}
+	b := buf.Bytes()
 	if len(b) == 0 || b[len(b)-1] != '\n' {
 		return nil, ErrNoSnapshot
 	}
 	end := lastLine(b)
 	records, sum, ok := parseEnd(end)
 	body := b[:len(b)-len(end)-1]
-	if !ok || len(end) == 0 || crc32.ChecksumIEEE(body) != sum || !bytes.HasPrefix(body, []byte(snapshotMagic)) {
+	if !ok || len(end) == 0 || !bytes.HasPrefix(body, []byte(snapshotMagic)) {
 		return nil, ErrNoSnapshot
+	}
+	h := crc32.NewIEEE()
+	for off := 0; off < len(body); off += chunkSize {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		hi := min(off+chunkSize, len(body))
+		h.Write(body[off:hi])
+	}
+	if h.Sum32() != sum {
+		return nil, ErrNoSnapshot
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	s := &Snapshot{Tracks: map[string]*Track{}, Lists: map[string]*List{}}
 	head, rest, _ := bytes.Cut(body[:len(body)-1], []byte{'\n'})
-	if err = json.Unmarshal(head[len(snapshotMagic):], &s.Header); err != nil || s.Format != Format {
+	if err := json.Unmarshal(head[len(snapshotMagic):], &s.Header); err != nil || s.Format != Format {
 		return nil, ErrNoSnapshot
 	}
-	var rec snapshotBody
-	if err = gob.NewDecoder(bytes.NewReader(rest)).Decode(&rec); err != nil || len(rec.Lists)+len(rec.Tracks) != records {
-		return nil, ErrNoSnapshot
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	for _, l := range rec.Lists {
-		s.Lists[l.Key] = l
+	bodies, err := decodeSnapshotPayload(ctx, rest)
+	if err != nil {
+		return nil, err
 	}
-	for _, t := range rec.Tracks {
-		s.Tracks[t.Key] = t
+	decodedRecords := 0
+	for _, rec := range bodies {
+		decodedRecords += len(rec.Lists) + len(rec.Tracks)
+		for i, l := range rec.Lists {
+			if i&255 == 0 {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+			}
+			if l == nil {
+				return nil, ErrNoSnapshot
+			}
+			s.Lists[l.Key] = l
+		}
+		for i, t := range rec.Tracks {
+			if i&255 == 0 {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+			}
+			if t == nil {
+				return nil, ErrNoSnapshot
+			}
+			s.Tracks[t.Key] = t
+		}
 	}
-	if len(s.Lists)+len(s.Tracks) != records {
-		return nil, ErrNoSnapshot // an empty or repeated key
+	if decodedRecords != records || len(s.Lists)+len(s.Tracks) != records {
+		return nil, ErrNoSnapshot // an empty, mismatched, or repeated key
 	}
 	return s, nil
+}
+
+func decodeSnapshotPayload(ctx context.Context, rest []byte) ([]snapshotBody, error) {
+	if ctx.Done() == nil {
+		return decodeSnapshotBodies(ctx, rest)
+	}
+	type decodeResult struct {
+		bodies []snapshotBody
+		err    error
+	}
+	ch := make(chan decodeResult, 1)
+	go func() {
+		bodies, err := decodeSnapshotBodies(ctx, rest)
+		ch <- decodeResult{bodies: bodies, err: err}
+	}()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return res.bodies, res.err
+	}
+}
+
+func decodeSnapshotBodies(ctx context.Context, rest []byte) ([]snapshotBody, error) {
+	dec := gob.NewDecoder(&ctxReader{ctx: ctx, r: bytes.NewReader(rest)})
+	var bodies []snapshotBody
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var rec snapshotBody
+		if err := dec.Decode(&rec); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
+			return nil, ErrNoSnapshot
+		}
+		bodies = append(bodies, rec)
+	}
+	if len(bodies) == 0 {
+		return nil, ErrNoSnapshot
+	}
+	return bodies, nil
 }
 
 // Encode is the snapshot as Save writes it.

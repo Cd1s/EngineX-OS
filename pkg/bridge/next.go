@@ -114,7 +114,8 @@ func nextIdentity(ctx context.Context, mount, file string) (uuid string, commit 
 
 // discardNext removes a next library that cannot be gone on with, and its state on the deck.
 func discardNext(dir, uuid string) {
-	for _, name := range []string{rbstate.SwapName, rbstate.BrowseSwapName, nextDB, nextDB + "-journal", nextDB + "-wal", nextDB + "-shm"} {
+	for _, name := range []string{rbstate.SwapName, rbstate.BrowseSwapName, rbstate.SwapName + jobDraft, rbstate.BrowseSwapName + jobDraft,
+		nextDB, nextDB + "-journal", nextDB + "-wal", nextDB + "-shm"} {
 		if err := rbstate.RemoveFile(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			log.Printf("rb-bridge: %s not removed: %v", name, err)
 		}
@@ -224,8 +225,17 @@ func (n *nextBuild) build(drop, ready bool) error {
 		return err
 	}
 	live, next, swap := filepath.Join(n.dir, "m.db"), filepath.Join(n.dir, nextDB), filepath.Join(n.dir, rbstate.SwapName)
-	if err := rbstate.RemoveFile(swap); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err // not ready while it is written
+	// The next library belongs to a window while its swap snapshot is there, and to the job
+	// while it is not. The two changes of owner are made under the volume's lock: here the
+	// job takes it back (a window that is swapping it in finishes first), and offer gives a
+	// finished one to the windows. The build in between is the job's own and needs no lock.
+	if err := n.locked(func() error {
+		if err := rbstate.RemoveFile(swap); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err // not ready while it is written
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	start := time.Now()
 	var res MountResult
@@ -260,7 +270,16 @@ func (n *nextBuild) build(drop, ready bool) error {
 			return err
 		}
 		if snap = w.snap; enginedb.LibraryState(live) == state {
-			break
+			if !ready {
+				break
+			}
+			offered, err := n.offer(snap, state, live, swap)
+			if err != nil {
+				return err
+			}
+			if offered {
+				break
+			}
 		}
 		if pass == 3 {
 			return fmt.Errorf("the stick's library kept changing while the next one was made")
@@ -268,24 +287,80 @@ func (n *nextBuild) build(drop, ready bool) error {
 	}
 	log.Printf("rb-bridge: next library in %s: %d rows added, %d updated, %d removed, lists changed %v, %d staged tracks applied; pending: %d rows, %d tracks' data",
 		time.Since(start).Round(time.Millisecond), res.Added, res.Updated, res.Removed, res.PlaylistsChanged, res.Applied, snap.Pending.Rows, snap.Pending.Perf)
-	if !ready {
-		return nil
+	return nil
+}
+
+// locked runs step under the volume's lock. A ctx that holds it already (a test's) is reused.
+func (n *nextBuild) locked(step func() error) error {
+	_, release, err := rbstate.HoldVolume(n.ctx, n.mount, fillLockWait)
+	if err != nil {
+		return fmt.Errorf("volume lock: %w", err)
 	}
+	t := time.Now()
+	defer func() {
+		release()
+		if nextLockHeld != nil {
+			nextLockHeld(time.Since(t))
+		}
+	}()
+	return step()
+}
+
+// nextLockHeld, in tests, is told how long each locked step of the build held the lock.
+var nextLockHeld func(time.Duration)
+
+// jobDraft is the suffix of the swap snapshot and browse index while the job writes them: names
+// no window reads. They get their real names under the volume's lock.
+const jobDraft = ".job"
+
+// offer makes the finished next library ready for a window. Its swap snapshot is megabytes on a
+// large library, so it is written first, under a name of the job's own; under the volume's lock
+// it only gets its name, and only if the stick's library is still the one the build read. It
+// reports false when a window changed that library meanwhile; the build then goes round again.
+func (n *nextBuild) offer(snap *rbstate.Snapshot, state, live, swap string) (offered bool, err error) {
 	if n.isBusy() {
-		return errDeckBusy
+		return false, errDeckBusy
 	}
+	browse := filepath.Join(n.dir, rbstate.BrowseSwapName)
 	snap.Base = state
 	if n.onDemand {
 		snap.Mode = rbstate.ModeOnDemand
 	} else {
 		snap.Mode = rbstate.ModeFull
 	}
+	defer func() {
+		if !offered {
+			_ = rbstate.RemoveFile(swap + jobDraft)
+			_ = rbstate.RemoveFile(browse + jobDraft)
+		}
+	}()
 	if n.onDemand {
-		if err := rbstate.SaveBrowseIndexAsCtx(n.ctx, filepath.Join(n.dir, rbstate.BrowseSwapName), snap); err != nil {
-			return err
+		if err = rbstate.SaveBrowseIndexAsCtx(n.ctx, browse+jobDraft, snap); err != nil {
+			return false, err
 		}
 	}
-	return snap.SaveAsCtx(n.ctx, swap)
+	if err = snap.SaveAsCtx(n.ctx, swap+jobDraft); err != nil {
+		return false, err
+	}
+	err = n.locked(func() error {
+		if n.isBusy() {
+			return errDeckBusy
+		}
+		if enginedb.LibraryState(live) != state {
+			return nil
+		}
+		if n.onDemand {
+			if err := rbstate.RenameFileCtx(n.ctx, browse+jobDraft, browse); err != nil {
+				return err
+			}
+		}
+		if err := rbstate.RenameFileCtx(n.ctx, swap+jobDraft, swap); err != nil {
+			return err
+		}
+		offered = true
+		return nil
+	})
+	return offered, err
 }
 
 // mirror makes the next library from the stick's (every row of it, once) or takes the rows Engine
@@ -533,6 +608,11 @@ func swapNext(ctx context.Context, mount, dir string, st *steps, onDemand bool, 
 		_ = os.RemoveAll(nextState(h.LibraryUUID))
 		return true
 	}
+	unlockDir, lockErr := rbstate.LockDatabaseDir(dir, 0)
+	if lockErr != nil {
+		return false, false
+	}
+	defer unlockDir()
 	if enginedb.OpenElsewhere(live) != 0 {
 		return false, false
 	}
@@ -557,20 +637,52 @@ func swapNext(ctx context.Context, mount, dir string, st *steps, onDemand bool, 
 			return false, hit
 		}
 	}
+	// The exclusive hold on the library that goes, from here to the snapshot's promotion: no
+	// SQLite connection of any process reads or writes it meanwhile, or makes a sidecar of it.
+	// Every check is repeated under it; a library that is not the one the next one was made
+	// from (or carried over from, just above) stays, and the job takes its changes first.
+	// Not under the window's deadline: the swap is a few file operations whatever the library's
+	// size, and the hold has its own limit of a millisecond for a library that is busy.
+	hold, err := enginedb.HoldLibrary(context.WithoutCancel(ctx), live)
+	if errors.Is(err, os.ErrNotExist) {
+		// A stick without a library (the job made its first one): there is no file to hold, and
+		// the volume's lock alone orders our programs. hold stays nil.
+		hold, err = nil, nil
+	}
+	if err != nil {
+		log.Printf("rb-bridge: next library not swapped in, the stick's library is not free: %v", err)
+		return false, false
+	}
+	defer hold.Release()
+	if (hold != nil && !hold.Is(h.Base)) || (hold == nil && h.Base != enginedb.LibraryState(live)) {
+		log.Printf("rb-bridge: the stick's library changed after the next one was made; the job takes the changes first")
+		return false, false
+	}
 	if enginedb.OpenElsewhere(live) != 0 {
 		return false, false
 	}
 	if err := cleanSQLiteSidecars(live); err != nil {
-		return false, false
-	}
-	if err := cleanSQLiteSidecars(next); err != nil {
-		return false, false
-	}
-	cut("before swap")
-	if err = rbstate.RenameFile(next, live); err != nil {
 		log.Printf("rb-bridge: next library not swapped in: %v", err)
 		return false, false
 	}
+	if err := cleanSQLiteSidecars(next); err != nil {
+		log.Printf("rb-bridge: next library not swapped in: %v", err)
+		return false, false
+	}
+	cut("before swap")
+	if hold != nil {
+		err = hold.Same()
+	} else if _, e := os.Lstat(live); !errors.Is(e, os.ErrNotExist) {
+		err = fmt.Errorf("%w: a library appeared where there was none", enginedb.ErrLibraryChanged)
+	}
+	if err == nil {
+		err = rbstate.RenameFile(next, live)
+	}
+	if err != nil {
+		log.Printf("rb-bridge: next library not swapped in: %v", err)
+		return false, false
+	}
+	hold.Replaced()
 	cut("swapped")
 	if !finish() {
 		return false, false
@@ -585,20 +697,39 @@ var mirrorLibrary = enginedb.MirrorLibrary // a variable for the test of the loo
 // WAL or active rollback journal. An all-zero rollback journal is SQLite's committed PERSIST
 // journal and is safe to replace.
 func checkSQLiteSidecars(db string) error {
-	for _, suffix := range []string{"-journal", "-wal"} {
+	_, err := sqliteSidecars(db)
+	return err
+}
+
+// sidecar is a sidecar entry of a database as a check found it.
+type sidecar struct {
+	path string
+	info os.FileInfo
+}
+
+// sqliteSidecars is checkSQLiteSidecars that also returns the sidecar entries that exist.
+func sqliteSidecars(db string) (seen []sidecar, err error) {
+	for _, suffix := range []string{"-journal", "-wal", "-shm"} {
 		path := db + suffix
-		st, err := os.Stat(path)
+		st, err := os.Lstat(path)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return err
+			return nil, err
+		}
+		if !st.Mode().IsRegular() {
+			return nil, fmt.Errorf("sqlite sidecar is not a regular file: %s", path)
+		}
+		seen = append(seen, sidecar{path, st})
+		if suffix == "-shm" {
+			continue // the index of a WAL: it holds no work of its own
 		}
 		active := st.Size() > 0
 		if suffix == "-journal" && active {
 			f, e := os.Open(path)
 			if e != nil {
-				return e
+				return nil, e
 			}
 			var header [28]byte
 			_, e = io.ReadFull(f, header[:])
@@ -614,23 +745,48 @@ func checkSQLiteSidecars(db string) error {
 			}
 		}
 		if active {
-			return fmt.Errorf("sqlite sidecar has uncheckpointed work: %s", path)
+			return nil, fmt.Errorf("sqlite sidecar has uncheckpointed work: %s", path)
 		}
 	}
-	return nil
+	return seen, nil
 }
 
-// cleanSQLiteSidecars verifies no sidecar holds uncheckpointed work, then removes stale sidecars
-// that cannot belong to a replacement database. Caller must confirm OpenElsewhere(db) == 0 first.
+// sidecarsChecked, in tests, runs between cleanSQLiteSidecars' check and its removals.
+var sidecarsChecked func(db string)
+
+// cleanSQLiteSidecars verifies no sidecar holds uncheckpointed work, then removes the stale
+// sidecars it checked, and ends with none left. The caller holds the volume's lock, and for a
+// live library the exclusive hold on it. Any change after the check is the work of whoever
+// opened the database meanwhile and stops the caller's replacement: a sidecar that appeared,
+// changed, became another file or went away (SQLite deletes a stale journal when it writes).
+// Nothing but what was checked is removed. A -wal left beside a new file would be replayed
+// into it, whatever database it was made for (#336 Go review R12, finding 1).
 func cleanSQLiteSidecars(db string) error {
-	if err := checkSQLiteSidecars(db); err != nil {
+	seen, err := sqliteSidecars(db)
+	if err != nil {
 		return err
 	}
-	for _, suffix := range []string{"-journal", "-wal", "-shm"} {
-		path := db + suffix
-		if err := rbstate.RemoveFile(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if sidecarsChecked != nil {
+		sidecarsChecked(db)
+	}
+	for _, s := range seen {
+		cur, err := os.Lstat(s.path)
+		if err != nil {
+			return fmt.Errorf("sqlite sidecar changed after it was checked: %s: %w", s.path, err)
+		}
+		if !os.SameFile(s.info, cur) || cur.Size() != s.info.Size() || !cur.ModTime().Equal(s.info.ModTime()) {
+			return fmt.Errorf("sqlite sidecar changed after it was checked: %s", s.path)
+		}
+		if err := rbstate.RemoveFile(s.path); err != nil {
 			return err
 		}
+	}
+	left, err := sqliteSidecars(db)
+	if err != nil {
+		return err
+	}
+	if len(left) != 0 {
+		return fmt.Errorf("sqlite sidecar appeared after the check: %s", left[0].path)
 	}
 	return nil
 }
