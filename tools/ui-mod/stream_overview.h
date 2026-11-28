@@ -18,11 +18,15 @@
 #define SC_STREAM_OV_MAX_ZLEN 16384u
 #define SC_STREAM_OV_EDGE (64u << 10)
 
+#define SC_STREAM_OV_STATUS_OK 1
+#define SC_STREAM_OV_STATUS_MISS 0
+#define SC_STREAM_OV_STATUS_BAD -1
+#define SC_STREAM_OV_STATUS_NO_AUDIO -2
+
 // Overridden in unit tests.
 static const char *sc_stream_ov_dir = "/run/enginex-stream-overview";
 static const char *sc_stream_ov_downloads = "/data/downloads/TIDAL/";
 static const char *sc_stream_ov_downloads_rel = "../../../../downloads/TIDAL/";
-static const char *sc_stream_ov_drives = "/media/";
 
 static uint32_t sc_ov_rotr32(uint32_t x, int n) { return (x >> n) | (x << (32 - n)); }
 
@@ -134,17 +138,58 @@ static int sc_ov_pread_full(int fd, unsigned char *buf, size_t want, off_t off) 
     return 1;
 }
 
-// Returns pointer to 40 lowercase hex chars if path is <prefix><40hex>.<audio-ext>, else NULL.
+static int sc_stream_ov_ext_supported(const char *ext) {
+    return !strcmp(ext, ".flac") || !strcmp(ext, ".mp3") || !strcmp(ext, ".wav") ||
+           !strcmp(ext, ".aif") || !strcmp(ext, ".aiff") || !strcmp(ext, ".aifc") ||
+           !strcmp(ext, ".ogg");
+}
+
+static int sc_stream_ov_parse_download_tail(const char *key, int *supported_out, int *is_temp_out) {
+    if (supported_out) *supported_out = 0;
+    if (is_temp_out) *is_temp_out = 0;
+    if (!key || strspn(key, "0123456789abcdef") != 40 || key[40] != '.') return 0;
+    const char *ext = key + 40;
+    if (!ext[1] || strchr(ext + 1, '/') || strlen(key) >= 64u) return 0;
+    if (is_temp_out) *is_temp_out = !strcmp(ext, ".temp");
+    if (supported_out) *supported_out = sc_stream_ov_ext_supported(ext);
+    return 1;
+}
+
+// Returns pointer to 40 lowercase hex chars + extension if path is <prefix><40hex>.<audio-ext>, else NULL.
 static const char *sc_stream_ov_download_key(const char *path, const char *prefix) {
     if (!path || !prefix) return NULL;
     size_t n = strlen(prefix);
     if (strncmp(path, prefix, n)) return NULL;
     const char *key = path + n;
-    if (strspn(key, "0123456789abcdef") != 40) return NULL;
-    const char *ext = key + 40;
-    return !strcmp(ext, ".flac") || !strcmp(ext, ".mp3") || !strcmp(ext, ".wav") ||
-           !strcmp(ext, ".aif") || !strcmp(ext, ".aiff") || !strcmp(ext, ".aifc") ||
-           !strcmp(ext, ".ogg") ? key : NULL;
+    int supported = 0;
+    return sc_stream_ov_parse_download_tail(key, &supported, NULL) && supported ? key : NULL;
+}
+
+// Matches relative DB paths from stm.db (../../../../downloads/TIDAL/),
+// stream-save (../../../downloads/TIDAL/), or drive m.db (../../../data/downloads/TIDAL/),
+// plus sc_stream_ov_downloads_rel overrides in unit tests.
+static const char *sc_stream_ov_rel_key(const char *path, int *supported_out, int *is_temp_out) {
+    if (supported_out) *supported_out = 0;
+    if (is_temp_out) *is_temp_out = 0;
+    if (!path) return NULL;
+    if (sc_stream_ov_downloads_rel) {
+        size_t n = strlen(sc_stream_ov_downloads_rel);
+        if (n && !strncmp(path, sc_stream_ov_downloads_rel, n)) {
+            const char *tail = path + n;
+            if (sc_stream_ov_parse_download_tail(tail, supported_out, is_temp_out)) return tail;
+        }
+    }
+    const char *p = path;
+    int ups = 0;
+    while (!strncmp(p, "../", 3)) {
+        p += 3;
+        ups++;
+    }
+    if (ups < 1) return NULL;
+    if (!strncmp(p, "data/", 5)) p += 5;
+    if (strncmp(p, "downloads/TIDAL/", 16)) return NULL;
+    const char *key = p + 16;
+    return sc_stream_ov_parse_download_tail(key, supported_out, is_temp_out) ? key : NULL;
 }
 
 // Hashes uint64_le(size) || head_64k [|| tail_64k if size > 64 KiB].
@@ -273,19 +318,22 @@ static int sc_stream_ov_parse(const unsigned char *buf, size_t len, const unsign
 }
 
 // Non-blocking read of <dir>/<fp>.ov. Returns malloc'd buffer on valid EXOV1,
-// setting *status_out = 1. On missing/late sidecar returns NULL with *status_out = 0;
-// on corrupt/unreadable sidecar returns NULL with *status_out = -1.
+// setting *status_out = SC_STREAM_OV_STATUS_OK (1). On missing/late sidecar returns
+// NULL with MISS (0), on unreadable/corrupt sidecar BAD (-1), and on missing audio NO_AUDIO (-2).
 static unsigned char *sc_stream_ov_load(const char *audio_path, const unsigned char **raw_out,
                                         const unsigned char **z_out, size_t *z_len_out, int *status_out) {
-    if (status_out) *status_out = 0;
+    if (status_out) *status_out = SC_STREAM_OV_STATUS_MISS;
     if (!audio_path || !sc_stream_ov_download_key(audio_path, sc_stream_ov_downloads)) return NULL;
     char fp[65];
-    if (!sc_stream_ov_fingerprint(audio_path, fp)) return NULL;
+    if (!sc_stream_ov_fingerprint(audio_path, fp)) {
+        if (status_out) *status_out = SC_STREAM_OV_STATUS_NO_AUDIO;
+        return NULL;
+    }
     char sidecar[PATH_MAX];
     if (snprintf(sidecar, sizeof sidecar, "%s/%s.ov", sc_stream_ov_dir, fp) >= (int)sizeof sidecar) return NULL;
     int fd = open(sidecar, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) {
-        if (status_out && errno != ENOENT) *status_out = -1;
+        if (status_out && errno != ENOENT) *status_out = SC_STREAM_OV_STATUS_BAD;
         return NULL;
     }
     struct stat st;
@@ -306,10 +354,10 @@ static unsigned char *sc_stream_ov_load(const char *audio_path, const unsigned c
     close(fd);
     if (!buf || got != size || !sc_stream_ov_parse(buf, size, raw_out, z_out, z_len_out)) {
         free(buf);
-        if (status_out) *status_out = -1;
+        if (status_out) *status_out = SC_STREAM_OV_STATUS_BAD;
         return NULL;
     }
-    if (status_out) *status_out = 1;
+    if (status_out) *status_out = SC_STREAM_OV_STATUS_OK;
     return buf;
 }
 
@@ -325,10 +373,12 @@ static int sc_stream_ov_read_raw(const char *audio_path, unsigned char raw_out[S
 struct sc_stream_ov_sqlite {
     int (*exec)(void *, const char *, int (*)(void *, int, char **, char **), void *, char **);
     const char *(*filename)(void *, const char *);
+    int (*db_readonly)(void *, const char *);
 };
 
 struct sc_stream_ov_row {
     int ok;
+    int unsupported_ext;
     char key_ext[64];
 };
 
@@ -336,12 +386,14 @@ static int sc_stream_ov_row_cb(void *arg, int n, char **v, char **names) {
     (void)names;
     struct sc_stream_ov_row *row = arg;
     if (n != 4 || !v[0] || !v[2] || !v[3] || v[3][0] != '1') return 0;
-    if (strncmp(v[0], "streaming://TIDAL/Track/", 24)) return 0;
+    if (strncmp(v[0], "streaming://TIDAL/Track/", 24) || v[0][24] < '0' || v[0][24] > '9') return 0;
     if (v[1] && !strncmp(v[1], "rekordbox [", 11)) return 0;
-    const char *key = sc_stream_ov_download_key(v[2], sc_stream_ov_downloads_rel);
-    if (!key) return 0;
+    int supported = 0, is_temp = 0;
+    const char *key = sc_stream_ov_rel_key(v[2], &supported, &is_temp);
+    if (!key || is_temp) return 0;
     snprintf(row->key_ext, sizeof row->key_ext, "%s", key);
-    row->ok = 1;
+    if (supported) row->ok = 1;
+    else row->unsupported_ext = 1;
     return 0;
 }
 
@@ -351,41 +403,55 @@ static int sc_stream_ov_changes(void *arg, int n, char **v, char **names) {
     return 0;
 }
 
-// Upgrades an already-analyzed streamed track's overviewWaveFormData on load #2+
-// if its peak sidecar finished late after OfflineAnalyzer completed on load #1.
-// Touches ONLY overviewWaveFormData; leaves rekordbox, drive, and unanalyzed rows untouched.
-static inline const char *sc_stream_ov_fill_track(const struct sc_stream_ov_sqlite *q, void *db, long long track) {
+// Upgrades an already-analyzed streamed track's overviewWaveFormData in stm.db or
+// a selected storage drive's m.db when OfflineAnalyzer was skipped or ran RGB-only.
+// Touches ONLY overviewWaveFormData; leaves local SD/USB, remote net://, rekordbox,
+// and unanalyzed rows untouched.
+static inline const char *sc_stream_ov_fill_track(const struct sc_stream_ov_sqlite *q, void *db, long long track,
+                                                  char *audio_out, size_t audio_cap) {
+    if (audio_out && audio_cap) audio_out[0] = '\0';
     if (!q || !q->exec || !q->filename || !db || track <= 0) return NULL;
-    char ready[PATH_MAX];
-    if (snprintf(ready, sizeof ready, "%s/.ready", sc_stream_ov_dir) >= (int)sizeof ready) return NULL;
-    struct stat st;
-    if (stat(ready, &st)) return NULL;
-
     const char *main_path = q->filename(db, "main");
-    if (main_path && !strncmp(main_path, sc_stream_ov_drives, strlen(sc_stream_ov_drives))) return NULL;
+    if (main_path && !strncmp(main_path, "net://", 6)) return NULL;
 
     char query[256];
     snprintf(query, sizeof query,
              "SELECT t.uri, coalesce(t.label,''), t.path, p.trackData IS NOT NULL "
              "FROM Track t JOIN PerformanceData p ON p.trackId = t.id WHERE t.id = %lld",
              track);
-    struct sc_stream_ov_row row = {.ok = 0};
-    if (q->exec(db, query, sc_stream_ov_row_cb, &row, NULL) || !row.ok) return NULL;
+    struct sc_stream_ov_row row = {.ok = 0, .unsupported_ext = 0};
+    if (q->exec(db, query, sc_stream_ov_row_cb, &row, NULL) || (!row.ok && !row.unsupported_ext)) return NULL;
 
     char audio_path[PATH_MAX];
     if (snprintf(audio_path, sizeof audio_path, "%s%s", sc_stream_ov_downloads, row.key_ext) >= (int)sizeof audio_path)
         return NULL;
+    if (audio_out && audio_cap) {
+        size_t alen = strlen(audio_path);
+        if (alen >= audio_cap) alen = audio_cap - 1;
+        memcpy(audio_out, audio_path, alen);
+        audio_out[alen] = '\0';
+    }
+    if (row.unsupported_ext) return "stream-ov-db-skip-ext";
+    if (q->db_readonly && q->db_readonly(db, "main") > 0) return "stream-ov-db-ro";
+
+    char ready[PATH_MAX];
+    if (snprintf(ready, sizeof ready, "%s/.ready", sc_stream_ov_dir) >= (int)sizeof ready) return NULL;
+    struct stat st;
+    if (stat(ready, &st)) return stat(audio_path, &st) ? "stream-ov-db-wait" : "stream-ov-db-miss";
 
     const unsigned char *z = NULL;
     size_t z_len = 0;
-    int status = 0;
+    int status = SC_STREAM_OV_STATUS_MISS;
     unsigned char *buf = sc_stream_ov_load(audio_path, NULL, &z, &z_len, &status);
-    if (!buf) return NULL;
+    if (!buf) {
+        if (status == SC_STREAM_OV_STATUS_NO_AUDIO) return "stream-ov-db-wait";
+        return status == SC_STREAM_OV_STATUS_BAD ? "stream-ov-db-bad" : "stream-ov-db-miss";
+    }
 
     char *sql = malloc(320 + 4 * z_len);
     if (!sql) {
         free(buf);
-        return NULL;
+        return "stream-ov-db-err";
     }
     static const char digits[] = "0123456789abcdef";
     char *p = sql + sprintf(sql, "UPDATE PerformanceData SET overviewWaveFormData = X'");
@@ -404,7 +470,7 @@ static inline const char *sc_stream_ov_fill_track(const struct sc_stream_ov_sqli
     int err = q->exec(db, sql, sc_stream_ov_changes, &changed, NULL);
     free(sql);
     free(buf);
-    return err ? "update failed" : (changed ? "updated" : NULL);
+    return err ? "stream-ov-db-err" : (changed ? "stream-ov-db-swap" : "stream-ov-db-current");
 }
 
 #endif
