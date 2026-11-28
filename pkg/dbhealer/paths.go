@@ -106,6 +106,8 @@ var (
 	pathSameFile                = os.SameFile
 	ownershipScanPageHook       func()
 	ownershipRevalidatePageHook func()
+	// Runs after a resumed ownership check allowed a rewrite, before its commit.
+	ownershipBeforeResumeCommitHook func()
 )
 
 type mountDirCache struct {
@@ -1657,8 +1659,12 @@ func runTrackPathSweep(
 						}
 						return -1, lastSafeID, nil, false, ferr
 					}
+					resumedFrom := resumeOwner
 					resumeOwner = nil
 					if allowed {
+						if ownershipBeforeResumeCommitHook != nil {
+							ownershipBeforeResumeCommitHook()
+						}
 						batch = append(batch, pendingTrackPathUpdate{
 							row:     row,
 							newPath: newPath,
@@ -1673,8 +1679,13 @@ func runTrackPathSweep(
 							return countFallback(lastSafeID), lastSafeID, nil, false, cerr
 						}
 						if uncommID > 0 {
-							lastSafeID = uncommID - 1
-							return countFallback(lastSafeID), lastSafeID, nil, false, nil
+							// The deadline passed between the ownership check and the
+							// commit, so the row is not rewritten and nothing changed:
+							// the cursor and the checkpoint that led here stay exactly as
+							// they were. The next mount resumes from that checkpoint and
+							// revalidates ownership on the live mount again before it
+							// rewrites anything (#336 S18).
+							return countFallback(lastSafeID), lastSafeID, resumedFrom, false, nil
 						}
 					}
 					lastSafeID = sr.id

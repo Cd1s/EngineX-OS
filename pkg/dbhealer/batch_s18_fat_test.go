@@ -20,18 +20,56 @@ type triggerDeadlineCtx struct {
 	done     chan struct{}
 	expired  atomic.Bool
 	once     sync.Once
+	mu       sync.Mutex
+	after    map[int]func()
+	nextID   int
 }
 
+// newTriggerDeadlineCtx returns a context with a deadline and the function that makes it
+// pass. When that function returns, every context derived from this one has expired too
+// (see AfterFunc), so a hook that calls it knows which side of the deadline the code it
+// returns to is on.
 func newTriggerDeadlineCtx(budget time.Duration) (*triggerDeadlineCtx, func()) {
 	c := &triggerDeadlineCtx{
 		deadline: time.Now().Add(budget),
 		done:     make(chan struct{}),
+		after:    map[int]func(){},
 	}
 	return c, func() {
 		c.once.Do(func() {
+			c.mu.Lock()
 			c.expired.Store(true)
+			derived := c.after
+			c.after = nil
+			c.mu.Unlock()
 			close(c.done)
+			for _, expire := range derived {
+				expire()
+			}
 		})
+	}
+}
+
+// AfterFunc is how package context registers a derived context with a parent that is not
+// one of its own types. Without it a derived context (the path sweep's probe context)
+// learns of the expiry from a watcher goroutine some time later, and a test that expires
+// the deadline inside a hook races the code it returns to.
+func (c *triggerDeadlineCtx) AfterFunc(f func()) (stop func() bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.expired.Load() {
+		go f()
+		return func() bool { return false }
+	}
+	id := c.nextID
+	c.nextID++
+	c.after[id] = f
+	return func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		_, waiting := c.after[id]
+		delete(c.after, id)
+		return waiting
 	}
 }
 
