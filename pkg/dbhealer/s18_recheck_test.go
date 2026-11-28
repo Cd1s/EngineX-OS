@@ -204,14 +204,21 @@ func TestR2OwnershipCanResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	attempts := 3
+	budget := 160 * time.Millisecond
 	if s18RaceDetector {
-		// Under -race, pure-Go modernc.org/sqlite scans ~12-15x slower than
-		// native; keep the same 160 ms per-mount budget and allow enough
-		// resumed short mounts for the full 120,000-row scan to finish.
-		attempts = 30
+		// Under -race, pure-Go modernc.org/sqlite scans about 20x slower than
+		// native: one pass over the 120,000 rows takes about 3 s where it takes
+		// under 160 ms natively. Until the replacement-copy re-check (#336 S18)
+		// this run kept the 160 ms budget and let 30 resumed mounts add up. A
+		// resumed mount now compares every row before the saved scan end again
+		// on the live database before it rewrites, so mounts shorter than one
+		// pass no longer add up: they leave the row and their checkpoint as
+		// they are. The race run therefore gives a mount the time of one pass,
+		// which is what 160 ms is natively.
+		budget = 8 * time.Second
 	}
 	for i := 1; i <= attempts; i++ {
-		ctx, cancel := context.WithTimeout(context.Background(), 160*time.Millisecond)
+		ctx, cancel := context.WithTimeout(context.Background(), budget)
 		var r Report
 		start := time.Now()
 		left, err := normalizeTrackPaths(ctx, db, root, &r)

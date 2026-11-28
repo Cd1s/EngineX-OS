@@ -1027,29 +1027,30 @@ func (idx *pathOwnershipIndex) canClaim(
 		dbGen = readDBChangeGen(idx.mount)
 	}
 	var (
-		afterID         int64
-		resumedUpTo     int64
-		hasLocalBounds  = true
-		localMinID      int64
-		localMaxID      int64
-		revalidateMinID int64
-		revalidateMaxID int64
+		afterID        int64
+		resumedUpTo    int64
+		hasLocalBounds = true
+		localMinID     int64
+		localMaxID     int64
 	)
 	if resume.matches(row.id, resolvedRel, candStat, dbGen) {
+		// A checkpoint says only where the forward scan stopped. Nothing it learned
+		// about the rows before that point is trusted on this mount: m.db can have
+		// been replaced by another copy of the same library with the same change
+		// counter, and the file system can have changed, without any of the
+		// checkpoint's keys moving. So every local row from id 1 to the saved scan
+		// end is compared again on the live database and the live mount before a
+		// rewrite is allowed. The recorded local-row bounds stay in the cursor but
+		// no longer narrow that range, and the recorded duplicate flag is not taken
+		// over: this mount's own comparisons find an earlier duplicate again
+		// (#336 S18).
 		afterID = resume.scanLastID
 		resumedUpTo = resume.scanLastID
-		hasEarlierCanonicalDup = resume.hasEarlierCanonicalDup
 		if resume.hasLocalBounds {
 			localMinID = resume.localMinID
 			localMaxID = resume.localMaxID
-			revalidateMinID = resume.localMinID
-			revalidateMaxID = resume.localMaxID
 		} else {
-			// Legacy cursor without recorded local-row bounds: conservatively
-			// revalidate the entire [1, resumedUpTo] prefix on the live mount.
 			hasLocalBounds = false
-			revalidateMinID = 1
-			revalidateMaxID = resumedUpTo
 		}
 	}
 
@@ -1217,65 +1218,60 @@ func (idx *pathOwnershipIndex) canClaim(
 		return false, nil, nil
 	}
 
-	// Revalidate earlier local rows (id <= resumedUpTo) against the live mount
-	// before authorizing a rewrite after a cross-mount checkpoint resume. A
-	// filesystem change between mounts (such as FAT32 8.3 alias reassignment,
-	// hard link, or symlink creation) can give an earlier row live ownership of
-	// candStat without modifying m.db, file size, or mtime. If ctx expires
-	// before live revalidation finishes, defer the rewrite cleanly.
+	// Revalidate every earlier local row (id <= resumedUpTo) against the live
+	// database and the live mount before authorizing a rewrite after a
+	// cross-mount checkpoint resume. A filesystem change between mounts (such
+	// as FAT32 8.3 alias reassignment, hard link, or symlink creation) can give
+	// an earlier row live ownership of candStat without modifying m.db, file
+	// size, or mtime, and a replacement m.db with the same change counter can
+	// hold an owner at any id the forward scan skips. If ctx expires before
+	// live revalidation finishes, defer the rewrite cleanly.
 	if resumedUpTo > 0 {
-		if revalidateMaxID > resumedUpTo {
-			revalidateMaxID = resumedUpTo
+		revalidateMaxID := resumedUpTo
+		checkAllLocal := candNlink > 1 || mountSupportsLinksOrSymlinks(idx.mount)
+		revalAfter := int64(0)
+		revalFirstID, rberr := nextMinID(revalAfter)
+		if rberr != nil {
+			return false, makeProg(afterID), rberr
 		}
-		if revalidateMaxID > 0 {
-			if revalidateMinID <= 0 {
-				revalidateMinID = 1
+		for revalFirstID > 0 && revalFirstID <= revalidateMaxID {
+			if err := ctx.Err(); err != nil {
+				return false, makeProg(afterID), err
 			}
-			checkAllLocal := candNlink > 1 || mountSupportsLinksOrSymlinks(idx.mount)
-			revalAfter := revalidateMinID - 1
-			revalFirstID, rberr := nextMinID(revalAfter)
+			pageMaxID := revalidateMaxID
+			if revalFirstID <= math.MaxInt64-(ownerScanPageSize-1) && revalFirstID+ownerScanPageSize-1 < pageMaxID {
+				pageMaxID = revalFirstID + ownerScanPageSize - 1
+			}
+			pageEntries, qerr := queryOwnerPage(revalFirstID, pageMaxID)
+			if qerr != nil {
+				return false, makeProg(afterID), qerr
+			}
+			for _, entry := range pageEntries {
+				conflict, cerr := idx.checkOtherAgainstCandidate(
+					ctx, row, resolvedRel, newPath, fk, candStat, candNlink, candDir, candDirStat, checkAllLocal,
+					entry, dirMatchCache, &hasEarlierCanonicalDup,
+				)
+				if cerr != nil {
+					return false, makeProg(afterID), cerr
+				}
+				if conflict {
+					idx.markConflicted(resolvedRel, candID)
+					return false, nil, nil
+				}
+			}
+			revalAfter = pageMaxID
+			if revalAfter >= revalidateMaxID {
+				break
+			}
+			revalFirstID, rberr = nextMinID(revalAfter)
 			if rberr != nil {
 				return false, makeProg(afterID), rberr
 			}
-			for revalFirstID > 0 && revalFirstID <= revalidateMaxID {
-				if err := ctx.Err(); err != nil {
-					return false, makeProg(afterID), err
-				}
-				pageMaxID := revalidateMaxID
-				if revalFirstID <= math.MaxInt64-(ownerScanPageSize-1) && revalFirstID+ownerScanPageSize-1 < pageMaxID {
-					pageMaxID = revalFirstID + ownerScanPageSize - 1
-				}
-				pageEntries, qerr := queryOwnerPage(revalFirstID, pageMaxID)
-				if qerr != nil {
-					return false, makeProg(afterID), qerr
-				}
-				for _, entry := range pageEntries {
-					conflict, cerr := idx.checkOtherAgainstCandidate(
-						ctx, row, resolvedRel, newPath, fk, candStat, candNlink, candDir, candDirStat, checkAllLocal,
-						entry, dirMatchCache, &hasEarlierCanonicalDup,
-					)
-					if cerr != nil {
-						return false, makeProg(afterID), cerr
-					}
-					if conflict {
-						idx.markConflicted(resolvedRel, candID)
-						return false, nil, nil
-					}
-				}
-				revalAfter = pageMaxID
-				if revalAfter >= revalidateMaxID {
-					break
-				}
-				revalFirstID, rberr = nextMinID(revalAfter)
-				if rberr != nil {
-					return false, makeProg(afterID), rberr
-				}
-				if revalFirstID == 0 || revalFirstID > revalidateMaxID {
-					break
-				}
-				if ownershipRevalidatePageHook != nil {
-					ownershipRevalidatePageHook()
-				}
+			if revalFirstID == 0 || revalFirstID > revalidateMaxID {
+				break
+			}
+			if ownershipRevalidatePageHook != nil {
+				ownershipRevalidatePageHook()
 			}
 		}
 		if err := ctx.Err(); err != nil {
