@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/ecdh"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -65,7 +63,7 @@ func TestDeckShareWrongCodeRateLimitAndGrantSecurity(t *testing.T) {
 	// 3. Unverified LAN peer rejected; 5 wrong attempts from verified peer lock it out (429), and even right code fails during lockout.
 	addTestVerifiedLANPeer(t, deckA, "192.168.100.0/24", "192.168.100.20", "192.168.100.30", "192.168.100.31")
 	deckA.noteSharePeer("192.168.100.99", time.Now())
-	if wUnv := copyTestRequest(deckA, http.MethodPost, "/peer/deck-share/challenge", `{"clientPub":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","clientNonce":"`+strings.Repeat("11", 32)+`"}`, "192.168.100.99:1234", ""); wUnv.Code != http.StatusForbidden {
+	if wUnv := copyTestRequest(deckA, http.MethodPost, "/peer/deck-share/challenge", `{"version":3}`, "192.168.100.99:1234", ""); wUnv.Code != http.StatusForbidden {
 		t.Fatalf("unverified LAN challenge: status=%d, want 403", wUnv.Code)
 	}
 	if wUnvReq := copyTestRequest(deckA, http.MethodPost, "/peer/deck-share/request", `{"challengeId":"`+strings.Repeat("00", 16)+`","token":"`+strings.Repeat("aa", 16)+`","clientProof":"`+strings.Repeat("bb", 32)+`"}`, "192.168.100.99:1234", ""); wUnvReq.Code != http.StatusForbidden {
@@ -74,53 +72,34 @@ func TestDeckShareWrongCodeRateLimitAndGrantSecurity(t *testing.T) {
 
 	runShareHandshake := func(remote, code, tok string) (*httptest.ResponseRecorder, deckShareSessionKeys) {
 		t.Helper()
-		clientPriv, err := ecdh.X25519().GenerateKey(rand.Reader)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var clientNonce [32]byte
-		if _, err := rand.Read(clientNonce[:]); err != nil {
-			t.Fatal(err)
-		}
-		chBody, _ := json.Marshal(map[string]string{
-			"clientPub":   base64.StdEncoding.EncodeToString(clientPriv.PublicKey().Bytes()),
-			"clientNonce": hex.EncodeToString(clientNonce[:]),
-		})
-		chw := copyTestRequest(deckA, http.MethodPost, "/peer/deck-share/challenge", string(chBody), remote, "")
+		chw := copyTestRequest(deckA, http.MethodPost, "/peer/deck-share/challenge", `{"version":3}`, remote, "")
 		if chw.Code != http.StatusOK {
 			return chw, deckShareSessionKeys{}
 		}
 		var chOut struct {
 			ChallengeID string `json:"challengeId"`
+			Salt        string `json:"salt"`
 			ServerPub   string `json:"serverPub"`
-			ServerNonce string `json:"serverNonce"`
 		}
 		if err := json.Unmarshal(chw.Body.Bytes(), &chOut); err != nil {
+			t.Fatal(err)
+		}
+		salt, err := base64.StdEncoding.DecodeString(chOut.Salt)
+		if err != nil {
 			t.Fatal(err)
 		}
 		serverPubBytes, err := base64.StdEncoding.DecodeString(chOut.ServerPub)
 		if err != nil {
 			t.Fatal(err)
 		}
-		serverNonce, err := hex.DecodeString(chOut.ServerNonce)
-		if err != nil {
-			t.Fatal(err)
-		}
-		serverPub, err := ecdh.X25519().NewPublicKey(serverPubBytes)
-		if err != nil {
-			t.Fatal(err)
-		}
-		shared, err := clientPriv.ECDH(serverPub)
-		if err != nil {
-			t.Fatal(err)
-		}
-		keys, err := deriveDeckShareKeys(normalizeAccessCode(code), shared, chOut.ChallengeID, clientPriv.PublicKey().Bytes(), serverPubBytes, clientNonce[:], serverNonce)
+		clientPub, keys, err := deckShareReceiverKeys(normalizeAccessCode(code), chOut.ChallengeID, salt, serverPubBytes)
 		if err != nil {
 			t.Fatal(err)
 		}
 		reqBody, _ := json.Marshal(map[string]string{
 			"challengeId": chOut.ChallengeID,
 			"token":       tok,
+			"clientPub":   base64.StdEncoding.EncodeToString(clientPub),
 			"clientProof": hex.EncodeToString(keys.clientProof(tok)),
 		})
 		rw := copyTestRequest(deckA, http.MethodPost, "/peer/deck-share/request", string(reqBody), remote, "")
@@ -195,7 +174,7 @@ func TestDeckShareWrongCodeRateLimitAndGrantSecurity(t *testing.T) {
 		Nonce      string `json:"nonce"`
 		Ciphertext string `json:"ciphertext"`
 	}
-	if err := json.Unmarshal(rw.Body.Bytes(), &env); err != nil || env.Version != 2 {
+	if err := json.Unmarshal(rw.Body.Bytes(), &env); err != nil || env.Version != deckShareProtocol {
 		t.Fatalf("bad encrypted envelope: %v %s", err, rw.Body.String())
 	}
 	nonceBytes, err := base64.StdEncoding.DecodeString(env.Nonce)

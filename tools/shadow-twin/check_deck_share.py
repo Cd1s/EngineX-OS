@@ -955,8 +955,8 @@ valid users = {SMB_USER}
         for method, path, payload in (
             ("GET", "/peer/servers", None),
             ("GET", f"/peer/servers/webdav/{peer_dav_id}/playlists", None),
-            ("POST", "/peer/deck-share/challenge", {"clientPub": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "clientNonce": "11" * 32}),
-            ("POST", "/peer/deck-share/request", {"challengeId": "00" * 16, "token": "aa" * 16, "clientProof": "bb" * 32}),
+            ("POST", "/peer/deck-share/challenge", {"version": 3}),
+            ("POST", "/peer/deck-share/request", {"challengeId": "00" * 16, "token": "aa" * 16, "clientPub": "AA" * 256, "clientProof": "bb" * 32}),
         ):
             st_nonplayer = srv_ns_http(method, path, payload)
             assert st_nonplayer == 403, f"non-player LAN {method} {path} returned HTTP {st_nonplayer}, want 403"

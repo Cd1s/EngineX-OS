@@ -221,6 +221,7 @@ type Server struct {
 	sharePeersMap        map[string]time.Time
 	shareBeaconConn      *net.UDPConn
 	shareChallenges      map[string]deckShareChallenge
+	shareVerifier        *deckShareVerifier // SRP verifier of the current access code, memory only
 	shareGrants          map[string]deckShareGrant
 	sharePeerPorts       map[string]int
 	shareLastProbe       time.Time
