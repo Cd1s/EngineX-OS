@@ -224,6 +224,7 @@ type savedRef struct {
 	Guest   bool            `json:"guest,omitempty"`
 	File    string          `json:"file,omitempty"`
 	Drive   string          `json:"drive,omitempty"`
+	DurFile bool            `json:"durFile,omitempty"` // trackRef.durFile
 }
 type savedList struct {
 	ID       string             `json:"id"`
@@ -318,7 +319,7 @@ func (g *tidalGateway) loadTracks(root string, known bool) {
 	if !g.idsUnknown && !retirePreFixWebDAV {
 		candidates := make(map[int64]int64)
 		for _, r := range v.Tracks {
-			if r.Track.Provider == webdavScope && !(stale && isNASTrackRef(trackRef{track: r.Track, session: r.Session})) {
+			if r.Track.Provider == webdavScope && r.DurFile && !(stale && isNASTrackRef(trackRef{track: r.Track, session: r.Session})) {
 				candidates[r.ID] = r.Track.DurationMS
 			}
 		}
@@ -331,7 +332,7 @@ func (g *tidalGateway) loadTracks(root string, known bool) {
 			secrets = append(secrets, r.Track.CoverURL)
 			r.Track = clean
 		}
-		ref := trackRef{track: r.Track, session: r.Session, guest: r.Guest, file: r.File, drive: r.Drive}
+		ref := trackRef{track: r.Track, session: r.Session, guest: r.Guest, file: r.File, drive: r.Drive, durFile: r.DurFile}
 		if stale && isNASTrackRef(ref) {
 			continue
 		}
@@ -422,7 +423,7 @@ func (g *tidalGateway) writeTracks() error {
 	g.saving = false
 	v := savedTracks{Next: g.next, Root: g.nasRoot, WebDAVGridFix: g.webdavGridFix, Tracks: make([]savedRef, 0, len(g.tracks))}
 	for id, ref := range g.tracks {
-		v.Tracks = append(v.Tracks, savedRef{id, stripTrackAuth(ref.track), ref.session, ref.guest, ref.file, ref.drive})
+		v.Tracks = append(v.Tracks, savedRef{id, stripTrackAuth(ref.track), ref.session, ref.guest, ref.file, ref.drive, ref.durFile})
 	}
 	sort.Slice(v.Tracks, func(a, b int) bool { return g.trackSeen[v.Tracks[a].ID] < g.trackSeen[v.Tracks[b].ID] })
 	for id, ref := range g.lists {
@@ -1127,6 +1128,8 @@ func (g *tidalGateway) addTrack(ref trackRef) int64 {
 	if id == 0 {
 		id = g.nextID()
 		g.ids[key] = id
+	} else if prev, ok := g.tracks[id]; ok && prev.durFile && prev.track.DurationMS == ref.track.DurationMS {
+		ref.durFile = true // the listing still gives the whole file's length
 	}
 	g.scheduleSave()
 	g.tracks[id] = ref
@@ -2334,6 +2337,10 @@ func (g *tidalGateway) setWebDAVDuration(id int64, ref trackRef, durMS int64, fr
 	key := refKey(ref)
 	g.mu.Lock()
 	if cur, ok := g.tracks[id]; ok && refKey(cur) == key {
+		if cur.durFile && !fromFile { // a probe that ends after the download was measured
+			g.mu.Unlock()
+			return cur
+		}
 		cur.track.DurationMS, cur.durFile = durMS, fromFile
 		g.tracks[id] = cur
 		g.scheduleSave()
@@ -2343,8 +2350,9 @@ func (g *tidalGateway) setWebDAVDuration(id int64, ref trackRef, durMS int64, fr
 }
 
 // webdavFileDuration measures the whole downloaded file of a WebDAV row once: that
-// measurement wins over any estimate the row carries.
-func (g *tidalGateway) webdavFileDuration(id int64, ref trackRef, local string) trackRef {
+// measurement wins over any estimate the row carries. A file downloaded earlier
+// (fresh false) counts only while the server still reports its size.
+func (g *tidalGateway) webdavFileDuration(id int64, ref trackRef, local string, fresh bool) trackRef {
 	if ref.track.Provider != webdavScope || ref.durFile || local == "" || g.s == nil || g.s.jobs == nil {
 		return ref
 	}
@@ -2353,19 +2361,26 @@ func (g *tidalGateway) webdavFileDuration(id int64, ref trackRef, local string) 
 		id = g.ids[refKey(ref)]
 		g.mu.Unlock()
 	}
-	durMS := compat.AudioDurationFile(local)
-	if id == 0 || durMS <= 0 {
+	if id == 0 {
 		return ref
 	}
-	if sh := g.s.jobs.selfHostedFor(ref.track); sh != nil {
-		rawID := ref.track.ID
-		if _, _, ok := rowServer(ref.track); ok {
-			_, rawID, _ = splitServerID(ref.track.ID)
-		}
-		var fileSize int64
-		if st, err := os.Stat(local); err == nil {
-			fileSize = st.Size()
-		}
+	sh := g.s.jobs.selfHostedFor(ref.track)
+	rawID := ref.track.ID
+	if _, _, ok := rowServer(ref.track); ok {
+		_, rawID, _ = splitServerID(ref.track.ID)
+	}
+	var fileSize int64
+	if st, err := os.Stat(local); err == nil {
+		fileSize = st.Size()
+	}
+	if !fresh && sh != nil && !sh.WebDAVFileIsCurrent(rawID, fileSize) {
+		return ref // the server's file has changed since this download
+	}
+	durMS := compat.AudioDurationFile(local)
+	if durMS <= 0 {
+		return ref
+	}
+	if sh != nil {
 		sh.CacheWebDAVDuration(rawID, durMS, fileSize)
 	}
 	return g.setWebDAVDuration(id, ref, durMS, true)
@@ -2375,7 +2390,7 @@ func (g *tidalGateway) ensureWebDAVDuration(ctx context.Context, id int64, ref t
 	if ref.track.Provider != webdavScope || ref.durFile || g.s == nil || g.s.jobs == nil {
 		return ref
 	}
-	if ref = g.webdavFileDuration(id, ref, g.s.jobs.FileAt(ref.track, ref.gen)); ref.durFile || ref.track.DurationMS > 0 {
+	if ref = g.webdavFileDuration(id, ref, g.s.jobs.FileAt(ref.track, ref.gen), false); ref.durFile || ref.track.DurationMS > 0 {
 		return ref
 	}
 	sh := g.s.jobs.selfHostedFor(ref.track)
@@ -2475,7 +2490,7 @@ func (g *tidalGateway) knownCodecAt(w http.ResponseWriter, r *http.Request, id i
 		return true
 	}
 	if local := j.FileAt(ref.track, ref.gen); local != "" {
-		g.webdavFileDuration(id, ref, local)
+		g.webdavFileDuration(id, ref, local, false)
 		return true
 	}
 	// These providers can deliver different codecs regardless of the quality setting.
@@ -2492,7 +2507,7 @@ func (g *tidalGateway) knownCodecAt(w http.ResponseWriter, r *http.Request, id i
 		fail(w, fetchFailStatus(err), err)
 		return false
 	}
-	g.webdavFileDuration(id, ref, local)
+	g.webdavFileDuration(id, ref, local, true)
 	return true
 }
 func (g *tidalGateway) playbackInfo(w http.ResponseWriter, r *http.Request) {

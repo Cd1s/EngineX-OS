@@ -105,3 +105,18 @@ func TestSelfHostedWebDAVCacheKeepsTheSizeTheGETSaw(t *testing.T) {
 		t.Fatalf("cache after the listing = %+v, want ~2090 ms at the GET's size %d", got, len(short))
 	}
 }
+
+// A range probe that ends after the whole file was measured never replaces that
+// measurement for a file of the same size; a probe of a new size does.
+func TestSelfHostedWebDAVLateProbeKeepsTheWholeFileLength(t *testing.T) {
+	p := NewSelfHostedProvider(NASConfig{Protocol: "webdav", URL: "http://127.0.0.1:1/dav/", Enabled: true}, nil)
+	p.CacheWebDAVDuration("/dav/a.mp3", 44408, 395900)
+	p.putWebDAVDurationMS("/dav/a.mp3", 24744, 395900)
+	if got, _ := p.cachedWebDAVDurationMS("/dav/a.mp3", 395900); got != 44408 {
+		t.Fatalf("after a late probe of the same file = %d ms, want 44408", got)
+	}
+	p.putWebDAVDurationMS("/dav/a.mp3", 6270, 100000)
+	if got, _ := p.cachedWebDAVDurationMS("/dav/a.mp3", 100000); got != 6270 {
+		t.Fatalf("after a probe of a new size = %d ms, want 6270", got)
+	}
+}

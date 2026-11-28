@@ -205,7 +205,7 @@ func (g *tidalGateway) retryBound(in idsInUse, copies []int64, wait time.Duratio
 			} else {
 				candidates = make(map[int64]int64)
 				for id, ref := range g.tracks {
-					if ref.track.Provider == webdavScope {
+					if ref.track.Provider == webdavScope && ref.durFile {
 						candidates[id] = ref.track.DurationMS
 					}
 				}
@@ -300,8 +300,8 @@ func engineLibraryDir() string {
 
 // libraryShortAnalyzedWebDAV scans Engine's stm.db read-only and returns the candidate
 // WebDAV gateway IDs whose row has the zero-length bug's mark: no stored length
-// (Track.length NULL or 0) and a trackData analysis shorter than 50% of the measured
-// length. Any other row is left alone: retiring an ID leaves the DJ's cues and loops
+// (Track.length NULL or 0) and a trackData analysis shorter than 50% of the length
+// measured on the whole file (callers pass only rows with trackRef.durFile). Any other row is left alone: retiring an ID leaves the DJ's cues and loops
 // on the old row. stm.db is never written; callers retire the matching gateway IDs so
 // the next load gets a fresh ID and a fresh OfflineAnalyzer run.
 func libraryShortAnalyzedWebDAV(libDir string, candidates map[int64]int64) map[int64]bool {

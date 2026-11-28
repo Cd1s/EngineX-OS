@@ -1106,12 +1106,12 @@ func TestServersWebDAVStaleShortAnalysisGetsFreshID(t *testing.T) {
 	r.s.Close()
 	r.s.jobs.Close()
 
-	// 2. Post-fix gateway-tracks.json (webdavGridFix=1):
+	// 2. Post-fix gateway-tracks.json (webdavGridFix=1, lengths measured on the whole file):
 	// - only NULL-length short row 868 (<50%) has the bug's mark and is retired;
 	// - row 867 with a stored length (58) keeps its ID and the DJ's cues, as do
 	//   70s-of-120s row 898 (>50%), beatless-outro row 899, healthy row 900,
 	//   and NULL-length full 120s row 901, across restart.
-	postFix := fmt.Sprintf(`{"next":901,"webdavGridFix":1,"tracks":[{"id":867,"track":{"id":"%s:/music/House/a.mp3","title":"a","provider":"webdav","durationMs":120000},"session":"webdav:%s"},{"id":868,"track":{"id":"%s:/music/House/d.mp3","title":"d","provider":"webdav","durationMs":120000},"session":"webdav:%s"},{"id":898,"track":{"id":"%s:/music/House/e.mp3","title":"e","provider":"webdav","durationMs":120000},"session":"webdav:%s"},{"id":899,"track":{"id":"%s:/music/House/c.mp3","title":"c","provider":"webdav","durationMs":120000},"session":"webdav:%s"},{"id":900,"track":{"id":"%s:/music/House/b.mp3","title":"b","provider":"webdav","durationMs":120000},"session":"webdav:%s"},{"id":901,"track":{"id":"%s:/music/House/f.mp3","title":"f","provider":"webdav","durationMs":120000},"session":"webdav:%s"}],"lists":[]}`, srvID, srvID, srvID, srvID, srvID, srvID, srvID, srvID, srvID, srvID, srvID, srvID)
+	postFix := fmt.Sprintf(`{"next":901,"webdavGridFix":1,"tracks":[{"id":867,"track":{"id":"%s:/music/House/a.mp3","title":"a","provider":"webdav","durationMs":120000},"session":"webdav:%s","durFile":true},{"id":868,"track":{"id":"%s:/music/House/d.mp3","title":"d","provider":"webdav","durationMs":120000},"session":"webdav:%s","durFile":true},{"id":898,"track":{"id":"%s:/music/House/e.mp3","title":"e","provider":"webdav","durationMs":120000},"session":"webdav:%s","durFile":true},{"id":899,"track":{"id":"%s:/music/House/c.mp3","title":"c","provider":"webdav","durationMs":120000},"session":"webdav:%s","durFile":true},{"id":900,"track":{"id":"%s:/music/House/b.mp3","title":"b","provider":"webdav","durationMs":120000},"session":"webdav:%s","durFile":true},{"id":901,"track":{"id":"%s:/music/House/f.mp3","title":"f","provider":"webdav","durationMs":120000},"session":"webdav:%s","durFile":true}],"lists":[]}`, srvID, srvID, srvID, srvID, srvID, srvID, srvID, srvID, srvID, srvID, srvID, srvID)
 	if err := os.WriteFile(filepath.Join(stateDir, "gateway-tracks.json"), []byte(postFix), 0o600); err != nil {
 		t.Fatal(err)
 	}

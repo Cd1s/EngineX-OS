@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,9 +24,12 @@ const (
 	webdavProbeConcurrency     = 4
 )
 
+// webdavCachedDur is what is known of one WebDAV file: its size (0 unknown) and its
+// length (0 unknown), whole when that length was measured on the whole file.
 type webdavCachedDur struct {
 	durMS int64
 	size  int64
+	whole bool
 }
 
 type rangeSpan struct {
@@ -244,35 +246,55 @@ func (p *SelfHostedProvider) webdavProbeDuration(ctx context.Context, trackID st
 }
 
 // cachedWebDAVDurationMS returns the cached length of trackID. size > 0 is the size
-// the server reports now: a different size makes the cached length unknown (it is
-// forgotten) until a GET of the new file measures it.
+// the server reports now: a different size makes the length unknown until a GET of
+// the new file measures it.
 func (p *SelfHostedProvider) cachedWebDAVDurationMS(trackID string, size int64) (int64, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	v, ok := p.webdavDurCache[trackID]
-	if ok && size > 0 && v.size != size {
-		delete(p.webdavDurCache, trackID)
-		p.webdavDurKeys = slices.DeleteFunc(p.webdavDurKeys, func(k string) bool { return k == trackID })
+	if size > 0 && (!ok || v.size != size) {
+		p.storeWebDAVDurLocked(trackID, webdavCachedDur{size: size})
 		return 0, false
 	}
 	return v.durMS, ok && v.durMS > 0
 }
 
+// WebDAVFileIsCurrent reports whether a downloaded copy of size bytes can still be
+// trackID's file: true unless the server last reported another size.
+func (p *SelfHostedProvider) WebDAVFileIsCurrent(trackID string, size int64) bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	v, ok := p.webdavDurCache[trackID]
+	return !ok || v.size <= 0 || v.size == size
+}
+
+// putWebDAVDurationMS records a range-probe estimate; it never replaces a
+// whole-file measurement of a file of the same size.
 func (p *SelfHostedProvider) putWebDAVDurationMS(trackID string, durMS, size int64) {
 	if durMS <= 0 || trackID == "" {
 		return
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	prev, exists := p.webdavDurCache[trackID]
+	if exists && prev.whole && (size <= 0 || size == prev.size) {
+		return
+	}
+	if size <= 0 && exists && prev.durMS == durMS {
+		size = prev.size
+	}
+	p.storeWebDAVDurLocked(trackID, webdavCachedDur{durMS: durMS, size: size})
+}
+
+func (p *SelfHostedProvider) storeWebDAVDurLocked(trackID string, v webdavCachedDur) {
 	if p.webdavDurCache == nil {
 		p.webdavDurCache = make(map[string]webdavCachedDur)
 	}
-	limit := p.maxCache
-	if limit <= 0 {
-		limit = defaultMaxCache
-	}
-	prev, exists := p.webdavDurCache[trackID]
-	if !exists {
+	if _, exists := p.webdavDurCache[trackID]; !exists {
+		limit := p.maxCache
+		if limit <= 0 {
+			limit = defaultMaxCache
+		}
 		for len(p.webdavDurCache) >= limit && len(p.webdavDurKeys) > 0 {
 			evictKey := p.webdavDurKeys[0]
 			p.webdavDurKeys = p.webdavDurKeys[1:]
@@ -280,10 +302,7 @@ func (p *SelfHostedProvider) putWebDAVDurationMS(trackID string, durMS, size int
 		}
 		p.webdavDurKeys = append(p.webdavDurKeys, trackID)
 	}
-	if size <= 0 && exists && prev.durMS == durMS {
-		size = prev.size
-	}
-	p.webdavDurCache[trackID] = webdavCachedDur{durMS: durMS, size: size}
+	p.webdavDurCache[trackID] = v
 }
 
 // CacheWebDAVDurationMS records a probed/measured duration (in ms) for trackID.
@@ -296,8 +315,8 @@ func (p *SelfHostedProvider) CacheWebDAVDuration(trackID string, durMS, size int
 	if p == nil || durMS <= 0 {
 		return
 	}
-	p.putWebDAVDurationMS(trackID, durMS, size)
 	p.mu.Lock()
+	p.storeWebDAVDurLocked(trackID, webdavCachedDur{durMS: durMS, size: size, whole: true})
 	if t, ok := p.webdavCache[trackID]; ok {
 		t.DurationMS = durMS
 		p.webdavCache[trackID] = t
@@ -351,6 +370,9 @@ func (p *SelfHostedProvider) webdavProbeTrackDurations(ctx context.Context, trac
 			size = sizes[tracks[idx].ID]
 		}
 		p.putWebDAVDurationMS(tracks[idx].ID, dur, size)
+		if whole, ok := p.cachedWebDAVDurationMS(tracks[idx].ID, 0); ok {
+			tracks[idx].DurationMS = whole // a whole-file measurement made meanwhile wins
+		}
 		p.cacheWebDAVTrack(tracks[idx])
 	}
 	if len(todo) == 1 {
