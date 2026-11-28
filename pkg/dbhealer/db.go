@@ -780,7 +780,14 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 			}
 			var perr error
 			passRes, hadCursor, perr = runMountTrackPassTx(ctx, tx, mount, rep, dbUUID, mountDiscoveryPageSize)
-			return perr
+			if perr != nil {
+				return perr
+			}
+			s18Rem, serr := normalizeTrackPathsTx(ctx, tx, mount, dbUUID, rep)
+			if s18Rem > 0 {
+				passRes.nfdRemaining += s18Rem
+			}
+			return serr
 		}
 		r, resizedIDs, err = healWithHooksAndResizedContext(ctx, db, false, nil, postHeal)
 		r.ReserveFixed = fixed
@@ -793,6 +800,7 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 		if hadCursor {
 			removeDropboxCursor(mount)
 		}
+		removeCleanProbeCursor(mount)
 		artCache := newArtworkDirCache()
 		extractEmbedded := resolveEmbeddedArtworkExtractor(opts)
 		if cerr := ctx.Err(); cerr != nil {
@@ -881,6 +889,22 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 		dbUUID:     dbUUID,
 		pageSize:   mountDiscoveryPageSize,
 	})
+	pathRemUnknown := false
+	if err == nil && !passRes.stoppedEarly && ctx.Err() == nil {
+		s18Rem, s18Stopped, s18Err := normalizeTrackPathsMount(ctx, db, mount, dbUUID, &r)
+		if s18Err != nil {
+			err = s18Err
+		} else {
+			if s18Rem < 0 {
+				pathRemUnknown = true
+			} else if s18Rem > 0 {
+				passRes.nfdRemaining += s18Rem
+			}
+			if s18Stopped || s18Rem != 0 {
+				passRes.stoppedEarly = true
+			}
+		}
+	}
 	if err != nil && !isContextStop(ctx, err) {
 		if dataOnly && ctx.Err() == nil && budgetExpired(ctx, err) {
 			_ = db.Close()
@@ -925,7 +949,11 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 		r.Healthy = true
 		closeErr := db.Close()
 		r.Mount = mount
-		log.Printf("dbhealer: mount %s normalized %d track paths, %d remaining", mount, r.PathsNormalized, passRes.nfdRemaining)
+		if pathRemUnknown {
+			log.Printf("dbhealer: mount %s normalized %d track paths, unknown remaining", mount, r.PathsNormalized)
+		} else {
+			log.Printf("dbhealer: mount %s normalized %d track paths, %d remaining", mount, r.PathsNormalized, passRes.nfdRemaining)
+		}
 		if r.DropboxLocalized > 0 || passRes.dropboxRemaining > 0 {
 			log.Printf("dbhealer: mount %s localized %d dropbox tracks, %d remaining", mount, r.DropboxLocalized, passRes.dropboxRemaining)
 		}
@@ -1944,31 +1972,6 @@ func runMountTrackPassCore(
 	}
 }
 
-func normalizeTrackPaths(ctx context.Context, db *sql.DB, mount string, r *Report) (int, error) {
-	candidates, err := collectTrackPathCandidates(ctx, db)
-	if err != nil {
-		return 0, err
-	}
-	if len(candidates) == 0 {
-		return 0, nil
-	}
-	bridgeManaged, err := bridgeManagedTracksContext(ctx, mount)
-	if err != nil {
-		if isContextStop(ctx, err) {
-			return len(candidates), nil
-		}
-		bridgeManaged = map[int64]bool{}
-		for _, candidate := range candidates {
-			bridgeManaged[candidate.id] = true
-		}
-	}
-	rem, _, _, _, err := normalizeTrackPathsBatch(
-		ctx, db, nil, mount, candidates, bridgeManaged,
-		map[string]int64{}, make(map[string]map[string]bool), r,
-	)
-	return rem, err
-}
-
 func normalizeTrackPathsBatch(
 	ctx context.Context,
 	q sqlQuerier,
@@ -2146,33 +2149,6 @@ func normalizeTrackPathsBatch(
 		}
 	}
 	return 0, lastCompletedID, rewritten, false, nil
-}
-
-func collectTrackPathCandidates(ctx context.Context, db *sql.DB) ([]trackPathCandidate, error) {
-	rows, err := db.QueryContext(ctx, `SELECT id, path, COALESCE(streamingSource,'') FROM Track WHERE path IS NOT NULL AND path <> ''`)
-	if err != nil {
-		return nil, err
-	}
-	candidates := []trackPathCandidate{}
-	for rows.Next() {
-		var id int64
-		var path, streaming string
-		if err := rows.Scan(&id, &path, &streaming); err != nil {
-			_ = rows.Close()
-			return nil, err
-		}
-		if streaming == "" && !norm.NFC.IsNormalString(path) {
-			candidates = append(candidates, trackPathCandidate{id: id, path: path, nfcPath: norm.NFC.String(path)})
-		}
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return nil, err
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	return candidates, nil
 }
 
 func bridgeManagedTracks(mount string) (map[int64]bool, error) {
