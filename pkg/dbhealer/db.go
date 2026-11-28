@@ -34,6 +34,7 @@ type Report struct {
 	Healthy              bool      `json:"healthy"`
 	PlaylistEntities     int       `json:"playlist_entities_relinked"`
 	Playlists            int       `json:"playlists_relinked"`
+	PlaylistsPersisted   int       `json:"playlists_persisted,omitempty"`
 	Waveforms            int       `json:"waveforms_replaced"`
 	Loops                int       `json:"loops_aligned"`
 	Artwork              int       `json:"artwork_resized"`
@@ -352,17 +353,22 @@ func healContext(ctx context.Context, db *sql.DB, dataOnly bool, preHeal func(co
 }
 
 func healWithResizedContext(ctx context.Context, db *sql.DB, dataOnly bool) (Report, map[int64]bool, error) {
-	return healWithHooksAndResizedContext(ctx, db, dataOnly, nil, nil)
+	return healWithHooksAndResizedContext(ctx, db, dataOnly, false, nil, nil)
 }
 
 func healWithPreHealAndResizedContext(ctx context.Context, db *sql.DB, dataOnly bool, preHeal func(context.Context, *sql.Tx) error) (Report, map[int64]bool, error) {
-	return healWithHooksAndResizedContext(ctx, db, dataOnly, preHeal, nil)
+	return healWithHooksAndResizedContext(ctx, db, dataOnly, false, preHeal, nil)
+}
+
+func healHistoryWithResizedContext(ctx context.Context, db *sql.DB, dataOnly bool, preHeal func(context.Context, *sql.Tx) error) (Report, map[int64]bool, error) {
+	return healWithHooksAndResizedContext(ctx, db, dataOnly, true, preHeal, nil)
 }
 
 func healWithHooksAndResizedContext(
 	ctx context.Context,
 	db *sql.DB,
 	dataOnly bool,
+	isHistory bool,
 	preHeal func(context.Context, *sql.Tx) error,
 	postHeal func(context.Context, *sql.Tx, *Report) error,
 ) (Report, map[int64]bool, error) {
@@ -422,6 +428,14 @@ func healWithHooksAndResizedContext(
 		}
 		if txReport.Playlists, err = healChains(ctx, tx, true); err != nil {
 			return err
+		}
+		if !isHistory {
+			if txReport.PlaylistsPersisted, err = healPlaylistPersistence(ctx, tx); err != nil {
+				return err
+			}
+			if txReport.PlaylistsPersisted > 0 {
+				txReport.Warnings = append(txReport.Warnings, fmt.Sprintf("restored persistence flags on %d playlists", txReport.PlaylistsPersisted))
+			}
 		}
 		if !dataOnly {
 			if err = materialize(ctx, tx); err != nil {
@@ -782,7 +796,7 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 			passRes, hadCursor, perr = runMountTrackPassTx(ctx, tx, mount, rep, dbUUID, mountDiscoveryPageSize)
 			return perr
 		}
-		r, resizedIDs, err = healWithHooksAndResizedContext(ctx, db, false, nil, postHeal)
+		r, resizedIDs, err = healWithHooksAndResizedContext(ctx, db, false, false, nil, postHeal)
 		r.ReserveFixed = fixed
 		if err != nil {
 			_ = db.Close()
@@ -1018,7 +1032,7 @@ func finishHistoryHeal(
 			// deleting any visible play history session (isDeleted=0) or altering
 			// hm.db's schema (BH-F52-2, BH-GC1-13).
 			var cleaned int
-			hr, resizedH, e := healWithPreHealAndResizedContext(ctx, hdb, true, func(ctx context.Context, tx *sql.Tx) error {
+			hr, resizedH, e := healHistoryWithResizedContext(ctx, hdb, true, func(ctx context.Context, tx *sql.Tx) error {
 				var cleanErr error
 				cleaned, cleanErr = cleanHistoryOrphansTx(ctx, tx)
 				return cleanErr
@@ -1065,7 +1079,7 @@ func finishHistoryHeal(
 		if e != nil {
 			return r, e
 		}
-		hr, resizedH, e := healWithResizedContext(ctx, hdb, false)
+		hr, resizedH, e := healHistoryWithResizedContext(ctx, hdb, false, nil)
 		if e == nil {
 			if cerr := ctx.Err(); cerr != nil {
 				e = cerr

@@ -3,6 +3,7 @@ package dbhealer
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -368,4 +369,177 @@ func materialize(ctx context.Context, tx *sql.Tx) error {
 	}
 	_, err = tx.ExecContext(ctx, "UPDATE GuardianCacheState SET dirty=0 WHERE id=1")
 	return err
+}
+
+// HealPlaylistPersistence restores isPersisted and isExplicitlyExported on
+// main-library playlists whose persistence flags were stripped to 0 by Engine
+// DJ Desktop 5.0.0 Sync Manager exports (#336 S15, OLD DATA).
+//
+// Automatic promotion runs only when every existing Playlist row in a main
+// (non-history) library has both isPersisted=0/NULL and
+// isExplicitlyExported=0/NULL — preserving intentional stock folder/playlist
+// demotions (e.g. trigger_after_update_isPersistChild producing 0/0, 0/0, 0/1
+// with or without a live 1/1 sibling) and taking an O(1) read-only fast path
+// on healthy libraries without scanning PlaylistEntity or Track.
+//
+// When a main library qualifies, only locally populated playlists (having
+// PlaylistEntity rows joined to existing Playlist and Track rows whose
+// databaseUuid matches Information.uuid or is empty) and their ancestor folders
+// are promoted top-down to 1/1; empty deleted tombstones, foreign-drive stubs,
+// and orphan or NULL-listId entities are never promoted.
+func HealPlaylistPersistence(db *sql.DB) (int, error) {
+	return HealPlaylistPersistenceContext(context.Background(), db)
+}
+
+// HealPlaylistPersistenceContext runs HealPlaylistPersistence under ctx.
+func HealPlaylistPersistenceContext(ctx context.Context, db *sql.DB) (int, error) {
+	var fixed int
+	err := transactionContext(ctx, db, func(tx *sql.Tx) error {
+		var e error
+		fixed, e = healPlaylistPersistence(ctx, tx)
+		return e
+	})
+	return fixed, err
+}
+
+func healPlaylistPersistence(ctx context.Context, tx *sql.Tx) (int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cols, err := columns(ctx, tx, "Playlist")
+	if err != nil {
+		return 0, err
+	}
+	if _, ok := cols["ispersisted"]; !ok {
+		return 0, nil
+	}
+	if _, ok := cols["isexplicitlyexported"]; !ok {
+		return 0, nil
+	}
+
+	// Fast path & stock-demotion guard: if Playlist is empty, or any row has
+	// isPersisted != 0 or isExplicitlyExported != 0 (a healthy live playlist or
+	// a 0/1 witness from stock trigger_after_update_isPersistChild), do not
+	// auto-promote 0/0 rows and skip scanning PlaylistEntity/Track entirely.
+	var hasAny, hasFlagged bool
+	if err := tx.QueryRowContext(ctx, `SELECT
+		EXISTS(SELECT 1 FROM Playlist),
+		EXISTS(SELECT 1 FROM Playlist WHERE COALESCE(isPersisted, 0) <> 0 OR COALESCE(isExplicitlyExported, 0) <> 0)`).Scan(&hasAny, &hasFlagged); err != nil {
+		return 0, err
+	}
+	if !hasAny || hasFlagged {
+		return 0, nil
+	}
+
+	// S15 applies strictly to main libraries (m.db), never history databases
+	// (hm.db), even if Heal or HealPlaylistPersistence is invoked directly.
+	hasHistory, err := mainTableExists(ctx, tx, "Historylist")
+	if err != nil {
+		return 0, err
+	}
+	if hasHistory {
+		return 0, nil
+	}
+
+	var localUUID string
+	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(uuid, '') FROM Information LIMIT 1").Scan(&localUUID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
+
+	rows, err := tx.QueryContext(ctx, "SELECT id, COALESCE(parentListId, 0) FROM Playlist ORDER BY id")
+	if err != nil {
+		return 0, err
+	}
+	parent := make(map[int64]int64)
+	for rows.Next() {
+		var id, parentID int64
+		if err := rows.Scan(&id, &parentID); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		parent[id] = parentID
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	rows.Close()
+	if len(parent) == 0 {
+		return 0, nil
+	}
+
+	// INNER JOIN Playlist excludes PlaylistEntity.listId IS NULL and dangling
+	// list references before scanning int64 IDs; INNER JOIN Track excludes
+	// orphan memberships pointing to nonexistent tracks.
+	popRows, err := tx.QueryContext(ctx, `SELECT DISTINCT p.id
+		FROM PlaylistEntity pe
+		INNER JOIN Playlist p ON p.id = pe.listId
+		INNER JOIN Track t ON t.id = pe.trackId
+		WHERE COALESCE(pe.databaseUuid, '') = '' OR pe.databaseUuid = ?`, localUUID)
+	if err != nil {
+		return 0, err
+	}
+	populated := make([]int64, 0)
+	toHeal := make(map[int64]bool)
+	for popRows.Next() {
+		var listID int64
+		if err := popRows.Scan(&listID); err != nil {
+			popRows.Close()
+			return 0, err
+		}
+		if !toHeal[listID] {
+			toHeal[listID] = true
+			populated = append(populated, listID)
+		}
+	}
+	if err := popRows.Err(); err != nil {
+		popRows.Close()
+		return 0, err
+	}
+	popRows.Close()
+	if len(toHeal) == 0 {
+		return 0, nil
+	}
+
+	// Promote every ancestor folder of each populated playlist before issuing
+	// any UPDATE so stock trigger_after_update_isPersistParent does not flip
+	// ancestor rows before both flags are restored top-down.
+	for _, id := range populated {
+		seen := map[int64]bool{id: true}
+		for cur := parent[id]; cur != 0 && !seen[cur]; cur = parent[cur] {
+			seen[cur] = true
+			if _, ok := parent[cur]; !ok {
+				break
+			}
+			toHeal[cur] = true
+		}
+	}
+
+	depth := make(map[int64]int, len(toHeal))
+	ids := make([]int64, 0, len(toHeal))
+	for id := range toHeal {
+		ids = append(ids, id)
+		d := 0
+		seen := map[int64]bool{id: true}
+		for cur := parent[id]; cur != 0 && !seen[cur]; cur = parent[cur] {
+			seen[cur] = true
+			if _, ok := parent[cur]; !ok {
+				break
+			}
+			d++
+		}
+		depth[id] = d
+	}
+	sort.Slice(ids, func(i, j int) bool {
+		if depth[ids[i]] != depth[ids[j]] {
+			return depth[ids[i]] < depth[ids[j]]
+		}
+		return ids[i] < ids[j]
+	})
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx, "UPDATE Playlist SET isPersisted=1, isExplicitlyExported=1 WHERE id=?", id); err != nil {
+			return 0, err
+		}
+	}
+	return len(ids), nil
 }
