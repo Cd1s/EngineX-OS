@@ -16,6 +16,7 @@ import (
 
 	"github.com/Cd1s/EngineX-OS/pkg/analyzer"
 	"github.com/Cd1s/EngineX-OS/pkg/deemixclient"
+	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
 	"github.com/Cd1s/EngineX-OS/pkg/resourceguard"
 )
@@ -207,6 +208,56 @@ func TestStreamOverviewPausesWhenEngineStartsAnalysing(t *testing.T) {
 	}
 	if _, err := os.Stat(sidecar); err != nil {
 		t.Fatalf("no sidecar after the retry: %v", err)
+	}
+}
+
+// Review P1: a corrupt or valid-CRC mismatched sidecar already on disk must not be
+// treated as a cache hit; runOne must discard and regenerate a valid sidecar.
+func TestStreamOverviewRegeneratesCorruptCachedSidecar(t *testing.T) {
+	tmp := t.TempDir()
+	wav := filepath.Join(tmp, "track.wav")
+	writeTestWAV(t, wav, 4)
+	fp, err := analyzer.OverviewFileFingerprint(wav)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ovDir := filepath.Join(tmp, "ov")
+	if err := os.MkdirAll(ovDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sidecar := filepath.Join(ovDir, fp+".ov")
+
+	// Seed a valid-CRC sidecar with a mismatched compressed payload (inflates to 0 bytes).
+	ov, err := analyzer.ComputeOverviewPeaks(context.Background(), wav, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyZ, err := enginedb.QCompress(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badBlob, err := analyzer.EncodeOverviewSidecar(ov.Raw[:], emptyZ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sidecar, badBlob, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	q := newStreamOverviewQueue(resourceguard.New(resourceguard.Config{Disabled: true}), ovDir, &sync.WaitGroup{})
+	if again := q.runOne(context.Background(), streamOverviewJob{id: 1, provider: "deezer", path: wav}); again {
+		t.Fatal("unexpected retry request")
+	}
+
+	got, err := os.ReadFile(sidecar)
+	if err != nil {
+		t.Fatalf("sidecar missing after regeneration: %v", err)
+	}
+	if _, _, err := analyzer.ParseOverviewSidecar(got); err != nil {
+		t.Fatalf("corrupt cached sidecar was not regenerated: %v", err)
+	}
+	if len(got) == len(badBlob) {
+		t.Fatalf("sidecar still has corrupt length %d", len(got))
 	}
 }
 

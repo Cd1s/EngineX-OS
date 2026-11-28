@@ -75,6 +75,42 @@ class RekordboxAnalysisSitesTest(unittest.TestCase):
         if not checked:
             self.skipTest("no lab Engine binaries on this host")
 
+    def test_stream_ov_trigger_sites_match_engine(self):
+        import re
+        import struct
+        source = (Path(__file__).resolve().parents[1] / "ui-mod/engine_ui_hook.c").read_text()
+        table = source[source.index("install_rekordbox_analysis(uintptr_t base, size_t page) {"):]
+        ov_sites = re.findall(r'\{"([^"]+)", ' + ", ".join(["(0x[0-9a-f]+)"] * 4) + r'\}', table[:2500])
+        apis = {m[0]: int(m[1], 16) for m in re.findall(r'\{"(5\.3\.0(?:-sclive4)?)", "[^"]*",\n(?:.*\n){5}\s+(0x[0-9a-f]+), 0x', source)}
+        self.assertEqual({s[0] for s in ov_sites}, set(self.BINARIES))
+        checked = 0
+        for name, mutex_enter, mutex_leave, db_config, db_mutex in ov_sites:
+            path = self.BINARIES[name]
+            if not path.exists():
+                continue
+            elf = path.read_bytes()
+            loads = [(int(l[2], 16), int(l[1], 16), int(l[4], 16)) for l in
+                     (line.split() for line in subprocess.run(["readelf", "-lW", str(path)], capture_output=True, text=True, check=True).stdout.splitlines())
+                     if l and l[0] == "LOAD"]
+
+            def word(va):
+                for vaddr, offset, size in loads:
+                    if vaddr <= va < vaddr + size:
+                        return struct.unpack_from("<I", elf, va - vaddr + offset)[0]
+                raise AssertionError(hex(va))
+
+            api = apis[name]
+            mutex_enter, mutex_leave, db_config, db_mutex = (int(x, 16) for x in (mutex_enter, mutex_leave, db_config, db_mutex))
+            self.assertEqual((word(api + 4 * 131), word(api + 4 * 133), word(api + 4 * 163), word(api + 4 * 164)),
+                             (mutex_enter, mutex_leave, db_config, db_mutex), name)
+            self.assertEqual((word(db_config), word(db_config + 4)), (0xE92D000E, 0xE59F21FC), name)
+            self.assertEqual((word(db_mutex), word(db_mutex + 4)), (0xE590000C, 0xE12FFF1E), name)
+            self.assertEqual((word(mutex_enter), word(mutex_enter + 4)), (0xE3500000, 0x0A000003), name)
+            self.assertEqual((word(mutex_leave), word(mutex_leave + 4)), (0xE3500000, 0x0A000003), name)
+            checked += 1
+        if not checked:
+            self.skipTest("no lab Engine binaries on this host")
+
 
 class GatewayTakesOnlyTidalTest(unittest.TestCase):
     """Engine reaches stream-sync's gateway only through its TIDAL client's two URLs: Engine Link
