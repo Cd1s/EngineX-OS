@@ -155,8 +155,11 @@ func TestShadowDeckFromPeer(t *testing.T) {
 	os.MkdirAll(filepath.Join(dirB, "ui"), 0o755)
 	uiPost(t, b.URL, "fourDeckWaveform=1&shadowMode=engine")
 	u, _ := url.Parse(a.URL)
+	// Under the lock: the ui reply above started deck share's background peer refresh, which reads both.
+	bs.shadow.mu.Lock()
 	bs.shadow.peerPort, _ = strconv.Atoi(u.Port())
 	bs.shadow.peers["127.0.0.1"] = time.Now()
+	bs.shadow.mu.Unlock()
 	bs.shadowPollPeers()
 	deadline := time.Now().Add(3 * time.Second)
 	for {
