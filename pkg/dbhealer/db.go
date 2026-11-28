@@ -612,8 +612,9 @@ func healLockWait(ctx context.Context) time.Duration {
 }
 
 // mountShortBudget is the data-only budget below which a mount lets the bounded track
-// pass run before the snapshot manifest and the changed-library check. A variable so
-// a test can take that order on any host.
+// pass run before the snapshot manifest and the changed-library check, and below which
+// a resumed or large pass leaves the base heal to the next mount. A variable so a test
+// can take that order on any host.
 var mountShortBudget = 250 * time.Millisecond
 
 // shortBudgetCheckStart, when a test sets it, runs before the check a short budget put
@@ -1409,11 +1410,28 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 			}
 			return hr, err
 		}
+		if shortBudget {
+			// The check the short budget put behind the track pass. Whatever the pass
+			// got done, it runs while any budget is left and restores a corrupt or
+			// collapsed library exactly as it does before the pass. A mount whose
+			// budget is gone by now is reported deferred just below, never ready.
+			if shortBudgetCheckStart != nil {
+				shortBudgetCheckStart()
+			}
+			if ctx.Err() == nil {
+				switch out, cerr := changedLibraryCheck(); out {
+				case mountCheckRetry:
+					continue
+				case mountCheckStop:
+					return r, cerr
+				}
+			}
+		}
 		deferBaseHeal := false
 		if dataOnly {
 			if passRes.stoppedEarly || ctx.Err() != nil {
 				deferBaseHeal = true
-			} else if deadline, hasDeadline := ctx.Deadline(); hasDeadline && (passRes.resumed || passRes.scannedRows >= 4096) && time.Until(deadline) < 250*time.Millisecond {
+			} else if deadline, hasDeadline := ctx.Deadline(); hasDeadline && (passRes.resumed || passRes.scannedRows >= 4096) && time.Until(deadline) < mountShortBudget {
 				deferBaseHeal = true
 			}
 		}
@@ -1431,34 +1449,6 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 				return r, closeErr
 			}
 			return r, nil
-		}
-		if shortBudget {
-			// The check the short budget put behind the track pass. It restores a
-			// collapsed or corrupt library exactly as it does before the pass; with
-			// no budget left for it this mount is reported deferred, not ready.
-			if shortBudgetCheckStart != nil {
-				shortBudgetCheckStart()
-			}
-			out, cerr := changedLibraryCheck()
-			if out == mountCheckRetry {
-				continue
-			}
-			if out == mountCheckStop {
-				return r, cerr
-			}
-			if ctx.Err() != nil {
-				if !enteredCanceled && errors.Is(ctx.Err(), context.Canceled) {
-					_ = db.Close()
-					r.Healthy = false
-					attachRestoreMeta(&r)
-					return r, ctx.Err()
-				}
-				closeErr := db.Close()
-				r.BaseHealDeferred = true
-				r.Healthy = closeErr == nil
-				attachRestoreMeta(&r)
-				return r, closeErr
-			}
 		}
 		pathsFixed := r.PathsNormalized
 		var resizedIDs map[int64]bool

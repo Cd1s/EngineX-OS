@@ -2,6 +2,9 @@ package dbhealer
 
 import (
 	"context"
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -113,5 +116,48 @@ func TestS4PostponedCheckWithoutBudgetIsDeferredThenRecovered(t *testing.T) {
 	}
 	if tracks, lists, entries := queryCounts(t, path); tracks != 30 || lists != 4 || entries != 30 {
 		t.Fatalf("the next mount left %d/%d/%d, want 30/4/30", tracks, lists, entries)
+	}
+}
+
+// A pass over 4096 rows or more leaves the base heal to the next mount when the budget
+// is short. The postponed check does not wait for that mount: with budget left it runs
+// first, so a large collapsed library is restored on this one.
+func TestS4PostponedCheckRunsBeforeALargePassDefersTheBaseHeal(t *testing.T) {
+	const bulk, kept = 9000, 4300 // 30 seeded tracks besides; 4330 of 9030 survive the wipe
+	mount, path := seedPopulatedS4Mount(t, 30, 4)
+	for i := 0; i < bulk; i++ {
+		name := filepath.Join(mount, "Music", fmt.Sprintf("bulk-%05d.mp3", i))
+		if err := os.WriteFile(name, []byte("audio-data"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	editS4DB(t, path, fmt.Sprintf(`WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<%d)
+		INSERT INTO Track(id,path,filename,fileBytes,isAnalyzed)
+		SELECT 1000+i, printf('../Music/bulk-%%05d.mp3', i), printf('bulk-%%05d.mp3', i), 10, 0 FROM n`, bulk-1))
+	if r, err := HealMountDataOnly(mount, 0); err != nil || !r.Healthy {
+		t.Fatalf("initial heal: healthy=%v err=%v", r.Healthy, err)
+	}
+	if _, meta, err := verifySnapshot(mount); err != nil || meta.Tracks != 30+bulk || meta.Playlists != 4 {
+		t.Fatalf("initial snapshot: %d tracks, %d playlists, err=%v", meta.Tracks, meta.Playlists, err)
+	}
+	editS4DB(t, path, "DELETE FROM PlaylistEntity", "DELETE FROM Playlist", fmt.Sprintf("DELETE FROM Track WHERE id>=%d", 1000+kept))
+	reached := takeShortMountPath(t, nil)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	r, err := HealMountDataOnlyContext(ctx, mount, 0)
+	tracks, lists, entries := queryCounts(t, path)
+	if tracks != 30+bulk || lists != 4 || entries != 30 {
+		t.Fatalf("the large library has %d tracks, %d playlists, %d entries, want %d/4/30 (healthy=%v deferred=%v restored=%v err=%v)",
+			tracks, lists, entries, 30+bulk, r.Healthy, r.BaseHealDeferred, r.RestoredFromBackup, err)
+	}
+	if err != nil || !r.Healthy || !r.RestoredFromBackup {
+		t.Fatalf("restore not reported: healthy=%v restored=%v err=%v", r.Healthy, r.RestoredFromBackup, err)
+	}
+	if !r.BaseHealDeferred {
+		t.Fatal("the base heal was not deferred, so this test did not reach the deferral it is about")
+	}
+	if *reached == 0 {
+		t.Fatal("the mount did not take the short-budget order")
 	}
 }
