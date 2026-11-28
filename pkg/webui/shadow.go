@@ -4020,7 +4020,8 @@ var (
 	shadowPendingMaxFails = 3
 	shadowPendingTimeout  = 25 * time.Second
 	// A streamed track's copy waits as long as its source counts it as analysing; only the time ends that wait.
-	shadowStreamPendingTimeout = shadowStreamAnalysisWait + 15*time.Second
+	shadowStreamPendingMaxFails = math.MaxInt
+	shadowStreamPendingTimeout  = shadowStreamAnalysisWait + 15*time.Second
 	// A stuck streamed copy looks at its own libraries at most this often: the source's Engine may store the row there.
 	shadowStreamLibsEvery = 5 * time.Second
 )
@@ -4154,7 +4155,7 @@ func (s *Server) shadowFetchFor(key, sourceKey, sourceGen, streamURI string, fet
 	}
 	waitFor, maxFails := shadowPendingTimeout, shadowPendingMaxFails
 	if streamURI != "" {
-		waitFor, maxFails = shadowStreamPendingTimeout, math.MaxInt
+		waitFor, maxFails = shadowStreamPendingTimeout, shadowStreamPendingMaxFails
 		c.libsID, c.libsAt = s.streamLibsID(streamURI), time.Now()
 	}
 	deadline := c.pendingSince.Add(waitFor)

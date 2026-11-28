@@ -1246,17 +1246,21 @@ func TestReviewShadowR3OrdinarySourcesWakeTerminalCopyWhenAnalysisFinishes(t *te
 	oldBoard := shadowIsPlayerBoard
 	oldWait, oldTries := perfRetryWait, perfRetries
 	oldMaxFails, oldTimeout := shadowPendingMaxFails, shadowPendingTimeout
+	oldStreamMaxFails, oldStreamTimeout := shadowStreamPendingMaxFails, shadowStreamPendingTimeout
 	oldEvery := perfGenEvery
 	oldMedia, oldData, oldBeacon := shadowMediaRoot, shadowDataRoot, shadowBeaconOn
 	shadowIsPlayerBoard = func() bool { return true }
 	perfRetryWait, perfRetries = time.Millisecond, 1
 	shadowPendingMaxFails, shadowPendingTimeout = 1, 2*time.Second
+	// Streamed copies have their own wait (3 minutes on a deck); the same short one here, so every case goes terminal.
+	shadowStreamPendingMaxFails, shadowStreamPendingTimeout = 1, 2*time.Second
 	perfGenEvery = 0
 	shadowBeaconOn = false
 	t.Cleanup(func() {
 		shadowIsPlayerBoard = oldBoard
 		perfRetryWait, perfRetries = oldWait, oldTries
 		shadowPendingMaxFails, shadowPendingTimeout = oldMaxFails, oldTimeout
+		shadowStreamPendingMaxFails, shadowStreamPendingTimeout = oldStreamMaxFails, oldStreamTimeout
 		perfGenEvery = oldEvery
 		shadowMediaRoot, shadowDataRoot, shadowBeaconOn = oldMedia, oldData, oldBeacon
 	})

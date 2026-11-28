@@ -693,8 +693,13 @@ func TestShadowGridRefreshIgnoresOwnLibrary(t *testing.T) {
 	s.shadow.mu.Lock()
 	applied := s.shadow.copyGridGens["peer:k7"]
 	s.shadow.mu.Unlock()
-	if _, err := os.Stat(local + ".perf.regrid"); !os.IsNotExist(err) || applied == "g7" {
-		t.Fatalf("grid refresh with the source failing: regrid file %v, applied %q; want neither", err, applied)
+	for _, side := range []string{".perf", ".analysis", ".perf.regrid"} {
+		if _, err := os.Stat(local + side); !os.IsNotExist(err) {
+			t.Fatalf("grid refresh with the source failing wrote %s from this deck's own row: %v", side, err)
+		}
+	}
+	if applied == "g7" {
+		t.Fatal("grid refresh with the source failing recorded the source's grid as applied")
 	}
 }
 
