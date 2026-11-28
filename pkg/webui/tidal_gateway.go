@@ -1504,22 +1504,48 @@ func playlistOpenSession(ref *playlistRef) string {
 	return "owner"
 }
 
+func safeSourceLogID(raw string) string {
+	if i := strings.IndexAny(raw, "?#"); i >= 0 {
+		raw = raw[:i]
+	}
+	if idx := strings.Index(raw, "://"); idx >= 0 {
+		if u, err := url.Parse(raw); err == nil {
+			raw = u.Path
+		} else {
+			rest := raw[idx+3:]
+			if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+				raw = rest[slash:]
+			} else {
+				raw = ""
+			}
+		}
+	}
+	base := path.Base(raw)
+	if base == "" || base == "." || base == "/" {
+		return "root"
+	}
+	return base
+}
+
 func playlistOpenSourceID(ref *playlistRef) string {
 	if ref == nil {
 		return "unresolved"
 	}
 	id := ref.list.ID
 	if ref.provider == nasScope {
-		return fmt.Sprintf("nas:%q", path.Base(id))
+		return fmt.Sprintf("nas:%q", safeSourceLogID(id))
 	}
 	if k, ok := kindOfProvider(ref.provider); ok {
-		return fmt.Sprintf("%s:%q", k.scope, path.Base(id))
+		return fmt.Sprintf("%s:%q", k.scope, safeSourceLogID(id))
 	}
 	if k, ok := kindOfPeerProvider(ref.provider); ok {
-		return fmt.Sprintf("link%s:%q", k.scope, path.Base(id))
+		if _, _, raw, ok := splitPeerServerScopedID(id); ok && isOpaquePeerPlaylistID(raw) {
+			return fmt.Sprintf("link%s:%q", k.scope, raw)
+		}
+		return fmt.Sprintf("link%s:%q", k.scope, safeSourceLogID(id))
 	}
 	if ref.provider != localProvider {
-		return id
+		return safeSourceLogID(id)
 	}
 	parts := strings.Split(id, "\x00")
 	if len(parts) == 1 {

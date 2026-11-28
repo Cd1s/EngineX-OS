@@ -50,7 +50,7 @@ func TestRemoteConsoleForwardHasNoLANRoutes(t *testing.T) {
 			}
 		}
 	}
-	for _, p := range []string{"/peer/settings-copy/request", "/peer/deck-share/request", "/spotify-connect"} {
+	for _, p := range []string{"/peer/settings-copy/request", "/peer/deck-share/challenge", "/peer/deck-share/request", "/spotify-connect"} {
 		if got := do("POST", forward.URL+p); got != http.StatusNotFound {
 			t.Errorf("forwarded POST %s: %d, want 404", p, got)
 		}

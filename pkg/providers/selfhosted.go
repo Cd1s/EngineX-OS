@@ -22,7 +22,11 @@ import (
 	"sync"
 )
 
-const defaultMaxCache = 5000
+const (
+	defaultMaxCache = 5000
+	// DefaultMaxDownloadBytes caps track downloads saved into the local cache (1 GiB).
+	DefaultMaxDownloadBytes int64 = 1 << 30
+)
 
 type NASConfig struct {
 	Protocol string `json:"protocol"` // "webdav", "subsonic", "plex", "smb"
@@ -34,20 +38,24 @@ type NASConfig struct {
 }
 
 type SelfHostedProvider struct {
-	cfg            NASConfig
-	client         *http.Client
-	mu             sync.RWMutex
-	webdavCache    map[string]Track           // href/ID -> Track
-	webdavKeys     []string                   // FIFO eviction queue
-	webdavDurCache map[string]webdavCachedDur // href/ID -> header-probed duration
-	webdavDurKeys  []string                   // FIFO eviction queue
-	plexPartMap    map[string]string          // ratingKey -> Part.key or Part.key -> Part.key
-	plexPartKeys   []string                   // FIFO eviction queue
-	maxCache       int                        // max entries for webdavCache and plexPartMap (<=0 uses defaultMaxCache)
+	cfg              NASConfig
+	client           *http.Client
+	mu               sync.RWMutex
+	webdavCache      map[string]Track           // href/ID -> Track
+	webdavKeys       []string                   // FIFO eviction queue
+	webdavDurCache   map[string]webdavCachedDur // href/ID -> header-probed duration
+	webdavDurKeys    []string                   // FIFO eviction queue
+	plexPartMap      map[string]string          // ratingKey -> Part.key or Part.key -> Part.key
+	plexPartKeys     []string                   // FIFO eviction queue
+	maxCache         int                        // max entries for webdavCache and plexPartMap (<=0 uses defaultMaxCache)
+	maxDownloadBytes int64                      // max bytes for DownloadTrack (<=0 uses DefaultMaxDownloadBytes)
 }
 
 // ErrNotWebDAV reports that an HTTP server returned HTML or non-DAV markup instead of a WebDAV multistatus response.
 var ErrNotWebDAV = errors.New("webdav: address is not a WebDAV server")
+
+// ErrDownloadTooLarge reports that a remote track exceeds the bounded download size limit.
+var ErrDownloadTooLarge = errors.New("download exceeds maximum allowed size")
 
 // NewSelfHostedProvider is a provider for the NAS cfg names. Every request it makes
 // carries the NAS's credentials (Subsonic's in the query, Plex's token header, WebDAV's
@@ -131,16 +139,42 @@ func (p *SelfHostedProvider) Search(ctx context.Context, query string) ([]Track,
 	}
 }
 
+// SetMaxDownloadBytes overrides the per-track download limit (<=0 restores DefaultMaxDownloadBytes).
+func (p *SelfHostedProvider) SetMaxDownloadBytes(limit int64) {
+	p.mu.Lock()
+	p.maxDownloadBytes = limit
+	p.mu.Unlock()
+}
+
+func (p *SelfHostedProvider) maxDownloadLimit() int64 {
+	p.mu.RLock()
+	limit := p.maxDownloadBytes
+	p.mu.RUnlock()
+	if limit <= 0 {
+		return DefaultMaxDownloadBytes
+	}
+	return limit
+}
+
 func (p *SelfHostedProvider) DownloadTrack(ctx context.Context, trackID, destDir string) (string, error) {
+	return p.DownloadTrackLimited(ctx, trackID, destDir, 0)
+}
+
+// DownloadTrackLimited downloads trackID into destDir enforcing a strict maxBytes cap
+// (<=0 uses the provider's configured limit or DefaultMaxDownloadBytes).
+func (p *SelfHostedProvider) DownloadTrackLimited(ctx context.Context, trackID, destDir string, maxBytes int64) (string, error) {
+	if maxBytes <= 0 {
+		maxBytes = p.maxDownloadLimit()
+	}
 	switch strings.ToLower(p.cfg.Protocol) {
 	case "subsonic":
-		return p.subsonicDownloadTrack(ctx, trackID, destDir)
+		return p.subsonicDownloadTrack(ctx, trackID, destDir, maxBytes)
 	case "webdav":
-		return p.webdavDownloadTrack(ctx, trackID, destDir)
+		return p.webdavDownloadTrack(ctx, trackID, destDir, maxBytes)
 	case "plex":
-		return p.plexDownloadTrack(ctx, trackID, destDir)
+		return p.plexDownloadTrack(ctx, trackID, destDir, maxBytes)
 	case "smb":
-		return p.smbDownloadTrack(ctx, trackID, destDir)
+		return p.smbDownloadTrack(ctx, trackID, destDir, maxBytes)
 	default:
 		return "", fmt.Errorf("selfhosted: unsupported protocol %q", p.cfg.Protocol)
 	}
@@ -601,7 +635,7 @@ func checkSubsonicMediaError(resp *http.Response) error {
 	return fmt.Errorf("subsonic: unexpected %s response instead of audio", ct)
 }
 
-func (p *SelfHostedProvider) subsonicDownloadTrack(ctx context.Context, trackID, destDir string) (string, error) {
+func (p *SelfHostedProvider) subsonicDownloadTrack(ctx context.Context, trackID, destDir string, maxBytes int64) (string, error) {
 	baseU, err := validateBaseURL("subsonic", p.cfg.URL)
 	if err != nil {
 		return "", err
@@ -647,6 +681,9 @@ func (p *SelfHostedProvider) subsonicDownloadTrack(ctx context.Context, trackID,
 		}
 	}
 	defer resp.Body.Close()
+	if maxBytes > 0 && resp.ContentLength > maxBytes {
+		return "", ErrDownloadTooLarge
+	}
 
 	ext := parseExtFromHeader(resp.Header.Get("Content-Disposition"))
 	if ext == "" {
@@ -659,7 +696,7 @@ func (p *SelfHostedProvider) subsonicDownloadTrack(ctx context.Context, trackID,
 	// The same flat hashed name as WebDAV, Plex and SMB: the cache budget evicts only those,
 	// and two IDs or two servers never share a file.
 	filename := nasCacheFilename(baseU, strings.TrimRight(baseU.Path, "/")+"\x00subsonic\x00"+trackID, ext)
-	return saveStreamToFile(destDir, filename, resp.Body)
+	return saveStreamToFileLimited(destDir, filename, resp.Body, maxBytes)
 }
 
 // ----------------------------------------------------------------------------
@@ -719,8 +756,13 @@ const (
 )
 
 func (p *SelfHostedProvider) webdavPropfindResponse(ctx context.Context, targetURL string) (*http.Response, error) {
-	if _, err := validateBaseURL("webdav", targetURL); err != nil {
+	targetU, err := validateBaseURL("webdav", targetURL)
+	if err != nil {
 		return nil, err
+	}
+	baseU, berr := validateBaseURL("webdav", p.cfg.URL)
+	if berr != nil {
+		baseU = targetU
 	}
 	propfindXML := `<?xml version="1.0" encoding="utf-8" ?>
 <D:propfind xmlns:D="DAV:">
@@ -738,7 +780,7 @@ func (p *SelfHostedProvider) webdavPropfindResponse(ctx context.Context, targetU
 	req.Header.Set("Content-Type", "application/xml; charset=\"utf-8\"")
 	p.setWebDAVAuth(req)
 
-	resp, err := p.httpClient().Do(req)
+	resp, err := p.webdavHTTPClient(baseU).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("webdav: propfind %w", redactURLError(err))
 	}
@@ -836,8 +878,12 @@ func isDavCollection(resp davResponse) bool {
 			return true
 		}
 	}
-	cleanHref := strings.TrimRight(resp.Href, "/") + "/"
-	if strings.HasSuffix(resp.Href, "/") && !strings.Contains(path.Base(cleanHref), ".") {
+	rawPath := resp.Href
+	if u, err := url.Parse(resp.Href); err == nil && u.Path != "" {
+		rawPath = u.Path
+	}
+	cleanHref := strings.TrimRight(rawPath, "/") + "/"
+	if strings.HasSuffix(rawPath, "/") && !strings.Contains(path.Base(cleanHref), ".") {
 		return true
 	}
 	return false
@@ -871,7 +917,7 @@ func (p *SelfHostedProvider) webdavPlaylists(ctx context.Context) ([]Playlist, e
 	rootTrackCount := 0
 
 	for _, resp := range responses {
-		parsedHref, err := url.Parse(resp.Href)
+		parsedHref, err := resolveWebDAVURL(p.cfg.URL, resp.Href)
 		if err != nil {
 			continue
 		}
@@ -959,10 +1005,91 @@ func (p *SelfHostedProvider) cacheWebDAVTrack(t Track) {
 	p.webdavCache[t.ID] = t
 }
 
+var errWebDAVOutsideRoot = errors.New("webdav: target path is outside configured root")
+
+func webdavCleanRootPath(u *url.URL) string {
+	if u == nil {
+		return "/"
+	}
+	p := path.Clean("/" + u.Path)
+	if p == "." || p == "" {
+		return "/"
+	}
+	return p
+}
+
+func pathWithinWebDAVRoot(baseU, targetU *url.URL) bool {
+	if baseU == nil || targetU == nil {
+		return false
+	}
+	if targetU.User != nil && (baseU.User == nil || targetU.User.String() != baseU.User.String()) {
+		return false
+	}
+	if strings.ContainsAny(targetU.Path, "\\\x00") || strings.ContainsAny(targetU.RawPath, "\\\x00") {
+		return false
+	}
+	escaped := targetU.EscapedPath()
+	lowerEscaped := strings.ToLower(escaped)
+	if strings.Contains(lowerEscaped, "%2f") || strings.Contains(lowerEscaped, "%5c") {
+		return false
+	}
+	for _, seg := range strings.Split(escaped, "/") {
+		unesc, err := url.PathUnescape(seg)
+		if err != nil {
+			return false
+		}
+		if unesc == ".." || strings.ContainsAny(unesc, "/\\\x00") {
+			return false
+		}
+	}
+	baseClean := webdavCleanRootPath(baseU)
+	targetClean := webdavCleanRootPath(targetU)
+	if baseClean == "/" {
+		return strings.HasPrefix(targetClean, "/")
+	}
+	return targetClean == baseClean || strings.HasPrefix(targetClean, baseClean+"/")
+}
+
+func (p *SelfHostedProvider) webdavHTTPClient(baseU *url.URL) *http.Client {
+	base := p.httpClient()
+	lc := *base
+	next := lc.CheckRedirect
+	lc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		req.Header.Del("Referer")
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if baseU != nil {
+			if !sameOrigin(req.URL, baseU) {
+				return ErrRedirectOffOrigin
+			}
+			if !pathWithinWebDAVRoot(baseU, req.URL) {
+				return errWebDAVOutsideRoot
+			}
+		}
+		if next != nil {
+			return next(req, via)
+		}
+		return nil
+	}
+	return &lc
+}
+
 func resolveWebDAVURL(baseRaw, ref string) (*url.URL, error) {
 	u, err := validateBaseURL("webdav", baseRaw)
 	if err != nil {
 		return nil, err
+	}
+	ref = strings.TrimSpace(ref)
+	if ref == "" || strings.ContainsAny(ref, "\\\x00") {
+		return nil, errors.New("webdav: invalid target path")
+	}
+	rawRefU, err := url.Parse(ref)
+	if err != nil {
+		return nil, fmt.Errorf("webdav: invalid target URL: %w", redactURLError(err))
+	}
+	if rawRefU.User != nil {
+		return nil, errors.New("webdav: target URL must not include userinfo")
 	}
 	if !strings.HasSuffix(u.Path, "/") {
 		u.Path += "/"
@@ -974,8 +1101,11 @@ func resolveWebDAVURL(baseRaw, ref string) (*url.URL, error) {
 	if err != nil {
 		return nil, fmt.Errorf("webdav: invalid target URL: %w", redactURLError(err))
 	}
-	if refU.Host != "" && (refU.Host != u.Host || refU.Scheme != u.Scheme) {
+	if !sameOrigin(refU, u) {
 		return nil, errors.New("webdav: target host does not match base URL")
+	}
+	if !pathWithinWebDAVRoot(u, refU) {
+		return nil, errWebDAVOutsideRoot
 	}
 	return refU, nil
 }
@@ -1008,7 +1138,7 @@ func (p *SelfHostedProvider) webdavListTracks(ctx context.Context, playlistID st
 	var tracks []Track
 	sizes := make(map[string]int64)
 	for _, resp := range responses {
-		parsedHref, err := url.Parse(resp.Href)
+		parsedHref, err := resolveWebDAVURL(p.cfg.URL, resp.Href)
 		if err != nil {
 			continue
 		}
@@ -1100,7 +1230,11 @@ func (p *SelfHostedProvider) webdavSignedDownload(ctx context.Context, redirect 
 	return resp, nil
 }
 
-func (p *SelfHostedProvider) webdavDownloadTrack(ctx context.Context, trackID, destDir string) (string, error) {
+func (p *SelfHostedProvider) webdavDownloadTrack(ctx context.Context, trackID, destDir string, maxBytes int64) (string, error) {
+	baseU, err := validateBaseURL("webdav", p.cfg.URL)
+	if err != nil {
+		return "", err
+	}
 	targetU, err := resolveWebDAVURL(p.cfg.URL, trackID)
 	if err != nil {
 		return "", err
@@ -1112,7 +1246,7 @@ func (p *SelfHostedProvider) webdavDownloadTrack(ctx context.Context, trackID, d
 	}
 	p.setWebDAVAuth(req)
 
-	resp, err := p.httpClient().Do(req)
+	resp, err := p.webdavHTTPClient(baseU).Do(req)
 	if errors.Is(err, ErrRedirectOffOrigin) && resp != nil {
 		resp, err = p.webdavSignedDownload(ctx, resp)
 	}
@@ -1122,6 +1256,9 @@ func (p *SelfHostedProvider) webdavDownloadTrack(ctx context.Context, trackID, d
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("webdav: download HTTP %d", resp.StatusCode)
+	}
+	if maxBytes > 0 && resp.ContentLength > maxBytes {
+		return "", ErrDownloadTooLarge
 	}
 
 	ext := filepath.Ext(targetU.Path)
@@ -1135,7 +1272,7 @@ func (p *SelfHostedProvider) webdavDownloadTrack(ctx context.Context, trackID, d
 		}
 	}
 	filename := nasCacheFilename(targetU, targetU.Path+"\x00"+targetU.RawQuery, ext)
-	saved, err := saveStreamToFile(destDir, filename, resp.Body)
+	saved, err := saveStreamToFileLimited(destDir, filename, resp.Body, maxBytes)
 	if err != nil {
 		return "", fmt.Errorf("webdav: download %w", redactURLError(err))
 	}
@@ -1375,7 +1512,7 @@ func (p *SelfHostedProvider) plexSearch(ctx context.Context, query string) ([]Tr
 	return out, nil
 }
 
-func (p *SelfHostedProvider) plexDownloadTrack(ctx context.Context, trackID, destDir string) (string, error) {
+func (p *SelfHostedProvider) plexDownloadTrack(ctx context.Context, trackID, destDir string, maxBytes int64) (string, error) {
 	baseU, err := validateBaseURL("plex", p.cfg.URL)
 	if err != nil {
 		return "", err
@@ -1430,6 +1567,9 @@ func (p *SelfHostedProvider) plexDownloadTrack(ctx context.Context, trackID, des
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("plex: download HTTP %d", resp.StatusCode)
 	}
+	if maxBytes > 0 && resp.ContentLength > maxBytes {
+		return "", ErrDownloadTooLarge
+	}
 
 	ext := filepath.Ext(req.URL.Path)
 	if ext == "" {
@@ -1442,7 +1582,7 @@ func (p *SelfHostedProvider) plexDownloadTrack(ctx context.Context, trackID, des
 		}
 	}
 	filename := nasCacheFilename(baseU, strings.TrimRight(baseU.Path, "/")+partKey, ext)
-	return saveStreamToFile(destDir, filename, resp.Body)
+	return saveStreamToFileLimited(destDir, filename, resp.Body, maxBytes)
 }
 
 // ----------------------------------------------------------------------------
@@ -1503,6 +1643,13 @@ func extFromContentType(ct string) string {
 }
 
 func saveStreamToFile(destDir, filename string, r io.Reader) (string, error) {
+	return saveStreamToFileLimited(destDir, filename, r, DefaultMaxDownloadBytes)
+}
+
+func saveStreamToFileLimited(destDir, filename string, r io.Reader, maxBytes int64) (string, error) {
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxDownloadBytes
+	}
 	if err := os.MkdirAll(destDir, 0755); err != nil {
 		return "", err
 	}
@@ -1518,9 +1665,14 @@ func saveStreamToFile(destDir, filename string, r io.Reader) (string, error) {
 		}
 	}()
 
-	if _, err := io.Copy(tmp, r); err != nil {
+	n, err := io.Copy(tmp, io.LimitReader(r, maxBytes+1))
+	if err != nil {
 		_ = tmp.Close()
 		return "", err
+	}
+	if n > maxBytes {
+		_ = tmp.Close()
+		return "", ErrDownloadTooLarge
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()

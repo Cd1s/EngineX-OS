@@ -1236,3 +1236,44 @@ func TestSelfHostedWebDAVReviewFixes(t *testing.T) {
 		}
 	}
 }
+
+func TestSelfHostedWebDAVChunkedOverflowCleanup(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "PROPFIND" {
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(http.StatusMultiStatus)
+			fmt.Fprint(w, `<?xml version="1.0"?><D:multistatus xmlns:D="DAV:">
+  <D:response><D:href>/dav/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
+  <D:response><D:href>/dav/big.mp3</D:href><D:propstat><D:prop><D:contenttype>audio/mpeg</D:contenttype></D:prop></D:propstat></D:response>
+</D:multistatus>`)
+			return
+		}
+		// Chunked response with no Content-Length exceeding the test limit.
+		flusher, _ := w.(http.Flusher)
+		w.Header().Set("Content-Type", "audio/mpeg")
+		w.WriteHeader(http.StatusOK)
+		chunk := bytes.Repeat([]byte("A"), 2048)
+		for i := 0; i < 32; i++ {
+			_, _ = w.Write(chunk)
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+	}))
+	defer srv.Close()
+
+	p := NewSelfHostedProvider(NASConfig{Protocol: "webdav", URL: srv.URL + "/dav/", Enabled: true}, nil)
+	p.SetMaxDownloadBytes(4096)
+	destDir := t.TempDir()
+	_, err := p.DownloadTrack(context.Background(), "/dav/big.mp3", destDir)
+	if !errors.Is(err, ErrDownloadTooLarge) {
+		t.Fatalf("chunked overflow DownloadTrack err=%v, want ErrDownloadTooLarge", err)
+	}
+	entries, rerr := os.ReadDir(destDir)
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected partial temp cleanup on overflow, left files: %v", entries)
+	}
+}

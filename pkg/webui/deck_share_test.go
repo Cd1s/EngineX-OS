@@ -2,7 +2,12 @@ package webui
 
 import (
 	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/ecdh"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -57,19 +62,83 @@ func TestDeckShareWrongCodeRateLimitAndGrantSecurity(t *testing.T) {
 		t.Fatalf("empty code status=%d body=%s", w.Code, w.Body.String())
 	}
 
-	// 3. 5 wrong attempts from a LAN peer lock it out (429), and even the right code fails during lockout.
+	// 3. Unverified LAN peer rejected; 5 wrong attempts from verified peer lock it out (429), and even right code fails during lockout.
+	addTestVerifiedLANPeer(t, deckA, "192.168.100.0/24", "192.168.100.20", "192.168.100.30", "192.168.100.31")
+	deckA.noteSharePeer("192.168.100.99", time.Now())
+	if wUnv := copyTestRequest(deckA, http.MethodPost, "/peer/deck-share/challenge", `{"clientPub":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","clientNonce":"`+strings.Repeat("11", 32)+`"}`, "192.168.100.99:1234", ""); wUnv.Code != http.StatusForbidden {
+		t.Fatalf("unverified LAN challenge: status=%d, want 403", wUnv.Code)
+	}
+	if wUnvReq := copyTestRequest(deckA, http.MethodPost, "/peer/deck-share/request", `{"challengeId":"`+strings.Repeat("00", 16)+`","token":"`+strings.Repeat("aa", 16)+`","clientProof":"`+strings.Repeat("bb", 32)+`"}`, "192.168.100.99:1234", ""); wUnvReq.Code != http.StatusForbidden {
+		t.Fatalf("unverified LAN request: status=%d, want 403", wUnvReq.Code)
+	}
+
+	runShareHandshake := func(remote, code, tok string) (*httptest.ResponseRecorder, deckShareSessionKeys) {
+		t.Helper()
+		clientPriv, err := ecdh.X25519().GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var clientNonce [32]byte
+		if _, err := rand.Read(clientNonce[:]); err != nil {
+			t.Fatal(err)
+		}
+		chBody, _ := json.Marshal(map[string]string{
+			"clientPub":   base64.StdEncoding.EncodeToString(clientPriv.PublicKey().Bytes()),
+			"clientNonce": hex.EncodeToString(clientNonce[:]),
+		})
+		chw := copyTestRequest(deckA, http.MethodPost, "/peer/deck-share/challenge", string(chBody), remote, "")
+		if chw.Code != http.StatusOK {
+			return chw, deckShareSessionKeys{}
+		}
+		var chOut struct {
+			ChallengeID string `json:"challengeId"`
+			ServerPub   string `json:"serverPub"`
+			ServerNonce string `json:"serverNonce"`
+		}
+		if err := json.Unmarshal(chw.Body.Bytes(), &chOut); err != nil {
+			t.Fatal(err)
+		}
+		serverPubBytes, err := base64.StdEncoding.DecodeString(chOut.ServerPub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		serverNonce, err := hex.DecodeString(chOut.ServerNonce)
+		if err != nil {
+			t.Fatal(err)
+		}
+		serverPub, err := ecdh.X25519().NewPublicKey(serverPubBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		shared, err := clientPriv.ECDH(serverPub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys, err := deriveDeckShareKeys(normalizeAccessCode(code), shared, chOut.ChallengeID, clientPriv.PublicKey().Bytes(), serverPubBytes, clientNonce[:], serverNonce)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reqBody, _ := json.Marshal(map[string]string{
+			"challengeId": chOut.ChallengeID,
+			"token":       tok,
+			"clientProof": hex.EncodeToString(keys.clientProof(tok)),
+		})
+		rw := copyTestRequest(deckA, http.MethodPost, "/peer/deck-share/request", string(reqBody), remote, "")
+		return rw, keys
+	}
+
 	tok := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	for i := 0; i < 4; i++ {
-		rw := copyTestRequest(deckA, http.MethodPost, "/peer/deck-share/request", `{"code":"BAD1-BAD1","token":"`+tok+`"}`, "192.168.100.20:1234", "")
+		rw, _ := runShareHandshake("192.168.100.20:1234", "BAD1-BAD1", tok)
 		if rw.Code != http.StatusUnauthorized {
 			t.Fatalf("wrong attempt %d: status=%d body=%s", i+1, rw.Code, rw.Body.String())
 		}
 	}
-	rw := copyTestRequest(deckA, http.MethodPost, "/peer/deck-share/request", `{"code":"BAD2-BAD2","token":"`+tok+`"}`, "192.168.100.20:1234", "")
+	rw, _ := runShareHandshake("192.168.100.20:1234", "BAD2-BAD2", tok)
 	if rw.Code != http.StatusTooManyRequests {
 		t.Fatalf("5th wrong attempt: status=%d, want 429", rw.Code)
 	}
-	rw = copyTestRequest(deckA, http.MethodPost, "/peer/deck-share/request", `{"code":"ABCD-EFGH","token":"`+tok+`"}`, "192.168.100.20:1234", "")
+	rw, _ = runShareHandshake("192.168.100.20:1234", "ABCD-EFGH", tok)
 	if rw.Code != http.StatusTooManyRequests {
 		t.Fatalf("right code during lockout: status=%d, want 429", rw.Code)
 	}
@@ -96,27 +165,66 @@ func TestDeckShareWrongCodeRateLimitAndGrantSecurity(t *testing.T) {
 		}
 	}
 
-	// 4. Single-use and peer-IP bound transfer grant from a fresh peer IP.
+	// 4. Single-use, peer-IP bound, E2E encrypted transfer grant from a fresh verified peer IP.
 	tok2 := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	rw = copyTestRequest(deckA, http.MethodPost, "/peer/deck-share/request", `{"code":"ab cd ef gh","token":"`+tok2+`"}`, "192.168.100.30:1234", "")
+	rw, keys2 := runShareHandshake("192.168.100.30:1234", "ab cd ef gh", tok2)
 	if rw.Code != http.StatusOK || strings.Contains(rw.Body.String(), "secret-arl-value") {
 		t.Fatalf("valid request failed or leaked secret: %d %s", rw.Code, rw.Body.String())
 	}
-	rw = copyTestRequest(deckA, http.MethodGet, "/peer/deck-share/transfer", "", "192.168.100.31:1234", "DeckShare "+tok2)
+	var reqOut struct {
+		OK          bool   `json:"ok"`
+		ServerProof string `json:"serverProof"`
+	}
+	if err := json.Unmarshal(rw.Body.Bytes(), &reqOut); err != nil || !reqOut.OK || reqOut.ServerProof != hex.EncodeToString(keys2.serverProof(tok2)) {
+		t.Fatalf("invalid server proof in %s", rw.Body.String())
+	}
+	bearer2 := keys2.transferBearer(tok2)
+	rw = copyTestRequest(deckA, http.MethodGet, "/peer/deck-share/transfer", "", "192.168.100.31:1234", "DeckShare "+bearer2)
 	if rw.Code != http.StatusUnauthorized {
 		t.Fatalf("wrong peer IP transfer status=%d, want 401", rw.Code)
 	}
-	rw = copyTestRequest(deckA, http.MethodGet, "/peer/deck-share/transfer", "", "192.168.100.30:1234", "DeckShare "+tok2)
+	rw = copyTestRequest(deckA, http.MethodGet, "/peer/deck-share/transfer", "", "192.168.100.30:1234", "DeckShare "+bearer2)
 	if rw.Code != http.StatusOK {
 		t.Fatalf("valid peer IP transfer status=%d body=%s", rw.Code, rw.Body.String())
 	}
-	rw = copyTestRequest(deckA, http.MethodGet, "/peer/deck-share/transfer", "", "192.168.100.30:1234", "DeckShare "+tok2)
+	if strings.Contains(rw.Body.String(), "secret-arl-value") {
+		t.Fatalf("transfer wire payload exposed plaintext secret: %s", rw.Body.String())
+	}
+	var env struct {
+		Version    int    `json:"version"`
+		Nonce      string `json:"nonce"`
+		Ciphertext string `json:"ciphertext"`
+	}
+	if err := json.Unmarshal(rw.Body.Bytes(), &env); err != nil || env.Version != 2 {
+		t.Fatalf("bad encrypted envelope: %v %s", err, rw.Body.String())
+	}
+	nonceBytes, err := base64.StdEncoding.DecodeString(env.Nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctBytes, err := base64.StdEncoding.DecodeString(env.Ciphertext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := aes.NewCipher(keys2.bundleEncKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := gcm.Open(nil, nonceBytes, ctBytes, keys2.bundleAAD(tok2))
+	if err != nil || !strings.Contains(string(plain), "secret-arl-value") {
+		t.Fatalf("decrypt transfer bundle failed (%v): %q", err, plain)
+	}
+	rw = copyTestRequest(deckA, http.MethodGet, "/peer/deck-share/transfer", "", "192.168.100.30:1234", "DeckShare "+bearer2)
 	if rw.Code != http.StatusUnauthorized {
 		t.Fatalf("replayed grant status=%d, want 401", rw.Code)
 	}
 
 	// 5. Non-LAN and proxied requests refused; ForwardHandler returns 404.
-	wNonLAN := copyTestRequest(deckA, http.MethodPost, "/peer/deck-share/request", `{"code":"ABCD-EFGH","token":"`+tok2+`"}`, "8.8.8.8:1234", "")
+	wNonLAN := copyTestRequest(deckA, http.MethodPost, "/peer/deck-share/request", `{}`, "8.8.8.8:1234", "")
 	if wNonLAN.Code != http.StatusForbidden {
 		t.Fatalf("non-LAN request status=%d, want 403", wNonLAN.Code)
 	}
@@ -131,13 +239,15 @@ func TestDeckShareWrongCodeRateLimitAndGrantSecurity(t *testing.T) {
 
 	fwd := httptest.NewServer(deckA.ForwardHandler())
 	defer fwd.Close()
-	resp, err := http.Post(fwd.URL+"/peer/deck-share/request", "application/json", strings.NewReader(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("forwarded /peer/deck-share/request: HTTP %d, want 404", resp.StatusCode)
+	for _, p := range []string{"/peer/deck-share/challenge", "/peer/deck-share/request"} {
+		resp, err := http.Post(fwd.URL+p, "application/json", strings.NewReader(`{}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("forwarded %s: HTTP %d, want 404", p, resp.StatusCode)
+		}
 	}
 }
 
@@ -682,5 +792,151 @@ func TestDeckShareBundleCopyBrowsePlayAllServicesAndUndo(t *testing.T) {
 	tidalGet(t, srvB.URL, "/v1/enginex/ui", 200, &statusUndo)
 	if len(statusUndo.LoggedIn) != 0 || statusUndo.WebDAVOn || statusUndo.NASOn {
 		t.Fatalf("expected clean state on B after undo, got loggedIn=%v webdavOn=%v nasOn=%v", statusUndo.LoggedIn, statusUndo.WebDAVOn, statusUndo.NASOn)
+	}
+}
+
+func TestDeckSharePeerTrackChunkedOverflowCleanup(t *testing.T) {
+	davSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case "PROPFIND":
+			io.Copy(io.Discard, r.Body)
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(http.StatusMultiStatus)
+			io.WriteString(w, `<?xml version="1.0"?><D:multistatus xmlns:D="DAV:">
+  <D:response><D:href>/music/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
+  <D:response><D:href>/music/oversize.mp3</D:href><D:propstat><D:prop><D:contenttype>audio/mpeg</D:contenttype></D:prop></D:propstat></D:response>
+</D:multistatus>`)
+		case http.MethodGet:
+			flusher, _ := w.(http.Flusher)
+			w.Header().Set("Content-Type", "audio/mpeg")
+			w.WriteHeader(http.StatusOK)
+			chunk := bytes.Repeat([]byte("X"), 2048)
+			for i := 0; i < 16; i++ {
+				_, _ = w.Write(chunk)
+				if flusher != nil {
+					flusher.Flush()
+				}
+			}
+		}
+	}))
+	defer davSrv.Close()
+
+	nasCfg, _ := json.Marshal(nasFile{
+		WebDAV: []savedServer{{ID: "dav1", Name: "Big DAV", URL: davSrv.URL + "/music/", Enabled: true}},
+	})
+	rigA := newWebDAVRig(t, string(nasCfg), "sources=\nscope=\nwebdav=1\n")
+	dlA := rigA.s.jobs.p.Deemix.DownloadDir
+	rigA.s.shareMu.Lock()
+	rigA.s.peerTrackMaxBytes = 4096
+	rigA.s.shareMu.Unlock()
+
+	uiB, stateB, dlB := t.TempDir(), t.TempDir(), t.TempDir()
+	_ = os.WriteFile(filepath.Join(uiB, "settings.conf"), []byte("sources=\nscope=\n"), 0o600)
+	rigB := newWebDAVRigAt(t, uiB, stateB, dlB)
+	linkPeerForTest(t, rigB.s, rigA.s, rigA.gw.URL)
+	rigB.s.refreshPeerServers(t.Context())
+
+	var davScope string
+	for _, lv := range rigB.status(t).LinkedServers {
+		if lv.Kind == "webdav" {
+			davScope = lv.Scope
+		}
+	}
+	if davScope == "" {
+		t.Fatal("missing linked WebDAV scope on B")
+	}
+	lists := rigB.open(t, davScope)
+	tracks := rigB.tracks(t, lists["Root"])
+	var trackID int64
+	for _, tr := range tracks {
+		trackID = rowID(tr)
+		break
+	}
+	if trackID == 0 {
+		t.Fatal("missing track on linked WebDAV")
+	}
+
+	// 1. Source cap (4096) returns 413 cleanly and removes any partial .tmp-download-* in dlA.
+	if code, _ := rigB.stream(t, trackID); code == http.StatusOK {
+		t.Fatalf("expected peer stream failure when exceeding 4096 cap, got 200")
+	}
+	if leftA, err := os.ReadDir(dlA); err != nil || len(leftA) != 0 {
+		t.Fatalf("expected zero leftover files in dlA after chunked overflow, got %v (%v)", leftA, err)
+	}
+	if leftB, err := os.ReadDir(dlB); err != nil || len(leftB) != 0 {
+		t.Fatalf("expected zero leftover files in dlB, got %v (%v)", leftB, err)
+	}
+
+	// 2. Receiver cap (4096 while source allows 64 KiB) fails cleanly and removes partial .part-peer-* in dlB.
+	rigA.s.shareMu.Lock()
+	rigA.s.peerTrackMaxBytes = 64 << 10
+	rigA.s.shareMu.Unlock()
+	rigB.s.shareMu.Lock()
+	rigB.s.peerTrackMaxBytes = 4096
+	rigB.s.shareMu.Unlock()
+	if code, _ := rigB.stream(t, trackID); code == http.StatusOK {
+		t.Fatalf("expected receiver stream failure on chunked peer overflow, got 200")
+	}
+	if leftB, err := os.ReadDir(dlB); err != nil || len(leftB) != 0 {
+		t.Fatalf("expected zero leftover files in dlB after receiver chunked overflow, got %v (%v)", leftB, err)
+	}
+}
+
+func TestDeckSharePendingJournalRecovery(t *testing.T) {
+	s, _ := copyTestServer(t)
+	settingsPath := filepath.Join(s.uiDir(), "settings.conf")
+	origSettings := []byte("lang=en\nsources=tidal\nscope=tidal\n")
+	if err := os.WriteFile(settingsPath, origSettings, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate partial copy written after Pending: true journal was persisted.
+	if err := providers.SaveJSON(s.deezerOwnerPath(), deezerOwner{UserID: "101", ARL: "partial-arl"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settingsPath, []byte("lang=en\nsources=tidal,deezer\nscope=tidal\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(s.copyDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	undo := deckShareUndo{
+		Pending: true,
+		Files: map[string]copyFileSnapshot{
+			s.deezerOwnerPath(): {Present: false},
+		},
+		UI: deckShareUIUndo{
+			SettingsBefore: copyFileSnapshot{Present: true, Mode: 0o600, Bytes: origSettings},
+		},
+		LastCopy: deckShareSummary{Peer: "192.168.1.10", Copied: []string{"deezer"}},
+	}
+	raw, _ := json.Marshal(undo)
+	if err := os.WriteFile(s.deckShareUndoPath(), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	wStat := copyTestRequest(s, http.MethodGet, "/v1/enginex/deck-share", "", "127.0.0.1:1234", "")
+	if wStat.Code != http.StatusOK || !strings.Contains(wStat.Body.String(), `"undo":true`) {
+		t.Fatalf("status with pending journal: %d %s", wStat.Code, wStat.Body.String())
+	}
+	// #205 must refuse to run while Pending deck-share undo is unresolved.
+	s.copyMu.Lock()
+	err205 := s.prepareCopy(copyBundle{}, copyControl{})
+	s.copyMu.Unlock()
+	if err205 == nil || !strings.Contains(err205.Error(), "incomplete") {
+		t.Fatalf("expected #205 to refuse while deck-share undo is pending, got %v", err205)
+	}
+
+	wUndo := copyTestRequest(s, http.MethodPost, "/v1/enginex/deck-share", `{"action":"undo"}`, "127.0.0.1:1234", "")
+	if wUndo.Code != http.StatusOK || !strings.Contains(wUndo.Body.String(), `"undo":false`) {
+		t.Fatalf("undo pending journal failed: %d %s", wUndo.Code, wUndo.Body.String())
+	}
+	if _, err := os.Stat(s.deezerOwnerPath()); !os.IsNotExist(err) {
+		t.Fatalf("partial deezer-owner.json still exists after pending undo")
+	}
+	if got, err := os.ReadFile(settingsPath); err != nil || !bytes.Equal(got, origSettings) {
+		t.Fatalf("settings.conf = %q (%v), want %q", got, err, origSettings)
+	}
+	if _, err := os.Stat(s.deckShareUndoPath()); !os.IsNotExist(err) {
+		t.Fatalf("deck-share-undo.json still exists after pending undo")
 	}
 }

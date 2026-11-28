@@ -42,6 +42,11 @@ const (
 	peerServersEntryTTL        = 20 * time.Second
 	peerTrackMaxBytes          = 1 << 30 // 1 GiB
 	peerTrackMaxSlots          = 4
+
+	engineLinkTCPPositiveTTL  = 2 * time.Second
+	engineLinkTCPRefreshFloor = 250 * time.Millisecond
+	verifiedEngineXPeerTTL    = 30 * time.Second
+	verifiedEngineXNegTTL     = 2 * time.Second
 )
 
 // Var so tests can override port/beacon behavior cleanly.
@@ -90,10 +95,6 @@ type peerServersState struct {
 	dirty        atomic.Bool
 }
 
-var peerStreamHTTP = &http.Client{
-	CheckRedirect: noRedirect,
-}
-
 func peerKeyOf(ip string) string {
 	sum := sha256.Sum256([]byte(strings.TrimSpace(ip)))
 	return hex.EncodeToString(sum[:4])
@@ -109,6 +110,14 @@ func isHexString(s string, wantLen int) bool {
 		}
 	}
 	return true
+}
+
+func isOpaquePeerPlaylistID(id string) bool {
+	return strings.HasPrefix(id, "p-") && isHexString(id[2:], 32)
+}
+
+func isOpaquePeerTrackID(id string) bool {
+	return strings.HasPrefix(id, "t-") && isHexString(id[2:], 32)
 }
 
 func peerProviderForKind(k serverKind) string {
@@ -180,6 +189,240 @@ func splitPeerServerScopedID(id string) (peerKey, serverID, raw string, ok bool)
 	return peerKey, serverID, raw, true
 }
 
+// ---- Local-subnet & verified EngineX Link peer gate ----
+
+func localInterfaceSubnets() []*net.IPNet {
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var out []*net.IPNet
+	for _, ifi := range ifs {
+		if ifi.Flags&net.FlagUp == 0 || ifi.Flags&net.FlagLoopback != 0 || ifi.Flags&net.FlagPointToPoint != 0 {
+			continue
+		}
+		addrs, err := ifi.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipn, ok := a.(*net.IPNet)
+			if !ok || ipn.IP == nil {
+				continue
+			}
+			ip := ipn.IP
+			if ip4 := ip.To4(); ip4 != nil {
+				ip = ip4
+			}
+			if !ip.IsPrivate() && !ip.IsLinkLocalUnicast() {
+				continue
+			}
+			mask := ipn.Mask
+			if ip4 := ip.To4(); ip4 != nil && len(mask) == 16 {
+				mask = mask[12:16]
+			}
+			out = append(out, &net.IPNet{IP: ip.Mask(mask), Mask: mask})
+		}
+	}
+	return out
+}
+
+func (s *Server) isLocalSubnetIP(raw string) bool {
+	ip := net.ParseIP(strings.TrimSpace(raw))
+	if ip == nil {
+		return false
+	}
+	s.shareMu.Lock()
+	override := slices.Clone(s.peerSubnets)
+	s.shareMu.Unlock()
+	if len(override) > 0 {
+		for _, n := range override {
+			if n != nil && n.Contains(ip) {
+				return true
+			}
+		}
+		return false
+	}
+	if ip.IsLoopback() || ip.IsUnspecified() || (!ip.IsPrivate() && !ip.IsLinkLocalUnicast()) {
+		return false
+	}
+	for _, n := range localInterfaceSubnets() {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) getPeerTransport() *http.Transport {
+	s.peerTransportOnce.Do(func() {
+		dialer := &net.Dialer{Timeout: 2 * time.Second}
+		s.peerTransport = &http.Transport{
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				host, _, err := net.SplitHostPort(addr)
+				if err != nil {
+					return nil, errors.New("invalid peer address")
+				}
+				if !s.isLocalSubnetIP(host) {
+					return nil, errors.New("peer address is outside local subnet")
+				}
+				return dialer.DialContext(ctx, network, addr)
+			},
+			MaxIdleConnsPerHost: 4,
+			IdleConnTimeout:     30 * time.Second,
+		}
+	})
+	return s.peerTransport
+}
+
+func (s *Server) peerHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout:       timeout,
+		CheckRedirect: noRedirect,
+		Transport:     s.getPeerTransport(),
+	}
+}
+
+func (s *Server) peerTrackLimit() int64 {
+	s.shareMu.Lock()
+	limit := s.peerTrackMaxBytes
+	s.shareMu.Unlock()
+	if limit <= 0 {
+		return peerTrackMaxBytes
+	}
+	return limit
+}
+
+func (s *Server) isEngineLinkTCPPeer(ctx context.Context, ip string) bool {
+	if !s.isLocalSubnetIP(ip) {
+		return false
+	}
+	now := time.Now()
+	s.rbLinkMu.Lock()
+	mocked := s.rbLinkPeerCandidates != nil
+	s.rbLinkMu.Unlock()
+
+	s.shareMu.Lock()
+	cached := s.shareEnginePeers[ip]
+	age := now.Sub(s.shareEnginePeersAt)
+	s.shareMu.Unlock()
+	if !mocked && age < engineLinkTCPPositiveTTL && cached.After(now) {
+		return true
+	}
+	if !mocked && age < engineLinkTCPRefreshFloor {
+		return false
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	peers := s.discoverEngineLinkTCPPeers(probeCtx)
+
+	found := false
+	fresh := make(map[string]time.Time, len(peers))
+	exp := time.Now().Add(engineLinkTCPPositiveTTL)
+	for _, p := range peers {
+		fresh[p] = exp
+		if p == ip {
+			found = true
+		}
+	}
+	s.shareMu.Lock()
+	s.shareEnginePeers = fresh
+	s.shareEnginePeersAt = time.Now()
+	s.shareMu.Unlock()
+	return found
+}
+
+func (s *Server) probeEngineXPeer(ctx context.Context, ip string) bool {
+	if !s.isLocalSubnetIP(ip) {
+		return false
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 350*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, s.sharePeerURL(ip, "/peer/decks"), nil)
+	if err != nil {
+		return false
+	}
+	resp, err := s.peerHTTPClient(350 * time.Millisecond).Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("X-EngineX-Peer") != "1" {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return false
+	}
+	var wire map[string]json.RawMessage
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&wire); err != nil {
+		return false
+	}
+	_, hasDecks := wire["decks"]
+	return hasDecks
+}
+
+func (s *Server) isConfirmedEngineXPeer(ctx context.Context, ip string) bool {
+	if !s.isLocalSubnetIP(ip) {
+		return false
+	}
+	now := time.Now()
+	s.shareMu.Lock()
+	if exp, ok := s.verifiedEngineXPeers[ip]; ok && now.Before(exp) {
+		s.shareMu.Unlock()
+		return true
+	}
+	if negExp, ok := s.verifiedEngineXNeg[ip]; ok && now.Before(negExp) {
+		s.shareMu.Unlock()
+		return false
+	}
+	s.shareMu.Unlock()
+
+	if s.shadow != nil {
+		s.shadow.mu.Lock()
+		for _, p := range s.shadow.peerDecks {
+			if p.ip == ip && now.Sub(p.at) < shadowPeerSeenTimeout {
+				s.shadow.mu.Unlock()
+				s.shareMu.Lock()
+				if s.verifiedEngineXPeers == nil {
+					s.verifiedEngineXPeers = map[string]time.Time{}
+				}
+				s.verifiedEngineXPeers[ip] = now.Add(verifiedEngineXPeerTTL)
+				delete(s.verifiedEngineXNeg, ip)
+				s.shareMu.Unlock()
+				return true
+			}
+		}
+		s.shadow.mu.Unlock()
+	}
+
+	ok := s.probeEngineXPeer(ctx, ip)
+	s.shareMu.Lock()
+	if ok {
+		if s.verifiedEngineXPeers == nil {
+			s.verifiedEngineXPeers = map[string]time.Time{}
+		}
+		s.verifiedEngineXPeers[ip] = time.Now().Add(verifiedEngineXPeerTTL)
+		delete(s.verifiedEngineXNeg, ip)
+	} else {
+		if s.verifiedEngineXNeg == nil {
+			s.verifiedEngineXNeg = map[string]time.Time{}
+		}
+		s.verifiedEngineXNeg[ip] = time.Now().Add(verifiedEngineXNegTTL)
+	}
+	s.shareMu.Unlock()
+	return ok
+}
+
+func (s *Server) isVerifiedLinkPeer(r *http.Request) bool {
+	if relayedFromOutside(r) {
+		return false
+	}
+	ip := copyRemoteIP(r)
+	if ip == "" || !s.isLocalSubnetIP(ip) {
+		return false
+	}
+	return s.isEngineLinkTCPPeer(r.Context(), ip) && s.isConfirmedEngineXPeer(r.Context(), ip)
+}
+
 // ---- passive LAN peer discovery (UDP 50197) ----
 
 func (s *Server) startDeckShareBeacon() {
@@ -235,16 +478,25 @@ func (s *Server) closeDeckShareBeacon() {
 }
 
 func (s *Server) handleDeckShareUDP(conn *net.UDPConn, data []byte, addr *net.UDPAddr, now time.Time) {
-	msg := strings.TrimSpace(string(data))
 	ip := addr.IP.String()
+	if !s.isLocalSubnetIP(ip) {
+		return
+	}
+	msg := strings.TrimSpace(string(data))
 	switch {
 	case msg == deckShareWhoMagic:
-		s.noteSharePeer(ip, now)
+		if !s.isEngineLinkTCPPeer(context.Background(), ip) {
+			return
+		}
 		reply := []byte(deckShareHereMagic + "\n" + s.board)
 		_, _ = conn.WriteToUDP(reply, addr)
 	case msg == deckShareHereMagic || strings.HasPrefix(msg, deckShareHereMagic+"\n"):
-		s.noteSharePeer(ip, now)
-		s.peerServers.dirty.Store(true)
+		if s.isKnownSharePeer(ip) {
+			s.noteSharePeer(ip, now)
+			s.peerServers.dirty.Store(true)
+		} else if isDeckStateDir(s.cfg.StateDir) || s.rbLinkPeerCandidates != nil {
+			s.probeEngineLinkPeersAsync()
+		}
 	}
 }
 
@@ -299,12 +551,12 @@ func (s *Server) probeDeckSharePeers() {
 	if conn != nil {
 		go shadowBroadcast(conn, []byte(deckShareWhoMagic), deckShareBeaconPort)
 	}
-	if isDeckStateDir(s.cfg.StateDir) || s.rbLinkARPCandidates != nil || s.rbLinkPeerCandidates != nil {
-		s.probeLANNeighborsAsync()
+	if isDeckStateDir(s.cfg.StateDir) || s.rbLinkPeerCandidates != nil {
+		s.probeEngineLinkPeersAsync()
 	}
 }
 
-func (s *Server) probeLANNeighborsAsync() {
+func (s *Server) probeEngineLinkPeersAsync() {
 	select {
 	case <-s.closed:
 		return
@@ -328,33 +580,24 @@ func (s *Server) probeLANNeighborsAsync() {
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
 		defer cancel()
-		seen := map[string]bool{}
+		discoveredNew := false
 		for _, ip := range s.discoverEngineLinkTCPPeers(ctx) {
-			seen[ip] = true
-		}
-		for _, ip := range s.discoverARPLANPeers(ctx) {
-			seen[ip] = true
-		}
-		for ip := range seen {
 			if ctx.Err() != nil {
 				return
 			}
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.sharePeerURL(ip, "/peer/servers"), nil)
-			if err != nil {
+			if !s.isLocalSubnetIP(ip) {
 				continue
 			}
-			c := *copyPeerHTTP
-			c.Timeout = 350 * time.Millisecond
-			resp, err := c.Do(req)
-			if err != nil {
-				continue
-			}
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-			resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
+			if s.isConfirmedEngineXPeer(ctx, ip) {
+				if !s.isKnownSharePeer(ip) {
+					discoveredNew = true
+				}
 				s.noteSharePeer(ip, time.Now())
 				s.peerServers.dirty.Store(true)
 			}
+		}
+		if discoveredNew {
+			s.triggerPeerServersRefresh()
 		}
 	}()
 }
@@ -376,23 +619,22 @@ func (s *Server) sharePeerURL(ip, p string) string {
 }
 
 func (s *Server) sharePeers() []string {
-	seen := map[string]bool{}
-	for _, ip := range s.copyPeers() {
-		seen[ip] = true
-	}
 	now := time.Now()
 	s.shareMu.Lock()
+	var ips []string
 	for ip, t := range s.sharePeersMap {
 		if now.Sub(t) < deckSharePeerTTL && net.ParseIP(ip) != nil {
-			seen[ip] = true
+			ips = append(ips, ip)
 		} else {
 			delete(s.sharePeersMap, ip)
 		}
 	}
 	s.shareMu.Unlock()
-	peers := make([]string, 0, len(seen))
-	for ip := range seen {
-		peers = append(peers, ip)
+	peers := make([]string, 0, len(ips))
+	for _, ip := range ips {
+		if s.isLocalSubnetIP(ip) {
+			peers = append(peers, ip)
+		}
 	}
 	sort.Strings(peers)
 	return peers
@@ -420,8 +662,8 @@ func (s *Server) peerServerEntryByID(k serverKind, id string) (serverEntry, bool
 }
 
 func (s *Server) handlePeerServersList(w http.ResponseWriter, r *http.Request) {
-	if !isLANPeerRequest(r) {
-		fail(w, http.StatusForbidden, errors.New("LAN peers only"))
+	if !s.isVerifiedLinkPeer(r) {
+		fail(w, http.StatusForbidden, errors.New("verified EngineX Link peers only"))
 		return
 	}
 	var list []peerServerMeta
@@ -443,8 +685,8 @@ func (s *Server) handlePeerServersList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePeerServerPlaylists(w http.ResponseWriter, r *http.Request) {
-	if !isLANPeerRequest(r) {
-		fail(w, http.StatusForbidden, errors.New("LAN peers only"))
+	if !s.isVerifiedLinkPeer(r) {
+		fail(w, http.StatusForbidden, errors.New("verified EngineX Link peers only"))
 		return
 	}
 	k, ok := kindOf(r.PathValue("kind"))
@@ -457,24 +699,30 @@ func (s *Server) handlePeerServerPlaylists(w http.ResponseWriter, r *http.Reques
 		fail(w, http.StatusNotFound, errServerGone)
 		return
 	}
+	conn := s.serverConnOf(e)
 	ctx, cancel := context.WithTimeout(r.Context(), serverListTimeout)
 	defer cancel()
-	lists, err := s.serverProvider(e).Playlists(ctx)
+	lists, err := conn.p.Playlists(ctx)
 	if err != nil {
-		fail(w, http.StatusBadGateway, err)
+		fail(w, http.StatusBadGateway, errors.New("peer server playlists unavailable"))
 		return
 	}
-	if lists == nil {
-		lists = []providers.Playlist{}
+	out := make([]providers.Playlist, len(lists))
+	for i, pl := range lists {
+		pl.ID = conn.opaquePlaylistID(pl.ID)
+		out[i] = pl
 	}
-	respond(w, map[string]any{"playlists": lists})
+	respond(w, map[string]any{"playlists": out})
 }
 
-func stripPeerTrackCredentials(tracks []providers.Track, serverName string) []providers.Track {
+func sanitizePeerTracks(conn *serverConn, tracks []providers.Track, serverName string) []providers.Track {
 	out := make([]providers.Track, len(tracks))
 	for i, t := range tracks {
+		t.ID = conn.opaqueTrackID(t.ID)
+		t.CatalogID = ""
 		t.CoverURL = ""
 		t.ThumbURL = ""
+		t.Preview = ""
 		t.Album = serverName
 		out[i] = t
 	}
@@ -482,8 +730,8 @@ func stripPeerTrackCredentials(tracks []providers.Track, serverName string) []pr
 }
 
 func (s *Server) handlePeerServerTracks(w http.ResponseWriter, r *http.Request) {
-	if !isLANPeerRequest(r) {
-		fail(w, http.StatusForbidden, errors.New("LAN peers only"))
+	if !s.isVerifiedLinkPeer(r) {
+		fail(w, http.StatusForbidden, errors.New("verified EngineX Link peers only"))
 		return
 	}
 	k, ok := kindOf(r.PathValue("kind"))
@@ -501,23 +749,29 @@ func (s *Server) handlePeerServerTracks(w http.ResponseWriter, r *http.Request) 
 		fail(w, http.StatusBadRequest, errors.New("playlist required"))
 		return
 	}
+	conn := s.serverConnOf(e)
+	rawPlaylist, ok := conn.resolvePlaylistID(playlist)
+	if !ok {
+		fail(w, http.StatusNotFound, errServerGone)
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	tracks, err := s.serverProvider(e).PlaylistTracks(ctx, playlist)
+	tracks, err := conn.p.PlaylistTracks(ctx, rawPlaylist)
 	if err != nil {
-		fail(w, http.StatusBadGateway, err)
+		fail(w, http.StatusBadGateway, errors.New("peer server tracks unavailable"))
 		return
 	}
 	if len(tracks) > maxPlaylistTracks {
 		fail(w, http.StatusBadRequest, errors.New("playlist too large"))
 		return
 	}
-	respond(w, map[string]any{"tracks": stripPeerTrackCredentials(tracks, e.Name)})
+	respond(w, map[string]any{"tracks": sanitizePeerTracks(conn, tracks, e.Name)})
 }
 
 func (s *Server) handlePeerServerSearch(w http.ResponseWriter, r *http.Request) {
-	if !isLANPeerRequest(r) {
-		fail(w, http.StatusForbidden, errors.New("LAN peers only"))
+	if !s.isVerifiedLinkPeer(r) {
+		fail(w, http.StatusForbidden, errors.New("verified EngineX Link peers only"))
 		return
 	}
 	k, ok := kindOf(r.PathValue("kind"))
@@ -535,14 +789,15 @@ func (s *Server) handlePeerServerSearch(w http.ResponseWriter, r *http.Request) 
 		fail(w, http.StatusBadRequest, errors.New("query required"))
 		return
 	}
+	conn := s.serverConnOf(e)
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	tracks, err := s.serverProvider(e).Search(ctx, q)
+	tracks, err := conn.p.Search(ctx, q)
 	if err != nil {
-		fail(w, http.StatusBadGateway, err)
+		fail(w, http.StatusBadGateway, errors.New("peer server search unavailable"))
 		return
 	}
-	respond(w, map[string]any{"tracks": stripPeerTrackCredentials(tracks, e.Name)})
+	respond(w, map[string]any{"tracks": sanitizePeerTracks(conn, tracks, e.Name)})
 }
 
 func (s *Server) acquirePeerTrackSlot(ctx context.Context) (func(), error) {
@@ -561,18 +816,6 @@ func (s *Server) acquirePeerTrackSlot(ctx context.Context) (func(), error) {
 	default:
 		return nil, errors.New("too many peer track transfers")
 	}
-}
-
-func safePeerTrackID(id string) bool {
-	if id == "" || strings.ContainsRune(id, '\x00') || strings.ContainsRune(id, '\\') {
-		return false
-	}
-	for _, seg := range strings.Split(id, "/") {
-		if seg == ".." {
-			return false
-		}
-	}
-	return true
 }
 
 func peerServeExtAndMIME(filePath string) (ext, mimeType string) {
@@ -597,8 +840,8 @@ func peerServeExtAndMIME(filePath string) (ext, mimeType string) {
 }
 
 func (s *Server) handlePeerServerTrack(w http.ResponseWriter, r *http.Request) {
-	if !isLANPeerRequest(r) {
-		fail(w, http.StatusForbidden, errors.New("LAN peers only"))
+	if !s.isVerifiedLinkPeer(r) {
+		fail(w, http.StatusForbidden, errors.New("verified EngineX Link peers only"))
 		return
 	}
 	k, ok := kindOf(r.PathValue("kind"))
@@ -611,9 +854,15 @@ func (s *Server) handlePeerServerTrack(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, errServerGone)
 		return
 	}
-	rawID := r.URL.Query().Get("id")
-	if !safePeerTrackID(rawID) {
+	opaqueID := r.URL.Query().Get("id")
+	if opaqueID == "" {
 		fail(w, http.StatusBadRequest, errors.New("invalid track id"))
+		return
+	}
+	conn := s.serverConnOf(e)
+	rawID, ok := conn.resolveTrackID(opaqueID)
+	if !ok {
+		fail(w, http.StatusNotFound, errServerGone)
 		return
 	}
 	release, err := s.acquirePeerTrackSlot(r.Context())
@@ -633,16 +882,21 @@ func (s *Server) handlePeerServerTrack(w http.ResponseWriter, r *http.Request) {
 		var merr error
 		tempDir, merr = os.MkdirTemp("", "enginex-peer-track-*")
 		if merr != nil {
-			fail(w, http.StatusInternalServerError, merr)
+			fail(w, http.StatusInternalServerError, errors.New("peer track cache unavailable"))
 			return
 		}
 		defer os.RemoveAll(tempDir)
 		dlDir = tempDir
 	}
 
-	p, err := s.serverProvider(e).DownloadTrack(r.Context(), rawID, dlDir)
+	limit := s.peerTrackLimit()
+	p, err := conn.p.DownloadTrackLimited(r.Context(), rawID, dlDir, limit)
 	if err != nil {
-		fail(w, http.StatusBadGateway, err)
+		if errors.Is(err, providers.ErrDownloadTooLarge) {
+			fail(w, http.StatusRequestEntityTooLarge, errors.New("peer track exceeds size limit"))
+			return
+		}
+		fail(w, http.StatusBadGateway, errors.New("peer track unavailable"))
 		return
 	}
 	if tempDir == "" && s.jobs != nil && s.jobs.p.Deemix != nil {
@@ -650,12 +904,12 @@ func (s *Server) handlePeerServerTrack(w http.ResponseWriter, r *http.Request) {
 	}
 	f, err := os.Open(p)
 	if err != nil {
-		fail(w, http.StatusBadGateway, err)
+		fail(w, http.StatusBadGateway, errors.New("peer track unavailable"))
 		return
 	}
 	defer f.Close()
 	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() || st.Size() > peerTrackMaxBytes {
+	if err != nil || !st.Mode().IsRegular() || st.Size() > limit {
 		fail(w, http.StatusBadGateway, errors.New("peer track file unavailable"))
 		return
 	}
@@ -792,7 +1046,7 @@ func (s *Server) triggerPeerServersRefresh() {
 	}()
 }
 
-// refreshPeerServers queries every known LAN peer's /peer/servers synchronously.
+// refreshPeerServers queries every verified LAN peer's /peer/servers synchronously.
 func (s *Server) refreshPeerServers(ctx context.Context) {
 	peers := s.sharePeers()
 	type result struct {
@@ -801,17 +1055,19 @@ func (s *Server) refreshPeerServers(ctx context.Context) {
 		ok   bool
 	}
 	results := make([]result, len(peers))
+	client := s.peerHTTPClient(1500 * time.Millisecond)
 	var wg sync.WaitGroup
 	for i, ip := range peers {
 		wg.Go(func() {
+			if !s.isLocalSubnetIP(ip) {
+				return
+			}
 			pk := peerKeyOf(ip)
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.sharePeerURL(ip, "/peer/servers"), nil)
 			if err != nil {
 				return
 			}
-			c := *copyPeerHTTP
-			c.Timeout = 1500 * time.Millisecond
-			resp, err := c.Do(req)
+			resp, err := client.Do(req)
 			if err != nil {
 				return
 			}
@@ -885,33 +1141,47 @@ func (s *Server) peerTrackLive(t providers.Track) bool {
 	if !ok {
 		return true
 	}
-	peerKey, serverID, _, ok := splitPeerServerScopedID(t.ID)
-	if !ok {
+	peerKey, serverID, rawID, ok := splitPeerServerScopedID(t.ID)
+	if !ok || !isOpaquePeerTrackID(rawID) {
 		return false
 	}
 	_, _, alive := s.peerServerEndpoint(k, peerKey, serverID)
 	return alive
 }
 
+func peerErrorForStatus(status int) error {
+	switch status {
+	case http.StatusNotFound:
+		return errServerGone
+	case http.StatusForbidden:
+		return errors.New("peer deck refused Link request")
+	case http.StatusBadRequest:
+		return errors.New("peer server request invalid")
+	case http.StatusServiceUnavailable:
+		return errors.New("peer deck is busy")
+	case http.StatusRequestEntityTooLarge:
+		return errors.New("peer track exceeds size limit")
+	default:
+		return fmt.Errorf("peer server unavailable (HTTP %d)", status)
+	}
+}
+
 func (s *Server) peerServerGetJSON(ctx context.Context, ip, pathAndQuery string, out any) (int, error) {
+	if !s.isLocalSubnetIP(ip) {
+		return http.StatusForbidden, errors.New("peer deck outside local subnet")
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.sharePeerURL(ip, pathAndQuery), nil)
 	if err != nil {
-		return http.StatusBadRequest, err
+		return http.StatusBadRequest, errors.New("invalid peer server request")
 	}
-	resp, err := copyPeerHTTP.Do(req)
+	resp, err := s.peerHTTPClient(8 * time.Second).Do(req)
 	if err != nil {
 		return http.StatusBadGateway, errors.New("could not reach peer deck")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		var e struct {
-			Error string `json:"error"`
-		}
-		_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&e)
-		if e.Error != "" {
-			return resp.StatusCode, errors.New(e.Error)
-		}
-		return resp.StatusCode, fmt.Errorf("peer returned HTTP %d", resp.StatusCode)
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return resp.StatusCode, peerErrorForStatus(resp.StatusCode)
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(out); err != nil {
 		return http.StatusBadGateway, errors.New("invalid response from peer deck")
@@ -959,6 +1229,9 @@ func (g *tidalGateway) peerServerPlaylistsPage(w http.ResponseWriter, r *http.Re
 	}
 	prov := peerProviderForKind(k)
 	for _, pl := range wire.Playlists {
+		if !isOpaquePeerPlaylistID(pl.ID) {
+			continue
+		}
 		pl.ID = peerServerScopedID(peerKey, serverID, pl.ID)
 		ref := playlistRef{session: scope, provider: prov, list: pl}
 		add(g.refJSON(g.addPlaylist(ref), ref))
@@ -973,7 +1246,7 @@ func (g *tidalGateway) peerServerTracks(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	peerKey, serverID, rawPlaylist, ok := splitPeerServerScopedID(ref.list.ID)
-	if !ok {
+	if !ok || !isOpaquePeerPlaylistID(rawPlaylist) {
 		fail(w, http.StatusNotFound, errServerGone)
 		return
 	}
@@ -1001,14 +1274,19 @@ func (g *tidalGateway) peerServerTracks(w http.ResponseWriter, r *http.Request, 
 		fail(w, http.StatusBadRequest, err)
 		return
 	}
-	tracks := make([]providers.Track, len(wire.Tracks))
-	for i, t := range wire.Tracks {
+	tracks := make([]providers.Track, 0, len(wire.Tracks))
+	for _, t := range wire.Tracks {
+		if !isOpaquePeerTrackID(t.ID) {
+			continue
+		}
 		t.Provider = ref.provider
 		t.ID = peerServerScopedID(peerKey, serverID, t.ID)
 		t.Album = cmp.Or(name, t.Album)
+		t.CatalogID = ""
 		t.CoverURL = ""
 		t.ThumbURL = ""
-		tracks[i] = t
+		t.Preview = ""
+		tracks = append(tracks, t)
 	}
 	g.s.cfg.BPM.Enrich(r.Context(), tracks)
 	g.enrichRatingsFromDB(r.Context(), tracks)
@@ -1033,14 +1311,19 @@ func (g *tidalGateway) peerServerSearchOne(ctx context.Context, query string, k 
 	}
 	prov := peerProviderForKind(k)
 	scope := peerServerScope(k, peerKey, serverID)
-	tracks := make([]providers.Track, len(wire.Tracks))
-	for i, t := range wire.Tracks {
+	tracks := make([]providers.Track, 0, len(wire.Tracks))
+	for _, t := range wire.Tracks {
+		if !isOpaquePeerTrackID(t.ID) {
+			continue
+		}
 		t.Provider = prov
 		t.ID = peerServerScopedID(peerKey, serverID, t.ID)
 		t.Album = cmp.Or(name, t.Album)
+		t.CatalogID = ""
 		t.CoverURL = ""
 		t.ThumbURL = ""
-		tracks[i] = t
+		t.Preview = ""
+		tracks = append(tracks, t)
 	}
 	g.s.cfg.BPM.Enrich(ctx, tracks)
 	return serverRefs(scope, tracks)
@@ -1079,27 +1362,29 @@ func (s *Server) downloadPeerServerTrack(ctx context.Context, provider, trackID,
 		return "", errServerGone
 	}
 	peerKey, serverID, rawID, ok := splitPeerServerScopedID(trackID)
-	if !ok {
+	if !ok || !isOpaquePeerTrackID(rawID) {
 		return "", errServerGone
 	}
 	ip, _, alive := s.peerServerEndpoint(k, peerKey, serverID)
-	if !alive {
+	if !alive || !s.isLocalSubnetIP(ip) {
 		return "", errServerGone
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.sharePeerURL(ip, "/peer/servers/"+k.scope+"/"+serverID+"/track?id="+url.QueryEscape(rawID)), nil)
 	if err != nil {
-		return "", err
+		return "", errors.New("invalid peer server request")
 	}
-	resp, err := peerStreamHTTP.Do(req)
+	resp, err := s.peerHTTPClient(0).Do(req)
 	if err != nil {
-		return "", err
+		return "", errors.New("could not fetch track from peer deck")
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
-		return "", errServerGone
-	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("peer server download HTTP %d", resp.StatusCode)
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return "", peerErrorForStatus(resp.StatusCode)
+	}
+	limit := s.peerTrackLimit()
+	if resp.ContentLength > limit {
+		return "", errors.New("peer track exceeds size limit")
 	}
 	ext, _ := peerServeExtAndMIME("x" + strings.TrimSpace(resp.Header.Get("X-Enginex-Ext")))
 	sum := sha256.Sum256([]byte("peer\x00" + provider + "\x00" + peerKey + "\x00" + serverID + "\x00" + rawID))
@@ -1118,9 +1403,9 @@ func (s *Server) downloadPeerServerTrack(ctx context.Context, provider, trackID,
 			_ = os.Remove(tmpName)
 		}
 	}()
-	n, err := io.Copy(tmp, io.LimitReader(resp.Body, peerTrackMaxBytes+1))
-	if err == nil && n > peerTrackMaxBytes {
-		err = errors.New("peer track exceeds 1 GiB limit")
+	n, err := io.Copy(tmp, io.LimitReader(resp.Body, limit+1))
+	if err == nil && n > limit {
+		err = errors.New("peer track exceeds size limit")
 	}
 	if err == nil {
 		err = tmp.Sync()
