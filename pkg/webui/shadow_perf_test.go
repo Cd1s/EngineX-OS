@@ -376,7 +376,7 @@ func TestShadowStreamedRowOnSelectedDriveServesPerf(t *testing.T) {
 	}
 }
 
-// writeStreamLib puts one analysed streamed row (download sha, beat at firstBeatMS, edited at edit) into the
+// writeStreamLib puts one analysed streamed row (download sha, a 127 BPM grid from firstBeatMS, edited at edit) into the
 // m.db/stm.db at dst.
 func writeStreamLib(t *testing.T, dst, sha, rowURI string, firstBeatMS, edit int64) {
 	t.Helper()
@@ -384,7 +384,8 @@ func writeStreamLib(t *testing.T, dst, sha, rowURI string, firstBeatMS, edit int
 		t.Fatal(err)
 	}
 	p, err := enginedb.EncodePerformance(rekordbox.Track{Duration: 4, SampleRate: 44100}, &rekordbox.Analysis{
-		Beats:     []rekordbox.Beat{{TimeMS: uint32(firstBeatMS), BPM: 127, Number: 1}},
+		// Two beats: one alone encodes no grid, so every row looked alike and failed validPerf.
+		Beats:     []rekordbox.Beat{{TimeMS: uint32(firstBeatMS), BPM: 127, Number: 1}, {TimeMS: uint32(firstBeatMS) + 472, BPM: 127, Number: 2}},
 		Waveforms: []rekordbox.Waveform{{Tag: "PWV7", EntryBytes: 3, Data: []byte{100, 50, 25}}},
 	})
 	if err != nil {
