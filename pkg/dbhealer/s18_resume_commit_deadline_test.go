@@ -44,13 +44,16 @@ func TestS18TriggerDeadlineReachesDerivedContextsAtOnce(t *testing.T) {
 // mount resumes from it and revalidates ownership on the live mount before it rewrites.
 func TestS18DeadlineBetweenOwnershipCheckAndCommitKeepsTheCheckpoint(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		candidate    int  // Track id of the row to repair
-		ownerAppears bool // another row comes to own the file before the next mount
+		name      string
+		candidate int // Track id of the row to repair
+		newOwner  int // Track id of a row that comes to own the file before the next mount (0: none)
 	}{
-		{"row-1", 1, false},
-		{"row-5-after-a-clean-row", 5, false},
-		{"row-1-owner-appears-before-the-next-mount", 1, true},
+		{"row-1", 1, 0},
+		{"row-5-after-a-clean-row", 5, 0},
+		{"row-1-owner-appears-before-the-next-mount", 1, 2500},
+		// Only mount 2 reached row 6000. Mount 3 scans nothing behind the saved
+		// checkpoint, so its revalidation of the live mount alone can see this owner.
+		{"row-1-owner-appears-in-the-tail-only-mount-2-scanned", 1, 6000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, root, db := testlibrary.Create(t)
@@ -70,7 +73,7 @@ func TestS18DeadlineBetweenOwnershipCheckAndCommitKeepsTheCheckpoint(t *testing.
 				t.Fatal(err)
 			}
 			alias := filepath.Join(other, "LinkAlias.mp3")
-			if tc.ownerAppears {
+			if tc.newOwner != 0 {
 				if err := os.Symlink(target, alias); err != nil {
 					t.Skipf("symlinks unavailable on this file system: %v", err)
 				}
@@ -87,11 +90,22 @@ func TestS18DeadlineBetweenOwnershipCheckAndCommitKeepsTheCheckpoint(t *testing.
 			const stale = "../Music/Evening Recording?.mp3"
 			r2Insert(t, db, tc.candidate, "Evening Recording?.mp3")
 			r2Insert(t, db, tc.candidate+1, "Filler.mp3")
-			// Row 2500 names a file that does not exist during mounts 1 and 2.
-			if _, err := db.Exec(`INSERT INTO Track(id,path,filename,fileBytes,isAnalyzed) VALUES(2500,'../OtherDir/LinkAlias.mp3','LinkAlias.mp3',1,0)`); err != nil {
-				t.Fatal(err)
+			// One of rows 2500 and 6000 names a file that does not exist during mounts 1
+			// and 2: the row that may come to own the candidate's file afterwards. The
+			// library takes track ids in ascending order only.
+			aliasRow := 2500
+			if tc.newOwner == 6000 {
+				aliasRow = 6000
 			}
-			r2Insert(t, db, 6000, "Later.mp3")
+			for _, id := range []int{2500, 6000} {
+				if id != aliasRow {
+					r2Insert(t, db, id, "Later.mp3")
+					continue
+				}
+				if _, err := db.Exec(`INSERT INTO Track(id,path,filename,fileBytes,isAnalyzed) VALUES(?,'../OtherDir/LinkAlias.mp3','LinkAlias.mp3',1,0)`, id); err != nil {
+					t.Fatal(err)
+				}
+			}
 
 			// Mount 1 stops inside the ownership scan and saves its checkpoint.
 			{
@@ -149,8 +163,8 @@ func TestS18DeadlineBetweenOwnershipCheckAndCommitKeepsTheCheckpoint(t *testing.
 				}
 			}
 
-			if tc.ownerAppears {
-				// Without touching m.db or the file's size and mtime, row 2500 now owns it.
+			if tc.newOwner != 0 {
+				// Without touching m.db or the file's size and mtime, that row now owns it.
 				if err := os.Symlink(filepath.Join("..", "Music", "Evening Recording.mp3"), alias); err != nil {
 					t.Fatal(err)
 				}
@@ -161,9 +175,9 @@ func TestS18DeadlineBetweenOwnershipCheckAndCommitKeepsTheCheckpoint(t *testing.
 				var r Report
 				left, err := normalizeTrackPaths(context.Background(), db, root, &r)
 				got := r2Saved(t, db, tc.candidate)
-				if tc.ownerAppears {
+				if tc.newOwner != 0 {
 					if err != nil || r.PathsNormalized != 0 || left != 0 || got != stale {
-						t.Fatalf("mount 3 rewrote a row whose file row 2500 owns by now: err=%v fixed=%d left=%d path=%q", err, r.PathsNormalized, left, got)
+						t.Fatalf("mount 3 rewrote a row whose file row %d owns by now: err=%v fixed=%d left=%d path=%q", tc.newOwner, err, r.PathsNormalized, left, got)
 					}
 					return
 				}
