@@ -298,12 +298,12 @@ func engineLibraryDir() string {
 	return filepath.Join(shadowDataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library/Database2")
 }
 
-// libraryShortAnalyzedWebDAV scans Engine's stm.db read-only and returns candidate
-// WebDAV gateway IDs whose existing analysed row shows duration or PerformanceData
-// shorter than 50% of the candidate track's expected duration. When Track.length is
-// missing (NULL or <= 0), only rows with PerformanceData < 50% are retired.
-// stm.db is never written; callers retire matching gateway IDs so the next load gets a
-// fresh ID and a fresh OfflineAnalyzer run.
+// libraryShortAnalyzedWebDAV scans Engine's stm.db read-only and returns the candidate
+// WebDAV gateway IDs whose row has the zero-length bug's mark: no stored length
+// (Track.length NULL or 0) and a trackData analysis shorter than 50% of the measured
+// length. Any other row is left alone: retiring an ID leaves the DJ's cues and loops
+// on the old row. stm.db is never written; callers retire the matching gateway IDs so
+// the next load gets a fresh ID and a fresh OfflineAnalyzer run.
 func libraryShortAnalyzedWebDAV(libDir string, candidates map[int64]int64) map[int64]bool {
 	if len(candidates) == 0 || libDir == "" {
 		return nil
@@ -326,10 +326,10 @@ func libraryShortAnalyzedWebDAV(libDir string, candidates map[int64]int64) map[i
 		return nil
 	}
 	var perfCols int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('PerformanceData') WHERE name IN ('trackId','trackData','beatData')`).Scan(&perfCols); err != nil || perfCols < 3 {
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('PerformanceData') WHERE name IN ('trackId','trackData')`).Scan(&perfCols); err != nil || perfCols < 2 {
 		return nil
 	}
-	rows, err := db.QueryContext(ctx, `SELECT t.uri, t.length, p.trackData, p.beatData FROM Track t LEFT JOIN PerformanceData p ON p.trackId = t.id WHERE t.uri LIKE 'streaming://TIDAL/Track/%' AND IFNULL(t.isAnalyzed, 0) = 1`)
+	rows, err := db.QueryContext(ctx, `SELECT t.uri, p.trackData FROM Track t JOIN PerformanceData p ON p.trackId = t.id WHERE t.uri LIKE 'streaming://TIDAL/Track/%' AND IFNULL(t.isAnalyzed, 0) = 1 AND IFNULL(t.length, 0) = 0`)
 	if err != nil {
 		return nil
 	}
@@ -338,9 +338,8 @@ func libraryShortAnalyzedWebDAV(libDir string, candidates map[int64]int64) map[i
 	stale := map[int64]bool{}
 	for rows.Next() {
 		var uri string
-		var length sql.NullInt64
-		var trackBlob, beatBlob []byte
-		if err := rows.Scan(&uri, &length, &trackBlob, &beatBlob); err != nil {
+		var trackBlob []byte
+		if err := rows.Scan(&uri, &trackBlob); err != nil {
 			continue
 		}
 		if len(uri) <= len(streamingTrackURI) || !strings.EqualFold(uri[:len(streamingTrackURI)], streamingTrackURI) {
@@ -354,19 +353,7 @@ func libraryShortAnalyzedWebDAV(libDir string, candidates map[int64]int64) map[i
 		if !ok || expectedMS < 10000 {
 			continue
 		}
-		expectedSec := float64(expectedMS) / 1000.0
-		trackSec, beatSec := enginedb.AnalyzedDurationSeconds(trackBlob, beatBlob)
-		analyzedSec := trackSec
-		if analyzedSec == 0 {
-			analyzedSec = beatSec
-		}
-		if length.Valid && length.Int64 > 0 {
-			if float64(length.Int64) < expectedSec*0.50 || (analyzedSec > 0 && analyzedSec < expectedSec*0.50) {
-				stale[id] = true
-			}
-			continue
-		}
-		if analyzedSec > 0 && analyzedSec < expectedSec*0.50 {
+		if sec := enginedb.AnalyzedTrackSeconds(trackBlob); sec > 0 && sec < float64(expectedMS)/1000*0.50 {
 			stale[id] = true
 		}
 	}

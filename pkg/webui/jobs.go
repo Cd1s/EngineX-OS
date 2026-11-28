@@ -1201,7 +1201,9 @@ func (j *Jobs) fromSelfHosted(ctx context.Context, t providers.Track) (*deemixcl
 	p, err := sh.DownloadTrack(ctx, ref, j.p.Deemix.DownloadDir)
 	if err != nil {
 		if t.Provider == webdavScope {
-			log.Printf("stream-sync: webdav download failed: track=%s reason=%s", path.Base(ref), classifyLogError(err))
+			name, _, _ := strings.Cut(ref, "?") // a signed address's query never reaches the log
+			name, _, _ = strings.Cut(name, "#")
+			log.Printf("stream-sync: webdav download failed: track=%s reason=%s", path.Base(name), classifyLogError(err))
 		}
 		return nil, err
 	}

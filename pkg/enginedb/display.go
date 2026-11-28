@@ -381,60 +381,22 @@ func parseDisplayBeats(blob []byte, rate, samples float64) ([]DisplayBeat, error
 	return out, nil
 }
 
-// AnalyzedDurationSeconds parses Engine's compressed trackData and beatData blobs
-// and returns the analysed audio duration and beat-grid end time in seconds (0 if
-// unavailable or invalid).
-func AnalyzedDurationSeconds(trackBlob, beatBlob []byte) (trackSec, beatSec float64) {
-	if len(trackBlob) > 0 {
-		if raw, err := QUncompress(trackBlob, 4096); err == nil && (len(raw) == 44 || len(raw) == 68) {
-			rate := displayFloat(raw, big)
-			samples := big.Uint64(raw[8:])
-			if displayFinite(rate) && rate >= 8000 && rate <= 384000 && samples > 0 && samples <= uint64(rate*86400) {
-				trackSec = float64(samples) / rate
-			}
-		}
+// AnalyzedTrackSeconds returns the audio length Engine analysed, from its compressed
+// trackData blob, in seconds (0 if the blob is missing or invalid).
+func AnalyzedTrackSeconds(trackBlob []byte) float64 {
+	if len(trackBlob) == 0 {
+		return 0
 	}
-	if len(beatBlob) == 0 {
-		return trackSec, 0
+	raw, err := QUncompress(trackBlob, 4096)
+	if err != nil || (len(raw) != 44 && len(raw) != 68) {
+		return 0
 	}
-	raw, err := QUncompress(beatBlob, 8<<20)
-	if err != nil || len(raw) < 33 || raw[16] > 1 {
-		return trackSec, 0
+	rate := displayFloat(raw, big)
+	samples := big.Uint64(raw[8:])
+	if !displayFinite(rate) || rate < 8000 || rate > 384000 || samples == 0 || samples > uint64(rate*86400) {
+		return 0
 	}
-	bRate := displayFloat(raw, big)
-	if !displayFinite(bRate) || bRate < 8000 || bRate > 384000 {
-		return trackSec, 0
-	}
-	var lastSec [2]float64
-	off := 17
-	for g := range 2 {
-		if len(raw)-off < 8 {
-			return trackSec, 0
-		}
-		n := big.Uint64(raw[off:])
-		off += 8
-		if n > 65536 || n > uint64((len(raw)-off)/24) {
-			return trackSec, 0
-		}
-		for i := range n {
-			p := displayFloat(raw[off:], little)
-			off += 24
-			if i == n-1 && displayFinite(p) && p > 0 {
-				lastSec[g] = p / bRate
-			}
-		}
-	}
-	switch {
-	case lastSec[1] > 0:
-		beatSec = lastSec[1]
-	case lastSec[0] > 0:
-		beatSec = lastSec[0]
-	default:
-		if gridSamples := displayFloat(raw[8:], big); displayFinite(gridSamples) && gridSamples > 0 {
-			beatSec = gridSamples / bRate
-		}
-	}
-	return trackSec, beatSec
+	return float64(samples) / rate
 }
 
 func displayLabel(raw []byte, off *int, tail int) (string, error) {

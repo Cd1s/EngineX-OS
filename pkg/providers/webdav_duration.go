@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -242,20 +243,19 @@ func (p *SelfHostedProvider) webdavProbeDuration(ctx context.Context, trackID st
 	return 0, totalSize
 }
 
+// cachedWebDAVDurationMS returns the cached length of trackID. size > 0 is the size
+// the server reports now: a different size makes the cached length unknown (it is
+// forgotten) until a GET of the new file measures it.
 func (p *SelfHostedProvider) cachedWebDAVDurationMS(trackID string, size int64) (int64, bool) {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	if p.webdavDurCache == nil {
-		return 0, false
-	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	v, ok := p.webdavDurCache[trackID]
-	if !ok || v.durMS <= 0 {
+	if ok && size > 0 && v.size != size {
+		delete(p.webdavDurCache, trackID)
+		p.webdavDurKeys = slices.DeleteFunc(p.webdavDurKeys, func(k string) bool { return k == trackID })
 		return 0, false
 	}
-	if size > 0 && v.size != size {
-		return 0, false
-	}
-	return v.durMS, true
+	return v.durMS, ok && v.durMS > 0
 }
 
 func (p *SelfHostedProvider) putWebDAVDurationMS(trackID string, durMS, size int64) {
@@ -298,7 +298,7 @@ func (p *SelfHostedProvider) CacheWebDAVDuration(trackID string, durMS, size int
 	}
 	p.putWebDAVDurationMS(trackID, durMS, size)
 	p.mu.Lock()
-	if t, ok := p.webdavCache[trackID]; ok && t.DurationMS == 0 {
+	if t, ok := p.webdavCache[trackID]; ok {
 		t.DurationMS = durMS
 		p.webdavCache[trackID] = t
 	}
@@ -346,11 +346,11 @@ func (p *SelfHostedProvider) webdavProbeTrackDurations(ctx context.Context, trac
 			return
 		}
 		tracks[idx].DurationMS = dur
-		knownSize := sizes[tracks[idx].ID]
-		if knownSize <= 0 {
-			knownSize = probedSize
+		size := probedSize // the size the GET saw: dur was measured on that file
+		if size <= 0 {
+			size = sizes[tracks[idx].ID]
 		}
-		p.putWebDAVDurationMS(tracks[idx].ID, dur, knownSize)
+		p.putWebDAVDurationMS(tracks[idx].ID, dur, size)
 		p.cacheWebDAVTrack(tracks[idx])
 	}
 	if len(todo) == 1 {
