@@ -2063,9 +2063,9 @@ type shadowDeckPerfSig struct {
 	// The libraries that may hold a streamed track's row besides stm.db (see streamedRowLibraries); stat-only here.
 	uriLibPaths [streamLibMax]string
 	uriLibIDs   [streamLibMax]shadowDBFileID
-	rbxPath    string
-	rbxID      shadowFileIdentity
-	rbxOK      bool
+	rbxPath     string
+	rbxID       shadowFileIdentity
+	rbxOK       bool
 }
 
 // shadowDeckPerf attaches one verified DB/Pro DJ Link analysis pair (and RGB

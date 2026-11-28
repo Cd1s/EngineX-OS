@@ -324,11 +324,15 @@ func TestShadowStreamedRowOnSelectedDriveServesPerf(t *testing.T) {
 			t.Fatal(err)
 		}
 		dbFile, _, db := testlibrary.Create(t)
-		if _, err := db.Exec(`INSERT INTO Track(path,filename,uri,bpmAnalyzed,isAnalyzed,lastEditTime) VALUES(?,?,?,127,1,?)`,
-			"../../../data/downloads/TIDAL/"+sha, sha, rowURI, edit); err != nil {
+		if _, err := db.Exec(`INSERT INTO Track(path,filename,uri,bpmAnalyzed,isAnalyzed) VALUES(?,?,?,127,1)`,
+			"../../../data/downloads/TIDAL/"+sha, sha, rowURI); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := db.Exec(`UPDATE PerformanceData SET trackData=?,overviewWaveFormData=?,beatData=?,quickCues=?,loops=?`, p.TrackData, p.Overview, p.Beats, p.QuickCues, p.Loops); err != nil {
+			t.Fatal(err)
+		}
+		// Last: the schema's PerformanceData trigger stamps Track.lastEditTime with the current time.
+		if _, err := db.Exec(`UPDATE Track SET lastEditTime=?`, edit); err != nil {
 			t.Fatal(err)
 		}
 		b, err := os.ReadFile(dbFile)
@@ -342,8 +346,6 @@ func TestShadowStreamedRowOnSelectedDriveServesPerf(t *testing.T) {
 	stick := filepath.Join(mediaRoot, "KDATA KF328", "Engine Library", "Database2", "m.db")
 	stm := filepath.Join(dataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library/Database2/stm.db")
 	writeLib(stick, uri, 250, 2000)
-	// An older row for the same track left in stm.db (played earlier with a Link source selected) must not win.
-	writeLib(stm, uri, 900, 1000)
 
 	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
 	defer s.Close()
@@ -368,7 +370,7 @@ func TestShadowStreamedRowOnSelectedDriveServesPerf(t *testing.T) {
 		t.Fatal(err)
 	}
 	if w := perf("into-the-void", "&format=native"); w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), want) {
-		t.Fatalf("native analysis: %d (%d bytes), want the stick's newer row (%d bytes)", w.Code, w.Body.Len(), len(want))
+		t.Fatalf("native analysis: %d (%d bytes), want the stick's row (%d bytes)", w.Code, w.Body.Len(), len(want))
 	}
 	if w := perf("into-the-void", ""); w.Code != http.StatusOK || !strings.HasPrefix(w.Body.String(), "EXPF") {
 		t.Fatalf("EXPF for a streamed row on the selected drive: %d %q", w.Code, w.Body.String())
@@ -380,6 +382,12 @@ func TestShadowStreamedRowOnSelectedDriveServesPerf(t *testing.T) {
 	}
 	if n := s.shadow.deckEncodeCount.Load() - before; n != 0 {
 		t.Fatalf("perfGen re-encoded %d times for an unchanged library set, want 0", n)
+	}
+	// An older row for the same track left in stm.db (played earlier with a Link source selected) never wins over the
+	// stick's: the stm.db file appearing changes the library set, so the copy's next request reads the rows again.
+	writeLib(stm, uri, 900, 1000)
+	if w := perf("into-the-void", "&format=native"); w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), want) {
+		t.Fatalf("native analysis with an older stm.db row: %d (%d bytes), want the stick's newer row", w.Code, w.Body.Len())
 	}
 	// No library holds the uri: still a plain 404.
 	setDeck("other", "streaming://TIDAL/Track/1")
