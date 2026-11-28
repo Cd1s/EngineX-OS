@@ -4152,12 +4152,12 @@ func (s *Server) shadowFetchFor(key, sourceKey, sourceGen, streamURI string, fet
 	if c.pendingSince.IsZero() {
 		c.pendingSince = time.Now()
 	}
-	timeout, maxFails := shadowPendingTimeout, shadowPendingMaxFails
+	waitFor, maxFails := shadowPendingTimeout, shadowPendingMaxFails
 	if streamURI != "" {
-		timeout, maxFails = shadowStreamPendingTimeout, math.MaxInt
+		waitFor, maxFails = shadowStreamPendingTimeout, math.MaxInt
 		c.libsID, c.libsAt = s.streamLibsID(streamURI), time.Now()
 	}
-	deadline := c.pendingSince.Add(timeout)
+	deadline := c.pendingSince.Add(waitFor)
 	if c.pendingFails > 0 && !time.Now().Before(deadline) {
 		c.err = "no analysis yet"
 		c.terminal = true
@@ -4186,7 +4186,7 @@ func (s *Server) shadowFetchFor(key, sourceKey, sourceGen, streamURI string, fet
 			switch {
 			case errors.Is(err, errPerfPending):
 				c.pendingFails++
-				if c.pendingFails >= maxFails || !time.Now().Before(c.pendingSince.Add(timeout)) {
+				if c.pendingFails >= maxFails || !time.Now().Before(c.pendingSince.Add(waitFor)) {
 					c.err = "no analysis yet"
 					c.terminal = true
 				} else {
