@@ -261,3 +261,149 @@ func TestFinalS4SnapshotRestoreRespectsR13VolumeLock(t *testing.T) {
 		t.Fatalf("restored m.db integrity=%q err=%v", chk, err)
 	}
 }
+
+func TestBatchS4LateStockWriteSurvivesRestore(t *testing.T) {
+	mount, live := seedVerifiedS4Library(t, 30, 4)
+	editS4DB(t, live, "DELETE FROM PlaylistEntity", "DELETE FROM Playlist", "DELETE FROM Track WHERE id>5")
+	origSync := syncDirFn
+	defer func() { syncDirFn = origSync }()
+	dir := filepath.Dir(live)
+	migrated := false
+	syncDirFn = func(p string) error {
+		_, err := os.Stat(filepath.Join(dir, ".m.db.restore.tmp"))
+		if !migrated && p == dir && err == nil {
+			editS4DB(t, live, "UPDATE Information SET schemaVersionMajor=4")
+			migrated = true
+		}
+		return origSync(p)
+	}
+	_, healErr := HealMountDataOnly(mount, 0)
+	db, err := Open(live, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var major int
+	if err = db.QueryRow("SELECT schemaVersionMajor FROM Information").Scan(&major); err != nil {
+		t.Fatal(err)
+	}
+	if !migrated || major != 4 {
+		t.Fatalf("late committed stock migration=%t, final schema=%d, heal error=%v", migrated, major, healErr)
+	}
+}
+
+func TestBatchS4LateSchema3WriteSurvivesRestore(t *testing.T) {
+	mount, live := seedVerifiedS4Library(t, 30, 4)
+	editS4DB(t, live, "DELETE FROM PlaylistEntity", "DELETE FROM Playlist", "DELETE FROM Track WHERE id>5")
+	origSync := syncDirFn
+	defer func() { syncDirFn = origSync }()
+	dir := filepath.Dir(live)
+	edited := false
+	syncDirFn = func(p string) error {
+		_, err := os.Stat(filepath.Join(dir, ".m.db.restore.tmp"))
+		if !edited && p == dir && err == nil {
+			editS4DB(t, live, "UPDATE Track SET comment='late-stock-write' WHERE id=1")
+			edited = true
+		}
+		return origSync(p)
+	}
+	r, healErr := HealMountDataOnly(mount, 0)
+	if !edited || r.RestoredFromBackup || !errors.Is(healErr, errRestoreLiveChanged) {
+		t.Fatalf("expected late schema-3 write to abort stale restore: edited=%v restored=%v err=%v", edited, r.RestoredFromBackup, healErr)
+	}
+	db, err := Open(live, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var comment string
+	if err := db.QueryRow("SELECT COALESCE(comment,'') FROM Track WHERE id=1").Scan(&comment); err != nil {
+		t.Fatal(err)
+	}
+	if comment != "late-stock-write" {
+		t.Fatalf("late committed schema-3 write lost: comment=%q", comment)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".m.db.restore.tmp")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stale staged restore tmp remained after abort: %v", err)
+	}
+	if _, err := os.Stat(restorePendingPath(mount)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stale restore.pending remained after abort: %v", err)
+	}
+}
+
+func TestBatchS4RetryResyncsFailedBackupParent(t *testing.T) {
+	mount, live := seedPopulatedS4Mount(t, 30, 4)
+	history := filepath.Join(filepath.Dir(live), "hm.db")
+	finalS4Write(t, history, []byte("broken history"))
+	finalS4Write(t, history+"-journal", []byte("history journal"))
+	realSync := syncDirFn
+	defer func() { syncDirFn = realSync }()
+	n := 0
+	syncDirFn = func(p string) error {
+		if filepath.Clean(p) == filepath.Clean(mount) {
+			n++
+			return syscall.EIO
+		}
+		return realSync(p)
+	}
+	for i := 0; i < 2; i++ {
+		_, _ = HealMountDataOnly(mount, 0)
+	}
+	_, err := os.Stat(history)
+	if n < 2 || err != nil {
+		t.Fatalf("two mounts with persistent root sync EIO: root sync attempts=%d, live history present=%v", n, err == nil)
+	}
+	if _, jerr := os.Stat(history + "-journal"); jerr != nil {
+		t.Fatalf("live history journal removed despite persistent root sync EIO: %v", jerr)
+	}
+}
+
+func TestBatchS4RetryResyncsFailedBackupSubdirParent(t *testing.T) {
+	mount, live := seedPopulatedS4Mount(t, 30, 4)
+	history := filepath.Join(filepath.Dir(live), "hm.db")
+	finalS4Write(t, history, []byte("broken history"))
+	finalS4Write(t, history+"-journal", []byte("history journal"))
+	backupParent := filepath.Join(filepath.Clean(mount), ".enginex-backup")
+	realSync := syncDirFn
+	defer func() { syncDirFn = realSync }()
+	n := 0
+	syncDirFn = func(p string) error {
+		if filepath.Clean(p) == backupParent {
+			n++
+			return syscall.EIO
+		}
+		return realSync(p)
+	}
+	for i := 0; i < 2; i++ {
+		_, _ = HealMountDataOnly(mount, 0)
+	}
+	_, err := os.Stat(history)
+	if n < 2 || err != nil {
+		t.Fatalf("two mounts with persistent backup-parent sync EIO: parent sync attempts=%d, live history present=%v", n, err == nil)
+	}
+}
+
+func TestBatchS4ShortBudgetWithSnapshotStillLocalizesDropbox(t *testing.T) {
+	mount, live := seedVerifiedS4Library(t, 30, 4)
+	editS4DB(t, live,
+		"UPDATE Track SET streamingSource='Dropbox', uri='streaming://Dropbox/Track/1', streamingFlags=5 WHERE id=1",
+	)
+	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Millisecond)
+	defer cancel()
+	r, err := HealMountDataOnlyContext(ctx, mount, 0)
+	if err != nil || !r.Healthy {
+		t.Fatalf("short-budget mount with existing snapshot failed: r=%+v err=%v", r, err)
+	}
+	db, err := Open(live, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var src string
+	if err := db.QueryRow("SELECT COALESCE(streamingSource,'') FROM Track WHERE id=1").Scan(&src); err != nil {
+		t.Fatal(err)
+	}
+	if src != "" {
+		t.Fatalf("short-budget mount left Dropbox track unlocalized: streamingSource=%q", src)
+	}
+}

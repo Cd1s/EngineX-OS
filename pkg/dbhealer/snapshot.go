@@ -37,6 +37,7 @@ var (
 	errUnsupportedSchema            = errors.New("unsupported library schema")
 	errSnapshotManifestCorrupt      = errors.New("corrupt snapshot manifest")
 	errAutoRestoreBlockedByDeletion = errors.New("automatic snapshot restore blocked after confirmed deletion")
+	errRestoreLiveChanged           = errors.New("live database changed before snapshot restore")
 
 	snapshotMinFreeBytes = defaultMinFreeSpace
 	statfsFreeBytesFn    = statfsFreeBytes
@@ -73,8 +74,12 @@ type liveAuthState struct {
 	Exists        bool   `json:"exists"`
 	Size          int64  `json:"size,omitempty"`
 	ChangeCounter uint32 `json:"change_counter,omitempty"`
+	SchemaCookie  uint32 `json:"schema_cookie,omitempty"`
 	MagicOK       bool   `json:"magic_ok,omitempty"`
 	UUID          string `json:"uuid,omitempty"`
+	SchemaMajor   int    `json:"schema_major,omitempty"`
+	SchemaMinor   int    `json:"schema_minor,omitempty"`
+	SchemaPatch   int    `json:"schema_patch,omitempty"`
 	SHA256        string `json:"sha256,omitempty"`
 	Corrupt       bool   `json:"corrupt,omitempty"`
 }
@@ -107,12 +112,16 @@ type liveInspectResult struct {
 	Exists                    bool
 	Size                      int64
 	ChangeCounter             uint32
+	SchemaCookie              uint32
 	MagicOK                   bool
 	Corrupt                   bool
 	Intact                    bool
 	SupportedSchema           bool
 	FutureOrUnsupportedSchema bool
 	UUID                      string
+	SchemaMajor               int
+	SchemaMinor               int
+	SchemaPatch               int
 }
 
 func snapshotDir(mount string) string {
@@ -145,8 +154,10 @@ func syncDir(dir string) error {
 }
 
 // ensureSnapshotDirSynced creates /.enginex-backup and /.enginex-backup/db
-// step by step, fsyncing each newly created directory's parent all the way up
-// through the mount root before returning.
+// step by step, fsyncing each parent directory all the way up through the
+// mount root before returning. Existing directories still re-sync their parent
+// so a retry after an earlier directory-sync failure that left mkdir visible
+// never skips the durability barrier before unlinking live files.
 func ensureSnapshotDirSynced(mount string) (string, error) {
 	mountClean := filepath.Clean(mount)
 	parent := filepath.Join(mountClean, ".enginex-backup")
@@ -164,12 +175,11 @@ func ensureSnapshotDirSynced(mount string) (string, error) {
 			if !st.IsDir() {
 				return "", &os.PathError{Op: "mkdir", Path: step.child, Err: syscall.ENOTDIR}
 			}
-			continue
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return "", err
-		}
-		if err := os.Mkdir(step.child, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+		} else if errors.Is(err, os.ErrNotExist) {
+			if err := os.Mkdir(step.child, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+				return "", err
+			}
+		} else {
 			return "", err
 		}
 		if err := syncDirFn(step.parent); err != nil {
@@ -195,33 +205,38 @@ func statfsFreeBytes(path string) (uint64, error) {
 // empty, truncated, or non-SQLite files. Operational read errors are returned
 // unchanged rather than disguised as header corruption.
 func readSQLiteHeader(path string) (size int64, changeCounter uint32, ok bool, err error) {
+	size, changeCounter, _, ok, err = readSQLiteHeaderExtended(path)
+	return size, changeCounter, ok, err
+}
+
+func readSQLiteHeaderExtended(path string) (size int64, changeCounter uint32, schemaCookie uint32, ok bool, err error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return 0, 0, false, err
+		return 0, 0, 0, false, err
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return 0, 0, false, err
+		return 0, 0, 0, false, err
 	}
 	if info.IsDir() {
-		return 0, 0, false, &os.PathError{Op: "read", Path: path, Err: syscall.EISDIR}
+		return 0, 0, 0, false, &os.PathError{Op: "read", Path: path, Err: syscall.EISDIR}
 	}
 	size = info.Size()
 	if size < 100 {
-		return size, 0, false, nil
+		return size, 0, 0, false, nil
 	}
 	var h [100]byte
 	if _, err := io.ReadFull(f, h[:]); err != nil {
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-			return size, 0, false, nil
+			return size, 0, 0, false, nil
 		}
-		return size, 0, false, err
+		return size, 0, 0, false, err
 	}
 	if !bytes.HasPrefix(h[:], sqliteMagic) {
-		return size, 0, false, nil
+		return size, 0, 0, false, nil
 	}
-	return size, binary.BigEndian.Uint32(h[24:28]), true, nil
+	return size, binary.BigEndian.Uint32(h[24:28]), binary.BigEndian.Uint32(h[40:44]), true, nil
 }
 
 func hasPendingJournal(path string) bool {
@@ -746,15 +761,10 @@ func isRetentionProtectedDrop(prev dbSnapshotMeta, cur mainDBStats) bool {
 	return prev.Playlists > 0 && cur.Playlists == 0 && cur.PlaylistEntities == 0 && cur.Tracks*2 <= prev.Tracks
 }
 
-func hashFileSHA256Context(ctx context.Context, path string) (string, int64, error) {
+func hashReaderSHA256Context(ctx context.Context, r io.Reader) (string, int64, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return "", 0, ctx.Err()
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		return "", 0, err
-	}
-	defer f.Close()
 	h := sha256.New()
 	buf := make([]byte, 256*1024)
 	var total int64
@@ -762,7 +772,7 @@ func hashFileSHA256Context(ctx context.Context, path string) (string, int64, err
 		if ctx != nil && ctx.Err() != nil {
 			return "", 0, ctx.Err()
 		}
-		n, rerr := f.Read(buf)
+		n, rerr := r.Read(buf)
 		if n > 0 {
 			_, _ = h.Write(buf[:n])
 			total += int64(n)
@@ -775,6 +785,18 @@ func hashFileSHA256Context(ctx context.Context, path string) (string, int64, err
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil)), total, nil
+}
+
+func hashFileSHA256Context(ctx context.Context, path string) (string, int64, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return "", 0, ctx.Err()
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+	return hashReaderSHA256Context(ctx, f)
 }
 
 func verifySnapshotFile(ctx context.Context, snapPath string, meta dbSnapshotMeta) error {
@@ -945,7 +967,7 @@ func inspectLiveDBState(ctx context.Context, path string) (liveInspectResult, er
 	if err := ctx.Err(); err != nil {
 		return res, err
 	}
-	size, counter, magicOK, herr := readSQLiteHeader(path)
+	size, counter, cookie, magicOK, herr := readSQLiteHeaderExtended(path)
 	if errors.Is(herr, os.ErrNotExist) {
 		return res, nil
 	}
@@ -955,6 +977,7 @@ func inspectLiveDBState(ctx context.Context, path string) (liveInspectResult, er
 	res.Exists = true
 	res.Size = size
 	res.ChangeCounter = counter
+	res.SchemaCookie = cookie
 	res.MagicOK = magicOK
 	if !magicOK {
 		res.Corrupt = true
@@ -991,38 +1014,46 @@ func inspectLiveDBState(ctx context.Context, path string) (liveInspectResult, er
 		return res, nil
 	}
 	res.Intact = true
-	if err := checkSchemaVersion(ctx, db); err != nil {
-		if ctx.Err() != nil || isOperationalIOError(err) {
-			return res, err
+	major, minor, patch, serr := checkSchemaVersionQuerier(ctx, db)
+	if serr != nil {
+		if ctx.Err() != nil || isOperationalIOError(serr) {
+			return res, serr
 		}
 		res.FutureOrUnsupportedSchema = true
 		return res, nil
 	}
 	res.SupportedSchema = true
+	res.SchemaMajor = major
+	res.SchemaMinor = minor
+	res.SchemaPatch = patch
 	return res, nil
 }
 
-func captureAuthorizingLiveState(ctx context.Context, path string) (liveAuthState, error) {
+func captureAuthorizingLiveState(ctx context.Context, path string) (liveAuthState, liveInspectResult, error) {
 	var auth liveAuthState
 	info, err := inspectLiveDBState(ctx, path)
 	if err != nil {
-		return auth, err
+		return auth, info, err
 	}
 	auth.Exists = info.Exists
 	auth.Size = info.Size
 	auth.ChangeCounter = info.ChangeCounter
+	auth.SchemaCookie = info.SchemaCookie
 	auth.MagicOK = info.MagicOK
 	auth.UUID = info.UUID
+	auth.SchemaMajor = info.SchemaMajor
+	auth.SchemaMinor = info.SchemaMinor
+	auth.SchemaPatch = info.SchemaPatch
 	auth.Corrupt = info.Corrupt
 	if info.Exists && info.Intact {
 		sum, size, herr := hashFileSHA256Context(ctx, path)
 		if herr != nil {
-			return auth, herr
+			return auth, info, herr
 		}
 		auth.Size = size
 		auth.SHA256 = sum
 	}
-	return auth, nil
+	return auth, info, nil
 }
 
 // checkSchemaVersion probes the Information table layout and version after
@@ -1030,19 +1061,24 @@ func captureAuthorizingLiveState(ctx context.Context, path string) (liveAuthStat
 // return errUnsupportedSchema; operational I/O or cancellation errors are
 // returned unchanged.
 func checkSchemaVersion(ctx context.Context, db *sql.DB) error {
+	_, _, _, err := checkSchemaVersionQuerier(ctx, db)
+	return err
+}
+
+func checkSchemaVersionQuerier(ctx context.Context, q sqlQuerier) (major, minor, patch int, err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	var hasInfo int
-	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='Information'").Scan(&hasInfo); err != nil {
-		return err
+	if err := q.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='Information'").Scan(&hasInfo); err != nil {
+		return 0, 0, 0, err
 	}
 	if hasInfo == 0 {
-		return fmt.Errorf("%w: Information table not found", errUnsupportedSchema)
+		return 0, 0, 0, fmt.Errorf("%w: Information table not found", errUnsupportedSchema)
 	}
-	rows, err := db.QueryContext(ctx, `PRAGMA table_info("Information")`)
+	rows, err := q.QueryContext(ctx, `PRAGMA table_info("Information")`)
 	if err != nil {
-		return err
+		return 0, 0, 0, err
 	}
 	cols := map[string]bool{}
 	for rows.Next() {
@@ -1051,31 +1087,30 @@ func checkSchemaVersion(ctx context.Context, db *sql.DB) error {
 		var def any
 		if serr := rows.Scan(&cid, &name, &kind, &notnull, &def, &pk); serr != nil {
 			_ = rows.Close()
-			return serr
+			return 0, 0, 0, serr
 		}
 		cols[strings.ToLower(name)] = true
 	}
 	if rerr := rows.Err(); rerr != nil {
 		_ = rows.Close()
-		return rerr
+		return 0, 0, 0, rerr
 	}
 	_ = rows.Close()
 	for _, want := range []string{"schemaversionmajor", "schemaversionminor", "schemaversionpatch"} {
 		if !cols[want] {
-			return fmt.Errorf("%w: Information table lacks %s", errUnsupportedSchema, want)
+			return 0, 0, 0, fmt.Errorf("%w: Information table lacks %s", errUnsupportedSchema, want)
 		}
 	}
-	var major, minor, patch int
-	if err := db.QueryRowContext(ctx, "SELECT schemaVersionMajor,schemaVersionMinor,schemaVersionPatch FROM Information LIMIT 1").Scan(&major, &minor, &patch); err != nil {
+	if err := q.QueryRowContext(ctx, "SELECT schemaVersionMajor,schemaVersionMinor,schemaVersionPatch FROM Information LIMIT 1").Scan(&major, &minor, &patch); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("%w: Information table is empty", errUnsupportedSchema)
+			return 0, 0, 0, fmt.Errorf("%w: Information table is empty", errUnsupportedSchema)
 		}
-		return err
+		return 0, 0, 0, err
 	}
 	if major != 3 || minor != 0 || patch != 2 {
-		return fmt.Errorf("%w %d.%d.%d (supported 3.0.2)", errUnsupportedSchema, major, minor, patch)
+		return major, minor, patch, fmt.Errorf("%w %d.%d.%d (supported 3.0.2)", errUnsupportedSchema, major, minor, patch)
 	}
-	return nil
+	return major, minor, patch, nil
 }
 
 // missingTracksRemainingRatio samples up to logicalCollapseSample local tracks
@@ -1397,13 +1432,165 @@ func loadRestorePending(mount string) (dbRestorePending, bool, error) {
 	return pending, true, nil
 }
 
-func publishStagedRestore(ctx context.Context, mount, tmp, livePath string, meta dbSnapshotMeta) error {
+// inspectHeldLiveDB inspects the live database strictly through the active
+// liveReplaceHold (its pinned inode descriptor and exclusive SQLite connection)
+// without opening or closing a separate descriptor on livePath.
+func inspectHeldLiveDB(ctx context.Context, hold *liveReplaceHold) (liveInspectResult, error) {
+	var res liveInspectResult
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return res, err
+	}
+	if err := hold.Same(); err != nil {
+		return res, err
+	}
+	if hold.info == nil {
+		return res, nil
+	}
+	res.Exists = true
+	if hold.pin != nil {
+		st, err := hold.pin.Stat()
+		if err != nil {
+			return res, err
+		}
+		res.Size = st.Size()
+		if res.Size < 100 {
+			res.Corrupt = true
+			return res, nil
+		}
+		var hdr [100]byte
+		n, rerr := hold.pin.ReadAt(hdr[:], 0)
+		if rerr != nil && !errors.Is(rerr, io.EOF) {
+			return res, rerr
+		}
+		if n < 100 || !bytes.HasPrefix(hdr[:], sqliteMagic) {
+			res.Corrupt = true
+			return res, nil
+		}
+		res.MagicOK = true
+		res.ChangeCounter = binary.BigEndian.Uint32(hdr[24:28])
+		res.SchemaCookie = binary.BigEndian.Uint32(hdr[40:44])
+	} else {
+		size, counter, cookie, magicOK, herr := readSQLiteHeaderExtended(hold.path)
+		if errors.Is(herr, os.ErrNotExist) {
+			return res, fmt.Errorf("%s disappeared before snapshot replacement", hold.path)
+		}
+		if herr != nil {
+			return res, herr
+		}
+		res.Size = size
+		res.ChangeCounter = counter
+		res.SchemaCookie = cookie
+		res.MagicOK = magicOK
+		if !magicOK {
+			res.Corrupt = true
+			return res, nil
+		}
+	}
+	if hold.conn == nil {
+		res.Corrupt = true
+		return res, nil
+	}
+
+	var u string
+	if err := hold.conn.QueryRowContext(ctx, "SELECT COALESCE(uuid,'') FROM Information LIMIT 1").Scan(&u); err == nil {
+		res.UUID = strings.TrimSpace(u)
+	} else if ctx.Err() != nil || isOperationalIOError(err) {
+		return res, err
+	}
+
+	var check string
+	if err := hold.conn.QueryRowContext(ctx, "PRAGMA quick_check").Scan(&check); err != nil {
+		if ctx.Err() != nil || isOperationalIOError(err) {
+			return res, err
+		}
+		res.Corrupt = true
+		return res, nil
+	}
+	if check != "ok" {
+		res.Corrupt = true
+		return res, nil
+	}
+	res.Intact = true
+	major, minor, patch, serr := checkSchemaVersionQuerier(ctx, hold.conn)
+	if serr != nil {
+		if ctx.Err() != nil || isOperationalIOError(serr) {
+			return res, serr
+		}
+		res.FutureOrUnsupportedSchema = true
+		return res, nil
+	}
+	res.SupportedSchema = true
+	res.SchemaMajor = major
+	res.SchemaMinor = minor
+	res.SchemaPatch = patch
+	return res, nil
+}
+
+// verifyHeldLiveAuthorization re-checks live database authorization under the
+// exclusive replacement hold so any stock/peer write committed after staging
+// (schema migration, UUID change, generation counter/cookie bump, content edit,
+// or newly created/repaired live database) is preserved and never overwritten.
+func verifyHeldLiveAuthorization(ctx context.Context, hold *liveReplaceHold, meta dbSnapshotMeta, auth liveAuthState) error {
+	live, err := inspectHeldLiveDB(ctx, hold)
+	if err != nil {
+		return err
+	}
+	if live.UUID != "" && meta.UUID != "" && live.UUID != meta.UUID {
+		return fmt.Errorf("%w: live uuid %q differs from snapshot uuid %q", errRestoreLiveChanged, live.UUID, meta.UUID)
+	}
+	if !auth.Exists && live.Exists {
+		return fmt.Errorf("%w: live m.db appeared before replacement (size=%d)", errRestoreLiveChanged, live.Size)
+	}
+	if !live.Exists || live.Corrupt {
+		return nil
+	}
+	if live.FutureOrUnsupportedSchema {
+		return fmt.Errorf("%w: live m.db is now an intact unsupported/future schema", errRestoreLiveChanged)
+	}
+	if !auth.Exists || auth.Corrupt {
+		return fmt.Errorf("%w: previously missing/corrupt live m.db is now intact", errRestoreLiveChanged)
+	}
+	if auth.SchemaMajor != 0 && (live.SchemaMajor != auth.SchemaMajor || live.SchemaMinor != auth.SchemaMinor || live.SchemaPatch != auth.SchemaPatch) {
+		return fmt.Errorf("%w: live schema changed from %d.%d.%d to %d.%d.%d",
+			errRestoreLiveChanged, auth.SchemaMajor, auth.SchemaMinor, auth.SchemaPatch,
+			live.SchemaMajor, live.SchemaMinor, live.SchemaPatch)
+	}
+	if live.Size != auth.Size ||
+		live.ChangeCounter != auth.ChangeCounter ||
+		(auth.SchemaCookie != 0 && live.SchemaCookie != auth.SchemaCookie) ||
+		(auth.UUID != "" && live.UUID != auth.UUID) {
+		return fmt.Errorf("%w: live generation changed (size %d->%d, counter %d->%d, schemaCookie %d->%d)",
+			errRestoreLiveChanged, auth.Size, live.Size, auth.ChangeCounter, live.ChangeCounter, auth.SchemaCookie, live.SchemaCookie)
+	}
+	if auth.SHA256 != "" {
+		var sum string
+		var size int64
+		if hold.pin != nil {
+			sum, size, err = hashReaderSHA256Context(ctx, io.NewSectionReader(hold.pin, 0, live.Size))
+		} else {
+			sum, size, err = hashFileSHA256Context(ctx, hold.path)
+		}
+		if err != nil {
+			return err
+		}
+		if size != auth.Size || sum != auth.SHA256 {
+			return fmt.Errorf("%w: live content digest changed before replacement", errRestoreLiveChanged)
+		}
+	}
+	return nil
+}
+
+func publishStagedRestore(ctx context.Context, mount, tmp, livePath string, meta dbSnapshotMeta, auth liveAuthState) error {
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
 	// Hold Database2 directory lock, live inode pin, and (when lockable)
-	// SQLite BEGIN EXCLUSIVE + FileControlPersistWAL across sidecar unlink
-	// and atomic rename, retiring the replaced inode on Release (#336 Go R13).
+	// SQLite BEGIN EXCLUSIVE + FileControlPersistWAL across live authorization
+	// verification, sidecar unlink, and atomic rename, retiring the replaced
+	// inode on Release (#336 Go R13).
 	hold, err := holdLiveDBForReplace(ctx, livePath)
 	if err != nil {
 		return fmt.Errorf("hold live m.db for restore: %w", err)
@@ -1414,6 +1601,16 @@ func publishStagedRestore(ctx context.Context, mount, tmp, livePath string, meta
 		return err
 	}
 	dbDir := filepath.Dir(livePath)
+	if err := verifyHeldLiveAuthorization(ctx, hold, meta, auth); err != nil {
+		if errors.Is(err, errRestoreLiveChanged) {
+			// Discard the stale staged file and pending intent so future mounts
+			// cannot replay an obsolete restore over the newer live library.
+			_ = os.Remove(tmp)
+			_ = syncDirFn(dbDir)
+			_ = clearRestorePending(mount)
+		}
+		return err
+	}
 	for _, suffix := range []string{"-journal", "-wal", "-shm"} {
 		if err := os.Remove(livePath + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("remove stale m.db%s: %w", suffix, err)
@@ -1441,6 +1638,9 @@ func publishStagedRestore(ctx context.Context, mount, tmp, livePath string, meta
 }
 
 func liveMatchesAuthorizing(ctx context.Context, livePath string, live liveInspectResult, auth liveAuthState) (bool, error) {
+	if !auth.Exists && live.Exists {
+		return false, nil
+	}
 	if !live.Exists || live.Corrupt {
 		return true, nil
 	}
@@ -1452,7 +1652,13 @@ func liveMatchesAuthorizing(ctx context.Context, livePath string, live liveInspe
 		// but the live DB is now intact (replaced/migrated elsewhere).
 		return false, nil
 	}
-	if live.Size != auth.Size || live.ChangeCounter != auth.ChangeCounter || (auth.UUID != "" && live.UUID != auth.UUID) {
+	if auth.SchemaMajor != 0 && (live.SchemaMajor != auth.SchemaMajor || live.SchemaMinor != auth.SchemaMinor || live.SchemaPatch != auth.SchemaPatch) {
+		return false, nil
+	}
+	if live.Size != auth.Size ||
+		live.ChangeCounter != auth.ChangeCounter ||
+		(auth.SchemaCookie != 0 && live.SchemaCookie != auth.SchemaCookie) ||
+		(auth.UUID != "" && live.UUID != auth.UUID) {
 		return false, nil
 	}
 	if auth.SHA256 != "" {
@@ -1558,7 +1764,7 @@ func finishInterruptedRestore(ctx context.Context, mount, livePath string) (dbSn
 				_ = clearRestorePending(mount)
 				return dbSnapshotMeta{}, false, nil
 			}
-			if err := publishStagedRestore(ctx, mount, tmp, livePath, pending.Target); err != nil {
+			if err := publishStagedRestore(ctx, mount, tmp, livePath, pending.Target, pending.AuthorizingLive); err != nil {
 				return pending.Target, false, err
 			}
 			log.Printf("dbhealer: mount %s completed interrupted restore of m.db from staged verified snapshot (%d tracks, %d playlists)",
@@ -1627,8 +1833,12 @@ func finishInterruptedRestore(ctx context.Context, mount, livePath string) (dbSn
 		Exists:        live.Exists,
 		Size:          live.Size,
 		ChangeCounter: live.ChangeCounter,
+		SchemaCookie:  live.SchemaCookie,
 		MagicOK:       live.MagicOK,
 		UUID:          live.UUID,
+		SchemaMajor:   live.SchemaMajor,
+		SchemaMinor:   live.SchemaMinor,
+		SchemaPatch:   live.SchemaPatch,
 		Corrupt:       live.Corrupt,
 	}
 	if err := saveRestorePending(mount, dbRestorePending{
@@ -1640,7 +1850,7 @@ func finishInterruptedRestore(ctx context.Context, mount, livePath string) (dbSn
 	}); err != nil {
 		return *matched, false, err
 	}
-	if err := publishStagedRestore(ctx, mount, tmp, livePath, *matched); err != nil {
+	if err := publishStagedRestore(ctx, mount, tmp, livePath, *matched, auth); err != nil {
 		return *matched, false, err
 	}
 	log.Printf("dbhealer: mount %s completed interrupted restore of m.db from staged verified snapshot (%d tracks, %d playlists)",
@@ -1674,9 +1884,12 @@ func restoreMainSnapshot(ctx context.Context, mount, livePath, reason string) (s
 	if hasLiveUUID && meta.UUID != "" && liveUUID != meta.UUID {
 		return "", meta, false, fmt.Errorf("refusing to overwrite m.db: live uuid %q differs from snapshot uuid %q", liveUUID, meta.UUID)
 	}
-	authState, aerr := captureAuthorizingLiveState(ctx, livePath)
+	authState, liveInfo, aerr := captureAuthorizingLiveState(ctx, livePath)
 	if aerr != nil {
 		return "", meta, false, aerr
+	}
+	if liveInfo.FutureOrUnsupportedSchema {
+		return "", meta, false, fmt.Errorf("%w: refusing to overwrite intact live m.db", errUnsupportedSchema)
 	}
 	qrel, err := quarantineDBCopy(ctx, mount, livePath)
 	if err != nil {
@@ -1714,7 +1927,7 @@ func restoreMainSnapshot(ctx context.Context, mount, livePath, reason string) (s
 		_ = clearRestorePending(mount)
 		return qrel, meta, false, ctx.Err()
 	}
-	if err := publishStagedRestore(ctx, mount, tmp, livePath, meta); err != nil {
+	if err := publishStagedRestore(ctx, mount, tmp, livePath, meta, authState); err != nil {
 		return qrel, meta, false, err
 	}
 	if qrel != "" {
@@ -1818,7 +2031,21 @@ func persistDeletionFence(mount string, manifest dbSnapshotManifest, uuidVal str
 	}
 }
 
+type snapshotSaveHint struct {
+	knownUUID        string
+	knownStats       *mainDBStats
+	hdrSizeBefore    int64
+	hdrCounterBefore uint32
+	manifestLoaded   bool
+	hasManifest      bool
+	manifest         dbSnapshotManifest
+}
+
 func maybeSaveMainSnapshot(ctx context.Context, mount, livePath string, knownStats *mainDBStats, r *Report) {
+	maybeSaveMainSnapshotWithHint(ctx, mount, livePath, snapshotSaveHint{knownStats: knownStats}, r)
+}
+
+func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, hint snapshotSaveHint, r *Report) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1835,15 +2062,28 @@ func maybeSaveMainSnapshot(ctx context.Context, mount, livePath string, knownSta
 	if err != nil || !magicOK || curSize < 100 {
 		return
 	}
+	hdrMatchesHint := hint.hdrSizeBefore > 0 && curSize == hint.hdrSizeBefore && changeCounter == hint.hdrCounterBefore
+	knownStats := hint.knownStats
+	if knownStats != nil && hint.hdrSizeBefore > 0 && !hdrMatchesHint {
+		knownStats = nil
+	}
 	curStamp, curCursor := currentMP3GridState(mount)
-	manifest, hasManifest, merr := loadSnapshotManifest(mount)
-	if merr != nil {
-		// Never overwrite existing committed generations or manifest on a read
-		// or parse failure (e.g. EISDIR/EIO).
-		if r != nil {
-			r.Warnings = append(r.Warnings, fmt.Sprintf("snapshot skipped: unreadable manifest: %v", merr))
+	var manifest dbSnapshotManifest
+	var hasManifest bool
+	if hint.manifestLoaded {
+		manifest = hint.manifest
+		hasManifest = hint.hasManifest
+	} else {
+		var merr error
+		manifest, hasManifest, merr = loadSnapshotManifest(mount)
+		if merr != nil {
+			// Never overwrite existing committed generations or manifest on a read
+			// or parse failure (e.g. EISDIR/EIO).
+			if r != nil {
+				r.Warnings = append(r.Warnings, fmt.Sprintf("snapshot skipped: unreadable manifest: %v", merr))
+			}
+			return
 		}
-		return
 	}
 	if hasManifest && manifest.Current != nil {
 		prev := *manifest.Current
@@ -1855,6 +2095,8 @@ func maybeSaveMainSnapshot(ctx context.Context, mount, livePath string, knownSta
 			liveUUID := ""
 			if knownStats != nil {
 				liveUUID = knownStats.UUID
+			} else if hdrMatchesHint && hint.knownUUID != "" {
+				liveUUID = hint.knownUUID
 			} else {
 				u, hasU, uerr := readLiveUUIDIfReadable(ctx, livePath)
 				if uerr != nil || !hasU {

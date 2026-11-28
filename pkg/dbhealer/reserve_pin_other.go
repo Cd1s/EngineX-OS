@@ -11,3 +11,7 @@ func openInodePin(string) (*os.File, error) {
 func checkReadablePath(string) error {
 	return nil
 }
+
+func ofdLockingSupportedByKernel() bool {
+	return false
+}

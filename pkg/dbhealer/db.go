@@ -701,12 +701,16 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 		// Everything below writes the library in place or replaces it: under the volume's lock,
 		// as every writer of a volume's library (#336 Go review R13). A caller that holds it
 		// (engine-guardian takes it once for the mount) hands it down in ctx.
+		lockStart := time.Now()
 		var release func()
 		if ctx, release, err = rbstate.HoldVolume(ctx, mount, healLockWait(ctx)); err != nil {
 			return r, fmt.Errorf("lock volume %s: %w", mount, err)
 		}
 		defer release()
-		if mountLibraryInUse(mount) {
+		// Only re-scan /proc if acquiring the volume lock actually blocked;
+		// uncontended mounts just checked mountLibraryInUse at entry, avoiding
+		// a redundant /proc scan that starves short-budget data-only passes.
+		if time.Since(lockStart) > 5*time.Millisecond && mountLibraryInUse(mount) {
 			return r, errLibraryInUse
 		}
 	}
@@ -782,19 +786,27 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 	var preStats *mainDBStats
 	var hdrSizeBefore int64
 	var hdrCounterBefore uint32
+	var lastDBUUID string
+	var lastManifestLoaded bool
+	var lastHasManifest bool
+	var lastManifest dbSnapshotManifest
 	var extractEmbedded func(context.Context, string) ([]byte, error)
 	var artCache *artworkDirCache
 
 	for attempt := 0; attempt < 2; attempt++ {
 		r = Report{Mount: mount, CheckedAt: time.Now().UTC()}
 		preStats = nil
-		hdrSize, hdrCounter, magicOK, hdrErr := readSQLiteHeader(path)
+		lastDBUUID = ""
+		lastManifestLoaded = false
+		lastHasManifest = false
+		lastManifest = dbSnapshotManifest{}
+		hdrSize, hdrCounter, mainRes, mainResOK, hdrErr := readMainMountHeaderContext(checkCtx, path)
 		if hdrErr != nil {
 			attachRestoreMeta(&r)
 			return r, hdrErr
 		}
 		hdrSizeBefore, hdrCounterBefore = hdrSize, hdrCounter
-		if !magicOK {
+		if !mainResOK {
 			if cerr := ctx.Err(); cerr != nil {
 				attachRestoreMeta(&r)
 				return r, cerr
@@ -820,11 +832,6 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 		var db *sql.DB
 		var dbUUID string
 		var needsIdentityRepair bool
-		mainRes, mainResOK, resErr := reserveHeaderContext(checkCtx, path)
-		if resErr != nil {
-			attachRestoreMeta(&r)
-			return r, resErr
-		}
 		if mainResOK && mainRes != 0 {
 			// Validate schema and identity with lock-respecting read-only open before rewriting reserve.
 			roDB, roErr := openReadOnlyLocking(checkCtx, path, busyMS)
@@ -1017,12 +1024,26 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 			// Before Engine opens the volume: a nonzero page reserve breaks every ATTACH.
 			var pendingReserve bool
 			if r.ReserveFixed, pendingReserve, err = normalizeMountDatabase2(ctx, checkCtx, filepath.Dir(path), map[string]bool{path: true}); err != nil {
-				if dataOnly && !pendingReserve && onlyContextError(err) {
+				if dataOnly && onlyContextError(err) {
 					if !enteredCanceled && errors.Is(ctx.Err(), context.Canceled) {
 						_ = db.Close()
 						r.Healthy = false
 						attachRestoreMeta(&r)
 						return r, ctx.Err()
+					}
+					if pendingReserve {
+						if pendingOther, sibErr := anySiblingReserveNonZero(checkCtx, filepath.Dir(path), map[string]bool{path: true}); sibErr != nil {
+							_ = db.Close()
+							r.Healthy = false
+							attachRestoreMeta(&r)
+							return r, sibErr
+						} else if pendingOther {
+							_ = db.Close()
+							r.Warnings = append(r.Warnings, "database page reserve is non-zero: mount budget exceeded before rebuild")
+							r.Healthy = false
+							attachRestoreMeta(&r)
+							return r, ctx.Err()
+						}
 					}
 					if needsIdentityRepair {
 						var repairErr error
@@ -1051,25 +1072,44 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 		// Gate extra scans on the 100-byte header change counter AND live UUID
 		// so unchanged healthy inserts never pay for a duplicate PRAGMA
 		// quick_check or extra row-count scan, while two different libraries
-		// sharing the same header signature are never conflated.
-		preChecked := false
-		manifest, hasManifest, manifestErr := loadSnapshotManifest(mount)
-		if hasManifest && manifestErr == nil && ctx.Err() == nil {
-			if recErr := reconcileStaleMP3GridMarkersForSnapshot(ctx, mount, path, hdrSize, hdrCounter, dbUUID, manifest); recErr != nil {
-				_ = db.Close()
-				r.Healthy = false
-				attachRestoreMeta(&r)
-				return r, recErr
+		// sharing the same header signature are never conflated. On tight
+		// data-only budgets (< 250 ms remaining), defer manifest/snapshot
+		// preparation until after the bounded resumable track pass so short
+		// passes make forward progress instead of starving before Dropbox/NFD.
+		shortBudget := false
+		if dataOnly {
+			if dl, hasDL := ctx.Deadline(); hasDL && time.Until(dl) < 250*time.Millisecond {
+				shortBudget = true
 			}
 		}
-		headerUnchanged := hasManifest && manifestErr == nil && manifest.Current != nil &&
+		preChecked := false
+		var (
+			manifest    dbSnapshotManifest
+			hasManifest bool
+			manifestErr error
+		)
+		if !shortBudget {
+			manifest, hasManifest, manifestErr = loadSnapshotManifest(mount)
+			lastManifestLoaded = manifestErr == nil
+			lastHasManifest = hasManifest
+			lastManifest = manifest
+			if hasManifest && manifestErr == nil && ctx.Err() == nil {
+				if recErr := reconcileStaleMP3GridMarkersForSnapshot(ctx, mount, path, hdrSize, hdrCounter, dbUUID, manifest); recErr != nil {
+					_ = db.Close()
+					r.Healthy = false
+					attachRestoreMeta(&r)
+					return r, recErr
+				}
+			}
+		}
+		headerUnchanged := !shortBudget && hasManifest && manifestErr == nil && manifest.Current != nil &&
 			!hasPendingJournal(path) &&
 			manifest.Current.UUID == dbUUID &&
 			manifest.Current.Size == hdrSize &&
 			manifest.Current.ChangeCounter == hdrCounter &&
 			snapshotGenFilePresent(mount, *manifest.Current)
 
-		if attempt == 0 && !restored && hasManifest && manifestErr == nil && manifest.Current != nil && !headerUnchanged && ctx.Err() == nil {
+		if !shortBudget && attempt == 0 && !restored && hasManifest && manifestErr == nil && manifest.Current != nil && !headerUnchanged && ctx.Err() == nil {
 			var chk string
 			chkErr := db.QueryRowContext(ctx, "PRAGMA quick_check").Scan(&chk)
 			if chkErr == nil && chk != "ok" {
@@ -1228,6 +1268,7 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 				_, _ = db.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
 			}
 			closeErr := db.Close()
+			lastDBUUID = dbUUID
 			attachRestoreMeta(&r)
 			log.Printf("dbhealer: mount %s normalized %d track paths, %d remaining", mount, r.PathsNormalized, passRes.nfdRemaining)
 			if r.DropboxLocalized > 0 || passRes.dropboxRemaining > 0 {
@@ -1414,6 +1455,21 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 			_, _ = db.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
 		}
 		closeErr := db.Close()
+		lastDBUUID = dbUUID
+		if shortBudget && ctx.Err() == nil {
+			if m, hasM, merr := loadSnapshotManifest(mount); merr == nil {
+				lastManifestLoaded = true
+				lastHasManifest = hasM
+				lastManifest = m
+				if hasM {
+					if recErr := reconcileStaleMP3GridMarkersForSnapshot(ctx, mount, path, hdrSize, hdrCounter, dbUUID, m); recErr != nil {
+						r.Healthy = false
+						attachRestoreMeta(&r)
+						return r, recErr
+					}
+				}
+			}
+		}
 		attachRestoreMeta(&r)
 		log.Printf("dbhealer: mount %s normalized %d track paths, %d remaining", mount, r.PathsNormalized, passRes.nfdRemaining)
 		if r.DropboxLocalized > 0 || passRes.dropboxRemaining > 0 {
@@ -1431,14 +1487,15 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 	}
 	checkAndQuarantineSidecars(ctx, mount, dbDir, &r)
 	if !opts.DeferSnapshot && !r.BaseHealDeferred && ctx.Err() == nil {
-		var known *mainDBStats
-		if preStats != nil {
-			if postSize, postCounter, postOK, herr := readSQLiteHeader(path); herr == nil && postOK &&
-				postSize == hdrSizeBefore && postCounter == hdrCounterBefore {
-				known = preStats
-			}
-		}
-		maybeSaveMainSnapshot(ctx, mount, path, known, &r)
+		maybeSaveMainSnapshotWithHint(ctx, mount, path, snapshotSaveHint{
+			knownUUID:        lastDBUUID,
+			knownStats:       preStats,
+			hdrSizeBefore:    hdrSizeBefore,
+			hdrCounterBefore: hdrCounterBefore,
+			manifestLoaded:   lastManifestLoaded,
+			hasManifest:      lastHasManifest,
+			manifest:         lastManifest,
+		}, &r)
 	}
 	return r, nil
 }

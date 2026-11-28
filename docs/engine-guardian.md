@@ -116,8 +116,17 @@ runs `--watch`, so the flag stays accepted.
   absence so existing committed generations and staged restores are never
   overwritten or discarded on I/O errors. Unchanged healthy mounts verify live
   `Information.uuid` alongside the 100-byte SQLite header and grid markers
-  before fast-skipping (avoiding duplicate `PRAGMA quick_check` and keeping
-  unchanged-insert logical reads near baseline at 37.89 MB / 36.14 MiB). Intact
+  before fast-skipping (reusing the live UUID, header, and manifest already
+  validated under the mount's volume lock and reading the 100-byte header
+  in-process under kernel-verified Linux OFD locking to avoid duplicate
+  `PRAGMA quick_check`, duplicate SQLite opens, and per-mount `/bin/sh` + `dd`
+  forks; on the 35.6 MB padded warm unchanged-insert fixture this measures
+  `36,725,569 B` `rchar` (`-7,477 B` vs base `36,733,046 B`, `16.95 ms` vs
+  `19.97 ms`), and on the 20,000-track fixture `12,150,214 B` `rchar`
+  (`-7,189 B` vs base `12,157,403 B`, `787.50 ms` vs `800.30 ms`) — warm
+  process `rchar`, not a physical USB timing guarantee). Tight data-only mount budgets (`< 250 ms` remaining) defer
+  snapshot manifest and pre-check work past the bounded resumable NFD/Dropbox
+  track pass so short mount windows still make forward progress. Intact
   unrecognized or future schemas are preserved unchanged, operational read
   errors are returned unchanged, and snapshots never overwrite a live database
   whose readable UUID differs. After a confirmed user track or playlist
@@ -126,16 +135,23 @@ runs `--watch`, so the flag stays accepted.
   automatically and instead returns an explicit recovery error naming retained
   older generations.
 - Quarantine and recovery durability: before copying or removing any damaged
-  file, newly created backup directories are synced through the mount root.
-  Quarantine copies damaged databases and SQLite journals together with a
-  durable `.quarantine.json` record, syncs the quarantine directory, and syncs
-  `Database2` before unlinking any live sidecar. Verified restores hold the
-  R13 volume lock, directory lock, and exclusive SQLite lock (retiring the
-  replaced inode via `RetireReplaced`), persist a durable `restore.pending`
-  record bound to the authorizing live state across `.m.db.restore.tmp` ->
-  `m.db` replacement and MP3 grid stamp/cursor reconciliation, never downgrade
-  an intact newer schema on restart, and honor context cancellation throughout
-  both recovery and reserve rebuilds before touching the live database.
+  file, backup parent directories (`mount` root and `/.enginex-backup`) are
+  synced on every durable write and retry even when the directories already
+  exist in cache, so an earlier directory-sync `EIO` cannot bypass the barrier
+  on the next mount. Quarantine copies damaged databases and SQLite journals
+  together with a durable `.quarantine.json` record, syncs the quarantine
+  directory, and syncs `Database2` before unlinking any live sidecar. Verified
+  restores hold the R13 volume lock, directory lock, readable inode pin, and
+  exclusive SQLite lock (`FileControlPersistWAL` + `rbstate.RetireReplaced`),
+  repeat the live authorization check (inode identity, schema version, UUID,
+  change counter, schema cookie, and SHA-256 digest) under that exclusive hold
+  before unlinking sidecars or renaming so any late committed stock/peer write
+  (including schema upgrades or schema-3 edits) is preserved rather than
+  discarded, persist a durable `restore.pending` record bound to the authorizing
+  live state across `.m.db.restore.tmp` -> `m.db` replacement and MP3 grid
+  stamp/cursor reconciliation, never downgrade an intact newer schema on
+  restart, and honor context cancellation throughout both recovery and reserve
+  rebuilds before touching the live database.
 - On mount, `engine-guardian --heal-mount` holds the R13 volume lock once per
   mount, recovers/heals the database first, then replays queued Web Console
   edits (`enginex-pending.json`), then runs MP3 beat-grid migration
