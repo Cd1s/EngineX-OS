@@ -535,11 +535,44 @@ func removeRecoverPlaylistsMarker(mount string) error {
 	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if dir, err := os.Open(filepath.Dir(p)); err == nil {
-		_ = dir.Sync()
-		_ = dir.Close()
+	// The marker is one-shot. Until its removal is on the medium a power cut can bring
+	// it back, and the next mount would run the recovery again over a playlist the user
+	// demoted in between: a directory that cannot be opened or synced is an error.
+	if err := syncRecoverMarkerDir(filepath.Dir(p)); err != nil {
+		return fmt.Errorf("%w: %w", errRecoverMarkerNotDurable, err)
 	}
 	return nil
+}
+
+// errRecoverMarkerNotDurable: .recover-playlists was unlinked, but the unlink could not be
+// made durable. It says nothing about m.db, whose own commit has succeeded by then.
+var errRecoverMarkerNotDurable = errors.New("the one-shot .recover-playlists marker was removed, but its removal could not be made durable")
+
+// syncRecoverMarkerDir makes a removal in dir durable. A variable so a test can fail it.
+var syncRecoverMarkerDir = func(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	syncErr := d.Sync()
+	closeErr := d.Close()
+	if syncErr != nil {
+		return syncErr
+	}
+	return closeErr
+}
+
+// recoverMarkerFailed finishes a mount whose m.db work committed while the one-shot
+// marker could not be consumed. The report keeps what was committed (its counters are
+// already in r) and says so apart from the marker's state; the mount itself fails, so
+// nothing reports the recovery as complete.
+func recoverMarkerFailed(r Report, mount string, rmErr error) (Report, error) {
+	r.Healthy = false
+	r.Mount = mount
+	r.Warnings = append(r.Warnings, fmt.Sprintf(
+		"m.db is committed (%d playlists restored), but the one-shot %s marker was not consumed and may run the recovery once more on the next mount",
+		r.PlaylistsPersisted, RecoverPlaylistsMarker))
+	return r, rmErr
 }
 
 // MountOptions configures a mount-time heal pass.
@@ -861,9 +894,7 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 		if hasRecoverMarker {
 			if rmErr := removeRecoverPlaylistsMarker(mount); rmErr != nil {
 				_ = db.Close()
-				r.Healthy = false
-				r.Mount = mount
-				return r, rmErr
+				return recoverMarkerFailed(r, mount, rmErr)
 			}
 		}
 		if hadCursor {
@@ -1030,9 +1061,7 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 	if hasRecoverMarker {
 		if rmErr := removeRecoverPlaylistsMarker(mount); rmErr != nil {
 			_ = db.Close()
-			r.Healthy = false
-			r.Mount = mount
-			return r, rmErr
+			return recoverMarkerFailed(r, mount, rmErr)
 		}
 	}
 	artCache := newArtworkDirCache()
