@@ -2,21 +2,30 @@ package webui
 
 import (
 	"bytes"
+	"database/sql"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
+	"math"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/internal/testsmb"
+	"github.com/Cd1s/EngineX-OS/pkg/deemixclient"
+	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
 )
 
@@ -27,6 +36,7 @@ type fakeDAV struct {
 	audio  []byte
 	finds  atomic.Int32 // PROPFIND requests
 	gets   atomic.Int32
+	probes atomic.Int32
 	active atomic.Int32 // requests being answered now
 }
 
@@ -62,6 +72,24 @@ func newFakeDAV(t *testing.T, audio []byte, hold <-chan struct{}) *fakeDAV {
 			w.WriteHeader(http.StatusMultiStatus)
 			io.WriteString(w, body)
 		case http.MethodGet:
+			if rng := r.Header.Get("Range"); strings.HasPrefix(rng, "bytes=") {
+				d.probes.Add(1)
+				parts := strings.SplitN(strings.TrimPrefix(rng, "bytes="), "-", 2)
+				s, _ := strconv.Atoi(parts[0])
+				e, _ := strconv.Atoi(parts[1])
+				if s >= len(d.audio) {
+					http.Error(w, "range", http.StatusRequestedRangeNotSatisfiable)
+					return
+				}
+				if e >= len(d.audio) {
+					e = len(d.audio) - 1
+				}
+				w.Header().Set("Content-Type", "audio/mpeg")
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", s, e, len(d.audio)))
+				w.WriteHeader(http.StatusPartialContent)
+				w.Write(d.audio[s : e+1])
+				return
+			}
 			d.gets.Add(1)
 			w.Header().Set("Content-Type", "audio/mpeg")
 			w.Write(d.audio)
@@ -679,5 +707,400 @@ func TestServersSlowServerNeverHoldsReadyResults(t *testing.T) {
 		if al := rowAlbum(it); al == "Fast" || al == "Slow" {
 			t.Fatalf("the search answered a WebDAV row after WebDAV was switched off: %v", webdavTitles(a.items))
 		}
+	}
+}
+
+func buildGatewayTestTrackData(sr float64, samples uint64) []byte {
+	raw := make([]byte, 44)
+	binary.BigEndian.PutUint64(raw[0:8], math.Float64bits(sr))
+	binary.BigEndian.PutUint64(raw[8:16], samples)
+	b, _ := enginedb.QCompress(raw)
+	return b
+}
+
+func buildGatewayTestBeatData(sr, totalSamples, endSample float64, endBeat int64) []byte {
+	var b bytes.Buffer
+	var hdr [17]byte
+	binary.BigEndian.PutUint64(hdr[0:8], math.Float64bits(sr))
+	binary.BigEndian.PutUint64(hdr[8:16], math.Float64bits(totalSamples))
+	hdr[16] = 1
+	b.Write(hdr[:])
+	writeGrid := func() {
+		var cnt [8]byte
+		binary.BigEndian.PutUint64(cnt[:], 2)
+		b.Write(cnt[:])
+		writeMarker := func(pos float64, beat int64, until uint32) {
+			var m [24]byte
+			binary.LittleEndian.PutUint64(m[0:8], math.Float64bits(pos))
+			binary.LittleEndian.PutUint64(m[8:16], uint64(beat))
+			binary.LittleEndian.PutUint32(m[16:20], until)
+			b.Write(m[:])
+		}
+		writeMarker(0, 0, 1)
+		writeMarker(endSample, endBeat, 0)
+	}
+	writeGrid()
+	writeGrid()
+	out, _ := enginedb.QCompress(b.Bytes())
+	return out
+}
+
+func TestServersWebDAVCloudreveSaveListDownloadAndLogging(t *testing.T) {
+	const (
+		davPass     = "cloudreve-pass-99"
+		signedQuery = "sig=signed-secret"
+	)
+	audioBytes := testMP3(1200) // ~31 s
+
+	type reqSeen struct {
+		path, auth, cookie, ref string
+	}
+	var mu sync.Mutex
+	var storageReqs []reqSeen
+
+	storage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		storageReqs = append(storageReqs, reqSeen{
+			path:   r.URL.Path,
+			auth:   r.Header.Get("Authorization"),
+			cookie: r.Header.Get("Cookie"),
+			ref:    r.Referer(),
+		})
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/signed/intro.mp3":
+			w.Header().Set("Content-Type", "audio/mpeg")
+			if rng := r.Header.Get("Range"); strings.HasPrefix(rng, "bytes=") {
+				parts := strings.SplitN(strings.TrimPrefix(rng, "bytes="), "-", 2)
+				s, _ := strconv.Atoi(parts[0])
+				e, _ := strconv.Atoi(parts[1])
+				if e >= len(audioBytes) {
+					e = len(audioBytes) - 1
+				}
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", s, e, len(audioBytes)))
+				w.WriteHeader(http.StatusPartialContent)
+				w.Write(audioBytes[s : e+1])
+				return
+			}
+			w.Write(audioBytes)
+		case "/drop/bad.mp3":
+			if hj, ok := w.(http.Hijacker); ok {
+				if conn, _, err := hj.Hijack(); err == nil {
+					_ = conn.Close()
+					return
+				}
+			}
+			panic(http.ErrAbortHandler)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer storage.Close()
+
+	cloudreve := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "PROPFIND" && (r.URL.Path == "/" || r.URL.Path == ""):
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			fmt.Fprint(w, `<!doctype html><html><title>Cloudreve</title></html>`)
+		case r.Method == "PROPFIND" && strings.TrimSuffix(r.URL.Path, "/") == "/dav":
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(http.StatusMultiStatus)
+			io.WriteString(w, davXML("/dav/", "/dav/House/", "/dav/intro.mp3", "/dav/bad.mp3"))
+		case r.Method == http.MethodGet && r.URL.Path == "/dav/intro.mp3":
+			http.Redirect(w, r, storage.URL+"/signed/intro.mp3?"+signedQuery, http.StatusFound)
+		case r.Method == http.MethodGet && r.URL.Path == "/dav/bad.mp3":
+			http.Redirect(w, r, storage.URL+"/drop/bad.mp3?"+signedQuery, http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer cloudreve.Close()
+
+	webOnly := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "PROPFIND" && (r.URL.Path == "/" || r.URL.Path == "") {
+			w.Header().Set("Content-Type", "text/html")
+			fmt.Fprint(w, `<html>Just a website</html>`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer webOnly.Close()
+
+	openlistDAV := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "PROPFIND" && (r.URL.Path == "/" || r.URL.Path == ""):
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		case r.Method == "PROPFIND" && strings.TrimSuffix(r.URL.Path, "/") == "/dav":
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(http.StatusMultiStatus)
+			io.WriteString(w, davXML("/dav/", "/dav/House/"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer openlistDAV.Close()
+
+	method405Only := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "PROPFIND" && (r.URL.Path == "/" || r.URL.Path == "") {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer method405Only.Close()
+
+	var otherHostHits atomic.Int32
+	otherServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if auth := r.Header.Get("Authorization"); auth != "" {
+			if _, pw, ok := r.BasicAuth(); !ok || pw != "" {
+				otherHostHits.Add(1)
+			}
+		}
+		http.NotFound(w, r)
+	}))
+	defer otherServer.Close()
+
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{cloudreve.URL, storage.URL} {
+		u, _ := url.Parse(raw)
+		jar.SetCookies(u, []*http.Cookie{{Name: "session", Value: "secret-cookie"}})
+	}
+
+	uiDir, stateDir, dlDir := t.TempDir(), t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(uiDir, "settings.conf"), []byte("sources=\nscope=\nomni_source=0\nwebdav=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	jobs := NewJobs(Pipeline{Catalog: noCatalog{}, Deemix: &deemixclient.Client{DownloadDir: dlDir, AllowLossy: true}})
+	t.Cleanup(jobs.Close)
+	s := New(Config{AccessToken: "code", UIDir: uiDir, StateDir: stateDir, HTTP: &http.Client{Jar: jar}}, jobs)
+	t.Cleanup(s.Close)
+	gw := httptest.NewServer(s)
+	t.Cleanup(gw.Close)
+	r := &webdavRig{s: s, gw: gw, uiDir: uiDir}
+
+	// 1. Saving bare host auto-resolves /dav/, lists tracks with header-probed duration, and streams cleanly.
+	views := r.change(t, serverChange{Action: "add", Name: "Cloudreve", URL: cloudreve.URL, Username: "dj", Password: davPass}, 200)
+	if len(views) != 1 || views[0].URL != cloudreve.URL+"/dav/" {
+		t.Fatalf("saved view = %+v, want %s/dav/", views, cloudreve.URL)
+	}
+	lists := r.open(t, views[0].Scope)
+	tracks := r.tracks(t, lists["Root"])
+	intro := tracks["intro"]
+	if intro == nil {
+		t.Fatalf("missing intro track in Root: %v", tracks)
+	}
+	if dur, _ := intro["duration"].(float64); dur < 29 || dur > 33 {
+		t.Fatalf("intro duration = %v, want ~31s", intro["duration"])
+	}
+	if code, got := r.stream(t, rowID(intro)); code != http.StatusOK || !bytes.Equal(got, audioBytes) {
+		t.Fatalf("Cloudreve stream = (HTTP %d, %d bytes), want 200 (%d bytes)", code, len(got), len(audioBytes))
+	}
+	mu.Lock()
+	seenIntro := append([]reqSeen(nil), storageReqs...)
+	storageReqs = nil
+	mu.Unlock()
+	if len(seenIntro) < 2 {
+		t.Fatalf("expected >= 2 storage requests (range probe + download), got %d", len(seenIntro))
+	}
+	for _, sr := range seenIntro {
+		if sr.auth != "" || sr.cookie != "" || sr.ref != "" {
+			t.Fatalf("storage saw unexpected headers: %+v", sr)
+		}
+	}
+
+	// 2. Saving a plain web page without /dav/ is refused with 422 and shown on phone page; OpenList 405 auto-resolves /dav/.
+	r.change(t, serverChange{Action: "add", Name: "Web", URL: webOnly.URL}, http.StatusUnprocessableEntity)
+	loginResp, err := http.Post(r.gw.URL+"/v1/enginex/login?provider=webdav", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lf loginFlow
+	_ = json.NewDecoder(loginResp.Body).Decode(&lf)
+	loginResp.Body.Close()
+	phoneURL, _ := url.Parse(lf.Target)
+	formResp, err := http.PostForm(r.gw.URL+phoneURL.RequestURI(), url.Values{"action": {"add"}, "url": {webOnly.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	formBody, _ := io.ReadAll(formResp.Body)
+	formResp.Body.Close()
+	if !strings.Contains(string(formBody), tr(0, "wdNotDAV")) {
+		t.Fatalf("phone page did not show wdNotDAV message: %.300s", formBody)
+	}
+	olViews := r.change(t, serverChange{Action: "add", Name: "OpenList", URL: openlistDAV.URL, Username: "dj", Password: davPass}, 200)
+	var olView *serverView
+	for i := range olViews {
+		if olViews[i].Name == "OpenList" {
+			olView = &olViews[i]
+			break
+		}
+	}
+	if olView == nil || olView.URL != openlistDAV.URL+"/dav/" {
+		t.Fatalf("OpenList 405 bare host did not resolve /dav/: %+v", olViews)
+	}
+	r.change(t, serverChange{Action: "remove", ID: olView.ID}, 200)
+	r.change(t, serverChange{Action: "add", Name: "Method405", URL: method405Only.URL}, http.StatusUnprocessableEntity)
+
+	// 3. Unreachable WebDAV server still saves as today.
+	deadSrv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	deadURL := deadSrv.URL
+	deadSrv.Close()
+	r.change(t, serverChange{Action: "add", Name: "Offline", URL: deadURL + "/dav/"}, 200)
+
+	// 4. Editing pre-saved bare-host keeps password on /dav/ upgrade, never leaks to changed host.
+	preSaved := fmt.Sprintf(`{"webdav":[{"id":"0123456789abcdef0123456789abcdef","name":"LegacyCloud","url":%q,"username":"dj","password":%q,"enabled":true}]}`, cloudreve.URL, davPass)
+	rEdit := newWebDAVRig(t, preSaved, "sources=\nscope=\nomni_source=0\nwebdav=1\n")
+	edited := rEdit.change(t, serverChange{Action: "edit", ID: "0123456789abcdef0123456789abcdef", Name: "LegacyCloud", URL: cloudreve.URL, Username: "dj"}, 200)
+	if edited[0].URL != cloudreve.URL+"/dav/" || !edited[0].HasPassword || rEdit.file(t).WebDAV[0].Password != davPass {
+		t.Fatalf("auto-/dav/ edit did not preserve password: %+v file=%+v", edited, rEdit.file(t).WebDAV)
+	}
+	rEdit.change(t, serverChange{Action: "edit", ID: edited[0].ID, Name: "Moved", URL: otherServer.URL, Username: "dj"}, 200)
+	if otherHostHits.Load() != 0 || rEdit.file(t).WebDAV[0].Password != "" {
+		t.Fatalf("changed-host edit sent or kept old password: hits=%d pw=%q", otherHostHits.Load(), rEdit.file(t).WebDAV[0].Password)
+	}
+
+	// 5. List and download failures log once with query/credentials redacted.
+	var logBuf bytes.Buffer
+	log.SetOutput(&logBuf)
+	defer log.SetOutput(os.Stderr)
+
+	badTrack := tracks["bad"]
+	if badTrack == nil {
+		t.Fatalf("missing bad track in Root: %v", tracks)
+	}
+	code, _ := r.stream(t, rowID(badTrack))
+	log.SetOutput(os.Stderr)
+	if code == http.StatusOK {
+		t.Fatalf("expected failed download status, got 200")
+	}
+	dlLog := logBuf.String()
+	if strings.Count(dlLog, "stream-sync: webdav download failed") != 1 {
+		t.Fatalf("expected 1 webdav download failure log, got:\n%s", dlLog)
+	}
+	if strings.Contains(dlLog, "signed-secret") || strings.Contains(dlLog, davPass) {
+		t.Fatalf("download log leaked secret:\n%s", dlLog)
+	}
+
+	htmlRig := newWebDAVRig(t, fmt.Sprintf(`{"webdav":[{"url":%q,"username":"dj","password":%q,"enabled":true}]}`, webOnly.URL, davPass), "sources=\nscope=\nomni_source=0\nwebdav=1\n")
+	htmlID := serverViews(kindWebDAV, htmlRig.file(t))[0].Scope
+	logBuf.Reset()
+	log.SetOutput(&logBuf)
+	listMap := htmlRig.open(t, htmlID)
+	log.SetOutput(os.Stderr)
+	listLog := logBuf.String()
+	foundHint := false
+	for title := range listMap {
+		if strings.Contains(title, "not a WebDAV address") {
+			foundHint = true
+		}
+	}
+	if !foundHint {
+		t.Fatalf("expected not a WebDAV address hint title, got: %v", listMap)
+	}
+	if strings.Count(listLog, "stream-sync: server list failed") != 1 {
+		t.Fatalf("expected 1 server list failure log, got:\n%s", listLog)
+	}
+	if strings.Contains(listLog, davPass) {
+		t.Fatalf("list failure log leaked password:\n%s", listLog)
+	}
+}
+
+func TestServersWebDAVStaleShortAnalysisGetsFreshID(t *testing.T) {
+	audio := testMP3(4600) // ~120 s CBR 128 kbps
+	d := newFakeDAV(t, audio, nil)
+
+	libDir := t.TempDir()
+	oldLib := idFloorLibrary
+	idFloorLibrary = libDir
+	t.Cleanup(func() { idFloorLibrary = oldLib })
+
+	stmPath := filepath.Join(libDir, "stm.db")
+	db, err := sql.Open("sqlite", stmPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`
+		CREATE TABLE Track (id INTEGER PRIMARY KEY, uri TEXT, title TEXT, length INTEGER, isAnalyzed INTEGER);
+		CREATE TABLE PerformanceData (trackId INTEGER PRIMARY KEY, trackData BLOB, beatData BLOB);
+	`); err != nil {
+		t.Fatal(err)
+	}
+	shortTrack := buildGatewayTestTrackData(44100, 44100*58)
+	shortBeat := buildGatewayTestBeatData(44100, 44100*58, 44100*57.9, 100)
+	fullTrack := buildGatewayTestTrackData(44100, 44100*120)
+	fullBeat := buildGatewayTestBeatData(44100, 44100*120, 44100*120.0, 256)
+
+	outroBeat := buildGatewayTestBeatData(44100, 44100*120, 44100*80.0, 170)
+
+	// Row 866 matches the deck rows: NULL length + 57.9s analysis; 867 has short length 58;
+	// 899 has full 120s audio with beatless outro (beatSec=80); 900 is healthy full 120s.
+	if _, err := db.Exec(`INSERT INTO Track (id, uri, title, length, isAnalyzed) VALUES (1, 'streaming://TIDAL/Track/866', 'a', NULL, 1), (2, 'streaming://TIDAL/Track/867', 'a', 58, 1), (3, 'streaming://TIDAL/Track/899', 'c', 120, 1), (4, 'streaming://TIDAL/Track/900', 'b', 120, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO PerformanceData (trackId, trackData, beatData) VALUES (1, ?, ?), (2, ?, ?), (3, ?, ?), (4, ?, ?)`,
+		shortTrack, shortBeat, shortTrack, shortBeat, fullTrack, outroBeat, fullTrack, fullBeat); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	stmBefore, _ := os.ReadFile(stmPath)
+
+	uiDir, stateDir, dlDir := t.TempDir(), t.TempDir(), t.TempDir()
+	srvID := "0123456789abcdef0123456789abcdef"
+	nasCfg := fmt.Sprintf(`{"webdav":[{"id":%q,"name":"Studio","url":%q,"enabled":true}]}`, srvID, d.srv.URL+"/music/")
+	if err := os.WriteFile(filepath.Join(uiDir, "nas.json"), []byte(nasCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(uiDir, "settings.conf"), []byte("sources=\nscope=\nomni_source=0\nwebdav=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Pre-fix gateway-tracks.json (no webdavGridFix): row 866 is retired without touching stm.db.
+	preFix := fmt.Sprintf(`{"next":866,"tracks":[{"id":866,"track":{"id":"%s:/music/House/a.mp3","title":"a","provider":"webdav","durationMs":0},"session":"webdav:%s"}],"lists":[]}`, srvID, srvID)
+	if err := os.WriteFile(filepath.Join(stateDir, "gateway-tracks.json"), []byte(preFix), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := newWebDAVRigAt(t, uiDir, stateDir, dlDir)
+	if code, _ := r.stream(t, 866); code != http.StatusNotFound {
+		t.Fatalf("retired row 866 status = %d, want 404", code)
+	}
+	rowA := r.tracks(t, r.open(t, "webdav:"+srvID)["House"])["a"]
+	newID := rowID(rowA)
+	if newID <= 900 {
+		t.Fatalf("fresh WebDAV ID = %d, want > 900 (above stm.db floor)", newID)
+	}
+	if dur, _ := rowA["duration"].(float64); dur < 118 || dur > 122 {
+		t.Fatalf("fresh listing duration = %v, want ~120s", rowA["duration"])
+	}
+	r.gw.Close()
+	r.s.Close()
+	r.s.jobs.Close()
+
+	// 2. Post-fix gateway-tracks.json (webdavGridFix=1): short row 867 is still retired via stm.db inspection,
+	// while full 120s row 900 and beatless-outro row 899 are preserved across restart.
+	postFix := fmt.Sprintf(`{"next":900,"webdavGridFix":1,"tracks":[{"id":867,"track":{"id":"%s:/music/House/a.mp3","title":"a","provider":"webdav","durationMs":120000},"session":"webdav:%s"},{"id":899,"track":{"id":"%s:/music/House/c.mp3","title":"c","provider":"webdav","durationMs":120000},"session":"webdav:%s"},{"id":900,"track":{"id":"%s:/music/House/b.mp3","title":"b","provider":"webdav","durationMs":120000},"session":"webdav:%s"}],"lists":[]}`, srvID, srvID, srvID, srvID, srvID, srvID)
+	if err := os.WriteFile(filepath.Join(stateDir, "gateway-tracks.json"), []byte(postFix), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r2 := newWebDAVRigAt(t, uiDir, stateDir, dlDir)
+	if code, _ := r2.stream(t, 867); code != http.StatusNotFound {
+		t.Fatalf("short-analysis row 867 status = %d, want 404", code)
+	}
+	if got := refOf(r2.s.tidal, 899); got.track.ID != srvID+":/music/House/c.mp3" {
+		t.Fatalf("beatless-outro full-length row 899 was unexpectedly dropped: %+v", got)
+	}
+	if got := refOf(r2.s.tidal, 900); got.track.ID != srvID+":/music/House/b.mp3" {
+		t.Fatalf("healthy full-analysis row 900 was unexpectedly dropped: %+v", got)
+	}
+	rowA2 := r2.tracks(t, r2.open(t, "webdav:"+srvID)["House"])["a"]
+	if rowID(rowA2) <= 900 {
+		t.Fatalf("reassigned short row ID = %d, want > 900", rowID(rowA2))
+	}
+	if stmAfter, _ := os.ReadFile(stmPath); !bytes.Equal(stmBefore, stmAfter) {
+		t.Fatal("stm.db was unexpectedly modified on disk")
 	}
 }
