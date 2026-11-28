@@ -353,15 +353,15 @@ func healContext(ctx context.Context, db *sql.DB, dataOnly bool, preHeal func(co
 }
 
 func healWithResizedContext(ctx context.Context, db *sql.DB, dataOnly bool) (Report, map[int64]bool, error) {
-	return healWithHooksAndResizedContext(ctx, db, dataOnly, false, nil, nil)
+	return healWithHooksAndResizedContext(ctx, db, dataOnly, false, false, nil, nil)
 }
 
 func healWithPreHealAndResizedContext(ctx context.Context, db *sql.DB, dataOnly bool, preHeal func(context.Context, *sql.Tx) error) (Report, map[int64]bool, error) {
-	return healWithHooksAndResizedContext(ctx, db, dataOnly, false, preHeal, nil)
+	return healWithHooksAndResizedContext(ctx, db, dataOnly, false, false, preHeal, nil)
 }
 
 func healHistoryWithResizedContext(ctx context.Context, db *sql.DB, dataOnly bool, preHeal func(context.Context, *sql.Tx) error) (Report, map[int64]bool, error) {
-	return healWithHooksAndResizedContext(ctx, db, dataOnly, true, preHeal, nil)
+	return healWithHooksAndResizedContext(ctx, db, dataOnly, true, false, preHeal, nil)
 }
 
 func healWithHooksAndResizedContext(
@@ -369,6 +369,7 @@ func healWithHooksAndResizedContext(
 	db *sql.DB,
 	dataOnly bool,
 	isHistory bool,
+	recoverStripped bool,
 	preHeal func(context.Context, *sql.Tx) error,
 	postHeal func(context.Context, *sql.Tx, *Report) error,
 ) (Report, map[int64]bool, error) {
@@ -430,7 +431,7 @@ func healWithHooksAndResizedContext(
 			return err
 		}
 		if !isHistory {
-			if txReport.PlaylistsPersisted, err = healPlaylistPersistence(ctx, tx); err != nil {
+			if txReport.PlaylistsPersisted, err = healPlaylistPersistence(ctx, tx, recoverStripped); err != nil {
 				return err
 			}
 			if txReport.PlaylistsPersisted > 0 {
@@ -494,10 +495,58 @@ func writable(path string) (bool, error) {
 	return fs.Flags&1 == 0 && s.Mode().Perm()&0222 != 0 && d.Mode().Perm()&0222 != 0, nil
 }
 
+// RecoverPlaylistsMarker is a one-shot marker file placed under
+// <mount>/Engine Library/Database2/ to explicitly authorize recovering
+// all-0/0 stripped Desktop 5.0.0 playlists on the next writable mount heal.
+const RecoverPlaylistsMarker = ".recover-playlists"
+
+// RecoverPlaylistsMarkerPath returns the one-shot recovery marker path for mount.
+func RecoverPlaylistsMarkerPath(mount string) string {
+	return filepath.Join(mount, "Engine Library", "Database2", RecoverPlaylistsMarker)
+}
+
+func hasRecoverPlaylistsMarker(mount string) (bool, error) {
+	p := RecoverPlaylistsMarkerPath(mount)
+	info, err := os.Lstat(p)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, nil
+	}
+	return true, nil
+}
+
+func removeRecoverPlaylistsMarker(mount string) error {
+	p := RecoverPlaylistsMarkerPath(mount)
+	info, err := os.Lstat(p)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return nil
+	}
+	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if dir, err := os.Open(filepath.Dir(p)); err == nil {
+		_ = dir.Sync()
+		_ = dir.Close()
+	}
+	return nil
+}
+
 // MountOptions configures a mount-time heal pass.
 type MountOptions struct {
 	MaxSessions                   int
 	DataOnly                      bool
+	RecoverStrippedPlaylists      bool
 	ExtractEmbeddedArtwork        func(audioPath string) ([]byte, error)
 	ExtractEmbeddedArtworkContext func(ctx context.Context, audioPath string) ([]byte, error)
 }
@@ -621,6 +670,11 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 		r.Warnings = append(r.Warnings, "read-only media: inspected without repairs or journal writes")
 		return r, nil
 	}
+	hasRecoverMarker, markerErr := hasRecoverPlaylistsMarker(mount)
+	if markerErr != nil {
+		return r, markerErr
+	}
+	recoverStripped := opts.RecoverStrippedPlaylists || hasRecoverMarker
 	var db *sql.DB
 	var dbUUID string
 	var needsIdentityRepair bool
@@ -796,13 +850,21 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 			passRes, hadCursor, perr = runMountTrackPassTx(ctx, tx, mount, rep, dbUUID, mountDiscoveryPageSize)
 			return perr
 		}
-		r, resizedIDs, err = healWithHooksAndResizedContext(ctx, db, false, false, nil, postHeal)
+		r, resizedIDs, err = healWithHooksAndResizedContext(ctx, db, false, false, recoverStripped, nil, postHeal)
 		r.ReserveFixed = fixed
 		if err != nil {
 			_ = db.Close()
 			r.Healthy = false
 			r.Mount = mount
 			return r, err
+		}
+		if hasRecoverMarker {
+			if rmErr := removeRecoverPlaylistsMarker(mount); rmErr != nil {
+				_ = db.Close()
+				r.Healthy = false
+				r.Mount = mount
+				return r, rmErr
+			}
 		}
 		if hadCursor {
 			removeDropboxCursor(mount)
@@ -952,7 +1014,7 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 	pathsFixed := r.PathsNormalized
 	var resizedIDs map[int64]bool
 	dropboxFixed := r.DropboxLocalized
-	r, resizedIDs, err = healWithResizedContext(ctx, db, dataOnly)
+	r, resizedIDs, err = healWithHooksAndResizedContext(ctx, db, dataOnly, false, recoverStripped, nil, nil)
 	r.ReserveFixed = fixed
 	r.PathsNormalized = pathsFixed
 	r.DropboxLocalized = dropboxFixed
@@ -964,6 +1026,14 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 			return r, nil
 		}
 		return r, err
+	}
+	if hasRecoverMarker {
+		if rmErr := removeRecoverPlaylistsMarker(mount); rmErr != nil {
+			_ = db.Close()
+			r.Healthy = false
+			r.Mount = mount
+			return r, rmErr
+		}
 	}
 	artCache := newArtworkDirCache()
 	extractEmbedded := resolveEmbeddedArtworkExtractor(opts)

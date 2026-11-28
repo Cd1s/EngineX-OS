@@ -1,6 +1,7 @@
 package dbhealer
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"os"
@@ -118,6 +119,39 @@ func TestReviewS15HistoryScopeFullHeal(t *testing.T) {
 	for _, w := range report.Warnings {
 		if strings.Contains(w, "restored persistence flags") {
 			t.Fatalf("unexpected full-heal history persistence warning: %q", w)
+		}
+	}
+}
+
+func TestReviewS15HistoryScopeExplicitRecovery(t *testing.T) {
+	path, mount, _ := testlibrary.Create(t)
+	history, err := sql.Open("sqlite", filepath.Join(filepath.Dir(path), "hm.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer history.Close()
+	ddl, err := os.ReadFile("../../docs/re-report/ENGINE-5.0.4-hm.db-schema.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, history, strings.ReplaceAll(string(ddl), "CREATE TABLE sqlite_sequence(name,seq);", ""))
+	mustExec(t, history, "INSERT INTO Information(uuid,schemaVersionMajor,schemaVersionMinor,schemaVersionPatch) VALUES('hm',3,0,2)")
+	mustExec(t, history, reviewTrack)
+	mustExec(t, history, `INSERT INTO Playlist(id,title,parentListId,isPersisted,isExplicitlyExported,nextListId) VALUES(1,'History only',0,0,0,0);
+		INSERT INTO PlaylistEntity(id,listId,trackId,databaseUuid,nextEntityId) VALUES(1,1,1,'hm',0);`)
+	report, err := HealMountWithOptions(context.Background(), mount, MountOptions{
+		DataOnly:                 true,
+		RecoverStrippedPlaylists: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reviewFlags(t, history, 1); got != "0/0" {
+		t.Fatalf("explicit recovery changed hm.db flags=%s report=%+v", got, report)
+	}
+	for _, w := range report.Warnings {
+		if strings.Contains(w, "restored persistence flags") {
+			t.Fatalf("unexpected explicit-recovery history persistence warning: %q", w)
 		}
 	}
 }

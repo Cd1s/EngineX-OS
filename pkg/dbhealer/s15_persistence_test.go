@@ -2,11 +2,14 @@ package dbhealer
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -120,15 +123,175 @@ func assertPlaylistFlags(t *testing.T, dbPath string, want map[int64][2]int, wan
 	}
 }
 
-func TestS15RestoresStrippedPlaylistPersistenceAndFolderHierarchy(t *testing.T) {
+func demoteAllPlaylists(t *testing.T, dbPath string) {
+	t.Helper()
+	db, err := Open(dbPath, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`UPDATE Playlist SET isPersisted=0, isExplicitlyExported=0 WHERE parentListId=0`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE Playlist SET isPersisted=0, isExplicitlyExported=0`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestS15AutomaticMountPreservesAmbiguousAllZeroLibrary(t *testing.T) {
 	dbPath, mount := seedStrippedDesktop500Library(t)
+	before, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	r, err := HealMountDataOnly(mount, 0)
 	if err != nil {
 		t.Fatalf("HealMountDataOnly failed: %v", err)
 	}
-	if !r.Healthy {
-		t.Fatalf("expected Healthy=true, got %+v", r)
+	if !r.Healthy || r.PlaylistsPersisted != 0 {
+		t.Fatalf("expected Healthy=true PlaylistsPersisted=0, got %+v", r)
+	}
+	assertPlaylistFlags(t, dbPath, map[int64][2]int{
+		1: {0, 0}, 2: {0, 0}, 3: {0, 0}, 4: {0, 0},
+		5: {0, 0}, 6: {0, 0}, 7: {0, 0}, 8: {0, 0},
+	}, 0)
+	after, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatalf("automatic HealMountDataOnly modified ambiguous all-0/0 m.db")
+	}
+
+	// Default full HealMount must also never auto-promote an ambiguous all-0/0 library.
+	rFull, err := HealMount(mount, 0)
+	if err != nil {
+		t.Fatalf("HealMount failed: %v", err)
+	}
+	if !rFull.Healthy || rFull.PlaylistsPersisted != 0 {
+		t.Fatalf("expected full HealMount PlaylistsPersisted=0, got %+v", rFull)
+	}
+	assertPlaylistFlags(t, dbPath, map[int64][2]int{
+		1: {0, 0}, 2: {0, 0}, 3: {0, 0}, 4: {0, 0},
+	}, 0)
+}
+
+func TestS15AutoHealsUnambiguousBrokenParentInvariant(t *testing.T) {
+	dbPath, mount, db := testlibrary.Create(t)
+	mustExec(t, db, `INSERT INTO Track(id,path,filename,isAnalyzed) VALUES(1,'../Music/song.mp3','song.mp3',0)`)
+
+	// Suspend stock parent/child triggers to seed an unambiguous broken-parent
+	// state (active isPersisted=1 descendants under isPersisted=0 ancestors)
+	// alongside a stock-demoted subtree (0/0 -> 0/1) and a demoted sibling (0/0).
+	var insertTrig, parentTrig, childTrig string
+	if err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type='trigger' AND name='trigger_after_insert_isPersist'`).Scan(&insertTrig); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type='trigger' AND name='trigger_after_update_isPersistParent'`).Scan(&parentTrig); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type='trigger' AND name='trigger_after_update_isPersistChild'`).Scan(&childTrig); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, db, `DROP TRIGGER trigger_after_insert_isPersist;
+		DROP TRIGGER trigger_after_update_isPersistParent;
+		DROP TRIGGER trigger_after_update_isPersistChild;`)
+	mustExec(t, db, `INSERT INTO Playlist(id,title,parentListId,isPersisted,nextListId,lastEditTime,isExplicitlyExported) VALUES
+		(1,'Broken Root',0,0,4,1700000000,0),
+		(2,'Broken Subfolder',1,0,6,1700000000,0),
+		(3,'Active Leaf',2,1,0,1700000000,1),
+		(4,'Broken Explicit Root',0,0,7,1700000000,1),
+		(5,'Active Auto Leaf',4,1,0,1700000000,0),
+		(6,'Demoted Sibling',1,0,0,1700000000,0),
+		(7,'Stock Demoted Folder',0,0,9,1700000000,0),
+		(8,'Stock Demoted Explicit Child',7,0,0,1700000000,1),
+		(9,'Deleted Empty Folder',0,0,0,1700000000,0);`)
+	mustExec(t, db, `INSERT INTO PlaylistEntity(id,listId,trackId,databaseUuid,nextEntityId)
+		SELECT 1,3,1,uuid,0 FROM Information UNION ALL
+		SELECT 2,NULL,1,uuid,0 FROM Information;`)
+	mustExec(t, db, insertTrig)
+	mustExec(t, db, parentTrig)
+	mustExec(t, db, childTrig)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Also seed hm.db with the same broken-parent shape to confirm automatic
+	// heal never modifies history databases.
+	hmPath := filepath.Join(filepath.Dir(dbPath), "hm.db")
+	hdb, err := sql.Open("sqlite", hmPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ddl, err := os.ReadFile("../../docs/re-report/ENGINE-5.0.4-hm.db-schema.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, hdb, strings.ReplaceAll(string(ddl), "CREATE TABLE sqlite_sequence(name,seq);", ""))
+	mustExec(t, hdb, "INSERT INTO Information(uuid,schemaVersionMajor,schemaVersionMinor,schemaVersionPatch) VALUES('hm',3,0,2)")
+	mustExec(t, hdb, `DROP TRIGGER trigger_after_insert_isPersist;
+		INSERT INTO Playlist(id,title,parentListId,isPersisted,nextListId,lastEditTime,isExplicitlyExported) VALUES
+		(1,'Hist Folder',0,0,0,1700000000,0),
+		(2,'Hist Child',1,1,0,1700000000,1);`)
+	if err := hdb.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := HealMountDataOnly(mount, 0)
+	if err != nil {
+		t.Fatalf("HealMountDataOnly failed: %v", err)
+	}
+	if !r.Healthy || r.PlaylistsPersisted != 3 {
+		t.Fatalf("expected Healthy=true PlaylistsPersisted=3, got %+v", r)
+	}
+	want := map[int64][2]int{
+		1: {1, 0}, // Repaired ancestor (keeps isExplicitlyExported=0)
+		2: {1, 0}, // Repaired intermediate ancestor
+		3: {1, 1}, // Active leaf untouched
+		4: {1, 1}, // Repaired ancestor (preserves existing isExplicitlyExported=1)
+		5: {1, 0}, // Active leaf untouched
+		6: {0, 0}, // Demoted sibling untouched
+		7: {0, 0}, // Stock-demoted folder untouched
+		8: {0, 1}, // Stock-demoted explicit child untouched
+		9: {0, 0}, // Empty deleted folder untouched
+	}
+	assertPlaylistFlags(t, dbPath, want, 5)
+	assertPlaylistFlags(t, hmPath, map[int64][2]int{1: {0, 0}, 2: {1, 1}}, 1)
+
+	afterFirst, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := HealMountDataOnly(mount, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r2.Healthy || r2.PlaylistsPersisted != 0 {
+		t.Fatalf("second pass expected Healthy=true PlaylistsPersisted=0, got %+v", r2)
+	}
+	afterSecond, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(afterFirst, afterSecond) {
+		t.Fatalf("second automatic mount pass modified m.db bytes")
+	}
+}
+
+func TestS15RestoresStrippedPlaylistPersistenceAndFolderHierarchy(t *testing.T) {
+	dbPath, mount := seedStrippedDesktop500Library(t)
+
+	// Explicit option restores the stripped Desktop 5.0.0 export.
+	r, err := HealMountWithOptions(context.Background(), mount, MountOptions{
+		DataOnly:                 true,
+		RecoverStrippedPlaylists: true,
+	})
+	if err != nil {
+		t.Fatalf("HealMountWithOptions(RecoverStrippedPlaylists) failed: %v", err)
+	}
+	if !r.Healthy || r.PlaylistsPersisted != 4 {
+		t.Fatalf("expected Healthy=true PlaylistsPersisted=4, got %+v", r)
 	}
 
 	want := map[int64][2]int{
@@ -148,13 +311,13 @@ func TestS15RestoresStrippedPlaylistPersistenceAndFolderHierarchy(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	// Idempotent second mount pass must make zero further writes.
+	// Idempotent second mount pass (default automatic) must make zero further writes.
 	r2, err := HealMountDataOnly(mount, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !r2.Healthy {
-		t.Fatalf("second pass expected Healthy=true, got %+v", r2)
+	if !r2.Healthy || r2.PlaylistsPersisted != 0 {
+		t.Fatalf("second pass expected Healthy=true PlaylistsPersisted=0, got %+v", r2)
 	}
 	assertPlaylistFlags(t, dbPath, want, 4)
 	afterSecond, err := os.ReadFile(dbPath)
@@ -164,6 +327,149 @@ func TestS15RestoresStrippedPlaylistPersistenceAndFolderHierarchy(t *testing.T) 
 	if !bytes.Equal(afterFirst, afterSecond) {
 		t.Fatalf("second mount pass modified m.db bytes")
 	}
+
+	// Post-recovery intentional re-demotion of all playlists must stay 0/0 on
+	// subsequent automatic mounts.
+	demoteAllPlaylists(t, dbPath)
+	r3, err := HealMountDataOnly(mount, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r3.Healthy || r3.PlaylistsPersisted != 0 {
+		t.Fatalf("post-recovery demotion pass expected PlaylistsPersisted=0, got %+v", r3)
+	}
+	assertPlaylistFlags(t, dbPath, map[int64][2]int{
+		1: {0, 0}, 2: {0, 0}, 3: {0, 0}, 4: {0, 0},
+	}, 0)
+}
+
+func TestS15OneShotMarkerRecoversStrippedPlaylistsAndPreservesRedemotion(t *testing.T) {
+	for _, fullHeal := range []bool{false, true} {
+		name := "data_only"
+		if fullHeal {
+			name = "full_heal"
+		}
+		t.Run(name, func(t *testing.T) {
+			dbPath, mount := seedStrippedDesktop500Library(t)
+			marker := RecoverPlaylistsMarkerPath(mount)
+			if err := os.WriteFile(marker, []byte("recover\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			var (
+				r   Report
+				err error
+			)
+			if fullHeal {
+				r, err = HealMount(mount, 0)
+			} else {
+				r, err = HealMountDataOnly(mount, 0)
+			}
+			if err != nil {
+				t.Fatalf("marker heal failed: %v", err)
+			}
+			if !r.Healthy || r.PlaylistsPersisted != 4 {
+				t.Fatalf("expected Healthy=true PlaylistsPersisted=4, got %+v", r)
+			}
+			if _, statErr := os.Lstat(marker); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("one-shot marker was not removed after recovery: %v", statErr)
+			}
+
+			want := map[int64][2]int{
+				1: {1, 1}, 2: {1, 1}, 3: {1, 1}, 4: {1, 1},
+				5: {0, 0}, 6: {0, 0}, 7: {0, 0}, 8: {0, 0},
+			}
+			assertPlaylistFlags(t, dbPath, want, 4)
+
+			if !fullHeal {
+				afterFirst, err := os.ReadFile(dbPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r2, err := HealMountDataOnly(mount, 0)
+				if err != nil || !r2.Healthy || r2.PlaylistsPersisted != 0 {
+					t.Fatalf("remount failed: %+v err=%v", r2, err)
+				}
+				afterSecond, err := os.ReadFile(dbPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(afterFirst, afterSecond) {
+					t.Fatalf("remount after marker recovery modified m.db")
+				}
+			}
+
+			// Intentional re-demotion after the one-shot marker was removed must
+			// stay 0/0 -> 0/0 on the next mount.
+			demoteAllPlaylists(t, dbPath)
+			r3, err := HealMountDataOnly(mount, 0)
+			if err != nil || !r3.Healthy || r3.PlaylistsPersisted != 0 {
+				t.Fatalf("post-recovery demotion pass: %+v err=%v", r3, err)
+			}
+			assertPlaylistFlags(t, dbPath, map[int64][2]int{
+				1: {0, 0}, 2: {0, 0}, 3: {0, 0}, 4: {0, 0},
+			}, 0)
+		})
+	}
+}
+
+func TestS15OneShotMarkerConsumedOnHealthyAndPreservedOnReadOnly(t *testing.T) {
+	// Healthy library with stale one-shot marker: m.db stays byte-identical,
+	// marker is consumed so a later intentional demotion is never revived.
+	dbPath, mount, db := testlibrary.Create(t)
+	mustExec(t, db, `INSERT INTO Track(id,path,filename,isAnalyzed) VALUES(1,'../Music/song.mp3','song.mp3',0)`)
+	mustExec(t, db, `INSERT INTO Playlist(id,title,parentListId,isPersisted,isExplicitlyExported,nextListId) VALUES(1,'Set',0,1,1,0)`)
+	mustExec(t, db, `INSERT INTO PlaylistEntity(id,listId,trackId,databaseUuid,nextEntityId) SELECT 1,1,1,uuid,0 FROM Information`)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	marker := RecoverPlaylistsMarkerPath(mount)
+	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := HealMountDataOnly(mount, 0)
+	if err != nil || !r.Healthy || r.PlaylistsPersisted != 0 {
+		t.Fatalf("healthy marker mount failed: %+v err=%v", r, err)
+	}
+	after, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatalf("healthy library with one-shot marker modified m.db")
+	}
+	if _, statErr := os.Lstat(marker); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("stale one-shot marker was not consumed: %v", statErr)
+	}
+	// Later intentional demotion of the sole playlist must stay 0/0 -> 0/0.
+	demoteAllPlaylists(t, dbPath)
+	if r2, err := HealMountDataOnly(mount, 0); err != nil || !r2.Healthy || r2.PlaylistsPersisted != 0 {
+		t.Fatalf("post-consumption demotion mount failed: %+v err=%v", r2, err)
+	}
+	assertPlaylistFlags(t, dbPath, map[int64][2]int{1: {0, 0}}, 0)
+
+	// Read-only mount must never remove the marker or modify m.db.
+	roDBPath, roMount := seedStrippedDesktop500Library(t)
+	roMarker := RecoverPlaylistsMarkerPath(roMount)
+	if err := os.WriteFile(roMarker, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(roDBPath, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(roDBPath, 0o644) })
+	rRO, err := HealMountDataOnly(roMount, 0)
+	if err != nil || !rRO.ReadOnly || !rRO.Healthy {
+		t.Fatalf("read-only mount failed: %+v err=%v", rRO, err)
+	}
+	if _, statErr := os.Lstat(roMarker); statErr != nil {
+		t.Fatalf("read-only mount removed .recover-playlists marker: %v", statErr)
+	}
+	assertPlaylistFlags(t, roDBPath, map[int64][2]int{1: {0, 0}, 4: {0, 0}}, 0)
 }
 
 func TestS15ZeroWritesOnHealthyLibrary(t *testing.T) {
@@ -239,6 +545,17 @@ func TestS15PreservesStockDemotionWithoutLiveSibling(t *testing.T) {
 		t.Fatalf("expected Healthy=true, got %+v", r)
 	}
 	assertPlaylistFlags(t, dbPath, want, 0)
+
+	// Even with explicit recovery requested, a mixed-flag 0/1 witness keeps the
+	// stock-demoted subtree untouched.
+	rExp, err := HealMountWithOptions(context.Background(), mount, MountOptions{
+		DataOnly:                 true,
+		RecoverStrippedPlaylists: true,
+	})
+	if err != nil || !rExp.Healthy || rExp.PlaylistsPersisted != 0 {
+		t.Fatalf("explicit recovery on stock demotion: %+v err=%v", rExp, err)
+	}
+	assertPlaylistFlags(t, dbPath, want, 0)
 }
 
 func TestS15PreservesUncheckedLeafWithLiveSibling(t *testing.T) {
@@ -266,14 +583,19 @@ func TestS15PreservesUncheckedLeafWithLiveSibling(t *testing.T) {
 }
 
 // TestS15HealMountRespectsVolumeLock verifies R13 library-writer compliance:
-// an S15 mount heal refuses cleanly with rbstate.ErrLocked and writes zero
-// bytes while another holder holds the volume lock, then restores the stripped
-// playlists once the lock is released.
+// an S15 mount heal or explicit recovery refuses cleanly with rbstate.ErrLocked,
+// writes zero bytes to m.db, and leaves the .recover-playlists marker intact
+// while another holder holds the volume lock, then completes recovery and
+// removes the marker once the lock is released.
 func TestS15HealMountRespectsVolumeLock(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the volume lock is Linux only")
 	}
 	dbPath, mount := seedStrippedDesktop500Library(t)
+	marker := RecoverPlaylistsMarkerPath(mount)
+	if err := os.WriteFile(marker, []byte("1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	before, err := os.ReadFile(dbPath)
 	if err != nil {
 		t.Fatal(err)
@@ -289,6 +611,10 @@ func TestS15HealMountRespectsVolumeLock(t *testing.T) {
 	}
 	_, dataOnlyErr := HealMountDataOnly(mount, 0)
 	_, fullErr := HealMount(mount, 0)
+	_, explicitErr := HealMountWithOptions(context.Background(), mount, MountOptions{
+		DataOnly:                 true,
+		RecoverStrippedPlaylists: true,
+	})
 	unlock()
 
 	if !errors.Is(dataOnlyErr, rbstate.ErrLocked) {
@@ -297,17 +623,26 @@ func TestS15HealMountRespectsVolumeLock(t *testing.T) {
 	if !errors.Is(fullErr, rbstate.ErrLocked) {
 		t.Fatalf("HealMount under held volume lock: %v, want rbstate.ErrLocked", fullErr)
 	}
+	if !errors.Is(explicitErr, rbstate.ErrLocked) {
+		t.Fatalf("HealMountWithOptions(RecoverStrippedPlaylists) under held volume lock: %v, want rbstate.ErrLocked", explicitErr)
+	}
 	if afterLocked, rerr := os.ReadFile(dbPath); rerr != nil || !bytes.Equal(before, afterLocked) {
 		t.Fatalf("refused S15 heal modified m.db (read err=%v)", rerr)
+	}
+	if _, statErr := os.Lstat(marker); statErr != nil {
+		t.Fatalf("refused S15 heal removed .recover-playlists marker: %v", statErr)
 	}
 	assertPlaylistFlags(t, dbPath, map[int64][2]int{
 		1: {0, 0}, 2: {0, 0}, 3: {0, 0}, 4: {0, 0},
 	}, 0)
 
-	// Once unlocked, S15 mount heal restores the stripped hierarchy cleanly.
+	// Once unlocked, S15 mount heal consumes the marker and restores the stripped hierarchy cleanly.
 	r, err := HealMountDataOnly(mount, 0)
-	if err != nil || !r.Healthy {
-		t.Fatalf("unlocked S15 heal failed: healthy=%v err=%v", r.Healthy, err)
+	if err != nil || !r.Healthy || r.PlaylistsPersisted != 4 {
+		t.Fatalf("unlocked S15 heal failed: healthy=%v persisted=%d err=%v", r.Healthy, r.PlaylistsPersisted, err)
+	}
+	if _, statErr := os.Lstat(marker); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("unlocked S15 heal left .recover-playlists marker behind: %v", statErr)
 	}
 	assertPlaylistFlags(t, dbPath, map[int64][2]int{
 		1: {1, 1}, 2: {1, 1}, 3: {1, 1}, 4: {1, 1},
