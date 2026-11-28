@@ -1082,21 +1082,19 @@ func (s *Server) isLegacy504Pack() bool {
 func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 	var (
 		v            uiSettings
-		nasReady     bool
-		serverScopes []string
 		relay        relayConfigStatus
 		tunnelStatus TunnelStatus
 	)
-	s.readUISnapshot(func(rev int64, epoch string) {
+	s.readUISnapshotWithLive(func(epoch string) ([]string, []string, func(int64)) {
 		s.uiMu.Lock()
 		v = s.loadUI()
-		nasReady = s.nasAvailableLocked()
+		nasReady := s.nasAvailableLocked()
 		nf := s.loadNASFileLocked()
 		v.WebDAV, v.NAS = serverViews(kindWebDAV, nf), serverViews(kindNAS, nf)
 		v.WebDAVOn, v.NASOn = serversOn(kindWebDAV, v, nf), serversOn(kindNAS, v, nf)
 		// Every enabled server of a kind that is on is its own entry in Sources (the
 		// slot's SMB server is "nas", added below as before).
-		serverScopes = nil
+		var serverScopes []string
 		for _, k := range serverKinds {
 			if !serversOn(k, v, nf) {
 				continue
@@ -1132,35 +1130,35 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 		if !slices.Contains(v.LoggedIn, "deezer") && s.deezerARLReady() {
 			v.LoggedIn = append(v.LoggedIn, "deezer")
 		}
+		name := ""
+		if host := s.rekordboxHostIf(v.ProlinkShare); host != nil { // not saved: the source is there while the computer is
+			name = host.Name
+		} else if players := s.rbxPlayersIf(v.ProlinkShare); len(players) > 0 { // or a player whose media it lists
+			name = players[0].Name
+		}
+		if name != "" {
+			v.Sources = append(slices.Clone(v.Sources), rekordboxScope)
+			v.LoggedIn = append(v.LoggedIn, rekordboxScope)
+			v.RekordboxName = name
+		}
+		if nasReady {
+			v.Sources = append(slices.Clone(v.Sources), nasScope)
+			v.LoggedIn = append(v.LoggedIn, nasScope)
+		}
+		v.Sources = append(slices.Clone(v.Sources), serverScopes...)
+		v.LoggedIn = append(v.LoggedIn, serverScopes...)
 		relay = s.relayStatusView()
 		v.RelayURL, v.DeemixPasswordSet = relay.RelayURL, relay.PasswordSet
 		v.ProlinkExportActive = s.prolinkExport != nil && s.prolinkExport.Status().Enabled
 		if r.URL.Path == "/v1/enginex/ui" {
 			tunnelStatus = s.TunnelManager().Status("")
 		}
-		v.Rev = rev
 		v.Epoch = epoch
+		return v.Sources, v.LoggedIn, func(rev int64) { v.Rev = rev }
 	})
 	if ver := s.installedVersion(); ver != "" && ver != "dev" {
 		v.Version = ver
 	}
-	name := ""
-	if host := s.rekordboxHost(); host != nil { // not saved: the source is there while the computer is
-		name = host.Name
-	} else if players := s.rbxPlayers(); len(players) > 0 { // or a player whose media it lists
-		name = players[0].Name
-	}
-	if name != "" {
-		v.Sources = append(slices.Clone(v.Sources), rekordboxScope)
-		v.LoggedIn = append(v.LoggedIn, rekordboxScope)
-		v.RekordboxName = name
-	}
-	if nasReady {
-		v.Sources = append(slices.Clone(v.Sources), nasScope)
-		v.LoggedIn = append(v.LoggedIn, nasScope)
-	}
-	v.Sources = append(slices.Clone(v.Sources), serverScopes...)
-	v.LoggedIn = append(v.LoggedIn, serverScopes...)
 	board := imagePrefix(deviceCompatible())
 	v.Board = board
 	v.BuildTag = currentBuildTag()

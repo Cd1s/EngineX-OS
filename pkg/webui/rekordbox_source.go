@@ -116,6 +116,10 @@ func (s *Server) rekordboxHost() *rbxHost {
 	s.uiMu.Lock()
 	on := s.loadUI().ProlinkShare
 	s.uiMu.Unlock()
+	return s.rekordboxHostIf(on)
+}
+
+func (s *Server) rekordboxHostIf(on bool) *rbxHost {
 	if !on {
 		return nil
 	}

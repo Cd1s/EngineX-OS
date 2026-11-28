@@ -174,17 +174,21 @@ type Server struct {
 	rbxPresenceMu    sync.Mutex
 	rbxPresence      map[string]*rbxPresence
 
-	uiWriteSeq     writeSeqTracker
-	btWriteSeq     writeSeqTracker
-	tunnelWriteMu  sync.Mutex
-	tunnelWriteSeq writeSeqTracker
-	uiEpoch        string
-	uiEpochOnce    sync.Once
-	uiRevMu        sync.Mutex
-	uiRevInit      atomic.Bool
-	uiRev          atomic.Int64
-	uiMutActive    atomic.Int64
-	uiMutGen       atomic.Uint64
+	uiWriteSeq       writeSeqTracker
+	btWriteSeq       writeSeqTracker
+	tunnelWriteMu    sync.Mutex
+	tunnelWriteSeq   writeSeqTracker
+	uiEpoch          string
+	uiEpochOnce      sync.Once
+	uiLiveMu         sync.Mutex
+	uiRevMu          sync.Mutex
+	uiRevInit        atomic.Bool
+	uiRev            atomic.Int64
+	uiLiveInit       bool
+	uiLiveRev        int64
+	uiLiveMembership string
+	uiMutActive      atomic.Int64
+	uiMutGen         atomic.Uint64
 
 	prolinkExport *prolink.Exporter
 	closed        chan struct{}
@@ -1162,6 +1166,90 @@ func (s *Server) beginUIMutation() func(commit bool) {
 		}
 		s.uiMutGen.Add(1)
 		s.uiMutActive.Add(-1)
+	}
+}
+
+func uiLiveMembershipKey(sources, loggedIn []string) string {
+	s := slices.Clone(sources)
+	l := slices.Clone(loggedIn)
+	slices.Sort(s)
+	slices.Sort(l)
+	return strings.Join(s, "\x1f") + "\x00" + strings.Join(l, "\x1f")
+}
+
+// reconcileUILiveMembership keeps live-discovered source/login membership (such as
+// rekordbox peers from prolink.json) strictly ordered under uiRevMu. Steady-state
+// unchanged polls do zero revision bump and zero ui.rev disk writes.
+func (s *Server) reconcileUILiveMembership(rev int64, g1 uint64, sources, loggedIn []string) (int64, bool) {
+	key := uiLiveMembershipKey(sources, loggedIn)
+	s.uiRevMu.Lock()
+	defer s.uiRevMu.Unlock()
+	s.initUIRevLocked()
+	if s.uiMutActive.Load() != 0 || s.uiMutGen.Load() != g1 || s.uiRev.Load() != rev {
+		return 0, false
+	}
+	if !s.uiLiveInit {
+		s.uiLiveInit = true
+		s.uiLiveRev = rev
+		s.uiLiveMembership = key
+		return rev, true
+	}
+	if s.uiLiveMembership == key {
+		s.uiLiveRev = rev
+		return rev, true
+	}
+	if rev > s.uiLiveRev {
+		s.uiLiveRev = rev
+		s.uiLiveMembership = key
+		return rev, true
+	}
+	next := rev + 1
+	if rev <= 0 {
+		next = 2
+	}
+	s.uiRev.Store(next)
+	s.persistUIRevLocked(next)
+	s.uiLiveRev = next
+	s.uiLiveMembership = key
+	return next, true
+}
+
+func (s *Server) readUISnapshotWithLive(collect func(epoch string) (sources, loggedIn []string, setRev func(int64))) {
+	s.uiLiveMu.Lock()
+	defer s.uiLiveMu.Unlock()
+	epoch := s.currentUIEpoch()
+	for spins := 0; ; spins++ {
+		if s.uiMutActive.Load() != 0 {
+			if spins < 8 {
+				runtime.Gosched()
+			} else {
+				time.Sleep(time.Millisecond)
+			}
+			continue
+		}
+		g1 := s.uiMutGen.Load()
+		if s.uiMutActive.Load() != 0 {
+			continue
+		}
+		rev := s.currentUIRev()
+		sources, loggedIn, setRev := collect(epoch)
+		if s.uiMutActive.Load() != 0 || s.uiMutGen.Load() != g1 {
+			if spins < 8 {
+				runtime.Gosched()
+			} else {
+				time.Sleep(time.Millisecond)
+			}
+			continue
+		}
+		if finalRev, ok := s.reconcileUILiveMembership(rev, g1, sources, loggedIn); ok {
+			setRev(finalRev)
+			return
+		}
+		if spins < 8 {
+			runtime.Gosched()
+		} else {
+			time.Sleep(time.Millisecond)
+		}
 	}
 }
 

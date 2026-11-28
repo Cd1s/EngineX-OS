@@ -4714,13 +4714,15 @@ SERVICES_MAIN = """
 				scUiPoll.onreadystatechange = scUiPollReply
 			}
 			if (scUiPoll.readyState !== 0 && scUiPoll.readyState !== 4) {
-				const stale = typeof scUiWriteGen !== "undefined" && scUiPollGen !== scUiWriteGen
+				const stale = (typeof scUiWriteGen !== "undefined" && scUiPollGen !== scUiWriteGen) ||
+					(typeof root !== "undefined" && root && (root.scUiPollEpochGen || 0) !== (root.scUiEpochGen || 0))
 				if (!stale && Date.now() - scUiPollAt < 10000) return
 				scUiPoll.abort()
 			}
 			scUiPollAt = Date.now()
 			scUiPollScope = scScopePending ? "" : scScope
 			if (typeof scUiWriteGen !== "undefined") scUiPollGen = scUiWriteGen
+			if (typeof root !== "undefined" && root) root.scUiPollEpochGen = root.scUiEpochGen || 0
 			scUiPoll.open("GET", "http://127.0.0.1:8080/v1/enginex/ui")
 			scUiPoll.send()
 			return
@@ -4744,6 +4746,7 @@ SERVICES_MAIN = """
 		// An old source reply must not reopen real TIDAL and log out its carrier.
 		const scope = scScopePending ? "" : scScope
 		const _r = typeof root !== "undefined" && root ? root : null
+		const reqEpochGen = _r ? (_r.scUiEpochGen || 0) : 0
 		const readGen = typeof scUiWriteGen !== "undefined" ? scUiWriteGen : 0
 		const startedDuringWrite = typeof scUiPending !== "undefined" && scUiPending > 0
 		if (scopeChange) {
@@ -4808,13 +4811,21 @@ SERVICES_MAIN = """
 				const retired = _r.scRetiredEpochs || (_r.scRetiredEpochs = {})
 				if (epoch) {
 					if (retired[epoch]) versionAction = "stale"
-					else if (curEpoch && epoch !== curEpoch) versionAction = "epoch_reset"
+					else if (curEpoch && epoch !== curEpoch) versionAction = reqEpochGen < (_r.scUiEpochGen || 0) ? "ambiguous" : "epoch_reset"
 					else if (rev < (_r.scUiRev || 0)) versionAction = "stale"
 				} else if (rev < (_r.scUiRev || 0)) {
 					versionAction = "stale"
 				}
 			}
 			if (versionAction === "stale") return
+			if (versionAction === "ambiguous") {
+				if (typeof scUiPending !== "undefined" && scUiPending > 0) {
+					if (_r) _r.scScopeNeedRefresh = true
+				} else {
+					scCall("", function() {})
+				}
+				return
+			}
 			const scopeStripped = scope !== scScope || scScopePending > 0
 			if (scopeStripped) delete reply.scope
 			const freshForCallback = typeof scUiWriteGen === "undefined" || readGen === scUiWriteGen
@@ -4827,10 +4838,14 @@ SERVICES_MAIN = """
 					if (versionAction === "epoch_reset") {
 						if (curEpoch) retired[curEpoch] = true
 						_r.scUiEpoch = epoch
+						_r.scUiEpochGen = (_r.scUiEpochGen || 0) + 1
 						_r.scUiRev = rev
 						if (typeof scUiDigest !== "undefined") scUiDigest = ""
 					} else {
-						if (epoch && !curEpoch) _r.scUiEpoch = epoch
+						if (epoch && !curEpoch) {
+							_r.scUiEpoch = epoch
+							_r.scUiEpochGen = (_r.scUiEpochGen || 0) + 1
+						}
 						if (rev > (_r.scUiRev || 0)) _r.scUiRev = rev
 					}
 					_r.scUiLowPollCount = 0
@@ -4917,6 +4932,8 @@ SERVICES_MAIN = """
 	property int scUiAppliedSeq: 0
 	property int scUiRev: 0
 	property string scUiEpoch: ""
+	property int scUiEpochGen: 0
+	property int scUiPollEpochGen: 0
 	property var scRetiredEpochs: ({})
 	property int scUiLowPollCount: 0
 	property int scUiLowPollLast: 0
@@ -5092,6 +5109,7 @@ SERVICES_MAIN = """
 		const token = ++scUiSendToken
 		const gen = scUiWriteGen
 		const _rf = typeof root !== "undefined" && root ? root : null
+		const reqEpochGen = _rf ? (_rf.scUiEpochGen || 0) : 0
 		if (_rf) _rf.scUiSendingQuery = item.query || ""
 		const scope = scScopePending ? "" : scScope
 		const x = new XMLHttpRequest()
@@ -5180,14 +5198,14 @@ SERVICES_MAIN = """
 					const retired = _rf.scRetiredEpochs || (_rf.scRetiredEpochs = {})
 					if (epoch) {
 						if (retired[epoch]) versionAction = "stale"
-						else if (curEpoch && epoch !== curEpoch) versionAction = "epoch_reset"
+						else if (curEpoch && epoch !== curEpoch) versionAction = reqEpochGen < (_rf.scUiEpochGen || 0) ? "ambiguous" : "epoch_reset"
 						else if (rev < (_rf.scUiRev || 0)) versionAction = "stale"
 					} else if (rev < (_rf.scUiRev || 0)) {
 						versionAction = "stale"
 					}
 				}
 			}
-			if (versionAction === "invalid" || versionAction === "stale") {
+			if (versionAction === "invalid" || versionAction === "stale" || versionAction === "ambiguous") {
 				if (scUiQueue.length > 0) { scUiFlush(); return }
 				scUiHadError = false
 				scUiWriteGen++
@@ -5200,8 +5218,16 @@ SERVICES_MAIN = """
 					}
 					return
 				}
-				scUiDigest = ""
-				scCall("")
+				if (versionAction === "ambiguous") {
+					if (scUiPending > 0) {
+						if (_rf) _rf.scScopeNeedRefresh = true
+					} else {
+						scCall("", function() {})
+					}
+				} else {
+					scUiDigest = ""
+					scCall("")
+				}
 				return
 			}
 			const scopeStripped = scope !== scScope || scScopePending > 0
@@ -5220,10 +5246,14 @@ SERVICES_MAIN = """
 				if (versionAction === "epoch_reset") {
 					if (curEpoch) retired[curEpoch] = true
 					_rf.scUiEpoch = epoch
+					_rf.scUiEpochGen = (_rf.scUiEpochGen || 0) + 1
 					_rf.scUiRev = rev
 					scUiDigest = ""
 				} else {
-					if (epoch && !curEpoch) _rf.scUiEpoch = epoch
+					if (epoch && !curEpoch) {
+						_rf.scUiEpoch = epoch
+						_rf.scUiEpochGen = (_rf.scUiEpochGen || 0) + 1
+					}
 					if (rev > (_rf.scUiRev || 0)) _rf.scUiRev = rev
 				}
 				_rf.scUiLowPollCount = 0
@@ -5315,6 +5345,7 @@ SERVICES_MAIN = """
 		if (typeof scUiPending !== "undefined" && (scUiPending > 0 || scUiPollGen !== scUiWriteGen)) return
 		const scopeStripped = !!(scScopePending || scUiPollScope !== scScope)
 		const _rp = typeof root !== "undefined" && root ? root : null
+		const reqEpochGen = _rp ? (_rp.scUiPollEpochGen || 0) : 0
 		const revEnforced = !!(_rp && typeof _rp.scUiRev === "number")
 		const hdrEpoch = typeof scUiPoll.getResponseHeader === "function" ? String(scUiPoll.getResponseHeader("X-UI-Epoch") || "").trim() : ""
 		const hdrRevRaw = typeof scUiPoll.getResponseHeader === "function" ? String(scUiPoll.getResponseHeader("X-UI-Rev") || "").trim() : ""
@@ -5340,13 +5371,11 @@ SERVICES_MAIN = """
 			}
 		}
 		const epochChanged = !!(revEnforced && hdrEpoch && (_rp.scUiEpoch || "") && hdrEpoch !== _rp.scUiEpoch)
-		const prevDigest = typeof scUiDigest !== "undefined" ? scUiDigest : ""
 		const needTapSync = !!(_rp && _rp.scPendingTap)
-		if ((needTapSync || epochChanged) && typeof scUiDigest !== "undefined") scUiDigest = ""
 		// Unchanged settings (stream-sync's digest): skip the parse and the writes,
 		// but re-apply every 30 s in case a local change raced a reply.
 		const digest = scUiPoll.getResponseHeader("X-UI-Digest") || "", now = Date.now()
-		if (!scopeStripped && digest && digest === scUiDigest && now - scUiAppliedAt < 30000 && (!revEnforced || (hdrRev > 0 && hdrRev >= (_rp.scUiRev || 0)))) {
+		if (!scopeStripped && !needTapSync && !epochChanged && digest && digest === scUiDigest && now - scUiAppliedAt < 30000 && (!revEnforced || (hdrRev > 0 && hdrRev >= (_rp.scUiRev || 0)))) {
 			if (revEnforced) { _rp.scUiLowPollCount = 0; _rp.scUiLowPollLast = 0 }
 			scEnsureTidal(); if (typeof scDeckClockWatch === "function") scDeckClockWatch(); return
 		}
@@ -5358,10 +5387,7 @@ SERVICES_MAIN = """
 			const parsed = JSON.parse(scUiPoll.responseText)
 			if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) reply = parsed
 		} catch (e) {}
-		if (!reply) {
-			if (needTapSync && typeof scUiDigest !== "undefined") scUiDigest = prevDigest
-			return
-		}
+		if (!reply) return
 		const rev = typeof scUiReplyRev === "function" ? scUiReplyRev(scUiPoll, reply) : 0
 		const bodyEp = reply && typeof reply.epoch === "string" ? reply.epoch.trim() : ""
 		const epoch = bodyEp || hdrEpoch
@@ -5376,7 +5402,7 @@ SERVICES_MAIN = """
 			const retired = _rp.scRetiredEpochs || (_rp.scRetiredEpochs = {})
 			if (epoch) {
 				if (retired[epoch]) versionAction = "stale"
-				else if (curEpoch && epoch !== curEpoch) versionAction = "epoch_reset"
+				else if (curEpoch && epoch !== curEpoch) versionAction = reqEpochGen < (_rp.scUiEpochGen || 0) ? "ambiguous" : "epoch_reset"
 				else if (rev < (_rp.scUiRev || 0)) versionAction = "stale"
 			} else if (rev < (_rp.scUiRev || 0)) {
 				if (curEpoch) {
@@ -5390,8 +5416,9 @@ SERVICES_MAIN = """
 				}
 			}
 		}
-		if (versionAction === "stale") {
-			if (needTapSync && typeof scUiDigest !== "undefined") scUiDigest = prevDigest
+		if (versionAction === "stale") return
+		if (versionAction === "ambiguous") {
+			if (typeof scCall === "function") scCall("", function() {})
 			return
 		}
 		if (scopeStripped) delete reply.scope
@@ -5400,11 +5427,17 @@ SERVICES_MAIN = """
 			const retired = _rp.scRetiredEpochs || (_rp.scRetiredEpochs = {})
 			if (versionAction === "epoch_reset") {
 				if (curEpoch) retired[curEpoch] = true
-				_rp.scUiEpoch = epoch
+				if (epoch !== curEpoch) {
+					_rp.scUiEpoch = epoch
+					_rp.scUiEpochGen = (_rp.scUiEpochGen || 0) + 1
+				}
 				_rp.scUiRev = rev
 				if (typeof scUiDigest !== "undefined") scUiDigest = ""
 			} else {
-				if (epoch && !curEpoch) _rp.scUiEpoch = epoch
+				if (epoch && !curEpoch) {
+					_rp.scUiEpoch = epoch
+					_rp.scUiEpochGen = (_rp.scUiEpochGen || 0) + 1
+				}
 				if (rev > (_rp.scUiRev || 0)) _rp.scUiRev = rev
 			}
 			_rp.scUiLowPollCount = 0
@@ -5744,6 +5777,7 @@ SERVICES_MAIN = """
 	function scLoginRequest(method, id, done) {
 		const _rl = typeof root !== "undefined" && root ? root : null
 		const gen = _rl ? (_rl.scLoginReqGen || 0) : 0
+		const reqEpochGen = _rl ? (_rl.scUiEpochGen || 0) : 0
 		const x = new XMLHttpRequest()
 		x.open(method, "http://127.0.0.1:8080/v1/enginex/login?provider=" + id)
 		x.onreadystatechange = function() {
@@ -5771,23 +5805,35 @@ SERVICES_MAIN = """
 				const retired = _rl.scRetiredEpochs || (_rl.scRetiredEpochs = {})
 				if (epoch) {
 					if (retired[epoch]) versionAction = "stale"
-					else if (curEpoch && epoch !== curEpoch) versionAction = "epoch_reset"
+					else if (curEpoch && epoch !== curEpoch) versionAction = reqEpochGen < (_rl.scUiEpochGen || 0) ? "ambiguous" : "epoch_reset"
 					else if (rev < (_rl.scUiRev || 0)) versionAction = "stale"
 				} else if (rev < (_rl.scUiRev || 0)) {
 					versionAction = "stale"
 				}
 			}
 			if (versionAction === "stale") return
+			if (versionAction === "ambiguous") {
+				if (typeof scUiPending !== "undefined" && scUiPending > 0) {
+					if (_rl) _rl.scScopeNeedRefresh = true
+				} else if (typeof scCall === "function") {
+					scCall("", function() {})
+				}
+				return
+			}
 			if (revEnforced) {
 				const curEpoch = _rl.scUiEpoch || ""
 				const retired = _rl.scRetiredEpochs || (_rl.scRetiredEpochs = {})
 				if (versionAction === "epoch_reset") {
 					if (curEpoch) retired[curEpoch] = true
 					_rl.scUiEpoch = epoch
+					_rl.scUiEpochGen = (_rl.scUiEpochGen || 0) + 1
 					_rl.scUiRev = rev
 					if (typeof scUiDigest !== "undefined") scUiDigest = ""
 				} else {
-					if (epoch && !curEpoch) _rl.scUiEpoch = epoch
+					if (epoch && !curEpoch) {
+						_rl.scUiEpoch = epoch
+						_rl.scUiEpochGen = (_rl.scUiEpochGen || 0) + 1
+					}
 					if (rev > (_rl.scUiRev || 0)) _rl.scUiRev = rev
 				}
 				_rl.scUiLowPollCount = 0

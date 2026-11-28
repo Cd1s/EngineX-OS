@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Cd1s/EngineX-OS/pkg/prolink"
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
 )
 
@@ -1156,5 +1157,194 @@ func TestE4FinalProviderTransitions(t *testing.T) {
 			}
 			check(id, before, false)
 		})
+	}
+}
+
+func TestReviewE4PeerSnapshot(t *testing.T) {
+	e := newRbxEnv(t, nil)
+	var before, after uiSettings
+	tidalGet(t, e.base, "/v1/enginex/ui", 200, &before)
+	if !slices.Contains(before.LoggedIn, "rekordbox") {
+		t.Fatal("fixture missing peer")
+	}
+	if err := os.WriteFile(filepath.Join(e.s.cfg.StateDir, "prolink.json"), []byte("{\"devices\":[]}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tidalGet(t, e.base, "/v1/enginex/ui", 200, &after)
+	if slices.Contains(after.LoggedIn, "rekordbox") {
+		t.Fatal("fixture peer still visible")
+	}
+	t.Logf("same epoch=%v, peer present=true then false, revisions %d and %d", before.Epoch == after.Epoch, before.Rev, after.Rev)
+	if before.Epoch == after.Epoch && after.Rev <= before.Rev {
+		t.Fatal("out-of-order replies can restore offline peer at same revision")
+	}
+}
+
+func TestE4PeerSteadyStateNoBumpNoDiskWrite(t *testing.T) {
+	e := newRbxEnv(t, nil)
+	revFile := filepath.Join(e.s.cfg.UIDir, "ui.rev")
+	if _, err := os.Stat(revFile); !os.IsNotExist(err) {
+		t.Fatalf("expected no ui.rev before any committed bump, got err=%v", err)
+	}
+	var first uiSettings
+	tidalGet(t, e.base, "/v1/enginex/ui", 200, &first)
+	if !slices.Contains(first.Sources, "rekordbox") || !slices.Contains(first.LoggedIn, "rekordbox") {
+		t.Fatalf("expected initial rekordbox peer, got sources=%v loggedIn=%v", first.Sources, first.LoggedIn)
+	}
+	for i := 0; i < 10; i++ {
+		var cur uiSettings
+		tidalGet(t, e.base, "/v1/enginex/ui", 200, &cur)
+		if cur.Rev != first.Rev || cur.Epoch != first.Epoch {
+			t.Fatalf("steady-state poll %d bumped rev/epoch: got (%d,%q) want (%d,%q)", i, cur.Rev, cur.Epoch, first.Rev, first.Epoch)
+		}
+	}
+	if _, err := os.Stat(revFile); !os.IsNotExist(err) {
+		t.Fatalf("steady-state polls wrote ui.rev on disk, err=%v", err)
+	}
+
+	// Disconnect peer -> single atomic rev bump + single ui.rev persistence.
+	if err := os.WriteFile(filepath.Join(e.s.cfg.StateDir, "prolink.json"), []byte(`{"devices":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var offline uiSettings
+	tidalGet(t, e.base, "/v1/enginex/ui", 200, &offline)
+	if slices.Contains(offline.Sources, "rekordbox") || slices.Contains(offline.LoggedIn, "rekordbox") {
+		t.Fatalf("peer still visible after disconnect: sources=%v loggedIn=%v", offline.Sources, offline.LoggedIn)
+	}
+	if offline.Epoch != first.Epoch || offline.Rev != first.Rev+1 {
+		t.Fatalf("expected single rev bump on peer disconnect: (%d,%q) -> (%d,%q)", first.Rev, first.Epoch, offline.Rev, offline.Epoch)
+	}
+	rawRev, err := os.ReadFile(revFile)
+	if err != nil || strings.TrimSpace(string(rawRev)) != strconv.FormatInt(offline.Rev, 10) {
+		t.Fatalf("ui.rev mismatch after disconnect: raw=%q err=%v want=%d", string(rawRev), err, offline.Rev)
+	}
+	infoBefore, err := os.Stat(revFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(15 * time.Millisecond)
+	for i := 0; i < 10; i++ {
+		var cur uiSettings
+		tidalGet(t, e.base, "/v1/enginex/ui", 200, &cur)
+		if cur.Rev != offline.Rev || cur.Epoch != offline.Epoch {
+			t.Fatalf("offline steady-state poll %d bumped rev/epoch: got (%d,%q) want (%d,%q)", i, cur.Rev, cur.Epoch, offline.Rev, offline.Epoch)
+		}
+	}
+	infoAfter, err := os.Stat(revFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !infoAfter.ModTime().Equal(infoBefore.ModTime()) {
+		t.Fatalf("offline steady-state polls rewrote ui.rev: mtime %v -> %v", infoBefore.ModTime(), infoAfter.ModTime())
+	}
+
+	// Reconnect peer -> another single rev bump.
+	snap, _ := json.Marshal(prolink.Snapshot{Devices: []prolink.Device{{Name: "rekordbox", Number: 17, Address: "127.0.0.1", PacketType: 0x29, LastSeen: time.Now()}}})
+	if err := os.WriteFile(filepath.Join(e.s.cfg.StateDir, "prolink.json"), snap, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var online uiSettings
+	tidalGet(t, e.base, "/v1/enginex/ui", 200, &online)
+	if !slices.Contains(online.Sources, "rekordbox") || !slices.Contains(online.LoggedIn, "rekordbox") {
+		t.Fatalf("peer missing after reconnect: sources=%v loggedIn=%v", online.Sources, online.LoggedIn)
+	}
+	if online.Epoch != offline.Epoch || online.Rev != offline.Rev+1 {
+		t.Fatalf("expected single rev bump on peer reconnect: (%d,%q) -> (%d,%q)", offline.Rev, offline.Epoch, online.Rev, online.Epoch)
+	}
+}
+
+func TestE4ConcurrentPeerDisconnectRace(t *testing.T) {
+	e := newRbxEnv(t, nil)
+	prolinkPath := filepath.Join(e.s.cfg.StateDir, "prolink.json")
+	writeAtomic := func(data []byte) error {
+		tmp := prolinkPath + ".tmp"
+		if err := os.WriteFile(tmp, data, 0o600); err != nil {
+			return err
+		}
+		return os.Rename(tmp, prolinkPath)
+	}
+	var mu sync.Mutex
+	seen := map[int64]bool{}
+	var maxPresentRev int64
+	errCh := make(chan string, 32)
+	stop := make(chan struct{})
+	var readers sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			client := &http.Client{Timeout: 5 * time.Second}
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				resp, err := client.Get(e.base + "/v1/enginex/ui")
+				if err != nil {
+					errCh <- fmt.Sprintf("GET failed: %v", err)
+					return
+				}
+				hdrRev, _ := strconv.ParseInt(resp.Header.Get("X-UI-Rev"), 10, 64)
+				hdrEp := resp.Header.Get("X-UI-Epoch")
+				var ui uiSettings
+				decErr := json.NewDecoder(resp.Body).Decode(&ui)
+				resp.Body.Close()
+				if resp.StatusCode != http.StatusOK || decErr != nil {
+					errCh <- fmt.Sprintf("bad reply: status=%d err=%v", resp.StatusCode, decErr)
+					return
+				}
+				if ui.Rev <= 0 || ui.Rev != hdrRev || ui.Epoch == "" || ui.Epoch != hdrEp {
+					errCh <- fmt.Sprintf("header/body mismatch: body=(%d,%q) hdr=(%d,%q)", ui.Rev, ui.Epoch, hdrRev, hdrEp)
+					return
+				}
+				inSrc := slices.Contains(ui.Sources, "rekordbox")
+				inLog := slices.Contains(ui.LoggedIn, "rekordbox")
+				if inSrc != inLog {
+					errCh <- fmt.Sprintf("sources/loggedIn disagree on rekordbox at rev=%d: src=%v log=%v", ui.Rev, inSrc, inLog)
+					return
+				}
+				mu.Lock()
+				if prev, ok := seen[ui.Rev]; ok && prev != inLog {
+					mu.Unlock()
+					errCh <- fmt.Sprintf("same rev=%d emitted both peer=%v and peer=%v", ui.Rev, prev, inLog)
+					return
+				}
+				seen[ui.Rev] = inLog
+				if inLog && ui.Rev > maxPresentRev {
+					maxPresentRev = ui.Rev
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+
+	for cycle := 0; cycle < 12; cycle++ {
+		if err := writeAtomic([]byte(`{"devices":[]}`)); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(5 * time.Millisecond)
+		if cycle < 11 {
+			snap, _ := json.Marshal(prolink.Snapshot{Devices: []prolink.Device{{Name: "rekordbox", Number: 17, Address: "127.0.0.1", PacketType: 0x29, LastSeen: time.Now()}}})
+			if err := writeAtomic(snap); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	time.Sleep(20 * time.Millisecond)
+	close(stop)
+	readers.Wait()
+	close(errCh)
+	for msg := range errCh {
+		t.Fatal(msg)
+	}
+	var final uiSettings
+	tidalGet(t, e.base, "/v1/enginex/ui", 200, &final)
+	if slices.Contains(final.Sources, "rekordbox") || slices.Contains(final.LoggedIn, "rekordbox") {
+		t.Fatalf("peer still visible after final disconnect: sources=%v loggedIn=%v", final.Sources, final.LoggedIn)
+	}
+	if maxPresentRev > 0 && final.Rev <= maxPresentRev {
+		t.Fatalf("final offline rev=%d did not strictly exceed max present rev=%d", final.Rev, maxPresentRev)
 	}
 }

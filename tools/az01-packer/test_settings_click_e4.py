@@ -643,7 +643,7 @@ Date.now = () => now;
 globalThis.root = globalThis;
 Object.assign(root, {
     scClientId: 'qml-r2', scUiWriteSeq: 0, scBtWriteSeq: 0, scTunnelWriteSeq: 0,
-    scUiAppliedSeq: 0, scUiRev: 0, scUiEpoch: '', scRetiredEpochs: {}, scUiLowPollCount: 0, scUiLowPollLast: 0,
+    scUiAppliedSeq: 0, scUiRev: 0, scUiEpoch: '', scUiEpochGen: 0, scUiPollEpochGen: 0, scRetiredEpochs: {}, scUiLowPollCount: 0, scUiLowPollLast: 0,
     scLoginReqGen: 0, scPendingTap: '', scScopeNeedRefresh: false,
     scUiWriteGen: 0, scUiPollGen: 0, scUiPending: 0, scUiQueue: [], scUiSending: false,
     scUiSendingAt: 0, scUiSendToken: 0, scUiSendXhr: null, scUiSendingQuery: '', scUiHadError: false, scRestartPending: false,
@@ -1988,7 +1988,7 @@ assert.deepEqual([scopePosts().length, scScope, loginPosts().length], [Number(la
     def test_r16_epoch_restart_strict_rev_stale_callbacks_and_parked_tap(self):
         """Permanent regression suite for all R15 client findings (BLOCK 2 + FIX 3/4/5) across 5.0.4 and 5.3.0."""
         main = self.bp.SERVICES_MAIN
-        for prop in ("property string scUiEpoch: \"\"", "property var scRetiredEpochs: ({})"):
+        for prop in ("property string scUiEpoch: \"\"", "property int scUiEpochGen: 0", "property int scUiPollEpochGen: 0", "property var scRetiredEpochs: ({})"):
             self.assertIn(prop, main)
         actual_apply = extract_function(main, "scApply")
         sources_line = next(ln.strip() for ln in actual_apply.splitlines() if "scSources = v.sources" in ln)
@@ -2016,6 +2016,113 @@ const loginPosts = () => reqs.filter(r => r.method === 'POST' && r.url.includes(
 const sourcePosts = () => reqs.filter(r => r.method === 'POST' && r.url.includes('?source_spotify='));
 """
             )
+            with self.subTest(firmware=firmware, case="unseen-pre-restart"):
+                run_node(harness + """
+scCall('',()=>{});
+const old=reqs.at(-1);
+scCall('');
+scUiPoll.finish({scope:'tidal',sources:['tidal'],loggedIn:[],rev:1,epoch:'E2'},'fresh');
+old.finish({scope:'tidal',sources:['tidal','spotify'],loggedIn:['spotify'],rev:10,epoch:'E1'},'old');
+now+=3000;
+scCall('');
+scUiPoll.finish({scope:'tidal',sources:['tidal'],loggedIn:[],rev:2,epoch:'E2'},'fresh2');
+assert.deepEqual([scUiEpoch, !!scRetiredEpochs.E2, scSources.includes('spotify')], ['E2',false,false], 'older unseen response retired the live process epoch');
+""")
+            with self.subTest(firmware=firmware, case="unseen-pre-restart-reverse-order-and-all-paths"):
+                run_node(harness + """
+// 1. Reverse-order control: E1 arrives first -> scUiEpoch='E1', then late E2 dispatched at gen=0
+//    must be treated as ambiguous (not retiring E1 or mutating digest/rev) and trigger a confirming
+//    full GET at the current scUiEpochGen that cleanly converges to E2.
+scCall('', () => {});
+const lateE2 = reqs.at(-1);
+scCall('');
+scUiPoll.finish({scope: 'tidal', sources: ['tidal', 'spotify'], loggedIn: ['spotify'], rev: 10, epoch: 'E1'}, 'e1-dig');
+assert.deepEqual([scUiEpoch, scUiRev, scUiDigest, scSources.includes('spotify')], ['E1', 10, 'e1-dig', true]);
+const beforeConfirm = reqs.length;
+lateE2.finish({scope: 'tidal', sources: ['tidal'], loggedIn: [], rev: 1, epoch: 'E2'}, 'e2-dig');
+assert.deepEqual([scUiEpoch, scUiRev, scUiDigest, !!scRetiredEpochs.E1, scSources.includes('spotify')], ['E1', 10, 'e1-dig', false, true], 'ambiguous late reply must not mutate state or digest');
+assert.equal(reqs.length, beforeConfirm + 1, 'ambiguous reply must dispatch confirming full GET');
+const confirm = reqs.at(-1);
+assert.equal(confirm.method, 'GET');
+confirm.finish({scope: 'tidal', sources: ['tidal'], loggedIn: [], rev: 1, epoch: 'E2'}, 'e2-dig');
+assert.deepEqual([scUiEpoch, scUiRev, !!scRetiredEpochs.E1, scSources.includes('spotify')], ['E2', 1, true, false], 'confirming GET must converge to live E2 and retire E1');
+
+// 2. Ambiguous scUiPoll path: poll dispatched at epoch='', explicit GET establishes E2, delayed poll returns E1.
+scUiRev = 0; scUiEpoch = ''; scRetiredEpochs = {}; scUiDigest = ''; scSources = ['tidal']; scLoggedIn = [];
+scCall('');
+const oldPoll = scUiPoll;
+scCall('', () => {});
+reqs.at(-1).finish({scope: 'tidal', sources: ['tidal'], loggedIn: [], rev: 1, epoch: 'E2'}, 'e2-poll-dig');
+assert.deepEqual([scUiEpoch, scUiRev, scUiDigest], ['E2', 1, 'e2-poll-dig']);
+const beforePollConfirm = reqs.length;
+oldPoll.finish({scope: 'tidal', sources: ['tidal', 'spotify'], loggedIn: ['spotify'], rev: 10, epoch: 'E1'}, 'e1-poll-dig');
+assert.deepEqual([scUiEpoch, scUiRev, scUiDigest, !!scRetiredEpochs.E2, scSources.includes('spotify')], ['E2', 1, 'e2-poll-dig', false, false], 'ambiguous poll must not retire E2 or touch digest');
+assert.equal(reqs.length, beforePollConfirm + 1);
+reqs.at(-1).finish({scope: 'tidal', sources: ['tidal'], loggedIn: [], rev: 2, epoch: 'E2'}, 'e2-poll-dig2');
+assert.deepEqual([scUiEpoch, scUiRev, !!scRetiredEpochs.E2, scSources.includes('spotify')], ['E2', 2, false, false]);
+
+// 3. Ambiguous scUiFlush POST ACK path: POST dispatched at epoch='', login POST establishes E2, delayed POST ACK returns E1.
+scUiRev = 0; scUiEpoch = ''; scRetiredEpochs = {}; scUiDigest = 'keep-ack-dig'; scSources = ['tidal']; scLoggedIn = [];
+let flushDoneCalls = 0;
+scCall('autoGain=1', () => { flushDoneCalls++; });
+const oldPost = reqs.at(-1);
+scLoginBegin('spotify');
+loginPosts().at(-1).finish({status: 'waiting', target: '/m/spotify', rev: 1, epoch: 'E2'}, '');
+assert.deepEqual([scUiEpoch, scUiRev, scUiDigest], ['E2', 1, 'keep-ack-dig']);
+const beforeAckConfirm = reqs.length;
+oldPost.finish({scope: 'tidal', sources: ['tidal', 'spotify'], loggedIn: ['spotify'], autoGain: true, rev: 10, epoch: 'E1'}, 'e1-ack-dig');
+assert.equal(flushDoneCalls, 0, 'ambiguous POST ACK must not invoke item.done');
+assert.deepEqual([scUiEpoch, scUiRev, scUiDigest, !!scRetiredEpochs.E2, scSources.includes('spotify')], ['E2', 1, 'keep-ack-dig', false, false], 'ambiguous POST ACK must not retire E2 or touch digest');
+assert.equal(reqs.length, beforeAckConfirm + 1);
+reqs.at(-1).finish({scope: 'tidal', sources: ['tidal'], loggedIn: [], rev: 2, epoch: 'E2'}, 'e2-ack-dig2');
+assert.deepEqual([scUiEpoch, scUiRev, !!scRetiredEpochs.E2, scSources.includes('spotify')], ['E2', 2, false, false]);
+scLogin = '';
+
+// 4. Ambiguous login POST & GET paths: login request dispatched at epoch='', poll establishes E2
+//    (keeping Spotify enabled & signed-out so scLogin stays open), delayed login returns E1.
+for (const method of ['POST', 'GET']) {
+    scUiRev = 0; scUiEpoch = ''; scRetiredEpochs = {}; scUiDigest = ''; scSources = ['tidal', 'spotify']; scLoggedIn = [];
+    scLogin = ''; scLoginStatus = ''; scLoginSerial = 0;
+    let loginGetCalls = 0;
+    let oldLogin;
+    if (method === 'POST') {
+        scLoginBegin('spotify');
+        oldLogin = loginPosts().at(-1);
+    } else {
+        scLogin = 'spotify'; scLoginStatus = 'waiting';
+        scLoginRequest('GET', 'spotify', () => { loginGetCalls++; });
+        oldLogin = reqs.at(-1);
+    }
+    now += 3000;
+    scCall('');
+    scUiPoll.finish({scope: 'tidal', sources: ['tidal', 'spotify'], loggedIn: [], rev: 1, epoch: 'E2'}, 'e2-login-dig');
+    const snap = [scUiEpoch, scUiRev, scUiDigest, scLoginStatus, scLoginSerial, !!scRetiredEpochs.E2];
+    const beforeLoginConfirm = reqs.length;
+    oldLogin.finish({status: 'done', target: '/m/spotify', rev: 10, epoch: 'E1'}, '');
+    assert.equal(loginGetCalls, 0);
+    assert.deepEqual([scUiEpoch, scUiRev, scUiDigest, scLoginStatus, scLoginSerial, !!scRetiredEpochs.E2], snap, 'ambiguous login ' + method + ' must not mutate dialog or retire E2');
+    assert.equal(reqs.length, beforeLoginConfirm + 1);
+    reqs.at(-1).finish({scope: 'tidal', sources: ['tidal'], loggedIn: [], rev: 2, epoch: 'E2'}, 'e2-login-dig2');
+    assert.deepEqual([scUiEpoch, scUiRev, !!scRetiredEpochs.E2, scSources.includes('spotify')], ['E2', 2, false, false]);
+    scLogin = '';
+}
+
+// 5. Double restart (E1 -> jumped to E3, then unseen intermediate E2 dispatched at E1's gen arrives late).
+scUiRev = 0; scUiEpoch = ''; scRetiredEpochs = {}; scUiDigest = ''; scSources = ['tidal', 'spotify']; scLoggedIn = ['spotify'];
+now += 3000;
+scCall('');
+scUiPoll.finish({scope: 'tidal', sources: ['tidal', 'spotify'], loggedIn: ['spotify'], rev: 5, epoch: 'E1'}, 'e1-d');
+scCall('', () => {});
+const unseenE2 = reqs.at(-1);
+now += 3000;
+scCall('');
+scUiPoll.finish({scope: 'tidal', sources: ['tidal'], loggedIn: [], rev: 1, epoch: 'E3'}, 'e3-d');
+assert.deepEqual([scUiEpoch, !!scRetiredEpochs.E1, scSources.includes('spotify')], ['E3', true, false]);
+unseenE2.finish({scope: 'tidal', sources: ['tidal', 'spotify'], loggedIn: ['spotify'], rev: 8, epoch: 'E2'}, 'e2-d');
+assert.deepEqual([scUiEpoch, !!scRetiredEpochs.E3, scSources.includes('spotify')], ['E3', false, false], 'unseen intermediate epoch must not retire E3');
+reqs.at(-1).finish({scope: 'tidal', sources: ['tidal'], loggedIn: [], rev: 2, epoch: 'E3'}, 'e3-d2');
+assert.deepEqual([scUiEpoch, scUiRev, !!scRetiredEpochs.E3, scSources.includes('spotify')], ['E3', 2, false, false]);
+""")
             with self.subTest(firmware=firmware, case="block2-epoch-restart-and-retired-inflight"):
                 run_node(harness + """
 // Server starts on epoch E1 at rev 10 with Spotify enabled & logged in.
@@ -2492,6 +2599,28 @@ function exercise(group,args){
   assert.ok(!scSources.includes('spotify'),'retired epoch reply must be dropped');
   return;
  }
+ if(group==='A.unseenEpoch'){
+  // b===false: E2 arrives first, delayed unseen E1 arrives late -> must stay on E2 without retiring E2.
+  // b===true:  E1 arrives first, delayed unseen E2 arrives late -> ambiguous, confirming GET converges to E2.
+  const firstEp=b?'E1':'E2', firstBody=b?basic:off, firstRev=b?10:1;
+  const lateEp=b?'E2':'E1', lateBody=b?off:basic, lateRev=b?1:10;
+  let delayed, cbCalls=0;
+  if(a==='get'){scCall('',()=>{cbCalls++;});delayed=reqs.at(-1);finish(read('poll'),firstBody,firstRev,200,'d-first',firstEp);}
+  else if(a==='poll'){delayed=read('poll');scCall('',()=>{});finish(reqs.at(-1),firstBody,firstRev,200,'d-first',firstEp);}
+  else if(a==='ack'){scCall('autoGain=1',()=>{cbCalls++;});delayed=reqs.at(-1);scLoginBegin('spotify');finish(loginPosts('spotify').at(-1),{status:'waiting',target:'/m/spotify'},firstRev,200,'',firstEp);scLogin='';}
+  else {scLoginBegin('spotify');delayed=loginPosts('spotify').at(-1);finish(read('poll'),out,firstRev,200,'d-first',firstEp);}
+  const beforeReqs=reqs.length, beforeDig=scUiDigest;
+  finish(delayed,a==='login'?{status:'done',target:'/m/spotify'}:lateBody,lateRev,200,'d-late',lateEp);
+  assert.equal(cbCalls,0);
+  assert.equal(scUiEpoch,firstEp,'ambiguous reply changed scUiEpoch');
+  assert.equal(!!scRetiredEpochs[firstEp],false,'ambiguous reply retired current epoch');
+  assert.equal(scUiDigest,beforeDig,'ambiguous reply clobbered scUiDigest');
+  assert.equal(reqs.length,beforeReqs+1,'ambiguous reply did not dispatch confirming GET');
+  finish(reqs.at(-1),off,2,200,'d-live','E2');
+  assert.deepEqual([scUiEpoch,!!scRetiredEpochs.E2,scSources.includes('spotify')],['E2',false,false]);
+  if(b)assert.equal(!!scRetiredEpochs.E1,true,'confirming GET did not retire old epoch E1');
+  return;
+ }
  if(group==='A.headerMismatch'){
   init(basic,'E1');
   const x=read(a);
@@ -2546,14 +2675,15 @@ function exercise(group,args){
             "A.omitSource": dims(binary),
             "A.restart": [[]],
             "A.epochRestart": dims(binary),
+            "A.unseenEpoch": dims(["get", "poll", "ack", "login"], binary),
             "A.headerMismatch": dims(["get", "poll", "ack"], ["rev", "epoch"]),
             "A.external": dims(["deezer", "applemusic", "tidal", "spotify", "netease"]),
             "A.partialTap": dims(["no-login", "no-sources", "neither", "bad-login", "bad-sources"], binary),
         }
         # 89 R11-R14 + 48 R15 adversarial = 137 per firmware (274 across 5.0.4 & 5.3.0),
-        # plus 8 epoch/header-mismatch = 145 per firmware (290 across both firmwares).
+        # plus 16 epoch/unseen-epoch/header-mismatch = 153 per firmware (306 across both firmwares).
         total_per_fw = sum(len(v) for v in groups.values())
-        self.assertEqual(total_per_fw, 145)
+        self.assertEqual(total_per_fw, 153)
 
         runner = """
 const vm = require('node:vm'), fs = require('node:fs'), p = JSON.parse(fs.readFileSync(0, 'utf8'));
