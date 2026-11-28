@@ -3,6 +3,7 @@ package dbhealer
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -37,10 +38,10 @@ func TestS18TriggerDeadlineReachesDerivedContextsAtOnce(t *testing.T) {
 
 // #336 S18, batch-8 re-check: a resumed ownership check allows the rewrite while the
 // budget is still live, and the real deadline passes before the row is committed. The
-// row is not rewritten, so the checkpoint that led here must survive: it was dropped
-// (and for row 1 the whole cursor was removed), which made the next mount start the
-// ownership scan from nothing again. The next mount resumes from the kept checkpoint and
-// revalidates ownership on the live mount before it rewrites.
+// row is not rewritten, so its checkpoint must survive: it was dropped (and for row 1 the
+// whole cursor was removed), which made the next mount start the ownership scan from
+// nothing again. The finished scan is saved instead, as an interrupted one is. The next
+// mount resumes from it and revalidates ownership on the live mount before it rewrites.
 func TestS18DeadlineBetweenOwnershipCheckAndCommitKeepsTheCheckpoint(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
@@ -137,8 +138,14 @@ func TestS18DeadlineBetweenOwnershipCheckAndCommitKeepsTheCheckpoint(t *testing.
 				if err != nil {
 					t.Fatalf("mount 2 dropped the saved cursor: %v", err)
 				}
-				if !bytes.Equal(after, checkpoint) {
-					t.Fatalf("mount 2 changed the saved checkpoint although nothing was committed:\n before %q\n after  %q", checkpoint, after)
+				// Nothing was committed, so the cursor has not moved; the checkpoint is
+				// still this row's, and it is the finished scan: the tail row 6000,
+				// which only mount 2 reached, is inside its bounds.
+				lastID := bytes.Fields(checkpoint)[1]
+				for _, want := range []string{string(lastID) + " ", fmt.Sprintf("owner_track=%d ", tc.candidate), "owner_local_max=6000"} {
+					if !bytes.Contains(after, []byte(want)) {
+						t.Fatalf("mount 2 lost the checkpoint of the row it could not commit (no %q):\n before %q\n after  %q", want, checkpoint, after)
+					}
 				}
 			}
 

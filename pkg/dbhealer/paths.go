@@ -887,7 +887,9 @@ func (idx *pathOwnershipIndex) checkOtherAgainstCandidate(
 // missing Track row with a distinct NFC spelling.
 //
 // When interrupted by ctx during a paged scan, it returns non-nil progress so
-// the caller can persist the checkpoint and resume on the next mount.
+// the caller can persist the checkpoint and resume on the next mount. A paged
+// scan that allows the claim returns its finished progress as well, for the
+// caller whose commit is then cut off by the deadline.
 func (idx *pathOwnershipIndex) canClaim(
 	ctx context.Context,
 	row trackPathRow,
@@ -1296,7 +1298,9 @@ func (idx *pathOwnershipIndex) canClaim(
 	if candID.ok {
 		idx.claimedByFile[candID] = row.id
 	}
-	return true, nil, nil
+	// The finished scan is handed back too: a caller whose commit then does not happen
+	// saves it, as it saves the progress of an interrupted scan.
+	return true, makeProg(afterID), nil
 }
 
 func (idx *pathOwnershipIndex) markConflicted(resolvedRel string, candID fileIdentity) {
@@ -1680,12 +1684,16 @@ func runTrackPathSweep(
 						}
 						if uncommID > 0 {
 							// The deadline passed between the ownership check and the
-							// commit, so the row is not rewritten and nothing changed:
-							// the cursor and the checkpoint that led here stay exactly as
-							// they were. The next mount resumes from that checkpoint and
+							// commit, so the row is not rewritten. Its checkpoint must
+							// not be lost with it: the finished scan is saved (or, without
+							// one, the checkpoint this mount resumed from) and the cursor
+							// does not advance. The next mount resumes there and
 							// revalidates ownership on the live mount again before it
 							// rewrites anything (#336 S18).
-							return countFallback(lastSafeID), lastSafeID, resumedFrom, false, nil
+							if prog == nil {
+								prog = resumedFrom
+							}
+							return countFallback(lastSafeID), lastSafeID, prog, false, nil
 						}
 					}
 					lastSafeID = sr.id
