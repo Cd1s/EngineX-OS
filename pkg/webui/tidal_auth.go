@@ -68,37 +68,102 @@ func refreshGrantDigest(refreshToken string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func isSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func syncDir(dir string) error {
+	df, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	syncErr := df.Sync()
+	closeErr := df.Close()
+	if syncErr != nil {
+		return syncErr
+	}
+	return closeErr
+}
+
 // Caller holds authMu.
 func (g *tidalGateway) clearUncertainLocked() {
 	g.uncertainGrant = ""
 	if p := g.uncertainPath(); p != "" {
-		_ = os.Remove(p)
+		if err := os.Remove(p); err == nil {
+			_ = syncDir(filepath.Dir(p))
+		}
 	}
 }
 
-// markRefreshUncertain persists that this specific rotating refresh grant had an
-// ambiguous/lost outcome so subsequent requests suppress automatic resubmission
-// without modifying tidal-auth.json.
-func (g *tidalGateway) markRefreshUncertain(refreshToken string) {
+// clearUncertainIfGrant removes the uncertain/in-flight marker only when it
+// still names refreshToken's credential generation.
+func (g *tidalGateway) clearUncertainIfGrant(refreshToken string) {
 	digest := refreshGrantDigest(refreshToken)
 	if digest == "" {
 		return
 	}
 	g.authMu.Lock()
 	defer g.authMu.Unlock()
-	g.uncertainGrant = digest
+	if g.uncertainGrant == digest {
+		g.uncertainGrant = ""
+	}
 	p := g.uncertainPath()
 	if p == "" {
 		return
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
-		return
-	}
-	f, err := os.CreateTemp(filepath.Dir(p), ".tidal-refresh-uncertain-*")
+	b, err := os.ReadFile(p)
 	if err != nil {
 		return
 	}
-	defer os.Remove(f.Name())
+	if strings.TrimSpace(string(b)) == digest {
+		if err := os.Remove(p); err == nil {
+			_ = syncDir(filepath.Dir(p))
+		}
+	}
+}
+
+// markRefreshUncertain durably persists (temp write + fsync + rename + dir fsync)
+// that this specific rotating refresh grant is in-flight or had an uncertain
+// outcome so subsequent requests (including after a mid-refresh crash or SIGKILL)
+// suppress automatic resubmission without modifying tidal-auth.json. Callers must
+// fail closed and avoid sending the grant upstream when this returns an error.
+func (g *tidalGateway) markRefreshUncertain(refreshToken string) error {
+	digest := refreshGrantDigest(refreshToken)
+	if digest == "" {
+		return errors.New("invalid TIDAL refresh token")
+	}
+	g.authMu.Lock()
+	defer g.authMu.Unlock()
+	p := g.uncertainPath()
+	if p == "" {
+		return errors.New("TIDAL state directory unavailable")
+	}
+	if g.persistUncertain != nil {
+		if err := g.persistUncertain(p, digest); err != nil {
+			return err
+		}
+		g.uncertainGrant = digest
+		return nil
+	}
+	dir := filepath.Dir(p)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".tidal-refresh-uncertain-*")
+	if err != nil {
+		return err
+	}
+	tmpName := f.Name()
+	defer os.Remove(tmpName)
 	if _, err = f.WriteString(digest + "\n"); err == nil {
 		err = f.Sync()
 	}
@@ -106,9 +171,19 @@ func (g *tidalGateway) markRefreshUncertain(refreshToken string) {
 		err = closeErr
 	}
 	if err != nil {
-		return
+		return err
 	}
-	_ = os.Rename(f.Name(), p)
+	if err := os.Rename(tmpName, p); err != nil {
+		return err
+	}
+	if err := syncDir(dir); err != nil {
+		if rmErr := os.Remove(p); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			g.uncertainGrant = digest
+		}
+		return err
+	}
+	g.uncertainGrant = digest
+	return nil
 }
 
 func (g *tidalGateway) isRefreshUncertain(refreshToken string) bool {
@@ -123,27 +198,35 @@ func (g *tidalGateway) isRefreshUncertain(refreshToken string) bool {
 	}
 	p := g.uncertainPath()
 	if p == "" {
-		return false
+		return true
 	}
 	b, err := os.ReadFile(p)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) && g.uncertainGrant != "" && g.uncertainGrant != want {
-			g.uncertainGrant = ""
+		if errors.Is(err, os.ErrNotExist) {
+			if g.uncertainGrant != "" && g.uncertainGrant != want {
+				g.uncertainGrant = ""
+			}
+			return false
 		}
-		return false
+		// Unreadable or non-regular marker path: fail closed.
+		return true
 	}
 	disk := strings.TrimSpace(string(b))
 	if disk == want {
 		g.uncertainGrant = disk
 		return true
 	}
-	if disk != "" {
+	if isSHA256Hex(disk) {
 		// Active grant generation changed (e.g. external replacement with a fresh
 		// refresh token); drop the stale uncertain marker.
 		g.uncertainGrant = ""
-		_ = os.Remove(p)
+		if err := os.Remove(p); err == nil {
+			_ = syncDir(filepath.Dir(p))
+		}
+		return false
 	}
-	return false
+	// Existing marker file is empty or corrupt: fail closed.
+	return true
 }
 
 // Caller holds authMu. Reuse the cached snapshot while tidal-auth.json is
@@ -234,9 +317,13 @@ func (g *tidalGateway) clearRealAuth() error {
 		}
 		return err
 	}
-	err := os.Remove(g.authPath())
+	p := g.authPath()
+	err := os.Remove(p)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	if err == nil {
+		_ = syncDir(filepath.Dir(p))
 	}
 	g.authCache = tidalAuth{}
 	g.authInfo = nil
@@ -252,9 +339,13 @@ func (g *tidalGateway) clearRealAuthIfRefresh(refresh string) (bool, error) {
 	if state != authStoreLoaded || a.RefreshToken != refresh {
 		return false, nil
 	}
-	err := os.Remove(g.authPath())
+	p := g.authPath()
+	err := os.Remove(p)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, err
+	}
+	if err == nil {
+		_ = syncDir(filepath.Dir(p))
 	}
 	g.authCache = tidalAuth{}
 	g.authInfo = nil
@@ -317,29 +408,35 @@ func (g *tidalGateway) updateRealAuth(in tidalAuth, fillOnly bool) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(p), ".tidal-auth-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if _, err = f.Write(b); err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
+	committed := false
 	if g.s != nil {
-		endMut := g.s.beginUIMutation()
-		err := os.Rename(f.Name(), g.authPath()) // CreateTemp uses 0600, including replacements.
-		endMut(err == nil)
-		return err
+		end := g.s.beginUIMutation()
+		defer func() { end(committed) }()
 	}
-	if err := os.Rename(f.Name(), p); err != nil { // CreateTemp uses 0600, including replacements.
-		return err
+	if g.persistAuth != nil {
+		if err := g.persistAuth(p, b); err != nil {
+			return err
+		}
+	} else {
+		f, err := os.CreateTemp(filepath.Dir(p), ".tidal-auth-*")
+		if err != nil {
+			return err
+		}
+		defer os.Remove(f.Name())
+		if _, err = f.Write(b); err == nil {
+			err = f.Sync()
+		}
+		if closeErr := f.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			return err
+		}
+		if err := os.Rename(f.Name(), p); err != nil { // CreateTemp uses 0600, including replacements.
+			return err
+		}
 	}
+	committed = true
 	if st, statErr := os.Stat(p); statErr == nil {
 		g.authCache = a
 		g.authInfo = st
@@ -348,6 +445,11 @@ func (g *tidalGateway) updateRealAuth(in tidalAuth, fillOnly bool) error {
 		g.authCache = tidalAuth{}
 		g.authInfo = nil
 		g.authLoaded = false
+	}
+	if g.persistAuth == nil {
+		if err := syncDir(filepath.Dir(p)); err != nil {
+			return err
+		}
 	}
 	if !fillOnly {
 		// Explicit save (successful rotation or re-pairing) starts a clean grant generation.
@@ -421,10 +523,6 @@ func isTransientUpstreamStatus(code int) bool {
 		return true
 	}
 	return false
-}
-
-func isAmbiguousRefreshStatus(code int) bool {
-	return code == http.StatusTooManyRequests || code >= http.StatusInternalServerError
 }
 
 func parseOAuthErrorCode(body []byte) string {
@@ -659,6 +757,16 @@ func (g *tidalGateway) refreshRealAuth(ctx context.Context, failedAccessToken st
 	}
 	encoded := form.Encode()
 	endpoint := strings.TrimRight(base, "/") + "/v1/oauth2/token"
+	if _, err := url.Parse(endpoint); err != nil {
+		return tidalAuth{}, fmt.Errorf("invalid TIDAL auth endpoint: %w", errTidalTransient)
+	}
+	// Durably persist the in-flight/uncertain marker BEFORE transmitting the
+	// rotating grant so a mid-refresh crash or SIGKILL cannot replay a consumed
+	// grant on restart. Fail closed if persistence fails.
+	if err := g.markRefreshUncertain(origRefresh); err != nil {
+		log.Print("stream-sync: could not persist TIDAL refresh marker")
+		return tidalAuth{}, fmt.Errorf("could not persist TIDAL refresh marker: %w", errTidalTransient)
+	}
 	client := &http.Client{
 		Timeout:   15 * time.Second,
 		Transport: g.tidalTransport(),
@@ -669,6 +777,8 @@ func (g *tidalGateway) refreshRealAuth(ctx context.Context, failedAccessToken st
 	const maxAttempts = 3
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if attempt > 0 && !sleepContext(ctx, tidalRetryBackoff*time.Duration(attempt)) {
+			// Only reached after prior pre-connect error(s); grant never reached upstream.
+			g.clearUncertainIfGrant(origRefresh)
 			return tidalAuth{}, fmt.Errorf("could not refresh TIDAL login: %w", errTidalTransient)
 		}
 		// Not cancelled with the caller: once TIDAL has the request it rotates the pair and the
@@ -676,7 +786,8 @@ func (g *tidalGateway) refreshRealAuth(ctx context.Context, failedAccessToken st
 		// The client's own timeout still bounds it.
 		req, err := http.NewRequestWithContext(context.WithoutCancel(ctx), http.MethodPost, endpoint, strings.NewReader(encoded))
 		if err != nil {
-			return tidalAuth{}, err
+			g.clearUncertainIfGrant(origRefresh)
+			return tidalAuth{}, fmt.Errorf("could not build TIDAL refresh request: %w", errTidalTransient)
 		}
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		resp, err := client.Do(req)
@@ -685,29 +796,32 @@ func (g *tidalGateway) refreshRealAuth(ctx context.Context, failedAccessToken st
 				if attempt+1 < maxAttempts {
 					continue
 				}
+				// Confirmed pre-connect failure on every attempt: grant never reached upstream.
+				g.clearUncertainIfGrant(origRefresh)
 				return tidalAuth{}, fmt.Errorf("could not refresh TIDAL login: %w", errTidalTransient)
 			}
-			g.markRefreshUncertain(origRefresh)
+			// Ambiguous/post-send transport error: keep the pre-request marker.
 			return tidalAuth{}, fmt.Errorf("could not refresh TIDAL login: %w", errTidalTransient)
 		}
 		oauthErr, saved, tokErr := g.tokenResponse(resp, origRefresh, a.ClientID)
 		resp.Body.Close()
 		if tokErr != nil {
-			if oauthErr != "invalid_grant" {
-				g.markRefreshUncertain(origRefresh)
-			}
+			// Body read error or auth persistence/removal error: keep the pre-request marker.
 			return tidalAuth{}, fmt.Errorf("TIDAL token response error: %w", errTidalTransient)
 		}
 		if resp.StatusCode == http.StatusOK {
 			if !saved {
-				g.markRefreshUncertain(origRefresh)
+				// 200 OK without usable credentials: keep the pre-request marker.
 				return tidalAuth{}, fmt.Errorf("no TIDAL access token: %w", errTidalTransient)
 			}
 			a, state = g.loadRealAuth()
 			if state != authStoreLoaded || isSyntheticTidalToken(a.AccessToken) {
-				g.markRefreshUncertain(origRefresh)
+				if state == authStoreLoaded && a.RefreshToken == origRefresh {
+					_ = g.markRefreshUncertain(origRefresh)
+				}
 				return tidalAuth{}, fmt.Errorf("no TIDAL access token: %w", errTidalTransient)
 			}
+			// Confirmed safe outcome: saveRealAuth persisted the new pair and cleared the marker.
 			return a, nil
 		}
 		// Once a rotating refresh_token request reaches upstream, never replay it
@@ -716,16 +830,20 @@ func (g *tidalGateway) refreshRealAuth(ctx context.Context, failedAccessToken st
 		// invalid_grant and erase the stored credentials.
 		if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized {
 			if oauthErr == "invalid_grant" {
+				// Confirmed revocation on a clean first attempt: tokenResponse cleared
+				// tidal-auth.json and the marker; clear any matching marker if the auth
+				// file was already absent.
+				g.clearUncertainIfGrant(origRefresh)
 				return tidalAuth{}, fmt.Errorf("TIDAL login expired: %w", errTidalAuthInvalid)
 			}
+			// Unconfirmed OAuth error: keep the pre-request marker and credentials.
 			logNonRevocationOAuthError(resp.StatusCode, oauthErr)
 			return tidalAuth{}, fmt.Errorf("TIDAL auth error HTTP %d: %w", resp.StatusCode, errTidalTransient)
 		}
-		if isAmbiguousRefreshStatus(resp.StatusCode) {
-			g.markRefreshUncertain(origRefresh)
-		}
+		// Ambiguous HTTP status (429/5xx/etc.): keep the pre-request marker and credentials.
 		return tidalAuth{}, fmt.Errorf("TIDAL refresh failed with HTTP %d: %w", resp.StatusCode, errTidalTransient)
 	}
+	g.clearUncertainIfGrant(origRefresh)
 	return tidalAuth{}, fmt.Errorf("could not refresh TIDAL login: %w", errTidalTransient)
 }
 

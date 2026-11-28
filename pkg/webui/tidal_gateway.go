@@ -161,24 +161,26 @@ type playlistSearcher interface {
 	SearchPlaylists(context.Context, string) ([]providers.Playlist, error)
 }
 type tidalGateway struct {
-	authMu         sync.Mutex
-	authLoaded     bool
-	authCache      tidalAuth
-	authInfo       os.FileInfo
-	uncertainGrant string
-	refreshMu      sync.Mutex // serializes rotating-token grants, including Engine requests
-	browse         *browseCache
-	searches       *searchCache
-	s              *Server
-	catalog        *providers.Deezer
-	mux            *http.ServeMux
-	mu             sync.Mutex
-	ids            map[string]int64
-	tracks         map[int64]trackRef
-	lists          map[string]playlistRef
-	albums         map[int64]albumRef
-	albumIDs       map[string]int64
-	next           int64
+	authMu           sync.Mutex
+	authLoaded       bool
+	authCache        tidalAuth
+	authInfo         os.FileInfo
+	uncertainGrant   string
+	persistUncertain func(path, digest string) error // nil except in tests injecting marker write failures
+	persistAuth      func(path string, data []byte) error
+	refreshMu        sync.Mutex // serializes rotating-token grants, including Engine requests
+	browse           *browseCache
+	searches         *searchCache
+	s                *Server
+	catalog          *providers.Deezer
+	mux              *http.ServeMux
+	mu               sync.Mutex
+	ids              map[string]int64
+	tracks           map[int64]trackRef
+	lists            map[string]playlistRef
+	albums           map[int64]albumRef
+	albumIDs         map[string]int64
+	next             int64
 	// ceiling is the highest track ID both copies of the ceiling reserve, under mu: no
 	// ID above it is handed out before they say so (gateway_ids.go, #335).
 	ceiling int64
@@ -774,6 +776,22 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 		return
 	}
 	isRefreshGrant := r.Method == http.MethodPost && strings.HasSuffix(clean, "/oauth2/token") && r.Form.Get("grant_type") == "refresh_token"
+	refreshTok := r.Form.Get("refresh_token")
+	var refreshResponseReceived atomic.Bool
+	if isRefreshGrant {
+		if g.isRefreshUncertain(refreshTok) {
+			tidalTemporarilyUnavailable(w)
+			return
+		}
+		// Durably persist the in-flight/uncertain marker BEFORE transmitting the
+		// rotating grant so a mid-refresh crash or SIGKILL cannot replay a consumed
+		// grant on restart. Fail closed if persistence fails.
+		if err := g.markRefreshUncertain(refreshTok); err != nil {
+			log.Print("stream-sync: could not persist TIDAL refresh marker")
+			tidalTemporarilyUnavailable(w)
+			return
+		}
+	}
 	transport := &tidalRetryTransport{base: g.tidalTransport(), backoff: tidalRetryBackoff}
 	proxy := &httputil.ReverseProxy{
 		Transport: transport,
@@ -784,13 +802,13 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			if strings.HasSuffix(clean, "/oauth2/token") {
-				refreshTok := r.Form.Get("refresh_token")
+				if isRefreshGrant {
+					refreshResponseReceived.Store(true)
+				}
 				oauthErr, saved, err := g.tokenResponse(resp, refreshTok, r.Form.Get("client_id"))
 				if err != nil {
 					if isRefreshGrant {
-						if oauthErr != "invalid_grant" {
-							g.markRefreshUncertain(refreshTok)
-						}
+						// Body read error or auth persistence/removal error: keep the marker.
 						return fmt.Errorf("%v: %w", err, errTidalTransient)
 					}
 					return err
@@ -798,27 +816,27 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 				if isRefreshGrant {
 					if resp.StatusCode == http.StatusOK {
 						if !saved {
-							g.markRefreshUncertain(refreshTok)
+							// 200 OK without usable tokens: keep the pre-request marker.
 							return errTidalTransient
 						}
+						// Confirmed safe outcome: saveRealAuth persisted the new pair and cleared the marker.
 						return nil
 					}
 					// For rotating refresh_token grants, only a confirmed invalid_grant
-					// (400/401) indicates session revocation; normalize it to HTTP 401
-					// to match the internal clear-and-401 contract. Any other non-200
-					// reply (429/5xx ambiguity, invalid_client, malformed 400, transient
-					// 401) keeps stored credentials and returns non-logout 503.
+					// (400/401) on a clean first attempt indicates session revocation;
+					// normalize it to HTTP 401 to match the internal clear-and-401
+					// contract. Any other non-200 reply (429/5xx ambiguity, invalid_client,
+					// malformed 400, transient 401) keeps stored credentials, keeps the
+					// pre-request marker, and returns non-logout 503.
 					if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized {
 						if oauthErr == "invalid_grant" {
+							g.clearUncertainIfGrant(refreshTok)
 							resp.StatusCode = http.StatusUnauthorized
 							resp.Status = fmt.Sprintf("%d %s", http.StatusUnauthorized, http.StatusText(http.StatusUnauthorized))
 							return nil
 						}
 						logNonRevocationOAuthError(resp.StatusCode, oauthErr)
 						return errTidalTransient
-					}
-					if isAmbiguousRefreshStatus(resp.StatusCode) {
-						g.markRefreshUncertain(refreshTok)
 					}
 					return errTidalTransient
 				}
@@ -883,8 +901,9 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			if isRefreshGrant && !errors.Is(err, errTidalTransient) && !isSafePreConnectError(err) {
-				g.markRefreshUncertain(r.Form.Get("refresh_token"))
+			if isRefreshGrant && !refreshResponseReceived.Load() && !errors.Is(err, errTidalTransient) && isSafePreConnectError(err) {
+				// Confirmed pre-connect failure on every attempt: grant never reached upstream.
+				g.clearUncertainIfGrant(refreshTok)
 			}
 			if errors.Is(err, errTidalTransient) || isRefreshGrant {
 				tidalTemporarilyUnavailable(w)
