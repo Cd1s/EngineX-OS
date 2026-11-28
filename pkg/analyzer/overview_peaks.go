@@ -2,6 +2,7 @@ package analyzer
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -146,8 +147,12 @@ func ParseOverviewSidecar(data []byte) (raw, compressed []byte, err error) {
 	if err := validateOverviewRaw(raw); err != nil {
 		return nil, nil, err
 	}
-	if _, err := enginedb.QUncompress(compressed, OverviewRawSize+1); err != nil {
+	got, err := enginedb.QUncompress(compressed, OverviewRawSize)
+	if err != nil {
 		return nil, nil, fmt.Errorf("analyzer: invalid compressed overview: %w", err)
+	}
+	if !bytes.Equal(got, raw) {
+		return nil, nil, errors.New("analyzer: compressed overview does not match raw overview")
 	}
 	return raw, compressed, nil
 }

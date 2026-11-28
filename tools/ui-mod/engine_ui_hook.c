@@ -3540,7 +3540,7 @@ __attribute__((constructor)) static void edit_engine(void) {
 #if !defined(__aarch64__)
     install_sqlite_hooks(base, page);
     AZ04_EXEMPT("Batch 2: rekordbox BPM/Key row hooks awaiting AZ04 RE") if (hf_on(HF_GATEWAY)) install_rekordbox_rows(base, page);
-    AZ04_EXEMPT("Batch 2: rekordbox on-demand and Link analysis awaiting AZ04 RE")
+    AZ04_EXEMPT("Batch 2: rekordbox analysis and armhf-only stream overview stored-row fallback awaiting AZ04 RE")
     install_rekordbox_analysis(base, page);
     AZ04_EXEMPT("Batch 3: peer shadow instant analysis awaiting AZ04 RE")
     install_shadow_analysis(base, page);
@@ -4011,66 +4011,9 @@ static int oa_peer_rel_ok(const char *rel) {
     return *name && strcmp(name, ".") && strcmp(name, "..") && !strchr(name, '/');
 }
 
-static int oa_clean_path(const char *in, char *out, size_t cap) {
-    if (!in || in[0] != '/' || cap < 2) return 0;
-    size_t o = 0;
-    const char *p = in;
-    while (*p) {
-        while (*p == '/') p++;
-        if (!*p) break;
-        const char *q = p;
-        while (*q && *q != '/') q++;
-        size_t len = (size_t)(q - p);
-        if (len == 1 && p[0] == '.') {
-            // Skip '.'
-        } else if (len == 2 && p[0] == '.' && p[1] == '.') {
-            while (o > 0 && out[o - 1] != '/') o--;
-            if (o > 0) o--;
-        } else {
-            if (o + 1 + len + 1 > cap) return 0;
-            out[o++] = '/';
-            memcpy(out + o, p, len);
-            o += len;
-        }
-        p = q;
-    }
-    if (o == 0) out[o++] = '/';
-    out[o] = '\0';
-    return 1;
-}
-
 // Resolve symlinks and collapse '.'/'..' even when the leaf (or parent) does not exist yet.
 static int oa_resolve_path(const char *in, char *out, size_t cap) {
-    if (!in || in[0] != '/' || cap < 2) return 0;
-    char rp[PATH_MAX];
-    if (realpath(in, rp)) {
-        size_t n = strlen(rp);
-        if (n + 1 > cap) return 0;
-        memcpy(out, rp, n + 1);
-        return 1;
-    }
-    char clean[PATH_MAX];
-    if (!oa_clean_path(in, clean, sizeof clean)) return 0;
-    if (realpath(clean, rp)) {
-        size_t n = strlen(rp);
-        if (n + 1 > cap) return 0;
-        memcpy(out, rp, n + 1);
-        return 1;
-    }
-    char prefix[PATH_MAX];
-    strcpy(prefix, clean);
-    for (char *slash = strrchr(prefix, '/'); slash && slash > prefix; slash = strrchr(prefix, '/')) {
-        *slash = '\0';
-        if (realpath(prefix, rp)) {
-            const char *suffix = clean + (size_t)(slash - prefix);
-            int n = !strcmp(rp, "/") ? snprintf(out, cap, "%s", suffix) : snprintf(out, cap, "%s%s", rp, suffix);
-            return n > 0 && (size_t)n < cap;
-        }
-    }
-    size_t n = strlen(clean);
-    if (n + 1 > cap) return 0;
-    memcpy(out, clean, n + 1);
-    return 1;
+    return sc_stream_ov_resolve_path(in, out, cap);
 }
 
 static int oa_shadow_perf_in(const char *root, const char *name, off_t size, char *out, size_t cap) {
@@ -4439,28 +4382,15 @@ static void oa_activate_stream_ov(void *sender, const void *meta, int signal, vo
 static void oa_process(void *o, const struct oa_string *path, const uchar *prefs, int overview_size) {
     if (hf_on(HF_RB_BRIDGE) && oa_replay(o, path, prefs)) return;
     int armed = 0;
-    char utf8[PATH_MAX], canon[PATH_MAX], dl_canon[PATH_MAX];
-    const char *rpath = NULL;
-    const char *dl_prefix = sc_stream_ov_downloads;
-    if (path && path->size > 0 && utf16_to_utf8(path->ptr, path->size, utf8, sizeof utf8)) {
-        rpath = oa_resolve_path(utf8, canon, sizeof canon) ? canon : utf8;
-        if (dl_prefix && oa_resolve_path(dl_prefix, dl_canon, sizeof dl_canon)) {
-            size_t dlen = strlen(dl_canon);
-            if (dlen + 1 < sizeof dl_canon && dl_canon[dlen - 1] != '/') {
-                dl_canon[dlen] = '/';
-                dl_canon[dlen + 1] = '\0';
-            }
-            dl_prefix = dl_canon;
-        }
-    }
-    const char *matched_prefix = (rpath && dl_prefix && !strncmp(rpath, dl_prefix, strlen(dl_prefix))) ? dl_prefix :
-                                 (rpath && sc_stream_ov_downloads && !strncmp(rpath, sc_stream_ov_downloads, strlen(sc_stream_ov_downloads))) ?
-                                 sc_stream_ov_downloads : NULL;
-    if (matched_prefix) {
+    char utf8[PATH_MAX], rpath[PATH_MAX];
+    int supported = 0;
+    if (path && path->size > 0 && utf16_to_utf8(path->ptr, path->size, utf8, sizeof utf8) &&
+        sc_stream_ov_match_download(utf8, rpath, sizeof rpath, &supported)) {
         int is_rbx = 0;
 #if !defined(__aarch64__)
         char rbx_perf[PATH_MAX + 8];
-        if (sc_rbx_replay_path(rpath, rbx_perf, sizeof rbx_perf)) is_rbx = 1;
+        if (sc_rbx_replay_path(rpath, rbx_perf, sizeof rbx_perf) ||
+            sc_rbx_replay_path(utf8, rbx_perf, sizeof rbx_perf)) is_rbx = 1;
 #endif
         if (!hf_on(HF_GATEWAY)) {
             oa_log("stream-ov-skip-disabled", rpath, 0);
@@ -4468,7 +4398,7 @@ static void oa_process(void *o, const struct oa_string *path, const uchar *prefs
             oa_log("stream-ov-skip-noslot", rpath, 0);
         } else if (!prefs || prefs[12]) {
             oa_log("stream-ov-skip-rgb", rpath, 0);
-        } else if (!sc_stream_ov_download_key(rpath, matched_prefix)) {
+        } else if (!supported) {
             oa_log("stream-ov-skip-ext", rpath, 0);
         } else if (is_rbx) {
             oa_log("stream-ov-skip-rbx", rpath, 0);
@@ -4485,8 +4415,18 @@ static void oa_process(void *o, const struct oa_string *path, const uchar *prefs
     if (armed) {
         oa_stream_ov_ctx.active = 0;
         if (!oa_stream_ov_ctx.emitted && !oa_stream_ov_ctx.accum.passthrough) {
-            oa_log(__atomic_load_n((uchar *)o + OA_STOP, __ATOMIC_ACQUIRE) ? "stream-ov-stopped" : "stream-ov-empty",
-                   oa_stream_ov_ctx.path, (long)oa_stream_ov_ctx.accum.bins);
+            int stop = __atomic_load_n((uchar *)o + OA_STOP, __ATOMIC_ACQUIRE);
+            if (oa_stream_ov_ctx.accum.bins > 0) {
+                oa_stream_ov_ctx.emitted = 1;
+                size_t out_len = 0;
+                if (sc_stream_ov_accum_finish(&oa_stream_ov_ctx.accum, &out_len))
+                    oa_emit_raw_ov(o, oa_meta, oa_stream_ov_ctx.accum.raw, out_len);
+                oa_log(stop ? "stream-ov-stopped" : "stream-ov-partial",
+                       oa_stream_ov_ctx.path, (long)oa_stream_ov_ctx.accum.bins);
+            } else {
+                oa_log(stop ? "stream-ov-stopped" : "stream-ov-empty",
+                       oa_stream_ov_ctx.path, 0);
+            }
         }
     }
 }
@@ -4901,6 +4841,7 @@ static sqlite_bind_text_fn rbx_bind_text_original;
 static const char *(*rbx_statement_sql)(void *);
 static void *(*rbx_statement_db)(void *);
 static struct sc_rbx_sqlite rbx_sqlite;
+static struct sc_stream_ov_sqlite stream_ov_sqlite;
 static int rbx_bind_installed;
 static int sc_rbs_enabled; // rb-bridge is on: a drive's load goes to the stage fill
 static __thread int analysis_filling;
@@ -4952,14 +4893,16 @@ static void stream_ov_db_log(const char *db_path, long long track, const char *t
     oa_log(tag, detail, 0);
 }
 
+// Stage 3 stored-row fallback (armhf only: 5.3.0 / 5.3.0-sclive4). AZ04 uses Stage 2
+// OfflineAnalyzer swap only and has no Engine bind hook wired to this helper.
 static void stream_ov_fill(void *db, long long track) {
-    struct sc_stream_ov_sqlite q = {rbx_sqlite.exec, rbx_sqlite.filename, rbx_sqlite.db_readonly};
+    if (!stream_ov_sqlite.db_config) return;
     char audio[PATH_MAX] = "";
     analysis_filling = 1;
-    const char *result = sc_stream_ov_fill_track(&q, db, track, audio, sizeof audio);
+    const char *result = sc_stream_ov_fill_track(&stream_ov_sqlite, db, track, audio, sizeof audio);
     analysis_filling = 0;
     if (!result) return;
-    const char *db_path = rbx_sqlite.filename ? rbx_sqlite.filename(db, "main") : "";
+    const char *db_path = stream_ov_sqlite.filename ? stream_ov_sqlite.filename(db, "main") : "";
     stream_ov_db_log(db_path, track, result, audio);
     if (!strcmp(result, "stream-ov-db-swap") || !strcmp(result, "stream-ov-db-err"))
         fprintf(stderr, "engine-ui-hook: stream overview for track %lld: %s\n", track, result);
@@ -5018,7 +4961,7 @@ static int rbx_bind_text(void *stmt, int i, const char *text, int n, void (*dtor
     return rbx_bind_text_original(stmt, i, text, n, dtor);
 }
 
-AZ04_EXEMPT("Batch 2: rekordbox on-demand and Link analysis awaiting AZ04 RE")
+AZ04_EXEMPT("Batch 2: rekordbox analysis and armhf-only stream overview stored-row fallback awaiting AZ04 RE")
 A32_ONLY static void install_rekordbox_analysis(uintptr_t base, size_t page) {
     const int gateway = hf_on(HF_GATEWAY);
     const int shadow = hf_on(HF_FOUR_DECK) && !strcmp(build->name, "5.3.0") && player_board();
@@ -5027,16 +4970,24 @@ A32_ONLY static void install_rekordbox_analysis(uintptr_t base, size_t page) {
     // sqlite3LockAndPrepare, which sqlite3_prepare_v2 (api slot 116) calls with "bl" at +0x1c;
     // sqlite3_db_filename is slot 180 (close_v2 at 179 is "mov r1,#1; b sqlite3Close", as
     // close at 16 is "mov r1,#0; b" to the same; db_readonly at 181 returns flags & 1 or -1).
-    // bind_int64 is slot 5, bind_int slot 4, bind_text slot 10, db_handle 49 and sql 153 ("cmp r0,#0; ldrne r0,
-    // [r0,#n]; bx lr").
+    // bind_int64 is slot 5, bind_int slot 4, bind_text slot 10, db_handle 49, sql 153
+    // ("cmp r0,#0; ldrne r0,[r0,#n]; bx lr"), mutex_enter 131, mutex_leave 133,
+    // db_config 163, and db_mutex 164.
     static const struct { const char *name; uint32_t lock, prepare_v2, close_v2, filename, bind_int64, bind_int, bind_text, db_handle, sql; } sites[] = {
         {"5.3.0", 0x1d55120, 0x1d55634, 0x1d21af4, 0x1cb0d94, 0x1cdfb90, 0x1cdfc28, 0x1cdfa3c, 0x1c9a210, 0x1c9a2a0},
         {"5.3.0-sclive4", 0x1dc19a0, 0x1dc1eb4, 0x1d8e374, 0x1d1d614, 0x1d4c410, 0x1d4c4a8, 0x1d4c2bc, 0x1d06a90, 0x1d06b20},
+    };
+    static const struct { const char *name; uint32_t mutex_enter, mutex_leave, db_config, db_mutex; } ov_sites[] = {
+        {"5.3.0", 0x1c978dc, 0x1c978fc, 0x1ca6440, 0x1c9bc00},
+        {"5.3.0-sclive4", 0x1d0415c, 0x1d0417c, 0x1d12cc0, 0x1d08480},
     };
     static const uint32_t prologue[] = {0xe16d42f4, 0xe1cd60f8}; // strd r4,[sp,#-36]!; strd r6,[sp,#8]
     static const uint32_t bind_prologue[] = {0xe16d41f8, 0xe1a04001}; // strd r4,[sp,#-24]!; mov r4,r1
     static const uint32_t bind_text_prologue[] = {0xe52de004, 0xe24dd014}; // push {lr}; sub sp,sp,#20
     static const uint32_t db_handle[] = {0xe3500000, 0x15900000, 0xe12fff1e}, sql_text[] = {0xe3500000, 0x159000d0, 0xe12fff1e};
+    static const uint32_t db_config_prologue[] = {0xe92d000e, 0xe59f21fc}; // push {r1,r2,r3}; ldr r2,[pc,#508]
+    static const uint32_t db_mutex_body[] = {0xe590000c, 0xe12fff1e}; // ldr r0,[r0,#12]; bx lr
+    static const uint32_t mutex_op_prefix[] = {0xe3500000, 0x0a000003}; // cmp r0,#0; beq +12
     const uint32_t *api = (const void *)(base + build->sqlite_api);
     for (unsigned i = 0; i < sizeof sites / sizeof *sites; i++) {
         if (strcmp(build->name, sites[i].name)) continue;
@@ -5053,6 +5004,21 @@ A32_ONLY static void install_rekordbox_analysis(uintptr_t base, size_t page) {
         rbx_sqlite.exec = sqlite_exec_original;
         rbx_sqlite.filename = (const char *(*)(void *, const char *))(uintptr_t)api[180];
         rbx_sqlite.db_readonly = (int (*)(void *, const char *))(uintptr_t)api[181];
+        memset(&stream_ov_sqlite, 0, sizeof stream_ov_sqlite);
+        if (api[163] == base + ov_sites[i].db_config && api[164] == base + ov_sites[i].db_mutex &&
+            api[131] == base + ov_sites[i].mutex_enter && api[133] == base + ov_sites[i].mutex_leave &&
+            !memcmp((const void *)(uintptr_t)api[163], db_config_prologue, sizeof db_config_prologue) &&
+            !memcmp((const void *)(uintptr_t)api[164], db_mutex_body, sizeof db_mutex_body) &&
+            !memcmp((const void *)(uintptr_t)api[131], mutex_op_prefix, sizeof mutex_op_prefix) &&
+            !memcmp((const void *)(uintptr_t)api[133], mutex_op_prefix, sizeof mutex_op_prefix)) {
+            stream_ov_sqlite.exec = sqlite_exec_original;
+            stream_ov_sqlite.filename = rbx_sqlite.filename;
+            stream_ov_sqlite.db_readonly = rbx_sqlite.db_readonly;
+            stream_ov_sqlite.db_config = (int (*)(void *, int, ...))(uintptr_t)api[163];
+            stream_ov_sqlite.db_mutex = (void *(*)(void *))(uintptr_t)api[164];
+            stream_ov_sqlite.mutex_enter = (void (*)(void *))(uintptr_t)api[131];
+            stream_ov_sqlite.mutex_leave = (void (*)(void *))(uintptr_t)api[133];
+        }
         rbx_statement_db = (void *(*)(void *))(uintptr_t)api[49];
         rbx_statement_sql = (const char *(*)(void *))(uintptr_t)api[153];
         rbx_bind_original = (sqlite_bind_int64_fn)function_trampoline(bind, page);
