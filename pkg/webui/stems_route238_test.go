@@ -147,6 +147,9 @@ func TestConsoleStemsStatusMatchesIssue238(t *testing.T) {
 		"relayHydrated",
 		"relayUrlGen",
 		"relayPwGen",
+		"relayReq",
+		"relayResync",
+		"setLang(v.language,false,true)",
 	} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("pkg/webui/index.html missing %q", want)
