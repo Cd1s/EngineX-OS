@@ -2,7 +2,9 @@ package webui
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -421,6 +423,11 @@ func (s *Server) serverLookup(k serverKind, id string) *providers.SelfHostedProv
 	return nil
 }
 
+const (
+	maxPeerOpaquePlaylists = 4096
+	maxPeerOpaqueTracks    = 16384
+)
+
 type serverConn struct {
 	cfg  providers.NASConfig
 	kind serverKind
@@ -430,6 +437,72 @@ type serverConn struct {
 	// switched off) cancels what is still running.
 	ctx    context.Context
 	cancel context.CancelFunc
+
+	peerIDMu              sync.Mutex
+	peerIDSalt            [16]byte
+	peerPlaylistsByOpaque map[string]string
+	peerPlaylistsToOpaque map[string]string
+	peerPlaylistOrder     []string
+	peerTracksByOpaque    map[string]string
+	peerTracksToOpaque    map[string]string
+	peerTrackOrder        []string
+}
+
+func (c *serverConn) opaquePlaylistID(raw string) string {
+	return c.opaqueID("p-", "pl", raw, &c.peerPlaylistsByOpaque, &c.peerPlaylistsToOpaque, &c.peerPlaylistOrder, maxPeerOpaquePlaylists)
+}
+
+func (c *serverConn) resolvePlaylistID(opaque string) (string, bool) {
+	if !isOpaquePeerPlaylistID(opaque) {
+		return "", false
+	}
+	c.peerIDMu.Lock()
+	defer c.peerIDMu.Unlock()
+	raw, ok := c.peerPlaylistsByOpaque[opaque]
+	return raw, ok
+}
+
+func (c *serverConn) opaqueTrackID(raw string) string {
+	return c.opaqueID("t-", "tr", raw, &c.peerTracksByOpaque, &c.peerTracksToOpaque, &c.peerTrackOrder, maxPeerOpaqueTracks)
+}
+
+func (c *serverConn) resolveTrackID(opaque string) (string, bool) {
+	if !isOpaquePeerTrackID(opaque) {
+		return "", false
+	}
+	c.peerIDMu.Lock()
+	defer c.peerIDMu.Unlock()
+	raw, ok := c.peerTracksByOpaque[opaque]
+	return raw, ok
+}
+
+func (c *serverConn) opaqueID(prefix, domain, raw string, byOpaque, toOpaque *map[string]string, order *[]string, limit int) string {
+	c.peerIDMu.Lock()
+	defer c.peerIDMu.Unlock()
+	if *byOpaque == nil {
+		*byOpaque = make(map[string]string)
+		*toOpaque = make(map[string]string)
+	}
+	if op, ok := (*toOpaque)[raw]; ok {
+		return op
+	}
+	mac := hmac.New(sha256.New, c.peerIDSalt[:])
+	mac.Write([]byte(domain))
+	mac.Write([]byte{0})
+	mac.Write([]byte(raw))
+	op := prefix + hex.EncodeToString(mac.Sum(nil)[:16])
+	for len(*order) >= limit {
+		oldest := (*order)[0]
+		*order = (*order)[1:]
+		if oldRaw, ok := (*byOpaque)[oldest]; ok {
+			delete(*toOpaque, oldRaw)
+			delete(*byOpaque, oldest)
+		}
+	}
+	(*byOpaque)[op] = raw
+	(*toOpaque)[raw] = op
+	*order = append(*order, op)
+	return op
 }
 
 // serverState keeps one provider per server: its track cache is what a search of
@@ -457,6 +530,9 @@ func (s *Server) serverConnOf(e serverEntry) *serverConn {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &serverConn{cfg: e.cfg, kind: e.kind, ctx: ctx, cancel: cancel}
+	if _, err := rand.Read(c.peerIDSalt[:]); err != nil {
+		panic(err) // crypto/rand does not fail on Linux
+	}
 	hc := s.nasHTTPClient()
 	bound := http.Client{Timeout: 30 * time.Second} // the provider's own default
 	if hc != nil {

@@ -927,10 +927,39 @@ valid users = {SMB_USER}
             label="QML scSourceEntries showing linked WebDAV + NAS",
         )
 
-        # Ensure /peer/servers and uiStatus never leak passwords or URLs
+        # Ensure /peer/servers and uiStatus never leak passwords or URLs,
+        # WebDAV playlist IDs are opaque on Link, and non-player LAN hosts get 403.
         _, peer_json = ns_http("B", "GET", "/peer/servers", base=f"http://{twin.SIDE_CFG['A']['ip']}:8080")
         assert DAV_PASS not in peer_json and SMB_PASS not in peer_json and SRV_IP not in peer_json
         assert DAV_PASS not in json.dumps(ui_b1) and SMB_PASS not in json.dumps(ui_b1) and SRV_IP not in json.dumps(ui_b1)
+        peer_dav_id = next(s["id"] for s in (json.loads(peer_json).get("servers") or []) if s.get("kind") == "webdav")
+        st_pl, raw_pl = ns_http(
+            "B",
+            "GET",
+            f"/peer/servers/webdav/{peer_dav_id}/playlists",
+            base=f"http://{twin.SIDE_CFG['A']['ip']}:8080",
+        )
+        assert st_pl == 200, f"B GET A WebDAV playlists failed: HTTP {st_pl} {raw_pl}"
+        for pl in json.loads(raw_pl).get("playlists") or []:
+            assert str(pl.get("id", "")).startswith("p-"), f"expected opaque playlist id p-..., got {pl}"
+            assert "/" not in str(pl.get("id", "")) and "?" not in str(pl.get("id", ""))
+
+        def srv_ns_http(method: str, path: str, body: dict | None = None) -> int:
+            cmd = ["ip", "netns", "exec", SRV_NETNS, "curl", "-sS", "-m", "5", "-X", method, "-o", "/dev/null", "-w", "%{http_code}"]
+            if body is not None:
+                cmd.extend(["-H", "Content-Type: application/json", "-d", json.dumps(body)])
+            cmd.append(f"http://{A_SRV_IP}:8080{path}")
+            r = subprocess.run(cmd, capture_output=True, text=True, check=True)
+            return int(r.stdout.strip())
+
+        for method, path, payload in (
+            ("GET", "/peer/servers", None),
+            ("GET", f"/peer/servers/webdav/{peer_dav_id}/playlists", None),
+            ("POST", "/peer/deck-share/challenge", {"clientPub": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "clientNonce": "11" * 32}),
+            ("POST", "/peer/deck-share/request", {"challengeId": "00" * 16, "token": "aa" * 16, "clientProof": "bb" * 32}),
+        ):
+            st_nonplayer = srv_ns_http(method, path, payload)
+            assert st_nonplayer == 403, f"non-player LAN {method} {path} returned HTTP {st_nonplayer}, want 403"
 
         dav_audio, dav_ext = fetch_first_playable("B", dav_scope)
         pos_dav = load_and_play_on_b("link-dav", dav_ext, dav_audio)

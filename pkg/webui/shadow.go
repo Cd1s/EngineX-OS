@@ -1905,6 +1905,10 @@ func (s *Server) peerDecksGet(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sh.mu.Unlock()
+	w.Header().Set("X-EngineX-Peer", "1")
+	if s.board != "" {
+		w.Header().Set("X-EngineX-Board", s.board)
+	}
 	respond(w, map[string]any{"decks": out})
 }
 

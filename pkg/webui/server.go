@@ -220,10 +220,19 @@ type Server struct {
 	shareMu              sync.Mutex
 	sharePeersMap        map[string]time.Time
 	shareBeaconConn      *net.UDPConn
+	shareChallenges      map[string]deckShareChallenge
 	shareGrants          map[string]deckShareGrant
 	sharePeerPorts       map[string]int
 	shareLastProbe       time.Time
 	shareNeighborProbing bool
+	shareEnginePeers     map[string]time.Time
+	shareEnginePeersAt   time.Time
+	verifiedEngineXPeers map[string]time.Time
+	verifiedEngineXNeg   map[string]time.Time
+	peerSubnets          []*net.IPNet
+	peerTransportOnce    sync.Once
+	peerTransport        *http.Transport
+	peerTrackMaxBytes    int64
 	peerServers          peerServersState
 	peerTrackSem         chan struct{}
 	scopeAtom            atomic.Value
@@ -333,6 +342,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("GET /api/settings-copy/transfer", s.settingsCopyTransfer)
 	s.mux.HandleFunc("GET /api/deck-share", s.deckShareStatus)
 	s.mux.HandleFunc("POST /api/deck-share", s.deckShareControl)
+	s.mux.HandleFunc("POST /peer/deck-share/challenge", s.handlePeerDeckShareChallenge)
 	s.mux.HandleFunc("POST /peer/deck-share/request", s.handlePeerDeckShareRequest)
 	s.mux.HandleFunc("GET /peer/deck-share/transfer", s.handlePeerDeckShareTransfer)
 	s.mux.HandleFunc("GET /peer/servers", s.handlePeerServersList)
@@ -740,12 +750,17 @@ func authKey(r *http.Request) string {
 	return host
 }
 
-// tryCode checks code against the access code. authMaxFails wrong codes from one
-// client within authWindow lock it out for authLockout, even with the right code.
-func (s *Server) tryCode(r *http.Request, code string) (ok, locked bool) {
-	if code == "" { // no credential sent is not a guess
-		return false, false
-	}
+// isAuthLocked reports whether r's client network is currently locked out for wrong codes.
+func (s *Server) isAuthLocked(r *http.Request) bool {
+	key, now := authKey(r), time.Now()
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	f := s.authFails[key]
+	return f != nil && now.Before(f.until)
+}
+
+// tryAuthCheck evaluates match under the shared auth rate limiter.
+func (s *Server) tryAuthCheck(r *http.Request, match func() bool) (ok, locked bool) {
 	key, now := authKey(r), time.Now()
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
@@ -753,7 +768,7 @@ func (s *Server) tryCode(r *http.Request, code string) (ok, locked bool) {
 	if f != nil && now.Before(f.until) {
 		return false, true
 	}
-	if subtle.ConstantTimeCompare([]byte(normalizeAccessCode(code)), []byte(normalizeAccessCode(s.cfg.AccessToken))) == 1 {
+	if match() {
 		delete(s.authFails, key)
 		return true, false
 	}
@@ -773,6 +788,17 @@ func (s *Server) tryCode(r *http.Request, code string) (ok, locked bool) {
 		return false, true
 	}
 	return false, false
+}
+
+// tryCode checks code against the access code. authMaxFails wrong codes from one
+// client within authWindow lock it out for authLockout, even with the right code.
+func (s *Server) tryCode(r *http.Request, code string) (ok, locked bool) {
+	if code == "" { // no credential sent is not a guess
+		return false, false
+	}
+	return s.tryAuthCheck(r, func() bool {
+		return subtle.ConstantTimeCompare([]byte(normalizeAccessCode(code)), []byte(normalizeAccessCode(s.cfg.AccessToken))) == 1
+	})
 }
 
 // authorized checks the bearer header or console cookie. A wrong cookie is

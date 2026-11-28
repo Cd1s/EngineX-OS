@@ -2,10 +2,12 @@ package webui
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -36,9 +38,60 @@ func serverURLPort(t *testing.T, rawURL string) int {
 	return port
 }
 
+func allowTestLANSubnet(t *testing.T, s *Server, cidr string) {
+	t.Helper()
+	_, ipNet, err := net.ParseCIDR(cidr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.shareMu.Lock()
+	defer s.shareMu.Unlock()
+	for _, existing := range s.peerSubnets {
+		if existing != nil && existing.String() == ipNet.String() {
+			return
+		}
+	}
+	s.peerSubnets = append(s.peerSubnets, ipNet)
+}
+
+func addTestVerifiedLANPeer(t *testing.T, s *Server, subnetCIDR string, ips ...string) {
+	t.Helper()
+	if s == nil {
+		return
+	}
+	allowTestLANSubnet(t, s, subnetCIDR)
+	s.rbLinkMu.Lock()
+	prev := s.rbLinkPeerCandidates
+	extra := slices.Clone(ips)
+	s.rbLinkPeerCandidates = func(ctx context.Context) []string {
+		var out []string
+		if prev != nil {
+			out = append(out, prev(ctx)...)
+		}
+		for _, ip := range extra {
+			if !slices.Contains(out, ip) {
+				out = append(out, ip)
+			}
+		}
+		return out
+	}
+	s.rbLinkMu.Unlock()
+	s.shareMu.Lock()
+	if s.verifiedEngineXPeers == nil {
+		s.verifiedEngineXPeers = map[string]time.Time{}
+	}
+	exp := time.Now().Add(time.Hour)
+	for _, ip := range ips {
+		s.verifiedEngineXPeers[ip] = exp
+	}
+	s.shareMu.Unlock()
+}
+
 func linkPeerForTest(t *testing.T, dst, src *Server, srcHTTPURL string) {
 	t.Helper()
 	port := serverURLPort(t, srcHTTPURL)
+	addTestVerifiedLANPeer(t, dst, "127.0.0.0/8", "127.0.0.1")
+	addTestVerifiedLANPeer(t, src, "127.0.0.0/8", "127.0.0.1")
 	dst.noteSharePeer("127.0.0.1", time.Now())
 	dst.shareMu.Lock()
 	if dst.sharePeerPorts == nil {
@@ -46,7 +99,6 @@ func linkPeerForTest(t *testing.T, dst, src *Server, srcHTTPURL string) {
 	}
 	dst.sharePeerPorts["127.0.0.1"] = port
 	dst.shareMu.Unlock()
-	_ = src
 }
 
 func TestPeerServersOverLinkBrowsePlayAndZeroCredentials(t *testing.T) {
@@ -264,11 +316,18 @@ func TestPeerServersOverLinkBrowsePlayAndZeroCredentials(t *testing.T) {
 
 func TestPeerServersRejectNonLANAndProxiedRequests(t *testing.T) {
 	s, _ := copyTestServer(t)
+	allowTestLANSubnet(t, s, "192.168.100.0/24")
+	s.noteSharePeer("192.168.100.50", time.Now())
 
 	for _, p := range []string{"/peer/servers", "/peer/servers/webdav/0123456789abcdef0123456789abcdef/playlists"} {
 		w := copyTestRequest(s, http.MethodGet, p, "", "8.8.8.8:1234", "")
 		if w.Code != http.StatusForbidden {
 			t.Fatalf("non-LAN GET %s: HTTP %d, want 403", p, w.Code)
+		}
+
+		wUnverified := copyTestRequest(s, http.MethodGet, p, "", "192.168.100.50:1234", "")
+		if wUnverified.Code != http.StatusForbidden {
+			t.Fatalf("unverified LAN GET %s: HTTP %d, want 403", p, wUnverified.Code)
 		}
 
 		req := httptest.NewRequest(http.MethodGet, p, nil)
