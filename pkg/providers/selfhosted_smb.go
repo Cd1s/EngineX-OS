@@ -116,10 +116,7 @@ func (p *SelfHostedProvider) smbDownloadTrack(ctx context.Context, id, destDir s
 	if err != nil {
 		return "", err
 	}
-	if maxBytes <= 0 {
-		maxBytes = DefaultMaxDownloadBytes
-	}
-	if info.Size() > maxBytes {
+	if maxBytes > 0 && info.Size() > maxBytes {
 		return "", ErrDownloadTooLarge
 	}
 	u, _ := smbclient.Parse(p.cfg.URL)

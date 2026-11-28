@@ -4,10 +4,6 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/ecdh"
-	"crypto/hkdf"
-	"crypto/hmac"
-	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -26,6 +22,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/1Password/srp"
+
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
 )
 
@@ -38,8 +36,11 @@ const (
 	deckShareMaxBundle           = 2 << 20 // 2 MiB
 	deckShareMaxEncryptedPayload = 4 << 20 // 4 MiB
 	deckShareUndoFile            = "deck-share-undo.json"
-	deckSharePBKDF2Iters         = 100000
 	deckShareSoundCloudAppCopied = "soundcloud (app settings)"
+	// An app-settings-only copy met a deck that has its own SoundCloud login.
+	deckShareSoundCloudAppKept = "soundcloud app settings (this deck keeps its own SoundCloud login)"
+	deckShareServerPresent     = "already on this deck"
+	deckShareServersGroup      = "servers"
 )
 
 type deckShareDeezer struct {
@@ -108,16 +109,15 @@ type deckShareSummary struct {
 	Skipped []string `json:"skipped,omitempty"`
 }
 
+// deckShareChallenge is the source deck's half-finished key exchange with one peer.
 type deckShareChallenge struct {
-	ID           string
-	Peer         string
-	SharedSecret []byte
-	ClientPub    []byte
-	ServerPub    []byte
-	ClientNonce  []byte
-	ServerNonce  []byte
-	CreatedAt    time.Time
-	Expires      time.Time
+	ID        string
+	Peer      string
+	State     *srp.SRP // the source side of the exchange; used once, by the request
+	Salt      []byte
+	ServerPub []byte
+	CreatedAt time.Time
+	Expires   time.Time
 }
 
 type deckShareGrant struct {
@@ -183,104 +183,103 @@ func (s *Server) currentCopyMarkerLocked() string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// deckShareUndo is the journal of the last login copy (deck-share-undo.json).
+//
+// Files holds what each changed file was before the copy and AppliedFiles its
+// digest after it. Undo works per provider (deckShareUndoGroup): a provider whose
+// files still are what the copy wrote is put back, one that changed since is left
+// as it is now. While a copy is being applied the journal is Pending: it then holds
+// every file the copy may touch and, in Previous, the journal it replaced.
+//
+// 77048943 wrote journals with Files and LastCopy only, and settings.conf as one of
+// the files (legacyDeckShareJournal).
 type deckShareUndo struct {
 	Pending      bool                        `json:"pending,omitempty"`
+	Previous     []byte                      `json:"previous,omitempty"`
 	Files        map[string]copyFileSnapshot `json:"files"`
 	AppliedFiles map[string]copyFileDigest   `json:"appliedFiles,omitempty"`
 	UI           deckShareUIUndo             `json:"ui"`
 	LastCopy     deckShareSummary            `json:"lastCopy"`
 }
 
-type deckShareSessionKeys struct {
-	transcript    []byte
-	clientAuthKey []byte
-	serverAuthKey []byte
-	bundleEncKey  []byte
-	grantAuthKey  []byte
+var (
+	errDeckSharePendingCopy = errors.New("an earlier login copy did not finish; undo it first")
+	errDeckShareUndoChanged = errors.New("local logins or servers changed after the copy; undo is unavailable")
+)
+
+// deckShareUndoGroup names the provider a journalled file belongs to. A group is
+// undone as a whole or not at all.
+func (s *Server) deckShareUndoGroup(p string) string {
+	state := func(name string) string { return filepath.Join(s.cfg.StateDir, name) }
+	switch p {
+	case s.nasConfigPath():
+		return deckShareServersGroup
+	case s.deezerOwnerPath():
+		return "deezer"
+	case state("netease-owner.json"):
+		return "netease"
+	case s.spotifyClientPath(), s.spotifyTokenFilePath(), state("spotify-links.json"):
+		return "spotify"
+	case state("applemusic-owner.json"), state("applemusic-owner.json.forgot"), s.appleMusicHelperPath():
+		return "applemusic"
+	case s.soundCloudOwnerPath(), state("soundcloud-token.json"):
+		return "soundcloud"
+	}
+	if s.cfg.BPM != nil && s.cfg.BPM.ConfigPath != "" && p == s.cfg.BPM.ConfigPath {
+		return "soundcloud"
+	}
+	return "other"
 }
 
-func deriveDeckShareKeys(normCode string, sharedSecret []byte, challengeID string, clientPub, serverPub, clientNonce, serverNonce []byte) (deckShareSessionKeys, error) {
-	if normCode == "" || len(sharedSecret) == 0 || challengeID == "" || len(clientPub) != 32 || len(serverPub) != 32 || len(clientNonce) != 32 || len(serverNonce) != 32 {
-		return deckShareSessionKeys{}, errors.New("invalid key derivation parameters")
+// legacyDeckShareJournal reports whether u was written by 77048943, and if so turns
+// its whole-file snapshot of settings.conf into the record of the fields that copy
+// set: the sources it enabled and the WebDAV and NAS switches it turned on. Undo
+// then takes back those fields only. The snapshot itself is never written back: it
+// would also revert every preference changed since, a later settings copy (#205)
+// included.
+func legacyDeckShareJournal(u *deckShareUndo, settingsPath string) bool {
+	snap, ok := u.Files[settingsPath]
+	if !ok || u.Pending || len(u.AppliedFiles) > 0 || u.UI.Changed || u.UI.SettingsBefore.Present {
+		return false
 	}
-	saltHash := sha256.New()
-	saltHash.Write([]byte("enginex-deck-share-salt-v2\x00"))
-	saltHash.Write(clientNonce)
-	saltHash.Write(serverNonce)
-	salt := saltHash.Sum(nil)
-
-	codeKey, err := pbkdf2.Key(sha256.New, normCode, salt, deckSharePBKDF2Iters, 32)
-	if err != nil {
-		return deckShareSessionKeys{}, err
+	delete(u.Files, settingsPath)
+	before := map[string]string{}
+	if snap.Present {
+		for _, line := range strings.Split(string(snap.Bytes), "\n") {
+			if k, v, found := strings.Cut(strings.TrimSpace(line), "="); found {
+				before[strings.TrimSpace(k)] = strings.TrimSpace(v)
+			}
+		}
 	}
-
-	th := sha256.New()
-	th.Write([]byte("enginex-deck-share-v2\x00"))
-	th.Write([]byte(challengeID))
-	th.Write([]byte{0})
-	th.Write(clientPub)
-	th.Write(serverPub)
-	th.Write(clientNonce)
-	th.Write(serverNonce)
-	transcript := th.Sum(nil)
-
-	ikm := make([]byte, 0, len(sharedSecret)+len(codeKey))
-	ikm = append(ikm, sharedSecret...)
-	ikm = append(ikm, codeKey...)
-
-	clientAuthKey, err := hkdf.Key(sha256.New, ikm, transcript, "enginex-deck-share-v2-client-auth", 32)
-	if err != nil {
-		return deckShareSessionKeys{}, err
+	ui := deckShareUIUndo{}
+	// Without a sources line every service was on, and the copy enabled none.
+	if list, has := before["sources"]; has {
+		on := strings.Split(list, ",")
+		for i := range on {
+			on[i] = strings.TrimSpace(on[i])
+		}
+		for _, svc := range u.LastCopy.Copied {
+			if slices.Contains(uiServices, svc) && !slices.Contains(on, svc) {
+				ui.AddedSources = append(ui.AddedSources, svc)
+			}
+		}
 	}
-	serverAuthKey, err := hkdf.Key(sha256.New, ikm, transcript, "enginex-deck-share-v2-server-auth", 32)
-	if err != nil {
-		return deckShareSessionKeys{}, err
+	// A switch is "1", "0" or not set; anything else reads as not set (loadUI).
+	prev := func(key string) string {
+		if before[key] == "0" {
+			return "0"
+		}
+		return ""
 	}
-	bundleEncKey, err := hkdf.Key(sha256.New, ikm, transcript, "enginex-deck-share-v2-bundle-aead", 32)
-	if err != nil {
-		return deckShareSessionKeys{}, err
+	if len(u.LastCopy.WebDAV) > 0 && before["webdav"] != "1" {
+		ui.WebDAVChanged, ui.PrevWebDAVSwitch = true, prev("webdav")
 	}
-	grantAuthKey, err := hkdf.Key(sha256.New, ikm, transcript, "enginex-deck-share-v2-grant-token", 32)
-	if err != nil {
-		return deckShareSessionKeys{}, err
+	if len(u.LastCopy.NAS) > 0 && before["nas"] != "1" {
+		ui.NASChanged, ui.PrevNASSwitch = true, prev("nas")
 	}
-	return deckShareSessionKeys{
-		transcript:    transcript,
-		clientAuthKey: clientAuthKey,
-		serverAuthKey: serverAuthKey,
-		bundleEncKey:  bundleEncKey,
-		grantAuthKey:  grantAuthKey,
-	}, nil
-}
-
-func (k deckShareSessionKeys) hmacWith(key []byte, label, token string) []byte {
-	mac := hmac.New(sha256.New, key)
-	mac.Write(k.transcript)
-	mac.Write([]byte("|"))
-	mac.Write([]byte(label))
-	mac.Write([]byte("|"))
-	mac.Write([]byte(token))
-	return mac.Sum(nil)
-}
-
-func (k deckShareSessionKeys) clientProof(token string) []byte {
-	return k.hmacWith(k.clientAuthKey, "client", token)
-}
-
-func (k deckShareSessionKeys) serverProof(token string) []byte {
-	return k.hmacWith(k.serverAuthKey, "server", token)
-}
-
-func (k deckShareSessionKeys) transferBearer(token string) string {
-	return hex.EncodeToString(k.hmacWith(k.grantAuthKey, "transfer", token))
-}
-
-func (k deckShareSessionKeys) bundleAAD(token string) []byte {
-	aad := make([]byte, 0, len(k.transcript)+len("|bundle|")+len(token))
-	aad = append(aad, k.transcript...)
-	aad = append(aad, []byte("|bundle|")...)
-	aad = append(aad, token...)
-	return aad
+	ui.Changed = len(ui.AddedSources) > 0 || ui.WebDAVChanged || ui.NASChanged
+	u.UI = ui
+	return true
 }
 
 func (s *Server) spotifyTokenFilePath() string {
@@ -556,44 +555,21 @@ func (s *Server) handlePeerDeckShareChallenge(w http.ResponseWriter, r *http.Req
 	}
 
 	var in struct {
-		ClientPub   string `json:"clientPub"`
-		ClientNonce string `json:"clientNonce"`
+		Version int `json:"version"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&in); err != nil || dec.Decode(new(any)) != io.EOF {
+	if err := dec.Decode(&in); err != nil || dec.Decode(new(any)) != io.EOF || in.Version != deckShareProtocol {
 		fail(w, http.StatusBadRequest, errors.New("invalid deck share challenge"))
 		return
 	}
-	if !isHexString(in.ClientNonce, 64) {
-		fail(w, http.StatusBadRequest, errors.New("invalid challenge nonce"))
-		return
-	}
-	clientNonce, err := hex.DecodeString(in.ClientNonce)
-	if err != nil || len(clientNonce) != 32 {
-		fail(w, http.StatusBadRequest, errors.New("invalid challenge nonce"))
-		return
-	}
-	clientPubBytes, err := base64.StdEncoding.DecodeString(in.ClientPub)
-	if err != nil || len(clientPubBytes) != 32 {
-		fail(w, http.StatusBadRequest, errors.New("invalid peer key"))
-		return
-	}
-	clientPub, err := ecdh.X25519().NewPublicKey(clientPubBytes)
-	if err != nil {
-		fail(w, http.StatusBadRequest, errors.New("invalid peer key"))
-		return
-	}
 
-	serverPriv, err := ecdh.X25519().GenerateKey(rand.Reader)
+	// The reply holds the salt and this deck's SRP public value. Neither lets the
+	// peer test a guess of the code; see deck_share_pake.go.
+	state, salt, serverPub, err := s.deckShareSourceHello()
 	if err != nil {
 		fail(w, http.StatusInternalServerError, errors.New("key exchange unavailable"))
-		return
-	}
-	shared, err := serverPriv.ECDH(clientPub)
-	if err != nil {
-		fail(w, http.StatusBadRequest, errors.New("invalid peer key"))
 		return
 	}
 	var idBytes [16]byte
@@ -601,23 +577,16 @@ func (s *Server) handlePeerDeckShareChallenge(w http.ResponseWriter, r *http.Req
 		fail(w, http.StatusInternalServerError, errors.New("challenge unavailable"))
 		return
 	}
-	var serverNonce [32]byte
-	if _, err := rand.Read(serverNonce[:]); err != nil {
-		fail(w, http.StatusInternalServerError, errors.New("challenge unavailable"))
-		return
-	}
 	challengeID := hex.EncodeToString(idBytes[:])
 	now := time.Now()
 	ch := deckShareChallenge{
-		ID:           challengeID,
-		Peer:         peer,
-		SharedSecret: shared,
-		ClientPub:    clientPubBytes,
-		ServerPub:    serverPriv.PublicKey().Bytes(),
-		ClientNonce:  clientNonce,
-		ServerNonce:  serverNonce[:],
-		CreatedAt:    now,
-		Expires:      now.Add(deckShareChallengeTTL),
+		ID:        challengeID,
+		Peer:      peer,
+		State:     state,
+		Salt:      salt,
+		ServerPub: serverPub,
+		CreatedAt: now,
+		Expires:   now.Add(deckShareChallengeTTL),
 	}
 
 	s.shareMu.Lock()
@@ -652,9 +621,10 @@ func (s *Server) handlePeerDeckShareChallenge(w http.ResponseWriter, r *http.Req
 	s.shareMu.Unlock()
 
 	respond(w, map[string]any{
+		"version":     deckShareProtocol,
 		"challengeId": challengeID,
+		"salt":        base64.StdEncoding.EncodeToString(ch.Salt),
 		"serverPub":   base64.StdEncoding.EncodeToString(ch.ServerPub),
-		"serverNonce": hex.EncodeToString(ch.ServerNonce),
 		"board":       s.board,
 	})
 }
@@ -667,6 +637,7 @@ func (s *Server) handlePeerDeckShareRequest(w http.ResponseWriter, r *http.Reque
 	var in struct {
 		ChallengeID string `json:"challengeId"`
 		Token       string `json:"token"`
+		ClientPub   string `json:"clientPub"`
 		ClientProof string `json:"clientProof"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
@@ -693,6 +664,11 @@ func (s *Server) handlePeerDeckShareRequest(w http.ResponseWriter, r *http.Reque
 		fail(w, http.StatusBadRequest, errors.New("invalid peer authentication"))
 		return
 	}
+	clientPub, err := base64.StdEncoding.DecodeString(in.ClientPub)
+	if err != nil || len(clientPub) != deckShareSRPBytes {
+		fail(w, http.StatusBadRequest, errors.New("invalid peer key"))
+		return
+	}
 
 	peer := copyRemoteIP(r)
 	if peer == "" {
@@ -713,21 +689,17 @@ func (s *Server) handlePeerDeckShareRequest(w http.ResponseWriter, r *http.Reque
 		fail(w, http.StatusUnauthorized, errors.New("invalid or expired deck share challenge"))
 		return
 	}
-	defer clear(ch.SharedSecret)
 
 	if s.isAuthLocked(r) {
 		fail(w, http.StatusTooManyRequests, errAuthLocked)
 		return
 	}
 
-	keys, err := deriveDeckShareKeys(normalizeAccessCode(s.cfg.AccessToken), ch.SharedSecret, ch.ID, ch.ClientPub, ch.ServerPub, ch.ClientNonce, ch.ServerNonce)
-	if err != nil {
-		fail(w, http.StatusInternalServerError, errors.New("deck share authentication failed"))
-		return
-	}
-	wantClientProof := keys.clientProof(in.Token)
+	// One challenge, one guess: the challenge is gone, and a wrong proof or an
+	// unusable public value counts towards the lockout like a wrong code.
+	keys, kerr := deckShareSourceKeys(ch.State, ch.ID, ch.Salt, clientPub, ch.ServerPub)
 	authOK, locked := s.tryAuthCheck(r, func() bool {
-		return subtle.ConstantTimeCompare(gotClientProof, wantClientProof) == 1
+		return kerr == nil && subtle.ConstantTimeCompare(gotClientProof, keys.clientProof(in.Token)) == 1
 	})
 	if locked {
 		fail(w, http.StatusTooManyRequests, errAuthLocked)
@@ -823,7 +795,7 @@ func (s *Server) handlePeerDeckShareTransfer(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	respond(w, map[string]any{
-		"version":    2,
+		"version":    deckShareProtocol,
 		"nonce":      base64.StdEncoding.EncodeToString(matched.Nonce),
 		"ciphertext": base64.StdEncoding.EncodeToString(matched.Ciphertext),
 	})
@@ -1051,11 +1023,19 @@ func (s *Server) deckShareControl(w http.ResponseWriter, r *http.Request) {
 		}
 		respond(w, map[string]any{"ok": true, "summary": summary, "undo": hasUndo})
 	case "undo":
-		if err := s.undoDeckShare(); err != nil {
+		kept, err := s.undoDeckShare()
+		if err != nil {
 			fail(w, http.StatusConflict, err)
 			return
 		}
-		respond(w, map[string]any{"ok": true, "restored": true, "undo": false})
+		// kept: providers that changed after the copy and were left as they are.
+		// undo: an interrupted copy gives the journal of the copy before it back.
+		_, left := s.readDeckShareUndo()
+		out := map[string]any{"ok": true, "restored": true, "undo": left}
+		if len(kept) > 0 {
+			out["kept"] = kept
+		}
+		respond(w, out)
 	default:
 		fail(w, http.StatusBadRequest, errors.New("unknown deck share action"))
 	}
@@ -1091,21 +1071,13 @@ func (s *Server) pullDeckShare(peer, code string) (deckShareSummary, int, bool, 
 	if normCode == "" {
 		return deckShareSummary{}, http.StatusBadRequest, false, errors.New("enter the other deck's access code")
 	}
-
-	clientPriv, err := ecdh.X25519().GenerateKey(rand.Reader)
-	if err != nil {
-		return deckShareSummary{}, http.StatusInternalServerError, false, errors.New("key exchange unavailable")
-	}
-	var clientNonce [32]byte
-	if _, err := rand.Read(clientNonce[:]); err != nil {
-		return deckShareSummary{}, http.StatusInternalServerError, false, errors.New("key exchange unavailable")
+	if prev, ok := s.readDeckShareUndo(); ok && prev.Pending {
+		return deckShareSummary{}, http.StatusConflict, false, errDeckSharePendingCopy
 	}
 
+	// Nothing in this first request depends on the code.
 	peerClient := s.peerHTTPClient(8 * time.Second)
-	chReqBody, _ := json.Marshal(map[string]string{
-		"clientPub":   base64.StdEncoding.EncodeToString(clientPriv.PublicKey().Bytes()),
-		"clientNonce": hex.EncodeToString(clientNonce[:]),
-	})
+	chReqBody, _ := json.Marshal(map[string]int{"version": deckShareProtocol})
 	chResp, err := peerClient.Post(s.sharePeerURL(peer, "/peer/deck-share/challenge"), "application/json", bytes.NewReader(chReqBody))
 	if err != nil {
 		return deckShareSummary{}, http.StatusBadGateway, false, errors.New("could not reach source deck")
@@ -1116,36 +1088,31 @@ func (s *Server) pullDeckShare(peer, code string) (deckShareSummary, int, bool, 
 		return deckShareSummary{}, chResp.StatusCode, false, deckShareRequestError(chResp.StatusCode)
 	}
 	var chWire struct {
+		Version     int    `json:"version"`
 		ChallengeID string `json:"challengeId"`
+		Salt        string `json:"salt"`
 		ServerPub   string `json:"serverPub"`
-		ServerNonce string `json:"serverNonce"`
 		Board       string `json:"board"`
 	}
 	if err := json.NewDecoder(io.LimitReader(chResp.Body, 16<<10)).Decode(&chWire); err != nil ||
-		!isHexString(chWire.ChallengeID, 32) || !isHexString(chWire.ServerNonce, 64) {
+		chWire.Version != deckShareProtocol || !isHexString(chWire.ChallengeID, 32) {
+		return deckShareSummary{}, http.StatusBadGateway, false, errors.New("invalid deck share challenge from peer")
+	}
+	salt, err := base64.StdEncoding.DecodeString(chWire.Salt)
+	if err != nil || len(salt) != deckShareSaltBytes {
 		return deckShareSummary{}, http.StatusBadGateway, false, errors.New("invalid deck share challenge from peer")
 	}
 	serverPubBytes, err := base64.StdEncoding.DecodeString(chWire.ServerPub)
-	if err != nil || len(serverPubBytes) != 32 {
+	if err != nil || len(serverPubBytes) != deckShareSRPBytes {
 		return deckShareSummary{}, http.StatusBadGateway, false, errors.New("invalid deck share challenge from peer")
 	}
-	serverNonce, err := hex.DecodeString(chWire.ServerNonce)
-	if err != nil || len(serverNonce) != 32 {
-		return deckShareSummary{}, http.StatusBadGateway, false, errors.New("invalid deck share challenge from peer")
-	}
-	serverPub, err := ecdh.X25519().NewPublicKey(serverPubBytes)
-	if err != nil {
-		return deckShareSummary{}, http.StatusBadGateway, false, errors.New("invalid deck share challenge from peer")
-	}
-	shared, err := clientPriv.ECDH(serverPub)
-	if err != nil {
-		return deckShareSummary{}, http.StatusBadGateway, false, errors.New("invalid deck share challenge from peer")
-	}
-	defer clear(shared)
 
-	keys, err := deriveDeckShareKeys(normCode, shared, chWire.ChallengeID, clientPriv.PublicKey().Bytes(), serverPubBytes, clientNonce[:], serverNonce)
+	// SRP-6a: what goes back is this deck's public value and a proof made with the
+	// session key. A peer that does not know the code can test the one guess it
+	// committed to in serverPub against the proof, and no other (deck_share_pake.go).
+	clientPub, keys, err := deckShareReceiverKeys(normCode, chWire.ChallengeID, salt, serverPubBytes)
 	if err != nil {
-		return deckShareSummary{}, http.StatusInternalServerError, false, errors.New("key derivation failed")
+		return deckShareSummary{}, http.StatusBadGateway, false, errors.New("invalid deck share challenge from peer")
 	}
 
 	var tokenNonce [16]byte
@@ -1157,6 +1124,7 @@ func (s *Server) pullDeckShare(peer, code string) (deckShareSummary, int, bool, 
 	reqBody, _ := json.Marshal(map[string]string{
 		"challengeId": chWire.ChallengeID,
 		"token":       token,
+		"clientPub":   base64.StdEncoding.EncodeToString(clientPub),
 		"clientProof": hex.EncodeToString(keys.clientProof(token)),
 	})
 	reqResp, err := peerClient.Post(s.sharePeerURL(peer, "/peer/deck-share/request"), "application/json", bytes.NewReader(reqBody))
@@ -1202,7 +1170,7 @@ func (s *Server) pullDeckShare(peer, code string) (deckShareSummary, int, bool, 
 	}
 	envDec := json.NewDecoder(io.LimitReader(tResp.Body, deckShareMaxEncryptedPayload+1))
 	envDec.DisallowUnknownFields()
-	if err := envDec.Decode(&env); err != nil || envDec.Decode(new(any)) != io.EOF || env.Version != 2 {
+	if err := envDec.Decode(&env); err != nil || envDec.Decode(new(any)) != io.EOF || env.Version != deckShareProtocol {
 		return deckShareSummary{}, http.StatusBadGateway, false, errors.New("invalid deck share bundle from peer")
 	}
 	aeadNonce, err := base64.StdEncoding.DecodeString(env.Nonce)
@@ -1245,6 +1213,31 @@ func (s *Server) pullDeckShare(peer, code string) (deckShareSummary, int, bool, 
 		return deckShareSummary{}, http.StatusConflict, false, errors.New("a settings copy is currently in progress")
 	}
 
+	// The journal of the copy before this one. It is the only way to undo that
+	// copy, so it survives a pull that changes nothing or fails: an interrupted
+	// copy is undone first, and the journal on disk is replaced for good only when
+	// this pull has changed something.
+	if prev, ok := s.readDeckShareUndo(); ok && prev.Pending {
+		s.copyMu.Unlock()
+		return deckShareSummary{}, http.StatusConflict, false, errDeckSharePendingCopy
+	}
+	prevJournal, err := snapshotCopyFile(s.deckShareUndoPath())
+	if err != nil {
+		s.copyMu.Unlock()
+		return deckShareSummary{}, http.StatusInternalServerError, false, errors.New("could not snapshot local state")
+	}
+	keepPrevJournal := func() bool {
+		if !prevJournal.Present {
+			_ = os.Remove(s.deckShareUndoPath())
+			return false
+		}
+		if err := restoreCopyFile(s.deckShareUndoPath(), prevJournal); err != nil {
+			return false
+		}
+		_, ok := s.readDeckShareUndo()
+		return ok
+	}
+
 	targetPaths := s.deckShareBundleFilePaths(bundle)
 	settingsPath := filepath.Join(s.uiDir(), "settings.conf")
 
@@ -1274,6 +1267,11 @@ func (s *Server) pullDeckShare(peer, code string) (deckShareSummary, int, bool, 
 		Files:   snaps,
 		UI:      deckShareUIUndo{SettingsBefore: settingsSnap},
 	}
+	if prevJournal.Present {
+		// A power cut from here on leaves this journal: undoing it puts the
+		// previous one back.
+		initialUndo.Previous = prevJournal.Bytes
+	}
 	initialPayload, err := json.Marshal(initialUndo)
 	if err != nil {
 		s.copyMu.Unlock()
@@ -1290,7 +1288,7 @@ func (s *Server) pullDeckShare(peer, code string) (deckShareSummary, int, bool, 
 		rbErr2 := restoreCopyFile(settingsPath, settingsSnap)
 		s.uiMu.Unlock()
 		if rbErr1 == nil && rbErr2 == nil {
-			_ = os.Remove(s.deckShareUndoPath())
+			keepPrevJournal()
 		}
 	}
 
@@ -1302,29 +1300,35 @@ func (s *Server) pullDeckShare(peer, code string) (deckShareSummary, int, bool, 
 		return deckShareSummary{}, http.StatusInternalServerError, false, errors.New("could not apply copied logins")
 	}
 
-	hasUndo := len(touchedPaths) > 0 || uiUndo.Changed
-	if !hasUndo {
-		_ = os.Remove(s.deckShareUndoPath())
-		s.copyMu.Unlock()
-		return summary, http.StatusOK, false, nil
-	}
-
+	// Only what this pull changed goes into the journal. A file written again with
+	// the bytes it already had (the same login copied twice) is not a change.
 	finalSnaps := make(map[string]copyFileSnapshot, len(touchedPaths))
 	appliedFiles := make(map[string]copyFileDigest, len(touchedPaths))
 	s.uiMu.Lock()
 	for _, p := range touchedPaths {
-		if snap, ok := snaps[p]; ok {
-			finalSnaps[p] = snap
-		}
-		dig, derr := digestCopyFile(p)
-		if derr != nil {
+		before, known := snaps[p]
+		now, derr := snapshotCopyFile(p)
+		if derr != nil || !known {
 			s.uiMu.Unlock()
 			rollbackOnErr()
 			s.copyMu.Unlock()
 			s.reloadAfterDeckShare(oldNAS, nil)
 			return deckShareSummary{}, http.StatusInternalServerError, false, errors.New("could not record undo digests")
 		}
-		appliedFiles[p] = dig
+		if before.Present == now.Present && bytes.Equal(before.Bytes, now.Bytes) {
+			continue
+		}
+		finalSnaps[p] = before
+		appliedFiles[p] = copyFileDigest{Present: now.Present}
+		if now.Present {
+			appliedFiles[p] = copyFileDigest{Present: true, SHA256: sha256HexBytes(now.Bytes)}
+		}
+	}
+	if len(finalSnaps) == 0 && !uiUndo.Changed {
+		s.uiMu.Unlock()
+		undoLeft := keepPrevJournal()
+		s.copyMu.Unlock()
+		return summary, http.StatusOK, undoLeft, nil
 	}
 	if uiUndo.Changed {
 		curSettings, serr := snapshotCopyFile(settingsPath)
@@ -1474,7 +1478,13 @@ func (s *Server) applyDeckShareBundle(peer string, b deckShareBundle, settingsSn
 		}
 		if b.SoundCloud != nil {
 			ownerPath := s.soundCloudOwnerPath()
-			if isSoundCloudAppOnly(b.SoundCloud) {
+			if isSoundCloudAppOnly(b.SoundCloud) && s.hasSoundCloudOAuthUser() {
+				// This deck is logged in to SoundCloud and renews that login with its
+				// own app credentials (SoundCloudAuth.UserToken). Another deck's app
+				// credentials would be refused at the next renewal and the login
+				// dropped, so neither the login nor the credentials are touched.
+				sum.Skipped = append(sum.Skipped, deckShareSoundCloudAppKept)
+			} else if isSoundCloudAppOnly(b.SoundCloud) {
 				var curOwner soundCloudOwner
 				if raw, err := os.ReadFile(ownerPath); err == nil {
 					_ = json.Unmarshal(raw, &curOwner)
@@ -1550,6 +1560,9 @@ func (s *Server) applyDeckShareBundle(peer string, b deckShareBundle, settingsSn
 		}
 		f := oldNAS
 		nasChanged := false
+		// A server this deck already has, with the same address, name and
+		// credentials, is left alone: it is not reported as copied and nas.json is
+		// not rewritten for it.
 		mergeList := func(k serverKind, incoming []savedServer, outNames *[]string) {
 			dst := f.list(k)
 			for _, srv := range incoming {
@@ -1558,16 +1571,21 @@ func (s *Server) applyDeckShareBundle(peer string, b deckShareBundle, settingsSn
 					name = serverHost(srv.URL)
 				}
 				root := serverRoot(k, srv.URL)
-				saved := false
+				saved, present := false, false
 				if f.Protocol == k.protocol && serverRoot(k, f.URL) == root {
+					before := [3]string{f.Username, f.Password, f.Name}
+					wasOn := f.Enabled
 					f.Username, f.Password, f.Enabled = srv.Username, srv.Password, true
 					if srv.Name != "" {
 						f.Name = srv.Name
 					}
-					saved = true
+					saved = !wasOn || before != [3]string{f.Username, f.Password, f.Name}
+					present = !saved
 				} else if idx := slices.IndexFunc(*dst, func(cur savedServer) bool { return serverRoot(k, cur.URL) == root }); idx >= 0 {
+					before := (*dst)[idx]
 					(*dst)[idx].Name, (*dst)[idx].URL, (*dst)[idx].Username, (*dst)[idx].Password, (*dst)[idx].Enabled = srv.Name, srv.URL, srv.Username, srv.Password, true
-					saved = true
+					saved = (*dst)[idx] != before
+					present = !saved
 				} else if len(serverEntries(k, f)) < maxServers {
 					srv.ID = newServerID()
 					srv.Enabled = true
@@ -1580,6 +1598,9 @@ func (s *Server) applyDeckShareBundle(peer string, b deckShareBundle, settingsSn
 					nasChanged = true
 					*outNames = append(*outNames, name)
 				}
+				if present {
+					sum.Skipped = append(sum.Skipped, fmt.Sprintf("%s (%s)", name, deckShareServerPresent))
+				}
 			}
 		}
 		if b.Servers.Slot != nil {
@@ -1589,7 +1610,9 @@ func (s *Server) applyDeckShareBundle(peer string, b deckShareBundle, settingsSn
 			if name == "" {
 				name = serverHost(slotCfg.URL)
 			}
-			if !slotNamed(f.NASConfig) || nasTarget(f.NASConfig) == nasTarget(slotCfg) {
+			if f.NASConfig == slotCfg && f.Name == b.Servers.Name {
+				sum.Skipped = append(sum.Skipped, fmt.Sprintf("%s (%s)", name, deckShareServerPresent))
+			} else if !slotNamed(f.NASConfig) || nasTarget(f.NASConfig) == nasTarget(slotCfg) {
 				f.NASConfig = slotCfg
 				f.Name = b.Servers.Name
 				nasChanged = true
@@ -1630,7 +1653,7 @@ func (s *Server) applyDeckShareBundle(peer string, b deckShareBundle, settingsSn
 			uiChanged = true
 		}
 	}
-	if len(ui.Sources) > 1 {
+	if uiChanged && len(ui.Sources) > 1 {
 		ordered := make([]string, 0, len(ui.Sources))
 		for _, svc := range uiServices {
 			if slices.Contains(ui.Sources, svc) {
@@ -1663,97 +1686,153 @@ func (s *Server) applyDeckShareBundle(peer string, b deckShareBundle, settingsSn
 	return sum, uiUndo, touched, nil
 }
 
-func (s *Server) undoDeckShare() error {
+// undoDeckShare takes back the last login copy, provider by provider. A provider
+// whose files are still what the copy wrote goes back to what this deck had before.
+// One whose files changed since (the DJ logged in again or edited the servers, or
+// the service renewed its token) is left as it is now, with its source switch, and
+// its name is returned: a renewed Spotify token does not stand in the way of undoing
+// Deezer. Nothing is undone, and the journal stays, only when every provider
+// changed.
+func (s *Server) undoDeckShare() ([]string, error) {
 	s.shareApplyMu.Lock()
 	defer s.shareApplyMu.Unlock()
 
 	s.copyMu.Lock()
 	defer s.copyMu.Unlock()
 	if s.copyOperationInFlightLocked() {
-		return errors.New("a settings copy is currently in progress")
+		return nil, errors.New("a settings copy is currently in progress")
 	}
 
 	undo, ok := s.readDeckShareUndo()
 	if !ok {
-		return errors.New("no copied logins to undo")
+		return nil, errors.New("no copied logins to undo")
 	}
 
 	settingsPath := filepath.Join(s.uiDir(), "settings.conf")
+	legacy := legacyDeckShareJournal(&undo, settingsPath)
 
+	kept, oldNAS, err := s.undoDeckShareLocked(undo, legacy, settingsPath)
+	if err != nil {
+		return nil, err
+	}
+	s.reloadAfterDeckShare(oldNAS, nil)
+	return kept, nil
+}
+
+// undoDeckShareLocked is the part of undoDeckShare that reads and writes the
+// login files, nas.json, settings.conf and the journal. Caller holds copyMu.
+func (s *Server) undoDeckShareLocked(undo deckShareUndo, legacy bool, settingsPath string) ([]string, nasFile, error) {
 	s.uiMu.Lock()
-	if !undo.Pending {
-		for p, want := range undo.AppliedFiles {
-			got, err := digestCopyFile(p)
-			if err != nil || got != want {
-				s.uiMu.Unlock()
-				return errors.New("local logins or servers changed after the copy; undo is unavailable")
+	defer s.uiMu.Unlock()
+
+	groups := map[string][]string{}
+	for p := range undo.Files {
+		g := s.deckShareUndoGroup(p)
+		groups[g] = append(groups[g], p)
+	}
+	restore := map[string]copyFileSnapshot{}
+	var kept []string
+	for g, paths := range groups {
+		changed := false
+		// An interrupted copy is undone whole, and a 77048943 journal has no
+		// digests to compare with.
+		if !undo.Pending && !legacy {
+			for _, p := range paths {
+				want, known := undo.AppliedFiles[p]
+				got, err := digestCopyFile(p)
+				if !known || err != nil || got != want {
+					changed = true
+					break
+				}
 			}
 		}
+		if changed {
+			kept = append(kept, g)
+			continue
+		}
+		for _, p := range paths {
+			restore[p] = undo.Files[p]
+		}
+	}
+	slices.Sort(kept)
+	keptGroup := func(g string) bool { return slices.Contains(kept, g) }
+
+	// What the copy set in settings.conf, less what belongs to a kept provider.
+	var dropSources []string
+	for _, svc := range undo.UI.AddedSources {
+		if !keptGroup(svc) {
+			dropSources = append(dropSources, svc)
+		}
+	}
+	serversBack := !keptGroup(deckShareServersGroup)
+	uiWork := undo.UI.Changed && (len(dropSources) > 0 || (serversBack && (undo.UI.WebDAVChanged || undo.UI.NASChanged)))
+	if len(restore) == 0 && !uiWork && len(kept) > 0 {
+		return nil, nasFile{}, errDeckShareUndoChanged
 	}
 	oldNAS := s.loadNASFileLocked()
 
 	if undo.UI.Changed {
 		curSettings, serr := snapshotCopyFile(settingsPath)
 		curUI := s.loadUI()
-		exactMatch := !undo.Pending && serr == nil && curSettings.Present &&
+		// The file goes back byte for byte only when the copy is undone whole and
+		// nothing but the copy has touched it since.
+		exactMatch := !undo.Pending && !legacy && len(kept) == 0 && serr == nil && curSettings.Present &&
 			((undo.UI.SettingsAfterSHA != "" && sha256HexBytes(curSettings.Bytes) == undo.UI.SettingsAfterSHA) ||
 				(undo.UI.AfterPrefsHash != "" && deckSharePrefsHash(curUI) == undo.UI.AfterPrefsHash &&
 					slices.Equal(curUI.Sources, undo.UI.AfterSources) &&
 					s.currentCopyMarkerLocked() == undo.UI.AfterCopyMarker))
 		if exactMatch {
 			if err := restoreCopyFile(settingsPath, undo.UI.SettingsBefore); err != nil {
-				s.uiMu.Unlock()
-				return err
+				return nil, nasFile{}, err
 			}
-		} else {
-			if len(undo.UI.AddedSources) > 0 {
+		} else if uiWork {
+			if len(dropSources) > 0 {
 				filtered := make([]string, 0, len(curUI.Sources))
 				for _, svc := range curUI.Sources {
-					if !slices.Contains(undo.UI.AddedSources, svc) {
+					if !slices.Contains(dropSources, svc) {
 						filtered = append(filtered, svc)
 					}
 				}
 				curUI.Sources = filtered
-				if slices.Contains(undo.UI.AddedSources, curUI.Scope) {
+				if slices.Contains(dropSources, curUI.Scope) {
 					curUI.Scope = ""
 				}
 			}
-			if undo.UI.WebDAVChanged && curUI.WebDAVSwitch == "1" {
+			if serversBack && undo.UI.WebDAVChanged && curUI.WebDAVSwitch == "1" {
 				curUI.WebDAVSwitch = undo.UI.PrevWebDAVSwitch
 				if strings.HasPrefix(curUI.Scope, "webdav:") {
 					curUI.Scope = ""
 				}
 			}
-			if undo.UI.NASChanged && curUI.NASSwitch == "1" {
+			if serversBack && undo.UI.NASChanged && curUI.NASSwitch == "1" {
 				curUI.NASSwitch = undo.UI.PrevNASSwitch
 				if curUI.Scope == nasScope || strings.HasPrefix(curUI.Scope, "nas:") {
 					curUI.Scope = ""
 				}
 			}
 			if err := s.saveUI(curUI); err != nil {
-				s.uiMu.Unlock()
-				return err
+				return nil, nasFile{}, err
 			}
 		}
 	} else if undo.Pending {
 		if err := restoreCopyFile(settingsPath, undo.UI.SettingsBefore); err != nil {
-			s.uiMu.Unlock()
-			return err
+			return nil, nasFile{}, err
 		}
 	}
 
-	if err := restoreDeckSharePaths(undo.Files); err != nil {
-		s.uiMu.Unlock()
-		return err
+	if err := restoreDeckSharePaths(restore); err != nil {
+		return nil, nasFile{}, err
 	}
-	if err := os.Remove(s.deckShareUndoPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
-		s.uiMu.Unlock()
-		return err
+	// An interrupted copy had replaced the journal of the copy before it.
+	if undo.Pending && len(undo.Previous) > 0 {
+		if err := restoreCopyFile(s.deckShareUndoPath(), copyFileSnapshot{Present: true, Mode: 0o600, Bytes: undo.Previous}); err != nil {
+			return nil, nasFile{}, err
+		}
+	} else if err := os.Remove(s.deckShareUndoPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, nasFile{}, err
 	}
-	s.uiMu.Unlock()
 
-	s.reloadAfterDeckShare(oldNAS, nil)
-	return nil
+	return kept, oldNAS, nil
 }
 
 func (s *Server) reloadAfterDeckShare(oldNAS nasFile, copiedProviders []string) {

@@ -293,10 +293,12 @@
                     PlanckGUI.views.prompts.post({title: scT("Copy logins failed"), message: scCopyEscape(scT(error)), options: Prompt.Ok})
                     return
                 }
-                scShareState = Object.assign({}, scShareState, {undo: false, lastCopy: null})
+                scShareState = Object.assign({}, scShareState, {undo: !!res.undo, lastCopy: null})
                 scSharePoll()
                 root.scCall("")
-                PlanckGUI.views.prompts.post({title: scT("Undo copied logins"), message: scCopyEscape(scT("Previous logins restored")), options: Prompt.Ok})
+                // kept: logins or servers that changed after the copy and were left as they are.
+                const kept = res.kept && res.kept.length ? "\n" + scT("Skipped") + ": " + res.kept.join(", ") : ""
+                PlanckGUI.views.prompts.post({title: scT("Undo copied logins"), message: scCopyEscape(scT("Previous logins restored") + kept), options: Prompt.Ok})
             })
         })
     }

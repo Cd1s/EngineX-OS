@@ -596,8 +596,14 @@ func TestDeckShareReviewFixSoundCloudOAuthPreservesReceiverAccount(t *testing.T)
 	if slices.Contains(res.Summary.Copied, "soundcloud") {
 		t.Fatalf("summary reported \"soundcloud\" instead of app settings only: %+v", res.Summary.Copied)
 	}
-	if !slices.Contains(res.Summary.Copied, "soundcloud (app settings)") {
-		t.Fatalf("expected \"soundcloud (app settings)\" in summary.Copied: %+v", res.Summary.Copied)
+	// The receiving deck has its own OAuth login here, which it renews with its own
+	// app credentials: the source deck's app settings are not copied over them
+	// (second review; TestDeckSharePESoundCloudAppSettingsKeepReceiverLogin).
+	if slices.Contains(res.Summary.Copied, "soundcloud (app settings)") {
+		t.Fatalf("app settings copied over the credentials this deck renews its login with: %+v", res.Summary.Copied)
+	}
+	if !strings.Contains(strings.Join(res.Summary.Skipped, "\n"), "this deck keeps its own SoundCloud login") {
+		t.Fatalf("expected the kept-login notice in %+v", res.Summary.Skipped)
 	}
 	if !strings.Contains(strings.Join(res.Summary.Skipped, "\n"), "soundcloud oauth") {
 		t.Fatalf("expected skipped soundcloud oauth notice in %+v", res.Summary.Skipped)
@@ -616,6 +622,9 @@ func TestDeckShareReviewFixSoundCloudOAuthPreservesReceiverAccount(t *testing.T)
 	}
 	if gotOwner.UserID != 22 || gotOwner.Username != "b-oauth" {
 		t.Fatalf("B SoundCloud identity overwritten by A OAuth profile: %+v", gotOwner)
+	}
+	if gotOwner.ClientID != "app-id-b" || gotOwner.Secret != "app-sec-b" {
+		t.Fatalf("B SoundCloud app credentials replaced: client id %q", gotOwner.ClientID)
 	}
 	var status uiSettings
 	wUI := copyTestRequest(deckB, http.MethodGet, "/v1/enginex/ui", "", "127.0.0.1:1234", "")
@@ -776,7 +785,11 @@ func TestDeckShareReviewFixUndoIsolationWithSettingsCopy205(t *testing.T) {
 		}
 	})
 
-	t.Run("ConflictRefusalOnEditedCopiedAccount", func(t *testing.T) {
+	// Undo is per provider since the second review: the Deezer login the DJ changed
+	// after the copy is left alone and named, the copied server still goes back.
+	// Undo is refused only when everything changed
+	// (TestDeckSharePEUndoRefusedWhenEverythingChanged).
+	t.Run("EditedCopiedAccountIsKeptRestIsUndone", func(t *testing.T) {
 		a, srvA := makeDeckA(t)
 		b := setupReceiver(t)
 		linkPeerForTest(t, b, a, srvA.URL)
@@ -789,12 +802,88 @@ func TestDeckShareReviewFixUndoIsolationWithSettingsCopy205(t *testing.T) {
 			t.Fatal(err)
 		}
 		wUndo := copyTestRequest(b, http.MethodPost, "/v1/enginex/deck-share", `{"action":"undo"}`, "127.0.0.1:1234", "")
-		if wUndo.Code != http.StatusConflict {
-			t.Fatalf("expected 409 conflict refusal when copied account changed, got %d %s", wUndo.Code, wUndo.Body.String())
+		if wUndo.Code != http.StatusOK || !strings.Contains(wUndo.Body.String(), `"kept":["deezer"]`) {
+			t.Fatalf("undo with one copied account changed: %d %s, want 200 with kept [deezer]", wUndo.Code, wUndo.Body.String())
 		}
 		raw, _ := os.ReadFile(b.deezerOwnerPath())
 		if !strings.Contains(string(raw), "new-local-user-arl") {
-			t.Fatalf("conflicted undo overwrote newer account: %s", raw)
+			t.Fatalf("undo overwrote the newer account: %s", raw)
+		}
+		rawNAS, _ := os.ReadFile(b.nasConfigPath())
+		if strings.Contains(string(rawNAS), "A Extra DAV") || !strings.Contains(string(rawNAS), "Keep Local DAV") {
+			t.Fatalf("servers after undo: %s", rawNAS)
+		}
+		if st := readUI(t, b); !slices.Contains(st.Sources, "deezer") || !slices.Contains(st.Sources, "netease") {
+			t.Fatalf("the kept account lost its source switch: %v", st.Sources)
+		}
+	})
+
+	// A journal written by 77048943 holds settings.conf as one whole-file snapshot.
+	// Undoing it takes back what that copy set and nothing else: a settings copy
+	// (#205) imported afterwards stays, and can still be undone on its own.
+	t.Run("LegacyJournalUndoKeepsLater205Import", func(t *testing.T) {
+		b := setupReceiver(t)
+		settingsPath := filepath.Join(b.uiDir(), "settings.conf")
+		settingsBefore, _ := os.ReadFile(settingsPath)
+		nasBefore, _ := os.ReadFile(b.nasConfigPath())
+
+		// What that version left behind after copying a Deezer login and a server.
+		if err := providers.SaveJSON(b.deezerOwnerPath(), deezerOwner{UserID: "101", ARL: "arl-a"}); err != nil {
+			t.Fatal(err)
+		}
+		rawNAS, _ := json.Marshal(nasFile{WebDAV: []savedServer{
+			{ID: "b1", Name: "Keep Local DAV", URL: "http://192.168.100.10:8080/local/", Enabled: true},
+			{ID: "c1", Name: "A Extra DAV", URL: "http://192.168.100.20:8080/a/", Enabled: true},
+		}})
+		if err := os.WriteFile(b.nasConfigPath(), rawNAS, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(settingsPath, bytes.Replace(settingsBefore, []byte("sources=netease"), []byte("sources=netease,deezer"), 1), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		journal, _ := json.Marshal(map[string]any{
+			"files": map[string]copyFileSnapshot{
+				b.deezerOwnerPath(): {Present: false},
+				b.nasConfigPath():   {Present: true, Mode: 0o600, Bytes: nasBefore},
+				settingsPath:        {Present: true, Mode: 0o600, Bytes: settingsBefore},
+			},
+			"lastCopy": deckShareSummary{Peer: "192.168.100.20", Copied: []string{"deezer"}, WebDAV: []string{"A Extra DAV"}},
+		})
+		if err := os.MkdirAll(b.copyDir(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(b.deckShareUndoPath(), journal, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if st := readUI(t, b); !slices.Contains(st.Sources, "deezer") || st.Waveform != "denon" {
+			t.Fatalf("fixture: %+v", st.Sources)
+		}
+
+		apply205(t, b)
+
+		if w := copyTestRequest(b, http.MethodPost, "/v1/enginex/deck-share", `{"action":"undo"}`, "127.0.0.1:1234", ""); w.Code != http.StatusOK {
+			t.Fatalf("undo of the old journal failed: %d %s", w.Code, w.Body.String())
+		}
+		st := readUI(t, b)
+		if st.Waveform != "rgb" || st.UIScale != 85 {
+			t.Fatalf("undoing an old journal reverted the later #205 import: waveform=%s uiScale=%d", st.Waveform, st.UIScale)
+		}
+		if slices.Contains(st.Sources, "deezer") || !slices.Contains(st.Sources, "netease") {
+			t.Fatalf("sources after undo: %v", st.Sources)
+		}
+		if _, err := os.Stat(b.deezerOwnerPath()); !os.IsNotExist(err) {
+			t.Fatalf("the copied Deezer login is still there")
+		}
+		if now, _ := os.ReadFile(b.nasConfigPath()); !bytes.Equal(now, nasBefore) {
+			t.Fatalf("nas.json after undo: %s", now)
+		}
+		if _, err := os.Stat(b.deckShareUndoPath()); !os.IsNotExist(err) {
+			t.Fatalf("the old journal is still there")
+		}
+
+		undo205(t, b)
+		if st2 := readUI(t, b); st2.Waveform != "denon" || st2.UIScale != 100 || slices.Contains(st2.Sources, "deezer") {
+			t.Fatalf("state after #205 undo: waveform=%s uiScale=%d sources=%v", st2.Waveform, st2.UIScale, st2.Sources)
 		}
 	})
 }
