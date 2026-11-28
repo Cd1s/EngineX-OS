@@ -200,17 +200,20 @@ func webdavNameHint(trackID string) string {
 	return trackID
 }
 
-func (p *SelfHostedProvider) webdavProbeDuration(ctx context.Context, trackID string, contentLength int64) int64 {
+func (p *SelfHostedProvider) webdavProbeDuration(ctx context.Context, trackID string, contentLength int64) (int64, int64) {
 	chunk1, total1, signedURL, err := p.webdavFetchRange(ctx, trackID, "", 0, webdavProbeChunkSize)
 	if err != nil || len(chunk1) == 0 {
-		return 0
+		return 0, 0
 	}
-	totalSize := max(total1, contentLength)
+	totalSize := total1
+	if totalSize <= 0 {
+		totalSize = contentLength
+	}
 	if totalSize == 0 && int64(len(chunk1)) < webdavProbeChunkSize {
 		totalSize = int64(len(chunk1))
 	}
 	if totalSize <= 0 {
-		return 0
+		return 0, 0
 	}
 	buf := &rangeBuffer{
 		size:  totalSize,
@@ -218,20 +221,25 @@ func (p *SelfHostedProvider) webdavProbeDuration(ctx context.Context, trackID st
 	}
 	hint := webdavNameHint(trackID)
 	if durMS := compat.AudioDurationFromReader(buf, totalSize, hint); durMS > 0 {
-		return durMS
+		return durMS, totalSize
 	}
 	if nextOff, nextLen, ok := compat.NextRangeHint(buf, totalSize, hint); ok {
-		if nextOff < totalSize && nextLen > 0 {
-			nextLen = min(nextLen, totalSize-nextOff, webdavProbeMaxBody)
-			if chunk2, _, _, err2 := p.webdavFetchRange(ctx, trackID, signedURL, nextOff, nextLen); err2 == nil && len(chunk2) > 0 {
+		remaining := webdavProbeMaxBody - int64(len(chunk1))
+		if nextOff < totalSize && nextLen > 0 && remaining > 0 {
+			nextLen = min(nextLen, totalSize-nextOff, remaining)
+			if chunk2, total2, _, err2 := p.webdavFetchRange(ctx, trackID, signedURL, nextOff, nextLen); err2 == nil && len(chunk2) > 0 {
+				if total2 > 0 {
+					totalSize = max(totalSize, total2)
+					buf.size = totalSize
+				}
 				buf.spans = append(buf.spans, rangeSpan{off: nextOff, data: chunk2})
 				if durMS := compat.AudioDurationFromReader(buf, totalSize, hint); durMS > 0 {
-					return durMS
+					return durMS, totalSize
 				}
 			}
 		}
 	}
-	return 0
+	return 0, totalSize
 }
 
 func (p *SelfHostedProvider) cachedWebDAVDurationMS(trackID string, size int64) (int64, bool) {
@@ -244,7 +252,7 @@ func (p *SelfHostedProvider) cachedWebDAVDurationMS(trackID string, size int64) 
 	if !ok || v.durMS <= 0 {
 		return 0, false
 	}
-	if size > 0 && v.size > 0 && v.size != size {
+	if size > 0 && v.size != size {
 		return 0, false
 	}
 	return v.durMS, true
@@ -272,19 +280,23 @@ func (p *SelfHostedProvider) putWebDAVDurationMS(trackID string, durMS, size int
 		}
 		p.webdavDurKeys = append(p.webdavDurKeys, trackID)
 	}
-	if size <= 0 {
+	if size <= 0 && exists && prev.durMS == durMS {
 		size = prev.size
 	}
 	p.webdavDurCache[trackID] = webdavCachedDur{durMS: durMS, size: size}
 }
 
-// CacheWebDAVDurationMS records an authoritative duration (in ms) for trackID
-// without changing cached content-length invalidation state when size is unknown.
+// CacheWebDAVDurationMS records a probed/measured duration (in ms) for trackID.
 func (p *SelfHostedProvider) CacheWebDAVDurationMS(trackID string, durMS int64) {
+	p.CacheWebDAVDuration(trackID, durMS, 0)
+}
+
+// CacheWebDAVDuration records an authoritative duration (in ms) and file size (when > 0) for trackID.
+func (p *SelfHostedProvider) CacheWebDAVDuration(trackID string, durMS, size int64) {
 	if p == nil || durMS <= 0 {
 		return
 	}
-	p.putWebDAVDurationMS(trackID, durMS, 0)
+	p.putWebDAVDurationMS(trackID, durMS, size)
 	p.mu.Lock()
 	if t, ok := p.webdavCache[trackID]; ok && t.DurationMS == 0 {
 		t.DurationMS = durMS
@@ -303,9 +315,9 @@ func (p *SelfHostedProvider) ProbeWebDAVDurationMS(ctx context.Context, trackID 
 	}
 	pCtx, cancel := context.WithTimeout(ctx, webdavProbePerTrackTimeout)
 	defer cancel()
-	dur := p.webdavProbeDuration(pCtx, trackID, 0)
+	dur, totalSize := p.webdavProbeDuration(pCtx, trackID, 0)
 	if dur > 0 {
-		p.putWebDAVDurationMS(trackID, dur, 0)
+		p.putWebDAVDurationMS(trackID, dur, totalSize)
 	}
 	return dur
 }
@@ -329,26 +341,31 @@ func (p *SelfHostedProvider) webdavProbeTrackDurations(ctx context.Context, trac
 	if len(todo) == 0 {
 		return
 	}
-	apply := func(idx int, dur int64) {
+	apply := func(idx int, dur, probedSize int64) {
 		if dur <= 0 {
 			return
 		}
 		tracks[idx].DurationMS = dur
-		p.putWebDAVDurationMS(tracks[idx].ID, dur, sizes[tracks[idx].ID])
+		knownSize := sizes[tracks[idx].ID]
+		if knownSize <= 0 {
+			knownSize = probedSize
+		}
+		p.putWebDAVDurationMS(tracks[idx].ID, dur, knownSize)
 		p.cacheWebDAVTrack(tracks[idx])
 	}
 	if len(todo) == 1 {
 		i := todo[0]
 		tCtx, cancel := context.WithTimeout(ctx, webdavProbePerTrackTimeout)
-		dur := p.webdavProbeDuration(tCtx, tracks[i].ID, sizes[tracks[i].ID])
+		dur, probedSize := p.webdavProbeDuration(tCtx, tracks[i].ID, sizes[tracks[i].ID])
 		cancel()
-		apply(i, dur)
+		apply(i, dur, probedSize)
 		return
 	}
 
 	listCtx, listCancel := context.WithTimeout(ctx, webdavProbeListBudget)
 	defer listCancel()
 	results := make([]int64, len(tracks))
+	probedSizes := make([]int64, len(tracks))
 	jobs := make(chan int, len(todo))
 	for _, i := range todo {
 		jobs <- i
@@ -366,14 +383,15 @@ func (p *SelfHostedProvider) webdavProbeTrackDurations(ctx context.Context, trac
 					return
 				}
 				tCtx, tCancel := context.WithTimeout(listCtx, webdavProbePerTrackTimeout)
-				dur := p.webdavProbeDuration(tCtx, tracks[i].ID, sizes[tracks[i].ID])
+				dur, sz := p.webdavProbeDuration(tCtx, tracks[i].ID, sizes[tracks[i].ID])
 				tCancel()
 				results[i] = dur
+				probedSizes[i] = sz
 			}
 		}()
 	}
 	wg.Wait()
 	for _, i := range todo {
-		apply(i, results[i])
+		apply(i, results[i], probedSizes[i])
 	}
 }

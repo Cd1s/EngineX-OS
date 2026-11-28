@@ -216,4 +216,21 @@ func TestAudioDurationFromReaderFormatsAndRangeHints(t *testing.T) {
 	if ms := compat.AudioDurationFromReader(srOgg, int64(len(ogg)), "song.ogg"); ms != 123000 {
 		t.Fatalf("Ogg duration = %d ms, want 123000", ms)
 	}
+
+	// 8. VBR MP3 without Xing/VBRI must stay 0 on partial range probe (avoid CBR bitrate guess),
+	// then return exact frame-counted duration once full file is available locally.
+	vbr320 := buildCBRMP3NoXing(120, 320, 44100) // ~3.13s at 320k
+	vbr128 := buildCBRMP3NoXing(480, 128, 44100) // ~12.54s at 128k (total ~15.67s, NOT 320k CBR ~6.6s)
+	vbrNoXing := append(append([]byte(nil), vbr320...), vbr128...)
+	vbrSparse := &sparseReader{full: vbrNoXing, ranges: [][2]int64{{0, 140 << 10}}}
+	if ms := compat.AudioDurationFromReader(vbrSparse, int64(len(vbrNoXing)), "vbr.mp3"); ms != 0 {
+		t.Fatalf("partial no-Xing VBR MP3 guessed %d ms, want 0", ms)
+	}
+	vbrPath := filepath.Join(t.TempDir(), "vbr-noxing.mp3")
+	if err := os.WriteFile(vbrPath, vbrNoXing, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ms := compat.AudioDurationFile(vbrPath); ms < 15600 || ms > 15750 {
+		t.Fatalf("AudioDurationFile(vbr-noxing.mp3) = %d ms, want ~15673 ms", ms)
+	}
 }

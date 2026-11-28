@@ -2327,7 +2327,7 @@ func (g *tidalGateway) playable(w http.ResponseWriter, r *http.Request, raw stri
 	}
 	return id, ref, ok
 }
-func (g *tidalGateway) setWebDAVDuration(id int64, ref trackRef, durMS int64, rawID string, sh *providers.SelfHostedProvider) trackRef {
+func (g *tidalGateway) setWebDAVDuration(id int64, ref trackRef, durMS, fileSize int64, rawID string, sh *providers.SelfHostedProvider) trackRef {
 	if durMS <= 0 {
 		return ref
 	}
@@ -2341,7 +2341,7 @@ func (g *tidalGateway) setWebDAVDuration(id int64, ref trackRef, durMS int64, ra
 	}
 	g.mu.Unlock()
 	if sh != nil && rawID != "" {
-		sh.CacheWebDAVDurationMS(rawID, durMS)
+		sh.CacheWebDAVDuration(rawID, durMS, fileSize)
 	}
 	return ref
 }
@@ -2357,14 +2357,19 @@ func (g *tidalGateway) ensureWebDAVDuration(ctx context.Context, id int64, ref t
 	sh := g.s.jobs.selfHostedFor(ref.track)
 	if local := g.s.jobs.FileAt(ref.track, ref.gen); local != "" {
 		if durMS := compat.AudioDurationFile(local); durMS > 0 {
-			return g.setWebDAVDuration(id, ref, durMS, rawID, sh)
+			var fileSize int64
+			if st, err := os.Stat(local); err == nil {
+				fileSize = st.Size()
+			}
+			return g.setWebDAVDuration(id, ref, durMS, fileSize, rawID, sh)
 		}
 	}
 	if sh == nil {
 		return ref
 	}
 	if durMS := sh.ProbeWebDAVDurationMS(ctx, rawID); durMS > 0 {
-		return g.setWebDAVDuration(id, ref, durMS, rawID, sh)
+		// ProbeWebDAVDurationMS already recorded both durMS and the GET Content-Range/Length size.
+		return g.setWebDAVDuration(id, ref, durMS, 0, rawID, nil)
 	}
 	return ref
 }
@@ -2491,7 +2496,11 @@ func (g *tidalGateway) knownCodecAt(w http.ResponseWriter, r *http.Request, id i
 			if _, _, ok := rowServer(ref.track); ok {
 				_, rawID, _ = splitServerID(ref.track.ID)
 			}
-			g.setWebDAVDuration(id, ref, compat.AudioDurationFile(local), rawID, j.selfHostedFor(ref.track))
+			var fileSize int64
+			if st, statErr := os.Stat(local); statErr == nil {
+				fileSize = st.Size()
+			}
+			g.setWebDAVDuration(id, ref, compat.AudioDurationFile(local), fileSize, rawID, j.selfHostedFor(ref.track))
 		}
 	}
 	return true

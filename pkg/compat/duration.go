@@ -24,7 +24,258 @@ const (
 	maxValidDurationSec   = 86400
 	id3v1TrailerBytes     = 128
 	maxChainedID3SkipHint = 8
+	mp3SyncScanBytes      = 64 << 10
+	mp3FrameMask          = 0xfffe0c00
+	mp3StrictPairMask     = 0xfffe0ccf
+	mp3MinCBRProbeFrames  = 8
 )
+
+var mp3BitrateTab = [2][3][15]int{
+	{
+		{0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448},
+		{0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384},
+		{0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320},
+	},
+	{
+		{0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256},
+		{0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160},
+		{0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160},
+	},
+}
+
+var mp3FreqTab = [3]int{44100, 48000, 32000}
+
+func decodeMP3FrameHeader(h uint32) (frameSize, spf, sampleRate, kbps int, ok bool) {
+	if h&0xffe00000 != 0xffe00000 {
+		return 0, 0, 0, 0, false
+	}
+	verBits := (h >> 19) & 3
+	layerBits := (h >> 17) & 3
+	bitrateIdx := (h >> 12) & 0xf
+	srIdx := (h >> 10) & 3
+	if verBits == 1 || layerBits == 0 || bitrateIdx == 0 || bitrateIdx == 0xf || srIdx == 3 {
+		return 0, 0, 0, 0, false
+	}
+	var lsf, mpeg25 int
+	switch verBits {
+	case 3:
+		lsf, mpeg25 = 0, 0
+	case 2:
+		lsf, mpeg25 = 1, 0
+	default:
+		lsf, mpeg25 = 1, 1
+	}
+	layer := int(4 - layerBits)
+	sampleRate = mp3FreqTab[srIdx] >> (lsf + mpeg25)
+	if sampleRate <= 0 {
+		return 0, 0, 0, 0, false
+	}
+	kbps = mp3BitrateTab[lsf][layer-1][bitrateIdx]
+	if kbps <= 0 {
+		return 0, 0, 0, 0, false
+	}
+	padding := int((h >> 9) & 1)
+	switch layer {
+	case 1:
+		frameSize = ((kbps*12000)/sampleRate + padding) * 4
+		spf = 384
+	case 2:
+		frameSize = (kbps*144000)/sampleRate + padding
+		spf = 1152
+	default:
+		frameSize = (kbps*144000)/(sampleRate<<lsf) + padding
+		if lsf == 0 {
+			spf = 1152
+		} else {
+			spf = 576
+		}
+	}
+	if frameSize < 4 {
+		return 0, 0, 0, 0, false
+	}
+	return frameSize, spf, sampleRate, kbps, true
+}
+
+func fillContiguous(r io.ReaderAt, dst []byte, off int64) int {
+	filled := 0
+	for filled < len(dst) {
+		n, err := r.ReadAt(dst[filled:], off+int64(filled))
+		if n > 0 {
+			filled += n
+		}
+		if err == nil || errors.Is(err, io.EOF) {
+			if n == 0 {
+				break
+			}
+			continue
+		}
+		if !errors.Is(err, ErrRangeUnavailable) {
+			break
+		}
+		progressed := false
+		for step := min(4096, len(dst)-filled); step >= 1; step /= 4 {
+			for filled < len(dst) {
+				try := min(step, len(dst)-filled)
+				sn, serr := r.ReadAt(dst[filled:filled+try], off+int64(filled))
+				if sn > 0 {
+					filled += sn
+					progressed = true
+				}
+				if serr != nil {
+					break
+				}
+			}
+		}
+		if !progressed || filled < len(dst) {
+			break
+		}
+	}
+	return filled
+}
+
+func mp3NoXingDurationMS(r io.ReaderAt, size int64) int64 {
+	sr := io.NewSectionReader(r, 0, size)
+	baseOff, id3Err := audioheader.SkipID3Seeker(sr, size)
+	if id3Err != nil || size <= baseOff+4 {
+		return 0
+	}
+	audioEnd := size
+	if size-baseOff > id3v1TrailerBytes {
+		var tag [3]byte
+		if _, err := r.ReadAt(tag[:], size-id3v1TrailerBytes); err == nil && string(tag[:]) == "TAG" {
+			audioEnd = size - id3v1TrailerBytes
+		}
+	}
+	winCap := int(min(audioEnd-baseOff, int64(mp3SyncScanBytes+2888)))
+	win := make([]byte, winCap)
+	winRead := fillContiguous(r, win, baseOff)
+	win = win[:winRead]
+
+	startOff := int64(-1)
+	var firstHdr uint32
+	for i := 0; i+4 <= len(win) && i < mp3SyncScanBytes; i++ {
+		h1 := binary.BigEndian.Uint32(win[i : i+4])
+		fs, _, _, _, ok := decodeMP3FrameHeader(h1)
+		if !ok {
+			continue
+		}
+		next := i + fs
+		if next+4 <= len(win) {
+			if i == 0 && baseOff+int64(next)+id3v1TrailerBytes == size && string(win[next:next+3]) == "TAG" {
+				startOff, firstHdr = baseOff+int64(i), h1
+				break
+			}
+			h2 := binary.BigEndian.Uint32(win[next : next+4])
+			if _, _, _, _, ok2 := decodeMP3FrameHeader(h2); ok2 && (h1&mp3StrictPairMask) == (h2&mp3StrictPairMask) {
+				startOff, firstHdr = baseOff+int64(i), h1
+				break
+			}
+		} else if i == 0 && baseOff+int64(next) == audioEnd {
+			startOff, firstHdr = baseOff+int64(i), h1
+			break
+		}
+	}
+	if startOff < 0 {
+		return 0
+	}
+
+	const scanChunk = 16 << 10
+	var (
+		buf            [scanChunk]byte
+		bufOff         = int64(-1)
+		bufLen         = 0
+		pos            = startOff
+		frames         uint64
+		totalSamples   uint64
+		firstSR        int
+		firstKbps      int
+		sawVBR         bool
+		partial        bool
+		reachedEnd     bool
+		stoppedInvalid bool
+	)
+	readSlice := func(off int64, need int) ([]byte, bool) {
+		if off+int64(need) > audioEnd {
+			return nil, false
+		}
+		if bufOff < 0 || off < bufOff || off+int64(need) > bufOff+int64(bufLen) {
+			want := int(min(audioEnd-off, int64(scanChunk)))
+			n := fillContiguous(r, buf[:want], off)
+			bufOff = off
+			bufLen = n
+		}
+		if off >= bufOff && off+int64(need) <= bufOff+int64(bufLen) {
+			idx := int(off - bufOff)
+			return buf[idx : idx+need], true
+		}
+		return nil, false
+	}
+
+	for pos+4 <= audioEnd {
+		hdr, okRead := readSlice(pos, 4)
+		if !okRead {
+			partial = true
+			break
+		}
+		if pos+id3v1TrailerBytes == size && string(hdr[:3]) == "TAG" {
+			reachedEnd = true
+			break
+		}
+		if string(hdr[:4]) == "APET" {
+			if ape, okApe := readSlice(pos, 8); okApe && string(ape) == "APETAGEX" {
+				reachedEnd = true
+				break
+			}
+		}
+		h := binary.BigEndian.Uint32(hdr)
+		fs, spf, sr, kbps, ok := decodeMP3FrameHeader(h)
+		if !ok || (frames > 0 && ((h&mp3FrameMask) != (firstHdr&mp3FrameMask) || sr != firstSR)) {
+			stoppedInvalid = true
+			break
+		}
+		if frames == 0 {
+			firstSR = sr
+			firstKbps = kbps
+		} else if kbps != firstKbps {
+			sawVBR = true
+		}
+		if pos+int64(fs) > audioEnd {
+			if canReadAt(r, audioEnd-1) {
+				reachedEnd = true
+			} else {
+				partial = true
+			}
+			break
+		}
+		frames++
+		totalSamples += uint64(spf)
+		pos += int64(fs)
+		if pos+4 > audioEnd {
+			if pos == audioEnd || canReadAt(r, audioEnd-1) {
+				reachedEnd = true
+			} else {
+				partial = true
+			}
+			break
+		}
+	}
+	if frames == 0 || firstSR <= 0 {
+		return 0
+	}
+	// Exact frame count on a complete local/small file covers both CBR and VBR without Xing.
+	if reachedEnd && !stoppedInvalid {
+		return clampDurationMS(float64(totalSamples) / float64(firstSR))
+	}
+	// On bounded remote prefixes, refuse CBR extrapolation if any frame bitrate varied or too few frames were inspected.
+	if sawVBR || stoppedInvalid || !partial || frames < mp3MinCBRProbeFrames || firstKbps <= 0 {
+		return 0
+	}
+	audioBytes := audioEnd - startOff
+	if audioBytes <= 0 {
+		return 0
+	}
+	return clampDurationMS(float64(audioBytes) * 8.0 / float64(firstKbps*1000))
+}
 
 func clampDurationMS(sec float64) int64 {
 	if math.IsNaN(sec) || math.IsInf(sec, 0) || sec < minValidDurationSec || sec > maxValidDurationSec {
@@ -51,9 +302,10 @@ func AudioDurationFile(path string) int64 {
 // AudioDurationFromReader inspects audio container headers in r (of total byte size)
 // and returns the duration in milliseconds, or 0 if unavailable.
 //
-// In addition to AudioHeaderReader's Xing/VBRI/FLAC/WAV/AIFF/M4A checks, it falls back
-// to file-size/bitrate for CBR MP3 files without a Xing/Info frame and inspects
-// page 0 + tail granule_position for Ogg Vorbis/Opus files.
+// In addition to AudioHeaderReader's Xing/VBRI/FLAC/WAV/AIFF/M4A checks, it verifies
+// consecutive MP3 frames before falling back to CBR size/bitrate on partial streams
+// (leaving VBR unknown until local full-file frame counting) and inspects page 0 + tail
+// granule_position for Ogg Vorbis/Opus files.
 func AudioDurationFromReader(r io.ReaderAt, size int64, nameHint string) int64 {
 	if r == nil || size <= 0 {
 		return 0
@@ -68,20 +320,7 @@ func AudioDurationFromReader(r io.ReaderAt, size int64, nameHint string) int64 {
 		return clampDurationMS(info.Duration)
 	}
 	if err == nil && info.Format == "mp3" && info.Duration == 0 && info.Bitrate > 0 {
-		sr := io.NewSectionReader(r, 0, size)
-		baseOff, id3Err := audioheader.SkipID3Seeker(sr, size)
-		if id3Err == nil && size > baseOff {
-			audioBytes := size - baseOff
-			if audioBytes > id3v1TrailerBytes {
-				var tag [3]byte
-				if _, tagErr := r.ReadAt(tag[:], size-id3v1TrailerBytes); tagErr == nil && string(tag[:]) == "TAG" {
-					audioBytes -= id3v1TrailerBytes
-				}
-			}
-			if audioBytes > 0 {
-				return clampDurationMS(float64(audioBytes) * 8.0 / float64(info.Bitrate*1000))
-			}
-		}
+		return mp3NoXingDurationMS(r, size)
 	}
 	return 0
 }

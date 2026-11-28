@@ -603,6 +603,47 @@ func sanitizeLogErr(err error) string {
 	return errText
 }
 
+// classifyLogError returns a safe error classification and sanitized non-secret reason
+// without forwarding raw transport/redirect URL strings or Location header values.
+func classifyLogError(err error) string {
+	if err == nil {
+		return "none"
+	}
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, providers.ErrNotWebDAV):
+		return "not-webdav"
+	case errors.Is(err, providers.ErrRedirectOffOrigin):
+		return "redirect-off-origin"
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return "network-timeout"
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		host := "<redacted>"
+		if ue.URL != "" {
+			if u, perr := url.Parse(ue.URL); perr == nil && u.Host != "" {
+				host = u.Host
+			}
+		}
+		op := ue.Op
+		if op == "" {
+			op = "request"
+		}
+		return fmt.Sprintf("transport(%s host=%s)", op, host)
+	}
+	msg := sanitizeLogErr(err)
+	if strings.Contains(msg, "no usable address") {
+		return "invalid-redirect"
+	}
+	return msg
+}
+
 func serverChangeStatus(err error) int {
 	switch {
 	case errors.Is(err, errServerGoneList):

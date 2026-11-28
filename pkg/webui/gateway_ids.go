@@ -299,9 +299,10 @@ func engineLibraryDir() string {
 }
 
 // libraryShortAnalyzedWebDAV scans Engine's stm.db read-only and returns candidate
-// WebDAV gateway IDs whose existing analysed row has NULL/zero length or a beat-grid/
-// trackData duration shorter than 80% of the candidate track's expected duration.
-// Engine is never written; callers retire matching gateway IDs so the next load gets a
+// WebDAV gateway IDs whose existing analysed row shows duration or PerformanceData
+// shorter than 50% of the candidate track's expected duration. When Track.length is
+// missing (NULL or <= 0), only rows with PerformanceData < 50% are retired.
+// stm.db is never written; callers retire matching gateway IDs so the next load gets a
 // fresh ID and a fresh OfflineAnalyzer run.
 func libraryShortAnalyzedWebDAV(libDir string, candidates map[int64]int64) map[int64]bool {
 	if len(candidates) == 0 || libDir == "" {
@@ -350,23 +351,23 @@ func libraryShortAnalyzedWebDAV(libDir string, candidates map[int64]int64) map[i
 			continue
 		}
 		expectedMS, ok := candidates[id]
-		if !ok {
+		if !ok || expectedMS < 10000 {
 			continue
 		}
-		if !length.Valid || length.Int64 <= 0 {
-			stale[id] = true
-			continue
+		expectedSec := float64(expectedMS) / 1000.0
+		trackSec, beatSec := enginedb.AnalyzedDurationSeconds(trackBlob, beatBlob)
+		analyzedSec := trackSec
+		if analyzedSec == 0 {
+			analyzedSec = beatSec
 		}
-		if expectedMS >= 10000 {
-			expectedSec := float64(expectedMS) / 1000.0
-			trackSec, beatSec := enginedb.AnalyzedDurationSeconds(trackBlob, beatBlob)
-			analyzedSec := trackSec
-			if analyzedSec == 0 {
-				analyzedSec = beatSec
-			}
-			if float64(length.Int64) < expectedSec*0.80 || (analyzedSec > 0 && analyzedSec < expectedSec*0.80) {
+		if length.Valid && length.Int64 > 0 {
+			if float64(length.Int64) < expectedSec*0.50 || (analyzedSec > 0 && analyzedSec < expectedSec*0.50) {
 				stale[id] = true
 			}
+			continue
+		}
+		if analyzedSec > 0 && analyzedSec < expectedSec*0.50 {
+			stale[id] = true
 		}
 	}
 	return stale

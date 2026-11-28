@@ -337,23 +337,116 @@ func validateBaseURL(proto, raw string) (*url.URL, error) {
 	return u, nil
 }
 
+// sanitizeRawURLs scrubs embedded http(s)/smb URLs (stripping userinfo, queries, fragments)
+// from arbitrary error text so transport/parse errors never expose credentials or signed tokens.
+func sanitizeRawURLs(s string) string {
+	var b strings.Builder
+	i := 0
+	for i < len(s) {
+		idx := -1
+		for _, scheme := range []string{"https://", "http://", "smb://"} {
+			if j := strings.Index(s[i:], scheme); j >= 0 && (idx < 0 || j < idx) {
+				idx = j
+			}
+		}
+		if idx < 0 {
+			b.WriteString(s[i:])
+			break
+		}
+		b.WriteString(s[i : i+idx])
+		rest := s[i+idx:]
+		end := -1
+		if i+idx > 0 && (s[i+idx-1] == '"' || s[i+idx-1] == '\'') {
+			q := s[i+idx-1]
+			if k := strings.IndexByte(rest, q); k >= 0 {
+				end = k
+			}
+		}
+		if end < 0 {
+			end = strings.IndexAny(rest, " \t\r\n\"'<>[]()")
+		}
+		if end < 0 {
+			end = len(rest)
+		}
+		raw := rest[:end]
+		if parsed, err := url.Parse(raw); err == nil && parsed.Host != "" && parsed.Opaque == "" && !strings.ContainsAny(raw, " \t\r\n") {
+			b.WriteString((&url.URL{Scheme: parsed.Scheme, Host: parsed.Host, Path: parsed.Path}).String())
+		} else {
+			b.WriteString("<redacted>")
+		}
+		i += idx + end
+	}
+	return b.String()
+}
+
+type redactedWrapErr struct {
+	msg   string
+	inner error
+}
+
+func (e *redactedWrapErr) Error() string { return e.msg }
+func (e *redactedWrapErr) Unwrap() error { return e.inner }
+
 // redactURLError strips query parameters, fragments, and userinfo from any
-// *url.Error URL so transport errors never leak Subsonic/Plex/WebDAV credentials.
+// *url.Error URL and nested error text so transport errors never leak credentials.
 func redactURLError(err error) error {
+	if err == nil {
+		return nil
+	}
 	var ue *url.Error
 	for cur := err; errors.As(cur, &ue); cur = ue.Err {
-		if ue.URL == "" {
-			continue
+		if ue.URL != "" {
+			if parsed, perr := url.Parse(ue.URL); perr == nil && !strings.ContainsAny(ue.URL, " \t\r\n") {
+				ue.URL = (&url.URL{
+					Scheme: parsed.Scheme,
+					Host:   parsed.Host,
+					Path:   parsed.Path,
+				}).String()
+			} else {
+				ue.URL = "<redacted>"
+			}
 		}
-		if parsed, perr := url.Parse(ue.URL); perr == nil {
-			ue.URL = (&url.URL{
-				Scheme: parsed.Scheme,
-				Host:   parsed.Host,
-				Path:   parsed.Path,
-			}).String()
-		} else {
-			ue.URL = "<redacted>"
+		if ue.Err != nil {
+			ue.Err = redactNestedErr(ue.Err)
 		}
+	}
+	if raw := err.Error(); strings.Contains(raw, "://") || strings.Contains(raw, "@") || strings.Contains(raw, "?") || strings.Contains(raw, "Location header") {
+		if ue == nil {
+			if cleaned := redactNestedErr(err); cleaned != nil {
+				return cleaned
+			}
+		}
+		clean := sanitizeRawURLs(raw)
+		if clean != raw {
+			return &redactedWrapErr{msg: clean, inner: err}
+		}
+	}
+	return err
+}
+
+func redactNestedErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	var nestedUE *url.Error
+	if errors.As(err, &nestedUE) {
+		return redactURLError(err)
+	}
+	raw := err.Error()
+	if strings.Contains(raw, "Location header") {
+		return errors.New("invalid redirect location")
+	}
+	var escErr url.EscapeError
+	var hostErr url.InvalidHostError
+	if errors.As(err, &escErr) || errors.As(err, &hostErr) {
+		return errors.New("invalid URL")
+	}
+	if strings.Contains(raw, "parse \"") || strings.Contains(raw, "://") || strings.Contains(raw, "@") || strings.Contains(raw, "?") {
+		clean := sanitizeRawURLs(raw)
+		if strings.Contains(raw, "parse \"") || clean == raw {
+			return errors.New("invalid URL")
+		}
+		return &redactedWrapErr{msg: clean, inner: err}
 	}
 	return err
 }
@@ -673,7 +766,7 @@ func parseDavMultistatus(statusCode int, contentType string, r io.Reader) ([]dav
 		return nil, false, redactURLError(err)
 	}
 	var multi davMultistatus
-	if err := xml.Unmarshal(body, &multi); err != nil || multi.XMLName.Local != "multistatus" || (statusCode != http.StatusMultiStatus && !strings.EqualFold(multi.XMLName.Space, "DAV:")) {
+	if err := xml.Unmarshal(body, &multi); err != nil || multi.XMLName.Local != "multistatus" || !strings.EqualFold(multi.XMLName.Space, "DAV:") {
 		return nil, statusCode >= 200 && statusCode < 300, ErrNotWebDAV
 	}
 	return multi.Responses, false, nil
@@ -1000,7 +1093,11 @@ func (p *SelfHostedProvider) webdavSignedDownload(ctx context.Context, redirect 
 	}
 	c := *p.httpClient()
 	c.Jar = nil
-	return c.Do(req)
+	resp, err := c.Do(req)
+	if err != nil {
+		return nil, redactURLError(err)
+	}
+	return resp, nil
 }
 
 func (p *SelfHostedProvider) webdavDownloadTrack(ctx context.Context, trackID, destDir string) (string, error) {

@@ -1101,3 +1101,138 @@ func TestSelfHostedWebDAVDurationProbeFromHeader(t *testing.T) {
 			cbrGets.Load()-beforeCBR, id3Gets.Load()-beforeID3, flacGets.Load()-beforeFLAC)
 	}
 }
+
+func TestSelfHostedWebDAVReviewFixes(t *testing.T) {
+	// 1. Strict 207 probe must reject non-DAV XML namespace.
+	nonDAVSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusMultiStatus)
+		fmt.Fprint(w, `<multistatus xmlns="urn:unrelated"/>`)
+	}))
+	defer nonDAVSrv.Close()
+	nonDAV := NewSelfHostedProvider(NASConfig{Protocol: "webdav", URL: nonDAVSrv.URL + "/dav/", Enabled: true}, nil)
+	if nonDAV.ProbeWebDAVStrict207(context.Background()) {
+		t.Fatal("ProbeWebDAVStrict207 accepted non-DAV namespace")
+	}
+	if got := nonDAV.ProbeWebDAV(context.Background()); got == WebDAVProbeOK {
+		t.Fatalf("ProbeWebDAV accepted non-DAV 207 response: %v", got)
+	}
+
+	// 2. ProbeWebDAVDurationMS records GET size and invalidates on file replacement with changed size.
+	shortMP3 := makeProviderTestCBRMP3(80)   // ~2.09s
+	longerMP3 := makeProviderTestCBRMP3(240) // ~6.27s
+	var mu sync.Mutex
+	curMP3 := shortMP3
+	replSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		data := curMP3
+		mu.Unlock()
+		switch r.Method {
+		case "PROPFIND":
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(http.StatusMultiStatus)
+			fmt.Fprintf(w, `<?xml version="1.0"?><D:multistatus xmlns:D="DAV:">
+  <D:response><D:href>/dav/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
+  <D:response><D:href>/dav/swap.mp3</D:href><D:propstat><D:prop><D:getcontentlength>%d</D:getcontentlength></D:prop></D:propstat></D:response>
+  <D:response><D:href>/dav/unknownsz.mp3</D:href><D:propstat><D:prop><D:getcontentlength>%d</D:getcontentlength></D:prop></D:propstat></D:response>
+</D:multistatus>`, len(data), len(data))
+		case http.MethodGet:
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", len(data)-1, len(data)))
+			w.WriteHeader(http.StatusPartialContent)
+			w.Write(data)
+		}
+	}))
+	defer replSrv.Close()
+	rp := NewSelfHostedProvider(NASConfig{Protocol: "webdav", URL: replSrv.URL + "/dav/", Enabled: true}, nil)
+	d1 := rp.ProbeWebDAVDurationMS(context.Background(), "/dav/swap.mp3")
+	if d1 < 2000 || d1 > 2200 {
+		t.Fatalf("initial ProbeWebDAVDurationMS = %d, want ~2090", d1)
+	}
+	// Unknown-size CacheWebDAVDurationMS entry (v.size == 0) must still miss when PROPFIND reports size.
+	rp.CacheWebDAVDurationMS("/dav/unknownsz.mp3", d1)
+	mu.Lock()
+	curMP3 = longerMP3
+	mu.Unlock()
+	tracks, err := rp.PlaylistTracks(context.Background(), "root")
+	if err != nil || len(tracks) != 2 {
+		t.Fatalf("PlaylistTracks after file replacement = (%+v, %v), want 2 tracks", tracks, err)
+	}
+	for _, tr := range tracks {
+		if tr.DurationMS < 6000 || tr.DurationMS > 6500 {
+			t.Fatalf("%s DurationMS = %d, want ~6270ms after size change/mismatch", tr.ID, tr.DurationMS)
+		}
+	}
+
+	// 3. Follow-up range GET enforces 256 KiB total cap (chunk1 + chunk2 <= 256 KiB)
+	// even when NextRangeHint requests a 256 KiB trailing moov atom after a 96 KiB prefix.
+	box := func(kind string, payload []byte) []byte {
+		out := make([]byte, 8+len(payload))
+		binary.BigEndian.PutUint32(out[:4], uint32(len(out)))
+		copy(out[4:8], kind)
+		copy(out[8:], payload)
+		return out
+	}
+	ftyp := box("ftyp", []byte("M4A \x00\x00\x00\x00M4A mp42isom"))
+	mdat := box("mdat", make([]byte, 120<<10))
+	moov := box("moov", box("free", make([]byte, 260<<10)))
+	m4aTail := bytes.Join([][]byte{ftyp, mdat, moov}, nil)
+	var totalBytesRead atomic.Int64
+	capSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rng := r.Header.Get("Range")
+		parts := strings.SplitN(strings.TrimPrefix(rng, "bytes="), "-", 2)
+		s, _ := strconv.Atoi(parts[0])
+		e, _ := strconv.Atoi(parts[1])
+		if e >= len(m4aTail) {
+			e = len(m4aTail) - 1
+		}
+		chunk := m4aTail[s : e+1]
+		totalBytesRead.Add(int64(len(chunk)))
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", s, e, len(m4aTail)))
+		w.WriteHeader(http.StatusPartialContent)
+		w.Write(chunk)
+	}))
+	defer capSrv.Close()
+	cp := NewSelfHostedProvider(NASConfig{Protocol: "webdav", URL: capSrv.URL + "/dav/", Enabled: true}, nil)
+	_ = cp.ProbeWebDAVDurationMS(context.Background(), "/dav/cap.m4a")
+	if got := totalBytesRead.Load(); got > 256<<10 {
+		t.Fatalf("duration probe fetched %d bytes across range requests, want <= %d", got, 256<<10)
+	}
+
+	// 4. RedactURLError scrubs nested URLs, relative Location errors, and quoted malformed URLs.
+	for _, tc := range []struct {
+		err    error
+		forbid []string
+	}{
+		{
+			err: &url.Error{
+				Op:  "Get",
+				URL: "https://dj:topsecret@webdav.example/track.mp3?sig=leak1",
+				Err: fmt.Errorf(`parse "https://otheruser:othersecret@cdn.example/blob?token=leak2": invalid URL`),
+			},
+			forbid: []string{"topsecret", "leak1", "othersecret", "leak2"},
+		},
+		{
+			err: &url.Error{
+				Op:  "Get",
+				URL: "https://dj:topsecret@webdav.example/track.mp3?sig=leak1",
+				Err: errors.New(`failed to parse Location header "/signed/a.mp3?token=relsecret%zz": invalid URL escape "%zz"`),
+			},
+			forbid: []string{"topsecret", "leak1", "relsecret", "%zz"},
+		},
+		{
+			err: &url.Error{
+				Op:  "Get",
+				URL: "https://webdav.example/track.mp3",
+				Err: errors.New(`parse "https://u:spacepw@cdn.example/a b?tok=qsecret": net/url: invalid control character`),
+			},
+			forbid: []string{"spacepw", "qsecret"},
+		},
+	} {
+		redacted := RedactURLError(tc.err).Error()
+		for _, secret := range tc.forbid {
+			if strings.Contains(redacted, secret) {
+				t.Fatalf("RedactURLError(%q) leaked %q in %q", tc.err, secret, redacted)
+			}
+		}
+	}
+}

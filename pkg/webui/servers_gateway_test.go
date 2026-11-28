@@ -805,11 +805,14 @@ func TestServersWebDAVCloudreveSaveListDownloadAndLogging(t *testing.T) {
 		case r.Method == "PROPFIND" && strings.TrimSuffix(r.URL.Path, "/") == "/dav":
 			w.Header().Set("Content-Type", "application/xml")
 			w.WriteHeader(http.StatusMultiStatus)
-			io.WriteString(w, davXML("/dav/", "/dav/House/", "/dav/intro.mp3", "/dav/bad.mp3"))
+			io.WriteString(w, davXML("/dav/", "/dav/House/", "/dav/intro.mp3", "/dav/bad.mp3", "/dav/bad-loc.mp3"))
 		case r.Method == http.MethodGet && r.URL.Path == "/dav/intro.mp3":
 			http.Redirect(w, r, storage.URL+"/signed/intro.mp3?"+signedQuery, http.StatusFound)
 		case r.Method == http.MethodGet && r.URL.Path == "/dav/bad.mp3":
 			http.Redirect(w, r, storage.URL+"/drop/bad.mp3?"+signedQuery, http.StatusFound)
+		case r.Method == http.MethodGet && r.URL.Path == "/dav/bad-loc.mp3":
+			w.Header().Set("Location", "https://dj:locpw@cdn.example/drop%zz?tok=locsecret")
+			w.WriteHeader(http.StatusFound)
 		default:
 			http.NotFound(w, r)
 		}
@@ -984,6 +987,28 @@ func TestServersWebDAVCloudreveSaveListDownloadAndLogging(t *testing.T) {
 		t.Fatalf("download log leaked secret:\n%s", dlLog)
 	}
 
+	// Malformed Location redirect failure must also classify safely without logging Location/credentials.
+	badLocTrack := tracks["bad-loc"]
+	if badLocTrack == nil {
+		t.Fatalf("missing bad-loc track in Root: %v", tracks)
+	}
+	logBuf.Reset()
+	log.SetOutput(&logBuf)
+	locCode, _ := r.stream(t, rowID(badLocTrack))
+	log.SetOutput(os.Stderr)
+	if locCode == http.StatusOK {
+		t.Fatalf("expected failed download status for bad-loc, got 200")
+	}
+	locLog := logBuf.String()
+	if strings.Count(locLog, "stream-sync: webdav download failed") != 1 {
+		t.Fatalf("expected 1 bad-loc failure log, got:\n%s", locLog)
+	}
+	for _, secret := range []string{"locpw", "locsecret", "cdn.example", "%zz", davPass} {
+		if strings.Contains(locLog, secret) {
+			t.Fatalf("bad-loc failure log leaked %q:\n%s", secret, locLog)
+		}
+	}
+
 	htmlRig := newWebDAVRig(t, fmt.Sprintf(`{"webdav":[{"url":%q,"username":"dj","password":%q,"enabled":true}]}`, webOnly.URL, davPass), "sources=\nscope=\nomni_source=0\nwebdav=1\n")
 	htmlID := serverViews(kindWebDAV, htmlRig.file(t))[0].Scope
 	logBuf.Reset()
@@ -1030,18 +1055,19 @@ func TestServersWebDAVStaleShortAnalysisGetsFreshID(t *testing.T) {
 	}
 	shortTrack := buildGatewayTestTrackData(44100, 44100*58)
 	shortBeat := buildGatewayTestBeatData(44100, 44100*58, 44100*57.9, 100)
+	midTrack := buildGatewayTestTrackData(44100, 44100*70)
+	midBeat := buildGatewayTestBeatData(44100, 44100*70, 44100*70.0, 150)
 	fullTrack := buildGatewayTestTrackData(44100, 44100*120)
 	fullBeat := buildGatewayTestBeatData(44100, 44100*120, 44100*120.0, 256)
-
 	outroBeat := buildGatewayTestBeatData(44100, 44100*120, 44100*80.0, 170)
 
-	// Row 866 matches the deck rows: NULL length + 57.9s analysis; 867 has short length 58;
-	// 899 has full 120s audio with beatless outro (beatSec=80); 900 is healthy full 120s.
-	if _, err := db.Exec(`INSERT INTO Track (id, uri, title, length, isAnalyzed) VALUES (1, 'streaming://TIDAL/Track/866', 'a', NULL, 1), (2, 'streaming://TIDAL/Track/867', 'a', 58, 1), (3, 'streaming://TIDAL/Track/899', 'c', 120, 1), (4, 'streaming://TIDAL/Track/900', 'b', 120, 1)`); err != nil {
+	// Row 866: NULL length + 57.9s (<50%); 867: length=58 (<50%); 868: NULL length + 57.9s (<50%);
+	// 898: 70s of 120s (>50%); 899: 120s audio + 80s outro beat; 900: full 120s; 901: NULL length + full 120s.
+	if _, err := db.Exec(`INSERT INTO Track (id, uri, title, length, isAnalyzed) VALUES (1, 'streaming://TIDAL/Track/866', 'a', NULL, 1), (2, 'streaming://TIDAL/Track/867', 'a', 58, 1), (3, 'streaming://TIDAL/Track/868', 'd', NULL, 1), (4, 'streaming://TIDAL/Track/898', 'e', 70, 1), (5, 'streaming://TIDAL/Track/899', 'c', 120, 1), (6, 'streaming://TIDAL/Track/900', 'b', 120, 1), (7, 'streaming://TIDAL/Track/901', 'f', NULL, 1)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO PerformanceData (trackId, trackData, beatData) VALUES (1, ?, ?), (2, ?, ?), (3, ?, ?), (4, ?, ?)`,
-		shortTrack, shortBeat, shortTrack, shortBeat, fullTrack, outroBeat, fullTrack, fullBeat); err != nil {
+	if _, err := db.Exec(`INSERT INTO PerformanceData (trackId, trackData, beatData) VALUES (1, ?, ?), (2, ?, ?), (3, ?, ?), (4, ?, ?), (5, ?, ?), (6, ?, ?), (7, ?, ?)`,
+		shortTrack, shortBeat, shortTrack, shortBeat, shortTrack, shortBeat, midTrack, midBeat, fullTrack, outroBeat, fullTrack, fullBeat, fullTrack, fullBeat); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
@@ -1070,8 +1096,8 @@ func TestServersWebDAVStaleShortAnalysisGetsFreshID(t *testing.T) {
 	}
 	rowA := r.tracks(t, r.open(t, "webdav:"+srvID)["House"])["a"]
 	newID := rowID(rowA)
-	if newID <= 900 {
-		t.Fatalf("fresh WebDAV ID = %d, want > 900 (above stm.db floor)", newID)
+	if newID <= 901 {
+		t.Fatalf("fresh WebDAV ID = %d, want > 901 (above stm.db floor)", newID)
 	}
 	if dur, _ := rowA["duration"].(float64); dur < 118 || dur > 122 {
 		t.Fatalf("fresh listing duration = %v, want ~120s", rowA["duration"])
@@ -1080,25 +1106,36 @@ func TestServersWebDAVStaleShortAnalysisGetsFreshID(t *testing.T) {
 	r.s.Close()
 	r.s.jobs.Close()
 
-	// 2. Post-fix gateway-tracks.json (webdavGridFix=1): short row 867 is still retired via stm.db inspection,
-	// while full 120s row 900 and beatless-outro row 899 are preserved across restart.
-	postFix := fmt.Sprintf(`{"next":900,"webdavGridFix":1,"tracks":[{"id":867,"track":{"id":"%s:/music/House/a.mp3","title":"a","provider":"webdav","durationMs":120000},"session":"webdav:%s"},{"id":899,"track":{"id":"%s:/music/House/c.mp3","title":"c","provider":"webdav","durationMs":120000},"session":"webdav:%s"},{"id":900,"track":{"id":"%s:/music/House/b.mp3","title":"b","provider":"webdav","durationMs":120000},"session":"webdav:%s"}],"lists":[]}`, srvID, srvID, srvID, srvID, srvID, srvID)
+	// 2. Post-fix gateway-tracks.json (webdavGridFix=1):
+	// - short row 867 (<50%) and NULL-length short row 868 (<50%) are retired;
+	// - 70s-of-120s row 898 (>50%), beatless-outro row 899, healthy row 900,
+	//   and NULL-length full 120s row 901 are all preserved across restart.
+	postFix := fmt.Sprintf(`{"next":901,"webdavGridFix":1,"tracks":[{"id":867,"track":{"id":"%s:/music/House/a.mp3","title":"a","provider":"webdav","durationMs":120000},"session":"webdav:%s"},{"id":868,"track":{"id":"%s:/music/House/d.mp3","title":"d","provider":"webdav","durationMs":120000},"session":"webdav:%s"},{"id":898,"track":{"id":"%s:/music/House/e.mp3","title":"e","provider":"webdav","durationMs":120000},"session":"webdav:%s"},{"id":899,"track":{"id":"%s:/music/House/c.mp3","title":"c","provider":"webdav","durationMs":120000},"session":"webdav:%s"},{"id":900,"track":{"id":"%s:/music/House/b.mp3","title":"b","provider":"webdav","durationMs":120000},"session":"webdav:%s"},{"id":901,"track":{"id":"%s:/music/House/f.mp3","title":"f","provider":"webdav","durationMs":120000},"session":"webdav:%s"}],"lists":[]}`, srvID, srvID, srvID, srvID, srvID, srvID, srvID, srvID, srvID, srvID, srvID, srvID)
 	if err := os.WriteFile(filepath.Join(stateDir, "gateway-tracks.json"), []byte(postFix), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	r2 := newWebDAVRigAt(t, uiDir, stateDir, dlDir)
-	if code, _ := r2.stream(t, 867); code != http.StatusNotFound {
-		t.Fatalf("short-analysis row 867 status = %d, want 404", code)
+	for _, retiredID := range []int64{867, 868} {
+		if code, _ := r2.stream(t, retiredID); code != http.StatusNotFound {
+			t.Fatalf("short-analysis row %d status = %d, want 404", retiredID, code)
+		}
 	}
-	if got := refOf(r2.s.tidal, 899); got.track.ID != srvID+":/music/House/c.mp3" {
-		t.Fatalf("beatless-outro full-length row 899 was unexpectedly dropped: %+v", got)
-	}
-	if got := refOf(r2.s.tidal, 900); got.track.ID != srvID+":/music/House/b.mp3" {
-		t.Fatalf("healthy full-analysis row 900 was unexpectedly dropped: %+v", got)
+	for _, tc := range []struct {
+		id     int64
+		suffix string
+	}{
+		{898, ":/music/House/e.mp3"},
+		{899, ":/music/House/c.mp3"},
+		{900, ":/music/House/b.mp3"},
+		{901, ":/music/House/f.mp3"},
+	} {
+		if got := refOf(r2.s.tidal, tc.id); got.track.ID != srvID+tc.suffix {
+			t.Fatalf("healthy/valid row %d was unexpectedly dropped: %+v", tc.id, got)
+		}
 	}
 	rowA2 := r2.tracks(t, r2.open(t, "webdav:"+srvID)["House"])["a"]
-	if rowID(rowA2) <= 900 {
-		t.Fatalf("reassigned short row ID = %d, want > 900", rowID(rowA2))
+	if rowID(rowA2) <= 901 {
+		t.Fatalf("reassigned short row ID = %d, want > 901", rowID(rowA2))
 	}
 	if stmAfter, _ := os.ReadFile(stmPath); !bytes.Equal(stmBefore, stmAfter) {
 		t.Fatal("stm.db was unexpectedly modified on disk")
