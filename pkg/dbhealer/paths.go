@@ -103,8 +103,9 @@ const (
 
 // Test hooks for deterministic fault/driver simulation.
 var (
-	pathSameFile          = os.SameFile
-	ownershipScanPageHook func()
+	pathSameFile                = os.SameFile
+	ownershipScanPageHook       func()
+	ownershipRevalidatePageHook func()
 )
 
 type mountDirCache struct {
@@ -552,6 +553,9 @@ type ownerScanProgress struct {
 	targetRel              string
 	scanLastID             int64
 	hasEarlierCanonicalDup bool
+	hasLocalBounds         bool
+	localMinID             int64
+	localMaxID             int64
 	fileSize               int64
 	fileMtime              int64
 	dbGen                  string
@@ -566,6 +570,25 @@ func (p *ownerScanProgress) matches(trackID int64, targetRel string, st os.FileI
 		p.fileSize == st.Size() &&
 		p.fileMtime == st.ModTime().UnixNano() &&
 		p.dbGen == dbGen
+}
+
+func ownerProgressChanged(prev, next *ownerScanProgress) bool {
+	if next == nil || next.scanLastID <= 0 {
+		return false
+	}
+	if prev == nil {
+		return true
+	}
+	return next.trackID != prev.trackID ||
+		next.targetRel != prev.targetRel ||
+		next.scanLastID != prev.scanLastID ||
+		next.hasEarlierCanonicalDup != prev.hasEarlierCanonicalDup ||
+		next.hasLocalBounds != prev.hasLocalBounds ||
+		next.localMinID != prev.localMinID ||
+		next.localMaxID != prev.localMaxID ||
+		next.fileSize != prev.fileSize ||
+		next.fileMtime != prev.fileMtime ||
+		next.dbGen != prev.dbGen
 }
 
 type pathOwnershipIndex struct {
@@ -768,6 +791,7 @@ func (idx *pathOwnershipIndex) checkOtherAgainstCandidate(
 	candNlink uint64,
 	candDir string,
 	candDirStat os.FileInfo,
+	checkAllLocal bool,
 	other ownerRowEntry,
 	dirMatchCache map[string]bool,
 	hasEarlierCanonicalDup *bool,
@@ -797,7 +821,7 @@ func (idx *pathOwnershipIndex) checkOtherAgainstCandidate(
 		}
 	}
 
-	aliasCheck := fuzzyMatch || candNlink > 1
+	aliasCheck := fuzzyMatch || candNlink > 1 || checkAllLocal
 	if !aliasCheck && other.litRel != "" {
 		sameDir, derr := idx.sameOrAliasDir(ctx, other.dirRel, candDir, candDirStat, dirMatchCache)
 		if derr != nil {
@@ -918,7 +942,7 @@ func (idx *pathOwnershipIndex) canClaim(
 			}
 			visited[rowIdx] = true
 			return idx.checkOtherAgainstCandidate(
-				ctx, row, resolvedRel, newPath, fk, candStat, candNlink, candDir, candDirStat,
+				ctx, row, resolvedRel, newPath, fk, candStat, candNlink, candDir, candDirStat, false,
 				idx.allRows[rowIdx], dirMatchCache, &hasEarlierCanonicalDup,
 			)
 		}
@@ -998,10 +1022,31 @@ func (idx *pathOwnershipIndex) canClaim(
 	if !idx.inTx {
 		dbGen = readDBChangeGen(idx.mount)
 	}
-	var afterID int64
+	var (
+		afterID         int64
+		resumedUpTo     int64
+		hasLocalBounds  = true
+		localMinID      int64
+		localMaxID      int64
+		revalidateMinID int64
+		revalidateMaxID int64
+	)
 	if resume.matches(row.id, resolvedRel, candStat, dbGen) {
 		afterID = resume.scanLastID
+		resumedUpTo = resume.scanLastID
 		hasEarlierCanonicalDup = resume.hasEarlierCanonicalDup
+		if resume.hasLocalBounds {
+			localMinID = resume.localMinID
+			localMaxID = resume.localMaxID
+			revalidateMinID = resume.localMinID
+			revalidateMaxID = resume.localMaxID
+		} else {
+			// Legacy cursor without recorded local-row bounds: conservatively
+			// revalidate the entire [1, resumedUpTo] prefix on the live mount.
+			hasLocalBounds = false
+			revalidateMinID = 1
+			revalidateMaxID = resumedUpTo
+		}
 	}
 
 	buildCache := afterID == 0
@@ -1027,6 +1072,9 @@ func (idx *pathOwnershipIndex) canClaim(
 			targetRel:              resolvedRel,
 			scanLastID:             scanLastID,
 			hasEarlierCanonicalDup: hasEarlierCanonicalDup,
+			hasLocalBounds:         hasLocalBounds,
+			localMinID:             localMinID,
+			localMaxID:             localMaxID,
 			fileSize:               candStat.Size(),
 			fileMtime:              candStat.ModTime().UnixNano(),
 			dbGen:                  dbGen,
@@ -1065,30 +1113,17 @@ func (idx *pathOwnershipIndex) canClaim(
 		return next, err
 	}
 
-	firstID, berr := nextMinID(afterID)
-	if berr != nil {
-		return false, makeProg(afterID), berr
-	}
-	for firstID > 0 {
-		if err := ctx.Err(); err != nil {
-			return false, makeProg(afterID), err
-		}
-		pageMaxID := int64(math.MaxInt64)
-		if firstID <= math.MaxInt64-(ownerScanPageSize-1) {
-			pageMaxID = firstID + ownerScanPageSize - 1
-		}
-
+	queryOwnerPage := func(first, last int64) ([]ownerRowEntry, error) {
 		var rows *sql.Rows
 		var qerr error
 		if detailStmt != nil {
-			rows, qerr = detailStmt.QueryContext(ctx, firstID, pageMaxID)
+			rows, qerr = detailStmt.QueryContext(ctx, first, last)
 		} else {
-			rows, qerr = idx.q.QueryContext(ctx, ownerDetailSQL, firstID, pageMaxID)
+			rows, qerr = idx.q.QueryContext(ctx, ownerDetailSQL, first, last)
 		}
 		if qerr != nil {
-			return false, makeProg(afterID), qerr
+			return nil, qerr
 		}
-
 		var pageEntries []ownerRowEntry
 		var scanErr error
 		for rows.Next() {
@@ -1105,12 +1140,32 @@ func (idx *pathOwnershipIndex) canClaim(
 		}
 		_ = rows.Close()
 		if scanErr != nil {
-			return false, makeProg(afterID), scanErr
+			return nil, scanErr
+		}
+		return pageEntries, nil
+	}
+
+	firstID, berr := nextMinID(afterID)
+	if berr != nil {
+		return false, makeProg(afterID), berr
+	}
+	for firstID > 0 {
+		if err := ctx.Err(); err != nil {
+			return false, makeProg(afterID), err
+		}
+		pageMaxID := int64(math.MaxInt64)
+		if firstID <= math.MaxInt64-(ownerScanPageSize-1) {
+			pageMaxID = firstID + ownerScanPageSize - 1
+		}
+
+		pageEntries, qerr := queryOwnerPage(firstID, pageMaxID)
+		if qerr != nil {
+			return false, makeProg(afterID), qerr
 		}
 
 		for _, entry := range pageEntries {
 			conflict, cerr := idx.checkOtherAgainstCandidate(
-				ctx, row, resolvedRel, newPath, fk, candStat, candNlink, candDir, candDirStat,
+				ctx, row, resolvedRel, newPath, fk, candStat, candNlink, candDir, candDirStat, false,
 				entry, dirMatchCache, &hasEarlierCanonicalDup,
 			)
 			if cerr != nil {
@@ -1119,6 +1174,14 @@ func (idx *pathOwnershipIndex) canClaim(
 			if conflict {
 				idx.markConflicted(resolvedRel, candID)
 				return false, nil, nil
+			}
+			if hasLocalBounds && entry.id != row.id {
+				if localMinID == 0 || entry.id < localMinID {
+					localMinID = entry.id
+				}
+				if entry.id > localMaxID {
+					localMaxID = entry.id
+				}
 			}
 			if buildCache {
 				if len(allRows) >= ownerFullIndexMaxRows {
@@ -1146,16 +1209,85 @@ func (idx *pathOwnershipIndex) canClaim(
 		}
 	}
 
+	if hasEarlierCanonicalDup {
+		return false, nil, nil
+	}
+
+	// Revalidate earlier local rows (id <= resumedUpTo) against the live mount
+	// before authorizing a rewrite after a cross-mount checkpoint resume. A
+	// filesystem change between mounts (such as FAT32 8.3 alias reassignment,
+	// hard link, or symlink creation) can give an earlier row live ownership of
+	// candStat without modifying m.db, file size, or mtime. If ctx expires
+	// before live revalidation finishes, defer the rewrite cleanly.
+	if resumedUpTo > 0 {
+		if revalidateMaxID > resumedUpTo {
+			revalidateMaxID = resumedUpTo
+		}
+		if revalidateMaxID > 0 {
+			if revalidateMinID <= 0 {
+				revalidateMinID = 1
+			}
+			checkAllLocal := candNlink > 1 || mountSupportsLinksOrSymlinks(idx.mount)
+			revalAfter := revalidateMinID - 1
+			revalFirstID, rberr := nextMinID(revalAfter)
+			if rberr != nil {
+				return false, makeProg(afterID), rberr
+			}
+			for revalFirstID > 0 && revalFirstID <= revalidateMaxID {
+				if err := ctx.Err(); err != nil {
+					return false, makeProg(afterID), err
+				}
+				pageMaxID := revalidateMaxID
+				if revalFirstID <= math.MaxInt64-(ownerScanPageSize-1) && revalFirstID+ownerScanPageSize-1 < pageMaxID {
+					pageMaxID = revalFirstID + ownerScanPageSize - 1
+				}
+				pageEntries, qerr := queryOwnerPage(revalFirstID, pageMaxID)
+				if qerr != nil {
+					return false, makeProg(afterID), qerr
+				}
+				for _, entry := range pageEntries {
+					conflict, cerr := idx.checkOtherAgainstCandidate(
+						ctx, row, resolvedRel, newPath, fk, candStat, candNlink, candDir, candDirStat, checkAllLocal,
+						entry, dirMatchCache, &hasEarlierCanonicalDup,
+					)
+					if cerr != nil {
+						return false, makeProg(afterID), cerr
+					}
+					if conflict {
+						idx.markConflicted(resolvedRel, candID)
+						return false, nil, nil
+					}
+				}
+				revalAfter = pageMaxID
+				if revalAfter >= revalidateMaxID {
+					break
+				}
+				revalFirstID, rberr = nextMinID(revalAfter)
+				if rberr != nil {
+					return false, makeProg(afterID), rberr
+				}
+				if revalFirstID == 0 || revalFirstID > revalidateMaxID {
+					break
+				}
+				if ownershipRevalidatePageHook != nil {
+					ownershipRevalidatePageHook()
+				}
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return false, makeProg(afterID), err
+		}
+		if hasEarlierCanonicalDup {
+			return false, nil, nil
+		}
+	}
+
 	if buildCache {
 		idx.allRows = allRows
 		idx.fuzzyFirst = fuzzyFirst
 		idx.fuzzyExtra = fuzzyExtra
 		idx.byDir = byDir
 		idx.fullBuilt = true
-	}
-
-	if hasEarlierCanonicalDup {
-		return false, nil, nil
 	}
 
 	idx.claimedByRel[resolvedRel] = row.id
@@ -1405,14 +1537,12 @@ func normalizeTrackPathsCore(
 		return 0, slow, nil
 	}
 	if outerTx == nil {
-		saveCursor := lastSafeID > cursor.lastID
-		if !saveCursor && nextOwner != nil && nextOwner.scanLastID > 0 {
-			if cursor.owner == nil ||
-				nextOwner.trackID != cursor.owner.trackID ||
-				nextOwner.targetRel != cursor.owner.targetRel ||
-				nextOwner.scanLastID > cursor.owner.scanLastID ||
-				nextOwner.dbGen != cursor.owner.dbGen {
+		saveCursor := lastSafeID > cursor.lastID || ownerProgressChanged(cursor.owner, nextOwner)
+		if !saveCursor && cursor.owner != nil && nextOwner == nil {
+			if lastSafeID > 0 {
 				saveCursor = true
+			} else {
+				removeCleanProbeCursor(mount)
 			}
 		}
 		if saveCursor {
@@ -1520,6 +1650,9 @@ func runTrackPathSweep(
 					allowed, prog, ferr := ownerIdx.canClaim(probeCtx, row, resolvedRel, newPath, candStat, resumeOwner)
 					if ferr != nil {
 						if outerTx == nil && isContextStop(probeCtx, ferr) {
+							if prog == nil {
+								prog = resumeOwner
+							}
 							return countFallback(lastSafeID), lastSafeID, prog, false, nil
 						}
 						return -1, lastSafeID, nil, false, ferr
@@ -1747,6 +1880,8 @@ func runTrackPathSweep(
 						// Flushing an earlier batch updated m.db, so any
 						// dbGen captured before flush is no longer current.
 						prog = nil
+					} else if prog == nil {
+						prog = candResume
 					}
 					return remainingInChunkOrDB(outerCtx, q, chunk, i, eof && safe >= prevPageMaxID, safe, maxID), safe, prog, false, cerr
 				}
@@ -1960,15 +2095,19 @@ func readCleanProbeCursor(mount, wantUUID string) pathProbeCursor {
 		return pathProbeCursor{}
 	}
 	var (
-		lastID     int64
-		gotUUID    string
-		ownerTrack int64
-		ownerScan  int64
-		ownerTgt   string
-		ownerDup   bool
-		ownerSize  int64
-		ownerMtime int64
-		ownerGen   string
+		lastID        int64
+		gotUUID       string
+		ownerTrack    int64
+		ownerScan     int64
+		ownerTgt      string
+		ownerDup      bool
+		ownerLocalMin int64
+		ownerLocalMax int64
+		sawLocalMin   bool
+		sawLocalMax   bool
+		ownerSize     int64
+		ownerMtime    int64
+		ownerGen      string
 	)
 	for _, f := range fields[1:] {
 		switch {
@@ -2001,6 +2140,20 @@ func readCleanProbeCursor(mount, wantUUID string) pathProbeCursor {
 		case strings.HasPrefix(f, "owner_dup="):
 			v := strings.TrimPrefix(f, "owner_dup=")
 			ownerDup = v == "1"
+		case strings.HasPrefix(f, "owner_local_min="):
+			n, err := strconv.ParseInt(strings.TrimPrefix(f, "owner_local_min="), 10, 64)
+			if err != nil || n < 0 {
+				return pathProbeCursor{}
+			}
+			ownerLocalMin = n
+			sawLocalMin = true
+		case strings.HasPrefix(f, "owner_local_max="):
+			n, err := strconv.ParseInt(strings.TrimPrefix(f, "owner_local_max="), 10, 64)
+			if err != nil || n < 0 {
+				return pathProbeCursor{}
+			}
+			ownerLocalMax = n
+			sawLocalMax = true
 		case strings.HasPrefix(f, "owner_size="):
 			n, err := strconv.ParseInt(strings.TrimPrefix(f, "owner_size="), 10, 64)
 			if err != nil || n < 0 {
@@ -2022,11 +2175,21 @@ func readCleanProbeCursor(mount, wantUUID string) pathProbeCursor {
 	}
 	cur := pathProbeCursor{lastID: lastID}
 	if ownerTrack > 0 && ownerScan > 0 && ownerTgt != "" && ownerGen != "" {
+		hasBounds := sawLocalMin && sawLocalMax
+		if hasBounds {
+			if (ownerLocalMax == 0 && ownerLocalMin != 0) ||
+				(ownerLocalMax > 0 && (ownerLocalMin <= 0 || ownerLocalMin > ownerLocalMax)) {
+				return pathProbeCursor{}
+			}
+		}
 		cur.owner = &ownerScanProgress{
 			trackID:                ownerTrack,
 			targetRel:              ownerTgt,
 			scanLastID:             ownerScan,
 			hasEarlierCanonicalDup: ownerDup,
+			hasLocalBounds:         hasBounds,
+			localMinID:             ownerLocalMin,
+			localMaxID:             ownerLocalMax,
 			fileSize:               ownerSize,
 			fileMtime:              ownerMtime,
 			dbGen:                  ownerGen,
@@ -2067,6 +2230,9 @@ func writeCleanProbeCursor(mount, libUUID string, cur pathProbeCursor) {
 		fmt.Fprintf(&b, " owner_track=%d owner_scan_id=%d owner_target=%s owner_dup=%d owner_size=%d owner_mtime=%d owner_gen=%s",
 			cur.owner.trackID, cur.owner.scanLastID, url.QueryEscape(cur.owner.targetRel),
 			dup, cur.owner.fileSize, cur.owner.fileMtime, cur.owner.dbGen)
+		if cur.owner.hasLocalBounds {
+			fmt.Fprintf(&b, " owner_local_min=%d owner_local_max=%d", cur.owner.localMinID, cur.owner.localMaxID)
+		}
 	}
 	b.WriteByte('\n')
 	if _, err = tmp.WriteString(b.String()); err != nil {
