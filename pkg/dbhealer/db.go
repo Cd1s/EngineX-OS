@@ -404,7 +404,12 @@ func healWithHooksAndResizedContext(
 		if err := tx.QueryRowContext(ctx, "SELECT sql FROM main.sqlite_master WHERE type='table' AND name='PerformanceData' COLLATE NOCASE").Scan(&schema); err != nil {
 			return fmt.Errorf("unsupported library schema: %w", err)
 		}
+		var seqFloors map[string]int64
 		if preHeal != nil {
+			var floorErr error
+			if seqFloors, floorErr = captureSequenceFloors(ctx, tx); floorErr != nil {
+				return floorErr
+			}
 			if err := preHeal(ctx, tx); err != nil {
 				return err
 			}
@@ -419,8 +424,16 @@ func healWithHooksAndResizedContext(
 				return err
 			}
 		}
-		if txReport.PlaylistEntityDuplicates, txReport.PlaylistEntityOrphans, err = healPlaylistEntityIntegrity(ctx, tx); err != nil {
+		var pePreDeleteMaxID int64
+		if txReport.PlaylistEntityDuplicates, txReport.PlaylistEntityOrphans, pePreDeleteMaxID, err = healPlaylistEntityIntegrity(ctx, tx); err != nil {
 			return err
+		}
+		if pePreDeleteMaxID > 0 {
+			if seqFloors == nil {
+				seqFloors = map[string]int64{"PlaylistEntity": pePreDeleteMaxID}
+			} else if pePreDeleteMaxID > seqFloors["PlaylistEntity"] {
+				seqFloors["PlaylistEntity"] = pePreDeleteMaxID
+			}
 		}
 		if txReport.PlaylistEntities, err = healChains(ctx, tx, false); err != nil {
 			return err
@@ -428,7 +441,7 @@ func healWithHooksAndResizedContext(
 		if txReport.Playlists, err = healChains(ctx, tx, true); err != nil {
 			return err
 		}
-		if err = syncSqliteSequence(ctx, tx); err != nil {
+		if err = syncSqliteSequence(ctx, tx, seqFloors); err != nil {
 			return err
 		}
 		if !dataOnly {

@@ -73,13 +73,18 @@ func HealPlaylistEntities(db *sql.DB) error {
 		if err := fixSchema(ctx, tx); err != nil {
 			return err
 		}
-		if _, _, err := healPlaylistEntityIntegrity(ctx, tx); err != nil {
+		_, _, peFloor, err := healPlaylistEntityIntegrity(ctx, tx)
+		if err != nil {
 			return err
 		}
 		if _, err := healChains(ctx, tx, false); err != nil {
 			return err
 		}
-		return syncSqliteSequence(ctx, tx)
+		var floors map[string]int64
+		if peFloor > 0 {
+			floors = map[string]int64{"PlaylistEntity": peFloor}
+		}
+		return syncSqliteSequence(ctx, tx, floors)
 	})
 }
 
@@ -89,14 +94,17 @@ const uuidTrimCutset = " \t\n\r\v\f"
 // no longer exists in Playlist, backfills missing databaseUuid only for provably
 // local tracks, and deduplicates colliding known-source (listId, databaseUuid, trackId)
 // rows while preserving first-occurrence playlist order and direct membership.
+// When any PlaylistEntity row is deleted, preDeleteMaxID returns the highest live
+// PlaylistEntity.id observed before deletion so syncSqliteSequence never lets
+// lagging or missing counters reuse a retired ID.
 // Healthy mounts exit via indexed pre-checks without materializing playlists.
-func healPlaylistEntityIntegrity(ctx context.Context, tx *sql.Tx) (duplicates, orphans int, err error) {
+func healPlaylistEntityIntegrity(ctx context.Context, tx *sql.Tx) (duplicates, orphans int, preDeleteMaxID int64, err error) {
 	if err := ctx.Err(); err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	var hasPlaylist int
 	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM main.sqlite_master WHERE type='table' AND name='Playlist'").Scan(&hasPlaylist); err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	if hasPlaylist > 0 {
 		var hasOrphans int
@@ -114,12 +122,15 @@ func healPlaylistEntityIntegrity(ctx context.Context, tx *sql.Tx) (duplicates, o
 					WHERE d.lid IS NOT NULL
 						AND NOT EXISTS (SELECT 1 FROM Playlist p WHERE p.id = d.lid)
 				)`).Scan(&hasOrphans); err != nil {
-			return 0, 0, err
+			return 0, 0, 0, err
 		}
 		if hasOrphans != 0 {
+			if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(id),0) FROM PlaylistEntity").Scan(&preDeleteMaxID); err != nil {
+				return 0, 0, 0, err
+			}
 			res, err := tx.ExecContext(ctx, "DELETE FROM PlaylistEntity WHERE listId IS NULL OR listId NOT IN (SELECT id FROM Playlist)")
 			if err != nil {
-				return 0, 0, err
+				return 0, 0, 0, err
 			}
 			if n, err := res.RowsAffected(); err == nil {
 				orphans = int(n)
@@ -129,7 +140,7 @@ func healPlaylistEntityIntegrity(ctx context.Context, tx *sql.Tx) (duplicates, o
 
 	var infoUUID string
 	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(uuid,'') FROM Information LIMIT 1").Scan(&infoUUID); err != nil && err != sql.ErrNoRows {
-		return 0, orphans, err
+		return 0, orphans, preDeleteMaxID, err
 	}
 	infoUUID = strings.Trim(infoUUID, uuidTrimCutset)
 
@@ -172,24 +183,24 @@ func healPlaylistEntityIntegrity(ctx context.Context, tx *sql.Tx) (duplicates, o
 			)
 		ORDER BY d.lid`, infoUUID, infoUUID, infoUUID, infoUUID, infoUUID)
 	if err != nil {
-		return 0, orphans, err
+		return 0, orphans, preDeleteMaxID, err
 	}
 	var dirtyListIDs []int64
 	for dirtyRows.Next() {
 		var lid int64
 		if err := dirtyRows.Scan(&lid); err != nil {
 			dirtyRows.Close()
-			return 0, orphans, err
+			return 0, orphans, preDeleteMaxID, err
 		}
 		dirtyListIDs = append(dirtyListIDs, lid)
 	}
 	if err := dirtyRows.Err(); err != nil {
 		dirtyRows.Close()
-		return 0, orphans, err
+		return 0, orphans, preDeleteMaxID, err
 	}
 	dirtyRows.Close()
 	if len(dirtyListIDs) == 0 {
-		return 0, orphans, nil
+		return 0, orphans, preDeleteMaxID, nil
 	}
 
 	type entityRow struct {
@@ -217,7 +228,7 @@ func healPlaylistEntityIntegrity(ctx context.Context, tx *sql.Tx) (duplicates, o
 	var toUpdate []keptUpdate
 	for _, lid := range dirtyListIDs {
 		if err := ctx.Err(); err != nil {
-			return 0, orphans, err
+			return 0, orphans, preDeleteMaxID, err
 		}
 		rows, err := tx.QueryContext(ctx, `
 			SELECT pe.id, COALESCE(pe.trackId,0), COALESCE(pe.databaseUuid,''),
@@ -229,20 +240,20 @@ func healPlaylistEntityIntegrity(ctx context.Context, tx *sql.Tx) (duplicates, o
 			WHERE pe.listId = ?
 			ORDER BY pe.id`, lid)
 		if err != nil {
-			return 0, orphans, err
+			return 0, orphans, preDeleteMaxID, err
 		}
 		var group []entityRow
 		for rows.Next() {
 			var e entityRow
 			if err := rows.Scan(&e.id, &e.trackID, &e.dbUUID, &e.nextID, &e.mr, &e.localTrack); err != nil {
 				rows.Close()
-				return 0, orphans, err
+				return 0, orphans, preDeleteMaxID, err
 			}
 			group = append(group, e)
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
-			return 0, orphans, err
+			return 0, orphans, preDeleteMaxID, err
 		}
 		rows.Close()
 
@@ -305,13 +316,22 @@ func healPlaylistEntityIntegrity(ctx context.Context, tx *sql.Tx) (duplicates, o
 		}
 	}
 
+	if len(toDelete) > 0 {
+		var curMax int64
+		if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(id),0) FROM PlaylistEntity").Scan(&curMax); err != nil {
+			return duplicates, orphans, preDeleteMaxID, err
+		}
+		if curMax > preDeleteMaxID {
+			preDeleteMaxID = curMax
+		}
+	}
 	for _, id := range toDelete {
 		if err := ctx.Err(); err != nil {
-			return duplicates, orphans, err
+			return duplicates, orphans, preDeleteMaxID, err
 		}
 		res, err := tx.ExecContext(ctx, "DELETE FROM PlaylistEntity WHERE id=?", id)
 		if err != nil {
-			return duplicates, orphans, err
+			return duplicates, orphans, preDeleteMaxID, err
 		}
 		if n, err := res.RowsAffected(); err == nil {
 			duplicates += int(n)
@@ -319,33 +339,96 @@ func healPlaylistEntityIntegrity(ctx context.Context, tx *sql.Tx) (duplicates, o
 	}
 	for _, u := range toUpdate {
 		if err := ctx.Err(); err != nil {
-			return duplicates, orphans, err
+			return duplicates, orphans, preDeleteMaxID, err
 		}
 		if u.updateUUID && u.updateMR {
 			if _, err := tx.ExecContext(ctx, "UPDATE PlaylistEntity SET databaseUuid=?, membershipReference=? WHERE id=?", u.dbUUID, u.mr, u.id); err != nil {
-				return duplicates, orphans, err
+				return duplicates, orphans, preDeleteMaxID, err
 			}
 		} else if u.updateUUID {
 			if _, err := tx.ExecContext(ctx, "UPDATE PlaylistEntity SET databaseUuid=? WHERE id=?", u.dbUUID, u.id); err != nil {
-				return duplicates, orphans, err
+				return duplicates, orphans, preDeleteMaxID, err
 			}
 		} else if u.updateMR {
 			if _, err := tx.ExecContext(ctx, "UPDATE PlaylistEntity SET membershipReference=? WHERE id=?", u.mr, u.id); err != nil {
-				return duplicates, orphans, err
+				return duplicates, orphans, preDeleteMaxID, err
 			}
 		}
 	}
-	return duplicates, orphans, nil
+	return duplicates, orphans, preDeleteMaxID, nil
+}
+
+// captureSequenceFloors records pre-delete MAX(id) high-water marks for Engine's
+// five target AUTOINCREMENT tables before a preHeal hook can remove rows.
+func captureSequenceFloors(ctx context.Context, tx *sql.Tx) (map[string]int64, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	mrows, err := tx.QueryContext(ctx, `
+		SELECT name, upper(COALESCE(sql,''))
+		FROM main.sqlite_master
+		WHERE type='table'
+			AND name IN ('sqlite_sequence', 'PlaylistEntity', 'Playlist', 'Track', 'PreparelistEntity', 'AlbumArt')`)
+	if err != nil {
+		return nil, err
+	}
+	hasSeqTable := false
+	var autoTables []string
+	for mrows.Next() {
+		var name, ddl string
+		if err := mrows.Scan(&name, &ddl); err != nil {
+			mrows.Close()
+			return nil, err
+		}
+		if name == "sqlite_sequence" {
+			hasSeqTable = true
+		} else if strings.Contains(ddl, "AUTOINCREMENT") {
+			autoTables = append(autoTables, name)
+		}
+	}
+	if err := mrows.Err(); err != nil {
+		mrows.Close()
+		return nil, err
+	}
+	mrows.Close()
+	if !hasSeqTable || len(autoTables) == 0 {
+		return nil, nil
+	}
+	var floors map[string]int64
+	for _, table := range autoTables {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		cols, err := columns(ctx, tx, table)
+		if err != nil {
+			return nil, err
+		}
+		if selectColumn(cols, "id") == "" {
+			continue
+		}
+		var maxID int64
+		if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(id),0) FROM "+table).Scan(&maxID); err != nil {
+			return nil, err
+		}
+		if maxID > 0 {
+			if floors == nil {
+				floors = make(map[string]int64, len(autoTables))
+			}
+			floors[table] = maxID
+		}
+	}
+	return floors, nil
 }
 
 // syncSqliteSequence advances NULL, non-integer, lagging, or lower conflicting
-// sqlite_sequence entries to at least max(highest_valid_seq, MAX(id)) for Engine's
-// five target AUTOINCREMENT library tables without ever creating sqlite_sequence,
-// touching unrelated tables, or lowering an existing higher counter.
-// Empty tables are skipped only when they have no existing sqlite_sequence row to
-// reconcile, so removing the last orphan never lets conflicting lower counters reuse
-// a previously retired ID while preserving the healthy empty-table fast path.
-func syncSqliteSequence(ctx context.Context, tx *sql.Tx) error {
+// sqlite_sequence entries to at least max(highest_valid_seq, MAX(id), minFloors[table])
+// for Engine's five target AUTOINCREMENT library tables without ever creating
+// sqlite_sequence, touching unrelated tables, or lowering an existing higher counter.
+// Empty tables are skipped only when they have no existing sqlite_sequence row and no
+// positive pre-delete high-water floor from this transaction, so removing the last
+// orphan or highest-ID duplicate never lets lagging or missing counters reuse a
+// previously retired ID while preserving the healthy empty-table fast path.
+func syncSqliteSequence(ctx context.Context, tx *sql.Tx, minFloors map[string]int64) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -447,6 +530,9 @@ func syncSqliteSequence(ctx context.Context, tx *sql.Tx) error {
 		var maxID int64
 		if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(id),0) FROM "+table).Scan(&maxID); err != nil {
 			return err
+		}
+		if floor := minFloors[table]; floor > maxID {
+			maxID = floor
 		}
 		st := states[table]
 		if maxID <= 0 && !st.present {

@@ -471,6 +471,132 @@ func TestFinalS3SequenceAfterLastOrphan(t *testing.T) {
 	}
 }
 
+func TestBatchS3LastOrphanWithOnlyLaggingCounters(t *testing.T) {
+	for _, dataOnly := range []bool{true, false} {
+		db, _ := newLibrary(t)
+		track(t, db, 1)
+		mustExec(t, db, "INSERT INTO Playlist(id,title,parentListId,nextListId) VALUES(1,'Set',0,0)")
+		const add = "INSERT INTO PlaylistEntity(id,listId,trackId,databaseUuid,nextEntityId,membershipReference) VALUES "
+		mustExec(t, db, add+"(10,1,1,'test-library',0,0)")
+		mustExec(t, db, "DELETE FROM PlaylistEntity WHERE id=10")
+		mustExec(t, db, "PRAGMA foreign_keys=OFF")
+		mustExec(t, db, add+"(80,99,1,'test-library',0,0)")
+		mustExec(t, db, "PRAGMA foreign_keys=ON")
+		mustExec(t, db, "UPDATE sqlite_sequence SET seq=9 WHERE name='PlaylistEntity'")
+		mustExec(t, db, "INSERT INTO sqlite_sequence(name,seq) VALUES('PlaylistEntity',8)")
+		if _, err := heal(db, dataOnly); err != nil {
+			t.Fatal(err)
+		}
+		var next int
+		if err := db.QueryRow("INSERT INTO PlaylistEntity(listId,trackId,databaseUuid,nextEntityId) VALUES(1,1,'test-library',0) RETURNING id").Scan(&next); err != nil {
+			t.Fatal(err)
+		}
+		if next <= 80 {
+			t.Errorf("dataOnly=%v: retired ID 10, previous live orphan 80, next allocated ID=%d", dataOnly, next)
+		}
+	}
+}
+
+func TestS3PreDeleteSequenceFloorCoversDuplicateMissingAndDirectHelper(t *testing.T) {
+	t.Run("highest_id_duplicate_deleted_with_lagging_counter", func(t *testing.T) {
+		for _, dataOnly := range []bool{true, false} {
+			db, _ := newLibrary(t)
+			track(t, db, 1)
+			mustExec(t, db, "INSERT INTO Playlist(id,title,parentListId,nextListId) VALUES(1,'Set',0,0)")
+			mustExec(t, db, "INSERT INTO PlaylistEntity(id,listId,trackId,databaseUuid,nextEntityId,membershipReference) VALUES(10,1,1,NULL,80,0),(80,1,1,'test-library',0,1)")
+			mustExec(t, db, "UPDATE sqlite_sequence SET seq=9 WHERE name='PlaylistEntity'")
+
+			r, err := heal(db, dataOnly)
+			if err != nil {
+				t.Fatalf("heal(dataOnly=%v): %v", dataOnly, err)
+			}
+			counts := reportEntityCounts(t, r)
+			if counts.Duplicates != 1 || counts.Orphans != 0 {
+				t.Fatalf("dataOnly=%v: duplicates=%d orphans=%d, want 1 and 0", dataOnly, counts.Duplicates, counts.Orphans)
+			}
+			var next int
+			if err := db.QueryRow("INSERT INTO PlaylistEntity(listId,trackId,databaseUuid,nextEntityId) VALUES(1,2,'test-library',0) RETURNING id").Scan(&next); err != nil {
+				t.Fatal(err)
+			}
+			if next != 81 {
+				t.Fatalf("dataOnly=%v: next allocated ID=%d after deleting duplicate id=80, want 81", dataOnly, next)
+			}
+		}
+	})
+
+	t.Run("last_orphan_deleted_with_missing_sequence_row", func(t *testing.T) {
+		for _, dataOnly := range []bool{true, false} {
+			db, _ := newLibrary(t)
+			track(t, db, 1)
+			mustExec(t, db, "INSERT INTO Playlist(id,title,parentListId,nextListId) VALUES(1,'Set',0,0)")
+			mustExec(t, db, "PRAGMA foreign_keys=OFF")
+			mustExec(t, db, "INSERT INTO PlaylistEntity(id,listId,trackId,databaseUuid,nextEntityId,membershipReference) VALUES(80,99,1,'test-library',0,0)")
+			mustExec(t, db, "PRAGMA foreign_keys=ON")
+			mustExec(t, db, "DELETE FROM sqlite_sequence WHERE name='PlaylistEntity'")
+
+			if _, err := heal(db, dataOnly); err != nil {
+				t.Fatalf("heal(dataOnly=%v): %v", dataOnly, err)
+			}
+			var next int
+			if err := db.QueryRow("INSERT INTO PlaylistEntity(listId,trackId,databaseUuid,nextEntityId) VALUES(1,1,'test-library',0) RETURNING id").Scan(&next); err != nil {
+				t.Fatal(err)
+			}
+			if next != 81 {
+				t.Fatalf("dataOnly=%v: next allocated ID=%d after deleting orphan id=80 with absent counter, want 81", dataOnly, next)
+			}
+		}
+	})
+
+	t.Run("last_orphan_preserves_higher_counter_and_heals_null", func(t *testing.T) {
+		db, _ := newLibrary(t)
+		track(t, db, 1)
+		mustExec(t, db, "INSERT INTO Playlist(id,title,parentListId,nextListId) VALUES(1,'Set',0,0)")
+		mustExec(t, db, "PRAGMA foreign_keys=OFF")
+		mustExec(t, db, "INSERT INTO PlaylistEntity(id,listId,trackId,databaseUuid,nextEntityId,membershipReference) VALUES(80,99,1,'test-library',0,0)")
+		mustExec(t, db, "PRAGMA foreign_keys=ON")
+		mustExec(t, db, "UPDATE sqlite_sequence SET seq=NULL WHERE name='PlaylistEntity'")
+		mustExec(t, db, "INSERT INTO sqlite_sequence(name,seq) VALUES('PlaylistEntity',120)")
+
+		if _, err := heal(db, true); err != nil {
+			t.Fatal(err)
+		}
+		var low, high, next int
+		if err := db.QueryRow("SELECT min(seq), max(seq) FROM sqlite_sequence WHERE name='PlaylistEntity'").Scan(&low, &high); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.QueryRow("INSERT INTO PlaylistEntity(listId,trackId,databaseUuid,nextEntityId) VALUES(1,1,'test-library',0) RETURNING id").Scan(&next); err != nil {
+			t.Fatal(err)
+		}
+		if low != 120 || high != 120 || next != 121 {
+			t.Fatalf("counters=%d/%d next=%d, want 120/120 and 121", low, high, next)
+		}
+	})
+
+	t.Run("direct_HealPlaylistEntities_preserves_floor", func(t *testing.T) {
+		db, _ := newLibrary(t)
+		track(t, db, 1)
+		mustExec(t, db, "INSERT INTO Playlist(id,title,parentListId,nextListId) VALUES(1,'Set',0,0)")
+		mustExec(t, db, "INSERT INTO PlaylistEntity(id,listId,trackId,databaseUuid,nextEntityId,membershipReference) VALUES(10,1,1,'test-library',0,0)")
+		mustExec(t, db, "DELETE FROM PlaylistEntity WHERE id=10")
+		mustExec(t, db, "PRAGMA foreign_keys=OFF")
+		mustExec(t, db, "INSERT INTO PlaylistEntity(id,listId,trackId,databaseUuid,nextEntityId,membershipReference) VALUES(80,99,1,'test-library',0,0)")
+		mustExec(t, db, "PRAGMA foreign_keys=ON")
+		mustExec(t, db, "UPDATE sqlite_sequence SET seq=9 WHERE name='PlaylistEntity'")
+		mustExec(t, db, "INSERT INTO sqlite_sequence(name,seq) VALUES('PlaylistEntity',8)")
+
+		if err := HealPlaylistEntities(db); err != nil {
+			t.Fatal(err)
+		}
+		var next int
+		if err := db.QueryRow("INSERT INTO PlaylistEntity(listId,trackId,databaseUuid,nextEntityId) VALUES(1,1,'test-library',0) RETURNING id").Scan(&next); err != nil {
+			t.Fatal(err)
+		}
+		if next != 81 {
+			t.Fatalf("HealPlaylistEntities next allocated ID=%d, want 81", next)
+		}
+	})
+}
+
 func TestS3EmptyTableSequenceFastPathAndNullCounter(t *testing.T) {
 	db, _ := newLibrary(t)
 	track(t, db, 1)
