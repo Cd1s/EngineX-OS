@@ -101,8 +101,55 @@ runs `--watch`, so the flag stays accepted.
   verification against an unavailable real history database.
 - Read-only media is inspected without repair. Pending WAL/journal data requires
   recovery on writable media first; immutable reads never silently ignore it.
-  Tuning sets synchronous=NORMAL, mmap_size=128 MiB and temp_store=MEMORY without
-  forcing journal_mode=WAL. No journal tuning is attempted on read-only media.
+  Explicit full-heal tuning sets `synchronous=FULL`, `mmap_size=128 MiB` and
+  `temp_store=MEMORY` without forcing `journal_mode=WAL`; mount-hook
+  `--data-only` repairs also explicitly enforce `PRAGMA synchronous=FULL`
+  (matching SQLite's rollback-journal default) without running `PRAGMA optimize`
+  (so `sqlite_stat1` is never added). No journal tuning is attempted on
+  read-only media.
+- Crash-safe rolling snapshots live under `/.enginex-backup/db/` using unique,
+  non-colliding generation files (`m.db.gen-<N>`, allocated above both manifest
+  and on-disk generation numbers) published atomically via `m.db.meta` (which
+  tracks `current`, `previous`, `populated`, and `min_auto_restore_gen`, with
+  backward compatibility for legacy single-file `m.db` snapshots). Manifest
+  read or parse failures (such as `EISDIR` / `EIO`) are distinguished from
+  absence so existing committed generations and staged restores are never
+  overwritten or discarded on I/O errors. Unchanged healthy mounts verify live
+  `Information.uuid` alongside the 100-byte SQLite header and grid markers
+  before fast-skipping (avoiding duplicate `PRAGMA quick_check` and keeping
+  unchanged-insert logical reads near baseline at 37.89 MB / 36.14 MiB). Intact
+  unrecognized or future schemas are preserved unchanged, operational read
+  errors are returned unchanged, and snapshots never overwrite a live database
+  whose readable UUID differs. After a confirmed user track or playlist
+  deletion, older generations are fenced via `min_auto_restore_gen` so low free
+  space or an unavailable current generation never resurrects deleted tracks
+  automatically and instead returns an explicit recovery error naming retained
+  older generations.
+- Quarantine and recovery durability: before copying or removing any damaged
+  file, newly created backup directories are synced through the mount root.
+  Quarantine copies damaged databases and SQLite journals together with a
+  durable `.quarantine.json` record, syncs the quarantine directory, and syncs
+  `Database2` before unlinking any live sidecar. Verified restores hold the
+  R13 volume lock, directory lock, and exclusive SQLite lock (retiring the
+  replaced inode via `RetireReplaced`), persist a durable `restore.pending`
+  record bound to the authorizing live state across `.m.db.restore.tmp` ->
+  `m.db` replacement and MP3 grid stamp/cursor reconciliation, never downgrade
+  an intact newer schema on restart, and honor context cancellation throughout
+  both recovery and reserve rebuilds before touching the live database.
+- On mount, `engine-guardian --heal-mount` holds the R13 volume lock once per
+  mount, recovers/heals the database first, then replays queued Web Console
+  edits (`enginex-pending.json`), then runs MP3 beat-grid migration
+  (reconciling `.enginex-mp3-grid-stamp` / cursor when restoring an earlier
+  generation or resuming after an interrupted swap), and publishes the verified
+  snapshot only after those steps complete.
+- Missing live `m.db` boundary: `dbhealer` / `engine-guardian --heal-mount`
+  recovers a missing `m.db` when `Engine Library/Database2` already exists on a
+  writable volume and a verified snapshot exists in `/.enginex-backup/db/`
+  (never creating a database on an unrelated empty drive without a verified
+  snapshot). `edisksd-hook`'s automatic pre-mount trigger still gates on an
+  existing `Engine Library/Database2/m.db` filename on non-rekordbox Engine
+  drives, so a stock-unlinked missing `m.db` requires an explicit
+  `engine-guardian --heal-mount` invocation.
 
 ## Overlay integration
 

@@ -200,21 +200,9 @@ func Guardian(args []string, out, errOut io.Writer) int {
 			err = ferr
 			r.Healthy = err == nil
 		default:
-			// Edits the Web Console queued while Engine had this library open
-			// (Relocate, Hot Cues): this runs from the mount hook before Engine
-			// opens it again.
 			if enginedb.LibraryInUse(m) {
 				r.Mount, r.CheckedAt, err = m, time.Now().UTC(), enginedb.ErrLibraryInUse
 				break
-			}
-			if n, perr := enginedb.ApplyPending(hold, m); perr != nil {
-				if errors.Is(perr, enginedb.ErrLibraryInUse) {
-					r.Mount, r.CheckedAt, err = m, time.Now().UTC(), perr
-					break
-				}
-				fmt.Fprintln(errOut, "engine-guardian: queued library edits not applied:", perr)
-			} else if n > 0 {
-				fmt.Fprintf(errOut, "engine-guardian: applied %d queued library edits\n", n)
 			}
 			mountCtx := hold
 			cancelMount := func() {}
@@ -229,6 +217,7 @@ func Guardian(args []string, out, errOut io.Writer) int {
 			opts := dbhealer.MountOptions{
 				MaxSessions:                   *sessions,
 				DataOnly:                      *dataOnly,
+				DeferSnapshot:                 true,
 				ExtractEmbeddedArtworkContext: enginedb.ExtractEmbeddedArtworkContext,
 			}
 			if *dataOnly {
@@ -238,11 +227,63 @@ func Guardian(args []string, out, errOut io.Writer) int {
 				r, err = dbhealer.HealMountWithOptions(hold, m, opts)
 			}
 			cancelMount()
-			if err == nil && !budgetExpired {
+			if err != nil || budgetExpired {
+				break
+			}
+			// Replay edits the Web Console queued while Engine had this library
+			// open (Relocate, Hot Cues, Track Metadata) only after recovery has
+			// restored any damaged m.db so acknowledged edits are never lost.
+			if !r.ReadOnly && !r.BaseHealDeferred {
+				pendingCtx := hold
+				cancelPending := func() {}
+				if *deadline > 0 {
+					remaining := guardianRemaining(commandStart, *deadline)
+					if remaining <= 0 {
+						budgetExpired = true
+					} else {
+						pendingCtx, cancelPending = context.WithTimeout(hold, remaining)
+					}
+				}
+				if !budgetExpired {
+					if n, perr := enginedb.ApplyPending(pendingCtx, m); perr != nil {
+						if errors.Is(perr, enginedb.ErrLibraryInUse) {
+							err = perr
+						} else {
+							fmt.Fprintln(errOut, "engine-guardian: queued library edits not applied:", perr)
+						}
+					} else if n > 0 {
+						fmt.Fprintf(errOut, "engine-guardian: applied %d queued library edits\n", n)
+					}
+				}
+				cancelPending()
+				if err != nil || budgetExpired {
+					break
+				}
+			}
+			if !r.BaseHealDeferred {
 				remaining := guardianRemaining(commandStart, *deadline)
 				if *deadline == 0 || remaining >= 500*time.Millisecond {
 					runMP3Fix(remaining, *dataOnly)
 				}
+			}
+			// Publish the verified snapshot only after queued edits and MP3 grid
+			// repairs complete so future restores preserve both and never pair a
+			// pre-grid snapshot with an obsolete completion stamp.
+			if !r.ReadOnly && !r.BaseHealDeferred {
+				snapCtx := hold
+				cancelSnap := func() {}
+				if *deadline > 0 {
+					remaining := guardianRemaining(commandStart, *deadline)
+					if remaining <= 0 {
+						budgetExpired = true
+					} else {
+						snapCtx, cancelSnap = context.WithTimeout(hold, remaining)
+					}
+				}
+				if !budgetExpired {
+					dbhealer.PublishMountSnapshot(snapCtx, m, &r)
+				}
+				cancelSnap()
 			}
 		}
 		if err == nil && !*status {

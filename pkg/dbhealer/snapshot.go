@@ -1,0 +1,2124 @@
+package dbhealer
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
+)
+
+const (
+	snapshotRelDir        = ".enginex-backup/db"
+	snapshotMinBudget     = 2 * time.Second
+	defaultMinFreeSpace   = uint64(64 << 20)
+	logicalCollapseSample = 16
+	mp3GridStampFile      = ".enginex-mp3-grid-stamp"
+	mp3GridCursorFile     = ".enginex-mp3-grid-cursor"
+	restorePendingFile    = "restore.pending"
+)
+
+var (
+	errDatabaseCorrupt              = errors.New("database corrupt")
+	errUnsupportedSchema            = errors.New("unsupported library schema")
+	errSnapshotManifestCorrupt      = errors.New("corrupt snapshot manifest")
+	errAutoRestoreBlockedByDeletion = errors.New("automatic snapshot restore blocked after confirmed deletion")
+
+	snapshotMinFreeBytes = defaultMinFreeSpace
+	statfsFreeBytesFn    = statfsFreeBytes
+	snapshotNowFn        = func() time.Time { return time.Now().UTC() }
+	syncDirFn            = syncDir
+)
+
+type dbSnapshotMeta struct {
+	Generation       uint64 `json:"generation,omitempty"`
+	File             string `json:"file,omitempty"`
+	UUID             string `json:"uuid"`
+	Size             int64  `json:"size"`
+	ChangeCounter    uint32 `json:"change_counter"`
+	SHA256           string `json:"sha256"`
+	Tracks           int64  `json:"tracks"`
+	Playlists        int64  `json:"playlists"`
+	PlaylistEntities int64  `json:"playlist_entities"`
+	MP3GridStamp     string `json:"mp3_grid_stamp,omitempty"`
+	MP3GridCursor    string `json:"mp3_grid_cursor,omitempty"`
+	SavedAt          string `json:"saved_at"`
+}
+
+type dbSnapshotManifest struct {
+	Version           int             `json:"version"`
+	NextGen           uint64          `json:"next_gen"`
+	MinAutoRestoreGen uint64          `json:"min_auto_restore_gen,omitempty"`
+	DeletionFenceUUID string          `json:"deletion_fence_uuid,omitempty"`
+	Current           *dbSnapshotMeta `json:"current,omitempty"`
+	Previous          *dbSnapshotMeta `json:"previous,omitempty"`
+	Populated         *dbSnapshotMeta `json:"populated,omitempty"`
+}
+
+type liveAuthState struct {
+	Exists        bool   `json:"exists"`
+	Size          int64  `json:"size,omitempty"`
+	ChangeCounter uint32 `json:"change_counter,omitempty"`
+	MagicOK       bool   `json:"magic_ok,omitempty"`
+	UUID          string `json:"uuid,omitempty"`
+	SHA256        string `json:"sha256,omitempty"`
+	Corrupt       bool   `json:"corrupt,omitempty"`
+}
+
+type dbRestorePending struct {
+	Version         int            `json:"version"`
+	Target          dbSnapshotMeta `json:"target"`
+	AuthorizingLive liveAuthState  `json:"authorizing_live"`
+	Reason          string         `json:"reason,omitempty"`
+	CreatedAt       string         `json:"created_at,omitempty"`
+}
+
+type quarantineRecord struct {
+	Version   int      `json:"version"`
+	TargetDir string   `json:"target_dir"`
+	BaseName  string   `json:"base_name"`
+	Files     []string `json:"files"`
+	Stage     string   `json:"stage"`
+	CreatedAt string   `json:"created_at"`
+}
+
+type mainDBStats struct {
+	UUID             string
+	Tracks           int64
+	Playlists        int64
+	PlaylistEntities int64
+}
+
+type liveInspectResult struct {
+	Exists                    bool
+	Size                      int64
+	ChangeCounter             uint32
+	MagicOK                   bool
+	Corrupt                   bool
+	Intact                    bool
+	SupportedSchema           bool
+	FutureOrUnsupportedSchema bool
+	UUID                      string
+}
+
+func snapshotDir(mount string) string {
+	return filepath.Join(mount, ".enginex-backup", "db")
+}
+
+func snapshotMainPath(mount string) string {
+	return filepath.Join(snapshotDir(mount), "m.db")
+}
+
+func snapshotMetaPath(mount string) string {
+	return filepath.Join(snapshotDir(mount), "m.db.meta")
+}
+
+func restorePendingPath(mount string) string {
+	return filepath.Join(snapshotDir(mount), restorePendingFile)
+}
+
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	err = d.Sync()
+	closeErr := d.Close()
+	if err != nil {
+		return err
+	}
+	return closeErr
+}
+
+// ensureSnapshotDirSynced creates /.enginex-backup and /.enginex-backup/db
+// step by step, fsyncing each newly created directory's parent all the way up
+// through the mount root before returning.
+func ensureSnapshotDirSynced(mount string) (string, error) {
+	mountClean := filepath.Clean(mount)
+	parent := filepath.Join(mountClean, ".enginex-backup")
+	base := filepath.Join(parent, "db")
+	for _, step := range []struct {
+		parent string
+		child  string
+		label  string
+	}{
+		{mountClean, parent, "mount root"},
+		{parent, base, "backup parent dir"},
+	} {
+		st, err := os.Stat(step.child)
+		if err == nil {
+			if !st.IsDir() {
+				return "", &os.PathError{Op: "mkdir", Path: step.child, Err: syscall.ENOTDIR}
+			}
+			continue
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		if err := os.Mkdir(step.child, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+		if err := syncDirFn(step.parent); err != nil {
+			return "", fmt.Errorf("sync %s: %w", step.label, err)
+		}
+	}
+	return base, nil
+}
+
+func statfsFreeBytes(path string) (uint64, error) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(path, &st); err != nil {
+		return 0, err
+	}
+	if st.Bsize <= 0 {
+		return 0, nil
+	}
+	return st.Bavail * uint64(st.Bsize), nil
+}
+
+// readSQLiteHeader inspects the 100-byte SQLite header, returning file size
+// and the big-endian file change counter (bytes 24..27). ok is false for
+// empty, truncated, or non-SQLite files. Operational read errors are returned
+// unchanged rather than disguised as header corruption.
+func readSQLiteHeader(path string) (size int64, changeCounter uint32, ok bool, err error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return 0, 0, false, err
+	}
+	if info.IsDir() {
+		return 0, 0, false, &os.PathError{Op: "read", Path: path, Err: syscall.EISDIR}
+	}
+	size = info.Size()
+	if size < 100 {
+		return size, 0, false, nil
+	}
+	var h [100]byte
+	if _, err := io.ReadFull(f, h[:]); err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return size, 0, false, nil
+		}
+		return size, 0, false, err
+	}
+	if !bytes.HasPrefix(h[:], sqliteMagic) {
+		return size, 0, false, nil
+	}
+	return size, binary.BigEndian.Uint32(h[24:28]), true, nil
+}
+
+func hasPendingJournal(path string) bool {
+	for _, suffix := range []string{"-journal", "-wal"} {
+		if st, err := os.Stat(path + suffix); err == nil && st.Size() > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func isOperationalIOError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.EIO) ||
+		errors.Is(err, syscall.EISDIR) ||
+		errors.Is(err, syscall.ENOSPC) ||
+		errors.Is(err, syscall.EROFS) ||
+		errors.Is(err, os.ErrPermission) ||
+		errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "disk i/o error") || strings.Contains(msg, "sqlite_ioerr")
+}
+
+func isSchemaError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errUnsupportedSchema) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "unsupported library schema") ||
+		strings.Contains(msg, "unsupported history schema") ||
+		strings.Contains(msg, "ambiguous library identity") ||
+		strings.Contains(msg, "missing library version")
+}
+
+func isStructuralCorruption(err error) bool {
+	if err == nil {
+		return false
+	}
+	if isSchemaError(err) ||
+		errors.Is(err, os.ErrNotExist) ||
+		errors.Is(err, os.ErrPermission) ||
+		errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, errLibraryInUse) ||
+		errors.Is(err, rbstate.ErrLocked) ||
+		isSQLiteBusy(err) ||
+		isOperationalIOError(err) {
+		return false
+	}
+	if errors.Is(err, errDatabaseCorrupt) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		"database integrity:",
+		"history integrity:",
+		"file is not a database",
+		"database disk image is malformed",
+		"malformed",
+		"corrupt",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func readMainDBStats(ctx context.Context, db *sql.DB) (mainDBStats, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var st mainDBStats
+	if err := db.QueryRowContext(ctx, "SELECT COALESCE(uuid,'') FROM Information LIMIT 1").Scan(&st.UUID); err != nil {
+		return st, err
+	}
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM Track").Scan(&st.Tracks); err != nil {
+		return st, err
+	}
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM Playlist").Scan(&st.Playlists); err != nil {
+		return st, err
+	}
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM PlaylistEntity").Scan(&st.PlaylistEntities); err != nil {
+		return st, err
+	}
+	return st, nil
+}
+
+func parseSnapshotGenNumber(name string) (uint64, bool) {
+	if !strings.HasPrefix(name, "m.db.gen-") {
+		return 0, false
+	}
+	rest := strings.TrimPrefix(name, "m.db.gen-")
+	if rest == "" {
+		return 0, false
+	}
+	n, err := strconv.ParseUint(rest, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
+}
+
+func isSafeSnapshotFileName(name string) bool {
+	if name == "" || filepath.Base(name) != name || strings.ContainsAny(name, `/\`) {
+		return false
+	}
+	if name == "m.db" {
+		return true
+	}
+	_, ok := parseSnapshotGenNumber(name)
+	return ok
+}
+
+func maxExistingGenerationOnDisk(dir string) uint64 {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	var maxGen uint64
+	for _, e := range entries {
+		name := e.Name()
+		if n, ok := parseSnapshotGenNumber(name); ok && n > maxGen {
+			maxGen = n
+			continue
+		}
+		if strings.HasPrefix(name, ".m.db.gen-") && strings.HasSuffix(name, ".tmp") {
+			trimmed := strings.TrimPrefix(name, ".")
+			trimmed = strings.TrimSuffix(trimmed, ".tmp")
+			if n, ok := parseSnapshotGenNumber(trimmed); ok && n > maxGen {
+				maxGen = n
+			}
+		}
+	}
+	return maxGen
+}
+
+func validSnapshotMeta(m *dbSnapshotMeta) bool {
+	if m == nil || m.UUID == "" || m.SHA256 == "" || m.Size < 100 {
+		return false
+	}
+	if m.File == "" {
+		m.File = "m.db"
+	}
+	return isSafeSnapshotFileName(m.File)
+}
+
+func cloneSnapshotMeta(m *dbSnapshotMeta) *dbSnapshotMeta {
+	if m == nil {
+		return nil
+	}
+	cp := *m
+	return &cp
+}
+
+func maxManifestGen(m dbSnapshotManifest) uint64 {
+	maxGen := uint64(0)
+	for _, g := range []*dbSnapshotMeta{m.Current, m.Previous, m.Populated} {
+		if g != nil {
+			if g.Generation > maxGen {
+				maxGen = g.Generation
+			}
+			if n, ok := parseSnapshotGenNumber(g.File); ok && n > maxGen {
+				maxGen = n
+			}
+		}
+	}
+	if m.NextGen > 0 && m.NextGen-1 > maxGen {
+		maxGen = m.NextGen - 1
+	}
+	return maxGen
+}
+
+// loadSnapshotManifest loads /.enginex-backup/db/m.db.meta.
+// It distinguishes genuine absence (false, nil) from operational read errors
+// such as EISDIR/EIO or malformed manifest payloads (false, err).
+func loadSnapshotManifest(mount string) (dbSnapshotManifest, bool, error) {
+	var manifest dbSnapshotManifest
+	raw, err := os.ReadFile(snapshotMetaPath(mount))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return manifest, false, nil
+		}
+		return manifest, false, err
+	}
+	if err := json.Unmarshal(raw, &manifest); err == nil &&
+		(manifest.Version >= 2 || manifest.Current != nil || manifest.Populated != nil || manifest.Previous != nil || manifest.MinAutoRestoreGen > 0) {
+		if !validSnapshotMeta(manifest.Current) {
+			manifest.Current = nil
+		}
+		if !validSnapshotMeta(manifest.Previous) {
+			manifest.Previous = nil
+		}
+		if !validSnapshotMeta(manifest.Populated) {
+			manifest.Populated = nil
+		}
+		if manifest.Current == nil && manifest.Previous == nil && manifest.Populated == nil && manifest.MinAutoRestoreGen == 0 {
+			return manifest, false, fmt.Errorf("empty v2 snapshot manifest: %w", errSnapshotManifestCorrupt)
+		}
+		maxGen := maxManifestGen(manifest)
+		if manifest.NextGen <= maxGen {
+			manifest.NextGen = maxGen + 1
+		}
+		if manifest.NextGen == 0 {
+			manifest.NextGen = 1
+		}
+		return manifest, true, nil
+	}
+
+	// Backward compatibility with legacy v1 single-file m.db snapshot manifests.
+	var legacy dbSnapshotMeta
+	if err := json.Unmarshal(raw, &legacy); err != nil {
+		return manifest, false, fmt.Errorf("parse snapshot manifest: %w (%v)", errSnapshotManifestCorrupt, err)
+	}
+	if legacy.File == "" {
+		legacy.File = "m.db"
+	}
+	if !validSnapshotMeta(&legacy) {
+		return manifest, false, fmt.Errorf("invalid legacy snapshot manifest: %w", errSnapshotManifestCorrupt)
+	}
+	cur := legacy
+	manifest = dbSnapshotManifest{
+		Version: 1,
+		NextGen: legacy.Generation + 1,
+		Current: &cur,
+	}
+	if manifest.NextGen == 0 {
+		manifest.NextGen = 1
+	}
+	if cur.Tracks > 0 || cur.Playlists > 0 {
+		manifest.Populated = cloneSnapshotMeta(&cur)
+	}
+	return manifest, true, nil
+}
+
+func writeJSONAtomic(path string, v any, perm os.FileMode) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+	}
+	if _, err := tmp.Write(raw); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	_ = os.Chmod(tmpPath, perm)
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
+func writeSnapshotManifestAtomic(mount string, manifest dbSnapshotManifest) error {
+	raw, err := json.Marshal(manifest)
+	if err != nil {
+		return err
+	}
+	dir := snapshotDir(mount)
+	tmpMeta := filepath.Join(dir, ".m.db.meta.tmp")
+	f, err := os.OpenFile(tmpMeta, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(raw)
+	serr := f.Sync()
+	cerr := f.Close()
+	if werr != nil || serr != nil || cerr != nil {
+		_ = os.Remove(tmpMeta)
+		if werr != nil {
+			return werr
+		}
+		if serr != nil {
+			return serr
+		}
+		return cerr
+	}
+	if err := os.Rename(tmpMeta, snapshotMetaPath(mount)); err != nil {
+		_ = os.Remove(tmpMeta)
+		return err
+	}
+	return syncDirFn(dir)
+}
+
+func loadSnapshotMeta(mount string) (dbSnapshotMeta, bool) {
+	m, ok, err := loadSnapshotManifest(mount)
+	if !ok || err != nil {
+		return dbSnapshotMeta{}, false
+	}
+	if m.Current != nil {
+		return *m.Current, true
+	}
+	if m.Populated != nil {
+		return *m.Populated, true
+	}
+	if m.Previous != nil {
+		return *m.Previous, true
+	}
+	return dbSnapshotMeta{}, false
+}
+
+func snapshotGenFilePath(mount string, meta dbSnapshotMeta) string {
+	name := meta.File
+	if name == "" {
+		name = "m.db"
+	}
+	return filepath.Join(snapshotDir(mount), name)
+}
+
+func snapshotGenFilePresent(mount string, meta dbSnapshotMeta) bool {
+	if !validSnapshotMeta(&meta) {
+		return false
+	}
+	st, err := os.Stat(snapshotGenFilePath(mount, meta))
+	return err == nil && st.Mode().IsRegular() && st.Size() == meta.Size
+}
+
+func isAutoRestoreEligible(m dbSnapshotManifest, meta dbSnapshotMeta) bool {
+	if m.MinAutoRestoreGen == 0 {
+		return true
+	}
+	if m.DeletionFenceUUID != "" && meta.UUID != "" && meta.UUID != m.DeletionFenceUUID {
+		return true
+	}
+	return meta.Generation >= m.MinAutoRestoreGen
+}
+
+func readSmallMarker(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+func currentMP3GridState(mount string) (stamp, cursor string) {
+	dbDir := filepath.Join(mount, "Engine Library", "Database2")
+	return readSmallMarker(filepath.Join(dbDir, mp3GridStampFile)),
+		readSmallMarker(filepath.Join(dbDir, mp3GridCursorFile))
+}
+
+func mp3MarkerCorrectedCount(marker string) int {
+	for _, field := range strings.Fields(marker) {
+		if strings.HasPrefix(field, "corrected=") {
+			n, err := strconv.Atoi(strings.TrimPrefix(field, "corrected="))
+			if err == nil && n > 0 {
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+func writeSmallMarkerAtomic(path, content string) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".enginex-marker-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+	}
+	if _, err := tmp.WriteString(content + "\n"); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	_ = os.Chmod(tmpPath, 0o644)
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
+// reconcileMP3GridStateAfterRestore ensures the on-disk MP3 grid completion
+// stamp and resume cursor match the restored snapshot generation. Restoring a
+// pre-stamp generation removes an obsolete stamp so FixMP3Grids repairs the
+// restored library; restoring an already-stamped generation preserves its stamp
+// so FixMP3Grids does not double-shift beat grids.
+func reconcileMP3GridStateAfterRestore(dbDir string, meta dbSnapshotMeta) error {
+	changed := false
+	for _, item := range []struct {
+		name string
+		want string
+	}{
+		{mp3GridStampFile, strings.TrimSpace(meta.MP3GridStamp)},
+		{mp3GridCursorFile, strings.TrimSpace(meta.MP3GridCursor)},
+	} {
+		p := filepath.Join(dbDir, item.name)
+		cur := readSmallMarker(p)
+		if cur == item.want {
+			continue
+		}
+		if item.want == "" {
+			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		} else {
+			if err := writeSmallMarkerAtomic(p, item.want); err != nil {
+				return err
+			}
+		}
+		changed = true
+	}
+	if changed {
+		return syncDirFn(dbDir)
+	}
+	return nil
+}
+
+// reconcileStaleMP3GridMarkersForSnapshot catches an interrupted post-rename /
+// pre-marker-reconciliation restart even when no restore.pending file exists:
+// if live m.db is byte-identical (verified by SHA-256) to a manifest snapshot
+// whose MP3 grid markers contradict a later stamp/cursor claiming grid edits
+// were applied, reconcile the markers back to that snapshot's state before
+// FixMP3Grids runs.
+func reconcileStaleMP3GridMarkersForSnapshot(
+	ctx context.Context,
+	mount, livePath string,
+	hdrSize int64,
+	hdrCounter uint32,
+	liveUUID string,
+	manifest dbSnapshotManifest,
+) error {
+	if liveUUID == "" || hasPendingJournal(livePath) {
+		return nil
+	}
+	curStamp, curCursor := currentMP3GridState(mount)
+	var cands []*dbSnapshotMeta
+	for _, c := range []*dbSnapshotMeta{manifest.Current, manifest.Previous, manifest.Populated} {
+		if c == nil || c.UUID != liveUUID || c.Size != hdrSize || c.ChangeCounter != hdrCounter {
+			continue
+		}
+		if c.MP3GridStamp == curStamp && c.MP3GridCursor == curCursor {
+			continue
+		}
+		needReconcile := false
+		if c.MP3GridStamp == "" && (mp3MarkerCorrectedCount(curStamp) > 0 || mp3MarkerCorrectedCount(curCursor) > 0) {
+			needReconcile = true
+		} else if c.MP3GridStamp != "" && curStamp != c.MP3GridStamp {
+			needReconcile = true
+		}
+		if needReconcile {
+			cands = append(cands, c)
+		}
+	}
+	if len(cands) == 0 {
+		return nil
+	}
+	sum, size, err := hashFileSHA256Context(ctx, livePath)
+	if err != nil {
+		return err
+	}
+	for _, c := range cands {
+		if c.Size == size && c.SHA256 == sum {
+			return reconcileMP3GridStateAfterRestore(filepath.Dir(livePath), *c)
+		}
+	}
+	return nil
+}
+
+// isLogicalCollapse defines the strict threshold for automatic logical
+// rollback of a live m.db (t/71200).
+func isLogicalCollapse(prev dbSnapshotMeta, cur mainDBStats) bool {
+	if prev.UUID == "" || prev.UUID != cur.UUID {
+		return false
+	}
+	if prev.Playlists < 3 || prev.PlaylistEntities < 10 || prev.Tracks < 20 {
+		return false
+	}
+	return cur.Playlists == 0 && cur.PlaylistEntities == 0 && cur.Tracks*2 <= prev.Tracks
+}
+
+// isRetentionProtectedDrop separates snapshot retention protection from the
+// automatic rollback threshold so small libraries retain their populated
+// backup when emptied or logically wiped while audio files remain on disk.
+func isRetentionProtectedDrop(prev dbSnapshotMeta, cur mainDBStats) bool {
+	if prev.UUID == "" || prev.UUID != cur.UUID {
+		return false
+	}
+	if prev.Tracks == 0 && prev.Playlists == 0 {
+		return false
+	}
+	if cur.Tracks == 0 && cur.Playlists == 0 {
+		return true
+	}
+	return prev.Playlists > 0 && cur.Playlists == 0 && cur.PlaylistEntities == 0 && cur.Tracks*2 <= prev.Tracks
+}
+
+func hashFileSHA256Context(ctx context.Context, path string) (string, int64, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return "", 0, ctx.Err()
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	buf := make([]byte, 256*1024)
+	var total int64
+	for {
+		if ctx != nil && ctx.Err() != nil {
+			return "", 0, ctx.Err()
+		}
+		n, rerr := f.Read(buf)
+		if n > 0 {
+			_, _ = h.Write(buf[:n])
+			total += int64(n)
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			return "", 0, rerr
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil)), total, nil
+}
+
+func verifySnapshotFile(ctx context.Context, snapPath string, meta dbSnapshotMeta) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	sum, size, err := hashFileSHA256Context(ctx, snapPath)
+	if err != nil {
+		return err
+	}
+	if size != meta.Size || sum != meta.SHA256 {
+		return fmt.Errorf("snapshot digest mismatch")
+	}
+	res, magicOK, err := reserveHeaderContext(ctx, snapPath)
+	if err != nil || !magicOK || res != 0 {
+		return fmt.Errorf("snapshot header invalid (reserve=%d ok=%v err=%v)", res, magicOK, err)
+	}
+	sdb, err := OpenContext(ctx, snapPath, true)
+	if err != nil {
+		return err
+	}
+	defer sdb.Close()
+	var check string
+	if err := sdb.QueryRowContext(ctx, "PRAGMA quick_check").Scan(&check); err != nil || check != "ok" {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("snapshot integrity failed: %q %v", check, err)
+	}
+	var major, minor, patch int
+	if err := sdb.QueryRowContext(ctx, "SELECT schemaVersionMajor,schemaVersionMinor,schemaVersionPatch FROM Information LIMIT 1").Scan(&major, &minor, &patch); err != nil {
+		return err
+	}
+	if major != 3 || minor != 0 || patch != 2 {
+		return fmt.Errorf("snapshot schema %d.%d.%d unsupported", major, minor, patch)
+	}
+	var snapUUID string
+	if err := sdb.QueryRowContext(ctx, "SELECT COALESCE(uuid,'') FROM Information LIMIT 1").Scan(&snapUUID); err != nil {
+		return err
+	}
+	if meta.UUID != "" && strings.TrimSpace(snapUUID) != meta.UUID {
+		return fmt.Errorf("snapshot uuid mismatch (%q != %q)", snapUUID, meta.UUID)
+	}
+	return nil
+}
+
+func verifyGeneration(ctx context.Context, mount string, meta dbSnapshotMeta) (string, dbSnapshotMeta, error) {
+	if !validSnapshotMeta(&meta) {
+		return "", meta, fmt.Errorf("invalid snapshot metadata")
+	}
+	snapPath := snapshotGenFilePath(mount, meta)
+	if err := verifySnapshotFile(ctx, snapPath, meta); err != nil {
+		return "", meta, err
+	}
+	return snapPath, meta, nil
+}
+
+func verifySnapshotContext(ctx context.Context, mount string) (string, dbSnapshotMeta, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return "", dbSnapshotMeta{}, ctx.Err()
+	}
+	m, ok, merr := loadSnapshotManifest(mount)
+	if merr != nil {
+		return "", dbSnapshotMeta{}, fmt.Errorf("read snapshot manifest: %w", merr)
+	}
+	if !ok {
+		return "", dbSnapshotMeta{}, os.ErrNotExist
+	}
+	seen := map[string]bool{}
+	var firstErr error
+	var blockedManual []string
+	for _, cand := range []*dbSnapshotMeta{m.Current, m.Previous, m.Populated} {
+		if cand == nil || seen[cand.File] {
+			continue
+		}
+		seen[cand.File] = true
+		if !isAutoRestoreEligible(m, *cand) {
+			blockedManual = append(blockedManual, fmt.Sprintf("%s (%d tracks, %d playlists)", cand.File, cand.Tracks, cand.Playlists))
+			continue
+		}
+		snapPath, verified, err := verifyGeneration(ctx, mount, *cand)
+		if err == nil {
+			return snapPath, verified, nil
+		}
+		if ctx != nil && ctx.Err() != nil {
+			return "", dbSnapshotMeta{}, ctx.Err()
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	if len(blockedManual) > 0 {
+		if firstErr != nil {
+			return "", dbSnapshotMeta{}, fmt.Errorf(
+				"%w: current post-deletion snapshot unavailable (%v); older generation(s) [%s] retained for explicit manual recovery only",
+				errAutoRestoreBlockedByDeletion, firstErr, strings.Join(blockedManual, ", "),
+			)
+		}
+		return "", dbSnapshotMeta{}, fmt.Errorf(
+			"%w: no post-deletion snapshot available; older generation(s) [%s] retained for explicit manual recovery only",
+			errAutoRestoreBlockedByDeletion, strings.Join(blockedManual, ", "),
+		)
+	}
+	if firstErr == nil {
+		firstErr = os.ErrNotExist
+	}
+	return "", dbSnapshotMeta{}, firstErr
+}
+
+func verifySnapshot(mount string) (string, dbSnapshotMeta, error) {
+	return verifySnapshotContext(context.Background(), mount)
+}
+
+// readLiveUUIDIfReadable inspects a live m.db read-only without mutating it or
+// replaying journals. If the file has a readable non-empty Information.uuid it
+// returns (uuid, true, nil). Operational read errors and context cancellation
+// are returned as errors so recovery never overwrites a database on I/O failure.
+func readLiveUUIDIfReadable(ctx context.Context, path string) (string, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
+	_, _, magicOK, herr := readSQLiteHeader(path)
+	if errors.Is(herr, os.ErrNotExist) {
+		return "", false, nil
+	}
+	if herr != nil {
+		return "", false, herr
+	}
+	if !magicOK {
+		return "", false, nil
+	}
+	db, err := openImmutableRO(ctx, path)
+	if err != nil {
+		if ctx.Err() != nil || isOperationalIOError(err) {
+			return "", false, err
+		}
+		return "", false, nil
+	}
+	defer db.Close()
+	var u string
+	if err := db.QueryRowContext(ctx, "SELECT COALESCE(uuid,'') FROM Information LIMIT 1").Scan(&u); err != nil {
+		if ctx.Err() != nil {
+			return "", false, ctx.Err()
+		}
+		if isOperationalIOError(err) {
+			return "", false, err
+		}
+		return "", false, nil
+	}
+	u = strings.TrimSpace(u)
+	if u == "" {
+		return "", false, nil
+	}
+	return u, true, nil
+}
+
+// inspectLiveDBState inspects livePath strictly read-only (immutable, no
+// journal writes) to determine whether it is missing, structurally corrupt,
+// an intact unsupported/future schema, or an intact 3.0.2 library.
+func inspectLiveDBState(ctx context.Context, path string) (liveInspectResult, error) {
+	var res liveInspectResult
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return res, err
+	}
+	size, counter, magicOK, herr := readSQLiteHeader(path)
+	if errors.Is(herr, os.ErrNotExist) {
+		return res, nil
+	}
+	if herr != nil {
+		return res, herr
+	}
+	res.Exists = true
+	res.Size = size
+	res.ChangeCounter = counter
+	res.MagicOK = magicOK
+	if !magicOK {
+		res.Corrupt = true
+		return res, nil
+	}
+	db, err := openImmutableRO(ctx, path)
+	if err != nil {
+		if ctx.Err() != nil || isOperationalIOError(err) {
+			return res, err
+		}
+		res.Corrupt = true
+		return res, nil
+	}
+	defer db.Close()
+
+	// Best-effort UUID read even if later pages are corrupt.
+	var u string
+	if err := db.QueryRowContext(ctx, "SELECT COALESCE(uuid,'') FROM Information LIMIT 1").Scan(&u); err == nil {
+		res.UUID = strings.TrimSpace(u)
+	} else if ctx.Err() != nil || isOperationalIOError(err) {
+		return res, err
+	}
+
+	var check string
+	if err := db.QueryRowContext(ctx, "PRAGMA quick_check").Scan(&check); err != nil {
+		if ctx.Err() != nil || isOperationalIOError(err) {
+			return res, err
+		}
+		res.Corrupt = true
+		return res, nil
+	}
+	if check != "ok" {
+		res.Corrupt = true
+		return res, nil
+	}
+	res.Intact = true
+	if err := checkSchemaVersion(ctx, db); err != nil {
+		if ctx.Err() != nil || isOperationalIOError(err) {
+			return res, err
+		}
+		res.FutureOrUnsupportedSchema = true
+		return res, nil
+	}
+	res.SupportedSchema = true
+	return res, nil
+}
+
+func captureAuthorizingLiveState(ctx context.Context, path string) (liveAuthState, error) {
+	var auth liveAuthState
+	info, err := inspectLiveDBState(ctx, path)
+	if err != nil {
+		return auth, err
+	}
+	auth.Exists = info.Exists
+	auth.Size = info.Size
+	auth.ChangeCounter = info.ChangeCounter
+	auth.MagicOK = info.MagicOK
+	auth.UUID = info.UUID
+	auth.Corrupt = info.Corrupt
+	if info.Exists && info.Intact {
+		sum, size, herr := hashFileSHA256Context(ctx, path)
+		if herr != nil {
+			return auth, herr
+		}
+		auth.Size = size
+		auth.SHA256 = sum
+	}
+	return auth, nil
+}
+
+// checkSchemaVersion probes the Information table layout and version after
+// integrity has been confirmed. Intact databases with unknown or future schemas
+// return errUnsupportedSchema; operational I/O or cancellation errors are
+// returned unchanged.
+func checkSchemaVersion(ctx context.Context, db *sql.DB) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var hasInfo int
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='Information'").Scan(&hasInfo); err != nil {
+		return err
+	}
+	if hasInfo == 0 {
+		return fmt.Errorf("%w: Information table not found", errUnsupportedSchema)
+	}
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info("Information")`)
+	if err != nil {
+		return err
+	}
+	cols := map[string]bool{}
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, kind string
+		var def any
+		if serr := rows.Scan(&cid, &name, &kind, &notnull, &def, &pk); serr != nil {
+			_ = rows.Close()
+			return serr
+		}
+		cols[strings.ToLower(name)] = true
+	}
+	if rerr := rows.Err(); rerr != nil {
+		_ = rows.Close()
+		return rerr
+	}
+	_ = rows.Close()
+	for _, want := range []string{"schemaversionmajor", "schemaversionminor", "schemaversionpatch"} {
+		if !cols[want] {
+			return fmt.Errorf("%w: Information table lacks %s", errUnsupportedSchema, want)
+		}
+	}
+	var major, minor, patch int
+	if err := db.QueryRowContext(ctx, "SELECT schemaVersionMajor,schemaVersionMinor,schemaVersionPatch FROM Information LIMIT 1").Scan(&major, &minor, &patch); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w: Information table is empty", errUnsupportedSchema)
+		}
+		return err
+	}
+	if major != 3 || minor != 0 || patch != 2 {
+		return fmt.Errorf("%w %d.%d.%d (supported 3.0.2)", errUnsupportedSchema, major, minor, patch)
+	}
+	return nil
+}
+
+// missingTracksRemainingRatio samples up to logicalCollapseSample local tracks
+// present in snapPath but missing from curDB, returning how many were sampled
+// and how many still exist as regular files on disk.
+func missingTracksRemainingRatio(ctx context.Context, mount, snapPath string, curDB *sql.DB) (sampled, onDisk int, ok bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return 0, 0, false
+	}
+	sdb, err := OpenContext(ctx, snapPath, true)
+	if err != nil {
+		return 0, 0, false
+	}
+	defer sdb.Close()
+
+	curPaths := make(map[string]struct{})
+	crows, err := curDB.QueryContext(ctx, `SELECT path FROM Track WHERE path IS NOT NULL AND path <> ''`)
+	if err != nil {
+		return 0, 0, false
+	}
+	for crows.Next() {
+		if ctx.Err() != nil {
+			crows.Close()
+			return 0, 0, false
+		}
+		var p string
+		if err := crows.Scan(&p); err == nil {
+			curPaths[p] = struct{}{}
+		}
+	}
+	if err := crows.Err(); err != nil {
+		crows.Close()
+		return 0, 0, false
+	}
+	crows.Close()
+
+	srows, err := sdb.QueryContext(ctx, `SELECT path FROM Track WHERE COALESCE(streamingSource,'')='' AND path IS NOT NULL AND path <> '' ORDER BY id`)
+	if err != nil {
+		return 0, 0, false
+	}
+	defer srows.Close()
+
+	for srows.Next() && sampled < logicalCollapseSample {
+		if ctx.Err() != nil {
+			return 0, 0, false
+		}
+		var p string
+		if err := srows.Scan(&p); err != nil {
+			continue
+		}
+		if _, exists := curPaths[p]; exists {
+			continue
+		}
+		full, valid := trackPath(mount, p)
+		if !valid {
+			continue
+		}
+		sampled++
+		if st, err := os.Stat(full); err == nil && st.Mode().IsRegular() {
+			onDisk++
+		}
+	}
+	if err := srows.Err(); err != nil {
+		return 0, 0, false
+	}
+	return sampled, onDisk, true
+}
+
+// missingTracksStillOnDisk returns true only when at least 4 missing local
+// tracks were sampled and >=75% of their audio files still exist on disk.
+func missingTracksStillOnDisk(ctx context.Context, mount, snapPath string, curDB *sql.DB) bool {
+	sampled, onDisk, ok := missingTracksRemainingRatio(ctx, mount, snapPath, curDB)
+	return ok && sampled >= 4 && onDisk*4 >= sampled*3
+}
+
+func makeQuarantineDir(mount string) (string, error) {
+	base, err := ensureSnapshotDirSynced(mount)
+	if err != nil {
+		return "", err
+	}
+	stamp := snapshotNowFn().Format("20060102-150405")
+	for i := 0; i < 100; i++ {
+		name := "corrupt-" + stamp
+		if i > 0 {
+			name = fmt.Sprintf("%s-%d", name, i)
+		}
+		dir := filepath.Join(base, name)
+		err := os.Mkdir(dir, 0o755)
+		if err == nil {
+			if serr := syncDirFn(base); serr != nil {
+				return "", fmt.Errorf("sync backup dir: %w", serr)
+			}
+			return dir, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+	}
+	return "", fmt.Errorf("could not create quarantine directory")
+}
+
+func copyFileChunked(ctx context.Context, srcPath, dstPath string) (string, int64, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return "", 0, ctx.Err()
+	}
+	src, err := os.Open(srcPath)
+	if err != nil {
+		return "", 0, err
+	}
+	defer src.Close()
+	dst, err := os.OpenFile(dstPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return "", 0, err
+	}
+	cleanup := func() {
+		_ = dst.Close()
+		_ = os.Remove(dstPath)
+	}
+	h := sha256.New()
+	buf := make([]byte, 256*1024)
+	var total int64
+	for {
+		if ctx != nil && ctx.Err() != nil {
+			cleanup()
+			return "", 0, ctx.Err()
+		}
+		n, rerr := src.Read(buf)
+		if n > 0 {
+			if _, werr := dst.Write(buf[:n]); werr != nil {
+				cleanup()
+				return "", 0, werr
+			}
+			_, _ = h.Write(buf[:n])
+			total += int64(n)
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			cleanup()
+			return "", 0, rerr
+		}
+	}
+	if err := dst.Sync(); err != nil {
+		cleanup()
+		return "", 0, err
+	}
+	if err := dst.Close(); err != nil {
+		_ = os.Remove(dstPath)
+		return "", 0, err
+	}
+	return hex.EncodeToString(h.Sum(nil)), total, nil
+}
+
+// quarantineDBSet durably copies dbPath and all SQLite companion files
+// (-journal, -wal, -shm) into a timestamped quarantine directory, syncs every
+// newly created parent directory through the mount root, persists a durable
+// quarantine manifest, verifies the live Database2 directory can be synced
+// BEFORE unlinking any live file, and retains the durable quarantine copy if
+// any unlink or post-unlink sync fails.
+func quarantineDBSet(ctx context.Context, mount, dbPath string) (string, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	var existing []string
+	for _, suffix := range []string{"", "-journal", "-wal", "-shm"} {
+		src := dbPath + suffix
+		if _, err := os.Stat(src); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return "", err
+		}
+		existing = append(existing, suffix)
+	}
+	if len(existing) == 0 {
+		return "", nil
+	}
+	qdir, err := makeQuarantineDir(mount)
+	if err != nil {
+		return "", err
+	}
+	baseName := filepath.Base(dbPath)
+	copiedFiles := make([]string, 0, len(existing))
+	for _, suffix := range existing {
+		src := dbPath + suffix
+		dst := filepath.Join(qdir, baseName+suffix)
+		if _, _, err := copyFileChunked(ctx, src, dst); err != nil {
+			return "", err
+		}
+		copiedFiles = append(copiedFiles, baseName+suffix)
+	}
+	dbDir := filepath.Dir(dbPath)
+	rec := quarantineRecord{
+		Version:   1,
+		TargetDir: dbDir,
+		BaseName:  baseName,
+		Files:     copiedFiles,
+		Stage:     "copied",
+		CreatedAt: snapshotNowFn().Format(time.RFC3339),
+	}
+	recPath := filepath.Join(qdir, ".quarantine.json")
+	if err := writeJSONAtomic(recPath, rec, 0o644); err != nil {
+		return "", fmt.Errorf("write quarantine record: %w", err)
+	}
+	if err := syncDirFn(qdir); err != nil {
+		return "", fmt.Errorf("sync quarantine dir: %w", err)
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	// Verify Database2 directory durability BEFORE unlinking any live file so
+	// a directory sync fault leaves all live files and journals untouched.
+	if err := syncDirFn(dbDir); err != nil {
+		return "", fmt.Errorf("sync Database2 before quarantine: %w", err)
+	}
+	// Unlink companions before the main sidecar file so any interrupted
+	// quarantine remains detectable and restartable on the next mount, while
+	// qdir + .quarantine.json retain the complete original set for retry/rollback.
+	for _, suffix := range []string{"-journal", "-wal", "-shm", ""} {
+		src := dbPath + suffix
+		if err := os.Remove(src); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("remove quarantined %s: %w", filepath.Base(src), err)
+		}
+	}
+	if err := syncDirFn(dbDir); err != nil {
+		return "", fmt.Errorf("sync Database2 after quarantine: %w", err)
+	}
+	rec.Stage = "completed"
+	if err := writeJSONAtomic(recPath, rec, 0o644); err == nil {
+		_ = syncDirFn(qdir)
+	}
+	rel, err := filepath.Rel(mount, qdir)
+	if err != nil {
+		return qdir, nil
+	}
+	return filepath.ToSlash(rel), nil
+}
+
+// quarantineDBCopy durably copies dbPath and any SQLite journal/WAL/SHM
+// companions into a timestamped quarantine directory and fsyncs the quarantine
+// directory (and newly created parents through the mount root) without
+// modifying any live file.
+func quarantineDBCopy(ctx context.Context, mount, dbPath string) (string, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	var existing []string
+	for _, suffix := range []string{"", "-journal", "-wal", "-shm"} {
+		src := dbPath + suffix
+		if _, err := os.Stat(src); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return "", err
+		}
+		existing = append(existing, suffix)
+	}
+	if len(existing) == 0 {
+		return "", nil
+	}
+	qdir, err := makeQuarantineDir(mount)
+	if err != nil {
+		return "", err
+	}
+	baseName := filepath.Base(dbPath)
+	for _, suffix := range existing {
+		src := dbPath + suffix
+		dst := filepath.Join(qdir, baseName+suffix)
+		if _, _, err := copyFileChunked(ctx, src, dst); err != nil {
+			return "", err
+		}
+	}
+	if err := syncDirFn(qdir); err != nil {
+		return "", fmt.Errorf("sync quarantine dir: %w", err)
+	}
+	rel, err := filepath.Rel(mount, qdir)
+	if err != nil {
+		return qdir, nil
+	}
+	return filepath.ToSlash(rel), nil
+}
+
+func saveRestorePending(mount string, pending dbRestorePending) error {
+	dir, err := ensureSnapshotDirSynced(mount)
+	if err != nil {
+		return err
+	}
+	if err := writeJSONAtomic(restorePendingPath(mount), pending, 0o644); err != nil {
+		return err
+	}
+	return syncDirFn(dir)
+}
+
+func clearRestorePending(mount string) error {
+	p := restorePendingPath(mount)
+	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return syncDirFn(snapshotDir(mount))
+}
+
+func loadRestorePending(mount string) (dbRestorePending, bool, error) {
+	var pending dbRestorePending
+	raw, err := os.ReadFile(restorePendingPath(mount))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return pending, false, nil
+		}
+		return pending, false, err
+	}
+	if err := json.Unmarshal(raw, &pending); err != nil {
+		return pending, false, err
+	}
+	if !validSnapshotMeta(&pending.Target) {
+		return pending, false, fmt.Errorf("invalid pending restore metadata")
+	}
+	return pending, true, nil
+}
+
+func publishStagedRestore(ctx context.Context, mount, tmp, livePath string, meta dbSnapshotMeta) error {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	// Hold Database2 directory lock, live inode pin, and (when lockable)
+	// SQLite BEGIN EXCLUSIVE + FileControlPersistWAL across sidecar unlink
+	// and atomic rename, retiring the replaced inode on Release (#336 Go R13).
+	hold, err := holdLiveDBForReplace(ctx, livePath)
+	if err != nil {
+		return fmt.Errorf("hold live m.db for restore: %w", err)
+	}
+	defer hold.Release()
+
+	if err := hold.Same(); err != nil {
+		return err
+	}
+	dbDir := filepath.Dir(livePath)
+	for _, suffix := range []string{"-journal", "-wal", "-shm"} {
+		if err := os.Remove(livePath + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove stale m.db%s: %w", suffix, err)
+		}
+	}
+	if err := hold.Same(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, livePath); err != nil {
+		return fmt.Errorf("publish restored m.db: %w", err)
+	}
+	hold.Replaced()
+	hold.Release()
+
+	if err := syncDirFn(dbDir); err != nil {
+		return fmt.Errorf("sync Database2 after restore: %w", err)
+	}
+	if err := reconcileMP3GridStateAfterRestore(dbDir, meta); err != nil {
+		return fmt.Errorf("reconcile mp3 grid state after restore: %w", err)
+	}
+	if err := clearRestorePending(mount); err != nil {
+		return fmt.Errorf("clear pending restore record: %w", err)
+	}
+	return nil
+}
+
+func liveMatchesAuthorizing(ctx context.Context, livePath string, live liveInspectResult, auth liveAuthState) (bool, error) {
+	if !live.Exists || live.Corrupt {
+		return true, nil
+	}
+	if live.FutureOrUnsupportedSchema {
+		return false, nil
+	}
+	if !auth.Exists || auth.Corrupt {
+		// Original restore was authorized for a missing or corrupt live DB,
+		// but the live DB is now intact (replaced/migrated elsewhere).
+		return false, nil
+	}
+	if live.Size != auth.Size || live.ChangeCounter != auth.ChangeCounter || (auth.UUID != "" && live.UUID != auth.UUID) {
+		return false, nil
+	}
+	if auth.SHA256 != "" {
+		sum, size, err := hashFileSHA256Context(ctx, livePath)
+		if err != nil {
+			return false, err
+		}
+		if size != auth.Size || sum != auth.SHA256 {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// finishInterruptedRestore completes a previously staged, verified restore
+// (via restore.pending and/or .m.db.restore.tmp) left behind by a power cut or
+// killed process, including post-rename MP3 grid marker reconciliation.
+// It never deletes staged data on a manifest read failure and never downgrades
+// an intact newer/migrated live library.
+func finishInterruptedRestore(ctx context.Context, mount, livePath string) (dbSnapshotMeta, bool, error) {
+	dbDir := filepath.Dir(livePath)
+	tmp := filepath.Join(dbDir, ".m.db.restore.tmp")
+	pendingPath := restorePendingPath(mount)
+
+	_, pendStatErr := os.Stat(pendingPath)
+	pendAbsent := errors.Is(pendStatErr, os.ErrNotExist)
+	tmpSt, tmpStatErr := os.Stat(tmp)
+	tmpAbsent := errors.Is(tmpStatErr, os.ErrNotExist)
+	if pendAbsent && tmpAbsent {
+		return dbSnapshotMeta{}, false, nil
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return dbSnapshotMeta{}, false, ctx.Err()
+	}
+
+	if !pendAbsent {
+		if pendStatErr != nil {
+			return dbSnapshotMeta{}, false, pendStatErr
+		}
+		pending, ok, perr := loadRestorePending(mount)
+		if perr != nil {
+			// Operational read/parse error: retain both pending record and staged tmp.
+			return dbSnapshotMeta{}, false, fmt.Errorf("read pending restore record: %w", perr)
+		}
+		if ok {
+			// Check whether the atomic rename already completed before crash
+			// and only MP3 grid marker reconciliation remained.
+			if liveSize, _, magicOK, herr := readSQLiteHeader(livePath); herr == nil && magicOK && liveSize == pending.Target.Size {
+				sum, size, shaErr := hashFileSHA256Context(ctx, livePath)
+				if shaErr != nil {
+					return pending.Target, false, shaErr
+				}
+				if size == pending.Target.Size && sum == pending.Target.SHA256 {
+					if !tmpAbsent {
+						_ = os.Remove(tmp)
+						_ = syncDirFn(dbDir)
+					}
+					if err := reconcileMP3GridStateAfterRestore(dbDir, pending.Target); err != nil {
+						return pending.Target, false, fmt.Errorf("reconcile mp3 grid state after interrupted restore: %w", err)
+					}
+					if err := clearRestorePending(mount); err != nil {
+						return pending.Target, false, fmt.Errorf("clear pending restore record: %w", err)
+					}
+					log.Printf("dbhealer: mount %s reconciled markers for completed interrupted restore (%d tracks, %d playlists)",
+						mount, pending.Target.Tracks, pending.Target.Playlists)
+					return pending.Target, true, nil
+				}
+			}
+			// Rename has not completed yet.
+			if tmpAbsent || tmpStatErr != nil || !tmpSt.Mode().IsRegular() {
+				if tmpStatErr != nil && !tmpAbsent {
+					return pending.Target, false, tmpStatErr
+				}
+				_ = clearRestorePending(mount)
+				return dbSnapshotMeta{}, false, nil
+			}
+			if err := verifySnapshotFile(ctx, tmp, pending.Target); err != nil {
+				if ctx != nil && ctx.Err() != nil {
+					return dbSnapshotMeta{}, false, ctx.Err()
+				}
+				_ = os.Remove(tmp)
+				_ = syncDirFn(dbDir)
+				_ = clearRestorePending(mount)
+				return dbSnapshotMeta{}, false, nil
+			}
+			live, lerr := inspectLiveDBState(ctx, livePath)
+			if lerr != nil {
+				return pending.Target, false, lerr
+			}
+			if live.UUID != "" && pending.Target.UUID != "" && live.UUID != pending.Target.UUID {
+				_ = os.Remove(tmp)
+				_ = syncDirFn(dbDir)
+				_ = clearRestorePending(mount)
+				return dbSnapshotMeta{}, false, nil
+			}
+			authorized, aerr := liveMatchesAuthorizing(ctx, livePath, live, pending.AuthorizingLive)
+			if aerr != nil {
+				return pending.Target, false, aerr
+			}
+			if !authorized {
+				_ = os.Remove(tmp)
+				_ = syncDirFn(dbDir)
+				_ = clearRestorePending(mount)
+				return dbSnapshotMeta{}, false, nil
+			}
+			if err := publishStagedRestore(ctx, mount, tmp, livePath, pending.Target); err != nil {
+				return pending.Target, false, err
+			}
+			log.Printf("dbhealer: mount %s completed interrupted restore of m.db from staged verified snapshot (%d tracks, %d playlists)",
+				mount, pending.Target.Tracks, pending.Target.Playlists)
+			return pending.Target, true, nil
+		}
+	}
+
+	// Legacy / standalone .m.db.restore.tmp without restore.pending.
+	if tmpAbsent {
+		return dbSnapshotMeta{}, false, nil
+	}
+	if tmpStatErr != nil {
+		return dbSnapshotMeta{}, false, tmpStatErr
+	}
+	if !tmpSt.Mode().IsRegular() {
+		return dbSnapshotMeta{}, false, nil
+	}
+	m, hasManifest, merr := loadSnapshotManifest(mount)
+	if merr != nil {
+		// Never discard a potentially verified staged image on manifest read/parse failure.
+		return dbSnapshotMeta{}, false, fmt.Errorf("read snapshot manifest during interrupted restore: %w", merr)
+	}
+	if !hasManifest {
+		_ = os.Remove(tmp)
+		_ = syncDirFn(dbDir)
+		return dbSnapshotMeta{}, false, nil
+	}
+	sum, size, err := hashFileSHA256Context(ctx, tmp)
+	if err != nil {
+		return dbSnapshotMeta{}, false, err
+	}
+	var matched *dbSnapshotMeta
+	for _, cand := range []*dbSnapshotMeta{m.Current, m.Previous, m.Populated} {
+		if cand != nil && cand.Size == size && cand.SHA256 == sum {
+			matched = cand
+			break
+		}
+	}
+	if matched == nil || verifySnapshotFile(ctx, tmp, *matched) != nil {
+		if ctx != nil && ctx.Err() != nil {
+			return dbSnapshotMeta{}, false, ctx.Err()
+		}
+		_ = os.Remove(tmp)
+		_ = syncDirFn(dbDir)
+		return dbSnapshotMeta{}, false, nil
+	}
+	live, lerr := inspectLiveDBState(ctx, livePath)
+	if lerr != nil {
+		return *matched, false, lerr
+	}
+	if live.UUID != "" && matched.UUID != "" && live.UUID != matched.UUID {
+		_ = os.Remove(tmp)
+		_ = syncDirFn(dbDir)
+		return *matched, false, nil
+	}
+	// Without an authorizing restore.pending record matching this exact live
+	// image, NEVER overwrite an intact live library (including a newer schema
+	// migrated on another computer, e.g. schemaVersionMajor=4 with same UUID).
+	if live.Intact {
+		_ = os.Remove(tmp)
+		_ = syncDirFn(dbDir)
+		return dbSnapshotMeta{}, false, nil
+	}
+	auth := liveAuthState{
+		Exists:        live.Exists,
+		Size:          live.Size,
+		ChangeCounter: live.ChangeCounter,
+		MagicOK:       live.MagicOK,
+		UUID:          live.UUID,
+		Corrupt:       live.Corrupt,
+	}
+	if err := saveRestorePending(mount, dbRestorePending{
+		Version:         1,
+		Target:          *matched,
+		AuthorizingLive: auth,
+		Reason:          "interrupted staged restore",
+		CreatedAt:       snapshotNowFn().Format(time.RFC3339),
+	}); err != nil {
+		return *matched, false, err
+	}
+	if err := publishStagedRestore(ctx, mount, tmp, livePath, *matched); err != nil {
+		return *matched, false, err
+	}
+	log.Printf("dbhealer: mount %s completed interrupted restore of m.db from staged verified snapshot (%d tracks, %d playlists)",
+		mount, matched.Tracks, matched.Playlists)
+	return *matched, true, nil
+}
+
+// restoreMainSnapshot durably copies any damaged live m.db (+ journals) into
+// quarantine, records durable restore intent in restore.pending, stages the
+// verified snapshot into Database2/.m.db.restore.tmp with fsync + Database2
+// dir fsync, and ONLY THEN unlinks stale live journals and atomically renames
+// the staged file over m.db under an R13 exclusive library hold.
+func restoreMainSnapshot(ctx context.Context, mount, livePath, reason string) (string, dbSnapshotMeta, bool, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return "", dbSnapshotMeta{}, false, ctx.Err()
+	}
+	snapPath, meta, err := verifySnapshotContext(ctx, mount)
+	if err != nil {
+		if ctx != nil && ctx.Err() != nil {
+			return "", meta, false, ctx.Err()
+		}
+		if errors.Is(err, errAutoRestoreBlockedByDeletion) || isOperationalIOError(err) || errors.Is(err, errSnapshotManifestCorrupt) {
+			return "", meta, false, err
+		}
+		return "", meta, false, nil
+	}
+	liveUUID, hasLiveUUID, uerr := readLiveUUIDIfReadable(ctx, livePath)
+	if uerr != nil {
+		return "", meta, false, uerr
+	}
+	if hasLiveUUID && meta.UUID != "" && liveUUID != meta.UUID {
+		return "", meta, false, fmt.Errorf("refusing to overwrite m.db: live uuid %q differs from snapshot uuid %q", liveUUID, meta.UUID)
+	}
+	authState, aerr := captureAuthorizingLiveState(ctx, livePath)
+	if aerr != nil {
+		return "", meta, false, aerr
+	}
+	qrel, err := quarantineDBCopy(ctx, mount, livePath)
+	if err != nil {
+		return "", meta, false, fmt.Errorf("quarantine damaged m.db: %w", err)
+	}
+	if err := saveRestorePending(mount, dbRestorePending{
+		Version:         1,
+		Target:          meta,
+		AuthorizingLive: authState,
+		Reason:          reason,
+		CreatedAt:       snapshotNowFn().Format(time.RFC3339),
+	}); err != nil {
+		return qrel, meta, false, fmt.Errorf("persist restore intent: %w", err)
+	}
+	dbDir := filepath.Dir(livePath)
+	tmp := filepath.Join(dbDir, ".m.db.restore.tmp")
+	_ = os.Remove(tmp)
+	sum, size, err := copyFileChunked(ctx, snapPath, tmp)
+	if err != nil {
+		_ = clearRestorePending(mount)
+		return qrel, meta, false, fmt.Errorf("stage snapshot restore: %w", err)
+	}
+	if size != meta.Size || sum != meta.SHA256 {
+		_ = os.Remove(tmp)
+		_ = clearRestorePending(mount)
+		return qrel, meta, false, fmt.Errorf("staged restore digest mismatch")
+	}
+	if err := syncDirFn(dbDir); err != nil {
+		_ = os.Remove(tmp)
+		_ = clearRestorePending(mount)
+		return qrel, meta, false, fmt.Errorf("sync Database2 before restore swap: %w", err)
+	}
+	if ctx != nil && ctx.Err() != nil {
+		_ = os.Remove(tmp)
+		_ = clearRestorePending(mount)
+		return qrel, meta, false, ctx.Err()
+	}
+	if err := publishStagedRestore(ctx, mount, tmp, livePath, meta); err != nil {
+		return qrel, meta, false, err
+	}
+	if qrel != "" {
+		log.Printf("dbhealer: mount %s restored m.db from verified snapshot (%d tracks, %d playlists) after %s; damaged copy in %s",
+			mount, meta.Tracks, meta.Playlists, reason, qrel)
+	} else {
+		log.Printf("dbhealer: mount %s restored m.db from verified snapshot (%d tracks, %d playlists) after %s",
+			mount, meta.Tracks, meta.Playlists, reason)
+	}
+	return qrel, meta, true, nil
+}
+
+func gcUnreferencedSnapshots(mount string, manifest dbSnapshotManifest) {
+	dir := snapshotDir(mount)
+	keep := map[string]bool{}
+	for _, g := range []*dbSnapshotMeta{manifest.Current, manifest.Previous, manifest.Populated} {
+		if g != nil && g.File != "" {
+			keep[g.File] = true
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	removed := false
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() {
+			continue
+		}
+		if name == "m.db" || strings.HasPrefix(name, "m.db.gen-") || (strings.HasPrefix(name, ".m.db.gen-") && strings.HasSuffix(name, ".tmp")) {
+			if !keep[name] {
+				if os.Remove(filepath.Join(dir, name)) == nil {
+					removed = true
+				}
+			}
+		}
+	}
+	if removed {
+		_ = syncDirFn(dir)
+	}
+}
+
+// PublishMountSnapshot maintains a crash-safe, multi-generation verified
+// snapshot of mount's Engine Library/Database2/m.db under /.enginex-backup/db/.
+// It acquires the volume lock (reusing an existing caller hold per R13),
+// verifies live Information.uuid before fast-skipping unchanged libraries, and
+// preserves committed generations across manifest read errors.
+func PublishMountSnapshot(ctx context.Context, mount string, r *Report) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	held, release, err := rbstate.HoldVolume(ctx, mount, healLockWait(ctx))
+	if err != nil {
+		if r != nil {
+			r.Warnings = append(r.Warnings, fmt.Sprintf("snapshot skipped: lock volume %s: %v", mount, err))
+		}
+		return
+	}
+	defer release()
+	livePath := filepath.Join(mount, "Engine Library", "Database2", "m.db")
+	maybeSaveMainSnapshot(held, mount, livePath, nil, r)
+}
+
+func persistDeletionFence(mount string, manifest dbSnapshotManifest, uuidVal string, r *Report, stats mainDBStats, reason string) {
+	dir, err := ensureSnapshotDirSynced(mount)
+	if err != nil {
+		return
+	}
+	minGen := maxManifestGen(manifest) + 1
+	if diskMax := maxExistingGenerationOnDisk(dir); diskMax+1 > minGen {
+		minGen = diskMax + 1
+	}
+	if minGen == 0 {
+		minGen = 1
+	}
+	if manifest.DeletionFenceUUID == uuidVal && manifest.MinAutoRestoreGen > minGen {
+		minGen = manifest.MinAutoRestoreGen
+	}
+	updated := manifest
+	if updated.Version < 2 {
+		updated.Version = 2
+	}
+	if updated.NextGen < minGen {
+		updated.NextGen = minGen
+	}
+	updated.MinAutoRestoreGen = minGen
+	updated.DeletionFenceUUID = uuidVal
+	if err := writeSnapshotManifestAtomic(mount, updated); err != nil {
+		if r != nil {
+			r.Warnings = append(r.Warnings, fmt.Sprintf("confirmed deletion accepted (%d tracks, %d playlists) but deletion fence could not be persisted: %v",
+				stats.Tracks, stats.Playlists, err))
+		}
+		return
+	}
+	if r != nil {
+		r.Warnings = append(r.Warnings, fmt.Sprintf(
+			"confirmed library deletion accepted (%d tracks, %d playlists) but new snapshot could not be saved (%s); prior generations marked manual-only so deleted tracks are not automatically restored",
+			stats.Tracks, stats.Playlists, reason,
+		))
+	}
+}
+
+func maybeSaveMainSnapshot(ctx context.Context, mount, livePath string, knownStats *mainDBStats, r *Report) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if dl, ok := ctx.Deadline(); ok && time.Until(dl) < snapshotMinBudget {
+		return
+	}
+	if hasPendingJournal(livePath) {
+		return
+	}
+	curSize, changeCounter, magicOK, err := readSQLiteHeader(livePath)
+	if err != nil || !magicOK || curSize < 100 {
+		return
+	}
+	curStamp, curCursor := currentMP3GridState(mount)
+	manifest, hasManifest, merr := loadSnapshotManifest(mount)
+	if merr != nil {
+		// Never overwrite existing committed generations or manifest on a read
+		// or parse failure (e.g. EISDIR/EIO).
+		if r != nil {
+			r.Warnings = append(r.Warnings, fmt.Sprintf("snapshot skipped: unreadable manifest: %v", merr))
+		}
+		return
+	}
+	if hasManifest && manifest.Current != nil {
+		prev := *manifest.Current
+		if prev.Size == curSize &&
+			prev.ChangeCounter == changeCounter &&
+			prev.MP3GridStamp == curStamp &&
+			prev.MP3GridCursor == curCursor &&
+			snapshotGenFilePresent(mount, prev) {
+			liveUUID := ""
+			if knownStats != nil {
+				liveUUID = knownStats.UUID
+			} else {
+				u, hasU, uerr := readLiveUUIDIfReadable(ctx, livePath)
+				if uerr != nil || !hasU {
+					return
+				}
+				liveUUID = u
+			}
+			if prev.UUID == liveUUID &&
+				(knownStats == nil ||
+					(prev.Tracks == knownStats.Tracks &&
+						prev.Playlists == knownStats.Playlists &&
+						prev.PlaylistEntities == knownStats.PlaylistEntities)) {
+				return
+			}
+		}
+	}
+
+	var stats mainDBStats
+	var curDB *sql.DB
+	closeCurDB := func() {
+		if curDB != nil {
+			_ = curDB.Close()
+			curDB = nil
+		}
+	}
+	defer closeCurDB()
+	if knownStats != nil {
+		stats = *knownStats
+	} else {
+		var oerr error
+		curDB, oerr = OpenContext(ctx, livePath, true)
+		if oerr != nil {
+			return
+		}
+		var serr error
+		stats, serr = readMainDBStats(ctx, curDB)
+		if serr != nil {
+			return
+		}
+	}
+	if stats.UUID == "" {
+		return
+	}
+
+	// Re-check exact fast-skip with stats in case header matched an older record
+	// or counts changed without stamp changes.
+	if hasManifest && manifest.Current != nil {
+		prev := *manifest.Current
+		if prev.UUID == stats.UUID &&
+			prev.Size == curSize &&
+			prev.ChangeCounter == changeCounter &&
+			prev.Tracks == stats.Tracks &&
+			prev.Playlists == stats.Playlists &&
+			prev.PlaylistEntities == stats.PlaylistEntities &&
+			prev.MP3GridStamp == curStamp &&
+			prev.MP3GridCursor == curCursor &&
+			snapshotGenFilePresent(mount, prev) {
+			return
+		}
+	}
+
+	// Retention protection vs confirmed user deletion:
+	// - If tracks/playlists collapsed while audio files are still on disk, keep
+	//   the populated backup without setting a deletion fence.
+	// - If tracks/playlists were intentionally removed (audio removed or smaller
+	//   non-wipe removal), record confirmedDeletion so older generations are
+	//   fenced against automatic resurrection even if low space blocks copying
+	//   or the new generation later becomes unavailable.
+	confirmedDeletion := false
+	if hasManifest {
+		var ref *dbSnapshotMeta
+		if manifest.Populated != nil && isRetentionProtectedDrop(*manifest.Populated, stats) {
+			ref = manifest.Populated
+		} else if manifest.Current != nil && isRetentionProtectedDrop(*manifest.Current, stats) {
+			ref = manifest.Current
+		}
+		if ref != nil {
+			if curDB == nil {
+				var oerr error
+				curDB, oerr = OpenContext(ctx, livePath, true)
+				if oerr != nil {
+					return
+				}
+			}
+			refPath := snapshotGenFilePath(mount, *ref)
+			sampled, onDisk, ok := missingTracksRemainingRatio(ctx, mount, refPath, curDB)
+			if ctx.Err() != nil {
+				return
+			}
+			audioIntact := !ok || (sampled > 0 && onDisk*4 >= sampled*3) || (sampled == 0 && stats.Tracks == 0 && stats.Playlists == 0)
+			if audioIntact {
+				if r != nil {
+					r.Warnings = append(r.Warnings, fmt.Sprintf(
+						"preserved prior m.db snapshot (%d tracks, %d playlists) instead of overwriting with emptied library (%d tracks, %d playlists)",
+						ref.Tracks, ref.Playlists, stats.Tracks, stats.Playlists,
+					))
+				}
+				return
+			}
+			confirmedDeletion = true
+		} else {
+			for _, cand := range []*dbSnapshotMeta{manifest.Current, manifest.Populated} {
+				if cand != nil && cand.UUID == stats.UUID &&
+					(stats.Tracks < cand.Tracks || stats.Playlists < cand.Playlists || stats.PlaylistEntities < cand.PlaylistEntities) {
+					confirmedDeletion = true
+					break
+				}
+			}
+		}
+	}
+	closeCurDB()
+
+	free, err := statfsFreeBytesFn(mount)
+	if err == nil && free < uint64(curSize)*3+snapshotMinFreeBytes {
+		if confirmedDeletion && hasManifest {
+			persistDeletionFence(mount, manifest, stats.UUID, r, stats, "insufficient free space")
+		}
+		return
+	}
+	dir, err := ensureSnapshotDirSynced(mount)
+	if err != nil {
+		return
+	}
+
+	// Allocate a unique generation number strictly greater than both manifest
+	// metadata and every generation file already present on disk so publication
+	// can never overwrite or delete a previously committed generation.
+	nextGen := uint64(1)
+	if hasManifest && manifest.NextGen > nextGen {
+		nextGen = manifest.NextGen
+	}
+	if diskMax := maxExistingGenerationOnDisk(dir); diskMax+1 > nextGen {
+		nextGen = diskMax + 1
+	}
+	var genFile, genPath string
+	for {
+		genFile = fmt.Sprintf("m.db.gen-%d", nextGen)
+		genPath = filepath.Join(dir, genFile)
+		if _, stErr := os.Lstat(genPath); errors.Is(stErr, os.ErrNotExist) {
+			break
+		}
+		nextGen++
+	}
+	tmpDB := filepath.Join(dir, "."+genFile+".tmp")
+	_ = os.Remove(tmpDB)
+	sum, copied, err := copyFileChunked(ctx, livePath, tmpDB)
+	if err != nil || copied != curSize {
+		_ = os.Remove(tmpDB)
+		if confirmedDeletion && hasManifest {
+			persistDeletionFence(mount, manifest, stats.UUID, r, stats, "snapshot copy failed")
+		}
+		return
+	}
+	if err := os.Rename(tmpDB, genPath); err != nil {
+		_ = os.Remove(tmpDB)
+		if confirmedDeletion && hasManifest {
+			persistDeletionFence(mount, manifest, stats.UUID, r, stats, "snapshot rename failed")
+		}
+		return
+	}
+	if err := syncDirFn(dir); err != nil {
+		_ = os.Remove(genPath)
+		return
+	}
+
+	newGen := dbSnapshotMeta{
+		Generation:       nextGen,
+		File:             genFile,
+		UUID:             stats.UUID,
+		Size:             curSize,
+		ChangeCounter:    changeCounter,
+		SHA256:           sum,
+		Tracks:           stats.Tracks,
+		Playlists:        stats.Playlists,
+		PlaylistEntities: stats.PlaylistEntities,
+		MP3GridStamp:     curStamp,
+		MP3GridCursor:    curCursor,
+		SavedAt:          snapshotNowFn().Format(time.RFC3339),
+	}
+	newManifest := dbSnapshotManifest{
+		Version: 2,
+		NextGen: nextGen + 1,
+		Current: &newGen,
+	}
+	if hasManifest && manifest.DeletionFenceUUID == stats.UUID && manifest.MinAutoRestoreGen > 0 {
+		newManifest.MinAutoRestoreGen = manifest.MinAutoRestoreGen
+		newManifest.DeletionFenceUUID = stats.UUID
+	}
+	if confirmedDeletion {
+		if newGen.Generation > newManifest.MinAutoRestoreGen {
+			newManifest.MinAutoRestoreGen = newGen.Generation
+		}
+		newManifest.DeletionFenceUUID = stats.UUID
+	}
+	if hasManifest && manifest.Current != nil && manifest.Current.UUID == stats.UUID && manifest.Current.File != newGen.File {
+		newManifest.Previous = cloneSnapshotMeta(manifest.Current)
+	}
+	if stats.Tracks > 0 || stats.Playlists > 0 {
+		newManifest.Populated = cloneSnapshotMeta(&newGen)
+	} else if hasManifest && manifest.Populated != nil && manifest.Populated.UUID == stats.UUID {
+		newManifest.Populated = cloneSnapshotMeta(manifest.Populated)
+	}
+
+	if err := writeSnapshotManifestAtomic(mount, newManifest); err != nil {
+		_ = os.Remove(genPath)
+		return
+	}
+	// Remove older unreferenced generation files ONLY AFTER the new manifest
+	// is durably synced on disk.
+	gcUnreferencedSnapshots(mount, newManifest)
+}
+
+// checkAndQuarantineSidecars verifies secondary Engine databases (sm.db,
+// stm.db) that Engine attaches alongside m.db. A structurally corrupt sidecar
+// triggers Engine's handleCorruptDB() and locks out the healthy m.db; durably
+// quarantining the corrupt sidecar lets Engine recreate it cleanly on attach.
+func checkAndQuarantineSidecars(ctx context.Context, mount, dbDir string, r *Report) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for _, name := range []string{"sm.db", "stm.db"} {
+		if ctx.Err() != nil {
+			return
+		}
+		p := filepath.Join(dbDir, name)
+		if _, err := os.Stat(p); err != nil {
+			continue
+		}
+		rw, err := writable(p)
+		if err != nil || !rw {
+			continue
+		}
+		corruptReason := ""
+		if _, _, magicOK, herr := readSQLiteHeader(p); herr != nil {
+			// Preserve operational read errors without misclassifying as corruption.
+			continue
+		} else if !magicOK {
+			corruptReason = "invalid or truncated SQLite header"
+		} else if sdb, err := OpenContext(ctx, p, false); err != nil {
+			if isStructuralCorruption(err) {
+				corruptReason = err.Error()
+			}
+		} else {
+			var check string
+			qerr := sdb.QueryRowContext(ctx, "PRAGMA quick_check").Scan(&check)
+			_ = sdb.Close()
+			if qerr != nil {
+				if isStructuralCorruption(qerr) {
+					corruptReason = qerr.Error()
+				}
+			} else if check != "ok" {
+				corruptReason = "integrity: " + check
+			}
+		}
+		if corruptReason == "" {
+			continue
+		}
+		qrel, err := quarantineDBSet(ctx, mount, p)
+		if err != nil {
+			r.Warnings = append(r.Warnings, fmt.Sprintf("corrupt %s could not be quarantined: %v", name, err))
+			continue
+		}
+		r.QuarantinedDBs = append(r.QuarantinedDBs, name)
+		r.Warnings = append(r.Warnings, fmt.Sprintf("quarantined corrupt %s (%s) to %s so m.db attaches cleanly", name, corruptReason, qrel))
+		log.Printf("dbhealer: mount %s quarantined corrupt %s (%s) to %s", mount, name, corruptReason, qrel)
+	}
+}

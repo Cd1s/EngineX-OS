@@ -411,13 +411,237 @@ func retireReserveOriginal(ctx context.Context, path string, origPin *os.File) {
 	if st, err := origPin.Stat(); err != nil {
 		return
 	} else if sys, ok := st.Sys().(*syscall.Stat_t); ok && sys.Nlink != 0 {
-		if err := unshareReserveBackup(ctx, path, origPin, st); err != nil {
+		if err := unshareReserveBackup(context.WithoutCancel(ctx), path, origPin, st); err != nil {
 			log.Printf("dbhealer: %s: the backup could not be made a file of its own: %v", path, err)
 			return
 		}
 	}
 	if _, err := rbstate.RetireReplaced(origPin); err != nil {
 		log.Printf("dbhealer: %s: the replaced original could not be retired: %v", path, err)
+	}
+}
+
+// liveReplaceHold holds the directory lock, an inode pin, and (when the live
+// file is a lockable SQLite database) an exclusive SQLite lock with
+// FileControlPersistWAL across a snapshot replacement of m.db (#336 Go R13).
+// Release retires the replaced inode via rbstate.RetireReplaced before closing
+// the SQLite connection so late openers cannot leak stale sidecars beside the
+// restored library.
+type liveReplaceHold struct {
+	path      string
+	unlockDir func()
+	pin       *os.File
+	info      os.FileInfo
+	db        *sql.DB
+	conn      *sql.Conn
+	replaced  bool
+}
+
+func holdLiveDBForReplace(ctx context.Context, path string) (h *liveReplaceHold, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	unlockDir, err := rbstate.LockDatabaseDir(filepath.Dir(path), 0)
+	if err != nil {
+		return nil, fmt.Errorf("lock %s: %w", filepath.Dir(path), err)
+	}
+	h = &liveReplaceHold{path: path, unlockDir: unlockDir}
+	defer func() {
+		if err != nil {
+			h.Release()
+			h = nil
+		}
+	}()
+
+	pin, perr := openInodePin(path)
+	if errors.Is(perr, os.ErrNotExist) {
+		return h, nil
+	}
+	if perr != nil {
+		return h, perr
+	}
+	h.pin = pin
+	if pin != nil {
+		h.info, err = pin.Stat()
+	} else {
+		h.info, err = os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return h, nil
+		}
+	}
+	if err != nil {
+		return h, err
+	}
+	if !h.info.Mode().IsRegular() {
+		return h, fmt.Errorf("unsafe database file %s", path)
+	}
+
+	hasSQLiteHeader := false
+	if pin != nil && h.info.Size() >= 100 {
+		var hdr [100]byte
+		if n, rerr := pin.ReadAt(hdr[:], 0); rerr == nil && n == 100 && bytes.HasPrefix(hdr[:], sqliteMagic) {
+			hasSQLiteHeader = true
+		}
+	} else if pin == nil {
+		if _, _, ok, rerr := readSQLiteHeader(path); rerr == nil && ok {
+			hasSQLiteHeader = true
+		}
+	}
+
+	if hasSQLiteHeader {
+		db, oerr := sql.Open("sqlite", fileURI(path)+"?mode=rw")
+		if oerr != nil {
+			return h, oerr
+		}
+		db.SetMaxOpenConns(1)
+		conn, cerr := db.Conn(ctx)
+		if cerr != nil {
+			_ = db.Close()
+			return h, cerr
+		}
+		closeSQL := func() {
+			_ = conn.Close()
+			_ = db.Close()
+		}
+		locked := true
+		for _, q := range []string{"PRAGMA main.busy_timeout=1", "PRAGMA main.locking_mode=EXCLUSIVE"} {
+			if _, qerr := conn.ExecContext(ctx, q); qerr != nil {
+				closeSQL()
+				if isSQLiteBusy(qerr) {
+					return h, fmt.Errorf("%w: %v", errLibraryInUse, qerr)
+				}
+				if isStructuralCorruption(qerr) {
+					locked = false
+					break
+				}
+				return h, qerr
+			}
+		}
+		var mode string
+		if locked {
+			if qerr := conn.QueryRowContext(ctx, "PRAGMA main.journal_mode").Scan(&mode); qerr != nil {
+				closeSQL()
+				if isSQLiteBusy(qerr) {
+					return h, fmt.Errorf("%w: %v", errLibraryInUse, qerr)
+				}
+				if isStructuralCorruption(qerr) {
+					locked = false
+				} else {
+					return h, qerr
+				}
+			}
+		}
+		wal := locked && strings.EqualFold(mode, "wal")
+		if wal {
+			var blocked, frames, moved int
+			if qerr := conn.QueryRowContext(ctx, "PRAGMA main.wal_checkpoint(TRUNCATE)").Scan(&blocked, &frames, &moved); qerr != nil {
+				closeSQL()
+				if isSQLiteBusy(qerr) {
+					return h, fmt.Errorf("%w: %v", errLibraryInUse, qerr)
+				}
+				if isStructuralCorruption(qerr) {
+					locked = false
+					wal = false
+				} else {
+					return h, qerr
+				}
+			} else if blocked != 0 {
+				closeSQL()
+				return h, fmt.Errorf("%w: active WAL reader or writer", errLibraryInUse)
+			}
+		}
+		if locked {
+			if _, qerr := conn.ExecContext(ctx, "BEGIN EXCLUSIVE"); qerr != nil {
+				closeSQL()
+				if isSQLiteBusy(qerr) {
+					return h, fmt.Errorf("%w: %v", errLibraryInUse, qerr)
+				}
+				if isStructuralCorruption(qerr) {
+					locked = false
+					wal = false
+				} else {
+					return h, qerr
+				}
+			}
+		}
+		if locked && wal {
+			if rawErr := conn.Raw(func(dc any) error {
+				fc, ok := dc.(sqlite.FileControl)
+				if !ok {
+					return errors.New("sqlite driver connection does not support FileControl")
+				}
+				_, ferr := fc.FileControlPersistWAL("main", 1)
+				return ferr
+			}); rawErr != nil {
+				_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
+				closeSQL()
+				return h, rawErr
+			}
+		}
+		if locked {
+			h.db = db
+			h.conn = conn
+		} else if pin != nil && rbstate.ReplacedHeldElsewhere(pin) {
+			return h, errLibraryInUse
+		}
+	} else if pin != nil && rbstate.ReplacedHeldElsewhere(pin) {
+		return h, errLibraryInUse
+	}
+
+	if err = h.Same(); err != nil {
+		return h, err
+	}
+	return h, nil
+}
+
+func (h *liveReplaceHold) Same() error {
+	if h == nil || h.info == nil {
+		return nil
+	}
+	cur, err := os.Lstat(h.path)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(h.info, cur) {
+		return fmt.Errorf("%s changed before snapshot replacement", h.path)
+	}
+	return nil
+}
+
+func (h *liveReplaceHold) Replaced() {
+	if h != nil {
+		h.replaced = true
+	}
+}
+
+func (h *liveReplaceHold) Release() {
+	if h == nil {
+		return
+	}
+	if h.replaced && h.pin != nil {
+		if _, err := rbstate.RetireReplaced(h.pin); err != nil {
+			log.Printf("dbhealer: %s: the replaced library could not be retired: %v", h.path, err)
+		}
+	}
+	if h.conn != nil {
+		_, _ = h.conn.ExecContext(context.Background(), "ROLLBACK")
+		_ = h.conn.Close()
+		h.conn = nil
+	}
+	if h.db != nil {
+		_ = h.db.Close()
+		h.db = nil
+	}
+	if h.pin != nil {
+		_ = h.pin.Close()
+		h.pin = nil
+	}
+	if h.unlockDir != nil {
+		h.unlockDir()
+		h.unlockDir = nil
 	}
 }
 
