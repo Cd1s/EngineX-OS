@@ -463,6 +463,10 @@ type shadowState struct {
 	consoleDecks map[int]peerDeck
 	consoleLane  map[int]int // console deck -> the lane it holds on this player
 	consoleIP    string
+
+	// The last analysis read for each streamed track (rememberStreamPerf).
+	streamPerfMu sync.Mutex
+	streamPerf   map[string]streamPerfMem
 }
 
 func newShadowState() *shadowState {
@@ -2011,7 +2015,9 @@ func (s *Server) peerPerfGet(w http.ResponseWriter, r *http.Request) {
 	w.Write(perf)
 }
 
-const shadowStreamAnalysisWait = 25 * time.Second
+// shadowStreamAnalysisWait: how long a streamed track's missing analysis counts as "still analysing". Engine took
+// 30 to 75 s for a WebDAV MP3 on a JP07 deck (2026-11-28), more on a busy deck, so 25 s gave up on most of them.
+const shadowStreamAnalysisWait = 3 * time.Minute
 
 var errTempLibraryStale = errors.New("temp file library mapping no longer valid")
 
@@ -2285,6 +2291,9 @@ func (s *Server) ownReadyDeckPerfPair(ctx context.Context, d deckState, sig shad
 			if mdb := freshestStreamRow(ctx, sig); mdb != "" && tryDB(mdb, "uri", sig.uri) {
 				return
 			}
+			if s.recallStreamPerf(d, sig.uri, &dp.enc) {
+				return
+			}
 		}
 		if sig.rbxOK {
 			nat, ex, g, rerr := rbxPeerPerfPair(sig.rbxPath, d.BPM)
@@ -2297,6 +2306,7 @@ func (s *Server) ownReadyDeckPerfPair(ctx context.Context, d deckState, sig shad
 		}
 	})
 	if dp.enc.err == nil && len(dp.enc.native) > 0 && len(dp.enc.expf) > 0 {
+		s.rememberStreamPerf(d, sig.uri, &dp.enc)
 		return dp.enc.native, dp.enc.expf, dp.enc.gen, nil
 	}
 	// Do not pin a failed DB lookup across an in-place SQLite update that keeps
@@ -2724,6 +2734,64 @@ func freshestStreamRow(ctx context.Context, sig shadowDeckPerfSig) string {
 		}
 	}
 	return best
+}
+
+// streamPerfMem is the last analysis read for one streamed track, with the size of the download it was read for.
+type streamPerfMem struct {
+	size         int64
+	native, expf []byte
+	gen          string
+	at           time.Time
+}
+
+const streamPerfMemMax = 16
+
+// rememberStreamPerf keeps what a streamed deck served. Engine deletes a streamed track's row once the track leaves its
+// decks, and a reload of the same track plays Engine's in-memory analysis without writing the row back, so no library
+// holds it any more (real deck, 2026-11-28: the copy of a reloaded WebDAV track waited forever).
+func (s *Server) rememberStreamPerf(d deckState, uri string, enc *shadowEncodedPair) {
+	if uri == "" {
+		return
+	}
+	st, err := os.Stat(d.Path)
+	if err != nil {
+		return
+	}
+	sh := s.shadow
+	sh.streamPerfMu.Lock()
+	defer sh.streamPerfMu.Unlock()
+	if sh.streamPerf == nil {
+		sh.streamPerf = map[string]streamPerfMem{}
+	}
+	if _, ok := sh.streamPerf[uri]; !ok && len(sh.streamPerf) >= streamPerfMemMax {
+		oldest := ""
+		for k, m := range sh.streamPerf {
+			if oldest == "" || m.at.Before(sh.streamPerf[oldest].at) {
+				oldest = k
+			}
+		}
+		delete(sh.streamPerf, oldest)
+	}
+	sh.streamPerf[uri] = streamPerfMem{size: st.Size(), native: enc.native, expf: enc.expf, gen: enc.gen, at: time.Now()}
+}
+
+// recallStreamPerf fills enc from rememberStreamPerf when the deck plays the same download again (same size: a file
+// still downloading, or another file under the same id, never matches).
+// shortcut: a grid edit made after Engine dropped the row is not seen; Engine writes edits to a row it holds.
+func (s *Server) recallStreamPerf(d deckState, uri string, enc *shadowEncodedPair) bool {
+	st, err := os.Stat(d.Path)
+	if err != nil {
+		return false
+	}
+	sh := s.shadow
+	sh.streamPerfMu.Lock()
+	m, ok := sh.streamPerf[uri]
+	sh.streamPerfMu.Unlock()
+	if !ok || m.size != st.Size() {
+		return false
+	}
+	enc.native, enc.expf, enc.gen, enc.err = m.native, m.expf, m.gen, nil
+	return true
 }
 
 // displayFileName is "Artist - Title<ext>" without the characters a file name
@@ -3854,8 +3922,8 @@ func (s *Server) copyTrackID(ctx context.Context, local string) int64 {
 // or deck reload). The timeout starts when waiting begins and is shared across
 // both EXPF and native format fetches.
 var (
-	shadowPendingMaxFails = 3
-	shadowPendingTimeout  = 25 * time.Second
+	shadowPendingMaxFails = 12 // with the retry backoff, about the timeout below
+	shadowPendingTimeout  = shadowStreamAnalysisWait + 15*time.Second
 )
 
 // shadowCopy is one track's copy on its way to this player: how far it is, and

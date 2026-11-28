@@ -310,39 +310,7 @@ func TestShadowStreamedRowOnSelectedDriveServesPerf(t *testing.T) {
 	if err := os.WriteFile(audio, []byte("ID3 audio"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// writeLib puts one analysed streamed row (beat at firstBeatMS, edited at edit) into the m.db/stm.db at dst.
-	writeLib := func(dst, rowURI string, firstBeatMS, edit int64) {
-		t.Helper()
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		p, err := enginedb.EncodePerformance(rekordbox.Track{Duration: 4, SampleRate: 44100}, &rekordbox.Analysis{
-			Beats:     []rekordbox.Beat{{TimeMS: uint32(firstBeatMS), BPM: 127, Number: 1}},
-			Waveforms: []rekordbox.Waveform{{Tag: "PWV7", EntryBytes: 3, Data: []byte{100, 50, 25}}},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		dbFile, _, db := testlibrary.Create(t)
-		if _, err := db.Exec(`INSERT INTO Track(path,filename,uri,bpmAnalyzed,isAnalyzed) VALUES(?,?,?,127,1)`,
-			"../../../data/downloads/TIDAL/"+sha, sha, rowURI); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := db.Exec(`UPDATE PerformanceData SET trackData=?,overviewWaveFormData=?,beatData=?,quickCues=?,loops=?`, p.TrackData, p.Overview, p.Beats, p.QuickCues, p.Loops); err != nil {
-			t.Fatal(err)
-		}
-		// Last: the schema's PerformanceData trigger stamps Track.lastEditTime with the current time.
-		if _, err := db.Exec(`UPDATE Track SET lastEditTime=?`, edit); err != nil {
-			t.Fatal(err)
-		}
-		b, err := os.ReadFile(dbFile)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(dst, b, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	writeLib := func(dst, rowURI string, firstBeatMS, edit int64) { writeStreamLib(t, dst, sha, rowURI, firstBeatMS, edit) }
 	stick := filepath.Join(mediaRoot, "KDATA KF328", "Engine Library", "Database2", "m.db")
 	stm := filepath.Join(dataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library/Database2/stm.db")
 	writeLib(stick, uri, 250, 2000)
@@ -351,7 +319,7 @@ func TestShadowStreamedRowOnSelectedDriveServesPerf(t *testing.T) {
 	defer s.Close()
 	s.shadow.dataRoot, s.shadow.mediaRoot = dataRoot, mediaRoot
 	setDeck := func(key, streamURI string) deckState {
-		d := deckState{Deck: 2, Key: key, Path: audio, streamURI: streamURI, loadedAt: time.Now().Add(-time.Minute)}
+		d := deckState{Deck: 2, Key: key, Path: audio, streamURI: streamURI, loadedAt: time.Now().Add(-2 * shadowStreamAnalysisWait)}
 		s.shadow.mu.Lock()
 		s.shadow.own = []deckState{d}
 		s.shadow.mu.Unlock()
@@ -393,5 +361,109 @@ func TestShadowStreamedRowOnSelectedDriveServesPerf(t *testing.T) {
 	setDeck("other", "streaming://TIDAL/Track/1")
 	if w := perf("other", ""); w.Code != http.StatusNotFound {
 		t.Fatalf("a uri no library holds: %d %q, want 404", w.Code, w.Body.String())
+	}
+}
+
+// writeStreamLib puts one analysed streamed row (download sha, beat at firstBeatMS, edited at edit) into the
+// m.db/stm.db at dst.
+func writeStreamLib(t *testing.T, dst, sha, rowURI string, firstBeatMS, edit int64) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p, err := enginedb.EncodePerformance(rekordbox.Track{Duration: 4, SampleRate: 44100}, &rekordbox.Analysis{
+		Beats:     []rekordbox.Beat{{TimeMS: uint32(firstBeatMS), BPM: 127, Number: 1}},
+		Waveforms: []rekordbox.Waveform{{Tag: "PWV7", EntryBytes: 3, Data: []byte{100, 50, 25}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbFile, _, db := testlibrary.Create(t)
+	if _, err := db.Exec(`INSERT INTO Track(path,filename,uri,bpmAnalyzed,isAnalyzed) VALUES(?,?,?,127,1)`,
+		"../../../data/downloads/TIDAL/"+sha, sha, rowURI); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE PerformanceData SET trackData=?,overviewWaveFormData=?,beatData=?,quickCues=?,loops=?`, p.TrackData, p.Overview, p.Beats, p.QuickCues, p.Loops); err != nil {
+		t.Fatal(err)
+	}
+	// Last: the schema's PerformanceData trigger stamps Track.lastEditTime with the current time.
+	if _, err := db.Exec(`UPDATE Track SET lastEditTime=?`, edit); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(dbFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dst, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Real decks, 2026-11-28: a WebDAV track loaded, replaced and loaded again plays Engine's in-memory analysis while
+// Engine has deleted its row, so the source answered 404 and the copy showed "stopped waiting" forever.
+func TestShadowStreamedReloadAfterRowDroppedServesPerf(t *testing.T) {
+	dataRoot, mediaRoot := t.TempDir(), t.TempDir()
+	const sha = "e1aae83a9366a92719431b6b0e9f775b0352c7d1"
+	const uri = "streaming://TIDAL/Track/427401370"
+	audio := filepath.Join(dataRoot, "downloads", "TIDAL", sha+".mp3")
+	if err := os.MkdirAll(filepath.Dir(audio), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(audio, []byte("ID3 audio"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stm := filepath.Join(dataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library/Database2/stm.db")
+	writeStreamLib(t, stm, sha, uri, 250, 2000)
+	// Engine's own library is always there; the streamed row is not in it.
+	emptyLib, _, _ := testlibrary.Create(t)
+	if b, err := os.ReadFile(emptyLib); err != nil {
+		t.Fatal(err)
+	} else if err := os.WriteFile(filepath.Join(filepath.Dir(stm), "m.db"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	s.shadow.dataRoot, s.shadow.mediaRoot = dataRoot, mediaRoot
+	load := func(key, streamURI string, ago time.Duration) {
+		s.shadow.mu.Lock()
+		s.shadow.own = []deckState{{Deck: 1, Key: key, Path: audio, streamURI: streamURI, loadedAt: time.Now().Add(-ago)}}
+		s.shadow.mu.Unlock()
+	}
+	perf := func(key string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", "/peer/decks/1/perf?key="+key+"&format=native", nil)
+		req.SetPathValue("n", "1")
+		w := httptest.NewRecorder()
+		s.peerPerfGet(w, req)
+		return w
+	}
+	want, _, _, err := dbPerfPairByCol(context.Background(), stm, "uri", uri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	load("first", uri, time.Minute)
+	if w := perf("first"); w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), want) {
+		t.Fatalf("first load: %d (%d bytes), want the stm.db row", w.Code, w.Body.Len())
+	}
+	// The track left the deck: Engine deleted its row. A later reload of the same download plays without one.
+	if err := os.Remove(stm); err != nil {
+		t.Fatal(err)
+	}
+	load("reload", uri, 2*shadowStreamAnalysisWait)
+	if w := perf("reload"); w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), want) {
+		t.Fatalf("reload after Engine dropped the row: %d %q, want the analysis read at the first load", w.Code, w.Body.String())
+	}
+	// Another file under the same id (a WebDAV file replaced on the server) never gets the old analysis.
+	if err := os.WriteFile(audio, []byte("ID3 another, longer audio file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	load("replaced", uri, 2*shadowStreamAnalysisWait)
+	if w := perf("replaced"); w.Code != http.StatusNotFound {
+		t.Fatalf("a different download under the same id: %d %q, want 404", w.Code, w.Body.String())
+	}
+	// A streamed track a minute into its analysis is still analysing (503), not missing (404): the copy keeps waiting.
+	load("analysing", "streaming://TIDAL/Track/427401371", time.Minute)
+	if w := perf("analysing"); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("a streamed track one minute after its load: %d %q, want 503", w.Code, w.Body.String())
 	}
 }
