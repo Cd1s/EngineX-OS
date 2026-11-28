@@ -310,7 +310,9 @@ func TestShadowStreamedRowOnSelectedDriveServesPerf(t *testing.T) {
 	if err := os.WriteFile(audio, []byte("ID3 audio"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	writeLib := func(dst, rowURI string, firstBeatMS, edit int64) { writeStreamLib(t, dst, sha, rowURI, firstBeatMS, edit) }
+	writeLib := func(dst, rowURI string, firstBeatMS, edit int64) {
+		writeStreamLib(t, dst, sha, rowURI, firstBeatMS, edit)
+	}
 	stick := filepath.Join(mediaRoot, "KDATA KF328", "Engine Library", "Database2", "m.db")
 	stm := filepath.Join(dataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library/Database2/stm.db")
 	writeLib(stick, uri, 250, 2000)

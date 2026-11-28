@@ -158,7 +158,9 @@ func TestStreamOverviewWaitsForEngineAnalysers(t *testing.T) {
 	}
 	q := newStreamOverviewQueue(resourceguard.New(resourceguard.Config{Disabled: true}), filepath.Join(tmp, "ov"), &sync.WaitGroup{})
 	done := make(chan bool, 1)
-	go func() { done <- q.runOne(context.Background(), streamOverviewJob{id: 1, provider: "webdav", path: wav}) }()
+	go func() {
+		done <- q.runOne(context.Background(), streamOverviewJob{id: 1, provider: "webdav", path: wav})
+	}()
 	select {
 	case <-done:
 		t.Fatal("the peaks decode ran while Engine was analysing")
