@@ -51,10 +51,15 @@ type Report struct {
 	ReserveFixed         []string  `json:"reserve_fixed,omitempty"`
 	Warnings             []string  `json:"warnings,omitempty"`
 	CheckedAt            time.Time `json:"checked_at"`
-	// BaseHealDeferred reports that a mount-budgeted heal stopped before base
-	// heal finished; callers deferring snapshot publication skip snapshotting
-	// until a later mount completes base heal.
-	BaseHealDeferred bool `json:"-"`
+	// BaseHealDeferred reports that the mount is not ready: a mount-budgeted heal
+	// stopped before base heal finished, or the library could not be compared with
+	// its last verified snapshot. Callers deferring snapshot publication skip
+	// snapshotting until a later mount completes. It is part of the JSON, so a
+	// caller can tell a deferred mount from a ready one.
+	BaseHealDeferred bool `json:"deferred,omitempty"`
+	// LibraryCheck says why the library was not compared with its last verified
+	// snapshot on this mount; empty when it was, or when there is nothing to compare.
+	LibraryCheck string `json:"library_check,omitempty"`
 }
 
 const minDataOnlyProbeTimeout = 500 * time.Millisecond
@@ -630,7 +635,76 @@ const (
 	mountCheckStop                    // return the report and the error
 )
 
+// libraryCheck is what one mount established about the library against its last verified
+// snapshot. It keeps "compared and fine" (or "nothing to compare with") apart from "could
+// not compare". A mount is ready only when the check concluded: every return path of the
+// mount that did not get that far ends deferred, whatever it set itself (#336 S4).
+type libraryCheck struct {
+	concluded bool
+	open      string // why it is not concluded
+}
+
+func (c *libraryCheck) conclude()            { c.concluded, c.open = true, "" }
+func (c *libraryCheck) leaveOpen(why string) { c.concluded, c.open = false, why }
+
+// beforeMountDecision, when a test sets it, runs at the end of a mount's work, just before
+// the library is looked at for the last time. Nil in production.
+var beforeMountDecision func()
+
 func healMountContext(ctx context.Context, mount string, opts MountOptions) (Report, error) {
+	var lc libraryCheck
+	r, err := healMountChecked(ctx, mount, opts, &lc)
+	settleLibraryCheck(&r, err, &lc)
+	return r, err
+}
+
+// settleLibraryCheck is the one place that decides whether a mount is ready. A writable
+// mount that reports itself healthy without a concluded check is deferred: nothing is
+// published or replayed on a library that was not compared, and the next mount compares
+// it first.
+func settleLibraryCheck(r *Report, err error, lc *libraryCheck) {
+	if err != nil || r.ReadOnly || !r.Healthy || lc.concluded {
+		return
+	}
+	why := lc.open
+	if why == "" {
+		why = "the mount ended before the comparison"
+	}
+	r.LibraryCheck = why
+	if !r.BaseHealDeferred {
+		r.BaseHealDeferred = true
+		r.Warnings = append(r.Warnings, "library not compared with its last verified snapshot: "+why+"; the mount is deferred and the next one compares first")
+	}
+}
+
+// libraryCollapsedByNow looks at the library for the last time, at the end of a mount whose
+// check passed. The mount has worked on it since the check, and so can anything else have.
+// When the header still is the verified snapshot's, nothing was written and nothing is
+// read. Otherwise the current row counts are compared: a library that is by now a
+// restorable collapse of its verified snapshot is not ready. It returns why, or "".
+func libraryCollapsedByNow(ctx context.Context, db *sql.DB, mount, path, uuid string, manifest dbSnapshotManifest) string {
+	prev := *manifest.Current
+	size, counter, _, _, err := readMainMountHeaderContext(ctx, path)
+	if err != nil {
+		return fmt.Sprintf("the library header cannot be read at the end of the mount (%v)", err)
+	}
+	if prev.UUID == uuid && prev.Size == size && prev.ChangeCounter == counter {
+		return ""
+	}
+	stats, err := readMainDBStats(ctx, db)
+	if err != nil {
+		return fmt.Sprintf("the library's row counts cannot be read at the end of the mount (%v)", err)
+	}
+	if isAutoRestoreEligible(manifest, prev) && isLogicalCollapse(prev, stats) {
+		if snapPath, _, verr := verifyGeneration(ctx, mount, prev); verr == nil && missingTracksStillOnDisk(ctx, mount, snapPath, db) {
+			return fmt.Sprintf("the library collapsed while it was mounted (%d->%d tracks, %d->0 playlists); the next mount restores it from the verified snapshot",
+				prev.Tracks, stats.Tracks, prev.Playlists)
+		}
+	}
+	return ""
+}
+
+func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *libraryCheck) (Report, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1122,15 +1196,43 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 					return mountCheckStop, recErr
 				}
 			}
-			headerUnchanged := hasManifest && manifestErr == nil && manifest.Current != nil &&
-				!pendingJournal &&
-				manifest.Current.UUID == dbUUID &&
-				manifest.Current.Size == hdrSize &&
-				manifest.Current.ChangeCounter == hdrCounter &&
-				snapshotGenFilePresent(mount, *manifest.Current)
-			if attempt != 0 || restored || !hasManifest || manifestErr != nil || manifest.Current == nil || headerUnchanged || ctx.Err() != nil {
+			// Each way out of this check says whether the library was compared. The
+			// mount carries on in every case; whether it is ready is settled at its
+			// end, from this verdict.
+			switch {
+			case attempt != 0 || restored:
+				lc.conclude() // restored from the verified snapshot on this mount
+				return mountCheckDone, nil
+			case manifestErr != nil && !errors.Is(manifestErr, errSnapshotManifestCorrupt):
+				lc.leaveOpen(fmt.Sprintf("its snapshot manifest cannot be read (%v)", manifestErr))
+				return mountCheckDone, nil
+			case !hasManifest || manifest.Current == nil:
+				// No verified snapshot, or a manifest whose content is corrupt: there is
+				// nothing to compare with, on this mount or on a later one, and the
+				// mount goes on to write a new one as before.
+				lc.conclude()
+				return mountCheckDone, nil
+			case ctx.Err() != nil:
+				lc.leaveOpen("the mount budget ended before the comparison")
 				return mountCheckDone, nil
 			}
+			// The library as it is now, not as it was when the mount began: on a short
+			// budget the track pass has run in between, and another program can have
+			// written to it.
+			liveSize, liveCounter, _, _, liveErr := readMainMountHeaderContext(ctx, path)
+			if liveErr != nil {
+				lc.leaveOpen(fmt.Sprintf("the library header cannot be read (%v)", liveErr))
+				return mountCheckDone, nil
+			}
+			if !pendingJournal &&
+				manifest.Current.UUID == dbUUID &&
+				manifest.Current.Size == liveSize &&
+				manifest.Current.ChangeCounter == liveCounter &&
+				snapshotGenFilePresent(mount, *manifest.Current) {
+				lc.conclude() // unchanged since the verified snapshot
+				return mountCheckDone, nil
+			}
+			lc.leaveOpen("the mount budget ended during the comparison")
 			var chk string
 			chkErr := db.QueryRowContext(ctx, "PRAGMA quick_check").Scan(&chk)
 			if chkErr == nil && chk != "ok" {
@@ -1175,6 +1277,8 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 					attachRestoreMeta(&r)
 					return mountCheckStop, serr
 				}
+				lc.leaveOpen(fmt.Sprintf("the library's row counts cannot be read (%v)", serr))
+				return mountCheckDone, nil
 			} else {
 				cp := curStats
 				preStats = &cp
@@ -1213,6 +1317,7 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 					}
 				}
 			}
+			lc.conclude() // compared: not a collapse that the verified snapshot can restore
 			return mountCheckDone, nil
 		}
 		if !shortBudget {
@@ -1295,6 +1400,16 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 			}
 			if st, werr := os.Stat(path + "-wal"); werr == nil && st.Size() > 0 {
 				_, _ = db.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
+			}
+			// Decision time. The check judged the library as it was then; a library that is
+			// a restorable collapse of its verified snapshot by now is not ready.
+			if beforeMountDecision != nil {
+				beforeMountDecision()
+			}
+			if lc.concluded && lastManifestLoaded && lastHasManifest && lastManifest.Current != nil {
+				if why := libraryCollapsedByNow(ctx, db, mount, path, dbUUID, lastManifest); why != "" {
+					lc.leaveOpen(why)
+				}
 			}
 			closeErr := db.Close()
 			lastDBUUID = dbUUID
@@ -1500,6 +1615,16 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 		if st, werr := os.Stat(path + "-wal"); werr == nil && st.Size() > 0 {
 			_, _ = db.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
 		}
+		// Decision time. The check judged the library as it was then; a library that is
+		// a restorable collapse of its verified snapshot by now is not ready.
+		if beforeMountDecision != nil {
+			beforeMountDecision()
+		}
+		if lc.concluded && lastManifestLoaded && lastHasManifest && lastManifest.Current != nil {
+			if why := libraryCollapsedByNow(ctx, db, mount, path, dbUUID, lastManifest); why != "" {
+				lc.leaveOpen(why)
+			}
+		}
 		closeErr := db.Close()
 		lastDBUUID = dbUUID
 		attachRestoreMeta(&r)
@@ -1518,6 +1643,9 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 		return r, err
 	}
 	checkAndQuarantineSidecars(ctx, mount, dbDir, &r)
+	// Settled here as well as on return: a library that was not compared, or that
+	// collapsed while it was mounted, must not become the next verified snapshot.
+	settleLibraryCheck(&r, nil, lc)
 	if !opts.DeferSnapshot && !r.BaseHealDeferred && ctx.Err() == nil {
 		maybeSaveMainSnapshotWithHint(ctx, mount, path, snapshotSaveHint{
 			knownUUID:        lastDBUUID,

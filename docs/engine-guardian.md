@@ -129,7 +129,16 @@ runs `--watch`, so the flag stays accepted.
   track pass so short mount windows still make forward progress. The check is
   put off, never skipped: after the pass the same integrity and logical-collapse
   check runs and restores from the verified snapshot, and a mount with no budget
-  left for it is reported deferred, not ready. Intact
+  left for it is reported deferred, not ready. A mount is ready only when that
+  comparison concluded on the library as it is when the mount decides: the check
+  reads the header at that moment, and a mount whose comparison did not conclude
+  (the budget ended, or the snapshot manifest, the header or the row counts
+  cannot be read) is deferred whatever path it returned on. A library that is a
+  restorable collapse of its verified snapshot by the end of the mount is
+  deferred too and is not snapshotted; the next mount restores it first. The
+  JSON carries `"deferred": true` and `"library_check": "<why it was not
+  compared>"` for such a mount, with exit code 0 and `"healthy": true` as
+  before; a ready mount has neither key. Intact
   unrecognized or future schemas are preserved unchanged, operational read
   errors are returned unchanged, and snapshots never overwrite a live database
   whose readable UUID differs. After a confirmed user track or playlist
