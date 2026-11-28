@@ -472,6 +472,10 @@ type shadowState struct {
 	// The last analysis read for each streamed track (rememberStreamPerf).
 	streamPerfMu sync.Mutex
 	streamPerf   map[string]streamPerfMem
+	// Each streamed download's content fingerprint, read once per file (streamFingerprint); streamFPReads counts the reads.
+	streamFPMu    sync.Mutex
+	streamFPs     map[string]streamFP
+	streamFPReads atomic.Int64
 	// The libraries that may hold each streamed track's row, as last listed (cachedStreamLookup).
 	streamLookupMu sync.Mutex
 	streamLookup   map[string]streamLookupAt
@@ -2295,9 +2299,14 @@ func (s *Server) ownReadyDeckPerfPair(ctx context.Context, d deckState, sig shad
 			return
 		}
 		if sig.uri != "" {
-			for _, r := range s.streamRows(ctx, sig, "", d.DurationMS) {
-				if tryDB(r.lib, "id", strconv.FormatInt(r.id, 10)) {
-					return
+			// Only a row of the loaded track, told by its title: streaming IDs are per player, and a player browsing this
+			// deck's stick over Link stores its own rows there under its own IDs. With no title known, no row is served
+			// by ID, and the copy asks again (review 2026-11-29).
+			for _, title := range s.streamTitles(d) {
+				for _, r := range s.streamRows(ctx, sig, title, d.DurationMS) {
+					if tryDB(r.lib, "id", strconv.FormatInt(r.id, 10)) {
+						return
+					}
 				}
 			}
 			if s.recallStreamPerf(d, sig.uri, &dp.enc) {
@@ -2777,6 +2786,21 @@ func (s *Server) streamRows(ctx context.Context, sig shadowDeckPerfSig, title st
 	return out
 }
 
+// streamTitles are the titles a streamed deck's own row can carry: the one this player's gateway gave Engine for the
+// ID (known from the first post), then the deck's own (Engine's SongName, for an ID the gateway does not hold).
+func (s *Server) streamTitles(d deckState) []string {
+	var titles []string
+	if s.tidal != nil {
+		if t := s.tidal.streamedTitle(d.streamURI); t != "" {
+			titles = append(titles, t)
+		}
+	}
+	if d.Title != "" && !slices.Contains(titles, d.Title) {
+		titles = append(titles, d.Title)
+	}
+	return titles
+}
+
 // setStreamLookup points sig at every library that may hold uri's streamed row (stat only); true if one exists.
 func setStreamLookup(sig *shadowDeckPerfSig, dataRoot, mediaRoot, uri string) bool {
 	sig.uri = uri
@@ -2844,11 +2868,11 @@ func (s *Server) rememberStreamPerf(d deckState, uri string, enc *shadowEncodedP
 	if err != nil {
 		return
 	}
-	fp, err := shadowFingerprint(d.Path, st.Size())
+	sh := s.shadow
+	fp, err := sh.streamFingerprint(d.Path, st)
 	if err != nil {
 		return
 	}
-	sh := s.shadow
 	sh.streamPerfMu.Lock()
 	defer sh.streamPerfMu.Unlock()
 	if sh.streamPerf == nil {
@@ -2881,11 +2905,39 @@ func (s *Server) recallStreamPerf(d deckState, uri string, enc *shadowEncodedPai
 	if !ok || m.size != st.Size() {
 		return false
 	}
-	if fp, err := shadowFingerprint(d.Path, st.Size()); err != nil || fp != m.fingerprint {
+	if fp, err := sh.streamFingerprint(d.Path, st); err != nil || fp != m.fingerprint {
 		return false
 	}
 	enc.native, enc.expf, enc.gen, enc.err = m.native, m.expf, m.gen, nil
 	return true
+}
+
+// streamFP is one streamed download's content fingerprint and the file it was read from.
+type streamFP struct {
+	id shadowFileIdentity
+	fp string
+}
+
+// streamFingerprint is shadowFingerprint read once per downloaded file (same path, size and modification time). Every
+// streamed /perf request and every deck post that resolves analysis asks for it, and one read is up to 128 KiB of audio
+// plus its SHA-256 (review 2026-11-29). The lock is held over the read, so two first requests share one.
+func (sh *shadowState) streamFingerprint(path string, st os.FileInfo) (string, error) {
+	id := shadowIdentity(st)
+	sh.streamFPMu.Lock()
+	defer sh.streamFPMu.Unlock()
+	if c, ok := sh.streamFPs[path]; ok && c.id == id {
+		return c.fp, nil
+	}
+	sh.streamFPReads.Add(1)
+	fp, err := shadowFingerprint(path, st.Size())
+	if err != nil {
+		return "", err
+	}
+	if _, ok := sh.streamFPs[path]; sh.streamFPs == nil || (!ok && len(sh.streamFPs) >= streamPerfMemMax) {
+		sh.streamFPs = map[string]streamFP{}
+	}
+	sh.streamFPs[path] = streamFP{id: id, fp: fp}
+	return fp, nil
 }
 
 // displayFileName is "Artist - Title<ext>" without the characters a file name
@@ -4160,13 +4212,17 @@ func (s *Server) shadowFetchFor(key, sourceKey, sourceGen, streamURI string, fet
 	waitFor, maxFails := shadowPendingTimeout, shadowPendingMaxFails
 	if streamURI != "" {
 		waitFor, maxFails = shadowStreamPendingTimeout, shadowStreamPendingMaxFails
-		c.libsID, c.libsAt = s.streamLibsID(streamURI), time.Now()
 	}
 	deadline := c.pendingSince.Add(waitFor)
 	if c.pendingFails > 0 && !time.Now().Before(deadline) {
+		// libsID stays the last attempt's: this call did not look for the row, so a row that landed during the last
+		// backoff still reads as a change and wakes the copy (review 2026-11-29).
 		c.err = "no analysis yet"
 		c.terminal = true
 		return
+	}
+	if streamURI != "" {
+		c.libsID, c.libsAt = s.streamLibsID(streamURI), time.Now()
 	}
 	c.analysisDeadline = deadline
 	c.sourceKey, c.sourceGen = sourceKey, sourceGen

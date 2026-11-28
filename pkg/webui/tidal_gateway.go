@@ -2340,6 +2340,23 @@ func (g *tidalGateway) streamedFile(net string) string {
 	return ""
 }
 
+// streamedTitle is the title this gateway gave Engine for a deck's streaming uri, "" when the ID is not one of its own.
+// Engine stores it in the track's row, and IDs are per player, so it tells this player's row from another player's
+// under the same ID.
+func (g *tidalGateway) streamedTitle(net string) string {
+	rest, ok := strings.CutPrefix(net, "streaming://")
+	if !ok {
+		return ""
+	}
+	id, err := strconv.ParseInt(path.Base(rest), 10, 64)
+	if err != nil {
+		return ""
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.tracks[id].track.Title
+}
+
 // rekordboxLoaded is the computer's address and rekordbox track id behind a deck's
 // streaming uri when that row came from the rekordbox source.
 func (g *tidalGateway) rekordboxLoaded(net string) (ip string, id uint32, ok bool) {
