@@ -828,6 +828,9 @@ func (g *tidalGateway) refreshRealAuth(ctx context.Context, failedAccessToken st
 		resp.Body.Close()
 		if tokErr != nil {
 			// Body read error or auth persistence/removal error: keep the pre-request marker.
+			// A refused grant that is no longer the stored login (errTidalGrantNotCurrent)
+			// ends here too: tokenResponse has cleared that grant's own marker, the store
+			// is untouched and the caller answers 503.
 			return tidalAuth{}, fmt.Errorf("TIDAL token response error: %w", errTidalTransient)
 		}
 		if resp.StatusCode == http.StatusOK {

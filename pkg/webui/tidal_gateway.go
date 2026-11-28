@@ -809,6 +809,9 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 				if err != nil {
 					if isRefreshGrant {
 						// Body read error or auth persistence/removal error: keep the marker.
+						// A refused grant that is no longer the stored login also ends
+						// here, as a 503 with the store untouched (its own marker is
+						// already cleared).
 						return fmt.Errorf("%v: %w", err, errTidalTransient)
 					}
 					return err
