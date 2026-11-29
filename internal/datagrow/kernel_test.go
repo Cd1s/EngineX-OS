@@ -16,6 +16,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -375,6 +376,277 @@ func TestKernelGrowsDataToThePartition(t *testing.T) {
 			}
 			mounted = true
 			checkFiles(t, mnt, files)
+		})
+	}
+}
+
+func fillToNoSpace(t *testing.T, mnt string) []file {
+	t.Helper()
+	var added []file
+	seed := byte(0x91)
+	for size := 1 << 20; size >= 4096; size /= 2 {
+		for idx := 0; ; idx++ {
+			rel := fmt.Sprintf("fill-%d-%d.bin", size, idx)
+			data := pattern(seed, size)
+			seed++
+			p := filepath.Join(mnt, rel)
+			f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o644)
+			if err != nil {
+				break
+			}
+			_, werr := f.Write(data)
+			cerr := f.Close()
+			if werr != nil || cerr != nil {
+				_ = os.Remove(p)
+				break
+			}
+			added = append(added, file{rel, sha256.Sum256(data)})
+		}
+	}
+	// Verify a 4 KiB write genuinely fails with ENOSPC and zero unreserved user blocks remain.
+	tailPath := filepath.Join(mnt, "fill-enospc.bin")
+	tf, err := os.OpenFile(tailPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err == nil {
+		var werr error
+		for i := 0; i < 2048; i++ {
+			if _, werr = tf.Write(pattern(byte(i), 4096)); werr != nil {
+				break
+			}
+		}
+		_ = tf.Close()
+		_ = os.Remove(tailPath)
+		if !errors.Is(werr, unix.ENOSPC) {
+			t.Fatalf("expected ENOSPC on final 4 KiB fill write, got %v", werr)
+		}
+	} else if !errors.Is(err, unix.ENOSPC) {
+		t.Fatalf("expected ENOSPC opening final fill file, got %v", err)
+	}
+	var st unix.Statfs_t
+	if err := unix.Statfs(mnt, &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.Bavail != 0 {
+		t.Fatalf("expected 0 available user blocks before grow, got %d", st.Bavail)
+	}
+	return added
+}
+
+func TestKernelGrowPowerCutAndFullFilesystem(t *testing.T) {
+	needKernel(t)
+	compat := filepath.Join(t.TempDir(), "compatible")
+	if err := os.WriteFile(compat, []byte("inmusic,rmz2\x00"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("grow 0-free-block mode C filesystem", func(t *testing.T) {
+		dev := partition(t, g2PartitionBytes)
+		img, files := modeCImage(t)
+		copyTo(t, img, dev)
+		mnt := t.TempDir()
+		if out, code := sh(t, "mount", "-t", "ext4", dev, mnt); code != 0 {
+			t.Fatalf("mount: %s", out)
+		}
+		mounted := true
+		t.Cleanup(func() {
+			if mounted {
+				sh(t, "umount", mnt)
+			}
+		})
+		files = append(files, writeFile(t, mnt, "enginex/ui/settings.conf", []byte("lang=zh-Hans\nomni_source=1\n")))
+		files = append(files, fillToNoSpace(t, mnt)...)
+
+		env := DeckEnv()
+		env.Compatible = compat
+		r, err := Grow(env, mnt)
+		if err != nil || !r.Grown {
+			t.Fatalf("Grow on 0-free-block ext4: %+v, %v", r, err)
+		}
+		encryptedDir(t, mnt, "downloads")
+		checkFiles(t, mnt, files)
+		if out, code := sh(t, "umount", mnt); code != 0 {
+			t.Fatalf("umount: %s", out)
+		}
+		mounted = false
+		if out, code := sh(t, "e2fsck", "-fn", dev); code != 0 {
+			t.Fatalf("e2fsck -fn exit %d:\n%s", code, out)
+		}
+		deckFsck(t, dev)
+	})
+
+	if _, err := exec.LookPath("dmsetup"); err != nil {
+		t.Log("dmsetup not installed: skipping dm-delay/dm-error power-cut subtests")
+		return
+	}
+
+	dmCounter := 0
+	for _, tc := range []struct {
+		name     string
+		cutAfter time.Duration // 0 = before ioctl, >0 = mid-ioctl, <0 = after Grow before umount
+	}{
+		{"power cut before ioctl", 0},
+		{"power cut mid-grow early (15ms)", 15 * time.Millisecond},
+		{"power cut mid-grow late (70ms)", 70 * time.Millisecond},
+		{"power cut after grow before umount", -1},
+	} {
+		dmCounter++
+		t.Run(tc.name, func(t *testing.T) {
+			dev := partition(t, g2PartitionBytes)
+			img, files := modeCImage(t)
+			copyTo(t, img, dev)
+
+			// Seed settings and user track on the real partition before wrapping with DM.
+			seedMnt := t.TempDir()
+			if out, code := sh(t, "mount", "-t", "ext4", dev, seedMnt); code != 0 {
+				t.Fatalf("mount seed: %s", out)
+			}
+			files = append(files,
+				writeFile(t, seedMnt, "enginex/ui/settings.conf", []byte("lang=zh-Hans\nomni_source=1\n")),
+				writeFile(t, seedMnt, "Music/user.wav", pattern(0x42, 2<<20)),
+			)
+			if out, code := sh(t, "umount", seedMnt); code != 0 {
+				t.Fatalf("umount seed: %s", out)
+			}
+
+			sectors := g2PartitionBytes / 512
+			dmName := fmt.Sprintf("engx-dg-cut-%d-%d", os.Getpid(), dmCounter)
+			dmPath := "/dev/mapper/" + dmName
+			// 2ms write delay stretches block group writes enough to slice mid-resize reliably.
+			delayTable := fmt.Sprintf("0 %d delay %s 0 0 %s 0 2", sectors, dev, dev)
+			errTable := fmt.Sprintf("0 %d error", sectors)
+			if out, code := sh(t, "dmsetup", "create", dmName, "--table", delayTable); code != 0 {
+				t.Fatalf("dmsetup create %s: %s", dmName, out)
+			}
+			dmActive := true
+			dmMnt := t.TempDir()
+			mounted := false
+			t.Cleanup(func() {
+				if mounted {
+					sh(t, "umount", "-l", dmMnt)
+				}
+				if dmActive {
+					sh(t, "dmsetup", "remove", "--force", dmName)
+				}
+			})
+			if out, code := sh(t, "mount", "-t", "ext4", dmPath, dmMnt); code != 0 {
+				t.Fatalf("mount dm: %s", out)
+			}
+			mounted = true
+
+			env := DeckEnv()
+			env.Compatible = compat
+			var dst unix.Stat_t
+			if err := unix.Stat(dmPath, &dst); err != nil {
+				t.Fatalf("stat %s: %v", dmPath, err)
+			}
+			dmSysDir := t.TempDir()
+			dmDevSys := filepath.Join(dmSysDir, fmt.Sprintf("%d:%d", unix.Major(uint64(dst.Rdev)), unix.Minor(uint64(dst.Rdev))))
+			if err := os.MkdirAll(dmDevSys, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dmDevSys, "partition"), []byte("12\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dmDevSys, "size"), []byte(fmt.Sprintf("%d\n", sectors)), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			dmEnv := env
+			dmEnv.SysDevBlock = dmSysDir
+
+			cutPower := func() {
+				if out, code := sh(t, "dmsetup", "load", dmName, "--table", errTable); code != 0 {
+					t.Errorf("dmsetup load error table: %s", out)
+				}
+				if out, code := sh(t, "dmsetup", "suspend", "--nolockfs", dmName); code != 0 {
+					t.Errorf("dmsetup suspend: %s", out)
+				}
+				if out, code := sh(t, "dmsetup", "resume", dmName); code != 0 {
+					t.Errorf("dmsetup resume: %s", out)
+				}
+			}
+
+			switch {
+			case tc.cutAfter == 0:
+				cutPower()
+				_, _ = Grow(dmEnv, dmMnt)
+			case tc.cutAfter < 0:
+				if r, err := Grow(dmEnv, dmMnt); err != nil || !r.Grown {
+					t.Fatalf("Grow before dirty cut: %+v, %v", r, err)
+				}
+				cutPower()
+			default:
+				done := make(chan error, 1)
+				go func() {
+					_, gerr := Grow(dmEnv, dmMnt)
+					done <- gerr
+				}()
+				time.Sleep(tc.cutAfter)
+				cutPower()
+				<-done
+			}
+
+			if out, code := sh(t, "umount", "-l", dmMnt); code != 0 {
+				t.Fatalf("umount -l dmMnt: %s", out)
+			}
+			mounted = false
+			// Allow brief settle for async kernel flush cancellation after umount -l before dmsetup remove.
+			for i := 0; i < 30; i++ {
+				if _, code := sh(t, "dmsetup", "remove", dmName); code == 0 {
+					dmActive = false
+					break
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+			if dmActive {
+				if out, code := sh(t, "dmsetup", "remove", "--force", dmName); code != 0 {
+					t.Fatalf("dmsetup remove %s: %s", dmName, out)
+				}
+				dmActive = false
+			}
+
+			// Stock boot (az0x-data-mkfs) runs fsck.ext4 -y before mounting /data.
+			if _, code := sh(t, "e2fsck", "-fy", dev); code > 1 {
+				t.Fatalf("e2fsck -fy exited %d (fatal)", code)
+			}
+			deckFsck(t, dev)
+
+			verifyMnt := t.TempDir()
+			if out, code := sh(t, "mount", "-t", "ext4", dev, verifyMnt); code != 0 {
+				t.Fatalf("mount recovered dev: %s", out)
+			}
+			mounted2 := true
+			t.Cleanup(func() {
+				if mounted2 {
+					sh(t, "umount", verifyMnt)
+				}
+			})
+			checkFiles(t, verifyMnt, files)
+
+			// Complete any unfinished growth on the next boot, verify zero writes afterward, and test fscrypt.
+			r2, err := Grow(env, verifyMnt)
+			if err != nil {
+				t.Fatalf("post-recovery Grow: %v", err)
+			}
+			bs, afterBlocks, err := env.Statfs(verifyMnt)
+			if err != nil || afterBlocks*bs < g2PartitionBytes/10*9 {
+				t.Fatalf("recovered filesystem size = %d MiB (want ~20 GiB), grow=%+v", afterBlocks*bs>>20, r2)
+			}
+			sectorsBefore := writtenSectors(t, dev)
+			r3, err := Grow(env, verifyMnt)
+			if err != nil || r3.Grown || !strings.Contains(r3.Skipped, "already uses its partition") {
+				t.Fatalf("second grown boot = %+v, %v", r3, err)
+			}
+			if wrote := writtenSectors(t, dev) - sectorsBefore; wrote != 0 {
+				t.Fatalf("already-grown boot wrote %d sectors, want 0", wrote)
+			}
+			encryptedDir(t, verifyMnt, "stems")
+			checkFiles(t, verifyMnt, files)
+			if out, code := sh(t, "umount", verifyMnt); code != 0 {
+				t.Fatalf("umount verifyMnt: %s", out)
+			}
+			mounted2 = false
+			if out, code := sh(t, "e2fsck", "-fn", dev); code != 0 {
+				t.Fatalf("final e2fsck -fn exited %d:\n%s", code, out)
+			}
 		})
 	}
 }

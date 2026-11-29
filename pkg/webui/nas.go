@@ -475,7 +475,9 @@ func saveState(path string, v any) error {
 	if f := stateIO.Load(); f != nil && f.save != nil {
 		return f.save(path, v)
 	}
-	return providers.SaveJSON(path, v)
+	return retryAfterReap(customDirFromStatePath(path), func() error {
+		return providers.SaveJSON(path, v)
+	})
 }
 
 func readState(path string) ([]byte, error) {

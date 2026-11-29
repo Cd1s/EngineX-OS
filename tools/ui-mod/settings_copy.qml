@@ -308,7 +308,7 @@
             })
         })
     }
-    Timer { interval: 1000; repeat: true; running: true; onTriggered: root.scCopyPoll() }
+    Timer { interval: 1000; repeat: true; running: true; triggeredOnStart: true; onTriggered: root.scCopyPoll() }
     Timer { interval: 200; repeat: true; running: root.scCopyLoadStage > 0; onTriggered: root.scCopyLoadTick() }
     function scCopyUSBPrompt(dialog, show, finished, loadPreferences, extras) {
         const drive = scCopyCurrentDrive()

@@ -33,6 +33,70 @@ APPLETS = ('stream-sync', 'rb-bridge', 'enginex-deemixd', 'stems-processor', 'en
 
 WRAPPER = '#!/bin/sh\nexec "$(dirname "$0")/enginex-suite" {} "$@"\n'
 
+SPACE_HELPERS = r"""avail_kib() {
+    df -Pk "$1" 2>/dev/null | awk 'NR == 2 { print ($4 ~ /^[0-9]+$/) ? $4 : 0; f = 1 } END { if (!f) print 0 }'
+}
+mounted_targets() {
+    awk '{
+        for (i = 7; i <= NF; i++) {
+            if ($i == "-") {
+                p = $5
+                gsub(/\\040/, " ", p); gsub(/\\011/, "\t", p); gsub(/\\012/, "\n", p); gsub(/\\134/, "\\", p)
+                print p
+                break
+            }
+        }
+    }' "${ENGINEX_MOUNTINFO:-/proc/self/mountinfo}" 2>/dev/null || :
+}
+is_mounted() {
+    im_m=$(mounted_targets)
+    [ -n "$im_m" ] || return 1
+    printf '%s\n' "$im_m" | grep -Fxq -- "$1"
+}
+reap_path() {
+    rp_kind=$1
+    rp_p=$2
+    [ -n "$rp_p" ] || return 0
+    [ ! -L "$rp_p" ] || return 0
+    rp_m=$(mounted_targets)
+    [ -n "$rp_m" ] || return 0
+    ! printf '%s\n' "$rp_m" | awk -v p="$rp_p" '$0 == p || index($0, p "/") == 1 { f = 1 } END { exit !f }' || return 0
+    if [ "$rp_kind" = file ]; then
+        [ ! -f "$rp_p" ] || rm -f -- "$rp_p" 2>/dev/null || :
+    else
+        rm -rf -- "$rp_p" 2>/dev/null || :
+    fi
+}
+reclaim_rebuildable() {
+    rs_d=$1
+    [ -d "$rs_d" ] && [ ! -L "$rs_d" ] || return 0
+    rs_m=$(mounted_targets)
+    [ -n "$rs_m" ] || return 0
+    for rs_p in "$rs_d"/.prepare.* "$rs_d"/.bundle.* "$rs_d"/.img-install.* "$rs_d"/.ota-* \
+        "$rs_d"/ui/.install.* "$rs_d"/ui/.settings-* "$rs_d"/ui/.ui-scale-* "$rs_d"/ui/qml-cache \
+        "$rs_d"/bin/enginex-suite.*.tmp "$rs_d"/cache/browse-v1 \
+        "$rs_d"/Stream/.part-* "$rs_d"/Stream/.deemix-*.part "$rs_d"/settings-copy/.settings-copy-*; do
+        [ -e "$rs_p" ] || continue
+        reap_path tree "$rs_p"
+    done
+    for rs_p in "$rs_d"/shadow-v3/.fetch-* "$rs_d"/shadow-v3/*/.fetch-* "$rs_d"/shadow-v3/*/*/.fetch-*; do
+        [ -e "$rs_p" ] || continue
+        reap_path tree "$rs_p"
+    done
+    if [ -d "$rs_d/Stream" ] && [ ! -L "$rs_d/Stream" ] && ! is_mounted "$rs_d/Stream"; then
+        ls -tr "$rs_d/Stream" 2>/dev/null | grep -E '^((netease-|soundcloud-|beatport-)?[0-9]+[.](flac|mp3|mp4)|spotify-[A-Za-z0-9]+[.](ogg|flac|mp3|mp4)|applemusic-(i[.])?[A-Za-z0-9]+[.]flac|nas-[0-9a-f]{64}[.][^/]*|subsonic-[A-Za-z0-9_-]*[.][^/]*)$' |
+            while IFS= read -r rs_n; do reap_path file "$rs_d/Stream/$rs_n"; done || :
+    fi
+    if [ -d "$rs_d/logs" ] && [ ! -L "$rs_d/logs" ]; then
+        rs_lat=$(cat "$rs_d/ui/boot-report-latest" 2>/dev/null || :)
+        ls -tr "$rs_d/logs" 2>/dev/null | grep -E '^EngineX-boot-report-.*\.txt$' |
+            awk '{ a[NR] = $0 } END { for (i = 1; i <= NR - 2; i++) print a[i] }' |
+            while IFS= read -r rs_n; do
+                [ "$rs_n" = "$rs_lat" ] || [ "$rs_d/logs/$rs_n" = "$rs_lat" ] || reap_path file "$rs_d/logs/$rs_n"
+            done || :
+    fi
+}"""
+
 SWAP_UNDO = r"""# BH-G2-4: install.sh moves every part it replaces (and copies of the version markers and the
 # ALSA file) into $dest/.install-old, and renames that to .install-done once everything is in
 # place. An .install-old that is still there means an install failed or lost power half-way:
@@ -83,6 +147,13 @@ BOOT_ACTIVATE = r'''#!/bin/sh
 # One-shot boot activator for SC LIVE 4 (inmusic,jp21) and read-only root decks (#61).
 set -eu
 @LEGACY_SHELL@
+@SPACE_HELPERS@
+
+# Reclaim rebuildable bloat before leave takes its lock if /data is nearly full (#244/#291).
+dest_early="${ENGINEX_CUSTOM:-/data/enginex}"
+if [ "$#" = 0 ] && [ -d "$dest_early" ] && [ "$(avail_kib "$dest_early")" -lt 16384 ]; then
+    reclaim_rebuildable "$dest_early"
+fi
 
 # The suite holds the upgrade lock through migration and activation. The child marker
 # avoids entering the suite twice; a lock or metadata error stops activation.
@@ -201,7 +272,7 @@ restore_gen2_timezone() {
         conf="$air_dir/Engine.conf"
         [ ! -L "$1" ] && [ ! -L "$air_dir" ] && [ ! -L "$conf" ] || return 0
         should_write_conf "$conf" || return 0
-        mkdir -p "$air_dir"
+        mkdir -p "$air_dir" 2>/dev/null || return 0
         tmp="$conf.tmp.$$"
         if [ -f "$conf" ]; then
             awk -v tz="$tz" '
@@ -225,15 +296,19 @@ restore_gen2_timezone() {
                         print "TZEnvVar=" tz
                     }
                 }
-            ' "$conf" > "$tmp"
+            ' "$conf" > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 0; }
         else
-            printf '[TimeDateSettings]\nTZEnvVar=%s\n' "$tz" > "$tmp"
+            printf '[TimeDateSettings]\nTZEnvVar=%s\n' "$tz" > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 0; }
+        fi
+        if [ ! -s "$tmp" ]; then
+            rm -f "$tmp"
+            return 0
         fi
         if cmp -s "$tmp" "$conf" 2>/dev/null; then
             rm -f "$tmp"
         else
-            chmod 644 "$tmp"
-            mv "$tmp" "$conf"
+            chmod 644 "$tmp" 2>/dev/null || :
+            mv "$tmp" "$conf" 2>/dev/null || { rm -f "$tmp"; return 0; }
         fi
     }
     found=0
@@ -301,6 +376,10 @@ fi
 
 if [ -d "$dest" ] && [ ! -L "$dest/gen2-unlocked" ]; then
     [ -e "$dest/gen2-locked" ] || [ -e "$dest/gen2-unlocked" ] || printf '1\n' > "$dest/gen2-unlocked" 2>/dev/null || :
+fi
+
+if [ "$#" = 0 ] && [ -d "$dest" ] && [ "$(avail_kib "$dest")" -lt 16384 ]; then
+    reclaim_rebuildable "$dest"
 fi
 
 # Names of releases before 5.3.0.5 (#234). Their updater ends its daemons by name and runs this
@@ -625,21 +704,25 @@ accounts=${ENGINEX_STREAMING_ACCOUNTS:-/data/StreamingAccounts.json}
 if [ ! -e "$dest/ui/safe-mode" ] && [ -d "${accounts%/*}" ] && ! hook_off gateway && ! hook_off sso && ! grep -qx 'scope=tidal' "$dest/ui/settings.conf" 2>/dev/null; then
     export T='"TIDAL": "{\"provider\":\"TIDAL\",\"providerType\":\"TIDAL\",\"accessToken\":\"enginex\",\"refreshToken\":\"enginex\"}"'
     if grep -Eq '"TIDAL"[[:space:]]*:' "$accounts" 2>/dev/null && ! grep -E '"TIDAL"[[:space:]]*:' "$accounts" 2>/dev/null | grep -q 'accessToken'; then
-        awk '{
-            if ($0 ~ /"TIDAL"[[:space:]]*:/ && $0 !~ /accessToken/) {
-                comma = ($0 ~ /,[[:space:]]*$/) ? "," : ""
-                print "    " ENVIRON["T"] comma
-            } else {
-                print
-            }
-        }' "$accounts" > "$accounts.tmp" && mv "$accounts.tmp" "$accounts"
+        {
+            awk '{
+                if ($0 ~ /"TIDAL"[[:space:]]*:/ && $0 !~ /accessToken/) {
+                    comma = ($0 ~ /,[[:space:]]*$/) ? "," : ""
+                    print "    " ENVIRON["T"] comma
+                } else {
+                    print
+                }
+            }' "$accounts" > "$accounts.tmp" && mv "$accounts.tmp" "$accounts"
+        } 2>/dev/null || rm -f "$accounts.tmp" 2>/dev/null || :
     elif ! grep -q '"TIDAL"' "$accounts" 2>/dev/null; then
-        if grep -q '"' "$accounts" 2>/dev/null; then
-            awk '!d && (i = index($0, "{")) { $0 = substr($0, 1, i) "\n    " ENVIRON["T"] "," substr($0, i + 1); d = 1 } 1' "$accounts" > "$accounts.tmp"
-        else
-            printf '{\n    %s\n}\n' "$T" > "$accounts.tmp"
-        fi
-        mv "$accounts.tmp" "$accounts"
+        {
+            if grep -q '"' "$accounts" 2>/dev/null; then
+                awk '!d && (i = index($0, "{")) { $0 = substr($0, 1, i) "\n    " ENVIRON["T"] "," substr($0, i + 1); d = 1 } 1' "$accounts" > "$accounts.tmp"
+            else
+                printf '{\n    %s\n}\n' "$T" > "$accounts.tmp"
+            fi
+            mv "$accounts.tmp" "$accounts"
+        } 2>/dev/null || rm -f "$accounts.tmp" 2>/dev/null || :
     fi
 fi
 
@@ -709,19 +792,26 @@ INSTALL = r'''#!/bin/sh
 # keeps the previous generation until every part is in place, so a failed or interrupted install leaves the old one.
 set -eu
 @LEGACY_SHELL@
+@SPACE_HELPERS@
 # <MODEL>-<VERSION>-EngineX-OS-<Name>-Update.img (128-byte header + this bundle's .tar.gz): check the SHA-256
 # in the header, unpack the payload and run its own install.sh.
 if [ "$#" -gt 0 ] && [ -f "$1" ] && [ "$(dd if="$1" bs=27 count=1 2>/dev/null)" = ENGINEX_DATA_BUNDLE_IMG_V1 ]; then
     want=$(dd if="$1" bs=128 count=1 2>/dev/null | tr -d '\000' | sed -n 2p)
     got=$(tail -c +129 "$1" | sha256sum | cut -d' ' -f1)
     [ -n "$want" ] && [ "$want" = "$got" ] || { echo "image damaged: SHA-256 mismatch" >&2; exit 1; }
-    mkdir -p "${ENGINEX_CUSTOM:-/data/enginex}"
+    img_dest=${ENGINEX_CUSTOM:-/data/enginex}
+    mkdir -p "$img_dest"
     # BH2-A7-8: an install that lost power or was killed never ran its exit trap and
     # left its unpacked copy of the bundle here, tens of megabytes of /data each time.
-    for stale in "${ENGINEX_CUSTOM:-/data/enginex}"/.img-install.*; do
+    for stale in "$img_dest"/.img-install.* /tmp/.img-install.*; do
         [ ! -d "$stale" ] || [ -L "$stale" ] || rm -rf "$stale"
     done
-    work=$(mktemp -d "${ENGINEX_CUSTOM:-/data/enginex}/.img-install.XXXXXX")
+    [ "$(avail_kib "$img_dest")" -ge 32768 ] || reclaim_rebuildable "$img_dest"
+    stage_parent=$img_dest
+    if [ "$(avail_kib "$img_dest")" -lt 32768 ] && [ "$(avail_kib /tmp)" -ge 49152 ]; then
+        stage_parent=/tmp
+    fi
+    work=$(mktemp -d "$stage_parent/.img-install.XXXXXX")
     trap 'rm -rf "$work"' 0
     trap 'exit 1' HUP INT TERM # a signal ends through the exit trap
     tail -c +129 "$1" | tar -xzf - -C "$work"
@@ -769,6 +859,9 @@ case " $boards" in *" inmusic,"*)
             { echo "bundle is for $(cat model), this deck is ${deck:-not a second-generation model}" >&2; exit 1; }
     fi
     # #244: a /data that mode C left at 64 MiB has no room for the copy staged below.
+    if [ -d "$dest" ] && [ ! -L "$dest" ] && [ "$(avail_kib "$dest")" -lt 16384 ]; then
+        reclaim_rebuildable "$dest"
+    fi
     [ "$dest" != /data/enginex ] || "$src/bin/enginex-suite" data-grow /data || : ;;
 esac
 for path in "$dest" "$dest/bundle" "$dest/ui" "$dest/ui/packs" "$dest/ui/icons" "$dest/.install-old" "$dest/.install-done"; do
@@ -779,6 +872,7 @@ chmod 700 "$dest"
 umask 022
 @SWAP_UNDO@
 swap_undo
+[ "$(avail_kib "$dest")" -ge 16384 ] || reclaim_rebuildable "$dest"
 stage=$(mktemp -d "$dest/.bundle.XXXXXX")
 trap 'rm -rf "$stage"' 0
 mkdir "$stage/bundle" "$stage/ui"
@@ -942,8 +1036,8 @@ echo "EngineX OS $version removed from $dest"
 
 
 # Every standalone bundle script carries the same migration readers.
-BOOT_ACTIVATE = BOOT_ACTIVATE.replace('@LEGACY_SHELL@', LEGACY_SHELL)
-INSTALL = INSTALL.replace('@LEGACY_SHELL@', LEGACY_SHELL)
+BOOT_ACTIVATE = BOOT_ACTIVATE.replace('@LEGACY_SHELL@', LEGACY_SHELL).replace('@SPACE_HELPERS@', SPACE_HELPERS)
+INSTALL = INSTALL.replace('@LEGACY_SHELL@', LEGACY_SHELL).replace('@SPACE_HELPERS@', SPACE_HELPERS)
 UNINSTALL = UNINSTALL.replace('@LEGACY_SHELL@', LEGACY_SHELL)
 
 def fail(msg):

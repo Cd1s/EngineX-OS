@@ -299,3 +299,31 @@ func TestWriteDataFaultInjectionAndOutcomeUnknown(t *testing.T) {
 		t.Fatalf("non-written final status must return ErrRefused, got %v", err)
 	}
 }
+
+func TestAZUpdateChunkSizeMatchesSplashAndSkipsStaleWatchdogReply(t *testing.T) {
+	if azupdate.DefaultChunkSize != 128*1024 {
+		t.Fatalf("DefaultChunkSize = %d, want %d (128 KiB FunctionFS buffer)", azupdate.DefaultChunkSize, 128*1024)
+	}
+	// Simulate #355: az0x-splash left an earlier failed attempt's watchdog AZ0I(seq=1, StatusNoEntry)
+	// queued in bulk IN; WithInitialSeq(100) must discard it and read the fresh StatusReady for seq 100.
+	payload := []byte("az04-64mib-header")
+	dev := &fakeAZDevice{
+		replies: [][]byte{
+			buildReply(azupdate.CmdWritePart, 1, azupdate.StatusNoEntry, 24),
+			buildReply(azupdate.CmdWritePart, 100, azupdate.StatusReady, 24),
+			buildReply(azupdate.CmdWritePart, 100, azupdate.StatusWritten, 24),
+		},
+	}
+	cl, err := azupdate.New(dev, proto.Endpoints{In: 0x81, Out: 0x01}, azupdate.WithInitialSeq(100))
+	if err != nil {
+		t.Fatal(err)
+	}
+	part, err := cl.WriteData(context.Background(), proto.Image{Data: bytes.NewReader(payload), Size: int64(len(payload))}, nil)
+	if err != nil || part != "data" {
+		t.Fatalf("part=%q err=%v, want data without ErrNoPartition", part, err)
+	}
+	// Must NOT fall back to userdata when "data" succeeded after draining stale seq=1 reply.
+	if len(dev.writes) != 3 {
+		t.Fatalf("writes=%d, want 3 (header + payload + ZLP) without userdata probe", len(dev.writes))
+	}
+}

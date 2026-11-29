@@ -6,11 +6,13 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Cd1s/EngineX-OS/internal/installer/proto/azupdate"
 	"github.com/Cd1s/EngineX-OS/internal/installer/usb"
@@ -291,5 +293,132 @@ func TestWindowsNativeDriverHint(t *testing.T) {
 		if strings.Contains(out, obsolete) {
 			t.Errorf("obsolete native instruction %s: %s", obsolete, out)
 		}
+	}
+}
+
+type observingReader struct {
+	text  string
+	read  int
+	onGet func()
+}
+
+func (r *observingReader) Read(p []byte) (int, error) {
+	if r.onGet != nil {
+		r.onGet()
+		r.onGet = nil
+	}
+	if r.read >= len(r.text) {
+		return 0, io.EOF
+	}
+	n := copy(p, r.text[r.read:])
+	r.read += n
+	return n, nil
+}
+
+type azFaultUSB struct {
+	*testUSB
+	failAttempts int
+	dropAfter    int64
+	written      int64
+	seqs         []uint32
+	dropNext     bool
+	openErrNext  bool
+}
+
+func (a *azFaultUSB) Open(ctx context.Context, id usb.DeviceID, num, alt uint8) (usb.Device, error) {
+	if a.openErrNext {
+		a.openErrNext = false
+		return nil, &usb.Error{Op: "open", Kind: usb.Disconnected, Err: errors.New("attachment disappeared")}
+	}
+	if _, err := a.testUSB.Open(ctx, id, num, alt); err != nil {
+		return nil, err
+	}
+	a.payload.Reset()
+	a.remaining = 0
+	a.written = 0
+	a.responses = nil
+	if a.opens > 1 && a.opens <= a.failAttempts+1 {
+		// Stale watchdog reply from the interrupted previous attempt still sitting in bulk IN.
+		b := make([]byte, azupdate.ReplySize)
+		copy(b, azupdate.ReplyMagic)
+		binary.LittleEndian.PutUint32(b[4:8], azupdate.CmdWritePart)
+		binary.LittleEndian.PutUint32(b[16:20], a.seqs[len(a.seqs)-1])
+		binary.LittleEndian.PutUint16(b[20:22], azupdate.StatusNoEntry)
+		binary.LittleEndian.PutUint16(b[22:24], azupdate.ReplySize)
+		a.responses = append(a.responses, b)
+	}
+	a.dropNext = a.opens <= a.failAttempts
+	return a, nil
+}
+
+func (a *azFaultUSB) WriteBulk(ctx context.Context, ep uint8, b []byte) (int, error) {
+	wasHeader := a.remaining == 0 && len(b) > 0
+	if wasHeader {
+		a.seqs = append(a.seqs, binary.LittleEndian.Uint32(b[16:20]))
+	}
+	if a.dropNext && a.remaining > 0 && a.written >= a.dropAfter {
+		return 0, &usb.Error{Op: "transfer", Kind: usb.Disconnected, MayHaveWritten: true, Err: errors.New("IOKit status 0xe00002eb")}
+	}
+	n, err := a.testUSB.WriteBulk(ctx, ep, b)
+	if !wasHeader && len(b) > 0 {
+		a.written += int64(n)
+	}
+	return n, err
+}
+
+func TestAZ04USBDeferredOpenAutoRecoveryAndGuidance(t *testing.T) {
+	need(t, "python3", "mke2fs", "debugfs", "e2fsck")
+	origSettle, origReconnect := azRetrySettle, azReconnectWait
+	azRetrySettle, azReconnectWait = time.Millisecond, 50*time.Millisecond
+	t.Cleanup(func() { azRetrySettle, azReconnectWait = origSettle, origReconnect })
+
+	b := buildBundle(t, "SYSTEMONE", "5.3.0.5")
+
+	// 1. Deferred Open + mid-write 0xe00002eb disconnect + stale watchdog AZ0I(Status=3) auto-recovers without re-prompting.
+	base := &testUSB{info: usbInfo(0x1cc5, 0x2027, "SYSTEM ONE", true), img: filepath.Join(t.TempDir(), "flashed.img")}
+	fault := &azFaultUSB{testUSB: base, failAttempts: 1, dropAfter: 6 << 20}
+	o := testOpts(t)
+	useRelease(o, releaseServer(t, b, "", nil))
+	o.USB = fault
+	opensAtPrompt := -1
+	o.Yes, o.In = false, &observingReader{
+		text: "yes\n5.3.0\n",
+		onGet: func() {
+			opensAtPrompt = base.opens
+		},
+	}
+	if err := run(ctxT(t), o); err != nil {
+		t.Fatalf("expected auto-recovery, got err=%v\n%s", err, o.Out)
+	}
+	if opensAtPrompt != 0 {
+		t.Fatalf("USB interface was opened before confirmation prompt completed (opensAtPrompt=%d)", opensAtPrompt)
+	}
+	if base.opens != 2 || base.calls != 1 {
+		t.Fatalf("opens=%d calls=%d, want 2 opens (1 failed + 1 recovered) and 1 completed write", base.opens, base.calls)
+	}
+	if len(fault.seqs) != 2 || fault.seqs[0] == fault.seqs[1] {
+		t.Fatalf("expected strictly fresh sequence across retry, got %v", fault.seqs)
+	}
+	if fi, err := os.Stat(base.img); err != nil || fi.Size() != 64<<20 {
+		t.Fatalf("recovered image size=%v (%v), want 64 MiB", fi, err)
+	}
+	sh(t, "e2fsck", "-fn", base.img)
+
+	// 2. Persistent disconnect across all attempts fails with clear cable + Firmware Update Mode guidance.
+	baseFail := &testUSB{info: usbInfo(0x1cc5, 0x2027, "SYSTEM ONE", true), img: filepath.Join(t.TempDir(), "never.img")}
+	permFault := &azFaultUSB{testUSB: baseFail, failAttempts: 5, dropAfter: 1 << 20}
+	o2 := testOpts(t)
+	useRelease(o2, releaseServer(t, b, "", nil))
+	o2.USB = permFault
+	err := run(ctxT(t), o2)
+	if err == nil || !strings.Contains(err.Error(), "Firmware Update Mode") || !strings.Contains(err.Error(), "hubs") {
+		t.Fatalf("expected actionable guidance in error, got %v", err)
+	}
+	out := o2.Out.(*bytes.Buffer).String()
+	if !strings.Contains(out, "data-rated USB cable") || !strings.Contains(out, "Firmware Update Mode") {
+		t.Fatalf("expected bilingual recovery guidance in output, got:\n%s", out)
+	}
+	if baseFail.calls != 0 {
+		t.Fatalf("incomplete write should not have committed, calls=%d", baseFail.calls)
 	}
 }

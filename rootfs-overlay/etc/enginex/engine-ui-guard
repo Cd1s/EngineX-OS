@@ -30,15 +30,39 @@ case $poll in .1|0.1|.5|0.5|1|2|5) ;; *) poll=1 ;; esac
 # exists only while /data refuses the write, and a write that works again drops it.
 run_ui=${ENGINEX_GUARD_RUN_DIR:-/run/enginex/guard}
 record() {
-    if mkdir -p "$UI" && (umask 077; printf '%s\n' "$2" > "$UI/.$1.$$" && mv -f "$UI/.$1.$$" "$UI/$1"); then
+    if [ ! -d "$UI/$1" ] && mkdir -p "$UI" 2>/dev/null && (umask 077; printf '%s\n' "$2" > "$UI/.$1.$$" && mv -f "$UI/.$1.$$" "$UI/$1") 2>/dev/null; then
         [ ! -e "$run_ui/$1" ] || rm -f "$run_ui/$1"
         return 0
     fi
-    rm -f "$UI/.$1.$$"
-    case $1 in boot-failures|boot-window|safe-mode) ;; *) return 1 ;; esac
-    mkdir -p "$run_ui" && (umask 077; printf '%s\n' "$2" > "$run_ui/$1")
+    rm -f "$UI/.$1.$$" 2>/dev/null || :
+    case $1 in boot-failures|boot-window|safe-mode|boot-token|boot-ready|boot-started|boot-stage|boot-progress) ;; *) return 1 ;; esac
+    rm -f "$UI/$1" 2>/dev/null || :
+    mkdir -p "$run_ui" && [ ! -d "$run_ui/$1" ] && (umask 077; printf '%s\n' "$2" > "$run_ui/.$1.$$" && mv -f "$run_ui/.$1.$$" "$run_ui/$1")
 }
-state() { if [ -e "$run_ui/$1" ]; then cat "$run_ui/$1" 2>/dev/null; else cat "$UI/$1" 2>/dev/null; fi; }   # a builtin test, no extra fork
+state() { if [ -f "$run_ui/$1" ]; then cat "$run_ui/$1" 2>/dev/null; elif [ -f "$UI/$1" ]; then cat "$UI/$1" 2>/dev/null; fi; }   # a builtin test, no extra fork
+read_state_var() {
+    if [ -f "$run_ui/$1" ]; then
+        IFS= read -r "$2" 2>/dev/null < "$run_ui/$1" || eval "$2="
+    elif [ -f "$UI/$1" ]; then
+        IFS= read -r "$2" 2>/dev/null < "$UI/$1" || eval "$2="
+    else
+        eval "$2="
+    fi
+}
+has_marker() { [ -e "$UI/$1" ] || [ -e "$run_ui/$1" ]; }
+clear_marker() {
+    for cm_n in "$@"; do
+        [ ! -e "$UI/$cm_n" ] || rm -f "$UI/$cm_n" 2>/dev/null || :
+        [ ! -e "$run_ui/$cm_n" ] || rm -f "$run_ui/$cm_n" 2>/dev/null || :
+    done
+}
+mark_crash() {
+    if mkdir -p "$UI" 2>/dev/null && { (umask 077; printf '' > "$UI/last-crash"); } 2>/dev/null; then
+        [ ! -e "$run_ui/last-crash" ] || rm -f "$run_ui/last-crash"
+        return 0
+    fi
+    mkdir -p "$run_ui" 2>/dev/null && { (umask 077; printf '' > "$run_ui/last-crash"); } 2>/dev/null || :
+}
 safe_mode() { [ -e "$UI/safe-mode" ] || [ -e "$run_ui/safe-mode" ]; }
 uptime_seconds() { cut -d. -f1 "${ENGINEX_BOOT_UPTIME:-/proc/uptime}"; }
 # feature_off NAME: the console switched NAME off in hook-disable.conf.
@@ -47,11 +71,11 @@ feature_off() {
     [ -f "$conf" ] && sed 's/#.*//' "$conf" | tr ',\t\r ' '\n\n\n\n' | grep -qx "$1"
 }
 quarantine() {
-    rm -rf "$UI/mods-overlay"
-    : > "$UI/mods-quarantined"
+    rm -rf "$UI/mods-overlay" 2>/dev/null || :
+    { printf '' > "$UI/mods-quarantined"; } 2>/dev/null || :
     if [ "$UI" != "$primary_ui" ] && [ -d "$primary_ui" ]; then
-        rm -rf "$primary_ui/mods-overlay"
-        : > "$primary_ui/mods-quarantined"
+        rm -rf "$primary_ui/mods-overlay" 2>/dev/null || :
+        { printf '' > "$primary_ui/mods-quarantined"; } 2>/dev/null || :
     fi
     # A fallback during this boot must also undo our earlier assignment binds.
     assign=${ENGINEX_ASSIGNMENT_DIR:-/usr/Engine/AssignmentFiles/PresetAssignmentFiles}
@@ -66,7 +90,7 @@ fallback() {
     if ! safe_mode; then
         record boot-stage "$1"
         record safe-mode "$1" || return 1
-        rm -f "$UI/boot-report-latest"
+        clear_marker boot-report-latest
     fi
     quarantine
 }
@@ -74,7 +98,7 @@ begin_attempt() {
     rm -f "${ENGINEX_QUIT_REASON_FILE:-/tmp/engine-quit-reason}"
     # /proc's boot UUID also distinguishes a stale acknowledgement after a reboot.
     token=$(cat /proc/sys/kernel/random/uuid 2>/dev/null)-$$-$(uptime_seconds)
-    rm -f "$UI/boot-ready"
+    clear_marker boot-ready boot-progress
     record boot-started "$(uptime_seconds)"
     record boot-stage engine-start
     record boot-token "$token"
@@ -139,7 +163,7 @@ launch)
     unset LD_PRELOAD
     # The stock engine script can retry without restarting engine.service.
     # Count failures at that boundary too, retaining its exit-code/quit contract.
-    [ ! -e "$UI/last-crash" ] || "$0" pre
+    ! has_marker last-crash || "$0" pre
     if safe_mode; then
         quarantine
         exec "$@"
@@ -164,11 +188,11 @@ launch)
     intentional=
     case $reason in Poweroff|Reboot|UpdateFromLoader|UpdateFromFile|UpdateFromUrl|TestApp|ControllerMode|UpdateFirmware|FactoryReset|AnalyticsChange) intentional=1 ;; esac
     if [ "$result" -ne 0 ] && [ "$result" -ne 7 ] && [ -z "$intentional" ]; then
-        : > "$UI/last-crash"
-    elif [ "$(cat "$UI/boot-token" 2>/dev/null)" = "$token" ]; then
+        mark_crash
+    elif [ "$(state boot-token)" = "$token" ]; then
         # An intentional update/USB-mode handoff can take minutes outside Engine.
         # Disarm this attempt rather than interrupting that vendor operation.
-        rm -f "$UI/boot-token" "$UI/boot-ready" "$UI/boot-progress"
+        clear_marker boot-token boot-ready boot-progress
     fi
     exit "$result"
     ;;
@@ -178,13 +202,13 @@ update-file)
     stick_path "${ENGINEX_UPDATE_FILE_PATH:-/tmp/update-file-path}"
     ;;
 ready)
-    ! safe_mode && [ -n "${2:-}" ] && [ "$(cat "$UI/boot-token" 2>/dev/null)" = "$2" ] || exit 1
+    ! safe_mode && [ -n "${2:-}" ] && [ "$(state boot-token)" = "$2" ] || exit 1
     record boot-ready "$2"
     ;;
 progress)
     case ${2:-} in prepare|database|media-check|media-convert|media-heal|engine-start|stream-sync) ;; *) exit 2 ;; esac
     case ${3:-} in ''|*[!0-9]*) exit 2 ;; esac
-    token=$(cat "$UI/boot-token" 2>/dev/null)
+    token=$(state boot-token)
     [ -z "$token" ] || record boot-progress "$token $2 $3"
     ;;
 fallback)
@@ -208,31 +232,35 @@ watch)
             fi
         else
             token= ready= stage=
-            IFS= read -r token 2>/dev/null < "$UI/boot-token"
-            IFS= read -r ready 2>/dev/null < "$UI/boot-ready"
+            read_state_var boot-token token
+            read_state_var boot-ready ready
             if [ -n "$token" ] && [ "$token" = "$ready" ]; then
-                [ ! -e "$UI/boot-count" ] || rm -f "$UI/boot-count"
-                IFS= read -r stage 2>/dev/null < "$UI/boot-stage"
+                clear_marker boot-count
+                read_state_var boot-stage stage
                 [ "$stage" = ui-ready ] || record boot-stage ui-ready
             elif [ -n "$token" ]; then
                 if [ "$token" != "$seen" ]; then
                     seen=$token; progress=; since=$now
                 fi
-                current=$(cat "$UI/boot-progress" 2>/dev/null)
+                current=
+                read_state_var boot-progress current
                 case $current in
                     "$token "*)
                         if [ "$current" != "$progress" ]; then progress=$current; since=$now; fi ;;
                 esac
-                if [ $((now - since)) -ge "$limit" ] &&
-                    [ "$(cat "$UI/boot-token" 2>/dev/null)" = "$token" ] &&
-                    [ "$(cat "$UI/boot-ready" 2>/dev/null)" != "$token" ] &&
-                    # Only the EngineX interface acknowledges a start; the stock one never does.
-                    ! feature_off ui-packs; then
-                    if fallback ui-ready-timeout; then
-                        # Do not wait for report generation or restart a unit during shutdown.
-                        if [ "$(systemctl is-system-running 2>/dev/null)" != stopping ]; then
-                            systemctl reset-failed engine.service >/dev/null 2>&1 || :
-                            systemctl restart --no-block engine.service >/dev/null 2>&1 || :
+                if [ $((now - since)) -ge "$limit" ]; then
+                    token_now= ready_now=
+                    read_state_var boot-token token_now
+                    read_state_var boot-ready ready_now
+                    if [ "$token_now" = "$token" ] && [ "$ready_now" != "$token" ] &&
+                        # Only the EngineX interface acknowledges a start; the stock one never does.
+                        ! feature_off ui-packs; then
+                        if fallback ui-ready-timeout; then
+                            # Do not wait for report generation or restart a unit during shutdown.
+                            if [ "$(systemctl is-system-running 2>/dev/null)" != stopping ]; then
+                                systemctl reset-failed engine.service >/dev/null 2>&1 || :
+                                systemctl restart --no-block engine.service >/dev/null 2>&1 || :
+                            fi
                         fi
                     fi
                 fi
@@ -244,15 +272,15 @@ watch)
 pre|settings)
     if [ "$1" = settings ] && safe_mode; then exit 0; fi
     if [ "$1" = pre ]; then
-    mkdir -p "$UI"
-    : > "$pre_mark" 2>/dev/null || :
+    mkdir -p "$UI" 2>/dev/null || :
+    { printf '' > "$pre_mark"; } 2>/dev/null || :
     # Only a start that follows a crash (the stop hook left last-crash) counts towards
     # safe-mode; a clean start resets the streak, never a persistent fallback.
     # A boot-token still here means the last start never reached its healthy timer and
     # no stop hook ran (hang or hard power-off, #140): count it as a crash too.
     crashed=
-    pending=$(cat "$UI/boot-token" 2>/dev/null)
-    { [ -e "$UI/last-crash" ] || { [ -n "$pending" ] && [ "$(cat "$UI/boot-ready" 2>/dev/null)" != "$pending" ]; }; } && crashed=1
+    pending=$(state boot-token)
+    { has_marker last-crash || { [ -n "$pending" ] && [ "$(state boot-ready)" != "$pending" ]; }; } && crashed=1
     now=$(date +%s)
     started=$(state boot-window)
     case $started in ''|*[!0-9]*) started=$now ;; esac
@@ -262,7 +290,7 @@ pre|settings)
     [ "${#count}" -le 6 ] || count=0
     if [ "$now" -lt "$started" ] || [ $((now - started)) -gt "$window" ]; then count=0; started=$now; fi
     if [ -n "$crashed" ]; then
-        rm -f "$UI/last-crash"
+        clear_marker last-crash
         count=$((count + 1))
         record boot-failures "$count"
         record boot-window "$started"
@@ -273,9 +301,9 @@ pre|settings)
     # running-sentinel survives only if no stop hook ran (power cut, even after a healthy
     # start): no crash to count, but the cache may be truncated.
     dirty=$crashed; [ ! -e "$UI/running-sentinel" ] || dirty=1
-    rm -f "$UI/boot-token" "$UI/boot-ready"
-    : > "$UI/running-sentinel"
-    echo "$n" > "$UI/boot-count"
+    clear_marker boot-token boot-ready boot-progress
+    { printf '' > "$UI/running-sentinel"; } 2>/dev/null || :
+    { printf '%s\n' "$n" > "$UI/boot-count"; } 2>/dev/null || :
     # Drop the shared cache left by older EngineX releases before a stock reflash.
     # The hook redirects EngineX's bytecode to its own cache.
     rm -rf "${ENGINEX_ENGINE_DATA_DIR:-/data/AppDataUser/AIR Music Technology/Engine}/.cache/qml"
@@ -579,7 +607,7 @@ post)
     "${ENGINEX_PERF_TUNE:-/usr/local/bin/enginex-perf-tune}" >/dev/null 2>&1
     # Legacy launchers and the release gate call post after spawning Engine.
     # New launchers create this before exec, including internal crash retries.
-    if ! safe_mode && [ ! -s "$UI/boot-token" ]; then begin_attempt; fi
+    if ! safe_mode && [ -z "$(state boot-token)" ]; then begin_attempt; fi
     ;;
 stop)
     reason_file=${ENGINEX_QUIT_REASON_FILE:-/tmp/engine-quit-reason}
@@ -598,12 +626,11 @@ stop)
         # stop result is recorded. The stock Engine has already written the
         # quit reason, so use that existing handoff instead of a timer.
         if [ "${SERVICE_RESULT:-success}" = success ] || [ -n "$intentional_stop" ]; then
-            rm -f "$UI/boot-count" "$UI/boot-token" "$UI/boot-ready" "$UI/last-crash" "$UI/boot-failures" "$UI/boot-window" \
-                "$run_ui/boot-failures" "$run_ui/boot-window"
+            clear_marker boot-count boot-token boot-ready boot-progress last-crash boot-failures boot-window
         else
-            mkdir -p "$UI"
-            [ -s "$UI/boot-count" ] || echo 1 > "$UI/boot-count"
-            : > "$UI/last-crash"
+            mkdir -p "$UI" 2>/dev/null || :
+            [ -s "$UI/boot-count" ] || { printf '1\n' > "$UI/boot-count"; } 2>/dev/null || :
+            mark_crash
         fi
     fi
     # The stock script exits 0 after these quit reasons, so Restart=on-failure never

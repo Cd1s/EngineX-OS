@@ -485,3 +485,72 @@ func TestBootReportKernelFilesystemIdentifiers(t *testing.T) {
 		t.Fatal("unrelated kernel record was lost")
 	}
 }
+
+func TestBootReportTailsJournalctlAndFallsBackToGuardRunDir(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "ui")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runDir := filepath.Join(root, "run-guard")
+	t.Setenv("ENGINEX_GUARD_RUN_DIR", runDir)
+	putBootTestFile(t, dir, "boot-stage", "ui-ready-timeout\n")
+
+	// Simulate > 256 KiB journalctl output: head noise dropped past the 256 KiB tail cap, recent timeout kept.
+	in, _, _ := reportTestInputs(t)
+	in.run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if name == "dmesg" {
+			return []byte("[ 1.000] kernel tail ok\n"), nil
+		}
+		var out bytes.Buffer
+		headNoise, _ := json.Marshal(map[string]string{"_SYSTEMD_UNIT": "engine.service", "MESSAGE": "HEAD_NOISE_ENTRY_DROPPED"})
+		out.Write(headNoise)
+		out.WriteByte('\n')
+		filler, _ := json.Marshal(map[string]string{"_SYSTEMD_UNIT": "engine.service", "MESSAGE": "journal_filler_" + strings.Repeat("x", 8192)})
+		for out.Len() < 320<<10 {
+			out.Write(filler)
+			out.WriteByte('\n')
+		}
+		tailMsg, _ := json.Marshal(map[string]string{"_SYSTEMD_UNIT": "engine-guardian.service", "MESSAGE": "ui-ready-timeout tail marker reached"})
+		out.Write(tailMsg)
+		out.WriteByte('\n')
+		return out.Bytes(), nil
+	}
+
+	// Verify runBootCommand's tailing buffer drops leading bytes for journalctl while preserving recent entries.
+	buf := &bootCommandBuffer{remaining: 256 << 10, tail: true}
+	_, _ = buf.Write([]byte("HEAD_BUF_DROPPED\n"))
+	_, _ = buf.Write(bytes.Repeat([]byte("tail_filler_line\n"), (260<<10)/17))
+	_, _ = buf.Write([]byte("TAIL_BUF_KEPT\n"))
+	if strings.Contains(buf.String(), "HEAD_BUF_DROPPED") || !strings.Contains(buf.String(), "TAIL_BUF_KEPT") {
+		t.Fatalf("bootCommandBuffer failed to tail >256 KiB output")
+	}
+
+	// Simulate /data ENOSPC when persisting report files.
+	logsDir := filepath.Join(root, "logs")
+	prev := writeBootErrForTest
+	writeBootErrForTest = func(targetDir, _ string) error {
+		if targetDir == dir || targetDir == logsDir {
+			return unix.ENOSPC
+		}
+		return nil
+	}
+	t.Cleanup(func() { writeBootErrForTest = prev })
+
+	if err := writeBootReport(dir, t.TempDir(), in); err != nil {
+		t.Fatalf("writeBootReport with guard run fallback: %v", err)
+	}
+	name, body, err := existingBootReport(dir)
+	if err != nil {
+		t.Fatalf("existingBootReport: %v", err)
+	}
+	if !strings.Contains(string(body), "ui-ready-timeout tail marker reached") {
+		t.Fatalf("journal tail missing recent ui-ready-timeout entry:\n%s", body)
+	}
+	if strings.Contains(string(body), "HEAD_NOISE_ENTRY_DROPPED") {
+		t.Fatal("boot report captured head noise instead of trailing 256 KiB of journalctl")
+	}
+	if _, err := os.Stat(filepath.Join(runDir, "logs", name)); err != nil {
+		t.Fatalf("expected fallback report in runDir logs: %v", err)
+	}
+}
