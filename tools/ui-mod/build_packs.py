@@ -2326,6 +2326,19 @@ SERVICES_MAIN = """
 				Math.abs(s.lineMs - sent.positionMs - (now - sent.at) * speed) > 15) edge = true
 			if ((s.scratch || (sent && sent.scratch)) && sent && sent.deck === d && sent.net === s.net &&
 				(s.scratch !== !!sent.scratch || Math.abs(s.lineMs - sent.positionMs) > 6)) edge = true
+			const pm = typeof scPhaseMeterOf === "function" ? scPhaseMeterOf(d) : null
+			if (pm && sent && sent.deck === d) {
+				const pmAligned = !!pm.isAligned, pmActive = !!pm.active, pmEnabled = !!pm.enabled
+				if (pmAligned !== !!sent.aligned || pmActive !== !!sent.phaseActive || pmEnabled !== !!sent.phaseMeter) edge = true
+				else if (pmActive && !pmAligned && typeof sent.phase === "number" && now - scShadowPostAt >= 100) {
+					const leadBpm = root.scTr ? ((root.scTr("/Engine/Master/MasterTempo") || scShadowEmptyObject).unnormalized || 0) : 0
+					const srcBpm = s.currentBpm > 0 ? s.currentBpm : (s.bpm > 0 ? s.bpm * speed : 0)
+					const predRate = s.playing && !s.scratch && leadBpm > 0 && srcBpm > 0 ? (leadBpm - srcBpm) / 60 : 0
+					let perr = (Number(pm.phaseOffset) || 0) - (sent.phase + predRate * Math.max(0, now - sent.at) / 1000)
+					perr -= Math.round(perr)
+					if (Math.abs(perr) >= 0.025) edge = true
+				}
+			}
 			scShadowPrev[d] = s
 			scShadowSampleSpare[d] = p || {}
 		}
@@ -2582,7 +2595,9 @@ SERVICES_MAIN = """
 	// here names it by its file name and analyses a key the source's library may not have. So the
 	// stock header items (BpmInfo, JP07SyncIndicator, ArtistSong, KeyInfo) read the source's here. Display only.
 	property var scShadowHead: ({})
+	property var scShadowPhaseAge: ({})
 	function scShadowHeadOf(d) { return scShadowHead[d] || scShadowEmptyObject }
+	function scShadowPhaseAgeOf(d) { return (scShadowPhaseAge && scShadowPhaseAge[d]) || 0 }
 	// A shadow slot holding a track Engine loaded for it (not one of this unit's own decks).
 	function scShadowHeldBy(d) { return scFourDeckRole.indexOf(String(d)) < 0 && !!scShadowAt[d] && !!scShadowAt[d].path }
 	function scShadowEngineHeld() { return scShadowHeldBy(1) || scShadowHeldBy(2) || scShadowHeldBy(3) || scShadowHeldBy(4) }
@@ -2597,7 +2612,16 @@ SERVICES_MAIN = """
 				const h = head[d] = {master: typeof e.lead === "boolean" ? e.lead : e.master, sync: !!e.sync, title: e.title || "", artist: e.artist || "", keyName: e.keyName || "",
 					loop: !!e.loop, keyOffset: e.keyOffset || 0, stems: !!e.stems, slip: e.slip || 0, service: e.service || ""}
 				// The source's phase meter; a CDJ or an older sender sends none and the copy's own stays.
-				if (typeof e.aligned === "boolean") { h.aligned = e.aligned; h.phaseActive = !!e.phaseActive; h.phaseMeter = !!e.phaseMeter; if (typeof e.phase === "number") h.phase = e.phase }
+				if (typeof e.aligned === "boolean") {
+					h.aligned = e.aligned; h.phaseActive = !!e.phaseActive; h.phaseMeter = !!e.phaseMeter
+					if (typeof e.phase === "number") {
+						h.phase = e.phase
+						const pb = Number(e.currentBpm) > 0 ? Number(e.currentBpm) : (Number(e.bpm) > 0 ? Number(e.bpm) * (1 + (Number(e.pitch) || 0) / 100) : 0)
+						if (pb > 0) h.phaseBpm = Math.round(pb * 1000) / 1000
+						h.phaseRun = !!e.playing && !e.scratch
+						if (typeof scShadowPhaseAge === "object" && scShadowPhaseAge) scShadowPhaseAge[d] = typeof e.phaseAgeMs === "number" && e.phaseAgeMs > 0 ? Math.min(2000, e.phaseAgeMs) : 0
+					}
+				}
 			}
 			// The last track is still on the deck (the next one's copy on its way, the peer gone): its
 			// header stays until it is unloaded. Without it the header read the copy's file name and key.
@@ -10336,60 +10360,161 @@ def edits(dev: bool):
             # The source's phase: the copy's own offset jumps as the copy follows (lines jumped on green, needle wild off it).
             ("        value: controller.phaseOffset\n",
              '        value: typeof root !== "undefined" && root && root.scShadowHeadOf && typeof root.scShadowHeadOf(deckIndex).phase === "number" ? root.scShadowHeadOf(deckIndex).phase : controller.phaseOffset\n'),
-            # Shadow deck phase updates arrive on deck posts (~500 ms heartbeat / >=100 ms edges, 1/50 steps), while
-            # local decks get per-frame C++ phaseOffset from TrackDeck. Keep local decks on stock direct Binding and
-            # drive shadow decks with native C++ QML animations (plus edge wrap across +/-0.5), with zero per-frame JS.
+            # Shadow deck phase updates arrive on deck posts (~500 ms heartbeat + immediate edges), while local decks
+            # get per-frame C++ phaseOffset from TrackDeck. Keep local decks on stock direct Binding, and extrapolate
+            # shadow decks forward at the tempo difference (leadBpm - srcBpm) / 60 via native C++ QML animations
+            # (with edge wrap across +/-0.5), zero per-frame JS and zero extra steady-state posts.
             ('    property double phase: 0\n'
              '    Binding {\n'
              '        target: phaseMeter\n'
              '        when: visible\n'
              '        property: "phase"\n',
              '    readonly property bool scShadowPhase: typeof root !== "undefined" && root && root.scShadowHeadOf && typeof root.scShadowHeadOf(deckIndex).phase === "number"\n'
+             '    readonly property var scMasterTempo: scShadowPhase && typeof Planck !== "undefined" && Planck && Planck.getProperty ? Planck.getProperty("/Engine/Master/MasterTempo") : null\n'
+             '    readonly property double scMasterBpm: scMasterTempo && scMasterTempo.translator ? (Number(scMasterTempo.translator.unnormalized) || 0) : 0\n'
+             '    readonly property double scSrcBpm: scShadowPhase && typeof root !== "undefined" && root && root.scShadowHeadOf ? (Number(root.scShadowHeadOf(deckIndex).phaseBpm) || 0) : 0\n'
+             '    readonly property bool scSrcRun: scShadowPhase && typeof root !== "undefined" && root && root.scShadowHeadOf ? (root.scShadowHeadOf(deckIndex).phaseRun !== false) : false\n'
+             '    readonly property double scPhaseRate: scShadowPhase && isActive && scSrcRun && scMasterBpm > 0 && scSrcBpm > 0 && Math.abs((scMasterBpm - scSrcBpm) / 60) <= 4 ? (scMasterBpm - scSrcBpm) / 60 : 0\n'
              '    property double scPhaseTarget: 0\n'
-             '    property double scPhaseAt: 0\n'
+             '    property double scDriftRate: 0\n'
+             '    property double scDriftEndAt: 0\n'
              '    property bool scPhasePrimed: false\n'
              '    property double phase: 0\n'
+             '    function scWrapPhase(v) {\n'
+             '        let x = v - Math.round(v)\n'
+             '        if (x <= -0.5) x += 1\n'
+             '        return x\n'
+             '    }\n'
              '    function scShadowPhaseVal() {\n'
              '        return typeof root !== "undefined" && root && root.scShadowHeadOf && typeof root.scShadowHeadOf(deckIndex).phase === "number" ? root.scShadowHeadOf(deckIndex).phase : 0\n'
              '    }\n'
-             '    function scSyncPhase(snap) {\n'
+             '    function scComputePhaseRate() {\n'
+             '        if (!scShadowPhase || !isActive) return 0\n'
+             '        const h = typeof root !== "undefined" && root && root.scShadowHeadOf ? root.scShadowHeadOf(deckIndex) : null\n'
+             '        if (!h || h.phaseRun === false) return 0\n'
+             '        const sb = Number(h.phaseBpm) || 0\n'
+             '        const mb = scMasterTempo && scMasterTempo.translator ? (Number(scMasterTempo.translator.unnormalized) || 0) : 0\n'
+             '        if (!(sb > 0) || !(mb > 0)) return 0\n'
+             '        const r = (mb - sb) / 60\n'
+             '        return Math.abs(r) <= 4 ? r : 0\n'
+             '    }\n'
+             '    function scStopPhaseAnims() {\n'
+             '        scPhaseAnim.stop()\n'
+             '        scPhaseWrapAnim.stop()\n'
+             '        scPhaseDriftAnim.stop()\n'
+             '        scDriftRate = 0\n'
+             '        scDriftEndAt = 0\n'
+             '    }\n'
+             '    function scStartDrift(cur, join, blendMs, rate) {\n'
+             '        const now = Date.now()\n'
+             '        scStopPhaseAnims()\n'
+             '        const absR = Math.abs(rate)\n'
+             '        const dir = rate > 0 ? 1 : -1\n'
+             '        const edge = dir > 0 ? 0.5 : -0.5\n'
+             '        if (blendMs > 0) {\n'
+             '            const dBlend = scWrapPhase(join - cur)\n'
+             '            if (Math.abs(join - cur) > 0.5 && Math.abs(dBlend) > 1e-6) {\n'
+             '                const bEdge = dBlend > 0 ? 0.5 : -0.5\n'
+             '                const d1 = Math.max(0, Math.min(blendMs, Math.round(blendMs * Math.abs(bEdge - cur) / Math.abs(dBlend))))\n'
+             '                scDriftBlend1.from = cur\n'
+             '                scDriftBlend1.to = bEdge\n'
+             '                scDriftBlend1.duration = d1\n'
+             '                scDriftBlendJump.value = -bEdge\n'
+             '                scDriftBlend2.from = -bEdge\n'
+             '                scDriftBlend2.to = join\n'
+             '                scDriftBlend2.duration = Math.max(0, blendMs - d1)\n'
+             '            } else {\n'
+             '                scDriftBlend1.from = cur\n'
+             '                scDriftBlend1.to = join\n'
+             '                scDriftBlend1.duration = blendMs\n'
+             '                scDriftBlendJump.value = join\n'
+             '                scDriftBlend2.from = join\n'
+             '                scDriftBlend2.to = join\n'
+             '                scDriftBlend2.duration = 0\n'
+             '            }\n'
+             '        } else {\n'
+             '            scDriftBlend1.from = join\n'
+             '            scDriftBlend1.to = join\n'
+             '            scDriftBlend1.duration = 0\n'
+             '            scDriftBlendJump.value = join\n'
+             '            scDriftBlend2.from = join\n'
+             '            scDriftBlend2.to = join\n'
+             '            scDriftBlend2.duration = 0\n'
+             '        }\n'
+             '        const leg1 = dir > 0 ? Math.max(0, 0.5 - join) : Math.max(0, join + 0.5)\n'
+             '        const leg1Ms = Math.max(0, Math.round(leg1 / absR * 1000))\n'
+             '        const periodMs = Math.max(250, Math.round(1000 / absR))\n'
+             '        const loops = Math.max(1, Math.min(8, Math.ceil(2500 / periodMs)))\n'
+             '        scDriftLeg1.from = join\n'
+             '        scDriftLeg1.to = edge\n'
+             '        scDriftLeg1.duration = leg1Ms\n'
+             '        scDriftWrapJump.value = -edge\n'
+             '        scDriftCycle.from = -edge\n'
+             '        scDriftCycle.to = edge\n'
+             '        scDriftCycle.duration = periodMs\n'
+             '        scDriftCycleJump.value = -edge\n'
+             '        scDriftLoop.loops = loops\n'
+             '        scDriftRate = rate\n'
+             '        scDriftEndAt = now + blendMs + leg1Ms + periodMs * loops\n'
+             '        scPhaseDriftAnim.start()\n'
+             '    }\n'
+             '    function scSyncPhase(mode) {\n'
              '        if (!visible || !scShadowPhase || !isActive) {\n'
-             '            scPhaseAnim.stop()\n'
-             '            scPhaseWrapAnim.stop()\n'
+             '            scStopPhaseAnims()\n'
              '            if (visible && scShadowPhase) phase = scShadowPhaseVal()\n'
              '            scPhasePrimed = false\n'
-             '            scPhaseAt = 0\n'
              '            return\n'
              '        }\n'
+             '        const snap = mode === "snap" || mode === true\n'
              '        const dst = snap ? scShadowPhaseVal() : scPhaseTarget\n'
-             '        if ((isAligned && dst === 0) || snap || !scPhasePrimed) {\n'
-             '            scPhaseAnim.stop()\n'
-             '            scPhaseWrapAnim.stop()\n'
-             '            phase = isAligned && dst === 0 ? 0 : dst\n'
+             '        const rate = scComputePhaseRate()\n'
+             '        const absR = Math.abs(rate)\n'
+             '        if (isAligned && dst === 0 && absR < 0.005) {\n'
+             '            scStopPhaseAnims()\n'
+             '            phase = 0\n'
              '            scPhasePrimed = true\n'
-             '            scPhaseAt = 0\n'
              '            return\n'
              '        }\n'
-             '        const now = Date.now()\n'
-             '        const dt = scPhaseAt > 0 ? now - scPhaseAt : 0\n'
-             '        scPhaseAt = now\n'
+             '        const ageMs = typeof root !== "undefined" && root && root.scShadowPhaseAgeOf ? (Number(root.scShadowPhaseAgeOf(deckIndex)) || 0) : 0\n'
+             '        if (snap || !scPhasePrimed) {\n'
+             '            scStopPhaseAnims()\n'
+             '            const p0 = absR >= 1e-4 ? scWrapPhase(dst + rate * (ageMs / 1000)) : dst\n'
+             '            phase = p0\n'
+             '            scPhasePrimed = true\n'
+             '            if (absR >= 1e-4) scStartDrift(p0, p0, 0, rate)\n'
+             '            return\n'
+             '        }\n'
              '        const cur = phase\n'
-             '        let d = dst - cur\n'
-             '        if (d > 0.5) d -= 1\n'
-             '        else if (d < -0.5) d += 1\n'
+             '        if (mode === "rate") {\n'
+             '            if (absR < 1e-4) {\n'
+             '                if (scPhaseDriftAnim.running) scStopPhaseAnims()\n'
+             '                return\n'
+             '            }\n'
+             '            if (scPhaseDriftAnim.running && Math.abs(rate - scDriftRate) < 0.0005 && (scDriftEndAt - Date.now()) > 1000) return\n'
+             '            scStartDrift(cur, cur, 0, rate)\n'
+             '            return\n'
+             '        }\n'
+             '        if (absR >= 1e-4) {\n'
+             '            const dstNow = scWrapPhase(dst + rate * (ageMs / 1000))\n'
+             '            const err = scWrapPhase(dstNow - cur)\n'
+             '            const deadband = Math.min(0.02, 0.011 + absR * 0.04)\n'
+             '            if (scPhaseDriftAnim.running && Math.abs(rate - scDriftRate) < 0.0005 && (scDriftEndAt - Date.now()) > 1000 && Math.abs(err) <= deadband) return\n'
+             '            const blendMs = Math.abs(err) >= 0.025 ? 80 : 120\n'
+             '            const join = scWrapPhase(dstNow + rate * (blendMs / 1000))\n'
+             '            scStartDrift(cur, join, blendMs, rate)\n'
+             '            return\n'
+             '        }\n'
+             '        const d = scWrapPhase(dst - cur)\n'
              '        if (Math.abs(d) < 1e-6) {\n'
-             '            scPhaseAnim.stop()\n'
-             '            scPhaseWrapAnim.stop()\n'
+             '            scStopPhaseAnims()\n'
              '            phase = dst\n'
              '            return\n'
              '        }\n'
-             '        const dur = dt > 0 && dt <= 800 ? Math.max(80, Math.min(720, dt + Math.min(80, Math.round(dt * 0.2)))) : 140\n'
-             '        scPhaseAnim.stop()\n'
-             '        scPhaseWrapAnim.stop()\n'
+             '        const dur = 100\n'
+             '        scStopPhaseAnims()\n'
              '        if (Math.abs(dst - cur) > 0.5) {\n'
              '            const edge = d > 0 ? 0.5 : -0.5\n'
-             '            const leg1 = Math.abs(edge - cur)\n'
-             '            const d1 = Math.max(0, Math.min(dur, Math.round(dur * leg1 / Math.abs(d))))\n'
+             '            const d1 = Math.max(0, Math.min(dur, Math.round(dur * Math.abs(edge - cur) / Math.abs(d))))\n'
              '            scWrap1.from = cur\n'
              '            scWrap1.to = edge\n'
              '            scWrap1.duration = d1\n'
@@ -10431,13 +10556,60 @@ def edits(dev: bool):
              '            easing.type: Easing.Linear\n'
              '        }\n'
              '    }\n'
-             '    onScPhaseTargetChanged: scSyncPhase(false)\n'
-             '    onScShadowPhaseChanged: scSyncPhase(true)\n'
-             '    onIsActiveChanged: scSyncPhase(true)\n'
-             '    onIsAlignedChanged: if (isAligned) scSyncPhase(true)\n'
-             '    onVisibleChanged: scSyncPhase(true)\n'
-             '    onDeckIndexChanged: scSyncPhase(true)\n'
-             '    Component.onCompleted: scSyncPhase(true)\n'
+             '    SequentialAnimation {\n'
+             '        id: scPhaseDriftAnim\n'
+             '        NumberAnimation {\n'
+             '            id: scDriftBlend1\n'
+             '            target: phaseMeter\n'
+             '            property: "phase"\n'
+             '            easing.type: Easing.Linear\n'
+             '        }\n'
+             '        PropertyAction {\n'
+             '            id: scDriftBlendJump\n'
+             '            target: phaseMeter\n'
+             '            property: "phase"\n'
+             '        }\n'
+             '        NumberAnimation {\n'
+             '            id: scDriftBlend2\n'
+             '            target: phaseMeter\n'
+             '            property: "phase"\n'
+             '            easing.type: Easing.Linear\n'
+             '        }\n'
+             '        NumberAnimation {\n'
+             '            id: scDriftLeg1\n'
+             '            target: phaseMeter\n'
+             '            property: "phase"\n'
+             '            easing.type: Easing.Linear\n'
+             '        }\n'
+             '        PropertyAction {\n'
+             '            id: scDriftWrapJump\n'
+             '            target: phaseMeter\n'
+             '            property: "phase"\n'
+             '        }\n'
+             '        SequentialAnimation {\n'
+             '            id: scDriftLoop\n'
+             '            loops: 1\n'
+             '            NumberAnimation {\n'
+             '                id: scDriftCycle\n'
+             '                target: phaseMeter\n'
+             '                property: "phase"\n'
+             '                easing.type: Easing.Linear\n'
+             '            }\n'
+             '            PropertyAction {\n'
+             '                id: scDriftCycleJump\n'
+             '                target: phaseMeter\n'
+             '                property: "phase"\n'
+             '            }\n'
+             '        }\n'
+             '    }\n'
+             '    onScPhaseTargetChanged: scSyncPhase("target")\n'
+             '    onScPhaseRateChanged: scSyncPhase("rate")\n'
+             '    onScShadowPhaseChanged: scSyncPhase("snap")\n'
+             '    onIsActiveChanged: scSyncPhase("snap")\n'
+             '    onIsAlignedChanged: if (isAligned && Math.abs(scComputePhaseRate()) < 0.005) scSyncPhase("snap")\n'
+             '    onVisibleChanged: scSyncPhase("snap")\n'
+             '    onDeckIndexChanged: scSyncPhase("snap")\n'
+             '    Component.onCompleted: scSyncPhase("snap")\n'
              '    Binding {\n'
              '        target: phaseMeter\n'
              '        when: visible && !scShadowPhase\n'
