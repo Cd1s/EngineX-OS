@@ -1,0 +1,3 @@
+#!/bin/sh
+# Survey the allowed build hosts and name the least busy one for a job kind. See `pick-host --help`.
+exec python3 "$(dirname "$0")/pickhost.py" "$@"
