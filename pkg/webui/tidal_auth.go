@@ -94,8 +94,149 @@ func syncDir(dir string) error {
 	return closeErr
 }
 
-// Caller holds authMu.
-func (g *tidalGateway) clearUncertainLocked() {
+// The in-flight marker, tidal-refresh-uncertain, lists the refresh grants whose outcome
+// is not settled, one SHA-256 digest per line. A grant is added before it is sent and is
+// removed only by the path that settles it: TIDAL answered for it (its rotated pair was
+// stored, or it was refused, or the store holds another login by now), or it is known
+// never to have left (a pre-connect failure, a marker that could not be made durable). A
+// device-code pairing settles them all: it starts a new login on Engine's side and ours.
+// No other path changes the marker, and no path imports a grant the marker names into the
+// store, restores it there or sends it (#336 S10).
+
+// readMarkerLocked returns the digests in the marker. A missing marker is empty. An
+// unreadable, empty or corrupt one is an error, and callers fail closed on it. Caller
+// holds authMu.
+func (g *tidalGateway) readMarkerLocked() ([]string, error) {
+	p := g.uncertainPath()
+	if p == "" {
+		return nil, errors.New("TIDAL state directory unavailable")
+	}
+	f, err := os.Open(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, 1<<20+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > 1<<20 {
+		return nil, errors.New("TIDAL refresh marker too large")
+	}
+	var set []string
+	for _, line := range strings.Split(string(b), "\n") {
+		if line = strings.TrimSpace(line); line == "" {
+			continue
+		}
+		if !isSHA256Hex(line) {
+			return nil, errors.New("corrupt TIDAL refresh marker")
+		}
+		set = append(set, line)
+	}
+	if len(set) == 0 {
+		return nil, errors.New("empty TIDAL refresh marker")
+	}
+	return set, nil
+}
+
+// writeMarkerLocked replaces the marker by set, durably (temp write + fsync + rename +
+// dir fsync), or removes it when set is empty. renamed reports that the marker on disk
+// was replaced even though err says the change may not be durable. Caller holds authMu.
+func (g *tidalGateway) writeMarkerLocked(set []string) (renamed bool, err error) {
+	p := g.uncertainPath()
+	if p == "" {
+		return false, errors.New("TIDAL state directory unavailable")
+	}
+	dir := filepath.Dir(p)
+	if len(set) == 0 {
+		if err := os.Remove(p); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return false, nil
+			}
+			return false, err
+		}
+		return true, syncDir(dir)
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return false, err
+	}
+	f, err := os.CreateTemp(dir, ".tidal-refresh-uncertain-*")
+	if err != nil {
+		return false, err
+	}
+	tmpName := f.Name()
+	defer os.Remove(tmpName)
+	if _, err = f.WriteString(strings.Join(set, "\n") + "\n"); err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := os.Rename(tmpName, p); err != nil {
+		return false, err
+	}
+	return true, syncDir(dir)
+}
+
+// markerNamesGrantLocked reports whether the marker names refreshToken. err is set when
+// the marker cannot be read; callers that would import or send the grant treat that as
+// named. Caller holds authMu.
+func (g *tidalGateway) markerNamesGrantLocked(refreshToken string) (bool, error) {
+	digest := refreshGrantDigest(refreshToken)
+	if digest == "" {
+		return false, nil
+	}
+	if g.uncertainGrant == digest {
+		return true, nil
+	}
+	set, err := g.readMarkerLocked()
+	if err != nil {
+		return false, err
+	}
+	for _, d := range set {
+		if d == digest {
+			g.uncertainGrant = digest
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// settleGrantLocked removes refreshToken's grant from the marker, and nothing else. It is
+// called only by a path that settled that grant. An unreadable marker stays as it is (it
+// keeps failing closed). Caller holds authMu.
+func (g *tidalGateway) settleGrantLocked(refreshToken string) {
+	digest := refreshGrantDigest(refreshToken)
+	if digest == "" {
+		return
+	}
+	if g.uncertainGrant == digest {
+		g.uncertainGrant = ""
+	}
+	set, err := g.readMarkerLocked()
+	if err != nil {
+		return
+	}
+	rest := set[:0:0]
+	for _, d := range set {
+		if d != digest {
+			rest = append(rest, d)
+		}
+	}
+	if len(rest) != len(set) {
+		_, _ = g.writeMarkerLocked(rest)
+	}
+}
+
+// settleAllGrantsLocked removes the marker: only a device-code pairing does this, because
+// it starts a new login on Engine's side and ours. Caller holds authMu.
+func (g *tidalGateway) settleAllGrantsLocked() {
 	g.uncertainGrant = ""
 	if p := g.uncertainPath(); p != "" {
 		if err := os.Remove(p); err == nil {
@@ -104,36 +245,16 @@ func (g *tidalGateway) clearUncertainLocked() {
 	}
 }
 
-// clearUncertainIfGrant removes the uncertain/in-flight marker only when it
-// still names refreshToken's credential generation.
+// clearUncertainIfGrant settles refreshToken's grant: TIDAL answered for it, or it never
+// left. Other grants in the marker stay.
 func (g *tidalGateway) clearUncertainIfGrant(refreshToken string) {
-	digest := refreshGrantDigest(refreshToken)
-	if digest == "" {
-		return
-	}
 	g.authMu.Lock()
 	defer g.authMu.Unlock()
-	if g.uncertainGrant == digest {
-		g.uncertainGrant = ""
-	}
-	p := g.uncertainPath()
-	if p == "" {
-		return
-	}
-	b, err := os.ReadFile(p)
-	if err != nil {
-		return
-	}
-	if strings.TrimSpace(string(b)) == digest {
-		if err := os.Remove(p); err == nil {
-			_ = syncDir(filepath.Dir(p))
-		}
-	}
+	g.settleGrantLocked(refreshToken)
 }
 
-// markRefreshUncertain durably persists (temp write + fsync + rename + dir fsync)
-// that this specific rotating refresh grant is in-flight or had an uncertain
-// outcome so subsequent requests (including after a mid-refresh crash or SIGKILL)
+// markRefreshUncertain durably adds this rotating refresh grant to the marker before it
+// is sent, so subsequent requests (including after a mid-refresh crash or SIGKILL)
 // suppress automatic resubmission without modifying tidal-auth.json. Callers must
 // fail closed and avoid sending the grant upstream when this returns an error.
 func (g *tidalGateway) markRefreshUncertain(refreshToken string) error {
@@ -154,31 +275,23 @@ func (g *tidalGateway) markRefreshUncertain(refreshToken string) error {
 		g.uncertainGrant = digest
 		return nil
 	}
-	dir := filepath.Dir(p)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(dir, ".tidal-refresh-uncertain-*")
+	set, err := g.readMarkerLocked()
 	if err != nil {
 		return err
 	}
-	tmpName := f.Name()
-	defer os.Remove(tmpName)
-	if _, err = f.WriteString(digest + "\n"); err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, p); err != nil {
-		return err
-	}
-	if err := syncDir(dir); err != nil {
-		if rmErr := os.Remove(p); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+	for _, d := range set {
+		if d == digest {
 			g.uncertainGrant = digest
+			return nil
+		}
+	}
+	renamed, err := g.writeMarkerLocked(append(set, digest))
+	if err != nil {
+		if renamed {
+			// Not durable, and the grant is not sent: it never left, so take it out again.
+			if _, rerr := g.writeMarkerLocked(set); rerr != nil {
+				g.uncertainGrant = digest
+			}
 		}
 		return err
 	}
@@ -186,47 +299,16 @@ func (g *tidalGateway) markRefreshUncertain(refreshToken string) error {
 	return nil
 }
 
+// isRefreshUncertain reports whether refreshToken must not be sent: the marker names it,
+// or the marker cannot be read (fail closed).
 func (g *tidalGateway) isRefreshUncertain(refreshToken string) bool {
-	want := refreshGrantDigest(refreshToken)
-	if want == "" {
+	if refreshGrantDigest(refreshToken) == "" {
 		return false
 	}
 	g.authMu.Lock()
 	defer g.authMu.Unlock()
-	if g.uncertainGrant == want {
-		return true
-	}
-	p := g.uncertainPath()
-	if p == "" {
-		return true
-	}
-	b, err := os.ReadFile(p)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			if g.uncertainGrant != "" && g.uncertainGrant != want {
-				g.uncertainGrant = ""
-			}
-			return false
-		}
-		// Unreadable or non-regular marker path: fail closed.
-		return true
-	}
-	disk := strings.TrimSpace(string(b))
-	if disk == want {
-		g.uncertainGrant = disk
-		return true
-	}
-	if isSHA256Hex(disk) {
-		// Active grant generation changed (e.g. external replacement with a fresh
-		// refresh token); drop the stale uncertain marker.
-		g.uncertainGrant = ""
-		if err := os.Remove(p); err == nil {
-			_ = syncDir(filepath.Dir(p))
-		}
-		return false
-	}
-	// Existing marker file is empty or corrupt: fail closed.
-	return true
+	named, err := g.markerNamesGrantLocked(refreshToken)
+	return named || err != nil
 }
 
 // Caller holds authMu. Reuse the cached snapshot while tidal-auth.json is
@@ -311,16 +393,14 @@ func (g *tidalGateway) hasRealAuth() bool {
 	return state == authStoreLoaded && (!isSyntheticTidalToken(a.RefreshToken) || !isSyntheticTidalToken(a.AccessToken))
 }
 
-// clearRealAuth removes the login that is stored now: an explicit logout.
+// clearRealAuth removes the login that is stored now: an explicit logout. It settles no
+// grant, so the marker stays as it is.
 func (g *tidalGateway) clearRealAuth() error {
 	g.authMu.Lock()
 	defer g.authMu.Unlock()
 	gen := g.openAuthGenerationLocked()
 	defer gen.close()
-	removed, err := g.removeAuthGenerationLocked(gen)
-	if err == nil && !removed && gen.state == authStoreMissing {
-		g.clearUncertainLocked()
-	}
+	_, err := g.removeAuthGenerationLocked(gen)
 	return err
 }
 
@@ -350,9 +430,9 @@ func (g *tidalGateway) clearAuthWithoutRefreshGrant() bool {
 	return errors.Is(err, os.ErrNotExist)
 }
 
-// removeAuthGenerationLocked removes gen, and the in-flight marker with it. It reports
-// false and removes nothing when the store is empty or holds another generation by now.
-// Caller holds authMu.
+// removeAuthGenerationLocked removes gen. It reports false and removes nothing when the
+// store is empty or holds another generation by now. The marker is not touched: only a
+// caller that settled a grant takes it out. Caller holds authMu.
 func (g *tidalGateway) removeAuthGenerationLocked(gen authGeneration) (bool, error) {
 	if gen.state == authStoreMissing {
 		g.authCache = tidalAuth{}
@@ -367,7 +447,6 @@ func (g *tidalGateway) removeAuthGenerationLocked(gen authGeneration) (bool, err
 	g.authCache = tidalAuth{}
 	g.authInfo = nil
 	g.authLoaded = true
-	g.clearUncertainLocked()
 	return true, nil
 }
 
@@ -400,6 +479,8 @@ func (g *tidalGateway) clearRealAuthIfRefresh(refresh string) (bool, error) {
 		// Another login took its place between the read and the removal.
 		return false, errTidalGrantNotCurrent
 	}
+	// TIDAL refused this grant and its login is gone: the grant is settled.
+	g.settleGrantLocked(refresh)
 	if _, err := os.Lstat(g.authPath()); err == nil {
 		// A login was installed while the refused one was being removed. The refused
 		// one is gone, but a 401 now would log Engine out of the new one.
@@ -408,20 +489,33 @@ func (g *tidalGateway) clearRealAuthIfRefresh(refresh string) (bool, error) {
 	return true, nil
 }
 
+// saveRealAuth stores a new login, the pair of a device-code pairing. The pairing starts a
+// new login on Engine's side and ours, so it settles every grant in the marker.
 func (g *tidalGateway) saveRealAuth(in tidalAuth) error {
-	return g.updateRealAuth(in, false)
+	g.authMu.Lock()
+	defer g.authMu.Unlock()
+	if err := g.updateRealAuthLocked(in, false, nil); err != nil {
+		return err
+	}
+	g.settleAllGrantsLocked()
+	return nil
 }
 
 // saveRotatedAuth stores the pair TIDAL issued for the refresh grant origRefresh. It
 // stores it only over the generation that still holds that grant. When the store holds
 // another login by now, is empty or cannot be read, the pair belongs to a login that is
 // no longer the stored one: nothing is written and errTidalGrantNotCurrent is returned.
+// Once the pair is stored, origRefresh is settled; no other grant in the marker is.
 func (g *tidalGateway) saveRotatedAuth(origRefresh string, in tidalAuth) error {
 	g.authMu.Lock()
 	defer g.authMu.Unlock()
-	return g.updateRealAuthLocked(in, false, func(gen authGeneration) bool {
+	if err := g.updateRealAuthLocked(in, false, func(gen authGeneration) bool {
 		return gen.state == authStoreLoaded && gen.auth.RefreshToken == origRefresh
-	})
+	}); err != nil {
+		return err
+	}
+	g.settleGrantLocked(origRefresh)
+	return nil
 }
 
 // Captured Engine requests may fill missing credentials, but cannot overwrite a
@@ -481,6 +575,12 @@ func (g *tidalGateway) updateAuthGenerationLocked(in tidalAuth, fillOnly bool, c
 		if a.ClientID != "" {
 			in.ClientID = ""
 		}
+		if !isSyntheticTidalToken(in.RefreshToken) {
+			// A grant the marker names is never taken in from Engine's request.
+			if named, mErr := g.markerNamesGrantLocked(in.RefreshToken); named || mErr != nil {
+				in.RefreshToken = ""
+			}
+		}
 		if isSyntheticTidalToken(in.AccessToken) && isSyntheticTidalToken(in.RefreshToken) && in.ClientID == "" {
 			return true, nil
 		}
@@ -525,10 +625,6 @@ func (g *tidalGateway) updateAuthGenerationLocked(in tidalAuth, fillOnly bool, c
 	}
 	if err != nil {
 		return true, err
-	}
-	if !fillOnly {
-		// Explicit save (successful rotation or re-pairing) starts a clean grant generation.
-		g.clearUncertainLocked()
 	}
 	return true, nil
 }
@@ -926,7 +1022,7 @@ func (g *tidalGateway) refreshRealAuth(ctx context.Context, failedAccessToken st
 				}
 				return tidalAuth{}, fmt.Errorf("no TIDAL access token: %w", errTidalTransient)
 			}
-			// Confirmed safe outcome: saveRealAuth persisted the new pair and cleared the marker.
+			// Confirmed safe outcome: saveRotatedAuth stored the new pair and settled its grant.
 			return a, nil
 		}
 		// Once a rotating refresh_token request reaches upstream, never replay it
@@ -1018,6 +1114,12 @@ func (g *tidalGateway) seedFromStreamingAccounts() {
 	if !isSyntheticTidalToken(a.AccessToken) || !isSyntheticTidalToken(a.RefreshToken) {
 		g.authMu.Lock()
 		defer g.authMu.Unlock()
+		if named, mErr := g.markerNamesGrantLocked(a.RefreshToken); named || mErr != nil {
+			// Engine's account holds a grant whose outcome is not settled (TIDAL may have
+			// refused or rotated it before a crash): it is never imported. The marker
+			// stays; the seed settles nothing.
+			return
+		}
 		// The seed goes only into a store that is still empty when it is written.
 		err := g.updateRealAuthLocked(a, false, func(gen authGeneration) bool { return gen.state == authStoreMissing })
 		if err != nil && !errors.Is(err, errTidalGrantNotCurrent) {

@@ -70,6 +70,20 @@ func (g *tidalGateway) recoverRetiredAuthLocked() error {
 		}
 		return err
 	}
+	if b, err := os.ReadFile(retired); err == nil {
+		var a tidalAuth
+		if json.Unmarshal(b, &a) == nil && !isSyntheticTidalToken(a.RefreshToken) {
+			if named, mErr := g.markerNamesGrantLocked(a.RefreshToken); named && mErr == nil {
+				// Its grant's outcome is not settled (TIDAL may have refused or rotated
+				// it before the crash): it is never restored. The marker stays.
+				if err := os.Remove(retired); err != nil {
+					return err
+				}
+				_ = syncDir(filepath.Dir(p))
+				return nil
+			}
+		}
+	}
 	return putBackAuth(retired, p)
 }
 

@@ -822,7 +822,7 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 							// 200 OK without usable tokens: keep the pre-request marker.
 							return errTidalTransient
 						}
-						// Confirmed safe outcome: saveRealAuth persisted the new pair and cleared the marker.
+						// Confirmed safe outcome: saveRotatedAuth stored the new pair and settled its grant.
 						return nil
 					}
 					// For rotating refresh_token grants, only a confirmed invalid_grant
