@@ -102,6 +102,10 @@ type deckState struct {
 	// shadow meter draws it instead of its copy's, which jumps as the copy follows.
 	// Pointer so an aligned sender (0) still sends "phase":0 while an older sender omits it.
 	Phase *float64 `json:"phase,omitempty"`
+	// PhaseAgeMS is milliseconds elapsed since the sender sampled Phase (0 when
+	// unknown/fresh), carried through ownForPeer -> takePeer -> shadowLegacy so
+	// the receiver's tempo-rate phase extrapolation removes pipeline lag.
+	PhaseAgeMS int64 `json:"phaseAgeMs,omitempty"`
 	// Loop, KeyOffset, Stems and Slip are what the source's header and overview show
 	// beside the track: an active loop, the key shift in semitones, the Stems icon,
 	// and the slip timeline's position in samples while slip is active (0: it is
@@ -215,6 +219,7 @@ type peerDeck struct {
 	// from until the next bump. Updates on this line do not bump (see takePeer).
 	anchorPos float64
 	anchorAt  time.Time
+	phaseAt   time.Time // monotonic receipt-clock timestamp when deckState.Phase was sampled on sender
 	// skew is how far the deck runs off its pitch on this machine's clock, as a
 	// fraction: the peer's audio clock against our system clock (-165 ppm on two
 	// SC5000) and its pitch, which is rounded to 0.01 %. Measured from ref, the
@@ -1085,6 +1090,12 @@ func (sh *shadowState) ownForPeer(now time.Time) []deckState {
 					d.Beat = wrapBarBeat(d.Beat + float64(dtMS)/1000.0*tempo/60.0)
 				}
 			}
+			if d.Phase != nil && d.At > 0 {
+				until := min(now.UnixMilli(), sh.ownAt.UnixMilli()+2000)
+				if age := until - d.At; age > 0 {
+					d.PhaseAgeMS = min(int64(2000), age)
+				}
+			}
 			d.At, d.Sent = 0, now.UnixMilli()
 			d.Model = sh.model
 			out = append(out, d)
@@ -1799,8 +1810,15 @@ func (sh *shadowState) takePeer(ip string, decks []deckState, now time.Time) {
 		if d.Playing && !d.Stale && !d.Scratch {
 			d.PositionMS += (late + halfRTT) * (1 + d.Pitch/100)
 		}
-		d.Sent, d.Rate = 0, 0
-		p := peerDeck{deckState: d, ip: ip, at: now, anchorPos: d.PositionMS, anchorAt: now}
+		rawPhaseAge := d.PhaseAgeMS
+		var phaseAt time.Time
+		if d.Phase != nil {
+			sampleAge := time.Duration(max(int64(0), min(int64(2000), rawPhaseAge))) * time.Millisecond
+			netAge := time.Duration(max(0.0, late+halfRTT)) * time.Millisecond
+			phaseAt = now.Add(-(sampleAge + netAge))
+		}
+		d.Sent, d.Rate, d.PhaseAgeMS = 0, 0, 0
+		p := peerDeck{deckState: d, ip: ip, at: now, anchorPos: d.PositionMS, anchorAt: now, phaseAt: phaseAt}
 		old, ok := sh.peerDecks[slot]
 		if ok = ok && (old.ip == ip || old.Link != "" && old.Link == d.Link); ok {
 			p.skew = old.skew
@@ -1810,6 +1828,9 @@ func (sh *shadowState) takePeer(ip string, decks []deckState, now time.Time) {
 		}
 		if ok && samePeerPictureWithDrift(old, d, now, driftMS) {
 			p.anchorPos, p.anchorAt, p.refPos, p.refAt = old.anchorPos, old.anchorAt, old.refPos, old.refAt
+			if d.Phase != nil && rawPhaseAge == 0 && !old.phaseAt.IsZero() {
+				p.phaseAt = old.phaseAt
+			}
 			// The line's own slope, once it is long enough to tell: anchored anew
 			// with the new speed, which reaches the QML as a few ms to steer over.
 			if d.Playing && !d.Scratch && late <= shadowSkewLateMS {
@@ -3397,6 +3418,9 @@ func (s *Server) shadowLegacy(role string, now time.Time, all bool, lines ...[]i
 			// never walking backward when composed in the same ms as receipt.
 			carry := max(time.Duration(0), now.Sub(p.at)-time.Duration(now.Nanosecond())%time.Millisecond)
 			d.PositionMS, d.Rate = p.carried(carry)
+		}
+		if d.Phase != nil && !p.phaseAt.IsZero() {
+			d.PhaseAgeMS = max(int64(0), min(int64(2000), now.Sub(p.phaseAt).Milliseconds()))
 		}
 		d.Progress, d.Error = 0, "" // ours to say, not the peer's
 		// A file of this player's own for a track the peer loaded from this player's
