@@ -110,14 +110,16 @@ def check_panel(tmp):
             if expr.hasError():
                 raise RuntimeError(expr.error().toString())
             return result
-        def wait_for(code):
+        def wait_until(condition, diagnostic):
             deadline = time.monotonic() + 8
             while time.monotonic() < deadline:
                 app.processEvents()
-                if js(code):
+                if condition():
                     return
                 time.sleep(.015)
-            raise RuntimeError("Timeout: " + code + " / " + str(js("JSON.stringify([root.message,root.actionError,root.state.maestro])")))
+            raise RuntimeError("Timeout: " + diagnostic())
+        def wait_for(code):
+            wait_until(lambda: js(code), lambda: code + " / " + str(js("JSON.stringify([root.message,root.actionError,root.state.maestro])")))
         wait_for("root.helperOnline && root.state.maestro.valid")
         assert js("maestroPane.visible && !root.showTools")
         js("maestroPane.toolsRequested()")
@@ -157,17 +159,23 @@ def check_panel(tmp):
             badges = view.rootObject().findChild(QQuickItem, "assignmentBadges")
             actions = view.rootObject().findChild(QQuickItem, "assignmentActions")
             title = view.rootObject().findChild(QQuickItem, "assignmentTitle")
-            app.processEvents()
-            assert badges.isVisible() and badges.height() > 0
-            assert title.y() + title.height() < badges.y()
-            assert badges.y() + badges.height() <= actions.y()
+            wait_until(
+                lambda: badges.isVisible() and badges.height() > 0
+                and title.y() + title.height() < badges.y()
+                and badges.y() + badges.height() <= actions.y(),
+                lambda: "assignment layout (y, height): "
+                + str([(item.y(), item.height()) for item in (title, badges, actions)]),
+            )
             js("maestroPane.screen = 0")
-            app.processEvents()
             show = view.rootObject().findChild(QQuickItem, "showControl")
             details = view.rootObject().findChild(QQuickItem, "showDetails")
             footer = view.rootObject().findChild(QQuickItem, "showActions")
-            assert details.width() >= show.width() - 24
-            assert footer.width() == show.width()
+            wait_until(
+                lambda: show.isVisible() and show.width() > 0
+                and details.width() >= show.width() - 24
+                and footer.width() == show.width(),
+                lambda: "show control widths: " + str([item.width() for item in (show, details, footer)]),
+            )
             for index, screen in enumerate(("show-control", "deck-mix", "tags", "brightness")):
                 js("maestroPane.screen = %d" % index)
                 app.processEvents()
