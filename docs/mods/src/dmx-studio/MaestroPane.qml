@@ -744,6 +744,13 @@ Rectangle {
                         ColumnLayout {
                             width: outputForm.availableWidth
                             spacing: desk.gap
+                            Label {
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                color: desk.soft
+                                text: "Connect the player and Maestro to the same wired network. "
+                                    + "Connect the mixer’s stereo line output to Maestro’s audio input."
+                            }
                             GridLayout {
                                 columns: 4; Layout.fillWidth: true; columnSpacing: 16; rowSpacing: 8
                                 Label { Layout.preferredWidth: 138; color: desk.foreground; text: "Maestro IPv4" }
@@ -813,6 +820,13 @@ Rectangle {
                                 Layout.fillWidth: true; wrapMode: Text.Wrap; color: desk.soft
                                 text: "MCP reads the show list and playback status. OSC sends lighting commands. "
                                     + "Lead time compensates for Maestro’s response delay."
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                color: desk.soft
+                                text: "For mixer faders, connect the mixer’s MIDI OUT through a USB-MIDI interface "
+                                    + "to this player and select it under MIDI Input. Leave MIDI Input off to follow the deck clock."
                             }
                             Label { color: desk.soft; text: desk.midi.error || desk.midi.last || "Move each assigned channel fader after setup."; Layout.fillWidth: true; elide: Text.ElideRight }
                         }

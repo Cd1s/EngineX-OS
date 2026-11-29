@@ -3,6 +3,17 @@ on:
   push:
     branches: [feat/maestro-dmx-studio]
     paths-ignore: ["docs/site/**", "docs/assets/screenshots/**"]
+  pull_request:
+    paths:
+      - .github/workflows/maestro-mod.yml
+      - docs/mods/src/dmx-studio/**
+      - docs/mods/src/helper/**
+      - docs/mods/src/modkit/**
+      - pkg/webui/lighting_tag*.go
+      - pkg/webui/shadow.go
+      - tools/az01-packer/test_ui_mod.py
+      - tools/mods/**
+      - tools/ui-mod/build_packs.py
   workflow_dispatch:
 permissions:
   contents: read
@@ -20,18 +31,20 @@ jobs:
       - name: Build the standalone mod for both deck architectures
         run: |
           python3 - <<'PY'
-          import sys, tempfile
+          import json, os, sys, tempfile
           from pathlib import Path
           sys.path.insert(0, "tools/mods")
           import build_official_mods as b
           mod = next(m for m in b.MODS if m["id"] == "dmx-studio")
           with tempfile.TemporaryDirectory() as tmp:
               files = b.package_files(mod, b.build_helpers(Path(tmp)))
-          manifest = __import__("json").loads(files["mod.json"])
+          manifest = json.loads(files["mod.json"])
           # A numeric version that grows with every build: the deck upgrades a mod in place
           # (keeping its settings) only when the new version is numerically newer.
-          version = "1.3.0." + __import__("os").environ.get("GITHUB_RUN_NUMBER", "0")
-          manifest.update(version=version, official=False, author="syntrociety / EngineX DMX Studio contributors", homepage="https://github.com/syntrociety/EngineX-OS", description="Automatic tag-based MaestroDMX OSC shows, deck clock and Xone MIDI faders.")
+          version = "1.3.0." + os.environ.get("GITHUB_RUN_NUMBER", "0")
+          manifest.update(version=version, official=False,
+                          homepage=os.environ["GITHUB_SERVER_URL"] + "/" + os.environ["GITHUB_REPOSITORY"],
+                          description="Automatic tag-based MaestroDMX OSC shows, deck clock and Xone MIDI faders.")
           files["mod.json"] = b.json_bytes(manifest)
           b.validate(files)
           Path("dmx-studio-maestro.tar.gz").write_bytes(b.archive(files))

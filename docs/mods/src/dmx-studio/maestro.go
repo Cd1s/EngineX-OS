@@ -34,7 +34,7 @@ type maestroSettings struct {
 	AutoStart bool              `json:"autoStart"` // arm OSC when the helper starts
 }
 
-// The Zenith package enables this default at link time. A saved setting takes precedence.
+// Builds can enable this default at link time. A saved setting takes precedence.
 var defaultMaestroAutoStart = "off"
 
 const maestroRetryDelay = 2 * time.Second

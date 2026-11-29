@@ -40,6 +40,8 @@ All 16 models use unified `*-Update.img` packages. First-generation units instal
 - **Views, Waveforms & 4 Languages**: `Layout → ENGINEX VIEW PRESET → Linked View` switches standalone players between `Stock`, `Paired Player`, and `4 Decks` (`Stock` and `4 Decks` on 4-deck consoles), with five saved views (`View 1`–`View 5`), `UI Scale`, `Cue Countdown`, `Denon` / `RGB` / `3-Band` waveforms (`Profile → Display → Waveform Style`), and live switching between English, 简体中文, 繁體中文, and Español (`Settings → Device → Language`).
 - **Audio, Console FX & Web Console**: includes `Master Soft Clipper`, `Auto-Gain`, `Hi-Fi Output` on Gen-1 players (`Profile → Playback → Hi-Fi Output`), `Fader Echo`, `PRIME 4` `(PX)` hardware effects, channel `FILTER` knob effects (`Profile → Playback → Color FX Style`), `PX Delay Time Mode`, `Smart Sync` in the Control Center, 1 Gbps Ethernet, and the `:8080` web console for file uploads, track relocation, WAV `Live Stream`, and Mod Hub.
 
+The optional MaestroDMX integration in DMX Studio follows tagged tracks over OSC. See [MaestroDMX setup](docs/mods/src/dmx-studio/README.md#maestrodmx-setup) for audio, Ethernet, DMX and optional Xone:96 MIDI wiring.
+
 ---
 
 ## What's New in 5.3.0.5

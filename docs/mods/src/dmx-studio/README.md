@@ -138,18 +138,52 @@ remain **unverified on real lighting / MIDI hardware**. Do not infer full
 hardware validation from manifest validation, unit tests, or registry model
 targeting.
 
-## MaestroDMX (fork)
+## MaestroDMX setup
 
-Enable DMX Studio in the player's web console. With this fork's UI pack,
-swipe down on the player and open **Control Center → MaestroDMX**.
-In **MaestroDMX → Output & MIDI** set the
-controller's wired IPv4 address, UDP port (default 7672) and phrase length.
-In **Tags & Shows** map a comment marker such as `[licht:peak]` to a **unique
-saved show name**. **Show Control → Enable OSC** arms the output for this
-session. In **Output & MIDI**, **Start OSC automatically** arms the output when
-the helper starts with a saved Maestro IPv4 address. It defaults to on in the
-Zenith package. **Stop OSC** pauses OSC for the current session. Clear the
-startup setting and save it to keep OSC off after restarting. A fresh,
+### Connect the equipment
+
+| Signal | Connection |
+| --- | --- |
+| Deck audio | Connect the players' audio outputs to the mixer's line inputs. |
+| Programme audio | Connect a stereo line output from the mixer, such as REC OUT, to MaestroDMX's RCA audio input. |
+| Network control | Connect the players and MaestroDMX to the same Ethernet switch or wired LAN. The devices need to be reachable on that network. |
+| Lighting | Power MaestroDMX via its USB-C power input. Connect its DMX OUT to the fixture chain, or configure Art-Net in the active Maestro Stage. |
+| Optional mixer MIDI | Connect the Xone:96 MIDI OUT through a USB-MIDI interface or router to a USB-A port on the sending player. See the fader mapping below. |
+| Optional manual lighting control | Connect a USB MIDI controller to MaestroDMX's MIDI-capable USB-A port. Its buttons control Maestro directly. |
+
+Choose one player to send Maestro OSC. For two-player tag following, both
+players need the matching EngineX clock gateway. Use paired/shadow mode so the
+sender can see its peer. The sender also needs the matching UI pack for the
+Control Center tab. A computer or phone can open the web console for setup.
+The players and Maestro handle the show during the set.
+
+### Configure and verify
+
+1. Configure the fixture patch and load a test show on MaestroDMX.
+2. Enable **DMX Studio** in the sending player's web console. Swipe down on
+   that player and open **Control Center → MaestroDMX → Output & MIDI**.
+3. Enter MaestroDMX's wired IPv4 address. Keep **UDP Port** at `7672` and
+   **MCP Port** at `8888` unless you changed them on Maestro. Select your phrase
+   length and save. Check for **Maestro connected**, which confirms MCP can
+   read the controller. Set MCP Port to `0` if you want OSC control without readback.
+4. In **Tags & Shows**, map a track comment tag such as `[licht:peak]` to a
+   unique saved Maestro show. Export the tagged track to Engine DJ media.
+   Leave **MIDI Input** off to follow the deck clock, or configure the Xone
+   mapping below and move each assigned fader once.
+5. In **Show Control**, select **Enable OSC** and play the tagged track.
+   Check **Deck Mix** for the tag and followed deck, then check **Show Control**
+   for Maestro's playing show or cue after the next phrase boundary.
+   Use **Stop OSC** before editing settings or taking manual control.
+
+See [MaestroDMX's quick start](https://maestrodmx.freshdesk.com/support/solutions/articles/153000189671-quick-start-guide)
+for audio input and fixture patching.
+
+### Show switching and feedback
+
+**Start OSC automatically** in **Output & MIDI** arms OSC when the helper
+starts with a saved Maestro IPv4 address. It is off by default in the standard
+build. **Stop OSC** pauses OSC for the current session. Clear the startup
+setting and save it to keep OSC off after restarting. A fresh,
 unambiguous playing deck supplies the clock. Held deck CUE,
 ambiguous leaders and missing metadata suppress changes. The worker sends
 `/show/name ,s` followed by `/show/play` on a future phrase boundary, ahead of
@@ -197,9 +231,15 @@ Paired/shadow mode is needed to expose the second player. A missing or
 conflicting light tag keeps the last show. Use one local and one peer playback
 layer for two-channel fader tracking.
 
-Optional Xone:96 input: connect MIDI OUT to a CME H4MIDI WC DIN input, route that
-input to the CME USB-C device port and connect it to the sender's USB-A host.
-Select its Linux raw MIDI input on the panel. Default MIDI channel is 16.
+### Map the mixer faders
+
+With a CME H4MIDI WC, connect the Xone:96 MIDI OUT to a CME DIN input. In
+HxMIDI Tools route that input to a USB-C output, then connect the CME USB-C
+device port to the sender's USB-A host with a data cable. If the CME already
+uses USB-C for power, route its DIN input to a DIN output and connect that
+output to the MIDI IN plug of a separate USB-MIDI interface on the sender.
+In **Output & MIDI**, select the detected **MIDI Input** and the Xone's
+MIDI channel (the DMX Studio default is 16).
 Assign channel faders (CC 0–3) to the local and peer player. Leave crossfader
 on bypass when the channels go directly to the mix. For X/Y assignments, select
 the matching orientation and CC (normally 5).
