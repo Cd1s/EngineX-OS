@@ -164,7 +164,12 @@ func Guardian(args []string, out, errOut io.Writer) int {
 	}
 	results := []guardianResult{}
 	code := 0
+	// A heal (every mode but --status, --normalize-reserve and the standalone MP3 fix) logs
+	// exactly one line of its own, see healLog.
+	healMode := !*status && !*reserve && (!*fixGrids || *dataOnly)
 	for _, m := range mounts {
+		mountStart := time.Now()
+		hl := healLog{mount: m, dataOnly: *dataOnly, budget: *deadline, mp3Why: "the heal did not run"}
 		var r dbhealer.Report
 		var mp3Report *enginedb.MP3GridReport
 		var err error
@@ -180,12 +185,18 @@ func Guardian(args []string, out, errOut io.Writer) int {
 		}
 		runMP3Fix := func(budget time.Duration, mountOnly bool) {
 			if budget < 0 {
+				hl.mp3Why = "the mount budget ended"
 				return
 			}
+			began := time.Now()
 			mr, ferr := enginedb.FixMP3Grids(hold, m, enginedb.MP3GridOptions{
 				Budget: mp3GridBudget(budget, mountOnly),
 			})
 			mp3Report = &mr
+			hl.mp3, hl.mp3Err, hl.mp3Took = &mr, ferr, time.Since(began)
+			if healMode {
+				return // the heal's one line says it
+			}
 			if ferr != nil {
 				fmt.Fprintln(errOut, "engine-guardian: mp3 grid fix:", ferr)
 			} else if mr.Corrected > 0 || mr.Skipped > 0 {
@@ -221,14 +232,12 @@ func Guardian(args []string, out, errOut io.Writer) int {
 				r.Mount, r.CheckedAt, err = m, time.Now().UTC(), enginedb.ErrLibraryInUse
 				break
 			}
-			if n, perr := enginedb.ApplyPending(hold, m); perr != nil {
-				if errors.Is(perr, enginedb.ErrLibraryInUse) {
-					r.Mount, r.CheckedAt, err = m, time.Now().UTC(), perr
-					break
-				}
-				fmt.Fprintln(errOut, "engine-guardian: queued library edits not applied:", perr)
-			} else if n > 0 {
-				fmt.Fprintf(errOut, "engine-guardian: applied %d queued library edits\n", n)
+			queuedStart := time.Now()
+			n, perr := enginedb.ApplyPending(hold, m)
+			hl.queuedRan, hl.queued, hl.queuedErr, hl.queuedTook = true, n, perr, time.Since(queuedStart)
+			if errors.Is(perr, enginedb.ErrLibraryInUse) {
+				r.Mount, r.CheckedAt, err = m, time.Now().UTC(), perr
+				break
 			}
 			mountCtx := hold
 			cancelMount := func() {}
@@ -253,10 +262,17 @@ func Guardian(args []string, out, errOut io.Writer) int {
 				r, err = dbhealer.HealMountWithOptions(hold, m, opts)
 			}
 			cancelMount()
-			if err == nil && !budgetExpired {
+			switch {
+			case err != nil:
+				hl.mp3Why = "the heal failed"
+			case budgetExpired:
+				hl.mp3Why = "the mount budget ended"
+			default:
 				remaining := guardianRemaining(commandStart, *deadline)
 				if *deadline == 0 || remaining >= 500*time.Millisecond {
 					runMP3Fix(remaining, *dataOnly)
+				} else {
+					hl.mp3Why = "less than 500ms of the budget left"
 				}
 			}
 		}
@@ -272,6 +288,10 @@ func Guardian(args []string, out, errOut io.Writer) int {
 		}
 		results = append(results, res)
 		release()
+		if healMode {
+			hl.report, hl.err, hl.took = r, err, time.Since(mountStart)
+			fmt.Fprintln(errOut, hl.line())
+		}
 	}
 	if err := json.NewEncoder(out).Encode(results); err != nil {
 		fmt.Fprintln(errOut, err)
