@@ -157,7 +157,8 @@ func TestMaestroDimGroupScalesAndRestores(t *testing.T) {
 	if g := group(m, 3); g.Fixtures != 0 || g.Skipped != 1 {
 		t.Fatalf("laser = %#v (want no brightness channel)", g)
 	}
-	if err := m.action("maestroDim", map[string]any{"zone": 2.0, "percent": 70.0}, state); err != nil {
+	// The panel's requests arrive as json.Number, like every helper request.
+	if err := m.action("maestroDim", map[string]any{"zone": json.Number("2"), "percent": json.Number("70")}, state); err != nil {
 		t.Fatal(err)
 	}
 	if v := stage.value("par1", 0); v != 179.0 {

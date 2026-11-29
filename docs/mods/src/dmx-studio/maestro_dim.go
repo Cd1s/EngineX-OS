@@ -299,7 +299,7 @@ func (m *maestro) dimAction(action string, req map[string]any) error {
 	}
 	percent := 0
 	if action != "maestroDimRead" {
-		p, ok := req["percent"].(float64)
+		p, ok := modkit.Float(req["percent"])
 		if !ok || p != math.Trunc(p) || p < 5 || p > 100 {
 			return modkit.Bad("Helderheid moet tussen 5 en 100 %% liggen")
 		}
@@ -329,7 +329,7 @@ func (m *maestro) dimAction(action string, req map[string]any) error {
 	defer c.close()
 	err := c.open(ctx)
 	if err == nil && action == "maestroDim" {
-		zone, ok := req["zone"].(float64)
+		zone, ok := modkit.Float(req["zone"])
 		if !ok || zone != math.Trunc(zone) || zone < 1 {
 			return modkit.Bad("Kies een groep")
 		}
