@@ -8,18 +8,22 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 BUILD_PACKS = ROOT / "tools/ui-mod/build_packs.py"
 
+sys.path.insert(0, str(ROOT / "tools/az01-packer"))
+import legacy_names as legacy
+
 SPEC = importlib.util.spec_from_file_location("ui_mod_build_packs_loops", BUILD_PACKS)
 bp = importlib.util.module_from_spec(SPEC)
 assert SPEC.loader is not None
 SPEC.loader.exec_module(bp)
 
-LAB_QRC_530 = Path("/root/build/sc5000-lab/5.3.0/qrc")
+LAB_QRC_530 = Path(legacy.LAB) / "5.3.0/qrc"
 
 STOCK_WAVEFORM_QML = """import QtQuick 2.0
 import StateMap 1.0

@@ -88,7 +88,7 @@ for(const name of names) {
 
     def test_pr294_notes_keep_content_without_new_tone(self):
         content = (REPO / "docs/site/content.js").read_text()
-        for marker in ("新增：Apple Music", "Web console → Music → **Spotify audio source**"):
+        for marker in ("Spotify 暂停原生音频，保留登录浏览并匹配其他已登录服务", "Web console → Music → **Spotify audio source**"):
             lines = [line for line in content.splitlines() if marker in line]
             self.assertEqual(len(lines), 1)
             self.assertNotIn('tone: "new"', lines[0])
