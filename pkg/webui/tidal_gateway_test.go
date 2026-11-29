@@ -1139,10 +1139,12 @@ func TestTidalRealLoginSurvivesScopeSwitch(t *testing.T) {
 					t.Error("upstream did not receive saved real refresh token")
 				}
 				refreshes.Add(1)
+				io.WriteString(w, `{"access_token":"rotated-access","refresh_token":"rotated-refresh"}`)
+				return
 			}
 			io.WriteString(w, `{"access_token":"test-real-access","refresh_token":"test-real-refresh","expires_in":3600,"user":{"userId":42,"countryCode":"DE"}}`)
 		case "/v1/sessions":
-			if r.Header.Get("Authorization") != "Bearer test-real-access" {
+			if r.Header.Get("Authorization") != "Bearer rotated-access" {
 				t.Error("upstream did not receive saved access token")
 			}
 			io.WriteString(w, `{"userId":42,"countryCode":"DE"}`)
@@ -1196,15 +1198,18 @@ func TestTidalRealLoginSurvivesScopeSwitch(t *testing.T) {
 		t.Error("Spotify needs the local token")
 	}
 	// Reconstruct the gateway, as after a reboot; real auth must survive on disk.
+	srv.Close()
+	s.Close()
 	s2 := New(s.cfg, nil)
-	srv2 := httptest.NewServer(s2)
-	defer srv2.Close()
+	defer s2.Close()
+	srv = httptest.NewServer(s2)
+	defer srv.Close()
 	uiPost(t, srv.URL, "scope=tidal")
 	post("/au//oauth2/token", "grant_type=refresh_token&refresh_token=enginex-refresh")
 	if refreshes.Load() != 1 {
 		t.Error("saved real refresh token was not used")
 	}
-	r, _ := http.NewRequest("GET", srv2.URL+"/v1/sessions", nil)
+	r, _ := http.NewRequest("GET", srv.URL+"/v1/sessions", nil)
 	r.Header.Set("Authorization", "Bearer enginex")
 	resp, err := http.DefaultClient.Do(r)
 	if err != nil {
