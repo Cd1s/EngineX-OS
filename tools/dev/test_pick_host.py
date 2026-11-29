@@ -77,7 +77,7 @@ class ExtraChecksTest(unittest.TestCase):
         self.assertTrue(pickhost.default_lab().endswith('lab'))     # the legacy_lab line of enginex-migration
         os.environ['ENGINEX_LAB'] = '/somewhere/lab'
         self.assertEqual(pickhost.default_lab(), '/somewhere/lab')
-        self.assertIn("'/somewhere/lab'", pickhost.probe_script())
+        self.assertIn('[ -d /somewhere/lab/fw-5.3.0 ]', pickhost.probe_script())
 
     def test_need_and_lock_override(self):
         f = pickhost.parse_probe(probe_text() + 'x:samba=1\n')
