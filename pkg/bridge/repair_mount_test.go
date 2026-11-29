@@ -1076,23 +1076,27 @@ func TestOnDemandMountHardDeadlineRecordsPendingAndRecovers(t *testing.T) {
 		db.Close()
 
 		// Choose Deadline so st.owed = now + 850 ms (enters candidate work) and mount ctx
-		// expires at Deadline - spare = now + 1600 ms while 3 s spare remains before kill.
-		kill := time.Now().Add(commitReserve + 850*time.Millisecond)
-		mountCtxLimit := kill.Add(-spare)
-		oldHook := repairBeforeBuild
-		repairBeforeBuild = func(_ context.Context, _ string) error {
-			if wait := time.Until(mountCtxLimit) + 60*time.Millisecond; wait > 0 {
-				time.Sleep(wait)
-			}
-			return nil
-		}
-		defer func() { repairBeforeBuild = oldHook }()
-
+		// expires at Deadline - spare = now + 1600 ms while 3 s spare remains before kill. Both are
+		// instants on the bubble's clock (see inBubble): the mount enters its candidate work at 0 ms
+		// whatever the host's load, and the hook sleeps to the ctx's expiry without waiting for it.
+		var res MountResult
 		bgStarted := false
-		res := mountNow(t, mount, MountOptions{
-			OnDemand:        true,
-			Deadline:        kill,
-			StartBackground: func() error { bgStarted = true; return nil },
+		inBubble(t, func(t *testing.T) {
+			kill := time.Now().Add(commitReserve + 850*time.Millisecond)
+			mountCtxLimit := kill.Add(-spare)
+			oldHook := repairBeforeBuild
+			repairBeforeBuild = func(_ context.Context, _ string) error {
+				if wait := time.Until(mountCtxLimit) + 60*time.Millisecond; wait > 0 {
+					time.Sleep(wait)
+				}
+				return nil
+			}
+			defer func() { repairBeforeBuild = oldHook }()
+			res = mountNow(t, mount, MountOptions{
+				OnDemand:        true,
+				Deadline:        kill,
+				StartBackground: func() error { bgStarted = true; return nil },
+			})
 		})
 		if res.Bypassed || res.Applied != 0 || !bgStarted || !res.Background || res.Pending.Perf != 2 {
 			t.Fatalf("hard-deadline OnDemand mount = %+v (bgStarted=%v), want Applied=0 Background=true Pending.Perf=2", res, bgStarted)
@@ -1294,7 +1298,7 @@ func TestOnDemandMountPendingSaveErrorNotSwallowed(t *testing.T) {
 			db.Close()
 
 			snapPath := filepath.Join(dbDir(mount), rbstate.SnapshotName)
-			blockSnapshotSave := func() {
+			blockSnapshotSave := func(t *testing.T) {
 				// Replacing the snapshot file with a non-empty directory makes atomic os.Rename
 				// fail with EISDIR/ENOTEMPTY deterministically even when tests run as root.
 				_ = os.Remove(snapPath)
@@ -1309,31 +1313,35 @@ func TestOnDemandMountPendingSaveErrorNotSwallowed(t *testing.T) {
 			oldBudget, oldHook := insertBudget, repairBeforeBuild
 			defer func() { insertBudget, repairBeforeBuild = oldBudget, oldHook }()
 
-			var dl time.Time
-			if tc.hardDeadline {
-				dl = time.Now().Add(commitReserve + 850*time.Millisecond)
-				ctxLimit := dl.Add(-spare)
-				repairBeforeBuild = func(_ context.Context, _ string) error {
-					blockSnapshotSave()
-					if wait := time.Until(ctxLimit) + 60*time.Millisecond; wait > 0 {
-						time.Sleep(wait)
+			// The windows and sleeps are instants on the bubble's clock (see inBubble): the mount
+			// reaches its hook at 0 ms whatever the host's load, and the hook's sleep is exact.
+			var res MountResult
+			inBubble(t, func(t *testing.T) {
+				var dl time.Time
+				if tc.hardDeadline {
+					dl = time.Now().Add(commitReserve + 850*time.Millisecond)
+					ctxLimit := dl.Add(-spare)
+					repairBeforeBuild = func(_ context.Context, _ string) error {
+						blockSnapshotSave(t)
+						if wait := time.Until(ctxLimit) + 60*time.Millisecond; wait > 0 {
+							time.Sleep(wait)
+						}
+						return nil
 					}
-					return nil
+				} else {
+					insertBudget = 1200 * time.Millisecond
+					dl = time.Now().Add(17 * time.Second)
+					repairBeforeBuild = func(_ context.Context, _ string) error {
+						blockSnapshotSave(t)
+						time.Sleep(1100 * time.Millisecond)
+						return nil
+					}
 				}
-			} else {
-				insertBudget = 1200 * time.Millisecond
-				dl = time.Now().Add(17 * time.Second)
-				repairBeforeBuild = func(_ context.Context, _ string) error {
-					blockSnapshotSave()
-					time.Sleep(1100 * time.Millisecond)
-					return nil
-				}
-			}
-
-			res, err := ConvertAtMount(context.Background(), mount, MountOptions{
-				OnDemand:        true,
-				Deadline:        dl,
-				StartBackground: func() error { return nil },
+				res, err = ConvertAtMount(context.Background(), mount, MountOptions{
+					OnDemand:        true,
+					Deadline:        dl,
+					StartBackground: func() error { return nil },
+				})
 			})
 			if err == nil {
 				t.Fatalf("ConvertAtMount(%s) swallowed pending-save error: res=%+v err=nil", tc.name, res)

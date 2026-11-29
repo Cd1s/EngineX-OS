@@ -590,6 +590,11 @@ func TestRekordboxSessionsAskAsTheDecksOwnPlayer(t *testing.T) {
 	e := newRbxEnv(t, map[uint32]string{1: "/Users/dj/Music/a.mp3"})
 	oldPlayer := deckPlayer
 	t.Cleanup(func() { deckPlayer = oldPlayer })
+	// A track list also starts a background prefetch that dials the library and reads deckPlayer when it
+	// gets to it, on a busy host after the request has answered. The test must not change deckPlayer while
+	// one runs (the race detector reports it, and a late dial would add an older number to the list), so it
+	// waits for the prefetch jobs before each change, and the last wait runs before the restore above.
+	t.Cleanup(rbxAnalysisJobs.Wait)
 	asked := func() []byte {
 		rbxAsked.Lock()
 		defer rbxAsked.Unlock()
@@ -603,6 +608,8 @@ func TestRekordboxSessionsAskAsTheDecksOwnPlayer(t *testing.T) {
 	if got := asked(); len(got) == 0 || got[0] != 0 {
 		t.Fatalf("a deck with no number: %v", got)
 	}
+	rbxAnalysisJobs.Wait()
+	asked()
 	deckPlayer = func(*Server) byte { return 2 }
 	e.trackIDs(t, "Tracks")
 	if got := asked(); len(got) == 0 || got[0] != 2 {

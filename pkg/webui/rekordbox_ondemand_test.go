@@ -52,7 +52,7 @@ func TestRekordboxOnDemandEndpointAndUnixSocket(t *testing.T) {
 		t.Fatal("missing track 1")
 	}
 
-	sockPath := filepath.Join(t.TempDir(), "rb-ondemand.sock")
+	sockPath := shortSockPath(t, "rb-ondemand.sock")
 	srv := New(Config{
 		StateDir:              t.TempDir(),
 		MediaRoot:             mediaRoot,
@@ -309,8 +309,7 @@ func TestLibraryDisplayReadsUnloadedOnDemandTrackAndDirectArtwork(t *testing.T) 
 
 func TestRekordboxOnDemandChmodFailClosedAndMountpointGuard(t *testing.T) {
 	// 1. Failing chmod on the Unix socket must fail closed (close listener, remove socket).
-	sockDir := t.TempDir()
-	sockPath := filepath.Join(sockDir, "rb-ondemand.sock")
+	sockPath := shortSockPath(t, "rb-ondemand.sock")
 	oldChmod := onDemandChmod
 	onDemandChmod = func(string, os.FileMode) error {
 		return errors.New("chmod EPERM")

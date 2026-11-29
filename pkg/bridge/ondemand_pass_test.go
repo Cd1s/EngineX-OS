@@ -858,12 +858,17 @@ func TestOnDemandLegacyAdoptManyListsDefersAndPublishesViaNext(t *testing.T) {
 	}
 	_ = odb.Close()
 
-	// Tight mount window (3.5s margin) on legacy adopt defers to background cleanly.
+	// Tight mount window (3.5s margin) on legacy adopt defers to background cleanly. The window is an
+	// instant on the bubble's clock (see inBubble): the deferral is what the code decides with 0 ms
+	// of the window spent, not a race with how fast the host reads the stick.
 	bgStarts := 0
-	res, err := ConvertAtMount(context.Background(), mount, MountOptions{
-		OnDemand:        true,
-		Deadline:        time.Now().Add(spare + 500*time.Millisecond),
-		StartBackground: func() error { bgStarts++; return nil },
+	var res MountResult
+	inBubble(t, func(t *testing.T) {
+		res, err = ConvertAtMount(context.Background(), mount, MountOptions{
+			OnDemand:        true,
+			Deadline:        time.Now().Add(spare + 500*time.Millisecond),
+			StartBackground: func() error { bgStarts++; return nil },
+		})
 	})
 	if err != nil || !res.Background || bgStarts != 1 {
 		t.Fatalf("legacy adopt defer = (%+v, %v), bgStarts=%d; want Background=true", res, err, bgStarts)
@@ -886,10 +891,13 @@ func TestOnDemandLegacyAdoptManyListsDefersAndPublishesViaNext(t *testing.T) {
 	if err != nil || !fillOK.Publish {
 		t.Fatalf("FillInBackground(legacy adopt) = (%+v, %v), want Publish=true", fillOK, err)
 	}
-	pubRes, err := ConvertAtMount(context.Background(), mount, MountOptions{
-		OnDemand: true,
-		Publish:  true,
-		Deadline: time.Now().Add(hookWindow),
+	var pubRes MountResult
+	inBubble(t, func(t *testing.T) {
+		pubRes, err = ConvertAtMount(context.Background(), mount, MountOptions{
+			OnDemand: true,
+			Publish:  true,
+			Deadline: time.Now().Add(hookWindow),
+		})
 	})
 	if err != nil || !pubRes.Pending.None() {
 		t.Fatalf("publish remount = (%+v, %v), want Pending.None()", pubRes, err)

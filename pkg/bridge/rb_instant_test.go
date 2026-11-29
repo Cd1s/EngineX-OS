@@ -287,22 +287,28 @@ func TestRBInstantFirstLibraryWithManyListEntriesIsBuiltInTheWindow(t *testing.T
 	mount := filepath.Join(t.TempDir(), "stick")
 	testfixture.LargeExport(t, mount, 300)
 	testfixture.Write(t, mount, "PIONEER/rekordbox/export.pdb", testfixture.LargePDBLists(300, 40))
-	began := time.Now()
-	res, err := ConvertAtMount(context.Background(), mount, MountOptions{
-		Deadline: time.Now().Add(commitReserve + 2250*time.Millisecond), OnDemand: true,
-		StartBackground: func() error { return nil },
+	// The window is a count of what the code asks, not a race with the host: on the bubble's clock
+	// the build costs no time, so only the reserve can make the window give up (see inBubble).
+	var res MountResult
+	var err error
+	hostBegan := time.Now()
+	inBubble(t, func(t *testing.T) {
+		res, err = ConvertAtMount(context.Background(), mount, MountOptions{
+			Deadline: time.Now().Add(commitReserve + 2250*time.Millisecond), OnDemand: true,
+			StartBackground: func() error { return nil },
+		})
 	})
 	if err != nil {
 		t.Fatalf("mount: %+v %v", res, err)
 	}
 	snap, err := rbstate.Load(dbDirOf(mount))
 	if err != nil {
-		t.Fatalf("the window gave up the first library after %s: %+v (%v)", time.Since(began).Round(time.Millisecond), res, err)
+		t.Fatalf("the window gave up the first library: %+v (%v)", res, err)
 	}
 	if rows := libraryRows(t, mount); deviceRows(snap, 300) != 300 || rows != 300 || len(snap.Lists) != 40 {
 		t.Fatalf("%d of 300 rows in the snapshot, %d in the library, %d of 40 lists", deviceRows(snap, 300), rows, len(snap.Lists))
 	}
-	t.Logf("300 tracks, 40 lists, 12,000 entries: library at mount in %s", time.Since(began).Round(time.Millisecond))
+	t.Logf("300 tracks, 40 lists, 12,000 entries: library at mount (%s on this host)", time.Since(hostBegan).Round(time.Millisecond))
 }
 
 // 2. The job during a set. A deck plays from before the insert to the end, so the job never sees

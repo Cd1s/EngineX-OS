@@ -23,9 +23,10 @@ func TestWriteBackUsesSnapshotPathAndSkipsTheSecondPass(t *testing.T) {
 	// #321: after a complete import no row has been written since the window noted it. The
 	// first pass reads none of them (on a deck, reading 2,420 rows took the eject pass 11 s of
 	// its 12) and leaves every file of the stick as it is.
+	reads := bridge.CountLibraryReadsForTest(t)
 	untouched, err := bridge.WriteBackCues(context.Background(), mount, bridge.WriteBackOptions{SkipPreparingCheck: true})
-	if err != nil || untouched.TracksChecked != 5 || untouched.TracksRead != 0 || untouched.FilesUpdated != 0 || untouched.PhasesMS["decrypt"] != 0 {
-		t.Fatalf("pass over an untouched import: %+v %v", untouched, err)
+	if err != nil || untouched.TracksChecked != 5 || untouched.TracksRead != 0 || untouched.FilesUpdated != 0 || reads() != 0 {
+		t.Fatalf("pass over an untouched import: %+v %v, %d export reads", untouched, err, reads())
 	}
 
 	resolver, err := compat.NewResolver(mount)
@@ -87,11 +88,24 @@ func TestWriteBackUsesSnapshotPathAndSkipsTheSecondPass(t *testing.T) {
 	if first.TracksChanged != 1 || first.TracksRead != 1 || first.FilesUpdated == 0 {
 		t.Fatalf("first pass: %+v", first)
 	}
+	// The second pass is the first one to see the backup the first pass made, so it reads the export once
+	// to check the layout of the files EngineX wrote. That read of a few kilobytes takes under a
+	// millisecond on a fast host, which the old "decrypt phase is 0 ms" check took for no read at all. Count
+	// the reads instead: at most that one, and none on the pass after it.
+	afterFirst := reads()
 	second, err := bridge.WriteBackCues(context.Background(), mount, bridge.WriteBackOptions{SkipPreparingCheck: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if second.TracksRead != 0 || second.TracksChanged != 0 || second.FilesUpdated != 0 || second.PhasesMS["decrypt"] != 0 {
-		t.Fatalf("second pass reread or decrypted: %+v", second)
+	if second.TracksRead != 0 || second.TracksChanged != 0 || second.FilesUpdated != 0 || reads() > afterFirst+1 {
+		t.Fatalf("second pass reread or decrypted: %+v, %d export reads after the first pass's %d", second, reads(), afterFirst)
+	}
+	afterSecond := reads()
+	third, err := bridge.WriteBackCues(context.Background(), mount, bridge.WriteBackOptions{SkipPreparingCheck: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if third.TracksRead != 0 || third.TracksChanged != 0 || third.FilesUpdated != 0 || reads() != afterSecond {
+		t.Fatalf("third pass reread or decrypted: %+v, %d export reads after the second pass's %d", third, reads(), afterSecond)
 	}
 }

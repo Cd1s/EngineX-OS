@@ -190,7 +190,7 @@ func TestShadowGridEditUpdatesPeerInPlace(t *testing.T) {
 	defer recv.Close()
 	recv.shadow.dataRoot, recv.shadow.mediaRoot = recvData, t.TempDir()
 	recv.shadow.peerPort = srcPort
-	regridSock := filepath.Join(t.TempDir(), "shadow-regrid.sock")
+	regridSock := shortSockPath(t, "shadow-regrid.sock")
 	regridConn, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: regridSock, Net: "unixgram"})
 	if err != nil {
 		t.Fatalf("listen unixgram: %v", err)
@@ -523,6 +523,13 @@ func TestShadowDisplayGridEditReusesDecodedWaveform(t *testing.T) {
 	src, _, dbPath, trackPath, _ := makeGridTestSource(t, 128, 250)
 	ctx := context.Background()
 
+	// No deck has this track loaded, so the background decode would cancel itself and drop the
+	// cache entry at once. It races the injection below, and on a loaded host it wins. Mark the
+	// worker as running so the first request leaves the entry for the test to fill in.
+	src.shadow.sourceDisplay.mu.Lock()
+	src.shadow.sourceDisplay.running = true
+	src.shadow.sourceDisplay.mu.Unlock()
+
 	a1, err := src.sourceDisplayAssetFor(ctx, trackPath, "k1-1", "g1", true)
 	if err != nil || len(a1.Beats) == 0 || math.Abs(a1.Beats[0].MS-250) > 2 {
 		t.Fatalf("initial display asset: %v %+v", err, a1)
@@ -567,7 +574,7 @@ func TestShadowRefreshPeerGridFailClosedOnBadOrUnwritablePerf(t *testing.T) {
 	}
 
 	// 1. Corrupt EXPF from source must NOT write .perf.regrid or send socket datagram.
-	sockPath := filepath.Join(t.TempDir(), "regrid.sock")
+	sockPath := shortSockPath(t, "regrid.sock")
 	conn, err := net.ListenPacket("unixgram", sockPath)
 	if err != nil {
 		t.Fatal(err)
@@ -687,7 +694,7 @@ func TestReviewShadowGridRejectsUnreadableBeatData(t *testing.T) {
 		t.Fatal("validPerf accepted EXPF payload with one-byte unreadable beat grid")
 	}
 
-	sockPath := filepath.Join(t.TempDir(), "regrid.sock")
+	sockPath := shortSockPath(t, "regrid.sock")
 	conn, err := net.ListenPacket("unixgram", sockPath)
 	if err != nil {
 		t.Fatal(err)

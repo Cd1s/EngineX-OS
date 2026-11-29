@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"path/filepath"
+	"testing"
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/compat"
@@ -18,6 +19,10 @@ func CueWatcherForTest(sticks []string, quiet, retry time.Duration) *CueWatcher 
 	w.mounts = func() []string { return sticks }
 	return w
 }
+
+// CountLibraryReadsForTest counts the export library reads of every write-back pass from now until
+// the test ends (see libraryReadsForTest).
+func CountLibraryReadsForTest(t testing.TB) func() int64 { return libraryReadsForTest(t) }
 
 type CuePass = func(context.Context, string, WriteBackOptions) (WriteBackResult, error)
 
