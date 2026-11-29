@@ -39,8 +39,6 @@ const (
 	deckShareSoundCloudAppCopied = "soundcloud (app settings)"
 	// An app-settings-only copy met a deck that has its own SoundCloud login.
 	deckShareSoundCloudAppKept = "soundcloud app settings (this deck keeps its own SoundCloud login)"
-	deckShareServerPresent     = "already on this deck"
-	deckShareServersGroup      = "servers"
 )
 
 type deckShareDeezer struct {
@@ -128,25 +126,6 @@ type deckShareGrant struct {
 	Ciphertext []byte
 }
 
-type copyFileDigest struct {
-	Present bool   `json:"present"`
-	SHA256  string `json:"sha256,omitempty"`
-}
-
-type deckShareUIUndo struct {
-	Changed          bool             `json:"changed,omitempty"`
-	SettingsBefore   copyFileSnapshot `json:"settingsBefore"`
-	SettingsAfterSHA string           `json:"settingsAfterSha,omitempty"`
-	AfterPrefsHash   string           `json:"afterPrefsHash,omitempty"`
-	AfterSources     []string         `json:"afterSources,omitempty"`
-	AfterCopyMarker  string           `json:"afterCopyMarker,omitempty"`
-	AddedSources     []string         `json:"addedSources,omitempty"`
-	WebDAVChanged    bool             `json:"webdavChanged,omitempty"`
-	PrevWebDAVSwitch string           `json:"prevWebdavSwitch,omitempty"`
-	NASChanged       bool             `json:"nasChanged,omitempty"`
-	PrevNASSwitch    string           `json:"prevNasSwitch,omitempty"`
-}
-
 func deckSharePrefsHash(settings uiSettings) string {
 	b, _ := json.Marshal(settings)
 	var values map[string]json.RawMessage
@@ -181,105 +160,6 @@ func (s *Server) currentCopyMarkerLocked() string {
 		h.Write([]byte{0})
 	}
 	return hex.EncodeToString(h.Sum(nil))
-}
-
-// deckShareUndo is the journal of the last login copy (deck-share-undo.json).
-//
-// Files holds what each changed file was before the copy and AppliedFiles its
-// digest after it. Undo works per provider (deckShareUndoGroup): a provider whose
-// files still are what the copy wrote is put back, one that changed since is left
-// as it is now. While a copy is being applied the journal is Pending: it then holds
-// every file the copy may touch and, in Previous, the journal it replaced.
-//
-// 77048943 wrote journals with Files and LastCopy only, and settings.conf as one of
-// the files (legacyDeckShareJournal).
-type deckShareUndo struct {
-	Pending      bool                        `json:"pending,omitempty"`
-	Previous     []byte                      `json:"previous,omitempty"`
-	Files        map[string]copyFileSnapshot `json:"files"`
-	AppliedFiles map[string]copyFileDigest   `json:"appliedFiles,omitempty"`
-	UI           deckShareUIUndo             `json:"ui"`
-	LastCopy     deckShareSummary            `json:"lastCopy"`
-}
-
-var (
-	errDeckSharePendingCopy = errors.New("an earlier login copy did not finish; undo it first")
-	errDeckShareUndoChanged = errors.New("local logins or servers changed after the copy; undo is unavailable")
-)
-
-// deckShareUndoGroup names the provider a journalled file belongs to. A group is
-// undone as a whole or not at all.
-func (s *Server) deckShareUndoGroup(p string) string {
-	state := func(name string) string { return filepath.Join(s.cfg.StateDir, name) }
-	switch p {
-	case s.nasConfigPath():
-		return deckShareServersGroup
-	case s.deezerOwnerPath():
-		return "deezer"
-	case state("netease-owner.json"):
-		return "netease"
-	case s.spotifyClientPath(), s.spotifyTokenFilePath(), state("spotify-links.json"):
-		return "spotify"
-	case state("applemusic-owner.json"), state("applemusic-owner.json.forgot"), s.appleMusicHelperPath():
-		return "applemusic"
-	case s.soundCloudOwnerPath(), state("soundcloud-token.json"):
-		return "soundcloud"
-	}
-	if s.cfg.BPM != nil && s.cfg.BPM.ConfigPath != "" && p == s.cfg.BPM.ConfigPath {
-		return "soundcloud"
-	}
-	return "other"
-}
-
-// legacyDeckShareJournal reports whether u was written by 77048943, and if so turns
-// its whole-file snapshot of settings.conf into the record of the fields that copy
-// set: the sources it enabled and the WebDAV and NAS switches it turned on. Undo
-// then takes back those fields only. The snapshot itself is never written back: it
-// would also revert every preference changed since, a later settings copy (#205)
-// included.
-func legacyDeckShareJournal(u *deckShareUndo, settingsPath string) bool {
-	snap, ok := u.Files[settingsPath]
-	if !ok || u.Pending || len(u.AppliedFiles) > 0 || u.UI.Changed || u.UI.SettingsBefore.Present {
-		return false
-	}
-	delete(u.Files, settingsPath)
-	before := map[string]string{}
-	if snap.Present {
-		for _, line := range strings.Split(string(snap.Bytes), "\n") {
-			if k, v, found := strings.Cut(strings.TrimSpace(line), "="); found {
-				before[strings.TrimSpace(k)] = strings.TrimSpace(v)
-			}
-		}
-	}
-	ui := deckShareUIUndo{}
-	// Without a sources line every service was on, and the copy enabled none.
-	if list, has := before["sources"]; has {
-		on := strings.Split(list, ",")
-		for i := range on {
-			on[i] = strings.TrimSpace(on[i])
-		}
-		for _, svc := range u.LastCopy.Copied {
-			if slices.Contains(uiServices, svc) && !slices.Contains(on, svc) {
-				ui.AddedSources = append(ui.AddedSources, svc)
-			}
-		}
-	}
-	// A switch is "1", "0" or not set; anything else reads as not set (loadUI).
-	prev := func(key string) string {
-		if before[key] == "0" {
-			return "0"
-		}
-		return ""
-	}
-	if len(u.LastCopy.WebDAV) > 0 && before["webdav"] != "1" {
-		ui.WebDAVChanged, ui.PrevWebDAVSwitch = true, prev("webdav")
-	}
-	if len(u.LastCopy.NAS) > 0 && before["nas"] != "1" {
-		ui.NASChanged, ui.PrevNASSwitch = true, prev("nas")
-	}
-	ui.Changed = len(ui.AddedSources) > 0 || ui.WebDAVChanged || ui.NASChanged
-	u.UI = ui
-	return true
 }
 
 func (s *Server) spotifyTokenFilePath() string {
@@ -325,15 +205,16 @@ func (s *Server) hasSoundCloudOAuthUser() bool {
 	if err != nil {
 		return false
 	}
+	// The file also caches the app's own token (access_token, refresh_token): that
+	// is the app, not somebody's login.
 	var tok struct {
 		UserAccess  string `json:"user_access_token"`
 		UserRefresh string `json:"user_refresh_token"`
-		Refresh     string `json:"refresh_token"`
 	}
 	if json.Unmarshal(raw, &tok) != nil {
 		return false
 	}
-	return tok.UserAccess != "" || tok.UserRefresh != "" || tok.Refresh != ""
+	return tok.UserAccess != "" || tok.UserRefresh != ""
 }
 
 // exportDeckShareBundle snapshots Deck A's shareable logins and servers.
@@ -370,6 +251,7 @@ func (s *Server) exportDeckShareBundle() (deckShareBundle, deckShareSummary, err
 			if raw, err := os.ReadFile(spPath); err == nil {
 				var tok providers.Token
 				if json.Unmarshal(raw, &tok) == nil && (tok.AccessToken != "" || tok.RefreshToken != "") {
+					tok.LoginID = "" // this deck's own mark; the receiving deck sets its own
 					sp.Token = &tok
 				}
 			}
@@ -803,10 +685,6 @@ func (s *Server) handlePeerDeckShareTransfer(w http.ResponseWriter, r *http.Requ
 
 // ---- Receiver endpoints & apply/undo on Deck B ----
 
-func (s *Server) deckShareUndoPath() string {
-	return filepath.Join(s.copyDir(), deckShareUndoFile)
-}
-
 func (s *Server) deckShareBundleFilePaths(b deckShareBundle) []string {
 	var paths []string
 	if s.cfg.StateDir != "" {
@@ -833,9 +711,6 @@ func (s *Server) deckShareBundleFilePaths(b deckShareBundle) []string {
 			paths = append(paths, s.soundCloudOwnerPath())
 			if !isSoundCloudAppOnly(b.SoundCloud) {
 				paths = append(paths, filepath.Join(s.cfg.StateDir, "soundcloud-token.json"))
-			}
-			if s.cfg.BPM != nil && s.cfg.BPM.ConfigPath != "" {
-				paths = append(paths, s.cfg.BPM.ConfigPath)
 			}
 		}
 	}
@@ -912,56 +787,6 @@ func (s *Server) validateDeckShareBundle(b deckShareBundle) error {
 	return nil
 }
 
-func sha256HexBytes(b []byte) string {
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
-}
-
-func digestCopyFile(path string) (copyFileDigest, error) {
-	snap, err := snapshotCopyFile(path)
-	if err != nil {
-		return copyFileDigest{}, err
-	}
-	if !snap.Present {
-		return copyFileDigest{Present: false}, nil
-	}
-	return copyFileDigest{Present: true, SHA256: sha256HexBytes(snap.Bytes)}, nil
-}
-
-func snapshotDeckSharePaths(paths []string) (map[string]copyFileSnapshot, error) {
-	snaps := map[string]copyFileSnapshot{}
-	for _, p := range paths {
-		snap, err := snapshotCopyFile(p)
-		if err != nil {
-			return nil, err
-		}
-		snaps[p] = snap
-	}
-	return snaps, nil
-}
-
-func restoreDeckSharePaths(snaps map[string]copyFileSnapshot) error {
-	var errs []error
-	for p, snap := range snaps {
-		if err := restoreCopyFile(p, snap); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	return errors.Join(errs...)
-}
-
-func (s *Server) readDeckShareUndo() (deckShareUndo, bool) {
-	var u deckShareUndo
-	b, err := os.ReadFile(s.deckShareUndoPath())
-	if err != nil || json.Unmarshal(b, &u) != nil {
-		return deckShareUndo{}, false
-	}
-	if !u.Pending && len(u.Files) == 0 && !u.UI.Changed {
-		return deckShareUndo{}, false
-	}
-	return u, true
-}
-
 // copyOperationInFlightLocked reports whether a #205 settings copy or undo is active.
 // Caller holds s.copyMu.
 func (s *Server) copyOperationInFlightLocked() bool {
@@ -980,16 +805,17 @@ func (s *Server) copyOperationInFlightLocked() bool {
 
 func (s *Server) deckShareStatus(w http.ResponseWriter, r *http.Request) {
 	s.probeDeckSharePeers()
+	// undo is also on for a journal of an earlier build and for a pull that was cut
+	// off: pressing it says so, or rolls the pull back.
+	j, exists := s.readDeckShareJournal()
 	var lastCopy *deckShareSummary
-	hasUndo := false
-	if u, ok := s.readDeckShareUndo(); ok {
-		hasUndo = true
-		cp := u.LastCopy
-		lastCopy = &cp
+	if j != nil {
+		sum := deckShareJournalSummary(j)
+		lastCopy = &sum
 	}
 	respond(w, map[string]any{
 		"peers":    s.sharePeers(),
-		"undo":     hasUndo,
+		"undo":     exists || s.deckSharePullPending(),
 		"lastCopy": lastCopy,
 	})
 }
@@ -1023,15 +849,14 @@ func (s *Server) deckShareControl(w http.ResponseWriter, r *http.Request) {
 		}
 		respond(w, map[string]any{"ok": true, "summary": summary, "undo": hasUndo})
 	case "undo":
-		kept, err := s.undoDeckShare()
+		kept, restored, err := s.undoDeckShare()
 		if err != nil {
 			fail(w, http.StatusConflict, err)
 			return
 		}
-		// kept: providers that changed after the copy and were left as they are.
-		// undo: an interrupted copy gives the journal of the copy before it back.
-		_, left := s.readDeckShareUndo()
-		out := map[string]any{"ok": true, "restored": true, "undo": left}
+		// kept: logins and servers that are no longer what a copy put there (the DJ
+		// logged in to another account, or changed the server) and were left alone.
+		out := map[string]any{"ok": true, "restored": restored, "undo": false}
 		if len(kept) > 0 {
 			out["kept"] = kept
 		}
@@ -1070,9 +895,6 @@ func (s *Server) pullDeckShare(peer, code string) (deckShareSummary, int, bool, 
 	normCode := normalizeAccessCode(code)
 	if normCode == "" {
 		return deckShareSummary{}, http.StatusBadRequest, false, errors.New("enter the other deck's access code")
-	}
-	if prev, ok := s.readDeckShareUndo(); ok && prev.Pending {
-		return deckShareSummary{}, http.StatusConflict, false, errDeckSharePendingCopy
 	}
 
 	// Nothing in this first request depends on the code.
@@ -1206,189 +1028,66 @@ func (s *Server) pullDeckShare(peer, code string) (deckShareSummary, int, bool, 
 
 	s.shareApplyMu.Lock()
 	defer s.shareApplyMu.Unlock()
-
 	s.copyMu.Lock()
+	defer s.copyMu.Unlock()
 	if s.copyOperationInFlightLocked() {
-		s.copyMu.Unlock()
 		return deckShareSummary{}, http.StatusConflict, false, errors.New("a settings copy is currently in progress")
 	}
-
-	// The journal of the copy before this one. It is the only way to undo that
-	// copy, so it survives a pull that changes nothing or fails: an interrupted
-	// copy is undone first, and the journal on disk is replaced for good only when
-	// this pull has changed something.
-	if prev, ok := s.readDeckShareUndo(); ok && prev.Pending {
-		s.copyMu.Unlock()
-		return deckShareSummary{}, http.StatusConflict, false, errDeckSharePendingCopy
-	}
-	prevJournal, err := snapshotCopyFile(s.deckShareUndoPath())
+	recovered, err := s.recoverDeckSharePull()
 	if err != nil {
-		s.copyMu.Unlock()
+		return deckShareSummary{}, http.StatusConflict, false, errDeckSharePending
+	}
+
+	// From here to the removal of the pending file, a power cut is rolled back at
+	// the next start (deck_share_undo.go).
+	before, err := s.deckShareBeforePull(bundle)
+	if err != nil {
+		_ = os.Remove(s.deckSharePendingPath())
 		return deckShareSummary{}, http.StatusInternalServerError, false, errors.New("could not snapshot local state")
 	}
-	keepPrevJournal := func() bool {
-		if !prevJournal.Present {
-			_ = os.Remove(s.deckShareUndoPath())
-			return false
+	failed := func(msg string) (deckShareSummary, int, bool, error) {
+		if s.rollbackDeckSharePull(before.deckSharePending) == nil {
+			_ = os.Remove(s.deckSharePendingPath())
 		}
-		if err := restoreCopyFile(s.deckShareUndoPath(), prevJournal); err != nil {
-			return false
-		}
-		_, ok := s.readDeckShareUndo()
-		return ok
+		s.reloadAfterDeckShare(before.nas, nil)
+		return deckShareSummary{}, http.StatusInternalServerError, false, errors.New(msg)
 	}
-
-	targetPaths := s.deckShareBundleFilePaths(bundle)
-	settingsPath := filepath.Join(s.uiDir(), "settings.conf")
-
+	summary, uiUndo, touched, err := s.applyDeckShareBundle(peer, bundle, before.spotifyTag)
+	if err != nil {
+		return failed("could not apply copied logins")
+	}
 	s.uiMu.Lock()
-	snaps, err := snapshotDeckSharePaths(targetPaths)
-	var settingsSnap copyFileSnapshot
-	if err == nil {
-		settingsSnap, err = snapshotCopyFile(settingsPath)
-	}
-	var oldNAS nasFile
-	if err == nil {
-		oldNAS, err = s.readNASFileLocked()
-	}
+	changed, err := s.deckShareRecordLocked(before, &summary, uiUndo, touched)
 	s.uiMu.Unlock()
 	if err != nil {
-		s.copyMu.Unlock()
-		return deckShareSummary{}, http.StatusInternalServerError, false, errors.New("could not snapshot local state")
+		return failed("could not save undo journal")
 	}
+	_ = os.Remove(s.deckSharePendingPath())
 
-	// Persist the undo journal BEFORE the first mutation so any interruption leaves a valid undo.
-	if err := os.MkdirAll(s.copyDir(), 0o700); err != nil {
-		s.copyMu.Unlock()
-		return deckShareSummary{}, http.StatusInternalServerError, false, errors.New("could not save undo journal")
-	}
-	initialUndo := deckShareUndo{
-		Pending: true,
-		Files:   snaps,
-		UI:      deckShareUIUndo{SettingsBefore: settingsSnap},
-	}
-	if prevJournal.Present {
-		// A power cut from here on leaves this journal: undoing it puts the
-		// previous one back.
-		initialUndo.Previous = prevJournal.Bytes
-	}
-	initialPayload, err := json.Marshal(initialUndo)
-	if err != nil {
-		s.copyMu.Unlock()
-		return deckShareSummary{}, http.StatusInternalServerError, false, errors.New("could not encode undo journal")
-	}
-	if err := restoreCopyFile(s.deckShareUndoPath(), copyFileSnapshot{Present: true, Mode: 0o600, Bytes: initialPayload}); err != nil {
-		s.copyMu.Unlock()
-		return deckShareSummary{}, http.StatusInternalServerError, false, errors.New("could not save undo journal")
-	}
-
-	rollbackOnErr := func() {
-		s.uiMu.Lock()
-		rbErr1 := restoreDeckSharePaths(snaps)
-		rbErr2 := restoreCopyFile(settingsPath, settingsSnap)
-		s.uiMu.Unlock()
-		if rbErr1 == nil && rbErr2 == nil {
-			keepPrevJournal()
+	if changed || recovered {
+		var copiedProviders []string
+		for _, svc := range summary.Copied {
+			if slices.Contains(uiServices, svc) {
+				copiedProviders = append(copiedProviders, svc)
+			}
 		}
+		s.reloadAfterDeckShare(before.nas, copiedProviders)
 	}
-
-	summary, uiUndo, touchedPaths, err := s.applyDeckShareBundle(peer, bundle, settingsSnap)
-	if err != nil {
-		rollbackOnErr()
-		s.copyMu.Unlock()
-		s.reloadAfterDeckShare(oldNAS, nil)
-		return deckShareSummary{}, http.StatusInternalServerError, false, errors.New("could not apply copied logins")
-	}
-
-	// Only what this pull changed goes into the journal. A file written again with
-	// the bytes it already had (the same login copied twice) is not a change.
-	finalSnaps := make(map[string]copyFileSnapshot, len(touchedPaths))
-	appliedFiles := make(map[string]copyFileDigest, len(touchedPaths))
-	s.uiMu.Lock()
-	for _, p := range touchedPaths {
-		before, known := snaps[p]
-		now, derr := snapshotCopyFile(p)
-		if derr != nil || !known {
-			s.uiMu.Unlock()
-			rollbackOnErr()
-			s.copyMu.Unlock()
-			s.reloadAfterDeckShare(oldNAS, nil)
-			return deckShareSummary{}, http.StatusInternalServerError, false, errors.New("could not record undo digests")
-		}
-		if before.Present == now.Present && bytes.Equal(before.Bytes, now.Bytes) {
-			continue
-		}
-		finalSnaps[p] = before
-		appliedFiles[p] = copyFileDigest{Present: now.Present}
-		if now.Present {
-			appliedFiles[p] = copyFileDigest{Present: true, SHA256: sha256HexBytes(now.Bytes)}
-		}
-	}
-	if len(finalSnaps) == 0 && !uiUndo.Changed {
-		s.uiMu.Unlock()
-		undoLeft := keepPrevJournal()
-		s.copyMu.Unlock()
-		return summary, http.StatusOK, undoLeft, nil
-	}
-	if uiUndo.Changed {
-		curSettings, serr := snapshotCopyFile(settingsPath)
-		if serr != nil {
-			s.uiMu.Unlock()
-			rollbackOnErr()
-			s.copyMu.Unlock()
-			s.reloadAfterDeckShare(oldNAS, nil)
-			return deckShareSummary{}, http.StatusInternalServerError, false, errors.New("could not record undo settings digest")
-		}
-		if curSettings.Present {
-			uiUndo.SettingsAfterSHA = sha256HexBytes(curSettings.Bytes)
-		}
-		afterUI := s.loadUI()
-		uiUndo.AfterPrefsHash = deckSharePrefsHash(afterUI)
-		uiUndo.AfterSources = slices.Clone(afterUI.Sources)
-		uiUndo.AfterCopyMarker = s.currentCopyMarkerLocked()
-	}
-	s.uiMu.Unlock()
-
-	finalUndo := deckShareUndo{
-		Pending:      false,
-		Files:        finalSnaps,
-		AppliedFiles: appliedFiles,
-		UI:           uiUndo,
-		LastCopy:     summary,
-	}
-	undoPayload, err := json.Marshal(finalUndo)
-	if err != nil {
-		rollbackOnErr()
-		s.copyMu.Unlock()
-		s.reloadAfterDeckShare(oldNAS, nil)
-		return deckShareSummary{}, http.StatusInternalServerError, false, errors.New("could not encode undo journal")
-	}
-	if err := restoreCopyFile(s.deckShareUndoPath(), copyFileSnapshot{Present: true, Mode: 0o600, Bytes: undoPayload}); err != nil {
-		rollbackOnErr()
-		s.copyMu.Unlock()
-		s.reloadAfterDeckShare(oldNAS, nil)
-		return deckShareSummary{}, http.StatusInternalServerError, false, errors.New("could not finalize undo journal")
-	}
-	s.copyMu.Unlock()
-
-	var copiedProviders []string
-	for _, svc := range summary.Copied {
-		if slices.Contains(uiServices, svc) {
-			copiedProviders = append(copiedProviders, svc)
-		}
-	}
-	s.reloadAfterDeckShare(oldNAS, copiedProviders)
-	return summary, http.StatusOK, true, nil
+	_, hasUndo := s.readDeckShareJournal()
+	return summary, http.StatusOK, hasUndo, nil
 }
 
-func (s *Server) applyDeckShareBundle(peer string, b deckShareBundle, settingsSnap copyFileSnapshot) (deckShareSummary, deckShareUIUndo, []string, error) {
+// applyDeckShareBundle writes the bundle's logins and servers. A login is written
+// also when this deck already has it: deckShareRecordLocked then finds its files
+// unchanged and reports it as already here.
+func (s *Server) applyDeckShareBundle(peer string, b deckShareBundle, spotifyTag string) (deckShareSummary, deckShareUIUndo, []string, error) {
 	sum := deckShareSummary{
 		Peer:    peer,
 		Board:   b.Board,
 		Copied:  []string{},
 		Skipped: slices.Clone(b.Skipped),
 	}
-	uiUndo := deckShareUIUndo{SettingsBefore: settingsSnap}
+	var uiUndo deckShareUIUndo
 	var touched []string
 	markTouched := func(p string) {
 		if p != "" && !slices.Contains(touched, p) {
@@ -1435,7 +1134,11 @@ func (s *Server) applyDeckShareBundle(peer string, b deckShareBundle, settingsSn
 			}
 			if b.Spotify.Token != nil {
 				if p := s.spotifyTokenFilePath(); p != "" {
-					if err := providers.SaveJSON(p, b.Spotify.Token); err != nil {
+					// The token names no account: the mark is how undo knows this
+					// login again after Spotify renewed it (deckShareAccounts).
+					tok := *b.Spotify.Token
+					tok.LoginID = spotifyTag
+					if err := providers.SaveJSON(p, tok); err != nil {
 						return sum, uiUndo, touched, err
 					}
 					markTouched(p)
@@ -1510,9 +1213,6 @@ func (s *Server) applyDeckShareBundle(peer string, b deckShareBundle, settingsSn
 					}); err != nil {
 						return sum, uiUndo, touched, err
 					}
-					if s.cfg.BPM.ConfigPath != "" {
-						markTouched(s.cfg.BPM.ConfigPath)
-					}
 				}
 				sum.Copied = append(sum.Copied, deckShareSoundCloudAppCopied)
 			} else {
@@ -1542,9 +1242,6 @@ func (s *Server) applyDeckShareBundle(peer string, b deckShareBundle, settingsSn
 					}); err != nil {
 						return sum, uiUndo, touched, err
 					}
-					if s.cfg.BPM.ConfigPath != "" {
-						markTouched(s.cfg.BPM.ConfigPath)
-					}
 				}
 				sum.Copied = append(sum.Copied, "soundcloud")
 			}
@@ -1553,13 +1250,16 @@ func (s *Server) applyDeckShareBundle(peer string, b deckShareBundle, settingsSn
 
 	s.uiMu.Lock()
 	defer s.uiMu.Unlock()
+	switchOn := map[string]bool{}
 	if b.Servers != nil {
 		oldNAS, err := s.readNASFileLocked()
 		if err != nil {
 			return sum, uiUndo, touched, err
 		}
 		f := oldNAS
+		f.WebDAV, f.SMB = slices.Clone(f.WebDAV), slices.Clone(f.SMB)
 		nasChanged := false
+		here := map[string][]string{} // servers this deck already has, by kind
 		// A server this deck already has, with the same address, name and
 		// credentials, is left alone: it is not reported as copied and nas.json is
 		// not rewritten for it.
@@ -1599,7 +1299,7 @@ func (s *Server) applyDeckShareBundle(peer string, b deckShareBundle, settingsSn
 					*outNames = append(*outNames, name)
 				}
 				if present {
-					sum.Skipped = append(sum.Skipped, fmt.Sprintf("%s (%s)", name, deckShareServerPresent))
+					here[k.scope] = append(here[k.scope], name)
 				}
 			}
 		}
@@ -1611,7 +1311,11 @@ func (s *Server) applyDeckShareBundle(peer string, b deckShareBundle, settingsSn
 				name = serverHost(slotCfg.URL)
 			}
 			if f.NASConfig == slotCfg && f.Name == b.Servers.Name {
-				sum.Skipped = append(sum.Skipped, fmt.Sprintf("%s (%s)", name, deckShareServerPresent))
+				if slotCfg.Protocol == webdavScope {
+					here[webdavScope] = append(here[webdavScope], name)
+				} else {
+					here[nasScope] = append(here[nasScope], name)
+				}
 			} else if !slotNamed(f.NASConfig) || nasTarget(f.NASConfig) == nasTarget(slotCfg) {
 				f.NASConfig = slotCfg
 				f.Name = b.Servers.Name
@@ -1642,6 +1346,20 @@ func (s *Server) applyDeckShareBundle(peer string, b deckShareBundle, settingsSn
 			markTouched(s.nasConfigPath())
 			s.resetNASIfMoved(oldNAS.NASConfig)
 		}
+		// A server that is already here still gets its source: with the kind
+		// switched off on this deck the copy switches it on, as it does for a
+		// server it adds.
+		cur := s.loadUI()
+		for _, k := range serverKinds {
+			note := deckSharePresent
+			if len(here[k.scope]) > 0 && !serversOn(k, cur, f) {
+				switchOn[k.scope] = true
+				note += ", " + map[string]string{webdavScope: "WebDAV", nasScope: "NAS"}[k.scope] + " switched on"
+			}
+			for _, name := range here[k.scope] {
+				sum.Skipped = append(sum.Skipped, fmt.Sprintf("%s (%s)", name, note))
+			}
+		}
 	}
 
 	ui := s.loadUI()
@@ -1665,13 +1383,13 @@ func (s *Server) applyDeckShareBundle(peer string, b deckShareBundle, settingsSn
 			uiChanged = true
 		}
 	}
-	if len(sum.WebDAV) > 0 && ui.WebDAVSwitch != "1" {
+	if (len(sum.WebDAV) > 0 && ui.WebDAVSwitch != "1") || switchOn[webdavScope] {
 		uiUndo.WebDAVChanged = true
 		uiUndo.PrevWebDAVSwitch = ui.WebDAVSwitch
 		ui.WebDAVSwitch = "1"
 		uiChanged = true
 	}
-	if len(sum.NAS) > 0 && ui.NASSwitch != "1" {
+	if (len(sum.NAS) > 0 && ui.NASSwitch != "1") || switchOn[nasScope] {
 		uiUndo.NASChanged = true
 		uiUndo.PrevNASSwitch = ui.NASSwitch
 		ui.NASSwitch = "1"
@@ -1684,155 +1402,6 @@ func (s *Server) applyDeckShareBundle(peer string, b deckShareBundle, settingsSn
 		uiUndo.Changed = true
 	}
 	return sum, uiUndo, touched, nil
-}
-
-// undoDeckShare takes back the last login copy, provider by provider. A provider
-// whose files are still what the copy wrote goes back to what this deck had before.
-// One whose files changed since (the DJ logged in again or edited the servers, or
-// the service renewed its token) is left as it is now, with its source switch, and
-// its name is returned: a renewed Spotify token does not stand in the way of undoing
-// Deezer. Nothing is undone, and the journal stays, only when every provider
-// changed.
-func (s *Server) undoDeckShare() ([]string, error) {
-	s.shareApplyMu.Lock()
-	defer s.shareApplyMu.Unlock()
-
-	s.copyMu.Lock()
-	defer s.copyMu.Unlock()
-	if s.copyOperationInFlightLocked() {
-		return nil, errors.New("a settings copy is currently in progress")
-	}
-
-	undo, ok := s.readDeckShareUndo()
-	if !ok {
-		return nil, errors.New("no copied logins to undo")
-	}
-
-	settingsPath := filepath.Join(s.uiDir(), "settings.conf")
-	legacy := legacyDeckShareJournal(&undo, settingsPath)
-
-	kept, oldNAS, err := s.undoDeckShareLocked(undo, legacy, settingsPath)
-	if err != nil {
-		return nil, err
-	}
-	s.reloadAfterDeckShare(oldNAS, nil)
-	return kept, nil
-}
-
-// undoDeckShareLocked is the part of undoDeckShare that reads and writes the
-// login files, nas.json, settings.conf and the journal. Caller holds copyMu.
-func (s *Server) undoDeckShareLocked(undo deckShareUndo, legacy bool, settingsPath string) ([]string, nasFile, error) {
-	s.uiMu.Lock()
-	defer s.uiMu.Unlock()
-
-	groups := map[string][]string{}
-	for p := range undo.Files {
-		g := s.deckShareUndoGroup(p)
-		groups[g] = append(groups[g], p)
-	}
-	restore := map[string]copyFileSnapshot{}
-	var kept []string
-	for g, paths := range groups {
-		changed := false
-		// An interrupted copy is undone whole, and a 77048943 journal has no
-		// digests to compare with.
-		if !undo.Pending && !legacy {
-			for _, p := range paths {
-				want, known := undo.AppliedFiles[p]
-				got, err := digestCopyFile(p)
-				if !known || err != nil || got != want {
-					changed = true
-					break
-				}
-			}
-		}
-		if changed {
-			kept = append(kept, g)
-			continue
-		}
-		for _, p := range paths {
-			restore[p] = undo.Files[p]
-		}
-	}
-	slices.Sort(kept)
-	keptGroup := func(g string) bool { return slices.Contains(kept, g) }
-
-	// What the copy set in settings.conf, less what belongs to a kept provider.
-	var dropSources []string
-	for _, svc := range undo.UI.AddedSources {
-		if !keptGroup(svc) {
-			dropSources = append(dropSources, svc)
-		}
-	}
-	serversBack := !keptGroup(deckShareServersGroup)
-	uiWork := undo.UI.Changed && (len(dropSources) > 0 || (serversBack && (undo.UI.WebDAVChanged || undo.UI.NASChanged)))
-	if len(restore) == 0 && !uiWork && len(kept) > 0 {
-		return nil, nasFile{}, errDeckShareUndoChanged
-	}
-	oldNAS := s.loadNASFileLocked()
-
-	if undo.UI.Changed {
-		curSettings, serr := snapshotCopyFile(settingsPath)
-		curUI := s.loadUI()
-		// The file goes back byte for byte only when the copy is undone whole and
-		// nothing but the copy has touched it since.
-		exactMatch := !undo.Pending && !legacy && len(kept) == 0 && serr == nil && curSettings.Present &&
-			((undo.UI.SettingsAfterSHA != "" && sha256HexBytes(curSettings.Bytes) == undo.UI.SettingsAfterSHA) ||
-				(undo.UI.AfterPrefsHash != "" && deckSharePrefsHash(curUI) == undo.UI.AfterPrefsHash &&
-					slices.Equal(curUI.Sources, undo.UI.AfterSources) &&
-					s.currentCopyMarkerLocked() == undo.UI.AfterCopyMarker))
-		if exactMatch {
-			if err := restoreCopyFile(settingsPath, undo.UI.SettingsBefore); err != nil {
-				return nil, nasFile{}, err
-			}
-		} else if uiWork {
-			if len(dropSources) > 0 {
-				filtered := make([]string, 0, len(curUI.Sources))
-				for _, svc := range curUI.Sources {
-					if !slices.Contains(dropSources, svc) {
-						filtered = append(filtered, svc)
-					}
-				}
-				curUI.Sources = filtered
-				if slices.Contains(dropSources, curUI.Scope) {
-					curUI.Scope = ""
-				}
-			}
-			if serversBack && undo.UI.WebDAVChanged && curUI.WebDAVSwitch == "1" {
-				curUI.WebDAVSwitch = undo.UI.PrevWebDAVSwitch
-				if strings.HasPrefix(curUI.Scope, "webdav:") {
-					curUI.Scope = ""
-				}
-			}
-			if serversBack && undo.UI.NASChanged && curUI.NASSwitch == "1" {
-				curUI.NASSwitch = undo.UI.PrevNASSwitch
-				if curUI.Scope == nasScope || strings.HasPrefix(curUI.Scope, "nas:") {
-					curUI.Scope = ""
-				}
-			}
-			if err := s.saveUI(curUI); err != nil {
-				return nil, nasFile{}, err
-			}
-		}
-	} else if undo.Pending {
-		if err := restoreCopyFile(settingsPath, undo.UI.SettingsBefore); err != nil {
-			return nil, nasFile{}, err
-		}
-	}
-
-	if err := restoreDeckSharePaths(restore); err != nil {
-		return nil, nasFile{}, err
-	}
-	// An interrupted copy had replaced the journal of the copy before it.
-	if undo.Pending && len(undo.Previous) > 0 {
-		if err := restoreCopyFile(s.deckShareUndoPath(), copyFileSnapshot{Present: true, Mode: 0o600, Bytes: undo.Previous}); err != nil {
-			return nil, nasFile{}, err
-		}
-	} else if err := os.Remove(s.deckShareUndoPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, nasFile{}, err
-	}
-
-	return kept, oldNAS, nil
 }
 
 func (s *Server) reloadAfterDeckShare(oldNAS nasFile, copiedProviders []string) {

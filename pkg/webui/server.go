@@ -251,6 +251,11 @@ func New(cfg Config, jobs *Jobs) *Server {
 		cfg.AccessToken = GenerateAccessCode()
 	}
 	s := &Server{cfg: cfg, jobs: jobs, sessions: map[string]*Session{}, pending: map[string]pending{}, mux: http.NewServeMux(), ownerDeleted: map[string]bool{}, logins: map[string]*loginFlow{}, authFails: map[string]*authStrike{}}
+	// A login copy cut off by a power loss is rolled back before anything reads
+	// the logins. One that cannot be rolled back keeps its file and blocks copies.
+	if _, err := s.recoverDeckSharePull(); err != nil {
+		log.Printf("stream-sync: an unfinished login copy could not be rolled back: %v", err)
+	}
 	s.shadow = newShadowState()
 	s.remote = newRemoteLoader(time.Now)
 	// The board never changes while running: read it once.

@@ -818,72 +818,95 @@ func TestDeckShareReviewFixUndoIsolationWithSettingsCopy205(t *testing.T) {
 		}
 	})
 
-	// A journal written by 77048943 holds settings.conf as one whole-file snapshot.
-	// Undoing it takes back what that copy set and nothing else: a settings copy
-	// (#205) imported afterwards stays, and can still be undone on its own.
-	t.Run("LegacyJournalUndoKeepsLater205Import", func(t *testing.T) {
-		b := setupReceiver(t)
-		settingsPath := filepath.Join(b.uiDir(), "settings.conf")
-		settingsBefore, _ := os.ReadFile(settingsPath)
-		nasBefore, _ := os.ReadFile(b.nasConfigPath())
+	// Deck share was never released: journals of 77048943 and bedace2d exist only on
+	// test decks. They hold whole-file snapshots from before everything the DJ has
+	// done since, so undo refuses them with a clear message, restores nothing and
+	// removes them. A login and a server added afterwards and a later settings copy
+	// (#205) all stay.
+	for _, build := range []string{"77048943", "bedace2d"} {
+		t.Run("OldJournalIsRefusedAndRestoresNothing/"+build, func(t *testing.T) {
+			b := setupReceiver(t)
+			settingsPath := filepath.Join(b.uiDir(), "settings.conf")
+			settingsBefore, _ := os.ReadFile(settingsPath)
+			nasBefore, _ := os.ReadFile(b.nasConfigPath())
 
-		// What that version left behind after copying a Deezer login and a server.
-		if err := providers.SaveJSON(b.deezerOwnerPath(), deezerOwner{UserID: "101", ARL: "arl-a"}); err != nil {
-			t.Fatal(err)
-		}
-		rawNAS, _ := json.Marshal(nasFile{WebDAV: []savedServer{
-			{ID: "b1", Name: "Keep Local DAV", URL: "http://192.168.100.10:8080/local/", Enabled: true},
-			{ID: "c1", Name: "A Extra DAV", URL: "http://192.168.100.20:8080/a/", Enabled: true},
-		}})
-		if err := os.WriteFile(b.nasConfigPath(), rawNAS, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(settingsPath, bytes.Replace(settingsBefore, []byte("sources=netease"), []byte("sources=netease,deezer"), 1), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		journal, _ := json.Marshal(map[string]any{
-			"files": map[string]copyFileSnapshot{
+			// What that build left behind after copying a Deezer login and a server.
+			if err := providers.SaveJSON(b.deezerOwnerPath(), deezerOwner{UserID: "101", ARL: "arl-a"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(settingsPath, bytes.Replace(settingsBefore, []byte("sources=netease"), []byte("sources=netease,deezer"), 1), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			settingsSnap := copyFileSnapshot{Present: true, Mode: 0o600, Bytes: settingsBefore}
+			files := map[string]copyFileSnapshot{
 				b.deezerOwnerPath(): {Present: false},
-				b.nasConfigPath():   {Present: true, Mode: 0o600, Bytes: nasBefore},
-				settingsPath:        {Present: true, Mode: 0o600, Bytes: settingsBefore},
-			},
-			"lastCopy": deckShareSummary{Peer: "192.168.100.20", Copied: []string{"deezer"}, WebDAV: []string{"A Extra DAV"}},
+				filepath.Join(b.cfg.StateDir, "spotify-token.json"): {Present: false},
+				b.nasConfigPath(): {Present: true, Mode: 0o600, Bytes: nasBefore},
+			}
+			journal := map[string]any{
+				"files":    files,
+				"lastCopy": deckShareSummary{Peer: "192.168.100.20", Copied: []string{"deezer"}, WebDAV: []string{"A Extra DAV"}},
+			}
+			if build == "77048943" {
+				// Whole files only, settings.conf among them.
+				files[settingsPath] = settingsSnap
+			} else {
+				// Digests of what the copy wrote, and the settings fields it set.
+				deezerNow, _ := os.ReadFile(b.deezerOwnerPath())
+				journal["appliedFiles"] = map[string]any{b.deezerOwnerPath(): map[string]any{"present": true, "sha256": sha256HexBytes(deezerNow)}}
+				journal["ui"] = map[string]any{"changed": true, "settingsBefore": settingsSnap, "addedSources": []string{"deezer"}}
+			}
+			raw, _ := json.Marshal(journal)
+			if err := os.MkdirAll(b.copyDir(), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(b.deckShareUndoPath(), raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			// Since then: a Spotify login of the DJ's own, another server, and a
+			// settings copy.
+			if err := providers.SaveJSON(filepath.Join(b.cfg.StateDir, "spotify-token.json"), providers.Token{AccessToken: "dj-own", RefreshToken: "dj-own-refresh"}); err != nil {
+				t.Fatal(err)
+			}
+			rawNAS, _ := json.Marshal(nasFile{WebDAV: []savedServer{
+				{ID: "b1", Name: "Keep Local DAV", URL: "http://192.168.100.10:8080/local/", Enabled: true},
+				{ID: "c1", Name: "A Extra DAV", URL: "http://192.168.100.20:8080/a/", Enabled: true},
+				{ID: "d1", Name: "Added Later", URL: "http://192.168.100.30:8080/later/", Enabled: true},
+			}})
+			if err := os.WriteFile(b.nasConfigPath(), rawNAS, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			apply205(t, b)
+			settingsNow, _ := os.ReadFile(settingsPath)
+
+			w := copyTestRequest(b, http.MethodPost, "/v1/enginex/deck-share", `{"action":"undo"}`, "127.0.0.1:1234", "")
+			if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "earlier test build") {
+				t.Fatalf("undo of an old journal: %d %s, want 409 with the reason", w.Code, w.Body.String())
+			}
+			if raw, err := os.ReadFile(filepath.Join(b.cfg.StateDir, "spotify-token.json")); err != nil || !strings.Contains(string(raw), "dj-own") {
+				t.Fatalf("the old journal deleted a login added after it (%v)", err)
+			}
+			if now, _ := os.ReadFile(b.nasConfigPath()); !bytes.Equal(now, rawNAS) {
+				t.Fatalf("the old journal changed nas.json: %s", now)
+			}
+			if now, _ := os.ReadFile(settingsPath); !bytes.Equal(now, settingsNow) {
+				t.Fatalf("the old journal changed settings.conf: %s", now)
+			}
+			if _, err := os.Stat(b.deezerOwnerPath()); err != nil {
+				t.Fatalf("the old journal removed a login: %v", err)
+			}
+			if _, err := os.Stat(b.deckShareUndoPath()); !os.IsNotExist(err) {
+				t.Fatalf("the old journal is still there after it was refused")
+			}
+			if st := copyTestRequest(b, http.MethodGet, "/v1/enginex/deck-share", "", "127.0.0.1:1234", ""); !strings.Contains(st.Body.String(), `"undo":false`) {
+				t.Fatalf("status after the refusal: %s", st.Body.String())
+			}
+
+			undo205(t, b)
+			if st := readUI(t, b); st.Waveform != "denon" || st.UIScale != 100 {
+				t.Fatalf("state after #205 undo: waveform=%s uiScale=%d", st.Waveform, st.UIScale)
+			}
 		})
-		if err := os.MkdirAll(b.copyDir(), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(b.deckShareUndoPath(), journal, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if st := readUI(t, b); !slices.Contains(st.Sources, "deezer") || st.Waveform != "denon" {
-			t.Fatalf("fixture: %+v", st.Sources)
-		}
-
-		apply205(t, b)
-
-		if w := copyTestRequest(b, http.MethodPost, "/v1/enginex/deck-share", `{"action":"undo"}`, "127.0.0.1:1234", ""); w.Code != http.StatusOK {
-			t.Fatalf("undo of the old journal failed: %d %s", w.Code, w.Body.String())
-		}
-		st := readUI(t, b)
-		if st.Waveform != "rgb" || st.UIScale != 85 {
-			t.Fatalf("undoing an old journal reverted the later #205 import: waveform=%s uiScale=%d", st.Waveform, st.UIScale)
-		}
-		if slices.Contains(st.Sources, "deezer") || !slices.Contains(st.Sources, "netease") {
-			t.Fatalf("sources after undo: %v", st.Sources)
-		}
-		if _, err := os.Stat(b.deezerOwnerPath()); !os.IsNotExist(err) {
-			t.Fatalf("the copied Deezer login is still there")
-		}
-		if now, _ := os.ReadFile(b.nasConfigPath()); !bytes.Equal(now, nasBefore) {
-			t.Fatalf("nas.json after undo: %s", now)
-		}
-		if _, err := os.Stat(b.deckShareUndoPath()); !os.IsNotExist(err) {
-			t.Fatalf("the old journal is still there")
-		}
-
-		undo205(t, b)
-		if st2 := readUI(t, b); st2.Waveform != "denon" || st2.UIScale != 100 || slices.Contains(st2.Sources, "deezer") {
-			t.Fatalf("state after #205 undo: waveform=%s uiScale=%d sources=%v", st2.Waveform, st2.UIScale, st2.Sources)
-		}
-	})
+	}
 }

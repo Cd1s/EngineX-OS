@@ -561,7 +561,8 @@ def seed_deck_a(mock_base: str) -> None:
         json.dumps({"soundcloudClientId": SC_CID, "soundcloudSecret": SC_SEC, "soundcloudToken": SC_STATIC_TOK})
     )
     (state_a / "soundcloud-token.json").write_text(
-        json.dumps({"refresh_token": SC_ROT_REF, "access_token": "sc-rot-acc", "expires_at": "2035-01-01T00:00:00Z"})
+        # A SoundCloud OAuth user on A (user_* fields; access_token/refresh_token would be the app's own token).
+        json.dumps({"user_refresh_token": SC_ROT_REF, "user_access_token": "sc-rot-acc", "user_expiry": "2035-01-01T00:00:00Z"})
     )
     (state_a / "beatport-owner.json").write_text(
         json.dumps({"access_token": "bp-acc", "refresh_token": BP_ROT_REF, "expires_at": 2051222400})
