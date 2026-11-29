@@ -642,10 +642,57 @@ const (
 type libraryCheck struct {
 	concluded bool
 	open      string // why it is not concluded
+	// file is the library file the mount's connection has open: what was at the
+	// library's path both before and after the connection was made. Not ok when the two
+	// differed, so that it is not known which file the connection reads.
+	file libraryFile
 }
 
 func (c *libraryCheck) conclude()            { c.concluded, c.open = true, "" }
 func (c *libraryCheck) leaveOpen(why string) { c.concluded, c.open = false, why }
+
+// libraryFile is the file at a library's path, by device and inode. An open connection
+// reads the file it opened, not whatever is at that path later: another file renamed into
+// place leaves the connection on the old one (#336 S4). While the mount holds its file open
+// the pair cannot pass to another file, also on FAT and exFAT, where an inode number lives
+// only as long as the kernel keeps the file in memory.
+type libraryFile struct {
+	id fileDevIno
+	ok bool
+}
+
+func libraryFileAt(path string) libraryFile {
+	var st unix.Stat_t
+	if err := unix.Stat(path, &st); err != nil {
+		return libraryFile{}
+	}
+	return libraryFile{id: fileDevIno{dev: uint64(st.Dev), ino: uint64(st.Ino)}, ok: true}
+}
+
+// opened records the file a connection that was just made has open. before is the file
+// that was at the path before the connection was made.
+func (c *libraryCheck) opened(before libraryFile, path string) {
+	c.file = libraryFile{}
+	if after := libraryFileAt(path); before.ok && after == before {
+		c.file = after
+	}
+}
+
+// replaced says, while the mount's connection is open, why the file at the library's path
+// is not the one the mount has been looking at, or "" when it is. A mount that looked at
+// another file has no verdict on the one at the path.
+func (c *libraryCheck) replaced(path string) string {
+	now := libraryFileAt(path)
+	switch {
+	case !c.file.ok:
+		return "the library file was replaced while the mount was opening it"
+	case !now.ok:
+		return "the library file cannot be found at its path at the end of the mount"
+	case now != c.file:
+		return "the library file was replaced while it was mounted: this mount looked at another file than the one at its path now"
+	}
+	return ""
+}
 
 // beforeMountDecision, when a test sets it, runs at the end of a mount's work, just before
 // the library is looked at for the last time. Nil in production.
@@ -1070,6 +1117,7 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 				hdrSize, hdrCounter = sz, ctr
 				hdrSizeBefore, hdrCounterBefore = sz, ctr
 			}
+			atPath := libraryFileAt(path)
 			db, err = openContext(ctx, path, false)
 			if err != nil {
 				if dataOnly && (isContextStop(ctx, err) || budgetExpired(ctx, err) || isSQLiteBusy(err)) {
@@ -1079,8 +1127,13 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 				attachRestoreMeta(&r)
 				return r, err
 			}
+			lc.opened(atPath, path)
 		} else {
+			atPath := libraryFileAt(path)
 			db, err = openWithBusyTimeout(checkCtx, path, false, busyMS)
+			if err == nil {
+				lc.opened(atPath, path)
+			}
 			if err != nil {
 				if attempt == 0 && !restored && isCorruptProbeErr(err, nil) {
 					if qrel, meta, ok, rerr := restoreMainSnapshot(ctx, mount, path, err.Error()); rerr != nil {
@@ -1497,7 +1550,11 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 			if beforeMountDecision != nil {
 				beforeMountDecision()
 			}
-			if lc.concluded && lastManifestLoaded && lastHasManifest && lastManifest.Current != nil {
+			if why := lc.replaced(path); lc.concluded && why != "" {
+				// The check and the repairs were another file's. This one has not been
+				// looked at; the next mount does that first.
+				lc.leaveOpen(why)
+			} else if lc.concluded && lastManifestLoaded && lastHasManifest && lastManifest.Current != nil {
 				if why := libraryCollapsedByNow(ctx, db, mount, dbUUID, lastManifest); why != "" {
 					lc.leaveOpen(why)
 				}
@@ -1711,7 +1768,11 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 		if beforeMountDecision != nil {
 			beforeMountDecision()
 		}
-		if lc.concluded && lastManifestLoaded && lastHasManifest && lastManifest.Current != nil {
+		if why := lc.replaced(path); lc.concluded && why != "" {
+			// The check and the repairs were another file's. This one has not been
+			// looked at; the next mount does that first.
+			lc.leaveOpen(why)
+		} else if lc.concluded && lastManifestLoaded && lastHasManifest && lastManifest.Current != nil {
 			if why := libraryCollapsedByNow(ctx, db, mount, dbUUID, lastManifest); why != "" {
 				lc.leaveOpen(why)
 			}
@@ -1746,6 +1807,7 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 			manifestLoaded:   lastManifestLoaded,
 			hasManifest:      lastHasManifest,
 			manifest:         lastManifest,
+			file:             lc.file,
 		}, &r)
 	}
 	return r, nil

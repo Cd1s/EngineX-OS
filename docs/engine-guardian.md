@@ -152,6 +152,16 @@ runs `--watch`, so the flag stays accepted.
   mount's check restores; the snapshot step restores nothing, so after any
   failed lookup it defers the mount whatever the other lookups found. Such a
   mount stays deferred on every insert for as long as the lookups fail.
+  A connection reads the file it opened, not what is at the library's path
+  later: when another file is renamed into place while the mount works, the
+  mount's check and repairs were the old file's. So before its last look the
+  mount compares the file at the path with the one it opened (device and
+  inode, which cannot pass to another file while the mount holds its own
+  open) and is deferred when they differ. The snapshot step reads the rows of
+  the file at the path itself, is deferred when it finds a collapse the check
+  would have restored, and publishes a copy only when the copy has the row
+  counts it read. A file put in place after the snapshot step is the next
+  mount's.
   Before the
   snapshot step takes a
   matching header for the library it already has, it compares the row counts

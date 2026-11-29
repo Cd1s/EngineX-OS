@@ -2142,6 +2142,35 @@ func persistDeletionFence(mount string, manifest dbSnapshotManifest, uuidVal str
 	}
 }
 
+// restorableCollapseNow reports, for the snapshot step, that the library at the path is a
+// collapse of its current verified snapshot that a mount's check would restore: the
+// snapshot verifies and the lost tracks' recordings are still there. It returns why the
+// mount is not ready, or "". media is the sample taken against ref.
+func restorableCollapseNow(ctx context.Context, mount string, manifest dbSnapshotManifest, stats mainDBStats, ref *dbSnapshotMeta, media mediaSample, curDB *sql.DB) string {
+	cur := manifest.Current
+	if cur == nil || !isAutoRestoreEligible(manifest, *cur) || !isLogicalCollapse(*cur, stats) {
+		return ""
+	}
+	collapsed := fmt.Sprintf("the library is a collapse of its verified snapshot (%d->%d tracks, %d->0 playlists) that the mount did not see", cur.Tracks, stats.Tracks, cur.Playlists)
+	snapPath, _, verr := verifyGeneration(ctx, mount, *cur)
+	if verr != nil {
+		if ctx.Err() != nil || isContextStop(ctx, verr) || isOperationalIOError(verr) {
+			return collapsed + "; its verified snapshot could not be read, and the next mount tries again"
+		}
+		return "" // no verified snapshot to restore from: as before
+	}
+	if ref != cur {
+		media = sampleMissingTrackAudio(ctx, mount, snapPath, curDB)
+	}
+	switch {
+	case media.stillOnDisk():
+		return collapsed + "; the next mount restores it from the verified snapshot"
+	case media.undecided():
+		return collapsed + "; " + media.why() + ", so their removal is not confirmed, and the next mount looks again"
+	}
+	return ""
+}
+
 type snapshotSaveHint struct {
 	knownUUID        string
 	knownStats       *mainDBStats
@@ -2150,6 +2179,9 @@ type snapshotSaveHint struct {
 	manifestLoaded   bool
 	hasManifest      bool
 	manifest         dbSnapshotManifest
+	// file is the library file the mount looked at; knownStats and the header values
+	// above are that file's. Not ok when the mount does not know.
+	file libraryFile
 }
 
 func maybeSaveMainSnapshot(ctx context.Context, mount, livePath string, knownStats *mainDBStats, r *Report) {
@@ -2181,7 +2213,16 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 	}
 	hdrMatchesHint := hint.hdrSizeBefore > 0 && curSize == hint.hdrSizeBefore && changeCounter == hint.hdrCounterBefore
 	knownStats := hint.knownStats
+	readHere := false // knownStats was read in this step, from the file at the path
 	if knownStats != nil && hint.hdrSizeBefore > 0 && !hdrMatchesHint {
+		knownStats = nil
+	}
+	if hint.file.ok && libraryFileAt(livePath) != hint.file {
+		// Another file is at the path than the one the mount counted (#336 S4): what
+		// the mount knows is not about this file, however alike the headers are. The
+		// rows are read from the file itself below. (On FAT a file that is no longer
+		// open can also come back under another inode number; reading the rows again
+		// is then merely unnecessary.)
 		knownStats = nil
 	}
 	curStamp, curCursor := currentMP3GridState(mount)
@@ -2220,7 +2261,7 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 				if serr != nil || !ok {
 					return
 				}
-				knownStats = &st
+				knownStats, readHere = &st, true
 			}
 			if prev.UUID == knownStats.UUID &&
 				prev.Tracks == knownStats.Tracks &&
@@ -2240,9 +2281,12 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 		}
 	}
 	defer closeCurDB()
-	if knownStats != nil {
+	if knownStats != nil && readHere {
 		stats = *knownStats
 	} else {
+		// A snapshot is about to be taken, or refused. It goes by the rows as they are
+		// now, read here from the file at the path: what the mount counted, it counted
+		// before its own repairs, and from the file it had open.
 		var oerr error
 		curDB, oerr = OpenContext(ctx, livePath, true)
 		if oerr != nil {
@@ -2317,6 +2361,13 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 			sampled, onDisk := media.sampled, media.onDisk
 			audioIntact := !media.ok || (sampled > 0 && onDisk*4 >= sampled*3) || (sampled == 0 && stats.Tracks == 0 && stats.Playlists == 0)
 			if audioIntact {
+				if why := restorableCollapseNow(ctx, mount, manifest, stats, ref, media, curDB); why != "" {
+					// The mount's check restores such a library, so the mount did not
+					// see it like this: the library was replaced or emptied after
+					// the mount's last look (#336 S4). It is not ready.
+					deferMount(r, why)
+					return
+				}
 				if r != nil {
 					r.Warnings = append(r.Warnings, fmt.Sprintf(
 						"preserved prior m.db snapshot (%d tracks, %d playlists) instead of overwriting with emptied library (%d tracks, %d playlists)",
@@ -2376,6 +2427,17 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 		_ = os.Remove(tmpDB)
 		if confirmedDeletion && hasManifest {
 			persistDeletionFence(mount, manifest, stats.UUID, r, stats, "snapshot copy failed")
+		}
+		return
+	}
+	// The copy is published with the row counts read above, and those were read from
+	// whatever was at the path then. It must be the same library: a file renamed into
+	// place in between would be published under another library's counts (#336 S4).
+	if copyStats, ok, cerr := readLiveStatsIfReadable(ctx, tmpDB); cerr != nil || !ok || copyStats != stats {
+		_ = os.Remove(tmpDB)
+		if ctx.Err() == nil {
+			deferMount(r, fmt.Sprintf("the library changed while its snapshot was taken (%d tracks, %d playlists and %d entries were counted; the copy is another library's)",
+				stats.Tracks, stats.Playlists, stats.PlaylistEntities))
 		}
 		return
 	}
