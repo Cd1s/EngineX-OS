@@ -7,7 +7,9 @@
   tools/dev/pick-host --json                machine-readable survey
 
 Kinds (what a host must have, which lock the job takes):
-  go-race   pure Go tests (`go test -race`): any host with Go; no lock (plain unit tests need none)
+  go-race   pure Go tests (`go test -race`): an ARM host with Go; no lock (plain unit tests need none). An x86 host
+            only with --x86-ok: three pkg/webui tests depend on the host (socket buffer sizes, a LAN address) and
+            fail on the x86 host measured on 2026-11-29 (handbook 5.7); the other packages passed there
   armhf     armhf-native tests and Engine sandboxes: aarch64 + enginex-run; `enginex-run sandbox` (shared, 3 slots)
   twin      the shadow twin: aarch64 + enginex-run + its cached base image or the firmware lab; `enginex-run sandbox`
   image     image builds, the release gate, replays, timing tests: aarch64 + gcc 14 + the firmware lab;
@@ -40,7 +42,7 @@ MASK = re.compile(r'(?i)\b((?:[\w-]*(?:token|secret|passw(?:or)?d|apikey|api-key
 
 KINDS = {
     'go-race': dict(arch=None, need=('go',), lock=None, min_free=4,
-                    about='pure Go tests, any host with Go, no lock'),
+                    about='pure Go tests, an ARM host with Go (x86 with --x86-ok), no lock'),
     'armhf': dict(arch='aarch64', need=('enginex_run',), lock='sandbox', min_free=5,
                   about='armhf-native tests and sandboxes, enginex-run sandbox'),
     'twin': dict(arch='aarch64', need=('enginex_run', 'twin|lab_fw'), lock='sandbox', min_free=8,
@@ -143,17 +145,20 @@ def queue_counts(facts):
     return len(ex), len(sb)
 
 
-def evaluate(facts, kind, lock=False, want=()):
+def evaluate(facts, kind, lock=False, want=(), x86_ok=False):
     """(score, why-not): score is None when the host cannot run this kind.
 
     lock: None, 'sandbox' or 'exclusive' replaces the kind's own lock (a caller that runs the job one way or the other);
-    want: extra probe names (see probe_script) the host must have.
+    want: extra probe names (see probe_script) the host must have;
+    x86_ok: a kind without an arch of its own (go-race) also takes an x86 host.
     """
     k = dict(KINDS[kind])
     if lock is not False:
         k['lock'] = lock
     if k['arch'] and facts.get('arch') != k['arch']:
         return None, 'not %s (%s)' % (k['arch'], facts.get('arch'))
+    if kind == 'go-race' and facts.get('arch') != 'aarch64' and not x86_ok:
+        return None, 'x86: only with --x86-ok (three pkg/webui tests depend on the host)'
     names = {'go': 'Go', 'enginex_run': 'enginex-run (never run unlocked)', 'twin': 'cached twin base image',
              'gcc14': 'gcc 14', 'lab_fw': 'firmware lab (fw-5.3.0)'}
     for need in k['need']:
@@ -229,13 +234,13 @@ def probe_host(host, sshctl, timeout=20, extra=None):
     return facts
 
 
-def survey(hosts, sshctl, extra=None):
+def survey(hosts, sshctl, extra=None, x86_ok=False):
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(hosts))) as ex:
         results = list(ex.map(lambda h: probe_host(h, sshctl, extra=extra), hosts))
     for r in results:
         r['scores'] = {}
         for kind in KINDS:
-            r['scores'][kind] = (None, r['error']) if 'error' in r else evaluate(r, kind)
+            r['scores'][kind] = (None, r['error']) if 'error' in r else evaluate(r, kind, x86_ok=x86_ok)
     return results
 
 
@@ -291,6 +296,7 @@ def main(argv=None):
     ap.add_argument('--hosts', help='comma-separated aliases (default: ENGINEX_BUILD_HOSTS)')
     ap.add_argument('-q', '--quiet', action='store_true', help='with --kind: print only the alias')
     ap.add_argument('--json', action='store_true', help='print the survey as JSON')
+    ap.add_argument('--x86-ok', action='store_true', help='let go-race take an x86 host (see the kind list above)')
     a = ap.parse_args(argv)
     if a.quiet and not a.kind:
         ap.error('--quiet needs --kind')
@@ -304,7 +310,7 @@ def main(argv=None):
     if not sshctl:
         print('pick-host: sshctl not found', file=sys.stderr)
         return 2
-    results = survey(hosts, sshctl)
+    results = survey(hosts, sshctl, x86_ok=a.x86_ok)
     winner = pick(results, a.kind) if a.kind else None
     if a.json:
         print(json.dumps({'hosts': results, 'picked': winner}, indent=1, default=sorted))

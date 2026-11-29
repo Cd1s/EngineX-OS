@@ -95,7 +95,8 @@ class ScoreTest(unittest.TestCase):
         return pickhost.evaluate(self.facts(**kw), kind)
 
     def test_eligibility(self):
-        self.assertEqual(self.score('go-race', arch='x86_64', run=False)[1], '')
+        self.assertIn('--x86-ok', self.score('go-race', arch='x86_64', run=False)[1])
+        self.assertIsNotNone(pickhost.evaluate(self.facts(arch='x86_64', run=False), 'go-race', x86_ok=True)[0])
         self.assertIn('aarch64', self.score('armhf', arch='x86_64')[1])
         self.assertIn('enginex-run', self.score('armhf', run=False)[1])
         self.assertIn('gcc 14', self.score('image', gcc='12')[1])
@@ -184,8 +185,10 @@ class CliTest(unittest.TestCase):
         rc, out, _ = self.run_cli('--kind', 'armhf', '-q', '--hosts', 'host-a,host-b,host-x86')
         self.assertEqual((rc, out.strip()), (0, 'host-b'))
 
-    def test_go_race_may_use_x86(self):
+    def test_go_race_takes_x86_only_when_allowed(self):
         rc, out, _ = self.run_cli('--kind', 'go-race', '-q', '--hosts', 'host-a,host-x86')
+        self.assertEqual((rc, out.strip()), (0, 'host-a'))
+        rc, out, _ = self.run_cli('--kind', 'go-race', '-q', '--x86-ok', '--hosts', 'host-a,host-x86')
         self.assertEqual((rc, out.strip()), (0, 'host-x86'))
 
     def test_no_eligible_host_exits_1(self):
