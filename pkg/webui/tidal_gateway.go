@@ -2314,6 +2314,26 @@ func (g *tidalGateway) streamedFile(net string) string {
 	return ""
 }
 
+// streamedMeta returns the gateway ID, provider, and whether the track is a local drive file
+// for a streaming:// URI registered on this gateway.
+func (g *tidalGateway) streamedMeta(net string) (id int64, provider string, isLocal bool, ok bool) {
+	rest, found := strings.CutPrefix(net, "streaming://")
+	if !found {
+		return 0, "", false, false
+	}
+	tid, err := strconv.ParseInt(path.Base(rest), 10, 64)
+	if err != nil || tid <= 0 {
+		return 0, "", false, false
+	}
+	g.mu.Lock()
+	ref, found := g.tracks[tid]
+	g.mu.Unlock()
+	if !found {
+		return 0, "", false, false
+	}
+	return tid, ref.track.Provider, ref.file != "", true
+}
+
 // rekordboxLoaded is the computer's address and rekordbox track id behind a deck's
 // streaming uri when that row came from the rekordbox source.
 func (g *tidalGateway) rekordboxLoaded(net string) (ip string, id uint32, ok bool) {
@@ -2559,7 +2579,9 @@ func (g *tidalGateway) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	manifest, _ := json.Marshal(map[string]any{"mimeType": mime, "codecs": codec, "encryptionType": "NONE", "urls": []string{address}})
 	if ref.file == "" && ref.track.Provider != rekordboxScope && ref.track.Provider != localProvider && g.s.jobs != nil {
 		if p := g.s.jobs.FileAt(ref.track, ref.gen); p != "" {
-			g.s.enqueueStreamOverview(id, ref.track.Provider, p)
+			g.s.enqueueStreamOverviewStep(id, ref.track.Provider, p, fmt.Sprintf("streaming://TIDAL/Track/%d", id), "manifest")
+		} else {
+			log.Printf("stream-sync: stream-overview track=%d provider=%s step=manifest result=skip reason=no-local-file", id, ref.track.Provider)
 		}
 	}
 	log.Printf("stream-sync: load track=%d provider=%s step=manifest codec=%s mime=%s", id, ref.track.Provider, codec, mime)
@@ -2570,7 +2592,9 @@ func (g *tidalGateway) streamURL(w http.ResponseWriter, r *http.Request) {
 		address, codec := g.streamTarget(r, id, ref)
 		if ref.file == "" && ref.track.Provider != rekordboxScope && ref.track.Provider != localProvider && g.s.jobs != nil {
 			if p := g.s.jobs.FileAt(ref.track, ref.gen); p != "" {
-				g.s.enqueueStreamOverview(id, ref.track.Provider, p)
+				g.s.enqueueStreamOverviewStep(id, ref.track.Provider, p, fmt.Sprintf("streaming://TIDAL/Track/%d", id), "streamurl")
+			} else {
+				log.Printf("stream-sync: stream-overview track=%d provider=%s step=streamurl result=skip reason=no-local-file", id, ref.track.Provider)
 			}
 		}
 		log.Printf("stream-sync: load track=%d provider=%s scope=%s step=manifest api=streamurl codec=%s", id, ref.track.Provider, g.s.scope(), codec)
@@ -2805,7 +2829,7 @@ func (g *tidalGateway) stream(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "audio/wav")
 	}
 	log.Printf("stream-sync: load track=%d provider=%s step=stream result=ready elapsed=%s canceled=%t mime=%s", id, ref.track.Provider, time.Since(started).Round(time.Millisecond), r.Context().Err() != nil, w.Header().Get("Content-Type"))
-	g.s.enqueueStreamOverview(id, ref.track.Provider, p)
+	g.s.enqueueStreamOverviewStep(id, ref.track.Provider, p, fmt.Sprintf("streaming://TIDAL/Track/%d", id), "stream")
 	g.stageAlbumArtLater(id, ref.track)
 	http.ServeFile(w, r, p)
 }

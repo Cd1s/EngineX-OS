@@ -812,6 +812,7 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 				// One audio file can be two rekordbox rows: the copy is of this row.
 				d.Key = fmt.Sprintf("%x", fnvSum(d.Key+" "+np))
 			}
+			s.enqueueStreamOverviewDeck(d)
 			s.shadow.mu.Lock()
 			if d.Key != "" {
 				d.baseKey = d.Key

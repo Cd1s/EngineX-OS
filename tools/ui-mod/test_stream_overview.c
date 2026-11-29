@@ -639,7 +639,7 @@ static void run_identity_race_regression(const char *tmp, const char *ovdir, con
 
 static void run_no_terminal_signal_regression(const char *audio, const uchar stock_raw[SC_STREAM_OV_RAW_LEN]) {
     int dummy_meta = 0;
-    uchar fake_runner[64] = {0};
+    _Alignas(8) uchar fake_runner[256] = {0};
     oa_meta = &dummy_meta;
     oa_activate = fake_activate;
     oa_make_bytes = fake_make_bytes;
@@ -702,7 +702,7 @@ static void run_symlink_dl_regression(const char *tmp, const char *ovdir, const 
     sc_stream_ov_downloads = link_dl_slash;
 
     int dummy_meta = 0;
-    uchar fake_runner[64] = {0};
+    _Alignas(8) uchar fake_runner[256] = {0};
     oa_meta = &dummy_meta;
     oa_activate = fake_activate;
     oa_make_bytes = fake_make_bytes;
@@ -818,7 +818,7 @@ int main(int argc, char **argv) {
 
     // Setup OfflineAnalyzer hook simulation
     int dummy_meta = 0;
-    uchar fake_runner[64] = {0};
+    _Alignas(8) uchar fake_runner[256] = {0};
     oa_meta = &dummy_meta;
     oa_activate = fake_activate;
     oa_make_bytes = fake_make_bytes;
@@ -1071,6 +1071,128 @@ int main(int argc, char **argv) {
     run_identity_race_regression(tmp, ovdir, key, fp, peak_raw, valid_z, valid_z_len, valid_z_hex);
     run_no_terminal_signal_regression(audio, stock_raw);
     run_symlink_dl_regression(tmp, ovdir, key, stock_raw, peak_raw, valid_z, valid_z_len, logpath);
+
+    // 7. Extensionless drive m.db path (../../../data/downloads/TIDAL/<40hex>) resolves and upgrades.
+    {
+        char bare_db_path[256];
+        snprintf(bare_db_path, sizeof bare_db_path, "%s/bare.db", tmp);
+        sqlite3 *bdb = NULL;
+        assert(sqlite3_open(bare_db_path, &bdb) == SQLITE_OK);
+        char setup[1024];
+        snprintf(setup, sizeof setup,
+                 "CREATE TABLE Track (id INTEGER PRIMARY KEY, uri TEXT, label TEXT, path TEXT, isAnalyzed INTEGER);"
+                 "CREATE TABLE PerformanceData (trackId INTEGER PRIMARY KEY, trackData BLOB, overviewWaveFormData BLOB, beatData BLOB, quickCues BLOB, loops BLOB);"
+                 "INSERT INTO Track VALUES (1, 'streaming://TIDAL/Track/555', 'WebDAV', '../../../data/downloads/TIDAL/%s', 1);"
+                 "INSERT INTO PerformanceData VALUES (1, X'deadbeef', X'0102', X'cafe', X'babe', X'f00d');",
+                 key);
+        assert(sqlite3_exec(bdb, setup, NULL, NULL, NULL) == SQLITE_OK);
+        touch_file(sc_path, sc, sc_len);
+        touch_file(ready_path, "", 0);
+        fake_db_name_override = "/media/TESTSD/Engine Library/Database2/m.db";
+        const char *rbare = sc_stream_ov_fill_track(&q, bdb, 1, NULL, 0);
+        assert(rbare && !strcmp(rbare, "stream-ov-db-swap"));
+        assert_perf_hex(bdb, 1, want_perf);
+        fake_db_name_override = NULL;
+        sqlite3_close(bdb);
+        puts("case bare_hash_drive_mdb: PASS");
+    }
+
+    // 8. Stage 2b in-place streamed overview live-replay helpers + fail-closed OA replay.
+    {
+        char replay_path[512], arm_path[512], run_path[512];
+        snprintf(replay_path, sizeof replay_path, "%s/%s.replay", ovdir, fp);
+        snprintf(arm_path, sizeof arm_path, "%s/%s.replay.arm", ovdir, fp);
+        snprintf(run_path, sizeof run_path, "%s/%s.replay.run", ovdir, fp);
+
+        // Build valid EXPF v1 carrying peak_raw (3099 bytes).
+        size_t expf_len = 16 + 4 + 20 + 4 + 4 + 4 + SC_STREAM_OV_RAW_LEN;
+        uchar *expf = calloc(1, expf_len);
+        assert(expf != NULL);
+        memcpy(expf, "EXPF", 4);
+        uint32_t ver = 1, lt = 20, lb = 4, lo = SC_STREAM_OV_RAW_LEN;
+        double bpm = 128.0;
+        memcpy(expf + 4, &ver, 4);
+        memcpy(expf + 8, &bpm, 8);
+        size_t off = 16;
+        memcpy(expf + off, &lt, 4); off += 4;
+        memset(expf + off, 0x11, lt); off += lt;
+        memcpy(expf + off, &lb, 4); off += 4;
+        memcpy(expf + off, "GRID", 4); off += lb;
+        memcpy(expf + off, &lo, 4); off += 4;
+        memcpy(expf + off, peak_raw, SC_STREAM_OV_RAW_LEN); off += SC_STREAM_OV_RAW_LEN;
+        assert(off == expf_len);
+
+        // Parse validation: reject bad ids, control bytes, non-download paths; accept valid download.
+        long long parsed_id = 0;
+        char parsed_path[PATH_MAX];
+        char dgram[512];
+        snprintf(dgram, sizeof dgram, "42\t%s", audio);
+        assert(sc_stream_ov_replay_parse(dgram, strlen(dgram), &parsed_id, parsed_path, sizeof parsed_path));
+        assert(parsed_id == 42 && !strcmp(parsed_path, audio));
+        assert(!sc_stream_ov_replay_parse("0\t/tmp/a.mp3", 12, &parsed_id, parsed_path, sizeof parsed_path));
+        assert(!sc_stream_ov_replay_parse("42\t/tmp/not-a-download.mp3", 26, &parsed_id, parsed_path, sizeof parsed_path));
+        char bad_dgram[512];
+        snprintf(bad_dgram, sizeof bad_dgram, "42\t%s\n", audio);
+        assert(!sc_stream_ov_replay_parse(bad_dgram, strlen(bad_dgram), &parsed_id, parsed_path, sizeof parsed_path));
+
+        // Ready + arm require both regular .replay.arm and valid EXPF .replay.
+        unlink(replay_path);
+        unlink(arm_path);
+        unlink(run_path);
+        assert(!sc_stream_ov_replay_ready(audio));
+        touch_file(arm_path, fp, strlen(fp));
+        assert(!sc_stream_ov_replay_ready(audio));
+        touch_file(replay_path, expf, expf_len);
+        assert(sc_stream_ov_replay_ready(audio));
+        assert(sc_stream_ov_replay_arm(audio));
+        assert(!sc_stream_ov_replay_arm(audio)); // one-shot arm
+        assert(access(arm_path, F_OK) != 0 && access(run_path, F_OK) == 0);
+
+        // Corrupt EXPF (peak byte > 127) must be rejected by ready/arm.
+        expf[expf_len - 4] = 200;
+        touch_file(replay_path, expf, expf_len);
+        touch_file(arm_path, fp, strlen(fp));
+        assert(!sc_stream_ov_replay_ready(audio));
+        assert(!sc_stream_ov_replay_arm(audio));
+        expf[expf_len - 4] = peak_raw[SC_STREAM_OV_RAW_LEN - 4];
+
+#if !defined(__aarch64__)
+        // End-to-end oa_process live replay: emits peak_raw directly without invoking oa_orig.
+        unlink(logpath);
+        touch_file(replay_path, expf, expf_len);
+        unlink(arm_path);
+        touch_file(run_path, fp, strlen(fp));
+        oa_orig_mode = 99;
+        emit_calls = 0;
+        emit_len = 0;
+        memset(emit_buf, 0, sizeof emit_buf);
+        memset(fake_runner, 0, sizeof fake_runner);
+        oa_process(fake_runner, &s_audio, prefs_main, SC_STREAM_OV_BINS);
+        assert(emit_len == SC_STREAM_OV_RAW_LEN);
+        assert(memcmp(emit_buf, peak_raw, SC_STREAM_OV_RAW_LEN) == 0);
+        assert(access(run_path, F_OK) != 0 && access(replay_path, F_OK) != 0);
+        assert(file_count(logpath, "stream-ov-replayed ") == 1);
+
+        // Fail-closed: corrupt .replay with armed .replay.run logs stream-ov-replay-bad and skips stock analysis.
+        unlink(logpath);
+        touch_file(replay_path, "CORRUPT", 7);
+        touch_file(run_path, fp, strlen(fp));
+        emit_len = 0;
+        oa_orig_mode = 0;
+        oa_process(fake_runner, &s_audio, prefs_main, SC_STREAM_OV_BINS);
+        assert(emit_len == 0);
+        assert(access(run_path, F_OK) != 0 && access(replay_path, F_OK) != 0);
+        assert(file_count(logpath, "stream-ov-replay-bad ") == 1);
+#else
+        char got_replay[PATH_MAX];
+        assert(sc_stream_ov_replay_consume(audio, got_replay, sizeof got_replay));
+        assert(!strcmp(got_replay, replay_path));
+        assert(!sc_stream_ov_replay_consume(audio, got_replay, sizeof got_replay));
+        unlink(replay_path);
+#endif
+        free(expf);
+        puts("case stream_ov_live_replay: PASS");
+    }
 
     puts("test_stream_overview PASS");
     return 0;
