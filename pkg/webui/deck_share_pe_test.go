@@ -1,8 +1,9 @@
 package webui
 
-// Regression tests for the findings left after the second deck-share review
-// (re-check of bedace2d). Every test here drives the deck through its HTTP routes
-// and its files only, so the file also builds on bedace2d, where each fails.
+// Regression tests for the findings of the second and third deck-share reviews
+// (re-check of bedace2d, check of 43a4bde8). Every test here drives the deck through
+// its HTTP routes and its files only, so the file also builds on those commits,
+// where the tests for the findings made against them fail.
 
 import (
 	"bytes"
@@ -320,6 +321,41 @@ func TestDeckSharePESoundCloudAppSettingsKeepReceiverLogin(t *testing.T) {
 		}
 	})
 
+	// soundcloud-token.json also caches the app's own token. That is the app, not
+	// somebody's login: with no OAuth user there is nothing to keep, and the app
+	// settings are copied.
+	t.Run("a cached app token is not a login", func(t *testing.T) {
+		b := peReceiver(t, a, srvA.URL)
+		if err := providers.SaveJSON(b.soundCloudOwnerPath(), soundCloudOwner{ClientID: "app-id-b", Secret: "app-sec-b"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := providers.SaveJSON(filepath.Join(b.cfg.StateDir, "soundcloud-token.json"), map[string]string{
+			"client_id": "app-id-b", "access_token": "app-access", "refresh_token": "app-refresh",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		b.soundCloudAuth.Reload()
+		code, res, body := pePull(t, b)
+		if code != http.StatusOK || !slices.Contains(res.Summary.Copied, "soundcloud (app settings)") {
+			t.Fatalf("the app settings were not copied to a deck without a SoundCloud user: %d %s", code, body)
+		}
+		var owner soundCloudOwner
+		raw, _ := os.ReadFile(b.soundCloudOwnerPath())
+		_ = json.Unmarshal(raw, &owner)
+		if owner.ClientID != "app-id-a" || owner.Secret != "app-sec-a" {
+			t.Fatalf("app settings after the copy: client id %q", owner.ClientID)
+		}
+		// Undo puts this deck's own app settings back.
+		if code, kept, body := peUndo(t, b); code != http.StatusOK || len(kept) != 0 {
+			t.Fatalf("undo: %d %s", code, body)
+		}
+		raw, _ = os.ReadFile(b.soundCloudOwnerPath())
+		_ = json.Unmarshal(raw, &owner)
+		if owner.ClientID != "app-id-b" || owner.Secret != "app-sec-b" {
+			t.Fatalf("app settings after undo: client id %q", owner.ClientID)
+		}
+	})
+
 	t.Run("receiver without a login takes the app settings", func(t *testing.T) {
 		b := peReceiver(t, a, srvA.URL)
 		code, res, body := pePull(t, b)
@@ -335,205 +371,419 @@ func TestDeckSharePESoundCloudAppSettingsKeepReceiverLogin(t *testing.T) {
 	})
 }
 
-// ---- Item 4: undo ----
+// ---- Undo: by account, not by file bytes ----
 
-// Undo is per provider: Spotify renewing its token after the copy does not keep the
-// Deezer login and the copied server from being taken back.
-func TestDeckSharePEUndoIsPerProvider(t *testing.T) {
-	a, srvA := peSource(t)
+// peRenewToken does to a saved Spotify token what a renewal does: a new access
+// token and expiry, everything else carried over (providers.Spotify.doTokenRequest).
+func peRenewToken(t *testing.T, path, access string) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := map[string]any{}
+	if err := json.Unmarshal(raw, &tok); err != nil {
+		t.Fatal(err)
+	}
+	tok["access_token"] = access
+	tok["expiry"] = time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	if err := providers.SaveJSON(path, tok); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func peSpotifySource(t *testing.T, a *Server) {
+	t.Helper()
 	if err := providers.SaveJSON(a.spotifyTokenFilePath(), providers.Token{
 		AccessToken: "sp-access-a", RefreshToken: "sp-refresh-a", ClientID: providers.SpotifyBuiltinClientID,
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A copied login is still the copied account after the service renewed its token,
+// and after the DJ logged in to the same account again: undo removes it. This is
+// the Spotify-only case too: nothing else was copied, and undo still works.
+func TestDeckSharePEUndoRemovesARenewedLogin(t *testing.T) {
+	a, _ := copyTestServer(t)
+	peSpotifySource(t, a)
+	srvA := httptest.NewServer(a)
+	defer srvA.Close()
 	b := peReceiver(t, a, srvA.URL)
 
 	code, res, body := pePull(t, b)
-	if code != http.StatusOK || !slices.Contains(res.Summary.Copied, "deezer") || !slices.Contains(res.Summary.Copied, "spotify") || !slices.Contains(res.Summary.WebDAV, "A DAV") {
+	if code != http.StatusOK || !slices.Equal(res.Summary.Copied, []string{"spotify"}) {
 		t.Fatalf("pull: %d %s", code, body)
 	}
-	// What Spotify.authorization does about once an hour: it saves the renewed
-	// token over the file.
-	if err := providers.SaveJSON(b.spotifyTokenFilePath(), providers.Token{
-		AccessToken: "sp-access-renewed", RefreshToken: "sp-refresh-a", ClientID: providers.SpotifyBuiltinClientID, Expiry: time.Now().Add(time.Hour),
-	}); err != nil {
+	peRenewToken(t, b.spotifyTokenFilePath(), "sp-access-renewed")
+
+	code, kept, body := peUndo(t, b)
+	if code != http.StatusOK || len(kept) != 0 {
+		t.Fatalf("undo of a Spotify-only copy after a renewal: %d %s, want 200 and nothing kept", code, body)
+	}
+	if _, err := os.Stat(b.spotifyTokenFilePath()); !os.IsNotExist(err) {
+		t.Fatalf("the copied Spotify login is still there after undo (%v)", err)
+	}
+	if st := peUI(t, b); slices.Contains(st.Sources, "spotify") || !slices.Contains(st.Sources, "tidal") {
+		t.Fatalf("sources after undo = %v", st.Sources)
+	}
+	if peHasUndo(t, b) {
+		t.Fatal("the journal is still there after undo")
+	}
+
+	// Deezer: the DJ logged in to the same account again (a new ARL).
+	if err := providers.SaveJSON(a.deezerOwnerPath(), deezerOwner{UserID: "101", ARL: "arl-a"}); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, body := pePull(t, b); code != http.StatusOK {
+		t.Fatalf("second pull: %d %s", code, body)
+	}
+	if err := providers.SaveJSON(b.deezerOwnerPath(), deezerOwner{UserID: "101", ARL: "arl-after-logging-in-again"}); err != nil {
+		t.Fatal(err)
+	}
+	peRenewToken(t, b.spotifyTokenFilePath(), "sp-access-renewed-again")
+	if code, kept, body := peUndo(t, b); code != http.StatusOK || len(kept) != 0 {
+		t.Fatalf("undo with the same accounts still logged in: %d %s", code, body)
+	}
+	if _, err := os.Stat(b.deezerOwnerPath()); !os.IsNotExist(err) {
+		t.Fatalf("the copied Deezer account is still there after undo (%v)", err)
+	}
+	if _, err := os.Stat(b.spotifyTokenFilePath()); !os.IsNotExist(err) {
+		t.Fatalf("the copied Spotify login is still there after undo (%v)", err)
+	}
+}
+
+// A login the DJ replaced with another account after the copy is not the copy's any
+// more: undo leaves it alone and names it, and what is still the copy's goes back.
+// When nothing is the copy's any more, undo says so once and the journal is gone.
+func TestDeckSharePEUndoKeepsALoginTheDJReplaced(t *testing.T) {
+	a, srvA := peSource(t)
+	peSpotifySource(t, a)
+	b := peReceiver(t, a, srvA.URL)
+	if code, _, body := pePull(t, b); code != http.StatusOK {
+		t.Fatalf("pull: %d %s", code, body)
+	}
+	// Another Deezer account, and a Spotify login of the DJ's own (a new login has
+	// no mark of the copy).
+	if err := providers.SaveJSON(b.deezerOwnerPath(), deezerOwner{UserID: "999", ARL: "the-dj-logged-in"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := providers.SaveJSON(b.spotifyTokenFilePath(), providers.Token{AccessToken: "dj-own", RefreshToken: "dj-own-refresh", ClientID: providers.SpotifyBuiltinClientID}); err != nil {
 		t.Fatal(err)
 	}
 
 	code, kept, body := peUndo(t, b)
-	if code != http.StatusOK {
-		t.Fatalf("a renewed Spotify token blocked the whole undo: %d %s", code, body)
+	if code != http.StatusOK || !slices.Equal(kept, []string{"deezer", "spotify"}) {
+		t.Fatalf("undo: %d %s, want 200 with kept [deezer spotify]", code, body)
 	}
-	if !slices.Equal(kept, []string{"spotify"}) {
-		t.Fatalf("kept = %v, want [spotify]: %s", kept, body)
+	if raw, _ := os.ReadFile(b.deezerOwnerPath()); !strings.Contains(string(raw), "the-dj-logged-in") {
+		t.Fatalf("undo overwrote the DJ's Deezer login: %s", raw)
 	}
-	if _, err := os.Stat(b.deezerOwnerPath()); !os.IsNotExist(err) {
-		t.Fatalf("the copied Deezer login is still there after undo (%v)", err)
+	if raw, _ := os.ReadFile(b.spotifyTokenFilePath()); !strings.Contains(string(raw), "dj-own") {
+		t.Fatalf("undo overwrote the DJ's Spotify login: %s", raw)
 	}
 	if raw, _ := os.ReadFile(b.nasConfigPath()); strings.Contains(string(raw), "A DAV") {
-		t.Fatalf("the copied server is still there after undo: %s", raw)
+		t.Fatalf("the copied server is still there: %s", raw)
 	}
-	if raw, _ := os.ReadFile(b.spotifyTokenFilePath()); !strings.Contains(string(raw), "sp-access-renewed") {
-		t.Fatalf("undo touched the Spotify login that changed after the copy: %s", raw)
+	if st := peUI(t, b); !slices.Contains(st.Sources, "deezer") || !slices.Contains(st.Sources, "spotify") {
+		t.Fatalf("a kept login lost its source switch: %v", st.Sources)
 	}
-	st := peUI(t, b)
-	if slices.Contains(st.Sources, "deezer") || !slices.Contains(st.Sources, "spotify") || !slices.Contains(st.Sources, "tidal") {
-		t.Fatalf("sources after undo = %v, want tidal and the kept spotify, no deezer", st.Sources)
+	if peHasUndo(t, b) {
+		t.Fatal("the journal is still there after undo")
 	}
-	if peSetting(t, b, "webdav") == "1" {
-		t.Fatalf("the WebDAV switch the copy turned on is still on")
+
+	// Only replaced logins left: undo keeps them, restores nothing, and is done.
+	if err := os.Remove(b.deezerOwnerPath()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(a.nasConfigPath()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(a.spotifyTokenFilePath()); err != nil {
+		t.Fatal(err)
+	}
+	if code, res, body := pePull(t, b); code != http.StatusOK || !slices.Equal(res.Summary.Copied, []string{"deezer"}) {
+		t.Fatalf("pull of Deezer alone: %d %s", code, body)
+	}
+	if err := providers.SaveJSON(b.deezerOwnerPath(), deezerOwner{UserID: "999", ARL: "the-dj-logged-in"}); err != nil {
+		t.Fatal(err)
+	}
+	code, kept, body = peUndo(t, b)
+	if code != http.StatusOK || !slices.Equal(kept, []string{"deezer"}) || !strings.Contains(body, `"restored":false`) {
+		t.Fatalf("undo with every copied login replaced: %d %s, want 200, kept [deezer], restored false", code, body)
+	}
+	if raw, _ := os.ReadFile(b.deezerOwnerPath()); !strings.Contains(string(raw), "the-dj-logged-in") {
+		t.Fatalf("undo overwrote the DJ's login: %s", raw)
+	}
+	if peHasUndo(t, b) {
+		t.Fatal("an undo with nothing left to take back keeps offering itself")
+	}
+}
+
+// Copies add up: one undo takes back everything copied since the last one. A login
+// this deck already has is reported as already here, not as copied again, and a
+// pull that changes nothing says that nothing was copied and leaves the journal as
+// it is.
+func TestDeckSharePECopiesAddUpAndIdenticalLoginsAreNotCopied(t *testing.T) {
+	a, srvA := peSource(t)
+	b := peReceiver(t, a, srvA.URL)
+	if code, res, body := pePull(t, b); code != http.StatusOK || !res.Undo || !slices.Equal(res.Summary.Copied, []string{"deezer"}) {
+		t.Fatalf("first pull: %d %s", code, body)
+	}
+	first, err := os.ReadFile(b.deckShareUndoPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The same again: nothing is copied.
+	code, res, body := pePull(t, b)
+	if code != http.StatusOK {
+		t.Fatalf("second pull: %d %s", code, body)
+	}
+	if len(res.Summary.Copied) != 0 || len(res.Summary.WebDAV) != 0 || len(res.Summary.NAS) != 0 {
+		t.Fatalf("a pull that changed nothing reports something as copied: %s", body)
+	}
+	skipped := strings.Join(res.Summary.Skipped, "\n")
+	if !strings.Contains(skipped, "deezer (already on this deck)") || !strings.Contains(skipped, "A DAV (already on this deck)") {
+		t.Fatalf("the summary does not say what was already here: %v", res.Summary.Skipped)
+	}
+	if now, _ := os.ReadFile(b.deckShareUndoPath()); !bytes.Equal(now, first) {
+		t.Fatalf("a pull that changed nothing rewrote the journal")
+	}
+	if !res.Undo {
+		t.Fatalf("the reply says there is nothing to undo: %s", body)
+	}
+
+	// The source deck logs in to NetEase; the next copy brings that alone.
+	if err := providers.SaveJSON(filepath.Join(a.cfg.StateDir, "netease-owner.json"), struct {
+		Cookie string
+		UserID int64
+	}{"MUSIC_U=ne-a;", 77}); err != nil {
+		t.Fatal(err)
+	}
+	code, res, body = pePull(t, b)
+	if code != http.StatusOK || !slices.Equal(res.Summary.Copied, []string{"netease"}) {
+		t.Fatalf("third pull: %d %s, want netease alone under copied", code, body)
+	}
+
+	// The source deck has nothing to share any more: still nothing lost.
+	for _, p := range []string{a.deezerOwnerPath(), a.nasConfigPath(), filepath.Join(a.cfg.StateDir, "netease-owner.json")} {
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code, res, body := pePull(t, b); code != http.StatusOK || len(res.Summary.Copied) != 0 || !res.Undo {
+		t.Fatalf("pull from a deck with nothing to share: %d %s", code, body)
+	}
+
+	// One undo takes back all of it.
+	if code, kept, body := peUndo(t, b); code != http.StatusOK || len(kept) != 0 {
+		t.Fatalf("undo: %d %s", code, body)
+	}
+	for _, p := range []string{b.deezerOwnerPath(), filepath.Join(b.cfg.StateDir, "netease-owner.json")} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("%s is still there after undo (%v)", filepath.Base(p), err)
+		}
+	}
+	if raw, _ := os.ReadFile(b.nasConfigPath()); strings.Contains(string(raw), "A DAV") {
+		t.Fatalf("the copied server is still there: %s", raw)
+	}
+	// Nothing but the copies touched settings.conf: it is back byte for byte.
+	if now, _ := os.ReadFile(filepath.Join(b.uiDir(), "settings.conf")); string(now) != "lang=en\nsources=tidal\nscope=tidal\n" {
+		t.Fatalf("settings.conf after undo: %q", now)
 	}
 	if peHasUndo(t, b) {
 		t.Fatal("the journal is still there after undo")
 	}
 }
 
-// Nothing is taken back only when every copied provider changed afterwards; the
-// journal and the newer login both stay.
-func TestDeckSharePEUndoRefusedWhenEverythingChanged(t *testing.T) {
+// Servers are undone one by one, by address and credentials: a server the DJ added
+// after the copy stays, one of the copied servers he changed stays and is named,
+// and the copied server he did not touch goes.
+func TestDeckSharePEUndoServersOneByOne(t *testing.T) {
 	a, _ := copyTestServer(t)
-	if err := providers.SaveJSON(a.deezerOwnerPath(), deezerOwner{UserID: "101", ARL: "arl-a"}); err != nil {
-		t.Fatal(err)
-	}
+	peServers(t, a,
+		savedServer{ID: "a1", Name: "Booth", URL: "http://192.168.100.20:8080/booth/", Username: "dj", Password: "p1", Enabled: true},
+		savedServer{ID: "a2", Name: "Office", URL: "http://192.168.100.21:8080/office/", Username: "dj", Password: "p2", Enabled: true},
+	)
+	peWrite(t, filepath.Join(a.uiDir(), "settings.conf"), []byte("webdav=1\n"))
 	srvA := httptest.NewServer(a)
 	defer srvA.Close()
-	b, _ := copyTestServer(t)
-	// Deezer is already switched on here, so the copy sets nothing in settings.conf.
-	peWrite(t, filepath.Join(b.uiDir(), "settings.conf"), []byte("lang=en\nsources=tidal,deezer\nscope=tidal\n"))
-	linkPeerForTest(t, b, a, srvA.URL)
-	if code, _, body := pePull(t, b); code != http.StatusOK {
+	b := peReceiver(t, a, srvA.URL)
+	peWrite(t, filepath.Join(b.uiDir(), "settings.conf"), []byte("lang=en\nsources=tidal\nscope=tidal\nwebdav=1\n"))
+	peServers(t, b, savedServer{ID: "b1", Name: "Mine", URL: "http://192.168.100.10:8080/mine/", Enabled: true})
+
+	code, res, body := pePull(t, b)
+	if code != http.StatusOK || !slices.Equal(res.Summary.WebDAV, []string{"Booth", "Office"}) {
 		t.Fatalf("pull: %d %s", code, body)
 	}
-	if err := providers.SaveJSON(b.deezerOwnerPath(), deezerOwner{UserID: "999", ARL: "the-dj-logged-in-again"}); err != nil {
-		t.Fatal(err)
+	var f nasFile
+	raw, _ := os.ReadFile(b.nasConfigPath())
+	if err := json.Unmarshal(raw, &f); err != nil || len(f.WebDAV) != 3 {
+		t.Fatalf("nas.json after the pull: %s", raw)
 	}
-	code, _, body := peUndo(t, b)
-	if code != http.StatusConflict {
-		t.Fatalf("undo with every copied login changed: %d %s, want 409", code, body)
+	for i := range f.WebDAV {
+		if f.WebDAV[i].Name == "Office" {
+			f.WebDAV[i].Password = "the-dj-changed-it"
+		}
 	}
-	if raw, _ := os.ReadFile(b.deezerOwnerPath()); !strings.Contains(string(raw), "the-dj-logged-in-again") {
-		t.Fatalf("a refused undo overwrote the newer login: %s", raw)
+	f.WebDAV = append(f.WebDAV, savedServer{ID: "b2", Name: "Added Later", URL: "http://192.168.100.30:8080/later/", Enabled: true})
+	peServers(t, b, f.WebDAV...)
+
+	code, kept, body := peUndo(t, b)
+	if code != http.StatusOK || !slices.Equal(kept, []string{"Office"}) {
+		t.Fatalf("undo: %d %s, want 200 with kept [Office]", code, body)
 	}
-	if !peHasUndo(t, b) {
-		t.Fatal("a refused undo dropped the journal")
+	raw, _ = os.ReadFile(b.nasConfigPath())
+	now := string(raw)
+	if strings.Contains(now, "Booth") {
+		t.Fatalf("the untouched copied server is still there: %s", now)
+	}
+	for _, want := range []string{"Mine", "Added Later", "the-dj-changed-it"} {
+		if !strings.Contains(now, want) {
+			t.Fatalf("undo lost %q: %s", want, now)
+		}
 	}
 }
 
-// A pull that changes nothing leaves the journal of the copy before it alone: that
-// copy can still be undone.
-func TestDeckSharePEPullThatChangesNothingKeepsJournal(t *testing.T) {
-	a, srvA := peSource(t)
-	b := peReceiver(t, a, srvA.URL)
-	if code, res, body := pePull(t, b); code != http.StatusOK || !res.Undo {
-		t.Fatalf("first pull: %d %s", code, body)
+// The journal never stands in the way of the next pull, however large the files it
+// has to remember, and neither does a large file a copy wrote.
+func TestDeckSharePEBigJournalNeverBlocksTheNextPull(t *testing.T) {
+	links := func(n int, tag string) []byte {
+		items := []string{}
+		for i := 0; i < n; i++ {
+			items = append(items, `"https://open.spotify.com/playlist/`+tag+strings.Repeat("x", 46)+`"`)
+		}
+		return []byte("[" + strings.Join(items, ",") + "]")
 	}
-	first, err := os.ReadFile(b.deckShareUndoPath())
-	if err != nil {
-		t.Fatal(err)
-	}
+	for _, tc := range []struct {
+		name         string
+		theirs, mine int
+	}{
+		// 0.85 MiB of this deck's own, which the journal has to hold to put it
+		// back: more than 1 MiB once it is in the journal.
+		{"this deck's own large file is in the journal", 100, 10500},
+		// More than 1 MiB written by the copy itself.
+		{"the copy wrote a large file", 13000, 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := copyTestServer(t)
+			peSpotifySource(t, a)
+			theirs := links(tc.theirs, "a")
+			peWrite(t, filepath.Join(a.cfg.StateDir, "spotify-links.json"), theirs)
+			srvA := httptest.NewServer(a)
+			defer srvA.Close()
 
-	// The same logins and the same server again.
-	code, res, body := pePull(t, b)
-	if code != http.StatusOK {
-		t.Fatalf("second pull: %d %s", code, body)
-	}
-	if now, _ := os.ReadFile(b.deckShareUndoPath()); !bytes.Equal(now, first) {
-		t.Fatalf("a pull that changed nothing replaced the journal of the first copy")
-	}
-	if !res.Undo {
-		t.Fatalf("the reply says there is nothing to undo: %s", body)
-	}
+			b := peReceiver(t, a, srvA.URL)
+			mine := links(tc.mine, "b")
+			peWrite(t, filepath.Join(b.cfg.StateDir, "spotify-links.json"), mine)
+			if err := providers.SaveJSON(b.spotifyTokenFilePath(), providers.Token{AccessToken: "dj-own", RefreshToken: "dj-own-refresh", ClientID: providers.SpotifyBuiltinClientID}); err != nil {
+				t.Fatal(err)
+			}
+			ownToken, _ := os.ReadFile(b.spotifyTokenFilePath())
 
-	// The source deck has nothing to share any more.
-	if err := os.Remove(a.deezerOwnerPath()); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(a.nasConfigPath()); err != nil {
-		t.Fatal(err)
-	}
-	code, res, body = pePull(t, b)
-	if code != http.StatusOK {
-		t.Fatalf("third pull: %d %s", code, body)
-	}
-	if now, err := os.ReadFile(b.deckShareUndoPath()); err != nil || !bytes.Equal(now, first) {
-		t.Fatalf("a pull that copied nothing deleted or replaced the journal of the first copy (%v)", err)
-	}
-	if !res.Undo || !peHasUndo(t, b) {
-		t.Fatalf("the first copy can no longer be undone: %s", body)
-	}
-
-	// The first copy is still undone in full.
-	if code, kept, body := peUndo(t, b); code != http.StatusOK || len(kept) != 0 {
-		t.Fatalf("undo: %d %s", code, body)
-	}
-	if _, err := os.Stat(b.deezerOwnerPath()); !os.IsNotExist(err) {
-		t.Fatalf("the Deezer login of the first copy is still there (%v)", err)
-	}
-	if raw, _ := os.ReadFile(b.nasConfigPath()); strings.Contains(string(raw), "A DAV") {
-		t.Fatalf("the server of the first copy is still there: %s", raw)
-	}
-	if st := peUI(t, b); slices.Contains(st.Sources, "deezer") || peSetting(t, b, "webdav") == "1" {
-		t.Fatalf("settings after undo: sources %v, webdav switch %q", st.Sources, peSetting(t, b, "webdav"))
+			if code, _, body := pePull(t, b); code != http.StatusOK {
+				t.Fatalf("first pull: %d %s", code, body)
+			}
+			if now, _ := os.ReadFile(filepath.Join(b.cfg.StateDir, "spotify-links.json")); !bytes.Equal(now, theirs) {
+				t.Fatalf("the links did not arrive (%d bytes)", len(now))
+			}
+			journal, err := os.Stat(b.deckShareUndoPath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if code, _, body := pePull(t, b); code != http.StatusOK {
+				t.Fatalf("the pull after a large copy failed (journal %d bytes, copied file %d bytes): %d %s", journal.Size(), len(theirs), code, body)
+			}
+			if code, kept, body := peUndo(t, b); code != http.StatusOK || len(kept) != 0 {
+				t.Fatalf("undo: %d %s", code, body)
+			}
+			if now, _ := os.ReadFile(filepath.Join(b.cfg.StateDir, "spotify-links.json")); !bytes.Equal(now, mine) {
+				t.Fatalf("this deck's own links did not come back (%d bytes)", len(now))
+			}
+			if now, _ := os.ReadFile(b.spotifyTokenFilePath()); !bytes.Equal(now, ownToken) {
+				t.Fatalf("this deck's own Spotify login did not come back: %s", now)
+			}
+		})
 	}
 }
 
-// A pull cut off by a power loss leaves a pending journal. It carries the journal it
-// replaced: undoing the interrupted pull gives the earlier copy its undo back, and no
-// new pull starts over the unresolved one.
-func TestDeckSharePEInterruptedPullKeepsEarlierJournal(t *testing.T) {
+// A pull cut off by a power loss is rolled back when the deck starts again, from a
+// file of its own; the journal of the copies before it is not involved. Without a
+// restart the next pull rolls it back first.
+func TestDeckSharePEInterruptedPullIsRolledBack(t *testing.T) {
 	a, srvA := peSource(t)
 	b := peReceiver(t, a, srvA.URL)
 	if code, _, body := pePull(t, b); code != http.StatusOK {
 		t.Fatalf("first pull: %d %s", code, body)
 	}
-	first, err := os.ReadFile(b.deckShareUndoPath())
+	journal, err := os.ReadFile(b.deckShareUndoPath())
 	if err != nil {
 		t.Fatal(err)
 	}
 	settingsPath := filepath.Join(b.uiDir(), "settings.conf")
+	pendingPath := filepath.Join(b.copyDir(), "deck-share-pending.json")
 	settingsNow, _ := os.ReadFile(settingsPath)
 	deezerNow, _ := os.ReadFile(b.deezerOwnerPath())
-	nasNow, _ := os.ReadFile(b.nasConfigPath())
-
-	// The second pull got as far as its first write.
-	pending, _ := json.Marshal(map[string]any{
-		"pending":  true,
-		"previous": first,
-		"files": map[string]copyFileSnapshot{
-			b.deezerOwnerPath(): {Present: true, Mode: 0o600, Bytes: deezerNow},
-			b.nasConfigPath():   {Present: true, Mode: 0o600, Bytes: nasNow},
-		},
-		"ui": map[string]any{"settingsBefore": copyFileSnapshot{Present: true, Mode: 0o600, Bytes: settingsNow}},
-	})
-	peWrite(t, b.deckShareUndoPath(), pending)
-	if err := providers.SaveJSON(b.deezerOwnerPath(), deezerOwner{UserID: "202", ARL: "half-written"}); err != nil {
-		t.Fatal(err)
+	cutOff := func() {
+		t.Helper()
+		pending, _ := json.Marshal(map[string]any{
+			"version":  2,
+			"journal":  sha256HexBytes(journal),
+			"files":    map[string]copyFileSnapshot{b.deezerOwnerPath(): {Present: true, Mode: 0o600, Bytes: deezerNow}},
+			"settings": copyFileSnapshot{Present: true, Mode: 0o600, Bytes: settingsNow},
+		})
+		peWrite(t, pendingPath, pending)
+		if err := providers.SaveJSON(b.deezerOwnerPath(), deezerOwner{UserID: "202", ARL: "half-written"}); err != nil {
+			t.Fatal(err)
+		}
+		peWrite(t, settingsPath, []byte("lang=en\nsources=tidal,deezer,netease\n"))
+	}
+	rolledBack := func(when string) {
+		t.Helper()
+		if now, _ := os.ReadFile(b.deezerOwnerPath()); !bytes.Equal(now, deezerNow) {
+			t.Fatalf("%s: the interrupted pull was not rolled back: %s", when, now)
+		}
+		if now, _ := os.ReadFile(settingsPath); !bytes.Equal(now, settingsNow) {
+			t.Fatalf("%s: settings.conf was not rolled back: %s", when, now)
+		}
+		if _, err := os.Stat(pendingPath); !os.IsNotExist(err) {
+			t.Fatalf("%s: the pending file is still there", when)
+		}
+		if now, _ := os.ReadFile(b.deckShareUndoPath()); !bytes.Equal(now, journal) {
+			t.Fatalf("%s: the journal of the earlier copy changed", when)
+		}
 	}
 
-	if code, _, body := pePull(t, b); code != http.StatusConflict {
-		t.Fatalf("a new pull over an unfinished one: %d %s, want 409", code, body)
+	cutOff()
+	restarted := New(Config{UIDir: b.uiDir(), StateDir: b.cfg.StateDir, MediaRoot: b.cfg.MediaRoot, AccessToken: "TEST-CODE"}, nil)
+	restarted.Close()
+	rolledBack("after a restart")
+
+	cutOff()
+	code, res, body := pePull(t, b)
+	if code != http.StatusOK || len(res.Summary.Copied) != 0 {
+		t.Fatalf("a pull after a cut-off one: %d %s, want 200 with nothing new copied", code, body)
 	}
-	if code, _, body := peUndo(t, b); code != http.StatusOK {
-		t.Fatalf("undo of the interrupted pull: %d %s", code, body)
+	rolledBack("at the next pull")
+
+	// A pull that had written its journal was complete: only the pending file was
+	// left. Nothing is rolled back then.
+	cutOff()
+	stale, _ := os.ReadFile(pendingPath)
+	peWrite(t, pendingPath, bytes.Replace(stale, []byte(sha256HexBytes(journal)), []byte(strings.Repeat("0", 64)), 1))
+	if code, _, body := pePull(t, b); code != http.StatusOK {
+		t.Fatalf("pull: %d %s", code, body)
 	}
-	if now, _ := os.ReadFile(b.deezerOwnerPath()); !bytes.Equal(now, deezerNow) {
-		t.Fatalf("the interrupted pull was not rolled back: %s", now)
+	if now, _ := os.ReadFile(settingsPath); bytes.Equal(now, settingsNow) {
+		t.Fatalf("a pull that was complete was rolled back")
 	}
-	if now, err := os.ReadFile(b.deckShareUndoPath()); err != nil || !bytes.Equal(now, first) {
-		t.Fatalf("the journal of the first copy did not come back (%v)", err)
-	}
-	if !peHasUndo(t, b) {
-		t.Fatal("the first copy can no longer be undone")
-	}
-	if code, _, body := peUndo(t, b); code != http.StatusOK {
-		t.Fatalf("undo of the first copy: %d %s", code, body)
-	}
-	if _, err := os.Stat(b.deezerOwnerPath()); !os.IsNotExist(err) {
-		t.Fatalf("the Deezer login of the first copy is still there (%v)", err)
+	if _, err := os.Stat(pendingPath); !os.IsNotExist(err) {
+		t.Fatalf("the pending file of a complete pull is still there")
 	}
 }
 
-// ---- Item 5: a server the receiving deck already has ----
+// ---- A server the receiving deck already has ----
 
 func TestDeckSharePEServerAlreadyOnReceiver(t *testing.T) {
 	a, _ := copyTestServer(t)
@@ -575,7 +825,34 @@ func TestDeckSharePEServerAlreadyOnReceiver(t *testing.T) {
 		t.Fatalf("a pull that changed nothing offers an undo: %s", body)
 	}
 
+	// With WebDAV switched off on this deck the copy switches it on, as it does for a
+	// server it adds, and undo switches it off again. The server itself is untouched.
+	peWrite(t, filepath.Join(b.uiDir(), "settings.conf"), []byte("lang=en\nsources=tidal\nscope=tidal\nwebdav=0\n"))
+	code, res, body = pePull(t, b)
+	if code != http.StatusOK || len(res.Summary.WebDAV) != 0 {
+		t.Fatalf("pull with WebDAV off: %d %s", code, body)
+	}
+	if peSetting(t, b, "webdav") != "1" {
+		t.Fatalf("the copy left WebDAV off for a server this deck already has (webdav=%q)", peSetting(t, b, "webdav"))
+	}
+	if !strings.Contains(strings.Join(res.Summary.Skipped, "\n"), "Club NAS (already on this deck, WebDAV switched on)") || !res.Undo {
+		t.Fatalf("the summary does not say WebDAV was switched on, or no undo: %s", body)
+	}
+	if now, _ := os.ReadFile(b.nasConfigPath()); !bytes.Equal(now, before) {
+		t.Fatalf("nas.json changed: %s", now)
+	}
+	if code, kept, body := peUndo(t, b); code != http.StatusOK || len(kept) != 0 {
+		t.Fatalf("undo: %d %s", code, body)
+	}
+	if peSetting(t, b, "webdav") != "0" {
+		t.Fatalf("undo left WebDAV on (webdav=%q)", peSetting(t, b, "webdav"))
+	}
+	if now, _ := os.ReadFile(b.nasConfigPath()); !bytes.Equal(now, before) {
+		t.Fatalf("undo changed a server that was never copied: %s", now)
+	}
+
 	// The same server with a new password is a change, and is copied.
+	peWrite(t, filepath.Join(b.uiDir(), "settings.conf"), []byte("lang=en\nsources=tidal\nscope=tidal\nwebdav=1\n"))
 	changed := shared
 	changed.Password = "new-pass"
 	peServers(t, a, changed)
@@ -585,5 +862,12 @@ func TestDeckSharePEServerAlreadyOnReceiver(t *testing.T) {
 	}
 	if now, _ := os.ReadFile(b.nasConfigPath()); !strings.Contains(string(now), "new-pass") || !strings.Contains(string(now), `"b7"`) {
 		t.Fatalf("the server's new password did not arrive, or its identity here changed: %s", now)
+	}
+	// Undo puts this deck's own entry back, password and all.
+	if code, kept, body := peUndo(t, b); code != http.StatusOK || len(kept) != 0 {
+		t.Fatalf("undo of the password change: %d %s", code, body)
+	}
+	if now, _ := os.ReadFile(b.nasConfigPath()); !strings.Contains(string(now), "same-pass") || strings.Contains(string(now), "new-pass") {
+		t.Fatalf("this deck's own server entry did not come back: %s", now)
 	}
 }

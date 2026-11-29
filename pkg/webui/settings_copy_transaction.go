@@ -183,7 +183,7 @@ func (s *Server) copyPreview(bundle copyBundle, in copyControl) (map[string]any,
 }
 
 func (s *Server) prepareCopy(bundle copyBundle, in copyControl) error {
-	if u, ok := s.readDeckShareUndo(); ok && u.Pending {
+	if s.deckSharePullPending() {
 		return errors.New("a login copy is incomplete; undo it before copying settings")
 	}
 	if err := s.copyRestartAllowed(in); err != nil {
@@ -218,7 +218,7 @@ func (s *Server) prepareCopy(bundle copyBundle, in copyControl) error {
 }
 
 func (s *Server) prepareCopyUndo(in copyControl, failedImport bool) error {
-	if u, ok := s.readDeckShareUndo(); ok && u.Pending {
+	if s.deckSharePullPending() {
 		return errors.New("a login copy is incomplete; undo it before copying settings")
 	}
 	if err := s.copyRestartAllowed(in); err != nil {

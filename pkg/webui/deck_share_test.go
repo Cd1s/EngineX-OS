@@ -878,18 +878,15 @@ func TestDeckSharePendingJournalRecovery(t *testing.T) {
 	if err := os.MkdirAll(s.copyDir(), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	undo := deckShareUndo{
-		Pending: true,
-		Files: map[string]copyFileSnapshot{
-			s.deezerOwnerPath(): {Present: false},
-		},
-		UI: deckShareUIUndo{
-			SettingsBefore: copyFileSnapshot{Present: true, Mode: 0o600, Bytes: origSettings},
-		},
-		LastCopy: deckShareSummary{Peer: "192.168.1.10", Copied: []string{"deezer"}},
+	// What a pull leaves when the power goes during its writes: the pending file,
+	// which holds everything the pull may touch as it was before.
+	pending := deckSharePending{
+		Version:  deckShareJournalVersion,
+		Files:    map[string]copyFileSnapshot{s.deezerOwnerPath(): {Present: false}},
+		Settings: copyFileSnapshot{Present: true, Mode: 0o600, Bytes: origSettings},
 	}
-	raw, _ := json.Marshal(undo)
-	if err := os.WriteFile(s.deckShareUndoPath(), raw, 0o600); err != nil {
+	raw, _ := json.Marshal(pending)
+	if err := os.WriteFile(s.deckSharePendingPath(), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -915,7 +912,10 @@ func TestDeckSharePendingJournalRecovery(t *testing.T) {
 	if got, err := os.ReadFile(settingsPath); err != nil || !bytes.Equal(got, origSettings) {
 		t.Fatalf("settings.conf = %q (%v), want %q", got, err, origSettings)
 	}
+	if _, err := os.Stat(s.deckSharePendingPath()); !os.IsNotExist(err) {
+		t.Fatalf("the pending file still exists after the rollback")
+	}
 	if _, err := os.Stat(s.deckShareUndoPath()); !os.IsNotExist(err) {
-		t.Fatalf("deck-share-undo.json still exists after pending undo")
+		t.Fatalf("deck-share-undo.json exists after rolling back a pull that never finished")
 	}
 }
