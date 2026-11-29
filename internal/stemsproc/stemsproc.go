@@ -51,8 +51,8 @@ func Main(args []string) int {
 		// The relay and LAN paths run unguarded on purpose, as in v5.3.0.5-r1. They only forward Engine's
 		// bytes (decode and resampling stay in Engine), and Engine's audio threads are real-time (SCHED_RR
 		// or FIFO), which always preempt a normal-priority task, so the proxy cannot delay them. Pinned to
-		// CPU 3 at SCHED_IDLE it starves whenever another task runs there at normal priority, and a LAN
-		// render slows down to a crawl (stems-lan-guard).
+		// CPU 3 at SCHED_IDLE it only gets the time another task on CPU 3 leaves: with one normal-priority
+		// loop there, a LAN render ran at 0.24x real time against 44x unguarded (build-host replica).
 		if err := applyStemsResourceGuard(resourceguard.DefaultConfig()); err != nil {
 			fmt.Fprintln(os.Stderr, "local stems: resource guard:", err)
 		}
