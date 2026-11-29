@@ -391,6 +391,107 @@ HERE = Path(__file__).resolve().parent
 SETTINGS_COPY_MAIN = (HERE / "settings_copy.qml").read_text(encoding="utf-8")
 # The deck skin: Skins/EmbeddedCommon up to 5.0.4, Skins/Embedded from 5.3.0 (set in main).
 ROOT = "Skins/EmbeddedCommon/"
+# The Instant Double side of the stock deck picker (RemoteDeckPicker.qml), see edits().
+ID_PICKER = r'''
+    // EngineX: Instant Double in the 4-deck layout (GlobalAssignmentConfig.scInstantDoubleAction).
+    property Item scSelection: null
+    readonly property var scIdProps: [1, 2, 3, 4].map(n => Planck.createProperty("EngineXInstantDouble" + n, false, 3))
+        .concat([Planck.createProperty("EngineXInstantDoubleHow", 0.0, 0)])
+    readonly property QObjProperty pScIdHow: scIdProps ? Planck.getProperty("/GUI/Scripted/EngineXInstantDoubleHow") : null
+    property int scIdResultDeck: 0
+    // Debug telemetry only (debug_telemetry=1 or /tmp/enginex-debug): the shadow debug log, and Engine's
+    // journal in short key=value lines (Engine breaks a longer one across lines), one more per deck.
+    function scIdLog(step, o, decks) {
+        if (typeof root === "undefined" || !root || !root.scShadowDebug) return
+        const v = x => typeof x === "string" && (x === "" || /\s/.test(x)) ? JSON.stringify(x.slice(0, 40)) : x
+        console.warn(("EngineX instant-double " + step + " " + Object.keys(o).map(k => k + "=" + v(o[k])).join(" ")).slice(0, 110))
+        for (const d of decks || [])
+            console.warn(("EngineX instant-double " + step + "-deck " + (d.local ? "here " : "link ") + d.player + d.layer + (d.copy ? " copy" : " real")
+                + (d.counted ? " counted" : " not-counted") + (d.shown === undefined ? "" : d.shown ? " shown" : " hidden") + (d.playing ? " playing " : " paused ")
+                + JSON.stringify(d.title.slice(0, 28))).slice(0, 110))
+        if (root.scShadowDbg) root.scShadowDbg(Object.assign({act: "instant-double", step: step, decks: decks || []}, o))
+    }
+    // Every loaded deck of the picker's players: does Engine count it for target deck n (its own
+    // rule, the LocalData/RemoteData isValid without the copy rule), is it a copy, does the list show it.
+    function scIdDecks(n) {
+        const out = []
+        if (!scSelection) return out
+        for (const player of scSelection.getPlayers()) {
+            if (typeof player.getDeck !== "function") continue
+            const count = player.deckCount !== undefined ? player.deckCount : 4
+            for (let i = 0; i < count; ++i) {
+                const deck = player.getDeck(i), d = deck && deck.itemData
+                if (!d || !(d.songTitle || d.isAnalyzed)) continue
+                const local = d.targetDeck !== undefined
+                const counted = !!d.isAnalyzed && (local
+                    ? d.deckIndex !== n && (d.isOnOwnDrive || d.trackDevice === d.sourceDevice || d.isStreamingValid)
+                    : d.trackDevice === d.localSourceDevice || String(d.trackName).startsWith("streaming://"))
+                out.push({player: String(d.playerNumber), layer: "ABCD"[d.deckIndex - 1] || "?", local: local,
+                          title: String(d.songTitle), playing: !!d.isPlaying,
+                          copy: String(d.trackNetworkPath).indexOf("/shadow-v3/peer-") >= 0, counted: counted, shown: !!d.isValid})
+            }
+        }
+        return out
+    }
+    // Engine's own Instant Double, unless the only deck Engine would double is a copy: stock has no
+    // deck to double then and shows its list empty, so the list opens here without the copy.
+    function scInstantDouble(n) {
+        const how = ["?", "sync-hold", "load", "browse"][Math.round((pScIdHow && pScIdHow.translator ? pScIdHow.translator.value : 0) * 4)] || "?"
+        const counted = scIdDecks(n).filter(x => x.counted)
+        const copyOnly = !!scSelection && counted.length === 1 && counted[0].copy
+        scIdLog("press", {deck: n, how: how, candidates: counted.length, to: copyOnly ? "list-without-the-copy" : "engine"},
+                counted.map(x => ({player: x.player, layer: x.layer, local: x.local, title: x.title, playing: x.playing, copy: x.copy, counted: true})))
+        if (copyOnly) {
+            const t = k => Planck.getProperty("/Client/Librarian/DevicesController/RemoteDeckPicker" + k).translator
+            t("TargetDeck").unnormalized = n
+            t("Context").unnormalized = RemoteDeckPickerContext.InstantDouble
+            t("SelectionIndex").unnormalized = 0
+            pShow.translator.state = true
+        } else {
+            const p = Planck.getProperty("/Engine/Deck" + n + "/InstantDouble/Sync").translator
+            p.state = true
+            p.state = false
+        }
+        scIdResultDeck = n
+        scIdResult.restart()
+    }
+    Timer {
+        id: scIdResult
+        interval: 1000
+        onTriggered: {
+            const n = selectionDialog.scIdResultDeck
+            const g = k => { const x = Planck.getProperty("/Engine/Deck" + n + k); return x && x.translator ? x.translator : {} }
+            const sr = g("/Track/SampleRate").value || 0
+            selectionDialog.scIdLog("result", {deck: n, playing: !!g("/PlayState").state, sync: String(g("/SyncMode").string || ""),
+                pos: sr > 0 ? Math.round((g("/Track/TrackPosition").unnormalized || 0) / sr * 100) / 100 : -1,
+                copy: String(g("/Track/TrackNetworkPath").string || "").indexOf("/shadow-v3/peer-") >= 0,
+                list: !!selectionDialog.shown, file: String(g("/Track/FileName").string || "")})
+        }
+    }
+    // RemoteDeckPickerDeck.triggerSelection: the row a tap, the encoder or scOnlyRow picks.
+    function scIdPicked(d) {
+        scIdLog("chosen", {deck: targetDeck, context: context,
+            from: (d.targetDeck !== undefined ? "here-" : "link-") + d.playerNumber + ("ABCD"[d.deckIndex - 1] || "?")})
+        scIdResultDeck = targetDeck
+        scIdResult.restart()
+    }
+    ActionTranslatorStateChangeNotifier {
+        prop: selectionDialog.scIdProps ? Planck.getProperty("/GUI/Scripted/EngineXInstantDouble1") : null
+        onChanged: selectionDialog.scInstantDouble(1)
+    }
+    ActionTranslatorStateChangeNotifier {
+        prop: selectionDialog.scIdProps ? Planck.getProperty("/GUI/Scripted/EngineXInstantDouble2") : null
+        onChanged: selectionDialog.scInstantDouble(2)
+    }
+    ActionTranslatorStateChangeNotifier {
+        prop: selectionDialog.scIdProps ? Planck.getProperty("/GUI/Scripted/EngineXInstantDouble3") : null
+        onChanged: selectionDialog.scInstantDouble(3)
+    }
+    ActionTranslatorStateChangeNotifier {
+        prop: selectionDialog.scIdProps ? Planck.getProperty("/GUI/Scripted/EngineXInstantDouble4") : null
+        onChanged: selectionDialog.scInstantDouble(4)
+    }
+'''
 # Translated, and scanned for compared literals: the trees the 5.0.4 packs always covered.
 TRANSLATED = ("Skins/EmbeddedCommon/", "Skins/Embedded/", "Skins/JP22SideScreen/", "UIKit.1/", "Skins/UIKit/")
 # One pack per language; i18n.tsv has a column for each one after English.
@@ -10477,47 +10578,54 @@ def edits(dev: bool):
             "        model: [1, 2]\n",
             "        model: deckConfig.scDecks || [1, 2]\n",
         )]
-        # Instant Double as on two stock players (#336 forum list, r2 deck test). Engine doubles at
+        # Instant Double as on two stock players (#336 forum list, r2 deck tests). Engine doubles at
         # once when exactly one deck can be doubled and lists the decks otherwise, and it counts the
         # 4-deck layout's silent copies (files stream-sync copied to shadow-v3): with a copy as the
-        # only one it loaded the copy, paused, onto the deck. In that layout the press opens the stock
-        # picker (as stock's own ALT+K does for Key Sync) and the picker runs Engine's rule over real
-        # decks: a copy is no row here or on the other unit, one row is taken at once, else the list.
-        # The press reaches it from the SYNC hold, LOAD's double press and the browse knob's double
-        # press (BrowseEncoder hands deckAction.instantDouble to ActionWithGridCueEdit, the only
-        # double action any module gives it); DeckAction and BrowseEncoder stay stock (#147, #157).
-        # Everywhere else scInstantDoubleAction returns stock's own action.
-        id_action = "globalConfig.scInstantDoubleAction ? globalConfig.scInstantDoubleAction(deckConfig, deckAction.instantDouble) : deckAction.instantDouble"
+        # only one it loaded the copy, paused, onto the deck. Engine's own press and list stay (only
+        # its press prepares a double from the other unit: round 1 opened the picker itself and that
+        # double never ran). In the 4-deck layout the controller hands the press to the GUI
+        # (/GUI/Scripted/EngineXInstantDouble<n>, as EngineXCycleView), which presses Engine's
+        # Instant Double unless Engine's only deck would be a copy: then it shows the list without
+        # it, as stock shows when there is no deck to double. The list never shows a copy and takes
+        # a single remaining row at once. The press comes from the SYNC hold, LOAD's double press
+        # and the browse knob's double press (BrowseEncoder hands deckAction.instantDouble to
+        # ActionWithGridCueEdit, the only double action any module gives it); DeckAction and
+        # BrowseEncoder stay stock (#147, #157). Everywhere else scInstantDoubleAction returns stock's.
+        def id_action(how):
+            return (f"globalConfig.scInstantDoubleAction ? globalConfig.scInstantDoubleAction(deckConfig, deckAction.instantDouble, {how})"
+                    " : deckAction.instantDouble")
         out["ControlSurfaceModules/ControlSurfaceModules/GlobalAssignmentConfig.qml"] = [(
             "    readonly property bool canLoadOrInstantDouble: trackSelectedInBrowseView || waveformIsForeground\n",
             "    readonly property bool canLoadOrInstantDouble: trackSelectedInBrowseView || waveformIsForeground\n"
             "    property var scInstantDoubleAt: ({})\n"
-            "    function scInstantDoubleAction(deck, stock) {\n"
+            "    // how: 1 SYNC hold, 2 LOAD double press, 3 browse knob double press (for the debug log)\n"
+            "    function scInstantDoubleAction(deck, stock, how) {\n"
             "        if (Config.device.isPlayer || [\"JP07\", \"JP08\", \"JP13\", \"JP14\"].indexOf(Config.device.name) < 0) return stock\n"
             "        return function () {\n"
             "            const n = parseInt(deck.activeDeckIndex), now = Date.now()\n"
+            "            const p = Planck.getProperty(\"/GUI/Scripted/EngineXInstantDouble\" + n)\n"
+            "            if (!p || !p.translator) return stock() // no GUI side: stock\n"
             "            if (now - (scGlobalConfig.scInstantDoubleAt[n] || 0) < 1000) return // stock's guard\n"
             "            scGlobalConfig.scInstantDoubleAt[n] = now\n"
-            "            const picker = p => Planck.getProperty(\"/Client/Librarian/DevicesController/RemoteDeckPicker\" + p).translator\n"
-            "            picker(\"TargetDeck\").unnormalized = n\n"
-            "            picker(\"Context\").unnormalized = 1 // RemoteDeckPickerContext.InstantDouble\n"
-            "            picker(\"SelectionIndex\").unnormalized = 0\n"
-            "            Planck.getProperty(\"/GUI/ShowRemoteDeckPicker\").translator.state = true\n"
+            "            const h = Planck.getProperty(\"/GUI/Scripted/EngineXInstantDoubleHow\")\n"
+            "            if (h && h.translator) h.translator.value = how / 4\n"
+            "            p.translator.state = false\n"
+            "            p.translator.state = true\n"
             "        }\n"
             "    }\n",
         )]
         out["ControlSurfaceModules/ControlSurfaceModules/Sync.qml"].append((
             "                    case Action.InstantDouble:\n                        return deckAction.instantDouble\n",
-            f"                    case Action.InstantDouble:\n                        return {id_action}\n",
+            f"                    case Action.InstantDouble:\n                        return {id_action(1)}\n",
         ))
         out["ControlSurfaceModules/ControlSurfaceModules/Load.qml"] = [(
-            "            doubleAction: deckAction.instantDouble\n", f"            doubleAction: {id_action}\n")]
+            "            doubleAction: deckAction.instantDouble\n", f"            doubleAction: {id_action(2)}\n")]
         out["ControlSurfaceModules/ControlSurfaceModules/private/ActionWithGridCueEdit.qml"] = [(
             "import InputAssignment 0.1\n", "import InputAssignment 0.1\nimport QtQml 2.12\n"), (
             "    singleEnabled: true\n    holdEnabled: true\n",
             "    singleEnabled: true\n    holdEnabled: true\n"
             "    Component.onCompleted: if (doubleAction && globalConfig.scInstantDoubleAction)\n"
-            "        doubleAction = globalConfig.scInstantDoubleAction(deckConfig, doubleAction)\n",
+            "        doubleAction = globalConfig.scInstantDoubleAction(deckConfig, doubleAction, 3)\n",
         )]
         picker = ROOT + "Views/RemoteDeckPicker/"
         copy = 'trackNetworkPath.indexOf("/shadow-v3/peer-") >= 0'
@@ -10532,7 +10640,15 @@ def edits(dev: bool):
              f"        !(scNoCopies && {copy}) && isAnalyzed && (trackDevice === localSourceDevice || streamingOK)\n"),
         ]
         no_copies = "scNoCopies: selectionDialog.context === RemoteDeckPickerContext.InstantDouble\n"
+        out[picker + "RemoteDeckPickerDeck.qml"] = [(
+            "        pDeckInformation.translator.string = jsonMessage\n",
+            "        if (typeof selectionDialog !== \"undefined\" && selectionDialog && selectionDialog.scIdPicked) selectionDialog.scIdPicked(entry.itemData)\n"
+            "        pDeckInformation.translator.string = jsonMessage\n")]
         out[picker + "RemoteDeckPicker.qml"] = [
+            ("import Embedded\n", "import Embedded\nimport Common\n"),
+            ('    decorator: "PLAYER %1: %2".arg(playerName).arg(sourceString)\n',
+             '    decorator: "PLAYER %1: %2".arg(playerName).arg(sourceString)\n' + ID_PICKER),
+            ("        id: selection\n", "        id: selection\n        Component.onCompleted: selectionDialog.scSelection = selection\n"),
             ("                    visualPositioningDelayer.restart()\n                }\n",
              "                    visualPositioningDelayer.restart()\n                    scOnlyRow.restart()\n                }\n"),
             ("        Timer {\n            id: globalIndexUpdateDelayer\n",
@@ -10551,6 +10667,7 @@ def edits(dev: bool):
              "                        if (deck && deck.itemData && deck.itemData.isValid) rows.push(deck)\n"
              "                    }\n"
              "                }\n"
+             "                selectionDialog.scIdLog(\"list\", {deck: selectionDialog.targetDeck, rows: rows.length, take: rows.length === 1}, selectionDialog.scIdDecks(selectionDialog.targetDeck))\n"
              "                if (rows.length === 1) rows[0].triggerSelection()\n"
              "            }\n"
              "        }\n\n"

@@ -4,6 +4,8 @@
 Fails on b02aac10: there the press reaches Engine, which counts the silent copies (files
 stream-sync copied to shadow-v3) and, with a copy as the only deck it can double, loads the copy
 paused onto the deck (r2 deck test, reproduced in tools/shadow-twin/check_instant_double.py).
+Also fails on dd43231d (round 1), which opened the picker itself instead of pressing Engine's
+Instant Double, so a double from the other unit never ran (round 2 deck test).
 The stock snippets are the 5.3.0 qrc's own lines the pack patches.
 """
 
@@ -69,6 +71,12 @@ STOCK = {
     }
 }
 """,
+    PICKER + "RemoteDeckPickerDeck.qml": """    function triggerSelection() {
+        var jsonMessage =
+            '{ "uuid": "' + entry.itemData.remoteUuid + '", "deckIndex": ' + entry.itemData.deckIndex + " }"
+        pDeckInformation.translator.string = jsonMessage
+    }
+""",
     PICKER + "RemoteDeckPicker.qml": """                    listView.forceActiveFocus()
                     visualPositioningDelayer.restart()
                 }
@@ -119,34 +127,42 @@ def node(script: str):
     return json.loads(r.stdout)
 
 
+def picker_function(name: str) -> str:
+    m = re.search(r"\n    function " + name + r"\(.*?\) \{\n.*?\n    \}\n", getattr(bp, "ID_PICKER", ""), re.S)
+    assert m, f"RemoteDeckPicker.{name}"
+    return m.group(0)
+
+
 @unittest.skipUnless(shutil.which("node"), "node runs the patched QML JavaScript")
 class InstantDoubleTest(unittest.TestCase):
-    def action(self, is_player: bool, board: str, deck: str = "2"):
-        helper = re.search(r"\n    function scInstantDoubleAction\(deck, stock\) \{\n.*?\n    \}\n",
+    def action(self, is_player: bool, board: str, deck: str = "2", gui: bool = True):
+        helper = re.search(r"\n    function scInstantDoubleAction\(deck, stock, how\) \{\n.*?\n    \}\n",
                            patched(CSM + "GlobalAssignmentConfig.qml"), re.S)
         self.assertIsNotNone(helper, "GlobalAssignmentConfig.scInstantDoubleAction")
         return node(f"""
             const writes = []
-            const Planck = {{getProperty: p => ({{translator: new Proxy({{}}, {{set(t, k, v) {{ writes.push([p, k, v]); return true }}}})}})}}
+            const Planck = {{getProperty: p => {json.dumps(gui)} || !p.startsWith("/GUI/Scripted/") ? {{translator: new Proxy({{}},
+                {{set(t, k, v) {{ writes.push([p, k, v]); return true }}}})}} : null}}
             const Config = {{device: {{isPlayer: {json.dumps(is_player)}, name: {json.dumps(board)}}}}}
             const scGlobalConfig = {{scInstantDoubleAt: {{}}}}
             {helper.group(0)}
             const stock = () => writes.push(["stock instantDouble"])
-            const action = scInstantDoubleAction({{activeDeckIndex: {json.dumps(deck)}}}, stock)
+            const action = scInstantDoubleAction({{activeDeckIndex: {json.dumps(deck)}}}, stock, 3)
             action()
             action() // within a second: ignored, as stock
             console.log(JSON.stringify({{stock: action === stock, writes: writes}}))
         """)
 
-    def test_four_deck_press_opens_the_stock_picker_instead_of_letting_engine_pick(self):
-        dp = "/Client/Librarian/DevicesController/RemoteDeckPicker"
+    def test_four_deck_press_goes_to_the_gui_not_to_engine(self):
         for board in ("JP07", "JP08", "JP13", "JP14"):
             self.assertEqual(self.action(False, board, "4"), {"stock": False, "writes": [
-                [dp + "TargetDeck", "unnormalized", 4],
-                [dp + "Context", "unnormalized", 1],
-                [dp + "SelectionIndex", "unnormalized", 0],
-                ["/GUI/ShowRemoteDeckPicker", "state", True],
+                ["/GUI/Scripted/EngineXInstantDoubleHow", "value", 0.75],
+                ["/GUI/Scripted/EngineXInstantDouble4", "state", False],
+                ["/GUI/Scripted/EngineXInstantDouble4", "state", True],
             ]}, board)
+
+    def test_four_deck_without_the_gui_side_presses_as_stock(self):
+        self.assertEqual(self.action(False, "JP07", gui=False)["writes"], [["stock instantDouble"]] * 2)
 
     def test_stock_layouts_keep_stocks_own_action(self):
         for is_player, board in ((True, "JP07"), (False, "JC11")):  # a 2-deck player, a console
@@ -156,14 +172,14 @@ class InstantDoubleTest(unittest.TestCase):
 
     def test_sync_hold_load_double_and_browse_double_press_take_the_action(self):
         sync, load = patched(CSM + "Sync.qml"), patched(CSM + "Load.qml")
-        expr = re.search(r"case Action.InstantDouble:\n\s*return (.*)\n", sync).group(1)
-        self.assertEqual(re.search(r"doubleAction: (.*)\n", load).group(1), expr)
+        hold = re.search(r"case Action.InstantDouble:\n\s*return (.*)\n", sync).group(1)
+        double = re.search(r"doubleAction: (.*)\n", load).group(1)
         grid = re.search(r"Component.onCompleted: (.*?)\n    singleTarget", patched(CSM + "private/ActionWithGridCueEdit.qml"), re.S)
         self.assertIsNotNone(grid, "ActionWithGridCueEdit wraps the double press it is handed")
         out = node(f"""
             const deckConfig = {{activeDeckIndex: "2"}}, instantDouble = () => {{}}, deckAction = {{instantDouble: instantDouble}}
-            let globalConfig = {{scInstantDoubleAction: (d, s) => "picker for deck " + d.activeDeckIndex + (s === instantDouble ? " over stock" : "")}}
-            const r = [{expr}]
+            let globalConfig = {{scInstantDoubleAction: (d, s, how) => "deck " + d.activeDeckIndex + " how " + how + (s === instantDouble ? " over stock" : "")}}
+            const r = [{hold}, {double}]
             let doubleAction = instantDouble
             {grid.group(1)}
             r.push(doubleAction)
@@ -171,10 +187,83 @@ class InstantDoubleTest(unittest.TestCase):
             {grid.group(1)}
             r.push(doubleAction === undefined)
             globalConfig = {{}} // a pack without the helper: stock
-            r.push({expr} === instantDouble)
+            r.push({hold} === instantDouble, {double} === instantDouble)
             console.log(JSON.stringify(r))
         """)
-        self.assertEqual(out, ["picker for deck 2 over stock", "picker for deck 2 over stock", True, True])
+        self.assertEqual(out, ["deck 2 how 1 over stock", "deck 2 how 2 over stock", "deck 2 how 3 over stock", True, True, True])
+
+    def test_the_gui_presses_engine_unless_its_only_deck_is_a_copy(self):
+        fn = picker_function("scInstantDouble")
+        out = node(f"""
+            const RemoteDeckPickerContext = {{InstantDouble: 1}}
+            function run(decks, selection) {{
+                const writes = [], logs = []
+                const rec = p => ({{translator: new Proxy({{}}, {{set(t, k, v) {{ writes.push([p, k, v]); return true }}}})}})
+                const Planck = {{getProperty: p => p.endsWith("How") ? {{translator: {{value: 0.75}}}} : rec(p)}}
+                const pScIdHow = Planck.getProperty("/GUI/Scripted/EngineXInstantDoubleHow"), pShow = rec("show")
+                const scSelection = selection, scIdDecks = n => decks, scIdLog = (step, o) => logs.push(Object.assign({{step: step}}, o))
+                let scIdResultDeck = 0
+                const scIdResult = {{restart() {{ writes.push(["result in 1 s", scIdResultDeck]) }}}}
+                {fn}
+                scInstantDouble(2)
+                return {{writes: writes, to: logs[0].to, how: logs[0].how, candidates: logs[0].candidates}}
+            }}
+            const copy = {{copy: true, counted: true}}, real = {{copy: false, counted: true}}, other = {{copy: false, counted: false}}
+            console.log(JSON.stringify([run([copy, other], {{}}), run([real], {{}}), run([copy, real], {{}}), run([], {{}}), run([copy], null)]))
+        """)
+        dp = "/Client/Librarian/DevicesController/RemoteDeckPicker"
+        engine = [["/Engine/Deck2/InstantDouble/Sync", "state", True], ["/Engine/Deck2/InstantDouble/Sync", "state", False],
+                  ["result in 1 s", 2]]
+        self.assertEqual(out[0], {"writes": [[dp + "TargetDeck", "unnormalized", 2], [dp + "Context", "unnormalized", 1],
+                                             [dp + "SelectionIndex", "unnormalized", 0], ["show", "state", True],
+                                             ["result in 1 s", 2]],
+                                  "to": "list-without-the-copy", "how": "browse", "candidates": 1})
+        self.assertEqual(out[1], {"writes": engine, "to": "engine", "how": "browse", "candidates": 1})  # Engine doubles at once
+        self.assertEqual(out[2], {"writes": engine, "to": "engine", "how": "browse", "candidates": 2})  # Engine lists, the copy hidden
+        self.assertEqual(out[3], {"writes": engine, "to": "engine", "how": "browse", "candidates": 0})  # Engine's empty list
+        self.assertEqual(out[4]["writes"], engine)  # no list items yet: stock
+
+    def test_engine_counts_decks_by_its_own_rule(self):
+        fn = picker_function("scIdDecks")
+        out = node(f"""
+            const L = (deck, o) => Object.assign({{targetDeck: 0, playerNumber: "2", deckIndex: deck, songTitle: "t", isAnalyzed: true,
+                isOnOwnDrive: true, trackDevice: "own", sourceDevice: "usb", isStreamingValid: false, isPlaying: false,
+                trackNetworkPath: "net://b/v/music/t.mp3", isValid: true}}, o)
+            const R = (deck, o) => Object.assign({{playerNumber: "1", deckIndex: deck, songTitle: "t", isAnalyzed: true,
+                trackDevice: "net://a/usb", localSourceDevice: "net://a/usb", trackName: "/media/usb/t.mp3", isPlaying: true,
+                trackNetworkPath: "net://a/usb/t.mp3", isValid: true}}, o)
+            const player = (n, ds) => ({{deckCount: n, getDeck: i => ds[i] ? {{itemData: ds[i]}} : null}})
+            const scSelection = {{getPlayers: () => [
+                player(4, [L(1, {{trackNetworkPath: "{COPY_PATH}", isValid: false}}), L(2, {{}}), L(3, {{songTitle: "", isAnalyzed: false}}), L(4, {{}})]),
+                player(4, [R(1, {{}}), R(2, {{trackDevice: "net://a/sd"}}), R(3, {{trackNetworkPath: "net://a/v/enginex/shadow-v3/peer-1/t.mp3"}}), null])]}}
+            {fn}
+            console.log(JSON.stringify(scIdDecks(2).map(x => [x.player + x.layer, x.counted, x.copy, x.shown])))
+        """)
+        self.assertEqual(out, [["2A", True, True, False], ["2B", False, False, True], ["2D", True, False, True],
+                               ["1A", True, False, True], ["1B", False, False, True], ["1C", True, True, True]])
+
+    def test_logs_only_with_debug_telemetry(self):
+        fn = picker_function("scIdLog")
+        out = node(f"""
+            const lines = [], posted = []
+            console.warn = l => lines.push(l)
+            const root = {{scShadowDebug: false, scShadowDbg: o => posted.push(o)}}
+            {fn}
+            const deck = {{player: "1", layer: "A", local: false, copy: false, counted: true, shown: true, playing: true, title: "Leave The Body"}}
+            const long = Object.assign({{}}, deck, {{local: true, copy: true, shown: false, playing: false, title: "x".repeat(200)}})
+            scIdLog("press", {{deck: 2, how: "sync-hold"}}, [deck])
+            root.scShadowDebug = true
+            scIdLog("press", {{deck: 2, how: "sync-hold", file: "A B.mp3", sync: ""}}, [deck, long])
+            console.log(JSON.stringify([lines, posted]))
+        """)
+        lines, posted = out
+        self.assertEqual(lines, [
+            'EngineX instant-double press deck=2 how=sync-hold file="A B.mp3" sync=""',
+            'EngineX instant-double press-deck link 1A real counted shown playing "Leave The Body"',
+            'EngineX instant-double press-deck here 1A copy counted hidden paused "' + "x" * 28 + '"'])
+        self.assertTrue(all(len(l) <= 110 for l in lines))  # Engine breaks longer messages across lines
+        self.assertEqual(len(posted), 1)
+        self.assertEqual((posted[0]["act"], posted[0]["step"], len(posted[0]["decks"]), posted[0]["deck"]), ("instant-double", "press", 2, 2))
 
     def test_no_copy_is_a_row_in_the_instant_double_list(self):
         local = re.search(r"property bool isValid: (.*?)\n}", patched(PICKER + "LocalData.qml"), re.S).group(1)
@@ -194,6 +283,22 @@ class InstantDoubleTest(unittest.TestCase):
         rdp = patched(PICKER + "RemoteDeckPicker.qml")
         self.assertEqual(rdp.count("scNoCopies: selectionDialog.context === RemoteDeckPickerContext.InstantDouble\n"), 2)
 
+    def test_every_pick_is_logged_before_engine_gets_it(self):
+        deck = patched(PICKER + "RemoteDeckPickerDeck.qml")
+        self.assertLess(deck.index("selectionDialog.scIdPicked(entry.itemData)"), deck.index("pDeckInformation.translator.string = jsonMessage"))
+        fn = picker_function("scIdPicked")
+        out = node(f"""
+            const logs = [], targetDeck = 4, context = 1
+            const scIdLog = (step, o) => logs.push([step, o.deck, o.from])
+            let scIdResultDeck = 0
+            const scIdResult = {{restart() {{ logs.push(["result in 1 s", scIdResultDeck]) }}}}
+            {fn}
+            scIdPicked({{targetDeck: 4, playerNumber: "2", deckIndex: 3}})
+            scIdPicked({{playerNumber: "1", deckIndex: 1}})
+            console.log(JSON.stringify(logs))
+        """)
+        self.assertEqual(out, [["chosen", 4, "here-2C"], ["result in 1 s", 4], ["chosen", 4, "link-1A"], ["result in 1 s", 4]])
+
     def test_one_real_row_is_taken_at_once_as_engine_does_with_one_deck(self):
         rdp = patched(PICKER + "RemoteDeckPicker.qml")
         self.assertIn("visualPositioningDelayer.restart()\n                    scOnlyRow.restart()\n", rdp)
@@ -201,7 +306,8 @@ class InstantDoubleTest(unittest.TestCase):
         out = node(f"""
             const RemoteDeckPickerContext = {{InstantDouble: 1, KeySync: 2}}
             function run(shown, context, valid) {{
-                const taken = [], selectionDialog = {{shown: shown, context: context}}
+                const taken = [], selectionDialog = {{shown: shown, context: context, targetDeck: 2, scIdDecks: n => [],
+                    scIdLog: (step, o) => taken.push(step + (o.take ? " take" : ""))}}
                 const players = valid.map((decks, p) => ({{deckCount: decks.length, getDeck: i => ({{itemData: {{isValid: decks[i]}},
                     triggerSelection: () => taken.push(p + ":" + (i + 1))}})}}))
                 const getPlayers = () => players
@@ -216,7 +322,7 @@ class InstantDoubleTest(unittest.TestCase):
                 run(false, 1, [[true, false, false, false]]),
             ]))
         """)
-        self.assertEqual(out, [["1:1"], [], [], [], []])
+        self.assertEqual(out, [["list take", "1:1"], ["list"], ["list"], [], []])
 
 
 if __name__ == "__main__":
