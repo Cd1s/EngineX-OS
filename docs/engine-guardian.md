@@ -163,12 +163,16 @@ runs `--watch`, so the flag stays accepted.
   WAL/journal, unreadable/corrupt file, unreadable manifest, or collapse the
   check would have restored, and publishes a copy only after verifying on the
   copy itself (`verifyCopiedSnapshot`) that neither the live path nor the copy
-  has a pending WAL/journal, that the copy matches the counted library's byte
+  has a pending WAL/journal, that the live library header still matches, that
+  the copy matches the counted library's byte
   size, page size and page count, zero page reserve, and file change counter,
   and that it passes `PRAGMA quick_check` with the exact counted schema, UUID,
   and row counts; on any mismatch or copy error it removes the temporary copy,
-  defers the mount with the reason, and never moves the deletion fence. A file
-  put in place after the snapshot step is the next mount's. The
+  defers the mount with the reason, and never moves the deletion fence. After
+  `writeSnapshotManifestAtomic` persists the verified generation (and fence, if
+  any), it re-checks the live library's journal and header once more and defers
+  the mount on a mismatch while keeping the already-verified generation intact. A
+  file put in place after the snapshot step is the next mount's. The
   JSON carries `"deferred": true` and `"library_check": "<why it was not
   compared>"` for such a mount, with exit code 0 and `"healthy": true` as
   before; a ready mount has neither key. Intact

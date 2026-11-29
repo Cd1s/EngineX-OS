@@ -2227,13 +2227,32 @@ func countSnapshotLibrary(ctx context.Context, db *sql.DB) (mainDBStats, string)
 	return stats, ""
 }
 
+// liveLibraryChangedWhy reports why the live library at livePath no longer matches
+// the snapshot header that was counted for publication, or "" if it is still unchanged.
+func liveLibraryChangedWhy(livePath string, expected snapshotHeader) string {
+	if why := pendingJournalWhy(livePath); why != "" {
+		return why
+	}
+	afterHdr, why := readSnapshotHeader(livePath)
+	if why != "" {
+		return why
+	}
+	if afterHdr != expected {
+		return "the library changed while its snapshot was taken"
+	}
+	return ""
+}
+
 // verifyCopiedSnapshot enforces the single publication rule on the snapshot copy itself:
 // tmpDB must have no pending WAL/journal (nor may livePath), must match the counted
 // library's byte size, page geometry, zero page reserve, and change counter, and must
 // pass PRAGMA quick_check with the exact counted schema, UUID, and row counts.
 func verifyCopiedSnapshot(ctx context.Context, livePath, tmpDB string, copied int64, counted countedLibrary) string {
 	const prefix = "the library changed while its snapshot was taken"
-	if why := pendingJournalWhy(livePath); why != "" {
+	if why := liveLibraryChangedWhy(livePath, counted.hdr); why != "" {
+		if why == prefix {
+			return prefix
+		}
 		return fmt.Sprintf("%s (%s)", prefix, why)
 	}
 	if why := pendingJournalWhy(tmpDB); why != "" {
@@ -2440,15 +2459,8 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 
 	free, err := statfsFreeBytesFn(mount)
 	if err == nil && free < uint64(counted.hdr.size)*3+snapshotMinFreeBytes {
-		if why := pendingJournalWhy(livePath); why != "" {
+		if why := liveLibraryChangedWhy(livePath, counted.hdr); why != "" {
 			deferMount(r, why)
-			return
-		}
-		if afterHdr, why := readSnapshotHeader(livePath); why != "" {
-			deferMount(r, why)
-			return
-		} else if afterHdr != counted.hdr {
-			deferMount(r, "the library changed while its snapshot was taken")
 			return
 		}
 		if confirmedDeletion && hasManifest {
@@ -2485,12 +2497,8 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 	sum, copied, err := copyFileChunked(ctx, livePath, tmpDB)
 	if err != nil {
 		_ = os.Remove(tmpDB)
-		if why := pendingJournalWhy(livePath); why != "" {
+		if why := liveLibraryChangedWhy(livePath, counted.hdr); why != "" {
 			deferMount(r, why)
-		} else if afterHdr, why := readSnapshotHeader(livePath); why != "" {
-			deferMount(r, why)
-		} else if afterHdr != counted.hdr {
-			deferMount(r, "the library changed while its snapshot was taken")
 		} else if ctx.Err() == nil {
 			deferMount(r, fmt.Sprintf("the library could not be copied while its snapshot was taken (%v)", err))
 		}
@@ -2502,21 +2510,23 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 		_ = os.Remove(tmpDB)
 		if ctx.Err() == nil {
 			deferMount(r, why)
-		} else if jwhy := pendingJournalWhy(livePath); jwhy != "" {
-			deferMount(r, jwhy)
-		} else if afterHdr, hwhy := readSnapshotHeader(livePath); hwhy != "" {
-			deferMount(r, hwhy)
-		} else if afterHdr != counted.hdr {
-			deferMount(r, "the library changed while its snapshot was taken")
+		} else if lwhy := liveLibraryChangedWhy(livePath, counted.hdr); lwhy != "" {
+			deferMount(r, lwhy)
 		}
 		return
 	}
 	if err := os.Rename(tmpDB, genPath); err != nil {
 		_ = os.Remove(tmpDB)
+		if why := liveLibraryChangedWhy(livePath, counted.hdr); why != "" {
+			deferMount(r, why)
+		}
 		return
 	}
 	if err := syncDirFn(dir); err != nil {
 		_ = os.Remove(genPath)
+		if why := liveLibraryChangedWhy(livePath, counted.hdr); why != "" {
+			deferMount(r, why)
+		}
 		return
 	}
 
@@ -2560,11 +2570,20 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 
 	if err := writeSnapshotManifestAtomic(mount, newManifest); err != nil {
 		_ = os.Remove(genPath)
+		if why := liveLibraryChangedWhy(livePath, counted.hdr); why != "" {
+			deferMount(r, why)
+		}
 		return
 	}
 	// Remove older unreferenced generation files ONLY AFTER the new manifest
 	// is durably synced on disk.
 	gcUnreferencedSnapshots(mount, newManifest)
+	if why := liveLibraryChangedWhy(livePath, counted.hdr); why != "" {
+		// Keep the already-verified snapshot and manifest intact (including any
+		// confirmed deletion fence for the pre-swap library), and defer readiness
+		// so a file swapped in during publication is handled on the next mount (#336 S4).
+		deferMount(r, why)
+	}
 }
 
 // checkAndQuarantineSidecars verifies secondary Engine databases (sm.db,
