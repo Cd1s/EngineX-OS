@@ -7768,6 +7768,19 @@ assert.strictEqual(scShadowHead[2].phase, 0, 'numeric phase 0 is preserved');
 assert.strictEqual(scShadowHead[4].phase, undefined, 'payload without phase leaves h.phase absent for QML fallback');
 """)
 
+    def test_a_shadow_phase_meter_animates_smoothly_without_touching_local_decks(self):
+        """A shadow deck's phase updates on deck posts (~500 ms heartbeat), so PhaseMeter animates it natively in QML while local decks keep direct controller.phaseOffset binding (2026-11-29)."""
+        bp.ROOT = 'Skins/Embedded/'
+        edits = bp.edits(False)['Skins/Embedded/Views/MainView/PhaseMeter.qml']
+        joined = "\n".join(new for _, new in edits)
+        self.assertIn("when: visible && !scShadowPhase", joined)
+        self.assertIn("when: visible && scShadowPhase", joined)
+        self.assertIn("NumberAnimation {", joined)
+        self.assertIn("SequentialAnimation {", joined)
+        self.assertIn("PropertyAction {", joined)
+        self.assertNotIn("Timer {", joined)
+        self.assertNotIn("beforeSynchronizing", joined)
+
 
 @unittest.skipUnless(shutil.which("node"), "node needed for the shadow-deck behavioral checks")
 class ShadowHeadSourceTextTest(unittest.TestCase):
