@@ -610,9 +610,13 @@ func rwHFS(mount string) bool {
 		if len(fields) < 10 || strings.ReplaceAll(fields[4], `\040`, " ") != mount {
 			continue
 		}
+		// Read-write on the mount (field 6) and on the superblock (after the fstype and the source): a
+		// driver that turned the volume read-only after an error keeps "rw" on the mount (review Finding 6;
+		// edisksd_hook.c reads ST_RDONLY, which has both).
 		for i := 6; i < len(fields)-1; i++ {
 			if fields[i] == "-" {
-				rw = (fields[i+1] == "hfsplus" || fields[i+1] == "hfsplusx") && slices.Contains(strings.Split(fields[5], ","), "rw")
+				rw = (fields[i+1] == "hfsplus" || fields[i+1] == "hfsplusx") && slices.Contains(strings.Split(fields[5], ","), "rw") &&
+					i+3 < len(fields) && slices.Contains(strings.Split(fields[i+3], ","), "rw")
 				break
 			}
 		}

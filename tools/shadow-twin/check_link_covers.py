@@ -172,6 +172,8 @@ def main():
     ap.add_argument("--strace", action="store_true")
     ap.add_argument("--keep", action="store_true", help="leave the twin up")
     ap.add_argument("--control", action="store_true", help="also put each cover in Engine Library/Artwork, as a stock library has it")
+    ap.add_argument("--hybrid", action="store_true", help="put every other cover in Engine Library/Artwork, 100 bytes larger: "
+                    "Engine's own file must win (its size in the cover URL), and no file may be added")
     args = ap.parse_args()
     assert os.environ.get("SHADOW_TWIN_WORK"), "set a fresh SHADOW_TWIN_WORK"
 
@@ -207,6 +209,12 @@ def main():
             subprocess.run(twin.ns_chroot_cmd("A", f"mkdir -p '{lib}/Artwork'; awk -F'\\t' '$1==\"A\" {{print $2\" \"$3}}' '{lib}/Database2/.rb-bridge-browse' | "
                                                    f"while read s p; do cp \"/media/{VOL}/$p\" '{lib}/Artwork/'\"$s.jpg\" || cp \"/media/{VOL}/.${{p#/}}\" '{lib}/Artwork/'\"$s.jpg\"; done; sync"), check=True)
             result["control"] = True
+        if args.hybrid:
+            lib = f"/media/{VOL}/Engine Library"
+            subprocess.run(twin.ns_chroot_cmd("A", f"mkdir -p '{lib}/Artwork'; awk -F'\\t' '$1==\"A\" && (n++ % 2 == 0) {{print $2\" \"$3}}' '{lib}/Database2/.rb-bridge-browse' | "
+                                                   f"while read s p; do {{ cat \"/media/{VOL}/${{p#/}}\"; head -c 100 /dev/zero; }} > '{lib}/Artwork/'\"$s.jpg\"; done; sync"), check=True)
+            out = subprocess.run(twin.ns_chroot_cmd("A", f"ls '{lib}/Artwork' | wc -l"), capture_output=True, text=True).stdout.strip()
+            result["hybrid_real_files"] = int(out or 0)
 
         start_side_custom("A", src_dir, extra_args=f"-extraDriveDir=/media/{VOL}")
         start_side_custom("B", src_dir, extra_args="")
@@ -234,6 +242,11 @@ def main():
             result[f"{side}_urls"] = sum(1 for u in got["urls"] if u)
             result[f"{side}_placeholders"] = sum(1 for u in got["urls"] if "Placeholder" in u)
             result[f"{side}_url_sample"] = next((u for u in got["urls"] if u), "")[:120]
+            sizes: dict[str, int] = {}
+            for u in got["urls"]:
+                m = re.search(r"[?&]size=(\d+)", u or "")
+                sizes[m.group(1) if m else "none"] = sizes.get(m.group(1) if m else "none", 0) + 1
+            result[f"{side}_url_sizes"] = sizes
             result[f"{side}_role"] = got.get("role")
             result[f"{side}_dump"] = got.get("dump")
             t1 = time.time()

@@ -3763,7 +3763,7 @@ func (s *Server) shadowFetchPeer(key string, p peerDeck) {
 			return "", err
 		}
 		// The source's cover in the copy's tags, before Engine first sees the copy.
-		embedPeerCover(ctx, f.Name(), strings.Replace(audioURL, "/audio?", "/art?", 1))
+		embedPeerCover(ctx, f.Name(), filepath.Ext(local), strings.Replace(audioURL, "/audio?", "/art?", 1))
 		// Install validated sidecars before exposing local so Engine can never
 		// observe a published audio path without playable analysis on disk.
 		if err := installShadowSidecars(ctx, local, perfURL, pair); err != nil {
@@ -3799,8 +3799,9 @@ func (s *Server) shadowFetchPeer(key string, p peerDeck) {
 // embedPeerCover puts the cover the peer shows for its track into the tags of the copy at path,
 // when the copy has none: Engine shows a local file's cover from its tags, and a track whose
 // cover lives in the source's library (rekordbox export, Artwork folder) reached the copy without
-// one (2026-11-29). A peer without the cover, or an older one, leaves the copy as it was.
-func embedPeerCover(ctx context.Context, path, artURL string) {
+// one (2026-11-29). A peer without the cover, or an older one, leaves the copy as it was; so does
+// a copy that is no MP3 or FLAC by both its name (ext) and its content (deemixclient.EmbedPicture).
+func embedPeerCover(ctx context.Context, path, ext, artURL string) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, "GET", artURL, nil)
@@ -3819,7 +3820,7 @@ func embedPeerCover(ctx context.Context, path, artURL string) {
 	if err != nil || len(pic) == 0 || len(pic) > 8<<20 {
 		return
 	}
-	if err = deemixclient.EmbedPicture(path, pic); err != nil {
+	if err = deemixclient.EmbedPicture(path, ext, pic); err != nil {
 		log.Printf("stream-sync: shadow: cover not put in the copy: %v", err)
 	}
 }

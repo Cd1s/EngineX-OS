@@ -11,11 +11,11 @@ import (
 	"image/jpeg"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/internal/testfixture"
-	"github.com/Cd1s/EngineX-OS/pkg/compat"
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
 )
 
@@ -98,9 +98,11 @@ func checkCoverTable(t *testing.T, mount string, want int) {
 		t.Fatal(err)
 	}
 	defer rows.Close()
-	r, err := compat.NewResolver(mount)
-	if err != nil {
-		t.Fatal(err)
+	// The hook opens a table path exactly as written, one open (rekordbox_browse.h, review Finding 4): so
+	// does this check, with no resolver of its own. On a case-sensitive, non-normalising test filesystem
+	// that proves the mount wrote each cover's name as it is on the stick.
+	if raw, err := os.ReadFile(filepath.Join(dbDir(mount), rbstate.BrowseIndexName)); err != nil || !strings.Contains(string(raw), "\nR\t1\n") {
+		t.Fatalf("the browse table does not say its cover paths are the stick's (R row): %v", err)
 	}
 	n := 0
 	for rows.Next() {
@@ -112,16 +114,12 @@ func checkCoverTable(t *testing.T, mount string, want int) {
 			t.Fatalf("AlbumArt hash of %d bytes; Engine and Link read a cover only by a 20-byte one", len(hash))
 		}
 		stem := base64.RawURLEncoding.EncodeToString(hash)
-		export, ok := rbstate.BrowseArtworkPath(dbDir(mount), stem)
+		onStick, ok := rbstate.BrowseArtworkPath(dbDir(mount), stem)
 		if !ok {
 			t.Fatalf("cover %s is not in the browse table", stem)
 		}
-		rel, err := r.Resolve(export)
-		if err != nil {
-			t.Fatalf("cover %s: %s is not on the stick: %v", stem, export, err)
-		}
-		if b, err := os.ReadFile(r.FullPath(rel)); err != nil || len(b) < 3 || b[0] != 0xFF || b[1] != 0xD8 {
-			t.Fatalf("cover %s: %s is no JPEG: %v", stem, export, err)
+		if b, err := os.ReadFile(filepath.Join(mount, filepath.FromSlash(strings.TrimPrefix(onStick, "/")))); err != nil || len(b) < 3 || b[0] != 0xFF || b[1] != 0xD8 {
+			t.Fatalf("cover %s: %s does not open as written, or is no JPEG: %v", stem, onStick, err)
 		}
 		n++
 	}
@@ -149,7 +147,8 @@ func TestCoversAreReadFromTheExport(t *testing.T) {
 		}
 		checkCoverTable(t, mount, 22)
 	}
-	// The odd names an export may carry (case, NFD, hidden .PIONEER) resolve as the tracks' do.
+	// The odd names an export may carry (case, NFD, hidden .PIONEER): the table holds each as it is on
+	// the stick, so the hook's one open finds it (round 3, review Finding 4: before, only Go's resolver did).
 	t.Setenv(rbstate.StageEnv, filepath.Join(t.TempDir(), "stage"))
 	mount := filepath.Join(t.TempDir(), "stick")
 	artworkStick(t, mount, 24)

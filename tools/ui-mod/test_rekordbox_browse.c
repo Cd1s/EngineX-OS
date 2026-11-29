@@ -41,6 +41,28 @@ static void write_file_all(const char *path, const void *data, size_t len) {
     assert(close(fd) == 0);
 }
 
+/* A JPEG as far as a decoder first reads it: SOI, a comment carrying tag, the frame header with w x h, EOI. */
+static size_t make_jpeg(uint8_t *out, size_t cap, unsigned w, unsigned h, const char *tag) {
+    size_t tl = strlen(tag), n = 0;
+    assert(cap >= 4 + 4 + tl + 19 + 2);
+    out[n++] = 0xFF; out[n++] = 0xD8;
+    out[n++] = 0xFF; out[n++] = 0xFE; out[n++] = (uint8_t)((tl + 2) >> 8); out[n++] = (uint8_t)(tl + 2);
+    memcpy(out + n, tag, tl); n += tl;
+    const uint8_t sof[] = {0xFF, 0xC0, 0x00, 0x11, 0x08, (uint8_t)(h >> 8), (uint8_t)h, (uint8_t)(w >> 8), (uint8_t)w,
+                           0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01};
+    memcpy(out + n, sof, sizeof sof); n += sizeof sof;
+    out[n++] = 0xFF; out[n++] = 0xD9;
+    return n;
+}
+
+static void write_file_all(const char *path, const void *data, size_t len);
+static size_t write_jpeg(const char *path, unsigned w, unsigned h, const char *tag) {
+    uint8_t b[256];
+    size_t n = make_jpeg(b, sizeof b, w, h, tag);
+    write_file_all(path, b, n);
+    return n;
+}
+
 static void path_fmt(char *dst, size_t cap, const char *a, const char *b) {
     size_t na = strlen(a), nb = strlen(b);
     assert(na + nb + 1 <= cap);
@@ -387,7 +409,7 @@ int main(void) {
     /* Cover file */
     char art_file[PATH_MAX];
     path_fmt(art_file, sizeof art_file, artdir, "/a1.jpg");
-    write_file_all(art_file, "\xff\xd8\xff\xe0TESTJPG", 11);
+    write_jpeg(art_file, 80, 80, "TESTJPG");
 
     /* Write .rb-bridge-browse (including traversal attempt that must be rejected!) */
     const char *uuid = "e165a04a-ac0a-4912-bd11-d42e6acbbcf6";
@@ -640,7 +662,7 @@ int main(void) {
         assert(mkfifo(fifo_anlz, 0600) == 0);
 
         path_fmt(outside_art, sizeof outside_art, root, "/outside.jpg");
-        write_file_all(outside_art, "\xff\xd8\xff\xe0OUTSIDE", 11);
+        write_jpeg(outside_art, 80, 80, "OUTSIDE");
         path_fmt(link_art, sizeof link_art, artdir, "/sym.jpg");
         assert(symlink(outside_art, link_art) == 0);
 
@@ -698,11 +720,21 @@ int main(void) {
         path_fmt(rgb_req, sizeof rgb_req, ovdir, "/28.rgb");
         assert(sc_rbb_open_rgb(rgb_req, O_RDONLY | O_CLOEXEC) < 0);
 
-        /* Artwork symlink -> rejected by both sc_rbb_map_artwork and sc_rbb_open_artwork */
+        /* Artwork symlink -> the table names it, but no open (openat2 and the walk alike), stat or canonical name
+         * hands Engine the file it points to. */
         char sym_art_req[PATH_MAX];
         path_fmt(sym_art_req, sizeof sym_art_req, stick, "/Engine Library/Artwork/SYMLINKART.jpg");
-        assert(sc_rbb_map_artwork(sym_art_req, art_mapped) == 0);
+        assert(sc_rbb_map_artwork(sym_art_req, art_mapped) == 1);
+        assert(!sc_rbb_cover_file_fits(art_mapped));
         assert(sc_rbb_open_artwork(sym_art_req, O_RDONLY | O_CLOEXEC) < 0);
+        sc_rbb_no_openat2 = 1;
+        assert(sc_rbb_open_artwork(sym_art_req, O_RDONLY | O_CLOEXEC) < 0);
+        sc_rbb_no_openat2 = 0;
+        assert(sc_rbb_canonical_artwork(sym_art_req) == 0);
+        {
+            struct stat sst;
+            assert(sc_rbb_cover_stat(stat, sym_art_req, &sst) < 0 && errno == ENOENT);
+        }
 
         /* C-NOTE 5a & 5b: Negative-cache TTL expires and duplicate cache slot is avoided even with prior empty slots. */
         path_fmt(rgb_req, sizeof rgb_req, ovdir, "/29.rgb");
@@ -758,28 +790,42 @@ int main(void) {
      * /PIONEER/...: no cover ever showed there. The picture is found under .PIONEER, the stat redirect points at the
      * file that exists, and a picture larger than a stock Engine library's cover is never handed to Engine. */
     {
-        char hstick[PATH_MAX], hdb[PATH_MAX], hart[PATH_MAX], hfile[PATH_MAX], hbig[PATH_MAX], hidx[PATH_MAX], req[PATH_MAX], mapped[PATH_MAX];
+        /* 2026-11-29: the right deck's HFS+ stick keeps its export under a hidden .PIONEER while a table an older build
+         * wrote names "/PIONEER/...": the hook finds the folder once, at load. */
+        char hstick[PATH_MAX], hdb[PATH_MAX], hart[PATH_MAX], hfile[PATH_MAX], hidx[PATH_MAX], req[PATH_MAX], mapped[PATH_MAX];
+        char pic[PATH_MAX];
         path_fmt(hstick, sizeof hstick, root, "/HIDDEN");
         path_fmt(hdb, sizeof hdb, hstick, "/Engine Library/Database2");
         path_fmt(hart, sizeof hart, hstick, "/.PIONEER/Artwork/00001");
         mkdir_p(hdb);
         mkdir_p(hart);
+        uint8_t hbytes[256], realbytes[256], got[300];
+        size_t hn = make_jpeg(hbytes, sizeof hbytes, 80, 80, "HIDDENJPG");
         path_fmt(hfile, sizeof hfile, hart, "/a1.jpg");
-        write_file_all(hfile, "\xff\xd8\xff\xe0HIDDENJPG", 13);
-        path_fmt(hbig, sizeof hbig, hart, "/a2.jpg");
+        write_file_all(hfile, hbytes, hn);
 #ifndef SC_RBB_ART_MAX
 #define SC_RBB_ART_MAX (1 << 20) /* the stock cover size the hook allows (rekordbox_browse.h) */
 #endif
         size_t big = (size_t)SC_RBB_ART_MAX + 1;
-        char *bigbuf = calloc(1, big);
+        uint8_t *bigbuf = calloc(1, big);
         assert(bigbuf);
-        memcpy(bigbuf, "\xff\xd8\xff\xe0", 4);
-        write_file_all(hbig, bigbuf, big);
+        make_jpeg(bigbuf, 256, 80, 80, "BIG");
+        path_fmt(pic, sizeof pic, hart, "/a2.jpg");
+        write_file_all(pic, bigbuf, big);
         free(bigbuf);
+        path_fmt(pic, sizeof pic, hart, "/a3.jpg");
+        write_jpeg(pic, 1025, 80, "WIDE"); /* a stock library holds at most 1024 px a side (pkg/dbhealer) */
+        path_fmt(pic, sizeof pic, hart, "/a4.jpg");
+        write_file_all(pic, "\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x50\0\0\0\x50\x08\x02\0\0\0", 29);
+        path_fmt(pic, sizeof pic, hart, "/a5.jpg");
+        write_jpeg(pic, 1024, 1024, "EDGE");
         path_fmt(hidx, sizeof hidx, hdb, "/.rb-bridge-browse");
         const char *hbody = "RBB1 7f3c2a10-0000-4000-8000-000000000001\n"
+                            "A\tBIGSTEM\t/PIONEER/Artwork/00001/a2.jpg\n"
+                            "A\tEDGESTEM\t/PIONEER/Artwork/00001/a5.jpg\n"
                             "A\tHIDDENSTEM\t/PIONEER/Artwork/00001/a1.jpg\n"
-                            "A\tBIGSTEM\t/PIONEER/Artwork/00001/a2.jpg\n";
+                            "A\tPNGSTEM\t/PIONEER/Artwork/00001/a4.jpg\n"
+                            "A\tWIDESTEM\t/PIONEER/Artwork/00001/a3.jpg\n";
         write_file_all(hidx, hbody, strlen(hbody));
         char hmdb[PATH_MAX];
         path_fmt(hmdb, sizeof hmdb, hdb, "/m.db");
@@ -787,35 +833,72 @@ int main(void) {
         path_fmt(req, sizeof req, hstick, "/Engine Library/Artwork/HIDDENSTEM.jpg");
         assert(sc_rbb_map_artwork(req, mapped) == 1);
         assert(strcmp(mapped, hfile) == 0);
-        int hfd = sc_rbb_open_artwork(req, O_RDONLY | O_CLOEXEC);
-        assert(hfd >= 0);
-        char got[16] = {0};
-        assert(read(hfd, got, sizeof got) == 13 && memcmp(got + 4, "HIDDENJPG", 9) == 0);
-        close(hfd);
+        for (int walk = 0; walk < 2; walk++) {
+            sc_rbb_no_openat2 = walk;
+            int hfd = sc_rbb_cover_open(openat, AT_FDCWD, req, O_RDONLY | O_CLOEXEC, 0);
+            assert(hfd >= 0);
+            assert(read(hfd, got, sizeof got) == (ssize_t)hn && memcmp(got, hbytes, hn) == 0);
+            close(hfd);
+        }
+        sc_rbb_no_openat2 = 0;
         /* 2026-11-29 (twin): Engine's library thread serves a cover over Link after opening it O_RDWR|O_CREAT, as
          * it opens m.db. It gets the picture, read-only (a write fails), and nothing is created on the stick. */
-        hfd = sc_rbb_open_artwork(req, O_RDWR | O_CREAT | O_LARGEFILE | O_CLOEXEC);
+        int hfd = sc_rbb_cover_open(openat, AT_FDCWD, req, O_RDWR | O_CREAT | O_LARGEFILE | O_CLOEXEC, 0666);
         if (hfd < 0) {
             fprintf(stderr, "LINK COVER FAIL: the O_RDWR|O_CREAT cover open Engine serves Link from got no picture\n");
             return 1;
         }
-        memset(got, 0, sizeof got);
-        assert(read(hfd, got, sizeof got) == 13 && memcmp(got + 4, "HIDDENJPG", 9) == 0);
+        assert(read(hfd, got, sizeof got) == (ssize_t)hn && memcmp(got, hbytes, hn) == 0);
         assert(write(hfd, "x", 1) < 0);
         close(hfd);
         char hlib_art[PATH_MAX], hreal[PATH_MAX];
         path_fmt(hlib_art, sizeof hlib_art, hstick, "/Engine Library/Artwork");
         assert(access(hlib_art, F_OK) != 0);
-        assert(sc_rbb_open_artwork(req, O_RDWR | O_TRUNC) < 0);
-        assert(sc_rbb_open_artwork(req, O_RDWR | O_CREAT | O_EXCL) < 0);
-        assert(sc_rbb_open_artwork(req, O_WRONLY) < 0);
-        /* A real Artwork file stays Engine's for a read-write open. */
+        /* Round 3 (review Finding 1): with the Artwork folder there, a write open of a mapped cover the stick does not
+         * have never creates or truncates it: one that cannot be served fails closed. */
         mkdir_p(hlib_art);
         path_fmt(hreal, sizeof hreal, hlib_art, "/HIDDENSTEM.jpg");
-        write_file_all(hreal, "\xff\xd8\xff\xe0REAL", 8);
-        assert(sc_rbb_open_artwork(req, O_RDWR | O_CREAT | O_CLOEXEC) < 0);
-        assert(unlink(hreal) == 0 && rmdir(hlib_art) == 0);
+        assert(sc_rbb_cover_open(openat, AT_FDCWD, req, O_RDWR | O_TRUNC, 0) < 0 && errno == EROFS);
+        assert(sc_rbb_cover_open(openat, AT_FDCWD, req, O_RDWR | O_CREAT | O_EXCL, 0666) < 0 && errno == EROFS);
+        assert(sc_rbb_cover_open(openat, AT_FDCWD, req, O_WRONLY | O_CREAT | O_TRUNC, 0666) < 0 && errno == EROFS);
+        assert(access(hreal, F_OK) != 0);
+        char wreq[PATH_MAX], wfile[PATH_MAX];
+        path_fmt(wreq, sizeof wreq, hstick, "/Engine Library/Artwork/WIDESTEM.jpg");
+        path_fmt(wfile, sizeof wfile, hlib_art, "/WIDESTEM.jpg");
+        if (sc_rbb_cover_open(openat, AT_FDCWD, wreq, O_RDWR | O_CREAT | O_CLOEXEC, 0666) >= 0 || access(wfile, F_OK) == 0) {
+            fprintf(stderr, "ROUND 3 FAIL: a read-write open of a cover that cannot be served fell through to the stick\n");
+            return 1;
+        }
+        /* Round 3 (review Finding 1): a real Artwork file is Engine's for every call: open, stat, statx and access. */
+        size_t rn = make_jpeg(realbytes, sizeof realbytes, 80, 80, "REAL-ENGINE-FILE");
+        write_file_all(hreal, realbytes, rn);
+        hfd = sc_rbb_cover_open(openat, AT_FDCWD, req, O_RDONLY | O_CLOEXEC, 0);
+        assert(hfd >= 0 && read(hfd, got, sizeof got) == (ssize_t)rn && memcmp(got, realbytes, rn) == 0);
+        close(hfd);
+        hfd = sc_rbb_cover_open(openat, AT_FDCWD, req, O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+        assert(hfd >= 0 && read(hfd, got, sizeof got) == (ssize_t)rn && memcmp(got, realbytes, rn) == 0);
+        close(hfd);
+        struct stat cst;
+        if (sc_rbb_cover_stat(stat, req, &cst) != 0 || cst.st_size != (off_t)rn) {
+            fprintf(stderr, "ROUND 3 FAIL: a stat of a real Artwork file was answered with the export's picture\n");
+            return 1;
+        }
+        assert(sc_rbb_cover_access(access, req, R_OK) == 0);
+#ifdef STATX_BASIC_STATS
+        struct statx cstx;
+        assert(sc_rbb_cover_statx(statx, AT_FDCWD, req, 0, STATX_SIZE, &cstx) == 0 && cstx.stx_size == rn);
+#endif
+        assert(unlink(hreal) == 0);
+        /* Without it, the export's picture, as a stock-size file (its last component no symlink). */
+        assert(sc_rbb_cover_stat(stat, req, &cst) == 0 && cst.st_size == (off_t)hn);
+        assert(sc_rbb_cover_access(access, req, R_OK) == 0);
+        assert(sc_rbb_cover_access(access, req, W_OK) < 0);
+#ifdef STATX_BASIC_STATS
+        assert(sc_rbb_cover_statx(statx, AT_FDCWD, req, 0, STATX_SIZE, &cstx) == 0 && cstx.stx_size == hn);
+#endif
+        assert(rmdir(hlib_art) == 0);
         printf("2026-11-29: the read-write cover open Engine serves Link from gets the picture read-only: PASS\n");
+        printf("round 3: a real Artwork file is never shadowed, and a cover write open never creates or truncates: PASS\n");
         /* 2026-11-29 (twin): before serving a cover over Link Engine asks for its canonical name; a mapped cover
          * is its own (the hook's realpath answers with it after ENOENT), anything else is left to ENOENT. */
         if (sc_rbb_canonical_artwork(req) != strlen(req)) {
@@ -831,10 +914,127 @@ int main(void) {
         assert(sc_rbb_canonical_artwork(odd) == 0);
         assert(sc_rbb_canonical_artwork("Engine Library/Artwork/HIDDENSTEM.jpg") == 0);
         printf("2026-11-29: a mapped cover is its own canonical name, nothing else is: PASS\n");
-        path_fmt(req, sizeof req, hstick, "/Engine Library/Artwork/BIGSTEM.jpg");
-        assert(sc_rbb_map_artwork(req, mapped) == 0);
-        assert(sc_rbb_open_artwork(req, O_RDONLY | O_CLOEXEC) < 0);
+        /* Round 3 (review Finding 3): Engine is handed only what a stock library holds: a JPEG of at most 1 MiB and
+         * 1024 px a side. A refused one is noted, so the table stops naming it. */
+        const char *refused[] = {"BIGSTEM", "WIDESTEM", "PNGSTEM"};
+        for (size_t i = 0; i < sizeof refused / sizeof *refused; i++) {
+            char r[PATH_MAX], name[96];
+            snprintf(name, sizeof name, "/Engine Library/Artwork/%s.jpg", refused[i]);
+            path_fmt(r, sizeof r, hstick, name);
+            if (sc_rbb_open_artwork(r, O_RDONLY | O_CLOEXEC) >= 0) {
+                fprintf(stderr, "ROUND 3 FAIL: %s was handed to Engine\n", refused[i]);
+                return 1;
+            }
+            assert(sc_rbb_map_artwork(r, mapped) == 0);
+        }
+        path_fmt(odd, sizeof odd, hstick, "/Engine Library/Artwork/EDGESTEM.jpg");
+        hfd = sc_rbb_open_artwork(odd, O_RDONLY | O_CLOEXEC);
+        assert(hfd >= 0);
+        close(hfd);
         printf("2026-11-29: a cover under a hidden .PIONEER is served; one larger than a stock cover is not: PASS\n");
+        printf("round 3: only a stock-size JPEG (1 MiB, 1024 px a side) is handed to Engine: PASS\n");
+    }
+    {
+        /* Round 3 (review Finding 4): the bridge writes each cover's path as it is on the stick (case, NFD, the
+         * folder's name) and an R row; the hook opens exactly that, one open, no guess. A table an older build wrote
+         * gets the export folder's name found once at load, lowercase too. */
+        char rstick[PATH_MAX], rdb[PATH_MAX], rdir[PATH_MAX], rfile[PATH_MAX], ridx[PATH_MAX], rmdb[PATH_MAX];
+        char rq[PATH_MAX], mapped[PATH_MAX];
+        path_fmt(rstick, sizeof rstick, root, "/RESOLVED");
+        path_fmt(rdb, sizeof rdb, rstick, "/Engine Library/Database2");
+        path_fmt(rdir, sizeof rdir, rstick, "/.pioneer/aRTWORK/Cafe\xcc\x81");
+        mkdir_p(rdb);
+        mkdir_p(rdir);
+        path_fmt(rfile, sizeof rfile, rdir, "/C00.JPG");
+        write_jpeg(rfile, 80, 80, "ODD");
+        path_fmt(ridx, sizeof ridx, rdb, "/.rb-bridge-browse");
+        path_fmt(rmdb, sizeof rmdb, rdb, "/m.db");
+        const char *rbody = "RBB1 7f3c2a10-0000-4000-8000-000000000003\nR\t1\n"
+                            "A\tODDSTEM\t/.pioneer/aRTWORK/Cafe\xcc\x81/C00.JPG\n"
+                            "A\tRAWSTEM\t/PIONEER/Artwork/Caf\xc3\xa9/c00.jpg\n";
+        write_file_all(ridx, rbody, strlen(rbody));
+        sc_rbb_note_path(rmdb);
+        path_fmt(rq, sizeof rq, rstick, "/Engine Library/Artwork/ODDSTEM.jpg");
+        assert(sc_rbb_map_artwork(rq, mapped) == 1 && strcmp(mapped, rfile) == 0);
+        int rfd = sc_rbb_open_artwork(rq, O_RDONLY | O_CLOEXEC);
+        assert(rfd >= 0);
+        close(rfd);
+        path_fmt(rq, sizeof rq, rstick, "/Engine Library/Artwork/RAWSTEM.jpg");
+        assert(sc_rbb_open_artwork(rq, O_RDONLY | O_CLOEXEC) < 0);
+        /* An older build's table on a stick whose export folder is ".pioneer". */
+        char lstick[PATH_MAX], ldb[PATH_MAX], ldir[PATH_MAX], lidx[PATH_MAX], lmdb[PATH_MAX], lq[PATH_MAX];
+        path_fmt(lstick, sizeof lstick, root, "/LOWER");
+        path_fmt(ldb, sizeof ldb, lstick, "/Engine Library/Database2");
+        path_fmt(ldir, sizeof ldir, lstick, "/.pioneer/Artwork/00001");
+        mkdir_p(ldb);
+        mkdir_p(ldir);
+        path_fmt(rfile, sizeof rfile, ldir, "/a1.jpg");
+        write_jpeg(rfile, 80, 80, "LOWER");
+        path_fmt(lidx, sizeof lidx, ldb, "/.rb-bridge-browse");
+        path_fmt(lmdb, sizeof lmdb, ldb, "/m.db");
+        const char *lbody = "RBB1 7f3c2a10-0000-4000-8000-000000000004\nA\tLOWSTEM\t/PIONEER/Artwork/00001/a1.jpg\n";
+        write_file_all(lidx, lbody, strlen(lbody));
+        sc_rbb_note_path(lmdb);
+        path_fmt(lq, sizeof lq, lstick, "/Engine Library/Artwork/LOWSTEM.jpg");
+        assert(sc_rbb_map_artwork(lq, mapped) == 1 && strcmp(mapped, rfile) == 0);
+        rfd = sc_rbb_open_artwork(lq, O_RDONLY | O_CLOEXEC);
+        assert(rfd >= 0);
+        close(rfd);
+        printf("round 3: a cover opens at the path the bridge resolved, an older table's export folder is found at load: PASS\n");
+
+        /* Round 3 (review Finding 8): another stick that takes the same /media name within the 2 s refresh. Engine
+         * opening its m.db reloads at once, and a table replaced by one of the same size and time is seen by its inode. */
+        assert(unlink(lidx) == 0);
+        sc_rbb_note_path(lmdb);
+        if (sc_rbb_cached_drive(lstick) >= 0 || sc_rbb_map_artwork(lq, mapped) != 0) {
+            fprintf(stderr, "ROUND 3 FAIL: a stock stick under the same name was answered from the old stick's table\n");
+            return 1;
+        }
+        const char *t1 = "RBB1 7f3c2a10-0000-4000-8000-000000000005\nA\tSTEMAAA\t/.pioneer/Artwork/00001/a1.jpg\n";
+        const char *t2 = "RBB1 7f3c2a10-0000-4000-8000-000000000005\nA\tSTEMBBB\t/.pioneer/Artwork/00001/a1.jpg\n";
+        write_file_all(lidx, t1, strlen(t1));
+        sc_rbb_note_path(lmdb);
+        char qa[PATH_MAX], qb[PATH_MAX], tmpidx[PATH_MAX];
+        path_fmt(qa, sizeof qa, lstick, "/Engine Library/Artwork/STEMAAA.jpg");
+        path_fmt(qb, sizeof qb, lstick, "/Engine Library/Artwork/STEMBBB.jpg");
+        assert(sc_rbb_map_artwork(qa, mapped) == 1 && sc_rbb_map_artwork(qb, mapped) == 0);
+        struct stat t1st;
+        assert(stat(lidx, &t1st) == 0);
+        path_fmt(tmpidx, sizeof tmpidx, ldb, "/.rb-bridge-browse.new");
+        write_file_all(tmpidx, t2, strlen(t2));
+        struct timespec same[2] = {t1st.st_mtim, t1st.st_mtim};
+        assert(utimensat(AT_FDCWD, tmpidx, same, 0) == 0 && rename(tmpidx, lidx) == 0);
+        sc_rbb_note_path(lmdb);
+        if (sc_rbb_map_artwork(qb, mapped) != 1 || sc_rbb_map_artwork(qa, mapped) != 0) {
+            fprintf(stderr, "ROUND 3 FAIL: a replaced table of the same size and time was not reloaded\n");
+            return 1;
+        }
+        printf("round 3: a stick that takes the same name is never answered from the old table: PASS\n");
+    }
+    {
+        /* Round 3 (review Finding 1): what a path is, by its letters alone; nothing else is looked at for any other. */
+        char k[PATH_MAX];
+        struct { const char *rel; int kind; } kinds[] = {
+            {"/S/Contents/a.mp3", SC_RBB_K_NONE},
+            {"/S/Engine Library/Database2/m.db", SC_RBB_K_MDB},
+            {"/S/Engine Library/Database2/m.db-wal", SC_RBB_K_NONE},
+            {"/S/Engine Library/Database2/OverviewData/e165a04a-ac0a-4912-bd11-d42e6acbbcf6/10.rgb", SC_RBB_K_RGB},
+            {"/S/Engine Library/Artwork/JcGzLMZmZphFwIWYUrbI7LyECvA.jpg", SC_RBB_K_ART},
+            {"/S/Engine Library/Artwork/sub/x.jpg", SC_RBB_K_NONE},
+            {"/S/Engine Library/Artwork/x.png", SC_RBB_K_NONE},
+            {"/S/Engine Library/Artwork/.jpg", SC_RBB_K_NONE},
+            {"/S/PIONEER/Artwork/00001/a1.jpg", SC_RBB_K_NONE},
+        };
+        for (size_t i = 0; i < sizeof kinds / sizeof *kinds; i++) {
+            path_fmt(k, sizeof k, root, kinds[i].rel);
+            if (sc_rbb_kind(k) != kinds[i].kind) {
+                fprintf(stderr, "ROUND 3 FAIL: %s classified %d, want %d\n", kinds[i].rel, sc_rbb_kind(k), kinds[i].kind);
+                return 1;
+            }
+        }
+        assert(sc_rbb_kind("/elsewhere/S/Engine Library/Artwork/JcGzLMZmZphFwIWYUrbI7LyECvA.jpg") == SC_RBB_K_NONE);
+        assert(sc_rbb_kind("Engine Library/Artwork/JcGzLMZmZphFwIWYUrbI7LyECvA.jpg") == SC_RBB_K_NONE);
+        printf("round 3: a path is classified by its letters alone: PASS\n");
     }
 
     /* Clean up temp dir */

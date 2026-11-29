@@ -60,7 +60,8 @@ struct sc_rbb_track {
 
 struct sc_rbb_art {
     const char *stem;
-    const char *aw;
+    const char *aw;   // the picture's path under the mount: as on the stick when the bridge resolved it (R row)
+    uint8_t state;    // 0 not opened yet, 1 a stock-size JPEG, 2 refused: Engine is never handed it
 };
 
 struct sc_rbb_drive {
@@ -71,6 +72,11 @@ struct sc_rbb_drive {
     int64_t idx_size;
     int64_t idx_mtime_sec;
     int64_t idx_mtime_nsec;
+    int64_t idx_dev;
+    int64_t idx_ino;
+    // A table from an older build names covers by the export's own path ("PIONEER/..."); when the stick's folder
+    // has another name (".PIONEER" on the right deck's HFS+ stick), it is found once at load and kept here.
+    char art_root[16];
     char mount[PATH_MAX];
     size_t mount_len;
     char uuid[64];
@@ -192,6 +198,61 @@ static int sc_rbb_open_under_mount_ro(const char *mount, const char *rel, int cl
     }
     close(dirfd);
     return -1;
+}
+
+// One syscall where the kernel has openat2 (5.6+; the deck runs 6.x): no symlink anywhere on the path, no FIFO wait.
+// Without it, or when something above the mount is a symlink, the walk above. rel is under mount (mlen bytes of full).
+#ifndef SC_RBB_RESOLVE_NO_SYMLINKS
+#define SC_RBB_RESOLVE_NO_MAGICLINKS 0x02
+#define SC_RBB_RESOLVE_NO_SYMLINKS 0x04
+#endif
+static int sc_rbb_no_openat2; // unit tests take the walk with 1
+static int sc_rbb_open_file_ro(const char *full, size_t mlen, int cloexec) {
+    int oflags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK | (cloexec ? O_CLOEXEC : 0);
+#ifdef SYS_openat2
+    if (!sc_rbb_no_openat2) {
+        struct { uint64_t flags, mode, resolve; } how = {(uint64_t)(unsigned)oflags, 0,
+                                                          SC_RBB_RESOLVE_NO_SYMLINKS | SC_RBB_RESOLVE_NO_MAGICLINKS};
+        int fd = (int)syscall(SYS_openat2, AT_FDCWD, full, &how, sizeof how);
+        if (fd >= 0) {
+            struct stat st;
+            if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) return fd;
+            close(fd);
+            errno = ELOOP;
+            return -1;
+        }
+        if (errno != ENOSYS && errno != ELOOP && errno != EXDEV) return -1;
+    }
+#endif
+    char mount[PATH_MAX];
+    if (mlen == 0 || mlen >= sizeof mount || full[mlen] != '/') {
+        errno = EINVAL;
+        return -1;
+    }
+    memcpy(mount, full, mlen);
+    mount[mlen] = '\0';
+    return sc_rbb_open_under_mount_ro(mount, full + mlen + 1, cloexec);
+}
+
+// A table from an older build keeps the export's own path ("PIONEER/Artwork/..."). Where the stick's export folder
+// has another name, find it once, at load: the hidden ".PIONEER" (the right deck's HFS+ stick, 2026-11-29) or a
+// lowercase one. Off Engine's GUI threads (the table is loaded on its library thread).
+static void sc_rbb_find_export_root(const char *mount, const struct sc_rbb_art *arts, size_t na, char root[16]) {
+    root[0] = '\0';
+    if (!na) return;
+    const char *rel = arts[0].aw;
+    while (*rel == '/') rel++;
+    if (strncmp(rel, "PIONEER/", 8) != 0) return;
+    static const char *const names[] = {"PIONEER", ".PIONEER", "pioneer", ".pioneer"};
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+        char p[PATH_MAX];
+        struct stat st;
+        if (snprintf(p, sizeof p, "%s/%s", mount, names[i]) >= (int)sizeof p) return;
+        if (fstatat(AT_FDCWD, p, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode)) {
+            if (i > 0) snprintf(root, 16, "%s", names[i]);
+            return;
+        }
+    }
 }
 
 static uint16_t sc_rbb_be16(const uint8_t *p) {
@@ -322,6 +383,9 @@ static void sc_rbb_clear_drive_index_locked(struct sc_rbb_drive *d) {
     d->idx_size = 0;
     d->idx_mtime_sec = 0;
     d->idx_mtime_nsec = 0;
+    d->idx_dev = 0;
+    d->idx_ino = 0;
+    d->art_root[0] = '\0';
     __atomic_store_n(&d->gen, ++sc_rbb_gen_seq, __ATOMIC_RELEASE);
 }
 
@@ -338,9 +402,11 @@ static int sc_rbb_cmp_art(const void *a, const void *b) {
 }
 
 // Parse RBB1 index buffer in-place (replaces tabs/newlines with NULs).
+// resolved_out: the table has the bridge's R row, so every A row is the picture's path as on the stick.
 static int sc_rbb_parse_index_buf(char *buf, size_t len, char uuid[64],
                                   struct sc_rbb_track **tracks_out, size_t *nt_out,
-                                  struct sc_rbb_art **arts_out, size_t *na_out) {
+                                  struct sc_rbb_art **arts_out, size_t *na_out, int *resolved_out) {
+    if (resolved_out) *resolved_out = 0;
     if (len < 6 || memcmp(buf, "RBB1 ", 5) != 0) return 0;
     char *nl = memchr(buf, '\n', len);
     if (!nl) return 0;
@@ -419,7 +485,10 @@ static int sc_rbb_parse_index_buf(char *buf, size_t len, char uuid[64],
             if (ai > 0 && strcmp(arts[ai - 1].stem, stem) > 0) a_sorted = 0;
             arts[ai].stem = stem;
             arts[ai].aw = aw;
+            arts[ai].state = 0;
             ai++;
+        } else if (line[0] == 'R' && line[1] == '\t' && !strcmp(line + 2, "1") && resolved_out) {
+            *resolved_out = 1;
         }
     }
     if (!t_sorted && ti > 1) qsort(tracks, ti, sizeof *tracks, sc_rbb_cmp_track);
@@ -473,9 +542,11 @@ static char *sc_rbb_read_fd_bounded(int fd, size_t max_bytes, size_t *len_out) {
     return buf;
 }
 
-// Find or allocate a drive slot for mount, refreshing .rb-bridge-browse every 2 s.
-// Returns slot index [0..SC_RBB_MAX_DRIVES-1] or -1. Must be called with sc_rbb_mu unlocked.
-static int sc_rbb_ensure_drive(const char *mount) {
+// Find or allocate a drive slot for mount, refreshing .rb-bridge-browse every 2 s, or at once with force (Engine
+// opening the stick's m.db: another stick may have taken the same /media name within those 2 s, review Finding 8).
+// The table counts as changed when its device, inode, size or time does. Returns slot index or -1.
+// Must be called with sc_rbb_mu unlocked.
+static int sc_rbb_ensure_drive_ex(const char *mount, int force) {
     if (!mount || !*mount) return -1;
     size_t mlen = strlen(mount);
     if (mlen >= PATH_MAX) return -1;
@@ -493,7 +564,7 @@ static int sc_rbb_ensure_drive(const char *mount) {
         if (sc_rbb_tbl[i].used && sc_rbb_tbl[i].last_check < sc_rbb_tbl[oldest].last_check)
             oldest = i;
     }
-    if (slot >= 0 && sc_rbb_tbl[slot].last_check != 0 &&
+    if (!force && slot >= 0 && sc_rbb_tbl[slot].last_check != 0 &&
         now - sc_rbb_tbl[slot].last_check < SC_RBB_REFRESH_SECS) {
         int res = sc_rbb_tbl[slot].has_index ? slot : -1;
         pthread_mutex_unlock(&sc_rbb_mu);
@@ -502,12 +573,17 @@ static int sc_rbb_ensure_drive(const char *mount) {
     int64_t prev_size = (slot >= 0) ? sc_rbb_tbl[slot].idx_size : -1;
     int64_t prev_sec = (slot >= 0) ? sc_rbb_tbl[slot].idx_mtime_sec : -1;
     int64_t prev_nsec = (slot >= 0) ? sc_rbb_tbl[slot].idx_mtime_nsec : -1;
+    int64_t prev_dev = (slot >= 0) ? sc_rbb_tbl[slot].idx_dev : -1;
+    int64_t prev_ino = (slot >= 0) ? sc_rbb_tbl[slot].idx_ino : -1;
     int prev_has = (slot >= 0) ? sc_rbb_tbl[slot].has_index : 0;
     pthread_mutex_unlock(&sc_rbb_mu);
 
     struct stat st;
     sc_rbb_in_hook++;
-    int idx_fd = sc_rbb_open_under_mount_ro(mount, "Engine Library/Database2/.rb-bridge-browse", 1);
+    char idx_path[PATH_MAX];
+    int idx_fd = -1;
+    if (snprintf(idx_path, sizeof idx_path, "%s/Engine Library/Database2/.rb-bridge-browse", mount) < (int)sizeof idx_path)
+        idx_fd = sc_rbb_open_file_ro(idx_path, mlen, 1);
     int stat_rc = (idx_fd >= 0) ? fstat(idx_fd, &st) : -1;
     if (idx_fd >= 0 && stat_rc != 0) {
         close(idx_fd);
@@ -521,21 +597,25 @@ static int sc_rbb_ensure_drive(const char *mount) {
     struct sc_rbb_track *tracks = NULL;
     struct sc_rbb_art *arts = NULL;
     size_t nt = 0, na = 0;
-    int parsed = 0;
+    int parsed = 0, resolved = 0;
+    char art_root[16] = {0};
 
     if (stat_rc == 0 && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size <= SC_RBB_MAX_INDEX_BYTES) {
         if (prev_has && (int64_t)st.st_size == prev_size &&
             (int64_t)st.st_mtim.tv_sec == prev_sec &&
-            (int64_t)st.st_mtim.tv_nsec == prev_nsec) {
+            (int64_t)st.st_mtim.tv_nsec == prev_nsec &&
+            (int64_t)st.st_dev == prev_dev && (int64_t)st.st_ino == prev_ino) {
             unchanged = 1;
         } else {
             raw = sc_rbb_read_fd_bounded(idx_fd, SC_RBB_MAX_INDEX_BYTES, &raw_len);
             idx_fd = -1;
             if (raw) {
-                parsed = sc_rbb_parse_index_buf(raw, raw_len, uuid, &tracks, &nt, &arts, &na);
+                parsed = sc_rbb_parse_index_buf(raw, raw_len, uuid, &tracks, &nt, &arts, &na, &resolved);
                 if (!parsed) {
                     free(raw);
                     raw = NULL;
+                } else if (!resolved) {
+                    sc_rbb_find_export_root(mount, arts, na, art_root);
                 }
             }
         }
@@ -587,6 +667,9 @@ static int sc_rbb_ensure_drive(const char *mount) {
         d->idx_size = (int64_t)st.st_size;
         d->idx_mtime_sec = (int64_t)st.st_mtim.tv_sec;
         d->idx_mtime_nsec = (int64_t)st.st_mtim.tv_nsec;
+        d->idx_dev = (int64_t)st.st_dev;
+        d->idx_ino = (int64_t)st.st_ino;
+        memcpy(d->art_root, art_root, sizeof d->art_root);
         sc_rbb_recompute_active_locked();
         pthread_mutex_unlock(&sc_rbb_mu);
         return slot;
@@ -601,6 +684,8 @@ static int sc_rbb_ensure_drive(const char *mount) {
     pthread_mutex_unlock(&sc_rbb_mu);
     return -1;
 }
+
+static int sc_rbb_ensure_drive(const char *mount) { return sc_rbb_ensure_drive_ex(mount, 0); }
 
 // The slot of a drive whose table is loaded, without any I/O: all a GUI thread may use (review Finding 2: a GUI
 // thread never reads .rb-bridge-browse nor registers a drive). The table is loaded when Engine opens the stick's m.db,
@@ -1079,146 +1164,281 @@ static int sc_rbb_lookup_rgb_track(const char *path, int mark_on_disk,
     return ok;
 }
 
-// Note m.db open so sc_rbb_active becomes 1 before Engine's first browse query.
+// What a path under the drives is, by its letters alone: no syscall, no allocation, on every thread (review Finding 1).
+// Only these kinds go further; every other open, stat or access Engine makes costs these compares.
+enum { SC_RBB_K_NONE = 0, SC_RBB_K_MDB, SC_RBB_K_RGB, SC_RBB_K_ART };
+static inline int sc_rbb_kind(const char *path) {
+    const char *prefix = sc_rbb_drives;
+    if (!path || !prefix) return SC_RBB_K_NONE;
+    size_t plen = strlen(prefix);
+    if (!plen || strncmp(path, prefix, plen) != 0) return SC_RBB_K_NONE;
+    const char *vol = path + plen;
+    if (!*vol || *vol == '/') return SC_RBB_K_NONE;
+    const char *slash = strchr(vol, '/');
+    static const char lib[] = "/Engine Library/";
+    if (!slash || strncmp(slash, lib, sizeof lib - 1) != 0) return SC_RBB_K_NONE;
+    const char *rest = slash + sizeof lib - 1;
+    if (!strncmp(rest, "Artwork/", 8)) {
+        const char *f = rest + 8;
+        size_t n = strlen(f);
+        return n > 4 && n - 4 < 64 && !memcmp(f + n - 4, ".jpg", 4) && !memchr(f, '/', n) ? SC_RBB_K_ART : SC_RBB_K_NONE;
+    }
+    if (strncmp(rest, "Database2/", 10) != 0) return SC_RBB_K_NONE;
+    const char *f = rest + 10;
+    if (!strcmp(f, "m.db")) return SC_RBB_K_MDB;
+    size_t n = strlen(f);
+    return !strncmp(f, "OverviewData/", 13) && n > 17 && !memcmp(f + n - 4, ".rgb", 4) ? SC_RBB_K_RGB : SC_RBB_K_NONE;
+}
+
+static inline int sc_rbb_is_active(void) { return __atomic_load_n(&sc_rbb_active, __ATOMIC_RELAXED); }
+
+// Engine opened a stick's m.db (SC_RBB_K_MDB): (re)load its table at once, so sc_rbb_active is 1 before Engine's
+// first browse query and a stick that took the same /media name is never answered from the old one's table.
 static void sc_rbb_note_path(const char *path) {
     if (!path || sc_rbb_in_hook || !sc_rbb_thread_allowed()) return;
     char mount[PATH_MAX];
     const char *rel = NULL;
     if (!sc_rbb_parse_mount(path, mount, &rel)) return;
-    if (!strcmp(rel, "Engine Library/Database2/m.db")) {
-        (void)sc_rbb_ensure_drive(mount);
-    }
+    if (!strcmp(rel, "Engine Library/Database2/m.db")) (void)sc_rbb_ensure_drive_ex(mount, 1);
 }
 
-// Any thread but a realtime one: Engine decides on its GUI thread (EMain) whether a row has a cover, by opening and
-// stating Engine Library/Artwork/<stem>.jpg; skipped there, every row got the placeholder (twin, 2026-11-29: 82 such
-// calls, all on EMain). A cover is a table lookup and the open Engine would make anyway, never a decode.
-static int sc_rbb_resolve_artwork(const char *path, char mount_out[PATH_MAX], char aw_out[PATH_MAX], char full_out[PATH_MAX]) {
+// ---- Covers read in place ----
+// Engine names a cover Engine Library/Artwork/<base64url(hash)>.jpg; the table's A rows map that name to the
+// rekordbox picture on the stick. Every answer below comes after Engine's own call found no such file (a real
+// Artwork file is never shadowed, review Finding 1), costs one table lookup and one open or stat of the picture's
+// path as the bridge resolved it (no walk, review Findings 1 and 4), and never writes the stick.
+#ifndef SC_RBB_ART_MAX
+#define SC_RBB_ART_MAX (1 << 20)
+#endif
+#ifndef SC_RBB_ART_MAX_PX
+#define SC_RBB_ART_MAX_PX 1024
+#endif
+
+struct sc_rbb_art_ref {
+    int slot;
+    uint64_t gen;
+    size_t idx;
+    size_t mlen;
+};
+
+static int sc_rbb_art_full(const struct sc_rbb_drive *d, const char *aw, char full[PATH_MAX]) {
+    const char *rel = aw;
+    while (*rel == '/') rel++;
+    if (d->art_root[0] && !strncmp(rel, "PIONEER/", 8)) {
+        if (!sc_rbb_safe_rel(rel)) return 0;
+        int n = snprintf(full, PATH_MAX, "%s/%s/%s", d->mount, d->art_root, rel + 8);
+        return n > 0 && n < PATH_MAX;
+    }
+    return sc_rbb_join_rel(full, PATH_MAX, d->mount, rel);
+}
+
+// The cover the table names at path (an SC_RBB_K_ART path): 1 with its picture's path in full, 2 when the table
+// names it but it was refused (not a stock-size JPEG), 0 when it is no cover of a loaded table. A GUI thread uses
+// only a table already loaded (no I/O there); a realtime thread is never answered.
+static int sc_rbb_cover_lookup(const char *path, char full[PATH_MAX], struct sc_rbb_art_ref *ref) {
     if (!path || sc_rbb_in_hook || !sc_rbb_is_sched_other()) return 0;
     char mount[PATH_MAX];
     const char *rel = NULL;
-    if (!sc_rbb_parse_mount(path, mount, &rel)) return 0;
-    static const char pfx[] = "Engine Library/Artwork/";
-    size_t plen = sizeof pfx - 1;
-    if (strncmp(rel, pfx, plen) != 0) return 0;
-    const char *file = rel + plen;
+    if (!sc_rbb_parse_mount(path, mount, &rel) || strncmp(rel, "Engine Library/Artwork/", 23) != 0) return 0;
+    const char *file = rel + 23;
     size_t flen = strlen(file);
-    if (flen <= 4 || flen - 4 >= 64 || strcmp(file + flen - 4, ".jpg") != 0 || strchr(file, '/'))
-        return 0;
+    if (flen <= 4 || flen - 4 >= 64) return 0;
     char stem[64];
     memcpy(stem, file, flen - 4);
     stem[flen - 4] = '\0';
-
     int slot = sc_rbb_is_gui_thread() ? sc_rbb_cached_drive(mount) : sc_rbb_ensure_drive(mount);
     if (slot < 0) return 0;
-    int ok = 0;
+    int res = 0;
     pthread_mutex_lock(&sc_rbb_mu);
     struct sc_rbb_drive *d = &sc_rbb_tbl[slot];
     if (d->used && d->has_index) {
         const struct sc_rbb_art *a = sc_rbb_find_art_locked(d, stem);
-        if (a && a->aw && strlen(a->aw) < PATH_MAX &&
-            (!full_out || sc_rbb_join_rel(full_out, PATH_MAX, d->mount, a->aw))) {
-            memcpy(mount_out, d->mount, d->mount_len + 1);
-            memcpy(aw_out, a->aw, strlen(a->aw) + 1);
-            ok = 1;
+        if (a && a->state == 2) {
+            res = 2;
+        } else if (a && sc_rbb_art_full(d, a->aw, full)) {
+            res = 1;
+        }
+        if (a && ref) {
+            ref->slot = slot;
+            ref->gen = d->gen;
+            ref->idx = (size_t)(a - d->arts);
+            ref->mlen = d->mount_len;
         }
     }
     pthread_mutex_unlock(&sc_rbb_mu);
-    return ok;
+    return res;
 }
 
-// The rekordbox picture behind a cover, opened read-only: the export's own path, or the same path under a
-// hidden .PIONEER (the right deck's HFS+ stick of 2026-11-29 had .PIONEER/Artwork, so no cover ever showed).
-// Engine is never handed a picture larger than a stock Engine library's cover (#250, #336 S11): its decoder
-// runs on the deck. full_out, when given, gets the path that was opened.
-#ifndef SC_RBB_ART_MAX
-#define SC_RBB_ART_MAX (1 << 20)
-#endif
-static int sc_rbb_open_art_target(const char *mount, const char *aw, int cloexec, char *full_out) {
-    const char *rel = aw;
-    while (*rel == '/') rel++;
-    char alt[PATH_MAX];
-    int fd = sc_rbb_open_under_mount_ro(mount, rel, cloexec);
-    if (fd < 0 && errno == ENOENT && !strncmp(rel, "PIONEER/", 8) && snprintf(alt, sizeof alt, ".%s", rel) < (int)sizeof alt) {
-        fd = sc_rbb_open_under_mount_ro(mount, alt, cloexec);
-        if (fd >= 0) rel = alt;
+static void sc_rbb_cover_note(const struct sc_rbb_art_ref *ref, uint8_t state) {
+    pthread_mutex_lock(&sc_rbb_mu);
+    struct sc_rbb_drive *d = &sc_rbb_tbl[ref->slot];
+    if (d->used && d->has_index && d->gen == ref->gen && ref->idx < d->n_arts) d->arts[ref->idx].state = state;
+    pthread_mutex_unlock(&sc_rbb_mu);
+}
+
+static inline int sc_rbb_cover_fits_stat(unsigned mode, uint64_t size) {
+    return S_ISREG(mode) && size > 0 && size <= (uint64_t)SC_RBB_ART_MAX;
+}
+
+// A stock Engine library holds JPEG covers of at most 1024 px a side and 1 MiB (pkg/dbhealer artworkMaxDimension and
+// artworkMaxBytes; #250, #336 S11): a larger picture costs Engine's decoder memory and time on the deck. Reads the
+// marker segments up to the frame header, a few bytes each, from the page cache the decoder reads next anyway.
+static int sc_rbb_jpeg_fits(int fd, off_t size) {
+    uint8_t b[16];
+    if (size < 4 || pread(fd, b, 2, 0) != 2 || b[0] != 0xFF || b[1] != 0xD8) return 0;
+    off_t off = 2;
+    for (int i = 0; i < 64 && off + 4 <= size; i++) {
+        if (pread(fd, b, 4, off) != 4 || b[0] != 0xFF) return 0;
+        uint8_t m = b[1];
+        if (m == 0xFF) { off += 1; continue; }
+        if (m == 0xD8 || m == 0xD9 || m == 0xDA) return 0; // no frame header before the scan
+        if (m == 0x01 || (m >= 0xD0 && m <= 0xD7)) { off += 2; continue; }
+        unsigned len = (unsigned)b[2] << 8 | b[3];
+        if (len < 2) return 0;
+        if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) {
+            if (len < 8 || pread(fd, b, 9, off) != 9) return 0;
+            unsigned h = (unsigned)b[5] << 8 | b[6], w = (unsigned)b[7] << 8 | b[8];
+            return h > 0 && w > 0 && h <= SC_RBB_ART_MAX_PX && w <= SC_RBB_ART_MAX_PX;
+        }
+        off += 2 + (off_t)len;
     }
-    if (fd < 0) return -1;
-    struct stat st;
-    if (fstat(fd, &st) != 0 || st.st_size <= 0 || st.st_size > SC_RBB_ART_MAX ||
-        (full_out && !sc_rbb_join_rel(full_out, PATH_MAX, mount, rel))) {
-        close(fd);
-        errno = EFBIG;
+    return 0;
+}
+
+// The picture, opened read-only (Engine's O_CLOEXEC and O_NONBLOCK kept): one open, then a stock-size JPEG check the
+// first time; a refused one is noted, so the table stops naming it. -1 with ENOENT when there is none to hand.
+static int sc_rbb_open_cover_at(const char *full, const struct sc_rbb_art_ref *ref, int flags) {
+    sc_rbb_in_hook++;
+    int fd = sc_rbb_open_file_ro(full, ref->mlen, (flags & O_CLOEXEC) != 0);
+    int refuse = 0;
+    if (fd >= 0) {
+        struct stat st;
+        uint8_t state;
+        pthread_mutex_lock(&sc_rbb_mu);
+        const struct sc_rbb_drive *d = &sc_rbb_tbl[ref->slot];
+        state = (d->used && d->gen == ref->gen && ref->idx < d->n_arts) ? d->arts[ref->idx].state : 0;
+        pthread_mutex_unlock(&sc_rbb_mu);
+        if (fstat(fd, &st) != 0 || !sc_rbb_cover_fits_stat(st.st_mode, (uint64_t)st.st_size) ||
+            (state != 1 && !sc_rbb_jpeg_fits(fd, st.st_size))) {
+            close(fd);
+            fd = -1;
+            refuse = 1;
+        } else if (state != 1) {
+            sc_rbb_cover_note(ref, 1);
+        }
+    }
+    sc_rbb_in_hook--;
+    if (refuse) sc_rbb_cover_note(ref, 2);
+    if (fd < 0) {
+        errno = ENOENT;
         return -1;
+    }
+    if (!(flags & O_NONBLOCK)) {
+        int cur = fcntl(fd, F_GETFL);
+        if (cur >= 0 && (cur & O_NONBLOCK)) (void)fcntl(fd, F_SETFL, cur & ~O_NONBLOCK);
     }
     return fd;
 }
 
-// Redirect <mount>/Engine Library/Artwork/<stem>.jpg -> <mount>/<aw>.
-// Validates the target without following symlinks or blocking on FIFOs.
-// Returns 1 if mapped into out, 0 otherwise.
-static int sc_rbb_map_artwork(const char *path, char out[PATH_MAX]) {
-    char *bufs = (char *)malloc(PATH_MAX * 2);
-    if (!bufs) return 0;
-    char *mount_buf = bufs;
-    char *aw_buf = bufs + PATH_MAX;
-    int ok = sc_rbb_resolve_artwork(path, mount_buf, aw_buf, out);
-    if (ok) {
-        sc_rbb_in_hook++;
-        int vfd = sc_rbb_open_art_target(mount_buf, aw_buf, 1, out);
-        sc_rbb_in_hook--;
-        if (vfd < 0) {
-            out[0] = '\0';
-            ok = 0;
-        } else {
-            close(vfd);
-        }
+// The picture for the cover Engine names at path, read-only, or -1 (ENOENT).
+static int sc_rbb_open_artwork(const char *path, int flags) {
+    char full[PATH_MAX];
+    struct sc_rbb_art_ref ref;
+    if (sc_rbb_kind(path) != SC_RBB_K_ART || sc_rbb_cover_lookup(path, full, &ref) != 1) {
+        errno = ENOENT;
+        return -1;
     }
-    free(bufs);
+    return sc_rbb_open_cover_at(full, &ref, flags);
+}
+
+// The picture's path for a stat (lookup only: Engine's stat then goes to it, never through a symlink at its end).
+static int sc_rbb_map_artwork(const char *path, char out[PATH_MAX]) {
+    return sc_rbb_kind(path) == SC_RBB_K_ART && sc_rbb_cover_lookup(path, out, NULL) == 1;
+}
+
+// The picture is there to hand: a regular file of a stock cover's size, the last component no symlink.
+static int sc_rbb_cover_file_fits(const char *full) {
+    struct stat st;
+    sc_rbb_in_hook++;
+    int ok = fstatat(AT_FDCWD, full, &st, AT_SYMLINK_NOFOLLOW) == 0 && sc_rbb_cover_fits_stat(st.st_mode, (uint64_t)st.st_size);
+    sc_rbb_in_hook--;
     return ok;
 }
 
-// Safely open redirected cover artwork without TOCTOU or symlink/FIFO hazards.
-// Returns >= 0 fd if handled, -1 to fall through.
 // Before it serves a cover over Link, Engine's library thread asks for its canonical name (Qt's realpath, a readlink
-// per component). For a cover the stick does not have that fails with ENOENT, and the other player got neither the
-// cover nor the rows' titles (twin, 2026-11-29: 308 such readlinks, placeholders and file names on the other player).
-// A cover the table maps is its own canonical name; the open that follows is answered by sc_rbb_open_artwork.
-// Called only after the real realpath failed with ENOENT. Returns the length of path when it is such a cover, else 0.
+// per component); for a cover the stick does not have that fails with ENOENT, and the other player got neither the
+// cover nor the rows' titles (twin, 2026-11-29). A mapped cover is its own canonical name. Called only after the real
+// realpath failed with ENOENT. Returns the length of path when it is such a cover, else 0.
 static size_t sc_rbb_canonical_artwork(const char *path) {
     if (!path || path[0] != '/' || strstr(path, "//") || strstr(path, "/./") || strstr(path, "/../")) return 0;
     size_t n = strlen(path);
-    if (n >= PATH_MAX) return 0;
-    char mapped[PATH_MAX];
-    return sc_rbb_map_artwork(path, mapped) ? n : 0;
+    char full[PATH_MAX];
+    if (n >= PATH_MAX || !sc_rbb_map_artwork(path, full) || !sc_rbb_cover_file_fits(full)) return 0;
+    return n;
 }
 
-// Engine's library thread, the one that serves the stick to another player over Link, opens a cover the way it
-// opens m.db: O_RDWR|O_CREAT (twin, 2026-11-29: without this the other player showed placeholders and file-name
-// titles). Such an open is answered only for a cover the stick does not have, with the picture opened read-only:
-// a real Artwork file stays Engine's, and nothing is ever created on the stick.
-static int sc_rbb_open_artwork(const char *path, int flags) {
+// Stat, statx and access of a cover name (SC_RBB_K_ART): Engine's own call first; only when it found no file, the
+// picture's (its last component no symlink, a regular file of a stock cover's size), else ENOENT.
+typedef int (*sc_rbb_stat_fn)(const char *, struct stat *);
+static int sc_rbb_cover_stat(sc_rbb_stat_fn real, const char *path, struct stat *buf) {
+    int rc = real(path, buf);
+    if (rc == 0 || errno != ENOENT || !sc_rbb_is_active()) return rc;
+    char full[PATH_MAX];
+    // The buffer's layout is the caller's (stat, stat64 or the time64 one): check with fstatat, fill with Engine's call.
+    if (sc_rbb_map_artwork(path, full) && sc_rbb_cover_file_fits(full)) return real(full, buf);
+    errno = ENOENT;
+    return -1;
+}
+
+typedef int (*sc_rbb_access_fn)(const char *, int);
+static int sc_rbb_cover_access(sc_rbb_access_fn real, const char *path, int mode) {
+    int rc = real(path, mode);
+    if (rc == 0 || errno != ENOENT || !sc_rbb_is_active() || (mode & ~R_OK)) return rc;
+    char full[PATH_MAX];
+    if (sc_rbb_map_artwork(path, full) && sc_rbb_cover_file_fits(full)) return 0;
+    errno = ENOENT;
+    return -1;
+}
+
+#ifdef STATX_BASIC_STATS
+typedef int (*sc_rbb_statx_fn)(int, const char *, int, unsigned int, struct statx *);
+static int sc_rbb_cover_statx(sc_rbb_statx_fn real, int dirfd, const char *path, int flags, unsigned int mask,
+                              struct statx *buf) {
+    int rc = real(dirfd, path, flags, mask, buf);
+    if (rc == 0 || errno != ENOENT || !sc_rbb_is_active()) return rc;
+    char full[PATH_MAX];
+    if (sc_rbb_map_artwork(path, full) &&
+        real(AT_FDCWD, full, flags | AT_SYMLINK_NOFOLLOW, mask | STATX_TYPE | STATX_SIZE, buf) == 0 &&
+        sc_rbb_cover_fits_stat(buf->stx_mode, buf->stx_size))
+        return 0;
+    errno = ENOENT;
+    return -1;
+}
+#endif
+
+// An open of a cover name (SC_RBB_K_ART). A read-only one goes to Engine's file first and gets the picture only when
+// there is none. A write intent: Engine's own file passes through; for a mapped cover the stick does not have,
+// nothing is ever created or truncated (review Finding 1): the read-write open Engine's library thread serves Link
+// from (O_RDWR|O_CREAT, twin 2026-11-29) gets the picture read-only, and any other, or one that cannot be served,
+// fails closed.
+typedef int (*sc_rbb_openat_fn)(int, const char *, int, ...);
+static int sc_rbb_cover_open(sc_rbb_openat_fn real, int dirfd, const char *path, int flags, mode_t mode) {
     int acc = flags & O_ACCMODE;
-    if ((acc != O_RDONLY && acc != O_RDWR) || (flags & (O_TRUNC | O_APPEND | O_DIRECTORY | O_EXCL)) != 0)
-        return -1;
-    int for_write = acc != O_RDONLY || (flags & O_CREAT);
-    char *bufs = (char *)malloc(PATH_MAX * 2);
-    if (!bufs) return -1;
-    char *mount_buf = bufs;
-    char *aw_buf = bufs + PATH_MAX;
-    int fd = -1;
-    if (sc_rbb_resolve_artwork(path, mount_buf, aw_buf, NULL) &&
-        (!for_write || (syscall(SYS_faccessat, AT_FDCWD, path, F_OK) != 0 && errno == ENOENT))) {
-        sc_rbb_in_hook++;
-        fd = sc_rbb_open_art_target(mount_buf, aw_buf, (flags & O_CLOEXEC) != 0, NULL);
-        sc_rbb_in_hook--;
-        if (fd >= 0 && !(flags & O_NONBLOCK)) {
-            int cur = fcntl(fd, F_GETFL);
-            if (cur >= 0 && (cur & O_NONBLOCK)) (void)fcntl(fd, F_SETFL, cur & ~O_NONBLOCK);
-        }
+    if (acc == O_RDONLY && !(flags & (O_CREAT | O_TRUNC | O_APPEND))) {
+        int fd = real(dirfd, path, flags, mode);
+        if (fd >= 0 || errno != ENOENT || (flags & O_DIRECTORY)) return fd;
+        return sc_rbb_open_artwork(path, flags);
     }
-    free(bufs);
-    return fd;
+    char full[PATH_MAX];
+    struct sc_rbb_art_ref ref;
+    int found = sc_rbb_cover_lookup(path, full, &ref);
+    if (!found) return real(dirfd, path, flags, mode);
+    struct stat st;
+    if (fstatat(AT_FDCWD, path, &st, AT_SYMLINK_NOFOLLOW) == 0 || errno != ENOENT) return real(dirfd, path, flags, mode);
+    if (found == 1 && acc == O_RDWR && !(flags & (O_TRUNC | O_APPEND | O_EXCL | O_DIRECTORY)))
+        return sc_rbb_open_cover_at(full, &ref, flags);
+    errno = found == 2 ? ENOENT : EROFS; // refused: there is no picture; any other write: the stick is not ours to write
+    return -1;
 }
 
 // Intercept read-only open of OverviewData/<uuid>/<id>.rgb and return a memfd_create fd.

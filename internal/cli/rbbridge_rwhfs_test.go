@@ -37,4 +37,13 @@ func TestRWHFSIsTheKernelDriversReadWriteMount(t *testing.T) {
 	if rwHFS(f.mount) {
 		t.Fatal("a read-only HFS+ volume counted as read-write")
 	}
+	// Round 3 (review Finding 6): the driver turned the volume read-only (superblock "ro") while the
+	// mount still says "rw".
+	forced := strings.Replace(string(info), "vfat /dev/sdz1 rw,utf8", "hfsplus /dev/sdz1 ro", 1)
+	if err := os.WriteFile(mountinfoPath, []byte(forced), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if rwHFS(f.mount) {
+		t.Fatal("an HFS+ volume read-only on its superblock counted as read-write")
+	}
 }

@@ -10,11 +10,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"syscall"
+
+	"github.com/Cd1s/EngineX-OS/pkg/compat"
 )
 
 const (
@@ -96,8 +99,16 @@ func BrowseIndexMatches(dbDir string, h Header) bool {
 }
 
 // EncodeBrowseIndex formats the snapshot's track analysis and artwork mappings as a flat text
-// table readable directly by the C browse hook without parsing gob.
-func EncodeBrowseIndex(s *Snapshot) []byte {
+// table readable directly by the C browse hook without parsing gob. Covers keep the export's own
+// paths; SaveBrowseIndexAsCtx writes them as they are on the stick.
+func EncodeBrowseIndex(s *Snapshot) []byte { return encodeBrowseIndex(s, nil) }
+
+// browseResolvedRow tells the hook that every A row is the picture's path as it is on the stick, so it
+// opens exactly that (one open, no folder guess, review Finding 4); without it, a table an older build
+// wrote, the hook finds the export folder's name once at load.
+const browseResolvedRow = "R\t1\n"
+
+func encodeBrowseIndex(s *Snapshot, onStick func(exportPath string) (string, bool)) []byte {
 	var b bytes.Buffer
 	if s == nil {
 		return nil
@@ -108,6 +119,9 @@ func EncodeBrowseIndex(s *Snapshot) []byte {
 	b.WriteByte(' ')
 	b.WriteString(BrowseTag(s.Header))
 	b.WriteByte('\n')
+	if onStick != nil {
+		b.WriteString(browseResolvedRow)
+	}
 
 	tracks := make([]*Track, 0, len(s.Tracks))
 	artByStem := make(map[string]string)
@@ -151,9 +165,96 @@ func EncodeBrowseIndex(s *Snapshot) []byte {
 	}
 	slices.Sort(stems)
 	for _, stem := range stems {
-		fmt.Fprintf(&b, "A\t%s\t%s\n", stem, artByStem[stem])
+		p := artByStem[stem]
+		if onStick != nil {
+			var ok bool
+			if p, ok = onStick(p); !ok || !cleanBrowseField(p) {
+				continue // not on the stick: Engine gets no cover for it, as a stock library without the file
+			}
+		}
+		fmt.Fprintf(&b, "A\t%s\t%s\n", stem, p)
 	}
 	return b.Bytes()
+}
+
+// coverPaths resolves the export's cover paths to their names on the stick at mount: each folder once
+// through compat.Resolver (case, NFC/NFD, the hidden or lowercase PIONEER folder), and a file name as the
+// export writes it when a first file of its folder opens so (FAT32, exFAT and HFS+ fold ASCII case
+// themselves), else through that folder's listing. The folder holding thousands of covers is listed only
+// when a name needs it, so a stick rekordbox wrote costs a few small directory reads.
+type coverPaths struct {
+	ctx   context.Context
+	mount string
+	r     *compat.Resolver
+	dirs  map[string]*coverDir
+}
+
+type coverDir struct {
+	rel   string
+	err   error
+	exact int8 // 0 unknown, 1 names open as the export writes them, -1 the folder is listed
+}
+
+func newCoverPaths(ctx context.Context, mount string) *coverPaths {
+	r, err := compat.NewResolver(mount)
+	if err != nil {
+		return nil
+	}
+	return &coverPaths{ctx: ctx, mount: mount, r: r, dirs: map[string]*coverDir{}}
+}
+
+func (c *coverPaths) onStick(export string) (string, bool) {
+	clean, err := compat.CleanRelative(export)
+	if err != nil {
+		return "", false
+	}
+	dir, name := pathpkg.Split(clean)
+	dir = strings.TrimSuffix(dir, "/")
+	d := c.dirs[dir]
+	if d == nil {
+		d = &coverDir{}
+		if dir != "" {
+			d.rel, d.err = c.r.ResolveContext(c.ctx, dir)
+		}
+		c.dirs[dir] = d
+	}
+	if d.err != nil || name == "" {
+		return "", false
+	}
+	if isASCII(name) {
+		if d.exact == 0 {
+			d.exact = -1
+			if st, err := os.Lstat(filepath.Join(c.mount, filepath.FromSlash(d.rel), name)); err == nil && st.Mode().IsRegular() {
+				d.exact = 1
+			}
+		}
+		if d.exact == 1 {
+			return "/" + pathpkg.Join(d.rel, name), true
+		}
+	}
+	rel, err := c.r.ResolveContext(c.ctx, pathpkg.Join(d.rel, name))
+	if err != nil {
+		return "", false
+	}
+	return "/" + rel, true
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+// mountOfBrowseFile is the stick a table file in <mount>/Engine Library/Database2 belongs to.
+func mountOfBrowseFile(file string) (string, bool) {
+	dir := filepath.Dir(file)
+	if filepath.Base(dir) != "Database2" || filepath.Base(filepath.Dir(dir)) != "Engine Library" {
+		return "", false
+	}
+	return filepath.Dir(filepath.Dir(dir)), true
 }
 
 // SaveBrowseIndex writes .rb-bridge-browse into dbDir, pull-safe.
@@ -172,58 +273,119 @@ func SaveBrowseIndexAs(file string, s *Snapshot) error {
 }
 
 // SaveBrowseIndexAsCtx encodes and writes the browse index while honoring ctx cancellation.
+// A table in a stick's Engine Library/Database2 holds each cover's path as it is on that stick.
 func SaveBrowseIndexAsCtx(ctx context.Context, file string, s *Snapshot) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return ReplaceFileCtx(ctx, file, EncodeBrowseIndex(s))
+	var onStick func(string) (string, bool)
+	if mount, ok := mountOfBrowseFile(file); ok {
+		if c := newCoverPaths(ctx, mount); c != nil {
+			onStick = c.onStick
+		}
+	}
+	body := encodeBrowseIndex(s, onStick)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return ReplaceFileCtx(ctx, file, body)
 }
 
+// browseArt keeps the cover rows of the tables last read, one per library, by the signature of the
+// table and of the snapshot it belongs to: a lookup stats the two files and reads neither while both
+// are the same (review Finding 7: a Pro DJ Link export of a 2,400-track stick read both headers for
+// each of its 2,200 covers).
 var browseArt struct {
 	sync.Mutex
-	file string
-	sig  [3]int64 // size, mtime, inode of the table read
+	libs map[string]*browseArtLib
+	tick uint64
+}
+
+type browseArtLib struct {
+	sig  [2]fileSig // .rb-bridge-browse, .rb-bridge-snapshot
+	ok   bool       // the table matches the snapshot, which is on-demand
 	art  map[string]string
+	used uint64
+}
+
+type fileSig struct{ dev, ino, size, mtime int64 }
+
+const browseArtLibs = 8
+
+func statSig(file string) (fileSig, bool) {
+	st, err := os.Stat(file)
+	if err != nil || !st.Mode().IsRegular() {
+		return fileSig{}, false
+	}
+	sig := fileSig{size: st.Size(), mtime: st.ModTime().UnixNano()}
+	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
+		sig.dev, sig.ino = int64(sys.Dev), int64(sys.Ino)
+	}
+	return sig, true
 }
 
 // BrowseArtworkPath is the rekordbox picture of the cover Engine names <stem>.jpg in the library
-// in dbDir: its "A" row in the browse table the mount build writes, the export's own path on the
-// stick. Engine's opens of the cover are answered with that file (the UI hook); the suite's own
-// readers take it from here. ok is false without a table that matches the library's snapshot.
+// in dbDir: its "A" row in the browse table the mount build writes, the picture's path on the stick
+// (as the export writes it, in a table from an older build). Engine's opens of the cover are answered
+// with that file (the UI hook); the suite's own readers take it from here. ok is false without a table
+// that matches the library's snapshot.
 func BrowseArtworkPath(dbDir, stem string) (path string, ok bool) {
-	head, err := ReadHeader(dbDir)
-	if err != nil || head.Mode != ModeOnDemand {
-		return "", false
-	}
 	file := filepath.Join(dbDir, BrowseIndexName)
-	st, err := os.Stat(file)
-	if err != nil || !st.Mode().IsRegular() || !BrowseIndexMatchesFile(file, head) {
+	tableSig, ok1 := statSig(file)
+	snapSig, ok2 := statSig(filepath.Join(dbDir, SnapshotName))
+	if !ok1 || !ok2 {
 		return "", false
 	}
-	sig := [3]int64{st.Size(), st.ModTime().UnixNano(), 0}
-	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
-		sig[2] = int64(sys.Ino)
-	}
+	sig := [2]fileSig{tableSig, snapSig}
 	browseArt.Lock()
 	defer browseArt.Unlock()
-	if browseArt.file != file || browseArt.sig != sig {
-		f, err := os.Open(file)
-		if err != nil {
-			return "", false
-		}
-		defer f.Close()
-		art := map[string]string{}
-		scan := bufio.NewScanner(io.LimitReader(f, 64<<20))
-		for scan.Scan() {
-			if fields := strings.SplitN(scan.Text(), "\t", 3); len(fields) == 3 && fields[0] == "A" {
-				art[fields[1]] = fields[2]
+	if browseArt.libs == nil {
+		browseArt.libs = map[string]*browseArtLib{}
+	}
+	browseArt.tick++
+	lib := browseArt.libs[dbDir]
+	if lib == nil || lib.sig != sig {
+		lib = &browseArtLib{sig: sig}
+		if head, err := ReadHeader(dbDir); err == nil && head.Mode == ModeOnDemand && BrowseIndexMatchesFile(file, head) {
+			if art, err := readBrowseArt(file); err == nil {
+				lib.ok, lib.art = true, art
 			}
 		}
-		if scan.Err() != nil {
-			return "", false
+		if len(browseArt.libs) >= browseArtLibs && browseArt.libs[dbDir] == nil {
+			var oldest string
+			for k, v := range browseArt.libs {
+				if oldest == "" || v.used < browseArt.libs[oldest].used {
+					oldest = k
+				}
+			}
+			delete(browseArt.libs, oldest)
 		}
-		browseArt.file, browseArt.sig, browseArt.art = file, sig, art
+		browseArt.libs[dbDir] = lib
 	}
-	path, ok = browseArt.art[stem]
+	lib.used = browseArt.tick
+	if !lib.ok {
+		return "", false
+	}
+	path, ok = lib.art[stem]
 	return path, ok
+}
+
+// browseArtReads counts table reads, for the test that a lookup reads no file while nothing changed.
+var browseArtReads int
+
+func readBrowseArt(file string) (map[string]string, error) {
+	browseArtReads++
+	f, err := os.Open(file)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	art := map[string]string{}
+	scan := bufio.NewScanner(io.LimitReader(f, 64<<20))
+	for scan.Scan() {
+		if fields := strings.SplitN(scan.Text(), "\t", 3); len(fields) == 3 && fields[0] == "A" {
+			art[fields[1]] = fields[2]
+		}
+	}
+	return art, scan.Err()
 }

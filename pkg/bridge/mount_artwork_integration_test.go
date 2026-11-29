@@ -32,6 +32,7 @@ func TestWriteArtworkStick(t *testing.T) {
 // ENGINEX_ARTWORK_IMAGES=1 go test -tags integration -run '^TestMountArtworkFilesystemImages$' -count=1 -v ./pkg/bridge.
 // On each filesystem a stick in rekordbox's own layout (.PIONEER on HFS+, as the deck's) gets every cover
 // through the browse table, nothing in Engine Library/Artwork, and an unchanged second insert is a bypass.
+// The odd stick's covers (another case, NFD folder names, .PIONEER) open at the table's paths as written.
 func TestMountArtworkFilesystemImages(t *testing.T) {
 	if os.Getenv("ENGINEX_ARTWORK_IMAGES") != "1" {
 		t.Skip("explicit filesystem-image opt-in required")
@@ -42,12 +43,16 @@ func TestMountArtworkFilesystemImages(t *testing.T) {
 	for _, tc := range []struct {
 		name, fs, tool string
 		tracks         int
+		odd            bool // the export's paths with another case and NFC where the stick has NFD, under .PIONEER
 	}{
-		{"hfsplus-24", "hfsplus", "mkfs.hfsplus", 24},
-		{"hfsplus-2400", "hfsplus", "mkfs.hfsplus", 2400},
-		{"exfat-24", "exfat", "mkfs.exfat", 24},
-		{"fat32-24", "vfat", "mkfs.vfat", 24},
-		{"fat32-2400", "vfat", "mkfs.vfat", 2400},
+		{"hfsplus-24", "hfsplus", "mkfs.hfsplus", 24, false},
+		{"hfsplus-2400", "hfsplus", "mkfs.hfsplus", 2400, false},
+		{"exfat-24", "exfat", "mkfs.exfat", 24, false},
+		{"fat32-24", "vfat", "mkfs.vfat", 24, false},
+		{"fat32-2400", "vfat", "mkfs.vfat", 2400, false},
+		{"hfsplus-24-odd", "hfsplus", "mkfs.hfsplus", 24, true},
+		{"exfat-24-odd", "exfat", "mkfs.exfat", 24, true},
+		{"fat32-24-odd", "vfat", "mkfs.vfat", 24, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			defer SetPriorityDirForTest(t.TempDir())()
@@ -87,7 +92,11 @@ func TestMountArtworkFilesystemImages(t *testing.T) {
 				}
 			})
 			covers := tc.tracks * 22 / 24
-			rekordboxArtworkStick(t, mount, tc.tracks, covers, tc.fs == "hfsplus")
+			if tc.odd {
+				artworkStick(t, mount, tc.tracks)
+			} else {
+				rekordboxArtworkStick(t, mount, tc.tracks, covers, tc.fs == "hfsplus")
+			}
 			if out, err := exec.Command("sync", "-f", mount).CombinedOutput(); err != nil {
 				t.Fatalf("sync: %v %s", err, out)
 			}

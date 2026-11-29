@@ -645,19 +645,28 @@ static void test_only_an_eject_marks_the_stick(const char *root) {
 // gives the name back; a fresh one (a mount in progress) and one holding something are kept.
 static void test_leftover_mount_folder(const char *root) {
     (void)root;
-    char old[PATH_MAX],fresh[PATH_MAX],full[PATH_MAX],inside[PATH_MAX],deep[PATH_MAX];struct stat st;
-    join(old,MEDIA_ROOT,"enginex-hfs");join(fresh,MEDIA_ROOT,"FRESH");join(full,MEDIA_ROOT,"KDATA KF328");
-    assert(!make_dirs(old)&&!make_dirs(fresh)&&!make_dirs(full));
+    char old[PATH_MAX],fresh[PATH_MAX],full[PATH_MAX],inside[PATH_MAX],deep[PATH_MAX],ahead[PATH_MAX];struct stat st;
+    join(old,MEDIA_ROOT,"enginex-hfs");join(fresh,MEDIA_ROOT,"FRESH");join(full,MEDIA_ROOT,"KDATA KF328");join(ahead,MEDIA_ROOT,"AHEAD");
+    // Folders from before (a pulled stick's, or this edisksd's predecessor's): made past the mkdir wrapper.
+    assert(!syscall(SYS_mkdirat,AT_FDCWD,old,0755)&&!syscall(SYS_mkdirat,AT_FDCWD,full,0755)&&!syscall(SYS_mkdirat,AT_FDCWD,ahead,0755));
     join(inside,full,".prolink-cache");write_file(inside,"x");
     struct timespec past[2]={{.tv_sec=time(NULL)-600},{.tv_sec=time(NULL)-600}};
+    struct timespec future[2]={{.tv_sec=time(NULL)+3600},{.tv_sec=time(NULL)+3600}};
     assert(!utimensat(AT_FDCWD,old,past,0)&&!utimensat(AT_FDCWD,full,past,0));
     assert(!mkdir(old,0777)&&!lstat(old,&st)&&S_ISDIR(st.st_mode)&&time(NULL)-st.st_mtime<60);
+    // The folder edisksd just made for a mount on its way: a second stick of that name never takes it,
+    // even when the wall clock jumped ahead meanwhile (its time looks old; review Finding 5).
+    assert(!mkdir(fresh,0777));assert(!utimensat(AT_FDCWD,fresh,past,0));
     errno=0;assert(mkdir(fresh,0777)==-1&&errno==EEXIST);
+    // A pulled stick's empty folder whose time lies ahead (the clock stepped back since): it is a leftover.
+    assert(!utimensat(AT_FDCWD,ahead,future,0));
+    if(mkdir(ahead,0777)){fprintf(stderr,"ROUND 3 FAIL: a leftover folder with a time ahead of the clock kept its name\n");exit(1);}
     errno=0;assert(mkdir(full,0777)==-1&&errno==EEXIST&&!access(inside,F_OK));
     join(deep,old,"sub");assert(!mkdir(deep,0777));assert(!utimensat(AT_FDCWD,deep,past,0));
     errno=0;assert(mkdir(deep,0777)==-1&&errno==EEXIST); // only a folder right under the media root
-    assert(!rmdir(deep)&&!rmdir(old)&&!rmdir(fresh)&&!unlink(inside)&&!rmdir(full));
+    assert(!rmdir(deep)&&!rmdir(old)&&!rmdir(fresh)&&!rmdir(ahead)&&!unlink(inside)&&!rmdir(full));
     puts("2026-11-29: an old empty folder of a pulled stick gives its name back; a fresh or non-empty one stays: PASS");
+    puts("round 3: which folder is fresh is edisksd's own record by the monotonic clock, not the wall clock: PASS");
 }
 // 5.3.0.3 made /data/legacy data a symlink to enginex (#103). The cache path
 // through it failed with ELOOP, so no read-only HFS+ stick got a view or rb-bridge.

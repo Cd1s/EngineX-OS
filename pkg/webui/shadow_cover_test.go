@@ -22,6 +22,7 @@ import (
 	"github.com/Cd1s/EngineX-OS/internal/migration"
 	"github.com/Cd1s/EngineX-OS/internal/testlibrary"
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
+	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
 )
 
 // 2026-11-29: the other deck's silent copy of a track showed no cover. Engine takes a local
@@ -122,5 +123,68 @@ func TestShadowCopyCarriesTheSourceCover(t *testing.T) {
 			t.Fatal("the peer's track was never copied")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// Round 3 (review Finding 2): the source's cover of a track on a rekordbox stick lives only in the
+// export: the stick's library row has the 20-byte hash, there is no Artwork file, and the browse table
+// names the picture as it is on the stick. The source serves that picture for its peer's copy, and
+// reads the stick's library only.
+func TestOwnCoverOfARekordboxStickIsTheExportsPicture(t *testing.T) {
+	media := t.TempDir()
+	stick := filepath.Join(media, "RBSTICK")
+	lib := filepath.Join(stick, "Engine Library")
+	dbDir := filepath.Join(lib, "Database2")
+	for _, d := range []string{dbDir, filepath.Join(stick, "Contents"), filepath.Join(stick, ".PIONEER", "Artwork", "00001")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	track := filepath.Join(stick, "Contents", "a.mp3")
+	os.WriteFile(track, append([]byte{0xFF, 0xFB, 0x90, 0x64}, make([]byte, 413)...), 0o644)
+	img := image.NewRGBA(image.Rect(0, 0, 20, 20))
+	img.Set(2, 2, color.RGBA{G: 200, A: 255})
+	var pic bytes.Buffer
+	jpeg.Encode(&pic, img, nil)
+	os.WriteFile(filepath.Join(stick, ".PIONEER", "Artwork", "00001", "a1.jpg"), pic.Bytes(), 0o644)
+	const export = "/PIONEER/Artwork/00001/a1.jpg"
+	dbFile, _, seed := testlibrary.Create(t)
+	res, err := seed.Exec(`INSERT INTO AlbumArt (hash, albumArt) VALUES (?, NULL)`, rbstate.DirectArtworkHash(export))
+	if err != nil {
+		t.Fatal(err)
+	}
+	artID, _ := res.LastInsertId()
+	res, err = seed.Exec(`INSERT INTO Track (path, filename, albumArtId) VALUES ('../Contents/a.mp3', 'a.mp3', ?)`, artID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trackID, _ := res.LastInsertId()
+	dbBytes, err := os.ReadFile(dbFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(dbDir, "m.db"), dbBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snap := rbstate.New("11111111-2222-3333-4444-555555555555")
+	snap.Commit, snap.Applied, snap.Mode, snap.Stamp = 3, 1700000123, rbstate.ModeOnDemand, "stamp"
+	snap.Tracks["contents/a.mp3"] = &rbstate.Track{Key: "contents/a.mp3", EngineID: trackID, Rel: "Contents/a.mp3", ArtworkPath: export}
+	if err = snap.Save(dbDir); err != nil {
+		t.Fatal(err)
+	}
+	if err = rbstate.SaveBrowseIndex(dbDir, snap); err != nil {
+		t.Fatal(err)
+	}
+	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	s.shadow.mediaRoot = media
+	got, err := s.ownCover(t.Context(), deckState{Path: track})
+	if err != nil || !bytes.Equal(got, pic.Bytes()) {
+		t.Fatalf("the cover of a rekordbox stick's track: %d bytes, err %v", len(got), err)
+	}
+	if now, err := os.ReadFile(filepath.Join(dbDir, "m.db")); err != nil || !bytes.Equal(now, dbBytes) {
+		t.Fatalf("serving the cover changed the stick's m.db (err %v)", err)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(lib, "Artwork")); len(entries) != 0 {
+		t.Fatalf("serving the cover wrote %d Artwork files", len(entries))
 	}
 }

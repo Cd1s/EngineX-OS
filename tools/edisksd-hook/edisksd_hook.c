@@ -2661,16 +2661,36 @@ static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_con
 // edisksd mounts a stick at /media/<label> and takes <label>1 when that folder is there (its
 // filesystem.c name loop). A pulled stick's folder stayed behind on the decks ("/media/KDATA
 // KF3281", "/media/enginex-hfs1", 2026-11-29). When edisksd's mkdir finds such a folder that is
-// no mount, holds nothing and is older than a mount's whole budget (no mount in progress is about
-// to use it), it is removed and the stick gets its own name. A folder holding something is kept,
-// and its first entry is named in the journal.
+// no mount, holds nothing and is not one edisksd itself made for a mount still on its way, it is
+// removed and the stick gets its own name. A folder holding something is kept, and its first entry
+// is named in the journal. Which folders edisksd made is kept here by the monotonic clock: the wall
+// clock, which NTP steps after boot or a Wi-Fi reconnect, decides nothing (review Finding 5).
 #ifndef LEFTOVER_DIR_AGE_S
 #define LEFTOVER_DIR_AGE_S (HOOK_BUDGET_MS/1000+5)
 #endif
+#define FRESH_DIRS 16
+static struct { char path[PATH_MAX]; double at; } fresh_dirs[FRESH_DIRS];
+static unsigned fresh_next;
+static pthread_mutex_t fresh_lock=PTHREAD_MUTEX_INITIALIZER;
+static double mono_seconds(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return (double)t.tv_sec+t.tv_nsec/1e9; }
+static void note_fresh_dir(const char *path) {
+    pthread_mutex_lock(&fresh_lock);
+    unsigned i=fresh_next++%FRESH_DIRS;
+    snprintf(fresh_dirs[i].path,sizeof fresh_dirs[i].path,"%s",path);fresh_dirs[i].at=mono_seconds();
+    pthread_mutex_unlock(&fresh_lock);
+}
+static int fresh_dir(const char *path) {
+    int fresh=0;double now=mono_seconds();
+    pthread_mutex_lock(&fresh_lock);
+    for(unsigned i=0;i<FRESH_DIRS&&!fresh;i++)fresh=fresh_dirs[i].path[0]&&!strcmp(fresh_dirs[i].path,path)&&now-fresh_dirs[i].at<LEFTOVER_DIR_AGE_S;
+    pthread_mutex_unlock(&fresh_lock);
+    return fresh;
+}
 static int leftover_mount_dir(const char *path) {
-    struct stat st,media;
-    if(lstat(path,&st)||!S_ISDIR(st.st_mode)||lstat(MEDIA_ROOT,&media)||st.st_dev!=media.st_dev)return 0;
-    if(time(NULL)-st.st_mtime<LEFTOVER_DIR_AGE_S)return 0;
+    struct stat st;
+    uint64_t id=mount_id(path),media=mount_id(MEDIA_ROOT);
+    // Its own mount ID tells a mount point, a bind mount from the same device too.
+    if(lstat(path,&st)||!S_ISDIR(st.st_mode)||!id||id!=media||fresh_dir(path))return 0;
     DIR *d=opendir(path);if(!d)return 0;
     struct dirent *e;char first[PATH_MAX]="";
     while((e=readdir(d)))if(strcmp(e->d_name,".")&&strcmp(e->d_name,"..")){if(path_join(first,sizeof first,path,e->d_name))snprintf(first,sizeof first,"%s",path);break;}
@@ -2678,12 +2698,18 @@ static int leftover_mount_dir(const char *path) {
     if(*first){note("a pulled stick's folder is not empty, so the stick takes another name:",first,0);return 0;}
     return 1;
 }
+static void *real_mkdir_fn;
 int mkdir(const char *path,mode_t mode) {
-    int (*real)(const char *,mode_t)=(int (*)(const char *,mode_t))dlsym(RTLD_NEXT,"mkdir");
+    int (*real)(const char *,mode_t)=(int (*)(const char *,mode_t))__atomic_load_n(&real_mkdir_fn,__ATOMIC_ACQUIRE);
+    if(!real){real=(int (*)(const char *,mode_t))dlsym(RTLD_NEXT,"mkdir");__atomic_store_n(&real_mkdir_fn,(void *)real,__ATOMIC_RELEASE);}
     if(!real){errno=ENOSYS;return -1;}
     int rc=real(path,mode);
-    if(rc==0||errno!=EEXIST||!volume(path))return rc;
-    if(leftover_mount_dir(path)&&!rmdir(path)){note("removed the leftover folder of a pulled stick:",path,0);return real(path,mode);}
+    if(rc==0){if(volume(path))note_fresh_dir(path);return rc;}
+    if(errno!=EEXIST||!volume(path))return rc;
+    if(leftover_mount_dir(path)&&!rmdir(path)){
+        note("removed the leftover folder of a pulled stick:",path,0);
+        rc=real(path,mode);if(rc==0)note_fresh_dir(path);return rc;
+    }
     errno=EEXIST;return rc;
 }
 #ifndef REAL_MNT_CONTEXT_MOUNT
