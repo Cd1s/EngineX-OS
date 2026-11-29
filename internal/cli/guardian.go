@@ -78,6 +78,7 @@ func Guardian(args []string, out, errOut io.Writer) int {
 	status := fs.Bool("status", false, "inspect libraries and print JSON without changes")
 	root := fs.String("mount-root", "/media", "mount discovery root when no --heal-mount is given")
 	dataOnly := fs.Bool("data-only", false, "repair table data but leave Engine's views, triggers and indexes untouched")
+	recoverPlaylists := fs.Bool("recover-playlists", false, "explicitly recover all-0/0 main-library playlists stripped by Engine DJ Desktop 5.0.0 Sync Manager")
 	sessions := fs.Int("max-sessions", dbhealer.DefaultMaxSessions, "maximum history sessions; 0 uses 50")
 	reserve := fs.Bool("normalize-reserve", false, "only rebuild libraries whose page reserve byte is not 0 (breaks ATTACH in Engine 5.3.0); Engine must not be running")
 	fixGrids := fs.Bool("fix-mp3-grids", false, "once-per-library shift of pre-5.3.0.4 EngineX MP3 beat grids, cues and loops (standalone unless combined with --data-only or --normalize-reserve)")
@@ -112,7 +113,7 @@ func Guardian(args []string, out, errOut io.Writer) int {
 		defer hardTimer.Stop()
 	}
 	if *checkCopy != "" {
-		if fs.NArg() != 0 || *mount != "" || *status || *dataOnly || *reserve || *fixGrids || *bootReport {
+		if fs.NArg() != 0 || *mount != "" || *status || *dataOnly || *recoverPlaylists || *reserve || *fixGrids || *bootReport {
 			fmt.Fprintln(errOut, "--check-copy cannot be combined with other operations")
 			return 2
 		}
@@ -129,7 +130,7 @@ func Guardian(args []string, out, errOut io.Writer) int {
 		return code
 	}
 	if *bootReport {
-		if fs.NArg() != 0 || *mount != "" || *status || *dataOnly || *reserve || *fixGrids {
+		if fs.NArg() != 0 || *mount != "" || *status || *dataOnly || *recoverPlaylists || *reserve || *fixGrids {
 			fmt.Fprintln(errOut, "--boot-report cannot be combined with database operations")
 			return 2
 		}
@@ -139,6 +140,10 @@ func Guardian(args []string, out, errOut io.Writer) int {
 			return 1
 		}
 		return 0
+	}
+	if !*status && *reserve && *recoverPlaylists {
+		fmt.Fprintln(errOut, "--normalize-reserve cannot be combined with --recover-playlists")
+		return 2
 	}
 	if fs.NArg() != 0 || *sessions < 0 || (*mount == "" && !*status) {
 		fmt.Fprintln(errOut, "use --heal-mount DIR or --status; invalid option combination")
@@ -191,7 +196,7 @@ func Guardian(args []string, out, errOut io.Writer) int {
 			if err == nil && *fixGrids {
 				runMP3Fix(guardianRemaining(commandStart, *deadline), false)
 			}
-		case *fixGrids && !*dataOnly:
+		case *fixGrids && !*dataOnly && !*recoverPlaylists:
 			r.Mount, r.CheckedAt = m, time.Now().UTC()
 			mr, ferr := enginedb.FixMP3Grids(hold, m, enginedb.MP3GridOptions{
 				Budget: mp3GridBudget(*deadline, false),
@@ -229,6 +234,7 @@ func Guardian(args []string, out, errOut io.Writer) int {
 			opts := dbhealer.MountOptions{
 				MaxSessions:                   *sessions,
 				DataOnly:                      *dataOnly,
+				RecoverStrippedPlaylists:      *recoverPlaylists,
 				ExtractEmbeddedArtworkContext: enginedb.ExtractEmbeddedArtworkContext,
 			}
 			if *dataOnly {

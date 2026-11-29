@@ -3,6 +3,7 @@ package dbhealer
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -853,4 +854,315 @@ func materialize(ctx context.Context, tx *sql.Tx) error {
 	}
 	_, err = tx.ExecContext(ctx, "UPDATE GuardianCacheState SET dirty=0 WHERE id=1")
 	return err
+}
+
+// HealPlaylistPersistence repairs unambiguous broken playlist parent
+// persistence invariants in main-library databases (#336 S15, OLD DATA).
+//
+// Automatic mount repair promotes only non-persisted ancestor folders
+// (isPersisted=0/NULL) that sit above an active persisted descendant
+// (isPersisted!=0), restoring isPersisted=1 top-down to match stock Engine
+// triggers without modifying isExplicitlyExported or promoting unrelated
+// demoted siblings. It never promotes an ambiguous all-0/0 library (such as a
+// sole intentionally demoted playlist) and never touches mixed-flag stock
+// folder demotions (e.g. trigger_after_update_isPersistChild producing 0/0,
+// 0/0, 0/1 with or without a live 1/1 sibling) or history databases (hm.db).
+//
+// On healthy and demoted libraries the check queries only Playlist — scanning
+// at most O(N_playlists) rows (plus integer PRIMARY KEY parent lookups for
+// non-root active rows) and avoiding PlaylistEntity and Track completely.
+func HealPlaylistPersistence(db *sql.DB) (int, error) {
+	return HealPlaylistPersistenceContext(context.Background(), db)
+}
+
+// HealPlaylistPersistenceContext runs HealPlaylistPersistence under ctx.
+func HealPlaylistPersistenceContext(ctx context.Context, db *sql.DB) (int, error) {
+	var fixed int
+	err := transactionContext(ctx, db, func(tx *sql.Tx) error {
+		var e error
+		fixed, e = healPlaylistPersistence(ctx, tx, false)
+		return e
+	})
+	return fixed, err
+}
+
+// RecoverStrippedPlaylists explicitly recovers an Engine DJ Desktop 5.0.0 Sync
+// Manager export whose main-library Playlist rows all had isPersisted and
+// isExplicitlyExported stripped to 0/NULL (#336 S15, OLD DATA).
+//
+// Because an all-0/0 library is indistinguishable on disk from a DJ
+// intentionally demoting their last remaining playlist, this recovery runs
+// only when explicitly requested by the user (MountOptions.RecoverStrippedPlaylists,
+// engine-guardian --recover-playlists, or a one-shot
+// <mount>/Engine Library/Database2/.recover-playlists marker file).
+//
+// The initial guard scans Playlist in O(N_playlists) worst case (stopping on
+// the first positive flag when any row is flagged, scanning all N_playlists
+// rows when the only flagged row is last or every row is 0/0) and avoids
+// joining PlaylistEntity or Track whenever any positive flag is present. Only
+// when every Playlist row in a main (non-history) library is 0/NULL does it
+// INNER JOIN Playlist and Track to promote locally populated playlists (whose
+// databaseUuid matches Information.uuid or is empty) and their ancestor
+// folders top-down to 1/1; empty deleted tombstones, foreign-drive stubs,
+// orphan tracks, and NULL/dangling listId entities are never promoted. If the
+// library already carries any positive flag, it falls back to repairing only
+// unambiguous broken parent invariants.
+func RecoverStrippedPlaylists(db *sql.DB) (int, error) {
+	return RecoverStrippedPlaylistsContext(context.Background(), db)
+}
+
+// RecoverStrippedPlaylistsContext runs RecoverStrippedPlaylists under ctx.
+func RecoverStrippedPlaylistsContext(ctx context.Context, db *sql.DB) (int, error) {
+	var fixed int
+	err := transactionContext(ctx, db, func(tx *sql.Tx) error {
+		var e error
+		fixed, e = healPlaylistPersistence(ctx, tx, true)
+		return e
+	})
+	return fixed, err
+}
+
+const (
+	// brokenParentExistsQuery checks strictly on Playlist whether any active
+	// (isPersisted != 0) non-root row sits under a non-persisted parent.
+	// Worst-case cost is bounded by Playlist rows (O(N_playlists) scans with
+	// integer PRIMARY KEY parent lookups) and never joins PlaylistEntity/Track.
+	brokenParentExistsQuery = `SELECT EXISTS(
+		SELECT 1
+		FROM Playlist c
+		INNER JOIN Playlist p ON p.id = c.parentListId
+		WHERE COALESCE(c.parentListId, 0) <> 0
+		  AND COALESCE(c.isPersisted, 0) <> 0
+		  AND COALESCE(p.isPersisted, 0) = 0
+	)`
+
+	// strippedGuardQuery checks strictly on Playlist whether any row exists and
+	// whether any row carries a positive persistence/export flag. Worst-case
+	// cost is O(N_playlists) rows when the only flagged row is last or all rows
+	// are 0/0, while still avoiding PlaylistEntity/Track joins whenever a flag
+	// is present.
+	strippedGuardQuery = `SELECT
+		EXISTS(SELECT 1 FROM Playlist),
+		EXISTS(SELECT 1 FROM Playlist WHERE COALESCE(isPersisted, 0) <> 0 OR COALESCE(isExplicitlyExported, 0) <> 0)`
+)
+
+func healPlaylistPersistence(ctx context.Context, tx *sql.Tx, recoverStripped bool) (int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cols, err := columns(ctx, tx, "Playlist")
+	if err != nil {
+		return 0, err
+	}
+	if _, ok := cols["ispersisted"]; !ok {
+		return 0, nil
+	}
+	if _, ok := cols["isexplicitlyexported"]; !ok {
+		return 0, nil
+	}
+
+	if recoverStripped {
+		var hasAny, hasFlagged bool
+		if err := tx.QueryRowContext(ctx, strippedGuardQuery).Scan(&hasAny, &hasFlagged); err != nil {
+			return 0, err
+		}
+		if !hasAny {
+			return 0, nil
+		}
+		if !hasFlagged {
+			return recoverAllZeroPlaylistsTx(ctx, tx)
+		}
+	}
+
+	return healBrokenPlaylistParentsTx(ctx, tx)
+}
+
+func healBrokenPlaylistParentsTx(ctx context.Context, tx *sql.Tx) (int, error) {
+	var hasBrokenParent bool
+	if err := tx.QueryRowContext(ctx, brokenParentExistsQuery).Scan(&hasBrokenParent); err != nil {
+		return 0, err
+	}
+	if !hasBrokenParent {
+		return 0, nil
+	}
+
+	// S15 applies strictly to main libraries (m.db), never history databases
+	// (hm.db), even if Heal or HealPlaylistPersistence is invoked directly.
+	hasHistory, err := mainTableExists(ctx, tx, "Historylist")
+	if err != nil {
+		return 0, err
+	}
+	if hasHistory {
+		return 0, nil
+	}
+
+	rows, err := tx.QueryContext(ctx, "SELECT id, COALESCE(parentListId, 0), COALESCE(isPersisted, 0) FROM Playlist ORDER BY id")
+	if err != nil {
+		return 0, err
+	}
+	parent := make(map[int64]int64)
+	persisted := make(map[int64]bool)
+	var active []int64
+	for rows.Next() {
+		var id, parentID int64
+		var p int
+		if err := rows.Scan(&id, &parentID, &p); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		parent[id] = parentID
+		if p != 0 {
+			persisted[id] = true
+			active = append(active, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	rows.Close()
+
+	toHeal := make(map[int64]bool)
+	for _, id := range active {
+		seen := map[int64]bool{id: true}
+		for cur := parent[id]; cur != 0 && !seen[cur]; cur = parent[cur] {
+			seen[cur] = true
+			if _, ok := parent[cur]; !ok {
+				break
+			}
+			if !persisted[cur] {
+				toHeal[cur] = true
+			}
+		}
+	}
+	if len(toHeal) == 0 {
+		return 0, nil
+	}
+
+	ids := sortTopDownByDepth(toHeal, parent)
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx, "UPDATE Playlist SET isPersisted=1 WHERE id=?", id); err != nil {
+			return 0, err
+		}
+	}
+	return len(ids), nil
+}
+
+func recoverAllZeroPlaylistsTx(ctx context.Context, tx *sql.Tx) (int, error) {
+	// S15 applies strictly to main libraries (m.db), never history databases
+	// (hm.db), even if RecoverStrippedPlaylists is invoked directly.
+	hasHistory, err := mainTableExists(ctx, tx, "Historylist")
+	if err != nil {
+		return 0, err
+	}
+	if hasHistory {
+		return 0, nil
+	}
+
+	var localUUID string
+	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(uuid, '') FROM Information LIMIT 1").Scan(&localUUID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
+
+	rows, err := tx.QueryContext(ctx, "SELECT id, COALESCE(parentListId, 0) FROM Playlist ORDER BY id")
+	if err != nil {
+		return 0, err
+	}
+	parent := make(map[int64]int64)
+	for rows.Next() {
+		var id, parentID int64
+		if err := rows.Scan(&id, &parentID); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		parent[id] = parentID
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	rows.Close()
+	if len(parent) == 0 {
+		return 0, nil
+	}
+
+	// INNER JOIN Playlist excludes PlaylistEntity.listId IS NULL and dangling
+	// list references before scanning int64 IDs; INNER JOIN Track excludes
+	// orphan memberships pointing to nonexistent tracks.
+	popRows, err := tx.QueryContext(ctx, `SELECT DISTINCT p.id
+		FROM PlaylistEntity pe
+		INNER JOIN Playlist p ON p.id = pe.listId
+		INNER JOIN Track t ON t.id = pe.trackId
+		WHERE COALESCE(pe.databaseUuid, '') = '' OR pe.databaseUuid = ?`, localUUID)
+	if err != nil {
+		return 0, err
+	}
+	populated := make([]int64, 0)
+	toHeal := make(map[int64]bool)
+	for popRows.Next() {
+		var listID int64
+		if err := popRows.Scan(&listID); err != nil {
+			popRows.Close()
+			return 0, err
+		}
+		if !toHeal[listID] {
+			toHeal[listID] = true
+			populated = append(populated, listID)
+		}
+	}
+	if err := popRows.Err(); err != nil {
+		popRows.Close()
+		return 0, err
+	}
+	popRows.Close()
+	if len(toHeal) == 0 {
+		return 0, nil
+	}
+
+	// Promote every ancestor folder of each populated playlist before issuing
+	// any UPDATE so stock trigger_after_update_isPersistParent does not flip
+	// ancestor rows before both flags are restored top-down.
+	for _, id := range populated {
+		seen := map[int64]bool{id: true}
+		for cur := parent[id]; cur != 0 && !seen[cur]; cur = parent[cur] {
+			seen[cur] = true
+			if _, ok := parent[cur]; !ok {
+				break
+			}
+			toHeal[cur] = true
+		}
+	}
+
+	ids := sortTopDownByDepth(toHeal, parent)
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx, "UPDATE Playlist SET isPersisted=1, isExplicitlyExported=1 WHERE id=?", id); err != nil {
+			return 0, err
+		}
+	}
+	return len(ids), nil
+}
+
+func sortTopDownByDepth(toHeal map[int64]bool, parent map[int64]int64) []int64 {
+	depth := make(map[int64]int, len(toHeal))
+	ids := make([]int64, 0, len(toHeal))
+	for id := range toHeal {
+		ids = append(ids, id)
+		d := 0
+		seen := map[int64]bool{id: true}
+		for cur := parent[id]; cur != 0 && !seen[cur]; cur = parent[cur] {
+			seen[cur] = true
+			if _, ok := parent[cur]; !ok {
+				break
+			}
+			d++
+		}
+		depth[id] = d
+	}
+	sort.Slice(ids, func(i, j int) bool {
+		if depth[ids[i]] != depth[ids[j]] {
+			return depth[ids[i]] < depth[ids[j]]
+		}
+		return ids[i] < ids[j]
+	})
+	return ids
 }

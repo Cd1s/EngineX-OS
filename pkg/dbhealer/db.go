@@ -36,6 +36,7 @@ type Report struct {
 	PlaylistEntityDuplicates int       `json:"playlist_entity_duplicates,omitempty"`
 	PlaylistEntityOrphans    int       `json:"playlist_entity_orphans,omitempty"`
 	Playlists                int       `json:"playlists_relinked"`
+	PlaylistsPersisted   int       `json:"playlists_persisted,omitempty"`
 	Waveforms                int       `json:"waveforms_replaced"`
 	Loops                    int       `json:"loops_aligned"`
 	Artwork                  int       `json:"artwork_resized"`
@@ -354,17 +355,23 @@ func healContext(ctx context.Context, db *sql.DB, dataOnly bool, preHeal func(co
 }
 
 func healWithResizedContext(ctx context.Context, db *sql.DB, dataOnly bool) (Report, map[int64]bool, error) {
-	return healWithHooksAndResizedContext(ctx, db, dataOnly, nil, nil)
+	return healWithHooksAndResizedContext(ctx, db, dataOnly, false, false, nil, nil)
 }
 
 func healWithPreHealAndResizedContext(ctx context.Context, db *sql.DB, dataOnly bool, preHeal func(context.Context, *sql.Tx) error) (Report, map[int64]bool, error) {
-	return healWithHooksAndResizedContext(ctx, db, dataOnly, preHeal, nil)
+	return healWithHooksAndResizedContext(ctx, db, dataOnly, false, false, preHeal, nil)
+}
+
+func healHistoryWithResizedContext(ctx context.Context, db *sql.DB, dataOnly bool, preHeal func(context.Context, *sql.Tx) error) (Report, map[int64]bool, error) {
+	return healWithHooksAndResizedContext(ctx, db, dataOnly, true, false, preHeal, nil)
 }
 
 func healWithHooksAndResizedContext(
 	ctx context.Context,
 	db *sql.DB,
 	dataOnly bool,
+	isHistory bool,
+	recoverStripped bool,
 	preHeal func(context.Context, *sql.Tx) error,
 	postHeal func(context.Context, *sql.Tx, *Report) error,
 ) (Report, map[int64]bool, error) {
@@ -444,6 +451,14 @@ func healWithHooksAndResizedContext(
 		if err = syncSqliteSequence(ctx, tx, seqFloors); err != nil {
 			return err
 		}
+		if !isHistory {
+			if txReport.PlaylistsPersisted, err = healPlaylistPersistence(ctx, tx, recoverStripped); err != nil {
+				return err
+			}
+			if txReport.PlaylistsPersisted > 0 {
+				txReport.Warnings = append(txReport.Warnings, fmt.Sprintf("restored persistence flags on %d playlists", txReport.PlaylistsPersisted))
+			}
+		}
 		if !dataOnly {
 			if err = materialize(ctx, tx); err != nil {
 				return err
@@ -501,10 +516,91 @@ func writable(path string) (bool, error) {
 	return fs.Flags&1 == 0 && s.Mode().Perm()&0222 != 0 && d.Mode().Perm()&0222 != 0, nil
 }
 
+// RecoverPlaylistsMarker is a one-shot marker file placed under
+// <mount>/Engine Library/Database2/ to explicitly authorize recovering
+// all-0/0 stripped Desktop 5.0.0 playlists on the next writable mount heal.
+const RecoverPlaylistsMarker = ".recover-playlists"
+
+// RecoverPlaylistsMarkerPath returns the one-shot recovery marker path for mount.
+func RecoverPlaylistsMarkerPath(mount string) string {
+	return filepath.Join(mount, "Engine Library", "Database2", RecoverPlaylistsMarker)
+}
+
+func hasRecoverPlaylistsMarker(mount string) (bool, error) {
+	p := RecoverPlaylistsMarkerPath(mount)
+	info, err := os.Lstat(p)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, nil
+	}
+	return true, nil
+}
+
+func removeRecoverPlaylistsMarker(mount string) error {
+	p := RecoverPlaylistsMarkerPath(mount)
+	info, err := os.Lstat(p)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return nil
+	}
+	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	// The marker is one-shot. Until its removal is on the medium a power cut can bring
+	// it back, and the next mount would run the recovery again over a playlist the user
+	// demoted in between: a directory that cannot be opened or synced is an error.
+	if err := syncRecoverMarkerDir(filepath.Dir(p)); err != nil {
+		return fmt.Errorf("%w: %w", errRecoverMarkerNotDurable, err)
+	}
+	return nil
+}
+
+// errRecoverMarkerNotDurable: .recover-playlists was unlinked, but the unlink could not be
+// made durable. It says nothing about m.db, whose own commit has succeeded by then.
+var errRecoverMarkerNotDurable = errors.New("the one-shot .recover-playlists marker was removed, but its removal could not be made durable")
+
+// syncRecoverMarkerDir makes a removal in dir durable. A variable so a test can fail it.
+var syncRecoverMarkerDir = func(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	syncErr := d.Sync()
+	closeErr := d.Close()
+	if syncErr != nil {
+		return syncErr
+	}
+	return closeErr
+}
+
+// recoverMarkerFailed finishes a mount whose m.db work committed while the one-shot
+// marker could not be consumed. The report keeps what was committed (its counters are
+// already in r) and says so apart from the marker's state; the mount itself fails, so
+// nothing reports the recovery as complete.
+func recoverMarkerFailed(r Report, mount string, rmErr error) (Report, error) {
+	r.Healthy = false
+	r.Mount = mount
+	r.Warnings = append(r.Warnings, fmt.Sprintf(
+		"m.db is committed (%d playlists restored), but the one-shot %s marker was not consumed and may run the recovery once more on the next mount",
+		r.PlaylistsPersisted, RecoverPlaylistsMarker))
+	return r, rmErr
+}
+
 // MountOptions configures a mount-time heal pass.
 type MountOptions struct {
 	MaxSessions                   int
 	DataOnly                      bool
+	RecoverStrippedPlaylists      bool
 	ExtractEmbeddedArtwork        func(audioPath string) ([]byte, error)
 	ExtractEmbeddedArtworkContext func(ctx context.Context, audioPath string) ([]byte, error)
 }
@@ -628,6 +724,11 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 		r.Warnings = append(r.Warnings, "read-only media: inspected without repairs or journal writes")
 		return r, nil
 	}
+	hasRecoverMarker, markerErr := hasRecoverPlaylistsMarker(mount)
+	if markerErr != nil {
+		return r, markerErr
+	}
+	recoverStripped := opts.RecoverStrippedPlaylists || hasRecoverMarker
 	var db *sql.DB
 	var dbUUID string
 	var needsIdentityRepair bool
@@ -803,13 +904,19 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 			passRes, hadCursor, perr = runMountTrackPassTx(ctx, tx, mount, rep, dbUUID, mountDiscoveryPageSize)
 			return perr
 		}
-		r, resizedIDs, err = healWithHooksAndResizedContext(ctx, db, false, nil, postHeal)
+		r, resizedIDs, err = healWithHooksAndResizedContext(ctx, db, false, false, recoverStripped, nil, postHeal)
 		r.ReserveFixed = fixed
 		if err != nil {
 			_ = db.Close()
 			r.Healthy = false
 			r.Mount = mount
 			return r, err
+		}
+		if hasRecoverMarker {
+			if rmErr := removeRecoverPlaylistsMarker(mount); rmErr != nil {
+				_ = db.Close()
+				return recoverMarkerFailed(r, mount, rmErr)
+			}
 		}
 		if hadCursor {
 			removeDropboxCursor(mount)
@@ -959,7 +1066,7 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 	pathsFixed := r.PathsNormalized
 	var resizedIDs map[int64]bool
 	dropboxFixed := r.DropboxLocalized
-	r, resizedIDs, err = healWithResizedContext(ctx, db, dataOnly)
+	r, resizedIDs, err = healWithHooksAndResizedContext(ctx, db, dataOnly, false, recoverStripped, nil, nil)
 	r.ReserveFixed = fixed
 	r.PathsNormalized = pathsFixed
 	r.DropboxLocalized = dropboxFixed
@@ -971,6 +1078,12 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 			return r, nil
 		}
 		return r, err
+	}
+	if hasRecoverMarker {
+		if rmErr := removeRecoverPlaylistsMarker(mount); rmErr != nil {
+			_ = db.Close()
+			return recoverMarkerFailed(r, mount, rmErr)
+		}
 	}
 	artCache := newArtworkDirCache()
 	extractEmbedded := resolveEmbeddedArtworkExtractor(opts)
@@ -1039,7 +1152,7 @@ func finishHistoryHeal(
 			// deleting any visible play history session (isDeleted=0) or altering
 			// hm.db's schema (BH-F52-2, BH-GC1-13).
 			var cleaned int
-			hr, resizedH, e := healWithPreHealAndResizedContext(ctx, hdb, true, func(ctx context.Context, tx *sql.Tx) error {
+			hr, resizedH, e := healHistoryWithResizedContext(ctx, hdb, true, func(ctx context.Context, tx *sql.Tx) error {
 				var cleanErr error
 				cleaned, cleanErr = cleanHistoryOrphansTx(ctx, tx)
 				return cleanErr
@@ -1088,7 +1201,7 @@ func finishHistoryHeal(
 		if e != nil {
 			return r, e
 		}
-		hr, resizedH, e := healWithResizedContext(ctx, hdb, false)
+		hr, resizedH, e := healHistoryWithResizedContext(ctx, hdb, false, nil)
 		if e == nil {
 			if cerr := ctx.Err(); cerr != nil {
 				e = cerr
