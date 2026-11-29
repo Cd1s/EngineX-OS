@@ -608,15 +608,11 @@ type pathOwnershipIndex struct {
 	claimedByRel   map[string]int64
 	conflictedFile map[fileIdentity]bool
 	conflictedRel  map[string]bool
-	// Whether the mount can hold links, and which file each row's own path names there:
-	// looked at once per mount, so the rule below costs one lstat per row, not one per
-	// row and candidate.
+	// Whether the mount can hold links: a property of its file system, looked up once.
+	// What a row's own path names there is not kept: it is looked at afresh for every
+	// candidate (rowFileNow).
 	linksKnown    bool
 	linksPossible bool
-	rowFiles      map[string]rowFile
-	linkRowsKnown bool
-	linkRowIdx    []int32
-	rowsByFile    map[fileIdentity][]int32
 }
 
 // rowFile is what a row's own path names on the live mount.
@@ -624,9 +620,6 @@ type rowFile struct {
 	id   fileIdentity // the file, followed through the link when the path is a symlink
 	link bool         // the path itself is a symlink
 }
-
-// ownerLinkCacheMax bounds the cache of row files; rows beyond it are looked at each time.
-const ownerLinkCacheMax = 1 << 18
 
 // mountHoldsLinks reports whether the mounted file system can hold hard links or symlinks.
 func (idx *pathOwnershipIndex) mountHoldsLinks() bool {
@@ -637,11 +630,12 @@ func (idx *pathOwnershipIndex) mountHoldsLinks() bool {
 	return idx.linksPossible
 }
 
-// rowFileOf looks at the row's own path on the live mount, once per mount.
-func (idx *pathOwnershipIndex) rowFileOf(other ownerRowEntry) rowFile {
-	if rf, ok := idx.rowFiles[other.path]; ok {
-		return rf
-	}
+// rowFileNow looks at the row's own path on the live mount, now. Nothing is remembered from
+// one candidate to the next: a path that was a regular file, or was not there, when an
+// earlier candidate was checked can be a link to this candidate's recording by now, and a
+// remembered answer gave that recording to a second track (#336 S18). The price is one
+// lstat per row for every candidate on a mount that can hold links.
+func (idx *pathOwnershipIndex) rowFileNow(other ownerRowEntry) rowFile {
 	var rf rowFile
 	info, isLink, isRegular := literalRegularOrSymlink(idx.mount, other.path)
 	switch {
@@ -655,12 +649,6 @@ func (idx *pathOwnershipIndex) rowFileOf(other ownerRowEntry) rowFile {
 	case isRegular:
 		rf.id = statIdentity(info)
 	}
-	if idx.rowFiles == nil {
-		idx.rowFiles = make(map[string]rowFile)
-	}
-	if len(idx.rowFiles) < ownerLinkCacheMax {
-		idx.rowFiles[other.path] = rf
-	}
 	return rf
 }
 
@@ -668,31 +656,11 @@ func (idx *pathOwnershipIndex) rowFileOf(other ownerRowEntry) rowFile {
 // file: its own path is a symlink, or it names the very file (a hard link, whatever the
 // link count says).
 func (idx *pathOwnershipIndex) rowMayLinkTo(other ownerRowEntry, candID fileIdentity) bool {
-	rf := idx.rowFileOf(other)
+	if isStreamingTrack(other.streaming, other.uri) {
+		return false // not a file on this mount
+	}
+	rf := idx.rowFileNow(other)
 	return rf.link || (candID.ok && rf.id.ok && rf.id == candID)
-}
-
-// linkRowsFor lists the indexed rows that can be a link to the candidate's file. The rows
-// are looked at once per mount; on a file system that cannot hold links there are none.
-func (idx *pathOwnershipIndex) linkRowsFor(candID fileIdentity) (symlinks, sameFile []int32) {
-	if !idx.linkRowsKnown {
-		if idx.mountHoldsLinks() {
-			idx.rowsByFile = make(map[fileIdentity][]int32)
-			for i := range idx.allRows {
-				rf := idx.rowFileOf(idx.allRows[i])
-				if rf.link {
-					idx.linkRowIdx = append(idx.linkRowIdx, int32(i))
-				} else if rf.id.ok {
-					idx.rowsByFile[rf.id] = append(idx.rowsByFile[rf.id], int32(i))
-				}
-			}
-		}
-		idx.linkRowsKnown = true
-	}
-	if candID.ok {
-		sameFile = idx.rowsByFile[candID]
-	}
-	return idx.linkRowIdx, sameFile
 }
 
 func newPathOwnershipIndex(q sqlQuerier, mount string, cache *mountDirCache, bridgeManaged map[int64]bool, inTx bool) *pathOwnershipIndex {
@@ -1102,11 +1070,20 @@ func (idx *pathOwnershipIndex) canClaim(
 					}
 				}
 			}
-			// 3. Rows in whatever directory whose own path is a symlink or names the
-			// very file: the same rule the paged scan applies row by row.
-			symlinks, sameFile := idx.linkRowsFor(candID)
-			for _, rows := range [][]int32{symlinks, sameFile} {
-				for _, rowIdx := range rows {
+			// 3. Rows in whatever directory whose own path is, now, a symlink or names
+			// the very file: the same rule the paged scan applies row by row, and
+			// like it with a fresh look at every row for this candidate.
+			if idx.mountHoldsLinks() {
+				for i := range idx.allRows {
+					rowIdx := int32(i)
+					if i&1023 == 0 {
+						if cerr := ctx.Err(); cerr != nil {
+							return false, nil, cerr
+						}
+					}
+					if visited[rowIdx] || !idx.rowMayLinkTo(idx.allRows[i], candID) {
+						continue
+					}
 					conflict, cerr := checkRowIdx(rowIdx)
 					if cerr != nil {
 						return false, nil, cerr
