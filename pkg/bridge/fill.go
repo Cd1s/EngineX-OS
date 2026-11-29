@@ -246,6 +246,9 @@ func FillInBackground(ctx context.Context, mount string, o FillOptions) (FillRes
 				return res, settleErr
 			}
 		}
+		if _, err := materializeBrowseArtwork(ctx, r, mount, dbDir, pace); err != nil {
+			return res, err
+		}
 		log.Printf("rb-bridge: on-demand mode for %s: rows/lists current, skipping background perf pass (%s)", mount, time.Since(start).Round(time.Millisecond))
 		return res, nil
 	}
