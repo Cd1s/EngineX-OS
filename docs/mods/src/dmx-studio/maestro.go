@@ -28,7 +28,11 @@ type maestroSettings struct {
 	Cross   string            `json:"cross"` // off (empty), local-X or local-Y
 	CrossCC int               `json:"crossCC"`
 	MCPPort int               `json:"mcpPort"` // read-only feedback from Maestro MCP; 0 = off
+	LeadMS  int               `json:"leadMs"`  // send a show this long before the phrase boundary, so it lands on the beat
 }
+
+// maxLeadMS is at most 4 beats even at 240 BPM, so the lead never reaches past a 16-beat phrase.
+const maxLeadMS = 1000
 
 var tagKey = regexp.MustCompile("^[a-z0-9][a-z0-9_-]{0,31}$")
 var showIDTag = regexp.MustCompile("^[0-9a-f]{32}$")
@@ -57,6 +61,9 @@ func (c maestroSettings) validate() error {
 	}
 	if c.Port < 1 || c.Port > 65535 || c.MCPPort < 0 || c.MCPPort > 65535 || (c.Phrase != 16 && c.Phrase != 32) {
 		return modkit.Bad("Ongeldige poort of fraselengte")
+	}
+	if c.LeadMS < 0 || c.LeadMS > maxLeadMS {
+		return modkit.Bad("Voorloop moet tussen 0 en 1000 ms liggen")
 	}
 	if c.Channel < 1 || c.Channel > 16 || c.LocalCC < 0 || c.LocalCC > 127 || c.PeerCC < 0 || c.PeerCC > 127 || c.LocalCC == c.PeerCC || (c.Device != "" && !midiDevice.MatchString(c.Device)) {
 		return modkit.Bad("Controleer de MIDI-ingang, het kanaal en de twee verschillende CC-nummers")
@@ -92,7 +99,7 @@ type maestro struct {
 }
 
 func newMaestro(state string) (*maestro, error) {
-	m := &maestro{cfg: maestroSettings{Port: 7672, Phrase: 32, Channel: 16, PeerCC: 1, CrossCC: 5, MCPPort: 8888, Shows: map[string]string{}}}
+	m := &maestro{cfg: maestroSettings{Port: 7672, Phrase: 32, Channel: 16, PeerCC: 1, CrossCC: 5, MCPPort: 8888, LeadMS: 300, Shows: map[string]string{}}}
 	m.midi.reset()
 	saved := m.cfg
 	saved.Shows = map[string]string{}
@@ -297,7 +304,9 @@ func (m *maestro) tick(now time.Time) {
 			return
 		}
 	}
-	idx := int(math.Floor(beat / float64(m.cfg.Phrase)))
+	// Look ahead by the lead time: Maestro needs a moment to load and start a show.
+	ahead := beat + float64(m.cfg.LeadMS)/1000*m.bpm/60
+	idx := int(math.Floor(ahead / float64(m.cfg.Phrase)))
 	if !valid || m.socket == nil || idx <= m.boundary {
 		m.mu.Unlock()
 		return

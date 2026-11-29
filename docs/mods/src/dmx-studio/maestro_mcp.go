@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"strconv"
@@ -25,6 +26,7 @@ type catalogShow struct {
 	Auto    bool   `json:"auto"`    // every cue has a finite duration: the show runs on after /show/play
 	Seconds int    `json:"seconds"` // sum of the cue durations when Auto
 	Laser   bool   `json:"laser"`   // a cue lights a zone whose fixture group is named like a laser
+	Energy  []int  `json:"energy"`  // 0-100 per cue, in show order
 }
 
 type catalogPlaying struct {
@@ -34,6 +36,7 @@ type catalogPlaying struct {
 	Index  int    `json:"index"` // 1-based position in the show
 	Count  int    `json:"count"`
 	Status string `json:"status"` // playing, paused or stopped
+	Energy *int   `json:"energy,omitempty"`
 }
 
 type maestroCatalog struct {
@@ -182,14 +185,49 @@ func (c *mcpClient) call(ctx context.Context, name string, args map[string]any, 
 	return json.Unmarshal([]byte(result.Content[0].Text), out)
 }
 
+type mcpParam struct {
+	Zone        int      `json:"zone"`
+	PatternID   string   `json:"patternId"`
+	Brightness  float64  `json:"brightness"`
+	Intensity   *float64 `json:"intensity"`
+	Motion      *float64 `json:"motion"`
+	MotionSpeed *float64 `json:"motionSpeed"`
+	Blackout    bool     `json:"blackout"`
+}
+
+func (p mcpParam) lit() bool {
+	return p.PatternID != "" && p.PatternID != "All Black" && p.Brightness > 0 && !p.Blackout
+}
+
 type mcpCue struct {
-	Name     string  `json:"name"`
-	Duration float64 `json:"duration"`
-	Params   []struct {
-		Zone       int     `json:"zone"`
-		PatternID  string  `json:"patternId"`
-		Brightness float64 `json:"brightness"`
-	} `json:"params"`
+	Name     string     `json:"name"`
+	Duration float64    `json:"duration"`
+	Params   []mcpParam `json:"params"`
+}
+
+// cueEnergy rates how strong a cue looks, 0-100, from the cue's own settings:
+// per lit zone the mean of brightness and whichever of intensity, motion and
+// motion speed the zone has, averaged over the lit zones.
+func cueEnergy(cue mcpCue) int {
+	total, zones := 0.0, 0
+	for _, p := range cue.Params {
+		if !p.lit() {
+			continue
+		}
+		sum, n := p.Brightness, 1.0
+		for _, v := range []*float64{p.Intensity, p.Motion, p.MotionSpeed} {
+			if v != nil {
+				sum += math.Max(0, math.Min(1, *v))
+				n++
+			}
+		}
+		total += math.Min(1, sum/n)
+		zones++
+	}
+	if zones == 0 {
+		return 0
+	}
+	return int(math.Round(total / float64(zones) * 100))
 }
 
 type mcpShow struct {
@@ -201,7 +239,7 @@ type mcpShow struct {
 
 // summarize turns a stored show into what the panel shows next to its name.
 func summarize(show mcpShow, laserZones map[int]bool) catalogShow {
-	out := catalogShow{ID: show.ID, Name: show.Name, Cues: len(show.Cues), Auto: len(show.Cues) > 0}
+	out := catalogShow{ID: show.ID, Name: show.Name, Cues: len(show.Cues), Auto: len(show.Cues) > 0, Energy: make([]int, 0, len(show.Cues))}
 	total := 0.0
 	for _, cue := range show.Cues {
 		duration := cue.Duration
@@ -214,10 +252,11 @@ func summarize(show mcpShow, laserZones map[int]bool) catalogShow {
 			total += duration
 		}
 		for _, p := range cue.Params {
-			if laserZones[p.Zone] && p.PatternID != "" && p.PatternID != "All Black" && p.Brightness > 0 {
+			if laserZones[p.Zone] && p.lit() {
 				out.Laser = true
 			}
 		}
+		out.Energy = append(out.Energy, cueEnergy(cue))
 	}
 	if out.Auto {
 		out.Seconds = int(total + 0.5)

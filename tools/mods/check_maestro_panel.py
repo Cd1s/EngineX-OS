@@ -116,6 +116,9 @@ def check_panel(tmp):
             assert js("maestroPane.showInfo('Amber').auto && maestroPane.showInfo('Amber').seconds === 360")
             assert js("maestroPane.showInfo('Peak Time').laser && !maestroPane.showInfo('Peak Time').auto")
             assert js("maestroPane.routeProblem('Removed Show') !== '' && maestroPane.routeProblem('Amber') === ''")
+            assert js("root.state.maestro.config.leadMs === 300")
+            assert js("maestroPane.energyRange(maestroPane.showInfo('Amber')) === '30' && maestroPane.energyRange(maestroPane.showInfo('Peak Time')) === '45'")
+            assert js("maestroPane.playing.energy === 30")
             for index, screen in enumerate(("showregie", "deckmix", "tags")):
                 js("maestroPane.screen = %d" % index)
                 app.processEvents()

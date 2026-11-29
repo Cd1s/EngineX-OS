@@ -7,6 +7,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/Cd1s/EngineX-OS/docs/mods/src/modkit"
 )
 
 func TestMaestroShowIDTag(t *testing.T) {
@@ -145,5 +147,118 @@ func TestMixerReadsChannelFadersUntilDisconnect(t *testing.T) {
 	input.poll(cfg, now)
 	if input.ready(cfg) || input.open || input.peer != -1 {
 		t.Fatal("stale fader positions after disconnect")
+	}
+}
+
+// driveClock feeds a 120 BPM deck in 100 ms steps (0.2 beats each) from step
+// from up to and including step to, like the live clock does.
+func driveClock(m *maestro, d deckSnapshot, start time.Time, from, to int) {
+	for i := from; i <= to; i++ {
+		at := start.Add(time.Duration(i) * 100 * time.Millisecond)
+		d.Beat = float64(i%20) / 5
+		d.PositionMS = float64(100 * i)
+		m.observe([]deckSnapshot{d}, at)
+		m.tick(at)
+	}
+}
+
+func listenOSC(t *testing.T) *net.UDPConn {
+	t.Helper()
+	rx, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { rx.Close() })
+	return rx
+}
+
+func received(rx *net.UDPConn) bool {
+	rx.SetReadDeadline(time.Now().Add(30 * time.Millisecond))
+	n, _, _ := rx.ReadFromUDP(make([]byte, 256))
+	return n > 0
+}
+
+// The show is sent ahead of the phrase boundary by the lead time, so Maestro
+// has started it when the boundary arrives. A zero lead keeps the old timing.
+func TestMaestroLeadSendsBeforePhraseBoundary(t *testing.T) {
+	for _, c := range []struct {
+		lead       int
+		quiet, hit int // last step without a send, first step with one
+	}{
+		{lead: 0, quiet: 79, hit: 81},   // boundary at beat 16 = step 80
+		{lead: 600, quiet: 73, hit: 75}, // 600 ms = 1.2 beats early: beat 14.8 = step 74
+	} {
+		rx := listenOSC(t)
+		state := t.TempDir()
+		m, err := newMaestro(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.cfg.Host = "127.0.0.1"
+		m.cfg.Port = rx.LocalAddr().(*net.UDPAddr).Port
+		m.cfg.Shows["peak"] = "Peak"
+		m.cfg.Phrase = 16
+		m.cfg.LeadMS = c.lead
+		if err = m.action("maestroStart", nil, state); err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		d := deckSnapshot{Deck: 1, Source: "local", SourceID: "local:1", TrackKey: "song", LightTag: "peak", BPM: 120, Playing: true, Master: true}
+		driveClock(m, d, start, 0, c.quiet)
+		if received(rx) {
+			t.Fatalf("lead %d ms: sent before step %d", c.lead, c.quiet+1)
+		}
+		driveClock(m, d, start, c.quiet+1, c.hit)
+		if !received(rx) {
+			t.Fatalf("lead %d ms: nothing sent by step %d", c.lead, c.hit)
+		}
+		m.stop()
+	}
+}
+
+// After a restart of the helper, a saved address is not enough to send:
+// OSC stays off until someone presses Schakel OSC in.
+func TestMaestroStartsPausedAfterRestart(t *testing.T) {
+	rx := listenOSC(t)
+	state := t.TempDir()
+	cfg := maestroSettings{Host: "127.0.0.1", Port: rx.LocalAddr().(*net.UDPAddr).Port, Phrase: 16, Channel: 16, PeerCC: 1, CrossCC: 5,
+		LeadMS: 300, Shows: map[string]string{"peak": "Peak"}}
+	if err := modkit.SaveJSON(filepath.Join(state, "maestro.json"), cfg); err != nil {
+		t.Fatal(err)
+	}
+	m, err := newMaestro(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.fault != "" || m.cfg.Host != "127.0.0.1" {
+		t.Fatalf("saved config not loaded: %q %#v", m.fault, m.cfg)
+	}
+	d := deckSnapshot{Deck: 1, Source: "local", SourceID: "local:1", TrackKey: "song", LightTag: "peak", BPM: 120, Playing: true, Master: true}
+	driveClock(m, d, time.Now(), 0, 200)
+	if received(rx) || m.status()["armed"] != false {
+		t.Fatal("helper sent OSC before OSC was switched on")
+	}
+}
+
+func TestMaestroSettingsLead(t *testing.T) {
+	m, err := newMaestro(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.cfg.LeadMS != 300 {
+		t.Fatalf("default lead = %d", m.cfg.LeadMS)
+	}
+	cfg := m.cfg
+	for _, lead := range []int{0, 300, 1000} {
+		cfg.LeadMS = lead
+		if err := cfg.validate(); err != nil {
+			t.Fatalf("lead %d rejected: %v", lead, err)
+		}
+	}
+	for _, lead := range []int{-1, 1001} {
+		cfg.LeadMS = lead
+		if cfg.validate() == nil {
+			t.Fatalf("lead %d accepted", lead)
+		}
 	}
 }

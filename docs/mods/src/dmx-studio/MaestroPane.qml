@@ -53,8 +53,17 @@ Rectangle {
         if (info.laser) list.push({text:"LASER", bg:"#e5484d", fg:"white"})
         list.push(info.auto ? {text:"LOOPT ZELF · " + clock(info.seconds), bg:"#2b3822", fg:accent}
                             : {text:"HANDMATIG", bg:"#3a3324", fg:warn})
+        var range = energyRange(info)
+        if (range) list.push({text:"ENERGIE " + range, bg:"#262d21", fg:soft})
         list.push({text:info.cues + (info.cues === 1 ? " CUE" : " CUES"), bg:"#262d21", fg:soft})
         return list
+    }
+    // Lowest and highest cue energy of a show (0-100, from Maestro's cue settings).
+    function energyRange(info) {
+        var e = info && info.energy ? info.energy : []
+        if (!e.length) return ""
+        var lo = Math.min.apply(null, e), hi = Math.max.apply(null, e)
+        return lo === hi ? String(lo) : lo + "–" + hi
     }
     // Why a mapped show cannot be confirmed on Maestro, or "" when it can.
     function routeProblem(target) {
@@ -87,6 +96,7 @@ Rectangle {
         host.text = cfg.host || ""
         port.value = cfg.port || 7672
         mcpPort.value = cfg.mcpPort === undefined ? 8888 : cfg.mcpPort
+        lead.value = cfg.leadMs === undefined ? 300 : cfg.leadMs
         phrase.currentIndex = cfg.phrase === 16 ? 0 : 1
         var options = [""].concat(midi.devices || [])
         if (cfg.device && options.indexOf(cfg.device) < 0) options.push(cfg.device)
@@ -160,6 +170,7 @@ Rectangle {
                             Label {
                                 Layout.fillWidth: true; elide: Text.ElideRight; color: desk.soft
                                 text: desk.playing ? "Cue " + desk.playing.index + (desk.playing.count ? " / " + desk.playing.count : "") + (desk.playing.cue ? " · " + desk.playing.cue : "")
+                                                   + (desk.playing.energy !== undefined ? " · energie " + desk.playing.energy : "")
                                                    : desk.linked ? "Geen show actief" : "Audioanalyse op Maestro"
                             }
                             Loader {
@@ -209,7 +220,9 @@ Rectangle {
                     Button { text: desk.status.armed ? "Stop OSC" : "Schakel OSC in"; enabled: desk.available && (!!desk.cfg.host || desk.status.armed); onClicked: desk.command({action:desk.status.armed ? "maestroStop" : "maestroStart"}) }
                     Label {
                         color: desk.soft; wrapMode: Text.Wrap; Layout.fillWidth: true
-                        text: desk.status.error || (desk.cfg.host ? desk.cfg.host + " · UDP " + desk.cfg.port + (desk.cfg.mcpPort ? " · MCP " + desk.cfg.mcpPort : "") : "Stel het Maestro-adres in bij Uitgang & MIDI.")
+                        text: desk.status.error || (!desk.cfg.host ? "Stel het Maestro-adres in bij Uitgang & MIDI."
+                              : (desk.status.armed ? "" : "Stuurt niets tot je OSC inschakelt · ")
+                                + desk.cfg.host + " · UDP " + desk.cfg.port + (desk.cfg.mcpPort ? " · MCP " + desk.cfg.mcpPort : "") + " · voorloop " + (desk.cfg.leadMs || 0) + " ms")
                     }
                 }
             }
@@ -331,14 +344,18 @@ Rectangle {
                     ComboBox { id: crossMode; model: ["Bypass","Lokaal X / peer Y","Lokaal Y / peer X"] }
                     Label { color: "white"; text: "Crossfader CC" }
                     SpinBox { id: crossCC; from: 0; to: 127 }
+                    Label { color: "white"; text: "Voorloop (ms)" }
+                    SpinBox { id: lead; from: 0; to: 1000; stepSize: 50; editable: true }
                 }
                 Label {
                     Layout.fillWidth: true; wrapMode: Text.Wrap; color: desk.soft
-                    text: "Via MCP leest de helper alleen de showlijst en wat Maestro speelt. Wijzigen gaat uitsluitend via OSC."
+                    text: "Via MCP leest de helper alleen de showlijst en wat Maestro speelt. Wijzigen gaat uitsluitend via OSC. "
+                        + "De voorloop stuurt de show zoveel eerder dan de frasegrens, zodat het licht op de tel wisselt. "
+                        + "Na een herstart staat OSC uit tot je het inschakelt."
                 }
                 Label { color: desk.soft; text: desk.midi.error || desk.midi.last || "Beweeg beide kanaalfaders na het instellen."; Layout.fillWidth: true; elide: Text.ElideRight }
                 Button { text: "Instellingen opslaan"; enabled: desk.available && !desk.status.armed
-                    onClicked: desk.configure({host:host.text.trim(),port:port.value,mcpPort:mcpPort.value,phrase:phrase.currentIndex===0?16:32,device:device.currentText,channel:channel.value,localCC:localCC.value,peerCC:peerCC.value,cross:["","local-X","local-Y"][crossMode.currentIndex],crossCC:crossCC.value})
+                    onClicked: desk.configure({host:host.text.trim(),port:port.value,mcpPort:mcpPort.value,phrase:phrase.currentIndex===0?16:32,device:device.currentText,channel:channel.value,localCC:localCC.value,peerCC:peerCC.value,cross:["","local-X","local-Y"][crossMode.currentIndex],crossCC:crossCC.value,leadMs:lead.value})
                 }
                 Item { Layout.fillHeight: true }
             }

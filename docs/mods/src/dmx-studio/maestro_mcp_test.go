@@ -124,8 +124,12 @@ func TestMaestroCatalogFromMCP(t *testing.T) {
 		if core.Auto || !core.Laser || core.Cues != 3 {
 			t.Fatalf("core summary = %#v (want manual with laser)", core)
 		}
+		// Zone 1 at 40 % and the laser zone at 60 %: 40 for black-laser cues, 50 with the laser lit.
+		if len(core.Energy) != 3 || core.Energy[0] != 40 || core.Energy[1] != 50 || core.Energy[2] != 40 {
+			t.Fatalf("core energy = %v", core.Energy)
+		}
 		p := catalog.Playing
-		if p == nil || p.Show != "01 - CORE LIVE" || p.Index != 2 || p.Count != 3 || p.Cue != "P01 - Peak White" || p.Status != "playing" {
+		if p == nil || p.Show != "01 - CORE LIVE" || p.Index != 2 || p.Count != 3 || p.Cue != "P01 - Peak White" || p.Status != "playing" || p.Energy == nil || *p.Energy != 50 {
 			t.Fatalf("playing = %#v", p)
 		}
 		// A second round reuses cached show details and only asks for the list and playback.
@@ -167,5 +171,36 @@ func TestMaestroSettingsMCPPort(t *testing.T) {
 		if cfg.validate() == nil {
 			t.Fatalf("port %d accepted", port)
 		}
+	}
+}
+
+func TestMaestroCueEnergy(t *testing.T) {
+	f := func(v float64) *float64 { return &v }
+	// A peak cue: moving beams, a bright wash, a laser group left black, an energetic back row.
+	peak := mcpCue{Params: []mcpParam{
+		{Zone: 1, PatternID: "Beam", Brightness: .78, Motion: f(.65), MotionSpeed: f(.55)},
+		{Zone: 2, PatternID: "Dance", Brightness: .85},
+		{Zone: 3, PatternID: "All Black"},
+		{Zone: 4, PatternID: "Energetic", Brightness: .62},
+	}}
+	calm := mcpCue{Params: []mcpParam{
+		{Zone: 1, PatternID: "Beam", Brightness: .15, Motion: f(0), MotionSpeed: f(0)},
+		{Zone: 2, PatternID: "Still", Brightness: .25},
+		{Zone: 4, PatternID: "Still", Brightness: .15, Blackout: true},
+	}}
+	dark := mcpCue{Params: []mcpParam{{Zone: 1, PatternID: "All Black", Brightness: 1}, {Zone: 2, PatternID: "Still"}}}
+	for _, c := range []struct {
+		name string
+		cue  mcpCue
+		want int
+	}{{"peak", peak, 71}, {"calm", calm, 15}, {"dark", dark, 0}} {
+		if got := cueEnergy(c.cue); got != c.want {
+			t.Errorf("%s energy = %d, want %d", c.name, got, c.want)
+		}
+	}
+	// A blacked-out laser zone does not mark the show as a laser show.
+	show := summarize(mcpShow{Cues: []mcpCue{{Params: []mcpParam{{Zone: 3, PatternID: "Party", Brightness: .6, Blackout: true}}}}}, map[int]bool{3: true})
+	if show.Laser || len(show.Energy) != 1 || show.Energy[0] != 0 {
+		t.Fatalf("blackout laser cue = %#v", show)
 	}
 }
