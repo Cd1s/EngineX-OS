@@ -51,14 +51,23 @@ Rectangle {
         var m = Math.floor(seconds / 60), s = seconds % 60
         return m + ":" + (s < 10 ? "0" : "") + s
     }
-    // Cool blue for calm cues, amber in the middle, red for the strongest.
+    // Calm blue, violet, amber, then red for the strongest cues. Every stop is
+    // saturated, so no energy level turns into a muddy grey.
+    readonly property var energyStops: [[0, 0.30, 0.56, 0.98], [0.40, 0.64, 0.42, 0.96], [0.70, 0.97, 0.67, 0.18], [1, 0.95, 0.30, 0.30]]
     function energyColor(energy) {
         var t = Math.max(0, Math.min(1, energy / 100))
-        var from = t < 0.5 ? [0.30, 0.56, 0.98] : [0.97, 0.67, 0.18]
-        var to = t < 0.5 ? [0.97, 0.67, 0.18] : [0.95, 0.30, 0.30]
-        var f = t < 0.5 ? t / 0.5 : (t - 0.5) / 0.5
-        return Qt.rgba(from[0] + (to[0] - from[0]) * f, from[1] + (to[1] - from[1]) * f, from[2] + (to[2] - from[2]) * f, 1)
+        for (var i = 1; i < energyStops.length; i++) {
+            var a = energyStops[i - 1], b = energyStops[i]
+            if (t <= b[0]) {
+                var f = (t - a[0]) / (b[0] - a[0])
+                return Qt.rgba(a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f, a[3] + (b[3] - a[3]) * f, 1)
+            }
+        }
+        return Qt.rgba(0.95, 0.30, 0.30, 1)
     }
+    // Plain digits in spin boxes: ports and CC numbers, never "34,623".
+    function plainNumber(value) { return String(value) }
+    function parseNumber(text) { var n = parseInt(text, 10); return isNaN(n) ? 0 : n }
     function badges(target) {
         var info = showInfo(target)
         if (!info) return []
@@ -149,7 +158,7 @@ Rectangle {
             property string text: ""
             property color tone: desk.soft
             property bool filled: false
-            radius: 13; height: 26; width: pillText.implicitWidth + 22
+            radius: 13; implicitHeight: 26; implicitWidth: pillText.implicitWidth + 22
             color: filled ? tone : "transparent"
             border.width: filled ? 0 : 1; border.color: tone
             Label { id: pillText; anchors.centerIn: parent; text: pillBox.text; font.pixelSize: 13; font.bold: true; color: pillBox.filled ? desk.ink : pillBox.tone }
@@ -280,7 +289,7 @@ Rectangle {
                                                 y: strip.barArea - height
                                                 radius: 2
                                                 color: now ? "white" : desk.energyColor(modelData)
-                                                opacity: now || strip.current === 0 ? 1 : 0.55
+                                                opacity: now || strip.current === 0 ? 1 : 0.7
                                             }
                                         }
                                     }
@@ -518,25 +527,25 @@ Rectangle {
                         Label { color: "white"; text: "Maestro IPv4" }
                         TextField { id: host; Layout.fillWidth: true; placeholderText: "10.0.0.50" }
                         Label { color: "white"; text: "UDP-poort" }
-                        SpinBox { id: port; from: 1; to: 65535; editable: true }
+                        SpinBox { id: port; from: 1; to: 65535; editable: true; textFromValue: function(v) { return desk.plainNumber(v) }; valueFromText: function(t) { return desk.parseNumber(t) } }
                         Label { color: "white"; text: "Frase" }
                         ComboBox { id: phrase; model: ["16 beats","32 beats"] }
                         Label { color: "white"; text: "MCP-poort (0 = uit)" }
-                        SpinBox { id: mcpPort; from: 0; to: 65535; editable: true }
+                        SpinBox { id: mcpPort; from: 0; to: 65535; editable: true; textFromValue: function(v) { return desk.plainNumber(v) }; valueFromText: function(t) { return desk.parseNumber(t) } }
                         Label { color: "white"; text: "MIDI-kanaal" }
-                        SpinBox { id: channel; from: 1; to: 16 }
+                        SpinBox { id: channel; from: 1; to: 16; textFromValue: function(v) { return desk.plainNumber(v) }; valueFromText: function(t) { return desk.parseNumber(t) } }
                         Label { color: "white"; text: "MIDI-ingang" }
                         ComboBox { id: device; Layout.fillWidth: true; displayText: currentText || "Uit · volg deckklok" }
                         Label { color: "white"; text: "CC lokaal" }
-                        SpinBox { id: localCC; from: 0; to: 127 }
+                        SpinBox { id: localCC; from: 0; to: 127; textFromValue: function(v) { return desk.plainNumber(v) }; valueFromText: function(t) { return desk.parseNumber(t) } }
                         Label { color: "white"; text: "CC peer" }
-                        SpinBox { id: peerCC; from: 0; to: 127 }
+                        SpinBox { id: peerCC; from: 0; to: 127; textFromValue: function(v) { return desk.plainNumber(v) }; valueFromText: function(t) { return desk.parseNumber(t) } }
                         Label { color: "white"; text: "Crossfader" }
                         ComboBox { id: crossMode; model: ["Bypass","Lokaal X / peer Y","Lokaal Y / peer X"] }
                         Label { color: "white"; text: "Crossfader CC" }
-                        SpinBox { id: crossCC; from: 0; to: 127 }
+                        SpinBox { id: crossCC; from: 0; to: 127; textFromValue: function(v) { return desk.plainNumber(v) }; valueFromText: function(t) { return desk.parseNumber(t) } }
                         Label { color: "white"; text: "Voorloop (ms)" }
-                        SpinBox { id: lead; from: 0; to: 1000; stepSize: 50; editable: true }
+                        SpinBox { id: lead; from: 0; to: 1000; stepSize: 50; editable: true; textFromValue: function(v) { return desk.plainNumber(v) }; valueFromText: function(t) { return desk.parseNumber(t) } }
                     }
                     Label {
                         Layout.fillWidth: true; wrapMode: Text.Wrap; color: desk.soft
