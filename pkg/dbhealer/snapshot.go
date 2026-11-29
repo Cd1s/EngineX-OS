@@ -2297,6 +2297,17 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 			if ctx.Err() != nil {
 				return
 			}
+			if media.unknown > 0 {
+				// Lookups failed. This step restores nothing, so whatever the other
+				// lookups found, the mount is not ready: the library is not
+				// snapshotted and nothing is fenced, the snapshot it had stays the
+				// one automatic restore uses, and the next insert looks again. (The
+				// mount's check, which can restore, is the only place where
+				// recordings that were seen outweigh lookups that failed.)
+				deferMount(r, fmt.Sprintf("the library lost tracks (%d->%d tracks, %d->%d playlists) and %s, so their removal is not confirmed",
+					ref.Tracks, stats.Tracks, ref.Playlists, stats.Playlists, media.why()))
+				return
+			}
 			sampled, onDisk := media.sampled, media.onDisk
 			audioIntact := !media.ok || (sampled > 0 && onDisk*4 >= sampled*3) || (sampled == 0 && stats.Tracks == 0 && stats.Playlists == 0)
 			if audioIntact {
@@ -2306,14 +2317,6 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 						ref.Tracks, ref.Playlists, stats.Tracks, stats.Playlists,
 					))
 				}
-				return
-			}
-			if media.unknown > 0 {
-				// Lookups failed, so the removal is not confirmed. A library in that
-				// state is not snapshotted and nothing is fenced: the snapshot it had
-				// stays the one automatic restore uses, and the mount is not ready.
-				deferMount(r, fmt.Sprintf("the library lost tracks (%d->%d tracks, %d->%d playlists) and %s, so their removal is not confirmed",
-					ref.Tracks, stats.Tracks, ref.Playlists, stats.Playlists, media.why()))
 				return
 			}
 			confirmedDeletion = true

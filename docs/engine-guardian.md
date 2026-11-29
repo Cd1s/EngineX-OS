@@ -148,8 +148,11 @@ runs `--watch`, so the flag stays accepted.
   other error) is never counted as a deletion: recordings that were seen can
   still restore the library (3 in 4 of those sampled), and otherwise the
   mount is deferred, the snapshot step publishes nothing and the deletion
-  fence does not move, so automatic restore stays available. Such a mount
-  stays deferred on every insert for as long as the lookups fail. Before the
+  fence does not move, so automatic restore stays available. Only the
+  mount's check restores; the snapshot step restores nothing, so after any
+  failed lookup it defers the mount whatever the other lookups found. Such a
+  mount stays deferred on every insert for as long as the lookups fail.
+  Before the
   snapshot step takes a
   matching header for the library it already has, it compares the row counts
   the snapshot recorded with the live ones. A replacement that shares the
