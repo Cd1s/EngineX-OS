@@ -614,7 +614,7 @@ func (w *window) build() error {
 		}
 		return cleanSQLiteSidecars(w.file())
 	}
-	const installFlushBytes = 16 << 20
+	installFlushBytes := flushWindow()
 	install := func() (err error) {
 		src := filepath.Join(tmp, "m.db")
 		if w.rest != nil {
@@ -707,6 +707,14 @@ func (w *window) putLists(b *enginedb.Batch, idx []int) error {
 	}
 	extraCommit := listCommitExtra(len(idx), putEntries)
 	commitCost := work{commits: 1, tracks: len(w.snap.Tracks)}.cost() + extraCommit
+	if w.lib == nil {
+		// A first library is built on the deck's disk (build): there is no commit on the stick to
+		// keep time for here. Its copy to the stick has its own check after the build, and run
+		// asked for the whole build's time before it began. With the reserve of a commit on the
+		// stick, a window of 7.5 s (an HFS+ stick after the hook's fsck) gave up a 2,400-track
+		// first library after 2 s, with the rows built and nothing to show.
+		commitCost = 0
+	}
 	for _, at := range idx {
 		if err := w.ctx.Err(); err != nil {
 			return err

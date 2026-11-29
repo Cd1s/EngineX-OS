@@ -174,9 +174,10 @@ func takeLive(s, base *rbstate.Snapshot, ch enginedb.MirrorChange) {
 	}
 }
 
-// errDeckBusy: a deck is playing or loading; whole-DB writes (.rb-next.db copy/fsync)
-// wait until no deck is active and abort immediately if playback starts mid-build.
-var errDeckBusy = errors.New("deck active")
+// errDeckBusy: a deck is loading a track, and a step that would write the stick did not start.
+// The job waits for the load and tries again. A playing deck does not stop the build: its writes
+// are paced (pace.go), so it ends during a set.
+var errDeckBusy = errors.New("deck loading")
 
 // nextBuild is the job's work on the next library.
 type nextBuild struct {
@@ -185,25 +186,22 @@ type nextBuild struct {
 	dir      string                    // Database2
 	view     *View                     // the exports, as a window reads them
 	live     *rbstate.Snapshot         // the stick's snapshot, nil without one
-	pace     func(time.Duration) error // after each statement and commit, with the time it took
-	busy     func() bool               // true while any deck is playing, cueing, scratching, or loading
+	pace     func(time.Duration) error // after each statement and commit, with the time it took: waits out a load, pauses while a deck plays
+	loading  func() bool               // true while any deck is loading a track
 	progress func(done, total int)
 	onDemand bool
 }
 
-func (n *nextBuild) isBusy() bool {
-	if n.busy != nil {
-		return n.busy()
+func (n *nextBuild) isLoading() bool {
+	if n.loading != nil {
+		return n.loading()
 	}
-	return IsDeckActive() || IsDeckLoading() || IsEngineCopying()
+	return IsDeckLoading() || IsEngineCopying()
 }
 
 func (n *nextBuild) nextPace(took time.Duration) error {
 	if err := n.ctx.Err(); err != nil {
 		return err
-	}
-	if n.isBusy() {
-		return errDeckBusy
 	}
 	if n.pace != nil {
 		return n.pace(took)
@@ -215,7 +213,7 @@ func (n *nextBuild) nextPace(took time.Duration) error {
 // the staged data, as a window would write them, with no window's limits. drop: applied records
 // leave the stage (it is full). ready: the swap snapshot is written, a remount can swap it in.
 func (n *nextBuild) build(drop, ready bool) error {
-	if n.isBusy() {
+	if n.isLoading() {
 		return errDeckBusy
 	}
 	if _, err := rbstate.StageRoot(); err != nil {
@@ -318,8 +316,8 @@ const jobDraft = ".job"
 // it only gets its name, and only if the stick's library is still the one the build read. It
 // reports false when a window changed that library meanwhile; the build then goes round again.
 func (n *nextBuild) offer(snap *rbstate.Snapshot, state, live, swap string) (offered bool, err error) {
-	if n.isBusy() {
-		return false, errDeckBusy
+	if err = n.nextPace(0); err != nil { // waits out a load
+		return false, err
 	}
 	browse := filepath.Join(n.dir, rbstate.BrowseSwapName)
 	snap.Base = state
@@ -343,8 +341,8 @@ func (n *nextBuild) offer(snap *rbstate.Snapshot, state, live, swap string) (off
 		return false, err
 	}
 	err = n.locked(func() error {
-		if n.isBusy() {
-			return errDeckBusy
+		if n.isLoading() {
+			return errDeckBusy // the build goes round again after the load: what is made is kept
 		}
 		if enginedb.LibraryState(live) != state {
 			return nil
