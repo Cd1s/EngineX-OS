@@ -598,7 +598,7 @@ func (g *tidalGateway) saveRefreshedAuth(orig string, in tidalAuth, hasReplaceme
 	if hasReplacement {
 		// Even if publication fails, a replaced grant must never be seeded or sent again.
 		defer g.spendGrantsLocked([]string{refreshGrantDigest(orig)})
-		if isSyntheticTidalToken(in.RefreshToken) || in.RefreshToken == orig {
+		if isSyntheticTidalToken(in.RefreshToken) {
 			return errTidalTransient
 		}
 		if err := g.checkReturnedGrantLocked(in.RefreshToken); err != nil {
@@ -609,7 +609,7 @@ func (g *tidalGateway) saveRefreshedAuth(orig string, in tidalAuth, hasReplaceme
 		return errTidalTransient
 	}
 	if !hasReplacement {
-		// An access-only success leaves the submitted grant reusable, even on a local write error.
+		// An omitted or echoed grant remains reusable even if storing the new access token fails.
 		defer g.settleGrantLocked(orig)
 	}
 	return g.updateRealAuthLocked(in, false, func(gen authGeneration) bool {
@@ -994,7 +994,7 @@ func (g *tidalGateway) tokenResponse(resp *http.Response, grantType, refresh, cl
 				}
 				return "", false, errTidalTransient
 			}
-			err = g.saveRefreshedAuth(refresh, pair, v.Refresh != nil)
+			err = g.saveRefreshedAuth(refresh, pair, v.Refresh != nil && replacement != refresh)
 		case grantType == tidalDeviceCodeGrant && decoded && (!isSyntheticTidalToken(v.Access) || !isSyntheticTidalToken(replacement)):
 			err = g.saveRealAuth(pair)
 		default:

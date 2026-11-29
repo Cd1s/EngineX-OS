@@ -16,16 +16,22 @@ import (
 const s10PairForm = "grant_type=" + tidalDeviceCodeGrant + "&device_code=device"
 
 func TestS10DevicePairingSurvivesRotationsAndRestarts(t *testing.T) {
-	checkS10DevicePairing(t, true, "")
+	checkS10DevicePairing(t, "rotate", "")
 }
 
 func TestS10DevicePairingSurvivesNonRotatingRefresh(t *testing.T) {
 	for _, route := range []string{"api", "grant"} {
-		t.Run(route, func(t *testing.T) { checkS10DevicePairing(t, false, route) })
+		t.Run(route, func(t *testing.T) { checkS10DevicePairing(t, "omit", route) })
 	}
 }
 
-func checkS10DevicePairing(t *testing.T, rotates bool, fixedRoute string) {
+func TestS10DevicePairingSurvivesEchoedGrant(t *testing.T) {
+	for _, route := range []string{"api", "grant"} {
+		t.Run(route, func(t *testing.T) { checkS10DevicePairing(t, "echo", route) })
+	}
+}
+
+func checkS10DevicePairing(t *testing.T, reply, fixedRoute string) {
 	t.Helper()
 	var generation, expired atomic.Int32
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -41,17 +47,20 @@ func checkS10DevicePairing(t *testing.T, rotates bool, fixedRoute string) {
 			return
 		}
 		grantGeneration := n
-		if !rotates {
+		if reply != "rotate" {
 			grantGeneration = 1
 		}
 		if (r.FormValue("grant_type") == tidalDeviceCodeGrant && n == 0 && r.FormValue("device_code") == "device") ||
 			(r.FormValue("grant_type") == "refresh_token" && n > 0 && r.FormValue("refresh_token") == fmt.Sprintf("grant-%d", grantGeneration)) {
 			n = generation.Add(1)
-			if !rotates && n > 1 {
+			switch {
+			case reply == "omit" && n > 1:
 				fmt.Fprintf(w, `{"access_token":"access-%d"}`, n)
-				return
+			case reply == "echo" && n > 1:
+				fmt.Fprintf(w, `{"access_token":"access-%d","refresh_token":%q}`, n, r.FormValue("refresh_token"))
+			default:
+				fmt.Fprintf(w, `{"access_token":"access-%d","refresh_token":"grant-%d"}`, n, n)
 			}
-			fmt.Fprintf(w, `{"access_token":"access-%d","refresh_token":"grant-%d"}`, n, n)
 			return
 		}
 		t.Error("issuer received a second pairing or a stale grant")
@@ -91,6 +100,11 @@ func checkS10DevicePairing(t *testing.T, rotates bool, fixedRoute string) {
 	if got := s10Request(t, app, "api", "access-1", ""); got != http.StatusOK || generation.Load() != 25 {
 		t.Fatalf("browse after the final restart returned HTTP %d, generation %d", got, generation.Load())
 	}
+	if reply != "rotate" {
+		if _, err := os.Stat(filepath.Join(dir, "tidal-refresh-spent")); !os.IsNotExist(err) {
+			t.Fatal("renewing a reusable grant should leave no spent history")
+		}
+	}
 }
 
 func requireS10Spent(t *testing.T, dir, grant string) {
@@ -115,7 +129,7 @@ func TestS10IncompleteRefreshCannotReplay(t *testing.T) {
 		{"null-grant", `{"access_token":"new-access","refresh_token":null}`},
 		{"non-string-grant", `{"access_token":"new-access","refresh_token":12}`},
 		{"refresh-only", `{"refresh_token":"new-grant"}`},
-		{"unchanged-grant", `{"access_token":"new-access","refresh_token":"fixture-refresh"}`},
+		{"echo-without-access", `{"refresh_token":"fixture-refresh"}`},
 		{"synthetic-grant", `{"access_token":"new-access","refresh_token":"enginex-refresh"}`},
 		{"empty-pair", `{}`},
 	} {
@@ -135,7 +149,7 @@ func TestS10IncompleteRefreshCannotReplay(t *testing.T) {
 				if got := s10Request(t, app, route, "fixture-access", "fixture-refresh"); got != http.StatusServiceUnavailable {
 					t.Errorf("incomplete rotation returned HTTP %d", got)
 				}
-				if tc.name == "empty-pair" {
+				if tc.name == "empty-pair" || tc.name == "echo-without-access" {
 					checkRuleMarker(t, dir, "fixture-refresh")
 				} else {
 					requireS10Spent(t, dir, "fixture-refresh")
