@@ -166,9 +166,9 @@ type tidalGateway struct {
 	authCache        tidalAuth
 	authInfo         os.FileInfo
 	uncertainGrant   string
-	persistUncertain func(path, digest string) error // nil except in tests injecting marker write failures
-	persistAuth      func(path string, data []byte) error
-	refreshMu        sync.Mutex // serializes rotating-token grants, including Engine requests
+	persistUncertain func(path, digest string) error      // nil except in tests injecting marker write failures
+	persistAuth      func(path string, data []byte) error // optional writer for the login and spent history
+	refreshMu        sync.Mutex                           // serializes rotating-token grants, including Engine requests
 	browse           *browseCache
 	searches         *searchCache
 	s                *Server
@@ -808,10 +808,7 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 				oauthErr, saved, err := g.tokenResponse(resp, r.Form.Get("grant_type"), refreshTok, r.Form.Get("client_id"))
 				if err != nil {
 					if isRefreshGrant {
-						// Body read error or auth persistence/removal error: keep the marker.
-						// A refused grant that is no longer the stored login also ends
-						// here, as a 503 with the store untouched (its own marker is
-						// already cleared).
+						// Unreadable answers stay in flight. Unstored rotations are spent.
 						return fmt.Errorf("%v: %w", err, errTidalTransient)
 					}
 					return err
@@ -819,7 +816,7 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 				if isRefreshGrant {
 					if resp.StatusCode == http.StatusOK {
 						if !saved {
-							// 200 OK without usable tokens: keep the pre-request marker.
+							// The answer did not publish a usable login.
 							return errTidalTransient
 						}
 						// Confirmed safe outcome: saveRotatedAuth stored the new pair and settled its grant.

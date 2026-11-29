@@ -3,6 +3,7 @@ package webui
 // Real TIDAL credentials live independently of Engine's shared gateway account.
 // Engine may replace that account with local tokens when another source opens.
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -115,45 +116,50 @@ func (g *tidalGateway) spentPath() string {
 
 // readGrantList returns the digests in the list at p. A missing list is empty. An
 // unreadable, empty or corrupt one is an error, and callers fail closed on it.
-func readGrantList(p string) ([]string, error) {
+func readGrantList(p string) (set []string, err error) {
+	err = scanGrantList(p, func(d string) { set = append(set, d) })
+	return set, err
+}
+
+// Scan every line, including those after a match, so a corrupt history fails closed.
+func scanGrantList(p string, visit func(string)) error {
 	if p == "" {
-		return nil, errors.New("TIDAL state directory unavailable")
+		return errors.New("TIDAL state directory unavailable")
 	}
 	f, err := os.Open(p)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return nil
 	}
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, 1<<20+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(b) > 1<<20 {
-		return nil, errors.New("TIDAL grant list too large")
-	}
-	var set []string
-	for _, line := range strings.Split(string(b), "\n") {
-		if line = strings.TrimSpace(line); line == "" {
+	seen := false
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
 			continue
 		}
 		if !isSHA256Hex(line) {
-			return nil, errors.New("corrupt TIDAL grant list")
+			return errors.New("corrupt TIDAL grant list")
 		}
-		set = append(set, line)
+		visit(line)
+		seen = true
 	}
-	if len(set) == 0 {
-		return nil, errors.New("empty TIDAL grant list")
+	if err := scanner.Err(); err != nil {
+		return err
 	}
-	return set, nil
+	if !seen {
+		return errors.New("empty TIDAL grant list")
+	}
+	return nil
 }
 
 // writeGrantList replaces the list at p by set, durably (temp write + fsync + rename + dir
 // fsync), or removes it when set is empty. renamed reports that the list on disk was
 // replaced even though err says the change may not be durable.
-func writeGrantList(p string, set []string) (renamed bool, err error) {
+func writeGrantList(p string, set []string, write func(string, []byte) error) (renamed bool, err error) {
 	if p == "" {
 		return false, errors.New("TIDAL state directory unavailable")
 	}
@@ -167,24 +173,11 @@ func writeGrantList(p string, set []string) (renamed bool, err error) {
 		}
 		return true, syncDir(dir)
 	}
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return false, err
-	}
-	f, err := os.CreateTemp(dir, "."+filepath.Base(p)+"-*")
+	tmpName, _, err := stageTidalFile(p, []byte(strings.Join(set, "\n")+"\n"), write)
 	if err != nil {
 		return false, err
 	}
-	tmpName := f.Name()
 	defer os.Remove(tmpName)
-	if _, err = f.WriteString(strings.Join(set, "\n") + "\n"); err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return false, err
-	}
 	if err := os.Rename(tmpName, p); err != nil {
 		return false, err
 	}
@@ -212,15 +205,21 @@ func (g *tidalGateway) neverSendLocked(refreshToken string) (bool, error) {
 		return true, nil
 	}
 	for _, p := range []string{g.uncertainPath(), g.spentPath()} {
-		set, err := readGrantList(p)
-		if err != nil {
-			return false, err
-		}
-		if grantListHas(set, digest) {
-			return true, nil
+		found := false
+		err := scanGrantList(p, func(d string) { found = found || d == digest })
+		if err != nil || found {
+			return found, err
 		}
 	}
 	return false, nil
+}
+
+// Check a returned grant under the same lock that publishes the pairing or rotation.
+func (g *tidalGateway) checkReturnedGrantLocked(refresh string) error {
+	if blocked, err := g.neverSendLocked(refresh); blocked || err != nil {
+		return fmt.Errorf("cannot accept returned TIDAL grant: %w", errTidalTransient)
+	}
+	return nil
 }
 
 // settleGrantLocked takes refreshToken's grant out of the in-flight marker, and nothing
@@ -244,7 +243,7 @@ func (g *tidalGateway) settleGrantLocked(refreshToken string) {
 			rest = append(rest, d)
 		}
 	}
-	_, _ = writeGrantList(g.uncertainPath(), rest)
+	_, _ = writeGrantList(g.uncertainPath(), rest, nil)
 }
 
 // spendGrantsLocked moves grants from the in-flight marker to the spent list: TIDAL has
@@ -262,6 +261,9 @@ func (g *tidalGateway) spendGrantsLocked(digests []string) {
 			digests = append(digests, g.uncertainGrant)
 		}
 	}
+	if len(digests) == 0 {
+		return
+	}
 	spent, err := readGrantList(g.spentPath())
 	if err != nil {
 		return
@@ -273,7 +275,7 @@ func (g *tidalGateway) spendGrantsLocked(digests []string) {
 		}
 	}
 	if added {
-		if _, err := writeGrantList(g.spentPath(), spent); err != nil {
+		if _, err := writeGrantList(g.spentPath(), spent, g.persistAuth); err != nil {
 			return
 		}
 	}
@@ -290,7 +292,7 @@ func (g *tidalGateway) spendGrantsLocked(digests []string) {
 		g.uncertainGrant = ""
 	}
 	if len(rest) != len(inFlight) {
-		_, _ = writeGrantList(g.uncertainPath(), rest)
+		_, _ = writeGrantList(g.uncertainPath(), rest, nil)
 	}
 }
 
@@ -342,11 +344,11 @@ func (g *tidalGateway) markRefreshUncertain(refreshToken string) error {
 		g.uncertainGrant = digest
 		return nil
 	}
-	renamed, err := writeGrantList(p, append(set, digest))
+	renamed, err := writeGrantList(p, append(set, digest), nil)
 	if err != nil {
 		if renamed {
 			// Not durable, and the grant is not sent: it never left, so take it out again.
-			if _, rerr := writeGrantList(p, set); rerr != nil {
+			if _, rerr := writeGrantList(p, set, nil); rerr != nil {
 				g.uncertainGrant = digest
 			}
 		}
@@ -550,6 +552,9 @@ func (g *tidalGateway) clearRealAuthIfRefresh(refresh string) (bool, error) {
 func (g *tidalGateway) saveRealAuth(in tidalAuth) error {
 	g.authMu.Lock()
 	defer g.authMu.Unlock()
+	if err := g.checkReturnedGrantLocked(in.RefreshToken); err != nil {
+		return err
+	}
 	b, err := json.Marshal(in)
 	if err != nil {
 		return err
@@ -593,6 +598,12 @@ func (g *tidalGateway) stampAuthCacheLocked(a tidalAuth, info os.FileInfo) {
 func (g *tidalGateway) saveRotatedAuth(origRefresh string, in tidalAuth) error {
 	g.authMu.Lock()
 	defer g.authMu.Unlock()
+	if isSyntheticTidalToken(in.AccessToken) || isSyntheticTidalToken(in.RefreshToken) || in.RefreshToken == origRefresh {
+		return fmt.Errorf("incomplete TIDAL rotation: %w", errTidalTransient)
+	}
+	if err := g.checkReturnedGrantLocked(in.RefreshToken); err != nil {
+		return err
+	}
 	if err := g.updateRealAuthLocked(in, false, func(gen authGeneration) bool {
 		return gen.state == authStoreLoaded && gen.auth.RefreshToken == origRefresh
 	}); err != nil {
@@ -956,40 +967,30 @@ func (g *tidalGateway) tokenResponse(resp *http.Response, grantType, refresh, cl
 				Country string `json:"countryCode"`
 			} `json:"user"`
 		}
-		if json.Unmarshal(b, &v) == nil && (!isSyntheticTidalToken(v.Access) || !isSyntheticTidalToken(v.Refresh)) {
-			pair := tidalAuth{AccessToken: v.Access, RefreshToken: v.Refresh, UserID: v.User.ID, CountryCode: v.User.Country, ClientID: clientID}
-			var err error
-			switch {
-			case grantType == tidalDeviceCodeGrant:
-				// A pairing: a whole new login in place of whatever is stored.
-				err = g.saveRealAuth(pair)
-			case grantType == "refresh_token" && !isSyntheticTidalToken(refresh):
-				// A rotation: the pair goes only over the login whose grant was rotated.
+		decoded := json.Unmarshal(b, &v) == nil
+		pair := tidalAuth{AccessToken: v.Access, RefreshToken: v.Refresh, UserID: v.User.ID, CountryCode: v.User.Country, ClientID: clientID}
+		switch {
+		case grantType == "refresh_token" && !isSyntheticTidalToken(refresh):
+			if decoded {
 				err = g.saveRotatedAuth(refresh, pair)
-				if errors.Is(err, errTidalGrantNotCurrent) {
-					// TIDAL rotated the grant but its pair is not stored: the grant is spent.
-					g.spendGrant(refresh)
-				}
-			default:
-				// Not a login (client_credentials, for example): the store is not touched.
-				return "", false, nil
+			} else {
+				err = errTidalTransient
 			}
 			if err != nil {
-				return "", false, err
+				g.spendGrant(refresh)
 			}
-			return "", true, nil
+		case grantType == tidalDeviceCodeGrant && decoded && (!isSyntheticTidalToken(v.Access) || !isSyntheticTidalToken(v.Refresh)):
+			err = g.saveRealAuth(pair)
+		default:
+			return "", false, nil
 		}
-		return "", false, nil
+		return "", err == nil, err
 	}
 	if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized {
 		oauthErr = parseOAuthErrorCode(b)
 		if oauthErr == "invalid_grant" && !isSyntheticTidalToken(refresh) {
 			_, err := g.clearRealAuthIfRefresh(refresh)
-			if err == nil || errors.Is(err, errTidalGrantNotCurrent) {
-				// TIDAL refused the grant: it is spent, whether or not it was still the
-				// stored login. On any other error the in-flight marker stays.
-				g.spendGrant(refresh)
-			}
+			g.spendGrant(refresh)
 			return oauthErr, false, err
 		}
 		return oauthErr, false, nil
@@ -1083,15 +1084,12 @@ func (g *tidalGateway) refreshRealAuth(ctx context.Context, failedAccessToken st
 		oauthErr, saved, tokErr := g.tokenResponse(resp, "refresh_token", origRefresh, a.ClientID)
 		resp.Body.Close()
 		if tokErr != nil {
-			// Body read error or auth persistence/removal error: keep the pre-request marker.
-			// A refused grant that is no longer the stored login (errTidalGrantNotCurrent)
-			// ends here too: tokenResponse has cleared that grant's own marker, the store
-			// is untouched and the caller answers 503.
+			// Unreadable answers stay in flight. Unstored rotations are spent.
 			return tidalAuth{}, fmt.Errorf("TIDAL token response error: %w", errTidalTransient)
 		}
 		if resp.StatusCode == http.StatusOK {
 			if !saved {
-				// 200 OK without usable credentials: keep the pre-request marker.
+				// The answer did not publish a usable login.
 				return tidalAuth{}, fmt.Errorf("no TIDAL access token: %w", errTidalTransient)
 			}
 			a, state = g.loadRealAuth()

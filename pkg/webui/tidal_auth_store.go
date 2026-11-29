@@ -152,6 +152,38 @@ func (g *tidalGateway) openAuthGenerationLocked() authGeneration {
 	return gen
 }
 
+// stageTidalFile writes and syncs a private file before the caller links or renames it.
+func stageTidalFile(path string, data []byte, write func(string, []byte) error) (string, os.FileInfo, error) {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", nil, err
+	}
+	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+"-*")
+	if err != nil {
+		return "", nil, err
+	}
+	if write != nil {
+		err = write(f.Name(), data)
+	} else {
+		_, err = f.Write(data)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	var info os.FileInfo
+	if err == nil {
+		info, err = f.Stat()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		os.Remove(f.Name())
+		return "", nil, err
+	}
+	return f.Name(), info, nil
+}
+
 // swapAuthGenerationLocked makes next the stored login in place of gen, or removes gen
 // when next is nil. It applies only while the file at the path is still gen (or the path
 // is still empty when gen found none). When another generation is there by now it changes
@@ -172,42 +204,14 @@ func (g *tidalGateway) swapAuthGenerationLocked(gen authGeneration, next []byte)
 	dir := filepath.Dir(p)
 	tmpName := ""
 	if next != nil {
-		if err := os.MkdirAll(dir, 0700); err != nil {
+		tmpName, info, err = stageTidalFile(p, next, g.persistAuth)
+		if err != nil {
 			return false, nil, err
 		}
-		if g.persistAuth == nil {
-			f, err := os.CreateTemp(dir, ".tidal-auth-*") // 0600
-			if err != nil {
-				return false, nil, err
-			}
-			tmpName = f.Name()
-			defer os.Remove(tmpName)
-			if _, err = f.Write(next); err == nil {
-				err = f.Sync()
-			}
-			if err == nil {
-				info, err = f.Stat()
-			}
-			if closeErr := f.Close(); err == nil {
-				err = closeErr
-			}
-			if err != nil {
-				return false, nil, err
-			}
-		}
+		defer os.Remove(tmpName)
 	}
 	// put stores next at the empty path. It reports false when a file is there already.
 	put := func() (bool, os.FileInfo, error) {
-		if g.persistAuth != nil {
-			if _, statErr := os.Lstat(p); !errors.Is(statErr, os.ErrNotExist) {
-				return false, nil, nil
-			}
-			if err := g.persistAuth(p, next); err != nil {
-				return false, nil, err
-			}
-			st, _ := os.Stat(p)
-			return true, st, nil
-		}
 		if err := linkAuthFile(tmpName, p); err != nil {
 			if errors.Is(err, os.ErrExist) {
 				return false, nil, nil
@@ -266,7 +270,7 @@ func (g *tidalGateway) swapAuthGenerationLocked(gen authGeneration, next []byte)
 	}
 	// Whether next was stored or a newer login got there first, gen is superseded.
 	_ = os.Remove(retired)
-	if serr := syncDir(dir); serr != nil && ok && g.persistAuth == nil {
+	if serr := syncDir(dir); serr != nil && ok {
 		return true, st, serr
 	}
 	return ok, st, nil
