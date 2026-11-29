@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -52,6 +51,9 @@ type Report struct {
 	ReserveFixed             []string  `json:"reserve_fixed,omitempty"`
 	Warnings                 []string  `json:"warnings,omitempty"`
 	CheckedAt                time.Time `json:"checked_at"`
+	// Steps says which steps of a mount heal ran, for engine-guardian's log line. It is
+	// not part of the JSON.
+	Steps []HealStep `json:"-"`
 }
 
 const minDataOnlyProbeTimeout = 500 * time.Millisecond
@@ -657,6 +659,13 @@ func healLockWait(ctx context.Context) time.Duration {
 }
 
 func healMountContext(ctx context.Context, mount string, opts MountOptions) (Report, error) {
+	st := &healSteps{}
+	r, err := healMountSteps(ctx, mount, opts, st)
+	r.Steps = st.finish(err)
+	return r, err
+}
+
+func healMountSteps(ctx context.Context, mount string, opts MountOptions, st *healSteps) (Report, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -904,6 +913,7 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 			passRes, hadCursor, perr = runMountTrackPassTx(ctx, tx, mount, rep, dbUUID, mountDiscoveryPageSize)
 			return perr
 		}
+		st.begin(HealStepLibrary)
 		r, resizedIDs, err = healWithHooksAndResizedContext(ctx, db, false, false, recoverStripped, nil, postHeal)
 		r.ReserveFixed = fixed
 		if err != nil {
@@ -918,6 +928,9 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 				return recoverMarkerFailed(r, mount, rmErr)
 			}
 		}
+		st.end(HealDone, libraryChanges(r), "", libraryDetail, r.Playlists, r.PlaylistEntities, r.Waveforms, r.Loops, r.Artwork, r.ReanalysisPending)
+		st.record(HealStepPaths, HealDone, r.PathsNormalized+r.DropboxLocalized, "ran inside the library step's transaction", pathsDetail,
+			r.PathsNormalized, passRes.nfdRemaining, r.DropboxLocalized, passRes.dropboxRemaining)
 		if hadCursor {
 			removeDropboxCursor(mount)
 		}
@@ -929,19 +942,24 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 			r.Mount = mount
 			return r, cerr
 		}
+		st.begin(HealStepArtwork)
+		resized, reconciled := r.Artwork, r.ArtworkReconciled
 		if artErr := reconcileArtwork(ctx, db, mount, resizedIDs, extractEmbedded, artCache, &r); artErr != nil {
 			_ = db.Close()
 			r.Healthy = false
 			r.Mount = mount
 			return r, artErr
 		}
+		st.end(HealDone, r.Artwork-resized+r.ArtworkReconciled-reconciled, "", artworkDetail, r.ArtworkReconciled-reconciled, r.Artwork-resized, r.OrphanArtwork)
 		if cerr := ctx.Err(); cerr != nil {
 			_ = db.Close()
 			r.Healthy = false
 			r.Mount = mount
 			return r, cerr
 		}
+		st.begin(HealStepOverviews)
 		reconcileOverviewDataDir(ctx, db, filepath.Dir(path), &r)
+		st.end(HealDone, r.RGBOverviewsMigrated, "", "migrated=%d", r.RGBOverviewsMigrated)
 		if cerr := ctx.Err(); cerr != nil {
 			_ = db.Close()
 			r.Healthy = false
@@ -950,15 +968,11 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 		}
 		closeErr := db.Close()
 		r.Mount = mount
-		log.Printf("dbhealer: mount %s normalized %d track paths, %d remaining", mount, r.PathsNormalized, passRes.nfdRemaining)
-		if r.DropboxLocalized > 0 || passRes.dropboxRemaining > 0 {
-			log.Printf("dbhealer: mount %s localized %d dropbox tracks, %d remaining", mount, r.DropboxLocalized, passRes.dropboxRemaining)
-		}
 		if closeErr != nil {
 			r.Healthy = false
 			return r, closeErr
 		}
-		return finishHistoryHeal(ctx, path, mount, maxSessions, false, extractEmbedded, artCache, r)
+		return finishHistoryHeal(ctx, path, mount, maxSessions, false, extractEmbedded, artCache, r, st)
 	}
 	if !enteredCanceled && errors.Is(ctx.Err(), context.Canceled) {
 		_ = db.Close()
@@ -1002,6 +1016,7 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 		r.Mount = mount
 		return r, err
 	}
+	st.begin(HealStepPaths)
 	passRes, err := runMountTrackPass(ctx, db, mount, &r, mountTrackPassOptions{
 		runNFD:     true,
 		runDropbox: true,
@@ -1009,6 +1024,15 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 		dbUUID:     dbUUID,
 		pageSize:   mountDiscoveryPageSize,
 	})
+	pathsStatus, pathsNote := HealDone, ""
+	switch {
+	case err != nil && !isContextStop(ctx, err) && !(dataOnly && budgetExpired(ctx, err)):
+		pathsStatus, pathsNote = HealFailed, "failed: "+err.Error()
+	case err != nil || passRes.stoppedEarly:
+		pathsStatus, pathsNote = HealDeferred, "stopped at the mount budget, goes on at the next mount"
+	}
+	st.end(pathsStatus, r.PathsNormalized+r.DropboxLocalized, pathsNote, pathsDetail,
+		r.PathsNormalized, passRes.nfdRemaining, r.DropboxLocalized, passRes.dropboxRemaining)
 	if err != nil && !isContextStop(ctx, err) {
 		if dataOnly && ctx.Err() == nil && budgetExpired(ctx, err) {
 			_ = db.Close()
@@ -1026,6 +1050,7 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 		// may be damaged. Run the existing base heal as the recovery path.
 		pathsFixed := r.PathsNormalized
 		dropboxFixed := r.DropboxLocalized
+		st.begin(HealStepLibrary)
 		r, _, healErr := healWithResizedContext(ctx, db, dataOnly)
 		r.ReserveFixed = fixed
 		r.PathsNormalized = pathsFixed
@@ -1033,6 +1058,9 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 		_ = db.Close()
 		r.Mount = mount
 		r.Healthy = false
+		if healErr == nil {
+			st.end(HealDone, libraryChanges(r), "ran because the path pass failed", libraryDetail, r.Playlists, r.PlaylistEntities, r.Waveforms, r.Loops, r.Artwork, r.ReanalysisPending)
+		}
 		if healErr != nil {
 			if isContextStop(ctx, healErr) || (dataOnly && budgetExpired(ctx, healErr)) {
 				return r, err
@@ -1050,13 +1078,10 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 		}
 	}
 	if deferBaseHeal {
+		st.skip(HealDeferred, "put off to the next mount: the path pass used the mount budget", HealStepLibrary, HealStepArtwork, HealStepOverviews, HealStepHistory)
 		r.Healthy = true
 		closeErr := db.Close()
 		r.Mount = mount
-		log.Printf("dbhealer: mount %s normalized %d track paths, %d remaining", mount, r.PathsNormalized, passRes.nfdRemaining)
-		if r.DropboxLocalized > 0 || passRes.dropboxRemaining > 0 {
-			log.Printf("dbhealer: mount %s localized %d dropbox tracks, %d remaining", mount, r.DropboxLocalized, passRes.dropboxRemaining)
-		}
 		if closeErr != nil {
 			r.Healthy = false
 			return r, closeErr
@@ -1066,6 +1091,7 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 	pathsFixed := r.PathsNormalized
 	var resizedIDs map[int64]bool
 	dropboxFixed := r.DropboxLocalized
+	st.begin(HealStepLibrary)
 	r, resizedIDs, err = healWithHooksAndResizedContext(ctx, db, dataOnly, false, recoverStripped, nil, nil)
 	r.ReserveFixed = fixed
 	r.PathsNormalized = pathsFixed
@@ -1074,6 +1100,8 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 		_ = db.Close()
 		r.Mount = mount
 		if dataOnly && budgetExpired(ctx, err) {
+			st.stop(HealDeferred, stepBudgetEnded)
+			st.skip(HealDeferred, stepBudgetEnded, HealStepArtwork, HealStepOverviews, HealStepHistory)
 			r.Healthy = true
 			return r, nil
 		}
@@ -1085,30 +1113,49 @@ func healMountContext(ctx context.Context, mount string, opts MountOptions) (Rep
 			return recoverMarkerFailed(r, mount, rmErr)
 		}
 	}
+	st.end(HealDone, libraryChanges(r), "", libraryDetail, r.Playlists, r.PlaylistEntities, r.Waveforms, r.Loops, r.Artwork, r.ReanalysisPending)
 	artCache := newArtworkDirCache()
 	extractEmbedded := resolveEmbeddedArtworkExtractor(opts)
 	if ctx.Err() == nil {
+		st.begin(HealStepArtwork)
+		resized, reconciled := r.Artwork, r.ArtworkReconciled
 		if artErr := reconcileArtwork(ctx, db, mount, resizedIDs, extractEmbedded, artCache, &r); artErr != nil {
 			_ = db.Close()
 			r.Mount = mount
 			if dataOnly && budgetExpired(ctx, artErr) {
+				st.stop(HealDeferred, stepBudgetEnded)
+				st.skip(HealDeferred, stepBudgetEnded, HealStepOverviews, HealStepHistory)
 				r.Healthy = true
 				return r, nil
 			}
 			return r, artErr
 		}
+		st.end(HealDone, r.Artwork-resized+r.ArtworkReconciled-reconciled, "", artworkDetail, r.ArtworkReconciled-reconciled, r.Artwork-resized, r.OrphanArtwork)
+	} else {
+		st.skip(HealDeferred, stepBudgetEnded, HealStepArtwork)
 	}
+	st.begin(HealStepOverviews)
 	reconcileOverviewDataDir(ctx, db, filepath.Dir(path), &r)
+	st.end(HealDone, r.RGBOverviewsMigrated, "", "migrated=%d", r.RGBOverviewsMigrated)
 	closeErr := db.Close()
 	r.Mount = mount
-	log.Printf("dbhealer: mount %s normalized %d track paths, %d remaining", mount, r.PathsNormalized, passRes.nfdRemaining)
-	if r.DropboxLocalized > 0 || passRes.dropboxRemaining > 0 {
-		log.Printf("dbhealer: mount %s localized %d dropbox tracks, %d remaining", mount, r.DropboxLocalized, passRes.dropboxRemaining)
-	}
 	if closeErr != nil {
 		return r, closeErr
 	}
-	return finishHistoryHeal(ctx, path, mount, maxSessions, dataOnly, extractEmbedded, artCache, r)
+	return finishHistoryHeal(ctx, path, mount, maxSessions, dataOnly, extractEmbedded, artCache, r, st)
+}
+
+// What the step lines of a mount heal say; engine-guardian prints them as they are.
+const (
+	pathsDetail     = "normalized=%d remaining=%d dropbox=%d dropbox-remaining=%d"
+	libraryDetail   = "playlists=%d entities=%d waveforms=%d loops=%d artwork-resized=%d reanalysis-pending=%d"
+	artworkDetail   = "reconciled=%d resized=%d orphans=%d"
+	stepBudgetEnded = "the mount budget ended"
+)
+
+// libraryChanges is the number of rows the base heal of a library changed.
+func libraryChanges(r Report) int {
+	return r.Playlists + r.PlaylistEntities + r.Waveforms + r.Loops + r.Artwork
 }
 
 func finishHistoryHeal(
@@ -1119,6 +1166,7 @@ func finishHistoryHeal(
 	extractEmbedded func(context.Context, string) ([]byte, error),
 	artCache *artworkDirCache,
 	r Report,
+	st *healSteps,
 ) (Report, error) {
 	history := filepath.Join(filepath.Dir(path), "hm.db")
 	if _, e := os.Stat(history); e == nil {
@@ -1127,6 +1175,7 @@ func finishHistoryHeal(
 				r.Healthy = false
 				return r, cerr
 			}
+			st.skip(HealDeferred, stepBudgetEnded, HealStepHistory)
 			return r, nil
 		}
 		historyRW, e := writable(history)
@@ -1134,13 +1183,16 @@ func finishHistoryHeal(
 			return r, e
 		}
 		if !historyRW {
+			st.skip(HealSkipped, "hm.db is read-only", HealStepHistory)
 			r.Warnings = append(r.Warnings, "history library is read-only: skipped repairs and pruning")
 			return r, nil
 		}
+		st.begin(HealStepHistory)
 		if dataOnly {
 			hdb, e := openContext(ctx, history, false)
 			if e != nil {
 				if historyBudgetExpired(ctx, e) || budgetExpired(ctx, e) {
+					st.stop(HealDeferred, stepBudgetEnded)
 					r.Warnings = append(r.Warnings, "history: skipped (mount budget exceeded)")
 					return r, nil
 				}
@@ -1163,6 +1215,7 @@ func finishHistoryHeal(
 			if e != nil {
 				ce := hdb.Close()
 				if historyBudgetExpired(ctx, e) || budgetExpired(ctx, e) {
+					st.stop(HealDeferred, stepBudgetEnded)
 					r.Warnings = append(r.Warnings, "history: skipped (mount budget exceeded)")
 					if ce != nil {
 						return r, ce
@@ -1189,9 +1242,12 @@ func finishHistoryHeal(
 			}
 			compactHistoryIfNeeded(ctx, hdb, history, cleaned > 0 || hr.Artwork > 0 || hr.ArtworkReconciled > 0, &r)
 			ce := hdb.Close()
-			if r.HistoryCleaned > 0 || r.HistoryCompacted {
-				log.Printf("dbhealer: mount %s cleaned %d dead history rows (compacted=%v)", mount, r.HistoryCleaned, r.HistoryCompacted)
+			compacted := 0
+			if r.HistoryCompacted {
+				compacted = 1
 			}
+			st.end(HealDone, cleaned+compacted+libraryChanges(hr)+hr.ArtworkReconciled, "", historyDetail, cleaned, r.HistoryCompacted, false,
+				hr.Playlists, hr.PlaylistEntities, hr.Waveforms, hr.Loops, hr.Artwork, hr.ArtworkReconciled)
 			if ce != nil {
 				return r, ce
 			}
@@ -1241,6 +1297,12 @@ func finishHistoryHeal(
 		if pruned {
 			r.HistoryPruned = true
 		}
+		prunedN := 0
+		if pruned {
+			prunedN = 1
+		}
+		st.end(HealDone, prunedN+libraryChanges(hr)+hr.ArtworkReconciled, "", historyDetail, 0, false, pruned,
+			hr.Playlists, hr.PlaylistEntities, hr.Waveforms, hr.Loops, hr.Artwork, hr.ArtworkReconciled)
 		if err != nil {
 			r.Healthy = false
 			return r, fmt.Errorf("history: %w", err)
@@ -1261,9 +1323,13 @@ func finishHistoryHeal(
 		r.ReanalysisPending += pending
 	} else if !errors.Is(e, os.ErrNotExist) {
 		return r, e
+	} else {
+		st.skip(HealSkipped, "no hm.db on this volume", HealStepHistory)
 	}
 	return r, nil
 }
+
+const historyDetail = "cleaned=%d compacted=%v pruned=%v playlists=%d entities=%d waveforms=%d loops=%d artwork-resized=%d artwork-reconciled=%d"
 
 var (
 	errLibraryInUse   = errors.New("Engine has this drive's library open")
