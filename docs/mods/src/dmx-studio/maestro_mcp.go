@@ -1,0 +1,364 @@
+// Read-only feedback from MaestroDMX over its MCP endpoint. OSC stays the only
+// way the helper changes anything on Maestro; this file only lists shows and
+// reports what is playing, so the panel can confirm a request and name shows.
+package dmxstudio
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type catalogShow struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Cues    int    `json:"cues"`
+	Auto    bool   `json:"auto"`    // every cue has a finite duration: the show runs on after /show/play
+	Seconds int    `json:"seconds"` // sum of the cue durations when Auto
+	Laser   bool   `json:"laser"`   // a cue lights a zone whose fixture group is named like a laser
+}
+
+type catalogPlaying struct {
+	ShowID string `json:"showId"`
+	Show   string `json:"show"`
+	Cue    string `json:"cue"`
+	Index  int    `json:"index"` // 1-based position in the show
+	Count  int    `json:"count"`
+	Status string `json:"status"` // playing, paused or stopped
+}
+
+type maestroCatalog struct {
+	Reachable bool            `json:"reachable"`
+	Shows     []catalogShow   `json:"shows"`
+	Playing   *catalogPlaying `json:"playing"`
+	Error     string          `json:"error,omitempty"`
+}
+
+const mcpReplyLimit = 4 << 20
+
+type mcpClient struct {
+	url     string
+	client  *http.Client
+	session string
+	id      int
+}
+
+func newMCPClient(host string, port int) *mcpClient {
+	return &mcpClient{
+		url:    "http://" + net.JoinHostPort(host, strconv.Itoa(port)) + "/mcp",
+		client: &http.Client{Timeout: 3 * time.Second},
+	}
+}
+
+func (c *mcpClient) post(ctx context.Context, method string, params any, notify bool) (json.RawMessage, error) {
+	payload := map[string]any{"jsonrpc": "2.0", "method": method, "params": params}
+	if !notify {
+		c.id++
+		payload["id"] = c.id
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	if c.session != "" {
+		req.Header.Set("Mcp-Session-Id", c.session)
+		req.Header.Set("MCP-Protocol-Version", "2025-03-26")
+	}
+	res, err := c.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	if id := res.Header.Get("Mcp-Session-Id"); id != "" {
+		c.session = id
+	}
+	if res.StatusCode/100 != 2 {
+		return nil, fmt.Errorf("MCP antwoordde met HTTP %d", res.StatusCode)
+	}
+	raw, err := io.ReadAll(io.LimitReader(res.Body, mcpReplyLimit+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > mcpReplyLimit {
+		return nil, errors.New("MCP-antwoord is te groot")
+	}
+	if notify {
+		return nil, nil
+	}
+	if strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
+		raw = lastEventData(raw)
+	}
+	var reply struct {
+		Result json.RawMessage `json:"result"`
+		Error  *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err = json.Unmarshal(raw, &reply); err != nil {
+		return nil, errors.New("onleesbaar MCP-antwoord")
+	}
+	if reply.Error != nil {
+		return nil, errors.New("Maestro weigerde " + method + ": " + reply.Error.Message)
+	}
+	return reply.Result, nil
+}
+
+// lastEventData returns the final data payload of a server-sent event stream.
+func lastEventData(raw []byte) []byte {
+	var last []byte
+	scanner := bufio.NewScanner(bytes.NewReader(raw))
+	scanner.Buffer(make([]byte, 64<<10), mcpReplyLimit)
+	for scanner.Scan() {
+		if line := scanner.Bytes(); bytes.HasPrefix(line, []byte("data:")) {
+			last = append([]byte(nil), bytes.TrimSpace(line[5:])...)
+		}
+	}
+	return last
+}
+
+func (c *mcpClient) open(ctx context.Context) error {
+	_, err := c.post(ctx, "initialize", map[string]any{
+		"protocolVersion": "2025-03-26", "capabilities": map[string]any{},
+		"clientInfo": map[string]any{"name": "EngineX DMX Studio", "version": "1"},
+	}, false)
+	if err != nil {
+		return err
+	}
+	_, err = c.post(ctx, "notifications/initialized", map[string]any{}, true)
+	return err
+}
+
+func (c *mcpClient) close() {
+	if c.session == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.url, nil); err == nil {
+		req.Header.Set("Mcp-Session-Id", c.session)
+		if res, err := c.client.Do(req); err == nil {
+			res.Body.Close()
+		}
+	}
+	c.session = ""
+}
+
+// call runs a read-only tool and decodes the JSON text it returns.
+func (c *mcpClient) call(ctx context.Context, name string, args map[string]any, out any) error {
+	if args == nil {
+		args = map[string]any{}
+	}
+	raw, err := c.post(ctx, "tools/call", map[string]any{"name": name, "arguments": args}, false)
+	if err != nil {
+		return err
+	}
+	var result struct {
+		IsError bool `json:"isError"`
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if err = json.Unmarshal(raw, &result); err != nil || len(result.Content) == 0 {
+		return errors.New("Maestro gaf geen antwoord op " + name)
+	}
+	if result.IsError {
+		return errors.New("Maestro kon " + name + " niet uitvoeren")
+	}
+	return json.Unmarshal([]byte(result.Content[0].Text), out)
+}
+
+type mcpCue struct {
+	Name     string  `json:"name"`
+	Duration float64 `json:"duration"`
+	Params   []struct {
+		Zone       int     `json:"zone"`
+		PatternID  string  `json:"patternId"`
+		Brightness float64 `json:"brightness"`
+	} `json:"params"`
+}
+
+type mcpShow struct {
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	DefaultDuration float64  `json:"defaultDuration"`
+	Cues            []mcpCue `json:"cues"`
+}
+
+// summarize turns a stored show into what the panel shows next to its name.
+func summarize(show mcpShow, laserZones map[int]bool) catalogShow {
+	out := catalogShow{ID: show.ID, Name: show.Name, Cues: len(show.Cues), Auto: len(show.Cues) > 0}
+	total := 0.0
+	for _, cue := range show.Cues {
+		duration := cue.Duration
+		if duration == 0 {
+			duration = show.DefaultDuration
+		}
+		if duration <= 0 {
+			out.Auto = false
+		} else {
+			total += duration
+		}
+		for _, p := range cue.Params {
+			if laserZones[p.Zone] && p.PatternID != "" && p.PatternID != "All Black" && p.Brightness > 0 {
+				out.Laser = true
+			}
+		}
+	}
+	if out.Auto {
+		out.Seconds = int(total + 0.5)
+	}
+	return out
+}
+
+type mcpGroup struct {
+	Name    string `json:"name"`
+	Zone    int    `json:"zone"`
+	Enabled bool   `json:"enabled"`
+}
+
+func laserZonesOf(groups []mcpGroup) map[int]bool {
+	zones := map[int]bool{}
+	for _, g := range groups {
+		if g.Enabled && strings.Contains(strings.ToLower(g.Name), "laser") {
+			zones[g.Zone] = true
+		}
+	}
+	return zones
+}
+
+func playbackStatus(s string) string {
+	switch s {
+	case "PATTERN_STATUS_PLAYING":
+		return "playing"
+	case "PATTERN_STATUS_PAUSED":
+		return "paused"
+	}
+	return "stopped"
+}
+
+// readCatalog asks Maestro for its shows and playback. Show details are cached
+// by id and refreshed when full is true.
+func readCatalog(ctx context.Context, host string, port int, cache map[string]catalogShow, full bool) (maestroCatalog, error) {
+	c := newMCPClient(host, port)
+	defer c.close()
+	if err := c.open(ctx); err != nil {
+		return maestroCatalog{}, err
+	}
+	var list struct {
+		Show []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"show"`
+	}
+	if err := c.call(ctx, "get_show_list", nil, &list); err != nil {
+		return maestroCatalog{}, err
+	}
+	var laserZones map[int]bool
+	catalog := maestroCatalog{Reachable: true, Shows: []catalogShow{}}
+	for _, item := range list.Show {
+		known, ok := cache[item.ID]
+		if !ok || full || known.Name != item.Name {
+			if laserZones == nil {
+				var groups struct {
+					FixtureGroup []mcpGroup `json:"fixtureGroup"`
+				}
+				if err := c.call(ctx, "get_fixture_groups", nil, &groups); err != nil {
+					return maestroCatalog{}, err
+				}
+				laserZones = laserZonesOf(groups.FixtureGroup)
+			}
+			var show mcpShow
+			if err := c.call(ctx, "get_show", map[string]any{"show_id": item.ID}, &show); err != nil {
+				return maestroCatalog{}, err
+			}
+			known = summarize(show, laserZones)
+			cache[item.ID] = known
+		}
+		catalog.Shows = append(catalog.Shows, known)
+	}
+	var state struct {
+		Mode       string `json:"mode"`
+		Status     string `json:"status"`
+		ShowID     string `json:"showId"`
+		PlayIndex  *int   `json:"playIndex"`
+		CurrentCue struct {
+			Name string `json:"name"`
+		} `json:"currentCue"`
+	}
+	if err := c.call(ctx, "get_playback_state", nil, &state); err != nil {
+		return maestroCatalog{}, err
+	}
+	if state.Mode == "PATTERN_MODE_SHOW" && state.ShowID != "" {
+		playing := &catalogPlaying{ShowID: state.ShowID, Cue: state.CurrentCue.Name, Status: playbackStatus(state.Status)}
+		if state.PlayIndex != nil && *state.PlayIndex >= 0 {
+			playing.Index = *state.PlayIndex + 1
+		}
+		if show, ok := cache[state.ShowID]; ok {
+			playing.Show, playing.Count = show.Name, show.Cues
+		}
+		catalog.Playing = playing
+	}
+	return catalog, nil
+}
+
+// watch keeps the catalog fresh while a Maestro address and MCP port are set.
+func (m *maestro) watch(stop <-chan struct{}) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		<-stop
+		cancel()
+	}()
+	cache := map[string]catalogShow{}
+	var target string
+	var lastFull time.Time
+	for {
+		m.mu.Lock()
+		host, port := m.cfg.Host, m.cfg.MCPPort
+		m.mu.Unlock()
+		if where := net.JoinHostPort(host, strconv.Itoa(port)); where != target {
+			target, cache, lastFull = where, map[string]catalogShow{}, time.Time{}
+		}
+		if host == "" || port == 0 {
+			m.setCatalog(maestroCatalog{})
+		} else {
+			full := time.Since(lastFull) > time.Minute
+			catalog, err := readCatalog(ctx, host, port, cache, full)
+			if ctx.Err() != nil {
+				return
+			}
+			if err != nil {
+				catalog = maestroCatalog{Error: err.Error()}
+			} else if full {
+				lastFull = time.Now()
+			}
+			m.setCatalog(catalog)
+		}
+		select {
+		case <-stop:
+			return
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+func (m *maestro) setCatalog(c maestroCatalog) {
+	m.mu.Lock()
+	m.catalog = c
+	m.mu.Unlock()
+}

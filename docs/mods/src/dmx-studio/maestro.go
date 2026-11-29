@@ -27,6 +27,7 @@ type maestroSettings struct {
 	PeerCC  int               `json:"peerCC"`
 	Cross   string            `json:"cross"` // off (empty), local-X or local-Y
 	CrossCC int               `json:"crossCC"`
+	MCPPort int               `json:"mcpPort"` // read-only feedback from Maestro MCP; 0 = off
 }
 
 var tagKey = regexp.MustCompile("^[a-z0-9][a-z0-9_-]{0,31}$")
@@ -54,7 +55,7 @@ func (c maestroSettings) validate() error {
 	if c.Host != "" && (ip.To4() == nil || strings.Contains(c.Host, ":") || !(ip.IsGlobalUnicast() || ip.IsLinkLocalUnicast() || ip.IsLoopback())) {
 		return modkit.Bad("Gebruik het unicast IPv4-adres van Maestro")
 	}
-	if c.Port < 1 || c.Port > 65535 || (c.Phrase != 16 && c.Phrase != 32) {
+	if c.Port < 1 || c.Port > 65535 || c.MCPPort < 0 || c.MCPPort > 65535 || (c.Phrase != 16 && c.Phrase != 32) {
 		return modkit.Bad("Ongeldige poort of fraselengte")
 	}
 	if c.Channel < 1 || c.Channel > 16 || c.LocalCC < 0 || c.LocalCC > 127 || c.PeerCC < 0 || c.PeerCC > 127 || c.LocalCC == c.PeerCC || (c.Device != "" && !midiDevice.MatchString(c.Device)) {
@@ -86,11 +87,12 @@ type maestro struct {
 	bpm, beats, position             float64
 	boundary                         int
 	midi                             mixerInput
+	catalog                          maestroCatalog
 	done                             chan struct{}
 }
 
 func newMaestro(state string) (*maestro, error) {
-	m := &maestro{cfg: maestroSettings{Port: 7672, Phrase: 32, Channel: 16, PeerCC: 1, CrossCC: 5, Shows: map[string]string{}}}
+	m := &maestro{cfg: maestroSettings{Port: 7672, Phrase: 32, Channel: 16, PeerCC: 1, CrossCC: 5, MCPPort: 8888, Shows: map[string]string{}}}
 	m.midi.reset()
 	saved := m.cfg
 	saved.Shows = map[string]string{}
@@ -331,6 +333,12 @@ func (m *maestro) tick(now time.Time) {
 }
 func (m *maestro) run(stop <-chan struct{}) {
 	defer close(m.done)
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		m.watch(stop)
+	}()
+	defer func() { <-watched }()
 	ticker := time.NewTicker(time.Second / 40)
 	defer ticker.Stop()
 	for {
@@ -366,5 +374,5 @@ func (m *maestro) status() map[string]any {
 		}
 	}
 	return map[string]any{"config": m.cfg, "armed": m.socket != nil, "decks": decks, "source": source, "bpm": m.bpm,
-		"beat": int(math.Floor(math.Mod(beat, float64(m.cfg.Phrase)))) + 1, "valid": valid, "next": next, "sent": m.last.target, "error": m.fault, "midi": m.midi.status(m.cfg)}
+		"beat": int(math.Floor(math.Mod(beat, float64(m.cfg.Phrase)))) + 1, "valid": valid, "next": next, "sent": m.last.target, "error": m.fault, "midi": m.midi.status(m.cfg), "catalog": m.catalog}
 }

@@ -140,8 +140,15 @@ In **Tags & shows** map a comment marker such as `[licht:peak]` to a **unique
 saved show name**. **Showregie → Schakel OSC in** arms the output for this
 session. A fresh, unambiguous playing deck supplies the clock. Held deck CUE,
 ambiguous leaders and missing metadata suppress changes. The worker sends
-`/show/name ,s` followed by `/show/play` on a future phrase boundary. The last
-request is shown as sent. UDP does not confirm the active show. Timing of a full
+`/show/name ,s` followed by `/show/play` on a future phrase boundary. UDP does
+not confirm the active show, so the panel also reads Maestro's MCP endpoint
+(port 8888 by default, **MCP-poort** 0 switches it off). Every two seconds it
+lists the saved shows and the playing show and cue; it never changes anything
+on Maestro. **Showregie** then shows what Maestro plays and whether a request
+was confirmed, and marks shows that run by themselves (every cue has a finite
+duration), shows that need manual cue selection, and shows that light a zone
+whose fixture group is named like a laser. **Tags & shows** offers Maestro's
+show names and flags mappings to shows Maestro does not have. Timing of a full
 show load depends on the controller firmware. Audio and fixture control stay
 on Maestro. Closing the panel leaves the helper running. Restart disarms OSC.
 

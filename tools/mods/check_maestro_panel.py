@@ -33,6 +33,40 @@ class Clock(BaseHTTPRequestHandler):
     def log_message(self, *unused):
         pass
 
+class FakeMaestro(BaseHTTPRequestHandler):
+    """Read-only MCP replies, so the panel can show Maestro's list and playback."""
+    cue = lambda name, duration, laser: dict(name=name, duration=duration, params=[
+        dict(zone=1, patternId="Beam", brightness=.3), dict(zone=3, patternId=laser, brightness=.6)])
+    shows = [dict(id="amber", name="Amber", defaultDuration=60, cues=[cue("Gouden gloed", 45, "All Black")] * 8),
+             dict(id="peak", name="Peak Time", defaultDuration=-1, cues=[cue("Peak", -1, "Party")] * 6)]
+
+    def do_DELETE(self):
+        self.send_response(200)
+        self.end_headers()
+
+    def do_POST(self):
+        req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        result = {}
+        if req["method"] == "tools/call":
+            name, args = req["params"]["name"], req["params"].get("arguments", {})
+            value = {
+                "get_show_list": lambda: dict(show=[dict(id=s["id"], name=s["name"]) for s in self.shows]),
+                "get_fixture_groups": lambda: dict(fixtureGroup=[dict(name="Laser", zone=3, enabled=True)]),
+                "get_playback_state": lambda: dict(mode="PATTERN_MODE_SHOW", status="PATTERN_STATUS_PLAYING",
+                                                   showId="amber", playIndex=1, currentCue=dict(name="Gouden gloed")),
+                "get_show": lambda: next(s for s in self.shows if s["id"] == args.get("show_id")),
+            }[name]()
+            result = dict(content=[dict(type="text", text=json.dumps(value))])
+        body = json.dumps(dict(jsonrpc="2.0", id=req.get("id"), result=result)).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Mcp-Session-Id", "panel-check")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *unused):
+        pass
+
 def check_panel(tmp):
     app = QGuiApplication(sys.argv)
     with tarfile.open("dmx-studio-maestro.tar.gz") as archive:
@@ -40,6 +74,8 @@ def check_panel(tmp):
             archive.extract(name, tmp, filter="data")
     clock = ThreadingHTTPServer(("127.0.0.1", 0), Clock)
     threading.Thread(target=clock.serve_forever, daemon=True).start()
+    fake = ThreadingHTTPServer(("127.0.0.1", 0), FakeMaestro)
+    threading.Thread(target=fake.serve_forever, daemon=True).start()
     binary = tmp / "bin/enginex-mod-helper-arm64"
     helper = subprocess.Popen([binary, "dmx-studio", "serve", tmp],
         env=dict(os.environ, ENGINEX_MOD_STATE=str(tmp), ENGINEX_WEBUI_URL="http://127.0.0.1:%d" % clock.server_port))
@@ -69,12 +105,17 @@ def check_panel(tmp):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as rx:
             rx.bind(("127.0.0.1", 0))
             rx.settimeout(1)
-            js("maestroPane.openSettings(); maestroPane.configure(Object.assign({}, {host:'127.0.0.1',port:%d,phrase:16,shows:{warmup:'Amber'}})); maestroPane.settingUp=false" % rx.getsockname()[1])
+            js("maestroPane.openSettings(); maestroPane.configure(Object.assign({}, {host:'127.0.0.1',port:%d,mcpPort:%d,phrase:16,shows:{warmup:'Amber',peak:'Peak Time',oud:'Removed Show'}})); maestroPane.settingUp=false" % (rx.getsockname()[1], fake.server_port))
             wait_for("root.state.maestro.config.shows.warmup === 'Amber'")
             js("maestroPane.command({action:'maestroStart'})")
             wait_for("root.state.maestro.sent === 'Amber'")
             assert rx.recv(256) == b"/show/name\0\0,s\0\0Amber\0\0\0"
             assert rx.recv(256) == b"/show/play\0\0,\0\0\0"
+            wait_for("root.state.maestro.catalog.reachable && root.state.maestro.catalog.shows.length === 2")
+            assert js("maestroPane.playing.show === 'Amber' && maestroPane.playing.count === 8")
+            assert js("maestroPane.showInfo('Amber').auto && maestroPane.showInfo('Amber').seconds === 360")
+            assert js("maestroPane.showInfo('Peak Time').laser && !maestroPane.showInfo('Peak Time').auto")
+            assert js("maestroPane.routeProblem('Removed Show') !== '' && maestroPane.routeProblem('Amber') === ''")
             for index, screen in enumerate(("showregie", "deckmix", "tags")):
                 js("maestroPane.screen = %d" % index)
                 app.processEvents()
@@ -90,6 +131,8 @@ def check_panel(tmp):
         helper.wait(timeout=5)
         clock.shutdown()
         clock.server_close()
+        fake.shutdown()
+        fake.server_close()
 
 with tempfile.TemporaryDirectory() as directory:
     check_panel(Path(directory))
