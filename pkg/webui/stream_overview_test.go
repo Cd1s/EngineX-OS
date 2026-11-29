@@ -481,7 +481,7 @@ func TestStreamOverviewDeckPostFallbackBuildsSidecar(t *testing.T) {
 	}
 
 	sidecar := filepath.Join(ovDir, fp+".ov")
-	waitForFile(t, sidecar, 5*time.Second)
+	waitForFile(t, sidecar, time.Minute) // a bound on polling, not a duration the product promises
 	b, err := os.ReadFile(sidecar)
 	if err != nil {
 		t.Fatal(err)
@@ -544,7 +544,7 @@ func TestStreamOverviewLiveReplayStagesEXPFAndNotifiesSocket(t *testing.T) {
 	dataRoot, mediaRoot := filepath.Join(tmp, "data"), filepath.Join(tmp, "media")
 	ovDir := filepath.Join(tmp, "ov")
 	settingsFile := filepath.Join(tmp, "settings.conf")
-	sockPath := filepath.Join(tmp, "regrid.sock")
+	sockPath := shortSockPath(t, "regrid.sock")
 
 	oldDir, oldSettings, oldTries, oldWait := streamOverviewDir, streamOverviewSettingsPath, streamOverviewReplayTries, streamOverviewReplayWait
 	streamOverviewDir = ovDir

@@ -112,7 +112,7 @@ func TestRekordboxLinkOnDemand4DeckSingleFlightAndFilledJournal(t *testing.T) {
 		portA = portA*10 + int(c-'0')
 	}
 
-	sockB := filepath.Join(t.TempDir(), "rb-ondemand.sock")
+	sockB := shortSockPath(t, "rb-ondemand.sock")
 	srvB := New(Config{
 		StateDir:              t.TempDir(),
 		MediaRoot:             t.TempDir(),
@@ -784,8 +784,15 @@ func TestRekordboxLinkOnDemandCachedOwnerMovedRefusedAndTimeout(t *testing.T) {
 	tsOld := httptest.NewServer(srvOld)
 	uOld, _ := url.Parse(tsOld.URL)
 
+	// The answer budget is a real-time limit on real sockets, so a bubble cannot stand in for the
+	// clock here. The budgets below are sized for a host far slower than the build host (the
+	// same checks at a tenth of a core of it): 240 ms was out of reach there. What the test proves
+	// does not change: the cached address that hangs is given up on within the budget, long before
+	// the server's hang (24 s), and the owner is found again within the rest of that budget.
+	const budget = 3 * time.Second
 	srvB := New(Config{StateDir: t.TempDir(), MediaRoot: t.TempDir()}, nil)
 	defer srvB.Close()
+	srvB.rbLinkAnswerBudget = 2 * budget
 	var activePeer atomic.Value
 	activePeer.Store(uOld.Host)
 	srvB.rbLinkPeerCandidates = func(context.Context) []string { return []string{activePeer.Load().(string)} }
@@ -816,18 +823,21 @@ func TestRekordboxLinkOnDemandCachedOwnerMovedRefusedAndTimeout(t *testing.T) {
 	}
 
 	// Subcase B: Cached owner address now hangs/times out; clear cache and rediscover within remaining budget.
+	releaseHang := make(chan struct{}) // the hang ends with the test, not after its 24 s
 	hangSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
-		case <-time.After(2 * time.Second):
+		case <-time.After(8 * budget):
 		case <-r.Context().Done():
+		case <-releaseHang:
 		}
 	}))
 	defer hangSrv.Close()
+	defer close(releaseHang)
 	uHang, _ := url.Parse(hangSrv.URL)
 
 	srvB2 := New(Config{StateDir: t.TempDir(), MediaRoot: t.TempDir()}, nil)
 	defer srvB2.Close()
-	srvB2.rbLinkAnswerBudget = 240 * time.Millisecond
+	srvB2.rbLinkAnswerBudget = budget
 	srvB2.setCachedLinkPeer(ownerUUID, uHang.Host, time.Now())
 	srvB2.rbLinkPeerCandidates = func(context.Context) []string { return []string{uNew.Host} }
 	srvB2.rbLinkARPCandidates = func(context.Context) []string { return nil }
@@ -840,7 +850,7 @@ func TestRekordboxLinkOnDemandCachedOwnerMovedRefusedAndTimeout(t *testing.T) {
 			recTimeoutMoved.Code, recTimeoutMoved.Header().Get("X-RB-Status"), recTimeoutMoved.Body.String(), elapsed)
 	}
 	assertValidOnDemandResponse(t, recTimeoutMoved.Header(), recTimeoutMoved.Body.Bytes(), tr)
-	if elapsed > 500*time.Millisecond {
+	if elapsed > 2*budget {
 		t.Fatalf("rediscovery after cached timeout took %v, exceeded budget", elapsed)
 	}
 	if srvB2.isLinkPeerNegCached(ownerUUID, time.Now()) {
@@ -859,6 +869,7 @@ func TestRekordboxLinkOnDemandCachedOwnerMovedRefusedAndTimeout(t *testing.T) {
 
 	srvB3 := New(Config{StateDir: t.TempDir(), MediaRoot: t.TempDir()}, nil)
 	defer srvB3.Close()
+	srvB3.rbLinkAnswerBudget = 2 * budget
 	srvB3.setCachedLinkPeer(ownerUUID, uReassigned.Host, time.Now())
 	srvB3.rbLinkPeerCandidates = func(context.Context) []string { return []string{uNew.Host} }
 	srvB3.rbLinkARPCandidates = func(context.Context) []string { return nil }

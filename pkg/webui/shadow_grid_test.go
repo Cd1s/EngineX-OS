@@ -190,7 +190,7 @@ func TestShadowGridEditUpdatesPeerInPlace(t *testing.T) {
 	defer recv.Close()
 	recv.shadow.dataRoot, recv.shadow.mediaRoot = recvData, t.TempDir()
 	recv.shadow.peerPort = srcPort
-	regridSock := filepath.Join(t.TempDir(), "shadow-regrid.sock")
+	regridSock := shortSockPath(t, "shadow-regrid.sock")
 	regridConn, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: regridSock, Net: "unixgram"})
 	if err != nil {
 		t.Fatalf("listen unixgram: %v", err)
@@ -567,7 +567,7 @@ func TestShadowRefreshPeerGridFailClosedOnBadOrUnwritablePerf(t *testing.T) {
 	}
 
 	// 1. Corrupt EXPF from source must NOT write .perf.regrid or send socket datagram.
-	sockPath := filepath.Join(t.TempDir(), "regrid.sock")
+	sockPath := shortSockPath(t, "regrid.sock")
 	conn, err := net.ListenPacket("unixgram", sockPath)
 	if err != nil {
 		t.Fatal(err)
@@ -687,7 +687,7 @@ func TestReviewShadowGridRejectsUnreadableBeatData(t *testing.T) {
 		t.Fatal("validPerf accepted EXPF payload with one-byte unreadable beat grid")
 	}
 
-	sockPath := filepath.Join(t.TempDir(), "regrid.sock")
+	sockPath := shortSockPath(t, "regrid.sock")
 	conn, err := net.ListenPacket("unixgram", sockPath)
 	if err != nil {
 		t.Fatal(err)
