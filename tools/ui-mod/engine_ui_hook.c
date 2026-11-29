@@ -200,6 +200,26 @@ static void alsa_recov_reset(void *pcm) {
 // Recover SETUP with one non-blocking prepare + retry, capped at 3 consecutive
 // recoveries without a normal healthy write so intentionally stopped streams
 // (standby/shutdown/device switch) are never revived indefinitely.
+// #235: count playback xruns (-EPIPE) and -EBADFD recoveries lock-free on the
+// audio thread; lim_poll publishes the snapshot off-RT to alsa_xrun_path.
+static uint64_t alsa_xrun_count;
+static uint64_t alsa_ebadfd_count;
+static const char *alsa_xrun_path = "/run/enginex/audio-xruns";
+static int alsa_xrun_published;
+static uint64_t alsa_xrun_pub_count, alsa_ebadfd_pub_count;
+static uint32_t alsa_xrun_pub_rate;
+static long long alsa_last_xrun_at;
+
+__attribute__((unused)) static void alsa_xrun_reset_for_test(void) {
+    __atomic_store_n(&alsa_xrun_count, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&alsa_ebadfd_count, 0, __ATOMIC_RELAXED);
+    alsa_xrun_published = 0;
+    alsa_xrun_pub_count = 0;
+    alsa_ebadfd_pub_count = 0;
+    alsa_xrun_pub_rate = 0;
+    alsa_last_xrun_at = 0;
+}
+
 static long alsa_writei_recover(void *pcm, const void *buffer, unsigned long size,
                                 alsa_writei_fn real, alsa_pcm_int_fn get_state,
                                 alsa_pcm_int_fn do_prepare) {
@@ -208,10 +228,19 @@ static long alsa_writei_recover(void *pcm, const void *buffer, unsigned long siz
         if (pcm) alsa_recov_reset(pcm);
         return rc;
     }
+    if (rc == -EPIPE) {
+        __atomic_fetch_add(&alsa_xrun_count, 1, __ATOMIC_RELAXED);
+        return rc;
+    }
     if (rc != -EBADFD || !pcm || !get_state || !do_prepare) return rc;
     if (get_state(pcm) != 1 /* SND_PCM_STATE_SETUP */) return rc;
     if (alsa_recov_bump(pcm) > ALSA_RECOV_MAX_STREAK) return rc;
-    if (do_prepare(pcm) >= 0) return real(pcm, buffer, size);
+    if (do_prepare(pcm) >= 0) {
+        __atomic_fetch_add(&alsa_ebadfd_count, 1, __ATOMIC_RELAXED);
+        long retry = real(pcm, buffer, size);
+        if (retry == -EPIPE) __atomic_fetch_add(&alsa_xrun_count, 1, __ATOMIC_RELAXED);
+        return retry;
+    }
     return rc;
 }
 
@@ -661,9 +690,59 @@ static void fx_selector_poll(void) {
 #endif
 }
 
+static void xrun_publish_once(void) {
+    if (!is_engine() || !hf_on(HF_DSP_GUARDS)) return;
+    uint64_t xruns = __atomic_load_n(&alsa_xrun_count, __ATOMIC_RELAXED);
+    uint64_t ebadfd = __atomic_load_n(&alsa_ebadfd_count, __ATOMIC_RELAXED);
+    uint32_t rate = __atomic_load_n(&master_rate, __ATOMIC_ACQUIRE);
+    if (alsa_xrun_published && xruns == alsa_xrun_pub_count &&
+        ebadfd == alsa_ebadfd_pub_count && rate == alsa_xrun_pub_rate)
+        return;
+    if (xruns > alsa_xrun_pub_count) {
+        uint64_t delta = xruns - alsa_xrun_pub_count;
+        struct timespec now;
+        if (clock_gettime(CLOCK_REALTIME, &now) == 0) alsa_last_xrun_at = (long long)now.tv_sec;
+        char msg[160];
+        int mn = snprintf(msg, sizeof msg,
+                          "engine-ui-hook: audio xruns=%llu (+%llu, ebadfd=%llu, rate=%u)\n",
+                          (unsigned long long)xruns, (unsigned long long)delta,
+                          (unsigned long long)ebadfd, (unsigned)rate);
+        if (mn > 0 && (size_t)mn < sizeof msg) {
+            long unused = syscall(SYS_write, STDERR_FILENO, msg, (size_t)mn);
+            (void)unused;
+        }
+    }
+    char text[256], tmp[272], dir[256];
+    int n = snprintf(text, sizeof text,
+                     "pid=%d\nxruns=%llu\nebadfd_recoveries=%llu\nlast_xrun_at=%lld\nrate=%u\n",
+                     (int)getpid(), (unsigned long long)xruns, (unsigned long long)ebadfd,
+                     alsa_last_xrun_at, (unsigned)rate);
+    if (n < 0 || (size_t)n >= sizeof text) return;
+    if ((size_t)snprintf(dir, sizeof dir, "%s", alsa_xrun_path) >= sizeof dir) return;
+    char *slash = strrchr(dir, '/');
+    if (slash && slash != dir) {
+        *slash = 0;
+        mkdir(dir, 0755);
+    }
+    if ((size_t)snprintf(tmp, sizeof tmp, "%s.tmp", alsa_xrun_path) >= sizeof tmp) return;
+    long fd = syscall(SYS_openat, AT_FDCWD, tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return;
+    long w = syscall(SYS_write, (int)fd, text, (size_t)n);
+    syscall(SYS_close, (int)fd);
+    if (w != n || rename(tmp, alsa_xrun_path) != 0) {
+        unlink(tmp);
+        return;
+    }
+    alsa_xrun_published = 1;
+    alsa_xrun_pub_count = xruns;
+    alsa_ebadfd_pub_count = ebadfd;
+    alsa_xrun_pub_rate = rate;
+}
+
 static void lim_poll_once(void) {
     fx_selector_poll();
     cfx_poll();
+    xrun_publish_once();
     static struct stat previous;
     static int had_settings;
     struct stat st;
@@ -776,10 +855,11 @@ static void *shadow_regrid_listener(void *arg);
 #endif
 #endif
 
-// LED brightness belongs to the UI pack even when all DSP guards stay stock.
+// LED brightness belongs to the UI pack even when all DSP guards stay stock,
+// while audio xrun publishing needs the poller whenever DSP guards are enabled.
 static void start_feature_workers(int dsp_ready) {
     if (dsp_ready) lim_start_poll();
-    else if (!hf_on(HF_DSP_GUARDS) && hf_on(HF_UI_PACKS)) start_thread(lim_poll);
+    else if (hf_on(HF_UI_PACKS) || hf_on(HF_DSP_GUARDS)) start_thread(lim_poll);
 #if !defined(__aarch64__) && !defined(ENGINE_UI_HOOK_TEST)
     if (shadow_regrid_enabled && shadow_regrid_sock_fd >= 0) start_thread(shadow_regrid_listener);
 #endif

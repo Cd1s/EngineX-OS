@@ -101,6 +101,9 @@ static void fake_cfx_process(void *node, int ins, float **in, int outs, float **
 #endif
 
 static unsigned event_calls;
+static int rt_alsa_pcm;
+static long rt_alsa_writei_ok(void *p, const void *b, unsigned long n) { (void)p; (void)b; return (long)n; }
+static long rt_alsa_writei_epipe(void *p, const void *b, unsigned long n) { (void)p; (void)b; (void)n; return -EPIPE; }
 static unsigned long long fake_clock(void) { return clock_ns; }
 static void fake_sender(void *self, const float *const *in, int frames) { (void)self; (void)in; (void)frames; }
 static void fake_event(void *h, const void *e) { (void)h; (void)e; event_calls++; }
@@ -136,6 +139,8 @@ static void audio_block(int channels, int frames) {
     hook_playback_nudge(handler, event); hook_playback_tempo(handler, event); hook_time_stretch_jump(handler, event);
     hook_ramp_time(handler, event); hook_motor_ramp_time(handler, event);
     hook_sampler_immediate(handler, event); hook_sampler_stop(handler, event); hook_sampler_play(handler, event);
+    assert(alsa_writei_recover(&rt_alsa_pcm, out[0], (unsigned long)frames, rt_alsa_writei_ok, NULL, NULL) == frames);
+    assert(alsa_writei_recover(&rt_alsa_pcm, out[0], (unsigned long)frames, rt_alsa_writei_epipe, NULL, NULL) == -EPIPE);
     if (trip) usleep(0);
     in_audio = 0;
 }

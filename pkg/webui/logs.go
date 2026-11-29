@@ -169,7 +169,12 @@ func (s *Server) downloadLogs(w http.ResponseWriter, r *http.Request) {
 	defer s.logsMu.Unlock()
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	storage, storageLimited, err := readJournal(ctx, s.cfg.AccessToken, logStorageUnits, logStorageLines, logStorageLimit)
+	header := []byte(formatAudioXrunsHeader(readAudioXruns()))
+	storageLimit := logStorageLimit
+	if rem := logDownloadLimit - len(header); storageLimit > rem {
+		storageLimit = rem
+	}
+	storage, storageLimited, err := readJournal(ctx, s.cfg.AccessToken, logStorageUnits, logStorageLines, storageLimit)
 	if err != nil {
 		fail(w, 500, errors.New("could not read logs"))
 		return
@@ -177,7 +182,8 @@ func (s *Server) downloadLogs(w http.ResponseWriter, r *http.Request) {
 	if storageLimited && len(storage) > 0 {
 		storage = append(storage, logTruncated...)
 	}
-	body, limited, err := readJournal(ctx, s.cfg.AccessToken, logEngineUnits, "--lines=5000", logDownloadLimit-len(storage))
+	engineLimit := logDownloadLimit - len(header) - len(storage)
+	body, limited, err := readJournal(ctx, s.cfg.AccessToken, logEngineUnits, "--lines=5000", engineLimit)
 	if err != nil {
 		fail(w, 500, errors.New("could not read logs"))
 		return
@@ -185,10 +191,13 @@ func (s *Server) downloadLogs(w http.ResponseWriter, r *http.Request) {
 	if limited {
 		body = append(body, logTruncated...)
 	}
-	body = append(storage, body...)
+	out := make([]byte, 0, len(header)+len(storage)+len(body))
+	out = append(out, header...)
+	out = append(out, storage...)
+	out = append(out, body...)
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="enginex-logs.txt"`)
-	w.Write(body)
+	w.Write(out)
 }
 
 // readJournal exports the current boot's units, newest first, within limit bytes

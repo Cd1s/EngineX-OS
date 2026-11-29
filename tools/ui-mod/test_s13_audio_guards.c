@@ -172,10 +172,103 @@ static void test_alsa_ebadfd_recovery(void) {
     puts("S13 ALSA -EBADFD recovery (SETUP-only + consecutive cap): PASS");
 }
 
+static void read_xrun_state(const char *path, char *buf, size_t cap) {
+    FILE *f = fopen(path, "r");
+    assert(f != NULL);
+    size_t n = fread(buf, 1, cap - 1, f);
+    buf[n] = 0;
+    assert(n > 0);
+    fclose(f);
+}
+
+static void test_alsa_xrun_counter_and_publish(void) {
+    char dir[] = "/tmp/test-s13-xrun-XXXXXX";
+    assert(mkdtemp(dir) != NULL);
+    static char state[256], tmp[272], conf[256];
+    snprintf(state, sizeof state, "%s/audio-xruns", dir);
+    snprintf(tmp, sizeof tmp, "%s.tmp", state);
+    snprintf(conf, sizeof conf, "%s/hook-disable.conf", dir);
+
+    const char *old_xrun_path = alsa_xrun_path;
+    const char *old_hf_path = hf_path;
+    unsigned old_rate = __atomic_load_n(&master_rate, __ATOMIC_ACQUIRE);
+
+    unlink(conf);
+    hf_path = conf;
+    hf_reload();
+    alsa_xrun_path = state;
+    alsa_xrun_reset_for_test();
+    __atomic_store_n(&master_rate, 48000u, __ATOMIC_RELEASE);
+
+    /* Healthy write leaves counters at zero. */
+    struct mock_pcm ok = {.state = 3, .first_rc = 256};
+    assert(alsa_writei_recover(&ok, "x", 256, mock_writei, mock_state, mock_prepare) == 256);
+    assert(__atomic_load_n(&alsa_xrun_count, __ATOMIC_RELAXED) == 0);
+    assert(__atomic_load_n(&alsa_ebadfd_count, __ATOMIC_RELAXED) == 0);
+
+    /* -EPIPE increments alsa_xrun_count without invoking get_state or do_prepare. */
+    struct mock_pcm ep = {.state = 4, .first_rc = -EPIPE};
+    assert(alsa_writei_recover(&ep, "x", 256, mock_writei, mock_state, mock_prepare) == -EPIPE);
+    assert(ep.write_calls == 1 && ep.prepare_calls == 0);
+    assert(__atomic_load_n(&alsa_xrun_count, __ATOMIC_RELAXED) == 1);
+
+    /* -EBADFD SETUP recovery whose retry also hits -EPIPE increments both counters. */
+    struct mock_pcm rec = {.state = 1, .first_rc = -EBADFD, .retry_rc = -EPIPE, .prepare_rc = 0};
+    alsa_recov_reset(&rec);
+    assert(alsa_writei_recover(&rec, "x", 256, mock_writei, mock_state, mock_prepare) == -EPIPE);
+    assert(rec.prepare_calls == 1 && rec.write_calls == 2);
+    assert(__atomic_load_n(&alsa_ebadfd_count, __ATOMIC_RELAXED) == 1);
+    assert(__atomic_load_n(&alsa_xrun_count, __ATOMIC_RELAXED) == 2);
+
+    xrun_publish_once();
+    assert(access(tmp, F_OK) != 0);
+    char text[512];
+    read_xrun_state(state, text, sizeof text);
+    char want_prefix[128];
+    snprintf(want_prefix, sizeof want_prefix, "pid=%d\nxruns=2\nebadfd_recoveries=1\n", (int)getpid());
+    assert(strncmp(text, want_prefix, strlen(want_prefix)) == 0);
+    assert(strstr(text, "\nlast_xrun_at=0\n") == NULL);
+    assert(strstr(text, "\nrate=48000\n") != NULL);
+
+    /* Unchanged state does not rewrite the file on idle polls. */
+    assert(unlink(state) == 0);
+    xrun_publish_once();
+    assert(access(state, F_OK) != 0);
+
+    /* Another -EPIPE updates both counters and publishes atomically again. */
+    struct mock_pcm ep2 = {.state = 4, .first_rc = -EPIPE};
+    assert(alsa_writei_recover(&ep2, "x", 256, mock_writei, mock_state, mock_prepare) == -EPIPE);
+    xrun_publish_once();
+    read_xrun_state(state, text, sizeof text);
+    assert(strstr(text, "\nxruns=3\nebadfd_recoveries=1\n") != NULL);
+    assert(unlink(state) == 0);
+
+    /* With dsp-guards disabled, snd_pcm_writei passes through and xrun_publish_once skips writing. */
+    FILE *cf = fopen(conf, "w");
+    assert(cf != NULL);
+    fputs("dsp-guards\n", cf);
+    fclose(cf);
+    hf_reload();
+    alsa_xrun_reset_for_test();
+    xrun_publish_once();
+    assert(access(state, F_OK) != 0);
+
+    unlink(conf);
+    unlink(state);
+    rmdir(dir);
+    hf_path = old_hf_path;
+    hf_reload();
+    alsa_xrun_path = old_xrun_path;
+    alsa_xrun_reset_for_test();
+    __atomic_store_n(&master_rate, old_rate, __ATOMIC_RELEASE);
+    puts("S13 ALSA xrun counter and off-RT state publish: PASS");
+}
+
 int main(void) {
     test_master_sanitizes_with_limiter_off();
     test_master_sanitizes_before_echo_and_hifi();
     test_alsa_ebadfd_recovery();
+    test_alsa_xrun_counter_and_publish();
     puts("test_s13_audio_guards: all passed");
     return 0;
 }

@@ -32,13 +32,20 @@ func TestMain(m *testing.M) {
 	fourDeckRolePath = at("run", "enginex-assignments", "role")
 	samplerDataDir = at("data", "enginex", "samples")
 	rbxAnalysisDir = at("run", "enginex-rbx-analysis-v3")
+	audioXrunsStatePath = at("run", "enginex", "audio-xruns")
+	procAsoundDir = at("proc", "asound-absent")
 	// The update keeps updateReserve free for Engine; the tests run on whatever disk the host has.
 	freeBytes = func(string) (int64, bool) { return 1 << 40, true }
 	role := fourDeckRolePath
+	xrunState, asound := audioXrunsStatePath, procAsoundDir
 	code := m.Run()
 	if code == 0 && fourDeckRolePath != role {
 		// A test that sets the path must put the old value back, not the deck's real path.
 		fmt.Fprintln(os.Stderr, "a test left fourDeckRolePath at", fourDeckRolePath)
+		code = 1
+	}
+	if code == 0 && (audioXrunsStatePath != xrunState || procAsoundDir != asound) {
+		fmt.Fprintln(os.Stderr, "a test left audioXrunsStatePath or procAsoundDir modified")
 		code = 1
 	}
 	os.RemoveAll(dir)

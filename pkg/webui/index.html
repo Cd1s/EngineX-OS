@@ -178,6 +178,7 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <div class="setting"><div class="txt"><b data-i18n="tHttps"></b><span class="sub" data-i18n="sHttps"></span></div><label class="sw"><input type="checkbox" data-toggle="consoleHttps"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tSdHighSpeed"></b><span class="sub" data-i18n="sSdHighSpeed"></span></div><label class="sw"><input type="checkbox" data-toggle="sdHighSpeed"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="verboseLog"></b><span class="sub" data-i18n="verboseLogSub"></span></div><label class="sw"><input type="checkbox" data-toggle="verboseLog"><span></span></label><a class="btn" href="/api/logs" download="enginex-logs.txt" data-i18n="downloadLogs"></a></div>
+  <div class="setting"><div class="txt"><b data-i18n="audioXruns"></b><span class="sub" data-i18n="audioXrunsSub"></span><span class="sub" id="audioXrunsVal"></span></div><button class="btn" id="refreshXruns" type="button" data-i18n="refreshXruns"></button></div>
   <div id="bootRetryActions" hidden><button class="btn" id="bootRetry" data-i18n="bootRetry"></button> <a class="btn" href="/api/boot-report" download data-i18n="bootReport"></a></div>
  </section>
 </div>
@@ -256,6 +257,12 @@ tlText:['Download text','下载文本','下載文字','Descargar texto'],
 verboseLog:['Verbose logging','详细日志','詳細日誌','Registro detallado'],
 verboseLogSub:['Off by default. Engine will restart; playback will stop.','默认关闭。Engine 会重启，播放会中断。','預設關閉。Engine 會重新啟動，播放會中斷。','Desactivado por defecto. Engine se reiniciará; la reproducción se detendrá.'],
 downloadLogs:['Download logs','下载日志','下載日誌','Descargar registros'],
+audioXruns:['Audio underruns (xruns)','音频欠载（xrun）','音訊欠載（xrun）','Subdesbordamientos de audio (xruns)'],
+audioXrunsSub:['ALSA playback xrun counter (0 when smooth)','ALSA 播放欠载计数（流畅时为 0）','ALSA 播放欠載計數（流暢時為 0）','Contador de subdesbordamientos ALSA en reproducción (0 si va fluido)'],
+refreshXruns:['Refresh','刷新','重新整理','Actualizar'],
+xrunSummary:['{0} xruns · {1} recoveries · {2} Hz','{0} 次欠载 · {1} 次恢复 · {2} Hz','{0} 次欠載 · {1} 次復原 · {2} Hz','{0} xruns · {1} recuperaciones · {2} Hz'],
+xrunActive:['hook active','钩子已启用','鉤子已啟用','hook activo'],
+xrunInactive:['hook inactive','钩子未启用','鉤子未啟用','hook inactivo'],
 queueIdle:['Background queue','后台工作队列','背景工作佇列','Cola en segundo plano'],
 navAria:['Sections','页面分区','頁面分區','Secciones'],
 navMusic:['Music','音乐','音樂','Música'],
@@ -542,7 +549,7 @@ function applyLang(){document.documentElement.lang={en:'en','zh-Hans':'zh-CN','z
  for(const e of document.querySelectorAll('[data-i18n-aria]'))e.setAttribute('aria-label',t(e.dataset.i18nAria));
  for(const e of document.querySelectorAll('[data-i18n-alt]'))e.alt=t(e.dataset.i18nAlt);
  for(const b of document.querySelectorAll('[data-lang]'))b.classList.toggle('on',b.dataset.lang===lang)}
-function setLang(l,save,skipFetch){if(!LANGS.includes(l))return;lang=l;if(save)localStorage.setItem('enginex-console-lang',l);applyLang();if(lastUI)showUI(lastUI);renderSessions();renderDrives();renderTracklists();if(redrawList)redrawList();if(lastMods)renderMods(lastMods);if(lastJobs)renderJobs(lastJobs,true);if(!skipFetch)action(async()=>{await showRelay();await showTunnel().catch(()=>{});await showSpotify();await showAppleMusic();await showBpm();await showNAS();await showBroadcast();await showTailscale().catch(()=>{});await showSSH().catch(()=>{});await showHF().catch(()=>{});await showGen2().catch(()=>{})})}
+function setLang(l,save,skipFetch){if(!LANGS.includes(l))return;lang=l;if(save)localStorage.setItem('enginex-console-lang',l);applyLang();if(lastUI)showUI(lastUI);renderSessions();renderDrives();renderTracklists();if(redrawList)redrawList();if(lastMods)renderMods(lastMods);if(lastJobs)renderJobs(lastJobs,true);if(lastXruns)renderXruns(lastXruns);if(!skipFetch)action(async()=>{await showRelay();await showTunnel().catch(()=>{});await showSpotify();await showAppleMusic();await showBpm();await showNAS();await showBroadcast();await showTailscale().catch(()=>{});await showSSH().catch(()=>{});await showHF().catch(()=>{});await showGen2().catch(()=>{})})}
 for(const b of document.querySelectorAll('[data-lang]'))b.onclick=()=>setLang(b.dataset.lang,true);
 async function showNAS(){const v=await api('nas');$('nasProtocol').value=v.protocol||'webdav';const u=v.url?new URL(v.url):null;$('nasHost').value=u?u.protocol+'//'+u.hostname:'';$('nasPort').value=u?.port||'';$('nasPath').value=u?decodeURIComponent(u.pathname):'';$('nasUser').value=v.username||'';$('nasPassword').value='';$('nasPassword').placeholder=t('nasPassword')+((v.hasPassword||v.hasToken)?' ●●●':'');$('nasState').textContent=t(v.enabled?'nasSaved':'nasOff')}
 async function saveNAS(){const protocol=$('nasProtocol').value,host=$('nasHost').value.trim(),u=new URL(host.includes('://')?host:(protocol==='smb'?'smb://':'http://')+host);u.port=$('nasPort').value;u.pathname=$('nasPath').value.trim();const b={protocol,url:u.href,username:$('nasUser').value.trim(),enabled:true};if($('nasPassword').value)b[protocol==='plex'?'token':'password']=$('nasPassword').value;try{await post('nas',b)}finally{$('nasPassword').value=''}await showNAS()}
@@ -760,6 +767,10 @@ async function modUpload(f){if(!f)return;if(!/\.(tar\.gz|tgz)$/i.test(f.name)){n
 $('modFile').onchange=e=>{const f=e.target.files[0];e.target.value='';action(()=>modUpload(f))};
 $('modDrop').ondragover=e=>{e.preventDefault();$('modDrop').style.borderColor='var(--accent)'};$('modDrop').ondragleave=()=>{$('modDrop').style.borderColor=''};
 $('modDrop').ondrop=e=>{e.preventDefault();$('modDrop').style.borderColor='';const f=e.dataTransfer.files[0];action(()=>modUpload(f))};
+let lastXruns=null;
+function renderXruns(v){lastXruns=v;const el=$('audioXrunsVal');if(!el||!v)return;const pcm=(v.pcm||[]).map(p=>p.card+'/'+p.device+'/'+p.substream+':'+p.state).join(', ');el.textContent=t('xrunSummary',v.xruns||0,v.ebadfdRecoveries||0,v.rateHz||0)+' · '+t(v.hookActive?'xrunActive':'xrunInactive')+(pcm?' · '+pcm:'')}
+async function showXruns(){renderXruns(await api('audio-xruns'))}
+$('refreshXruns').onclick=()=>action(showXruns);
 applyLang();renderSessions();renderDrives();renderTracklists();
-action(async()=>{const v=await api('ui');if(!localStorage.getItem('enginex-console-lang')&&LANGS.includes(v.language))setLang(v.language,false,true);showUI(v);await showDrives();await showRelay();await showTunnel().catch(()=>{});await showSpotify();await showAppleMusic();await showBt().catch(()=>{});await showBpm();await showNAS();await showBroadcast();await showTailscale().catch(()=>{});await showSSH().catch(()=>{});await showHF().catch(()=>{});await showGen2().catch(()=>{});await showMods().catch(()=>{});await refreshSessions();await jobs()});setInterval(()=>{jobs().catch(()=>{})},2000);
+action(async()=>{const v=await api('ui');if(!localStorage.getItem('enginex-console-lang')&&LANGS.includes(v.language))setLang(v.language,false,true);showUI(v);await showDrives();await showRelay();await showTunnel().catch(()=>{});await showSpotify();await showAppleMusic();await showBt().catch(()=>{});await showBpm();await showNAS();await showBroadcast();await showTailscale().catch(()=>{});await showSSH().catch(()=>{});await showHF().catch(()=>{});await showGen2().catch(()=>{});await showMods().catch(()=>{});await refreshSessions();await showXruns().catch(()=>{});await jobs()});setInterval(()=>{jobs().catch(()=>{})},2000);
 </script></html>
