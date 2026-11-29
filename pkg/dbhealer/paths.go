@@ -1696,8 +1696,9 @@ func runTrackPathSweep(
 		}
 		// Keep a fast-repair mount well under db.go's 1 s base-heal deferral
 		// threshold when only clean rows remain after a small batch of fixes,
-		// while measuring cleanPathProbeCap strictly across clean-row scanning
-		// rather than active missing-track resolution or link-walk checks (#336 S18).
+		// while excluding only active candidate ownership/link-walk checks (not
+		// missing rows that have no on-disk candidate) from cleanPathProbeCap
+		// (#336 S18).
 		return cleanElapsed-lastRepairSweepElapsed >= cleanPathProbeCap && now.Sub(start) >= 750*time.Millisecond
 	}
 
@@ -1807,7 +1808,6 @@ func runTrackPathSweep(
 					lastSafeID = sr.id
 					lastQueryID = sr.id
 				} else {
-					activeCheckDur += time.Since(checkStart)
 					resumeOwner = nil
 				}
 			} else {
@@ -1989,7 +1989,6 @@ func runTrackPathSweep(
 				return -1, lastSafeID, nil, false, ferr
 			}
 			if !ok {
-				activeCheckDur += time.Since(checkStart)
 				if len(batch) == 0 {
 					lastSafeID = sr.id
 				}
