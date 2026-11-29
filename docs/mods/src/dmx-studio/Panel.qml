@@ -88,7 +88,7 @@ Rectangle {
         TabBar {
             id: tabs; Layout.fillWidth: true
             TabButton { text: "MaestroDMX" }
-            TabButton { text: "Fixtures & output" }
+            TabButton { text: "Fixtures && output" }
             TabButton { text: "BPM / EFX / smoke" }
             TabButton { text: "2D stage" }
             TabButton { text: "512-channel monitor" }

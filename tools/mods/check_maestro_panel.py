@@ -119,6 +119,8 @@ def check_panel(tmp):
             assert js("root.state.maestro.config.leadMs === 300")
             assert js("maestroPane.energyRange(maestroPane.showInfo('Amber')) === '30' && maestroPane.energyRange(maestroPane.showInfo('Peak Time')) === '45'")
             assert js("maestroPane.playing.energy === 30")
+            assert js("maestroPane.beatsLeft >= 1 && maestroPane.beatsLeft <= 16")
+            assert js("maestroPane.energyColor(0).b > maestroPane.energyColor(0).r && maestroPane.energyColor(100).r > maestroPane.energyColor(100).b")
             for index, screen in enumerate(("showregie", "deckmix", "tags")):
                 js("maestroPane.screen = %d" % index)
                 app.processEvents()
@@ -127,6 +129,12 @@ def check_panel(tmp):
                     app.processEvents()
                     time.sleep(.02)
                 assert view.grabWindow().save("maestro-" + screen + ".png")
+            js("maestroPane.openSettings()")
+            for unused in range(6):
+                app.processEvents()
+                time.sleep(.02)
+            assert view.grabWindow().save("maestro-uitgang.png")
+            js("maestroPane.settingUp = false")
             js("maestroPane.command({action:'maestroStop'})")
             wait_for("!root.state.maestro.armed")
     finally:
