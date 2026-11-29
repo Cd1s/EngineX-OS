@@ -543,14 +543,14 @@ Rectangle {
                         RowLayout {
                             anchors.fill: parent; anchors.leftMargin: 14; anchors.rightMargin: 10; spacing: 8
                             ColumnLayout {
-                                spacing: 0; Layout.fillWidth: true
+                                spacing: 0; Layout.fillWidth: true; Layout.preferredWidth: 1
                                 Label { text: "Alles"; color: "white"; font.pixelSize: 18; font.bold: true }
                                 Label { text: "Globale helderheid via OSC, ook de laser"; color: desk.soft; font.pixelSize: 12 }
                             }
                             Button { text: "−"; font.pixelSize: 22; implicitWidth: 64; implicitHeight: 48; enabled: desk.available && !!desk.cfg.host; onClicked: desk.globalSet((desk.dim.global || 100) - 10) }
                             Label { text: (desk.dim.global || 100) + " %"; color: (desk.dim.global || 100) < 100 ? desk.warn : "white"; font.pixelSize: 26; font.bold: true; horizontalAlignment: Text.AlignHCenter; Layout.preferredWidth: 90 }
                             Button { text: "+"; font.pixelSize: 22; implicitWidth: 64; implicitHeight: 48; enabled: desk.available && !!desk.cfg.host; onClicked: desk.globalSet((desk.dim.global || 100) + 10) }
-                            Button { text: "100 %"; implicitHeight: 48; enabled: desk.available && !!desk.cfg.host; onClicked: desk.globalSet(100) }
+                            Button { text: "100 %"; implicitWidth: 96; implicitHeight: 48; enabled: desk.available && !!desk.cfg.host; onClicked: desk.globalSet(100) }
                         }
                     }
                     Repeater {
@@ -561,7 +561,7 @@ Rectangle {
                             RowLayout {
                                 anchors.fill: parent; anchors.leftMargin: 14; anchors.rightMargin: 10; spacing: 8
                                 ColumnLayout {
-                                    spacing: 2; Layout.fillWidth: true
+                                    spacing: 2; Layout.fillWidth: true; Layout.preferredWidth: 1
                                     Label { text: "Zone " + modelData.zone + " · " + modelData.name; color: "white"; font.pixelSize: 18; font.bold: true }
                                     Label {
                                         color: desk.soft; font.pixelSize: 12
@@ -569,14 +569,14 @@ Rectangle {
                                                        : "Geen helderheidskanaal: gebruik Alles"
                                     }
                                     Rectangle {
-                                        visible: dimmable; Layout.preferredWidth: 220; implicitHeight: 6; radius: 3; color: "#2a3127"
+                                        visible: dimmable; Layout.preferredWidth: 220; Layout.maximumWidth: 220; Layout.fillWidth: true; implicitHeight: 6; radius: 3; color: "#2a3127"
                                         Rectangle { width: parent.width * Math.min(100, modelData.percent) / 100; height: parent.height; radius: 3; color: modelData.percent < 100 ? desk.warn : desk.accent }
                                     }
                                 }
                                 Button { visible: dimmable; text: "−"; font.pixelSize: 22; implicitWidth: 64; implicitHeight: 48; enabled: desk.available; onClicked: desk.dimSet(modelData.zone, modelData.percent - 10) }
                                 Label { visible: dimmable; text: modelData.percent + " %"; color: modelData.percent < 100 ? desk.warn : "white"; font.pixelSize: 26; font.bold: true; horizontalAlignment: Text.AlignHCenter; Layout.preferredWidth: 90 }
                                 Button { visible: dimmable; text: "+"; font.pixelSize: 22; implicitWidth: 64; implicitHeight: 48; enabled: desk.available; onClicked: desk.dimSet(modelData.zone, modelData.percent + 10) }
-                                Button { visible: dimmable; text: "100 %"; implicitHeight: 48; enabled: desk.available; onClicked: desk.dimSet(modelData.zone, 100) }
+                                Button { visible: dimmable; text: "100 %"; implicitWidth: 96; implicitHeight: 48; enabled: desk.available; onClicked: desk.dimSet(modelData.zone, 100) }
                             }
                         }
                     }
