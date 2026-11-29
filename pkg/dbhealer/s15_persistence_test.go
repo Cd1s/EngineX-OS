@@ -139,24 +139,71 @@ func demoteAllPlaylists(t *testing.T, dbPath string) {
 }
 
 func TestS15AutomaticMountPreservesAmbiguousAllZeroLibrary(t *testing.T) {
-	dbPath, mount := seedStrippedDesktop500Library(t)
-	before, err := os.ReadFile(dbPath)
-	if err != nil {
-		t.Fatal(err)
+	wantFlags := map[int64][2]int{
+		1: {0, 0}, 2: {0, 0}, 3: {0, 0}, 4: {0, 0},
+		5: {0, 0}, 6: {0, 0}, 7: {0, 0}, 8: {0, 0},
 	}
 
+	// Sub-case 1: S3+S15 combined on seedStrippedDesktop500Library (which seeds
+	// two orphan PlaylistEntity rows id=5,6 with listId=NULL and listId=9999).
+	// S3 removes those two orphan rows on the first mount while S15 preserves all
+	// 0/0 playlists; a second automatic pass is byte-identical.
+	dbPath, mount := seedStrippedDesktop500Library(t)
 	r, err := HealMountDataOnly(mount, 0)
 	if err != nil {
 		t.Fatalf("HealMountDataOnly failed: %v", err)
 	}
-	if !r.Healthy || r.PlaylistsPersisted != 0 {
-		t.Fatalf("expected Healthy=true PlaylistsPersisted=0, got %+v", r)
+	if !r.Healthy || r.PlaylistsPersisted != 0 || r.PlaylistEntityOrphans != 2 {
+		t.Fatalf("expected Healthy=true PlaylistsPersisted=0 PlaylistEntityOrphans=2, got %+v", r)
 	}
-	assertPlaylistFlags(t, dbPath, map[int64][2]int{
-		1: {0, 0}, 2: {0, 0}, 3: {0, 0}, 4: {0, 0},
-		5: {0, 0}, 6: {0, 0}, 7: {0, 0}, 8: {0, 0},
-	}, 0)
-	after, err := os.ReadFile(dbPath)
+	assertPlaylistFlags(t, dbPath, wantFlags, 0)
+
+	afterFirst, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := HealMountDataOnly(mount, 0)
+	if err != nil {
+		t.Fatalf("second HealMountDataOnly failed: %v", err)
+	}
+	if !r2.Healthy || r2.PlaylistsPersisted != 0 || r2.PlaylistEntityOrphans != 0 {
+		t.Fatalf("expected Healthy=true PlaylistsPersisted=0 PlaylistEntityOrphans=0, got %+v", r2)
+	}
+	afterSecond, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(afterFirst, afterSecond) {
+		t.Fatalf("second automatic HealMountDataOnly modified ambiguous all-0/0 m.db")
+	}
+
+	// Sub-case 2: clean ambiguous all-0/0 library without S3 orphan rows must
+	// remain byte-identical on the very first automatic HealMountDataOnly pass.
+	cleanDBPath, cleanMount := seedStrippedDesktop500Library(t)
+	cleanDB, err := Open(cleanDBPath, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cleanDB.Exec(`DELETE FROM PlaylistEntity WHERE id IN (5, 6)`); err != nil {
+		cleanDB.Close()
+		t.Fatal(err)
+	}
+	if err := cleanDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(cleanDBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rClean, err := HealMountDataOnly(cleanMount, 0)
+	if err != nil {
+		t.Fatalf("clean HealMountDataOnly failed: %v", err)
+	}
+	if !rClean.Healthy || rClean.PlaylistsPersisted != 0 || rClean.PlaylistEntityOrphans != 0 {
+		t.Fatalf("expected clean Healthy=true PlaylistsPersisted=0 PlaylistEntityOrphans=0, got %+v", rClean)
+	}
+	assertPlaylistFlags(t, cleanDBPath, wantFlags, 0)
+	after, err := os.ReadFile(cleanDBPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,14 +212,14 @@ func TestS15AutomaticMountPreservesAmbiguousAllZeroLibrary(t *testing.T) {
 	}
 
 	// Default full HealMount must also never auto-promote an ambiguous all-0/0 library.
-	rFull, err := HealMount(mount, 0)
+	rFull, err := HealMount(cleanMount, 0)
 	if err != nil {
 		t.Fatalf("HealMount failed: %v", err)
 	}
 	if !rFull.Healthy || rFull.PlaylistsPersisted != 0 {
 		t.Fatalf("expected full HealMount PlaylistsPersisted=0, got %+v", rFull)
 	}
-	assertPlaylistFlags(t, dbPath, map[int64][2]int{
+	assertPlaylistFlags(t, cleanDBPath, map[int64][2]int{
 		1: {0, 0}, 2: {0, 0}, 3: {0, 0}, 4: {0, 0},
 	}, 0)
 }
