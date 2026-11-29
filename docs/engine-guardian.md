@@ -143,7 +143,10 @@ runs `--watch`, so the flag stays accepted.
   snapshotted, also when its snapshot could not be read in the time that was
   left; the next mount restores it first. Before the snapshot step takes a
   matching header for the library it already has, it compares the row counts
-  the snapshot recorded with the live ones. The
+  the snapshot recorded with the live ones. A replacement that shares the
+  header and all three row counts is still taken for the library the snapshot
+  has and is snapshotted only once it is next written; it cannot be a
+  collapse, which the counts define. The
   JSON carries `"deferred": true` and `"library_check": "<why it was not
   compared>"` for such a mount, with exit code 0 and `"healthy": true` as
   before; a ready mount has neither key. Intact
