@@ -43,6 +43,9 @@ var (
 	statfsFreeBytesFn    = statfsFreeBytes
 	snapshotNowFn        = func() time.Time { return time.Now().UTC() }
 	syncDirFn            = syncDir
+	// statTrackAudioFn looks up the audio file of a track. A variable so a test can make
+	// the lookup fail.
+	statTrackAudioFn = os.Stat
 )
 
 type dbSnapshotMeta struct {
@@ -1216,7 +1219,7 @@ func missingTracksRemainingRatio(ctx context.Context, mount, snapPath string, cu
 			continue
 		}
 		sampled++
-		if st, err := os.Stat(full); err == nil && st.Mode().IsRegular() {
+		if st, err := statTrackAudioFn(full); err == nil && st.Mode().IsRegular() {
 			onDisk++
 		}
 	}
