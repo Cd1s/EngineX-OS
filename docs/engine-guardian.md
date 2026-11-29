@@ -23,6 +23,28 @@ Commands emit a JSON array and return nonzero for a failed library.
 Without `--heal-mount`, `--status` discovers libraries at most two levels under
 `--mount-root` and never walks audio directories.
 
+Every heal (`--heal-mount` without `--status`, with or without `--data-only`)
+also writes exactly one line to stderr, whether it changed anything or not:
+
+```text
+engine-guardian: heal "/media/USB": ok in 1.84s of 17s (data-only); queued-edits: applied=0 (3ms); reserve: fixed=0; paths: normalized=0 remaining=0 dropbox=0 dropbox-remaining=0 (12ms); library: playlists=0 entities=0 waveforms=0 loops=0 artwork-resized=0 reanalysis-pending=0 (640ms); artwork: reconciled=0 resized=0 orphans=0 (20ms); overviews: migrated=0 (1ms); history: cleaned=0 compacted=false pruned=false playlists=0 entities=0 waveforms=0 loops=0 artwork-resized=0 artwork-reconciled=0 (210ms); mp3-grids: corrected=0 unchanged=0 skipped=0 (5ms); deferred: none; changed=0; warnings=0
+```
+
+It names each step in the order it runs (queued Web Console edits, page
+reserve, track paths, the `m.db` repairs with the playlists, artwork, RGB
+overviews, the `hm.db` cleanup and repairs, the MP3 grid fix), with what the
+step changed and how long it took. A step that did not run says why
+(`not run (...)`), `deferred:` lists what a later mount still has to do and
+why, and a failed heal says `failed (<error>)` in place of `ok`. The JSON
+report is unchanged. On a deck the mount hook runs the heal as a child of
+`edisksd`, before the volume becomes visible, so the line is in that unit's
+journal: `journalctl -u edisksd -g "engine-guardian: heal"` (the journal is
+kept in memory and starts empty after a reboot). No line means no heal ran:
+the hook runs `rb-bridge` in its place on a volume with a rekordbox export,
+skips a library it has marked as too large to heal inside the mount budget
+(`edisksd-hook: Engine library too large to heal at mount, skipped on ...`),
+and does not start a heal with less than one second of the budget left.
+
 `--watch` is retired and exits at once. Healing a library while Engine has it
 open races Engine's own writes; the edisksd mount hook repairs each volume
 before Engine attaches. The unit in the player's read-only base `/etc` still
