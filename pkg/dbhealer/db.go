@@ -36,7 +36,7 @@ type Report struct {
 	PlaylistEntityDuplicates int       `json:"playlist_entity_duplicates,omitempty"`
 	PlaylistEntityOrphans    int       `json:"playlist_entity_orphans,omitempty"`
 	Playlists                int       `json:"playlists_relinked"`
-	PlaylistsPersisted   int       `json:"playlists_persisted,omitempty"`
+	PlaylistsPersisted       int       `json:"playlists_persisted,omitempty"`
 	Waveforms                int       `json:"waveforms_replaced"`
 	Loops                    int       `json:"loops_aligned"`
 	Artwork                  int       `json:"artwork_resized"`
