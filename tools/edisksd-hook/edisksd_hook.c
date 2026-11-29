@@ -1185,7 +1185,7 @@ struct hfs_ctx_state {
     struct libmnt_context *ctx;
     char fstype[64];
     char opts[512];
-    int has_fstype,set_by_fstype,has_opts,lazy,has_lazy,disable_helpers,has_disable_helpers;
+    int has_fstype,set_by_fstype,has_opts,lazy,has_lazy,asked_lazy,disable_helpers,has_disable_helpers;
 };
 static pthread_mutex_t ctx_lock=PTHREAD_MUTEX_INITIALIZER;
 static struct hfs_ctx_state ctx_states[64];
@@ -1204,6 +1204,17 @@ static int ctx_wants_lazy(struct libmnt_context *ctx) {
     pthread_mutex_lock(&ctx_lock);
     struct hfs_ctx_state *s=ctx_slot(ctx,0);
     int lazy=s&&s->has_lazy&&s->lazy;
+    pthread_mutex_unlock(&ctx_lock);
+    return lazy;
+}
+// What edisksd asked for: its removal path asks a lazy unmount, its Unmount (an Eject) never does.
+// A read-write HFS+ removal is made non-lazy (mnt_context_enable_lazy) and is still no Eject: taken
+// for one, it marked the stick ejected and stopped the remount helper, so no add followed and the
+// volume was gone until a re-plug (right deck, 2026-11-29).
+static int ctx_asked_lazy(struct libmnt_context *ctx) {
+    pthread_mutex_lock(&ctx_lock);
+    struct hfs_ctx_state *s=ctx_slot(ctx,0);
+    int lazy=s&&s->has_lazy&&s->asked_lazy;
     pthread_mutex_unlock(&ctx_lock);
     return lazy;
 }
@@ -1358,13 +1369,14 @@ int mnt_context_enable_lazy(struct libmnt_context *ctx,int enable) {
     int (*real)(struct libmnt_context *,int)=REAL_MNT_CONTEXT_ENABLE_LAZY();
     if(!real)return -ENOSYS;
     const char *target=mnt_context_get_target(ctx);
+    int asked=enable;
     if(enable&&target&&HFS_RW_MOUNTED(target)&&HFS_DEV_PRESENT(target,mnt_context_get_source(ctx))) {
         note("disabling lazy unmount (MNT_DETACH) for rw HFS+ volume",target,0);
         enable=0;
     }
     pthread_mutex_lock(&ctx_lock);
     struct hfs_ctx_state *s=ctx_slot(ctx,1);
-    if(s){s->has_lazy=1;s->lazy=enable;}
+    if(s){s->has_lazy=1;s->lazy=enable;s->asked_lazy=asked;}
     pthread_mutex_unlock(&ctx_lock);
     return real(ctx,enable);
 }
@@ -2656,6 +2668,60 @@ static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_con
     seeded_hint[0]=0;
     pthread_mutex_unlock(&view_lock);return rc;
 }
+// edisksd mounts a stick at /media/<label> and takes <label>1 when that folder is there (its
+// filesystem.c name loop). A pulled stick's folder stayed behind on the decks ("/media/KDATA
+// KF3281", "/media/enginex-hfs1", 2026-11-29). When edisksd's mkdir finds such a folder that is
+// no mount, holds nothing and is not one edisksd itself made for a mount still on its way, it is
+// removed and the stick gets its own name. A folder holding something is kept, and its first entry
+// is named in the journal. Which folders edisksd made is kept here by the monotonic clock: the wall
+// clock, which NTP steps after boot or a Wi-Fi reconnect, decides nothing (review Finding 5).
+#ifndef LEFTOVER_DIR_AGE_S
+#define LEFTOVER_DIR_AGE_S (HOOK_BUDGET_MS/1000+5)
+#endif
+#define FRESH_DIRS 16
+static struct { char path[PATH_MAX]; double at; } fresh_dirs[FRESH_DIRS];
+static unsigned fresh_next;
+static pthread_mutex_t fresh_lock=PTHREAD_MUTEX_INITIALIZER;
+static double mono_seconds(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return (double)t.tv_sec+t.tv_nsec/1e9; }
+static void note_fresh_dir(const char *path) {
+    pthread_mutex_lock(&fresh_lock);
+    unsigned i=fresh_next++%FRESH_DIRS;
+    snprintf(fresh_dirs[i].path,sizeof fresh_dirs[i].path,"%s",path);fresh_dirs[i].at=mono_seconds();
+    pthread_mutex_unlock(&fresh_lock);
+}
+static int fresh_dir(const char *path) {
+    int fresh=0;double now=mono_seconds();
+    pthread_mutex_lock(&fresh_lock);
+    for(unsigned i=0;i<FRESH_DIRS&&!fresh;i++)fresh=fresh_dirs[i].path[0]&&!strcmp(fresh_dirs[i].path,path)&&now-fresh_dirs[i].at<LEFTOVER_DIR_AGE_S;
+    pthread_mutex_unlock(&fresh_lock);
+    return fresh;
+}
+static int leftover_mount_dir(const char *path) {
+    struct stat st;
+    uint64_t id=mount_id(path),media=mount_id(MEDIA_ROOT);
+    // Its own mount ID tells a mount point, a bind mount from the same device too.
+    if(lstat(path,&st)||!S_ISDIR(st.st_mode)||!id||id!=media||fresh_dir(path))return 0;
+    DIR *d=opendir(path);if(!d)return 0;
+    struct dirent *e;char first[PATH_MAX]="";
+    while((e=readdir(d)))if(strcmp(e->d_name,".")&&strcmp(e->d_name,"..")){if(path_join(first,sizeof first,path,e->d_name))snprintf(first,sizeof first,"%s",path);break;}
+    closedir(d);
+    if(*first){note("a pulled stick's folder is not empty, so the stick takes another name:",first,0);return 0;}
+    return 1;
+}
+static void *real_mkdir_fn;
+int mkdir(const char *path,mode_t mode) {
+    int (*real)(const char *,mode_t)=(int (*)(const char *,mode_t))__atomic_load_n(&real_mkdir_fn,__ATOMIC_ACQUIRE);
+    if(!real){real=(int (*)(const char *,mode_t))dlsym(RTLD_NEXT,"mkdir");__atomic_store_n(&real_mkdir_fn,(void *)real,__ATOMIC_RELEASE);}
+    if(!real){errno=ENOSYS;return -1;}
+    int rc=real(path,mode);
+    if(rc==0){if(volume(path))note_fresh_dir(path);return rc;}
+    if(errno!=EEXIST||!volume(path))return rc;
+    if(leftover_mount_dir(path)&&!rmdir(path)){
+        note("removed the leftover folder of a pulled stick:",path,0);
+        rc=real(path,mode);if(rc==0)note_fresh_dir(path);return rc;
+    }
+    errno=EEXIST;return rc;
+}
 #ifndef REAL_MNT_CONTEXT_MOUNT
 #define REAL_MNT_CONTEXT_MOUNT() ((int (*)(struct libmnt_context *))dlsym(RTLD_NEXT,"mnt_context_mount"))
 #endif
@@ -2777,7 +2843,7 @@ static int unmount_dispatch_inner(struct libmnt_context *ctx,int (*real)(struct 
         if(safe_path(lib,1)&&errno==ELOOP)return -ELOOP;
     }
     stop_import(target);
-    int eager=!ctx_wants_lazy(ctx);
+    int eager=!ctx_asked_lazy(ctx);
     *pulled=!eager;
     if(eager){mark_eject(EJECTING,target);mark_eject(EJECTED,target);stop_remount(target);}
     // Only this target's own mount makes its view record, under view_lock. Without one it
