@@ -151,25 +151,27 @@ func restoreCopyFile(path string, snap copyFileSnapshot) error {
 		}
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".settings-copy-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if err = f.Chmod(snap.Mode); err == nil {
-		_, err = f.Write(snap.Bytes)
-	}
-	if err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), path)
+	return retryAfterReap(customDirFromStatePath(path), func() error {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return err
+		}
+		f, err := os.CreateTemp(filepath.Dir(path), ".settings-copy-*")
+		if err != nil {
+			return err
+		}
+		defer os.Remove(f.Name())
+		if err = f.Chmod(snap.Mode); err == nil {
+			_, err = f.Write(snap.Bytes)
+		}
+		if err == nil {
+			err = f.Sync()
+		}
+		if closeErr := f.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			return err
+		}
+		return os.Rename(f.Name(), path)
+	})
 }

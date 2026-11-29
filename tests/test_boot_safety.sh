@@ -223,3 +223,35 @@ while IFS= read -r call; do
     esac
 done < "$BOOT_TEST_RB_BRIDGE_LOG"
 echo 'PASS rb-bridge calls stayed inside the test root and stream-sync stayed unused'
+
+# #353: ENOSPC after begin_attempt wrote boot-token must still let boot-ready succeed via ENGINEX_GUARD_RUN_DIR,
+# while genuine hangs still reach safe-mode via ENGINEX_GUARD_RUN_DIR when /data refuses writes.
+fixture ready-rundir-fallback
+export ENGINEX_GUARD_RUN_DIR=$W/run-guard-ready
+sh "$GUARD" pre
+BOOT_TEST_MODE=hang launch
+has_file "$ENGINEX_UI_DIR/boot-token"
+token=$(cat "$ENGINEX_UI_DIR/boot-token")
+# Block writes to $ENGINEX_UI_DIR/{boot-ready,boot-stage} even when running as UID 0 root.
+rm -f "$ENGINEX_UI_DIR/boot-ready" "$ENGINEX_UI_DIR/boot-stage"
+mkdir -p "$ENGINEX_UI_DIR/boot-ready/full" "$ENGINEX_UI_DIR/boot-stage/full"
+sh "$GUARD" ready "$token"
+watch
+has_file "$ENGINEX_GUARD_RUN_DIR/boot-stage"
+grep -q '^ui-ready$' "$ENGINEX_GUARD_RUN_DIR/boot-stage" || fail 'run_ui ui-ready stage missing'
+sleep 2.5
+[ ! -e "$ENGINEX_UI_DIR/safe-mode" ] && [ ! -e "$ENGINEX_GUARD_RUN_DIR/safe-mode" ] || fail 'run_ui boot-ready still timed out'
+echo 'PASS run_ui boot-ready fallback keeps EngineX up when /data cannot write boot-ready'
+
+fixture hang-rundir-fallback
+export ENGINEX_GUARD_RUN_DIR=$W/run-guard-hang
+: > "$W/not-a-dir"
+export ENGINEX_UI_DIR=$W/not-a-dir/ui
+sh "$GUARD" pre
+BOOT_TEST_MODE=hang sh "$GUARD" service "$W/bin/engine" > "$W/hang-rundir.log" 2>&1 &
+pids+=("$!")
+has_file "$ENGINEX_GUARD_RUN_DIR/boot-token"
+watch
+has_file "$ENGINEX_GUARD_RUN_DIR/safe-mode"
+grep -q '^ui-ready-timeout$' "$ENGINEX_GUARD_RUN_DIR/boot-stage" || fail 'run_ui hang stage missing'
+echo 'PASS genuine hang still falls back via ENGINEX_GUARD_RUN_DIR when /data is unwritable'
