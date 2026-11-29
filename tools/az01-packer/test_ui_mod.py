@@ -8461,16 +8461,16 @@ class StemsHqHintAndInstallerTest(unittest.TestCase):
         online_prefix = "High-quality stems:"
         basic_hint = "For high-quality stems, that computer needs the htdemucs model."
         on_deck = "On-deck stems (basic quality): %1 only offers hpss, which is not used."
-        for lang in ("zh-Hans", "zh-Hant"):
+        for lang in ("zh-Hans", "zh-Hant", "es"):
             self.assertIn("%1", rows[on_deck][lang])
             self.assertIn("hpss", rows[on_deck][lang])
-        self.assertIn("htdemucs", rows[basic_hint]["zh-Hans"])
+            self.assertIn("htdemucs", rows[basic_hint][lang])
+            self.assertIn("EngineX Stems", rows[offline_en][lang])
         self.assertIn(offline_en, rows)
         self.assertIn(online_prefix, rows)
-        self.assertIn("EngineX Stems", rows[offline_en]["zh-Hans"])
-        self.assertIn("EngineX Stems", rows[offline_en]["zh-Hant"])
         self.assertEqual(rows[online_prefix]["zh-Hans"], "高音质分轨：")
         self.assertEqual(rows[online_prefix]["zh-Hant"], "高音質分軌：")
+        self.assertEqual(rows[online_prefix]["es"], "Stems de alta calidad:")
         self.assertIn('LibraryTabContent.qml"].append', SRC)
         self.assertIn("root.scLanStemsLine(root.scLanStemsInfo, root.scLang)", SRC)
         fn = re.search(r"function scLanStemsLine\([^)]*\)\s*\{[\s\S]*?\n\t\}", bp.SERVICES_MAIN).group(0)
@@ -8498,6 +8498,10 @@ scLang = 'zh-Hant';
 assert.equal(scLanStemsLine(null, scLang), rows[{json.dumps(offline_en)}]['zh-Hant']);
 assert.equal(scLanStemsLine({{online: true, hostname: 'studio-mac', backend: 'htdemucs'}}, scLang), '高音質分軌：studio-mac (htdemucs)');
 assert.equal(scLanStemsLine({{online: true, hostname: 'studio-mac', backend: 'hpss'}}, scLang), '本機分軌（基礎音質）：studio-mac 只提供 hpss，不會使用。如需高音質分軌，該電腦需要安裝 htdemucs 模型。');
+scLang = 'es';
+assert.equal(scLanStemsLine(null, scLang), rows[{json.dumps(offline_en)}]['es']);
+assert.equal(scLanStemsLine({{online: true, hostname: 'studio-mac', backend: 'htdemucs'}}, scLang), 'Stems de alta calidad: studio-mac (htdemucs)');
+assert.equal(scLanStemsLine({{online: true, endpoint: 'http://192.168.1.9:17890'}}, scLang), 'Stems en el deck (calidad básica): http://192.168.1.9:17890 solo ofrece hpss, que no se utiliza. Para stems de alta calidad, ese ordenador necesita el modelo htdemucs.');
 // #238 review: a relay that only offers hpss plus a home computer with the neural model.
 // The deck is told about the renderer the track goes to (pkg/webui
 // TestStemsStatusShowsTheRendererInUse): the computer, and only the relay when it is alone.
@@ -8507,6 +8511,7 @@ for (const [lang, used, notUsed] of [
     ['en', 'High-quality stems: studio-pc (htdemucs)', 'On-deck stems (basic quality): relay-box only offers hpss, which is not used. For high-quality stems, that computer needs the htdemucs model.'],
     ['zh-Hans', '高音质分轨：studio-pc (htdemucs)', '本机分轨（基础音质）：relay-box 只提供 hpss，不会使用。如需高音质分轨，该电脑需要安装 htdemucs 模型。'],
     ['zh-Hant', '高音質分軌：studio-pc (htdemucs)', '本機分軌（基礎音質）：relay-box 只提供 hpss，不會使用。如需高音質分軌，該電腦需要安裝 htdemucs 模型。'],
+    ['es', 'Stems de alta calidad: studio-pc (htdemucs)', 'Stems en el deck (calidad básica): relay-box solo ofrece hpss, que no se utiliza. Para stems de alta calidad, ese ordenador necesita el modelo htdemucs.'],
 ]) {{
     scLang = lang;
     assert.equal(scLanStemsLine(computer, lang), used);
@@ -8515,6 +8520,775 @@ for (const [lang, used, notUsed] of [
 """
         r = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_web_console_stems_status_matches_issue238_across_four_languages(self):
+        html = (REPO / "pkg/webui/index.html").read_text(encoding="utf-8")
+        t_match = re.search(r"const\s+T\s*=\s*\{", html)
+        self.assertIsNotNone(t_match, "missing translation table in pkg/webui/index.html")
+        t_start = t_match.start()
+        t_end_rel = html.find("\n};\n", t_start)
+        self.assertGreaterEqual(t_end_rel, 0, "unterminated translation table in pkg/webui/index.html")
+        t_table = html[t_start : t_end_rel + 4]
+        t_fn = re.search(r"(?m)^function t\(k,\.\.\.a\)\{[^\n]+", html).group(0)
+        relay_vars = re.search(r"(?m)^let relayTimer=[^\n]+", html)
+        self.assertIsNotNone(relay_vars, "pkg/webui/index.html must declare relayTimer/relayUrlDirty state")
+        stems_fn = re.search(r"(?m)^function stemsLine\([^\n]+", html)
+        self.assertIsNotNone(stems_fn, "pkg/webui/index.html must define stemsLine() for #238 Stems status")
+        show_relay = re.search(r"(?m)^async function showRelay\([^\n]+", html).group(0)
+        script = f"""
+const assert = require('assert');
+{t_table}
+const LANGS = ['en', 'zh-Hans', 'zh-Hant', 'es'];
+let lang = 'en';
+{t_fn}
+{relay_vars.group(0)}
+{stems_fn.group(0)}
+let lastUI = {{capabilities: {{remoteStems: true}}}};
+let relayResp = {{}};
+const els = {{relayUrl: {{value: ''}}, relayState: {{textContent: ''}}}};
+const $ = id => els[id];
+const document = {{activeElement: null}};
+const setVal = (id, x) => {{ els[id].value = x; }};
+async function api() {{ return relayResp; }}
+{show_relay}
+(async () => {{
+  for (const [l, hq, hpss, unavail, deck] of [
+    ['en', 'High-quality stems: studio-pc (htdemucs)', 'On-deck stems (basic quality): relay-box only offers hpss, which is not used (needs htdemucs)', 'On-deck stems (basic quality); studio-pc unavailable (use htdemucs on a LAN PC for high quality)', 'On-deck stems (basic quality); run EngineX Stems (htdemucs) on a LAN PC for high quality'],
+    ['zh-Hans', '高音质分轨：studio-pc（htdemucs）', '本机分轨（基础音质）：relay-box 只提供 hpss，不会使用（需 htdemucs）', '本机分轨（基础音质）；studio-pc 暂不可用（局域网电脑运行 htdemucs 可获高音质）', '本机分轨（基础音质）；如需高音质请在局域网电脑运行 EngineX Stems（htdemucs）'],
+    ['zh-Hant', '高音質分軌：studio-pc（htdemucs）', '本機分軌（基礎音質）：relay-box 只提供 hpss，不會使用（需 htdemucs）', '本機分軌（基礎音質）；studio-pc 暫不可用（區域網路電腦執行 htdemucs 可獲高音質）', '本機分軌（基礎音質）；如需高音質請在區域網路電腦執行 EngineX Stems（htdemucs）'],
+    ['es', 'Stems de alta calidad: studio-pc (htdemucs)', 'Stems en el deck (calidad básica): relay-box solo ofrece hpss, que no se utiliza (necesita htdemucs)', 'Stems en el deck (calidad básica); studio-pc no disponible (usa htdemucs en un PC de la red para alta calidad)', 'Stems en el deck (calidad básica); ejecuta EngineX Stems (htdemucs) en un PC de la red para alta calidad'],
+  ]) {{
+    lang = l;
+    lastUI = {{capabilities: {{remoteStems: true}}}};
+    relayResp = {{relayUrl: '', deemixPasswordSet: false, lanStems: {{online: true, hostname: 'studio-pc', backend: 'htdemucs'}}}};
+    await showRelay();
+    assert.equal(els.relayState.textContent, t('pwUnset') + ' · ' + hq);
+
+    relayResp = {{relayUrl: '', deemixPasswordSet: true, lanStems: {{online: true, hostname: 'relay-box', backend: 'hpss', relay: true}}}};
+    await showRelay();
+    assert.equal(els.relayState.textContent, t('pwSet') + ' · ' + hpss);
+
+    // #336 E3: a reachable busy relay (HTTP 200 ok:true, busy:true -> online:false) uses neutral "unavailable".
+    relayResp = {{relayUrl: '', deemixPasswordSet: false, lanStems: {{online: false, hostname: 'studio-pc', backend: 'htdemucs', relay: true}}}};
+    await showRelay();
+    assert.equal(els.relayState.textContent, t('pwUnset') + ' · ' + unavail);
+    assert.ok(!/offline|离线|離線|desconectado/i.test(els.relayState.textContent), l + ' called busy renderer offline');
+
+    relayResp = {{relayUrl: '', deemixPasswordSet: false, lanStems: null}};
+    await showRelay();
+    assert.equal(els.relayState.textContent, t('pwUnset') + ' · ' + deck);
+  }}
+  lang = 'en';
+  // Endpoint fallback when hostname is absent, unnamed backend treated as hpss, and $& preserved verbatim.
+  assert.equal(stemsLine({{online: true, endpoint: 'http://192.168.1.9:17890', backend: 'htdemucs'}}, true), 'High-quality stems: http://192.168.1.9:17890 (htdemucs)');
+  assert.equal(stemsLine({{online: true, endpoint: 'http://192.168.1.9:17890'}}, true), 'On-deck stems (basic quality): http://192.168.1.9:17890 only offers hpss, which is not used (needs htdemucs)');
+  assert.ok(stemsLine({{online: true, hostname: 'a$&b', backend: 'hpss'}}, true).includes('a$&b only offers hpss'));
+  // AZ04 units use stock neural Stems and omit EngineX basic-quality/LAN Stems status.
+  lastUI = {{capabilities: {{remoteStems: false}}}};
+  relayResp = {{relayUrl: '', deemixPasswordSet: false, lanStems: null}};
+  await showRelay();
+  assert.equal(els.relayState.textContent, t('pwUnset'));
+}})().catch(e => {{ console.error(e); process.exit(1); }});
+"""
+        r = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_web_console_relay_card_live_refresh_and_preserves_unsaved_edits(self):
+        html = (REPO / "pkg/webui/index.html").read_text(encoding="utf-8")
+        self.assertTrue('<details class="card" id="relayCard">' in html, "pkg/webui/index.html missing id=\"relayCard\"")
+        t_match = re.search(r"const\s+T\s*=\s*\{", html)
+        self.assertIsNotNone(t_match)
+        t_start = t_match.start()
+        t_end_rel = html.find("\n};\n", t_start)
+        self.assertGreaterEqual(t_end_rel, 0)
+        t_table = html[t_start : t_end_rel + 4]
+        t_fn = re.search(r"(?m)^function t\(k,\.\.\.a\)\{[^\n]+", html).group(0)
+        set_val = re.search(r"(?m)^const setVal=[^\n]+", html).group(0)
+        relay_vars = re.search(r"(?m)^let relayTimer=[^\n]+", html)
+        self.assertIsNotNone(relay_vars, "missing relayTimer/relayUrlDirty declarations")
+        stems_fn = re.search(r"(?m)^function stemsLine\([^\n]+", html).group(0)
+        show_relay = re.search(r"(?m)^async function showRelay\([^\n]+", html).group(0)
+        sync_poll = re.search(r"(?m)^function syncRelayPoll\(\)[^\n]+", html)
+        self.assertIsNotNone(sync_poll, "missing syncRelayPoll() for Relay card toggle/polling")
+        save_relay = re.search(r"(?m)^async function saveRelay\(\)[^\n]+", html).group(0)
+        url_oninput = re.search(r"(?m)^\$\('relayUrl'\)\.oninput=[^\n]+", html)
+        pw_oninput = re.search(r"(?m)^\$\('relayPassword'\)\.oninput=[^\n]+", html)
+        self.assertIsNotNone(url_oninput, "missing relayUrl oninput edit tracker")
+        self.assertIsNotNone(pw_oninput, "missing relayPassword oninput edit tracker")
+        self.assertIn("$('relayCard').ontoggle=syncRelayPoll;", html)
+        script = f"""
+const assert = require('assert');
+{t_table}
+const LANGS = ['en', 'zh-Hans', 'zh-Hant', 'es'];
+let lang = 'en';
+{t_fn}
+const els = {{
+  relayCard: {{open: false, ontoggle: null}},
+  relayUrl: {{value: '', oninput: null}},
+  relayPassword: {{value: '', oninput: null}},
+  relayState: {{textContent: ''}},
+}};
+const $ = id => els[id];
+const document = {{activeElement: null, hidden: false}};
+let lastUI = {{capabilities: {{remoteStems: true}}}};
+let timers = [], nextTimerId = 1;
+function setInterval(fn, ms) {{
+  const id = nextTimerId++;
+  timers.push({{id, fn, ms}});
+  return id;
+}}
+function clearInterval(id) {{
+  timers = timers.filter(t => t.id !== id);
+}}
+let relayResp = {{relayUrl: 'https://saved.example', deemixPasswordSet: false, lanStems: null}};
+let apiCalls = [];
+let pendingResolvers = [];
+async function api(path, opts) {{
+  apiCalls.push({{path, method: (opts && opts.method) || 'GET', body: opts && opts.body}});
+  if (opts && opts.method === 'POST') {{
+    const body = JSON.parse(opts.body);
+    relayResp = {{...relayResp, relayUrl: body.relayUrl, deemixPasswordSet: !!body.deemixPassword || relayResp.deemixPasswordSet}};
+    return relayResp;
+  }}
+  if (relayResp && relayResp._defer) {{
+    return new Promise(res => pendingResolvers.push(res));
+  }}
+  return relayResp;
+}}
+{set_val}
+{relay_vars.group(0)}
+{stems_fn}
+{show_relay}
+{sync_poll.group(0)}
+{url_oninput.group(0)}
+{pw_oninput.group(0)}
+els.relayCard.ontoggle = syncRelayPoll;
+{save_relay}
+(async () => {{
+  // 1. Cold start with closed card: 1 startup read, 0 background poll timers.
+  await showRelay();
+  assert.equal(apiCalls.length, 1);
+  assert.equal(timers.length, 0);
+  assert.ok(els.relayState.textContent.includes('basic quality'));
+  assert.equal(els.relayUrl.value, 'https://saved.example');
+
+  // 2. Worker comes up after cold start; opening Relay card fetches immediately & starts bounded poll.
+  relayResp = {{relayUrl: 'https://saved.example', deemixPasswordSet: false, lanStems: {{online: true, hostname: 'B', backend: 'htdemucs'}}}};
+  els.relayCard.open = true;
+  els.relayCard.ontoggle();
+  await new Promise(r => setImmediate(r));
+  assert.equal(apiCalls.length, 2);
+  assert.equal(timers.length, 1);
+  assert.ok(timers[0].ms >= 5000 && timers[0].ms <= 10000);
+  assert.ok(els.relayState.textContent.includes('High-quality stems: B (htdemucs)'));
+
+  // 3. User edits URL + password and blurs URL; bounded poll updates status (busy -> unavailable) without clobbering edits.
+  els.relayUrl.value = 'https://unsaved-draft.example';
+  els.relayUrl.oninput();
+  els.relayPassword.value = 'unsaved-secret';
+  document.activeElement = els.relayPassword;
+  relayResp = {{relayUrl: 'https://saved.example', deemixPasswordSet: true, lanStems: {{online: false, hostname: 'B', backend: 'htdemucs', relay: true}}}};
+  timers[0].fn();
+  await new Promise(r => setImmediate(r));
+  assert.equal(apiCalls.length, 3);
+  assert.ok(els.relayState.textContent.includes('B unavailable'));
+  assert.ok(!/offline/i.test(els.relayState.textContent));
+  assert.equal(els.relayUrl.value, 'https://unsaved-draft.example');
+  assert.equal(els.relayPassword.value, 'unsaved-secret');
+
+  // 4. Hidden tab skips interval poll.
+  document.hidden = true;
+  timers[0].fn();
+  await new Promise(r => setImmediate(r));
+  assert.equal(apiCalls.length, 3);
+  document.hidden = false;
+
+  // 5. Single-flight coalescing + superseded pre-write read guard: concurrent reads share one GET,
+  //    and a pre-write read settling after Save never overwrites newer state and triggers one fresh resync GET.
+  relayResp = {{_defer: true}};
+  const slow = showRelay(true);
+  const joined = showRelay();
+  assert.equal(pendingResolvers.length, 1);
+  // Save while pre-write read is still pending: marks it superseded and applies POST state without overlapping GET.
+  const prevUrl = els.relayUrl.value, prevPw = els.relayPassword.value;
+  els.relayUrl.value = 'https://saved.example';
+  els.relayUrl.oninput();
+  els.relayPassword.value = '';
+  relayResp = {{relayUrl: 'https://saved.example', deemixPasswordSet: true, lanStems: {{online: true, hostname: 'NEW', backend: 'htdemucs'}}}};
+  await saveRelay();
+  assert.equal(pendingResolvers.length, 1);
+  assert.ok(els.relayState.textContent.includes('High-quality stems: NEW (htdemucs)'));
+  // Defer the automatic post-write resync GET, then settle the stale pre-write GET with old data.
+  relayResp = {{_defer: true}};
+  pendingResolvers[0]({{relayUrl: 'https://stale.example', deemixPasswordSet: false, lanStems: null}});
+  await Promise.all([slow, joined]);
+  assert.ok(els.relayState.textContent.includes('High-quality stems: NEW (htdemucs)'));
+  assert.equal(els.relayUrl.value, 'https://saved.example');
+  assert.equal(pendingResolvers.length, 2, 'superseded pre-write GET must schedule one fresh post-write read after settling');
+  pendingResolvers[1]({{relayUrl: 'https://saved.example', deemixPasswordSet: true, lanStems: {{online: true, hostname: 'NEW', backend: 'htdemucs'}}}});
+  await new Promise(r => setImmediate(r));
+  assert.ok(els.relayState.textContent.includes('High-quality stems: NEW (htdemucs)'));
+  els.relayUrl.value = prevUrl;
+  els.relayUrl.oninput();
+  els.relayPassword.value = prevPw;
+
+  // 6. Collapsing Relay card immediately stops polling.
+  els.relayCard.open = false;
+  els.relayCard.ontoggle();
+  assert.equal(timers.length, 0);
+
+  // 7. saveRelay clears dirty flag & password and refreshes saved URL cleanly.
+  relayResp = {{relayUrl: 'https://unsaved-draft.example', deemixPasswordSet: true, lanStems: {{online: true, hostname: 'B', backend: 'htdemucs'}}}};
+  await saveRelay();
+  assert.equal(els.relayPassword.value, '');
+  assert.equal(relayUrlDirty, false);
+  assert.equal(els.relayUrl.value, 'https://unsaved-draft.example');
+}})().catch(e => {{ console.error(e); process.exit(1); }});
+"""
+        r = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    @unittest.skipUnless(
+        shutil.which("chromium") or shutil.which("chromium-browser") or shutil.which("google-chrome"),
+        "chromium is required for the browser lifecycle test",
+    )
+    def test_web_console_relay_card_chromium_lifecycle(self):
+        from html import unescape
+        browser = shutil.which("chromium") or shutil.which("chromium-browser") or shutil.which("google-chrome")
+        page = (REPO / "pkg/webui/index.html").read_text(encoding="utf-8")
+        probe = r"""<script>
+let worker = null, serverUrl = 'https://saved.example', reads = 0, ticks = 0;
+window.fetch = async input => {
+  const route = String(input).split('?')[0];
+  let body = {};
+  if (route === '/api/ui') body = {language:'en', capabilities:{remoteStems:true}};
+  if (route === '/api/relay') { reads++; body = {relayUrl:serverUrl, deemixPasswordSet:false, lanStems:worker}; }
+  if (route === '/api/jobs') ticks++;
+  if (['/api/sessions','/api/drives'].includes(route)) body = [];
+  if (route === '/api/hook-features') body = {features:[]};
+  return {ok:true, json:async()=>body};
+};
+const status = () => document.getElementById('relayState').textContent;
+let startText, initialReads, afterOpenText, afterOpenReads, afterBusyPollText, draftUrl, draftPw, readsAtClose, readsAfterClose;
+setTimeout(() => {
+  startText = status(); initialReads = reads;
+  worker = {online:true, hostname:'B', backend:'htdemucs'};
+}, 1000);
+setTimeout(() => {
+  document.getElementById('relayState').closest('details').querySelector('summary').click();
+}, 2000);
+setTimeout(() => {
+  afterOpenText = status(); afterOpenReads = reads;
+  // Switch worker to reachable busy (online:false) and type unsaved edits while unfocused.
+  worker = {online:false, hostname:'B', backend:'htdemucs', relay:true};
+  serverUrl = 'https://server-changed.example';
+  const urlEl = document.getElementById('relayUrl');
+  const pwEl = document.getElementById('relayPassword');
+  urlEl.value = 'https://unsaved.example';
+  urlEl.dispatchEvent(new Event('input', {bubbles:true}));
+  pwEl.value = 'draft-pw';
+  pwEl.focus();
+}, 3500);
+setTimeout(() => {
+  afterBusyPollText = status();
+  draftUrl = document.getElementById('relayUrl').value;
+  draftPw = document.getElementById('relayPassword').value;
+  document.getElementById('relayState').closest('details').querySelector('summary').click();
+  readsAtClose = reads;
+}, 12000);
+setTimeout(() => {
+  readsAfterClose = reads;
+  const out = document.createElement('pre');
+  out.id = 'e3-browser-result';
+  out.textContent = JSON.stringify({
+    startText, initialReads, afterOpenText, afterOpenReads,
+    afterBusyPollText, draftUrl, draftPw, readsAtClose, readsAfterClose, ticks
+  });
+  document.body.appendChild(out);
+}, 35000);
+</script>"""
+        with tempfile.TemporaryDirectory(prefix="f336-e3-chromium-") as directory:
+            work = Path(directory)
+            html_file = work / "console.html"
+            html_file.write_text(page.replace("<script>", probe + "<script>", 1), encoding="utf-8")
+            dom = subprocess.check_output(
+                [
+                    browser, "--headless", "--no-sandbox", "--disable-gpu",
+                    "--disable-background-networking", "--disable-dev-shm-usage",
+                    "--user-data-dir=" + str(work / "browser"),
+                    "--virtual-time-budget=36000", "--dump-dom",
+                    html_file.as_uri() + "?lang=en",
+                ],
+                stderr=subprocess.DEVNULL,
+                text=True,
+            )
+        match = re.search(r'<pre id="e3-browser-result">([^<]+)</pre>', dom)
+        self.assertIsNotNone(match, "Chromium did not finish lifecycle observation")
+        obs = json.loads(unescape(match.group(1)))
+        self.assertIn("basic quality", obs["startText"])
+        self.assertEqual(obs["initialReads"], 1)
+        self.assertIn("High-quality stems: B (htdemucs)", obs["afterOpenText"])
+        self.assertGreaterEqual(obs["afterOpenReads"], 2)
+        self.assertIn("B unavailable", obs["afterBusyPollText"])
+        self.assertNotIn("offline", obs["afterBusyPollText"].lower())
+        self.assertEqual(obs["draftUrl"], "https://unsaved.example")
+        self.assertEqual(obs["draftPw"], "draft-pw")
+        self.assertEqual(obs["readsAfterClose"], obs["readsAtClose"], "collapsed Relay card must stop polling")
+        self.assertGreaterEqual(obs["ticks"], 10)
+
+    def test_web_console_relay_card_interleavings_node(self):
+        html = (REPO / "pkg/webui/index.html").read_text(encoding="utf-8")
+        t_match = re.search(r"const\s+T\s*=\s*\{", html)
+        self.assertIsNotNone(t_match)
+        t_start = t_match.start()
+        t_end_rel = html.find("\n};\n", t_start)
+        self.assertGreaterEqual(t_end_rel, 0)
+        t_table = html[t_start : t_end_rel + 4]
+        t_fn = re.search(r"(?m)^function t\(k,\.\.\.a\)\{[^\n]+", html).group(0)
+        set_val = re.search(r"(?m)^const setVal=[^\n]+", html).group(0)
+        relay_vars = re.search(r"(?m)^let relayTimer=[^\n]+", html).group(0)
+        stems_fn = re.search(r"(?m)^function stemsLine\([^\n]+", html).group(0)
+        show_relay = re.search(r"(?m)^async function showRelay\([^\n]+", html).group(0)
+        sync_poll = re.search(r"(?m)^function syncRelayPoll\(\)[^\n]+", html).group(0)
+        url_oninput = re.search(r"(?m)^\$\('relayUrl'\)\.oninput=[^\n]+", html).group(0)
+        pw_oninput = re.search(r"(?m)^\$\('relayPassword'\)\.oninput=[^\n]+", html).group(0)
+        save_relay = re.search(r"(?m)^async function saveRelay\(\)[^\n]+", html).group(0)
+        script = f"""
+const assert = require('assert');
+{t_table}
+const LANGS = ['en', 'zh-Hans', 'zh-Hant', 'es'];
+let lang = 'en';
+{t_fn}
+const els = {{
+  relayCard: {{open: false, ontoggle: null}},
+  relayUrl: {{value: '', oninput: null}},
+  relayPassword: {{value: '', oninput: null}},
+  relayState: {{textContent: ''}},
+}};
+const $ = id => els[id];
+const document = {{activeElement: null, hidden: false}};
+let lastUI = {{capabilities: {{remoteStems: true}}}};
+let timers = [], nextTimerId = 1;
+function setInterval(fn, ms) {{
+  const id = nextTimerId++;
+  timers.push({{id, fn, ms}});
+  return id;
+}}
+function clearInterval(id) {{
+  timers = timers.filter(t => t.id !== id);
+}}
+let gets = 0, pendingGets = 0, peakGets = 0, posts = [];
+let nextGetHandler = null, nextPostHandler = null;
+async function api(path, opts) {{
+  if (opts && opts.method === 'POST') {{
+    const body = JSON.parse(opts.body);
+    posts.push(body);
+    if (nextPostHandler) {{
+      const h = nextPostHandler;
+      nextPostHandler = null;
+      return await h(body);
+    }}
+    return {{relayUrl: body.relayUrl, deemixPasswordSet: !!body.deemixPassword, lanStems: null}};
+  }}
+  gets++;
+  pendingGets++;
+  peakGets = Math.max(peakGets, pendingGets);
+  try {{
+    if (nextGetHandler) {{
+      const h = nextGetHandler;
+      nextGetHandler = null;
+      return await h();
+    }}
+    return {{relayUrl: 'https://example.invalid/initial', deemixPasswordSet: false, lanStems: null}};
+  }} finally {{
+    pendingGets--;
+  }}
+}}
+{set_val}
+{relay_vars}
+{stems_fn}
+{show_relay}
+{sync_poll}
+{url_oninput}
+{pw_oninput}
+els.relayCard.ontoggle = syncRelayPoll;
+{save_relay}
+function type(id, val) {{
+  els[id].value = val;
+  if (els[id].oninput) els[id].oninput();
+}}
+(async () => {{
+  // 1. Opening Relay card while startup GET is pending coalesces (peak === 1) and hydrates clean URL.
+  let resolveStart;
+  nextGetHandler = () => new Promise(res => {{ resolveStart = res; }});
+  const startup = showRelay();
+  assert.equal(gets, 1);
+  assert.equal(peakGets, 1);
+  els.relayCard.open = true;
+  els.relayCard.ontoggle();
+  assert.equal(gets, 1, 'card open must coalesce with in-flight startup GET');
+  assert.equal(peakGets, 1);
+  assert.equal(timers.length, 1);
+  // Interval tick while startup GET is still pending also skips overlapping GET.
+  timers[0].fn();
+  assert.equal(gets, 1);
+  assert.equal(peakGets, 1);
+  resolveStart({{relayUrl: 'https://example.invalid/initial', deemixPasswordSet: false, lanStems: null}});
+  await startup;
+  assert.equal(els.relayUrl.value, 'https://example.invalid/initial');
+  assert.equal(relayHydrated, true);
+
+  // 2. If startup GET failed before hydration, the first successful status-only read hydrates clean URL.
+  relayHydrated = false;
+  relayUrlDirty = false;
+  els.relayUrl.value = '';
+  nextGetHandler = async () => {{ throw new Error('network down'); }};
+  await assert.rejects(() => showRelay());
+  assert.equal(relayReq, null);
+  assert.equal(relayHydrated, false);
+  nextGetHandler = async () => ({{relayUrl: 'https://example.invalid/recovered', deemixPasswordSet: true, lanStems: null}});
+  await showRelay(true);
+  assert.equal(els.relayUrl.value, 'https://example.invalid/recovered');
+  assert.equal(relayHydrated, true);
+
+  // 3. First hydration never wipes a dirty draft typed before the response lands.
+  relayHydrated = false;
+  relayUrlDirty = false;
+  els.relayUrl.value = '';
+  let resolveSlow;
+  nextGetHandler = () => new Promise(res => {{ resolveSlow = res; }});
+  const pendingFirst = showRelay(true);
+  type('relayUrl', 'https://example.invalid/typed-early');
+  resolveSlow({{relayUrl: 'https://example.invalid/server', deemixPasswordSet: false, lanStems: null}});
+  await pendingFirst;
+  assert.equal(els.relayUrl.value, 'https://example.invalid/typed-early');
+  assert.equal(relayUrlDirty, true);
+
+  // 4. Both URL and password edited while Save POST is pending: neither newer edit is discarded.
+  relayHydrated = true;
+  type('relayUrl', 'https://example.invalid/initial/a');
+  type('relayPassword', '1');
+  let resolvePost;
+  nextPostHandler = () => new Promise(res => {{ resolvePost = res; }});
+  const save1 = saveRelay();
+  type('relayUrl', 'https://example.invalid/initial/b');
+  type('relayPassword', '2');
+  nextGetHandler = async () => ({{relayUrl: 'https://example.invalid/initial/a', deemixPasswordSet: true, lanStems: null}});
+  resolvePost({{relayUrl: 'https://example.invalid/initial/a', deemixPasswordSet: true, lanStems: null}});
+  await save1;
+  assert.equal(els.relayUrl.value, 'https://example.invalid/initial/b');
+  assert.equal(els.relayPassword.value, '2');
+  assert.equal(relayUrlDirty, true);
+
+  // 5. Only URL edited during pending Save POST: URL draft kept, submitted password cleared.
+  type('relayUrl', 'https://example.invalid/only-url-1');
+  type('relayPassword', 'pw-a');
+  nextPostHandler = () => new Promise(res => {{ resolvePost = res; }});
+  const save2 = saveRelay();
+  type('relayUrl', 'https://example.invalid/only-url-2');
+  nextGetHandler = async () => ({{relayUrl: 'https://example.invalid/only-url-1', deemixPasswordSet: true, lanStems: null}});
+  resolvePost({{relayUrl: 'https://example.invalid/only-url-1', deemixPasswordSet: true, lanStems: null}});
+  await save2;
+  assert.equal(els.relayUrl.value, 'https://example.invalid/only-url-2');
+  assert.equal(els.relayPassword.value, '');
+  assert.equal(relayUrlDirty, true);
+
+  // 6. Only password edited during pending Save POST: URL dirty cleared & refreshed, newer password kept.
+  type('relayUrl', 'https://example.invalid/only-pw-1');
+  type('relayPassword', 'pw-1');
+  nextPostHandler = () => new Promise(res => {{ resolvePost = res; }});
+  const save3 = saveRelay();
+  type('relayPassword', 'pw-2');
+  nextGetHandler = async () => ({{relayUrl: 'https://example.invalid/only-pw-1', deemixPasswordSet: true, lanStems: null}});
+  resolvePost({{relayUrl: 'https://example.invalid/only-pw-1', deemixPasswordSet: true, lanStems: null}});
+  await save3;
+  assert.equal(els.relayUrl.value, 'https://example.invalid/only-pw-1');
+  assert.equal(els.relayPassword.value, 'pw-2');
+  assert.equal(relayUrlDirty, false);
+
+  // 7. Failed Save POST (HTTP 400) preserves both URL dirty state and typed password.
+  type('relayUrl', 'https://example.invalid/bad');
+  type('relayPassword', 'pw-keep');
+  nextPostHandler = async () => {{ throw new Error('empty URL'); }};
+  await assert.rejects(() => saveRelay());
+  assert.equal(els.relayUrl.value, 'https://example.invalid/bad');
+  assert.equal(els.relayPassword.value, 'pw-keep');
+  assert.equal(relayUrlDirty, true);
+
+  // 8. Reverse ordering: card-open GET starts first, startup & language showRelay() share the same in-flight GET (peak === 1).
+  relayHydrated = false;
+  relayUrlDirty = false;
+  els.relayUrl.value = '';
+  els.relayPassword.value = '';
+  els.relayCard.open = false;
+  els.relayCard.ontoggle();
+  const getsBefore8 = gets;
+  let resolveOpenFirst;
+  nextGetHandler = () => new Promise(res => {{ resolveOpenFirst = res; }});
+  els.relayCard.open = true;
+  els.relayCard.ontoggle();
+  assert.equal(gets, getsBefore8 + 1);
+  assert.equal(peakGets, 1);
+  const startJoined = showRelay();
+  const langJoined = showRelay();
+  assert.equal(gets, getsBefore8 + 1, 'startup and language init must share card-open GET');
+  assert.equal(peakGets, 1);
+  resolveOpenFirst({{relayUrl: 'https://example.invalid/open-first', deemixPasswordSet: false, lanStems: null}});
+  await Promise.all([startJoined, langJoined]);
+  assert.equal(els.relayUrl.value, 'https://example.invalid/open-first');
+  assert.equal(relayHydrated, true);
+  assert.equal(relayReq, null);
+
+  // 9. Save POST succeeds while a pre-write GET is pending: no concurrent GET (peak === 1), stale read discarded, fresh resync GET scheduled.
+  const getsBefore9 = gets;
+  let resolvePreWrite, resolveFreshResync;
+  nextGetHandler = () => new Promise(res => {{ resolvePreWrite = res; }});
+  const preWrite = showRelay(true);
+  assert.equal(gets, getsBefore9 + 1);
+  assert.equal(peakGets, 1);
+  type('relayPassword', 'pw-saved');
+  nextPostHandler = async body => ({{relayUrl: body.relayUrl, deemixPasswordSet: true, lanStems: null}});
+  await saveRelay();
+  assert.equal(gets, getsBefore9 + 1, 'saveRelay must not overlap a still-pending pre-write GET');
+  assert.equal(peakGets, 1);
+  assert.equal(els.relayPassword.value, '');
+  assert.ok(els.relayState.textContent.includes(t('pwSet')));
+  nextGetHandler = () => new Promise(res => {{ resolveFreshResync = res; }});
+  resolvePreWrite({{relayUrl: 'https://example.invalid/stale', deemixPasswordSet: false, lanStems: null}});
+  await preWrite;
+  assert.equal(els.relayUrl.value, 'https://example.invalid/open-first', 'superseded pre-write GET must not revert URL');
+  assert.ok(els.relayState.textContent.includes(t('pwSet')), 'superseded pre-write GET must not revert state');
+  assert.equal(gets, getsBefore9 + 2, 'superseded pre-write GET must schedule a fresh follow-up GET');
+  assert.equal(peakGets, 1);
+  resolveFreshResync({{relayUrl: 'https://example.invalid/open-first', deemixPasswordSet: true, lanStems: {{online: true, hostname: 'RESYNC', backend: 'htdemucs'}}}});
+  await relayReq;
+  assert.ok(els.relayState.textContent.includes('High-quality stems: RESYNC (htdemucs)'));
+  assert.equal(relayReq, null);
+  assert.equal(peakGets, 1);
+
+  // 10. Superseded pre-write GET failing with network error does not surface a stale rejection and still triggers fresh resync GET.
+  const getsBefore10 = gets;
+  let rejectPreWrite, resolvePostErrResync;
+  nextGetHandler = () => new Promise((_res, rej) => {{ rejectPreWrite = rej; }});
+  const preFail = showRelay(true);
+  nextPostHandler = async body => ({{relayUrl: body.relayUrl, deemixPasswordSet: true, lanStems: null}});
+  await saveRelay();
+  nextGetHandler = () => new Promise(res => {{ resolvePostErrResync = res; }});
+  rejectPreWrite(new Error('stale pre-write timeout'));
+  await preFail;
+  assert.equal(gets, getsBefore10 + 2);
+  assert.equal(peakGets, 1);
+  resolvePostErrResync({{relayUrl: 'https://example.invalid/open-first', deemixPasswordSet: true, lanStems: {{online: true, hostname: 'RECOVERED', backend: 'htdemucs'}}}});
+  await relayReq;
+  assert.ok(els.relayState.textContent.includes('High-quality stems: RECOVERED (htdemucs)'));
+  assert.equal(relayReq, null);
+  assert.equal(peakGets, 1);
+
+  // 11. Editing URL and password while Save POST is pending alongside a pre-write GET preserves both newer drafts across POST, stale GET, and resync GET.
+  let resolvePre11, resolvePost11, resolveResync11;
+  nextGetHandler = () => new Promise(res => {{ resolvePre11 = res; }});
+  const pre11 = showRelay(true);
+  type('relayUrl', 'https://example.invalid/draft-1');
+  type('relayPassword', 'pw-draft-1');
+  nextPostHandler = () => new Promise(res => {{ resolvePost11 = res; }});
+  const save11 = saveRelay();
+  type('relayUrl', 'https://example.invalid/draft-2');
+  type('relayPassword', 'pw-draft-2');
+  resolvePost11({{relayUrl: 'https://example.invalid/draft-1', deemixPasswordSet: true, lanStems: null}});
+  await save11;
+  assert.equal(els.relayUrl.value, 'https://example.invalid/draft-2');
+  assert.equal(els.relayPassword.value, 'pw-draft-2');
+  assert.equal(relayUrlDirty, true);
+  nextGetHandler = () => new Promise(res => {{ resolveResync11 = res; }});
+  resolvePre11({{relayUrl: 'https://example.invalid/stale-11', deemixPasswordSet: false, lanStems: null}});
+  await pre11;
+  resolveResync11({{relayUrl: 'https://example.invalid/draft-1', deemixPasswordSet: true, lanStems: null}});
+  await relayReq;
+  assert.equal(els.relayUrl.value, 'https://example.invalid/draft-2');
+  assert.equal(els.relayPassword.value, 'pw-draft-2');
+  assert.equal(relayUrlDirty, true);
+  assert.equal(peakGets, 1);
+}})().catch(e => {{ console.error(e); process.exit(1); }});
+"""
+        r = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    @unittest.skipUnless(
+        shutil.which("chromium") or shutil.which("chromium-browser") or shutil.which("google-chrome"),
+        "chromium is required for the browser interleaving test",
+    )
+    def test_web_console_relay_card_chromium_interleavings(self):
+        from html import unescape
+        browser = shutil.which("chromium") or shutil.which("chromium-browser") or shutil.which("google-chrome")
+        page = (REPO / "pkg/webui/index.html").read_text(encoding="utf-8")
+        probe_template = r"""<script>
+const scenario = 'SCENARIO', original = 'https://example.invalid/initial';
+const draftA = original + '/a', draftB = original + '/b';
+const UI_DELAY = __UI_DELAY__, SECOND_DELAY = __SECOND_DELAY__;
+const UI_LANG = '__UI_LANG__', STALE_SECOND = __STALE_SECOND__, CLICK_LANG = '__CLICK_LANG__';
+let stored = original, pwSet = false, gets = 0, pending = 0, peak = 0, posts = 0;
+let submittedOriginal = false, submittedEmpty = false, submittedPassword = false, initialHydrated = false;
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+const field = id => document.getElementById(id);
+const card = () => field('relayState').closest('details');
+function type(id, value) {
+  const el = field(id); el.focus(); el.value = value;
+  el.dispatchEvent(new Event('input', {bubbles:true})); el.blur();
+}
+window.fetch = async (input, opts={}) => {
+  const path = String(input).split('?')[0];
+  let body = {};
+  if (path === '/api/relay') {
+    if (opts.method === 'POST') {
+      const sent = JSON.parse(opts.body); posts++;
+      submittedOriginal = sent.relayUrl === original;
+      submittedEmpty = sent.relayUrl === '';
+      submittedPassword = sent.deemixPassword === '1';
+      if (submittedEmpty) return {ok:false, status:400, json:async()=>({error:'empty URL'})};
+      if (scenario === 'save') await wait(2500);
+      stored = sent.relayUrl;
+      if (sent.deemixPassword) pwSet = true;
+      body = {relayUrl:stored, deemixPasswordSet:pwSet, lanStems:null};
+    } else {
+      const thisGet = ++gets; pending++; peak = Math.max(peak, pending);
+      if ((scenario === 'open' || scenario === 'open_dirty') && thisGet === 1) await wait(FIRST_DELAY);
+      if (scenario === 'open' && thisGet === 2 && SECOND_DELAY > 0) await wait(SECOND_DELAY);
+      pending--;
+      if (STALE_SECOND && thisGet === 2) {
+        body = {relayUrl:'https://stale.invalid/prewrite', deemixPasswordSet:false, lanStems:null};
+      } else if (STALE_SECOND && thisGet >= 3) {
+        body = {relayUrl:stored, deemixPasswordSet:pwSet, lanStems:{online:true, hostname:'FRESH', backend:'htdemucs'}};
+      } else {
+        body = {relayUrl:stored, deemixPasswordSet:pwSet, lanStems:null};
+      }
+    }
+  }
+  if (scenario === 'open' && path === '/api/ui' && UI_DELAY > 0) await wait(UI_DELAY);
+  if (path === '/api/ui') body = {language:UI_LANG, capabilities:{remoteStems:true}};
+  if (['/api/drives','/api/sessions'].includes(path)) body = [];
+  if (path === '/api/hook-features') body = {features:[]};
+  return {ok:true, json:async()=>body};
+};
+setTimeout(()=>card().querySelector('summary').click(), 300);
+if (CLICK_LANG) {
+  setTimeout(()=>{
+    const btn = document.querySelector('[data-lang="' + CLICK_LANG + '"]');
+    if (btn) btn.click();
+  }, 1500);
+}
+if (scenario === 'open') {
+  setTimeout(()=>{
+    initialHydrated = field('relayUrl').value === original;
+    type('relayPassword','1'); card().querySelector('button').click();
+  }, 7200);
+} else if (scenario === 'open_dirty') {
+  setTimeout(()=>{ type('relayUrl', draftB); }, 500);
+} else {
+  setTimeout(()=>{
+    initialHydrated = field('relayUrl').value === original;
+    type('relayUrl',draftA); type('relayPassword','1');
+    card().querySelector('button').click();
+  }, 1100);
+  setTimeout(()=>{ type('relayUrl',draftB); type('relayPassword','2'); }, 1400);
+}
+setTimeout(()=>{
+  const result = {gets,peak,posts,initialHydrated,submittedOriginal,submittedEmpty,submittedPassword,
+    savedUrlRetained:field('relayUrl').value===original,
+    passwordCleared:field('relayPassword').value==='',
+    stateText:field('relayState').textContent,
+    docLang:document.documentElement.lang,
+    keptURL:field('relayUrl').value===draftB, keptPassword:field('relayPassword').value==='2'};
+  const el=document.createElement('pre'); el.id='e3-interleaving';
+  el.textContent=JSON.stringify(result); document.body.appendChild(el);
+}, 8500);
+</script>"""
+        cases = (
+            # (scenario, first_delay, ui_delay, second_delay, use_query_lang, ui_lang, stale_second, click_lang)
+            ("open", 650, 0, 0, True, "en", False, ""),
+            ("open", 6500, 0, 0, True, "en", False, ""),
+            # Batch-8 FIX 1 exact delayed-startup (/api/ui 1s) + gets === 2 (10s) reproducers:
+            ("open", 650, 1000, 10000, True, "en", False, ""),
+            ("open", 6500, 1000, 10000, True, "en", False, ""),
+            # Pre-write GET #2 settles after Save POST with stale data -> discarded & fresh GET #3 runs sequentially:
+            ("open", 650, 1000, 6500, True, "en", True, ""),
+            # Clean browser profiles without ?lang=en (startup language init + card-open + periodic poll):
+            ("open", 650, 0, 0, False, "en", False, ""),
+            ("open", 6500, 1000, 10000, False, "en", False, ""),
+            ("open", 650, 1000, 6500, False, "es", True, ""),
+            # Explicit [data-lang] button switch while slow card-open/startup GET is still pending:
+            ("open", 6500, 1000, 10000, False, "en", False, "es"),
+            ("save", 0, 0, 0, True, "en", False, ""),
+            ("open_dirty", 1500, 0, 0, True, "en", False, ""),
+        )
+        for scenario, first_delay, ui_delay, second_delay, use_query_lang, ui_lang, stale_second, click_lang in cases:
+            with self.subTest(
+                scenario=scenario,
+                first_delay=first_delay,
+                ui_delay=ui_delay,
+                second_delay=second_delay,
+                use_query_lang=use_query_lang,
+                ui_lang=ui_lang,
+                stale_second=stale_second,
+                click_lang=click_lang,
+            ):
+                probe = (
+                    probe_template.replace("SCENARIO", scenario)
+                    .replace("FIRST_DELAY", str(first_delay))
+                    .replace("__UI_DELAY__", str(ui_delay))
+                    .replace("__SECOND_DELAY__", str(second_delay))
+                    .replace("__UI_LANG__", ui_lang)
+                    .replace("__STALE_SECOND__", "true" if stale_second else "false")
+                    .replace("__CLICK_LANG__", click_lang)
+                )
+                with tempfile.TemporaryDirectory(prefix="f336-e3-interleave-") as directory:
+                    root = Path(directory)
+                    html_file = root / "console.html"
+                    html_file.write_text(page.replace("<script>", probe + "<script>", 1), encoding="utf-8")
+                    url = html_file.as_uri() + ("?lang=en" if use_query_lang else "")
+                    dom = subprocess.check_output(
+                        [
+                            browser, "--headless", "--no-sandbox", "--disable-gpu",
+                            "--disable-background-networking", "--disable-dev-shm-usage",
+                            "--user-data-dir=" + str(root / "browser"),
+                            "--virtual-time-budget=9500", "--dump-dom",
+                            url,
+                        ],
+                        stderr=subprocess.DEVNULL,
+                        text=True,
+                    )
+                match = re.search(r'<pre id="e3-interleaving">([^<]+)</pre>', dom)
+                self.assertIsNotNone(match, f"Chromium did not finish {scenario} ({first_delay}ms)")
+                obs = json.loads(unescape(match.group(1)))
+                self.assertEqual(obs["peak"], 1, f"{scenario} ({first_delay}ms) overlapped relay GETs: {obs}")
+                if scenario == "open":
+                    self.assertEqual(obs["posts"], 1, obs)
+                    self.assertGreaterEqual(obs["gets"], 3 if stale_second else 2, obs)
+                    self.assertTrue(obs["initialHydrated"], f"open ({first_delay}ms) left URL blank: {obs}")
+                    self.assertTrue(obs["submittedOriginal"], f"password-only save lost URL: {obs}")
+                    self.assertTrue(obs["submittedPassword"], f"password-only save dropped password: {obs}")
+                    self.assertFalse(obs["submittedEmpty"], obs)
+                    self.assertTrue(obs["savedUrlRetained"], f"saved URL was not retained after Save: {obs}")
+                    self.assertTrue(obs["passwordCleared"], f"submitted password was not cleared after Save: {obs}")
+                    want_lang = click_lang or ui_lang
+                    self.assertEqual(obs["docLang"], want_lang, obs)
+                    want_pw = "Contraseña configurada" if want_lang == "es" else "Password set"
+                    self.assertIn(want_pw, obs["stateText"], obs)
+                    if stale_second:
+                        want_fresh = (
+                            "Stems de alta calidad: FRESH (htdemucs)"
+                            if want_lang == "es"
+                            else "High-quality stems: FRESH (htdemucs)"
+                        )
+                        self.assertIn(want_fresh, obs["stateText"], obs)
+                elif scenario == "open_dirty":
+                    self.assertGreaterEqual(obs["gets"], 2, obs)
+                    self.assertTrue(obs["keptURL"], f"startup hydration wiped early dirty draft: {obs}")
+                else:
+                    self.assertEqual(obs["posts"], 1, obs)
+                    self.assertGreaterEqual(obs["gets"], 2, obs)
+                    self.assertTrue(obs["initialHydrated"], obs)
+                    self.assertTrue(obs["keptURL"], f"pending save discarded newer URL draft: {obs}")
+                    self.assertTrue(obs["keptPassword"], f"pending save discarded newer password draft: {obs}")
 
     def test_home_worker_scripts_default_to_demucs_and_keep_hpss(self):
         import os
