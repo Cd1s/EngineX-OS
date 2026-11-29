@@ -138,9 +138,12 @@ func (q *streamOverviewQueue) runOne(ctx context.Context, job streamOverviewJob)
 		return false
 	}
 	dest := filepath.Join(q.dir, fp+".ov")
-	if _, err := os.Stat(dest); err == nil {
-		log.Printf("stream-sync: stream-overview track=%d provider=%s result=skip reason=cached", job.id, job.provider)
-		return false
+	if b, err := os.ReadFile(dest); err == nil {
+		if _, _, perr := analyzer.ParseOverviewSidecar(b); perr == nil {
+			log.Printf("stream-sync: stream-overview track=%d provider=%s result=skip reason=cached", job.id, job.provider)
+			return false
+		}
+		_ = os.Remove(dest)
 	}
 	if waitEngineIdle(ctx) != nil {
 		return false // a newer track or shutdown

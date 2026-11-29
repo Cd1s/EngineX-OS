@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
 	"github.com/mewkiz/flac"
 	"github.com/mewkiz/flac/frame"
 	"github.com/mewkiz/flac/meta"
@@ -314,5 +315,53 @@ func TestComputeOverviewPeaksRespectsCanceledContext(t *testing.T) {
 	_, err := ComputeOverviewPeaks(ctx, wav, nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("got %v want context.Canceled", err)
+	}
+}
+
+func TestOverviewSidecarRejectsCompressedRawMismatch(t *testing.T) {
+	dir := t.TempDir()
+	wav := filepath.Join(dir, "tone.wav")
+	sr, n := 44100, 44100*4
+	var rawWAV bytes.Buffer
+	writeWAVHeader(&rawWAV, sr, 2, 16, n)
+	for i := 0; i < n; i++ {
+		s := int16(18000 * math.Sin(2*math.Pi*140*float64(i)/float64(sr)))
+		_ = binary.Write(&rawWAV, binary.LittleEndian, s)
+		_ = binary.Write(&rawWAV, binary.LittleEndian, s)
+	}
+	if err := os.WriteFile(wav, rawWAV.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ov, err := ComputeOverviewPeaks(context.Background(), wav, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Valid CRC over a 0-byte qCompress payload (prefix 0, empty deflate stream).
+	emptyZ, err := enginedb.QCompress(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badEmpty, err := EncodeOverviewSidecar(ov.Raw[:], emptyZ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ParseOverviewSidecar(badEmpty); err == nil {
+		t.Fatal("ParseOverviewSidecar accepted valid-CRC sidecar whose compressed half inflates to 0 bytes")
+	}
+
+	// Valid CRC over a 3099-byte qCompress payload whose contents differ from raw.
+	otherRaw := ov.Raw
+	otherRaw[24] ^= 0x3f
+	otherZ, err := enginedb.QCompress(otherRaw[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	badMismatch, err := EncodeOverviewSidecar(ov.Raw[:], otherZ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ParseOverviewSidecar(badMismatch); err == nil {
+		t.Fatal("ParseOverviewSidecar accepted valid-CRC sidecar whose compressed half does not match raw")
 	}
 }
