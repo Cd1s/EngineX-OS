@@ -2132,7 +2132,8 @@ SERVICES_MAIN = """
 			["beat", "/BeatNumber"], ["cuePosition", "/Track/CuePosition"], ["title", "/Track/SongName"],
 			["trackName", "/Track/TrackName"], ["artist", "/Track/ArtistName"], ["length", "/Track/TrackLength"],
 			["range", "/SpeedRange"], ["keylock", "/Track/KeyLock"], ["currentKey", "/Track/CurrentKey"],
-			["loop", "/Track/LoopEnableState"], ["keyOffset", "/Track/KeyOffset"], ["stemmed", "/Track/Stemmed"],
+			["loop", "/Track/LoopEnableState"], ["loopStatus", "/Track/CurrentLoopStatus"],
+			["loopIndex", "/Track/AutoLoopIndex"], ["keyOffset", "/Track/KeyOffset"], ["stemmed", "/Track/Stemmed"],
 			["loopIn", "/Track/CurrentLoopInPosition"], ["loopOut", "/Track/CurrentLoopOutPosition"],
 			["slip", "/Track/SlipModeActive"], ["slipPosition", "/Track/SlipModePosition"], ["requestMaster", "/RequestMaster"],
 			["touch", "/ExternalScratchWheelTouch"], ["platterTouch", "/PlatterUserAction"]])
@@ -2202,6 +2203,11 @@ SERVICES_MAIN = """
 			s.playing = s.ps || s.cue
 			s.master = !!g.master.state
 			s.loop = !!g.loop.state
+			const rawLoopStatus = s.loaded ? (g.loopStatus.unnormalized | 0) : 0
+			s.loopStatus = rawLoopStatus || (s.loop && sr > 0 && g.loopOut.value > g.loopIn.value && g.loopIn.value >= 0 ? 3 : 0)
+			s.loopIn = (s.loopStatus & 1) && sr > 0 && g.loopIn.value >= 0 ? Math.round(g.loopIn.value / sr * 1e6) / 1e3 : 0
+			s.loopOut = (s.loopStatus & 2) && sr > 0 && g.loopOut.value >= 0 ? Math.round(g.loopOut.value / sr * 1e6) / 1e3 : 0
+			s.loopIndex = s.loaded && typeof g.loopIndex.index === "number" ? g.loopIndex.index : -1
 			s.rawBackTicks = !s.loop && p && p.ps && s.net === p.net && now - p.at <= 150 && s.rawPos < p.rawPos - 1 ? (p.rawBackTicks || 0) + 1 : 0
 			s.pausedMoveTicks = !s.loop && p && !s.ps && !p.ps && s.net === p.net && !s.cue && now - p.at <= 150 && Math.abs(s.rawPos - p.rawPos) > 1 ? (p.pausedMoveTicks || 0) + 1 : 0
 			if (p && p.bpm === ob && p.currentBpm === cb && now - p.syncAt < 200) { s.sync = p.sync; s.syncAt = p.syncAt; s.range = p.range; s.rangeIndex = p.rangeIndex; s.keylock = p.keylock }
@@ -2275,6 +2281,7 @@ SERVICES_MAIN = """
 					s.jumps++
 				}
 				if (s.jumps !== p.jumps || s.playing !== p.playing || s.songLoading !== p.songLoading || s.net !== p.net || Math.abs(s.pitch - p.pitch) > 0.02 || s.master !== p.master || s.sync !== p.sync || s.range !== p.range || s.keylock !== p.keylock) edge = true
+				if (s.loop !== p.loop || s.loopStatus !== p.loopStatus || s.loopIn !== p.loopIn || s.loopOut !== p.loopOut || s.loopIndex !== p.loopIndex) edge = true
 				if (!s.ps && s.posMs !== p.posMs) busy = true // scrub, seek or CUE preview while paused
 			}
 			if (s.cue || s.songLoading) busy = true
@@ -2447,11 +2454,11 @@ SERVICES_MAIN = """
 			o.range = s.range; o.keylock = s.keylock // the peer's shadow deck shows the same range and key lock
 			o.service = s.net && root.scOwnService ? root.scOwnService(d) : "" // #305: the peer's shadow header shows this track's service mark
 			// What this deck's header and overview show beside the track; the peer's shadow deck shows them, its copy takes none.
-			o.loop = !!g.loop.state; o.keyOffset = shift; o.stems = !!g.stemmed.state
-			// The loop's ends (track ms): the peer's shadow deck turns where this one does (L4-2).
-			const lsr = o.loop ? g.rate.value : 0
-			o.loopIn = lsr > 0 ? Math.round(g.loopIn.value / lsr * 1e6) / 1e3 : 0
-			o.loopOut = lsr > 0 ? Math.round(g.loopOut.value / lsr * 1e6) / 1e3 : 0
+			o.loop = s.loop; o.loopStatus = s.loopStatus; o.keyOffset = shift; o.stems = !!g.stemmed.state
+			if (s.loopIndex >= 0) o.loopIndex = s.loopIndex; else delete o.loopIndex
+			// The loop's ends (track ms): the peer's shadow deck shows the loop region and turns where this one does (L4-2).
+			o.loopIn = s.loopIn
+			o.loopOut = s.loopOut
 			o.slip = g.slip.state ? Math.max(1, g.slipPosition.unnormalized || 0) : 0 // slip active: its timeline, in samples
 			o.shadowMaster = scShadowLead
 			// Titles arrive after the load: re-read on a new track and every 2 s.
@@ -2481,7 +2488,7 @@ SERVICES_MAIN = """
 			}
 			if (!onLine || sent.cue !== o.cue || sent.master !== o.master || sent.masterPress !== o.masterPress || sent.lead !== o.lead || sent.sync !== o.sync || sent.cuePos !== o.cuePos ||
 				sent.title !== o.title || sent.artist !== o.artist || sent.keyName !== o.keyName || sent.durationMs !== o.durationMs || sent.link !== o.link || sent.bpm !== o.bpm || sent.currentBpm !== o.currentBpm || sent.range !== o.range || sent.keylock !== o.keylock || sent.service !== o.service || sent.cuesRev !== cc.rev || sent.active !== o.active ||
-				sent.loop !== o.loop || sent.loopIn !== o.loopIn || sent.loopOut !== o.loopOut || sent.keyOffset !== o.keyOffset || sent.stems !== o.stems || sent.slip !== o.slip ||
+				sent.loop !== o.loop || sent.loopStatus !== o.loopStatus || sent.loopIndex !== o.loopIndex || sent.loopIn !== o.loopIn || sent.loopOut !== o.loopOut || sent.keyOffset !== o.keyOffset || sent.stems !== o.stems || sent.slip !== o.slip ||
 				sent.aligned !== o.aligned || sent.phaseActive !== o.phaseActive || sent.phaseMeter !== o.phaseMeter ||
 				(sent.phase !== o.phase && now - scShadowPostAt >= 100)) edge = true // slip's timeline runs on: in full at every heartbeat while it is active
 		}
@@ -2500,7 +2507,7 @@ SERVICES_MAIN = """
 			const o = own[n], sent = scShadowSent[n]
 			sent.deck = o.deck; sent.net = o.net; sent.playing = o.playing; sent.cue = o.cue; sent.scratch = o.scratch; sent.jumps = o.jumps; sent.pitch = o.pitch
 			sent.master = o.master; sent.masterPress = o.masterPress; sent.lead = o.lead; sent.sync = o.sync; sent.cuePos = o.cuePos; sent.title = o.title; sent.artist = o.artist; sent.keyName = o.keyName; sent.durationMs = o.durationMs
-			sent.link = o.link; sent.bpm = o.bpm; sent.currentBpm = o.currentBpm; sent.range = o.range; sent.keylock = o.keylock; sent.service = o.service; sent.loop = o.loop; sent.loopIn = o.loopIn; sent.loopOut = o.loopOut; sent.keyOffset = o.keyOffset; sent.stems = o.stems; sent.slip = o.slip; sent.cuesRev = scShadowCueCache[o.deck].rev; sent.positionMs = o.positionMs; sent.at = o.at; sent.active = o.active
+			sent.link = o.link; sent.bpm = o.bpm; sent.currentBpm = o.currentBpm; sent.range = o.range; sent.keylock = o.keylock; sent.service = o.service; sent.loop = o.loop; sent.loopStatus = o.loopStatus; sent.loopIndex = o.loopIndex; sent.loopIn = o.loopIn; sent.loopOut = o.loopOut; sent.keyOffset = o.keyOffset; sent.stems = o.stems; sent.slip = o.slip; sent.cuesRev = scShadowCueCache[o.deck].rev; sent.positionMs = o.positionMs; sent.at = o.at; sent.active = o.active
 			sent.aligned = o.aligned; sent.phaseActive = o.phaseActive; sent.phaseMeter = o.phaseMeter; sent.phase = o.phase
 		}
 		scShadowSent.length = own.length
@@ -2622,6 +2629,15 @@ SERVICES_MAIN = """
 					loop: !!e.loop, keyOffset: e.keyOffset || 0, stems: !!e.stems, slip: e.slip || 0, service: e.service || ""}
 				// The source's phase meter; a CDJ or an older sender sends none and the copy's own stays.
 				if (typeof e.aligned === "boolean") { h.aligned = e.aligned; h.phaseActive = !!e.phaseActive; h.phaseMeter = !!e.phaseMeter; if (typeof e.phase === "number") h.phase = e.phase }
+				if (typeof e.loopStatus === "number" || e.loopOut > e.loopIn) {
+					h.loopStatus = typeof e.loopStatus === "number" ? e.loopStatus : (e.loop ? 3 : 0)
+					h.loopIn = Number(e.loopIn) || 0
+					h.loopOut = Number(e.loopOut) || 0
+				}
+				if (typeof e.loopIndex === "number" && e.loopIndex >= 0 && e.loopIndex < 12) {
+					h.loopIndex = e.loopIndex
+					h.loopLabel = ["1/32", "1/16", "1/8", "1/4", "1/2", "1", "2", "4", "8", "16", "32", "64"][e.loopIndex] || ""
+				}
 			}
 			// The last track is still on the deck (the next one's copy on its way, the peer gone): its
 			// header stays until it is unloaded. Without it the header read the copy's file name and key.
@@ -2742,6 +2758,11 @@ SERVICES_MAIN = """
 		// In the source's loop its line runs on past the loop out: it is back at the loop in.
 		const loopWrap = ms => at.loop && ms > at.loop.out ? at.loop.in + (ms - at.loop.in) % (at.loop.out - at.loop.in) : ms
 		scShadowCues(d, at, e, now)
+		if (typeof e.loopIndex === "number" && e.loopIndex >= 0 && e.loopIndex < 12 && at.loopIndex !== e.loopIndex) {
+			const ai = g("/Track/AutoLoopIndex")
+			if (ai && ai.index !== e.loopIndex) ai.index = e.loopIndex
+			at.loopIndex = e.loopIndex
+		}
 		// Updates sent before an Engine Link edge arrive after it: skip them, or
 		// they would undo the edge for a moment.
 		if (now - (at.linkAt || 0) < 300 && (e.playing && !e.cue) !== at.linkPS) return
@@ -9089,6 +9110,7 @@ SHADOW_LAYER = r"""
                                         Layout.fillWidth: false
                                         Layout.preferredWidth: 52
                                         Layout.rightMargin: 4
+                                        deckIndex: scDisplay.deck
                                         view: scHeader.dv ? scHeader.dv.autoLoopView : null
                                         spacing: 4
                                         iconWidth: 16
@@ -9250,6 +9272,7 @@ SHADOW_LAYER = r"""
                                 Layout.fillWidth: false
                                 Layout.alignment: Qt.AlignLeft
                                 Layout.preferredWidth: 52
+                                deckIndex: scDisplay.deck
                                 view: scHeader.dv ? scHeader.dv.autoLoopView : null
                                 spacing: 4
                                 iconWidth: 16
@@ -11460,13 +11483,118 @@ def edits(dev: bool):
         # The source's loop lights the shadow header's loop icon and size; the copy itself does not loop.
         scaled.setdefault(bj + "Deck/DeckItem/AutoLoop.qml", []).extend([
             ("    required property AutoLoopViewInterface view\n",
-             "    required property AutoLoopViewInterface view\n    property int deckIndex: 0\n"
-             "    readonly property bool scLoop: view.loopEnableState || " + head("deckIndex", "loop") + "\n"),
+             "    required property AutoLoopViewInterface view\n    property int deckIndex: 0\n    " + heads +
+             "    readonly property bool scLoop: " + head("deckIndex", "loop", "view.loopEnableState") + "\n"),
             ("    readonly property bool showText: Config.device.hasAutoLoop || view.loopEnableState\n",
              "    readonly property bool showText: Config.device.hasAutoLoop || scLoop\n"),
             ("        color: view.loopEnableState ? Style.active01Color : Style.icon01Color\n", "        color: scLoop ? Style.active01Color : Style.icon01Color\n"),
             ("        color: view.loopEnableState ? Style.active01Color : Style.font01Color\n", "        color: scLoop ? Style.active01Color : Style.font01Color\n"),
+            ('        text: parent.showText ? view.autoLoopLabel : "--"\n',
+             '        text: parent.showText ? (parent.scHead && parent.scHead.loopLabel ? parent.scHead.loopLabel : view.autoLoopLabel) : "--"\n'),
         ])
+        # Shadow deck waveforms draw the source's active/inactive loop region natively in Engine's Loop / overview items;
+        # the copy's own loop transport remains off so copy playback never fights the source's position.
+        scaled[v + "Common/Waveform/Waveform.qml"] = [
+            (
+                "    property real currentLoopInPosition: waveformView.deckData\n"
+                "        ? waveformView.deckData.loopRegions.currentLoopInPosition\n"
+                "        : -1\n"
+                "    property real currentLoopOutPosition: waveformView.deckData\n"
+                "        ? waveformView.deckData.loopRegions.currentLoopOutPosition\n"
+                "        : -1\n"
+                "    property int loopStatus: waveformView.deckData ? waveformView.deckData.loopRegions.currentLoopStatus : 0\n",
+                '    readonly property var scHead: typeof root !== "undefined" && root && root.scShadowHeadOf ? root.scShadowHeadOf(deckIndex) : null\n'
+                '    readonly property bool scHasShadowLoop: !!scHead && typeof scHead.loopStatus === "number"\n'
+                '    readonly property QObjProperty pScSampleRate: Planck.getProperty("/Engine/Deck%1/Track/SampleRate".arg(deckIndex))\n'
+                "    readonly property real scSampleRate: pScSampleRate && pScSampleRate.translator ? pScSampleRate.translator.value : 0\n"
+                "    property real currentLoopInPosition: scHasShadowLoop\n"
+                "        ? (scSampleRate > 0 && (scHead.loopStatus & 0x01) ? Math.round(scHead.loopIn * scSampleRate / 1000) : -1)\n"
+                "        : waveformView.deckData\n"
+                "        ? waveformView.deckData.loopRegions.currentLoopInPosition\n"
+                "        : -1\n"
+                "    property real currentLoopOutPosition: scHasShadowLoop\n"
+                "        ? (scSampleRate > 0 && (scHead.loopStatus & 0x02) ? Math.round(scHead.loopOut * scSampleRate / 1000) : -1)\n"
+                "        : waveformView.deckData\n"
+                "        ? waveformView.deckData.loopRegions.currentLoopOutPosition\n"
+                "        : -1\n"
+                "    property int loopStatus: scHasShadowLoop\n"
+                "        ? (scSampleRate > 0 ? scHead.loopStatus : 0)\n"
+                "        : waveformView.deckData ? waveformView.deckData.loopRegions.currentLoopStatus : 0\n",
+            ),
+            (
+                "    Loop {\n"
+                "        id: activeLoop\n"
+                '        objectName: "Deck_Waveform_ActiveLoop"\n'
+                "\n"
+                "        active: waveformView.deckData ? waveformView.deckData.loopRegions.loopEnableState : false\n",
+                "    Loop {\n"
+                "        id: activeLoop\n"
+                '        objectName: "Deck_Waveform_ActiveLoop"\n'
+                "\n"
+                "        active: waveformView.scHasShadowLoop\n"
+                "            ? !!waveformView.scHead.loop\n"
+                "            : waveformView.deckData ? waveformView.deckData.loopRegions.loopEnableState : false\n",
+            ),
+        ]
+        scaled[v + "Common/WaveformOverview/WaveformOverview.qml"] = [
+            (
+                "    readonly property int trackLength: overview.trackData ? overview.trackData.lengthInSamples : 0\n",
+                "    readonly property int trackLength: overview.trackData ? overview.trackData.lengthInSamples : 0\n"
+                '    readonly property var scHead: typeof root !== "undefined" && root && root.scShadowHeadOf ? root.scShadowHeadOf(waveformOverview.deckIndex) : null\n'
+                '    readonly property bool scHasShadowLoop: !!scHead && typeof scHead.loopStatus === "number"\n'
+                '    readonly property QObjProperty pScSampleRate: Planck.getProperty("/Engine/Deck%1/Track/SampleRate".arg(waveformOverview.deckIndex))\n'
+                "    readonly property real scSampleRate: pScSampleRate && pScSampleRate.translator ? pScSampleRate.translator.value : 0\n",
+            ),
+            (
+                "        TrackEndFlashWarning {\n"
+                "            deckIndex: waveformOverview.deckIndex\n"
+                "        }\n"
+                "\n"
+                "        Rectangle {\n"
+                "            x: clippedLoopX\n",
+                "        TrackEndFlashWarning {\n"
+                "            deckIndex: waveformOverview.deckIndex\n"
+                "        }\n"
+                "\n"
+                "        Rectangle {\n"
+                '            objectName: "Deck_WaveformOverview_ActiveLoop"\n'
+                "            x: clippedLoopX\n",
+            ),
+            (
+                "            property real currentLoopInPosition: waveformOverview.deckData\n"
+                "                ? waveformOverview.deckData.loopRegions.currentLoopInPosition\n"
+                "                : -1\n"
+                "            property real currentLoopOutPosition: waveformOverview.deckData\n"
+                "                ? waveformOverview.deckData.loopRegions.currentLoopOutPosition\n"
+                "                : -1\n"
+                "            property bool loopEnableState: waveformOverview.deckData\n"
+                "                ? waveformOverview.deckData.loopRegions.loopEnableState\n"
+                "                : false\n"
+                "            property int currentLoopStatus: waveformOverview.deckData\n"
+                "                ? waveformOverview.deckData.loopRegions.currentLoopStatus\n"
+                "                : 0\n",
+                "            property real currentLoopInPosition: waveformOverview.scHasShadowLoop\n"
+                "                ? (waveformOverview.scSampleRate > 0 && (waveformOverview.scHead.loopStatus & 0x01) ? Math.round(waveformOverview.scHead.loopIn * waveformOverview.scSampleRate / 1000) : -1)\n"
+                "                : waveformOverview.deckData\n"
+                "                ? waveformOverview.deckData.loopRegions.currentLoopInPosition\n"
+                "                : -1\n"
+                "            property real currentLoopOutPosition: waveformOverview.scHasShadowLoop\n"
+                "                ? (waveformOverview.scSampleRate > 0 && (waveformOverview.scHead.loopStatus & 0x02) ? Math.round(waveformOverview.scHead.loopOut * waveformOverview.scSampleRate / 1000) : -1)\n"
+                "                : waveformOverview.deckData\n"
+                "                ? waveformOverview.deckData.loopRegions.currentLoopOutPosition\n"
+                "                : -1\n"
+                "            property bool loopEnableState: waveformOverview.scHasShadowLoop\n"
+                "                ? !!waveformOverview.scHead.loop\n"
+                "                : waveformOverview.deckData\n"
+                "                ? waveformOverview.deckData.loopRegions.loopEnableState\n"
+                "                : false\n"
+                "            property int currentLoopStatus: waveformOverview.scHasShadowLoop\n"
+                "                ? (waveformOverview.scSampleRate > 0 ? waveformOverview.scHead.loopStatus : 0)\n"
+                "                : waveformOverview.deckData\n"
+                "                ? waveformOverview.deckData.loopRegions.currentLoopStatus\n"
+                "                : 0\n",
+            ),
+        ]
         scaled[ROOT + "Views/MainView/Components/JP07SyncIndicator.qml"] = [
             ("    readonly property bool displayPhaseMeter: controller.enabled\n",
              "    readonly property bool displayPhaseMeter: " + head("deckIndex", "phaseMeter", "!!controller && controller.enabled") + "\n"),
