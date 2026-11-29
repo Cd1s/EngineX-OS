@@ -544,8 +544,8 @@ Rectangle {
                             anchors.fill: parent; anchors.leftMargin: 14; anchors.rightMargin: 10; spacing: 8
                             ColumnLayout {
                                 spacing: 0; Layout.fillWidth: true; Layout.preferredWidth: 1
-                                Label { text: "Alles"; color: "white"; font.pixelSize: 18; font.bold: true }
-                                Label { text: "Globale helderheid via OSC, ook de laser"; color: desk.soft; font.pixelSize: 12 }
+                                Label { Layout.fillWidth: true; text: "Alles"; color: "white"; font.pixelSize: 18; font.bold: true }
+                                Label { Layout.fillWidth: true; elide: Text.ElideRight; text: "Globale helderheid via OSC, ook de laser"; color: desk.soft; font.pixelSize: 12 }
                             }
                             Button { text: "−"; font.pixelSize: 22; implicitWidth: 64; implicitHeight: 48; enabled: desk.available && !!desk.cfg.host; onClicked: desk.globalSet((desk.dim.global || 100) - 10) }
                             Label { text: (desk.dim.global || 100) + " %"; color: (desk.dim.global || 100) < 100 ? desk.warn : "white"; font.pixelSize: 26; font.bold: true; horizontalAlignment: Text.AlignHCenter; Layout.preferredWidth: 90 }
@@ -562,9 +562,9 @@ Rectangle {
                                 anchors.fill: parent; anchors.leftMargin: 14; anchors.rightMargin: 10; spacing: 8
                                 ColumnLayout {
                                     spacing: 2; Layout.fillWidth: true; Layout.preferredWidth: 1
-                                    Label { text: "Zone " + modelData.zone + " · " + modelData.name; color: "white"; font.pixelSize: 18; font.bold: true }
+                                    Label { Layout.fillWidth: true; elide: Text.ElideRight; text: "Zone " + modelData.zone + " · " + modelData.name; color: "white"; font.pixelSize: 18; font.bold: true }
                                     Label {
-                                        color: desk.soft; font.pixelSize: 12
+                                        Layout.fillWidth: true; elide: Text.ElideRight; color: desk.soft; font.pixelSize: 12
                                         text: dimmable ? modelData.fixtures + (modelData.fixtures === 1 ? " lamp" : " lampen") + (modelData.skipped ? " · " + modelData.skipped + " zonder helderheidskanaal" : "")
                                                        : "Geen helderheidskanaal: gebruik Alles"
                                     }
