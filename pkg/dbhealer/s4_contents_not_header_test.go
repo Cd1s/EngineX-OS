@@ -103,24 +103,41 @@ func s4Install(t *testing.T, other, path string) {
 // title edit, and the removal of the playlists and of 25 tracks. The first is snapshotted,
 // the second installed. Its header is the snapshot's; its rows are a collapse of it. The
 // first insert restores it.
+//
+// Two removals. The first takes the tracks' performance rows with it, as Engine's own
+// removal does: the mount finds nothing to repair, writes nothing, and the header stays the
+// snapshot's to the end. That is the review's run: 14c4e0b6 reported such a library ready
+// on every insert. The second leaves those rows behind: the mount repairs them, which moves
+// the header, so 14c4e0b6 noticed at the end of the mount and restored one insert late.
 func TestS4AReplacementBehindTheSnapshotsHeaderIsJudgedByItsRows(t *testing.T) {
-	mount, path, other := s4ForkedCopies(t,
-		[]string{"UPDATE Track SET title='edited on the first copy' WHERE id=1"},
-		[]string{"DELETE FROM PlaylistEntity", "DELETE FROM Playlist", "DELETE FROM Track WHERE id>5"})
-	s4Install(t, other, path)
-	if tracks, lists, entries := queryCounts(t, path); tracks != 5 || lists != 0 || entries != 0 {
-		t.Fatalf("prerequisite: the installed copy has %d/%d/%d, want 5/0/0", tracks, lists, entries)
-	}
-	for insert := 1; insert <= 2; insert++ {
-		r, err := HealMountDataOnly(mount, 0)
-		tracks, lists, entries := queryCounts(t, path)
-		if err != nil || !r.Healthy || r.BaseHealDeferred || tracks != 30 || lists != 4 || entries != 30 {
-			t.Fatalf("insert %d: a library with %d tracks, %d playlists, %d entries behind the header of a 30/4/30 snapshot: healthy=%v deferred=%v restored=%v check=%q err=%v",
-				insert, tracks, lists, entries, r.Healthy, r.BaseHealDeferred, r.RestoredFromBackup, r.LibraryCheck, err)
-		}
-		if r.RestoredFromBackup != (insert == 1) {
-			t.Fatalf("insert %d: restored=%v", insert, r.RestoredFromBackup)
-		}
+	for _, tc := range []struct {
+		name    string
+		removal []string
+	}{
+		{"the mount has nothing to repair", []string{"DELETE FROM PlaylistEntity", "DELETE FROM Playlist",
+			"DELETE FROM PerformanceData WHERE trackId>5", "DELETE FROM Track WHERE id>5"}},
+		{"the mount repairs rows the removal left", []string{"DELETE FROM PlaylistEntity", "DELETE FROM Playlist",
+			"DELETE FROM Track WHERE id>5"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mount, path, other := s4ForkedCopies(t,
+				[]string{"UPDATE Track SET title='edited on the first copy' WHERE id=1"}, tc.removal)
+			s4Install(t, other, path)
+			if tracks, lists, entries := queryCounts(t, path); tracks != 5 || lists != 0 || entries != 0 {
+				t.Fatalf("prerequisite: the installed copy has %d/%d/%d, want 5/0/0", tracks, lists, entries)
+			}
+			for insert := 1; insert <= 2; insert++ {
+				r, err := HealMountDataOnly(mount, 0)
+				tracks, lists, entries := queryCounts(t, path)
+				if err != nil || !r.Healthy || r.BaseHealDeferred || tracks != 30 || lists != 4 || entries != 30 {
+					t.Fatalf("insert %d: a library with %d tracks, %d playlists, %d entries behind the header of a 30/4/30 snapshot: healthy=%v deferred=%v restored=%v check=%q err=%v",
+						insert, tracks, lists, entries, r.Healthy, r.BaseHealDeferred, r.RestoredFromBackup, r.LibraryCheck, err)
+				}
+				if r.RestoredFromBackup != (insert == 1) {
+					t.Fatalf("insert %d: restored=%v", insert, r.RestoredFromBackup)
+				}
+			}
+		})
 	}
 }
 
