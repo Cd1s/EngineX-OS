@@ -771,6 +771,7 @@ static void lim_start_poll(void) { start_thread(lim_poll); start_thread(live_tap
 #if !defined(__aarch64__)
 static int shadow_regrid_enabled;
 static int stream_ov_replay_enabled;
+static int stream_ov_swap_enabled;
 static int shadow_regrid_sock_fd = -1;
 #ifndef ENGINE_UI_HOOK_TEST
 static void *shadow_regrid_listener(void *arg);
@@ -4242,10 +4243,11 @@ static int oa_replay(void *o, const struct oa_string *s, const uchar *prefs) {
 static uintptr_t *oa_stream_ov_slot;
 static __thread struct {
     int active;
-    int emitted;
+    int passthrough;
+    int finalized;
+    size_t bins;
     void *obj;
     char path[PATH_MAX];
-    struct sc_stream_ov_accum accum;
 } oa_stream_ov_ctx;
 
 static uintptr_t oa_dyn_ptr(uintptr_t val, uintptr_t base, uintptr_t map_start, uintptr_t map_end) {
@@ -4342,25 +4344,26 @@ static int oa_emit_raw_ov(void *sender, const void *meta, const uchar *data, siz
 static void oa_activate_stream_ov(void *sender, const void *meta, int signal, void **args) {
     if (oa_stream_ov_ctx.active && sender == oa_stream_ov_ctx.obj && meta == oa_meta &&
         oa_activate && oa_make_bytes) {
-        if (signal == OA_OVERVIEW && !oa_stream_ov_ctx.accum.passthrough && !oa_stream_ov_ctx.emitted &&
+        if (signal == OA_OVERVIEW && !oa_stream_ov_ctx.passthrough && !oa_stream_ov_ctx.finalized &&
             args && args[1]) {
             const struct oa_bytes *chunk = (const struct oa_bytes *)args[1];
-            if (sc_stream_ov_accum_push(&oa_stream_ov_ctx.accum, (const uchar *)chunk->ptr,
-                                        chunk->size > 0 ? (size_t)chunk->size : 0)) {
-                return;
+            size_t chunk_n = 0;
+            if (sc_stream_ov_chunk_bins((const uchar *)chunk->ptr,
+                                        chunk->size > 0 ? (size_t)chunk->size : 0,
+                                        oa_stream_ov_ctx.bins, &chunk_n)) {
+                oa_stream_ov_ctx.bins += chunk_n;
+            } else {
+                oa_stream_ov_ctx.passthrough = 1;
+                oa_log("stream-ov-passthrough", oa_stream_ov_ctx.path, chunk->size > 0 ? (long)chunk->size : 0);
             }
-            oa_stream_ov_ctx.accum.passthrough = 1;
-            oa_log("stream-ov-passthrough", oa_stream_ov_ctx.path, chunk->size > 0 ? (long)chunk->size : 0);
-            size_t pre_len = 0;
-            if (sc_stream_ov_accum_finish(&oa_stream_ov_ctx.accum, &pre_len))
-                oa_emit_raw_ov(sender, meta, oa_stream_ov_ctx.accum.raw, pre_len);
+            // Fall through unconditionally so Engine draws stock chunks progressively during analysis.
         } else if ((signal == OA_DONE || signal == OA_STOPPED || signal == OA_FINISHED) &&
-                   !oa_stream_ov_ctx.accum.passthrough && !oa_stream_ov_ctx.emitted &&
-                   oa_stream_ov_ctx.accum.bins > 0) {
-            oa_stream_ov_ctx.emitted = 1;
+                   !oa_stream_ov_ctx.passthrough && !oa_stream_ov_ctx.finalized &&
+                   oa_stream_ov_ctx.bins > 0) {
+            oa_stream_ov_ctx.finalized = 1;
             int swapped = 0, status = SC_STREAM_OV_STATUS_MISS;
             int stop = __atomic_load_n((uchar *)sender + OA_STOP, __ATOMIC_ACQUIRE);
-            if (signal == OA_DONE && oa_stream_ov_ctx.accum.bins == SC_STREAM_OV_BINS && !stop) {
+            if (signal == OA_DONE && oa_stream_ov_ctx.bins == SC_STREAM_OV_BINS && !stop) {
                 uchar raw[SC_STREAM_OV_RAW_LEN];
                 if (sc_stream_ov_read_raw(oa_stream_ov_ctx.path, raw, &status) &&
                     oa_emit_raw_ov(sender, meta, raw, sizeof raw)) {
@@ -4369,14 +4372,11 @@ static void oa_activate_stream_ov(void *sender, const void *meta, int signal, vo
                 }
             }
             if (!swapped) {
-                size_t out_len = 0;
-                if (sc_stream_ov_accum_finish(&oa_stream_ov_ctx.accum, &out_len))
-                    oa_emit_raw_ov(sender, meta, oa_stream_ov_ctx.accum.raw, out_len);
                 const char *tag = (signal != OA_DONE || stop) ? "stream-ov-stopped" :
-                                  (oa_stream_ov_ctx.accum.bins != SC_STREAM_OV_BINS) ? "stream-ov-partial" :
+                                  (oa_stream_ov_ctx.bins != SC_STREAM_OV_BINS) ? "stream-ov-partial" :
                                   (status == SC_STREAM_OV_STATUS_BAD) ? "stream-ov-bad" :
                                   (status == SC_STREAM_OV_STATUS_NO_AUDIO) ? "stream-ov-wait" : "stream-ov-miss";
-                oa_log(tag, oa_stream_ov_ctx.path, (long)oa_stream_ov_ctx.accum.bins);
+                oa_log(tag, oa_stream_ov_ctx.path, (long)oa_stream_ov_ctx.bins);
             }
         }
     }
@@ -4461,8 +4461,9 @@ static void oa_process(void *o, const struct oa_string *path, const uchar *prefs
             oa_log("stream-ov-skip-rbx", rpath, 0);
         } else {
             oa_stream_ov_ctx.obj = o;
-            oa_stream_ov_ctx.emitted = 0;
-            sc_stream_ov_accum_reset(&oa_stream_ov_ctx.accum);
+            oa_stream_ov_ctx.passthrough = 0;
+            oa_stream_ov_ctx.finalized = 0;
+            oa_stream_ov_ctx.bins = 0;
             snprintf(oa_stream_ov_ctx.path, sizeof oa_stream_ov_ctx.path, "%s", rpath);
             oa_stream_ov_ctx.active = 1;
             armed = 1;
@@ -4471,15 +4472,12 @@ static void oa_process(void *o, const struct oa_string *path, const uchar *prefs
     oa_orig(o, path, prefs, overview_size);
     if (armed) {
         oa_stream_ov_ctx.active = 0;
-        if (!oa_stream_ov_ctx.emitted && !oa_stream_ov_ctx.accum.passthrough) {
+        if (!oa_stream_ov_ctx.finalized && !oa_stream_ov_ctx.passthrough) {
             int stop = __atomic_load_n((uchar *)o + OA_STOP, __ATOMIC_ACQUIRE);
-            if (oa_stream_ov_ctx.accum.bins > 0) {
-                oa_stream_ov_ctx.emitted = 1;
-                size_t out_len = 0;
-                if (sc_stream_ov_accum_finish(&oa_stream_ov_ctx.accum, &out_len))
-                    oa_emit_raw_ov(o, oa_meta, oa_stream_ov_ctx.accum.raw, out_len);
+            if (oa_stream_ov_ctx.bins > 0) {
+                oa_stream_ov_ctx.finalized = 1;
                 oa_log(stop ? "stream-ov-stopped" : "stream-ov-partial",
-                       oa_stream_ov_ctx.path, (long)oa_stream_ov_ctx.accum.bins);
+                       oa_stream_ov_ctx.path, (long)oa_stream_ov_ctx.bins);
             } else {
                 oa_log(stop ? "stream-ov-stopped" : "stream-ov-empty",
                        oa_stream_ov_ctx.path, 0);
@@ -5258,25 +5256,55 @@ static void stream_ov_reset_vec(void *obj) {
     memset(ov + 0x1c, 0, 3);
 }
 
-// Engine's OverviewWaveformData::append (0xc3b304, called from LibrarianTrackData's
-// OA_OVERVIEW slot 0xe48aac on EMain) refuses to copy new bins when the existing vector
-// at self+0x80 already holds 1024 bins from the first analysis pass, and AnalysisQueue
-// replays into a fresh LibrarianTrackData separate from the deck's live instance.
-// On an armed 3099-byte replay (all on EMain, zero per-frame cost), reset the vector end
-// pointer on both the replay object (for Engine's own DB save) and any live loaded deck
-// LibrarianTrackData sharing that track ID so signal 15 refreshes the deck in place.
+static int stream_ov_has_bins(const void *obj) {
+    const unsigned char *ov = (const unsigned char *)obj + 0x80;
+    const uintptr_t *vec = (const uintptr_t *)(ov + 0x10);
+    return vec[0] && vec[1] > vec[0];
+}
+
+static int stream_ov_is_download_obj(const void *obj) {
+    if (!obj) return 0;
+    const unsigned char *self = obj;
+    const struct oa_string *path = (const void *)(self + 0x10);
+    if (!path->ptr || path->size <= 0 || path->size >= 512) return 0;
+    char text[512];
+    int supported = 0;
+    if (!utf16_to_utf8(path->ptr, path->size, text, sizeof text)) return 0;
+    return sc_stream_ov_match_download(text, NULL, 0, &supported) && supported;
+}
+
+// Engine's OverviewWaveformData::append (0xc3b304 on 5.3.0, 0xc44ad4 on 5.3.0-sclive4,
+// called from LibrarianTrackData::onNewOverviewWaveChunk on EMain) refuses to overwrite
+// bins already present at self+0x80. Reset the vector end pointer before append in two
+// cases, both on EMain with zero per-frame cost:
+//  1. Stage 2b replay (armed by shadow_loaded_on_deck): reset the replay object (for
+//     Engine's DB save) and forward to any live loaded deck LibrarianTrackData sharing
+//     that track ID so signal 15 refreshes the deck in place.
+//  2. Stage 2 end-of-analysis swap: progressive stock chunks already populated self+0x80
+//     during analysis, and oa_activate_stream_ov emits a full 3099-byte peak overview
+//     right before OA_DONE when a sidecar exists.
 static void stream_ov_on_overview(void *obj, const void *qba) {
     void *live_objs[4];
     unsigned n_live = 0;
     int64_t replay_tid = 0;
-    if (obj && qba && stream_ov_replay_enabled) {
+    if (obj && qba && (stream_ov_replay_enabled || stream_ov_swap_enabled)) {
         const struct oa_bytes *b = (const struct oa_bytes *)qba;
-        if (b->size == (ssize_t)SC_STREAM_OV_RAW_LEN && stream_ov_consume_reset(obj)) {
-            stream_ov_reset_vec(obj);
-            const unsigned char *self = obj;
-            const unsigned char *track = *(const unsigned char *const *)(self + 0x48);
-            replay_tid = stream_ov_read_tid(track);
-            if (replay_tid > 0) n_live = stream_ov_lookup_live_objs(replay_tid, obj, live_objs, 4);
+        if (b->size == (ssize_t)SC_STREAM_OV_RAW_LEN && b->ptr) {
+            int armed_replay = stream_ov_replay_enabled && stream_ov_consume_reset(obj);
+            int stage2_swap = !armed_replay && stream_ov_swap_enabled && !sc_rgb_waveform() &&
+                              stream_ov_has_bins(obj) &&
+                              sc_ov_be64((const unsigned char *)b->ptr) == SC_STREAM_OV_BINS &&
+                              sc_ov_be64((const unsigned char *)b->ptr + 8) == SC_STREAM_OV_BINS &&
+                              stream_ov_is_download_obj(obj);
+            if (armed_replay || stage2_swap) {
+                stream_ov_reset_vec(obj);
+                if (stream_ov_replay_enabled) {
+                    const unsigned char *self = obj;
+                    const unsigned char *track = *(const unsigned char *const *)(self + 0x48);
+                    replay_tid = stream_ov_read_tid(track);
+                    if (replay_tid > 0) n_live = stream_ov_lookup_live_objs(replay_tid, obj, live_objs, 4);
+                }
+            }
         }
     }
     stream_ov_on_overview_original(obj, qba);
@@ -5295,16 +5323,17 @@ static void stream_ov_on_overview(void *obj, const void *qba) {
     }
 }
 
-// Stock WaveformOverviewItem::setTrackData (0x98c4a4) connects detectionFinished(double) to
+// Stock WaveformOverviewItem::setTrackData connects detectionFinished(double) to
 // disconnectFromTrackData(double) (slot 11), detaching overviewWaveUpdated as soon as Engine's
-// first analysis finishes; and updatePaintNode (0x4d12b0) only resets its 1024-bin texture cache
-// (this+0xac) when m_trackChanged (this+0x14) is set. Keep the connection alive across replay
-// (setTrackData and ~QObject still disconnect on track change/unload/destroy) and force a full
-// texture re-upload when rmsDataUpdate (slot 12) fires after 1024 bins were already uploaded.
+// first analysis finishes; and updatePaintNode only clears its 1024-bin texture cache
+// (this+0xac) when m_trackChanged (this+0x14) is set. Keep the connection alive across Stage 2b
+// replay (setTrackData and ~QObject still disconnect on track change/unload/destroy) and force
+// a full texture re-upload when rmsDataUpdate (slot 12) fires after 1024 bins were already
+// uploaded (covering both Stage 2 end-of-analysis swap and Stage 2b live replay).
 // Zero per-frame cost: runs only on Qt metaobject signal/slot dispatch on EMain.
 static void stream_ov_wov_metacall(void *obj, int call, int id, void **args) {
-    if (obj && call == 0 && stream_ov_replay_enabled && !sc_rgb_waveform()) {
-        if (id == 11) return;
+    if (obj && call == 0 && (stream_ov_replay_enabled || stream_ov_swap_enabled) && !sc_rgb_waveform()) {
+        if (id == 11 && stream_ov_replay_enabled) return;
         if (id == 12) {
             unsigned char *item = obj;
             uint32_t uploaded = 0;
@@ -5578,9 +5607,72 @@ A32_ONLY static int install_shadow_regrid(uintptr_t base, size_t page) {
     return 1;
 }
 
+static int stream_ov_attach_swap_hooks(uintptr_t base, size_t page) {
+    uintptr_t ov_fn = 0, wov_mc_slot_off = 0, wov_mc_fn = 0;
+    uint32_t ov_append_bl = 0;
+    if (!strcmp(build->name, "5.3.0")) {
+        ov_fn = base + 0xe48aac;
+        ov_append_bl = 0xebf7ca05u;
+        wov_mc_slot_off = 0x2b4ca60;
+        wov_mc_fn = base + 0x98bf5c;
+    } else if (!strcmp(build->name, "5.3.0-sclive4")) {
+        ov_fn = base + 0xe5517c;
+        ov_append_bl = 0xebf7be45u;
+        wov_mc_slot_off = 0x2bcc324;
+        wov_mc_fn = base + 0x9bc94c;
+    } else {
+        return 0;
+    }
+    if (!stream_ov_on_overview_installed) {
+        const uint32_t ov_prefix[] = {0xe59f2098u, 0xe59f3098u};
+        if (memcmp((const void *)ov_fn, ov_prefix, sizeof ov_prefix) ||
+            *(const uint32_t *)(ov_fn + 0x28) != 0xe2800080u ||
+            *(const uint32_t *)(ov_fn + 0x3c) != ov_append_bl)
+            return 0;
+        const uint32_t ov_stub[] = {
+            0xe59f2008u, 0xe59f3008u, 0xe51ff004u,
+            (uint32_t)(ov_fn + 8),
+            *(const uint32_t *)(ov_fn + 8 + 0x98),
+            *(const uint32_t *)(ov_fn + 12 + 0x98),
+        };
+        stream_ov_on_overview_original = rx_code(ov_stub, sizeof ov_stub, page);
+        if (!stream_ov_on_overview_original) return 0;
+        redirect_function(HF_GATEWAY, ov_fn, stream_ov_on_overview, page);
+        stream_ov_on_overview_installed = 1;
+    }
+    if (!stream_ov_wov_metacall_installed) {
+        uintptr_t *wov_mc_slot = (uintptr_t *)(base + wov_mc_slot_off);
+        const uint32_t wov_prefix[] = {0xe59fcc84u, 0xe16d41f4u};
+        if (*wov_mc_slot != wov_mc_fn ||
+            memcmp((const void *)wov_mc_fn, wov_prefix, sizeof wov_prefix) ||
+            *(const uint32_t *)(wov_mc_fn + 0xe8) != 0xea0001d1u ||
+            *(const uint32_t *)(wov_mc_fn + 0xec) != 0xea0001ccu)
+            return 0;
+        // Redirect qt_static_metacall itself (not only QMetaObject::d.static_metacall) because
+        // QML subclasses (WaveformOverviewItem_QML_*) dispatch via qt_metacall -> bl wov_mc_fn.
+        const uint32_t wov_stub[] = {
+            0xe59fc008u, wov_prefix[1], 0xe51ff004u,
+            (uint32_t)(wov_mc_fn + 8),
+            *(const uint32_t *)(wov_mc_fn + 8 + 0xc84),
+        };
+        stream_ov_wov_metacall_original = rx_code(wov_stub, sizeof wov_stub, page);
+        if (!stream_ov_wov_metacall_original) return 0;
+        redirect_function(HF_GATEWAY, wov_mc_fn, stream_ov_wov_metacall, page);
+        stream_ov_wov_metacall_installed = 1;
+    }
+    stream_ov_swap_enabled = 1;
+    return 1;
+}
+
 AZ04_EXEMPT("Batch 3: streamed overview live replay awaiting AZ04 RE")
 A32_ONLY static int install_stream_ov_replay(uintptr_t base, size_t page) {
-    if (strcmp(build->name, "5.3.0") || !hf_on(HF_GATEWAY)) return 0;
+    if (!hf_on(HF_GATEWAY)) return 0;
+    if (!strcmp(build->name, "5.3.0-sclive4")) {
+        if (stream_ov_attach_swap_hooks(base, page))
+            fprintf(stderr, "engine-ui-hook: stream overview progressive swap enabled\n");
+        return 0;
+    }
+    if (strcmp(build->name, "5.3.0")) return 0;
     if (!shadow_loaded_slot_installed) {
         const uintptr_t queue_loaded_call = base + 0xac6870;
         const uint32_t queue_loaded_code[] = {0xe59330d8, 0xe12fff33};
@@ -5648,45 +5740,7 @@ A32_ONLY static int install_stream_ov_replay(uintptr_t base, size_t page) {
         patch_pointer(HF_GATEWAY, connect_slot, (uintptr_t)shadow_analysis_queue_connect, page);
         shadow_aq_vtable_installed = 1;
     }
-    if (!stream_ov_on_overview_installed) {
-        uintptr_t ov_fn = base + 0xe48aac;
-        const uint32_t ov_prefix[] = {0xe59f2098, 0xe59f3098};
-        if (memcmp((const void *)ov_fn, ov_prefix, sizeof ov_prefix) ||
-            *(const uint32_t *)(ov_fn + 0x28) != 0xe2800080 ||
-            *(const uint32_t *)(ov_fn + 0x3c) != 0xebf7ca05)
-            return 0;
-        const uint32_t ov_stub[] = {
-            0xe59f2008, 0xe59f3008, 0xe51ff004,
-            (uint32_t)(ov_fn + 8),
-            *(const uint32_t *)(ov_fn + 8 + 0x98),
-            *(const uint32_t *)(ov_fn + 12 + 0x98),
-        };
-        stream_ov_on_overview_original = rx_code(ov_stub, sizeof ov_stub, page);
-        if (!stream_ov_on_overview_original) return 0;
-        redirect_function(HF_GATEWAY, ov_fn, stream_ov_on_overview, page);
-        stream_ov_on_overview_installed = 1;
-    }
-    if (!stream_ov_wov_metacall_installed) {
-        uintptr_t *wov_mc_slot = (uintptr_t *)(base + 0x2b4ca60);
-        uintptr_t wov_mc_fn = base + 0x98bf5c;
-        const uint32_t wov_prefix[] = {0xe59fcc84, 0xe16d41f4};
-        if (*wov_mc_slot != wov_mc_fn ||
-            memcmp((const void *)wov_mc_fn, wov_prefix, sizeof wov_prefix) ||
-            *(const uint32_t *)(wov_mc_fn + 0xe8) != 0xea0001d1 ||
-            *(const uint32_t *)(wov_mc_fn + 0xec) != 0xea0001cc)
-            return 0;
-        // Redirect qt_static_metacall itself (not only QMetaObject::d.static_metacall) because
-        // QML subclasses (WaveformOverviewItem_QML_*) dispatch via qt_metacall -> bl 0x98bf5c.
-        const uint32_t wov_stub[] = {
-            0xe59fc008, wov_prefix[1], 0xe51ff004,
-            (uint32_t)(wov_mc_fn + 8),
-            *(const uint32_t *)(wov_mc_fn + 8 + 0xc84),
-        };
-        stream_ov_wov_metacall_original = rx_code(wov_stub, sizeof wov_stub, page);
-        if (!stream_ov_wov_metacall_original) return 0;
-        redirect_function(HF_GATEWAY, wov_mc_fn, stream_ov_wov_metacall, page);
-        stream_ov_wov_metacall_installed = 1;
-    }
+    if (!stream_ov_attach_swap_hooks(base, page)) return 0;
     if (!stream_ov_ltd_dtor_installed) {
         uintptr_t *ltd_d1_slot = (uintptr_t *)(base + 0x2b7d3b4);
         uintptr_t *ltd_d0_slot = (uintptr_t *)(base + 0x2b7d3b8);

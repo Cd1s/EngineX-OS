@@ -2399,7 +2399,9 @@ static void test_stream_ov_live_replay_native(const char *build_name, const char
         mock_aq_posted_ev = NULL;
         assert(mock_aq_added_count == 1 && mock_aq_added_ids[0] == 7777);
 
-        // Verify stream_ov_on_overview clears self+0x80 vector end pointer once on 3099-byte replay.
+        // Verify stream_ov_on_overview clears self+0x80 vector end pointer on both armed Stage 2b
+        // 3099-byte replay and unarmed Stage 2 end-of-analysis swap after progressive chunks,
+        // while leaving partial chunks, local non-download tracks, and RGB mode untouched.
         unsigned char dummy_bins[64];
         uintptr_t *vec = (uintptr_t *)(fake_ltd + 0x80 + 0x10);
         vec[0] = (uintptr_t)dummy_bins;
@@ -2418,10 +2420,27 @@ static void test_stream_ov_live_replay_native(const char *build_name, const char
         stream_ov_on_overview(fake_ltd, &full_qba);
         assert(mock_ov_orig_calls == 2 && vec[1] == vec[0] && vec[2] == (uintptr_t)(dummy_bins + 64));
         assert(fake_ltd[0x80 + 0x1c] == 0 && fake_ltd[0x80 + 0x1d] == 0 && fake_ltd[0x80 + 0x1e] == 0);
-        // One-shot reset already consumed; next call leaves vector untouched.
+        // Unarmed Stage 2 end-of-analysis swap on a streamed download with progressive bins resets vec[1].
+        vec[1] = (uintptr_t)(dummy_bins + 32);
+        fake_ltd[0x80 + 0x1c] = 44;
+        stream_ov_on_overview(fake_ltd, &full_qba);
+        assert(mock_ov_orig_calls == 3 && vec[1] == vec[0] && fake_ltd[0x80 + 0x1c] == 0);
+        // RGB mode leaves Stage 2 vector untouched.
+        analysis_file(settings, "waveform=rgb\n", 13);
         vec[1] = (uintptr_t)(dummy_bins + 32);
         stream_ov_on_overview(fake_ltd, &full_qba);
-        assert(mock_ov_orig_calls == 3 && vec[1] == (uintptr_t)(dummy_bins + 32));
+        assert(mock_ov_orig_calls == 4 && vec[1] == (uintptr_t)(dummy_bins + 32));
+        assert(!unlink(settings));
+        // Local non-download track leaves Stage 2 vector untouched.
+        _Alignas(8) unsigned char fake_local[0x150];
+        memset(fake_local, 0, sizeof fake_local);
+        static const uint16_t local_u16[] = u"/media/usb/song.flac";
+        struct oa_string lqs = {NULL, local_u16, (ssize_t)(sizeof local_u16 / sizeof *local_u16 - 1)};
+        memcpy(fake_local + 0x10, &lqs, sizeof lqs);
+        uintptr_t *lvec = (uintptr_t *)(fake_local + 0x80 + 0x10);
+        lvec[0] = (uintptr_t)dummy_bins; lvec[1] = (uintptr_t)(dummy_bins + 32); lvec[2] = (uintptr_t)(dummy_bins + 64);
+        stream_ov_on_overview(fake_local, &full_qba);
+        assert(mock_ov_orig_calls == 5 && lvec[1] == (uintptr_t)(dummy_bins + 32));
 
         // Verify replay into a separate AnalysisQueue LibrarianTrackData (loaded=0) forwards
         // peaks (+0x130), vector reset (+0x80), and overview signal to the live deck LibrarianTrackData (loaded=1),
@@ -2492,6 +2511,83 @@ static void test_stream_ov_live_replay_native(const char *build_name, const char
     rmdir(ovdir); rmdir(dldir); unlink(board); rmdir(dir);
     assert(!munmap(image, size));
     printf("Native stream overview live replay (%s, off: %s, enabled: %d): PASS\n", build_name, *off ? off : "none", expect_enabled);
+}
+
+static void test_stream_ov_swap_sclive4(void) {
+    enum { ov_fn = 0xe5517c, wov_mc_slot = 0x2bcc324, wov_mc_fn = 0x9bc94c, size = 0x2d00000 };
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    char *image = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(image != MAP_FAILED);
+    uintptr_t base = (uintptr_t)image;
+    const struct engine_build *selected = NULL;
+    for (size_t i = 0; i < sizeof engine_builds / sizeof *engine_builds; i++) {
+        if (!strcmp(engine_builds[i].name, "5.3.0-sclive4")) { selected = &engine_builds[i]; break; }
+    }
+    assert(selected != NULL);
+    select_build(selected);
+    char dir[] = "/tmp/stov-scl4-XXXXXX";
+    assert(mkdtemp(dir));
+    char conf[160], dldir[160], settings[160];
+    snprintf(conf, sizeof conf, "%s/hook-disable.conf", dir);
+    snprintf(dldir, sizeof dldir, "%s/TIDAL/", dir);
+    snprintf(settings, sizeof settings, "%s/settings.conf", dir);
+    assert(!mkdir(dldir, 0755));
+    hf_path = conf;
+    hf_reload();
+    sc_stream_ov_downloads = dldir;
+    sc_ui_settings = settings;
+    const uint32_t ov_prefix[] = {0xe59f2098u, 0xe59f3098u};
+    memcpy(image + ov_fn, ov_prefix, sizeof ov_prefix);
+    *(uint32_t *)(image + ov_fn + 0x28) = 0xe2800080u;
+    *(uint32_t *)(image + ov_fn + 0x3c) = 0xebf7be45u;
+    *(uintptr_t *)(image + wov_mc_slot) = base + wov_mc_fn;
+    *(uint32_t *)(image + wov_mc_fn + 0x00) = 0xe59fcc84u;
+    *(uint32_t *)(image + wov_mc_fn + 0x04) = 0xe16d41f4u;
+    *(uint32_t *)(image + wov_mc_fn + 0xe8) = 0xea0001d1u;
+    *(uint32_t *)(image + wov_mc_fn + 0xec) = 0xea0001ccu;
+    assert(install_stream_ov_replay(base, page) == 0);
+    assert(stream_ov_swap_enabled == 1 && stream_ov_replay_enabled == 0);
+    // Stage 2 end-of-analysis 3099-byte swap resets progressive vector on 5.3.0-sclive4.
+    const char *sha = "7e5595e4d16838776a7143b800e1e6c51ee22046";
+    char audio[256];
+    snprintf(audio, sizeof audio, "%s%s.mp3", dldir, sha);
+    uint16_t u16[256];
+    size_t ulen = strlen(audio);
+    for (size_t i = 0; i < ulen; i++) u16[i] = (unsigned char)audio[i];
+    _Alignas(8) unsigned char fake_ltd[0x150];
+    memset(fake_ltd, 0, sizeof fake_ltd);
+    struct oa_string qs = {NULL, u16, (ssize_t)ulen};
+    memcpy(fake_ltd + 0x10, &qs, sizeof qs);
+    unsigned char dummy_bins[64], raw[SC_STREAM_OV_RAW_LEN];
+    memset(raw, 0, sizeof raw);
+    uint64_t nbins = SC_STREAM_OV_BINS;
+    for (int i = 0; i < 8; i++) {
+        raw[i] = (unsigned char)(nbins >> (56 - 8 * i));
+        raw[8 + i] = (unsigned char)(nbins >> (56 - 8 * i));
+    }
+    uintptr_t *vec = (uintptr_t *)(fake_ltd + 0x80 + 0x10);
+    vec[0] = (uintptr_t)dummy_bins; vec[1] = (uintptr_t)(dummy_bins + 48); vec[2] = (uintptr_t)(dummy_bins + 64);
+    fake_ltd[0x80 + 0x1c] = 77;
+    stream_ov_on_overview_original = mock_ov_orig;
+    mock_ov_orig_calls = 0;
+    struct oa_bytes full_qba = {NULL, (char *)raw, SC_STREAM_OV_RAW_LEN};
+    stream_ov_on_overview(fake_ltd, &full_qba);
+    assert(mock_ov_orig_calls == 1 && vec[1] == vec[0] && fake_ltd[0x80 + 0x1c] == 0);
+    // WaveformOverviewItem slot 12 sets m_trackChanged (+0x14) after 1024 bins uploaded, while slot 11 passes through.
+    stream_ov_wov_metacall_original = mock_wov_mc_orig;
+    mock_wov_mc_calls = 0;
+    mock_wov_mc_last_id = -1;
+    _Alignas(8) unsigned char fake_wov[0xc0];
+    memset(fake_wov, 0, sizeof fake_wov);
+    uint32_t uploaded = SC_STREAM_OV_BINS;
+    memcpy(fake_wov + 0xac, &uploaded, sizeof uploaded);
+    stream_ov_wov_metacall(fake_wov, 0, 11, NULL);
+    assert(mock_wov_mc_calls == 1 && mock_wov_mc_last_id == 11);
+    stream_ov_wov_metacall(fake_wov, 0, 12, NULL);
+    assert(mock_wov_mc_calls == 2 && mock_wov_mc_last_id == 12 && fake_wov[0x14] == 1);
+    rmdir(dldir); rmdir(dir);
+    assert(!munmap(image, size));
+    printf("Native stream overview progressive swap (5.3.0-sclive4): PASS\n");
 }
 
 static void test_shadow_regrid_fail_closed_gates(int fault) {
@@ -2771,6 +2867,17 @@ int main(int argc, char **argv) {
         pid_t child = fork(); assert(child >= 0);
         if (!child) {
             test_stream_ov_live_replay_native(stov_cases[i].build_name, stov_cases[i].off, stov_cases[i].enabled);
+            exit(0);
+        }
+        int status;
+        assert(waitpid(child, &status, 0) == child);
+        assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    }
+    {
+        fflush(NULL);
+        pid_t child = fork(); assert(child >= 0);
+        if (!child) {
+            test_stream_ov_swap_sclive4();
             exit(0);
         }
         int status;

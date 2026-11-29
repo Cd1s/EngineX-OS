@@ -387,44 +387,17 @@ static int sc_stream_ov_validate_raw(const unsigned char *raw) {
     return trl[0] == maxb[0] && trl[1] == maxb[1] && trl[2] == maxb[2];
 }
 
-// Accumulates chunked OA_OVERVIEW signals emitted incrementally by OfflineAnalyzer
-// (header >Q(chunk_bins) >Q(total_bins=1024) >d(step) + chunk_bins*3 + 3-byte trailer)
-// into a complete 1024-bin overview before emitting or swapping at OA_DONE.
-struct sc_stream_ov_accum {
-    int passthrough;
-    size_t bins;
-    unsigned char raw[SC_STREAM_OV_RAW_LEN];
-};
-
-static void sc_stream_ov_accum_reset(struct sc_stream_ov_accum *a) {
-    if (a) memset(a, 0, sizeof *a);
-}
-
-static int sc_stream_ov_accum_push(struct sc_stream_ov_accum *a, const unsigned char *data, size_t len) {
-    if (!a || a->passthrough || !data || len < 27u) return 0;
+// Validates an incremental OA_OVERVIEW chunk header emitted by OfflineAnalyzer
+// (>Q(chunk_bins) >Q(total_bins=1024) >d(step) + chunk_bins*3 + 3-byte trailer)
+// without buffering chunks, so stock progressive drawing reaches Engine live.
+static int sc_stream_ov_chunk_bins(const unsigned char *data, size_t len, size_t seen_bins, size_t *chunk_bins_out) {
+    if (!data || len < 27u) return 0;
     uint64_t chunk_n = sc_ov_be64(data);
     uint64_t total_n = sc_ov_be64(data + 8);
     if (total_n != SC_STREAM_OV_BINS || chunk_n == 0 || chunk_n > SC_STREAM_OV_BINS) return 0;
     if (len != 24u + (size_t)chunk_n * 3u + 3u) return 0;
-    if (a->bins + (size_t)chunk_n > SC_STREAM_OV_BINS) return 0;
-    memcpy(a->raw + 16, data + 16, 8);
-    memcpy(a->raw + 24 + a->bins * 3u, data + 24, (size_t)chunk_n * 3u);
-    memcpy(a->raw + SC_STREAM_OV_RAW_LEN - 3u, data + len - 3u, 3);
-    a->bins += (size_t)chunk_n;
-    return 1;
-}
-
-static int sc_stream_ov_accum_finish(struct sc_stream_ov_accum *a, size_t *out_len) {
-    if (!a || a->bins == 0 || a->bins > SC_STREAM_OV_BINS) return 0;
-    uint64_t bins = (uint64_t)a->bins, total = SC_STREAM_OV_BINS;
-    for (int i = 0; i < 8; i++) {
-        a->raw[i] = (unsigned char)(bins >> (56 - 8 * i));
-        a->raw[8 + i] = (unsigned char)(total >> (56 - 8 * i));
-    }
-    size_t body_end = 24u + a->bins * 3u;
-    if (body_end != SC_STREAM_OV_RAW_LEN - 3u)
-        memmove(a->raw + body_end, a->raw + SC_STREAM_OV_RAW_LEN - 3u, 3);
-    if (out_len) *out_len = body_end + 3u;
+    if (seen_bins + (size_t)chunk_n > SC_STREAM_OV_BINS) return 0;
+    if (chunk_bins_out) *chunk_bins_out = (size_t)chunk_n;
     return 1;
 }
 
