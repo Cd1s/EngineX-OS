@@ -17,6 +17,8 @@ import io
 import os
 import select
 import sys
+import threading
+from collections import deque
 
 os.environ.setdefault('OPENBLAS_NUM_THREADS', '4')
 os.environ.setdefault('OMP_NUM_THREADS', '4')
@@ -89,6 +91,59 @@ class Input:
         chunk = bytes(self.buf[self.pos:self.pos + count])
         self.pos += len(chunk)
         return chunk
+
+
+class ReadAhead(Input):
+    """Input that a thread of its own keeps reading while the worker separates.
+
+    The deck uploads faster than a window is separated, and a plain Input reads only when the worker asks,
+    so the pipe (64 KB, about 0.2 s of audio) filled up while a window was separated and the sender stalled
+    behind every window (#197). The thread takes what arrives into memory, up to `limit` bytes (about 90 s
+    of stereo audio at the default); beyond that it waits, so a slow renderer still pushes back.
+    """
+
+    def __init__(self, stream, limit=32 << 20):
+        super().__init__(stream)
+        self._cond = threading.Condition()
+        self._chunks, self._queued, self._eof, self._limit = deque(), 0, False, limit
+        threading.Thread(target=self._pump, daemon=True).start()
+
+    def _pump(self):
+        try:
+            while True:
+                chunk = os.read(self.fd, 1 << 20) if self.fd is not None else self.stream.read(1 << 20)
+                with self._cond:
+                    if not chunk:
+                        break
+                    self._chunks.append(chunk)
+                    self._queued += len(chunk)
+                    self._cond.notify_all()
+                    while self._queued >= self._limit:
+                        self._cond.wait()
+        except (OSError, ValueError):
+            pass
+        with self._cond:
+            self._eof = True
+            self._cond.notify_all()
+
+    def _fill(self):
+        if self.pos:
+            del self.buf[:self.pos]
+            self.pos = 0
+        with self._cond:
+            while not self._chunks and not self._eof:
+                self._cond.wait()
+            if not self._chunks:
+                return False
+            while self._chunks:
+                self.buf += self._chunks.popleft()
+            self._queued = 0
+            self._cond.notify_all()
+        return True
+
+    def waiting(self):
+        with self._cond:
+            return self.pos < len(self.buf) or bool(self._chunks)
 
 
 def header_read(stream):
@@ -547,7 +602,7 @@ def main():
         if args.print_backend:
             print(backend)
             return 0
-        serve(Input(sys.stdin.buffer), sys.stdout.buffer, backend)
+        serve(ReadAhead(sys.stdin.buffer), sys.stdout.buffer, backend)
     except (ValueError, KeyError, BrokenPipeError, OSError) as exc:
         print('stems worker:', str(exc), file=sys.stderr)
         return 1

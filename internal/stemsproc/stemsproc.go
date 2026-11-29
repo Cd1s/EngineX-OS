@@ -16,6 +16,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -65,6 +66,16 @@ func Main(args []string) int {
 	return 0
 }
 
+// proxyStems forwards the session to a renderer on one runtime thread. The proxy moves a few
+// kilobytes per 23 ms block between a handful of goroutines; with several threads every hand-off wakes
+// another one (a futex and, on the deck, a wake-up on another core), which was about 40 % of the
+// helper's CPU (#197). Nothing here is CPU-bound enough to want a second thread, and the deck's own
+// separator, which may follow if the renderer fails, gets its threads back.
+func proxyStems(ctx context.Context, endpoint, secret string, in io.Reader, out io.Writer) error {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	return stems.Proxy(ctx, endpoint, secret, in, out)
+}
+
 // lanDiscoveryTimeout accommodates 802.11 Wi-Fi DTIM multicast buffering and
 // TCP/HTTP handshake jitter on Wi-Fi-only decks such as PRIME GO and Mixstream Pro Go.
 const lanDiscoveryTimeout = 1200 * time.Millisecond
@@ -111,7 +122,7 @@ func run(ctx context.Context, client stems.Client, findLAN func(context.Context)
 		}
 		if err == nil {
 			v := src.view()
-			if err = stems.Proxy(ctx, client.Endpoint, client.Secret, v, out); !next(err, v) {
+			if err = proxyStems(ctx, client.Endpoint, client.Secret, v, out); !next(err, v) {
 				if err != nil {
 					return fmt.Errorf("remote stems (%s): %w", client.Source, err)
 				}
@@ -124,7 +135,7 @@ func run(ctx context.Context, client stems.Client, findLAN func(context.Context)
 		err := basic(st.Backend)
 		if err == nil {
 			v := src.view()
-			if err = stems.Proxy(ctx, st.Endpoint, "", v, out); !next(err, v) {
+			if err = proxyStems(ctx, st.Endpoint, "", v, out); !next(err, v) {
 				if err != nil {
 					return fmt.Errorf("LAN stems (%s): %w", st.Endpoint, err)
 				}
@@ -148,8 +159,10 @@ type stdinMux struct {
 	mu        sync.Mutex
 	cond      *sync.Cond
 	src       io.Reader
+	rb        []byte // fill's read buffer, allocated once: only one fill runs at a time
 	buf       []byte
-	base      int64 // stream offset of buf[0]
+	store     []byte // buf's backing array from its start, so a drained buf is refilled in place
+	base      int64  // stream offset of buf[0]
 	committed bool
 	err       error
 	reading   bool
@@ -162,10 +175,17 @@ func newStdinMux(src io.Reader) *stdinMux {
 }
 
 func (m *stdinMux) fill() {
-	b := make([]byte, 64<<10)
+	if m.rb == nil {
+		m.rb = make([]byte, 64<<10)
+	}
+	b := m.rb
 	n, err := m.src.Read(b)
 	m.mu.Lock()
+	was := cap(m.buf)
 	m.buf = append(m.buf, b[:n]...)
+	if cap(m.buf) != was { // a new backing array
+		m.store = m.buf[:0:cap(m.buf)]
+	}
 	if err != nil {
 		m.err = err
 	}
@@ -213,6 +233,9 @@ func (v *view) Read(p []byte) (int, error) {
 		if m.committed { // nobody can restart the stream now
 			m.buf = m.buf[v.pos-m.base:]
 			m.base = v.pos
+			if len(m.buf) == 0 {
+				m.buf = m.store[:0]
+			}
 		}
 		return n, nil
 	}

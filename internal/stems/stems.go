@@ -59,6 +59,9 @@ func Secret(path string) (string, error) {
 	return s, nil
 }
 
+// dialStems connects to the renderer; a variable so a test can stand its own connection in.
+var dialStems = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+
 // Proxy streams in to the backend's /v1/engine and the reply to out. It needs a
 // streaming HTTP/1.1 connection: the child speaks first. endpoint is a base URL
 // (a path prefix such as https://relay.example/legacy is kept).
@@ -73,7 +76,8 @@ func Proxy(ctx context.Context, endpoint, secret string, in io.Reader, out io.Wr
 	sess := &Session{}
 	pipe := newPipeline(out)
 	start := time.Now()
-	up := &engineReader{r: tap{in, sess.FeedIn}, p: pipe, buf: make([]byte, 64<<10)}
+	up := newUploader(tap{in, sess.FeedIn}, pipe, uploadBuffer)
+	defer up.stop()
 	req, e := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(endpoint, "/")+"/v1/engine", io.NopCloser(up))
 	if e != nil {
 		return e
@@ -83,9 +87,8 @@ func Proxy(ctx context.Context, endpoint, secret string, in io.Reader, out io.Wr
 	req.Header.Set("X-Stems-Protocol", Protocol)
 	req.Header.Set(FramingHeader, "2")
 	req.Close = true
-	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 	tr := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-		c, err := dialer.DialContext(ctx, network, addr)
+		c, err := dialStems(ctx, network, addr)
 		if err != nil {
 			return nil, err
 		}
@@ -219,17 +222,30 @@ func (f frameWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Enforce inactivity bounds even while an HTTP upload body remains open.
-type idleConn struct{ net.Conn }
+// Enforce inactivity bounds even while an HTTP upload body remains open. The deadlines are
+// minutes long, so they are refreshed once a second, not on every call.
+type idleConn struct {
+	net.Conn
+	rd, wr time.Time // when each deadline was last set; Read and Write each run on one goroutine
+}
 
 func (c *idleConn) Read(p []byte) (int, error) {
-	c.SetReadDeadline(time.Now().Add(10 * time.Minute))
+	if now := time.Now(); now.Sub(c.rd) >= time.Second {
+		c.rd = now
+		c.SetReadDeadline(now.Add(10 * time.Minute))
+	}
 	return c.Conn.Read(p)
 }
 func (c *idleConn) Write(p []byte) (int, error) {
-	c.SetWriteDeadline(time.Now().Add(30 * time.Second))
+	if now := time.Now(); now.Sub(c.wr) >= time.Second {
+		c.wr = now
+		c.SetWriteDeadline(now.Add(30 * time.Second))
+	}
 	return c.Conn.Write(p)
 }
+
+// uploadBuffer bounds what the deck keeps for the network when the renderer is slow: about 20 s of packed audio.
+const uploadBuffer = 4 << 20
 
 var (
 	// Engine's init header has uploadHeaderRead (provisional until timed on real

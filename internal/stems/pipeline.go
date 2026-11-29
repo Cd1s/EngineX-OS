@@ -29,7 +29,9 @@ type pipeline struct {
 	maxBlock int
 	packed   bool     // replies carry three int16 stems; melody is rebuilt here (assumed until the renderer answers)
 	nplanes  int      // numReturnChannels
-	planes   [][]byte // queued float32 frames per return channel
+	planes   [][]byte // queued float32 frames per return channel; the first head bytes of each are already with Engine
+	head     int      // bytes of every plane Engine already has (compact drops them)
+	rbuf     []byte   // the reply being assembled, reused
 	input    [][]byte // with packed: Engine's float32 frames per channel not yet matched
 	cur, in  []byte   // the renderer reply, Engine block being received
 	want     int      // its payload size
@@ -49,8 +51,10 @@ func newPipeline(out io.Writer) *pipeline {
 	p := &pipeline{out: out, eng: &Session{}, packed: true}
 	p.down.keep, p.up.keep = true, true
 	p.down.data = func(b []byte) {
-		if p.cur = append(p.cur, b...); len(p.cur) == p.want {
-			p.queue()
+		if len(p.cur) == 0 && len(b) == p.want { // the whole reply in one piece: no copy
+			p.queue(b)
+		} else if p.cur = append(p.cur, b...); len(p.cur) == p.want {
+			p.queue(p.cur)
 		}
 	}
 	p.up.data = func(b []byte) {
@@ -89,32 +93,79 @@ func (p *pipeline) decide(packed bool) {
 
 func (p *pipeline) unpacked() { p.decide(false) }
 
-// queue appends a complete renderer reply to the planes.
-func (p *pipeline) queue() {
-	if !p.packed {
-		n := len(p.cur) / p.nplanes
+// compact drops the frames Engine already has from the front of every plane, so a plane's memory is
+// reused instead of grown and copied again for every reply.
+func (p *pipeline) compact() {
+	if p.head == 0 || len(p.planes) == 0 {
+		return
+	}
+	switch n := len(p.planes[0]); {
+	case p.head == n:
 		for i := range p.planes {
-			p.planes[i] = append(p.planes[i], p.cur[i*n:(i+1)*n]...)
+			p.planes[i] = p.planes[i][:0]
+		}
+		p.head = 0
+	case p.head >= n/2:
+		for i := range p.planes {
+			p.planes[i] = p.planes[i][:copy(p.planes[i], p.planes[i][p.head:])]
+		}
+		p.head = 0
+	}
+}
+
+// extend returns b longer by n bytes and the new tail.
+func extend(b []byte, n int) ([]byte, []byte) {
+	l := len(b)
+	b = slices.Grow(b, n)[:l+n]
+	return b, b[l:]
+}
+
+// queue appends a complete renderer reply to the planes.
+func (p *pipeline) queue(data []byte) {
+	p.compact()
+	if !p.packed {
+		n := len(data) / p.nplanes
+		for i := range p.planes {
+			p.planes[i] = append(p.planes[i], data[i*n:(i+1)*n]...)
 		}
 		return
 	}
 	ch := p.nplanes / 4
-	n := len(p.cur) / (3 * ch * 2) // frames
+	n := len(data) / (3 * ch * 2) // frames
 	for i := 0; i < 3*ch; i++ {
-		p.planes[i] = slices.Grow(p.planes[i], n*4)
-		for k := 0; k < n; k++ {
-			p.planes[i] = binary.LittleEndian.AppendUint32(p.planes[i], math.Float32bits(unpackSample(p.cur[(i*n+k)*2:])))
-		}
+		var dst []byte
+		p.planes[i], dst = extend(p.planes[i], n*4)
+		unpackPlane(dst, data[i*n*2:(i+1)*n*2])
 	}
-	f32 := func(b []byte, k int) float32 { return math.Float32frombits(binary.LittleEndian.Uint32(b[k*4:])) }
 	for c := 0; c < ch; c++ {
-		x, base := p.input[c], len(p.planes[c])/4-n
-		p.planes[3*ch+c] = slices.Grow(p.planes[3*ch+c], n*4)
-		for k := 0; k < n; k++ {
-			m := f32(x, k) - f32(p.planes[c], base+k) - f32(p.planes[ch+c], base+k) - f32(p.planes[2*ch+c], base+k)
-			p.planes[3*ch+c] = binary.LittleEndian.AppendUint32(p.planes[3*ch+c], math.Float32bits(m))
-		}
+		var m []byte
+		p.planes[3*ch+c], m = extend(p.planes[3*ch+c], n*4)
+		at := len(p.planes[c]) - n*4
+		x := p.input[c]
+		rebuildMelody(m, x[:n*4], p.planes[c][at:], p.planes[ch+c][at:], p.planes[2*ch+c][at:])
 		p.input[c] = x[n*4:]
+	}
+}
+
+// unpackPlane turns packed int16 samples into float32 bytes (dst is twice as long as src). The loops
+// below shrink their slices instead of indexing, so the compiler needs no bounds checks: these two
+// loops are most of what the deck helper computes.
+func unpackPlane(dst, src []byte) {
+	le := binary.LittleEndian
+	for len(src) >= 2 && len(dst) >= 4 {
+		le.PutUint32(dst, math.Float32bits(float32(int16(le.Uint16(src)))/packScale))
+		src, dst = src[2:], dst[4:]
+	}
+}
+
+// rebuildMelody sets dst to Engine's input minus the three stems, sample by sample in float32.
+func rebuildMelody(dst, x, a, b, d []byte) {
+	le := binary.LittleEndian
+	for len(dst) >= 4 && len(x) >= 4 && len(a) >= 4 && len(b) >= 4 && len(d) >= 4 {
+		f := math.Float32frombits(le.Uint32(x)) - math.Float32frombits(le.Uint32(a)) -
+			math.Float32frombits(le.Uint32(b)) - math.Float32frombits(le.Uint32(d))
+		le.PutUint32(dst, math.Float32bits(f))
+		dst, x, a, b, d = dst[4:], x[4:], a[4:], b[4:], d[4:]
 	}
 }
 
@@ -131,17 +182,22 @@ func (p *pipeline) queued() int {
 	if len(p.planes) == 0 {
 		return 0
 	}
-	return len(p.planes[0]) / 4
+	return (len(p.planes[0]) - p.head) / 4
 }
 
-// reply hands Engine up to n queued frames.
+// reply hands Engine up to n queued frames: the header and every plane in one write.
 func (p *pipeline) reply(n int) {
 	n = min(n, p.queued())
-	p.write([]byte("returnFrames=" + strconv.Itoa(n) + "\n\n"))
-	for i := range p.planes {
-		p.write(p.planes[i][:n*4])
-		p.planes[i] = p.planes[i][n*4:]
+	b := strconv.AppendInt(append(p.rbuf[:0], "returnFrames="...), int64(n), 10)
+	b = append(b, '\n', '\n')
+	if n > 0 {
+		for i := range p.planes {
+			b = append(b, p.planes[i][p.head:p.head+n*4]...)
+		}
+		p.head += n * 4
 	}
+	p.rbuf = b
+	p.write(b)
 }
 
 // finishBlock emits or records the single reply owed for a completed Engine block.
@@ -161,12 +217,13 @@ func (p *pipeline) flush() {
 }
 
 // fromEngine takes bytes Engine sends and returns what goes to the renderer:
-// the same bytes, or with packing each block's PCM as int16.
+// the same bytes, or with packing each block's PCM as int16. The result is
+// valid until the next call.
 func (p *pipeline) fromEngine(b []byte) ([]byte, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.eng.FeedIn(b)
-	p.upOut = nil
+	p.upOut = p.upOut[:0] // reused: the caller copies what it gets before its next call
 	e := p.up.feed(b, func(f map[string]string) (int64, error) {
 		p.upOut = append(p.upOut, p.up.raw...)
 		if p.maxBlock == 0 {
@@ -284,31 +341,112 @@ func cmpErr(a, b error) error {
 	return b
 }
 
-// engineReader is the upload: Engine's stream as fromEngine rewrites it.
-type engineReader struct {
-	r       io.Reader
+// uploader is the upload: Engine's stream as fromEngine rewrites it. Its own goroutine reads
+// Engine and answers every block at once, so the feed to Engine never waits for the network or
+// for a renderer that is busy; the rewritten bytes wait in a bounded buffer for the HTTP
+// transport. When the buffer is full the goroutine waits, so memory stays bounded.
+type uploader struct {
+	start   sync.Once // the goroutine starts with the first Read: a dial that fails leaves Engine's stdin untouched
+	in      io.Reader
 	p       *pipeline
-	buf     []byte
-	pending []byte
-	err     error
+	mu      sync.Mutex
+	cond    *sync.Cond
+	data    []byte // data[r:w] is waiting for the transport
+	r, w    int
+	limit   int
+	err     error // how the stream ended, once the buffer has drained
+	stopped bool
 }
 
-func (r *engineReader) Read(b []byte) (int, error) {
-	for len(r.pending) == 0 {
-		if r.err != nil {
-			return 0, r.err
-		}
-		n, e := r.r.Read(r.buf)
+func newUploader(in io.Reader, p *pipeline, limit int) *uploader {
+	u := &uploader{in: in, p: p, limit: limit}
+	u.cond = sync.NewCond(&u.mu)
+	return u
+}
+
+func (u *uploader) pump(in io.Reader, p *pipeline) {
+	buf := make([]byte, 64<<10)
+	for {
+		n, e := in.Read(buf)
 		if n > 0 {
-			up, err := r.p.fromEngine(r.buf[:n])
+			up, err := p.fromEngine(buf[:n])
 			if err != nil {
-				return 0, err
+				u.finish(err, true)
+				return
 			}
-			r.pending = up
+			if !u.push(up) {
+				return
+			}
 		}
-		r.err = e
+		if e != nil {
+			u.finish(e, false)
+			return
+		}
 	}
-	n := copy(b, r.pending)
-	r.pending = r.pending[n:]
-	return n, nil
+}
+
+// push queues b, waiting while the buffer is full. It reports false once the upload is stopped.
+func (u *uploader) push(b []byte) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for u.w-u.r >= u.limit && !u.stopped {
+		u.cond.Wait()
+	}
+	if u.stopped {
+		return false
+	}
+	if u.w+len(b) > len(u.data) {
+		if u.r > 0 { // reuse the space the transport has already taken
+			u.w = copy(u.data, u.data[u.r:u.w])
+			u.r = 0
+		}
+		if u.w+len(b) > len(u.data) {
+			u.data = append(u.data[:u.w], make([]byte, max(u.w+len(b), 2*len(u.data))-u.w)...)
+		}
+	}
+	u.w += copy(u.data[u.w:], b)
+	u.cond.Broadcast()
+	return true
+}
+
+// finish ends the stream with err; drop discards what the transport has not taken yet.
+func (u *uploader) finish(err error, drop bool) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.err == nil {
+		u.err = err
+	}
+	if drop {
+		u.r, u.w = 0, 0
+	}
+	u.cond.Broadcast()
+}
+
+func (u *uploader) Read(b []byte) (int, error) {
+	u.start.Do(func() { go u.pump(u.in, u.p) })
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for u.r == u.w && u.err == nil && !u.stopped {
+		u.cond.Wait()
+	}
+	if u.r < u.w {
+		n := copy(b, u.data[u.r:u.w])
+		if u.r += n; u.r == u.w {
+			u.r, u.w = 0, 0
+		}
+		u.cond.Broadcast()
+		return n, nil
+	}
+	if u.err != nil {
+		return 0, u.err
+	}
+	return 0, io.ErrClosedPipe
+}
+
+// stop ends the upload: a blocked Read returns and the goroutine stops queueing.
+func (u *uploader) stop() {
+	u.mu.Lock()
+	u.stopped = true
+	u.cond.Broadcast()
+	u.mu.Unlock()
 }
