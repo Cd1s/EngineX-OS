@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -125,5 +126,66 @@ func TestSettingsAndLanguageSwitchCleanRebuildablesAndSurviveFullDisk(t *testing
 	}
 	if _, err := os.Stat(filepath.Join(runDir, "settings.conf")); err != nil {
 		t.Fatalf("expected fallback settings in %s: %v", runDir, err)
+	}
+}
+
+func TestReapRebuildablePreservesRunningInstallAndOTAWorkDirs(t *testing.T) {
+	root := t.TempDir()
+	dataDir := filepath.Join(root, "data")
+	custom := filepath.Join(dataDir, "enginex")
+
+	activeOTA := filepath.Join(custom, ".ota-bundle-active")
+	deadOTA := filepath.Join(custom, ".ota-bundle-dead")
+	activeImg := filepath.Join(custom, ".img-install.pidlive")
+	deadImg := filepath.Join(custom, ".img-install.stale")
+	activeUSB := filepath.Join(custom, ".ota-img.locked")
+	deadUSB := filepath.Join(custom, ".ota-img.stale")
+
+	for _, d := range []string{activeOTA, deadOTA, activeImg, deadImg, activeUSB, deadUSB} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "payload.bin"), []byte("data"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(activeImg, ".pid"), []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	doneOTA := registerActiveWorkDir(activeOTA)
+	defer doneOTA()
+
+	// Phase 1: registered .ota-bundle-active, live-.pid .img-install, and leave-locked .ota-img all survive.
+	lockPath := filepath.Join(dataDir, ".enginex-leave.lock")
+	lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Flock(int(lockFile.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		lockFile.Close()
+		t.Fatal(err)
+	}
+	reapRebuildable(custom)
+
+	for _, keep := range []string{activeOTA, activeImg, activeUSB} {
+		if _, err := os.Stat(keep); err != nil {
+			t.Fatalf("active workdir %s was deleted while in use: %v", filepath.Base(keep), err)
+		}
+	}
+	// Note: deadUSB shares the locked window with activeUSB while leave lock is held; release lock and verify dead workdirs are reaped.
+	_ = unix.Flock(int(lockFile.Fd()), unix.LOCK_UN)
+	_ = lockFile.Close()
+	if err := os.Remove(filepath.Join(activeImg, ".pid")); err != nil {
+		t.Fatal(err)
+	}
+
+	reapRebuildable(custom)
+	if _, err := os.Stat(activeOTA); err != nil {
+		t.Fatalf("registered active OTA workdir was deleted before defer cleanup: %v", err)
+	}
+	for _, gone := range []string{deadOTA, deadImg, deadUSB, activeUSB, activeImg} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Fatalf("dead leftover workdir %s was not reaped after release", filepath.Base(gone))
+		}
 	}
 }

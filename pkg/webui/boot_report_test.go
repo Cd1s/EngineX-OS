@@ -486,7 +486,7 @@ func TestBootReportKernelFilesystemIdentifiers(t *testing.T) {
 	}
 }
 
-func TestBootReportTailsJournalctlAndFallsBackToGuardRunDir(t *testing.T) {
+func TestBootReportFallsBackToGuardRunDirWhenDataFull(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "ui")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -496,38 +496,44 @@ func TestBootReportTailsJournalctlAndFallsBackToGuardRunDir(t *testing.T) {
 	t.Setenv("ENGINEX_GUARD_RUN_DIR", runDir)
 	putBootTestFile(t, dir, "boot-stage", "ui-ready-timeout\n")
 
-	// Simulate > 256 KiB journalctl output: head noise dropped past the 256 KiB tail cap, recent timeout kept.
+	// Normal saves on healthy storage must keep all historical boot reports (never prune on save).
+	logsDir := filepath.Join(root, "logs")
+	if err := os.MkdirAll(logsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldReports := []string{
+		"EngineX-boot-report-20260101T000000.000000000Z.txt",
+		"EngineX-boot-report-20260102T000000.000000000Z.txt",
+		"EngineX-boot-report-20260103T000000.000000000Z.txt",
+		"EngineX-boot-report-20260104T000000.000000000Z.txt",
+	}
+	for _, name := range oldReports {
+		if err := os.WriteFile(filepath.Join(logsDir, name), []byte("EngineX boot report (sanitized)\nUTC: 2026-01-01T00:00:00Z\nEngineX: 5.3.0.5\nStock Engine: 5.3.0\nModel: PRIME4G2\nStage: ui-ready-timeout\n\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	in, _, _ := reportTestInputs(t)
 	in.run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
 		if name == "dmesg" {
 			return []byte("[ 1.000] kernel tail ok\n"), nil
 		}
-		var out bytes.Buffer
-		headNoise, _ := json.Marshal(map[string]string{"_SYSTEMD_UNIT": "engine.service", "MESSAGE": "HEAD_NOISE_ENTRY_DROPPED"})
-		out.Write(headNoise)
-		out.WriteByte('\n')
-		filler, _ := json.Marshal(map[string]string{"_SYSTEMD_UNIT": "engine.service", "MESSAGE": "journal_filler_" + strings.Repeat("x", 8192)})
-		for out.Len() < 320<<10 {
-			out.Write(filler)
-			out.WriteByte('\n')
+		msg, _ := json.Marshal(map[string]string{"_SYSTEMD_UNIT": "engine-guardian.service", "MESSAGE": "ui-ready-timeout"})
+		return append(msg, '\n'), nil
+	}
+	if err := writeBootReport(dir, t.TempDir(), in); err != nil {
+		t.Fatalf("healthy writeBootReport: %v", err)
+	}
+	for _, oldName := range oldReports {
+		if _, err := os.Stat(filepath.Join(logsDir, oldName)); err != nil {
+			t.Fatalf("normal boot report save pruned historical report %s: %v", oldName, err)
 		}
-		tailMsg, _ := json.Marshal(map[string]string{"_SYSTEMD_UNIT": "engine-guardian.service", "MESSAGE": "ui-ready-timeout tail marker reached"})
-		out.Write(tailMsg)
-		out.WriteByte('\n')
-		return out.Bytes(), nil
+	}
+	if err := os.Remove(filepath.Join(dir, "boot-report-latest")); err != nil {
+		t.Fatal(err)
 	}
 
-	// Verify runBootCommand's tailing buffer drops leading bytes for journalctl while preserving recent entries.
-	buf := &bootCommandBuffer{remaining: 256 << 10, tail: true}
-	_, _ = buf.Write([]byte("HEAD_BUF_DROPPED\n"))
-	_, _ = buf.Write(bytes.Repeat([]byte("tail_filler_line\n"), (260<<10)/17))
-	_, _ = buf.Write([]byte("TAIL_BUF_KEPT\n"))
-	if strings.Contains(buf.String(), "HEAD_BUF_DROPPED") || !strings.Contains(buf.String(), "TAIL_BUF_KEPT") {
-		t.Fatalf("bootCommandBuffer failed to tail >256 KiB output")
-	}
-
-	// Simulate /data ENOSPC when persisting report files.
-	logsDir := filepath.Join(root, "logs")
+	// Simulate /data ENOSPC when persisting report files: falls back cleanly to ENGINEX_GUARD_RUN_DIR.
 	prev := writeBootErrForTest
 	writeBootErrForTest = func(targetDir, _ string) error {
 		if targetDir == dir || targetDir == logsDir {
@@ -544,11 +550,8 @@ func TestBootReportTailsJournalctlAndFallsBackToGuardRunDir(t *testing.T) {
 	if err != nil {
 		t.Fatalf("existingBootReport: %v", err)
 	}
-	if !strings.Contains(string(body), "ui-ready-timeout tail marker reached") {
-		t.Fatalf("journal tail missing recent ui-ready-timeout entry:\n%s", body)
-	}
-	if strings.Contains(string(body), "HEAD_NOISE_ENTRY_DROPPED") {
-		t.Fatal("boot report captured head noise instead of trailing 256 KiB of journalctl")
+	if !strings.Contains(string(body), "ui-ready-timeout") {
+		t.Fatalf("fallback boot report missing ui-ready-timeout:\n%s", body)
 	}
 	if _, err := os.Stat(filepath.Join(runDir, "logs", name)); err != nil {
 		t.Fatalf("expected fallback report in runDir logs: %v", err)

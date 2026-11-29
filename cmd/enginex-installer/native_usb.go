@@ -15,10 +15,9 @@ import (
 )
 
 var (
-	azFlashAttempts         = 3
-	azRetrySettle           = 4500 * time.Millisecond
-	azReconnectWait         = 15 * time.Second
-	azInitialSeqBase uint32 = 100
+	azFlashAttempts = 3
+	azRetrySettle   = 4500 * time.Millisecond
+	azReconnectWait = 15 * time.Second
 )
 
 type usbCandidate struct {
@@ -130,9 +129,18 @@ func tryUSB(ctx context.Context, o *options, board string) (found bool, err erro
 			return true, errors.New("2nd-gen stock restore uses LAN/SSH --uninstall; nothing flashed")
 		}
 		if len(c.info.Interfaces) != 0 {
-			c.eps, err = extractEndpoints(c.info.Interfaces, c.it, true)
-			if err != nil {
-				return false, err
+			// On Darwin, Enumerate() populates Interfaces with empty Endpoints until Open().
+			// Validate descriptors eagerly only when enumeration already provided them (Linux),
+			// and always defer Open() past the confirmation prompts.
+			if len(c.it.Endpoints) != 0 {
+				eps, epErr := extractEndpoints(c.info.Interfaces, c.it, true)
+				if epErr != nil {
+					return false, epErr
+				}
+				if vErr := eps.Validate(); vErr != nil {
+					return false, vErr
+				}
+				c.eps = eps
 			}
 			s := &updateSession{azTarget: &c}
 			return true, modeAZ(ctx, o, s, board, usbLine(c.info))
@@ -216,7 +224,28 @@ func flashFile(ctx context.Context, o *options, s *updateSession, partition, pat
 	}, transferProgress(o))
 }
 
-func isNonRetryableAZError(ctx context.Context, err error) bool {
+func usbMayHaveWritten(err error) bool {
+	pending := []error{err}
+	for len(pending) > 0 {
+		cur := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		if cur == nil {
+			continue
+		}
+		if detail, ok := cur.(*usb.Error); ok && detail.MayHaveWritten {
+			return true
+		}
+		switch wrapped := cur.(type) {
+		case interface{ Unwrap() []error }:
+			pending = append(pending, wrapped.Unwrap()...)
+		case interface{ Unwrap() error }:
+			pending = append(pending, wrapped.Unwrap())
+		}
+	}
+	return false
+}
+
+func isHardAZAbort(ctx context.Context, err error) bool {
 	if ctx.Err() != nil {
 		return true
 	}
@@ -229,6 +258,23 @@ func isNonRetryableAZError(ctx context.Context, err error) bool {
 		return true
 	}
 	return false
+}
+
+// canRetryAZAttempt enforces usb.go's MayHaveWritten rule and azupdate.go's
+// OutcomeUnknown invariant: only pre-send open errors and explicit StatusNoEntry
+// rejections on all candidate partitions (ErrNoPartition) can safely retry.
+func canRetryAZAttempt(ctx context.Context, sentPacket bool, err error) bool {
+	if isHardAZAbort(ctx, err) || proto.IsOutcomeUnknown(err) || usbMayHaveWritten(err) {
+		return false
+	}
+	var detail *usb.Error
+	if errors.As(err, &detail) && (detail.Kind == usb.Timeout || detail.Kind == usb.Cancelled || detail.Kind == usb.Protocol) {
+		return false
+	}
+	if !sentPacket {
+		return true
+	}
+	return errors.Is(err, azupdate.ErrNoPartition)
 }
 
 func reconnectAZTarget(ctx context.Context, o *options, target *usbCandidate) error {
@@ -264,10 +310,13 @@ func reconnectAZTarget(ctx context.Context, o *options, target *usbCandidate) er
 			}
 			if len(matches) == 1 {
 				next := matches[0]
-				if len(next.info.Interfaces) != 0 {
-					eps, err := extractEndpoints(next.info.Interfaces, next.it, true)
-					if err != nil {
-						return err
+				if len(next.info.Interfaces) != 0 && len(next.it.Endpoints) != 0 {
+					eps, epErr := extractEndpoints(next.info.Interfaces, next.it, true)
+					if epErr != nil {
+						return epErr
+					}
+					if vErr := eps.Validate(); vErr != nil {
+						return vErr
 					}
 					next.eps = eps
 				}
@@ -292,21 +341,23 @@ func reconnectAZTarget(ctx context.Context, o *options, target *usbCandidate) er
 	}
 }
 
-func flashAZAttempt(ctx context.Context, o *options, s *updateSession, img proto.Image, seq uint32) error {
+func flashAZAttempt(ctx context.Context, o *options, s *updateSession, img proto.Image, seq uint32) (bool, error) {
 	if s.device == nil {
 		dev, err := openUSB(ctx, o, *s.azTarget)
 		if err != nil {
-			return err
+			return false, err
 		}
-		if len(s.azTarget.info.Interfaces) == 0 {
-			eps, epErr := extractEndpoints(dev.Info().Interfaces, s.azTarget.it, true)
-			if epErr != nil {
-				_ = dev.Close()
-				return epErr
-			}
-			s.azTarget.info = dev.Info()
-			s.azTarget.eps = eps
+		eps, epErr := extractEndpoints(dev.Info().Interfaces, s.azTarget.it, true)
+		if epErr != nil {
+			_ = dev.Close()
+			return false, epErr
 		}
+		if vErr := eps.Validate(); vErr != nil {
+			_ = dev.Close()
+			return false, vErr
+		}
+		s.azTarget.info = dev.Info()
+		s.azTarget.eps = eps
 		s.device = dev
 	}
 	dev := s.device
@@ -314,14 +365,14 @@ func flashAZAttempt(ctx context.Context, o *options, s *updateSession, img proto
 	cl, err := azupdate.New(dev, s.azTarget.eps, azupdate.WithInitialSeq(seq))
 	if err != nil {
 		_ = dev.Close()
-		return err
+		return false, err
 	}
 	_, writeErr := cl.WriteData(ctx, img, transferProgress(o))
 	closeErr := dev.Close()
 	if writeErr != nil {
-		return writeErr
+		return true, writeErr
 	}
-	return closeErr
+	return true, closeErr
 }
 
 func usbFlash(ctx context.Context, o *options, s *updateSession, path string) error {
@@ -342,22 +393,26 @@ func usbFlash(ctx context.Context, o *options, s *updateSession, path string) er
 		attempts = 1
 	}
 	img := proto.Image{Data: f, Size: st.Size()}
+	nextSeq := uint32(1)
 	var lastErr error
 	for attempt := 1; attempt <= attempts; attempt++ {
-		seq := azInitialSeqBase + uint32((attempt-1)*16)
-		lastErr = flashAZAttempt(ctx, o, s, img, seq)
+		var sentPacket bool
+		sentPacket, lastErr = flashAZAttempt(ctx, o, s, img, nextSeq)
 		if lastErr == nil {
 			return nil
 		}
-		if isNonRetryableAZError(ctx, lastErr) {
-			return lastErr
+		if !canRetryAZAttempt(ctx, sentPacket, lastErr) {
+			break
+		}
+		if errors.Is(lastErr, azupdate.ErrNoPartition) {
+			nextSeq += 2
 		}
 		if attempt == attempts {
 			break
 		}
 		o.say(
-			fmt.Sprintf("USB 传输中断，正在等待碟机更新接口复位并从头重试（第 %d/%d 次）…", attempt+1, attempts),
-			fmt.Sprintf("USB transfer interrupted; waiting for the deck's update interface to reset and retrying from the start (attempt %d/%d)...", attempt+1, attempts),
+			fmt.Sprintf("未开始写入数据前 USB 握手未完成，正在等待碟机更新接口复位后重试（第 %d/%d 次）…", attempt+1, attempts),
+			fmt.Sprintf("USB setup did not complete before any data write; waiting for the deck's update interface to settle before retrying (attempt %d/%d)...", attempt+1, attempts),
 		)
 		if azRetrySettle > 0 {
 			select {
@@ -371,12 +426,12 @@ func usbFlash(ctx context.Context, o *options, s *updateSession, path string) er
 			break
 		}
 	}
-	if ctx.Err() == nil && !isNonRetryableAZError(ctx, lastErr) {
+	if !isHardAZAbort(ctx, lastErr) {
 		o.say(
-			"USB 写入多次中断。请换用短且支持数据传输的 USB 线直连电脑主板接口（不要经过扩展坞、Hub 或松动转接头），长按碟机电源键彻底关机后重新进入 Firmware Update Mode，再次运行本安装器。外接 U 盘 / SD 卡音乐不受影响，内置 data 分区会从头完整写入。",
-			"USB transfer kept disconnecting. Plug the deck directly into the computer with a short, data-rated USB cable (no hubs, docks, or loose adapters), hold Power to turn the deck off and boot back into Firmware Update Mode, then run enginex-installer again. External USB/SD drives were untouched, and the internal data partition will be written cleanly from the start.",
+			"USB 写入中断。为避免在半传输状态下重复写入，安装器不会自动重放此次传输：请换用短且支持数据传输的 USB 线直连电脑主板接口（不要经过扩展坞、Hub 或松动转接头），长按碟机电源键彻底关机后重新进入 Firmware Update Mode，再次从头运行本安装器。外接 U 盘 / SD 卡音乐不受影响，内置 data 分区会从头完整写入。",
+			"USB write was interrupted. To avoid replaying into a half-received session, the installer stopped safely: plug the deck directly into the computer with a short, data-rated USB cable (no hubs, docks, or loose adapters), hold Power to turn the deck off and boot back into Firmware Update Mode, then run enginex-installer again from the start. External USB/SD drives were untouched.",
 		)
-		return fmt.Errorf("%w (connect directly without USB hubs/adapters, power-cycle back into Firmware Update Mode, and re-run enginex-installer)", lastErr)
+		return fmt.Errorf("%w (use a short direct data-rated USB cable without hubs/adapters, power-cycle back into Firmware Update Mode, and run enginex-installer again from the start)", lastErr)
 	}
 	return lastErr
 }

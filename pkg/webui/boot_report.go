@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -130,7 +129,7 @@ func runBootCommand(ctx context.Context, name string, args ...string) ([]byte, e
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
-	out := &bootCommandBuffer{remaining: 256 << 10, tail: name == "dmesg" || name == "journalctl"}
+	out := &bootCommandBuffer{remaining: 256 << 10, tail: name == "dmesg"}
 	cmd.Stdout = out
 	// Stderr can contain private metadata; it is never captured or logged.
 	cmd.WaitDelay = time.Second
@@ -324,17 +323,8 @@ func writeBootReport(uiDir, mediaRoot string, in bootReportInputs) error {
 		if e != nil {
 			report.WriteString("unavailable\n")
 		} else {
-			const journalCap = 256 << 10
-			if len(journal) > journalCap {
-				journal = journal[len(journal)-journalCap:]
-			}
-			// Keep complete trailing JSON lines if input hit the tail buffer cap.
-			if len(journal) > 0 && journal[0] != '{' {
-				if nl := bytes.IndexByte(journal, '\n'); nl >= 0 {
-					journal = journal[nl+1:]
-				} else {
-					journal = nil
-				}
+			if len(journal) > 256<<10 {
+				journal = journal[:256<<10]
 			}
 			report.WriteString(bootJournal(journal, in.codes))
 		}
@@ -375,11 +365,6 @@ func writeBootReport(uiDir, mediaRoot string, in bootReportInputs) error {
 				_ = os.Remove(filepath.Join(logsDir, name))
 				return "boot report marker save failed", err
 			}
-			keep := 3
-			if lowSpace(logsDir) {
-				keep = 2
-			}
-			pruneBootReports(logsDir, name, keep)
 			return "", nil
 		}
 		primaryLogs := filepath.Join(filepath.Dir(uiDir), "logs")
@@ -467,36 +452,6 @@ func sanitizeBootReport(body []byte, codes []string) string {
 		}
 	}
 	return strings.Join(lines, "\n")
-}
-
-func pruneBootReports(logsDir, keepLatest string, keepCount int) {
-	if keepCount < 1 {
-		return
-	}
-	entries, err := os.ReadDir(logsDir)
-	if err != nil {
-		return
-	}
-	var names []string
-	for _, e := range entries {
-		name := e.Name()
-		if e.Type()&os.ModeSymlink != 0 || !e.Type().IsRegular() {
-			continue
-		}
-		if bootReportName.MatchString(name) {
-			names = append(names, name)
-		}
-	}
-	sort.Strings(names)
-	if len(names) <= keepCount {
-		return
-	}
-	for _, name := range names[:len(names)-keepCount] {
-		if name == keepLatest {
-			continue
-		}
-		_ = os.Remove(filepath.Join(logsDir, name))
-	}
 }
 
 func readBootReportFrom(markerDir, logsDir string) (string, []byte, error) {

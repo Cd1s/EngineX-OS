@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Cd1s/EngineX-OS/internal/installer/proto"
 	"github.com/Cd1s/EngineX-OS/internal/installer/proto/azupdate"
 	"github.com/Cd1s/EngineX-OS/internal/installer/usb"
 )
@@ -315,58 +316,97 @@ func (r *observingReader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-type azFaultUSB struct {
+// persistentAZUSB models an AZ04 deck that keeps its USB protocol session state
+// across Open/Close calls (unlike a full deck power cycle).
+type persistentAZUSB struct {
 	*testUSB
-	failAttempts int
-	dropAfter    int64
-	written      int64
-	seqs         []uint32
-	dropNext     bool
-	openErrNext  bool
+	darwinEnum        bool // Enumerate omits Endpoints until Open, matching Darwin IOKit.
+	failOpenCount     int
+	noPartitionRounds int
+	failReadyReadAt   int
+	readyReadErr      error
+	failWriteAfter    int64
+	writeErr          error
+
+	written   int64
+	maxChunk  int
+	seqs      []uint32
+	roundIdx  int
+	inPartIdx int
 }
 
-func (a *azFaultUSB) Open(ctx context.Context, id usb.DeviceID, num, alt uint8) (usb.Device, error) {
-	if a.openErrNext {
-		a.openErrNext = false
-		return nil, &usb.Error{Op: "open", Kind: usb.Disconnected, Err: errors.New("attachment disappeared")}
+func (p *persistentAZUSB) Enumerate(ctx context.Context) ([]usb.DeviceInfo, error) {
+	devs, err := p.testUSB.Enumerate(ctx)
+	if err != nil || !p.darwinEnum {
+		return devs, err
 	}
-	if _, err := a.testUSB.Open(ctx, id, num, alt); err != nil {
-		return nil, err
+	out := make([]usb.DeviceInfo, len(devs))
+	for i, d := range devs {
+		copyInfo := d
+		copyInfo.Interfaces = make([]usb.Interface, len(d.Interfaces))
+		for j, it := range d.Interfaces {
+			copyIf := it
+			copyIf.Endpoints = nil
+			copyInfo.Interfaces[j] = copyIf
+		}
+		out[i] = copyInfo
 	}
-	a.payload.Reset()
-	a.remaining = 0
-	a.written = 0
-	a.responses = nil
-	if a.opens > 1 && a.opens <= a.failAttempts+1 {
-		// Stale watchdog reply from the interrupted previous attempt still sitting in bulk IN.
-		b := make([]byte, azupdate.ReplySize)
-		copy(b, azupdate.ReplyMagic)
-		binary.LittleEndian.PutUint32(b[4:8], azupdate.CmdWritePart)
-		binary.LittleEndian.PutUint32(b[16:20], a.seqs[len(a.seqs)-1])
-		binary.LittleEndian.PutUint16(b[20:22], azupdate.StatusNoEntry)
-		binary.LittleEndian.PutUint16(b[22:24], azupdate.ReplySize)
-		a.responses = append(a.responses, b)
-	}
-	a.dropNext = a.opens <= a.failAttempts
-	return a, nil
+	return out, nil
 }
 
-func (a *azFaultUSB) WriteBulk(ctx context.Context, ep uint8, b []byte) (int, error) {
-	wasHeader := a.remaining == 0 && len(b) > 0
-	if wasHeader {
-		a.seqs = append(a.seqs, binary.LittleEndian.Uint32(b[16:20]))
+func (p *persistentAZUSB) Open(ctx context.Context, id usb.DeviceID, num, alt uint8) (usb.Device, error) {
+	p.opens++
+	if id != p.info.ID {
+		return nil, errors.New("opened the wrong USB attachment")
 	}
-	if a.dropNext && a.remaining > 0 && a.written >= a.dropAfter {
-		return 0, &usb.Error{Op: "transfer", Kind: usb.Disconnected, MayHaveWritten: true, Err: errors.New("IOKit status 0xe00002eb")}
+	if p.opens <= p.failOpenCount {
+		return nil, &usb.Error{Op: "open", Kind: usb.Disconnected, Err: errors.New("transient pre-write interface drop")}
 	}
-	n, err := a.testUSB.WriteBulk(ctx, ep, b)
-	if !wasHeader && len(b) > 0 {
-		a.written += int64(n)
-	}
-	return n, err
+	return p, nil
 }
 
-func TestAZ04USBDeferredOpenAutoRecoveryAndGuidance(t *testing.T) {
+func (p *persistentAZUSB) ReadBulk(ctx context.Context, ep uint8, b []byte) (int, error) {
+	if p.failReadyReadAt > 0 {
+		p.failReadyReadAt--
+		if p.failReadyReadAt == 0 && p.readyReadErr != nil {
+			return 0, p.readyReadErr
+		}
+	}
+	return p.testUSB.ReadBulk(ctx, ep, b)
+}
+
+func (p *persistentAZUSB) WriteBulk(ctx context.Context, ep uint8, b []byte) (int, error) {
+	if p.remaining > 0 {
+		if len(b) > p.maxChunk {
+			p.maxChunk = len(b)
+		}
+		if p.writeErr != nil && p.written >= p.failWriteAfter {
+			return 0, p.writeErr
+		}
+		n, err := p.testUSB.WriteBulk(ctx, ep, b)
+		p.written += int64(n)
+		return n, err
+	}
+	if len(b) == 0 {
+		return p.testUSB.WriteBulk(ctx, ep, b)
+	}
+	p.seqs = append(p.seqs, binary.LittleEndian.Uint32(b[16:20]))
+	p.testUSB.status = azupdate.StatusReady
+	if p.roundIdx < p.noPartitionRounds {
+		p.testUSB.status = azupdate.StatusNoEntry
+		n, err := p.testUSB.WriteBulk(ctx, ep, b)
+		p.remaining = 0
+		p.inPartIdx++
+		if p.inPartIdx == 2 {
+			p.inPartIdx = 0
+			p.roundIdx++
+		}
+		return n, err
+	}
+	return p.testUSB.WriteBulk(ctx, ep, b)
+}
+
+func TestAZ04USBDeferredOpenSafeRetryAndNoWriteReplay(t *testing.T) {
 	need(t, "python3", "mke2fs", "debugfs", "e2fsck")
 	origSettle, origReconnect := azRetrySettle, azReconnectWait
 	azRetrySettle, azReconnectWait = time.Millisecond, 50*time.Millisecond
@@ -374,12 +414,12 @@ func TestAZ04USBDeferredOpenAutoRecoveryAndGuidance(t *testing.T) {
 
 	b := buildBundle(t, "SYSTEMONE", "5.3.0.5")
 
-	// 1. Deferred Open + mid-write 0xe00002eb disconnect + stale watchdog AZ0I(Status=3) auto-recovers without re-prompting.
+	// 1. Darwin-style deferred Open (Endpoints absent in Enumerate until Open), r1 seq=1 and 256 KiB chunks.
 	base := &testUSB{info: usbInfo(0x1cc5, 0x2027, "SYSTEM ONE", true), img: filepath.Join(t.TempDir(), "flashed.img")}
-	fault := &azFaultUSB{testUSB: base, failAttempts: 1, dropAfter: 6 << 20}
+	deck := &persistentAZUSB{testUSB: base, darwinEnum: true}
 	o := testOpts(t)
 	useRelease(o, releaseServer(t, b, "", nil))
-	o.USB = fault
+	o.USB = deck
 	opensAtPrompt := -1
 	o.Yes, o.In = false, &observingReader{
 		text: "yes\n5.3.0\n",
@@ -388,37 +428,101 @@ func TestAZ04USBDeferredOpenAutoRecoveryAndGuidance(t *testing.T) {
 		},
 	}
 	if err := run(ctxT(t), o); err != nil {
-		t.Fatalf("expected auto-recovery, got err=%v\n%s", err, o.Out)
+		t.Fatalf("Darwin-style deferred open failed: err=%v\n%s", err, o.Out)
 	}
 	if opensAtPrompt != 0 {
 		t.Fatalf("USB interface was opened before confirmation prompt completed (opensAtPrompt=%d)", opensAtPrompt)
 	}
-	if base.opens != 2 || base.calls != 1 {
-		t.Fatalf("opens=%d calls=%d, want 2 opens (1 failed + 1 recovered) and 1 completed write", base.opens, base.calls)
+	if base.opens != 1 || base.calls != 1 {
+		t.Fatalf("opens=%d calls=%d, want 1 open and 1 write", base.opens, base.calls)
 	}
-	if len(fault.seqs) != 2 || fault.seqs[0] == fault.seqs[1] {
-		t.Fatalf("expected strictly fresh sequence across retry, got %v", fault.seqs)
+	if len(deck.seqs) != 1 || deck.seqs[0] != 1 {
+		t.Fatalf("expected r1 initial seq=[1], got %v", deck.seqs)
 	}
-	if fi, err := os.Stat(base.img); err != nil || fi.Size() != 64<<20 {
-		t.Fatalf("recovered image size=%v (%v), want 64 MiB", fi, err)
+	if deck.maxChunk != azupdate.DefaultChunkSize || azupdate.DefaultChunkSize != 256*1024 {
+		t.Fatalf("maxChunk=%d DefaultChunkSize=%d, want 256 KiB", deck.maxChunk, azupdate.DefaultChunkSize)
 	}
 	sh(t, "e2fsck", "-fn", base.img)
 
-	// 2. Persistent disconnect across all attempts fails with clear cable + Firmware Update Mode guidance.
-	baseFail := &testUSB{info: usbInfo(0x1cc5, 0x2027, "SYSTEM ONE", true), img: filepath.Join(t.TempDir(), "never.img")}
-	permFault := &azFaultUSB{testUSB: baseFail, failAttempts: 5, dropAfter: 1 << 20}
-	o2 := testOpts(t)
-	useRelease(o2, releaseServer(t, b, "", nil))
-	o2.USB = permFault
-	err := run(ctxT(t), o2)
-	if err == nil || !strings.Contains(err.Error(), "Firmware Update Mode") || !strings.Contains(err.Error(), "hubs") {
-		t.Fatalf("expected actionable guidance in error, got %v", err)
+	// 2. Safe pre-write retries only: openUSB transient drop (seq=1) -> ErrNoPartition (seq=1,2) -> seq=3 succeeds.
+	basePre := &testUSB{info: usbInfo(0x1cc5, 0x2027, "SYSTEM ONE", true), img: filepath.Join(t.TempDir(), "pre-retry.img")}
+	preRetry := &persistentAZUSB{testUSB: basePre, failOpenCount: 1, noPartitionRounds: 1}
+	oPre := testOpts(t)
+	useRelease(oPre, releaseServer(t, b, "", nil))
+	oPre.USB = preRetry
+	if err := run(ctxT(t), oPre); err != nil {
+		t.Fatalf("safe pre-write retries failed: %v\n%s", err, oPre.Out)
 	}
-	out := o2.Out.(*bytes.Buffer).String()
-	if !strings.Contains(out, "data-rated USB cable") || !strings.Contains(out, "Firmware Update Mode") {
-		t.Fatalf("expected bilingual recovery guidance in output, got:\n%s", out)
+	if basePre.opens != 3 || basePre.calls != 1 {
+		t.Fatalf("pre-write retries opens=%d calls=%d, want 3 and 1", basePre.opens, basePre.calls)
 	}
-	if baseFail.calls != 0 {
-		t.Fatalf("incomplete write should not have committed, calls=%d", baseFail.calls)
+	wantSeqs := []uint32{1, 2, 3}
+	if len(preRetry.seqs) != len(wantSeqs) || preRetry.seqs[0] != 1 || preRetry.seqs[1] != 2 || preRetry.seqs[2] != 3 {
+		t.Fatalf("seqs=%v, want %v", preRetry.seqs, wantSeqs)
+	}
+	sh(t, "e2fsck", "-fn", basePre.img)
+
+	// 3. Mid-write disconnect (MayHaveWritten=true, IOKit 0xe00002eb) NEVER replays into persistent session.
+	baseDrop := &testUSB{info: usbInfo(0x1cc5, 0x2027, "SYSTEM ONE", true), img: filepath.Join(t.TempDir(), "never-drop.img")}
+	dropDeck := &persistentAZUSB{
+		testUSB:        baseDrop,
+		failWriteAfter: 6 << 20,
+		writeErr:       &usb.Error{Op: "transfer", Kind: usb.Disconnected, MayHaveWritten: true, Err: errors.New("IOKit status 0xe00002eb")},
+	}
+	oDrop := testOpts(t)
+	useRelease(oDrop, releaseServer(t, b, "", nil))
+	oDrop.USB = dropDeck
+	err := run(ctxT(t), oDrop)
+	if err == nil || !proto.IsOutcomeUnknown(err) {
+		t.Fatalf("expected OutcomeUnknown on mid-write disconnect, got %v", err)
+	}
+	if baseDrop.opens != 1 || baseDrop.calls != 0 || len(dropDeck.seqs) != 1 {
+		t.Fatalf("must never replay MayHaveWritten disconnect: opens=%d calls=%d seqs=%v", baseDrop.opens, baseDrop.calls, dropDeck.seqs)
+	}
+	outDrop := oDrop.Out.(*bytes.Buffer).String()
+	for _, want := range []string{"Firmware Update Mode", "data-rated USB cable", "from the start"} {
+		if !strings.Contains(err.Error(), want) && !strings.Contains(outDrop, want) {
+			t.Fatalf("missing %q in guidance err=%v out=%s", want, err, outDrop)
+		}
+	}
+
+	// 4. Mid-write bulk timeout NEVER retries.
+	baseTO := &testUSB{info: usbInfo(0x1cc5, 0x2027, "SYSTEM ONE", true), img: filepath.Join(t.TempDir(), "never-to.img")}
+	toDeck := &persistentAZUSB{
+		testUSB:        baseTO,
+		failWriteAfter: 2 << 20,
+		writeErr:       &usb.Error{Op: "transfer", Kind: usb.Timeout, MayHaveWritten: true, Err: context.DeadlineExceeded},
+	}
+	oTO := testOpts(t)
+	useRelease(oTO, releaseServer(t, b, "", nil))
+	oTO.USB = toDeck
+	err = run(ctxT(t), oTO)
+	if err == nil || !proto.IsOutcomeUnknown(err) {
+		t.Fatalf("expected OutcomeUnknown on bulk timeout, got %v", err)
+	}
+	if baseTO.opens != 1 || baseTO.calls != 0 || len(toDeck.seqs) != 1 {
+		t.Fatalf("must never retry timeout: opens=%d calls=%d seqs=%v", baseTO.opens, baseTO.calls, toDeck.seqs)
+	}
+	if out := oTO.Out.(*bytes.Buffer).String(); !strings.Contains(out, "Firmware Update Mode") || !strings.Contains(out, "data-rated USB cable") {
+		t.Fatalf("expected recovery guidance after timeout, got:\n%s", out)
+	}
+
+	// 5. Ready-reply timeout after deck entered StatusReady NEVER replays into persistent deck stream.
+	baseReadyTO := &testUSB{info: usbInfo(0x1cc5, 0x2027, "SYSTEM ONE", true), img: filepath.Join(t.TempDir(), "never-ready-to.img")}
+	readyTODeck := &persistentAZUSB{
+		testUSB:         baseReadyTO,
+		failReadyReadAt: 1,
+		readyReadErr:    &usb.Error{Op: "transfer", Kind: usb.Timeout, MayHaveWritten: false, Err: context.DeadlineExceeded},
+	}
+	oReadyTO := testOpts(t)
+	useRelease(oReadyTO, releaseServer(t, b, "", nil))
+	oReadyTO.USB = readyTODeck
+	err = run(ctxT(t), oReadyTO)
+	if err == nil {
+		t.Fatal("expected ready-reply timeout failure")
+	}
+	if baseReadyTO.opens != 1 || baseReadyTO.calls != 0 || baseReadyTO.payload.Len() != 0 || len(readyTODeck.seqs) != 1 {
+		t.Fatalf("ready-reply timeout must never retry or inject headers: opens=%d calls=%d payload=%d seqs=%v",
+			baseReadyTO.opens, baseReadyTO.calls, baseReadyTO.payload.Len(), readyTODeck.seqs)
 	}
 }

@@ -1,12 +1,15 @@
 package webui
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -14,7 +17,127 @@ import (
 
 const backstopBlockLimit = 4096
 
-var evictableStreamRE = regexp.MustCompile(`^((netease-|soundcloud-|beatport-)?\d+\.(flac|mp3|mp4)|spotify-[A-Za-z0-9]+\.(ogg|flac|mp3|mp4)|applemusic-(i\.)?[A-Za-z0-9]+\.flac|nas-[0-9a-f]{64}\.[^/]*|subsonic-[A-Za-z0-9_-]*\.[^/]*)$`)
+var (
+	evictableStreamRE = regexp.MustCompile(`^((netease-|soundcloud-|beatport-)?\d+\.(flac|mp3|mp4)|spotify-[A-Za-z0-9]+\.(ogg|flac|mp3|mp4)|applemusic-(i\.)?[A-Za-z0-9]+\.flac|nas-[0-9a-f]{64}\.[^/]*|subsonic-[A-Za-z0-9_-]*\.[^/]*)$`)
+	activeWorkMu      sync.Mutex
+	activeWorkDirs    = map[string]int{}
+)
+
+// registerActiveWorkDir marks an in-flight OTA/install scratch directory so
+// concurrent ENOSPC space reclamation never deletes an active update.
+func registerActiveWorkDir(dir string) func() {
+	clean := filepath.Clean(dir)
+	resolved := clean
+	if r, err := filepath.EvalSymlinks(clean); err == nil {
+		resolved = r
+	}
+	activeWorkMu.Lock()
+	activeWorkDirs[clean]++
+	if resolved != clean {
+		activeWorkDirs[resolved]++
+	}
+	activeWorkMu.Unlock()
+	return func() {
+		activeWorkMu.Lock()
+		for _, k := range []string{clean, resolved} {
+			if n := activeWorkDirs[k]; n <= 1 {
+				delete(activeWorkDirs, k)
+			} else {
+				activeWorkDirs[k] = n - 1
+			}
+		}
+		activeWorkMu.Unlock()
+	}
+}
+
+func pathMatchesOrInside(base, target string) bool {
+	base = filepath.Clean(base)
+	target = filepath.Clean(target)
+	return target == base || strings.HasPrefix(target, base+string(filepath.Separator))
+}
+
+func leaveLockHeld(customDir string) bool {
+	dataRoot := filepath.Dir(filepath.Clean(customDir))
+	candidates := []string{
+		filepath.Join(dataRoot, ".enginex-leave.lock"),
+		filepath.Join(filepath.Dir(dataRoot), "run", "enginex-leave.lock"),
+		"/run/enginex-leave.lock",
+	}
+	seen := map[string]bool{}
+	for _, lp := range candidates {
+		if seen[lp] {
+			continue
+		}
+		seen[lp] = true
+		f, err := os.OpenFile(lp, os.O_RDONLY, 0)
+		if err != nil {
+			continue
+		}
+		err = unix.Flock(int(f.Fd()), unix.LOCK_SH|unix.LOCK_NB)
+		if err == nil {
+			_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+		}
+		_ = f.Close()
+		if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
+			return true
+		}
+	}
+	return false
+}
+
+func isWorkDirInUse(customDir, dir string) bool {
+	clean := filepath.Clean(dir)
+	resolved := clean
+	if r, err := filepath.EvalSymlinks(clean); err == nil {
+		resolved = r
+	}
+
+	activeWorkMu.Lock()
+	for active := range activeWorkDirs {
+		if pathMatchesOrInside(clean, active) || pathMatchesOrInside(resolved, active) {
+			activeWorkMu.Unlock()
+			return true
+		}
+	}
+	activeWorkMu.Unlock()
+
+	if pidBytes, err := os.ReadFile(filepath.Join(clean, ".pid")); err == nil {
+		if pid, perr := strconv.Atoi(strings.TrimSpace(string(pidBytes))); perr == nil && pid > 0 {
+			if kerr := unix.Kill(pid, 0); kerr == nil || errors.Is(kerr, unix.EPERM) {
+				return true
+			}
+		}
+	}
+
+	if leaveLockHeld(customDir) {
+		return true
+	}
+
+	cwds, _ := filepath.Glob("/proc/[0-9]*/cwd")
+	for _, cwdLink := range cwds {
+		procDir := filepath.Dir(cwdLink)
+		if filepath.Base(procDir) == strconv.Itoa(os.Getpid()) {
+			continue
+		}
+		if target, err := os.Readlink(cwdLink); err == nil {
+			if pathMatchesOrInside(clean, target) || pathMatchesOrInside(resolved, target) {
+				return true
+			}
+		}
+		if raw, err := os.ReadFile(filepath.Join(procDir, "cmdline")); err == nil {
+			for _, arg := range bytes.Split(raw, []byte{0}) {
+				s := string(arg)
+				if s == "" {
+					continue
+				}
+				if pathMatchesOrInside(clean, s) || pathMatchesOrInside(resolved, s) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
 
 // writeSettingsErrForTest lets tests inject ENOSPC during temporary settings allocation.
 var writeSettingsErrForTest func(dir string) error
@@ -116,7 +239,8 @@ func sameDeviceTreeRemove(rootDev uint64, mounts map[string]bool, p string, file
 }
 
 // reapRebuildable deletes only regenerable EngineX caches, partial downloads, and stale
-// atomic temp files under customDir, keeping user files, settings, and databases untouched.
+// atomic temp files/workdirs under customDir, preserving active install/OTA workdirs,
+// user files, settings, and databases untouched.
 func reapRebuildable(customDir string) {
 	if customDir == "" {
 		return
@@ -132,9 +256,21 @@ func reapRebuildable(customDir string) {
 	rootDev := uint64(rootSt.Dev)
 	mounts := mountedPathsMap()
 
-	patterns := []string{
+	workdirPatterns := []string{
 		".prepare.*", ".bundle.*", ".img-install.*", ".ota-*",
 		filepath.Join("ui", ".install.*"),
+	}
+	for _, pat := range workdirPatterns {
+		matches, _ := filepath.Glob(filepath.Join(customDir, pat))
+		for _, m := range matches {
+			if isWorkDirInUse(customDir, m) {
+				continue
+			}
+			sameDeviceTreeRemove(rootDev, mounts, m, false)
+		}
+	}
+
+	patterns := []string{
 		filepath.Join("ui", ".settings-*"),
 		filepath.Join("ui", ".ui-scale-*"),
 		filepath.Join("ui", "qml-cache"),
@@ -154,6 +290,8 @@ func reapRebuildable(customDir string) {
 		}
 	}
 
+	// Evict all cached streaming files (oldest mtime first) when disk is full,
+	// leaving non-evictable owner audio untouched.
 	streamDir := filepath.Join(customDir, "Stream")
 	if info, err := os.Lstat(streamDir); err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 && !mounts[filepath.Clean(streamDir)] {
 		if entries, err := os.ReadDir(streamDir); err == nil {
@@ -184,6 +322,36 @@ func reapRebuildable(customDir string) {
 		latestBytes, _ := os.ReadFile(filepath.Join(customDir, "ui", "boot-report-latest"))
 		latest := filepath.Base(strings.TrimSpace(string(latestBytes)))
 		pruneBootReports(logsDir, latest, 2)
+	}
+}
+
+func pruneBootReports(logsDir, keepLatest string, keepCount int) {
+	if keepCount < 1 {
+		return
+	}
+	entries, err := os.ReadDir(logsDir)
+	if err != nil {
+		return
+	}
+	var names []string
+	for _, e := range entries {
+		name := e.Name()
+		if e.Type()&os.ModeSymlink != 0 || !e.Type().IsRegular() {
+			continue
+		}
+		if bootReportName.MatchString(name) {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	if len(names) <= keepCount {
+		return
+	}
+	for _, name := range names[:len(names)-keepCount] {
+		if name == keepLatest {
+			continue
+		}
+		_ = os.Remove(filepath.Join(logsDir, name))
 	}
 }
 

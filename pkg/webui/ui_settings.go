@@ -489,9 +489,6 @@ func writeUIScaleEnv(pct int) error {
 	dir := filepath.Dir(uiScaleEnvPath)
 	scale := strconv.FormatFloat(float64(pct)/100, 'f', -1, 64)
 	text := "ENGINEX_UI_SCALE=" + scale + "\n"
-	if existing, err := os.ReadFile(uiScaleEnvPath); err == nil && string(existing) == text {
-		return nil
-	}
 	err := retryAfterReap(dir, func() error {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err

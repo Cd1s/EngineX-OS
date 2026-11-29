@@ -1,6 +1,7 @@
 import hashlib
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -229,6 +230,85 @@ class DataBundleBackstopTest(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertFalse((dest / "ui/qml-cache").exists())
         self.assertEqual((dest / "version.txt").read_text().strip(), "5.3.0.5")
+
+    def test_install_with_under_16mib_left_after_unpack_preserves_running_workdir(self):
+        bundle, out = self.build_bundle()
+        img = next(out.glob("SYSTEMONE-*-Update.img"))
+
+        # 1. Reproducer for #244 F1: df reports 60000 KiB before unpack, then 4096 KiB (< 16 MiB) once .img-install.* exists.
+        root = self.tmp / "deck-f1-img"
+        dest = root / "enginex"
+        alsa = root / "alsa"
+        (dest / "ui/qml-cache").mkdir(parents=True)
+        (dest / "ui/qml-cache/stale.qmlc").write_bytes(b"qml")
+        (dest / ".img-install.dead" / "sub").mkdir(parents=True)
+        (dest / ".img-install.dead/sub/old.bin").write_bytes(b"dead")
+        mountinfo = self.tmp / "mountinfo-f1-img"
+        mountinfo.write_text(f"10 1 7:0 / {root} rw,relatime - ext4 /dev/loop0 rw\n")
+
+        df_bin = self.bin_dir / "df"
+        df_bin.write_text(
+            "#!/bin/sh\n"
+            'printf "Filesystem 1024-blocks Used Available Capacity Mounted on\\n"\n'
+            f'if ls -d "{dest}"/.img-install.* >/dev/null 2>&1; then\n'
+            '  for p in "' + str(dest) + '"/.img-install.*; do\n'
+            '    if [ "$(basename "$p")" != ".img-install.dead" ]; then\n'
+            '      printf "/dev/loop0 60000 55904 4096 93%% /data\\n"; exit 0\n'
+            "    fi\n"
+            "  done\n"
+            "fi\n"
+            'printf "/dev/loop0 60000 0 60000 0%% /data\\n"\n'
+        )
+        df_bin.chmod(0o755)
+        res = subprocess.run(
+            ["sh", str(bundle / "install.sh"), str(img)],
+            env={
+                **self.env,
+                "ENGINEX_CUSTOM": str(dest),
+                "ENGINEX_ALSA_OVERLAY": str(alsa),
+                "ENGINEX_MOUNTINFO": str(mountinfo),
+            },
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual((dest / "version.txt").read_text().strip(), "5.3.0.5")
+        self.assertFalse((dest / "ui/qml-cache").exists())
+        self.assertFalse((dest / ".img-install.dead").exists())
+        self.assertEqual(list(dest.glob(".img-install.*")), [])
+
+        # 2. On-screen USB update path: install.sh running out of $dest/.ota-img.live123/<Top>/ with < 16 MiB free.
+        root2 = self.tmp / "deck-f1-ota"
+        dest2 = root2 / "enginex"
+        alsa2 = root2 / "alsa"
+        live_top = dest2 / ".ota-img.live123" / bundle.name
+        shutil.copytree(bundle, live_top)
+        (dest2 / "ui/qml-cache").mkdir(parents=True)
+        (dest2 / "ui/qml-cache/stale.qmlc").write_bytes(b"qml")
+        (dest2 / ".ota-img.dead456").mkdir(parents=True)
+        (dest2 / ".ota-img.dead456/leftover").write_bytes(b"stale")
+        (dest2 / ".ota-bundle-dead789").mkdir(parents=True)
+        (dest2 / ".ota-bundle-dead789/leftover").write_bytes(b"stale")
+        mountinfo2 = self.tmp / "mountinfo-f1-ota"
+        mountinfo2.write_text(f"10 1 7:0 / {root2} rw,relatime - ext4 /dev/loop0 rw\n")
+        self.write_low_df_shim("4096")
+        res2 = subprocess.run(
+            ["sh", str(live_top / "install.sh")],
+            env={
+                **self.env,
+                "ENGINEX_CUSTOM": str(dest2),
+                "ENGINEX_ALSA_OVERLAY": str(alsa2),
+                "ENGINEX_MOUNTINFO": str(mountinfo2),
+            },
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res2.returncode, 0, res2.stderr)
+        self.assertEqual((dest2 / "version.txt").read_text().strip(), "5.3.0.5")
+        self.assertTrue((live_top / "install.sh").exists())
+        self.assertFalse((dest2 / ".ota-img.dead456").exists())
+        self.assertFalse((dest2 / ".ota-bundle-dead789").exists())
+        self.assertFalse((dest2 / "ui/qml-cache").exists())
 
 
 if __name__ == "__main__":

@@ -67,13 +67,45 @@ reap_path() {
         rm -rf -- "$rp_p" 2>/dev/null || :
     fi
 }
+is_active_workdir() {
+    aw_cand=$1
+    aw_keep=${2:-}
+    aw_p=$(cd "$aw_cand" 2>/dev/null && pwd -P) || aw_p=$aw_cand
+    aw_cwd=$(pwd -P 2>/dev/null || pwd)
+    case $aw_cwd in "$aw_p"|"$aw_p"/*) return 0 ;; esac
+    if [ -n "$aw_keep" ]; then
+        aw_kp=$(cd "$aw_keep" 2>/dev/null && pwd -P) || aw_kp=$aw_keep
+        case $aw_kp in "$aw_p"|"$aw_p"/*) return 0 ;; esac
+    fi
+    if [ -f "$aw_cand/.pid" ] && [ ! -L "$aw_cand/.pid" ]; then
+        aw_pid=$(cat "$aw_cand/.pid" 2>/dev/null || :)
+        case $aw_pid in
+            ''|*[!0-9]*) ;;
+            *) kill -0 "$aw_pid" 2>/dev/null && return 0 ;;
+        esac
+    fi
+    if command -v readlink >/dev/null 2>&1; then
+        for aw_c in /proc/[0-9]*/cwd; do
+            [ -L "$aw_c" ] || continue
+            aw_target=$(readlink "$aw_c" 2>/dev/null || :)
+            case $aw_target in "$aw_p"|"$aw_p"/*) return 0 ;; esac
+        done
+    fi
+    return 1
+}
 reclaim_rebuildable() {
     rs_d=$1
+    rs_keep=${2:-}
     [ -d "$rs_d" ] && [ ! -L "$rs_d" ] || return 0
     rs_m=$(mounted_targets)
     [ -n "$rs_m" ] || return 0
     for rs_p in "$rs_d"/.prepare.* "$rs_d"/.bundle.* "$rs_d"/.img-install.* "$rs_d"/.ota-* \
-        "$rs_d"/ui/.install.* "$rs_d"/ui/.settings-* "$rs_d"/ui/.ui-scale-* "$rs_d"/ui/qml-cache \
+        "$rs_d"/ui/.install.*; do
+        [ -e "$rs_p" ] || continue
+        ! is_active_workdir "$rs_p" "$rs_keep" || continue
+        reap_path tree "$rs_p"
+    done
+    for rs_p in "$rs_d"/ui/.settings-* "$rs_d"/ui/.ui-scale-* "$rs_d"/ui/qml-cache \
         "$rs_d"/bin/enginex-suite.*.tmp "$rs_d"/cache/browse-v1 \
         "$rs_d"/Stream/.part-* "$rs_d"/Stream/.deemix-*.part "$rs_d"/settings-copy/.settings-copy-*; do
         [ -e "$rs_p" ] || continue
@@ -105,7 +137,7 @@ SWAP_UNDO = r"""# BH-G2-4: install.sh moves every part it replaces (and copies o
 swap_undo() {
     # A stage an interrupted install left: a whole bundle copy taking room on /data.
     for su_stage in "$dest"/.bundle.*; do
-        [ ! -d "$su_stage" ] || [ -L "$su_stage" ] || rm -rf "$su_stage"
+        [ ! -d "$su_stage" ] || [ -L "$su_stage" ] || is_active_workdir "$su_stage" "${src:-}" || rm -rf "$su_stage"
     done
     su_old="$dest/.install-old"
     su_have=0
@@ -801,17 +833,19 @@ if [ "$#" -gt 0 ] && [ -f "$1" ] && [ "$(dd if="$1" bs=27 count=1 2>/dev/null)" 
     [ -n "$want" ] && [ "$want" = "$got" ] || { echo "image damaged: SHA-256 mismatch" >&2; exit 1; }
     img_dest=${ENGINEX_CUSTOM:-/data/enginex}
     mkdir -p "$img_dest"
+    img_self=$(cd "$(dirname "$0")" 2>/dev/null && pwd -P || dirname "$0")
     # BH2-A7-8: an install that lost power or was killed never ran its exit trap and
     # left its unpacked copy of the bundle here, tens of megabytes of /data each time.
     for stale in "$img_dest"/.img-install.* /tmp/.img-install.*; do
-        [ ! -d "$stale" ] || [ -L "$stale" ] || rm -rf "$stale"
+        [ ! -d "$stale" ] || [ -L "$stale" ] || is_active_workdir "$stale" "$img_self" || rm -rf "$stale"
     done
-    [ "$(avail_kib "$img_dest")" -ge 32768 ] || reclaim_rebuildable "$img_dest"
+    [ "$(avail_kib "$img_dest")" -ge 32768 ] || reclaim_rebuildable "$img_dest" "$img_self"
     stage_parent=$img_dest
     if [ "$(avail_kib "$img_dest")" -lt 32768 ] && [ "$(avail_kib /tmp)" -ge 49152 ]; then
         stage_parent=/tmp
     fi
     work=$(mktemp -d "$stage_parent/.img-install.XXXXXX")
+    printf '%s\n' "$$" > "$work/.pid" 2>/dev/null || :
     trap 'rm -rf "$work"' 0
     trap 'exit 1' HUP INT TERM # a signal ends through the exit trap
     tail -c +129 "$1" | tar -xzf - -C "$work"
@@ -860,7 +894,7 @@ case " $boards" in *" inmusic,"*)
     fi
     # #244: a /data that mode C left at 64 MiB has no room for the copy staged below.
     if [ -d "$dest" ] && [ ! -L "$dest" ] && [ "$(avail_kib "$dest")" -lt 16384 ]; then
-        reclaim_rebuildable "$dest"
+        reclaim_rebuildable "$dest" "$src"
     fi
     [ "$dest" != /data/enginex ] || "$src/bin/enginex-suite" data-grow /data || : ;;
 esac
@@ -872,8 +906,9 @@ chmod 700 "$dest"
 umask 022
 @SWAP_UNDO@
 swap_undo
-[ "$(avail_kib "$dest")" -ge 16384 ] || reclaim_rebuildable "$dest"
+[ "$(avail_kib "$dest")" -ge 16384 ] || reclaim_rebuildable "$dest" "$src"
 stage=$(mktemp -d "$dest/.bundle.XXXXXX")
+printf '%s\n' "$$" > "$stage/.pid" 2>/dev/null || :
 trap 'rm -rf "$stage"' 0
 mkdir "$stage/bundle" "$stage/ui"
 cp -R bin lib SHA256SUMS version.txt alsa-dir boot-activate.sh 99-enginex.conf install.sh uninstall.sh "$stage/bundle/"

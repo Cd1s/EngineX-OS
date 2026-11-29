@@ -30,7 +30,7 @@ const (
 
 	HeaderSize       = 40
 	ReplySize        = 24
-	DefaultChunkSize = 128 * 1024
+	DefaultChunkSize = 256 * 1024
 
 	defaultCommandTimeout = 5 * time.Second
 	defaultDataTimeout    = 10 * time.Second
