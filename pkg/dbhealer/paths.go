@@ -608,6 +608,91 @@ type pathOwnershipIndex struct {
 	claimedByRel   map[string]int64
 	conflictedFile map[fileIdentity]bool
 	conflictedRel  map[string]bool
+	// Whether the mount can hold links, and which file each row's own path names there:
+	// looked at once per mount, so the rule below costs one lstat per row, not one per
+	// row and candidate.
+	linksKnown    bool
+	linksPossible bool
+	rowFiles      map[string]rowFile
+	linkRowsKnown bool
+	linkRowIdx    []int32
+	rowsByFile    map[fileIdentity][]int32
+}
+
+// rowFile is what a row's own path names on the live mount.
+type rowFile struct {
+	id   fileIdentity // the file, followed through the link when the path is a symlink
+	link bool         // the path itself is a symlink
+}
+
+// ownerLinkCacheMax bounds the cache of row files; rows beyond it are looked at each time.
+const ownerLinkCacheMax = 1 << 18
+
+// mountHoldsLinks reports whether the mounted file system can hold hard links or symlinks.
+func (idx *pathOwnershipIndex) mountHoldsLinks() bool {
+	if !idx.linksKnown {
+		idx.linksPossible = mountSupportsLinksOrSymlinks(idx.mount)
+		idx.linksKnown = true
+	}
+	return idx.linksPossible
+}
+
+// rowFileOf looks at the row's own path on the live mount, once per mount.
+func (idx *pathOwnershipIndex) rowFileOf(other ownerRowEntry) rowFile {
+	if rf, ok := idx.rowFiles[other.path]; ok {
+		return rf
+	}
+	var rf rowFile
+	info, isLink, isRegular := literalRegularOrSymlink(idx.mount, other.path)
+	switch {
+	case isLink:
+		rf.link = true
+		if other.litRel != "" {
+			if target, err := os.Stat(filepath.Join(idx.mount, filepath.FromSlash(other.litRel))); err == nil {
+				rf.id = statIdentity(target)
+			}
+		}
+	case isRegular:
+		rf.id = statIdentity(info)
+	}
+	if idx.rowFiles == nil {
+		idx.rowFiles = make(map[string]rowFile)
+	}
+	if len(idx.rowFiles) < ownerLinkCacheMax {
+		idx.rowFiles[other.path] = rf
+	}
+	return rf
+}
+
+// rowMayLinkTo reports whether a row in any directory can be a link to the candidate's
+// file: its own path is a symlink, or it names the very file (a hard link, whatever the
+// link count says).
+func (idx *pathOwnershipIndex) rowMayLinkTo(other ownerRowEntry, candID fileIdentity) bool {
+	rf := idx.rowFileOf(other)
+	return rf.link || (candID.ok && rf.id.ok && rf.id == candID)
+}
+
+// linkRowsFor lists the indexed rows that can be a link to the candidate's file. The rows
+// are looked at once per mount; on a file system that cannot hold links there are none.
+func (idx *pathOwnershipIndex) linkRowsFor(candID fileIdentity) (symlinks, sameFile []int32) {
+	if !idx.linkRowsKnown {
+		if idx.mountHoldsLinks() {
+			idx.rowsByFile = make(map[fileIdentity][]int32)
+			for i := range idx.allRows {
+				rf := idx.rowFileOf(idx.allRows[i])
+				if rf.link {
+					idx.linkRowIdx = append(idx.linkRowIdx, int32(i))
+				} else if rf.id.ok {
+					idx.rowsByFile[rf.id] = append(idx.rowsByFile[rf.id], int32(i))
+				}
+			}
+		}
+		idx.linkRowsKnown = true
+	}
+	if candID.ok {
+		sameFile = idx.rowsByFile[candID]
+	}
+	return idx.linkRowIdx, sameFile
 }
 
 func newPathOwnershipIndex(q sqlQuerier, mount string, cache *mountDirCache, bridgeManaged map[int64]bool, inTx bool) *pathOwnershipIndex {
@@ -793,7 +878,6 @@ func (idx *pathOwnershipIndex) checkOtherAgainstCandidate(
 	candNlink uint64,
 	candDir string,
 	candDirStat os.FileInfo,
-	checkAllLocal bool,
 	other ownerRowEntry,
 	dirMatchCache map[string]bool,
 	hasEarlierCanonicalDup *bool,
@@ -823,13 +907,25 @@ func (idx *pathOwnershipIndex) checkOtherAgainstCandidate(
 		}
 	}
 
-	aliasCheck := fuzzyMatch || candNlink > 1 || checkAllLocal
+	// Which rows can name the candidate's file at all. This is one rule for every scan:
+	// the fresh one, the indexed one, the forward scan behind a checkpoint and the
+	// revalidated prefix (#336 S18). A row is looked at on the live mount when its
+	// spelling is a variant of the candidate's, when the file has more than one hard
+	// link (then any row can be one of them), when it lies in the candidate's directory
+	// or an alias of it (8.3 names, case aliases, a directory reached through a link),
+	// and, on a file system that can hold links, when the row's own path, in whatever
+	// directory, is a symlink or names the very file of the candidate. A regular file
+	// in another directory that is another file cannot be the candidate's.
+	aliasCheck := fuzzyMatch || candNlink > 1
 	if !aliasCheck && other.litRel != "" {
 		sameDir, derr := idx.sameOrAliasDir(ctx, other.dirRel, candDir, candDirStat, dirMatchCache)
 		if derr != nil {
 			return false, derr
 		}
 		aliasCheck = sameDir
+	}
+	if !aliasCheck && idx.mountHoldsLinks() {
+		aliasCheck = idx.rowMayLinkTo(other, statIdentity(candStat))
 	}
 	if !aliasCheck {
 		return false, nil
@@ -946,7 +1042,7 @@ func (idx *pathOwnershipIndex) canClaim(
 			}
 			visited[rowIdx] = true
 			return idx.checkOtherAgainstCandidate(
-				ctx, row, resolvedRel, newPath, fk, candStat, candNlink, candDir, candDirStat, false,
+				ctx, row, resolvedRel, newPath, fk, candStat, candNlink, candDir, candDirStat,
 				idx.allRows[rowIdx], dirMatchCache, &hasEarlierCanonicalDup,
 			)
 		}
@@ -996,6 +1092,21 @@ func (idx *pathOwnershipIndex) canClaim(
 					continue
 				}
 				for _, rowIdx := range indices {
+					conflict, cerr := checkRowIdx(rowIdx)
+					if cerr != nil {
+						return false, nil, cerr
+					}
+					if conflict {
+						idx.markConflicted(resolvedRel, candID)
+						return false, nil, nil
+					}
+				}
+			}
+			// 3. Rows in whatever directory whose own path is a symlink or names the
+			// very file: the same rule the paged scan applies row by row.
+			symlinks, sameFile := idx.linkRowsFor(candID)
+			for _, rows := range [][]int32{symlinks, sameFile} {
+				for _, rowIdx := range rows {
 					conflict, cerr := checkRowIdx(rowIdx)
 					if cerr != nil {
 						return false, nil, cerr
@@ -1170,7 +1281,7 @@ func (idx *pathOwnershipIndex) canClaim(
 
 		for _, entry := range pageEntries {
 			conflict, cerr := idx.checkOtherAgainstCandidate(
-				ctx, row, resolvedRel, newPath, fk, candStat, candNlink, candDir, candDirStat, false,
+				ctx, row, resolvedRel, newPath, fk, candStat, candNlink, candDir, candDirStat,
 				entry, dirMatchCache, &hasEarlierCanonicalDup,
 			)
 			if cerr != nil {
@@ -1228,7 +1339,6 @@ func (idx *pathOwnershipIndex) canClaim(
 	// live revalidation finishes, defer the rewrite cleanly.
 	if resumedUpTo > 0 {
 		revalidateMaxID := resumedUpTo
-		checkAllLocal := candNlink > 1 || mountSupportsLinksOrSymlinks(idx.mount)
 		revalAfter := int64(0)
 		revalFirstID, rberr := nextMinID(revalAfter)
 		if rberr != nil {
@@ -1248,7 +1358,7 @@ func (idx *pathOwnershipIndex) canClaim(
 			}
 			for _, entry := range pageEntries {
 				conflict, cerr := idx.checkOtherAgainstCandidate(
-					ctx, row, resolvedRel, newPath, fk, candStat, candNlink, candDir, candDirStat, checkAllLocal,
+					ctx, row, resolvedRel, newPath, fk, candStat, candNlink, candDir, candDirStat,
 					entry, dirMatchCache, &hasEarlierCanonicalDup,
 				)
 				if cerr != nil {
