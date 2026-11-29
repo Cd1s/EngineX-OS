@@ -335,7 +335,8 @@ fixture
 sh "$PERF" > "$MOCK_ROOT/output" 2>&1
 ok 'missing cpufreq, GPU and block facilities are nonfatal'
 
-for service in enginex-storage@.service rb-bridge.service.d/50-enginex-background.conf \
+for service in enginex-storage-discover.service enginex-storage@.service \
+    rb-bridge.service.d/50-enginex-background.conf \
     stream-sync.service.d/50-enginex-background.conf ssh.service.d/50-enginex-background.conf \
     sshd.service.d/50-enginex-background.conf; do
     file=$ROOT/rootfs-overlay/etc/systemd/system/$service
@@ -343,6 +344,19 @@ for service in enginex-storage@.service rb-bridge.service.d/50-enginex-backgroun
     has 'CPUWeight=10' "$file"
     has 'IOWeight=10' "$file"
 done
+has 'AllowedCPUs=3' "$ROOT/rootfs-overlay/etc/systemd/system/enginex-background.slice"
+has 'CPUWeight=10' "$ROOT/rootfs-overlay/etc/systemd/system/enginex-background.slice"
+has 'IOWeight=10' "$ROOT/rootfs-overlay/etc/systemd/system/enginex-background.slice"
+for service in enginex-storage-discover.service enginex-storage@.service; do
+    file=$ROOT/rootfs-overlay/etc/systemd/system/$service
+    has 'Nice=19' "$file"
+    has 'IOSchedulingClass=idle' "$file"
+done
+debloat_unit=$ROOT/rootfs-overlay/etc/systemd/system/enginex-debloat.service
+has 'CPUAffinity=3' "$debloat_unit"
+has 'Nice=10' "$debloat_unit"
+has 'IOSchedulingClass=best-effort' "$debloat_unit"
+has 'IOSchedulingPriority=7' "$debloat_unit"
 has 'IMPORT{builtin}="blkid"' "$ROOT/rootfs-overlay/etc/udev/rules.d/60-enginex-storage.rules"
 lacks 'UDISKS_IGNORE' "$ROOT/rootfs-overlay/etc/udev/rules.d/60-enginex-storage.rules"
 lacks ', RUN+=' "$ROOT/rootfs-overlay/etc/udev/rules.d/60-enginex-storage.rules"

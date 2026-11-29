@@ -29,6 +29,11 @@ import (
 	"github.com/Cd1s/EngineX-OS/pkg/resourceguard"
 )
 
+var applyRBBridgeResourceGuard = func(cfg resourceguard.Config) error {
+	_, err := resourceguard.New(cfg).ApplyToProcess(0)
+	return err
+}
+
 // RBBridge converts one mounted export, or listens for Pro DJ Link.
 //
 // --watch is retired. It rescanned every mount and wrote m.db while Engine had
@@ -78,6 +83,7 @@ func rbBridgeCtx(ctx context.Context, args []string, stdout io.Writer) error {
 		return fmt.Errorf("unexpected positional arguments")
 	}
 	if *pruneRGB != "" {
+		_ = applyRBBridgeResourceGuard(resourceguard.MountConfig())
 		n, err := enginedb.PruneRGBOverviews(context.Background(), *pruneRGB, filepath.Join(*pruneRGB, "m.db"))
 		if n > 0 {
 			log.Printf("rb-bridge: %d stale RGB overviews removed from %s", n, *pruneRGB)
@@ -111,6 +117,7 @@ func rbBridgeCtx(ctx context.Context, args []string, stdout io.Writer) error {
 		return nil
 	}
 	if *mount != "" && *writebackCues {
+		_ = applyRBBridgeResourceGuard(resourceguard.MountConfig())
 		if *onEject && !*dryRun {
 			// stream-sync's watcher keeps the stick's keys and what it has read (#321).
 			if r, err, ok := finalWriteBack(ctx, *mount); ok {
@@ -129,6 +136,7 @@ func rbBridgeCtx(ctx context.Context, args []string, stdout io.Writer) error {
 		return nil
 	}
 	if *mount != "" {
+		_ = applyRBBridgeResourceGuard(resourceguard.MountConfig())
 		_ = syncDjayLibrary(*mount)
 		rep := newDriveReporter(*mount)
 		rep.Start()
@@ -208,7 +216,7 @@ func rbBridgeCtx(ctx context.Context, args []string, stdout io.Writer) error {
 		_ = os.Rename(tmp.Name(), path)
 	}
 
-	_, _ = resourceguard.New(resourceguard.DefaultConfig()).ApplyToProcess(0)
+	_ = applyRBBridgeResourceGuard(resourceguard.DefaultConfig())
 	go watchProlinkCacheCleanup(ctx)
 	// Packets arrive many times a second; snapshot at most every 500 ms and only when something changed.
 	var dirty, verbose atomic.Bool

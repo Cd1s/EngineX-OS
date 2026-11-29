@@ -22,6 +22,7 @@ import (
 
 	"github.com/Cd1s/EngineX-OS/pkg/bridge"
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
+	"github.com/Cd1s/EngineX-OS/pkg/resourceguard"
 	"golang.org/x/sys/unix"
 )
 
@@ -242,7 +243,7 @@ var startRemount = func(mount string) error {
 		return err
 	}
 	args := []string{"--unit=" + remountUnit(mount), "--collect", "--no-block", "--quiet",
-		"--slice=enginex-background.slice", "--nice=19",
+		"--slice=enginex-background.slice", "--property=CPUAffinity=3", "--nice=19",
 		"--property=CPUSchedulingPolicy=idle", "--property=IOSchedulingClass=idle", "--property=TimeoutStopSec=5",
 		"--setenv=GOMAXPROCS=1", "--setenv=GOMEMLIMIT=128MiB", exe}
 	if filepath.Base(exe) != "rb-bridge" {
@@ -259,6 +260,7 @@ func runRemount(ctx context.Context, mount string) error {
 	if !filepath.IsAbs(mount) {
 		return fmt.Errorf("--remount must be absolute")
 	}
+	_ = applyRBBridgeResourceGuard(resourceguard.DefaultConfig())
 	ctx, cancel := context.WithCancel(ctx)
 	rep := newDriveReporter(mount)
 	done := make(chan struct{})

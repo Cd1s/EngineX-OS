@@ -398,6 +398,16 @@ if [ -x "$bin_dir/engine-ui-guard" ] && [ -f /usr/Engine/Scripts/engine ]; then
     fi
 fi
 
+cat <<EOF > /run/systemd/system/enginex-background.slice
+[Unit]
+Description=EngineX background work on CPU3
+
+[Slice]
+AllowedCPUs=3
+CPUWeight=10
+IOWeight=10
+EOF
+
 cat <<EOF > /run/systemd/system/engine-guardian.service
 [Unit]
 Description=EngineX boot safety and diagnostic report export
@@ -408,6 +418,8 @@ ExecStart=$bin_dir/engine-ui-guard watch
 Environment="ENGINEX_ENGINE_GUARDIAN=$bin_dir/engine-guardian"
 Restart=on-failure
 RestartSec=1
+CPUAffinity=3
+CPUSchedulingPolicy=other
 Nice=10
 IOSchedulingClass=best-effort
 IOSchedulingPriority=7
@@ -503,6 +515,8 @@ Type=simple
 ExecStart=$bin_dir/stream-sync --listen :8080 --cpu 3
 Restart=always
 RestartSec=3
+Slice=enginex-background.slice
+CPUAffinity=3
 Nice=19
 IOSchedulingClass=idle
 
@@ -523,6 +537,8 @@ Type=simple
 ExecStart=$bin_dir/rb-bridge --prolink
 Restart=always
 RestartSec=3
+Slice=enginex-background.slice
+CPUAffinity=3
 Nice=19
 IOSchedulingClass=idle
 
@@ -542,6 +558,8 @@ Type=simple
 ExecStart=$bin_dir/enginex-deemixd -state-dir $dest/state
 Restart=always
 RestartSec=3
+Slice=enginex-background.slice
+CPUAffinity=3
 Nice=19
 IOSchedulingClass=idle
 
@@ -870,7 +888,9 @@ if [ -z "${ENGINEX_CUSTOM:-}" ]; then
             rm -f "/run/systemd/system/enginex-$applet.service"
         done
         systemctl stop engine-guardian.service 2>/dev/null || :
-        rm -f /run/systemd/system/engine-guardian.service
+        systemctl stop enginex-background.slice 2>/dev/null || :
+        rm -f /run/systemd/system/engine-guardian.service \
+              /run/systemd/system/enginex-background.slice
         rm -f /run/systemd/system/engine.service.d/99-enginex.conf /run/systemd/system/edisksd.service.d/99-enginex.conf \
               /run/systemd/system/engine.service.d/${legacy_dropin} /run/systemd/system/edisksd.service.d/${legacy_dropin} \
               /run/systemd/timesyncd.conf.d/10-enginex-ntp.conf /run/enginex-tz-newer /run/enginex/leave.sh
@@ -883,6 +903,7 @@ if [ -z "${ENGINEX_CUSTOM:-}" ]; then
           /run/systemd/system/engine-guardian.service \
           /run/systemd/system/enginex-rb-bridge.service \
           /run/systemd/system/enginex-deemixd.service \
+          /run/systemd/system/enginex-background.slice \
           /run/systemd/system/${legacy_deemix_unit} \
           /run/systemd/system/engine.service.d/99-enginex.conf \
           /run/systemd/system/edisksd.service.d/99-enginex.conf \

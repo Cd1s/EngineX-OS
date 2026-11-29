@@ -19,6 +19,7 @@ import (
 
 	"github.com/Cd1s/EngineX-OS/pkg/bridge"
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
+	"github.com/Cd1s/EngineX-OS/pkg/resourceguard"
 )
 
 // What a mount window leaves to do goes on after the mount in a job of its own (#301): `rb-bridge
@@ -61,7 +62,7 @@ var startImport = func(mount string) error {
 		}
 	}
 	args := []string{"--unit=" + importUnit(mount), "--collect", "--no-block", "--quiet",
-		"--slice=enginex-background.slice", "--nice=19",
+		"--slice=enginex-background.slice", "--property=CPUAffinity=3", "--nice=19",
 		"--property=CPUSchedulingPolicy=idle", "--property=IOSchedulingClass=idle", "--property=TimeoutStopSec=5",
 		"--setenv=GOMAXPROCS=1", "--setenv=GOMEMLIMIT=128MiB", exe}
 	if filepath.Base(exe) != "rb-bridge" {
@@ -91,6 +92,7 @@ func runImportJob(ctx context.Context, mount string) error {
 	if !filepath.IsAbs(mount) {
 		return fmt.Errorf("--import-path must be absolute")
 	}
+	_ = applyRBBridgeResourceGuard(resourceguard.DefaultConfig())
 	// Started from the hook's private namespace, before the visible mount.
 	if err := pollUntil(ctx, 2*time.Minute, func() bool { return mounted(mount) }); err != nil {
 		return fmt.Errorf("%s not mounted: %w", mount, err)

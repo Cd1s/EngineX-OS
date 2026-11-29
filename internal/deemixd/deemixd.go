@@ -26,6 +26,18 @@ import (
 
 	"github.com/Cd1s/EngineX-OS/internal/deezer"
 	"github.com/Cd1s/EngineX-OS/internal/stems"
+	"github.com/Cd1s/EngineX-OS/pkg/resourceguard"
+)
+
+var (
+	applyDeemixResourceGuard = func(cfg resourceguard.Config) error {
+		_, err := resourceguard.New(cfg).ApplyToProcess(0)
+		return err
+	}
+	deemixListenAddr    = "127.0.0.1:6595"
+	deemixNotifyContext = func() (context.Context, context.CancelFunc) {
+		return signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	}
 )
 
 const (
@@ -95,10 +107,10 @@ func Main(args []string) error {
 	if err := os.MkdirAll(absDir, 0755); err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	ctx, stop := deemixNotifyContext()
 	defer stop()
 	d := newDaemon(ctx, *stateDir, absDir)
-	srv := &http.Server{Addr: "127.0.0.1:6595", Handler: d.routes(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second}
+	srv := &http.Server{Addr: deemixListenAddr, Handler: d.routes(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second}
 	listener, err := net.Listen("tcp", srv.Addr)
 	if errors.Is(err, syscall.EADDRINUSE) {
 		// stream-sync already supervises a downloader here (#159). Exit 0 so
@@ -108,6 +120,10 @@ func Main(args []string) error {
 	}
 	if err != nil {
 		return err
+	}
+	// Once we own the listening socket, isolate this daemon off audio cores.
+	if err := applyDeemixResourceGuard(resourceguard.DefaultConfig()); err != nil {
+		log.Printf("enginex-deemixd: resource guard: %v", err)
 	}
 	// Binding first ensures another live daemon cannot have its active partial
 	// downloads removed by a second instance starting on the same directory.

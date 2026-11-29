@@ -27,6 +27,11 @@ import (
 
 // Main is stems-processor. Engine passes -s -hv 1.0.0 -pv <version>; none is
 // needed, and no secret is ever taken from argv.
+var applyStemsResourceGuard = func(cfg resourceguard.Config) error {
+	_, err := resourceguard.New(cfg).ApplyToProcess(0)
+	return err
+}
+
 func Main(args []string) int {
 	_ = args
 	client, err := stems.ResolveClient(os.Getenv)
@@ -34,13 +39,13 @@ func Main(args []string) int {
 		fmt.Fprintln(os.Stderr, "stems backend:", err)
 		return 1
 	}
+	// Pin every stems helper process off the audio cores regardless of backend.
+	if err := applyStemsResourceGuard(resourceguard.DefaultConfig()); err != nil {
+		fmt.Fprintln(os.Stderr, "stemsproc: resource guard:", err)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	local := func(in io.Reader, out io.Writer) error {
-		// Split on the deck, never at the audio's expense.
-		if _, err := resourceguard.New(resourceguard.DefaultConfig()).ApplyToProcess(0); err != nil {
-			fmt.Fprintln(os.Stderr, "local stems: resource guard:", err)
-		}
 		return stems.LocalRender(in, out)
 	}
 	if err = run(ctx, client, defaultFindLAN, local, os.Stdin, os.Stdout); err != nil {

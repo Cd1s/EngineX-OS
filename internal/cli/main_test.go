@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/Cd1s/EngineX-OS/pkg/resourceguard"
 )
 
 // systemdStartImport and systemdStartRemount are the real starters, for the tests of their
@@ -26,6 +28,8 @@ func TestMain(m *testing.M) {
 	systemdStartImport, systemdStartRemount = startImport, startRemount
 	startImport = func(string) error { return nil }
 	startRemount = func(string) error { return nil }
+	applyGuardianResourceGuard = func(resourceguard.Config) error { return nil }
+	applyRBBridgeResourceGuard = func(resourceguard.Config) error { return nil }
 	// The drive status file as well: a test that does not set this variable itself would use the deck's own path.
 	os.Setenv("ENGINEX_USB_PREPARING_PATH", filepath.Join(dir, "enginex-usb-preparing"))
 	code := m.Run()

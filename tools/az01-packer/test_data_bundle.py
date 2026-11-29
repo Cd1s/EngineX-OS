@@ -1691,5 +1691,61 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         self.assertIn('\r\nenginex-installer.exe %*\r\n', bat)
         self.assertIn('\r\nenginex-installer.exe --restore-stock %*\r\n', restore_bat)
 
+    def test_236_gen2_background_slice_affinity_and_uninstall(self):
+        src = self.extract(self.build())
+        root = self.tmp / 'gen2-iso'
+        dest = root / 'enginex'
+        res = subprocess.run(['sh', str(src / 'install.sh')],
+                             env={**self.env, 'ENGINEX_CUSTOM': str(dest),
+                                  'ENGINEX_ALSA_OVERLAY': str(root / 'alsa')},
+                             capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        run_dir = self.tmp / 'run-gen2-iso'
+        units = run_dir / 'systemd/system'
+        ba = self.tmp / 'ba-236.sh'
+        ba.write_text((src / 'boot-activate.sh').read_text().replace('/run/', str(run_dir) + '/')
+                      .replace('/usr/Engine/Scripts/engine', str(self.tmp / 'no-engine-script')))
+        env = dict(self.env, ENGINEX_CUSTOM=str(dest), ENGINEX_TIMESTAMP_FILE=str(self.tmp / 'no-ts'),
+                   ENGINEX_CONFIG_DIR=str(root / '.config'), ENGINEX_PID1_COMM=str(self.pid1_systemd()),
+                   ENGINEX_STREAMING_ACCOUNTS=str(self.tmp / 'StreamingAccounts.json'),
+                   ENGINEX_PRODUCT_CODE_FILE=str(self.tmp / 'no-product-code'))
+        res = subprocess.run(['sh', str(ba)], env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.host_commands.write_text('')
+
+        slice_text = (units / 'enginex-background.slice').read_text()
+        for line in ('AllowedCPUs=3', 'CPUWeight=10', 'IOWeight=10'):
+            self.assertIn(line, slice_text)
+
+        guardian_text = (units / 'engine-guardian.service').read_text()
+        for line in ('CPUAffinity=3', 'CPUSchedulingPolicy=other', 'Nice=10',
+                     'IOSchedulingClass=best-effort', 'IOSchedulingPriority=7'):
+            self.assertIn(line, guardian_text)
+
+        for svc in ('enginex-stream-sync.service', 'enginex-rb-bridge.service', 'enginex-deemixd.service'):
+            txt = (units / svc).read_text()
+            for line in ('Slice=enginex-background.slice', 'CPUAffinity=3', 'Nice=19', 'IOSchedulingClass=idle'):
+                self.assertIn(line, txt, f'{svc} missing {line}')
+
+        uninst = self.tmp / 'uninstall-236.sh'
+        uninst_text = (src / 'uninstall.sh').read_text()
+        uninst_text = (uninst_text
+                       .replace('/run/', str(run_dir) + '/')
+                       .replace('/data/enginex', str(dest))
+                       .replace('/data/', str(root) + '/'))
+        uninst.write_text(uninst_text)
+        uninst_env = {k: v for k, v in env.items() if k != 'ENGINEX_CUSTOM'}
+        uninst_env.update({'ENGINEX_ALSA_OVERLAY': str(root / 'alsa'),
+                           'ENGINEX_ENGINE_DATA_DIR': str(root / 'engine-data')})
+        res = subprocess.run(['sh', str(uninst)],
+                             env=uninst_env,
+                             capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        cmds = self.host_commands.read_text()
+        self.assertIn('stop enginex-background.slice', cmds)
+        self.host_commands.write_text('')
+        self.assertFalse((units / 'enginex-background.slice').exists())
+        self.assertFalse((units / 'engine-guardian.service').exists())
+
 if __name__ == '__main__':
     unittest.main()

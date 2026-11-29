@@ -15,10 +15,17 @@ import (
 	"github.com/Cd1s/EngineX-OS/pkg/dbhealer"
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
+	"github.com/Cd1s/EngineX-OS/pkg/resourceguard"
 	"github.com/Cd1s/EngineX-OS/pkg/webui"
 )
 
-var guardianBootReport = webui.WriteBootReport
+var (
+	guardianBootReport         = webui.WriteBootReport
+	applyGuardianResourceGuard = func(cfg resourceguard.Config) error {
+		_, err := resourceguard.New(cfg).ApplyToProcess(0)
+		return err
+	}
+)
 
 type guardianResult struct {
 	dbhealer.Report
@@ -100,6 +107,8 @@ func Guardian(args []string, out, errOut io.Writer) int {
 		fmt.Fprintln(errOut, "timeout must not be negative")
 		return 2
 	}
+	// Keep mount/boot database healing on CPU3 with SCHED_BATCH / nice 10 / BE-7.
+	_ = applyGuardianResourceGuard(resourceguard.MountConfig())
 	var hardTimer *time.Timer
 	if *deadline > 0 {
 		// Vendor images need not ship a timeout executable or BusyBox applet.
