@@ -25,13 +25,18 @@ import (
 	"github.com/Cd1s/EngineX-OS/pkg/resourceguard"
 )
 
-// Main is stems-processor. Engine passes -s -hv 1.0.0 -pv <version>; none is
-// needed, and no secret is ever taken from argv.
+// applyStemsResourceGuard is how the deck's own separator is moved to the background
+// core at the lowest priority (#236). A variable so tests can see when it runs.
 var applyStemsResourceGuard = func(cfg resourceguard.Config) error {
 	_, err := resourceguard.New(cfg).ApplyToProcess(0)
 	return err
 }
 
+// lanFinder looks for a home renderer; a variable so a test can stand one in.
+var lanFinder = defaultFindLAN
+
+// Main is stems-processor. Engine passes -s -hv 1.0.0 -pv <version>; none is
+// needed, and no secret is ever taken from argv.
 func Main(args []string) int {
 	_ = args
 	client, err := stems.ResolveClient(os.Getenv)
@@ -39,16 +44,21 @@ func Main(args []string) int {
 		fmt.Fprintln(os.Stderr, "stems backend:", err)
 		return 1
 	}
-	// Pin every stems helper process off the audio cores regardless of backend.
-	if err := applyStemsResourceGuard(resourceguard.DefaultConfig()); err != nil {
-		fmt.Fprintln(os.Stderr, "stemsproc: resource guard:", err)
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	local := func(in io.Reader, out io.Writer) error {
+		// Only the deck's own separator is CPU-heavy: split it off on the deck, never at the audio's expense.
+		// The relay and LAN paths run unguarded on purpose, as in v5.3.0.5-r1. They only forward Engine's
+		// bytes (decode and resampling stay in Engine), and Engine's audio threads are real-time (SCHED_RR
+		// or FIFO), which always preempt a normal-priority task, so the proxy cannot delay them. Pinned to
+		// CPU 3 at SCHED_IDLE it only gets the time another task on CPU 3 leaves: with one normal-priority
+		// loop there, a LAN render ran at 0.24x real time against 44x unguarded (build-host replica).
+		if err := applyStemsResourceGuard(resourceguard.DefaultConfig()); err != nil {
+			fmt.Fprintln(os.Stderr, "local stems: resource guard:", err)
+		}
 		return stems.LocalRender(in, out)
 	}
-	if err = run(ctx, client, defaultFindLAN, local, os.Stdin, os.Stdout); err != nil {
+	if err = run(ctx, client, lanFinder, local, os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
