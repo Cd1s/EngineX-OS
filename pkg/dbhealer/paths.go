@@ -546,6 +546,7 @@ type ownerRowEntry struct {
 	path      string
 	litRel    string
 	dirRel    string
+	fullPath  string
 	streaming string
 	uri       string
 }
@@ -609,16 +610,10 @@ type pathOwnershipIndex struct {
 	conflictedFile map[fileIdentity]bool
 	conflictedRel  map[string]bool
 	// Whether the mount can hold links: a property of its file system, looked up once.
-	// What a row's own path names there is not kept: it is looked at afresh for every
-	// candidate (rowFileNow).
+	// What a row's own path names there is not kept: checkLinkOwnerInAnyDir looks at
+	// the live mount afresh for every candidate (#336 S18).
 	linksKnown    bool
 	linksPossible bool
-}
-
-// rowFile is what a row's own path names on the live mount.
-type rowFile struct {
-	id   fileIdentity // the file, followed through the link when the path is a symlink
-	link bool         // the path itself is a symlink
 }
 
 // mountHoldsLinks reports whether the mounted file system can hold hard links or symlinks.
@@ -630,37 +625,45 @@ func (idx *pathOwnershipIndex) mountHoldsLinks() bool {
 	return idx.linksPossible
 }
 
-// rowFileNow looks at the row's own path on the live mount, now. Nothing is remembered from
-// one candidate to the next: a path that was a regular file, or was not there, when an
-// earlier candidate was checked can be a link to this candidate's recording by now, and a
-// remembered answer gave that recording to a second track (#336 S18). The price is one
-// lstat per row for every candidate on a mount that can hold links.
-func (idx *pathOwnershipIndex) rowFileNow(other ownerRowEntry) rowFile {
-	var rf rowFile
-	info, isLink, isRegular := literalRegularOrSymlink(idx.mount, other.path)
-	switch {
-	case isLink:
-		rf.link = true
+// checkLinkOwnerInAnyDir checks whether a row in any directory owns the candidate's
+// recording on a link-capable mount: its own path is a symlink to the candidate's file,
+// or it names the very file (a hard link, whatever the link count says). Nothing is
+// remembered from one candidate to the next: a path that was a regular file, or was
+// not there, when an earlier candidate was checked can be a link to this candidate's
+// recording by now. The price is one lstat per row (plus one target stat only when the
+// row itself is a symlink) for every candidate on a mount that can hold links (#336 S18).
+func (idx *pathOwnershipIndex) checkLinkOwnerInAnyDir(
+	ctx context.Context,
+	rowID int64,
+	resolvedRel string,
+	newPath string,
+	candStat os.FileInfo,
+	candID fileIdentity,
+	other *ownerRowEntry,
+) (bool, error) {
+	if other.id == rowID || isStreamingTrack(other.streaming, other.uri) {
+		return false, nil
+	}
+	if other.path == newPath || (other.litRel != "" && other.litRel == resolvedRel) {
+		return true, nil
+	}
+	otherStat, isSym, otherExists := lstatFullMountPath(other.fullPath)
+	if isSym {
 		if other.litRel != "" {
-			if target, err := os.Stat(filepath.Join(idx.mount, filepath.FromSlash(other.litRel))); err == nil {
-				rf.id = statIdentity(target)
+			if symTarget, serr := os.Stat(filepath.Join(idx.mount, filepath.FromSlash(other.litRel))); serr == nil && symTarget.Mode().IsRegular() {
+				if symTarget.Size() == candStat.Size() && pathSameFile(symTarget, candStat) {
+					return true, nil
+				}
 			}
 		}
-	case isRegular:
-		rf.id = statIdentity(info)
+		return false, nil
 	}
-	return rf
-}
-
-// rowMayLinkTo reports whether a row in any directory can be a link to the candidate's
-// file: its own path is a symlink, or it names the very file (a hard link, whatever the
-// link count says).
-func (idx *pathOwnershipIndex) rowMayLinkTo(other ownerRowEntry, candID fileIdentity) bool {
-	if isStreamingTrack(other.streaming, other.uri) {
-		return false // not a file on this mount
+	if otherExists && candID.ok {
+		if oid := statIdentity(otherStat); oid.ok && oid == candID {
+			return idx.sameFileOrNativeAlias(ctx, other.litRel, otherStat, resolvedRel, candStat)
+		}
 	}
-	rf := idx.rowFileNow(other)
-	return rf.link || (candID.ok && rf.id.ok && rf.id == candID)
+	return false, nil
 }
 
 func newPathOwnershipIndex(q sqlQuerier, mount string, cache *mountDirCache, bridgeManaged map[int64]bool, inTx bool) *pathOwnershipIndex {
@@ -684,7 +687,7 @@ func isStreamingTrack(streaming, uri string) bool {
 	return hasFoldPrefix(strings.TrimSpace(uri), "streaming://")
 }
 
-func makeOwnerRowEntry(id int64, rawPath, streaming, uri string) ownerRowEntry {
+func makeOwnerRowEntry(mount string, id int64, rawPath, streaming, uri string) ownerRowEntry {
 	entry := ownerRowEntry{
 		id:        id,
 		path:      rawPath,
@@ -697,6 +700,9 @@ func makeOwnerRowEntry(id int64, rawPath, streaming, uri string) ownerRowEntry {
 		if entry.dirRel == "." {
 			entry.dirRel = ""
 		}
+	}
+	if fullPath, ok := literalMountFullPath(mount, rawPath); ok {
+		entry.fullPath = fullPath
 	}
 	return entry
 }
@@ -892,14 +898,14 @@ func (idx *pathOwnershipIndex) checkOtherAgainstCandidate(
 		}
 		aliasCheck = sameDir
 	}
-	if !aliasCheck && idx.mountHoldsLinks() {
-		aliasCheck = idx.rowMayLinkTo(other, statIdentity(candStat))
-	}
 	if !aliasCheck {
-		return false, nil
+		if !idx.mountHoldsLinks() {
+			return false, nil
+		}
+		return idx.checkLinkOwnerInAnyDir(ctx, row.id, resolvedRel, newPath, candStat, statIdentity(candStat), &other)
 	}
 
-	otherStat, isSym, otherExists := literalRegularOrSymlink(idx.mount, other.path)
+	otherStat, isSym, otherExists := lstatFullMountPath(other.fullPath)
 	if isSym && other.litRel != "" {
 		if symTarget, serr := os.Stat(filepath.Join(idx.mount, filepath.FromSlash(other.litRel))); serr == nil && symTarget.Mode().IsRegular() {
 			if symTarget.Size() == candStat.Size() && pathSameFile(symTarget, candStat) {
@@ -1003,7 +1009,7 @@ func (idx *pathOwnershipIndex) canClaim(
 
 	// Fast in-memory path once a complete scan has been indexed during this mount.
 	if idx.fullBuilt {
-		visited := make(map[int32]bool)
+		visited := make([]bool, len(idx.allRows))
 		checkRowIdx := func(rowIdx int32) (bool, error) {
 			if visited[rowIdx] {
 				return false, nil
@@ -1072,7 +1078,7 @@ func (idx *pathOwnershipIndex) canClaim(
 			}
 			// 3. Rows in whatever directory whose own path is, now, a symlink or names
 			// the very file: the same rule the paged scan applies row by row, and
-			// like it with a fresh look at every row for this candidate.
+			// like it with a fresh look at every unvisited row for this candidate.
 			if idx.mountHoldsLinks() {
 				for i := range idx.allRows {
 					rowIdx := int32(i)
@@ -1081,10 +1087,12 @@ func (idx *pathOwnershipIndex) canClaim(
 							return false, nil, cerr
 						}
 					}
-					if visited[rowIdx] || !idx.rowMayLinkTo(idx.allRows[i], candID) {
+					if visited[rowIdx] {
 						continue
 					}
-					conflict, cerr := checkRowIdx(rowIdx)
+					conflict, cerr := idx.checkLinkOwnerInAnyDir(
+						ctx, row.id, resolvedRel, newPath, candStat, candID, &idx.allRows[i],
+					)
 					if cerr != nil {
 						return false, nil, cerr
 					}
@@ -1226,7 +1234,7 @@ func (idx *pathOwnershipIndex) canClaim(
 				scanErr = err
 				break
 			}
-			pageEntries = append(pageEntries, makeOwnerRowEntry(id, p, s, u))
+			pageEntries = append(pageEntries, makeOwnerRowEntry(idx.mount, id, p, s, u))
 		}
 		if scanErr == nil {
 			scanErr = rows.Err()
@@ -1664,20 +1672,33 @@ func runTrackPathSweep(
 	lastQueryID := afterID
 	prevPageMaxID := afterID
 	lastSafeID = afterID
-	lastRepairAt := start
+	var activeCheckDur time.Duration
+	lastRepairSweepElapsed := time.Duration(0)
+	sweptRepairs := 0
 	batch := make([]pendingTrackPathUpdate, 0, 64)
+
+	cleanSweepElapsed := func(now time.Time) time.Duration {
+		d := now.Sub(start) - activeCheckDur
+		if d < 0 {
+			return 0
+		}
+		return d
+	}
 
 	idleCapExceeded := func() bool {
 		if !enforceIdleCap {
 			return false
 		}
 		now := time.Now()
-		if r.PathsNormalized == 0 {
-			return now.Sub(start) >= cleanPathProbeCap
+		cleanElapsed := cleanSweepElapsed(now)
+		if sweptRepairs == 0 && r.PathsNormalized == 0 {
+			return cleanElapsed >= cleanPathProbeCap
 		}
 		// Keep a fast-repair mount well under db.go's 1 s base-heal deferral
-		// threshold when only clean rows remain after a small batch of fixes.
-		return now.Sub(lastRepairAt) >= cleanPathProbeCap && now.Sub(start) >= 750*time.Millisecond
+		// threshold when only clean rows remain after a small batch of fixes,
+		// while measuring cleanPathProbeCap strictly across clean-row scanning
+		// rather than active missing-track resolution or link-walk checks (#336 S18).
+		return cleanElapsed-lastRepairSweepElapsed >= cleanPathProbeCap && now.Sub(start) >= 750*time.Millisecond
 	}
 
 	flushOnSubBudget := func() (int64, error) {
@@ -1693,7 +1714,7 @@ func runTrackPathSweep(
 		committed, uncommID, ferr := commitTrackPathBatch(outerCtx, db, outerTx, batch, r)
 		batch = batch[:0]
 		if committed > 0 {
-			lastRepairAt = time.Now()
+			lastRepairSweepElapsed = cleanSweepElapsed(time.Now())
 		}
 		if ferr != nil {
 			return lastSafeID, ferr
@@ -1719,6 +1740,7 @@ func runTrackPathSweep(
 		).Scan(&sr.id, &sr.path)
 		if err == nil && !bridgeManaged[sr.id] {
 			if _, isSym, exists := literalRegularOrSymlink(mount, sr.path); !exists && !isSym {
+				checkStart := time.Now()
 				row, ferr := loadTrackPathMeta(probeCtx, q, sr.id, sr.path)
 				if ferr != nil {
 					if outerTx == nil && isContextStop(probeCtx, ferr) {
@@ -1737,6 +1759,7 @@ func runTrackPathSweep(
 					newPath := mountRelToTrackPath(resolvedRel)
 					ownerIdx := ensureOwnerIdx()
 					allowed, prog, ferr := ownerIdx.canClaim(probeCtx, row, resolvedRel, newPath, candStat, resumeOwner)
+					activeCheckDur += time.Since(checkStart)
 					if ferr != nil {
 						if outerTx == nil && isContextStop(probeCtx, ferr) {
 							if prog == nil {
@@ -1757,10 +1780,12 @@ func runTrackPathSweep(
 							newPath: newPath,
 							newName: path.Base(newPath),
 						})
+						sweptRepairs++
+						lastRepairSweepElapsed = cleanSweepElapsed(time.Now())
 						committed, uncommID, cerr := commitTrackPathBatch(outerCtx, db, outerTx, batch, r)
 						batch = batch[:0]
 						if committed > 0 {
-							lastRepairAt = time.Now()
+							lastRepairSweepElapsed = cleanSweepElapsed(time.Now())
 						}
 						if cerr != nil {
 							return countFallback(lastSafeID), lastSafeID, nil, false, cerr
@@ -1782,6 +1807,7 @@ func runTrackPathSweep(
 					lastSafeID = sr.id
 					lastQueryID = sr.id
 				} else {
+					activeCheckDur += time.Since(checkStart)
 					resumeOwner = nil
 				}
 			} else {
@@ -1945,6 +1971,7 @@ func runTrackPathSweep(
 				continue
 			}
 
+			checkStart := time.Now()
 			row, ferr := loadTrackPathMeta(probeCtx, q, sr.id, sr.path)
 			if ferr != nil {
 				if outerTx == nil && isContextStop(probeCtx, ferr) {
@@ -1962,6 +1989,7 @@ func runTrackPathSweep(
 				return -1, lastSafeID, nil, false, ferr
 			}
 			if !ok {
+				activeCheckDur += time.Since(checkStart)
 				if len(batch) == 0 {
 					lastSafeID = sr.id
 				}
@@ -1975,6 +2003,7 @@ func runTrackPathSweep(
 				resumeOwner = nil
 			}
 			allowed, prog, ferr := ownerIdx.canClaim(probeCtx, row, resolvedRel, newPath, candStat, candResume)
+			activeCheckDur += time.Since(checkStart)
 			if ferr != nil {
 				if outerTx == nil && isContextStop(probeCtx, ferr) {
 					safe, cerr := flushOnSubBudget()
@@ -2001,11 +2030,13 @@ func runTrackPathSweep(
 				newPath: newPath,
 				newName: path.Base(newPath),
 			})
+			sweptRepairs++
+			lastRepairSweepElapsed = cleanSweepElapsed(time.Now())
 			if len(batch) == 64 || candResume != nil {
 				committed, uncommID, ferr := commitTrackPathBatch(outerCtx, db, outerTx, batch, r)
 				batch = batch[:0]
 				if committed > 0 {
-					lastRepairAt = time.Now()
+					lastRepairSweepElapsed = cleanSweepElapsed(time.Now())
 				}
 				if ferr != nil {
 					return remainingInChunkOrDB(outerCtx, q, chunk, i+1, eof && lastSafeID >= prevPageMaxID, lastSafeID, maxID), lastSafeID, nil, false, ferr
@@ -2438,32 +2469,31 @@ func resolveRowCandidate(
 	return resolvedRel, st, true, nil
 }
 
-// literalRegularOrSymlink checks the original literal path inside mount
+// literalMountFullPath resolves the syntactic literal path inside mount
 // (preserving any literal '\' characters) with the existing mount path-safety
 // checks.
-func literalRegularOrSymlink(mount, raw string) (info os.FileInfo, isSymlink bool, isRegular bool) {
+func literalMountFullPath(mount, raw string) (string, bool) {
 	if raw == "" || raw == "." {
-		return nil, false, false
+		return "", false
 	}
 	if rel, ok := fastRelativeMountPath(raw); ok {
-		full := mount + string(filepath.Separator) + rel
-		st, err := os.Lstat(full)
-		if err != nil {
-			return nil, false, false
-		}
-		if st.Mode()&fs.ModeSymlink != 0 {
-			return st, true, false
-		}
-		return st, false, st.Mode().IsRegular()
+		return mount + string(filepath.Separator) + rel, true
 	}
 
 	litRel, ok := cleanLiteralMountRel(raw)
 	if !ok {
-		return nil, false, false
+		return "", false
 	}
 	full := filepath.Join(mount, filepath.FromSlash(litRel))
 	rel, err := filepath.Rel(mount, full)
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	return full, true
+}
+
+func lstatFullMountPath(full string) (info os.FileInfo, isSymlink bool, isRegular bool) {
+	if full == "" {
 		return nil, false, false
 	}
 	st, err := os.Lstat(full)
@@ -2474,6 +2504,17 @@ func literalRegularOrSymlink(mount, raw string) (info os.FileInfo, isSymlink boo
 		return st, true, false
 	}
 	return st, false, st.Mode().IsRegular()
+}
+
+// literalRegularOrSymlink checks the original literal path inside mount
+// (preserving any literal '\' characters) with the existing mount path-safety
+// checks.
+func literalRegularOrSymlink(mount, raw string) (info os.FileInfo, isSymlink bool, isRegular bool) {
+	full, ok := literalMountFullPath(mount, raw)
+	if !ok {
+		return nil, false, false
+	}
+	return lstatFullMountPath(full)
 }
 
 // fastRelativeMountPath returns the mount-relative path for standard clean
