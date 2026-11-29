@@ -18,11 +18,11 @@
     "count": 3,
     "why": "its three ShadowHeadSyncLeadTest tests must restore bp.ROOT (23722ff6); without that a split run differs from the serial one"
    },
-   "evidence": "2026-11-27, Oracle-Bogota-arm, enginex-run sandbox, tree 7a4fa0d9 + 23722ff6 (bp.ROOT restored): one process 405 pass in 495 s, 4 processes 405 pass in 166 s; results.py --same: SAME, sha256 5472152049240a20 and 5472152049240a20"
+   "evidence": "2026-11-27, an ARM build host, enginex-run sandbox, tree 7a4fa0d9 + 23722ff6 (bp.ROOT restored): one process 405 pass in 495 s, 4 processes 405 pass in 166 s; results.py --same: SAME, sha256 5472152049240a20 and 5472152049240a20"
   }
  },
  "c": {
   "processes": 4,
-  "evidence": "2026-11-27, Oracle-Bogota-arm, enginex-run sandbox, tree 7a4fa0d9: the 25 variants of the 18 C tests crun builds (the others run through the test that builds them), one at a time 25 pass in 235 s, 4 at a time 25 pass in 98 s; results.py --same: SAME, sha256 d01b49c66ae84558 and d01b49c66ae84558"
+  "evidence": "2026-11-27, an ARM build host, enginex-run sandbox, tree 7a4fa0d9: the 25 variants of the 18 C tests crun builds (the others run through the test that builds them), one at a time 25 pass in 235 s, 4 at a time 25 pass in 98 s; results.py --same: SAME, sha256 d01b49c66ae84558 and d01b49c66ae84558"
  }
 }
