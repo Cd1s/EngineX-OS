@@ -239,7 +239,13 @@ func (g *tidalGateway) readAuthState() (tidalAuth, authLoadState) {
 	st, err := os.Stat(p)
 	if errors.Is(err, os.ErrNotExist) {
 		// A crash between the two steps of a store change leaves the login beside the path.
-		g.recoverRetiredAuthLocked()
+		if rerr := g.recoverRetiredAuthLocked(); rerr != nil {
+			// It is still there, the only copy: the store is not empty, only unreadable.
+			g.authCache = tidalAuth{}
+			g.authInfo = nil
+			g.authLoaded = false
+			return tidalAuth{}, authStoreError
+		}
 		st, err = os.Stat(p)
 	}
 	if err != nil {
@@ -320,16 +326,28 @@ func (g *tidalGateway) clearRealAuth() error {
 
 // clearAuthWithoutRefreshGrant removes the stored login when the generation that is there
 // now holds no real refresh grant, so nothing can renew it. The check is made on the
-// generation that is removed, not on one read earlier.
-func (g *tidalGateway) clearAuthWithoutRefreshGrant() {
+// generation that is removed, not on one read earlier. It reports true when no login is
+// stored afterwards, so the caller's "not logged in" stands. It reports false when the
+// store holds another login by now (one that arrived before or while this removed the
+// partial one), cannot be read, or could not be changed: a 401 then would log Engine out
+// of a login that may work, so the caller answers 503.
+func (g *tidalGateway) clearAuthWithoutRefreshGrant() bool {
 	g.authMu.Lock()
 	defer g.authMu.Unlock()
 	gen := g.openAuthGenerationLocked()
 	defer gen.close()
-	if gen.state != authStoreLoaded || !isSyntheticTidalToken(gen.auth.RefreshToken) {
-		return
+	if gen.state == authStoreMissing {
+		return true
 	}
-	_, _ = g.removeAuthGenerationLocked(gen)
+	if gen.state != authStoreLoaded || !isSyntheticTidalToken(gen.auth.RefreshToken) {
+		return false
+	}
+	removed, err := g.removeAuthGenerationLocked(gen)
+	if err != nil || !removed {
+		return false
+	}
+	_, err = os.Lstat(g.authPath())
+	return errors.Is(err, os.ErrNotExist)
 }
 
 // removeAuthGenerationLocked removes gen, and the in-flight marker with it. It reports
@@ -683,8 +701,10 @@ func (g *tidalGateway) prepareRealAuth(w http.ResponseWriter, r *http.Request, c
 				return false
 			}
 			if isSyntheticTidalToken(a.RefreshToken) {
-				if state == authStoreLoaded {
-					g.clearAuthWithoutRefreshGrant()
+				if state == authStoreLoaded && !g.clearAuthWithoutRefreshGrant() {
+					// Another login is stored by now: not a logout.
+					tidalTemporarilyUnavailable(w)
+					return false
 				}
 				tidalNotLoggedIn(w)
 				return false
@@ -820,8 +840,8 @@ func (g *tidalGateway) refreshRealAuth(ctx context.Context, failedAccessToken st
 		return a, nil // another request already rotated the failed credentials
 	}
 	if isSyntheticTidalToken(a.RefreshToken) {
-		if state == authStoreLoaded {
-			g.clearAuthWithoutRefreshGrant()
+		if state == authStoreLoaded && !g.clearAuthWithoutRefreshGrant() {
+			return tidalAuth{}, fmt.Errorf("the TIDAL login without a refresh grant is not the one stored now: %w", errTidalTransient)
 		}
 		return tidalAuth{}, fmt.Errorf("no TIDAL refresh token: %w", errTidalAuthInvalid)
 	}
@@ -975,8 +995,18 @@ func (g *tidalGateway) streamingTidalAccount() map[string]json.RawMessage {
 }
 
 func (g *tidalGateway) seedFromStreamingAccounts() {
-	// Only seed a missing store; existing credentials are authoritative.
-	if _, err := os.Lstat(g.authPath()); !errors.Is(err, os.ErrNotExist) {
+	// Only seed a missing store; existing credentials are authoritative. A login that an
+	// interrupted store change left beside the path is put back first: it is the stored
+	// one, newer than Engine's account (#336 S10).
+	p := g.authPath()
+	if p == "" {
+		return
+	}
+	g.authMu.Lock()
+	recoverErr := g.recoverRetiredAuthLocked()
+	_, err := os.Lstat(p)
+	g.authMu.Unlock()
+	if recoverErr != nil || !errors.Is(err, os.ErrNotExist) {
 		return
 	}
 	account := g.streamingTidalAccount()
@@ -986,7 +1016,11 @@ func (g *tidalGateway) seedFromStreamingAccounts() {
 		return
 	}
 	if !isSyntheticTidalToken(a.AccessToken) || !isSyntheticTidalToken(a.RefreshToken) {
-		if err := g.saveRealAuth(a); err != nil {
+		g.authMu.Lock()
+		defer g.authMu.Unlock()
+		// The seed goes only into a store that is still empty when it is written.
+		err := g.updateRealAuthLocked(a, false, func(gen authGeneration) bool { return gen.state == authStoreMissing })
+		if err != nil && !errors.Is(err, errTidalGrantNotCurrent) {
 			// Do not include account contents or tokens in diagnostics.
 			log.Print("stream-sync: could not seed TIDAL login from Engine account")
 		}

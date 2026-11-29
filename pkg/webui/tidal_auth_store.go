@@ -36,6 +36,9 @@ func authStoreStep(step string) {
 	}
 }
 
+// linkAuthFile is os.Link; a test replaces it to make one link fail with an I/O error.
+var linkAuthFile = os.Link
+
 // authGeneration is one generation of the credential file: the file the gateway opened
 // and what it read from it. The descriptor stays open until the decision made on it is
 // applied, so a later file that reuses the inode number cannot be taken for it.
@@ -53,21 +56,34 @@ func (gen *authGeneration) close() {
 }
 
 // recoverRetiredAuthLocked finishes a store change that a crash interrupted between the
-// take and the put. Caller holds authMu.
-func (g *tidalGateway) recoverRetiredAuthLocked() {
+// take and the put. It returns an error when the taken file is still beside the path:
+// the store then holds a login that cannot be read yet. Caller holds authMu.
+func (g *tidalGateway) recoverRetiredAuthLocked() error {
 	p := g.authPath()
 	if p == "" {
-		return
+		return nil
 	}
 	retired := filepath.Join(filepath.Dir(p), tidalAuthRetiredName)
 	if _, err := os.Lstat(retired); err != nil {
-		return
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
 	}
-	// link never replaces: a login at the path is newer and stays.
-	_ = os.Link(retired, p)
-	if err := os.Remove(retired); err == nil {
-		_ = syncDir(filepath.Dir(p))
+	return putBackAuth(retired, p)
+}
+
+// putBackAuth returns the file taken to retired to the path p. link never replaces: a
+// login already at the path is newer and stays, and the taken one is superseded. The
+// taken file is removed only then or once it is at the path; on any other link error it
+// may be the only copy of a login, so it stays where it is and the error is returned.
+func putBackAuth(retired, p string) error {
+	if err := linkAuthFile(retired, p); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
 	}
+	_ = os.Remove(retired)
+	_ = syncDir(filepath.Dir(p))
+	return nil
 }
 
 // openAuthGenerationLocked opens the generation that is at the path now. Caller holds
@@ -77,7 +93,9 @@ func (g *tidalGateway) openAuthGenerationLocked() authGeneration {
 	if p == "" {
 		return authGeneration{state: authStoreMissing}
 	}
-	g.recoverRetiredAuthLocked()
+	if err := g.recoverRetiredAuthLocked(); err != nil {
+		return authGeneration{state: authStoreError}
+	}
 	f, err := os.Open(p)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -156,7 +174,7 @@ func (g *tidalGateway) swapAuthGenerationLocked(gen authGeneration, next []byte)
 			st, _ := os.Stat(p)
 			return true, st, nil
 		}
-		if err := os.Link(tmpName, p); err != nil {
+		if err := linkAuthFile(tmpName, p); err != nil {
 			if errors.Is(err, os.ErrExist) {
 				return false, nil, nil
 			}
@@ -191,21 +209,17 @@ func (g *tidalGateway) swapAuthGenerationLocked(gen authGeneration, next []byte)
 		return false, nil, err
 	}
 	authStoreStep("taken")
-	// putBack returns the taken file to the path unless a newer one is there.
-	putBack := func() {
-		_ = os.Link(retired, p)
-		_ = os.Remove(retired)
-		_ = syncDir(dir)
-	}
 	taken, statErr := os.Lstat(retired)
 	if statErr != nil || !os.SameFile(taken, gen.info) {
 		// Not the generation that was read: a login installed after it was opened.
-		putBack()
+		if err := putBackAuth(retired, p); err != nil {
+			return false, nil, err // it waits beside the path; the next read puts it back
+		}
 		return false, nil, nil
 	}
 	if next == nil {
 		if err := os.Remove(retired); err != nil {
-			putBack()
+			_ = putBackAuth(retired, p)
 			return false, nil, err
 		}
 		_ = syncDir(dir)
@@ -213,7 +227,7 @@ func (g *tidalGateway) swapAuthGenerationLocked(gen authGeneration, next []byte)
 	}
 	ok, st, err := put()
 	if err != nil {
-		putBack()
+		_ = putBackAuth(retired, p)
 		return false, nil, err
 	}
 	// Whether next was stored or a newer login got there first, gen is superseded.
