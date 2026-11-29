@@ -37,7 +37,7 @@ func browseRows(t *testing.T, dbDir string) (resolved bool, art map[string]strin
 
 // Round 3 (review Finding 4): the hook opens a cover's table path exactly, one open, so the mount writes
 // each as it is on the stick: the hidden or lowercase export folder, another case, NFD names. A cover
-// whose picture is not on the stick gets no row. A table outside a stick's Database2 keeps the export's
+// whose folder is not on the stick keeps the export's path (the hook finds nothing there either). A table outside a stick's Database2 keeps the export's
 // own paths and no R row (a table from an older build reads the same way). Each folder's names are checked
 // once, so a picture missing from a folder that is there keeps its row: the hook finds no file and Engine
 // shows the placeholder, as it does for a stock library without the file.
@@ -67,15 +67,16 @@ func TestSaveBrowseIndexWritesEachCoverAsItIsOnTheStick(t *testing.T) {
 		DirectArtworkStem(odd):    "/.pioneer/aRTWORK/Café/C00.JPG",
 		DirectArtworkStem(plain):  "/.pioneer/aRTWORK/00001/a1.jpg",
 		DirectArtworkStem(plain2): "/.pioneer/aRTWORK/00001/a2.jpg",
+		DirectArtworkStem(gone):   gone,
 	}
 	if len(art) != len(want) {
-		t.Fatalf("cover rows %v, want %v (no row for a folder that is not there)", art, want)
+		t.Fatalf("cover rows %v, want %v", art, want)
 	}
 	for stem, p := range want {
 		if art[stem] != p {
 			t.Fatalf("cover %s: row %q, want %q", stem, art[stem], p)
 		}
-		if _, err := os.Stat(filepath.Join(mount, p)); err != nil {
+		if _, err := os.Stat(filepath.Join(mount, p)); err != nil && p != gone {
 			t.Fatalf("row %q does not open as written: %v", p, err)
 		}
 	}

@@ -167,9 +167,10 @@ func encodeBrowseIndex(s *Snapshot, onStick func(exportPath string) (string, boo
 	for _, stem := range stems {
 		p := artByStem[stem]
 		if onStick != nil {
-			var ok bool
-			if p, ok = onStick(p); !ok || !cleanBrowseField(p) {
-				continue // not on the stick: Engine gets no cover for it, as a stock library without the file
+			// A picture that is not on the stick keeps the export's path: the hook finds no file there
+			// either, and Engine shows the placeholder, as for a stock library without the file.
+			if q, ok := onStick(p); ok && cleanBrowseField(q) {
+				p = q
 			}
 		}
 		fmt.Fprintf(&b, "A\t%s\t%s\n", stem, p)
@@ -178,15 +179,18 @@ func encodeBrowseIndex(s *Snapshot, onStick func(exportPath string) (string, boo
 }
 
 // coverPaths resolves the export's cover paths to their names on the stick at mount: each folder once
-// through compat.Resolver (case, NFC/NFD, the hidden or lowercase PIONEER folder), and a file name as the
-// export writes it when a first file of its folder opens so (FAT32, exFAT and HFS+ fold ASCII case
-// themselves), else through that folder's listing. The folder holding thousands of covers is listed only
-// when a name needs it, so a stick rekordbox wrote costs a few small directory reads.
+// through compat.Resolver (case, NFC/NFD, the hidden or lowercase PIONEER folder; small folders), and a
+// file name as the export writes it where the filesystem folds ASCII case itself (FAT32, exFAT, HFS+: no
+// lookup at all), else when a first file of its folder opens so, else through that folder's listing. The
+// folder holding thousands of covers is never touched for a stick rekordbox wrote: on FAT32 the first
+// lookup in it reads the whole directory, seconds at deck speed (replica, 2026-11-29: the 2,400-track
+// insert ran into its deadline with one probe lookup there).
 type coverPaths struct {
 	ctx   context.Context
 	mount string
 	r     *compat.Resolver
 	dirs  map[string]*coverDir
+	folds bool // the filesystem compares ASCII names without case
 }
 
 type coverDir struct {
@@ -200,7 +204,21 @@ func newCoverPaths(ctx context.Context, mount string) *coverPaths {
 	if err != nil {
 		return nil
 	}
-	return &coverPaths{ctx: ctx, mount: mount, r: r, dirs: map[string]*coverDir{}}
+	return &coverPaths{ctx: ctx, mount: mount, r: r, dirs: map[string]*coverDir{}, folds: foldsASCIICase(mount)}
+}
+
+// foldsASCIICase: FAT (vfat), exFAT and HFS+ look names up without ASCII case (HFSX, which does not,
+// is not written to DJ sticks); any other filesystem is asked file by file.
+func foldsASCIICase(mount string) bool {
+	var st syscall.Statfs_t
+	if syscall.Statfs(mount, &st) != nil {
+		return false
+	}
+	switch int64(st.Type) {
+	case 0x4d44, 0x2011bab0, 0x482b: // MSDOS_SUPER_MAGIC, EXFAT_SUPER_MAGIC, HFSPLUS_SUPER_MAGIC
+		return true
+	}
+	return false
 }
 
 func (c *coverPaths) onStick(export string) (string, bool) {
@@ -220,6 +238,9 @@ func (c *coverPaths) onStick(export string) (string, bool) {
 	}
 	if d.err != nil || name == "" {
 		return "", false
+	}
+	if isASCII(name) && c.folds {
+		return "/" + pathpkg.Join(d.rel, name), true
 	}
 	if isASCII(name) {
 		if d.exact == 0 {
