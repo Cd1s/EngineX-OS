@@ -15,8 +15,9 @@ import (
 // #336 S10, the in-flight marker rule. tidal-refresh-uncertain names the refresh grants
 // whose outcome is not settled. Every path that installs, restores or removes the TIDAL
 // login follows one rule: none imports a grant the marker names into the store, restores
-// it there or sends it, and none takes a grant out of the marker unless it settled that
-// grant (TIDAL answered for it, or it never left). A device-code pairing settles all.
+// it there or sends it, and none takes a grant out of the marker unless TIDAL answered for
+// it or it never left; an answered grant whose rotation was not stored moves to the spent
+// list. A device-code pairing moves every grant still in flight there.
 // One test per path; the reviewer's restart schedule at f16f08a4 comes first.
 
 const (
@@ -211,8 +212,9 @@ func TestS10RecoveryNeverRestoresAGrantTheMarkerNames(t *testing.T) {
 	}
 }
 
-// Path 3, pairing. A device-code pairing starts a new login on Engine's side and ours, so
-// it settles every grant the marker names, and the new login works.
+// Path 3, pairing. A device-code pairing stores a whole new login; the grants still in
+// flight belonged to the old one and move to the spent list, so the marker is gone, and
+// the new login works.
 func TestS10PairingSettlesEveryGrant(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "tidal-auth.json"), []byte(ruleOld), 0600); err != nil {

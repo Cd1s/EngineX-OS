@@ -36,8 +36,12 @@ func authStoreStep(step string) {
 	}
 }
 
-// linkAuthFile is os.Link; a test replaces it to make one link fail with an I/O error.
-var linkAuthFile = os.Link
+// linkAuthFile and readAuthCopy are os.Link and os.ReadFile; a test replaces them to make
+// one call fail with an I/O error.
+var (
+	linkAuthFile = os.Link
+	readAuthCopy = os.ReadFile
+)
 
 // authGeneration is one generation of the credential file: the file the gateway opened
 // and what it read from it. The descriptor stays open until the decision made on it is
@@ -56,8 +60,11 @@ func (gen *authGeneration) close() {
 }
 
 // recoverRetiredAuthLocked finishes a store change that a crash interrupted between the
-// take and the put. It returns an error when the taken file is still beside the path:
-// the store then holds a login that cannot be read yet. Caller holds authMu.
+// take and the put. A copy is put back only when it can be read and its grant is on
+// neither never-send list. A copy that cannot be read, or whose grant cannot be checked
+// because a list cannot be read, stays beside the path and the error is returned: the store
+// then reads as unreadable and requests answer 503. A copy whose grant is never to be sent
+// again is removed. Caller holds authMu.
 func (g *tidalGateway) recoverRetiredAuthLocked() error {
 	p := g.authPath()
 	if p == "" {
@@ -70,18 +77,31 @@ func (g *tidalGateway) recoverRetiredAuthLocked() error {
 		}
 		return err
 	}
-	if b, err := os.ReadFile(retired); err == nil {
-		var a tidalAuth
-		if json.Unmarshal(b, &a) == nil && !isSyntheticTidalToken(a.RefreshToken) {
-			if named, mErr := g.markerNamesGrantLocked(a.RefreshToken); named && mErr == nil {
-				// Its grant's outcome is not settled (TIDAL may have refused or rotated
-				// it before the crash): it is never restored. The marker stays.
-				if err := os.Remove(retired); err != nil {
-					return err
-				}
-				_ = syncDir(filepath.Dir(p))
-				return nil
+	if _, err := os.Lstat(p); err == nil {
+		// A newer login is at the path: the copy is superseded.
+		_ = os.Remove(retired)
+		_ = syncDir(filepath.Dir(p))
+		return nil
+	}
+	b, err := readAuthCopy(retired)
+	if err != nil {
+		return err
+	}
+	var a tidalAuth
+	if err := json.Unmarshal(b, &a); err != nil {
+		return err
+	}
+	if !isSyntheticTidalToken(a.RefreshToken) {
+		never, err := g.neverSendLocked(a.RefreshToken)
+		if err != nil {
+			return err
+		}
+		if never {
+			if err := os.Remove(retired); err != nil {
+				return err
 			}
+			_ = syncDir(filepath.Dir(p))
+			return nil
 		}
 	}
 	return putBackAuth(retired, p)

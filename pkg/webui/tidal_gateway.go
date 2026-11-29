@@ -805,7 +805,7 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 				if isRefreshGrant {
 					refreshResponseReceived.Store(true)
 				}
-				oauthErr, saved, err := g.tokenResponse(resp, refreshTok, r.Form.Get("client_id"))
+				oauthErr, saved, err := g.tokenResponse(resp, r.Form.Get("grant_type"), refreshTok, r.Form.Get("client_id"))
 				if err != nil {
 					if isRefreshGrant {
 						// Body read error or auth persistence/removal error: keep the marker.
@@ -833,7 +833,6 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 					// pre-request marker, and returns non-logout 503.
 					if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized {
 						if oauthErr == "invalid_grant" {
-							g.clearUncertainIfGrant(refreshTok)
 							resp.StatusCode = http.StatusUnauthorized
 							resp.Status = fmt.Sprintf("%d %s", http.StatusUnauthorized, http.StatusText(http.StatusUnauthorized))
 							return nil
