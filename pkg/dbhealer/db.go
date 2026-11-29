@@ -977,10 +977,6 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 		return ierr == nil && info.Corrupt
 	}
 
-	var preStats *mainDBStats
-	var hdrSizeBefore int64
-	var hdrCounterBefore uint32
-	var lastDBUUID string
 	var lastManifestLoaded bool
 	var lastHasManifest bool
 	var lastManifest dbSnapshotManifest
@@ -989,8 +985,6 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 
 	for attempt := 0; attempt < 2; attempt++ {
 		r = Report{Mount: mount, CheckedAt: time.Now().UTC()}
-		preStats = nil
-		lastDBUUID = ""
 		lastManifestLoaded = false
 		lastHasManifest = false
 		lastManifest = dbSnapshotManifest{}
@@ -999,7 +993,6 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 			attachRestoreMeta(&r)
 			return r, hdrErr
 		}
-		hdrSizeBefore, hdrCounterBefore = hdrSize, hdrCounter
 		if !mainResOK {
 			if cerr := ctx.Err(); cerr != nil {
 				attachRestoreMeta(&r)
@@ -1115,7 +1108,6 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 			}
 			if sz, ctr, ok, herr := readSQLiteHeader(path); herr == nil && ok {
 				hdrSize, hdrCounter = sz, ctr
-				hdrSizeBefore, hdrCounterBefore = sz, ctr
 			}
 			atPath := libraryFileAt(path)
 			db, err = openContext(ctx, path, false)
@@ -1406,8 +1398,6 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 				lc.leaveOpen(fmt.Sprintf("the library's row counts cannot be read (%v)", serr))
 				return mountCheckDone, nil
 			} else {
-				cp := curStats
-				preStats = &cp
 				prev := *manifest.Current
 				if isAutoRestoreEligible(manifest, prev) && isLogicalCollapse(prev, curStats) {
 					snapPath, _, verr := verifyGeneration(ctx, mount, prev)
@@ -1560,7 +1550,6 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 				}
 			}
 			closeErr := db.Close()
-			lastDBUUID = dbUUID
 			attachRestoreMeta(&r)
 			log.Printf("dbhealer: mount %s normalized %d track paths, %d remaining", mount, r.PathsNormalized, passRes.nfdRemaining)
 			if r.DropboxLocalized > 0 || passRes.dropboxRemaining > 0 {
@@ -1778,7 +1767,6 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 			}
 		}
 		closeErr := db.Close()
-		lastDBUUID = dbUUID
 		attachRestoreMeta(&r)
 		log.Printf("dbhealer: mount %s normalized %d track paths, %d remaining", mount, r.PathsNormalized, passRes.nfdRemaining)
 		if r.DropboxLocalized > 0 || passRes.dropboxRemaining > 0 {
@@ -1800,14 +1788,9 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 	settleLibraryCheck(&r, nil, lc)
 	if !opts.DeferSnapshot && !r.BaseHealDeferred && ctx.Err() == nil {
 		maybeSaveMainSnapshotWithHint(ctx, mount, path, snapshotSaveHint{
-			knownUUID:        lastDBUUID,
-			knownStats:       preStats,
-			hdrSizeBefore:    hdrSizeBefore,
-			hdrCounterBefore: hdrCounterBefore,
-			manifestLoaded:   lastManifestLoaded,
-			hasManifest:      lastHasManifest,
-			manifest:         lastManifest,
-			file:             lc.file,
+			manifestLoaded: lastManifestLoaded,
+			hasManifest:    lastHasManifest,
+			manifest:       lastManifest,
 		}, &r)
 	}
 	return r, nil

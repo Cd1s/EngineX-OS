@@ -242,13 +242,88 @@ func readSQLiteHeaderExtended(path string) (size int64, changeCounter uint32, sc
 	return size, binary.BigEndian.Uint32(h[24:28]), binary.BigEndian.Uint32(h[40:44]), true, nil
 }
 
-func hasPendingJournal(path string) bool {
+func pendingJournalWhy(path string) string {
 	for _, suffix := range []string{"-journal", "-wal"} {
-		if st, err := os.Stat(path + suffix); err == nil && st.Size() > 0 {
-			return true
+		st, err := os.Stat(path + suffix)
+		switch {
+		case err == nil && st.Size() > 0:
+			return fmt.Sprintf("the library has a pending %s", suffix)
+		case err != nil && !errors.Is(err, os.ErrNotExist):
+			return fmt.Sprintf("the library's %s state cannot be read (%v)", suffix, err)
 		}
 	}
-	return false
+	return ""
+}
+
+func hasPendingJournal(path string) bool {
+	return pendingJournalWhy(path) != ""
+}
+
+type snapshotHeader struct {
+	size          int64
+	pageSize      int64
+	pages         int64
+	changeCounter uint32
+}
+
+type countedLibrary struct {
+	hdr   snapshotHeader
+	stats mainDBStats
+}
+
+func readSnapshotHeader(path string) (snapshotHeader, string) {
+	f, err := os.Open(path)
+	if err != nil {
+		return snapshotHeader{}, fmt.Sprintf("the library file cannot be read (%v)", err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return snapshotHeader{}, fmt.Sprintf("the library file cannot be inspected (%v)", err)
+	}
+	if !info.Mode().IsRegular() {
+		return snapshotHeader{}, "the library file is not a regular file"
+	}
+	size := info.Size()
+	if size < 100 {
+		return snapshotHeader{}, fmt.Sprintf("the library file is truncated (%d bytes)", size)
+	}
+	var h [100]byte
+	if _, err := io.ReadFull(f, h[:]); err != nil {
+		return snapshotHeader{}, fmt.Sprintf("the library header cannot be read (%v)", err)
+	}
+	if !bytes.HasPrefix(h[:], sqliteMagic) {
+		return snapshotHeader{}, "the library header is not valid SQLite"
+	}
+	rawPageSize := binary.BigEndian.Uint16(h[16:18])
+	var pageSize int64
+	if rawPageSize == 1 {
+		pageSize = 65536
+	} else {
+		pageSize = int64(rawPageSize)
+	}
+	if pageSize < 512 || pageSize > 65536 || (pageSize&(pageSize-1)) != 0 {
+		return snapshotHeader{}, fmt.Sprintf("the library has invalid SQLite page size %d", pageSize)
+	}
+	if size < pageSize || size%pageSize != 0 {
+		return snapshotHeader{}, fmt.Sprintf("the library size %d is not a multiple of page size %d", size, pageSize)
+	}
+	if h[20] != 0 {
+		return snapshotHeader{}, fmt.Sprintf("the library has non-zero page reserve %d", h[20])
+	}
+	pages := size / pageSize
+	changeCounter := binary.BigEndian.Uint32(h[24:28])
+	hdrPages := binary.BigEndian.Uint32(h[28:32])
+	versionValidFor := binary.BigEndian.Uint32(h[92:96])
+	if hdrPages != 0 && versionValidFor == changeCounter && int64(hdrPages) != pages {
+		return snapshotHeader{}, fmt.Sprintf("the library header page count %d differs from file pages %d", hdrPages, pages)
+	}
+	return snapshotHeader{
+		size:          size,
+		pageSize:      pageSize,
+		pages:         pages,
+		changeCounter: changeCounter,
+	}, ""
 }
 
 func isOperationalIOError(err error) bool {
@@ -917,50 +992,6 @@ func verifySnapshot(mount string) (string, dbSnapshotMeta, error) {
 // replaying journals. If the file has a readable non-empty Information.uuid it
 // returns (uuid, true, nil). Operational read errors and context cancellation
 // are returned as errors so recovery never overwrites a database on I/O failure.
-// readLiveStatsIfReadable reads the library's UUID and row counts from the file itself, as
-// readLiveUUIDIfReadable reads the UUID. The caller has ruled out a pending journal or WAL.
-func readLiveStatsIfReadable(ctx context.Context, path string) (mainDBStats, bool, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
-		return mainDBStats{}, false, err
-	}
-	_, _, magicOK, herr := readSQLiteHeader(path)
-	if errors.Is(herr, os.ErrNotExist) {
-		return mainDBStats{}, false, nil
-	}
-	if herr != nil {
-		return mainDBStats{}, false, herr
-	}
-	if !magicOK {
-		return mainDBStats{}, false, nil
-	}
-	db, err := openImmutableRO(ctx, path)
-	if err != nil {
-		if ctx.Err() != nil || isOperationalIOError(err) {
-			return mainDBStats{}, false, err
-		}
-		return mainDBStats{}, false, nil
-	}
-	defer db.Close()
-	st, err := readMainDBStats(ctx, db)
-	if err != nil {
-		if ctx.Err() != nil {
-			return mainDBStats{}, false, ctx.Err()
-		}
-		if isOperationalIOError(err) {
-			return mainDBStats{}, false, err
-		}
-		return mainDBStats{}, false, nil
-	}
-	st.UUID = strings.TrimSpace(st.UUID)
-	if st.UUID == "" {
-		return mainDBStats{}, false, nil
-	}
-	return st, true, nil
-}
-
 func readLiveUUIDIfReadable(ctx context.Context, path string) (string, bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -2100,7 +2131,7 @@ func PublishMountSnapshot(ctx context.Context, mount string, r *Report) {
 	}
 	defer release()
 	livePath := filepath.Join(mount, "Engine Library", "Database2", "m.db")
-	maybeSaveMainSnapshot(held, mount, livePath, nil, r)
+	maybeSaveMainSnapshot(held, mount, livePath, r)
 }
 
 func persistDeletionFence(mount string, manifest dbSnapshotManifest, uuidVal string, r *Report, stats mainDBStats, reason string) {
@@ -2159,7 +2190,7 @@ func restorableCollapseNow(ctx context.Context, mount string, manifest dbSnapsho
 		}
 		return "" // no verified snapshot to restore from: as before
 	}
-	if ref != cur {
+	if ref == nil || *ref != *cur {
 		media = sampleMissingTrackAudio(ctx, mount, snapPath, curDB)
 	}
 	switch {
@@ -2172,20 +2203,78 @@ func restorableCollapseNow(ctx context.Context, mount string, manifest dbSnapsho
 }
 
 type snapshotSaveHint struct {
-	knownUUID        string
-	knownStats       *mainDBStats
-	hdrSizeBefore    int64
-	hdrCounterBefore uint32
-	manifestLoaded   bool
-	hasManifest      bool
-	manifest         dbSnapshotManifest
-	// file is the library file the mount looked at; knownStats and the header values
-	// above are that file's. Not ok when the mount does not know.
-	file libraryFile
+	manifestLoaded bool
+	hasManifest    bool
+	manifest       dbSnapshotManifest
 }
 
-func maybeSaveMainSnapshot(ctx context.Context, mount, livePath string, knownStats *mainDBStats, r *Report) {
-	maybeSaveMainSnapshotWithHint(ctx, mount, livePath, snapshotSaveHint{knownStats: knownStats}, r)
+func maybeSaveMainSnapshot(ctx context.Context, mount, livePath string, r *Report) {
+	maybeSaveMainSnapshotWithHint(ctx, mount, livePath, snapshotSaveHint{}, r)
+}
+
+func countSnapshotLibrary(ctx context.Context, db *sql.DB) (mainDBStats, string) {
+	if err := checkSchemaVersion(ctx, db); err != nil {
+		return mainDBStats{}, fmt.Sprintf("the library schema could not be verified (%v)", err)
+	}
+	stats, err := readMainDBStats(ctx, db)
+	if err != nil {
+		return mainDBStats{}, fmt.Sprintf("the library row counts could not be read (%v)", err)
+	}
+	stats.UUID = strings.TrimSpace(stats.UUID)
+	if stats.UUID == "" {
+		return mainDBStats{}, "the library has an empty UUID"
+	}
+	return stats, ""
+}
+
+// verifyCopiedSnapshot enforces the single publication rule on the snapshot copy itself:
+// tmpDB must have no pending WAL/journal (nor may livePath), must match the counted
+// library's byte size, page geometry, zero page reserve, and change counter, and must
+// pass PRAGMA quick_check with the exact counted schema, UUID, and row counts.
+func verifyCopiedSnapshot(ctx context.Context, livePath, tmpDB string, copied int64, counted countedLibrary) string {
+	const prefix = "the library changed while its snapshot was taken"
+	if why := pendingJournalWhy(livePath); why != "" {
+		return fmt.Sprintf("%s (%s)", prefix, why)
+	}
+	if why := pendingJournalWhy(tmpDB); why != "" {
+		return fmt.Sprintf("%s (copy %s)", prefix, why)
+	}
+	if copied != counted.hdr.size {
+		return fmt.Sprintf("%s (copied %d bytes, expected %d)", prefix, copied, counted.hdr.size)
+	}
+	copyHdr, why := readSnapshotHeader(tmpDB)
+	if why != "" {
+		return fmt.Sprintf("%s (%s)", prefix, why)
+	}
+	if copyHdr != counted.hdr {
+		return fmt.Sprintf("%s (header changed from size=%d pageSize=%d pages=%d counter=%d to size=%d pageSize=%d pages=%d counter=%d)",
+			prefix,
+			counted.hdr.size, counted.hdr.pageSize, counted.hdr.pages, counted.hdr.changeCounter,
+			copyHdr.size, copyHdr.pageSize, copyHdr.pages, copyHdr.changeCounter)
+	}
+	sdb, err := OpenContext(ctx, tmpDB, true)
+	if err != nil {
+		return fmt.Sprintf("%s (copy could not be opened: %v)", prefix, err)
+	}
+	defer sdb.Close()
+	var chk string
+	if qerr := sdb.QueryRowContext(ctx, "PRAGMA quick_check").Scan(&chk); qerr != nil || chk != "ok" {
+		return fmt.Sprintf("%s (copy integrity check failed: %q %v)", prefix, chk, qerr)
+	}
+	copyStats, why := countSnapshotLibrary(ctx, sdb)
+	if why != "" {
+		return fmt.Sprintf("%s (%s)", prefix, why)
+	}
+	if copyStats.UUID != counted.stats.UUID {
+		return fmt.Sprintf("%s (library UUID %q changed to %q)", prefix, counted.stats.UUID, copyStats.UUID)
+	}
+	if copyStats != counted.stats {
+		return fmt.Sprintf("%s (%d tracks, %d playlists and %d entries were counted; the copy has %d tracks, %d playlists and %d entries)",
+			prefix,
+			counted.stats.Tracks, counted.stats.Playlists, counted.stats.PlaylistEntities,
+			copyStats.Tracks, copyStats.Playlists, copyStats.PlaylistEntities)
+	}
+	return ""
 }
 
 // beforeSnapshotStep, when a test sets it, runs as the snapshot step begins. Nil in production.
@@ -2204,26 +2293,14 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 	if dl, ok := ctx.Deadline(); ok && time.Until(dl) < snapshotMinBudget {
 		return
 	}
-	if hasPendingJournal(livePath) {
+	if why := pendingJournalWhy(livePath); why != "" {
+		deferMount(r, why)
 		return
 	}
-	curSize, changeCounter, magicOK, err := readSQLiteHeader(livePath)
-	if err != nil || !magicOK || curSize < 100 {
+	liveHdr, why := readSnapshotHeader(livePath)
+	if why != "" {
+		deferMount(r, why)
 		return
-	}
-	hdrMatchesHint := hint.hdrSizeBefore > 0 && curSize == hint.hdrSizeBefore && changeCounter == hint.hdrCounterBefore
-	knownStats := hint.knownStats
-	readHere := false // knownStats was read in this step, from the file at the path
-	if knownStats != nil && hint.hdrSizeBefore > 0 && !hdrMatchesHint {
-		knownStats = nil
-	}
-	if hint.file.ok && libraryFileAt(livePath) != hint.file {
-		// Another file is at the path than the one the mount counted (#336 S4): what
-		// the mount knows is not about this file, however alike the headers are. The
-		// rows are read from the file itself below. (On FAT a file that is no longer
-		// open can also come back under another inode number; reading the rows again
-		// is then merely unnecessary.)
-		knownStats = nil
 	}
 	curStamp, curCursor := currentMP3GridState(mount)
 	var manifest dbSnapshotManifest
@@ -2240,40 +2317,20 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 			if r != nil {
 				r.Warnings = append(r.Warnings, fmt.Sprintf("snapshot skipped: unreadable manifest: %v", merr))
 			}
+			if !errors.Is(merr, errSnapshotManifestCorrupt) {
+				deferMount(r, fmt.Sprintf("its snapshot manifest cannot be read (%v)", merr))
+			}
 			return
 		}
 	}
-	if hasManifest && manifest.Current != nil {
-		prev := *manifest.Current
-		if prev.Size == curSize &&
-			prev.ChangeCounter == changeCounter &&
-			prev.MP3GridStamp == curStamp &&
-			prev.MP3GridCursor == curCursor &&
-			snapshotGenFilePresent(mount, prev) {
-			if knownStats == nil {
-				// The header is the snapshot's. A header does not say what a library
-				// contains (#336 S4), so before the snapshot is taken for current, the
-				// row counts it recorded are compared with the live ones. Without them
-				// a replacement library that shares the header would never be
-				// snapshotted. This runs after the mount's work, when the file has
-				// just been read through.
-				st, ok, serr := readLiveStatsIfReadable(ctx, livePath)
-				if serr != nil || !ok {
-					return
-				}
-				knownStats, readHere = &st, true
-			}
-			if prev.UUID == knownStats.UUID &&
-				prev.Tracks == knownStats.Tracks &&
-				prev.Playlists == knownStats.Playlists &&
-				prev.PlaylistEntities == knownStats.PlaylistEntities {
-				return
-			}
-		}
-	}
 
-	var stats mainDBStats
-	var curDB *sql.DB
+	curDB, oerr := OpenContext(ctx, livePath, true)
+	if oerr != nil {
+		if ctx.Err() == nil {
+			deferMount(r, fmt.Sprintf("the library could not be opened for snapshot (%v)", oerr))
+		}
+		return
+	}
 	closeCurDB := func() {
 		if curDB != nil {
 			_ = curDB.Close()
@@ -2281,40 +2338,39 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 		}
 	}
 	defer closeCurDB()
-	if knownStats != nil && readHere {
-		stats = *knownStats
-	} else {
-		// A snapshot is about to be taken, or refused. It goes by the rows as they are
-		// now, read here from the file at the path: what the mount counted, it counted
-		// before its own repairs, and from the file it had open.
-		var oerr error
-		curDB, oerr = OpenContext(ctx, livePath, true)
-		if oerr != nil {
-			return
+
+	stats, why := countSnapshotLibrary(ctx, curDB)
+	if why != "" {
+		if ctx.Err() == nil {
+			deferMount(r, why)
 		}
-		var serr error
-		stats, serr = readMainDBStats(ctx, curDB)
-		if serr != nil {
-			return
-		}
-	}
-	if stats.UUID == "" {
 		return
 	}
+	counted := countedLibrary{hdr: liveHdr, stats: stats}
 
-	// Re-check exact fast-skip with stats in case header matched an older record
-	// or counts changed without stamp changes.
 	if hasManifest && manifest.Current != nil {
 		prev := *manifest.Current
-		if prev.UUID == stats.UUID &&
-			prev.Size == curSize &&
-			prev.ChangeCounter == changeCounter &&
-			prev.Tracks == stats.Tracks &&
-			prev.Playlists == stats.Playlists &&
-			prev.PlaylistEntities == stats.PlaylistEntities &&
+		if prev.UUID == counted.stats.UUID &&
+			prev.Size == counted.hdr.size &&
+			prev.ChangeCounter == counted.hdr.changeCounter &&
+			prev.Tracks == counted.stats.Tracks &&
+			prev.Playlists == counted.stats.Playlists &&
+			prev.PlaylistEntities == counted.stats.PlaylistEntities &&
 			prev.MP3GridStamp == curStamp &&
 			prev.MP3GridCursor == curCursor &&
 			snapshotGenFilePresent(mount, prev) {
+			closeCurDB()
+			if why := pendingJournalWhy(livePath); why != "" {
+				deferMount(r, why)
+				return
+			}
+			if afterHdr, why := readSnapshotHeader(livePath); why != "" {
+				deferMount(r, why)
+				return
+			} else if afterHdr != counted.hdr {
+				deferMount(r, "the library changed during snapshot check")
+				return
+			}
 			return
 		}
 	}
@@ -2329,19 +2385,12 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 	confirmedDeletion := false
 	if hasManifest {
 		var ref *dbSnapshotMeta
-		if manifest.Populated != nil && isRetentionProtectedDrop(*manifest.Populated, stats) {
+		if manifest.Populated != nil && isRetentionProtectedDrop(*manifest.Populated, counted.stats) {
 			ref = manifest.Populated
-		} else if manifest.Current != nil && isRetentionProtectedDrop(*manifest.Current, stats) {
+		} else if manifest.Current != nil && isRetentionProtectedDrop(*manifest.Current, counted.stats) {
 			ref = manifest.Current
 		}
 		if ref != nil {
-			if curDB == nil {
-				var oerr error
-				curDB, oerr = OpenContext(ctx, livePath, true)
-				if oerr != nil {
-					return
-				}
-			}
 			refPath := snapshotGenFilePath(mount, *ref)
 			media := sampleMissingTrackAudio(ctx, mount, refPath, curDB)
 			if ctx.Err() != nil {
@@ -2355,13 +2404,13 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 				// mount's check, which can restore, is the only place where
 				// recordings that were seen outweigh lookups that failed.)
 				deferMount(r, fmt.Sprintf("the library lost tracks (%d->%d tracks, %d->%d playlists) and %s, so their removal is not confirmed",
-					ref.Tracks, stats.Tracks, ref.Playlists, stats.Playlists, media.why()))
+					ref.Tracks, counted.stats.Tracks, ref.Playlists, counted.stats.Playlists, media.why()))
 				return
 			}
 			sampled, onDisk := media.sampled, media.onDisk
-			audioIntact := !media.ok || (sampled > 0 && onDisk*4 >= sampled*3) || (sampled == 0 && stats.Tracks == 0 && stats.Playlists == 0)
+			audioIntact := !media.ok || (sampled > 0 && onDisk*4 >= sampled*3) || (sampled == 0 && counted.stats.Tracks == 0 && counted.stats.Playlists == 0)
 			if audioIntact {
-				if why := restorableCollapseNow(ctx, mount, manifest, stats, ref, media, curDB); why != "" {
+				if why := restorableCollapseNow(ctx, mount, manifest, counted.stats, ref, media, curDB); why != "" {
 					// The mount's check restores such a library, so the mount did not
 					// see it like this: the library was replaced or emptied after
 					// the mount's last look (#336 S4). It is not ready.
@@ -2371,7 +2420,7 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 				if r != nil {
 					r.Warnings = append(r.Warnings, fmt.Sprintf(
 						"preserved prior m.db snapshot (%d tracks, %d playlists) instead of overwriting with emptied library (%d tracks, %d playlists)",
-						ref.Tracks, ref.Playlists, stats.Tracks, stats.Playlists,
+						ref.Tracks, ref.Playlists, counted.stats.Tracks, counted.stats.Playlists,
 					))
 				}
 				return
@@ -2379,8 +2428,8 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 			confirmedDeletion = true
 		} else {
 			for _, cand := range []*dbSnapshotMeta{manifest.Current, manifest.Populated} {
-				if cand != nil && cand.UUID == stats.UUID &&
-					(stats.Tracks < cand.Tracks || stats.Playlists < cand.Playlists || stats.PlaylistEntities < cand.PlaylistEntities) {
+				if cand != nil && cand.UUID == counted.stats.UUID &&
+					(counted.stats.Tracks < cand.Tracks || counted.stats.Playlists < cand.Playlists || counted.stats.PlaylistEntities < cand.PlaylistEntities) {
 					confirmedDeletion = true
 					break
 				}
@@ -2390,9 +2439,20 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 	closeCurDB()
 
 	free, err := statfsFreeBytesFn(mount)
-	if err == nil && free < uint64(curSize)*3+snapshotMinFreeBytes {
+	if err == nil && free < uint64(counted.hdr.size)*3+snapshotMinFreeBytes {
+		if why := pendingJournalWhy(livePath); why != "" {
+			deferMount(r, why)
+			return
+		}
+		if afterHdr, why := readSnapshotHeader(livePath); why != "" {
+			deferMount(r, why)
+			return
+		} else if afterHdr != counted.hdr {
+			deferMount(r, "the library changed while its snapshot was taken")
+			return
+		}
 		if confirmedDeletion && hasManifest {
-			persistDeletionFence(mount, manifest, stats.UUID, r, stats, "insufficient free space")
+			persistDeletionFence(mount, manifest, counted.stats.UUID, r, counted.stats, "insufficient free space")
 		}
 		return
 	}
@@ -2423,29 +2483,36 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 	tmpDB := filepath.Join(dir, "."+genFile+".tmp")
 	_ = os.Remove(tmpDB)
 	sum, copied, err := copyFileChunked(ctx, livePath, tmpDB)
-	if err != nil || copied != curSize {
+	if err != nil {
 		_ = os.Remove(tmpDB)
-		if confirmedDeletion && hasManifest {
-			persistDeletionFence(mount, manifest, stats.UUID, r, stats, "snapshot copy failed")
+		if why := pendingJournalWhy(livePath); why != "" {
+			deferMount(r, why)
+		} else if afterHdr, why := readSnapshotHeader(livePath); why != "" {
+			deferMount(r, why)
+		} else if afterHdr != counted.hdr {
+			deferMount(r, "the library changed while its snapshot was taken")
+		} else if ctx.Err() == nil {
+			deferMount(r, fmt.Sprintf("the library could not be copied while its snapshot was taken (%v)", err))
 		}
 		return
 	}
-	// The copy is published with the row counts read above, and those were read from
-	// whatever was at the path then. It must be the same library: a file renamed into
-	// place in between would be published under another library's counts (#336 S4).
-	if copyStats, ok, cerr := readLiveStatsIfReadable(ctx, tmpDB); cerr != nil || !ok || copyStats != stats {
+	// Verify on the copy itself that it matches the counted library before publishing
+	// anything or moving the deletion fence (#336 S4).
+	if why := verifyCopiedSnapshot(ctx, livePath, tmpDB, copied, counted); why != "" {
 		_ = os.Remove(tmpDB)
 		if ctx.Err() == nil {
-			deferMount(r, fmt.Sprintf("the library changed while its snapshot was taken (%d tracks, %d playlists and %d entries were counted; the copy is another library's)",
-				stats.Tracks, stats.Playlists, stats.PlaylistEntities))
+			deferMount(r, why)
+		} else if jwhy := pendingJournalWhy(livePath); jwhy != "" {
+			deferMount(r, jwhy)
+		} else if afterHdr, hwhy := readSnapshotHeader(livePath); hwhy != "" {
+			deferMount(r, hwhy)
+		} else if afterHdr != counted.hdr {
+			deferMount(r, "the library changed while its snapshot was taken")
 		}
 		return
 	}
 	if err := os.Rename(tmpDB, genPath); err != nil {
 		_ = os.Remove(tmpDB)
-		if confirmedDeletion && hasManifest {
-			persistDeletionFence(mount, manifest, stats.UUID, r, stats, "snapshot rename failed")
-		}
 		return
 	}
 	if err := syncDirFn(dir); err != nil {
@@ -2456,13 +2523,13 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 	newGen := dbSnapshotMeta{
 		Generation:       nextGen,
 		File:             genFile,
-		UUID:             stats.UUID,
-		Size:             curSize,
-		ChangeCounter:    changeCounter,
+		UUID:             counted.stats.UUID,
+		Size:             counted.hdr.size,
+		ChangeCounter:    counted.hdr.changeCounter,
 		SHA256:           sum,
-		Tracks:           stats.Tracks,
-		Playlists:        stats.Playlists,
-		PlaylistEntities: stats.PlaylistEntities,
+		Tracks:           counted.stats.Tracks,
+		Playlists:        counted.stats.Playlists,
+		PlaylistEntities: counted.stats.PlaylistEntities,
 		MP3GridStamp:     curStamp,
 		MP3GridCursor:    curCursor,
 		SavedAt:          snapshotNowFn().Format(time.RFC3339),
@@ -2472,22 +2539,22 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 		NextGen: nextGen + 1,
 		Current: &newGen,
 	}
-	if hasManifest && manifest.DeletionFenceUUID == stats.UUID && manifest.MinAutoRestoreGen > 0 {
+	if hasManifest && manifest.DeletionFenceUUID == counted.stats.UUID && manifest.MinAutoRestoreGen > 0 {
 		newManifest.MinAutoRestoreGen = manifest.MinAutoRestoreGen
-		newManifest.DeletionFenceUUID = stats.UUID
+		newManifest.DeletionFenceUUID = counted.stats.UUID
 	}
 	if confirmedDeletion {
 		if newGen.Generation > newManifest.MinAutoRestoreGen {
 			newManifest.MinAutoRestoreGen = newGen.Generation
 		}
-		newManifest.DeletionFenceUUID = stats.UUID
+		newManifest.DeletionFenceUUID = counted.stats.UUID
 	}
-	if hasManifest && manifest.Current != nil && manifest.Current.UUID == stats.UUID && manifest.Current.File != newGen.File {
+	if hasManifest && manifest.Current != nil && manifest.Current.UUID == counted.stats.UUID && manifest.Current.File != newGen.File {
 		newManifest.Previous = cloneSnapshotMeta(manifest.Current)
 	}
-	if stats.Tracks > 0 || stats.Playlists > 0 {
+	if counted.stats.Tracks > 0 || counted.stats.Playlists > 0 {
 		newManifest.Populated = cloneSnapshotMeta(&newGen)
-	} else if hasManifest && manifest.Populated != nil && manifest.Populated.UUID == stats.UUID {
+	} else if hasManifest && manifest.Populated != nil && manifest.Populated.UUID == counted.stats.UUID {
 		newManifest.Populated = cloneSnapshotMeta(manifest.Populated)
 	}
 

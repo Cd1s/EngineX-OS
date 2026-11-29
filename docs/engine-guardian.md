@@ -157,18 +157,18 @@ runs `--watch`, so the flag stays accepted.
   mount's check and repairs were the old file's. So before its last look the
   mount compares the file at the path with the one it opened (device and
   inode, which cannot pass to another file while the mount holds its own
-  open) and is deferred when they differ. The snapshot step reads the rows of
-  the file at the path itself, is deferred when it finds a collapse the check
-  would have restored, and publishes a copy only when the copy has the row
-  counts it read. A file put in place after the snapshot step is the next
-  mount's.
-  Before the
-  snapshot step takes a
-  matching header for the library it already has, it compares the row counts
-  the snapshot recorded with the live ones. A replacement that shares the
-  header and all three row counts is still taken for the library the snapshot
-  has and is snapshotted only once it is next written; it cannot be a
-  collapse, which the counts define. The
+  open) and is deferred when they differ. The snapshot step runs after the
+  connection is closed and relies on no inode numbers or mount row hints: it
+  opens and counts the file at the path itself, is deferred on any pending
+  WAL/journal, unreadable/corrupt file, unreadable manifest, or collapse the
+  check would have restored, and publishes a copy only after verifying on the
+  copy itself (`verifyCopiedSnapshot`) that neither the live path nor the copy
+  has a pending WAL/journal, that the copy matches the counted library's byte
+  size, page size and page count, zero page reserve, and file change counter,
+  and that it passes `PRAGMA quick_check` with the exact counted schema, UUID,
+  and row counts; on any mismatch or copy error it removes the temporary copy,
+  defers the mount with the reason, and never moves the deletion fence. A file
+  put in place after the snapshot step is the next mount's. The
   JSON carries `"deferred": true` and `"library_check": "<why it was not
   compared>"` for such a mount, with exit code 0 and `"healthy": true` as
   before; a ready mount has neither key. Intact
