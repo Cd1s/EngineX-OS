@@ -448,8 +448,8 @@ func (g *tidalGateway) realAuth() tidalAuth {
 }
 
 func (g *tidalGateway) hasRealAuth() bool {
-	a, state := g.loadRealAuth()
-	return state == authStoreLoaded && (!isSyntheticTidalToken(a.RefreshToken) || !isSyntheticTidalToken(a.AccessToken))
+	a := g.realAuth()
+	return !isSyntheticTidalToken(a.RefreshToken) || !isSyntheticTidalToken(a.AccessToken)
 }
 
 // clearRealAuth removes the login that is stored now: an explicit logout. It settles no
