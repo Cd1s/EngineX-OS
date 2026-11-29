@@ -682,6 +682,8 @@ func settleLibraryCheck(r *Report, err error, lc *libraryCheck) {
 // When the header still is the verified snapshot's, nothing was written and nothing is
 // read. Otherwise the current row counts are compared: a library that is by now a
 // restorable collapse of its verified snapshot is not ready. It returns why, or "".
+var beforeCollapseVerify func()
+
 func libraryCollapsedByNow(ctx context.Context, db *sql.DB, mount, path, uuid string, manifest dbSnapshotManifest) string {
 	prev := *manifest.Current
 	size, counter, _, _, err := readMainMountHeaderContext(ctx, path)
@@ -696,6 +698,9 @@ func libraryCollapsedByNow(ctx context.Context, db *sql.DB, mount, path, uuid st
 		return fmt.Sprintf("the library's row counts cannot be read at the end of the mount (%v)", err)
 	}
 	if isAutoRestoreEligible(manifest, prev) && isLogicalCollapse(prev, stats) {
+		if beforeCollapseVerify != nil {
+			beforeCollapseVerify()
+		}
 		if snapPath, _, verr := verifyGeneration(ctx, mount, prev); verr == nil && missingTracksStillOnDisk(ctx, mount, snapPath, db) {
 			return fmt.Sprintf("the library collapsed while it was mounted (%d->%d tracks, %d->0 playlists); the next mount restores it from the verified snapshot",
 				prev.Tracks, stats.Tracks, prev.Playlists)
