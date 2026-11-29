@@ -130,15 +130,28 @@ func TestPort4WriteBackPDBCuesMetadataBackupAndConvergence(t *testing.T) {
 	if len(lib.Tracks) == 0 || lib.Tracks[0].Genre != "P4 genre" || lib.Tracks[0].Comment != "P4 comment" || lib.Tracks[0].Label != "P4 label" {
 		t.Fatalf("PDB metadata: %+v", lib.Tracks)
 	}
+	// The second pass is the first one to see the backup the first pass made, so it reads the export once
+	// to check the layout of the files EngineX wrote. That read of a few kilobytes takes under a
+	// millisecond on a fast host, which the old "decrypt phase is 0 ms" check took for no read at all. Count
+	// the reads instead: at most that one, and none on the pass after it.
+	reads := libraryReadsForTest(t)
 	second, err := WriteBackCues(context.Background(), mount, WriteBackOptions{DateDir: "2026-11-25", SkipPreparingCheck: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if second.TracksRead != 0 || second.TracksChanged != 0 || second.FilesUpdated != 0 || second.PhasesMS["decrypt"] != 0 {
-		t.Fatalf("second pass was not a no-op: %+v", second)
+	if second.TracksRead != 0 || second.TracksChanged != 0 || second.FilesUpdated != 0 || reads() > 1 {
+		t.Fatalf("second pass was not a no-op: %+v, %d export reads", second, reads())
 	}
 	if _, err := os.Stat(filepath.Join(mount, ".enginex-backup", "2026-11-25")); !os.IsNotExist(err) {
 		t.Fatalf("second pass made a backup: %v", err)
+	}
+	afterSecond := reads()
+	third, err := WriteBackCues(context.Background(), mount, WriteBackOptions{DateDir: "2026-11-26", SkipPreparingCheck: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if third.TracksRead != 0 || third.TracksChanged != 0 || third.FilesUpdated != 0 || reads() != afterSecond {
+		t.Fatalf("third pass was not a no-op: %+v, %d export reads after the second pass's %d", third, reads(), afterSecond)
 	}
 }
 
@@ -152,20 +165,21 @@ func TestPort4WriteBackAnalysisOnlyChangeSkipsExportRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	session := &CueSession{}
+	reads := libraryReadsForTest(t)
 	res, err := WriteBackCues(context.Background(), mount, WriteBackOptions{SkipPreparingCheck: true, Session: session})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.TracksChecked != 5 || res.TracksRead != 1 || res.TracksChanged != 0 || res.FilesUpdated != 0 || res.PhasesMS["decrypt"] != 0 {
-		t.Fatalf("analysis-only pass: %+v", res)
+	if res.TracksChecked != 5 || res.TracksRead != 1 || res.TracksChanged != 0 || res.FilesUpdated != 0 || reads() != 0 {
+		t.Fatalf("analysis-only pass: %+v, %d export reads", res, reads())
 	}
 	second, err := WriteBackCues(context.Background(), mount, WriteBackOptions{SkipPreparingCheck: true, Session: session})
 	if err != nil || second.TracksRead != 0 {
 		t.Fatalf("noted analysis-only row was read again: %+v %v", second, err)
 	}
 	third, err := WriteBackCues(context.Background(), mount, WriteBackOptions{SkipPreparingCheck: true})
-	if err != nil || third.TracksRead != 1 || third.PhasesMS["decrypt"] != 0 {
-		t.Fatalf("a pass without the watcher session: %+v %v", third, err)
+	if err != nil || third.TracksRead != 1 || reads() != 0 {
+		t.Fatalf("a pass without the watcher session: %+v %v, %d export reads", third, err, reads())
 	}
 }
 

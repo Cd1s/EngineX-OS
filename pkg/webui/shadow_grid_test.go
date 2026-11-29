@@ -523,6 +523,13 @@ func TestShadowDisplayGridEditReusesDecodedWaveform(t *testing.T) {
 	src, _, dbPath, trackPath, _ := makeGridTestSource(t, 128, 250)
 	ctx := context.Background()
 
+	// No deck has this track loaded, so the background decode would cancel itself and drop the
+	// cache entry at once. It races the injection below, and on a loaded host it wins. Mark the
+	// worker as running so the first request leaves the entry for the test to fill in.
+	src.shadow.sourceDisplay.mu.Lock()
+	src.shadow.sourceDisplay.running = true
+	src.shadow.sourceDisplay.mu.Unlock()
+
 	a1, err := src.sourceDisplayAssetFor(ctx, trackPath, "k1-1", "g1", true)
 	if err != nil || len(a1.Beats) == 0 || math.Abs(a1.Beats[0].MS-250) > 2 {
 		t.Fatalf("initial display asset: %v %+v", err, a1)
