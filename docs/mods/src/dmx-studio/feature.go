@@ -79,6 +79,9 @@ func New(env modkit.Env) (modkit.Feature, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err = f.maestro.loadPlans(env.ModDir, env.State); err != nil {
+		f.maestro.planError = "Trackplannen konden niet worden geladen: " + err.Error()
+	}
 	f.looping = true
 	go f.loop()
 	go f.clockLoop()

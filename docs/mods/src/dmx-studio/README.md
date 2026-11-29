@@ -24,6 +24,12 @@ remote web server. State: `/data/enginex/mods-state/dmx-studio/show.json`
 (override the state parent with `ENGINEX_MOD_STATE`). Restarts always stop
 outputs and disarm smoke.
 
+## Follow a recording through loops and hot cues
+
+This branch accepts per-recording JSON files in the installed mod's `track-plans/` folder or in `/data/enginex/mods-state/dmx-studio/track-plans/`. Restart the helper after adding a file. A state-directory plan overrides a bundled plan with the same show ID. The show must contain holding cues (duration −1) and have its own UUID. Set the Lexicon track comment to include that UUID as a compact `[licht:…]` tag and export the track to the deck. Keep the existing clock gateway and track-identity UI pack from this branch on the players.
+
+Each version 1 plan contains `showId`, `durationMs`, the accepted deck `titles`, and ordered `markers` with integer `atMs` and a Maestro `cueId`. The first marker starts at zero. With Deck Follow, MCP feedback and Maestro OSC armed, the audible deck's sampled track position selects the current cue at its played pitch. Loop wrap and hot-cue jumps select the destination directly. A loop inside one cue holds its look. Cue preview, paused decks and ambiguous handovers do not trigger cues. A fresh MCP reading resolves cue IDs against the controller's ordering. Showregie shows the requested cue and its confirmation separately. Stop OSC gives the DJ manual control. Actual response time depends on deck polling, the network and Maestro transitions.
+
 ## Patch and output
 
 Outputs JSON example (internal universes are **1-based**, Art-Net wire addresses

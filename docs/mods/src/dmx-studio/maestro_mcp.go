@@ -20,18 +20,21 @@ import (
 )
 
 type catalogShow struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Cues    int    `json:"cues"`
-	Auto    bool   `json:"auto"`    // every cue has a finite duration: the show runs on after /show/play
-	Seconds int    `json:"seconds"` // sum of the cue durations when Auto
-	Laser   bool   `json:"laser"`   // a cue lights a zone whose fixture group is named like a laser
-	Energy  []int  `json:"energy"`  // 0-100 per cue, in show order
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Cues     int    `json:"cues"`
+	Auto     bool   `json:"auto"`    // every cue has a finite duration: the show runs on after /show/play
+	Seconds  int    `json:"seconds"` // sum of the cue durations when Auto
+	Laser    bool   `json:"laser"`   // a cue lights a zone whose fixture group is named like a laser
+	holdCues map[string]int
+	allHold  bool
+	Energy   []int `json:"energy"` // 0-100 per cue, in show order
 }
 
 type catalogPlaying struct {
 	ShowID string `json:"showId"`
 	Show   string `json:"show"`
+	CueID  string `json:"cueId,omitempty"`
 	Cue    string `json:"cue"`
 	Index  int    `json:"index"` // 1-based position in the show
 	Count  int    `json:"count"`
@@ -40,6 +43,7 @@ type catalogPlaying struct {
 }
 
 type maestroCatalog struct {
+	Selected  string          `json:"selected"`
 	Reachable bool            `json:"reachable"`
 	Shows     []catalogShow   `json:"shows"`
 	Playing   *catalogPlaying `json:"playing"`
@@ -200,6 +204,7 @@ func (p mcpParam) lit() bool {
 }
 
 type mcpCue struct {
+	ID       string     `json:"id"`
 	Name     string     `json:"name"`
 	Duration float64    `json:"duration"`
 	Params   []mcpParam `json:"params"`
@@ -241,11 +246,20 @@ type mcpShow struct {
 func summarize(show mcpShow, laserZones map[int]bool) catalogShow {
 	out := catalogShow{ID: show.ID, Name: show.Name, Cues: len(show.Cues), Auto: len(show.Cues) > 0, Energy: make([]int, 0, len(show.Cues))}
 	total := 0.0
-	for _, cue := range show.Cues {
+	out.holdCues = map[string]int{}
+	out.allHold = len(show.Cues) > 0
+	for i, cue := range show.Cues {
 		duration := cue.Duration
 		if duration == 0 {
 			duration = show.DefaultDuration
 		}
+		if duration != -1 || cue.ID == "" {
+			out.allHold = false
+		}
+		if _, exists := out.holdCues[cue.ID]; exists {
+			out.allHold = false
+		}
+		out.holdCues[cue.ID] = i
 		if duration <= 0 {
 			out.Auto = false
 		} else {
@@ -292,14 +306,15 @@ func playbackStatus(s string) string {
 
 // readCatalog asks Maestro for its shows and playback. Show details are cached
 // by id and refreshed when full is true.
-func readCatalog(ctx context.Context, host string, port int, cache map[string]catalogShow, full bool) (maestroCatalog, error) {
+func readCatalog(ctx context.Context, host string, port int, cache map[string]catalogShow, full bool, verify ...string) (maestroCatalog, error) {
 	c := newMCPClient(host, port)
 	defer c.close()
 	if err := c.open(ctx); err != nil {
 		return maestroCatalog{}, err
 	}
 	var list struct {
-		Show []struct {
+		Selected string `json:"selected"`
+		Show     []struct {
 			ID   string `json:"id"`
 			Name string `json:"name"`
 		} `json:"show"`
@@ -308,10 +323,10 @@ func readCatalog(ctx context.Context, host string, port int, cache map[string]ca
 		return maestroCatalog{}, err
 	}
 	var laserZones map[int]bool
-	catalog := maestroCatalog{Reachable: true, Shows: []catalogShow{}}
+	catalog := maestroCatalog{Reachable: true, Selected: list.Selected, Shows: []catalogShow{}}
 	for _, item := range list.Show {
 		known, ok := cache[item.ID]
-		if !ok || full || known.Name != item.Name {
+		if !ok || full || known.Name != item.Name || (len(verify) > 0 && item.ID == verify[0] && item.ID == list.Selected) {
 			if laserZones == nil {
 				var groups struct {
 					FixtureGroup []mcpGroup `json:"fixtureGroup"`
@@ -336,6 +351,7 @@ func readCatalog(ctx context.Context, host string, port int, cache map[string]ca
 		ShowID     string `json:"showId"`
 		PlayIndex  *int   `json:"playIndex"`
 		CurrentCue struct {
+			ID   string `json:"id"`
 			Name string `json:"name"`
 		} `json:"currentCue"`
 	}
@@ -343,7 +359,7 @@ func readCatalog(ctx context.Context, host string, port int, cache map[string]ca
 		return maestroCatalog{}, err
 	}
 	if state.Mode == "PATTERN_MODE_SHOW" && state.ShowID != "" {
-		playing := &catalogPlaying{ShowID: state.ShowID, Cue: state.CurrentCue.Name, Status: playbackStatus(state.Status)}
+		playing := &catalogPlaying{ShowID: state.ShowID, Cue: state.CurrentCue.Name, CueID: state.CurrentCue.ID, Status: playbackStatus(state.Status)}
 		if state.PlayIndex != nil && *state.PlayIndex >= 0 {
 			playing.Index = *state.PlayIndex + 1
 		}
@@ -373,6 +389,15 @@ func (m *maestro) watch(stop <-chan struct{}) {
 	for {
 		m.mu.Lock()
 		host, port := m.cfg.Host, m.cfg.MCPPort
+		targetPlan := ""
+		if m.follow.plan != nil && m.socket != nil {
+			targetPlan = m.follow.plan.ShowID
+		}
+		started := time.Now()
+		delay := 2 * time.Second
+		if targetPlan != "" && (!m.follow.load.IsZero() || (m.follow.asked.id != "" && (m.catalog.Playing == nil || m.catalog.Playing.CueID != m.follow.asked.id))) {
+			delay = 250 * time.Millisecond
+		}
 		m.mu.Unlock()
 		if where := net.JoinHostPort(host, strconv.Itoa(port)); where != target {
 			target, cache, lastFull = where, map[string]catalogShow{}, time.Time{}
@@ -381,7 +406,7 @@ func (m *maestro) watch(stop <-chan struct{}) {
 			m.setCatalog(maestroCatalog{})
 		} else {
 			full := time.Since(lastFull) > time.Minute
-			catalog, err := readCatalog(ctx, host, port, cache, full)
+			catalog, err := readCatalog(ctx, host, port, cache, full, targetPlan)
 			if ctx.Err() != nil {
 				return
 			}
@@ -390,12 +415,18 @@ func (m *maestro) watch(stop <-chan struct{}) {
 			} else if full {
 				lastFull = time.Now()
 			}
-			m.setCatalog(catalog)
+			m.mu.Lock()
+			if host == m.cfg.Host && port == m.cfg.MCPPort {
+				m.catalog = catalog
+				m.catalogAt = started
+			}
+			m.mu.Unlock()
 		}
 		select {
 		case <-stop:
 			return
-		case <-time.After(2 * time.Second):
+		case <-m.catalogWake:
+		case <-time.After(delay):
 		}
 	}
 }

@@ -83,26 +83,32 @@ func (c maestroSettings) validate() error {
 }
 
 type maestro struct {
-	mu                               sync.Mutex
-	sendMu                           sync.Mutex // serializes sends with stop/reconfigure, independent of fixture output
-	cfg                              maestroSettings
-	socket                           *net.UDPConn
-	decks                            []deckSnapshot
-	seen                             time.Time
-	source, track, fault             string
-	next, last                       maestroShow
-	bpm, beats, position             float64
-	boundary                         int
-	midi                             mixerInput
-	catalog                          maestroCatalog
-	dimMu                            sync.Mutex // serializes brightness writes to Maestro
-	dimmer                           dimmer
-	dim                              dimState
-	done                             chan struct{}
+	mu                   sync.Mutex
+	sendMu               sync.Mutex // serializes sends with stop/reconfigure, independent of fixture output
+	cfg                  maestroSettings
+	socket               *net.UDPConn
+	decks                []deckSnapshot
+	seen                 time.Time
+	source, track, fault string
+	next, last           maestroShow
+	bpm, beats, position float64
+	boundary             int
+	midi                 mixerInput
+	catalog              maestroCatalog
+	dimMu                sync.Mutex // serializes brightness writes to Maestro
+	plans                map[string]*trackPlan
+	follow               deckFollow
+	planError            string
+	catalogAt            time.Time
+	catalogWake          chan struct{}
+	dimmer               dimmer
+	dim                  dimState
+	done                 chan struct{}
 }
 
 func newMaestro(state string) (*maestro, error) {
 	m := &maestro{cfg: maestroSettings{Port: 7672, Phrase: 32, Channel: 16, PeerCC: 1, CrossCC: 5, MCPPort: 8888, LeadMS: 300, Shows: map[string]string{}}}
+	m.catalogWake = make(chan struct{}, 1)
 	m.midi.reset()
 	m.dimmer = dimmer{state: state}
 	m.dimmer.load()
@@ -132,6 +138,7 @@ func (m *maestro) stop() {
 	m.last = maestroShow{}
 }
 func (m *maestro) clearClock() {
+	m.follow = deckFollow{}
 	m.source = ""
 	m.track = ""
 	m.next = maestroShow{}
@@ -266,6 +273,19 @@ func (m *maestro) observe(decks []deckSnapshot, now time.Time) {
 		m.beats = d.Beat
 		m.boundary = 0
 	}
+	plan := m.plans[d.LightTag]
+	if m.cfg.Shows[d.LightTag] != "" || d.TrackKey == "" {
+		plan = nil
+	}
+	if plan != m.follow.plan || m.source != d.SourceID || m.track != d.TrackKey {
+		m.follow = deckFollow{plan: plan}
+	}
+	if plan != nil {
+		m.follow.cue = ""
+		if plan.matches(d.Title) && (d.At == 0 || now.UnixMilli()-d.At <= 500 && d.At <= now.UnixMilli()+100) {
+			m.follow.cue = plan.cueAt(d.PositionMS)
+		}
+	}
 	m.source = d.SourceID
 	m.track = d.TrackKey
 	m.bpm = d.effectiveBPM()
@@ -312,6 +332,20 @@ func (m *maestro) tick(now time.Time) {
 			return
 		}
 	}
+	if m.follow.plan != nil {
+		if !valid || m.socket == nil {
+			m.mu.Unlock()
+			return
+		}
+		packets := m.followPackets(now)
+		socket := m.socket
+		show := maestroShow{"/show", m.follow.plan.ShowID}
+		m.mu.Unlock()
+		if len(packets) > 0 {
+			m.sendPackets(socket, packets, show)
+		}
+		return
+	}
 	// Look ahead by the lead time: Maestro needs a moment to load and start a show.
 	ahead := beat + float64(m.cfg.LeadMS)/1000*m.bpm/60
 	idx := int(math.Floor(ahead / float64(m.cfg.Phrase)))
@@ -327,9 +361,12 @@ func (m *maestro) tick(now time.Time) {
 		return
 	}
 	m.mu.Unlock()
-	// A bounded pair of writes, never retried. UDP cannot confirm playback.
+	m.sendPackets(socket, [][]byte{oscMessage(show.address, show.target), oscMessage("/show/play")}, show)
+}
+
+func (m *maestro) sendPackets(socket *net.UDPConn, packets [][]byte, show maestroShow) {
 	var err error
-	for _, packet := range [][]byte{oscMessage(show.address, show.target), oscMessage("/show/play")} {
+	for _, packet := range packets {
 		if err = socket.SetWriteDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
 			break
 		}
@@ -391,5 +428,5 @@ func (m *maestro) status() map[string]any {
 		}
 	}
 	return map[string]any{"config": m.cfg, "armed": m.socket != nil, "decks": decks, "source": source, "bpm": m.bpm,
-		"beat": int(math.Floor(math.Mod(beat, float64(m.cfg.Phrase)))) + 1, "valid": valid, "next": next, "sent": m.last.target, "error": m.fault, "midi": m.midi.status(m.cfg), "catalog": m.catalog, "dim": m.dim}
+		"beat": int(math.Floor(math.Mod(beat, float64(m.cfg.Phrase)))) + 1, "valid": valid, "next": next, "sent": m.last.target, "error": m.fault, "midi": m.midi.status(m.cfg), "catalog": m.catalog, "deckFollow": m.followStatus(), "planError": m.planError, "dim": m.dim}
 }

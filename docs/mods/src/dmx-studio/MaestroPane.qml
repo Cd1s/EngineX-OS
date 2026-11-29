@@ -16,6 +16,8 @@ Rectangle {
     // Brightness per fixture group (scaled on Maestro's Stage) and the global level sent over OSC.
     readonly property var dim: status.dim || ({})
     readonly property var dimGroups: dim.groups || []
+    readonly property var follow: status.deckFollow || null
+    readonly property var playingDeck: decks.filter(function(d) { return d.sourceId === status.source })[0] || null
     readonly property bool linked: !!catalog.reachable
     readonly property var shows: catalog.shows || []
     readonly property var playing: linked && catalog.playing ? catalog.playing : null
@@ -312,12 +314,12 @@ Rectangle {
                                 Item { Layout.fillHeight: true; visible: !strip.visible }
                                 Label {
                                     Layout.fillWidth: true; wrapMode: Text.Wrap
-                                    visible: !!desk.status.sent
+                                    visible: !!desk.status.sent || !!desk.status.deckFollow || !!desk.status.planError
                                     readonly property bool confirmed: !!desk.playing && desk.showInfo(desk.status.sent) !== null && desk.showInfo(desk.status.sent).id === desk.playing.showId
-                                    color: confirmed ? desk.accent : desk.warn
-                                    text: confirmed ? "✓ Aanvraag bevestigd door Maestro"
+                                    color: (desk.follow ? desk.follow.confirmed : confirmed) ? desk.accent : desk.warn
+                                    text: desk.status.planError || (desk.status.deckFollow ? (desk.status.deckFollow.message || (desk.status.deckFollow.requested ? "Deckpositie · cue " + desk.status.deckFollow.index + (desk.status.deckFollow.confirmed ? " · bevestigd" : " · aangevraagd") : "Wacht op deckpositie")) : confirmed ? "✓ Aanvraag bevestigd door Maestro"
                                         : desk.playing ? "Aangevraagd: " + desk.showLabel(desk.status.sent) + ". Maestro speelt iets anders."
-                                        : "Geen terugmelding van Maestro."
+                                        : "Geen terugmelding van Maestro.")
                                 }
                             }
                         }
@@ -326,22 +328,23 @@ Rectangle {
                             ColumnLayout {
                                 id: nextCard
                                 anchors.fill: parent; anchors.margins: 16; spacing: 4
-                                Label { text: "VOLGENDE FRASEGRENS"; color: "#bbcab0" }
-                                Label { text: desk.showLabel(desk.status.next) || "Geen wissel"; color: desk.accent; font.pixelSize: 28; font.bold: true; Layout.fillWidth: true; elide: Text.ElideRight }
+                                Label { text: desk.follow ? "POSITIE OP HET DECK" : "VOLGENDE FRASEGRENS"; color: "#bbcab0" }
+                                Label { text: desk.follow ? (desk.playingDeck ? desk.clock(Math.floor(desk.playingDeck.positionMs / 1000)) : "—") : desk.showLabel(desk.status.next) || "Geen wissel"; color: desk.accent; font.pixelSize: 28; font.bold: true; Layout.fillWidth: true; elide: Text.ElideRight }
                                 Label { text: desk.status.source || "Wacht op een spelend deck"; color: "white"; Layout.fillWidth: true; elide: Text.ElideMiddle }
                                 Loader {
                                     sourceComponent: badgeRow
+                                    visible: !desk.follow
                                     onLoaded: item.items = Qt.binding(function() { return desk.badges(desk.status.next) })
                                 }
                                 Label {
                                     Layout.fillWidth: true; wrapMode: Text.Wrap; color: desk.warn
-                                    visible: !!desk.status.next && desk.routeProblem(desk.status.next) !== ""
+                                    visible: !desk.follow && !!desk.status.next && desk.routeProblem(desk.status.next) !== ""
                                     text: "Deze show staat niet op Maestro. Controleer de koppeling bij Tags & shows."
                                 }
                                 Item { Layout.fillHeight: true }
                                 // Countdown to the boundary: big number of beats, then the phrase in bars of four.
                                 RowLayout {
-                                    spacing: 10; visible: !!desk.status.valid
+                                    spacing: 10; visible: !!desk.status.valid && !desk.follow
                                     Label { text: desk.beatsLeft; color: desk.beatsLeft <= 4 ? desk.warn : "white"; font.pixelSize: 44; font.bold: true }
                                     ColumnLayout {
                                         spacing: 0
@@ -355,6 +358,7 @@ Rectangle {
                                 }
                                 Row {
                                     id: beatRow
+                                    visible: !desk.follow
                                     Layout.fillWidth: true; spacing: 8
                                     readonly property int bars: Math.max(1, Math.floor((desk.cfg.phrase || 32) / 4))
                                     readonly property real cell: Math.max(4, (nextCard.width - (bars - 1) * 8 - bars * 9) / (bars * 4))
@@ -379,7 +383,7 @@ Rectangle {
                                 }
                                 Label {
                                     color: desk.soft; font.pixelSize: 13
-                                    text: desk.status.valid ? Number(desk.status.bpm).toFixed(1) + " BPM · beat " + desk.status.beat + " / " + desk.cfg.phrase : "Wacht op deckklok"
+                                    text: desk.follow ? (desk.status.armed ? "Volgt loops en hot cues · " + Number(desk.status.bpm || 0).toFixed(1) + " BPM" : "Schakel OSC in om de track te volgen") : desk.status.valid ? Number(desk.status.bpm).toFixed(1) + " BPM · beat " + desk.status.beat + " / " + desk.cfg.phrase : "Wacht op deckklok"
                                 }
                             }
                         }
@@ -387,13 +391,13 @@ Rectangle {
                     Label {
                         Layout.fillWidth: true; elide: Text.ElideRight; color: desk.soft
                         visible: !!desk.playing && !!desk.playing.show
-                        text: "Cueknoppen op je MIDI-controller kiezen nu posities in " + (desk.playing ? desk.playing.show : "") + "."
+                        text: desk.follow ? "Stop OSC om de lichtcues op Maestro zelf te kiezen." : "Cueknoppen op je MIDI-controller kiezen nu posities in " + (desk.playing ? desk.playing.show : "") + "."
                     }
                     RowLayout {
                         spacing: 10
                         Button {
                             text: desk.status.armed ? "Stop OSC" : "Schakel OSC in"
-                            enabled: desk.available && (!!desk.cfg.host || desk.status.armed)
+                            enabled: desk.available && (!!desk.cfg.host || !!desk.status.armed)
                             palette.button: desk.status.armed ? "#5b2b2b" : desk.accent
                             palette.buttonText: desk.status.armed ? "white" : desk.ink
                             font.bold: true
