@@ -422,10 +422,7 @@ func runSharedMeta[V any](ctx context.Context, mu *sync.Mutex, flights map[pinne
 			return c.val, c.err
 		case <-ctx.Done():
 			mu.Lock()
-			c.waiters--
-			if c.waiters == 0 && c.cancel != nil {
-				c.cancel()
-			}
+			abandonMetaCall(flights, key, c)
 			mu.Unlock()
 			return zero, ctx.Err()
 		}
@@ -451,12 +448,26 @@ func runSharedMeta[V any](ctx context.Context, mu *sync.Mutex, flights map[pinne
 		return c.val, c.err
 	case <-ctx.Done():
 		mu.Lock()
-		c.waiters--
-		if c.waiters == 0 && c.cancel != nil {
-			c.cancel()
-		}
+		abandonMetaCall(flights, key, c)
 		mu.Unlock()
 		return zero, ctx.Err()
+	}
+}
+
+// abandonMetaCall drops one waiter. The last one to leave cancels the lookup and takes it out of flights at once,
+// so the next caller for the same mount starts its own lookup instead of joining one that is already cancelled and
+// receiving context.Canceled until the old goroutine unwinds. The goroutine's own cleanup only deletes a flight that
+// is still its own, so it never evicts the replacement. The caller holds mu.
+func abandonMetaCall[V any](flights map[pinnedMountKey]*metaCall[V], key pinnedMountKey, c *metaCall[V]) {
+	c.waiters--
+	if c.waiters != 0 {
+		return
+	}
+	if c.cancel != nil {
+		c.cancel()
+	}
+	if flights[key] == c {
+		delete(flights, key)
 	}
 }
 
