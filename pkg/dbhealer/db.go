@@ -670,6 +670,14 @@ func settleLibraryCheck(r *Report, err error, lc *libraryCheck) {
 	if why == "" {
 		why = "the mount ended before the comparison"
 	}
+	deferMount(r, why)
+}
+
+// deferMount records on the report that the mount is not ready, and why.
+func deferMount(r *Report, why string) {
+	if r == nil {
+		return
+	}
 	r.LibraryCheck = why
 	if !r.BaseHealDeferred {
 		r.BaseHealDeferred = true
@@ -733,12 +741,19 @@ func libraryCollapsedByNow(ctx context.Context, db *sql.DB, mount, uuid string, 
 		beforeCollapseVerify()
 	}
 	snapPath, _, verr := verifyGeneration(ctx, mount, prev)
-	if verr == nil && missingTracksStillOnDisk(ctx, mount, snapPath, db) {
-		return collapsed + "; the next mount restores it from the verified snapshot"
+	var media mediaSample
+	if verr == nil {
+		if media = sampleMissingTrackAudio(ctx, mount, snapPath, db); media.stillOnDisk() {
+			return collapsed + "; the next mount restores it from the verified snapshot"
+		}
 	}
 	if ctx.Err() != nil || (verr != nil && (isContextStop(ctx, verr) || isOperationalIOError(verr))) {
 		// Not verified is not the same as not restorable.
 		return collapsed + "; its verified snapshot could not be read in the time that was left, and the next mount tries again"
+	}
+	if verr == nil && media.undecided() {
+		// A lookup that failed is not a deletion.
+		return collapsed + "; " + media.why() + ", so their removal is not confirmed, and the next mount looks again"
 	}
 	return ""
 }
@@ -1342,7 +1357,12 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 				preStats = &cp
 				prev := *manifest.Current
 				if isAutoRestoreEligible(manifest, prev) && isLogicalCollapse(prev, curStats) {
-					if snapPath, _, verr := verifyGeneration(ctx, mount, prev); verr == nil && missingTracksStillOnDisk(ctx, mount, snapPath, db) {
+					snapPath, _, verr := verifyGeneration(ctx, mount, prev)
+					var media mediaSample
+					if verr == nil {
+						media = sampleMissingTrackAudio(ctx, mount, snapPath, db)
+					}
+					if verr == nil && media.stillOnDisk() {
 						_ = db.Close()
 						reason := fmt.Sprintf("logical collapse (%d->%d tracks, %d->0 playlists with audio files intact on disk)",
 							prev.Tracks, curStats.Tracks, prev.Playlists)
@@ -1377,6 +1397,13 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 						// verified, which is not the same as not restorable.
 						lc.leaveOpen(fmt.Sprintf("the library collapsed (%d->%d tracks, %d->0 playlists) and its verified snapshot cannot be read (%v)",
 							prev.Tracks, curStats.Tracks, prev.Playlists, verr))
+						return mountCheckDone, nil
+					} else if verr == nil && media.undecided() {
+						// Whether the lost tracks were deleted is read from their audio
+						// files. A lookup that failed is not an answer, so the collapse
+						// is neither restored nor accepted on this mount.
+						lc.leaveOpen(fmt.Sprintf("the library collapsed (%d->%d tracks, %d->0 playlists) and %s, so their removal is not confirmed",
+							prev.Tracks, curStats.Tracks, prev.Playlists, media.why()))
 						return mountCheckDone, nil
 					}
 				}

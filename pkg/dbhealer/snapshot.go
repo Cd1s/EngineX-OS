@@ -1160,31 +1160,94 @@ func checkSchemaVersionQuerier(ctx context.Context, q sqlQuerier) (major, minor,
 	return major, minor, patch, nil
 }
 
-// missingTracksRemainingRatio samples up to logicalCollapseSample local tracks
-// present in snapPath but missing from curDB, returning how many were sampled
-// and how many still exist as regular files on disk.
-func missingTracksRemainingRatio(ctx context.Context, mount, snapPath string, curDB *sql.DB) (sampled, onDisk int, ok bool) {
+// audioLookup is what looking up a track's audio file said.
+type audioLookup int
+
+const (
+	audioPresent audioLookup = iota // a regular file is there
+	audioGone                       // the file system answered: it is not there
+	audioUnknown                    // the lookup failed, which is no answer
+)
+
+// lookUpTrackAudio looks up the audio file of a track. "Not there" is only what the file
+// system answered after looking: the name does not exist (ENOENT), or a folder on the way
+// to it is not a folder (ENOTDIR). Every other error is no answer, an I/O error and a
+// refused access among them: the recording may well be there (#336 S4). That includes a
+// name the file system refuses outright (ENAMETOOLONG, EILSEQ on exFAT and ext4, where
+// FAT32 answers ENOENT): no error is trusted beyond the two that mean "looked, not found".
+func lookUpTrackAudio(full string) (audioLookup, error) {
+	st, err := statTrackAudioFn(full)
+	switch {
+	case err == nil && st.Mode().IsRegular():
+		return audioPresent, nil
+	case err == nil:
+		return audioGone, nil // something else has the name
+	case errors.Is(err, os.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
+		return audioGone, nil
+	}
+	return audioUnknown, err
+}
+
+// mediaSample is what a look at the audio files of the tracks a library lost found.
+type mediaSample struct {
+	sampled  int   // lost local tracks whose audio file was looked up
+	onDisk   int   // the file is there
+	unknown  int   // the lookup failed
+	firstErr error // the first failure
+	ok       bool  // the sample could be taken at all
+}
+
+// stillOnDisk reports that the lost tracks' recordings are still there, so the loss is
+// damage and not a deletion: at least 4 were looked up and 3 in 4 of them were found. A
+// failed lookup counts as looked up and not found here, so the threshold is only ever
+// reached by recordings that were seen.
+func (s mediaSample) stillOnDisk() bool {
+	return s.ok && s.sampled >= 4 && s.onDisk*4 >= s.sampled*3
+}
+
+// undecided reports that the sample cannot say the tracks were deleted: it could not be
+// taken, or lookups failed. A failed lookup never counts as a deletion.
+func (s mediaSample) undecided() bool {
+	return !s.ok || s.unknown > 0
+}
+
+// why says what an undecided sample lacks, without naming the user's files.
+func (s mediaSample) why() string {
+	if !s.ok || s.unknown == 0 {
+		return "the audio files of the tracks it lost could not be looked up"
+	}
+	reason := s.firstErr
+	var pathErr *os.PathError
+	if errors.As(reason, &pathErr) {
+		reason = pathErr.Err
+	}
+	return fmt.Sprintf("the audio files of %d of the %d lost tracks that were sampled could not be looked up (%v)", s.unknown, s.sampled, reason)
+}
+
+// sampleMissingTrackAudio looks up the audio files of up to logicalCollapseSample local
+// tracks that snapPath has and curDB does not.
+func sampleMissingTrackAudio(ctx context.Context, mount, snapPath string, curDB *sql.DB) mediaSample {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if ctx.Err() != nil {
-		return 0, 0, false
+		return mediaSample{}
 	}
 	sdb, err := OpenContext(ctx, snapPath, true)
 	if err != nil {
-		return 0, 0, false
+		return mediaSample{}
 	}
 	defer sdb.Close()
 
 	curPaths := make(map[string]struct{})
 	crows, err := curDB.QueryContext(ctx, `SELECT path FROM Track WHERE path IS NOT NULL AND path <> ''`)
 	if err != nil {
-		return 0, 0, false
+		return mediaSample{}
 	}
 	for crows.Next() {
 		if ctx.Err() != nil {
 			crows.Close()
-			return 0, 0, false
+			return mediaSample{}
 		}
 		var p string
 		if err := crows.Scan(&p); err == nil {
@@ -1193,19 +1256,20 @@ func missingTracksRemainingRatio(ctx context.Context, mount, snapPath string, cu
 	}
 	if err := crows.Err(); err != nil {
 		crows.Close()
-		return 0, 0, false
+		return mediaSample{}
 	}
 	crows.Close()
 
 	srows, err := sdb.QueryContext(ctx, `SELECT path FROM Track WHERE COALESCE(streamingSource,'')='' AND path IS NOT NULL AND path <> '' ORDER BY id`)
 	if err != nil {
-		return 0, 0, false
+		return mediaSample{}
 	}
 	defer srows.Close()
 
-	for srows.Next() && sampled < logicalCollapseSample {
+	var s mediaSample
+	for srows.Next() && s.sampled < logicalCollapseSample {
 		if ctx.Err() != nil {
-			return 0, 0, false
+			return mediaSample{}
 		}
 		var p string
 		if err := srows.Scan(&p); err != nil {
@@ -1218,22 +1282,22 @@ func missingTracksRemainingRatio(ctx context.Context, mount, snapPath string, cu
 		if !valid {
 			continue
 		}
-		sampled++
-		if st, err := statTrackAudioFn(full); err == nil && st.Mode().IsRegular() {
-			onDisk++
+		s.sampled++
+		switch found, lerr := lookUpTrackAudio(full); found {
+		case audioPresent:
+			s.onDisk++
+		case audioUnknown:
+			s.unknown++
+			if s.firstErr == nil {
+				s.firstErr = lerr
+			}
 		}
 	}
 	if err := srows.Err(); err != nil {
-		return 0, 0, false
+		return mediaSample{}
 	}
-	return sampled, onDisk, true
-}
-
-// missingTracksStillOnDisk returns true only when at least 4 missing local
-// tracks were sampled and >=75% of their audio files still exist on disk.
-func missingTracksStillOnDisk(ctx context.Context, mount, snapPath string, curDB *sql.DB) bool {
-	sampled, onDisk, ok := missingTracksRemainingRatio(ctx, mount, snapPath, curDB)
-	return ok && sampled >= 4 && onDisk*4 >= sampled*3
+	s.ok = true
+	return s
 }
 
 func makeQuarantineDir(mount string) (string, error) {
@@ -2229,11 +2293,12 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 				}
 			}
 			refPath := snapshotGenFilePath(mount, *ref)
-			sampled, onDisk, ok := missingTracksRemainingRatio(ctx, mount, refPath, curDB)
+			media := sampleMissingTrackAudio(ctx, mount, refPath, curDB)
 			if ctx.Err() != nil {
 				return
 			}
-			audioIntact := !ok || (sampled > 0 && onDisk*4 >= sampled*3) || (sampled == 0 && stats.Tracks == 0 && stats.Playlists == 0)
+			sampled, onDisk := media.sampled, media.onDisk
+			audioIntact := !media.ok || (sampled > 0 && onDisk*4 >= sampled*3) || (sampled == 0 && stats.Tracks == 0 && stats.Playlists == 0)
 			if audioIntact {
 				if r != nil {
 					r.Warnings = append(r.Warnings, fmt.Sprintf(
@@ -2241,6 +2306,14 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 						ref.Tracks, ref.Playlists, stats.Tracks, stats.Playlists,
 					))
 				}
+				return
+			}
+			if media.unknown > 0 {
+				// Lookups failed, so the removal is not confirmed. A library in that
+				// state is not snapshotted and nothing is fenced: the snapshot it had
+				// stays the one automatic restore uses, and the mount is not ready.
+				deferMount(r, fmt.Sprintf("the library lost tracks (%d->%d tracks, %d->%d playlists) and %s, so their removal is not confirmed",
+					ref.Tracks, stats.Tracks, ref.Playlists, stats.Playlists, media.why()))
 				return
 			}
 			confirmedDeletion = true

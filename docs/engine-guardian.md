@@ -141,7 +141,16 @@ runs `--watch`, so the flag stays accepted.
   has neither is counted. A library that is a restorable collapse of its
   verified snapshot by the end of the mount is deferred too and is not
   snapshotted, also when its snapshot could not be read in the time that was
-  left; the next mount restores it first. Before the snapshot step takes a
+  left; the next mount restores it first. Whether lost tracks were deleted is
+  read from their audio files, and a lookup has three answers: the file is
+  there, the file system looked and says it is not (`ENOENT`, `ENOTDIR`), or
+  the lookup failed. A failed lookup (an I/O error, a refused access, any
+  other error) is never counted as a deletion: recordings that were seen can
+  still restore the library (3 in 4 of those sampled), and otherwise the
+  mount is deferred, the snapshot step publishes nothing and the deletion
+  fence does not move, so automatic restore stays available. Such a mount
+  stays deferred on every insert for as long as the lookups fail. Before the
+  snapshot step takes a
   matching header for the library it already has, it compares the row counts
   the snapshot recorded with the live ones. A replacement that shares the
   header and all three row counts is still taken for the library the snapshot
