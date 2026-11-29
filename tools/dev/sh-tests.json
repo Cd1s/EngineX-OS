@@ -147,6 +147,18 @@
   "tests/test_issue311_firstboot.sh": {
    "how": "ISSUE311_RELEASE_ASSETS=<directory with the v5.3.0.5-r1 release assets> bash tests/test_issue311_firstboot.sh",
    "why": "needs the released v5.3.0.5-r1 assets"
+  },
+  "tools/az01-packer/test_search_fields_sandbox.sh": {
+   "how": "enginex-run sandbox -- bash tools/az01-packer/test_search_fields_sandbox.sh <new-private-dir> [BOARD...]",
+   "why": "Engine sandbox (#336 S23 search fields over three boots)"
+  },
+  "tools/az01-packer/test_settings_click_restart_sandbox.sh": {
+   "how": "enginex-run sandbox -- bash tools/az01-packer/test_settings_click_restart_sandbox.sh <new-private-dir> [BOARD]",
+   "why": "Engine sandbox (#336 E4 single tap across stream-sync restarts)"
+  },
+  "tools/az01-packer/test_settings_click_sandbox.sh": {
+   "how": "enginex-run sandbox -- bash tools/az01-packer/test_settings_click_sandbox.sh <new-private-dir> [BOARD ...]",
+   "why": "Engine sandbox (#336 E4 single click on each board)"
   }
  }
 }

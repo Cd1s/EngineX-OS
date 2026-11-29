@@ -142,11 +142,11 @@ def queue_counts(facts):
     return len(ex), len(sb)
 
 
-def evaluate(facts, kind, lock=False, need=()):
+def evaluate(facts, kind, lock=False, want=()):
     """(score, why-not): score is None when the host cannot run this kind.
 
     lock: None, 'sandbox' or 'exclusive' replaces the kind's own lock (a caller that runs the job one way or the other);
-    need: extra probe names (see probe_script) the host must have.
+    want: extra probe names (see probe_script) the host must have.
     """
     k = dict(KINDS[kind])
     if lock is not False:
@@ -158,7 +158,7 @@ def evaluate(facts, kind, lock=False, need=()):
     for need in k['need']:
         if not any(facts.get(n) for n in need.split('|')):
             return None, 'no ' + ' or '.join(names[n] for n in need.split('|'))
-    missing = [n for n in need if n not in facts.get('extra', ())]
+    missing = [n for n in want if n not in facts.get('extra', ())]
     if missing:
         return None, 'no ' + ', '.join(missing)
     free = facts['disk_build'][0] if facts.get('disk_build') else None

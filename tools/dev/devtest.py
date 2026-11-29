@@ -459,7 +459,7 @@ def pick_host(hosts, needs, lab, prefer_samba=False, exclusive=False):
         if 'error' in r:
             notes.append(f"{r['host']}: {r['error']} (not used)")
             continue
-        score, why = pickhost.evaluate(r, 'armhf', lock='exclusive' if exclusive else 'sandbox', need=need)
+        score, why = pickhost.evaluate(r, 'armhf', lock='exclusive' if exclusive else 'sandbox', want=need)
         if score is None:
             notes.append(f"{r['host']}: {why}")
             continue

@@ -64,8 +64,8 @@ class ParseTest(unittest.TestCase):
 class ExtraChecksTest(unittest.TestCase):
     def test_extra_tests_are_appended_and_parsed(self):
         script = pickhost.probe_script({'samba': 'command -v smbd', 'lab:x': "[ -e '/lab/x' ]"})
-        self.assertIn("if command -v smbd; then echo 'x:samba=1'; fi", script)
-        self.assertIn("echo 'x:lab:x=1'", script)
+        self.assertIn("if command -v smbd; then echo x:samba=1; fi", script)
+        self.assertIn('echo x:lab:x=1', script)
         self.assertNotIn('@EXTRA@', script)
         subprocess.run(['sh', '-n', '-c', script], check=True)
         f = pickhost.parse_probe(probe_text() + 'x:samba=1\nx:lab:x=1\n')
@@ -73,8 +73,8 @@ class ExtraChecksTest(unittest.TestCase):
 
     def test_need_and_lock_override(self):
         f = pickhost.parse_probe(probe_text() + 'x:samba=1\n')
-        self.assertIsNotNone(pickhost.evaluate(f, 'armhf', need=['samba'])[0])
-        self.assertIn('no lab:y', pickhost.evaluate(f, 'armhf', need=['samba', 'lab:y'])[1])
+        self.assertIsNotNone(pickhost.evaluate(f, 'armhf', want=['samba'])[0])
+        self.assertIn('no lab:y', pickhost.evaluate(f, 'armhf', want=['samba', 'lab:y'])[1])
         busy = pickhost.parse_probe(probe_text(locks=[SB_HOLD]))
         self.assertGreater(pickhost.evaluate(busy, 'armhf', lock='exclusive')[0], pickhost.evaluate(busy, 'armhf')[0])
 
