@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -122,4 +124,144 @@ func TestStreamOverviewGatewayScope(t *testing.T) {
 	}
 
 	_ = context.Background()
+}
+
+// fakeEngineAnalysers makes one Engine analyser whose CPU time grows while busy is set.
+func fakeEngineAnalysers(t *testing.T, grace, quiet, watch time.Duration, busy *atomic.Bool) {
+	oldGrace, oldQuiet, oldWatch, oldPIDs, oldCPU := streamOverviewGrace, streamOverviewQuiet, streamOverviewWatch, engineAnalysers, analyserCPU
+	t.Cleanup(func() {
+		streamOverviewGrace, streamOverviewQuiet, streamOverviewWatch, engineAnalysers, analyserCPU = oldGrace, oldQuiet, oldWatch, oldPIDs, oldCPU
+	})
+	streamOverviewGrace, streamOverviewQuiet, streamOverviewWatch = grace, quiet, watch
+	var ticks atomic.Int64
+	engineAnalysers = func() []int { return []int{1} }
+	analyserCPU = func([]int) int64 {
+		if busy.Load() {
+			return ticks.Add(100)
+		}
+		return ticks.Load()
+	}
+}
+
+// Real decks, 2026-11-28: the peaks decode ran in stream-sync while Engine analysed the same WebDAV track, and Engine
+// (which downloads the track from stream-sync) took 75-90 s instead of 30 s. The decode now waits for Engine.
+func TestStreamOverviewWaitsForEngineAnalysers(t *testing.T) {
+	tmp := t.TempDir()
+	var busy atomic.Bool
+	busy.Store(true)
+	fakeEngineAnalysers(t, 0, time.Second, time.Second, &busy)
+	wav := filepath.Join(tmp, "a.wav")
+	writeTestWAV(t, wav, 5)
+	fp, err := analyzer.OverviewFileFingerprint(wav)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := newStreamOverviewQueue(resourceguard.New(resourceguard.Config{Disabled: true}), filepath.Join(tmp, "ov"), &sync.WaitGroup{})
+	done := make(chan bool, 1)
+	go func() {
+		done <- q.runOne(context.Background(), streamOverviewJob{id: 1, provider: "webdav", path: wav})
+	}()
+	select {
+	case <-done:
+		t.Fatal("the peaks decode ran while Engine was analysing")
+	case <-time.After(1500 * time.Millisecond):
+	}
+	busy.Store(false)
+	select {
+	case again := <-done:
+		if again {
+			t.Fatal("decode with Engine idle asked for a retry")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the peaks decode never started after Engine went idle")
+	}
+	if _, err := os.Stat(filepath.Join(tmp, "ov", fp+".ov")); err != nil {
+		t.Fatalf("no sidecar after Engine went idle: %v", err)
+	}
+}
+
+// Engine starts analysing (another load) while the decode runs: the decode stops, writes nothing and asks for a retry.
+func TestStreamOverviewPausesWhenEngineStartsAnalysing(t *testing.T) {
+	tmp := t.TempDir()
+	var busy atomic.Bool
+	fakeEngineAnalysers(t, 0, 0, time.Millisecond, &busy)
+	wav := filepath.Join(tmp, "long.wav")
+	writeTestWAV(t, wav, 120)
+	fp, err := analyzer.OverviewFileFingerprint(wav)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sidecar := filepath.Join(tmp, "ov", fp+".ov")
+	q := newStreamOverviewQueue(resourceguard.New(resourceguard.Config{Disabled: true}), filepath.Join(tmp, "ov"), &sync.WaitGroup{})
+	job := streamOverviewJob{id: 1, provider: "webdav", path: wav}
+	busy.Store(true)
+	if again := q.runOne(context.Background(), job); !again {
+		t.Fatal("a decode that overlapped Engine's analysis ran on; want it paused for a retry")
+	}
+	if _, err := os.Stat(sidecar); !os.IsNotExist(err) {
+		t.Fatalf("a paused decode left a sidecar: %v", err)
+	}
+	busy.Store(false)
+	if again := q.runOne(context.Background(), job); again {
+		t.Fatal("decode with Engine idle asked for a retry")
+	}
+	if _, err := os.Stat(sidecar); err != nil {
+		t.Fatalf("no sidecar after the retry: %v", err)
+	}
+}
+
+// Review 2026-11-29: an analyser that Engine starts after the decode began is seen within a look, and the decode
+// pauses.
+func TestStreamOverviewSeesALateAnalyser(t *testing.T) {
+	tmp := t.TempDir()
+	var busy atomic.Bool
+	fakeEngineAnalysers(t, 0, 0, time.Millisecond, &busy)
+	var looks atomic.Int32
+	engineAnalysers = func() []int {
+		if looks.Add(1) <= 2 { // the wait's look and the watcher's first: no analyser yet
+			return nil
+		}
+		return []int{1}
+	}
+	busy.Store(true)
+	wav := filepath.Join(tmp, "long.wav")
+	writeTestWAV(t, wav, 120)
+	q := newStreamOverviewQueue(resourceguard.New(resourceguard.Config{Disabled: true}), filepath.Join(tmp, "ov"), &sync.WaitGroup{})
+	if again := q.runOne(context.Background(), streamOverviewJob{id: 1, provider: "webdav", path: wav}); !again {
+		t.Fatal("an analyser that started during the decode was not seen; want the decode paused")
+	}
+}
+
+// Review 2026-11-29: through the queue, a paused job runs again by itself once Engine is idle and writes its sidecar.
+func TestStreamOverviewQueueRetriesAPausedJob(t *testing.T) {
+	tmp := t.TempDir()
+	var busy atomic.Bool
+	busy.Store(true)
+	fakeEngineAnalysers(t, 0, 0, time.Millisecond, &busy)
+	wav := filepath.Join(tmp, "long.wav")
+	writeTestWAV(t, wav, 60)
+	fp, err := analyzer.OverviewFileFingerprint(wav)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	q := newStreamOverviewQueue(resourceguard.New(resourceguard.Config{Disabled: true}), filepath.Join(tmp, "ov"), &wg)
+	q.enqueue(streamOverviewJob{id: 1, provider: "webdav", path: wav})
+	time.Sleep(100 * time.Millisecond)
+	if _, err := os.Stat(filepath.Join(tmp, "ov", fp+".ov")); !os.IsNotExist(err) {
+		t.Fatalf("a sidecar while Engine was analysing: %v", err)
+	}
+	busy.Store(false)
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(filepath.Join(tmp, "ov", fp+".ov")); err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	q.close()
+	wg.Wait()
+	if _, err := os.Stat(filepath.Join(tmp, "ov", fp+".ov")); err != nil {
+		t.Fatalf("the paused job never ran again after Engine went idle: %v", err)
+	}
 }

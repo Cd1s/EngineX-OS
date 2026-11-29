@@ -32,6 +32,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -190,6 +191,9 @@ type deckState struct {
 	// PerfGen names the analysis /perf serves for a rekordbox Link deck. The
 	// audio copy remains reusable while a changed generation refreshes its sidecars.
 	PerfGen string `json:"perfGen,omitempty"`
+	// StreamURI is a streamed deck's streaming:// ID, sent to peers only (ownForPeer): a copy looks for the row in
+	// its own libraries when the source has none (see peerAnalysisPair).
+	StreamURI string `json:"streamUri,omitempty"`
 	// GridGen names the beat grid (bpm + beatData) of an Engine library track.
 	// Peers update their already-loaded copy's grid in-place when it changes.
 	GridGen string `json:"gridGen,omitempty"`
@@ -447,6 +451,7 @@ type shadowState struct {
 	deckPerf            [5]*shadowDeckPerf
 	perfGens            [5]perfGenAt
 	deckEncodeCount     atomic.Int64
+	streamLookups       atomic.Int64 // streamRows runs: SQLite lookups of streamed rows
 	display             shadowDisplayCache
 	sourceDisplay       shadowSourceCache
 	lines               []int // Line/Phono mixer channel inputs on all-in-one consoles
@@ -463,6 +468,17 @@ type shadowState struct {
 	consoleDecks map[int]peerDeck
 	consoleLane  map[int]int // console deck -> the lane it holds on this player
 	consoleIP    string
+
+	// The last analysis read for each streamed track (rememberStreamPerf).
+	streamPerfMu sync.Mutex
+	streamPerf   map[string]streamPerfMem
+	// Each streamed download's content fingerprint, read once per file (streamFingerprint); streamFPReads counts the reads.
+	streamFPMu    sync.Mutex
+	streamFPs     map[string]streamFP
+	streamFPReads atomic.Int64
+	// The libraries that may hold each streamed track's row, as last listed (cachedStreamLookup).
+	streamLookupMu sync.Mutex
+	streamLookup   map[string]streamLookupAt
 }
 
 func newShadowState() *shadowState {
@@ -1057,6 +1073,7 @@ func (sh *shadowState) ownForPeer(now time.Time) []deckState {
 	if len(sh.own) != 0 {
 		for _, d := range sh.own {
 			d.Path = ""
+			d.StreamURI = d.streamURI
 			d.Stale = now.Sub(sh.ownAt) >= 2*time.Second
 			if d.Playing && !d.Scratch {
 				// The QML posts only on a change and pings in between: carry the
@@ -2011,7 +2028,9 @@ func (s *Server) peerPerfGet(w http.ResponseWriter, r *http.Request) {
 	w.Write(perf)
 }
 
-const shadowStreamAnalysisWait = 25 * time.Second
+// shadowStreamAnalysisWait: how long a streamed track's missing analysis counts as "still analysing". Engine took
+// 30 to 75 s for a WebDAV MP3 on a JP07 deck (2026-11-28), more on a busy deck, so 25 s gave up on most of them.
+const shadowStreamAnalysisWait = 3 * time.Minute
 
 var errTempLibraryStale = errors.New("temp file library mapping no longer valid")
 
@@ -2060,11 +2079,12 @@ type shadowDeckPerfSig struct {
 	uri        string
 	uriSTMPath string
 	uriSTMID   shadowDBFileID
-	uriLibPath string // the selected library's m.db when it, not stm.db, holds the streamed row
-	uriLibID   shadowDBFileID
-	rbxPath    string
-	rbxID      shadowFileIdentity
-	rbxOK      bool
+	// The libraries that may hold a streamed track's row besides stm.db (see streamedRowLibraries); stat-only here.
+	uriLibPaths [streamLibMax]string
+	uriLibIDs   [streamLibMax]shadowDBFileID
+	rbxPath     string
+	rbxID       shadowFileIdentity
+	rbxOK       bool
 }
 
 // shadowDeckPerf attaches one verified DB/Pro DJ Link analysis pair (and RGB
@@ -2240,12 +2260,7 @@ func (s *Server) deckPerfSig(d deckState, libPath string, libErr error) (sig sha
 		}
 	}
 	if d.streamURI != "" {
-		sig.uri = d.streamURI
-		sig.uriSTMPath = filepath.Join(s.shadow.dataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library/Database2/stm.db")
-		sig.uriSTMID = shadowDBIdentity(sig.uriSTMPath)
-		if sig.uriLibPath = streamedRowLibrary(s.shadow.dataRoot, s.shadow.mediaRoot, d.streamURI); sig.uriLibPath != "" {
-			sig.uriLibID = shadowDBIdentity(sig.uriLibPath)
-		}
+		hasSource = s.cachedStreamLookup(&sig, d.streamURI) || hasSource
 	}
 	if d.rbxAnalysis != "" {
 		if st, serr := os.Stat(d.rbxAnalysis); serr == nil && st.Mode().IsRegular() {
@@ -2256,7 +2271,7 @@ func (s *Server) deckPerfSig(d deckState, libPath string, libErr error) (sig sha
 			err = serr
 		}
 	}
-	hasSource = sig.mdbID.ok || sig.stmID.ok || sig.uriSTMID.ok || sig.uriLibID.ok || sig.rbxOK
+	hasSource = hasSource || sig.mdbID.ok || sig.stmID.ok || sig.uriSTMID.ok || sig.rbxOK
 	return sig, hasSource, err
 }
 
@@ -2279,11 +2294,20 @@ func (s *Server) ownReadyDeckPerfPair(ctx context.Context, d deckState, sig shad
 		if sig.stmID.ok && sig.relPath != "" && tryDB(sig.stmPath, "path", sig.relPath) {
 			return
 		}
-		if sig.uriSTMID.ok && sig.uri != "" && tryDB(sig.uriSTMPath, "uri", sig.uri) {
-			return
-		}
-		if sig.uriLibID.ok && sig.uri != "" && tryDB(sig.uriLibPath, "uri", sig.uri) {
-			return
+		if sig.uri != "" {
+			// Only a row of the loaded track, told by its title: streaming IDs are per player, and a player browsing this
+			// deck's stick over Link stores its own rows there under its own IDs. With no title known, no row is served
+			// by ID, and the copy asks again (review 2026-11-29).
+			for _, title := range s.streamTitles(d) {
+				for _, r := range s.streamRows(ctx, sig, title, d.DurationMS) {
+					if tryDB(r.lib, "id", strconv.FormatInt(r.id, 10)) {
+						return
+					}
+				}
+			}
+			if s.recallStreamPerf(d, sig.uri, &dp.enc) {
+				return
+			}
 		}
 		if sig.rbxOK {
 			nat, ex, g, rerr := rbxPeerPerfPair(sig.rbxPath, d.BPM)
@@ -2296,6 +2320,7 @@ func (s *Server) ownReadyDeckPerfPair(ctx context.Context, d deckState, sig shad
 		}
 	})
 	if dp.enc.err == nil && len(dp.enc.native) > 0 && len(dp.enc.expf) > 0 {
+		s.rememberStreamPerf(d, sig.uri, &dp.enc)
 		return dp.enc.native, dp.enc.expf, dp.enc.gen, nil
 	}
 	// Do not pin a failed DB lookup across an in-place SQLite update that keeps
@@ -2453,8 +2478,12 @@ func (s *Server) perfGen(ctx context.Context, d deckState) string {
 	s.shadow.perfMu.Lock()
 	g := s.shadow.perfGens[d.Deck]
 	s.shadow.perfMu.Unlock()
+	every := perfGenEvery
+	if g.gen == "" && d.streamURI != "" && !d.loadedAt.IsZero() && time.Since(d.loadedAt) > 30*time.Second {
+		every = 5 * perfGenEvery // a streamed track still without analysis: its libraries' signatures catch a new row
+	}
 	if g.valid && g.key == d.Key && g.sig == sig && g.warmEntry == warmEntry {
-		if g.gen != "" || !hasSource || time.Since(g.at) < perfGenEvery {
+		if g.gen != "" || !hasSource || time.Since(g.at) < every {
 			if warmEntry == nil || time.Since(g.at) < perfGenEvery {
 				return g.gen
 			}
@@ -2671,37 +2700,240 @@ func (sh *shadowState) streamingDownload(ctx context.Context, uri string) stream
 // streamTrack is a streaming track's Engine download and its tags in stm.db.
 type streamTrack struct{ path, title, artist string }
 
-// streamedRowLibrary is the m.db that holds Engine's analysed row for a streamed track (TrackUri uri) outside stm.db.
-// With a USB/SD drive or the internal library selected, Engine 5.3.0 writes a streamed track's row into that library's
-// m.db (path ../../../data/downloads/TIDAL/<sha1>, no extension). Track.uri is indexed, so each check is one lookup.
-// shortcut: when several libraries hold the uri, the most recently written m.db wins (Engine writes the selected one
-// at load); read Engine's selected library instead if two decks ever disagree.
-func streamedRowLibrary(dataRoot, mediaRoot, uri string) string {
-	cands, _ := filepath.Glob(filepath.Join(mediaRoot, "*", "Engine Library", "Database2", "m.db"))
-	cands = append(cands, filepath.Join(dataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library/Database2/m.db"))
-	best, bestMod := "", time.Time{}
-	for _, c := range cands {
-		st, err := os.Stat(c)
-		if err != nil || !st.Mode().IsRegular() || (best != "" && !st.ModTime().After(bestMod)) {
-			continue
+const streamLibMax = 6
+
+// streamedRowLibraries are the m.db files that may hold Engine's row for a streamed track (TrackUri streaming://...)
+// besides stm.db. With a USB/SD drive, the internal library or the EngineX save library selected, Engine 5.3.0 writes a
+// streamed track's row into that library's m.db (path ../../../data/downloads/TIDAL/<sha1>, no extension). Paths only:
+// deckPerfSig runs on every deck post, so nothing here opens SQLite.
+func streamedRowLibraries(dataRoot, mediaRoot string) []string {
+	libs := []string{
+		filepath.Join(dataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library/Database2/m.db"),
+		filepath.Join(dataRoot, "enginex/stream-save/Engine Library/Database2/m.db"),
+	}
+	vols, _ := os.ReadDir(mediaRoot)
+	for _, v := range vols {
+		if len(libs) == streamLibMax {
+			break
 		}
-		if analysedStreamRow(c, uri) {
-			best, bestMod = c, st.ModTime()
+		if v.IsDir() {
+			libs = append(libs, filepath.Join(mediaRoot, v.Name(), "Engine Library", "Database2", "m.db"))
 		}
 	}
-	return best
+	return libs
 }
 
-func analysedStreamRow(mdb, uri string) bool {
-	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: mdb}).String()+"?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(500)")
+// streamRow is one stored, complete analysis of a streamed track.
+type streamRow struct {
+	lib      string
+	id, edit int64
+}
+
+// streamRows lists sig.uri's complete analyses in stm.db and sig.uriLibPaths, newest Engine edit first
+// (Track.lastEditTime, which Engine updates at every load), so an older row left in another library never wins and a
+// row that fails to encode leaves the next. A title, when given, must match (gateway IDs are per player). expectMS, when
+// known, must be at least half covered: the duration-0 WebDAV bug stored grids of 48 to 112 s (see
+// libraryShortAnalyzedWebDAV, which checks only flagged rows in stm.db). One indexed query per library (Track.uri).
+func (s *Server) streamRows(ctx context.Context, sig shadowDeckPerfSig, title string, expectMS float64) []streamRow {
+	s.shadow.streamLookups.Add(1)
+	libs := []string{}
+	if sig.uriSTMID.ok {
+		libs = append(libs, sig.uriSTMPath)
+	}
+	for i, id := range sig.uriLibIDs {
+		if id.ok {
+			libs = append(libs, sig.uriLibPaths[i])
+		}
+	}
+	var out []streamRow
+	for _, mdb := range libs {
+		db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: mdb}).String()+"?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(500)")
+		if err != nil {
+			continue
+		}
+		rows, err := db.QueryContext(ctx, `SELECT t.id, coalesce(t.lastEditTime, 0), coalesce(t.title, ''), p.trackData, p.beatData
+			FROM Track t JOIN PerformanceData p ON p.trackId = t.id
+			WHERE t.uri = ? AND length(p.trackData) > 4 AND length(p.overviewWaveFormData) > 4 AND length(p.beatData) > 4`, sig.uri)
+		for err == nil && rows.Next() {
+			var r streamRow
+			var rowTitle string
+			var trackData, beatData []byte
+			if rows.Scan(&r.id, &r.edit, &rowTitle, &trackData, &beatData) != nil || (title != "" && rowTitle != title) {
+				continue
+			}
+			if expectMS > 10000 {
+				trackSec, beatSec := enginedb.AnalyzedDurationSeconds(trackData, beatData)
+				if trackSec == 0 {
+					trackSec = beatSec
+				}
+				if trackSec > 0 && trackSec*1000 < expectMS*0.5 {
+					continue
+				}
+			}
+			r.lib = mdb
+			out = append(out, r)
+		}
+		if rows != nil {
+			rows.Close()
+		}
+		db.Close()
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].edit > out[j].edit })
+	return out
+}
+
+// streamTitles are the titles a streamed deck's own row can carry: the one this player's gateway gave Engine for the
+// ID (known from the first post), then the deck's own (Engine's SongName, for an ID the gateway does not hold).
+func (s *Server) streamTitles(d deckState) []string {
+	var titles []string
+	if s.tidal != nil {
+		if t := s.tidal.streamedTitle(d.streamURI); t != "" {
+			titles = append(titles, t)
+		}
+	}
+	if d.Title != "" && !slices.Contains(titles, d.Title) {
+		titles = append(titles, d.Title)
+	}
+	return titles
+}
+
+// setStreamLookup points sig at every library that may hold uri's streamed row (stat only); true if one exists.
+func setStreamLookup(sig *shadowDeckPerfSig, dataRoot, mediaRoot, uri string) bool {
+	sig.uri = uri
+	sig.uriSTMPath = filepath.Join(dataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library/Database2/stm.db")
+	sig.uriSTMID = shadowDBIdentity(sig.uriSTMPath)
+	found := sig.uriSTMID.ok
+	for i, p := range streamedRowLibraries(dataRoot, mediaRoot) {
+		sig.uriLibPaths[i], sig.uriLibIDs[i] = p, shadowDBIdentity(p)
+		found = found || sig.uriLibIDs[i].ok
+	}
+	return found
+}
+
+// peerAnalysisPair is the source's analysis of p. For a streamed track the source holds no row of, it is the row
+// the source's Engine wrote into this deck's library: a player whose selected library is this deck's drive over
+// Link stores its streamed rows there (real decks, 2026-11-28), so the source itself can never serve them.
+func (s *Server) peerAnalysisPair(ctx context.Context, perfURL string, p peerDeck) (shadowAnalysisPair, error) {
+	pair, err := fetchShadowAnalysisPair(ctx, perfURL)
+	if err == nil || p.StreamURI == "" || !(errors.Is(err, errAnalysisUnavailable) || errors.Is(err, errPerfPending)) {
+		return pair, err
+	}
+	if p.Title == "" {
+		return pair, err // gateway IDs are per player: without a title another track under the same ID could match
+	}
+	lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	var sig shadowDeckPerfSig
+	if !setStreamLookup(&sig, s.shadow.dataRoot, s.shadow.mediaRoot, p.StreamURI) {
+		return pair, err
+	}
+	for _, r := range s.streamRows(lctx, sig, p.Title, p.DurationMS) {
+		nat, ex, gen, lerr := dbPerfPairByCol(lctx, r.lib, "id", strconv.FormatInt(r.id, 10))
+		if lerr != nil {
+			continue
+		}
+		local := shadowAnalysisPair{expf: ex, native: nat, gen: gen}
+		if !shadowIsPlayerBoard() {
+			local.native, local.noFill = nil, "not a player"
+		}
+		log.Printf("stream-sync: shadow: analysis of %q from this deck's library %s (the source has none)", p.Title, r.lib)
+		return local, nil
+	}
+	return pair, err
+}
+
+// streamPerfMem is the last analysis read for one streamed track, with the size of the download it was read for.
+type streamPerfMem struct {
+	size         int64
+	fingerprint  string
+	native, expf []byte
+	gen          string
+	at           time.Time
+}
+
+const streamPerfMemMax = 16
+
+// rememberStreamPerf keeps what a streamed deck served. Engine deletes a streamed track's row once the track leaves its
+// decks, and a reload of the same track plays Engine's in-memory analysis without writing the row back, so no library
+// holds it any more (real deck, 2026-11-28: the copy of a reloaded WebDAV track waited forever).
+func (s *Server) rememberStreamPerf(d deckState, uri string, enc *shadowEncodedPair) {
+	if uri == "" {
+		return
+	}
+	st, err := os.Stat(d.Path)
+	if err != nil {
+		return
+	}
+	sh := s.shadow
+	fp, err := sh.streamFingerprint(d.Path, st)
+	if err != nil {
+		return
+	}
+	sh.streamPerfMu.Lock()
+	defer sh.streamPerfMu.Unlock()
+	if sh.streamPerf == nil {
+		sh.streamPerf = map[string]streamPerfMem{}
+	}
+	if _, ok := sh.streamPerf[uri]; !ok && len(sh.streamPerf) >= streamPerfMemMax {
+		oldest := ""
+		for k, m := range sh.streamPerf {
+			if oldest == "" || m.at.Before(sh.streamPerf[oldest].at) {
+				oldest = k
+			}
+		}
+		delete(sh.streamPerf, oldest)
+	}
+	sh.streamPerf[uri] = streamPerfMem{size: st.Size(), fingerprint: fp, native: enc.native, expf: enc.expf, gen: enc.gen, at: time.Now()}
+}
+
+// recallStreamPerf fills enc from rememberStreamPerf when the deck plays the same download again (same size and
+// content fingerprint: a file still downloading, or another file under the same id, never matches).
+// shortcut: a grid edit made after Engine dropped the row is not seen; Engine writes edits to a row it holds.
+func (s *Server) recallStreamPerf(d deckState, uri string, enc *shadowEncodedPair) bool {
+	st, err := os.Stat(d.Path)
 	if err != nil {
 		return false
 	}
-	defer db.Close()
-	var one int
-	return db.QueryRow(`SELECT 1 FROM Track t JOIN PerformanceData p ON p.trackId = t.id
-		WHERE t.uri = ? AND t.isAnalyzed = 1 AND length(p.trackData) > 4 AND length(p.overviewWaveFormData) > 4 AND length(p.beatData) > 4
-		LIMIT 1`, uri).Scan(&one) == nil
+	sh := s.shadow
+	sh.streamPerfMu.Lock()
+	m, ok := sh.streamPerf[uri]
+	sh.streamPerfMu.Unlock()
+	if !ok || m.size != st.Size() {
+		return false
+	}
+	if fp, err := sh.streamFingerprint(d.Path, st); err != nil || fp != m.fingerprint {
+		return false
+	}
+	enc.native, enc.expf, enc.gen, enc.err = m.native, m.expf, m.gen, nil
+	return true
+}
+
+// streamFP is one streamed download's content fingerprint and the file it was read from.
+type streamFP struct {
+	id shadowFileIdentity
+	fp string
+}
+
+// streamFingerprint is shadowFingerprint read once per downloaded file (same path, size and modification time). Every
+// streamed /perf request and every deck post that resolves analysis asks for it, and one read is up to 128 KiB of audio
+// plus its SHA-256 (review 2026-11-29). The lock is held over the read, so two first requests share one.
+func (sh *shadowState) streamFingerprint(path string, st os.FileInfo) (string, error) {
+	id := shadowIdentity(st)
+	sh.streamFPMu.Lock()
+	defer sh.streamFPMu.Unlock()
+	if c, ok := sh.streamFPs[path]; ok && c.id == id {
+		return c.fp, nil
+	}
+	sh.streamFPReads.Add(1)
+	fp, err := shadowFingerprint(path, st.Size())
+	if err != nil {
+		return "", err
+	}
+	if _, ok := sh.streamFPs[path]; sh.streamFPs == nil || (!ok && len(sh.streamFPs) >= streamPerfMemMax) {
+		sh.streamFPs = map[string]streamFP{}
+	}
+	sh.streamFPs[path] = streamFP{id: id, fp: fp}
+	return fp, nil
 }
 
 // displayFileName is "Artist - Title<ext>" without the characters a file name
@@ -2792,15 +3024,20 @@ func dbPerfPairByCol(ctx context.Context, mdb, col, val string) (native, expf []
 		return nil, nil, "", err
 	}
 	defer db.Close()
-	where := "t.path = ?"
-	if col == "uri" {
+	where := "t.path = ? AND t.isAnalyzed = 1"
+	switch col {
+	case "uri":
+		// A streamed row's analysis is complete once stored: Engine saved the grid, overview and BPM of WebDAV
+		// tracks but left isAnalyzed 0 and no key or length (real deck, 2026-11-28), and showed the key from memory.
 		where = "t.uri = ?"
+	case "id":
+		where = "t.id = ?" // one row streamRows chose
 	}
 	var bpm sql.NullFloat64
 	var p enginedb.Performance
 	err = db.QueryRowContext(ctx, `SELECT coalesce(t.bpmAnalyzed, t.bpm), p.trackData, p.overviewWaveFormData, p.beatData, p.quickCues, p.loops
 		FROM Track t JOIN PerformanceData p ON p.trackId = t.id
-		WHERE `+where+` AND t.isAnalyzed = 1 AND length(p.trackData) > 4 AND length(p.overviewWaveFormData) > 4 AND length(p.beatData) > 4
+		WHERE `+where+` AND length(p.trackData) > 4 AND length(p.overviewWaveFormData) > 4 AND length(p.beatData) > 4
 		ORDER BY t.id DESC LIMIT 1`, val).
 		Scan(&bpm, &p.TrackData, &p.Overview, &p.Beats, &p.QuickCues, &p.Loops)
 	if err != nil {
@@ -3419,13 +3656,13 @@ func (s *Server) shadowFetchPeer(key string, p peerDeck) {
 		dir = filepath.Join(dir, "Contents")
 	}
 	local := filepath.Join(dir, name)
-	s.shadowFetchFor(key, p.Key, p.PerfGen, func(ctx context.Context, cp *shadowCopy) (string, error) {
+	s.shadowFetchFor(key, p.Key, p.PerfGen, p.StreamURI, func(ctx context.Context, cp *shadowCopy) (string, error) {
 		// Fail-closed: fetch and validate generation-matched analysis BEFORE
 		// downloading or publishing audio, sharing one bounded deadline across
 		// both EXPF and native format fetches.
 		perfURL := strings.Replace(audioURL, "/audio?", "/perf?", 1)
 		analysisCtx, analysisCancel := context.WithDeadline(ctx, cp.analysisDeadline)
-		pair, err := fetchShadowAnalysisPair(analysisCtx, perfURL)
+		pair, err := s.peerAnalysisPair(analysisCtx, perfURL, p)
 		analysisCancel()
 		if err != nil {
 			if errors.Is(err, errAnalysisUnavailable) && pair.noFill != "" && pair.noFill != "not a player" {
@@ -3725,7 +3962,7 @@ func (s *Server) shadowRefreshPeerPerf(key string, p peerDeck, old string) {
 	}
 	local := filepath.Join(dir, filepath.Base(old))
 	gen := p.PerfGen
-	s.shadowFetchFor(key, p.Key, p.PerfGen, func(ctx context.Context, cp *shadowCopy) (string, error) {
+	s.shadowFetchFor(key, p.Key, p.PerfGen, "", func(ctx context.Context, cp *shadowCopy) (string, error) {
 		analysisCtx, analysisCancel := context.WithDeadline(ctx, cp.analysisDeadline)
 		pair, err := fetchShadowAnalysisPair(analysisCtx, perfURL)
 		analysisCancel()
@@ -3834,6 +4071,11 @@ func (s *Server) copyTrackID(ctx context.Context, local string) int64 {
 var (
 	shadowPendingMaxFails = 3
 	shadowPendingTimeout  = 25 * time.Second
+	// A streamed track's copy waits as long as its source counts it as analysing; only the time ends that wait.
+	shadowStreamPendingMaxFails = math.MaxInt
+	shadowStreamPendingTimeout  = shadowStreamAnalysisWait + 15*time.Second
+	// A stuck streamed copy looks at its own libraries at most this often: the source's Engine may store the row there.
+	shadowStreamLibsEvery = 5 * time.Second
 )
 
 // shadowCopy is one track's copy on its way to this player: how far it is, and
@@ -3849,6 +4091,8 @@ type shadowCopy struct {
 	terminal         bool      // true once pending timed out or analysis unavailable; cleared on new gen/key
 	sourceKey        string
 	sourceGen        string
+	libsID           string    // a streamed copy: its own libraries' identities when the attempt began
+	libsAt           time.Time // when libsID was last compared
 }
 
 var errShadowUnavailable = errors.New("the source does not have the track")
@@ -3886,10 +4130,47 @@ func (sh *shadowState) copyShown(key string) (float64, string) {
 }
 
 func (s *Server) shadowFetch(key string, fetch func(context.Context, *shadowCopy) (string, error)) {
-	s.shadowFetchFor(key, "", "", fetch)
+	s.shadowFetchFor(key, "", "", "", fetch)
 }
 
-func (s *Server) shadowFetchFor(key, sourceKey, sourceGen string, fetch func(context.Context, *shadowCopy) (string, error)) {
+// streamLookupAt is setStreamLookup's answer for one track and when it was taken.
+type streamLookupAt struct {
+	sig   shadowDeckPerfSig
+	found bool
+	at    time.Time
+}
+
+// cachedStreamLookup is setStreamLookup at most once a second per track: every 120 ms deck post reaches it through
+// perfGen, and a listing of /media plus a stat of each library costs on every post (review, 2026-11-29).
+func (s *Server) cachedStreamLookup(sig *shadowDeckPerfSig, uri string) bool {
+	sh := s.shadow
+	sh.streamLookupMu.Lock()
+	defer sh.streamLookupMu.Unlock()
+	c, ok := sh.streamLookup[uri]
+	if !ok || time.Since(c.at) >= time.Second {
+		c = streamLookupAt{at: time.Now()}
+		c.found = setStreamLookup(&c.sig, sh.dataRoot, sh.mediaRoot, uri)
+		if len(sh.streamLookup) >= 8 || sh.streamLookup == nil {
+			sh.streamLookup = map[string]streamLookupAt{}
+		}
+		sh.streamLookup[uri] = c
+	}
+	sig.uri, sig.uriSTMPath, sig.uriSTMID = c.sig.uri, c.sig.uriSTMPath, c.sig.uriSTMID
+	sig.uriLibPaths, sig.uriLibIDs = c.sig.uriLibPaths, c.sig.uriLibIDs
+	return c.found
+}
+
+// streamLibsID names the identities of every library that may hold streamURI's row (stat only).
+func (s *Server) streamLibsID(streamURI string) string {
+	var sig shadowDeckPerfSig
+	setStreamLookup(&sig, s.shadow.dataRoot, s.shadow.mediaRoot, streamURI)
+	return fmt.Sprint(sig.uriSTMID, sig.uriLibIDs)
+}
+
+// shadowFetchFor runs fetch for one copy. streamURI is set for a streamed track's first load: it waits as long as the
+// source counts the track as analysing, and a copy that stopped waiting tries again once one of its own libraries
+// changes (the source's Engine stores the row on this deck's stick when that stick is its library over Link).
+func (s *Server) shadowFetchFor(key, sourceKey, sourceGen, streamURI string, fetch func(context.Context, *shadowCopy) (string, error)) {
 	s.shadow.fetchCalls.Add(1)
 	sh := s.shadow
 	c := sh.copies[key]
@@ -3899,7 +4180,12 @@ func (s *Server) shadowFetchFor(key, sourceKey, sourceGen string, fetch func(con
 	if c != nil && c.terminal {
 		newGen := sourceGen != "" && sourceGen != c.sourceGen
 		newLoad := sourceKey != "" && c.sourceKey != "" && sourceKey != c.sourceKey
-		if !newGen && !newLoad {
+		newRow := false
+		if streamURI != "" && !newGen && !newLoad && time.Since(c.libsAt) >= shadowStreamLibsEvery {
+			c.libsAt = time.Now()
+			newRow = s.streamLibsID(streamURI) != c.libsID
+		}
+		if !newGen && !newLoad && !newRow {
 			return
 		}
 		c.terminal = false
@@ -3919,11 +4205,20 @@ func (s *Server) shadowFetchFor(key, sourceKey, sourceGen string, fetch func(con
 	if c.pendingSince.IsZero() {
 		c.pendingSince = time.Now()
 	}
-	deadline := c.pendingSince.Add(shadowPendingTimeout)
+	waitFor, maxFails := shadowPendingTimeout, shadowPendingMaxFails
+	if streamURI != "" {
+		waitFor, maxFails = shadowStreamPendingTimeout, shadowStreamPendingMaxFails
+	}
+	deadline := c.pendingSince.Add(waitFor)
 	if c.pendingFails > 0 && !time.Now().Before(deadline) {
+		// libsID stays the last attempt's: this call did not look for the row, so a row that landed during the last
+		// backoff still reads as a change and wakes the copy (review 2026-11-29).
 		c.err = "no analysis yet"
 		c.terminal = true
 		return
+	}
+	if streamURI != "" {
+		c.libsID, c.libsAt = s.streamLibsID(streamURI), time.Now()
 	}
 	c.analysisDeadline = deadline
 	c.sourceKey, c.sourceGen = sourceKey, sourceGen
@@ -3948,7 +4243,7 @@ func (s *Server) shadowFetchFor(key, sourceKey, sourceGen string, fetch func(con
 			switch {
 			case errors.Is(err, errPerfPending):
 				c.pendingFails++
-				if c.pendingFails >= shadowPendingMaxFails || !time.Now().Before(c.pendingSince.Add(shadowPendingTimeout)) {
+				if c.pendingFails >= maxFails || !time.Now().Before(c.pendingSince.Add(waitFor)) {
 					c.err = "no analysis yet"
 					c.terminal = true
 				} else {
