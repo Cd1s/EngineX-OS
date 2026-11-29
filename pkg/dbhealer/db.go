@@ -677,34 +677,68 @@ func settleLibraryCheck(r *Report, err error, lc *libraryCheck) {
 	}
 }
 
-// libraryCollapsedByNow looks at the library for the last time, at the end of a mount whose
-// check passed. The mount has worked on it since the check, and so can anything else have.
-// When the header still is the verified snapshot's, nothing was written and nothing is
-// read. Otherwise the current row counts are compared: a library that is by now a
-// restorable collapse of its verified snapshot is not ready. It returns why, or "".
+// A library's UUID, file size and SQLite change counter do not say what it contains:
+// another copy of the same library with as many commits shares all three, and a commit
+// that still sits in the WAL does not move the main file's header at all. Whether a
+// library is a collapse of its verified snapshot is therefore read from its rows, through
+// SQLite, every time (#336 S4). A logical collapse has no playlist and no playlist entry
+// (isLogicalCollapse), so one row lookup in each table rules it out; only a library that
+// has neither is counted.
+
+// collapsePossible reports whether any contents of the library uuid could be a logical
+// collapse of the snapshot prev. It is false for a snapshot that is itself too small to
+// collapse, and for another library.
+func collapsePossible(prev dbSnapshotMeta, uuid string) bool {
+	return isLogicalCollapse(prev, mainDBStats{UUID: uuid})
+}
+
+// libraryHasPlaylists reports whether the library has at least one playlist or one
+// playlist entry. It reads at most one row of each table.
+func libraryHasPlaylists(ctx context.Context, db *sql.DB) (bool, error) {
+	var has bool
+	err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM Playlist) OR EXISTS(SELECT 1 FROM PlaylistEntity)").Scan(&has)
+	return has, err
+}
+
+// beforeCollapseVerify, when a test sets it, runs before the verified snapshot of a
+// collapsed library is read. Nil in production.
 var beforeCollapseVerify func()
 
-func libraryCollapsedByNow(ctx context.Context, db *sql.DB, mount, path, uuid string, manifest dbSnapshotManifest) string {
+// libraryCollapsedByNow looks at the library for the last time, at the end of a mount whose
+// check passed. The mount has worked on it since the check, and so can anything else have.
+// It reads the rows, not the header: a library that is by now a restorable collapse of its
+// verified snapshot is not ready, and neither is one whose collapse could not be verified
+// in the time that was left. It returns why, or "".
+func libraryCollapsedByNow(ctx context.Context, db *sql.DB, mount, uuid string, manifest dbSnapshotManifest) string {
 	prev := *manifest.Current
-	size, counter, _, _, err := readMainMountHeaderContext(ctx, path)
-	if err != nil {
-		return fmt.Sprintf("the library header cannot be read at the end of the mount (%v)", err)
+	if !collapsePossible(prev, uuid) {
+		return ""
 	}
-	if prev.UUID == uuid && prev.Size == size && prev.ChangeCounter == counter {
+	has, err := libraryHasPlaylists(ctx, db)
+	if err != nil {
+		return fmt.Sprintf("the library's playlists cannot be read at the end of the mount (%v)", err)
+	}
+	if has {
 		return ""
 	}
 	stats, err := readMainDBStats(ctx, db)
 	if err != nil {
 		return fmt.Sprintf("the library's row counts cannot be read at the end of the mount (%v)", err)
 	}
-	if isAutoRestoreEligible(manifest, prev) && isLogicalCollapse(prev, stats) {
-		if beforeCollapseVerify != nil {
-			beforeCollapseVerify()
-		}
-		if snapPath, _, verr := verifyGeneration(ctx, mount, prev); verr == nil && missingTracksStillOnDisk(ctx, mount, snapPath, db) {
-			return fmt.Sprintf("the library collapsed while it was mounted (%d->%d tracks, %d->0 playlists); the next mount restores it from the verified snapshot",
-				prev.Tracks, stats.Tracks, prev.Playlists)
-		}
+	if !isAutoRestoreEligible(manifest, prev) || !isLogicalCollapse(prev, stats) {
+		return ""
+	}
+	collapsed := fmt.Sprintf("the library collapsed while it was mounted (%d->%d tracks, %d->0 playlists)", prev.Tracks, stats.Tracks, prev.Playlists)
+	if beforeCollapseVerify != nil {
+		beforeCollapseVerify()
+	}
+	snapPath, _, verr := verifyGeneration(ctx, mount, prev)
+	if verr == nil && missingTracksStillOnDisk(ctx, mount, snapPath, db) {
+		return collapsed + "; the next mount restores it from the verified snapshot"
+	}
+	if ctx.Err() != nil || (verr != nil && (isContextStop(ctx, verr) || isOperationalIOError(verr))) {
+		// Not verified is not the same as not restorable.
+		return collapsed + "; its verified snapshot could not be read in the time that was left, and the next mount tries again"
 	}
 	return ""
 }
@@ -1213,8 +1247,9 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 				return mountCheckDone, nil
 			case !hasManifest || manifest.Current == nil:
 				// No verified snapshot, or a manifest whose content is corrupt: there is
-				// nothing to compare with, on this mount or on a later one, and the
-				// mount goes on to write a new one as before.
+				// nothing to compare with, on this mount or on a later one. A corrupt
+				// manifest stays as it is (the snapshot writer never overwrites one it
+				// cannot parse), so the mount is ready as before, without a snapshot.
 				lc.conclude()
 				return mountCheckDone, nil
 			case ctx.Err() != nil:
@@ -1234,8 +1269,26 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 				manifest.Current.Size == liveSize &&
 				manifest.Current.ChangeCounter == liveCounter &&
 				snapshotGenFilePresent(mount, *manifest.Current) {
-				lc.conclude() // unchanged since the verified snapshot
-				return mountCheckDone, nil
+				// The header is the verified snapshot's. That spares this mount the
+				// integrity check here (the base heal runs its own) and the row
+				// counts, but it is not evidence of the contents: another copy of the
+				// library can share it. So the one thing this check decides, whether
+				// the library is a collapse of its snapshot, is read from the rows.
+				if !collapsePossible(*manifest.Current, dbUUID) {
+					lc.conclude()
+					return mountCheckDone, nil
+				}
+				has, perr := libraryHasPlaylists(ctx, db)
+				switch {
+				case perr != nil && (isContextStop(ctx, perr) || budgetExpired(ctx, perr)):
+					lc.leaveOpen("the mount budget ended during the comparison")
+					return mountCheckDone, nil
+				case perr == nil && has:
+					lc.conclude() // not a collapse, whatever else changed
+					return mountCheckDone, nil
+				}
+				// No playlist and no entry behind the snapshot's header, or rows that
+				// cannot be read: it is judged below as the changed library it is.
 			}
 			lc.leaveOpen("the mount budget ended during the comparison")
 			var chk string
@@ -1319,6 +1372,12 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 						r.Healthy = false
 						attachRestoreMeta(&r)
 						return mountCheckStop, ctx.Err()
+					} else if verr != nil && isOperationalIOError(verr) {
+						// A collapse whose snapshot could not be read just now is not
+						// verified, which is not the same as not restorable.
+						lc.leaveOpen(fmt.Sprintf("the library collapsed (%d->%d tracks, %d->0 playlists) and its verified snapshot cannot be read (%v)",
+							prev.Tracks, curStats.Tracks, prev.Playlists, verr))
+						return mountCheckDone, nil
 					}
 				}
 			}
@@ -1412,7 +1471,7 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 				beforeMountDecision()
 			}
 			if lc.concluded && lastManifestLoaded && lastHasManifest && lastManifest.Current != nil {
-				if why := libraryCollapsedByNow(ctx, db, mount, path, dbUUID, lastManifest); why != "" {
+				if why := libraryCollapsedByNow(ctx, db, mount, dbUUID, lastManifest); why != "" {
 					lc.leaveOpen(why)
 				}
 			}
@@ -1626,7 +1685,7 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 			beforeMountDecision()
 		}
 		if lc.concluded && lastManifestLoaded && lastHasManifest && lastManifest.Current != nil {
-			if why := libraryCollapsedByNow(ctx, db, mount, path, dbUUID, lastManifest); why != "" {
+			if why := libraryCollapsedByNow(ctx, db, mount, dbUUID, lastManifest); why != "" {
 				lc.leaveOpen(why)
 			}
 		}

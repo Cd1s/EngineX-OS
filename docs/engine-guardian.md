@@ -130,12 +130,20 @@ runs `--watch`, so the flag stays accepted.
   put off, never skipped: after the pass the same integrity and logical-collapse
   check runs and restores from the verified snapshot, and a mount with no budget
   left for it is reported deferred, not ready. A mount is ready only when that
-  comparison concluded on the library as it is when the mount decides: the check
-  reads the header at that moment, and a mount whose comparison did not conclude
-  (the budget ended, or the snapshot manifest, the header or the row counts
-  cannot be read) is deferred whatever path it returned on. A library that is a
-  restorable collapse of its verified snapshot by the end of the mount is
-  deferred too and is not snapshotted; the next mount restores it first. The
+  comparison concluded on the library as it is when the mount decides, and a
+  mount whose comparison did not conclude (the budget ended, or the snapshot
+  manifest, the header or the rows cannot be read) is deferred whatever path it
+  returned on. The comparison reads the library's rows through SQLite, not its
+  header: UUID, file size and change counter do not say what a library
+  contains (another copy with as many commits shares them, and a commit that
+  sits in the WAL does not move the header). One row lookup in `Playlist` and
+  `PlaylistEntity` rules a collapse out on every insert; only a library that
+  has neither is counted. A library that is a restorable collapse of its
+  verified snapshot by the end of the mount is deferred too and is not
+  snapshotted, also when its snapshot could not be read in the time that was
+  left; the next mount restores it first. Before the snapshot step takes a
+  matching header for the library it already has, it compares the row counts
+  the snapshot recorded with the live ones. The
   JSON carries `"deferred": true` and `"library_check": "<why it was not
   compared>"` for such a mount, with exit code 0 and `"healthy": true` as
   before; a ready mount has neither key. Intact

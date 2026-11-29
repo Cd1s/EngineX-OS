@@ -914,6 +914,50 @@ func verifySnapshot(mount string) (string, dbSnapshotMeta, error) {
 // replaying journals. If the file has a readable non-empty Information.uuid it
 // returns (uuid, true, nil). Operational read errors and context cancellation
 // are returned as errors so recovery never overwrites a database on I/O failure.
+// readLiveStatsIfReadable reads the library's UUID and row counts from the file itself, as
+// readLiveUUIDIfReadable reads the UUID. The caller has ruled out a pending journal or WAL.
+func readLiveStatsIfReadable(ctx context.Context, path string) (mainDBStats, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return mainDBStats{}, false, err
+	}
+	_, _, magicOK, herr := readSQLiteHeader(path)
+	if errors.Is(herr, os.ErrNotExist) {
+		return mainDBStats{}, false, nil
+	}
+	if herr != nil {
+		return mainDBStats{}, false, herr
+	}
+	if !magicOK {
+		return mainDBStats{}, false, nil
+	}
+	db, err := openImmutableRO(ctx, path)
+	if err != nil {
+		if ctx.Err() != nil || isOperationalIOError(err) {
+			return mainDBStats{}, false, err
+		}
+		return mainDBStats{}, false, nil
+	}
+	defer db.Close()
+	st, err := readMainDBStats(ctx, db)
+	if err != nil {
+		if ctx.Err() != nil {
+			return mainDBStats{}, false, ctx.Err()
+		}
+		if isOperationalIOError(err) {
+			return mainDBStats{}, false, err
+		}
+		return mainDBStats{}, false, nil
+	}
+	st.UUID = strings.TrimSpace(st.UUID)
+	if st.UUID == "" {
+		return mainDBStats{}, false, nil
+	}
+	return st, true, nil
+}
+
 func readLiveUUIDIfReadable(ctx context.Context, path string) (string, bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -2092,23 +2136,23 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 			prev.MP3GridStamp == curStamp &&
 			prev.MP3GridCursor == curCursor &&
 			snapshotGenFilePresent(mount, prev) {
-			liveUUID := ""
-			if knownStats != nil {
-				liveUUID = knownStats.UUID
-			} else if hdrMatchesHint && hint.knownUUID != "" {
-				liveUUID = hint.knownUUID
-			} else {
-				u, hasU, uerr := readLiveUUIDIfReadable(ctx, livePath)
-				if uerr != nil || !hasU {
+			if knownStats == nil {
+				// The header is the snapshot's. A header does not say what a library
+				// contains (#336 S4), so before the snapshot is taken for current, the
+				// row counts it recorded are compared with the live ones. Without them
+				// a replacement library that shares the header would never be
+				// snapshotted. This runs after the mount's work, when the file has
+				// just been read through.
+				st, ok, serr := readLiveStatsIfReadable(ctx, livePath)
+				if serr != nil || !ok {
 					return
 				}
-				liveUUID = u
+				knownStats = &st
 			}
-			if prev.UUID == liveUUID &&
-				(knownStats == nil ||
-					(prev.Tracks == knownStats.Tracks &&
-						prev.Playlists == knownStats.Playlists &&
-						prev.PlaylistEntities == knownStats.PlaylistEntities)) {
+			if prev.UUID == knownStats.UUID &&
+				prev.Tracks == knownStats.Tracks &&
+				prev.Playlists == knownStats.Playlists &&
+				prev.PlaylistEntities == knownStats.PlaylistEntities {
 				return
 			}
 		}
