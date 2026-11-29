@@ -225,18 +225,8 @@ func Guardian(args []string, out, errOut io.Writer) int {
 			err = ferr
 			r.Healthy = err == nil
 		default:
-			// Edits the Web Console queued while Engine had this library open
-			// (Relocate, Hot Cues): this runs from the mount hook before Engine
-			// opens it again.
 			if enginedb.LibraryInUse(m) {
 				r.Mount, r.CheckedAt, err = m, time.Now().UTC(), enginedb.ErrLibraryInUse
-				break
-			}
-			queuedStart := time.Now()
-			n, perr := enginedb.ApplyPending(hold, m)
-			hl.queuedRan, hl.queued, hl.queuedErr, hl.queuedTook = true, n, perr, time.Since(queuedStart)
-			if errors.Is(perr, enginedb.ErrLibraryInUse) {
-				r.Mount, r.CheckedAt, err = m, time.Now().UTC(), perr
 				break
 			}
 			mountCtx := hold
@@ -253,6 +243,7 @@ func Guardian(args []string, out, errOut io.Writer) int {
 				MaxSessions:                   *sessions,
 				DataOnly:                      *dataOnly,
 				RecoverStrippedPlaylists:      *recoverPlaylists,
+				DeferSnapshot:                 true,
 				ExtractEmbeddedArtworkContext: enginedb.ExtractEmbeddedArtworkContext,
 			}
 			if *dataOnly {
@@ -262,18 +253,74 @@ func Guardian(args []string, out, errOut io.Writer) int {
 				r, err = dbhealer.HealMountWithOptions(hold, m, opts)
 			}
 			cancelMount()
-			switch {
-			case err != nil:
+			if err != nil {
 				hl.mp3Why = "the heal failed"
-			case budgetExpired:
+				break
+			}
+			if budgetExpired {
 				hl.mp3Why = "the mount budget ended"
-			default:
+				break
+			}
+			// Replay edits the Web Console queued while Engine had this library
+			// open (Relocate, Hot Cues, Track Metadata) only after recovery has
+			// restored any damaged m.db so acknowledged edits are never lost.
+			if !r.ReadOnly && !r.BaseHealDeferred {
+				pendingCtx := hold
+				cancelPending := func() {}
+				if *deadline > 0 {
+					remaining := guardianRemaining(commandStart, *deadline)
+					if remaining <= 0 {
+						budgetExpired = true
+					} else {
+						pendingCtx, cancelPending = context.WithTimeout(hold, remaining)
+					}
+				}
+				if !budgetExpired {
+					queuedStart := time.Now()
+					n, perr := enginedb.ApplyPending(pendingCtx, m)
+					hl.queuedRan, hl.queued, hl.queuedErr, hl.queuedTook = true, n, perr, time.Since(queuedStart)
+					if errors.Is(perr, enginedb.ErrLibraryInUse) {
+						err = perr
+					}
+				}
+				cancelPending()
+				if err != nil {
+					hl.mp3Why = "the heal failed"
+					break
+				}
+				if budgetExpired {
+					hl.mp3Why = "the mount budget ended"
+					break
+				}
+			}
+			if r.BaseHealDeferred {
+				hl.mp3Why = "the base heal was deferred"
+			} else {
 				remaining := guardianRemaining(commandStart, *deadline)
 				if *deadline == 0 || remaining >= 500*time.Millisecond {
 					runMP3Fix(remaining, *dataOnly)
 				} else {
 					hl.mp3Why = "less than 500ms of the budget left"
 				}
+			}
+			// Publish the verified snapshot only after queued edits and MP3 grid
+			// repairs complete so future restores preserve both and never pair a
+			// pre-grid snapshot with an obsolete completion stamp.
+			if !r.ReadOnly && !r.BaseHealDeferred {
+				snapCtx := hold
+				cancelSnap := func() {}
+				if *deadline > 0 {
+					remaining := guardianRemaining(commandStart, *deadline)
+					if remaining <= 0 {
+						budgetExpired = true
+					} else {
+						snapCtx, cancelSnap = context.WithTimeout(hold, remaining)
+					}
+				}
+				if !budgetExpired {
+					dbhealer.PublishMountSnapshot(snapCtx, m, &r)
+				}
+				cancelSnap()
 			}
 		}
 		if err == nil && !*status {

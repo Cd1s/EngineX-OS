@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/url"
 	"os"
@@ -47,43 +49,108 @@ func Reserve(path string) (reserve byte, ok bool, err error) {
 }
 
 func reserveHeaderContext(ctx context.Context, path string) (reserve byte, ok bool, err error) {
+	_, _, reserve, ok, err = readReserveHeaderInfoContext(ctx, path)
+	return reserve, ok, err
+}
+
+// readMainMountHeaderContext inspects the 100-byte SQLite header of m.db for
+// healMountContext. When kernel-verified Linux OFD locking is active (so
+// closing a read descriptor cannot strip another same-process SQLite lock) and
+// no test header hook is installed, it reads directly in-process (~15 us)
+// instead of spawning /bin/sh + dd (~2 ms), preserving short mount budgets for
+// resumable NFD/Dropbox localization. Under POSIX fallback or when a header
+// hook is active, it delegates to the isolated subprocess read.
+func readMainMountHeaderContext(ctx context.Context, path string) (size int64, changeCounter uint32, reserve byte, ok bool, err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return 0, false, err
+		return 0, 0, 0, false, err
+	}
+	if !sqlite.OFDLockingEnabled() || reserveAfterHeaderRead != nil || !ofdLockingSupportedByKernel() {
+		return readReserveHeaderInfoContext(ctx, path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, 0, 0, false, err
+	}
+	info, serr := f.Stat()
+	if serr != nil {
+		_ = f.Close()
+		return 0, 0, 0, false, serr
+	}
+	if info.IsDir() {
+		_ = f.Close()
+		return 0, 0, 0, false, &os.PathError{Op: "read", Path: path, Err: syscall.EISDIR}
+	}
+	if !info.Mode().IsRegular() {
+		_ = f.Close()
+		return 0, 0, 0, false, &os.PathError{Op: "read", Path: path, Err: syscall.ESPIPE}
+	}
+	size = info.Size()
+	if size < 100 {
+		_ = f.Close()
+		return size, 0, 0, false, nil
+	}
+	var h [100]byte
+	_, rerr := io.ReadFull(f, h[:])
+	_ = f.Close()
+	if rerr != nil {
+		if errors.Is(rerr, io.EOF) || errors.Is(rerr, io.ErrUnexpectedEOF) {
+			return size, 0, 0, false, nil
+		}
+		return size, 0, 0, false, rerr
+	}
+	r, magicOK := parseReserveHeader(h[:])
+	if !magicOK {
+		return size, 0, 0, false, nil
+	}
+	return size, binary.BigEndian.Uint32(h[24:28]), r, true, nil
+}
+
+func readReserveHeaderInfoContext(ctx context.Context, path string) (size int64, changeCounter uint32, reserve byte, ok bool, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, 0, 0, false, err
 	}
 	st, serr := os.Stat(path)
 	if serr != nil {
-		return 0, false, serr
+		return 0, 0, 0, false, serr
 	}
 	if st.IsDir() {
-		return 0, false, &os.PathError{Op: "read", Path: path, Err: syscall.EISDIR}
+		return 0, 0, 0, false, &os.PathError{Op: "read", Path: path, Err: syscall.EISDIR}
 	}
 	if !st.Mode().IsRegular() {
-		return 0, false, &os.PathError{Op: "read", Path: path, Err: syscall.ESPIPE}
+		return 0, 0, 0, false, &os.PathError{Op: "read", Path: path, Err: syscall.ESPIPE}
 	}
+	size = st.Size()
 	if err := checkReadablePath(path); err != nil {
-		return 0, false, err
+		return size, 0, 0, false, err
 	}
 	// Never open or close path in the parent process for header inspection: even if
 	// sqlite.OFDLockingEnabled() is still true before the first lock attempt, a later
 	// connection falling back to POSIX F_SETLK on EINVAL must never have its lock
 	// dropped by a parent-process close().
-	r, ok, err := readReserveHeaderIsolated(ctx, path)
+	hdr, err := readHeaderBytesFromPinIsolated(ctx, nil, path)
 	if err != nil {
-		return 0, false, err
+		return size, 0, 0, false, err
 	}
 	if cerr := ctx.Err(); cerr != nil {
-		return 0, false, cerr
+		return size, 0, 0, false, cerr
 	}
 	if reserveAfterHeaderRead != nil {
 		reserveAfterHeaderRead(path)
 	}
 	if cerr := ctx.Err(); cerr != nil {
-		return 0, false, cerr
+		return size, 0, 0, false, cerr
 	}
-	return r, ok, nil
+	r, ok := parseReserveHeader(hdr)
+	if !ok {
+		return size, 0, 0, false, nil
+	}
+	return size, binary.BigEndian.Uint32(hdr[24:28]), r, true, nil
 }
 
 func parseReserveHeader(h []byte) (reserve byte, ok bool) {
@@ -109,11 +176,20 @@ func readReserveHeaderIsolated(ctx context.Context, path string) (reserve byte, 
 }
 
 func readReserveHeaderFromPinIsolated(ctx context.Context, pin *os.File, path string) (reserve byte, ok bool, err error) {
+	hdr, err := readHeaderBytesFromPinIsolated(ctx, pin, path)
+	if err != nil {
+		return 0, false, err
+	}
+	r, ok := parseReserveHeader(hdr)
+	return r, ok, nil
+}
+
+func readHeaderBytesFromPinIsolated(ctx context.Context, pin *os.File, path string) ([]byte, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return 0, false, err
+		return nil, err
 	}
 	var cmd *exec.Cmd
 	if pin != nil {
@@ -128,27 +204,26 @@ func readReserveHeaderFromPinIsolated(ctx context.Context, pin *os.File, path st
 	cmd.Stderr = &errBuf
 	if runErr := cmd.Run(); runErr != nil {
 		if cerr := ctx.Err(); cerr != nil {
-			return 0, false, cerr
+			return nil, cerr
 		}
 		if pin == nil {
 			if aerr := checkReadablePath(path); aerr != nil {
-				return 0, false, aerr
+				return nil, aerr
 			}
 		}
 		msg := strings.TrimSpace(errBuf.String())
 		if strings.Contains(strings.ToLower(msg), "permission denied") {
-			return 0, false, &os.PathError{Op: "open", Path: path, Err: syscall.EACCES}
+			return nil, &os.PathError{Op: "open", Path: path, Err: syscall.EACCES}
 		}
 		if msg != "" {
-			return 0, false, fmt.Errorf("read reserve header %s: %w (%s)", path, runErr, msg)
+			return nil, fmt.Errorf("read reserve header %s: %w (%s)", path, runErr, msg)
 		}
-		return 0, false, fmt.Errorf("read reserve header %s: %w", path, runErr)
+		return nil, fmt.Errorf("read reserve header %s: %w", path, runErr)
 	}
 	if cerr := ctx.Err(); cerr != nil {
-		return 0, false, cerr
+		return nil, cerr
 	}
-	r, ok := parseReserveHeader(outBuf.Bytes())
-	return r, ok, nil
+	return outBuf.Bytes(), nil
 }
 
 func copyFileFromPinIsolated(ctx context.Context, pin *os.File, srcPath string, dst *os.File) error {
@@ -411,13 +486,240 @@ func retireReserveOriginal(ctx context.Context, path string, origPin *os.File) {
 	if st, err := origPin.Stat(); err != nil {
 		return
 	} else if sys, ok := st.Sys().(*syscall.Stat_t); ok && sys.Nlink != 0 {
-		if err := unshareReserveBackup(ctx, path, origPin, st); err != nil {
+		if err := unshareReserveBackup(context.WithoutCancel(ctx), path, origPin, st); err != nil {
 			log.Printf("dbhealer: %s: the backup could not be made a file of its own: %v", path, err)
 			return
 		}
 	}
 	if _, err := rbstate.RetireReplaced(origPin); err != nil {
 		log.Printf("dbhealer: %s: the replaced original could not be retired: %v", path, err)
+	}
+}
+
+// liveReplaceHold holds the directory lock, an inode pin, and (when the live
+// file is a lockable SQLite database) an exclusive SQLite lock with
+// FileControlPersistWAL across a snapshot replacement of m.db (#336 Go R13).
+// Release retires the replaced inode via rbstate.RetireReplaced before closing
+// the SQLite connection so late openers cannot leak stale sidecars beside the
+// restored library.
+type liveReplaceHold struct {
+	path      string
+	unlockDir func()
+	pin       *os.File
+	info      os.FileInfo
+	db        *sql.DB
+	conn      *sql.Conn
+	replaced  bool
+}
+
+func holdLiveDBForReplace(ctx context.Context, path string) (h *liveReplaceHold, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	unlockDir, err := rbstate.LockDatabaseDir(filepath.Dir(path), 0)
+	if err != nil {
+		return nil, fmt.Errorf("lock %s: %w", filepath.Dir(path), err)
+	}
+	h = &liveReplaceHold{path: path, unlockDir: unlockDir}
+	defer func() {
+		if err != nil {
+			h.Release()
+			h = nil
+		}
+	}()
+
+	// Open a read-only descriptor (matching enginedb.HoldLibrary) kept open from
+	// before BEGIN EXCLUSIVE until after h.conn closes so it is never closed
+	// under the hold, supports header/SHA-256 inspection via ReadAt without
+	// opening extra descriptors, and pins the inode for rbstate.RetireReplaced.
+	pin, perr := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if errors.Is(perr, os.ErrNotExist) {
+		return h, nil
+	}
+	if perr != nil {
+		return h, perr
+	}
+	h.pin = pin
+	h.info, err = pin.Stat()
+	if err != nil {
+		return h, err
+	}
+	if !h.info.Mode().IsRegular() {
+		return h, fmt.Errorf("unsafe database file %s", path)
+	}
+
+	hasSQLiteHeader := false
+	if h.info.Size() >= 100 {
+		var hdr [100]byte
+		if n, rerr := pin.ReadAt(hdr[:], 0); rerr == nil && n == 100 && bytes.HasPrefix(hdr[:], sqliteMagic) {
+			hasSQLiteHeader = true
+		}
+	}
+
+	if hasSQLiteHeader {
+		db, oerr := sql.Open("sqlite", fileURI(path)+"?mode=rw")
+		if oerr != nil {
+			return h, oerr
+		}
+		db.SetMaxOpenConns(1)
+		conn, cerr := db.Conn(ctx)
+		if cerr != nil {
+			_ = db.Close()
+			return h, cerr
+		}
+		closeSQL := func() {
+			_ = conn.Close()
+			_ = db.Close()
+		}
+		locked := true
+		for _, q := range []string{"PRAGMA main.busy_timeout=1", "PRAGMA main.locking_mode=EXCLUSIVE"} {
+			if _, qerr := conn.ExecContext(ctx, q); qerr != nil {
+				closeSQL()
+				if isSQLiteBusy(qerr) {
+					return h, fmt.Errorf("%w: %v", errLibraryInUse, qerr)
+				}
+				if isStructuralCorruption(qerr) {
+					locked = false
+					break
+				}
+				return h, qerr
+			}
+		}
+		var mode string
+		if locked {
+			if qerr := conn.QueryRowContext(ctx, "PRAGMA main.journal_mode").Scan(&mode); qerr != nil {
+				closeSQL()
+				if isSQLiteBusy(qerr) {
+					return h, fmt.Errorf("%w: %v", errLibraryInUse, qerr)
+				}
+				if isStructuralCorruption(qerr) {
+					locked = false
+				} else {
+					return h, qerr
+				}
+			}
+		}
+		wal := locked && strings.EqualFold(mode, "wal")
+		if wal {
+			var blocked, frames, moved int
+			if qerr := conn.QueryRowContext(ctx, "PRAGMA main.wal_checkpoint(TRUNCATE)").Scan(&blocked, &frames, &moved); qerr != nil {
+				closeSQL()
+				if isSQLiteBusy(qerr) {
+					return h, fmt.Errorf("%w: %v", errLibraryInUse, qerr)
+				}
+				if isStructuralCorruption(qerr) {
+					locked = false
+					wal = false
+				} else {
+					return h, qerr
+				}
+			} else if blocked != 0 {
+				closeSQL()
+				return h, fmt.Errorf("%w: active WAL reader or writer", errLibraryInUse)
+			}
+		}
+		if locked {
+			if _, qerr := conn.ExecContext(ctx, "BEGIN EXCLUSIVE"); qerr != nil {
+				closeSQL()
+				if isSQLiteBusy(qerr) {
+					return h, fmt.Errorf("%w: %v", errLibraryInUse, qerr)
+				}
+				if isStructuralCorruption(qerr) {
+					locked = false
+					wal = false
+				} else {
+					return h, qerr
+				}
+			}
+		}
+		if locked && wal {
+			if rawErr := conn.Raw(func(dc any) error {
+				fc, ok := dc.(sqlite.FileControl)
+				if !ok {
+					return errors.New("sqlite driver connection does not support FileControl")
+				}
+				_, ferr := fc.FileControlPersistWAL("main", 1)
+				return ferr
+			}); rawErr != nil {
+				_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
+				closeSQL()
+				return h, rawErr
+			}
+		}
+		if locked {
+			h.db = db
+			h.conn = conn
+		} else if pin != nil && rbstate.ReplacedHeldElsewhere(pin) {
+			return h, errLibraryInUse
+		}
+	} else if pin != nil && rbstate.ReplacedHeldElsewhere(pin) {
+		return h, errLibraryInUse
+	}
+
+	if err = h.Same(); err != nil {
+		return h, err
+	}
+	return h, nil
+}
+
+func (h *liveReplaceHold) Same() error {
+	if h == nil {
+		return nil
+	}
+	if h.info == nil {
+		_, err := os.Lstat(h.path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err == nil {
+			return fmt.Errorf("%s appeared before snapshot replacement", h.path)
+		}
+		return err
+	}
+	cur, err := os.Lstat(h.path)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(h.info, cur) {
+		return fmt.Errorf("%s changed before snapshot replacement", h.path)
+	}
+	return nil
+}
+
+func (h *liveReplaceHold) Replaced() {
+	if h != nil {
+		h.replaced = true
+	}
+}
+
+func (h *liveReplaceHold) Release() {
+	if h == nil {
+		return
+	}
+	if h.replaced && h.pin != nil {
+		if _, err := rbstate.RetireReplaced(h.pin); err != nil {
+			log.Printf("dbhealer: %s: the replaced library could not be retired: %v", h.path, err)
+		}
+	}
+	if h.conn != nil {
+		_, _ = h.conn.ExecContext(context.Background(), "ROLLBACK")
+		_ = h.conn.Close()
+		h.conn = nil
+	}
+	if h.db != nil {
+		_ = h.db.Close()
+		h.db = nil
+	}
+	if h.pin != nil {
+		_ = h.pin.Close()
+		h.pin = nil
+	}
+	if h.unlockDir != nil {
+		h.unlockDir()
+		h.unlockDir = nil
 	}
 }
 
