@@ -46,7 +46,7 @@ var putStaged = (*rbstate.Stage).Put
 // writeRGBFile writes a track's list waveform file; a variable for the test of a full folder.
 var writeRGBFile = enginedb.WriteRGBOverviewAtomic
 
-// fillStampLockTestHook runs in tests immediately before the locked pace.isBusy() re-check.
+// fillStampLockTestHook runs in tests immediately before the locked pace.isLoading() re-check.
 var fillStampLockTestHook func()
 
 // fillLockWait is how long the job waits for a window to release the volume.
@@ -148,21 +148,23 @@ func FillInBackground(ctx context.Context, mount string, o FillOptions) (FillRes
 	read := time.Now()
 	next := &nextBuild{ctx: ctx, mount: mount, dir: dbDir, view: view.view, live: snap,
 		pace:     func(took time.Duration) error { return pace.afterStat(pace.active(), took) },
-		busy:     pace.isBusy,
+		loading:  pace.isLoading,
 		onDemand: o.OnDemand}
-	buildNextWhenIdle := func(drop, ready bool) error {
+	// The next library is made while decks play too: the DJ waits for the stick's lists, and a set
+	// lasts hours. Its writes are small and paced (pace.go). Only a deck loading a track holds it,
+	// and a load ends within seconds.
+	buildNext := func(drop, ready bool) error {
 		for {
-			if err := pace.waitIdle(); err != nil {
+			if err := pace.waitNotLoading(); err != nil {
 				return err
 			}
 			err := next.build(drop, ready)
 			if !errors.Is(err, errDeckBusy) {
 				return err
 			}
-			log.Printf("rb-bridge: deck became active while building next library for %s; pausing until idle", mount)
+			log.Printf("rb-bridge: a deck is loading a track; the next library of %s goes on after the load", mount)
 		}
 	}
-	rowsDeferred := false
 	// Rows and lists a window left to the job come first, with what is staged already: they are
 	// what the DJ browses. The performance data follows in the job the swap's window starts
 	// (unless OnDemand is set, in which case load/browse read rekordbox files directly).
@@ -177,28 +179,16 @@ func FillInBackground(ctx context.Context, mount string, o FillOptions) (FillRes
 	needsNextRows := snap == nil || (diff != nil && (diff.structural() || (o.OnDemand && (len(diff.UpdateTracks) > 0 || snap.Pending.Rows > 0 || snap.Pending.Lists || needsDirectCovers || needsStockRepair))))
 	nextSkippedNoRoom := false
 	if needsNextRows && view.view != nil && o.Stage == nil {
-		if snap == nil || o.OnDemand {
-			err = buildNextWhenIdle(false, true)
-		} else if pace.isBusy() {
-			err = errDeckBusy
-		} else {
-			err = next.build(false, true)
-		}
-		if err == nil {
+		if err = buildNext(false, true); err == nil {
 			res.Publish = next.ask()
-			log.Printf("rb-bridge: rows and lists of %s are in the next library (exports read in %s); publish=%v", mount, read.Sub(loaded).Round(time.Millisecond), res.Publish)
+			log.Printf("rb-bridge: rows and lists of %s are in the next library (exports read in %s, %s); publish=%v", mount, read.Sub(loaded).Round(time.Millisecond), pace, res.Publish)
 			return res, nil
 		}
-		if snap != nil && !o.OnDemand && errors.Is(err, errDeckBusy) {
-			rowsDeferred = true
-			log.Printf("rb-bridge: deck active on %s; staging tracks to /data before building next library", mount)
-		} else {
-			if snap == nil || !errors.Is(err, errNoNext) {
-				return res, err
-			}
-			nextSkippedNoRoom = true
-			log.Printf("rb-bridge: %v; rows and lists wait for the windows", err)
+		if snap == nil || !errors.Is(err, errNoNext) {
+			return res, err
 		}
+		nextSkippedNoRoom = true
+		log.Printf("rb-bridge: %v; rows and lists wait for the windows", err)
 	}
 	if snap == nil {
 		return res, fmt.Errorf("snapshot: %w", rbstate.ErrNoSnapshot)
@@ -216,7 +206,7 @@ func FillInBackground(ctx context.Context, mount string, o FillOptions) (FillRes
 			(view.view != nil && snap.Stamp != view.stamp) ||
 			!rbstate.BrowseIndexMatches(dbDir, snap.Header)
 		if needsSettle {
-			if err := pace.waitIdle(); err != nil {
+			if err := pace.waitNotLoading(); err != nil {
 				return res, err
 			}
 			lock, lockErr := rbstate.LockVolume(mount, fillLockWait)
@@ -227,9 +217,9 @@ func FillInBackground(ctx context.Context, mount string, o FillOptions) (FillRes
 			current, loadErr := rbstate.Load(dbDir)
 			if loadErr != nil {
 				settleErr = loadErr
-			} else if pace.isBusy() {
+			} else if pace.isLoading() {
 				lock()
-				log.Printf("rb-bridge: deck active while settling on-demand metadata for %s; pausing", mount)
+				log.Printf("rb-bridge: a deck is loading a track while the on-demand metadata of %s settles; the next job settles it", mount)
 				return res, nil
 			} else {
 				dirty := current.Pending.Perf > 0 || current.Pending.Verify || current.Mode != rbstate.ModeOnDemand
@@ -259,13 +249,13 @@ func FillInBackground(ctx context.Context, mount string, o FillOptions) (FillRes
 		log.Printf("rb-bridge: on-demand mode for %s: rows/lists current, skipping background perf pass (%s)", mount, time.Since(start).Round(time.Millisecond))
 		return res, nil
 	}
-	if view.view != nil && snap.Stamp != view.stamp && o.Stage == nil && !rowsDeferred {
+	if view.view != nil && snap.Stamp != view.stamp && o.Stage == nil {
 		// The window left the exports to the job and they change no row and no list: the snapshot
 		// takes their stamp, as that window would have given it, and the job compares every file.
-		// Never write to the stick while a deck is playing or loading; wait for idle and re-check
-		// activity inside the volume lock immediately before saving.
+		// Never while a deck is loading a track: the load is waited for, and looked for again
+		// inside the volume lock immediately before saving. A playing deck is not waited for.
 		for {
-			if err = pace.waitIdle(); err != nil {
+			if err = pace.waitNotLoading(); err != nil {
 				return res, err
 			}
 			if unlock, err = rbstate.LockVolume(mount, fillLockWait); err != nil {
@@ -276,7 +266,7 @@ func FillInBackground(ctx context.Context, mount string, o FillOptions) (FillRes
 				if fillStampLockTestHook != nil {
 					fillStampLockTestHook()
 				}
-				if pace.isBusy() {
+				if pace.isLoading() {
 					busy = true
 				} else {
 					snap.Stamp, snap.Sources, snap.Pending.Verify = view.stamp, view.view.Sources, true
@@ -348,12 +338,12 @@ func FillInBackground(ctx context.Context, mount string, o FillOptions) (FillRes
 	})
 	f.report()
 	err = f.run(order)
-	if view.view != nil && !rowsDeferred && f.applicable() == 0 && (err == nil || errors.Is(err, ErrFilesUnreadable)) {
+	if view.view != nil && f.applicable() == 0 && (err == nil || errors.Is(err, ErrFilesUnreadable)) {
 		want := pendingRowsForView(view.view, snap)
 		if want != snap.Pending.Rows {
-			if pace.waitNotLoading() == nil && !pace.isBusy() {
+			if pace.waitNotLoading() == nil {
 				if lock, lockErr := rbstate.LockVolume(mount, fillLockWait); lockErr == nil {
-					if current, loadErr := rbstate.Load(dbDir); loadErr == nil && !pace.isBusy() {
+					if current, loadErr := rbstate.Load(dbDir); loadErr == nil && !pace.isLoading() {
 						current.Pending.Rows = pendingRowsForView(view.view, current)
 						if saveErr := current.Save(dbDir); saveErr == nil {
 							snap = current
@@ -373,7 +363,7 @@ func FillInBackground(ctx context.Context, mount string, o FillOptions) (FillRes
 		// is closed first, or the lines of every later track would go to the file that is gone.
 		e := stage.Close()
 		if e == nil {
-			e = buildNextWhenIdle(true, false)
+			e = buildNext(true, false)
 		}
 		if e != nil {
 			log.Printf("rb-bridge: %v", e)
@@ -421,8 +411,8 @@ func FillInBackground(ctx context.Context, mount string, o FillOptions) (FillRes
 		}
 		// (Only when there is something to publish: reading a 50,000-track export alone is more than
 		// a window has, and the job made a next library and asked for a remount after every swap.)
-		if e := errNoNext; (rowsDeferred || ahead.staged+ahead.updates+parked > 0) && view.view != nil && o.Stage == nil && (rowsDeferred || parked > 0 || ahead.cost() > hookWindow-spare) {
-			if e = buildNextWhenIdle(false, true); e == nil {
+		if e := errNoNext; ahead.staged+ahead.updates+parked > 0 && view.view != nil && o.Stage == nil && (parked > 0 || ahead.cost() > hookWindow-spare) {
+			if e = buildNext(false, true); e == nil {
 				res.Publish = next.ask()
 			} else if !errors.Is(e, errNoNext) && err == nil {
 				err = e

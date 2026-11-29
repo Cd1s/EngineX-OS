@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -206,6 +207,42 @@ func (c *KeyCache) getWithLease(ctx context.Context, salt, passphrase []byte) (*
 	c.derived += time.Since(t0)
 	c.mu.Unlock()
 	return cloneCipherKeys(k), false, lease, nil
+}
+
+// KeyReady reports that reading the OneLibrary at path costs no key derivation: the file is plain
+// SQLite, or the keys of its salt are in this cache (in memory or in its shared directory). It
+// reads the file's first 16 bytes and derives nothing; a mount window plans with it, since a
+// derivation takes seconds on a deck. False when it cannot tell.
+func (c *KeyCache) KeyReady(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	var salt [sqlcipherSaltSize]byte
+	_, err = io.ReadFull(f, salt[:])
+	f.Close()
+	if err != nil {
+		return false
+	}
+	if string(salt[:]) == "SQLite format 3\x00" {
+		return true
+	}
+	if c == nil {
+		return false
+	}
+	passphrase := []byte(oneLibraryPassphrase)
+	c.mu.Lock()
+	_, ok := c.keys[string(salt[:])+"\x00"+string(passphrase)]
+	c.mu.Unlock()
+	if ok {
+		return true
+	}
+	k, ok := c.readSharedLocked(salt[:], passphrase)
+	if ok {
+		clear(k.enc)
+		clear(k.mac)
+	}
+	return ok
 }
 
 func sharedKeyName(salt, passphrase []byte) string {

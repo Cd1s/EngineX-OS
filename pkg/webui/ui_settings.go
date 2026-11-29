@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/internal/stems"
+	"github.com/Cd1s/EngineX-OS/pkg/bridge"
 )
 
 // Build metadata injected at link time via -ldflags:
@@ -988,7 +989,8 @@ func (s *Server) usbPreparingState(now time.Time) (bool, *usbPrepareStatus) {
 		return strings.TrimSpace(string(data)), true
 	}
 
-	if text, ok := readStatus(path, 30*time.Second); ok {
+	// The status of a job that was killed is no conversion: the banner goes with it.
+	if text, ok := readStatus(path, 30*time.Second); ok && bridge.ConversionInProgress(path) {
 		if strings.HasPrefix(text, "{") {
 			var st usbPrepareStatus
 			if json.Unmarshal([]byte(text), &st) == nil {

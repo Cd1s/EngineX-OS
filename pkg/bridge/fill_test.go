@@ -348,6 +348,17 @@ func setDeck(t *testing.T, active bool) {
 	}
 }
 
+// setLoading writes the deck-activity file of a deck that is, or is no longer, loading a track.
+func setLoading(t *testing.T, loading bool) {
+	t.Helper()
+	if err := writePrivateJSON(deckActivityPath(), DeckActivity{Loading: loading, UpdatedAtMS: time.Now().UnixMilli()}); err != nil {
+		t.Fatal(err)
+	}
+	if IsDeckLoading() != loading {
+		t.Fatalf("deck loading %v", loading)
+	}
+}
+
 // Priority first, newest request first, then every other track sorted by path. A path the view
 // does not have is tried a bounded number of times and does not hold the job up; the acks
 // survive a restarted queue. Replaces TestOrderTracksForPreparePriorityThenPathSorted,
@@ -913,18 +924,20 @@ func TestIsEngineCopyingHaltsFill(t *testing.T) {
 	}
 }
 
-// Finding 4.2: FillInBackground must never copy a full m.db (.rb-next.db) or run a whole-file
-// fsync onto the USB stick while any deck is active; it starts next.build only when no deck is
-// active and lets existing sticks keep staging to /data while deferring .rb-next.db until idle.
+// Finding 4.2, as the maintainer's rule of 2026-11-29 changed it ("background filling never waits
+// for idle indefinitely"): the job writes nothing on the stick while a deck LOADS a track, and
+// goes on when the load has ended. A playing deck no longer holds the next library: that wait
+// left a stick inserted during a set without its lists for as long as the set lasted. While a
+// deck plays the build's writes are small and paced (TestRBInstantJobFinishesWhileADeckPlays).
 func TestFillDefersNextLibraryCopyWhileDeckPlaying(t *testing.T) {
-	t.Run("first_insert_waits_for_idle", func(t *testing.T) {
+	t.Run("first_insert_waits_for_a_load", func(t *testing.T) {
 		defer SetPriorityDirForTest(t.TempDir())()
 		base := t.TempDir()
 		t.Setenv(rbstate.StageEnv, filepath.Join(base, "stage"))
 		mount := filepath.Join(base, "stick")
 		testfixture.LargeExport(t, mount, 40)
 
-		setDeck(t, true)
+		setLoading(t, true)
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 
@@ -941,30 +954,30 @@ func TestFillDefersNextLibraryCopyWhileDeckPlaying(t *testing.T) {
 		time.Sleep(180 * time.Millisecond)
 		select {
 		case out := <-doneCh:
-			t.Fatalf("FillInBackground finished while deck played: res=%+v err=%v", out.res, out.err)
+			t.Fatalf("FillInBackground finished while a deck loaded: res=%+v err=%v", out.res, out.err)
 		default:
 		}
 		if _, err := os.Stat(filepath.Join(dbDirOf(mount), nextDB)); err == nil {
-			t.Fatal(".rb-next.db was written to the stick while a deck played")
+			t.Fatal(".rb-next.db was written to the stick while a deck loaded")
 		}
 		if _, err := os.Stat(filepath.Join(dbDirOf(mount), rbstate.SwapName)); err == nil {
-			t.Fatal(".rb-next.swap was written to the stick while a deck played")
+			t.Fatal(".rb-next.swap was written to the stick while a deck loaded")
 		}
 
-		setDeck(t, false)
+		setDeck(t, true) // the load has ended and the deck plays: the job goes on
 		out := <-doneCh
 		if out.err != nil || !out.res.Publish {
-			t.Fatalf("after deck became idle: res=%+v err=%v", out.res, out.err)
+			t.Fatalf("after the load, the deck playing: res=%+v err=%v", out.res, out.err)
 		}
 		if _, err := os.Stat(filepath.Join(dbDirOf(mount), nextDB)); err != nil {
-			t.Fatalf("expected .rb-next.db after idle: %v", err)
+			t.Fatalf("expected .rb-next.db after the load: %v", err)
 		}
 		if _, err := os.Stat(filepath.Join(dbDirOf(mount), rbstate.SwapName)); err != nil {
-			t.Fatalf("expected .rb-next.swap after idle: %v", err)
+			t.Fatalf("expected .rb-next.swap after the load: %v", err)
 		}
 	})
 
-	t.Run("existing_stick_stages_on_data_and_defers_next_db_until_idle", func(t *testing.T) {
+	t.Run("existing_stick_makes_the_next_library_while_a_deck_plays", func(t *testing.T) {
 		defer SetPriorityDirForTest(t.TempDir())()
 		oldGap, oldCache := playingReadGap, fromCache
 		playingReadGap, fromCache = 2*time.Millisecond, 0
@@ -981,47 +994,18 @@ func TestFillDefersNextLibraryCopyWhileDeckPlaying(t *testing.T) {
 		later := time.Now().Add(time.Hour)
 		_ = os.Chtimes(filepath.Join(mount, "PIONEER/rekordbox/export.pdb"), later, later)
 
-		setDeck(t, true)
+		keepDeck(t, true, false)
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-
-		var stagedProgress atomic.Int32
-		type outcome struct {
-			res FillResult
-			err error
+		res, err := FillInBackground(ctx, mount, FillOptions{})
+		if err != nil || !res.Publish {
+			t.Fatalf("the next library was not made while a deck played: res=%+v err=%v", res, err)
 		}
-		doneCh := make(chan outcome, 1)
-		go func() {
-			r, e := FillInBackground(ctx, mount, FillOptions{
-				Progress: func(done, _ int) { stagedProgress.Store(int32(done)) },
-			})
-			doneCh <- outcome{r, e}
-		}()
-
-		deadline := time.Now().Add(3 * time.Second)
-		for time.Now().Before(deadline) && stagedProgress.Load() == 0 {
-			time.Sleep(15 * time.Millisecond)
-		}
-		time.Sleep(150 * time.Millisecond)
-		select {
-		case out := <-doneCh:
-			t.Fatalf("FillInBackground finished next.build while deck played: res=%+v err=%v", out.res, out.err)
-		default:
-		}
-		if stagedProgress.Load() == 0 {
-			t.Fatal("staging to /data did not run while deck played")
-		}
-		if _, err := os.Stat(filepath.Join(dbDirOf(mount), nextDB)); err == nil {
-			t.Fatal(".rb-next.db was written to the stick while a deck played")
-		}
-
-		setDeck(t, false)
-		out := <-doneCh
-		if out.err != nil || !out.res.Publish {
-			t.Fatalf("after deck became idle: res=%+v err=%v", out.res, out.err)
+		if !IsDeckActive() {
+			t.Fatal("the deck stopped playing during the test")
 		}
 		if _, err := os.Stat(filepath.Join(dbDirOf(mount), nextDB)); err != nil {
-			t.Fatalf("expected .rb-next.db after idle: %v", err)
+			t.Fatalf("expected .rb-next.db: %v", err)
 		}
 	})
 }

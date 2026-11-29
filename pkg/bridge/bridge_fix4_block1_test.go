@@ -157,8 +157,9 @@ func TestR4_Block3_DirectViewAndSmartMatchHelpersRespectContext(t *testing.T) {
 	}
 }
 
-// FIX 4 (locked re-check): if playback starts between waitIdle() and the locked stamp save,
-// FillInBackground must release the lock without writing the stick and wait for idle again.
+// FIX 4 (locked re-check), as the maintainer's rule of 2026-11-29 changed it: if a deck starts to
+// LOAD a track between the wait and the locked stamp save, FillInBackground must release the lock
+// without writing the stick and wait for the load. (A playing deck no longer holds the save.)
 func TestR4_Fix4_FillStampSaveRechecksBusyInsideLock(t *testing.T) {
 	defer SetPriorityDirForTest(t.TempDir())()
 	base := t.TempDir()
@@ -185,7 +186,7 @@ func TestR4_Fix4_FillStampSaveRechecksBusyInsideLock(t *testing.T) {
 	fillStampLockTestHook = func() {
 		lockEntries.Add(1)
 		once.Do(func() {
-			setDeck(t, true)
+			setLoading(t, true)
 			close(hookEntered)
 		})
 	}
@@ -203,21 +204,21 @@ func TestR4_Fix4_FillStampSaveRechecksBusyInsideLock(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	select {
 	case e := <-doneCh:
-		t.Fatalf("FillInBackground saved snapshot inside LockVolume after deck became active (err=%v)", e)
+		t.Fatalf("FillInBackground saved snapshot inside LockVolume after a deck began to load (err=%v)", e)
 	default:
 	}
 	if cur := loadSnapshot(t, mount); cur.Stamp != before.Stamp {
-		t.Fatalf("snapshot stamp overwritten inside LockVolume while deck active: %q -> %q", before.Stamp, cur.Stamp)
+		t.Fatalf("snapshot stamp overwritten inside LockVolume while a deck loaded: %q -> %q", before.Stamp, cur.Stamp)
 	}
 	if n := lockEntries.Load(); n != 1 {
-		t.Fatalf("FillInBackground re-entered LockVolume while deck was active (%d entries, want 1)", n)
+		t.Fatalf("FillInBackground re-entered LockVolume while a deck was loading (%d entries, want 1)", n)
 	}
 
-	setDeck(t, false)
+	setLoading(t, false)
 	if e := <-doneCh; e != nil {
-		t.Fatalf("FillInBackground after deck became idle: %v", e)
+		t.Fatalf("FillInBackground after the load: %v", e)
 	}
 	if after := loadSnapshot(t, mount); after.Stamp == before.Stamp {
-		t.Fatal("snapshot stamp was not updated once deck became idle")
+		t.Fatal("snapshot stamp was not updated once the load had ended")
 	}
 }

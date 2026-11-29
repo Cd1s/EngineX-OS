@@ -288,14 +288,15 @@ func TestR4_Block3_ViewAndSmartMatchRespectDeadline(t *testing.T) {
 	})
 }
 
-// FIX 4: background stamp save must wait for idle AND re-check pace.isBusy() inside LockVolume
-// before writing .rb-bridge-snapshot to the stick.
+// FIX 4, as the maintainer's rule of 2026-11-29 changed it ("background filling never waits for
+// idle indefinitely"): the background stamp save waits while a deck LOADS a track, and looks for a
+// load again inside LockVolume before it writes .rb-bridge-snapshot to the stick. A playing deck
+// no longer holds it: a set lasts hours.
 func TestR4_Fix4_FillStampSaveWaitsForPlaybackIdle(t *testing.T) {
-	t.Run("defers_stamp_save_while_deck_playing", func(t *testing.T) {
-		defer SetPriorityDirForTest(t.TempDir())()
+	prepare := func(t *testing.T) (mount string, before *rbstate.Snapshot) {
 		base := t.TempDir()
 		t.Setenv(rbstate.StageEnv, filepath.Join(base, "stage"))
-		mount := filepath.Join(base, "stick")
+		mount = filepath.Join(base, "stick")
 		testfixture.LargeExport(t, mount, 4)
 		mountNow(t, mount, MountOptions{})
 		if _, err := FillInBackground(context.Background(), mount, FillOptions{}); err != nil {
@@ -303,14 +304,19 @@ func TestR4_Fix4_FillStampSaveWaitsForPlaybackIdle(t *testing.T) {
 		}
 		mountNow(t, mount, MountOptions{Publish: true})
 
-		before := loadSnapshot(t, mount)
+		before = loadSnapshot(t, mount)
 		// Touch export.pdb so snap.Stamp != view.stamp with zero structural diff.
 		later := time.Now().Add(time.Hour)
 		if err := os.Chtimes(filepath.Join(mount, "PIONEER", "rekordbox", "export.pdb"), later, later); err != nil {
 			t.Fatal(err)
 		}
+		return mount, before
+	}
+	t.Run("defers_stamp_save_while_deck_loading", func(t *testing.T) {
+		defer SetPriorityDirForTest(t.TempDir())()
+		mount, before := prepare(t)
 
-		setDeck(t, true)
+		setLoading(t, true)
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		doneCh := make(chan error, 1)
@@ -322,19 +328,36 @@ func TestR4_Fix4_FillStampSaveWaitsForPlaybackIdle(t *testing.T) {
 		time.Sleep(220 * time.Millisecond)
 		select {
 		case e := <-doneCh:
-			t.Fatalf("FillInBackground saved snapshot and exited while deck was playing (err=%v)", e)
+			t.Fatalf("FillInBackground saved snapshot and exited while a deck was loading (err=%v)", e)
 		default:
 		}
 		if cur := loadSnapshot(t, mount); cur.Stamp != before.Stamp {
-			t.Fatalf("snapshot stamp changed from %q to %q while deck played", before.Stamp, cur.Stamp)
+			t.Fatalf("snapshot stamp changed from %q to %q while a deck loaded", before.Stamp, cur.Stamp)
 		}
 
-		setDeck(t, false)
+		setLoading(t, false)
 		if e := <-doneCh; e != nil {
-			t.Fatalf("FillInBackground after deck stopped: %v", e)
+			t.Fatalf("FillInBackground after the load: %v", e)
 		}
 		if after := loadSnapshot(t, mount); after.Stamp == before.Stamp {
-			t.Fatal("snapshot stamp was not updated once deck became idle")
+			t.Fatal("snapshot stamp was not updated once the load had ended")
+		}
+	})
+	t.Run("saves_stamp_while_deck_playing", func(t *testing.T) {
+		defer SetPriorityDirForTest(t.TempDir())()
+		mount, before := prepare(t)
+
+		keepDeck(t, true, false)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if _, err := FillInBackground(ctx, mount, FillOptions{}); err != nil {
+			t.Fatalf("FillInBackground while a deck played: %v", err)
+		}
+		if !IsDeckActive() {
+			t.Fatal("the deck stopped playing during the test")
+		}
+		if after := loadSnapshot(t, mount); after.Stamp == before.Stamp {
+			t.Fatal("snapshot stamp was not updated while a deck played: the job waited for idle")
 		}
 	})
 }

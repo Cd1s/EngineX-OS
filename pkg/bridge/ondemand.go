@@ -200,7 +200,7 @@ func (q *PriorityQueue) NoteLoading(now time.Time) {
 	if q == nil {
 		return
 	}
-	if _, err := os.Lstat(usbPreparingFlagPath); err != nil {
+	if !ConversionInProgress(getUSBPreparingFlagPath()) {
 		return
 	}
 	if now.IsZero() {

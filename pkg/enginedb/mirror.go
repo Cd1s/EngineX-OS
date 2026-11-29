@@ -70,6 +70,19 @@ func LibraryState(file string) string {
 
 const mirrorFlushBytes = 16 << 20 // cap dirty page cache during fresh mirror to <= 16 MiB
 
+// MirrorFlushLimit, when set, gives the step between two syncs of a fresh mirror at this moment:
+// the caller's job lowers it while a deck plays, so the stick gets small batches (pkg/bridge).
+var MirrorFlushLimit func() int64
+
+func mirrorFlushStep() int64 {
+	if MirrorFlushLimit != nil {
+		if n := MirrorFlushLimit(); n > 0 {
+			return n
+		}
+	}
+	return mirrorFlushBytes
+}
+
 var syncMirrorFile = syncFilePath
 
 type mirroring struct {
@@ -271,7 +284,7 @@ func (mr *mirroring) transaction(do func() error) error {
 		}
 	}
 	if err == nil && mr.fresh && mr.nextPath != "" {
-		if st, serr := os.Stat(mr.nextPath); serr == nil && st.Size()-mr.syncedSize >= mirrorFlushBytes {
+		if st, serr := os.Stat(mr.nextPath); serr == nil && st.Size()-mr.syncedSize >= mirrorFlushStep() {
 			if mr.pace != nil {
 				err = mr.pace(0)
 			}

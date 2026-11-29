@@ -768,7 +768,8 @@ func (p *pass) run(ctx context.Context, mountPath string) (skip string, err erro
 		}
 	}
 	if !p.opts.SkipPreparingCheck && !p.opts.OnEject {
-		if _, err := os.Stat(getUSBPreparingFlagPath()); err == nil {
+		// The status of a job that was killed is no conversion: it is removed here.
+		if ConversionInProgress(getUSBPreparingFlagPath()) {
 			return "conversion is in progress", errConverting
 		}
 	}

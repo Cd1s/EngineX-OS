@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/analyzer"
+	"github.com/Cd1s/EngineX-OS/pkg/bridge"
 	"github.com/Cd1s/EngineX-OS/pkg/deemixclient"
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
 	"github.com/Cd1s/EngineX-OS/pkg/resourceguard"
@@ -173,6 +174,8 @@ func StreamSync(args []string) error {
 	go webui.DisableWiFiPowerSave(ctx)
 	dl.RemoveStaleParts()
 	dl.Trim("")
+	// A conversion job that was killed left its status behind: a service start clears it.
+	_ = bridge.ConversionInProgress(usbLoadingStatusPath())
 	// The file itself, not enginex-suite-exec's .id: a binary deployed over it keeps that.
 	var build string
 	if exe, err := os.Executable(); err == nil {
