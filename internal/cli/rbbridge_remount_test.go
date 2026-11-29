@@ -816,3 +816,25 @@ func TestRemountCleansEmptyMountDirBeforeAdd(t *testing.T) {
 		t.Fatalf("cleanupEmptyMountDir removed symlink target: %v", err)
 	}
 }
+
+// Right deck, 2026-11-29: the remount's remove of a read-write HFS+ stick took the volume away
+// until a re-plug. Its unmount is never lazy and edisksd forgets the volume at the remove, so the
+// helper never sends one: the next insert publishes (FAT still remounts: TestIssue301Remount...).
+func TestRemountNeverRemovesAReadWriteHFSVolume(t *testing.T) {
+	f := newFakeStick(t)
+	f.engine("5", "", "")
+	info, err := os.ReadFile(mountinfoPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rw := strings.Replace(string(info), "vfat /dev/sdz1 rw,utf8", "hfsplusx /dev/sdz1 rw,force", 1)
+	if err := os.WriteFile(mountinfoPath, []byte(rw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := runRemount(context.Background(), f.mount); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.seen(); len(got) != 0 {
+		t.Fatalf("uevent writes %q on a read-write HFS+ volume", got)
+	}
+}

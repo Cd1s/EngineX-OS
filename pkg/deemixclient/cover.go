@@ -109,6 +109,35 @@ func (c *Client) EmbedCover(ctx context.Context, path, address string) error {
 	return replaceFile(path, func(in io.Reader, out io.Writer) error { return insertAPIC(in, out, cover, mime) })
 }
 
+// EmbedPicture writes cover (JPEG or PNG) into an MP3 or FLAC, told by its content, that has no
+// picture yet, in one replace of the file; any other file is left as it is. A shadow copy carries
+// its source's cover this way: Engine takes a local file's cover from its tags.
+func EmbedPicture(path string, cover []byte) error {
+	magic, err := coverAudioMagic(path)
+	if err != nil {
+		return err
+	}
+	isFLAC := magic == "fLaC"
+	isMP3 := strings.HasPrefix(magic, "ID3") || (len(magic) >= 2 && magic[0] == 0xFF && magic[1]&0xE0 == 0xE0)
+	if !isFLAC && !isMP3 {
+		return nil
+	}
+	if has, err := hasPicture(path); err != nil || has {
+		return err
+	}
+	mime := "image/jpeg"
+	if bytes.HasPrefix(cover, []byte("\x89PNG")) {
+		mime = "image/png"
+	}
+	if cover, mime, err = capCover(cover, mime); err != nil {
+		return err
+	}
+	if isFLAC {
+		return replaceFile(path, func(in io.Reader, out io.Writer) error { return insertFLACPicture(in, out, cover, mime) })
+	}
+	return replaceFile(path, func(in io.Reader, out io.Writer) error { return insertAPIC(in, out, cover, mime) })
+}
+
 func coverAudioMagic(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {

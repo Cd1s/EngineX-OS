@@ -29,6 +29,7 @@ import (
 
 	"github.com/Cd1s/EngineX-OS/pkg/compat"
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
+	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
 	"github.com/Cd1s/EngineX-OS/pkg/rekordbox"
 )
 
@@ -1566,9 +1567,17 @@ func exportEngineArtwork(db *sql.DB, root string, id int64, resolver *compat.Res
 				return "", err
 			}
 		}
-		rel, err := resolver.Resolve("Engine Library/Artwork/" + base64.RawURLEncoding.EncodeToString(sum) + ".jpg")
+		stem := base64.RawURLEncoding.EncodeToString(sum)
+		rel, err := resolver.Resolve("Engine Library/Artwork/" + stem + ".jpg")
 		if err != nil {
-			return "", nil
+			// A rekordbox stick's cover is its export's own picture (the browse table).
+			export, ok := rbstate.BrowseArtworkPath(filepath.Join(root, "Engine Library", "Database2"), stem)
+			if !ok {
+				return "", nil
+			}
+			if rel, err = resolver.Resolve(export); err != nil {
+				return "", nil
+			}
 		}
 		file, err := os.Open(resolver.FullPath(rel))
 		if err != nil {

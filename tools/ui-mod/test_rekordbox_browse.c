@@ -293,6 +293,7 @@ struct gui_hook_arg {
     const char *art_path;
     const char *note_mdb;
     int failures;
+    const char *cold_art; /* a cover on a drive no table was loaded for */
 };
 
 static uint64_t g_dup_race_gen;
@@ -326,12 +327,14 @@ static void *run_gui_browse_guard(void *arg) {
     struct statx stx;
     if (sc_rbb_statx_rgb(a->rgb_path, &stx) != 0) a->failures++;
 #endif
-    if (sc_rbb_map_artwork(a->art_path, mapped) != 0) a->failures++;
+    /* 2026-11-29: Engine decides on its GUI thread whether a row has a cover (twin: 82 opens and stats of
+     * Engine Library/Artwork on EMain, all refused, so every row got the placeholder). A cover of a drive whose table
+     * a library thread loaded is served there too; a drive with no loaded table is not read from a GUI thread. */
+    if (sc_rbb_map_artwork(a->art_path, mapped) != 1) a->failures++;
     int afd = sc_rbb_open_artwork(a->art_path, O_RDONLY | O_CLOEXEC);
-    if (afd >= 0) {
-        close(afd);
-        a->failures++;
-    }
+    if (afd < 0) a->failures++;
+    else close(afd);
+    if (a->cold_art && (sc_rbb_map_artwork(a->cold_art, mapped) != 0 || sc_rbb_open_artwork(a->cold_art, O_RDONLY) >= 0)) a->failures++;
     return NULL;
 }
 
@@ -579,8 +582,8 @@ int main(void) {
         sc_rbb_note_path(mdb_path);
         assert(__atomic_load_n(&sc_rbb_active, __ATOMIC_RELAXED) == 1);
 
-        /* Proof C (Finding 2): SceneGraph, EMain, EPlanckApp, QSGRenderThread must bypass ALL browse hooks,
-         * and sc_rbb_note_path on a GUI thread must not register unindexed mounts or read .rb-bridge-browse. */
+        /* Proof C (Finding 2): SceneGraph, EMain, EPlanckApp, QSGRenderThread bypass the waveform hooks, never register
+         * a mount or read .rb-bridge-browse (sc_rbb_note_path and covers alike), and get a cover only from a loaded table. */
         char gui_stick[PATH_MAX], gui_dbdir[PATH_MAX], gui_mdb[PATH_MAX], gui_idx[PATH_MAX];
         path_fmt(gui_stick, sizeof gui_stick, root, "/GUI_STICK");
         path_fmt(gui_dbdir, sizeof gui_dbdir, gui_stick, "/Engine Library/Database2");
@@ -593,12 +596,13 @@ int main(void) {
                  "RBB1 %s tag1\nT\t1\t60.0\t44100\t/PIONEER/USBANLZ/P001/00000001/ANLZ0000.DAT\n", uuid);
         write_file_all(gui_idx, gui_idx_body, strlen(gui_idx_body));
 
-        char valid_art[PATH_MAX];
+        char valid_art[PATH_MAX], cold_art[PATH_MAX];
         path_fmt(valid_art, sizeof valid_art, stick, "/Engine Library/Artwork/JcGzLMZmZphFwIWYUrbI7LyECvA.jpg");
+        path_fmt(cold_art, sizeof cold_art, gui_stick, "/Engine Library/Artwork/JcGzLMZmZphFwIWYUrbI7LyECvA.jpg");
         path_fmt(rgb_req, sizeof rgb_req, ovdir, "/10.rgb");
         const char *gui_names[] = {"SceneGraph", "EMain", "EPlanckApp", "QSGRenderThread"};
         for (size_t i = 0; i < sizeof gui_names / sizeof *gui_names; i++) {
-            struct gui_hook_arg ga = {gui_names[i], rgb_req, valid_art, gui_mdb, 0};
+            struct gui_hook_arg ga = {gui_names[i], rgb_req, valid_art, gui_mdb, 0, cold_art};
             pthread_t gth;
             assert(pthread_create(&gth, NULL, run_gui_browse_guard, &ga) == 0);
             assert(pthread_join(gth, NULL) == 0);
@@ -748,6 +752,89 @@ int main(void) {
         assert(matches_29 == 1);
 
         assert(review_failures == 0);
+    }
+
+    /* 2026-11-29: the right deck's HFS+ stick holds its export under a hidden .PIONEER while the export names
+     * /PIONEER/...: no cover ever showed there. The picture is found under .PIONEER, the stat redirect points at the
+     * file that exists, and a picture larger than a stock Engine library's cover is never handed to Engine. */
+    {
+        char hstick[PATH_MAX], hdb[PATH_MAX], hart[PATH_MAX], hfile[PATH_MAX], hbig[PATH_MAX], hidx[PATH_MAX], req[PATH_MAX], mapped[PATH_MAX];
+        path_fmt(hstick, sizeof hstick, root, "/HIDDEN");
+        path_fmt(hdb, sizeof hdb, hstick, "/Engine Library/Database2");
+        path_fmt(hart, sizeof hart, hstick, "/.PIONEER/Artwork/00001");
+        mkdir_p(hdb);
+        mkdir_p(hart);
+        path_fmt(hfile, sizeof hfile, hart, "/a1.jpg");
+        write_file_all(hfile, "\xff\xd8\xff\xe0HIDDENJPG", 13);
+        path_fmt(hbig, sizeof hbig, hart, "/a2.jpg");
+#ifndef SC_RBB_ART_MAX
+#define SC_RBB_ART_MAX (1 << 20) /* the stock cover size the hook allows (rekordbox_browse.h) */
+#endif
+        size_t big = (size_t)SC_RBB_ART_MAX + 1;
+        char *bigbuf = calloc(1, big);
+        assert(bigbuf);
+        memcpy(bigbuf, "\xff\xd8\xff\xe0", 4);
+        write_file_all(hbig, bigbuf, big);
+        free(bigbuf);
+        path_fmt(hidx, sizeof hidx, hdb, "/.rb-bridge-browse");
+        const char *hbody = "RBB1 7f3c2a10-0000-4000-8000-000000000001\n"
+                            "A\tHIDDENSTEM\t/PIONEER/Artwork/00001/a1.jpg\n"
+                            "A\tBIGSTEM\t/PIONEER/Artwork/00001/a2.jpg\n";
+        write_file_all(hidx, hbody, strlen(hbody));
+        char hmdb[PATH_MAX];
+        path_fmt(hmdb, sizeof hmdb, hdb, "/m.db");
+        sc_rbb_note_path(hmdb);
+        path_fmt(req, sizeof req, hstick, "/Engine Library/Artwork/HIDDENSTEM.jpg");
+        assert(sc_rbb_map_artwork(req, mapped) == 1);
+        assert(strcmp(mapped, hfile) == 0);
+        int hfd = sc_rbb_open_artwork(req, O_RDONLY | O_CLOEXEC);
+        assert(hfd >= 0);
+        char got[16] = {0};
+        assert(read(hfd, got, sizeof got) == 13 && memcmp(got + 4, "HIDDENJPG", 9) == 0);
+        close(hfd);
+        /* 2026-11-29 (twin): Engine's library thread serves a cover over Link after opening it O_RDWR|O_CREAT, as
+         * it opens m.db. It gets the picture, read-only (a write fails), and nothing is created on the stick. */
+        hfd = sc_rbb_open_artwork(req, O_RDWR | O_CREAT | O_LARGEFILE | O_CLOEXEC);
+        if (hfd < 0) {
+            fprintf(stderr, "LINK COVER FAIL: the O_RDWR|O_CREAT cover open Engine serves Link from got no picture\n");
+            return 1;
+        }
+        memset(got, 0, sizeof got);
+        assert(read(hfd, got, sizeof got) == 13 && memcmp(got + 4, "HIDDENJPG", 9) == 0);
+        assert(write(hfd, "x", 1) < 0);
+        close(hfd);
+        char hlib_art[PATH_MAX], hreal[PATH_MAX];
+        path_fmt(hlib_art, sizeof hlib_art, hstick, "/Engine Library/Artwork");
+        assert(access(hlib_art, F_OK) != 0);
+        assert(sc_rbb_open_artwork(req, O_RDWR | O_TRUNC) < 0);
+        assert(sc_rbb_open_artwork(req, O_RDWR | O_CREAT | O_EXCL) < 0);
+        assert(sc_rbb_open_artwork(req, O_WRONLY) < 0);
+        /* A real Artwork file stays Engine's for a read-write open. */
+        mkdir_p(hlib_art);
+        path_fmt(hreal, sizeof hreal, hlib_art, "/HIDDENSTEM.jpg");
+        write_file_all(hreal, "\xff\xd8\xff\xe0REAL", 8);
+        assert(sc_rbb_open_artwork(req, O_RDWR | O_CREAT | O_CLOEXEC) < 0);
+        assert(unlink(hreal) == 0 && rmdir(hlib_art) == 0);
+        printf("2026-11-29: the read-write cover open Engine serves Link from gets the picture read-only: PASS\n");
+        /* 2026-11-29 (twin): before serving a cover over Link Engine asks for its canonical name; a mapped cover
+         * is its own (the hook's realpath answers with it after ENOENT), anything else is left to ENOENT. */
+        if (sc_rbb_canonical_artwork(req) != strlen(req)) {
+            fprintf(stderr, "LINK COVER FAIL: a mapped cover has no canonical name, so Engine never serves it over Link\n");
+            return 1;
+        }
+        char odd[PATH_MAX];
+        path_fmt(odd, sizeof odd, hstick, "/Engine Library/./Artwork/HIDDENSTEM.jpg");
+        assert(sc_rbb_canonical_artwork(odd) == 0);
+        path_fmt(odd, sizeof odd, hstick, "/Engine Library/Artwork/NOSUCHSTEM.jpg");
+        assert(sc_rbb_canonical_artwork(odd) == 0);
+        path_fmt(odd, sizeof odd, hstick, "/Engine Library/Artwork/BIGSTEM.jpg");
+        assert(sc_rbb_canonical_artwork(odd) == 0);
+        assert(sc_rbb_canonical_artwork("Engine Library/Artwork/HIDDENSTEM.jpg") == 0);
+        printf("2026-11-29: a mapped cover is its own canonical name, nothing else is: PASS\n");
+        path_fmt(req, sizeof req, hstick, "/Engine Library/Artwork/BIGSTEM.jpg");
+        assert(sc_rbb_map_artwork(req, mapped) == 0);
+        assert(sc_rbb_open_artwork(req, O_RDONLY | O_CLOEXEC) < 0);
+        printf("2026-11-29: a cover under a hidden .PIONEER is served; one larger than a stock cover is not: PASS\n");
     }
 
     /* Clean up temp dir */
