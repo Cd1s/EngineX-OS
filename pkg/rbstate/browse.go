@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"syscall"
 )
 
 const (
@@ -175,4 +177,53 @@ func SaveBrowseIndexAsCtx(ctx context.Context, file string, s *Snapshot) error {
 		return err
 	}
 	return ReplaceFileCtx(ctx, file, EncodeBrowseIndex(s))
+}
+
+var browseArt struct {
+	sync.Mutex
+	file string
+	sig  [3]int64 // size, mtime, inode of the table read
+	art  map[string]string
+}
+
+// BrowseArtworkPath is the rekordbox picture of the cover Engine names <stem>.jpg in the library
+// in dbDir: its "A" row in the browse table the mount build writes, the export's own path on the
+// stick. Engine's opens of the cover are answered with that file (the UI hook); the suite's own
+// readers take it from here. ok is false without a table that matches the library's snapshot.
+func BrowseArtworkPath(dbDir, stem string) (path string, ok bool) {
+	head, err := ReadHeader(dbDir)
+	if err != nil || head.Mode != ModeOnDemand {
+		return "", false
+	}
+	file := filepath.Join(dbDir, BrowseIndexName)
+	st, err := os.Stat(file)
+	if err != nil || !st.Mode().IsRegular() || !BrowseIndexMatchesFile(file, head) {
+		return "", false
+	}
+	sig := [3]int64{st.Size(), st.ModTime().UnixNano(), 0}
+	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
+		sig[2] = int64(sys.Ino)
+	}
+	browseArt.Lock()
+	defer browseArt.Unlock()
+	if browseArt.file != file || browseArt.sig != sig {
+		f, err := os.Open(file)
+		if err != nil {
+			return "", false
+		}
+		defer f.Close()
+		art := map[string]string{}
+		scan := bufio.NewScanner(io.LimitReader(f, 64<<20))
+		for scan.Scan() {
+			if fields := strings.SplitN(scan.Text(), "\t", 3); len(fields) == 3 && fields[0] == "A" {
+				art[fields[1]] = fields[2]
+			}
+		}
+		if scan.Err() != nil {
+			return "", false
+		}
+		browseArt.file, browseArt.sig, browseArt.art = file, sig, art
+	}
+	path, ok = browseArt.art[stem]
+	return path, ok
 }

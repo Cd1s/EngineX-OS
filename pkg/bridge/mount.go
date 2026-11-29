@@ -340,28 +340,6 @@ func ConvertAtMount(ctx context.Context, mount string, o MountOptions) (res Moun
 	if err != nil {
 		return res, err
 	}
-	if o.OnDemand {
-		// Rows and playlists come first. An unchanged insert takes this path too,
-		// repairing files a previous mount or unplug left missing, without a DB write.
-		defer func() {
-			if err != nil {
-				return
-			}
-			limit := time.Now().Add(mountArtworkBudget)
-			if !st.optional.IsZero() && st.optional.Before(limit) {
-				limit = st.optional
-			}
-			artCtx, cancel := context.WithDeadline(ctx, limit)
-			defer cancel()
-			pending, aerr := materializeBrowseArtwork(artCtx, r, mount, dir, nil)
-			if aerr != nil && artCtx.Err() == nil {
-				log.Printf("rb-bridge: artwork: %v", aerr)
-			}
-			if pending {
-				startBG()
-			}
-		}()
-	}
 	if errors.Is(hadLibrary, os.ErrNotExist) {
 		// A first import that fails leaves no Engine Library: Engine then shows the export itself (#53).
 		// Deferred after the unlock, so it runs before it: inside the lock.

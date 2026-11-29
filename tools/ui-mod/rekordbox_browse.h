@@ -602,6 +602,24 @@ static int sc_rbb_ensure_drive(const char *mount) {
     return -1;
 }
 
+// The slot of a drive whose table is loaded, without any I/O: all a GUI thread may use (review Finding 2: a GUI
+// thread never reads .rb-bridge-browse nor registers a drive). The table is loaded when Engine opens the stick's m.db,
+// on its library thread, before any row is drawn.
+static int sc_rbb_cached_drive(const char *mount) {
+    size_t mlen = strlen(mount);
+    int res = -1;
+    pthread_mutex_lock(&sc_rbb_mu);
+    for (int i = 0; i < SC_RBB_MAX_DRIVES; i++) {
+        if (sc_rbb_tbl[i].used && sc_rbb_tbl[i].has_index && sc_rbb_tbl[i].mount_len == mlen &&
+            !memcmp(sc_rbb_tbl[i].mount, mount, mlen + 1)) {
+            res = i;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&sc_rbb_mu);
+    return res;
+}
+
 static struct sc_rbb_track *sc_rbb_find_track_locked(struct sc_rbb_drive *d, int64_t id) {
     size_t lo = 0, hi = d->n_tracks;
     while (lo < hi) {
@@ -1072,8 +1090,11 @@ static void sc_rbb_note_path(const char *path) {
     }
 }
 
+// Any thread but a realtime one: Engine decides on its GUI thread (EMain) whether a row has a cover, by opening and
+// stating Engine Library/Artwork/<stem>.jpg; skipped there, every row got the placeholder (twin, 2026-11-29: 82 such
+// calls, all on EMain). A cover is a table lookup and the open Engine would make anyway, never a decode.
 static int sc_rbb_resolve_artwork(const char *path, char mount_out[PATH_MAX], char aw_out[PATH_MAX], char full_out[PATH_MAX]) {
-    if (!path || sc_rbb_in_hook || !sc_rbb_thread_allowed()) return 0;
+    if (!path || sc_rbb_in_hook || !sc_rbb_is_sched_other()) return 0;
     char mount[PATH_MAX];
     const char *rel = NULL;
     if (!sc_rbb_parse_mount(path, mount, &rel)) return 0;
@@ -1088,7 +1109,7 @@ static int sc_rbb_resolve_artwork(const char *path, char mount_out[PATH_MAX], ch
     memcpy(stem, file, flen - 4);
     stem[flen - 4] = '\0';
 
-    int slot = sc_rbb_ensure_drive(mount);
+    int slot = sc_rbb_is_gui_thread() ? sc_rbb_cached_drive(mount) : sc_rbb_ensure_drive(mount);
     if (slot < 0) return 0;
     int ok = 0;
     pthread_mutex_lock(&sc_rbb_mu);
@@ -1106,6 +1127,33 @@ static int sc_rbb_resolve_artwork(const char *path, char mount_out[PATH_MAX], ch
     return ok;
 }
 
+// The rekordbox picture behind a cover, opened read-only: the export's own path, or the same path under a
+// hidden .PIONEER (the right deck's HFS+ stick of 2026-11-29 had .PIONEER/Artwork, so no cover ever showed).
+// Engine is never handed a picture larger than a stock Engine library's cover (#250, #336 S11): its decoder
+// runs on the deck. full_out, when given, gets the path that was opened.
+#ifndef SC_RBB_ART_MAX
+#define SC_RBB_ART_MAX (1 << 20)
+#endif
+static int sc_rbb_open_art_target(const char *mount, const char *aw, int cloexec, char *full_out) {
+    const char *rel = aw;
+    while (*rel == '/') rel++;
+    char alt[PATH_MAX];
+    int fd = sc_rbb_open_under_mount_ro(mount, rel, cloexec);
+    if (fd < 0 && errno == ENOENT && !strncmp(rel, "PIONEER/", 8) && snprintf(alt, sizeof alt, ".%s", rel) < (int)sizeof alt) {
+        fd = sc_rbb_open_under_mount_ro(mount, alt, cloexec);
+        if (fd >= 0) rel = alt;
+    }
+    if (fd < 0) return -1;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size <= 0 || st.st_size > SC_RBB_ART_MAX ||
+        (full_out && !sc_rbb_join_rel(full_out, PATH_MAX, mount, rel))) {
+        close(fd);
+        errno = EFBIG;
+        return -1;
+    }
+    return fd;
+}
+
 // Redirect <mount>/Engine Library/Artwork/<stem>.jpg -> <mount>/<aw>.
 // Validates the target without following symlinks or blocking on FIFOs.
 // Returns 1 if mapped into out, 0 otherwise.
@@ -1117,7 +1165,7 @@ static int sc_rbb_map_artwork(const char *path, char out[PATH_MAX]) {
     int ok = sc_rbb_resolve_artwork(path, mount_buf, aw_buf, out);
     if (ok) {
         sc_rbb_in_hook++;
-        int vfd = sc_rbb_open_under_mount_ro(mount_buf, aw_buf, 1);
+        int vfd = sc_rbb_open_art_target(mount_buf, aw_buf, 1, out);
         sc_rbb_in_hook--;
         if (vfd < 0) {
             out[0] = '\0';
@@ -1132,17 +1180,37 @@ static int sc_rbb_map_artwork(const char *path, char out[PATH_MAX]) {
 
 // Safely open redirected cover artwork without TOCTOU or symlink/FIFO hazards.
 // Returns >= 0 fd if handled, -1 to fall through.
+// Before it serves a cover over Link, Engine's library thread asks for its canonical name (Qt's realpath, a readlink
+// per component). For a cover the stick does not have that fails with ENOENT, and the other player got neither the
+// cover nor the rows' titles (twin, 2026-11-29: 308 such readlinks, placeholders and file names on the other player).
+// A cover the table maps is its own canonical name; the open that follows is answered by sc_rbb_open_artwork.
+// Called only after the real realpath failed with ENOENT. Returns the length of path when it is such a cover, else 0.
+static size_t sc_rbb_canonical_artwork(const char *path) {
+    if (!path || path[0] != '/' || strstr(path, "//") || strstr(path, "/./") || strstr(path, "/../")) return 0;
+    size_t n = strlen(path);
+    if (n >= PATH_MAX) return 0;
+    char mapped[PATH_MAX];
+    return sc_rbb_map_artwork(path, mapped) ? n : 0;
+}
+
+// Engine's library thread, the one that serves the stick to another player over Link, opens a cover the way it
+// opens m.db: O_RDWR|O_CREAT (twin, 2026-11-29: without this the other player showed placeholders and file-name
+// titles). Such an open is answered only for a cover the stick does not have, with the picture opened read-only:
+// a real Artwork file stays Engine's, and nothing is ever created on the stick.
 static int sc_rbb_open_artwork(const char *path, int flags) {
-    if ((flags & O_ACCMODE) != O_RDONLY || (flags & (O_CREAT | O_TRUNC | O_APPEND | O_DIRECTORY)) != 0)
+    int acc = flags & O_ACCMODE;
+    if ((acc != O_RDONLY && acc != O_RDWR) || (flags & (O_TRUNC | O_APPEND | O_DIRECTORY | O_EXCL)) != 0)
         return -1;
+    int for_write = acc != O_RDONLY || (flags & O_CREAT);
     char *bufs = (char *)malloc(PATH_MAX * 2);
     if (!bufs) return -1;
     char *mount_buf = bufs;
     char *aw_buf = bufs + PATH_MAX;
     int fd = -1;
-    if (sc_rbb_resolve_artwork(path, mount_buf, aw_buf, NULL)) {
+    if (sc_rbb_resolve_artwork(path, mount_buf, aw_buf, NULL) &&
+        (!for_write || (syscall(SYS_faccessat, AT_FDCWD, path, F_OK) != 0 && errno == ENOENT))) {
         sc_rbb_in_hook++;
-        fd = sc_rbb_open_under_mount_ro(mount_buf, aw_buf, (flags & O_CLOEXEC) != 0);
+        fd = sc_rbb_open_art_target(mount_buf, aw_buf, (flags & O_CLOEXEC) != 0, NULL);
         sc_rbb_in_hook--;
         if (fd >= 0 && !(flags & O_NONBLOCK)) {
             int cur = fcntl(fd, F_GETFL);

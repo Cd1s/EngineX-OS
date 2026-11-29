@@ -188,12 +188,6 @@ func FillInBackground(ctx context.Context, mount string, o FillOptions) (FillRes
 		if err = buildNext(false, true); err == nil {
 			res.Publish = next.ask()
 			log.Printf("rb-bridge: rows and lists of %s are in the next library (exports read in %s, %s); publish=%v", mount, read.Sub(loaded).Round(time.Millisecond), pace, res.Publish)
-			if o.OnDemand {
-				// The live library's covers too: the stick is browsed before any remount.
-				if _, aerr := materializeBrowseArtwork(ctx, r, mount, dbDir, pace); aerr != nil && ctx.Err() == nil {
-					log.Printf("rb-bridge: artwork: %v", aerr)
-				}
-			}
 			return res, nil
 		}
 		if snap == nil || !errors.Is(err, errNoNext) {
@@ -264,9 +258,6 @@ func FillInBackground(ctx context.Context, mount string, o FillOptions) (FillRes
 			if settleErr != nil {
 				return res, settleErr
 			}
-		}
-		if _, err := materializeBrowseArtwork(ctx, r, mount, dbDir, pace); err != nil {
-			return res, err
 		}
 		log.Printf("rb-bridge: on-demand mode for %s: rows/lists current, skipping background perf pass (%s)", mount, time.Since(start).Round(time.Millisecond))
 		return res, nil

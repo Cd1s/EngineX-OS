@@ -3,9 +3,6 @@
 package bridge
 
 import (
-	"bytes"
-	"context"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,8 +13,7 @@ import (
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
 )
 
-// TestWriteArtworkStick writes the artwork stick's export (hidden .PIONEER, six lists, 22 covers
-// per 24 tracks) into ENGINEX_ARTWORK_STICK_OUT, for the deck-speed replica that copies it onto
+// TestWriteArtworkStick writes the artwork stick's export (six lists, 22 covers per 24 tracks) into ENGINEX_ARTWORK_STICK_OUT, for the deck-speed replica that copies it onto
 // a filesystem image and runs the real binary: ENGINEX_ARTWORK_STICK_TRACKS sets the tracks.
 func TestWriteArtworkStick(t *testing.T) {
 	out := os.Getenv("ENGINEX_ARTWORK_STICK_OUT")
@@ -28,12 +24,14 @@ func TestWriteArtworkStick(t *testing.T) {
 	if n <= 0 {
 		n = 24
 	}
-	artworkStickCovers(t, out, n, n*22/24)
+	// The layout rekordbox writes (PIONEER/Artwork/00001/a<n>.jpg), under .PIONEER with ENGINEX_ARTWORK_STICK_HIDDEN=1.
+	rekordboxArtworkStick(t, out, n, n*22/24, os.Getenv("ENGINEX_ARTWORK_STICK_HIDDEN") == "1")
 }
 
-// Run in a private mount namespace under /var/lock/enginex-heavy.lock on an
-// approved ARM build host: ENGINEX_ARTWORK_IMAGES=1 go test -tags integration
-// -run '^TestMountArtworkFilesystemImages$' -count=1 -v ./pkg/bridge.
+// Run in a private mount namespace under /var/lock/enginex-heavy.lock on an approved ARM build host:
+// ENGINEX_ARTWORK_IMAGES=1 go test -tags integration -run '^TestMountArtworkFilesystemImages$' -count=1 -v ./pkg/bridge.
+// On each filesystem a stick in rekordbox's own layout (.PIONEER on HFS+, as the deck's) gets every cover
+// through the browse table, nothing in Engine Library/Artwork, and an unchanged second insert is a bypass.
 func TestMountArtworkFilesystemImages(t *testing.T) {
 	if os.Getenv("ENGINEX_ARTWORK_IMAGES") != "1" {
 		t.Skip("explicit filesystem-image opt-in required")
@@ -41,7 +39,6 @@ func TestMountArtworkFilesystemImages(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Fatal("filesystem images require root")
 	}
-	baseline := os.Getenv("ENGINEX_ARTWORK_BASELINE") == "1"
 	for _, tc := range []struct {
 		name, fs, tool string
 		tracks         int
@@ -50,6 +47,7 @@ func TestMountArtworkFilesystemImages(t *testing.T) {
 		{"hfsplus-2400", "hfsplus", "mkfs.hfsplus", 2400},
 		{"exfat-24", "exfat", "mkfs.exfat", 24},
 		{"fat32-24", "vfat", "mkfs.vfat", 24},
+		{"fat32-2400", "vfat", "mkfs.vfat", 2400},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			defer SetPriorityDirForTest(t.TempDir())()
@@ -89,7 +87,7 @@ func TestMountArtworkFilesystemImages(t *testing.T) {
 				}
 			})
 			covers := tc.tracks * 22 / 24
-			artworkStickCovers(t, mount, tc.tracks, covers)
+			rekordboxArtworkStick(t, mount, tc.tracks, covers, tc.fs == "hfsplus")
 			if out, err := exec.Command("sync", "-f", mount).CombinedOutput(); err != nil {
 				t.Fatalf("sync: %v %s", err, out)
 			}
@@ -100,49 +98,13 @@ func TestMountArtworkFilesystemImages(t *testing.T) {
 			if n := libraryRows(t, mount); n != tc.tracks {
 				t.Fatalf("mount exposes %d tracks, want %d", n, tc.tracks)
 			}
-			files, _ := os.ReadDir(filepath.Join(mount, "Engine Library/Artwork"))
-			t.Logf("ARTWORK_IMAGE fs=%s tracks=%d covers=%d mount=%s files_at_mount=%d background=%v baseline=%v", tc.fs, tc.tracks, covers, elapsed, len(files), res.Background, baseline)
-			if baseline {
-				return
+			checkCoverTable(t, mount, covers)
+			began = time.Now()
+			again := mountNow(t, mount, MountOptions{OnDemand: true, Deadline: time.Now().Add(hookLeft), StartBackground: func() error { started++; return nil }})
+			t.Logf("ARTWORK_IMAGE fs=%s tracks=%d covers=%d mount=%s background=%v reinsert=%s bypassed=%v jobs=%d", tc.fs, tc.tracks, covers, elapsed, res.Background, time.Since(began), again.Bypassed, started)
+			if !again.Bypassed || started != 0 {
+				t.Fatalf("covers started a job or the unchanged insert was no bypass: %+v %+v, jobs=%d", res, again, started)
 			}
-			if tc.tracks > 128 && (!res.Background || len(files) != 0) {
-				t.Fatal("large-library artwork delayed the mount instead of starting the job")
-			}
-			if tc.tracks == 24 {
-				checkArtworkFiles(t, mount, covers)
-			}
-			keepDeck(t, true, false)
-			before, err := os.ReadFile(filepath.Join(dbDir(mount), "m.db"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			// An Engine-like reader holds the live DB in another process. Only
-			// artwork files may change while the deck plays.
-			release := fix3HoldOpen(t, filepath.Join(dbDir(mount), "m.db"))
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			bgStart := time.Now()
-			if _, err := FillInBackground(ctx, mount, FillOptions{OnDemand: true}); err != nil {
-				t.Fatal(err)
-			}
-			t.Logf("ARTWORK_IMAGE fs=%s tracks=%d background_complete=%s starts=%d", tc.fs, tc.tracks, time.Since(bgStart), started)
-			checkArtworkFiles(t, mount, covers)
-			after, err := os.ReadFile(filepath.Join(dbDir(mount), "m.db"))
-			if err != nil || !bytes.Equal(before, after) {
-				t.Fatal("playing-deck repair changed live m.db")
-			}
-			release()
-			if err = os.RemoveAll(filepath.Join(mount, "Engine Library/Artwork")); err != nil {
-				t.Fatal(err)
-			}
-			res = mountNow(t, mount, MountOptions{OnDemand: true, Deadline: time.Now().Add(hookLeft), StartBackground: func() error { return nil }})
-			if res.Background {
-				if _, err := FillInBackground(ctx, mount, FillOptions{OnDemand: true}); err != nil {
-					t.Fatal(err)
-				}
-			}
-			checkArtworkFiles(t, mount, covers)
-			t.Log(fmt.Sprintf("ARTWORK_IMAGE fs=%s tracks=%d reinsertion_repaired=%d", tc.fs, tc.tracks, covers))
 		})
 	}
 }

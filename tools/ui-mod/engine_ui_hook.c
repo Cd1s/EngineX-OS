@@ -5957,6 +5957,54 @@ int statx(int dirfd, const char *path, int flags, unsigned int mask, struct stat
     return real(dirfd, path, flags, mask, buf);
 }
 
+// A rekordbox cover's canonical name, after the real realpath failed with ENOENT (sc_rbb_canonical_artwork): Engine's
+// library thread canonicalises a cover through Qt (__realpath_chk) before it serves it over Link. glibc's realpath
+// reads links through its internal readlink, so only the entry points can answer it. resolved NULL: malloc'd, as glibc.
+__attribute__((noinline))
+static char *rbb_realpath_artwork(const char *path, char *resolved, size_t cap) {
+    if (!is_engine() || !hf_on(HF_RB_BRIDGE) || !sc_rbb_path_has_media_prefix(path)) return NULL;
+    size_t n = sc_rbb_canonical_artwork(path);
+    if (!n || (resolved && cap <= n)) return NULL;
+    char *out = resolved ? resolved : malloc(n + 1);
+    if (!out) return NULL;
+    memcpy(out, path, n + 1);
+    return out;
+}
+
+static char *rbb_realpath_after(int saved, char *got, const char *path, char *resolved, size_t cap) {
+    if (got || errno != ENOENT) return got;
+    char *art = rbb_realpath_artwork(path, resolved, cap);
+    errno = art ? saved : ENOENT;
+    return art;
+}
+
+static void *realpath_cache;
+HF_INTERPOSE(HF_ALWAYS)
+char *realpath(const char *restrict path, char *restrict resolved) {
+    char *(*real)(const char *, char *) = next_symbol(&realpath_cache, "realpath");
+    if (!real) { errno = ENOSYS; return NULL; }
+    int saved = errno;
+    return rbb_realpath_after(saved, real(path, resolved), path, resolved, PATH_MAX);
+}
+
+static void *realpath_chk_cache;
+HF_INTERPOSE(HF_ALWAYS)
+char *__realpath_chk(const char *path, char *resolved, size_t resolvedlen) {
+    char *(*real)(const char *, char *, size_t) = next_symbol(&realpath_chk_cache, "__realpath_chk");
+    if (!real) { errno = ENOSYS; return NULL; }
+    int saved = errno;
+    return rbb_realpath_after(saved, real(path, resolved, resolvedlen), path, resolved, resolvedlen);
+}
+
+static void *canonicalize_cache;
+HF_INTERPOSE(HF_ALWAYS)
+char *canonicalize_file_name(const char *path) {
+    char *(*real)(const char *) = next_symbol(&canonicalize_cache, "canonicalize_file_name");
+    if (!real) { errno = ENOSYS; return NULL; }
+    int saved = errno;
+    return rbb_realpath_after(saved, real(path), path, NULL, 0);
+}
+
 __attribute__((noinline))
 static int rbb_try_stems_stat(const char *name, const char *path, struct stat *buf,
                               int (*real)(const char *, struct stat *)) {

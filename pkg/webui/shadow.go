@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,8 +43,10 @@ import (
 
 	"github.com/Cd1s/EngineX-OS/pkg/bridge"
 	"github.com/Cd1s/EngineX-OS/pkg/compat"
+	"github.com/Cd1s/EngineX-OS/pkg/deemixclient"
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
 	"github.com/Cd1s/EngineX-OS/pkg/prolink"
+	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
 )
 
 const shadowBeaconPort = 50199 // EngineX players find each other here
@@ -1972,6 +1975,65 @@ func (s *Server) peerAudioGet(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, "", st.ModTime(), f)
 }
 
+// peerArtGet serves the cover Engine shows for this deck's track. A peer puts it in the tags of
+// its silent copy: Engine takes a local file's cover from its tags, and the copy of a track whose
+// cover lives in the library (a rekordbox export, Engine's Artwork folder) had none (2026-11-29).
+func (s *Server) peerArtGet(w http.ResponseWriter, r *http.Request) {
+	if s.shareDisplayOnly(w) {
+		return
+	}
+	d, _ := s.ownDeck(r)
+	if d.Path == "" {
+		http.Error(w, "not loaded", http.StatusConflict)
+		return
+	}
+	pic, err := s.ownCover(r.Context(), d)
+	if err != nil {
+		http.Error(w, "no cover", http.StatusNotFound)
+		return
+	}
+	ctype := "image/jpeg"
+	if bytes.HasPrefix(pic, []byte("\x89PNG")) {
+		ctype = "image/png"
+	}
+	w.Header().Set("Content-Type", ctype)
+	_, _ = w.Write(pic)
+}
+
+// ownCover is the cover of d's track in its library (Artwork file or AlbumArt picture).
+func (s *Server) ownCover(ctx context.Context, d deckState) ([]byte, error) {
+	libPath, err := verifiedDeckLibraryPath(d)
+	if err != nil || libPath == "" {
+		return nil, os.ErrNotExist
+	}
+	lib := engineLibrary(libPath, s.shadow.dataRoot, s.shadow.mediaRoot)
+	rel, err := filepath.Rel(lib, libPath)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range []string{"m.db", "stm.db"} {
+		mdb := filepath.Join(lib, "Database2", name)
+		if _, err := os.Stat(mdb); err != nil {
+			continue
+		}
+		pic, sum, err := enginedb.TrackArtwork(ctx, mdb, filepath.ToSlash(rel))
+		if err == nil {
+			return pic, nil
+		}
+		// A rekordbox stick's cover is its export's picture, read where it is (the browse table).
+		if export, ok := rbstate.BrowseArtworkPath(filepath.Join(lib, "Database2"), base64.RawURLEncoding.EncodeToString(sum)); ok && len(sum) == 20 {
+			if r, err := compat.NewResolver(filepath.Dir(lib)); err == nil {
+				if rp, err := r.ResolveContext(ctx, export); err == nil {
+					if pic, err := enginedb.ReadArtworkFile(r.FullPath(rp)); err == nil {
+						return pic, nil
+					}
+				}
+			}
+		}
+	}
+	return nil, os.ErrNotExist
+}
+
 // peerPerfGet serves the current deck's analysis as EXPF (#49) or as the
 // original compressed blobs for a peer that can fill its shadow row at load.
 func (s *Server) peerPerfGet(w http.ResponseWriter, r *http.Request) {
@@ -3700,6 +3762,8 @@ func (s *Server) shadowFetchPeer(key string, p peerDeck) {
 		if err != nil {
 			return "", err
 		}
+		// The source's cover in the copy's tags, before Engine first sees the copy.
+		embedPeerCover(ctx, f.Name(), strings.Replace(audioURL, "/audio?", "/art?", 1))
 		// Install validated sidecars before exposing local so Engine can never
 		// observe a published audio path without playable analysis on disk.
 		if err := installShadowSidecars(ctx, local, perfURL, pair); err != nil {
@@ -3730,6 +3794,34 @@ func (s *Server) shadowFetchPeer(key string, p peerDeck) {
 		log.Printf("stream-sync: shadow: copy %s %q analysis replay=%t fill=%t%s", key, name, pair.expf != nil, pair.noFill == "", noFill)
 		return local, nil
 	})
+}
+
+// embedPeerCover puts the cover the peer shows for its track into the tags of the copy at path,
+// when the copy has none: Engine shows a local file's cover from its tags, and a track whose
+// cover lives in the source's library (rekordbox export, Artwork folder) reached the copy without
+// one (2026-11-29). A peer without the cover, or an older one, leaves the copy as it was.
+func embedPeerCover(ctx context.Context, path, artURL string) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", artURL, nil)
+	if err != nil {
+		return
+	}
+	resp, err := peerFileClient.Do(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return
+	}
+	pic, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20+1))
+	if err != nil || len(pic) == 0 || len(pic) > 8<<20 {
+		return
+	}
+	if err = deemixclient.EmbedPicture(path, pic); err != nil {
+		log.Printf("stream-sync: shadow: cover not put in the copy: %v", err)
+	}
 }
 
 func (s *Server) shadowCopyGen(key, gen string) {
