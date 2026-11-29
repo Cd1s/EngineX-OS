@@ -161,20 +161,26 @@ type playlistSearcher interface {
 	SearchPlaylists(context.Context, string) ([]providers.Playlist, error)
 }
 type tidalGateway struct {
-	authMu    sync.Mutex
-	refreshMu sync.Mutex // serializes rotating-token grants, including Engine requests
-	browse    *browseCache
-	searches  *searchCache
-	s         *Server
-	catalog   *providers.Deezer
-	mux       *http.ServeMux
-	mu        sync.Mutex
-	ids       map[string]int64
-	tracks    map[int64]trackRef
-	lists     map[string]playlistRef
-	albums    map[int64]albumRef
-	albumIDs  map[string]int64
-	next      int64
+	authMu           sync.Mutex
+	authLoaded       bool
+	authCache        tidalAuth
+	authInfo         os.FileInfo
+	uncertainGrant   string
+	persistUncertain func(path, digest string) error      // nil except in tests injecting marker write failures
+	persistAuth      func(path string, data []byte) error // optional writer for the login and spent history
+	refreshMu        sync.Mutex                           // serializes rotating-token grants, including Engine requests
+	browse           *browseCache
+	searches         *searchCache
+	s                *Server
+	catalog          *providers.Deezer
+	mux              *http.ServeMux
+	mu               sync.Mutex
+	ids              map[string]int64
+	tracks           map[int64]trackRef
+	lists            map[string]playlistRef
+	albums           map[int64]albumRef
+	albumIDs         map[string]int64
+	next             int64
 	// ceiling is the highest track ID both copies of the ceiling reserve, under mu: no
 	// ID above it is handed out before they say so (gateway_ids.go, #335).
 	ceiling int64
@@ -565,6 +571,7 @@ func newTidalGateway(s *Server) *tidalGateway {
 	g := &tidalGateway{browse: newBrowseCache(s.cfg.StateDir), artURLs: map[string]string{}, artCache: map[string][]byte{}, s: s, catalog: &providers.Deezer{BaseURL: s.cfg.DeezerURL, HTTP: s.cfg.HTTP}, mux: http.NewServeMux(), ids: map[string]int64{}, tracks: map[int64]trackRef{}, lists: map[string]playlistRef{}, albums: map[int64]albumRef{}, albumIDs: map[string]int64{}, trackSeen: map[int64]int64{}, listSeen: map[string]int64{}, albumSeen: map[int64]int64{}}
 	g.searches = newSearchCache()
 	g.seedFromStreamingAccounts()
+	_ = g.realAuth()
 	s.stemsMu.Lock()
 	root := s.stemsRoot // New's start-up read of nas.json
 	s.stemsMu.Unlock()
@@ -687,6 +694,65 @@ func (g *tidalGateway) emptyPage(w http.ResponseWriter, r *http.Request) {
 	respond(w, page(r, 100, []any{}))
 }
 
+type tidalRetryTransport struct {
+	base    http.RoundTripper
+	backoff time.Duration
+}
+
+func (t *tidalRetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	idempotent := req.Method == http.MethodGet || req.Method == http.MethodHead
+	tokenGrant := req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/oauth2/token") && req.GetBody != nil
+	maxAttempts := 1
+	if idempotent {
+		maxAttempts = 2
+	} else if tokenGrant {
+		base = tidalGrantTransport{base}
+		maxAttempts = 3
+	}
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		out := req
+		if attempt > 0 {
+			if !sleepContext(req.Context(), t.backoff*time.Duration(attempt)) {
+				if lastErr != nil {
+					return nil, lastErr
+				}
+				return nil, req.Context().Err()
+			}
+			out = req.Clone(req.Context())
+			if req.GetBody != nil {
+				body, err := req.GetBody()
+				if err != nil {
+					return nil, err
+				}
+				out.Body = body
+			}
+		}
+		resp, err := base.RoundTrip(out)
+		if err != nil {
+			lastErr = err
+			if attempt+1 < maxAttempts && req.Context().Err() == nil && (idempotent || errors.Is(err, errTidalNotSent)) {
+				continue
+			}
+			return nil, err
+		}
+		// Only idempotent GET/HEAD requests may retry after receiving an HTTP
+		// response. Rotating/single-use /oauth2/token grants must never retry on
+		// 429/502/503/504 because the issuer may already have consumed the grant.
+		if idempotent && attempt+1 < maxAttempts && isTransientUpstreamStatus(resp.StatusCode) {
+			io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+			continue
+		}
+		return resp, nil
+	}
+	return nil, errors.New("could not reach TIDAL")
+}
+
 // proxyToTidal passes a request on untouched when the deck is showing TIDAL itself,
 // so Engine talks to TIDAL's own servers with its own login and playback.
 func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clean string) {
@@ -710,7 +776,26 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 		fail(w, 500, errors.New("invalid upstream"))
 		return
 	}
+	isRefreshGrant := r.Method == http.MethodPost && strings.HasSuffix(clean, "/oauth2/token") && r.Form.Get("grant_type") == "refresh_token"
+	refreshTok := r.Form.Get("refresh_token")
+	var refreshResponseReceived atomic.Bool
+	if isRefreshGrant {
+		if g.isRefreshUncertain(refreshTok) {
+			tidalTemporarilyUnavailable(w)
+			return
+		}
+		// Durably persist the in-flight/uncertain marker BEFORE transmitting the
+		// rotating grant so a mid-refresh crash or SIGKILL cannot replay a consumed
+		// grant on restart. Fail closed if persistence fails.
+		if err := g.markRefreshUncertain(refreshTok); err != nil {
+			log.Print("stream-sync: could not persist TIDAL refresh marker")
+			tidalTemporarilyUnavailable(w)
+			return
+		}
+	}
+	transport := &tidalRetryTransport{base: g.tidalTransport(), backoff: tidalRetryBackoff}
 	proxy := &httputil.ReverseProxy{
+		Transport: transport,
 		Rewrite: func(out *httputil.ProxyRequest) {
 			out.SetURL(base)
 			out.Out.URL.Path, out.Out.URL.RawPath = upstream, ""
@@ -718,27 +803,112 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			if strings.HasSuffix(clean, "/oauth2/token") {
-				return g.tokenResponse(resp, r.Form.Get("refresh_token"), r.Form.Get("client_id"))
+				if isRefreshGrant {
+					refreshResponseReceived.Store(true)
+				}
+				oauthErr, saved, err := g.tokenResponse(resp, r.Form.Get("grant_type"), refreshTok, r.Form.Get("client_id"))
+				if err != nil {
+					if isRefreshGrant {
+						// Unreadable answers stay in flight. Unstored rotations are spent.
+						return fmt.Errorf("%v: %w", err, errTidalTransient)
+					}
+					return err
+				}
+				if isRefreshGrant {
+					if resp.StatusCode == http.StatusOK {
+						if !saved {
+							// The answer did not publish a usable login.
+							return errTidalTransient
+						}
+						// Confirmed safe outcome: the refreshed login is stored.
+						return nil
+					}
+					// For rotating refresh_token grants, only a confirmed invalid_grant
+					// (400/401) on a clean first attempt indicates session revocation;
+					// normalize it to HTTP 401 to match the internal clear-and-401
+					// contract. Any other non-200 reply (429/5xx ambiguity, invalid_client,
+					// malformed 400, transient 401) keeps stored credentials, keeps the
+					// pre-request marker, and returns non-logout 503.
+					if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized {
+						if oauthErr == "invalid_grant" {
+							resp.StatusCode = http.StatusUnauthorized
+							resp.Status = fmt.Sprintf("%d %s", http.StatusUnauthorized, http.StatusText(http.StatusUnauthorized))
+							return nil
+						}
+						logNonRevocationOAuthError(resp.StatusCode, oauthErr)
+						return errTidalTransient
+					}
+					return errTidalTransient
+				}
+				return nil
 			}
-			// Retry an expired bearer once. Token grants use the original form
-			// path above, preserving Engine's refresh-token error response.
-			if resp.StatusCode == http.StatusUnauthorized && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
-				a, err := g.refreshRealAuth(r.Context(), strings.TrimPrefix(resp.Request.Header.Get("Authorization"), "Bearer "))
-				if err != nil {
-					return nil
-				}
-				retry := resp.Request.Clone(r.Context())
-				retry.Header.Set("Authorization", "Bearer "+a.AccessToken)
-				next, err := http.DefaultTransport.RoundTrip(retry)
-				if err != nil {
-					return errors.New("could not retry TIDAL request")
-				}
+			// Handle session/token 401s without leaking transient Wi-Fi refresh
+			// failures as 401: Engine's TidalAPI::handleErrors turns 401 + failed
+			// refresh into StreamingLogoutEvent -> onLoggedOut -> unloadFromProvider,
+			// ejecting all loaded TIDAL decks mid-playback (Forum #336 S10).
+			if resp.StatusCode == http.StatusUnauthorized {
+				b, readErr := io.ReadAll(io.LimitReader(resp.Body, 65537))
 				resp.Body.Close()
-				*resp = *next
+				if readErr != nil || len(b) > 65536 {
+					return errTidalTransient
+				}
+				resp.Body = io.NopCloser(bytes.NewReader(b))
+				if isTidalSessionLogout401(b) {
+					cur, state := g.loadRealAuth()
+					if state == authStoreError {
+						return errTidalTransient
+					}
+					if state == authStoreLoaded && (!isSyntheticTidalToken(cur.RefreshToken) || !isSyntheticTidalToken(cur.AccessToken)) {
+						failedToken := strings.TrimSpace(strings.TrimPrefix(resp.Request.Header.Get("Authorization"), "Bearer "))
+						a, err := g.refreshRealAuth(r.Context(), failedToken)
+						if err != nil {
+							if errors.Is(err, errTidalAuthInvalid) {
+								return nil // genuine invalid_grant / confirmed missing refresh -> let Engine see 401
+							}
+							return errTidalTransient
+						}
+						if r.Method == http.MethodGet || r.Method == http.MethodHead {
+							retry := resp.Request.Clone(r.Context())
+							retry.Header.Set("Authorization", "Bearer "+a.AccessToken)
+							next, err := transport.RoundTrip(retry)
+							if err != nil {
+								return errors.New("could not retry TIDAL request")
+							}
+							if next.StatusCode == http.StatusUnauthorized {
+								nb, nextReadErr := io.ReadAll(io.LimitReader(next.Body, 65537))
+								next.Body.Close()
+								if nextReadErr != nil || len(nb) > 65536 {
+									return errTidalTransient
+								}
+								next.Body = io.NopCloser(bytes.NewReader(nb))
+								if isTidalSessionLogout401(nb) {
+									// Replay after a fresh rotation still returned a session
+									// 401 (or a bodyless HEAD 401 per RFC 9110 §9.3.2 where
+									// track subStatus is unobservable): return non-logout 503
+									// without looping or deleting the newly stored token pair.
+									return errTidalTransient
+								}
+							}
+							*resp = *next
+							return nil
+						}
+						// Non-idempotent API request got a session 401 and we rotated to a
+						// fresh token; return 503 so Engine stays logged in and keeps decks.
+						return errTidalTransient
+					}
+				}
 			}
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if isRefreshGrant && !refreshResponseReceived.Load() && !errors.Is(err, errTidalTransient) && errors.Is(err, errTidalNotSent) {
+				// Confirmed pre-connect failure on every attempt: grant never reached upstream.
+				g.clearUncertainIfGrant(refreshTok)
+			}
+			if errors.Is(err, errTidalTransient) || isRefreshGrant {
+				tidalTemporarilyUnavailable(w)
+				return
+			}
 			log.Print("stream-sync: TIDAL upstream request failed")
 			fail(w, 502, errors.New("could not reach TIDAL"))
 		},
@@ -840,7 +1010,12 @@ func (g *tidalGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodPost && strings.HasSuffix(clean, "/oauth2/token") {
 				g.refreshMu.Lock()
 				defer g.refreshMu.Unlock()
-				ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+				parent := r.Context()
+				if form.Get("grant_type") == "refresh_token" {
+					// Finish storing a rotated token pair even if Engine times out mid-flight.
+					parent = context.WithoutCancel(parent)
+				}
+				ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 				defer cancel()
 				r = r.WithContext(ctx)
 			}
