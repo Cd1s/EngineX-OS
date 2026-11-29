@@ -176,12 +176,24 @@ func FillInBackground(ctx context.Context, mount string, o FillOptions) (FillRes
 		hasMissingDirectCovers(ctx, filepath.Join(dbDir, "m.db"), view.view, snap)
 	needsStockRepair := o.OnDemand && snap != nil && snap.Pending.Perf > 0 && view.view != nil &&
 		hasPendingStockRepair(ctx, dbDir, snap)
-	needsNextRows := snap == nil || (diff != nil && (diff.structural() || (o.OnDemand && (len(diff.UpdateTracks) > 0 || snap.Pending.Rows > 0 || snap.Pending.Lists || needsDirectCovers || needsStockRepair))))
+	// In an on-demand library every row and list a window left shows in the diff. A pending count
+	// without one is what a window carried without the exports (rows the deck wrote while a next
+	// library waited): it is settled below. A next library for it asked a remount of an unchanged
+	// stick (right deck, 2026-11-29: "Waiting for other decks to finish…", then the HFS+ volume
+	// was gone). A snapshot of another mode is adopted through a next library, as before.
+	adopt := snap != nil && snap.Mode != rbstate.ModeOnDemand && (snap.Pending.Rows > 0 || snap.Pending.Lists)
+	needsNextRows := snap == nil || (diff != nil && (diff.structural() || (o.OnDemand && (len(diff.UpdateTracks) > 0 || adopt || needsDirectCovers || needsStockRepair))))
 	nextSkippedNoRoom := false
 	if needsNextRows && view.view != nil && o.Stage == nil {
 		if err = buildNext(false, true); err == nil {
 			res.Publish = next.ask()
 			log.Printf("rb-bridge: rows and lists of %s are in the next library (exports read in %s, %s); publish=%v", mount, read.Sub(loaded).Round(time.Millisecond), pace, res.Publish)
+			if o.OnDemand {
+				// The live library's covers too: the stick is browsed before any remount.
+				if _, aerr := materializeBrowseArtwork(ctx, r, mount, dbDir, pace); aerr != nil && ctx.Err() == nil {
+					log.Printf("rb-bridge: artwork: %v", aerr)
+				}
+			}
 			return res, nil
 		}
 		if snap == nil || !errors.Is(err, errNoNext) {
@@ -203,7 +215,7 @@ func FillInBackground(ctx context.Context, mount string, o FillOptions) (FillRes
 		// and ensure .rb-bridge-browse matches the live snapshot generation.
 		needsSettle := snap.Pending.Perf > 0 || snap.Pending.Verify ||
 			snap.Mode != rbstate.ModeOnDemand ||
-			(view.view != nil && snap.Stamp != view.stamp) ||
+			(view.view != nil && (snap.Stamp != view.stamp || snap.Pending.Rows > 0 || snap.Pending.Lists)) ||
 			!rbstate.BrowseIndexMatches(dbDir, snap.Header)
 		if needsSettle {
 			if err := pace.waitNotLoading(); err != nil {
@@ -230,6 +242,13 @@ func FillInBackground(ctx context.Context, mount string, o FillOptions) (FillRes
 					if current.Stamp != view.stamp {
 						current.Stamp, current.Sources = view.stamp, view.view.Sources
 						dirty = true
+					}
+					if current.Mode == rbstate.ModeOnDemand && (current.Pending.Rows > 0 || current.Pending.Lists) {
+						// Counted now with the exports, as the window that carried them could not.
+						if d := Diff(view.view, current); !d.structural() && len(d.UpdateTracks) == 0 {
+							current.Pending.Rows, current.Pending.Lists = 0, false
+							dirty = true
+						}
 					}
 				}
 				current.Pending.Perf, current.Pending.Verify = 0, false

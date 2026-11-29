@@ -136,6 +136,10 @@ func runImportJob(ctx context.Context, mount string) error {
 		return nil
 	}
 	defer rep.Done()
+	if rwHFS(mount) {
+		log.Printf("rb-bridge: %s is read-write HFS+ and is never remounted; its next insert publishes what the stage holds", mount)
+		return nil
+	}
 	// The remount helper refreshes publication status after this handoff.
 	// Published by a remount (#301); the hook stops this job when the remount unmounts the stick.
 	log.Printf("rb-bridge: the stage of %s holds what a window applies; a remount publishes it", mount)

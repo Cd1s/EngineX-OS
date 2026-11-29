@@ -197,3 +197,124 @@ func TestMountArtworkBudgetHandoff(t *testing.T) {
 	}
 	checkArtworkFiles(t, mount, 22)
 }
+
+// Right deck, 2026-11-29: the insert swapped in a next library with one row the deck had written
+// (a cue), counted pending because a window cannot count it without the exports. The job built
+// another next library for it, changing nothing, and asked a remount: "Waiting for other decks to
+// finish…", then the read-write HFS+ volume was gone, and the job never reached the covers. The
+// job counts the row with the exports, installs every cover and asks no remount; m.db is untouched.
+func TestMountArtworkJobSettlesCarriedRowWithoutRemount(t *testing.T) {
+	defer SetPriorityDirForTest(t.TempDir())()
+	t.Setenv(rbstate.StageEnv, filepath.Join(t.TempDir(), "stage"))
+	mount := filepath.Join(t.TempDir(), "stick")
+	artworkStick(t, mount, 24)
+	mountNow(t, mount, MountOptions{OnDemand: true})
+	if err := os.RemoveAll(filepath.Join(mount, "Engine Library/Artwork")); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := rbstate.Load(dbDir(mount))
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap.Pending.Rows = 1 // what the swap's carry counts for the deck's cue row
+	if err = snap.Save(dbDir(mount)); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(filepath.Join(dbDir(mount), "m.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keepDeck(t, true, false)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	res, err := FillInBackground(ctx, mount, FillOptions{OnDemand: true})
+	if err != nil || res.Publish {
+		t.Fatalf("the job of an unchanged stick asked a remount: %+v %v", res, err)
+	}
+	if _, err := os.Stat(filepath.Join(dbDir(mount), nextDB)); !os.IsNotExist(err) {
+		t.Fatalf("the job of an unchanged stick built a next library: %v", err)
+	}
+	if head, err := rbstate.ReadHeader(dbDir(mount)); err != nil || !head.Pending.None() {
+		t.Fatalf("pending after the job: %+v %v", head.Pending, err)
+	}
+	checkArtworkFiles(t, mount, 22)
+	after, err := os.ReadFile(filepath.Join(dbDir(mount), "m.db"))
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("the job changed the live m.db")
+	}
+	if res := mountNow(t, mount, MountOptions{OnDemand: true, StartBackground: func() error { return nil }}); !res.Bypassed || res.Background {
+		t.Fatalf("the next insert of the unchanged stick: %+v", res)
+	}
+}
+
+// A job that must build a next library (the export changed and the window had no time for it)
+// installs the covers of the library the decks browse now as well: they are not left to a remount.
+func TestMountArtworkJobInstallsCoversBesideANextLibrary(t *testing.T) {
+	defer SetPriorityDirForTest(t.TempDir())()
+	t.Setenv(rbstate.StageEnv, filepath.Join(t.TempDir(), "stage"))
+	mount := filepath.Join(t.TempDir(), "stick")
+	artworkStick(t, mount, 24)
+	mountNow(t, mount, MountOptions{OnDemand: true})
+	if err := os.RemoveAll(filepath.Join(mount, "Engine Library/Artwork")); err != nil {
+		t.Fatal(err)
+	}
+	lib := filepath.Join(mount, ".PIONEER/rekordbox/exportLibrary.db")
+	db, err := sql.Open("sqlite", lib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(`UPDATE content SET title=title||' (edit)' WHERE content_id=3`); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	later := time.Now().Add(10 * time.Second)
+	if err = os.Chtimes(lib, later, later); err != nil {
+		t.Fatal(err)
+	}
+	keepDeck(t, true, false)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	res, err := FillInBackground(ctx, mount, FillOptions{OnDemand: true})
+	if err != nil || !res.Publish {
+		t.Fatalf("the changed export gave no next library: %+v %v", res, err)
+	}
+	checkArtworkFiles(t, mount, 22)
+}
+
+// At deck speed the window's whole 1.5 s went on looking at the 2,200 covers of an unchanged
+// 2,400-track HFS+ stick, and a job followed every insert (replica, 2026-11-29). A completed pass
+// is noted for the volume: the next unchanged insert looks at no cover and starts no job, and a
+// file removed from Engine Library/Artwork brings the check back.
+func TestMountArtworkUnchangedInsertLooksAtNoCover(t *testing.T) {
+	defer SetPriorityDirForTest(t.TempDir())()
+	t.Setenv(rbstate.StageEnv, filepath.Join(t.TempDir(), "stage"))
+	mount := filepath.Join(t.TempDir(), "stick")
+	artworkStickCovers(t, mount, 200, 20)
+	started := 0
+	start := func() error { started++; return nil }
+	if res := mountNow(t, mount, MountOptions{OnDemand: true, StartBackground: start}); !res.Background {
+		t.Fatalf("the covers of a large library were not left to the job: %+v", res)
+	}
+	keepDeck(t, true, false)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if _, err := FillInBackground(ctx, mount, FillOptions{OnDemand: true}); err != nil {
+		t.Fatal(err)
+	}
+	checkArtworkFiles(t, mount, 20)
+	if res := mountNow(t, mount, MountOptions{OnDemand: true, StartBackground: start}); !res.Bypassed || res.Background || started != 1 {
+		t.Fatalf("an unchanged insert after a complete pass: %+v, starts=%d", res, started)
+	}
+	files, err := os.ReadDir(filepath.Join(mount, "Engine Library/Artwork"))
+	if err != nil || len(files) == 0 {
+		t.Fatal(err)
+	}
+	if err = os.Remove(filepath.Join(mount, "Engine Library/Artwork", files[0].Name())); err != nil {
+		t.Fatal(err)
+	}
+	if res := mountNow(t, mount, MountOptions{OnDemand: true, StartBackground: start}); !res.Background || started != 2 {
+		t.Fatalf("a removed cover was not looked for again: %+v, starts=%d", res, started)
+	}
+}

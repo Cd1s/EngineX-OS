@@ -9,11 +9,27 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
 )
+
+// TestWriteArtworkStick writes the artwork stick's export (hidden .PIONEER, six lists, 22 covers
+// per 24 tracks) into ENGINEX_ARTWORK_STICK_OUT, for the deck-speed replica that copies it onto
+// a filesystem image and runs the real binary: ENGINEX_ARTWORK_STICK_TRACKS sets the tracks.
+func TestWriteArtworkStick(t *testing.T) {
+	out := os.Getenv("ENGINEX_ARTWORK_STICK_OUT")
+	if out == "" {
+		t.Skip("ENGINEX_ARTWORK_STICK_OUT not set")
+	}
+	n, _ := strconv.Atoi(os.Getenv("ENGINEX_ARTWORK_STICK_TRACKS"))
+	if n <= 0 {
+		n = 24
+	}
+	artworkStickCovers(t, out, n, n*22/24)
+}
 
 // Run in a private mount namespace under /var/lock/enginex-heavy.lock on an
 // approved ARM build host: ENGINEX_ARTWORK_IMAGES=1 go test -tags integration
