@@ -1,6 +1,7 @@
 package dbhealer
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -181,4 +182,57 @@ func TestS4SomeFailedAudioLookupsCountNeitherWay(t *testing.T) {
 				after.Current.Generation, after.Current.Tracks, after.MinAutoRestoreGen)
 		}
 	})
+}
+
+// The review of the first fix. The snapshot step restores nothing, so for it recordings
+// that were seen do not outweigh lookups that failed: a 10-track library emptied, 8
+// recordings seen, 2 lookups failing, is not ready. Both ways the step runs.
+func TestS4TheSnapshotStepIsNotReadyAfterAnyFailedAudioLookup(t *testing.T) {
+	steps := []struct {
+		name string
+		run  func(mount string) (Report, error)
+	}{
+		{"in-the-mount", func(mount string) (Report, error) { return HealMountDataOnly(mount, 0) }},
+		{"published-after-the-mount", func(mount string) (Report, error) {
+			r, err := HealMountWithOptions(context.Background(), mount, MountOptions{DataOnly: true, DeferSnapshot: true})
+			if err == nil && !r.ReadOnly && !r.BaseHealDeferred {
+				PublishMountSnapshot(context.Background(), mount, &r)
+			}
+			return r, err
+		}},
+	}
+	lastTwo := func(base string) bool { return base == "track-09.mp3" || base == "track-10.mp3" }
+	for _, tc := range []struct {
+		name  string
+		errno syscall.Errno
+	}{
+		{"input-output-error", syscall.EIO},
+		{"access-denied", syscall.EACCES},
+	} {
+		errno := tc.errno
+		for _, step := range steps {
+			t.Run(tc.name+"/"+step.name, func(t *testing.T) {
+				mount, path := seedVerifiedS4Library(t, 10, 2)
+				before := s4Manifest(t, mount)
+				editS4DB(t, path, "DELETE FROM PlaylistEntity", "DELETE FROM Playlist", "DELETE FROM PerformanceData", "DELETE FROM Track")
+				failed := s4FailAudioLookups(t, mount, errno, lastTwo)
+				for insert := 1; insert <= 2; insert++ {
+					r, err := step.run(mount)
+					if *failed == 0 {
+						t.Fatalf("prerequisite: no lookup failed: %+v err=%v", r, err)
+					}
+					if err != nil || !r.Healthy || !r.BaseHealDeferred || r.RestoredFromBackup || !strings.Contains(r.LibraryCheck, "2 of the 10") {
+						t.Fatalf("insert %d: 8 of 10 recordings seen, 2 lookups failed (%v), nothing restored, and the mount was reported ready: healthy=%v deferred=%v restored=%v check=%q warnings=%q err=%v",
+							insert, errno, r.Healthy, r.BaseHealDeferred, r.RestoredFromBackup, r.LibraryCheck, r.Warnings, err)
+					}
+					s4SameSnapshot(t, mount, before)
+				}
+				statTrackAudioFn = os.Stat
+				if r, err := step.run(mount); err != nil || !r.Healthy || r.BaseHealDeferred {
+					t.Fatalf("after the fault: healthy=%v deferred=%v check=%q err=%v", r.Healthy, r.BaseHealDeferred, r.LibraryCheck, err)
+				}
+				s4SameSnapshot(t, mount, before)
+			})
+		}
+	}
 }
