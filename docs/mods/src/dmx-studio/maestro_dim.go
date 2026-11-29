@@ -301,7 +301,7 @@ func (m *maestro) dimAction(action string, req map[string]any) error {
 	if action != "maestroDimRead" {
 		p, ok := req["percent"].(float64)
 		if !ok || p != math.Trunc(p) || p < 5 || p > 100 {
-			return modkit.Bad("Helderheid moet tussen 5 en 100 % liggen")
+			return modkit.Bad("Helderheid moet tussen 5 en 100 %% liggen")
 		}
 		percent = int(p)
 	}
