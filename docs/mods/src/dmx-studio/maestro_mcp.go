@@ -349,6 +349,10 @@ func readCatalog(ctx context.Context, host string, port int, cache map[string]ca
 		}
 		if show, ok := cache[state.ShowID]; ok {
 			playing.Show, playing.Count = show.Name, show.Cues
+			if i := playing.Index - 1; i >= 0 && i < len(show.Energy) {
+				energy := show.Energy[i]
+				playing.Energy = &energy
+			}
 		}
 		catalog.Playing = playing
 	}
