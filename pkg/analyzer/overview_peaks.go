@@ -283,7 +283,11 @@ func pruneOverviewSidecars(dir, keepPath string, maxEntries int) {
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].mt.Before(files[j].mt) })
 	for i := 0; i < len(files)-limit; i++ {
+		base := strings.TrimSuffix(files[i].path, ".ov")
 		_ = os.Remove(files[i].path)
+		_ = os.Remove(base + ".replay")
+		_ = os.Remove(base + ".replay.arm")
+		_ = os.Remove(base + ".replay.run")
 	}
 }
 

@@ -146,15 +146,26 @@ static int sc_stream_ov_ext_supported(const char *ext) {
            !strcmp(ext, ".ogg");
 }
 
-static int sc_stream_ov_parse_download_tail(const char *key, int *supported_out, int *is_temp_out) {
+static int sc_stream_ov_parse_download_tail_ex(const char *key, int *supported_out, int *is_temp_out, int *bare_out) {
     if (supported_out) *supported_out = 0;
     if (is_temp_out) *is_temp_out = 0;
-    if (!key || strspn(key, "0123456789abcdef") != 40 || key[40] != '.') return 0;
+    if (bare_out) *bare_out = 0;
+    if (!key || strspn(key, "0123456789abcdef") != 40) return 0;
+    if (key[40] == '\0') {
+        if (bare_out) *bare_out = 1;
+        return 1;
+    }
+    if (key[40] != '.') return 0;
     const char *ext = key + 40;
     if (!ext[1] || strchr(ext + 1, '/') || strlen(key) >= 64u) return 0;
     if (is_temp_out) *is_temp_out = !strcmp(ext, ".temp");
     if (supported_out) *supported_out = sc_stream_ov_ext_supported(ext);
     return 1;
+}
+
+static int sc_stream_ov_parse_download_tail(const char *key, int *supported_out, int *is_temp_out) {
+    int bare = 0;
+    return sc_stream_ov_parse_download_tail_ex(key, supported_out, is_temp_out, &bare) && !bare;
 }
 
 // Returns pointer to 40 lowercase hex chars + extension if path is <prefix><40hex>.<audio-ext>, else NULL.
@@ -260,16 +271,18 @@ static int sc_stream_ov_match_download(const char *path, char *resolved_out, siz
 
 // Matches relative DB paths from stm.db (../../../../downloads/TIDAL/),
 // stream-save (../../../downloads/TIDAL/), or drive m.db (../../../data/downloads/TIDAL/),
+// including Engine 5.3.0's extensionless drive path (../../../data/downloads/TIDAL/<40hex>),
 // plus sc_stream_ov_downloads_rel overrides in unit tests.
-static const char *sc_stream_ov_rel_key(const char *path, int *supported_out, int *is_temp_out) {
+static const char *sc_stream_ov_rel_key_ex(const char *path, int *supported_out, int *is_temp_out, int *bare_out) {
     if (supported_out) *supported_out = 0;
     if (is_temp_out) *is_temp_out = 0;
+    if (bare_out) *bare_out = 0;
     if (!path) return NULL;
     if (sc_stream_ov_downloads_rel) {
         size_t n = strlen(sc_stream_ov_downloads_rel);
         if (n && !strncmp(path, sc_stream_ov_downloads_rel, n)) {
             const char *tail = path + n;
-            if (sc_stream_ov_parse_download_tail(tail, supported_out, is_temp_out)) return tail;
+            if (sc_stream_ov_parse_download_tail_ex(tail, supported_out, is_temp_out, bare_out)) return tail;
         }
     }
     const char *p = path;
@@ -282,7 +295,34 @@ static const char *sc_stream_ov_rel_key(const char *path, int *supported_out, in
     if (!strncmp(p, "data/", 5)) p += 5;
     if (strncmp(p, "downloads/TIDAL/", 16)) return NULL;
     const char *key = p + 16;
-    return sc_stream_ov_parse_download_tail(key, supported_out, is_temp_out) ? key : NULL;
+    return sc_stream_ov_parse_download_tail_ex(key, supported_out, is_temp_out, bare_out) ? key : NULL;
+}
+
+static inline const char *sc_stream_ov_rel_key(const char *path, int *supported_out, int *is_temp_out) {
+    int bare = 0;
+    const char *key = sc_stream_ov_rel_key_ex(path, supported_out, is_temp_out, &bare);
+    return bare ? NULL : key;
+}
+
+// Resolves a bare 40-hex hash (Engine 5.3.0 drive m.db path without extension) to the
+// existing download file under sc_stream_ov_downloads. Returns 1 if a supported file exists,
+// -1 if an unsupported audio file (.mp4/.m4a/.aac) exists, or 0 if no download is present.
+static inline int sc_stream_ov_resolve_bare_hash(const char *hash40, char *out, size_t cap) {
+    static const char *const supported_exts[] = {".flac", ".mp3", ".wav", ".aif", ".aiff", ".aifc", ".ogg"};
+    static const char *const unsupported_exts[] = {".mp4", ".m4a", ".aac"};
+    if (!hash40 || !sc_stream_ov_downloads || !out || cap < 2) return 0;
+    struct stat st;
+    for (size_t i = 0; i < sizeof supported_exts / sizeof *supported_exts; i++) {
+        if (snprintf(out, cap, "%s%s%s", sc_stream_ov_downloads, hash40, supported_exts[i]) < (int)cap &&
+            !stat(out, &st) && S_ISREG(st.st_mode))
+            return 1;
+    }
+    for (size_t i = 0; i < sizeof unsupported_exts / sizeof *unsupported_exts; i++) {
+        if (snprintf(out, cap, "%s%s%s", sc_stream_ov_downloads, hash40, unsupported_exts[i]) < (int)cap &&
+            !stat(out, &st) && S_ISREG(st.st_mode))
+            return -1;
+    }
+    return 0;
 }
 
 // Hashes uint64_le(size) || head_64k [|| tail_64k if size > 64 KiB].
@@ -347,44 +387,17 @@ static int sc_stream_ov_validate_raw(const unsigned char *raw) {
     return trl[0] == maxb[0] && trl[1] == maxb[1] && trl[2] == maxb[2];
 }
 
-// Accumulates chunked OA_OVERVIEW signals emitted incrementally by OfflineAnalyzer
-// (header >Q(chunk_bins) >Q(total_bins=1024) >d(step) + chunk_bins*3 + 3-byte trailer)
-// into a complete 1024-bin overview before emitting or swapping at OA_DONE.
-struct sc_stream_ov_accum {
-    int passthrough;
-    size_t bins;
-    unsigned char raw[SC_STREAM_OV_RAW_LEN];
-};
-
-static void sc_stream_ov_accum_reset(struct sc_stream_ov_accum *a) {
-    if (a) memset(a, 0, sizeof *a);
-}
-
-static int sc_stream_ov_accum_push(struct sc_stream_ov_accum *a, const unsigned char *data, size_t len) {
-    if (!a || a->passthrough || !data || len < 27u) return 0;
+// Validates an incremental OA_OVERVIEW chunk header emitted by OfflineAnalyzer
+// (>Q(chunk_bins) >Q(total_bins=1024) >d(step) + chunk_bins*3 + 3-byte trailer)
+// without buffering chunks, so stock progressive drawing reaches Engine live.
+static int sc_stream_ov_chunk_bins(const unsigned char *data, size_t len, size_t seen_bins, size_t *chunk_bins_out) {
+    if (!data || len < 27u) return 0;
     uint64_t chunk_n = sc_ov_be64(data);
     uint64_t total_n = sc_ov_be64(data + 8);
     if (total_n != SC_STREAM_OV_BINS || chunk_n == 0 || chunk_n > SC_STREAM_OV_BINS) return 0;
     if (len != 24u + (size_t)chunk_n * 3u + 3u) return 0;
-    if (a->bins + (size_t)chunk_n > SC_STREAM_OV_BINS) return 0;
-    memcpy(a->raw + 16, data + 16, 8);
-    memcpy(a->raw + 24 + a->bins * 3u, data + 24, (size_t)chunk_n * 3u);
-    memcpy(a->raw + SC_STREAM_OV_RAW_LEN - 3u, data + len - 3u, 3);
-    a->bins += (size_t)chunk_n;
-    return 1;
-}
-
-static int sc_stream_ov_accum_finish(struct sc_stream_ov_accum *a, size_t *out_len) {
-    if (!a || a->bins == 0 || a->bins > SC_STREAM_OV_BINS) return 0;
-    uint64_t bins = (uint64_t)a->bins, total = SC_STREAM_OV_BINS;
-    for (int i = 0; i < 8; i++) {
-        a->raw[i] = (unsigned char)(bins >> (56 - 8 * i));
-        a->raw[8 + i] = (unsigned char)(total >> (56 - 8 * i));
-    }
-    size_t body_end = 24u + a->bins * 3u;
-    if (body_end != SC_STREAM_OV_RAW_LEN - 3u)
-        memmove(a->raw + body_end, a->raw + SC_STREAM_OV_RAW_LEN - 3u, 3);
-    if (out_len) *out_len = body_end + 3u;
+    if (seen_bins + (size_t)chunk_n > SC_STREAM_OV_BINS) return 0;
+    if (chunk_bins_out) *chunk_bins_out = (size_t)chunk_n;
     return 1;
 }
 
@@ -509,6 +522,7 @@ struct sc_stream_ov_sqlite {
 struct sc_stream_ov_row {
     int ok;
     int unsupported_ext;
+    int bare_hash;
     char key_ext[64];
     char uri[128];
     char path[256];
@@ -533,8 +547,8 @@ static inline int sc_stream_ov_row_cb(void *arg, int n, char **v, char **names) 
     if (v[1] && !strncmp(v[1], "rekordbox [", 11)) return 0;
     size_t ulen = strlen(v[0]), plen = strlen(v[2]);
     if (ulen >= sizeof row->uri || plen >= sizeof row->path) return 0;
-    int supported = 0, is_temp = 0;
-    const char *key = sc_stream_ov_rel_key(v[2], &supported, &is_temp);
+    int supported = 0, is_temp = 0, bare = 0;
+    const char *key = sc_stream_ov_rel_key_ex(v[2], &supported, &is_temp, &bare);
     if (!key || is_temp) return 0;
     const char *lbl = v[1] ? v[1] : "";
     size_t llen = strlen(lbl);
@@ -546,7 +560,8 @@ static inline int sc_stream_ov_row_cb(void *arg, int n, char **v, char **names) 
     memcpy(row->uri, v[0], ulen + 1u);
     memcpy(row->path, v[2], plen + 1u);
     snprintf(row->key_ext, sizeof row->key_ext, "%s", key);
-    if (supported) row->ok = 1;
+    row->bare_hash = bare;
+    if (bare || supported) row->ok = 1;
     else row->unsupported_ext = 1;
     return 0;
 }
@@ -593,8 +608,21 @@ static inline const char *sc_stream_ov_fill_track(const struct sc_stream_ov_sqli
     if (q->exec(db, query, sc_stream_ov_row_cb, &row, NULL) || (!row.ok && !row.unsupported_ext)) goto done;
 
     char audio_path[PATH_MAX];
-    if (snprintf(audio_path, sizeof audio_path, "%s%s", sc_stream_ov_downloads, row.key_ext) >= (int)sizeof audio_path)
+    if (row.bare_hash) {
+        int found = sc_stream_ov_resolve_bare_hash(row.key_ext, audio_path, sizeof audio_path);
+        if (found < 0) {
+            if (audio_out && audio_cap) snprintf(audio_out, audio_cap, "%s", audio_path);
+            result = "stream-ov-db-skip-ext";
+            goto done;
+        }
+        if (found == 0) {
+            if (audio_out && audio_cap) snprintf(audio_out, audio_cap, "%s%s", sc_stream_ov_downloads, row.key_ext);
+            result = "stream-ov-db-wait";
+            goto done;
+        }
+    } else if (snprintf(audio_path, sizeof audio_path, "%s%s", sc_stream_ov_downloads, row.key_ext) >= (int)sizeof audio_path) {
         goto done;
+    }
     if (audio_out && audio_cap) {
         size_t alen = strlen(audio_path);
         if (alen >= audio_cap) alen = audio_cap - 1;
@@ -691,6 +719,123 @@ done:
     free(buf);
     free(row.label);
     return result;
+}
+
+// Validates that replay_path is a regular EXPF v1 file containing a valid 3099-byte
+// 1024-bin peak overview in part 2 (magic, version 1, finite BPM in (0, 1000),
+// exact 3-part lengths, trackData >= 20, beatData >= 4, overview == 3099 and valid).
+static inline int sc_stream_ov_expf_valid(const char *replay_path) {
+    if (!replay_path || !*replay_path) return 0;
+    int fd = open(replay_path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return 0;
+    struct stat st;
+    int ok = 0;
+    if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size >= 28 && st.st_size <= (16 << 20)) {
+        size_t size = (size_t)st.st_size, got = 0;
+        unsigned char *b = malloc(size);
+        while (b && got < size) {
+            ssize_t n = read(fd, b + got, size - got);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            got += (size_t)n;
+        }
+        if (b && got == size && !memcmp(b, "EXPF", 4)) {
+            uint32_t ver = 0, len[3] = {0, 0, 0};
+            double bpm = 0;
+            memcpy(&ver, b + 4, 4);
+            memcpy(&bpm, b + 8, 8);
+            if (ver == 1 && bpm > 0 && bpm < 1000) {
+                size_t off = 16, part_off[3] = {0, 0, 0};
+                int parts_ok = 1;
+                for (int i = 0; i < 3; i++) {
+                    if (size - off < 4) { parts_ok = 0; break; }
+                    memcpy(&len[i], b + off, 4);
+                    off += 4;
+                    part_off[i] = off;
+                    if (len[i] > size - off) { parts_ok = 0; break; }
+                    off += len[i];
+                }
+                if (parts_ok && off == size && len[0] >= 20 && len[1] >= 4 &&
+                    len[2] == SC_STREAM_OV_RAW_LEN && sc_stream_ov_validate_raw(b + part_off[2]))
+                    ok = 1;
+            }
+        }
+        free(b);
+    }
+    close(fd);
+    return ok;
+}
+
+static inline int sc_stream_ov_replay_fp(const char *audio_path, char fp_out[65]) {
+    char resolved[PATH_MAX];
+    int supported = 0;
+    if (!sc_stream_ov_match_download(audio_path, resolved, sizeof resolved, &supported) || !supported) return 0;
+    return sc_stream_ov_fingerprint(resolved, fp_out);
+}
+
+// Parse "<trackId>\t<downloadPath>" for the 5.3.0 AnalysisQueue socket.
+// Strictly accepts only supported audio files inside sc_stream_ov_downloads.
+static inline int sc_stream_ov_replay_parse(const char *msg, size_t len, long long *track_id,
+                                            char *resolved_out, size_t path_cap) {
+    if (!msg || !len || !track_id || !resolved_out || path_cap < 2) return 0;
+    if (memchr(msg, '\0', len)) return 0;
+    const char *tab = memchr(msg, '\t', len);
+    if (!tab || tab == msg) return 0;
+    unsigned long long v = 0;
+    for (const char *p = msg; p < tab; p++) {
+        if (*p < '0' || *p > '9') return 0;
+        unsigned d = (unsigned)(*p - '0');
+        if (v > ((unsigned long long)LLONG_MAX - d) / 10ULL) return 0;
+        v = v * 10ULL + d;
+    }
+    if (v == 0) return 0;
+    size_t plen = len - (size_t)(tab - msg) - 1;
+    if (!plen || plen >= PATH_MAX) return 0;
+    char raw[PATH_MAX];
+    memcpy(raw, tab + 1, plen);
+    raw[plen] = '\0';
+    for (size_t i = 0; i < plen; i++) {
+        if ((unsigned char)raw[i] < 0x20) return 0;
+    }
+    int supported = 0;
+    if (!sc_stream_ov_match_download(raw, resolved_out, path_cap, &supported) || !supported) return 0;
+    *track_id = (long long)v;
+    return 1;
+}
+
+static inline int sc_stream_ov_replay_ready(const char *audio_path) {
+    char fp[65], arm[PATH_MAX], replay[PATH_MAX];
+    struct stat st;
+    if (!sc_stream_ov_replay_fp(audio_path, fp)) return 0;
+    if (snprintf(arm, sizeof arm, "%s/%s.replay.arm", sc_stream_ov_dir, fp) >= (int)sizeof arm ||
+        snprintf(replay, sizeof replay, "%s/%s.replay", sc_stream_ov_dir, fp) >= (int)sizeof replay)
+        return 0;
+    return !lstat(arm, &st) && S_ISREG(st.st_mode) && sc_stream_ov_expf_valid(replay);
+}
+
+// Atomically moves <dir>/<fp>.replay.arm -> <dir>/<fp>.replay.run when Engine's
+// AnalysisQueue starts an in-place overview replay for a streamed track.
+static inline int sc_stream_ov_replay_arm(const char *audio_path) {
+    char fp[65], arm[PATH_MAX], run[PATH_MAX], replay[PATH_MAX];
+    struct stat st;
+    if (!sc_stream_ov_replay_fp(audio_path, fp)) return 0;
+    if (snprintf(arm, sizeof arm, "%s/%s.replay.arm", sc_stream_ov_dir, fp) >= (int)sizeof arm ||
+        snprintf(run, sizeof run, "%s/%s.replay.run", sc_stream_ov_dir, fp) >= (int)sizeof run ||
+        snprintf(replay, sizeof replay, "%s/%s.replay", sc_stream_ov_dir, fp) >= (int)sizeof replay)
+        return 0;
+    if (!sc_stream_ov_expf_valid(replay)) return 0;
+    return !lstat(arm, &st) && S_ISREG(st.st_mode) && !rename(arm, run);
+}
+
+// Consumes one-shot <dir>/<fp>.replay.run in OfflineAnalyzer and returns <dir>/<fp>.replay.
+static inline int sc_stream_ov_replay_consume(const char *audio_path, char *replay_out, size_t replay_cap) {
+    char fp[65], run[PATH_MAX];
+    struct stat st;
+    if (!replay_out || replay_cap < 2 || !sc_stream_ov_replay_fp(audio_path, fp)) return 0;
+    if (snprintf(run, sizeof run, "%s/%s.replay.run", sc_stream_ov_dir, fp) >= (int)sizeof run ||
+        snprintf(replay_out, replay_cap, "%s/%s.replay", sc_stream_ov_dir, fp) >= (int)replay_cap)
+        return 0;
+    return !lstat(run, &st) && S_ISREG(st.st_mode) && !unlink(run);
 }
 
 #endif

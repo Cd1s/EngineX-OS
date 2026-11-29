@@ -2226,6 +2226,370 @@ static void mock_qevent_ctor_too_big(void *ev, int type) {
 }
 
 // #346 review proof (Check 4): wrong vtable, addTracks prologue, QEvent ABI or board leaves no socket and no hook change.
+static int mock_ov_orig_calls;
+static void *mock_ov_orig_objs[8];
+static void mock_ov_orig(void *obj, const void *qba) {
+    (void)qba;
+    if (mock_ov_orig_calls < 8) mock_ov_orig_objs[mock_ov_orig_calls] = obj;
+    mock_ov_orig_calls++;
+}
+static int mock_ltd_dtor_calls;
+static void *mock_ltd_dtor_orig(void *obj) { mock_ltd_dtor_calls++; return obj; }
+static int mock_wov_mc_calls;
+static int mock_wov_mc_last_id;
+static void mock_wov_mc_orig(void *obj, int call, int id, void **args) {
+    (void)obj; (void)call; (void)args;
+    mock_wov_mc_calls++;
+    mock_wov_mc_last_id = id;
+}
+
+static void test_stream_ov_live_replay_native(const char *build_name, const char *off, int expect_enabled) {
+    enum { add_tracks = 0xab8014, vtable = 0x2b6d1cc,
+           meta_fn = 0x911e04, dtor_d1 = 0x915874, dtor_d0 = 0x915b58,
+           event_plt = 0x160434, connect_plt = 0x160470,
+           queue_loaded_call = 0xac6870, loaded_slot = 0x2b7d480, loaded_orig = 0xe3b148,
+           ltd_d1_slot = 0x2b7d3b4, ltd_d0_slot = 0x2b7d3b8, ltd_d1_orig = 0xe51df8, ltd_d0_orig = 0xe523f8,
+           ov_fn = 0xe48aac, wov_mc_slot = 0x2b4ca60, wov_mc_fn = 0x98bf5c,
+           analyze_fn = 0xe525ec, size = 0x2d00000 };
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    char *image = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(image != MAP_FAILED);
+    uintptr_t base = (uintptr_t)image;
+    const struct engine_build *selected = NULL;
+    for (size_t i = 0; i < sizeof engine_builds / sizeof *engine_builds; i++) {
+        if (!strcmp(engine_builds[i].name, build_name)) { selected = &engine_builds[i]; break; }
+    }
+    assert(selected != NULL);
+    select_build(selected);
+    char dir[] = "/tmp/stov-regrid-XXXXXX";
+    assert(mkdtemp(dir));
+    char board[160], conf[160], dldir[160], ovdir[160], sock[160], settings[160];
+    snprintf(board, sizeof board, "%s/compatible", dir);
+    snprintf(conf, sizeof conf, "%s/hook-disable.conf", dir);
+    snprintf(dldir, sizeof dldir, "%s/TIDAL/", dir);
+    snprintf(ovdir, sizeof ovdir, "%s/ov", dir);
+    snprintf(sock, sizeof sock, "%s/regrid.sock", dir);
+    snprintf(settings, sizeof settings, "%s/settings.conf", dir);
+    assert(!mkdir(dldir, 0755) && !mkdir(ovdir, 0755));
+    // Non-player board (PRIME 4) + disabled four-deck/rb-bridge still enables stream overview live replay on 5.3.0.
+    analysis_file(board, "JP11", 4);
+    if (*off) analysis_file(conf, off, strlen(off));
+    hf_path = conf;
+    hf_reload();
+    product_code_path = board;
+    sc_stream_ov_downloads = dldir;
+    sc_stream_ov_dir = ovdir;
+    sc_ui_settings = settings;
+    shadow_regrid_sock_path = sock;
+    const uint32_t add_prefix[] = {0xe16d42f4, 0xe1cd81f0};
+    const uint32_t loaded_code[] = {0xe59330d8, 0xe12fff33};
+    const uint32_t ov_prefix[] = {0xe59f2098, 0xe59f3098};
+    const uint32_t analyze_prefix[] = {0xe16d42f4, 0xe1cd60f8};
+    memcpy(image + add_tracks, add_prefix, sizeof add_prefix);
+    memcpy(image + queue_loaded_call, loaded_code, sizeof loaded_code);
+    memcpy(image + ov_fn, ov_prefix, sizeof ov_prefix);
+    *(uint32_t *)(image + ov_fn + 0x28) = 0xe2800080;
+    *(uint32_t *)(image + ov_fn + 0x3c) = 0xebf7ca05;
+    *(uintptr_t *)(image + wov_mc_slot) = base + wov_mc_fn;
+    *(uint32_t *)(image + wov_mc_fn + 0x00) = 0xe59fcc84;
+    *(uint32_t *)(image + wov_mc_fn + 0x04) = 0xe16d41f4;
+    *(uint32_t *)(image + wov_mc_fn + 0xe8) = 0xea0001d1;
+    *(uint32_t *)(image + wov_mc_fn + 0xec) = 0xea0001cc;
+    memcpy(image + analyze_fn, analyze_prefix, sizeof analyze_prefix);
+    *(uintptr_t *)(image + loaded_slot) = base + loaded_orig;
+    *(uintptr_t *)(image + ltd_d1_slot) = base + ltd_d1_orig;
+    *(uintptr_t *)(image + ltd_d0_slot) = base + ltd_d0_orig;
+    *(uintptr_t *)(image + vtable + 0x00) = base + meta_fn;
+    *(uintptr_t *)(image + vtable + 0x0c) = base + dtor_d1;
+    *(uintptr_t *)(image + vtable + 0x10) = base + dtor_d0;
+    *(uintptr_t *)(image + vtable + 0x14) = base + event_plt;
+    *(uintptr_t *)(image + vtable + 0x28) = base + connect_plt;
+    shadow_post_event = mock_post_event;
+    shadow_qevent_ctor = mock_qevent_ctor;
+    shadow_qevent_dtor = mock_qevent_dtor;
+    shadow_qevent_reg = mock_qevent_reg;
+    shadow_op_new = mock_op_new;
+    shadow_qobj_event_sym = (void *)(uintptr_t)mock_aq_event_orig;
+    shadow_qobj_connect_sym = (void *)(uintptr_t)mock_aq_connect_orig;
+    int installed = install_stream_ov_replay(base, page);
+    assert(installed == expect_enabled);
+    assert(stream_ov_replay_enabled == expect_enabled);
+    assert(shadow_regrid_enabled == 0);
+    if (expect_enabled) {
+        assert(*(uintptr_t *)(image + loaded_slot) == (uintptr_t)shadow_loaded_on_deck);
+        assert(*(uintptr_t *)(image + vtable + 0x14) == (uintptr_t)shadow_analysis_queue_event);
+        shadow_queue_add_tracks = mock_aq_add_tracks;
+        shadow_queue_meta_original = mock_aq_meta_orig;
+        shadow_queue_dtor_d1_original = mock_aq_dtor_orig;
+        shadow_queue_dtor_d0_original = mock_aq_dtor_orig;
+        shadow_queue_event_original = mock_aq_event_orig;
+        shadow_queue_connect_original = mock_aq_connect_orig;
+
+        char fake_aq[16] = {0};
+        shadow_analysis_queue_connect(fake_aq, NULL);
+        const char *sha = "7e5595e4d16838776a7143b800e1e6c51ee22046";
+        char audio[256], fp[65], replay[256], arm[256], run[256], dgram[320];
+        snprintf(audio, sizeof audio, "%s%s.mp3", dldir, sha);
+        analysis_file(audio, "fake-mp3-audio-payload", 22);
+        assert(sc_stream_ov_fingerprint(audio, fp));
+        snprintf(replay, sizeof replay, "%s/%s.replay", ovdir, fp);
+        snprintf(arm, sizeof arm, "%s/%s.replay.arm", ovdir, fp);
+        snprintf(run, sizeof run, "%s/%s.replay.run", ovdir, fp);
+
+        // Build valid EXPF v1 with a valid 3099-byte peak overview.
+        unsigned char raw[SC_STREAM_OV_RAW_LEN];
+        memset(raw, 0, sizeof raw);
+        uint64_t nbins = SC_STREAM_OV_BINS;
+        uint64_t step_bits = 0x4080000000000000ULL; // 512.0
+        for (int i = 0; i < 8; i++) {
+            raw[i] = (unsigned char)(nbins >> (56 - 8 * i));
+            raw[8 + i] = (unsigned char)(nbins >> (56 - 8 * i));
+            raw[16 + i] = (unsigned char)(step_bits >> (56 - 8 * i));
+        }
+        raw[24] = 80; raw[25] = 90; raw[26] = 70;
+        raw[SC_STREAM_OV_RAW_LEN - 3] = 80;
+        raw[SC_STREAM_OV_RAW_LEN - 2] = 90;
+        raw[SC_STREAM_OV_RAW_LEN - 1] = 70;
+        size_t expf_len = 16 + 4 + 20 + 4 + 4 + 4 + SC_STREAM_OV_RAW_LEN;
+        unsigned char *expf = calloc(1, expf_len);
+        assert(expf != NULL);
+        memcpy(expf, "EXPF", 4);
+        uint32_t ver = 1, lt = 20, lb = 4, lo = SC_STREAM_OV_RAW_LEN;
+        double bpm = 128.0;
+        memcpy(expf + 4, &ver, 4);
+        memcpy(expf + 8, &bpm, 8);
+        size_t offp = 16;
+        memcpy(expf + offp, &lt, 4); offp += 4 + lt;
+        memcpy(expf + offp, &lb, 4); offp += 4;
+        memcpy(expf + offp, "GRID", 4); offp += lb;
+        memcpy(expf + offp, &lo, 4); offp += 4;
+        memcpy(expf + offp, raw, SC_STREAM_OV_RAW_LEN);
+        analysis_file(replay, expf, expf_len);
+        analysis_file(arm, fp, strlen(fp));
+
+        // Capture live Engine runtime track ID (7777) from LibrarianTrackData; overrides stale datagram id (1).
+        _Alignas(8) unsigned char fake_track[0x440];
+        memset(fake_track, 0, sizeof fake_track);
+        int64_t runtime_id = 7777;
+        memcpy(fake_track + 0x418, &runtime_id, sizeof runtime_id);
+        fake_track[0x31d] = 1;
+        uint16_t u16[256];
+        size_t ulen = strlen(audio);
+        for (size_t i = 0; i < ulen; i++) u16[i] = (unsigned char)audio[i];
+        _Alignas(8) unsigned char fake_ltd[0x150];
+        memset(fake_ltd, 0, sizeof fake_ltd);
+        struct oa_string qs = {NULL, u16, (ssize_t)ulen};
+        memcpy(fake_ltd + 0x10, &qs, sizeof qs);
+        *(unsigned char **)(fake_ltd + 0x48) = fake_track;
+        fake_ltd[0xc8] = 1;
+        stream_ov_capture_track_id(fake_ltd);
+
+        // RGB mode must skip streamed overview replay cleanly.
+        snprintf(dgram, sizeof dgram, "1\t%s", audio);
+        analysis_file(settings, "waveform=rgb\n", 13);
+        assert(!shadow_regrid_handle_dgram(dgram, strlen(dgram)));
+        assert(mock_aq_post_count == 0);
+        assert(!unlink(settings));
+
+        // Non-RGB mode queues runtime_id (7777) onto AnalysisQueue.
+        assert(shadow_regrid_handle_dgram(dgram, strlen(dgram)));
+        assert(mock_aq_post_count == 1);
+        assert(shadow_analysis_queue_event(fake_aq, mock_aq_posted_ev) == 1);
+        free(mock_aq_posted_ev);
+        mock_aq_posted_ev = NULL;
+        assert(mock_aq_added_count == 1 && mock_aq_added_ids[0] == 7777);
+
+        // Verify stream_ov_on_overview clears self+0x80 vector end pointer on both armed Stage 2b
+        // 3099-byte replay and unarmed Stage 2 end-of-analysis swap after progressive chunks,
+        // while leaving partial chunks, local non-download tracks, and RGB mode untouched.
+        unsigned char dummy_bins[64];
+        uintptr_t *vec = (uintptr_t *)(fake_ltd + 0x80 + 0x10);
+        vec[0] = (uintptr_t)dummy_bins;
+        vec[1] = (uintptr_t)(dummy_bins + 48);
+        vec[2] = (uintptr_t)(dummy_bins + 64);
+        fake_ltd[0x80 + 0x1c] = 99;
+        fake_ltd[0x80 + 0x1d] = 88;
+        fake_ltd[0x80 + 0x1e] = 77;
+        stream_ov_mark_reset(fake_ltd);
+        stream_ov_on_overview_original = mock_ov_orig;
+        mock_ov_orig_calls = 0;
+        struct oa_bytes partial_qba = {NULL, (char *)raw, 256};
+        stream_ov_on_overview(fake_ltd, &partial_qba);
+        assert(mock_ov_orig_calls == 1 && vec[1] == (uintptr_t)(dummy_bins + 48));
+        struct oa_bytes full_qba = {NULL, (char *)raw, SC_STREAM_OV_RAW_LEN};
+        stream_ov_on_overview(fake_ltd, &full_qba);
+        assert(mock_ov_orig_calls == 2 && vec[1] == vec[0] && vec[2] == (uintptr_t)(dummy_bins + 64));
+        assert(fake_ltd[0x80 + 0x1c] == 0 && fake_ltd[0x80 + 0x1d] == 0 && fake_ltd[0x80 + 0x1e] == 0);
+        // Unarmed Stage 2 end-of-analysis swap on a streamed download with progressive bins resets vec[1].
+        vec[1] = (uintptr_t)(dummy_bins + 32);
+        fake_ltd[0x80 + 0x1c] = 44;
+        stream_ov_on_overview(fake_ltd, &full_qba);
+        assert(mock_ov_orig_calls == 3 && vec[1] == vec[0] && fake_ltd[0x80 + 0x1c] == 0);
+        // RGB mode leaves Stage 2 vector untouched.
+        analysis_file(settings, "waveform=rgb\n", 13);
+        vec[1] = (uintptr_t)(dummy_bins + 32);
+        stream_ov_on_overview(fake_ltd, &full_qba);
+        assert(mock_ov_orig_calls == 4 && vec[1] == (uintptr_t)(dummy_bins + 32));
+        assert(!unlink(settings));
+        // Local non-download track leaves Stage 2 vector untouched.
+        _Alignas(8) unsigned char fake_local[0x150];
+        memset(fake_local, 0, sizeof fake_local);
+        static const uint16_t local_u16[] = u"/media/usb/song.flac";
+        struct oa_string lqs = {NULL, local_u16, (ssize_t)(sizeof local_u16 / sizeof *local_u16 - 1)};
+        memcpy(fake_local + 0x10, &lqs, sizeof lqs);
+        uintptr_t *lvec = (uintptr_t *)(fake_local + 0x80 + 0x10);
+        lvec[0] = (uintptr_t)dummy_bins; lvec[1] = (uintptr_t)(dummy_bins + 32); lvec[2] = (uintptr_t)(dummy_bins + 64);
+        stream_ov_on_overview(fake_local, &full_qba);
+        assert(mock_ov_orig_calls == 5 && lvec[1] == (uintptr_t)(dummy_bins + 32));
+
+        // Verify replay into a separate AnalysisQueue LibrarianTrackData (loaded=0) forwards
+        // peaks (+0x130), vector reset (+0x80), and overview signal to the live deck LibrarianTrackData (loaded=1),
+        // and that LibrarianTrackData's destructor unregisters the live pointer cleanly.
+        assert(*(uintptr_t *)(image + ltd_d1_slot) == (uintptr_t)stream_ov_ltd_dtor_d1);
+        assert(*(uintptr_t *)(image + ltd_d0_slot) == (uintptr_t)stream_ov_ltd_dtor_d0);
+        _Alignas(8) unsigned char fake_aq_ltd[0x150];
+        memset(fake_aq_ltd, 0, sizeof fake_aq_ltd);
+        memcpy(fake_aq_ltd + 0x10, &qs, sizeof qs);
+        *(unsigned char **)(fake_aq_ltd + 0x48) = fake_track;
+        fake_aq_ltd[0xc8] = 0;
+        float replay_peaks[3] = {0.75f, 0.50f, 0.25f};
+        memcpy(fake_aq_ltd + 0x130, replay_peaks, sizeof replay_peaks);
+        unsigned char aq_bins[64];
+        uintptr_t *aq_vec = (uintptr_t *)(fake_aq_ltd + 0x80 + 0x10);
+        aq_vec[0] = (uintptr_t)aq_bins; aq_vec[1] = (uintptr_t)(aq_bins + 48); aq_vec[2] = (uintptr_t)(aq_bins + 64);
+        vec[1] = (uintptr_t)(dummy_bins + 48);
+        fake_ltd[0x80 + 0x1c] = 55;
+        stream_ov_mark_reset(fake_aq_ltd);
+        mock_ov_orig_calls = 0;
+        stream_ov_on_overview(fake_aq_ltd, &full_qba);
+        assert(mock_ov_orig_calls == 2);
+        assert(mock_ov_orig_objs[0] == fake_aq_ltd && mock_ov_orig_objs[1] == fake_ltd);
+        assert(aq_vec[1] == aq_vec[0] && vec[1] == vec[0] && fake_ltd[0x80 + 0x1c] == 0);
+        assert(!memcmp(fake_ltd + 0x130, replay_peaks, sizeof replay_peaks));
+        // After destructor runs on live_obj, replay must NOT touch it again.
+        stream_ov_ltd_dtor_d1_original = mock_ltd_dtor_orig;
+        mock_ltd_dtor_calls = 0;
+        stream_ov_ltd_dtor_d1(fake_ltd);
+        assert(mock_ltd_dtor_calls == 1);
+        stream_ov_mark_reset(fake_aq_ltd);
+        mock_ov_orig_calls = 0;
+        stream_ov_on_overview(fake_aq_ltd, &full_qba);
+        assert(mock_ov_orig_calls == 1 && mock_ov_orig_objs[0] == fake_aq_ltd);
+
+        // Verify WaveformOverviewItem metacall hook redirects 0x98bf5c, keeps overviewWaveUpdated
+        // connected (skips slot 11 disconnectFromTrackData), and sets m_trackChanged (+0x14) when
+        // slot 12 rmsDataUpdate arrives after 1024 bins were already uploaded (+0xac).
+        assert(*(uint32_t *)(image + wov_mc_fn) == 0xe51ff004u);
+        assert(*(uintptr_t *)(image + wov_mc_fn + 4) == (uintptr_t)stream_ov_wov_metacall);
+        stream_ov_wov_metacall_original = mock_wov_mc_orig;
+        mock_wov_mc_calls = 0;
+        mock_wov_mc_last_id = -1;
+        _Alignas(8) unsigned char fake_wov[0xc0];
+        memset(fake_wov, 0, sizeof fake_wov);
+        stream_ov_wov_metacall(fake_wov, 0, 11, NULL);
+        assert(mock_wov_mc_calls == 0);
+        uint32_t uploaded = 512;
+        memcpy(fake_wov + 0xac, &uploaded, sizeof uploaded);
+        stream_ov_wov_metacall(fake_wov, 0, 12, NULL);
+        assert(mock_wov_mc_calls == 1 && mock_wov_mc_last_id == 12 && fake_wov[0x14] == 0);
+        uploaded = SC_STREAM_OV_BINS;
+        memcpy(fake_wov + 0xac, &uploaded, sizeof uploaded);
+        stream_ov_wov_metacall(fake_wov, 0, 12, NULL);
+        assert(mock_wov_mc_calls == 2 && mock_wov_mc_last_id == 12 && fake_wov[0x14] == 1);
+        // RGB mode passes slot 11 through untouched.
+        analysis_file(settings, "waveform=rgb\n", 13);
+        stream_ov_wov_metacall(fake_wov, 0, 11, NULL);
+        assert(mock_wov_mc_calls == 3 && mock_wov_mc_last_id == 11);
+        assert(!unlink(settings));
+
+        free(expf);
+        unlink(arm); unlink(run); unlink(replay); unlink(audio);
+        if (shadow_regrid_sock_fd >= 0) { close(shadow_regrid_sock_fd); shadow_regrid_sock_fd = -1; }
+        unlink(sock);
+    }
+    if (*off) unlink(conf);
+    rmdir(ovdir); rmdir(dldir); unlink(board); rmdir(dir);
+    assert(!munmap(image, size));
+    printf("Native stream overview live replay (%s, off: %s, enabled: %d): PASS\n", build_name, *off ? off : "none", expect_enabled);
+}
+
+static void test_stream_ov_swap_sclive4(void) {
+    enum { ov_fn = 0xe5517c, wov_mc_slot = 0x2bcc324, wov_mc_fn = 0x9bc94c, size = 0x2d00000 };
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    char *image = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(image != MAP_FAILED);
+    uintptr_t base = (uintptr_t)image;
+    const struct engine_build *selected = NULL;
+    for (size_t i = 0; i < sizeof engine_builds / sizeof *engine_builds; i++) {
+        if (!strcmp(engine_builds[i].name, "5.3.0-sclive4")) { selected = &engine_builds[i]; break; }
+    }
+    assert(selected != NULL);
+    select_build(selected);
+    char dir[] = "/tmp/stov-scl4-XXXXXX";
+    assert(mkdtemp(dir));
+    char conf[160], dldir[160], settings[160];
+    snprintf(conf, sizeof conf, "%s/hook-disable.conf", dir);
+    snprintf(dldir, sizeof dldir, "%s/TIDAL/", dir);
+    snprintf(settings, sizeof settings, "%s/settings.conf", dir);
+    assert(!mkdir(dldir, 0755));
+    hf_path = conf;
+    hf_reload();
+    sc_stream_ov_downloads = dldir;
+    sc_ui_settings = settings;
+    const uint32_t ov_prefix[] = {0xe59f2098u, 0xe59f3098u};
+    memcpy(image + ov_fn, ov_prefix, sizeof ov_prefix);
+    *(uint32_t *)(image + ov_fn + 0x28) = 0xe2800080u;
+    *(uint32_t *)(image + ov_fn + 0x3c) = 0xebf7be45u;
+    *(uintptr_t *)(image + wov_mc_slot) = base + wov_mc_fn;
+    *(uint32_t *)(image + wov_mc_fn + 0x00) = 0xe59fcc84u;
+    *(uint32_t *)(image + wov_mc_fn + 0x04) = 0xe16d41f4u;
+    *(uint32_t *)(image + wov_mc_fn + 0xe8) = 0xea0001d1u;
+    *(uint32_t *)(image + wov_mc_fn + 0xec) = 0xea0001ccu;
+    assert(install_stream_ov_replay(base, page) == 0);
+    assert(stream_ov_swap_enabled == 1 && stream_ov_replay_enabled == 0);
+    // Stage 2 end-of-analysis 3099-byte swap resets progressive vector on 5.3.0-sclive4.
+    const char *sha = "7e5595e4d16838776a7143b800e1e6c51ee22046";
+    char audio[256];
+    snprintf(audio, sizeof audio, "%s%s.mp3", dldir, sha);
+    uint16_t u16[256];
+    size_t ulen = strlen(audio);
+    for (size_t i = 0; i < ulen; i++) u16[i] = (unsigned char)audio[i];
+    _Alignas(8) unsigned char fake_ltd[0x150];
+    memset(fake_ltd, 0, sizeof fake_ltd);
+    struct oa_string qs = {NULL, u16, (ssize_t)ulen};
+    memcpy(fake_ltd + 0x10, &qs, sizeof qs);
+    unsigned char dummy_bins[64], raw[SC_STREAM_OV_RAW_LEN];
+    memset(raw, 0, sizeof raw);
+    uint64_t nbins = SC_STREAM_OV_BINS;
+    for (int i = 0; i < 8; i++) {
+        raw[i] = (unsigned char)(nbins >> (56 - 8 * i));
+        raw[8 + i] = (unsigned char)(nbins >> (56 - 8 * i));
+    }
+    uintptr_t *vec = (uintptr_t *)(fake_ltd + 0x80 + 0x10);
+    vec[0] = (uintptr_t)dummy_bins; vec[1] = (uintptr_t)(dummy_bins + 48); vec[2] = (uintptr_t)(dummy_bins + 64);
+    fake_ltd[0x80 + 0x1c] = 77;
+    stream_ov_on_overview_original = mock_ov_orig;
+    mock_ov_orig_calls = 0;
+    struct oa_bytes full_qba = {NULL, (char *)raw, SC_STREAM_OV_RAW_LEN};
+    stream_ov_on_overview(fake_ltd, &full_qba);
+    assert(mock_ov_orig_calls == 1 && vec[1] == vec[0] && fake_ltd[0x80 + 0x1c] == 0);
+    // WaveformOverviewItem slot 12 sets m_trackChanged (+0x14) after 1024 bins uploaded, while slot 11 passes through.
+    stream_ov_wov_metacall_original = mock_wov_mc_orig;
+    mock_wov_mc_calls = 0;
+    mock_wov_mc_last_id = -1;
+    _Alignas(8) unsigned char fake_wov[0xc0];
+    memset(fake_wov, 0, sizeof fake_wov);
+    uint32_t uploaded = SC_STREAM_OV_BINS;
+    memcpy(fake_wov + 0xac, &uploaded, sizeof uploaded);
+    stream_ov_wov_metacall(fake_wov, 0, 11, NULL);
+    assert(mock_wov_mc_calls == 1 && mock_wov_mc_last_id == 11);
+    stream_ov_wov_metacall(fake_wov, 0, 12, NULL);
+    assert(mock_wov_mc_calls == 2 && mock_wov_mc_last_id == 12 && fake_wov[0x14] == 1);
+    rmdir(dldir); rmdir(dir);
+    assert(!munmap(image, size));
+    printf("Native stream overview progressive swap (5.3.0-sclive4): PASS\n");
+}
+
 static void test_shadow_regrid_fail_closed_gates(int fault) {
     enum { add_tracks = 0xab8014, vtable = 0x2b6d1cc,
            meta_fn = 0x911e04, dtor_d1 = 0x915874, dtor_d0 = 0x915b58,
@@ -2491,6 +2855,35 @@ int main(int argc, char **argv) {
         assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
     }
     test_shadow_regrid_missing_perf_fallback();
+    const struct { const char *build_name; const char *off; int enabled; } stov_cases[] = {
+        {"5.3.0", "", 1},
+        {"5.3.0", "four-deck\nrb-bridge\n", 1},
+        {"5.3.0", "gateway", 0},
+        {"5.0.4", "", 0},
+        {"5.3.0-sclive4", "", 0},
+    };
+    for (size_t i = 0; i < sizeof stov_cases / sizeof *stov_cases; i++) {
+        fflush(NULL);
+        pid_t child = fork(); assert(child >= 0);
+        if (!child) {
+            test_stream_ov_live_replay_native(stov_cases[i].build_name, stov_cases[i].off, stov_cases[i].enabled);
+            exit(0);
+        }
+        int status;
+        assert(waitpid(child, &status, 0) == child);
+        assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    }
+    {
+        fflush(NULL);
+        pid_t child = fork(); assert(child >= 0);
+        if (!child) {
+            test_stream_ov_swap_sclive4();
+            exit(0);
+        }
+        int status;
+        assert(waitpid(child, &status, 0) == child);
+        assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    }
     test_oa_is_shadow_path_edge_cases();
     return 0;
 }
