@@ -6,11 +6,16 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"image/jpeg"
 	"image/png"
 	"io"
 	"os"
 	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/Cd1s/EngineX-OS/pkg/compat"
 )
 
 // Engine 5.3.0 answers GET_ALBUM_ART(hash) and GET_ALBUM_ART_SIZE(hash), which
@@ -74,6 +79,75 @@ func (sw *stopWriter) Write(p []byte) (int, error) {
 // putArtwork writes data as the file Engine looks up for sum, unless it exists.
 func putArtwork(dir string, sum, data []byte) error {
 	return putArtworkBounded(dir, sum, data, nil)
+}
+
+// MaterializeArtwork installs an export cover for a hash-only AlbumArt row. It
+// writes only the external file, so Engine may keep the library open throughout.
+// Resolution handles hidden PIONEER directories, case and Unicode normalization.
+func MaterializeArtwork(ctx context.Context, res *compat.Resolver, mount, source string, sum []byte, read ReadOptions) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	dir, err := compat.SafeOutputDir(mount, artworkDir)
+	if err != nil {
+		return false, err
+	}
+	dst := filepath.Join(dir, base64.RawURLEncoding.EncodeToString(sum)+".jpg")
+	if st, err := os.Lstat(dst); err == nil {
+		if st.Mode().IsRegular() && st.Size() > 0 {
+			return false, nil
+		}
+		return false, fmt.Errorf("artwork destination is not a nonempty regular file")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	rel, err := res.ResolveContext(ctx, source)
+	if err != nil {
+		return false, err
+	}
+	f, err := os.OpenFile(res.FullPath(rel), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return false, err
+	}
+	if !st.Mode().IsRegular() || st.Size() <= 0 || st.Size() > maxCoverFile {
+		return false, fmt.Errorf("artwork source is not a bounded regular file")
+	}
+	stop := func() error { return ctx.Err() }
+	r := &pacedFile{f: f, chunk: read.Chunk, pause: func(n int, took time.Duration) error {
+		if err := stop(); err != nil {
+			return err
+		}
+		if read.Pause != nil {
+			return read.Pause(n, took)
+		}
+		return nil
+	}}
+	data, err := io.ReadAll(io.LimitReader(r, maxCoverFile+1))
+	if err != nil {
+		return false, err
+	}
+	if len(data) > maxCoverFile || (!isJPEG(data) && !isPNG(data)) {
+		return false, ErrBadFormat
+	}
+	last := time.Now()
+	err = putArtworkBounded(dir, sum, data, func() error {
+		if err := stop(); err != nil {
+			return err
+		}
+		if read.Pause != nil {
+			if err := read.Pause(0, time.Since(last)); err != nil {
+				return err
+			}
+		}
+		last = time.Now()
+		return nil
+	})
+	return err == nil, err
 }
 
 // putArtworkBounded writes the Engine artwork file in bounded chunks, aborting conversion or I/O
