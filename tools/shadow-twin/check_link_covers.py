@@ -212,9 +212,12 @@ def main():
         if args.hybrid:
             lib = f"/media/{VOL}/Engine Library"
             subprocess.run(twin.ns_chroot_cmd("A", f"mkdir -p '{lib}/Artwork'; awk -F'\\t' '$1==\"A\" && (n++ % 2 == 0) {{print $2\" \"$3}}' '{lib}/Database2/.rb-bridge-browse' | "
-                                                   f"while read s p; do {{ cat \"/media/{VOL}/${{p#/}}\"; head -c 100 /dev/zero; }} > '{lib}/Artwork/'\"$s.jpg\"; done; sync"), check=True)
+                                                   f"while read s p; do {{ cat \"/media/{VOL}/${{p#/}}\" && printf '%0100d' 0; }} > '{lib}/Artwork/'\"$s.jpg\"; done; sync"), check=True)
             out = subprocess.run(twin.ns_chroot_cmd("A", f"ls '{lib}/Artwork' | wc -l"), capture_output=True, text=True).stdout.strip()
             result["hybrid_real_files"] = int(out or 0)
+            # 100 bytes after the picture's end (no /dev in the chroot): its size tells Engine's own file apart.
+            sizes = subprocess.run(twin.ns_chroot_cmd("A", f"cd '{lib}/Artwork' && cat ./*.jpg | wc -c"), capture_output=True, text=True).stdout.strip()
+            result["hybrid_real_bytes"] = int(sizes or 0)
 
         start_side_custom("A", src_dir, extra_args=f"-extraDriveDir=/media/{VOL}")
         start_side_custom("B", src_dir, extra_args="")
