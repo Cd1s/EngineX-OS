@@ -277,6 +277,10 @@ func runRemount(ctx context.Context, mount string) error {
 }
 
 func remount(ctx context.Context, mount string, rep *usbLoadingReporter) error {
+	if rwHFS(mount) {
+		log.Printf("rb-bridge: %s is read-write HFS+ and is never remounted; its next insert publishes", mount)
+		return nil
+	}
 	dev, devno, err := mountDevice(mount)
 	if err != nil {
 		return err
@@ -585,6 +589,39 @@ func mountDevice(mount string) (string, uint64, error) {
 		return "", 0, fmt.Errorf("%s is not mounted from a device", mount)
 	}
 	return dev, devno, nil
+}
+
+// rwHFS reports a read-write HFS+ volume on the kernel driver (hfsplus, hfsplusx). It is never
+// remounted. Its unmount is never lazy (edisksd_hook.c mnt_context_enable_lazy), and edisksd
+// forgets the volume at the remove whether that unmount goes through or not: with Engine still
+// closing its library it stayed mounted and gone from Engine, or the hook took the remove for an
+// Eject and no add followed (right deck, 2026-11-29). Its next insert swaps the next library in.
+func rwHFS(mount string) bool {
+	f, err := os.Open(mountinfoPath)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(nil, 1<<20)
+	rw := false
+	for sc.Scan() {
+		fields := strings.Fields(sc.Text())
+		if len(fields) < 10 || strings.ReplaceAll(fields[4], `\040`, " ") != mount {
+			continue
+		}
+		// Read-write on the mount (field 6) and on the superblock (after the fstype and the source): a
+		// driver that turned the volume read-only after an error keeps "rw" on the mount (review Finding 6;
+		// edisksd_hook.c reads ST_RDONLY, which has both).
+		for i := 6; i < len(fields)-1; i++ {
+			if fields[i] == "-" {
+				rw = (fields[i+1] == "hfsplus" || fields[i+1] == "hfsplusx") && slices.Contains(strings.Split(fields[5], ","), "rw") &&
+					i+3 < len(fields) && slices.Contains(strings.Split(fields[i+3], ","), "rw")
+				break
+			}
+		}
+	}
+	return rw
 }
 
 // engines are the pids of Engine.

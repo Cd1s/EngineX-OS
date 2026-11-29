@@ -6308,13 +6308,34 @@ static const char *volatile_path(int dirfd, const char *path, char out[PATH_MAX]
 
 static const char *stems_processor_path(const char *path);
 
+static void *openat_cache;
+static int rbb_real_openat(int dirfd, const char *path, int flags, ...) {
+    va_list ap;
+    va_start(ap, flags);
+    mode_t mode = ((flags & O_CREAT) || (flags & O_TMPFILE) == O_TMPFILE) ? va_arg(ap, mode_t) : 0;
+    va_end(ap);
+    int (*real)(int, const char *, int, ...) = next_symbol(&openat_cache, "openat");
+    return real ? real(dirfd, path, flags, mode) : (int)syscall(SYS_openat, dirfd, path, flags, mode);
+}
+
+// A stick's file the rekordbox browse hook answers (sc_rbb_kind: letters only). 1 with *fd set when answered.
 __attribute__((noinline))
-static int rbb_try_open(int dirfd, const char *path, int flags) {
-    if (dirfd != AT_FDCWD && (!path || path[0] != '/')) return -1;
-    sc_rbb_note_path(path);
-    int rgb_fd = sc_rbb_open_rgb(path, flags);
-    if (rgb_fd >= 0) return rgb_fd;
-    return sc_rbb_open_artwork(path, flags);
+static int rbb_try_open(int dirfd, const char *path, int flags, mode_t mode, int *fd) {
+    switch (sc_rbb_kind(path)) {
+    case SC_RBB_K_MDB:
+        sc_rbb_note_path(path);
+        return 0;
+    case SC_RBB_K_RGB:
+        if (!sc_rbb_is_active()) return 0;
+        *fd = sc_rbb_open_rgb(path, flags);
+        return *fd >= 0;
+    case SC_RBB_K_ART:
+        if (!sc_rbb_is_active()) return 0;
+        *fd = sc_rbb_cover_open(rbb_real_openat, dirfd, path, flags, mode);
+        return 1;
+    default:
+        return 0;
+    }
 }
 
 static int redirected_open(int dirfd, const char *path, int flags, mode_t mode) {
@@ -6323,10 +6344,9 @@ static int redirected_open(int dirfd, const char *path, int flags, mode_t mode) 
     char mapped[PATH_MAX];
     if (is_engine()) {
         path = stems_processor_path(path);
-        if (hf_on(HF_RB_BRIDGE) && sc_rbb_path_has_media_prefix(path)) {
-            int rbb_fd = rbb_try_open(dirfd, path, flags);
-            if (rbb_fd >= 0) return rbb_fd;
-        }
+        int rbb_fd = -1;
+        if (hf_on(HF_RB_BRIDGE) && sc_rbb_path_has_media_prefix(path) && rbb_try_open(dirfd, path, flags, mode, &rbb_fd))
+            return rbb_fd;
         int copied = sc_copy_profile_read(path, flags, UI_ROOT "/../settings-copy/usb-read",
                                          UI_ROOT "/../settings-copy/usb.profile", mapped, sizeof mapped);
         if (copied < 0) { errno = ESTALE; return -1; }
@@ -6402,12 +6422,12 @@ static const char *stems_processor_path(const char *path) {
     return path;
 }
 
+// Engine's own file first; a cover the stick does not have is there to read when the table maps it.
 __attribute__((noinline))
 static int rbb_try_access(const char *path, int mode, int (*real)(const char *, int)) {
-    if (sc_rbb_access_rgb(path, mode)) return 0;
-    char rbb_art[PATH_MAX];
-    if (!(mode & W_OK) && sc_rbb_map_artwork(path, rbb_art)) return real(rbb_art, mode);
-    return real(path, mode);
+    int kind = sc_rbb_kind(path);
+    if (kind == SC_RBB_K_RGB && sc_rbb_is_active() && sc_rbb_access_rgb(path, mode)) return 0;
+    return kind == SC_RBB_K_ART ? sc_rbb_cover_access(real, path, mode) : real(path, mode);
 }
 
 HF_INTERPOSE(HF_ALWAYS)
@@ -6423,17 +6443,16 @@ int access(const char *path, int mode) {
     return real(path, mode);
 }
 
+// Engine's own file first; for a cover the stick does not have, the picture's stat (its last component no symlink,
+// a stock cover's size) when the table maps it.
 __attribute__((noinline))
 static int rbb_try_statx(int dirfd, const char *path, int flags, unsigned int mask, struct statx *buf,
                          int (*real)(int, const char *, int, unsigned int, struct statx *)) {
-    if (dirfd == AT_FDCWD || (path && path[0] == '/')) {
+    int kind = sc_rbb_kind(path);
 #ifdef STATX_BASIC_STATS
-        if (sc_rbb_statx_rgb(path, buf)) return 0;
+    if (kind == SC_RBB_K_RGB && sc_rbb_is_active() && sc_rbb_statx_rgb(path, buf)) return 0;
+    if (kind == SC_RBB_K_ART) return sc_rbb_cover_statx(real, dirfd, path, flags, mask, buf);
 #endif
-        char rbb_art[PATH_MAX];
-        if (sc_rbb_map_artwork(path, rbb_art))
-            return real(AT_FDCWD, rbb_art, flags | AT_SYMLINK_NOFOLLOW, mask, buf);
-    }
     return real(dirfd, path, flags, mask, buf);
 }
 
@@ -6451,14 +6470,64 @@ int statx(int dirfd, const char *path, int flags, unsigned int mask, struct stat
     return real(dirfd, path, flags, mask, buf);
 }
 
+// A rekordbox cover's canonical name, after the real realpath failed with ENOENT (sc_rbb_canonical_artwork): Engine's
+// library thread canonicalises a cover through Qt (__realpath_chk) before it serves it over Link. glibc's realpath
+// reads links through its internal readlink, so only the entry points can answer it. resolved NULL: malloc'd, as glibc.
+__attribute__((noinline))
+static char *rbb_realpath_artwork(const char *path, char *resolved, size_t cap) {
+    if (!is_engine() || !hf_on(HF_RB_BRIDGE) || sc_rbb_kind(path) != SC_RBB_K_ART || !sc_rbb_is_active()) return NULL;
+    size_t n = sc_rbb_canonical_artwork(path);
+    if (!n || (resolved && cap <= n)) return NULL;
+    char *out = resolved ? resolved : malloc(n + 1);
+    if (!out) return NULL;
+    memcpy(out, path, n + 1);
+    return out;
+}
+
+static char *rbb_realpath_after(int saved, char *got, const char *path, char *resolved, size_t cap) {
+    if (got || errno != ENOENT) return got;
+    char *art = rbb_realpath_artwork(path, resolved, cap);
+    errno = art ? saved : ENOENT;
+    return art;
+}
+
+static void *realpath_cache;
+HF_INTERPOSE(HF_ALWAYS)
+char *realpath(const char *restrict path, char *restrict resolved) {
+    char *(*real)(const char *, char *) = next_symbol(&realpath_cache, "realpath");
+    if (!real) { errno = ENOSYS; return NULL; }
+    int saved = errno;
+    return rbb_realpath_after(saved, real(path, resolved), path, resolved, PATH_MAX);
+}
+
+static void *realpath_chk_cache;
+HF_INTERPOSE(HF_ALWAYS)
+char *__realpath_chk(const char *path, char *resolved, size_t resolvedlen) {
+    char *(*real)(const char *, char *, size_t) = next_symbol(&realpath_chk_cache, "__realpath_chk");
+    if (!real) { errno = ENOSYS; return NULL; }
+    int saved = errno;
+    return rbb_realpath_after(saved, real(path, resolved, resolvedlen), path, resolved, resolvedlen);
+}
+
+static void *canonicalize_cache;
+HF_INTERPOSE(HF_ALWAYS)
+char *canonicalize_file_name(const char *path) {
+    char *(*real)(const char *) = next_symbol(&canonicalize_cache, "canonicalize_file_name");
+    if (!real) { errno = ENOSYS; return NULL; }
+    int saved = errno;
+    return rbb_realpath_after(saved, real(path), path, NULL, 0);
+}
+
+// As rbb_try_statx. The buffer's layout is the caller's (stat, stat64 or the time64 one), so the picture is checked
+// with fstatat and Engine's own stat call then fills it.
 __attribute__((noinline))
 static int rbb_try_stems_stat(const char *name, const char *path, struct stat *buf,
                               int (*real)(const char *, struct stat *)) {
-    if ((sizeof(void *) == 8 || !strcmp(name, "__stat64_time64")) && sc_rbb_stat_rgb(path, buf))
+    int kind = sc_rbb_kind(path);
+    if (kind == SC_RBB_K_RGB && sc_rbb_is_active() && (sizeof(void *) == 8 || !strcmp(name, "__stat64_time64")) &&
+        sc_rbb_stat_rgb(path, buf))
         return 0;
-    char rbb_art[PATH_MAX];
-    if (sc_rbb_map_artwork(path, rbb_art)) return real(rbb_art, buf);
-    return real(path, buf);
+    return kind == SC_RBB_K_ART ? sc_rbb_cover_stat(real, path, buf) : real(path, buf);
 }
 
 // Engine's Stems launcher (5.3.0-sclive4 0xc1ffe0) looks the processor up with

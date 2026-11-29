@@ -480,6 +480,19 @@ static void test_eject_stops_the_remount_helper(const char *root) {
     assert(strstr(buf,import_u)!=NULL);
     assert(strstr(buf,remount_u)==NULL);
 
+    // 1b. The removal of a read-write HFS+ volume whose device is there (a synthetic udev remove):
+    // the hook makes the unmount non-lazy, and it is still no Eject. Right deck, 2026-11-29: taken
+    // for one, the stick was marked ejected and the remount helper stopped, so no add followed.
+    unlink(remount_order_log);
+    snprintf(test_hfs_rw_target,sizeof test_hfs_rw_target,"%s",vol);test_dev_present_val=1;
+    struct libmnt_context rw_remove={.target=vol};assert(!mnt_context_enable_lazy(&rw_remove,1)&&rw_remove.lazy==0);
+    assert(!unmount_dispatch(&rw_remove,unmount_record_order));
+    mnt_free_context(&rw_remove);test_hfs_rw_target[0]=0;
+    memset(buf,0,sizeof buf);fd=open(remount_order_log,O_RDONLY|O_CLOEXEC);assert(fd>=0);
+    n=read(fd,buf,sizeof buf-1);close(fd);assert(n>0);
+    assert(strstr(buf,import_u)!=NULL&&strstr(buf,remount_u)==NULL&&strstr(buf,"writeback ")==NULL&&strstr(buf,"unmount\n")!=NULL);
+    assert(access(ej_mark,F_OK)==-1&&errno==ENOENT);
+
     // 2. Eager Eject marks rb-ejected, stops the remount helper, then runs write-back before unmount.
     unlink(remount_order_log);
     struct libmnt_context eject={.target=vol};
@@ -627,6 +640,34 @@ static void test_only_an_eject_marks_the_stick(const char *root) {
     assert(access(ejecting,F_OK)==-1&&errno==ENOENT);
     puts("#301: only a completed Eject marks the stick, failed unmount leaves none, re-mount clears it: PASS");
     puts("rc5: every Eject attempt marks the stick ejecting until the next mount: PASS");
+}
+// 2026-11-29: a pulled stick's folder stayed under /media, so edisksd mounted the stick again as
+// "<label>1" ("/media/KDATA KF3281", "/media/enginex-hfs1"). An old empty folder that is no mount
+// gives the name back; a fresh one (a mount in progress) and one holding something are kept.
+static void test_leftover_mount_folder(const char *root) {
+    (void)root;
+    char old[PATH_MAX],fresh[PATH_MAX],full[PATH_MAX],inside[PATH_MAX],deep[PATH_MAX],ahead[PATH_MAX];struct stat st;
+    join(old,MEDIA_ROOT,"enginex-hfs");join(fresh,MEDIA_ROOT,"FRESH");join(full,MEDIA_ROOT,"KDATA KF328");join(ahead,MEDIA_ROOT,"AHEAD");
+    // Folders from before (a pulled stick's, or this edisksd's predecessor's): made past the mkdir wrapper.
+    assert(!syscall(SYS_mkdirat,AT_FDCWD,old,0755)&&!syscall(SYS_mkdirat,AT_FDCWD,full,0755)&&!syscall(SYS_mkdirat,AT_FDCWD,ahead,0755));
+    join(inside,full,".prolink-cache");write_file(inside,"x");
+    struct timespec past[2]={{.tv_sec=time(NULL)-600},{.tv_sec=time(NULL)-600}};
+    struct timespec future[2]={{.tv_sec=time(NULL)+3600},{.tv_sec=time(NULL)+3600}};
+    assert(!utimensat(AT_FDCWD,old,past,0)&&!utimensat(AT_FDCWD,full,past,0));
+    assert(!mkdir(old,0777)&&!lstat(old,&st)&&S_ISDIR(st.st_mode)&&time(NULL)-st.st_mtime<60);
+    // The folder edisksd just made for a mount on its way: a second stick of that name never takes it,
+    // even when the wall clock jumped ahead meanwhile (its time looks old; review Finding 5).
+    assert(!mkdir(fresh,0777));assert(!utimensat(AT_FDCWD,fresh,past,0));
+    errno=0;assert(mkdir(fresh,0777)==-1&&errno==EEXIST);
+    // A pulled stick's empty folder whose time lies ahead (the clock stepped back since): it is a leftover.
+    assert(!utimensat(AT_FDCWD,ahead,future,0));
+    if(mkdir(ahead,0777)){fprintf(stderr,"ROUND 3 FAIL: a leftover folder with a time ahead of the clock kept its name\n");exit(1);}
+    errno=0;assert(mkdir(full,0777)==-1&&errno==EEXIST&&!access(inside,F_OK));
+    join(deep,old,"sub");assert(!mkdir(deep,0777));assert(!utimensat(AT_FDCWD,deep,past,0));
+    errno=0;assert(mkdir(deep,0777)==-1&&errno==EEXIST); // only a folder right under the media root
+    assert(!rmdir(deep)&&!rmdir(old)&&!rmdir(fresh)&&!rmdir(ahead)&&!unlink(inside)&&!rmdir(full));
+    puts("2026-11-29: an old empty folder of a pulled stick gives its name back; a fresh or non-empty one stays: PASS");
+    puts("round 3: which folder is fresh is edisksd's own record by the monotonic clock, not the wall clock: PASS");
 }
 // 5.3.0.3 made /data/legacy data a symlink to enginex (#103). The cache path
 // through it failed with ELOOP, so no read-only HFS+ stick got a view or rb-bridge.
@@ -2841,7 +2882,7 @@ int main(int argc,char **argv) {
     join(test_prepare_state,root,"run/enginex-usb-preparing");char prep_run[PATH_MAX];join(prep_run,root,"run");assert(!make_dirs(prep_run));
     join(test_media,root,"media");join(test_library,root,"libraries");join(test_runtime,root,"runtime");
     join(test_legacy_library,root,"legacy-libraries");join(test_utab,root,"utab");assert(!make_dirs(test_utab));
-    assert(!make_dirs(test_media));test_guardian_window_floor();test_paths_and_copy(root);test_premount_shallow_walk_large_assets(root);test_eject_stops_the_background_import(root);test_eject_stops_the_remount_helper(root);test_eject_runs_cue_writeback(root);test_eject_writeback_overrun(root);test_only_an_eject_marks_the_stick(root);test_compat_symlink_root(root);test_time();test_slow_marker_follows_every_export_file(root);test_only_an_export_makes_a_rekordbox_stick(root);test_monitor_sees_plain_device_mount(root);test_monitor_hides_new_and_old_view_names(root);test_hfs_rw_unit(root);test_hfs_gen2_unit(root);test_review_r2_proofs(root);
+    assert(!make_dirs(test_media));test_guardian_window_floor();test_paths_and_copy(root);test_premount_shallow_walk_large_assets(root);test_eject_stops_the_background_import(root);test_eject_stops_the_remount_helper(root);test_eject_runs_cue_writeback(root);test_eject_writeback_overrun(root);test_only_an_eject_marks_the_stick(root);test_leftover_mount_folder(root);test_compat_symlink_root(root);test_time();test_slow_marker_follows_every_export_file(root);test_only_an_export_makes_a_rekordbox_stick(root);test_monitor_sees_plain_device_mount(root);test_monitor_hides_new_and_old_view_names(root);test_hfs_rw_unit(root);test_hfs_gen2_unit(root);test_review_r2_proofs(root);
     if(argc>1&&(!strcmp(argv[1],"--instant")||!strcmp(argv[1],"--mounts")))test_hfs_instant_check(root);
     if(argc>1&&(!strcmp(argv[1],"--pull-folder")||!strcmp(argv[1],"--mounts")))test_hotpull_removes_mount_folder(root);
     if(argc>1&&!strcmp(argv[1],"--mounts")){test_prepare_state_lifecycle(root);test_hfs_rw_policy(root);test_hfs_gen2_lkl_policy(root,argv[0]);test_mounts(root);test_foreign_owned_root(root);test_hfs_mount_runs_bridge(root);test_first_insert_converted_before_visible(root);test_timeout_starts_import_and_pending_swap_overrides_slow_marker(root);test_stock_engine_stick_unaffected(root);test_library_is_walked_once(root);test_two_sticks_at_once(root);test_hfs_visible_mount_reuses_the_converted_library(root);test_private_mount_leaves_nothing_behind(root);test_hfs_view_copies_only_metadata(root);test_heal_before_visible(root);test_eject_while_another_stick_converts(root);test_eject_of_a_pulled_stick(root);test_removal_detaches_a_view_in_use(root);test_heal_marker_survives_another_port(root);test_hfs_view_with_a_long_entry_name(root);test_hfs_view_artwork_is_writable(root);test_seed_keeps_its_own_previous_generation(root);test_view_binds_stay_out_of_a_shared_data(root);test_guardian_from_the_data_bundle(root);test_slow_marker_survives_another_port(root);test_hfs_view_scale_and_47879b10_253(root);}

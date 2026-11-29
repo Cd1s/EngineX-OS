@@ -109,6 +109,98 @@ func (c *Client) EmbedCover(ctx context.Context, path, address string) error {
 	return replaceFile(path, func(in io.Reader, out io.Writer) error { return insertAPIC(in, out, cover, mime) })
 }
 
+// EmbedPicture writes cover into the tags of the audio file at path when the file is an MP3 or a FLAC
+// both by name (ext, the extension the file is published with) and by content, and has no picture
+// yet, in one replace of the file. Anything else is left exactly as it is (review Finding 2): an
+// ADTS AAC stream carries the same sync word as an MPEG frame, and a tag put in front of it damages
+// the audio; WAV, AIFF, M4A and Ogg files get no tag written here. A cover that does not decode as a
+// JPEG or PNG is refused. A shadow copy carries its source's cover this way: Engine takes a local
+// file's cover from its tags.
+func EmbedPicture(path, ext string, cover []byte) error {
+	kind, err := coverAudioKind(path)
+	if err != nil {
+		return err
+	}
+	switch {
+	case kind == "flac" && strings.EqualFold(ext, ".flac"):
+	case kind == "mpeg" && strings.EqualFold(ext, ".mp3"):
+	default:
+		return nil
+	}
+	mime, err := coverPicture(cover)
+	if err != nil {
+		return err
+	}
+	if has, err := hasPicture(path); err != nil || has {
+		return err
+	}
+	if cover, mime, err = capCover(cover, mime); err != nil {
+		return err
+	}
+	if kind == "flac" {
+		return replaceFile(path, func(in io.Reader, out io.Writer) error { return insertFLACPicture(in, out, cover, mime) })
+	}
+	return replaceFile(path, func(in io.Reader, out io.Writer) error { return insertAPIC(in, out, cover, mime) })
+}
+
+// coverPicture is the MIME type of a cover that decodes completely as a JPEG or PNG of sane size.
+func coverPicture(b []byte) (string, error) {
+	if len(b) == 0 || len(b) > maxCoverBytes {
+		return "", errors.New("cover: no picture of a cover's size")
+	}
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(b))
+	if err != nil || (format != "jpeg" && format != "png") || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > 16<<20 {
+		return "", errors.New("cover: not a JPEG or PNG picture")
+	}
+	if _, _, err = image.Decode(bytes.NewReader(b)); err != nil {
+		return "", errors.New("cover: the picture does not decode")
+	}
+	if format == "png" {
+		return "image/png", nil
+	}
+	return "image/jpeg", nil
+}
+
+// coverAudioKind tells a FLAC ("flac") and MPEG audio ("mpeg": a valid frame header at the start, or
+// right after an ID3v2 tag) from anything else (""). An MPEG frame has layer bits 01, 10 or 11; an
+// ADTS AAC frame, with the same sync word, has 00.
+func coverAudioKind(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	var h [10]byte
+	if _, err := io.ReadFull(f, h[:4]); err != nil {
+		return "", nil
+	}
+	if string(h[:4]) == "fLaC" {
+		return "flac", nil
+	}
+	off := int64(0)
+	if string(h[:3]) == "ID3" {
+		if _, err := io.ReadFull(f, h[4:]); err != nil || (h[6]|h[7]|h[8]|h[9])&0x80 != 0 {
+			return "", nil
+		}
+		off = 10 + (int64(h[6])<<21 | int64(h[7])<<14 | int64(h[8])<<7 | int64(h[9]))
+		if h[5]&0x10 != 0 {
+			off += 10 // footer
+		}
+	}
+	var fr [4]byte
+	if _, err := f.ReadAt(fr[:], off); err != nil {
+		return "", nil
+	}
+	if fr[0] != 0xFF || fr[1]&0xE0 != 0xE0 {
+		return "", nil
+	}
+	version, layer, bitrate, rate := fr[1]>>3&3, fr[1]>>1&3, fr[2]>>4, fr[2]>>2&3
+	if version == 1 || layer == 0 || bitrate == 0xF || rate == 3 {
+		return "", nil
+	}
+	return "mpeg", nil
+}
+
 func coverAudioMagic(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
