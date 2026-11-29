@@ -155,6 +155,32 @@ func exportWork(files []rbstate.FileSig, known int) work {
 	return w
 }
 
+func isDeviceLibrary(f rbstate.FileSig) bool {
+	return strings.EqualFold(filepath.Base(f.Rel), filepath.Base(devicePDB))
+}
+
+// keysReady reports that no export file needs a key derivation to be read: every OneLibrary is
+// plain SQLite or has its keys in the process's cache (the deck's persistent one).
+func keysReady(r *compat.Resolver, files []rbstate.FileSig) bool {
+	for _, f := range files {
+		if !isDeviceLibrary(f) && !exportKeys().KeyReady(r.FullPath(f.Rel)) {
+			return false
+		}
+	}
+	return true
+}
+
+// deviceLibraryOnly is the Device Library of files, which is read without a key.
+func deviceLibraryOnly(files []rbstate.FileSig) []rbstate.FileSig {
+	var dev []rbstate.FileSig
+	for _, f := range files {
+		if isDeviceLibrary(f) {
+			dev = append(dev, f)
+		}
+	}
+	return dev
+}
+
 const (
 	legacySQLiteProbeMaxBytes = 16 << 20 // never run SQLite queries on >16 MiB legacy DBs during the mount window (FAT32 walk risk)
 	legacyFallbackMaxRows     = 200_000  // cap non-SQLite size/250 fallback
@@ -398,7 +424,26 @@ func ConvertAtMount(ctx context.Context, mount string, o MountOptions) (res Moun
 	if deadlineReached() {
 		return stopAtDeadline()
 	}
+	read := files // the export files this window reads
 	ahead := exportWork(files, head.Tracks)
+	// A key in the cache costs nothing: only a derivation is priced (5.8 s on a deck, which on an
+	// HFS+ stick, after the hook's fsck, was more than the window had left for 24 tracks).
+	ahead.warm = keysReady(r, files)
+	deviceFirst := false
+	if dev := deviceLibraryOnly(files); !ahead.warm && len(dev) > 0 && len(dev) < len(files) && headErr != nil &&
+		!o.Deadline.IsZero() && !o.Full && !o.Publish && o.SmartMatch == 0 {
+		if _, e := os.Stat(filepath.Join(dir, oldStateName)); errors.Is(e, os.ErrNotExist) {
+			// A stick this deck sees for the first time, with both libraries: the DJ does not wait
+			// seconds for the OneLibrary's key. The window reads the Device Library, which needs
+			// none, as a CDJ does, and shows its tracks and lists now; the job derives the key
+			// (kept for good), reads both libraries and makes the rest. Like a library that could
+			// not be read, the one left out removes nothing and the stamp is not kept.
+			deviceFirst, read = true, dev
+			ahead = exportWork(dev, head.Tracks)
+			startBG()
+			log.Printf("rb-bridge: mount reads the Device Library first: the OneLibrary's key is not in the cache yet; the job derives it and brings that library in")
+		}
+	}
 	if lib, e := os.Stat(filepath.Join(dir, "m.db")); e != nil || lib.Size() == 0 {
 		ahead.build = ahead.view // a first library
 	} else if headErr != nil {
@@ -433,7 +478,18 @@ func ConvertAtMount(ctx context.Context, mount string, o MountOptions) (res Moun
 	}
 
 	derived := rekordbox.KeyDerivations()
-	libs, failed, err := ReadSources(ctx, r, mount, files, nil)
+	libs, failed, err := ReadSources(ctx, r, mount, read, nil)
+	if deviceFirst && len(libs) == 0 && !errors.Is(err, errWindowDeadline) && !deadlineReached() {
+		// The Device Library cannot be read: the OneLibrary is the stick's library after all, in
+		// this window when it has the time for the key, else by the job, which is running.
+		deviceFirst = false
+		if both := exportWork(files, head.Tracks); !st.fits(both) {
+			log.Printf("rb-bridge: mount leaves the exports to the job: the Device Library is unreadable (%v) and the OneLibrary's key would take about %d ms of the %d ms left", err, both.cost().Milliseconds(), time.Until(st.kill).Milliseconds())
+			res.Pending = head.Pending
+			return res, nil
+		}
+		libs, failed, err = ReadSources(ctx, r, mount, files, nil)
+	}
 	if errors.Is(err, errWindowDeadline) || deadlineReached() {
 		return stopAtDeadline()
 	}
@@ -450,6 +506,8 @@ func ConvertAtMount(ctx context.Context, mount string, o MountOptions) (res Moun
 	key := "cached"
 	if rekordbox.KeyDerivations() > derived {
 		key = "derived"
+	} else if deviceFirst {
+		key = "not needed"
 	}
 	st.done("read", "%d libraries, %d unreadable, key %s", len(libs), len(failed), key)
 	view, err := BuildViewCtx(ctx, libs, layout, readSetting(o.Settings, "lang"))
@@ -471,7 +529,7 @@ func ConvertAtMount(ctx context.Context, mount string, o MountOptions) (res Moun
 	st.done("view", "%d tracks, %d lists", len(view.Tracks), len(view.Lists))
 
 	w := &window{ctx: ctx, mount: mount, dir: dir, view: view, st: st, o: o, res: &res, load: load,
-		partial: len(failed) > 0}
+		partial: len(failed) > 0 || deviceFirst}
 	if err = w.run(); err != nil {
 		if errors.Is(err, errWindowDeadline) || deadlineReached() {
 			if w.snap != nil {

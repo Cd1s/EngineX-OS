@@ -23,6 +23,8 @@ import (
 //     the time. A stat or write that missed the cache pauses alike.
 //   - No deck loading or playing: full speed, still checking before every chunk so a mid-track
 //     load or play edge takes effect immediately.
+//   - Writes follow the same two rules (the next library, the snapshot): none while a deck loads,
+//     small paced batches while one plays. The job never waits for the decks to be idle.
 var (
 	playingReadChunk = 64 << 10
 	playingReadGap   = 20 * time.Millisecond
@@ -36,6 +38,24 @@ var (
 	enginePIDAt     time.Time
 	enginePIDs      []string
 )
+
+// What the job writes to the stick between two syncs: 16 MiB while no deck plays (a library of a
+// few MiB has no sync barrier in its middle), 1 MiB while one plays, each sync followed by a pause
+// as long as it took.
+var (
+	idleFlushBytes    = int64(16 << 20)
+	playingFlushBytes = int64(1 << 20)
+)
+
+// flushWindow is how much the job writes to the stick between two syncs just now.
+func flushWindow() int64 {
+	if IsDeckActive() {
+		return playingFlushBytes
+	}
+	return idleFlushBytes
+}
+
+func init() { enginedb.MirrorFlushLimit = flushWindow }
 
 func engineProcessIDs() []string {
 	enginePIDMu.Lock()
@@ -114,28 +134,13 @@ func (p *pacer) isBusy() bool {
 	return p.active() || (p.loading != nil && p.loading())
 }
 
-// waitIdle blocks while any deck is playing, cueing, scratching, or loading a track.
-// Used to defer whole-DB writes (.rb-next.db copy and fsync) until the deck is idle.
-func (p *pacer) waitIdle() error {
-	if p == nil {
-		return nil
-	}
-	if err := p.ctx.Err(); err != nil {
-		return err
-	}
-	if !p.isBusy() {
-		return nil
-	}
-	t := time.NewTicker(loadingPollGap)
-	defer t.Stop()
-	for p.isBusy() {
-		select {
-		case <-p.ctx.Done():
-			return p.ctx.Err()
-		case <-t.C:
-		}
-	}
-	return p.ctx.Err()
+// isLoading reports a deck loading a track: the one state in which the job does no stick I/O.
+// A load ends within seconds, so waiting for it is bounded. A playing deck is not waited for: a
+// set lasts hours, and a job that waited for idle left a stick inserted during one without its
+// lists (the HFS+ stick of 2026-11-29: four minutes in the wait, nothing written). While a deck
+// plays the job goes on in small batches, each followed by a pause as long as it took (pause).
+func (p *pacer) isLoading() bool {
+	return p != nil && p.loading != nil && p.loading()
 }
 
 // waitNotLoading blocks while any deck is loading a track, performing zero stick I/O until loading
@@ -206,10 +211,10 @@ func (p *pacer) pause(_ int, took time.Duration) error {
 
 // String is the pacing of a job for its log line.
 func (p *pacer) String() string {
-	if p.tracks == 0 {
+	if p.tracks == 0 && p.pauses == 0 {
 		return "no deck playing"
 	}
-	return fmt.Sprintf("%d tracks while a deck played: %d reads of the stick in %s, then left alone %s",
+	return fmt.Sprintf("%d tracks while a deck played: %d reads and writes of the stick in %s, then left alone %s",
 		p.tracks, p.pauses, p.busy.Round(time.Millisecond), p.idle.Round(time.Millisecond))
 }
 

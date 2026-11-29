@@ -12,6 +12,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/Cd1s/EngineX-OS/pkg/bridge"
 )
 
 const defaultUSBPreparingPath = "/run/enginex-usb-preparing"
@@ -23,7 +25,14 @@ type usbLoadingStatus struct {
 	Total int    `json:"total,omitempty"`
 	Error string `json:"error,omitempty"`
 	Owner string `json:"owner,omitempty"` // the job that wrote it (newUSBLoadingReporter)
+	// The process that wrote it: a status whose writer is gone is no conversion in progress
+	// (bridge.ConversionInProgress removes it), so a killed job leaves none behind.
+	PID   int    `json:"pid,omitempty"`
+	Start uint64 `json:"start,omitempty"`
 }
+
+// self is this process as a status names it.
+var self = sync.OnceValues(func() (int, uint64) { pid := os.Getpid(); return pid, bridge.ProcessStart(pid) })
 
 func usbLoadingStatusPath() string {
 	if p := os.Getenv("ENGINEX_USB_PREPARING_PATH"); p != "" {
@@ -207,6 +216,7 @@ func (r *usbLoadingReporter) Refresh() {
 
 func (r *usbLoadingReporter) write(st usbLoadingStatus) {
 	st.Owner = r.owner
+	st.PID, st.Start = self()
 	r.last = st
 	writeStatusJSON(r.path, st)
 }
