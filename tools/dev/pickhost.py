@@ -75,6 +75,7 @@ done | while read -r name state rw pid; do
   info=$(ps -o etimes= -o args= -p "$pid" 2>/dev/null | head -n 1 | cut -c1-200)
   echo "lock=$name|$state|$rw|$pid|${info:-gone}"
 done
+@EXTRA@
 exit 0
 '''
 
@@ -97,9 +98,11 @@ def mask(text):
 
 def parse_probe(out):
     """Probe output -> facts dict. Unknown lines are ignored; a missing key stays missing."""
-    f = {'locks': []}
+    f = {'locks': [], 'extra': set()}
     for line in out.splitlines():
-        if line.startswith('lock='):
+        if line.startswith('x:') and line.endswith('=1'):
+            f['extra'].add(line[2:-2])
+        elif line.startswith('lock='):
             parts = line[5:].split('|', 4)
             if len(parts) == 5:
                 name, state, rw, pid, info = parts
@@ -139,9 +142,15 @@ def queue_counts(facts):
     return len(ex), len(sb)
 
 
-def evaluate(facts, kind):
-    """(score, why-not): score is None when the host cannot run this kind."""
-    k = KINDS[kind]
+def evaluate(facts, kind, lock=False, need=()):
+    """(score, why-not): score is None when the host cannot run this kind.
+
+    lock: None, 'sandbox' or 'exclusive' replaces the kind's own lock (a caller that runs the job one way or the other);
+    need: extra probe names (see probe_script) the host must have.
+    """
+    k = dict(KINDS[kind])
+    if lock is not False:
+        k['lock'] = lock
     if k['arch'] and facts.get('arch') != k['arch']:
         return None, 'not %s (%s)' % (k['arch'], facts.get('arch'))
     names = {'go': 'Go', 'enginex_run': 'enginex-run (never run unlocked)', 'twin': 'cached twin base image',
@@ -149,6 +158,9 @@ def evaluate(facts, kind):
     for need in k['need']:
         if not any(facts.get(n) for n in need.split('|')):
             return None, 'no ' + ' or '.join(names[n] for n in need.split('|'))
+    missing = [n for n in need if n not in facts.get('extra', ())]
+    if missing:
+        return None, 'no ' + ', '.join(missing)
     free = facts['disk_build'][0] if facts.get('disk_build') else None
     if free is not None and free < k['min_free']:
         return None, 'disk: %d GB free, needs %d' % (free, k['min_free'])
@@ -176,15 +188,21 @@ def classify_error(stderr):
     return lines[-1].strip()[:80] if lines else 'no answer'
 
 
-def probe_script():
-    """The probe with the twin image and lab paths (ENGINEX_TWIN_BASE, ENGINEX_LAB) filled in, quoted."""
+def probe_script(extra=None):
+    """The probe with the twin image and lab paths (ENGINEX_TWIN_BASE, ENGINEX_LAB) filled in, quoted.
+
+    extra: {name: sh test}; a test that succeeds on the host makes `name` appear in facts['extra'] (the caller's own
+    needs, e.g. one firmware file of the lab). The tests are the caller's code, not user input.
+    """
     twin = os.environ.get('ENGINEX_TWIN_BASE', '/var/tmp/shadow-twin/base/image/rootfs.ext2')
     lab = os.environ.get('ENGINEX_LAB', '/root/build/sc5000-lab')
-    return PROBE.replace('@TWIN@', shlex.quote(twin)).replace('@LAB@', shlex.quote(lab))
+    script = PROBE.replace('@TWIN@', shlex.quote(twin)).replace('@LAB@', shlex.quote(lab))
+    tests = ''.join('if %s; then echo %s; fi\n' % (test, shlex.quote('x:%s=1' % name)) for name, test in sorted((extra or {}).items()))
+    return script.replace('@EXTRA@\n', tests)
 
 
-def probe_host(host, sshctl, timeout=20):
-    cmd = [sshctl, 'run', host, '--no-stdin', '--timeout', '%ds' % timeout, '--argv', 'sh', '-c', probe_script()]
+def probe_host(host, sshctl, timeout=20, extra=None):
+    cmd = [sshctl, 'run', host, '--no-stdin', '--timeout', '%ds' % timeout, '--argv', 'sh', '-c', probe_script(extra)]
     try:
         p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
                            timeout=timeout + 20)
@@ -197,9 +215,9 @@ def probe_host(host, sshctl, timeout=20):
     return facts
 
 
-def survey(hosts, sshctl):
+def survey(hosts, sshctl, extra=None):
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(hosts))) as ex:
-        results = list(ex.map(lambda h: probe_host(h, sshctl), hosts))
+        results = list(ex.map(lambda h: probe_host(h, sshctl, extra=extra), hosts))
     for r in results:
         r['scores'] = {}
         for kind in KINDS:
@@ -275,7 +293,7 @@ def main(argv=None):
     results = survey(hosts, sshctl)
     winner = pick(results, a.kind) if a.kind else None
     if a.json:
-        print(json.dumps({'hosts': results, 'picked': winner}, indent=1))
+        print(json.dumps({'hosts': results, 'picked': winner}, indent=1, default=sorted))
     elif a.quiet:
         if winner:
             print(winner)

@@ -441,6 +441,49 @@ class LockAndCleanupTest(unittest.TestCase):
                 self.assertEqual(left, [], f'interrupted at {when}: left {left}')
 
 
+class PickHostTest(unittest.TestCase):
+    """devtest.pick_host asks pickhost for the survey; a fake sshctl answers per host."""
+
+    def probe(self, load='1 1 1', build='60:50', gcc='14', samba=False, locks=()):
+        text = (f'arch=aarch64\ncores=4\nload={load}\nmem_mb=16000\ndisk_build={build}\ndisk_tmp={build}\ngcc={gcc}\n'
+                'go=go1.27.3\nenginex_run=1\nlab_fw=1\n' + ('x:samba=1\n' if samba else '') + ''.join(f'lock={x}\n' for x in locks))
+        return text
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        answers = {'busy': self.probe(load='6 6 6', locks=['heavy|held|WRITE|9|60 flock /var/lock/enginex-heavy.lock go test']),
+                   'idle': self.probe(load='0.2 0.2 0.2'), 'smb': self.probe(load='2 2 2', samba=True),
+                   'full': self.probe(build='2:98'), 'old': self.probe(gcc='12')}
+        for name, text in answers.items():
+            write(self.tmp, name, text)
+        fake = os.path.join(self.tmp, 'sshctl')
+        write(self.tmp, 'sshctl', '#!/bin/sh\nh=$2\ncase $h in\n  down) echo "ssm: error=host_key_mismatch" >&2; exit 1 ;;\nesac\ncat "%s/$h"\n' % self.tmp)
+        os.chmod(fake, 0o755)
+        old = os.environ.get('SSHCTL')
+        os.environ['SSHCTL'] = fake
+        self.addCleanup(lambda: os.environ.pop('SSHCTL') if old is None else os.environ.__setitem__('SSHCTL', old))
+
+    def test_least_busy_wins_and_the_unusable_are_named(self):
+        host, notes = devtest.pick_host(['busy', 'idle', 'full', 'down'], [], '/lab')
+        self.assertEqual(host, 'idle')
+        text = '; '.join(notes)
+        self.assertIn('full: disk: 2 GB free', text)
+        self.assertIn('down: host-key mismatch (not used)', text)
+
+    def test_gcc14_and_exclusive(self):
+        self.assertEqual(devtest.pick_host(['old', 'busy'], ['gcc14'], '/lab')[0], 'busy')
+        host, _ = devtest.pick_host(['old'], ['gcc14'], '/lab')
+        self.assertIsNone(host)
+        # an exclusive run waits for sandbox jobs too: the host with a queued exclusive job loses either way
+        self.assertEqual(devtest.pick_host(['busy', 'idle'], [], '/lab', exclusive=True)[0], 'idle')
+
+    def test_samba_required_and_preferred(self):
+        self.assertEqual(devtest.pick_host(['idle', 'smb'], ['samba'], '/lab')[0], 'smb')
+        self.assertEqual(devtest.pick_host(['idle', 'smb'], [], '/lab', prefer_samba=True)[0], 'smb')
+        self.assertEqual(devtest.pick_host(['idle', 'smb'], [], '/lab')[0], 'idle')
+
+
 class SambaTest(unittest.TestCase):
     def test_tests_that_start_the_fixture_directly_or_through_a_helper_are_found(self):
         import gotree

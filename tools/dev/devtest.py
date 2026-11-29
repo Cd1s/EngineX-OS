@@ -37,6 +37,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import gotree  # noqa: E402
+import pickhost  # noqa: E402
 import pyrun  # noqa: E402
 import results  # noqa: E402
 import testmap  # noqa: E402
@@ -435,49 +436,45 @@ def lab_path(root):
         return ''
 
 
-def probe(host, needs, lab, prefer_samba=False):
-    """(score, reason): lower is better; None when the host lacks something the plan needs."""
-    sshctl = shutil.which('sshctl')
+def pick_host(hosts, needs, lab, prefer_samba=False, exclusive=False):
+    """(host, notes): the least busy host that has what the plan needs. pickhost.py does the survey: load, free disk
+    and who holds or waits for the heavy lock (the lock this run takes: exclusive, or one sandbox slot); a host that
+    does not answer is listed and skipped, never repaired."""
+    sshctl = os.environ.get('SSHCTL') or shutil.which('sshctl')
     if not sshctl:
-        return 0, 'no sshctl: not probed'
-    checks = ' '.join(f"[ -e '{lab}/{testmap.C_TESTS['engines'][n.split(':')[1]]}' ] && echo has:{n} ;" for n in needs if n.startswith('lab:'))
-    script = (". /etc/profile.d/buildtools.sh 2>/dev/null; echo gcc:$(gcc -dumpversion); echo arch:$(uname -m); "
-              f"[ -d '{lab}' ] && echo has:lab; {checks} "
-              "echo load:$(cut -d' ' -f1 /proc/loadavg); echo cpus:$(nproc); "
-              "echo heavy:$(ps -eo args= | grep -c '[f]lock.*enginex-heavy'); "
-              "command -v enginex-run >/dev/null 2>&1 && echo has:enginex-run; "
-              "command -v smbd >/dev/null 2>&1 && command -v smbpasswd >/dev/null 2>&1 && echo has:samba")
-    out = run([sshctl, 'run', host, '--no-stdin', '--timeout', '20s', '--argv', 'sh', '-c', script]).stdout
-    kv = dict(line.split(':', 1) for line in out.splitlines() if ':' in line and not line.startswith('ssm'))
-    if not kv:
-        return None, 'unreachable'
-    if kv.get('arch') not in ('aarch64', 'arm64'):
-        return None, f"not ARM ({kv.get('arch')})"
-    have = {line[4:] for line in out.splitlines() if line.startswith('has:')}
-    if 'enginex-run' not in have:
-        return None, 'no enginex-run (never run unlocked)'
-    if 'gcc14' in needs and kv.get('gcc', '').split('.')[0] != '14':
-        return None, f"gcc {kv.get('gcc')}"
+        return hosts[0], [f'{hosts[0]}: no sshctl, not probed']
+    extra = {'samba': 'command -v smbd >/dev/null 2>&1 && command -v smbpasswd >/dev/null 2>&1'}
+    need = []
     for n in needs:
-        if (n == 'lab' or n.startswith('lab:') or n == 'samba') and n not in have:
-            return None, f'no {n}'
-    try:
-        load, cpus, heavy = float(kv.get('load', 9)), int(kv.get('cpus', 1)), int(kv.get('heavy', 0))
-    except ValueError:
-        return None, 'unparsable probe'
-    samba = 'samba' in have
-    # Samba fixture tests in the plan: prefer a host that can run them (a busy one still loses: 10 per heavy job).
-    return heavy * 10 + load / cpus + (5 if prefer_samba and not samba else 0), \
-        f"load {load}/{cpus} cpus, {heavy} heavy-lock jobs{', Samba' if samba else ''}"
-
-
-def pick_host(hosts, needs, lab, prefer_samba=False):
+        if n.startswith('lab:'):
+            extra[n] = f"[ -e '{lab}/{testmap.C_TESTS['engines'][n.split(':')[1]]}' ]"
+            need.append(n)
+        elif n == 'lab':
+            extra[n] = f"[ -d '{lab}' ]"
+            need.append(n)
+        elif n == 'samba':
+            need.append(n)
     best, best_score, notes = None, None, []
-    for h in hosts:
-        score, why = probe(h, needs, lab, prefer_samba)
-        notes.append(f'{h}: {why}')
-        if score is not None and (best is None or score < best_score):
-            best, best_score = h, score
+    for r in pickhost.survey(hosts, sshctl, extra=extra):
+        if 'error' in r:
+            notes.append(f"{r['host']}: {r['error']} (not used)")
+            continue
+        score, why = pickhost.evaluate(r, 'armhf', lock='exclusive' if exclusive else 'sandbox', need=need)
+        if score is None:
+            notes.append(f"{r['host']}: {why}")
+            continue
+        if 'gcc14' in needs and not r['gcc14']:
+            notes.append(f"{r['host']}: gcc {r.get('gcc') or '?'}, the plan needs 14")
+            continue
+        samba = 'samba' in r['extra']
+        # Samba fixture tests in the plan: prefer a host that can run them (a busy one still loses: 10 per queued job).
+        score += 5 if prefer_samba and not samba else 0
+        ex, sb = pickhost.queue_counts(r)
+        notes.append(f"{r['host']}: score {score:.1f} (load {r['load'][0]:.1f} on {r['cores']} cpus, {ex} exclusive and "
+                     f"{sb} sandbox job(s) on the lock, {r['disk_build'][0] if r['disk_build'] else '?'} GB free"
+                     f"{', Samba' if samba else ''})")
+        if best is None or score < best_score:
+            best, best_score = r['host'], score
     return best, notes
 
 
@@ -548,7 +545,7 @@ def main(argv=None):
     if not hosts:
         print('test.sh: ENGINEX_BUILD_HOSTS is not set (environment or ~/.config/enginex/dev.env)', file=sys.stderr); return 2
     lab = lab_path(root)
-    host, notes = pick_host(hosts, plan['needs'], lab, prefer_samba=bool(plan.get('smb')))
+    host, notes = pick_host(hosts, plan['needs'], lab, prefer_samba=bool(plan.get('smb')), exclusive=a.exclusive)
     print('hosts: ' + '; '.join(notes))
     if not host:
         print(f"test.sh: no build host has what this plan needs ({', '.join(plan['needs']) or 'enginex-run'})", file=sys.stderr)
