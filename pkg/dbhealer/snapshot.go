@@ -2156,9 +2156,15 @@ func maybeSaveMainSnapshot(ctx context.Context, mount, livePath string, knownSta
 	maybeSaveMainSnapshotWithHint(ctx, mount, livePath, snapshotSaveHint{knownStats: knownStats}, r)
 }
 
+// beforeSnapshotStep, when a test sets it, runs as the snapshot step begins. Nil in production.
+var beforeSnapshotStep func()
+
 func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, hint snapshotSaveHint, r *Report) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if beforeSnapshotStep != nil {
+		beforeSnapshotStep()
 	}
 	if ctx.Err() != nil {
 		return
