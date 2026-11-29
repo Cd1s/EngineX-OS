@@ -14,7 +14,7 @@ from pathlib import Path
 
 from PyQt5.QtGui import QGuiApplication
 from PyQt5.QtQml import QQmlEngine, QQmlExpression
-from PyQt5.QtQuick import QQuickView
+from PyQt5.QtQuick import QQuickItem, QQuickView
 from PyQt5.QtCore import QUrl
 
 class Clock(BaseHTTPRequestHandler):
@@ -87,7 +87,7 @@ class FakeMaestro(BaseHTTPRequestHandler):
 def check_panel(tmp):
     app = QGuiApplication(sys.argv)
     with tarfile.open("dmx-studio-maestro.tar.gz") as archive:
-        for name in ("Panel.qml", "MaestroPane.qml", "bin/enginex-mod-helper-arm64"):
+        for name in ("Panel.qml", "MaestroPane.qml", "HostAppearance.qml", "bin/enginex-mod-helper-arm64"):
             archive.extract(name, tmp, filter="data")
     clock = ThreadingHTTPServer(("127.0.0.1", 0), Clock)
     threading.Thread(target=clock.serve_forever, daemon=True).start()
@@ -119,6 +119,14 @@ def check_panel(tmp):
                 time.sleep(.015)
             raise RuntimeError("Timeout: " + code + " / " + str(js("JSON.stringify([root.message,root.actionError,root.state.maestro])")))
         wait_for("root.helperOnline && root.state.maestro.valid")
+        assert js("maestroPane.visible && !root.showTools")
+        js("maestroPane.toolsRequested()")
+        wait_for("root.showTools && tabs.currentIndex === 1 && !maestroPane.visible")
+        js("tabs.currentIndex = 0")
+        wait_for("maestroPane.visible && !root.showTools")
+        js("root.request({action:'start'})")
+        wait_for("root.toolsError.indexOf('Fixtures & Output') >= 0")
+        assert js("!root.actionError && !root.outputConfigured")
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as rx:
             rx.bind(("127.0.0.1", 0))
             rx.settimeout(1)
@@ -145,7 +153,22 @@ def check_panel(tmp):
             js("maestroPane.globalSet(80)")
             wait_for("root.state.maestro.dim.global === 80")
             assert rx.recv(256) == b"/global/brightness\0\0,f\0\0" + struct.pack(">f", 0.8)
-            for index, screen in enumerate(("showregie", "deckmix", "tags", "helderheid")):
+            js("maestroPane.screen = 2; maestroPane.setShowInput('Peak Time')")
+            badges = view.rootObject().findChild(QQuickItem, "assignmentBadges")
+            actions = view.rootObject().findChild(QQuickItem, "assignmentActions")
+            title = view.rootObject().findChild(QQuickItem, "assignmentTitle")
+            app.processEvents()
+            assert badges.isVisible() and badges.height() > 0
+            assert title.y() + title.height() < badges.y()
+            assert badges.y() + badges.height() <= actions.y()
+            js("maestroPane.screen = 0")
+            app.processEvents()
+            show = view.rootObject().findChild(QQuickItem, "showControl")
+            details = view.rootObject().findChild(QQuickItem, "showDetails")
+            footer = view.rootObject().findChild(QQuickItem, "showActions")
+            assert details.width() >= show.width() - 24
+            assert footer.width() == show.width()
+            for index, screen in enumerate(("show-control", "deck-mix", "tags", "brightness")):
                 js("maestroPane.screen = %d" % index)
                 app.processEvents()
                 view.requestUpdate()
@@ -157,7 +180,7 @@ def check_panel(tmp):
             for unused in range(6):
                 app.processEvents()
                 time.sleep(.02)
-            assert view.grabWindow().save("maestro-uitgang.png")
+            assert view.grabWindow().save("maestro-output.png")
             js("maestroPane.settingUp = false")
             js("maestroPane.command({action:'maestroStop'})")
             wait_for("!root.state.maestro.armed")

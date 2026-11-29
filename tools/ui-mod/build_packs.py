@@ -7530,6 +7530,59 @@ def art_source(ind, deck, path, metadata, image, add_id=False):
         f"{ind}source: {GUARD} ? root.scDeckArtUrl({deck}, {path}, {image}.scArtTick, {metadata}) : {path}\n")
 
 
+MAESTRO_CONTROL_CENTER = r'''    function scUpdateMaestroTab() {
+        const request = new XMLHttpRequest()
+        request.onreadystatechange = function() {
+            if (request.readyState !== XMLHttpRequest.DONE) return
+            let enabled = false
+            if (request.status === 200) {
+                try {
+                    const state = JSON.parse(request.responseText)
+                    enabled = !state.safeModeQuarantined && state.mods.some(
+                        mod => mod.id === "dmx-studio" && mod.enabled && mod.valid)
+                } catch (error) {
+                    console.warn("MaestroDMX: invalid mod status", error)
+                }
+            }
+            const index = controlCenter.tabIndex("MaestroDMX")
+            if (enabled && index < 0) {
+                const page = scMaestroPage.createObject(controlCenter.views.contentItem)
+                if (!page) return
+                controlCenter.tabs.append({ display: "MaestroDMX" })
+                controlCenter.views.append(page)
+            } else if (!enabled && index >= 0) {
+                controlCenter.selectTab(ControlCenterTabNameControlCenter)
+                const page = controlCenter.views.get(index)
+                controlCenter.views.remove(index)
+                controlCenter.tabs.remove(index)
+                page.destroy()
+            }
+        }
+        request.open("GET", "http://127.0.0.1:8080/v1/enginex/mods")
+        request.send()
+    }
+
+    Component {
+        id: scMaestroPage
+        Item {
+            Loader {
+                id: scMaestroPanel
+                anchors.fill: parent
+                active: parent.visible && drawer.opened
+                asynchronous: true
+                source: "file:///data/enginex/ui/mods-overlay/EngineXMods/dmx-studio/Panel.qml"
+            }
+            Label {
+                anchors.centerIn: parent
+                visible: scMaestroPanel.status === Loader.Error
+                text: "MaestroDMX panel could not be loaded."
+            }
+        }
+    }
+
+'''
+
+
 class PatchDict(dict):
     def __setitem__(self, k, v):
         if k in self:
@@ -8453,6 +8506,14 @@ def edits(dev: bool):
         ROOT + "Items/Pads/Pads.qml": [("id: pads\n", "id: pads\n    opacity: typeof root !== \"undefined\" && root && root.scLedBrightness ? Math.max(0.2, Math.min(1, root.scLedBrightness / 100)) : 1\n")],
     })
     if v53():
+        scaled[v + "ControlCenter/ControlCenter.qml"].extend([
+            ("    // Only to reset the GUI state", MAESTRO_CONTROL_CENTER + "    // Only to reset the GUI state"),
+            ("    onOpenedChanged: {\n", "    onOpenedChanged: {\n        if (opened) scUpdateMaestroTab()\n"),
+        ])
+        scaled[v + "ControlCenter/ControlCenterTabView.qml"].append((
+            'icon.source: Qt.resolvedUrl(`Base/img/${modelData.toLowerCase()}.png`)',
+            'icon.source: Qt.resolvedUrl(`Base/img/${modelData === "MaestroDMX" ? "settings" : modelData.toLowerCase()}.png`)',
+        ))
         scaled[v + "MainView/Fx/DJFxSelectCarousel.qml"] = size
         # Keep the stock carousel, entries, controls and native popup selection.
         # A touch tap latches it open; the hardware Selecting property is a

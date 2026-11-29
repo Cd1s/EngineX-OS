@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -17,19 +18,26 @@ import (
 )
 
 type maestroSettings struct {
-	Host    string            `json:"host"`
-	Port    int               `json:"port"`
-	Phrase  int               `json:"phrase"`
-	Shows   map[string]string `json:"shows"`  // comment tag -> unique saved show name
-	Device  string            `json:"device"` // optional Linux raw MIDI input
-	Channel int               `json:"channel"`
-	LocalCC int               `json:"localCC"`
-	PeerCC  int               `json:"peerCC"`
-	Cross   string            `json:"cross"` // off (empty), local-X or local-Y
-	CrossCC int               `json:"crossCC"`
-	MCPPort int               `json:"mcpPort"` // read-only feedback from Maestro MCP; 0 = off
-	LeadMS  int               `json:"leadMs"`  // send a show this long before the phrase boundary, so it lands on the beat
+	Host      string            `json:"host"`
+	Port      int               `json:"port"`
+	Phrase    int               `json:"phrase"`
+	Shows     map[string]string `json:"shows"`  // comment tag -> unique saved show name
+	Device    string            `json:"device"` // optional Linux raw MIDI input
+	Channel   int               `json:"channel"`
+	LocalCC   int               `json:"localCC"`
+	PeerCC    int               `json:"peerCC"`
+	DeckCC    []int             `json:"deckCC,omitempty"` // CCs for paired clock decks 1 through 4
+	Cross     string            `json:"cross"`            // off (empty), local-X or local-Y
+	CrossCC   int               `json:"crossCC"`
+	MCPPort   int               `json:"mcpPort"`   // read-only feedback from Maestro MCP; 0 = off
+	LeadMS    int               `json:"leadMs"`    // send a show this long before the phrase boundary, so it lands on the beat
+	AutoStart bool              `json:"autoStart"` // arm OSC when the helper starts
 }
+
+// The Zenith package enables this default at link time. A saved setting takes precedence.
+var defaultMaestroAutoStart = "off"
+
+const maestroRetryDelay = 2 * time.Second
 
 // maxLeadMS is at most 4 beats even at 240 BPM, so the lead never reaches past a 16-beat phrase.
 const maxLeadMS = 1000
@@ -57,26 +65,38 @@ func (c maestroSettings) showForTag(tag string) maestroShow {
 func (c maestroSettings) validate() error {
 	ip := net.ParseIP(c.Host)
 	if c.Host != "" && (ip.To4() == nil || strings.Contains(c.Host, ":") || !(ip.IsGlobalUnicast() || ip.IsLinkLocalUnicast() || ip.IsLoopback())) {
-		return modkit.Bad("Gebruik het unicast IPv4-adres van Maestro")
+		return modkit.Bad("Use Maestro's unicast IPv4 address")
 	}
 	if c.Port < 1 || c.Port > 65535 || c.MCPPort < 0 || c.MCPPort > 65535 || (c.Phrase != 16 && c.Phrase != 32) {
-		return modkit.Bad("Ongeldige poort of fraselengte")
+		return modkit.Bad("Invalid port or phrase length")
 	}
 	if c.LeadMS < 0 || c.LeadMS > maxLeadMS {
-		return modkit.Bad("Voorloop moet tussen 0 en 1000 ms liggen")
+		return modkit.Bad("Lead time must be between 0 and 1000 ms")
 	}
 	if c.Channel < 1 || c.Channel > 16 || c.LocalCC < 0 || c.LocalCC > 127 || c.PeerCC < 0 || c.PeerCC > 127 || c.LocalCC == c.PeerCC || (c.Device != "" && !midiDevice.MatchString(c.Device)) {
-		return modkit.Bad("Controleer de MIDI-ingang, het kanaal en de twee verschillende CC-nummers")
+		return modkit.Bad("Check the MIDI input, channel and two distinct CC numbers")
 	}
 	if c.Cross != "" && ((c.Cross != "local-X" && c.Cross != "local-Y") || c.CrossCC < 0 || c.CrossCC > 127 || c.CrossCC == c.LocalCC || c.CrossCC == c.PeerCC) {
-		return modkit.Bad("Ongeldige crossfadertoewijzing")
+		return modkit.Bad("Invalid crossfader assignment")
+	}
+	if len(c.DeckCC) != 0 {
+		if len(c.DeckCC) != 4 || c.Cross != "" {
+			return modkit.Bad("Assign four deck faders with the crossfader on Bypass")
+		}
+		var seen [128]bool
+		for _, cc := range c.DeckCC {
+			if cc < 0 || cc >= len(seen) || seen[cc] {
+				return modkit.Bad("Assign a distinct MIDI CC to each deck")
+			}
+			seen[cc] = true
+		}
 	}
 	if c.Shows == nil || len(c.Shows) > 64 {
-		return modkit.Bad("Maximaal 64 tagkoppelingen")
+		return modkit.Bad("Maximum of 64 tag assignments")
 	}
 	for k, v := range c.Shows {
 		if !tagKey.MatchString(k) || strings.TrimSpace(v) != v || len(v) == 0 || len(v) > 128 || strings.ContainsRune(v, 0) {
-			return modkit.Bad("Ongeldige tag of shownaam")
+			return modkit.Bad("Invalid tag or show name")
 		}
 	}
 	return nil
@@ -87,6 +107,7 @@ type maestro struct {
 	sendMu               sync.Mutex // serializes sends with stop/reconfigure, independent of fixture output
 	cfg                  maestroSettings
 	socket               *net.UDPConn
+	autoStartRetry       time.Time
 	decks                []deckSnapshot
 	seen                 time.Time
 	source, track, fault string
@@ -107,7 +128,7 @@ type maestro struct {
 }
 
 func newMaestro(state string) (*maestro, error) {
-	m := &maestro{cfg: maestroSettings{Port: 7672, Phrase: 32, Channel: 16, PeerCC: 1, CrossCC: 5, MCPPort: 8888, LeadMS: 300, Shows: map[string]string{}}}
+	m := &maestro{cfg: maestroSettings{Port: 7672, Phrase: 32, Channel: 16, PeerCC: 1, CrossCC: 5, MCPPort: 8888, LeadMS: 300, AutoStart: defaultMaestroAutoStart == "on", Shows: map[string]string{}}}
 	m.catalogWake = make(chan struct{}, 1)
 	m.midi.reset()
 	m.dimmer = dimmer{state: state}
@@ -119,9 +140,12 @@ func newMaestro(state string) (*maestro, error) {
 		err = saved.validate()
 	}
 	if err != nil && !os.IsNotExist(err) {
-		m.fault = "Maestro-configuratie kon niet worden geladen: " + err.Error()
+		m.fault = "Could not load Maestro settings: " + err.Error()
 	} else if err == nil {
 		m.cfg = saved
+		if saved.AutoStart && saved.Host != "" {
+			m.autoStartRetry = time.Now()
+		}
 	}
 	return m, nil
 }
@@ -130,12 +154,33 @@ func (m *maestro) stop() {
 	defer m.sendMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.autoStartRetry = time.Time{}
 	if m.socket != nil {
 		m.socket.Close()
 		m.socket = nil
 	}
 	m.clearClock()
 	m.last = maestroShow{}
+}
+
+// startOSCLocked is shared by the manual button and the automatic startup attempt.
+func (m *maestro) startOSCLocked() error {
+	if m.socket != nil {
+		return nil
+	}
+	if m.cfg.Host == "" {
+		return modkit.Bad("Set Maestro's IP address first")
+	}
+	conn, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.ParseIP(m.cfg.Host), Port: m.cfg.Port})
+	if err != nil {
+		return err
+	}
+	m.socket = conn
+	m.autoStartRetry = time.Time{}
+	m.clearClock()
+	m.last = maestroShow{}
+	m.fault = ""
+	return nil
 }
 func (m *maestro) clearClock() {
 	m.follow = deckFollow{}
@@ -159,15 +204,15 @@ func (m *maestro) action(action string, req map[string]any, state string) error 
 	switch action {
 	case "maestroConfigure":
 		if m.socket != nil {
-			return modkit.Bad("Stop OSC voor het wijzigen van de configuratie")
+			return modkit.Bad("Stop OSC to change settings")
 		}
 		b, err := json.Marshal(req["config"])
 		if err != nil {
 			return err
 		}
-		var c maestroSettings
+		c := maestroSettings{AutoStart: m.cfg.AutoStart}
 		if err = json.Unmarshal(b, &c); err != nil {
-			return modkit.Bad("Ongeldige Maestro-instellingen")
+			return modkit.Bad("Invalid Maestro settings")
 		}
 		if err = c.validate(); err != nil {
 			return err
@@ -175,47 +220,83 @@ func (m *maestro) action(action string, req map[string]any, state string) error 
 		if err = modkit.SaveJSON(filepath.Join(state, "maestro.json"), c); err != nil {
 			return err
 		}
-		if c.Device != m.cfg.Device || c.Channel != m.cfg.Channel || c.LocalCC != m.cfg.LocalCC || c.PeerCC != m.cfg.PeerCC || c.Cross != m.cfg.Cross || c.CrossCC != m.cfg.CrossCC {
+		if c.Device != m.cfg.Device || c.Channel != m.cfg.Channel || c.LocalCC != m.cfg.LocalCC || c.PeerCC != m.cfg.PeerCC || c.Cross != m.cfg.Cross || c.CrossCC != m.cfg.CrossCC || !slices.Equal(c.DeckCC, m.cfg.DeckCC) {
 			m.midi.close()
 		}
 		m.cfg = c
+		if !c.AutoStart || c.Host == "" {
+			m.autoStartRetry = time.Time{}
+		}
 		m.clearClock()
 		m.fault = ""
 	case "maestroStart":
-		if m.socket != nil {
-			return nil
-		}
-		if m.cfg.Host == "" {
-			return modkit.Bad("Stel eerst het IP-adres van Maestro in")
-		}
-		conn, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.ParseIP(m.cfg.Host), Port: m.cfg.Port})
-		if err != nil {
-			return err
-		}
-		m.socket = conn
-		m.clearClock()
-		m.last = maestroShow{}
-		m.fault = ""
+		return m.startOSCLocked()
 	default:
-		return modkit.Bad("Onbekende Maestro-actie")
+		return modkit.Bad("Unknown Maestro action")
 	}
 	return nil
+}
+
+func (d deckSnapshot) eligibleForMaestro() bool {
+	return d.Deck >= 1 && d.Deck <= 4 && !d.Stale && d.Playing && !d.Cue &&
+		d.effectiveBPM() > 0 && d.Beat >= 0 && d.Beat < 4 && d.SourceID != ""
+}
+
+// Four faders belong to the paired deck numbers. Ignore a number if two real
+// sources report it: a mixer fader cannot identify which player it controls.
+func (m *maestro) fourDeckFaders(decks []deckSnapshot) (levels [5]int, dominant int) {
+	var count [5]int
+	for _, d := range decks {
+		if !d.Stale && d.Deck >= 1 && d.Deck <= 4 && (d.Source == "local" || d.Source == "peer") {
+			count[d.Deck]++
+		}
+	}
+	highest, second := 0, 0
+	for _, d := range decks {
+		if !d.eligibleForMaestro() || count[d.Deck] != 1 || (d.Source != "local" && d.Source != "peer") {
+			continue
+		}
+		level := m.midi.levels[m.cfg.DeckCC[d.Deck-1]]
+		levels[d.Deck] = level
+		if level > highest {
+			second, highest, dominant = highest, level, d.Deck
+		} else if level > second {
+			second = level
+		}
+	}
+	if highest <= second+12 {
+		dominant = 0
+	}
+	return levels, dominant
 }
 
 func (m *maestro) selectDeck(decks []deckSnapshot) *deckSnapshot {
 	var best *deckSnapshot
 	bestRank := 0
 	mapped := m.cfg.Device != "" && m.midi.ready(m.cfg)
+	fourDeck := mapped && len(m.cfg.DeckCC) == 4
+	var levels [5]int
+	var dominant int
+	if fourDeck {
+		levels, dominant = m.fourDeckFaders(decks)
+	}
 	for i := range decks {
 		d := &decks[i]
-		if d.Deck < 1 || d.Deck > 4 || d.Stale || !d.Playing || d.Cue || d.effectiveBPM() <= 0 || d.Beat < 0 || d.Beat >= 4 || d.SourceID == "" {
+		if !d.eligibleForMaestro() {
 			continue
 		}
 		rank := 1
 		if d.Master || d.Lead {
 			rank = 2
 		}
-		if mapped {
+		if fourDeck {
+			if levels[d.Deck] < 8 || (d.Source != "local" && d.Source != "peer") {
+				continue
+			}
+			if d.Deck == dominant {
+				rank += 4
+			}
+		} else if mapped {
 			// CH faders represent the local and paired players, routed outside X/Y.
 			level, other := m.midi.weights(m.cfg)
 			switch d.Source {
@@ -323,6 +404,12 @@ func (m *maestro) tick(now time.Time) {
 	m.sendMu.Lock()
 	defer m.sendMu.Unlock()
 	m.mu.Lock()
+	if !m.autoStartRetry.IsZero() && !now.Before(m.autoStartRetry) {
+		if err := m.startOSCLocked(); err != nil {
+			m.fault = "OSC auto-start: " + err.Error()
+			m.autoStartRetry = now.Add(maestroRetryDelay)
+		}
+	}
 	beat, valid := m.phase(now)
 	if valid && m.midi.ready(m.cfg) {
 		current := m.selectDeck(m.decks)
@@ -380,6 +467,9 @@ func (m *maestro) sendPackets(socket *net.UDPConn, packets [][]byte, show maestr
 		m.fault = err.Error()
 		socket.Close()
 		m.socket = nil
+		if m.cfg.AutoStart {
+			m.autoStartRetry = time.Now().Add(maestroRetryDelay)
+		}
 		return
 	}
 	m.last = show
@@ -427,6 +517,6 @@ func (m *maestro) status() map[string]any {
 			next = m.next.target
 		}
 	}
-	return map[string]any{"config": m.cfg, "armed": m.socket != nil, "decks": decks, "source": source, "bpm": m.bpm,
+	return map[string]any{"config": m.cfg, "armed": m.socket != nil, "starting": !m.autoStartRetry.IsZero(), "decks": decks, "source": source, "bpm": m.bpm,
 		"beat": int(math.Floor(math.Mod(beat, float64(m.cfg.Phrase)))) + 1, "valid": valid, "next": next, "sent": m.last.target, "error": m.fault, "midi": m.midi.status(m.cfg), "catalog": m.catalog, "deckFollow": m.followStatus(), "planError": m.planError, "dim": m.dim}
 }

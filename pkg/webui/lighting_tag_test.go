@@ -23,10 +23,26 @@ func TestLightingTagOnSourceAndPeerClock(t *testing.T) {
 	if _, err = db.Exec("CREATE TABLE Track (id INTEGER, path TEXT, comment TEXT); INSERT INTO Track VALUES (1,'../Music/track.wav','notes [licht:peak]')"); err != nil {
 		t.Fatal(err)
 	}
+	if err = os.MkdirAll(filepath.Dir(audio), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(audio, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
 	sh := shadowState{mediaRoot: root, dataRoot: t.TempDir()}
 	tag := sh.lightTag(1, audio, "track")
 	if tag != "peak" {
 		t.Fatalf("library tag %q", tag)
+	}
+	decorated := filepath.Join(root, "USB (USB 1)", "Music", "track.wav")
+	if got := sh.lightTag(2, decorated, "usb"); got != tag {
+		t.Fatalf("USB slot label: tag was %q, want %q", got, tag)
+	}
+	if err = os.Mkdir(filepath.Join(root, "USB (USB 1)"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if got := sh.lightTag(3, decorated, "literal-label"); got != "" {
+		t.Fatalf("different mounted volume picked up tag %q", got)
 	}
 	d := deckState{Deck: 1, Key: "track", LightTag: tag}
 	now := time.Now()

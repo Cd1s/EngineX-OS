@@ -95,7 +95,7 @@ func (c *mcpClient) post(ctx context.Context, method string, params any, notify 
 		c.session = id
 	}
 	if res.StatusCode/100 != 2 {
-		return nil, fmt.Errorf("MCP antwoordde met HTTP %d", res.StatusCode)
+		return nil, fmt.Errorf("MCP returned HTTP %d", res.StatusCode)
 	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, mcpReplyLimit+1))
 	if err != nil {
@@ -296,7 +296,7 @@ func laserZonesOf(groups []mcpGroup) map[int]bool {
 
 func playbackStatus(s string) string {
 	switch s {
-	case "PATTERN_STATUS_PLAYING":
+	case "PATTERN_STATUS_PLAYING", "PATTERN_STATUS_CROSSFADING", "PATTERN_STATUS_TRANSITION_IN":
 		return "playing"
 	case "PATTERN_STATUS_PAUSED":
 		return "paused"

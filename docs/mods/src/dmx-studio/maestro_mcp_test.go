@@ -105,6 +105,14 @@ func hostPort(t *testing.T, url string) (string, int) {
 	return host, n
 }
 
+func TestPlaybackStatusKeepsActiveCueDuringTransitions(t *testing.T) {
+	for _, status := range []string{"PATTERN_STATUS_CROSSFADING", "PATTERN_STATUS_TRANSITION_IN"} {
+		if got := playbackStatus(status); got != "playing" {
+			t.Errorf("%s: got %q, want playing", status, got)
+		}
+	}
+}
+
 func TestMaestroCatalogFromMCP(t *testing.T) {
 	for _, sse := range []bool{false, true} {
 		server, calls := fakeMaestroMCP(t, sse)

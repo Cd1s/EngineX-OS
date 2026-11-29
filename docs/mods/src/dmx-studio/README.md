@@ -28,7 +28,7 @@ outputs and disarm smoke.
 
 This branch accepts per-recording JSON files in the installed mod's `track-plans/` folder or in `/data/enginex/mods-state/dmx-studio/track-plans/`. Restart the helper after adding a file. A state-directory plan overrides a bundled plan with the same show ID. The show must contain holding cues (duration −1) and have its own UUID. Set the Lexicon track comment to include that UUID as a compact `[licht:…]` tag and export the track to the deck. Keep the existing clock gateway and track-identity UI pack from this branch on the players.
 
-Each version 1 plan contains `showId`, `durationMs`, the accepted deck `titles`, and ordered `markers` with integer `atMs` and a Maestro `cueId`. The first marker starts at zero. With Deck Follow, MCP feedback and Maestro OSC armed, the audible deck's sampled track position selects the current cue at its played pitch. Loop wrap and hot-cue jumps select the destination directly. A loop inside one cue holds its look. Cue preview, paused decks and ambiguous handovers do not trigger cues. A fresh MCP reading resolves cue IDs against the controller's ordering. Showregie shows the requested cue and its confirmation separately. Stop OSC gives the DJ manual control. Actual response time depends on deck polling, the network and Maestro transitions.
+Each version 1 plan contains `showId`, `durationMs`, the accepted deck `titles`, and ordered `markers` with integer `atMs` and a Maestro `cueId`. The first marker starts at zero. With Deck Follow, MCP feedback and Maestro OSC armed, the audible deck's sampled track position selects the current cue at its played pitch. Loop wrap and hot-cue jumps select the destination directly. A loop inside one cue holds its look. Cue preview, paused decks and ambiguous handovers do not trigger cues. A fresh MCP reading resolves cue IDs against the controller's ordering. Show Control shows the requested cue and its confirmation separately. Stop OSC gives the DJ manual control. Actual response time depends on deck polling, the network and Maestro transitions.
 
 ## Patch and output
 
@@ -140,32 +140,37 @@ targeting.
 
 ## MaestroDMX (fork)
 
-Enable this mod on the sending player. In **MaestroDMX → Uitgang & MIDI** set the
+Enable DMX Studio in the player's web console. With this fork's UI pack,
+swipe down on the player and open **Control Center → MaestroDMX**.
+In **MaestroDMX → Output & MIDI** set the
 controller's wired IPv4 address, UDP port (default 7672) and phrase length.
-In **Tags & shows** map a comment marker such as `[licht:peak]` to a **unique
-saved show name**. **Showregie → Schakel OSC in** arms the output for this
-session. A fresh, unambiguous playing deck supplies the clock. Held deck CUE,
+In **Tags & Shows** map a comment marker such as `[licht:peak]` to a **unique
+saved show name**. **Show Control → Enable OSC** arms the output for this
+session. In **Output & MIDI**, **Start OSC automatically** arms the output when
+the helper starts with a saved Maestro IPv4 address. It defaults to on in the
+Zenith package. **Stop OSC** pauses OSC for the current session. Clear the
+startup setting and save it to keep OSC off after restarting. A fresh,
+unambiguous playing deck supplies the clock. Held deck CUE,
 ambiguous leaders and missing metadata suppress changes. The worker sends
 `/show/name ,s` followed by `/show/play` on a future phrase boundary, ahead of
-it by **Voorloop (ms)** (default 300 ms, 0 to 1000) so the show has started when
+it by **Lead Time (ms)** (default 300 ms, 0 to 1000) so the show has started when
 the boundary arrives. UDP does
 not confirm the active show, so the panel also reads Maestro's MCP endpoint
-(port 8888 by default, **MCP-poort** 0 switches it off). Every two seconds it
+(port 8888 by default, **MCP Port** 0 switches it off). Every two seconds it
 lists the saved shows and the playing show and cue; it never changes anything
-on Maestro. **Showregie** then shows what Maestro plays and whether a request
+on Maestro. **Show Control** then shows what Maestro plays and whether a request
 was confirmed, and marks shows that run by themselves (every cue has a finite
 duration), shows that need manual cue selection, and shows that light a zone
 whose fixture group is named like a laser. Each show also gets an energy range
 (0–100), and the playing cue its energy: per lit zone the mean of brightness
 and whichever of intensity, motion and motion speed the cue sets, averaged over
-the lit zones. **Tags & shows** offers Maestro's
+the lit zones. **Tags & Shows** offers Maestro's
 show names and flags mappings to shows Maestro does not have. Timing of a full
 show load depends on the controller firmware. Audio and fixture control stay
-on Maestro. Closing the panel leaves the helper running. Restart disarms OSC:
-after a restart of the helper or the player nothing is sent until **Schakel OSC
-in** is pressed again, even with a saved address.
+on Maestro. Closing the panel leaves the helper running. With automatic
+startup disabled, use **Enable OSC** after restarting the helper or the player.
 
-**Helderheid** sets the brightness per fixture group live, for when the floor
+**Brightness** sets the brightness per fixture group live, for when the floor
 says the lights are too bright. Maestro drives a fixture's colour channels and
 its master dimmer is a static channel, so scaling that value scales the fixture
 in every show and cue at once. The helper scales it (or, for a fixture without
@@ -175,14 +180,14 @@ write the helper makes over MCP, it touches nothing else, and it saves the
 active Stage to `stage-backups/` (five newest kept) before its first write in a
 run. The setting lives on Maestro, so it stays when the player is off. A group
 without a brightness channel, such as a laser, is listed but cannot be dimmed;
-**Alles** sends `/global/brightness` over OSC for every light, the laser too.
+**All Fixtures** sends `/global/brightness` over OSC for every light, the laser too.
 Snapshots that set a master dimmer themselves are not scaled.
 
 Lightstage Viewer can assign a Maestro show to a Lexicon track. It saves the
 show's 32-character UUID in the track's `[licht:…]` comment marker. Sync the
 track comment to Engine DJ and export the track library to the deck. The mod
 sends `/show` with the UUID at the same phrase boundary. An explicit mapping
-in **Tags & shows** takes precedence.
+in **Tags & Shows** takes precedence.
 
 The clock extension in this fork supplies track identity and the tag read from
 the source volume's Engine database, read-only. Both players need the matching
@@ -197,8 +202,17 @@ input to the CME USB-C device port and connect it to the sender's USB-A host.
 Select its Linux raw MIDI input on the panel. Default MIDI channel is 16.
 Assign channel faders (CC 0–3) to the local and peer player. Leave crossfader
 on bypass when the channels go directly to the mix. For X/Y assignments, select
-the matching orientation and CC (normally 5). Move each mapped fader once to
-establish its position. Deckmix shows live values and the latest CC. Before
+the matching orientation and CC (normally 5).
+
+With two dual-layer players paired as decks 1/3 and 2/4, select
+**Four Paired Decks** under **Fader Mapping**. Set the MIDI CC for each
+deck number. For a Xone wired left A, right A, left B, right B to mixer channels
+1–4, use CC 0, 1, 2 and 3 respectively. This mode uses the four channel faders
+with the crossfader on bypass. It skips duplicate deck numbers from different
+players.
+
+Move each mapped fader once to establish its position. Deck Mix shows live
+values and the latest CC. Before
 initialization or after unplug, the clock chooses the source. A closed fader
 suppresses its deck once the mixer is initialized. This is an estimate from
 controls. The controller's physical audio input remains the mixed programme.

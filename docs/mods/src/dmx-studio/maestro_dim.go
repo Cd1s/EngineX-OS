@@ -233,10 +233,10 @@ func (d *dimmer) set(ctx context.Context, c *mcpClient, zone, percent int) error
 	}
 	list := fixtures[zone]
 	if len(list) == 0 {
-		return modkit.Bad("Deze groep heeft geen helderheidskanaal")
+		return modkit.Bad("This group has no brightness channel")
 	}
 	if err = d.backup(ctx, c); err != nil {
-		return errors.New("Back-up van de Stage mislukt: " + err.Error())
+		return errors.New("Stage backup failed: " + err.Error())
 	}
 	for _, f := range list {
 		now := brightnessChannels(f)
@@ -295,13 +295,13 @@ func (m *maestro) dimAction(action string, req map[string]any) error {
 	host, port, mcpPort := m.cfg.Host, m.cfg.Port, m.cfg.MCPPort
 	m.mu.Unlock()
 	if host == "" {
-		return modkit.Bad("Stel eerst het IP-adres van Maestro in")
+		return modkit.Bad("Set Maestro's IP address first")
 	}
 	percent := 0
 	if action != "maestroDimRead" {
 		p, ok := modkit.Float(req["percent"])
 		if !ok || p != math.Trunc(p) || p < 5 || p > 100 {
-			return modkit.Bad("Helderheid moet tussen 5 en 100 %% liggen")
+			return modkit.Bad("Brightness must be between 5 and 100 %%")
 		}
 		percent = int(p)
 	}
@@ -321,7 +321,7 @@ func (m *maestro) dimAction(action string, req map[string]any) error {
 		return nil
 	}
 	if mcpPort == 0 {
-		return modkit.Bad("Zet de MCP-poort aan bij Uitgang & MIDI om helderheid per groep te regelen")
+		return modkit.Bad("Enable MCP in Output & MIDI to adjust individual groups")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -331,7 +331,7 @@ func (m *maestro) dimAction(action string, req map[string]any) error {
 	if err == nil && action == "maestroDim" {
 		zone, ok := modkit.Float(req["zone"])
 		if !ok || zone != math.Trunc(zone) || zone < 1 {
-			return modkit.Bad("Kies een groep")
+			return modkit.Bad("Select a group")
 		}
 		err = m.dimmer.set(ctx, c, int(zone), percent)
 	}

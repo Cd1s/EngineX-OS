@@ -131,7 +131,10 @@ def go_sources(mid):
 
 
 EXTRA_QML = {
-    "dmx-studio": {"MaestroPane.qml": "EngineXMods/dmx-studio/MaestroPane.qml"},
+    "dmx-studio": {
+        "MaestroPane.qml": "EngineXMods/dmx-studio/MaestroPane.qml",
+        "HostAppearance.qml": "EngineXMods/dmx-studio/HostAppearance.qml",
+    },
     "cpu-ram-monitor": {
         "TimeIndicator.qml": "Skins/Embedded/Views/StatusBar/Indicators/TimeIndicator.qml",
     },

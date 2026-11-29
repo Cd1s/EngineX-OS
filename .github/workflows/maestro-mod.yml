@@ -59,9 +59,9 @@ jobs:
           go-version-file: go.mod
       - name: Verify gateway ingestion and peer metadata
         run: go test ./pkg/webui -run 'Test(LightingTag|DeckClock|OwnForPeer)'
-      - name: Verify lightweight clock producer
+      - name: Verify clock producer and Maestro Control Center entry
         working-directory: tools/az01-packer
-        run: python3 -m unittest -k test_deck_clock_feed_for_dmx_without_panel test_ui_mod
+        run: python3 -m unittest -k test_deck_clock_feed_for_dmx_without_panel -k test_maestro_tab_reuses_control_center_and_enabled_mod_overlay test_ui_mod
       - name: Build the SC6000 clock gateway
         run: CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags="-s -w -X github.com/Cd1s/EngineX-OS/pkg/webui.ReleaseBuild=1" -o enginex-suite ./cmd/enginex-suite
       - uses: actions/upload-artifact@v4

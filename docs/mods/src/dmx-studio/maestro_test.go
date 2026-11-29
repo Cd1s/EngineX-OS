@@ -27,6 +27,85 @@ func TestMaestroShowIDTag(t *testing.T) {
 	}
 }
 
+func TestMaestroOSCStartupPreference(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		config map[string]any
+		want   bool
+	}{
+		{"legacy settings", map[string]any{"host": "127.0.0.1"}, defaultMaestroAutoStart == "on"},
+		{"enabled", map[string]any{"host": "127.0.0.1", "autoStart": true}, true},
+		{"disabled", map[string]any{"host": "127.0.0.1", "autoStart": false}, false},
+		{"no destination", map[string]any{"autoStart": true}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := t.TempDir()
+			if err := modkit.SaveJSON(filepath.Join(state, "maestro.json"), tc.config); err != nil {
+				t.Fatal(err)
+			}
+			m, err := newMaestro(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(m.stop)
+			now := time.Now()
+			m.tick(now)
+			if got := m.status()["armed"]; got != tc.want {
+				t.Fatalf("armed = %v, want %v", got, tc.want)
+			}
+			if !tc.want {
+				return
+			}
+			if err := m.action("maestroStop", nil, state); err != nil {
+				t.Fatal(err)
+			}
+			m.tick(now.Add(3 * maestroRetryDelay))
+			if status := m.status(); status["armed"] != false || status["starting"] != false {
+				t.Fatal("manual stop did not cancel OSC for this session")
+			}
+			restarted, err := newMaestro(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(restarted.stop)
+			restarted.tick(time.Now())
+			if restarted.status()["armed"] != true {
+				t.Fatal("restart did not honor the saved preference")
+			}
+		})
+	}
+}
+
+func TestMaestroOSCStartupDoesNotSendWhilePaused(t *testing.T) {
+	rx, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rx.Close()
+	state := t.TempDir()
+	cfg := map[string]any{"host": "127.0.0.1", "port": rx.LocalAddr().(*net.UDPAddr).Port, "autoStart": true,
+		"shows": map[string]string{"peak": "Peak"}}
+	if err := modkit.SaveJSON(filepath.Join(state, "maestro.json"), cfg); err != nil {
+		t.Fatal(err)
+	}
+	m, err := newMaestro(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.stop()
+	now := time.Now()
+	d := deckSnapshot{Deck: 1, Source: "local", SourceID: "local:1", TrackKey: "song", LightTag: "peak", BPM: 120}
+	m.observe([]deckSnapshot{d}, now)
+	m.tick(now)
+	if m.status()["armed"] != true {
+		t.Fatal("OSC did not arm")
+	}
+	rx.SetReadDeadline(time.Now().Add(30 * time.Millisecond))
+	if n, _, _ := rx.ReadFromUDP(make([]byte, 256)); n > 0 {
+		t.Fatal("auto-start sent OSC for a paused deck")
+	}
+}
+
 func TestMaestroLiveClockToOSC(t *testing.T) {
 	rx, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -109,6 +188,61 @@ func TestMaestroXoneSelection(t *testing.T) {
 		t.Fatal("MIDI disconnect did not restore deck clock")
 	}
 }
+func TestMaestroXoneFourPairedDecks(t *testing.T) {
+	m, err := newMaestro(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.cfg.Device = "/dev/snd/midiC1D0"
+	m.cfg.DeckCC = []int{0, 1, 2, 3}
+	m.midi.open = true
+	decks := []deckSnapshot{
+		{Deck: 1, Source: "local", SourceID: "local:1", BPM: 124, Playing: true, Master: true},
+		{Deck: 2, Source: "peer", SourceID: "peer:right:2", BPM: 124, Playing: true},
+		{Deck: 3, Source: "local", SourceID: "local:3", BPM: 124, Playing: true},
+		{Deck: 4, Source: "peer", SourceID: "peer:right:4", BPM: 124, Playing: true},
+	}
+	if m.midi.ready(m.cfg) || m.selectDeck(decks) != &decks[0] {
+		t.Fatal("awaiting initial fader positions should use the deck clock")
+	}
+	for _, cc := range m.cfg.DeckCC {
+		m.midi.levels[cc] = 0
+	}
+	if !m.midi.ready(m.cfg) || m.selectDeck(decks) != nil {
+		t.Fatal("all four faders are closed")
+	}
+	for i, cc := range m.cfg.DeckCC {
+		m.midi.levels[cc] = 127
+		if m.selectDeck(decks) != &decks[i] {
+			t.Fatalf("CC %d should select deck %d", cc, decks[i].Deck)
+		}
+		m.midi.levels[cc] = 0
+	}
+	m.midi.levels[0], m.midi.levels[3] = 60, 100
+	if m.selectDeck(decks) != &decks[3] {
+		t.Fatal("a clearly louder fader should override the master")
+	}
+	decks[3].Cue = true
+	if m.selectDeck(decks) != &decks[0] {
+		t.Fatal("a held cue should leave the other playing deck selected")
+	}
+	decks[3].Cue = false
+	conflict := append(decks, deckSnapshot{Deck: 4, Source: "peer", SourceID: "peer:other:4"})
+	if m.selectDeck(conflict) != &conflict[0] {
+		t.Fatal("a duplicate clock deck number should not take over")
+	}
+	m.midi.reset()
+	if m.midi.ready(m.cfg) || m.selectDeck(decks) != &decks[0] {
+		t.Fatal("disconnect should clear all fader positions")
+	}
+	for _, invalid := range [][]int{{0, 1}, {0, 1, 1, 3}, {0, 1, 2, 128}} {
+		m.cfg.DeckCC = invalid
+		if m.cfg.validate() == nil {
+			t.Fatalf("accepted invalid CCs %v", invalid)
+		}
+	}
+}
+
 func TestMixerRunningStatus(t *testing.T) {
 	var parser ccParser
 	var values [][3]int

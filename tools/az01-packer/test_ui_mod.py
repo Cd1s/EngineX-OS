@@ -7656,6 +7656,26 @@ for (const [lang, used, notUsed] of [
                         cmd_mode = (zf.getinfo("stems/run-home-worker.command").external_attr >> 16) & 0o777
                         self.assertEqual(cmd_mode & 0o111, 0o111)
 
+    def test_maestro_tab_reuses_control_center_and_enabled_mod_overlay(self):
+        root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            patches = bp.edits(False)
+            path = bp.ROOT + "Views/ControlCenter/"
+        finally:
+            bp.ROOT = root
+        drawer = "\n".join(new for _, new in patches[path + "ControlCenter.qml"])
+        tab_bar = "\n".join(new for _, new in patches[path + "ControlCenterTabView.qml"])
+        self.assertIn("if (opened) scUpdateMaestroTab()", drawer)
+        self.assertIn('mod.id === "dmx-studio" && mod.enabled && mod.valid', drawer)
+        self.assertIn("!state.safeModeQuarantined", drawer)
+        self.assertIn('controlCenter.tabs.append({ display: "MaestroDMX" })', drawer)
+        self.assertIn("controlCenter.views.append(page)", drawer)
+        self.assertIn("controlCenter.selectTab(ControlCenterTabNameControlCenter)", drawer)
+        self.assertIn("active: parent.visible && drawer.opened", drawer)
+        self.assertIn("EngineXMods/dmx-studio/Panel.qml", drawer)
+        self.assertIn('modelData === "MaestroDMX" ? "settings"', tab_bar)
+
     def test_deck_clock_feed_for_dmx_without_panel(self):
         m = bp.SERVICES_MAIN
         self.assertIn("running: root.scDeckClock && root.scFourDeckRole === \"\"", m)

@@ -39,6 +39,7 @@ type mixerInput struct {
 	fd                 int
 	open               bool
 	local, peer, cross int
+	levels             [128]int
 	last, err          string
 	retry              time.Time
 	devices            []string
@@ -50,11 +51,25 @@ func (m *mixerInput) reset() {
 	m.local = -1
 	m.peer = -1
 	m.cross = -1
+	for cc := range m.levels {
+		m.levels[cc] = -1
+	}
 	m.last = ""
 	m.parser = ccParser{}
 }
 func (m *mixerInput) ready(c maestroSettings) bool {
-	return m.open && m.local >= 0 && m.peer >= 0 && (c.Cross == "" || m.cross >= 0)
+	if !m.open {
+		return false
+	}
+	if len(c.DeckCC) == 4 {
+		for _, cc := range c.DeckCC {
+			if m.levels[cc] < 0 {
+				return false
+			}
+		}
+		return true
+	}
+	return m.local >= 0 && m.peer >= 0 && (c.Cross == "" || m.cross >= 0)
 }
 func (m *mixerInput) weights(c maestroSettings) (int, int) {
 	if c.Cross == "" {
@@ -101,7 +116,7 @@ func (m *mixerInput) poll(c maestroSettings, now time.Time) {
 	}
 	if err != nil || n == 0 {
 		m.close()
-		m.err = "MIDI-ingang losgekoppeld"
+		m.err = "MIDI input disconnected"
 		m.retry = now.Add(2 * time.Second)
 		return
 	}
@@ -109,6 +124,7 @@ func (m *mixerInput) poll(c maestroSettings, now time.Time) {
 		m.parser.feed(b, func(ch, cc, val int) {
 			m.last = fmt.Sprintf("CH %d · CC %d · %d", ch, cc, val)
 			if ch == c.Channel {
+				m.levels[cc] = val
 				if cc == c.CrossCC {
 					m.cross = val
 				}
@@ -123,5 +139,9 @@ func (m *mixerInput) poll(c maestroSettings, now time.Time) {
 	}
 }
 func (m *mixerInput) status(c maestroSettings) map[string]any {
-	return map[string]any{"devices": m.devices, "connected": m.open, "ready": m.ready(c), "cross": m.cross, "local": m.local, "peer": m.peer, "last": m.last, "error": m.err}
+	var decks []int
+	for _, cc := range c.DeckCC {
+		decks = append(decks, m.levels[cc])
+	}
+	return map[string]any{"devices": m.devices, "connected": m.open, "ready": m.ready(c), "cross": m.cross, "local": m.local, "peer": m.peer, "decks": decks, "last": m.last, "error": m.err}
 }

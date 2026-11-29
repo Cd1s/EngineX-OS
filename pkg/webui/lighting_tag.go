@@ -4,13 +4,16 @@ import (
 	"context"
 	"database/sql"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 )
 
 // Only the normalized light tag is shared with paired players.
 var lightMarker = regexp.MustCompile(`\[licht:([a-z0-9][a-z0-9_-]{0,31})\]`)
+var lightingUSBSlot = regexp.MustCompile(` \(USB [0-9]+\)$`)
 
 func oneLightTag(comment string) string {
 	var tag string
@@ -48,8 +51,22 @@ func (sh *shadowState) lightTag(deck int, path, key string) string {
 	entry := lightLookup{path: path, key: key, retry: time.Now().Add(5 * time.Second)}
 	sh.lightCache[deck] = entry
 	sh.lightMu.Unlock()
-	lib := engineLibrary(path, sh.dataRoot, sh.mediaRoot)
-	rel, err := filepath.Rel(lib, path)
+	file := path
+	if rel, err := filepath.Rel(sh.mediaRoot, file); err == nil && filepath.IsLocal(rel) {
+		volume, audio, ok := strings.Cut(rel, string(filepath.Separator))
+		label := lightingUSBSlot.ReplaceAllString(volume, "")
+		// A USB label can itself end in a slot-like suffix. Never substitute
+		// another drive when the originally named mount is present.
+		if ok && label != "" && label != volume {
+			if _, err := os.Stat(filepath.Join(sh.mediaRoot, volume)); os.IsNotExist(err) {
+				if candidate := filepath.Join(sh.mediaRoot, label, audio); regularAudioFile(candidate) {
+					file = candidate
+				}
+			}
+		}
+	}
+	lib := engineLibrary(file, sh.dataRoot, sh.mediaRoot)
+	rel, err := filepath.Rel(lib, file)
 	if err != nil {
 		return ""
 	}

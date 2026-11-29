@@ -42,17 +42,17 @@ func readTrackPlan(path string) (*trackPlan, error) {
 	if len(data) > 1<<20 || json.Unmarshal(data, &p) != nil || p.Version != 1 || !planUUID.MatchString(p.ShowID) ||
 		p.DurationMS <= 0 || p.DurationMS > 24*60*60*1000 || len(p.Markers) == 0 || len(p.Markers) > 4096 ||
 		p.Markers[0].AtMS != 0 || len(p.Titles) == 0 || len(p.Titles) > 16 {
-		return nil, errors.New("ongeldig trackplan")
+		return nil, errors.New("invalid track plan")
 	}
 	for _, t := range p.Titles {
 		if strings.TrimSpace(t) == "" || len(t) > 512 {
-			return nil, errors.New("ongeldige tracknaam")
+			return nil, errors.New("invalid track name")
 		}
 	}
 	previous := -1
 	for _, s := range p.Markers {
 		if s.AtMS <= previous || s.AtMS >= p.DurationMS || !planUUID.MatchString(s.CueID) {
-			return nil, errors.New("ongeldige lichtcue")
+			return nil, errors.New("invalid lighting cue")
 		}
 		previous = s.AtMS
 	}
@@ -79,7 +79,7 @@ func (m *maestro) loadPlans(dirs ...string) error {
 			}
 			tag := strings.ReplaceAll(p.ShowID, "-", "")
 			if seen[tag] || len(plans) >= 128 && plans[tag] == nil {
-				return errors.New("dubbel trackplan of te veel trackplannen")
+				return errors.New("duplicate track plan or too many track plans")
 			}
 			seen[tag] = true
 			plans[tag] = p
@@ -136,11 +136,11 @@ func (m *maestro) followPackets(now time.Time) [][]byte {
 	}
 	f.message = ""
 	if f.cue == "" {
-		f.message = "Wacht op passende trackpositie"
+		f.message = "Waiting for a matching track position"
 		return nil
 	}
 	if !m.catalog.Reachable {
-		f.message = "Wacht op Maestro MCP"
+		f.message = "Waiting for Maestro MCP"
 		return nil
 	}
 	var info *catalogShow
@@ -151,12 +151,12 @@ func (m *maestro) followPackets(now time.Time) [][]byte {
 		}
 	}
 	if info == nil {
-		f.message = "Deckshow ontbreekt op Maestro"
+		f.message = "Track show is missing from Maestro"
 		return nil
 	}
 	index, ok := info.holdCues[f.cue]
 	if !ok || !info.allHold {
-		f.message = "Controleer cue-ID’s en vasthoudtijden op Maestro"
+		f.message = "Check cue IDs and hold times on Maestro"
 		return nil
 	}
 	if m.catalog.Selected != p.ShowID {
@@ -166,7 +166,7 @@ func (m *maestro) followPackets(now time.Time) [][]byte {
 			m.wakeCatalog()
 			return [][]byte{oscMessage("/show", p.ShowID)}
 		}
-		f.message = "Deckshow wordt geladen"
+		f.message = "Loading track show"
 		return nil
 	}
 	f.load = time.Time{}
