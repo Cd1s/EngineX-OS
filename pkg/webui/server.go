@@ -130,6 +130,9 @@ type Server struct {
 	rbOnDemandDBMeta      map[rbOnDemandDBKey]*rbOnDemandDBSnap
 	rbOnDemandBuildCount  atomic.Int64
 	rbOnDemandEncodeCount atomic.Int64
+	rbUUIDCacheMu         sync.Mutex
+	rbUUIDCache           map[string]rbMountUUIDCacheEntry
+	rbStickCache          map[string]rbStickSnapCacheEntry
 
 	rbLinkMu             sync.Mutex
 	rbLinkPeers          map[string]rbLinkPeerEntry // normalized Engine Link peer UUID -> IP/host:port

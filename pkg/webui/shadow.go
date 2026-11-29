@@ -2316,7 +2316,20 @@ func (s *Server) ownRGB(ctx context.Context, d deckState) ([]byte, error) {
 			err = rerr
 		}
 	}
-	if usedDB != "" && d.Key != "" && d.Deck >= 1 && d.Deck < len(s.shadow.deckPerf) {
+	cacheMiss := true
+	if len(rgb) == 0 {
+		if got, odDir, odDB, oerr := s.onDemandPeerRGB(ctx, libPath); oerr == nil && len(got) > 0 {
+			rgb = got
+			err = nil
+			if usedDB == "" {
+				dir = odDir
+				usedDB = odDB
+			}
+		} else if oerr != nil && !errors.Is(oerr, os.ErrNotExist) && !errors.Is(oerr, bridge.ErrOnDemandNotFound) && !errors.Is(oerr, bridge.ErrOnDemandDegraded) {
+			cacheMiss = false
+		}
+	}
+	if usedDB != "" && (len(rgb) > 0 || cacheMiss) && d.Key != "" && d.Deck >= 1 && d.Deck < len(s.shadow.deckPerf) {
 		s.shadow.perfMu.Lock()
 		dp := s.shadow.deckPerf[d.Deck]
 		if dp == nil || dp.key != d.Key {
@@ -2340,6 +2353,31 @@ func (s *Server) ownRGB(ctx context.Context, d deckState) ([]byte, error) {
 		err = os.ErrNotExist
 	}
 	return nil, err
+}
+
+func (s *Server) onDemandPeerRGB(ctx context.Context, libPath string) (rgb []byte, dbDir, dbPath string, err error) {
+	mount, rel, ok := s.onDemandMountAndRel(libPath)
+	if !ok {
+		return nil, "", "", os.ErrNotExist
+	}
+	dbDir = filepath.Join(mount, "Engine Library", "Database2")
+	head, err := rbstate.ReadHeader(dbDir)
+	if err != nil || head.Mode != rbstate.ModeOnDemand || head.LibraryUUID == "" {
+		return nil, "", "", os.ErrNotExist
+	}
+	entry, err := s.buildOnDemandEntry(ctx, bridge.OnDemandRequest{
+		Mount:      mount,
+		UUID:       head.LibraryUUID,
+		EnginePath: "../" + filepath.ToSlash(rel),
+		EngineKey:  -1,
+	}, true)
+	if err != nil {
+		return nil, "", "", err
+	}
+	if entry == nil || entry.res == nil || len(entry.res.RGB) == 0 {
+		return nil, "", "", os.ErrNotExist
+	}
+	return entry.res.RGB, dbDir, filepath.Join(dbDir, "m.db"), nil
 }
 
 func (s *Server) deckPerfSig(d deckState, libPath string, libErr error) (sig shadowDeckPerfSig, hasSource bool, err error) {

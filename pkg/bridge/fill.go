@@ -247,6 +247,8 @@ func FillInBackground(ctx context.Context, mount string, o FillOptions) (FillRes
 				}
 				current.Pending.Perf, current.Pending.Verify = 0, false
 				current.Mode = rbstate.ModeOnDemand
+				current.Header.BrowseAt, current.Header.BrowseStamp = 0, ""
+				current.Header.AllSettled = rbstate.ComputeAllSettled(current)
 				if dirty {
 					settleErr = current.Save(dbDir)
 				}

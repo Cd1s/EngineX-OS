@@ -223,7 +223,14 @@ func (p *pass) write(ctx context.Context, libs map[rbstate.LibraryKind]SourceLib
 		if t.kind == rbstate.OneLibrary {
 			_ = f.Close()
 			started := time.Now()
-			upd, err := rekordbox.UpdateOneLibraryAllKeys(ctx, t.full, oneCues, oneMeta, oneGrids, tmp, p.keys)
+			var upd rekordbox.UpdateTimes
+			var err error
+			if p.preparedOne != nil && p.preparedOne.MatchesPath(t.full) {
+				upd, err = p.preparedOne.UpdateAndWrite(ctx, oneCues, oneMeta, oneGrids, tmp)
+				p.closePrepared()
+			} else {
+				upd, err = rekordbox.UpdateOneLibraryAllKeys(ctx, t.full, oneCues, oneMeta, oneGrids, tmp, p.keys)
+			}
 			p.phase["decrypt"] += upd.Decrypt
 			p.phase["edit"] += upd.Edit
 			p.phase["encrypt"] += time.Since(started) - upd.Decrypt - upd.Edit

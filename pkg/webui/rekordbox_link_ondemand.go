@@ -999,6 +999,62 @@ func (s *Server) serveRekordboxFilledNotify(w http.ResponseWriter, r *http.Reque
 	_, _ = w.Write([]byte(`{"ok":true}`))
 }
 
+type rbMountUUIDCacheEntry struct {
+	dbDev    uint64
+	dbIno    uint64
+	dbSize   int64
+	dbModNS  int64
+	walDev   uint64
+	walIno   uint64
+	walSize  int64
+	walModNS int64
+	uuid     string
+}
+
+type rbStickSnapCacheEntry struct {
+	snapDev   uint64
+	snapIno   uint64
+	snapSize  int64
+	snapModNS int64
+	uuid      string
+}
+
+const rbMetaCacheMax = 16
+
+func (s *Server) cachedSnapshotUUID(dbDir string) (string, bool) {
+	snapPath := filepath.Join(dbDir, rbstate.SnapshotName)
+	dev, ino, size, modNS, ok := onDemandStatFile(snapPath)
+	if !ok {
+		return "", false
+	}
+	s.rbUUIDCacheMu.Lock()
+	if e, exists := s.rbStickCache[dbDir]; exists && e.snapDev == dev && e.snapIno == ino && e.snapSize == size && e.snapModNS == modNS {
+		s.rbUUIDCacheMu.Unlock()
+		return e.uuid, e.uuid != ""
+	}
+	s.rbUUIDCacheMu.Unlock()
+
+	hdr, err := rbstate.ReadHeader(dbDir)
+	if err != nil || hdr.LibraryUUID == "" {
+		return "", false
+	}
+	postDev, postIno, postSize, postModNS, ok := onDemandStatFile(snapPath)
+	if !ok || postDev != dev || postIno != ino || postSize != size || postModNS != modNS {
+		return hdr.LibraryUUID, true
+	}
+	s.rbUUIDCacheMu.Lock()
+	if s.rbStickCache == nil {
+		s.rbStickCache = map[string]rbStickSnapCacheEntry{}
+	} else if len(s.rbStickCache) >= rbMetaCacheMax {
+		clear(s.rbStickCache)
+	}
+	s.rbStickCache[dbDir] = rbStickSnapCacheEntry{
+		snapDev: dev, snapIno: ino, snapSize: size, snapModNS: modNS, uuid: hdr.LibraryUUID,
+	}
+	s.rbUUIDCacheMu.Unlock()
+	return hdr.LibraryUUID, true
+}
+
 // findMountedStickByUUID locates the mounted stick under mediaRoot whose bridge snapshot
 // LibraryUUID matches uuid. Never authorizes a mount by volume name or path alone.
 func (s *Server) findMountedStickByUUID(uuid, volHint string) (string, bool) {
@@ -1018,8 +1074,8 @@ func (s *Server) findMountedStickByUUID(uuid, volHint string) (string, bool) {
 		if err != nil || !st.Mode().IsDir() || st.Mode()&os.ModeSymlink != 0 {
 			return "", false
 		}
-		hdr, err := rbstate.ReadHeader(filepath.Join(mount, "Engine Library", "Database2"))
-		if err != nil || hdr.LibraryUUID != uuid {
+		snapUUID, ok := s.cachedSnapshotUUID(filepath.Join(mount, "Engine Library", "Database2"))
+		if !ok || snapUUID != uuid {
 			return "", false
 		}
 		return mount, true
@@ -1044,8 +1100,22 @@ func (s *Server) findMountedStickByUUID(uuid, volHint string) (string, bool) {
 	return "", false
 }
 
-func lookupLiveLibraryUUID(ctx context.Context, mount string) (string, error) {
+func (s *Server) lookupLiveLibraryUUID(ctx context.Context, mount string) (string, error) {
 	mdb := filepath.Join(mount, "Engine Library", "Database2", "m.db")
+	dbDev, dbIno, dbSize, dbModNS, ok := onDemandStatFile(mdb)
+	if !ok {
+		return "", bridge.ErrOnDemandUnavailable
+	}
+	wDev, wIno, wSize, wModNS, _ := onDemandStatFile(mdb + "-wal")
+	s.rbUUIDCacheMu.Lock()
+	if e, exists := s.rbUUIDCache[mdb]; exists &&
+		e.dbDev == dbDev && e.dbIno == dbIno && e.dbSize == dbSize && e.dbModNS == dbModNS &&
+		e.walDev == wDev && e.walIno == wIno && e.walSize == wSize && e.walModNS == wModNS {
+		s.rbUUIDCacheMu.Unlock()
+		return e.uuid, nil
+	}
+	s.rbUUIDCacheMu.Unlock()
+
 	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: mdb}).String()+"?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(500)")
 	if err != nil {
 		return "", bridge.ErrOnDemandUnavailable
@@ -1061,7 +1131,25 @@ func lookupLiveLibraryUUID(ctx context.Context, mount string) (string, error) {
 		}
 		return "", bridge.ErrOnDemandUnavailable
 	}
-	return strings.TrimSpace(liveUUID), nil
+	liveUUID = strings.TrimSpace(liveUUID)
+	postDev, postIno, postSize, postModNS, postOK := onDemandStatFile(mdb)
+	postWDev, postWIno, postWSize, postWModNS, _ := onDemandStatFile(mdb + "-wal")
+	if postOK && postDev == dbDev && postIno == dbIno && postSize == dbSize && postModNS == dbModNS &&
+		postWDev == wDev && postWIno == wIno && postWSize == wSize && postWModNS == wModNS {
+		s.rbUUIDCacheMu.Lock()
+		if s.rbUUIDCache == nil {
+			s.rbUUIDCache = map[string]rbMountUUIDCacheEntry{}
+		} else if len(s.rbUUIDCache) >= rbMetaCacheMax {
+			clear(s.rbUUIDCache)
+		}
+		s.rbUUIDCache[mdb] = rbMountUUIDCacheEntry{
+			dbDev: dbDev, dbIno: dbIno, dbSize: dbSize, dbModNS: dbModNS,
+			walDev: wDev, walIno: wIno, walSize: wSize, walModNS: wModNS,
+			uuid: liveUUID,
+		}
+		s.rbUUIDCacheMu.Unlock()
+	}
+	return liveUUID, nil
 }
 
 // decodePeerJSON enforces ctx's deadline on the underlying TCP read so a stalled request body
@@ -1140,7 +1228,7 @@ func (s *Server) handlePeerRekordboxOnDemand(w http.ResponseWriter, r *http.Requ
 			writeOnDemandError(w, bridge.ErrOnDemandNotFound)
 			return
 		}
-		liveUUID, err := lookupLiveLibraryUUID(ctx, mount)
+		liveUUID, err := s.lookupLiveLibraryUUID(ctx, mount)
 		if err != nil {
 			writeOnDemandError(w, err)
 			return

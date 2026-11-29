@@ -551,6 +551,12 @@ func reconcileOrphanSwap(ctx context.Context, dir string) (bool, error) {
 			return false, err
 		}
 		promoteBrowseSwap(dir, h)
+		if h.Base == "" && h.Mode == rbstate.ModeOnDemand {
+			_ = enginedb.WriteCleanMP3GridStamp(dir)
+		}
+		if h.Pending.Perf == 0 {
+			markStockOAClean(live, h.LibraryUUID)
+		}
 		_ = rbstate.DropNext(dir)
 		dropOldState(dir)
 		_ = os.RemoveAll(nextState(h.LibraryUUID))
@@ -601,6 +607,12 @@ func swapNext(ctx context.Context, mount, dir string, st *steps, onDemand bool, 
 			return false
 		}
 		promoteBrowseSwap(dir, h)
+		if h.Base == "" && h.Mode == rbstate.ModeOnDemand {
+			_ = enginedb.WriteCleanMP3GridStamp(dir)
+		}
+		if h.Pending.Perf == 0 {
+			markStockOAClean(live, h.LibraryUUID)
+		}
 		_ = rbstate.DropNext(dir) // of a transaction on the file that is gone
 		dropOldState(dir)
 		_ = os.RemoveAll(nextState(h.LibraryUUID))

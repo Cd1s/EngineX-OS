@@ -475,6 +475,7 @@ type contentProjection struct {
 type sqlProjection struct {
 	selects []string
 	index   map[string]int
+	columns map[string]string
 	where   string
 	table   string
 }
@@ -505,7 +506,7 @@ func buildSQLProjection(ctx context.Context, db *sql.DB, table string, groups []
 		return sqlProjection{}, err
 	}
 
-	p := sqlProjection{index: make(map[string]int, len(groups)*2), table: table}
+	p := sqlProjection{index: make(map[string]int, len(groups)*2), columns: columns, table: table}
 	for _, group := range groups {
 		actual := make([]string, 0, len(group))
 		for _, name := range group {
@@ -538,10 +539,22 @@ func buildSQLProjection(ctx context.Context, db *sql.DB, table string, groups []
 }
 
 func (p sqlProjection) each(ctx context.Context, db *sql.DB, fn func([]driver.Value)) error {
+	return p.eachWhere(ctx, db, "", fn)
+}
+
+func (p sqlProjection) eachWhere(ctx context.Context, db *sql.DB, extraWhere string, fn func([]driver.Value)) error {
 	if len(p.selects) == 0 {
 		return nil
 	}
 	quote := func(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
+	where := p.where
+	if extraWhere != "" {
+		if where == "" {
+			where = ` WHERE ` + extraWhere
+		} else {
+			where += ` AND (` + extraWhere + `)`
+		}
+	}
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return err
@@ -552,7 +565,7 @@ func (p sqlProjection) each(ctx context.Context, db *sql.DB, fn func([]driver.Va
 		if !ok {
 			return fmt.Errorf("sqlite driver does not support direct row queries")
 		}
-		rows, err := q.QueryContext(ctx, `SELECT `+strings.Join(p.selects, ",")+` FROM `+quote(p.table)+p.where, nil)
+		rows, err := q.QueryContext(ctx, `SELECT `+strings.Join(p.selects, ",")+` FROM `+quote(p.table)+where, nil)
 		if err != nil {
 			return err
 		}
@@ -568,6 +581,326 @@ func (p sqlProjection) each(ctx context.Context, db *sql.DB, fn func([]driver.Va
 			fn(values)
 		}
 	})
+}
+
+func (p sqlProjection) idExpr(candidates ...string) string {
+	quote := func(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
+	actual := make([]string, 0, len(candidates))
+	for _, name := range candidates {
+		if col := p.columns[normalized(name)]; col != "" {
+			actual = append(actual, quote(col))
+		}
+	}
+	if len(actual) == 0 {
+		return ""
+	}
+	if len(actual) == 1 {
+		return actual[0]
+	}
+	parts := make([]string, len(actual))
+	for i, col := range actual {
+		parts[i] = `NULLIF(` + col + `, '')`
+	}
+	return `COALESCE(` + strings.Join(parts, ",") + `)`
+}
+
+func eachProjectionByIDs(ctx context.Context, db *sql.DB, p sqlProjection, idCandidates []string, ids map[uint32]bool, fn func([]driver.Value)) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	expr := p.idExpr(idCandidates...)
+	if expr == "" {
+		return p.each(ctx, db, fn)
+	}
+	list := make([]uint32, 0, len(ids))
+	for id := range ids {
+		list = append(list, id)
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i] < list[j] })
+	const batchSize = 500
+	var b strings.Builder
+	for start := 0; start < len(list); start += batchSize {
+		end := min(start+batchSize, len(list))
+		b.Reset()
+		b.WriteString(expr)
+		b.WriteString(" IN (")
+		for i, id := range list[start:end] {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(strconv.FormatUint(uint64(id), 10))
+		}
+		b.WriteByte(')')
+		if err := p.eachWhere(ctx, db, b.String(), fn); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func cloneDriverValues(values []driver.Value) []driver.Value {
+	cp := make([]driver.Value, len(values))
+	for i, v := range values {
+		if raw, ok := v.([]byte); ok {
+			cp[i] = bytes.Clone(raw)
+		} else {
+			cp[i] = v
+		}
+	}
+	return cp
+}
+
+func buildOneLibraryTrack(values []driver.Value, p contentProjection, lookups map[string]map[uint32]string, artworkTable map[uint32]string) Track {
+	path := driverStringAt(values, p.path)
+	if filename := driverStringAt(values, p.fileName); path == "" && filename != "" {
+		if folder := driverStringAt(values, p.folderPath); folder != "" {
+			if strings.HasSuffix(folder, "/"+filename) || strings.HasSuffix(folder, `\`+filename) {
+				path = folder
+			} else {
+				path = strings.TrimRight(folder, "/") + "/" + filename
+			}
+		}
+	}
+	bpm := parseContentBPM(values, p)
+	key := driverStringAt(values, p.keyName)
+	if key == "" {
+		key = lookups["key"][driverNumAt(values, p.keyID)]
+		if key == "" {
+			key = driverStringAt(values, p.key)
+		}
+	}
+	artworkPath := lookups["image"][driverNumAt(values, p.imageID)]
+	if artworkPath == "" {
+		artworkPath = artworkTable[driverNumAt(values, p.imageID)]
+	}
+	if artworkPath == "" {
+		artworkPath = artworkTable[driverNumAt(values, p.artworkID)]
+	}
+	if artworkPath == "" {
+		artworkPath = driverStringAt(values, p.imagePath)
+	}
+	var fileSize int64
+	if sz, ok := driverIntAt(values, p.fileSize); ok && sz > 0 {
+		fileSize = sz
+	} else if fsz := driverDecimalAt(values, p.fileSize); fsz > 0 && fsz < 0x1p63 {
+		fileSize = int64(fsz)
+	}
+	t := Track{
+		ID:           driverNumAt(values, p.id),
+		Path:         path,
+		AnalysisPath: driverStringAt(values, p.analysisPath),
+		Title:        driverStringAt(values, p.title),
+		Artist:       lookups["artist"][driverNumAt(values, p.artistID)],
+		Composer:     lookups["artist"][driverNumAt(values, p.composerID)],
+		Remixer:      lookups["artist"][driverNumAt(values, p.remixerID)],
+		Album:        lookups["album"][driverNumAt(values, p.albumID)],
+		Genre:        lookups["genre"][driverNumAt(values, p.genreID)],
+		Label:        lookups["label"][driverNumAt(values, p.labelID)],
+		Key:          key,
+		BPM:          bpm,
+		Duration:     driverDecimalAt(values, p.length),
+		SampleRate:   int(driverNumAt(values, p.sampleRate)),
+		BitDepth:     int(driverNumAt(values, p.bitDepth)),
+		Bitrate:      int(driverNumAt(values, p.bitRate)),
+		FileSize:     fileSize,
+		Year:         int(driverNumAt(values, p.releaseYear)),
+		Rating:       int(driverNumAt(values, p.rating)),
+		Comment:      driverStringAt(values, p.comment),
+		ArtworkPath:  artworkPath,
+	}
+	if t.Artist == "" {
+		t.Artist = driverStringAt(values, p.artist)
+	}
+	if t.Album == "" {
+		t.Album = driverStringAt(values, p.album)
+	}
+	normalizeParsedAudioMetadata(&t)
+	return t
+}
+
+func readOneLibraryPlainTracksByID(ctx context.Context, plainPath string, wantIDs map[uint32]bool) (*Library, error) {
+	u := url.URL{Scheme: "file", Path: plainPath}
+	db, e := sql.Open("sqlite", u.String()+"?mode=ro&immutable=1&_pragma=query_only(1)")
+	if e != nil {
+		return nil, e
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+
+	rows, e := db.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type='table'`)
+	if e != nil {
+		return nil, e
+	}
+	tables := map[string]string{}
+	for rows.Next() {
+		var s string
+		if e = rows.Scan(&s); e != nil {
+			rows.Close()
+			return nil, e
+		}
+		tables[normalized(s)] = s
+	}
+	e = rows.Err()
+	rows.Close()
+	if e != nil {
+		return nil, e
+	}
+	findTable := func(names ...string) string {
+		for _, n := range names {
+			if t := tables[normalized(n)]; t != "" {
+				return t
+			}
+		}
+		return ""
+	}
+	contentTable := findTable("content", "djmdContent", "track", "tracks")
+	if contentTable == "" {
+		return nil, fmt.Errorf("OneLibrary SQLite: unsupported schema: missing content table")
+	}
+
+	l := &Library{Artwork: map[uint32]string{}, Keys: map[uint32]string{}}
+	if len(wantIDs) == 0 {
+		return l, nil
+	}
+
+	cp, e := newContentProjection(ctx, db, contentTable)
+	if e != nil {
+		return nil, fmt.Errorf("OneLibrary SQLite: %w", e)
+	}
+	var rawRows [][]driver.Value
+	needLookup := map[string]map[uint32]bool{
+		"artist": {}, "album": {}, "genre": {}, "label": {}, "key": {}, "artwork": {}, "image": {},
+	}
+	addNeed := func(kind string, id uint32) {
+		if id != 0 {
+			needLookup[kind][id] = true
+		}
+	}
+	matchedIDs := map[uint32]bool{}
+	if e = eachProjectionByIDs(ctx, db, cp.sql, []string{"id", "content_id", "track_id"}, wantIDs, func(values []driver.Value) {
+		id := driverNumAt(values, cp.id)
+		if !wantIDs[id] {
+			return
+		}
+		matchedIDs[id] = true
+		rawRows = append(rawRows, cloneDriverValues(values))
+		addNeed("artist", driverNumAt(values, cp.artistID))
+		addNeed("artist", driverNumAt(values, cp.composerID))
+		addNeed("artist", driverNumAt(values, cp.remixerID))
+		addNeed("album", driverNumAt(values, cp.albumID))
+		addNeed("genre", driverNumAt(values, cp.genreID))
+		addNeed("label", driverNumAt(values, cp.labelID))
+		addNeed("key", driverNumAt(values, cp.keyID))
+		imgID := driverNumAt(values, cp.imageID)
+		artID := driverNumAt(values, cp.artworkID)
+		addNeed("image", imgID)
+		addNeed("artwork", imgID)
+		addNeed("artwork", artID)
+		addNeed("image", artID)
+	}); e != nil {
+		return nil, fmt.Errorf("OneLibrary SQLite: %w", e)
+	}
+
+	lookups := map[string]map[uint32]string{}
+	for _, kind := range []string{"artist", "album", "genre", "label", "key", "artwork", "image"} {
+		m := map[uint32]string{}
+		if len(needLookup[kind]) > 0 {
+			if tbl := findTable(kind, "djmd"+kind); tbl != "" {
+				lp, pe := buildSQLProjection(ctx, db, tbl, lookupColumnGroups(kind))
+				if pe != nil {
+					return nil, fmt.Errorf("OneLibrary SQLite: %w", pe)
+				}
+				if e = eachProjectionByIDs(ctx, db, lp, []string{"id", kind + "_id"}, needLookup[kind], func(values []driver.Value) {
+					r := sqlDriverRecord{values: values, index: lp.index}
+					id := r.num("id", kind+"_id")
+					if needLookup[kind][id] {
+						m[id] = r.get("name", "scale_name", "title", "path", "file_path")
+					}
+				}); e != nil {
+					return nil, fmt.Errorf("OneLibrary SQLite: %w", e)
+				}
+			}
+		}
+		lookups[kind] = m
+	}
+	l.Keys = lookups["key"]
+	l.Artwork = lookups["artwork"]
+	if len(l.Artwork) == 0 {
+		// Mirror OneLibraryAdapter.Read fallback: only fall back to image table if artwork table is empty.
+		hasArtRows := false
+		if artTbl := findTable("artwork", "djmdartwork"); artTbl != "" {
+			lp, pe := buildSQLProjection(ctx, db, artTbl, lookupColumnGroups("artwork"))
+			if pe == nil {
+				var dummy int
+				q := `SELECT 1 FROM "` + strings.ReplaceAll(artTbl, `"`, `""`) + `"` + lp.where + ` LIMIT 1`
+				if db.QueryRowContext(ctx, q).Scan(&dummy) == nil {
+					hasArtRows = true
+				}
+			}
+		}
+		if !hasArtRows {
+			l.Artwork = lookups["image"]
+		}
+	}
+
+	l.Tracks = make([]Track, 0, len(rawRows))
+	for _, values := range rawRows {
+		l.Tracks = append(l.Tracks, buildOneLibraryTrack(values, cp, lookups, l.Artwork))
+	}
+
+	if cueTable := findTable("cue", "djmdCue"); cueTable != "" && len(matchedIDs) > 0 {
+		cueProj, ce := buildSQLProjection(ctx, db, cueTable, cueColumnGroups)
+		if ce != nil {
+			return nil, fmt.Errorf("OneLibrary SQLite: %w", ce)
+		}
+		type indexedCue struct {
+			id  int64
+			seq int
+			cue Cue
+		}
+		byContent := map[uint32][]indexedCue{}
+		idx := -1
+		if e = eachProjectionByIDs(ctx, db, cueProj, []string{"content_id"}, matchedIDs, func(values []driver.Value) {
+			idx++
+			r := sqlDriverRecord{values: values, index: cueProj.index}
+			cid := r.num("content_id")
+			if !matchedIDs[cid] {
+				return
+			}
+			c, ok := parseSQLiteCue(r)
+			if !ok {
+				return
+			}
+			cueID, _ := r.sint("cue_id", "id")
+			byContent[cid] = append(byContent[cid], indexedCue{id: cueID, seq: idx, cue: c})
+		}); e != nil {
+			return nil, fmt.Errorf("OneLibrary SQLite: %w", e)
+		}
+		for i := range l.Tracks {
+			items := byContent[l.Tracks[i].ID]
+			if len(items) == 0 {
+				continue
+			}
+			sort.SliceStable(items, func(a, b int) bool {
+				if items[a].id != items[b].id {
+					return items[a].id < items[b].id
+				}
+				return items[a].seq < items[b].seq
+			})
+			var merged Analysis
+			for _, item := range items {
+				merged.mergeCue(item.cue)
+			}
+			l.Tracks[i].Cues = merged.Cues
+		}
+	}
+	for i := range l.Tracks {
+		l.Tracks[i].RecordHash = RecordHash(l.Tracks[i])
+	}
+	if e = l.Validate(); e != nil {
+		return nil, e
+	}
+	return l, nil
 }
 
 func eachSQLProjectedRow(ctx context.Context, db *sql.DB, table string, groups []sqlColumnGroup, fn func(sqlDriverRecord)) error {
@@ -759,51 +1092,7 @@ func (OneLibraryAdapter) Read(ctx context.Context, db *sql.DB) (*Library, error)
 		return nil, fmt.Errorf("unsupported schema: missing content table")
 	}
 	if e := eachSQLContentRow(ctx, db, contentTable, func(values []driver.Value, p contentProjection) {
-		path := driverStringAt(values, p.path)
-		if filename := driverStringAt(values, p.fileName); path == "" && filename != "" {
-			if folder := driverStringAt(values, p.folderPath); folder != "" {
-				if strings.HasSuffix(folder, "/"+filename) || strings.HasSuffix(folder, `\`+filename) {
-					path = folder
-				} else {
-					path = strings.TrimRight(folder, "/") + "/" + filename
-				}
-			}
-		}
-		bpm := parseContentBPM(values, p)
-		key := driverStringAt(values, p.keyName)
-		if key == "" {
-			key = lookups["key"][driverNumAt(values, p.keyID)]
-			if key == "" {
-				key = driverStringAt(values, p.key)
-			}
-		}
-		artworkPath := lookups["image"][driverNumAt(values, p.imageID)]
-		if artworkPath == "" {
-			artworkPath = l.Artwork[driverNumAt(values, p.imageID)]
-		}
-		if artworkPath == "" {
-			artworkPath = l.Artwork[driverNumAt(values, p.artworkID)]
-		}
-		if artworkPath == "" {
-			artworkPath = driverStringAt(values, p.imagePath)
-		}
-		var fileSize int64
-		if sz, ok := driverIntAt(values, p.fileSize); ok && sz > 0 {
-			fileSize = sz
-		} else if fsz := driverDecimalAt(values, p.fileSize); fsz > 0 && fsz < 0x1p63 {
-			fileSize = int64(fsz)
-		}
-		// OneLibrary content.length is stored in whole seconds (verified against
-		// libdjinterop content_table.cpp std::chrono::seconds{*length}).
-		t := Track{ID: driverNumAt(values, p.id), Path: path, AnalysisPath: driverStringAt(values, p.analysisPath), Title: driverStringAt(values, p.title), Artist: lookups["artist"][driverNumAt(values, p.artistID)], Composer: lookups["artist"][driverNumAt(values, p.composerID)], Remixer: lookups["artist"][driverNumAt(values, p.remixerID)], Album: lookups["album"][driverNumAt(values, p.albumID)], Genre: lookups["genre"][driverNumAt(values, p.genreID)], Label: lookups["label"][driverNumAt(values, p.labelID)], Key: key, BPM: bpm, Duration: driverDecimalAt(values, p.length), SampleRate: int(driverNumAt(values, p.sampleRate)), BitDepth: int(driverNumAt(values, p.bitDepth)), Bitrate: int(driverNumAt(values, p.bitRate)), FileSize: fileSize, Year: int(driverNumAt(values, p.releaseYear)), Rating: int(driverNumAt(values, p.rating)), Comment: driverStringAt(values, p.comment), ArtworkPath: artworkPath}
-		if t.Artist == "" {
-			t.Artist = driverStringAt(values, p.artist)
-		}
-		if t.Album == "" {
-			t.Album = driverStringAt(values, p.album)
-		}
-		normalizeParsedAudioMetadata(&t)
-		l.Tracks = append(l.Tracks, t)
+		l.Tracks = append(l.Tracks, buildOneLibraryTrack(values, p, lookups, l.Artwork))
 	}); e != nil {
 		return nil, e
 	}

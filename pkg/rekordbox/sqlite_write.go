@@ -132,6 +132,38 @@ func UpdateOneLibraryEditsKeys(ctx context.Context, dbPath string, cues map[uint
 	return UpdateOneLibraryAllKeys(ctx, dbPath, cues, metadata, nil, dstPath, kc)
 }
 
+func applyAllOneLibraryUpdates(ctx context.Context, plainPath string, cues map[uint32][]Cue, metadata map[uint32]Metadata, grids map[uint32]GridUpdate, tm *UpdateTimes) error {
+	if len(cues) > 0 {
+		if err := applyCueUpdatesSQLite(ctx, plainPath, cues); err != nil {
+			return err
+		}
+		ids := make([]uint32, 0, len(cues))
+		for id := range cues {
+			ids = append(ids, id)
+		}
+		written, err := readSQLiteCuesForIDs(ctx, plainPath, ids)
+		if err != nil {
+			return err
+		}
+		tm.WrittenCues = written
+	}
+	if len(metadata) > 0 {
+		written, err := applyMetadataUpdatesSQLite(ctx, plainPath, metadata)
+		if err != nil {
+			return err
+		}
+		tm.WrittenMetadata = written
+	}
+	if len(grids) > 0 {
+		written, err := applyGridUpdatesSQLite(ctx, plainPath, grids)
+		if err != nil {
+			return err
+		}
+		tm.WrittenBPM = written
+	}
+	return nil
+}
+
 // UpdateOneLibraryAllKeys applies cue, metadata, and beat-grid change-tracking updates to one
 // decrypted or copied SQLite working file before writing the final OneLibrary export.
 func UpdateOneLibraryAllKeys(ctx context.Context, dbPath string, cues map[uint32][]Cue, metadata map[uint32]Metadata, grids map[uint32]GridUpdate, dstPath string, kc *KeyCache) (UpdateTimes, error) {
@@ -140,37 +172,161 @@ func UpdateOneLibraryAllKeys(ctx context.Context, dbPath string, cues map[uint32
 		return tm, nil
 	}
 	err := rewriteOneLibrary(ctx, dbPath, dstPath, kc, &tm, func(plainPath string) error {
-		if len(cues) > 0 {
-			if err := applyCueUpdatesSQLite(ctx, plainPath, cues); err != nil {
-				return err
-			}
-			ids := make([]uint32, 0, len(cues))
-			for id := range cues {
-				ids = append(ids, id)
-			}
-			written, err := readSQLiteCuesForIDs(ctx, plainPath, ids)
-			if err != nil {
-				return err
-			}
-			tm.WrittenCues = written
-		}
-		if len(metadata) > 0 {
-			written, err := applyMetadataUpdatesSQLite(ctx, plainPath, metadata)
-			if err != nil {
-				return err
-			}
-			tm.WrittenMetadata = written
-		}
-		if len(grids) > 0 {
-			written, err := applyGridUpdatesSQLite(ctx, plainPath, grids)
-			if err != nil {
-				return err
-			}
-			tm.WrittenBPM = written
-		}
-		return nil
+		return applyAllOneLibraryUpdates(ctx, plainPath, cues, metadata, grids, &tm)
 	})
 	return tm, err
+}
+
+// PreparedOneLibrary holds one decrypted (or copied) temporary working copy of exportLibrary.db
+// across candidate inspection and cue/metadata/grid write-back, avoiding a duplicate decrypt pass
+// and enabling incremental ciphertext page copying.
+type PreparedOneLibrary struct {
+	dbPath    string
+	encrypted bool
+	plainPath string
+	kc        *KeyCache
+	prep      *sqlcipherPlainPrepared
+}
+
+// PrepareOneLibrary decrypts or copies dbPath once into oneLibraryTempDir so callers can query
+// selected tracks and optionally rewrite updated pages without re-decrypting dbPath.
+func PrepareOneLibrary(ctx context.Context, dbPath string, kc *KeyCache) (*PreparedOneLibrary, time.Duration, error) {
+	abs, err := filepath.Abs(dbPath)
+	if err != nil {
+		abs = filepath.Clean(dbPath)
+	}
+	encrypted, err := isEncryptedSQLite(abs)
+	if err != nil {
+		return nil, 0, err
+	}
+	var plainPath string
+	var prep *sqlcipherPlainPrepared
+	var decDur time.Duration
+	if encrypted {
+		t0 := time.Now()
+		plainPath, prep, err = decryptSQLCipher4ToTempPrepared(ctx, abs, []byte(oneLibraryPassphrase), kc)
+		decDur = time.Since(t0)
+		if err != nil {
+			return nil, decDur, err
+		}
+	} else {
+		plainPath, err = copyToOneLibraryTemp(abs)
+		if err != nil {
+			return nil, 0, err
+		}
+	}
+	return &PreparedOneLibrary{
+		dbPath:    abs,
+		encrypted: encrypted,
+		plainPath: plainPath,
+		kc:        kc,
+		prep:      prep,
+	}, decDur, nil
+}
+
+// MatchesPath reports whether p was prepared from dbPath.
+func (p *PreparedOneLibrary) MatchesPath(dbPath string) bool {
+	if p == nil || p.plainPath == "" {
+		return false
+	}
+	abs, err := filepath.Abs(dbPath)
+	if err != nil {
+		abs = filepath.Clean(dbPath)
+	}
+	return abs == p.dbPath
+}
+
+// ReadTracksByID reads only the tracks in wantIDs (and their referenced lookups and cues) from p's
+// working copy, returning an empty Library if wantIDs has no matching rows.
+func (p *PreparedOneLibrary) ReadTracksByID(ctx context.Context, wantIDs map[uint32]bool) (*Library, error) {
+	if p == nil || p.plainPath == "" {
+		return nil, fmt.Errorf("onelibrary: prepared database is closed")
+	}
+	return readOneLibraryPlainTracksByID(ctx, p.plainPath, wantIDs)
+}
+
+// UpdateAndWrite applies cue, metadata, and grid updates to p's working copy and writes the
+// resulting export database to dstPath, copying unchanged ciphertext pages verbatim when possible.
+func (p *PreparedOneLibrary) UpdateAndWrite(ctx context.Context, cues map[uint32][]Cue, metadata map[uint32]Metadata, grids map[uint32]GridUpdate, dstPath string) (UpdateTimes, error) {
+	var tm UpdateTimes
+	if p == nil || p.plainPath == "" {
+		return tm, fmt.Errorf("onelibrary: prepared database is closed")
+	}
+	t0 := time.Now()
+	if err := applyAllOneLibraryUpdates(ctx, p.plainPath, cues, metadata, grids, &tm); err != nil {
+		return tm, err
+	}
+	tm.Edit = time.Since(t0)
+	if !p.encrypted {
+		if err := copyFileTo(p.plainPath, dstPath); err != nil {
+			return tm, err
+		}
+		return tm, nil
+	}
+	if err := writeEncryptedOneLibrary(ctx, p.plainPath, dstPath, p.prep.salt, p.kc, &tm, p.prep); err != nil {
+		return tm, err
+	}
+	return tm, nil
+}
+
+// Close removes the temporary plaintext working copy owned by p.
+func (p *PreparedOneLibrary) Close() error {
+	if p == nil || p.plainPath == "" {
+		return nil
+	}
+	err := os.Remove(p.plainPath)
+	p.plainPath = ""
+	p.prep = nil
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}
+
+func writeEncryptedOneLibrary(ctx context.Context, plainPath, dstPath string, salt []byte, kc *KeyCache, tm *UpdateTimes, prep *sqlcipherPlainPrepared) error {
+	in, err := os.Open(plainPath)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	st, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	ok := false
+	defer func() {
+		_ = out.Close()
+		if !ok {
+			_ = os.Remove(dstPath)
+		}
+	}()
+	t0 := time.Now()
+	defer func() { tm.Encrypt = time.Since(t0) }()
+	bw := bufio.NewWriterSize(out, 64*1024)
+	if err := encryptSQLCipher4Incremental(ctx, io.LimitReader(in, st.Size()), st.Size(), bw, salt, []byte(oneLibraryPassphrase), kc, prep); err != nil {
+		return err
+	}
+	if err := bw.Flush(); err != nil {
+		return err
+	}
+	// The directory first, then the file: the allocation of its clusters reaches the disk before
+	// the entry that names them (#321 review R4b; as bridge's staged copies).
+	if d, err := os.Open(filepath.Dir(out.Name())); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	if err := out.Sync(); err != nil {
+		return err
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+	ok = true
+	return nil
 }
 
 // rewriteOneLibrary decrypts (or copies) the export at dbPath, applies apply to the plain
@@ -214,50 +370,7 @@ func rewriteOneLibrary(ctx context.Context, dbPath, dstPath string, kc *KeyCache
 	if !encrypted {
 		return copyFileTo(plainPath, dstPath)
 	}
-
-	in, err := os.Open(plainPath)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	st, err := in.Stat()
-	if err != nil {
-		return err
-	}
-	out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-	if err != nil {
-		return err
-	}
-	ok := false
-	defer func() {
-		_ = out.Close()
-		if !ok {
-			_ = os.Remove(dstPath)
-		}
-	}()
-	t0 = time.Now()
-	defer func() { tm.Encrypt = time.Since(t0) }()
-	bw := bufio.NewWriterSize(out, 64*1024)
-	if err := encryptSQLCipher4(ctx, io.LimitReader(in, st.Size()), st.Size(), bw, salt, []byte(oneLibraryPassphrase), kc); err != nil {
-		return err
-	}
-	if err := bw.Flush(); err != nil {
-		return err
-	}
-	// The directory first, then the file: the allocation of its clusters reaches the disk before
-	// the entry that names them (#321 review R4b; as bridge's staged copies).
-	if d, err := os.Open(filepath.Dir(out.Name())); err == nil {
-		_ = d.Sync()
-		_ = d.Close()
-	}
-	if err := out.Sync(); err != nil {
-		return err
-	}
-	if err := out.Close(); err != nil {
-		return err
-	}
-	ok = true
-	return nil
+	return writeEncryptedOneLibrary(ctx, plainPath, dstPath, salt, kc, tm, nil)
 }
 
 func applyCueUpdatesSQLite(ctx context.Context, plainPath string, updates map[uint32][]Cue) error {

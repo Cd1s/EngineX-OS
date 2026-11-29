@@ -48,7 +48,11 @@ func cleanBrowseField(s string) bool {
 
 // BrowseTag binds a .rb-bridge-browse file to a specific snapshot generation, build mode, and export stamp.
 func BrowseTag(h Header) string {
-	return fmt.Sprintf("v1:%d:%d:%s:%s", h.Commit, h.Applied, h.Mode, h.Stamp)
+	applied, stamp := h.Applied, h.Stamp
+	if h.BrowseStamp != "" {
+		applied, stamp = h.BrowseAt, h.BrowseStamp
+	}
+	return fmt.Sprintf("v1:%d:%d:%s:%s", h.Commit, applied, h.Mode, stamp)
 }
 
 // ReadBrowseHeader reads the RBB1 header line from file without loading track/artwork rows.

@@ -163,7 +163,20 @@ func LoadReaderContext(ctx context.Context, r io.Reader) (*Snapshot, error) {
 			return nil, err
 		}
 	}
-	b := buf.Bytes()
+	return LoadBytesContext(ctx, buf.Bytes())
+}
+
+// LoadBytesContext parses and validates an encoded snapshot byte slice directly without an intermediate copy.
+func LoadBytesContext(ctx context.Context, b []byte) (*Snapshot, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(b) > maxSnapshot {
+		return nil, fmt.Errorf("rbstate: snapshot larger than %d bytes", maxSnapshot)
+	}
 	if len(b) == 0 || b[len(b)-1] != '\n' {
 		return nil, ErrNoSnapshot
 	}
@@ -173,6 +186,7 @@ func LoadReaderContext(ctx context.Context, r io.Reader) (*Snapshot, error) {
 	if !ok || len(end) == 0 || !bytes.HasPrefix(body, []byte(snapshotMagic)) {
 		return nil, ErrNoSnapshot
 	}
+	const chunkSize = 64 << 10
 	h := crc32.NewIEEE()
 	for off := 0; off < len(body); off += chunkSize {
 		if err := ctx.Err(); err != nil {
@@ -187,9 +201,9 @@ func LoadReaderContext(ctx context.Context, r io.Reader) (*Snapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	s := &Snapshot{Tracks: map[string]*Track{}, Lists: map[string]*List{}}
 	head, rest, _ := bytes.Cut(body[:len(body)-1], []byte{'\n'})
-	if err := json.Unmarshal(head[len(snapshotMagic):], &s.Header); err != nil || s.Format != Format {
+	var hdr Header
+	if err := json.Unmarshal(head[len(snapshotMagic):], &hdr); err != nil || hdr.Format != Format {
 		return nil, ErrNoSnapshot
 	}
 	if err := ctx.Err(); err != nil {
@@ -198,6 +212,13 @@ func LoadReaderContext(ctx context.Context, r io.Reader) (*Snapshot, error) {
 	bodies, err := decodeSnapshotPayload(ctx, rest)
 	if err != nil {
 		return nil, err
+	}
+	trackCap := min(max(hdr.Tracks, 0), max(records, 0), 65536)
+	listCap := min(max(hdr.Lists, 0), max(records, 0), 65536)
+	s := &Snapshot{
+		Header: hdr,
+		Tracks: make(map[string]*Track, trackCap),
+		Lists:  make(map[string]*List, listCap),
 	}
 	decodedRecords := 0
 	for _, rec := range bodies {
@@ -284,6 +305,7 @@ func decodeSnapshotBodies(ctx context.Context, rest []byte) ([]snapshotBody, err
 func (s *Snapshot) Encode() ([]byte, error) {
 	s.Format, s.Rules = Format, Rules
 	s.Header.Tracks, s.Header.Lists = len(s.Tracks), len(s.Lists)
+	s.Header.AllSettled = ComputeAllSettled(s)
 	head, err := json.Marshal(&s.Header)
 	if err != nil {
 		return nil, err
