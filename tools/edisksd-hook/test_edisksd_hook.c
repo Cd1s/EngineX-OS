@@ -614,6 +614,7 @@ static void test_only_an_eject_marks_the_stick(const char *root) {
     struct libmnt_context removal={.target=volume_path};assert(!mnt_context_enable_lazy(&removal,1));
     assert(!unmount_dispatch(&removal,no_unmount));assert(access(mark,F_OK)==-1&&errno==ENOENT);
     assert(access(ejecting,F_OK)==-1&&errno==ENOENT);
+    assert(!make_dirs(volume_path)); // edisksd creates the mount folder on the next insert
     struct libmnt_context busy={.target=volume_path,.fail=1};
     assert(unmount_dispatch(&busy,real_unmount)==-EBUSY);assert(access(mark,F_OK)==-1&&errno==ENOENT);
     assert(!access(ejecting,F_OK));
@@ -847,7 +848,12 @@ static void test_hfs_mount_runs_bridge(const char *root) {
 }
 static unsigned count_mounts(const char *target) {
     FILE *f=fopen("/proc/self/mountinfo","r");assert(f);char line[4096];unsigned n=0;size_t len=strlen(target);
-    while(fgets(line,sizeof line,f)){char *p=strchr(line,' ');for(int i=0;p&&i<3;i++)p=strchr(p+1,' ');if(p&&!strncmp(p+1,target,len)&&(p[1+len]==' '||p[1+len]=='/'))n++;}
+    while(fgets(line,sizeof line,f)) {
+        char escaped[PATH_MAX],path[PATH_MAX];
+        if(sscanf(line,"%*u %*u %*s %*s %4095s",escaped)!=1)continue;
+        unescape_mountinfo_path(escaped,path,sizeof path);
+        if(!strncmp(path,target,len)&&(!path[len]||path[len]=='/'))n++;
+    }
     fclose(f);return n;
 }
 static unsigned count_runtime(const char *prefix) {
@@ -1953,9 +1959,9 @@ static void test_hfs_rw_policy(const char *root) {
     snprintf(test_proc_fs,sizeof test_proc_fs,"%s",procfs);
     snprintf(test_az04_dt,sizeof test_az04_dt,"%s",dt);
 
-    // 1. Gen-1 clean non-journaled HFS+: fsck -n -f passes -> loads hfsplusx.ko (matching vermagic) -> mounts hfsplusx rw without view.
+    // 1. Gen-1 clean non-journaled HFS+: quick check passes -> loads hfsplusx.ko (matching vermagic) -> mounts hfsplusx rw without view.
     write_file(marker,"v5.3.0.5\n");write_file(procfs,"nodev\ttmpfs\n\text4\n");
-    write_file(fsck,"#!/bin/sh\n[ \"$1\" = -n ] && [ \"$2\" = -f ] || exit 9\necho '** The volume TEST appears to be OK.'\nexit 0\n");
+    write_file(fsck,"#!/bin/sh\nif [ \"$1\" = -q ] && [ \"$2\" = -n ]; then echo 'QUICKCHECK ONLY; FILESYSTEM CLEAN'; exit 0; fi\n[ \"$1\" = -n ] && [ \"$2\" = -f ] || exit 9\necho '** The volume TEST appears to be OK.'\nexit 0\n");
     assert(!chmod(fsck,0700));
     write_fake_ko(ko,EM_ARM,"6.18.57-az01-2026-10-15-rt6 SMP preempt_rt ARMv7 p2v8 ","hfsplusx");
     join(img,root,"pol-clean.img");write_hfs_img(img,(1u<<8),0,0,0,0,0);
@@ -1986,6 +1992,7 @@ static void test_hfs_rw_policy(const char *root) {
     snprintf(test_hfs_rw_target,sizeof test_hfs_rw_target,"%s",target);
     mnt_context_enable_lazy(&c,1);assert(c.lazy==1);
     assert(!unmount_dispatch(&c,real_unmount)&&c.last_umount_lazy==1);
+    assert(!make_dirs(target)); // the pulled mount's empty directory was removed
     test_hfs_rw_target[0]=0;test_dev_present_val=1;mnt_free_context(&c);
     snprintf(test_modules_root,sizeof test_modules_root,"%s",mroot);
 
@@ -2370,7 +2377,7 @@ static void test_hfs_gen2_lkl_policy(const char *root,const char *self_exe) {
     assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
 
     // 2. Clean HFS+ -> lklfuse RW + pre-visibility bridge + sched/mem limits + unmount waits for lklfuse exit.
-    write_file(fsck,"#!/bin/sh\n[ \"$1\" = -n ] && [ \"$2\" = -f ] || exit 9\necho '** The volume TEST appears to be OK.'\nexit 0\n");
+    write_file(fsck,"#!/bin/sh\nif [ \"$1\" = -q ] && [ \"$2\" = -n ]; then echo 'QUICKCHECK ONLY; FILESYSTEM CLEAN'; exit 0; fi\n[ \"$1\" = -n ] && [ \"$2\" = -f ] || exit 9\necho '** The volume TEST appears to be OK.'\nexit 0\n");
     unlink(exf);unlink(pidf);unlink(logf);
     memset(&c,0,sizeof c);c.target=target;c.source=img;c.invoke_sys_mount=1;
     mnt_context_set_fstype_pattern(&c,"hfsplus");mnt_context_set_options(&c,"nosuid,nodev,uhelper=edisksd");
@@ -2455,6 +2462,7 @@ static void test_hfs_gen2_lkl_policy(const char *root,const char *self_exe) {
     assert(uel<250&&count_mounts(target)==0&&access(exf,F_OK)==-1);
     assert(kill(lpid,0)==-1&&errno==ESRCH);
     close(held);mnt_free_context(&c);
+    assert(!make_dirs(target)); // next insert recreates its original mount folder
 
     // 4b. udev remove (enable_lazy=1 while node still exists and fd held) -> lazy detach + kill lklfuse, no hang.
     join(img,root,"g2-pol-clean.img");
@@ -2469,6 +2477,7 @@ static void test_hfs_gen2_lkl_policy(const char *root,const char *self_exe) {
     u0=now_ms();assert(!unmount_dispatch(&c,real_unmount));uel=now_ms()-u0;
     assert(uel<250&&count_mounts(target)==0&&access(exf,F_OK)==-1&&kill(lpid,0)==-1&&errno==ESRCH);
     close(held);mnt_free_context(&c);
+    assert(!make_dirs(target));
 
     // 4c. Dead lklfuse (target lstat ENOTCONN while an fd is open) -> still detaches and cleans up record.
     join(img,root,"g2-pol-clean.img");
@@ -2739,6 +2748,93 @@ static void test_review_r2_proofs(const char *root) {
     assert(has_pending_swap(mnt)==0);
     puts("Hook R2 FIX 2 & FIX 3 proofs: PASS");
 }
+// A clean journaled stick must not pay for a forced B-tree scan on every insert.
+// The checker still has to approve it; a clean volume header alone is insufficient.
+static void test_hfs_instant_check(const char *root) {
+    char target[PATH_MAX],img[PATH_MAX],log[PATH_MAX],script[PATH_MAX*2];
+    join(target,MEDIA_ROOT,"INSTANT");assert(!make_dirs(target));
+    join(img,root,"instant.img");write_hfs_img(img,(1u<<8)|(1u<<13),1,0,4096,4096,0);
+    join(log,root,"instant-check.log");join(test_fsck_bin,root,"instant-fsck");
+    snprintf(script,sizeof script,"#!/bin/sh\necho \"$1 $2\" >> '%s'\n"
+        "if [ \"$1\" = -q ] && [ \"$2\" = -n ]; then echo 'QUICKCHECK ONLY; FILESYSTEM CLEAN'; "
+        "else sleep 0.8; echo '** The volume TEST appears to be OK.'; fi\n",log);
+    write_file(test_fsck_bin,script);assert(!chmod(test_fsck_bin,0700));
+    test_platform_mode_val=2;
+    struct libmnt_context c={.source=img,.target=target};struct hfs_ctx_backup bk;
+    mnt_context_set_fstype_pattern(&c,"hfsplus");mnt_context_set_options(&c,"nosuid");
+    int64_t start=now_ms();
+    assert(hfs_prepare_mount(&c,&bk,deadline_from(start))==HFS_RW_STOCK);
+    int64_t elapsed=now_ms()-start;
+    printf("HFS instant clean journaled approval: %lld ms\n",(long long)elapsed);
+    assert(elapsed<600);expect_file(log,"-q -n\n");
+    mnt_free_context(&c);clear_preparing();
+
+    // A header that changes after the quick approval must never reach -y.
+    assert(!unlink(log));
+    snprintf(script,sizeof script,"#!/bin/sh\necho \"$1 $2\" >> '%s'\n"
+        "printf '\\040' | dd of=\"$3\" bs=1 seek=1030 count=1 conv=notrunc 2>/dev/null\n"
+        "echo 'QUICKCHECK ONLY; FILESYSTEM CLEAN'\n",log);
+    write_file(test_fsck_bin,script);
+    memset(&c,0,sizeof c);c.source=img;c.target=target;
+    mnt_context_set_fstype_pattern(&c,"hfsplus");mnt_context_set_options(&c,"nosuid");
+    assert(hfs_prepare_mount(&c,&bk,deadline_from(now_ms()))==HFS_RW_NONE);
+    assert(has_opt_token(c.options,"ro"));expect_file(log,"-q -n\n");
+    mnt_free_context(&c);clear_preparing();
+    write_hfs_img(img,(1u<<8)|(1u<<13),1,0,4096,4096,0);
+
+    // Exit zero without an explicit clean result, a corrupt result, and a timeout
+    // must all keep the write guard closed, even when UNMNT and the journal look clean.
+    const char *bad[]={"#!/bin/sh\necho 'No checking performed'\n",
+        "#!/bin/sh\necho 'QUICKCHECK ONLY; FILESYSTEM CLEAN'\nexit 8\n",
+        "#!/bin/sh\nsleep 2\necho 'QUICKCHECK ONLY; FILESYSTEM CLEAN'\n"};
+    for(unsigned i=0;i<sizeof bad/sizeof bad[0];i++) {
+        write_file(test_fsck_bin,bad[i]);
+        memset(&c,0,sizeof c);c.source=img;c.target=target;
+        mnt_context_set_fstype_pattern(&c,"hfsplus");mnt_context_set_options(&c,"nosuid");
+        assert(hfs_prepare_mount(&c,&bk,now_ms()+250)==HFS_RW_NONE);
+        assert(has_opt_token(c.options,"ro"));
+        mnt_free_context(&c);clear_preparing();
+    }
+    test_platform_mode_val=0;test_fsck_bin[0]=0;
+    puts("HFS instant: clean journaled quick check, rejected/failed/timed-out checks stay read-only: PASS");
+}
+// Hot-pull follows edisksd's lazy unmount path. Only an empty mount folder may
+// disappear: a failed unmount, another mount, local files and symlinks survive.
+static void test_hotpull_removes_mount_folder(const char *root) {
+    char disk[PATH_MAX],target[PATH_MAX],p[PATH_MAX];
+    join(disk,root,"hotpull-disk");assert(!make_dirs(disk));
+    join(p,disk,"track");write_file(p,"audio");
+    join(target,MEDIA_ROOT,"KDATA KF328");assert(!make_dirs(target));
+    struct libmnt_context c={.source="/dev/sdz1",.target=target,.disk=disk};
+    assert(!mount(disk,target,NULL,MS_BIND,NULL));c.status=1;
+    assert(!mnt_context_enable_lazy(&c,1));
+    c.fail=1;assert(unmount_dispatch(&c,real_unmount));assert(!access(target,F_OK));
+    c.fail=0;int64_t start=now_ms();
+    assert(!unmount_dispatch(&c,real_unmount));
+    assert(count_mounts(target)==0);
+    assert(access(target,F_OK)&&errno==ENOENT);
+    printf("Hot-pull folder removed in %lld ms; same label reused\n",(long long)(now_ms()-start));
+    assert(!make_dirs(target));assert(!mount(disk,target,NULL,MS_BIND,NULL));
+    assert(!unmount_dispatch(&c,real_unmount));assert(access(target,F_OK)&&errno==ENOENT);
+    // Another mount at the same path must survive removal of the top one.
+    assert(!make_dirs(target));assert(!mount(disk,target,NULL,MS_BIND,NULL));
+    assert(!mount(disk,target,NULL,MS_BIND,NULL));
+    assert(!unmount_dispatch(&c,real_unmount));assert(count_mounts(target)==1&&!access(target,F_OK));
+    assert(!unmount_dispatch(&c,real_unmount));assert(access(target,F_OK)&&errno==ENOENT);
+    // Files in the underlying directory belong to the host, not to the stick.
+    assert(!make_dirs(target));join(p,target,"keep");write_file(p,"local");
+    assert(!mount(disk,target,NULL,MS_BIND,NULL));assert(!unmount_dispatch(&c,real_unmount));
+    expect_file(p,"local");assert(!unlink(p));assert(!rmdir(target));
+    assert(!symlink(disk,target));assert(unmount_dispatch(&c,real_unmount)==-ELOOP);
+    struct stat st;assert(!lstat(target,&st)&&S_ISLNK(st.st_mode));assert(!unlink(target));
+    // A read-only HFS view must remove its helper mounts before its folder.
+    mount_ro(disk,target);
+    assert(!prepare_view(target,"uuid-folder-pull",deadline_from(now_ms())));
+    assert(!unmount_dispatch(&c,real_unmount));assert(count_mounts(target)==0);
+    assert(access(target,F_OK)&&errno==ENOENT);
+    mnt_free_context(&c);
+    puts("REAL PRIVATE NAMESPACE hot-pull: empty folder removed, label reused, failed unmount and local files preserved: PASS");
+}
 int main(int argc,char **argv) {
     if(argc>1&&!strcmp(argv[1],"--mock-lklfuse"))return run_mock_lklfuse(argc,argv);
     char root[]="/tmp/enginex-edisks-tests-XXXXXX";assert(mkdtemp(root));
@@ -2746,6 +2842,8 @@ int main(int argc,char **argv) {
     join(test_media,root,"media");join(test_library,root,"libraries");join(test_runtime,root,"runtime");
     join(test_legacy_library,root,"legacy-libraries");join(test_utab,root,"utab");assert(!make_dirs(test_utab));
     assert(!make_dirs(test_media));test_guardian_window_floor();test_paths_and_copy(root);test_premount_shallow_walk_large_assets(root);test_eject_stops_the_background_import(root);test_eject_stops_the_remount_helper(root);test_eject_runs_cue_writeback(root);test_eject_writeback_overrun(root);test_only_an_eject_marks_the_stick(root);test_compat_symlink_root(root);test_time();test_slow_marker_follows_every_export_file(root);test_only_an_export_makes_a_rekordbox_stick(root);test_monitor_sees_plain_device_mount(root);test_monitor_hides_new_and_old_view_names(root);test_hfs_rw_unit(root);test_hfs_gen2_unit(root);test_review_r2_proofs(root);
+    if(argc>1&&(!strcmp(argv[1],"--instant")||!strcmp(argv[1],"--mounts")))test_hfs_instant_check(root);
+    if(argc>1&&(!strcmp(argv[1],"--pull-folder")||!strcmp(argv[1],"--mounts")))test_hotpull_removes_mount_folder(root);
     if(argc>1&&!strcmp(argv[1],"--mounts")){test_prepare_state_lifecycle(root);test_hfs_rw_policy(root);test_hfs_gen2_lkl_policy(root,argv[0]);test_mounts(root);test_foreign_owned_root(root);test_hfs_mount_runs_bridge(root);test_first_insert_converted_before_visible(root);test_timeout_starts_import_and_pending_swap_overrides_slow_marker(root);test_stock_engine_stick_unaffected(root);test_library_is_walked_once(root);test_two_sticks_at_once(root);test_hfs_visible_mount_reuses_the_converted_library(root);test_private_mount_leaves_nothing_behind(root);test_hfs_view_copies_only_metadata(root);test_heal_before_visible(root);test_eject_while_another_stick_converts(root);test_eject_of_a_pulled_stick(root);test_removal_detaches_a_view_in_use(root);test_heal_marker_survives_another_port(root);test_hfs_view_with_a_long_entry_name(root);test_hfs_view_artwork_is_writable(root);test_seed_keeps_its_own_previous_generation(root);test_view_binds_stay_out_of_a_shared_data(root);test_guardian_from_the_data_bundle(root);test_slow_marker_survives_another_port(root);test_hfs_view_scale_and_47879b10_253(root);}
     // Mount tests have removed all namespace mounts before deleting fixtures.
     int tmp=open("/tmp",O_RDONLY|O_DIRECTORY);assert(tmp>=0);remove_tree(tmp,strrchr(root,'/')+1);close(tmp);

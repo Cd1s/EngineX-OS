@@ -1465,14 +1465,16 @@ static int hfs_check_volume_and_journal(const char *source,int *is_journaled,int
     }
     return 0;
 }
-static int run_fsck_hfsplus(const char *fsck_bin,const char *source,int mark_clean,int64_t deadline) {
+enum hfs_check_mode { HFS_CHECK_FULL, HFS_CHECK_MARK_CLEAN, HFS_CHECK_QUICK };
+static int run_fsck_hfsplus(const char *fsck_bin,const char *source,enum hfs_check_mode mode,int64_t deadline) {
+    int mark_clean=mode==HFS_CHECK_MARK_CLEAN,quick=mode==HFS_CHECK_QUICK;
     if(!fsck_bin||!source||budget(deadline))return -1;
     int pfd[2];if(pipe2(pfd,O_CLOEXEC|O_NONBLOCK))return -1;
     pid_t pid=fork();if(pid<0){close(pfd[0]);close(pfd[1]);return -1;}
     if(!pid) {
         setpgid(0,0);unsetenv("LD_PRELOAD");setenv("PATH","/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",1);
         dup2(pfd[1],1);dup2(pfd[1],2);close(pfd[0]);if(pfd[1]>2)close(pfd[1]);
-        char *const argv[]={(char *)fsck_bin,mark_clean?"-y":"-n","-f",(char *)source,NULL};
+        char *const argv[]={(char *)fsck_bin,quick?"-q":mark_clean?"-y":"-n",quick?"-n":"-f",(char *)source,NULL};
         execv(argv[0],argv);_exit(127);
     }
     setpgid(pid,pid);close(pfd[1]);
@@ -1504,7 +1506,8 @@ static int run_fsck_hfsplus(const char *fsck_bin,const char *source,int mark_cle
     }
     close(pfd[0]);buf[len]=0;
     if(!WIFEXITED(status)||WEXITSTATUS(status)!=0||overflow){errno=EIO;return -1;}
-    if(!strstr(buf,"appears to be OK.")||strstr(buf,"No checking performed")||
+    int clean=strstr(buf,"appears to be OK.")!=NULL||(quick&&strstr(buf,"QUICKCHECK ONLY; FILESYSTEM CLEAN"));
+    if(!clean||strstr(buf,"No checking performed")||
        strstr(buf,"needs to be repaired")||strstr(buf,"could not be verified")||
        strstr(buf,"Journal need to be replayed")||strstr(buf,"Repairing volume")||
        strstr(buf,"was repaired")){errno=EIO;return -1;}
@@ -1710,14 +1713,21 @@ static int hfs_prepare_mount(struct libmnt_context *ctx,struct hfs_ctx_backup *b
     const char *fsck=FSCK_HFSPLUS_PATH();
     int is_journaled=0,needs_clean=0;
     int64_t checked=now_ms();
-    if(!fsck||run_fsck_hfsplus(fsck,source,0,deadline)) {
-        note("HFS+ fsck -n -f failed, keeping read-only view on",target,errno);
+    // The stock clean-unmount contract avoids a forced catalog scan at every
+    // insert. The checker must still explicitly approve the volume. An unclean
+    // header, SOFTLOCK or unverified journal never selects this quick path.
+    int quick=!hfs_check_volume_and_journal(source,&is_journaled,0,NULL);
+    if(!fsck||run_fsck_hfsplus(fsck,source,quick?HFS_CHECK_QUICK:HFS_CHECK_FULL,deadline)) {
+        note(quick?"HFS+ quick check failed, keeping read-only view on":"HFS+ fsck -n -f failed, keeping read-only view on",target,errno);
         hfs_apply_ro(ctx,orig_ft,set_by_fstype,orig_opts);return HFS_RW_NONE;
     }
-    if(hfs_check_volume_and_journal(source,&is_journaled,1,&needs_clean)) {
+    // A volume that became unclean during a quick check has not passed a full
+    // check: do not run the writing mark-clean step on that result.
+    if(hfs_check_volume_and_journal(source,&is_journaled,!quick,&needs_clean)) {
         note("HFS+ volume/journal check failed, keeping read-only view on",target,errno);
         hfs_apply_ro(ctx,orig_ft,set_by_fstype,orig_opts);return HFS_RW_NONE;
     }
+    if(quick)note("HFS+ clean volume quick check passed on",source,0);
     int64_t now=now_ms();
     if(needs_clean&&now+2*(now-checked)>deadline) { // -y and the check after it each take about as long
         note("HFS+ volume unclean, no time left to mark it clean, keeping read-only view on",target,ETIMEDOUT);
@@ -2737,7 +2747,24 @@ static void writeback_cues_on_eject(const char *target) {
     char *const a[]={(char *)rb,"--mount-path",(char *)target,"--writeback-cues","--on-eject",NULL};
     if(run(a,now_ms()+WRITEBACK_TIMEOUT_MS))note("cue write-back failed on",target,errno);
 }
-static int unmount_dispatch(struct libmnt_context *ctx,int (*real)(struct libmnt_context *)) {
+// edisksd's removal path can leave its directory after a surprise disconnect.
+// Remove only an empty, root-owned direct child, after our mounts are gone.
+// unlinkat never follows the final symlink and never walks into the old stick.
+static void remove_pulled_mount_dir(const char *target) {
+    const char *name=volume(target);
+    if(!name||safe_path(MEDIA_ROOT,0))return;
+    int parent=open(MEDIA_ROOT,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(parent<0)return;
+    struct stat pst,st;
+    if(!fstat(parent,&pst)&&pst.st_uid==geteuid()&&!(pst.st_mode&022)&&
+       !fstatat(parent,name,&st,AT_SYMLINK_NOFOLLOW)&&S_ISDIR(st.st_mode)&&st.st_uid==geteuid()&&
+       mount_id(target)&&mount_id(target)==mount_id(MEDIA_ROOT)) {
+        if(unlinkat(parent,name,AT_REMOVEDIR)&&errno!=ENOENT&&errno!=ENOTEMPTY&&errno!=EBUSY)
+            note("cannot remove pulled stick's mount folder",target,errno);
+    }
+    close(parent);
+}
+static int unmount_dispatch_inner(struct libmnt_context *ctx,int (*real)(struct libmnt_context *),int *pulled) {
     const char *target=mnt_context_get_target(ctx);
     if(!volume(target))return real(ctx);
     char lib[PATH_MAX];
@@ -2751,13 +2778,16 @@ static int unmount_dispatch(struct libmnt_context *ctx,int (*real)(struct libmnt
     }
     stop_import(target);
     int eager=!ctx_wants_lazy(ctx);
+    *pulled=!eager;
     if(eager){mark_eject(EJECTING,target);mark_eject(EJECTED,target);stop_remount(target);}
     // Only this target's own mount makes its view record, under view_lock. Without one it
     // is the stock umount and does not wait for view_lock, which another stick's
     // conversion holds for up to its whole budget (BH-O55-3).
     struct hfs_gen2_mount gen2_rec;
     if(!hfs_gen2_find_record(target,&gen2_rec)) {
-        if(eager&&!target_err&&!hfs_gen2_source_pulled(&gen2_rec)&&hfs_gen2_pid_alive((pid_t)gen2_rec.pid,gen2_rec.pid_starttime)) {
+        int gone=hfs_gen2_source_pulled(&gen2_rec)||!hfs_gen2_pid_alive((pid_t)gen2_rec.pid,gen2_rec.pid_starttime);
+        if(gone)*pulled=1;
+        if(eager&&!target_err&&!gone) {
             writeback_cues_on_eject(target);
         }
         in_hook=1;
@@ -2779,6 +2809,7 @@ static int unmount_dispatch(struct libmnt_context *ctx,int (*real)(struct libmnt
                 if(s){s->has_lazy=1;s->lazy=0;}
                 pthread_mutex_unlock(&ctx_lock);
             } else {
+                *pulled=1;
                 note("device gone, keeping lazy unmount for rw HFS+ volume",target,0);
             }
         } else if(eager) {
@@ -2788,10 +2819,18 @@ static int unmount_dispatch(struct libmnt_context *ctx,int (*real)(struct libmnt
     }
     free(v);
     pthread_mutex_lock(&view_lock);in_hook=1;pthread_mutex_lock(&post_lock);v=load_view(target);
-    int rc=v?unmount_view(ctx,v,real,ctx_wants_lazy(ctx)||base_device_gone(v->base_id)):real(ctx);int saved=errno;
+    int detach=ctx_wants_lazy(ctx)||(v&&base_device_gone(v->base_id));
+    if(detach)*pulled=1;
+    int rc=v?unmount_view(ctx,v,real,detach):real(ctx);int saved=errno;
     if(eager&&(rc||(!v&&mnt_context_get_status(ctx)!=1)))clear_eject(EJECTED,target);
     free(v);
     pthread_mutex_unlock(&post_lock);in_hook=0;pthread_mutex_unlock(&view_lock);errno=saved;return rc;
+}
+static int unmount_dispatch(struct libmnt_context *ctx,int (*real)(struct libmnt_context *)) {
+    int pulled=0;
+    int rc=unmount_dispatch_inner(ctx,real,&pulled),saved=errno;
+    if(!rc&&pulled&&mnt_context_get_status(ctx)==1)remove_pulled_mount_dir(mnt_context_get_target(ctx));
+    errno=saved;return rc;
 }
 
 int mnt_context_umount(struct libmnt_context *ctx) {
