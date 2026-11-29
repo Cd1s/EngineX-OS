@@ -10477,6 +10477,89 @@ def edits(dev: bool):
             "        model: [1, 2]\n",
             "        model: deckConfig.scDecks || [1, 2]\n",
         )]
+        # Instant Double as on two stock players (#336 forum list, r2 deck test). Engine doubles at
+        # once when exactly one deck can be doubled and lists the decks otherwise, and it counts the
+        # 4-deck layout's silent copies (files stream-sync copied to shadow-v3): with a copy as the
+        # only one it loaded the copy, paused, onto the deck. In that layout the press opens the stock
+        # picker (as stock's own ALT+K does for Key Sync) and the picker runs Engine's rule over real
+        # decks: a copy is no row here or on the other unit, one row is taken at once, else the list.
+        # The press reaches it from the SYNC hold, LOAD's double press and the browse knob's double
+        # press (BrowseEncoder hands deckAction.instantDouble to ActionWithGridCueEdit, the only
+        # double action any module gives it); DeckAction and BrowseEncoder stay stock (#147, #157).
+        # Everywhere else scInstantDoubleAction returns stock's own action.
+        id_action = "globalConfig.scInstantDoubleAction ? globalConfig.scInstantDoubleAction(deckConfig, deckAction.instantDouble) : deckAction.instantDouble"
+        out["ControlSurfaceModules/ControlSurfaceModules/GlobalAssignmentConfig.qml"] = [(
+            "    readonly property bool canLoadOrInstantDouble: trackSelectedInBrowseView || waveformIsForeground\n",
+            "    readonly property bool canLoadOrInstantDouble: trackSelectedInBrowseView || waveformIsForeground\n"
+            "    property var scInstantDoubleAt: ({})\n"
+            "    function scInstantDoubleAction(deck, stock) {\n"
+            "        if (Config.device.isPlayer || [\"JP07\", \"JP08\", \"JP13\", \"JP14\"].indexOf(Config.device.name) < 0) return stock\n"
+            "        return function () {\n"
+            "            const n = parseInt(deck.activeDeckIndex), now = Date.now()\n"
+            "            if (now - (scGlobalConfig.scInstantDoubleAt[n] || 0) < 1000) return // stock's guard\n"
+            "            scGlobalConfig.scInstantDoubleAt[n] = now\n"
+            "            const picker = p => Planck.getProperty(\"/Client/Librarian/DevicesController/RemoteDeckPicker\" + p).translator\n"
+            "            picker(\"TargetDeck\").unnormalized = n\n"
+            "            picker(\"Context\").unnormalized = 1 // RemoteDeckPickerContext.InstantDouble\n"
+            "            picker(\"SelectionIndex\").unnormalized = 0\n"
+            "            Planck.getProperty(\"/GUI/ShowRemoteDeckPicker\").translator.state = true\n"
+            "        }\n"
+            "    }\n",
+        )]
+        out["ControlSurfaceModules/ControlSurfaceModules/Sync.qml"].append((
+            "                    case Action.InstantDouble:\n                        return deckAction.instantDouble\n",
+            f"                    case Action.InstantDouble:\n                        return {id_action}\n",
+        ))
+        out["ControlSurfaceModules/ControlSurfaceModules/Load.qml"] = [(
+            "            doubleAction: deckAction.instantDouble\n", f"            doubleAction: {id_action}\n")]
+        out["ControlSurfaceModules/ControlSurfaceModules/private/ActionWithGridCueEdit.qml"] = [(
+            "import InputAssignment 0.1\n", "import InputAssignment 0.1\nimport QtQml 2.12\n"), (
+            "    singleEnabled: true\n    holdEnabled: true\n",
+            "    singleEnabled: true\n    holdEnabled: true\n"
+            "    Component.onCompleted: if (doubleAction && globalConfig.scInstantDoubleAction)\n"
+            "        doubleAction = globalConfig.scInstantDoubleAction(deckConfig, doubleAction)\n",
+        )]
+        picker = ROOT + "Views/RemoteDeckPicker/"
+        copy = 'trackNetworkPath.indexOf("/shadow-v3/peer-") >= 0'
+        out[picker + "LocalData.qml"] = [(
+            "    property bool isValid: isAnalyzed &&\n",
+            "    property bool scNoCopies: false\n"
+            f"    property bool isValid: !(scNoCopies && {copy}) && isAnalyzed &&\n",
+        )]
+        out[picker + "RemoteData.qml"] = [
+            ("    property bool isValid: {\n", "    property bool scNoCopies: false\n    property bool isValid: {\n"),
+            ("        isAnalyzed && (trackDevice === localSourceDevice || streamingOK)\n",
+             f"        !(scNoCopies && {copy}) && isAnalyzed && (trackDevice === localSourceDevice || streamingOK)\n"),
+        ]
+        no_copies = "scNoCopies: selectionDialog.context === RemoteDeckPickerContext.InstantDouble\n"
+        out[picker + "RemoteDeckPicker.qml"] = [
+            ("                    visualPositioningDelayer.restart()\n                }\n",
+             "                    visualPositioningDelayer.restart()\n                    scOnlyRow.restart()\n                }\n"),
+            ("        Timer {\n            id: globalIndexUpdateDelayer\n",
+             "        Timer {\n"
+             "            id: scOnlyRow\n"
+             "            interval: 150\n"
+             "            onTriggered: {\n"
+             "                if (!selectionDialog.shown || selectionDialog.context !== RemoteDeckPickerContext.InstantDouble) return\n"
+             "                var rows = []\n"
+             "                var players = getPlayers()\n"
+             "                for (var i = 0; i < players.length; ++i) {\n"
+             "                    if (typeof players[i].getDeck !== \"function\") continue\n"
+             "                    var count = players[i].deckCount !== undefined ? players[i].deckCount : 4\n"
+             "                    for (var d = 0; d < count; ++d) {\n"
+             "                        var deck = players[i].getDeck(d)\n"
+             "                        if (deck && deck.itemData && deck.itemData.isValid) rows.push(deck)\n"
+             "                    }\n"
+             "                }\n"
+             "                if (rows.length === 1) rows[0].triggerSelection()\n"
+             "            }\n"
+             "        }\n\n"
+             "        Timer {\n            id: globalIndexUpdateDelayer\n"),
+            ("                    targetDeck: selectionDialog.targetDeck\n",
+             "                    targetDeck: selectionDialog.targetDeck\n                    " + no_copies),
+            ('                    remoteUuid: uuid ? uuid : ""\n',
+             '                    remoteUuid: uuid ? uuid : ""\n                    ' + no_copies),
+        ]
         # #49: a swipe loads the role's own decks (1+3: left 1, right 3), not the stock
         # left/right layer deck. Only "Deck N" actions; Prepare List etc. stay stock.
         for side, right in (("left", "false"), ("right", "true")):
