@@ -124,6 +124,10 @@ func (p *SelfHostedProvider) webdavFetchRange(ctx context.Context, trackID, sign
 		resp, err = c.Do(req)
 		resolvedSigned = signedURL
 	} else {
+		baseU, berr := validateBaseURL("webdav", p.cfg.URL)
+		if berr != nil {
+			return nil, 0, "", berr
+		}
 		targetU, uerr := resolveWebDAVURL(p.cfg.URL, trackID)
 		if uerr != nil {
 			return nil, 0, "", uerr
@@ -134,7 +138,7 @@ func (p *SelfHostedProvider) webdavFetchRange(ctx context.Context, trackID, sign
 		}
 		req.Header.Set("Range", rangeHdr)
 		p.setWebDAVAuth(req)
-		resp, err = p.httpClient().Do(req)
+		resp, err = p.webdavHTTPClient(baseU).Do(req)
 		if errors.Is(err, ErrRedirectOffOrigin) && resp != nil {
 			loc, locErr := resp.Location()
 			if resp.Body != nil {

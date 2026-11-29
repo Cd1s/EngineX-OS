@@ -308,8 +308,22 @@ func engineSocketInodes(ctx context.Context) map[string]bool {
 			continue
 		}
 		comm, err := os.ReadFile(filepath.Join("/proc", name, "comm"))
-		if err != nil || strings.TrimSpace(string(comm)) != "Engine" {
+		if err != nil {
 			continue
+		}
+		commStr := strings.TrimSpace(string(comm))
+		if commStr != "Engine" {
+			if commStr != "EMain" {
+				continue
+			}
+			cmdline, cerr := os.ReadFile(filepath.Join("/proc", name, "cmdline"))
+			if cerr != nil {
+				continue
+			}
+			arg0, _, _ := bytes.Cut(cmdline, []byte{0})
+			if filepath.Base(string(arg0)) != "Engine" {
+				continue
+			}
 		}
 		fds, err := os.ReadDir(filepath.Join("/proc", name, "fd"))
 		if err != nil {

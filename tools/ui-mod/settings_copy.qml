@@ -280,7 +280,10 @@
             scShareState = Object.assign({}, scShareState, {undo: !!res.undo, lastCopy: res.summary || null})
             scSharePoll()
             root.scCall("")
-            PlanckGUI.views.prompts.post({title: scT("Logins copied"), message: scCopyEscape(scShareSummaryText(res.summary)), options: Prompt.Ok})
+            // Logins and servers this deck already had are listed as skipped, not copied.
+            const sum = res.summary || {}
+            const copied = (sum.copied || []).length + (sum.webdav || []).length + (sum.nas || []).length
+            PlanckGUI.views.prompts.post({title: scT(copied ? "Logins copied" : "Nothing copied"), message: scCopyEscape(scShareSummaryText(res.summary)), options: Prompt.Ok})
         })
     }
     function scShareUndo() {
@@ -290,13 +293,18 @@
             if (role !== Prompt.AcceptRole) return
             scShareRequest({action: "undo"}, function(res, error) {
                 if (!res) {
+                    scSharePoll()
                     PlanckGUI.views.prompts.post({title: scT("Copy logins failed"), message: scCopyEscape(scT(error)), options: Prompt.Ok})
                     return
                 }
-                scShareState = Object.assign({}, scShareState, {undo: false, lastCopy: null})
+                scShareState = Object.assign({}, scShareState, {undo: !!res.undo, lastCopy: null})
                 scSharePoll()
                 root.scCall("")
-                PlanckGUI.views.prompts.post({title: scT("Undo copied logins"), message: scCopyEscape(scT("Previous logins restored")), options: Prompt.Ok})
+                // kept: logins or servers that are no longer what the copy put there (another
+                // account, a changed server) and were left as they are.
+                const kept = res.kept && res.kept.length ? scT("Skipped") + ": " + res.kept.join(", ") : ""
+                const done = res.restored || !kept ? scT("Previous logins restored") : ""
+                PlanckGUI.views.prompts.post({title: scT("Undo copied logins"), message: scCopyEscape(done + (done && kept ? "\n" : "") + kept), options: Prompt.Ok})
             })
         })
     }

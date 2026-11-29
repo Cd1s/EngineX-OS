@@ -97,7 +97,7 @@ func (p *SelfHostedProvider) smbSearch(ctx context.Context, query string) ([]Tra
 	return p.filenameSearch(query), nil
 }
 
-func (p *SelfHostedProvider) smbDownloadTrack(ctx context.Context, id, destDir string) (string, error) {
+func (p *SelfHostedProvider) smbDownloadTrack(ctx context.Context, id, destDir string, maxBytes int64) (string, error) {
 	rel, err := smbclient.Relative(id)
 	if err != nil {
 		return "", err
@@ -116,9 +116,12 @@ func (p *SelfHostedProvider) smbDownloadTrack(ctx context.Context, id, destDir s
 	if err != nil {
 		return "", err
 	}
+	if maxBytes > 0 && info.Size() > maxBytes {
+		return "", ErrDownloadTooLarge
+	}
 	u, _ := smbclient.Parse(p.cfg.URL)
 	// A truncated remote file must not be published as a complete download.
-	return saveStreamToFile(destDir, nasCacheFilename(u, u.Path+"\x00"+rel, path.Ext(rel)), &smbDownload{f, info.Size()})
+	return saveStreamToFileLimited(destDir, nasCacheFilename(u, u.Path+"\x00"+rel, path.Ext(rel)), &smbDownload{f, info.Size()}, maxBytes)
 }
 
 type smbDownload struct {

@@ -317,24 +317,37 @@ func selfHosted252Provider(t *testing.T, basePrefix string) *providers.SelfHoste
 }
 
 func TestSelfHosted252DistinctFolders(t *testing.T) {
-	p := selfHosted252Provider(t, "")
-	for _, ids := range [][2]string{
-		{"/music/Deep/track.mp3", "/Deep/track.mp3"},
-		{"/music/a%252Fb/track.mp3", "/music/a/b/track.mp3"},
-	} {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "audio/mpeg")
+		_, _ = w.Write(bytes.Repeat([]byte(r.URL.Path+"\n"), 64))
+	}))
+	defer srv.Close()
+
+	rootProvider := providers.NewSelfHostedProvider(providers.NASConfig{Protocol: "webdav", URL: srv.URL + "/", Enabled: true}, srv.Client())
+	scopedProvider := providers.NewSelfHostedProvider(providers.NASConfig{Protocol: "webdav", URL: srv.URL + "/music/", Enabled: true}, srv.Client())
+
+	cases := []struct {
+		p   *providers.SelfHostedProvider
+		ids [2]string
+	}{
+		{rootProvider, [2]string{"/music/Deep/track.mp3", "/Deep/track.mp3"}},
+		{scopedProvider, [2]string{"/music/Deep/track.mp3", "/music/Other/track.mp3"}},
+		{scopedProvider, [2]string{"/music/a%252Fb/track.mp3", "/music/a/b/track.mp3"}},
+	}
+	for _, tc := range cases {
 		dir := t.TempDir()
-		first, err := p.DownloadTrack(context.Background(), ids[0], dir)
+		first, err := tc.p.DownloadTrack(context.Background(), tc.ids[0], dir)
 		if err != nil {
 			t.Fatal(err)
 		}
 		before, _ := os.ReadFile(first)
-		second, err := p.DownloadTrack(context.Background(), ids[1], dir)
+		second, err := tc.p.DownloadTrack(context.Background(), tc.ids[1], dir)
 		if err != nil {
 			t.Fatal(err)
 		}
 		after, _ := os.ReadFile(first)
 		if first == second || !bytes.Equal(before, after) {
-			t.Errorf("distinct URLs %q and %q collide and overwrite at %s", ids[0], ids[1], first)
+			t.Errorf("distinct URLs %q and %q collide and overwrite at %s", tc.ids[0], tc.ids[1], first)
 		}
 	}
 }

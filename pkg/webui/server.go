@@ -240,10 +240,20 @@ type Server struct {
 	shareMu              sync.Mutex
 	sharePeersMap        map[string]time.Time
 	shareBeaconConn      *net.UDPConn
+	shareChallenges      map[string]deckShareChallenge
+	shareVerifier        *deckShareVerifier // SRP verifier of the current access code, memory only
 	shareGrants          map[string]deckShareGrant
 	sharePeerPorts       map[string]int
 	shareLastProbe       time.Time
 	shareNeighborProbing bool
+	shareEnginePeers     map[string]time.Time
+	shareEnginePeersAt   time.Time
+	verifiedEngineXPeers map[string]time.Time
+	verifiedEngineXNeg   map[string]time.Time
+	peerSubnets          []*net.IPNet
+	peerTransportOnce    sync.Once
+	peerTransport        *http.Transport
+	peerTrackMaxBytes    int64
 	peerServers          peerServersState
 	peerTrackSem         chan struct{}
 	scopeAtom            atomic.Value
@@ -263,6 +273,11 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s := &Server{cfg: cfg, jobs: jobs, sessions: map[string]*Session{}, pending: map[string]pending{}, mux: http.NewServeMux(), ownerDeleted: map[string]bool{}, logins: map[string]*loginFlow{}, authFails: map[string]*authStrike{}}
 	s.uiEpoch = newUIEpoch()
 	s.initUIRev()
+	// A login copy cut off by a power loss is rolled back before anything reads
+	// the logins. One that cannot be rolled back keeps its file and blocks copies.
+	if _, err := s.recoverDeckSharePull(); err != nil {
+		log.Printf("stream-sync: an unfinished login copy could not be rolled back: %v", err)
+	}
 	s.shadow = newShadowState()
 	s.remote = newRemoteLoader(time.Now)
 	// The board never changes while running: read it once.
@@ -357,6 +372,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("GET /api/settings-copy/transfer", s.settingsCopyTransfer)
 	s.mux.HandleFunc("GET /api/deck-share", s.deckShareStatus)
 	s.mux.HandleFunc("POST /api/deck-share", s.deckShareControl)
+	s.mux.HandleFunc("POST /peer/deck-share/challenge", s.handlePeerDeckShareChallenge)
 	s.mux.HandleFunc("POST /peer/deck-share/request", s.handlePeerDeckShareRequest)
 	s.mux.HandleFunc("GET /peer/deck-share/transfer", s.handlePeerDeckShareTransfer)
 	s.mux.HandleFunc("GET /peer/servers", s.handlePeerServersList)
@@ -764,12 +780,17 @@ func authKey(r *http.Request) string {
 	return host
 }
 
-// tryCode checks code against the access code. authMaxFails wrong codes from one
-// client within authWindow lock it out for authLockout, even with the right code.
-func (s *Server) tryCode(r *http.Request, code string) (ok, locked bool) {
-	if code == "" { // no credential sent is not a guess
-		return false, false
-	}
+// isAuthLocked reports whether r's client network is currently locked out for wrong codes.
+func (s *Server) isAuthLocked(r *http.Request) bool {
+	key, now := authKey(r), time.Now()
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	f := s.authFails[key]
+	return f != nil && now.Before(f.until)
+}
+
+// tryAuthCheck evaluates match under the shared auth rate limiter.
+func (s *Server) tryAuthCheck(r *http.Request, match func() bool) (ok, locked bool) {
 	key, now := authKey(r), time.Now()
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
@@ -777,7 +798,7 @@ func (s *Server) tryCode(r *http.Request, code string) (ok, locked bool) {
 	if f != nil && now.Before(f.until) {
 		return false, true
 	}
-	if subtle.ConstantTimeCompare([]byte(normalizeAccessCode(code)), []byte(normalizeAccessCode(s.cfg.AccessToken))) == 1 {
+	if match() {
 		delete(s.authFails, key)
 		return true, false
 	}
@@ -797,6 +818,17 @@ func (s *Server) tryCode(r *http.Request, code string) (ok, locked bool) {
 		return false, true
 	}
 	return false, false
+}
+
+// tryCode checks code against the access code. authMaxFails wrong codes from one
+// client within authWindow lock it out for authLockout, even with the right code.
+func (s *Server) tryCode(r *http.Request, code string) (ok, locked bool) {
+	if code == "" { // no credential sent is not a guess
+		return false, false
+	}
+	return s.tryAuthCheck(r, func() bool {
+		return subtle.ConstantTimeCompare([]byte(normalizeAccessCode(code)), []byte(normalizeAccessCode(s.cfg.AccessToken))) == 1
+	})
 }
 
 // authorized checks the bearer header or console cookie. A wrong cookie is
