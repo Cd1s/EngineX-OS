@@ -1076,23 +1076,27 @@ func TestOnDemandMountHardDeadlineRecordsPendingAndRecovers(t *testing.T) {
 		db.Close()
 
 		// Choose Deadline so st.owed = now + 850 ms (enters candidate work) and mount ctx
-		// expires at Deadline - spare = now + 1600 ms while 3 s spare remains before kill.
-		kill := time.Now().Add(commitReserve + 850*time.Millisecond)
-		mountCtxLimit := kill.Add(-spare)
-		oldHook := repairBeforeBuild
-		repairBeforeBuild = func(_ context.Context, _ string) error {
-			if wait := time.Until(mountCtxLimit) + 60*time.Millisecond; wait > 0 {
-				time.Sleep(wait)
-			}
-			return nil
-		}
-		defer func() { repairBeforeBuild = oldHook }()
-
+		// expires at Deadline - spare = now + 1600 ms while 3 s spare remains before kill. Both are
+		// instants on the bubble's clock (see inBubble): the mount enters its candidate work at 0 ms
+		// whatever the host's load, and the hook sleeps to the ctx's expiry without waiting for it.
+		var res MountResult
 		bgStarted := false
-		res := mountNow(t, mount, MountOptions{
-			OnDemand:        true,
-			Deadline:        kill,
-			StartBackground: func() error { bgStarted = true; return nil },
+		inBubble(t, func(t *testing.T) {
+			kill := time.Now().Add(commitReserve + 850*time.Millisecond)
+			mountCtxLimit := kill.Add(-spare)
+			oldHook := repairBeforeBuild
+			repairBeforeBuild = func(_ context.Context, _ string) error {
+				if wait := time.Until(mountCtxLimit) + 60*time.Millisecond; wait > 0 {
+					time.Sleep(wait)
+				}
+				return nil
+			}
+			defer func() { repairBeforeBuild = oldHook }()
+			res = mountNow(t, mount, MountOptions{
+				OnDemand:        true,
+				Deadline:        kill,
+				StartBackground: func() error { bgStarted = true; return nil },
+			})
 		})
 		if res.Bypassed || res.Applied != 0 || !bgStarted || !res.Background || res.Pending.Perf != 2 {
 			t.Fatalf("hard-deadline OnDemand mount = %+v (bgStarted=%v), want Applied=0 Background=true Pending.Perf=2", res, bgStarted)
