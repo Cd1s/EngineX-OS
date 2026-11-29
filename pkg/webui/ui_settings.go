@@ -487,29 +487,20 @@ func writeUIScaleEnv(pct int) error {
 		return nil
 	}
 	dir := filepath.Dir(uiScaleEnvPath)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
 	scale := strconv.FormatFloat(float64(pct)/100, 'f', -1, 64)
 	text := "ENGINEX_UI_SCALE=" + scale + "\n"
-	tmp, err := os.CreateTemp(dir, ".ui-scale-*")
-	if err != nil {
-		return err
+	err := retryAfterReap(dir, func() error {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		return writeAtomicTemp(dir, ".ui-scale-*", uiScaleEnvPath, []byte(text), 0o644)
+	})
+	if err != nil && isNoSpace(err) {
+		if oerr := overwriteExistingBlock(uiScaleEnvPath, []byte(text)); oerr == nil {
+			return nil
+		}
 	}
-	defer os.Remove(tmp.Name())
-	if _, err = tmp.WriteString(text); err == nil {
-		err = tmp.Sync()
-	}
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Chmod(tmp.Name(), 0o644)
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), uiScaleEnvPath)
+	return err
 }
 
 func (s *Server) uiDir() string {
@@ -549,7 +540,7 @@ func (s *Server) loadUI() uiSettings {
 		// BeatJumpPads is off by default on every board, the four players' Shift + LOOP pad mode included (they have
 		// physical Beat Jump buttons): only beat_jump_pads=1 turns it on.
 	}
-	b, _ := os.ReadFile(filepath.Join(s.uiDir(), "settings.conf"))
+	b, _ := readSettingsBytes(s.uiDir())
 	for _, line := range strings.Split(string(b), "\n") {
 		key, val, ok := strings.Cut(strings.TrimSpace(line), "=")
 		if !ok {
@@ -980,26 +971,12 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	path := filepath.Join(dir, "settings.conf")
 	if existing, err := os.ReadFile(path); err == nil && string(existing) == text {
+		if runDir := bootRunDir(dir); runDir != "" {
+			_ = os.Remove(filepath.Join(runDir, "settings.conf"))
+		}
 		return writeUIScaleEnv(v.UIScale)
 	}
-	tmp, err := os.CreateTemp(dir, ".settings-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err = tmp.WriteString(text); err == nil {
-		err = tmp.Sync()
-	}
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Chmod(tmp.Name(), 0o644)
-	}
-	if err != nil {
-		return err
-	}
-	if err = os.Rename(tmp.Name(), path); err != nil {
+	if err = writeSettingsWithBackstop(dir, path, []byte(text), 0o644); err != nil {
 		return err
 	}
 	return writeUIScaleEnv(v.UIScale)

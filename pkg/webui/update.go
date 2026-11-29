@@ -567,6 +567,8 @@ func (s *Server) applyDataBundleUpdate(downloadURL, want string) {
 		fail("cannot write " + customDir)
 		return
 	}
+	doneWork := registerActiveWorkDir(work)
+	defer doneWork()
 	defer os.RemoveAll(work)
 	archive := filepath.Join(work, "bundle.tar.gz")
 	if msg := s.downloadBundle(downloadURL, archive, want); msg != "" {
@@ -596,6 +598,8 @@ func (s *Server) applyDataBundleFromReader(r io.Reader) {
 		fail("cannot write " + customDir)
 		return
 	}
+	doneWork := registerActiveWorkDir(work)
+	defer doneWork()
 	defer os.RemoveAll(work)
 	s.installDataBundleReader(r, work)
 }
