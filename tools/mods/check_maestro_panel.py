@@ -2,6 +2,7 @@
 import json
 import os
 import socket
+import struct
 import subprocess
 import sys
 import tarfile
@@ -39,6 +40,18 @@ class FakeMaestro(BaseHTTPRequestHandler):
         dict(zone=1, patternId="Beam", brightness=.3), dict(zone=3, patternId=laser, brightness=.6)])
     shows = [dict(id="amber", name="Amber", defaultDuration=60, cues=[cue("Gouden gloed", 45, "All Black")] * 8),
              dict(id="peak", name="Peak Time", defaultDuration=-1, cues=[cue("Peak", -1, "Party")] * 6)]
+    groups = [dict(name="Motion", zone=1, enabled=True, fixtureId=["shark"]),
+              dict(name="Wash", zone=2, enabled=True, fixtureId=["par1", "par2"]),
+              dict(name="Laser", zone=3, enabled=True, fixtureId=["laser"])]
+    dimmer = lambda value: dict(name="Dimmer", type="MASTER_DIMMER", staticValue=dict(value=value))
+    fixtures = {"shark": [dimmer(60), dict(name="Red", type="RED")],
+                "par1": [dimmer(255), dict(name="Red", type="RED")], "par2": [dimmer(255), dict(name="Red", type="RED")],
+                "laser": [dict(name="Size X", type="DIMMER")]}
+
+    def update(args):
+        msg = json.loads(args["attr_json"])
+        FakeMaestro.fixtures[msg["fixture_id"]][int(msg["index"])] = msg["attribute"]
+        return msg["attribute"]
 
     def do_DELETE(self):
         self.send_response(200)
@@ -51,7 +64,11 @@ class FakeMaestro(BaseHTTPRequestHandler):
             name, args = req["params"]["name"], req["params"].get("arguments", {})
             value = {
                 "get_show_list": lambda: dict(show=[dict(id=s["id"], name=s["name"]) for s in self.shows]),
-                "get_fixture_groups": lambda: dict(fixtureGroup=[dict(name="Laser", zone=3, enabled=True)]),
+                "get_fixture_groups": lambda: dict(fixtureGroup=self.groups),
+                "get_fixture": lambda: dict(id=args["fixture_id"], attribute=self.fixtures[args["fixture_id"]]),
+                "update_fixture_attribute": lambda: FakeMaestro.update(args),
+                "get_active_stage": lambda: dict(id="stage", name="Panel check"),
+                "export_stage": lambda: dict(stage=dict(id=args.get("stage_id"))),
                 "get_playback_state": lambda: dict(mode="PATTERN_MODE_SHOW", status="PATTERN_STATUS_PLAYING",
                                                    showId="amber", playIndex=1, currentCue=dict(name="Gouden gloed")),
                 "get_show": lambda: next(s for s in self.shows if s["id"] == args.get("show_id")),
@@ -121,7 +138,14 @@ def check_panel(tmp):
             assert js("maestroPane.playing.energy === 30")
             assert js("maestroPane.beatsLeft >= 1 && maestroPane.beatsLeft <= 16")
             assert js("maestroPane.energyColor(0).b > maestroPane.energyColor(0).r && maestroPane.energyColor(100).r > maestroPane.energyColor(100).b")
-            for index, screen in enumerate(("showregie", "deckmix", "tags")):
+            js("maestroPane.dimSet(2, 70)")
+            wait_for("maestroPane.dimGroups.length === 3 && maestroPane.dimGroups[1].percent === 70 && maestroPane.dimGroups[2].fixtures === 0")
+            assert FakeMaestro.fixtures["par1"][0]["staticValue"]["value"] == 179
+            assert FakeMaestro.fixtures["shark"][0]["staticValue"]["value"] == 60
+            js("maestroPane.globalSet(80)")
+            wait_for("root.state.maestro.dim.global === 80")
+            assert rx.recv(256) == b"/global/brightness\0\0,f\0\0" + struct.pack(">f", 0.8)
+            for index, screen in enumerate(("showregie", "deckmix", "tags", "helderheid")):
                 js("maestroPane.screen = %d" % index)
                 app.processEvents()
                 view.requestUpdate()

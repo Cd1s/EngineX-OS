@@ -95,12 +95,17 @@ type maestro struct {
 	boundary                         int
 	midi                             mixerInput
 	catalog                          maestroCatalog
+	dimMu                            sync.Mutex // serializes brightness writes to Maestro
+	dimmer                           dimmer
+	dim                              dimState
 	done                             chan struct{}
 }
 
 func newMaestro(state string) (*maestro, error) {
 	m := &maestro{cfg: maestroSettings{Port: 7672, Phrase: 32, Channel: 16, PeerCC: 1, CrossCC: 5, MCPPort: 8888, LeadMS: 300, Shows: map[string]string{}}}
 	m.midi.reset()
+	m.dimmer = dimmer{state: state}
+	m.dimmer.load()
 	saved := m.cfg
 	saved.Shows = map[string]string{}
 	err := modkit.LoadJSON(filepath.Join(state, "maestro.json"), &saved)
@@ -136,6 +141,9 @@ func (m *maestro) action(action string, req map[string]any, state string) error 
 	if action == "maestroStop" {
 		m.stop()
 		return nil
+	}
+	if action == "maestroDim" || action == "maestroDimRead" || action == "maestroGlobal" {
+		return m.dimAction(action, req)
 	}
 	m.sendMu.Lock()
 	defer m.sendMu.Unlock()
@@ -383,5 +391,5 @@ func (m *maestro) status() map[string]any {
 		}
 	}
 	return map[string]any{"config": m.cfg, "armed": m.socket != nil, "decks": decks, "source": source, "bpm": m.bpm,
-		"beat": int(math.Floor(math.Mod(beat, float64(m.cfg.Phrase)))) + 1, "valid": valid, "next": next, "sent": m.last.target, "error": m.fault, "midi": m.midi.status(m.cfg), "catalog": m.catalog}
+		"beat": int(math.Floor(math.Mod(beat, float64(m.cfg.Phrase)))) + 1, "valid": valid, "next": next, "sent": m.last.target, "error": m.fault, "midi": m.midi.status(m.cfg), "catalog": m.catalog, "dim": m.dim}
 }

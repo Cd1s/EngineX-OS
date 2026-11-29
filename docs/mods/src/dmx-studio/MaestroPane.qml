@@ -13,6 +13,9 @@ Rectangle {
     readonly property var decks: status.decks || []
     // Read-only feedback from Maestro's MCP endpoint (empty when off or unreachable).
     readonly property var catalog: status.catalog || ({})
+    // Brightness per fixture group (scaled on Maestro's Stage) and the global level sent over OSC.
+    readonly property var dim: status.dim || ({})
+    readonly property var dimGroups: dim.groups || []
     readonly property bool linked: !!catalog.reachable
     readonly property var shows: catalog.shows || []
     readonly property var playing: linked && catalog.playing ? catalog.playing : null
@@ -112,6 +115,12 @@ Rectangle {
         formError.text = ""
         configure({shows:shows})
         editingTag = ""; tagInput.text = ""; setShowInput("")
+    }
+    function dimSet(zone, percent) {
+        command({action:"maestroDim", zone:zone, percent:Math.max(10, Math.min(100, Math.round(percent)))})
+    }
+    function globalSet(percent) {
+        command({action:"maestroGlobal", percent:Math.max(10, Math.min(100, Math.round(percent)))})
     }
     function setShowInput(name) {
         showInput.currentIndex = showInput.find(name)
@@ -222,8 +231,9 @@ Rectangle {
             TabBar {
                 id: views; visible: !desk.settingUp; Layout.fillWidth: true; spacing: 6
                 background: Item {}
+                onCurrentIndexChanged: if (currentIndex === 3 && desk.available) desk.command({action:"maestroDimRead"})
                 Repeater {
-                    model: ["Showregie", "Deckmix", "Tags & shows"]
+                    model: ["Showregie", "Deckmix", "Tags & shows", "Helderheid"]
                     TabButton {
                         id: tab
                         text: modelData
@@ -238,7 +248,7 @@ Rectangle {
             }
             StackLayout {
                 Layout.fillWidth: true; Layout.fillHeight: true
-                currentIndex: desk.settingUp ? 3 : views.currentIndex
+                currentIndex: desk.settingUp ? 4 : views.currentIndex
 
                 // ---------- Showregie ----------
                 ColumnLayout {
@@ -517,6 +527,67 @@ Rectangle {
                         Label { id: formError; color: desk.warn; Layout.fillWidth: true; wrapMode: Text.Wrap }
                         Label { color: desk.soft; Layout.fillWidth: true; wrapMode: Text.Wrap; text: desk.status.armed ? "Stop OSC om koppelingen te wijzigen." : "Zet [licht:warmup] in het trackcommentaar." }
                         Item { Layout.fillHeight: true }
+                    }
+                }
+
+                // ---------- Helderheid ----------
+                ColumnLayout {
+                    spacing: 8
+                    Label {
+                        Layout.fillWidth: true; wrapMode: Text.Wrap; color: desk.soft
+                        text: "Te fel op de vloer? Tik − bij de groep. Het geldt meteen in alle shows en cues; 100 % is wat de Stage had. Maestro bewaart de stand, ook als de deck uit staat."
+                    }
+                    // Global level over OSC: every light, the laser too.
+                    Rectangle {
+                        Layout.fillWidth: true; implicitHeight: 64; radius: 8; color: desk.cardLit
+                        RowLayout {
+                            anchors.fill: parent; anchors.leftMargin: 14; anchors.rightMargin: 10; spacing: 8
+                            ColumnLayout {
+                                spacing: 0; Layout.fillWidth: true
+                                Label { text: "Alles"; color: "white"; font.pixelSize: 18; font.bold: true }
+                                Label { text: "Globale helderheid via OSC, ook de laser"; color: desk.soft; font.pixelSize: 12 }
+                            }
+                            Button { text: "−"; font.pixelSize: 22; implicitWidth: 64; implicitHeight: 48; enabled: desk.available && !!desk.cfg.host; onClicked: desk.globalSet((desk.dim.global || 100) - 10) }
+                            Label { text: (desk.dim.global || 100) + " %"; color: (desk.dim.global || 100) < 100 ? desk.warn : "white"; font.pixelSize: 26; font.bold: true; horizontalAlignment: Text.AlignHCenter; Layout.preferredWidth: 90 }
+                            Button { text: "+"; font.pixelSize: 22; implicitWidth: 64; implicitHeight: 48; enabled: desk.available && !!desk.cfg.host; onClicked: desk.globalSet((desk.dim.global || 100) + 10) }
+                            Button { text: "100 %"; implicitHeight: 48; enabled: desk.available && !!desk.cfg.host; onClicked: desk.globalSet(100) }
+                        }
+                    }
+                    Repeater {
+                        model: desk.dimGroups
+                        Rectangle {
+                            readonly property bool dimmable: modelData.fixtures > 0
+                            Layout.fillWidth: true; implicitHeight: 64; radius: 8; color: desk.card
+                            RowLayout {
+                                anchors.fill: parent; anchors.leftMargin: 14; anchors.rightMargin: 10; spacing: 8
+                                ColumnLayout {
+                                    spacing: 2; Layout.fillWidth: true
+                                    Label { text: "Zone " + modelData.zone + " · " + modelData.name; color: "white"; font.pixelSize: 18; font.bold: true }
+                                    Label {
+                                        color: desk.soft; font.pixelSize: 12
+                                        text: dimmable ? modelData.fixtures + (modelData.fixtures === 1 ? " lamp" : " lampen") + (modelData.skipped ? " · " + modelData.skipped + " zonder helderheidskanaal" : "")
+                                                       : "Geen helderheidskanaal: gebruik Alles"
+                                    }
+                                    Rectangle {
+                                        visible: dimmable; Layout.preferredWidth: 220; implicitHeight: 6; radius: 3; color: "#2a3127"
+                                        Rectangle { width: parent.width * Math.min(100, modelData.percent) / 100; height: parent.height; radius: 3; color: modelData.percent < 100 ? desk.warn : desk.accent }
+                                    }
+                                }
+                                Button { visible: dimmable; text: "−"; font.pixelSize: 22; implicitWidth: 64; implicitHeight: 48; enabled: desk.available; onClicked: desk.dimSet(modelData.zone, modelData.percent - 10) }
+                                Label { visible: dimmable; text: modelData.percent + " %"; color: modelData.percent < 100 ? desk.warn : "white"; font.pixelSize: 26; font.bold: true; horizontalAlignment: Text.AlignHCenter; Layout.preferredWidth: 90 }
+                                Button { visible: dimmable; text: "+"; font.pixelSize: 22; implicitWidth: 64; implicitHeight: 48; enabled: desk.available; onClicked: desk.dimSet(modelData.zone, modelData.percent + 10) }
+                                Button { visible: dimmable; text: "100 %"; implicitHeight: 48; enabled: desk.available; onClicked: desk.dimSet(modelData.zone, 100) }
+                            }
+                        }
+                    }
+                    Label {
+                        visible: !desk.dimGroups.length; Layout.fillWidth: true; wrapMode: Text.Wrap; color: desk.soft
+                        text: !desk.cfg.mcpPort ? "Zet de MCP-poort aan bij Uitgang & MIDI om helderheid per groep te regelen." : "Nog geen groepen gelezen."
+                    }
+                    Item { Layout.fillHeight: true }
+                    RowLayout {
+                        Button { text: "Lees van Maestro"; enabled: desk.available && !!desk.cfg.host && !!desk.cfg.mcpPort; onClicked: desk.command({action:"maestroDimRead"}) }
+                        Label { Layout.fillWidth: true; wrapMode: Text.Wrap; color: desk.warn; text: desk.dim.error || "" }
                     }
                 }
 

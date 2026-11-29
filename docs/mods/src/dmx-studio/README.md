@@ -159,6 +159,19 @@ on Maestro. Closing the panel leaves the helper running. Restart disarms OSC:
 after a restart of the helper or the player nothing is sent until **Schakel OSC
 in** is pressed again, even with a saved address.
 
+**Helderheid** sets the brightness per fixture group live, for when the floor
+says the lights are too bright. Maestro drives a fixture's colour channels and
+its master dimmer is a static channel, so scaling that value scales the fixture
+in every show and cue at once. The helper scales it (or, for a fixture without
+a master dimmer, the output range of its colour channels) against a baseline it
+keeps in `maestro-dim.json`; 100 % restores what the Stage had. This is the only
+write the helper makes over MCP, it touches nothing else, and it saves the
+active Stage to `stage-backups/` (five newest kept) before its first write in a
+run. The setting lives on Maestro, so it stays when the player is off. A group
+without a brightness channel, such as a laser, is listed but cannot be dimmed;
+**Alles** sends `/global/brightness` over OSC for every light, the laser too.
+Snapshots that set a master dimmer themselves are not scaled.
+
 Lightstage Viewer can assign a Maestro show to a Lexicon track. It saves the
 show's 32-character UUID in the track's `[licht:…]` comment marker. Sync the
 track comment to Engine DJ and export the track library to the deck. The mod
