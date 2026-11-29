@@ -106,16 +106,21 @@ type deckState struct {
 	// unknown/fresh), carried through ownForPeer -> takePeer -> shadowLegacy so
 	// the receiver's tempo-rate phase extrapolation removes pipeline lag.
 	PhaseAgeMS int64 `json:"phaseAgeMs,omitempty"`
-	// Loop, KeyOffset, Stems and Slip are what the source's header and overview show
-	// beside the track: an active loop, the key shift in semitones, the Stems icon,
-	// and the slip timeline's position in samples while slip is active (0: it is
-	// not). For the shadow deck's display only: the copy takes none of them.
-	Loop      bool  `json:"loop,omitempty"`
-	KeyOffset int   `json:"keyOffset,omitempty"`
-	Stems     bool  `json:"stems,omitempty"`
-	Slip      int64 `json:"slip,omitempty"`
-	// LoopIn and LoopOut are the active loop's ends on the source, track ms (0: no loop, or
-	// an older sender). The shadow deck turns there itself, not an update late (L4-2).
+	// Loop, LoopStatus, LoopIndex, KeyOffset, Stems and Slip are what the source's header and waveforms
+	// show beside the track: active loop state, Engine's CurrentLoopStatus bitmask (1: in, 2: out, 3: both;
+	// stays 3 while inactive after loop exit), AutoLoopIndex (0..11 for 1/32..64 beats), key shift in
+	// semitones, the Stems icon, and the slip timeline's position in samples while slip is active (0: off).
+	// LoopStatus and LoopIndex are pointers so explicit 0 stays on the wire while CDJs and older senders omit them.
+	// For the shadow deck's display only: the copy's own loop engine stays inactive.
+	Loop       bool  `json:"loop,omitempty"`
+	LoopStatus *int  `json:"loopStatus,omitempty"`
+	LoopIndex  *int  `json:"loopIndex,omitempty"`
+	KeyOffset  int   `json:"keyOffset,omitempty"`
+	Stems      bool  `json:"stems,omitempty"`
+	Slip       int64 `json:"slip,omitempty"`
+	// LoopIn and LoopOut are the source loop's ends, track ms (0 when no loop boundary is set, or
+	// from an older sender). Active loops wrap copy playback at LoopOut (L4-2); exited loops (Loop=false,
+	// LoopStatus=3) keep their waveform region visible without wrapping copy playback.
 	LoopIn  float64 `json:"loopIn,omitempty"`
 	LoopOut float64 `json:"loopOut,omitempty"`
 	// Active: this deck is on the sender's active layer (its Layer A/B), what the
@@ -286,6 +291,10 @@ func sameOptionalFloat(a, b *float64) bool {
 	return (a == nil) == (b == nil) && (a == nil || *a == *b)
 }
 
+func sameOptionalInt(a, b *int) bool {
+	return (a == nil) == (b == nil) && (a == nil || *a == *b)
+}
+
 // samePeerPicture is true when d shows what old already shows: the same track,
 // state, tempo and markers, and a playhead on old's anchored line.
 // Seq, At, Beat and Dbg do not count: the display QML does not use them.
@@ -298,7 +307,7 @@ func samePeerPictureWithDrift(old peerDeck, d deckState, now time.Time, playingD
 	if o.Deck != d.Deck || o.Path != d.Path || o.Net != d.Net || o.Key != d.Key || o.PerfGen != d.PerfGen || o.GridGen != d.GridGen || o.Ext != d.Ext || o.Name != d.Name ||
 		o.Title != d.Title || o.Artist != d.Artist || o.KeyName != d.KeyName || o.Loading != d.Loading || o.Active != d.Active || o.Stale != d.Stale || o.MetadataOnly != d.MetadataOnly ||
 		o.Playing != d.Playing || o.Pitch != d.Pitch || !sameOptionalBool(o.Master, d.Master) || !sameOptionalBool(o.Lead, d.Lead) ||
-		!sameOptionalBool(o.Aligned, d.Aligned) || !sameOptionalBool(o.PhaseActive, d.PhaseActive) || !sameOptionalBool(o.PhaseMeter, d.PhaseMeter) || !sameOptionalFloat(o.Phase, d.Phase) || o.Loop != d.Loop || o.LoopIn != d.LoopIn || o.LoopOut != d.LoopOut || o.KeyOffset != d.KeyOffset || o.Stems != d.Stems || o.Slip != d.Slip || o.ShadowMaster != d.ShadowMaster || o.Sync != d.Sync || o.BPM != d.BPM || o.Service != d.Service ||
+		!sameOptionalBool(o.Aligned, d.Aligned) || !sameOptionalBool(o.PhaseActive, d.PhaseActive) || !sameOptionalBool(o.PhaseMeter, d.PhaseMeter) || !sameOptionalFloat(o.Phase, d.Phase) || o.Loop != d.Loop || !sameOptionalInt(o.LoopStatus, d.LoopStatus) || !sameOptionalInt(o.LoopIndex, d.LoopIndex) || o.LoopIn != d.LoopIn || o.LoopOut != d.LoopOut || o.KeyOffset != d.KeyOffset || o.Stems != d.Stems || o.Slip != d.Slip || o.ShadowMaster != d.ShadowMaster || o.Sync != d.Sync || o.BPM != d.BPM || o.Service != d.Service ||
 		o.CurrentBPM != d.CurrentBPM || o.Range != d.Range || (o.KeyLock == nil) != (d.KeyLock == nil) || (o.KeyLock != nil && *o.KeyLock != *d.KeyLock) ||
 		o.Jumps != d.Jumps || o.Cue != d.Cue || o.Scratch != d.Scratch || o.Link != d.Link || (o.CuePos == nil) != (d.CuePos == nil) ||
 		(o.CuePos != nil && *o.CuePos != *d.CuePos) || (o.Cues == nil) != (d.Cues == nil) || !slices.Equal(o.Cues, d.Cues) {
