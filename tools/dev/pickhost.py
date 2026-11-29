@@ -33,6 +33,7 @@ import shutil
 import subprocess
 import sys
 
+HERE = os.path.dirname(os.path.abspath(__file__))
 LOCK_DIR = '/var/lock'
 SLOTS = 3          # default ENGINEX_SLOTS of enginex-run
 MASK = re.compile(r'(?i)\b((?:[\w-]*(?:token|secret|passw(?:or)?d|apikey|api-key|key))=)\S+')
@@ -188,6 +189,19 @@ def classify_error(stderr):
     return lines[-1].strip()[:80] if lines else 'no answer'
 
 
+def default_lab():
+    """The firmware lab on the hosts: $ENGINEX_LAB, else the path the migration file names (the one place the old
+    directory name may stay); empty when the checkout does not carry it (then no host counts as having the lab)."""
+    if os.environ.get('ENGINEX_LAB'):
+        return os.environ['ENGINEX_LAB']
+    try:
+        with open(os.path.join(HERE, '..', '..', 'rootfs-overlay', 'usr', 'libexec', 'enginex-migration')) as fh:
+            m = re.search(r"^legacy_lab='([^']+)'", fh.read(), re.M)
+        return m.group(1) if m else ''
+    except OSError:
+        return ''
+
+
 def probe_script(extra=None):
     """The probe with the twin image and lab paths (ENGINEX_TWIN_BASE, ENGINEX_LAB) filled in, quoted.
 
@@ -195,7 +209,7 @@ def probe_script(extra=None):
     needs, e.g. one firmware file of the lab). The tests are the caller's code, not user input.
     """
     twin = os.environ.get('ENGINEX_TWIN_BASE', '/var/tmp/shadow-twin/base/image/rootfs.ext2')
-    lab = os.environ.get('ENGINEX_LAB', '/root/build/sc5000-lab')
+    lab = default_lab()
     script = PROBE.replace('@TWIN@', shlex.quote(twin)).replace('@LAB@', shlex.quote(lab))
     tests = ''.join('if %s; then echo %s; fi\n' % (test, shlex.quote('x:%s=1' % name)) for name, test in sorted((extra or {}).items()))
     return script.replace('@EXTRA@\n', tests)

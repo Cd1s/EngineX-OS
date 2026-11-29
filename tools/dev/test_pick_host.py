@@ -71,6 +71,14 @@ class ExtraChecksTest(unittest.TestCase):
         f = pickhost.parse_probe(probe_text() + 'x:samba=1\nx:lab:x=1\n')
         self.assertEqual(f['extra'], {'samba', 'lab:x'})
 
+    def test_lab_path_comes_from_the_environment_or_the_migration_file(self):
+        saved = os.environ.pop('ENGINEX_LAB', None)
+        self.addCleanup(lambda: os.environ.__setitem__('ENGINEX_LAB', saved) if saved is not None else os.environ.pop('ENGINEX_LAB', None))
+        self.assertTrue(pickhost.default_lab().endswith('lab'))     # the legacy_lab line of enginex-migration
+        os.environ['ENGINEX_LAB'] = '/somewhere/lab'
+        self.assertEqual(pickhost.default_lab(), '/somewhere/lab')
+        self.assertIn("'/somewhere/lab'", pickhost.probe_script())
+
     def test_need_and_lock_override(self):
         f = pickhost.parse_probe(probe_text() + 'x:samba=1\n')
         self.assertIsNotNone(pickhost.evaluate(f, 'armhf', want=['samba'])[0])
