@@ -16,10 +16,12 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -99,12 +101,11 @@ func syncDir(dir string) error {
 // sent again (#336 S10):
 //   - tidal-refresh-uncertain, the in-flight marker: grants that were sent and whose answer
 //     is not known. A grant is added before it is sent and leaves once the answer is known.
-//   - tidal-refresh-spent: grants TIDAL answered for whose rotated pair was not stored (it
-//     refused them, or the pair could not be stored), and grants in flight when a pairing
+//   - tidal-refresh-spent: grants that TIDAL refused or replaced, and grants in flight when a pairing
 //     replaced the login. Nothing is ever taken out of it.
 //
 // A grant on either list is never sent, imported into the store or restored there. A grant
-// leaves both lists only when its rotated pair was stored or it never left the deck (a
+// leaves both lists only on access renewal without rotation or when it never left the deck (a
 // pre-connect failure, or a marker that could not be made durable).
 
 func (g *tidalGateway) spentPath() string {
@@ -223,7 +224,7 @@ func (g *tidalGateway) checkReturnedGrantLocked(refresh string) error {
 }
 
 // settleGrantLocked takes refreshToken's grant out of the in-flight marker, and nothing
-// else. Only two outcomes do this: its rotated pair was stored, or it never left the deck.
+// else. Only two outcomes do this: TIDAL kept the grant on renewal, or the request never left the deck.
 // Caller holds authMu.
 func (g *tidalGateway) settleGrantLocked(refreshToken string) {
 	digest := refreshGrantDigest(refreshToken)
@@ -247,7 +248,7 @@ func (g *tidalGateway) settleGrantLocked(refreshToken string) {
 }
 
 // spendGrantsLocked moves grants from the in-flight marker to the spent list: TIDAL has
-// answered for them without a stored rotation, or a pairing replaced their login. digests
+// refused or replaced them, or a pairing replaced their login. digests
 // nil moves every grant in the marker. A grant leaves the marker only once the spent list
 // holds it durably. Caller holds authMu.
 func (g *tidalGateway) spendGrantsLocked(digests []string) {
@@ -590,27 +591,30 @@ func (g *tidalGateway) stampAuthCacheLocked(a tidalAuth, info os.FileInfo) {
 	}
 }
 
-// saveRotatedAuth stores the pair TIDAL issued for the refresh grant origRefresh. It
-// stores it only over the generation that still holds that grant. When the store holds
-// another login by now, is empty or cannot be read, the pair belongs to a login that is
-// no longer the stored one: nothing is written and errTidalGrantNotCurrent is returned.
-// Once the pair is stored, origRefresh is settled; no other grant in the marker is.
-func (g *tidalGateway) saveRotatedAuth(origRefresh string, in tidalAuth) error {
+// Only the login that submitted the grant may receive this access token.
+func (g *tidalGateway) saveRefreshedAuth(orig string, in tidalAuth, hasReplacement bool) error {
 	g.authMu.Lock()
 	defer g.authMu.Unlock()
-	if isSyntheticTidalToken(in.AccessToken) || isSyntheticTidalToken(in.RefreshToken) || in.RefreshToken == origRefresh {
-		return fmt.Errorf("incomplete TIDAL rotation: %w", errTidalTransient)
+	if hasReplacement {
+		// Even if publication fails, a replaced grant must never be seeded or sent again.
+		defer g.spendGrantsLocked([]string{refreshGrantDigest(orig)})
+		if isSyntheticTidalToken(in.RefreshToken) || in.RefreshToken == orig {
+			return errTidalTransient
+		}
+		if err := g.checkReturnedGrantLocked(in.RefreshToken); err != nil {
+			return err
+		}
 	}
-	if err := g.checkReturnedGrantLocked(in.RefreshToken); err != nil {
-		return err
+	if isSyntheticTidalToken(in.AccessToken) {
+		return errTidalTransient
 	}
-	if err := g.updateRealAuthLocked(in, false, func(gen authGeneration) bool {
-		return gen.state == authStoreLoaded && gen.auth.RefreshToken == origRefresh
-	}); err != nil {
-		return err
+	if !hasReplacement {
+		// An access-only success leaves the submitted grant reusable, even on a local write error.
+		defer g.settleGrantLocked(orig)
 	}
-	g.settleGrantLocked(origRefresh)
-	return nil
+	return g.updateRealAuthLocked(in, false, func(gen authGeneration) bool {
+		return gen.state == authStoreLoaded && gen.auth.RefreshToken == orig
+	})
 }
 
 // Captured Engine requests may fill missing credentials, but cannot overwrite a
@@ -762,19 +766,28 @@ func isTidalSessionLogout401(body []byte) bool {
 	return false
 }
 
-// isSafePreConnectError reports transport errors that definitely occurred before
-// any bytes reached the upstream server, making a retry safe even on rotating
-// refresh_token grants.
-func isSafePreConnectError(err error) bool {
-	if err == nil {
-		return false
+// Mark a failed attempt safe only if no connection was assigned for HTTP transmission.
+var errTidalNotSent = errors.New("TIDAL request was not sent")
+
+type tidalGrantTransport struct{ http.RoundTripper }
+
+func (t tidalGrantTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	var acquiring, assigned atomic.Bool
+	trace := &httptrace.ClientTrace{
+		GetConn:      func(string) { acquiring.Store(true) },
+		GotConn:      func(httptrace.GotConnInfo) { assigned.Store(true) },
+		WroteHeaders: func() { assigned.Store(true) },
+		WroteRequest: func(httptrace.WroteRequestInfo) { assigned.Store(true) },
 	}
-	var dnsErr *net.DNSError
-	if errors.As(err, &dnsErr) {
-		return true
+	resp, err := t.RoundTripper.RoundTrip(r.WithContext(httptrace.WithClientTrace(r.Context(), trace)))
+	if err != nil && !assigned.Load() {
+		var dns *net.DNSError
+		var op *net.OpError
+		if acquiring.Load() || errors.As(err, &dns) || (errors.As(err, &op) && op.Op == "dial") {
+			return resp, errors.Join(errTidalNotSent, err)
+		}
 	}
-	var opErr *net.OpError
-	return errors.As(err, &opErr) && opErr.Op == "dial"
+	return resp, err
 }
 
 func isTransientUpstreamStatus(code int) bool {
@@ -960,26 +973,29 @@ func (g *tidalGateway) tokenResponse(resp *http.Response, grantType, refresh, cl
 	resp.Body = io.NopCloser(bytes.NewReader(b))
 	if resp.StatusCode == http.StatusOK {
 		var v struct {
-			Access  string `json:"access_token"`
-			Refresh string `json:"refresh_token"`
+			Access  string          `json:"access_token"`
+			Refresh json.RawMessage `json:"refresh_token"`
 			User    struct {
 				ID      any    `json:"userId"`
 				Country string `json:"countryCode"`
 			} `json:"user"`
 		}
 		decoded := json.Unmarshal(b, &v) == nil
-		pair := tidalAuth{AccessToken: v.Access, RefreshToken: v.Refresh, UserID: v.User.ID, CountryCode: v.User.Country, ClientID: clientID}
+		var replacement string
+		if v.Refresh != nil && json.Unmarshal(v.Refresh, &replacement) != nil {
+			decoded = false
+		}
+		pair := tidalAuth{AccessToken: v.Access, RefreshToken: replacement, UserID: v.User.ID, CountryCode: v.User.Country, ClientID: clientID}
 		switch {
 		case grantType == "refresh_token" && !isSyntheticTidalToken(refresh):
-			if decoded {
-				err = g.saveRotatedAuth(refresh, pair)
-			} else {
-				err = errTidalTransient
+			if !decoded {
+				if v.Refresh != nil {
+					g.spendGrant(refresh)
+				}
+				return "", false, errTidalTransient
 			}
-			if err != nil {
-				g.spendGrant(refresh)
-			}
-		case grantType == tidalDeviceCodeGrant && decoded && (!isSyntheticTidalToken(v.Access) || !isSyntheticTidalToken(v.Refresh)):
+			err = g.saveRefreshedAuth(refresh, pair, v.Refresh != nil)
+		case grantType == tidalDeviceCodeGrant && decoded && (!isSyntheticTidalToken(v.Access) || !isSyntheticTidalToken(replacement)):
 			err = g.saveRealAuth(pair)
 		default:
 			return "", false, nil
@@ -1046,8 +1062,7 @@ func (g *tidalGateway) refreshRealAuth(ctx context.Context, failedAccessToken st
 		return tidalAuth{}, fmt.Errorf("could not persist TIDAL refresh marker: %w", errTidalTransient)
 	}
 	client := &http.Client{
-		Timeout:   15 * time.Second,
-		Transport: g.tidalTransport(),
+		Transport: tidalGrantTransport{g.tidalTransport()},
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -1059,18 +1074,21 @@ func (g *tidalGateway) refreshRealAuth(ctx context.Context, failedAccessToken st
 			g.clearUncertainIfGrant(origRefresh)
 			return tidalAuth{}, fmt.Errorf("could not refresh TIDAL login: %w", errTidalTransient)
 		}
-		// Not cancelled with the caller: once TIDAL has the request it rotates the pair and the
-		// old refresh token is dead, so the answer must be stored even if Engine gave up waiting.
-		// The client's own timeout still bounds it.
-		req, err := http.NewRequestWithContext(context.WithoutCancel(ctx), http.MethodPost, endpoint, strings.NewReader(encoded))
+		// Not cancelled with the caller: TIDAL may replace the grant, so the answer
+		// must be stored even if Engine gave up waiting.
+		// Bound the attempt here so http.Client preserves the transport's pre-send error.
+		attemptCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		req, err := http.NewRequestWithContext(attemptCtx, http.MethodPost, endpoint, strings.NewReader(encoded))
 		if err != nil {
+			cancel()
 			g.clearUncertainIfGrant(origRefresh)
 			return tidalAuth{}, fmt.Errorf("could not build TIDAL refresh request: %w", errTidalTransient)
 		}
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		resp, err := client.Do(req)
 		if err != nil {
-			if isSafePreConnectError(err) {
+			cancel()
+			if errors.Is(err, errTidalNotSent) {
 				if attempt+1 < maxAttempts {
 					continue
 				}
@@ -1083,6 +1101,7 @@ func (g *tidalGateway) refreshRealAuth(ctx context.Context, failedAccessToken st
 		}
 		oauthErr, saved, tokErr := g.tokenResponse(resp, "refresh_token", origRefresh, a.ClientID)
 		resp.Body.Close()
+		cancel()
 		if tokErr != nil {
 			// Unreadable answers stay in flight. Unstored rotations are spent.
 			return tidalAuth{}, fmt.Errorf("TIDAL token response error: %w", errTidalTransient)
@@ -1099,7 +1118,7 @@ func (g *tidalGateway) refreshRealAuth(ctx context.Context, failedAccessToken st
 				}
 				return tidalAuth{}, fmt.Errorf("no TIDAL access token: %w", errTidalTransient)
 			}
-			// Confirmed safe outcome: saveRotatedAuth stored the new pair and settled its grant.
+			// Confirmed safe outcome: the refreshed login is stored.
 			return a, nil
 		}
 		// Once a rotating refresh_token request reaches upstream, never replay it

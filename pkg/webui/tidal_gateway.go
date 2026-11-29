@@ -710,6 +710,7 @@ func (t *tidalRetryTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	if idempotent {
 		maxAttempts = 2
 	} else if tokenGrant {
+		base = tidalGrantTransport{base}
 		maxAttempts = 3
 	}
 	var lastErr error
@@ -734,7 +735,7 @@ func (t *tidalRetryTransport) RoundTrip(req *http.Request) (*http.Response, erro
 		resp, err := base.RoundTrip(out)
 		if err != nil {
 			lastErr = err
-			if attempt+1 < maxAttempts && req.Context().Err() == nil && (idempotent || isSafePreConnectError(err)) {
+			if attempt+1 < maxAttempts && req.Context().Err() == nil && (idempotent || errors.Is(err, errTidalNotSent)) {
 				continue
 			}
 			return nil, err
@@ -819,7 +820,7 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 							// The answer did not publish a usable login.
 							return errTidalTransient
 						}
-						// Confirmed safe outcome: saveRotatedAuth stored the new pair and settled its grant.
+						// Confirmed safe outcome: the refreshed login is stored.
 						return nil
 					}
 					// For rotating refresh_token grants, only a confirmed invalid_grant
@@ -900,7 +901,7 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			if isRefreshGrant && !refreshResponseReceived.Load() && !errors.Is(err, errTidalTransient) && isSafePreConnectError(err) {
+			if isRefreshGrant && !refreshResponseReceived.Load() && !errors.Is(err, errTidalTransient) && errors.Is(err, errTidalNotSent) {
 				// Confirmed pre-connect failure on every attempt: grant never reached upstream.
 				g.clearUncertainIfGrant(refreshTok)
 			}

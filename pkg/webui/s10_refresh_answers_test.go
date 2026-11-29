@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,17 @@ import (
 const s10PairForm = "grant_type=" + tidalDeviceCodeGrant + "&device_code=device"
 
 func TestS10DevicePairingSurvivesRotationsAndRestarts(t *testing.T) {
+	checkS10DevicePairing(t, true, "")
+}
+
+func TestS10DevicePairingSurvivesNonRotatingRefresh(t *testing.T) {
+	for _, route := range []string{"api", "grant"} {
+		t.Run(route, func(t *testing.T) { checkS10DevicePairing(t, false, route) })
+	}
+}
+
+func checkS10DevicePairing(t *testing.T, rotates bool, fixedRoute string) {
+	t.Helper()
 	var generation, expired atomic.Int32
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := generation.Load()
@@ -28,9 +40,17 @@ func TestS10DevicePairingSurvivesRotationsAndRestarts(t *testing.T) {
 			io.WriteString(w, `{"status":401,"subStatus":6001}`)
 			return
 		}
+		grantGeneration := n
+		if !rotates {
+			grantGeneration = 1
+		}
 		if (r.FormValue("grant_type") == tidalDeviceCodeGrant && n == 0 && r.FormValue("device_code") == "device") ||
-			(r.FormValue("grant_type") == "refresh_token" && n > 0 && r.FormValue("refresh_token") == fmt.Sprintf("grant-%d", n)) {
+			(r.FormValue("grant_type") == "refresh_token" && n > 0 && r.FormValue("refresh_token") == fmt.Sprintf("grant-%d", grantGeneration)) {
 			n = generation.Add(1)
+			if !rotates && n > 1 {
+				fmt.Fprintf(w, `{"access_token":"access-%d"}`, n)
+				return
+			}
 			fmt.Fprintf(w, `{"access_token":"access-%d","refresh_token":"grant-%d"}`, n, n)
 			return
 		}
@@ -57,6 +77,9 @@ func TestS10DevicePairingSurvivesRotationsAndRestarts(t *testing.T) {
 		route := "api"
 		if i%2 == 0 {
 			route = "grant"
+		}
+		if fixedRoute != "" {
+			route = fixedRoute
 		}
 		if got := s10Request(t, app, route, "access-1", "grant-1"); got != http.StatusOK || generation.Load() != i+1 {
 			t.Fatalf("rotation %d on %s returned HTTP %d, generation %d", i, route, got, generation.Load())
@@ -88,7 +111,9 @@ func requireS10OldLogin(t *testing.T, dir string) {
 
 func TestS10IncompleteRefreshCannotReplay(t *testing.T) {
 	for _, tc := range []struct{ name, answer string }{
-		{"access-only", `{"access_token":"new-access"}`},
+		{"empty-grant", `{"access_token":"new-access","refresh_token":""}`},
+		{"null-grant", `{"access_token":"new-access","refresh_token":null}`},
+		{"non-string-grant", `{"access_token":"new-access","refresh_token":12}`},
 		{"refresh-only", `{"refresh_token":"new-grant"}`},
 		{"unchanged-grant", `{"access_token":"new-access","refresh_token":"fixture-refresh"}`},
 		{"synthetic-grant", `{"access_token":"new-access","refresh_token":"enginex-refresh"}`},
@@ -110,7 +135,11 @@ func TestS10IncompleteRefreshCannotReplay(t *testing.T) {
 				if got := s10Request(t, app, route, "fixture-access", "fixture-refresh"); got != http.StatusServiceUnavailable {
 					t.Errorf("incomplete rotation returned HTTP %d", got)
 				}
-				requireS10Spent(t, dir, "fixture-refresh")
+				if tc.name == "empty-pair" {
+					checkRuleMarker(t, dir, "fixture-refresh")
+				} else {
+					requireS10Spent(t, dir, "fixture-refresh")
+				}
 				app.Close()
 				s.Close()
 				_, app = ruleGateway(t, dir, up)
@@ -233,6 +262,81 @@ func TestS10FailedPublicationRecordsAnsweredGrant(t *testing.T) {
 				t.Errorf("restart returned HTTP %d, issuer calls %d", got, issuer.sent("fixture-refresh"))
 			}
 			requireS10OldLogin(t, dir)
+		})
+	}
+}
+
+func TestS10CannotReimportReplacedGrant(t *testing.T) {
+	for _, source := range []string{"seed", "capture"} {
+		t.Run(source, func(t *testing.T) {
+			dir := t.TempDir()
+			login := filepath.Join(dir, "tidal-auth.json")
+			if err := os.WriteFile(login, []byte(ruleOld), 0600); err != nil {
+				t.Fatal(err)
+			}
+			issuer, up := newSpentTidal(t, func(_, _ string, n int) (int, string) {
+				if n == 1 {
+					return http.StatusOK, `{"access_token":"next-access","refresh_token":"next-refresh"}`
+				}
+				return http.StatusBadRequest, `{"error":"invalid_grant"}`
+			}, "next-access")
+			s, app := ruleGateway(t, dir, up)
+			if got := s10Request(t, app, "api", "fixture-access", ""); got != http.StatusOK {
+				t.Fatalf("initial rotation returned %d", got)
+			}
+			app.Close()
+			s.Close()
+			if err := os.Remove(login); err != nil {
+				t.Fatal(err)
+			}
+			if source == "seed" {
+				data, err := json.Marshal(map[string]string{"TIDAL": ruleOld})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "StreamingAccounts.json"), data, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			next, app := ruleGateway(t, dir, up)
+			grant := "fixture-refresh"
+			if source == "seed" {
+				grant = "enginex-refresh"
+			}
+			if next.tidal.realAuth().RefreshToken == "fixture-refresh" {
+				t.Error("restart imported a previously replaced grant")
+			}
+			if got := s10Request(t, app, "grant", "", grant); got != http.StatusUnauthorized || issuer.sent("fixture-refresh") != 1 {
+				t.Errorf("stale %s returned %d with %d upstream submissions in total", source, got, issuer.sent("fixture-refresh"))
+			}
+		})
+	}
+}
+
+func TestS10AccessOnlyWriteFailureKeepsReusableGrant(t *testing.T) {
+	for _, route := range []string{"api", "grant"} {
+		t.Run(route, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "tidal-auth.json"), []byte(ruleOld), 0600); err != nil {
+				t.Fatal(err)
+			}
+			issuer, up := newSpentTidal(t, func(_, _ string, _ int) (int, string) {
+				return http.StatusOK, `{"access_token":"next-access"}`
+			}, "next-access")
+			s, app := ruleGateway(t, dir, up)
+			var armed atomic.Bool
+			armed.Store(true)
+			failed := failLinks(t, func() bool { return armed.Swap(false) })
+			if got := s10Request(t, app, route, "fixture-access", "fixture-refresh"); got != http.StatusServiceUnavailable || failed.Load() != 1 {
+				t.Fatalf("local write failure returned HTTP %d with %d failed links", got, failed.Load())
+			}
+			requireS10OldLogin(t, dir)
+			app.Close()
+			s.Close()
+			_, app = ruleGateway(t, dir, up)
+			if got := s10Request(t, app, route, "fixture-access", "fixture-refresh"); got != http.StatusOK || issuer.sent("fixture-refresh") != 2 {
+				t.Errorf("usable grant after restart: HTTP %d, issuer calls %d", got, issuer.sent("fixture-refresh"))
+			}
 		})
 	}
 }
