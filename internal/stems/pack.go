@@ -18,12 +18,26 @@ import (
 // packScale maps ±2.0 to int16: a stem may peak a little above its input.
 const packScale = 16384
 
+// packSamples rounds each float32 to int16 at packScale, half away from zero, clamped. Written
+// without calls: q is a float32 times a power of two, so q+0.5 is exact and the truncation below
+// equals math.Round followed by the clamp.
 func packSamples(dst, src []byte) {
-	for i := 0; i*4 < len(src); i++ {
-		f := float64(math.Float32frombits(binary.LittleEndian.Uint32(src[i*4:])))
-		q := math.Round(f * packScale)
-		q = math.Max(math.MinInt16, math.Min(math.MaxInt16, q))
-		binary.LittleEndian.PutUint16(dst[i*2:], uint16(int16(q)))
+	le := binary.LittleEndian
+	for len(src) >= 4 && len(dst) >= 2 {
+		q := float64(math.Float32frombits(le.Uint32(src))) * packScale
+		var v int16
+		switch {
+		case q >= math.MaxInt16:
+			v = math.MaxInt16
+		case q <= math.MinInt16:
+			v = math.MinInt16
+		case q >= 0:
+			v = int16(q + 0.5)
+		default:
+			v = int16(q - 0.5)
+		}
+		le.PutUint16(dst, uint16(v))
+		src, dst = src[4:], dst[2:]
 	}
 }
 
