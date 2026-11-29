@@ -1626,7 +1626,14 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 				}
 				var perr error
 				passRes, hadCursor, perr = runMountTrackPassTx(ctx, tx, mount, rep, dbUUID, mountDiscoveryPageSize)
-				return perr
+				if perr != nil {
+					return perr
+				}
+				s18Rem, serr := normalizeTrackPathsTx(ctx, tx, mount, dbUUID, rep)
+				if s18Rem > 0 {
+					passRes.nfdRemaining += s18Rem
+				}
+				return serr
 			}
 			st.begin(HealStepLibrary)
 			r, resizedIDs, err = healWithHooksAndResizedContextPreChecked(ctx, db, false, false, recoverStripped, preChecked, nil, postHeal)
@@ -1663,6 +1670,7 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 			if hadCursor {
 				removeDropboxCursor(mount)
 			}
+			removeCleanProbeCursor(mount)
 			artCache = newArtworkDirCache()
 			extractEmbedded = resolveEmbeddedArtworkExtractor(opts)
 			if cerr := ctx.Err(); cerr != nil {
@@ -1774,6 +1782,22 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 			dbUUID:     dbUUID,
 			pageSize:   mountDiscoveryPageSize,
 		})
+		pathRemUnknown := false
+		if err == nil && !passRes.stoppedEarly && ctx.Err() == nil {
+			s18Rem, s18Stopped, s18Err := normalizeTrackPathsMount(ctx, db, mount, dbUUID, &r)
+			if s18Err != nil {
+				err = s18Err
+			} else {
+				if s18Rem < 0 {
+					pathRemUnknown = true
+				} else if s18Rem > 0 {
+					passRes.nfdRemaining += s18Rem
+				}
+				if s18Stopped || s18Rem != 0 {
+					passRes.stoppedEarly = true
+				}
+			}
+		}
 		pathsStatus, pathsNote := HealDone, ""
 		switch {
 		case err != nil && !isContextStop(ctx, err) && !(dataOnly && budgetExpired(ctx, err)):
@@ -1781,8 +1805,13 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 		case err != nil || passRes.stoppedEarly:
 			pathsStatus, pathsNote = HealDeferred, "stopped at the mount budget, goes on at the next mount"
 		}
-		st.end(pathsStatus, r.PathsNormalized+r.DropboxLocalized, pathsNote, pathsDetail,
-			r.PathsNormalized, passRes.nfdRemaining, r.DropboxLocalized, passRes.dropboxRemaining)
+		if pathRemUnknown {
+			st.end(pathsStatus, r.PathsNormalized+r.DropboxLocalized, pathsNote, pathsDetailUnknown,
+				r.PathsNormalized, r.DropboxLocalized, passRes.dropboxRemaining)
+		} else {
+			st.end(pathsStatus, r.PathsNormalized+r.DropboxLocalized, pathsNote, pathsDetail,
+				r.PathsNormalized, passRes.nfdRemaining, r.DropboxLocalized, passRes.dropboxRemaining)
+		}
 		if err != nil && !isContextStop(ctx, err) {
 			if dataOnly && ctx.Err() == nil && budgetExpired(ctx, err) {
 				_ = db.Close()
@@ -1987,11 +2016,12 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 
 // What the step lines of a mount heal say; engine-guardian prints them as they are.
 const (
-	pathsDetail     = "normalized=%d remaining=%d dropbox=%d dropbox-remaining=%d"
-	libraryDetail   = "playlists=%d entities=%d waveforms=%d loops=%d artwork-resized=%d reanalysis-pending=%d"
-	artworkDetail   = "reconciled=%d resized=%d orphans=%d"
-	stepBudgetEnded = "the mount budget ended"
-	historyDetail   = "cleaned=%d compacted=%v pruned=%v playlists=%d entities=%d waveforms=%d loops=%d artwork-resized=%d artwork-reconciled=%d"
+	pathsDetail        = "normalized=%d remaining=%d dropbox=%d dropbox-remaining=%d"
+	pathsDetailUnknown = "normalized=%d remaining=unknown dropbox=%d dropbox-remaining=%d"
+	libraryDetail      = "playlists=%d entities=%d waveforms=%d loops=%d artwork-resized=%d reanalysis-pending=%d"
+	artworkDetail      = "reconciled=%d resized=%d orphans=%d"
+	stepBudgetEnded    = "the mount budget ended"
+	historyDetail      = "cleaned=%d compacted=%v pruned=%v playlists=%d entities=%d waveforms=%d loops=%d artwork-resized=%d artwork-reconciled=%d"
 )
 
 // libraryChanges is the number of rows the base heal of a library changed.
@@ -3019,31 +3049,6 @@ func runMountTrackPassCore(
 	}
 }
 
-func normalizeTrackPaths(ctx context.Context, db *sql.DB, mount string, r *Report) (int, error) {
-	candidates, err := collectTrackPathCandidates(ctx, db)
-	if err != nil {
-		return 0, err
-	}
-	if len(candidates) == 0 {
-		return 0, nil
-	}
-	bridgeManaged, err := bridgeManagedTracksContext(ctx, mount)
-	if err != nil {
-		if isContextStop(ctx, err) {
-			return len(candidates), nil
-		}
-		bridgeManaged = map[int64]bool{}
-		for _, candidate := range candidates {
-			bridgeManaged[candidate.id] = true
-		}
-	}
-	rem, _, _, _, err := normalizeTrackPathsBatch(
-		ctx, db, nil, mount, candidates, bridgeManaged,
-		map[string]int64{}, make(map[string]map[string]bool), r,
-	)
-	return rem, err
-}
-
 func normalizeTrackPathsBatch(
 	ctx context.Context,
 	q sqlQuerier,
@@ -3221,33 +3226,6 @@ func normalizeTrackPathsBatch(
 		}
 	}
 	return 0, lastCompletedID, rewritten, false, nil
-}
-
-func collectTrackPathCandidates(ctx context.Context, db *sql.DB) ([]trackPathCandidate, error) {
-	rows, err := db.QueryContext(ctx, `SELECT id, path, COALESCE(streamingSource,'') FROM Track WHERE path IS NOT NULL AND path <> ''`)
-	if err != nil {
-		return nil, err
-	}
-	candidates := []trackPathCandidate{}
-	for rows.Next() {
-		var id int64
-		var path, streaming string
-		if err := rows.Scan(&id, &path, &streaming); err != nil {
-			_ = rows.Close()
-			return nil, err
-		}
-		if streaming == "" && !norm.NFC.IsNormalString(path) {
-			candidates = append(candidates, trackPathCandidate{id: id, path: path, nfcPath: norm.NFC.String(path)})
-		}
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return nil, err
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	return candidates, nil
 }
 
 func bridgeManagedTracks(mount string) (map[int64]bool, error) {
