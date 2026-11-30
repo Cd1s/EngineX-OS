@@ -121,4 +121,13 @@ if [ -z "$sessions" ]; then
   sessions=2
   case $mem in ''|0|*[!0-9]*) ;; *) [ "$mem" -gt 9126805504 ] || sessions=1 ;; esac
 fi
-exec "$bin" -listen 0.0.0.0:17890 -token-file "$token_file" -python "$py" -worker "$here/worker.py" -backend "$backend" -sessions "$sessions"
+# A render starts only with this much memory free (enginex-stemsd's default: 2048 MB for htdemucs, 512 for hpss).
+# ENGINEX_STEMS_MIN_FREE_MB raises it when the worker's `render:` line shows a larger peak on this computer.
+min_free=
+case ${ENGINEX_STEMS_MIN_FREE_MB:-} in
+  '') ;;
+  *[!0-9]*) echo "ENGINEX_STEMS_MIN_FREE_MB must be a whole number of MB" >&2; exit 2 ;;
+  *) min_free="-min-free-mb $ENGINEX_STEMS_MIN_FREE_MB" ;;
+esac
+# shellcheck disable=SC2086 # min_free is a flag and its value, or nothing
+exec "$bin" -listen 0.0.0.0:17890 -token-file "$token_file" -python "$py" -worker "$here/worker.py" -backend "$backend" -sessions "$sessions" $min_free

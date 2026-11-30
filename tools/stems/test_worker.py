@@ -242,7 +242,9 @@ class WorkerTests(unittest.TestCase):
         # #197 round 3: an 8 GB Mac mini swapped and stalled a render with two htdemucs sessions allowed; the
         # launcher now allows one on 8 GB or less, two above, and ENGINEX_STEMS_SESSIONS overrides.
         script = Path(__file__).with_name('run-home-worker.sh')
-        for memsize, override, want in ((8 << 30, None, '1'), (16 << 30, None, '2'), (8 << 30, '2', '2')):
+        for memsize, override, want, min_free in ((8 << 30, None, '1', None), (16 << 30, None, '2', None),
+                                                  (8 << 30, '2', '2', None), (8 << 30, None, '1', '3072'),
+                                                  (8 << 30, None, None, '3 GB')):
             with tempfile.TemporaryDirectory() as td:
                 root = Path(td)
                 venv_bin = root / 'home' / 'venv' / 'bin'
@@ -260,13 +262,24 @@ class WorkerTests(unittest.TestCase):
                 env = dict(os.environ, ENGINEX_STEMS_HOME=str(root / 'home'), ENGINEX_STEMSD=str(stemsd),
                            ENGINEX_RELAY='', PATH=f"{bin_dir}:/usr/bin:/bin")
                 env.pop('ENGINEX_STEMS_SESSIONS', None)
+                env.pop('ENGINEX_STEMS_MIN_FREE_MB', None)
                 if override:
                     env['ENGINEX_STEMS_SESSIONS'] = override
+                if min_free:
+                    env['ENGINEX_STEMS_MIN_FREE_MB'] = min_free
                 res = subprocess.run(['/bin/sh', str(script), 'hpss'], env=env, capture_output=True, text=True,
                                      timeout=30)
+                if want is None:  # not a number: the launcher refuses it before starting anything
+                    self.assertEqual(res.returncode, 2, res.stderr)
+                    self.assertFalse(args_file.exists())
+                    continue
                 self.assertEqual(res.returncode, 0, res.stderr)
                 argv = args_file.read_text().splitlines()
                 self.assertEqual(argv[argv.index('-sessions') + 1], want, (memsize, override, argv))
+                if min_free:
+                    self.assertEqual(argv[argv.index('-min-free-mb') + 1], min_free, argv)
+                else:
+                    self.assertNotIn('-min-free-mb', argv)
 
     def test_windows_runner_quotes_empty_token_file_and_scopes_firewall(self):
         ps1 = (Path(__file__).resolve().parent / 'run-home-worker.ps1').read_text()
