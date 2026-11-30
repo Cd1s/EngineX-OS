@@ -1101,3 +1101,73 @@ func TestDisplayFileNameKeepsAnExtensionTheTitleHas(t *testing.T) {
 		}
 	}
 }
+
+func TestUIDebugTelemetryExposure(t *testing.T) {
+	dir := t.TempDir()
+	uiDir := filepath.Join(dir, "ui")
+	flagFile := filepath.Join(dir, "debug-flag")
+	missingFlag := filepath.Join(dir, "debug-missing")
+	oldLog, oldFlags := shadowDebugLog, shadowDebugFlags
+	shadowDebugLog = filepath.Join(dir, "shadow-debug.log")
+	shadowDebugFlags = [2]string{flagFile, missingFlag}
+	defer func() {
+		shadowDebugLog = oldLog
+		shadowDebugFlags = oldFlags
+	}()
+
+	s := New(Config{UIDir: uiDir, StateDir: t.TempDir()}, nil)
+	defer s.Close()
+
+	getUI := func() uiSettings {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/v1/enginex/ui", nil)
+		req.RemoteAddr = "127.0.0.1:4000"
+		s.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /v1/enginex/ui = %d body=%s", rec.Code, rec.Body.String())
+		}
+		var out uiSettings
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	// Off by default: GET /v1/enginex/ui reports false and debug events write nothing.
+	if got := getUI(); got.DebugTelemetry || s.shadow.dbg.on.Load() {
+		t.Fatalf("telemetry enabled by default: ui=%v dbg=%v", got.DebugTelemetry, s.shadow.dbg.on.Load())
+	}
+	s.shadow.dbg.event("regrid", map[string]any{"deck": 1, "gen": "abc", "id": 1, "sent": true})
+	if _, err := os.Stat(shadowDebugLog); err == nil || len(s.shadow.dbg.lines()) != 0 {
+		t.Fatal("debug event wrote telemetry while off")
+	}
+
+	// Touching the debug flag turns GET /v1/enginex/ui and shadow dbg on without persisting to settings.conf.
+	if err := os.WriteFile(flagFile, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := getUI(); !got.DebugTelemetry || !s.shadow.dbg.on.Load() {
+		t.Fatalf("flag file did not enable /v1/enginex/ui debugTelemetry: ui=%v dbg=%v", got.DebugTelemetry, s.shadow.dbg.on.Load())
+	}
+	s.uiMu.Lock()
+	persisted := s.loadUI().DebugTelemetry
+	s.uiMu.Unlock()
+	if persisted {
+		t.Fatal("flag file leaked into persisted settings.conf DebugTelemetry")
+	}
+
+	// Removing the flag turns it off; settings.conf debug_telemetry=1 turns it back on.
+	_ = os.Remove(flagFile)
+	if got := getUI(); got.DebugTelemetry || s.shadow.dbg.on.Load() {
+		t.Fatalf("removing flag did not disable telemetry: ui=%v dbg=%v", got.DebugTelemetry, s.shadow.dbg.on.Load())
+	}
+	if err := os.MkdirAll(uiDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(uiDir, "settings.conf"), []byte("debug_telemetry=1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := getUI(); !got.DebugTelemetry || !s.shadow.dbg.on.Load() {
+		t.Fatalf("settings.conf debug_telemetry=1 did not enable telemetry: ui=%v dbg=%v", got.DebugTelemetry, s.shadow.dbg.on.Load())
+	}
+}

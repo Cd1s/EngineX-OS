@@ -2799,6 +2799,9 @@ func (s *Server) refreshOwnGridGens(ctx context.Context, own []deckState) {
 		}
 	}
 	sh.mu.Unlock()
+	for _, u := range updates {
+		sh.dbg.event("grid-gen", map[string]any{"deck": u.deck, "gen": u.gg})
+	}
 }
 
 // streamingDownload is Engine's own download of a streaming track (Engine
@@ -3998,6 +4001,7 @@ func (s *Server) shadowRefreshPeerGrid(key string, p peerDeck, local string) {
 			id = s.copyTrackID(ctx, local)
 		}
 		sent := id > 0 && sendShadowRegrid(sock, id, local)
+		sh.dbg.event("regrid", map[string]any{"deck": p.Deck, "gen": gen, "id": id, "sent": sent})
 		gotPerfGen := pair.gen
 		if gotPerfGen == "" {
 			gotPerfGen = p.PerfGen
