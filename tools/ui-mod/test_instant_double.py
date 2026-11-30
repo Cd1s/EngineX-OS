@@ -6,6 +6,11 @@ stream-sync copied to shadow-v3) and, with a copy as the only deck it can double
 paused onto the deck (r2 deck test, reproduced in tools/shadow-twin/check_instant_double.py).
 Also fails on dd43231d (round 1), which opened the picker itself instead of pressing Engine's
 Instant Double, so a double from the other unit never ran (round 2 deck test).
+The copy-by-slot, blocked-copy, four-deck list and two-copies tests fail on 5bb6d3de (id-1130):
+there a copy was known by a shadow-v3 file path, but a copy of a track on the unit's own stick is
+that very file, so Engine doubled it at once or the list offered it (also the other unit's copy of
+the deck itself); the list held only VisibleDeckCount (2) of the unit's four decks; and the list
+opened without Engine's press only when exactly one copy was counted.
 The stock snippets are the 5.3.0 qrc's own lines the pack patches.
 """
 
@@ -95,12 +100,16 @@ STOCK = {
                 itemDataComponent: LocalData {
                     targetDeck: selectionDialog.targetDeck
                 }
+                deckCount: visibleDeckCount
+                onChanged: globalIndexUpdateDelayer.restart()
             }
             delegate: RemoteDeckPickerPlayer {
                 width: listView.width
                 itemDataComponent: RemoteData {
                     remoteUuid: uuid ? uuid : ""
                 }
+                deckCount: 4 // TODO: Replace with proper Property from remote!
+                onChanged: globalIndexUpdateDelayer.restart()
             }
 """,
 }
@@ -192,7 +201,9 @@ class InstantDoubleTest(unittest.TestCase):
         """)
         self.assertEqual(out, ["deck 2 how 1 over stock", "deck 2 how 2 over stock", "deck 2 how 3 over stock", True, True, True])
 
-    def test_the_gui_presses_engine_unless_its_only_deck_is_a_copy(self):
+    def test_the_gui_presses_engine_unless_every_deck_engine_counts_is_a_copy(self):
+        # Two copies and no real deck: Engine would list them, and a list opened with one remaining copy
+        # row was taken; 5bb6d3de pressed Engine there (it only held back for exactly one copy).
         fn = picker_function("scInstantDouble")
         out = node(f"""
             const RemoteDeckPickerContext = {{InstantDouble: 1}}
@@ -206,10 +217,11 @@ class InstantDoubleTest(unittest.TestCase):
                 const scIdResult = {{restart() {{ writes.push(["result in 1 s", scIdResultDeck]) }}}}
                 {fn}
                 scInstantDouble(2)
-                return {{writes: writes, to: logs[0].to, how: logs[0].how, candidates: logs[0].candidates}}
+                return {{writes: writes, to: logs[0].to, how: logs[0].how, candidates: logs[0].candidates, real: logs[0].real}}
             }}
             const copy = {{copy: true, counted: true}}, real = {{copy: false, counted: true}}, other = {{copy: false, counted: false}}
-            console.log(JSON.stringify([run([copy, other], {{}}), run([real], {{}}), run([copy, real], {{}}), run([], {{}}), run([copy], null)]))
+            console.log(JSON.stringify([run([copy, other], {{}}), run([real], {{}}), run([copy, real], {{}}), run([], {{}}), run([copy], null),
+                                        run([copy, copy], {{}}), run([real, copy, real], {{}})]))
         """)
         dp = "/Client/Librarian/DevicesController/RemoteDeckPicker"
         engine = [["/Engine/Deck2/InstantDouble/Sync", "state", True], ["/Engine/Deck2/InstantDouble/Sync", "state", False],
@@ -217,13 +229,20 @@ class InstantDoubleTest(unittest.TestCase):
         self.assertEqual(out[0], {"writes": [[dp + "TargetDeck", "unnormalized", 2], [dp + "Context", "unnormalized", 1],
                                              [dp + "SelectionIndex", "unnormalized", 0], ["show", "state", True],
                                              ["result in 1 s", 2]],
-                                  "to": "list-without-the-copy", "how": "browse", "candidates": 1})
-        self.assertEqual(out[1], {"writes": engine, "to": "engine", "how": "browse", "candidates": 1})  # Engine doubles at once
-        self.assertEqual(out[2], {"writes": engine, "to": "engine", "how": "browse", "candidates": 2})  # Engine lists, the copy hidden
-        self.assertEqual(out[3], {"writes": engine, "to": "engine", "how": "browse", "candidates": 0})  # Engine's empty list
+                                  "to": "list-without-copies", "how": "browse", "candidates": 1, "real": 0})
+        self.assertEqual(out[1], {"writes": engine, "to": "engine", "how": "browse", "candidates": 1, "real": 1})  # Engine doubles at once
+        self.assertEqual(out[2], {"writes": engine, "to": "engine", "how": "browse", "candidates": 2, "real": 1})  # Engine lists, the copy hidden
+        self.assertEqual(out[3], {"writes": engine, "to": "engine", "how": "browse", "candidates": 0, "real": 0})  # Engine's empty list
         self.assertEqual(out[4]["writes"], engine)  # no list items yet: stock
+        self.assertEqual(out[5]["to"], "list-without-copies")  # only copies: never Engine, which would list or take one
+        self.assertEqual((out[5]["candidates"], out[5]["real"]), (2, 0))
+        self.assertEqual(out[5]["writes"], out[0]["writes"])
+        self.assertEqual(out[6], {"writes": engine, "to": "engine", "how": "browse", "candidates": 3, "real": 2})  # Engine's list of the real ones
 
     def test_engine_counts_decks_by_its_own_rule(self):
+        # A copy is the item's slot rule (scCopy), whatever its file: deck 1 here is a copy of a track on this
+        # unit's own stick, with that file's path. Engine leaves out the other unit's blocked copies (its own
+        # InstantDoubleBlocked rule) and still counts this unit's. 5bb6d3de took the copy from the path.
         fn = picker_function("scIdDecks")
         out = node(f"""
             const L = (deck, o) => Object.assign({{targetDeck: 0, playerNumber: "2", deckIndex: deck, songTitle: "t", isAnalyzed: true,
@@ -234,13 +253,14 @@ class InstantDoubleTest(unittest.TestCase):
                 trackNetworkPath: "net://a/usb/t.mp3", isValid: true}}, o)
             const player = (n, ds) => ({{deckCount: n, getDeck: i => ds[i] ? {{itemData: ds[i]}} : null}})
             const scSelection = {{getPlayers: () => [
-                player(4, [L(1, {{trackNetworkPath: "{COPY_PATH}", isValid: false}}), L(2, {{}}), L(3, {{songTitle: "", isAnalyzed: false}}), L(4, {{}})]),
-                player(4, [R(1, {{}}), R(2, {{trackDevice: "net://a/sd"}}), R(3, {{trackNetworkPath: "net://a/v/enginex/shadow-v3/peer-1/t.mp3"}}), null])]}}
+                player(4, [L(1, {{trackNetworkPath: "{REAL_PATH}", scCopy: true, isValid: false}}), L(2, {{}}), L(3, {{songTitle: "", isAnalyzed: false}}), L(4, {{}})]),
+                player(4, [R(1, {{}}), R(2, {{trackDevice: "net://a/sd"}}), R(3, {{scCopy: true, scBlocked: true, isValid: false}}),
+                           R(4, {{trackNetworkPath: "{COPY_PATH}", scCopy: true, isValid: false}})])]}}
             {fn}
             console.log(JSON.stringify(scIdDecks(2).map(x => [x.player + x.layer, x.counted, x.copy, x.shown])))
         """)
         self.assertEqual(out, [["2A", True, True, False], ["2B", False, False, True], ["2D", True, False, True],
-                               ["1A", True, False, True], ["1B", False, False, True], ["1C", True, True, True]])
+                               ["1A", True, False, True], ["1B", False, False, True], ["1C", False, True, False], ["1D", True, True, False]])
 
     def test_logs_only_with_debug_telemetry(self):
         fn = picker_function("scIdLog")
@@ -266,22 +286,103 @@ class InstantDoubleTest(unittest.TestCase):
         self.assertEqual((posted[0]["act"], posted[0]["step"], len(posted[0]["decks"]), posted[0]["deck"]), ("instant-double", "press", 2, 2))
 
     def test_no_copy_is_a_row_in_the_instant_double_list(self):
-        local = re.search(r"property bool isValid: (.*?)\n}", patched(PICKER + "LocalData.qml"), re.S).group(1)
-        remote = re.search(r"property bool isValid: \{\n(.*?)\n    \}\n", patched(PICKER + "RemoteData.qml"), re.S).group(1).split("\n")
-        remote[-1] = "return " + remote[-1].strip()
+        # A copy is no row whatever its file: this unit's by its slot; the other unit's when that unit blocked
+        # it, or when it sits in a slot of ours holding our deck's file (before its block). Key Sync and
+        # every other layout keep stock rows. 5bb6d3de knew a copy only by a shadow-v3 path.
+        ld, rd = patched(PICKER + "LocalData.qml"), patched(PICKER + "RemoteData.qml")
+
+        def prop(text, name):
+            m = re.search(r"property (?:bool|string|QObjProperty) " + name + r": (.*?)(?=\n    (?:readonly |property |function |JsonRetriever)|\n\})", text, re.S)
+            self.assertIsNotNone(m, name)
+            return m.group(1)
+
+        remote_valid = re.search(r"property bool isValid: \{\n(.*?)\n    \}\n", rd, re.S).group(1).split("\n")
+        remote_valid[-1] = "return " + remote_valid[-1].strip()
+        scfile = re.search(r"\n    function scFile\(p\) \{\n.*?\n    \}\n", rd, re.S)
+        self.assertIsNotNone(scfile, "RemoteData.scFile")
         out = node(f"""
-            const local = (scNoCopies, trackNetworkPath) => {{ const isAnalyzed = true, deckIndex = 1, targetDeck = 2,
-                isOnOwnDrive = true, trackDevice = "", sourceDevice = "", isStreamingValid = false; return {local} }}
-            const remote = (scNoCopies, trackNetworkPath) => {{ const isAnalyzed = true, trackName = "", trackDevice = "d",
-                localSourceDevice = "d"; {chr(10).join(remote)} }}
+            String.prototype.arg = function (v) {{ return this.replace("%1", v) }}
+            const local = (role, deck, scNoCopies) => {{ const scRole = role, deckIndex = deck, isAnalyzed = true, targetDeck = 9,
+                isOnOwnDrive = true, trackDevice = "", sourceDevice = "", isStreamingValid = false
+                const scCopy = {prop(ld, "scCopy")}
+                return {prop(ld, "isValid")} }}
+            const remote = (role, deck, scNoCopies, blocked, path, ourLoaded, ourPath) => {{
+                const scRole = role, deckIndex = deck, scBlocked = blocked, trackNetworkPath = path, isAnalyzed = true,
+                    trackName = "", trackDevice = "d", localSourceDevice = "d"
+                const Planck = {{getProperty: p => p.endsWith("/SongLoaded") ? {{translator: {{state: ourLoaded}}}} : {{translator: {{string: ourPath}}}}}}
+                {scfile.group(0)}
+                const scOurSlot = {prop(rd, "scOurSlot")}
+                const pScOurLoaded = {prop(rd, "pScOurLoaded")}, pScOurPath = {prop(rd, "pScOurPath")}
+                const scMirror = {prop(rd, "scMirror")}
+                const scCopy = {prop(rd, "scCopy")}
+                {chr(10).join(remote_valid)} }}
+            console.log(JSON.stringify([
+                [local("13", 2, true), local("13", 1, true), local("13", 3, true), local("13", 4, true), local("13", 2, false), local("", 2, true)],
+                [remote("13", 1, true, false, "net://b/v/xray.wav", true, "net://b/v/xray.wav"),
+                 remote("13", 1, true, false, "net://b/v/yank.wav", true, "net://b/v/xray.wav"),
+                 remote("13", 2, true, true, "net://b/v/yank.wav", true, "net://b/v/yank.wav"),
+                 remote("13", 2, true, false, "net://b/v/yank.wav", true, "net://b/v/yank.wav"),
+                 remote("", 2, true, true, "net://b/v/yank.wav", true, ""),
+                 remote("13", 1, false, true, "net://b/v/xray.wav", true, "net://b/v/xray.wav"),
+                 remote("13", 3, true, false, "net://b/x/enginex/shadow-v3/peer-1/xray.wav", true, "net://a/STICKA/xray.wav"),
+                 remote("13", 3, true, false, "net://b/v/xray.wav", false, "net://b/v/xray.wav"),
+                 remote("13", 1, true, false, "net://b/v/Caf%C3%A9.wav", true, "net://a/v/Cafe\\u0301.wav")]]))
+        """)
+        # This unit (role 13): slots 2 and 4 are copies, no rows for Instant Double; Key Sync and no layout: stock.
+        self.assertEqual(out[0], [False, True, True, False, True, True])
+        # The other unit: its copy of our deck 1 (same file), a real deck in that slot with another track, a blocked
+        # deck, its real deck 2, stock without the layout, Key Sync, a shadow-v3 copy of our stick's file, our deck
+        # unloaded (its path stays), and a name in another Unicode form.
+        self.assertEqual(out[1], [False, True, False, True, True, True, False, True, False])
+        rdp = patched(PICKER + "RemoteDeckPicker.qml")
+        self.assertEqual(rdp.count('scNoCopies: selectionDialog.scRole !== "" && selectionDialog.context === RemoteDeckPickerContext.InstantDouble\n'), 2)
+        self.assertEqual(rdp.count("                    scRole: selectionDialog.scRole\n"), 2)
+        self.assertIn('path: "/Engine/Deck%1/Track/InstantDoubleBlocked".arg(deckIndex)', rd)
+
+    def test_the_list_holds_all_four_decks_of_the_unit(self):
+        # Engine counts all four decks of the unit. Stock lists VisibleDeckCount, 2 in the 4-deck layout: this
+        # unit's own Layer B (Deck 3 or 4) was no row, and a copy there was missing from the pack's count.
+        rdp = patched(PICKER + "RemoteDeckPicker.qml")
+        self.assertIn('                deckCount: selectionDialog.scRole !== "" ? 4 : visibleDeckCount\n', rdp)
+        self.assertIn("                deckCount: 4 // TODO", rdp)  # the other units' four decks, as stock
+        role = re.search(r"readonly property string scRole: (.*)\n", getattr(bp, "ID_PICKER", ""))
+        self.assertIsNotNone(role, "RemoteDeckPicker.scRole")
+        out = node(f"""
             const r = []
-            for (const f of [local, remote]) for (const no of [true, false]) for (const p of [{json.dumps(COPY_PATH)}, {json.dumps(REAL_PATH)}]) r.push(f(no, p))
+            for (const root of [{{scFourDeckRole: "13"}}, {{scFourDeckRole: ""}}, null]) r.push({role.group(1)})
             console.log(JSON.stringify(r))
         """)
-        # Instant Double: the copy is no row, a real deck is; other contexts (Key Sync) keep stock rows.
-        self.assertEqual(out, [False, True, True, True] * 2)
-        rdp = patched(PICKER + "RemoteDeckPicker.qml")
-        self.assertEqual(rdp.count("scNoCopies: selectionDialog.context === RemoteDeckPickerContext.InstantDouble\n"), 2)
+        self.assertEqual(out, ["13", "", ""])
+
+    def test_a_held_copy_is_blocked_for_the_other_units_instant_double(self):
+        # The other unit's Engine leaves a deck out of its Instant Double while that deck's stock
+        # /Engine/Deck<n>/Track/InstantDoubleBlocked is set (read over Link, twin id-1130); Engine clears it at
+        # every load, so the copy sets it again each time it is checked as held.
+        m = re.search(r"(?m)^\tfunction scShadowHolds\([^\n]*\) \{", bp.SERVICES_MAIN)
+        self.assertIsNotNone(m, "scShadowHolds")
+        fn = bp.SERVICES_MAIN[m.start():bp.SERVICES_MAIN.index("\n\t}", m.end()) + 3]
+        out = node(f"""
+            const props = {{}}
+            for (const d of [2, 4]) {{
+                props["/Engine/Deck" + d + "/Track/TrackLength"] = {{unnormalized: 4410000}}
+                props["/Engine/Deck" + d + "/Track/SongLoading"] = {{state: false}}
+                props["/Engine/Deck" + d + "/Track/InstantDoubleBlocked"] = {{state: false}}
+            }}
+            const scShadowEngineMask = (1 << 2) | (1 << 4), scShadowEmptyObject = {{}}
+            let why = ""
+            const root = {{scTr: p => props[p] || null, scShadowWrong: () => why, scShadowLoad: () => {{}}}}
+            {fn}
+            const flag = d => props["/Engine/Deck" + d + "/Track/InstantDoubleBlocked"].state
+            const r = [], at = {{loadUntil: 0}}
+            r.push(scShadowHolds(2, at, {{}}, 10000), flag(2))
+            props["/Engine/Deck2/Track/InstantDoubleBlocked"].state = false // Engine cleared it at a load
+            r.push(scShadowHolds(2, at, {{}}, 10500), flag(2)) // held: checked again only after a second
+            r.push(scShadowHolds(2, at, {{}}, 11100), flag(2))
+            why = "empty"
+            r.push(scShadowHolds(4, {{loadUntil: 0, retryAt: 1e12}}, {{}}, 12000), flag(4)) // not the source's track yet
+            console.log(JSON.stringify(r))
+        """)
+        self.assertEqual(out, [True, True, True, False, True, True, False, False])
 
     def test_every_pick_is_logged_before_engine_gets_it(self):
         deck = patched(PICKER + "RemoteDeckPickerDeck.qml")

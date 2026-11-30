@@ -1,0 +1,385 @@
+#!/usr/bin/env python3
+"""Instant Double when each unit plays from the other unit's stick over Engine Link (id-1130), as on two stock players.
+
+A (left, role 13) and B (right, role 24) each hold a stick (a vfat loop image Engine shares through -extraDriveDir).
+When A plays a track from B's stick, B's copy of A's deck is that very file on B's stick (stream-sync
+resolveNetPathFile), with the real deck's path and no shadow-v3 in it. Each case is checked and the run goes on;
+the exit code is 1 when any case failed. Run on a fresh work directory (it sets the twin up and takes it down):
+  SHADOW_TWIN_WORK=/var/tmp/<fresh> flock /var/lock/enginex-heavy.lock python3 -I tools/shadow-twin/check_instant_double_sticks.py
+On 5bb6d3de cases 1 to 5 fail: B doubles its own copy of A's deck 1 at once, paused (symptom 1); the lists offer the
+copies, preselected on B (symptom 3); a SYNC hold on A's playing deck 1 doubles it from its own copy on B and stops it;
+with A's Layer B (deck 3) unseen by the list, its single row is B's copy and is taken, paused (symptom 4a).
+"""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import twin  # noqa: E402
+import check_instant_double as cid  # noqa: E402
+import check_link_ondemand as clo  # noqa: E402
+
+VOLS = {"A": "STICKA", "B": "STICKB"}
+TRACKS = {"A": {"papa.wav": "track-b.wav", "quebec.wav": "track-a.wav"},
+          "B": {"xray.wav": "track-a.wav", "yank.wav": "track-b.wav"}}
+OWN = {"A": (1, 3), "B": (2, 4)}
+DP = "/Client/Librarian/DevicesController/"
+FAILS = []
+
+
+def check(cond, what, detail=None):
+    if cond:
+        print(f"PASS: {what}", flush=True)
+    else:
+        FAILS.append(what)
+        print(f"FAIL: {what}: {json.dumps(detail)[:900]}", flush=True)
+    return cond
+
+
+def deck(s, n):
+    return twin.evj(s, """(() => { const g = p => root.rtTr("/Engine/Deck%d" + p) || {};
+      const sr = g("/Track/SampleRate").value || 0;
+      return JSON.stringify({loaded: !!g("/Track/SongLoaded").state, an: !!g("/Track/SongAnalyzed").state,
+        net: String(g("/Track/TrackNetworkPath").string || ""), play: !!g("/PlayState").state, master: !!g("/DeckIsMaster").state,
+        blocked: !!g("/Track/InstantDoubleBlocked").state,
+        pos: sr > 0 ? Math.round((g("/Track/TrackPosition").unnormalized || 0) / sr * 100) / 100 : -1}) })()""" % n, name="deck")
+
+
+def picker(s):
+    """The Instant Double list's visible rows (this unit's or the Link unit's deck) and its state."""
+    return twin.evj(s, """(() => {
+      const rows = [], walk = (it, depth) => {
+        if (!it || depth > 60) return
+        if (it.itemData && it.globalIndex !== undefined && it.visible)
+          rows.push({local: it.itemData.targetDeck !== undefined, deck: it.itemData.deckIndex, current: !!it.isCurrent})
+        for (const c of it.children || []) walk(c, depth + 1)
+        if (it.contentItem && (it.children || []).indexOf(it.contentItem) < 0) walk(it.contentItem, depth + 1)
+      }
+      walk(root.parent || root, 0)
+      const t = p => Planck.getProperty(p).translator
+      return JSON.stringify({show: !!t("/GUI/ShowRemoteDeckPicker").state, target: t("%sRemoteDeckPickerTargetDeck").unnormalized, rows: rows})
+    })()""" % DP, name="picker")
+
+
+def choose(s, local, n):
+    return twin.ev(s, """(() => { let hit = null; const walk = (it, depth) => {
+        if (!it || depth > 60 || hit) return
+        if (it.itemData && it.globalIndex !== undefined && it.visible && (it.itemData.targetDeck !== undefined) === %s && it.itemData.deckIndex === %d) hit = it
+        for (const c of it.children || []) walk(c, depth + 1)
+        if (it.contentItem && (it.children || []).indexOf(it.contentItem) < 0) walk(it.contentItem, depth + 1)
+      }
+      walk(root.parent || root, 0)
+      if (!hit) return "no-row"
+      hit.triggerSelection(); return "chosen" })()""" % ("true" if local else "false", n), name="choose")
+
+
+def make_stick(s):
+    vol = VOLS[s]
+    img = twin.WORK / f"{vol}.img"
+    subprocess.run(["truncate", "-s", "256M", str(img)], check=True)
+    loop = subprocess.run(["losetup", "-f", "--show", str(img)], check=True, capture_output=True, text=True).stdout.strip()
+    (twin.WORK / f"{vol}.loop").write_text(loop)
+    subprocess.run(["mkfs.vfat", "-F", "32", "-n", vol, loop], check=True, capture_output=True)
+    stage = twin.WORK / s / "tmp/stage"
+    stage.mkdir(parents=True, exist_ok=True)
+    for name, src in TRACKS[s].items():
+        shutil.copy2(twin.WORK / "music" / src, stage / name)
+    minor = int(loop.replace("/dev/loop", ""))
+    subprocess.run(twin.ns_chroot_cmd(s, f"mkdir -p /media/{vol} && {{ [ -e {loop} ] || mknod {loop} b 7 {minor}; }} && "
+                                         f"mount -t vfat -o rw,utf8 {loop} /media/{vol} && cp /tmp/stage/*.wav /media/{vol}/ && sync && rm -rf /tmp/stage"),
+                   check=True)
+
+
+def holds(s, n, name, timeout=60):
+    return clo.wait_for(lambda: (d := deck(s, n))["loaded"] and d["an"] and d["net"].endswith("/" + name) and d,
+                        timeout=timeout, interval=0.4, label=f"{s} deck {n} holds {name}")
+
+
+def browser_off(s):
+    """A copy loads only while the browser is closed (scShadowLoad): close it after browsing."""
+    twin.ev(s, 'root.rtTr("/GUI/ShowBrowseView").state = false; "closed"', name="browse-off")
+    time.sleep(0.4)
+
+
+def select(s, vol, must):
+    clo.select_source(s, vol, 1, must)
+    browser_off(s)
+
+
+def load(s, name, n):
+    """Load the browsed source's row onto deck n the stock way (a playing deck refuses a load: stop it first)."""
+    twin.ev(s, f"root.rtTr('/Engine/Deck{n}/Play').state = false; 'stop'", name="stop")
+    b = clo.browse_rows(s)
+    hit = next((r for r in b["rows"] if name in json.dumps(r["vals"])), None)
+    assert hit is not None, f"{s}: row {name} not in {b}"
+    twin.ev(s, 'root.rtTr("/GUI/ShowBrowseView").state = true; "open"')
+    time.sleep(0.25)
+    twin.ev(s, f'root.rtTr("/Client/Librarian/{b["who"]}/CurrentIndex").unnormalized = {hit["i"]}; "idx"')
+    time.sleep(0.2)
+    twin.ev(s, f'root.rtPress("/Client/Librarian/LoadToDeck{n}"); "load"')
+    d = holds(s, n, name)
+    browser_off(s)
+    return d
+
+
+def play(s, n, at=0.05):
+    twin.ev(s, f"root.rtTr('/Engine/Deck{n}/Track/SetSongPosition').value = {at}; root.rtTr('/Engine/Deck{n}/Play').state = true; 'play'", name="play")
+
+
+def moving(s, n):
+    a = deck(s, n)["pos"]
+    time.sleep(1.0)
+    return deck(s, n)["pos"] > a
+
+
+def close(s):
+    twin.ev(s, "root.rtTr('/GUI/ShowRemoteDeckPicker').state = false; 'closed'", name="close")
+    time.sleep(0.4)
+
+
+def blocked_copy(s, n, name):
+    """The copy in slot n holds name and is blocked for the other unit's Instant Double (stock flag)."""
+    try:
+        return clo.wait_for(lambda: (d := deck(s, n))["loaded"] and d["net"].endswith("/" + name) and d["blocked"] and d,
+                            timeout=20, interval=0.5, label=f"{s} copy {n} blocked")
+    except AssertionError:
+        return False
+
+
+def press(s, n):
+    at = cid.mark(s)
+    cid.press(s, n)
+    time.sleep(1.4)
+    p = picker(s)
+    time.sleep(1.2)
+    return p, cid.logs(s, at)
+
+
+def steps(lines):
+    return {l["step"]: l for l in lines if not l["step"].endswith("-deck")}
+
+
+def no_copy_master(label):
+    m = {s: [deck(s, n)["master"] for n in (1, 2, 3, 4) if n not in OWN[s]] for s in twin.SIDES}
+    check(not any(m["A"] + m["B"]), f"{label}: no copy holds MASTER", m)
+
+
+def own_unblocked(label):
+    b = {s: [deck(s, n)["blocked"] for n in OWN[s]] for s in twin.SIDES}
+    check(not any(b["A"] + b["B"]), f"{label}: no real deck is blocked for Instant Double", b)
+
+
+def setup():
+    src_dir, ver = twin.prepare_build_source(ref=None, fetch=False, local=True)
+    print("VERSION", json.dumps({k: ver.get(k) for k in ("commit", "line")}), flush=True)
+    twin.ensure_base_artifacts(src_dir, ver, build_suite=True, build_packs=True, build_hook=True)
+    twin.setup_network(delay_ms=2.0, jitter_ms=1.1)
+    for s in twin.SIDES:
+        twin.write_instance_configs(s, "auto", src_dir, ver)
+        twin.start_namespace_holder(s, src_dir)
+    for s in twin.SIDES:
+        make_stick(s)
+    for s in twin.SIDES:
+        clo.start_side_custom(s, src_dir, extra_args=f"-extraDriveDir=/media/{VOLS[s]}")
+    twin.both(clo.wait_ui_pack_ready)
+    time.sleep(3)
+    for s in twin.SIDES:  # each unit adds its own stick's tracks to the stick's library
+        n = OWN[s][0]
+        for name in TRACKS[s]:
+            twin.ev(s, f"root.rtTr('/Client/Librarian/AddToDatabaseAndLoadToDeck{n}').url = {json.dumps('file:///media/' + VOLS[s] + '/' + name)}; 'add'")
+            holds(s, n, name)
+        cid.unload(s, [n])
+    time.sleep(3)
+
+
+def down():
+    for s in twin.SIDES:
+        subprocess.run(twin.ns_chroot_cmd(s, f"umount -l /media/{VOLS[s]} 2>/dev/null; true"), check=False)
+    loops = [(twin.WORK / f"{v}.loop").read_text().strip() for v in VOLS.values() if (twin.WORK / f"{v}.loop").is_file()]
+    twin.cmd_down(argparse.Namespace(clean=True, purge=True), quiet=True)
+    for loop in loops:
+        subprocess.run(["losetup", "-d", loop], check=False)
+
+
+def case0():
+    # A deck 1 plays xray from B's stick; B's copy of it (slot 1) is that file on B's stick.
+    select("A", VOLS["B"], "xray")
+    load("A", "xray.wav", 1)
+    play("A", 1)
+    b1 = holds("B", 1, "xray.wav")
+    check(b1["net"] == deck("A", 1)["net"] and "/shadow-v3/" not in b1["net"], "B's copy of A deck 1 is the file on B's own stick", b1)
+    check(bool(blocked_copy("B", 1, "xray.wav")), "B's copy of A deck 1 is blocked for A's Instant Double", deck("B", 1))
+    own_unblocked("start")
+
+
+def case1():
+    # Symptom 1: B browses A's stick, SYNC hold on empty B deck 2. Its only candidate is its own copy.
+    cid.unload("B", [2, 4])
+    select("B", VOLS["A"], "papa")
+    play("A", 1)
+    time.sleep(1.5)
+    p, lines = press("B", 2)
+    d2, st = deck("B", 2), steps(lines)
+    print("case 1:", json.dumps({"B2": d2, "list": p, "log": lines})[:1500], flush=True)
+    check(not d2["loaded"], "1: B never doubles its copy (deck 2 stays empty)", d2)
+    check(p["show"] and p["target"] == 2 and not p["rows"], "1: B's list opens for deck 2 with no row, as stock with no deck to double", p)
+    check(st.get("press", {}).get("to") == "list-without-copies" and st["press"].get("real") == "0", "1: the log says every candidate was a copy", lines)
+    check(moving("A", 1), "1: A deck 1 plays on", deck("A", 1))
+
+
+def case2():
+    # Symptom 3 on B: B browses its own stick, SYNC hold on B deck 4. A's real deck 1 is the one real deck:
+    # it is taken at once, playing at its live position; B's copy is no row.
+    cid.unload("B", [2, 4])
+    select("B", VOLS["B"], "xray")
+    play("A", 1)
+    time.sleep(1.5)
+    p, lines = press("B", 4)
+    d4, a1, st = deck("B", 4), deck("A", 1), steps(lines)
+    print("case 2:", json.dumps({"B4": d4, "A1": a1, "list": p, "log": lines})[:1500], flush=True)
+    check(d4["loaded"] and d4["play"] and abs(d4["pos"] - a1["pos"]) < 1.0 and not p["show"], "2: B deck 4 plays at A deck 1's live position", [d4, a1])
+    check(st.get("list", {}).get("take") is True and st.get("chosen", {}).get("from", "").startswith("link-")
+          and [l for l in lines if l["step"] == "list-deck" and l["copy"] and l["shown"]] == [], "2: the copy is no row; the Link row is taken", lines)
+
+
+def case3():
+    # Symptom 3 on A: SYNC hold on empty A deck 3. B's copy of A deck 1 is blocked, so Engine doubles deck 1 at once.
+    cid.unload("B", [2, 4])
+    cid.unload("A", [3])
+    play("A", 1)
+    time.sleep(2.5)
+    p, lines = press("A", 3)
+    d3, a1, st = deck("A", 3), deck("A", 1), steps(lines)
+    print("case 3:", json.dumps({"A3": d3, "A1": a1, "list": p, "log": lines})[:1500], flush=True)
+    check(d3["loaded"] and d3["play"] and abs(d3["pos"] - a1["pos"]) < 1.0 and not p["show"], "3: A deck 3 doubles A deck 1 at once, playing", [d3, a1])
+    check(st.get("press", {}).get("candidates") == "1" and not any(l["step"] == "press-deck" and l["copy"] for l in lines),
+          "3: Engine's one candidate is A deck 1, no copy", lines)
+
+
+def case4():
+    # The playing deck itself: SYNC hold on A deck 1. Its only other holder is its own copy on B: nothing is doubled.
+    cid.unload("B", [2, 4])
+    cid.unload("A", [3])
+    play("A", 1)
+    time.sleep(2.5)
+    before = deck("A", 1)
+    p, lines = press("A", 1)
+    after = deck("A", 1)
+    print("case 4:", json.dumps({"before": before, "after": after, "list": p, "log": lines})[:1500], flush=True)
+    check(after["play"] and after["pos"] > before["pos"] and moving("A", 1), "4: A deck 1 plays on, never doubled from its own copy", [before, after])
+    check(not p["rows"], "4: no row: the only other holder is the deck's own copy", p)
+
+
+def case5():
+    # Symptom 4(a): A's Layer B (deck 3) holds the track, deck 1 is empty. The list sees all four decks and
+    # B's copy of deck 3 is blocked: Engine doubles deck 3 at once onto deck 1.
+    cid.unload("B", [2, 4])
+    cid.unload("A", [1, 3])
+    time.sleep(2)
+    load("A", "yank.wav", 3)
+    play("A", 3)
+    holds("B", 3, "yank.wav")
+    check(bool(blocked_copy("B", 3, "yank.wav")), "5: B's copy of A deck 3 is blocked", deck("B", 3))
+    time.sleep(1)
+    p, lines = press("A", 1)
+    a1, a3 = deck("A", 1), deck("A", 3)
+    print("case 5:", json.dumps({"A1": a1, "A3": a3, "list": p, "log": lines})[:1500], flush=True)
+    check(a1["loaded"] and a1["play"] and abs(a1["pos"] - a3["pos"]) < 1.0, "5: A deck 1 doubles A's Layer B (deck 3), playing", [a1, a3])
+    check(not any(l["step"] == "press-deck" and l["copy"] for l in lines) and steps(lines).get("press", {}).get("candidates") == "1",
+          "5: deck 3 is counted, the copy of it is not", lines)
+
+
+def case6():
+    # Several real decks: B deck 2 plays xray from its own stick, A deck 3 plays yank. Engine lists the two real
+    # decks (no copy row); the pick of B's deck 2 plays at its position. Then the neighbours.
+    cid.unload("A", [1])
+    if not deck("A", 3)["net"].endswith("/yank.wav"):
+        load("A", "yank.wav", 3)
+    select("B", VOLS["B"], "xray")
+    load("B", "xray.wav", 2)
+    play("B", 2)
+    holds("A", 2, "xray.wav")
+    play("A", 3)
+    time.sleep(2)
+    p, lines = press("A", 1)
+    rows = sorted((r["local"], r["deck"]) for r in p["rows"])
+    print("case 6:", json.dumps({"list": p, "log": lines})[:1500], flush=True)
+    check(p["show"] and rows == [(False, 2), (True, 3)], "6: two real decks, Engine's list shows both and no copy", p)
+    chosen = choose("A", False, 2)
+    time.sleep(2.5)
+    a1, b2 = deck("A", 1), deck("B", 2)
+    check(chosen == "chosen" and a1["loaded"] and a1["play"] and abs(a1["pos"] - b2["pos"]) < 1.0, "6: the pick of B deck 2 plays at its position", [a1, b2])
+    no_copy_master("6")
+    own_unblocked("6")
+    # The manual MASTER handoff between two real decks (one per unit), and the copies follow.
+    twin.ev("B", "root.rtPress('/Engine/Deck2/RequestMaster'); 'm'")
+    time.sleep(2)
+    m1 = [deck("A", 1)["master"], deck("A", 3)["master"], deck("B", 2)["master"]]
+    twin.ev("A", "root.rtPress('/Engine/Deck3/RequestMaster'); 'm'")
+    time.sleep(2)
+    m2 = [deck("A", 1)["master"], deck("A", 3)["master"], deck("B", 2)["master"]]
+    check(m1 == [False, False, True] and m2 == [False, True, False], "MASTER moves between the two units' real decks on request", [m1, m2])
+    no_copy_master("MASTER handoff")
+    follow = [deck("B", 1)["net"].endswith("/xray.wav"), deck("B", 3)["net"].endswith("/yank.wav"), deck("A", 2)["net"].endswith("/xray.wav")]
+    check(all(follow), "the copies follow their source decks", follow)
+
+
+def case7():
+    # Symptom 2 stays stock: no source selected on A. With no copy counted, Engine opens its own empty list.
+    cid.unload("B", [2, 4])
+    cid.unload("A", [1])
+    time.sleep(4)
+    twin.ev("A", "const bsc = Planck.librarianController.browserSourceControllerPtr(); bsc.select(bsc.connectedSourceModel().index(-1, 0)); 'x'")
+    time.sleep(1.5)
+    p, lines = press("A", 1)
+    st = steps(lines)
+    print("case 7:", json.dumps({"list": p, "log": lines})[:1200], flush=True)
+    check(p["show"] and not p["rows"] and not deck("A", 1)["loaded"] and st.get("press", {}).get("to") == "engine"
+          and st["press"].get("candidates") == "0", "7: no source selected: Engine's own empty list, nothing loads", [p, lines])
+    check(moving("A", 3), "7: A deck 3 plays on", deck("A", 3))
+
+
+def cases():
+    for name, fn in (("0", case0), ("1", case1), ("2", case2), ("3", case3), ("4", case4), ("5", case5), ("6", case6), ("7", case7)):
+        try:
+            fn()
+        except Exception as e:  # recorded, and the next case starts from its own state
+            check(False, f"{name}: ran to the end", repr(e)[:400])
+        for s in twin.SIDES:
+            try:
+                close(s)
+                browser_off(s)
+            except Exception:
+                pass
+    long = [l for s in twin.SIDES for l in re.findall(r"EngineX instant-double [^\[]*", (twin.WORK / s / "logs/engine.log").read_text(errors="replace"))
+            if len(l.rstrip()) > 110]
+    check(not long, "every Instant Double log line is at most 110 characters", long[:3])
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--keep", action="store_true", help="leave the twin up")
+    args = ap.parse_args()
+    if not os.environ.get("SHADOW_TWIN_WORK"):
+        raise SystemExit("set SHADOW_TWIN_WORK to a fresh work directory")
+    try:
+        setup()
+        cases()
+    finally:
+        if not args.keep:
+            down()
+    if FAILS:
+        print(f"INSTANT DOUBLE STICKS TWIN FAIL ({len(FAILS)}): " + "; ".join(FAILS), flush=True)
+        sys.exit(1)
+    print("INSTANT DOUBLE STICKS TWIN PASS", flush=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -209,7 +209,7 @@ def main():
     print("A deck 1 rows:", json.dumps(p), "log:", json.dumps(lines), flush=True)
     check(after["play"] and after["pos"] > before["pos"] and COPY not in after["net"], "A: a double never stops or replaces a playing deck", [before, after])
     check(p["show"] and not p["rows"], "A: no copy is offered, the list is empty as on stock with no deck to double", p)
-    check([l.get("to") for l in lines if l["step"] == "press"] == ["list-without-the-copy"] and ids("press", lambda l: l["copy"]) == ["here-1B"],
+    check([l.get("to") for l in lines if l["step"] == "press"] == ["list-without-copies"] and ids("press", lambda l: l["copy"]) == ["here-1B"],
           "A: the log says Engine's only deck was a copy", lines)
     close("A")
 
