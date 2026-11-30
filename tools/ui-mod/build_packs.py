@@ -3954,6 +3954,7 @@ SERVICES_MAIN = """
 	property bool scDualColumn: false
 	property bool scTracklistWaveform: true
 	property bool scCueCountdown: true
+	property bool scDriveProtect: true
 	property int scBpmDecimals: 2
 	property int scSyncGuardPct: 0
 	property bool scSwapLoopOrder: false
@@ -5272,6 +5273,7 @@ SERVICES_MAIN = """
 			else if (key === "tracklistWaveform") scTracklistWaveform = on
 			else if (key === "omniSource") scOmniSource = on
 			else if (key === "cueCountdown") scCueCountdown = on
+			else if (key === "driveProtect") scDriveProtect = on
 			else if (key === "uiScale") scUIScale = parseInt(val) || 100
 			else if (key === "sdHighSpeed") scSdHighSpeed = on
 			else if (key === "ledBrightness") scLedBrightness = parseInt(val) || 100
@@ -5795,6 +5797,8 @@ SERVICES_MAIN = """
 		else if (v) {
 			if (v.cueCountdown !== undefined) scCueCountdown = !!v.cueCountdown
 			else if (v.cue_countdown !== undefined) scCueCountdown = v.cue_countdown !== "0" && v.cue_countdown !== 0 && v.cue_countdown !== false
+			if (v.driveProtect !== undefined) scDriveProtect = !!v.driveProtect
+			else if (v.drive_protect !== undefined) scDriveProtect = v.drive_protect !== "0" && v.drive_protect !== 0 && v.drive_protect !== false
 			if (v.bpmDecimals !== undefined) scBpmDecimals = parseInt(v.bpmDecimals) === 1 ? 1 : 2
 			else if (v.bpm_decimals !== undefined) scBpmDecimals = parseInt(v.bpm_decimals) === 1 ? 1 : 2
 			if (v.browserDualColumn !== undefined) scDualColumn = !!v.browserDualColumn
@@ -5897,6 +5901,7 @@ SERVICES_MAIN = """
 	function scParseSettingsConf(text) {
 		let fxMode = "beats", fxMs = 500
 		scCueCountdown = true // default on: only an explicit cue_countdown=0 turns it off
+		root.scDriveProtect = true // default on: only an explicit drive_protect=0 turns it off
 		scBpmDecimals = 2
 		scTracklistWaveform = true
 		root.scRbLibraryView = "folders"
@@ -5916,6 +5921,7 @@ SERVICES_MAIN = """
 			else if (key === "tracklist_waveform") root.scTracklistWaveform = val !== "0" && val !== "false"
 			else if (key === "rb_library_view") root.scRbLibraryView = (val === "folders" || val === "merged" || val === "device" || val === "onelibrary") ? val : "folders"
 			else if (key === "cue_countdown") root.scCueCountdown = val !== "0"
+			else if (key === "drive_protect") root.scDriveProtect = val !== "0" && val !== "false"
 			else if (key === "bpm_decimals") root.scBpmDecimals = val === "1" ? 1 : 2
 			else if (key === "sync_guard_pct") root.scSyncGuardPct = parseInt(val) || 0
 			else if (key === "swap_loop_order") root.scSwapLoopOrder = val === "1"
@@ -7805,6 +7811,8 @@ BEAT_JUMP_ENTRIES = (switch_entry("Beat Jump Pad Bank", "scBeatJumpPads", "beatJ
     + switch_entry("Pitch Bend → Beat Jump", "scPitchBendBeatJump", "pitchBendBeatJump", "\t\t\tvisible: root.scIsMixstream\n")
     + mixstream_fx_entries()
     + switch_entry("Swap Loop / Beat Jump", "scSwapLoopOrder", "swapLoopOrder", "\t\t\tvisible: root.scHasAutoLoopKnob\n"))
+
+DRIVE_PROTECT_ENTRY = switch_entry("Drive Removal Protection", "scDriveProtect", "driveProtect", '\t\t\tvisible: !root.scOff("drive-protect")\n')
 
 SAFETY_ENTRIES = """
 		EntryBase.ListEntry {
@@ -9861,8 +9869,11 @@ def edits(dev: bool):
             scSaveLighting(false)
         }''')],
         # The flag is still cleared, which is what pressing "Ok" would do.
+        # Off (drive_protect=0) or feature disabled: show stock improper-eject prompt.
         ROOT + "Items/MessageBoxes/ImproperDeviceEjectMessageBox.qml": [(
-            "      let messageObject = {", "      Planck.librarianController.deviceEjectedImproperly = false\n      return\n      let messageObject = {")],
+            "      let messageObject = {",
+            '      if (typeof root === "undefined" || root.scDriveProtect === undefined || (root.scDriveProtect && !root.scOff("drive-protect"))) {\n        Planck.librarianController.deviceEjectedImproperly = false\n        return\n      }\n      let messageObject = {'
+        )],
         # The hook already admits every filesystem type (0x1897dcc / 0x1a28e04), yet an
         # exFAT card still got "reformat the drive to exFAT or FAT32" (#48), likely for
         # a partition with no filesystem (EFI, hidden) next to the one that mounted.
@@ -9999,6 +10010,7 @@ def edits(dev: bool):
         ],
         **{prefs + ("" if v53() else "TabContents/") + f"{name}TabContent.qml": [
             (f'import "{"" if v53() else "../"}Entries"\n', f'import QtQuick.Layouts 1.12\nimport "{"" if v53() else "../"}Entries"\nimport "{"" if v53() else "../"}Entries/Base" as EntryBase\nimport Planck 1.0\n'),
+            *([("LockPlayingDeck {},", "LockPlayingDeck {}," + DRIVE_PROTECT_ENTRY)] if name == "Safety" else []),
             (f"{last} {{}}", f"{last} {{}}," + entries.rstrip().rstrip(",")),
         ] for name, last, entries in ([
             ("Display", "TrackOverviewStyle", DISPLAY_ENTRIES),

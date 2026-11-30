@@ -103,6 +103,7 @@ alive on 4-core decks are never switched off.
 | `rb-bridge` | service, after a reboot: `rb-bridge --prolink` does not start (no Pro DJ Link announcements, player status or players' media; the `Pro DJ Link Library` row hides). Mount-time rekordbox conversion is `mount-hook`'s. The Engine hook ignores the name |
 | `deemixd` | service, after a reboot: the Deezer download queue does not start (console Deezer jobs and Deezer tracks through the gateway) |
 | `internal-heal` | at the next Engine start: `engine-ui-guard` no longer rebuilds the internal library's `m.db` without reserved page bytes. Engine 5.3.0 cannot attach other libraries to an `m.db` that reserves them (a `.recover`ed copy). The Engine hook ignores the name |
+| `drive-protect` | hardens local `/media/` track caching (`150 MiB` cap, `min(256 MiB, total/4)` headroom reserve, no per-`2 MiB` `fdatasync` on `/data/inMusicTempFiles/`) and keeps fully cached tracks playing after `"Eject anyway"`; off: factory firmware behavior |
 
 Needs: `gateway` needs `sso`. Switching a feature off in the
 console switches off what needs it as well (the file names both, so the hook and the boot

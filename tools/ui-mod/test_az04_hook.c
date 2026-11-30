@@ -741,6 +741,67 @@ static void test_shadow_follow_sites(const char *filename) {
     puts("AZ04 paused shadow follow: currentPosition in both vtables, PlanckGUI's metaObject slot, the deck vector: PASS");
 }
 
+static void test_drive_protect_az04(const char *filename) {
+    size_t len, page = (size_t)sysconf(_SC_PAGESIZE);
+    uchar *image = map_image(filename, &len);
+    uintptr_t base = (uintptr_t)image;
+    select_build(&engine_builds[0]);
+    assert(build->eject_deck_cb == 0x7ba850u);
+    assert(build->cached_file_map_mutex == 0x2ee6ea8u);
+    assert(build->cached_file_map_header == 0x2ee6ee0u);
+
+    uchar entry[16];
+    memcpy(entry, image + build->eject_deck_cb, sizeof entry);
+
+    // 1. Corrupt 1 byte in prologue -> install_drive_protect_hook must refuse and leave entry untouched.
+    image[build->eject_deck_cb] ^= 1u;
+    dp_eject_cb_orig = NULL;
+    dp_map_mutex = NULL;
+    dp_map_header = NULL;
+    dp_rb_increment = NULL;
+    install_drive_protect_hook(base, page);
+    assert(!dp_eject_cb_orig && !memcmp(image + build->eject_deck_cb + 1, entry + 1, 15));
+    image[build->eject_deck_cb] ^= 1u;
+
+    // 2. Kill-switch drive-protect off -> leaves site completely untouched.
+    char off_path[] = "/tmp/az04-dp-off-XXXXXX";
+    int ofd = mkstemp(off_path);
+    assert(ofd >= 0);
+    assert(write(ofd, "drive-protect\n", 14) == 14);
+    close(ofd);
+    const char *saved_hf = hf_path;
+    hf_path = off_path;
+    hf_reload();
+    install_drive_protect_hook(base, page);
+    assert(!dp_eject_cb_orig && !memcmp(image + build->eject_deck_cb, entry, sizeof entry));
+    hf_path = saved_hf;
+    hf_reload();
+    unlink(off_path);
+
+    // 3. Enabled -> redirects eject callback and builds relocated GOT+branch trampoline.
+    install_drive_protect_hook(base, page);
+    const uint32_t *at = (const uint32_t *)(image + build->eject_deck_cb);
+    const uint32_t *tramp = (const uint32_t *)dp_eject_cb_orig;
+    const uint32_t *old = (const uint32_t *)entry;
+    assert(dp_eject_cb_orig != NULL);
+    assert(dp_map_mutex == (pthread_mutex_t *)(base + build->cached_file_map_mutex));
+    assert(dp_map_header == (void *)(base + build->cached_file_map_header));
+    assert(dp_rb_increment != NULL);
+    assert(at[0] == 0x58000050u && at[1] == 0xd61f0200u &&
+           quad(&at[2]) == (uint64_t)(uintptr_t)hook_eject_check_track_on_deck);
+    assert(tramp[0] == old[0] && tramp[1] == old[1] &&
+           tramp[2] == 0x58000083u && tramp[3] == 0xf9400063u &&
+           tramp[4] == 0x58000090u && tramp[5] == 0xd61f0200u);
+    assert(quad(&tramp[6]) == base + 0x2db8860u && quad(&tramp[8]) == base + 0x7ba860u);
+
+    dp_eject_cb_orig = NULL;
+    dp_map_mutex = NULL;
+    dp_map_header = NULL;
+    dp_rb_increment = NULL;
+    munmap(image, len);
+    puts("AZ04 Drive Removal Protection eject hook: redirect + relocated GOT trampoline, changed prologue & switch-off refused: PASS");
+}
+
 int main(int argc, char **argv) {
     assert(sizeof engine_builds / sizeof *engine_builds == 1);
     test_thread_policy();
@@ -750,7 +811,7 @@ int main(int argc, char **argv) {
     test_led_replay_on_engine_thread();
     test_stems_processor_fallback();
     test_dsp_event_guards();
-    for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); }
+    for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); }
     const char *oa = getenv("AZ04_OFFLINE_ANALYZER");
     if (oa) test_offline_analyzer(oa);
     return 0;

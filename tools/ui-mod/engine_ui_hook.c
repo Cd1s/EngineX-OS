@@ -31,6 +31,7 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/syscall.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -53,6 +54,7 @@
 #include "reverb_time.h"
 #include "flac_guard.h"
 #include "hook_features.h"
+#include "drive_protect.h"
 #include "stream_overview.h"
 #include "rekordbox_browse.h"
 #ifndef SC_TAP_PATH
@@ -739,6 +741,21 @@ static void xrun_publish_once(void) {
     alsa_xrun_pub_rate = rate;
 }
 
+static int drive_protect_enabled = 1; // default ON unless drive_protect=0 in settings.conf
+
+static void dp_read_initial_setting(void) {
+    int on = 1;
+    FILE *f = fopen(four_deck_settings, "r");
+    if (f) {
+        char line[128];
+        while (fgets(line, sizeof line, f)) {
+            if (!strncmp(line, "drive_protect=", 14)) on = (line[14] != '0');
+        }
+        fclose(f);
+    }
+    __atomic_store_n(&drive_protect_enabled, hf_on(HF_DRIVE_PROTECT) ? on : 0, __ATOMIC_RELEASE);
+}
+
 static void lim_poll_once(void) {
     fx_selector_poll();
     cfx_poll();
@@ -755,7 +772,7 @@ static void lim_poll_once(void) {
         return;
     had_settings = have_settings;
     if (have_settings) previous = st;
-    int on = 0, gain = 0, hifi = 0, echo = 0, led = 100, btout = 0;
+    int on = 0, gain = 0, hifi = 0, echo = 0, led = 100, btout = 0, dprot = 1;
     A32_ONLY int style = 0;
     struct sc_ms_config timing = {500, 0};
     FILE *f = fopen(four_deck_settings, "r");
@@ -768,6 +785,7 @@ static void lim_poll_once(void) {
             else if (!strncmp(line, "auto_gain=1", 11)) gain = 1;
             else if (!strncmp(line, "hifi_output=1", 13)) hifi = 1;
             else if (!strncmp(line, "upfader_echo=1", 14)) echo = 1;
+            else if (!strncmp(line, "drive_protect=", 14)) dprot = (line[14] != '0');
             else if (!strncmp(line, "bt_out=", 7)) {
                 int n = atoi(line + 7);
                 btout = n > 0 ? n : 0;
@@ -795,6 +813,7 @@ static void lim_poll_once(void) {
     __atomic_store_n(&lim_enabled, on, __ATOMIC_RELAXED);
     __atomic_store_n(&gain_enabled, gain, __ATOMIC_RELAXED);
     __atomic_store_n(&hifi_enabled, (player_bypass && hf_on(HF_HIFI_OUTPUT)) ? hifi : 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&drive_protect_enabled, hf_on(HF_DRIVE_PROTECT) ? dprot : 0, __ATOMIC_RELEASE);
     __atomic_store_n(&bt_out_pair, btout, __ATOMIC_RELAXED);
     __atomic_store_n(&echo_enabled, player_bypass ? 0 : echo, __ATOMIC_RELAXED);
     __atomic_store_n(&pfx_time_ms, timing.enabled ? timing.ms : 0, __ATOMIC_RELEASE);
@@ -861,7 +880,7 @@ static void *shadow_regrid_listener(void *arg);
 // while audio xrun publishing needs the poller whenever DSP guards are enabled.
 static void start_feature_workers(int dsp_ready) {
     if (dsp_ready) lim_start_poll();
-    else if (hf_on(HF_UI_PACKS) || hf_on(HF_DSP_GUARDS)) start_thread(lim_poll);
+    else if (hf_on(HF_UI_PACKS) || hf_on(HF_DSP_GUARDS) || hf_on(HF_DRIVE_PROTECT)) start_thread(lim_poll);
 #if !defined(__aarch64__) && !defined(ENGINE_UI_HOOK_TEST)
     if ((shadow_regrid_enabled || stream_ov_replay_enabled) && shadow_regrid_sock_fd >= 0) start_thread(shadow_regrid_listener);
 #endif
@@ -969,6 +988,8 @@ struct engine_build {
     uchar wf_start_prefix[8];
     uint32_t wf_pop_slot, wf_pop_fn;
     uchar wf_pop_prefix[8];
+    // Drive Removal Protection ("Eject anyway" per-deck check + global cachedFileMap).
+    uint32_t eject_deck_cb, cached_file_map_mutex, cached_file_map_header;
 };
 static const struct engine_build *build;
 
@@ -3003,7 +3024,8 @@ static const struct engine_build engine_builds[] = {
      .wf_start_slot = 0x2d7e0d0, .wf_start_fn = 0xf369a4,
      .wf_start_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xff, 0xc3, 0x04, 0xd1},
      .wf_pop_slot = 0x2c98b80, .wf_pop_fn = 0xb52410,
-     .wf_pop_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xb7, 0xa9}},
+     .wf_pop_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xb7, 0xa9},
+     .eject_deck_cb = 0x7ba850, .cached_file_map_mutex = 0x2ee6ea8, .cached_file_map_header = 0x2ee6ee0},
 };
 #else
 static const struct engine_edit edits_504[] = {
@@ -3180,7 +3202,8 @@ static const struct engine_build engine_builds[] = {
      .wf_start_slot = 0x2979140, .wf_start_fn = 0xd7ff04,
      .wf_start_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0x20, 0xe0, 0x8d, 0xe5},
      .wf_pop_slot = 0x290cc1c, .wf_pop_fn = 0x9fc9f4,
-     .wf_pop_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf0, 0x81, 0xcd, 0xe1}},
+     .wf_pop_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf0, 0x81, 0xcd, 0xe1},
+     .eject_deck_cb = 0, .cached_file_map_mutex = 0, .cached_file_map_header = 0},
     {"5.3.0", "\xbe\x53\x7e\x90\x81\x21\xe7\x61\x64\xdd\xbb\xf9\x73\x0d\x47\x2b\xa0\xb8\xf9\xd4",
      {0xe6a090, 0xe6a0bc, 0xe6a16c, 0xe6a198, 0xe6a1c4, 0xe6a0e8, 0xe6a140, 0x170e714, 0x1710c00,
       0x1710a74, 0x170f110, 0xdde87c, 0xd265cc, 0xd265f8, 0xd26624, 0xf1afa4, 0x16b38e0, 0xf1dd20, 0xf1ede4, 0xf1ab24, 0xc77934},
@@ -3204,7 +3227,8 @@ static const struct engine_build engine_builds[] = {
      .wf_start_slot = 0x2b7d450, .wf_start_fn = 0xe641b0,
      .wf_start_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1},
      .wf_pop_slot = 0x2b0c0b8, .wf_pop_fn = 0xa43c9c,
-     .wf_pop_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf0, 0x81, 0xcd, 0xe1}},
+     .wf_pop_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf0, 0x81, 0xcd, 0xe1},
+     .eject_deck_cb = 0x635c04, .cached_file_map_mutex = 0x2c97b00, .cached_file_map_header = 0x2c97b1c},
     // feature_object 0x2d0eb78 is StemsPreRenderedPlayback (stored into 0x2d180c8 at 0x360d68, read by PlanckScriptRoot::hasStemsPreRenderedPlayback at 0x9d7808).
     {"5.3.0-sclive4", "\xb9\x46\xc3\xb8\xd9\x9d\x32\x99\x8c\x81\x97\xd5\xdc\x90\x5a\x6b\xdd\xaa\x5d\x2f",
      {0xe774fc, 0xe77528, 0xe775d8, 0xe77604, 0xe77630, 0xe77554, 0xe775ac, 0x17597bc, 0x179b090,
@@ -3229,7 +3253,8 @@ static const struct engine_build engine_builds[] = {
      .wf_start_slot = 0x2bfd1b0, .wf_start_fn = 0xe71700,
      .wf_start_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1},
      .wf_pop_slot = 0x2b8b420, .wf_pop_fn = 0xa71384,
-     .wf_pop_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf0, 0x81, 0xcd, 0xe1}},
+     .wf_pop_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf0, 0x81, 0xcd, 0xe1},
+     .eject_deck_cb = 0x648c24, .cached_file_map_mutex = 0x2d18070, .cached_file_map_header = 0x2d1808c},
 };
 #endif
 
@@ -3274,7 +3299,11 @@ static int edit_state(uintptr_t base, const struct engine_edit *e) {
 
 static void install_sqlite_hooks(uintptr_t base, size_t page);
 static void install_uuid_overview_hook(uintptr_t base, size_t page);
+static void install_drive_protect_hook(uintptr_t base, size_t page);
 static void install_bt_send(uintptr_t base, size_t page);
+#ifndef ENGINE_UI_HOOK_TEST
+static void *dp_fdatasync_cache, *dp_fsync_cache, *dp_close_cache;
+#endif
 #if !defined(__aarch64__)
 static void install_rekordbox_rows(uintptr_t base, size_t page);
 static void install_rekordbox_analysis(uintptr_t base, size_t page);
@@ -3606,6 +3635,14 @@ __attribute__((constructor)) static void edit_engine(void) {
         (void)next_symbol(&alsa_state_cache, "snd_pcm_state");
         (void)next_symbol(&alsa_prepare_cache, "snd_pcm_prepare");
     }
+    dp_read_initial_setting();
+#ifndef ENGINE_UI_HOOK_TEST
+    if (hf_on(HF_DRIVE_PROTECT)) {
+        (void)next_symbol(&dp_fdatasync_cache, "fdatasync");
+        (void)next_symbol(&dp_fsync_cache, "fsync");
+        (void)next_symbol(&dp_close_cache, "close");
+    }
+#endif
 #if !defined(__aarch64__)
     AZ04_EXEMPT("hardware N/A: JP21 SC LIVE 4 AUX input only")
     prepare_aux(base, page);
@@ -3636,6 +3673,7 @@ __attribute__((constructor)) static void edit_engine(void) {
     if (hf_on(HF_SQLITE_TUNING) || hf_on(HF_TELEMETRY_BLOCK)) install_sqlite_hooks(base, page);
 #endif
     install_uuid_overview_hook(base, page);
+    install_drive_protect_hook(base, page);
     int dsp_ready = hf_on(HF_DSP_GUARDS) && install_dsp_hooks(base, page);
     if (dsp_ready) {
         if (hf_on(HF_BLUETOOTH)) install_bt_send(base, page);
@@ -6256,6 +6294,71 @@ static void install_uuid_overview_hook(uintptr_t base, size_t page) {
     fprintf(stderr, "engine-ui-hook: Database::resetUuid overview hook installed\n");
 }
 
+typedef _Bool (*dp_eject_cb_fn)(void *capture, const uint32_t *deck_idx, const void *track_str);
+static dp_eject_cb_fn dp_eject_cb_orig;
+static pthread_mutex_t *dp_map_mutex;
+static void *dp_map_header;
+static sc_dp_rb_inc_fn dp_rb_increment;
+
+static _Bool hook_eject_check_track_on_deck(void *capture, const uint32_t *deck_idx, const void *track_str) {
+    _Bool unload = dp_eject_cb_orig(capture, deck_idx, track_str);
+    if (!unload) return 0;
+    if (!hf_on(HF_DRIVE_PROTECT) || !__atomic_load_n(&drive_protect_enabled, __ATOMIC_ACQUIRE)) return 1;
+    if (!track_str || !dp_map_mutex || !dp_map_header || !dp_rb_increment) return 1;
+    const char *path = *(const char *const *)track_str;
+    size_t len = *(const size_t *)((const char *)track_str + sizeof(void *));
+    if (!path || len == 0 || len >= PATH_MAX || path[0] != '/') return 1;
+    char buf[PATH_MAX];
+    memcpy(buf, path, len);
+    buf[len] = 0;
+    if (sc_dp_release_if_fully_cached(dp_map_mutex, dp_map_header, dp_rb_increment, buf, len, SC_DP_MAX_TRACK_BYTES)) {
+        fprintf(stderr, "engine-ui-hook: drive-protect kept cached deck %u playing on eject\n",
+                deck_idx ? (unsigned)(*deck_idx + 1u) : 0u);
+        return 0;
+    }
+    return 1;
+}
+
+static void install_drive_protect_hook(uintptr_t base, size_t page) {
+    if (!build || !build->eject_deck_cb || !build->cached_file_map_mutex ||
+        !build->cached_file_map_header || !hf_on(HF_DRIVE_PROTECT))
+        return;
+    sc_dp_rb_inc_fn rb_inc = (sc_dp_rb_inc_fn)dlsym(RTLD_DEFAULT, "_ZSt18_Rb_tree_incrementPSt18_Rb_tree_node_base");
+    if (!rb_inc) rb_inc = sc_dp_rb_increment;
+    uintptr_t entry = base + build->eject_deck_cb;
+    dp_eject_cb_fn orig = NULL;
+#if defined(__aarch64__)
+    const uint32_t *p = (const uint32_t *)entry;
+    // paciasp; sub sp, sp, #0xc0; adrp x3, <GOT>; ldr x3, [x3, #2144]
+    if (p[0] != 0xd503233fu || p[1] != 0xd10303ffu || (p[2] & 0x9f00001fu) != 0x90000003u || p[3] != 0xf9443063u)
+        return;
+    uint64_t lo = ((p[2] >> 5) & 0x7ffffu) << 2 | ((p[2] >> 29) & 3u);
+    int64_t imm = (int64_t)(lo << 43) >> 43;
+    uint64_t got = (((entry + 8) & ~(uintptr_t)0xfffu) + ((uint64_t)imm << 12)) + 2144u, back = entry + 16;
+    uint32_t code[10];
+    code[0] = p[0];
+    code[1] = p[1];
+    code[2] = 0x58000083u; // ldr x3, [pc, #16]
+    code[3] = 0xf9400063u; // ldr x3, [x3]
+    code[4] = 0x58000090u; // ldr x16, [pc, #16]
+    code[5] = 0xd61f0200u; // br x16
+    memcpy(&code[6], &got, 8);
+    memcpy(&code[8], &back, 8);
+    orig = (dp_eject_cb_fn)rx_code(code, sizeof code, page);
+#else
+    static const uint32_t prefix[2] = {0xe16d42f0u, 0xe1a05000u};
+    if (memcmp((const void *)entry, prefix, sizeof prefix)) return;
+    orig = (dp_eject_cb_fn)function_trampoline(entry, page);
+#endif
+    if (!orig) return;
+    dp_eject_cb_orig = orig;
+    dp_map_mutex = (pthread_mutex_t *)(base + build->cached_file_map_mutex);
+    dp_map_header = (void *)(base + build->cached_file_map_header);
+    dp_rb_increment = rb_inc;
+    redirect_function(HF_DRIVE_PROTECT, entry, hook_eject_check_track_on_deck, page);
+    fprintf(stderr, "engine-ui-hook: drive-protect eject hook installed\n");
+}
+
 static const char *volatile_path(int dirfd, const char *path, char out[PATH_MAX]) {
     if (!path || !is_engine()) return path;
     if (*path == '/' && !strstr(path, "/analytics/posthog.db") && !strstr(path, "/analytics/events.db") &&
@@ -6355,7 +6458,12 @@ static int redirected_open(int dirfd, const char *path, int flags, mode_t mode) 
     const char *target = volatile_path(dirfd, path, mapped);
     if (!target) return -1;
     if (target == mapped) dirfd = AT_FDCWD;
-    return real ? real(dirfd, target, flags, mode) : (int)syscall(SYS_openat, dirfd, target, flags, mode);
+    int dp_active = is_engine() && hf_on(HF_DRIVE_PROTECT);
+    if (dp_active && sc_dp_on_open_before(target, flags, __atomic_load_n(&drive_protect_enabled, __ATOMIC_ACQUIRE), statvfs) < 0)
+        return -1;
+    int fd = real ? real(dirfd, target, flags, mode) : (int)syscall(SYS_openat, dirfd, target, flags, mode);
+    if (fd >= 0 && dp_active) sc_dp_on_open_after(fd, target, flags);
+    return fd;
 }
 
 #define OPEN_MODE(flags, ap) (((flags) & O_CREAT) || (((flags) & O_TMPFILE) == O_TMPFILE) ? va_arg(ap, mode_t) : 0)
@@ -6380,6 +6488,33 @@ OPEN_WRAPPER(hook_open, 0)
 OPEN_WRAPPER(hook_open64, O_LARGEFILE)
 OPENAT_WRAPPER(hook_openat, 0)
 OPENAT_WRAPPER(hook_openat64, O_LARGEFILE)
+
+#ifndef ENGINE_UI_HOOK_TEST
+HF_INTERPOSE(HF_DRIVE_PROTECT)
+int fdatasync(int fd) {
+    if (is_engine() && hf_on(HF_DRIVE_PROTECT) &&
+        sc_dp_should_elide_sync(fd, __atomic_load_n(&drive_protect_enabled, __ATOMIC_ACQUIRE)))
+        return 0;
+    int (*real)(int) = next_symbol(&dp_fdatasync_cache, "fdatasync");
+    return real ? real(fd) : (int)syscall(SYS_fdatasync, fd);
+}
+
+HF_INTERPOSE(HF_DRIVE_PROTECT)
+int fsync(int fd) {
+    if (is_engine() && hf_on(HF_DRIVE_PROTECT) &&
+        sc_dp_should_elide_sync(fd, __atomic_load_n(&drive_protect_enabled, __ATOMIC_ACQUIRE)))
+        return 0;
+    int (*real)(int) = next_symbol(&dp_fsync_cache, "fsync");
+    return real ? real(fd) : (int)syscall(SYS_fsync, fd);
+}
+
+HF_INTERPOSE(HF_DRIVE_PROTECT)
+int close(int fd) {
+    if (is_engine()) sc_dp_on_close(fd);
+    int (*real)(int) = next_symbol(&dp_close_cache, "close");
+    return real ? real(fd) : (int)syscall(SYS_close, fd);
+}
+#endif
 
 static int crashpad(const char *file) {
     const char *base = file ? strrchr(file, '/') : NULL;
