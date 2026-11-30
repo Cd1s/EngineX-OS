@@ -13226,7 +13226,63 @@ def edits(dev: bool):
             ("    onClicked: pSavePreferences.translator.state = true\n", "    onClicked: { root.scCopySaveDrive = root.scCopyCurrentDrive(); pSavePreferences.translator.state = true }\n"),
             ("                savedFlash.restart()\n", "                savedFlash.restart()\n                root.scCopyExportDrive()\n"),
         ]
+        out[v + "DriveSelect/EjectDialog.qml"] = list(EJECT_DIALOG)
     return out
+
+
+# Engine has one prompt for every Eject (EjectionInProgress, NameOfDeviceBeingEjected). When two
+# overlap, the first one's end drops the prompt while the second still runs, and the second's
+# failure (EjectionFailed) had no prompt to appear in: the DJ saw nothing (right deck, 2026-11-30).
+# A failure with no prompt up now gets the stock prompt, with the stock text and the stock Ok
+# (CancelEjection). Display only (handbook rule 0, level 5); Engine's own states drive it.
+EJECT_DIALOG = [
+    ("""    onIsEjectionInProgressChanged: {
+        if (PlanckGUI.views.outOfBoxUpdateScreenShowing) {
+            return
+        }
+        if (isEjectionInProgress) {
+""", """    property bool scEjectPromptUp: false
+    onEjectionFailedChanged: scEjectFailedChanged()
+    onIsEjectionInProgressChanged: scEjectProgressChanged()
+    function scEjectFailedChanged() {
+        if (ejectionFailed && !scEjectPromptUp && !PlanckGUI.views.outOfBoxUpdateScreenShowing) {
+            scPostEjectPrompt()
+        } else if (!ejectionFailed && !isEjectionInProgress && scEjectPromptUp) {
+            PlanckGUI.views.prompts.drop("EjectDialog")
+            scEjectPromptUp = false
+        }
+    }
+    function scEjectProgressChanged() {
+        if (PlanckGUI.views.outOfBoxUpdateScreenShowing) {
+            return
+        }
+        if (isEjectionInProgress) {
+            scPostEjectPrompt()
+        } else {
+            PlanckGUI.views.prompts.drop("EjectDialog")
+            scEjectPromptUp = false
+        }
+    }
+    function scPostEjectPrompt() {
+        {
+"""),
+    ("""            prompt.finished.connect(role => {
+""", """            prompt.finished.connect(role => {
+                scEjectPromptUp = false
+"""),
+    ("""            Planck.raise()
+        } else if (!isEjectionInProgress) {
+            PlanckGUI.views.prompts.drop("EjectDialog")
+        }
+    }
+}
+""", """            Planck.raise()
+            scEjectPromptUp = true
+        }
+    }
+}
+"""),
+]
 
 
 def legacy_qml_fixes():

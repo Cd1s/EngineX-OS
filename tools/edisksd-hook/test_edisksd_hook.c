@@ -52,6 +52,14 @@ static char test_systemctl[PATH_MAX];
 static char test_systemd_run[PATH_MAX];
 #define SYSTEMCTL_PATH test_systemctl
 #define SYSTEMD_RUN_PATH test_systemd_run
+// Where systemd keeps loaded transient units (a volume's import and remount helpers): a test makes
+// a unit loaded by creating its file there.
+static char test_transient_dir[PATH_MAX];
+#define SYSTEMD_TRANSIENT_DIR test_transient_dir
+// stream-sync's gateway for the Eject's pass: none (0) until a test starts its stand-in.
+static int test_gateway_port;
+#define WRITEBACK_GATEWAY_PORT test_gateway_port
+#define CUES_IN_SYNC_DIR test_runtime
 #include <errno.h>
 #include <sys/stat.h>
 static char test_eio_path[PATH_MAX];
@@ -60,6 +68,10 @@ static int test_lstat(const char *path,struct stat *st){if(*test_eio_path&&!strc
 #define LSTAT test_lstat
 #include <sys/utsname.h>
 #include <unistd.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
 struct libmnt_context;
 static int test_real_mount(struct libmnt_context *c);
 static int test_reset_context(struct libmnt_context *c);
@@ -237,6 +249,8 @@ static int real_unmount(struct libmnt_context *c) {
     return rc;
 }
 static void join(char *out,const char *a,const char *b){assert(!path_join(out,PATH_MAX,a,b));}
+// Round 2's checks (2026-11-30) one at a time: the run of them against an older hook sets HFS_R2_ONLY.
+static int r2(const char *name){const char *only=getenv("HFS_R2_ONLY");return !only||!*only||!strcmp(only,name);}
 static void write_file(const char *path,const char *text) {
     int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW|O_CLOEXEC,0600);assert(fd>=0);
     assert(write(fd,text,strlen(text))==(ssize_t)strlen(text));assert(!close(fd));
@@ -411,6 +425,11 @@ static void test_premount_shallow_walk_large_assets(const char *root) {
 // #301: a first import too large for the mount goes on in a background job that writes its stage on
 // the stick. Eject stops it, under the unit rb-bridge started it as, before the unmount.
 static unsigned stop_seen;static char stop_log[PATH_MAX],stop_unit[64];
+// A volume's helper unit running (systemd's transient unit file there) or not.
+static void declare_loaded(const char *unit,int loaded) {
+    char p[PATH_MAX];join(p,test_transient_dir,unit);
+    if(loaded)write_file(p,"[Unit]\n");else unlink(p);
+}
 static int unmount_after_stop(struct libmnt_context *c) {
     (void)c;real_calls++;char buf[256]={0};int fd=open(stop_log,O_RDONLY|O_CLOEXEC);
     if(fd>=0){if(read(fd,buf,sizeof buf-1)>0&&strstr(buf,stop_unit))stop_seen++;close(fd);}
@@ -425,10 +444,11 @@ static void test_eject_stops_the_background_import(const char *root) {
     write_file(test_systemctl,script);assert(!chmod(test_systemctl,0700));
     import_unit(volume_path,stop_unit);
     char remount_u[64];remount_unit(volume_path,remount_u);
+    declare_loaded(stop_unit,1);declare_loaded(remount_u,1);
     struct libmnt_context c={.target=volume_path};unsigned calls=real_calls;
     assert(!unmount_dispatch(&c,unmount_after_stop)&&stop_seen==1&&real_calls==calls+1);
     char expect[256];snprintf(expect,sizeof expect,"stop --quiet %s\nstop --quiet %s\n",stop_unit,remount_u);expect_file(stop_log,expect);
-    test_systemctl[0]=0;assert(!unlink(stop_log));
+    test_systemctl[0]=0;assert(!unlink(stop_log));declare_loaded(stop_unit,0);declare_loaded(remount_u,0);
     puts("#301: eject stops the volume's background import before the unmount: PASS");
 }
 // Finding 3.3: an eager Eject stops the remount helper synchronously after marking
@@ -453,6 +473,7 @@ static void test_eject_stops_the_remount_helper(const char *root) {
     join(p,vol,"Engine Library/Database2/.rb-bridge-snapshot");write_file(p,"state");
     import_unit(vol,import_u);
     remount_unit(vol,remount_u);
+    declare_loaded(import_u,1);declare_loaded(remount_u,1);
     uint64_t h=hash_bytes(UINT64_C(14695981039346656037),vol,strlen(vol));
     assert(snprintf(ej_mark,sizeof ej_mark,"%s/enginex-rb-ejected-%016llx",test_runtime,(unsigned long long)h)<(int)sizeof ej_mark);
     assert(!make_dirs(test_runtime));
@@ -506,6 +527,7 @@ static void test_eject_stops_the_remount_helper(const char *root) {
     assert(p_imp<p_rem&&p_rem<p_wb&&p_wb<p_um);
 
     test_systemctl[0]=0;test_rb_bridge[0]=0;unlink(remount_order_log);unlink(ej_mark);
+    declare_loaded(import_u,0);declare_loaded(remount_u,0);
     puts("3.3: eager eject stops remount helper after rb-ejected and before writeback/unmount; lazy does not: PASS");
 }
 // #321: a normal Eject of a writable rekordbox stick runs rb-bridge --writeback-cues --on-eject
@@ -1799,6 +1821,28 @@ static void test_hfs_rw_unit(const char *root) {
     assert(!hfs_check_volume_and_journal(img,&jnl,0,&nc)&&jnl==0&&nc==0);
     join(img,root,"unit-softlock.img");write_hfs_img(img,(1u<<8)|(1u<<15),0,0,0,0,0);
     assert(hfs_check_volume_and_journal(img,&jnl,1,&nc)!=0);
+    if(r2("mark-unit")) { // Round 2: the hook's own mark-clean writes the 8 bytes fsck -y writes, into the approved header only.
+        uint8_t before[512],after[512];
+        join(img,root,"unit-mark.img");write_hfs_img(img,(1u<<11)|(1u<<13),1,0,4096,4096,0);
+        assert(!hfs_read_header(img,before));
+        assert(!hfs_mark_clean(img,before)&&!hfs_read_header(img,after));
+        assert(hfs_be32(after+4)==((1u<<8)|(1u<<11)|(1u<<13))&&!memcmp(after+8,"fsck",4));
+        assert(!memcmp(after,before,4)&&!memcmp(after+12,before+12,sizeof after-12));
+        assert(!hfs_check_volume_and_journal(img,&jnl,0,&nc)&&jnl==1&&nc==0);
+        // Any other header than the one approved (the volume written since): refused, nothing written.
+        write_hfs_img(img,(1u<<11),0,0,0,0,0);
+        assert(!hfs_read_header(img,before));before[0x44]^=1; // another write count
+        assert(hfs_mark_clean(img,before)==-1&&errno==ESTALE&&!hfs_read_header(img,after)&&hfs_be32(after+4)==(1u<<11));
+        // HFS+ inside an HFS wrapper: the embedded volume's header is the one marked.
+        uint8_t *w=calloc(65536,1);assert(w);
+        put_be16(w+1024,0x4244);put_be32(w+1024+20,512);put_be16(w+1024+28,8); // allocation blocks of 512 from sector 8
+        put_be16(w+1024+124,0x482b);put_be16(w+1024+126,8);put_be16(w+1024+128,64); // embedded at 8*512+8*512 = 8192
+        put_be16(w+8192+1024,0x482b);put_be16(w+8192+1026,4);put_be32(w+8192+1028,1u<<11);put_be32(w+8192+1064,4096);put_be32(w+8192+1068,8);
+        int fd=open(img,O_WRONLY|O_TRUNC);assert(fd>=0&&write(fd,w,65536)==65536);close(fd);free(w);
+        assert(!hfs_read_header(img,before)&&!hfs_mark_clean(img,before)&&!hfs_read_header(img,after));
+        assert(hfs_be32(after+4)==((1u<<8)|(1u<<11))&&!memcmp(after+8,"fsck",4));
+        uint8_t mdb[2];fd=open(img,O_RDONLY);assert(fd>=0&&pread(fd,mdb,2,1024)==2);close(fd);assert(mdb[0]==0x42&&mdb[1]==0x44);
+    }
 
     join(ko,root,"ok.ko");write_fake_ko(ko,EM_ARM,"6.18.57-az01-2026-10-15-rt6 SMP preempt_rt ARMv7 p2v8 ","hfsplusx");
     int fd=open(ko,O_RDONLY);assert(fd>=0);assert(!check_ko_vermagic(fd,"6.18.57-az01-2026-10-15-rt6"));close(fd);
@@ -1982,6 +2026,117 @@ static void test_hfs_carry_over(const char *root,const char *target,const char *
     unlink(log);test_guardian_system[0]=0;
     puts("HFS+ carry-over of the library Engine built in /data: refused copy, carried whole, own library never overwritten, no room, full mid-copy, out of budget: PASS");
 }
+// 5e. Round 2 (2026-11-30): a stick with a library of its own, read-only for a while (pulled while
+//     read-write), had that library copied to /data (library-<its signature>), and the cues set on the deck
+//     went there, on this unit or over Link from the other. At the next rw mount that Database2 replaces the
+//     stick's, but only while the stick's is still the one it was copied from; covers the stick lacks go with
+//     it; the generation is renamed for its content. A Database2 left aside by a carry-over cut short between
+//     its two renames is put back before anything else reads the stick.
+static void remove_new_generations(const char *cache) {
+    int fd=open(cache,O_RDONLY|O_DIRECTORY);assert(fd>=0);DIR *d=fdopendir(dup(fd));assert(d);struct dirent *e;
+    while((e=readdir(d)))if(seeded_ok(e->d_name)&&strcmp(e->d_name,"library-0000000000000000"))remove_tree(fd,e->d_name);
+    closedir(d);close(fd);
+}
+static void generation_name(const char *root,const char *db_text,char out[PATH_MAX]) {
+    char lib[PATH_MAX],p[PATH_MAX];uint64_t sig=0;
+    join(lib,root,"sig-calc");join(p,lib,"Database2");assert(!make_dirs(p));join(p,lib,"Database2/m.db");write_file(p,db_text);
+    assert(!library_signature(lib,&sig,INT64_MAX));
+    int fd=open(root,O_RDONLY|O_DIRECTORY);assert(fd>=0);remove_tree(fd,"sig-calc");close(fd);
+    char name[32],cache[PATH_MAX];snprintf(name,sizeof name,"library-%016llx",(unsigned long long)sig);
+    join(cache,LIB_ROOT,"uuid-hfs-stick");join(out,cache,name);
+}
+static void test_hfs_carry_back(const char *root,const char *target,const char *img) {
+    char disk[PATH_MAX],own[PATH_MAX],cache[PATH_MAX],gen[PATH_MAX],stickdb[PATH_MAX],prev[PATH_MAX],p[PATH_MAX],log[PATH_MAX],notes[PATH_MAX],refuse[PATH_MAX],script[PATH_MAX*3];
+    uint64_t sig=0;
+    join(disk,root,"carry-back-disk");join(p,disk,"Music");assert(!make_dirs(p));join(p,disk,"Music/a.mp3");write_file(p,"audio");
+    join(own,disk,"Engine Library");join(p,own,"Database2");assert(!make_dirs(p));
+    join(stickdb,own,"Database2/m.db");write_file(stickdb,"stick library");
+    join(p,own,"Database2/m.db-wal");write_file(p,"stick wal"); // what a pull of a read-write stick leaves
+    join(p,own,"Artwork");assert(!make_dirs(p));join(p,own,"Artwork/old.jpg");write_file(p,"old cover");
+    join(prev,own,CARRY_PREVIOUS);
+    assert(!library_signature(own,&sig,INT64_MAX)&&sig);
+    // What the read-only insert seeded, then Engine wrote to: the deck's cues and a cover it saved.
+    char name[32];snprintf(name,sizeof name,"library-%016llx",(unsigned long long)sig);
+    join(cache,LIB_ROOT,"uuid-hfs-stick");join(gen,cache,name);join(p,gen,"Database2");assert(!make_dirs(p));
+    join(p,gen,"Database2/m.db");write_file(p,"stick library + cues set while read-only");
+    join(p,gen,"Database2/.rb-bridge-snapshot");write_file(p,"bridge state");
+    join(p,gen,"Artwork");assert(!make_dirs(p));join(p,gen,"Artwork/old.jpg");write_file(p,"old cover");
+    join(p,gen,"Artwork/new.jpg");write_file(p,"new cover");
+    join(p,gen,"Music");assert(!make_dirs(p)); // a stand-in of the read-only view, never carried
+    assert(!utimensat(AT_FDCWD,gen,NULL,0)); // the generation in use
+    join(log,root,"carry-back-guardian.log");join(notes,root,"carry-back-notes.log");join(refuse,root,"carry-back-refuse");
+    join(test_guardian_system,root,"carry-back-guardian");
+    snprintf(script,sizeof script,"#!/bin/sh\necho \"$*\" >> '%s'\n[ \"$1\" = --check-copy ] || exit 0\n[ -f \"$2/Database2/m.db\" ] || exit 3\n"
+                                  "[ -e '%s' ] && exit 1\nexit 0\n",log,refuse);
+    write_file(test_guardian_system,script);assert(!chmod(test_guardian_system,0700));
+    unlink(log);
+
+    // engine-guardian refuses the copy: read-only, the deck's library in the view, the stick untouched.
+    write_file(refuse,"");snprintf(test_hfs_target,sizeof test_hfs_target,"%s",target);
+    assert(!carry_mount(target,img,disk,notes));
+    assert(count_notes(log,"--check-copy")==1&&count_notes(notes,"copy refused by engine-guardian --check-copy")==1&&
+           count_notes(notes,"carry-over failed, keeping read-only view on")==1);
+    join(p,target,"Engine Library/Database2/m.db");expect_file(p,"stick library + cues set while read-only");
+    carry_unmount();
+    expect_file(stickdb,"stick library");assert(carry_stages(disk)==0&&!access(gen,F_OK)&&access(prev,F_OK));
+    assert(!unlink(refuse));test_hfs_target[0]=0;
+
+    // Carried back: rw, the deck's Database2 on the stick (the pull's wal went with the old one), both covers,
+    // no stand-in, nothing aside, no stage; the generation renamed for what it holds, the stick's library now.
+    assert(carry_mount(target,img,disk,notes));
+    assert(count_notes(log,"--check-copy")==2&&count_notes(notes,"library Engine kept on /data while the stick was read-only carried over to")==1);
+    carry_unmount();
+    expect_file(stickdb,"stick library + cues set while read-only");
+    join(p,own,"Database2/.rb-bridge-snapshot");expect_file(p,"bridge state");
+    join(p,own,"Database2/m.db-wal");assert(access(p,F_OK)&&errno==ENOENT);
+    join(p,own,"Artwork/old.jpg");expect_file(p,"old cover");join(p,own,"Artwork/new.jpg");expect_file(p,"new cover");
+    join(p,own,"Music");assert(access(p,F_OK)&&errno==ENOENT);
+    assert(access(prev,F_OK)&&errno==ENOENT&&carry_stages(disk)==0);
+    assert(access(gen,F_OK)&&errno==ENOENT);
+    generation_name(root,"stick library + cues set while read-only",gen);
+    join(p,gen,"Database2/m.db");expect_file(p,"stick library + cues set while read-only");
+    // The next insert finds nothing to carry.
+    assert(carry_mount(target,img,disk,notes));
+    assert(count_notes(log,"--check-copy")==2&&count_notes(notes,"carried over to")==0);
+    carry_unmount();
+
+    // The stick's library changed elsewhere since the deck copied it (another deck, a computer): never
+    // overwritten; the deck's stays in /data, renamed for its own content, and is not tried again.
+    join(p,gen,"Database2/m.db");write_file(p,"more cues set while read-only");
+    write_file(stickdb,"changed on a computer");
+    assert(!utimensat(AT_FDCWD,gen,NULL,0));
+    assert(carry_mount(target,img,disk,notes));
+    assert(count_notes(log,"--check-copy")==2&&count_notes(notes,"stick's library changed since the deck copied it")==1);
+    carry_unmount();
+    expect_file(stickdb,"changed on a computer");assert(access(gen,F_OK)&&errno==ENOENT);
+    generation_name(root,"more cues set while read-only",gen);
+    join(p,gen,"Database2/m.db");expect_file(p,"more cues set while read-only");
+    assert(carry_mount(target,img,disk,notes));
+    assert(count_notes(notes,"stick's library changed since the deck copied it")==0);
+    carry_unmount();
+
+    // A carry-over cut between its two renames (the stick pulled): the stick's own Database2 is put back
+    // before anything reads the stick read-write, though nothing is left to carry.
+    join(p,own,"Database2");assert(!rename(p,prev));
+    assert(carry_mount(target,img,disk,notes));
+    assert(count_notes(notes,"library carry-over was cut short, the stick's own Database2 put back on")==1);
+    carry_unmount();
+    expect_file(stickdb,"changed on a computer");assert(access(prev,F_OK)&&errno==ENOENT);
+    // Cut after the second rename: the one set aside goes, the stick's Database2 stays.
+    assert(!make_dirs(prev));join(p,prev,"m.db");write_file(p,"older");
+    assert(carry_mount(target,img,disk,notes));
+    assert(count_notes(notes,"cut short")==0);
+    carry_unmount();
+    expect_file(stickdb,"changed on a computer");assert(access(prev,F_OK)&&errno==ENOENT);
+
+    remove_new_generations(cache);
+    int dfd=open(root,O_RDONLY|O_DIRECTORY);assert(dfd>=0);remove_tree(dfd,"carry-back-disk");close(dfd);
+    DIR *rd=opendir(test_runtime);assert(rd);struct dirent *re;
+    while((re=readdir(rd)))if(!strncmp(re->d_name,"hfsgen-",7)){join(p,test_runtime,re->d_name);unlink(p);}
+    closedir(rd);
+    unlink(log);unlink(notes);unlink(test_guardian_system);test_guardian_system[0]=0;
+    puts("HFS+ carry-back of the deck's library onto a stick with its own: refused copy, replaced while unchanged, covers, never over a changed one, cut swap put back: PASS");
+}
 static void test_hfs_rw_policy(const char *root) {
     assert(!mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL));
     char disk[PATH_MAX],target[PATH_MAX],img[PATH_MAX],fsck[PATH_MAX],mroot[PATH_MAX],extra[PATH_MAX],ko[PATH_MAX],flat_ko[PATH_MAX],marker[PATH_MAX],procfs[PATH_MAX],dt[PATH_MAX],p[PATH_MAX];
@@ -2109,23 +2264,69 @@ static void test_hfs_rw_policy(const char *root) {
     assert(!mnt_context_mount(&c)&&c.status==1&&!strcmp(c.last_mount_fstype,"ext4")&&!strcmp(c.last_mount_opts,"nosuid"));
     assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
 
-    // 5b. Unclean pull (UNMNT=0, bit 11=1): if -n -f is OK and journal is clean, mark clean (-y -f), re-check (-n -f), mount rw.
-    //     If -n -f finds any error or journal is dirty, never attempt -y -f and stay ro.
+    // 5b. Unclean pull (UNMNT=0, bit 11=1): if -n -f is OK and journal is clean, the hook marks it clean itself, with
+    //     the 8 bytes fsck -y writes there (UNMNT set, lastMountedVersion "fsck", the rest of the header as it was),
+    //     confirms with the quick check, and mounts rw. fsck -y is not run: on a consistent volume it reads all
+    //     the B-trees again for those 8 bytes (9 s on the maintainer's 256 GB stick, 2026-11-30).
+    //     If -n -f finds any error or journal is dirty, nothing is written and the stick stays ro.
     char fsck_log[PATH_MAX],fsck_sh[PATH_MAX*2];
     join(fsck_log,root,"hfspol-fsck.log");
+    // The quick check reads the header the way fsck.hfsplus -q does: clean only with the unmounted bit set.
+    const char *quick_sh=
+             "if [ \"$1\" = -q ]; then v=$(dd if=\"$3\" bs=1 skip=1030 count=1 2>/dev/null | od -An -tu1 | tr -d ' ')\n"
+             "  [ $((v % 2)) = 1 ] && echo 'QUICKCHECK ONLY; FILESYSTEM CLEAN' && exit 0\n  echo 'QUICKCHECK ONLY; FILESYSTEM DIRTY'; exit 3; fi\n";
     snprintf(fsck_sh,sizeof fsck_sh,
-             "#!/bin/sh\necho \"$1 $2\" >> '%s'\n"
+             "#!/bin/sh\necho \"$1 $2\" >> '%s'\n%s"
              "if [ \"$1\" = -y ] && [ \"$2\" = -f ]; then printf '\\011' | dd of=\"$3\" bs=1 seek=1030 count=1 conv=notrunc 2>/dev/null; fi\n"
-             "echo '** The volume TEST appears to be OK.'\nexit 0\n",fsck_log);
+             "echo '** The volume TEST appears to be OK.'\nexit 0\n",fsck_log,quick_sh);
     write_file(fsck,fsck_sh);
     join(img,root,"pol-pulled.img");write_hfs_img(img,(1u<<11),0,0,0,0,0);
     unlink(fsck_log);
     test_platform_mode_val=1;
-    memset(&c,0,sizeof c);c.target=target;c.source=img;c.invoke_sys_mount=1;
-    mnt_context_set_fstype_pattern(&c,"hfsplus");mnt_context_set_options(&c,"nosuid");
-    assert(!mnt_context_mount(&c)&&!strcmp(c.last_mount_fstype,"hfsplusx")&&has_opt_token(c.last_mount_opts,"rw")&&!(test_last_sys_flags&MS_RDONLY));
-    expect_file(fsck_log,"-n -f\n-y -f\n-n -f\n");
-    assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
+    if(r2("mark")) {
+        uint8_t pulled[512];assert(!hfs_read_header(img,pulled));
+        memset(&c,0,sizeof c);c.target=target;c.source=img;c.invoke_sys_mount=1;
+        mnt_context_set_fstype_pattern(&c,"hfsplus");mnt_context_set_options(&c,"nosuid");
+        assert(!mnt_context_mount(&c)&&!strcmp(c.last_mount_fstype,"hfsplusx")&&has_opt_token(c.last_mount_opts,"rw")&&!(test_last_sys_flags&MS_RDONLY));
+        expect_file(fsck_log,"-n -f\n-q -n\n");
+        uint8_t now[512];assert(!hfs_read_header(img,now));
+        assert(hfs_be32(now+4)==((1u<<11)|(1u<<8))&&!memcmp(now+8,"fsck",4)); // as fsck -y leaves it: bit 11 stays
+        assert(!memcmp(now,pulled,4)&&!memcmp(now+12,pulled+12,sizeof now-12));
+        assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
+    }
+
+    // Apple's inconsistent bit 14 (a Mac that found damage): still fsck -y and the check after it, as before.
+    if(r2("bit14")) {
+        write_hfs_img(img,(1u<<11)|(1u<<14),0,0,0,0,0);
+        snprintf(fsck_sh,sizeof fsck_sh,
+                 "#!/bin/sh\necho \"$1 $2\" >> '%s'\n"
+                 "if [ \"$1\" = -y ] && [ \"$2\" = -f ]; then printf '\\001' | dd of=\"$3\" bs=1 seek=1030 count=1 conv=notrunc 2>/dev/null; fi\n"
+                 "echo '** The volume TEST appears to be OK.'\nexit 0\n",fsck_log);
+        write_file(fsck,fsck_sh);
+        unlink(fsck_log);
+        memset(&c,0,sizeof c);c.target=target;c.source=img;c.invoke_sys_mount=1;
+        mnt_context_set_fstype_pattern(&c,"hfsplus");mnt_context_set_options(&c,"nosuid");
+        assert(!mnt_context_mount(&c)&&has_opt_token(c.last_mount_opts,"rw")&&!(test_last_sys_flags&MS_RDONLY));
+        expect_file(fsck_log,"-n -f\n-y -f\n-n -f\n");
+        assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
+    }
+
+    // The header changed after the check read it (something wrote the volume meanwhile): nothing is written, ro.
+    if(r2("stale")) {
+        snprintf(fsck_sh,sizeof fsck_sh,
+                 "#!/bin/sh\necho \"$1 $2\" >> '%s'\n%s"
+                 "[ \"$1\" = -n ] && printf '\\001' | dd of=\"$3\" bs=1 seek=1100 count=1 conv=notrunc 2>/dev/null\n"
+                 "echo '** The volume TEST appears to be OK.'\nexit 0\n",fsck_log,quick_sh);
+        write_file(fsck,fsck_sh);
+        write_hfs_img(img,(1u<<11),0,0,0,0,0);
+        unlink(fsck_log);
+        memset(&c,0,sizeof c);c.target=target;c.source=img;c.invoke_sys_mount=1;
+        mnt_context_set_fstype_pattern(&c,"hfsplus");mnt_context_set_options(&c,"nosuid");
+        assert(!mnt_context_mount(&c)&&has_opt_token(c.last_mount_opts,"ro")&&(test_last_sys_flags&MS_RDONLY));
+        expect_file(fsck_log,"-n -f\n");
+        uint8_t now[512];assert(!hfs_read_header(img,now)&&hfs_be32(now+4)==(1u<<11)&&memcmp(now+8,"fsck",4));
+        assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
+    }
 
     // Corrupt volume with UNMNT=0: -n -f reports repair needed -> never runs -y -f, stays ro.
     snprintf(fsck_sh,sizeof fsck_sh,
@@ -2152,35 +2353,79 @@ static void test_hfs_rw_policy(const char *root) {
     expect_file(fsck_log,"-n -f\n");
     assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
 
-    // Failed mark-clean (e.g. write-protected device): -y -f fails -> stays ro.
-    snprintf(fsck_sh,sizeof fsck_sh,
-             "#!/bin/sh\necho \"$1 $2\" >> '%s'\n"
-             "[ \"$1\" = -y ] && exit 8\necho '** The volume TEST appears to be OK.'\nexit 0\n",fsck_log);
-    write_file(fsck,fsck_sh);
-    write_hfs_img(img,(1u<<11),0,0,0,0,0);
-    unlink(fsck_log);
-    memset(&c,0,sizeof c);c.target=target;c.source=img;c.invoke_sys_mount=1;
-    mnt_context_set_fstype_pattern(&c,"hfsplus");mnt_context_set_options(&c,"nosuid");
-    assert(!mnt_context_mount(&c)&&has_opt_token(c.last_mount_opts,"ro")&&(test_last_sys_flags&MS_RDONLY));
-    expect_file(fsck_log,"-n -f\n-y -f\n");
-    assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
+    // Failed mark-clean (a write-protected device: the image behind a read-only bind): nothing changes, ro.
+    if(r2("protected")) {
+        snprintf(fsck_sh,sizeof fsck_sh,
+                 "#!/bin/sh\necho \"$1 $2\" >> '%s'\n%s"
+                 "[ \"$1\" = -y ] && exit 8\necho '** The volume TEST appears to be OK.'\nexit 0\n",fsck_log,quick_sh);
+        write_file(fsck,fsck_sh);
+        write_hfs_img(img,(1u<<11),0,0,0,0,0);
+        assert(!mount(img,img,NULL,MS_BIND,NULL)&&!mount(NULL,img,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY,NULL));
+        unlink(fsck_log);
+        memset(&c,0,sizeof c);c.target=target;c.source=img;c.invoke_sys_mount=1;
+        mnt_context_set_fstype_pattern(&c,"hfsplus");mnt_context_set_options(&c,"nosuid");
+        assert(!mnt_context_mount(&c)&&has_opt_token(c.last_mount_opts,"ro")&&(test_last_sys_flags&MS_RDONLY));
+        expect_file(fsck_log,"-n -f\n");
+        assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
+        assert(!umount2(img,0));
+        uint8_t now[512];assert(!hfs_read_header(img,now)&&hfs_be32(now+4)==(1u<<11)&&memcmp(now+8,"fsck",4));
+    }
 
-    // 5c. The -n -f check took most of the budget: -y -f (and the check after it) would not fit, so it
-    //     is not started; the stick stays ro and is marked clean on an insert with the time for it.
-    snprintf(fsck_sh,sizeof fsck_sh,"#!/bin/sh\necho \"$1 $2\" >> '%s'\nsleep 0.6\necho '** The volume TEST appears to be OK.'\nexit 0\n",fsck_log);
-    write_file(fsck,fsck_sh);
-    write_hfs_img(img,(1u<<11),0,0,0,0,0);
-    unlink(fsck_log);
-    memset(&c,0,sizeof c);c.target=target;c.source=img;c.invoke_sys_mount=1;
-    mnt_context_set_fstype_pattern(&c,"hfsplus");mnt_context_set_options(&c,"nosuid");
-    assert(!mnt_context_mount(&c)&&has_opt_token(c.last_mount_opts,"ro")&&(test_last_sys_flags&MS_RDONLY));
-    expect_file(fsck_log,"-n -f\n");
-    assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
+    // 5c. The deck's case (2026-11-30): the full check took about half of the mount budget (9.3 s of 17 s on
+    //     the maintainer's 256 GB stick). The hook wanted the time for fsck -y and a second full check after it
+    //     (each as long), never had it and kept the stick read-only at every insert. The mark takes
+    //     milliseconds: rw at once.
+    if(r2("half")) {
+        snprintf(fsck_sh,sizeof fsck_sh,"#!/bin/sh\necho \"$1 $2\" >> '%s'\n%s[ \"$1\" = -n ] && sleep 0.6\n"
+                 "echo '** The volume TEST appears to be OK.'\nexit 0\n",fsck_log,quick_sh);
+        write_file(fsck,fsck_sh);
+        write_hfs_img(img,(1u<<11),0,0,0,0,0);
+        unlink(fsck_log);
+        memset(&c,0,sizeof c);c.target=target;c.source=img;c.invoke_sys_mount=1;
+        mnt_context_set_fstype_pattern(&c,"hfsplus");mnt_context_set_options(&c,"nosuid");
+        assert(!mnt_context_mount(&c)&&has_opt_token(c.last_mount_opts,"rw")&&!(test_last_sys_flags&MS_RDONLY));
+        expect_file(fsck_log,"-n -f\n-q -n\n");
+        assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
+    }
+
+    // 5c'. A check that leaves less time than the mark and its quick check need: nothing is written, the stick
+    //      stays ro and is marked clean on an insert with the time for it.
+    if(r2("late")) {
+        snprintf(fsck_sh,sizeof fsck_sh,"#!/bin/sh\necho \"$1 $2\" >> '%s'\n%s[ \"$1\" = -n ] && sleep 1.2\n"
+                 "echo '** The volume TEST appears to be OK.'\nexit 0\n",fsck_log,quick_sh);
+        write_file(fsck,fsck_sh);
+        write_hfs_img(img,(1u<<11),0,0,0,0,0);
+        unlink(fsck_log);
+        memset(&c,0,sizeof c);c.target=target;c.source=img;c.invoke_sys_mount=1;
+        mnt_context_set_fstype_pattern(&c,"hfsplus");mnt_context_set_options(&c,"nosuid");
+        assert(!mnt_context_mount(&c)&&has_opt_token(c.last_mount_opts,"ro")&&(test_last_sys_flags&MS_RDONLY));
+        expect_file(fsck_log,"-n -f\n");
+        uint8_t now[512];assert(!hfs_read_header(img,now)&&hfs_be32(now+4)==(1u<<11)&&memcmp(now+8,"fsck",4));
+        assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
+    }
 
     snprintf(fsck_sh,sizeof fsck_sh,"#!/bin/sh\necho \"$1 $2\" >> '%s'\necho '** The volume TEST appears to be OK.'\nexit 0\n",fsck_log);
     write_file(fsck,fsck_sh);
     join(img,root,"pol-clean.img");
     test_hfs_carry_over(root,target,img);
+    if(r2("carry-back"))test_hfs_carry_back(root,target,img);
+
+    // 5f. The same pulled stick on AZ04 (PRIME 4 G2, SYSTEM ONE, 64-bit: stock hfsplus): journaled, its
+    //     journal empty, only the unmounted bit clear: marked clean the same way, then force,rw.
+    if(r2("az04")) {
+        snprintf(fsck_sh,sizeof fsck_sh,"#!/bin/sh\necho \"$1 $2\" >> '%s'\n%secho '** The volume TEST appears to be OK.'\nexit 0\n",fsck_log,quick_sh);
+        write_file(fsck,fsck_sh);
+        join(img,root,"pol-az04-pulled.img");write_hfs_img(img,(1u<<11)|(1u<<13),1,0,4096,4096,0);
+        unlink(fsck_log);test_platform_mode_val=2;
+        memset(&c,0,sizeof c);c.target=target;c.source=img;
+        mnt_context_set_fstype_pattern(&c,"hfsplus");mnt_context_set_options(&c,"nosuid");
+        assert(!mnt_context_mount(&c)&&!strcmp(c.last_mount_fstype,"hfsplus")&&
+               has_opt_token(c.last_mount_opts,"force")&&has_opt_token(c.last_mount_opts,"rw"));
+        expect_file(fsck_log,"-n -f\n-q -n\n");
+        uint8_t now[512];assert(!hfs_read_header(img,now)&&hfs_be32(now+4)==((1u<<8)|(1u<<11)|(1u<<13))&&!memcmp(now+8,"fsck",4));
+        assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
+        test_platform_mode_val=1;
+    }
 
     // Restore clean image & fsck mock for sections 6-8.
     join(img,root,"pol-clean.img");
@@ -2470,7 +2715,8 @@ static void test_hfs_gen2_lkl_policy(const char *root,const char *self_exe) {
     assert(!mnt_context_mount(&c)&&c.status==1&&has_opt_token(c.last_mount_opts,"ro")&&(test_last_sys_flags&MS_RDONLY)&&access(logf,F_OK)==-1);
     assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
 
-    // 3. Unclean (!UNMNT) but fsck-clean + journal-clean -> fsck -y marks clean, re-checks -n -f, then lklfuse RW (with opts=force for journaled).
+    // 3. Unclean (!UNMNT) but fsck-clean + journal-clean -> the hook marks it clean (the 8 bytes fsck -y would write,
+    //    round 2, 2026-11-30), the quick check confirms, then lklfuse RW (with opts=force for journaled).
     join(img,root,"g2-pol-unclean-jnl.img");write_hfs_img(img,(1u<<13),1,0,4096,4096,0);
     char ylog[PATH_MAX];join(ylog,root,"g2-y.log");
     setenv("TEST_G2_YLOG",ylog,1);setenv("TEST_G2_YIMG",img,1);
@@ -2485,7 +2731,10 @@ static void test_hfs_gen2_lkl_policy(const char *root,const char *self_exe) {
     assert(!statvfs(target,&sv)&&!(sv.f_flag&ST_RDONLY));
     lfd=open(logf,O_RDONLY);assert(lfd>=0);ln=read(lfd,lbuf,sizeof lbuf-1);lbuf[ln]=0;close(lfd);
     assert(strstr(lbuf,"opts=force"));
-    expect_file(ylog,"-n -f\n-y -f\n-n -f\n");
+    if(r2("gen2")) {
+        expect_file(ylog,"-n -f\n-q -n\n");
+        uint8_t vh[512];assert(!hfs_read_header(img,vh)&&hfs_be32(vh+4)==((1u<<13)|(1u<<8))&&!memcmp(vh+8,"fsck",4));
+    }
     assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
 
     // 4. Device pulled while mounted (open fd keeps normal umount EBUSY) -> lazy detach + kill lklfuse, no hang.
@@ -2600,7 +2849,7 @@ static void test_hfs_gen2_lkl_policy(const char *root,const char *self_exe) {
     unsetenv("TEST_LKL_FAIL");unsetenv("TEST_LKL_LOG");unsetenv("TEST_LKL_DISK");
     unsetenv("TEST_LKL_TARGET");unsetenv("TEST_LKL_PIDFILE");unsetenv("TEST_LKL_EXITED");unsetenv("TEST_G2_YLOG");unsetenv("TEST_G2_YIMG");
     test_platform_mode_val=0;test_fsck_bin[0]=0;test_lklfuse_bin[0]=0;test_rb_bridge[0]=0;test_guardian_system[0]=0;test_hfs_target[0]=0;test_disk[0]=0;test_modules_root[0]=0;
-    puts("Gen-2 lklfuse policy (fsck-fail->ro, clean->rw+wait, unclean->fsck-y->rw, pull->lazy+kill, lkl-fail->ro, carry-over): PASS");
+    puts("Gen-2 lklfuse policy (fsck-fail->ro, clean->rw+wait, unclean->marked clean->rw, pull->lazy+kill, lkl-fail->ro, carry-over): PASS");
 }
 // RD-2 proof (fails on f65d4fdf): a mount-window timeout starts the background import unit via
 // systemd-run, and a finished pending swap (.rb-next.db + .swap) bypasses slow_marker so a
@@ -2876,16 +3125,279 @@ static void test_hotpull_removes_mount_folder(const char *root) {
     mnt_free_context(&c);
     puts("REAL PRIVATE NAMESPACE hot-pull: empty folder removed, label reused, failed unmount and local files preserved: PASS");
 }
+// 2026-11-30, right deck: KDATA's Eject ended while the HFS+ stick's was in the hook's window, and
+// Engine opened that stick's library again 434 ms after its Unmount call. The hook spent 585 ms
+// before the unmount (systemctl stop for two units that were not loaded, 54-62 ms each, then
+// rb-bridge's start for a pass with nothing to write, 469 ms), so all 30 tries failed "target is
+// busy" with nothing on screen. The stand-ins below take the deck's times.
+#define ENGINE_REOPEN_MS 434
+#define IMMEDIATE_MS 50
+static char eject_log[PATH_MAX];static int64_t umount_at;
+static void eject_standin(char *path,const char *root,const char *name,const char *seconds,int status) {
+    char script[PATH_MAX*2];join(path,root,name);
+    snprintf(script,sizeof script,"#!/bin/sh\necho \"%s $*\" >> '%s'\nsleep %s\nexit %d\n",name,eject_log,seconds,status);
+    write_file(path,script);assert(!chmod(path,0700));
+}
+static int count_in(const char *path,const char *needle) {
+    char buf[16384]={0};int fd=open(path,O_RDONLY|O_CLOEXEC);if(fd<0)return 0;
+    ssize_t n=read(fd,buf,sizeof buf-1);close(fd);if(n<=0)return 0;
+    int k=0;for(char *q=buf;(q=strstr(q,needle));q+=strlen(needle))k++;
+    return k;
+}
+// A rekordbox stick as stream-sync's watcher knows it: an export, the bridge's snapshot, and an m.db
+// whose SQLite header holds the change counter (24) and version-valid-for (92).
+static void make_rb_stick(const char *vol) {
+    char p[PATH_MAX];unsigned char hdr[4096]={0};
+    join(p,vol,"PIONEER/rekordbox");assert(!make_dirs(p));
+    join(p,vol,"PIONEER/rekordbox/export.pdb");write_file(p,"pdb");
+    join(p,vol,"Engine Library/Database2");assert(!make_dirs(p));
+    join(p,vol,"Engine Library/Database2/.rb-bridge-snapshot");write_file(p,"snapshot\n");
+    memcpy(hdr,"SQLite format 3",16);hdr[27]=41;hdr[95]=41;
+    join(p,vol,"Engine Library/Database2/m.db");
+    int fd=open(p,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600);assert(fd>=0);
+    assert(write(fd,hdr,sizeof hdr)==(ssize_t)sizeof hdr);assert(!close(fd));
+}
+static void in_sync_mark_path(const char *vol,char out[PATH_MAX]) {
+    uint64_t h=hash_bytes(UINT64_C(14695981039346656037),vol,strlen(vol));
+    assert(snprintf(out,PATH_MAX,"%s/rb-cues-in-sync-%016llx",test_runtime,(unsigned long long)h)<PATH_MAX);
+}
+// The line stream-sync's watcher writes after a pass that left the stick in sync (pkg/bridge
+// cueInSyncLine), from the stick as it is now.
+static void mark_in_sync(const char *vol) {
+    char db[PATH_MAX],snap[PATH_MAX],mark[PATH_MAX],line[512];struct stat m,sn;unsigned char h[100];
+    join(db,vol,"Engine Library/Database2/m.db");join(snap,vol,"Engine Library/Database2/.rb-bridge-snapshot");
+    assert(!stat(db,&m)&&!stat(snap,&sn));
+    int fd=open(db,O_RDONLY|O_CLOEXEC);assert(fd>=0);assert(pread(fd,h,sizeof h,0)==(ssize_t)sizeof h);close(fd);
+    unsigned counter=((unsigned)h[24]<<24)|((unsigned)h[25]<<16)|((unsigned)h[26]<<8)|h[27];
+    unsigned valid=((unsigned)h[92]<<24)|((unsigned)h[93]<<16)|((unsigned)h[94]<<8)|h[95];
+    snprintf(line,sizeof line,"enginex-cues-in-sync v1 mdb %llu %llu %lld %lld %u %u snap %llu %llu %lld %lld\n",
+             (unsigned long long)m.st_dev,(unsigned long long)m.st_ino,(long long)m.st_size,
+             (long long)m.st_mtim.tv_sec*1000000000LL+m.st_mtim.tv_nsec,counter,valid,
+             (unsigned long long)sn.st_dev,(unsigned long long)sn.st_ino,(long long)sn.st_size,
+             (long long)sn.st_mtim.tv_sec*1000000000LL+sn.st_mtim.tv_nsec);
+    assert(!make_dirs(test_runtime));in_sync_mark_path(vol,mark);unlink(mark);write_file(mark,line); // a new file: 0600
+}
+// Engine commits to m.db: SQLite moves the header's change counter.
+static void engine_writes_mdb(const char *vol) {
+    char db[PATH_MAX];join(db,vol,"Engine Library/Database2/m.db");
+    int fd=open(db,O_RDWR|O_CLOEXEC);assert(fd>=0);unsigned char next=42;
+    assert(pwrite(fd,&next,1,27)==1);assert(!close(fd));
+}
+static int unmount_record_time(struct libmnt_context *c){c->status=1;real_calls++;umount_at=now_ms();return 0;}
+static int real_unmount_timed(struct libmnt_context *c){umount_at=now_ms();return real_unmount(c);}
+static void test_eject_in_sync_runs_nothing(const char *root) {
+    char vol[PATH_MAX],p[PATH_MAX],mark[PATH_MAX],want[PATH_MAX+64],import_u[64];
+    join(vol,MEDIA_ROOT,"IN-SYNC");make_rb_stick(vol);in_sync_mark_path(vol,mark);
+    join(eject_log,root,"in-sync.log");
+    eject_standin(test_systemctl,root,"systemctl","0.045",5);eject_standin(test_rb_bridge,root,"rb-bridge","0.455",0);
+    snprintf(want,sizeof want,"rb-bridge --mount-path %s --writeback-cues --on-eject",vol);
+    // 1. In sync and no helper unit loaded: nothing runs, and the unmount follows at once.
+    mark_in_sync(vol);unlink(eject_log);
+    struct libmnt_context c1={.target=vol};int64_t t0=now_ms();
+    assert(!unmount_dispatch(&c1,unmount_record_time));
+    assert(access(eject_log,F_OK)==-1&&errno==ENOENT);
+    assert(umount_at-t0<IMMEDIATE_MS);
+    // 2. Engine wrote m.db since (its change counter moved): the pass runs before the unmount.
+    engine_writes_mdb(vol);unlink(eject_log);
+    struct libmnt_context c2={.target=vol};assert(!unmount_dispatch(&c2,unmount_record_time));
+    assert(count_in(eject_log,want)==1);
+    // 3. A live journal, 4. another snapshot, 5. a line anyone may write, 6. a line with more after it:
+    // each runs the pass.
+    for(int k=3;k<=6;k++) {
+        mark_in_sync(vol);unlink(eject_log);
+        join(p,vol,"Engine Library/Database2/m.db-journal");
+        if(k==3)write_file(p,"hot journal");
+        if(k==4){join(p,vol,"Engine Library/Database2/.rb-bridge-snapshot");write_file(p,"another snapshot\n");}
+        if(k==5)assert(!chmod(mark,0666));
+        if(k==6){int fd=open(mark,O_WRONLY|O_APPEND|O_CLOEXEC);assert(fd>=0&&write(fd,"x\n",2)==2);close(fd);}
+        struct libmnt_context ck={.target=vol};assert(!unmount_dispatch(&ck,unmount_record_time));
+        assert(count_in(eject_log,want)==1);
+        join(p,vol,"Engine Library/Database2/m.db-journal");unlink(p);
+    }
+    // 7. A helper unit that is loaded is still stopped before the unmount.
+    mark_in_sync(vol);unlink(eject_log);import_unit(vol,import_u);declare_loaded(import_u,1);
+    snprintf(want,sizeof want,"systemctl stop --quiet %s",import_u);
+    struct libmnt_context c7={.target=vol};assert(!unmount_dispatch(&c7,unmount_record_time));
+    assert(count_in(eject_log,want)==1&&count_in(eject_log,"rb-bridge")==0);
+    declare_loaded(import_u,0);
+    test_systemctl[0]=0;test_rb_bridge[0]=0;unlink(eject_log);unlink(mark);
+    puts("2026-11-30: an Eject of a stick in sync starts nothing before the unmount; a change, doubt or a loaded helper still runs it: PASS");
+}
+// stream-sync's gateway stand-in: answers every request with reply after delay_ms; with vol set it
+// writes back first (a file on the stick) and leaves the in-sync line, as the watcher's pass does.
+static pid_t gateway_pid;static char gateway_log[PATH_MAX];
+static void gateway_note(const char *what) {
+    int fd=open(gateway_log,O_WRONLY|O_CREAT|O_APPEND|O_CLOEXEC,0600);
+    if(fd>=0){ssize_t w=write(fd,what,strlen(what));(void)w;close(fd);}
+}
+static void gateway_start(int delay_ms,const char *reply,const char *vol) {
+    int sfd=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0);assert(sfd>=0);
+    struct sockaddr_in a;memset(&a,0,sizeof a);a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    socklen_t l=sizeof a;assert(!bind(sfd,(struct sockaddr *)&a,sizeof a)&&!listen(sfd,8));
+    assert(!getsockname(sfd,(struct sockaddr *)&a,&l));
+    pid_t parent=getpid();gateway_pid=fork();assert(gateway_pid>=0);
+    if(!gateway_pid) {
+        // Never outlive a failed test: an orphan keeps the heavy lock that flock handed down.
+        if(prctl(PR_SET_PDEATHSIG,SIGKILL)||getppid()!=parent)_exit(1);
+        for(;;) {
+            int c=accept(sfd,NULL,NULL);if(c<0)_exit(1);
+            char req[2048];size_t n=0;ssize_t r;
+            while(n<sizeof req-1&&(r=read(c,req+n,sizeof req-1-n))>0){n+=(size_t)r;req[n]=0;if(strstr(req,"\r\n\r\n"))break;}
+            req[n]=0;char *eol=strstr(req,"\r\n");if(eol)*eol=0;
+            char line[2100];snprintf(line,sizeof line,"request %s\n",req);gateway_note(line);
+            usleep((useconds_t)delay_ms*1000);
+            if(vol&&*vol){char p[PATH_MAX];join(p,vol,"PIONEER/rekordbox/written-back");write_file(p,"cues");mark_in_sync(vol);}
+            gateway_note("replied\n");
+            ssize_t w=write(c,reply,strlen(reply));(void)w;close(c);
+        }
+    }
+    close(sfd);test_gateway_port=ntohs(a.sin_port);
+}
+static void gateway_stop(void){if(gateway_pid>0){kill(gateway_pid,SIGKILL);waitpid(gateway_pid,NULL,0);}gateway_pid=0;test_gateway_port=0;}
+#define GATEWAY_OK "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 19\r\n\r\n{\"tracksChanged\":1}"
+static void test_eject_pending_cues_through_the_gateway(const char *root) {
+    char vol[PATH_MAX],mark[PATH_MAX],want[PATH_MAX+64];
+    join(vol,MEDIA_ROOT,"PENDING CUES");make_rb_stick(vol);in_sync_mark_path(vol,mark);unlink(mark);
+    join(eject_log,root,"pending.log");join(gateway_log,root,"gateway.log");
+    eject_standin(test_systemctl,root,"systemctl","0.045",5);eject_standin(test_rb_bridge,root,"rb-bridge","0.455",0);
+    snprintf(want,sizeof want,"rb-bridge --mount-path %s --writeback-cues --on-eject",vol);
+    const char *req="request POST /v1/enginex/rekordbox/writeback?final=1&drive=PENDING%20CUES HTTP/1.1\n";
+    // 1. Cues pending: the hook asks stream-sync itself, waits for the pass, then unmounts. rb-bridge
+    // never starts; the window is the pass.
+    unlink(eject_log);unlink(gateway_log);gateway_start(150,GATEWAY_OK,vol);
+    struct libmnt_context c1={.target=vol};int64_t t0=now_ms();
+    assert(!unmount_dispatch(&c1,unmount_record_time));
+    assert(count_in(gateway_log,req)==1&&count_in(gateway_log,"replied\n")==1&&count_in(eject_log,"rb-bridge")==0);
+    assert(umount_at-t0>=150&&umount_at-t0<150+300);
+    // 2. That pass left the stick in sync: the next Eject asks nothing and unmounts at once.
+    struct libmnt_context c2={.target=vol};t0=now_ms();
+    assert(!unmount_dispatch(&c2,unmount_record_time));
+    assert(count_in(gateway_log,"request ")==1&&umount_at-t0<IMMEDIATE_MS);
+    gateway_stop();
+    // 3. An earlier stream-sync (404) or 4. none behind the port: rb-bridge runs the pass, as before.
+    for(int k=3;k<=4;k++) {
+        unlink(mark);unlink(eject_log);unlink(gateway_log);
+        if(k==3)gateway_start(0,"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",NULL);
+        else {
+            int s0=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0);struct sockaddr_in a;memset(&a,0,sizeof a);
+            a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);socklen_t l=sizeof a;
+            assert(s0>=0&&!bind(s0,(struct sockaddr *)&a,sizeof a)&&!getsockname(s0,(struct sockaddr *)&a,&l));
+            test_gateway_port=ntohs(a.sin_port);close(s0);
+        }
+        struct libmnt_context ck={.target=vol};assert(!unmount_dispatch(&ck,unmount_record_time));
+        assert(count_in(eject_log,want)==1);
+        gateway_stop();
+    }
+    // 5. stream-sync's pass fails (400) or 6. outlasts the budget: the unmount goes on, and rb-bridge
+    // does not run the pass a second time.
+    for(int k=5;k<=6;k++) {
+        unlink(eject_log);unlink(gateway_log);
+        if(k==6)test_writeback_timeout_ms=300;
+        gateway_start(k==5?0:2000,k==5?"HTTP/1.1 400 Bad Request\r\nContent-Length: 24\r\n\r\n{\"error\":\"export busy\"}\n":GATEWAY_OK,NULL);
+        struct libmnt_context ck={.target=vol};t0=now_ms();
+        assert(!unmount_dispatch(&ck,unmount_record_time));
+        assert(count_in(gateway_log,"request ")==1&&count_in(eject_log,"rb-bridge")==0);
+        if(k==6)assert(umount_at-t0>=300&&umount_at-t0<300+300);
+        gateway_stop();test_writeback_timeout_ms=12000;
+    }
+    test_systemctl[0]=0;test_rb_bridge[0]=0;unlink(eject_log);unlink(gateway_log);unlink(mark);
+    puts("2026-11-30: pending cues are written back through stream-sync's gateway before the unmount, rb-bridge only when no stream-sync takes the pass: PASS");
+}
+static pid_t engine_reopens(const char *file,int delay_ms) {
+    pid_t parent=getpid(),pid=fork();assert(pid>=0);
+    if(!pid) {
+        if(prctl(PR_SET_PDEATHSIG,SIGKILL)||getppid()!=parent)_exit(1);
+        usleep((useconds_t)delay_ms*1000);int fd=open(file,O_RDONLY|O_CLOEXEC);if(fd<0)_exit(1);pause();_exit(0);
+    }
+    return pid;
+}
+static void engine_closes(pid_t pid){kill(pid,SIGKILL);waitpid(pid,NULL,0);}
+// A stick is a filesystem of its own (tmpfs), so the read-write HFS+ path's syncfs flushes only it,
+// as on a deck, and not the build host's root filesystem.
+static void bind_stick(const char *root,const char *name,char vol[PATH_MAX]) {
+    char disk[PATH_MAX],dname[NAME_MAX];snprintf(dname,sizeof dname,"disk-%s",name);
+    join(disk,root,dname);assert(!make_dirs(disk));assert(!mount("tmpfs",disk,"tmpfs",0,"size=8m,mode=0755"));
+    join(vol,MEDIA_ROOT,name);assert(!make_dirs(vol));
+    assert(!mount(disk,vol,NULL,MS_BIND,NULL));make_rb_stick(vol);
+}
+static void unbind_stick(const char *vol){if(count_mounts(vol))assert(!umount2(vol,MNT_DETACH));rmdir(vol);}
+static void drop_disk(const char *root,const char *name) {
+    char disk[PATH_MAX],dname[NAME_MAX];snprintf(dname,sizeof dname,"disk-%s",name);
+    join(disk,root,dname);assert(!umount2(disk,MNT_DETACH));rmdir(disk);
+}
+static void test_overlapped_eject_beats_engines_reopen(const char *root) {
+    for(int rw=1;rw>=0;rw--) {
+        char a[PATH_MAX],b[PATH_MAX],db[PATH_MAX];
+        join(eject_log,root,"overlap.log");unlink(eject_log);
+        eject_standin(test_systemctl,root,"systemctl","0.045",5);eject_standin(test_rb_bridge,root,"rb-bridge","0.455",0);
+        bind_stick(root,rw?"KDATA-1":"KDATA-2",a);bind_stick(root,rw?"enginex-hfs":"USB-2",b);
+        mark_in_sync(a);mark_in_sync(b);
+        if(rw){snprintf(test_hfs_rw_target,sizeof test_hfs_rw_target,"%s",b);test_dev_present_val=1;}
+        struct libmnt_context ca={.target=a};assert(!unmount_dispatch(&ca,real_unmount_timed)&&ca.status==1);
+        // The second stick's Eject starts at once; Engine opens its library again 434 ms later.
+        join(db,b,"Engine Library/Database2/m.db");pid_t engine=engine_reopens(db,ENGINE_REOPEN_MS);
+        struct libmnt_context cb={.target=b};int64_t t0=now_ms();int rc=unmount_dispatch(&cb,real_unmount_timed);
+        engine_closes(engine);
+        int64_t took=umount_at-t0;int ran=count_in(eject_log,"\n"); // one line per helper run
+        unbind_stick(a);unbind_stick(b);drop_disk(root,rw?"KDATA-1":"KDATA-2");drop_disk(root,rw?"enginex-hfs":"USB-2");
+        test_hfs_rw_target[0]=0;
+        fprintf(stderr,"overlapped Eject (%s): rc %d after %lld ms, %d helper runs\n",rw?"rw HFS+":"FAT32",rc,(long long)took,ran);
+        assert(!rc&&cb.status==1&&took<IMMEDIATE_MS&&!ran);
+    }
+    test_systemctl[0]=0;test_rb_bridge[0]=0;unlink(eject_log);
+    puts("2026-11-30: the second of two overlapping Ejects unmounts before Engine opens its library again (rw HFS+ and FAT32): PASS");
+}
+static void test_single_stick_eject_is_immediate(const char *root) {
+    char v[PATH_MAX];join(eject_log,root,"single.log");unlink(eject_log);
+    eject_standin(test_systemctl,root,"systemctl","0.045",5);eject_standin(test_rb_bridge,root,"rb-bridge","0.455",0);
+    bind_stick(root,"SINGLE",v);mark_in_sync(v);
+    snprintf(test_hfs_rw_target,sizeof test_hfs_rw_target,"%s",v);test_dev_present_val=1;
+    struct libmnt_context c={.target=v};int64_t t0=now_ms();int rc=unmount_dispatch(&c,real_unmount_timed);
+    int64_t took=umount_at-t0;int ran=count_in(eject_log,"\n"); // one line per helper run
+    unbind_stick(v);drop_disk(root,"SINGLE");test_hfs_rw_target[0]=0;test_systemctl[0]=0;test_rb_bridge[0]=0;unlink(eject_log);
+    fprintf(stderr,"single Eject: rc %d after %lld ms, %d helper runs\n",rc,(long long)took,ran);
+    assert(!rc&&c.status==1&&took<IMMEDIATE_MS&&!ran);
+    puts("2026-11-30: a single Eject of a stick in sync unmounts within milliseconds and starts nothing: PASS");
+}
+static void test_pending_cues_written_then_ejected(const char *root) {
+    char v[PATH_MAX],db[PATH_MAX],p[PATH_MAX],mark[PATH_MAX],disk[PATH_MAX];
+    join(eject_log,root,"written.log");join(gateway_log,root,"written-gateway.log");unlink(eject_log);unlink(gateway_log);
+    eject_standin(test_systemctl,root,"systemctl","0.045",5);eject_standin(test_rb_bridge,root,"rb-bridge","0.455",0);
+    bind_stick(root,"PENDING-RW",v);in_sync_mark_path(v,mark);unlink(mark);join(disk,root,"disk-PENDING-RW");
+    snprintf(test_hfs_rw_target,sizeof test_hfs_rw_target,"%s",v);test_dev_present_val=1;
+    // 1. Written back, then ejected: the pass ends before the unmount, which follows at once.
+    gateway_start(200,GATEWAY_OK,v);
+    struct libmnt_context c1={.target=v};int64_t t0=now_ms();int rc=unmount_dispatch(&c1,real_unmount_timed);
+    int64_t took=umount_at-t0;
+    join(p,disk,"PIONEER/rekordbox/written-back");
+    fprintf(stderr,"pending cues: rc %d, unmount %lld ms after the call\n",rc,(long long)took);
+    assert(!rc&&c1.status==1&&!access(p,F_OK)&&count_in(gateway_log,"replied\n")==1&&took>=200&&took<200+300);
+    assert(count_in(eject_log,"rb-bridge")==0);
+    // 2. Engine opens the library during that pass (another Eject ended meanwhile): this try is busy...
+    assert(!unlink(p));unlink(mark);assert(!mount(disk,v,NULL,MS_BIND,NULL));
+    join(db,v,"Engine Library/Database2/m.db");pid_t engine=engine_reopens(db,100);
+    struct libmnt_context c2={.target=v};rc=unmount_dispatch(&c2,real_unmount_timed);
+    assert(rc&&c2.status!=1&&count_mounts(v)==1);
+    // ...and the next Eject, once Engine released it again, unmounts at once: the pass left it in sync.
+    engine_closes(engine);
+    struct libmnt_context c3={.target=v};t0=now_ms();rc=unmount_dispatch(&c3,real_unmount_timed);took=umount_at-t0;
+    fprintf(stderr,"next Eject after a busy one: rc %d after %lld ms\n",rc,(long long)took);
+    assert(!rc&&c3.status==1&&took<IMMEDIATE_MS&&count_in(gateway_log,"request ")==2);
+    gateway_stop();unbind_stick(v);drop_disk(root,"PENDING-RW");test_hfs_rw_target[0]=0;test_systemctl[0]=0;test_rb_bridge[0]=0;
+    unlink(eject_log);unlink(gateway_log);unlink(mark);
+    puts("2026-11-30: pending cues are written back before the unmount; a try Engine made busy is followed by an Eject that works at once: PASS");
+}
 int main(int argc,char **argv) {
     if(argc>1&&!strcmp(argv[1],"--mock-lklfuse"))return run_mock_lklfuse(argc,argv);
     char root[]="/tmp/enginex-edisks-tests-XXXXXX";assert(mkdtemp(root));
     join(test_prepare_state,root,"run/enginex-usb-preparing");char prep_run[PATH_MAX];join(prep_run,root,"run");assert(!make_dirs(prep_run));
     join(test_media,root,"media");join(test_library,root,"libraries");join(test_runtime,root,"runtime");
     join(test_legacy_library,root,"legacy-libraries");join(test_utab,root,"utab");assert(!make_dirs(test_utab));
-    assert(!make_dirs(test_media));test_guardian_window_floor();test_paths_and_copy(root);test_premount_shallow_walk_large_assets(root);test_eject_stops_the_background_import(root);test_eject_stops_the_remount_helper(root);test_eject_runs_cue_writeback(root);test_eject_writeback_overrun(root);test_only_an_eject_marks_the_stick(root);test_leftover_mount_folder(root);test_compat_symlink_root(root);test_time();test_slow_marker_follows_every_export_file(root);test_only_an_export_makes_a_rekordbox_stick(root);test_monitor_sees_plain_device_mount(root);test_monitor_hides_new_and_old_view_names(root);test_hfs_rw_unit(root);test_hfs_gen2_unit(root);test_review_r2_proofs(root);
+    join(test_transient_dir,root,"transient");assert(!make_dirs(test_transient_dir));
+    assert(!make_dirs(test_media));test_guardian_window_floor();test_paths_and_copy(root);test_premount_shallow_walk_large_assets(root);test_eject_stops_the_background_import(root);test_eject_stops_the_remount_helper(root);test_eject_runs_cue_writeback(root);test_eject_writeback_overrun(root);test_eject_in_sync_runs_nothing(root);test_eject_pending_cues_through_the_gateway(root);test_only_an_eject_marks_the_stick(root);test_leftover_mount_folder(root);test_compat_symlink_root(root);test_time();test_slow_marker_follows_every_export_file(root);test_only_an_export_makes_a_rekordbox_stick(root);test_monitor_sees_plain_device_mount(root);test_monitor_hides_new_and_old_view_names(root);test_hfs_rw_unit(root);test_hfs_gen2_unit(root);test_review_r2_proofs(root);
     if(argc>1&&(!strcmp(argv[1],"--instant")||!strcmp(argv[1],"--mounts")))test_hfs_instant_check(root);
     if(argc>1&&(!strcmp(argv[1],"--pull-folder")||!strcmp(argv[1],"--mounts")))test_hotpull_removes_mount_folder(root);
-    if(argc>1&&!strcmp(argv[1],"--mounts")){test_prepare_state_lifecycle(root);test_hfs_rw_policy(root);test_hfs_gen2_lkl_policy(root,argv[0]);test_mounts(root);test_foreign_owned_root(root);test_hfs_mount_runs_bridge(root);test_first_insert_converted_before_visible(root);test_timeout_starts_import_and_pending_swap_overrides_slow_marker(root);test_stock_engine_stick_unaffected(root);test_library_is_walked_once(root);test_two_sticks_at_once(root);test_hfs_visible_mount_reuses_the_converted_library(root);test_private_mount_leaves_nothing_behind(root);test_hfs_view_copies_only_metadata(root);test_heal_before_visible(root);test_eject_while_another_stick_converts(root);test_eject_of_a_pulled_stick(root);test_removal_detaches_a_view_in_use(root);test_heal_marker_survives_another_port(root);test_hfs_view_with_a_long_entry_name(root);test_hfs_view_artwork_is_writable(root);test_seed_keeps_its_own_previous_generation(root);test_view_binds_stay_out_of_a_shared_data(root);test_guardian_from_the_data_bundle(root);test_slow_marker_survives_another_port(root);test_hfs_view_scale_and_47879b10_253(root);}
+    if(argc>1&&!strcmp(argv[1],"--mounts")){test_prepare_state_lifecycle(root);test_hfs_rw_policy(root);test_overlapped_eject_beats_engines_reopen(root);test_single_stick_eject_is_immediate(root);test_pending_cues_written_then_ejected(root);test_hfs_gen2_lkl_policy(root,argv[0]);test_mounts(root);test_foreign_owned_root(root);test_hfs_mount_runs_bridge(root);test_first_insert_converted_before_visible(root);test_timeout_starts_import_and_pending_swap_overrides_slow_marker(root);test_stock_engine_stick_unaffected(root);test_library_is_walked_once(root);test_two_sticks_at_once(root);test_hfs_visible_mount_reuses_the_converted_library(root);test_private_mount_leaves_nothing_behind(root);test_hfs_view_copies_only_metadata(root);test_heal_before_visible(root);test_eject_while_another_stick_converts(root);test_eject_of_a_pulled_stick(root);test_removal_detaches_a_view_in_use(root);test_heal_marker_survives_another_port(root);test_hfs_view_with_a_long_entry_name(root);test_hfs_view_artwork_is_writable(root);test_seed_keeps_its_own_previous_generation(root);test_view_binds_stay_out_of_a_shared_data(root);test_guardian_from_the_data_bundle(root);test_slow_marker_survives_another_port(root);test_hfs_view_scale_and_47879b10_253(root);}
     // Mount tests have removed all namespace mounts before deleting fixtures.
     int tmp=open("/tmp",O_RDONLY|O_DIRECTORY);assert(tmp>=0);remove_tree(tmp,strrchr(root,'/')+1);close(tmp);
     puts("edisksd-hook: all requested tests passed");return 0;
