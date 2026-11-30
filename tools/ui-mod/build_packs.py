@@ -12479,7 +12479,161 @@ def edits(dev: bool):
             (swapped + "            deckViewsModel: responsiveWaveform.deckControl.bottomDeckViews",
              swapped.replace("deckControl.decksSwapped", "scDecksSwapped") + "            deckViewsModel: responsiveWaveform.deckControl.bottomDeckViews"),
             ("    " + swapped, "    " + swapped.replace("deckControl.decksSwapped", "scDecksSwapped")),
+            ("            active: responsiveWaveform.padViewController && (!bottomDecks.visible || Config.device.hasSideScreens)\n",
+             "            active: responsiveWaveform.padViewController && responsiveWaveform.padViewController.visible && (!bottomDecks.visible || Config.device.hasSideScreens)\n"),
+            ("                id: bottomPads\n",
+             "                id: bottomPads\n                persistent: true\n"),
         ]
+        # Layer-switch fast path: keep both layers' bottom DeckPads, Split DeckPads,
+        # DeckTrackData Main/Mini headers, Split DeckOverview controls, and TimeInfo
+        # milliseconds alive across switches, and gate all hidden work and overlays.
+        scaled["Skins/EngineOS/UI/CompositeControls/DeckPads/DeckPads.qml"] = [
+            ("import Embedded\n", "import Embedded\nimport Planck 1.0\n"),
+            ("    required property bool decksSwapped\n",
+             "    required property bool decksSwapped\n"
+             "    property bool persistent: false\n\n"
+             "    readonly property var scPersistentDecks: {\n"
+             '        const p = Planck.getProperty("/GUI/Decks/Decks")\n'
+             "        const e = p && p.translator ? p.translator.entries : null\n"
+             "        const out = []\n"
+             "        if (e && e.length) {\n"
+             "            for (let i = 0; i < e.length; i++) {\n"
+             "                const n = Number(e[i])\n"
+             "                if (n > 0) out.push(n)\n"
+             "            }\n"
+             "        }\n"
+             "        if (out.length) return out\n"
+             "        return Config.audio && Config.audio.numberOfDecks === 4 ? [1, 2, 3, 4] : [1, 2]\n"
+             "    }\n\n"
+             "    readonly property var scActiveSlots: {\n"
+             "        const m = {}\n"
+             "        const src = deckPads.padsModel || []\n"
+             "        for (let i = 0; i < src.length; i++) m[Number(src[i])] = i\n"
+             "        return m\n"
+             "    }\n"),
+            ("            model: deckPads.padsModel\n\n"
+             "            Pads {\n"
+             "                required property string modelData\n\n"
+             "                Layout.fillWidth: true\n"
+             "                Layout.preferredWidth: 400\n"
+             "                deckIndex: modelData\n",
+             "            model: deckPads.persistent ? deckPads.scPersistentDecks : deckPads.padsModel\n\n"
+             "            Pads {\n"
+             "                required property int index\n"
+             "                required property var modelData\n"
+             "                readonly property int scDeckNum: Number(modelData)\n"
+             "                readonly property int scSlot: deckPads.persistent\n"
+             "                    ? (deckPads.scActiveSlots[scDeckNum] !== undefined ? deckPads.scActiveSlots[scDeckNum] : -1)\n"
+             "                    : -2\n\n"
+             "                visible: !deckPads.persistent || scSlot >= 0\n"
+             "                Layout.fillWidth: true\n"
+             "                Layout.preferredWidth: 400\n"
+             "                Layout.row: 0\n"
+             "                Layout.column: deckPads.persistent ? (scSlot >= 0 ? scSlot : 0) : index\n"
+             "                deckIndex: scDeckNum\n"),
+        ]
+        scaled["Skins/EngineOS/UI/CompositeControls/Decks/Decks.qml"] = [(
+            "                    active: control.padsVisible &&\n"
+            "                        deckLayout.deckView.deckGroupMode === PerformanceViewDeckControllerInterface.Split &&\n"
+            "                        deckLayout.deckView.deckSizeMode === PerformanceViewDeckInterface.Mini &&\n"
+            "                        !Config.device.hasSideScreens\n"
+            "                    visible: active\n",
+            "                    active: control.padsVisible &&\n"
+            "                        deckLayout.deckView.deckGroupMode === PerformanceViewDeckControllerInterface.Split &&\n"
+            "                        !Config.device.hasSideScreens\n"
+            "                    visible: active &&\n"
+            "                        deckLayout.deckView.deckSizeMode === PerformanceViewDeckInterface.Mini\n",
+        )]
+        scaled[ROOT + "Items/Pads/Pads.qml"].extend([
+            ("    readonly property bool isPadLayoutMirrored: !Config.ui.hasFixedPadLayout && deckIndex % 2 == 1\n",
+             "    readonly property bool isPadLayoutMirrored: !Config.ui.hasFixedPadLayout && deckIndex % 2 == 1\n"
+             "    onVisibleChanged: if (!visible && padViewDeckModeSelect && padViewDeckModeSelect.visible) padViewDeckModeSelect.hide()\n"),
+            ("        enabled: pads.padViewDeckModeSelect.showModeSelectUI\n",
+             "        enabled: pads.visible && pads.padViewDeckModeSelect.showModeSelectUI\n"),
+        ])
+        scaled["Skins/EngineOS/UI/Controls/Pad.qml"] = [
+            ("                property bool shouldFlash: model.flash &&\n",
+             "                readonly property bool scPadVisible: pad.visible\n"
+             "                onScPadVisibleChanged: if (!scPadVisible && flashAnimation.running) { flashAnimation.stop(); opacity = Qt.binding(function() { return model.empty ? 1 : 0.3 }) }\n"
+             "                property bool shouldFlash: pad.visible && model.flash &&\n"),
+            ("                    from: 1\n                    to: 0.3\n                }\n\n                Behavior on color {\n",
+             "                    from: 1\n                    to: 0.3\n                }\n\n                Behavior on color {\n                    enabled: pad.visible\n"),
+            ("                visible: model.activeSymbol\n",
+             "                visible: pad.visible && model.activeSymbol\n"),
+            ("                color: model.backgroundActive ? Style.font02Color : Style.font01Color\n                Behavior on color {\n",
+             "                color: model.backgroundActive ? Style.font02Color : Style.font01Color\n                Behavior on color {\n                    enabled: pad.visible\n"),
+        ]
+        scaled["Skins/EngineOS/UI/CompositeControls/DeckTrackData/DeckTrackData.qml"] = [
+            ("    contentItem: Loader {\n        id: contentLoader\n    }\n",
+             "    readonly property int scGroupMode: deckView.deckGroupMode\n"
+             "    readonly property int scSizeMode: deckView.deckSizeMode\n"
+             "    readonly property bool scGrouped: !isPortrait && scGroupMode === PerformanceViewDeckControllerInterface.Grouped\n"
+             "    readonly property bool scSplit: !isPortrait && scGroupMode === PerformanceViewDeckControllerInterface.Split\n"
+             "    readonly property bool scCanMini: scSplit || (scGrouped && (scSizeMode === PerformanceViewDeckInterface.Mini ||\n"
+             "        (PlanckGUI.views.performanceViewController.deckController && PlanckGUI.views.performanceViewController.deckController.deckViews &&\n"
+             "            PlanckGUI.views.performanceViewController.deckController.deckViews.length > 2)))\n\n"
+             "    contentItem: Item {\n"
+             "        id: contentHost\n\n"
+             "        Loader {\n"
+             "            id: mainLoader\n"
+             "            anchors.fill: parent\n"
+             "            active: control.scGrouped || control.scSplit\n"
+             "            visible: active && control.visible && control.scSizeMode === PerformanceViewDeckInterface.Main\n"
+             "            sourceComponent: control.scSplit ? splitMainDeckComp : groupedMainDeckComp\n"
+             "        }\n\n"
+             "        Loader {\n"
+             "            id: miniLoader\n"
+             "            anchors.fill: parent\n"
+             "            active: control.scCanMini\n"
+             "            visible: active && control.visible && control.scSizeMode === PerformanceViewDeckInterface.Mini\n"
+             "            sourceComponent: control.scSplit ? splitMiniDeckComp : groupedMiniDeckComp\n"
+             "        }\n\n"
+             "        Loader {\n"
+             "            id: portraitLoader\n"
+             "            anchors.fill: parent\n"
+             "            active: control.isPortrait\n"
+             "            visible: active && control.visible\n"
+             "            sourceComponent: portraitDeckComp\n"
+             "        }\n"
+             "    }\n"),
+            ("            PropertyChanges {\n                target: contentLoader\n                sourceComponent: portraitDeckComp\n            }\n", ""),
+            ("            PropertyChanges {\n                target: contentLoader\n                sourceComponent: groupedMainDeckComp\n            }\n", ""),
+            ("            PropertyChanges {\n                target: contentLoader\n                sourceComponent: groupedMiniDeckComp\n            }\n", ""),
+            ("            PropertyChanges {\n                target: contentLoader\n                sourceComponent: splitMainDeckComp\n            }\n", ""),
+            ("            PropertyChanges {\n                target: contentLoader\n                sourceComponent: splitMiniDeckComp\n            }\n", ""),
+        ]
+        scaled[bj + "DeckOverview/DeckOverview.qml"].extend([
+            ("            active: false\n            visible: active && control.deckData.songLoaded\n",
+             "            active: control.deckView.deckGroupMode === PerformanceViewDeckControllerInterface.Split\n"
+             "            visible: active && control.deckView.deckSizeMode === PerformanceViewDeckInterface.Mini && control.deckData.songLoaded\n"),
+            ("            PropertyChanges {\n                target: rightComponentLoader\n                active: true\n            }\n", ""),
+        ])
+        scaled[ROOT + "Items/TimeInfo.qml"] = [(
+            "                    active: control.showMilliseconds && control.visible && showing\n"
+            "                    sourceComponent: Text {\n"
+            '                        objectName: "Deck_TimeInfo_FloatTextItem"\n'
+            '                        text: ".%1".arg(control.timeInfo.milliseconds)\n'
+            "                        textFormat: Text.PlainText\n"
+            "                        color: control.floatColor\n"
+            "                        font: control.floatFont\n"
+            "                    }\n",
+            "                    active: control.showMilliseconds && showing\n"
+            "                    visible: active && control.visible\n"
+            "                    sourceComponent: Text {\n"
+            "                        id: floatTextItem\n"
+            '                        objectName: "Deck_TimeInfo_FloatTextItem"\n'
+            "                        textFormat: Text.PlainText\n"
+            "                        color: control.floatColor\n"
+            "                        font: control.floatFont\n\n"
+            "                        Binding {\n"
+            "                            target: floatTextItem\n"
+            '                            property: "text"\n'
+            '                            value: control.timeInfo ? ".%1".arg(control.timeInfo.milliseconds) : ""\n'
+            "                            when: control.visible && showing\n"
+            "                            restoreMode: Binding.RestoreNone\n"
+            "                        }\n"
+            "                    }\n",
+        )]
         scaled["Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/AlbumArt.qml"] = [(
             "        source: albumArt.albumArtPath\n",
             art_source("        ", "albumArt.deckIndex", "albumArt.albumArtPath", "albumArt.deckView && albumArt.deckView.artistSongView ? albumArt.deckView.artistSongView.songName : \"\"", "scArtImage", add_id=True))]
