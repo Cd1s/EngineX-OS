@@ -2413,8 +2413,9 @@ static void settle_generation(const char *from) {
 // Database2 of the generation `from` replaces the stick's own, whole or not at all, and only while
 // the stick's is still the one the generation was copied from (its signature is carry_sig): a
 // library changed elsewhere since (another deck, a computer) is never overwritten, and the deck's
-// stays in /data. As in carry_library the copy is staged beside Engine Library (engine-guardian
-// resolves its tracks' paths from there as from Engine Library), synced and checked. Covers the
+// stays in /data. As in carry_library the copy is staged beside Engine Library, synced and checked;
+// engine-guardian resolves its tracks' paths from the stick's own Engine Library, where Engine reads
+// them once the copy is in place (Engine DJ Desktop keeps the audio in there, review D). Covers the
 // stick lacks are copied, then its Database2 goes aside, the copy is renamed in, and the old one
 // goes: the copy holds all of it, as it started as a copy of it and only Engine wrote to it since.
 static int carry_database(int root,const char *mount_path,const char *label_target,const char *from,int64_t deadline) {
@@ -2514,8 +2515,9 @@ static int carry_library(const char *mount_path,const char *label_target,const c
     }
 }
 // carry_library in a private rw mount before any other: 0 when the stick may be mounted rw, -1
-// when it stays read-only with its library in /data.
-static int carry_premount(struct libmnt_context *ctx,int (*real)(struct libmnt_context *),int64_t deadline) {
+// when it stays read-only with its library in /data. Out of time, the library is remembered as too
+// large to carry at mount only when it had the whole window (whole_window, as hfs_gen2_mount_flow).
+static int carry_premount(struct libmnt_context *ctx,int (*real)(struct libmnt_context *),int64_t deadline,int whole_window) {
     const char *target=mnt_context_get_target(ctx);
     pid_t pid=fork();if(pid<0)return -1;
     if(!pid) {
@@ -2534,7 +2536,7 @@ static int carry_premount(struct libmnt_context *ctx,int (*real)(struct libmnt_c
         usleep(20000);
     }
     char marker[PATH_MAX];
-    if(result==2&&!secure_runtime()&&!carry_marker(carry_from,marker)){int fd=open(marker,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);if(fd>=0)close(fd);}
+    if(result==2&&whole_window&&!secure_runtime()&&!carry_marker(carry_from,marker)){int fd=open(marker,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);if(fd>=0)close(fd);}
     return result?-1:0;
 }
 
@@ -2886,8 +2888,10 @@ static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_con
     seeded_hint[0]=0;carry_from[0]=0;
     in_hook=1;
     struct hfs_ctx_backup hfs_bk={0};
-    int whole_window=now_ms()-start<LOCK_WAIT_SLACK_MS;
     hfs_rw_approved=hfs_prepare_mount(ctx,&hfs_bk,deadline-POST_RESERVE_MS);
+    // After the volume check: a full check of a pulled stick can use most of the window, which says no
+    // more about the library's size than a wait for view_lock does (review D).
+    int whole_window=now_ms()-start<LOCK_WAIT_SLACK_MS;
     if(hfs_rw_approved==HFS_RW_LKLFUSE) {
         if(!hfs_gen2_mount_flow(ctx,&hfs_bk,deadline,whole_window)) {
             clear_eject(EJECTED,mnt_context_get_target(ctx));clear_eject(EJECTING,mnt_context_get_target(ctx));
@@ -2901,7 +2905,7 @@ static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_con
         hfs_restore_ro(ctx,&hfs_bk);
         carry_from[0]=0;
     }
-    if(hfs_bk.tried_rw&&*carry_from&&carry_premount(ctx,real,deadline-POST_RESERVE_MS)) {
+    if(hfs_bk.tried_rw&&*carry_from&&carry_premount(ctx,real,deadline-POST_RESERVE_MS,whole_window)) {
         note("HFS+ library carry-over failed, keeping read-only view on",mnt_context_get_target(ctx),0);
         hfs_rw_approved=HFS_RW_NONE;hfs_restore_ro(ctx,&hfs_bk);hfs_bk.tried_rw=0;
     }
