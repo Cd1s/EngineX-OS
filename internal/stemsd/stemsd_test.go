@@ -290,3 +290,17 @@ func TestResolveWorkerPathKeepsLegacyInstallation(t *testing.T) {
 		t.Fatalf("explicit worker changed to %q", got)
 	}
 }
+
+// #197 round 3: a render needs about 2 GB free with htdemucs (one worker peaked at 1.9 GB on a 3:47 track), a few
+// hundred MB with hpss; -min-free-mb overrides, 0 switches the check off.
+func TestMinFreeByBackend(t *testing.T) {
+	for _, tc := range []struct {
+		mb      int
+		backend string
+		want    uint64
+	}{{-1, "htdemucs", 2048 << 20}, {-1, "hpss", 512 << 20}, {0, "htdemucs", 0}, {4096, "hpss", 4096 << 20}} {
+		if got := minFreeBytes(tc.mb, tc.backend); got != tc.want {
+			t.Fatalf("minFreeBytes(%d, %s) = %d, want %d", tc.mb, tc.backend, got, tc.want)
+		}
+	}
+}

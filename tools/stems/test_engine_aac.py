@@ -174,8 +174,21 @@ class Round3Tests(unittest.TestCase):
             serve(Input(io.BytesIO(request(x))), io.BytesIO())
         lines = [l for l in err.getvalue().splitlines() if l.startswith('render: ')]
         self.assertEqual(len(lines), 1, err.getvalue())
-        for part in ('0.2 s of audio', 'waiting for the deck', 'model', 'separate', 'encode', 'send', '(hpss)'):
+        for part in ('0.2 s of audio', 'waiting for the deck', 'model', 'separate', 'encode', 'send', '(hpss)',
+                     'peak memory'):
             self.assertIn(part, lines[0])
+
+    def test_device_follows_the_memory_free(self):
+        def torch(cuda_free=None, mps=False):
+            cuda = types.SimpleNamespace(is_available=lambda: cuda_free is not None,
+                                         mem_get_info=lambda: (cuda_free, 8 << 30))
+            return types.SimpleNamespace(cuda=cuda, backends=types.SimpleNamespace(
+                mps=types.SimpleNamespace(is_available=lambda: mps)))
+        with mock.patch.object(sys, 'stderr', io.StringIO()):
+            self.assertEqual(worker.pick_device(torch(cuda_free=4 << 30)), 'cuda')
+            self.assertEqual(worker.pick_device(torch(cuda_free=1 << 30)), 'cpu')  # a card short of memory
+            self.assertEqual(worker.pick_device(torch(mps=True)), 'mps')
+            self.assertEqual(worker.pick_device(torch()), 'cpu')
 
     def test_cached_weights_load_offline_and_fall_back_online(self):
         hub = types.ModuleType('huggingface_hub')

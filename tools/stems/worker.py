@@ -406,6 +406,33 @@ def configure_torch_threads(torch):
             pass
 
 
+def pick_device(torch, need=2 << 30):
+    """#197 round 3: a CUDA card only when it has the memory for htdemucs (it has its own); Apple's GPU shares the
+    computer's memory, which enginex-stemsd checked before the render started; else the CPU."""
+    if torch.cuda.is_available():
+        try:
+            free = torch.cuda.mem_get_info()[0]
+        except Exception:
+            free = need
+        if free >= need:
+            return 'cuda'
+        print('htdemucs on the CPU: the GPU has %.1f GB free' % (free / 2**30), file=sys.stderr)
+    if torch.backends.mps.is_available():
+        return 'mps'
+    return 'cpu'
+
+
+def peak_memory():
+    """The worker's peak memory for the timing line: resident, and Metal's on Apple's GPU."""
+    try:
+        import resource
+    except ImportError:  # Windows
+        return ''
+    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == 'darwin' else 1024)
+    mps = getattr(load_demucs, 'mps_peak', 0)
+    return ', peak memory %.1f GB%s' % (rss / 2**30, ', mps %.1f GB' % (mps / 2**30) if mps else '')
+
+
 def cached_htdemucs(get_model):
     """#197 round 3: htdemucs from the local Hugging Face cache without asking the hub (demucs 4.1 fetches its
     weights there; every render used to ask online and log an unauthenticated-request warning). A missing or
@@ -433,8 +460,7 @@ def load_demucs():
     from demucs.apply import apply_model
     from demucs.pretrained import get_model
     from julius import resample_frac
-    device = ('cuda' if torch.cuda.is_available() else
-              'mps' if torch.backends.mps.is_available() else 'cpu')
+    device = pick_device(torch)
     configure_torch_threads(torch)
     if _model is None:
         _model = cached_htdemucs(get_model).to(device).eval()
@@ -460,6 +486,9 @@ def load_demucs():
         if rate != model.samplerate:
             y = resample_frac(y, model.samplerate, rate)
         y = y.cpu().numpy().astype(np.float32)[..., :n]
+        if device == 'mps':  # #197 round 3: hand Metal's cached blocks back after each chunk (an 8 GB Mac swapped)
+            load_demucs.mps_peak = max(getattr(load_demucs, 'mps_peak', 0), torch.mps.driver_allocated_memory())
+            torch.mps.empty_cache()
         y = np.pad(y, ((0, 0), (0, 0), (0, n - y.shape[-1])))
         if channels == 1:
             y = y.mean(axis=1, keepdims=True)
@@ -678,10 +707,10 @@ def serve(src, dst, backend='hpss'):
                 encode(None)
             reply(0)
             print('render: %.1f s of audio in %.1f s: waiting for the deck %.1f s, model %.1f s, separate %.1f s, '
-                  'encode %.1f s%s, send %.1f s (%s)'
+                  'encode %.1f s%s, send %.1f s (%s)%s'
                   % (received / sample_rate, time.monotonic() - started, clock['wait'], clock['model'],
                      clock['separate'], clock['encode'], ' (beside the separation)' if encoder_thread else '',
-                     clock['send'], device), file=sys.stderr)
+                     clock['send'], device, peak_memory()), file=sys.stderr)
             return
         if fields is not None:
             fields = timed('wait', header_read, src)

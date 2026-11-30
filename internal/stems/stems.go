@@ -388,6 +388,9 @@ type Backend struct {
 	Slot   chan struct{}
 	Log    io.Writer
 	Name   string // separator reported by /healthz: hpss (default) or htdemucs
+	// MinFree: a session starts only with this much memory available (#197 round 3: an 8 GB Mac mini swapped and
+	// stalled a render). Short of it the deck hears "busy" before any stems and renders elsewhere, complete. 0: off.
+	MinFree uint64
 }
 type flushWriter struct {
 	w    http.ResponseWriter
@@ -443,6 +446,14 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer func() { <-b.Slot }()
 	default:
 		http.Error(w, "renderer busy", http.StatusServiceUnavailable)
+		return
+	}
+	if free, known := availableMemory(); b.MinFree > 0 && known && free < b.MinFree {
+		if b.Log != nil {
+			fmt.Fprintf(b.Log, "renderer busy: %.1f GB of memory free, a render needs %.1f GB\n", float64(free)/(1<<30),
+				float64(b.MinFree)/(1<<30))
+		}
+		http.Error(w, "renderer busy: low memory", http.StatusServiceUnavailable)
 		return
 	}
 	if err := http.NewResponseController(w).EnableFullDuplex(); err != nil {
@@ -534,6 +545,12 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.Body.Close()
 	<-done
 	if e != nil && b.Log != nil {
-		fmt.Fprintln(b.Log, "renderer session failed:", e)
+		if copyErr != nil || r.Context().Err() != nil {
+			// The deck went first (it may have finished the render with Engine's own encode) and this server stopped
+			// the worker: nothing else killed it (#197 round 3: "signal: killed" was read as an out-of-memory kill).
+			fmt.Fprintln(b.Log, "renderer session ended: the deck closed the connection, so the worker was stopped")
+		} else {
+			fmt.Fprintln(b.Log, "renderer session failed:", e)
+		}
 	}
 }

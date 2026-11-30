@@ -238,6 +238,36 @@ class WorkerTests(unittest.TestCase):
             self.assertNotEqual(tok_path, '', 'run-home-worker.sh --with-tunnel passed empty -token-file')
             self.assertGreaterEqual(len(Path(tok_path).read_text().strip()), 24)
 
+    def test_run_home_worker_runs_one_session_on_8_gb(self):
+        # #197 round 3: an 8 GB Mac mini swapped and stalled a render with two htdemucs sessions allowed; the
+        # launcher now allows one on 8 GB or less, two above, and ENGINEX_STEMS_SESSIONS overrides.
+        script = Path(__file__).with_name('run-home-worker.sh')
+        for memsize, override, want in ((8 << 30, None, '1'), (16 << 30, None, '2'), (8 << 30, '2', '2')):
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                venv_bin = root / 'home' / 'venv' / 'bin'
+                venv_bin.mkdir(parents=True)
+                os.symlink(sys.executable, venv_bin / 'python3')
+                bin_dir = root / 'bin'
+                bin_dir.mkdir()
+                args_file = root / 'stemsd_args.txt'
+                stemsd = bin_dir / 'enginex-stemsd'
+                stemsd.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{args_file}"\n')
+                stemsd.chmod(0o755)
+                sysctl = bin_dir / 'sysctl'
+                sysctl.write_text(f'#!/bin/sh\necho {memsize}\n')
+                sysctl.chmod(0o755)
+                env = dict(os.environ, ENGINEX_STEMS_HOME=str(root / 'home'), ENGINEX_STEMSD=str(stemsd),
+                           ENGINEX_RELAY='', PATH=f"{bin_dir}:/usr/bin:/bin")
+                env.pop('ENGINEX_STEMS_SESSIONS', None)
+                if override:
+                    env['ENGINEX_STEMS_SESSIONS'] = override
+                res = subprocess.run(['/bin/sh', str(script), 'hpss'], env=env, capture_output=True, text=True,
+                                     timeout=30)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                argv = args_file.read_text().splitlines()
+                self.assertEqual(argv[argv.index('-sessions') + 1], want, (memsize, override, argv))
+
     def test_windows_runner_quotes_empty_token_file_and_scopes_firewall(self):
         ps1 = (Path(__file__).resolve().parent / 'run-home-worker.ps1').read_text()
         self.assertIn("'-token-file='", ps1,
