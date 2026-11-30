@@ -131,10 +131,12 @@ def go_sources(mid):
 
 
 EXTRA_QML = {
-    "dmx-studio": {
-        "MaestroPane.qml": "EngineXMods/dmx-studio/MaestroPane.qml",
-        "HostAppearance.qml": "EngineXMods/dmx-studio/HostAppearance.qml",
-    },
+    # Panel.qml loads MaestroNative.qml (Engine's own Settings parts) or, without them, LegacyPanel.qml.
+    "dmx-studio": {name: f"EngineXMods/dmx-studio/{name}" for name in (
+        "LegacyPanel.qml", "MaestroPane.qml", "HostAppearance.qml",
+        "MaestroNative.qml", "MaestroModel.qml", "NativeShow.qml", "NativeDecks.qml", "NativeTags.qml",
+        "NativeBrightness.qml", "NativeSettings.qml", "NativeTools.qml",
+        "NativeHint.qml", "NativeChoice.qml", "NativeTextEntry.qml", "NativeLevelEntry.qml", "NativeStripEntry.qml")},
     "cpu-ram-monitor": {
         "TimeIndicator.qml": "Skins/Embedded/Views/StatusBar/Indicators/TimeIndicator.qml",
     },

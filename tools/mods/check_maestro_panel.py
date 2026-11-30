@@ -1,4 +1,7 @@
-"""Exercise the shipped Qt 5 panel and native helper against a loopback deck clock."""
+"""Exercise the shipped Qt 5 panels and native helper against a loopback deck clock.
+
+The earlier panel runs as is. The native panel runs against stand-ins for Engine's Settings parts
+(tools/mods/native-standins), served at Engine's own qrc paths, so its rows load as on a deck."""
 import json
 import os
 import socket
@@ -15,7 +18,12 @@ from pathlib import Path
 from PyQt5.QtGui import QGuiApplication
 from PyQt5.QtQml import QQmlEngine, QQmlExpression
 from PyQt5.QtQuick import QQuickItem, QQuickView
-from PyQt5.QtCore import QUrl
+from PyQt5.QtCore import QMetaObject, QObject, QResource, QUrl, Q_ARG
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import qrc_pack  # noqa: E402
+
+STANDINS = Path(__file__).resolve().parent / "native-standins"
 
 class Clock(BaseHTTPRequestHandler):
     started = time.monotonic()
@@ -87,13 +95,14 @@ class FakeMaestro(BaseHTTPRequestHandler):
 def check_panel(tmp):
     app = QGuiApplication(sys.argv)
     with tarfile.open("maestro-dmx-studio.tar.gz") as archive:
-        for name in ("Panel.qml", "MaestroPane.qml", "HostAppearance.qml", "bin/enginex-mod-helper-arm64"):
-            archive.extract(name, tmp, filter="data")
         manifest = json.load(archive.extractfile("mod.json"))
+        for name in list(manifest["qmlFiles"]) + ["bin/enginex-mod-helper-arm64"]:
+            archive.extract(name, tmp, filter="data")
     # Its own id, folder and port: the official DMX Studio can sit next to it.
     assert manifest["id"] == "maestro-dmx-studio", manifest["id"]
     assert all(dst.startswith("EngineXMods/maestro-dmx-studio/") for dst in manifest["qmlFiles"].values()), manifest["qmlFiles"]
-    assert "127.0.0.1:17841/" in (tmp / "Panel.qml").read_text()
+    for name in ("Panel.qml", "LegacyPanel.qml"):
+        assert "127.0.0.1:17841/" in (tmp / name).read_text(), name
     clock = ThreadingHTTPServer(("127.0.0.1", 0), Clock)
     threading.Thread(target=clock.serve_forever, daemon=True).start()
     fake = ThreadingHTTPServer(("127.0.0.1", 0), FakeMaestro)
@@ -104,7 +113,7 @@ def check_panel(tmp):
     try:
         subprocess.run([binary, "maestro-dmx-studio", "health", tmp], check=True)
         view = QQuickView()
-        view.setSource(QUrl.fromLocalFile(str(tmp / "Panel.qml")))
+        view.setSource(QUrl.fromLocalFile(str(tmp / "LegacyPanel.qml")))
         if view.status() != QQuickView.Ready:
             raise RuntimeError("\n".join(error.toString() for error in view.errors()))
         view.show()
@@ -197,6 +206,8 @@ def check_panel(tmp):
             js("maestroPane.settingUp = false")
             js("maestroPane.command({action:'maestroStop'})")
             wait_for("!root.state.maestro.armed")
+        view.close()
+        check_native(app, tmp)
     finally:
         helper.terminate()
         helper.wait(timeout=5)
@@ -204,6 +215,98 @@ def check_panel(tmp):
         clock.server_close()
         fake.shutdown()
         fake.server_close()
+
+def check_native(app, tmp):
+    """Panel.qml with Engine's Settings parts present loads the native page and drives the helper."""
+    rcc = qrc_pack.from_directory(STANDINS / "qrc")
+    assert QResource.registerResourceData(rcc), "stand-in resources not registered"
+    view = QQuickView()
+    view.engine().addImportPath(str(STANDINS / "imports"))
+    view.resize(1280, 720)
+    view.setSource(QUrl.fromLocalFile(str(tmp / "Panel.qml")))
+    if view.status() != QQuickView.Ready:
+        raise RuntimeError("\n".join(error.toString() for error in view.errors()))
+    view.show()
+    panel = view.rootObject()
+
+    def js(code):
+        expr = QQmlExpression(QQmlEngine.contextForObject(panel), panel, code)
+        result, unused = expr.evaluate()
+        if expr.hasError():
+            raise RuntimeError(expr.error().toString())
+        return result
+
+    def wait_for(code):
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            app.processEvents()
+            if js(code):
+                return
+            time.sleep(.015)
+        raise RuntimeError("Timeout: " + code + " / " + str(js("JSON.stringify([panel.actionError, panel.toolsError, panel.state.maestro])")))
+
+    def find(name):
+        item = panel.findChild(QObject, name)
+        assert item is not None, "no " + name
+        return item
+
+    def call(name, method, *args):
+        assert QMetaObject.invokeMethod(find(name), method, *args), name + "." + method
+
+    def tab(name):
+        js("nativePage.item.tabView.selectTab(%s)" % json.dumps(name))
+        for unused in range(6):
+            app.processEvents()
+            time.sleep(.02)
+
+    wait_for("panel.nativeReady && panel.helperOnline && panel.state.maestro && panel.state.maestro.valid")
+    assert js("!panel.usingLegacy"), "the earlier panel loaded instead of the native one"
+    assert js("nativePage.item.tabView.tabs.count === 6")
+
+    tab("DMX Tools")
+    js("panel.request({action:'start'})")
+    wait_for("panel.toolsError.indexOf('DMX Tools') >= 0")
+
+    tab("Settings")
+    call("maestroFaderMapping", "selected", Q_ARG(int, 1))
+    wait_for("panel.state.maestro.config.deckCC.length === 4")
+    call("maestroFaderMapping", "selected", Q_ARG(int, 0))
+    wait_for("!(panel.state.maestro.config.deckCC || []).length")
+    call("maestroMidiOff", "chosen")
+    wait_for("!panel.state.maestro.config.device")
+
+    tab("Tags")
+    call("maestroTagInput", "setText", Q_ARG("QVariant", "club"))
+    wait_for("nativePage.item.model.shows.length === 2")
+    call("maestroShowChoice_1", "chosen")
+    call("maestroSaveAssignment", "clicked")
+    wait_for("panel.state.maestro.config.shows.club === 'Peak Time'")
+
+    tab("Show")
+    call("maestroOscSwitch", "clicked")
+    wait_for("panel.state.maestro.armed")
+    tab("Settings")
+    assert find("maestroSettingsLocked").property("text"), "settings should say why they are locked while OSC runs"
+
+    tab("Brightness")
+    slider = find("maestroGlobalSlider")
+    slider.setProperty("value", 60)
+    call("maestroGlobalSlider", "sliderMoved")
+    wait_for("panel.state.maestro.dim.global === 60")
+
+    for name in ("Show", "Decks", "Tags", "Brightness", "Settings", "DMX Tools"):
+        tab(name)
+        view.requestUpdate()
+        for unused in range(6):
+            app.processEvents()
+            time.sleep(.02)
+        assert view.grabWindow().save("maestro-native-" + name.lower().replace(" ", "-") + ".png")
+
+    tab("Show")
+    call("maestroOscSwitch", "clicked")
+    wait_for("!panel.state.maestro.armed")
+    view.close()
+
 
 with tempfile.TemporaryDirectory() as directory:
     check_panel(Path(directory))

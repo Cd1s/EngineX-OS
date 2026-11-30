@@ -45,20 +45,25 @@ def build_helpers(out, autostart):
     return helpers
 
 
-def maestro_files(version, helpers, plans=(), homepage="https://github.com/syntrociety/EngineX-OS"):
+def maestro_files(version, helpers, plans=(), homepage="https://github.com/syntrociety/EngineX-OS", shared_id=False):
+    """shared_id: keep the id, folder and port of DMX Studio (dmx-studio, 17834), for decks whose
+    UI pack only opens the MaestroDMX tab for that id. A higher version upgrades it in place."""
+    mod_id = SOURCE_ID if shared_id else MOD_ID
     source = next(m for m in b.MODS if m["id"] == SOURCE_ID)
     files = b.package_files(source, helpers)
     manifest = json.loads(files["mod.json"])
-    manifest.update(id=MOD_ID, version=version, name=NAME, description=DESCRIPTION, official=False,
+    manifest.update(id=mod_id, version=version, name=NAME, description=DESCRIPTION, official=False,
                     homepage=homepage, author="syntrociety / EngineX DMX Studio contributors",
-                    qmlFiles={src: f"EngineXMods/{MOD_ID}/{src}" for src in manifest["qmlFiles"]})
+                    qmlFiles={src: f"EngineXMods/{mod_id}/{src}" for src in manifest["qmlFiles"]})
     files["mod.json"] = b.json_bytes(manifest)
-    files["start.sh"] = (b.SRC / "start.sh").read_bytes().replace(b"@MOD_ID@", MOD_ID.encode())
-    old = f"127.0.0.1:{OFFICIAL_PORT}/".encode()
-    panel = files["Panel.qml"]
-    if panel.count(old) != 1:
-        raise SystemExit(f"Panel.qml: expected one helper URL on port {OFFICIAL_PORT}")
-    files["Panel.qml"] = panel.replace(old, f"127.0.0.1:{MAESTRO_PORT}/".encode())
+    files["start.sh"] = (b.SRC / "start.sh").read_bytes().replace(b"@MOD_ID@", mod_id.encode())
+    # Every screen that talks to the helper (the native panel and the earlier one) uses this port.
+    old, port = f"127.0.0.1:{OFFICIAL_PORT}/".encode(), f"127.0.0.1:{MAESTRO_PORT}/".encode()
+    talking = [name for name in manifest["qmlFiles"] if old in files[name]]
+    if "Panel.qml" not in talking or "LegacyPanel.qml" not in talking:
+        raise SystemExit(f"expected the helper URL on port {OFFICIAL_PORT} in Panel.qml and LegacyPanel.qml, found it in {talking}")
+    for name in talking if not shared_id else []:
+        files[name] = files[name].replace(old, port)
     for name, path in plans:
         data = Path(path).read_bytes()
         json.loads(data)
@@ -75,6 +80,8 @@ def main():
                     help="bundle a track plan as track-plans/NAME")
     ap.add_argument("--autostart", action="store_true", help="arm OSC when the helper starts (a saved setting wins)")
     ap.add_argument("--homepage", default="https://github.com/syntrociety/EngineX-OS")
+    ap.add_argument("--shared-id", action="store_true",
+                    help="build under the id dmx-studio, for decks whose UI pack only knows that id")
     args = ap.parse_args()
     if not all(part.isdigit() for part in args.version.split(".")):
         raise SystemExit("--version must be numeric dot-separated, e.g. 2.0.0")
@@ -86,11 +93,11 @@ def main():
         plans.append((name, path))
     with tempfile.TemporaryDirectory() as tmp:
         helpers = build_helpers(Path(tmp), args.autostart)
-    files = maestro_files(args.version, helpers, plans, args.homepage)
+    files = maestro_files(args.version, helpers, plans, args.homepage, args.shared_id)
     blob = b.archive(files)
     args.out.write_bytes(blob)
     import hashlib
-    print(f"{MOD_ID} {args.version}: {len(files)} files, {len(blob)} bytes, sha256={hashlib.sha256(blob).hexdigest()}")
+    print(f"{json.loads(files['mod.json'])['id']} {args.version}: {len(files)} files, {len(blob)} bytes, sha256={hashlib.sha256(blob).hexdigest()}")
 
 
 if __name__ == "__main__":
