@@ -114,7 +114,8 @@ def debug(on, sides=("A", "B")):
 
 def logs(side, since):
     """The pack's Instant Double lines in that unit's Engine log after offset since: one dict per line,
-    "<step> k=v ..." or "<step>-deck here|link <player><layer> copy|real counted|not-counted [shown|hidden] playing|paused "title"."""
+    "<step> k=v ..." or "<step>-deck here|link <player><layer> copy|real counted|not-counted[(<failed terms>)] [shown|hidden]
+    playing|paused [unfilled] "title"."""
     out = []
     text = (twin.WORK / side / "logs/engine.log").read_text(errors="replace")[since:]
     for msg in re.findall(r"EngineX instant-double (.*?)\s+\[\d{4}-", text):
@@ -122,7 +123,8 @@ def logs(side, since):
         if words[0].endswith("-deck"):
             flags = set(words[3:-1])
             out.append({"step": words[0], "id": words[1] + "-" + words[2], "copy": "copy" in flags, "counted": "counted" in flags,
-                        "shown": "shown" in flags, "playing": "playing" in flags, "title": words[-1]})
+                        "shown": "shown" in flags, "playing": "playing" in flags, "unfilled": "unfilled" in flags,
+                        "why": next((f[12:-1] for f in flags if f.startswith("not-counted(")), ""), "title": words[-1]})
         else:
             kv = dict(w.split("=", 1) for w in words[1:] if "=" in w)
             out.append(dict({k: {"true": True, "false": False}.get(v, v) for k, v in kv.items()}, step=words[0]))
@@ -209,7 +211,7 @@ def main():
     print("A deck 1 rows:", json.dumps(p), "log:", json.dumps(lines), flush=True)
     check(after["play"] and after["pos"] > before["pos"] and COPY not in after["net"], "A: a double never stops or replaces a playing deck", [before, after])
     check(p["show"] and not p["rows"], "A: no copy is offered, the list is empty as on stock with no deck to double", p)
-    check([l.get("to") for l in lines if l["step"] == "press"] == ["list-without-the-copy"] and ids("press", lambda l: l["copy"]) == ["here-1B"],
+    check([l.get("to") for l in lines if l["step"] == "press"] == ["list-without-copies"] and ids("press", lambda l: l["copy"]) == ["here-1B"],
           "A: the log says Engine's only deck was a copy", lines)
     close("A")
 

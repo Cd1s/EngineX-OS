@@ -398,6 +398,10 @@ ID_PICKER = r'''
     readonly property var scIdProps: [1, 2, 3, 4].map(n => Planck.createProperty("EngineXInstantDouble" + n, false, 3))
         .concat([Planck.createProperty("EngineXInstantDoubleHow", 0.0, 0)])
     readonly property QObjProperty pScIdHow: scIdProps ? Planck.getProperty("/GUI/Scripted/EngineXInstantDoubleHow") : null
+    // The unit's own decks in the 4-deck layout ("13", "24"; "" in any other): its other slots hold the
+    // silent copies, as the hook's MASTER rule tells them apart. Never the file: a copy of a track on this
+    // unit's own stick is that very file (stream-sync resolveNetPathFile).
+    readonly property string scRole: typeof root !== "undefined" && root && root.scFourDeckRole ? String(root.scFourDeckRole) : ""
     property int scIdResultDeck: 0
     // Debug telemetry only (debug_telemetry=1 or /tmp/enginex-debug): the shadow debug log, and Engine's
     // journal in short key=value lines (Engine breaks a longer one across lines), one more per deck.
@@ -407,12 +411,14 @@ ID_PICKER = r'''
         console.warn(("EngineX instant-double " + step + " " + Object.keys(o).map(k => k + "=" + v(o[k])).join(" ")).slice(0, 110))
         for (const d of decks || [])
             console.warn(("EngineX instant-double " + step + "-deck " + (d.local ? "here " : "link ") + d.player + d.layer + (d.copy ? " copy" : " real")
-                + (d.counted ? " counted" : " not-counted") + (d.shown === undefined ? "" : d.shown ? " shown" : " hidden") + (d.playing ? " playing " : " paused ")
+                + (d.counted ? " counted" : " not-counted" + (d.why ? "(" + d.why + ")" : "")) + (d.shown === undefined ? "" : d.shown ? " shown" : " hidden") + (d.playing ? " playing " : " paused ")
+                + (d.unfilled ? "unfilled " : "")
                 + JSON.stringify(d.title.slice(0, 28))).slice(0, 110))
         if (root.scShadowDbg) root.scShadowDbg(Object.assign({act: "instant-double", step: step, decks: decks || []}, o))
     }
-    // Every loaded deck of the picker's players: does Engine count it for target deck n (its own
-    // rule, the LocalData/RemoteData isValid without the copy rule), is it a copy, does the list show it.
+    // Every loaded deck of the picker's players (this unit's four in the 4-deck layout): does Engine count
+    // it for target deck n (its own rule: the LocalData/RemoteData isValid without the copy rule, and
+    // another unit's deck only while that unit has not blocked it), is it a copy, does the list show it.
     function scIdDecks(n) {
         const out = []
         if (!scSelection) return out
@@ -421,25 +427,55 @@ ID_PICKER = r'''
             const count = player.deckCount !== undefined ? player.deckCount : 4
             for (let i = 0; i < count; ++i) {
                 const deck = player.getDeck(i), d = deck && deck.itemData
-                if (!d || !(d.songTitle || d.isAnalyzed)) continue
+                if (!d || !(d.songTitle || d.isAnalyzed || d.scUnfilled)) continue
                 const local = d.targetDeck !== undefined
-                const counted = !!d.isAnalyzed && (local
-                    ? d.deckIndex !== n && (d.isOnOwnDrive || d.trackDevice === d.sourceDevice || d.isStreamingValid)
-                    : d.trackDevice === d.localSourceDevice || String(d.trackName).startsWith("streaming://"))
+                const dev = local ? d.isOnOwnDrive || d.trackDevice === d.sourceDevice || d.isStreamingValid
+                    : d.trackDevice === d.localSourceDevice || String(d.trackName).startsWith("streaming://")
+                // The terms that fail, for the log: not analyzed, the target deck itself, blocked, another device.
+                const why = [!d.isAnalyzed && "an", local && d.deckIndex === n && "self", !local && !!d.scBlocked && "blk", !dev && "dev"].filter(x => x)
                 out.push({player: String(d.playerNumber), layer: "ABCD"[d.deckIndex - 1] || "?", local: local,
-                          title: String(d.songTitle), playing: !!d.isPlaying,
-                          copy: String(d.trackNetworkPath).indexOf("/shadow-v3/peer-") >= 0, counted: counted, shown: !!d.isValid})
+                          title: String(d.songTitle), playing: !!d.isPlaying, copy: !!d.scCopy, counted: !why.length, why: why.join(","),
+                          shown: !!d.isValid, unfilled: !local && !!d.scUnfilled, refill: local ? null : () => d.scRefill(),
+                          device: local ? "" : String(d.trackDevice || "")})
             }
         }
         return out
     }
-    // Engine's own Instant Double, unless the only deck Engine would double is a copy: stock has no
-    // deck to double then and shows its list empty, so the list opens here without the copy.
-    function scInstantDouble(n) {
+    // Engine's own Instant Double: it doubles at once when it counts one deck and lists them otherwise.
+    // It counts this unit's copies (the other unit's are blocked for it). When every deck it would count
+    // is a copy, the list opens here without them, empty, as stock shows with no deck to double: no
+    // deck is ever doubled from a copy, so none from its own copy on the other unit either.
+    // again: true after a refill, "source" once Engine made the other unit's drive this unit's browse source.
+    function scInstantDouble(n, again) {
         const how = ["?", "sync-hold", "load", "browse"][Math.round((pScIdHow && pScIdHow.translator ? pScIdHow.translator.value : 0) * 4)] || "?"
-        const counted = scIdDecks(n).filter(x => x.counted)
-        const copyOnly = !!scSelection && counted.length === 1 && counted[0].copy
-        scIdLog("press", {deck: n, how: how, candidates: counted.length, to: copyOnly ? "list-without-the-copy" : "engine"},
+        if (scIdSwitch && !scIdSwitch.pressed && again !== "source") { // Engine is still switching for a press
+            if (Date.now() - scIdSwitch.at < 180000) {
+                scIdLog("press", {deck: n, how: how, to: "busy"})
+                return
+            }
+            scIdSwitch = null // left by a press that never finished: it never blocks Instant Double for good
+        }
+        const decks = scIdDecks(n), counted = decks.filter(x => x.counted), real = counted.filter(x => !x.copy)
+        // A Link deck whose state never arrived (registered while that unit was still starting) counts
+        // for neither this list nor Engine, which reads the same state: ask for it again, decide once more.
+        const unfilled = real.length ? [] : decks.filter(x => x.unfilled)
+        if (unfilled.length && !again) {
+            scIdLog("press", {deck: n, how: how, candidates: counted.length, real: 0, to: "refill"},
+                    unfilled.map(x => ({player: x.player, layer: x.layer, local: false, title: x.title, playing: x.playing, copy: x.copy,
+                                       why: x.why, unfilled: true})))
+            for (const x of unfilled) x.refill()
+            scIdAgain.deck = n
+            scIdAgain.restart()
+            return
+        }
+        if (!again && scIdAgain.deck === n) scIdAgain.stop()
+        // The other unit's real decks Engine leaves out only because their drive is not this unit's browse
+        // source (RemoteData.isValid and Engine's own count alike): Engine's own source selection takes that
+        // drive first, Engine presses once it is the source, and the DJ's source comes back after the double.
+        const away = again === "source" ? [] : decks.filter(x => !x.local && !x.copy && x.why === "dev" && x.device)
+        if (away.length && scIdSwitchTo(n, how, away, counted.length, real.length)) return
+        const copyOnly = !!scSelection && counted.length > 0 && real.length === 0
+        scIdLog("press", {deck: n, how: how, candidates: counted.length, real: real.length, to: copyOnly ? "list-without-copies" : "engine"},
                 counted.map(x => ({player: x.player, layer: x.layer, local: x.local, title: x.title, playing: x.playing, copy: x.copy, counted: true})))
         if (copyOnly) {
             const t = k => Planck.getProperty("/Client/Librarian/DevicesController/RemoteDeckPicker" + k).translator
@@ -454,6 +490,90 @@ ID_PICKER = r'''
         }
         scIdResultDeck = n
         scIdResult.restart()
+        if (again === "source" && scIdSwitch) {
+            scIdSwitch.pressed = Date.now()
+            scIdSourceBack.restart()
+        }
+    }
+    property var scIdSwitch: null
+    readonly property QObjProperty pScIdSourceNow: Planck.getProperty("/Client/Librarian/DevicesController/CurrentDeviceNetworkPath")
+    function scIdSourceList() {
+        const lc = Planck.librarianController, bsc = lc && lc.browserSourceControllerPtr ? lc.browserSourceControllerPtr() : null
+        return {bsc: bsc, model: bsc ? bsc.connectedSourceModel() : null}
+    }
+    // A row of Engine's source list: the one whose path (role 257) is path, or with path "" the selected one (265).
+    function scIdSourceRow(s, path) {
+        for (let i = 0; s.model && i < s.model.rowCount(); ++i) {
+            const ix = s.model.index(i, 0)
+            if (path ? String(s.model.data(ix, 257)) === path : String(s.model.data(ix, 265)) === "true") return i
+        }
+        return -1
+    }
+    // The drive most of those decks are on. False when Engine lists no such drive or it is the source already:
+    // then stock's decision stands.
+    function scIdSwitchTo(n, how, away, candidates, real) {
+        const per = {}
+        for (const x of away) per[x.device] = (per[x.device] || 0) + 1
+        const device = Object.keys(per).sort((a, b) => per[b] - per[a])[0]
+        const s = scIdSourceList(), row = scIdSourceRow(s, device), was = scIdSourceRow(s, "")
+        if (row < 0 || row === was) return false
+        // A switch whose way back is still pending keeps the DJ's source as the way back.
+        const back = scIdSwitch ? scIdSwitch.back : was >= 0 ? String(s.model.data(s.model.index(was, 0), 257)) : ""
+        scIdSwitch = {deck: n, device: device, back: back, at: Date.now(), pressed: 0, was: false, path: ""}
+        scIdLog("press", {deck: n, how: how, candidates: candidates, real: real, to: "select-source", from: was >= 0 ? "source" : "none"},
+                away.map(x => ({player: x.player, layer: x.layer, local: false, title: x.title, playing: x.playing, copy: false, why: x.why})))
+        s.bsc.select(s.model.index(row, 0))
+        scIdSourceWait.restart()
+        return true
+    }
+    // Every 50 ms while Engine switches: once the drive is the browse source (or after 20 s), decide again.
+    function scIdSourceTick() {
+        const w = scIdSwitch
+        if (!w || w.pressed) return false
+        const now = pScIdSourceNow && pScIdSourceNow.translator ? String(pScIdSourceNow.translator.string) : ""
+        const ms = Date.now() - w.at
+        if (now !== w.device && ms < 20000) return true
+        scIdLog("source", {deck: w.deck, ok: now === w.device, secs: Math.round(ms / 100) / 10})
+        const g = k => { const x = Planck.getProperty("/Engine/Deck" + w.deck + k); return x && x.translator ? x.translator : {} }
+        w.was = !!g("/Track/SongLoaded").state // an unloaded deck keeps its last path
+        w.path = String(g("/Track/TrackNetworkPath").string || "")
+        scInstantDouble(w.deck, "source")
+        return false
+    }
+    // Once the deck holds its new track (8 s at most) and Engine's list is closed (2 min at most): the DJ's
+    // source again, unless they chose another one meanwhile. With no source before, the drive stays the source.
+    function scIdSourceBackTick() {
+        const w = scIdSwitch
+        if (!w || !w.pressed) return false // none, or a new switch is on its way (its press starts this again)
+        const g = k => { const x = Planck.getProperty("/Engine/Deck" + w.deck + k); return x && x.translator ? x.translator : {} }
+        const ms = Date.now() - w.pressed
+        const loaded = !!g("/Track/SongLoaded").state && (!w.was || String(g("/Track/TrackNetworkPath").string || "") !== w.path)
+        if ((shown && ms < 120000) || (!loaded && ms < 8000)) return true
+        scIdSwitch = null
+        const now = pScIdSourceNow && pScIdSourceNow.translator ? String(pScIdSourceNow.translator.string) : ""
+        const s = scIdSourceList(), row = w.back ? scIdSourceRow(s, w.back) : -1
+        const to = !w.back ? "kept" : now !== w.device ? "left" : row < 0 ? "gone" : "back"
+        if (to === "back") s.bsc.select(s.model.index(row, 0))
+        scIdLog("source-back", {deck: w.deck, to: to, loaded: loaded, secs: Math.round((Date.now() - w.at) / 100) / 10})
+        return false
+    }
+    Timer {
+        id: scIdSourceWait
+        interval: 50
+        repeat: true
+        onTriggered: if (!selectionDialog.scIdSourceTick()) stop()
+    }
+    Timer {
+        id: scIdSourceBack
+        interval: 250
+        repeat: true
+        onTriggered: if (!selectionDialog.scIdSourceBackTick()) stop()
+    }
+    Timer {
+        id: scIdAgain
+        property int deck: 0
+        interval: 600
+        onTriggered: selectionDialog.scInstantDouble(deck, true)
     }
     Timer {
         id: scIdResult
@@ -464,7 +584,6 @@ ID_PICKER = r'''
             const sr = g("/Track/SampleRate").value || 0
             selectionDialog.scIdLog("result", {deck: n, playing: !!g("/PlayState").state, sync: String(g("/SyncMode").string || ""),
                 pos: sr > 0 ? Math.round((g("/Track/TrackPosition").unnormalized || 0) / sr * 100) / 100 : -1,
-                copy: String(g("/Track/TrackNetworkPath").string || "").indexOf("/shadow-v3/peer-") >= 0,
                 list: !!selectionDialog.shown, file: String(g("/Track/FileName").string || "")})
         }
     }
@@ -3577,6 +3696,10 @@ SERVICES_MAIN = """
 		const why = root.scShadowWrong(d, e)
 		if (why === "") {
 			at.held = true; at.heldAt = now; at.len = len; at.tries = 0; at.why = ""
+			// The other unit's Instant Double leaves a copy out: stock InstantDoubleBlocked, which its
+			// Engine reads over Link. Engine clears it at every load, so it is set again while held.
+			const blocked = root.scTr("/Engine/Deck" + d + "/Track/InstantDoubleBlocked")
+			if (blocked && !blocked.state) blocked.state = true
 			return true
 		}
 		const ps = root.scTr("/Engine/Deck" + d + "/PlayState"), play = root.scTr("/Engine/Deck" + d + "/Play")
@@ -10580,14 +10703,18 @@ def edits(dev: bool):
         )]
         # Instant Double as on two stock players (#336 forum list, r2 deck tests). Engine doubles at
         # once when exactly one deck can be doubled and lists the decks otherwise, and it counts the
-        # 4-deck layout's silent copies (files stream-sync copied to shadow-v3): with a copy as the
-        # only one it loaded the copy, paused, onto the deck. Engine's own press and list stay (only
-        # its press prepares a double from the other unit: round 1 opened the picker itself and that
-        # double never ran). In the 4-deck layout the controller hands the press to the GUI
-        # (/GUI/Scripted/EngineXInstantDouble<n>, as EngineXCycleView), which presses Engine's
-        # Instant Double unless Engine's only deck would be a copy: then it shows the list without
-        # it, as stock shows when there is no deck to double. The list never shows a copy and takes
-        # a single remaining row at once. The press comes from the SYNC hold, LOAD's double press
+        # 4-deck layout's silent copies: with a copy as the only one it loaded the copy, paused, onto
+        # the deck. A copy is known by its slot (the unit's role), never by its file: a copy of a track
+        # on this unit's own stick is that very file (id-1130). Each unit blocks its copy slots for the
+        # other unit's Instant Double (stock /Engine/Deck<n>/Track/InstantDoubleBlocked, set in
+        # scShadowHolds: Engine clears it at every load), so the other unit's Engine counts none of
+        # them and never doubles a deck from its own copy. Engine's own press and list stay. In the
+        # 4-deck layout the controller hands the press to the GUI (/GUI/Scripted/EngineXInstantDouble<n>,
+        # as EngineXCycleView), which presses Engine's Instant Double unless every deck Engine would
+        # count is a copy: then it shows the list without them, as stock shows when there is no deck
+        # to double. The list lists all four of the unit's decks (stock lists VisibleDeckCount, 2 here,
+        # while Engine counts four), never shows a copy and takes a single remaining row at once. The
+        # press comes from the SYNC hold, LOAD's double press
         # and the browse knob's double press (BrowseEncoder hands deckAction.instantDouble to
         # ActionWithGridCueEdit, the only double action any module gives it); DeckAction and
         # BrowseEncoder stay stock (#147, #157). Everywhere else scInstantDoubleAction returns stock's.
@@ -10628,18 +10755,78 @@ def edits(dev: bool):
             "        doubleAction = globalConfig.scInstantDoubleAction(deckConfig, doubleAction, 3)\n",
         )]
         picker = ROOT + "Views/RemoteDeckPicker/"
-        copy = 'trackNetworkPath.indexOf("/shadow-v3/peer-") >= 0'
+        # scRole: the unit's own decks in the 4-deck layout ("" otherwise, and every rule below is off).
         out[picker + "LocalData.qml"] = [(
             "    property bool isValid: isAnalyzed &&\n",
             "    property bool scNoCopies: false\n"
-            f"    property bool isValid: !(scNoCopies && {copy}) && isAnalyzed &&\n",
+            "    property string scRole: \"\"\n"
+            "    readonly property bool scCopy: scRole !== \"\" && scRole.indexOf(String(deckIndex)) < 0\n"
+            "    property bool isValid: !(scNoCopies && scCopy) && isAnalyzed &&\n",
         )]
+        # The other unit's copies: blocked by it (its Engine and ours read the stock flag), and its copy
+        # of a deck of ours sits in that deck's slot holding that deck's file, before the block too.
         out[picker + "RemoteData.qml"] = [
-            ("    property bool isValid: {\n", "    property bool scNoCopies: false\n    property bool isValid: {\n"),
+            ("    property bool isValid: {\n",
+             "    property bool scNoCopies: false\n"
+             "    property string scRole: \"\"\n"
+             "    property bool scBlocked: scBlockedRetriever.result ? scBlockedRetriever.result : false\n"
+             "    JsonRetriever {\n"
+             "        id: scBlockedRetriever\n"
+             "        path: \"/Engine/Deck%1/Track/InstantDoubleBlocked\".arg(deckIndex)\n"
+             "        type: \"state\"\n"
+             "        remoteUuid: remoteData.remoteUuid\n"
+             "    }\n"
+             "    readonly property bool scOurSlot: scRole !== \"\" && scRole.indexOf(String(deckIndex)) >= 0\n"
+             "    readonly property QObjProperty pScOurLoaded: scOurSlot ? Planck.getProperty(\"/Engine/Deck%1/Track/SongLoaded\".arg(deckIndex)) : null\n"
+             "    readonly property QObjProperty pScOurPath: scOurSlot ? Planck.getProperty(\"/Engine/Deck%1/Track/TrackNetworkPath\".arg(deckIndex)) : null\n"
+             "    function scFile(p) {\n"
+             "        let f = String(p || \"\")\n"
+             "        f = f.slice(f.lastIndexOf(\"/\") + 1)\n"
+             "        try { f = decodeURIComponent(f) } catch (e) {}\n"
+             "        return f.normalize ? f.normalize(\"NFC\") : f\n"
+             "    }\n"
+             "    readonly property bool scMirror: !!(pScOurLoaded && pScOurLoaded.translator && pScOurLoaded.translator.state\n"
+             "        && pScOurPath && pScOurPath.translator) && scFile(trackNetworkPath) !== \"\" && scFile(trackNetworkPath) === scFile(pScOurPath.translator.string)\n"
+             "    readonly property bool scCopy: scRole !== \"\" && (scBlocked || scMirror)\n"
+             "    // The state the rule reads, not arrived yet (JsonRetriever.scRefill asks for it again).\n"
+             "    readonly property bool scUnfilled: [isAnalyzedRetriever, trackNetworkPathRetriever, trackNameRetriever, scBlockedRetriever]\n"
+             "        .some(r => !!r.pRemoteProperty && r.value === \"\")\n"
+             "    function scRefill() {\n"
+             "        for (const r of [isAnalyzedRetriever, trackNetworkPathRetriever, trackNameRetriever, scBlockedRetriever]) r.scRefill()\n"
+             "    }\n"
+             "    property bool isValid: {\n"),
             ("        isAnalyzed && (trackDevice === localSourceDevice || streamingOK)\n",
-             f"        !(scNoCopies && {copy}) && isAnalyzed && (trackDevice === localSourceDevice || streamingOK)\n"),
+             "        !(scNoCopies && scCopy) && isAnalyzed && (trackDevice === localSourceDevice || streamingOK)\n"),
         ]
-        no_copies = "scNoCopies: selectionDialog.context === RemoteDeckPickerContext.InstantDouble\n"
+        no_copies = ("scNoCopies: selectionDialog.scRole !== \"\" && selectionDialog.context === RemoteDeckPickerContext.InstantDouble\n"
+                     "                    scRole: selectionDialog.scRole\n")
+        # The other unit's state for one path: stock registers each path once, and one registered while
+        # that unit was still starting (after a restart) never fills. Then its decks counted for neither the
+        # list nor Engine's own Instant Double, which reads the same state (id-1130 round 3). Register it
+        # again until it fills: Unregister, then Register, each cleared first (a repeated value is no change).
+        out[picker + "JsonRetriever.qml"] = [(
+            '        onTriggered: if (typeof getNecessaryProperty === "function") getNecessaryProperty()\n    }\n',
+            '        onTriggered: if (typeof getNecessaryProperty === "function") getNecessaryProperty()\n    }\n'
+            "\n"
+            "    property int scRefills: 0\n"
+            "    function scRefill() {\n"
+            "        const u = remoteUuid ? Planck.getProperty(\"/RemoteState/%1/Unregister\".arg(remoteUuid)) : null\n"
+            "        if (!pRemoteProperty || value !== \"\" || !path || !u || !u.translator\n"
+            "            || !pRemoteStateAdapterRegister || !pRemoteStateAdapterRegister.translator) return\n"
+            "        u.translator.string = \"\"\n"
+            "        u.translator.string = path\n"
+            "        pRemoteStateAdapterRegister.translator.string = \"\"\n"
+            "        pRemoteStateAdapterRegister.translator.string = path\n"
+            "        scRefills = scRefills + 1\n"
+            "    }\n"
+            "    Timer {\n"
+            "        interval: Math.min(30000, 1000 << Math.min(scRefills, 5))\n"
+            "        running: !!pRemoteProperty && value === \"\"\n"
+            "        repeat: true\n"
+            "        onTriggered: scRefill()\n"
+            "        onRunningChanged: if (!running) scRefills = 0\n"
+            "    }\n",
+        )]
         out[picker + "RemoteDeckPickerDeck.qml"] = [(
             "        pDeckInformation.translator.string = jsonMessage\n",
             "        if (typeof selectionDialog !== \"undefined\" && selectionDialog && selectionDialog.scIdPicked) selectionDialog.scIdPicked(entry.itemData)\n"
@@ -10676,6 +10863,9 @@ def edits(dev: bool):
              "                    targetDeck: selectionDialog.targetDeck\n                    " + no_copies),
             ('                    remoteUuid: uuid ? uuid : ""\n',
              '                    remoteUuid: uuid ? uuid : ""\n                    ' + no_copies),
+            # This unit's own Layer B is Deck 3 or 4 there, and Engine counts all four decks.
+            ("                deckCount: visibleDeckCount\n",
+             "                deckCount: selectionDialog.scRole !== \"\" ? 4 : visibleDeckCount\n"),
         ]
         # #49: a swipe loads the role's own decks (1+3: left 1, right 3), not the stock
         # left/right layer deck. Only "Deck N" actions; Prepare List etc. stay stock.
