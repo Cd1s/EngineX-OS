@@ -2026,6 +2026,54 @@ static void test_hfs_carry_over(const char *root,const char *target,const char *
     unlink(log);test_guardian_system[0]=0;
     puts("HFS+ carry-over of the library Engine built in /data: refused copy, carried whole, own library never overwritten, no room, full mid-copy, out of budget: PASS");
 }
+// 5d2. Review D MINOR 1 (2026-12-01): running out of the window says the /data library is too large to
+//      carry over at mount only when the carry had the whole window. After a wait for view_lock (another
+//      stick's conversion) or a volume check that used most of it (a pulled stick's full check), nothing is
+//      remembered, and the next insert carries the library over.
+struct carry_args { const char *target,*img,*disk,*notes; int rw; };
+static void *carry_mount_thread(void *arg){struct carry_args *a=arg;a->rw=carry_mount(a->target,a->img,a->disk,a->notes);return NULL;}
+static void test_hfs_carry_window(const char *root,const char *target,const char *img) {
+    char disk[PATH_MAX],lib[PATH_MAX],db[PATH_MAX],p[PATH_MAX],log[PATH_MAX],notes[PATH_MAX],slow[PATH_MAX],marker[PATH_MAX],orig[PATH_MAX+8],script[PATH_MAX*4];
+    join(disk,root,"carry-window-disk");join(p,disk,"Music");assert(!make_dirs(p));join(p,disk,"Music/a.mp3");write_file(p,"audio");
+    join(lib,LIB_ROOT,"uuid-hfs-stick/library-0000000000000000");join(p,lib,"Database2");assert(!make_dirs(p));
+    join(db,lib,"Database2/m.db");write_file(db,"deck-authored library");
+    assert(!utimensat(AT_FDCWD,lib,NULL,0)); // the generation in use
+    assert(!carry_marker(lib,marker));unlink(marker);
+    join(log,root,"window-guardian.log");join(slow,root,"window-slow");join(notes,root,"window-notes.log");
+    join(test_guardian_system,root,"window-guardian");
+    snprintf(script,sizeof script,"#!/bin/sh\necho \"$*\" >> '%s'\n[ \"$1\" = --check-copy ] || exit 0\n[ -e '%s' ] && sleep 3\nexit 0\n",log,slow);
+    write_file(test_guardian_system,script);assert(!chmod(test_guardian_system,0700));
+    int64_t saved_reserve=test_post_reserve;test_post_reserve=17000; // a 3 s window
+    write_file(slow,"");snprintf(test_hfs_target,sizeof test_hfs_target,"%s",target);
+
+    // Another stick held view_lock for 1.2 s, then the carry ran out of time: read-only, not remembered.
+    struct carry_args a={target,img,disk,notes,-1};pthread_t th;struct timespec wait={1,200000000};
+    pthread_mutex_lock(&view_lock);
+    assert(!pthread_create(&th,NULL,carry_mount_thread,&a));
+    nanosleep(&wait,NULL);
+    pthread_mutex_unlock(&view_lock);
+    assert(!pthread_join(th,NULL)&&a.rw==0);
+    assert(access(marker,F_OK)&&errno==ENOENT);
+    expect_kept_read_only(target,disk,db);
+
+    // The volume check took 1.5 s, then the carry ran out of time: the same.
+    snprintf(orig,sizeof orig,"%s.orig",test_fsck_bin);assert(!rename(test_fsck_bin,orig));
+    snprintf(script,sizeof script,"#!/bin/sh\nsleep 1.5\nexec '%s' \"$@\"\n",orig);
+    write_file(test_fsck_bin,script);assert(!chmod(test_fsck_bin,0700));
+    assert(!carry_mount(target,img,disk,notes));
+    assert(access(marker,F_OK)&&errno==ENOENT);
+    expect_kept_read_only(target,disk,db);
+    assert(!rename(orig,test_fsck_bin));
+
+    // Inserted with the window to itself: carried over, read-write.
+    assert(!unlink(slow));test_hfs_target[0]=0;
+    assert(carry_mount(target,img,disk,notes));
+    carry_unmount();
+    join(p,disk,"Engine Library/Database2/m.db");expect_file(p,"deck-authored library");
+    assert(carry_stages(disk)==0&&access(marker,F_OK)&&errno==ENOENT);
+    assert(!unlink(db));unlink(log);test_guardian_system[0]=0;test_post_reserve=saved_reserve;
+    puts("HFS+ carry-over out of time after a view_lock wait or a long volume check: not remembered as too large, carried at the next insert: PASS");
+}
 // 5e. Round 2 (2026-11-30): a stick with a library of its own, read-only for a while (pulled while
 //     read-write), had that library copied to /data (library-<its signature>), and the cues set on the deck
 //     went there, on this unit or over Link from the other. At the next rw mount that Database2 replaces the
@@ -2408,6 +2456,7 @@ static void test_hfs_rw_policy(const char *root) {
     write_file(fsck,fsck_sh);
     join(img,root,"pol-clean.img");
     test_hfs_carry_over(root,target,img);
+    if(r2("carry-window"))test_hfs_carry_window(root,target,img);
     if(r2("carry-back"))test_hfs_carry_back(root,target,img);
 
     // 5f. The same pulled stick on AZ04 (PRIME 4 G2, SYSTEM ONE, 64-bit: stock hfsplus): journaled, its
