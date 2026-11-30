@@ -396,41 +396,43 @@ func TestPipelineDoesNotWaitForPacketsThatNeverCome(t *testing.T) {
 		name    string
 		session bool
 	}{{"no session record", false}, {"end record before the window", true}} {
-		link, hook := hookPair(t)
-		got := readHook(hook)
-		r := newAACRunWith(t, link, false, tc.session)
-		if tc.session {
-			end := aacEnd(0)
-			end[1] = 0 // the worker's encoder failed
-			r.render.Write(record(end))
-		}
-		const blocks = 8 // far less than the 2 s window: a held pipeline would still give Engine nothing
-		for i := 0; i < blocks; i++ {
-			r.block(0.5)
-			if i >= 1 {
-				r.answer(i - 1)
+		t.Run(tc.name, func(t *testing.T) {
+			link, hook := hookPair(t)
+			got := readHook(hook)
+			r := newAACRunWith(t, link, false, tc.session)
+			if tc.session {
+				end := aacEnd(0)
+				end[1] = 0 // the worker's encoder failed
+				r.render.Write(record(end))
 			}
-		}
-		if r.framesWithEngine() == 0 {
-			t.Fatalf("%s: Engine's stems wait for packets that never come", tc.name)
-		}
-		select {
-		case <-got: // the helper gave up: the hook sees the connection end and encodes with Engine from frame 0
-		case <-time.After(5 * time.Second):
-			t.Fatalf("%s: link still open", tc.name)
-		}
-		r.feed([]byte("action=done\n\n"))
-		r.answer(blocks - 1)
-		r.render.Write([]byte("returnFrames=0\n\n"))
-		if err := r.p.Complete(); err != nil {
-			t.Fatalf("%s: %v", tc.name, err)
-		}
-		if n := r.framesWithEngine(); n != blocks*1024 {
-			t.Fatalf("%s: Engine got %d frames", tc.name, n)
-		}
-		if !strings.Contains(link.result(), "encode=engine") {
-			t.Fatalf("%s: %q", tc.name, link.result())
-		}
+			const blocks = 8 // far less than the 2 s window: a held pipeline would still give Engine nothing
+			for i := 0; i < blocks; i++ {
+				r.block(0.5)
+				if i >= 1 {
+					r.answer(i - 1)
+				}
+			}
+			if r.framesWithEngine() == 0 {
+				t.Fatalf("%s: Engine's stems wait for packets that never come", tc.name)
+			}
+			select {
+			case <-got: // the helper gave up: the hook sees the connection end and encodes with Engine from frame 0
+			case <-time.After(5 * time.Second):
+				t.Fatalf("%s: link still open", tc.name)
+			}
+			r.feed([]byte("action=done\n\n"))
+			r.answer(blocks - 1)
+			r.render.Write([]byte("returnFrames=0\n\n"))
+			if err := r.p.Complete(); err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			if n := r.framesWithEngine(); n != blocks*1024 {
+				t.Fatalf("%s: Engine got %d frames", tc.name, n)
+			}
+			if !strings.Contains(link.result(), "encode=engine") {
+				t.Fatalf("%s: %q", tc.name, link.result())
+			}
+		})
 	}
 }
 
