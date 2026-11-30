@@ -249,6 +249,8 @@ static int real_unmount(struct libmnt_context *c) {
     return rc;
 }
 static void join(char *out,const char *a,const char *b){assert(!path_join(out,PATH_MAX,a,b));}
+// Round 2's checks (2026-11-30) one at a time: the run of them against an older hook sets HFS_R2_ONLY.
+static int r2(const char *name){const char *only=getenv("HFS_R2_ONLY");return !only||!*only||!strcmp(only,name);}
 static void write_file(const char *path,const char *text) {
     int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW|O_CLOEXEC,0600);assert(fd>=0);
     assert(write(fd,text,strlen(text))==(ssize_t)strlen(text));assert(!close(fd));
@@ -1819,6 +1821,28 @@ static void test_hfs_rw_unit(const char *root) {
     assert(!hfs_check_volume_and_journal(img,&jnl,0,&nc)&&jnl==0&&nc==0);
     join(img,root,"unit-softlock.img");write_hfs_img(img,(1u<<8)|(1u<<15),0,0,0,0,0);
     assert(hfs_check_volume_and_journal(img,&jnl,1,&nc)!=0);
+    if(r2("mark-unit")) { // Round 2: the hook's own mark-clean writes the 8 bytes fsck -y writes, into the approved header only.
+        uint8_t before[512],after[512];
+        join(img,root,"unit-mark.img");write_hfs_img(img,(1u<<11)|(1u<<13),1,0,4096,4096,0);
+        assert(!hfs_read_header(img,before));
+        assert(!hfs_mark_clean(img,before)&&!hfs_read_header(img,after));
+        assert(hfs_be32(after+4)==((1u<<8)|(1u<<11)|(1u<<13))&&!memcmp(after+8,"fsck",4));
+        assert(!memcmp(after,before,4)&&!memcmp(after+12,before+12,sizeof after-12));
+        assert(!hfs_check_volume_and_journal(img,&jnl,0,&nc)&&jnl==1&&nc==0);
+        // Any other header than the one approved (the volume written since): refused, nothing written.
+        write_hfs_img(img,(1u<<11),0,0,0,0,0);
+        assert(!hfs_read_header(img,before));before[0x44]^=1; // another write count
+        assert(hfs_mark_clean(img,before)==-1&&errno==ESTALE&&!hfs_read_header(img,after)&&hfs_be32(after+4)==(1u<<11));
+        // HFS+ inside an HFS wrapper: the embedded volume's header is the one marked.
+        uint8_t *w=calloc(65536,1);assert(w);
+        put_be16(w+1024,0x4244);put_be32(w+1024+20,512);put_be16(w+1024+28,8); // allocation blocks of 512 from sector 8
+        put_be16(w+1024+124,0x482b);put_be16(w+1024+126,8);put_be16(w+1024+128,64); // embedded at 8*512+8*512 = 8192
+        put_be16(w+8192+1024,0x482b);put_be16(w+8192+1026,4);put_be32(w+8192+1028,1u<<11);put_be32(w+8192+1064,4096);put_be32(w+8192+1068,8);
+        int fd=open(img,O_WRONLY|O_TRUNC);assert(fd>=0&&write(fd,w,65536)==65536);close(fd);free(w);
+        assert(!hfs_read_header(img,before)&&!hfs_mark_clean(img,before)&&!hfs_read_header(img,after));
+        assert(hfs_be32(after+4)==((1u<<8)|(1u<<11))&&!memcmp(after+8,"fsck",4));
+        uint8_t mdb[2];fd=open(img,O_RDONLY);assert(fd>=0&&pread(fd,mdb,2,1024)==2);close(fd);assert(mdb[0]==0x42&&mdb[1]==0x44);
+    }
 
     join(ko,root,"ok.ko");write_fake_ko(ko,EM_ARM,"6.18.57-az01-2026-10-15-rt6 SMP preempt_rt ARMv7 p2v8 ","hfsplusx");
     int fd=open(ko,O_RDONLY);assert(fd>=0);assert(!check_ko_vermagic(fd,"6.18.57-az01-2026-10-15-rt6"));close(fd);
@@ -2002,6 +2026,117 @@ static void test_hfs_carry_over(const char *root,const char *target,const char *
     unlink(log);test_guardian_system[0]=0;
     puts("HFS+ carry-over of the library Engine built in /data: refused copy, carried whole, own library never overwritten, no room, full mid-copy, out of budget: PASS");
 }
+// 5e. Round 2 (2026-11-30): a stick with a library of its own, read-only for a while (pulled while
+//     read-write), had that library copied to /data (library-<its signature>), and the cues set on the deck
+//     went there, on this unit or over Link from the other. At the next rw mount that Database2 replaces the
+//     stick's, but only while the stick's is still the one it was copied from; covers the stick lacks go with
+//     it; the generation is renamed for its content. A Database2 left aside by a carry-over cut short between
+//     its two renames is put back before anything else reads the stick.
+static void remove_new_generations(const char *cache) {
+    int fd=open(cache,O_RDONLY|O_DIRECTORY);assert(fd>=0);DIR *d=fdopendir(dup(fd));assert(d);struct dirent *e;
+    while((e=readdir(d)))if(seeded_ok(e->d_name)&&strcmp(e->d_name,"library-0000000000000000"))remove_tree(fd,e->d_name);
+    closedir(d);close(fd);
+}
+static void generation_name(const char *root,const char *db_text,char out[PATH_MAX]) {
+    char lib[PATH_MAX],p[PATH_MAX];uint64_t sig=0;
+    join(lib,root,"sig-calc");join(p,lib,"Database2");assert(!make_dirs(p));join(p,lib,"Database2/m.db");write_file(p,db_text);
+    assert(!library_signature(lib,&sig,INT64_MAX));
+    int fd=open(root,O_RDONLY|O_DIRECTORY);assert(fd>=0);remove_tree(fd,"sig-calc");close(fd);
+    char name[32],cache[PATH_MAX];snprintf(name,sizeof name,"library-%016llx",(unsigned long long)sig);
+    join(cache,LIB_ROOT,"uuid-hfs-stick");join(out,cache,name);
+}
+static void test_hfs_carry_back(const char *root,const char *target,const char *img) {
+    char disk[PATH_MAX],own[PATH_MAX],cache[PATH_MAX],gen[PATH_MAX],stickdb[PATH_MAX],prev[PATH_MAX],p[PATH_MAX],log[PATH_MAX],notes[PATH_MAX],refuse[PATH_MAX],script[PATH_MAX*3];
+    uint64_t sig=0;
+    join(disk,root,"carry-back-disk");join(p,disk,"Music");assert(!make_dirs(p));join(p,disk,"Music/a.mp3");write_file(p,"audio");
+    join(own,disk,"Engine Library");join(p,own,"Database2");assert(!make_dirs(p));
+    join(stickdb,own,"Database2/m.db");write_file(stickdb,"stick library");
+    join(p,own,"Database2/m.db-wal");write_file(p,"stick wal"); // what a pull of a read-write stick leaves
+    join(p,own,"Artwork");assert(!make_dirs(p));join(p,own,"Artwork/old.jpg");write_file(p,"old cover");
+    join(prev,own,CARRY_PREVIOUS);
+    assert(!library_signature(own,&sig,INT64_MAX)&&sig);
+    // What the read-only insert seeded, then Engine wrote to: the deck's cues and a cover it saved.
+    char name[32];snprintf(name,sizeof name,"library-%016llx",(unsigned long long)sig);
+    join(cache,LIB_ROOT,"uuid-hfs-stick");join(gen,cache,name);join(p,gen,"Database2");assert(!make_dirs(p));
+    join(p,gen,"Database2/m.db");write_file(p,"stick library + cues set while read-only");
+    join(p,gen,"Database2/.rb-bridge-snapshot");write_file(p,"bridge state");
+    join(p,gen,"Artwork");assert(!make_dirs(p));join(p,gen,"Artwork/old.jpg");write_file(p,"old cover");
+    join(p,gen,"Artwork/new.jpg");write_file(p,"new cover");
+    join(p,gen,"Music");assert(!make_dirs(p)); // a stand-in of the read-only view, never carried
+    assert(!utimensat(AT_FDCWD,gen,NULL,0)); // the generation in use
+    join(log,root,"carry-back-guardian.log");join(notes,root,"carry-back-notes.log");join(refuse,root,"carry-back-refuse");
+    join(test_guardian_system,root,"carry-back-guardian");
+    snprintf(script,sizeof script,"#!/bin/sh\necho \"$*\" >> '%s'\n[ \"$1\" = --check-copy ] || exit 0\n[ -f \"$2/Database2/m.db\" ] || exit 3\n"
+                                  "[ -e '%s' ] && exit 1\nexit 0\n",log,refuse);
+    write_file(test_guardian_system,script);assert(!chmod(test_guardian_system,0700));
+    unlink(log);
+
+    // engine-guardian refuses the copy: read-only, the deck's library in the view, the stick untouched.
+    write_file(refuse,"");snprintf(test_hfs_target,sizeof test_hfs_target,"%s",target);
+    assert(!carry_mount(target,img,disk,notes));
+    assert(count_notes(log,"--check-copy")==1&&count_notes(notes,"copy refused by engine-guardian --check-copy")==1&&
+           count_notes(notes,"carry-over failed, keeping read-only view on")==1);
+    join(p,target,"Engine Library/Database2/m.db");expect_file(p,"stick library + cues set while read-only");
+    carry_unmount();
+    expect_file(stickdb,"stick library");assert(carry_stages(disk)==0&&!access(gen,F_OK)&&access(prev,F_OK));
+    assert(!unlink(refuse));test_hfs_target[0]=0;
+
+    // Carried back: rw, the deck's Database2 on the stick (the pull's wal went with the old one), both covers,
+    // no stand-in, nothing aside, no stage; the generation renamed for what it holds, the stick's library now.
+    assert(carry_mount(target,img,disk,notes));
+    assert(count_notes(log,"--check-copy")==2&&count_notes(notes,"library Engine kept on /data while the stick was read-only carried over to")==1);
+    carry_unmount();
+    expect_file(stickdb,"stick library + cues set while read-only");
+    join(p,own,"Database2/.rb-bridge-snapshot");expect_file(p,"bridge state");
+    join(p,own,"Database2/m.db-wal");assert(access(p,F_OK)&&errno==ENOENT);
+    join(p,own,"Artwork/old.jpg");expect_file(p,"old cover");join(p,own,"Artwork/new.jpg");expect_file(p,"new cover");
+    join(p,own,"Music");assert(access(p,F_OK)&&errno==ENOENT);
+    assert(access(prev,F_OK)&&errno==ENOENT&&carry_stages(disk)==0);
+    assert(access(gen,F_OK)&&errno==ENOENT);
+    generation_name(root,"stick library + cues set while read-only",gen);
+    join(p,gen,"Database2/m.db");expect_file(p,"stick library + cues set while read-only");
+    // The next insert finds nothing to carry.
+    assert(carry_mount(target,img,disk,notes));
+    assert(count_notes(log,"--check-copy")==2&&count_notes(notes,"carried over to")==0);
+    carry_unmount();
+
+    // The stick's library changed elsewhere since the deck copied it (another deck, a computer): never
+    // overwritten; the deck's stays in /data, renamed for its own content, and is not tried again.
+    join(p,gen,"Database2/m.db");write_file(p,"more cues set while read-only");
+    write_file(stickdb,"changed on a computer");
+    assert(!utimensat(AT_FDCWD,gen,NULL,0));
+    assert(carry_mount(target,img,disk,notes));
+    assert(count_notes(log,"--check-copy")==2&&count_notes(notes,"stick's library changed since the deck copied it")==1);
+    carry_unmount();
+    expect_file(stickdb,"changed on a computer");assert(access(gen,F_OK)&&errno==ENOENT);
+    generation_name(root,"more cues set while read-only",gen);
+    join(p,gen,"Database2/m.db");expect_file(p,"more cues set while read-only");
+    assert(carry_mount(target,img,disk,notes));
+    assert(count_notes(notes,"stick's library changed since the deck copied it")==0);
+    carry_unmount();
+
+    // A carry-over cut between its two renames (the stick pulled): the stick's own Database2 is put back
+    // before anything reads the stick read-write, though nothing is left to carry.
+    join(p,own,"Database2");assert(!rename(p,prev));
+    assert(carry_mount(target,img,disk,notes));
+    assert(count_notes(notes,"library carry-over was cut short, the stick's own Database2 put back on")==1);
+    carry_unmount();
+    expect_file(stickdb,"changed on a computer");assert(access(prev,F_OK)&&errno==ENOENT);
+    // Cut after the second rename: the one set aside goes, the stick's Database2 stays.
+    assert(!make_dirs(prev));join(p,prev,"m.db");write_file(p,"older");
+    assert(carry_mount(target,img,disk,notes));
+    assert(count_notes(notes,"cut short")==0);
+    carry_unmount();
+    expect_file(stickdb,"changed on a computer");assert(access(prev,F_OK)&&errno==ENOENT);
+
+    remove_new_generations(cache);
+    int dfd=open(root,O_RDONLY|O_DIRECTORY);assert(dfd>=0);remove_tree(dfd,"carry-back-disk");close(dfd);
+    DIR *rd=opendir(test_runtime);assert(rd);struct dirent *re;
+    while((re=readdir(rd)))if(!strncmp(re->d_name,"hfsgen-",7)){join(p,test_runtime,re->d_name);unlink(p);}
+    closedir(rd);
+    unlink(log);unlink(notes);unlink(test_guardian_system);test_guardian_system[0]=0;
+    puts("HFS+ carry-back of the deck's library onto a stick with its own: refused copy, replaced while unchanged, covers, never over a changed one, cut swap put back: PASS");
+}
 static void test_hfs_rw_policy(const char *root) {
     assert(!mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL));
     char disk[PATH_MAX],target[PATH_MAX],img[PATH_MAX],fsck[PATH_MAX],mroot[PATH_MAX],extra[PATH_MAX],ko[PATH_MAX],flat_ko[PATH_MAX],marker[PATH_MAX],procfs[PATH_MAX],dt[PATH_MAX],p[PATH_MAX];
@@ -2129,23 +2264,69 @@ static void test_hfs_rw_policy(const char *root) {
     assert(!mnt_context_mount(&c)&&c.status==1&&!strcmp(c.last_mount_fstype,"ext4")&&!strcmp(c.last_mount_opts,"nosuid"));
     assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
 
-    // 5b. Unclean pull (UNMNT=0, bit 11=1): if -n -f is OK and journal is clean, mark clean (-y -f), re-check (-n -f), mount rw.
-    //     If -n -f finds any error or journal is dirty, never attempt -y -f and stay ro.
+    // 5b. Unclean pull (UNMNT=0, bit 11=1): if -n -f is OK and journal is clean, the hook marks it clean itself, with
+    //     the 8 bytes fsck -y writes there (UNMNT set, lastMountedVersion "fsck", the rest of the header as it was),
+    //     confirms with the quick check, and mounts rw. fsck -y is not run: on a consistent volume it reads all
+    //     the B-trees again for those 8 bytes (9 s on the maintainer's 256 GB stick, 2026-11-30).
+    //     If -n -f finds any error or journal is dirty, nothing is written and the stick stays ro.
     char fsck_log[PATH_MAX],fsck_sh[PATH_MAX*2];
     join(fsck_log,root,"hfspol-fsck.log");
+    // The quick check reads the header the way fsck.hfsplus -q does: clean only with the unmounted bit set.
+    const char *quick_sh=
+             "if [ \"$1\" = -q ]; then v=$(dd if=\"$3\" bs=1 skip=1030 count=1 2>/dev/null | od -An -tu1 | tr -d ' ')\n"
+             "  [ $((v % 2)) = 1 ] && echo 'QUICKCHECK ONLY; FILESYSTEM CLEAN' && exit 0\n  echo 'QUICKCHECK ONLY; FILESYSTEM DIRTY'; exit 3; fi\n";
     snprintf(fsck_sh,sizeof fsck_sh,
-             "#!/bin/sh\necho \"$1 $2\" >> '%s'\n"
+             "#!/bin/sh\necho \"$1 $2\" >> '%s'\n%s"
              "if [ \"$1\" = -y ] && [ \"$2\" = -f ]; then printf '\\011' | dd of=\"$3\" bs=1 seek=1030 count=1 conv=notrunc 2>/dev/null; fi\n"
-             "echo '** The volume TEST appears to be OK.'\nexit 0\n",fsck_log);
+             "echo '** The volume TEST appears to be OK.'\nexit 0\n",fsck_log,quick_sh);
     write_file(fsck,fsck_sh);
     join(img,root,"pol-pulled.img");write_hfs_img(img,(1u<<11),0,0,0,0,0);
     unlink(fsck_log);
     test_platform_mode_val=1;
-    memset(&c,0,sizeof c);c.target=target;c.source=img;c.invoke_sys_mount=1;
-    mnt_context_set_fstype_pattern(&c,"hfsplus");mnt_context_set_options(&c,"nosuid");
-    assert(!mnt_context_mount(&c)&&!strcmp(c.last_mount_fstype,"hfsplusx")&&has_opt_token(c.last_mount_opts,"rw")&&!(test_last_sys_flags&MS_RDONLY));
-    expect_file(fsck_log,"-n -f\n-y -f\n-n -f\n");
-    assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
+    if(r2("mark")) {
+        uint8_t pulled[512];assert(!hfs_read_header(img,pulled));
+        memset(&c,0,sizeof c);c.target=target;c.source=img;c.invoke_sys_mount=1;
+        mnt_context_set_fstype_pattern(&c,"hfsplus");mnt_context_set_options(&c,"nosuid");
+        assert(!mnt_context_mount(&c)&&!strcmp(c.last_mount_fstype,"hfsplusx")&&has_opt_token(c.last_mount_opts,"rw")&&!(test_last_sys_flags&MS_RDONLY));
+        expect_file(fsck_log,"-n -f\n-q -n\n");
+        uint8_t now[512];assert(!hfs_read_header(img,now));
+        assert(hfs_be32(now+4)==((1u<<11)|(1u<<8))&&!memcmp(now+8,"fsck",4)); // as fsck -y leaves it: bit 11 stays
+        assert(!memcmp(now,pulled,4)&&!memcmp(now+12,pulled+12,sizeof now-12));
+        assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
+    }
+
+    // Apple's inconsistent bit 14 (a Mac that found damage): still fsck -y and the check after it, as before.
+    if(r2("bit14")) {
+        write_hfs_img(img,(1u<<11)|(1u<<14),0,0,0,0,0);
+        snprintf(fsck_sh,sizeof fsck_sh,
+                 "#!/bin/sh\necho \"$1 $2\" >> '%s'\n"
+                 "if [ \"$1\" = -y ] && [ \"$2\" = -f ]; then printf '\\001' | dd of=\"$3\" bs=1 seek=1030 count=1 conv=notrunc 2>/dev/null; fi\n"
+                 "echo '** The volume TEST appears to be OK.'\nexit 0\n",fsck_log);
+        write_file(fsck,fsck_sh);
+        unlink(fsck_log);
+        memset(&c,0,sizeof c);c.target=target;c.source=img;c.invoke_sys_mount=1;
+        mnt_context_set_fstype_pattern(&c,"hfsplus");mnt_context_set_options(&c,"nosuid");
+        assert(!mnt_context_mount(&c)&&has_opt_token(c.last_mount_opts,"rw")&&!(test_last_sys_flags&MS_RDONLY));
+        expect_file(fsck_log,"-n -f\n-y -f\n-n -f\n");
+        assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
+    }
+
+    // The header changed after the check read it (something wrote the volume meanwhile): nothing is written, ro.
+    if(r2("stale")) {
+        snprintf(fsck_sh,sizeof fsck_sh,
+                 "#!/bin/sh\necho \"$1 $2\" >> '%s'\n%s"
+                 "[ \"$1\" = -n ] && printf '\\001' | dd of=\"$3\" bs=1 seek=1100 count=1 conv=notrunc 2>/dev/null\n"
+                 "echo '** The volume TEST appears to be OK.'\nexit 0\n",fsck_log,quick_sh);
+        write_file(fsck,fsck_sh);
+        write_hfs_img(img,(1u<<11),0,0,0,0,0);
+        unlink(fsck_log);
+        memset(&c,0,sizeof c);c.target=target;c.source=img;c.invoke_sys_mount=1;
+        mnt_context_set_fstype_pattern(&c,"hfsplus");mnt_context_set_options(&c,"nosuid");
+        assert(!mnt_context_mount(&c)&&has_opt_token(c.last_mount_opts,"ro")&&(test_last_sys_flags&MS_RDONLY));
+        expect_file(fsck_log,"-n -f\n");
+        uint8_t now[512];assert(!hfs_read_header(img,now)&&hfs_be32(now+4)==(1u<<11)&&memcmp(now+8,"fsck",4));
+        assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
+    }
 
     // Corrupt volume with UNMNT=0: -n -f reports repair needed -> never runs -y -f, stays ro.
     snprintf(fsck_sh,sizeof fsck_sh,
@@ -2172,35 +2353,79 @@ static void test_hfs_rw_policy(const char *root) {
     expect_file(fsck_log,"-n -f\n");
     assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
 
-    // Failed mark-clean (e.g. write-protected device): -y -f fails -> stays ro.
-    snprintf(fsck_sh,sizeof fsck_sh,
-             "#!/bin/sh\necho \"$1 $2\" >> '%s'\n"
-             "[ \"$1\" = -y ] && exit 8\necho '** The volume TEST appears to be OK.'\nexit 0\n",fsck_log);
-    write_file(fsck,fsck_sh);
-    write_hfs_img(img,(1u<<11),0,0,0,0,0);
-    unlink(fsck_log);
-    memset(&c,0,sizeof c);c.target=target;c.source=img;c.invoke_sys_mount=1;
-    mnt_context_set_fstype_pattern(&c,"hfsplus");mnt_context_set_options(&c,"nosuid");
-    assert(!mnt_context_mount(&c)&&has_opt_token(c.last_mount_opts,"ro")&&(test_last_sys_flags&MS_RDONLY));
-    expect_file(fsck_log,"-n -f\n-y -f\n");
-    assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
+    // Failed mark-clean (a write-protected device: the image behind a read-only bind): nothing changes, ro.
+    if(r2("protected")) {
+        snprintf(fsck_sh,sizeof fsck_sh,
+                 "#!/bin/sh\necho \"$1 $2\" >> '%s'\n%s"
+                 "[ \"$1\" = -y ] && exit 8\necho '** The volume TEST appears to be OK.'\nexit 0\n",fsck_log,quick_sh);
+        write_file(fsck,fsck_sh);
+        write_hfs_img(img,(1u<<11),0,0,0,0,0);
+        assert(!mount(img,img,NULL,MS_BIND,NULL)&&!mount(NULL,img,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY,NULL));
+        unlink(fsck_log);
+        memset(&c,0,sizeof c);c.target=target;c.source=img;c.invoke_sys_mount=1;
+        mnt_context_set_fstype_pattern(&c,"hfsplus");mnt_context_set_options(&c,"nosuid");
+        assert(!mnt_context_mount(&c)&&has_opt_token(c.last_mount_opts,"ro")&&(test_last_sys_flags&MS_RDONLY));
+        expect_file(fsck_log,"-n -f\n");
+        assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
+        assert(!umount2(img,0));
+        uint8_t now[512];assert(!hfs_read_header(img,now)&&hfs_be32(now+4)==(1u<<11)&&memcmp(now+8,"fsck",4));
+    }
 
-    // 5c. The -n -f check took most of the budget: -y -f (and the check after it) would not fit, so it
-    //     is not started; the stick stays ro and is marked clean on an insert with the time for it.
-    snprintf(fsck_sh,sizeof fsck_sh,"#!/bin/sh\necho \"$1 $2\" >> '%s'\nsleep 0.6\necho '** The volume TEST appears to be OK.'\nexit 0\n",fsck_log);
-    write_file(fsck,fsck_sh);
-    write_hfs_img(img,(1u<<11),0,0,0,0,0);
-    unlink(fsck_log);
-    memset(&c,0,sizeof c);c.target=target;c.source=img;c.invoke_sys_mount=1;
-    mnt_context_set_fstype_pattern(&c,"hfsplus");mnt_context_set_options(&c,"nosuid");
-    assert(!mnt_context_mount(&c)&&has_opt_token(c.last_mount_opts,"ro")&&(test_last_sys_flags&MS_RDONLY));
-    expect_file(fsck_log,"-n -f\n");
-    assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
+    // 5c. The deck's case (2026-11-30): the full check took about half of the mount budget (9.3 s of 17 s on
+    //     the maintainer's 256 GB stick). The hook wanted the time for fsck -y and a second full check after it
+    //     (each as long), never had it and kept the stick read-only at every insert. The mark takes
+    //     milliseconds: rw at once.
+    if(r2("half")) {
+        snprintf(fsck_sh,sizeof fsck_sh,"#!/bin/sh\necho \"$1 $2\" >> '%s'\n%s[ \"$1\" = -n ] && sleep 0.6\n"
+                 "echo '** The volume TEST appears to be OK.'\nexit 0\n",fsck_log,quick_sh);
+        write_file(fsck,fsck_sh);
+        write_hfs_img(img,(1u<<11),0,0,0,0,0);
+        unlink(fsck_log);
+        memset(&c,0,sizeof c);c.target=target;c.source=img;c.invoke_sys_mount=1;
+        mnt_context_set_fstype_pattern(&c,"hfsplus");mnt_context_set_options(&c,"nosuid");
+        assert(!mnt_context_mount(&c)&&has_opt_token(c.last_mount_opts,"rw")&&!(test_last_sys_flags&MS_RDONLY));
+        expect_file(fsck_log,"-n -f\n-q -n\n");
+        assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
+    }
+
+    // 5c'. A check that leaves less time than the mark and its quick check need: nothing is written, the stick
+    //      stays ro and is marked clean on an insert with the time for it.
+    if(r2("late")) {
+        snprintf(fsck_sh,sizeof fsck_sh,"#!/bin/sh\necho \"$1 $2\" >> '%s'\n%s[ \"$1\" = -n ] && sleep 1.2\n"
+                 "echo '** The volume TEST appears to be OK.'\nexit 0\n",fsck_log,quick_sh);
+        write_file(fsck,fsck_sh);
+        write_hfs_img(img,(1u<<11),0,0,0,0,0);
+        unlink(fsck_log);
+        memset(&c,0,sizeof c);c.target=target;c.source=img;c.invoke_sys_mount=1;
+        mnt_context_set_fstype_pattern(&c,"hfsplus");mnt_context_set_options(&c,"nosuid");
+        assert(!mnt_context_mount(&c)&&has_opt_token(c.last_mount_opts,"ro")&&(test_last_sys_flags&MS_RDONLY));
+        expect_file(fsck_log,"-n -f\n");
+        uint8_t now[512];assert(!hfs_read_header(img,now)&&hfs_be32(now+4)==(1u<<11)&&memcmp(now+8,"fsck",4));
+        assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
+    }
 
     snprintf(fsck_sh,sizeof fsck_sh,"#!/bin/sh\necho \"$1 $2\" >> '%s'\necho '** The volume TEST appears to be OK.'\nexit 0\n",fsck_log);
     write_file(fsck,fsck_sh);
     join(img,root,"pol-clean.img");
     test_hfs_carry_over(root,target,img);
+    if(r2("carry-back"))test_hfs_carry_back(root,target,img);
+
+    // 5f. The same pulled stick on AZ04 (PRIME 4 G2, SYSTEM ONE, 64-bit: stock hfsplus): journaled, its
+    //     journal empty, only the unmounted bit clear: marked clean the same way, then force,rw.
+    if(r2("az04")) {
+        snprintf(fsck_sh,sizeof fsck_sh,"#!/bin/sh\necho \"$1 $2\" >> '%s'\n%secho '** The volume TEST appears to be OK.'\nexit 0\n",fsck_log,quick_sh);
+        write_file(fsck,fsck_sh);
+        join(img,root,"pol-az04-pulled.img");write_hfs_img(img,(1u<<11)|(1u<<13),1,0,4096,4096,0);
+        unlink(fsck_log);test_platform_mode_val=2;
+        memset(&c,0,sizeof c);c.target=target;c.source=img;
+        mnt_context_set_fstype_pattern(&c,"hfsplus");mnt_context_set_options(&c,"nosuid");
+        assert(!mnt_context_mount(&c)&&!strcmp(c.last_mount_fstype,"hfsplus")&&
+               has_opt_token(c.last_mount_opts,"force")&&has_opt_token(c.last_mount_opts,"rw"));
+        expect_file(fsck_log,"-n -f\n-q -n\n");
+        uint8_t now[512];assert(!hfs_read_header(img,now)&&hfs_be32(now+4)==((1u<<8)|(1u<<11)|(1u<<13))&&!memcmp(now+8,"fsck",4));
+        assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
+        test_platform_mode_val=1;
+    }
 
     // Restore clean image & fsck mock for sections 6-8.
     join(img,root,"pol-clean.img");
@@ -2490,7 +2715,8 @@ static void test_hfs_gen2_lkl_policy(const char *root,const char *self_exe) {
     assert(!mnt_context_mount(&c)&&c.status==1&&has_opt_token(c.last_mount_opts,"ro")&&(test_last_sys_flags&MS_RDONLY)&&access(logf,F_OK)==-1);
     assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
 
-    // 3. Unclean (!UNMNT) but fsck-clean + journal-clean -> fsck -y marks clean, re-checks -n -f, then lklfuse RW (with opts=force for journaled).
+    // 3. Unclean (!UNMNT) but fsck-clean + journal-clean -> the hook marks it clean (the 8 bytes fsck -y would write,
+    //    round 2, 2026-11-30), the quick check confirms, then lklfuse RW (with opts=force for journaled).
     join(img,root,"g2-pol-unclean-jnl.img");write_hfs_img(img,(1u<<13),1,0,4096,4096,0);
     char ylog[PATH_MAX];join(ylog,root,"g2-y.log");
     setenv("TEST_G2_YLOG",ylog,1);setenv("TEST_G2_YIMG",img,1);
@@ -2505,7 +2731,10 @@ static void test_hfs_gen2_lkl_policy(const char *root,const char *self_exe) {
     assert(!statvfs(target,&sv)&&!(sv.f_flag&ST_RDONLY));
     lfd=open(logf,O_RDONLY);assert(lfd>=0);ln=read(lfd,lbuf,sizeof lbuf-1);lbuf[ln]=0;close(lfd);
     assert(strstr(lbuf,"opts=force"));
-    expect_file(ylog,"-n -f\n-y -f\n-n -f\n");
+    if(r2("gen2")) {
+        expect_file(ylog,"-n -f\n-q -n\n");
+        uint8_t vh[512];assert(!hfs_read_header(img,vh)&&hfs_be32(vh+4)==((1u<<13)|(1u<<8))&&!memcmp(vh+8,"fsck",4));
+    }
     assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
 
     // 4. Device pulled while mounted (open fd keeps normal umount EBUSY) -> lazy detach + kill lklfuse, no hang.
@@ -2620,7 +2849,7 @@ static void test_hfs_gen2_lkl_policy(const char *root,const char *self_exe) {
     unsetenv("TEST_LKL_FAIL");unsetenv("TEST_LKL_LOG");unsetenv("TEST_LKL_DISK");
     unsetenv("TEST_LKL_TARGET");unsetenv("TEST_LKL_PIDFILE");unsetenv("TEST_LKL_EXITED");unsetenv("TEST_G2_YLOG");unsetenv("TEST_G2_YIMG");
     test_platform_mode_val=0;test_fsck_bin[0]=0;test_lklfuse_bin[0]=0;test_rb_bridge[0]=0;test_guardian_system[0]=0;test_hfs_target[0]=0;test_disk[0]=0;test_modules_root[0]=0;
-    puts("Gen-2 lklfuse policy (fsck-fail->ro, clean->rw+wait, unclean->fsck-y->rw, pull->lazy+kill, lkl-fail->ro, carry-over): PASS");
+    puts("Gen-2 lklfuse policy (fsck-fail->ro, clean->rw+wait, unclean->marked clean->rw, pull->lazy+kill, lkl-fail->ro, carry-over): PASS");
 }
 // RD-2 proof (fails on f65d4fdf): a mount-window timeout starts the background import unit via
 // systemd-run, and a finished pending swap (.rb-next.db + .swap) bypasses slow_marker so a

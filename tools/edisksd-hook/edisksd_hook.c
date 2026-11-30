@@ -529,6 +529,35 @@ static void prune_generations(const char *library) {
     }
     closedir(d);
 }
+// What a generation is named by: the content of Database2's m.db, m.db-wal and m.db-journal in the
+// library folder lib, an absent one left out. carry_library compares a stick's own library with the
+// generation that was copied from it, and the generation with what it held when it was copied.
+static int library_signature(const char *lib,uint64_t *out,int64_t deadline) {
+    const char *files[]={"Database2/m.db","Database2/m.db-wal","Database2/m.db-journal"};
+    uint64_t signature=0;
+    for(unsigned i=0;i<sizeof files/sizeof *files;i++) {
+        char db[PATH_MAX];struct stat st;
+        if(path_join(db,sizeof db,lib,files[i])||safe_path(db,1)){if(errno==ENOENT)continue;return -1;}
+        if(lstat(db,&st)){if(errno==ENOENT)continue;return -1;}
+        // Content, not struct padding or coarse HFS timestamps, identifies
+        // PC-side changes. A copied file with preserved mtime must refresh.
+        int64_t size=(int64_t)st.st_size;
+        signature=hash_bytes(signature,&i,sizeof i);
+        signature=hash_bytes(signature,&size,sizeof size);
+        int fd=open(db,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);if(fd<0)return -1;
+        char buf[8192];ssize_t n;
+        for(;;) {
+            if(budget(deadline)){close(fd);return -1;}
+            n=read(fd,buf,sizeof buf);
+            if(n<0&&errno==EINTR)continue;
+            if(n<=0)break;
+            signature=hash_bytes(signature,buf,(size_t)n);
+        }
+        int saved=errno;close(fd);errno=saved;
+        if(n<0)return -1;
+    }
+    *out=signature;return 0;
+}
 static int seed_library(const char *target,const char *identity,char library[PATH_MAX],int64_t deadline) {
     char native[PATH_MAX],root[PATH_MAX],stage[PATH_MAX],cache[PATH_MAX];struct stat st;
     if(path_join(native,sizeof native,target,"Engine Library")||safe_path(native,1)||
@@ -551,28 +580,7 @@ static int seed_library(const char *target,const char *identity,char library[PAT
         // overwriting an older sidecar containing deck-authored cues.
         // Include m.db-journal (Engine OS's rollback journal) alongside m.db-wal;
         // absent files hit ENOENT and skip hashing, keeping clean-stick seeds stable.
-        const char *files[]={"Database2/m.db","Database2/m.db-wal","Database2/m.db-journal"};
-        for(unsigned i=0;src>=0&&i<sizeof files/sizeof *files;i++) {
-            char db[PATH_MAX];
-            if(path_join(db,sizeof db,native,files[i])||safe_path(db,1)){if(errno==ENOENT)continue;close(src);return -1;}
-            if(lstat(db,&st)){if(errno==ENOENT)continue;close(src);return -1;}
-            // Content, not struct padding or coarse HFS timestamps, identifies
-            // PC-side changes. A copied file with preserved mtime must refresh.
-            int64_t size=(int64_t)st.st_size;
-            signature=hash_bytes(signature,&i,sizeof i);
-            signature=hash_bytes(signature,&size,sizeof size);
-            int fd=open(db,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);if(fd<0){close(src);return -1;}
-            char buf[8192];ssize_t n;
-            for(;;) {
-                if(budget(deadline)){close(fd);close(src);return -1;}
-                n=read(fd,buf,sizeof buf);
-                if(n<0&&errno==EINTR)continue;
-                if(n<=0)break;
-                signature=hash_bytes(signature,buf,(size_t)n);
-            }
-            int saved=errno;close(fd);errno=saved;
-            if(n<0){close(src);return -1;}
-        }
+        if(src>=0&&library_signature(native,&signature,deadline)){int saved=errno;close(src);errno=saved;return -1;}
     } else if(errno!=ENOENT)return -1;
     char name[sizeof seeded_as];snprintf(name,sizeof name,"library-%016llx",(unsigned long long)signature);
     if(reuse)snprintf(name,sizeof name,"%s",seeded_hint);
@@ -1494,6 +1502,44 @@ static int hfs_check_volume_and_journal(const char *source,int *is_journaled,int
     }
     return 0;
 }
+static int hfs_read_header(const char *source,uint8_t vh[512]) {
+    int fd=open(source,O_RDONLY|O_CLOEXEC);if(fd<0)return -1;
+    int rc=hfs_find_volume_header(fd,vh,NULL,NULL),saved=errno;close(fd);errno=saved;return rc;
+}
+// fsck.hfsplus -y on a volume its own check (-n -f) has just passed changes 8 bytes of the primary
+// volume header and nothing else: it sets the unmounted bit and writes "fsck" as the last mounted
+// version (the deck's checker, measured 2026-11-30). To get there it reads every node of the
+// catalog, extents and attributes B-trees again, and those follow the volume's capacity, not what it
+// holds: 372 MiB on a 256 GB stick with 1 GB on it, about 9 s at the deck's USB speed, as long as
+// the check. Those 8 bytes are written here instead, only into the header the check approved
+// (checked: read before the check ran; any other header is left alone) and only on a device nobody
+// has mounted (O_EXCL: a block device in use is refused), then read back.
+static int hfs_mark_clean(const char *source,const uint8_t checked[512]) {
+    uint8_t vh[512],back[512];uint64_t emb_off=0;uint32_t attr;off_t off;int rc=-1;
+    int fd=open(source,O_RDWR|O_EXCL|O_CLOEXEC);if(fd<0)return -1;
+    if(hfs_find_volume_header(fd,vh,&emb_off,NULL))goto out;
+    if(memcmp(vh,checked,sizeof vh)){errno=ESTALE;goto out;}
+    attr=hfs_be32(vh+4)|(1u<<8);
+    vh[4]=(uint8_t)(attr>>24);vh[5]=(uint8_t)(attr>>16);vh[6]=(uint8_t)(attr>>8);vh[7]=(uint8_t)attr;
+    memcpy(vh+8,"fsck",4);
+    off=(off_t)(emb_off+1024);
+    for(size_t done=0;done<sizeof vh;) {
+        ssize_t w=pwrite(fd,vh+done,sizeof vh-done,off+(off_t)done);
+        if(w<0&&errno==EINTR)continue;
+        if(w<=0){if(!w)errno=EIO;goto out;}
+        done+=(size_t)w;
+    }
+    if(fdatasync(fd)||pread_full(fd,back,sizeof back,off))goto out;
+    if(memcmp(back,vh,sizeof vh)){errno=EIO;goto out;}
+    rc=0;
+ out: {
+        int saved=errno;close(fd);errno=saved;return rc;
+    }
+}
+// The mark and the quick check after it read and write a few sectors (24 ms on the build host).
+#ifndef HFS_MARK_CLEAN_MS
+#define HFS_MARK_CLEAN_MS INT64_C(500)
+#endif
 enum hfs_check_mode { HFS_CHECK_FULL, HFS_CHECK_MARK_CLEAN, HFS_CHECK_QUICK };
 static int run_fsck_hfsplus(const char *fsck_bin,const char *source,enum hfs_check_mode mode,int64_t deadline) {
     int mark_clean=mode==HFS_CHECK_MARK_CLEAN,quick=mode==HFS_CHECK_QUICK;
@@ -1674,14 +1720,48 @@ static void hfs_restore_ro(struct libmnt_context *ctx,const struct hfs_ctx_backu
     }
     hfs_apply_ro(ctx,bk->orig_fstype,bk->set_by_fstype,bk->orig_opts);
 }
-// A stick read-only until now and with no Engine Library of its own has the library Engine built
-// for it only in /data: the generation in use (seed_library touches it) is library-<zero signature>.
-// Read-write, Engine would start an empty library on the stick and no longer show that one, so
-// carry_library moves it onto the stick first. Its path goes to out. Once the stick has a library
-// of its own, a newer generation is in use.
+// While a stick is read-only, Engine keeps its library in /data, in the generation in use (the
+// newest: seed_library touches it). Read-write, Engine would use the stick's own library again, or
+// start an empty one, and no longer show that one, so carry_library moves it onto the stick first:
+//  - library-<zero signature>: the stick had no library; this is the one Engine built for it;
+//  - library-<sig>: copied from the stick's own library (whose signature was sig) and written since:
+//    cues set while the stick was read-only, on this unit or over Link from another one (a cue set
+//    over Link is stored by the unit holding the stick). Its Database2 replaces the stick's, but only
+//    while the stick's is still the one it was copied from (carry_database).
+// Its path goes to carry_from, its signature to carry_sig.
 static char carry_from[PATH_MAX];
-static int deck_library_only(const char *source,char out[PATH_MAX]) {
+static uint64_t carry_sig;
+// Whether generation gen, named for signature sig, holds something else now. Its files are hashed
+// only when their inode, size or time differ from when they were last found unchanged (a line per
+// generation under RUN_ROOT): about once per boot, as Engine writes to a generation only while the
+// stick is read-only.
+static int generation_changed(const char *gen,uint64_t sig) {
+    const char *files[]={"Database2/m.db","Database2/m.db-wal","Database2/m.db-journal"};
+    char line[256],have[256],stamp[PATH_MAX];size_t len=0;uint64_t now=0;
+    for(unsigned i=0;i<sizeof files/sizeof *files;i++) {
+        char p[PATH_MAX];struct stat st;
+        if(path_join(p,sizeof p,gen,files[i]))return 0;
+        if(lstat(p,&st)){if(errno!=ENOENT)return 0;memset(&st,0,sizeof st);}
+        int n=snprintf(line+len,sizeof line-len,"%llu %lld %lld.%09ld\n",(unsigned long long)st.st_ino,(long long)st.st_size,
+                       (long long)st.st_mtim.tv_sec,(long)st.st_mtim.tv_nsec);
+        if(n<0||(size_t)n>=sizeof line-len)return 0;
+        len+=(size_t)n;
+    }
+    uint64_t h=hash_bytes(UINT64_C(14695981039346656037),gen,strlen(gen));
+    if(snprintf(stamp,sizeof stamp,"%s/hfsgen-%016llx",RUN_ROOT,(unsigned long long)h)>=(int)sizeof stamp)return 0;
+    int fd=open(stamp,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    if(fd>=0){ssize_t n=read(fd,have,sizeof have);close(fd);if(n==(ssize_t)len&&!memcmp(have,line,len))return 0;}
+    if(library_signature(gen,&now,INT64_MAX))return 0; // unreadable: nothing is carried
+    if(now!=sig)return 1;
+    if(!secure_runtime()&&(fd=open(stamp,O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW|O_CLOEXEC,0600))>=0) {
+        if(write(fd,line,len)!=(ssize_t)len){} // best effort: without it the next insert hashes again
+        close(fd);
+    }
+    return 0;
+}
+static int deck_library_to_carry(const char *source,char out[PATH_MAX]) {
     char identity[80],cache[PATH_MAX],root[PATH_MAX],db[PATH_MAX],newest[NAME_MAX+1]="";struct stat st,best={0};
+    carry_sig=0;
     if(VOLUME_IDENTITY(source,identity)||lib_root(cache)||path_join(root,sizeof root,cache,identity))return 0;
     DIR *d=opendir(root);if(!d)return 0;
     struct dirent *e;
@@ -1690,8 +1770,10 @@ static int deck_library_only(const char *source,char out[PATH_MAX]) {
             best=st;snprintf(newest,sizeof newest,"%s",e->d_name);
         }
     closedir(d);
-    return !strcmp(newest,"library-0000000000000000")&&!path_join(out,PATH_MAX,root,newest)&&!path_join(db,sizeof db,out,"Database2/m.db")&&
-           !lstat(db,&st)&&S_ISREG(st.st_mode)&&st.st_size>0;
+    if(!*newest||path_join(out,PATH_MAX,root,newest))return 0;
+    carry_sig=strtoull(newest+8,NULL,16);
+    if(carry_sig)return generation_changed(out,carry_sig);
+    return !path_join(db,sizeof db,out,"Database2/m.db")&&!lstat(db,&st)&&S_ISREG(st.st_mode)&&st.st_size>0;
 }
 // A carry-over that ran out of the mount budget is not tried again until reboot: each insert would
 // wait the whole budget for it and end read-only anyway.
@@ -1733,7 +1815,7 @@ static int hfs_prepare_mount(struct libmnt_context *ctx,struct hfs_ctx_backup *b
     // Even if AZ04_UFSD_DT_PATH exists, hfsplus mounts stay on stock hfsplus rw while ufsd mounts above pass untouched.
     (void)AZ04_UFSD_DT_PATH;
     char marker[PATH_MAX];
-    if(!deck_library_only(source,carry_from))carry_from[0]=0;
+    if(!deck_library_to_carry(source,carry_from))carry_from[0]=0;
     else if(!carry_marker(carry_from,marker)&&!access(marker,F_OK)) {
         note("HFS+ stick's library on /data too large to carry over at mount, keeping read-only view on",target,0);
         carry_from[0]=0;hfs_apply_ro(ctx,orig_ft,set_by_fstype,orig_opts);return HFS_RW_NONE;
@@ -1742,10 +1824,16 @@ static int hfs_prepare_mount(struct libmnt_context *ctx,struct hfs_ctx_backup *b
     const char *fsck=FSCK_HFSPLUS_PATH();
     int is_journaled=0,needs_clean=0;
     int64_t checked=now_ms();
+    uint8_t approved[512]={0};
     // The stock clean-unmount contract avoids a forced catalog scan at every
     // insert. The checker must still explicitly approve the volume. An unclean
     // header, SOFTLOCK or unverified journal never selects this quick path.
     int quick=!hfs_check_volume_and_journal(source,&is_journaled,0,NULL);
+    // The header the full check is about to approve: the only one marked clean below.
+    if(!quick&&hfs_read_header(source,approved)) {
+        note("HFS+ volume header unreadable, keeping read-only view on",target,errno);
+        hfs_apply_ro(ctx,orig_ft,set_by_fstype,orig_opts);return HFS_RW_NONE;
+    }
     if(!fsck||run_fsck_hfsplus(fsck,source,quick?HFS_CHECK_QUICK:HFS_CHECK_FULL,deadline)) {
         note(quick?"HFS+ quick check failed, keeping read-only view on":"HFS+ fsck -n -f failed, keeping read-only view on",target,errno);
         hfs_apply_ro(ctx,orig_ft,set_by_fstype,orig_opts);return HFS_RW_NONE;
@@ -1758,11 +1846,22 @@ static int hfs_prepare_mount(struct libmnt_context *ctx,struct hfs_ctx_backup *b
     }
     if(quick)note("HFS+ clean volume quick check passed on",source,0);
     int64_t now=now_ms();
-    if(needs_clean&&now+2*(now-checked)>deadline) { // -y and the check after it each take about as long
+    // Only the unmounted bit is missing (a stick pulled while read-write; a Mac's fsck_hfs calls it
+    // OK): marked clean here at once, the 8 bytes fsck -y would write. Apple's inconsistent bit 14 (a
+    // Mac that found damage) still takes fsck -y, and the check after it: each as long as the first.
+    int mark_only=needs_clean&&!(hfs_be32(approved+4)&(1u<<14));
+    if(needs_clean&&now+(mark_only?HFS_MARK_CLEAN_MS:2*(now-checked))>deadline) {
         note("HFS+ volume unclean, no time left to mark it clean, keeping read-only view on",target,ETIMEDOUT);
         hfs_apply_ro(ctx,orig_ft,set_by_fstype,orig_opts);return HFS_RW_NONE;
     }
-    if(needs_clean) {
+    if(mark_only) {
+        note("HFS+ volume unclean after clean fsck -n -f, marking clean on",source,0);
+        if(hfs_mark_clean(source,approved)||run_fsck_hfsplus(fsck,source,HFS_CHECK_QUICK,deadline)||
+           hfs_check_volume_and_journal(source,&is_journaled,0,NULL)) {
+            note("HFS+ mark-clean or re-check failed, keeping read-only view on",target,errno);
+            hfs_apply_ro(ctx,orig_ft,set_by_fstype,orig_opts);return HFS_RW_NONE;
+        }
+    } else if(needs_clean) {
         note("HFS+ volume unclean after clean fsck -n -f, marking clean on",source,0);
         if(run_fsck_hfsplus(fsck,source,1,deadline)||
            run_fsck_hfsplus(fsck,source,0,deadline)||
@@ -2178,7 +2277,10 @@ static int has_unfinished_import(const char *mount_path,const char *marker_path)
         return 1;
     }
 }
+static void restore_carry_previous_at(const char *mount_path,const char *label_target);
 static int run_pre_vis_at(const char *mount_path,const char *label_target,const char *src,int64_t deadline,int whole_window) {
+    // A library carry-over cut short is undone before a conversion could start a new library.
+    if(hfs_rw_approved!=HFS_RW_NONE)restore_carry_previous_at(mount_path,label_target);
     int pioneer=has_export(mount_path);
     if(!pioneer&&!has_engine_db(mount_path))return 0;
     char marker[PATH_MAX];int known=0,r=0;
@@ -2238,24 +2340,157 @@ static int premount(struct libmnt_context *ctx,int (*real)(struct libmnt_context
 #define CARRY_SLACK (UINT64_C(16)<<20)
 #endif
 #define CARRY_STAGE ".enginex-carry-"
-// The library Engine built in /data for a stick that was read-only goes onto the stick, whole or not
-// at all: copied into a stage beside where it goes, synced, checked by engine-guardian (m.db's
-// integrity, and its tracks' paths, which Engine keeps relative to the library folder, resolve on
-// this stick), then renamed to "Engine Library". An Engine Library already on the stick is never
-// overwritten: it wins, as it does in seed_library. On any failure the stage goes, the stick stays
-// read-only and the library stays in /data. The /data copy also stays after a carry-over, for a
-// rollback, until the cache's own rules reclaim it.
-static int carry_library(const char *mount_path,const char *label_target,const char *from,int64_t deadline) {
-    char stage[PATH_MAX]="";const char *why="cannot read the library on /data";struct stat st;uint64_t bytes=0;
-    int root=open(mount_path,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC),src=-1,dst=-1,rc=-1;
-    if(root<0){note("library carry-over: cannot open",label_target,errno);return -1;}
-    if(!fstatat(root,"Engine Library",&st,AT_SYMLINK_NOFOLLOW)){close(root);note("stick has an Engine Library of its own, library on /data left there for",label_target,0);return 0;}
-    if(errno!=ENOENT){why="cannot look for Engine Library";goto done;}
-    // A stage left by an attempt killed at its deadline (or by a power cut) goes first.
+#define CARRY_PREVIOUS ".enginex-carry-previous"
+// A stage left by an attempt killed at its deadline (or by a power cut) goes first.
+static void drop_stages(int root) {
     int dup=fcntl(root,F_DUPFD_CLOEXEC,0);DIR *d=dup<0?NULL:fdopendir(dup);struct dirent *e;
     if(!d&&dup>=0)close(dup);
     while(d&&(e=readdir(d)))if(!strncmp(e->d_name,CARRY_STAGE,strlen(CARRY_STAGE)))remove_tree(root,e->d_name);
     if(d)closedir(d);
+}
+// carry_database moves the stick's own Database2 aside (Engine Library/CARRY_PREVIOUS) before it
+// renames the copy in: hfsplus has no RENAME_EXCHANGE. Cut between the two (a pull, a power cut),
+// that one is put back before anything else reads the stick read-write, a conversion that would
+// start a new library there above all. Beside a Database2 it is what a cut after the second rename
+// left, and it goes.
+static void restore_carry_previous(int root,const char *label_target) {
+    struct stat st;
+    int lib=openat(root,"Engine Library",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);if(lib<0)return;
+    if(!fstatat(lib,CARRY_PREVIOUS,&st,AT_SYMLINK_NOFOLLOW)&&S_ISDIR(st.st_mode)) {
+        if(!fstatat(lib,"Database2",&st,AT_SYMLINK_NOFOLLOW)){remove_tree(lib,CARRY_PREVIOUS);fsync(lib);}
+        else if(errno==ENOENT&&!renameat2(lib,CARRY_PREVIOUS,lib,"Database2",RENAME_NOREPLACE)) {
+            fsync(lib);note("library carry-over was cut short, the stick's own Database2 put back on",label_target,0);
+        }
+    }
+    close(lib);
+}
+static void restore_carry_previous_at(const char *mount_path,const char *label_target) {
+    int root=open(mount_path,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);if(root<0)return;
+    restore_carry_previous(root,label_target);close(root);
+}
+// Covers Engine saved in the generation's Artwork while the stick was read-only go to the stick's
+// Artwork, which only gains: names are content hashes, so a cover of the same name and size is the
+// same one.
+static int carry_artwork(int lib,const char *from,int64_t deadline) {
+    char art[PATH_MAX];struct stat st;
+    if(path_join(art,sizeof art,from,"Artwork"))return -1;
+    int src=open(art,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);if(src<0)return errno==ENOENT?0:-1;
+    if(mkdirat(lib,"Artwork",0700)&&errno!=EEXIST){int saved=errno;close(src);errno=saved;return -1;}
+    int dst=openat(lib,"Artwork",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);if(dst<0){int saved=errno;close(src);errno=saved;return -1;}
+    int dup=fcntl(src,F_DUPFD_CLOEXEC,0);DIR *d=dup<0?NULL:fdopendir(dup);if(!d&&dup>=0)close(dup);
+    int rc=d?0:-1,copied=0;struct dirent *e;
+    unlinkat(dst,".enginex-carry.tmp",0);
+    while(!rc&&(errno=0,e=readdir(d))) {
+        if(e->d_name[0]=='.')continue;
+        if(fstatat(src,e->d_name,&st,AT_SYMLINK_NOFOLLOW)||!S_ISREG(st.st_mode)||same_size(dst,e->d_name,st.st_size))continue;
+        struct statvfs v;
+        if(fstatvfs(dst,&v)||(uint64_t)v.f_bavail*(uint64_t)v.f_frsize<(uint64_t)st.st_size+CARRY_SLACK){errno=ENOSPC;rc=-1;break;}
+        int in=openat(src,e->d_name,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+        int out=in<0?-1:openat(dst,".enginex-carry.tmp",O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
+        rc=out<0?-1:mirror_copy(in,out,deadline);
+        if(out>=0&&close(out))rc=-1;
+        if(in>=0)close(in);
+        if(!rc&&renameat(dst,".enginex-carry.tmp",dst,e->d_name))rc=-1;
+        if(rc){int saved=errno;unlinkat(dst,".enginex-carry.tmp",0);errno=saved;}
+        else copied=1;
+    }
+    int saved=errno;
+    if(d){if(!rc&&saved)rc=-1;closedir(d);}
+    if(copied&&fsync(dst)&&!rc){saved=errno;rc=-1;}
+    close(src);close(dst);errno=saved;return rc;
+}
+// A generation whose content is on the stick now, or that the stick's own library has moved past,
+// is renamed for its own content: deck_library_to_carry finds nothing to carry in it any more, and
+// a later read-only insert of the same library reuses it.
+static void settle_generation(const char *from) {
+    uint64_t sig=0;char to[PATH_MAX];const char *slash=strrchr(from,'/');
+    if(!slash||library_signature(from,&sig,INT64_MAX)||!sig)return;
+    if(snprintf(to,sizeof to,"%.*s/library-%016llx",(int)(slash-from),from,(unsigned long long)sig)>=(int)sizeof to||!strcmp(to,from))return;
+    if(renameat2(AT_FDCWD,from,AT_FDCWD,to,RENAME_NOREPLACE)){note("cannot rename the HFS library generation",from,errno);return;}
+    char parent[PATH_MAX];snprintf(parent,sizeof parent,"%.*s",(int)(slash-from),from);
+    int fd=open(parent,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);if(fd>=0){fsync(fd);close(fd);}
+}
+// Database2 of the generation `from` replaces the stick's own, whole or not at all, and only while
+// the stick's is still the one the generation was copied from (its signature is carry_sig): a
+// library changed elsewhere since (another deck, a computer) is never overwritten, and the deck's
+// stays in /data. As in carry_library the copy is staged beside Engine Library (engine-guardian
+// resolves its tracks' paths from there as from Engine Library), synced and checked. Covers the
+// stick lacks are copied, then its Database2 goes aside, the copy is renamed in, and the old one
+// goes: the copy holds all of it, as it started as a copy of it and only Engine wrote to it since.
+static int carry_database(int root,const char *mount_path,const char *label_target,const char *from,int64_t deadline) {
+    char stage[PATH_MAX]="",native[PATH_MAX],gdb[PATH_MAX];const char *why="cannot read the stick's library";
+    uint64_t stick=0,bytes=0;int lib=-1,src=-1,dst=-1,meta=-1,rc=-1,settle=0;struct statvfs v;
+    if(path_join(native,sizeof native,mount_path,"Engine Library")||library_signature(native,&stick,deadline))goto done;
+    if(stick!=carry_sig) {
+        note("stick's library changed since the deck copied it, library on /data left there for",label_target,0);
+        rc=0;settle=1;goto done;
+    }
+    why="cannot read the library on /data";
+    if(path_join(gdb,sizeof gdb,from,"Database2")||(src=open(gdb,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC))<0||
+       copy_tree(src,-1,deadline,0,&bytes))goto done;
+    drop_stages(root);
+    if(fstatvfs(root,&v)){why="cannot read the stick's free space";goto done;}
+    if((uint64_t)v.f_bavail*(uint64_t)v.f_frsize<bytes+CARRY_SLACK){errno=ENOSPC;why="no room on the stick";goto done;}
+    why="cannot copy the library onto the stick";
+    if(path_join(stage,sizeof stage,mount_path,CARRY_STAGE "XXXXXX")||!mkdtemp(stage)){stage[0]=0;goto done;}
+    if((dst=open(stage,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC))<0||mkdirat(dst,"Database2",0700)||
+       (meta=openat(dst,"Database2",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC))<0||copy_tree(src,meta,deadline,0,NULL)||fsync(dst))goto done;
+    char *const check[]={(char *)GUARDIAN_PATH,"--check-copy",stage,NULL};
+    why="copy refused by engine-guardian --check-copy";
+    if(run(check,deadline))goto done;
+    why="cannot open the stick's Engine Library";
+    if((lib=openat(root,"Engine Library",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC))<0)goto done;
+    if(carry_artwork(lib,from,deadline)) {
+        why="cannot copy the covers onto the stick";
+        if(errno==ETIMEDOUT)goto done;
+        note("covers left out of the library carry-over to",label_target,errno);
+    }
+    why="cannot rename the copy to Database2";
+    if(renameat2(lib,"Database2",lib,CARRY_PREVIOUS,RENAME_NOREPLACE))goto done;
+    if(renameat2(dst,"Database2",lib,"Database2",RENAME_NOREPLACE)) {
+        int saved=errno;
+        if(renameat2(lib,CARRY_PREVIOUS,lib,"Database2",RENAME_NOREPLACE))note("cannot put the stick's own Database2 back from " CARRY_PREVIOUS " on",label_target,errno);
+        errno=saved;goto done;
+    }
+    why="cannot sync the stick's Engine Library";
+    if(fsync(lib))goto done;
+    remove_tree(lib,CARRY_PREVIOUS);fsync(lib);
+    rc=0;settle=1;note("library Engine kept on /data while the stick was read-only carried over to",label_target,0);
+ done: {
+        int saved=errno;
+        if(rc)note(why,label_target,saved);
+        if(*stage){remove_tree(root,strrchr(stage,'/')+1);fsync(root);}
+        if(meta>=0)close(meta);
+        if(dst>=0)close(dst);
+        if(src>=0)close(src);
+        if(lib>=0)close(lib);
+        if(settle)settle_generation(from);
+        errno=saved;return rc;
+    }
+}
+// The library Engine built in /data for a stick that was read-only goes onto the stick, whole or not
+// at all: copied into a stage beside where it goes, synced, checked by engine-guardian (m.db's
+// integrity, and its tracks' paths, which Engine keeps relative to the library folder, resolve on
+// this stick), then renamed to "Engine Library". An Engine Library already on the stick is never
+// overwritten: it wins, as it does in seed_library, unless the generation was copied from it
+// (carry_database). On any failure the stage goes, the stick stays read-only and the library stays
+// in /data. The /data copy also stays after a carry-over, for a rollback, until the cache's own
+// rules reclaim it.
+static int carry_library(const char *mount_path,const char *label_target,const char *from,int64_t deadline) {
+    char stage[PATH_MAX]="";const char *why="cannot read the library on /data";struct stat st;uint64_t bytes=0;
+    int root=open(mount_path,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC),src=-1,dst=-1,rc=-1;
+    if(root<0){note("library carry-over: cannot open",label_target,errno);return -1;}
+    restore_carry_previous(root,label_target);
+    if(!fstatat(root,"Engine Library",&st,AT_SYMLINK_NOFOLLOW)) {
+        if(carry_sig){rc=carry_database(root,mount_path,label_target,from,deadline);int saved=errno;close(root);errno=saved;return rc;}
+        close(root);note("stick has an Engine Library of its own, library on /data left there for",label_target,0);return 0;
+    }
+    if(errno!=ENOENT){why="cannot look for Engine Library";goto done;}
+    if(carry_sig) { // the DJ removed the library the deck had copied: it is not put back
+        close(root);note("stick no longer has the Engine Library the deck copied, library on /data left there for",label_target,0);
+        settle_generation(from);return 0;
+    }
+    drop_stages(root);
     if((src=open(from,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC))<0||copy_tree(src,-1,deadline,0,&bytes))goto done;
     struct statvfs v;
     if(fstatvfs(root,&v)){why="cannot read the stick's free space";goto done;}
