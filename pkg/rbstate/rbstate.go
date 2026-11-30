@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -37,6 +38,16 @@ const (
 	LayoutDevice     = "device"     // Device Library only
 	LayoutOneLibrary = "onelibrary" // OneLibrary only
 )
+
+// StemsRowTitle names the empty playlist the bridge writes first in each of the three folders
+// (LayoutFolders): the deck's UI hook makes Engine show it as its own Stems row there, the same
+// list as the drive's root row (tools/ui-mod/stems_folder_row.h). "Stems" and U+2060 WORD JOINER:
+// no export spells a list so by accident, and it reads "Stems" where the hook does not run.
+const StemsRowTitle = "Stems\u2060"
+
+// FolderStemsRow: write that row. The hook knows the armhf Engines (5.3.0 and 5.3.0-sclive4); on
+// arm64 (AZ04) the folders stay without it until the hook follows there.
+var FolderStemsRow = runtime.GOARCH == "arm"
 
 // LibraryKind names where a track's row comes from.
 type LibraryKind uint8
@@ -264,10 +275,15 @@ func FoldPath(rel string) string {
 }
 
 // Stamp names an import's inputs: the rules, the layout, each export file and the staged CDJ
-// libraries. Sizes and times only name the files; they never choose between libraries.
+// libraries. Sizes and times only name the files; they never choose between libraries. The three
+// folders with their Stems rows are a layout of their own, so a library built without them (an
+// older bridge) is built again once: its lists, not its tracks.
 func Stamp(layout string, sources []FileSig, staged string) string {
 	if len(sources) == 0 && staged == "" {
 		return ""
+	}
+	if layout == LayoutFolders && FolderStemsRow {
+		layout += "+stems"
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "v%d %s", Rules, layout)

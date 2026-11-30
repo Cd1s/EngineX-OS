@@ -62,6 +62,7 @@ static struct sc_tap live_tap; // #50, every Engine build; .bss (512 KiB ring), 
 #if !defined(__aarch64__)
 #include "pioneer_fx.h"
 #include "fx_selector.h"
+#include "stems_folder_row.h"
 #endif
 #include "stems_encode.h"
 
@@ -3283,6 +3284,7 @@ static void install_shadow_analysis(uintptr_t base, size_t page);
 static int install_stream_ov_replay(uintptr_t base, size_t page);
 static void install_shadow_browse(uintptr_t base, size_t page);
 static void install_rekordbox_browse(uintptr_t base, size_t page);
+static void install_stems_folder_row(uintptr_t base, size_t page);
 #endif
 
 /* #336 S20 (t/71377): Stock Engine's Deck::updateTrackMetadata HideTitleArtist
@@ -3633,6 +3635,8 @@ __attribute__((constructor)) static void edit_engine(void) {
     AZ04_EXEMPT("Batch 3: peer shadow browse deferral awaiting AZ04 RE") if (hf_on(HF_FOUR_DECK)) install_shadow_browse(base, page);
     AZ04_EXEMPT("Batch 2: rekordbox USB browse on-demand awaiting AZ04 RE")
     install_rekordbox_browse(base, page);
+    AZ04_EXEMPT("Batch 2: Stems rows in the rekordbox folders awaiting AZ04 RE (rb-bridge writes no marker on arm64)")
+    install_stems_folder_row(base, page);
 #else
     if (hf_on(HF_SQLITE_TUNING) || hf_on(HF_TELEMETRY_BLOCK)) install_sqlite_hooks(base, page);
 #endif
@@ -6069,6 +6073,65 @@ A32_ONLY static void install_rekordbox_browse(uintptr_t base, size_t page) {
     redirect_function(HF_RB_BRIDGE, (uintptr_t)api[29], sc_rbb_column_int64_hook, page);
     redirect_function(HF_RB_BRIDGE, (uintptr_t)api[38], sc_rbb_column_type_hook, page);
     fprintf(stderr, "engine-ui-hook: rekordbox browse SQLite hooks installed\n");
+}
+
+// Engine's own Stems row at the top of each rekordbox folder (stems_folder_row.h): the sidebar
+// item constructor and role setter are wrapped, the getter only called.
+static struct sfr_qt sfr_qt;
+static void *(*sfr_ctor_original)(void *item, void *roles, void *parent);
+
+static void *sfr_ctor_hook(void *item, void *roles, void *parent) {
+    void *made = sfr_ctor_original(item, roles, parent);
+    if (sfr_after_make(&sfr_qt, item) && __atomic_load_n(&sfr_rows_made, __ATOMIC_RELAXED) == 1)
+        fprintf(stderr, "engine-ui-hook: a rekordbox folder shows Engine's Stems row\n");
+    return made;
+}
+
+static void sfr_set_hook(void *item, int role, const sfr_variant *value) {
+    sfr_qt.set(item, role, sfr_before_set(&sfr_qt, item, role, value));
+}
+
+// The 8 displaced bytes when the first is a literal-pool load (sfr_pc_literal_stub).
+static void *function_trampoline_pc_literal(uintptr_t entry, size_t page) {
+    uint32_t code[5];
+    return sfr_pc_literal_stub(code, entry) ? rx_code(code, sizeof code, page) : NULL;
+}
+
+AZ04_EXEMPT("Batch 2: Stems rows in the rekordbox folders awaiting AZ04 RE (rb-bridge writes no marker on arm64)")
+A32_ONLY static void install_stems_folder_row(uintptr_t base, size_t page) {
+    if (!hf_on(HF_RB_BRIDGE)) return;
+    for (unsigned i = 0; i < sizeof sfr_sites / sizeof *sfr_sites; i++) {
+        const struct sfr_site *s = &sfr_sites[i];
+        if (strcmp(build->name, s->engine)) continue;
+        const uintptr_t ctor = base + s->ctor, set = base + s->set, get = base + s->get;
+        if (memcmp((const void *)ctor, s->ctor_prefix, sizeof s->ctor_prefix) ||
+            memcmp((const void *)set, sfr_set_prefix, sizeof sfr_set_prefix) ||
+            memcmp((const void *)get, sfr_get_prefix, sizeof sfr_get_prefix)) {
+            fprintf(stderr, "engine-ui-hook: Stems rows in the rekordbox folders left stock: Engine code differs\n");
+            return;
+        }
+        sfr_qt.get = (void (*)(sfr_variant *, const void *, int))get;
+        sfr_qt.v_int = (void (*)(sfr_variant *, int))dlsym(RTLD_DEFAULT, "_ZN8QVariantC1Ei");
+        sfr_qt.v_uint = (void (*)(sfr_variant *, unsigned))dlsym(RTLD_DEFAULT, "_ZN8QVariantC1Ej");
+        sfr_qt.v_string = (void (*)(sfr_variant *, const struct sfr_qstring *))dlsym(RTLD_DEFAULT, "_ZN8QVariantC1ERK7QString");
+        sfr_qt.v_free = (void (*)(sfr_variant *))dlsym(RTLD_DEFAULT, "_ZN8QVariantD1Ev");
+        sfr_qt.v_type = (const void *(*)(const sfr_variant *))dlsym(RTLD_DEFAULT, "_ZNK8QVariant8metaTypeEv");
+        sfr_qt.string_type = dlsym(RTLD_DEFAULT, "_ZN9QtPrivate25QMetaTypeInterfaceWrapperI7QStringE8metaTypeE");
+        sfr_qt.hash = (unsigned (*)(intptr_t, const uint16_t *, unsigned))dlsym(RTLD_DEFAULT, "_Z5qHash11QStringViewj");
+        sfr_qt.set = (void (*)(void *, int, const sfr_variant *))set; // until the trampoline below: sfr_prepare never calls it
+        if (!sfr_prepare(&sfr_qt)) {
+            fprintf(stderr, "engine-ui-hook: Stems rows in the rekordbox folders left stock: Qt differs\n");
+            return;
+        }
+        const int literal = sfr_is_pc_literal(s->ctor_prefix[0]);
+        sfr_ctor_original = (void *(*)(void *, void *, void *))(literal ? function_trampoline_pc_literal(ctor, page) : function_trampoline(ctor, page));
+        sfr_qt.set = (void (*)(void *, int, const sfr_variant *))function_trampoline(set, page);
+        if (!sfr_ctor_original || !sfr_qt.set) return;
+        redirect_function(HF_RB_BRIDGE, set, sfr_set_hook, page);
+        redirect_function(HF_RB_BRIDGE, ctor, sfr_ctor_hook, page);
+        fprintf(stderr, "engine-ui-hook: Stems rows in the rekordbox folders enabled\n");
+        return;
+    }
 }
 #endif
 

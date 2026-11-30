@@ -23,6 +23,10 @@ const (
 	viewOneLibrary = "onelibrary"
 )
 
+// stemsRowKey is the key of a folder's Stems row (rbstate.StemsRowTitle). No other key starts
+// with "stems": lists in a folder are "<folder>\x00<path>", lists at the root "\x00<path>".
+func stemsRowKey(folder string) string { return "stems\x00" + folder }
+
 // mergedFolderTitle is the merged view's folder title in the deck's language: the strings of the
 // setting's own entry in the deck's Profile, so the folder and the setting read alike.
 func mergedFolderTitle(lang string) string {
@@ -197,6 +201,10 @@ func BuildViewCtx(ctx context.Context, libs []SourceLibrary, layout, lang string
 	}
 	folder := func(key, title string, nodes []node) error {
 		v.Lists = append(v.Lists, ViewList{Key: key, Name: title, Folder: true})
+		if rbstate.FolderStemsRow {
+			// First in the folder: the row the deck's hook shows as Engine's own Stems list.
+			v.Lists = append(v.Lists, ViewList{Key: stemsRowKey(key), Parent: key, Name: rbstate.StemsRowTitle})
+		}
 		return add(key, nodes)
 	}
 	mergePair := func() ([]node, error) {
