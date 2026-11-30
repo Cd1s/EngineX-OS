@@ -30,7 +30,7 @@ PrefsBase.FlickableTabContent {
         set(change)
         return true
     }
-    readonly property var deckCC: model.fourFaders ? cfg.deckCC : [0, 1, 2, 3]
+    readonly property var deckCC: cfg.deckCC && cfg.deckCC.length === 4 ? cfg.deckCC : [0, 1, 2, 3]
     function setDeckCC(index, value) {
         var list = deckCC.slice()
         list[index] = value
@@ -134,7 +134,7 @@ PrefsBase.FlickableTabContent {
                     text: modelData + " fader CC"
                     style: tab.stepper
                     values: tab.numbers(0, 127)
-                    currentValue: String(tab.deckCC[index])
+                    currentValue: String((tab.deckCC || [0, 1, 2, 3])[index])
                     onSelected: function(value) { tab.setDeckCC(index, value) }
                 }
             }

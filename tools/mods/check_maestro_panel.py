@@ -246,7 +246,14 @@ def check_native(app, tmp):
         raise RuntimeError("Timeout: " + code + " / " + str(js("JSON.stringify([panel.actionError, panel.toolsError, panel.state.maestro])")))
 
     def find(name):
+        # Repeater rows have no QObject parent, so also walk the visual item tree.
         item = panel.findChild(QObject, name)
+        stack = [panel]
+        while item is None and stack:
+            node = stack.pop()
+            if node.objectName() == name:
+                item = node
+            stack.extend(node.childItems())
         assert item is not None, "no " + name
         return item
 
