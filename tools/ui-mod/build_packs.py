@@ -7869,7 +7869,16 @@ SAFETY_ENTRIES = """
 		},
 """
 
-DUAL_COLUMN_ENTRY = switch_entry("Dual-Column Browser", "scDualColumn", "browserDualColumn")
+# What the switch adds to a track list (the SortRole.qml patch); BPM and Key show in stock already.
+DUAL_COLUMN_ENTRY = switch_entry("Dual-Column Browser", "scDualColumn", "browserDualColumn") + """
+		@HEADLINE@ {
+			leftPadding: 24; rightPadding: 24
+			wrapMode: Text.WordWrap
+			Layout.preferredHeight: implicitHeight
+			color: "#9a9a9a"
+			text: "Track lists show Genre for every sort, or Year, Date Added or Comment when sorted by it"
+		},
+"""
 
 TRACKLIST_WAVEFORM_ENTRY = switch_entry("Tracklist Waveform", "scTracklistWaveform", "tracklistWaveform")
 
@@ -10436,9 +10445,17 @@ def edits(dev: bool):
                 "                        onScreen = false\n",
             ),
         ],
+        # Dual-Column Browser (#80). Stock shows this column only for a list sorted by year, dateImported, genre or
+        # comment (rolesToShow), in Rating's place. With the switch on it shows for every sort: the sort field for
+        # those four (stock), else Genre, on a row that has one (a row without keeps its Rating). BPM and Key always
+        # show in stock, so they stay as they are; Prepare, file lists and downloading or rendering rows stay stock.
         v + "BrowseView/Components/Components/SortRole.qml": [(
-            "        text: parent.displayData\n",
-            '        text: root.scDualColumn && (row.modelData.bpm || "") !== "" ? ((row.modelData.bpm || "") + (parent.displayData ? " · " + parent.displayData : "")) : parent.displayData\n',
+            '            default:\n                ""\n                break\n',
+            '            default:\n                root.scDualColumn && !trackList.isFileSystemList ? row.modelData.genre || "" : ""\n'
+            '                break\n',
+        ), (
+            "rolesToShow.indexOf(role) !== -1",
+            '(rolesToShow.indexOf(role) !== -1 || root.scDualColumn && !trackList.isFileSystemList && (row.modelData.genre || "") !== "")',
         )],
     })
     if not v53():
