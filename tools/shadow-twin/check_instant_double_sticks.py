@@ -18,9 +18,11 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
+import urllib.parse
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -34,6 +36,8 @@ TRACKS = {"A": {"papa.wav": "track-b.wav", "quebec.wav": "track-a.wav"},
 OWN = {"A": (1, 3), "B": (2, 4)}
 DP = "/Client/Librarian/DevicesController/"
 FAILS = []
+FOUR = True  # the 4-deck layout with its copies; --two-deck checks that 2 Decks keeps stock's own press
+SRC = []  # the tree the twin runs, for a unit's restart
 
 
 LINK_DECK1 = ["/Engine/Deck1/Track/SongAnalyzed", "/Engine/Deck1/Track/TrackNetworkPath"]
@@ -207,19 +211,102 @@ def own_unblocked(label):
     check(not any(b["A"] + b["B"]), f"{label}: no real deck is blocked for Instant Double", b)
 
 
+def ready(s):
+    """check_link_ondemand.wait_ui_pack_ready, which takes the boot probe's 4-deck role as ready; 2 Decks has none."""
+    def evj(side, js, name, timeout):
+        r = twin.evj(side, js, name=name, timeout=timeout)
+        return dict(r, role=r.get("role") or "2-decks") if isinstance(r, dict) and not FOUR else r
+    return clo.wait_ui_pack_ready(s, evj_fn=evj)
+
+
+def source_is(s, want, timeout=6.0):
+    """The browse source becomes want (Engine takes about a second to switch)."""
+    try:
+        return clo.wait_for(lambda: source_now(s) == want, timeout=timeout, interval=0.3, label=f"{s} source")
+    except AssertionError:
+        return False
+
+
+def source_now(s):
+    """This unit's browse source (CurrentDeviceNetworkPath). Escaped in the eval: Engine's log hashes volume labels."""
+    return urllib.parse.unquote(twin.evj(s, "JSON.stringify(escape(String((Planck.getProperty('" + DP + "CurrentDeviceNetworkPath') || {})"
+                                            ".translator.string || '')))", name="source-now"))
+
+
+def no_source(s):
+    twin.ev(s, "const bsc = Planck.librarianController.browserSourceControllerPtr(); bsc.select(bsc.connectedSourceModel().index(-1, 0)); 'x'",
+            name="no-source")
+    time.sleep(1.5)
+
+
+def restart_side(s):
+    """A reboot of one unit: its Engine and its stream-sync start again (Source never opened since)."""
+    holder = (twin.WORK / s / "sync.pid").read_text().strip()
+    for p in os.listdir("/proc"):
+        if not p.isdigit():
+            continue
+        try:
+            cmd = open(f"/proc/{p}/cmdline", "rb").read().replace(b"\0", b" ").decode(errors="replace")
+            ppid = open(f"/proc/{p}/stat").read().split()[3]
+        except OSError:
+            continue
+        if (cmd.startswith("/usr/Engine/Engine") and f"/media/{VOLS[s]}" in cmd) or (cmd.startswith("/tmp/stream-sync") and ppid == holder):
+            os.kill(int(p), signal.SIGTERM)
+    time.sleep(6)
+    clo.start_side_custom(s, SRC[0], extra_args=f"-extraDriveDir=/media/{VOLS[s]}")
+    ready(s)
+
+
+def unload(s, ns):
+    """cid.unload on the decks the layout has: 2 Decks has no deck 3 or 4 in the pack's translators."""
+    cid.unload(s, [n for n in ns if FOUR or n <= 2])
+
+
+def hold_b2(label, timeout=25):
+    """SYNC hold on B's empty deck 2: B deck 2, A deck 1, the lines, and the seconds to the deck's load."""
+    at = cid.mark("B")
+    t0 = time.time()
+    cid.press("B", 2)
+    try:
+        clo.wait_for(lambda: deck("B", 2)["loaded"], timeout=timeout, interval=0.1, label=f"{label}: B deck 2 loads")
+        secs = round(time.time() - t0, 1)
+    except AssertionError:
+        secs = None
+    time.sleep(1.6)  # the result line, and the DJ's source back (once the deck holds the track)
+    return deck("B", 2), deck("A", 1), cid.logs("B", at), secs
+
+
+def took_a1(label, d2, a1, lines, back, secs):
+    print(f"case {label}:", json.dumps({"secs": secs, "B2": d2, "A1": a1, "log": lines})[:1500], flush=True)
+    check(d2["loaded"] and d2["play"] and d2["net"] == a1["net"] and abs(d2["pos"] - a1["pos"]) < 1.0,
+          f"{label}: B deck 2 doubles A deck 1, playing, at its position", [d2, a1])
+    presses = [l.get("to") for l in lines if l["step"] == "press"]
+    src = [l for l in lines if l["step"] == "source"]
+    sback = [l.get("to") for l in lines if l["step"] == "source-back"]
+    check(presses == ["select-source", "engine"] and [l.get("ok") for l in src] == [True] and sback == [back],
+          f"{label}: Engine selected A's drive, then Engine's own press; the source after: {back}", lines)
+
+
 def setup():
     src_dir, ver = twin.prepare_build_source(ref=None, fetch=False, local=True)
+    SRC.append(src_dir)
     print("VERSION", json.dumps({k: ver.get(k) for k in ("commit", "line")}), flush=True)
     twin.ensure_base_artifacts(src_dir, ver, build_suite=True, build_packs=True, build_hook=True)
     twin.setup_network(delay_ms=2.0, jitter_ms=1.1)
     for s in twin.SIDES:
         twin.write_instance_configs(s, "auto", src_dir, ver)
+        if not FOUR:  # 2 Decks: no four_deck_waveform, so no copies, and the "2 Decks" view
+            ui = twin.WORK / s / "data/enginex/ui"
+            (ui / "settings.conf").write_text((ui / "settings.conf").read_text().replace("four_deck_waveform=1\n", "four_deck_waveform=0\n"))
+            views = json.loads((ui / "views.json").read_text())
+            views["active"] = 2
+            (ui / "views.json").write_text(json.dumps(views, indent=2))
         twin.start_namespace_holder(s, src_dir)
     for s in twin.SIDES:
         make_stick(s)
     for s in twin.SIDES:
         clo.start_side_custom(s, src_dir, extra_args=f"-extraDriveDir=/media/{VOLS[s]}")
-    twin.both(clo.wait_ui_pack_ready)
+    twin.both(ready)
     time.sleep(3)
     for s in twin.SIDES:  # each unit adds its own stick's tracks to the stick's library
         n = OWN[s][0]
@@ -421,9 +508,119 @@ def case8():
         time.sleep(1.0)
 
 
+def case9():
+    # Round 4 (maintainer): no need to pick the other unit's drive first. A deck 1 plays papa from A's stick; B
+    # browses its own stick, then nothing: a SYNC hold on B's empty deck 2 has Engine's own source selection take
+    # A's stick, then Engine doubles A deck 1 at once, playing. B's own stick is the source again afterwards.
+    second = 3 if FOUR else 2  # A's other deck: Layer B in 4 Decks, its second deck in 2 Decks
+    unload("B", [2, 4])
+    unload("A", [second])
+    if not deck("A", 1)["net"].endswith("/papa.wav"):
+        select("A", VOLS["A"], "papa")
+        load("A", "papa.wav", 1)
+    play("A", 1)
+    if FOUR:
+        holds("B", 1, "papa.wav")
+    select("B", VOLS["B"], "xray")
+    own = source_now("B")
+    d2, a1, lines, secs = hold_b2("9a")
+    took_a1("9a", d2, a1, lines, "back", secs)
+    check(source_is("B", own), "9a: B's own stick is its browse source again", [own, source_now("B")])
+    # Nothing selected on B: the drive stays the source afterwards (selecting none is not stock's way back).
+    close("B")
+    unload("B", [2])
+    time.sleep(1.5)
+    no_source("B")
+    play("A", 1)
+    d2, a1, lines, secs = hold_b2("9b")
+    took_a1("9b", d2, a1, lines, "kept", secs)
+    check(source_now("B").endswith("/" + VOLS["A"]), "9b: A's stick stays B's browse source", source_now("B"))
+    # Several real decks of A on its stick: Engine's list with both, no copy row, nothing loads before a pick.
+    close("B")
+    unload("B", [2])
+    select("A", VOLS["A"], "quebec")
+    load("A", "quebec.wav", second)
+    play("A", second)
+    play("A", 1)
+    if FOUR:
+        holds("B", 3, "quebec.wav")
+    select("B", VOLS["B"], "xray")
+    at = cid.mark("B")
+    cid.press("B", 2)
+    time.sleep(4.5)
+    p = picker("B")
+    rows = sorted((r["local"], r["deck"]) for r in p["rows"])
+    lines = cid.logs("B", at)
+    print("case 9c:", json.dumps({"list": p, "log": lines})[:1500], flush=True)
+    check(p["show"] and rows == [(False, 1), (False, second)] and not deck("B", 2)["loaded"],
+          "9c: two real decks of A: Engine's list with both and no copy, nothing loads", [p, rows])
+    close("B")
+    time.sleep(9)
+    check(source_is("B", own) and [l.get("to") for l in cid.logs("B", at) if l["step"] == "source-back"] == ["back"],
+          "9c: B's own stick is the source again once the list closed", [source_now("B"), own])
+    unload("A", [second])
+
+
+def case9d():
+    # The maintainer's addition: B's Engine has just started and Source was never opened there; A's drive and
+    # library never loaded on B. A SYNC hold on B's empty deck 2 still doubles A deck 1, playing.
+    unload("B", [2, 4])
+    play("A", 1)
+    restart_side("B")
+    time.sleep(2)
+    before = source_now("B")
+    d2, a1, lines, secs = hold_b2("9d", timeout=40)
+    took_a1("9d", d2, a1, lines, "back" if before else "kept", secs)
+    print("9d: seconds from the press to B deck 2 loaded:", secs, "source before:", bool(before), flush=True)
+    check(secs is not None, "9d: B deck 2 loads after a fresh start, Source never opened", secs)
+
+
+def case9e():
+    # Nothing on any unit qualifies (A's decks empty, B browses nothing): Engine's own empty list, no source switch.
+    unload("A", [1, 3] if FOUR else [1, 2])
+    unload("B", [2, 4])
+    time.sleep(4)
+    no_source("B")
+    p, lines = press("B", 2)
+    st = steps(lines)
+    print("case 9e:", json.dumps({"list": p, "log": lines})[:1000], flush=True)
+    check(p["show"] and not p["rows"] and not deck("B", 2)["loaded"] and st.get("press", {}).get("to") == "engine"
+          and not any(l["step"] in ("source", "source-back") for l in lines), "9e: nothing qualifies: Engine's own empty list, no switch",
+          [p, lines])
+
+
+def case_two_deck():
+    # 2 Decks keeps stock's own press (Phase 2, test_stock_layouts_keep_stocks_own_action): with A's drive
+    # selected on B a SYNC hold doubles A deck 1 at once, and with B's own stick selected Engine shows its own
+    # list and the source stays (the pack writes no Instant Double line in 2 Decks: its log is the shadow's).
+    unload("B", [2])
+    unload("A", [2])
+    if not deck("A", 1)["net"].endswith("/papa.wav"):
+        select("A", VOLS["A"], "papa")
+        load("A", "papa.wav", 1)
+    play("A", 1)
+    select("B", VOLS["A"], "papa")
+    a_src = source_now("B")
+    d2, a1, lines, secs = hold_b2("2 Decks")
+    print("case 2 Decks, A's drive selected:", json.dumps({"secs": secs, "B2": d2, "A1": a1, "log": lines})[:900], flush=True)
+    check(d2["loaded"] and d2["play"] and d2["net"] == a1["net"] and abs(d2["pos"] - a1["pos"]) < 1.0 and not lines
+          and source_now("B") == a_src, "2 Decks: with A's drive selected, stock doubles A deck 1 at once", [d2, a1, lines])
+    close("B")
+    unload("B", [2])
+    time.sleep(1.5)
+    select("B", VOLS["B"], "xray")
+    own = source_now("B")
+    p, lines = press("B", 2)
+    time.sleep(2)
+    print("case 2 Decks, own stick:", json.dumps({"list": p, "log": lines})[:700], flush=True)
+    check(p["show"] and not p["rows"] and not deck("B", 2)["loaded"] and not lines and source_now("B") == own,
+          "2 Decks: with B's own stick selected, Engine's own list, no switch (stock)", [p, lines, source_now("B")])
+
+
 def cases():
-    for name, fn in (("0", case0), ("1", case1), ("2", case2), ("3", case3), ("4", case4), ("5", case5), ("6", case6), ("7", case7),
-                     ("8", case8)):
+    run = (("0", case0), ("1", case1), ("2", case2), ("3", case3), ("4", case4), ("5", case5), ("6", case6), ("7", case7),
+           ("8", case8), ("9", case9), ("9d", case9d), ("9e", case9e))
+    for name, fn in (run if FOUR else [("2 Decks", case_two_deck)]):
         try:
             fn()
         except Exception as e:  # recorded, and the next case starts from its own state
@@ -442,7 +639,10 @@ def cases():
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--keep", action="store_true", help="leave the twin up")
+    ap.add_argument("--two-deck", action="store_true", help="the 2-deck layout keeps stock's own press (no copies there)")
     args = ap.parse_args()
+    global FOUR
+    FOUR = not args.two_deck
     if not os.environ.get("SHADOW_TWIN_WORK"):
         raise SystemExit("set SHADOW_TWIN_WORK to a fresh work directory")
     try:
