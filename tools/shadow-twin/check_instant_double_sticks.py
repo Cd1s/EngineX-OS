@@ -11,6 +11,10 @@ copies, preselected on B (symptom 3); a SYNC hold on A's playing deck 1 doubles 
 with A's Layer B (deck 3) unseen by the list, its single row is B's copy and is taken, paused (symptom 4a).
 On 39480146 case 8 fails (round 3, the decks): with B's view of A deck 1 left empty, B counts only its own copy and
 opens an empty list; nothing asks for that state again.
+--two-deck: the 2-deck layout (no copies), round 5. On 0f82e13b 2 Decks kept stock's own press: cases 9a, 9b, 9d and the
+two-library list 9c open Engine's empty list (the other unit's drive is not the source), and no case logs a line. With
+the press through the pack but A's decks 3 and 4 still in the census (a 2-deck unit never answers for them), 9a, 9b and
+9d first logged "press ... to=refill" and waited 600 ms.
 """
 
 import argparse
@@ -36,7 +40,7 @@ TRACKS = {"A": {"papa.wav": "track-b.wav", "quebec.wav": "track-a.wav"},
 OWN = {"A": (1, 3), "B": (2, 4)}
 DP = "/Client/Librarian/DevicesController/"
 FAILS = []
-FOUR = True  # the 4-deck layout with its copies; --two-deck checks that 2 Decks keeps stock's own press
+FOUR = True  # the 4-deck layout with its copies; --two-deck checks the 2-deck layout (round 5)
 SRC = []  # the tree the twin runs, for a unit's restart
 
 
@@ -590,9 +594,8 @@ def case9e():
 
 
 def case_two_deck():
-    # 2 Decks keeps stock's own press (Phase 2, test_stock_layouts_keep_stocks_own_action): with A's drive
-    # selected on B a SYNC hold doubles A deck 1 at once, and with B's own stick selected Engine shows its own
-    # list and the source stays (the pack writes no Instant Double line in 2 Decks: its log is the shadow's).
+    # Round 5 (maintainer): 2 Decks goes through the pack too. With A's drive already selected on B a SYNC hold
+    # doubles A deck 1 at once, as stock does: Engine's own press, no switch, the press logged as in 4 Decks.
     unload("B", [2])
     unload("A", [2])
     if not deck("A", 1)["net"].endswith("/papa.wav"):
@@ -601,26 +604,40 @@ def case_two_deck():
     play("A", 1)
     select("B", VOLS["A"], "papa")
     a_src = source_now("B")
-    d2, a1, lines, secs = hold_b2("2 Decks")
-    print("case 2 Decks, A's drive selected:", json.dumps({"secs": secs, "B2": d2, "A1": a1, "log": lines})[:900], flush=True)
-    check(d2["loaded"] and d2["play"] and d2["net"] == a1["net"] and abs(d2["pos"] - a1["pos"]) < 1.0 and not lines
-          and source_now("B") == a_src, "2 Decks: with A's drive selected, stock doubles A deck 1 at once", [d2, a1, lines])
-    close("B")
+    d2, a1, lines, secs = hold_b2("2d")
+    print("case 2d, A's drive selected:", json.dumps({"secs": secs, "B2": d2, "A1": a1, "log": lines})[:900], flush=True)
+    check(d2["loaded"] and d2["play"] and d2["net"] == a1["net"] and abs(d2["pos"] - a1["pos"]) < 1.0 and source_now("B") == a_src,
+          "2d: with A's drive selected, A deck 1 is doubled at once, playing, at its position", [d2, a1])
+    check([l.get("to") for l in lines if l["step"] == "press"] == ["engine"] and steps(lines).get("result", {}).get("playing") is True
+          and not any(l["step"] in ("source", "source-back") for l in lines), "2d: logged: Engine's own press, no switch", lines)
+
+
+def case_two_deck_own():
+    # This unit's own deck keeps stock's local rule: B deck 1 plays xray from B's stick and A plays nothing; a SYNC
+    # hold on B's empty deck 2 doubles B deck 1 at once, with no switch.
+    unload("A", [1, 2])
     unload("B", [2])
-    time.sleep(1.5)
     select("B", VOLS["B"], "xray")
+    if not deck("B", 1)["net"].endswith("/xray.wav"):
+        load("B", "xray.wav", 1)
+    play("B", 1)
+    time.sleep(1.5)
     own = source_now("B")
-    p, lines = press("B", 2)
-    time.sleep(2)
-    print("case 2 Decks, own stick:", json.dumps({"list": p, "log": lines})[:700], flush=True)
-    check(p["show"] and not p["rows"] and not deck("B", 2)["loaded"] and not lines and source_now("B") == own,
-          "2 Decks: with B's own stick selected, Engine's own list, no switch (stock)", [p, lines, source_now("B")])
+    d2, _, lines, secs = hold_b2("2o")
+    b1 = deck("B", 1)
+    print("case 2o, B's own deck:", json.dumps({"secs": secs, "B2": d2, "B1": b1, "log": lines})[:900], flush=True)
+    check(d2["loaded"] and d2["play"] and d2["net"] == b1["net"] and abs(d2["pos"] - b1["pos"]) < 1.0 and source_now("B") == own,
+          "2o: B's own deck 1 is doubled at once, playing, at its position, the source unchanged", [d2, b1])
+    check([l.get("to") for l in lines if l["step"] == "press"] == ["engine"] and not any(l["step"] in ("source", "source-back") for l in lines),
+          "2o: logged: Engine's own press, no switch", lines)
+    unload("B", [1, 2])
 
 
 def cases():
     run = (("0", case0), ("1", case1), ("2", case2), ("3", case3), ("4", case4), ("5", case5), ("6", case6), ("7", case7),
            ("8", case8), ("9", case9), ("9d", case9d), ("9e", case9e))
-    for name, fn in (run if FOUR else [("2 Decks", case_two_deck)]):
+    two = (("2d", case_two_deck), ("9", case9), ("9d", case9d), ("9e", case9e), ("2o", case_two_deck_own))
+    for name, fn in (run if FOUR else two):
         try:
             fn()
         except Exception as e:  # recorded, and the next case starts from its own state
@@ -639,7 +656,7 @@ def cases():
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--keep", action="store_true", help="leave the twin up")
-    ap.add_argument("--two-deck", action="store_true", help="the 2-deck layout keeps stock's own press (no copies there)")
+    ap.add_argument("--two-deck", action="store_true", help="the 2-deck layout (round 5; no copies there)")
     args = ap.parse_args()
     global FOUR
     FOUR = not args.two_deck

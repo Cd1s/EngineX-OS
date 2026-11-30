@@ -11,6 +11,9 @@ there a copy was known by a shadow-v3 file path, but a copy of a track on the un
 that very file, so Engine doubled it at once or the list offered it (also the other unit's copy of
 the deck itself); the list held only VisibleDeckCount (2) of the unit's four decks; and the list
 opened without Engine's press only when exactly one copy was counted.
+The 2-deck tests fail on 0f82e13b (id-1130 round 4): there 2 Decks kept stock's own press, which needs the
+other unit's drive picked in Source first, the pack logged no Instant Double line in 2 Decks, and with the press
+through the pack it waited first for decks 3 and 4 a 2-deck unit never has.
 The stock snippets are the 5.3.0 qrc's own lines the pack patches.
 """
 
@@ -183,10 +186,25 @@ class InstantDoubleTest(unittest.TestCase):
         self.assertEqual(self.action(False, "JP07", gui=False)["writes"], [["stock instantDouble"]] * 2)
 
     def test_stock_layouts_keep_stocks_own_action(self):
-        for is_player, board in ((True, "JP07"), (False, "JC11")):  # a 2-deck player, a console
+        # Round 5 (maintainer): 2 Decks on the four player boards goes through the pack too (the test below).
+        # The consoles and the other all-in-ones, the 64-bit units (PRIME 4 G2 JP24, SYSTEM ONE RMZ2) and any
+        # other board keep stock's own press, whatever isPlayer says.
+        for is_player, board in ((False, "JC11"), (False, "JC16"), (False, "NH08"), (False, "JP11"), (False, "JP21"),
+                                 (False, "JP24"), (True, "JP24"), (False, "RMZ2"), (True, "RMZ2"), (True, "JP99")):
             out = self.action(is_player, board)
             self.assertTrue(out["stock"], board)
             self.assertEqual(out["writes"], [["stock instantDouble"]] * 2, board)  # stock's own 1 s guard is in it
+
+    def test_two_deck_press_goes_to_the_gui_too(self):
+        # Round 5: in 2 Decks (isPlayer) the four player boards hand the press to the GUI as 4 Decks does,
+        # so a SYNC hold there needs no drive picked in Source either.
+        for board in ("JP07", "JP08", "JP13", "JP14"):
+            self.assertEqual(self.action(True, board, "2"), {"stock": False, "writes": [
+                ["/GUI/Scripted/EngineXInstantDoubleHow", "value", 0.75],
+                ["/GUI/Scripted/EngineXInstantDouble2", "state", False],
+                ["/GUI/Scripted/EngineXInstantDouble2", "state", True],
+            ]}, board)
+        self.assertEqual(self.action(True, "JP07", gui=False)["writes"], [["stock instantDouble"]] * 2)  # no GUI side: stock
 
     def test_sync_hold_load_double_and_browse_double_press_take_the_action(self):
         sync, load = patched(CSM + "Sync.qml"), patched(CSM + "Load.qml")
@@ -279,6 +297,7 @@ class InstantDoubleTest(unittest.TestCase):
             const lines = [], posted = []
             console.warn = l => lines.push(l)
             const root = {{scShadowDebug: false, scShadowDbg: o => posted.push(o)}}
+            const scRole = "13", scIdDebug = true // 4 Decks: the shadow poll's switch alone counts
             {fn}
             const deck = {{player: "1", layer: "A", local: false, copy: false, counted: true, shown: true, playing: true, title: "Leave The Body"}}
             const long = Object.assign({{}}, deck, {{local: true, copy: true, shown: false, playing: false, unfilled: true, title: "x".repeat(200)}})
@@ -297,6 +316,82 @@ class InstantDoubleTest(unittest.TestCase):
         self.assertTrue(all(len(l) <= 110 for l in lines))  # Engine breaks longer messages across lines
         self.assertEqual(len(posted), 1)
         self.assertEqual((posted[0]["act"], posted[0]["step"], len(posted[0]["decks"]), posted[0]["deck"]), ("instant-double", "press", 3, 2))
+
+    def test_a_two_deck_units_decks_3_and_4_are_not_waited_for_in_2_decks(self):
+        # Round 5: stock's picker gives every Link unit four decks and a 2-deck unit never answers for 3 and 4, so
+        # in 2 Decks every press waited 600 ms for them first (twin: "press ... to=refill", link-1C and 1D unfilled).
+        # In 2 Decks they are left out once the unit's deck 1 or 2 answered; 4 Decks, and a unit that answered for
+        # none (state that never arrived after its restart, round 3), keep them.
+        fn = picker_function("scIdDecks")
+        out = node(f"""
+            const Rd = (deck, o) => Object.assign({{playerNumber: "1", deckIndex: deck, songTitle: "", isAnalyzed: false, trackDevice: "",
+                localSourceDevice: "net://b/STICKB", trackName: "", isPlaying: false, scUnfilled: false, isValid: false, scRefill() {{}}}}, o)
+            const player = ds => ({{getDeck: i => ds[i] ? {{itemData: ds[i]}} : null}})
+            const playing = Rd(1, {{songTitle: "papa", isAnalyzed: true, trackDevice: "net://a/STICKA", trackName: "papa.wav", isPlaying: true}})
+            const twoDeck = [playing, Rd(2, {{}}), Rd(3, {{scUnfilled: true}}), Rd(4, {{scUnfilled: true}})]
+            const restarted = [1, 2, 3, 4].map(n => Rd(n, {{scUnfilled: true}}))
+            const r = []
+            let scRole = "", scSelection = null
+            {fn}
+            for (const [role, ds] of [["", twoDeck], ["13", twoDeck], ["", restarted]]) {{
+                scRole = role
+                scSelection = {{getPlayers: () => [player(ds)]}}
+                r.push(scIdDecks(2).map(x => x.player + x.layer + (x.unfilled ? " unfilled" : "")))
+            }}
+            console.log(JSON.stringify(r))
+        """)
+        self.assertEqual(out, [["1A"], ["1A", "1C unfilled", "1D unfilled"], ["1A unfilled", "1B unfilled", "1C unfilled", "1D unfilled"]])
+
+    def test_two_deck_logs_with_the_pickers_own_debug_switch(self):
+        # 2 Decks runs no shadow poll, so root.scShadowDebug never turns on there: the picker's own switch
+        # decides, and nothing goes to the shadow log nobody posts in 2 Decks.
+        fn = picker_function("scIdLog")
+        out = node(f"""
+            const lines = [], posted = []
+            console.warn = l => lines.push(l)
+            const root = {{scShadowDebug: true, scShadowDbg: o => posted.push(o)}}
+            const scRole = ""
+            let scIdDebug = false
+            {fn}
+            scIdLog("press", {{deck: 2, how: "sync-hold", to: "engine"}})
+            scIdDebug = true
+            scIdLog("press", {{deck: 2, how: "sync-hold", to: "select-source", from: "none"}})
+            console.log(JSON.stringify([lines, posted.length]))
+        """)
+        self.assertEqual(out, [["EngineX instant-double press deck=2 how=sync-hold to=select-source from=none"], 0])
+
+    def test_two_deck_asks_stream_sync_for_the_debug_switch(self):
+        # Until it has an answer (every 3 s from the picker's start) and at each press, in 2 Decks only.
+        self.assertIn("    Timer {\n        interval: 3000\n        repeat: true\n        triggeredOnStart: true\n"
+                      '        running: selectionDialog.scRole === "" && !selectionDialog.scIdDebugKnown\n'
+                      "        onTriggered: selectionDialog.scIdAskDebug()\n    }\n", bp.ID_PICKER)
+        for n in (1, 2, 3, 4):
+            self.assertIn(f"        onChanged: selectionDialog.scIdPress({n})\n", bp.ID_PICKER)
+        ask, press = picker_function("scIdAskDebug"), picker_function("scIdPress")
+        out = node(f"""
+            const asked = [], decided = []
+            let answer = null
+            class XMLHttpRequest {{
+                open(method, url) {{ asked.push(method + " " + url) }}
+                send() {{ this.readyState = 4; this.status = answer[0]; this.responseText = answer[1]; this.onreadystatechange() }}
+            }}
+            const selectionDialog = {{scIdDebug: false, scIdDebugKnown: false}}, r = []
+            {ask}
+            for (const a of [[500, ""], [200, "not json"], [200, '{{"role":"","decks":[],"ver":0,"debug":true}}'], [200, '{{"debug":false}}']]) {{
+                answer = a
+                scIdAskDebug()
+                r.push([selectionDialog.scIdDebug, selectionDialog.scIdDebugKnown])
+            }}
+            let scRole = ""
+            const scInstantDouble = n => decided.push([n, asked.length])
+            {press}
+            scIdPress(2)
+            scRole = "24"
+            scIdPress(4)
+            console.log(JSON.stringify([asked[0], r, decided]))
+        """)
+        self.assertEqual(out, ["GET http://127.0.0.1:8080/v1/enginex/shadow", [[False, False], [False, False], [True, True], [False, True]],
+                               [[2, 5], [4, 5]]])  # 2 Decks asks before it decides; 4 Decks never asks
 
     def test_no_copy_is_a_row_in_the_instant_double_list(self):
         # A copy is no row whatever its file: this unit's by its slot; the other unit's when that unit blocked

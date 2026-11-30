@@ -393,7 +393,7 @@ SETTINGS_COPY_MAIN = (HERE / "settings_copy.qml").read_text(encoding="utf-8")
 ROOT = "Skins/EmbeddedCommon/"
 # The Instant Double side of the stock deck picker (RemoteDeckPicker.qml), see edits().
 ID_PICKER = r'''
-    // EngineX: Instant Double in the 4-deck layout (GlobalAssignmentConfig.scInstantDoubleAction).
+    // EngineX: Instant Double on the player boards, 2 Decks and 4 Decks (GlobalAssignmentConfig.scInstantDoubleAction).
     property Item scSelection: null
     readonly property var scIdProps: [1, 2, 3, 4].map(n => Planck.createProperty("EngineXInstantDouble" + n, false, 3))
         .concat([Planck.createProperty("EngineXInstantDoubleHow", 0.0, 0)])
@@ -405,8 +405,32 @@ ID_PICKER = r'''
     property int scIdResultDeck: 0
     // Debug telemetry only (debug_telemetry=1 or /tmp/enginex-debug): the shadow debug log, and Engine's
     // journal in short key=value lines (Engine breaks a longer one across lines), one more per deck.
+    // The 4-deck layout learns the switch from its shadow poll. 2 Decks runs none, so there the picker asks
+    // GET /shadow itself (with no 4-deck role it answers at once and does no shadow work): until it has an
+    // answer, and again at each press. The journal lines only: nothing posts the shadow log there.
+    property bool scIdDebug: false
+    property bool scIdDebugKnown: false
+    function scIdAskDebug() {
+        const x = new XMLHttpRequest()
+        x.onreadystatechange = function () {
+            if (x.readyState !== 4 || x.status !== 200) return
+            try {
+                selectionDialog.scIdDebug = !!JSON.parse(x.responseText).debug
+                selectionDialog.scIdDebugKnown = true
+            } catch (e) {}
+        }
+        x.open("GET", "http://127.0.0.1:8080/v1/enginex/shadow")
+        x.send()
+    }
+    Timer {
+        interval: 3000
+        repeat: true
+        triggeredOnStart: true
+        running: selectionDialog.scRole === "" && !selectionDialog.scIdDebugKnown
+        onTriggered: selectionDialog.scIdAskDebug()
+    }
     function scIdLog(step, o, decks) {
-        if (typeof root === "undefined" || !root || !root.scShadowDebug) return
+        if (typeof root === "undefined" || !root || !(scRole === "" ? scIdDebug : root.scShadowDebug)) return
         const v = x => typeof x === "string" && (x === "" || /\s/.test(x)) ? JSON.stringify(x.slice(0, 40)) : x
         console.warn(("EngineX instant-double " + step + " " + Object.keys(o).map(k => k + "=" + v(o[k])).join(" ")).slice(0, 110))
         for (const d of decks || [])
@@ -414,7 +438,7 @@ ID_PICKER = r'''
                 + (d.counted ? " counted" : " not-counted" + (d.why ? "(" + d.why + ")" : "")) + (d.shown === undefined ? "" : d.shown ? " shown" : " hidden") + (d.playing ? " playing " : " paused ")
                 + (d.unfilled ? "unfilled " : "")
                 + JSON.stringify(d.title.slice(0, 28))).slice(0, 110))
-        if (root.scShadowDbg) root.scShadowDbg(Object.assign({act: "instant-double", step: step, decks: decks || []}, o))
+        if (root.scShadowDbg && scRole !== "") root.scShadowDbg(Object.assign({act: "instant-double", step: step, decks: decks || []}, o))
     }
     // Every loaded deck of the picker's players (this unit's four in the 4-deck layout): does Engine count
     // it for target deck n (its own rule: the LocalData/RemoteData isValid without the copy rule, and
@@ -425,9 +449,14 @@ ID_PICKER = r'''
         for (const player of scSelection.getPlayers()) {
             if (typeof player.getDeck !== "function") continue
             const count = player.deckCount !== undefined ? player.deckCount : 4
+            // Stock's picker gives every Link unit four decks (its TODO). A unit whose deck 1 or 2 answered but
+            // whose 3 and 4 never do has none there (a 2-deck unit): in 2 Decks those are left out, so a press
+            // never waits for them (round 5). 4 Decks keeps round 3's rule for them.
+            const answered = [0, 1].some(i => { const x = player.getDeck(i), y = x && x.itemData; return !!y && y.targetDeck === undefined && !y.scUnfilled })
             for (let i = 0; i < count; ++i) {
                 const deck = player.getDeck(i), d = deck && deck.itemData
                 if (!d || !(d.songTitle || d.isAnalyzed || d.scUnfilled)) continue
+                if (i >= 2 && d.targetDeck === undefined && d.scUnfilled && answered && scRole === "") continue
                 const local = d.targetDeck !== undefined
                 const dev = local ? d.isOnOwnDrive || d.trackDevice === d.sourceDevice || d.isStreamingValid
                     : d.trackDevice === d.localSourceDevice || String(d.trackName).startsWith("streaming://")
@@ -587,6 +616,12 @@ ID_PICKER = r'''
                 list: !!selectionDialog.shown, file: String(g("/Track/FileName").string || "")})
         }
     }
+    // A press the controller hands over (scInstantDoubleAction). 2 Decks asks for the debug switch again
+    // at each press, for the lines after this one.
+    function scIdPress(n) {
+        if (scRole === "") scIdAskDebug()
+        scInstantDouble(n)
+    }
     // RemoteDeckPickerDeck.triggerSelection: the row a tap, the encoder or scOnlyRow picks.
     function scIdPicked(d) {
         scIdLog("chosen", {deck: targetDeck, context: context,
@@ -596,19 +631,19 @@ ID_PICKER = r'''
     }
     ActionTranslatorStateChangeNotifier {
         prop: selectionDialog.scIdProps ? Planck.getProperty("/GUI/Scripted/EngineXInstantDouble1") : null
-        onChanged: selectionDialog.scInstantDouble(1)
+        onChanged: selectionDialog.scIdPress(1)
     }
     ActionTranslatorStateChangeNotifier {
         prop: selectionDialog.scIdProps ? Planck.getProperty("/GUI/Scripted/EngineXInstantDouble2") : null
-        onChanged: selectionDialog.scInstantDouble(2)
+        onChanged: selectionDialog.scIdPress(2)
     }
     ActionTranslatorStateChangeNotifier {
         prop: selectionDialog.scIdProps ? Planck.getProperty("/GUI/Scripted/EngineXInstantDouble3") : null
-        onChanged: selectionDialog.scInstantDouble(3)
+        onChanged: selectionDialog.scIdPress(3)
     }
     ActionTranslatorStateChangeNotifier {
         prop: selectionDialog.scIdProps ? Planck.getProperty("/GUI/Scripted/EngineXInstantDouble4") : null
-        onChanged: selectionDialog.scInstantDouble(4)
+        onChanged: selectionDialog.scIdPress(4)
     }
 '''
 # Translated, and scanned for compared literals: the trees the 5.0.4 packs always covered.
@@ -10708,13 +10743,14 @@ def edits(dev: bool):
         # on this unit's own stick is that very file (id-1130). Each unit blocks its copy slots for the
         # other unit's Instant Double (stock /Engine/Deck<n>/Track/InstantDoubleBlocked, set in
         # scShadowHolds: Engine clears it at every load), so the other unit's Engine counts none of
-        # them and never doubles a deck from its own copy. Engine's own press and list stay. In the
-        # 4-deck layout the controller hands the press to the GUI (/GUI/Scripted/EngineXInstantDouble<n>,
-        # as EngineXCycleView), which presses Engine's Instant Double unless every deck Engine would
-        # count is a copy: then it shows the list without them, as stock shows when there is no deck
-        # to double. The list lists all four of the unit's decks (stock lists VisibleDeckCount, 2 here,
-        # while Engine counts four), never shows a copy and takes a single remaining row at once. The
-        # press comes from the SYNC hold, LOAD's double press
+        # them and never doubles a deck from its own copy. Engine's own press and list stay. On the
+        # four player boards, in both layouts (2 Decks too since round 5, the maintainer: no drive picked
+        # first there either), the controller hands the press to the GUI (/GUI/Scripted/EngineXInstantDouble<n>,
+        # as EngineXCycleView), which presses Engine's Instant Double (the same /Engine/Deck<n>/InstantDouble/Sync
+        # as stock's) unless every deck Engine would count is a copy: then it shows the list without them, as
+        # stock shows when there is no deck to double. In the 4-deck layout the list lists all four of the
+        # unit's decks (stock lists VisibleDeckCount, 2 there, while Engine counts four), never shows a copy
+        # and takes a single remaining row at once. The press comes from the SYNC hold, LOAD's double press
         # and the browse knob's double press (BrowseEncoder hands deckAction.instantDouble to
         # ActionWithGridCueEdit, the only double action any module gives it); DeckAction and
         # BrowseEncoder stay stock (#147, #157). Everywhere else scInstantDoubleAction returns stock's.
@@ -10727,7 +10763,7 @@ def edits(dev: bool):
             "    property var scInstantDoubleAt: ({})\n"
             "    // how: 1 SYNC hold, 2 LOAD double press, 3 browse knob double press (for the debug log)\n"
             "    function scInstantDoubleAction(deck, stock, how) {\n"
-            "        if (Config.device.isPlayer || [\"JP07\", \"JP08\", \"JP13\", \"JP14\"].indexOf(Config.device.name) < 0) return stock\n"
+            "        if ([\"JP07\", \"JP08\", \"JP13\", \"JP14\"].indexOf(Config.device.name) < 0) return stock\n"
             "        return function () {\n"
             "            const n = parseInt(deck.activeDeckIndex), now = Date.now()\n"
             "            const p = Planck.getProperty(\"/GUI/Scripted/EngineXInstantDouble\" + n)\n"
