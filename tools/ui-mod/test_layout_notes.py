@@ -12,16 +12,19 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import os
 import re
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-LAB = Path(os.environ.get("ENGINEX_LAB", "/root/build/sc5000-lab"))
+sys.path.insert(0, str(REPO / "tools/az01-packer"))
+import legacy_names as legacy
+
+LAB = Path(legacy.LAB)
 SPEC = importlib.util.spec_from_file_location("ui_mod_build_packs_layout_notes", REPO / "tools/ui-mod/build_packs.py")
 bp = importlib.util.module_from_spec(SPEC)
 assert SPEC.loader is not None

@@ -16,15 +16,18 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import os
 import re
 import shutil
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-LAB = Path(os.environ.get("ENGINEX_LAB", "/root/build/sc5000-lab"))
+sys.path.insert(0, str(REPO / "tools/az01-packer"))
+import legacy_names as legacy
+
+LAB = Path(legacy.LAB)
 VERSIONS = (("5.3.0", "Skins/Embedded/"), ("5.0.4", "Skins/EmbeddedCommon/"))
 
 

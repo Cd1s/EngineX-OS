@@ -5,10 +5,10 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -20,12 +20,11 @@ bp = importlib.util.module_from_spec(SPEC)
 assert SPEC.loader is not None
 SPEC.loader.exec_module(bp)
 
-QRC_CANDIDATES = [
-    os.environ.get("ENGINEX_LAB", ""),
-    "/root/build/sc5000-lab",
-    str(ROOT.parent / "sc5000-lab"),
-]
-LAB = next((Path(p) / "5.3.0/qrc" for p in QRC_CANDIDATES if p and (Path(p) / "5.3.0/qrc").is_dir()), None)
+sys.path.insert(0, str(ROOT / "tools/az01-packer"))
+import legacy_names as legacy
+
+LAB = Path(legacy.LAB) / "5.3.0/qrc"
+LAB = LAB if LAB.is_dir() else None
 
 STOCK = {
     "Skins/EngineOS/UI/CompositeControls/DeckPads/DeckPads.qml": """import QtQuick 2.12
