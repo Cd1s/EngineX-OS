@@ -225,6 +225,7 @@ class InstantDoubleTest(unittest.TestCase):
                 let scIdResultDeck = 0
                 const scIdResult = {{restart() {{ writes.push(["result in 1 s", scIdResultDeck]) }}}}
                 const scIdAgain = {{deck: 0, restart() {{ writes.push(["again"]) }}, stop() {{}}}}  // no Link deck is unfilled here
+                let scIdSwitch = null  // and no deck on another drive
                 {fn}
                 scInstantDouble(2)
                 return {{writes: writes, to: logs[0].to, how: logs[0].how, candidates: logs[0].candidates, real: logs[0].real}}
@@ -470,6 +471,7 @@ class InstantDoubleTest(unittest.TestCase):
             let scIdResultDeck = 0, again = []
             const scIdResult = {{restart() {{ writes.push(["result"]) }}}}
             const scIdAgain = {{deck: 0, restart() {{ again.push(this.deck) }}, stop() {{ again.push("stop" + this.deck) }}}}
+            let scIdSwitch = null
             {press_fn}
             scInstantDouble(2)
             const first = [writes.splice(0), logs.splice(0), refills.splice(0), again.splice(0)]
@@ -490,6 +492,145 @@ class InstantDoubleTest(unittest.TestCase):
         self.assertEqual(second[2], [])
         self.assertIn("/Client/Librarian/DevicesController/RemoteDeckPickerTargetDeck", second[0])
         self.assertEqual(with_real, [["engine"], [], ["stop2"]])  # a real deck counts: no wait, no second decision
+
+    SWITCH_STUBS = """
+            const writes = [], logs = [], selects = [], timers = []
+            const rec = p => ({translator: new Proxy({}, {set(t, k, v) { writes.push([p, k, v]); return true }})})
+            const deckState = {}
+            const prop = p => p in deckState ? {translator: deckState[p]} : rec(p)
+            const rows = [{257: "net://A/SD (SD)", 265: false}, {257: "/media/USB", 265: true}, {257: "TIDAL", 265: false}]
+            const model = {rowCount: () => rows.length, index: (i, c) => ({row: i}), data: (ix, r) => rows[ix.row][r]}
+            const Planck = {getProperty: p => p.endsWith("How") ? {translator: {value: 0.25}} : prop(p),
+                librarianController: {browserSourceControllerPtr: () => ({connectedSourceModel: () => model,
+                    select: ix => { selects.push(ix.row); rows.forEach((r, i) => r[265] = i === ix.row) }})}}
+            const pScIdHow = Planck.getProperty("/GUI/Scripted/EngineXInstantDoubleHow"), pShow = rec("show")
+            const pScIdSourceNow = {translator: {string: "net://B/USB"}}
+            const copy = {player: "2", layer: "A", local: true, copy: true, counted: true, why: "", device: "", title: "t", playing: false}
+            const away = {player: "1", layer: "A", local: false, copy: false, counted: false, why: "dev", device: "net://A/SD (SD)", title: "t", playing: true}
+            let decks = [copy, away]
+            const scIdDecks = n => decks, scIdLog = (step, o) => logs.push(Object.assign({step: step}, o))
+            const RemoteDeckPickerContext = {InstantDouble: 1}
+            let scIdResultDeck = 0, scIdSwitch = null, shown = false
+            const scSelection = {}
+            const T = id => ({restart() { timers.push(id) }, stop() {}, deck: 0})
+            const scIdResult = T("result"), scIdAgain = T("again"), scIdSourceWait = T("wait"), scIdSourceBack = T("back")
+    """
+
+    def switch_functions(self):
+        return "".join(picker_function(f) for f in ("scInstantDouble", "scIdSourceList", "scIdSourceRow", "scIdSwitchTo",
+                                                    "scIdSourceTick", "scIdSourceBackTick"))
+
+    def test_the_other_units_deck_is_doubled_after_engine_selects_its_drive(self):
+        # Round 4 (maintainer, decktest9): Engine counts the other unit's deck only while its drive is this unit's
+        # browse source, so a SYNC hold while browsing another drive (or none) opened an empty list. Engine's own
+        # source selection takes that drive first, Engine's own press follows once it is the source, and the DJ's
+        # drive comes back once the deck holds the track. Nothing else is written.
+        out = node(self.SWITCH_STUBS + self.switch_functions() + """
+            const r = []
+            scInstantDouble(2)
+            r.push([selects.splice(0), writes.splice(0).length, timers.splice(0), logs.splice(0).map(l => [l.to, l.from]), scIdSwitch.back])
+            scInstantDouble(2)
+            r.push([selects.splice(0), writes.splice(0).length, logs.splice(0).map(l => l.to)])
+            r.push(scIdSourceTick())
+            pScIdSourceNow.translator.string = "net://A/SD (SD)"
+            decks = [copy, Object.assign({}, away, {counted: true, why: ""})]
+            deckState["/Engine/Deck2/Track/SongLoaded"] = {state: false}
+            deckState["/Engine/Deck2/Track/TrackNetworkPath"] = {string: "net://B/USB/old.mp3"}
+            r.push([scIdSourceTick(), logs.splice(0).map(l => [l.step, l.to || l.ok]), writes.splice(0).map(w => w[0] + "=" + w[2]), timers.splice(0)])
+            r.push(scIdSourceBackTick())
+            scInstantDouble(4)  // a press while the way back is pending is no busy one: A's drive is the source now
+            r.push([logs.splice(0).map(l => l.to), selects.splice(0), writes.splice(0).length > 0, timers.splice(0)])
+            deckState["/Engine/Deck2/Track/SongLoaded"].state = true
+            deckState["/Engine/Deck2/Track/TrackNetworkPath"].string = "net://A/SD (SD)/x.mp3"
+            r.push([scIdSourceBackTick(), selects.splice(0), logs.splice(0).map(l => [l.step, l.to]), scIdSwitch])
+            console.log(JSON.stringify(r))
+        """)
+        sync = "/Engine/Deck2/InstantDouble/Sync"
+        self.assertEqual(out[0], [[0], 0, ["wait"], [["select-source", "source"]], "/media/USB"])  # no press, no list yet
+        self.assertEqual(out[1], [[], 0, ["busy"]])  # a second press while it switches changes nothing
+        self.assertEqual(out[2], True)  # still the DJ's drive: it waits
+        self.assertEqual(out[3], [False, [["source", True], ["press", "engine"]], [sync + "=true", sync + "=false"], ["result", "back"]])
+        self.assertEqual(out[4], True)  # the deck holds no new track yet
+        self.assertEqual(out[5], [["engine"], [], True, ["result"]])
+        self.assertEqual(out[6], [False, [1], [["source-back", "back"]], None])
+
+    def test_the_djs_source_comes_back_only_when_it_was_theirs_and_the_double_is_done(self):
+        fns = "".join(picker_function(f) for f in ("scIdSourceList", "scIdSourceRow", "scIdSourceBackTick"))
+        out = node(f"""
+            const selects = [], logs = []
+            const rows = [{{257: "net://A/SD (SD)", 265: true}}, {{257: "/media/USB", 265: false}}]
+            const model = {{rowCount: () => rows.length, index: (i, c) => ({{row: i}}), data: (ix, r) => rows[ix.row][r]}}
+            const st = {{SongLoaded: {{state: true}}, TrackNetworkPath: {{string: "net://A/SD (SD)/x.mp3"}}}}
+            const Planck = {{getProperty: p => ({{translator: st[p.split("/").pop()]}}),
+                librarianController: {{browserSourceControllerPtr: () => ({{connectedSourceModel: () => model, select: ix => selects.push(ix.row)}})}}}}
+            const pScIdSourceNow = {{translator: {{string: "net://A/SD (SD)"}}}}
+            const scIdLog = (step, o) => logs.push(o.to)
+            let shown = false, scIdSwitch = null
+            {fns}
+            const sw = o => Object.assign({{deck: 2, device: "net://A/SD (SD)", back: "/media/USB", at: Date.now() - 3000,
+                                            pressed: Date.now() - 100, was: false, path: ""}}, o)
+            const r = []
+            const run = (o, setup) => {{ scIdSwitch = sw(o); if (setup) setup(); const k = scIdSourceBackTick(); r.push([k, selects.splice(0), logs.splice(0), !!scIdSwitch]) }}
+            run({{}})
+            run({{back: ""}})
+            run({{}}, () => pScIdSourceNow.translator.string = "/media/OTHER")
+            pScIdSourceNow.translator.string = "net://A/SD (SD)"
+            run({{}}, () => shown = true)
+            shown = false
+            run({{was: true, path: "net://A/SD (SD)/x.mp3"}})
+            run({{was: true, path: "net://A/SD (SD)/x.mp3", pressed: Date.now() - 9000}})
+            run({{back: "/media/GONE"}})
+            run({{pressed: 0}})  // a new switch is on its way: its own press starts the way back again
+            console.log(JSON.stringify(r))
+        """)
+        self.assertEqual(out, [
+            [False, [1], ["back"], False],   # the DJ's drive again
+            [False, [], ["kept"], False],    # no source before: the drive stays the source
+            [False, [], ["left"], False],    # the DJ chose another source meanwhile: theirs stays
+            [True, [], [], True],            # Engine's list is open: the DJ picks first
+            [True, [], [], True],            # a loaded deck that still holds its old track: it waits
+            [False, [1], ["back"], False],   # but not past 8 s
+            [False, [], ["gone"], False],    # the DJ's drive left meanwhile
+            [False, [], [], True],           # a new switch is on its way: nothing yet
+        ])
+
+    def test_stock_decides_when_engine_lists_no_such_drive_or_it_is_the_source(self):
+        # Only the other unit's real decks that fail on the drive alone make Engine switch, and only to a drive
+        # Engine lists that is not the source already; a deck of this unit (the local rules stay) never does.
+        out = node(self.SWITCH_STUBS + self.switch_functions() + """
+            const r = []
+            for (const d of [{device: "net://A/USB 2"}, {device: "/media/USB"}, {why: "an,dev"}, {copy: true}, {local: true}]) {
+                decks = [copy, Object.assign({}, away, d)]
+                scInstantDouble(2)
+                r.push([selects.splice(0), logs.splice(0).map(l => l.to), !!scIdSwitch])
+                writes.splice(0); timers.splice(0)
+            }
+            console.log(JSON.stringify(r))
+        """)
+        self.assertEqual(out, [[[], ["list-without-copies"], False]] * 5)
+
+    def test_a_switch_that_never_comes_still_decides_and_a_stale_one_never_blocks(self):
+        out = node(self.SWITCH_STUBS + self.switch_functions() + """
+            const r = []
+            scInstantDouble(2)
+            scIdSwitch.at -= 20001
+            logs.splice(0); timers.splice(0)
+            r.push([scIdSourceTick(), logs.splice(0).map(l => [l.step, l.to || l.ok]), timers.splice(0)])
+            scIdSwitch = {deck: 4, device: "x", back: "", at: Date.now() - 180001, pressed: 0}
+            decks = [copy]
+            scInstantDouble(2)
+            r.push([logs.splice(0).map(l => l.to), scIdSwitch])
+            console.log(JSON.stringify(r))
+        """)
+        self.assertEqual(out[0], [False, [["source", False], ["press", "list-without-copies"]], ["result", "back"]])
+        self.assertEqual(out[1], [["list-without-copies"], None])
+
+    def test_the_source_switch_runs_on_two_timers_only_while_it_lasts(self):
+        for name, ms, fn in (("scIdSourceWait", 50, "scIdSourceTick"), ("scIdSourceBack", 250, "scIdSourceBackTick")):
+            self.assertIn(f"    Timer {{\n        id: {name}\n        interval: {ms}\n        repeat: true\n"
+                          f"        onTriggered: if (!selectionDialog.{fn}()) stop()\n    }}\n", bp.ID_PICKER)
+        self.assertIn('readonly property QObjProperty pScIdSourceNow: Planck.getProperty("/Client/Librarian/DevicesController/'
+                      'CurrentDeviceNetworkPath")', bp.ID_PICKER)
 
     def test_every_pick_is_logged_before_engine_gets_it(self):
         deck = patched(PICKER + "RemoteDeckPickerDeck.qml")

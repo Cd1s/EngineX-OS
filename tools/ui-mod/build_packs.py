@@ -435,7 +435,8 @@ ID_PICKER = r'''
                 const why = [!d.isAnalyzed && "an", local && d.deckIndex === n && "self", !local && !!d.scBlocked && "blk", !dev && "dev"].filter(x => x)
                 out.push({player: String(d.playerNumber), layer: "ABCD"[d.deckIndex - 1] || "?", local: local,
                           title: String(d.songTitle), playing: !!d.isPlaying, copy: !!d.scCopy, counted: !why.length, why: why.join(","),
-                          shown: !!d.isValid, unfilled: !local && !!d.scUnfilled, refill: local ? null : () => d.scRefill()})
+                          shown: !!d.isValid, unfilled: !local && !!d.scUnfilled, refill: local ? null : () => d.scRefill(),
+                          device: local ? "" : String(d.trackDevice || "")})
             }
         }
         return out
@@ -444,8 +445,16 @@ ID_PICKER = r'''
     // It counts this unit's copies (the other unit's are blocked for it). When every deck it would count
     // is a copy, the list opens here without them, empty, as stock shows with no deck to double: no
     // deck is ever doubled from a copy, so none from its own copy on the other unit either.
+    // again: true after a refill, "source" once Engine made the other unit's drive this unit's browse source.
     function scInstantDouble(n, again) {
         const how = ["?", "sync-hold", "load", "browse"][Math.round((pScIdHow && pScIdHow.translator ? pScIdHow.translator.value : 0) * 4)] || "?"
+        if (scIdSwitch && !scIdSwitch.pressed && again !== "source") { // Engine is still switching for a press
+            if (Date.now() - scIdSwitch.at < 180000) {
+                scIdLog("press", {deck: n, how: how, to: "busy"})
+                return
+            }
+            scIdSwitch = null // left by a press that never finished: it never blocks Instant Double for good
+        }
         const decks = scIdDecks(n), counted = decks.filter(x => x.counted), real = counted.filter(x => !x.copy)
         // A Link deck whose state never arrived (registered while that unit was still starting) counts
         // for neither this list nor Engine, which reads the same state: ask for it again, decide once more.
@@ -460,6 +469,11 @@ ID_PICKER = r'''
             return
         }
         if (!again && scIdAgain.deck === n) scIdAgain.stop()
+        // The other unit's real decks Engine leaves out only because their drive is not this unit's browse
+        // source (RemoteData.isValid and Engine's own count alike): Engine's own source selection takes that
+        // drive first, Engine presses once it is the source, and the DJ's source comes back after the double.
+        const away = again === "source" ? [] : decks.filter(x => !x.local && !x.copy && x.why === "dev" && x.device)
+        if (away.length && scIdSwitchTo(n, how, away, counted.length, real.length)) return
         const copyOnly = !!scSelection && counted.length > 0 && real.length === 0
         scIdLog("press", {deck: n, how: how, candidates: counted.length, real: real.length, to: copyOnly ? "list-without-copies" : "engine"},
                 counted.map(x => ({player: x.player, layer: x.layer, local: x.local, title: x.title, playing: x.playing, copy: x.copy, counted: true})))
@@ -476,6 +490,84 @@ ID_PICKER = r'''
         }
         scIdResultDeck = n
         scIdResult.restart()
+        if (again === "source" && scIdSwitch) {
+            scIdSwitch.pressed = Date.now()
+            scIdSourceBack.restart()
+        }
+    }
+    property var scIdSwitch: null
+    readonly property QObjProperty pScIdSourceNow: Planck.getProperty("/Client/Librarian/DevicesController/CurrentDeviceNetworkPath")
+    function scIdSourceList() {
+        const lc = Planck.librarianController, bsc = lc && lc.browserSourceControllerPtr ? lc.browserSourceControllerPtr() : null
+        return {bsc: bsc, model: bsc ? bsc.connectedSourceModel() : null}
+    }
+    // A row of Engine's source list: the one whose path (role 257) is path, or with path "" the selected one (265).
+    function scIdSourceRow(s, path) {
+        for (let i = 0; s.model && i < s.model.rowCount(); ++i) {
+            const ix = s.model.index(i, 0)
+            if (path ? String(s.model.data(ix, 257)) === path : String(s.model.data(ix, 265)) === "true") return i
+        }
+        return -1
+    }
+    // The drive most of those decks are on. False when Engine lists no such drive or it is the source already:
+    // then stock's decision stands.
+    function scIdSwitchTo(n, how, away, candidates, real) {
+        const per = {}
+        for (const x of away) per[x.device] = (per[x.device] || 0) + 1
+        const device = Object.keys(per).sort((a, b) => per[b] - per[a])[0]
+        const s = scIdSourceList(), row = scIdSourceRow(s, device), was = scIdSourceRow(s, "")
+        if (row < 0 || row === was) return false
+        // A switch whose way back is still pending keeps the DJ's source as the way back.
+        const back = scIdSwitch ? scIdSwitch.back : was >= 0 ? String(s.model.data(s.model.index(was, 0), 257)) : ""
+        scIdSwitch = {deck: n, device: device, back: back, at: Date.now(), pressed: 0, was: false, path: ""}
+        scIdLog("press", {deck: n, how: how, candidates: candidates, real: real, to: "select-source", from: was >= 0 ? "source" : "none"},
+                away.map(x => ({player: x.player, layer: x.layer, local: false, title: x.title, playing: x.playing, copy: false, why: x.why})))
+        s.bsc.select(s.model.index(row, 0))
+        scIdSourceWait.restart()
+        return true
+    }
+    // Every 50 ms while Engine switches: once the drive is the browse source (or after 20 s), decide again.
+    function scIdSourceTick() {
+        const w = scIdSwitch
+        if (!w || w.pressed) return false
+        const now = pScIdSourceNow && pScIdSourceNow.translator ? String(pScIdSourceNow.translator.string) : ""
+        const ms = Date.now() - w.at
+        if (now !== w.device && ms < 20000) return true
+        scIdLog("source", {deck: w.deck, ok: now === w.device, secs: Math.round(ms / 100) / 10})
+        const g = k => { const x = Planck.getProperty("/Engine/Deck" + w.deck + k); return x && x.translator ? x.translator : {} }
+        w.was = !!g("/Track/SongLoaded").state // an unloaded deck keeps its last path
+        w.path = String(g("/Track/TrackNetworkPath").string || "")
+        scInstantDouble(w.deck, "source")
+        return false
+    }
+    // Once the deck holds its new track (8 s at most) and Engine's list is closed (2 min at most): the DJ's
+    // source again, unless they chose another one meanwhile. With no source before, the drive stays the source.
+    function scIdSourceBackTick() {
+        const w = scIdSwitch
+        if (!w || !w.pressed) return false // none, or a new switch is on its way (its press starts this again)
+        const g = k => { const x = Planck.getProperty("/Engine/Deck" + w.deck + k); return x && x.translator ? x.translator : {} }
+        const ms = Date.now() - w.pressed
+        const loaded = !!g("/Track/SongLoaded").state && (!w.was || String(g("/Track/TrackNetworkPath").string || "") !== w.path)
+        if ((shown && ms < 120000) || (!loaded && ms < 8000)) return true
+        scIdSwitch = null
+        const now = pScIdSourceNow && pScIdSourceNow.translator ? String(pScIdSourceNow.translator.string) : ""
+        const s = scIdSourceList(), row = w.back ? scIdSourceRow(s, w.back) : -1
+        const to = !w.back ? "kept" : now !== w.device ? "left" : row < 0 ? "gone" : "back"
+        if (to === "back") s.bsc.select(s.model.index(row, 0))
+        scIdLog("source-back", {deck: w.deck, to: to, loaded: loaded, secs: Math.round((Date.now() - w.at) / 100) / 10})
+        return false
+    }
+    Timer {
+        id: scIdSourceWait
+        interval: 50
+        repeat: true
+        onTriggered: if (!selectionDialog.scIdSourceTick()) stop()
+    }
+    Timer {
+        id: scIdSourceBack
+        interval: 250
+        repeat: true
+        onTriggered: if (!selectionDialog.scIdSourceBackTick()) stop()
     }
     Timer {
         id: scIdAgain
