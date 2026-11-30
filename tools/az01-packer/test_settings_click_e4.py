@@ -2363,7 +2363,7 @@ for (const signedIn of [false, true]) {
         ).split()
 
         fixture_js = r"""
-Object.assign(root,{scUpdateRepo:'',scIsPlayerBoard:true,scConsoleLineBoard:false,scUpfaderEcho:false,scHasMixer:false,scHasStemsEq:false,scPendingTimeZone:'',scLoginSerial:0,scLoginStatus:'',scLoginLocal:false,scWebdav:[],scNasServers:[],scLinkedServers:[]});
+Object.assign(root,{scUpdateRepo:'',scIsPlayerBoard:true,scViewReady:false,scConsoleLineBoard:false,scUpfaderEcho:false,scHasMixer:false,scHasStemsEq:false,scPendingTimeZone:'',scLoginSerial:0,scLoginStatus:'',scLoginLocal:false,scWebdav:[],scNasServers:[],scLinkedServers:[]});
 Planck.getProperty=()=>({});
 function scKeepPlayhead(){} function scProbeCueClocks(){}
 function scSelectTidal(){return true;} function scTidalProvider(){return null;} function scGatewayLogin(){}

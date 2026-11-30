@@ -644,6 +644,7 @@ class OnOffSwitchCompatibilityTest(unittest.TestCase):
             "scRestoreBpmOnUnsync": "restoreBpmOnUnsync",
             "scHifiOutput": "hifiOutput", "scShowConsole": "consoleDecks",
             "scShareDecks": "shareDecks", "scDriveProtect": "driveProtect",
+            "scFourDeckOn": "fourDeckWaveform",  # #201 Show Linked Player, through scRestartCall
         }
         for version, skin in (("5.0.4", "EmbeddedCommon"), ("5.3.0", "Embedded")):
             qrc = LAB / version / "qrc"
@@ -668,11 +669,11 @@ class OnOffSwitchCompatibilityTest(unittest.TestCase):
                             self.assertIsNotNone(binding, block)
                             expression, flag = binding.groups()
                             handler = re.search(r"onClicked:\s*([^\n]+)", block).group(1)
-                            key = "remoteAccess" if flag == "scRemoteAccess" else re.search(r'scCall\("(\w+)=', handler).group(1)
+                            key = "remoteAccess" if flag == "scRemoteAccess" else re.search(r'sc(?:Restart)?Call\("(\w+)=', handler).group(1)
                             actual[flag] = key
                             script = """
 const assert = require('assert');
-const calls = [], root = {scCall: q => calls.push(q), scTunnelToggle: next => calls.push('remoteAccess=' + Number(next))};
+const calls = [], root = {scCall: q => calls.push(q), scRestartCall: q => calls.push(q), scTunnelToggle: next => calls.push('remoteAccess=' + Number(next))};
 // Click, external change, then click again: each request uses the latest setting.
 for (const state of [0, 1, 1, 0]) {
     root[FLAG] = state;
