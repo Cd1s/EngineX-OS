@@ -20,13 +20,13 @@ The loader invokes `sh start.sh start` / `sh start.sh stop`. Start detaches a
 `nohup` helper and checks readiness; stop verifies the saved PID's command line
 before sending SIGTERM. Manual foreground use: `sh start.sh serve`.
 The helper HTTP control API listens only on `127.0.0.1:17834`; it is not a
-remote web server. State: `/data/enginex/mods-state/dmx-studio/show.json`
+remote web server. State: `/data/enginex/mods-state/<mod id>/show.json` (`dmx-studio`, or `maestro-dmx-studio` for the Maestro build below)
 (override the state parent with `ENGINEX_MOD_STATE`). Restarts always stop
 outputs and disarm smoke.
 
 ## Follow a recording through loops and hot cues
 
-This branch accepts per-recording JSON files in the installed mod's `track-plans/` folder or in `/data/enginex/mods-state/dmx-studio/track-plans/`. Restart the helper after adding a file. A state-directory plan overrides a bundled plan with the same show ID. The show must contain holding cues (duration −1) and have its own UUID. Set the Lexicon track comment to include that UUID as a compact `[licht:…]` tag and export the track to the deck. Keep the existing clock gateway and track-identity UI pack from this branch on the players.
+This branch accepts per-recording JSON files in the installed mod's `track-plans/` folder or in `/data/enginex/mods-state/<mod id>/track-plans/`. Restart the helper after adding a file. A state-directory plan overrides a bundled plan with the same show ID. The show must contain holding cues (duration −1) and have its own UUID. Set the Lexicon track comment to include that UUID as a compact `[licht:…]` tag and export the track to the deck. Keep the existing clock gateway and track-identity UI pack from this branch on the players.
 
 Each version 1 plan contains `showId`, `durationMs`, the accepted deck `titles`, and ordered `markers` with integer `atMs` and a Maestro `cueId`. The first marker starts at zero. With Deck Follow, MCP feedback and Maestro OSC armed, the audible deck's sampled track position selects the current cue at its played pitch. Loop wrap and hot-cue jumps select the destination directly. A loop inside one cue holds its look. Cue preview, paused decks and ambiguous handovers do not trigger cues. A fresh MCP reading resolves cue IDs against the controller's ordering. Show Control shows the requested cue and its confirmation separately. Stop OSC gives the DJ manual control. Actual response time depends on deck polling, the network and Maestro transitions.
 
@@ -139,6 +139,28 @@ hardware validation from manifest validation, unit tests, or registry model
 targeting.
 
 ## MaestroDMX setup
+
+### The Maestro build has its own Mod id
+
+The MaestroDMX features ship as their own Mod, **Maestro DMX Studio** with id
+`maestro-dmx-studio`, built by `tools/mods/build_maestro_mod.py` (CI artifact
+`maestro-dmx-studio`). It shares this source but not the official DMX Studio's
+id, folder, panel port (17841 instead of 17834) or update path, so an upload of
+the official `dmx-studio` can never replace it, and both can be installed.
+
+Earlier Maestro builds used the shared id `dmx-studio`. To switch a player:
+
+1. Update the player's clock gateway and UI pack to a build that knows both ids
+   (the Control Center tab and the deck clock follow whichever is enabled).
+2. In the web console, turn the old `dmx-studio` off. Its settings stay in
+   `/data/enginex/mods-state/dmx-studio/`.
+3. Upload `maestro-dmx-studio` and turn it on. On its first start it copies the
+   old settings (Maestro address, tags, MIDI, lead time, brightness and Stage
+   backups) into `/data/enginex/mods-state/maestro-dmx-studio/` and writes
+   `adopted-from-dmx-studio` there. It never overwrites settings it already has.
+4. Check the MaestroDMX tab, then remove the old `dmx-studio`. Removing a Mod
+   keeps its state folder, so you can switch back.
+
 
 ### Connect the equipment
 

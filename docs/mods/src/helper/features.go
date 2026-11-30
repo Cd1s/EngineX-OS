@@ -14,6 +14,7 @@ import (
 // features maps each official Mod id to its constructor.
 var features = map[string]func(modkit.Env) (modkit.Feature, error){
 	"dmx-studio":             dmxstudio.New,
+	"maestro-dmx-studio":     dmxstudio.NewMaestro,
 	"jog-logo-studio":        joglogo.New,
 	"sampler-pad-studio":     sampler.New,
 	"sampler-sequencer":      sequencer.New,

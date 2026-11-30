@@ -7530,32 +7530,40 @@ def art_source(ind, deck, path, metadata, image, add_id=False):
         f"{ind}source: {GUARD} ? root.scDeckArtUrl({deck}, {path}, {image}.scArtTick, {metadata}) : {path}\n")
 
 
-MAESTRO_CONTROL_CENTER = r'''    function scUpdateMaestroTab() {
+MAESTRO_CONTROL_CENTER = r'''    // The Maestro build has its own Mod id; decks that still run it under the shared
+    // dmx-studio id keep their tab. The panel loads from whichever one is enabled.
+    readonly property var scMaestroModIds: ["maestro-dmx-studio", "dmx-studio"]
+
+    function scUpdateMaestroTab() {
         const request = new XMLHttpRequest()
         request.onreadystatechange = function() {
             if (request.readyState !== XMLHttpRequest.DONE) return
-            let enabled = false
+            let modId = ""
             if (request.status === 200) {
                 try {
                     const state = JSON.parse(request.responseText)
-                    enabled = !state.safeModeQuarantined && state.mods.some(
-                        mod => mod.id === "dmx-studio" && mod.enabled && mod.valid)
+                    if (!state.safeModeQuarantined) {
+                        modId = scMaestroModIds.find(id => state.mods.some(
+                            mod => mod.id === id && mod.enabled && mod.valid)) || ""
+                    }
                 } catch (error) {
                     console.warn("MaestroDMX: invalid mod status", error)
                 }
             }
-            const index = controlCenter.tabIndex("MaestroDMX")
-            if (enabled && index < 0) {
-                const page = scMaestroPage.createObject(controlCenter.views.contentItem)
-                if (!page) return
-                controlCenter.tabs.append({ display: "MaestroDMX" })
-                controlCenter.views.append(page)
-            } else if (!enabled && index >= 0) {
+            let index = controlCenter.tabIndex("MaestroDMX")
+            if (index >= 0 && controlCenter.views.get(index).modId !== modId) {
                 controlCenter.selectTab(ControlCenterTabNameControlCenter)
                 const page = controlCenter.views.get(index)
                 controlCenter.views.remove(index)
                 controlCenter.tabs.remove(index)
                 page.destroy()
+                index = -1
+            }
+            if (modId && index < 0) {
+                const page = scMaestroPage.createObject(controlCenter.views.contentItem, { modId: modId })
+                if (!page) return
+                controlCenter.tabs.append({ display: "MaestroDMX" })
+                controlCenter.views.append(page)
             }
         }
         request.open("GET", "http://127.0.0.1:8080/v1/enginex/mods")
@@ -7565,12 +7573,13 @@ MAESTRO_CONTROL_CENTER = r'''    function scUpdateMaestroTab() {
     Component {
         id: scMaestroPage
         Item {
+            property string modId: ""
             Loader {
                 id: scMaestroPanel
                 anchors.fill: parent
-                active: parent.visible && drawer.opened
+                active: parent.visible && drawer.opened && parent.modId !== ""
                 asynchronous: true
-                source: "file:///data/enginex/ui/mods-overlay/EngineXMods/dmx-studio/Panel.qml"
+                source: parent.modId ? "file:///data/enginex/ui/mods-overlay/EngineXMods/" + parent.modId + "/Panel.qml" : ""
             }
             Label {
                 anchors.centerIn: parent

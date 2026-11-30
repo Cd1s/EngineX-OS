@@ -7667,14 +7667,69 @@ for (const [lang, used, notUsed] of [
         drawer = "\n".join(new for _, new in patches[path + "ControlCenter.qml"])
         tab_bar = "\n".join(new for _, new in patches[path + "ControlCenterTabView.qml"])
         self.assertIn("if (opened) scUpdateMaestroTab()", drawer)
-        self.assertIn('mod.id === "dmx-studio" && mod.enabled && mod.valid', drawer)
+        self.assertIn('scMaestroModIds: ["maestro-dmx-studio", "dmx-studio"]', drawer)
+        self.assertIn('mod => mod.id === id && mod.enabled && mod.valid', drawer)
         self.assertIn("!state.safeModeQuarantined", drawer)
         self.assertIn('controlCenter.tabs.append({ display: "MaestroDMX" })', drawer)
         self.assertIn("controlCenter.views.append(page)", drawer)
         self.assertIn("controlCenter.selectTab(ControlCenterTabNameControlCenter)", drawer)
         self.assertIn("active: parent.visible && drawer.opened", drawer)
-        self.assertIn("EngineXMods/dmx-studio/Panel.qml", drawer)
+        self.assertIn('"file:///data/enginex/ui/mods-overlay/EngineXMods/" + parent.modId + "/Panel.qml"', drawer)
         self.assertIn('modelData === "MaestroDMX" ? "settings"', tab_bar)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the Maestro tab logic")
+    def test_maestro_tab_follows_the_enabled_maestro_mod_id(self):
+        block = bp.MAESTRO_CONTROL_CENTER
+        ids = block.split("readonly property var scMaestroModIds: ", 1)[1].split("\n", 1)[0]
+        fn = "function scUpdateMaestroTab() {" + block.split("function scUpdateMaestroTab() {", 1)[1].split("\n    Component {", 1)[0]
+        script = r"""
+const assert = require('node:assert/strict');
+const scMaestroModIds = """ + ids + r""";
+const ControlCenterTabNameControlCenter = "Control Center";
+let reply = null;
+class XMLHttpRequest {
+    open(method, url) { this.url = url; }
+    send() { this.readyState = XMLHttpRequest.DONE; this.status = 200; this.responseText = JSON.stringify(reply); this.onreadystatechange(); }
+}
+XMLHttpRequest.DONE = 4;
+const views = [], tabs = [];
+let selected = null, destroyed = 0;
+const controlCenter = {
+    tabIndex(name) { return tabs.findIndex(t => t.display === name); },
+    selectTab(name) { selected = name; },
+    tabs: { append(t) { tabs.push(t); }, remove(i) { tabs.splice(i, 1); } },
+    views: { contentItem: {}, append(p) { views.push(p); }, get(i) { return views[i]; }, remove(i) { views.splice(i, 1); } },
+};
+const scMaestroPage = { createObject(parent, props) { return { modId: props.modId, destroy() { destroyed++; } }; } };
+""" + fn + r"""
+const mod = (id, enabled = true, valid = true) => ({ id, enabled, valid });
+function show(mods, quarantined = false) { reply = { safeModeQuarantined: quarantined, mods }; scUpdateMaestroTab(); }
+
+show([mod("dmx-studio")]);
+assert.equal(tabs.length, 1);
+assert.equal(views[0].modId, "dmx-studio");
+
+show([mod("dmx-studio", false), mod("maestro-dmx-studio")]);
+assert.equal(tabs.length, 1, "switching ids keeps one tab");
+assert.equal(views[0].modId, "maestro-dmx-studio");
+assert.equal(destroyed, 1);
+assert.equal(selected, "Control Center");
+
+show([mod("dmx-studio"), mod("maestro-dmx-studio")]);
+assert.equal(views[0].modId, "maestro-dmx-studio", "the Maestro build wins over the shared id");
+assert.equal(destroyed, 1, "an unchanged id keeps its page");
+
+show([mod("maestro-dmx-studio", true, false)]);
+assert.equal(tabs.length, 0, "an invalid mod has no tab");
+
+show([mod("maestro-dmx-studio")], true);
+assert.equal(tabs.length, 0, "quarantined mods have no tab");
+
+show([mod("jog-logo-studio")]);
+assert.equal(tabs.length, 0);
+"""
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_deck_clock_feed_for_dmx_without_panel(self):
         m = bp.SERVICES_MAIN

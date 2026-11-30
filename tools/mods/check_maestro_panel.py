@@ -86,18 +86,23 @@ class FakeMaestro(BaseHTTPRequestHandler):
 
 def check_panel(tmp):
     app = QGuiApplication(sys.argv)
-    with tarfile.open("dmx-studio-maestro.tar.gz") as archive:
+    with tarfile.open("maestro-dmx-studio.tar.gz") as archive:
         for name in ("Panel.qml", "MaestroPane.qml", "HostAppearance.qml", "bin/enginex-mod-helper-arm64"):
             archive.extract(name, tmp, filter="data")
+        manifest = json.load(archive.extractfile("mod.json"))
+    # Its own id, folder and port: the official DMX Studio can sit next to it.
+    assert manifest["id"] == "maestro-dmx-studio", manifest["id"]
+    assert all(dst.startswith("EngineXMods/maestro-dmx-studio/") for dst in manifest["qmlFiles"].values()), manifest["qmlFiles"]
+    assert "127.0.0.1:17841/" in (tmp / "Panel.qml").read_text()
     clock = ThreadingHTTPServer(("127.0.0.1", 0), Clock)
     threading.Thread(target=clock.serve_forever, daemon=True).start()
     fake = ThreadingHTTPServer(("127.0.0.1", 0), FakeMaestro)
     threading.Thread(target=fake.serve_forever, daemon=True).start()
     binary = tmp / "bin/enginex-mod-helper-arm64"
-    helper = subprocess.Popen([binary, "dmx-studio", "serve", tmp],
+    helper = subprocess.Popen([binary, "maestro-dmx-studio", "serve", tmp],
         env=dict(os.environ, ENGINEX_MOD_STATE=str(tmp), ENGINEX_WEBUI_URL="http://127.0.0.1:%d" % clock.server_port))
     try:
-        subprocess.run([binary, "dmx-studio", "health", tmp], check=True)
+        subprocess.run([binary, "maestro-dmx-studio", "health", tmp], check=True)
         view = QQuickView()
         view.setSource(QUrl.fromLocalFile(str(tmp / "Panel.qml")))
         if view.status() != QQuickView.Ready:

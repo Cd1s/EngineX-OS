@@ -964,7 +964,7 @@ func carriedClockDeck(d deckState, source, sourceID string, lastSeen time.Time, 
 }
 
 // deckClockGet exposes the current local, peer, and Pro DJ Link deck beat state
-// over loopback for Mods such as dmx-studio (#209), without starting shadow beacons.
+// over loopback for Mods such as dmx-studio and maestro-dmx-studio (#209), without starting shadow beacons.
 func (s *Server) deckClockGet(w http.ResponseWriter, r *http.Request) {
 	devices := s.mergedDevices()
 	now := time.Now()

@@ -818,7 +818,9 @@ func (s *Server) deckClockWanted(now time.Time) bool {
 			return true
 		}
 	}
-	return s.modsManager().IsModEnabled("dmx-studio")
+	m := s.modsManager()
+	// The Maestro build runs under its own id; older installs still use the shared one.
+	return m.IsModEnabled("maestro-dmx-studio") || m.IsModEnabled("dmx-studio")
 }
 
 // scope is the service the deck's native browser currently shows.
