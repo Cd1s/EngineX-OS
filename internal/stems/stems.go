@@ -96,12 +96,15 @@ func Proxy(ctx context.Context, endpoint, secret string, in io.Reader, out io.Wr
 		req.Header.Set(EncodeHeader, EncodeAAC)
 	}
 	req.Close = true
+	var conn atomic.Pointer[idleConn] // one request per Proxy (req.Close): its connection, for the journal's why
 	tr := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 		c, err := dialStems(ctx, network, addr)
 		if err != nil {
 			return nil, err
 		}
-		return &idleConn{Conn: c}, nil
+		ic := &idleConn{Conn: c}
+		conn.Store(ic)
+		return ic, nil
 	}, Proxy: nil, ForceAttemptHTTP2: false, ResponseHeaderTimeout: startupTimeout, DisableCompression: true}
 	defer tr.CloseIdleConnections()
 	var startupFired atomic.Bool
@@ -154,16 +157,62 @@ func Proxy(ctx context.Context, endpoint, secret string, in io.Reader, out io.Wr
 	if link != nil {
 		aac = func(m []byte) { link.message(m); pipe.aacArrived() }
 	}
-	if e = readFramesWith(resp.Body, pipe, sess, aac); e != nil {
-		return e
-	}
-	if e = pipe.Complete(); e != nil {
-		return e
+	// #197 round 3: once Engine has every frame, the renderer's end (its last packets, final reply and closing
+	// frame) gets endGrace and no more. A renderer that ends badly within it still fails the session, as before.
+	late := make(chan struct{})
+	go func() {
+		select {
+		case <-pipe.endedCh:
+		case <-ctx.Done():
+			return
+		}
+		t := time.NewTimer(endGrace)
+		defer t.Stop()
+		select {
+		case <-t.C:
+			close(late)
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	e = readFramesWith(resp.Body, pipe, sess, aac)
+	if e == nil {
+		e = pipe.Complete()
 	}
 	// Engine's journal keeps child stderr: frames, blocks and wall time show where a slow render spends it;
 	// encode= says whether Engine wrote the renderer's packets (#197) or encoded the stems itself.
+	if e != nil {
+		select {
+		case <-late:
+			if errors.Is(e, context.Canceled) && callerCtx.Err() == nil && pipe.EngineComplete() == nil {
+				fmt.Fprintf(os.Stderr, "remote stems: ok %s, %.1fs%s; Engine had every frame, the renderer's end did not come within %v\n",
+					sess, time.Since(start).Seconds(), link.result(), endGrace)
+				return nil
+			}
+		default:
+		}
+		return uploadCause(e, conn.Load(), up)
+	}
 	fmt.Fprintf(os.Stderr, "remote stems: ok %s, %.1fs%s\n", sess, time.Since(start).Seconds(), link.result())
 	return nil
+}
+
+// endGrace is how long the renderer's end may come after Engine has every frame: as long as the hook waits for
+// the last packets (se_wait_end_ms in tools/ui-mod/stems_encode.h), so neither cuts the other short.
+var endGrace = 3 * time.Second
+
+// uploadCause names what stopped the upload when it stopped first: the transport then closes the connection, and the
+// reply's read only says "use of closed network connection", as in the first deck run with an 8 GB Mac (#197).
+func uploadCause(e error, c *idleConn, up *uploader) error {
+	if c != nil {
+		if we := c.writeErr(); we != nil {
+			return fmt.Errorf("%w (the upload stopped first: %v)", e, we)
+		}
+	}
+	if ue := up.failure(); ue != nil {
+		return fmt.Errorf("%w (the upload stopped first: %v)", e, ue)
+	}
+	return e
 }
 
 // readFrames unwraps a framed reply into out. It returns as soon as the
@@ -259,6 +308,15 @@ func (f frameWriter) Write(p []byte) (int, error) {
 type idleConn struct {
 	net.Conn
 	rd, wr time.Time // when each deadline was last set; Read and Write each run on one goroutine
+	werr   atomic.Pointer[error]
+}
+
+// writeErr is the first write that failed, as a stalled renderer's 30 s write deadline.
+func (c *idleConn) writeErr() error {
+	if p := c.werr.Load(); p != nil {
+		return *p
+	}
+	return nil
 }
 
 func (c *idleConn) Read(p []byte) (int, error) {
@@ -271,10 +329,17 @@ func (c *idleConn) Read(p []byte) (int, error) {
 func (c *idleConn) Write(p []byte) (int, error) {
 	if now := time.Now(); now.Sub(c.wr) >= time.Second {
 		c.wr = now
-		c.SetWriteDeadline(now.Add(30 * time.Second))
+		c.SetWriteDeadline(now.Add(uploadWriteIdle))
 	}
-	return c.Conn.Write(p)
+	n, err := c.Conn.Write(p)
+	if err != nil {
+		c.werr.CompareAndSwap(nil, &err)
+	}
+	return n, err
 }
+
+// uploadWriteIdle bounds one write of the upload: a renderer that takes nothing for this long is given up.
+var uploadWriteIdle = 30 * time.Second
 
 // uploadBuffer bounds what the deck keeps for the network when the renderer is slow: about 20 s of packed audio.
 const uploadBuffer = 4 << 20
@@ -388,6 +453,9 @@ type Backend struct {
 	Slot   chan struct{}
 	Log    io.Writer
 	Name   string // separator reported by /healthz: hpss (default) or htdemucs
+	// MinFree: a session starts only with this much memory available (#197 round 3: an 8 GB Mac mini swapped and
+	// stalled a render). Short of it the deck hears "busy" before any stems and renders elsewhere, complete. 0: off.
+	MinFree uint64
 }
 type flushWriter struct {
 	w    http.ResponseWriter
@@ -443,6 +511,14 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer func() { <-b.Slot }()
 	default:
 		http.Error(w, "renderer busy", http.StatusServiceUnavailable)
+		return
+	}
+	if free, known := availableMemory(); b.MinFree > 0 && known && free < b.MinFree {
+		if b.Log != nil {
+			fmt.Fprintf(b.Log, "renderer busy: %.1f GB of memory free, a render needs %.1f GB\n", float64(free)/(1<<30),
+				float64(b.MinFree)/(1<<30))
+		}
+		http.Error(w, "renderer busy: low memory", http.StatusServiceUnavailable)
 		return
 	}
 	if err := http.NewResponseController(w).EnableFullDuplex(); err != nil {
@@ -534,6 +610,12 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.Body.Close()
 	<-done
 	if e != nil && b.Log != nil {
-		fmt.Fprintln(b.Log, "renderer session failed:", e)
+		if copyErr != nil || r.Context().Err() != nil {
+			// The deck went first (it may have finished the render with Engine's own encode) and this server stopped
+			// the worker: nothing else killed it (#197 round 3: "signal: killed" was read as an out-of-memory kill).
+			fmt.Fprintln(b.Log, "renderer session ended: the deck closed the connection, so the worker was stopped")
+		} else {
+			fmt.Fprintln(b.Log, "renderer session failed:", e)
+		}
 	}
 }

@@ -40,17 +40,19 @@ type pipeline struct {
 	upOut    []byte // bytes for the renderer from the current read
 	started  bool
 	done     bool
-	blocks   int // blocks sent upstream
-	owed     int // replies due before the renderer said how wide they are
-	replies  int // renderer replies seen after started
-	final    bool
+	blocks   int  // blocks sent upstream
+	owed     int  // replies due before the renderer said how wide they are
+	replies  int  // renderer replies seen after started
+	final    bool // the renderer's own final reply came
+	ended    bool // Engine has its final reply (endedCh is closed)
+	endedCh  chan struct{}
 	err      error
 	aac      *aacLink // #197: Engine's stems are held while the hook's check window is prepared (aac.go)
 	hold     bool
 }
 
 func newPipeline(out io.Writer) *pipeline {
-	p := &pipeline{out: out, eng: &Session{}, packed: true}
+	p := &pipeline{out: out, eng: &Session{}, packed: true, endedCh: make(chan struct{})}
 	p.down.keep, p.up.keep = true, true
 	p.down.data = func(b []byte) {
 		if len(p.cur) == 0 && len(b) == p.want { // the whole reply in one piece: no copy
@@ -233,10 +235,24 @@ func (p *pipeline) holdFor(l *aacLink) {
 func (p *pipeline) checkHold(final bool) {
 	if p.hold && p.aac.hold(p.planes, p.queued(), int(math.Round(p.eng.SampleRate)), final) {
 		p.hold = false
-		if p.done {
+		if p.done && !p.ended {
 			p.flush()
+			p.end(false)
 		}
 	}
+}
+
+// end gives Engine its final reply once every frame it sent is back with it (#197 round 3), or with the renderer's
+// own final reply (final). Engine then finishes at once: a renderer that stalls after its last stems, as an 8 GB
+// Mac short of memory did for 32 s on a deck, no longer holds Engine at 97 %. What the renderer sends afterwards
+// is still read and checked, only never forwarded.
+func (p *pipeline) end(final bool) {
+	if p.ended || !p.done || !final && (p.hold || p.owed > 0 || p.nplanes == 0 || p.queued() > 0 || p.eng.FramesOut != p.eng.FramesIn) {
+		return
+	}
+	p.write([]byte("returnFrames=0\n\n"))
+	p.ended = true
+	close(p.endedCh)
 }
 
 // aacArrived re-checks the hold after the link forwarded a renderer packet.
@@ -290,6 +306,7 @@ func (p *pipeline) fromEngine(b []byte) ([]byte, error) {
 			p.done = true
 			if p.owed == 0 {
 				p.flush()
+				p.end(false)
 			}
 		}
 		return 0, nil
@@ -328,6 +345,9 @@ func (p *pipeline) Write(b []byte) (int, error) {
 			return 0, fmt.Errorf("stems pipeline: unexpected returnFrames %q", v)
 		}
 		n := int(n64)
+		if p.ended && n > 0 {
+			return 0, fmt.Errorf("stems pipeline: %d frames returned after every frame was back", n)
+		}
 		if p.packed && n > 0 && (len(p.input) != p.nplanes/4 || n > len(p.input[0])/4) {
 			return 0, fmt.Errorf("stems pipeline: %d frames returned beyond the input", n)
 		}
@@ -344,14 +364,25 @@ func (p *pipeline) Write(b []byte) (int, error) {
 	if e == nil && p.final {
 		p.checkHold(true) // everything is here: decide now, before the final reply
 	}
-	if e == nil && p.done {
+	if e == nil && p.done && !p.ended {
 		p.flush()
-		if p.final {
-			p.write([]byte("returnFrames=0\n\n"))
-			p.done = false // the session is over; nothing more to flush
-		}
+		p.end(p.final)
 	}
 	return len(b), cmpErr(e, p.err)
+}
+
+// EngineComplete reports whether Engine has its whole session, whatever the renderer still sends: Engine sent
+// done and got every frame back and its final reply.
+func (p *pipeline) EngineComplete() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.err != nil {
+		return p.err
+	}
+	if !p.ended {
+		return fmt.Errorf("stems pipeline: Engine has %d of %d frames", p.eng.FramesOut, p.eng.FramesIn)
+	}
+	return p.eng.Complete()
 }
 
 // Complete reports whether Engine got a whole session.
@@ -474,6 +505,16 @@ func (u *uploader) Read(b []byte) (int, error) {
 		return 0, u.err
 	}
 	return 0, io.ErrClosedPipe
+}
+
+// failure is how Engine's side of the upload ended when that was not Engine's end of stream.
+func (u *uploader) failure() error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.err != nil && u.err != io.EOF {
+		return u.err
+	}
+	return nil
 }
 
 // stop ends the upload: a blocked Read returns and the goroutine stops queueing.
