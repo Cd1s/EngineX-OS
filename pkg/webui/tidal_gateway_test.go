@@ -576,6 +576,56 @@ func TestThumbnailsPickEachServicesSmallSize(t *testing.T) {
 	}
 }
 
+// A list row the gateway answers 404 for is asked for again only when the gateway's count of covers
+// learnt moved (2026-11-30: the left deck asked for the same eight missing covers every few seconds while
+// the Stems list showed a render's progress; tools/ui-mod/test_row_art.py runs the list's side).
+func TestArtGenMovesOnlyWhenATitleGetsACover(t *testing.T) {
+	ui := New(Config{AccessToken: "c", UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	srv := httptest.NewServer(ui)
+	defer srv.Close()
+	gen := func() int64 {
+		t.Helper()
+		resp, err := http.Get(srv.URL + "/v1/enginex/art/gen")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var v struct {
+			Gen *int64 `json:"gen"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&v); err != nil || resp.StatusCode != http.StatusOK || v.Gen == nil ||
+			resp.Header.Get("Content-Type") != "application/json" || resp.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("art/gen: %d %v %v %q", resp.StatusCode, err, v.Gen, resp.Header)
+		}
+		return *v.Gen
+	}
+	if g := gen(); g != 0 {
+		t.Fatalf("a new gateway's count: %d", g)
+	}
+	song := providers.Track{ID: "1", Title: "Næste", Artist: "Søren Ø", Provider: "deezer", CoverURL: "https://cdn.example/song-500x500.jpg"}
+	ui.tidal.addTrack(trackRef{track: song})
+	learnt := gen()
+	if learnt == 0 {
+		t.Fatal("a title with a new cover did not move the count")
+	}
+	// The same listing again (a list refreshing, Engine asking once more): nothing new.
+	ui.tidal.addTrack(trackRef{track: song})
+	if g := gen(); g != learnt {
+		t.Fatalf("an unchanged listing moved the count: %d -> %d", learnt, g)
+	}
+	// A row without a cover: nothing new for any row that had none.
+	ui.tidal.addTrack(trackRef{track: providers.Track{ID: "2", Title: "Plain", Artist: "A", Provider: "deezer"}})
+	if g := gen(); g != learnt {
+		t.Fatalf("a row without a cover moved the count: %d -> %d", learnt, g)
+	}
+	// The same title with another cover: the rows that asked may get it now.
+	song.CoverURL = "https://cdn.example/song-2-500x500.jpg"
+	ui.tidal.addTrack(trackRef{track: song})
+	if g := gen(); g <= learnt {
+		t.Fatalf("a changed cover did not move the count: %d -> %d", learnt, g)
+	}
+}
+
 func TestArtServesAKnownRowOnly(t *testing.T) {
 	ui := New(Config{AccessToken: "c", UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
 	srv := httptest.NewServer(ui)

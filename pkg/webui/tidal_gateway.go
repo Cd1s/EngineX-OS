@@ -202,7 +202,10 @@ type tidalGateway struct {
 	nasRoot string
 
 	// Artwork for list rows, by what the row knows: title and artist.
-	artURLs  map[string]string
+	artURLs map[string]string
+	// artGen moves whenever a title gets a cover it did not have: a row the gateway had
+	// none for may have one now. The UI pack asks again only then (/v1/enginex/art/gen).
+	artGen   atomic.Int64
 	artMu    sync.Mutex
 	artCache map[string][]byte
 	artAge   []string
@@ -602,6 +605,7 @@ func newTidalGateway(s *Server) *tidalGateway {
 	g.mux.HandleFunc("GET /v1/enginex/bpm", s.bpmConfigGet)
 	g.mux.HandleFunc("POST /v1/enginex/bpm", s.bpmConfigPost)
 	g.mux.HandleFunc("GET /v1/enginex/art", g.art)
+	g.mux.HandleFunc("GET /v1/enginex/art/gen", g.artGenGet)
 	g.mux.HandleFunc("GET /v1/enginex/hotcues", s.handleHotCues)
 	g.mux.HandleFunc("POST /v1/enginex/hotcues", s.handleHotCues)
 	g.mux.HandleFunc("POST /v1/enginex/track-metadata", s.handleTrackMetadata)
@@ -1317,8 +1321,15 @@ func (g *tidalGateway) addTrack(ref trackRef) int64 {
 		if len(g.artURLs) > maxTracks {
 			g.artURLs = map[string]string{}
 		}
-		g.artURLs[artKey(src, ref.track.Title, ref.track.Artist)] = address
-		g.artURLs[artKey(src, ref.track.Title, "")] = address
+		learnt := false
+		for _, k := range []string{artKey(src, ref.track.Title, ref.track.Artist), artKey(src, ref.track.Title, "")} {
+			if g.artURLs[k] != address {
+				g.artURLs[k], learnt = address, true
+			}
+		}
+		if learnt {
+			g.artGen.Add(1)
+		}
 	}
 	g.seq++
 	g.trackSeen[id] = g.seq
@@ -1374,6 +1385,16 @@ func (g *tidalGateway) art(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", http.DetectContentType(data))
 	w.Write(data)
+}
+
+// artGenGet is how many times a title got a cover it did not have (artGen). A list
+// remembers the rows the gateway answered 404 for and asks for them again only when
+// this moved (the UI pack's AlbumArt.qml, scRowArt): Engine makes a list's rows again
+// at every refresh, and each ask of a row with no cover was a request and a log line.
+func (g *tidalGateway) artGenGet(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	fmt.Fprintf(w, "{\"gen\":%d}\n", g.artGen.Load())
 }
 
 // artClient pools connections: a list opens a dozen covers from one CDN at once. No

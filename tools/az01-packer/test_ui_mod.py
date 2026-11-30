@@ -1158,8 +1158,12 @@ class TrackListArtworkPlaceholderAndReaderPriorityTest(unittest.TestCase):
                                 # Native SD and Remote Library tracks must retain image://planck. SD rows
                                 # have no provider label; Remote Library (Eaas) and Dropbox rows have one.
                                 # Gateway rows, which Engine has no art for, still ask the gateway.
-                                line = next(line for line in source.splitlines() if "/v1/enginex/art" in line)
-                                script = "const assert=require('node:assert/strict'); const root={scScope:'deezer',scPlainTitle:s=>s};\n"
+                                # The row's URL comes from the root's scRowArt, which remembers the rows the gateway had
+                                # no cover for (tools/ui-mod/test_row_art.py); with none remembered it is the gateway's URL.
+                                line = next(line for line in source.splitlines() if line.lstrip().startswith("source: ") and "root.scRowArt(" in line)
+                                row_art = re.search(r"(?ms)^\tfunction scRowArt\(.*?\n\t\}\n", bp.SERVICES_MAIN)[0]
+                                script = "const assert=require('node:assert/strict'); const root={scScope:'deezer',scPlainTitle:s=>s,scArtMisses:{},scArtMissGen:0};\n"
+                                script += "with (root) {\n" + row_art + "root.scRowArt = scRowArt\n}\n"
                                 script += "const art=(streamingProviderName,albumArt)=>{const row={streamingProviderName,modelData:{albumArt,song:'Song',artist:'A'}}; return " + line.strip().removeprefix("source: ") + "};\n"
                                 script += "for (const p of ['', 'Eaas', 'Dropbox']) assert.equal(art(p, 'image://planck/7?size=100'), 'image://planck/7?size=100');\n"
                                 script += "for (const a of ['', 'image://streaming/']) assert.equal(art('Deezer', a), 'http://127.0.0.1:8080/v1/enginex/art?song=Song&artist=A');"
