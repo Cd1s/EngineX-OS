@@ -94,18 +94,20 @@ static void add(struct stream *s, const AVPacket *p) {
 
 /* A plain encode of every frame. The renderer's streams use the twoloop coder: same packet layout as Engine's,
  * different bytes, so a substituted stream can be told from Engine's own. perm swaps planes for the negative cases. */
-static struct stream computer(const int *perm, const char *coder) {
+static struct stream computer_n(const int *perm, const char *coder, int64_t frames);
+static struct stream computer(const int *perm, const char *coder) { return computer_n(perm, coder, N); }
+static struct stream computer_n(const int *perm, const char *coder, int64_t frames) {
     struct stream s = {0};
     AVCodecContext *e = engine_encoder();
     if (coder) assert(av_opt_set(e->priv_data, "aac_coder", coder, 0) == 0);
     assert(avcodec_open2(e, e->codec, NULL) == 0);
     AVPacket *p = av_packet_alloc();
     for (int64_t t = 0;; t += 1024) {
-        AVFrame *f = t < N ? frame_at(t, (int)(N - t < 1024 ? N - t : 1024), perm) : NULL;
+        AVFrame *f = t < frames ? frame_at(t, (int)(frames - t < 1024 ? frames - t : 1024), perm) : NULL;
         assert(avcodec_send_frame(e, f) == 0);
         av_frame_free(&f);
         while (avcodec_receive_packet(e, p) == 0) { add(&s, p); av_packet_unref(p); }
-        if (t >= N) break;
+        if (t >= frames) break;
     }
     av_packet_free(&p);
     avcodec_free_context(&e);
@@ -124,8 +126,8 @@ static struct stream engine_writer(int set_name) {
                     (void *)avcodec_receive_packet, (void *)avcodec_free_context) == 0);
     child_pid = start_child ? start_child() : 0;
     AVPacket *p = av_packet_alloc();
-    for (int64_t t = 0; t < N; t += 1024) {
-        AVFrame *f = frame_at(t, (int)(N - t < 1024 ? N - t : 1024), NULL);
+    for (int64_t t = 0; t + 1024 <= N; t += 1024) { /* whole frames only: Engine never encodes the short tail */
+        AVFrame *f = frame_at(t, 1024, NULL);
         assert(se_send_frame(e, f, (void *)avcodec_send_frame) == 0);
         av_frame_free(&f);
         if (se_receive_packet(e, p, (void *)avcodec_receive_packet) == 0) { add(&s, p); av_packet_unref(p); }
@@ -293,9 +295,10 @@ int main(void) {
     se_wait_end_ms = 400;
     make_planes();
     int swap_stems[8] = {2, 3, 0, 1, 4, 5, 6, 7}, swap_lr[8] = {1, 0, 2, 3, 4, 5, 6, 7};
-    struct stream plain = computer(NULL, NULL), ok = computer(NULL, "twoloop");
+    /* the renderer encodes every frame (computer); Engine's own encoder sees whole frames only (plain) */
+    struct stream plain = computer_n(NULL, NULL, N / 1024 * 1024), ok = computer(NULL, "twoloop");
     struct stream bad_stems = computer(swap_stems, "twoloop"), bad_lr = computer(swap_lr, "twoloop");
-    CHECK(ok.n == plain.n && !same(&ok, &plain, 1, 20), "the renderer stream must differ from Engine's own");
+    CHECK(ok.n == plain.n + 1 && !same(&ok, &plain, 1, 20), "the renderer stream must differ from Engine's own");
 
     /* 1: stock, no child at all: exactly what the real encoder gives Engine (and Engine's one-receive flush
      *    drops the encoder's last packet, as stock does) */

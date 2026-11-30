@@ -8,7 +8,7 @@
  * the renderer's packets. Engine still muxes, encrypts and places the file; this module never sees those bytes.
  *
  * Engine's writer alternates one send with one receive (EAGAIN after the first frame, then one packet per
- * frame; after the NULL flush it receives once and frees the encoder). So the answer to every receive must be
+ * frame; after the NULL flush it receives once and frees the encoder), and sends whole 1024-frame frames only. So the answer to every receive must be
  * exactly the packet Engine's encoder would give then: this module waits for it, and never answers EAGAIN in
  * the middle of a stream.
  *
@@ -531,6 +531,13 @@ static int se_pop_out(void *dst) {
 }
 
 static int se_have_next(void) { return st.headpk < st.npk; }
+/* Engine's writer encodes whole frames only (sandbox, 2026-11-30: 3307500 frames returned, 3229 x 1024 encoded): a
+ * last part shorter than a frame never reaches its encoder, while the renderer encoded it. The packets Engine takes
+ * stop before that part either way. */
+static int se_end_matches(void) {
+    int64_t e = (int64_t)st.end_frames;
+    return e == st.sent || (st.sent % SE_FRAME == 0 && e > st.sent && e - st.sent < SE_FRAME);
+}
 static int se_have_window(void) { return st.win_done && st.last_end >= st.win_first + st.win_frames - 3 * SE_FRAME; }
 static int se_have_end(void) { return st.ended && st.headpk < st.npk; }
 
@@ -646,7 +653,7 @@ static int se_receive_packet(void *ctx, void *pkt, void *rr) {
     const char *why = NULL;
     if (!se_have_next()) why = st.why[0] ? st.why : "renderer packet late or missing";
     else if (st.sent_null && !st.ended) why = "no end from the renderer";
-    else if (st.sent_null && (!st.end_ok || (int64_t)st.end_frames != st.sent)) why = "renderer frame count differs";
+    else if (st.sent_null && (!st.end_ok || !se_end_matches())) why = "renderer frame count differs";
     else if (st.pk[st.headpk].pts != st.next) why = "renderer packet out of order";
     if (why) {
         se_take_over(st.next, why, st.sent_null);
