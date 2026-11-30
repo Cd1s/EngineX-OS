@@ -16,6 +16,7 @@ import ctypes
 import io
 import os
 import select
+import struct
 import sys
 import threading
 from collections import deque
@@ -501,6 +502,21 @@ class DemucsSeparator:
         return out
 
 
+def engine_encoder(rate, channels):
+    """#197: Engine's stems encode on this computer when the deck asked for it (ENGINEX_STEMS_AAC=1), else None."""
+    if os.environ.get('ENGINEX_STEMS_AAC') != '1':
+        return None
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from engine_aac import EngineEncoder
+        encoder = EngineEncoder(rate, channels)
+    except Exception as e:  # no PyAV, a mono track, an unknown FFmpeg layout: the deck encodes as before
+        print('AAC packets for the deck: off (%s)' % e, file=sys.stderr)
+        return None
+    print('AAC packets for the deck: on', file=sys.stderr)
+    return encoder
+
+
 def serve(src, dst, backend='hpss'):
     # The original parent treats initReply/ack/feedback/reply as log labels;
     # they are not required keys on the wire.
@@ -525,8 +541,27 @@ def serve(src, dst, backend='hpss'):
     else:
         separator = Separator(channels, sample_rate)
     queued = np.empty((4, channels, 0), np.float32)
+    encoder = engine_encoder(sample_rate, channels)
     header_write(dst, preparing='ready')
     header_write(dst, preparing='ready', numReturnChannels=channels*4)
+
+    def record(message):
+        # #197: one Engine-encoder message for the deck (engine_aac.py); enginex-stemsd passes it on beside the stems
+        header_write(dst, aac=len(message))
+        dst.write(message)
+
+    def encoded(messages):
+        nonlocal encoder
+        try:
+            for m in messages():
+                record(m)
+        except Exception as e:  # the deck then encodes the rest itself
+            print('AAC packets for the deck stopped: %s' % e, file=sys.stderr)
+            record(struct.pack('<cBHIQ', b'E', 0, 0, 0, 0))
+            encoder = None
+
+    if encoder:
+        record(encoder.session())
 
     def reply(frames):
         nonlocal queued
@@ -534,6 +569,8 @@ def serve(src, dst, backend='hpss'):
         queued = queued[:, :, frames:]
         header_write(dst, returnFrames=chunk.shape[-1])
         dst.write(chunk.astype('<f4', copy=False).tobytes(order='C'))
+        if encoder and chunk.shape[-1]:
+            encoded(lambda: encoder.encode(chunk))
         dst.flush()
 
     fields = header_read(src)
@@ -569,6 +606,8 @@ def serve(src, dst, backend='hpss'):
             queued = np.concatenate((queued, separator.drain()), axis=2)
             while queued.shape[-1]:
                 reply(max_block)
+            if encoder:
+                encoded(encoder.finish)
             reply(0)
             return
         if fields is not None:
