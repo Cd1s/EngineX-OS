@@ -352,6 +352,17 @@ func (s *CueSession) hasCleanMDBScan(cur mdbCommitIdent, ok bool, hdr snapHeader
 	return s.mdbScanValid && s.mdbScanIdent == cur && s.mdbScanHdr == hdr && s.mdbScanFileIdent == snapFile
 }
 
+// cleanScan is what hasCleanMDBScan compares: the m.db commit identity and the snapshot file this
+// session last found in sync with the export (ok false: none).
+func (s *CueSession) cleanScan() (mdb mdbCommitIdent, snap fileIdent, ok bool) {
+	if s == nil {
+		return mdbCommitIdent{}, fileIdent{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.mdbScanIdent, s.mdbScanFileIdent, s.mdbScanValid
+}
+
 func (s *CueSession) recordCleanMDBScan(cur mdbCommitIdent, ok bool, hdr snapHeaderIdent, snapFile fileIdent, snapOK bool) {
 	if s == nil {
 		return
