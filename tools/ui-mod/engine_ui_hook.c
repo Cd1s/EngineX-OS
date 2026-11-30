@@ -4739,12 +4739,24 @@ int pthread_setname_np(pthread_t thread, const char *name) {
     return rc;
 }
 
+// The stock core handler's own switch (az01-coredump keeps a core only while it exists; off by default).
+static int core_dumps_wanted(void) {
+    const char *root = getenv("ENGINEX_TEST_DATA_ROOT");
+    char path[PATH_MAX];
+    snprintf(path, sizeof path, "%s/coredumps.enabled", root && *root ? root : "/data");
+    return access(path, F_OK) == 0;
+}
+
 static int named_prctl(void **cache, const char *symbol, int option, va_list ap) {
     int (*real)(int, ...) = next_symbol(cache, symbol);
     if (!real) { errno = ENOSYS; return -1; }
     // prctl's libc wrapper forwards four machine-word arguments to the kernel.
     unsigned long a2 = va_arg(ap, unsigned long), a3 = va_arg(ap, unsigned long);
     unsigned long a4 = va_arg(ap, unsigned long), a5 = va_arg(ap, unsigned long);
+    // Engine turns its own core dumps off at every start ("Core Dump disabled": its CoreDumpEnabled preference
+    // is offered on Radxa boards only), so a crash never leaves a core, whatever the handler's switch says.
+    // While that switch is on, Engine stays dumpable (crash-1130).
+    if (option == PR_SET_DUMPABLE && a2 == 0 && core_dumps_wanted()) a2 = 1;
     int rc = real(option, a2, a3, a4, a5);
     if (!rc && option == PR_SET_NAME) guard_named_thread(pthread_self(), (const char *)a2);
     return rc;
