@@ -6,7 +6,9 @@
 #   sh tools/ui-mod/test_stems_encode.sh
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-lab=${ENGINEX_LAB:-/root/build/sc5000-lab}
+# The firmware lab's default location lives in the migration file with the other legacy names (#234).
+. "${ENGINEX_MIGRATION:-$here/../../rootfs-overlay/usr/libexec/enginex-migration}"
+lab=${ENGINEX_LAB:-$legacy_lab}
 armhf=${STEMS_ENCODE_ARMHF_ROOTFS:-$lab/sclive4-rea61-followup/rootfs}
 arm64=${STEMS_ENCODE_ARM64_ROOTFS:-$lab/systemone-analysis/rootfs}
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/enginex-ffmpeg44
