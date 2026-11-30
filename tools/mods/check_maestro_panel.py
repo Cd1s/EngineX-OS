@@ -18,7 +18,7 @@ from pathlib import Path
 from PyQt5.QtGui import QGuiApplication
 from PyQt5.QtQml import QQmlEngine, QQmlExpression
 from PyQt5.QtQuick import QQuickItem, QQuickView
-from PyQt5.QtCore import QMetaObject, QObject, QResource, QUrl, Q_ARG
+from PyQt5.QtCore import QObject, QResource, QUrl
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import qrc_pack  # noqa: E402
@@ -250,8 +250,13 @@ def check_native(app, tmp):
         assert item is not None, "no " + name
         return item
 
-    def call(name, method, *args):
-        assert QMetaObject.invokeMethod(find(name), method, *args), name + "." + method
+    def call(name, code):
+        # Runs in the item's own QML context, as a tap on it would: emits its signal or calls its function.
+        item = find(name)
+        expr = QQmlExpression(QQmlEngine.contextForObject(item), item, code)
+        expr.evaluate()
+        if expr.hasError():
+            raise RuntimeError(name + ": " + expr.error().toString())
 
     def tab(name):
         js("nativePage.item.tabView.selectTab(%s)" % json.dumps(name))
@@ -268,22 +273,22 @@ def check_native(app, tmp):
     wait_for("panel.toolsError.indexOf('DMX Tools') >= 0")
 
     tab("Settings")
-    call("maestroFaderMapping", "selected", Q_ARG(int, 1))
+    call("maestroFaderMapping", "selected(1)")
     wait_for("panel.state.maestro.config.deckCC.length === 4")
-    call("maestroFaderMapping", "selected", Q_ARG(int, 0))
+    call("maestroFaderMapping", "selected(0)")
     wait_for("!(panel.state.maestro.config.deckCC || []).length")
-    call("maestroMidiOff", "chosen")
+    call("maestroMidiOff", "chosen()")
     wait_for("!panel.state.maestro.config.device")
 
     tab("Tags")
-    call("maestroTagInput", "setText", Q_ARG("QVariant", "club"))
+    call("maestroTagInput", "setText('club')")
     wait_for("nativePage.item.model.shows.length === 2")
-    call("maestroShowChoice_1", "chosen")
-    call("maestroSaveAssignment", "clicked")
+    call("maestroShowChoice_1", "chosen()")
+    call("maestroSaveAssignment", "clicked()")
     wait_for("panel.state.maestro.config.shows.club === 'Peak Time'")
 
     tab("Show")
-    call("maestroOscSwitch", "clicked")
+    call("maestroOscSwitch", "clicked()")
     wait_for("panel.state.maestro.armed")
     tab("Settings")
     assert find("maestroSettingsLocked").property("text"), "settings should say why they are locked while OSC runs"
@@ -291,7 +296,7 @@ def check_native(app, tmp):
     tab("Brightness")
     slider = find("maestroGlobalSlider")
     slider.setProperty("value", 60)
-    call("maestroGlobalSlider", "sliderMoved")
+    call("maestroGlobalSlider", "sliderMoved()")
     wait_for("panel.state.maestro.dim.global === 60")
 
     for name in ("Show", "Decks", "Tags", "Brightness", "Settings", "DMX Tools"):
@@ -303,7 +308,7 @@ def check_native(app, tmp):
         assert view.grabWindow().save("maestro-native-" + name.lower().replace(" ", "-") + ".png")
 
     tab("Show")
-    call("maestroOscSwitch", "clicked")
+    call("maestroOscSwitch", "clicked()")
     wait_for("!panel.state.maestro.armed")
     view.close()
 
