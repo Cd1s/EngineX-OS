@@ -803,8 +803,18 @@ func (s *Server) waitOnDemandFlight(ctx context.Context, f *rbOnDemandFlight) (*
 	case <-ctx.Done():
 		s.rbOnDemandCacheMu.Lock()
 		f.waiters--
-		if f.waiters == 0 && f.cancel != nil {
-			f.cancel()
+		if f.waiters == 0 {
+			if f.cancel != nil {
+				f.cancel()
+			}
+			// The last waiter is gone: take the cancelled build out of the map now, so the next load of this
+			// track starts its own build instead of joining one that can only end in context.Canceled. The
+			// build goroutine only caches and deletes a flight that is still the registered one.
+			for id, g := range s.rbOnDemandFlights {
+				if g == f {
+					delete(s.rbOnDemandFlights, id)
+				}
+			}
 		}
 		s.rbOnDemandCacheMu.Unlock()
 		return nil, ctx.Err()

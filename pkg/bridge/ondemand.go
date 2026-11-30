@@ -544,10 +544,7 @@ func (b *OnDemandBuilder) Build(ctx context.Context, req OnDemandRequest) (*OnDe
 			return call.res, call.err
 		case <-ctx.Done():
 			b.flightMu.Lock()
-			call.waiters--
-			if call.waiters == 0 && call.cancel != nil {
-				call.cancel()
-			}
+			abandonOnDemandCall(b.inflight, sfKey, call)
 			b.flightMu.Unlock()
 			return nil, ctx.Err()
 		}
@@ -573,12 +570,26 @@ func (b *OnDemandBuilder) Build(ctx context.Context, req OnDemandRequest) (*OnDe
 		return call.res, call.err
 	case <-ctx.Done():
 		b.flightMu.Lock()
-		call.waiters--
-		if call.waiters == 0 && call.cancel != nil {
-			call.cancel()
-		}
+		abandonOnDemandCall(b.inflight, sfKey, call)
 		b.flightMu.Unlock()
 		return nil, ctx.Err()
+	}
+}
+
+// abandonOnDemandCall is abandonMetaCall for Build's per-track flight: the last waiter to leave cancels the build and
+// takes it out of inflight at once, so a load for the same track right after a cancelled poll starts its own build
+// instead of joining one that is already cancelled. The build goroutine's own cleanup only deletes a flight that is
+// still its own. The caller holds b.flightMu.
+func abandonOnDemandCall(inflight map[string]*onDemandCall, key string, c *onDemandCall) {
+	c.waiters--
+	if c.waiters != 0 {
+		return
+	}
+	if c.cancel != nil {
+		c.cancel()
+	}
+	if inflight[key] == c {
+		delete(inflight, key)
 	}
 }
 
