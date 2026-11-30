@@ -411,7 +411,8 @@ ID_PICKER = r'''
         console.warn(("EngineX instant-double " + step + " " + Object.keys(o).map(k => k + "=" + v(o[k])).join(" ")).slice(0, 110))
         for (const d of decks || [])
             console.warn(("EngineX instant-double " + step + "-deck " + (d.local ? "here " : "link ") + d.player + d.layer + (d.copy ? " copy" : " real")
-                + (d.counted ? " counted" : " not-counted") + (d.shown === undefined ? "" : d.shown ? " shown" : " hidden") + (d.playing ? " playing " : " paused ")
+                + (d.counted ? " counted" : " not-counted" + (d.why ? "(" + d.why + ")" : "")) + (d.shown === undefined ? "" : d.shown ? " shown" : " hidden") + (d.playing ? " playing " : " paused ")
+                + (d.unfilled ? "unfilled " : "")
                 + JSON.stringify(d.title.slice(0, 28))).slice(0, 110))
         if (root.scShadowDbg) root.scShadowDbg(Object.assign({act: "instant-double", step: step, decks: decks || []}, o))
     }
@@ -426,13 +427,15 @@ ID_PICKER = r'''
             const count = player.deckCount !== undefined ? player.deckCount : 4
             for (let i = 0; i < count; ++i) {
                 const deck = player.getDeck(i), d = deck && deck.itemData
-                if (!d || !(d.songTitle || d.isAnalyzed)) continue
+                if (!d || !(d.songTitle || d.isAnalyzed || d.scUnfilled)) continue
                 const local = d.targetDeck !== undefined
-                const counted = !!d.isAnalyzed && (local
-                    ? d.deckIndex !== n && (d.isOnOwnDrive || d.trackDevice === d.sourceDevice || d.isStreamingValid)
-                    : !d.scBlocked && (d.trackDevice === d.localSourceDevice || String(d.trackName).startsWith("streaming://")))
+                const dev = local ? d.isOnOwnDrive || d.trackDevice === d.sourceDevice || d.isStreamingValid
+                    : d.trackDevice === d.localSourceDevice || String(d.trackName).startsWith("streaming://")
+                // The terms that fail, for the log: not analyzed, the target deck itself, blocked, another device.
+                const why = [!d.isAnalyzed && "an", local && d.deckIndex === n && "self", !local && !!d.scBlocked && "blk", !dev && "dev"].filter(x => x)
                 out.push({player: String(d.playerNumber), layer: "ABCD"[d.deckIndex - 1] || "?", local: local,
-                          title: String(d.songTitle), playing: !!d.isPlaying, copy: !!d.scCopy, counted: counted, shown: !!d.isValid})
+                          title: String(d.songTitle), playing: !!d.isPlaying, copy: !!d.scCopy, counted: !why.length, why: why.join(","),
+                          shown: !!d.isValid, unfilled: !local && !!d.scUnfilled, refill: local ? null : () => d.scRefill()})
             }
         }
         return out
@@ -441,9 +444,22 @@ ID_PICKER = r'''
     // It counts this unit's copies (the other unit's are blocked for it). When every deck it would count
     // is a copy, the list opens here without them, empty, as stock shows with no deck to double: no
     // deck is ever doubled from a copy, so none from its own copy on the other unit either.
-    function scInstantDouble(n) {
+    function scInstantDouble(n, again) {
         const how = ["?", "sync-hold", "load", "browse"][Math.round((pScIdHow && pScIdHow.translator ? pScIdHow.translator.value : 0) * 4)] || "?"
-        const counted = scIdDecks(n).filter(x => x.counted), real = counted.filter(x => !x.copy)
+        const decks = scIdDecks(n), counted = decks.filter(x => x.counted), real = counted.filter(x => !x.copy)
+        // A Link deck whose state never arrived (registered while that unit was still starting) counts
+        // for neither this list nor Engine, which reads the same state: ask for it again, decide once more.
+        const unfilled = real.length ? [] : decks.filter(x => x.unfilled)
+        if (unfilled.length && !again) {
+            scIdLog("press", {deck: n, how: how, candidates: counted.length, real: 0, to: "refill"},
+                    unfilled.map(x => ({player: x.player, layer: x.layer, local: false, title: x.title, playing: x.playing, copy: x.copy,
+                                       why: x.why, unfilled: true})))
+            for (const x of unfilled) x.refill()
+            scIdAgain.deck = n
+            scIdAgain.restart()
+            return
+        }
+        if (!again && scIdAgain.deck === n) scIdAgain.stop()
         const copyOnly = !!scSelection && counted.length > 0 && real.length === 0
         scIdLog("press", {deck: n, how: how, candidates: counted.length, real: real.length, to: copyOnly ? "list-without-copies" : "engine"},
                 counted.map(x => ({player: x.player, layer: x.layer, local: x.local, title: x.title, playing: x.playing, copy: x.copy, counted: true})))
@@ -460,6 +476,12 @@ ID_PICKER = r'''
         }
         scIdResultDeck = n
         scIdResult.restart()
+    }
+    Timer {
+        id: scIdAgain
+        property int deck: 0
+        interval: 600
+        onTriggered: selectionDialog.scInstantDouble(deck, true)
     }
     Timer {
         id: scIdResult
@@ -10674,12 +10696,45 @@ def edits(dev: bool):
              "    readonly property bool scMirror: !!(pScOurLoaded && pScOurLoaded.translator && pScOurLoaded.translator.state\n"
              "        && pScOurPath && pScOurPath.translator) && scFile(trackNetworkPath) !== \"\" && scFile(trackNetworkPath) === scFile(pScOurPath.translator.string)\n"
              "    readonly property bool scCopy: scRole !== \"\" && (scBlocked || scMirror)\n"
+             "    // The state the rule reads, not arrived yet (JsonRetriever.scRefill asks for it again).\n"
+             "    readonly property bool scUnfilled: [isAnalyzedRetriever, trackNetworkPathRetriever, trackNameRetriever, scBlockedRetriever]\n"
+             "        .some(r => !!r.pRemoteProperty && r.value === \"\")\n"
+             "    function scRefill() {\n"
+             "        for (const r of [isAnalyzedRetriever, trackNetworkPathRetriever, trackNameRetriever, scBlockedRetriever]) r.scRefill()\n"
+             "    }\n"
              "    property bool isValid: {\n"),
             ("        isAnalyzed && (trackDevice === localSourceDevice || streamingOK)\n",
              "        !(scNoCopies && scCopy) && isAnalyzed && (trackDevice === localSourceDevice || streamingOK)\n"),
         ]
         no_copies = ("scNoCopies: selectionDialog.scRole !== \"\" && selectionDialog.context === RemoteDeckPickerContext.InstantDouble\n"
                      "                    scRole: selectionDialog.scRole\n")
+        # The other unit's state for one path: stock registers each path once, and one registered while
+        # that unit was still starting (after a restart) never fills. Then its decks counted for neither the
+        # list nor Engine's own Instant Double, which reads the same state (id-1130 round 3). Register it
+        # again until it fills: Unregister, then Register, each cleared first (a repeated value is no change).
+        out[picker + "JsonRetriever.qml"] = [(
+            '        onTriggered: if (typeof getNecessaryProperty === "function") getNecessaryProperty()\n    }\n',
+            '        onTriggered: if (typeof getNecessaryProperty === "function") getNecessaryProperty()\n    }\n'
+            "\n"
+            "    property int scRefills: 0\n"
+            "    function scRefill() {\n"
+            "        const u = remoteUuid ? Planck.getProperty(\"/RemoteState/%1/Unregister\".arg(remoteUuid)) : null\n"
+            "        if (!pRemoteProperty || value !== \"\" || !path || !u || !u.translator\n"
+            "            || !pRemoteStateAdapterRegister || !pRemoteStateAdapterRegister.translator) return\n"
+            "        u.translator.string = \"\"\n"
+            "        u.translator.string = path\n"
+            "        pRemoteStateAdapterRegister.translator.string = \"\"\n"
+            "        pRemoteStateAdapterRegister.translator.string = path\n"
+            "        scRefills = scRefills + 1\n"
+            "    }\n"
+            "    Timer {\n"
+            "        interval: Math.min(30000, 1000 << Math.min(scRefills, 5))\n"
+            "        running: !!pRemoteProperty && value === \"\"\n"
+            "        repeat: true\n"
+            "        onTriggered: scRefill()\n"
+            "        onRunningChanged: if (!running) scRefills = 0\n"
+            "    }\n",
+        )]
         out[picker + "RemoteDeckPickerDeck.qml"] = [(
             "        pDeckInformation.translator.string = jsonMessage\n",
             "        if (typeof selectionDialog !== \"undefined\" && selectionDialog && selectionDialog.scIdPicked) selectionDialog.scIdPicked(entry.itemData)\n"
