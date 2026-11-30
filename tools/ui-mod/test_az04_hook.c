@@ -752,9 +752,12 @@ static void test_drive_protect_az04(const char *filename) {
     assert(build->eject_deck_cb == 0x7ba850u);
     assert(build->cached_file_map_mutex == 0x2ee6ea8u);
     assert(build->cached_file_map_header == 0x2ee6ee0u);
+    assert(build->cache_factory == 0x184d280u);
 
-    uchar entry[16];
+    uchar entry[16], factory[16];
     memcpy(entry, image + build->eject_deck_cb, sizeof entry);
+    memcpy(factory, image + build->cache_factory, sizeof factory);
+    drive_protect_installed = 0;
 
     // 1. Corrupt 1 byte in prologue -> install_drive_protect_hook must refuse and leave entry untouched.
     image[build->eject_deck_cb] ^= 1u;
@@ -764,7 +767,13 @@ static void test_drive_protect_az04(const char *filename) {
     dp_rb_increment = NULL;
     install_drive_protect_hook(base, page);
     assert(!dp_eject_cb_orig && !memcmp(image + build->eject_deck_cb + 1, entry + 1, 15));
+    assert(!memcmp(image + build->cache_factory, factory, sizeof factory) && !drive_protect_installed);
     image[build->eject_deck_cb] ^= 1u;
+    // 1b. A changed cache factory prologue -> nothing installed either.
+    image[build->cache_factory + 8] ^= 1u;
+    install_drive_protect_hook(base, page);
+    assert(!dp_eject_cb_orig && !memcmp(image + build->eject_deck_cb, entry, sizeof entry) && !drive_protect_installed);
+    image[build->cache_factory + 8] ^= 1u;
 
     // 2. Kill-switch drive-protect off -> leaves site completely untouched.
     char off_path[] = "/tmp/az04-dp-off-XXXXXX";
@@ -777,6 +786,7 @@ static void test_drive_protect_az04(const char *filename) {
     hf_reload();
     install_drive_protect_hook(base, page);
     assert(!dp_eject_cb_orig && !memcmp(image + build->eject_deck_cb, entry, sizeof entry));
+    assert(!memcmp(image + build->cache_factory, factory, sizeof factory) && !drive_protect_installed);
     hf_path = saved_hf;
     hf_reload();
     unlink(off_path);
@@ -796,13 +806,20 @@ static void test_drive_protect_az04(const char *filename) {
            tramp[2] == 0x58000083u && tramp[3] == 0xf9400063u &&
            tramp[4] == 0x58000090u && tramp[5] == 0xd61f0200u);
     assert(quad(&tramp[6]) == base + 0x2db8860u && quad(&tramp[8]) == base + 0x7ba860u);
+    // The cache factory jumps to its note thunk, which goes on at entry + 16 with the displaced prologue.
+    const uint32_t *fac = (const uint32_t *)(image + build->cache_factory);
+    assert(drive_protect_installed && fac[0] == 0x58000050u && fac[1] == 0xd61f0200u);
+    const uint32_t *th = (const uint32_t *)(uintptr_t)quad(&fac[2]);
+    assert(th[6] == 0x2a0203e0u && !memcmp(&th[15], factory, 16) && quad(&th[22]) == (uint64_t)(uintptr_t)sc_dp_note_cache_mode &&
+           quad(&th[24]) == base + 0x184d290u);
+    drive_protect_installed = 0;
 
     dp_eject_cb_orig = NULL;
     dp_map_mutex = NULL;
     dp_map_header = NULL;
     dp_rb_increment = NULL;
     munmap(image, len);
-    puts("AZ04 Drive Removal Protection eject hook: redirect + relocated GOT trampoline, changed prologue & switch-off refused: PASS");
+    puts("AZ04 Drive Removal Protection: eject callback + relocated GOT trampoline, cache factory note thunk, changed prologue at either & switch-off refused: PASS");
 }
 
 int main(int argc, char **argv) {
