@@ -55,7 +55,8 @@
     X(MOUNT_HOOK, "mount-hook") \
     X(RB_BRIDGE, "rb-bridge") \
     X(DEEMIXD, "deemixd") \
-    X(INTERNAL_HEAL, "internal-heal")
+    X(INTERNAL_HEAL, "internal-heal") \
+    X(DRIVE_PROTECT, "drive-protect")
 
 enum {
     HF_ALWAYS = 0,

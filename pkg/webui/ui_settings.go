@@ -402,6 +402,7 @@ type uiSettings struct {
 	TracklistWaveform bool     `json:"tracklistWaveform"`
 	RbLibraryView     string   `json:"rbLibraryView"`
 	CueCountdown      bool     `json:"cueCountdown"`
+	DriveProtect      bool     `json:"driveProtect"`
 	BpmDecimals       int      `json:"bpmDecimals"`
 	SyncGuardPct      int      `json:"syncGuardPct"`
 	BtOut             int      `json:"btOut"` // output pair Bluetooth audio out sends (bt_out=, engine_ui_hook.c; 0 = Master / Layer A), named per model in bluetooth.go
@@ -534,7 +535,7 @@ func (s *Server) loadUI() uiSettings {
 	known, saved, shadowModeSet := uiServicesBeforeKnown, false, false
 	v := uiSettings{
 		Language: "en", Waveform: "denon", Sources: slices.Clone(uiServices), Scope: "deezer", Quality: qualityFLAC, NeteaseMode: neteaseOfficial, SpotifySource: "auto", GitHubRepo: defaultGitHubRepo, FourDeckWaveform: false, FourDeckRole: "auto", ShadowMode: "auto", ProlinkWaveform: true,
-		TracklistWaveform: true, RbLibraryView: "folders", CueCountdown: true, BpmDecimals: 2,
+		TracklistWaveform: true, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BpmDecimals: 2,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", UIScale: 100,
 		FxTimeMode: "beats", FxTimeMs: 500, MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
 		// BeatJumpPads is off by default on every board, the four players' Shift + LOOP pad mode included (they have
@@ -665,6 +666,8 @@ func (s *Server) loadUI() uiSettings {
 			v.SearchFields = parseSearchFieldsFile(val)
 		case "cue_countdown":
 			v.CueCountdown = val != "0" && !strings.EqualFold(val, "false")
+		case "drive_protect":
+			v.DriveProtect = val != "0" && !strings.EqualFold(val, "false")
 		case "bpm_decimals":
 			if val == "1" {
 				v.BpmDecimals = 1
@@ -899,6 +902,9 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if !v.CueCountdown {
 		text += "cue_countdown=0\n"
+	}
+	if !v.DriveProtect {
+		text += "drive_protect=0\n"
 	}
 	if v.BpmDecimals == 1 {
 		text += "bpm_decimals=1\n"
@@ -1537,6 +1543,15 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.CueCountdown = b
+	}
+	if q.Has("driveProtect") {
+		b, ok := parseBoolParam(q.Get("driveProtect"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.DriveProtect = b
 	}
 	if q.Has("bpmDecimals") || q.Has("bpm_decimals") {
 		param := q.Get("bpmDecimals")

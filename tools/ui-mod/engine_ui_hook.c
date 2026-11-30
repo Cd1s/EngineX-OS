@@ -53,6 +53,7 @@
 #include "reverb_time.h"
 #include "flac_guard.h"
 #include "hook_features.h"
+#include "drive_protect.h"
 #include "stream_overview.h"
 #include "rekordbox_browse.h"
 #ifndef SC_TAP_PATH
@@ -741,6 +742,39 @@ static void xrun_publish_once(void) {
     alsa_xrun_pub_rate = rate;
 }
 
+// Drive Removal Protection (drive_protect.h): the setting, on unless settings.conf says drive_protect=0.
+// Read by the constructor of a known Engine build, kept current by lim_poll.
+static int drive_protect_enabled;
+// Set once by install_drive_protect_hook when all three sites of this build are in place; until then,
+// and for good on an unknown build or a site whose code is not as expected, every path stays stock.
+static int drive_protect_installed;
+
+// settings.conf line "drive_protect=<v>": 1 off-switch read (0 or false), -1 another key.
+static int dp_setting_line(const char *line) {
+    if (strncmp(line, "drive_protect=", 14)) return -1;
+    return line[14] != '0' && strncmp(line + 14, "false", 5);
+}
+
+static void dp_read_initial_setting(void) {
+    int on = 1;
+    FILE *f = fopen(four_deck_settings, "r");
+    if (f) {
+        char line[128];
+        while (fgets(line, sizeof line, f)) {
+            int v = dp_setting_line(line);
+            if (v >= 0) on = v;
+        }
+        fclose(f);
+    }
+    __atomic_store_n(&drive_protect_enabled, hf_on(HF_DRIVE_PROTECT) ? on : 0, __ATOMIC_RELEASE);
+}
+
+// Off, or in any other process than Engine: every Drive Removal Protection path is the stock one.
+static int dp_active(void) {
+    return is_engine() && __atomic_load_n(&drive_protect_installed, __ATOMIC_ACQUIRE) && hf_on(HF_DRIVE_PROTECT) &&
+           __atomic_load_n(&drive_protect_enabled, __ATOMIC_ACQUIRE);
+}
+
 static void lim_poll_once(void) {
     fx_selector_poll();
     cfx_poll();
@@ -757,7 +791,7 @@ static void lim_poll_once(void) {
         return;
     had_settings = have_settings;
     if (have_settings) previous = st;
-    int on = 0, gain = 0, hifi = 0, echo = 0, led = 100, btout = 0;
+    int on = 0, gain = 0, hifi = 0, echo = 0, led = 100, btout = 0, dprot = 1;
     A32_ONLY int style = 0;
     struct sc_ms_config timing = {500, 0};
     FILE *f = fopen(four_deck_settings, "r");
@@ -770,6 +804,7 @@ static void lim_poll_once(void) {
             else if (!strncmp(line, "auto_gain=1", 11)) gain = 1;
             else if (!strncmp(line, "hifi_output=1", 13)) hifi = 1;
             else if (!strncmp(line, "upfader_echo=1", 14)) echo = 1;
+            else if (dp_setting_line(line) >= 0) dprot = dp_setting_line(line);
             else if (!strncmp(line, "bt_out=", 7)) {
                 int n = atoi(line + 7);
                 btout = n > 0 ? n : 0;
@@ -797,6 +832,7 @@ static void lim_poll_once(void) {
     __atomic_store_n(&lim_enabled, on, __ATOMIC_RELAXED);
     __atomic_store_n(&gain_enabled, gain, __ATOMIC_RELAXED);
     __atomic_store_n(&hifi_enabled, (player_bypass && hf_on(HF_HIFI_OUTPUT)) ? hifi : 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&drive_protect_enabled, hf_on(HF_DRIVE_PROTECT) ? dprot : 0, __ATOMIC_RELEASE);
     __atomic_store_n(&bt_out_pair, btout, __ATOMIC_RELAXED);
     __atomic_store_n(&echo_enabled, player_bypass ? 0 : echo, __ATOMIC_RELAXED);
     __atomic_store_n(&pfx_time_ms, timing.enabled ? timing.ms : 0, __ATOMIC_RELEASE);
@@ -863,7 +899,7 @@ static void *shadow_regrid_listener(void *arg);
 // while audio xrun publishing needs the poller whenever DSP guards are enabled.
 static void start_feature_workers(int dsp_ready) {
     if (dsp_ready) lim_start_poll();
-    else if (hf_on(HF_UI_PACKS) || hf_on(HF_DSP_GUARDS)) start_thread(lim_poll);
+    else if (hf_on(HF_UI_PACKS) || hf_on(HF_DSP_GUARDS) || hf_on(HF_DRIVE_PROTECT)) start_thread(lim_poll);
 #if !defined(__aarch64__) && !defined(ENGINE_UI_HOOK_TEST)
     if ((shadow_regrid_enabled || stream_ov_replay_enabled) && shadow_regrid_sock_fd >= 0) start_thread(shadow_regrid_listener);
 #endif
@@ -971,6 +1007,9 @@ struct engine_build {
     uchar wf_start_prefix[8];
     uint32_t wf_pop_slot, wf_pop_fn;
     uchar wf_pop_prefix[8];
+    // Drive Removal Protection: "Eject anyway" per-deck check, the eject precondition check, cachedFileMap,
+    // and the cache factory (airCachedFile set-up: its space check, then a copy in mode 0 or a Link fetch in mode 1).
+    uint32_t eject_deck_cb, eject_blocker, cached_file_map_mutex, cached_file_map_header, cache_factory;
 };
 static const struct engine_build *build;
 
@@ -3005,7 +3044,9 @@ static const struct engine_build engine_builds[] = {
      .wf_start_slot = 0x2d7e0d0, .wf_start_fn = 0xf369a4,
      .wf_start_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xff, 0xc3, 0x04, 0xd1},
      .wf_pop_slot = 0x2c98b80, .wf_pop_fn = 0xb52410,
-     .wf_pop_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xb7, 0xa9}},
+     .wf_pop_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xb7, 0xa9},
+     .eject_deck_cb = 0x7ba850, .eject_blocker = 0x7518ac, .cached_file_map_mutex = 0x2ee6ea8, .cached_file_map_header = 0x2ee6ee0,
+     .cache_factory = 0x184d280},
 };
 #else
 static const struct engine_edit edits_504[] = {
@@ -3182,7 +3223,8 @@ static const struct engine_build engine_builds[] = {
      .wf_start_slot = 0x2979140, .wf_start_fn = 0xd7ff04,
      .wf_start_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0x20, 0xe0, 0x8d, 0xe5},
      .wf_pop_slot = 0x290cc1c, .wf_pop_fn = 0x9fc9f4,
-     .wf_pop_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf0, 0x81, 0xcd, 0xe1}},
+     .wf_pop_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf0, 0x81, 0xcd, 0xe1},
+     .eject_deck_cb = 0, .eject_blocker = 0, .cached_file_map_mutex = 0, .cached_file_map_header = 0, .cache_factory = 0},
     {"5.3.0", "\xbe\x53\x7e\x90\x81\x21\xe7\x61\x64\xdd\xbb\xf9\x73\x0d\x47\x2b\xa0\xb8\xf9\xd4",
      {0xe6a090, 0xe6a0bc, 0xe6a16c, 0xe6a198, 0xe6a1c4, 0xe6a0e8, 0xe6a140, 0x170e714, 0x1710c00,
       0x1710a74, 0x170f110, 0xdde87c, 0xd265cc, 0xd265f8, 0xd26624, 0xf1afa4, 0x16b38e0, 0xf1dd20, 0xf1ede4, 0xf1ab24, 0xc77934},
@@ -3206,7 +3248,9 @@ static const struct engine_build engine_builds[] = {
      .wf_start_slot = 0x2b7d450, .wf_start_fn = 0xe641b0,
      .wf_start_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1},
      .wf_pop_slot = 0x2b0c0b8, .wf_pop_fn = 0xa43c9c,
-     .wf_pop_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf0, 0x81, 0xcd, 0xe1}},
+     .wf_pop_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf0, 0x81, 0xcd, 0xe1},
+     .eject_deck_cb = 0x635c04, .eject_blocker = 0x5ee490, .cached_file_map_mutex = 0x2c97b00, .cached_file_map_header = 0x2c97b1c,
+     .cache_factory = 0x17c8384},
     // feature_object 0x2d0eb78 is StemsPreRenderedPlayback (stored into 0x2d180c8 at 0x360d68, read by PlanckScriptRoot::hasStemsPreRenderedPlayback at 0x9d7808).
     {"5.3.0-sclive4", "\xb9\x46\xc3\xb8\xd9\x9d\x32\x99\x8c\x81\x97\xd5\xdc\x90\x5a\x6b\xdd\xaa\x5d\x2f",
      {0xe774fc, 0xe77528, 0xe775d8, 0xe77604, 0xe77630, 0xe77554, 0xe775ac, 0x17597bc, 0x179b090,
@@ -3231,7 +3275,9 @@ static const struct engine_build engine_builds[] = {
      .wf_start_slot = 0x2bfd1b0, .wf_start_fn = 0xe71700,
      .wf_start_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1},
      .wf_pop_slot = 0x2b8b420, .wf_pop_fn = 0xa71384,
-     .wf_pop_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf0, 0x81, 0xcd, 0xe1}},
+     .wf_pop_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf0, 0x81, 0xcd, 0xe1},
+     .eject_deck_cb = 0x648c24, .eject_blocker = 0x5d4934, .cached_file_map_mutex = 0x2d18070, .cached_file_map_header = 0x2d1808c,
+     .cache_factory = 0x18238ac},
 };
 #endif
 
@@ -3276,7 +3322,9 @@ static int edit_state(uintptr_t base, const struct engine_edit *e) {
 
 static void install_sqlite_hooks(uintptr_t base, size_t page);
 static void install_uuid_overview_hook(uintptr_t base, size_t page);
+static void install_drive_protect_hook(uintptr_t base, size_t page);
 static void install_bt_send(uintptr_t base, size_t page);
+static void *dp_fdatasync_cache, *dp_statvfs_cache, *dp_statvfs64_cache;
 #if !defined(__aarch64__)
 static void install_rekordbox_rows(uintptr_t base, size_t page);
 static void install_rekordbox_analysis(uintptr_t base, size_t page);
@@ -3609,6 +3657,12 @@ __attribute__((constructor)) static void edit_engine(void) {
         (void)next_symbol(&alsa_state_cache, "snd_pcm_state");
         (void)next_symbol(&alsa_prepare_cache, "snd_pcm_prepare");
     }
+    dp_read_initial_setting();
+    if (hf_on(HF_DRIVE_PROTECT)) {
+        (void)next_symbol(&dp_fdatasync_cache, "fdatasync");
+        (void)next_symbol(&dp_statvfs_cache, "statvfs");
+        (void)next_symbol(&dp_statvfs64_cache, "statvfs64");
+    }
 #if !defined(__aarch64__)
     AZ04_EXEMPT("hardware N/A: JP21 SC LIVE 4 AUX input only")
     prepare_aux(base, page);
@@ -3641,6 +3695,7 @@ __attribute__((constructor)) static void edit_engine(void) {
     if (hf_on(HF_SQLITE_TUNING) || hf_on(HF_TELEMETRY_BLOCK)) install_sqlite_hooks(base, page);
 #endif
     install_uuid_overview_hook(base, page);
+    install_drive_protect_hook(base, page);
     int dsp_ready = hf_on(HF_DSP_GUARDS) && install_dsp_hooks(base, page);
     if (dsp_ready) {
         if (hf_on(HF_BLUETOOTH)) install_bt_send(base, page);
@@ -6332,6 +6387,193 @@ static void install_uuid_overview_hook(uintptr_t base, size_t page) {
     fprintf(stderr, "engine-ui-hook: Database::resetUuid overview hook installed\n");
 }
 
+typedef _Bool (*dp_eject_cb_fn)(void *capture, const uint32_t *deck_idx, const void *track_str);
+typedef uint32_t (*dp_eject_blocker_fn)(void *devices, const void *drive_path);
+#ifdef ENGINE_UI_HOOK_TEST
+extern void *hook_test_rb_increment(void *node) __attribute__((weak)); // C tests have no libstdc++
+#endif
+static dp_eject_cb_fn dp_eject_cb_orig;
+static dp_eject_blocker_fn dp_eject_blocker_orig;
+static pthread_mutex_t *dp_map_mutex;
+static void *dp_map_header;
+static sc_dp_rb_inc_fn dp_rb_increment;
+
+static uint64_t dp_now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+}
+
+// EjectDriveJob::forceStop::checkTrackOnDeckCallback (std::function<bool(unsigned, const std::string &)>
+// invoker): true = unload. "Eject anyway" calls it per deck (index 0-3) and per sampler slot (index 4
+// and up, unloadTrackFromSampler); capture[1] is the job. Only a deck is ever kept.
+#define DP_DECKS 4u
+#ifndef DP_FD_DIR
+#define DP_FD_DIR "/proc/self/fd"
+#endif
+static _Bool hook_eject_check_track_on_deck(void *capture, const uint32_t *deck_idx, const void *track_str) {
+    _Bool unload = dp_eject_cb_orig(capture, deck_idx, track_str);
+    if (!unload || !dp_active() || !capture) return unload;
+    const void *job = ((void *const *)capture)[1];
+    int keep = 0;
+    const char *path = track_str ? *(const char *const *)track_str : NULL;
+    size_t len = track_str ? *(const size_t *)((const char *)track_str + sizeof(void *)) : 0;
+    if (deck_idx && *deck_idx < DP_DECKS && path && len && len < PATH_MAX && path[0] == '/') {
+        char buf[PATH_MAX];
+        memcpy(buf, path, len);
+        buf[len] = 0;
+        struct stat st;
+        keep = !stat(buf, &st) && S_ISREG(st.st_mode) && st.st_size > 0 && sc_dp_copy_open(DP_FD_DIR, buf) &&
+               sc_dp_release_if_fully_cached(dp_map_mutex, dp_map_header, dp_rb_increment, buf, len, (uint64_t)st.st_size);
+    }
+    sc_dp_note_deck(job, keep, dp_now_ns());
+    if (!keep) return 1;
+    fprintf(stderr, "engine-ui-hook: drive-protect: deck %u keeps playing its local copy after Eject anyway\n",
+            deck_idx ? (unsigned)(*deck_idx + 1u) : 0u);
+    return 0;
+}
+
+// The eject precondition check (EjectDriveJob::run and ::forceStop): bit 0 = a deck still has a
+// track from the drive. When every deck forceStop's last pass for this job found on the drive was
+// kept above, the drive no longer waits for them: the job releases and unmounts it as stock does
+// once decks are unloaded. Every other bit and every other caller stays stock.
+static uint32_t hook_eject_blocker(void *devices, const void *drive_path) {
+    uint32_t blocked = dp_eject_blocker_orig(devices, drive_path);
+    if (!drive_path || !dp_active()) return blocked;
+    const void *job = (const char *)drive_path - DP_JOB_PATH_OFF;
+    if (sc_dp_take_pass(job, dp_now_ns()) && (blocked & 1u)) {
+        blocked &= ~1u;
+        fprintf(stderr, "engine-ui-hook: drive-protect: only decks playing their local copy use the drive, "
+                        "Eject continues\n");
+    }
+    return blocked;
+}
+
+#if defined(__aarch64__)
+// "paciasp; sub sp, sp, #imm; adrp xR, GOT; ldr xR, [xR, #2144]": the GOT load is PC-relative, so the
+// trampoline loads the slot's address from a literal. 0 when the prologue is not that.
+static void *dp_a64_trampoline(uintptr_t entry, uint32_t sub, unsigned reg, size_t page) {
+    const uint32_t *p = (const uint32_t *)entry;
+    if (p[0] != 0xd503233fu || p[1] != sub || (p[2] & 0x9f00001fu) != (0x90000000u | reg) ||
+        p[3] != (0xf9443000u | reg << 5 | reg))
+        return NULL;
+    uint64_t lo = ((p[2] >> 5) & 0x7ffffu) << 2 | ((p[2] >> 29) & 3u);
+    int64_t imm = (int64_t)(lo << 43) >> 43;
+    uint64_t got = (((entry + 8) & ~(uintptr_t)0xfffu) + ((uint64_t)imm << 12)) + 2144u, back = entry + 16;
+    uint32_t code[10] = {p[0], p[1], 0x58000080u | reg /* ldr xR, [pc, #16] */,
+                         0xf9400000u | reg << 5 | reg /* ldr xR, [xR] */,
+                         0x58000090u /* ldr x16, [pc, #16] */, 0xd61f0200u /* br x16 */};
+    memcpy(&code[6], &got, 8);
+    memcpy(&code[8], &back, 8);
+    return rx_code(code, sizeof code, page);
+}
+
+// The cache factory's entry, "paciasp; stp x29, x30, [sp, #-96]!; mov x3, x0; mov x29, sp": the thunk
+// notes the mode (w2) for this thread with x0-x8 (x8: the result's address), x29 and x30 kept, then runs
+// the four displaced instructions with the entry's sp and lr, and goes on at entry + 16. Stock's own code
+// then runs unchanged; only the space check of a copy reads the note. NULL when the prologue is not that.
+static void *dp_a64_note_thunk(uintptr_t entry, void (*note)(int), size_t page) {
+    static const uint32_t prologue[4] = {0xd503233fu, 0xa9ba7bfdu, 0xaa0003e3u, 0x910003fdu};
+    if (memcmp((const void *)entry, prologue, sizeof prologue)) return NULL;
+    uint32_t code[26] = {
+        0xa9ba7bfdu, /* stp x29, x30, [sp, #-96]! */
+        0xa90107e0u, /* stp x0, x1, [sp, #16] */
+        0xa9020fe2u, /* stp x2, x3, [sp, #32] */
+        0xa90317e4u, /* stp x4, x5, [sp, #48] */
+        0xa9041fe6u, /* stp x6, x7, [sp, #64] */
+        0xf9002be8u, /* str x8, [sp, #80] */
+        0x2a0203e0u, /* mov w0, w2 */
+        0x580001f0u, /* ldr x16, [pc, #60]: words 22-23 */
+        0xd63f0200u, /* blr x16 */
+        0xf9402be8u, /* ldr x8, [sp, #80] */
+        0xa9441fe6u, /* ldp x6, x7, [sp, #64] */
+        0xa94317e4u, /* ldp x4, x5, [sp, #48] */
+        0xa9420fe2u, /* ldp x2, x3, [sp, #32] */
+        0xa94107e0u, /* ldp x0, x1, [sp, #16] */
+        0xa8c67bfdu, /* ldp x29, x30, [sp], #96 */
+        0, 0, 0, 0,  /* words 15-18: the displaced prologue */
+        0x580000b0u, /* ldr x16, [pc, #20]: words 24-25 */
+        0xd61f0200u, /* br x16 */
+        0xd503201fu, /* nop, so the literals are 8-aligned */
+    };
+    memcpy(&code[15], (const void *)entry, 16);
+    uint64_t to = (uintptr_t)note, back = entry + 16;
+    memcpy(&code[22], &to, 8);
+    memcpy(&code[24], &back, 8);
+    return rx_code(code, sizeof code, page);
+}
+#else
+// "ldr r3, [pc, #0xa68]; strd r4, [sp, #-36]!": the trampoline loads the same literal value.
+static void *dp_a32_blocker_trampoline(uintptr_t entry, size_t page) {
+    const uint32_t *p = (const uint32_t *)entry;
+    if (p[0] != 0xe59f3a68u || p[1] != 0xe16d42f4u) return NULL;
+    uint32_t code[5] = {0xe59f3008u /* ldr r3, [pc, #8] */, p[1], 0xe51ff004u /* ldr pc, [pc, #-4] */,
+                        (uint32_t)(entry + 8), *(const uint32_t *)(entry + 8 + 0xa68)};
+    return rx_code(code, sizeof code, page);
+}
+
+// The cache factory's entry, "strd r4, r5, [sp, #-36]!; mov r4, r2": the thunk notes the mode (r3) for
+// this thread with r0-r3, ip and lr kept, runs the two displaced instructions and goes on at entry + 8.
+// Stock's own code then runs unchanged; only the space check of a copy reads the note. NULL when the
+// prologue is not that.
+static void *dp_a32_note_thunk(uintptr_t entry, void (*note)(int), size_t page) {
+    static const uint32_t prologue[2] = {0xe16d42f4u, 0xe1a04002u};
+    if (memcmp((const void *)entry, prologue, sizeof prologue)) return NULL;
+    uint32_t code[10] = {
+        0xe92d500fu, /* push {r0, r1, r2, r3, ip, lr} */
+        0xe1a00003u, /* mov r0, r3 */
+        0xe59fc014u, /* ldr ip, [pc, #20]: word 9 */
+        0xe12fff3cu, /* blx ip */
+        0xe8bd500fu, /* pop {r0, r1, r2, r3, ip, lr} */
+        0, 0,        /* words 5-6: the displaced prologue */
+        0xe51ff004u, /* ldr pc, [pc, #-4]: word 8 */
+        (uint32_t)(entry + 8), (uint32_t)(uintptr_t)note,
+    };
+    memcpy(&code[5], (const void *)entry, 8);
+    return rx_code(code, sizeof code, page);
+}
+#endif
+
+// All three sites or none: keeping a deck without the precondition hook would leave the Eject waiting,
+// and without the factory's note the space check could not tell a copy from a Link track's fetch.
+static void install_drive_protect_hook(uintptr_t base, size_t page) {
+    if (!build || !build->eject_deck_cb || !build->eject_blocker || !build->cached_file_map_mutex ||
+        !build->cached_file_map_header || !build->cache_factory || !hf_on(HF_DRIVE_PROTECT))
+        return;
+    // The same libstdc++ function the stock walk of cachedFileMap calls.
+    sc_dp_rb_inc_fn rb_inc = (sc_dp_rb_inc_fn)dlsym(RTLD_DEFAULT, "_ZSt18_Rb_tree_incrementPSt18_Rb_tree_node_base");
+#ifdef ENGINE_UI_HOOK_TEST
+    if (!rb_inc && hook_test_rb_increment) rb_inc = hook_test_rb_increment;
+#endif
+    if (!rb_inc) return;
+    uintptr_t cb = base + build->eject_deck_cb, blocker = base + build->eject_blocker, factory = base + build->cache_factory;
+#if defined(__aarch64__)
+    // checkTrackOnDeckCallback: sub sp, sp, #0xc0 with x3; the precondition check: #0x150 with x2.
+    static const uint32_t cb_prefix[2] = {0xd503233fu, 0xd10303ffu}, blocker_prefix[2] = {0xd503233fu, 0xd10543ffu};
+    if (memcmp((const void *)cb, cb_prefix, 8) || memcmp((const void *)blocker, blocker_prefix, 8)) return;
+    dp_eject_cb_fn cb_orig = (dp_eject_cb_fn)dp_a64_trampoline(cb, 0xd10303ffu, 3, page);
+    dp_eject_blocker_fn blocker_orig = (dp_eject_blocker_fn)dp_a64_trampoline(blocker, 0xd10543ffu, 2, page);
+    void *factory_thunk = cb_orig && blocker_orig ? dp_a64_note_thunk(factory, sc_dp_note_cache_mode, page) : NULL;
+#else
+    static const uint32_t cb_prefix[2] = {0xe16d42f0u, 0xe1a05000u};
+    if (memcmp((const void *)cb, cb_prefix, sizeof cb_prefix)) return;
+    dp_eject_blocker_fn blocker_orig = (dp_eject_blocker_fn)dp_a32_blocker_trampoline(blocker, page);
+    dp_eject_cb_fn cb_orig = blocker_orig ? (dp_eject_cb_fn)function_trampoline(cb, page) : NULL;
+    void *factory_thunk = cb_orig ? dp_a32_note_thunk(factory, sc_dp_note_cache_mode, page) : NULL;
+#endif
+    if (!cb_orig || !blocker_orig || !factory_thunk) return;
+    dp_eject_cb_orig = cb_orig;
+    dp_eject_blocker_orig = blocker_orig;
+    dp_map_mutex = (pthread_mutex_t *)(base + build->cached_file_map_mutex);
+    dp_map_header = (void *)(base + build->cached_file_map_header);
+    dp_rb_increment = rb_inc;
+    redirect_function(HF_DRIVE_PROTECT, factory, factory_thunk, page);
+    redirect_function(HF_DRIVE_PROTECT, blocker, hook_eject_blocker, page);
+    redirect_function(HF_DRIVE_PROTECT, cb, hook_eject_check_track_on_deck, page);
+    __atomic_store_n(&drive_protect_installed, 1, __ATOMIC_RELEASE);
+    fprintf(stderr, "engine-ui-hook: drive-protect hooks installed (copy space check, Eject anyway)\n");
+}
+
 static const char *volatile_path(int dirfd, const char *path, char out[PATH_MAX]) {
     if (!path || !is_engine()) return path;
     if (*path == '/' && !strstr(path, "/analytics/posthog.db") && !strstr(path, "/analytics/events.db") &&
@@ -6456,6 +6698,53 @@ OPEN_WRAPPER(hook_open, 0)
 OPEN_WRAPPER(hook_open64, O_LARGEFILE)
 OPENAT_WRAPPER(hook_openat, 0)
 OPENAT_WRAPPER(hook_openat64, O_LARGEFILE)
+
+// Drive Removal Protection (drive_protect.h). Off, or in any other process: the real call, untouched.
+// FileCachingThread's fdatasync every 2 MiB on its throw-away copy returns at once.
+HF_INTERPOSE(HF_DRIVE_PROTECT)
+int fdatasync(int fd) {
+    if (dp_active() && sc_dp_is_temp_copy_fd(fd)) return 0;
+    int (*real)(int) = next_symbol(&dp_fdatasync_cache, "fdatasync");
+    return real ? real(fd) : (int)syscall(SYS_fdatasync, fd);
+}
+
+// The cache factory's space check on SC_DP_TEMP_DIR, in a call that makes a copy (the factory's note),
+// sees available - headroom; a Link track's fetch and every other statvfs get the stock answer.
+// "statvfs" is the native layout (32-bit counts on armhf), "statvfs64" always 64-bit.
+struct dp_statvfs_native { unsigned long bsize, frsize, blocks, bfree, bavail; };
+struct dp_statvfs_64 { unsigned long bsize, frsize; uint64_t blocks, bfree, bavail; };
+static void dp_statvfs_note(uint64_t from, uint64_t to, uint64_t frsize) {
+    static int noted;
+    if (to < from && !__atomic_exchange_n(&noted, 1, __ATOMIC_RELAXED))
+        fprintf(stderr, "engine-ui-hook: drive-protect: cache space check sees %llu of %llu MiB\n",
+                (unsigned long long)(to * frsize >> 20), (unsigned long long)(from * frsize >> 20));
+}
+int hook_statvfs(const char *path, void *buf) __asm__("statvfs");
+int hook_statvfs64(const char *path, void *buf) __asm__("statvfs64");
+HF_INTERPOSE(HF_DRIVE_PROTECT)
+int hook_statvfs(const char *path, void *buf) {
+    int (*real)(const char *, void *) = next_symbol(&dp_statvfs_cache, "statvfs");
+    int rc = real ? real(path, buf) : (errno = ENOSYS, -1);
+    if (sc_dp_is_temp_dir(path) && sc_dp_take_copy_check() && !rc && buf && dp_active()) {
+        struct dp_statvfs_native *s = buf;
+        uint64_t from = s->bavail;
+        s->bavail = (unsigned long)sc_dp_cache_bavail(s->blocks, s->bavail, s->frsize);
+        dp_statvfs_note(from, s->bavail, s->frsize);
+    }
+    return rc;
+}
+HF_INTERPOSE(HF_DRIVE_PROTECT)
+int hook_statvfs64(const char *path, void *buf) {
+    int (*real)(const char *, void *) = next_symbol(&dp_statvfs64_cache, "statvfs64");
+    int rc = real ? real(path, buf) : (errno = ENOSYS, -1);
+    if (sc_dp_is_temp_dir(path) && sc_dp_take_copy_check() && !rc && buf && dp_active()) {
+        struct dp_statvfs_64 *s = buf;
+        uint64_t from = s->bavail;
+        s->bavail = sc_dp_cache_bavail(s->blocks, s->bavail, s->frsize);
+        dp_statvfs_note(from, s->bavail, s->frsize);
+    }
+    return rc;
+}
 
 static int crashpad(const char *file) {
     const char *base = file ? strrchr(file, '/') : NULL;

@@ -643,7 +643,7 @@ class OnOffSwitchCompatibilityTest(unittest.TestCase):
             "scSdHighSpeed": "sdHighSpeed", "scRemoteAccess": "remoteAccess",
             "scRestoreBpmOnUnsync": "restoreBpmOnUnsync",
             "scHifiOutput": "hifiOutput", "scShowConsole": "consoleDecks",
-            "scShareDecks": "shareDecks",
+            "scShareDecks": "shareDecks", "scDriveProtect": "driveProtect",
         }
         for version, skin in (("5.0.4", "EmbeddedCommon"), ("5.3.0", "Embedded")):
             qrc = LAB / version / "qrc"
@@ -1859,6 +1859,7 @@ assert.strictEqual(vfx.enabled, false);
             "OmniSource (Drives in Streaming)": ("scOmniSource", "omniSource", bp.LIBRARY_ENTRIES),
             "Cue Countdown": ("scCueCountdown", "cueCountdown", bp.VIEW_ENTRIES),
             "High-speed SD card": ("scSdHighSpeed", "sdHighSpeed", bp.SD_HIGH_SPEED_ENTRIES),
+            "Drive Removal Protection": ("scDriveProtect", "driveProtect", bp.DRIVE_PROTECT_ENTRY),
         }
         for text, (flag, key, qml) in rows.items():
             block = re.search(r'EntryBase\.(\w+) \{\n\t\t\ttext: "' + re.escape(text) + r'"\n([\s\S]*?)\n\t\t\},', qml)
