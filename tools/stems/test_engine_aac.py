@@ -2,6 +2,9 @@
 import io
 import os
 import struct
+import sys
+import threading
+import types
 import unittest
 from unittest import mock
 
@@ -9,6 +12,7 @@ import numpy as np
 
 import engine_aac
 from engine_aac import EngineEncoder, deck_planes, pce_elements
+import worker
 from worker import Input, header_read, serve
 
 try:
@@ -109,6 +113,91 @@ class EngineAACTests(unittest.TestCase):
             self.assertEqual(b, a + da)  # contiguous, as the hook requires
         self.assertEqual(pts[-1][0] + pts[-1][1], x.shape[1])  # the last packet ends on the last frame
         self.assertEqual(len(packets), -(-x.shape[1] // 1024) + 1)  # one per frame, plus the encoder's priming
+
+
+class GatedEncoder:
+    """An encoder that can only finish once the worker has sent every stem frame: inline, it would block them."""
+
+    def __init__(self, gate):
+        self.gate, self.frames = gate, 0
+
+    def session(self):
+        return b'S' + bytes(39)
+
+    def encode(self, stems):
+        if not self.gate.wait(5):
+            raise RuntimeError('the encode held the stems back')
+        self.frames += stems.shape[-1]
+        return [b'P' + bytes(23) + b'x']
+
+    def finish(self, ok=True):
+        return [struct.pack('<cBHIQ', b'E', 1 if ok else 0, 0, 0, self.frames)]
+
+
+class Counting(io.BytesIO):
+    """dst that opens gate once the stems of `total` frames are written."""
+
+    def __init__(self, gate, total):
+        super().__init__()
+        self.gate, self.total, self.sent = gate, total, 0
+
+    def write(self, b):
+        if b.startswith(b'returnFrames='):
+            self.sent += int(b.split(b'\n', 1)[0].split(b'=', 1)[1])
+            if self.sent >= self.total:
+                self.gate.set()
+        return super().write(b)
+
+
+class Round3Tests(unittest.TestCase):
+    """#197 round 3: the encode beside the separation, one timing line per render, cached weights offline."""
+
+    def test_encode_thread_runs_beside_the_stems(self):
+        """STEMS_ENCODE_THREAD=1 (an opt-in A/B on the renderer): the encode no longer holds the stems back."""
+        x = np.random.default_rng(6).normal(0, .05, (2, 20000)).astype('f4')
+        gate = threading.Event()
+        out = Counting(gate, x.shape[1])
+        with mock.patch.dict(os.environ, {'ENGINEX_STEMS_AAC': '1', 'STEMS_ENCODE_THREAD': '1'}), \
+                mock.patch.object(engine_aac, 'EngineEncoder', lambda rate, channels: GatedEncoder(gate)):
+            serve(Input(io.BytesIO(request(x))), out)
+        engine, records = split(out.getvalue())
+        self.assertEqual(records[0][:1], b'S')
+        self.assertEqual(records[-1][:1], b'E')
+        self.assertEqual(records[-1][1], 1, 'the encoder gave up: it ran inline and held the stems back')
+        self.assertEqual(struct.unpack('<Q', records[-1][8:16])[0], x.shape[1])
+        self.assertTrue(out.getvalue().endswith(b'returnFrames=0\n\n'), 'the end record comes before the final reply')
+
+    def test_one_timing_line_per_render(self):
+        x = np.random.default_rng(7).normal(0, .05, (2, 9000)).astype('f4')
+        err = io.StringIO()
+        with mock.patch.object(sys, 'stderr', err):
+            serve(Input(io.BytesIO(request(x))), io.BytesIO())
+        lines = [l for l in err.getvalue().splitlines() if l.startswith('render: ')]
+        self.assertEqual(len(lines), 1, err.getvalue())
+        for part in ('0.2 s of audio', 'waiting for the deck', 'model', 'separate', 'encode', 'send', '(hpss)'):
+            self.assertIn(part, lines[0])
+
+    def test_cached_weights_load_offline_and_fall_back_online(self):
+        hub = types.ModuleType('huggingface_hub')
+        hub.constants = types.SimpleNamespace(HF_HUB_OFFLINE=False)
+        seen = []
+
+        def get_model(name, fail_offline):
+            seen.append(hub.constants.HF_HUB_OFFLINE)
+            if hub.constants.HF_HUB_OFFLINE and fail_offline:
+                raise OSError('not in the cache')
+            return name
+
+        with mock.patch.dict(sys.modules, {'huggingface_hub': hub}):
+            self.assertEqual(worker.cached_htdemucs(lambda n: get_model(n, False)), 'htdemucs')
+            self.assertEqual(seen, [True])  # cached: no hub round trip
+            self.assertFalse(hub.constants.HF_HUB_OFFLINE)
+            seen.clear()
+            self.assertEqual(worker.cached_htdemucs(lambda n: get_model(n, True)), 'htdemucs')
+            self.assertEqual(seen, [True, False])  # not cached: fetched online, as before
+            self.assertFalse(hub.constants.HF_HUB_OFFLINE)
+        with mock.patch.dict(sys.modules, {'huggingface_hub': None}):  # an older demucs without the hub
+            self.assertEqual(worker.cached_htdemucs(lambda n: n), 'htdemucs')
 
 
 if __name__ == '__main__':
