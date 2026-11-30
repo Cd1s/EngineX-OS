@@ -1,8 +1,8 @@
 ## EngineX OS 5.3.0.5 r2
 
-Custom system built on the official Engine OS 5.3.0+ base for all 16 Denon DJ, Numark, and Rane standalone units. Build commit: `<!-- TBD: final r2 build commit -->`. Release tag: `v5.3.0.5-r2`. Rollback point: tag `v5.3.0.5-r1`.
+Custom system built on the official Engine OS 5.3.0+ base for all 16 Denon DJ, Numark, and Rane standalone units. Build commit: `da561607`. Release tag: `v5.3.0.5-r2`. Rollback point: tag `v5.3.0.5-r1`.
 
-> **Placeholder — Release Verification Pending:** `<!-- TBD: record final release-gate results, real-deck verification status, and full change record reference after the release build completes. -->`
+> **Release checks:** built from `da561607` and signed. The three release gates (the SC5000, SC6000 and PRIME 4 images: each updates a `v5.3.0.5-r1` unit online, boots the new image and checks its services, screens, Stems and signed updates) passed 197 checks each with 0 failures. Real-deck test: two linked SC5000 ran the r2 code from 2026-11-30 to 2026-12-01. Instant Double, Drive Removal Protection, faster layer switches, LAN Stems, the `MASTER` handoff, HFS+ sticks after a pull, the Stems row and `2 Waveforms` all passed. Full change record: [`docs/ISSUE-FIXES-5.3.0.5.md`](https://github.com/Cd1s/EngineX-OS/blob/main/docs/ISSUE-FIXES-5.3.0.5.md) (section "5.3.0.5 r2").
 
 - **Version & filename convention**: `EngineX OS 5.3.0.5 r2` keeps version `5.3.0.5` in `Settings → About / Update` and in all 28 download filenames, while publishing under release tag `v5.3.0.5-r2`. Because decks compare the release tag segment-by-segment, units already running `v5.3.0.5-r1`, `v5.3.0.5-beta1`, `5.3.0.4`, or earlier will receive this update automatically.
 - **28-artifact compatibility preserved**: this release continues to ship all 28 artifacts—16 `*-Update.img` images (8 Gen-1 + 8 Gen-2), 8 legacy `*-Data-Bundle.tar.gz` archives for 2nd-gen decks still on `5.3.0.2` / `5.3.0.3`, and 4 `EngineX-Installer-5.3.0.5-*` archives. Retirement of `*-Data-Bundle.tar.gz` is planned for `5.3.0.6+` (#215).
@@ -108,35 +108,35 @@ Each item below is a verified defect in unmodified stock Engine OS 5.3.0 address
 
 ### SHA-256 Checksums (28 Release Artifacts)
 
-> **Placeholder — Final Build Artifacts:** `SHA256SUMS.txt`, `SHA256SUMS.txt.sig`, and `RELEASE-TAG.txt` (`v5.3.0.5-r2`) are uploaded alongside the 28 artifacts below (31 files total). Populate all 28 checksums from `SHA256SUMS.txt` after the final release build and signature verification pass.
+> `SHA256SUMS.txt` (SHA-256 `852475a690d6f8603c5c9b7f0015fb17c34c9d902e34d1ff3aac984980a06f31`), its signature `SHA256SUMS.txt.sig` and `RELEASE-TAG.txt` (`v5.3.0.5-r2`) are uploaded alongside the 28 artifacts below, 31 files in total.
 
 | File | SHA-256 |
 | --- | --- |
-| `MIXSTREAMPRO-5.3.0.5-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img` | `<!-- TBD: SHA-256 from SHA256SUMS.txt -->` |
-| `MIXSTREAMPROGO-5.3.0.5-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img` | `<!-- TBD: SHA-256 from SHA256SUMS.txt -->` |
-| `MIXSTREAMPROPLUS-5.3.0.5-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img` | `<!-- TBD: SHA-256 from SHA256SUMS.txt -->` |
-| `PRIME2-5.3.0.5-EngineX-OS-Denon-PRIME-2-JC16-Update.img` | `<!-- TBD: SHA-256 from SHA256SUMS.txt -->` |
-| `PRIME4-5.3.0.5-EngineX-OS-Denon-PRIME-4-JC11-Update.img` | `<!-- TBD: SHA-256 from SHA256SUMS.txt -->` |
-| `PRIME4G2-5.3.0.5-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img` | `<!-- TBD: SHA-256 from SHA256SUMS.txt -->` |
-| `PRIME4PLUS-5.3.0.5-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img` | `<!-- TBD: SHA-256 from SHA256SUMS.txt -->` |
-| `PRIMEGO-5.3.0.5-EngineX-OS-Denon-PRIME-GO-JP11-Update.img` | `<!-- TBD: SHA-256 from SHA256SUMS.txt -->` |
-| `PRIMEGOPLUS-5.3.0.5-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img` | `<!-- TBD: SHA-256 from SHA256SUMS.txt -->` |
-| `SC5000-5.3.0.5-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img` | `<!-- TBD: SHA-256 from SHA256SUMS.txt -->` |
-| `SC5000M-5.3.0.5-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img` | `<!-- TBD: SHA-256 from SHA256SUMS.txt -->` |
-| `SC6000-5.3.0.5-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img` | `<!-- TBD: SHA-256 from SHA256SUMS.txt -->` |
-| `SC6000M-5.3.0.5-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img` | `<!-- TBD: SHA-256 from SHA256SUMS.txt -->` |
-| `SCLIVE2-5.3.0.5-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img` | `<!-- TBD: SHA-256 from SHA256SUMS.txt -->` |
-| `SCLIVE4-5.3.0.5-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img` | `<!-- TBD: SHA-256 from SHA256SUMS.txt -->` |
-| `SYSTEMONE-5.3.0.5-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img` | `<!-- TBD: SHA-256 from SHA256SUMS.txt -->` |
-| `MIXSTREAMPROGO-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `<!-- TBD: SHA-256 from SHA256SUMS.txt -->` |
-| `MIXSTREAMPROPLUS-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `<!-- TBD: SHA-256 from SHA256SUMS.txt -->` |
-| `PRIME4G2-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `<!-- TBD: SHA-256 from SHA256SUMS.txt -->` |
-| `PRIME4PLUS-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `<!-- TBD: SHA-256 from SHA256SUMS.txt -->` |
-| `PRIMEGOPLUS-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `<!-- TBD: SHA-256 from SHA256SUMS.txt -->` |
-| `SCLIVE2-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `<!-- TBD: SHA-256 from SHA256SUMS.txt -->` |
-| `SCLIVE4-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `<!-- TBD: SHA-256 from SHA256SUMS.txt -->` |
-| `SYSTEMONE-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `<!-- TBD: SHA-256 from SHA256SUMS.txt -->` |
-| `EngineX-Installer-5.3.0.5-linux-amd64.tar.gz` | `<!-- TBD: SHA-256 from SHA256SUMS.txt -->` |
-| `EngineX-Installer-5.3.0.5-macos-amd64.zip` | `<!-- TBD: SHA-256 from SHA256SUMS.txt -->` |
-| `EngineX-Installer-5.3.0.5-macos-arm64.zip` | `<!-- TBD: SHA-256 from SHA256SUMS.txt -->` |
-| `EngineX-Installer-5.3.0.5-windows-amd64.zip` | `<!-- TBD: SHA-256 from SHA256SUMS.txt -->` |
+| `MIXSTREAMPRO-5.3.0.5-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img` | `63e77ffdcc62f12f3b429b81dd8c3b3d730181ee760aff3481d50f5b1c54cc7d` |
+| `MIXSTREAMPROGO-5.3.0.5-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img` | `a48269f09b91d5cb96975303a9a84a0230e4a0af12b5e35f33e551d5db96da99` |
+| `MIXSTREAMPROPLUS-5.3.0.5-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img` | `0aa73c869bbdccd013f906c9cde573975c956a89a6ba4775e41e71985fe05b6c` |
+| `PRIME2-5.3.0.5-EngineX-OS-Denon-PRIME-2-JC16-Update.img` | `63e77ffdcc62f12f3b429b81dd8c3b3d730181ee760aff3481d50f5b1c54cc7d` |
+| `PRIME4-5.3.0.5-EngineX-OS-Denon-PRIME-4-JC11-Update.img` | `63e77ffdcc62f12f3b429b81dd8c3b3d730181ee760aff3481d50f5b1c54cc7d` |
+| `PRIME4G2-5.3.0.5-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img` | `e2582ed2a7fdde01345dd5a851f891232d7dbd997e630f99f6872e87dbb6d403` |
+| `PRIME4PLUS-5.3.0.5-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img` | `5de424d751ddf6f9a735c46a50c758ddb4a8a115705251393b7608ede9473553` |
+| `PRIMEGO-5.3.0.5-EngineX-OS-Denon-PRIME-GO-JP11-Update.img` | `4a6c9527c4e672801268ac74334caae52f34cdaec7b0b21cfb5e69728dc279d2` |
+| `PRIMEGOPLUS-5.3.0.5-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img` | `bce9bf42c8fad67a0d73553f513c4661590665e3d24180459fd3e54cb0cb6e64` |
+| `SC5000-5.3.0.5-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img` | `4a6c9527c4e672801268ac74334caae52f34cdaec7b0b21cfb5e69728dc279d2` |
+| `SC5000M-5.3.0.5-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img` | `4a6c9527c4e672801268ac74334caae52f34cdaec7b0b21cfb5e69728dc279d2` |
+| `SC6000-5.3.0.5-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img` | `4406f88b5478a4567a5c18d9ec54f18bdb7d084dbf95bd84e40e26c264b2d58a` |
+| `SC6000M-5.3.0.5-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img` | `4406f88b5478a4567a5c18d9ec54f18bdb7d084dbf95bd84e40e26c264b2d58a` |
+| `SCLIVE2-5.3.0.5-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img` | `0dfe5ecd2344192795b70282ece325a7547bdb858f6d207fbfb35b2c54e2ffda` |
+| `SCLIVE4-5.3.0.5-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img` | `5be4efef0893b9301f6b8cf837fde8b7fa5e0db31847eaaee095cc4ba1b0cfdd` |
+| `SYSTEMONE-5.3.0.5-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img` | `2a1cc6107c03b403e9e5858f9d51e80e56b77f14a48ce2ea5b3b29ef6806cd23` |
+| `MIXSTREAMPROGO-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `99da71af73acbb574f3546a294e809f2ae09de5bfcd8e73e01adb00a024b9954` |
+| `MIXSTREAMPROPLUS-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `2216aa6442fcdf65a6c5cfce69722b1f4334e7a299008ebc6110e53d05e7927a` |
+| `PRIME4G2-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `026b4b7bdc6972eff3753576f7963d500d4b37e2f108bfaa8bdde1d97212c2f2` |
+| `PRIME4PLUS-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `da2ab44fed86fde96f3927846d293f58376b88914e15d1b1f7216895b47dbb14` |
+| `PRIMEGOPLUS-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `0cdfb34588b84619d783990f0aa154b68d863e04d332325a291c68c07fc9a768` |
+| `SCLIVE2-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `96c4b64e917f8775389e389ac2b20673111c4353eddd1152763d7da2bbba774d` |
+| `SCLIVE4-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `d9b08ba871b5d3b327c2994e0e6052d9a195bfef7f0ee80ce07f49b2419fd2e5` |
+| `SYSTEMONE-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `d4681a9a7fcc73612cb3fde7c2d68d87b70bed42100fa4e88017b30beea82365` |
+| `EngineX-Installer-5.3.0.5-linux-amd64.tar.gz` | `5b9fa7db83faa59f6158a25c5c95d2320d33cd1a599f0c568b66cfbd037d01fb` |
+| `EngineX-Installer-5.3.0.5-macos-amd64.zip` | `ddd638a30212c74fb09aa10928f53c156f586ff4b1f9ffe157d435cfbc2dc0bd` |
+| `EngineX-Installer-5.3.0.5-macos-arm64.zip` | `6bde887165d863b21c0218b4d653f6df0748ec5d07a20ffbdbfaf9d107936355` |
+| `EngineX-Installer-5.3.0.5-windows-amd64.zip` | `4065890a07783e07d54a96c14dfb5c6fe63204df5b555343810265941d1ef4e8` |
