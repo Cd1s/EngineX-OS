@@ -1874,6 +1874,19 @@ func buildChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbsta
 	return changes, matched, nil
 }
 
+// gridMoved is how far the deck's grid is from the export's at the beat where they differ most, in
+// ms, and that beat's index. A DJ who shifts a grid keeps its beat count and BPM, so without this the
+// change line of every shift reads the same (small-1130: four identical lines on the left deck).
+func gridMoved(orig, deck []rekordbox.Beat) (ms float64, at int) {
+	for i := 0; i < len(orig) && i < len(deck); i++ {
+		d := float64(deck[i].TimeMS) - float64(orig[i].TimeMS) + (float64(deck[i].SubUS)-float64(orig[i].SubUS))/1000
+		if math.Abs(d) > math.Abs(ms) {
+			ms, at = d, i
+		}
+	}
+	return ms, at
+}
+
 func describeTrackDiff(row dbCandidate, change trackChange, primary rekordbox.Track, anlzOrig [3][]rekordbox.Cue, origBeats []rekordbox.Beat, anlzDiff, oneDiff bool) WriteBackTrackDiff {
 	rel := row.track.Rel
 	if rel == "" {
@@ -1914,7 +1927,8 @@ func describeTrackDiff(row dbCandidate, change trackChange, primary rekordbox.Tr
 		fields = append(fields, fmt.Sprintf("cues:onelibrary(orig=%d merged=%d)", len(one.Cues), len(change.oneCues)))
 	}
 	if change.gridDiff {
-		fields = append(fields, fmt.Sprintf("grid:anlz(orig=%d deck=%d bpm=%.2f)", len(origBeats), len(change.beats), change.bpm))
+		moved, at := gridMoved(origBeats, change.beats)
+		fields = append(fields, fmt.Sprintf("grid:anlz(orig=%d deck=%d bpm=%.2f moved=%+.2fms@%d)", len(origBeats), len(change.beats), change.bpm, moved, at))
 	}
 	return WriteBackTrackDiff{
 		EngineID: row.engineID,
