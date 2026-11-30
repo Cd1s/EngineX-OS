@@ -274,7 +274,7 @@ def check_native(app, tmp):
 
     tab("Settings")
     call("maestroFaderMapping", "selected(1)")
-    wait_for("panel.state.maestro.config.deckCC.length === 4")
+    wait_for("(panel.state.maestro.config.deckCC || []).length === 4")
     call("maestroFaderMapping", "selected(0)")
     wait_for("!(panel.state.maestro.config.deckCC || []).length")
     call("maestroMidiOff", "chosen()")
@@ -285,7 +285,7 @@ def check_native(app, tmp):
     wait_for("nativePage.item.model.shows.length === 2")
     call("maestroShowChoice_1", "chosen()")
     call("maestroSaveAssignment", "clicked()")
-    wait_for("panel.state.maestro.config.shows.club === 'Peak Time'")
+    wait_for("(panel.state.maestro.config.shows || {}).club === 'Peak Time'")
 
     tab("Show")
     call("maestroOscSwitch", "clicked()")
@@ -297,7 +297,7 @@ def check_native(app, tmp):
     slider = find("maestroGlobalSlider")
     slider.setProperty("value", 60)
     call("maestroGlobalSlider", "sliderMoved()")
-    wait_for("panel.state.maestro.dim.global === 60")
+    wait_for("(panel.state.maestro.dim || {}).global === 60")
 
     for name in ("Show", "Decks", "Tags", "Brightness", "Settings", "DMX Tools"):
         tab(name)
