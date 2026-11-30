@@ -70,6 +70,7 @@ Each item below is a verified defect in unmodified stock Engine OS 5.3.0 address
 - **Streaming playlist Sort button and service icons (#305, #316)**: Adds a top-bar Sort button (`BPM`, `Key`, `Rating`, `Song`, `Artist`) to streaming playlists on all 16 models and shows each track's service icon in lists.
 - **`:8080` Web Console `Deck → Library, network & system → Audio underruns (xruns)` (#235)**: Displays a live audio-dropout counter in the web console and in downloaded diagnostic logs.
 - **64-bit `PRIME 4 G2` and `SYSTEM ONE` additions (#244, #291, #353, #355)**: Enables `Profile → Playback → Stems EQ Mode`, swipe-left streaming Stems Pro, `Drive Removal Protection`, all 21 DSP guards, and ~20.8 GiB internal storage expansion on both models, plus `Settings → Mixer → Crossfader Reverse` and `Linked View → Line In` on `PRIME 4 G2`.
+- **`Profile → Playback → Color FX Style` on 64-bit `PRIME 4 G2` (#359)**: Maps `Spiral`, `Pitch Echo`, `Slip Roll`, `Dub Echo`, and `Space` (with post-fader echo and reverb tails) to the four channel `FILTER` knobs on `PRIME 4 G2`, available in `Profile → Playback → Color FX Style` and the `:8080` Web Console (thanks to community contributor dinjay732-source).
 
 #### 4. What Got Faster in r2
 
@@ -84,14 +85,14 @@ Each item below is a verified defect in unmodified stock Engine OS 5.3.0 address
 
 - **Internal storage expansion & boot protection (#244, #291, #353, #355)**: Internal storage expands online automatically from 64 MiB to ~20.8 GiB, with safe settings backups even when storage is full.
 - **`Stems EQ Mode` & streaming Stems on both models**: `Profile → Playback → Stems EQ Mode` and swipe-left streaming Stems (using stock Stems Pro) work on both **PRIME 4 G2** and **SYSTEM ONE**, alongside `Profile → Safety → Drive Removal Protection` and all **21 DSP audio guards**.
-- **`Crossfader Reverse` & `Linked View → Line In` on PRIME 4 G2**: `Settings → Mixer → Crossfader Reverse` and `Layout → ENGINEX VIEW PRESET → Linked View → Line In` are active on **PRIME 4 G2** (**SYSTEM ONE** keeps its hardware Crossfader Reverse switch).
-- Remaining 64-bit effects (`Color FX Style`, extended `Reverb` tail) and Rekordbox on-demand wave/grid loading continue in upcoming releases.
+- **`Color FX Style`, `Crossfader Reverse` & `Linked View → Line In` on PRIME 4 G2 (#329, #359)**: `Profile → Playback → Color FX Style` (`Spiral`, `Pitch Echo`, `Slip Roll`, `Dub Echo`, `Space` on the four channel `FILTER` knobs, contributed by dinjay732-source), `Settings → Mixer → Crossfader Reverse`, and `Layout → ENGINEX VIEW PRESET → Linked View → Line In` are active on **PRIME 4 G2** (**SYSTEM ONE** keeps its hardware Crossfader Reverse switch).
+- Extended 64-bit `Reverb` tail and Rekordbox on-demand wave/grid loading continue in upcoming releases.
 
 ---
 
 ### Known Limits
 
-- Remaining items deferred past r2: remaining 64-bit effects (`Color FX Style`, extended `Reverb` tail) and Rekordbox on-demand wave/grid loading noted above (`#329` motorized platter `Stop Time` in Linked View is fixed in this release).
+- Remaining items deferred past r2: extended 64-bit `Reverb` tail and Rekordbox on-demand wave/grid loading noted above (`#329` motorized platter `Stop Time` in Linked View and `#359` `PRIME 4 G2` 4-channel `Color FX Style` are included in this release; physical `PRIME 4 G2` knob and acoustic validation is pending).
 - Bluetooth audio output adds ~150–250 ms latency (suitable for monitoring, not beatmatching); on-deck Stems on 32-bit units remain basic spectral separation compared to LAN `htdemucs`; do not unplug HFS+ drives during writes without Eject (2 TB+ pulled HFS+ drives that exceed the 17 s pre-mount check budget fall back read-only safely); and Spotify matches audio on another signed-in service due to upstream key restrictions.
 
 ---
