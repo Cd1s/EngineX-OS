@@ -38,6 +38,7 @@ var hookFeatures = []hookFeature{
 	{Name: "deemixd", Group: "streaming", Reboot: true, Service: true, About: "EngineX service: Deezer download queue for the console's Deezer jobs and Deezer tracks loaded through the gateway"},
 	{Name: "apple-music", Group: "streaming", About: "unlocks Engine's built-in Apple Music source"},
 	{Name: "stems", Group: "engine", About: "Stems unlocked, Stems list, EngineX stems-processor (local/LAN/relay)"},
+	{Name: "stems-encode", Group: "engine", About: "#197: a LAN renderer that also encodes the stems hands Engine its packets, so the deck does not encode them (Engine still writes the file)"},
 	{Name: "bluetooth", Group: "engine", About: "config: hasBluetooth / send Bluetooth to assignment"},
 	{Name: "stems-eq", Group: "engine", About: "#152: 3-band Stems level EQ (ChannelStrip)"},
 	{Name: "sweep-fx", Group: "engine", About: "#166: full Sweep FX choice on Mixstream consoles"},

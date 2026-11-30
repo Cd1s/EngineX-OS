@@ -19,6 +19,8 @@ migrate_stems
 install -d -m 755 /opt/enginex-stems
 install -m 755 "$staging/enginex-stemsd" /opt/enginex-stems/enginex-stemsd
 install -m 644 "$staging/worker.py" /opt/enginex-stems/worker.py
+# #197: Engine's stems encode on this host when a deck asks; without it (or PyAV) the deck encodes as before.
+[ ! -f "$staging/engine_aac.py" ] || install -m 644 "$staging/engine_aac.py" /opt/enginex-stems/engine_aac.py
 install -d -m 700 /etc/enginex-stems
 /usr/bin/python3 - <<'PY'
 import os,secrets
@@ -77,6 +79,8 @@ if [ "$mode" = demucs ]; then
  elif ! "$py" -m pip install demucs; then
   failure='Could not install Demucs for Stems'
  fi
+ # #197: PyAV lets this host also encode the stems for the deck; without it the deck encodes them as before.
+ [ -n "$failure" ] || "$py" -m pip install av || echo 'PyAV unavailable; decks encode the stems themselves' >&2
  if [ -n "$failure" ]; then
   if [ "$requested_mode" != auto ]; then
    echo "$failure" >&2

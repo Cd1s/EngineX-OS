@@ -1,0 +1,115 @@
+"""#197: the computer's half of Engine's stems encode (engine_aac.py) and the worker's records."""
+import io
+import os
+import struct
+import unittest
+from unittest import mock
+
+import numpy as np
+
+import engine_aac
+from engine_aac import EngineEncoder, deck_planes, pce_elements
+from worker import Input, header_read, serve
+
+try:
+    import av  # noqa: F401
+    HAVE_AV = True
+except ImportError:
+    HAVE_AV = False
+
+# Engine's own extradata at 44.1 kHz (FFmpeg 4.4) and FFmpeg 8's for the same layout (PyAV 19), comments cut.
+ENGINE44 = bytes.fromhex('1200050848002008c8200e')
+FFMPEG8 = bytes.fromhex('120005080c000108c8200c')
+
+
+def request(x, block=1024):
+    req = b'numChannels=%d\nsampleRate=44100\nmaxBlockSize=%d\n\n' % (x.shape[0], block)
+    for i in range(0, x.shape[1], block):
+        b = np.ascontiguousarray(x[:, i:i + block])
+        req += b'action=block\nnumSamples=%d\n\n' % b.shape[1] + b.tobytes()
+    return req + b'action=done\n\n'
+
+
+def split(out):
+    """The worker's output: Engine's stream without aac records, and the records."""
+    src, engine, records = io.BytesIO(out), b'', []
+    while True:
+        at = src.tell()
+        f = header_read(src)
+        if f is None:
+            return engine, records
+        raw = out[at:src.tell()]
+        if b'aac' in f:
+            records.append(src.read(int(f[b'aac'])))
+            continue
+        engine += raw
+        if b'returnFrames' in f:
+            engine += src.read(int(f[b'returnFrames']) * 8 * 4)
+
+
+class EngineAACTests(unittest.TestCase):
+    def test_pce_layouts(self):
+        self.assertEqual(engine_aac.PCE_ORDERS[pce_elements(ENGINE44)], (0, 1, 2, 3, 4, 5, 6, 7))
+        self.assertEqual(engine_aac.PCE_ORDERS[pce_elements(FFMPEG8)], (0, 1, 2, 5, 6, 7, 3, 4))
+        self.assertIsNone(pce_elements(bytes.fromhex('1210')))  # plain stereo AAC-LC, no PCE
+        self.assertIsNone(pce_elements(b'\x12'))
+
+    def test_deck_planes_match_what_the_deck_gives_engine(self):
+        rng = np.random.default_rng(3)
+        stems = rng.normal(0, 0.3, (4, 2, 5000)).astype(np.float32)
+        stems[0, 0, :4] = [0.5 / 16384, -0.5 / 16384, 2.5, -2.5]  # ties round away from zero; beyond +-2 clamps
+        planes = deck_planes(stems)
+        q = planes[:6].reshape(3, 2, -1)
+        # vocals, bass and drums are the deck's int16 at 16384 (internal/stems/pack.go: packSamples)
+        self.assertTrue(np.all(q * 16384 == np.round(q * 16384)))
+        self.assertEqual(list(q[0, 0, :4] * 16384), [1, -1, 32767, -32768])
+        # melody is rebuilt from the input as the deck does: the four planes still sum to the input
+        np.testing.assert_allclose(planes.reshape(4, 2, -1).sum(axis=0), stems.sum(axis=0), atol=2e-6)
+
+    def test_session_and_end_messages(self):
+        enc = EngineEncoder.__new__(EngineEncoder)
+        enc.rate, enc.frames = 48000, 1234
+        s = enc.session()
+        self.assertEqual(len(s), 40)
+        self.assertEqual(struct.unpack('<cBH6I', s[:28]), (b'S', 1, 0, 48000, 8, 0x737, 640000, 1024, 1024))
+        self.assertEqual(s[28:37], b'ff44-oct8')
+
+    def test_mono_and_missing_pyav_leave_engine_encoding(self):
+        with self.assertRaises(RuntimeError):
+            EngineEncoder(44100, 1)
+        with mock.patch.dict('sys.modules', {'av': None}):
+            with self.assertRaises(RuntimeError):
+                EngineEncoder(44100, 2)
+
+    def test_worker_without_an_encoder_sends_no_records(self):
+        x = np.random.default_rng(4).normal(0, .05, (2, 9000)).astype('f4')
+        plain, asked = io.BytesIO(), io.BytesIO()
+        serve(Input(io.BytesIO(request(x))), plain)
+        with mock.patch.dict(os.environ, {'ENGINEX_STEMS_AAC': '1'}), \
+                mock.patch.object(engine_aac, 'EngineEncoder', side_effect=RuntimeError('no PyAV')):
+            serve(Input(io.BytesIO(request(x))), asked)
+        self.assertEqual(asked.getvalue(), plain.getvalue())
+
+    @unittest.skipUnless(HAVE_AV, 'PyAV is not installed')
+    def test_worker_adds_records_and_leaves_engine_stream_alone(self):
+        x = np.random.default_rng(5).normal(0, .05, (2, 30000)).astype('f4')
+        plain, asked = io.BytesIO(), io.BytesIO()
+        serve(Input(io.BytesIO(request(x))), plain)
+        with mock.patch.dict(os.environ, {'ENGINEX_STEMS_AAC': '1'}):
+            serve(Input(io.BytesIO(request(x))), asked)
+        engine, records = split(asked.getvalue())
+        self.assertEqual(engine, plain.getvalue())  # Engine's stream is byte-identical
+        self.assertEqual(records[0][:1], b'S')
+        packets = [r for r in records if r[:1] == b'P']
+        self.assertEqual(records[-1][:1], b'E')
+        self.assertEqual(struct.unpack('<Q', records[-1][8:16])[0], x.shape[1])
+        pts = [struct.unpack('<qq', p[8:24]) for p in packets]
+        self.assertEqual(pts[0][0], -1024)
+        for (a, da), (b, _) in zip(pts, pts[1:]):
+            self.assertEqual(b, a + da)  # contiguous, as the hook requires
+        self.assertEqual(pts[-1][0] + pts[-1][1], x.shape[1])  # the last packet ends on the last frame
+        self.assertEqual(len(packets), -(-x.shape[1] // 1024) + 1)  # one per frame, plus the encoder's priming
+
+
+if __name__ == '__main__':
+    unittest.main()

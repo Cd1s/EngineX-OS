@@ -76,6 +76,12 @@ func Proxy(ctx context.Context, endpoint, secret string, in io.Reader, out io.Wr
 	sess := &Session{}
 	pipe := newPipeline(out)
 	start := time.Now()
+	link := dialHook() // #197: only with a hook to hand packets to is the renderer asked for Engine's encode
+	defer func() {
+		if link != nil {
+			link.giveUp() // the helper is done with it; the hook has what it needs or encodes itself
+		}
+	}()
 	up := newUploader(tap{in, sess.FeedIn}, pipe, uploadBuffer)
 	defer up.stop()
 	req, e := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(endpoint, "/")+"/v1/engine", io.NopCloser(up))
@@ -86,6 +92,9 @@ func Proxy(ctx context.Context, endpoint, secret string, in io.Reader, out io.Wr
 	req.Header.Set("Content-Type", "application/octet-stream")
 	req.Header.Set("X-Stems-Protocol", Protocol)
 	req.Header.Set(FramingHeader, "2")
+	if link != nil {
+		req.Header.Set(EncodeHeader, EncodeAAC)
+	}
 	req.Close = true
 	tr := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 		c, err := dialStems(ctx, network, addr)
@@ -126,6 +135,13 @@ func Proxy(ctx context.Context, endpoint, secret string, in io.Reader, out io.Wr
 	}
 	sess.Packed = resp.Header.Get(FramingHeader) == "2"
 	pipe.decide(sess.Packed)
+	if link != nil && sess.Packed && resp.Header.Get(EncodeHeader) == EncodeAAC {
+		pipe.holdFor(link)
+		defer link.close()
+	} else if link != nil {
+		link.giveUp() // an older renderer or relay: Engine encodes
+		link = nil
+	}
 	if f := resp.Header.Get(FramingHeader); f != "1" && f != "2" {
 		// Older renderer or relay: only the trailer says whether it finished.
 		_, e = io.Copy(pipe, resp.Body)
@@ -134,14 +150,19 @@ func Proxy(ctx context.Context, endpoint, secret string, in io.Reader, out io.Wr
 		}
 		return cmp.Or(e, pipe.Complete())
 	}
-	if e = readFrames(resp.Body, pipe, sess); e != nil {
+	var aac func([]byte)
+	if link != nil {
+		aac = func(m []byte) { link.message(m); pipe.aacArrived() }
+	}
+	if e = readFramesWith(resp.Body, pipe, sess, aac); e != nil {
 		return e
 	}
 	if e = pipe.Complete(); e != nil {
 		return e
 	}
-	// Engine's journal keeps child stderr: frames, blocks and wall time show where a slow render spends it.
-	fmt.Fprintf(os.Stderr, "remote stems: ok %s, %.1fs\n", sess, time.Since(start).Seconds())
+	// Engine's journal keeps child stderr: frames, blocks and wall time show where a slow render spends it;
+	// encode= says whether Engine wrote the renderer's packets (#197) or encoded the stems itself.
+	fmt.Fprintf(os.Stderr, "remote stems: ok %s, %.1fs%s\n", sess, time.Since(start).Seconds(), link.result())
 	return nil
 }
 
@@ -149,6 +170,12 @@ func Proxy(ctx context.Context, endpoint, secret string, in io.Reader, out io.Wr
 // renderer's closing frame confirms a session that is complete on the wire,
 // without waiting for the HTTP response to end.
 func readFrames(body io.Reader, out io.Writer, sess *Session) error {
+	return readFramesWith(body, out, sess, nil)
+}
+
+// readFramesWith also takes the renderer's 'A' frames (#197) when the session asked for them; without aac such a
+// frame is as unknown as before.
+func readFramesWith(body io.Reader, out io.Writer, sess *Session, aac func([]byte)) error {
 	br := bufio.NewReaderSize(body, 64<<10)
 	var head [5]byte
 	var buf []byte
@@ -176,6 +203,11 @@ func readFrames(body io.Reader, out io.Writer, sess *Session) error {
 			if w, e := out.Write(buf); e != nil || w != len(buf) {
 				return cmp.Or(e, io.ErrShortWrite)
 			}
+		case 'A': // #197: a message for the hook; never in Engine's stream
+			if aac == nil {
+				return errors.New("renderer sent an unknown frame")
+			}
+			aac(buf)
 		case 'E':
 			if string(buf) != "ok" {
 				return fmt.Errorf("remote renderer %s", buf)
@@ -441,6 +473,12 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if framed {
 		w.Header().Set(FramingHeader, framing)
 	}
+	// #197: the deck asked for Engine's encode too; the worker sends it when it can (engine_aac.py).
+	aac := framing == "2" && r.Header.Get(EncodeHeader) == EncodeAAC
+	if aac {
+		w.Header().Set(EncodeHeader, EncodeAAC)
+		cmd.Env = append(os.Environ(), "ENGINEX_STEMS_AAC=1")
+	}
 	if e = cmd.Start(); e != nil {
 		stdin.Close()
 		http.Error(w, "worker unavailable", 500)
@@ -470,7 +508,12 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		dst = frameWriter{dst}
 	}
 	if framing == "2" {
-		dst = newPackWriter(dst)
+		pw := newPackWriter(dst)
+		if aac {
+			fw := dst.(frameWriter)
+			pw.aac = func(m []byte) error { return fw.frame('A', m) }
+		}
+		dst = pw
 	}
 	_, copyErr := io.Copy(dst, stdout)
 	if copyErr != nil {

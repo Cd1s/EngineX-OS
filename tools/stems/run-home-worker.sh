@@ -41,6 +41,8 @@ fi
 [ -x "$venv/bin/python3" ] || python3 -m venv "$venv"
 py=$venv/bin/python3
 "$py" -c 'import numpy, scipy' 2>/dev/null || "$py" -m pip install -q numpy scipy
+# #197: PyAV lets this computer also encode the stems for the deck; without it the deck encodes them as before.
+"$py" -c 'import av' 2>/dev/null || "$py" -m pip install -q av || echo "EngineX OS: PyAV unavailable; the deck encodes the stems itself" >&2
 case $backend in
   demucs|htdemucs) "$py" -c 'import demucs' 2>/dev/null || "$py" -m pip install -q demucs ;;
   auto) "$py" -c 'import demucs' 2>/dev/null || "$py" -m pip install -q demucs || echo "EngineX OS: demucs unavailable for auto backend; falling back to hpss" >&2 ;;

@@ -66,7 +66,7 @@ fi
 # are errors, not a successful deployment summary.
 echo "Installing enginex-stemsd (--stems $STEMS_MODE)..."
 (cd "$REPO_ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$GOARCH" go build -trimpath -ldflags='-s -w' -o "$WORK/enginex-stemsd" ./cmd/enginex-stemsd)
-cp "$REPO_ROOT/tools/stems/worker.py" "$SCRIPT_DIR/stems/enginex-stemsd.service" "$WORK/"
+cp "$REPO_ROOT/tools/stems/worker.py" "$REPO_ROOT/tools/stems/engine_aac.py" "$SCRIPT_DIR/stems/enginex-stemsd.service" "$WORK/"
 sh "$SCRIPT_DIR/stems/install-backend.sh" "$WORK" "$STEMS_MODE"
 mkdir -p /etc/systemd/system/enginex-relay.service.d
 
