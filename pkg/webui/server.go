@@ -326,6 +326,9 @@ func New(cfg Config, jobs *Jobs) *Server {
 	}
 	s.prolinkExport = prolink.NewExporter(exportCfg)
 	s.closed = make(chan struct{})
+	s.uiMu.Lock()
+	s.migrateLinkedViewLocked()
+	s.uiMu.Unlock()
 	s.applyShadowFlags(s.loadUI())
 	s.startDeckShareBeacon()
 	if isDeckStateDir(cfg.StateDir) { // on the deck, not in tests

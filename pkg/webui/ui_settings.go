@@ -612,7 +612,7 @@ func (s *Server) loadUI() uiSettings {
 				v.FourDeckRole = val
 			}
 		case "paired_view":
-			v.PairedView = val == "1"
+			// Retired (#201): handled once on startup/load by migrateLinkedViewLocked.
 		case "console_line_view":
 			v.ConsoleLineView = val == "1"
 		case "console_decks":
@@ -833,9 +833,6 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if v.FourDeckWaveform {
 		text += "four_deck_waveform=1\n"
-		if v.PairedView {
-			text += "paired_view=1\n"
-		}
 	}
 	if v.ShadowMode != "auto" {
 		text += "shadow_mode=" + v.ShadowMode + "\n"
@@ -1163,6 +1160,7 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 	)
 	s.readUISnapshotWithLive(func(epoch string) ([]string, []string, func(int64)) {
 		s.uiMu.Lock()
+		s.migrateLinkedViewLocked()
 		v = s.loadUI()
 		nasReady := s.nasAvailableLocked()
 		nf := s.loadNASFileLocked()
@@ -1396,7 +1394,9 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		s.failUI(w, http.StatusConflict, errors.New("stale write sequence"))
 		return
 	}
+	s.migrateLinkedViewLocked()
 	v := s.loadUI()
+	pairedParamSet, pairedParamVal := false, false
 	prevShadowMode := v.ShadowMode
 	prevConsoleHTTPS := v.ConsoleHTTPS
 	prevSdHighSpeed := v.SdHighSpeed
@@ -1496,7 +1496,8 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			s.failUI(w, 400, errors.New("invalid setting"))
 			return
 		}
-		v.PairedView = b
+		pairedParamSet, pairedParamVal = true, b
+		v.PairedView = false // retired: persisted via active view waveCount in views.json
 		if b {
 			v.FourDeckWaveform = true
 		}
@@ -1977,6 +1978,19 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		v.Scope = ""
 	}
 	err := s.saveUI(v, q.Has("prolinkShare"))
+	if err == nil && s.isPlayerOrUnmockedBoard() {
+		if pairedParamSet {
+			if pairedParamVal {
+				_ = s.setActiveViewWaveformsLocked(true)
+				s.markLinkedViewMigratedLocked()
+			} else if v.FourDeckWaveform {
+				_ = s.setActiveViewWaveformsLocked(false)
+				s.markLinkedViewMigratedLocked()
+			}
+		} else if q.Has("fourDeckWaveform") && v.FourDeckWaveform {
+			s.markLinkedViewMigratedLocked()
+		}
+	}
 	if err != nil && q.Has("verboseLog") {
 		_ = writeVerboseLog(previousVerbose)
 	}

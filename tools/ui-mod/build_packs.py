@@ -1000,19 +1000,85 @@ SERVICES_MAIN = """
 	function scSwipeDeck(right) { return scFourDeckRole === "" ? 0 : parseInt(scFourDeckRole[right ? scFourDeckRole.length - 1 : 0]) }
 	property bool scFourDeckOn: false // the saved switch; Engine applies it on restart
 	property string scFourDeckRoleSetting: "auto"
-	// #201 Paired Player: Engine's own 2-deck view of the 4-deck layout (Layout -> Decks
-	// "2 Decks", Waveforms "2 Waveforms") shows one deck per side, that side's Layer A/B
-	// (/GUI/Decks/DeckLeft|DeckRight/Layer). This unit's side follows its Layer button as
-	// in the 4-deck view; the other side follows the other player's active layer.
-	property bool scPairedSetting: false // the saved switch
-	readonly property bool scPairedOn: scPairedSetting && scIsPlayerBoard && scPairedLanes(scFourDeckRole, 0, scShadowEmptyArray) !== null
+	// #201 Show Linked Player: Off = Stock, On = the 4-deck layout whose Waveforms
+	// count selects the view live ("2 Waveforms" shows this unit's active layer and
+	// the other player's active deck; "4 Waveforms" shows all four decks).
+	property bool scWaveformsTwo: false
+	property bool scLinkedSyncing: false
+	readonly property bool scPairedRoleOk: scPairedLanes(scFourDeckRole, 0, scShadowEmptyArray) !== null
+	readonly property bool scPairedOn: scFourDeckRole !== "" && scIsPlayerBoard && scWaveformsTwo && scPairedRoleOk
+	readonly property int scLinkedViewNoteIndex: !scIsPlayerBoard || !scWaveformsTwo ? 0 : (scPairedRoleOk || !scFourDeckRole ? 1 : 2)
 	// Lane 1 (this unit) on top: a 2+4 player is the stock right side, drawn swapped.
 	readonly property bool scPairedSwap: scPairedOn && (scFourDeckRole === "24" || scFourDeckRole === "2")
 	property int scPairedEmpty: 0 // lane 2's deck while no other player is there: the lane says so
-	property bool scPairedDirty: false
 	// Entering Paired Player (live from 4 Decks): the next /shadow answer goes through scShadowApplyAll even when
 	// the peer did not change (an idle or All CDJ Mode reply is otherwise skipped), so lane 2 and "No paired player" show at once.
-	onScPairedOnChanged: { scPairedDirty = true; if (!scPairedOn) scPairedEmpty = 0; else { scShadowIdle = false; scShadowResponseVersion = ""; scShadowVer = 0 } }
+	onScPairedOnChanged: {
+		if (!scPairedOn) scPairedEmpty = 0
+		else {
+			scShadowIdle = false; scShadowResponseVersion = ""; scShadowVer = 0
+			if (typeof scShadowPoll === "function" && scFourDeckRole !== "") { scShadowPollAt = 0; scShadowPoll() }
+		}
+	}
+	readonly property var scWaveformCountSetting: typeof PlanckGUI !== "undefined" && PlanckGUI && PlanckGUI.views && PlanckGUI.views.performanceViewController && PlanckGUI.views.performanceViewController.waveformController ? PlanckGUI.views.performanceViewController.waveformController.waveformCountSetting : null
+	readonly property var scDeckCountSetting: typeof PlanckGUI !== "undefined" && PlanckGUI && PlanckGUI.views && PlanckGUI.views.performanceViewController && PlanckGUI.views.performanceViewController.deckController ? PlanckGUI.views.performanceViewController.deckController.deckCountSetting : null
+	Connections {
+		target: root.scWaveformCountSetting
+		ignoreUnknownSignals: true
+		function onSettingChanged() { root.scSyncLinkedWaveforms("waveform") }
+	}
+	Connections {
+		target: root.scDeckCountSetting
+		ignoreUnknownSignals: true
+		function onSettingChanged() { root.scSyncLinkedWaveforms("deck") }
+	}
+	function scSettingIsTwo(set) {
+		if (!set || !set.settingNames || set.settingNames.length < 2) return false
+		return set.currentName ? String(set.currentName).indexOf("2 ") === 0 : set.currentIndex === 0
+	}
+	function scSyncLinkedWaveforms(source) {
+		const m = typeof scViewControls === "function" ? scViewControls() : null
+		const wc = m && m.waveformCount, dc = m && m.deckCount
+		if (!wc || !wc.settingNames || wc.settingNames.length < 2) {
+			scWaveformsTwo = false
+			return false
+		}
+		if (scFourDeckRole === "") {
+			scWaveformsTwo = scSettingIsTwo(wc)
+			return true
+		}
+		if (scLinkedSyncing) return true
+		scLinkedSyncing = true
+		try {
+			if (!scIsPlayerBoard) {
+				if (dc && dc.settingNames && dc.settingNames.length >= 2) {
+					const topDc = dc.settingNames.length - 1
+					if (dc.currentIndex !== topDc) dc.setCurrentIndex(topDc)
+				}
+				const topWc = wc.settingNames.length - 1
+				if (wc.currentIndex !== topWc) wc.setCurrentIndex(topWc)
+				scWaveformsTwo = false
+				return true
+			}
+			if (source === "deck" && dc && dc.settingNames && dc.settingNames.length >= 2 && scPairedRoleOk) {
+				const wantWc = scSettingIsTwo(dc) ? 0 : wc.settingNames.length - 1
+				if (wc.currentIndex !== wantWc) wc.setCurrentIndex(wantWc)
+			}
+			const two = scSettingIsTwo(wc)
+			if (dc && dc.settingNames && dc.settingNames.length >= 2) {
+				if (two && scPairedRoleOk) {
+					if (dc.currentIndex !== 0) dc.setCurrentIndex(0)
+				} else {
+					const topDc = dc.settingNames.length - 1
+					if (dc.currentIndex !== topDc) dc.setCurrentIndex(topDc)
+				}
+			}
+			scWaveformsTwo = two
+			return true
+		} finally {
+			scLinkedSyncing = false
+		}
+	}
 	property int scShadowActiveDeck: 0 // this unit's deck on its active layer, as last posted
 	function scLayerPath(role) { return role === "24" || role === "2" ? "/GUI/Decks/DeckRight/Layer" : "/GUI/Decks/DeckLeft/Layer" }
 	// role: this unit's 4-deck role; layer: its own side's Layer (0 A, 1 B); decks: the
@@ -1039,16 +1105,6 @@ SERVICES_MAIN = """
 		if (side && side.index !== m.layer) side.index = m.layer
 		const empty = m.missing ? m.lane2 : 0
 		if (empty !== scPairedEmpty) scPairedEmpty = empty
-	}
-	// Engine's own deck and waveform counts for the view: 2 + 2 paired, else 4 + 4.
-	function scPairedApplyLayout() {
-		const m = scViewControls()
-		if (!m || !m.deckCount || !m.waveformCount || !(m.deckCount.settingNames && m.deckCount.settingNames.length >= 2)) return false
-		const n = scPairedOn ? 0 : m.deckCount.settingNames.length - 1
-		if (m.deckCount.currentIndex !== n) m.deckCount.setCurrentIndex(n)
-		const w = scPairedOn ? 0 : m.waveformCount.settingNames.length - 1
-		if (m.waveformCount.currentIndex !== w) m.waveformCount.setCurrentIndex(w)
-		return true
 	}
 	property string scShadowMode: "auto" // from /v1/enginex/ui: auto (each slot by its source), engine or cdj (every source down one path)
 	property string scRbLibraryView: "folders" // folders, merged, device, onelibrary
@@ -1396,10 +1452,17 @@ SERVICES_MAIN = """
 		const m = scViewControls()
 		if (!m || (scFourDeckRole !== "" && !(m.deckCount && m.deckCount.settingNames && m.deckCount.settingNames.length >= 2))) return false
 		const c = PlanckGUI.views.performanceViewController
-		for (const k in m) {
-			const set = m[k], i = set && set.settingNames && typeof s[k] === "string" ? set.settingNames.indexOf(s[k]) : -1
-			if (i >= 0 && set.currentName !== s[k]) set.setCurrentIndex(i)
+		const syncLinked = scFourDeckRole !== "" && typeof root.scSyncLinkedWaveforms === "function"
+		if (syncLinked) root.scLinkedSyncing = true
+		try {
+			for (const k in m) {
+				const set = m[k], i = set && set.settingNames && typeof s[k] === "string" ? set.settingNames.indexOf(s[k]) : -1
+				if (i >= 0 && set.currentName !== s[k]) set.setCurrentIndex(i)
+			}
+		} finally {
+			if (syncLinked) root.scLinkedSyncing = false
 		}
+		if (syncLinked) root.scSyncLinkedWaveforms("view")
 		for (const [k, path] of [["pads", "/GUI/PadsViewEnabled"], ["fx", "/GUI/FxViewEnabled"]]) {
 			const p = Planck.getProperty(path)
 			if (typeof s[k] === "boolean" && p && p.translator && !!p.translator.state !== s[k]) p.translator.state = s[k]
@@ -1445,7 +1508,14 @@ SERVICES_MAIN = """
 		}
 	}
 	function scViewOf(n) {
-		return scViews[String(n)] || (scFourDeckRole !== "" ? {pads: false, deckCount: scPairedOn ? "2 Decks" : "4 Decks", waveformCount: scPairedOn ? "2 Waveforms" : "4 Waveforms"} : {pads: false})
+		const saved = scViews[String(n)]
+		if (saved) {
+			if (scFourDeckRole !== "" && !saved.waveformCount) {
+				return Object.assign({deckCount: "4 Decks", waveformCount: "4 Waveforms"}, saved)
+			}
+			return saved
+		}
+		return scFourDeckRole !== "" ? {pads: false, deckCount: "4 Decks", waveformCount: "4 Waveforms"} : {pads: false}
 	}
 	function scViewApplySlot(n) {
 		const saved = scViews[String(n)]
@@ -1541,7 +1611,6 @@ SERVICES_MAIN = """
 				root.scViewReady = root.scViewApplySlot(root.scViewActive)
 				return
 			}
-			if (root.scPairedDirty) root.scPairedDirty = !root.scPairedApplyLayout() // #201: after a saved view
 			root.scViewCheck(Date.now())
 		}
 	}
@@ -5327,7 +5396,6 @@ SERVICES_MAIN = """
 			else if (key === "uiScale") scUIScale = parseInt(val) || 100
 			else if (key === "sdHighSpeed") scSdHighSpeed = on
 			else if (key === "ledBrightness") scLedBrightness = parseInt(val) || 100
-			else if (key === "pairedView" && scIsPlayerBoard && scFourDeckOn) scPairedSetting = on
 			else if (key === "shadowMode" && val) scShadowMode = val
 			else if (key === "consoleLineView") scConsoleLine = scConsoleLineBoard && on
 			else if (key === "consoleDecks") scShowConsole = scIsPlayerBoard && scFourDeckOn && on
@@ -5813,11 +5881,11 @@ SERVICES_MAIN = """
 		scFourDeckRole = scIsPlayerBoard && v.fourDeckWaveform ? (v.fourDeckRoleActive || "") : ""
 		if (typeof scDeckClockWatch === "function") scDeckClockWatch()
 		scFourDeckOn = scIsPlayerBoard && !!v.fourDeckWaveform
-		scPairedSetting = scIsPlayerBoard && !!v.fourDeckWaveform && !!v.pairedView
 		scConsoleLine = scConsoleLineBoard && !!v.consoleLineView
 		scShowConsole = scIsPlayerBoard && !!v.consoleDecks
 		scShareDecks = scIsPlayerBoard && !!v.shareDecks
 		scFourDeckRoleSetting = v.fourDeckRole || "auto"
+		if (scViewReady && typeof scSyncLinkedWaveforms === "function") scSyncLinkedWaveforms("apply")
 		scShadowMode = v.shadowMode || "auto"
 		scRbLibraryView = v.rbLibraryView || "folders"
 		scKeepPlayhead(v.playhead || 0)
@@ -8064,39 +8132,32 @@ LED_ENTRY = """
 """
 
 FOUR_DECK_ENTRIES = """
-		EntryBase.ListEntry { // #201 Linked View: one selector, so Stock (the player's own layouts) is always one step back
+		EntryBase.SwitchEntry { // #201 Show Linked Player: Off = stock player layouts (restart), On = linked 4-deck layout (Waveforms switches Paired <-> 4 Decks live)
 			id: scLinkedViewEntry
-			text: "Linked View"
-			entryWidth: 176 // "Paired Player" does not fit the stock 136
+			objectName: "EngineX_ShowLinkedPlayer"
+			text: "Show Linked Player"
 			visible: root.scIsPlayerBoard
-			readonly property int at: !root.scFourDeckOn ? 0 : root.scIsPlayerBoard && root.scPairedSetting ? 1 : values.length - 1
-			values: root.scIsPlayerBoard ? ["Stock", "Paired Player", "4 Decks"] : ["Stock", "4 Decks"]
-			currentValue: values[at]
-			// Stock <-> the 4-deck layout is an Engine restart; Paired Player <-> 4 Decks (both in that layout) is not.
-			onSelected: function(index) {
-				if (index === at) return
-				var paired = root.scIsPlayerBoard && index === 1
-				if (index === 0) root.scRestartCall("fourDeckWaveform=0")
-				else if (!root.scFourDeckOn) root.scRestartCall(paired ? "pairedView=1" : "fourDeckWaveform=1")
-				else root.scCall("pairedView=" + (paired ? 1 : 0))
-			}
+			checkedExternally: !!root.scFourDeckOn
+			onClicked: root.scRestartCall("fourDeckWaveform=" + (root.scFourDeckOn ? 0 : 1))
 		},
 		@HEADLINE@ { // Stock on a player: its single / dual layer views are stock's own switches
-			visible: root.scIsPlayerBoard && scLinkedViewEntry.at === 0
+			visible: root.scIsPlayerBoard && !root.scFourDeckOn
 			leftPadding: 24; rightPadding: 24
 			wrapMode: Text.WordWrap
 			Layout.preferredHeight: implicitHeight
 			color: "#9a9a9a"
 			text: "Single / Dual layer: Shift + Layer, or Layout > PERFORMANCE LAYOUT > Deck Layout"
 		},
-		@HEADLINE@ {
-			visible: root.scIsPlayerBoard && root.scPairedSetting
+		@HEADLINE@ { // #201: one short line on what Waveforms shows now, plus 4-Deck Role note when the role does not allow pairing
+			id: scLinkedViewNote
+			objectName: "EngineX_ShowLinkedPlayerNote"
+			visible: root.scIsPlayerBoard && root.scFourDeckOn
 			leftPadding: 24; rightPadding: 24
 			wrapMode: Text.WordWrap
 			Layout.preferredHeight: implicitHeight
 			color: "#9a9a9a"
 			// translate() leaves lines with comparisons alone: pick by index.
-			text: ["Paired Player: this player's active layer and the other player's active deck, one lane each", "Paired Player needs 4-Deck Role Auto, 1+3, 2+4, 1 or 2"][root.scPairedOn || !root.scFourDeckRole ? 0 : 1]
+			text: ["4 waveforms: all four decks", "2 waveforms: your deck and the other player's deck", "2 waveforms: needs 4-Deck Role Auto, 1+3, 2+4, 1 or 2"][root.scLinkedViewNoteIndex]
 		},
 		EntryBase.ListEntry {
 			text: "4-Deck Role"

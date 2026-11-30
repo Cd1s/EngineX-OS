@@ -113,9 +113,7 @@ func copyUIMerge(current uiSettings, values map[string]json.RawMessage, board st
 	if err := json.Unmarshal(b, &result); err != nil {
 		return current, nil, err
 	}
-	if !result.FourDeckWaveform {
-		result.PairedView = false
-	}
+	result.PairedView = false
 	sort.Strings(skipped)
 	return result, skipped, nil
 }
