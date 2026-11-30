@@ -268,6 +268,8 @@ grep -Eq 'engine-ui-hook: .*packs/en: [1-9][0-9]* files' '$TMP/stage2.log'
 if [ '$AZ04' = 1 ]; then
     grep -q 'engine-ui-hook: 21 DSP guards/transitions installed' '$TMP/stage2.log'
     grep -q 'engine-ui-hook: SQLite open/open_v2 hooks installed' '$TMP/stage2.log'
+    grep -q 'engine-ui-hook: Color FX channel knobs installed' '$TMP/stage2.log'
+    test \"\$(cat '$TARGET/run/enginex-colorfx.ready')\" = 'armhf-cfx-v1'
 else
     grep -q 'engine-ui-hook: 21 DSP guards/transitions installed' '$TMP/stage2.log'
     grep -q 'engine-ui-hook: SQLite open/open_v2 hooks installed' '$TMP/stage2.log'

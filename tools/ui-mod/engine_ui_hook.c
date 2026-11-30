@@ -60,8 +60,8 @@
 #define SC_TAP_PATH "/tmp/enginex-broadcast.pcm" // pkg/broadcast DefaultInputPath
 #endif
 static struct sc_tap live_tap; // #50, every Engine build; .bss (512 KiB ring), fd set by live_tap_drain
-#if !defined(__aarch64__)
 #include "pioneer_fx.h"
+#if !defined(__aarch64__)
 #include "fx_selector.h"
 #include "stems_folder_row.h"
 #endif
@@ -520,12 +520,6 @@ static void led_replay(int pct) {
 A32_ONLY static int fx_selector_supported;
 static int fx_selector_master_bypass;
 
-#if !defined(__aarch64__)
-/* Verified Config.audio.fx: JC11 hasDJFx=true; JP07 has neither selector flag.
- * Other products/builds require their own Config/ABI verification. */
-static int px_selector_capable(const char *version, const char *product) {
-    return !strcmp(version, "5.3.0") && !strcmp(product, "JC11");
-}
 static int ready_write(const char *path, const char *body) {
     char tmp[PATH_MAX];
     int n = snprintf(tmp, sizeof tmp, "%s.tmp", path);
@@ -539,25 +533,34 @@ static int ready_write(const char *path, const char *body) {
     unlink(tmp);
     return 0;
 }
-static int px_write_ready(const char *path) { return ready_write(path, "armhf-px-v2 JC11\n"); }
 
-/* Color FX on each channel's own filter knob (all-in-ones on 5.3.0 and 5.3.0-sclive4). Engine
- * has one SweepFxControl per mixer channel; its setValue (5.3.0 0xd8ba3c, sclive4 0xd9619c)
- * stores the knob (0..1, centre 0.5) at +0x40 and drives the two ChannelSweepFx audio nodes at
- * +0x38 and +0x3c, whose process is 5.3.0 0xec127c, sclive4 0xecdbd4 (byte-identical code;
- * sandbox: node +0x38 copies input to output at centre, node +0x3c
- * leaves both buffers alone at centre). With a style picked and the knob outside stock's
- * centre band, both nodes skip stock (their centre behaviour) and +0x38 plays the style,
- * as much as the knob is turned. Inside the band, or style Off, stock runs untouched.
+#if !defined(__aarch64__)
+/* Verified Config.audio.fx: JC11 hasDJFx=true; JP07 has neither selector flag.
+ * Other products/builds require their own Config/ABI verification. */
+static int px_selector_capable(const char *version, const char *product) {
+    return !strcmp(version, "5.3.0") && !strcmp(product, "JC11");
+}
+static int px_write_ready(const char *path) { return ready_write(path, "armhf-px-v2 JC11\n"); }
+#endif
+
+/* Color FX on each channel's own filter knob (all-in-ones on 5.3.0, 5.3.0-sclive4, and 5.3.0-az04).
+ * Engine has one SweepFxControl per mixer channel; its setValue (5.3.0 0xd8ba3c, sclive4 0xd9619c,
+ * az04 0xe5f04c) stores the knob (0..1, centre 0.5) and drives the two ChannelSweepFx audio nodes
+ * (armhf +0x38/+0x3c, az04 +0x60/+0x68: channel strip slot 8 pre-fader and slot 12 post-fader/
+ * post-crossfader), whose process is 5.3.0 0xec127c, sclive4 0xecdbd4, az04 0xf868c0. With a style
+ * picked and the knob outside stock's centre band, both nodes skip stock and the active node plays
+ * the style (on armhf always primary +0x38; on az04 primary +0x60 for Spiral/Pitch Echo/Slip Roll
+ * and post-fader +0x68 for Dub Echo/Space when present so tails ring out naturally when dropping a
+ * channel fader without touching the master bus). Inside the band, or style Off, stock runs untouched.
  *
  * How the knob reaches the hook: SweepFxStateMapAdaptor's Value observer and setType call setValue
  * through a guarded direct call (speculative devirtualization against vtable slot 4 of
  * SweepFxControl), so a jump written over setValue's prologue is never reached on the property path:
  * that was the 5.3.0.5 bug, the knob played the stock filter whatever style was picked.
  * install_cfx_scope therefore writes both the prologue jump (direct callers) and slot 4 itself
- * (5.3.0 0x2b1e488, sclive4 0x2b9e0b0, inside RELRO: mprotect, store, mprotect back), so the
- * guard misses and the call goes through the slot to hook_cfx_value. Either entry then runs stock's
- * setValue once, after the hook has noted the knob.
+ * (5.3.0 0x2b1e488, sclive4 0x2b9e0b0, az04 0x2cba338, inside RELRO: mprotect, store, mprotect back),
+ * so the guard misses and the call goes through the slot to hook_cfx_value. Either entry then runs
+ * stock's setValue once, after the hook has noted the knob.
  *
  * Cost: audio thread untouched (hook_cfx_process is the same code with or without the slot patch);
  * browsing none; insert none; control thread one extra indirect call per knob or type event
@@ -568,11 +571,15 @@ static int px_write_ready(const char *path) { return ready_write(path, "armhf-px
  * has not been found in the binary, so intercepting setValue is the smallest site that sees every
  * knob and type event. */
 #define CFX_READY "/run/enginex-colorfx.ready"
+static const char *cfx_ready_path = CFX_READY;
 enum { CFX_CHANNELS = 4 };
 static int cfx_installed, cfx_style; /* cfx_style: pioneer_fx= in settings.conf, the channel knobs only */
 static void *cfx_value_original, *cfx_process_original;
 static struct cfx_channel {
-    void *node, *spare;    /* ChannelSweepFx at SweepFxControl +0x38 and +0x3c */
+    void *node, *spare;    /* ChannelSweepFx pair: armhf +0x38/+0x3c, az04 +0x60/+0x68 (pre/post fader) */
+#if defined(__aarch64__)
+    int dsp_post;          /* audio thread only: 1 while dsp is active on spare (post-fader slot 12) */
+#endif
     struct sc_pfx_instance dsp;
 } cfx_channels[CFX_CHANNELS];
 /* Each channel's knob (float bits), written by setValue's thread. It starts at centre (0.5f): hook_cfx_value claims
@@ -583,13 +590,20 @@ static unsigned cfx_knobs[CFX_CHANNELS] = {[0 ... CFX_CHANNELS - 1] = 0x3f000000
 typedef void (*cfx_value_fn)(void *, float);
 typedef void (*cfx_process_fn)(void *, int, float **, int, float **, int, void *, void *);
 
-/* Stock Filter and Dub Echo treat 0.495..0.505 as centre (5.3.0 literals 0xe95ba0/0xe95ba8). */
+/* Stock Filter and Dub Echo treat 0.495..0.505 as centre (5.3.0 literals 0xe95ba0/0xe95ba8, az04 0x2cf4568). */
 static float cfx_amount(float v) {
     float a = v > 0.505f ? (v - 0.505f) / 0.495f : (v < 0.495f ? (0.495f - v) / 0.495f : 0.0f);
     return a > 1.0f ? 1.0f : a;
 }
+#if defined(__aarch64__)
+static int cfx_is_post(int style) { return style == SC_PFX_DUB_ECHO || style == SC_PFX_SPACE; }
+#endif
 static void hook_cfx_value(void *control, float v) {
+#if defined(__aarch64__)
+    void *node = *(void **)((char *)control + 0x60), *spare = *(void **)((char *)control + 0x68);
+#else
     void *node = *(void **)((char *)control + 0x38), *spare = *(void **)((char *)control + 0x3c);
+#endif
     unsigned bits;
     memcpy(&bits, &v, sizeof bits);
     // shortcut: CFX_CHANNELS slots, claimed on a channel's first knob move; a fifth channel stays stock.
@@ -598,8 +612,8 @@ static void hook_cfx_value(void *control, float v) {
         void *expected = NULL;
         if (__atomic_load_n(&c->node, __ATOMIC_ACQUIRE) != node &&
             !__atomic_compare_exchange_n(&c->node, &expected, node, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) continue;
-        __atomic_store_n(&cfx_knobs[i], bits, __ATOMIC_RELEASE);
         __atomic_store_n(&c->spare, spare, __ATOMIC_RELEASE);
+        __atomic_store_n(&cfx_knobs[i], bits, __ATOMIC_RELEASE);
         break;
     }
     ((cfx_value_fn)cfx_value_original)(control, v);
@@ -609,7 +623,7 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
     struct cfx_channel *c = NULL;
     unsigned ci = 0;
     int main = 0;
-    for (unsigned i = 0; i < CFX_CHANNELS && !c; ++i) {
+    for (unsigned i = 0; node && i < CFX_CHANNELS && !c; ++i) {
         if (__atomic_load_n(&cfx_channels[i].node, __ATOMIC_ACQUIRE) == node) c = &cfx_channels[i], ci = i, main = 1;
         else if (__atomic_load_n(&cfx_channels[i].spare, __ATOMIC_ACQUIRE) == node) c = &cfx_channels[i], ci = i;
     }
@@ -624,30 +638,46 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
     }
     if (!style || amount == 0.0f) {
         ((cfx_process_fn)cfx_process_original)(node, ins, in, outs, out, frames, a, b);
-        if (stereo && main && c->dsp.current) {
+#if defined(__aarch64__)
+        int owner = c && (c->dsp_post ? !main : main);
+#else
+        int owner = main;
+#endif
+        if (stereo && owner && c->dsp.current) {
             // Let the style ring down over stock's own output, then hand the bank back.
             (void)sc_pfx_process(&c->dsp, out[0], out[1], (unsigned)frames, style ? style : c->dsp.mode, 0.5f, 0.5f, 0.0f);
-            if (c->dsp.wet == 0.0f && !c->dsp.fade) sc_pfx_instance_reset(&c->dsp);
+            if (c->dsp.wet == 0.0f && !c->dsp.fade) {
+                sc_pfx_instance_reset(&c->dsp);
+#if defined(__aarch64__)
+                c->dsp_post = 0;
+#endif
+            }
         }
         return;
     }
+#if defined(__aarch64__)
+    int want_post = cfx_is_post(style) && __atomic_load_n(&c->spare, __ATOMIC_ACQUIRE) != NULL;
+    for (unsigned ch = 0; ch < 2; ++ch)
+        if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
+    if (want_post ? main : !main) return;
+    c->dsp_post = want_post;
+    (void)sc_pfx_process(&c->dsp, out[0], out[1], (unsigned)frames, style, 0.5f, 0.5f, amount);
+#else
     if (!main) return;
     for (unsigned ch = 0; ch < 2; ++ch)
         if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
     (void)sc_pfx_process(&c->dsp, out[0], out[1], (unsigned)frames, style, 0.5f, 0.5f, amount);
-}
 #endif
+}
 
 /* Ordinary worker only: clears the Color FX banks and publishes the marker the UI pack and
  * pkg/webui check before they show Color FX Style. */
 static void cfx_poll(void) {
-#if !defined(__aarch64__)
     if (!cfx_installed) return;
     for (unsigned i = 0; i < CFX_CHANNELS; ++i) sc_pfx_instance_prepare(&cfx_channels[i].dsp);
     static time_t heartbeat;
     time_t now = time(NULL);
-    if (now != heartbeat && ready_write(CFX_READY, "armhf-cfx-v1\n")) heartbeat = now;
-#endif
+    if (now != heartbeat && ready_write(cfx_ready_path, "armhf-cfx-v1\n")) heartbeat = now;
 }
 
 /* Ordinary worker only: never poll files, log, or wait in an audio callback. */
@@ -791,8 +821,7 @@ static void lim_poll_once(void) {
         return;
     had_settings = have_settings;
     if (have_settings) previous = st;
-    int on = 0, gain = 0, hifi = 0, echo = 0, led = 100, btout = 0, dprot = 1;
-    A32_ONLY int style = 0;
+    int on = 0, gain = 0, hifi = 0, echo = 0, led = 100, btout = 0, dprot = 1, style = 0;
     struct sc_ms_config timing = {500, 0};
     FILE *f = fopen(four_deck_settings, "r");
     if (f) {
@@ -813,9 +842,7 @@ static void lim_poll_once(void) {
                 int n = atoi(line + 15);
                 if (n >= 10 && n <= 100) led = n;
             }
-#if !defined(__aarch64__)
             else if (!strncmp(line, "pioneer_fx=", 11)) style = sc_pioneer_fx_parse(line + 11);
-#endif
         }
         free(line);
         fclose(f);
@@ -836,9 +863,7 @@ static void lim_poll_once(void) {
     __atomic_store_n(&bt_out_pair, btout, __ATOMIC_RELAXED);
     __atomic_store_n(&echo_enabled, player_bypass ? 0 : echo, __ATOMIC_RELAXED);
     __atomic_store_n(&pfx_time_ms, timing.enabled ? timing.ms : 0, __ATOMIC_RELEASE);
-#if !defined(__aarch64__)
     __atomic_store_n(&cfx_style, player_bypass ? 0 : style, __ATOMIC_RELAXED); /* never the master output */
-#endif
     if (led != __atomic_load_n(&led_pct, __ATOMIC_RELAXED)) led_replay(led);
 }
 
@@ -2358,37 +2383,6 @@ static int install_px_scope(uintptr_t base, size_t page, const char *version) {
     unlink(UI_ROOT "/fx-selector.ack");
     return 1;
 }
-AZ04_EXEMPT("Batch 2: Color FX channel knob hooks awaiting AZ04 RE")
-static int install_cfx_scope(uintptr_t base, size_t page, const char *version) {
-    uintptr_t value, value_slot, process;
-    if (!strcmp(version, "5.3.0")) value = base + 0xd8ba3c, value_slot = base + 0x2b1e488, process = base + 0xec127c;
-    else if (!strcmp(version, "5.3.0-sclive4")) value = base + 0xd9619c, value_slot = base + 0x2b9e0b0, process = base + 0xecdbd4;
-    else return 0;
-    if (player_board()) return 0; /* players have no Sweep FX */
-    static const uint32_t value_prefix[] = {0xe52d400c, 0xe98d4800};   // str r4,[sp,#-12]!; stmib sp,{fp,lr}
-    static const uint32_t process_prefix[] = {0xe16d42f4, 0xe1cd60f8}; // strd r4,[sp,#-36]!; strd r6,[sp,#8]
-    if (memcmp((void *)value, value_prefix, 8) || memcmp((void *)process, process_prefix, 8)) return 0;
-    if (*(uintptr_t *)value_slot != value) {
-        /* Nothing is patched and no ready marker is written: stock Sweep FX, no Color FX Style row. */
-        fprintf(stderr, "engine-ui-hook: Color FX slot 4 mismatch, not installed\n");
-        return 0;
-    }
-    /* Before the UI can ask: on PRIME 4, pkg/webui drops a stored style when PX is ready alone. */
-    if (!ready_write(CFX_READY, "armhf-cfx-v1\n")) return 0;
-    uint32_t value_code[] = {value_prefix[0], value_prefix[1], 0xe51ff004, (uint32_t)(value + 8)};
-    uint32_t process_code[] = {process_prefix[0], process_prefix[1], 0xe51ff004, (uint32_t)(process + 8)};
-    cfx_value_original = rx_code(value_code, sizeof value_code, page);
-    cfx_process_original = rx_code(process_code, sizeof process_code, page);
-    uint32_t value_jump[] = {0xe51ff004, (uint32_t)(uintptr_t)hook_cfx_value};
-    uint32_t process_jump[] = {0xe51ff004, (uint32_t)(uintptr_t)hook_cfx_process};
-    patch_bytes(HF_DSP_GUARDS, value, value_jump, sizeof value_jump, page);
-    /* SweepFxStateMapAdaptor's Value observer and setType speculatively devirtualize setValue
-     * against vtable slot 4: overwrite that slot so the guard misses and calls hook_cfx_value. */
-    patch_pointer(HF_DSP_GUARDS, (uintptr_t *)value_slot, (uintptr_t)hook_cfx_value, page);
-    patch_bytes(HF_DSP_GUARDS, process, process_jump, sizeof process_jump, page);
-    fprintf(stderr, "engine-ui-hook: Color FX channel knobs installed\n");
-    return 1;
-}
 #endif
 
 static int install_dsp_hooks(uintptr_t base, size_t page) {
@@ -2527,6 +2521,56 @@ static int install_dsp_hooks(uintptr_t base, size_t page) {
     return 1;
 }
 #endif
+
+static int install_cfx_scope(uintptr_t base, size_t page, const char *version) {
+    uintptr_t value, value_slot, process;
+#if defined(__aarch64__)
+    if (!strcmp(version, "5.3.0-az04")) value = base + 0xe5f04c, value_slot = base + 0x2cba338, process = base + 0xf868c0;
+    else return 0;
+    if (player_board()) return 0; /* players have no Sweep FX */
+    static const uint32_t value_prefix[4] = {0xd503233f, 0xa9bd7bfd, 0x910003fd, 0xa90153f3};   // paciasp; stp x29,x30,[sp,#-48]!; mov x29,sp; stp x19,x20,[sp,#16]
+    static const uint32_t process_prefix[4] = {0xd503233f, 0xa9bc7bfd, 0x910003fd, 0xa90153f3}; // paciasp; stp x29,x30,[sp,#-64]!; mov x29,sp; stp x19,x20,[sp,#16]
+    if (memcmp((void *)value, value_prefix, 16) || memcmp((void *)process, process_prefix, 16)) return 0;
+#else
+    if (!strcmp(version, "5.3.0")) value = base + 0xd8ba3c, value_slot = base + 0x2b1e488, process = base + 0xec127c;
+    else if (!strcmp(version, "5.3.0-sclive4")) value = base + 0xd9619c, value_slot = base + 0x2b9e0b0, process = base + 0xecdbd4;
+    else return 0;
+    if (player_board()) return 0; /* players have no Sweep FX */
+    static const uint32_t value_prefix[] = {0xe52d400c, 0xe98d4800};   // str r4,[sp,#-12]!; stmib sp,{fp,lr}
+    static const uint32_t process_prefix[] = {0xe16d42f4, 0xe1cd60f8}; // strd r4,[sp,#-36]!; strd r6,[sp,#8]
+    if (memcmp((void *)value, value_prefix, 8) || memcmp((void *)process, process_prefix, 8)) return 0;
+#endif
+    if (*(uintptr_t *)value_slot != value) {
+        /* Nothing is patched and no ready marker is written: stock Sweep FX, no Color FX Style row. */
+        fprintf(stderr, "engine-ui-hook: Color FX slot 4 mismatch, not installed\n");
+        return 0;
+    }
+    /* Before the UI can ask: on PRIME 4, pkg/webui drops a stored style when PX is ready alone. */
+    if (!ready_write(cfx_ready_path, "armhf-cfx-v1\n")) return 0;
+#if defined(__aarch64__)
+    cfx_value_original = function_trampoline(value, page);
+    cfx_process_original = function_trampoline(process, page);
+    redirect_function(HF_DSP_GUARDS, value, hook_cfx_value, page);
+    /* SweepFxStateMapAdaptor's Value observer (0xe5f3a8) and setType (0xe7c3b8) speculatively
+     * devirtualize setValue against vtable slot 4: overwrite slot 4 so the guard misses and calls hook_cfx_value. */
+    patch_pointer(HF_DSP_GUARDS, (uintptr_t *)value_slot, (uintptr_t)hook_cfx_value, page);
+    redirect_function(HF_DSP_GUARDS, process, hook_cfx_process, page);
+#else
+    uint32_t value_code[] = {value_prefix[0], value_prefix[1], 0xe51ff004, (uint32_t)(value + 8)};
+    uint32_t process_code[] = {process_prefix[0], process_prefix[1], 0xe51ff004, (uint32_t)(process + 8)};
+    cfx_value_original = rx_code(value_code, sizeof value_code, page);
+    cfx_process_original = rx_code(process_code, sizeof process_code, page);
+    uint32_t value_jump[] = {0xe51ff004, (uint32_t)(uintptr_t)hook_cfx_value};
+    uint32_t process_jump[] = {0xe51ff004, (uint32_t)(uintptr_t)hook_cfx_process};
+    patch_bytes(HF_DSP_GUARDS, value, value_jump, sizeof value_jump, page);
+    /* SweepFxStateMapAdaptor's Value observer and setType speculatively devirtualize setValue
+     * against vtable slot 4: overwrite that slot so the guard misses and calls hook_cfx_value. */
+    patch_pointer(HF_DSP_GUARDS, (uintptr_t *)value_slot, (uintptr_t)hook_cfx_value, page);
+    patch_bytes(HF_DSP_GUARDS, process, process_jump, sizeof process_jump, page);
+#endif
+    fprintf(stderr, "engine-ui-hook: Color FX channel knobs installed\n");
+    return 1;
+}
 
 // #49: four_deck_waveform=1 in settings.conf unlocks Engine's own 4-deck layout
 // (Layout -> Decks / Waveforms) on a player. Engine offers it only to a non-player
@@ -3009,7 +3053,7 @@ static const struct engine_edit edits_az04[] = {
 
 static const int az04_exempt_features[] __attribute__((unused)) = {
     HF_STEMS_EQ, AZ04_EXEMPT("stock AZ04: Config.audio.hasStemsLevel is 1 natively")
-    HF_SWEEP_FX, AZ04_EXEMPT("Batch 2: stock AZ04 has Sweep FX; Color FX knob hooks awaiting AZ04 RE")
+    HF_SWEEP_FX, AZ04_EXEMPT("stock AZ04 already enables Sweep FX natively; Color FX knob hooks are active on AZ04")
     HF_AUX_INPUT, AZ04_EXEMPT("hardware N/A: JP21 SC LIVE 4 AUX input only")
     HF_FOUR_DECK, AZ04_EXEMPT("Batch 3: PRIME 4 G2 is 4-deck stock and SYSTEM ONE is 2-deck; shadow browse/regrid awaiting AZ04 RE")
     HF_REVERB_TAIL, AZ04_EXEMPT("Batch 2: Reverb tail hook awaiting AZ04 RE")
@@ -3702,9 +3746,8 @@ __attribute__((constructor)) static void edit_engine(void) {
 #if !defined(__aarch64__)
         AZ04_EXEMPT("Batch 3 / hardware N/A: player PX selector; AZ04 consoles have no native PX selector")
         fx_selector_supported = install_px_scope(base, page, build->name);
-        AZ04_EXEMPT("Batch 2: Color FX channel knob hooks awaiting AZ04 RE")
-        cfx_installed = install_cfx_scope(base, page, build->name);
 #endif
+        cfx_installed = install_cfx_scope(base, page, build->name);
         __atomic_store_n(&echo_player_bypass, player_board(), __ATOMIC_RELAXED);
     }
     start_feature_workers(dsp_ready);

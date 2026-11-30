@@ -83,13 +83,13 @@ class HookFeatureCoverageTest(unittest.TestCase):
         self.assertEqual(coverage.check(exempt_call), [])
 
         # Removing an existing A32-only installer exemption fails.
-        removed_cfx = source.replace(
-            'AZ04_EXEMPT("Batch 2: Color FX channel knob hooks awaiting AZ04 RE")\nstatic int install_cfx_scope',
-            'static int install_cfx_scope',
+        removed_px = source.replace(
+            'AZ04_EXEMPT("Batch 3 / hardware N/A: player PX selector; AZ04 consoles have no native PX selector")\nstatic int install_px_scope',
+            'static int install_px_scope',
             1,
         )
-        self.assertNotEqual(removed_cfx, source, 'anchor missing for removed_cfx')
-        self.assertTrue(any('install_cfx_scope' in e for e in coverage.check(removed_cfx)))
+        self.assertNotEqual(removed_px, source, 'anchor missing for removed_px')
+        self.assertTrue(any('install_px_scope' in e for e in coverage.check(removed_px)))
 
         # A feature added to armhf tables with no AZ04 site and no AZ04 exemption fails.
         unexempt_feat = source.replace(

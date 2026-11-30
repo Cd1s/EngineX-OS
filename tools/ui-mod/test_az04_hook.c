@@ -822,6 +822,120 @@ static void test_drive_protect_az04(const char *filename) {
     puts("AZ04 Drive Removal Protection: eject callback + relocated GOT trampoline, cache factory note thunk, changed prologue at either & switch-off refused: PASS");
 }
 
+// #359: 4-channel Color FX on AZ04 (SweepFxControl::setValue 0xe5f04c, vtable slot 4 0x2cba338,
+// ChannelSweepFx::process 0xf868c0; node/spare at SweepFxControl +0x60/+0x68).
+static void test_cfx(const char *filename) {
+    size_t len, page = (size_t)sysconf(_SC_PAGESIZE);
+    uchar *elf = map_image(filename, &len);
+    select_build(&engine_builds[0]);
+
+    // 1. Verify real AZ04 Engine binary layout, RTTI, relocations, struct offsets, and devirt guards.
+    assert(relative_at(elf, 0x2cba338) == 0xe5f04c);
+    uint64_t ctrl_ti = relative_at(elf, 0x2cba310);
+    uint64_t ctrl_name = ctrl_ti ? relative_at(elf, ctrl_ti + 8) : 0;
+    assert(ctrl_name && !strcmp((const char *)elf + ctrl_name, "14SweepFxControl"));
+    assert(relative_at(elf, 0x2ccc830) == 0xf868c0);
+    uint64_t node_ti = relative_at(elf, 0x2ccc808);
+    uint64_t node_name = node_ti ? relative_at(elf, node_ti + 8) : 0;
+    assert(node_name && !strcmp((const char *)elf + node_name, "14ChannelSweepFx"));
+    // SweepFxControl::updateNodes loads primary (+0x60) and spare (+0x68) ChannelSweepFx*.
+    const uint32_t *upd_node = (const void *)(elf + 0xe672d8);
+    const uint32_t *upd_spare = (const void *)(elf + 0xe6731c);
+    assert(*upd_node == 0xf9403276u && *upd_spare == 0xf9403673u);
+    // Value observer (0xe5f3a8) and setType (0xe7c3b8) guard vtable slot 4 ([x1, #32]) against setValue.
+    const uint32_t *obs_guard = (const void *)(elf + 0xe5f3a8);
+    const uint32_t *typ_guard = (const void *)(elf + 0xe7c3b8);
+    assert(obs_guard[0] == 0xf9401021u && obs_guard[1] == 0xeb00003fu);
+    assert(typ_guard[0] == 0xf9401021u && typ_guard[1] == 0xeb00003fu);
+
+    uchar orig_val[16], orig_proc[16];
+    memcpy(orig_val, elf + 0xe5f04c, 16);
+    memcpy(orig_proc, elf + 0xf868c0, 16);
+    munmap(elf, len);
+
+    // 2. Exercise install_cfx_scope on a runtime-laid-out sparse image (PT_LOAD VMA == offset from base).
+    char code_path[] = "/tmp/product-code-cfx-XXXXXX", ready_path[] = "/tmp/cfx-ready-XXXXXX";
+    int cfd = mkstemp(code_path), rfd = mkstemp(ready_path);
+    assert(cfd >= 0 && rfd >= 0);
+    close(cfd); close(rfd);
+    unlink(ready_path);
+    const char *saved_code = product_code_path, *saved_ready = cfx_ready_path;
+    product_code_path = code_path;
+    cfx_ready_path = ready_path;
+
+    const size_t img_len = 0x2d00000;
+    uchar *img = mmap(NULL, img_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    assert(img != MAP_FAILED);
+    uintptr_t base = (uintptr_t)img;
+    memcpy(img + 0xe5f04c, orig_val, 16);
+    memcpy(img + 0xf868c0, orig_proc, 16);
+    uintptr_t slot_val = base + 0xe5f04c;
+    memcpy(img + 0x2cba338, &slot_val, sizeof slot_val);
+
+    // Player board must be skipped, leaving image untouched and no ready marker.
+    FILE *f = fopen(code_path, "w");
+    assert(f && fputs("JP07\n", f) >= 0 && !fclose(f));
+    assert(!install_cfx_scope(base, page, build->name));
+    assert(!fopen(ready_path, "r"));
+
+    // All-in-one AZ04 boards (JP24 PRIME 4 G2, RMZ2 SYSTEM ONE): prologue or slot mismatch fails closed.
+    f = fopen(code_path, "w");
+    assert(f && fputs("JP24\n", f) >= 0 && !fclose(f));
+    const uintptr_t sites[2] = {0xe5f04c, 0xf868c0};
+    for (int s = 0; s < 2; s++) {
+        img[sites[s]] ^= 1;
+        assert(!install_cfx_scope(base, page, build->name));
+        img[sites[s]] ^= 1;
+        assert(!fopen(ready_path, "r"));
+    }
+    uintptr_t wrong_slot = base + 0xe5f050;
+    memcpy(img + 0x2cba338, &wrong_slot, sizeof wrong_slot);
+    assert(!install_cfx_scope(base, page, build->name));
+    assert(!memcmp(img + 0xe5f04c, orig_val, 16) && !memcmp(img + 0xf868c0, orig_proc, 16));
+    assert(!fopen(ready_path, "r"));
+    memcpy(img + 0x2cba338, &slot_val, sizeof slot_val);
+
+    // Valid prologues + valid slot 4 install trampolines, redirects, vtable slot 4, and ready marker.
+    static const char *const boards[2] = {"JP24\n", "RMZ2\n"};
+    for (int b = 0; b < 2; b++) {
+        uchar *run = mmap(NULL, img_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        assert(run != MAP_FAILED);
+        uintptr_t rbase = (uintptr_t)run;
+        memcpy(run + 0xe5f04c, orig_val, 16);
+        memcpy(run + 0xf868c0, orig_proc, 16);
+        uintptr_t rslot = rbase + 0xe5f04c;
+        memcpy(run + 0x2cba338, &rslot, sizeof rslot);
+        f = fopen(code_path, "w");
+        assert(f && fputs(boards[b], f) >= 0 && !fclose(f));
+        unlink(ready_path);
+        cfx_value_original = cfx_process_original = NULL;
+        assert(install_cfx_scope(rbase, page, build->name));
+        const uint32_t *vat = (const uint32_t *)(run + 0xe5f04c);
+        const uint32_t *pat = (const uint32_t *)(run + 0xf868c0);
+        assert(vat[0] == 0x58000050 && vat[1] == 0xd61f0200 && quad(&vat[2]) == (uint64_t)(uintptr_t)hook_cfx_value);
+        assert(pat[0] == 0x58000050 && pat[1] == 0xd61f0200 && quad(&pat[2]) == (uint64_t)(uintptr_t)hook_cfx_process);
+        uintptr_t patched_slot = 0;
+        memcpy(&patched_slot, run + 0x2cba338, sizeof patched_slot);
+        assert(patched_slot == (uintptr_t)hook_cfx_value);
+        const uint32_t *vtr = (const uint32_t *)cfx_value_original;
+        const uint32_t *ptr = (const uint32_t *)cfx_process_original;
+        assert(!memcmp(vtr, orig_val, 16) && vtr[4] == 0x58000050 && vtr[5] == 0xd61f0200 && quad(&vtr[6]) == rbase + 0xe5f04c + 16);
+        assert(!memcmp(ptr, orig_proc, 16) && ptr[4] == 0x58000050 && ptr[5] == 0xd61f0200 && quad(&ptr[6]) == rbase + 0xf868c0 + 16);
+        char buf[32] = "";
+        f = fopen(ready_path, "r");
+        assert(f && fgets(buf, sizeof buf, f) && !fclose(f));
+        assert(!strcmp(buf, "armhf-cfx-v1\n"));
+        munmap(run, img_len);
+    }
+
+    munmap(img, img_len);
+    product_code_path = saved_code;
+    cfx_ready_path = saved_ready;
+    unlink(code_path);
+    unlink(ready_path);
+    puts("#359 AZ04 Color FX hook: RTTI/offsets/devirt/slot4, trampolines, redirects, mismatch guards, ready marker: PASS");
+}
+
 int main(int argc, char **argv) {
     assert(sizeof engine_builds / sizeof *engine_builds == 1);
     test_thread_policy();
@@ -831,7 +945,7 @@ int main(int argc, char **argv) {
     test_led_replay_on_engine_thread();
     test_stems_processor_fallback();
     test_dsp_event_guards();
-    for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); }
+    for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); test_cfx(argv[i]); }
     const char *oa = getenv("AZ04_OFFLINE_ANALYZER");
     if (oa) test_offline_analyzer(oa);
     return 0;
