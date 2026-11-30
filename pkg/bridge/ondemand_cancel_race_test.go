@@ -400,3 +400,143 @@ func TestOnDemandBuildAfterCancelledSnapshotLookupSucceeds(t *testing.T) {
 		t.Fatalf("load right after a cancelled poll: res=%v err=%v", r.res, r.err)
 	}
 }
+
+// Build keeps a second flight, per track. Its last waiter used to leave the cancelled build registered in
+// b.inflight until the build goroutine ended, so a load of the same track right after a cancelled poll joined it
+// and received context.Canceled. The ANLZ hook stands in for a build that is slow to unwind.
+func TestOnDemandBuildPerTrackFlightLastWaiterCancel(t *testing.T) {
+	ctx := context.Background()
+	stick := t.TempDir()
+	testfixture.LargeExport(t, stick, 1)
+	if _, err := ConvertAtMount(ctx, stick, MountOptions{OnDemand: true}); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := rbstate.Load(filepath.Join(stick, "Engine Library", "Database2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tr *rbstate.Track
+	for _, c := range snap.Tracks {
+		if c.EngineID == 1 {
+			tr = c
+		}
+	}
+	if tr == nil {
+		t.Fatal("missing track 1")
+	}
+	req := OnDemandRequest{Mount: stick, UUID: snap.LibraryUUID, EnginePath: "../" + tr.Rel, EngineID: tr.EngineID}
+
+	// The first ANLZ stage blocks until its build is cancelled and then needs `release` to unwind; later ones pass.
+	// Each subtest installs its own hook with its own channels, so a build left over from the previous one cannot
+	// touch them.
+	var anlzCalls atomic.Int32
+	oldHook := onDemandBuildHook
+	t.Cleanup(func() { onDemandBuildHook = oldHook })
+	installHook := func() (entered chan struct{}, release chan struct{}) {
+		anlzCalls.Store(0)
+		entered, release = make(chan struct{}, 4), make(chan struct{})
+		onDemandBuildHook = func(hctx context.Context, stage, _ string) error {
+			if stage != "anlz" || anlzCalls.Add(1) != 1 {
+				return nil
+			}
+			entered <- struct{}{}
+			<-hctx.Done()
+			<-release
+			return hctx.Err()
+		}
+		return entered, release
+	}
+
+	inflight := func(b *OnDemandBuilder) (calls, waiters int) {
+		b.flightMu.Lock()
+		defer b.flightMu.Unlock()
+		for _, c := range b.inflight {
+			calls++
+			waiters += c.waiters
+		}
+		return calls, waiters
+	}
+	loadMustSucceed := func(t *testing.T, b *OnDemandBuilder, release chan struct{}) {
+		t.Helper()
+		type result struct {
+			res *OnDemandResult
+			err error
+		}
+		load := make(chan result, 1)
+		go func() {
+			r, err := b.Build(ctx, req)
+			load <- result{r, err}
+		}()
+		var r result
+		select {
+		case r = <-load:
+		case <-time.After(5 * time.Second):
+			close(release) // let the old build unwind so a regression fails with its error instead of hanging
+			r = <-load
+			t.Fatalf("load of the same track joined the cancelled build: err=%v", r.err)
+		}
+		close(release)
+		if r.err != nil || r.res == nil || len(r.res.RBXA1) == 0 {
+			t.Fatalf("load right after a cancelled poll: res=%v err=%v", r.res, r.err)
+		}
+	}
+
+	t.Run("starter", func(t *testing.T) {
+		entered, release := installHook()
+		b := NewOnDemandBuilder()
+		pollCtx, pollCancel := context.WithCancel(ctx)
+		pollDone := make(chan error, 1)
+		go func() {
+			_, err := b.Build(pollCtx, req)
+			pollDone <- err
+		}()
+		recv(t, entered, "build to reach the ANLZ stage")
+		pollCancel()
+		if err := recv(t, pollDone, "poll to return"); !errors.Is(err, context.Canceled) {
+			t.Fatalf("poll err=%v, want context.Canceled", err)
+		}
+		if calls, _ := inflight(b); calls != 0 {
+			t.Errorf("inflight builds after the last waiter left = %d, want 0 (cancelled build still registered)", calls)
+		}
+		loadMustSucceed(t, b, release)
+		if n := anlzCalls.Load(); n != 2 {
+			t.Fatalf("builds that reached the ANLZ stage = %d, want 2 (the cancelled one and the load)", n)
+		}
+	})
+
+	t.Run("joiner", func(t *testing.T) {
+		entered, release := installHook()
+		b := NewOnDemandBuilder()
+		ctxA, cancelA := context.WithCancel(ctx)
+		ctxB, cancelB := context.WithCancel(ctx)
+		errs := make(chan error, 2)
+		go func() {
+			_, err := b.Build(ctxA, req)
+			errs <- err
+		}()
+		recv(t, entered, "build to reach the ANLZ stage")
+		go func() {
+			_, err := b.Build(ctxB, req)
+			errs <- err
+		}()
+		waitFor(t, "second caller to join the build", func() bool { _, w := inflight(b); return w == 2 })
+		cancelA()
+		if err := recv(t, errs, "first caller to return"); !errors.Is(err, context.Canceled) {
+			t.Fatalf("first caller err=%v, want context.Canceled", err)
+		}
+		if calls, waiters := inflight(b); calls != 1 || waiters != 1 {
+			t.Fatalf("after one of two waiters left: inflight=%d waiters=%d, want 1 and 1", calls, waiters)
+		}
+		cancelB()
+		if err := recv(t, errs, "joined caller to return"); !errors.Is(err, context.Canceled) {
+			t.Fatalf("joined caller err=%v, want context.Canceled", err)
+		}
+		if calls, _ := inflight(b); calls != 0 {
+			t.Errorf("inflight builds after the last joined waiter left = %d, want 0 (cancelled build still registered)", calls)
+		}
+		loadMustSucceed(t, b, release)
+		if n := anlzCalls.Load(); n != 2 {
+			t.Fatalf("builds that reached the ANLZ stage = %d, want 2 (one shared by both callers, one for the load)", n)
+		}
+	})
+}
