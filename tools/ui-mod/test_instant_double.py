@@ -76,6 +76,15 @@ STOCK = {
     }
 }
 """,
+    PICKER + "JsonRetriever.qml": """    Timer {
+        interval: 250
+        triggeredOnStart: true
+        running: !pRemoteProperty
+        repeat: true
+        onTriggered: if (typeof getNecessaryProperty === "function") getNecessaryProperty()
+    }
+}
+""",
     PICKER + "RemoteDeckPickerDeck.qml": """    function triggerSelection() {
         var jsonMessage =
             '{ "uuid": "' + entry.itemData.remoteUuid + '", "deckIndex": ' + entry.itemData.deckIndex + " }"
@@ -215,6 +224,7 @@ class InstantDoubleTest(unittest.TestCase):
                 const scSelection = selection, scIdDecks = n => decks, scIdLog = (step, o) => logs.push(Object.assign({{step: step}}, o))
                 let scIdResultDeck = 0
                 const scIdResult = {{restart() {{ writes.push(["result in 1 s", scIdResultDeck]) }}}}
+                const scIdAgain = {{deck: 0, restart() {{ writes.push(["again"]) }}, stop() {{}}}}  // no Link deck is unfilled here
                 {fn}
                 scInstantDouble(2)
                 return {{writes: writes, to: logs[0].to, how: logs[0].how, candidates: logs[0].candidates, real: logs[0].real}}
@@ -270,20 +280,22 @@ class InstantDoubleTest(unittest.TestCase):
             const root = {{scShadowDebug: false, scShadowDbg: o => posted.push(o)}}
             {fn}
             const deck = {{player: "1", layer: "A", local: false, copy: false, counted: true, shown: true, playing: true, title: "Leave The Body"}}
-            const long = Object.assign({{}}, deck, {{local: true, copy: true, shown: false, playing: false, title: "x".repeat(200)}})
+            const long = Object.assign({{}}, deck, {{local: true, copy: true, shown: false, playing: false, unfilled: true, title: "x".repeat(200)}})
             scIdLog("press", {{deck: 2, how: "sync-hold"}}, [deck])
             root.scShadowDebug = true
-            scIdLog("press", {{deck: 2, how: "sync-hold", file: "A B.mp3", sync: ""}}, [deck, long])
+            const left = Object.assign({{}}, deck, {{counted: false, why: "an,dev", shown: false, unfilled: true}})
+            scIdLog("press", {{deck: 2, how: "sync-hold", file: "A B.mp3", sync: ""}}, [deck, long, left])
             console.log(JSON.stringify([lines, posted]))
         """)
         lines, posted = out
         self.assertEqual(lines, [
             'EngineX instant-double press deck=2 how=sync-hold file="A B.mp3" sync=""',
             'EngineX instant-double press-deck link 1A real counted shown playing "Leave The Body"',
-            'EngineX instant-double press-deck here 1A copy counted hidden paused "' + "x" * 28 + '"'])
+            'EngineX instant-double press-deck here 1A copy counted hidden paused unfilled "' + "x" * 28 + '"',
+            'EngineX instant-double press-deck link 1A real not-counted(an,dev) hidden playing unfilled "Leave The Body"'])
         self.assertTrue(all(len(l) <= 110 for l in lines))  # Engine breaks longer messages across lines
         self.assertEqual(len(posted), 1)
-        self.assertEqual((posted[0]["act"], posted[0]["step"], len(posted[0]["decks"]), posted[0]["deck"]), ("instant-double", "press", 2, 2))
+        self.assertEqual((posted[0]["act"], posted[0]["step"], len(posted[0]["decks"]), posted[0]["deck"]), ("instant-double", "press", 3, 2))
 
     def test_no_copy_is_a_row_in_the_instant_double_list(self):
         # A copy is no row whatever its file: this unit's by its slot; the other unit's when that unit blocked
@@ -383,6 +395,101 @@ class InstantDoubleTest(unittest.TestCase):
             console.log(JSON.stringify(r))
         """)
         self.assertEqual(out, [True, True, True, False, True, True, False, False])
+
+    def test_a_path_that_never_fills_is_registered_again(self):
+        # Stock registers each path of the other unit's state once; one registered while that unit was still
+        # starting never fills, and its decks then counted for neither the list nor Engine, which reads the same
+        # state (id-1130 round 3, decks and twin). The retriever registers it again until it fills: Unregister,
+        # then Register, each cleared first (Planck takes a repeated value as no change), with a backoff.
+        jr = patched(PICKER + "JsonRetriever.qml")
+        fn = re.search(r"\n    function scRefill\(\) \{\n.*?\n    \}\n", jr, re.S)
+        self.assertIsNotNone(fn, "JsonRetriever.scRefill")
+        timer = re.search(r"    Timer \{\n        interval: (.*?)\n        running: (.*?)\n        repeat: true\n"
+                          r"        onTriggered: scRefill\(\)\n        onRunningChanged: if \(!running\) scRefills = 0\n    \}\n", jr)
+        self.assertIsNotNone(timer, "the refill Timer")
+        out = node(f"""
+            String.prototype.arg = function (v) {{ return this.replace("%1", v) }}
+            const writes = []
+            const prop = name => ({{translator: new Proxy({{}}, {{set(t, k, v) {{ writes.push([name, v]); return true }}}})}})
+            const Planck = {{getProperty: p => p === "/RemoteState/{{u}}/Unregister" ? prop("unregister") : null}}
+            const remoteUuid = "{{u}}", path = "/Engine/Deck1/Track/SongAnalyzed", pRemoteStateAdapterRegister = prop("register")
+            let pRemoteProperty = {{}}, value = "", scRefills = 0
+            {fn.group(0)}
+            const running = () => {timer.group(2)}, interval = () => {timer.group(1)}
+            const r = [running(), interval()]
+            scRefill()
+            r.push(writes.splice(0), scRefills, interval())
+            for (let i = 0; i < 6; i++) scRefill()
+            writes.splice(0)
+            r.push(interval())
+            value = '{{"state":true,"type":1}}'
+            r.push(running())
+            scRefill()
+            r.push(writes.length)
+            pRemoteProperty = null
+            value = ""
+            r.push(running())
+            console.log(JSON.stringify(r))
+        """)
+        path = "/Engine/Deck1/Track/SongAnalyzed"
+        self.assertEqual(out, [True, 1000, [["unregister", ""], ["unregister", path], ["register", ""], ["register", path]], 1, 2000,
+                               30000, False, 0, False])
+
+    def test_a_link_deck_whose_state_never_arrived_is_asked_for_again(self):
+        # On the decks the other unit's real deck 1 was "link 1A real not-counted": its SongAnalyzed and
+        # TrackNetworkPath never arrived, so the copy looked like the only candidate and the list opened empty.
+        # Such a deck is flagged, its state asked for again, and the press decided once more 600 ms later.
+        rd = patched(PICKER + "RemoteData.qml")
+        unfilled = re.search(r"readonly property bool scUnfilled: (.*?)\n    function scRefill", rd, re.S)
+        self.assertIsNotNone(unfilled, "RemoteData.scUnfilled")
+        decks_fn, press_fn = picker_function("scIdDecks"), picker_function("scInstantDouble")
+        out = node(f"""
+            const R = (o) => Object.assign({{pRemoteProperty: {{}}, value: '{{"state":true}}'}}, o)
+            const flag = (an, net, name, blk) => {{ const isAnalyzedRetriever = an, trackNetworkPathRetriever = net,
+                trackNameRetriever = name, scBlockedRetriever = blk; return {unfilled.group(1)} }}
+            const fills = [flag(R(), R(), R(), R()), flag(R({{value: ""}}), R(), R(), R()), flag(R({{pRemoteProperty: null, value: ""}}), R(), R(), R()),
+                           flag(R(), R(), R(), R({{value: ""}}))]
+            const refills = []
+            const L = (deck, o) => Object.assign({{targetDeck: 0, playerNumber: "2", deckIndex: deck, songTitle: "t", isAnalyzed: true,
+                isOnOwnDrive: true, trackDevice: "own", sourceDevice: "usb", isStreamingValid: false, isPlaying: false, scCopy: true, isValid: false}}, o)
+            const Rd = (deck, o) => Object.assign({{playerNumber: "1", deckIndex: deck, songTitle: "t", isAnalyzed: false, trackDevice: "",
+                localSourceDevice: "net://a/SD (SD)", trackName: "/media/x/t.m4a", isPlaying: true, scUnfilled: true, isValid: false,
+                scRefill() {{ refills.push(deck) }}}}, o)
+            const player = (n, ds) => ({{deckCount: n, getDeck: i => ds[i] ? {{itemData: ds[i]}} : null}})
+            let scSelection = {{getPlayers: () => [player(4, [L(1, {{}}), null, null, null]),
+                player(4, [Rd(1, {{}}), Rd(2, {{songTitle: "", scUnfilled: true}}), Rd(3, {{songTitle: "", scUnfilled: false}}), null])]}}
+            {decks_fn}
+            const listed = scIdDecks(2).map(x => [x.player + x.layer, x.unfilled, x.why])
+            scSelection = {{getPlayers: () => [player(4, [L(1, {{}}), null, null, null]), player(4, [Rd(1, {{}}), null, null, null])]}}
+            const writes = [], logs = []
+            const rec = p => ({{translator: new Proxy({{}}, {{set(t, k, v) {{ writes.push([p, k, v]); return true }}}})}})
+            const Planck = {{getProperty: p => p.endsWith("How") ? {{translator: {{value: 0.25}}}} : rec(p)}}
+            const pScIdHow = Planck.getProperty("/GUI/Scripted/EngineXInstantDoubleHow"), pShow = rec("show")
+            const scIdLog = (step, o, decks) => logs.push([o.to, o.real, (decks || []).map(d => !!d.unfilled)])
+            const RemoteDeckPickerContext = {{InstantDouble: 1}}
+            let scIdResultDeck = 0, again = []
+            const scIdResult = {{restart() {{ writes.push(["result"]) }}}}
+            const scIdAgain = {{deck: 0, restart() {{ again.push(this.deck) }}, stop() {{ again.push("stop" + this.deck) }}}}
+            {press_fn}
+            scInstantDouble(2)
+            const first = [writes.splice(0), logs.splice(0), refills.splice(0), again.splice(0)]
+            scInstantDouble(2, true)
+            const second = [writes.splice(0).map(w => w[0]), logs.splice(0), again.splice(0)]
+            scSelection = {{getPlayers: () => [player(4, [L(1, {{}}), L(3, {{scCopy: false, isValid: true}}), null, null]), player(4, [Rd(1, {{}}), null, null, null])]}}
+            scInstantDouble(2)
+            const withReal = [logs.splice(0).map(l => l[0]), refills.splice(0), again.splice(0)]
+            console.log(JSON.stringify([fills, listed, first, second, withReal]))
+        """)
+        fills, listed, first, second, with_real = out
+        self.assertEqual(fills, [False, True, False, True])  # not registered yet is not "never arrived"
+        self.assertEqual(listed, [["2A", False, ""], ["1A", True, "an,dev"], ["1B", True, "an,dev"]])  # untitled but unfilled: asked too
+        writes, logs, refills, again = first
+        self.assertEqual((writes, refills, again), ([], [1], [2]))  # no press, no list: asked again, decided in 600 ms
+        self.assertEqual(logs, [["refill", 0, [True]]])
+        self.assertEqual(second[1], [["list-without-copies", 0, [False]]])  # still nothing real: stock's empty list
+        self.assertEqual(second[2], [])
+        self.assertIn("/Client/Librarian/DevicesController/RemoteDeckPickerTargetDeck", second[0])
+        self.assertEqual(with_real, [["engine"], [], ["stop2"]])  # a real deck counts: no wait, no second decision
 
     def test_every_pick_is_logged_before_engine_gets_it(self):
         deck = patched(PICKER + "RemoteDeckPickerDeck.qml")

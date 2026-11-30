@@ -9,6 +9,8 @@ the exit code is 1 when any case failed. Run on a fresh work directory (it sets 
 On 5bb6d3de cases 1 to 5 fail: B doubles its own copy of A's deck 1 at once, paused (symptom 1); the lists offer the
 copies, preselected on B (symptom 3); a SYNC hold on A's playing deck 1 doubles it from its own copy on B and stops it;
 with A's Layer B (deck 3) unseen by the list, its single row is B's copy and is taken, paused (symptom 4a).
+On 39480146 case 8 fails (round 3, the decks): with B's view of A deck 1 left empty, B counts only its own copy and
+opens an empty list; nothing asks for that state again.
 """
 
 import argparse
@@ -32,6 +34,35 @@ TRACKS = {"A": {"papa.wav": "track-b.wav", "quebec.wav": "track-a.wav"},
 OWN = {"A": (1, 3), "B": (2, 4)}
 DP = "/Client/Librarian/DevicesController/"
 FAILS = []
+
+
+LINK_DECK1 = ["/Engine/Deck1/Track/SongAnalyzed", "/Engine/Deck1/Track/TrackNetworkPath"]
+LINK_WALK = """const rs = [], seen = [], walk = (it, depth) => {
+    if (!it || depth > 60) return
+    if (it.itemData && it.globalIndex !== undefined && it.itemData.targetDeck === undefined && seen.indexOf(it.itemData) < 0) {
+      seen.push(it.itemData)
+      for (const r of it.itemData.children || []) if (r.pRemoteStateAdapterRegister !== undefined && %s.indexOf(String(r.path)) >= 0) rs.push(r)
+    }
+    for (const c of it.children || []) walk(c, depth + 1)
+    if (it.contentItem && (it.children || []).indexOf(it.contentItem) < 0) walk(it.contentItem, depth + 1)
+  }
+  walk(root.parent || root, 0)"""
+
+
+def link_state(s, paths, how):
+    """s's view of the other unit's state for paths, as the list's retrievers hold it ({path: value}). "break"
+    unregisters them first: the node stays registered and empty, as one registered while that unit was still
+    starting is on the decks (id-1130 round 3); "repair" registers them again (Unregister, then Register)."""
+    return twin.evj(s, "(() => { " + LINK_WALK % json.dumps(paths) + """
+      const v = {}
+      for (const r of rs) {
+        const u = Planck.getProperty("/RemoteState/" + r.remoteUuid + "/Unregister").translator, g = r.pRemoteStateAdapterRegister.translator
+        if (%s) { u.string = ""; u.string = r.path }
+        if (%s) { g.string = ""; g.string = r.path }
+        v[String(r.path).split("/").pop()] = String(r.value).slice(0, 60)
+      }
+      return JSON.stringify(v) })()""" % ("true" if how in ("break", "repair") else "false", "true" if how == "repair" else "false"),
+                    name="link-state")
 
 
 def check(cond, what, detail=None):
@@ -346,8 +377,53 @@ def case7():
     check(moving("A", 3), "7: A deck 3 plays on", deck("A", 3))
 
 
+def case8():
+    # Round 3 (decks): A deck 1 plays papa from A's own stick, B browses A's stick, SYNC hold on B's empty deck 2.
+    # B's view of A deck 1 never filled (registered while A was starting), so it counted for neither B's list nor
+    # Engine; B's copy was the only candidate and the list opened empty. B asks for that state again and doubles
+    # A deck 1 at once, playing, at its position. (Engine's own press on an unregistered node ends Engine: the case
+    # never presses it so, and puts the state back at the end.)
+    cid.unload("B", [2, 4])
+    cid.unload("A", [3])
+    if not deck("A", 1)["net"].endswith("/papa.wav"):
+        select("A", VOLS["A"], "papa")
+        load("A", "papa.wav", 1)
+    play("A", 1)
+    holds("B", 1, "papa.wav")
+    select("B", VOLS["A"], "papa")
+    time.sleep(1.5)
+    try:
+        # The press follows at once (an eval takes 0.1-0.3 s): the list's own retry comes 1 s after the state emptied.
+        v = link_state("B", LINK_DECK1, "break")
+        at = cid.mark("B")
+        cid.press("B", 2)
+        check(v == {"SongAnalyzed": "", "TrackNetworkPath": ""}, "8: B's view of A deck 1 is empty, as on the decks", v)
+        time.sleep(2.2)
+        p = picker("B")
+        time.sleep(1.2)
+        lines = cid.logs("B", at)
+        d2, a1 = deck("B", 2), deck("A", 1)
+        print("case 8:", json.dumps({"B2": d2, "A1": a1, "list": p, "log": lines})[:1500], flush=True)
+        check(d2["loaded"] and d2["play"] and d2["net"] == a1["net"] and abs(d2["pos"] - a1["pos"]) < 1.0 and not p["show"],
+              "8: B deck 2 doubles A deck 1 at once, playing, at its position", [d2, a1, p])
+        presses = [l.get("to") for l in lines if l["step"] == "press"]
+        check(presses == ["refill", "engine"] and any(l["step"] == "press-deck" and l["unfilled"] for l in lines),
+              "8: B asked for A deck 1's state again, then gave the press to Engine", lines)
+        check(moving("A", 1), "8: A deck 1 plays on", deck("A", 1))
+        # Without a press: the list's retriever asks for an empty state again by itself (first after 1 s).
+        close("B")
+        link_state("B", LINK_DECK1, "break")
+        time.sleep(3.5)
+        v = link_state("B", LINK_DECK1, "read")
+        check(all(v.get(k, "").startswith("{") for k in ("SongAnalyzed", "TrackNetworkPath")), "8: an empty Link state is asked for again by itself", v)
+    finally:
+        link_state("B", LINK_DECK1, "repair")
+        time.sleep(1.0)
+
+
 def cases():
-    for name, fn in (("0", case0), ("1", case1), ("2", case2), ("3", case3), ("4", case4), ("5", case5), ("6", case6), ("7", case7)):
+    for name, fn in (("0", case0), ("1", case1), ("2", case2), ("3", case3), ("4", case4), ("5", case5), ("6", case6), ("7", case7),
+                     ("8", case8)):
         try:
             fn()
         except Exception as e:  # recorded, and the next case starts from its own state
