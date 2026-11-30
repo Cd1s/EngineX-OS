@@ -4,33 +4,17 @@ import (
 	"bufio"
 	"bytes"
 	"os"
-	"os/exec"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 )
 
 // availableMemory is how much memory the computer can give a new render without swapping: Linux's MemAvailable,
 // macOS's free, inactive, speculative and purgeable pages. ok is false where it cannot tell (then nothing is refused).
-var availableMemory = func() (uint64, bool) {
-	switch runtime.GOOS {
-	case "linux":
-		f, err := os.Open("/proc/meminfo")
-		if err != nil {
-			return 0, false
-		}
-		defer f.Close()
-		return memAvailable(f)
-	case "darwin":
-		out, err := exec.Command("vm_stat").Output()
-		if err != nil {
-			return 0, false
-		}
-		return vmStatAvailable(out)
-	}
-	return 0, false
-}
+// systemMemory is per OS (memory_linux.go, memory_darwin.go, memory_other.go), so the macOS vm_stat call sits only in
+// a file built for macOS: the release gate's scan of the tools the deck's suite runs (SUITE_CMDS in release-gate.sh)
+// skips files built only for another OS. Tests stub availableMemory.
+var availableMemory = systemMemory
 
 func memAvailable(f *os.File) (uint64, bool) {
 	s := bufio.NewScanner(f)
