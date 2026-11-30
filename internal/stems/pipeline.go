@@ -45,6 +45,8 @@ type pipeline struct {
 	replies  int // renderer replies seen after started
 	final    bool
 	err      error
+	aac      *aacLink // #197: Engine's stems are held while the hook's check window is prepared (aac.go)
+	hold     bool
 }
 
 func newPipeline(out io.Writer) *pipeline {
@@ -53,8 +55,10 @@ func newPipeline(out io.Writer) *pipeline {
 	p.down.data = func(b []byte) {
 		if len(p.cur) == 0 && len(b) == p.want { // the whole reply in one piece: no copy
 			p.queue(b)
+			p.checkHold(false)
 		} else if p.cur = append(p.cur, b...); len(p.cur) == p.want {
 			p.queue(p.cur)
+			p.checkHold(false)
 		}
 	}
 	p.up.data = func(b []byte) {
@@ -204,6 +208,8 @@ func (p *pipeline) reply(n int) {
 func (p *pipeline) finishBlock() {
 	if p.nplanes == 0 {
 		p.owed++
+	} else if p.hold {
+		p.reply(0)
 	} else {
 		p.reply(p.maxBlock)
 	}
@@ -211,9 +217,33 @@ func (p *pipeline) finishBlock() {
 
 // flush sends every queued frame, in maxBlock pieces.
 func (p *pipeline) flush() {
-	for p.queued() > 0 {
+	for !p.hold && p.queued() > 0 {
 		p.reply(p.maxBlock)
 	}
+}
+
+// holdFor starts holding Engine's stems for an Engine-encoder session (#197), before any reply is read.
+func (p *pipeline) holdFor(l *aacLink) {
+	p.mu.Lock()
+	p.aac, p.hold = l, l != nil
+	p.mu.Unlock()
+}
+
+// checkHold lets Engine's stems go once the link says so; final: the renderer has sent everything.
+func (p *pipeline) checkHold(final bool) {
+	if p.hold && p.aac.hold(p.planes, p.queued(), int(math.Round(p.eng.SampleRate)), final) {
+		p.hold = false
+		if p.done {
+			p.flush()
+		}
+	}
+}
+
+// aacArrived re-checks the hold after the link forwarded a renderer packet.
+func (p *pipeline) aacArrived() {
+	p.mu.Lock()
+	p.checkHold(false)
+	p.mu.Unlock()
 }
 
 // fromEngine takes bytes Engine sends and returns what goes to the renderer:
@@ -311,6 +341,9 @@ func (p *pipeline) Write(b []byte) (int, error) {
 		}
 		return int64(p.want), nil
 	})
+	if e == nil && p.final {
+		p.checkHold(true) // everything is here: decide now, before the final reply
+	}
 	if e == nil && p.done {
 		p.flush()
 		if p.final {
