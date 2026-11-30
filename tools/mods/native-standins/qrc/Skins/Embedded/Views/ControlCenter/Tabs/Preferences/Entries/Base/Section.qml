@@ -15,7 +15,8 @@ ColumnLayout {
         Layout.preferredHeight: visible ? 40 : 0
         verticalAlignment: Text.AlignBottom
         text: section.label
-        font: Style.fontH3
+        font.family: Style.fontH3.family
+        font.pixelSize: Style.fontH3.pixelSize
         font.capitalization: Font.AllUppercase
         color: Style.font01Color
     }
