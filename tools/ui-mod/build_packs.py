@@ -391,6 +391,9 @@ HERE = Path(__file__).resolve().parent
 SETTINGS_COPY_MAIN = (HERE / "settings_copy.qml").read_text(encoding="utf-8")
 # The deck skin: Skins/EmbeddedCommon up to 5.0.4, Skins/Embedded from 5.3.0 (set in main).
 ROOT = "Skins/EmbeddedCommon/"
+# Engine's own placeholder of a list row without a cover, in the qrc (AlbumArt.qml, scRowArt).
+ART_PLACEHOLDER_53 = "AlbumArtPlaceholder.png"
+ART_PLACEHOLDER_504 = "UIKit.1/UIKit/Icons/PlaceHolder.png"
 # The Instant Double side of the stock deck picker (RemoteDeckPicker.qml), see edits().
 ID_PICKER = r'''
     // EngineX: Instant Double in the 4-deck layout (GlobalAssignmentConfig.scInstantDoubleAction).
@@ -4430,6 +4433,56 @@ SERVICES_MAIN = """
 		if (path !== "" && path !== "image://streaming/") return false
 		const loaded = root.scTr("/Engine/Deck" + deck + "/Track/SongLoaded")
 		return !!loaded && loaded.state && String(url).indexOf("http://127.0.0.1:8080/v1/enginex/art?") !== 0
+	}
+	// A list row's cover from the gateway (AlbumArt.qml). Engine makes a list's rows again at every refresh of the
+	// list (every few seconds while a Stems render reports its progress), and Qt keeps only the covers that loaded,
+	// so each row the gateway has no cover for was asked for, and its 404 logged, again at every refresh. Such a
+	// row shows the placeholder without asking again until the gateway may know more: it has learnt a cover since
+	// (its count, /v1/enginex/art/gen, looked at when rows are made again, at most every 20 s), another source is
+	// browsed, or 10 minutes have passed (a cover server that failed for a while).
+	property var scArtMisses: ({}) // scope|url -> {at, gen} of the gateway's 404
+	property int scArtMissGen: 0 // moves when scArtMisses does, so the rows' bindings look again
+	property int scArtGatewayGen: -1 // the gateway's count when last looked at; -1: not yet
+	property real scArtCheckedAt: 0
+	function scRowArt(title, artist, gen) {
+		const url = "http://127.0.0.1:8080/v1/enginex/art?song=" + encodeURIComponent(title) + "&artist=" + encodeURIComponent(artist)
+		const miss = scArtMisses[scScope + "|" + url]
+		return miss && Date.now() - miss.at < 600000 ? "qrc:/@ART_PLACEHOLDER@" : url
+	}
+	function scRowArtSeen(url, failed) { // failed: the row's Image reached Image.Error (its own file has QtQuick's Image)
+		if (!failed || String(url).indexOf("http://127.0.0.1:8080/v1/enginex/art?") !== 0) return
+		const misses = Object.keys(scArtMisses).length < 512 ? scArtMisses : ({})
+		misses[scScope + "|" + url] = {at: Date.now(), gen: scArtGatewayGen}
+		scArtMisses = misses
+		scArtMissGen = (scArtMissGen + 1) & 0xffffff
+		if (scArtGatewayGen < 0) scRowArtCheck()
+	}
+	function scRowArtCheck() {
+		const now = Date.now()
+		if (now - scArtCheckedAt < 20000 || Object.keys(scArtMisses).length === 0) return
+		scArtCheckedAt = now
+		const req = new XMLHttpRequest()
+		req.onreadystatechange = function() {
+			if (req.readyState !== 4 || req.status !== 200) return
+			let gen = -1
+			try { gen = JSON.parse(req.responseText).gen } catch (e) { return }
+			if (typeof gen !== "number") return
+			const misses = {}
+			let dropped = false
+			for (const key of Object.keys(scArtMisses)) {
+				const miss = scArtMisses[key]
+				if (miss.gen < 0) miss.gen = gen // missed just before the first look: the count then
+				if (miss.gen === gen) misses[key] = miss
+				else dropped = true
+			}
+			scArtGatewayGen = gen
+			if (dropped) {
+				scArtMisses = misses
+				scArtMissGen = (scArtMissGen + 1) & 0xffffff
+			}
+		}
+		req.open("GET", "http://127.0.0.1:8080/v1/enginex/art/gen")
+		req.send()
 	}
 	property int scMidiTargetDeck: 3
 	property int scMidiLastAckSeq: 0
@@ -9833,7 +9886,8 @@ def edits(dev: bool):
                      .replace("@TIDAL_PAIRING@", TIDAL_PAIRING_530 if v53() else "")
                      .replace("@TIDAL_LOGIN_PENDING@", "\tproperty bool scTidalLoginPending: false" if v53() else "")
                      .replace("@SERVER_INPUT@", SERVER_INPUT if v53() else "\treadonly property Component scServerInput: null"))
-    services = (services_main + FX_CONTROLLER + (SETTINGS_COPY_MAIN if v53() else "")).replace("@ICONS@", "Skins/UIKit/Icons" if v53() else "UIKit.1/UIKit/Icons") + (SMART_SYNC_MAIN if v53() else "")
+    services = (services_main + FX_CONTROLLER + (SETTINGS_COPY_MAIN if v53() else "")).replace("@ICONS@", "Skins/UIKit/Icons" if v53() else "UIKit.1/UIKit/Icons") \
+        .replace("@ART_PLACEHOLDER@", ART_PLACEHOLDER_53 if v53() else ART_PLACEHOLDER_504) + (SMART_SYNC_MAIN if v53() else "")
     out = PatchDict({
         # The file name shadows the native SoundSwitch context object.
         prefs + "Entries/SoundSwitch.qml": [(
@@ -10169,19 +10223,22 @@ def edits(dev: bool):
         # Engine asks TIDAL's image server for a row's artwork; the other services' come
         # from the gateway. The row's provider label marks a streaming row. Like the deck
         # (scDeckArtUrl), a row Engine has art for keeps it: Remote Library rows carry a
-        # provider label too (#223).
+        # provider label too (#223). A row the gateway has no cover for is asked for once, not at
+        # every refresh of its list (scRowArt, 2026-11-30).
         v + "BrowseView/Components/Components/AlbumArt.qml": [(
             'source: row.modelData.albumArt ? row.modelData.albumArt : ""',
             'source: (!row.modelData.albumArt || row.modelData.albumArt === "image://streaming/") && row.streamingProviderName && root.scScope !== "tidal" && row.modelData.song'
-            ' ? "http://127.0.0.1:8080/v1/enginex/art?song=" + encodeURIComponent(root.scPlainTitle(row.modelData.song)) + "&artist=" + encodeURIComponent(row.modelData.artist || "")'
-            ' : (row.modelData.albumArt ? row.modelData.albumArt : "")',
+            ' ? root.scRowArt(root.scPlainTitle(row.modelData.song), row.modelData.artist || "", root.scArtMissGen)'
+            ' : (row.modelData.albumArt ? row.modelData.albumArt : "")\n'
+            '    onStatusChanged: root.scRowArtSeen(source, status === Image.Error)\n'
+            '    Component.onCompleted: root.scRowArtCheck()',
         ), (
             "asynchronous: true\n",
             "asynchronous: true\n"
             "    Image {\n"
             '        objectName: "albumArt_placeholder"\n'
             "        anchors.fill: parent\n"
-            '        source: "qrc:/' + ("AlbumArtPlaceholder.png" if v53() else "UIKit.1/UIKit/Icons/PlaceHolder.png") + '"\n'
+            '        source: "qrc:/' + (ART_PLACEHOLDER_53 if v53() else ART_PLACEHOLDER_504) + '"\n'
             "        fillMode: Image.PreserveAspectCrop\n"
             "        smooth: true\n"
             '        visible: !!parent && parent.status !== Image.Ready && String(parent.source) !== ""\n'
