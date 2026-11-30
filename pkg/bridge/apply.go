@@ -561,6 +561,8 @@ func (w *window) count() {
 		p.Perf += w.pendingRepairs
 	}
 	s.Pending = p
+	s.Header.BrowseAt, s.Header.BrowseStamp = 0, ""
+	s.Header.AllSettled = rbstate.ComputeAllSettled(s)
 }
 
 // build makes a stick's first library on the deck's disk from the export alone, and puts it on
@@ -640,12 +642,18 @@ func (w *window) build() error {
 	if w.o.Progress != nil {
 		w.o.Progress(len(ids), len(ids))
 	}
-	if w.lib, err = enginedb.OpenLibraryFile(w.ctx, w.file(), filepath.Dir(filepath.Dir(w.dir))); err != nil {
-		return err
-	}
 	w.built = true
-	if w.index, err = w.lib.TrackIndex(w.ctx); err != nil {
-		return err
+	if !w.next && w.o.OnDemand {
+		_ = enginedb.WriteCleanMP3GridStamp(w.dir)
+		markStockOAClean(w.file(), w.snap.LibraryUUID)
+	}
+	if !w.o.OnDemand {
+		if w.lib, err = enginedb.OpenLibraryFile(w.ctx, w.file(), filepath.Dir(filepath.Dir(w.dir))); err != nil {
+			return err
+		}
+		if w.index, err = w.lib.TrackIndex(w.ctx); err != nil {
+			return err
+		}
 	}
 	log.Printf("rb-bridge: first import of %d tracks published from the export; grids and waveforms follow", len(ids))
 	return nil

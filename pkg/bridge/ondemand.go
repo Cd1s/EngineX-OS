@@ -84,6 +84,7 @@ type OnDemandTiming struct {
 // OnDemandResult is the in-memory RBXA1 payload and digest metadata returned to the UI hook.
 type OnDemandResult struct {
 	RBXA1         []byte         // rbstate.EncodePerf(perf)
+	RGB           []byte         // uncompressed ValidRGBOverview payload from PWV6/PWV4, when available
 	Key           string         // folded track key (rbstate.Track.Key)
 	Written       []byte         // 16-byte enginedb.WrittenDigest(beats, cues, loops)
 	WrittenNoMain []byte         // 16-byte writtenDigestIgnoringMainCueTail(beats, cues, loops)
@@ -686,10 +687,23 @@ func (b *OnDemandBuilder) loadSnapshot(ctx context.Context, key pinnedMountKey, 
 		}
 		b.snapMu.Unlock()
 
-		lr := &io.LimitedReader{R: &ctxReader{ctx: mctx, r: sf, mount: key.mount}, N: onDemandMaxSnapshotBytes + 1}
-		snap, err := rbstate.LoadReader(bufio.NewReaderSize(lr, 64<<10))
+		const fastSnapshotReadMax = 4 << 20
+		var (
+			snap *rbstate.Snapshot
+			lr   *io.LimitedReader
+		)
+		if sst.Size() > 0 && sst.Size() <= fastSnapshotReadMax {
+			raw := make([]byte, sst.Size())
+			if _, err = io.ReadFull(&ctxReader{ctx: mctx, r: sf, mount: key.mount}, raw); err != nil {
+				return nil, err
+			}
+			snap, err = rbstate.LoadBytesContext(mctx, raw)
+		} else {
+			lr = &io.LimitedReader{R: &ctxReader{ctx: mctx, r: sf, mount: key.mount}, N: onDemandMaxSnapshotBytes + 1}
+			snap, err = rbstate.LoadReaderContext(mctx, bufio.NewReaderSize(lr, 256<<10))
+		}
 		if err != nil {
-			if lr.N <= 0 {
+			if lr != nil && lr.N <= 0 {
 				return nil, fmt.Errorf("%w: snapshot exceeds %d bytes", ErrOnDemandLimit, onDemandMaxSnapshotBytes)
 			}
 			if errors.Is(err, os.ErrNotExist) || errors.Is(err, rbstate.ErrNoSnapshot) {
@@ -952,6 +966,18 @@ func hasPWV7Waveform(a *rekordbox.Analysis) bool {
 	return false
 }
 
+func hasPWV6Waveform(a *rekordbox.Analysis) bool {
+	if a == nil {
+		return false
+	}
+	for i := range a.Waveforms {
+		if a.Waveforms[i].Tag == "PWV6" && a.Waveforms[i].EntryBytes >= 3 && len(a.Waveforms[i].Data) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (b *OnDemandBuilder) buildOnce(ctx context.Context, req OnDemandRequest) (*OnDemandResult, error) {
 	tStart := time.Now()
 	var timing OnDemandTiming
@@ -1084,12 +1110,14 @@ func (b *OnDemandBuilder) buildOnce(ctx context.Context, req OnDemandRequest) (*
 		return a, nil
 	}
 
-	if a2ex, err = readOne(ex2Rel, func(tag string) bool { return tag != "PWV7" }); err != nil {
+	if a2ex, err = readOne(ex2Rel, func(tag string) bool { return tag != "PWV7" && tag != "PWV6" }); err != nil {
 		return nil, err
 	}
 	var otherSkip func(string) bool
-	if hasPWV7Waveform(a2ex) {
+	if hasPWV7Waveform(a2ex) && hasPWV6Waveform(a2ex) {
 		otherSkip = func(string) bool { return true }
+	} else if hasPWV7Waveform(a2ex) {
+		otherSkip = func(tag string) bool { return tag != "PWV4" }
 	}
 	if adat, err = readOne(datRel, otherSkip); err != nil {
 		return nil, err
@@ -1218,6 +1246,12 @@ func (b *OnDemandBuilder) buildOnce(ctx context.Context, req OnDemandRequest) (*
 	if !perf.Complete || len(perf.TrackData) == 0 || len(perf.Beats) == 0 {
 		return nil, fmt.Errorf("%w: incomplete performance data for %s", ErrOnDemandDegraded, tr.Key)
 	}
+	var rgb []byte
+	if compressedRGB, rerr := enginedb.EncodeRGBOverview(rt, merged, perf.Overview); rerr == nil {
+		if rawRGB, uerr := enginedb.QUncompress(compressedRGB, 1<<20); uerr == nil && enginedb.ValidRGBOverview(rawRGB) {
+			rgb = rawRGB
+		}
+	}
 	written := enginedb.WrittenDigest(perf.Beats, perf.QuickCues, perf.Loops)
 	writtenNoMain := writtenDigestIgnoringMainCueTail(perf.Beats, perf.QuickCues, perf.Loops)
 	rbxa1 := rbstate.EncodePerf(rbstate.Perf{
@@ -1240,6 +1274,7 @@ func (b *OnDemandBuilder) buildOnce(ctx context.Context, req OnDemandRequest) (*
 
 	return &OnDemandResult{
 		RBXA1:         rbxa1,
+		RGB:           rgb,
 		Key:           tr.Key,
 		Written:       written,
 		WrittenNoMain: writtenNoMain,

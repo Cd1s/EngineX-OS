@@ -102,6 +102,26 @@ type Header struct {
 	// SettleCursor is the highest EngineID whose historical Synced==nil baseline settle pass
 	// has been checkpointed for the current export stamp.
 	SettleCursor int64 `json:"settleCursor,omitempty"`
+	// BrowseAt and BrowseStamp pin the snapshot generation whose contents .rb-bridge-browse holds
+	// so cue write-back metadata bumps (Applied/Stamp) do not invalidate an unchanged browse index.
+	BrowseAt    int64  `json:"browseAt,omitempty"`
+	BrowseStamp string `json:"browseStamp,omitempty"`
+	// AllSettled reports that every non-native track in the snapshot already has a baseline Synced digest.
+	AllSettled bool `json:"allSettled,omitempty"`
+}
+
+// ComputeAllSettled reports whether every non-native track in s has a recorded Synced digest
+// or has already been covered by SettleCursor.
+func ComputeAllSettled(s *Snapshot) bool {
+	if s == nil {
+		return false
+	}
+	for _, t := range s.Tracks {
+		if t != nil && !t.Native && len(t.Synced) == 0 && (t.EngineID == 0 || t.EngineID > s.Header.SettleCursor) {
+			return false
+		}
+	}
+	return true
 }
 
 // PerfState says what a row's performance data is.

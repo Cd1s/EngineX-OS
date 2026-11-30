@@ -1,6 +1,7 @@
 package rekordbox
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -30,6 +31,10 @@ func normalizeParsedAudioMetadata(t *Track) {
 // ParsePDB reads DeviceSQL pages through ReaderAt, keeping memory proportional to
 // metadata rather than the on-disk database (which may contain deleted pages).
 func ParsePDB(r io.ReaderAt, size int64) (*Library, error) {
+	return parsePDBWithFilter(r, size, nil)
+}
+
+func parsePDBWithFilter(r io.ReaderAt, size int64, wantIDs map[uint32]bool) (*Library, error) {
 	const maxPDBBytes = 512 << 20
 	if size <= 0 || size > maxPDBBytes {
 		return nil, fmt.Errorf("rekordbox: invalid pdb size %d", size)
@@ -75,6 +80,10 @@ func ParsePDB(r io.ReaderAt, size int64) (*Library, error) {
 			if len(b) < 136 {
 				return fmt.Errorf("pdb: short track row")
 			}
+			trackID := le.Uint32(b[72:])
+			if trackID == 0 || (wantIDs != nil && !wantIDs[trackID]) {
+				return nil
+			}
 			readTrackString := func(i int) (string, error) {
 				off := int(le.Uint16(b[94+2*i:]))
 				return readDeviceSQLString(b, off)
@@ -95,8 +104,7 @@ func ParsePDB(r io.ReaderAt, size int64) (*Library, error) {
 			if err != nil {
 				return fmt.Errorf("pdb track string %d: %w", 20, err)
 			}
-			trackID := le.Uint32(b[72:])
-			if trackID == 0 || path == "" {
+			if path == "" {
 				return nil
 			}
 			// Row offsets do not encode sizes and the heap may have deleted holes.
@@ -206,6 +214,9 @@ func ParsePDB(r io.ReaderAt, size int64) (*Library, error) {
 			}
 			albums[id] = name
 		case 7:
+			if wantIDs != nil {
+				return nil
+			}
 			if len(b) < 21 {
 				return fmt.Errorf("pdb: short playlist")
 			}
@@ -215,12 +226,18 @@ func ParsePDB(r io.ReaderAt, size int64) (*Library, error) {
 			}
 			l.Playlists = append(l.Playlists, Playlist{ID: le.Uint32(b[12:]), ParentID: le.Uint32(b), SortOrder: le.Uint32(b[8:]), Folder: le.Uint32(b[16:]) != 0, Name: name})
 		case 8:
+			if wantIDs != nil {
+				return nil
+			}
 			if len(b) < 12 {
 				return fmt.Errorf("pdb: short playlist entry")
 			}
 			id := le.Uint32(b[8:])
 			entries[id] = append(entries[id], entry{le.Uint32(b), le.Uint32(b[4:])})
 		case 16:
+			if wantIDs != nil {
+				return nil
+			}
 			l.Columns = append(l.Columns, append([]byte(nil), b...))
 		}
 		return nil
@@ -229,6 +246,9 @@ func ParsePDB(r io.ReaderAt, size int64) (*Library, error) {
 	for ti := 0; ti < nt; ti++ {
 		t := tables[ti*16:]
 		typ, first, last := le.Uint32(t), le.Uint32(t[8:]), le.Uint32(t[12:])
+		if wantIDs != nil && ((typ == 7 || typ == 8 || typ == 16) || (typ == 0 && len(wantIDs) == 0)) {
+			continue
+		}
 		for n := first; n != 0; {
 			if seen[n] || int64(n) >= size/int64(ps) {
 				return nil, fmt.Errorf("pdb: invalid/cyclic page %d", n)
@@ -356,6 +376,19 @@ func CheckPDBExtent(path string) error {
 }
 
 func ReadPDB(path string) (*Library, error) {
+	return readPDBFiltered(path, nil)
+}
+
+// ReadPDBTracksByID parses only lookup tables and the Track rows matching wantIDs from export.pdb,
+// skipping playlist tables and unrequested Track records.
+func ReadPDBTracksByID(path string, wantIDs map[uint32]bool) (*Library, error) {
+	if wantIDs == nil {
+		wantIDs = map[uint32]bool{}
+	}
+	return readPDBFiltered(path, wantIDs)
+}
+
+func readPDBFiltered(path string, wantIDs map[uint32]bool) (*Library, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -365,7 +398,19 @@ func ReadPDB(path string) (*Library, error) {
 	if err != nil {
 		return nil, err
 	}
-	l, err := ParsePDB(f, s.Size())
+	const maxBufferedPDBBytes = 16 << 20
+	if s.Size() > 0 && s.Size() <= maxBufferedPDBBytes {
+		raw := make([]byte, s.Size())
+		if _, err := io.ReadFull(f, raw); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		l, err := parsePDBWithFilter(bytes.NewReader(raw), s.Size(), wantIDs)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		return l, nil
+	}
+	l, err := parsePDBWithFilter(f, s.Size(), wantIDs)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}

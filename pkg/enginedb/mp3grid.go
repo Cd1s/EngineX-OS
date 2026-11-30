@@ -91,6 +91,17 @@ func hasMP3GridStamp(path string) bool {
 	return s == mp3GridStampVersion || strings.HasPrefix(s, mp3GridStampVersion+" ")
 }
 
+// WriteCleanMP3GridStamp marks dbDir/m.db as free of EngineX double-shifted MP3 grids so fresh
+// rekordbox mounts skip a full Track scan during insert chores.
+func WriteCleanMP3GridStamp(dbDir string) error {
+	ok, err := pathWritable(filepath.Join(dbDir, "m.db"))
+	if err != nil || !ok {
+		return err
+	}
+	_ = os.Remove(filepath.Join(dbDir, MP3GridCursorFile))
+	return writeMP3GridStamp(filepath.Join(dbDir, MP3GridStampFile), MP3GridReport{})
+}
+
 func writeMP3GridStamp(path string, r MP3GridReport) error {
 	content := fmt.Sprintf("%s candidates=%d corrected=%d unchanged=%d skipped=%d\n",
 		mp3GridStampVersion, r.Candidates, r.Corrected, r.Unchanged, r.Skipped)

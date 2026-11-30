@@ -26,8 +26,11 @@ import (
 	"github.com/Cd1s/EngineX-OS/pkg/djay"
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
 	"github.com/Cd1s/EngineX-OS/pkg/prolink"
+	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
 	"github.com/Cd1s/EngineX-OS/pkg/resourceguard"
 )
+
+var syncDjayFunc = syncDjayLibrary
 
 var applyRBBridgeResourceGuard = func(cfg resourceguard.Config) error {
 	_, err := resourceguard.New(cfg).ApplyToProcess(0)
@@ -137,7 +140,6 @@ func rbBridgeCtx(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	if *mount != "" {
 		_ = applyRBBridgeResourceGuard(resourceguard.MountConfig())
-		_ = syncDjayLibrary(*mount)
 		rep := newDriveReporter(*mount)
 		rep.Start()
 		started := false
@@ -171,6 +173,12 @@ func rbBridgeCtx(ctx context.Context, args []string, stdout io.Writer) error {
 		}
 		if !r.Background {
 			rep.Done()
+		}
+		if r.Bypassed {
+			snapPath := filepath.Join(*mount, "Engine Library", "Database2", rbstate.SnapshotName)
+			if _, serr := os.Stat(snapPath); errors.Is(serr, os.ErrNotExist) {
+				_ = syncDjayFunc(*mount)
+			}
 		}
 		emit(r)
 	}

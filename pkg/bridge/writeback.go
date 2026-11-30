@@ -619,6 +619,15 @@ func noteWriteBackCtx(ctx context.Context, mount string, written map[string][]rb
 		}
 	}
 	applyRecordHashes(snap, hashes)
+	var nextBrowseAt int64
+	var nextBrowseStamp string
+	if snap.Header.Mode == rbstate.ModeOnDemand {
+		if snap.Header.BrowseStamp != "" {
+			nextBrowseAt, nextBrowseStamp = snap.Header.BrowseAt, snap.Header.BrowseStamp
+		} else if rbstate.BrowseIndexMatches(dbDir, snap.Header) {
+			nextBrowseAt, nextBrowseStamp = snap.Header.Applied, snap.Header.Stamp
+		}
+	}
 	if snap.Header.Sources, snap.Header.Stamp, err = exportNow(abs, snap.Header.Layout); err != nil {
 		return savedSnapshot{}, err
 	}
@@ -643,6 +652,8 @@ func noteWriteBackCtx(ctx context.Context, mount string, written map[string][]rb
 			snap.Header.SettleCursor = 0
 		}
 	}
+	snap.Header.BrowseAt, snap.Header.BrowseStamp = nextBrowseAt, nextBrowseStamp
+	snap.Header.AllSettled = rbstate.ComputeAllSettled(snap)
 	snap.Header.Applied = time.Now().Unix()
 	if err := snap.SaveCtx(ctx, dbDir); err != nil {
 		return savedSnapshot{}, err
@@ -704,12 +715,20 @@ func WriteBackCues(ctx context.Context, mountPath string, opts WriteBackOptions)
 
 // pass is one write-back pass on a stick.
 type pass struct {
-	opts  WriteBackOptions
-	mount string // absolute
-	r     *compat.Resolver
-	keys  *rekordbox.KeyCache
-	res   WriteBackResult
-	phase map[string]time.Duration
+	opts        WriteBackOptions
+	mount       string // absolute
+	r           *compat.Resolver
+	keys        *rekordbox.KeyCache
+	preparedOne *rekordbox.PreparedOneLibrary
+	res         WriteBackResult
+	phase       map[string]time.Duration
+}
+
+func (p *pass) closePrepared() {
+	if p.preparedOne != nil {
+		_ = p.preparedOne.Close()
+		p.preparedOne = nil
+	}
 }
 
 // dbCandidate is an Engine row a pass compares with the export.
@@ -756,6 +775,7 @@ type trackChange struct {
 
 // run is the pass; a non-empty skip is why the gate refused it.
 func (p *pass) run(ctx context.Context, mountPath string) (skip string, err error) {
+	defer p.closePrepared()
 	if p.mount, err = filepath.Abs(mountPath); err != nil {
 		return "", err
 	}
@@ -863,7 +883,7 @@ func (p *pass) run(ctx context.Context, mountPath string) (skip string, err erro
 	var changes []trackChange
 	var matched map[string]bool
 	if len(cs.rows) > 0 {
-		libs, err = p.readLibraries(ctx, cs.rows)
+		libs, err = p.readLibraries(ctx, cs.rows, needRepair)
 		if err != nil {
 			return "", err
 		}
@@ -1585,18 +1605,94 @@ func (p *pass) readRepairLibraries(ctx context.Context, existing map[rbstate.Lib
 	return p.readLibrariesFiltered(ctx, nil)
 }
 
-// readLibraries reads the export libraries the rows have references in.
-func (p *pass) readLibraries(ctx context.Context, rows []dbCandidate) (map[rbstate.LibraryKind]SourceLibrary, error) {
+// readLibraries reads the export libraries the rows have references in. When no backup ANLZ
+// layout repair is needed and every reference carries its source track ID, it decodes only
+// the referenced tracks and retains the prepared OneLibrary copy for write-back.
+func (p *pass) readLibraries(ctx context.Context, rows []dbCandidate, needRepair bool) (map[rbstate.LibraryKind]SourceLibrary, error) {
 	needed := map[rbstate.LibraryKind]bool{}
+	wantOneIDs := map[uint32]bool{}
+	wantPDBIDs := map[uint32]bool{}
+	canPartial := !needRepair
 	for _, row := range rows {
 		for _, ref := range row.track.Refs {
 			needed[ref.Kind] = true
+			if ref.ID == 0 || (ref.Kind != rbstate.OneLibrary && ref.Kind != rbstate.DeviceLibrary) {
+				canPartial = false
+				continue
+			}
+			if ref.Kind == rbstate.OneLibrary {
+				wantOneIDs[ref.ID] = true
+			} else {
+				wantPDBIDs[ref.ID] = true
+			}
 		}
 	}
 	if len(needed) == 0 {
 		return map[rbstate.LibraryKind]SourceLibrary{}, nil
 	}
-	return p.readLibrariesFiltered(ctx, needed)
+	if !canPartial {
+		return p.readLibrariesFiltered(ctx, needed)
+	}
+	if writeBackReadLibsHook != nil {
+		writeBackReadLibsHook()
+	}
+	out := map[rbstate.LibraryKind]SourceLibrary{}
+	files, err := FindSources(p.r, p.mount)
+	if err != nil {
+		return nil, err
+	}
+	if len(files) == 0 {
+		return out, nil
+	}
+	var failed []error
+	for _, f := range files {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		kind := rbstate.OneLibrary
+		if strings.EqualFold(filepath.Ext(f.Rel), ".pdb") {
+			kind = rbstate.DeviceLibrary
+		}
+		if !needed[kind] {
+			continue
+		}
+		full := p.r.FullPath(f.Rel)
+		var l *rekordbox.Library
+		var e error
+		if kind == rbstate.DeviceLibrary {
+			started := time.Now()
+			l, e = rekordbox.ReadPDBTracksByID(full, wantPDBIDs)
+			p.phase["decrypt"] += time.Since(started)
+		} else if e = checkExportSQLiteSidecars(full); e == nil {
+			p.closePrepared()
+			prep, decDur, perr := rekordbox.PrepareOneLibrary(ctx, full, p.keys)
+			p.phase["decrypt"] += decDur
+			if perr != nil {
+				e = perr
+			} else {
+				started := time.Now()
+				l, e = prep.ReadTracksByID(ctx, wantOneIDs)
+				p.phase["decrypt"] += time.Since(started)
+				if e != nil {
+					_ = prep.Close()
+				} else {
+					p.preparedOne = prep
+				}
+			}
+		}
+		if e != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if e != nil {
+			failed = append(failed, fmt.Errorf("%s: %w", f.Rel, e))
+			continue
+		}
+		out[kind] = SourceLibrary{Kind: kind, File: f, Lib: l}
+	}
+	if len(out) == 0 && len(failed) > 0 {
+		return nil, errors.Join(failed...)
+	}
+	return out, nil
 }
 
 // buildChanges compares each row with its references (same ID, same path, same record) and

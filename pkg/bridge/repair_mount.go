@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
+	"io"
 	"log"
 	"os"
 	"path"
@@ -443,10 +445,55 @@ func clearStaleOnDemandPending(parentCtx context.Context, dir string, snap *rbst
 		return rbstate.Pending{}, nil
 	}
 	snap.Pending.Perf = 0
+	snap.Header.AllSettled = rbstate.ComputeAllSettled(snap)
 	if err := saveDurablePending(parentCtx, dir, snap, st); err != nil {
 		return rbstate.Pending{Perf: 1}, nil
 	}
 	return snap.Pending, nil
+}
+
+func stockOACleanPath(uuid string) string {
+	h := fnv.New64a()
+	_, _ = io.WriteString(h, uuid)
+	return filepath.Join(priorityRoot(), fmt.Sprintf("rb-oa-clean-%016x", h.Sum64()))
+}
+
+func stockOACleanTag(mdbPath, uuid string) (string, bool) {
+	if uuid == "" || checkSQLiteSidecars(mdbPath) != nil {
+		return "", false
+	}
+	f, err := os.Open(mdbPath)
+	if err != nil {
+		return "", false
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || st.Size() < 100 {
+		return "", false
+	}
+	var head [100]byte
+	if _, err := io.ReadFull(f, head[:]); err != nil {
+		return "", false
+	}
+	if string(head[:16]) != "SQLite format 3\x00" {
+		return "", false
+	}
+	return fmt.Sprintf("%s\t%d:%x\n", uuid, st.Size(), head[24:100]), true
+}
+
+func markStockOAClean(mdbPath, uuid string) {
+	if tag, ok := stockOACleanTag(mdbPath, uuid); ok {
+		_ = writePrivate(stockOACleanPath(uuid), []byte(tag))
+	}
+}
+
+func isStockOAClean(mdbPath, uuid string) bool {
+	want, ok := stockOACleanTag(mdbPath, uuid)
+	if !ok {
+		return false
+	}
+	got, err := os.ReadFile(stockOACleanPath(uuid))
+	return err == nil && string(got) == want
 }
 
 func repairStockOverwrittenAtMount(parentCtx, ctx context.Context, mount, dir string, r *compat.Resolver, head rbstate.Header, st *steps, onDemand bool, startBG func()) (repaired int, pending rbstate.Pending, err error) {
@@ -457,6 +504,9 @@ func repairStockOverwrittenAtMount(parentCtx, ctx context.Context, mount, dir st
 		return 0, head.Pending, nil
 	}
 	mdb := filepath.Join(dir, "m.db")
+	if head.Pending.Perf == 0 && head.LibraryUUID != "" && isStockOAClean(mdb, head.LibraryUUID) {
+		return 0, head.Pending, nil
+	}
 	liveUUID, candidates, serr := enginedb.ScanStockOACandidatesRO(ctx, mdb)
 	if serr != nil {
 		if ctx.Err() != nil {
@@ -472,8 +522,14 @@ func repairStockOverwrittenAtMount(parentCtx, ctx context.Context, mount, dir st
 		if onDemand && head.Pending.Perf > 0 {
 			if snap, lerr := rbstate.Load(dir); lerr == nil && snap.LibraryUUID == liveUUID && snap.Rules == rbstate.Rules {
 				p, _ := clearStaleOnDemandPending(parentCtx, dir, snap, st)
+				if p.Perf == 0 {
+					markStockOAClean(mdb, liveUUID)
+				}
 				return 0, p, nil
 			}
+		}
+		if head.Pending.Perf == 0 {
+			markStockOAClean(mdb, liveUUID)
 		}
 		return 0, head.Pending, nil
 	}
@@ -486,7 +542,13 @@ func repairStockOverwrittenAtMount(parentCtx, ctx context.Context, mount, dir st
 	if len(matches) == 0 {
 		if onDemand && head.Pending.Perf > 0 {
 			p, _ := clearStaleOnDemandPending(parentCtx, dir, snap, st)
+			if p.Perf == 0 {
+				markStockOAClean(mdb, liveUUID)
+			}
 			return 0, p, nil
+		}
+		if head.Pending.Perf == 0 {
+			markStockOAClean(mdb, liveUUID)
 		}
 		return 0, head.Pending, nil
 	}
@@ -676,6 +738,8 @@ func repairStockOverwrittenAtMount(parentCtx, ctx context.Context, mount, dir st
 		snap.Pending.Perf = 0
 	}
 	snap.Applied, snap.Commit = time.Now().Unix(), b.CommitID()
+	snap.Header.BrowseAt, snap.Header.BrowseStamp = 0, ""
+	snap.Header.AllSettled = rbstate.ComputeAllSettled(snap)
 	if commitCtx.Err() != nil || (!st.kill.IsZero() && time.Until(st.kill) < saveReserve) {
 		return deferOutstanding(ctx.Err() != nil || (!st.kill.IsZero() && time.Until(st.kill) < saveReserve))
 	}
@@ -718,6 +782,8 @@ func repairStockOverwrittenAtMount(parentCtx, ctx context.Context, mount, dir st
 	}
 	if len(remaining) > 0 {
 		startBG()
+	} else if snap.Pending.Perf == 0 {
+		markStockOAClean(mdb, liveUUID)
 	}
 	st.done("repair", "%d repaired inline, %d reset to stub, %d left for background", repaired, stubReset, len(remaining))
 	return repaired + stubReset, snap.Pending, nil
@@ -741,6 +807,9 @@ func (w *window) repairStockOverwritten() error {
 	filled := loadFilledJournal(w.lib.UUID())
 	matches := filterStockRepairMatches(candidates, w.snap, filled)
 	if len(matches) == 0 {
+		if !w.next && w.snap.Pending.Perf == 0 {
+			markStockOAClean(w.file(), w.snap.LibraryUUID)
+		}
 		return nil
 	}
 	r, err := compat.NewResolver(w.mount)
@@ -875,6 +944,9 @@ func (w *window) repairStockOverwritten() error {
 		writeOverview(w.dir, w.lib.UUID(), id, body)
 	}
 	w.res.Applied += repaired + stubReset
+	if !w.next && len(remaining) == 0 && w.snap.Pending.Perf == 0 {
+		markStockOAClean(w.file(), w.snap.LibraryUUID)
+	}
 	w.st.done("repair", "%d repaired inline, %d reset to stub, %d left for background", repaired, stubReset, len(remaining))
 	return nil
 }

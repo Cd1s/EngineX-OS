@@ -293,13 +293,14 @@ type rbOnDemandCacheEntry struct {
 }
 
 type rbOnDemandFlight struct {
-	done     chan struct{}
-	cancel   context.CancelFunc
-	waiters  int
-	trackKey string
-	evicted  bool
-	res      *bridge.OnDemandResult
-	err      error
+	done         chan struct{}
+	cancel       context.CancelFunc
+	waiters      int
+	trackKey     string
+	evicted      bool
+	postVerified bool
+	res          *bridge.OnDemandResult
+	err          error
 }
 
 func onDemandCacheKey(mount, enginePath string) string {
@@ -644,14 +645,17 @@ func (s *Server) buildOnDemandEntryCheckedWithImportKey(ctx context.Context, req
 		defer cancel()
 		s.rbOnDemandBuildCount.Add(1)
 		res, berr := b.Build(buildCtx, canonical)
+		verified := false
 		if berr == nil && res != nil {
 			postID, _, _, verr := s.resolveOnDemandIdentityWithImportKey(buildCtx, b, canonical, forPeer, requireImportKey)
 			if verr != nil || postID != id {
 				res, berr = nil, bridge.ErrOnDemandUnavailable
+			} else {
+				verified = true
 			}
 		}
 		s.rbOnDemandCacheMu.Lock()
-		f.res, f.err = res, berr
+		f.res, f.err, f.postVerified = res, berr, verified
 		if berr == nil && res != nil && !f.evicted && s.rbOnDemandFlights[id] == f {
 			if s.rbOnDemandCache == nil {
 				s.rbOnDemandCache = map[onDemandVerifiedID]*rbOnDemandCacheEntry{}
@@ -687,9 +691,11 @@ func (s *Server) buildOnDemandEntryCheckedWithImportKey(ctx context.Context, req
 	if werr != nil {
 		return nil, dbAnalyzed, werr
 	}
-	postID, _, _, verr := s.resolveOnDemandIdentityWithImportKey(ctx, b, req, forPeer, requireImportKey)
-	if verr != nil || postID != id {
-		return nil, dbAnalyzed, bridge.ErrOnDemandUnavailable
+	if !f.postVerified {
+		postID, _, _, verr := s.resolveOnDemandIdentityWithImportKey(ctx, b, req, forPeer, requireImportKey)
+		if verr != nil || postID != id {
+			return nil, dbAnalyzed, bridge.ErrOnDemandUnavailable
+		}
 	}
 	s.rbOnDemandCacheMu.Lock()
 	e := s.rbOnDemandCache[id]
