@@ -32,9 +32,12 @@ type pipeline struct {
 	planes   [][]byte // queued float32 frames per return channel; the first head bytes of each are already with Engine
 	head     int      // bytes of every plane Engine already has (compact drops them)
 	rbuf     []byte   // the reply being assembled, reused
-	input    [][]byte // with packed: Engine's float32 frames per channel not yet matched
-	cur, in  []byte   // the renderer reply, Engine block being received
-	want     int      // its payload size
+	input    [][]byte // Engine's float32 frames per channel the renderer has not answered yet (melody is rebuilt
+	// from them; if the renderer stops, the deck separates them itself); the first inHead bytes of each are answered
+	inHead   int
+	returned int64  // frames the renderer returned
+	cur, in  []byte // the renderer reply, Engine block being received
+	want     int    // its payload size
 	inWant   int
 	inGot    int
 	upOut    []byte // bytes for the renderer from the current read
@@ -49,10 +52,19 @@ type pipeline struct {
 	err      error
 	aac      *aacLink // #197: Engine's stems are held while the hook's check window is prepared (aac.go)
 	hold     bool
+	local    *separator // #197 round 4: the renderer stopped mid-way; the deck separates the rest of the session
+	room     *sync.Cond // the uploader's reader waits on it while maxInFlight seconds are with the renderer
+	closed   bool       // the session is over: nobody waits for room any more
 }
+
+// maxInFlight bounds, in seconds, the audio Engine has sent that the renderer has not answered (#197 round 4). The
+// deck keeps that audio to finish the render itself if the renderer stops: 60 s of stereo float32 is 21 MB. At the
+// bound Engine waits, so the renderer is never more than this far ahead.
+var maxInFlight = 60.0
 
 func newPipeline(out io.Writer) *pipeline {
 	p := &pipeline{out: out, eng: &Session{}, packed: true, endedCh: make(chan struct{})}
+	p.room = sync.NewCond(&p.mu)
 	p.down.keep, p.up.keep = true, true
 	p.down.data = func(b []byte) {
 		if len(p.cur) == 0 && len(b) == p.want { // the whole reply in one piece: no copy
@@ -65,15 +77,23 @@ func newPipeline(out io.Writer) *pipeline {
 	}
 	p.up.data = func(b []byte) {
 		p.inGot += len(b)
-		if !p.packed {
+		if !p.packed && p.local == nil {
 			p.upOut = append(p.upOut, b...)
-		} else if p.in = append(p.in, b...); len(p.in) == p.inWant && len(p.input) > 0 {
-			for c, n := 0, len(p.in)/len(p.input); c < len(p.input); c++ {
-				p.input[c] = append(p.input[c], p.in[c*n:(c+1)*n]...)
+		}
+		if p.in = append(p.in, b...); len(p.in) == p.inWant && len(p.input) > 0 {
+			n := len(p.in) / len(p.input) // bytes per channel
+			if p.local != nil {
+				p.separateLocally(p.in, n)
+			} else {
+				for c := range p.input {
+					p.input[c] = append(p.input[c], p.in[c*n:(c+1)*n]...)
+				}
+				if p.packed {
+					at, m := len(p.upOut), len(p.in)/2
+					p.upOut = slices.Grow(p.upOut, m)[:at+m]
+					packSamples(p.upOut[at:], p.in)
+				}
 			}
-			at, n := len(p.upOut), len(p.in)/2
-			p.upOut = slices.Grow(p.upOut, n)[:at+n]
-			packSamples(p.upOut[at:], p.in)
 		}
 		if p.inWant > 0 && p.inGot == p.inWant {
 			p.finishBlock()
@@ -92,9 +112,7 @@ func (p *pipeline) decide(packed bool) {
 	if !packed && p.packed && p.blocks > 0 {
 		p.err = fmt.Errorf("stems pipeline: renderer cannot unpack blocks already sent; update enginex-stemsd")
 	}
-	if p.packed = packed; !packed {
-		p.input = nil
-	}
+	p.packed = packed
 }
 
 func (p *pipeline) unpacked() { p.decide(false) }
@@ -129,11 +147,13 @@ func extend(b []byte, n int) ([]byte, []byte) {
 // queue appends a complete renderer reply to the planes.
 func (p *pipeline) queue(data []byte) {
 	p.compact()
+	p.compactInput()
 	if !p.packed {
 		n := len(data) / p.nplanes
 		for i := range p.planes {
 			p.planes[i] = append(p.planes[i], data[i*n:(i+1)*n]...)
 		}
+		p.answered(n / 4)
 		return
 	}
 	ch := p.nplanes / 4
@@ -147,9 +167,138 @@ func (p *pipeline) queue(data []byte) {
 		var m []byte
 		p.planes[3*ch+c], m = extend(p.planes[3*ch+c], n*4)
 		at := len(p.planes[c]) - n*4
-		x := p.input[c]
-		rebuildMelody(m, x[:n*4], p.planes[c][at:], p.planes[ch+c][at:], p.planes[2*ch+c][at:])
-		p.input[c] = x[n*4:]
+		rebuildMelody(m, p.input[c][p.inHead:p.inHead+n*4], p.planes[c][at:], p.planes[ch+c][at:], p.planes[2*ch+c][at:])
+	}
+	p.answered(n)
+}
+
+// answered drops the n frames the renderer just returned from the input it still owes, and lets Engine send more.
+func (p *pipeline) answered(n int) {
+	p.returned += int64(n)
+	if len(p.input) > 0 {
+		p.inHead = min(p.inHead+n*4, len(p.input[0]))
+	}
+	p.room.Broadcast()
+}
+
+// inFlight is how many frames Engine sent that the renderer has not answered.
+func (p *pipeline) inFlight() int {
+	if len(p.input) == 0 {
+		return 0
+	}
+	return (len(p.input[0]) - p.inHead) / 4
+}
+
+// compactInput drops the answered frames from the front of the kept input, as compact does for the planes.
+func (p *pipeline) compactInput() {
+	if p.inHead == 0 || len(p.input) == 0 {
+		return
+	}
+	switch n := len(p.input[0]); {
+	case p.inHead == n:
+		for c := range p.input {
+			p.input[c] = p.input[c][:0]
+		}
+		p.inHead = 0
+	case p.inHead >= n/2:
+		for c := range p.input {
+			p.input[c] = p.input[c][:copy(p.input[c], p.input[c][p.inHead:])]
+		}
+		p.inHead = 0
+	}
+}
+
+// waitRoom holds the uploader's reader, and so Engine, while maxInFlight seconds are with the renderer.
+func (p *pipeline) waitRoom() {
+	p.mu.Lock()
+	for !p.closed && p.local == nil && !p.ended && p.eng.SampleRate > 0 && float64(p.inFlight()) >= p.eng.SampleRate*maxInFlight {
+		p.room.Wait()
+	}
+	p.mu.Unlock()
+}
+
+// close ends the session for anyone waiting for room.
+func (p *pipeline) close() {
+	p.mu.Lock()
+	p.closed = true
+	p.room.Broadcast()
+	p.mu.Unlock()
+}
+
+// progress reports the frames the renderer has returned, and whether it owes some (the stall watchdog's view).
+func (p *pipeline) progress() (int64, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.returned, p.local == nil && !p.ended && !p.closed && p.inFlight() > 0
+}
+
+// goLocal hands the rest of the session to the deck's own separator (#197 round 4): the renderer failed or stalled
+// mid-way. The frames it still owes, and everything Engine sends from now on, are separated on the deck; the stems
+// Engine has so far stay the renderer's. It returns the first frame the deck separates, or false when it cannot
+// (nothing to continue, Engine already has everything, or a stream the deck's separator does not take).
+func (p *pipeline) goLocal() (int64, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ch, rate := p.eng.Channels, p.eng.SampleRate
+	if p.local != nil || p.ended || p.err != nil || p.maxBlock == 0 || ch < 1 || ch > 2 || !(rate >= 8000 && rate <= 192000) ||
+		p.nplanes != 0 && p.nplanes != 4*ch {
+		return 0, false
+	}
+	if p.nplanes == 0 { // the renderer stopped before it said how wide its replies are: the deck says it now
+		p.write([]byte("preparing=ready\nnumReturnChannels=" + strconv.Itoa(4*ch) + "\n\n"))
+		p.nplanes, p.planes = 4*ch, make([][]byte, 4*ch)
+		for ; p.owed > 0; p.owed-- {
+			p.reply(p.maxBlock)
+		}
+	}
+	s := newSeparator(ch, rate)
+	p.local, p.hold, p.cur, p.want = s, false, p.cur[:0], 0
+	if len(p.input) == ch {
+		n := p.inFlight()
+		for c := range p.input {
+			for x := p.input[c][p.inHead:]; len(x) >= 4; x = x[4:] {
+				s.in[c] = append(s.in[c], math.Float32frombits(binary.LittleEndian.Uint32(x)))
+			}
+			p.input[c] = p.input[c][:0]
+		}
+		p.inHead, s.owed = 0, s.owed+n
+		s.run()
+	}
+	p.takeLocal()
+	if p.done {
+		s.drain()
+		p.takeLocal()
+		p.flush()
+		p.end(false)
+	}
+	p.room.Broadcast()
+	return p.returned, true
+}
+
+// separateLocally feeds one complete Engine block (n bytes per channel, planar float32) to the deck's separator.
+func (p *pipeline) separateLocally(block []byte, n int) {
+	s := p.local
+	for c := range s.in {
+		for x := block[c*n : (c+1)*n]; len(x) >= 4; x = x[4:] {
+			s.in[c] = append(s.in[c], math.Float32frombits(binary.LittleEndian.Uint32(x)))
+		}
+	}
+	s.owed += n / 4
+	s.run()
+	p.takeLocal()
+}
+
+// takeLocal moves the deck separator's output into the planes, in the order the renderer's replies use.
+func (p *pipeline) takeLocal() {
+	p.compact()
+	for i, plane := range p.local.out {
+		var dst []byte
+		p.planes[i], dst = extend(p.planes[i], len(plane)*4)
+		for _, v := range plane {
+			binary.LittleEndian.PutUint32(dst, math.Float32bits(v))
+			dst = dst[4:]
+		}
+		p.local.out[i] = plane[:0]
 	}
 }
 
@@ -294,7 +443,7 @@ func (p *pipeline) fromEngine(b []byte) ([]byte, error) {
 			}
 			p.started = true
 			p.blocks++
-			if p.input == nil && p.packed {
+			if p.input == nil {
 				p.input = make([][]byte, p.eng.Channels)
 			}
 			p.in, p.inGot, p.inWant = p.in[:0], 0, int(n)*p.eng.Channels*4
@@ -304,6 +453,10 @@ func (p *pipeline) fromEngine(b []byte) ([]byte, error) {
 			return int64(p.inWant), nil
 		case "done":
 			p.done = true
+			if p.local != nil {
+				p.local.drain()
+				p.takeLocal()
+			}
 			if p.owed == 0 {
 				p.flush()
 				p.end(false)
@@ -322,6 +475,9 @@ func (p *pipeline) fromEngine(b []byte) ([]byte, error) {
 func (p *pipeline) Write(b []byte) (int, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.local != nil {
+		return len(b), nil // the deck separates the rest: whatever the renderer still sends is not used
+	}
 	e := p.down.feed(b, func(f map[string]string) (int64, error) {
 		v, ok := f["returnFrames"]
 		if !ok {
@@ -348,7 +504,7 @@ func (p *pipeline) Write(b []byte) (int, error) {
 		if p.ended && n > 0 {
 			return 0, fmt.Errorf("stems pipeline: %d frames returned after every frame was back", n)
 		}
-		if p.packed && n > 0 && (len(p.input) != p.nplanes/4 || n > len(p.input[0])/4) {
+		if p.packed && n > 0 && (len(p.input) != p.nplanes/4 || n > p.inFlight()) {
 			return 0, fmt.Errorf("stems pipeline: %d frames returned beyond the input", n)
 		}
 		p.replies++
@@ -420,10 +576,12 @@ type uploader struct {
 	limit   int
 	err     error // how the stream ended, once the buffer has drained
 	stopped bool
+	local   bool          // #197 round 4: the deck separates the rest itself; nothing more goes to the renderer
+	over    chan struct{} // closed once Engine's stream has ended
 }
 
 func newUploader(in io.Reader, p *pipeline, limit int) *uploader {
-	u := &uploader{in: in, p: p, limit: limit}
+	u := &uploader{in: in, p: p, limit: limit, over: make(chan struct{})}
 	u.cond = sync.NewCond(&u.mu)
 	return u
 }
@@ -431,6 +589,7 @@ func newUploader(in io.Reader, p *pipeline, limit int) *uploader {
 func (u *uploader) pump(in io.Reader, p *pipeline) {
 	buf := make([]byte, 64<<10)
 	for {
+		p.waitRoom()
 		n, e := in.Read(buf)
 		if n > 0 {
 			up, err := p.fromEngine(buf[:n])
@@ -453,11 +612,14 @@ func (u *uploader) pump(in io.Reader, p *pipeline) {
 func (u *uploader) push(b []byte) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	for u.w-u.r >= u.limit && !u.stopped {
+	for u.w-u.r >= u.limit && !u.stopped && !u.local {
 		u.cond.Wait()
 	}
 	if u.stopped {
 		return false
+	}
+	if u.local {
+		return true
 	}
 	if u.w+len(b) > len(u.data) {
 		if u.r > 0 { // reuse the space the transport has already taken
@@ -480,6 +642,11 @@ func (u *uploader) finish(err error, drop bool) {
 	if u.err == nil {
 		u.err = err
 	}
+	select {
+	case <-u.over:
+	default:
+		close(u.over)
+	}
 	if drop {
 		u.r, u.w = 0, 0
 	}
@@ -490,8 +657,11 @@ func (u *uploader) Read(b []byte) (int, error) {
 	u.start.Do(func() { go u.pump(u.in, u.p) })
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	for u.r == u.w && u.err == nil && !u.stopped {
+	for u.r == u.w && u.err == nil && !u.stopped && !u.local {
 		u.cond.Wait()
+	}
+	if u.local {
+		return 0, io.ErrClosedPipe
 	}
 	if u.r < u.w {
 		n := copy(b, u.data[u.r:u.w])
@@ -515,6 +685,14 @@ func (u *uploader) failure() error {
 		return u.err
 	}
 	return nil
+}
+
+// toLocal stops the upload but keeps reading Engine (#197 round 4): the deck separates the rest itself.
+func (u *uploader) toLocal() {
+	u.mu.Lock()
+	u.local, u.r, u.w = true, 0, 0
+	u.cond.Broadcast()
+	u.mu.Unlock()
 }
 
 // stop ends the upload: a blocked Read returns and the goroutine stops queueing.

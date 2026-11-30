@@ -75,6 +75,7 @@ func Proxy(ctx context.Context, endpoint, secret string, in io.Reader, out io.Wr
 	defer cancel()
 	sess := &Session{}
 	pipe := newPipeline(out)
+	defer pipe.close()
 	start := time.Now()
 	link := dialHook() // #197: only with a hook to hand packets to is the renderer asked for Engine's encode
 	defer func() {
@@ -145,13 +146,53 @@ func Proxy(ctx context.Context, endpoint, secret string, in io.Reader, out io.Wr
 		link.giveUp() // an older renderer or relay: Engine encodes
 		link = nil
 	}
+	// #197 round 4: a renderer that fails or stalls mid-way no longer loses the render (with Fallback set, as on a
+	// deck): the deck's own separator takes the session over from the first frame the renderer had not returned.
+	var stalled atomic.Bool
+	stall := stallTimeout
+	if Fallback != nil {
+		go watchStall(ctx, pipe, stall, &stalled, cancel)
+	}
+	fallback := func(e error) error {
+		why := uploadCause(e, conn.Load(), up)
+		if stalled.Load() {
+			why = fmt.Errorf("no stems from the renderer for %v", stall)
+		}
+		if Fallback == nil || callerCtx.Err() != nil {
+			return why
+		}
+		at, ok := pipe.goLocal()
+		if !ok {
+			return why
+		}
+		if link != nil {
+			link.giveUp() // the hook lets Engine encode from where the renderer's packets stop
+		}
+		up.toLocal()
+		Fallback()
+		fmt.Fprintf(os.Stderr, "remote stems: the renderer stopped at frame %d (%v); the deck separates the rest itself\n", at, why)
+		select {
+		case <-pipe.endedCh:
+		case <-up.over:
+		case <-callerCtx.Done():
+		}
+		if err := pipe.EngineComplete(); err != nil {
+			return fmt.Errorf("the renderer stopped at frame %d (%v) and the deck could not finish the render: %w", at, why, err)
+		}
+		fmt.Fprintf(os.Stderr, "remote stems: ok %s, %.1fs%s; the deck separated frames %d on itself\n",
+			sess, time.Since(start).Seconds(), link.result(), at)
+		return nil
+	}
 	if f := resp.Header.Get(FramingHeader); f != "1" && f != "2" {
 		// Older renderer or relay: only the trailer says whether it finished.
 		_, e = io.Copy(pipe, resp.Body)
 		if e == nil && resp.Trailer.Get("X-Stems-Status") != "ok" {
-			return errors.New("remote renderer did not finish successfully")
+			e = errors.New("remote renderer did not finish successfully")
 		}
-		return cmp.Or(e, pipe.Complete())
+		if e = cmp.Or(e, pipe.Complete()); e != nil {
+			return fallback(e)
+		}
+		return nil
 	}
 	var aac func([]byte)
 	if link != nil {
@@ -159,14 +200,14 @@ func Proxy(ctx context.Context, endpoint, secret string, in io.Reader, out io.Wr
 	}
 	// #197 round 3: once Engine has every frame, the renderer's end (its last packets, final reply and closing
 	// frame) gets endGrace and no more. A renderer that ends badly within it still fails the session, as before.
-	late := make(chan struct{})
+	late, grace := make(chan struct{}), endGrace
 	go func() {
 		select {
 		case <-pipe.endedCh:
 		case <-ctx.Done():
 			return
 		}
-		t := time.NewTimer(endGrace)
+		t := time.NewTimer(grace)
 		defer t.Stop()
 		select {
 		case <-t.C:
@@ -186,15 +227,45 @@ func Proxy(ctx context.Context, endpoint, secret string, in io.Reader, out io.Wr
 		case <-late:
 			if errors.Is(e, context.Canceled) && callerCtx.Err() == nil && pipe.EngineComplete() == nil {
 				fmt.Fprintf(os.Stderr, "remote stems: ok %s, %.1fs%s; Engine had every frame, the renderer's end did not come within %v\n",
-					sess, time.Since(start).Seconds(), link.result(), endGrace)
+					sess, time.Since(start).Seconds(), link.result(), grace)
 				return nil
 			}
 		default:
 		}
-		return uploadCause(e, conn.Load(), up)
+		return fallback(e)
 	}
 	fmt.Fprintf(os.Stderr, "remote stems: ok %s, %.1fs%s\n", sess, time.Since(start).Seconds(), link.result())
 	return nil
+}
+
+// Fallback, when set, lets Proxy finish a render with the deck's own separator after the renderer failed or stalled
+// mid-way (#197 round 4: a Stems job must never vanish); it runs once just before, and stemsproc puts the helper on
+// the deck's background core there. Nil (renderers, tests): Proxy reports the failure as before.
+var Fallback func()
+
+// stallTimeout: a renderer that returns no stems for this long while it owes frames has stalled (#197 round 4). It
+// matches the upload's write deadline, which ends the same wait when the renderer also stops taking the upload.
+var stallTimeout = 30 * time.Second
+
+// watchStall cancels the request once the renderer has returned nothing for stallTimeout while it owes frames.
+func watchStall(ctx context.Context, pipe *pipeline, stall time.Duration, stalled *atomic.Bool, cancel func()) {
+	t := time.NewTicker(min(time.Second, stall/4))
+	defer t.Stop()
+	seen, since := int64(-1), time.Now()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-t.C:
+			if n, owes := pipe.progress(); n != seen || !owes {
+				seen, since = n, now
+			} else if now.Sub(since) >= stall {
+				stalled.Store(true)
+				cancel()
+				return
+			}
+		}
+	}
 }
 
 // endGrace is how long the renderer's end may come after Engine has every frame: as long as the hook waits for
@@ -462,8 +533,11 @@ type flushWriter struct {
 	body *idleBody
 }
 
+// responseWriteIdle bounds one write of the stems to the deck: a deck that takes none for this long is given up.
+var responseWriteIdle = 30 * time.Second
+
 func (f *flushWriter) Write(p []byte) (int, error) {
-	http.NewResponseController(f.w).SetWriteDeadline(time.Now().Add(30 * time.Second))
+	http.NewResponseController(f.w).SetWriteDeadline(time.Now().Add(responseWriteIdle))
 	f.body.touchDrain()
 	n, e := f.w.Write(p)
 	if e == nil {
@@ -596,7 +670,7 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		cancel()
 	}
 	e = cmd.Wait()
-	http.NewResponseController(w).SetWriteDeadline(time.Now().Add(30 * time.Second))
+	http.NewResponseController(w).SetWriteDeadline(time.Now().Add(responseWriteIdle))
 	status := "failed"
 	if e == nil && copyErr == nil {
 		status = "ok"
@@ -610,7 +684,11 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.Body.Close()
 	<-done
 	if e != nil && b.Log != nil {
-		if copyErr != nil || r.Context().Err() != nil {
+		var ne net.Error
+		if copyErr != nil && (errors.Is(copyErr, os.ErrDeadlineExceeded) || errors.As(copyErr, &ne) && ne.Timeout()) {
+			// #197 round 4: this server's own write deadline: the deck took none of the stems for that long.
+			fmt.Fprintf(b.Log, "renderer session ended: the deck took no stems for %v, so the worker was stopped\n", responseWriteIdle)
+		} else if copyErr != nil || r.Context().Err() != nil {
 			// The deck went first (it may have finished the render with Engine's own encode) and this server stopped
 			// the worker: nothing else killed it (#197 round 3: "signal: killed" was read as an out-of-memory kill).
 			fmt.Fprintln(b.Log, "renderer session ended: the deck closed the connection, so the worker was stopped")

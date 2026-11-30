@@ -71,8 +71,17 @@ func Main(args []string) int {
 // another one (a futex and, on the deck, a wake-up on another core), which was about 40 % of the
 // helper's CPU (#197). Nothing here is CPU-bound enough to want a second thread, and the deck's own
 // separator, which may follow if the renderer fails, gets its threads back.
+//
+// #197 round 4: should the renderer fail or stall once Engine's stream is committed to it, the deck's own
+// separator finishes the same render (a Stems job must never vanish). It then runs as a render that never left
+// the deck: on the background core at the lowest priority, on this one thread (the separator uses one).
 func proxyStems(ctx context.Context, endpoint, secret string, in io.Reader, out io.Writer) error {
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	stems.Fallback = func() {
+		if err := applyStemsResourceGuard(resourceguard.DefaultConfig()); err != nil {
+			fmt.Fprintln(os.Stderr, "local stems: resource guard:", err)
+		}
+	}
 	return stems.Proxy(ctx, endpoint, secret, in, out)
 }
 
