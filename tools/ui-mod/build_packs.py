@@ -3777,6 +3777,58 @@ SERVICES_MAIN = """
 		x.send(JSON.stringify(scShadowDbgBuf))
 		scShadowDbgBuf = []
 	}
+	// Performance telemetry (step 2, active only when debug_telemetry=1 or /tmp/enginex-debug).
+	readonly property var scPerfPropRefs: [
+		Planck.createProperty("EngineXPerfDebug", false, 1),
+		Planck.createProperty("EngineXLayerPress", 0.0, 0)]
+	property bool scPerfGridShift: false
+	property int scPerfGridMut: 0
+	function scSyncPerfDebug() {
+		const p = root.scTr("/GUI/Scripted/EngineXPerfDebug")
+		if (p) p.state = !!scShadowDebug
+		if (!scShadowDebug) { scPerfGridShift = false; scPerfGridMut = 0 }
+	}
+	Connections {
+		target: root
+		function onScShadowDebugChanged() { root.scSyncPerfDebug() }
+	}
+	function scPerfEmit(line, obj) {
+		if (!root.scShadowDebug) return ""
+		const out = String(line).slice(0, 110)
+		console.warn(out)
+		if (root.scShadowDbg && obj) {
+			root.scShadowDbg(obj)
+			if (!root.scFourDeckOn && root.scShadowDbgFlush) root.scShadowDbgFlush(Date.now())
+		}
+		return out
+	}
+	function scPerfPressAge(now, norm) {
+		if (!(norm > 0 && norm <= 1)) return -1
+		const t0 = Math.round(norm * 60000)
+		const age = ((Math.floor(now) % 60000) - t0 + 60000) % 60000
+		return age < 5000 ? age : -1
+	}
+	function scPerfCopyCount() {
+		let n = 0
+		const m = root.scShadowEngineMask || 0
+		for (let d = 1; d <= 4; d++) {
+			if ((m >> d) & 1) n++
+			else if (root.scShadowVisible && root.scShadowVisible(d)) n++
+		}
+		return n
+	}
+	function scPerfLayerLine(ev) {
+		return ("EngineX perf layer side=" + ev.side + " " + ev.from + "->" + ev.to
+			+ " ms=" + ev.ms + " set=" + ev.set + " src=" + ev.src
+			+ " d4=" + (ev.d4 ? 1 : 0) + " copy=" + ev.copy
+			+ " pads=" + (ev.pads ? 1 : 0) + " prx=" + (ev.prx ? 1 : 0)).slice(0, 110)
+	}
+	function scPerfGridLine(ev) {
+		return ("EngineX perf grid d=" + ev.d + " act=" + ev.act
+			+ " max=" + ev.max + " o33=" + ev.o33 + " fps=" + ev.fps
+			+ " bg=" + (ev.bg ? 1 : 0) + " d4=" + (ev.d4 ? 1 : 0)
+			+ " copy=" + ev.copy + " j=" + ev.j).slice(0, 110)
+	}
 	// The source's hot cues and CUE point (track samples), set through Engine's
 	// own deck properties: Engine shows them on the waveform, the overview and
 	// the pads, and stores them itself. Nothing else may write its m.db (it
@@ -5957,6 +6009,8 @@ SERVICES_MAIN = """
 			            v.fxTimeMs !== undefined ? v.fxTimeMs : v.fx_time_ms)
 			if (v.pioneerFx !== undefined) scPioneerFx = v.pioneerFx || "off"
 			else if (v.pioneer_fx !== undefined) scPioneerFx = v.pioneer_fx || "off"
+			if (v.debugTelemetry !== undefined) scShadowDebug = !!v.debugTelemetry
+			else if (v.debug_telemetry !== undefined) scShadowDebug = v.debug_telemetry === "1" || v.debug_telemetry === 1 || v.debug_telemetry === true
 		}
 		if (scHasStemsEq && scStemsEqMode && !scStemsEqApplied) {
 			scStemsEqApplied = true
@@ -6028,6 +6082,7 @@ SERVICES_MAIN = """
 		root.scSdHighSpeed = false
 		root.scHifiOutput = false
 		root.scBeatJumpPads = false // off unless beat_jump_pads=1, on the four players too (they have physical Beat Jump buttons)
+		root.scShadowDebug = false
 		let searchFields = ["song", "artist"]
 		let restoreBpm = false // assigned once below: no Off/On blink on the controller's centre LED
 		for (const line of (text || "").split("\\n")) {
@@ -6059,6 +6114,7 @@ SERVICES_MAIN = """
 			else if (key === "fx_time_mode" && line.trim().indexOf("fx_time_mode=") === 0) fxMode = line.trim().slice(13) === "ms" ? "ms" : "beats"
 			else if (key === "fx_time_ms" && line.trim().indexOf("fx_time_ms=") === 0) fxMs = scFxMsInteger(line.trim().slice(11))
 			else if (key === "pioneer_fx") root.scPioneerFx = val || "off"
+			else if (key === "debug_telemetry") root.scShadowDebug = val === "1" || val === "true"
 			else if (key === "search_fields") {
 				const sf = val.split(",").map(s => s.trim()).filter(Boolean)
 				if (sf.length > 0) searchFields = sf
@@ -13111,7 +13167,202 @@ def edits(dev: bool):
         out.setdefault(v + "EmbeddedView.qml", []).extend([(
             "showBrowerViewStemsRenderIndicator: Config.device.hasSideScreens\n",
             'showBrowerViewStemsRenderIndicator: Config.device.hasSideScreens || (typeof root !== "undefined" && !!root && !!root.scStemStreamed)\n',
+        ), (
+            "import QtQuick 2.0\n",
+            "import QtQuick 2.0\nimport QtQuick.Window 2.15\n",
+        ), (
+            "    Loader {\n"
+            "        id: beatGridEditView\n"
+            "        z: ZValues.Overlay\n"
+            "        anchors.fill: parent\n"
+            "        sourceComponent: BeatGridEditView {}\n"
+            "    }\n",
+            "    Loader {\n"
+            "        id: beatGridEditView\n"
+            "        z: ZValues.Overlay\n"
+            "        anchors.fill: parent\n"
+            "        sourceComponent: BeatGridEditView {}\n"
+            "    }\n"
+            "\n"
+            "    // Step 2 perf telemetry only: uninstantiated unless debug_telemetry=1 or /tmp/enginex-debug.\n"
+            "    Loader {\n"
+            "        id: scPerfTelemetry\n"
+            '        active: typeof root !== "undefined" && !!root && !!root.scShadowDebug\n'
+            "        sourceComponent: scPerfTelemetryComp\n"
+            "    }\n"
+            "    Component {\n"
+            "        id: scPerfTelemetryComp\n"
+            "        Item {\n"
+            "            id: pt\n"
+            "            visible: false\n"
+            "            property real lastSwap: 0\n"
+            "            property var lswPending: null\n"
+            "            property var prevIdx: ({D: -1, L: -1, R: -1})\n"
+            "            property real gSecStart: 0\n"
+            "            property real gPrevSwap: 0\n"
+            "            property real gMaxDt: 0\n"
+            "            property int gOver33: 0\n"
+            "            property int gFrames: 0\n"
+            "            property int gJogTicks: 0\n"
+            "            property int gMutBase: 0\n"
+            "            property bool gSawShift: false\n"
+            "            property int gLastDeck: 0\n"
+            "            function tr(p) { const o = Planck.getProperty(p); return o && o.translator ? o.translator : null }\n"
+            '            readonly property var pDeckL: tr("/GUI/Decks/Deck/Layer")\n'
+            '            readonly property var pLeftL: tr("/GUI/Decks/DeckLeft/Layer")\n'
+            '            readonly property var pRightL: tr("/GUI/Decks/DeckRight/Layer")\n'
+            '            readonly property var pJog1: tr("/Engine/Deck1/ExternalScratchWheelPhaseMove")\n'
+            '            readonly property var pJog2: tr("/Engine/Deck2/ExternalScratchWheelPhaseMove")\n'
+            '            readonly property var pJog3: tr("/Engine/Deck3/ExternalScratchWheelPhaseMove")\n'
+            '            readonly property var pJog4: tr("/Engine/Deck4/ExternalScratchWheelPhaseMove")\n'
+            '            readonly property var pOff1F: tr("/Engine/Deck1/Track/OffsetPhaseForward")\n'
+            '            readonly property var pOff1B: tr("/Engine/Deck1/Track/OffsetPhaseBackward")\n'
+            '            readonly property var pOff2F: tr("/Engine/Deck2/Track/OffsetPhaseForward")\n'
+            '            readonly property var pOff2B: tr("/Engine/Deck2/Track/OffsetPhaseBackward")\n'
+            '            readonly property var pOff3F: tr("/Engine/Deck3/Track/OffsetPhaseForward")\n'
+            '            readonly property var pOff3B: tr("/Engine/Deck3/Track/OffsetPhaseBackward")\n'
+            '            readonly property var pOff4F: tr("/Engine/Deck4/Track/OffsetPhaseForward")\n'
+            '            readonly property var pOff4B: tr("/Engine/Deck4/Track/OffsetPhaseBackward")\n'
+            "            Component.onCompleted: {\n"
+            '                if (typeof root !== "undefined" && root && root.scSyncPerfDebug) root.scSyncPerfDebug()\n'
+            "                if (pDeckL) prevIdx.D = pDeckL.index\n"
+            "                if (pLeftL) prevIdx.L = pLeftL.index\n"
+            "                if (pRightL) prevIdx.R = pRightL.index\n"
+            "            }\n"
+            "            onPDeckLChanged: if (pDeckL && prevIdx.D < 0) prevIdx.D = pDeckL.index\n"
+            "            onPLeftLChanged: if (pLeftL && prevIdx.L < 0) prevIdx.L = pLeftL.index\n"
+            "            onPRightLChanged: if (pRightL && prevIdx.R < 0) prevIdx.R = pRightL.index\n"
+            "            function activeGridDeck() {\n"
+            "                const ed = PlanckGUI.views.beatGridEditor(planckQuickView.screenLocation)\n"
+            "                if (ed && ed.isOpen) {\n"
+            "                    const st = ed.currentDeckState\n"
+            "                    if (st && st.deckNumber > 0) return st.deckNumber\n"
+            "                    return 1\n"
+            "                }\n"
+            "                for (let d = 1; d <= 4; d++) {\n"
+            '                    const bp = tr("/GUI/TrackDeckEditBPM" + d)\n'
+            "                    if (bp && bp.state) return d\n"
+            "                }\n"
+            "                return 0\n"
+            "            }\n"
+            "            function onLayer(side, t) {\n"
+            "                if (!t || !root.scShadowDebug) return\n"
+            "                const to = t.index, from = prevIdx[side]\n"
+            "                prevIdx[side] = to\n"
+            "                if (from < 0 || from === to) return\n"
+            "                const now = Date.now()\n"
+            '                const pr = tr("/GUI/Scripted/EngineXLayerPress")\n'
+            "                const age = pr ? root.scPerfPressAge(now, pr.value) : -1\n"
+            "                let t0, setMs, src\n"
+            "                if (age >= 0) {\n"
+            "                    pr.value = 0\n"
+            '                    t0 = now - age; setMs = age; src = "btn"\n'
+            "                } else {\n"
+            "                    t0 = (lastSwap > 0 && now - lastSwap < 5000) ? lastSwap : now\n"
+            '                    setMs = Math.max(0, Math.round(now - t0)); src = "ui"\n'
+            "                }\n"
+            "                lswPending = {side: side, from: from, to: to, t0: t0, set: setMs, src: src}\n"
+            "            }\n"
+            "            function noteJog(d) { if (activeGridDeck() === d) gJogTicks++ }\n"
+            "            function noteOff(d, t) { if (t && t.state && activeGridDeck() === d) gSawShift = true }\n"
+            '            Connections { target: pt.pDeckL; ignoreUnknownSignals: true; function onIndexChanged() { pt.onLayer("D", pt.pDeckL) } }\n'
+            '            Connections { target: pt.pLeftL; ignoreUnknownSignals: true; function onIndexChanged() { pt.onLayer("L", pt.pLeftL) } }\n'
+            '            Connections { target: pt.pRightL; ignoreUnknownSignals: true; function onIndexChanged() { pt.onLayer("R", pt.pRightL) } }\n'
+            "            Connections { target: pt.pJog1; ignoreUnknownSignals: true; function onValueChanged() { pt.noteJog(1) } }\n"
+            "            Connections { target: pt.pJog2; ignoreUnknownSignals: true; function onValueChanged() { pt.noteJog(2) } }\n"
+            "            Connections { target: pt.pJog3; ignoreUnknownSignals: true; function onValueChanged() { pt.noteJog(3) } }\n"
+            "            Connections { target: pt.pJog4; ignoreUnknownSignals: true; function onValueChanged() { pt.noteJog(4) } }\n"
+            "            Connections { target: pt.pOff1F; ignoreUnknownSignals: true; function onStateChanged() { pt.noteOff(1, pt.pOff1F) } }\n"
+            "            Connections { target: pt.pOff1B; ignoreUnknownSignals: true; function onStateChanged() { pt.noteOff(1, pt.pOff1B) } }\n"
+            "            Connections { target: pt.pOff2F; ignoreUnknownSignals: true; function onStateChanged() { pt.noteOff(2, pt.pOff2F) } }\n"
+            "            Connections { target: pt.pOff2B; ignoreUnknownSignals: true; function onStateChanged() { pt.noteOff(2, pt.pOff2B) } }\n"
+            "            Connections { target: pt.pOff3F; ignoreUnknownSignals: true; function onStateChanged() { pt.noteOff(3, pt.pOff3F) } }\n"
+            "            Connections { target: pt.pOff3B; ignoreUnknownSignals: true; function onStateChanged() { pt.noteOff(3, pt.pOff3B) } }\n"
+            "            Connections { target: pt.pOff4F; ignoreUnknownSignals: true; function onStateChanged() { pt.noteOff(4, pt.pOff4F) } }\n"
+            "            Connections { target: pt.pOff4B; ignoreUnknownSignals: true; function onStateChanged() { pt.noteOff(4, pt.pOff4B) } }\n"
+            "            Connections {\n"
+            "                target: pt.Window.window\n"
+            "                ignoreUnknownSignals: true\n"
+            "                function onFrameSwapped() {\n"
+            "                    const now = Date.now()\n"
+            "                    const d4 = !Config.device.isPlayer\n"
+            "                    if (pt.lswPending) {\n"
+            "                        const p = pt.lswPending; pt.lswPending = null\n"
+            "                        const pvc = PlanckGUI.views.performanceViewController\n"
+            "                        const ev = {\n"
+            "                            side: p.side, from: p.from, to: p.to,\n"
+            "                            ms: Math.max(0, Math.round(now - p.t0)), set: p.set, src: p.src,\n"
+            "                            d4: d4, copy: root.scPerfCopyCount(),\n"
+            "                            pads: !!(pvc && pvc.padViewController && pvc.padViewController.visible),\n"
+            "                            prx: !!(pvc && pvc.deckController && pvc.deckController.useLayoutProxyDeck)\n"
+            "                        }\n"
+            '                        root.scPerfEmit(root.scPerfLayerLine(ev), Object.assign({act: "perf-layer"}, ev))\n'
+            "                    }\n"
+            "                    const gd = pt.activeGridDeck()\n"
+            "                    if (gd > 0) {\n"
+            "                        if (root.scPerfGridShift) pt.gSawShift = true\n"
+            "                        if (pt.gSecStart <= 0 || gd !== pt.gLastDeck) {\n"
+            "                            pt.gSecStart = now; pt.gPrevSwap = now; pt.gMaxDt = 0; pt.gOver33 = 0\n"
+            "                            pt.gFrames = 0; pt.gJogTicks = 0; pt.gSawShift = !!root.scPerfGridShift\n"
+            "                            pt.gMutBase = root.scPerfGridMut; pt.gLastDeck = gd\n"
+            "                        } else {\n"
+            "                            const dt = now - pt.gPrevSwap\n"
+            "                            if (dt > pt.gMaxDt) pt.gMaxDt = dt\n"
+            "                            if (dt > 33) pt.gOver33++\n"
+            "                            pt.gFrames++\n"
+            "                            pt.gPrevSwap = now\n"
+            "                            if (now - pt.gSecStart >= 1000) {\n"
+            "                                const mut = root.scPerfGridMut - pt.gMutBase\n"
+            '                                const act = pt.gJogTicks > 0 ? "jog" : (pt.gSawShift ? "shift" : (mut > 0 ? "edit" : "idle"))\n'
+            "                                const ev = {\n"
+            "                                    d: gd, act: act, max: Math.round(pt.gMaxDt), o33: pt.gOver33, fps: pt.gFrames,\n"
+            '                                    bg: typeof mainViewLayoutResponsiveWaveforms !== "undefined" && !!mainViewLayoutResponsiveWaveforms && !!mainViewLayoutResponsiveWaveforms.visible,\n'
+            "                                    d4: d4, copy: root.scPerfCopyCount(), j: pt.gJogTicks\n"
+            "                                }\n"
+            '                                root.scPerfEmit(root.scPerfGridLine(ev), Object.assign({}, ev, {mode: ev.act, act: "perf-grid"}))\n'
+            "                                pt.gSecStart = now; pt.gMaxDt = 0; pt.gOver33 = 0; pt.gFrames = 0\n"
+            "                                pt.gJogTicks = 0; pt.gSawShift = !!root.scPerfGridShift; pt.gMutBase = root.scPerfGridMut\n"
+            "                            }\n"
+            "                        }\n"
+            "                    } else if (pt.gSecStart > 0) {\n"
+            "                        pt.gSecStart = 0; pt.gPrevSwap = 0; pt.gLastDeck = 0\n"
+            "                    }\n"
+            "                    pt.lastSwap = now\n"
+            "                }\n"
+            "            }\n"
+            "        }\n"
+            "    }\n",
         )])
+        grid_ed = v + "Common/BeatGridEditView/Items/Buttons/Editor/"
+        out[grid_ed + "ShiftGridLeft.qml"] = [(
+            "    onPressedChanged: viewController.setShiftingGridLeft(pressed)\n",
+            '    onPressedChanged: { if (typeof root !== "undefined" && root && root.scShadowDebug) root.scPerfGridShift = pressed; viewController.setShiftingGridLeft(pressed) }\n',
+        )]
+        out[grid_ed + "ShiftGridRight.qml"] = [(
+            "    onPressedChanged: viewController.setShiftingGridRight(pressed)\n",
+            '    onPressedChanged: { if (typeof root !== "undefined" && root && root.scShadowDebug) root.scPerfGridShift = pressed; viewController.setShiftingGridRight(pressed) }\n',
+        )]
+        out[grid_ed + "ShiftDownbeatLeft.qml"] = [(
+            "    onClicked: viewController.shiftDownbeatBackwards()\n",
+            '    onClicked: { if (typeof root !== "undefined" && root && root.scShadowDebug) root.scPerfGridMut++; viewController.shiftDownbeatBackwards() }\n',
+        )]
+        out[grid_ed + "ShiftDownbeatRight.qml"] = [(
+            "    onClicked: viewController.shiftDownbeatForwards()\n",
+            '    onClicked: { if (typeof root !== "undefined" && root && root.scShadowDebug) root.scPerfGridMut++; viewController.shiftDownbeatForwards() }\n',
+        )]
+        out[grid_ed + "IncreaseBpm.qml"] = [(
+            "    onPressedChanged: viewController.setIncreasingBpm(pressed)\n",
+            '    onPressedChanged: { if (pressed && typeof root !== "undefined" && root && root.scShadowDebug) root.scPerfGridMut++; viewController.setIncreasingBpm(pressed) }\n',
+        )]
+        out[grid_ed + "DecreaseBpm.qml"] = [(
+            "    onPressedChanged: viewController.setDecreasingBpm(pressed)\n",
+            '    onPressedChanged: { if (pressed && typeof root !== "undefined" && root && root.scShadowDebug) root.scPerfGridMut++; viewController.setDecreasingBpm(pressed) }\n',
+        )]
+        out["airAssignments/InputAssignment/IncDecValueOutput.qml"] = [
+            ("import airAssignments 1.0\n", "import airAssignments 1.0\nimport Planck 1.0\n"),
+            ("\t\tif(!t || (t.editable !== undefined && !t.editable))\n\t\t\treturn;\n\t\t\n\t\tif(increaseValue)",
+             '\t\tif(!t || (t.editable !== undefined && !t.editable))\n\t\t\treturn;\n\t\t\n\t\tvar path = target && target.path;\n\t\tif(path && path.indexOf("/GUI/Decks/") === 0 && path.indexOf("/Layer") === path.length - 6) {\n\t\t\tvar dbg = Planck.getProperty("/GUI/Scripted/EngineXPerfDebug");\n\t\t\tif(dbg && dbg.translator && dbg.translator.state) {\n\t\t\t\tvar ts = Planck.getProperty("/GUI/Scripted/EngineXLayerPress");\n\t\t\t\tif(ts && ts.translator) ts.translator.value = ((Date.now() % 60000) || 1) / 60000;\n\t\t\t}\n\t\t}\n\t\tif(increaseValue)'),
+        ]
     if v53():
         out.setdefault(v + "Profiles/ProfilesLogin.qml", []).extend([
             ('    shown: controller.showDialog\n', """    readonly property bool scSuppressTidalPairing:
