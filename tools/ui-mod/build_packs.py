@@ -7854,7 +7854,26 @@ def mixstream_fx_entries():
 
 # Beat Jump Pad Bank: Mixstream's on-screen bank; on the four players Shift + LOOP's pad mode. Off by default on both
 # (the players have physical Beat Jump buttons); the row stays visible so a DJ can turn it on.
+# One note line under it says what it does on each kind of board (the jump length is the deck's own Beat Jump size).
 BEAT_JUMP_ENTRIES = (switch_entry("Beat Jump Pad Bank", "scBeatJumpPads", "beatJumpPads", "\t\t\tvisible: root.scIsMixstream || root.scIsPlayerBoard\n")
+    + """
+		@HEADLINE@ {
+			visible: root.scIsPlayerBoard
+			leftPadding: 24; rightPadding: 24
+			wrapMode: Text.WordWrap
+			Layout.preferredHeight: implicitHeight
+			color: "#9a9a9a"
+			text: "Shift + LOOP: Pad 1 jumps back, Pad 2 jumps forward"
+		},
+		@HEADLINE@ {
+			visible: root.scIsMixstream
+			leftPadding: 24; rightPadding: 24
+			wrapMode: Text.WordWrap
+			Layout.preferredHeight: implicitHeight
+			color: "#9a9a9a"
+			text: "On-screen pads: Jump −, Jump +, ½ and ×2"
+		},
+"""
     + switch_entry("Pitch Bend → Beat Jump", "scPitchBendBeatJump", "pitchBendBeatJump", "\t\t\tvisible: root.scIsMixstream\n")
     + mixstream_fx_entries()
     + switch_entry("Swap Loop / Beat Jump", "scSwapLoopOrder", "swapLoopOrder", "\t\t\tvisible: root.scHasAutoLoopKnob\n"))
