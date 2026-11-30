@@ -79,8 +79,12 @@ enum { SE_ABI = 0 };
 /* Bounds and waits; test_stems_encode.c shortens the waits. */
 static size_t se_max_retained = 2u << 20;  /* Engine frames kept for a take-over (a handful in practice) */
 static size_t se_max_queued = 8u << 20;    /* renderer packets kept ahead of Engine (minutes of audio) */
-static int se_wait_packet_ms = 20000;      /* for the packet Engine asks for next */
-static int se_wait_end_ms = 20000;         /* for the end record once Engine flushed */
+/* The renderer writes each reply's packets right after its stems, so by the time Engine asks for a packet its stems
+ * have arrived: a packet still missing after a few seconds means the renderer stalled (round 3, first deck run: a
+ * Mac short of memory froze near the end and Engine sat 20 s at 97%). Engine then encodes the rest itself. */
+static int se_wait_packet_ms = 3000;       /* for the packet Engine asks for next */
+static int se_wait_end_ms = 3000;          /* for the end record once Engine flushed */
+static int se_wait_window_ms = 20000;      /* at the first frame, for the check window (the deck child bounds it) */
 enum { SE_WARM = 3 };                      /* frames the real encoder sees before a mid-stream take-over */
 
 struct se_api {
@@ -600,7 +604,7 @@ static int se_send_frame(void *ctx, const void *frame, void *rs) {
         char why[96] = "";
         if (st.conn_fd == -1) snprintf(why, sizeof why, "no renderer packets");
         else {
-            se_pump(se_wait_packet_ms, se_have_window);
+            se_pump(se_wait_window_ms, se_have_window);
             if (!st.session) snprintf(why, sizeof why, "%s", st.why[0] ? st.why : "no session from the renderer");
             else if (!st.win_done) snprintf(why, sizeof why, "no check window");
             else if (!se_have_window()) snprintf(why, sizeof why, "packets do not cover the check window");

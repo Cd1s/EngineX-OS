@@ -289,8 +289,15 @@ static pid_t spawn_child(int kind, const struct stream *pk, int stranger) {
     _exit(0);
 }
 
+static double now_s(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec + t.tv_nsec / 1e9;
+}
+
 int main(void) {
     av_log_set_level(AV_LOG_ERROR);
+    const int shipped_packet_ms = se_wait_packet_ms, shipped_end_ms = se_wait_end_ms;
     se_wait_packet_ms = 400;
     se_wait_end_ms = 400;
     make_planes();
@@ -327,6 +334,17 @@ int main(void) {
            w5, ws, wr, j5, jr);
     CHECK(s5.n == ref.n && contiguous(&s5) && same(&s5, &ok, 0, ok.n / 2), "take-over stream: %d packets", s5.n);
     CHECK(w5 >= fmin(ws, wr) - 1.0 && j5 >= jr - 1.0, "take-over stream decodes worse than its sources");
+
+    /* 5b (round 3): the same stalled renderer with the shipped waits: Engine goes on within seconds, not 20 s, and
+     * the stream is still whole */
+    se_wait_packet_ms = shipped_packet_ms, se_wait_end_ms = shipped_end_ms;
+    double t5 = now_s();
+    struct stream s5b = run(C_NO_TAIL, &ok, 0);
+    double waited = now_s() - t5;
+    se_wait_packet_ms = se_wait_end_ms = 400;
+    printf("stalled renderer: Engine encoded the rest itself after %.1f s\n", waited);
+    CHECK(s5b.n == ref.n && contiguous(&s5b), "stalled-renderer stream: %d packets", s5b.n);
+    CHECK(waited < 5.0, "Engine waited %.1f s for a stalled renderer", waited);
 
     /* 6: a different frame count at the end: Engine's encoder makes the last packet */
     struct stream s6 = run(C_BAD_COUNT, &ok, 0);
