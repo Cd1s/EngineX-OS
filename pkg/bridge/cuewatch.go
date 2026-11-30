@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"testing"
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/compat"
@@ -37,6 +38,102 @@ func (w *CueWatcher) cueEjecting(mount string) bool {
 	return err == nil
 }
 
+// The Eject's write-back skips a stick in sync (#321; right deck, 2026-11-30: the pass and the
+// rb-bridge start before the unmount let Engine open the library again, and the Eject failed).
+// After each pass the watcher leaves, for the edisksd hook, the m.db commit identity and the
+// snapshot file its session last found in sync, while they are still what the stick holds, and
+// removes the line otherwise. At an Eject the hook compares them with the stick
+// (edisksd_hook.c cues_in_sync): a stick Engine has not written since needs no pass, and its
+// unmount follows Engine's release at once.
+const defaultCueInSyncDir = "/run/enginex"
+
+// A stick no pass has seen yet gets one this long after it is first watched, unless an edit's
+// pass comes first: it writes back what an earlier session left and records the stick in sync, so
+// its first Eject runs no pass either (the deck's 6,013-track stick took 693 ms at its Eject).
+const cueBaselineDelay = 20 * time.Second
+
+var (
+	cueInSyncMu  sync.RWMutex
+	cueInSyncDir = defaultCueInSyncDir
+)
+
+// SetCueInSyncDirForTest redirects the in-sync lines to dir and returns the restore function.
+func SetCueInSyncDirForTest(dir string) func() {
+	cueInSyncMu.Lock()
+	old := cueInSyncDir
+	cueInSyncDir = dir
+	cueInSyncMu.Unlock()
+	return func() { SetCueInSyncDirForTest(old) }
+}
+
+func cueInSyncRoot() string {
+	cueInSyncMu.RLock()
+	defer cueInSyncMu.RUnlock()
+	if cueInSyncDir == defaultCueInSyncDir && testing.Testing() {
+		return filepath.Join(os.TempDir(), fmt.Sprintf("enginex-rb-in-sync-test-%d", os.Getpid()))
+	}
+	return cueInSyncDir
+}
+
+// cueInSyncPath is where the hook looks for mount's line: FNV-1a 64 of the mount path.
+func cueInSyncPath(mount string) string {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(mount))
+	return filepath.Join(cueInSyncRoot(), fmt.Sprintf("rb-cues-in-sync-%016x", h.Sum64()))
+}
+
+// cueInSyncLine is the line edisksd_hook.c cues_in_sync parses: keep the two in step.
+func cueInSyncLine(mdb mdbCommitIdent, snap fileIdent) string {
+	return fmt.Sprintf("enginex-cues-in-sync v1 mdb %d %d %d %d %d %d snap %d %d %d %d\n",
+		mdb.file.dev, mdb.file.ino, mdb.file.size, mdb.file.mtimeNS, mdb.changeCounter, mdb.versionValid,
+		snap.dev, snap.ino, snap.size, snap.mtimeNS)
+}
+
+// publishInSync writes mount's in-sync line when s last found the stick in sync and the stick still
+// holds that m.db and snapshot, and removes the line otherwise.
+func publishInSync(mount string, s *CueSession) {
+	path := cueInSyncPath(mount)
+	if mdb, snap, ok := s.cleanScan(); ok {
+		dir := filepath.Join(mount, "Engine Library", "Database2")
+		cur, curOK := readMDBCommitIdent(dir)
+		curSnap, snapOK := statIdent(filepath.Join(dir, rbstate.SnapshotName))
+		if curOK && snapOK && cur == mdb && curSnap == snap && writeInSyncLine(path, cueInSyncLine(mdb, snap)) == nil {
+			return
+		}
+	}
+	_ = os.Remove(path)
+}
+
+func writeInSyncLine(path, line string) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	_, err = f.WriteString(line)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+	}
+	return err
+}
+
+func (w *CueWatcher) baselineDelay() time.Duration {
+	if w.baseline > 0 {
+		return w.baseline
+	}
+	return cueBaselineDelay
+}
+
 const (
 	cueWatcherDefaultFallback  = 15 * time.Second
 	cueWatcherDefaultReadiness = 60 * time.Second
@@ -51,6 +148,7 @@ type mountEntry struct {
 // itself, a quiet period after Engine's last write to a stick's m.db (#321).
 type CueWatcher struct {
 	quiet, retry time.Duration
+	baseline     time.Duration // first pass of a stick no edit has triggered yet; 0: cueBaselineDelay
 	// poll is how often active sticks' m.db are looked at: stopped when 0 rekordbox sticks
 	// are mounted on Linux where /proc/self/mountinfo notifies mount/unmount via EPOLLPRI.
 	poll            time.Duration
@@ -324,7 +422,9 @@ func (w *CueWatcher) rescan() {
 	}
 	for mount, id := range now {
 		if w.sticks[mount] == nil {
-			var due time.Time
+			// A new session vouches for nothing yet; its first pass (cueBaselineDelay) does.
+			_ = os.Remove(cueInSyncPath(mount))
+			due := time.Now().Add(w.baselineDelay())
 			if needsInitialSettle(mount) {
 				due = time.Now().Add(w.quiet)
 			}
@@ -348,6 +448,7 @@ func (w *CueWatcher) rescan() {
 // forget stops watching the sticks keep does not match by mount path and mount/view identity.
 func (w *CueWatcher) forget(keep map[string]string) {
 	type forgotten struct {
+		mount string
 		stick *cueStick
 		done  <-chan struct{}
 	}
@@ -360,7 +461,7 @@ func (w *CueWatcher) forget(keep map[string]string) {
 				st.cancel()
 			}
 			delete(w.sticks, mount)
-			gone = append(gone, forgotten{stick: st, done: st.running})
+			gone = append(gone, forgotten{mount: mount, stick: st, done: st.running})
 		}
 	}
 	w.mu.Unlock()
@@ -369,6 +470,7 @@ func (w *CueWatcher) forget(keep map[string]string) {
 			<-item.done
 		}
 		item.stick.clearKeys()
+		_ = os.Remove(cueInSyncPath(item.mount))
 	}
 }
 
@@ -415,6 +517,7 @@ func (w *CueWatcher) run(ctx context.Context, mount string, st *cueStick, done c
 			return nil
 		}})
 		moreSettle = err == nil && res.PendingSettle > 0
+		publishInSync(mount, &st.session)
 		switch {
 		case err == nil, ctx.Err() != nil, errors.Is(err, errUnownedClusters):
 		case errors.Is(err, errNotQuiet):
@@ -463,6 +566,7 @@ func (w *CueWatcher) exclusive(ctx context.Context, mount string, opts WriteBack
 		if st == nil {
 			w.mu.Unlock()
 			res, err := w.pass(ctx, mount, opts)
+			publishInSync(mount, opts.Session)
 			if !opts.OnEject && rekordboxStick(mount) {
 				w.Notify()
 			}
@@ -475,6 +579,7 @@ func (w *CueWatcher) exclusive(ctx context.Context, mount string, opts WriteBack
 			w.mu.Unlock()
 			opts.Session = &st.session
 			res, err := w.pass(ctx, mount, opts)
+			publishInSync(mount, opts.Session)
 			w.mu.Lock()
 			close(done)
 			if st.running == done {

@@ -3,12 +3,14 @@
 // All mount changes occur before Engine attaches. Only recorded mount IDs may
 // be removed; a failed eject restores the preallocated private view tree.
 #define _GNU_SOURCE
+#include <arpa/inet.h>
 #include <dirent.h>
 #include <dlfcn.h>
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -23,6 +25,7 @@
 #include <sys/mount.h>
 #include <sys/random.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/syscall.h>
@@ -948,10 +951,23 @@ static const char *systemd_run_path(void) {
 static void import_unit(const char *target,char out[64]) {
     snprintf(out,64,"enginex-rb-import-%016llx.service",(unsigned long long)hash_bytes(UINT64_C(14695981039346656037),target,strlen(target)));
 }
+// Both helpers are transient units (systemd-run --unit=... --collect): systemd keeps a loaded
+// transient unit's file in /run/systemd/transient (systemd 255 on every model) and removes it when
+// the unit is unloaded. No file, nothing to stop: no systemctl between Engine's release and the
+// unmount. Two of them ran on every Eject try, 54-62 ms each on a deck (right deck, 2026-11-30).
+#ifndef SYSTEMD_TRANSIENT_DIR
+#define SYSTEMD_TRANSIENT_DIR "/run/systemd/transient"
+#endif
+static int unit_loaded(const char *unit) {
+    char p[PATH_MAX];struct stat st;
+    if(snprintf(p,sizeof p,"%s/%s",SYSTEMD_TRANSIENT_DIR,unit)>=(int)sizeof p)return 1;
+    return !lstat(p,&st)||errno!=ENOENT; // in doubt, stop it as before
+}
 // The job writes its stage on the stick: stop it before the unmount, so an ejected stick is never
 // pulled half-written. Stopped, it goes on from its last pass at the next mount. Not running is fine.
 static void stop_import(const char *target) {
     char unit[64];import_unit(target,unit);
+    if(!unit_loaded(unit))return;
     char *const a[]={(char *)SYSTEMCTL_PATH,"stop","--quiet",unit,NULL};
     if(run(a,now_ms()+8000)&&errno==ETIMEDOUT)note("background import did not stop on",target,errno);
 }
@@ -966,6 +982,7 @@ static void remount_unit(const char *target,char out[64]) {
 // remove triggers a lazy unmount.
 static void stop_remount(const char *target) {
     char unit[64];remount_unit(target,unit);
+    if(!unit_loaded(unit))return;
     char *const a[]={(char *)SYSTEMCTL_PATH,"stop","--quiet",unit,NULL};
     if(run(a,now_ms()+8000)&&errno==ETIMEDOUT)note("remount helper did not stop on",target,errno);
 }
@@ -2800,6 +2817,127 @@ static int unmount_view(struct libmnt_context *ctx,struct owned_view *v,int (*re
 #ifndef WRITEBACK_TIMEOUT_MS
 #define WRITEBACK_TIMEOUT_MS 12000
 #endif
+// The Eject's cue write-back runs only when the deck has an edit to write. After a pass that left
+// the stick in sync with Engine's library, stream-sync's watcher writes
+// /run/enginex/rb-cues-in-sync-<hash of the mount> (pkg/bridge cueInSyncLine): the m.db commit
+// identity and the snapshot it found then. The same identity now means Engine wrote nothing since,
+// so there is nothing to write: no pass, no process, and the unmount follows Engine's release at
+// once. Right deck, 2026-11-30: the 585 ms spent before the unmount (469 ms of it rb-bridge's
+// start) let Engine open the library again, and every Eject try failed "target is busy". The
+// identity is the bridge's own (readMDBCommitIdent, statIdent): no live journal or WAL; m.db's
+// device, inode, size, mtime, header change counter and version-valid-for; the snapshot's device,
+// inode, size and mtime. Any difference or doubt runs the pass as before.
+#ifndef CUES_IN_SYNC_DIR
+#define CUES_IN_SYNC_DIR "/run/enginex"
+#endif
+static int cues_in_sync_path(const char *target,char p[PATH_MAX]) {
+    return target&&volume(target)&&snprintf(p,PATH_MAX,"%s/rb-cues-in-sync-%016llx",CUES_IN_SYNC_DIR,
+               (unsigned long long)hash_bytes(UINT64_C(14695981039346656037),target,strlen(target)))<(int)PATH_MAX?0:-1;
+}
+struct file_ident{unsigned long long dev,ino;long long size,mtime_ns;};
+static int file_ident_of(const char *path,struct file_ident *id) {
+    struct stat st;
+    if(lstat(path,&st)||!S_ISREG(st.st_mode))return -1;
+    id->dev=(unsigned long long)st.st_dev;id->ino=(unsigned long long)st.st_ino;id->size=(long long)st.st_size;
+    id->mtime_ns=(long long)st.st_mtim.tv_sec*1000000000LL+st.st_mtim.tv_nsec;
+    return 0;
+}
+static int same_ident(const struct file_ident *a,const struct file_ident *b) {
+    return a->dev==b->dev&&a->ino==b->ino&&a->size==b->size&&a->mtime_ns==b->mtime_ns;
+}
+static int sidecar_idle(const char *dir,const char *name) {
+    char p[PATH_MAX];struct stat st;
+    if(path_join(p,sizeof p,dir,name))return 0;
+    if(lstat(p,&st))return errno==ENOENT;
+    return S_ISREG(st.st_mode)&&!st.st_size;
+}
+static int cues_in_sync(const char *target) {
+    char mark[PATH_MAX],dir[PATH_MAX],p[PATH_MAX],line[256];
+    if(cues_in_sync_path(target,mark))return 0;
+    int fd=open(mark,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    if(fd<0)return 0;
+    struct stat st;ssize_t n=-1;
+    if(!fstat(fd,&st)&&S_ISREG(st.st_mode)&&st.st_uid==geteuid()&&!(st.st_mode&022))n=read(fd,line,sizeof line-1);
+    close(fd);
+    if(n<=0)return 0;
+    line[n]=0;
+    struct file_ident mdb,snap,cur;unsigned cc,vv;int used=-1;
+    if(sscanf(line,"enginex-cues-in-sync v1 mdb %llu %llu %lld %lld %u %u snap %llu %llu %lld %lld\n%n",&mdb.dev,&mdb.ino,
+              &mdb.size,&mdb.mtime_ns,&cc,&vv,&snap.dev,&snap.ino,&snap.size,&snap.mtime_ns,&used)!=10||used!=(int)n)return 0;
+    if(path_join(dir,sizeof dir,target,"Engine Library/Database2")||!sidecar_idle(dir,"m.db-journal")||!sidecar_idle(dir,"m.db-wal"))return 0;
+    if(path_join(p,sizeof p,dir,"m.db")||file_ident_of(p,&cur)||cur.size<100||!same_ident(&cur,&mdb))return 0;
+    unsigned char hdr[100];
+    fd=open(p,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    if(fd<0)return 0;
+    n=pread(fd,hdr,sizeof hdr,0);close(fd);
+    if(n!=(ssize_t)sizeof hdr||hfs_be32(hdr+24)!=cc||hfs_be32(hdr+92)!=vv)return 0;
+    return !path_join(p,sizeof p,dir,".rb-bridge-snapshot")&&!file_ident_of(p,&cur)&&same_ident(&cur,&snap);
+}
+// When there is an edit to write, stream-sync's deck-local gateway runs the Eject's pass with the
+// keys and rows its watcher kept: the request internal/cli finalWriteBack makes, sent from here so
+// the pass starts at once and not after rb-bridge's start (259-469 ms on a deck). 1: stream-sync
+// took the pass (done; failed; or still running when the budget ran out, so no time is left for
+// another); 0: nothing took it, and rb-bridge runs it as before.
+#ifndef WRITEBACK_GATEWAY_PORT
+#define WRITEBACK_GATEWAY_PORT 8080
+#endif
+static int wait_fd(int fd,short events,int64_t deadline) {
+    for(;;) {
+        int64_t left=deadline-now_ms();
+        if(left<=0){errno=ETIMEDOUT;return -1;}
+        struct pollfd pfd={.fd=fd,.events=events};
+        int r=poll(&pfd,1,left>INT_MAX?INT_MAX:(int)left);
+        if(r>0)return 0;
+        if(r<0&&errno!=EINTR)return -1;
+    }
+}
+static int writeback_via_gateway(const char *target,int64_t deadline) {
+    const char *name=volume(target);int port=WRITEBACK_GATEWAY_PORT;
+    if(!name||port<=0||port>65535)return 0;
+    char req[3*NAME_MAX+256];size_t len=(size_t)snprintf(req,sizeof req,"POST /v1/enginex/rekordbox/writeback?final=1&drive=");
+    for(const unsigned char *c=(const unsigned char *)name;*c;c++) {
+        if(len+4>=sizeof req)return 0;
+        if((*c>='A'&&*c<='Z')||(*c>='a'&&*c<='z')||(*c>='0'&&*c<='9')||*c=='-'||*c=='.'||*c=='_'||*c=='~')req[len++]=(char)*c;
+        else len+=(size_t)snprintf(req+len,sizeof req-len,"%%%02X",*c);
+    }
+    int w=snprintf(req+len,sizeof req-len," HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nUser-Agent: edisksd-hook\r\n"
+                   "Content-Length: 0\r\nConnection: close\r\n\r\n",port);
+    if(w<0||(size_t)w>=sizeof req-len)return 0;
+    len+=(size_t)w;
+    int fd=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0);
+    if(fd<0)return 0;
+    struct sockaddr_in a;memset(&a,0,sizeof a);
+    a.sin_family=AF_INET;a.sin_port=htons((uint16_t)port);a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    int taken=0,soerr=0;socklen_t sl=sizeof soerr;
+    int64_t sent_by=now_ms()+1000;if(sent_by>deadline)sent_by=deadline;
+    if((connect(fd,(struct sockaddr *)&a,sizeof a)&&errno!=EINPROGRESS)||wait_fd(fd,POLLOUT,sent_by)||
+       getsockopt(fd,SOL_SOCKET,SO_ERROR,&soerr,&sl)||soerr)goto out;
+    for(size_t off=0;off<len;) {
+        ssize_t r=send(fd,req+off,len-off,MSG_NOSIGNAL);
+        if(r>0){off+=(size_t)r;continue;}
+        if(r<0&&(errno==EAGAIN||errno==EINTR)&&!wait_fd(fd,POLLOUT,sent_by))continue;
+        goto out;
+    }
+    taken=1;
+    char resp[2048];size_t got=0;
+    while(got<sizeof resp-1) {
+        if(wait_fd(fd,POLLIN,deadline)){note("cue write-back did not finish on",target,ETIMEDOUT);goto out;}
+        ssize_t r=recv(fd,resp+got,sizeof resp-1-got,0);
+        if(r>0){got+=(size_t)r;continue;}
+        if(r<0&&(errno==EAGAIN||errno==EINTR))continue;
+        break;
+    }
+    resp[got]=0;
+    int code=0;
+    if(sscanf(resp,"HTTP/1.%*d %d",&code)!=1)code=0;
+    char *body=strstr(resp,"\r\n\r\n");body=body?body+4:resp+got;
+    body[strcspn(body,"\r\n")]=0;
+    if(code==200)fprintf(stderr,"edisksd-hook: cue write-back on %s: %s\n",target,body);
+    else if(code==400)fprintf(stderr,"edisksd-hook: cue write-back failed on %s: %s\n",target,body);
+    else taken=0; // not stream-sync's pass (an earlier build, or another server): rb-bridge runs it
+out:
+    close(fd);return taken;
+}
 // #321: write modified Engine Hot Cues / Loops back to a writable rekordbox stick
 // on a normal Eject before the volume is unmounted. Never runs on pull/lazy detach
 // or read-only HFS+ overlay views, and failures never block unmount.
@@ -2808,10 +2946,12 @@ static void writeback_cues_on_eject(const char *target) {
     if(statvfs(target,&v)||(v.f_flag&ST_RDONLY))return;
     char state[PATH_MAX];
     if(path_join(state,sizeof state,target,"Engine Library/Database2/.rb-bridge-snapshot")||safe_path(state,0))return;
-    if(!has_export(target))return;
+    if(!has_export(target)||cues_in_sync(target))return;
+    int64_t deadline=now_ms()+WRITEBACK_TIMEOUT_MS;
+    if(writeback_via_gateway(target,deadline))return;
     const char *rb=RB_BRIDGE_PATH();
     char *const a[]={(char *)rb,"--mount-path",(char *)target,"--writeback-cues","--on-eject",NULL};
-    if(run(a,now_ms()+WRITEBACK_TIMEOUT_MS))note("cue write-back failed on",target,errno);
+    if(run(a,deadline))note("cue write-back failed on",target,errno);
 }
 // edisksd's removal path can leave its directory after a surprise disconnect.
 // Remove only an empty, root-owned direct child, after our mounts are gone.
