@@ -212,6 +212,11 @@ type aacRun struct {
 }
 
 func newAACRun(t *testing.T, link *aacLink, packets bool) *aacRun {
+	return newAACRunWith(t, link, packets, true)
+}
+
+// newAACRunWith: session false is a worker that never sends the session record (an older one, or one without PyAV).
+func newAACRunWith(t *testing.T, link *aacLink, packets, session bool) *aacRun {
 	r := &aacRun{t: t, out: &bytes.Buffer{}, link: link}
 	r.p = newPipeline(r.out)
 	r.p.holdFor(link)
@@ -226,7 +231,9 @@ func newAACRun(t *testing.T, link *aacLink, packets bool) *aacRun {
 	r.pts = -1024
 	r.feed([]byte("numChannels=2\nsampleRate=44100\nmaxBlockSize=1024\n\n"))
 	r.render.Write([]byte("session=FFFFFFFFFFFFFFFF\n\npreparing=ready\nnumReturnChannels=8\n\n"))
-	r.render.Write(record(aacSession(44100)))
+	if session {
+		r.render.Write(record(aacSession(44100)))
+	}
 	return r
 }
 
@@ -373,6 +380,53 @@ func TestPipelineGivesUpOnSilenceAndOnMissingPackets(t *testing.T) {
 		case <-got: // the helper gave up: the hook sees the connection end and encodes with Engine
 		case <-time.After(5 * time.Second):
 			t.Fatalf("%s: link still open", tc.name)
+		}
+		if !strings.Contains(link.result(), "encode=engine") {
+			t.Fatalf("%s: %q", tc.name, link.result())
+		}
+	}
+}
+
+// A new enginex-stemsd running a worker without the encoder (an older worker such as the #197 reporter's demucs-mlx
+// one, or no PyAV) sends stems with no session record before them; an encoder that stops sends its end record
+// before the window is covered. Either way no packets are coming: Engine gets its stems at once and encodes them,
+// instead of waiting up to aacWindowWait for them.
+func TestPipelineDoesNotWaitForPacketsThatNeverCome(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		session bool
+	}{{"no session record", false}, {"end record before the window", true}} {
+		link, hook := hookPair(t)
+		got := readHook(hook)
+		r := newAACRunWith(t, link, false, tc.session)
+		if tc.session {
+			end := aacEnd(0)
+			end[1] = 0 // the worker's encoder failed
+			r.render.Write(record(end))
+		}
+		const blocks = 8 // far less than the 2 s window: a held pipeline would still give Engine nothing
+		for i := 0; i < blocks; i++ {
+			r.block(0.5)
+			if i >= 1 {
+				r.answer(i - 1)
+			}
+		}
+		if r.framesWithEngine() == 0 {
+			t.Fatalf("%s: Engine's stems wait for packets that never come", tc.name)
+		}
+		select {
+		case <-got: // the helper gave up: the hook sees the connection end and encodes with Engine from frame 0
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: link still open", tc.name)
+		}
+		r.feed([]byte("action=done\n\n"))
+		r.answer(blocks - 1)
+		r.render.Write([]byte("returnFrames=0\n\n"))
+		if err := r.p.Complete(); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if n := r.framesWithEngine(); n != blocks*1024 {
+			t.Fatalf("%s: Engine got %d frames", tc.name, n)
 		}
 		if !strings.Contains(link.result(), "encode=engine") {
 			t.Fatalf("%s: %q", tc.name, link.result())

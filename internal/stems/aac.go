@@ -50,6 +50,7 @@ type aacLink struct {
 
 	// below: only the response reader and the pipeline (under its lock) touch these
 	session  bool
+	ended    bool  // the renderer's end record came: no more packets follow
 	lastEnd  int64 // end of the last packet forwarded, in frames (the first packet starts at -1024)
 	nextWin  int   // the next candidate window starts at nextWin seconds
 	window   bool
@@ -134,6 +135,7 @@ func (l *aacLink) message(m []byte) {
 		}
 		l.lastEnd = int64(binary.LittleEndian.Uint64(m[8:])) + int64(binary.LittleEndian.Uint64(m[16:]))
 	case 'E':
+		l.ended = true
 	default:
 		l.giveUp()
 		return
@@ -192,7 +194,11 @@ func (l *aacLink) hold(planes [][]byte, queued, rate int, final bool) bool {
 		l.released = true
 		return true
 	}
-	if l.gone.Load() || len(planes) != 8 || rate <= 0 {
+	// A renderer that encodes sends its session record before its first stems: stems without one (an older worker,
+	// no PyAV) or an end record before the window is covered (its encoder stopped) mean no packets are coming, so
+	// Engine encodes at once instead of waiting for them.
+	if l.gone.Load() || len(planes) != 8 || rate <= 0 || !l.session && queued > 0 ||
+		l.ended && (!l.window || l.lastEnd < l.winEnd-aacLookahead) {
 		l.giveUp()
 		return release()
 	}
