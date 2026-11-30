@@ -30,6 +30,7 @@
     X(SSO, "sso") \
     X(APPLE_MUSIC, "apple-music") \
     X(STEMS, "stems") \
+    X(STEMS_ENCODE, "stems-encode") \
     X(BLUETOOTH, "bluetooth") \
     X(FILESYSTEMS, "filesystems") \
     X(READONLY_STICKS, "readonly-sticks") \

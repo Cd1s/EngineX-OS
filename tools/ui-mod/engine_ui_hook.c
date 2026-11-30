@@ -63,6 +63,7 @@ static struct sc_tap live_tap; // #50, every Engine build; .bss (512 KiB ring), 
 #include "pioneer_fx.h"
 #include "fx_selector.h"
 #endif
+#include "stems_encode.h"
 
 // The A32 trampoline installers: the AArch64 build (AZ04) never calls them.
 #if defined(__aarch64__)
@@ -354,7 +355,7 @@ void avcodec_free_context(void **avctx) {
     void (*real)(void **) = next_symbol(&av_codec_free_ctx_cache, "avcodec_free_context");
     if (!real) return;
     if (avctx && *avctx) fg_dec_forget(*avctx);
-    real(avctx);
+    se_free_context(avctx, (void *)real); /* #197: forgets Engine's stems encoder (stems_encode.h), then frees */
 }
 
 // #58: the toggle is master_limiter=1 in settings.conf, polled once a second
@@ -6618,6 +6619,34 @@ int pthread_getaffinity_np(pthread_t thread, size_t cpusetsize, cpu_set_t *cpuse
     if (!real_fn) return ENOSYS;
     int res = real_fn(thread, cpusetsize, cpuset);
     return res;
+}
+
+// #197: Engine's stems writer (RenderStemsJob, thread StemRender) takes a LAN renderer's finished AAC packets
+// instead of encoding the 8 stem planes itself (stems_encode.h). Engine still muxes, encrypts and places the file.
+// Every other encoder, decoder and process is passed straight through.
+static int se_allowed(void) { return is_engine() && hf_on(HF_STEMS_ENCODE); }
+
+HF_INTERPOSE(HF_STEMS_ENCODE)
+int avcodec_open2(void *ctx, const void *codec, void **options) {
+    static void *ro, *rs, *rr, *rf;
+    void *real = next_symbol(&ro, "avcodec_open2");
+    if (!real) return -ENOSYS;
+    return se_open2(ctx, codec, options, real, next_symbol(&rs, "avcodec_send_frame"),
+                    next_symbol(&rr, "avcodec_receive_packet"), next_symbol(&rf, "avcodec_free_context"));
+}
+
+HF_INTERPOSE(HF_STEMS_ENCODE)
+int avcodec_send_frame(void *ctx, const void *frame) {
+    static void *cache;
+    void *real = next_symbol(&cache, "avcodec_send_frame");
+    return real ? se_send_frame(ctx, frame, real) : -ENOSYS;
+}
+
+HF_INTERPOSE(HF_STEMS_ENCODE)
+int avcodec_receive_packet(void *ctx, void *pkt) {
+    static void *cache;
+    void *real = next_symbol(&cache, "avcodec_receive_packet");
+    return real ? se_receive_packet(ctx, pkt, real) : -ENOSYS;
 }
 
 // #61 / #67: One-shot ALSA boot loader for SC LIVE 4 (inmusic,jp21) and devices
