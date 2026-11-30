@@ -97,7 +97,8 @@ func (u *unpackWriter) Write(b []byte) (int, error) {
 	return len(b), cmpErr(e, u.err)
 }
 
-// packWriter rewrites the worker's replies before they leave the renderer.
+// packWriter rewrites the worker's replies before they leave the renderer. With aac set (#197), the worker's
+// "aac=<n>" records (engine_aac.py) leave as aac(record) instead: 'A' frames, never in Engine's stream.
 type packWriter struct {
 	w      io.Writer
 	s      stream
@@ -105,6 +106,8 @@ type packWriter struct {
 	cur    []byte
 	want   int
 	err    error
+	aac    func([]byte) error
+	inAAC  bool
 }
 
 func newPackWriter(w io.Writer) *packWriter {
@@ -112,7 +115,9 @@ func newPackWriter(w io.Writer) *packWriter {
 	p.s.keep = true
 	p.s.data = func(b []byte) {
 		p.cur = append(p.cur, b...)
-		if len(p.cur) == p.want && p.err == nil {
+		if len(p.cur) == p.want && p.err == nil && p.inAAC {
+			p.err, p.inAAC = p.aac(p.cur), false
+		} else if len(p.cur) == p.want && p.err == nil {
 			// Stems are stem-major planes: the first 3/4 are vocals, bass, drums.
 			out := make([]byte, p.want*3/8)
 			packSamples(out, p.cur[:p.want*3/4])
@@ -124,6 +129,14 @@ func newPackWriter(w io.Writer) *packWriter {
 
 func (p *packWriter) Write(b []byte) (int, error) {
 	e := p.s.feed(b, func(f map[string]string) (int64, error) {
+		if v, ok := f["aac"]; ok {
+			n, err := strconv.Atoi(v)
+			if p.aac == nil || err != nil || n < 16 || n > maxFrame || len(f) != 1 {
+				return 0, fmt.Errorf("stems pack: bad aac record %q", v)
+			}
+			p.want, p.cur, p.inAAC = n, p.cur[:0], true
+			return int64(n), nil
+		}
 		if v, ok := f["numReturnChannels"]; ok {
 			n, err := strconv.Atoi(v)
 			if err != nil || n <= 0 || n > 64 || n%4 != 0 {

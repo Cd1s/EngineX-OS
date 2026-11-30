@@ -41,6 +41,8 @@ fi
 [ -x "$venv/bin/python3" ] || python3 -m venv "$venv"
 py=$venv/bin/python3
 "$py" -c 'import numpy, scipy' 2>/dev/null || "$py" -m pip install -q numpy scipy
+# #197: PyAV lets this computer also encode the stems for the deck; without it the deck encodes them as before.
+"$py" -c 'import av' 2>/dev/null || "$py" -m pip install -q av || echo "EngineX OS: PyAV unavailable; the deck encodes the stems itself" >&2
 case $backend in
   demucs|htdemucs) "$py" -c 'import demucs' 2>/dev/null || "$py" -m pip install -q demucs ;;
   auto) "$py" -c 'import demucs' 2>/dev/null || "$py" -m pip install -q demucs || echo "EngineX OS: demucs unavailable for auto backend; falling back to hpss" >&2 ;;
@@ -111,4 +113,21 @@ else
   echo "EngineX OS: LAN Stems worker starting (tip: pass --with-tunnel to also launch a domain-free Cloudflare Quick Tunnel)" >&2
 fi
 
-exec "$bin" -listen 0.0.0.0:17890 -token-file "$token_file" -python "$py" -worker "$here/worker.py" -backend "$backend" -sessions 2
+# One render at a time on a computer with 8 GB or less: two htdemucs sessions next to other work made an 8 GB Mac
+# mini swap and stall a render (#197 round 3). ENGINEX_STEMS_SESSIONS overrides; unknown memory keeps two.
+sessions=${ENGINEX_STEMS_SESSIONS:-}
+if [ -z "$sessions" ]; then
+  mem=$(sysctl -n hw.memsize 2>/dev/null || awk '/^MemTotal:/ {printf "%.0f", $2 * 1024}' /proc/meminfo 2>/dev/null || echo 0)
+  sessions=2
+  case $mem in ''|0|*[!0-9]*) ;; *) [ "$mem" -gt 9126805504 ] || sessions=1 ;; esac
+fi
+# A render starts only with this much memory free (enginex-stemsd's default: 2048 MB for htdemucs, 512 for hpss).
+# ENGINEX_STEMS_MIN_FREE_MB raises it when the worker's `render:` line shows a larger peak on this computer.
+min_free=
+case ${ENGINEX_STEMS_MIN_FREE_MB:-} in
+  '') ;;
+  *[!0-9]*) echo "ENGINEX_STEMS_MIN_FREE_MB must be a whole number of MB" >&2; exit 2 ;;
+  *) min_free="-min-free-mb $ENGINEX_STEMS_MIN_FREE_MB" ;;
+esac
+# shellcheck disable=SC2086 # min_free is a flag and its value, or nothing
+exec "$bin" -listen 0.0.0.0:17890 -token-file "$token_file" -python "$py" -worker "$here/worker.py" -backend "$backend" -sessions "$sessions" $min_free

@@ -15,9 +15,12 @@ import argparse
 import ctypes
 import io
 import os
+import queue
 import select
+import struct
 import sys
 import threading
+import time
 from collections import deque
 
 os.environ.setdefault('OPENBLAS_NUM_THREADS', '4')
@@ -403,6 +406,58 @@ def configure_torch_threads(torch):
             pass
 
 
+def pick_device(torch, need=2 << 30):
+    """#197 round 3: a CUDA card only when it has the memory for htdemucs (it has its own); Apple's GPU shares the
+    computer's memory, which enginex-stemsd checked before the render started; else the CPU."""
+    if torch.cuda.is_available():
+        try:
+            free = torch.cuda.mem_get_info()[0]
+        except Exception:
+            free = need
+        if free >= need:
+            return 'cuda'
+        print('htdemucs on the CPU: the GPU has %.1f GB free' % (free / 2**30), file=sys.stderr)
+    if torch.backends.mps.is_available():
+        return 'mps'
+    return 'cpu'
+
+
+def peak_memory():
+    """The worker's peak memory for the timing line: resident, and Metal's on Apple's GPU."""
+    try:
+        import resource
+    except ImportError:  # Windows
+        return ''
+    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == 'darwin' else 1024)
+    mps = 0
+    if getattr(load_demucs, 'device', '') == 'mps':
+        try:  # Metal keeps its cache for the whole render, so at the end this is its peak
+            import torch
+            mps = torch.mps.driver_allocated_memory()
+        except Exception:
+            mps = 0
+    return ', peak memory %.1f GB%s' % (rss / 2**30, ', mps %.1f GB' % (mps / 2**30) if mps else '')
+
+
+def cached_htdemucs(get_model):
+    """#197 round 3: htdemucs from the local Hugging Face cache without asking the hub (demucs 4.1 fetches its
+    weights there; every render used to ask online and log an unauthenticated-request warning). A missing or
+    partial cache, or an older demucs without the hub, loads as before."""
+    try:
+        from huggingface_hub import constants
+    except ImportError:
+        return get_model('htdemucs')
+    online = constants.HF_HUB_OFFLINE
+    constants.HF_HUB_OFFLINE = True
+    try:
+        return get_model('htdemucs')
+    except Exception:
+        pass
+    finally:
+        constants.HF_HUB_OFFLINE = online
+    return get_model('htdemucs')
+
+
 def load_demucs():
     """Returns separate(x (channels, n) float32, rate) -> (4, channels, n)."""
     global _model
@@ -411,11 +466,11 @@ def load_demucs():
     from demucs.apply import apply_model
     from demucs.pretrained import get_model
     from julius import resample_frac
-    device = ('cuda' if torch.cuda.is_available() else
-              'mps' if torch.backends.mps.is_available() else 'cpu')
+    device = pick_device(torch)
     configure_torch_threads(torch)
     if _model is None:
-        _model = get_model('htdemucs').to(device).eval()
+        _model = cached_htdemucs(get_model).to(device).eval()
+    load_demucs.device = device
     model = _model
     order = [model.sources.index(s) for s in ('vocals', 'bass', 'drums')]
     default_overlap = 0.1 if device == 'cpu' else 0.25
@@ -437,6 +492,10 @@ def load_demucs():
         if rate != model.samplerate:
             y = resample_frac(y, model.samplerate, rate)
         y = y.cpu().numpy().astype(np.float32)[..., :n]
+        if device == 'mps' and os.environ.get('STEMS_MPS_EMPTY_CACHE') == '1':
+            # #197 round 4: off. Round 3 emptied Metal's cache after every chunk; with it the 8 GB Mac mini stopped
+            # for over 30 s a few chunks into two renders in a row, and the deck gave up. Kept only to repeat that test.
+            torch.mps.empty_cache()
         y = np.pad(y, ((0, 0), (0, 0), (0, n - y.shape[-1])))
         if channels == 1:
             y = y.mean(axis=1, keepdims=True)
@@ -501,6 +560,21 @@ class DemucsSeparator:
         return out
 
 
+def engine_encoder(rate, channels):
+    """#197: Engine's stems encode on this computer when the deck asked for it (ENGINEX_STEMS_AAC=1), else None."""
+    if os.environ.get('ENGINEX_STEMS_AAC') != '1':
+        return None
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from engine_aac import EngineEncoder
+        encoder = EngineEncoder(rate, channels)
+    except Exception as e:  # no PyAV, a mono track, an unknown FFmpeg layout: the deck encodes as before
+        print('AAC packets for the deck: off (%s)' % e, file=sys.stderr)
+        return None
+    print('AAC packets for the deck: on', file=sys.stderr)
+    return encoder
+
+
 def serve(src, dst, backend='hpss'):
     # The original parent treats initReply/ack/feedback/reply as log labels;
     # they are not required keys on the wire.
@@ -520,23 +594,97 @@ def serve(src, dst, backend='hpss'):
         raise ValueError('unsupported channel count or sample rate')
     if not 1 <= max_block <= MAX_BLOCK:
         raise ValueError('unsupported block size')
+    # #197 round 3: one timing line per render (where the time goes: the deck, the model, separation, encode, send)
+    clock = dict.fromkeys(('wait', 'model', 'separate', 'encode', 'send'), 0.0)
+    started, received = time.monotonic(), 0
+
+    def timed(part, fn, *args):
+        t = time.monotonic()
+        try:
+            return fn(*args)
+        finally:
+            clock[part] += time.monotonic() - t
+
     if backend == 'htdemucs':
-        separator = DemucsSeparator(channels, sample_rate)
+        separator = timed('model', DemucsSeparator, channels, sample_rate)
+        device = getattr(load_demucs, 'device', '?')
     else:
-        separator = Separator(channels, sample_rate)
+        separator, device = Separator(channels, sample_rate), 'hpss'
     queued = np.empty((4, channels, 0), np.float32)
+    encoder = engine_encoder(sample_rate, channels)
     header_write(dst, preparing='ready')
     header_write(dst, preparing='ready', numReturnChannels=channels*4)
+    lock = threading.Lock()  # the stems replies and the encoder's records share dst
+
+    flushing = [True]  # the encoder thread flushes its own records; inline, reply() flushes once per reply
+
+    def record(message):
+        # #197: one Engine-encoder message for the deck (engine_aac.py); enginex-stemsd passes it on beside the stems
+        with lock:
+            header_write(dst, aac=len(message))
+            dst.write(message)
+            if flushing[0]:
+                dst.flush()
+
+    if encoder:
+        record(encoder.session())  # before the first stems: the deck knows at once that packets will come
+
+    def encode(chunk):
+        """Engine's encode of one reply's stems (chunk None: the tail and the end message)."""
+        nonlocal encoder
+        if encoder is None:
+            return
+        t = time.monotonic()
+        try:
+            for m in (encoder.finish() if chunk is None else encoder.encode(chunk)):
+                record(m)
+        except Exception as e:  # the deck then encodes the rest itself
+            print('AAC packets for the deck stopped: %s' % e, file=sys.stderr)
+            record(struct.pack('<cBHIQ', b'E', 0, 0, 0, 0))
+            encoder = None
+        clock['encode'] += time.monotonic() - t
+
+    # #197 round 3, opt-in for an A/B on the renderer (STEMS_ENCODE_THREAD=1): the encode on its own thread beside
+    # the next separation. On a CPU-only build host it gained 2% (the GIL is shared), so inline stays the default.
+    jobs = queue.Queue(maxsize=256)
+
+    def encoding():
+        while True:
+            chunk = jobs.get()
+            encode(chunk)
+            if chunk is None:
+                return
+
+    threaded = encoder is not None and os.environ.get('STEMS_ENCODE_THREAD') == '1'
+    encoder_thread = threading.Thread(target=encoding, daemon=True) if threaded else None
+    if encoder_thread:
+        encoder_thread.start()
+    flushing[0] = threaded
 
     def reply(frames):
         nonlocal queued
         chunk = queued[:, :, :frames]
         queued = queued[:, :, frames:]
-        header_write(dst, returnFrames=chunk.shape[-1])
-        dst.write(chunk.astype('<f4', copy=False).tobytes(order='C'))
-        dst.flush()
+        t = time.monotonic()
+        with lock:
+            header_write(dst, returnFrames=chunk.shape[-1])
+            dst.write(chunk.astype('<f4', copy=False).tobytes(order='C'))
+            if encoder_thread:
+                dst.flush()
+        clock['send'] += time.monotonic() - t
+        if encoder and chunk.shape[-1]:
+            if encoder_thread:
+                jobs.put(chunk)
+            else:
+                encode(chunk)
+        if not encoder_thread:
+            # #197 round 4: as in round 2, the stems and their packets leave together, in one flush per reply (round
+            # 3 flushed the stems first and then every packet on its own)
+            t = time.monotonic()
+            dst.flush()
+            clock['send'] += time.monotonic() - t
 
-    fields = header_read(src)
+    fields = timed('wait', header_read, src)
     while fields is not None:
         # Blocks already waiting (a pipelining client sends ahead) are separated
         # together; each still gets its own reply. A client that waits for every
@@ -552,27 +700,38 @@ def serve(src, dst, backend='hpss'):
             if not 0 <= count <= max_block:
                 raise ValueError('invalid PCM frame count')
             if count:
-                raw = read_exact(src, count*channels*4)
+                raw = timed('wait', read_exact, src, count*channels*4)
                 pcm.append(np.frombuffer(raw, dtype='<f4').reshape(channels, count))
+                received += count
             blocks += 1
             if blocks >= BATCH or not src.waiting():
                 fields = {}
                 break
-            fields = header_read(src)
+            fields = timed('wait', header_read, src)
             if fields is None:
                 break
         if pcm:
-            queued = np.concatenate((queued, separator.feed(np.concatenate(pcm, axis=1))), axis=2)
+            queued = np.concatenate((queued, timed('separate', separator.feed, np.concatenate(pcm, axis=1))), axis=2)
         for _ in range(blocks):
             reply(max_block)
         if fields is not None and fields.get(b'action') == b'done':
-            queued = np.concatenate((queued, separator.drain()), axis=2)
+            queued = np.concatenate((queued, timed('separate', separator.drain)), axis=2)
             while queued.shape[-1]:
                 reply(max_block)
+            if encoder_thread:
+                jobs.put(None)  # the tail and the end message, after every packet
+                encoder_thread.join()
+            else:
+                encode(None)
             reply(0)
+            print('render: %.1f s of audio in %.1f s: waiting for the deck %.1f s, model %.1f s, separate %.1f s, '
+                  'encode %.1f s%s, send %.1f s (%s)%s'
+                  % (received / sample_rate, time.monotonic() - started, clock['wait'], clock['model'],
+                     clock['separate'], clock['encode'], ' (beside the separation)' if encoder_thread else '',
+                     clock['send'], device, peak_memory()), file=sys.stderr)
             return
         if fields is not None:
-            fields = header_read(src)
+            fields = timed('wait', header_read, src)
 
 
 def main():
