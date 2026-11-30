@@ -429,7 +429,13 @@ def peak_memory():
     except ImportError:  # Windows
         return ''
     rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == 'darwin' else 1024)
-    mps = getattr(load_demucs, 'mps_peak', 0)
+    mps = 0
+    if getattr(load_demucs, 'device', '') == 'mps':
+        try:  # Metal keeps its cache for the whole render, so at the end this is its peak
+            import torch
+            mps = torch.mps.driver_allocated_memory()
+        except Exception:
+            mps = 0
     return ', peak memory %.1f GB%s' % (rss / 2**30, ', mps %.1f GB' % (mps / 2**30) if mps else '')
 
 
@@ -486,8 +492,9 @@ def load_demucs():
         if rate != model.samplerate:
             y = resample_frac(y, model.samplerate, rate)
         y = y.cpu().numpy().astype(np.float32)[..., :n]
-        if device == 'mps':  # #197 round 3: hand Metal's cached blocks back after each chunk (an 8 GB Mac swapped)
-            load_demucs.mps_peak = max(getattr(load_demucs, 'mps_peak', 0), torch.mps.driver_allocated_memory())
+        if device == 'mps' and os.environ.get('STEMS_MPS_EMPTY_CACHE') == '1':
+            # #197 round 4: off. Round 3 emptied Metal's cache after every chunk; with it the 8 GB Mac mini stopped
+            # for over 30 s a few chunks into two renders in a row, and the deck gave up. Kept only to repeat that test.
             torch.mps.empty_cache()
         y = np.pad(y, ((0, 0), (0, 0), (0, n - y.shape[-1])))
         if channels == 1:
@@ -609,12 +616,15 @@ def serve(src, dst, backend='hpss'):
     header_write(dst, preparing='ready', numReturnChannels=channels*4)
     lock = threading.Lock()  # the stems replies and the encoder's records share dst
 
+    flushing = [True]  # the encoder thread flushes its own records; inline, reply() flushes once per reply
+
     def record(message):
         # #197: one Engine-encoder message for the deck (engine_aac.py); enginex-stemsd passes it on beside the stems
         with lock:
             header_write(dst, aac=len(message))
             dst.write(message)
-            dst.flush()
+            if flushing[0]:
+                dst.flush()
 
     if encoder:
         record(encoder.session())  # before the first stems: the deck knows at once that packets will come
@@ -649,6 +659,7 @@ def serve(src, dst, backend='hpss'):
     encoder_thread = threading.Thread(target=encoding, daemon=True) if threaded else None
     if encoder_thread:
         encoder_thread.start()
+    flushing[0] = threaded
 
     def reply(frames):
         nonlocal queued
@@ -658,13 +669,20 @@ def serve(src, dst, backend='hpss'):
         with lock:
             header_write(dst, returnFrames=chunk.shape[-1])
             dst.write(chunk.astype('<f4', copy=False).tobytes(order='C'))
-            dst.flush()
+            if encoder_thread:
+                dst.flush()
         clock['send'] += time.monotonic() - t
         if encoder and chunk.shape[-1]:
             if encoder_thread:
                 jobs.put(chunk)
             else:
                 encode(chunk)
+        if not encoder_thread:
+            # #197 round 4: as in round 2, the stems and their packets leave together, in one flush per reply (round
+            # 3 flushed the stems first and then every packet on its own)
+            t = time.monotonic()
+            dst.flush()
+            clock['send'] += time.monotonic() - t
 
     fields = timed('wait', header_read, src)
     while fields is not None:

@@ -1,4 +1,5 @@
 """#197: the computer's half of Engine's stems encode (engine_aac.py) and the worker's records."""
+import contextlib
 import io
 import os
 import struct
@@ -167,6 +168,34 @@ class Round3Tests(unittest.TestCase):
         self.assertEqual(struct.unpack('<Q', records[-1][8:16])[0], x.shape[1])
         self.assertTrue(out.getvalue().endswith(b'returnFrames=0\n\n'), 'the end record comes before the final reply')
 
+    def test_writes_like_round_2(self):
+        # #197 round 4: by default the worker writes like round 2, whose renders the decks took to the end: a flush
+        # after each header line (header_write) and one at the end of each reply, so a reply's stems go out with its
+        # packets. Round 3 also flushed the stems on their own and every packet's bytes.
+        x = np.random.default_rng(8).normal(0, .05, (2, 20000)).astype('f4')
+        gate = threading.Event()
+        gate.set()
+
+        class Flushes(io.BytesIO):
+            def __init__(self):
+                super().__init__()
+                self.cuts = []
+
+            def flush(self):
+                self.cuts.append(len(self.getvalue()))
+
+        out = Flushes()
+        with mock.patch.dict(os.environ, {'ENGINEX_STEMS_AAC': '1'}), \
+                mock.patch.object(engine_aac, 'EngineEncoder', lambda rate, channels: GatedEncoder(gate)):
+            serve(Input(io.BytesIO(request(x))), out)
+        data = out.getvalue()
+        self.assertGreater(data.count(b'aac='), 2)
+        for at in out.cuts:  # no flush between a reply's stems and the header of its packet
+            rest = data[at:]
+            packet_next = rest.startswith(b'aac=') and rest[rest.index(b'\n\n') + 2:][:1] == b'P'
+            self.assertFalse(packet_next and not data[:at].endswith(b'\n\n'),
+                             'the stems were flushed on their own before their packet at %d' % at)
+
     def test_one_timing_line_per_render(self):
         x = np.random.default_rng(7).normal(0, .05, (2, 9000)).astype('f4')
         err = io.StringIO()
@@ -189,6 +218,60 @@ class Round3Tests(unittest.TestCase):
             self.assertEqual(worker.pick_device(torch(cuda_free=1 << 30)), 'cpu')  # a card short of memory
             self.assertEqual(worker.pick_device(torch(mps=True)), 'mps')
             self.assertEqual(worker.pick_device(torch()), 'cpu')
+
+    def test_apple_gpu_keeps_its_cache_between_chunks(self):
+        # #197 round 4: emptying Metal's cache after every chunk (round 3) stopped the 8 GB Mac mini for over 30 s a
+        # few chunks into a render; the chunks keep the cache again, and STEMS_MPS_EMPTY_CACHE=1 repeats the old way.
+        emptied = []
+
+        class T:  # a tensor on numpy
+            def __init__(self, a):
+                self.a = a
+
+            def __getitem__(self, i):
+                return T(self.a[i])
+
+            def cpu(self):
+                return self
+
+            def numpy(self):
+                return self.a
+
+        model = types.SimpleNamespace(sources=['drums', 'bass', 'other', 'vocals'], samplerate=44100)
+        model.to = lambda device: model
+        model.eval = lambda: model
+        torch = types.ModuleType('torch')
+        torch.cuda = types.SimpleNamespace(is_available=lambda: False)
+        torch.backends = types.SimpleNamespace(mps=types.SimpleNamespace(is_available=lambda: True))
+        torch.mps = types.SimpleNamespace(empty_cache=lambda: emptied.append(1), driver_allocated_memory=lambda: 3 << 30)
+        torch.from_numpy = T
+        torch.no_grad = contextlib.nullcontext
+        torch.set_num_threads = torch.set_num_interop_threads = lambda n: None
+        apply = types.ModuleType('demucs.apply')
+        apply.apply_model = lambda m, mix, **kw: T(np.zeros((1, 4) + mix.a.shape[1:], np.float32))
+        pretrained = types.ModuleType('demucs.pretrained')
+        pretrained.get_model = lambda name: model
+        julius = types.ModuleType('julius')
+        julius.resample_frac = lambda x, a, b: x
+        fakes = {'torch': torch, 'demucs': types.ModuleType('demucs'), 'demucs.apply': apply,
+                 'demucs.pretrained': pretrained, 'julius': julius}
+        x = np.zeros((2, 4410), np.float32)
+        had = getattr(worker.load_demucs, 'device', None)
+        try:
+            for env, want in (({}, 0), ({'STEMS_MPS_EMPTY_CACHE': '1'}, 3)):
+                emptied.clear()
+                with mock.patch.dict(sys.modules, fakes), mock.patch.dict(os.environ, env), \
+                        mock.patch.object(worker, '_model', None):
+                    separate = worker.load_demucs()
+                    for _ in range(3):
+                        self.assertEqual(separate(x, 44100).shape, (4, 2, 4410))
+                    self.assertEqual(len(emptied), want, env)
+                    self.assertIn('mps 3.0 GB', worker.peak_memory())
+        finally:
+            if had is None:
+                worker.load_demucs.__dict__.pop('device', None)
+            else:
+                worker.load_demucs.device = had
 
     def test_cached_weights_load_offline_and_fall_back_online(self):
         hub = types.ModuleType('huggingface_hub')
