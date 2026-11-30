@@ -98,7 +98,7 @@
       title: L("5.3.0.5 更新内容", "5.3.0.5 更新內容", "What's new in 5.3.0.5"),
       nav: L("5.3.0.5 更新内容", "5.3.0.5 更新內容", "What's new in 5.3.0.5"),
       blocks: [
-        { k: "note", x: L("`Restore BPM on Sync Off` 只在速度推子居中时生效；当前发布为 **`v5.3.0.5-r2`**（系统版本号保持 `5.3.0.5`）。", "`Restore BPM on Sync Off` 只在速度推桿置中時生效；目前發佈為 **`v5.3.0.5-r2`**（系統版本號維持 `5.3.0.5`）。", "`Restore BPM on Sync Off` works only with the pitch fader centered; this release builds on `5.3.0.5` under tag **`v5.3.0.5-r2`**.") },
+        { k: "note", x: L("`Restore BPM on Sync Off` 只在速度推子居中时生效；当前发布为 **`v5.3.0.5-r2`**（系统版本号保持 `5.3.0.5`）。", "`Restore BPM on Sync Off` 只在速度推桿置中時生效；目前發佈為 **`v5.3.0.5-r2`**（系統版本號維持 `5.3.0.5`）。", "`Restore BPM on Sync Off` only works with the pitch fader at the centre; this release builds on `5.3.0.5` under tag **`v5.3.0.5-r2`**.") },
         { k: "h", id: "r2-official", x: L("5.3.0.5 r2：修复的原厂 Engine 5.3.0 缺陷", "5.3.0.5 r2：修復的原廠 Engine 5.3.0 缺陷", "5.3.0.5 r2: Official Engine 5.3.0 bugs fixed"), nav: L("r2 原厂缺陷修复", "r2 原廠缺陷修復", "r2 stock bug fixes") },
         { k: "ul", x: [
           L("**缩放波形黑屏与音频中断（#336）**：演出中滚动缩放波形不再偶发永久变黑，FLAC 曲目不再中途静音，主输出也不再因爆音静音到重启。", "**縮放波形黑畫面與音訊中斷（#336）**：演出中捲動縮放波形不再偶發永久黑畫面，FLAC 曲目不再中途靜音，主輸出也不再因爆音靜音到重開機。", "**Blank zoomed waveforms & audio dropouts (#336)**: Scrolling zoomed waveforms no longer turn blank mid-set, FLAC tracks no longer drop silent mid-song, and master output is protected against sudden pops and silence."),
