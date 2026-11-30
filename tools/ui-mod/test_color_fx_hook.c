@@ -19,7 +19,23 @@ static void stock_process(void *node, int ins, float **in, int outs, float **out
     for (int ch = 0; ch < 2; ++ch)
         for (int i = 0; i < frames; ++i) out[ch][i] = in[ch][i] * 0.25f;
 }
+#if defined(__aarch64__)
+struct cfx_coll { char head[0x08]; void **begin, **end; };
+struct control { char head[0x10]; struct cfx_coll *coll; void *nodes[2]; struct cfx_coll coll_storage; };
+static void init_control(struct control *c, void *n, void *s) {
+    c->nodes[0] = n; c->nodes[1] = s;
+    c->coll_storage.begin = &c->nodes[0];
+    c->coll_storage.end = &c->nodes[2];
+    c->coll = &c->coll_storage;
+}
+#define CTL_NODE(c) ((c).nodes[0])
+#define CTL_SPARE(c) ((c).nodes[1])
+#else
 struct control { char head[0x38]; void *node, *spare; };
+static void init_control(struct control *c, void *n, void *s) { c->node = n; c->spare = s; }
+#define CTL_NODE(c) ((c).node)
+#define CTL_SPARE(c) ((c).spare)
+#endif
 static struct control ctl[2];
 static char nodes[4];
 static unsigned lcg = 1;
@@ -54,15 +70,15 @@ static struct result run(void *node, unsigned blocks) {
 /* Back to stock: the style rings down over stock's output, then the bank is handed back. */
 static void settles(int k) {
     struct result r = {0, 0, 0};
-    for (unsigned b = 0; b < 40 && !(r.stock && !cfx_channels[k].dsp.current); ++b) r = run(ctl[k].node, 1);
+    for (unsigned b = 0; b < 40 && !(r.stock && !cfx_channels[k].dsp.current); ++b) r = run(CTL_NODE(ctl[k]), 1);
     assert(r.stock && !cfx_channels[k].dsp.current);
-    assert(run(ctl[k].node, 20).stock);
+    assert(run(CTL_NODE(ctl[k]), 20).stock);
 }
 
 int main(void) {
     cfx_value_original = (void *)stock_value;
     cfx_process_original = (void *)stock_process;
-    for (int k = 0; k < 2; ++k) ctl[k].node = &nodes[2 * k], ctl[k].spare = &nodes[2 * k + 1];
+    for (int k = 0; k < 2; ++k) init_control(&ctl[k], &nodes[2 * k], &nodes[2 * k + 1]);
     prepare();
 
     assert(cfx_amount(0.5f) == 0 && cfx_amount(0.495f) == 0 && cfx_amount(0.505f) == 0 && cfx_amount(NAN) == 0);
@@ -71,11 +87,11 @@ int main(void) {
 
     // A channel whose knob never moved is stock, style or not.
     cfx_style = SC_PFX_SPIRAL;
-    assert(run(ctl[0].node, 4).stock);
+    assert(run(CTL_NODE(ctl[0]), 4).stock);
 
     // 1. Centre band with a style picked: stock, bit for bit.
     static const float centre[] = {0.5f, 0.495f, 0.505f};
-    for (unsigned i = 0; i < 3; ++i) { knob(0, centre[i]); assert(run(ctl[0].node, 8).stock); }
+    for (unsigned i = 0; i < 3; ++i) { knob(0, centre[i]); assert(run(CTL_NODE(ctl[0]), 8).stock); }
 
     // 2. Either way off centre: stock is skipped and the style plays, more the further the knob goes.
     static const int styles[] = {SC_PFX_SPIRAL, SC_PFX_PITCH_ECHO, SC_PFX_SLIP_ROLL, SC_PFX_DUB_ECHO, SC_PFX_SPACE};
@@ -84,17 +100,17 @@ int main(void) {
         static const float sides[] = {0.05f, 0.95f};
         for (unsigned side = 0; side < 2; ++side) {
             knob(0, side ? 0.6f : 0.4f);
-            struct result small = run(ctl[0].node, 60);
+            struct result small = run(CTL_NODE(ctl[0]), 60);
             knob(0, sides[side]);
-            struct result full = run(ctl[0].node, 60);
+            struct result full = run(CTL_NODE(ctl[0]), 60);
             assert(!small.stock && !full.stock && full.changed && full.off_dry > small.off_dry && full.off_dry > 1e-3);
             // The second node does nothing at centre; off centre it stays that way (stock skipped, buffers untouched).
             unsigned calls = stock_calls;
-            struct result spare = run(ctl[0].spare, 4);
+            struct result spare = run(CTL_SPARE(ctl[0]), 4);
             assert(stock_calls == calls && !spare.changed);
             // 3. Channels are independent: channel 2 at centre is stock while channel 1 plays.
             knob(1, 0.5f);
-            assert(run(ctl[1].node, 8).stock && !cfx_channels[1].dsp.current);
+            assert(run(CTL_NODE(ctl[1]), 8).stock && !cfx_channels[1].dsp.current);
             knob(0, 0.5f);
             settles(0);
             prepare(); /* the poll worker clears the handed-back bank */
@@ -104,11 +120,11 @@ int main(void) {
 
     // 4. Style Off is stock at every knob position, including a knob left turned while it plays.
     knob(0, 0.1f);
-    assert(!run(ctl[0].node, 30).stock);
+    assert(!run(CTL_NODE(ctl[0]), 30).stock);
     cfx_style = 0;
     settles(0);
     static const float anywhere[] = {0.0f, 0.3f, 0.5f, 0.7f, 1.0f};
-    for (unsigned i = 0; i < 5; ++i) { knob(0, anywhere[i]); assert(run(ctl[0].node, 8).stock); assert(run(ctl[0].spare, 2).stock); }
+    for (unsigned i = 0; i < 5; ++i) { knob(0, anywhere[i]); assert(run(CTL_NODE(ctl[0]), 8).stock); assert(run(CTL_SPARE(ctl[0]), 2).stock); }
     prepare();
 
     // 5. Not stereo: stock, untouched.
@@ -117,7 +133,7 @@ int main(void) {
     float l[FRAMES] = {0}, *mono[1] = {l};
     unsigned calls = stock_calls;
     float r[FRAMES] = {0}, *pair[2] = {l, r};
-    hook_cfx_process(ctl[0].node, 1, mono, 2, pair, FRAMES, NULL, NULL);
+    hook_cfx_process(CTL_NODE(ctl[0]), 1, mono, 2, pair, FRAMES, NULL, NULL);
     assert(stock_calls == calls + 1);
 
     // 6. settings.conf: pioneer_fx= drives the channel knobs only, never the master output; players keep it Off.

@@ -560,6 +560,67 @@ static void test_shadow_follow_sites(const char *filename) {
     puts("AZ04 paused shadow follow: currentPosition in both vtables, PlanckGUI's metaObject slot, the deck vector: PASS");
 }
 
+// #359: 4-channel Color FX on AZ04 (SweepFxControl::setValue 0xe5f04c, ChannelSweepFx::process 0xf868c0).
+static void test_cfx(const char *filename) {
+    size_t len, page = (size_t)sysconf(_SC_PAGESIZE);
+    char code_path[] = "/tmp/product-code-cfx-XXXXXX", ready_path[] = "/tmp/cfx-ready-XXXXXX";
+    int cfd = mkstemp(code_path), rfd = mkstemp(ready_path);
+    assert(cfd >= 0 && rfd >= 0);
+    close(cfd); close(rfd);
+    const char *saved_code = product_code_path, *saved_ready = cfx_ready_path;
+    product_code_path = code_path;
+    cfx_ready_path = ready_path;
+
+    // Player board must be skipped.
+    FILE *f = fopen(code_path, "w");
+    assert(f && fputs("JP07", f) >= 0 && !fclose(f));
+    uchar *image = map_image(filename, &len);
+    uintptr_t base = (uintptr_t)image;
+    select_build(&engine_builds[0]);
+    assert(!install_cfx_scope(base, page, build->name));
+    munmap(image, len);
+
+    // All-in-one AZ04 board (JC20): 1-byte mismatch at either site refuses installation.
+    f = fopen(code_path, "w");
+    assert(f && fputs("JC20", f) >= 0 && !fclose(f));
+    const uintptr_t sites[2] = {0xe5f04c, 0xf868c0};
+    for (int s = 0; s < 2; s++) {
+        image = map_image(filename, &len);
+        base = (uintptr_t)image;
+        image[sites[s]] ^= 1;
+        assert(!install_cfx_scope(base, page, build->name));
+        munmap(image, len);
+    }
+
+    // Valid prologues install trampolines, redirects, and ready marker.
+    image = map_image(filename, &len);
+    base = (uintptr_t)image;
+    uchar orig_val[16], orig_proc[16];
+    memcpy(orig_val, image + 0xe5f04c, 16);
+    memcpy(orig_proc, image + 0xf868c0, 16);
+    cfx_value_original = cfx_process_original = NULL;
+    assert(install_cfx_scope(base, page, build->name));
+    const uint32_t *vat = (const uint32_t *)(image + 0xe5f04c);
+    const uint32_t *pat = (const uint32_t *)(image + 0xf868c0);
+    assert(vat[0] == 0x58000050 && vat[1] == 0xd61f0200 && quad(&vat[2]) == (uint64_t)(uintptr_t)hook_cfx_value);
+    assert(pat[0] == 0x58000050 && pat[1] == 0xd61f0200 && quad(&pat[2]) == (uint64_t)(uintptr_t)hook_cfx_process);
+    const uint32_t *vtr = (const uint32_t *)cfx_value_original;
+    const uint32_t *ptr = (const uint32_t *)cfx_process_original;
+    assert(!memcmp(vtr, orig_val, 16) && vtr[4] == 0x58000050 && vtr[5] == 0xd61f0200 && quad(&vtr[6]) == base + 0xe5f04c + 16);
+    assert(!memcmp(ptr, orig_proc, 16) && ptr[4] == 0x58000050 && ptr[5] == 0xd61f0200 && quad(&ptr[6]) == base + 0xf868c0 + 16);
+    char buf[32] = "";
+    f = fopen(ready_path, "r");
+    assert(f && fgets(buf, sizeof buf, f) && !fclose(f));
+    assert(!strcmp(buf, "armhf-cfx-v1\n"));
+    munmap(image, len);
+
+    product_code_path = saved_code;
+    cfx_ready_path = saved_ready;
+    unlink(code_path);
+    unlink(ready_path);
+    puts("#359 AZ04 Color FX hook: trampolines, redirects, player/mismatch guards, ready marker: PASS");
+}
+
 int main(int argc, char **argv) {
     assert(sizeof engine_builds / sizeof *engine_builds == 1);
     test_thread_policy();
@@ -568,7 +629,7 @@ int main(int argc, char **argv) {
     test_led();
     test_led_replay_on_engine_thread();
     test_stems_processor_fallback();
-    for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_rec_stream(argv[i]); test_sqlite(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); }
+    for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_rec_stream(argv[i]); test_sqlite(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_cfx(argv[i]); }
     const char *oa = getenv("AZ04_OFFLINE_ANALYZER");
     if (oa) test_offline_analyzer(oa);
     return 0;
