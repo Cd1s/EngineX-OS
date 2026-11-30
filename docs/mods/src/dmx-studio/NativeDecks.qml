@@ -11,7 +11,8 @@ PrefsBase.FlickableTabContent {
     property QtObject model
 
     content: [
-        Entry.Section {
+        NativeSection {
+            first: true
             label: "Deck selection"
             Entry.PrefsValueEntry {
                 objectName: "maestroDeckSelection"
@@ -30,7 +31,7 @@ PrefsBase.FlickableTabContent {
         },
         Repeater {
             model: tab.model.decks
-            delegate: Entry.Section {
+            delegate: NativeSection {
                 id: deckSection
                 readonly property var deck: modelData
                 readonly property bool leads: deck.sourceId === tab.model.status.source
@@ -40,7 +41,6 @@ PrefsBase.FlickableTabContent {
                     + (leads ? " · following tags" : "")
                 Entry.PrefsValueEntry {
                     text: "Track"
-                    textColor: deckSection.leads ? Style.active01Color : Style.font01Color
                     value: deck.title || "Unknown track"
                 }
                 Entry.PrefsValueEntry {
@@ -67,6 +67,7 @@ PrefsBase.FlickableTabContent {
                     valueText: deckSection.fader >= 0 ? Math.round(deckSection.fader * 100 / 127) + " %" : "No MIDI"
                 }
             }
-        }
+        },
+        Item { Layout.preferredHeight: 32 }
     ]
 }

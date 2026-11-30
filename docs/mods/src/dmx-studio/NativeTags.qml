@@ -27,7 +27,8 @@ PrefsBase.FlickableTabContent {
     }
 
     content: [
-        Entry.Section {
+        NativeSection {
+            first: true
             label: "Assigned tags"
             Entry.PrefsValueEntry {
                 visible: !tab.tags.length
@@ -47,7 +48,7 @@ PrefsBase.FlickableTabContent {
                 }
             }
         },
-        Entry.Section {
+        NativeSection {
             objectName: "maestroAssignmentForm"
             label: tab.editingTag ? "Edit [licht:" + tab.editingTag + "]" : "New assignment"
             enabled: tab.model.editable
@@ -64,7 +65,7 @@ PrefsBase.FlickableTabContent {
                 warning: !tab.model.editable && tab.model.available
             }
         },
-        Entry.Section {
+        NativeSection {
             label: tab.model.linked ? "Show on Maestro" : "Show on Maestro · not connected"
             enabled: tab.model.editable
             Repeater {
@@ -84,7 +85,7 @@ PrefsBase.FlickableTabContent {
                 value: tab.chosenShow ? "Saved name" : "Turn on the MCP port under Settings"
             }
         },
-        Entry.Section {
+        NativeSection {
             labelVisible: false
             enabled: tab.model.editable
             Entry.PrefsButtonEntry {
@@ -105,6 +106,7 @@ PrefsBase.FlickableTabContent {
                 text: tab.error
                 warning: true
             }
-        }
+        },
+        Item { Layout.preferredHeight: 32 }
     ]
 }

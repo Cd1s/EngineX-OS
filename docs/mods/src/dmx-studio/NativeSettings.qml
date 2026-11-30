@@ -43,7 +43,8 @@ PrefsBase.FlickableTabContent {
             text: tab.model.available && !tab.editable ? "Turn off Send shows to Maestro on the Show tab to change these settings." : ""
             warning: true
         },
-        Entry.Section {
+        NativeSection {
+            first: true
             label: "Maestro"
             enabled: tab.editable
             NativeTextEntry {
@@ -107,7 +108,7 @@ PrefsBase.FlickableTabContent {
                 onClicked: tab.set({autoStart: !tab.cfg.autoStart})
             }
         },
-        Entry.Section {
+        NativeSection {
             label: "Mixer faders (MIDI)"
             enabled: tab.editable
             Entry.ListEntry {
@@ -170,7 +171,7 @@ PrefsBase.FlickableTabContent {
                 onSelected: function(value) { tab.set({crossCC: value}) }
             }
         },
-        Entry.Section {
+        NativeSection {
             objectName: "maestroMidiInputs"
             label: "MIDI input"
             enabled: tab.editable
@@ -204,6 +205,7 @@ PrefsBase.FlickableTabContent {
                     : tab.model.midi.last || "Move each assigned channel fader once after choosing an input."
                 warning: !!tab.model.midi.error
             }
-        }
+        },
+        Item { Layout.preferredHeight: 32 }
     ]
 }

@@ -17,7 +17,8 @@ PrefsBase.FlickableTabContent {
     readonly property bool confirmed: !!playing && !!requested && requested.id === playing.showId
 
     content: [
-        Entry.Section {
+        NativeSection {
+            first: true
             label: "Maestro"
             Entry.SwitchEntry {
                 objectName: "maestroOscSwitch"
@@ -31,17 +32,11 @@ PrefsBase.FlickableTabContent {
                 warning: !!tab.model.status.error
             }
             Entry.PrefsValueEntry {
-                text: "Connection"
-                value: tab.model.connection
-                textItem.color: tab.model.linked ? Style.active01Color
-                    : tab.model.connection === "Feedback off" ? Style.font02Color : Style.systemOrange01Color
-            }
-            Entry.PrefsValueEntry {
                 text: "Address"
                 value: tab.model.address
             }
         },
-        Entry.Section {
+        NativeSection {
             label: tab.playing ? (tab.playing.status === "paused" ? "Paused on Maestro"
                 : tab.playing.status === "stopped" ? "Stopped on Maestro" : "Playing on Maestro") : "Maestro playback"
             Entry.PrefsValueEntry {
@@ -70,7 +65,7 @@ PrefsBase.FlickableTabContent {
                 value: tab.model.summary(tab.playing ? tab.playing.showId : tab.model.status.sent)
             }
         },
-        Entry.Section {
+        NativeSection {
             label: tab.model.follow ? "Deck follow" : "Next phrase"
             Entry.PrefsValueEntry {
                 objectName: "maestroNextShow"
@@ -104,6 +99,7 @@ PrefsBase.FlickableTabContent {
                         ? (tab.confirmed ? "Confirmed by Maestro" : "Requested " + tab.model.showLabel(tab.model.status.sent))
                         : ""))
             }
-        }
+        },
+        Item { Layout.preferredHeight: 32 }
     ]
 }

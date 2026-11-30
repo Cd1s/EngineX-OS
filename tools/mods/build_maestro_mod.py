@@ -57,6 +57,10 @@ def maestro_files(version, helpers, plans=(), homepage="https://github.com/syntr
                     qmlFiles={src: f"EngineXMods/{mod_id}/{src}" for src in manifest["qmlFiles"]})
     files["mod.json"] = b.json_bytes(manifest)
     files["start.sh"] = (b.SRC / "start.sh").read_bytes().replace(b"@MOD_ID@", mod_id.encode())
+    # A screen file left out of the package makes the deck fall back to the earlier panel.
+    missing = sorted(q.name for q in (b.SRC / SOURCE_ID).glob("*.qml") if q.name not in manifest["qmlFiles"])
+    if missing:
+        raise SystemExit(f"QML files not packaged (add them to EXTRA_QML in build_official_mods.py): {missing}")
     # Every screen that talks to the helper (the native panel and the earlier one) uses this port.
     old, port = f"127.0.0.1:{OFFICIAL_PORT}/".encode(), f"127.0.0.1:{MAESTRO_PORT}/".encode()
     talking = [name for name in manifest["qmlFiles"] if old in files[name]]

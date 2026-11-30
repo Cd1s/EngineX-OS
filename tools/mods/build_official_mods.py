@@ -136,7 +136,8 @@ EXTRA_QML = {
         "LegacyPanel.qml", "MaestroPane.qml", "HostAppearance.qml",
         "MaestroNative.qml", "MaestroModel.qml", "NativeShow.qml", "NativeDecks.qml", "NativeTags.qml",
         "NativeBrightness.qml", "NativeSettings.qml", "NativeTools.qml",
-        "NativeHint.qml", "NativeChoice.qml", "NativeTextEntry.qml", "NativeLevelEntry.qml", "NativeStripEntry.qml")},
+        "NativeHint.qml", "NativeChoice.qml", "NativeTextEntry.qml", "NativeLevelEntry.qml", "NativeStripEntry.qml",
+        "NativeSection.qml")},
     "cpu-ram-monitor": {
         "TimeIndicator.qml": "Skins/Embedded/Views/StatusBar/Indicators/TimeIndicator.qml",
     },

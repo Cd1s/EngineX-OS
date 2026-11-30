@@ -15,7 +15,8 @@ PrefsBase.FlickableTabContent {
     onVisibleChanged: if (visible && model.available) model.refreshGroups()
 
     content: [
-        Entry.Section {
+        NativeSection {
+            first: true
             label: "All fixtures"
             Entry.PrefsSliderEntry {
                 id: globalSlider
@@ -39,7 +40,7 @@ PrefsBase.FlickableTabContent {
                 text: "Every light, the laser too, in every show. 100 % is the brightness of the Stage."
             }
         },
-        Entry.Section {
+        NativeSection {
             label: "Fixture groups"
             Repeater {
                 model: tab.model.dimGroups
@@ -97,7 +98,7 @@ PrefsBase.FlickableTabContent {
                 warning: true
             }
         },
-        Entry.Section {
+        NativeSection {
             labelVisible: false
             Entry.PrefsButtonEntry {
                 objectName: "maestroResetBrightness"
@@ -117,6 +118,7 @@ PrefsBase.FlickableTabContent {
                 enabled: tab.model.available && !!tab.model.cfg.host && !!tab.model.cfg.mcpPort
                 onClicked: tab.model.refreshGroups()
             }
-        }
+        },
+        Item { Layout.preferredHeight: 32 }
     ]
 }

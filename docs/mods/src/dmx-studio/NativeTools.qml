@@ -87,7 +87,8 @@ PrefsBase.FlickableTabContent {
     }
 
     content: [
-        Entry.Section {
+        NativeSection {
+            first: true
             label: "Direct DMX output"
             Entry.PrefsValueEntry {
                 objectName: "toolsState"
@@ -118,7 +119,7 @@ PrefsBase.FlickableTabContent {
                 onClicked: tab.apply()
             }
         },
-        Entry.Section {
+        NativeSection {
             label: "Outputs"
             JsonArea {
                 id: outputs
@@ -129,7 +130,7 @@ PrefsBase.FlickableTabContent {
                 text: "Name the host or device: internal universe 1 is Art-Net 0. USB: ftdi with device /dev/ttyUSB0, or udmx with bus and address. sACN uses host and universe."
             }
         },
-        Entry.Section {
+        NativeSection {
             label: "Fixture patch"
             Entry.ListEntry {
                 text: "Universe"
@@ -169,7 +170,7 @@ PrefsBase.FlickableTabContent {
                 text: "Generic profiles: check the channel order in the fixture manual. x and y run from 0 to 1 across the stage; gobo, beam, mode and strobe from 0 to 255. Stop DMX before changing outputs or the patch."
             }
         },
-        Entry.Section {
+        NativeSection {
             label: "Beat and effect"
             Entry.SwitchEntry {
                 text: "Follow the MASTER deck"
@@ -207,7 +208,7 @@ PrefsBase.FlickableTabContent {
                 onClicked: tab.put("midiClock", !tab.draft.midiClock)
             }
         },
-        Entry.Section {
+        NativeSection {
             label: "Colour"
             Repeater {
                 model: [["intensity", "Master intensity", 0], ["red", "Red", 255], ["green", "Green", 255], ["blue", "Blue", 255]]
@@ -223,7 +224,7 @@ PrefsBase.FlickableTabContent {
                 }
             }
         },
-        Entry.Section {
+        NativeSection {
             label: "Smoke"
             Entry.PrefsSliderEntry {
                 text: "Level"
@@ -273,7 +274,7 @@ PrefsBase.FlickableTabContent {
                 text: "Apply after changing these. Duration 0 is flash only. A flash stops within half a second when you let go; smoke disarms after a restart or blackout. Only fixtures with the Smoke profile smoke."
             }
         },
-        Entry.Section {
+        NativeSection {
             label: "Stage"
             Rectangle {
                 Layout.fillWidth: true
@@ -316,7 +317,7 @@ PrefsBase.FlickableTabContent {
                 }
             }
         },
-        Entry.Section {
+        NativeSection {
             label: "Channel monitor · universe " + tab.universe
             Grid {
                 id: channelGrid
@@ -342,6 +343,7 @@ PrefsBase.FlickableTabContent {
                     }
                 }
             }
-        }
+        },
+        Item { Layout.preferredHeight: 32 }
     ]
 }
