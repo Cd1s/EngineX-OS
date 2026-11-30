@@ -741,6 +741,9 @@ static void test_shadow_follow_sites(const char *filename) {
     puts("AZ04 paused shadow follow: currentPosition in both vtables, PlanckGUI's metaObject slot, the deck vector: PASS");
 }
 
+// A C test has no libstdc++ for the hook to find _Rb_tree_increment in; never walked here.
+void *hook_test_rb_increment(void *node) { return node; }
+
 static void test_drive_protect_az04(const char *filename) {
     size_t len, page = (size_t)sysconf(_SC_PAGESIZE);
     uchar *image = map_image(filename, &len);

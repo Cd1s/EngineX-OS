@@ -9869,11 +9869,8 @@ def edits(dev: bool):
             scSaveLighting(false)
         }''')],
         # The flag is still cleared, which is what pressing "Ok" would do.
-        # Off (drive_protect=0) or feature disabled: show stock improper-eject prompt.
         ROOT + "Items/MessageBoxes/ImproperDeviceEjectMessageBox.qml": [(
-            "      let messageObject = {",
-            '      if (typeof root === "undefined" || root.scDriveProtect === undefined || (root.scDriveProtect && !root.scOff("drive-protect"))) {\n        Planck.librarianController.deviceEjectedImproperly = false\n        return\n      }\n      let messageObject = {'
-        )],
+            "      let messageObject = {", "      Planck.librarianController.deviceEjectedImproperly = false\n      return\n      let messageObject = {")],
         # The hook already admits every filesystem type (0x1897dcc / 0x1a28e04), yet an
         # exFAT card still got "reformat the drive to exFAT or FAT32" (#48), likely for
         # a partition with no filesystem (EFI, hidden) next to the one that mounted.

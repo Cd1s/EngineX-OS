@@ -1,59 +1,63 @@
-/* Drive Removal Protection helpers for Engine (libengine-ui-hook.so).
+/* Drive Removal Protection (libengine-ui-hook.so, settings.conf drive_protect, default on).
  *
- * Keeps local /media/... tracks playing across surprise removal and "Eject anyway"
- * when fully cached in /data/inMusicTempFiles/:
- *   - Enforces a 150 MiB per-track cache cap and min(256 MiB, total/4) /data
- *     headroom reserve on new /data/inMusicTempFiles/ copies for /media/ tracks.
- *   - Elides per-2-MiB fdatasync()/fsync() calls on /data/inMusicTempFiles/ temp fds.
- *   - When "Eject anyway" asks EjectDriveJob::forceStop which decks to unload,
- *     verifies whether all cachedFileMap handles for that track reached state == 4,
- *     invokes each entry's releaseOriginalFile callback to close every stick fd
- *     before edisksd unmounts the drive, and keeps that deck playing.
- *   - When disabled (drive_protect=0), leaves stock Engine caching and eject
- *     unloading completely untouched.
+ * Stock Engine on every standalone unit already copies a loaded local track to
+ * /data/inMusicTempFiles (airCachedFileFactory + FileCachingThread). Once a copy is complete
+ * (task state 4) a surprise pull keeps the deck playing from it: notifyDeviceChanged calls
+ * releaseOriginalFile on every cachedFileMap entry of the drive. This header only feeds that
+ * stock path; it never copies, reads or plays anything itself:
+ *
+ *   1. Free space (sc_dp_cache_bavail): the factory skips the copy ("Couldn't cache file") when
+ *      boost::filesystem::space("/data/inMusicTempFiles").available is below the track size.
+ *      With the setting on, that one statvfs answer is lowered to min(available - headroom,
+ *      150 MiB), headroom = min(256 MiB, a quarter of /data), so stock logic itself skips tracks
+ *      above 150 MiB and copies that would eat into the headroom.
+ *   2. Sooner (sc_dp_is_temp_copy_fd): FileCachingThread calls fdatasync every 2 MiB on the copy.
+ *      The copy is a throw-away file Engine makes again after a restart, so with the setting on
+ *      that fdatasync returns 0 at once; every other fd (databases, settings, sticks) is synced.
+ *   3. "Eject anyway" (sc_dp_release_if_fully_cached): EjectDriveJob::forceStop asks a callback
+ *      per deck whether to unload it. With the setting on, a deck whose track is at most 150 MiB
+ *      and whose every cachedFileMap entry reached state 4 has the stick handles released the
+ *      way stock does on a pull (the entries' own invokers, under the map's own mutex), and is
+ *      not unloaded. Anything else (copy not complete, no copy, too big) unloads as in stock.
+ *      The job then waits for "no deck uses the drive" before it releases and unmounts it; once a
+ *      forceStop pass kept every deck it found on the drive (sc_dp_take_pass), that wait ends.
+ *
+ * Off (drive_protect=0, or hook feature drive-protect off): every path above is skipped.
+ * Nothing here runs on the audio thread.
  */
 #ifndef ENGINEX_DRIVE_PROTECT_H
 #define ENGINEX_DRIVE_PROTECT_H
 
-#include <errno.h>
-#include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
-#include <strings.h>
 #include <sys/stat.h>
-#include <sys/statvfs.h>
 #include <unistd.h>
 
-#ifndef SC_DP_TEMP_PREFIX
-#define SC_DP_TEMP_PREFIX "/data/inMusicTempFiles/"
-#endif
-#ifndef SC_DP_MEDIA_PREFIX
-#define SC_DP_MEDIA_PREFIX "/media/"
-#endif
 #ifndef SC_DP_TEMP_DIR
 #define SC_DP_TEMP_DIR "/data/inMusicTempFiles"
-#endif
-#ifndef SC_DP_DATA_DIR
-#define SC_DP_DATA_DIR "/data"
 #endif
 
 #define SC_DP_MAX_TRACK_BYTES (150ULL << 20)
 #define SC_DP_MAX_HEADROOM_BYTES (256ULL << 20)
-#define SC_DP_FD_MAX 4096
-#define SC_DP_MEDIA_RING 32
-#define SC_DP_MAP_WALK_LIMIT 4096
+#define SC_DP_MAP_WALK_LIMIT 4096u
 
+/* cachedFileMap is a static std::multimap<airCachedFile *, std::pair<std::string, std::function<void()>>>.
+ * Offsets inside one _Rb_tree node (libstdc++ CXX11 ABI), checked against the stock code that
+ * walks it (notifyDeviceChanged: gen1 0x6c8ec0, az04 0x82ea80), erases it (~airCachedFile: gen1
+ * 0x17c6b90) and the invokers it stores (gen1 0x17c6804, az04 0x184b9a4: "cf->task->state == 4,
+ * then releaseOriginalFile(cf)"). Offsets are relative to the header node / a node. */
 #if defined(__aarch64__)
-#define DP_RB_LEFT_OFF 0x10u
-#define DP_RB_KEY_OFF 0x20u
-#define DP_RB_PATH_OFF 0x28u
-#define DP_RB_FUN_OFF 0x48u
-#define DP_RB_MGR_OFF 0x58u
-#define DP_RB_INV_OFF 0x60u
-#define DP_CF_TASK_OFF 0x10u
-#define DP_TASK_STATE_OFF 0x10u
+#define DP_RB_LEFT_OFF 0x10u    /* header._M_left = begin() */
+#define DP_RB_KEY_OFF 0x20u     /* airCachedFile * */
+#define DP_RB_PATH_OFF 0x28u    /* std::string original path: ptr, then size */
+#define DP_RB_FUN_OFF 0x48u     /* std::function _Any_data: [0] = the airCachedFile * */
+#define DP_RB_MGR_OFF 0x58u     /* _M_manager */
+#define DP_RB_INV_OFF 0x60u     /* _M_invoker */
+#define DP_CF_TASK_OFF 0x10u    /* airCachedFile -> caching task */
+#define DP_TASK_STATE_OFF 0x10u /* task state, 4 = copy complete */
 #else
 #define DP_RB_LEFT_OFF 0x08u
 #define DP_RB_KEY_OFF 0x10u
@@ -65,268 +69,153 @@
 #define DP_TASK_STATE_OFF 0x08u
 #endif
 
-typedef int (*sc_dp_statvfs_fn)(const char *path, struct statvfs *buf);
-
-struct sc_dp_media_ref {
-    char base[256];
-    uint64_t size;
-    uint64_t seq;
-};
-
-static uint64_t dp_temp_fd_bits[SC_DP_FD_MAX / 64];
-static pthread_mutex_t dp_media_mtx = PTHREAD_MUTEX_INITIALIZER;
-static struct sc_dp_media_ref dp_recent_media[SC_DP_MEDIA_RING];
-static unsigned dp_media_next;
-static uint64_t dp_media_seq;
-static __thread struct sc_dp_media_ref dp_tls_media;
-
 static inline uint64_t sc_dp_headroom(uint64_t total_bytes) {
     uint64_t quarter = total_bytes / 4u;
     return quarter < SC_DP_MAX_HEADROOM_BYTES ? quarter : SC_DP_MAX_HEADROOM_BYTES;
 }
 
-static inline int sc_dp_within_limits(uint64_t file_size, uint64_t fs_total, uint64_t fs_avail) {
-    uint64_t reserve = sc_dp_headroom(fs_total);
-    return file_size > 0 && file_size <= SC_DP_MAX_TRACK_BYTES &&
-           fs_avail >= file_size && (fs_avail - file_size) >= reserve;
+/* Bytes the stock space check may see: min(avail - headroom, 150 MiB), 0 when below the headroom.
+ * Stock copies a track when this is >= its size, so the copy happens exactly when
+ * size <= 150 MiB and avail - size >= headroom. */
+static inline uint64_t sc_dp_cache_avail(uint64_t total_bytes, uint64_t avail_bytes) {
+    uint64_t reserve = sc_dp_headroom(total_bytes);
+    uint64_t left = avail_bytes > reserve ? avail_bytes - reserve : 0;
+    return left < SC_DP_MAX_TRACK_BYTES ? left : SC_DP_MAX_TRACK_BYTES;
 }
 
-static inline int sc_dp_is_temp_path(const char *path) {
-    return path && strncmp(path, SC_DP_TEMP_PREFIX, sizeof(SC_DP_TEMP_PREFIX) - 1) == 0;
+/* New f_bavail in f_frsize blocks (rounded down) for the given statvfs block counts. */
+static inline uint64_t sc_dp_cache_bavail(uint64_t blocks, uint64_t bavail, uint64_t frsize) {
+    if (!frsize) return bavail;
+    uint64_t keep = sc_dp_cache_avail(blocks * frsize, bavail * frsize) / frsize;
+    return keep < bavail ? keep : bavail;
 }
 
-static inline int sc_dp_is_media_path(const char *path) {
-    return path && strncmp(path, SC_DP_MEDIA_PREFIX, sizeof(SC_DP_MEDIA_PREFIX) - 1) == 0;
+/* The exact directory the cache factory asks about: SC_DP_TEMP_DIR, with or without trailing '/'. */
+static inline int sc_dp_is_temp_dir(const char *path) {
+    static const char dir[] = SC_DP_TEMP_DIR;
+    if (!path || strncmp(path, dir, sizeof dir - 1)) return 0;
+    for (path += sizeof dir - 1; *path == '/'; path++) {}
+    return *path == 0;
 }
 
-static inline const char *sc_dp_path_base(const char *path) {
-    if (!path) return NULL;
-    const char *slash = strrchr(path, '/');
-    const char *base = slash ? slash + 1 : path;
-    return *base ? base : NULL;
-}
-
-// Engine temp files use "<uuid>_<original_basename>". Return "<original_basename>" or NULL.
-static inline const char *sc_dp_temp_basename(const char *path) {
-    if (!sc_dp_is_temp_path(path)) return NULL;
-    const char *fname = path + sizeof(SC_DP_TEMP_PREFIX) - 1;
-    if (!*fname || strchr(fname, '/')) return NULL;
-    const char *under = strchr(fname, '_');
-    if (!under || !under[1]) return NULL;
-    return under + 1;
-}
-
-static inline int sc_dp_has_suffix_ci(const char *s, const char *suf) {
-    size_t slen = strlen(s), suflen = strlen(suf);
-    return slen >= suflen && strcasecmp(s + slen - suflen, suf) == 0;
-}
-
-static inline int sc_dp_is_db_or_meta_file(const char *path) {
-    return sc_dp_has_suffix_ci(path, ".db") ||
-           sc_dp_has_suffix_ci(path, ".db-wal") ||
-           sc_dp_has_suffix_ci(path, ".db-shm") ||
-           sc_dp_has_suffix_ci(path, ".db-journal");
-}
-
-static inline void sc_dp_fd_set(int fd, int on) {
-    if (fd < 0 || fd >= SC_DP_FD_MAX) return;
-    unsigned idx = (unsigned)fd / 64u;
-    uint64_t mask = 1ULL << ((unsigned)fd % 64u);
-    if (on)
-        __atomic_fetch_or(&dp_temp_fd_bits[idx], mask, __ATOMIC_RELEASE);
-    else
-        __atomic_fetch_and(&dp_temp_fd_bits[idx], ~mask, __ATOMIC_RELEASE);
-}
-
-static inline void sc_dp_on_close(int fd) {
-    if (fd < 0 || fd >= SC_DP_FD_MAX) return;
-    unsigned idx = (unsigned)fd / 64u;
-    uint64_t mask = 1ULL << ((unsigned)fd % 64u);
-    if (__atomic_load_n(&dp_temp_fd_bits[idx], __ATOMIC_RELAXED) & mask)
-        __atomic_fetch_and(&dp_temp_fd_bits[idx], ~mask, __ATOMIC_RELEASE);
-}
-
-static inline int sc_dp_should_elide_sync(int fd, int enabled) {
-    if (!enabled || fd < 0 || fd >= SC_DP_FD_MAX) return 0;
-    unsigned idx = (unsigned)fd / 64u;
-    uint64_t mask = 1ULL << ((unsigned)fd % 64u);
-    return (__atomic_load_n(&dp_temp_fd_bits[idx], __ATOMIC_ACQUIRE) & mask) != 0;
-}
-
-static void sc_dp_record_media_open(const char *path, uint64_t size) {
-    const char *base = sc_dp_path_base(path);
-    if (!base || size == 0 || sc_dp_is_db_or_meta_file(path)) return;
-    size_t blen = strlen(base);
-    if (blen == 0 || blen >= sizeof(dp_tls_media.base)) return;
-
-    uint64_t seq = __atomic_fetch_add(&dp_media_seq, 1u, __ATOMIC_RELAXED) + 1u;
-    memcpy(dp_tls_media.base, base, blen + 1u);
-    dp_tls_media.size = size;
-    dp_tls_media.seq = seq;
-
-    pthread_mutex_lock(&dp_media_mtx);
-    struct sc_dp_media_ref *slot = &dp_recent_media[dp_media_next % SC_DP_MEDIA_RING];
-    dp_media_next++;
-    memcpy(slot->base, base, blen + 1u);
-    slot->size = size;
-    slot->seq = seq;
-    pthread_mutex_unlock(&dp_media_mtx);
-}
-
-static int sc_dp_lookup_media_size(const char *base, uint64_t *size_out) {
-    if (!base || !*base) return 0;
-    if (dp_tls_media.size > 0 && strcmp(dp_tls_media.base, base) == 0) {
-        *size_out = dp_tls_media.size;
-        return 1;
-    }
-    uint64_t best_seq = 0, best_size = 0;
-    pthread_mutex_lock(&dp_media_mtx);
-    for (unsigned i = 0; i < SC_DP_MEDIA_RING; i++) {
-        if (dp_recent_media[i].seq > best_seq && strcmp(dp_recent_media[i].base, base) == 0) {
-            best_seq = dp_recent_media[i].seq;
-            best_size = dp_recent_media[i].size;
-        }
-    }
-    pthread_mutex_unlock(&dp_media_mtx);
-    if (!best_seq) return 0;
-    *size_out = best_size;
-    return 1;
-}
-
-static inline int sc_dp_is_write_create(int flags) {
-    return (flags & O_CREAT) != 0 || (flags & O_ACCMODE) != O_RDONLY;
-}
-
-// Enforce size & headroom caps only when enabled and creating a temp copy for a correlated /media/ track.
-static int sc_dp_on_open_before(const char *path, int flags, int enabled, sc_dp_statvfs_fn statvfs_fn) {
-    if (!enabled || !sc_dp_is_write_create(flags)) return 0;
-    const char *base = sc_dp_temp_basename(path);
-    if (!base) return 0;
-
-    uint64_t src_size = 0;
-    if (!sc_dp_lookup_media_size(base, &src_size)) return 0;
-    if (src_size > SC_DP_MAX_TRACK_BYTES) {
-        errno = ENOSPC;
-        return -1;
-    }
-    if (!statvfs_fn) return 0;
-
-    struct statvfs sv;
-    if (statvfs_fn(SC_DP_TEMP_DIR, &sv) != 0 && statvfs_fn(SC_DP_DATA_DIR, &sv) != 0) return 0;
-    if (sv.f_frsize == 0) return 0;
-    uint64_t total = (uint64_t)sv.f_blocks * (uint64_t)sv.f_frsize;
-    uint64_t avail = (uint64_t)sv.f_bavail * (uint64_t)sv.f_frsize;
-    if (!sc_dp_within_limits(src_size, total, avail)) {
-        errno = ENOSPC;
-        return -1;
-    }
-    return 0;
-}
-
-static void sc_dp_on_open_after(int fd, const char *path, int flags) {
-    if (fd < 0) return;
-    if (sc_dp_is_temp_path(path) && sc_dp_is_write_create(flags)) {
-        sc_dp_fd_set(fd, 1);
-        return;
-    }
-    sc_dp_fd_set(fd, 0);
-    if (sc_dp_is_media_path(path) && (flags & O_ACCMODE) == O_RDONLY && !sc_dp_is_db_or_meta_file(path)) {
-        struct stat st;
-        if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
-            sc_dp_record_media_open(path, (uint64_t)st.st_size);
-        }
-    }
+/* 1 when fd is an open file directly inside SC_DP_TEMP_DIR (a copy, also after cleanup unlinked it). */
+static inline int sc_dp_is_temp_copy_fd(int fd) {
+    static const char dir[] = SC_DP_TEMP_DIR "/";
+    char link[32], target[PATH_MAX];
+    if (fd < 0) return 0;
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    ssize_t n = readlink(link, target, sizeof target - 1);
+    if (n <= (ssize_t)(sizeof dir - 1)) return 0;
+    target[n] = 0;
+    return !strncmp(target, dir, sizeof dir - 1) && !strchr(target + sizeof dir - 1, '/');
 }
 
 typedef void (*sc_dp_rb_invoker_fn)(void *functor);
 typedef void *(*sc_dp_rb_inc_fn)(void *node);
 
-struct sc_dp_rb_node {
-    int color;
-    struct sc_dp_rb_node *parent, *left, *right;
-};
+/* EjectDriveJob keeps its drive path (QString) at this offset: the precondition check gets
+ * job + DP_JOB_PATH_OFF (run: az04 0x7c6ddc; forceStop: gen1 0x6440ec, az04 0x7c55e0), the
+ * per-deck callback's capture[1] is the job (gen1 0x635c3c, az04 0x7ba874). */
+#if defined(__aarch64__)
+#define DP_JOB_PATH_OFF 0x148u
+#else
+#define DP_JOB_PATH_OFF 0xb4u
+#endif
+#define SC_DP_JOBS 4u
+#define SC_DP_PASS_WINDOW_NS 5000000000ull
 
-static inline void *sc_dp_rb_increment(void *x) {
-    struct sc_dp_rb_node *n = (struct sc_dp_rb_node *)x;
-    if (!n) return NULL;
-    if (n->right) {
-        n = n->right;
-        while (n->left) n = n->left;
-    } else {
-        struct sc_dp_rb_node *y = n->parent;
-        while (n == y->right) {
-            n = y;
-            y = y->parent;
-        }
-        if (n->right != y) n = y;
+/* One "Eject anyway" pass per job: how many decks stock wanted to unload and how many were kept.
+ * EjectDriveJob::run loops "check preconditions; if still in use and forced, forceStop", and
+ * forceStop checks the preconditions itself before it asks about each deck, so the pass a
+ * precondition check takes is the deck pass that ran since the job's previous check. */
+struct sc_dp_job { const void *job; uint32_t on_drive, kept; uint64_t ns; };
+static struct sc_dp_job dp_jobs[SC_DP_JOBS];
+static pthread_mutex_t dp_jobs_mtx = PTHREAD_MUTEX_INITIALIZER;
+
+static void sc_dp_note_deck(const void *job, int kept, uint64_t now) {
+    if (!job) return;
+    pthread_mutex_lock(&dp_jobs_mtx);
+    struct sc_dp_job *slot = NULL;
+    for (unsigned i = 0; i < SC_DP_JOBS && !slot; i++)
+        if (dp_jobs[i].job == job) slot = &dp_jobs[i];
+    for (unsigned i = 0; i < SC_DP_JOBS && !slot; i++) /* a free or the oldest slot */
+        if (!dp_jobs[i].job || now - dp_jobs[i].ns > SC_DP_PASS_WINDOW_NS) slot = &dp_jobs[i];
+    if (!slot) {
+        slot = &dp_jobs[0];
+        for (unsigned i = 1; i < SC_DP_JOBS; i++)
+            if (dp_jobs[i].ns < slot->ns) slot = &dp_jobs[i];
     }
-    return n;
+    if (slot->job != job) *slot = (struct sc_dp_job){job, 0, 0, now};
+    slot->on_drive++;
+    slot->kept += kept ? 1u : 0u;
+    slot->ns = now;
+    pthread_mutex_unlock(&dp_jobs_mtx);
 }
 
-// Called from EjectDriveJob::forceStop::checkTrackOnDeckCallback when Engine wants to unload a track.
-// Returns 1 if the track is within max_bytes and EVERY matching cachedFileMap entry is complete (state == 4),
-// after invoking each entry's releaseOriginalFile callback so zero stick fds remain before unmount.
-// Otherwise leaves every handle untouched and returns 0 (caller falls back to stock unload/stop).
-static int sc_dp_release_if_fully_cached(pthread_mutex_t *map_mtx, void *map_header, sc_dp_rb_inc_fn rb_inc,
-                                         const char *track_path, size_t track_len, uint64_t max_bytes) {
-    if (!map_mtx || !map_header || !rb_inc || !track_path || track_len == 0) return 0;
-
-    struct stat st;
-    if (stat(track_path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
-        (uint64_t)st.st_size > max_bytes) {
-        return 0;
+/* At a precondition check of `job`: 1 when the deck pass since its previous check found decks on
+ * the drive and kept every one of them, within the last few seconds. Starts the next pass. */
+static int sc_dp_take_pass(const void *job, uint64_t now) {
+    int only_kept = 0;
+    pthread_mutex_lock(&dp_jobs_mtx);
+    for (unsigned i = 0; i < SC_DP_JOBS; i++) {
+        struct sc_dp_job *s = &dp_jobs[i];
+        if (s->job != job) continue;
+        only_kept = s->on_drive && s->kept == s->on_drive && now - s->ns <= SC_DP_PASS_WINDOW_NS;
+        s->on_drive = s->kept = 0;
+        break;
     }
+    pthread_mutex_unlock(&dp_jobs_mtx);
+    return only_kept;
+}
 
-    pthread_mutex_lock(map_mtx);
+static inline const char *sc_dp_node_path(const void *node, size_t *len) {
+    *len = *(const size_t *)((const char *)node + DP_RB_PATH_OFF + sizeof(void *));
+    return *(const char *const *)((const char *)node + DP_RB_PATH_OFF);
+}
+
+/* "Eject anyway" asked to unload the deck playing track_path (track_len bytes, a regular file of
+ * track_size bytes). Under the map's own mutex: when the track is within the limit, at least one
+ * cachedFileMap entry has that exact original path and every such entry's copy is complete
+ * (state 4), call each entry's own invoker (stock releaseOriginalFile, as on a pull) and return
+ * 1: keep the deck. Otherwise touch nothing and return 0: stock unload. */
+static int sc_dp_release_if_fully_cached(pthread_mutex_t *map_mtx, void *map_header, sc_dp_rb_inc_fn rb_inc,
+                                         const char *track_path, size_t track_len, uint64_t track_size) {
+    if (!map_mtx || !map_header || !rb_inc || !track_path || !track_len || !track_size ||
+        track_size > SC_DP_MAX_TRACK_BYTES)
+        return 0;
+    if (pthread_mutex_lock(map_mtx)) return 0;
     unsigned matched = 0;
-    int all_ready = 1;
-    void *begin = *(void *const *)((const char *)map_header + DP_RB_LEFT_OFF);
-    void *node = begin;
-    for (unsigned step = 0; node && node != map_header && step < SC_DP_MAP_WALK_LIMIT; step++) {
-        const char *orig_ptr = *(const char *const *)((const char *)node + DP_RB_PATH_OFF);
-        size_t orig_len = *(const size_t *)((const char *)node + DP_RB_PATH_OFF + sizeof(void *));
-        if (orig_ptr && orig_len == track_len && memcmp(orig_ptr, track_path, track_len) == 0) {
-            matched++;
-            void *cf = *(void *const *)((const char *)node + DP_RB_KEY_OFF);
-            void *fun_cf = *(void *const *)((const char *)node + DP_RB_FUN_OFF);
-            void *mgr = *(void *const *)((const char *)node + DP_RB_MGR_OFF);
-            sc_dp_rb_invoker_fn inv = *(const sc_dp_rb_invoker_fn *)((const char *)node + DP_RB_INV_OFF);
-            if (!cf || cf != fun_cf || !mgr || !inv) {
-                all_ready = 0;
-                break;
-            }
-            void *task = *(void *const *)((const char *)cf + DP_CF_TASK_OFF);
-            if (!task) {
-                all_ready = 0;
-                break;
-            }
-            int state = __atomic_load_n((const int *)((const char *)task + DP_TASK_STATE_OFF), __ATOMIC_ACQUIRE);
-            if (state != 4) {
-                all_ready = 0;
-                break;
-            }
-        }
-        node = rb_inc(node);
-        if (step + 1u == SC_DP_MAP_WALK_LIMIT && node != map_header) {
-            all_ready = 0;
+    int ready = 1;
+    void *begin = *(void *const *)((const char *)map_header + DP_RB_LEFT_OFF), *node = begin;
+    unsigned step = 0;
+    for (; node && node != map_header && step < SC_DP_MAP_WALK_LIMIT; step++, node = rb_inc(node)) {
+        size_t len;
+        const char *path = sc_dp_node_path(node, &len);
+        if (!path || len != track_len || memcmp(path, track_path, track_len)) continue;
+        matched++;
+        void *cf = *(void *const *)((const char *)node + DP_RB_KEY_OFF);
+        void *fun_cf = *(void *const *)((const char *)node + DP_RB_FUN_OFF);
+        void *mgr = *(void *const *)((const char *)node + DP_RB_MGR_OFF);
+        void *inv = *(void *const *)((const char *)node + DP_RB_INV_OFF);
+        void *task = cf ? *(void *const *)((const char *)cf + DP_CF_TASK_OFF) : NULL;
+        if (!cf || cf != fun_cf || !mgr || !inv || !task ||
+            __atomic_load_n((const int *)((const char *)task + DP_TASK_STATE_OFF), __ATOMIC_ACQUIRE) != 4) {
+            ready = 0;
             break;
         }
     }
-
-    if (matched > 0 && all_ready) {
-        node = begin;
-        for (unsigned step = 0; node && node != map_header && step < SC_DP_MAP_WALK_LIMIT; step++) {
-            const char *orig_ptr = *(const char *const *)((const char *)node + DP_RB_PATH_OFF);
-            size_t orig_len = *(const size_t *)((const char *)node + DP_RB_PATH_OFF + sizeof(void *));
-            if (orig_ptr && orig_len == track_len && memcmp(orig_ptr, track_path, track_len) == 0) {
-                sc_dp_rb_invoker_fn inv = *(const sc_dp_rb_invoker_fn *)((const char *)node + DP_RB_INV_OFF);
-                inv((char *)node + DP_RB_FUN_OFF);
-            }
-            node = rb_inc(node);
+    if (node && node != map_header) ready = 0; /* broke out early or the walk limit was hit */
+    if (matched && ready) {
+        for (node = begin; node && node != map_header; node = rb_inc(node)) {
+            size_t len;
+            const char *path = sc_dp_node_path(node, &len);
+            if (!path || len != track_len || memcmp(path, track_path, track_len)) continue;
+            sc_dp_rb_invoker_fn inv = *(const sc_dp_rb_invoker_fn *)((const char *)node + DP_RB_INV_OFF);
+            inv((char *)node + DP_RB_FUN_OFF);
         }
     }
     pthread_mutex_unlock(map_mtx);
-    return (matched > 0 && all_ready) ? 1 : 0;
+    return matched && ready;
 }
 
 #endif
