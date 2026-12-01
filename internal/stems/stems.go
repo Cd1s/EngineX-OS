@@ -587,13 +587,15 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "renderer busy", http.StatusServiceUnavailable)
 		return
 	}
-	if free, known := availableMemory(); b.MinFree > 0 && known && free < b.MinFree {
-		if b.Log != nil {
-			fmt.Fprintf(b.Log, "renderer busy: %.1f GB of memory free, a render needs %.1f GB\n", float64(free)/(1<<30),
-				float64(b.MinFree)/(1<<30))
+	if b.MinFree > 0 {
+		if free, known := availableMemory(); known && free < b.MinFree {
+			if b.Log != nil {
+				fmt.Fprintf(b.Log, "renderer busy: %.2f GB of memory free, a render needs %.2f GB\n", float64(free)/(1<<30),
+					float64(b.MinFree)/(1<<30))
+			}
+			http.Error(w, "renderer busy: low memory", http.StatusServiceUnavailable)
+			return
 		}
-		http.Error(w, "renderer busy: low memory", http.StatusServiceUnavailable)
-		return
 	}
 	if err := http.NewResponseController(w).EnableFullDuplex(); err != nil {
 		http.Error(w, "full duplex required", 500)

@@ -51,7 +51,7 @@ func TestHifiOutputSettingAndBoardGate(t *testing.T) {
 	}
 
 	// Settings copy: transferred to SC5000/SC6000, skipped on PRIME4.
-	src := uiSettings{SpotifySource: "auto", Language: "en", Quality: qualityFLAC, Waveform: "rgb", ShadowMode: "auto", StreamSortRole: "default", StreamSortOrder: "asc", PioneerFx: "off", FxTimeMode: "beats", FxTimeMs: 500, LedBrightness: 100, UIScale: 100, BpmDecimals: 2, HifiOutput: true}
+	src := uiSettings{SpotifySource: "auto", StemsTarget: "auto", Language: "en", Quality: qualityFLAC, Waveform: "rgb", ShadowMode: "auto", StreamSortRole: "default", StreamSortOrder: "asc", PioneerFx: "off", FxTimeMode: "beats", FxTimeMs: 500, LedBrightness: 100, UIScale: 100, BpmDecimals: 2, HifiOutput: true}
 	payload := copyUIExport(src)
 	gotPlayer, skippedPlayer, err := copyUIMerge(uiSettings{}, payload, "SC6000")
 	if err != nil || !gotPlayer.HifiOutput || slices.Contains(skippedPlayer, "hifiOutput") {

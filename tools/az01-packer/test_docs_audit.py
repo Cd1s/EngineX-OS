@@ -35,6 +35,8 @@ class DocsAuditBH2A10Test(unittest.TestCase):
             "Settings → Services",
             "Streaming Quality",
             "NetEase Download",
+            "Spotify Audio Source",
+            "Stems Processing",
             "Live Stream",
             "Pro DJ Link Library",
             "Pro DJ Link Export to CDJ (Beta)",
@@ -97,6 +99,27 @@ class DocsAuditBH2A10Test(unittest.TestCase):
         notes = (REPO_ROOT / "docs/release-notes-5.3.0.4-draft.md").read_text(encoding="utf-8")
         self.assertNotIn("Control Center → Layout", notes)
         self.assertIn("`Layout → ENGINEX VIEW PRESET → Linked View`", notes)
+
+    def test_content_js_stems_processing_trilingual(self):
+        cjs = (REPO_ROOT / "docs/site/content.js").read_text(encoding="utf-8")
+        for expected in (
+            "Stems Processing",
+            "Stems 分轨方式",
+            "Stems 分軌方式",
+            "Auto",
+            "自动",
+            "自動",
+            "LAN Computer",
+            "Server",
+            "On Deck",
+            "局域网电脑",
+            "服务器",
+            "本机分轨",
+            "區域網路電腦",
+            "伺服器",
+            "本機分軌",
+        ):
+            self.assertIn(expected, cjs, f"docs/site/content.js missing {expected!r}")
 
 
 

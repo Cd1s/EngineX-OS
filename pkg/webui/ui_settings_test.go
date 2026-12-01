@@ -1791,3 +1791,123 @@ func TestRbLibraryViewSetting(t *testing.T) {
 		t.Fatalf("invalid settings.conf value gave %q, want folders", v.RbLibraryView)
 	}
 }
+
+func TestStemsTargetSettingsPersistenceAndConsole(t *testing.T) {
+	dir := t.TempDir()
+	cfg := Config{UIDir: dir, StateDir: t.TempDir(), AccessToken: "fixture"}
+	s := New(cfg, nil)
+	defer s.Close()
+
+	// Default on both GET /v1/enginex/ui and GET /api/ui is "auto".
+	for _, path := range []string{"/v1/enginex/ui", "/api/ui"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.RemoteAddr = "127.0.0.1:1234"
+		if strings.HasPrefix(path, "/api/") {
+			req.Header.Set("Authorization", "Bearer fixture")
+		}
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", path, w.Code, w.Body.String())
+		}
+		var got uiSettings
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatalf("GET %s decode: %v", path, err)
+		}
+		if got.StemsTarget != "auto" {
+			t.Fatalf("GET %s default stemsTarget = %q, want auto", path, got.StemsTarget)
+		}
+	}
+
+	// All 4 valid targets persist through both /api/ui and /v1/enginex/ui and survive restart.
+	for _, target := range []string{"lan", "server", "local", "auto"} {
+		t.Run(target, func(t *testing.T) {
+			for _, path := range []string{"/api/ui", "/v1/enginex/ui"} {
+				req := httptest.NewRequest(http.MethodPost, path+"?stemsTarget="+target, nil)
+				req.RemoteAddr = "127.0.0.1:1234"
+				if strings.HasPrefix(path, "/api/") {
+					req.Header.Set("Authorization", "Bearer fixture")
+				}
+				w := httptest.NewRecorder()
+				s.ServeHTTP(w, req)
+				if w.Code != http.StatusOK {
+					t.Fatalf("POST %s?stemsTarget=%s: %d %s", path, target, w.Code, w.Body.String())
+				}
+				var got uiSettings
+				if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+					t.Fatalf("POST %s decode: %v", path, err)
+				}
+				if got.StemsTarget != target {
+					t.Fatalf("POST %s stemsTarget = %q, want %q", path, got.StemsTarget, target)
+				}
+			}
+			b, err := os.ReadFile(filepath.Join(dir, "settings.conf"))
+			if err != nil || !strings.Contains(string(b), "stems_target="+target+"\n") {
+				t.Fatalf("stems_target=%s not saved in settings.conf: %v\n%s", target, err, string(b))
+			}
+			again := New(cfg, nil)
+			defer again.Close()
+			again.uiMu.Lock()
+			loaded := again.loadUI().StemsTarget
+			again.uiMu.Unlock()
+			if loaded != target {
+				t.Fatalf("reloaded stemsTarget = %q, want %q", loaded, target)
+			}
+		})
+	}
+
+	before, err := os.ReadFile(filepath.Join(dir, "settings.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"", "cloud", "AUTO", "../bad"} {
+		for _, path := range []string{"/api/ui", "/v1/enginex/ui"} {
+			req := httptest.NewRequest(http.MethodPost, path+"?stemsTarget="+bad, nil)
+			req.RemoteAddr = "127.0.0.1:1234"
+			if strings.HasPrefix(path, "/api/") {
+				req.Header.Set("Authorization", "Bearer fixture")
+			}
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, req)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("POST %s?stemsTarget=%q accepted: %d", path, bad, w.Code)
+			}
+		}
+	}
+	after, err := os.ReadFile(filepath.Join(dir, "settings.conf"))
+	if err != nil || string(after) != string(before) {
+		t.Fatal("invalid stemsTarget modified settings.conf")
+	}
+
+	// Unknown saved value in settings.conf falls back to "auto".
+	if err := os.WriteFile(filepath.Join(dir, "settings.conf"), []byte("stems_target=bogus\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.uiMu.Lock()
+	fallback := s.loadUI().StemsTarget
+	s.uiMu.Unlock()
+	if fallback != "auto" {
+		t.Fatalf("invalid saved stems_target gave %q, want auto", fallback)
+	}
+
+	page, err := assets.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(page)
+	for _, want := range []string{
+		`id="stemsTarget"`,
+		`data-i18n="stemsTarget"`,
+		`value="auto"`,
+		`value="lan"`,
+		`value="server"`,
+		`value="local"`,
+		`caps.remoteStems===false`,
+		`setVal('stemsTarget'`,
+		`stemsTarget:$('stemsTarget').value`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("pkg/webui/index.html missing %s", want)
+		}
+	}
+}

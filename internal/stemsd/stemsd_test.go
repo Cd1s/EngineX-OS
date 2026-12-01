@@ -291,16 +291,28 @@ func TestResolveWorkerPathKeepsLegacyInstallation(t *testing.T) {
 	}
 }
 
-// #197 round 3: a render needs about 2 GB free with htdemucs (one worker peaked at 1.9 GB on a 3:47 track), a few
-// hundred MB with hpss; -min-free-mb overrides, 0 switches the check off.
+// #197 round 3: preflight memory checks default off (0) on macOS for all backends,
+// 2048 MB for htdemucs and 512 MB for hpss on Linux/other OSes; explicit -min-free-mb > 0 overrides on every OS, 0 disables.
 func TestMinFreeByBackend(t *testing.T) {
 	for _, tc := range []struct {
 		mb      int
 		backend string
+		goos    string
 		want    uint64
-	}{{-1, "htdemucs", 2048 << 20}, {-1, "hpss", 512 << 20}, {0, "htdemucs", 0}, {4096, "hpss", 4096 << 20}} {
-		if got := minFreeBytes(tc.mb, tc.backend); got != tc.want {
-			t.Fatalf("minFreeBytes(%d, %s) = %d, want %d", tc.mb, tc.backend, got, tc.want)
+	}{
+		{-1, "htdemucs", "darwin", 0},
+		{-1, "hpss", "darwin", 0},
+		{-1, "htdemucs", "linux", 2048 << 20},
+		{-1, "htdemucs", "windows", 2048 << 20},
+		{-1, "hpss", "linux", 512 << 20},
+		{0, "htdemucs", "darwin", 0},
+		{0, "htdemucs", "linux", 0},
+		{1536, "htdemucs", "darwin", 1536 << 20},
+		{1024, "hpss", "darwin", 1024 << 20},
+		{4096, "hpss", "linux", 4096 << 20},
+	} {
+		if got := minFreeBytes(tc.mb, tc.backend, tc.goos); got != tc.want {
+			t.Fatalf("minFreeBytes(%d, %s, %s) = %d, want %d", tc.mb, tc.backend, tc.goos, got, tc.want)
 		}
 	}
 }

@@ -72,7 +72,7 @@
 |---|---|
 | `Settings → Device`（设置 → 设备） | `Language`、`Pad LED Brightness`、`Power → Turn Off`（插在 `Player #` 之前，`DeviceTabContent.qml`） |
 | `Settings → Mixer`（设置 → 混音台） | `Fader Echo`（插在 `Calibrate Crossfader` 之前）与放开的原厂 `Master Limiter` |
-| `Settings → Services`（设置 → 服务） | `Streaming` 7 个流媒体服务开关（隐藏原厂 TIDAL / SoundCloud / Beatport LINK 行）、`Streaming Quality`、`NetEase Download`、`Live Stream`、`Pro DJ Link Library`、`Pro DJ Link Export to CDJ (Beta)` |
+| `Settings → Services`（设置 → 服务） | `Streaming` 7 个流媒体服务开关（隐藏原厂 TIDAL / SoundCloud / Beatport LINK 行）、`Streaming Quality`、`NetEase Download`、`Spotify Audio Source`、`Stems Processing`、`Live Stream`、`Pro DJ Link Library`、`Pro DJ Link Export to CDJ (Beta)` |
 | `Settings → About / Update`（设置 → 关于 / 更新） | 版本行（含 Web 控制台地址与 8 位访问码 `XXXX-XXXX`）；在线更新改查 GitHub Releases |
 | `Profile → Display`（配置 → 显示） | `Waveform Style`（`Denon` / `RGB` / `3-Band`） |
 | `Profile → Playback`（配置 → 播放） | `Master Soft Clipper`、`Auto-Gain`、`Fader Echo`、`Stems EQ Mode`、`Color FX Style`、`PX Delay Time Mode`、`PX Delay Time (ms)`，并放开 `Censor Button Behavior` 下的 `Silent Cue` |
@@ -116,6 +116,8 @@
 | 25 | `Layout → ENGINEX VIEW PRESET` | `Deck Role` / 碟轨角色 / 碟軌角色 | `2 Decks` 下可选 `Auto`、`1`、`2`；`4 Decks` 下可选 `Auto`、`1+3`、`2+4`、`1+2`、`3+4`、`1`、`2` | `auto` | `fourDeckRole=auto\|13\|24\|12\|34\|1\|2` | `four_deck_role` | 开启 `Show Linked Player` 时显示，切换重启 Engine；两台选同一轨时双方提示警告（5.3.0.4 旧称 4-Deck Role） |
 | 26 | `Layout → ENGINEX VIEW PRESET` | `Shadow Deck Mode` / 影子轨模式 / 影子軌模式 | 切换 `Auto`、`All Engine Mode`、`All CDJ Mode` | `auto` | `shadowMode=auto\|engine\|cdj` | `shadow_mode` | 实时切换无需重启 Engine（#201） |
 | 27 | `Settings → Services` | `Remote Load (LAN API)` / 远程加载（局域网 API） / 遠端載入（區域網路 API） | 开启后局域网内持访问码的客户端可经 `/api/remote-load` 把 U 盘 / SD 卡上的歌加载到空闲轨道；正在播放的轨道不会被加载；只能在碟机上开关（网页控制台不提供，`POST /api/ui` 带 `remoteLoad` 返回 403）；接口见 `docs/remote-load-api.md` | 关 | `remoteLoad=0\|1` | `remote_load` | - |
+| 28 | `Settings → Services` | `Spotify Audio Source` / Spotify 音源 / Spotify 音源 | `Auto`（自动）/ `Deezer` / `NetEase`（网易云）/ `Beatport` / `Apple Music` / `SoundCloud` | `auto` | `spotifySource=auto\|deezer\|netease\|beatport\|applemusic\|soundcloud` | `spotify_source` | 与 `:8080` 网页控制台 `Spotify audio source` 双向同步，`!root.scOff("gateway")` |
+| 29 | `Settings → Services` | `Stems Processing` / Stems 分轨方式 / Stems 分軌方式 | `Auto`（自动，服务器 → 局域网电脑 → 本机分轨）/ `LAN Computer`（局域网电脑 → 本机分轨）/ `Server`（服务器 → 本机分轨）/ `On Deck`（仅本机分轨） | `auto` | `stemsTarget=auto\|lan\|server\|local` | `stems_target` | 与 `:8080` 网页控制台 `Stems processing` 双向同步；64 位 AZ04 机型通过 `visible: !root.scIsAZ04` 隐藏 |
 
 > 历史移除说明：旧版 `5.3.0.2` 曾在设备页放置的 `Jog Light Mode`（转盘灯效）与 `Auto-Analyze Drives (Unavailable)`（插盘自动分析占位开关）已在 `5.3.0.4` 从 QML 界面彻底移除。
 
@@ -379,6 +381,6 @@ beta:      ['Beta', '测试版', '測試版']
 
 ## 8. 附：`settings.conf` 键全表
 
-`lang`、`waveform`、`sources`、`known`、`scope`、`quality`、`jog`、`netease_mode`、`playhead`、`four_deck_waveform`、`four_deck_role`、`prolink_waveform`（默认开，仅 `=0` 写入）、`upfader_echo`、`auto_analyze`、`master_limiter`、`auto_gain`、`omni_source`、`prolink_share`、`prolink_export`、`remote_load`、`github_repo`。布尔项只在为开时写入 `=1`（`prolink_waveform` 相反，只在为关时写入 `=0`），所以"文件里没有"等于默认值。
+`lang`、`waveform`、`sources`、`known`、`scope`、`quality`、`jog`、`netease_mode`、`spotify_source`、`stems_target`、`playhead`、`four_deck_waveform`、`four_deck_role`、`prolink_waveform`（默认开，仅 `=0` 写入）、`upfader_echo`、`auto_analyze`、`master_limiter`、`auto_gain`、`omni_source`、`prolink_share`、`prolink_export`、`remote_load`、`github_repo`。布尔项只在为开时写入 `=1`（`prolink_waveform` 相反，只在为关时写入 `=0`），所以"文件里没有"等于默认值。
 
 只读状态字段（`/v1/enginex/ui` 与 `/api/ui` 返回，不写入）：`version`、`safeMode`、`loggedIn`、`broadcastEnabled`、`relayUrl`、`deemixPasswordSet`、`prolinkExportActive`、`player`、`fourDeckRoleActive`；仅回环接口额外返回 `accessCode`、`consoleUrl`。
