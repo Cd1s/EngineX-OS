@@ -1,12 +1,24 @@
 # enginex-relay self-hosted deployment
 
 
+The backend runs in one of two modes:
+
+- **All-in-one:** one Linux server runs the relay, the optional Apple Music
+  helper and the Stems renderer (`--stems hpss|demucs|auto`).
+- **Split:** the server runs the relay and the optional Apple Music helper
+  without Stems (`--stems none`), and a computer on the decks' own network
+  runs the Stems worker from the installer's `stems/` folder
+  (`run-home-worker.sh`, `.ps1` or `.command`, see
+  [`tools/stems/README.md`](../../tools/stems/README.md)). Decks find that
+  worker by themselves; its address is entered nowhere.
+
 Run from a current checkout on Debian 12+ / Ubuntu 24.04+ (amd64 or arm64):
 
 ```sh
-sudo bash deploy/one-click-backend.sh
-sudo bash deploy/one-click-backend.sh --stems demucs
-sudo bash deploy/one-click-backend.sh --stems auto
+sudo bash deploy/one-click-backend.sh                  # all-in-one, HPSS renderer (default)
+sudo bash deploy/one-click-backend.sh --stems demucs   # all-in-one, HTDemucs renderer
+sudo bash deploy/one-click-backend.sh --stems auto     # all-in-one, HTDemucs when this host can run it
+sudo bash deploy/one-click-backend.sh --stems none     # split: no renderer on this server
 # With an existing HTTPS reverse proxy:
 sudo bash deploy/one-click-backend.sh --public https://relay.example.com
 ```
@@ -16,8 +28,23 @@ units and starts them. HPSS remains the default. `--stems demucs` installs
 HTDemucs; `--stems auto` uses it when the NVIDIA driver lists a GPU or Linux
 reports at least 8 GiB of RAM, and uses HPSS otherwise or if PyTorch or Demucs
 cannot be installed. Rerun with `--stems hpss`
-to switch back. See [Stems deployment](../stems/README.md#switching-an-existing-host)
-for the model cache and CUDA check. Missing Python/FFmpeg dependencies are installed with
+to switch back. A deck sends a track to a renderer only when it offers
+HTDemucs; with an HPSS renderer the deck uses its own separator, which measured
+better (#238). So an all-in-one server renders Stems for decks with
+`--stems demucs`, or `auto` when it picks HTDemucs.
+See [Stems deployment](../stems/README.md#switching-an-existing-host)
+for the model cache and CUDA check.
+
+`--stems none` builds, installs and starts no renderer and gives the relay no
+Stems token. A rerun with `--stems none` on a server that had Stems stops and
+disables `enginex-stemsd` and removes the relay's `50-stems.conf` drop-in; the
+renderer's files and token stay, so a later rerun with another `--stems` value
+brings it back. The relay then answers `GET /healthz/stems` and
+`POST /v1/engine` with 502, its console shows the Stems node as offline
+(离线 / 未连接), and decks go on to a worker on their network or their own
+separator ([how a deck chooses](../stems/README.md#deck-client-settings)).
+
+Missing Python/FFmpeg dependencies are installed with
 apt; Go is bootstrapped from go.dev with its published checksum only when
 needed. With no public URL a fresh install starts a Cloudflare Quick Tunnel;
 an upgrade retains its existing public URL, password, sessions and renderer
@@ -39,7 +66,7 @@ The web service handles Spotify/Deezer QR login and credential transfer. It
 never downloads or stores music. SC5000 downloads directly from Deezer using
 its loopback-only `enginex-deemixd` service.
 
-It is also the single public entry point for remote Stems rendering: the deck
+In the all-in-one mode it is also the single public entry point for remote Stems rendering: the deck
 streams PCM to `POST /v1/engine` with the console password and the relay
 forwards it, unstored, to the loopback `enginex-stemsd` (see
 [`deploy/stems`](../stems/README.md)).

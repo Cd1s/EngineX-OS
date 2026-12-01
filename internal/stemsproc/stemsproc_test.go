@@ -235,7 +235,7 @@ func TestOnlyANeuralRendererGetsTheTrack(t *testing.T) {
 	exe, _ := os.Executable()
 	t.Setenv("STEMS_TEST_WORKER", "1")
 	for _, tc := range []struct {
-		name, relay, lan string // what each offers; "-" is none, "?" does not say
+		name, relay, lan string // what each offers; "-" is none, "?" does not say, "502" a relay without Stems
 		sessions         int32  // sessions the renderers must see
 	}{
 		{"relay htdemucs", "htdemucs", "-", 1},
@@ -244,12 +244,23 @@ func TestOnlyANeuralRendererGetsTheTrack(t *testing.T) {
 		{"LAN htdemucs", "-", "htdemucs", 1},
 		{"LAN hpss", "-", "hpss", 0},
 		{"relay hpss, LAN htdemucs", "hpss", "htdemucs", 1},
+		// A backend installed with --stems none: its relay has no enginex-stemsd behind it.
+		{"relay without Stems", "502", "-", 0},
+		{"relay without Stems, LAN htdemucs", "502", "htdemucs", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var sessions atomic.Int32
 			renderer := func(offers string) string {
 				b := &stems.Backend{Worker: []string{exe}, Slot: make(chan struct{}, 1), Log: os.Stderr}
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if offers == "502" { // what enginex-relay answers with no enginex-stemsd (cmd/enginex-relay/stems.go)
+						if r.URL.Path == "/v1/engine" {
+							sessions.Add(1)
+						}
+						w.WriteHeader(http.StatusBadGateway)
+						io.WriteString(w, `{"ok":false,"error":"stems backend unreachable"}`)
+						return
+					}
 					switch r.URL.Path {
 					case "/healthz/stems":
 						if offers == "?" {

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Run from an EngineX checkout on Debian/Ubuntu with systemd (amd64 or arm64).
-# sudo bash deploy/one-click-backend.sh [--public https://relay.example.com] [--relay-bin /path/to/enginex-relay] [--stems hpss|demucs|auto]
+# sudo bash deploy/one-click-backend.sh [--public https://relay.example.com] [--relay-bin /path/to/enginex-relay] [--stems hpss|demucs|auto|none]
+# --stems none: no Stems renderer on this server (split mode); decks use a Stems worker on their own network
+# (the installer's stems/ folder) or their own separator.
 set -euo pipefail
 PUBLIC_URL=""
 RELAY_BIN=""
@@ -11,10 +13,10 @@ while [ "$#" -gt 0 ]; do
     --relay-bin) RELAY_BIN="${2:?missing --relay-bin value}"; shift 2 ;;
     --stems)
       case "${2:-}" in
-        hpss|demucs|auto) STEMS_MODE=$2; shift 2 ;;
-        *) echo "Invalid --stems value '${2:-}'; expected hpss, demucs or auto" >&2; exit 2 ;;
+        hpss|demucs|auto|none) STEMS_MODE=$2; shift 2 ;;
+        *) echo "Invalid --stems value '${2:-}'; expected hpss, demucs or auto, or none for no Stems on this server" >&2; exit 2 ;;
       esac ;;
-    -h|--help) echo "Usage: sudo bash $0 [--public https://relay.example.com] [--relay-bin /path/to/enginex-relay] [--stems hpss|demucs|auto]"; exit 0 ;;
+    -h|--help) echo "Usage: sudo bash $0 [--public https://relay.example.com] [--relay-bin /path/to/enginex-relay] [--stems hpss|demucs|auto|none]"; exit 0 ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -64,10 +66,18 @@ fi
 
 # The renderer installer preserves its token on rerun; failed optional components
 # are errors, not a successful deployment summary.
-echo "Installing enginex-stemsd (--stems $STEMS_MODE)..."
-(cd "$REPO_ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$GOARCH" go build -trimpath -ldflags='-s -w' -o "$WORK/enginex-stemsd" ./cmd/enginex-stemsd)
-cp "$REPO_ROOT/tools/stems/worker.py" "$REPO_ROOT/tools/stems/engine_aac.py" "$SCRIPT_DIR/stems/enginex-stemsd.service" "$WORK/"
-sh "$SCRIPT_DIR/stems/install-backend.sh" "$WORK" "$STEMS_MODE"
+if [ "$STEMS_MODE" = none ]; then
+  # A rerun on a host that had Stems stops its renderer; its files and token stay for a later switch back.
+  echo "Skipping enginex-stemsd (--stems none)..."
+  if [ -f /etc/systemd/system/enginex-stemsd.service ]; then
+    systemctl disable --now enginex-stemsd.service
+  fi
+else
+  echo "Installing enginex-stemsd (--stems $STEMS_MODE)..."
+  (cd "$REPO_ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$GOARCH" go build -trimpath -ldflags='-s -w' -o "$WORK/enginex-stemsd" ./cmd/enginex-stemsd)
+  cp "$REPO_ROOT/tools/stems/worker.py" "$REPO_ROOT/tools/stems/engine_aac.py" "$SCRIPT_DIR/stems/enginex-stemsd.service" "$WORK/"
+  sh "$SCRIPT_DIR/stems/install-backend.sh" "$WORK" "$STEMS_MODE"
+fi
 mkdir -p /etc/systemd/system/enginex-relay.service.d
 
 AM_STATUS="not installed (optional helper files are absent)"
@@ -107,10 +117,19 @@ PYUNIT
 else
   sh "$SCRIPT_DIR/relay-host/install.sh" "$RELAY_BIN"
 fi
-cp "$SCRIPT_DIR/relay-host/50-stems.conf" /etc/systemd/system/enginex-relay.service.d/50-stems.conf
+if [ "$STEMS_MODE" = none ]; then
+  # Without the drop-in the relay has no renderer token; with no renderer it answers Stems requests with 502.
+  rm -f /etc/systemd/system/enginex-relay.service.d/50-stems.conf
+  STEMS_UNIT=""
+  STEMS_SUMMARY="Stems: none on this server (--stems none); decks use a Stems worker on their own network, else their own separator."
+else
+  cp "$SCRIPT_DIR/relay-host/50-stems.conf" /etc/systemd/system/enginex-relay.service.d/50-stems.conf
+  STEMS_UNIT=enginex-stemsd.service
+  STEMS_SUMMARY="Stems: enginex-stemsd on loopback port 6596, through the same relay URL/password."
+fi
 systemctl daemon-reload
 systemctl restart enginex-relay.service
-systemctl is-active --quiet enginex-relay.service enginex-stemsd.service
+systemctl is-active --quiet enginex-relay.service ${STEMS_UNIT:+"$STEMS_UNIT"}
 LAN_IP=$(hostname -I | awk '{print $1}')
 cat <<SUMMARY
 
@@ -118,7 +137,7 @@ EngineX backend is running.
 Console: http://${LAN_IP}:6595
 Console password file (root only): /var/lib/enginex-relay/initial-password
 Change the initial password in the relay console.
-Stems: enginex-stemsd on loopback port 6596, through the same relay URL/password.
+$STEMS_SUMMARY
 Apple Music: $AM_STATUS
 Public/Quick Tunnel URL: journalctl -u enginex-relay -n 30 --no-pager
 Deck: run enginex-installer --setup-backend after flashing, or enter this backend URL/password in the deck's :8080 console.
