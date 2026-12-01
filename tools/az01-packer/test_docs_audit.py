@@ -35,6 +35,7 @@ class DocsAuditBH2A10Test(unittest.TestCase):
             "Settings → Services",
             "Streaming Quality",
             "NetEase Download",
+            "Spotify Audio Source",
             "Live Stream",
             "Pro DJ Link Library",
             "Pro DJ Link Export to CDJ (Beta)",
