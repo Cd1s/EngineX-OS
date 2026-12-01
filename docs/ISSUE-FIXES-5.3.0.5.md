@@ -657,7 +657,7 @@ This section is the release record of `v5.3.0.5-r2`, an `-rN` re-release (releas
 
 - **Date**: 2026-12-01. Build, signing and the three gates ran on the ARM build host. The maintainer's real-deck test ran from 2026-11-30 to 2026-12-01 (below).
 - **Build commit**: `da56160748f333f72835cd44e8c45f5afcf645a8` (`agent/5306-r2-int`).
-- **Record commit**: `a206c5f4` (on `f088e452`, build plus the docs-only "Deck Role" rename), updated by `913c3daf` (after merging `665c5108` and `0a46c9f7`) and by this commit on `21784770` after merging `a6bfae22` (`r2-backend-modes`) and `af1abe57` (`r2-docs-modes`). Zero shipped firmware or installer files changed after build commit `da561607`.
+- **Record commit**: `a206c5f4` (on `f088e452`, build plus the docs-only "Deck Role" rename), updated by `913c3daf` (after merging `665c5108` and `0a46c9f7`), by `8d784aae` (after merging `a6bfae22` and `af1abe57`), and by this commit on `7be7a3bb` after merging `dda438bf` (`r2-backend-modes`, Go 1.20 bootstrap regex fix). Zero shipped firmware or installer files changed after build commit `da561607`.
 - **Rollback point**: tag `v5.3.0.5-r1` (`147e37fb30c76e02390a86d6324e762e56b8a87a`).
 - **Artifacts**: 31 files in total:
   - 28 release artifacts: 16 `*-Update.img`, 8 `*-Data-Bundle.tar.gz` and 4 `EngineX-Installer` archives;
@@ -721,6 +721,7 @@ From `v5.3.0.5-r1` to the build there are 1,088 commits:
   - `3429ffe3` merges `0a46c9f7` (`macOS Apple Silicon` label and Mode A / Mode B backend docs across the three READMEs, website with `content.js?v=78`, `docs/manual/02-installation-and-ota.md`, and `notes-v5.3.0.5-r2.md`).
   - `053e31f7` merges `a6bfae22` (`deploy/one-click-backend.sh` `--stems auto` default, Debian 12 Go tarfile/pip/venv fixes, `PIP_ONLY_BINARY=sphn` on `arm64`, `HF_HOME` cache env, deploy READMEs, and `tests/test_backend.sh`).
   - `21784770` merges `af1abe57` (`--stems auto` default and Debian 12 support across the three READMEs, website with `content.js?v=79` and `macOS Apple Silicon` label, and `notes-v5.3.0.5-r2.md`).
+  - `7be7a3bb` merges `dda438bf` (`Go 1.20` and dotless minor version bootstrap regex fix in `deploy/one-click-backend.sh` and regression checks in `tests/test_backend.sh`).
 - The user-visible changes and their issues are listed in the release notes, `notes-v5.3.0.5-r2.md`, sections 1–4:
   - official Engine 5.3.0 bugs fixed;
   - EngineX fixes;
