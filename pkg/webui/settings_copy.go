@@ -23,6 +23,7 @@ var copyUIEnums = map[string][]string{
 	"language": uiLanguages, "waveform": uiWaveforms, "shadowMode": uiShadowModes,
 	"quality":        uiQualities,
 	"spotifySource":  uiSpotifySources,
+	"stemsTarget":    uiStemsTargets,
 	"streamSortRole": uiStreamSortRoles, "streamSortOrder": uiStreamSortOrders,
 	"pioneerFx": uiPioneerFxModes, "fxTimeMode": uiFxTimeModes,
 }
@@ -67,6 +68,8 @@ func copyUISupported(key, board string) bool {
 		return c.FourDeck
 	case "sdHighSpeed":
 		return c.SDHighSpeed
+	case "stemsTarget":
+		return c.RemoteStems
 	}
 	return true
 }

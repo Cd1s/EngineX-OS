@@ -47,9 +47,14 @@ func TestBackendStartsARenderOnlyWithTheMemoryForIt(t *testing.T) {
 	old := availableMemory
 	defer func() { availableMemory = old }()
 	for _, tc := range []struct {
-		free  uint64
-		start bool
-	}{{1 << 30, false}, {3 << 30, true}} {
+		free    uint64
+		start   bool
+		wantLog string
+	}{
+		{1 << 30, false, "renderer busy: 1.00 GB of memory free, a render needs 2.00 GB"},
+		{uint64(198) * (1 << 30) / 100, false, "renderer busy: 1.98 GB of memory free, a render needs 2.00 GB"},
+		{3 << 30, true, ""},
+	} {
 		availableMemory = func() (uint64, bool) { return tc.free, true }
 		log := &syncLog{}
 		b := &Backend{Secret: secret, Worker: []string{"/bin/sh", "-c", "printf 'session=1\\n\\n'; exec sleep 5"},
@@ -70,8 +75,8 @@ func TestBackendStartsARenderOnlyWithTheMemoryForIt(t *testing.T) {
 			if e := <-done; !errors.Is(e, ErrUnavailable) {
 				t.Fatalf("short of memory: the deck should hear busy, got %v", e)
 			}
-			if !strings.Contains(log.String(), "renderer busy: 1.0 GB of memory free, a render needs 2.0 GB") {
-				t.Fatalf("log: %q", log.String())
+			if !strings.Contains(log.String(), tc.wantLog) {
+				t.Fatalf("log: %q, want substring %q", log.String(), tc.wantLog)
 			}
 		}
 		cancel()

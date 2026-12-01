@@ -150,6 +150,7 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
  <section class="card">
   <h3><span data-i18n="deck"></span></h3>
   <div class="setting"><div class="txt"><b data-i18n="quality"></b><span class="sub" data-i18n="qualitySub"></span></div><div class="seg" data-seg="quality"><button data-v="flac">FLAC</button><button data-v="320k">320 kbps</button></div></div>
+  <div class="setting"><div class="txt"><b data-i18n="stemsTarget"></b><span class="sub" data-i18n="stemsTargetHint"></span></div><select id="stemsTarget" data-i18n-aria="stemsTarget"><option value="auto" data-i18n="stemsTargetAuto"></option><option value="lan" data-i18n="stemsTargetLan"></option><option value="server" data-i18n="stemsTargetServer"></option><option value="local" data-i18n="stemsTargetLocal"></option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="deckLang"></b><span class="sub" data-i18n="deckLangSub"></span></div><div class="seg" data-seg="lang"><button data-v="en">English</button><button data-v="zh-Hans">简体中文</button><button data-v="zh-Hant">繁體中文</button><button data-v="es">Español</button></div></div>
   <div class="setting"><div class="txt"><b data-i18n="tEcho"></b><span class="sub" data-i18n="sEcho"></span></div><label class="sw"><input type="checkbox" data-toggle="upfaderEcho"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tLimiter"></b><span class="sub" data-i18n="sLimiter"></span></div><label class="sw"><input type="checkbox" data-toggle="masterLimiter"><span></span></label></div>
@@ -228,6 +229,12 @@ const T={
 spotifySource:['Spotify audio source','Spotify 音源','Spotify 音源','Fuente de audio de Spotify'],
 spotifySourceHint:['Auto tries Deezer → NetEase → Beatport → Apple Music → SoundCloud. A selected service is used exclusively. Cached tracks are reused.','自动依次尝试 Deezer → 网易云 → Beatport → Apple Music → SoundCloud。指定音源时仅使用该服务；已有缓存会复用。','自動依序嘗試 Deezer → 網易雲 → Beatport → Apple Music → SoundCloud。指定音源時僅使用該服務；已有快取會重用。','Automático prueba Deezer → NetEase → Beatport → Apple Music → SoundCloud. Al elegir un servicio, se usa exclusivamente. Se reutilizan las pistas en caché.'],
 spotifyAuto:['Auto','自动','自動','Automático'],
+stemsTarget:['Stems processing','Stems 分轨方式','Stems 分軌方式','Procesamiento de Stems'],
+stemsTargetHint:['Auto tries Server → LAN Computer → On Deck. LAN Computer or Server falls back to On Deck if unavailable.','自动依次尝试服务器 → 局域网电脑 → 本机分轨；选择局域网电脑或服务器且不可用时自动回退到本机分轨。','自動依序嘗試伺服器 → 區域網路電腦 → 本機分軌；選擇區域網路電腦或伺服器且不可用時自動退回本機分軌。','Automático prueba Servidor → Ordenador LAN → En reproductor. Si el ordenador LAN o el servidor no están disponibles, vuelve a procesarse en el reproductor.'],
+stemsTargetAuto:['Auto','自动','自動','Automático'],
+stemsTargetLan:['LAN Computer','局域网电脑','區域網路電腦','Ordenador LAN'],
+stemsTargetServer:['Server','服务器','伺服器','Servidor'],
+stemsTargetLocal:['On Deck','本机分轨','本機分軌','En reproductor'],
 spAudio:['Spotify login, playlists and search remain available. Direct audio is temporarily disabled; connect another service for matching playback.','Spotify 登录、歌单与搜索仍可用。原生音频暂时停用，请连接其他服务匹配播放。','Spotify 登入、歌單與搜尋仍可用。原生音訊暫時停用，請連接其他服務比對播放。','El acceso, las listas y la búsqueda de Spotify siguen disponibles. El audio directo está desactivado temporalmente; conecta otro servicio para reproducir coincidencias.'],
 amHelperTitle:['Apple Music Download Helper','Apple Music 下载助手','Apple Music 下載助手','Asistente de descarga de Apple Music'],
 amHow:['enginex-amd supplies lossless FLAC. Sign in here or scan the helper QR; browse playlists/library from the deck LAN phone page.','enginex-amd 提供无损 FLAC。在此登录或扫描助手二维码；歌单和资料库通过碟机局域网手机页连接。','enginex-amd 提供無損 FLAC。在此登入或掃描助手 QR Code；歌單與資料庫透過碟機區域網路手機頁連接。','enginex-amd proporciona FLAC sin pérdidas. Inicia sesión aquí o escanea el QR del asistente; conecta las listas y la biblioteca desde la página móvil del deck en la red local.'],
@@ -630,6 +637,7 @@ async function showAppleMusic(){const v=await api('applemusic');setVal('amUrl',v
 $('amHelperQRBox').ontoggle=()=>{if($('amHelperQRBox').open){clearTimeout(amPollTimer);amPollTimer=setTimeout(()=>showAppleMusic().catch(()=>{}),2500)}};
 async function saveAppleMusic(){await api('applemusic',{method:'POST',body:JSON.stringify({helperUrl:$('amUrl').value.trim(),helperLoginUrl:$('amLoginUrl').value.trim(),helperToken:$('amToken').value,clearToken:$('amClearToken').checked})});$('amToken').value='';$('amClearToken').checked=false;$('amHelperQR').removeAttribute('src');await showAppleMusic()}
 $('spotifySource').onchange=()=>action(async()=>{showUI(await api('ui?'+new URLSearchParams({spotifySource:$('spotifySource').value}),{method:'POST'}))});
+$('stemsTarget').onchange=()=>action(async()=>{showUI(await api('ui?'+new URLSearchParams({stemsTarget:$('stemsTarget').value}),{method:'POST'}))});
 $('rbLibraryView').onchange=()=>action(async()=>{showUI(await api('ui?'+new URLSearchParams({rbLibraryView:$('rbLibraryView').value}),{method:'POST'}))});
 $('amLoginForm').onsubmit=e=>{e.preventDefault();action(async()=>{try{await api('applemusic/login',{method:'POST',body:JSON.stringify({username:$('amUsername').value.trim(),password:$('amPassword').value})})}finally{$('amPassword').value=''}await showAppleMusic()})};
 $('am2FAForm').onsubmit=e=>{e.preventDefault();action(async()=>{try{await api('applemusic/2fa',{method:'POST',body:JSON.stringify({code:$('amCode').value.trim()})})}finally{$('amCode').value=''}await showAppleMusic()})};
@@ -725,8 +733,10 @@ function showUI(v){lastUI=v;
  for(const e of document.querySelectorAll('[data-toggle]'))e.checked=!!v[e.dataset.toggle];
  const tg=k=>document.querySelector('[data-toggle="'+k+'"]');
  setVal('spotifySource',v.spotifySource||'auto');
+ setVal('stemsTarget',v.stemsTarget||'auto');
  setVal('rbLibraryView',v.rbLibraryView||'folders');
  const caps=v.capabilities||{},off=Array.isArray(v.featuresOff)?v.featuresOff:[];
+ $('stemsTarget').closest('.setting').hidden=caps.remoteStems===false;
  tg('upfaderEcho').closest('.setting').hidden=caps.mixer!==undefined?!caps.mixer:!!v.player; // #52: players have no channel faders
  tg('hifiOutput').closest('.setting').hidden=(v.board?!v.player:false)||off.includes('dsp-guards')||off.includes('hifi-output');
  const hasJog=caps.jogWheel!==undefined?!!caps.jogWheel:!v.player;

@@ -36,14 +36,56 @@ var applyStemsResourceGuard = func(cfg resourceguard.Config) error {
 // lanFinder looks for a home renderer; a variable so a test can stand one in.
 var lanFinder = defaultFindLAN
 
+const (
+	defaultUISettingsPath = "/data/enginex/ui/settings.conf"
+	stemsTargetAuto       = "auto"
+	stemsTargetLAN        = "lan"
+	stemsTargetServer     = "server"
+	stemsTargetLocal      = "local"
+)
+
+func normalizeStemsTarget(val string) string {
+	switch strings.TrimSpace(val) {
+	case stemsTargetAuto, stemsTargetLAN, stemsTargetServer, stemsTargetLocal:
+		return strings.TrimSpace(val)
+	default:
+		return stemsTargetAuto
+	}
+}
+
+func readStemsTarget(getenv func(string) string) string {
+	path := defaultUISettingsPath
+	if getenv != nil {
+		path = cmp.Or(strings.TrimSpace(getenv("ENGINEX_UI_SETTINGS")), defaultUISettingsPath)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return stemsTargetAuto
+	}
+	target := stemsTargetAuto
+	for _, line := range strings.Split(string(b), "\n") {
+		key, val, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok || strings.TrimSpace(key) != "stems_target" {
+			continue
+		}
+		target = normalizeStemsTarget(val)
+	}
+	return target
+}
+
 // Main is stems-processor. Engine passes -s -hv 1.0.0 -pv <version>; none is
 // needed, and no secret is ever taken from argv.
 func Main(args []string) int {
 	_ = args
-	client, err := stems.ResolveClient(os.Getenv)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "stems backend:", err)
-		return 1
+	target := readStemsTarget(os.Getenv)
+	var client stems.Client
+	if target == stemsTargetAuto || target == stemsTargetServer {
+		var err error
+		client, err = stems.ResolveClient(os.Getenv)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "stems backend:", err)
+			return 1
+		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -59,7 +101,7 @@ func Main(args []string) int {
 		}
 		return stems.LocalRender(in, out)
 	}
-	if err = run(ctx, client, lanFinder, local, os.Stdin, os.Stdout); err != nil {
+	if err := runTarget(ctx, target, client, lanFinder, local, os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
@@ -105,6 +147,20 @@ func findLANAt(ctx context.Context, statePath string) (stems.LANState, bool) {
 // the replayable prefix (the greeting header, #41). So the stream is never split
 // between two renderers.
 func run(ctx context.Context, client stems.Client, findLAN func(context.Context) (stems.LANState, bool), local func(io.Reader, io.Writer) error, in io.Reader, out io.Writer) error {
+	return runTarget(ctx, stemsTargetAuto, client, findLAN, local, in, out)
+}
+
+// runTarget runs stems separation using the selected target policy:
+// auto (Server -> LAN -> On Deck), lan (LAN -> On Deck), server (Server -> On Deck),
+// or local (On Deck directly without probing Server or LAN).
+func runTarget(ctx context.Context, target string, client stems.Client, findLAN func(context.Context) (stems.LANState, bool), local func(io.Reader, io.Writer) error, in io.Reader, out io.Writer) error {
+	target = normalizeStemsTarget(target)
+	if target == stemsTargetLocal {
+		if err := local(in, out); err != nil {
+			return fmt.Errorf("local stems: %w", err)
+		}
+		return nil
+	}
 	src := newStdinMux(in)
 	next := func(err error, v *view) bool {
 		v.abandon()
@@ -122,7 +178,9 @@ func run(ctx context.Context, client stems.Client, findLAN func(context.Context)
 		}
 		return fmt.Errorf("it only offers %s, the deck's own separator is better", cmp.Or(backend, "hpss"))
 	}
-	if client.Endpoint != "" {
+	tryServer := target == stemsTargetAuto || target == stemsTargetServer
+	tryLAN := target == stemsTargetAuto || target == stemsTargetLAN
+	if tryServer && client.Endpoint != "" {
 		backend, err := client.Offers(ctx)
 		if err == nil {
 			err = basic(backend)
@@ -138,20 +196,26 @@ func run(ctx context.Context, client stems.Client, findLAN func(context.Context)
 				return nil
 			}
 		}
-		fmt.Fprintf(os.Stderr, "remote stems (%s): %v; trying the LAN\n", client.Source, err)
-	}
-	if st, ok := findLAN(ctx); ok {
-		err := basic(st.Backend)
-		if err == nil {
-			v := src.view()
-			if err = proxyStems(ctx, st.Endpoint, "", v, out); !next(err, v) {
-				if err != nil {
-					return fmt.Errorf("LAN stems (%s): %w", st.Endpoint, err)
-				}
-				return nil
-			}
+		nextStep := "rendering locally"
+		if tryLAN {
+			nextStep = "trying the LAN"
 		}
-		fmt.Fprintf(os.Stderr, "LAN stems (%s): %v; rendering locally\n", st.Endpoint, err)
+		fmt.Fprintf(os.Stderr, "remote stems (%s): %v; %s\n", client.Source, err, nextStep)
+	}
+	if tryLAN && findLAN != nil {
+		if st, ok := findLAN(ctx); ok {
+			err := basic(st.Backend)
+			if err == nil {
+				v := src.view()
+				if err = proxyStems(ctx, st.Endpoint, "", v, out); !next(err, v) {
+					if err != nil {
+						return fmt.Errorf("LAN stems (%s): %w", st.Endpoint, err)
+					}
+					return nil
+				}
+			}
+			fmt.Fprintf(os.Stderr, "LAN stems (%s): %v; rendering locally\n", st.Endpoint, err)
+		}
 	}
 	if err := local(src.view(), out); err != nil {
 		return fmt.Errorf("local stems: %w", err)
