@@ -85,3 +85,27 @@ func TestBackendStartsARenderOnlyWithTheMemoryForIt(t *testing.T) {
 		s.Close()
 	}
 }
+
+func TestBackendSkipsMemoryCheckWhenMinFreeZero(t *testing.T) {
+	old := availableMemory
+	defer func() { availableMemory = old }()
+	availableMemory = func() (uint64, bool) {
+		t.Error("availableMemory was called when MinFree == 0")
+		return 0, true
+	}
+	b := &Backend{Secret: secret, Worker: []string{"/bin/sh", "-c", "printf 'session=1\\n\\n'; exec sleep 5"},
+		Slot: make(chan struct{}, 1), Log: &syncLog{}, MinFree: 0}
+	s := httptest.NewServer(b)
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	in, send := io.Pipe()
+	defer send.Close()
+	out, receive := io.Pipe()
+	defer out.Close()
+	go func() { receive.CloseWithError(Proxy(ctx, s.URL, secret, in, receive)) }()
+	greeting := make([]byte, 11)
+	if _, e := io.ReadFull(out, greeting); e != nil || string(greeting) != "session=1\n\n" {
+		t.Fatalf("MinFree=0 render did not start: %v %q", e, greeting)
+	}
+}

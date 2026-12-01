@@ -46,7 +46,7 @@ func Main() {
 	backend := flag.String("backend", defaultBackend(), "separator: htdemucs, demucs, auto or hpss")
 	sessions := flag.Int("sessions", 1, "concurrent Stems sessions")
 	announce := flag.Bool("lan-announce", true, "answer LAN discovery probes on UDP 17891 (never when listening on loopback)")
-	minFree := flag.Int("min-free-mb", -1, "free memory a render needs to start, in MB (default 1024 on macOS / 2048 on other OSes for htdemucs, 512 for hpss; 0: off)")
+	minFree := flag.Int("min-free-mb", -1, "free memory a render needs to start, in MB (default off on macOS; 2048 for htdemucs and 512 for hpss on other OSes; 0: off)")
 	flag.Parse()
 	set := map[string]bool{}
 	flag.Visit(func(f *flag.Flag) { set[f.Name] = true })
@@ -269,14 +269,16 @@ func resolveListenAndToken(listen, token string, set map[string]bool, errOut io.
 }
 
 // minFreeBytes returns the free memory a render needs before starting (-min-free-mb; -1: OS/backend default).
-// On 8 GB Apple Silicon Macs (mps), htdemucs peaks near 0.8 GB RSS (1.2 GB MPS) while vm_stat available memory hovers
-// near 1.98 GB, so darwin defaults to 1024 MB; Linux and other OSes keep 2048 MB (1.9 GB resident peak measured); hpss needs 512 MB.
+// On macOS (darwin), dynamic memory compression frees memory as a render starts, so preflight checking is disabled (0)
+// by default for all backends; Linux and other OSes keep 2048 MB for htdemucs (1.9 GB resident peak measured) and 512 MB for hpss.
+// Explicit -min-free-mb > 0 overrides on every OS; 0 disables.
 func minFreeBytes(mb int, backend, goos string) uint64 {
 	if mb < 0 {
+		if goos == "darwin" {
+			return 0
+		}
 		if backend == "hpss" {
 			mb = 512
-		} else if goos == "darwin" {
-			mb = 1024
 		} else {
 			mb = 2048
 		}
