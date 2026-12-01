@@ -1083,6 +1083,7 @@ SERVICES_MAIN = """
 	property string scWave: "denon"
 	property string scQuality: "flac"
 	property string scNeteaseMode: "official"
+	property string scSpotifySource: "auto"
 	property bool scMasterLimiter: false // #58, applied by engine_ui_hook.c
 	property bool scAutoGain: false // #64, applied by engine_ui_hook.c
 	property bool scHifiOutput: false // #172, applied by engine_ui_hook.c
@@ -5718,6 +5719,7 @@ SERVICES_MAIN = """
 			else if (key === "waveform" && val) scWave = val
 			else if (key === "quality" && val) scQuality = val
 			else if (key === "neteaseMode" && val) scNeteaseMode = val
+			else if (key === "spotifySource" && val) scSpotifySource = val
 			else if (key === "broadcast") scBroadcastOn = on
 			else if (key === "prolinkShare") scProlinkShare = on
 			else if (key === "remoteLoad") scRemoteLoad = on
@@ -6212,6 +6214,7 @@ SERVICES_MAIN = """
 		if (v.waveform) scWave = v.waveform
 		scQuality = v.quality || "flac"
 		scNeteaseMode = v.neteaseMode || "official"
+		scSpotifySource = v.spotifySource || "auto"
 		scUpdateRepo = v.githubRepo || scUpdateRepo
 		if (v.accessCode) scAccessCode = v.accessCode
 		if (v.consoleUrl !== undefined) scConsoleUrl = v.consoleUrl || ""
@@ -8193,6 +8196,14 @@ QUALITY_ENTRY = """
 			values: ["Official", "Deemix First"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scNeteaseMode))]
 			onSelected: function(index) { root.scCall("neteaseMode=" + ids[index]) }
+		},
+		EntryBase.ListEntry {
+			text: "Spotify Audio Source"
+			visible: !root.scOff("gateway")
+			readonly property var ids: ["auto", "deezer", "netease", "beatport", "applemusic", "soundcloud"]
+			values: ["Auto", "Deezer", "NetEase", "Beatport", "Apple Music", "SoundCloud"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scSpotifySource))]
+			onSelected: function(index) { root.scCall("spotifySource=" + ids[index]) }
 		},
 """
 
