@@ -657,7 +657,7 @@ This section is the release record of `v5.3.0.5-r2`, an `-rN` re-release (releas
 
 - **Date**: 2026-12-01. Build, signing and the three gates ran on the ARM build host. The maintainer's real-deck test ran from 2026-11-30 to 2026-12-01 (below).
 - **Build commit**: `da56160748f333f72835cd44e8c45f5afcf645a8` (`agent/5306-r2-int`).
-- **Record commit**: this commit, on `f088e452`, which is the build plus the docs-only "Deck Role" rename. No shipped file changed after the build.
+- **Record commit**: `a206c5f4` (on `f088e452`, build plus the docs-only "Deck Role" rename), updated by this commit on `3429ffe3` after merging `665c5108` (`r2-backend-modes`) and `0a46c9f7` (`r2-docs-modes`). Zero shipped firmware or installer files changed after build commit `da561607`.
 - **Rollback point**: tag `v5.3.0.5-r1` (`147e37fb30c76e02390a86d6324e762e56b8a87a`).
 - **Artifacts**: 31 files in total:
   - 28 release artifacts: 16 `*-Update.img`, 8 `*-Data-Bundle.tar.gz` and 4 `EngineX-Installer` archives;
@@ -715,7 +715,10 @@ From `v5.3.0.5-r1` to the build there are 1,088 commits:
       - stock `Decks` and `Waveforms` are independent again, so `4 Decks` with `2 Waveforms` works;
       - the row is renamed `Deck Role` and its choices follow the deck count;
       - both units warn when they claim the same deck.
-- After the build: `f088e452` merges the docs-only "Deck Role" rename (the READMEs, notes, website, manual and screenshot 23). This commit bumps the stale `mods.js` cache number on the website.
+- After the build (zero shipped firmware or installer files changed after `da561607`):
+  - `f088e452` merges the docs-only "Deck Role" rename (the READMEs, notes, website, manual and screenshot 23); `a206c5f4` recorded the build and bumped `mods.js?v=38`.
+  - `129c0ce2` merges `665c5108` (`deploy/one-click-backend.sh --stems none`, `deploy/relay-host/README.md`, `deploy/stems/README.md`, `tests/test_backend.sh`, and `internal/stemsproc/stemsproc_test.go`).
+  - `3429ffe3` merges `0a46c9f7` (`macOS Apple Silicon` label and Mode A / Mode B backend docs across the three READMEs, website with `content.js?v=78`, `docs/manual/02-installation-and-ota.md`, and `notes-v5.3.0.5-r2.md`).
 - The user-visible changes and their issues are listed in the release notes, `notes-v5.3.0.5-r2.md`, sections 1–4:
   - official Engine 5.3.0 bugs fixed;
   - EngineX fixes;
@@ -800,6 +803,7 @@ Four independent reviews read the merged tree at `64925717`: A the UI pack, B th
 
   `5672b749` and `602c46b0` fix them. The re-check of `602c46b0` says MERGE: both are fixed, with no new regression.
 - **`paired-order`** was merged after the reviews. Its tests and the maintainer's deck test cover it.
+- **Post-build cross-family review**: `665c5108` (`r2-backend-modes`) and `0a46c9f7` (`r2-docs-modes`) passed cross-family review before merge (0 BLOCK; checked shell safety and systemd drop-in handling, test correctness, docs/website links and Stage-3 SHA-256 table integrity, zero private names or secrets, and zero shipped firmware or installer changes since `da561607`).
 
 #### Build, signing and image checks
 
