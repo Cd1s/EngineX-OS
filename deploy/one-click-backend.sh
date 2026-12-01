@@ -42,7 +42,7 @@ apt-get install -y -qq ca-certificates curl python3 python3-numpy python3-scipy 
 
 # Go's automatic toolchain selection needs Go >=1.21. Bootstrap only when absent
 # or older, into this private work directory, verifying the official checksum.
-if ! command -v go >/dev/null || [[ $(go version) =~ go1\.(1[0-9]|[0-9])\. ]]; then
+if ! command -v go >/dev/null || [[ $(go version) =~ go1\.(20|1[0-9]|[0-9])([^0-9]|$) ]]; then
   python3 - "$WORK" "$GOARCH" <<'PYGO'
 import hashlib, json, pathlib, sys, tarfile, urllib.request
 work, arch = pathlib.Path(sys.argv[1]), sys.argv[2]

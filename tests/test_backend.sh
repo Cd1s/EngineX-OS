@@ -211,6 +211,35 @@ run_bootstrap(reject_filter)
 assert calls == [("filter", "data"), ("plain", None)], f"expected fallback sequence, got {calls}"
 PYTEST
 
+# Verify the Go version bootstrap regex covers Go <= 1.20 (including dotless minor versions)
+# and excludes Go >= 1.21 (which uses GOTOOLCHAIN=auto).
+re=$(sed -nE 's/.*\[\[ \$\(go version\) =~ (go1\\\..+) ]].*/\1/p' "$repo/deploy/one-click-backend.sh")
+if [[ -z $re || $re == *$'\n'* ]]; then
+  echo 'Go version bootstrap regex not found in one-click-backend.sh' >&2; exit 1
+fi
+for v in \
+  'go version go1.20.14 linux/amd64' \
+  'go version go1.20 linux/amd64' \
+  'go version go1.20rc2 linux/arm64' \
+  'go version go1.19 linux/amd64' \
+  'go version go1.19.13 linux/amd64' \
+  'go version go1.9.7 linux/amd64' \
+  'go version go1.0 linux/amd64'; do
+  if ! [[ $v =~ $re ]]; then
+    echo "Go bootstrap regex failed to match: $v" >&2; exit 1
+  fi
+done
+for v in \
+  'go version go1.21.0 linux/amd64' \
+  'go version go1.21 linux/amd64' \
+  'go version go1.26.1 linux/amd64' \
+  'go version go1.27.1 linux/arm64' \
+  'go version go1.200.0 linux/amd64'; do
+  if [[ $v =~ $re ]]; then
+    echo "Go bootstrap regex unexpectedly matched: $v" >&2; exit 1
+  fi
+done
+
 # Split mode (--stems none): the relay alone. A home computer's worker on the decks' network, or the deck
 # itself, renders Stems; this server builds, installs and starts no renderer and gives the relay no token.
 none_has_no_stems() {
