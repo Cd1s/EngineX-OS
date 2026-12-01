@@ -2824,6 +2824,24 @@ func (s *Server) refreshOwnGridGens(ctx context.Context, own []deckState) {
 	}
 }
 
+// regularAudioFileWithinRoot reports whether cand resolves (after following any
+// symlinks) to a regular audio file strictly inside dataRoot.
+func regularAudioFileWithinRoot(cand, dataRoot string) bool {
+	if cand == "" || dataRoot == "" {
+		return false
+	}
+	realRoot, err := filepath.EvalSymlinks(dataRoot)
+	if err != nil {
+		return false
+	}
+	realCand, err := filepath.EvalSymlinks(cand)
+	if err != nil {
+		return false
+	}
+	rootPrefix := filepath.Clean(realRoot) + string(filepath.Separator)
+	return strings.HasPrefix(filepath.Clean(realCand), rootPrefix) && regularAudioFile(realCand)
+}
+
 // resolveStreamingAudioPath resolves a Track.path recorded for a streaming://
 // track in mdb (stm.db or a drive/internal/stream-save m.db) to an existing
 // regular audio file inside dataRoot. Drive m.db rows can spell Engine's
@@ -2845,13 +2863,13 @@ func resolveStreamingAudioPath(mdb, rel, dataRoot string) string {
 	if !strings.HasPrefix(cand, rootPrefix) {
 		return ""
 	}
-	if regularAudioFile(cand) {
+	if regularAudioFileWithinRoot(cand, dataRoot) {
 		return cand
 	}
 	dlPrefix := filepath.Clean(filepath.Join(dataRoot, "downloads")) + string(filepath.Separator)
 	if filepath.Ext(cand) == "" && strings.HasPrefix(cand, dlPrefix) {
 		for _, ext := range shadowAudioExt {
-			if try := cand + ext; regularAudioFile(try) {
+			if try := cand + ext; regularAudioFileWithinRoot(try, dataRoot) {
 				return try
 			}
 		}
@@ -2869,7 +2887,7 @@ func (sh *shadowState) streamingDownload(ctx context.Context, uri string) stream
 	sh.mu.Lock()
 	t, ok := sh.streamFiles[uri]
 	sh.mu.Unlock()
-	if ok && regularAudioFile(t.path) {
+	if ok && regularAudioFileWithinRoot(t.path, sh.dataRoot) {
 		return t
 	}
 	stm := filepath.Join(sh.dataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library/Database2/stm.db")
@@ -2954,8 +2972,8 @@ func streamedRowLibraries(dataRoot, mediaRoot string) []string {
 
 // streamRow is one stored, complete analysis of a streamed track.
 type streamRow struct {
-	lib      string
-	id, edit int64
+	lib, path string
+	id, edit  int64
 }
 
 // streamRows lists sig.uri's complete analyses in stm.db and sig.uriLibPaths, newest Engine edit first
@@ -2980,14 +2998,14 @@ func (s *Server) streamRows(ctx context.Context, sig shadowDeckPerfSig, title st
 		if err != nil {
 			continue
 		}
-		rows, err := db.QueryContext(ctx, `SELECT t.id, coalesce(t.lastEditTime, 0), coalesce(t.title, ''), p.trackData, p.beatData
+		rows, err := db.QueryContext(ctx, `SELECT t.id, coalesce(t.lastEditTime, 0), coalesce(t.title, ''), coalesce(t.path, ''), p.trackData, p.beatData
 			FROM Track t JOIN PerformanceData p ON p.trackId = t.id
 			WHERE t.uri = ? AND length(p.trackData) > 4 AND length(p.overviewWaveFormData) > 4 AND length(p.beatData) > 4`, sig.uri)
 		for err == nil && rows.Next() {
 			var r streamRow
 			var rowTitle string
 			var trackData, beatData []byte
-			if rows.Scan(&r.id, &r.edit, &rowTitle, &trackData, &beatData) != nil || (title != "" && rowTitle != title) {
+			if rows.Scan(&r.id, &r.edit, &rowTitle, &r.path, &trackData, &beatData) != nil || (title != "" && rowTitle != title) {
 				continue
 			}
 			if expectMS > 10000 {

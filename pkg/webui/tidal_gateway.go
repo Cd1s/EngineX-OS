@@ -2515,12 +2515,15 @@ func (g *tidalGateway) lookup(w http.ResponseWriter, raw string) (int64, trackRe
 }
 
 // gatewayTrackID returns the numeric track ID when net is a TIDAL gateway URI
-// (streaming://TIDAL/Track/<id>), rejecting other built-in streaming providers
-// (Beatport, SoundCloud, Dropbox, Apple Music, etc.) so their IDs never collide
-// with gateway track IDs.
+// (streaming://TIDAL/Track/<id>, matching the prefix case-insensitively),
+// rejecting other built-in streaming providers (Beatport, SoundCloud, Dropbox,
+// Apple Music, etc.) so their IDs never collide with gateway track IDs.
 func gatewayTrackID(net string) (int64, bool) {
-	rest, ok := strings.CutPrefix(net, streamingTrackURI)
-	if !ok || rest == "" || strings.Contains(rest, "/") {
+	if len(net) <= len(streamingTrackURI) || !strings.EqualFold(net[:len(streamingTrackURI)], streamingTrackURI) {
+		return 0, false
+	}
+	rest := net[len(streamingTrackURI):]
+	if rest == "" || strings.ContainsAny(rest, "/?#") {
 		return 0, false
 	}
 	id, err := strconv.ParseInt(rest, 10, 64)

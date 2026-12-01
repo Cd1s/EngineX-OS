@@ -1012,13 +1012,45 @@ func (s *Server) streamDisplay(ctx context.Context, d deckState) (*shadowDisplay
 		return nil, os.ErrNotExist
 	}
 	var err error = os.ErrNotExist
-	for _, title := range s.streamTitles(d) {
-		for _, r := range s.streamRows(ctx, sig, title, d.DurationMS) {
-			var a *shadowDisplayAsset
-			a, err = dbDisplayByID(ctx, r.lib, r.id)
-			if err == nil {
-				return a, nil
+	if titles := s.streamTitles(d); len(titles) > 0 {
+		for _, title := range titles {
+			for _, r := range s.streamRows(ctx, sig, title, d.DurationMS) {
+				var a *shadowDisplayAsset
+				a, err = dbDisplayByID(ctx, r.lib, r.id)
+				if err == nil {
+					return a, nil
+				}
 			}
+		}
+		return nil, err
+	}
+	// Neither gateway nor deck post provided a title yet: match by URI only,
+	// preserving shared-drive collision safety for per-player TIDAL gateway IDs.
+	_, isGatewayID := gatewayTrackID(d.streamURI)
+	var realDeckPath string
+	if isGatewayID && d.Path != "" {
+		if rp, rerr := filepath.EvalSymlinks(d.Path); rerr == nil {
+			realDeckPath = filepath.Clean(rp)
+		}
+	}
+	for _, r := range s.streamRows(ctx, sig, "", d.DurationMS) {
+		if isGatewayID && r.lib != sig.uriSTMPath {
+			if realDeckPath == "" {
+				continue
+			}
+			resolved := resolveStreamingAudioPath(r.lib, r.path, s.shadow.dataRoot)
+			if resolved == "" {
+				continue
+			}
+			realRowPath, rerr := filepath.EvalSymlinks(resolved)
+			if rerr != nil || filepath.Clean(realRowPath) != realDeckPath {
+				continue
+			}
+		}
+		var a *shadowDisplayAsset
+		a, err = dbDisplayByID(ctx, r.lib, r.id)
+		if err == nil {
+			return a, nil
 		}
 	}
 	return nil, err

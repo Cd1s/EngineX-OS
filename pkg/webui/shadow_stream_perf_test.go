@@ -210,6 +210,10 @@ func TestShadowGatewayTrackIDRejectsNonTIDALBuiltInProviders(t *testing.T) {
 		"streaming://AppleMusic/Track/" + idStr,
 		"streaming://TIDAL/Track/" + idStr + "/extra",
 		"streaming://TIDAL/Track/" + idStr + "?foo=bar",
+		"streaming://TIDAL/Track/" + idStr + "#frag",
+		"streaming://tidal/track/",
+		"streaming://tidal/track/0",
+		"streaming://tidal/track/-1",
 	} {
 		if got := s.tidal.streamedFile(bad); got != "" {
 			t.Fatalf("streamedFile(%q) = %q, want empty", bad, got)
@@ -225,18 +229,31 @@ func TestShadowGatewayTrackIDRejectsNonTIDALBuiltInProviders(t *testing.T) {
 		t.Fatalf("rekordboxLoaded matched non-TIDAL URI")
 	}
 
-	good := "streaming://TIDAL/Track/" + idStr
-	if got := s.tidal.streamedFile(good); got != amFile {
-		t.Fatalf("streamedFile(%q) = %q, want %q", good, got, amFile)
+	for _, good := range []string{
+		"streaming://TIDAL/Track/" + idStr,
+		"streaming://tidal/track/" + idStr,
+		"STREAMING://TiDaL/TrAcK/" + idStr,
+	} {
+		if gotID, ok := gatewayTrackID(good); !ok || gotID != id {
+			t.Fatalf("gatewayTrackID(%q) = (%d, %v), want (%d, true)", good, gotID, ok, id)
+		}
+		if got := s.tidal.streamedFile(good); got != amFile {
+			t.Fatalf("streamedFile(%q) = %q, want %q", good, got, amFile)
+		}
+		if got := s.tidal.streamedTitle(good); got != "AM Song" {
+			t.Fatalf("streamedTitle(%q) = %q, want AM Song", good, got)
+		}
+		if gotID, prov, isLocal, ok := s.tidal.streamedMeta(good); !ok || gotID != id || prov != "applemusic" || !isLocal {
+			t.Fatalf("streamedMeta(%q) = (%d, %q, %v, %v)", good, gotID, prov, isLocal, ok)
+		}
 	}
-	if got := s.tidal.streamedTitle(good); got != "AM Song" {
-		t.Fatalf("streamedTitle(%q) = %q, want AM Song", good, got)
-	}
-	if gotID, prov, isLocal, ok := s.tidal.streamedMeta(good); !ok || gotID != id || prov != "applemusic" || !isLocal {
-		t.Fatalf("streamedMeta(%q) = (%d, %q, %v, %v)", good, gotID, prov, isLocal, ok)
-	}
-	if ip, tid, ok := s.tidal.rekordboxLoaded("streaming://TIDAL/Track/" + rbxStr); !ok || ip != "192.168.1.50" || tid != 77 {
-		t.Fatalf("rekordboxLoaded(good) = (%q, %d, %v)", ip, tid, ok)
+	for _, rbxGood := range []string{
+		"streaming://TIDAL/Track/" + rbxStr,
+		"streaming://tidal/track/" + rbxStr,
+	} {
+		if ip, tid, ok := s.tidal.rekordboxLoaded(rbxGood); !ok || ip != "192.168.1.50" || tid != 77 {
+			t.Fatalf("rekordboxLoaded(%q) = (%q, %d, %v)", rbxGood, ip, tid, ok)
+		}
 	}
 }
 
@@ -472,4 +489,214 @@ func TestShadowPeerServiceWithoutStreamURIUsesStreamPendingBudget(t *testing.T) 
 	if !terminal || errText != "no analysis yet" || localTries.Load() != int32(shadowPendingMaxFails) {
 		t.Fatalf("non-streamed copy: terminal=%v err=%q tries=%d, want terminal after %d tries", terminal, errText, localTries.Load(), shadowPendingMaxFails)
 	}
+}
+
+func TestShadowStreamingDownloadRejectsSymlinkEscape(t *testing.T) {
+	dataRoot, mediaRoot, outsideDir := t.TempDir(), t.TempDir(), t.TempDir()
+	outsideAudio := filepath.Join(outsideDir, "secret.mp3")
+	if err := os.WriteFile(outsideAudio, []byte("ID3 outside"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bpDir := filepath.Join(dataRoot, "downloads", "Beatport LINK")
+	scDir := filepath.Join(dataRoot, "downloads", "SoundCloud")
+	for _, dir := range []string{bpDir, scDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Symlink file inside dataRoot/downloads pointing to an audio file outside dataRoot.
+	evilLink := filepath.Join(bpDir, "evil.mp3")
+	if err := os.Symlink(outsideAudio, evilLink); err != nil {
+		t.Fatal(err)
+	}
+	// Extensionless symlink target probed via shadowAudioExt must also be rejected.
+	evilExtLink := filepath.Join(scDir, "evilnoext.mp3")
+	if err := os.Symlink(outsideAudio, evilExtLink); err != nil {
+		t.Fatal(err)
+	}
+	// Symlinked directory inside downloads pointing outside dataRoot.
+	if err := os.Symlink(outsideDir, filepath.Join(dataRoot, "downloads", "escape-dir")); err != nil {
+		t.Fatal(err)
+	}
+
+	sdMDB := filepath.Join(mediaRoot, "SD", "Engine Library", "Database2", "m.db")
+	writeStreamLibWithTrack(t, sdMDB, "../../../data/downloads/Beatport LINK/evil.mp3", "streaming://Beatport/Track/901", "Evil", "Attacker", 128, 1, 250, 2000)
+
+	if got := resolveStreamingAudioPath(sdMDB, "../../../data/downloads/Beatport LINK/evil.mp3", dataRoot); got != "" {
+		t.Fatalf("resolveStreamingAudioPath accepted file symlink escape: %q", got)
+	}
+	if got := resolveStreamingAudioPath(sdMDB, "../../../data/downloads/SoundCloud/evilnoext", dataRoot); got != "" {
+		t.Fatalf("resolveStreamingAudioPath accepted extensionless symlink escape: %q", got)
+	}
+	if got := resolveStreamingAudioPath(sdMDB, "../../../data/downloads/escape-dir/secret.mp3", dataRoot); got != "" {
+		t.Fatalf("resolveStreamingAudioPath accepted dir symlink escape: %q", got)
+	}
+
+	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	s.shadow.beacon = false
+	s.shadow.dataRoot, s.shadow.mediaRoot = dataRoot, mediaRoot
+
+	if st := s.shadow.streamingDownload(context.Background(), "streaming://Beatport/Track/901"); st.path != "" {
+		t.Fatalf("streamingDownload accepted symlink escape: %+v", st)
+	}
+
+	// Valid cached download later swapped for a symlink outside dataRoot must be rejected and evicted.
+	legitFile := filepath.Join(bpDir, "legit.flac")
+	if err := os.WriteFile(legitFile, []byte("fLaC legit"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	usbMDB := filepath.Join(mediaRoot, "USB", "Engine Library", "Database2", "m.db")
+	const legitURI = "streaming://Beatport/Track/902"
+	writeStreamLibWithTrack(t, usbMDB, "../../../data/downloads/Beatport LINK/legit.flac", legitURI, "Legit", "Artist", 126, 1, 250, 3000)
+
+	if st := s.shadow.streamingDownload(context.Background(), legitURI); st.path != legitFile {
+		t.Fatalf("initial streamingDownload = %+v, want path %q", st, legitFile)
+	}
+	if err := os.Remove(legitFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideAudio, legitFile); err != nil {
+		t.Fatal(err)
+	}
+	if st := s.shadow.streamingDownload(context.Background(), legitURI); st.path != "" {
+		t.Fatalf("streamingDownload returned symlink-swapped cached entry: %+v", st)
+	}
+	s.shadow.mu.Lock()
+	_, stillCached := s.shadow.streamFiles[legitURI]
+	s.shadow.mu.Unlock()
+	if stillCached {
+		t.Fatalf("streamingDownload did not evict symlink-swapped cache entry for %q", legitURI)
+	}
+}
+
+func TestShadowStreamDisplayEmptyMetadataFallback(t *testing.T) {
+	fetchDisplay := func(t *testing.T, s *Server, d deckState) *httptest.ResponseRecorder {
+		t.Helper()
+		s.shadow.mu.Lock()
+		s.shadow.own = []deckState{d}
+		s.shadow.mu.Unlock()
+		req := httptest.NewRequest("GET", "/peer/decks/1/display?key="+d.Key+"&detail=0", nil)
+		req.SetPathValue("n", "1")
+		w := httptest.NewRecorder()
+		s.peerDisplayGet(w, req)
+		return w
+	}
+
+	t.Run("stm.db serves untitled gateway track", func(t *testing.T) {
+		dataRoot, mediaRoot, streamDir := t.TempDir(), t.TempDir(), t.TempDir()
+		const uri = "streaming://TIDAL/Track/701"
+		stmPath := filepath.Join(dataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library/Database2/stm.db")
+		writeStreamLibWithTrack(t, stmPath, "../../../../downloads/TIDAL/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.flac", uri, "STM Empty Meta", "STM Artist", 124, 1, 250, 2000)
+		// Deck file outside dataRoot forces libraryDisplay to miss and fall through to streamDisplay.
+		cachedFile := filepath.Join(streamDir, "stream-701.flac")
+		if err := os.WriteFile(cachedFile, []byte("fLaC"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+		defer s.Close()
+		s.shadow.beacon = false
+		s.shadow.dataRoot, s.shadow.mediaRoot = dataRoot, mediaRoot
+
+		w := fetchDisplay(t, s, deckState{
+			Deck: 1, Key: "k-stm", Path: cachedFile, Title: "",
+			DurationMS: 396000, streamURI: uri,
+		})
+		if w.Code != http.StatusOK {
+			t.Fatalf("peerDisplayGet for untitled stm.db row: status=%d body=%q, want 200", w.Code, w.Body.String())
+		}
+		var asset shadowDisplayAsset
+		if err := json.Unmarshal(w.Body.Bytes(), &asset); err != nil || asset.Title != "STM Empty Meta" || len(asset.Overview.Bands) == 0 {
+			t.Fatalf("unexpected stm.db display asset: err=%v asset=%+v", err, asset)
+		}
+	})
+
+	t.Run("usb m.db TIDAL gateway ID requires matching download path when title empty", func(t *testing.T) {
+		dataRoot, mediaRoot := t.TempDir(), t.TempDir()
+		dlDir := filepath.Join(dataRoot, "downloads", "TIDAL")
+		if err := os.MkdirAll(dlDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		mineDL := filepath.Join(dlDir, "1111111111111111111111111111111111111111.flac")
+		otherDL := filepath.Join(dlDir, "2222222222222222222222222222222222222222.flac")
+		for _, f := range []string{mineDL, otherDL} {
+			if err := os.WriteFile(f, []byte("fLaC"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// 1. Missing download file on USB m.db must not be served when Title is empty.
+		missMDB := filepath.Join(mediaRoot, "USB_MISS", "Engine Library", "Database2", "m.db")
+		writeStreamLibWithTrack(t, missMDB, "../../../data/downloads/TIDAL/9999999999999999999999999999999999999999.flac", "streaming://TIDAL/Track/702", "Wrong Missing", "Other", 125, 1, 250, 4000)
+
+		// 2. Different download file on USB m.db must not be served when Title is empty.
+		otherMDB := filepath.Join(mediaRoot, "USB_OTHER", "Engine Library", "Database2", "m.db")
+		writeStreamLibWithTrack(t, otherMDB, "../../../data/downloads/TIDAL/2222222222222222222222222222222222222222.flac", "streaming://TIDAL/Track/703", "Wrong Other", "Other", 126, 1, 250, 5000)
+
+		// 3. Matching download path on USB_MINE succeeds even alongside a newer colliding row on USB_COLLIDE.
+		collideMDB := filepath.Join(mediaRoot, "USB_COLLIDE", "Engine Library", "Database2", "m.db")
+		writeStreamLibWithTrack(t, collideMDB, "../../../data/downloads/TIDAL/2222222222222222222222222222222222222222.flac", "streaming://TIDAL/Track/704", "Colliding Newer", "Other", 130, 1, 250, 9000)
+		mineMDB := filepath.Join(mediaRoot, "USB_MINE", "Engine Library", "Database2", "m.db")
+		writeStreamLibWithTrack(t, mineMDB, "../../../data/downloads/TIDAL/1111111111111111111111111111111111111111.flac", "streaming://TIDAL/Track/704", "Mine Matched", "Mine Artist", 128, 1, 250, 2000)
+
+		s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+		defer s.Close()
+		s.shadow.beacon = false
+		s.shadow.dataRoot, s.shadow.mediaRoot = dataRoot, mediaRoot
+
+		if w := fetchDisplay(t, s, deckState{
+			Deck: 1, Key: "k-miss", Path: mineDL, Title: "",
+			DurationMS: 396000, streamURI: "streaming://TIDAL/Track/702",
+		}); w.Code != http.StatusNotFound {
+			t.Fatalf("colliding missing-file USB row served with empty title: status=%d body=%q, want 404", w.Code, w.Body.String())
+		}
+
+		if w := fetchDisplay(t, s, deckState{
+			Deck: 1, Key: "k-other", Path: mineDL, Title: "",
+			DurationMS: 396000, streamURI: "streaming://TIDAL/Track/703",
+		}); w.Code != http.StatusNotFound {
+			t.Fatalf("colliding different-file USB row served with empty title: status=%d body=%q, want 404", w.Code, w.Body.String())
+		}
+
+		w := fetchDisplay(t, s, deckState{
+			Deck: 1, Key: "k-mine", Path: mineDL, Title: "",
+			DurationMS: 396000, streamURI: "streaming://TIDAL/Track/704",
+		})
+		if w.Code != http.StatusOK {
+			t.Fatalf("matching USB row with empty title: status=%d body=%q, want 200", w.Code, w.Body.String())
+		}
+		var asset shadowDisplayAsset
+		if err := json.Unmarshal(w.Body.Bytes(), &asset); err != nil || asset.Title != "Mine Matched" || len(asset.Overview.Bands) == 0 {
+			t.Fatalf("unexpected matching USB display asset: err=%v asset=%+v", err, asset)
+		}
+	})
+
+	t.Run("non-TIDAL provider URI in USB m.db serves with empty title", func(t *testing.T) {
+		dataRoot, mediaRoot, streamDir := t.TempDir(), t.TempDir(), t.TempDir()
+		const uri = "streaming://Beatport/Track/555"
+		usbMDB := filepath.Join(mediaRoot, "USB", "Engine Library", "Database2", "m.db")
+		writeStreamLibWithTrack(t, usbMDB, "../../../data/downloads/Beatport LINK/bp555.flac", uri, "Beatport Untagged", "BP Artist", 129, 1, 250, 2000)
+		deckFile := filepath.Join(streamDir, "bp-loaded.flac")
+		if err := os.WriteFile(deckFile, []byte("fLaC"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+		defer s.Close()
+		s.shadow.beacon = false
+		s.shadow.dataRoot, s.shadow.mediaRoot = dataRoot, mediaRoot
+
+		w := fetchDisplay(t, s, deckState{
+			Deck: 1, Key: "k-bp", Path: deckFile, Title: "",
+			DurationMS: 396000, streamURI: uri,
+		})
+		if w.Code != http.StatusOK {
+			t.Fatalf("peerDisplayGet for untitled Beatport USB row: status=%d body=%q, want 200", w.Code, w.Body.String())
+		}
+		var asset shadowDisplayAsset
+		if err := json.Unmarshal(w.Body.Bytes(), &asset); err != nil || asset.Title != "Beatport Untagged" || len(asset.Overview.Bands) == 0 {
+			t.Fatalf("unexpected Beatport display asset: err=%v asset=%+v", err, asset)
+		}
+	})
 }
