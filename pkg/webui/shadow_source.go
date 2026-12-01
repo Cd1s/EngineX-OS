@@ -43,6 +43,11 @@ func (s *Server) sourceDisplayAsset(ctx context.Context, path, key string, detai
 }
 
 func (s *Server) sourceDisplayAssetFor(ctx context.Context, path, key, gridGen string, detail bool) (*shadowDisplayAsset, error) {
+	return s.sourceDisplayAssetForDeck(ctx, deckState{Path: path}, key, gridGen, detail)
+}
+
+func (s *Server) sourceDisplayAssetForDeck(ctx context.Context, d deckState, key, gridGen string, detail bool) (*shadowDisplayAsset, error) {
+	path := d.Path
 	stableKey := stableTrackKey(key)
 	reqKey := key
 	if gridGen != "" {
@@ -68,6 +73,9 @@ func (s *Server) sourceDisplayAssetFor(ctx context.Context, path, key, gridGen s
 	// Revalidate metadata on every new load or grid edit, including while the
 	// audio worker is running. The immutable waveform survives metadata-only changes.
 	a, err := libraryDisplay(ctx, path, s.shadow.dataRoot, s.shadow.mediaRoot)
+	if err != nil && d.streamURI != "" {
+		a, err = s.streamDisplay(ctx, d)
+	}
 	if err != nil {
 		return nil, err
 	}

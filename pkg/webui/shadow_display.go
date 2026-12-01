@@ -848,20 +848,20 @@ func renderShadowWaveStyle(w enginedb.DisplayWave, width, height int, style shad
 }
 
 func (s *Server) peerDisplayGet(w http.ResponseWriter, r *http.Request) {
-	path := s.ownDeckFile(r)
-	if path == "" {
+	d, _ := s.ownDeck(r)
+	if d.Path == "" {
 		http.Error(w, "not loaded", http.StatusConflict)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 750*time.Millisecond)
 	defer cancel()
-	a, err := s.sourceDisplayAssetFor(ctx, path, r.URL.Query().Get("key"), r.URL.Query().Get("gridGen"), r.URL.Query().Get("detail") != "0")
+	a, err := s.sourceDisplayAssetForDeck(ctx, d, r.URL.Query().Get("key"), r.URL.Query().Get("gridGen"), r.URL.Query().Get("detail") != "0")
 	if err != nil {
 		http.Error(w, "display data not ready", http.StatusNotFound)
 		return
 	}
 	// Recheck after the read: a track switch must not label old data as new.
-	if s.ownDeckFile(r) != path {
+	if s.ownDeckFile(r) != d.Path {
 		http.Error(w, "track changed", http.StatusConflict)
 		return
 	}
@@ -1006,7 +1006,68 @@ func bridgeDisplayArtwork(mount, artworkPath string) []byte {
 	return nil
 }
 
+func (s *Server) streamDisplay(ctx context.Context, d deckState) (*shadowDisplayAsset, error) {
+	var sig shadowDeckPerfSig
+	if !s.cachedStreamLookup(&sig, d.streamURI) {
+		return nil, os.ErrNotExist
+	}
+	var err error = os.ErrNotExist
+	if titles := s.streamTitles(d); len(titles) > 0 {
+		for _, title := range titles {
+			for _, r := range s.streamRows(ctx, sig, title, d.DurationMS) {
+				var a *shadowDisplayAsset
+				a, err = dbDisplayByID(ctx, r.lib, r.id)
+				if err == nil {
+					return a, nil
+				}
+			}
+		}
+		return nil, err
+	}
+	// Neither gateway nor deck post provided a title yet: match by URI only,
+	// preserving shared-drive collision safety for per-player TIDAL gateway IDs.
+	_, isGatewayID := gatewayTrackID(d.streamURI)
+	var realDeckPath string
+	if isGatewayID && d.Path != "" {
+		if rp, rerr := filepath.EvalSymlinks(d.Path); rerr == nil {
+			realDeckPath = filepath.Clean(rp)
+		}
+	}
+	for _, r := range s.streamRows(ctx, sig, "", d.DurationMS) {
+		if isGatewayID && r.lib != sig.uriSTMPath {
+			if realDeckPath == "" {
+				continue
+			}
+			resolved := resolveStreamingAudioPath(r.lib, r.path, s.shadow.dataRoot)
+			if resolved == "" {
+				continue
+			}
+			realRowPath, rerr := filepath.EvalSymlinks(resolved)
+			if rerr != nil || filepath.Clean(realRowPath) != realDeckPath {
+				continue
+			}
+		}
+		var a *shadowDisplayAsset
+		a, err = dbDisplayByID(ctx, r.lib, r.id)
+		if err == nil {
+			return a, nil
+		}
+	}
+	return nil, err
+}
+
 func dbDisplay(ctx context.Context, file, rel string) (*shadowDisplayAsset, error) {
+	return dbDisplayQuery(ctx, file, rel, 0)
+}
+
+func dbDisplayByID(ctx context.Context, file string, trackID int64) (*shadowDisplayAsset, error) {
+	if trackID <= 0 {
+		return nil, os.ErrNotExist
+	}
+	return dbDisplayQuery(ctx, file, "", trackID)
+}
+
+func dbDisplayQuery(ctx context.Context, file, rel string, trackID int64) (*shadowDisplayAsset, error) {
 	if _, err := os.Stat(file); err != nil {
 		return nil, err
 	}
@@ -1027,17 +1088,24 @@ func dbDisplay(ctx context.Context, file, rel string) (*shadowDisplayAsset, erro
 	dbDir := filepath.Dir(file)
 	mount := filepath.Dir(filepath.Dir(dbDir))
 	var snapTrack *rbstate.Track
-	if filepath.Base(file) == "m.db" {
+	if trackID == 0 && filepath.Base(file) == "m.db" {
 		if snap := bridgeSnapshot(dbDir); snap != nil {
 			if st, ok := snap.TrackAt(rel); ok && st != nil && !st.Native {
 				snapTrack = st
 			}
 		}
 	}
-	err = tx.QueryRowContext(ctx, `SELECT t.id, substr(COALESCE(t.title,''),1,4097), substr(COALESCE(t.artist,''),1,4097), COALESCE(t.bpmAnalyzed,t.bpm,0), t.key,
-		substr(p.trackData,1,4097), substr(p.overviewWaveFormData,1,8388609), substr(p.beatData,1,8388609), substr(p.quickCues,1,65537), substr(p.loops,1,65537)
-		FROM Track t JOIN PerformanceData p ON p.trackId=t.id WHERE t.path=? AND length(p.trackData)>4 AND length(p.overviewWaveFormData)>4 AND length(p.beatData)>4`, rel).
-		Scan(&id, &a.Title, &a.Artist, &a.BPM, &key, &track, &overview, &beats, &cues, &loops)
+	if trackID > 0 {
+		err = tx.QueryRowContext(ctx, `SELECT t.id, substr(COALESCE(t.title,''),1,4097), substr(COALESCE(t.artist,''),1,4097), COALESCE(t.bpmAnalyzed,t.bpm,0), t.key,
+			substr(p.trackData,1,4097), substr(p.overviewWaveFormData,1,8388609), substr(p.beatData,1,8388609), substr(p.quickCues,1,65537), substr(p.loops,1,65537)
+			FROM Track t JOIN PerformanceData p ON p.trackId=t.id WHERE t.id=? AND length(p.trackData)>4 AND length(p.overviewWaveFormData)>4 AND length(p.beatData)>4`, trackID).
+			Scan(&id, &a.Title, &a.Artist, &a.BPM, &key, &track, &overview, &beats, &cues, &loops)
+	} else {
+		err = tx.QueryRowContext(ctx, `SELECT t.id, substr(COALESCE(t.title,''),1,4097), substr(COALESCE(t.artist,''),1,4097), COALESCE(t.bpmAnalyzed,t.bpm,0), t.key,
+			substr(p.trackData,1,4097), substr(p.overviewWaveFormData,1,8388609), substr(p.beatData,1,8388609), substr(p.quickCues,1,65537), substr(p.loops,1,65537)
+			FROM Track t JOIN PerformanceData p ON p.trackId=t.id WHERE t.path=? AND length(p.trackData)>4 AND length(p.overviewWaveFormData)>4 AND length(p.beatData)>4`, rel).
+			Scan(&id, &a.Title, &a.Artist, &a.BPM, &key, &track, &overview, &beats, &cues, &loops)
+	}
 	if errors.Is(err, sql.ErrNoRows) && snapTrack != nil {
 		var libUUID string
 		var trackLen int
@@ -1075,7 +1143,9 @@ func dbDisplay(ctx context.Context, file, rel string) (*shadowDisplayAsset, erro
 	}
 	// Native Engine 5.3 stores detail only in process memory. A bridge's saved
 	// Rekordbox analysis is the only persisted detailed waveform consumed here.
-	a.Waveform = bridgeDisplayWave(ctx, file, rel, id, a.SampleRate, a.DurationMS)
+	if trackID == 0 {
+		a.Waveform = bridgeDisplayWave(ctx, file, rel, id, a.SampleRate, a.DurationMS)
+	}
 	a.Detail = a.Waveform != nil
 	if a.Detail {
 		a.DetailSource = "rekordbox"
