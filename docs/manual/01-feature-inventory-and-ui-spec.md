@@ -79,7 +79,7 @@
 | `Profile → Cues/Loops`（配置 → Cue / Loop） | 放开原厂 `Link Beat Jump / Loop Size Controls`（`Smart Loops` 保持原厂自带） |
 | `Profile → Safety`（配置 → 安全） | `Sync Guard Tolerance`（`Off` / `10%` / `15%` / `20%`） |
 | `Profile → Library`（配置 → 曲库） | `Stems List`（armhf 机型放开并附局域网分轨状态提示）、`OmniSource (Drives in Streaming)`、`Tracklist Waveform` |
-| `Layout → ENGINEX VIEW PRESET`（布局 → ENGINEX 视图预设） | `View 1–5` 视图预设与 `Save View`；下方 `ENGINEX VIEW PRESET` 分组含 `Cue Countdown`、`UI Scale`、`Dual-Column Browser`、`Beat Jump Pad Bank`、`Swap Loop / Beat Jump`、`Linked View`、`4-Deck Role`、`Shadow Deck Mode` |
+| `Layout → ENGINEX VIEW PRESET`（布局 → ENGINEX 视图预设） | `View 1–5` 视图预设与 `Save View`；下方 `ENGINEX VIEW PRESET` 分组含 `Cue Countdown`、`UI Scale`、`Dual-Column Browser`、`Beat Jump Pad Bank`、`Swap Loop / Beat Jump`、`Show Linked Player` / `Linked View`、`Deck Role`、`Shadow Deck Mode` |
 | `Control Center`（控制中心）磁贴 | `Waveform Style`、`Fader Echo`（无原厂推子回音磁贴且带混音台的一体机显示，独立播放机隐藏）、`Smart Sync`（`Live Stream` 已移至 `Settings → Services`） |
 | `Source`（来源）与曲库 | 每个启用流媒体服务一行 + 右侧 `Scan to log in` / `Switch account`；曲目滑动触发 `Stems` 分轨 |
 
@@ -112,8 +112,8 @@
 | 21 | `Layout → ENGINEX VIEW PRESET` | `Dual-Column Browser` / 双栏浏览 / 雙欄瀏覽 | 曲库左歌单树、右曲目双栏同屏浏览 | 关 | `browserDualColumn=0\|1` | `browser_dual_column` | — |
 | 22 | `Layout → ENGINEX VIEW PRESET` | `Beat Jump Pad Bank` / 节拍跳跃打击垫 / 節拍跳躍打擊墊 | Mixstream 系列解锁独立节拍跳跃打击垫页 | 关 | `beatJumpPads=0\|1` | `beat_jump_pads` | `visible: root.scIsMixstream`（#135） |
 | 23 | `Layout → ENGINEX VIEW PRESET` | `Swap Loop / Beat Jump` / 互换循环 / 节拍跳跃 / 互換循環 / 節拍跳躍 | 带 AutoLoop 旋钮机型互换直接转动与 `Shift + 转动` 行为 | 关 | `swapLoopOrder=0\|1` | `swap_loop_order` | `visible: root.scHasAutoLoopKnob`（#135） |
-| 24 | `Layout → ENGINEX VIEW PRESET` | `Linked View` / 联机视图 / 聯機視圖 | 独立播放机切换 `Stock` / `Paired Player` / `4 Decks`，四通道一体机切换 `Stock` / `4 Decks` | `Stock` | `fourDeckWaveform=0\|1`、`pairedView=0\|1` | `four_deck_waveform`、`paired_view` | `Stock` 与另两项互切重启 Engine；`Paired Player` ↔ `4 Decks` 免重启（#49、#201） |
-| 25 | `Layout → ENGINEX VIEW PRESET` | `4-Deck Role` / 四轨角色 / 四軌角色 | 本机负责轨道：`Auto`、`1+3`、`2+4`、`1+2`、`3+4`、`1`、`2` | `auto` | `fourDeckRole=auto\|13\|24\|12\|34\|1\|2` | `four_deck_role` | 开启联机视图时显示，切换重启 Engine |
+| 24 | `Layout → ENGINEX VIEW PRESET` | `Show Linked Player` / 显示联机碟机 / 顯示聯機碟機（一体机为 `Linked View` / 联机视图 / 聯機視圖） | 独立播放机开启后，原厂 `Layout → PERFORMANCE LAYOUT → Decks` 与 `Waveforms` 各自独立切换：`2 Decks + 2 Waveforms` 为双碟机配对，`4 Decks + 2 Waveforms` 显示 4 个曲目标题与 2 条大波形，`4 Decks + 4 Waveforms` 显示全部 4 条波形，所有双路波形下两台均把第 1 轨放在上方；下方提示显示本机所用碟轨，两台同轨时双方提示警告。四通道一体机切换 `Stock` / `Line In` / `4 Decks` | `Off` / `Stock` | `fourDeckWaveform=0\|1` | `four_deck_waveform` | 独立播放机切换重启 Engine；4 轨与配对通过 `Decks` / `Waveforms` 免重启（#49、#201、#329） |
+| 25 | `Layout → ENGINEX VIEW PRESET` | `Deck Role` / 碟轨角色 / 碟軌角色 | `2 Decks` 下可选 `Auto`、`1`、`2`；`4 Decks` 下可选 `Auto`、`1+3`、`2+4`、`1+2`、`3+4`、`1`、`2` | `auto` | `fourDeckRole=auto\|13\|24\|12\|34\|1\|2` | `four_deck_role` | 开启 `Show Linked Player` 时显示，切换重启 Engine；两台选同一轨时双方提示警告（5.3.0.4 旧称 4-Deck Role） |
 | 26 | `Layout → ENGINEX VIEW PRESET` | `Shadow Deck Mode` / 影子轨模式 / 影子軌模式 | 切换 `Auto`、`All Engine Mode`、`All CDJ Mode` | `auto` | `shadowMode=auto\|engine\|cdj` | `shadow_mode` | 实时切换无需重启 Engine（#201） |
 | 27 | `Settings → Services` | `Remote Load (LAN API)` / 远程加载（局域网 API） / 遠端載入（區域網路 API） | 开启后局域网内持访问码的客户端可经 `/api/remote-load` 把 U 盘 / SD 卡上的歌加载到空闲轨道；正在播放的轨道不会被加载；只能在碟机上开关（网页控制台不提供，`POST /api/ui` 带 `remoteLoad` 返回 403）；接口见 `docs/remote-load-api.md` | 关 | `remoteLoad=0\|1` | `remote_load` | - |
 
@@ -288,8 +288,8 @@ APFS 备注：不支持。固件只加载 `hfsplus` 和 `overlay`（`rootfs-over
 | 问题 | 屏幕 | Web / README | 建议 |
 |---|---|---|---|
 | 4 碟布局的叫法 | `4-Deck Waveform` / 四路波形显示 | `Native 4-deck layout` / 原厂 4 碟布局；README 写"原生四轨布局" | 这个开关改的是布局（Layout → 4 Decks），不只是波形。统一成 **4-Deck Layout / 4 碟布局 / 4 碟佈局** |
-| 4 碟角色的叫法 | `4-Deck Role` / 四轨角色 | `4-deck role` / 4 碟分工 | 统一 **4-Deck Role / 4 碟角色 / 4 碟角色** |
-| "轨"与 Stems 撞词 | 四轨角色、README 四轨布局 | Stems 也叫"4 轨分轨" | 4 碟相关一律用"碟 / 台"，"轨"留给 Stems |
+| 4 碟角色的叫法 | `Deck Role` / 碟轨角色 | `Deck Role` / 碟轨角色 | 统一 **Deck Role / 碟轨角色 / 碟軌角色** |
+| "轨"与 Stems 撞词 | 碟轨角色、README 四轨布局 | Stems 也叫"4 轨分轨" | 4 碟相关一律用"碟 / 台"，"轨"留给 Stems |
 | 测试版标记 | 英文 "(Beta)"，中文无 | Web 标签"实验性"；README"测试版" | 统一 **测试版 / 測試版 / Beta**，Pro DJ Link 曲库也算（README 称测试版，屏幕无标记） |
 | Pro DJ Link 共享的名称 | 英文 `Export to CDJ (Beta)`，**中文缺译** | `Pro DJ Link 共享本机 U 盘给 CDJ` | 补 `i18n.tsv`；中文统一 **Pro DJ Link 共享给 CDJ（测试版）** |
 | 自动增益的说明 | 条目名带 "(0 dB Normalize)" | 说明写"把每首歌峰值拉到 0 dB" | 说明不准确：最多 +9 dB，低于 -42 dBFS 静音不提，总是过软限幅。改说明 |
@@ -309,7 +309,7 @@ APFS 备注：不支持。固件只加载 `hfsplus` 和 `overlay`（`rootfs-over
 | C | Audio Protection / 音频保护 / 音訊保護 | Master Soft Clipper、Auto-Gain、原厂 Master Limiter（不动）、Fader Echo | 设置 → 混音台（EngineX 软限幅与自动增益从设备页移来；Fader Echo 只留这里和控制中心磁贴） | "音频"小节 |
 | D | Library / 曲库 / 曲庫 | Auto-Analyze Drives (Unavailable) | 设置 → 曲库（Library） | "曲库"小节 |
 | E | Network & CDJ / 网络与 CDJ / 網路與 CDJ | Pro DJ Link Library（测试版）、Pro DJ Link 共享给 CDJ（测试版）、Pro DJ Link 波形 | 设置 → 网络（Network） | "联机"小节 |
-| F | Layout / 布局 / 版面 | 4-Deck Layout、4-Deck Role | 设置 → 设备，紧挨 Player # | "4 碟"小节 |
+| F | Layout / 布局 / 版面 | 4-Deck Layout、Deck Role | 设置 → 设备，紧挨 Player # | "4 碟"小节 |
 | G | System / 系统 / 系統 | Live Stream（配置未填时置灰并提示"先在 Web 控制台填写服务器"）、Power → Turn Off | 设置 → 设备末尾 | "直播推流"折叠卡片保留 |
 
 控制中心磁贴保留 4 个（Waveform Style、Live Stream、Fader Echo、Smart Sync），它们是演出中要快速点的，不动。
@@ -323,11 +323,11 @@ APFS 备注：不支持。固件只加载 `hfsplus` 和 `overlay`（`rootfs-over
 ```
 Pro DJ Link Export to CDJ (Beta)	Pro DJ Link 共享给 CDJ（测试版）	Pro DJ Link 分享給 CDJ（測試版）
 4-Deck Layout	4 碟布局	4 碟版面
-4-Deck Role	4 碟角色	4 碟角色
+Deck Role	碟轨角色	碟軌角色
 EngineX Soft Limiter (0 dBFS)	EngineX 防破音软限幅	EngineX 防破音軟限幅
 ```
 
-并把现有 `4-Deck Waveform`（四路波形显示）、`4-Deck Role`（四轨角色）两行改掉，保留旧英文键一个版本以防旧 UI 包回退。（审查脚本里报缺译的 `Denon`、`RGB`、`3-Band`、`320kbps`、语言自称和 `WAITING FOR ` 末尾空格，都是专有名词或解析误报，不用补。）
+并把现有 `4-Deck Waveform`（四路波形显示）、`Deck Role`（碟轨角色 / `碟軌角色`）两行改掉，保留旧英文键一个版本以防旧 UI 包回退。（审查脚本里报缺译的 `Denon`、`RGB`、`3-Band`、`320kbps`、语言自称和 `WAITING FOR ` 末尾空格，都是专有名词或解析误报，不用补。）
 
 ### 6.2 `tools/ui-mod/build_packs.py`
 
@@ -344,7 +344,7 @@ tFourDeck: ['4-Deck Layout', '4 碟布局', '4 碟版面']
 sFourDeck: ['Adds Layout → 4 Decks. This player plays the two decks of its role; the other two only follow and stay silent. Restarts Engine',
             '在 Layout 里加入 4 Decks。本机只播放角色负责的两台，另外两台只显示、不出声。切换会重启 Engine',
             '在 Layout 裡加入 4 Decks。本機只播放角色負責的兩台，另外兩台只顯示、不出聲。切換會重啟 Engine']
-tRole:     ['4-Deck Role', '4 碟角色', '4 碟角色']
+tRole:     ['Deck Role', '碟轨角色', '碟軌角色']
 sGain:     ['Lifts quiet tracks toward about -4.4 dBFS (up to +9 dB) with clip protection. Silence below -42 dBFS is left alone',
             '把偏小的歌平滑提到约 -4.4 dBFS（最多 +9 dB），包含防削波保护；低于 -42 dBFS 的静音不提升',
             '把偏小的歌平滑提到約 -4.4 dBFS（最多 +9 dB），包含防削波保護；低於 -42 dBFS 的靜音不提升']
