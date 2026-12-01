@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Run from an EngineX checkout on Debian/Ubuntu with systemd (amd64 or arm64).
 # sudo bash deploy/one-click-backend.sh [--public https://relay.example.com] [--relay-bin /path/to/enginex-relay] [--stems hpss|demucs|auto|none]
+# Default: --stems auto (picks htdemucs with an NVIDIA GPU or >= 8 GB RAM, falls back to hpss otherwise).
 # --stems none: no Stems renderer on this server (split mode); decks use a Stems worker on their own network
 # (the installer's stems/ folder) or their own separator.
 set -euo pipefail
 PUBLIC_URL=""
 RELAY_BIN=""
-STEMS_MODE=hpss
+STEMS_MODE=auto
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --public) PUBLIC_URL="${2:?missing --public value}"; shift 2 ;;
@@ -16,7 +17,10 @@ while [ "$#" -gt 0 ]; do
         hpss|demucs|auto|none) STEMS_MODE=$2; shift 2 ;;
         *) echo "Invalid --stems value '${2:-}'; expected hpss, demucs or auto, or none for no Stems on this server" >&2; exit 2 ;;
       esac ;;
-    -h|--help) echo "Usage: sudo bash $0 [--public https://relay.example.com] [--relay-bin /path/to/enginex-relay] [--stems hpss|demucs|auto|none]"; exit 0 ;;
+    -h|--help)
+      echo "Usage: sudo bash $0 [--public https://relay.example.com] [--relay-bin /path/to/enginex-relay] [--stems hpss|demucs|auto|none]"
+      echo "Default: --stems auto (picks htdemucs with an NVIDIA GPU or >= 8 GB RAM, falls back to hpss otherwise)."
+      exit 0 ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -53,7 +57,10 @@ with archive.open('rb') as source:
     if hashlib.file_digest(source, 'sha256').hexdigest() != asset['sha256']:
         raise SystemExit('Go download checksum mismatch')
 with tarfile.open(archive) as source:
-    source.extractall(work, filter='data')
+    try:
+        source.extractall(work, filter='data')
+    except TypeError:
+        source.extractall(work)
 PYGO
   export PATH="$WORK/go/bin:$PATH"
 fi
