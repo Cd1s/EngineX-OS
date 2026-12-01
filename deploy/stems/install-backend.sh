@@ -53,6 +53,8 @@ if [ "$mode" = demucs ]; then
  apt-get install -y -qq python3-venv
  [ -x "$venv/bin/python3" ] || python3 -m venv "$venv"
  py=$venv/bin/python3
+ # Debian 12's bundled pip 23.0.1 rejects typing_extensions wheel metadata against PyTorch's index.
+ "$py" -m pip install -q --upgrade pip || :
  indexes=cpu
  if [ "$gpu" = yes ]; then
   caps=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null) || caps=
@@ -76,7 +78,10 @@ if [ "$mode" = demucs ]; then
  failure=
  if [ -z "${index:-}" ]; then
   failure='Could not install PyTorch wheels for Stems'
- elif ! "$py" -m pip install demucs; then
+ # demucs 4.1+ depends on sphn, which has no linux/arm64 wheel on PyPI and fails compiling audiopus_sys
+ # under CMake 4; PIP_ONLY_BINARY=sphn keeps demucs 4.1+ where wheels exist and lets pip resolve 4.0.1 elsewhere.
+ # worker.py imports numpy and scipy inside the isolated venv (avoiding apt/pip BLAS conflicts on Debian 12).
+ elif ! PIP_ONLY_BINARY=sphn "$py" -m pip install demucs || ! "$py" -m pip install numpy scipy; then
   failure='Could not install Demucs for Stems'
  fi
  # #197: PyAV lets this host also encode the stems for the deck; without it the deck encodes them as before.
@@ -110,6 +115,7 @@ ExecStart=
 ExecStart=/opt/enginex-stems/enginex-stemsd -listen 127.0.0.1:6596 -token-file %d/token -worker /opt/enginex-stems/worker.py -python /opt/enginex-stems/venv/bin/python3 -backend demucs
 StateDirectory=enginex-stems
 Environment=TORCH_HOME=/var/lib/enginex-stems/cache
+Environment=HF_HOME=/var/lib/enginex-stems/cache
 ReadWritePaths=-/var/lib/enginex-stems/cache
 ExecStartPre=/opt/enginex-stems/venv/bin/python3 -c 'from demucs.pretrained import get_model; get_model("htdemucs")'
 ExecStartPre=-/bin/sh -c 'status=$$(/opt/enginex-stems/venv/bin/python3 /opt/enginex-stems/worker.py --cuda-check) || status="the CUDA check failed"; echo "Stems CUDA: $$status"'

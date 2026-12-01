@@ -4,7 +4,7 @@
 The backend runs in one of two modes:
 
 - **All-in-one:** one Linux server runs the relay, the optional Apple Music
-  helper and the Stems renderer (`--stems hpss|demucs|auto`).
+  helper and the Stems renderer (`--stems auto`, default, or `demucs|hpss`).
 - **Split:** the server runs the relay and the optional Apple Music helper
   without Stems (`--stems none`), and a computer on the decks' own network
   runs the Stems worker from the installer's `stems/` folder
@@ -12,26 +12,28 @@ The backend runs in one of two modes:
   [`tools/stems/README.md`](../../tools/stems/README.md)). Decks find that
   worker by themselves; its address is entered nowhere.
 
-Run from a current checkout on Debian 12+ / Ubuntu 24.04+ (amd64 or arm64):
+Run from a current checkout on Debian 12, Debian 13, or Ubuntu 24.04 (amd64 or
+arm64; all work out of the box):
 
 ```sh
-sudo bash deploy/one-click-backend.sh                  # all-in-one, HPSS renderer (default)
-sudo bash deploy/one-click-backend.sh --stems demucs   # all-in-one, HTDemucs renderer
-sudo bash deploy/one-click-backend.sh --stems auto     # all-in-one, HTDemucs when this host can run it
+sudo bash deploy/one-click-backend.sh                  # all-in-one, --stems auto (default)
+sudo bash deploy/one-click-backend.sh --stems demucs   # all-in-one, force HTDemucs renderer
+sudo bash deploy/one-click-backend.sh --stems hpss     # all-in-one, HPSS renderer only
 sudo bash deploy/one-click-backend.sh --stems none     # split: no renderer on this server
 # With an existing HTTPS reverse proxy:
 sudo bash deploy/one-click-backend.sh --public https://relay.example.com
 ```
 
 The script builds the Go relay and Stems renderer, installs their systemd
-units and starts them. HPSS remains the default. `--stems demucs` installs
-HTDemucs; `--stems auto` uses it when the NVIDIA driver lists a GPU or Linux
-reports at least 8 GiB of RAM, and uses HPSS otherwise or if PyTorch or Demucs
-cannot be installed. Rerun with `--stems hpss`
+units and starts them. `--stems auto` is the default: it installs HTDemucs
+automatically when the NVIDIA driver lists a GPU or Linux reports at least
+8 GB (8 GiB) of RAM, and falls back to HPSS otherwise or if PyTorch or Demucs
+cannot be installed. `--stems demucs` forces HTDemucs; rerun with `--stems hpss`
 to switch back. A deck sends a track to a renderer only when it offers
-HTDemucs; with an HPSS renderer the deck uses its own separator, which measured
-better (#238). So an all-in-one server renders Stems for decks with
-`--stems demucs`, or `auto` when it picks HTDemucs.
+HTDemucs; with an HPSS renderer the deck skips the server and uses a LAN worker
+or its own separator, which measured better (#238). So an all-in-one server
+renders Stems for decks by default on a GPU or >= 8 GB RAM host, or whenever
+installed with `--stems demucs`.
 See [Stems deployment](../stems/README.md#switching-an-existing-host)
 for the model cache and CUDA check.
 
