@@ -188,6 +188,10 @@ func (s *Server) peerDisplayDeck(p peerDeck, deck int, now time.Time) (deckState
 	p = s.localPeerTrack(p, now)
 	d := p.deckState
 	d.Deck, d.Key = deck, displayTrackKey(p)
+	d.Src = 0
+	if p.Deck != deck {
+		d.Src = p.Deck
+	}
 	d.LineIn = false
 	d.Stale = p.Stale || now.Sub(p.at) >= 2*time.Second
 	if d.Playing && !p.Scratch {

@@ -1171,3 +1171,131 @@ func TestUIDebugTelemetryExposure(t *testing.T) {
 		t.Fatalf("settings.conf debug_telemetry=1 did not enable telemetry: ui=%v dbg=%v", got.DebugTelemetry, s.shadow.dbg.on.Load())
 	}
 }
+
+func TestShadowPeerRoleConflict(t *testing.T) {
+	roleBefore := fourDeckRolePath
+	fourDeckRolePath = filepath.Join(t.TempDir(), "role")
+	defer func() { fourDeckRolePath = roleBefore }()
+
+	uiDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(uiDir, "settings.conf"), []byte("four_deck_waveform=1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := New(Config{UIDir: uiDir, StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	s.shadow.model = "SC5000"
+
+	setRole := func(role string) {
+		if err := os.WriteFile(fourDeckRolePath, []byte(role), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setPeers := func(peers ...peerDeck) {
+		s.shadow.mu.Lock()
+		defer s.shadow.mu.Unlock()
+		s.shadow.peerDecks = map[int]peerDeck{}
+		for _, p := range peers {
+			s.shadow.peerDecks[p.Deck] = p
+		}
+		s.shadow.ver++
+	}
+	poll := func() (string, struct {
+		Role        string      `json:"role"`
+		Decks       []deckState `json:"decks"`
+		DisplayOnly bool        `json:"displayOnly"`
+		Conflict    []int       `json:"conflict"`
+	}) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/v1/enginex/shadow", nil)
+		req.RemoteAddr = "127.0.0.1:4000"
+		s.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /v1/enginex/shadow = %d: %s", rec.Code, rec.Body.String())
+		}
+		var body struct {
+			Role        string      `json:"role"`
+			Decks       []deckState `json:"decks"`
+			DisplayOnly bool        `json:"displayOnly"`
+			Conflict    []int       `json:"conflict"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		return rec.Header().Get("X-Shadow-State"), body
+	}
+
+	now := time.Now()
+	cases := []struct {
+		name string
+		role string
+		peer []peerDeck
+		want []int
+	}{
+		{name: "auto_no_conflict_13_vs_24", role: "13", peer: []peerDeck{{deckState: deckState{Deck: 2, Link: "peerB", Key: "k2"}, ip: "192.0.2.2", at: now}, {deckState: deckState{Deck: 4, Link: "peerB"}, ip: "192.0.2.2", at: now}}, want: nil},
+		{name: "left2_right1_no_conflict", role: "2", peer: []peerDeck{{deckState: deckState{Deck: 1, Link: "peerR", Key: "k1"}, ip: "192.0.2.2", at: now}}, want: nil},
+		{name: "right1_left2_no_conflict", role: "1", peer: []peerDeck{{deckState: deckState{Deck: 2, Link: "peerL", Key: "k2"}, ip: "192.0.2.2", at: now}}, want: nil},
+		{name: "role24_vs_role1_no_conflict", role: "24", peer: []peerDeck{{deckState: deckState{Deck: 1, Link: "peerR", Key: "k1"}, ip: "192.0.2.2", at: now}}, want: nil},
+		{name: "both_1", role: "1", peer: []peerDeck{{deckState: deckState{Deck: 1, Link: "peer1", Key: "k1"}, ip: "192.0.2.2", at: now}}, want: []int{1}},
+		{name: "auto_13_sees_peer_1", role: "13", peer: []peerDeck{{deckState: deckState{Deck: 1, Link: "peer1", Key: "k1"}, ip: "192.0.2.2", at: now}}, want: []int{1}},
+		{name: "both_auto_13", role: "13", peer: []peerDeck{{deckState: deckState{Deck: 1, Link: "peer1", Key: "k1"}, ip: "192.0.2.2", at: now}, {deckState: deckState{Deck: 3, Link: "peer1"}, ip: "192.0.2.2", at: now}}, want: []int{1, 3}},
+		{name: "both_2", role: "2", peer: []peerDeck{{deckState: deckState{Deck: 2, Link: "peer2", Key: "k2"}, ip: "192.0.2.2", at: now}}, want: []int{2}},
+		{name: "auto_24_sees_peer_2", role: "24", peer: []peerDeck{{deckState: deckState{Deck: 2, Link: "peer2", Key: "k2"}, ip: "192.0.2.2", at: now}}, want: []int{2}},
+		{name: "both_auto_24", role: "24", peer: []peerDeck{{deckState: deckState{Deck: 2, Link: "peer2", Key: "k2"}, ip: "192.0.2.2", at: now}, {deckState: deckState{Deck: 4, Link: "peer2"}, ip: "192.0.2.2", at: now}}, want: []int{2, 4}},
+		{name: "console_peer_ignored", role: "13", peer: []peerDeck{{deckState: deckState{Deck: 1, Model: "PRIME4", Link: "con1", Key: "k1"}, ip: "192.0.2.3", at: now}}, want: nil},
+	}
+
+	for _, mode := range []string{"cdj", "auto"} {
+		if err := os.WriteFile(filepath.Join(uiDir, "settings.conf"), []byte("four_deck_waveform=1\nshadow_mode="+mode+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range cases {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				setRole(tc.role)
+				setPeers(tc.peer...)
+				hdr, body := poll()
+				if fmt.Sprint(body.Conflict) != fmt.Sprint(tc.want) {
+					t.Fatalf("role=%s mode=%s conflict=%v, want %v (decks=%+v)", tc.role, mode, body.Conflict, tc.want, body.Decks)
+				}
+				if tc.want != nil {
+					if len(body.Decks) == 0 || body.Decks[0].Src != tc.want[0] {
+						t.Fatalf("role=%s mode=%s remapped deck missing Src=%d: %+v", tc.role, mode, tc.want[0], body.Decks)
+					}
+				}
+				if mode == "cdj" && hdr == "" {
+					t.Fatalf("missing X-Shadow-State header in cdj mode")
+				}
+			})
+		}
+	}
+
+	// X-Shadow-State digest changes when conflict clears (stale/expired peer pruned), and consoles never report conflict.
+	if err := os.WriteFile(filepath.Join(uiDir, "settings.conf"), []byte("four_deck_waveform=1\nshadow_mode=cdj\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	setRole("1")
+	setPeers(peerDeck{deckState: deckState{Deck: 1, Link: "peer1", Key: "k1"}, ip: "192.0.2.2", at: time.Now()})
+	hdrConflict, bodyConflict := poll()
+	if len(bodyConflict.Conflict) != 1 || bodyConflict.Conflict[0] != 1 {
+		t.Fatalf("expected conflict [1], got %v", bodyConflict.Conflict)
+	}
+	s.shadow.mu.Lock()
+	p := s.shadow.peerDecks[1]
+	p.at = time.Now().Add(-(shadowPeerDeckTimeout + time.Second))
+	s.shadow.peerDecks[1] = p
+	s.shadow.mu.Unlock()
+	hdrCleared, bodyCleared := poll()
+	if len(bodyCleared.Conflict) != 0 {
+		t.Fatalf("expected expired conflict cleared, got %v", bodyCleared.Conflict)
+	}
+	if hdrCleared == hdrConflict {
+		t.Fatalf("X-Shadow-State did not change when conflict cleared: %s", hdrCleared)
+	}
+
+	s.shadow.model = "PRIME4"
+	setRole("12")
+	setPeers(peerDeck{deckState: deckState{Deck: 1, Link: "peer1", Key: "k1"}, ip: "192.0.2.2", at: time.Now()})
+	_, consoleBody := poll()
+	if len(consoleBody.Conflict) != 0 {
+		t.Fatalf("console must never report peer conflict, got %v", consoleBody.Conflict)
+	}
+}

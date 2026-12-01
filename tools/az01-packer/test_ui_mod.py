@@ -2577,7 +2577,7 @@ class ShadowDisplayTest(unittest.TestCase):
                  "scBrowserVisible", "scShadowLoad", "scShadowWrong", "scShadowHolds", "scShadowEndGap", "scShadowEnd",
                  "scShadowSeek", "scShadowMirror", "scShadowMirrorOff", "scShadowLink", "scShadowLinkEdge", "scPress", "scGcCheck", "scShadowWake", "scShadowAnyPlaying",
                  "scShadowLine", "scShadowLandingSeek", "scShadowLandingTick", "scShadowBend", "scShadowBendEnd", "scShadowNudgeTick", "scShadowNudgeDrop", "scShadowNudgeEnd", "scShadowLoopTick", "scShadowMasterBack", "scPressWrite", "scMasterPresses",
-                 "scLayerPath", "scPairedLanes", "scPairedFollow", "scShadowHeldBy", "scShadowEngineHeld")
+                 "scLayerPath", "scPairedLanes", "scPairedFollow", "scRoleConflictMask", "scRoleConflictText", "scShadowHeldBy", "scShadowEngineHeld")
         functions = []
         for name in names:
             start = re.search(r"(?m)^\tfunction " + name + r"\([^\n]*\) \{", bp.SERVICES_MAIN)
@@ -2594,7 +2594,7 @@ let now = 10000;
 Date.now = () => now;
 globalThis.root = globalThis;
 Object.assign(globalThis, {
-    scFourDeckRole: '13', scPlayer: true, scShadowDisplayOnly: true, scShadowEngineMask: 0, scShadowLineMask: 0,
+    scFourDeckRole: '13', scPlayer: true, scIsPlayerBoard: true, scRoleConflict: 0, scShadowDisplayOnly: true, scShadowEngineMask: 0, scShadowLineMask: 0,
     scShadowExpiryMs: 3000, scShadowAt: {}, scShadowDisplay: {}, scShadowEmptyArray: [],
     scShadowDisplayRequests: {}, scShadowDisplayText: {}, scShadowGridCache: {}, scShadowLiveCueCache: {},
     scShadowCdjMaster: false, scPressQueue: [], scMasterOwn: [0, 0, 0, 0, 0], scShadowEmptyObject: {}, scShadowHead: {},
@@ -3960,6 +3960,27 @@ assert.deepEqual(writes, ['/GUI/Decks/DeckLeft/Layer=0']);
 scShadowApplyAll([{deck:1}, {deck:3, key:'y', active:true}], true);
 assert.deepEqual(writes, ['/GUI/Decks/DeckLeft/Layer=0', '/GUI/Decks/DeckLeft/Layer=1']);
 assert(!writes.some(w => w.startsWith('/GUI/Decks/DeckRight')), writes.join());
+// A single-deck role (1 or 2) resets its own side back to Layer A (Deck 1 or Deck 2).
+writes.length = 0; scFourDeckRole = '1'; layers['/GUI/Decks/DeckLeft/Layer'].index = 1;
+scShadowApplyAll([{deck:2, active:true}], true);
+assert.equal(layers['/GUI/Decks/DeckLeft/Layer'].index, 0);
+writes.length = 0; scFourDeckRole = '2'; layers['/GUI/Decks/DeckRight/Layer'].index = 1;
+scShadowApplyAll([{deck:1, active:true}], true);
+assert.equal(layers['/GUI/Decks/DeckRight/Layer'].index, 0);
+// Poll populates and clears scRoleConflict via r.conflict and e.src fallback.
+XMLHttpRequest.prototype.getResponseHeader = () => '';
+globalThis.scShadowPollTimer = {interval:0, restart(){}};
+scFourDeckRole = '1'; scIsPlayerBoard = true; scRoleConflict = 0;
+scShadowPoll();
+scShadowPollRequest.finish(200, {role:'1', displayOnly:true, ver:1, decks:[{deck:2, key:'k', src:1}], conflict:[1]});
+assert.equal(scRoleConflict, 1 << 1);
+assert.equal(scRoleConflictText(scRoleConflict), '1');
+scShadowPoll();
+scShadowPollRequest.finish(200, {role:'1', displayOnly:true, ver:2, decks:[{deck:2, key:'k'}]});
+assert.equal(scRoleConflict, 0);
+scShadowPoll();
+scShadowPollRequest.finish(200, {role:'13', displayOnly:true, ver:3, decks:[{deck:2, key:'k', src:1}, {deck:4, key:'k3', src:3}]});
+assert.equal(scRoleConflictText(scRoleConflict), '1+3');
 """)
 
     def test_sender_posts_its_active_layer_at_once_201(self):
@@ -4067,10 +4088,12 @@ assert.equal(off.scPairedEmpty, 0); assert.equal(off.scShadowIdle, true); assert
             patches = bp.edits(False)["Skins/EngineOS/UI/CompositeControls/PerformanceView/MainViewResponsiveWaveforms.qml"]
         finally:
             bp.ROOT = old_root
-        # Swapped only by Paired Player on a 2+4 player; the stock swap and the 4-deck view stay stock.
-        self.assertEqual(sum(new.count("responsiveWaveform.scDecksSwapped") for _, new in patches), 4)
-        self.assertIn("deckControl.decksSwapped || (typeof root !== \"undefined\" && !!root && !!root.scPairedSwap)", patches[0][1])
-        self.assertIn('readonly property bool scPairedSwap: scPairedOn && (scFourDeckRole === "24" || scFourDeckRole === "2")', bp.SERVICES_MAIN)
+        # Both 2 Waveforms (Paired Player) and 4 Waveforms keep stock decksSwapped order
+        # (Deck 1 top/left, Deck 2 bottom/right) across all paired roles (#201); bottomPads stays persistent.
+        self.assertEqual(sum(new.count("scDecksSwapped") for _, new in patches), 0)
+        self.assertEqual(sum(new.count("scPairedSwap") for _, new in patches), 0)
+        self.assertTrue(any("persistent: true" in new for _, new in patches))
+        self.assertIn("readonly property bool scPairedSwap: false", bp.SERVICES_MAIN)
         self.assertIn("readonly property bool scPairedOn: scFourDeckRole !== \"\" && scIsPlayerBoard && scWaveformsTwo && scPairedRoleOk", bp.SERVICES_MAIN)
         # The lane label rides on every waveform lane, shown only for lane 2 without a paired player.
         layer = bp.shadow_layer("import QtQuick 2.0\nItem {\n    id: lane\n    property int deckIndex: 1\n}\n", "waveform")
