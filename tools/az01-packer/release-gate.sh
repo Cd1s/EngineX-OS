@@ -193,6 +193,9 @@ for c in /proc/[0-9]*/cmdline; do
     pid=\${c#/proc/}; pid=\${pid%/cmdline}
     cmd=\$(tr '\0' ' ' < "\$c" 2>/dev/null) || continue
     [ -z "$QEMU_INTERP" ] || case \$cmd in "$QEMU_INTERP "*) cmd=\${cmd#* }; cmd=\${cmd#* } ;; esac
+    # A handler this namespace cannot see (Docker Desktop registers "arm" in its VM, and binfmt_misc
+    # is not mounted in the container) leaves QEMU_INTERP empty but still adds the prefix.
+    case \$cmd in */qemu-arm\ *|*/qemu-arm-static\ *) cmd=\${cmd#* }; cmd=\${cmd#* } ;; esac
     [ "\$pid" = \$\$ ] || ! printf '%s\n' "\${cmd% }" | grep -Eq -- "\$3" || { kill "\$1" "\$pid" && rc=0; }
 done
 exit \$rc
