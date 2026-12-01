@@ -17819,5 +17819,162 @@ class SpotifyAudioSourceQmlTest(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
 
 
+class StemsProcessingQmlTest(unittest.TestCase):
+    def test_stems_processing_entry_in_settings_services_and_i18n(self):
+        # Mirror uiStemsTargets from pkg/webui/ui_settings.go in Settings -> Services.
+        go_src = (REPO / "pkg/webui/ui_settings.go").read_text(encoding="utf-8")
+        m_go = re.search(r'uiStemsTargets\s*=\s*\[\]string\{([^}]+)\}', go_src)
+        self.assertIsNotNone(m_go)
+        expected_ids = re.findall(r'"([^"]+)"', m_go.group(1))
+        self.assertEqual(expected_ids, ["auto", "lan", "server", "local"])
+        expected_values = ["Auto", "LAN Computer", "Server", "On Deck"]
+
+        self.assertIn('property string scStemsTarget: "auto"', bp.SERVICES_MAIN)
+        self.assertLess(
+            bp.QUALITY_ENTRY.index('text: "NetEase Download"'),
+            bp.QUALITY_ENTRY.index('text: "Stems Processing"'),
+        )
+        block = re.search(
+            r'EntryBase\.ListEntry \{\n\t\t\ttext: "Stems Processing"\n([\s\S]*?)\n\t\t\},',
+            bp.QUALITY_ENTRY,
+        )
+        self.assertIsNotNone(block, "Stems Processing ListEntry missing from QUALITY_ENTRY")
+        body = block.group(1)
+        self.assertIn('visible: !root.scIsAZ04', body)
+        self.assertIn(f"readonly property var ids: {json.dumps(expected_ids)}", body)
+        self.assertIn(f"values: {json.dumps(expected_values)}", body)
+        self.assertIn("currentValue: values[Math.max(0, ids.indexOf(root.scStemsTarget))]", body)
+        self.assertIn('onSelected: function(index) { root.scCall("stemsTarget=" + ids[index]) }', body)
+
+        saved_root = bp.ROOT
+        try:
+            for qml_root, rel_svc in (
+                ("Skins/Embedded/", "Skins/Embedded/Views/ControlCenter/Tabs/Preferences/ServicesTabContent.qml"),
+                ("Skins/EmbeddedCommon/", "Skins/EmbeddedCommon/Views/ControlCenter/Tabs/Preferences/TabContents/ServicesTabContent.qml"),
+            ):
+                bp.ROOT = qml_root
+                ed = bp.edits(False)
+                self.assertIn(rel_svc, ed)
+                svc_qml = "\n".join(new for _, new in ed[rel_svc])
+                self.assertIn('text: "Stems Processing"', svc_qml)
+                self.assertIn("root.scStemsTarget", svc_qml)
+        finally:
+            bp.ROOT = saved_root
+
+        # Verify 4-language i18n coverage without duplicate keys.
+        raw_rows = [
+            l.split("\t")
+            for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines()
+            if l and not l.startswith("#")
+        ]
+        keys = [r[0] for r in raw_rows]
+        self.assertEqual(len(keys), len(set(keys)), "duplicate keys in i18n.tsv")
+        table = {r[0]: r[1:] for r in raw_rows}
+        self.assertEqual(table.get("Stems Processing"), ["Stems 分轨方式", "Stems 分軌方式", "Procesamiento de Stems"])
+        self.assertEqual(table.get("Auto"), ["自动", "自動", "Automático"])
+        self.assertEqual(table.get("LAN Computer"), ["局域网电脑", "區域網路電腦", "Ordenador LAN"])
+        self.assertEqual(table.get("Server"), ["服务器", "伺服器", "Servidor"])
+        self.assertEqual(table.get("On Deck"), ["本机分轨", "本機分軌", "En reproductor"])
+        dicts = bp.encoded_dicts(bp.load_dict())
+        for lang, want_title, want_auto, want_lan, want_srv, want_local in (
+            ("en", "Stems Processing", "Auto", "LAN Computer", "Server", "On Deck"),
+            ("zh-Hans", "Stems 分轨方式", "自动", "局域网电脑", "服务器", "本机分轨"),
+            ("zh-Hant", "Stems 分軌方式", "自動", "區域網路電腦", "伺服器", "本機分軌"),
+            ("es", "Procesamiento de Stems", "Automático", "Ordenador LAN", "Servidor", "En reproductor"),
+        ):
+            d = json.loads(dicts[lang])
+            self.assertEqual(d["Stems Processing"], want_title, lang)
+            self.assertEqual(d["Auto"], want_auto, lang)
+            self.assertEqual(d["LAN Computer"], want_lan, lang)
+            self.assertEqual(d["Server"], want_srv, lang)
+            self.assertEqual(d["On Deck"], want_local, lang)
+            lang_table = {k: (k if lang == "en" else v[lang]) for k, v in bp.load_dict().items()}
+            translated = bp.translate(bp.QUALITY_ENTRY, lang_table, set(), live=True)
+            self.assertIn(json.dumps(want_title, ensure_ascii=False), translated, lang)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to exercise QML JS")
+    def test_stems_processing_qml_binding_selection_and_ui_json_sync(self):
+        apply_query = re.search(r'\tfunction scApplyQuery\(query\) \{[\s\S]*?\n\t\}', bp.SERVICES_MAIN)
+        apply_ui = re.search(r'\tfunction scApply\(v\) \{[\s\S]*?\n\t\}', bp.SERVICES_MAIN)
+        same_items = re.search(r'\tfunction scSameItems\(a, b\) \{[\s\S]*?\n\t\}', bp.SERVICES_MAIN)
+        self.assertIsNotNone(apply_query)
+        self.assertIsNotNone(apply_ui)
+        self.assertIsNotNone(same_items)
+
+        block = re.search(
+            r'EntryBase\.ListEntry \{\n\t\t\ttext: "Stems Processing"\n([\s\S]*?)\n\t\t\},',
+            bp.QUALITY_ENTRY,
+        )
+        self.assertIsNotNone(block)
+        body = block.group(1)
+        vis_expr = re.search(r'visible:\s*(.+)', body).group(1).strip()
+        ids_expr = re.search(r'readonly property var ids:\s*(.+)', body).group(1).strip()
+        vals_expr = re.search(r'values:\s*(.+)', body).group(1).strip()
+        cur_expr = re.search(r'currentValue:\s*(.+)', body).group(1).strip()
+        sel_expr = re.search(r'onSelected:\s*(function\(index\)\s*\{[^}]+\})', body).group(1).strip()
+
+        script = (
+            "const assert = require('assert/strict');\n"
+            "const vm = require('vm');\n"
+            "const noop = new Proxy(function() {}, {get: () => noop, apply: () => noop});\n"
+            "const calls = [];\n"
+            "const state = {\n"
+            "  scIsAZ04: false, scStemsTarget: 'auto', scSpotifySource: 'auto', scNeteaseMode: 'official', scQuality: 'flac',\n"
+            "  scFeaturesOff: [], scSources: [], scLoggedIn: [], scHasMixer: false,\n"
+            "  scHasStemsEq: false, scIsPlayerBoard: false, scUiLoaded: true, scLastGoodTimeZone: '',\n"
+            "  Number, String, Array, Math, decodeURIComponent,\n"
+            "  scT: s => s, scOff: name => state.scFeaturesOff.indexOf(name) >= 0,\n"
+            "  scCall: q => { calls.push(q); state.scApplyQuery(q); },\n"
+            "  Planck: {getProperty: () => ({translator: {index: 0}})}, Config: noop,\n"
+            "};\n"
+            "state.root = state;\n"
+            "const ctx = new Proxy(state, {has: () => true, get: (o, k) => k in o ? o[k] : noop, set: (o, k, v) => { o[k] = v; return true; }});\n"
+            "vm.createContext(ctx);\n"
+            f"vm.runInContext({json.dumps(same_items.group(0))}, ctx);\n"
+            f"vm.runInContext({json.dumps(apply_query.group(0))}, ctx);\n"
+            f"vm.runInContext({json.dumps(apply_ui.group(0))}, ctx);\n"
+            "const entry = vm.runInContext(`({\n"
+            f"  ids: {ids_expr},\n"
+            f"  values: {vals_expr},\n"
+            f"  get visible() {{ return {vis_expr}; }},\n"
+            f"  get currentValue() {{ const values = this.values, ids = this.ids; return {cur_expr}; }},\n"
+            f"  onSelected: function(index) {{ const ids = this.ids; ({sel_expr})(index); }},\n"
+            "})`, ctx);\n"
+            "assert.equal(entry.visible, true);\n"
+            "assert.equal(entry.currentValue, 'Auto');\n"
+            "const expected = [\n"
+            "  ['auto', 'Auto'], ['lan', 'LAN Computer'], ['server', 'Server'], ['local', 'On Deck'],\n"
+            "];\n"
+            "for (let i = 0; i < expected.length; i++) {\n"
+            "  entry.onSelected(i);\n"
+            "  assert.equal(calls[calls.length - 1], 'stemsTarget=' + expected[i][0]);\n"
+            "  assert.equal(state.scStemsTarget, expected[i][0]);\n"
+            "  assert.equal(entry.currentValue, expected[i][1]);\n"
+            "}\n"
+            "assert.deepEqual(calls, expected.map(([id]) => 'stemsTarget=' + id));\n"
+            "// Bidirectional sync from /v1/enginex/ui JSON.\n"
+            "for (const [id, label] of expected) {\n"
+            "  state.scApply({stemsTarget: id});\n"
+            "  assert.equal(state.scStemsTarget, id);\n"
+            "  assert.equal(entry.currentValue, label);\n"
+            "}\n"
+            "// Omitted or empty stemsTarget defaults to auto; unknown falls back to values[0].\n"
+            "state.scApply({});\n"
+            "assert.equal(state.scStemsTarget, 'auto');\n"
+            "assert.equal(entry.currentValue, 'Auto');\n"
+            "state.scApply({stemsTarget: ''});\n"
+            "assert.equal(state.scStemsTarget, 'auto');\n"
+            "state.scStemsTarget = 'unknown';\n"
+            "assert.equal(entry.currentValue, 'Auto');\n"
+            "// 64-bit AZ04 boards hide the row.\n"
+            "state.scIsAZ04 = true;\n"
+            "assert.equal(entry.visible, false);\n"
+            "state.scIsAZ04 = false;\n"
+            "assert.equal(entry.visible, true);\n"
+        )
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
