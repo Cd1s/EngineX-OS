@@ -1229,6 +1229,35 @@ SERVICES_MAIN = """
 	// #201: both units keep stock deck order (Deck 1/3 top & left, Deck 2/4 bottom & right) in 2 Waveforms.
 	readonly property bool scPairedSwap: false
 	property int scPairedEmpty: 0 // lane 2's deck while no other player is there: the lane says so
+	// #201: short active-role deck label ("1", "2", "1+3", "2+4", "1+2", "3+4") and peer-role overlap mask.
+	readonly property string scOwnDeckLabel: scFourDeckRole.length > 1 ? scFourDeckRole[0] + "+" + scFourDeckRole[1] : scFourDeckRole
+	property int scRoleConflict: 0
+	function scRoleConflictMask(role, conflict, decks) {
+		if (!role || !scIsPlayerBoard) return 0
+		let mask = 0
+		if (Array.isArray(conflict)) {
+			for (let i = 0; i < conflict.length; i++) {
+				const d = conflict[i] | 0
+				if (d >= 1 && d <= 4 && role.indexOf(String(d)) >= 0) mask |= 1 << d
+			}
+			return mask
+		}
+		if (Array.isArray(decks)) {
+			for (let i = 0; i < decks.length; i++) {
+				const e = decks[i]
+				if (!e || e.lineIn || e.console) continue
+				const d = e.src | 0
+				if (d >= 1 && d <= 4 && role.indexOf(String(d)) >= 0) mask |= 1 << d
+			}
+		}
+		return mask
+	}
+	function scRoleConflictText(mask) {
+		const out = []
+		for (let d = 1; d <= 4; d++) if ((mask >> d) & 1) out.push(String(d))
+		return out.join("+")
+	}
+	readonly property string scRoleConflictLabel: scRoleConflictText(scRoleConflict)
 	// Entering Paired Player (live from 4 Decks): the next /shadow answer goes through scShadowApplyAll even when
 	// the peer did not change (an idle or All CDJ Mode reply is otherwise skipped), so lane 2 and "No paired player" show at once.
 	onScPairedOnChanged: {
@@ -1317,6 +1346,7 @@ SERVICES_MAIN = """
 	// Puts the other player's side on its active layer; Engine's 2-deck view follows.
 	function scPairedFollow(decks) {
 		const own = root.scTr(scLayerPath(scFourDeckRole))
+		if (scFourDeckRole.length === 1 && own && own.index !== 0) own.index = 0
 		const m = scPairedLanes(scFourDeckRole, own && own.index === 1 ? 1 : 0, decks)
 		if (!m) return
 		const side = root.scTr(m.side)
@@ -2256,7 +2286,7 @@ SERVICES_MAIN = """
 	}
 	property real scShadowBusyAt: 0
 	property bool scShadowRoleDirty: true
-	onScFourDeckRoleChanged: scShadowRoleDirty = true
+	onScFourDeckRoleChanged: { scShadowRoleDirty = true; if (!scFourDeckRole) scRoleConflict = 0 }
 	function scShadowWake() {
 		scShadowBusyAt = Date.now()
 		if (scShadowTickTimer.interval !== 40) scShadowTickTimer.interval = 40
@@ -2950,6 +2980,10 @@ SERVICES_MAIN = """
 							root.scShadowResponseVersion = version
 							root.scShadowDebug = !!r.debug
 							root.scShadowApplyAll(r.decks || root.scShadowEmptyArray, r.displayOnly !== false)
+							if (typeof root.scRoleConflictMask === "function") {
+								const cm = root.scRoleConflictMask(r.role || root.scFourDeckRole, r.conflict, r.decks)
+								if (cm !== root.scRoleConflict) root.scRoleConflict = cm
+							}
 							root.scShadowIdle = r.displayOnly === false && x.getResponseHeader("X-Shadow-Idle") === "1"
 							const updated = r.ver !== undefined && r.ver !== root.scShadowVer
 							const scratching = (r.decks || root.scShadowEmptyArray).some(d => !!d.scratch)
@@ -8465,16 +8499,29 @@ FOUR_DECK_ENTRIES = """
 			Layout.preferredHeight: implicitHeight
 			color: "#9a9a9a"
 			// translate() leaves lines with comparisons alone: pick by index.
-			text: ["4 waveforms: all four decks", "2 waveforms: your deck and the other player's deck", "2 waveforms: needs 4-Deck Role Auto, 1+3, 2+4, 1 or 2"][root.scLinkedViewNoteIndex]
+			text: ["4 waveforms: all four decks", "2 waveforms: your deck and the other player's deck", "2 waveforms: needs 4-Deck Role Auto, 1+3, 2+4, 1 or 2"][root.scLinkedViewNoteIndex] + (root.scOwnDeckLabel ? " · " + "This player: Deck %1".arg(root.scOwnDeckLabel) : "")
 		},
 		EntryBase.ListEntry {
+			id: scFourDeckRoleEntry
+			objectName: "EngineX_FourDeckRole"
 			text: "4-Deck Role"
 			entryWidth: 104
 			visible: root.scIsPlayerBoard && root.scFourDeckOn
-			readonly property var ids: ["auto", "13", "24", "12", "34", "1", "2"]
-			values: ["Auto", "1+3", "2+4", "1+2", "3+4", "1", "2"]
-			currentValue: values[Math.max(0, ids.indexOf(root.scFourDeckRoleSetting))]
+			readonly property var ids: root.scWaveformsTwo ? ["auto", "13", "24", "1", "2"] : ["auto", "13", "24", "12", "34", "1", "2"]
+			readonly property int roleIdx: ids.indexOf(root.scFourDeckRoleSetting)
+			values: root.scWaveformsTwo ? ["Auto", "1+3", "2+4", "1", "2"] : ["Auto", "1+3", "2+4", "1+2", "3+4", "1", "2"]
+			currentValue: roleIdx >= 0 ? values[roleIdx] : ""
 			onSelected: function(index) { if (ids[index] !== root.scFourDeckRoleSetting) root.scRestartCall("fourDeckRole=" + ids[index]) }
+		},
+		@HEADLINE@ { // #201: warn plainly on both units when two linked players control the same deck
+			id: scFourDeckRoleNote
+			objectName: "EngineX_FourDeckRoleConflictNote"
+			visible: root.scIsPlayerBoard && root.scFourDeckOn && root.scRoleConflict !== 0
+			leftPadding: 24; rightPadding: 24
+			wrapMode: Text.WordWrap
+			Layout.preferredHeight: implicitHeight
+			color: "#ffb74d"
+			text: "Both players are on Deck %1 — change 4-Deck Role on one player".arg(root.scRoleConflictLabel)
 		},
 		EntryBase.ListEntry {
 			id: scShadowModeEntry

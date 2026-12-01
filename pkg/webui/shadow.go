@@ -530,6 +530,26 @@ func (s *Server) activeRole(v uiSettings) string {
 	return ""
 }
 
+// peerConflict returns sorted deck numbers (1..4) that this standalone player's
+// active role shares with a live linked EngineX player (never a console).
+// Called with sh.mu held.
+func (sh *shadowState) peerConflict(role string, now time.Time) []int {
+	if role == "" || isConsoleModel(sh.model) {
+		return nil
+	}
+	var conflict []int
+	for _, p := range sh.peerDecks {
+		if p.Stale || now.Sub(p.at) >= shadowPeerDeckTimeout || isConsoleModel(p.Model) {
+			continue
+		}
+		if p.Deck >= 1 && p.Deck <= 4 && strings.Contains(role, strconv.Itoa(p.Deck)) && !slices.Contains(conflict, p.Deck) {
+			conflict = append(conflict, p.Deck)
+		}
+	}
+	slices.Sort(conflict)
+	return conflict
+}
+
 func (s *Server) role() string {
 	s.uiMu.Lock()
 	v := s.loadUI()
@@ -3304,6 +3324,7 @@ func (s *Server) shadowGet(w http.ResponseWriter, r *http.Request) {
 	seen, seenErr := strconv.ParseUint(query.Get("ver"), 10, 64)
 	out := []deckState{}
 	var ver uint64
+	var conflict []int
 	if role != "" {
 		s.shadow.mu.Lock()
 		s.shadow.lines = parseLineChannels(query.Get("line"))
@@ -3317,12 +3338,14 @@ func (s *Server) shadowGet(w http.ResponseWriter, r *http.Request) {
 			v = s.loadUI()
 			s.uiMu.Unlock()
 		}
+		now := time.Now()
 		s.shadow.mu.Lock()
-		s.shadow.prunePeers(time.Now())
+		s.shadow.prunePeers(now)
 		ver = s.shadow.ver
 		lines := slices.Clone(s.shadow.lines)
+		conflict = s.shadow.peerConflict(role, now)
 		s.shadow.mu.Unlock()
-		out = s.shadowComposeMode(v.ShadowMode, role, time.Now(), lines)
+		out = s.shadowComposeMode(v.ShadowMode, role, now, lines)
 	}
 	metaOnly := slices.ContainsFunc(out, func(d deckState) bool { return d.MetadataOnly || strings.HasPrefix(d.Key, "cdj:") })
 	s.shadow.mu.Lock()
@@ -3350,6 +3373,9 @@ func (s *Server) shadowGet(w http.ResponseWriter, r *http.Request) {
 	for _, d := range out {
 		fmt.Fprintf(h, "%d|%s|%t|%t|%t|%t|%.2f;", d.Deck, d.Key, d.Loading, d.Stale, d.MetadataOnly, d.DisplayDetail, d.Progress)
 	}
+	for _, c := range conflict {
+		fmt.Fprintf(h, "C%d;", c)
+	}
 	// CDJ continuous positions do not advance the EngineX peer version. Those
 	// responses, like responses with an Engine-loaded deck, must always reach QML.
 	if v.ShadowMode == "cdj" && !metaOnly {
@@ -3357,7 +3383,11 @@ func (s *Server) shadowGet(w http.ResponseWriter, r *http.Request) {
 
 	}
 	// displayOnly is what a deck without its own flag follows (an empty slot too).
-	respond(w, map[string]any{"role": role, "decks": out, "ver": ver, "debug": debug, "displayOnly": v.ShadowMode == "cdj"})
+	resp := map[string]any{"role": role, "decks": out, "ver": ver, "debug": debug, "displayOnly": v.ShadowMode == "cdj"}
+	if len(conflict) > 0 {
+		resp["conflict"] = conflict
+	}
+	respond(w, resp)
 }
 
 // shadowCompose picks the path per shadow slot. In auto mode every source goes

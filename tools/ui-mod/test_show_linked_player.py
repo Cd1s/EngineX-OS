@@ -87,11 +87,26 @@ class ShowLinkedPlayerTests(unittest.TestCase):
         self.assertIn('"2 waveforms: your deck and the other player\'s deck"', note)
         self.assertIn('"2 waveforms: needs 4-Deck Role Auto, 1+3, 2+4, 1 or 2"', note)
         self.assertIn("[root.scLinkedViewNoteIndex]", note)
+        self.assertIn('"This player: Deck %1".arg(root.scOwnDeckLabel)', note)
 
-        # 4-Deck Role and Shadow Deck Mode keep their gating.
+        # 4-Deck Role shows only 2-Waveforms-meaningful choices when Waveforms = 2,
+        # warns plainly on both units on conflict, and Shadow Deck Mode keeps its gating.
+        self.assertIn("id: scFourDeckRoleEntry", e)
+        self.assertIn('objectName: "EngineX_FourDeckRole"', e)
         self.assertIn('text: "4-Deck Role"', e)
+        self.assertIn('root.scWaveformsTwo ? ["auto", "13", "24", "1", "2"] : ["auto", "13", "24", "12", "34", "1", "2"]', e)
+        self.assertIn('root.scWaveformsTwo ? ["Auto", "1+3", "2+4", "1", "2"] : ["Auto", "1+3", "2+4", "1+2", "3+4", "1", "2"]', e)
+        self.assertIn("currentValue: roleIdx >= 0 ? values[roleIdx] : \"\"", e)
+
+        c_start = e.index("id: scFourDeckRoleNote")
+        c_note = e[c_start : e.index("\n\t\t},", c_start)]
+        self.assertIn('objectName: "EngineX_FourDeckRoleConflictNote"', c_note)
+        self.assertIn("visible: root.scIsPlayerBoard && root.scFourDeckOn && root.scRoleConflict !== 0", c_note)
+        self.assertIn('color: "#ffb74d"', c_note)
+        self.assertIn('"Both players are on Deck %1 — change 4-Deck Role on one player".arg(root.scRoleConflictLabel)', c_note)
+
         self.assertIn('text: "Shadow Deck Mode"', e)
-        self.assertEqual(e.count("visible: root.scIsPlayerBoard && root.scFourDeckOn"), 4)
+        self.assertEqual(e.count("visible: root.scIsPlayerBoard && root.scFourDeckOn"), 5)
 
         # Consoles keep their own Linked View (Stock / Line In) row untouched.
         self.assertIn('id: scConsoleLineEntry', bp.CONSOLE_LINE_ENTRIES)
@@ -311,22 +326,161 @@ console.log('JS_SHOW_LINKED_PLAYER_PASS');
 
     def test_i18n_and_translate_for_show_linked_player(self):
         rows = bp.load_dict()
+        dicts = {lang: bp.json.loads(payload) for lang, payload in bp.encoded_dicts(rows).items()}
         keys = (
             "Show Linked Player",
             "4 waveforms: all four decks",
             "2 waveforms: your deck and the other player's deck",
             "2 waveforms: needs 4-Deck Role Auto, 1+3, 2+4, 1 or 2",
+            "This player: Deck %1",
+            "Both players are on Deck %1 — change 4-Deck Role on one player",
         )
         for key in keys:
             self.assertIn(key, rows, key)
             for lang in ("zh-Hans", "zh-Hant", "es"):
                 self.assertTrue(rows[key][lang].strip(), (key, lang))
                 self.assertIn(f'"{rows[key][lang]}"', bp.translate(f'\t\t\ttext: "{key}"', {k: rows[k][lang] for k in rows}, set()))
+                self.assertEqual(dicts[lang][rows[key][lang]], rows[key][lang], (key, lang))
+                self.assertEqual(dicts[lang][key], rows[key][lang], (key, lang))
+                self.assertEqual(dicts["en"][rows[key][lang]], key, (key, lang))
         note_line = next(l for l in bp.FOUR_DECK_ENTRIES.splitlines() if "scLinkedViewNoteIndex" in l)
+        conflict_line = next(l for l in bp.FOUR_DECK_ENTRIES.splitlines() if "Both players are on Deck %1" in l)
         for lang in ("zh-Hans", "zh-Hant", "es"):
-            translated = bp.translate(note_line, {k: rows[k][lang] for k in rows}, set())
-            for key in keys[1:]:
+            table = {k: rows[k][lang] for k in rows}
+            translated = bp.translate(note_line, table, set())
+            for key in keys[1:5]:
                 self.assertIn(rows[key][lang], translated, (lang, key))
+            self.assertIn(rows[keys[5]][lang], bp.translate(conflict_line, table, set()), lang)
+
+    def test_paired_role_choice_and_conflict_foolproofing_js(self):
+        if not shutil.which("node"):
+            self.skipTest("node not installed")
+        src = bp.SERVICES_MAIN
+        e = bp.FOUR_DECK_ENTRIES
+        own_label_expr = _extract_prop(src, "scOwnDeckLabel")
+        conflict_label_expr = _extract_prop(src, "scRoleConflictLabel")
+        r_start = e.index("id: scFourDeckRoleEntry")
+        r_block = e[r_start : e.index("\n\t\t},", r_start)]
+        ids_expr = re.search(r"readonly property var ids:\s*([^\n]+)", r_block).group(1).strip()
+        vals_expr = re.search(r"values:\s*([^\n]+)", r_block).group(1).strip()
+        idx_expr = re.search(r"readonly property int roleIdx:\s*([^\n]+)", r_block).group(1).strip()
+        cur_expr = re.search(r"currentValue:\s*([^\n]+)", r_block).group(1).strip()
+        fns = "\n".join(
+            _extract_fn(src, name)
+            for name in ("scLayerPath", "scPairedLanes", "scPairedFollow", "scRoleConflictMask", "scRoleConflictText")
+        )
+        js = f"""
+const assert = require('node:assert/strict');
+function makeUnit(isPlayer, roleSetting, activeRole, twoWf) {{
+  let layers = {{ '/GUI/Decks/DeckLeft/Layer': {{ index: 0 }}, '/GUI/Decks/DeckRight/Layer': {{ index: 0 }} }};
+  let pairedEmpty = 0, roleConflict = 0;
+  const root = {{
+    scIsPlayerBoard: isPlayer,
+    scFourDeckOn: true,
+    scFourDeckRoleSetting: roleSetting,
+    scFourDeckRole: activeRole,
+    scWaveformsTwo: twoWf,
+    get scPairedEmpty() {{ return pairedEmpty; }},
+    set scPairedEmpty(v) {{ pairedEmpty = v; }},
+    get scRoleConflict() {{ return roleConflict; }},
+    set scRoleConflict(v) {{ roleConflict = v; }},
+    scTr(p) {{ return layers[p] || null; }},
+    get scOwnDeckLabel() {{ with (this) {{ return ({own_label_expr}); }} }},
+    get scRoleConflictLabel() {{ with (this) {{ return ({conflict_label_expr}); }} }},
+  }};
+  root.scLayerPath = function(r) {{ with (root) {{ return ({_extract_fn(src, "scLayerPath").replace("function scLayerPath", "function")})(r); }} }};
+  root.scPairedLanes = function(r, l, d) {{ with (root) {{ return ({_extract_fn(src, "scPairedLanes").replace("function scPairedLanes", "function")})(r, l, d); }} }};
+  root.scPairedFollow = function(d) {{ with (root) {{ return ({_extract_fn(src, "scPairedFollow").replace("function scPairedFollow", "function")})(d); }} }};
+  root.scRoleConflictMask = function(r, c, d) {{ with (root) {{ return ({_extract_fn(src, "scRoleConflictMask").replace("function scRoleConflictMask", "function")})(r, c, d); }} }};
+  root.scRoleConflictText = function(m) {{ with (root) {{ return ({_extract_fn(src, "scRoleConflictText").replace("function scRoleConflictText", "function")})(m); }} }};
+  function roleRow() {{
+    const ids = (function() {{ with (root) {{ return ({ids_expr}); }} }})();
+    const values = (function() {{ with (root) {{ return ({vals_expr}); }} }})();
+    const roleIdx = (function() {{ const _ids = ids; with (root) {{ return ({idx_expr.replace('ids.', '_ids.')}); }} }})();
+    const currentValue = (function() {{ const _vals = values, _ri = roleIdx; with (root) {{ return ({cur_expr.replace('values[', '_vals[').replace('roleIdx', '_ri')}); }} }})();
+    return {{ ids, values, currentValue }};
+  }}
+  return {{ root, layers, roleRow }};
+}}
+
+// 1. Auto on both units in 2 Waveforms: 13 (1+3) vs 24 (2+4), role choices match 2 Waveforms, no conflict.
+const autoL = makeUnit(true, 'auto', '13', true);
+const autoR = makeUnit(true, 'auto', '24', true);
+assert.deepEqual(autoL.roleRow().ids, ['auto', '13', '24', '1', '2']);
+assert.deepEqual(autoL.roleRow().values, ['Auto', '1+3', '2+4', '1', '2']);
+assert.equal(autoL.roleRow().currentValue, 'Auto');
+assert.equal(autoL.root.scOwnDeckLabel, '1+3');
+assert.equal(autoR.root.scOwnDeckLabel, '2+4');
+assert.equal(autoL.root.scRoleConflictMask('13', undefined, [{{ deck: 2, active: true }}, {{ deck: 4 }}]), 0);
+assert.equal(autoR.root.scRoleConflictMask('24', undefined, [{{ deck: 1, active: true }}, {{ deck: 3 }}]), 0);
+
+// 2. Left = 2, Right = 1 in 2 Waveforms (and mixed 2/13 or 24/1): zero conflict, clear active-deck labels, single-role forces Layer A.
+for (const [ls, la, rs, ra, wl, wr] of [
+  ['2', '2', '1', '1', '2', '1'],
+  ['24', '24', '13', '13', '2+4', '1+3'],
+  ['2', '2', 'auto', '13', '2', '1+3'],
+  ['24', '24', '1', '1', '2+4', '1'],
+]) {{
+  const l = makeUnit(true, ls, la, true);
+  const r = makeUnit(true, rs, ra, true);
+  assert.equal(l.root.scOwnDeckLabel, wl);
+  assert.equal(r.root.scOwnDeckLabel, wr);
+  assert.equal(l.root.scRoleConflictMask(la, undefined, [{{ deck: parseInt(ra[0]), active: true }}]), 0);
+  assert.equal(r.root.scRoleConflictMask(ra, undefined, [{{ deck: parseInt(la[0]), active: true }}]), 0);
+}}
+
+// Single role resets previous Layer B index on its own side so it stays on Deck 1 or Deck 2.
+for (const [role, path, expSide, expDeck] of [
+  ['1', '/GUI/Decks/DeckLeft/Layer', '/GUI/Decks/DeckRight/Layer', 2],
+  ['2', '/GUI/Decks/DeckRight/Layer', '/GUI/Decks/DeckLeft/Layer', 1],
+]) {{
+  const u = makeUnit(true, role, role, true);
+  u.layers[path].index = 1;
+  u.root.scPairedFollow([{{ deck: expDeck, key: 'k', active: true }}]);
+  assert.equal(u.layers[path].index, 0, role);
+  assert.equal(u.root.scOwnDeckLabel, role);
+  assert.equal(u.roleRow().currentValue, role);
+}}
+
+// 3. Both on 1 (explicit or Auto vs 1): BOTH units detect conflict = [1], Auto stays 'auto' and keeps pairing.
+for (const [sA, aA, cA, dA, sB, aB, cB, dB, lblA, lblB] of [
+  ['1', '1', [1], [{{ deck: 2, src: 1 }}], '1', '1', [1], [{{ deck: 2, src: 1 }}], '1', '1'],
+  ['auto', '13', [1], [{{ deck: 2, src: 1 }}], '1', '1', [1], [{{ deck: 2, src: 1 }}], '1', '1'],
+  ['2', '2', [2], [{{ deck: 1, src: 2 }}], '2', '2', [2], [{{ deck: 1, src: 2 }}], '2', '2'],
+  ['auto', '24', [2], [{{ deck: 1, src: 2 }}], '2', '2', [2], [{{ deck: 1, src: 2 }}], '2', '2'],
+  ['13', '13', [1, 3], [{{ deck: 2, src: 1 }}, {{ deck: 4, src: 3 }}], '13', '13', [1, 3], [{{ deck: 2, src: 1 }}, {{ deck: 4, src: 3 }}], '1+3', '1+3'],
+]) {{
+  const uA = makeUnit(true, sA, aA, true);
+  const uB = makeUnit(true, sB, aB, true);
+  const mA = uA.root.scRoleConflictMask(aA, cA, dA);
+  const mB = uB.root.scRoleConflictMask(aB, cB, dB);
+  const mA_fb = uA.root.scRoleConflictMask(aA, undefined, dA);
+  const mB_fb = uB.root.scRoleConflictMask(aB, undefined, dB);
+  assert.notEqual(mA, 0, aA); assert.notEqual(mB, 0, aB);
+  assert.equal(mA, mA_fb); assert.equal(mB, mB_fb);
+  uA.root.scRoleConflict = mA; uB.root.scRoleConflict = mB;
+  assert.equal(uA.root.scRoleConflictLabel, lblA);
+  assert.equal(uB.root.scRoleConflictLabel, lblB);
+  assert.equal(uA.root.scFourDeckRoleSetting, sA);
+  assert.equal(uB.root.scFourDeckRoleSetting, sB);
+  assert.notEqual(uA.root.scPairedLanes(aA, 0, dA), null);
+}}
+
+// 4. 4 Waveforms keeps all 7 role choices; switching saved 12/34 into 2 Waveforms leaves currentValue empty (never highlights Auto).
+const wf4 = makeUnit(true, '12', '12', false);
+assert.deepEqual(wf4.roleRow().ids, ['auto', '13', '24', '12', '34', '1', '2']);
+assert.equal(wf4.roleRow().currentValue, '1+2');
+assert.equal(wf4.root.scOwnDeckLabel, '1+2');
+const wf2 = makeUnit(true, '12', '12', true);
+assert.equal(wf2.roleRow().currentValue, '');
+
+// 5. Console (non-player) and Line-In entries never trigger conflict.
+const con = makeUnit(false, '12', '12', true);
+assert.equal(con.root.scRoleConflictMask('12', [1], [{{ deck: 1, lineIn: true, src: 1 }}]), 0);
+assert.equal(autoL.root.scRoleConflictMask('13', undefined, [{{ deck: 2, lineIn: true, src: 1 }}]), 0);
+"""
+        res = subprocess.run(["node", "-e", js], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
 
     def test_paired_2_waveforms_keeps_deck1_top_left_for_all_roles(self):
         if not shutil.which("node"):
@@ -455,8 +609,16 @@ for (const role of ['13', '24', '1', '2']) {{
                 mw = (out / lang / "Skins/EngineOS/UI/CompositeControls/PerformanceView/MainViewResponsiveWaveforms.qml").read_text(encoding="utf-8")
                 expected_label = "Show Linked Player" if lang == "en" else rows["Show Linked Player"][lang]
                 expected_note = "4 waveforms: all four decks" if lang == "en" else rows["4 waveforms: all four decks"][lang]
+                expected_own = "This player: Deck %1" if lang == "en" else rows["This player: Deck %1"][lang]
+                expected_conflict = (
+                    "Both players are on Deck %1 — change 4-Deck Role on one player"
+                    if lang == "en"
+                    else rows["Both players are on Deck %1 — change 4-Deck Role on one player"][lang]
+                )
                 self.assertIn(expected_label, tab, lang)
                 self.assertIn(expected_note, tab, lang)
+                self.assertIn(expected_own, tab, lang)
+                self.assertIn(expected_conflict, tab, lang)
                 self.assertNotIn("Paired Player", tab, lang)
                 self.assertIn("scSyncLinkedWaveforms", main, lang)
                 self.assertIn("scPersistentDecks", dp, lang)
