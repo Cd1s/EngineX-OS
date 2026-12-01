@@ -107,6 +107,7 @@ exit 0
 STUB
 cat > /data/bin/go <<'STUB'
 #!/bin/sh
+printf '%s\n' "$*" >> /data/go-calls
 if [ "$1" = version ]; then echo 'go version go1.27.1 linux/amd64'; exit; fi
 while [ "$#" -gt 0 ]; do
   if [ "$1" = -o ]; then cp /data/relay "$2"; chmod +x "$2"; exit; fi
@@ -129,6 +130,30 @@ reject_stems
 reject_stems --public
 bash "$repo/deploy/one-click-backend.sh" --help > /data/help
 grep -Fq -- '--stems hpss|demucs|auto' /data/help
+grep -Fq -- '--stems hpss|demucs|auto|none' /data/help
+
+# Split mode (--stems none): the relay alone. A home computer's worker on the decks' network, or the deck
+# itself, renders Stems; this server builds, installs and starts no renderer and gives the relay no token.
+none_has_no_stems() {
+  test ! -e /etc/systemd/system/enginex-relay.service.d/50-stems.conf
+  grep -qx 'restart enginex-relay.service' /data/service-calls
+  grep -qx 'is-active --quiet enginex-relay.service' /data/service-calls
+  if awk '/stemsd/ && $0 != "disable --now enginex-stemsd.service" {bad = 1} END {exit !bad}' /data/service-calls ||
+    grep -qs 'cmd/enginex-stemsd' /data/go-calls; then
+    echo '--stems none built, installed or started enginex-stemsd' >&2; exit 1
+  fi
+  grep -qx 'Stems: none on this server (--stems none); decks use a Stems worker on their own network, else their own separator.' /data/summary
+  if grep -Eq '^Stems (backend|CUDA):|loopback port 6596' /data/summary; then
+    echo '--stems none reported a renderer' >&2; exit 1
+  fi
+}
+: > /data/service-calls
+bash "$repo/deploy/one-click-backend.sh" --relay-bin /data/relay --stems none > /data/summary
+none_has_no_stems
+if grep -q stemsd /data/service-calls || [ -e /etc/systemd/system/enginex-stemsd.service ] ||
+  [ -e /etc/enginex-stems ] || [ -e /opt/enginex-stems ]; then
+  echo 'a fresh --stems none server got renderer files or service calls' >&2; exit 1
+fi
 mkdir -p /etc/"$legacy_unit-stems" /opt/"$legacy_unit-stems"
 printf 'existing-renderer-token\n' > /etc/"$legacy_unit-stems/token"
 printf '[Service]\n' > "/etc/systemd/system/$legacy_stemsd.service"
@@ -286,6 +311,24 @@ test -f "${dropin%/*}/90-local.conf"
 test -x /opt/enginex-stems/venv/bin/python3
 sha256sum -c /data/token-before
 grep -qx 'Stems backend: hpss' /data/summary
+
+# --stems none on a server that had Stems: the renderer stops and the relay loses its token drop-in; the
+# renderer's files, token and operator drop-ins stay, and any other mode brings Stems back.
+: > /data/service-calls
+: > /data/go-calls
+bash "$repo/deploy/one-click-backend.sh" --relay-bin /data/relay --stems none > /data/summary
+grep -qx 'disable --now enginex-stemsd.service' /data/service-calls
+none_has_no_stems
+sha256sum -c /data/token-before
+test -x /opt/enginex-stems/enginex-stemsd
+test -f "${dropin%/*}/90-local.conf"
+grep -q -- '-public https://keep.example' /etc/systemd/system/enginex-relay.service
+one_click_stems hpss
+grep -q 'enable --now enginex-stemsd.service' /data/service-calls
+grep -q 'cmd/enginex-stemsd' /data/go-calls
+test -f /etc/systemd/system/enginex-relay.service.d/50-stems.conf
+grep -qx 'Stems backend: hpss' /data/summary
+sha256sum -c /data/token-before
 
 mkdir -p /opt/enginex-amd /opt/wrapper-lite
 touch /opt/enginex-amd/enginex-amd.py /opt/enginex-amd/enginex-am-login.py
