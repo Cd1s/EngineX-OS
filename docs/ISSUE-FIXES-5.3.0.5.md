@@ -656,8 +656,8 @@ The maintainer confirmed both fixes on two SC5000 decks using deck-push builds. 
 This section is the release record of `v5.3.0.5-r2`, an `-rN` re-release (release workflow §0). The version stays `5.3.0.5` in `version.txt`, in every file name and in `Settings → About / Update`. Decks compare the release tag, so units on `v5.3.0.5-r1`, `v5.3.0.5-beta1`, `5.3.0.4` and earlier are offered r2.
 
 - **Date**: 2026-12-01. Build, signing and the three gates ran on the ARM build host. The maintainer's real-deck test ran from 2026-11-30 to 2026-12-01 (below).
-- **Build commit**: `da56160748f333f72835cd44e8c45f5afcf645a8` (`agent/5306-r2-int`).
-- **Record commit**: `a206c5f4` (on `f088e452`, build plus the docs-only "Deck Role" rename), updated by `913c3daf` (after merging `665c5108` and `0a46c9f7`), by `8d784aae` (after merging `a6bfae22` and `af1abe57`), and by this commit on `7be7a3bb` after merging `dda438bf` (`r2-backend-modes`, Go 1.20 bootstrap regex fix). Zero shipped firmware or installer files changed after build commit `da561607`.
+- **Build commit**: `da56160748f333f72835cd44e8c45f5afcf645a8` (`agent/5306-r2-int`; current staged 28-artifact build — a fresh 28-artifact `v5.3.0.5-r2` rebuild, `RELEASE-TAG.txt` / `SHA256SUMS.txt` / `build commit` refresh, and 3 release gates follow SC5000 hardware sign-off for the pre-hwtest wave-2 code/QML/docs merges below).
+- **Record commit**: `a206c5f4` (on `f088e452`, build plus the docs-only "Deck Role" rename), updated by `913c3daf` (after merging `665c5108` and `0a46c9f7`), by `8d784aae` (after merging `a6bfae22` and `af1abe57`), by `7c1e46a4` (after merging `dda438bf`, `r2-backend-modes`, Go 1.20 bootstrap regex fix — zero shipped firmware or installer files changed through `7c1e46a4`), and by this commit on `0da37a6a` after merging pre-hwtest wave-2 branches `r2-shadow-am-perf` (`b32e559d` -> `4bad0f91`) and `r2-stems-target` (`77d6ec6f`, layering `r2-spotify-source-qml` `4c2b4906` -> `0da37a6a`). The existing 28 SHA-256 rows below and in `notes-v5.3.0.5-r2.md` stay from `da561607` until the post-hwtest rebuild.
 - **Rollback point**: tag `v5.3.0.5-r1` (`147e37fb30c76e02390a86d6324e762e56b8a87a`).
 - **Artifacts**: 31 files in total:
   - 28 release artifacts: 16 `*-Update.img`, 8 `*-Data-Bundle.tar.gz` and 4 `EngineX-Installer` archives;
@@ -715,13 +715,16 @@ From `v5.3.0.5-r1` to the build there are 1,088 commits:
       - stock `Decks` and `Waveforms` are independent again, so `4 Decks` with `2 Waveforms` works;
       - the row is renamed `Deck Role` and its choices follow the deck count;
       - both units warn when they claim the same deck.
-- After the build (zero shipped firmware or installer files changed after `da561607`):
+- After the `da561607` build (docs/deploy/test-only merges through `7c1e46a4`, zero shipped firmware or installer files changed):
   - `f088e452` merges the docs-only "Deck Role" rename (the READMEs, notes, website, manual and screenshot 23); `a206c5f4` recorded the build and bumped `mods.js?v=38`.
   - `129c0ce2` merges `665c5108` (`deploy/one-click-backend.sh --stems none`, `deploy/relay-host/README.md`, `deploy/stems/README.md`, `tests/test_backend.sh`, and `internal/stemsproc/stemsproc_test.go`).
   - `3429ffe3` merges `0a46c9f7` (`macOS Apple Silicon` label and Mode A / Mode B backend docs across the three READMEs, website with `content.js?v=78`, `docs/manual/02-installation-and-ota.md`, and `notes-v5.3.0.5-r2.md`).
   - `053e31f7` merges `a6bfae22` (`deploy/one-click-backend.sh` `--stems auto` default, Debian 12 Go tarfile/pip/venv fixes, `PIP_ONLY_BINARY=sphn` on `arm64`, `HF_HOME` cache env, deploy READMEs, and `tests/test_backend.sh`).
   - `21784770` merges `af1abe57` (`--stems auto` default and Debian 12 support across the three READMEs, website with `content.js?v=79` and `macOS Apple Silicon` label, and `notes-v5.3.0.5-r2.md`).
   - `7be7a3bb` merges `dda438bf` (`Go 1.20` and dotless minor version bootstrap regex fix in `deploy/one-click-backend.sh` and regression checks in `tests/test_backend.sh`).
+- Pre-hwtest wave-2 code/QML/docs merges on `agent/5306-r2-int` (a fresh 28-artifact `v5.3.0.5-r2` rebuild, `RELEASE-TAG.txt` / `SHA256SUMS.txt` / `build commit` refresh, and 3 release gates follow SC5000 hardware sign-off):
+  - `4bad0f91` merges `b32e559d` (`r2-shadow-am-perf`: streaming shadow scrolling-waveform fix — `streamedRowLibraries` up to 16 active `m.db` libraries, case-insensitive TIDAL-only `gatewayTrackID`, symlink-safe `resolveStreamingAudioPath` & `streamingDownload` cache re-validation via `regularAudioFileWithinRoot`, untitled `streamDisplay` fallback preserving shared-USB gateway-ID safety, `shadowFetchForStreamed` honoring `Service != ""`, and 7 regression tests in `pkg/webui/shadow_stream_perf_test.go`; checklist row 498).
+  - `0da37a6a` merges `77d6ec6f` (`r2-stems-target`, layering `4c2b4906` from `r2-spotify-source-qml`: touchscreen `Settings → Services → Spotify Audio Source` and `Stems Processing` selectors, Web Console `Stems processing` selector, macOS `MinFree=0` default in `enginex-stemsd`, and refreshed trilingual docs/screenshots with `content.js?v=81`).
 - The user-visible changes and their issues are listed in the release notes, `notes-v5.3.0.5-r2.md`, sections 1–4:
   - official Engine 5.3.0 bugs fixed;
   - EngineX fixes;
@@ -809,6 +812,7 @@ Four independent reviews read the merged tree at `64925717`: A the UI pack, B th
 - **Post-build cross-family review**:
   - `665c5108` (`r2-backend-modes`) and `0a46c9f7` (`r2-docs-modes`) passed cross-family review before merge (0 BLOCK; checked shell safety and systemd drop-in handling, test correctness, docs/website links and Stage-3 SHA-256 table integrity, zero private names or secrets, and zero shipped firmware or installer changes since `da561607`).
   - `a6bfae22` (`r2-backend-modes`) and `af1abe57` (`r2-docs-modes`) passed cross-family GPT-6.2 Astra review before merge (0 BLOCK; zero shipped firmware or installer changes since `da561607`).
+  - Pre-hwtest wave-2 merges: `b32e559d` (`r2-shadow-am-perf`) passed Round 2 cross-family review (`MERGE`, 0 BLOCK); `77d6ec6f` (`r2-stems-target`, layering `4c2b4906` from `r2-spotify-source-qml`) passed cross-family code/QML/API/docs review plus visual verification of the refreshed trilingual screenshots.
 
 #### Build, signing and image checks
 
@@ -849,7 +853,10 @@ The sandbox's `unsupported operation` line (it has no eMMC) is expected and is n
 - **New row 497**: the real-deck bug found on 2026-12-01 (#201).
   - The bug: in `2 Waveforms` one unit showed deck 2 on top, and `4 Decks` with `2 Waveforms` was unavailable.
   - Fixed by `8873b8e1`, `d2f8b1be` and `baf619c4` (`agent/5306-paired-order`). Its tests are named in the row.
-  - The table now has 489 rows.
+  - The table had 489 rows after row 497.
+- **New row 498**: the real-deck streaming shadow scrolling-waveform fix (pre-hwtest wave-2).
+  - Fixed by `59f0c79d` and `b32e559d` (`agent/5306-r2-shadow-am-perf`, merged as `4bad0f91`). Its 7 regression tests in `pkg/webui/shadow_stream_perf_test.go` are named in the row, along with real-deck Apple Music `L <-> R` shadow scrolling waveform acceptance.
+  - The table now has 490 rows (numbered 1–498, with 440–447 unused).
 - **Left for 5.3.0.6**:
   - Union-merge copies: rows 380, 392 and 404 repeat row 374 word for word, rows 381, 393 and 405 repeat row 375, and row 371 repeats row 376.
   - The three gap entries numbered 20 point at rows 371, 317 and 372, whose numbers now hold other rows. The service marks are row 401 and the large-stick timing is row 383, and no row names the Frequency double-tap test.
