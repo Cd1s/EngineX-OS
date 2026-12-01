@@ -781,15 +781,15 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 			if netPathFile(np, s.shadow.dataRoot, s.shadow.mediaRoot) == "" {
 				d.Net = ""
 			}
+			if f == "" && s.tidal != nil {
+				f = s.tidal.streamedFile(np) // loaded from the streaming browser (OmniSource too)
+			}
 			if f == "" && strings.HasPrefix(np, "streaming://") {
-				st := s.shadow.streamingDownload(r.Context(), np) // Engine's own download, analysed in stm.db
+				st := s.shadow.streamingDownload(r.Context(), np) // Engine's own download, analysed in stm.db or selected library m.db
 				f = st.path
 				if d.Title == "" {
 					d.Title, d.Artist = st.title, st.artist
 				}
-			}
-			if f == "" && s.tidal != nil {
-				f = s.tidal.streamedFile(np) // loaded from the streaming browser (OmniSource too)
 			}
 			if s.tidal != nil {
 				if ip, id, ok := s.tidal.rekordboxLoaded(np); ok {
@@ -2824,46 +2824,113 @@ func (s *Server) refreshOwnGridGens(ctx context.Context, own []deckState) {
 	}
 }
 
+// resolveStreamingAudioPath resolves a Track.path recorded for a streaming://
+// track in mdb (stm.db or a drive/internal/stream-save m.db) to an existing
+// regular audio file inside dataRoot. Drive m.db rows can spell Engine's
+// download as "../../../data/downloads/<service>/<sha1>[.<ext>]".
+func resolveStreamingAudioPath(mdb, rel, dataRoot string) string {
+	if rel == "" || dataRoot == "" {
+		return ""
+	}
+	rootPrefix := filepath.Clean(dataRoot) + string(filepath.Separator)
+	lib := filepath.Dir(filepath.Dir(mdb))
+	cand := filepath.Clean(filepath.Join(lib, filepath.FromSlash(rel)))
+	if !strings.HasPrefix(cand, rootPrefix) {
+		if _, rest, ok := strings.Cut(filepath.ToSlash(rel), "/data/downloads/"); ok {
+			if safe, ok := prolink.SafeRel(rest); ok {
+				cand = filepath.Clean(filepath.Join(dataRoot, "downloads", safe))
+			}
+		}
+	}
+	if !strings.HasPrefix(cand, rootPrefix) {
+		return ""
+	}
+	if regularAudioFile(cand) {
+		return cand
+	}
+	dlPrefix := filepath.Clean(filepath.Join(dataRoot, "downloads")) + string(filepath.Separator)
+	if filepath.Ext(cand) == "" && strings.HasPrefix(cand, dlPrefix) {
+		for _, ext := range shadowAudioExt {
+			if try := cand + ext; regularAudioFile(try) {
+				return try
+			}
+		}
+	}
+	return ""
+}
+
 // streamingDownload is Engine's own download of a streaming track (Engine
 // 5.3.0's TrackNetworkPath for one is just "net://<uuid>/(Unknown)", its
-// TrackUri "streaming://TIDAL/Track/<id>"): stm.db's row for the uri, read-only
-// (#49). Hits are cached per uri (the QML posts every 120 ms); misses are not,
-// since Engine may post before its stm.db row exists.
+// TrackUri "streaming://<provider>/..."): stm.db or the selected library's
+// m.db row for the uri, read-only (#49). Hits are cached per uri and re-verified
+// on disk; misses are not cached, since Engine may post before the download or
+// row exists.
 func (sh *shadowState) streamingDownload(ctx context.Context, uri string) streamTrack {
 	sh.mu.Lock()
 	t, ok := sh.streamFiles[uri]
 	sh.mu.Unlock()
-	if ok {
+	if ok && regularAudioFile(t.path) {
 		return t
 	}
-	lib := filepath.Join(sh.dataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library")
-	if db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: filepath.Join(lib, "Database2", "stm.db")}).String()+"?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(500)"); err == nil {
-		var rel string
-		if db.QueryRowContext(ctx, `SELECT path, COALESCE(title,''), COALESCE(artist,'') FROM Track WHERE uri = ? ORDER BY id DESC LIMIT 1`, uri).Scan(&rel, &t.title, &t.artist) == nil {
-			t.path = filepath.Join(lib, filepath.FromSlash(rel))
-			if !strings.HasPrefix(t.path, filepath.Clean(sh.dataRoot)+string(filepath.Separator)) || !regularAudioFile(t.path) {
-				t = streamTrack{}
+	stm := filepath.Join(sh.dataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library/Database2/stm.db")
+	libs := append([]string{stm}, streamedRowLibraries(sh.dataRoot, sh.mediaRoot)...)
+	var best streamTrack
+	var bestEdit, bestID int64
+	found := false
+	for _, mdb := range libs {
+		if st, err := os.Stat(mdb); err != nil || !st.Mode().IsRegular() {
+			continue
+		}
+		db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: mdb}).String()+"?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(500)")
+		if err != nil {
+			continue
+		}
+		rows, qerr := db.QueryContext(ctx, `SELECT path, COALESCE(title,''), COALESCE(artist,''), COALESCE(lastEditTime, 0), id
+			FROM Track WHERE uri = ? AND path IS NOT NULL AND path <> '' ORDER BY COALESCE(lastEditTime, 0) DESC, id DESC LIMIT 4`, uri)
+		for qerr == nil && rows.Next() {
+			var rel, title, artist string
+			var edit, id int64
+			if rows.Scan(&rel, &title, &artist, &edit, &id) != nil {
+				continue
 			}
+			p := resolveStreamingAudioPath(mdb, rel, sh.dataRoot)
+			if p == "" {
+				continue
+			}
+			if !found || edit > bestEdit || (edit == bestEdit && id > bestID) {
+				best = streamTrack{path: p, title: title, artist: artist}
+				bestEdit, bestID = edit, id
+				found = true
+			}
+			break
+		}
+		if rows != nil {
+			rows.Close()
 		}
 		db.Close()
 	}
-	if t.path != "" {
-		sh.mu.Lock()
-		sh.streamFiles[uri] = t
-		sh.mu.Unlock()
+	sh.mu.Lock()
+	if found {
+		if len(sh.streamFiles) >= 64 {
+			clear(sh.streamFiles)
+		}
+		sh.streamFiles[uri] = best
+	} else if ok {
+		delete(sh.streamFiles, uri)
 	}
-	return t
+	sh.mu.Unlock()
+	return best
 }
 
-// streamTrack is a streaming track's Engine download and its tags in stm.db.
+// streamTrack is a streaming track's Engine download and its tags in stm.db or a library m.db.
 type streamTrack struct{ path, title, artist string }
 
-const streamLibMax = 6
+const streamLibMax = 16
 
 // streamedRowLibraries are the m.db files that may hold Engine's row for a streamed track (TrackUri streaming://...)
 // besides stm.db. With a USB/SD drive, the internal library or the EngineX save library selected, Engine 5.3.0 writes a
-// streamed track's row into that library's m.db (path ../../../data/downloads/TIDAL/<sha1>, no extension). Paths only:
-// deckPerfSig runs on every deck post, so nothing here opens SQLite.
+// streamed track's row into that library's m.db (path ../../../data/downloads/TIDAL/<sha1>[.<ext>]). Stale or non-library
+// directories under mediaRoot are skipped so they never crowd out mounted drives. Stat-only: never opens SQLite.
 func streamedRowLibraries(dataRoot, mediaRoot string) []string {
 	libs := []string{
 		filepath.Join(dataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library/Database2/m.db"),
@@ -2874,8 +2941,12 @@ func streamedRowLibraries(dataRoot, mediaRoot string) []string {
 		if len(libs) == streamLibMax {
 			break
 		}
-		if v.IsDir() {
-			libs = append(libs, filepath.Join(mediaRoot, v.Name(), "Engine Library", "Database2", "m.db"))
+		if !v.IsDir() {
+			continue
+		}
+		mdb := filepath.Join(mediaRoot, v.Name(), "Engine Library", "Database2", "m.db")
+		if st, err := os.Stat(mdb); err == nil && st.Mode().IsRegular() {
+			libs = append(libs, mdb)
 		}
 	}
 	return libs
@@ -2936,7 +3007,9 @@ func (s *Server) streamRows(ctx context.Context, sig shadowDeckPerfSig, title st
 		}
 		db.Close()
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].edit > out[j].edit })
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].edit > out[j].edit || (out[i].edit == out[j].edit && out[i].id > out[j].id)
+	})
 	return out
 }
 
@@ -3827,7 +3900,7 @@ func (s *Server) shadowFetchPeer(key string, p peerDeck) {
 		dir = filepath.Join(dir, "Contents")
 	}
 	local := filepath.Join(dir, name)
-	s.shadowFetchFor(key, p.Key, p.PerfGen, p.StreamURI, func(ctx context.Context, cp *shadowCopy) (string, error) {
+	s.shadowFetchForStreamed(key, p.Key, p.PerfGen, p.StreamURI, p.StreamURI != "" || p.Service != "", func(ctx context.Context, cp *shadowCopy) (string, error) {
 		// Fail-closed: fetch and validate generation-matched analysis BEFORE
 		// downloading or publishing audio, sharing one bounded deadline across
 		// both EXPF and native format fetches.
@@ -4374,6 +4447,10 @@ func (s *Server) streamLibsID(streamURI string) string {
 // source counts the track as analysing, and a copy that stopped waiting tries again once one of its own libraries
 // changes (the source's Engine stores the row on this deck's stick when that stick is its library over Link).
 func (s *Server) shadowFetchFor(key, sourceKey, sourceGen, streamURI string, fetch func(context.Context, *shadowCopy) (string, error)) {
+	s.shadowFetchForStreamed(key, sourceKey, sourceGen, streamURI, streamURI != "", fetch)
+}
+
+func (s *Server) shadowFetchForStreamed(key, sourceKey, sourceGen, streamURI string, streamed bool, fetch func(context.Context, *shadowCopy) (string, error)) {
 	s.shadow.fetchCalls.Add(1)
 	sh := s.shadow
 	c := sh.copies[key]
@@ -4409,7 +4486,7 @@ func (s *Server) shadowFetchFor(key, sourceKey, sourceGen, streamURI string, fet
 		c.pendingSince = time.Now()
 	}
 	waitFor, maxFails := shadowPendingTimeout, shadowPendingMaxFails
-	if streamURI != "" {
+	if streamed {
 		waitFor, maxFails = shadowStreamPendingTimeout, shadowStreamPendingMaxFails
 	}
 	deadline := c.pendingSince.Add(waitFor)

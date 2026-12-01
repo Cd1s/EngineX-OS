@@ -2514,16 +2514,28 @@ func (g *tidalGateway) lookup(w http.ResponseWriter, raw string) (int64, trackRe
 	return id, ref, true
 }
 
+// gatewayTrackID returns the numeric track ID when net is a TIDAL gateway URI
+// (streaming://TIDAL/Track/<id>), rejecting other built-in streaming providers
+// (Beatport, SoundCloud, Dropbox, Apple Music, etc.) so their IDs never collide
+// with gateway track IDs.
+func gatewayTrackID(net string) (int64, bool) {
+	rest, ok := strings.CutPrefix(net, streamingTrackURI)
+	if !ok || rest == "" || strings.Contains(rest, "/") {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(rest, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, false
+	}
+	return id, true
+}
+
 // streamedFile is the local file of a row Engine loaded from the gateway
 // (streaming://TIDAL/Track/<id>): the drive file of an OmniSource row, or the
 // finished download. "" when there is none yet.
 func (g *tidalGateway) streamedFile(net string) string {
-	rest, ok := strings.CutPrefix(net, "streaming://")
+	id, ok := gatewayTrackID(net)
 	if !ok {
-		return ""
-	}
-	id, err := strconv.ParseInt(path.Base(rest), 10, 64)
-	if err != nil {
 		return ""
 	}
 	g.mu.Lock()
@@ -2545,12 +2557,8 @@ func (g *tidalGateway) streamedFile(net string) string {
 // Engine stores it in the track's row, and IDs are per player, so it tells this player's row from another player's
 // under the same ID.
 func (g *tidalGateway) streamedTitle(net string) string {
-	rest, ok := strings.CutPrefix(net, "streaming://")
+	id, ok := gatewayTrackID(net)
 	if !ok {
-		return ""
-	}
-	id, err := strconv.ParseInt(path.Base(rest), 10, 64)
-	if err != nil {
 		return ""
 	}
 	g.mu.Lock()
@@ -2561,12 +2569,8 @@ func (g *tidalGateway) streamedTitle(net string) string {
 // streamedMeta returns the gateway ID, provider, and whether the track is a local drive file
 // for a streaming:// URI registered on this gateway.
 func (g *tidalGateway) streamedMeta(net string) (id int64, provider string, isLocal bool, ok bool) {
-	rest, found := strings.CutPrefix(net, "streaming://")
+	tid, found := gatewayTrackID(net)
 	if !found {
-		return 0, "", false, false
-	}
-	tid, err := strconv.ParseInt(path.Base(rest), 10, 64)
-	if err != nil || tid <= 0 {
 		return 0, "", false, false
 	}
 	g.mu.Lock()
@@ -2581,9 +2585,8 @@ func (g *tidalGateway) streamedMeta(net string) (id int64, provider string, isLo
 // rekordboxLoaded is the computer's address and rekordbox track id behind a deck's
 // streaming uri when that row came from the rekordbox source.
 func (g *tidalGateway) rekordboxLoaded(net string) (ip string, id uint32, ok bool) {
-	rest, found := strings.CutPrefix(net, "streaming://")
-	gid, err := strconv.ParseInt(path.Base(rest), 10, 64)
-	if !found || err != nil {
+	gid, found := gatewayTrackID(net)
+	if !found {
 		return "", 0, false
 	}
 	g.mu.Lock()
