@@ -242,12 +242,12 @@ p13.dc.setCurrentIndex(0);
 assert.equal(p13.wc.currentName, '2 Waveforms');
 assert.equal(p13.root.scPairedOn, true);
 
-// 2. Player board role 24 and 2 set scPairedSwap = true when Waveforms is 2 Waveforms.
-for (const r of ['24', '2']) {{
+// 2. Player board roles 13, 24, 1, and 2 all keep scPairedSwap = false so Deck 1 stays top/left in 2 Waveforms.
+for (const r of ['13', '24', '1', '2']) {{
   const h = makeHarness(true, r, {{}});
   h.root.scViewApply({{ pads: false, deckCount: '2 Decks', waveformCount: '2 Waveforms' }});
   assert.equal(h.root.scPairedOn, true, r);
-  assert.equal(h.root.scPairedSwap, true, r);
+  assert.equal(h.root.scPairedSwap, false, r);
   assert.equal(h.root.scLinkedViewNoteIndex, 1, r);
   h.wc.setCurrentIndex(1);
   assert.equal(h.root.scPairedOn, false, r);
@@ -328,6 +328,113 @@ console.log('JS_SHOW_LINKED_PLAYER_PASS');
             for key in keys[1:]:
                 self.assertIn(rows[key][lang], translated, (lang, key))
 
+    def test_paired_2_waveforms_keeps_deck1_top_left_for_all_roles(self):
+        if not shutil.which("node"):
+            self.skipTest("node not installed")
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            mw_patches = bp.edits(False)["Skins/EngineOS/UI/CompositeControls/PerformanceView/MainViewResponsiveWaveforms.qml"]
+        finally:
+            bp.ROOT = old_root
+
+        stock_mw = (
+            "    readonly property int deckGroupMode: deckControl.deckGroupMode\n"
+            "            decksSwapped: responsiveWaveform.deckControl.decksSwapped\n"
+            "            deckViewsModel: responsiveWaveform.deckControl.topDeckViews\n"
+            "            decksSwapped: responsiveWaveform.deckControl.decksSwapped\n"
+            "            playheadPosition: 0\n"
+            "            decksSwapped: responsiveWaveform.deckControl.decksSwapped\n"
+            "            deckViewsModel: responsiveWaveform.deckControl.bottomDeckViews\n"
+            "                decksSwapped: responsiveWaveform.deckControl.decksSwapped\n"
+            "            active: responsiveWaveform.padViewController && (!bottomDecks.visible || Config.device.hasSideScreens)\n"
+            "                id: bottomPads\n"
+        )
+        patched_mw = stock_mw
+        for old, new in mw_patches:
+            patched_mw = patched_mw.replace(old, new)
+        self.assertNotIn("scDecksSwapped", patched_mw)
+        self.assertNotIn("scPairedSwap", patched_mw)
+        self.assertEqual(patched_mw.count("decksSwapped: responsiveWaveform.deckControl.decksSwapped"), 4)
+
+        m_sw = re.search(r"^\s*decksSwapped:\s*([^\n]+)", patched_mw, re.M)
+        self.assertIsNotNone(m_sw)
+        effective_expr = m_sw.group(1).strip()
+        sc_swap_decl = re.search(r"readonly property bool scDecksSwapped:\s*([^\n]+)", patched_mw)
+        sc_swap_decl_expr = sc_swap_decl.group(1).strip() if sc_swap_decl else "null"
+
+        src = bp.SERVICES_MAIN
+        role_ok_expr = _extract_prop(src, "scPairedRoleOk")
+        paired_on_expr = _extract_prop(src, "scPairedOn")
+        swap_expr = _extract_prop(src, "scPairedSwap")
+        fn_bindings = "\n".join(
+            f"  root.{name} = function(...args) {{\n"
+            f"    with (root) {{\n"
+            f"      const fn = ({re.sub(rf'^\\s*function\\s+{re.escape(name)}', 'function', _extract_fn(src, name))});\n"
+            f"      return fn.apply(root, args);\n"
+            f"    }}\n"
+            f"  }};"
+            for name in ("scLayerPath", "scPairedLanes")
+        )
+        js = f"""
+const assert = require('node:assert/strict');
+function evalOrder(role, waveformsTwo, stockDecksSwapped) {{
+  const root = {{
+    scIsPlayerBoard: true,
+    scFourDeckRole: role,
+    scWaveformsTwo: waveformsTwo,
+    scShadowEmptyArray: [],
+    get scPairedRoleOk() {{ with (this) {{ return ({role_ok_expr}); }} }},
+    get scPairedOn() {{ with (this) {{ return ({paired_on_expr}); }} }},
+    get scPairedSwap() {{ with (this) {{ return ({swap_expr}); }} }},
+  }};
+{fn_bindings}
+  const deckControl = {{ decksSwapped: stockDecksSwapped }};
+  const responsiveWaveform = {{
+    deckControl,
+    scDecksSwapped: ({sc_swap_decl_expr}),
+  }};
+  const effectiveSwapped = ({effective_expr});
+  // Mirror HorizontalWaveforms.qml ListModel [3, 1, 2, 4] + TopToBottom vs BottomToTop and Decks.qml LeftToRight vs RightToLeft.
+  const model = [3, 1, 2, 4];
+  const orderedAll = effectiveSwapped ? model.slice().reverse() : model.slice();
+  const visibleWfs = waveformsTwo ? orderedAll.filter(d => d === 1 || d === 2) : orderedAll;
+  const topHeaders = effectiveSwapped ? [2, 1] : [1, 2];
+  return {{
+    pairedOn: root.scPairedOn,
+    pairedSwap: root.scPairedSwap,
+    effectiveSwapped,
+    visibleWfs,
+    topHeaders,
+  }};
+}}
+
+for (const role of ['13', '24', '1', '2']) {{
+  // 2 Waveforms (Show Linked Player On): both units match Deck 1 top/left, Deck 2 bottom/right.
+  const two = evalOrder(role, true, false);
+  assert.equal(two.pairedOn, true, role);
+  assert.equal(two.pairedSwap, false, role);
+  assert.equal(two.effectiveSwapped, false, role);
+  assert.deepEqual(two.visibleWfs, [1, 2], role);
+  assert.deepEqual(two.topHeaders, [1, 2], role);
+
+  // Manual stock Deck Swap still works when toggled by the user.
+  const twoSwapped = evalOrder(role, true, true);
+  assert.equal(twoSwapped.effectiveSwapped, true, role);
+  assert.deepEqual(twoSwapped.visibleWfs, [2, 1], role);
+  assert.deepEqual(twoSwapped.topHeaders, [2, 1], role);
+
+  // 4 Waveforms keeps stock [3, 1, 2, 4] order and [1, 2] header order.
+  const four = evalOrder(role, false, false);
+  assert.equal(four.pairedOn, false, role);
+  assert.equal(four.effectiveSwapped, false, role);
+  assert.deepEqual(four.visibleWfs, [3, 1, 2, 4], role);
+  assert.deepEqual(four.topHeaders, [1, 2], role);
+}}
+"""
+        res = subprocess.run(["node", "-e", js], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+
     def test_build_packs_four_languages_and_layer_fast_intact(self):
         if not QRC.is_dir():
             self.skipTest("5.3.0 qrc fixture not available")
@@ -355,6 +462,8 @@ console.log('JS_SHOW_LINKED_PLAYER_PASS');
                 self.assertIn("scPersistentDecks", dp, lang)
                 self.assertIn("scCanMini", dt, lang)
                 self.assertIn("persistent: true", mw, lang)
+                self.assertNotIn("scDecksSwapped", mw, lang)
+                self.assertIn("decksSwapped: responsiveWaveform.deckControl.decksSwapped", mw, lang)
 
 
 if __name__ == "__main__":

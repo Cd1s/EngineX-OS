@@ -1226,8 +1226,8 @@ SERVICES_MAIN = """
 	readonly property bool scPairedRoleOk: scPairedLanes(scFourDeckRole, 0, scShadowEmptyArray) !== null
 	readonly property bool scPairedOn: scFourDeckRole !== "" && scIsPlayerBoard && scWaveformsTwo && scPairedRoleOk
 	readonly property int scLinkedViewNoteIndex: !scIsPlayerBoard || !scWaveformsTwo ? 0 : (scPairedRoleOk || !scFourDeckRole ? 1 : 2)
-	// Lane 1 (this unit) on top: a 2+4 player is the stock right side, drawn swapped.
-	readonly property bool scPairedSwap: scPairedOn && (scFourDeckRole === "24" || scFourDeckRole === "2")
+	// #201: both units keep stock deck order (Deck 1/3 top & left, Deck 2/4 bottom & right) in 2 Waveforms.
+	readonly property bool scPairedSwap: false
 	property int scPairedEmpty: 0 // lane 2's deck while no other player is there: the lane says so
 	// Entering Paired Player (live from 4 Decks): the next /shadow answer goes through scShadowApplyAll even when
 	// the peer did not change (an idle or All CDJ Mode reply is otherwise skipped), so lane 2 and "No paired player" show at once.
@@ -12925,20 +12925,9 @@ def edits(dev: bool):
              "        font.pixelSize: 16\n"
              '        text: "All Engine Mode: no CDJ waveform on Line In"\n'
              "    }\n")]
-        # #201 Paired Player: lane 1 (this player) on top. Engine's 2-deck view puts the
-        # left side (1/3) above the right (2/4); a 2+4 player draws it the stock swapped
-        # way (deck headers, waveforms, pads alike). Elsewhere: stock.
-        swapped = "            decksSwapped: responsiveWaveform.deckControl.decksSwapped\n"
+        # Layer-switch fast path: keep bottom DeckPads persistent across switches while keeping stock decksSwapped
+        # on MainViewResponsiveWaveforms so both units show Deck 1 top/left and Deck 2 bottom/right in 2 Waveforms.
         scaled["Skins/EngineOS/UI/CompositeControls/PerformanceView/MainViewResponsiveWaveforms.qml"] = [
-            ("    readonly property int deckGroupMode: deckControl.deckGroupMode\n",
-             "    readonly property int deckGroupMode: deckControl.deckGroupMode\n"
-             '    readonly property bool scDecksSwapped: deckControl.decksSwapped || (typeof root !== "undefined" && !!root && !!root.scPairedSwap)\n'),
-            (swapped + "            deckViewsModel: responsiveWaveform.deckControl.topDeckViews",
-             swapped.replace("deckControl.decksSwapped", "scDecksSwapped") + "            deckViewsModel: responsiveWaveform.deckControl.topDeckViews"),
-            (swapped + "            playheadPosition:", swapped.replace("deckControl.decksSwapped", "scDecksSwapped") + "            playheadPosition:"),
-            (swapped + "            deckViewsModel: responsiveWaveform.deckControl.bottomDeckViews",
-             swapped.replace("deckControl.decksSwapped", "scDecksSwapped") + "            deckViewsModel: responsiveWaveform.deckControl.bottomDeckViews"),
-            ("    " + swapped, "    " + swapped.replace("deckControl.decksSwapped", "scDecksSwapped")),
             ("            active: responsiveWaveform.padViewController && (!bottomDecks.visible || Config.device.hasSideScreens)\n",
              "            active: responsiveWaveform.padViewController && responsiveWaveform.padViewController.visible && (!bottomDecks.visible || Config.device.hasSideScreens)\n"),
             ("                id: bottomPads\n",

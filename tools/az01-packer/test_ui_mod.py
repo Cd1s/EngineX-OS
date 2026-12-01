@@ -4067,10 +4067,12 @@ assert.equal(off.scPairedEmpty, 0); assert.equal(off.scShadowIdle, true); assert
             patches = bp.edits(False)["Skins/EngineOS/UI/CompositeControls/PerformanceView/MainViewResponsiveWaveforms.qml"]
         finally:
             bp.ROOT = old_root
-        # Swapped only by Paired Player on a 2+4 player; the stock swap and the 4-deck view stay stock.
-        self.assertEqual(sum(new.count("responsiveWaveform.scDecksSwapped") for _, new in patches), 4)
-        self.assertIn("deckControl.decksSwapped || (typeof root !== \"undefined\" && !!root && !!root.scPairedSwap)", patches[0][1])
-        self.assertIn('readonly property bool scPairedSwap: scPairedOn && (scFourDeckRole === "24" || scFourDeckRole === "2")', bp.SERVICES_MAIN)
+        # Both 2 Waveforms (Paired Player) and 4 Waveforms keep stock decksSwapped order
+        # (Deck 1 top/left, Deck 2 bottom/right) across all paired roles (#201); bottomPads stays persistent.
+        self.assertEqual(sum(new.count("scDecksSwapped") for _, new in patches), 0)
+        self.assertEqual(sum(new.count("scPairedSwap") for _, new in patches), 0)
+        self.assertTrue(any("persistent: true" in new for _, new in patches))
+        self.assertIn("readonly property bool scPairedSwap: false", bp.SERVICES_MAIN)
         self.assertIn("readonly property bool scPairedOn: scFourDeckRole !== \"\" && scIsPlayerBoard && scWaveformsTwo && scPairedRoleOk", bp.SERVICES_MAIN)
         # The lane label rides on every waveform lane, shown only for lane 2 without a paired player.
         layer = bp.shadow_layer("import QtQuick 2.0\nItem {\n    id: lane\n    property int deckIndex: 1\n}\n", "waveform")
