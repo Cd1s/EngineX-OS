@@ -79,7 +79,7 @@
 | 电脑 / Computer / 電腦 | 压缩包 / Archive / 壓縮檔 | 启动 / Start / 啟動 |
 | :-- | :-- | :-- |
 | Windows 10/11 x64 | `EngineX-Installer-5.3.0.4-windows-amd64.zip` | 双击 `Install-EngineX.bat` |
-| macOS Apple Silicon (M1–M4) | `EngineX-Installer-5.3.0.4-macos-arm64.zip` | 双击 `Install-EngineX.command` |
+| macOS Apple Silicon | `EngineX-Installer-5.3.0.4-macos-arm64.zip` | 双击 `Install-EngineX.command` |
 | macOS Intel | `EngineX-Installer-5.3.0.4-macos-amd64.zip` | 双击 `Install-EngineX.command` |
 | Linux x86_64 | `EngineX-Installer-5.3.0.4-linux-amd64.tar.gz` | `./install-enginex.sh` |
 

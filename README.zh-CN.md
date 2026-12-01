@@ -186,7 +186,7 @@
 ### 1. 命令行安装器 `EngineX-Installer`（全系 16 款——原厂二代机首次必用一次）
 
 - [Windows 10/11 x64](https://github.com/Cd1s/EngineX-OS/releases/latest/download/EngineX-Installer-5.3.0.5-windows-amd64.zip)
-- [macOS Apple Silicon M1–M4](https://github.com/Cd1s/EngineX-OS/releases/latest/download/EngineX-Installer-5.3.0.5-macos-arm64.zip)
+- [macOS Apple Silicon](https://github.com/Cd1s/EngineX-OS/releases/latest/download/EngineX-Installer-5.3.0.5-macos-arm64.zip)
 - [macOS Intel](https://github.com/Cd1s/EngineX-OS/releases/latest/download/EngineX-Installer-5.3.0.5-macos-amd64.zip)
 - [Linux x86_64](https://github.com/Cd1s/EngineX-OS/releases/latest/download/EngineX-Installer-5.3.0.5-linux-amd64.tar.gz)
 
@@ -222,7 +222,11 @@
 ### 4. 恢复官方固件与可选电脑端服务
 
 - **恢复官方 Engine OS 5.3.0**：先让碟机启动一次 5.3.0.5 并连入与电脑相同的局域网，运行 `Restore-Official-Firmware.bat` / `.command` / `.sh`（`enginex-installer --restore-stock`）。一代机先确认清理缓存，拔下含更新文件的存储设备，进入电脑更新模式（SC5000/SC6000 按住 `MEDIA EJECT + SOURCE + LAYER` 开机；其他一代机按[官方更新说明](https://support.enginedj.com/support/solutions/articles/69000797882)操作），保持供电与 USB 连接直至官方 5.3.0 刷入完成；若一代机已卡在原厂 Logo，请先刷入 EngineX 启动一次再恢复。二代机可在 `:8080` 控制台点 `卸载恢复原厂` 或局域网运行 `enginex-installer --uninstall`（保留曲库与设置）。
-- **电脑端 Stems、流媒体与中继**：在同局域网电脑解压安装器后运行 `./stems/run-home-worker.sh`（macOS/Linux）或 `powershell -ExecutionPolicy Bypass -File .\stems\run-home-worker.ps1`（Windows）即可启用 `htdemucs` 高音质分轨。手机用 4G/5G 扫码登录时，可在 `http://<deck-ip>:8080` 开启 `Cloudflare Quick Tunnel`（`设置 → 设备 → 远程访问`），或在 Debian 12+ / Ubuntu 24.04+ 主机运行 `sudo bash deploy/one-click-backend.sh` 部署自建中继、Stems 与 `enginex-amd` Apple Music 后端并用 `enginex-installer --setup-backend` 绑定碟机。详见 [`deploy/relay-host/README.md`](./deploy/relay-host/README.md)、[在线使用文档](https://enginexdj.com)与 [`CONTRIBUTING.md`](./CONTRIBUTING.md)。
+- **电脑端 Stems 与自建后端（两种模式）**：
+  - **模式 A — 一体式服务器**：在 `Debian 13` 或 `Ubuntu 24.04`（`amd64`/`arm64`，`systemd`；`Debian 12` 需先安装 `Go 1.21+`）源码目录运行 `sudo bash deploy/one-click-backend.sh --stems demucs`（带 NVIDIA GPU 或至少 `8 GB` 内存也可用 `--stems auto`；默认 `--stems hpss` 不会被碟机采用，#238），同一台主机同时运行登录中继、可选 Apple Music 辅助服务与 `htdemucs` Stems；只要碟机能访问中继地址，出门演出也能用。用 `enginex-installer --setup-backend` 或 `:8080` 绑定一次即可（默认开启 Quick Tunnel，或加 `--public https://relay.example.com` 接已有 HTTPS 反代）。
+  - **模式 B — 拆分部署（轻量中继 + 家用电脑 Stems）**：小主机只跑登录中继与可选 Apple Music 辅助服务：`sudo bash deploy/one-click-backend.sh --stems none`（该模式下中继控制台的 Stems 卡片显示 `离线 / 未连接` 属正常设计；之后不带 `--stems none` 重跑一键脚本即可恢复服务端 Stems，无需重下模型或重置令牌）；同时在同局域网电脑（装好 Python 3）解压安装器并运行 `stems/run-home-worker.command`（macOS 双击）、`./stems/run-home-worker.sh`（macOS/Linux）或 `powershell -ExecutionPolicy Bypass -File .\stems\run-home-worker.ps1`（Windows），打碟期间保持窗口开启，碟机免填 IP 与密码自动发现（仅服务同局域网碟机）。
+  - **碟机 Stems 选择与回退顺序**：每首歌按「① 已配置的 `htdemucs` 后端（仅 `hpss`、正忙、`--stems none` 或 5 秒超时则跳过）→ ② 同局域网自动发现的 `htdemucs` 电脑服务 → ③ 本机基础分轨」依次尝试（远程中途断连/卡住会由本机接手完成，#197；状态见 `配置 → 曲库` 与 `设置 → 关于 / 更新`）。
+  - **4G/5G 扫码与详情**：手机 4G/5G 扫码登录可在 `http://<deck-ip>:8080` 开启 `Cloudflare Quick Tunnel`（`设置 → 设备 → 远程访问`）或配合上述自建后端；详见 [`deploy/relay-host/README.md`](./deploy/relay-host/README.md)、[在线使用文档](https://enginexdj.com)与 [`CONTRIBUTING.md`](./CONTRIBUTING.md)。
 
 ---
 
