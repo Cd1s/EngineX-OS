@@ -3974,13 +3974,15 @@ scFourDeckRole = '1'; scIsPlayerBoard = true; scRoleConflict = 0;
 scShadowPoll();
 scShadowPollRequest.finish(200, {role:'1', displayOnly:true, ver:1, decks:[{deck:2, key:'k', src:1}], conflict:[1]});
 assert.equal(scRoleConflict, 1 << 1);
-assert.equal(scRoleConflictText(scRoleConflict), '1');
+assert.equal(scRoleConflictText(scRoleConflict, false), '1');
+assert.equal(scRoleConflictText(scRoleConflict, true), '1');
 scShadowPoll();
 scShadowPollRequest.finish(200, {role:'1', displayOnly:true, ver:2, decks:[{deck:2, key:'k'}]});
 assert.equal(scRoleConflict, 0);
 scShadowPoll();
 scShadowPollRequest.finish(200, {role:'13', displayOnly:true, ver:3, decks:[{deck:2, key:'k', src:1}, {deck:4, key:'k3', src:3}]});
-assert.equal(scRoleConflictText(scRoleConflict), '1+3');
+assert.equal(scRoleConflictText(scRoleConflict, false), '1+3');
+assert.equal(scRoleConflictText(scRoleConflict, true), '1');
 """)
 
     def test_sender_posts_its_active_layer_at_once_201(self):
@@ -4050,8 +4052,8 @@ assert.equal(off.scPairedEmpty, 0); assert.equal(off.scShadowIdle, true); assert
         self.assertIn("visible: root.scIsPlayerBoard && !root.scFourDeckOn", hint)
         self.assertIn('text: "Single / Dual layer: Shift + Layer, or Layout > PERFORMANCE LAYOUT > Deck Layout"', hint)
         rows = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")}
-        for en in ("Show Linked Player", "4 waveforms: all four decks", "2 waveforms: your deck and the other player's deck",
-                   "2 waveforms: needs 4-Deck Role Auto, 1+3, 2+4, 1 or 2",
+        for en in ("Show Linked Player", "Deck Role", "4 waveforms: all four decks", "2 decks: your deck and the other player's deck",
+                   "4 decks, 2 waveforms", "2 decks: needs Deck Role Auto, 1 or 2",
                    "Single / Dual layer: Shift + Layer, or Layout > PERFORMANCE LAYOUT > Deck Layout"):
             self.assertEqual(len(rows.get(en, [])), 3, en)
         self.assertEqual(rows["Show Linked Player"], ["显示联机碟机", "顯示聯機碟機", "Mostrar reproductor vinculado"])
@@ -4063,23 +4065,25 @@ assert.equal(off.scPairedEmpty, 0); assert.equal(off.scShadowIdle, true); assert
 
     def test_paired_player_entry_and_lane_order_201(self):
         self.assertIn('text: "Show Linked Player"', bp.FOUR_DECK_ENTRIES)
+        self.assertIn('text: "Deck Role"', bp.FOUR_DECK_ENTRIES)
         self.assertIn("visible: root.scIsPlayerBoard", bp.FOUR_DECK_ENTRIES)
         self.assertIn("scFourDeckOn = scIsPlayerBoard && !!v.fourDeckWaveform", bp.SERVICES_MAIN)
         self.assertIn("if (scPairedOn) scPairedFollow(decks)", bp.SERVICES_MAIN)
-        # All three status note lines go through translate(): no comparison on their text line.
-        hint = next(l for l in bp.FOUR_DECK_ENTRIES.splitlines() if "2 waveforms: needs 4-Deck Role" in l)
+        # All four status note lines go through translate(): no comparison on their text line.
+        hint = next(l for l in bp.FOUR_DECK_ENTRIES.splitlines() if "2 decks: needs Deck Role" in l)
         self.assertNotIn("==", hint)
         self.assertNotIn("!=", hint)
         table = {
             "4 waveforms: all four decks": "Z",
-            "2 waveforms: your deck and the other player's deck": "Y",
-            "2 waveforms: needs 4-Deck Role Auto, 1+3, 2+4, 1 or 2": "X",
+            "2 decks: your deck and the other player's deck": "Y",
+            "4 decks, 2 waveforms": "W",
+            "2 decks: needs Deck Role Auto, 1 or 2": "X",
         }
-        self.assertIn('["Z", "Y", "X"]', bp.translate(hint, table, set()))
+        self.assertIn('["Z", "Y", "W", "X"]', bp.translate(hint, table, set()))
         rows = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")}
-        for en in ("Show Linked Player", "No paired player", "4 waveforms: all four decks",
-                   "2 waveforms: your deck and the other player's deck",
-                   "2 waveforms: needs 4-Deck Role Auto, 1+3, 2+4, 1 or 2"):
+        for en in ("Show Linked Player", "Deck Role", "No paired player", "4 waveforms: all four decks",
+                   "2 decks: your deck and the other player's deck",
+                   "4 decks, 2 waveforms", "2 decks: needs Deck Role Auto, 1 or 2"):
             self.assertIn(en, rows)
             self.assertEqual(len(rows[en]), 3)
         old_root = bp.ROOT
@@ -4088,13 +4092,13 @@ assert.equal(off.scPairedEmpty, 0); assert.equal(off.scShadowIdle, true); assert
             patches = bp.edits(False)["Skins/EngineOS/UI/CompositeControls/PerformanceView/MainViewResponsiveWaveforms.qml"]
         finally:
             bp.ROOT = old_root
-        # Both 2 Waveforms (Paired Player) and 4 Waveforms keep stock decksSwapped order
+        # Both 2-lane layouts (Paired Player and 4 Decks + 2 Waveforms) and 4 Waveforms keep stock decksSwapped order
         # (Deck 1 top/left, Deck 2 bottom/right) across all paired roles (#201); bottomPads stays persistent.
         self.assertEqual(sum(new.count("scDecksSwapped") for _, new in patches), 0)
         self.assertEqual(sum(new.count("scPairedSwap") for _, new in patches), 0)
         self.assertTrue(any("persistent: true" in new for _, new in patches))
         self.assertIn("readonly property bool scPairedSwap: false", bp.SERVICES_MAIN)
-        self.assertIn("readonly property bool scPairedOn: scFourDeckRole !== \"\" && scIsPlayerBoard && scWaveformsTwo && scPairedRoleOk", bp.SERVICES_MAIN)
+        self.assertIn("readonly property bool scPairedOn: scFourDeckRole !== \"\" && scIsPlayerBoard && scDecksTwo && scPairedRoleOk", bp.SERVICES_MAIN)
         # The lane label rides on every waveform lane, shown only for lane 2 without a paired player.
         layer = bp.shadow_layer("import QtQuick 2.0\nItem {\n    id: lane\n    property int deckIndex: 1\n}\n", "waveform")
         self.assertIn('objectName: "EngineX_PairedEmpty"', layer)
@@ -4256,7 +4260,7 @@ assert.equal(runs, 1, "startup gc() runs only once, not repeatedly");
         self.assertIn("scConsoleLine = scConsoleLineBoard && !!v.consoleLineView\n", bp.SERVICES_MAIN)
         # Rows 250 / 251: the 4-deck gates stay exactly as 5.3.0.5-r1 has them.
         for line in ("scFourDeckRole = scIsPlayerBoard && v.fourDeckWaveform ?", "scFourDeckOn = scIsPlayerBoard && !!v.fourDeckWaveform",
-                     "readonly property bool scPairedOn: scFourDeckRole !== \"\" && scIsPlayerBoard && scWaveformsTwo && scPairedRoleOk"):
+                     "readonly property bool scPairedOn: scFourDeckRole !== \"\" && scIsPlayerBoard && scDecksTwo && scPairedRoleOk"):
             self.assertIn(line, bp.SERVICES_MAIN)
         self.assertIn("visible: root.scIsPlayerBoard", bp.FOUR_DECK_ENTRIES)
         self.assertNotIn("scConsoleLine", bp.FOUR_DECK_ENTRIES)
@@ -4386,7 +4390,7 @@ assert.match(requests[0].url, /\/v1\/enginex\/shadow\?ver=0$/);
         self.assertEqual(len(re.findall(r"@HEADLINE@ \{", entries)), 1)
         self.assertIn('root.scCall("consoleLineView=" + index)', entries)
         self.assertNotIn("scRestartCall", entries)  # the QML follows the setting at once
-        for hidden in ("4-Deck Role", "Shadow Deck Mode", "Paired Player", "4 Decks", "fourDeck"):
+        for hidden in ("Deck Role", "4-Deck Role", "Shadow Deck Mode", "Paired Player", "4 Decks", "fourDeck"):
             self.assertNotIn(hidden, entries)
         # The players' rows stay theirs, and come first: the console row is the second "Linked View".
         view = bp.VIEW_ENTRIES
@@ -12476,19 +12480,19 @@ assert.deepEqual(evalLoad({showBrowseView: false, areDialogsOpen: false, wavefor
         self.assertIn("visible: root.scIsPlayerBoard", bp.FOUR_DECK_ENTRIES)
         self.assertIn("scFourDeckRole = scIsPlayerBoard && v.fourDeckWaveform ?", bp.SERVICES_MAIN)
         self.assertIn("scFourDeckOn = scIsPlayerBoard && !!v.fourDeckWaveform", bp.SERVICES_MAIN)
-        self.assertIn("readonly property bool scPairedOn: scFourDeckRole !== \"\" && scIsPlayerBoard && scWaveformsTwo && scPairedRoleOk", bp.SERVICES_MAIN)
+        self.assertIn("readonly property bool scPairedOn: scFourDeckRole !== \"\" && scIsPlayerBoard && scDecksTwo && scPairedRoleOk", bp.SERVICES_MAIN)
         if shutil.which("node"):
             m_lock = re.search(r"(?m)^\tfunction scDeckLocked\(deck\) \{[^\n]+\}", bp.SERVICES_MAIN)
             self.assertIsNotNone(m_lock)
             js = f"""
 const assert = require('node:assert/strict');
-function runBoard(board, v, waveformsTwo) {{
+function runBoard(board, v, decksTwo) {{
     const scBoard = String(board || "");
     const scIsPlayerBoard = ["JP07", "JP08", "JP13", "JP14"].indexOf(scBoard) >= 0;
     const scFourDeckRole = scIsPlayerBoard && v.fourDeckWaveform ? (v.fourDeckRoleActive || "") : "";
     const scFourDeckOn = scIsPlayerBoard && !!v.fourDeckWaveform;
-    const scWaveformsTwo = !!waveformsTwo;
-    const scPairedOn = scFourDeckRole !== "" && scIsPlayerBoard && scWaveformsTwo && ["13", "24", "1", "2"].indexOf(scFourDeckRole) >= 0;
+    const scDecksTwo = !!decksTwo;
+    const scPairedOn = scFourDeckRole !== "" && scIsPlayerBoard && scDecksTwo && ["13", "24", "1", "2"].indexOf(scFourDeckRole) >= 0;
     const scPlayer = scIsPlayerBoard, scShadowDisplay = {{}}, scShadowEngineMask = 0, scShadowAt = {{}};
     function scShadowData() {{ return null; }}
     {m_lock.group(0)}

@@ -1218,19 +1218,21 @@ SERVICES_MAIN = """
 	function scSwipeDeck(right) { return scFourDeckRole === "" ? 0 : parseInt(scFourDeckRole[right ? scFourDeckRole.length - 1 : 0]) }
 	property bool scFourDeckOn: false // the saved switch; Engine applies it on restart
 	property string scFourDeckRoleSetting: "auto"
-	// #201 Show Linked Player: Off = Stock, On = the 4-deck layout whose Waveforms
-	// count selects the view live ("2 Waveforms" shows this unit's active layer and
-	// the other player's active deck; "4 Waveforms" shows all four decks).
+	// #201 Show Linked Player: Off = Stock, On = the 4-deck layout where Decks picks
+	// Paired Player (2 Decks) vs the 4-deck layout (4 Decks), and Waveforms independently
+	// picks 2 or 4 lanes in the 4-deck layout.
+	property bool scDecksTwo: false
 	property bool scWaveformsTwo: false
+	property bool scPairedRoleBlocked: false
 	property bool scLinkedSyncing: false
 	readonly property bool scPairedRoleOk: scPairedLanes(scFourDeckRole, 0, scShadowEmptyArray) !== null
-	readonly property bool scPairedOn: scFourDeckRole !== "" && scIsPlayerBoard && scWaveformsTwo && scPairedRoleOk
-	readonly property int scLinkedViewNoteIndex: !scIsPlayerBoard || !scWaveformsTwo ? 0 : (scPairedRoleOk || !scFourDeckRole ? 1 : 2)
-	// #201: both units keep stock deck order (Deck 1/3 top & left, Deck 2/4 bottom & right) in 2 Waveforms.
+	readonly property bool scPairedOn: scFourDeckRole !== "" && scIsPlayerBoard && scDecksTwo && scPairedRoleOk
+	readonly property int scLinkedViewNoteIndex: !scIsPlayerBoard ? 0 : (scDecksTwo && scPairedRoleOk ? 1 : (scPairedRoleBlocked && !scPairedRoleOk && scFourDeckRole !== "" ? 3 : (scWaveformsTwo ? 2 : 0)))
+	// #201: both units keep stock deck order (Deck 1/3 top & left, Deck 2/4 bottom & right) in every 2-lane layout.
 	readonly property bool scPairedSwap: false
 	property int scPairedEmpty: 0 // lane 2's deck while no other player is there: the lane says so
-	// #201: short active-role deck label ("1", "2", "1+3", "2+4", "1+2", "3+4") and peer-role overlap mask.
-	readonly property string scOwnDeckLabel: scFourDeckRole.length > 1 ? scFourDeckRole[0] + "+" + scFourDeckRole[1] : scFourDeckRole
+	// #201: active-role deck label for the layout shown ("1"/"2" in Paired Player; "1+3"/"2+4"/... in 4 Decks) and peer-role overlap mask.
+	readonly property string scOwnDeckLabel: scFourDeckRole.length > 1 ? (scPairedOn ? scFourDeckRole[0] : scFourDeckRole[0] + "+" + scFourDeckRole[1]) : scFourDeckRole
 	property int scRoleConflict: 0
 	function scRoleConflictMask(role, conflict, decks) {
 		if (!role || !scIsPlayerBoard) return 0
@@ -1252,12 +1254,13 @@ SERVICES_MAIN = """
 		}
 		return mask
 	}
-	function scRoleConflictText(mask) {
+	function scRoleConflictText(mask, paired) {
 		const out = []
-		for (let d = 1; d <= 4; d++) if ((mask >> d) & 1) out.push(String(d))
+		const use = paired && (mask & 6) ? (mask & 6) : mask
+		for (let d = 1; d <= 4; d++) if ((use >> d) & 1) out.push(String(d))
 		return out.join("+")
 	}
-	readonly property string scRoleConflictLabel: scRoleConflictText(scRoleConflict)
+	readonly property string scRoleConflictLabel: scRoleConflictText(scRoleConflict, scPairedOn)
 	// Entering Paired Player (live from 4 Decks): the next /shadow answer goes through scShadowApplyAll even when
 	// the peer did not change (an idle or All CDJ Mode reply is otherwise skipped), so lane 2 and "No paired player" show at once.
 	onScPairedOnChanged: {
@@ -1286,41 +1289,81 @@ SERVICES_MAIN = """
 	function scSyncLinkedWaveforms(source) {
 		const m = typeof scViewControls === "function" ? scViewControls() : null
 		const wc = m && m.waveformCount, dc = m && m.deckCount
-		if (!wc || !wc.settingNames || wc.settingNames.length < 2) {
+		const hasWc = !!(wc && wc.settingNames && wc.settingNames.length >= 2)
+		const hasDc = !!(dc && dc.settingNames && dc.settingNames.length >= 2)
+		if (!hasWc && !hasDc) {
+			scDecksTwo = false
 			scWaveformsTwo = false
+			scPairedRoleBlocked = false
 			return false
 		}
 		if (scFourDeckRole === "") {
-			scWaveformsTwo = scSettingIsTwo(wc)
+			scDecksTwo = hasDc && scSettingIsTwo(dc)
+			scWaveformsTwo = hasWc && scSettingIsTwo(wc)
+			scPairedRoleBlocked = false
 			return true
 		}
 		if (scLinkedSyncing) return true
 		scLinkedSyncing = true
 		try {
 			if (!scIsPlayerBoard) {
-				if (dc && dc.settingNames && dc.settingNames.length >= 2) {
+				if (hasDc) {
 					const topDc = dc.settingNames.length - 1
 					if (dc.currentIndex !== topDc) dc.setCurrentIndex(topDc)
 				}
-				const topWc = wc.settingNames.length - 1
-				if (wc.currentIndex !== topWc) wc.setCurrentIndex(topWc)
+				if (hasWc) {
+					const topWc = wc.settingNames.length - 1
+					if (wc.currentIndex !== topWc) wc.setCurrentIndex(topWc)
+				}
+				scDecksTwo = false
 				scWaveformsTwo = false
+				scPairedRoleBlocked = false
 				return true
 			}
-			if (source === "deck" && dc && dc.settingNames && dc.settingNames.length >= 2 && scPairedRoleOk) {
-				const wantWc = scSettingIsTwo(dc) ? 0 : wc.settingNames.length - 1
-				if (wc.currentIndex !== wantWc) wc.setCurrentIndex(wantWc)
-			}
-			const two = scSettingIsTwo(wc)
-			if (dc && dc.settingNames && dc.settingNames.length >= 2) {
-				if (two && scPairedRoleOk) {
-					if (dc.currentIndex !== 0) dc.setCurrentIndex(0)
+			let twoDc = hasDc && scSettingIsTwo(dc)
+			let twoWc = hasWc && scSettingIsTwo(wc)
+			let blocked = scPairedRoleBlocked
+			if (source === "deck") {
+				if (twoDc) {
+					if (scPairedRoleOk) {
+						if (hasWc && !twoWc) { wc.setCurrentIndex(0); twoWc = true }
+						blocked = false
+					} else {
+						const topDc = dc.settingNames.length - 1
+						if (dc.currentIndex !== topDc) dc.setCurrentIndex(topDc)
+						twoDc = false
+						blocked = true
+					}
 				} else {
+					blocked = false
+				}
+			} else if (source === "waveform") {
+				blocked = false
+				if (!twoWc && twoDc && hasDc) {
 					const topDc = dc.settingNames.length - 1
 					if (dc.currentIndex !== topDc) dc.setCurrentIndex(topDc)
+					twoDc = false
+				}
+			} else {
+				if (twoDc && !scPairedRoleOk && hasDc) {
+					const topDc = dc.settingNames.length - 1
+					if (dc.currentIndex !== topDc) dc.setCurrentIndex(topDc)
+					twoDc = false
+					blocked = true
+				} else if (twoDc && hasWc && !twoWc) {
+					if (hasDc) {
+						const topDc = dc.settingNames.length - 1
+						if (dc.currentIndex !== topDc) dc.setCurrentIndex(topDc)
+						twoDc = false
+					}
+					blocked = false
+				} else {
+					blocked = false
 				}
 			}
-			scWaveformsTwo = two
+			scDecksTwo = twoDc
+			scWaveformsTwo = twoWc
+			scPairedRoleBlocked = blocked
 			return true
 		} finally {
 			scLinkedSyncing = false
@@ -1758,7 +1801,7 @@ SERVICES_MAIN = """
 	function scViewOf(n) {
 		const saved = scViews[String(n)]
 		if (saved) {
-			if (scFourDeckRole !== "" && !saved.waveformCount) {
+			if (scFourDeckRole !== "" && (!saved.deckCount || !saved.waveformCount)) {
 				return Object.assign({deckCount: "4 Decks", waveformCount: "4 Waveforms"}, saved)
 			}
 			return saved
@@ -8490,7 +8533,7 @@ FOUR_DECK_ENTRIES = """
 			color: "#9a9a9a"
 			text: "Single / Dual layer: Shift + Layer, or Layout > PERFORMANCE LAYOUT > Deck Layout"
 		},
-		@HEADLINE@ { // #201: one short line on what Waveforms shows now, plus 4-Deck Role note when the role does not allow pairing
+		@HEADLINE@ { // #201: one short line on the active layout + this player's deck(s), plus Deck Role note when a role cannot pair
 			id: scLinkedViewNote
 			objectName: "EngineX_ShowLinkedPlayerNote"
 			visible: root.scIsPlayerBoard && root.scFourDeckOn
@@ -8499,19 +8542,20 @@ FOUR_DECK_ENTRIES = """
 			Layout.preferredHeight: implicitHeight
 			color: "#9a9a9a"
 			// translate() leaves lines with comparisons alone: pick by index.
-			text: ["4 waveforms: all four decks", "2 waveforms: your deck and the other player's deck", "2 waveforms: needs 4-Deck Role Auto, 1+3, 2+4, 1 or 2"][root.scLinkedViewNoteIndex] + (root.scOwnDeckLabel ? " · " + "This player: Deck %1".arg(root.scOwnDeckLabel) : "")
+			text: ["4 waveforms: all four decks", "2 decks: your deck and the other player's deck", "4 decks, 2 waveforms", "2 decks: needs Deck Role Auto, 1 or 2"][root.scLinkedViewNoteIndex] + (root.scOwnDeckLabel ? " · " + "This player: Deck %1".arg(root.scOwnDeckLabel) : "")
 		},
 		EntryBase.ListEntry {
 			id: scFourDeckRoleEntry
 			objectName: "EngineX_FourDeckRole"
-			text: "4-Deck Role"
+			text: "Deck Role"
 			entryWidth: 104
 			visible: root.scIsPlayerBoard && root.scFourDeckOn
-			readonly property var ids: root.scWaveformsTwo ? ["auto", "13", "24", "1", "2"] : ["auto", "13", "24", "12", "34", "1", "2"]
-			readonly property int roleIdx: ids.indexOf(root.scFourDeckRoleSetting)
-			values: root.scWaveformsTwo ? ["Auto", "1+3", "2+4", "1", "2"] : ["Auto", "1+3", "2+4", "1+2", "3+4", "1", "2"]
+			readonly property var ids: root.scDecksTwo ? ["auto", "1", "2"] : ["auto", "13", "24", "12", "34", "1", "2"]
+			readonly property string roleChoice: root.scDecksTwo ? (root.scFourDeckRoleSetting === "13" ? "1" : root.scFourDeckRoleSetting === "24" ? "2" : root.scFourDeckRoleSetting) : root.scFourDeckRoleSetting
+			readonly property int roleIdx: ids.indexOf(roleChoice)
+			values: root.scDecksTwo ? ["Auto", "1", "2"] : ["Auto", "1+3", "2+4", "1+2", "3+4", "1", "2"]
 			currentValue: roleIdx >= 0 ? values[roleIdx] : ""
-			onSelected: function(index) { if (ids[index] !== root.scFourDeckRoleSetting) root.scRestartCall("fourDeckRole=" + ids[index]) }
+			onSelected: function(index) { if (ids[index] !== roleChoice) root.scRestartCall("fourDeckRole=" + ids[index]) }
 		},
 		@HEADLINE@ { // #201: warn plainly on both units when two linked players control the same deck
 			id: scFourDeckRoleNote
@@ -8521,7 +8565,7 @@ FOUR_DECK_ENTRIES = """
 			wrapMode: Text.WordWrap
 			Layout.preferredHeight: implicitHeight
 			color: "#ffb74d"
-			text: "Both players are on Deck %1 — change 4-Deck Role on one player".arg(root.scRoleConflictLabel)
+			text: "Both players are on Deck %1 — change Deck Role on one player".arg(root.scRoleConflictLabel)
 		},
 		EntryBase.ListEntry {
 			id: scShadowModeEntry
