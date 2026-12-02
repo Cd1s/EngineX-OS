@@ -528,3 +528,43 @@ func TestProlinkCleanupOnStockEngineStickRemovesOnlyProlinkCache(t *testing.T) {
 		t.Fatalf("neighbor PIONEER/rekordbox dir unexpectedly affected: %v", err)
 	}
 }
+
+func TestProlinkCleanupWatcherStepPendingState(t *testing.T) {
+	drive := t.TempDir()
+	cacheDir := filepath.Join(drive, prolinkCacheDirName)
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mounts := []string{}
+	now := time.Unix(1_700_000_000, 0)
+	busy := true
+	cw := &prolinkCleanupWatcher{
+		handled:   map[mountDevKey]bool{},
+		firstSeen: map[mountDevKey]time.Time{},
+		list:      func() []string { return mounts },
+		statMount: func(m string) (mountDevKey, bool) {
+			return mountDevKey{mount: m, dev: 1, mntID: 99, hasMntID: true}, true
+		},
+		isPreparing: func() bool { return busy },
+		clean: func(context.Context, string) (prolinkCleanupResult, error) {
+			return prolinkCleanupResult{Removed: true}, nil
+		},
+		grace: 2 * time.Second,
+		now:   func() time.Time { return now },
+	}
+	if cw.step(context.Background()) {
+		t.Fatal("empty mount list reported pending cleanup work")
+	}
+	mounts = []string{drive}
+	if !cw.step(context.Background()) {
+		t.Fatal("newly seen mount during grace should report pending")
+	}
+	now = now.Add(3 * time.Second)
+	if !cw.step(context.Background()) {
+		t.Fatal("deferred mount while busy should remain pending")
+	}
+	busy = false
+	if cw.step(context.Background()) {
+		t.Fatal("handled mount should return pending=false so idle ticker can stop")
+	}
+}

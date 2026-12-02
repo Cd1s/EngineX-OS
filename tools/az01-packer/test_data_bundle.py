@@ -1089,7 +1089,8 @@ exec REAL "$@"
                      (legacy.PROJECT), (legacy.BOOT_CONVERTED), (legacy.TZ_NEWER)):
             self.assertFalse(os.path.lexists(run_dir / gone), gone)
         self.assertEqual(sorted(p.name for p in units.glob('enginex-*.service')),
-                         ['enginex-data-grow.service', 'enginex-deemixd.service', 'enginex-rb-bridge.service',
+                         ['enginex-data-grow.service', 'enginex-deemixd.service',
+                          'enginex-power-profile.service', 'enginex-rb-bridge.service',
                           'enginex-stream-sync.service'])
         self.assertIn(f'ExecStart={dest}/bundle/bin/enginex-deemixd ', (units / 'enginex-deemixd.service').read_text())
         self.assertNotIn('ExecStart=old', (units / 'enginex-stream-sync.service').read_text())
@@ -1106,6 +1107,7 @@ exec REAL "$@"
             ('ENGINEX_ENGINE_GUARDIAN', 'engine-guardian'),
             ('ENGINEX_RB_BRIDGE', 'rb-bridge'),
             ('ENGINEX_STREAM_SYNC', 'stream-sync'),
+            ('ENGINEX_PERF_TUNE', 'enginex-perf-tune'),
         ):
             self.assertIn(f'Environment="{var}={dest}/bundle/bin/{prog}"', drop)
         # Downgrade restoration is retired; no leave script is emitted.
@@ -1809,14 +1811,29 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         self.assertEqual(res.returncode, 0, res.stderr)
         self.host_commands.write_text('')
 
+        self.assertTrue((src / 'bin/enginex-perf-tune').exists())
+        self.assertTrue((src / 'bin/enginex-perf-tune').stat().st_mode & 0o100)
+
         slice_text = (units / 'enginex-background.slice').read_text()
         for line in ('AllowedCPUs=3', 'CPUWeight=10', 'IOWeight=10'):
             self.assertIn(line, slice_text)
 
         guardian_text = (units / 'engine-guardian.service').read_text()
-        for line in ('CPUAffinity=3', 'CPUSchedulingPolicy=other', 'Nice=10',
+        for line in (f'Environment="ENGINEX_PERF_TUNE={dest}/bundle/bin/enginex-perf-tune"',
+                     'CPUAffinity=3', 'CPUSchedulingPolicy=other', 'Nice=10',
                      'IOSchedulingClass=best-effort', 'IOSchedulingPriority=7'):
             self.assertIn(line, guardian_text)
+
+        power_text = (units / 'enginex-power-profile.service').read_text()
+        for line in (f'ExecStart={dest}/bundle/bin/enginex-perf-tune --if-changed',
+                     f'Environment="ENGINEX_UI_DIR={dest}/ui"',
+                     'CPUAffinity=3', 'Nice=10'):
+            self.assertIn(line, power_text)
+
+        udev_rule = run_dir / 'udev/rules.d/65-enginex-power.rules'
+        self.assertTrue(udev_rule.exists())
+        self.assertIn('SUBSYSTEM=="power_supply", ACTION=="change", TAG+="systemd", ENV{SYSTEMD_WANTS}+="enginex-power-profile.service"',
+                      udev_rule.read_text())
 
         for svc in ('enginex-stream-sync.service', 'enginex-rb-bridge.service', 'enginex-deemixd.service'):
             txt = (units / svc).read_text()
@@ -1839,9 +1856,12 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         self.assertEqual(res.returncode, 0, res.stderr)
         cmds = self.host_commands.read_text()
         self.assertIn('stop enginex-background.slice', cmds)
+        self.assertIn('stop enginex-power-profile.service', cmds)
         self.host_commands.write_text('')
         self.assertFalse((units / 'enginex-background.slice').exists())
         self.assertFalse((units / 'engine-guardian.service').exists())
+        self.assertFalse((units / 'enginex-power-profile.service').exists())
+        self.assertFalse(udev_rule.exists())
 
 if __name__ == '__main__':
     unittest.main()

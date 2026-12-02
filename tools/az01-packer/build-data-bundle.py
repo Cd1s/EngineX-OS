@@ -458,6 +458,7 @@ Environment="ENGINEX_UI_HOOK=$lib_hook"
 Environment="ENGINEX_ENGINE_GUARDIAN=$bin_dir/engine-guardian"
 Environment="ENGINEX_RB_BRIDGE=$bin_dir/rb-bridge"
 Environment="ENGINEX_STREAM_SYNC=$bin_dir/stream-sync"
+Environment="ENGINEX_PERF_TUNE=$bin_dir/enginex-perf-tune"
 ExecStart=
 ExecStart=$bin_dir/engine-ui-guard service /usr/Engine/Scripts/runengine
 Environment="QT_LOGGING_CONF=/data/logging.ini"
@@ -527,6 +528,7 @@ Before=engine.service
 [Service]
 ExecStart=$bin_dir/engine-ui-guard watch
 Environment="ENGINEX_ENGINE_GUARDIAN=$bin_dir/engine-guardian"
+Environment="ENGINEX_PERF_TUNE=$bin_dir/enginex-perf-tune"
 Restart=on-failure
 RestartSec=1
 CPUAffinity=3
@@ -534,6 +536,26 @@ CPUSchedulingPolicy=other
 Nice=10
 IOSchedulingClass=best-effort
 IOSchedulingPriority=7
+EOF
+
+cat <<EOF > /run/systemd/system/enginex-power-profile.service
+[Unit]
+Description=EngineX dynamic AC/battery power profile
+After=engine.service
+
+[Service]
+Type=oneshot
+ExecStart=$bin_dir/enginex-perf-tune --if-changed
+Environment="ENGINEX_UI_DIR=$dest/ui"
+CPUAffinity=3
+Nice=10
+EOF
+
+udev_dir=${ENGINEX_UDEV_RUN_DIR:-/run/udev/rules.d}
+mkdir -p "$udev_dir"
+cat <<'EOF' > "$udev_dir/65-enginex-power.rules"
+# Dynamic AC <-> battery power profile switching via systemd (no long udev helpers).
+SUBSYSTEM=="power_supply", ACTION=="change", TAG+="systemd", ENV{SYSTEMD_WANTS}+="enginex-power-profile.service"
 EOF
 
 # Converts a rekordbox stick inside the mount, before Engine sees it (as on the 1st-gen images).
@@ -768,6 +790,7 @@ fi
 # Sticks mounted before this ran never went through the edisksd hook.
 # In a chroot systemctl only prints "Running in chroot, ignoring" and exits 0, so require systemd as PID 1.
 if [ "$(cat "${ENGINEX_PID1_COMM:-/proc/1/comm}" 2>/dev/null)" = systemd ] && systemctl daemon-reload >/dev/null 2>&1; then
+    [ -n "${ENGINEX_CUSTOM:-}" ] || [ -n "${ENGINEX_UDEV_RUN_DIR:-}" ] || ! command -v udevadm >/dev/null 2>&1 || udevadm control --reload-rules >/dev/null 2>&1 || :
     # A service switched off since the last run (its unit is gone now) stops as well.
     [ -n "$rb_bridge_on" ] || systemctl stop --no-block enginex-rb-bridge.service 2>/dev/null || :
     [ -n "$deemixd_on" ] || systemctl stop --no-block enginex-deemixd.service 2>/dev/null || :
@@ -1030,7 +1053,7 @@ rm -rf "$dest/bundle"
 if [ -z "${ENGINEX_CUSTOM:-}" ]; then
     if command -v systemctl >/dev/null 2>&1 && systemctl is-active basic.target >/dev/null 2>&1; then
         # enginex-deemixd: the unit's name before 5.3.0.5 (#234), still loaded until a reboot after an update.
-        for applet in stream-sync rb-bridge deemixd data-grow "$legacy_deemix"; do
+        for applet in stream-sync rb-bridge deemixd data-grow power-profile "$legacy_deemix"; do
             systemctl stop "enginex-$applet.service" 2>/dev/null || :
             rm -f "/run/systemd/system/enginex-$applet.service"
         done
@@ -1040,14 +1063,17 @@ if [ -z "${ENGINEX_CUSTOM:-}" ]; then
               /run/systemd/system/enginex-background.slice
         rm -f /run/systemd/system/engine.service.d/99-enginex.conf /run/systemd/system/edisksd.service.d/99-enginex.conf \
               /run/systemd/system/engine.service.d/${legacy_dropin} /run/systemd/system/edisksd.service.d/${legacy_dropin} \
-              /run/systemd/timesyncd.conf.d/10-enginex-ntp.conf /run/enginex-tz-newer /run/enginex/leave.sh
+              /run/systemd/timesyncd.conf.d/10-enginex-ntp.conf /run/enginex-tz-newer /run/enginex/leave.sh \
+              /run/enginex/power-profile-mode "${ENGINEX_UDEV_RUN_DIR:-/run/udev/rules.d}/65-enginex-power.rules"
         systemctl daemon-reload 2>/dev/null || :
+        [ -n "${ENGINEX_UDEV_RUN_DIR:-}" ] || [ "${ENGINEX_PID1_COMM:-/proc/1/comm}" != /proc/1/comm ] || ! command -v udevadm >/dev/null 2>&1 || udevadm control --reload-rules 2>/dev/null || :
         systemctl restart --no-block edisksd.service systemd-timesyncd.service 2>/dev/null || :
     fi
     pkill -x enginex-suite 2>/dev/null || :
     pkill -x "$legacy_suite" 2>/dev/null || :
     rm -f /run/systemd/system/enginex-stream-sync.service \
           /run/systemd/system/enginex-data-grow.service \
+          /run/systemd/system/enginex-power-profile.service \
           /run/systemd/system/engine-guardian.service \
           /run/systemd/system/enginex-rb-bridge.service \
           /run/systemd/system/enginex-deemixd.service \
@@ -1057,7 +1083,8 @@ if [ -z "${ENGINEX_CUSTOM:-}" ]; then
           /run/systemd/system/edisksd.service.d/99-enginex.conf \
           /run/systemd/system/engine.service.d/${legacy_dropin} \
           /run/systemd/system/edisksd.service.d/${legacy_dropin} \
-          /run/systemd/timesyncd.conf.d/10-enginex-ntp.conf /run/enginex-tz-newer
+          /run/systemd/timesyncd.conf.d/10-enginex-ntp.conf /run/enginex-tz-newer \
+          /run/enginex/power-profile-mode "${ENGINEX_UDEV_RUN_DIR:-/run/udev/rules.d}/65-enginex-power.rules"
 fi
 # Bytecode is disposable and must not outlive the resource pack that produced it.
 rm -rf "$dest/ui/qml-cache"
@@ -1286,6 +1313,8 @@ def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=No
                                   'rootfs-overlay/etc/enginex/engine-ui-guard').read_bytes(), 0o755)
     files['bin/enginex-sd-highspeed'] = ((Path(__file__).resolve().parents[2] /
                                           'rootfs-overlay/usr/local/bin/enginex-sd-highspeed').read_bytes(), 0o755)
+    files['bin/enginex-perf-tune'] = ((Path(__file__).resolve().parents[2] /
+                                       'rootfs-overlay/usr/local/bin/enginex-perf-tune').read_bytes(), 0o755)
     files['ui-packs.tar'] = (ui_packs_tar(ui_packs), 0o644)
     files['version.txt'] = (f'{version}\n'.encode(), 0o644)
     files['model'] = (f'{prefix}\n'.encode(), 0o644)  # install.sh refuses it on another model (BH-G2-1)

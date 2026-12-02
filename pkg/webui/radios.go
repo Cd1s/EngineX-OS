@@ -1,17 +1,15 @@
 package webui
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
-
-	"github.com/Cd1s/EngineX-OS/pkg/wifi"
 )
 
 // storedFalse reports whether an INI-style file has key set to false in section (key
@@ -191,110 +189,6 @@ func bluetoothPowerOff(ctx context.Context) error {
 	return err
 }
 
-type wifiInterfaceState struct {
-	up    bool
-	index int
-}
-
-func readWiFiInterfaceState() wifiInterfaceState {
-	iface, err := net.InterfaceByName("wlan0")
-	if err != nil {
-		return wifiInterfaceState{}
-	}
-	return wifiInterfaceState{up: iface.Flags&net.FlagUp != 0, index: iface.Index}
-}
-
-func readWiFiPowerSaveOn() bool {
-	on, err := wifi.GetPowerSave("wlan0")
-	return err == nil && on
-}
-
-// DisableWiFiPowerSave keeps 802.11 power saving off on wlan0 until ctx ends.
-// Stock kernel 6.18 initializes wdev->ps=1 on new wireless interfaces and a
-// BCM4339 firmware/SDIO reset re-probes wlan0 with a new ifindex and power
-// saving re-enabled; wpa_supplicant can also set power_save. Steady-state
-// passes read only interface state and kernel wdev->ps (no driver I/O or iw
-// fork) and write only on first UP, retry after error, DOWN->UP, ifindex
-// change, or kernel power_save flipping back on.
-func DisableWiFiPowerSave(ctx context.Context) {
-	if guardHostCommand("iw") != nil {
-		return
-	}
-	disableWiFiPowerSave(ctx, 5*time.Second, readWiFiInterfaceState, readWiFiPowerSaveOn, func() error {
-		return setWiFiPowerSaveOff(ctx)
-	})
-}
-
-func setWiFiPowerSaveOff(ctx context.Context) error {
-	if stock, err := exec.LookPath("iw"); err == nil {
-		c, cancel := context.WithTimeout(ctx, 3*time.Second)
-		defer cancel()
-		out, err := exec.CommandContext(c, stock, "dev", "wlan0", "set", "power_save", "off").CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("iw: %w: %s", err, strings.TrimSpace(string(out)))
-		}
-		return nil
-	}
-	return wifi.SetPowerSave("wlan0", false)
-}
-
-func disableWiFiPowerSave(ctx context.Context, every time.Duration, state func() wifiInterfaceState, psOn func() bool, disable func() error) {
-	tick := time.NewTicker(every)
-	defer tick.Stop()
-	applied, everApplied, errLogged := false, false, false
-	prevIndex := 0
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-		st := state()
-		if !st.up {
-			applied = false
-			errLogged = false
-			if st.index == 0 {
-				prevIndex = 0
-			}
-		} else {
-			reason := ""
-			switch {
-			case applied && st.index != prevIndex:
-				reason = "interface reset"
-			case !applied:
-				reason = "interface up"
-			case psOn != nil && psOn():
-				reason = "power_save re-enabled"
-			}
-			if reason != "" {
-				if err := disable(); err != nil {
-					if ctx.Err() != nil {
-						return
-					}
-					applied = false
-					if !errLogged {
-						errLogged = true
-						log.Printf("stream-sync: could not disable Wi-Fi power saving: %v", err)
-					}
-				} else {
-					applied = true
-					prevIndex = st.index
-					errLogged = false
-					if !everApplied {
-						everApplied = true
-						log.Print("stream-sync: Wi-Fi power saving disabled on wlan0")
-					} else {
-						log.Printf("stream-sync: Wi-Fi power saving re-disabled on wlan0 (%s)", reason)
-					}
-				}
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-		}
-	}
-}
-
 // strayEthernetDefault finds a default route on eth0 with no gateway, while wlan0 has
 // a real one. connman adds it when a cable to a computer or another deck has no DHCP
 // server, and it would take all internet traffic away from Wi-Fi.
@@ -425,13 +319,19 @@ func GuardRoutes(ctx context.Context) {
 	if guardHostCommand("ip") != nil {
 		return // never the routes of a machine that is not a deck
 	}
-	guardRoutes(ctx, arpConf, 5*time.Second)
+	guardRoutesWithRouteTable(ctx, arpConf, "/proc/net/route", 5*time.Second)
 }
 
 func guardRoutes(ctx context.Context, conf string, every time.Duration) {
+	guardRoutesWithRouteTable(ctx, conf, "", every)
+}
+
+func guardRoutesWithRouteTable(ctx context.Context, conf, routeTablePath string, every time.Duration) {
 	tick := time.NewTicker(every)
 	defer tick.Stop()
 	own, said := false, false
+	var lastRoute []byte
+	hasLastRoute := false
 	for {
 		// From the start, not from the first shared subnet on: a pass comes up to 5 s
 		// after the second address, and until then either interface asked and answered
@@ -456,7 +356,34 @@ func guardRoutes(ctx context.Context, conf string, every time.Duration) {
 				}
 			}
 		}
-		guardRoutesOnce(ctx, conf)
+		shouldCheckRoutes := true
+		if routeTablePath != "" {
+			if raw, err := os.ReadFile(routeTablePath); err == nil {
+				switch {
+				case hasLastRoute && bytes.Equal(raw, lastRoute):
+					shouldCheckRoutes = false
+				case !bytes.Contains(raw, []byte("eth0\t")) || !bytes.Contains(raw, []byte("wlan0\t")):
+					// Both strayEthernetDefault and wifiTwinRoutes require eth0 and wlan0 routes.
+					lastRoute = raw
+					hasLastRoute = true
+					shouldCheckRoutes = false
+				}
+			} else {
+				hasLastRoute = false
+			}
+		}
+		if shouldCheckRoutes {
+			if guardRoutesOnce(ctx, conf) && routeTablePath != "" {
+				if post, err := os.ReadFile(routeTablePath); err == nil {
+					lastRoute = post
+					hasLastRoute = true
+				} else {
+					hasLastRoute = false
+				}
+			} else {
+				hasLastRoute = false
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -465,14 +392,16 @@ func guardRoutes(ctx context.Context, conf string, every time.Duration) {
 	}
 }
 
-func guardRoutesOnce(ctx context.Context, conf string) {
+func guardRoutesOnce(ctx context.Context, conf string) bool {
 	out, err := exec.CommandContext(ctx, "ip", "route", "show").Output()
 	if err != nil {
-		return
+		return false
 	}
-	if target, ok := strayEthernetDefault(string(out)); ok {
+	ok := true
+	if target, hasStray := strayEthernetDefault(string(out)); hasStray {
 		if err := exec.CommandContext(ctx, "ip", "route", "del", target, "dev", "eth0", "scope", "link").Run(); err != nil {
 			log.Printf("stream-sync: could not remove the stray eth0 route: %v", err)
+			ok = false
 		} else {
 			log.Printf("stream-sync: removed a default route on eth0 that took traffic from Wi-Fi")
 		}
@@ -482,7 +411,7 @@ func guardRoutesOnce(ctx context.Context, conf string) {
 		// Before the cable goes first, never after: see ownARPAddress.
 		if err := ownARPAddress(conf); err != nil {
 			log.Printf("stream-sync: the cable does not go before Wi-Fi: %v", err)
-			return
+			return false
 		}
 	}
 	for i := range del {
@@ -490,13 +419,16 @@ func guardRoutesOnce(ctx context.Context, conf string) {
 		if add[i] != nil {
 			if err := exec.CommandContext(ctx, "ip", add[i]...).Run(); err != nil {
 				log.Printf("stream-sync: could not put the cable before Wi-Fi on %s: %v", del[i][2], err)
+				ok = false
 				continue
 			}
 		}
 		if err := exec.CommandContext(ctx, "ip", del[i]...).Run(); err != nil {
 			log.Printf("stream-sync: could not put the cable before Wi-Fi on %s: %v", del[i][2], err)
+			ok = false
 		} else {
 			log.Printf("stream-sync: %s is on the cable and on Wi-Fi: the cable goes first", del[i][2])
 		}
 	}
+	return ok
 }

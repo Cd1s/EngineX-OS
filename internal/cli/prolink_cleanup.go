@@ -547,7 +547,7 @@ func newProlinkCleanupWatcher() *prolinkCleanupWatcher {
 	}
 }
 
-func (cw *prolinkCleanupWatcher) step(ctx context.Context) {
+func (cw *prolinkCleanupWatcher) step(ctx context.Context) bool {
 	mounts := cw.list()
 	statFn := cw.statMount
 	if statFn == nil {
@@ -595,7 +595,7 @@ func (cw *prolinkCleanupWatcher) step(ctx context.Context) {
 
 	for _, k := range ready {
 		if ctx.Err() != nil {
-			return
+			return false
 		}
 		info, lerr := os.Lstat(filepath.Join(k.mount, prolinkCacheDirName))
 		if lerr != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
@@ -641,6 +641,17 @@ func (cw *prolinkCleanupWatcher) step(ctx context.Context) {
 		cw.handled[k] = true
 		cw.mu.Unlock()
 	}
+
+	cw.mu.Lock()
+	pending := false
+	for _, k := range activeKeys {
+		if !cw.handled[k] {
+			pending = true
+			break
+		}
+	}
+	cw.mu.Unlock()
+	return pending
 }
 
 func watchProlinkCacheCleanup(ctx context.Context) {
@@ -648,14 +659,43 @@ func watchProlinkCacheCleanup(ctx context.Context) {
 		return
 	}
 	cw := newProlinkCleanupWatcher()
-	tick := time.NewTicker(prolinkCleanupPollEvery)
-	defer tick.Stop()
+	mountEv, stopMountWatch := bridge.WatchMountChanges(ctx)
+	defer stopMountWatch()
+
+	var tick *time.Ticker
+	var tickC <-chan time.Time
+	defer func() {
+		if tick != nil {
+			tick.Stop()
+		}
+	}()
+	syncTick := func(pending bool) {
+		if pending || mountEv == nil {
+			if tick == nil {
+				tick = time.NewTicker(prolinkCleanupPollEvery)
+				tickC = tick.C
+			}
+		} else if tick != nil {
+			tick.Stop()
+			tick = nil
+			tickC = nil
+		}
+	}
+
+	syncTick(cw.step(ctx))
 	for {
-		cw.step(ctx)
 		select {
 		case <-ctx.Done():
 			return
-		case <-tick.C:
+		case <-tickC:
+			syncTick(cw.step(ctx))
+		case _, ok := <-mountEv:
+			if !ok {
+				mountEv = nil
+				syncTick(cw.step(ctx))
+				continue
+			}
+			syncTick(cw.step(ctx))
 		}
 	}
 }

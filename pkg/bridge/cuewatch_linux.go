@@ -24,6 +24,12 @@ func drainMountinfo(fd int) {
 	}
 }
 
+// WatchMountChanges monitors /proc/self/mountinfo via Linux epoll (EPOLLPRI|EPOLLERR)
+// and emits a coalesced notification whenever the kernel mount table changes.
+func WatchMountChanges(ctx context.Context) (<-chan struct{}, func()) {
+	return watchMountChanges(ctx)
+}
+
 // watchMountChanges monitors /proc/self/mountinfo via Linux epoll (EPOLLPRI|EPOLLERR)
 // and emits a coalesced notification whenever the kernel mount table changes. Returns (nil, noop)
 // if epoll or /proc/self/mountinfo setup fails so callers fall back to polling safely.

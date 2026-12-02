@@ -39,9 +39,9 @@ func freeAddr(t *testing.T) string {
 }
 
 func shortPauses(t *testing.T) {
-	p, b, m := deemixdPause, deemixdMaxBackoff, deemixdMissing
-	deemixdPause, deemixdMaxBackoff, deemixdMissing = 20*time.Millisecond, 50*time.Millisecond, 20*time.Millisecond
-	t.Cleanup(func() { deemixdPause, deemixdMaxBackoff, deemixdMissing = p, b, m })
+	p, h, b, m := deemixdPause, deemixdHealthyPause, deemixdMaxBackoff, deemixdMissing
+	deemixdPause, deemixdHealthyPause, deemixdMaxBackoff, deemixdMissing = 20*time.Millisecond, 20*time.Millisecond, 50*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() { deemixdPause, deemixdHealthyPause, deemixdMaxBackoff, deemixdMissing = p, h, b, m })
 }
 
 func waitFor(t *testing.T, what string, cond func() bool) {

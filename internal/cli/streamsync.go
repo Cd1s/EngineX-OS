@@ -171,7 +171,6 @@ func StreamSync(args []string) error {
 	go ui.SyncRelaySettings(ctx)
 	go ui.RestoreSSH(ctx) // first generation: the console's SSH settings after a boot
 	go webui.GuardRoutes(ctx)
-	go webui.DisableWiFiPowerSave(ctx)
 	dl.RemoveStaleParts()
 	dl.Trim("")
 	// A conversion job that was killed left its status behind: a service start clears it.

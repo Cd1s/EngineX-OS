@@ -146,6 +146,45 @@ func TestProlinkExportStartsWhenUSBArrives(t *testing.T) {
 	}
 }
 
+func TestRetryExportWakesOnProlinkWakeSignal(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "usb")
+	uiDir := t.TempDir()
+	cfg := Config{
+		UIDir:    uiDir,
+		StateDir: t.TempDir(),
+		ProlinkExport: prolink.ExportConfig{
+			Root:          root,
+			IP:            net.IPv4(127, 64, 0, 9),
+			MAC:           net.HardwareAddr{2, 0, 0, 0, 0, 9},
+			DBAddr:        "127.64.0.9:0",
+			PortmapAddr:   "127.64.0.9:0",
+			DiscoveryAddr: "127.64.0.9:0",
+			StatusAddr:    "127.64.0.9:0",
+			AnnounceAddr:  "127.64.0.9:9",
+			BeatAddr:      "127.64.0.9:0",
+			ProbeDuration: time.Millisecond,
+		},
+	}
+	ui := New(cfg, nil)
+	defer ui.Close()
+	if ui.tryExport() {
+		t.Fatal("tryExport should report false while ProlinkShare is off")
+	}
+	testfixture.Export(t, root)
+	ui.uiMu.Lock()
+	if err := os.WriteFile(filepath.Join(uiDir, "settings.conf"), []byte("prolink_share=1\n"), 0o600); err != nil {
+		ui.uiMu.Unlock()
+		t.Fatal(err)
+	}
+	ui.uiMu.Unlock()
+	ui.wakeProlinkExport()
+	for until := time.Now().Add(2 * time.Second); !ui.prolinkExport.Status().Enabled; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatal("retryExport did not wake on prolinkWake signal")
+		}
+	}
+}
+
 // #217: a console's Line In CDJ has no Engine deck that takes master from ours,
 // so Engine always has one of our decks as master. MASTER pressed on another of
 // our decks asks the CDJ for the link's master again.

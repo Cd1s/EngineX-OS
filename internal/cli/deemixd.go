@@ -20,9 +20,10 @@ const (
 
 // Waits between checks and restarts; tests shorten them.
 var (
-	deemixdPause      = 3 * time.Second
-	deemixdMaxBackoff = time.Minute
-	deemixdMissing    = 30 * time.Second
+	deemixdPause        = 3 * time.Second
+	deemixdHealthyPause = 15 * time.Second
+	deemixdMaxBackoff   = time.Minute
+	deemixdMissing      = 30 * time.Second
 	// minimal-club-mode writes this to pause the downloader; a var so tests can point it elsewhere.
 	deemixdPausedFlag = "/data/enginex/mods-state/minimal-club-mode/paused.json"
 )
@@ -59,7 +60,7 @@ func superviseDeemixd(ctx context.Context, addr, bin string, args ...string) {
 	backoff := deemixdPause
 	reported := false
 	for {
-		wait := deemixdPause
+		wait := deemixdHealthyPause
 		if _, err := os.Stat(deemixdPausedFlag); err == nil {
 			wait = deemixdPause // minimal-club-mode paused the downloader: do not respawn it
 		} else if !listening(addr) {
@@ -79,7 +80,7 @@ func superviseDeemixd(ctx context.Context, addr, bin string, args ...string) {
 				if listening(addr) {
 					// systemd's enginex-deemixd bound 127.0.0.1:6595 while this child started (#159).
 					backoff = deemixdPause
-					wait = deemixdPause
+					wait = deemixdHealthyPause
 				} else {
 					// A crash loop must not spin; a long run earns a quick restart.
 					if time.Since(started) > 30*time.Second {

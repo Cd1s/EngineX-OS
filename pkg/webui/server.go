@@ -193,10 +193,12 @@ type Server struct {
 	uiMutActive      atomic.Int64
 	uiMutGen         atomic.Uint64
 
-	prolinkExport *prolink.Exporter
-	closed        chan struct{}
-	closeOnce     sync.Once
-	lanProbeWG    sync.WaitGroup
+	prolinkExport  *prolink.Exporter
+	prolinkWake    chan struct{}
+	prolinkRetryWG sync.WaitGroup
+	closed         chan struct{}
+	closeOnce      sync.Once
+	lanProbeWG     sync.WaitGroup
 
 	streamOvMu sync.Mutex
 	streamOv   *streamOverviewQueue
@@ -325,17 +327,20 @@ func New(cfg Config, jobs *Jobs) *Server {
 		}
 	}
 	s.prolinkExport = prolink.NewExporter(exportCfg)
+	s.prolinkWake = make(chan struct{}, 1)
 	s.closed = make(chan struct{})
 	s.uiMu.Lock()
 	s.migrateLinkedViewLocked()
 	s.uiMu.Unlock()
-	s.applyShadowFlags(s.loadUI())
+	initUI := s.loadUI()
+	s.applyShadowFlags(initUI)
 	s.startDeckShareBeacon()
 	if isDeckStateDir(cfg.StateDir) { // on the deck, not in tests
 		go serveSpotifyConnectMDNS(s.closed)
 	}
-	go s.retryExport(10 * time.Second)
-	if s.loadUI().ProlinkShare {
+	s.prolinkRetryWG.Add(1)
+	go s.retryExport(10*time.Second, initUI.ProlinkShare)
+	if initUI.ProlinkShare {
 		// A missing drive or occupied port must not prevent the normal console
 		// from starting. The export status reports whether it actually started.
 		if err := s.prolinkExport.SetEnabled(true); err != nil {
@@ -563,26 +568,67 @@ func New(cfg Config, jobs *Jobs) *Server {
 	return s
 }
 
-// retryExport starts a saved-ON export once a Rekordbox USB is mounted (#63).
-func (s *Server) retryExport(every time.Duration) {
-	t := time.NewTicker(every)
-	defer t.Stop()
-	for {
+// wakeProlinkExport nudges retryExport when ProlinkShare transitions on.
+func (s *Server) wakeProlinkExport() {
+	if s.prolinkWake != nil {
 		select {
-		case <-s.closed:
-			return
-		case <-t.C:
-			s.tryExport()
+		case s.prolinkWake <- struct{}{}:
+		default:
 		}
 	}
 }
 
-func (s *Server) tryExport() {
+// retryExport starts a saved-ON export once a Rekordbox USB is mounted (#63),
+// staying parked with zero wakeups while ProlinkShare is off.
+func (s *Server) retryExport(every time.Duration, initOn bool) {
+	defer s.prolinkRetryWG.Done()
+	var t *time.Ticker
+	var tickC <-chan time.Time
+	defer func() {
+		if t != nil {
+			t.Stop()
+		}
+	}()
+	startTick := func() {
+		if t == nil {
+			t = time.NewTicker(every)
+			tickC = t.C
+		}
+	}
+	stopTick := func() {
+		if t != nil {
+			t.Stop()
+			t = nil
+			tickC = nil
+		}
+	}
+	if initOn {
+		startTick()
+	}
+	for {
+		select {
+		case <-s.closed:
+			return
+		case <-s.prolinkWake:
+			if s.tryExport() {
+				startTick()
+			} else {
+				stopTick()
+			}
+		case <-tickC:
+			if !s.tryExport() {
+				stopTick()
+			}
+		}
+	}
+}
+
+func (s *Server) tryExport() bool {
 	s.uiMu.Lock()
 	on := s.loadUI().ProlinkShare
 	s.uiMu.Unlock()
 	if !on {
-		return
+		return false
 	}
 	if s.prolinkExport.Status().Enabled {
 		if err := s.prolinkExport.Rebind(); err != nil {
@@ -591,11 +637,13 @@ func (s *Server) tryExport() {
 	} else if s.prolinkExport.SetEnabled(true) == nil {
 		log.Printf("stream-sync: Pro DJ Link export started")
 	}
+	return true
 }
 
 // Close releases optional network exports, including active dbserver clients.
 func (s *Server) Close() {
 	s.closeOnce.Do(func() { close(s.closed) })
+	s.prolinkRetryWG.Wait()
 	s.askClose() // Line In's and Share Decks' listener (#329)
 	s.closeDeckShareBeacon()
 	s.lanProbeWG.Wait()
