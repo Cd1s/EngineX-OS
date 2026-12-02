@@ -960,7 +960,22 @@ static int px_write_ready(const char *path) { return ready_write(path, "armhf-px
 #define CFX_READY "/run/enginex-colorfx.ready"
 static const char *cfx_ready_path = CFX_READY;
 enum { CFX_CHANNELS = 4 };
-static int cfx_installed, cfx_style; /* cfx_style: pioneer_fx= in settings.conf, the channel knobs only */
+enum {
+    CFX_TYPE_UNKNOWN = 0, /* synthetic unit-test control with NULL/empty std::string */
+    CFX_TYPE_NONE    = 1, /* "None" (Sweep FX bypassed) */
+    CFX_TYPE_FILTER  = 2, /* "Filter" / "Filter Roll" */
+    CFX_TYPE_WASH    = 3, /* "Wash" / "Reverb" */
+    CFX_TYPE_ECHO    = 4, /* "Dub Echo" */
+    CFX_TYPE_NOISE   = 5, /* "Noise" */
+};
+enum {
+    CFX_SLOT_ECHO   = 0, /* default: only ECHO ("Dub Echo") plays Color FX Style; FILTER/NOISE/WASH stay stock */
+    CFX_SLOT_WASH   = 1,
+    CFX_SLOT_NOISE  = 2,
+    CFX_SLOT_FILTER = 3,
+    CFX_SLOT_ALL    = 4,
+};
+static int cfx_installed, cfx_style, cfx_slot; /* cfx_style: pioneer_fx=, cfx_slot: color_fx_slot= */
 static void *cfx_value_original, *cfx_process_original;
 static struct cfx_channel {
     void *node, *spare;    /* ChannelSweepFx pair: armhf +0x38/+0x3c, az04 +0x60/+0x68 (pre/post fader) */
@@ -973,6 +988,7 @@ static struct cfx_channel {
  * time must read centre, which is stock, never full wet. Kept out of cfx_channels on purpose: one non-zero
  * initialiser there would move that whole array, delay banks included, from .bss into the file (+16 MB per .so). */
 static unsigned cfx_knobs[CFX_CHANNELS] = {[0 ... CFX_CHANNELS - 1] = 0x3f000000u};
+static unsigned cfx_types[CFX_CHANNELS]; /* per-channel active SweepFxControl type (CFX_TYPE_*) */
 typedef void (*cfx_value_fn)(void *, float);
 typedef void (*cfx_process_fn)(void *, int, float **, int, float **, int, void *, void *);
 
@@ -982,6 +998,47 @@ static float cfx_amount(float v) {
     return a > 1.0f ? 1.0f : a;
 }
 static int cfx_is_post(int style) { return style == SC_PFX_DUB_ECHO || style == SC_PFX_SPACE; }
+static int cfx_parse_slot(const char *s) {
+    if (!s) return CFX_SLOT_ECHO;
+    while (*s == ' ' || *s == '\t') ++s;
+    size_t n = strcspn(s, " \t\r\n");
+    if (n == 4 && !memcmp(s, "wash", 4)) return CFX_SLOT_WASH;
+    if (n == 5 && !memcmp(s, "noise", 5)) return CFX_SLOT_NOISE;
+    if (n == 6 && !memcmp(s, "filter", 6)) return CFX_SLOT_FILTER;
+    if (n == 3 && !memcmp(s, "all", 3)) return CFX_SLOT_ALL;
+    return CFX_SLOT_ECHO;
+}
+/* SweepFxControl stores its active effect name as a libstdc++ std::string at +0x20/+0x24 (armhf)
+ * or +0x40/+0x48 (aarch64), updated in SweepFxControl::setType before calling vtable slot 4
+ * (setValue -> hook_cfx_value). Verified across 5.3.0, 5.3.0-sclive4, and 5.3.0-az04. */
+static int cfx_parse_control_type(const void *control) {
+#if defined(__aarch64__)
+    const char *p = *(const char *const *)((const char *)control + 0x40);
+    size_t n = *(const size_t *)((const char *)control + 0x48);
+#else
+    const char *p = *(const char *const *)((const char *)control + 0x20);
+    size_t n = *(const uint32_t *)((const char *)control + 0x24);
+#endif
+    if (!p || n == 0 || n > 32) return CFX_TYPE_UNKNOWN;
+    if (n == 4 && !memcmp(p, "None", 4)) return CFX_TYPE_NONE;
+    if (n == 8 && !memcmp(p, "Dub Echo", 8)) return CFX_TYPE_ECHO;
+    if ((n == 6 && !memcmp(p, "Filter", 6)) || (n == 11 && !memcmp(p, "Filter Roll", 11))) return CFX_TYPE_FILTER;
+    if ((n == 4 && !memcmp(p, "Wash", 4)) || (n == 6 && !memcmp(p, "Reverb", 6))) return CFX_TYPE_WASH;
+    if (n == 5 && !memcmp(p, "Noise", 5)) return CFX_TYPE_NOISE;
+    return CFX_TYPE_NONE;
+}
+static int cfx_slot_matches(int slot, int type) {
+    if (type == CFX_TYPE_NONE) return 0;
+    if (type == CFX_TYPE_UNKNOWN) return 1;
+    switch (slot) {
+        case CFX_SLOT_ECHO:   return type == CFX_TYPE_ECHO;
+        case CFX_SLOT_WASH:   return type == CFX_TYPE_WASH;
+        case CFX_SLOT_NOISE:  return type == CFX_TYPE_NOISE;
+        case CFX_SLOT_FILTER: return type == CFX_TYPE_FILTER;
+        case CFX_SLOT_ALL:    return 1;
+        default:              return type == CFX_TYPE_ECHO;
+    }
+}
 static void hook_cfx_value(void *control, float v) {
 #if defined(__aarch64__)
     void *node = *(void **)((char *)control + 0x60), *spare = *(void **)((char *)control + 0x68);
@@ -990,6 +1047,7 @@ static void hook_cfx_value(void *control, float v) {
 #endif
     unsigned bits;
     memcpy(&bits, &v, sizeof bits);
+    int type = cfx_parse_control_type(control);
     // shortcut: CFX_CHANNELS slots, claimed on a channel's first knob move; a fifth channel stays stock.
     for (unsigned i = 0; node && i < CFX_CHANNELS; ++i) {
         struct cfx_channel *c = &cfx_channels[i];
@@ -997,6 +1055,7 @@ static void hook_cfx_value(void *control, float v) {
         if (__atomic_load_n(&c->node, __ATOMIC_ACQUIRE) != node &&
             !__atomic_compare_exchange_n(&c->node, &expected, node, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) continue;
         __atomic_store_n(&c->spare, spare, __ATOMIC_RELEASE);
+        __atomic_store_n(&cfx_types[i], (unsigned)type, __ATOMIC_RELEASE);
         __atomic_store_n(&cfx_knobs[i], bits, __ATOMIC_RELEASE);
         break;
     }
@@ -1012,14 +1071,17 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
         else if (__atomic_load_n(&cfx_channels[i].spare, __ATOMIC_ACQUIRE) == node) c = &cfx_channels[i], ci = i;
     }
     int style = __atomic_load_n(&cfx_style, __ATOMIC_RELAXED);
+    int slot = __atomic_load_n(&cfx_slot, __ATOMIC_RELAXED);
     int stereo = c && ins == 2 && outs == 2 && in && out && in[0] && in[1] && out[0] && out[1] && frames > 0;
     float v = 0.5f, amount = 0.0f;
+    int type = CFX_TYPE_NONE;
     if (stereo) {
         unsigned bits = __atomic_load_n(&cfx_knobs[ci], __ATOMIC_ACQUIRE);
+        type = (int)__atomic_load_n(&cfx_types[ci], __ATOMIC_ACQUIRE);
         memcpy(&v, &bits, sizeof v);
         amount = cfx_amount(v);
     }
-    if (!style || amount == 0.0f) {
+    if (!style || amount == 0.0f || !cfx_slot_matches(slot, type)) {
         if (stereo && !main) {
             for (unsigned ch = 0; ch < 2; ++ch)
                 if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
@@ -1280,7 +1342,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
         return;
     had_settings = have_settings;
     if (have_settings) previous = st;
-    int on = 0, gain = 0, hifi = 0, echo = 0, led = 100, btout = 0, dprot = 1, style = 0;
+    int on = 0, gain = 0, hifi = 0, echo = 0, led = 100, btout = 0, dprot = 1, style = 0, slot = CFX_SLOT_ECHO;
     int phono_a = SC_PHONO_LINE, phono_b = SC_PHONO_LINE;
     struct sc_ms_config timing = {500, 0};
     FILE *f = fopen(spath, "r");
@@ -1305,6 +1367,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
                 if (n >= 10 && n <= 100) led = n;
             }
             else if (!strncmp(line, "pioneer_fx=", 11)) style = sc_pioneer_fx_parse(line + 11);
+            else if (!strncmp(line, "color_fx_slot=", 14)) slot = cfx_parse_slot(line + 14);
         }
         free(line);
         fclose(f);
@@ -1339,6 +1402,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     __atomic_store_n(&bt_out_pair, btout, __ATOMIC_RELAXED);
     __atomic_store_n(&echo_enabled, player_bypass ? 0 : echo, __ATOMIC_RELAXED);
     __atomic_store_n(&pfx_time_ms, timing.enabled ? timing.ms : 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&cfx_slot, slot, __ATOMIC_RELEASE);
     __atomic_store_n(&cfx_style, effective_cfx, __ATOMIC_RELEASE); /* never the master output */
     if (led != __atomic_load_n(&led_pct, __ATOMIC_RELAXED)) led_replay(led);
 }

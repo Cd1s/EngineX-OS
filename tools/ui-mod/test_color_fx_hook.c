@@ -23,11 +23,15 @@ static void stock_process(void *node, int ins, float **in, int outs, float **out
         for (int i = 0; i < frames; ++i) out[ch][i] = (ch < ins ? in[ch][i] : 0.0f) * 0.25f;
 }
 #if defined(__aarch64__)
-struct control { char head[0x60]; void *node, *spare; };
+struct control { char head0[0x40]; const char *type_ptr; size_t type_len; char head1[0x10]; void *node, *spare; };
 #else
-struct control { char head[0x38]; void *node, *spare; };
+struct control { char head0[0x20]; const char *type_ptr; uint32_t type_len; char head1[0x10]; void *node, *spare; };
 #endif
 static struct control ctl[4];
+static void set_ctrl_type(int k, const char *name) {
+    ctl[k].type_ptr = name;
+    ctl[k].type_len = name ? (uint32_t)strlen(name) : 0;
+}
 static char nodes[8];
 static unsigned lcg = 1;
 static float noise(void) { lcg = lcg * 1664525u + 1013904223u; return 0.25f * (float)((int)(lcg >> 8) % 65536 - 32768) / 65536.0f; }
@@ -534,10 +538,62 @@ int main(void) {
         prepare();
     }
 
+    // 5g. Sweep FX button slot isolation: default slot=echo only replaces "Dub Echo";
+    //     Filter, Filter Roll, Wash, Reverb, Noise, and None (Bypass) stay 100% stock!
+    cfx_style = SC_PFX_DUB_ECHO;
+    cfx_slot = CFX_SLOT_ECHO;
+    static const char *const non_echo_types[] = {"None", "Filter", "Filter Roll", "Wash", "Reverb", "Noise"};
+    for (unsigned t = 0; t < sizeof non_echo_types / sizeof *non_echo_types; ++t) {
+        set_ctrl_type(0, non_echo_types[t]);
+        knob(0, 0.05f);
+        assert(run(ctl[0].node, 16).stock && run(ctl[0].spare, 16).stock && !cfx_channels[0].dsp.current);
+        knob(0, 0.95f);
+        assert(run(ctl[0].node, 16).stock && run(ctl[0].spare, 16).stock && !cfx_channels[0].dsp.current);
+    }
+    // "Dub Echo" triggers Color FX Style on spare (+0x3c/+0x68), then switching to "Filter" mid-tail
+    // while knob stays off-center runs stock Filter and smoothly rings down the echo tail.
+    set_ctrl_type(0, "Dub Echo");
+    knob(0, 0.90f);
+    assert(!run(ctl[0].spare, 40).stock && cfx_channels[0].dsp_post == 1 && cfx_channels[0].dsp.current);
+    set_ctrl_type(0, "Filter");
+    knob(0, 0.90f);
+    assert(!run(ctl[0].spare, 1).stock && cfx_channels[0].dsp.current);
+    settles(0);
+    assert(run(ctl[0].node, 16).stock && run(ctl[0].spare, 16).stock);
+    prepare();
+    // Each selectable slot targets ONLY its own button; "None" (Bypass) stays stock even under CFX_SLOT_ALL.
+    cfx_slot = CFX_SLOT_WASH;
+    set_ctrl_type(0, "Dub Echo"); knob(0, 0.90f);
+    assert(run(ctl[0].node, 8).stock && run(ctl[0].spare, 8).stock);
+    set_ctrl_type(0, "Wash"); knob(0, 0.90f);
+    assert(!run(ctl[0].spare, 30).stock);
+    set_ctrl_type(0, "None"); knob(0, 0.90f); settles(0); prepare();
+    cfx_slot = CFX_SLOT_NOISE;
+    set_ctrl_type(0, "Filter"); knob(0, 0.90f);
+    assert(run(ctl[0].node, 8).stock && run(ctl[0].spare, 8).stock);
+    set_ctrl_type(0, "Noise"); knob(0, 0.90f);
+    assert(!run(ctl[0].spare, 30).stock);
+    set_ctrl_type(0, "None"); knob(0, 0.90f); settles(0); prepare();
+    cfx_slot = CFX_SLOT_FILTER;
+    set_ctrl_type(0, "Dub Echo"); knob(0, 0.90f);
+    assert(run(ctl[0].node, 8).stock && run(ctl[0].spare, 8).stock);
+    set_ctrl_type(0, "Filter"); knob(0, 0.90f);
+    assert(!run(ctl[0].spare, 30).stock);
+    set_ctrl_type(0, "None"); knob(0, 0.90f); settles(0); prepare();
+    cfx_slot = CFX_SLOT_ALL;
+    set_ctrl_type(0, "None"); knob(0, 0.90f);
+    assert(run(ctl[0].node, 16).stock && run(ctl[0].spare, 16).stock);
+    set_ctrl_type(0, "Filter"); knob(0, 0.90f);
+    assert(!run(ctl[0].spare, 30).stock);
+    set_ctrl_type(0, "None"); knob(0, 0.50f); settles(0); prepare();
+    set_ctrl_type(0, NULL);
+    cfx_slot = CFX_SLOT_ECHO;
+    cfx_style = 0;
+
     // 6. settings.conf: pioneer_fx= drives the channel knobs only, never the master output; players keep it Off.
     char dir[] = "/tmp/cfx-hook-XXXXXX";
     assert(mkdtemp(dir));
-    char board[PATH_MAX], conf[PATH_MAX];
+    static char board[PATH_MAX], conf[PATH_MAX];
     snprintf(board, sizeof board, "%s/product-code", dir);
     snprintf(conf, sizeof conf, "%s/settings.conf", dir);
     product_code_path = board;
@@ -549,10 +605,18 @@ int main(void) {
 #endif
     f = fopen(conf, "w"); fputs("pioneer_fx=dub_echo\n", f); fclose(f);
     cfx_style = 0;
+    cfx_slot = CFX_SLOT_ALL;
     lim_start_poll();
     usleep(250000);
     assert(__atomic_load_n(&cfx_style, __ATOMIC_RELAXED) == SC_PFX_DUB_ECHO);
+    assert(__atomic_load_n(&cfx_slot, __ATOMIC_RELAXED) == CFX_SLOT_ECHO);
     assert(__atomic_load_n(&pioneer_fx_mode, __ATOMIC_RELAXED) == 0);
+    f = fopen(conf, "w"); fputs("pioneer_fx=dub_echo\ncolor_fx_slot=wash\n", f); fclose(f);
+    usleep(250000);
+    assert(__atomic_load_n(&cfx_slot, __ATOMIC_RELAXED) == CFX_SLOT_WASH);
+    f = fopen(conf, "w"); fputs("pioneer_fx=dub_echo\ncolor_fx_slot=all\n", f); fclose(f);
+    usleep(250000);
+    assert(__atomic_load_n(&cfx_slot, __ATOMIC_RELAXED) == CFX_SLOT_ALL);
 #if defined(__aarch64__)
     f = fopen(board, "w"); fputs("RMZ2\n", f); fclose(f);
     f = fopen(conf, "w"); fputs("pioneer_fx=space\n", f); fclose(f);

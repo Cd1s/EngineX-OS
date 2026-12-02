@@ -238,6 +238,13 @@ static void *test(void *unused) {
 
     /* Step 2: Wait for QML PropertyTarget to turn Channel 2 to 0.05 as the stock reference. */
     CHECK(wait_knob((unsigned)ch2, 0.05f, 15000), "PropertyTarget updated ch2 +0x40 to 0.05");
+    /* Default color_fx_slot=echo MUST NOT hijack Filter button: ch1 on stock "Filter" stays bit-exact stock. */
+    struct pair p_filter_iso = render((unsigned)ch1, (unsigned)ch2, 40, 1);
+    CHECK(p_filter_iso.same && p_filter_iso.finite && p_filter_iso.spare_passthrough,
+          "default color_fx_slot=echo preserves stock Filter on ch1 (same=%d spare_ok=%d hook=%.3f stock=%.3f)",
+          p_filter_iso.same, p_filter_iso.spare_passthrough, p_filter_iso.ratio_hook, p_filter_iso.ratio_stock);
+    /* Now opt into color_fx_slot=filter so Steps 2-5 exercise Color FX on the Filter knob path. */
+    write_settings_atomic("lang=en\npioneer_fx=spiral\ncolor_fx_slot=filter\n");
     struct pair p05 = render((unsigned)ch1, (unsigned)ch2, 80, 1);
     CHECK(p05.ratio_stock < 0.6, "PropertyTarget 0.05 drove stock filter on ch2 (ratio %.3f)", p05.ratio_stock);
     CHECK(!p05.same && p05.finite && p05.spare_passthrough && fabs(p05.ratio_hook - p05.ratio_stock) > 0.05,
@@ -264,8 +271,8 @@ static void *test(void *unused) {
     /* Step 5: Post-fader Dub Echo & Space via vtable slot 4 on real node_of(ch1, 0/1) with out != in,
      * covering CCW (0.05) vs CW (0.95) spectral tilt, post-fader tails, and ring-down to dry. */
     static const struct { const char *name, *conf; } post_fx[2] = {
-        {"Dub Echo", "lang=en\npioneer_fx=dub_echo\n"},
-        {"Space",    "lang=en\npioneer_fx=space\n"},
+        {"Dub Echo", "lang=en\npioneer_fx=dub_echo\ncolor_fx_slot=filter\n"},
+        {"Space",    "lang=en\npioneer_fx=space\ncolor_fx_slot=filter\n"},
     };
     static const float tilt_knobs[2] = {0.05f, 0.95f};
     for (unsigned s = 0; s < 2; ++s) {

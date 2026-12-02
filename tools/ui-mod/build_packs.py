@@ -4611,6 +4611,7 @@ SERVICES_MAIN = """
 	property var scMixstreamFx: ["Echo", "Flanger", "Delay", "Phaser"]
 	property bool scMixstreamSweepOpen: false
 	property string scPioneerFx: "off"
+	property string scColorFxSlot: "echo"
 	property string scFxTimeMode: "beats"
 	property int scFxTimeMs: 500
 	property int scFxSelectTimeoutMs: 3000
@@ -5855,6 +5856,7 @@ SERVICES_MAIN = """
 			}
 			else if (key === "stemsEqMode") scStemsEqMode = on
 			else if (key === "pioneerFx") scPioneerFx = val || "off"
+			else if (key === "colorFxSlot") { if (["echo", "wash", "noise", "filter", "all"].indexOf(val) >= 0) scColorFxSlot = val }
 			else if (key === "fxTimeMode") scFxMsApply(val, scFxTimeMs)
 			else if (key === "fxTimeMs") scFxMsApply(scFxTimeMode, val)
 			else if (key === "fxSelectTimeoutMs") { const t = parseInt(val); if (!isNaN(t) && [0, 1500, 3000, 5000, 8000].indexOf(t) >= 0) scFxSelectTimeoutMs = t }
@@ -6439,6 +6441,8 @@ SERVICES_MAIN = """
 			else if (v.fx_knob_step !== undefined) { const s = parseInt(v.fx_knob_step); if (!isNaN(s) && [1, 2, 3, 4, 6].indexOf(s) >= 0) scFxKnobStep = s }
 			if (v.pioneerFx !== undefined) scPioneerFx = v.pioneerFx || "off"
 			else if (v.pioneer_fx !== undefined) scPioneerFx = v.pioneer_fx || "off"
+			if (v.colorFxSlot !== undefined) { if (["echo", "wash", "noise", "filter", "all"].indexOf(v.colorFxSlot) >= 0) scColorFxSlot = v.colorFxSlot }
+			else if (v.color_fx_slot !== undefined) { if (["echo", "wash", "noise", "filter", "all"].indexOf(v.color_fx_slot) >= 0) scColorFxSlot = v.color_fx_slot }
 			if (v.debugTelemetry !== undefined) scShadowDebug = !!v.debugTelemetry
 			else if (v.debug_telemetry !== undefined) scShadowDebug = v.debug_telemetry === "1" || v.debug_telemetry === 1 || v.debug_telemetry === true
 		}
@@ -6552,6 +6556,7 @@ SERVICES_MAIN = """
 			else if (key === "fx_select_timeout_ms") { const t = parseInt(val); if (!isNaN(t) && [0, 1500, 3000, 5000, 8000].indexOf(t) >= 0) root.scFxSelectTimeoutMs = t }
 			else if (key === "fx_knob_step") { const s = parseInt(val); if (!isNaN(s) && [1, 2, 3, 4, 6].indexOf(s) >= 0) root.scFxKnobStep = s }
 			else if (key === "pioneer_fx") root.scPioneerFx = val || "off"
+			else if (key === "color_fx_slot") { if (["echo", "wash", "noise", "filter", "all"].indexOf(val) >= 0) root.scColorFxSlot = val }
 			else if (key === "debug_telemetry") root.scShadowDebug = val === "1" || val === "true"
 			else if (key === "search_fields") {
 				const sf = val.split(",").map(s => s.trim()).filter(Boolean)
@@ -8421,6 +8426,14 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			values: ["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scPioneerFx))]
 			onSelected: function(index) { root.scCall("pioneerFx=" + ids[index]) }
+		},
+		EntryBase.ListEntry {
+			text: "Color FX Button"
+			visible: root.scColorFxAvailable && root.scPioneerFx !== "off" && !root.scOff("dsp-guards")
+			readonly property var ids: ["echo", "wash", "noise", "filter", "all"]
+			values: ["Echo", "Wash", "Noise", "Filter", "All"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scColorFxSlot))]
+			onSelected: function(index) { root.scCall("colorFxSlot=" + ids[index]) }
 		},
 		EntryBase.ListEntry {
 			text: "PX Delay Time Mode"
