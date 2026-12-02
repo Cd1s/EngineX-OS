@@ -854,3 +854,16 @@ Show Linked Player	显示联机碟机	顯示聯機碟機	Mostrar reproductor vin
 Drive Removal Protection	设备拔出保护	儲存裝置拔除保護	Protección al extraer unidad
 This player: Deck %1	本机：碟轨 %1	本機：碟軌 %1	Este reproductor: Deck %1
 Both players are on Deck %1 — change Deck Role on one player	两台碟机同为碟轨 %1 — 请在其中一台更换碟轨角色	兩台碟機同為碟軌 %1 — 請在其中一台更換碟軌角色	Ambos reproductores están en Deck %1 — cambia Rol de deck en uno
+Layer A Output	Layer A 输出模式	Layer A 輸出模式	Salida Layer A
+Layer B Output	Layer B 输出模式	Layer B 輸出模式	Salida Layer B
+Line	Line 线性	Line 線性	Línea
+Phono 2 mV	Phono 2 mV	Phono 2 mV	Phono 2 mV
+Phono 5 mV	Phono 5 mV	Phono 5 mV	Phono 5 mV
+Phono 10 mV	Phono 10 mV	Phono 10 mV	Phono 10 mV
+Phono 20 mV	Phono 20 mV	Phono 20 mV	Phono 20 mV
+Enable PHONO Output	启用 PHONO 唱放输出	啟用 PHONO 唱放輸出	Activar salida PHONO
+Enable PHONO	启用 PHONO	啟用 PHONO	Activar PHONO
+Switch to LINE Output	切回 LINE 全电平输出	切回 LINE 全電平輸出	Cambiar a salida LINE
+Switch to Line	切回 Line	切回 Line	Cambiar a Line
+Connect RCA to mixer PHONO input with amplifier muted first; Safe Mode or stock firmware restores full 2 Vrms Line level!	请先关闭功放再将 RCA 接入混音台 PHONO 输入；安全模式或恢复原厂固件将恢复 2 Vrms Line 全电平输出！	請先關閉功放再將 RCA 接入混音台 PHONO 輸入；安全模式或恢復原廠韌體將恢復 2 Vrms Line 全電平輸出！	Conecta primero el RCA a una entrada PHONO con el amplificador silenciado; ¡el Modo Seguro o el firmware original restauran el nivel Line de 2 Vrms!
+Switch back to full 2 Vrms LINE level? Mute the amplifier or switch to a LINE input first so the mixer PHONO preamp is not overloaded!	切回全电平 2 Vrms LINE 输出？请先静音功放或将 RCA 换回混音台 LINE 输入，避免过载混音台 PHONO 唱放前级！	切回全電平 2 Vrms LINE 輸出？請先靜音功放或將 RCA 換回混音台 LINE 輸入，避免過載混音台 PHONO 唱放前級！	¿Volver a nivel LINE completo de 2 Vrms? ¡Silencia el amplificador o cambia el cable a entrada LINE antes para no sobrecargar el previo PHONO!

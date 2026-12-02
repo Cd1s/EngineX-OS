@@ -55,6 +55,7 @@ var hookFeatures = []hookFeature{
 	{Name: "drive-protect", Group: "drives", About: "Engine's own copy of a loaded local track: keeps a /data headroom (min(256 MiB, a quarter of /data)) and skips its per-2-MiB fdatasync; after Eject anyway a deck that plays from a complete copy of its track (up to 150 MiB) keeps playing; Link tracks untouched; off = factory firmware behavior"},
 	{Name: "dsp-guards", Group: "audio", About: "21 DSP guards and the master chain: Fader Echo, Pioneer FX, Hi-Fi Output, Auto-Gain, Soft Clipper, Live Stream tap"},
 	{Name: "hifi-output", Group: "audio", Needs: []string{"dsp-guards"}, About: "#172: 48->96 kHz Hermite output roll-off compensation before the soft limiter on Gen-1 players (SC5000/SC6000)"},
+	{Name: "phono-out", Group: "audio", Needs: []string{"dsp-guards"}, About: "Native inverse-RIAA PHONO output for Gen-1 standalone players (SC5000/SC6000)"},
 	{Name: "reverb-tail", Group: "audio", About: "#207: the stock Reverb (Classic) decays up to about 28 s above 82 % of its knob, all-in-ones only"},
 	{Name: "alsa-timestamp", Group: "audio", About: "ALSA time stamps GETTIMEOFDAY -> MONOTONIC_RAW"},
 	{Name: "thread-tuning", Group: "audio", About: "Engine background threads and OfflineAnalyzer at lower priority, off CPU 1/2"},

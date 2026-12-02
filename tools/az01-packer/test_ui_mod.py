@@ -14252,6 +14252,30 @@ assert.deepEqual(writes, ['2:0.5']); assert.equal(armed, 0);
         for lang in ("zh-Hans", "zh-Hant", "es"):
             self.assertTrue(row.get(lang), lang)
 
+    def test_phono_output_menu_player_only_and_i18n(self):
+        main = bp.SERVICES_MAIN
+        self.assertIn('property string scPhonoA: "line"', main)
+        self.assertIn('property string scPhonoB: "line"', main)
+        self.assertIn("function scConfirmPhono(layer, nextVal)", main)
+        self.assertIn('scPhonoA = scIsPlayerBoard ? (v.phonoA || "line") : "line"', main)
+        self.assertIn('scPhonoB = scIsPlayerBoard ? (v.phonoB || "line") : "line"', main)
+        self.assertIn('root.scPhonoA = "line"', main)
+        self.assertIn('root.scPhonoB = "line"', main)
+        self.assertIn('text: "Layer A Output"', bp.PLAYBACK_ENTRIES)
+        self.assertIn('text: "Layer B Output"', bp.PLAYBACK_ENTRIES)
+        self.assertIn('visible: root.scIsPlayerBoard && !root.scOff("dsp-guards") && !root.scOff("phono-out")', bp.PLAYBACK_ENTRIES)
+        self.assertIn('root.scConfirmPhono("A", ids[index])', bp.PLAYBACK_ENTRIES)
+        self.assertIn('root.scConfirmPhono("B", ids[index])', bp.PLAYBACK_ENTRIES)
+        d = bp.load_dict()
+        for key in (
+            "Layer A Output", "Layer B Output", "Enable PHONO Output", "Switch to LINE Output",
+            "Connect RCA to mixer PHONO input with amplifier muted first; Safe Mode or stock firmware restores full 2 Vrms Line level!",
+            "Switch back to full 2 Vrms LINE level? Mute the amplifier or switch to a LINE input first so the mixer PHONO preamp is not overloaded!",
+        ):
+            self.assertIn(key, d, key)
+            for lang in ("zh-Hans", "zh-Hant", "es"):
+                self.assertTrue(d[key].get(lang), (key, lang))
+
 
 class PadModeSelectStemsPageTest(unittest.TestCase):
     """Gate #152's <350 ms double-tap CUE STEMS latch on stock availability across all 16 models (JP07/JP08/JP13/JP14/JC11/JC16/JP11/JP11S/JP20/JP21/JC11S/NH08/NH08S/NH10/JP24/RMZ2) while keeping 4-pad STEMS on page 1 (IndexOffset=0), SWBank no-op inside STEMS (JP20), and clean CUE exit."""

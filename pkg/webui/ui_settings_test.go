@@ -1911,3 +1911,93 @@ func TestStemsTargetSettingsPersistenceAndConsole(t *testing.T) {
 		}
 	}
 }
+
+func TestPhonoOutputSettingAndBoardGate(t *testing.T) {
+	oldCompat := deviceCompatiblePath
+	compatPath := filepath.Join(t.TempDir(), "compatible")
+	deviceCompatiblePath = compatPath
+	t.Cleanup(func() { deviceCompatiblePath = oldCompat })
+	setBoard := func(code string) {
+		if err := os.WriteFile(compatPath, []byte("inmusic,"+strings.ToLower(code)+"\x00"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	dir := t.TempDir()
+	cfg := Config{UIDir: dir, StateDir: t.TempDir(), AccessToken: "fixture"}
+	s := New(cfg, nil)
+	defer s.Close()
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+
+	// Gen-1 player board (JP07): default is "line", omitted from settings.conf.
+	setBoard("JP07")
+	if code, v := uiPost(t, srv.URL, ""); code != 200 || v.PhonoA != "line" || v.PhonoB != "line" {
+		t.Fatalf("default phono: code=%d A=%q B=%q", code, v.PhonoA, v.PhonoB)
+	}
+	for _, tc := range []struct {
+		query string
+		wantA string
+		wantB string
+	}{
+		{"phonoA=2mv&phonoB=5mv", "2mv", "5mv"},
+		{"phono_a=10MV&phono_b=20Mv", "10mv", "20mv"},
+		{"phonoA=line&phonoB=line", "line", "line"},
+	} {
+		code, v := uiPost(t, srv.URL, tc.query)
+		if code != 200 || v.PhonoA != tc.wantA || v.PhonoB != tc.wantB {
+			t.Fatalf("POST %s: code=%d A=%q B=%q", tc.query, code, v.PhonoA, v.PhonoB)
+		}
+		b, err := os.ReadFile(filepath.Join(dir, "settings.conf"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.wantA == "line" {
+			if strings.Contains(string(b), "phono_a=") || strings.Contains(string(b), "phono_b=") {
+				t.Fatalf("default line must be omitted from settings.conf:\n%s", b)
+			}
+		} else if !strings.Contains(string(b), "phono_a="+tc.wantA+"\n") || !strings.Contains(string(b), "phono_b="+tc.wantB+"\n") {
+			t.Fatalf("settings.conf missing phono_a/b (%s/%s):\n%s", tc.wantA, tc.wantB, b)
+		}
+	}
+
+	// Reject invalid PHONO modes with HTTP 400.
+	for _, bad := range []string{"phonoA=1mv", "phonoB=on", "phono_a=line2"} {
+		if code, _ := uiPost(t, srv.URL, bad); code != http.StatusBadRequest {
+			t.Fatalf("invalid %s accepted with code=%d", bad, code)
+		}
+	}
+
+	// Verify SC6000M (JP14) allows PHONO and settings_copy NEVER exports phonoA/phonoB.
+	setBoard("JP14")
+	code, v := uiPost(t, srv.URL, "phonoA=5mv&phonoB=10mv")
+	if code != 200 || v.PhonoA != "5mv" || v.PhonoB != "10mv" {
+		t.Fatalf("JP14 phono: code=%d A=%q B=%q", code, v.PhonoA, v.PhonoB)
+	}
+	exported := copyUIExport(v)
+	if _, ok := exported["phonoA"]; ok {
+		t.Fatal("phonoA must never be exported in settings copy")
+	}
+	if _, ok := exported["phonoB"]; ok {
+		t.Fatal("phonoB must never be exported in settings copy")
+	}
+
+	// Strictly suppressed on all-in-one consoles (JC11, JP21, JP24).
+	for _, console := range []string{"JC11", "JP21", "JP24"} {
+		setBoard(console)
+		code, v := uiPost(t, srv.URL, "phonoA=5mv&phonoB=20mv")
+		if code != 200 || v.PhonoA != "line" || v.PhonoB != "line" {
+			t.Fatalf("console %s leaked phono: code=%d A=%q B=%q", console, code, v.PhonoA, v.PhonoB)
+		}
+		resp, err := http.Get(srv.URL + "/v1/enginex/ui")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var st uiSettings
+		_ = json.NewDecoder(resp.Body).Decode(&st)
+		resp.Body.Close()
+		if st.PhonoA != "line" || st.PhonoB != "line" {
+			t.Fatalf("console %s GET leaked phono: A=%q B=%q", console, st.PhonoA, st.PhonoB)
+		}
+	}
+}

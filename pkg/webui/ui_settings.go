@@ -194,6 +194,7 @@ var (
 	uiShadowModes         = []string{"auto", "engine", "cdj"}
 	uiRbLibraryViews      = []string{"folders", "merged", "device", "onelibrary"}
 	uiFxTimeModes         = []string{"beats", "ms"}
+	uiPhonoModes          = []string{"line", "2mv", "5mv", "10mv", "20mv"}
 	uiMixstreamFxDefaults = []string{"Echo", "Flanger", "Delay", "Phaser"}
 	uiMixstreamFxChoices  = []string{"Echo", "Flanger", "Delay", "Phaser"}
 	// Stock Search.qml menuRoles order (5.3.0 & 5.0.4). Embedded Engine resets search
@@ -340,6 +341,10 @@ type uiSettings struct {
 	// HifiOutput compensates the fixed 48->96 kHz Hermite output roll-off on Gen-1
 	// standalone players (JP07/JP08/JP13/JP14) ahead of the soft limiter (#172). Off by default.
 	HifiOutput bool `json:"hifiOutput"`
+	// PhonoA / PhonoB configure native inverse-RIAA PHONO output per layer on Gen-1
+	// standalone players ("line", "2mv", "5mv", "10mv", "20mv"). Default "line".
+	PhonoA string `json:"phonoA"`
+	PhonoB string `json:"phonoB"`
 	// OmniSource adds every mounted drive's playlists and tracks, and the other
 	// services' playlists, to the streaming browser (#62). Off by default.
 	OmniSource bool `json:"omniSource"`
@@ -539,7 +544,7 @@ func (s *Server) loadUI() uiSettings {
 		Language: "en", Waveform: "denon", Sources: slices.Clone(uiServices), Scope: "deezer", Quality: qualityFLAC, NeteaseMode: neteaseOfficial, SpotifySource: "auto", StemsTarget: "auto", GitHubRepo: defaultGitHubRepo, FourDeckWaveform: false, FourDeckRole: "auto", ShadowMode: "auto", ProlinkWaveform: true,
 		TracklistWaveform: true, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BpmDecimals: 2,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", UIScale: 100,
-		FxTimeMode: "beats", FxTimeMs: 500, MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
+		FxTimeMode: "beats", FxTimeMs: 500, PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
 		// BeatJumpPads is off by default on every board, the four players' Shift + LOOP pad mode included (they have
 		// physical Beat Jump buttons): only beat_jump_pads=1 turns it on.
 	}
@@ -600,6 +605,16 @@ func (s *Server) loadUI() uiSettings {
 			v.AutoGain = val == "1"
 		case "hifi_output":
 			v.HifiOutput = val == "1"
+		case "phono_a":
+			mode := strings.ToLower(strings.TrimSpace(val))
+			if slices.Contains(uiPhonoModes, mode) {
+				v.PhonoA = mode
+			}
+		case "phono_b":
+			mode := strings.ToLower(strings.TrimSpace(val))
+			if slices.Contains(uiPhonoModes, mode) {
+				v.PhonoB = mode
+			}
 		case "omni_source":
 			v.OmniSource = val == "1"
 		case "remote_load":
@@ -888,6 +903,12 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if v.HifiOutput {
 		text += "hifi_output=1\n"
+	}
+	if v.PhonoA != "" && v.PhonoA != "line" {
+		text += "phono_a=" + v.PhonoA + "\n"
+	}
+	if v.PhonoB != "" && v.PhonoB != "line" {
+		text += "phono_b=" + v.PhonoB + "\n"
 	}
 	if v.OmniSource {
 		text += "omni_source=1\n"
@@ -1272,6 +1293,14 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	if board != "" && !v.Player {
 		v.HifiOutput = false
+		v.PhonoA = "line"
+		v.PhonoB = "line"
+	}
+	if v.PhonoA == "" {
+		v.PhonoA = "line"
+	}
+	if v.PhonoB == "" {
+		v.PhonoB = "line"
 	}
 	v.SdHighSpeedPending = s.sdHighSpeedPending(v.SdHighSpeed)
 	v.FourDeckRoleActive = s.activeRole(v)
@@ -1854,6 +1883,40 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		board := imagePrefix(deviceCompatible())
 		v.HifiOutput = on && (board == "" || playerBoards[board])
+	}
+	if q.Has("phonoA") || q.Has("phono_a") {
+		raw := q.Get("phonoA")
+		if !q.Has("phonoA") {
+			raw = q.Get("phono_a")
+		}
+		mode := strings.ToLower(strings.TrimSpace(raw))
+		if !slices.Contains(uiPhonoModes, mode) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		board := imagePrefix(deviceCompatible())
+		if board != "" && !playerBoards[board] {
+			mode = "line"
+		}
+		v.PhonoA = mode
+	}
+	if q.Has("phonoB") || q.Has("phono_b") {
+		raw := q.Get("phonoB")
+		if !q.Has("phonoB") {
+			raw = q.Get("phono_b")
+		}
+		mode := strings.ToLower(strings.TrimSpace(raw))
+		if !slices.Contains(uiPhonoModes, mode) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		board := imagePrefix(deviceCompatible())
+		if board != "" && !playerBoards[board] {
+			mode = "line"
+		}
+		v.PhonoB = mode
 	}
 	if q.Has("rekordboxShare") {
 		if !validRekordboxShare(q.Get("rekordboxShare")) {

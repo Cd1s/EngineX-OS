@@ -46,6 +46,7 @@
 #endif
 #include "dsp_smooth.h"
 #include "master_limiter.h"
+#include "phono_output.h"
 #include "echo_out.h"
 #include "pioneer_master.h"
 #include "pioneer_ms.h"
@@ -161,10 +162,74 @@ int setenv(const char *name, const char *value, int overwrite) {
 
 static void *alsa_sw_cache, *alsa_tstamp_set_cache, *alsa_tstamp_get_cache;
 static void *alsa_hw_cache, *alsa_hw_rate_cache, *alsa_stream_cache;
+static void *alsa_hw_fmt_cache, *alsa_hw_ch_cache, *alsa_name_cache, *alsa_fmt_width_cache;
 static void *alsa_writei_cache, *alsa_state_cache, *alsa_prepare_cache;
 /* Rate after Engine's own pre-DAC render stage; Gen-1 renders at half its 96 kHz ALSA rate. */
 static unsigned master_rate = SC_DSP_DEFAULT_RATE;
 static int player_board(void);
+
+static int phono_mode[2];
+static int phono_is_player;
+static int phono_exit_mute;
+static struct sc_phono_state phono_state;
+static uint8_t phono_scratch[SC_PHONO_MAX_SCRATCH_FRAMES * SC_PHONO_MAX_CHANNELS * 4u];
+
+enum { ALSA_PCM_SLOTS = 8 };
+struct alsa_pcm_info {
+    void *pcm;
+    unsigned seq;
+    unsigned rate;
+    unsigned channels;
+    unsigned frame_bytes;
+    int format;
+    int is_playback;
+};
+static struct alsa_pcm_info alsa_pcm_slots[ALSA_PCM_SLOTS];
+
+static void alsa_pcm_record(void *pcm, unsigned rate, unsigned channels, int format, unsigned phys_bits, int is_playback) {
+    if (!pcm) return;
+    int slot = -1, empty = -1;
+    for (int i = 0; i < ALSA_PCM_SLOTS; i++) {
+        void *p = __atomic_load_n(&alsa_pcm_slots[i].pcm, __ATOMIC_ACQUIRE);
+        if (p == pcm) { slot = i; break; }
+        if (!p && empty < 0) empty = i;
+    }
+    if (slot < 0) slot = empty >= 0 ? empty : 0;
+    struct alsa_pcm_info *s = &alsa_pcm_slots[slot];
+    unsigned bpers = sc_phono_format_bytes(format);
+    if (!bpers && phys_bits >= 8u && (phys_bits % 8u) == 0u) bpers = phys_bits / 8u;
+    unsigned fbytes = (channels > 0u && channels <= SC_PHONO_MAX_CHANNELS && bpers > 0u) ? channels * bpers : 0u;
+    unsigned seq = __atomic_load_n(&s->seq, __ATOMIC_RELAXED);
+    __atomic_store_n(&s->seq, seq + 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&s->pcm, pcm, __ATOMIC_RELAXED);
+    s->rate = rate ? rate : SC_PHONO_DEFAULT_RATE;
+    s->channels = channels;
+    s->format = format;
+    s->frame_bytes = fbytes;
+    s->is_playback = is_playback;
+    __atomic_store_n(&s->seq, seq + 2u, __ATOMIC_RELEASE);
+}
+
+static int alsa_pcm_lookup(void *pcm, struct alsa_pcm_info *out) {
+    if (!pcm || !out) return 0;
+    for (int i = 0; i < ALSA_PCM_SLOTS; i++) {
+        const struct alsa_pcm_info *s = &alsa_pcm_slots[i];
+        unsigned s1 = __atomic_load_n(&s->seq, __ATOMIC_ACQUIRE);
+        if (s1 & 1u) continue;
+        if (__atomic_load_n(&s->pcm, __ATOMIC_RELAXED) != pcm) continue;
+        struct alsa_pcm_info tmp = *s;
+        unsigned s2 = __atomic_load_n(&s->seq, __ATOMIC_ACQUIRE);
+        if (s1 == s2 && tmp.pcm == pcm) {
+            *out = tmp;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+__attribute__((destructor)) static void phono_on_exit(void) {
+    __atomic_store_n(&phono_exit_mute, 1, __ATOMIC_RELEASE);
+}
 
 typedef long (*alsa_writei_fn)(void *, const void *, unsigned long);
 typedef int (*alsa_pcm_int_fn)(void *);
@@ -247,6 +312,72 @@ static long alsa_writei_recover(void *pcm, const void *buffer, unsigned long siz
     return rc;
 }
 
+static long phono_writei_dispatch(void *pcm, const void *buffer, unsigned long size,
+                                  alsa_writei_fn real, alsa_pcm_int_fn get_state,
+                                  alsa_pcm_int_fn do_prepare) {
+    /* phono_mode[0/1] is already gated on player_board() && hf_on(HF_DSP_GUARDS) && hf_on(HF_PHONO_OUT)
+     * off-RT in phono_read_initial_settings() and lim_poll_once(), so never call hf_on() on the RT thread. */
+    if (!buffer || !size || !__atomic_load_n(&phono_is_player, __ATOMIC_ACQUIRE))
+        return alsa_writei_recover(pcm, buffer, size, real, get_state, do_prepare);
+
+    struct alsa_pcm_info info;
+    if (!alsa_pcm_lookup(pcm, &info) || !info.is_playback)
+        return alsa_writei_recover(pcm, buffer, size, real, get_state, do_prepare);
+
+    int mode_a = __atomic_load_n(&phono_mode[0], __ATOMIC_ACQUIRE);
+    int mode_b = __atomic_load_n(&phono_mode[1], __ATOMIC_ACQUIRE);
+    int exit_mute = __atomic_load_n(&phono_exit_mute, __ATOMIC_ACQUIRE);
+    if (sc_phono_is_bypassed(&phono_state, mode_a, mode_b, exit_mute))
+        return alsa_writei_recover(pcm, buffer, size, real, get_state, do_prepare);
+
+    int fmt_ok = sc_phono_format_supported(info.format) &&
+                 info.channels >= 2u && info.channels <= SC_PHONO_MAX_CHANNELS &&
+                 info.frame_bytes == info.channels * sc_phono_format_bytes(info.format);
+    if (!fmt_ok) {
+        /* Fail-safe mute: never pass unattenuated Line audio if PHONO is armed on an unexpected format. */
+        if (info.frame_bytes == 0u || info.frame_bytes > sizeof phono_scratch)
+            return -EINVAL;
+        unsigned long max_chunk = (unsigned long)(sizeof phono_scratch / info.frame_bytes);
+        if (max_chunk > SC_PHONO_MAX_SCRATCH_FRAMES) max_chunk = SC_PHONO_MAX_SCRATCH_FRAMES;
+        unsigned long done = 0;
+        while (done < size) {
+            unsigned long chunk = size - done;
+            if (chunk > max_chunk) chunk = max_chunk;
+            memset(phono_scratch, 0, (size_t)chunk * info.frame_bytes);
+            long rc = alsa_writei_recover(pcm, phono_scratch, chunk, real, get_state, do_prepare);
+            if (rc <= 0) return done > 0 ? (long)done : rc;
+            done += (unsigned long)rc;
+            if ((unsigned long)rc < chunk) return (long)done;
+        }
+        return (long)done;
+    }
+
+    unsigned long done = 0;
+    while (done < size) {
+        unsigned long chunk = size - done;
+        if (chunk > SC_PHONO_MAX_SCRATCH_FRAMES) chunk = SC_PHONO_MAX_SCRATCH_FRAMES;
+        const void *src_chunk = (const char *)buffer + (size_t)done * info.frame_bytes;
+        struct sc_phono_state snap = phono_state;
+        sc_phono_process_interleaved(&phono_state, src_chunk, phono_scratch, chunk,
+                                     info.channels, info.format, info.rate,
+                                     mode_a, mode_b, exit_mute);
+        long rc = alsa_writei_recover(pcm, phono_scratch, chunk, real, get_state, do_prepare);
+        if (rc <= 0) {
+            phono_state = snap;
+            return done > 0 ? (long)done : rc;
+        }
+        if ((unsigned long)rc < chunk) {
+            phono_state = snap;
+            sc_phono_process_interleaved(&phono_state, src_chunk, NULL, (unsigned long)rc,
+                                         info.channels, info.format, info.rate,
+                                         mode_a, mode_b, exit_mute);
+            return (long)(done + (unsigned long)rc);
+        }
+        done += (unsigned long)rc;
+    }
+    return (long)done;
+}
+
 HF_INTERPOSE(HF_DSP_GUARDS)
 int snd_pcm_hw_params(void *pcm, void *params) {
     int (*real)(void *, void *) = next_symbol(&alsa_hw_cache, "snd_pcm_hw_params");
@@ -254,16 +385,27 @@ int snd_pcm_hw_params(void *pcm, void *params) {
     int rc = real(pcm, params);
     if (rc >= 0 && is_engine() && hf_on(HF_DSP_GUARDS)) {
         if (pcm) alsa_recov_reset(pcm);
-        // Pre-resolve playback recovery symbols off the RT audio write thread.
+        // Pre-resolve playback recovery & format query symbols off the RT audio write thread.
         (void)next_symbol(&alsa_writei_cache, "snd_pcm_writei");
         (void)next_symbol(&alsa_state_cache, "snd_pcm_state");
         (void)next_symbol(&alsa_prepare_cache, "snd_pcm_prepare");
         int (*get_rate)(const void *, unsigned *, int *) = next_symbol(&alsa_hw_rate_cache, "snd_pcm_hw_params_get_rate");
+        int (*get_fmt)(const void *, int *) = next_symbol(&alsa_hw_fmt_cache, "snd_pcm_hw_params_get_format");
+        int (*get_ch)(const void *, unsigned *) = next_symbol(&alsa_hw_ch_cache, "snd_pcm_hw_params_get_channels");
         int (*stream)(void *) = next_symbol(&alsa_stream_cache, "snd_pcm_stream");
-        unsigned rate = 0;
-        int direction = 0;
-        if (get_rate && (!stream || stream(pcm) == 0) && get_rate(params, &rate, &direction) >= 0 && rate)
+        const char *(*pcm_name)(void *) = next_symbol(&alsa_name_cache, "snd_pcm_name");
+        int (*fmt_width)(int) = next_symbol(&alsa_fmt_width_cache, "snd_pcm_format_physical_width");
+        unsigned rate = 0, ch = 0;
+        int direction = 0, fmt = -1;
+        int is_pb = !stream || stream(pcm) == 0;
+        const char *name = pcm_name ? pcm_name(pcm) : NULL;
+        if (name && strstr(name, "UAC2Gadget")) is_pb = 0;
+        if (get_rate && is_pb && get_rate(params, &rate, &direction) >= 0 && rate)
             __atomic_store_n(&master_rate, sc_dsp_rate_from_output(rate, player_board()), __ATOMIC_RELEASE);
+        if (get_fmt && get_fmt(params, &fmt) < 0) fmt = -1;
+        if (get_ch && get_ch(params, &ch) < 0) ch = 0;
+        int w = (fmt >= 0 && fmt_width) ? fmt_width(fmt) : 0;
+        alsa_pcm_record(pcm, rate, ch, fmt, w > 0 ? (unsigned)w : 0u, is_pb);
     }
     return rc;
 }
@@ -276,7 +418,7 @@ long snd_pcm_writei(void *pcm, const void *buffer, unsigned long size) {
     if (!is_engine() || !hf_on(HF_DSP_GUARDS)) return real(pcm, buffer, size);
     alsa_pcm_int_fn get_state = (alsa_pcm_int_fn)__atomic_load_n(&alsa_state_cache, __ATOMIC_ACQUIRE);
     alsa_pcm_int_fn do_prepare = (alsa_pcm_int_fn)__atomic_load_n(&alsa_prepare_cache, __ATOMIC_ACQUIRE);
-    return alsa_writei_recover(pcm, buffer, size, real, get_state, do_prepare);
+    return phono_writei_dispatch(pcm, buffer, size, real, get_state, do_prepare);
 }
 
 HF_INTERPOSE(HF_ALSA_TIMESTAMP)
@@ -372,6 +514,27 @@ static struct sc_pfx_ms master_ms[4];
 static int pioneer_fx_mode;           // #88 master-output style: settings.conf never sets it (a stored style stayed on at a fixed mix, no control drove it); only the DSP tests do
 static const char *four_deck_settings = UI_ROOT "/settings.conf";
 static const char *product_code_path = "/sys/firmware/devicetree/base/inmusic,product-code";
+
+static void phono_read_initial_settings(void) {
+    int is_p = player_board();
+    __atomic_store_n(&phono_is_player, is_p, __ATOMIC_RELEASE);
+    int pa = SC_PHONO_LINE, pb = SC_PHONO_LINE;
+    if (is_p && hf_on(HF_DSP_GUARDS) && hf_on(HF_PHONO_OUT)) {
+        FILE *f = fopen(four_deck_settings, "r");
+        if (f) {
+            char line[128];
+            while (fgets(line, sizeof line, f)) {
+                if (!strncmp(line, "phono_a=", 8)) pa = sc_phono_parse_mode(line + 8);
+                else if (!strncmp(line, "phono_b=", 8)) pb = sc_phono_parse_mode(line + 8);
+            }
+            fclose(f);
+        }
+    }
+    sc_phono_arm_startup(&phono_state, 0, pa);
+    sc_phono_arm_startup(&phono_state, 1, pb);
+    __atomic_store_n(&phono_mode[0], pa, __ATOMIC_RELEASE);
+    __atomic_store_n(&phono_mode[1], pb, __ATOMIC_RELEASE);
+}
 
 // Pad LED Brightness: Engine sends every controller LED through snd_seq_event_output_direct
 // (RGB LEDs as 14/15-byte SysEx, single-colour keys as NoteOn). Scale the RGB SysEx PWM bytes
@@ -822,6 +985,7 @@ static void lim_poll_once(void) {
     had_settings = have_settings;
     if (have_settings) previous = st;
     int on = 0, gain = 0, hifi = 0, echo = 0, led = 100, btout = 0, dprot = 1, style = 0;
+    int phono_a = SC_PHONO_LINE, phono_b = SC_PHONO_LINE;
     struct sc_ms_config timing = {500, 0};
     FILE *f = fopen(four_deck_settings, "r");
     if (f) {
@@ -832,6 +996,8 @@ static void lim_poll_once(void) {
             if (!strncmp(line, "master_limiter=1", 16)) on = 1;
             else if (!strncmp(line, "auto_gain=1", 11)) gain = 1;
             else if (!strncmp(line, "hifi_output=1", 13)) hifi = 1;
+            else if (!strncmp(line, "phono_a=", 8)) phono_a = sc_phono_parse_mode(line + 8);
+            else if (!strncmp(line, "phono_b=", 8)) phono_b = sc_phono_parse_mode(line + 8);
             else if (!strncmp(line, "upfader_echo=1", 14)) echo = 1;
             else if (dp_setting_line(line) >= 0) dprot = dp_setting_line(line);
             else if (!strncmp(line, "bt_out=", 7)) {
@@ -855,10 +1021,14 @@ static void lim_poll_once(void) {
 #endif
     }
     int player_bypass = player_board();
+    int phono_ok = player_bypass && hf_on(HF_DSP_GUARDS) && hf_on(HF_PHONO_OUT);
     __atomic_store_n(&echo_player_bypass, player_bypass, __ATOMIC_RELAXED);
     __atomic_store_n(&lim_enabled, on, __ATOMIC_RELAXED);
     __atomic_store_n(&gain_enabled, gain, __ATOMIC_RELAXED);
     __atomic_store_n(&hifi_enabled, (player_bypass && hf_on(HF_HIFI_OUTPUT)) ? hifi : 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&phono_is_player, player_bypass, __ATOMIC_RELEASE);
+    __atomic_store_n(&phono_mode[0], phono_ok ? phono_a : SC_PHONO_LINE, __ATOMIC_RELEASE);
+    __atomic_store_n(&phono_mode[1], phono_ok ? phono_b : SC_PHONO_LINE, __ATOMIC_RELEASE);
     __atomic_store_n(&drive_protect_enabled, hf_on(HF_DRIVE_PROTECT) ? dprot : 0, __ATOMIC_RELEASE);
     __atomic_store_n(&bt_out_pair, btout, __ATOMIC_RELAXED);
     __atomic_store_n(&echo_enabled, player_bypass ? 0 : echo, __ATOMIC_RELAXED);
@@ -2170,10 +2340,17 @@ static uint32_t hook_master_output(void *host, void *context, int in_channels, c
         }
     }
     // #172 Hi-Fi output compensation (Gen-1 players only; 10 ms dry/wet fade on toggle).
+    // Also runs automatically per stereo pair when that layer's PHONO output is active
+    // (never double-compensated if hifi_output=1 is also enabled).
     int hifi = __atomic_load_n(&hifi_enabled, __ATOMIC_RELAXED);
+    int phono_a = __atomic_load_n(&phono_mode[0], __ATOMIC_RELAXED);
+    int phono_b = __atomic_load_n(&phono_mode[1], __ATOMIC_RELAXED);
     if (out && frames > 0)
-        for (int ch = 0; ch < out_channels && ch < 16; ch += 2)
-            if (out[ch]) sc_hifi_planar(&master_hifi[ch / 2], out[ch], ch + 1 < out_channels ? out[ch + 1] : NULL, (unsigned)frames, hifi);
+        for (int ch = 0; ch < out_channels && ch < 16; ch += 2) {
+            int pair = ch / 2;
+            int pair_hifi = hifi || (pair == 0 && phono_a != SC_PHONO_LINE) || (pair == 1 && phono_b != SC_PHONO_LINE);
+            if (out[ch]) sc_hifi_planar(&master_hifi[pair], out[ch], ch + 1 < out_channels ? out[ch + 1] : NULL, (unsigned)frames, pair_hifi);
+        }
     int gain = __atomic_load_n(&gain_enabled, __ATOMIC_RELAXED);
     unsigned rate = __atomic_load_n(&master_rate, __ATOMIC_ACQUIRE);
     // Auto-Gain (#64) always runs into the limiter, so a boost never clips.
@@ -3696,11 +3873,18 @@ __attribute__((constructor)) static void edit_engine(void) {
     if (!install_shadow_position_hooks(base, page)) hf_runtime_off(HF_SHADOW_PAUSED_FOLLOW);
     hf_publish();
     if (hf_on(HF_DSP_GUARDS)) {
-        /* Pre-resolve ALSA writei recovery symbols in ctor so RT write never calls dlsym. */
+        /* Pre-resolve ALSA writei recovery & format query symbols in ctor so RT write never calls dlsym. */
         (void)next_symbol(&alsa_writei_cache, "snd_pcm_writei");
         (void)next_symbol(&alsa_state_cache, "snd_pcm_state");
         (void)next_symbol(&alsa_prepare_cache, "snd_pcm_prepare");
+        (void)next_symbol(&alsa_hw_rate_cache, "snd_pcm_hw_params_get_rate");
+        (void)next_symbol(&alsa_hw_fmt_cache, "snd_pcm_hw_params_get_format");
+        (void)next_symbol(&alsa_hw_ch_cache, "snd_pcm_hw_params_get_channels");
+        (void)next_symbol(&alsa_stream_cache, "snd_pcm_stream");
+        (void)next_symbol(&alsa_name_cache, "snd_pcm_name");
+        (void)next_symbol(&alsa_fmt_width_cache, "snd_pcm_format_physical_width");
     }
+    phono_read_initial_settings();
     dp_read_initial_setting();
     if (hf_on(HF_DRIVE_PROTECT)) {
         (void)next_symbol(&dp_fdatasync_cache, "fdatasync");

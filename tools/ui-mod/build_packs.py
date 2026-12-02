@@ -1088,6 +1088,8 @@ SERVICES_MAIN = """
 	property bool scMasterLimiter: false // #58, applied by engine_ui_hook.c
 	property bool scAutoGain: false // #64, applied by engine_ui_hook.c
 	property bool scHifiOutput: false // #172, applied by engine_ui_hook.c
+	property string scPhonoA: "line" // native inverse-RIAA PHONO output Layer A (players only)
+	property string scPhonoB: "line" // native inverse-RIAA PHONO output Layer B (players only)
 	// #55: retain the saved preference, but fail closed until a bounded native
 	// per-track adapter is verified. See AUTO_ANALYZE.md. No drive/toggle handler
 	// may submit a whole-library scan or guess an ITrackDataPtr payload.
@@ -4567,6 +4569,49 @@ SERVICES_MAIN = """
 		running: root.scUpdating
 		onTriggered: root.scFetchUpdate(false)
 	}
+	function scConfirmPhono(layer, nextVal) {
+		const prev = layer === "A" ? scPhonoA : scPhonoB
+		const key = layer === "A" ? "phonoA" : "phonoB"
+		if (nextVal === prev) return
+		if (prev !== "line" && nextVal !== "line") {
+			if (layer === "A") scPhonoA = nextVal
+			else scPhonoB = nextVal
+			root.scCall(key + "=" + nextVal)
+			return
+		}
+		const toPhono = nextVal !== "line"
+		const title = scT(toPhono ? "Enable PHONO Output" : "Switch to LINE Output")
+		const message = scT(toPhono
+			? "Connect RCA to mixer PHONO input with amplifier muted first; Safe Mode or stock firmware restores full 2 Vrms Line level!"
+			: "Switch back to full 2 Vrms LINE level? Mute the amplifier or switch to a LINE input first so the mixer PHONO preamp is not overloaded!")
+		const acceptText = scT(toPhono ? "Enable PHONO" : "Switch to Line")
+		try {
+			let p = PlanckGUI.views.prompts.post({
+				id: "EngineXPhonoConfirm" + layer,
+				type: Prompt.Warning,
+				title: title,
+				options: [
+					{text: scT("Cancel"), role: Prompt.RejectRole},
+					{text: acceptText, role: Prompt.AcceptRole}
+				]
+			})
+			p.message = message
+			p.finished.connect(function(role) {
+				if (role === Prompt.AcceptRole) {
+					if (layer === "A") scPhonoA = nextVal
+					else scPhonoB = nextVal
+					root.scCall(key + "=" + nextVal)
+				} else {
+					if (layer === "A") { scPhonoA = ""; scPhonoA = prev }
+					else { scPhonoB = ""; scPhonoB = prev }
+				}
+			})
+		} catch (e) {
+			if (layer === "A") scPhonoA = nextVal
+			else scPhonoB = nextVal
+			root.scCall(key + "=" + nextVal)
+		}
+	}
 	function scConfirmUpdate(ver) {
 		if (scUpdating) return
 		try {
@@ -5730,6 +5775,8 @@ SERVICES_MAIN = """
 			else if (key === "masterLimiter") scMasterLimiter = on
 			else if (key === "autoGain") scAutoGain = on
 			else if (key === "hifiOutput") scHifiOutput = scIsPlayerBoard && on
+			else if (key === "phonoA" || key === "phono_a") scPhonoA = scIsPlayerBoard ? (val || "line") : "line"
+			else if (key === "phonoB" || key === "phono_b") scPhonoB = scIsPlayerBoard ? (val || "line") : "line"
 			else if (key === "upfaderEcho") {
 				scUpfaderEcho = on
 				if (scHasMixer && scTransitionFxView && !!scTransitionFxView.enabled !== on)
@@ -6227,6 +6274,8 @@ SERVICES_MAIN = """
 		scMasterLimiter = !!v.masterLimiter
 		scAutoGain = !!v.autoGain
 		scHifiOutput = !!v.hifiOutput
+		scPhonoA = scIsPlayerBoard ? (v.phonoA || "line") : "line"
+		scPhonoB = scIsPlayerBoard ? (v.phonoB || "line") : "line"
 		if (Array.isArray(v.featuresOff)) scFeaturesOff = v.featuresOff
 		if (v.shadowPausedFollow !== undefined) scHookFollows = v.shadowPausedFollow === true
 		scAutoAnalyze = !!v.autoAnalyze
@@ -6386,6 +6435,8 @@ SERVICES_MAIN = """
 		root.scReverseJogRight = false
 		root.scSdHighSpeed = false
 		root.scHifiOutput = false
+		root.scPhonoA = "line"
+		root.scPhonoB = "line"
 		root.scBeatJumpPads = false // off unless beat_jump_pads=1, on the four players too (they have physical Beat Jump buttons)
 		root.scShadowDebug = false
 		let searchFields = ["song", "artist"]
@@ -6407,6 +6458,8 @@ SERVICES_MAIN = """
 			else if (key === "jog_invert_right") root.scReverseJogRight = val === "1" || val === "true"
 			else if (key === "sd_high_speed") root.scSdHighSpeed = val === "1" || val === "true"
 			else if (key === "hifi_output") root.scHifiOutput = root.scIsPlayerBoard && (val === "1" || val === "true")
+			else if (key === "phono_a") root.scPhonoA = root.scIsPlayerBoard && ["line", "2mv", "5mv", "10mv", "20mv"].indexOf(val) >= 0 ? val : "line"
+			else if (key === "phono_b") root.scPhonoB = root.scIsPlayerBoard && ["line", "2mv", "5mv", "10mv", "20mv"].indexOf(val) >= 0 ? val : "line"
 			else if (key === "led_brightness") { const brt = parseInt(val) || 100; root.scLedBrightness = brt; if (typeof root.scLedBrightnessSaved !== "undefined") root.scLedBrightnessSaved = brt }
 			else if (key === "ui_scale") root.scUIScale = parseInt(val) || 100
 			else if (key === "stems_eq_mode") root.scStemsEqMode = val === "1"
@@ -8248,7 +8301,33 @@ DISPLAY_ENTRIES = """
 PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsync", "restoreBpmOnUnsync")
     + switch_entry("Master Soft Clipper", "scMasterLimiter", "masterLimiter", '\t\t\tvisible: !root.scOff("dsp-guards")\n')
     + switch_entry("Auto-Gain", "scAutoGain", "autoGain", '\t\t\tvisible: !root.scOff("dsp-guards")\n')
-    + switch_entry("Hi-Fi Output", "scHifiOutput", "hifiOutput", '\t\t\tvisible: root.scIsPlayerBoard && !root.scOff("dsp-guards") && !root.scOff("hifi-output")\n')
+    + switch_entry("Hi-Fi Output", "scHifiOutput", "hifiOutput", '\t\t\tvisible: root.scIsPlayerBoard && !root.scOff("dsp-guards") && !root.scOff("hifi-output")\n') + """
+		EntryBase.ListEntry {
+			text: "Layer A Output"
+			visible: root.scIsPlayerBoard && !root.scOff("dsp-guards") && !root.scOff("phono-out")
+			readonly property var ids: ["line", "2mv", "5mv", "10mv", "20mv"]
+			values: ["Line", "Phono 2 mV", "Phono 5 mV", "Phono 10 mV", "Phono 20 mV"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scPhonoA))]
+			onSelected: function(index) { root.scConfirmPhono("A", ids[index]) }
+		},
+		EntryBase.ListEntry {
+			text: "Layer B Output"
+			visible: root.scIsPlayerBoard && !root.scOff("dsp-guards") && !root.scOff("phono-out")
+			readonly property var ids: ["line", "2mv", "5mv", "10mv", "20mv"]
+			values: ["Line", "Phono 2 mV", "Phono 5 mV", "Phono 10 mV", "Phono 20 mV"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scPhonoB))]
+			onSelected: function(index) { root.scConfirmPhono("B", ids[index]) }
+		},
+		Text {
+			visible: root.scIsPlayerBoard && !root.scOff("dsp-guards") && !root.scOff("phono-out")
+			Layout.fillWidth: true
+			leftPadding: 24; rightPadding: 24
+			wrapMode: Text.WordWrap
+			color: (root.scPhonoA !== "line" || root.scPhonoB !== "line") ? "#f0a030" : "#9a9a9a"
+			font.pixelSize: 16
+			text: "Connect RCA to mixer PHONO input with amplifier muted first; Safe Mode or stock firmware restores full 2 Vrms Line level!"
+		},
+"""
     + switch_entry("Fader Echo", "scUpfaderEcho", "upfaderEcho", '\t\t\tvisible: root.scHasMixer && !root.scHasStockTransitionTile && !root.scHasHardwareFaderFxButtons && !root.scOff("dsp-guards")\n')
     + switch_entry("Stems EQ Mode", "scStemsEqMode", "stemsEqMode", '\t\t\tvisible: root.scHasStemsEq && !root.scOff("stems-eq")\n') + """
 		EntryBase.ListEntry {

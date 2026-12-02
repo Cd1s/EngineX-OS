@@ -31,19 +31,19 @@ static void use_conf(const char *text) {
 static void test_parse(void) {
     unsigned unknown = 0;
     const char text[] = "gateway, stems\n# zoom30 is a comment\n  nope\tsqlite-tuning#tail\r\n";
-    uint32_t mask = hf_parse(text, sizeof text - 1, &unknown);
-    assert(mask == (1u << HF_GATEWAY | 1u << HF_STEMS | 1u << HF_SQLITE_TUNING));
+    uint64_t mask = hf_parse(text, sizeof text - 1, &unknown);
+    assert(mask == (UINT64_C(1) << HF_GATEWAY | UINT64_C(1) << HF_STEMS | UINT64_C(1) << HF_SQLITE_TUNING));
     assert(unknown == 1);
     for (int f = 1; f < HF_COUNT; f++) {
         unknown = 0;
-        assert(hf_parse(hf_names[f], strlen(hf_names[f]), &unknown) == 1u << f && !unknown);
+        assert(hf_parse(hf_names[f], strlen(hf_names[f]), &unknown) == (UINT64_C(1) << f) && !unknown);
     }
     assert(hf_parse("stems-eqx stem", 14, &unknown) == 0); // whole names only
     // The services the console switches off are known names: the hook has nothing to
     // skip for them and logs no unknown feature.
     unknown = 0;
     const char services[] = "rb-bridge\ndeemixd # services\n";
-    assert(hf_parse(services, sizeof services - 1, &unknown) == (1u << HF_RB_BRIDGE | 1u << HF_DEEMIXD) && !unknown);
+    assert(hf_parse(services, sizeof services - 1, &unknown) == (UINT64_C(1) << HF_RB_BRIDGE | UINT64_C(1) << HF_DEEMIXD) && !unknown);
     puts("hook-disable names: separators, comments, whole names, unknown counted: PASS");
 }
 
@@ -66,7 +66,7 @@ static void test_masks(void) {
     use_conf("sso");
     assert(!hf_on(HF_SSO) && !hf_on(HF_GATEWAY));
     use_conf("dsp-guards");
-    assert(!hf_on(HF_DSP_GUARDS) && !hf_on(HF_HIFI_OUTPUT));
+    assert(!hf_on(HF_DSP_GUARDS) && !hf_on(HF_HIFI_OUTPUT) && !hf_on(HF_PHONO_OUT));
     use_conf("");
     // A commented file longer than 4 KiB: the last name still counts (it once read 4 KiB only).
     static char big[20000];
@@ -206,6 +206,41 @@ static void test_hifi_output_switch(void) {
     puts("Hi-Fi output (#172) respects hifi-output switch and Gen-1 player board gate: PASS");
 }
 
+static void test_phono_out_switch(void) {
+    assert(!strcmp(hf_names[HF_PHONO_OUT], "phono-out"));
+    const char *saved_settings = four_deck_settings;
+    char settings[sizeof dir + 32];
+    snprintf(settings, sizeof settings, "%s/phono-settings.conf", dir);
+    four_deck_settings = settings;
+
+    write_file(board, "JP21");
+    use_conf("");
+    write_file(settings, "phono_a=5mv\nphono_b=2mv\n");
+    lim_poll_once();
+    assert(__atomic_load_n(&phono_mode[0], __ATOMIC_RELAXED) == SC_PHONO_LINE);
+    assert(__atomic_load_n(&phono_mode[1], __ATOMIC_RELAXED) == SC_PHONO_LINE);
+
+    write_file(board, "JP07");
+    use_conf("phono-out");
+    write_file(settings, "phono_a=5mv\nphono_b=2mv\n\n");
+    lim_poll_once();
+    assert(__atomic_load_n(&phono_mode[0], __ATOMIC_RELAXED) == SC_PHONO_LINE);
+    assert(__atomic_load_n(&phono_mode[1], __ATOMIC_RELAXED) == SC_PHONO_LINE);
+
+    use_conf("");
+    write_file(settings, "phono_a=5mv\nphono_b=2mv\n");
+    lim_poll_once();
+    assert(__atomic_load_n(&phono_mode[0], __ATOMIC_RELAXED) == SC_PHONO_5MV);
+    assert(__atomic_load_n(&phono_mode[1], __ATOMIC_RELAXED) == SC_PHONO_2MV);
+
+    unlink(settings);
+    write_file(board, "JP21");
+    lim_poll_once();
+    four_deck_settings = saved_settings;
+    memset(&phono_state, 0, sizeof phono_state);
+    puts("PHONO output respects phono-out switch and Gen-1 player board gate: PASS");
+}
+
 static const uint32_t *config_code(size_t page) {
     // prepare_config reads only the two literal words at config_r2 / config_r3.
     size_t span = ((size_t)build->config_r3 + 8 + page - 1) / page * page;
@@ -336,6 +371,7 @@ int main(void) {
     test_reverb_tail_switch();
     test_instant_double_switch();
     test_hifi_output_switch();
+    test_phono_out_switch();
     test_runtime_hooks();
     test_publish();
     test_ui_poll_without_dsp();
