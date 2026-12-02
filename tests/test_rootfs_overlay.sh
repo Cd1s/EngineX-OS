@@ -360,6 +360,9 @@ has 'IOSchedulingPriority=7' "$debloat_unit"
 has 'IMPORT{builtin}="blkid"' "$ROOT/rootfs-overlay/etc/udev/rules.d/60-enginex-storage.rules"
 lacks 'UDISKS_IGNORE' "$ROOT/rootfs-overlay/etc/udev/rules.d/60-enginex-storage.rules"
 lacks ', RUN+=' "$ROOT/rootfs-overlay/etc/udev/rules.d/60-enginex-storage.rules"
+[[ -f $ROOT/rootfs-overlay/etc/udev/rules.d/61-enginex-sd-highspeed.rules ]] || fail 'missing 61-enginex-sd-highspeed.rules'
+has 'ENV{SYSTEMD_WANTS}+="enginex-sd-highspeed.service"' "$ROOT/rootfs-overlay/etc/udev/rules.d/61-enginex-sd-highspeed.rules"
+lacks 'RUN+=' "$ROOT/rootfs-overlay/etc/udev/rules.d/61-enginex-sd-highspeed.rules"
 has 'Restart=always' "$ROOT/rootfs-overlay/etc/systemd/system/rb-bridge.service"
 ok 'background service isolation and systemd udev handoff are installed'
 
@@ -535,24 +538,50 @@ ok 'a suite that cannot be unpacked for want of room runs from memory, the insta
 (
     suite_side=$TMP/suite-side suite_side_bin=$TMP/suite-side-bin suite_side_tools=$TMP/suite-side-tools
     mkdir -p "$suite_side" "$suite_side_bin" "$suite_side_tools"
-    printf '#!/bin/sh\necho sidecar-1 "$@"\n' | gzip -c > "$suite_side/enginex-suite.gz"
-    sha256sum < "$suite_side/enginex-suite.gz" | cut -d' ' -f1 > "$suite_side/enginex-suite.gz.sha256"
-    touch -d '2026-01-01 00:00:00Z' "$suite_side/enginex-suite.gz"
-    touch -d '2026-01-02 00:00:00Z' "$suite_side/enginex-suite.gz.sha256"
-    printf '#!/bin/sh\necho unexpected sha256sum call >&2\nexit 99\n' > "$suite_side_tools/sha256sum"
+    # Build >16 KiB uncompressed valid .gz archives with identical byte size to test edge+size binding.
+    python3 - "$suite_side/enginex-suite.gz" "sidecar-1" <<'PY'
+import sys, zlib
+body = (f"#!/bin/sh\necho {sys.argv[2]} \"$@\"\n# ".encode() + b"A" * 20000)[:20000]
+c = zlib.compressobj(level=0, wbits=16 + zlib.MAX_WBITS)
+open(sys.argv[1], "wb").write(c.compress(body) + c.flush())
+PY
+    _full=$(sha256sum < "$suite_side/enginex-suite.gz" | cut -d' ' -f1)
+    _sz=$(stat -c '%s' "$suite_side/enginex-suite.gz")
+    _edge=$({ dd if="$suite_side/enginex-suite.gz" bs=4096 count=1 2>/dev/null; tail -c 4096 "$suite_side/enginex-suite.gz" 2>/dev/null; } | sha256sum | cut -d' ' -f1)
+    printf '%s %s %s\n' "$_full" "$_sz" "$_edge" > "$suite_side/enginex-suite.gz.sha256"
+    touch -d '2026-01-02 00:00:00Z' "$suite_side/enginex-suite.gz"
+    touch -d '2026-01-01 00:00:00Z' "$suite_side/enginex-suite.gz.sha256"
+    _real_sha=$(command -v sha256sum)
+    cat > "$suite_side_tools/sha256sum" <<SH
+#!/bin/sh
+_tmp=\$(mktemp)
+cat > "\$_tmp"
+_bytes=\$(wc -c < "\$_tmp")
+echo "\$_bytes" >> "$suite_side/sha.sizes"
+"$_real_sha" < "\$_tmp"
+rm -f "\$_tmp"
+SH
     chmod +x "$suite_side_tools/sha256sum"
+    # Even with archive newer than sidecar, valid size+edge hits fast path without full-archive sha256sum.
     out=$(PATH="$suite_side_tools:$PATH" ENGINEX_SUITE_SHARE=$suite_side ENGINEX_SUITE_DIR=$suite_side_bin sh "$ROOT/rootfs-overlay/usr/local/bin/enginex-suite-exec" y)
-    [[ $out == 'sidecar-1 y' ]] || fail 'enginex-suite-exec did not use valid .sha256 sidecar'
-    # Second invocation with sidecar present must hit installed binary with 0 sha256sum calls too
+    [[ $out == 'sidecar-1 y' ]] || fail 'enginex-suite-exec did not use valid 3-field .sha256 sidecar'
     out=$(PATH="$suite_side_tools:$PATH" ENGINEX_SUITE_SHARE=$suite_side ENGINEX_SUITE_DIR=$suite_side_bin sh "$ROOT/rootfs-overlay/usr/local/bin/enginex-suite-exec" z)
     [[ $out == 'sidecar-1 z' ]] || fail 'enginex-suite-exec repeated run failed with .sha256 sidecar'
-    # Stale sidecar (archive newer than .sha256) must fall back to hashing archive content
-    printf '#!/bin/sh\necho sidecar-2 "$@"\n' | gzip -c > "$suite_side/enginex-suite.gz"
-    touch -d '2026-01-03 00:00:00Z' "$suite_side/enginex-suite.gz"
+    while IFS= read -r _n; do
+        [[ $_n -le 8192 ]] || fail "enginex-suite-exec hashed full archive ($_n bytes) instead of edge slice"
+    done < "$suite_side/sha.sizes"
+    # Replacing archive with SAME SIZE and OLDER mtime than stale sidecar must detect edge mismatch and unpack v2.
+    python3 - "$suite_side/enginex-suite.gz" "sidecar-2" <<'PY'
+import sys, zlib
+body = (f"#!/bin/sh\necho {sys.argv[2]} \"$@\"\n# ".encode() + b"A" * 20000)[:20000]
+c = zlib.compressobj(level=0, wbits=16 + zlib.MAX_WBITS)
+open(sys.argv[1], "wb").write(c.compress(body) + c.flush())
+PY
+    touch -d '2025-12-31 00:00:00Z' "$suite_side/enginex-suite.gz"
     out=$(ENGINEX_SUITE_SHARE=$suite_side ENGINEX_SUITE_DIR=$suite_side_bin sh "$ROOT/rootfs-overlay/usr/local/bin/enginex-suite-exec" w)
-    [[ $out == 'sidecar-2 w' ]] || fail 'enginex-suite-exec ignored newer archive over stale .sha256'
+    [[ $out == 'sidecar-2 w' ]] || fail 'enginex-suite-exec reused stale sidecar on older-mtime equal-size replacement'
 )
-ok 'enginex-suite-exec uses valid .sha256 sidecar without hashing and falls back when archive is newer'
+ok 'enginex-suite-exec uses content-bound 3-field .sha256 sidecar and detects older-mtime replacement'
 
 fixture
 expect_fail env TARGET_CONFIG= TARGET_SYMVERS= bash "$ROOT/kernel-modules/build_modules.sh" modules
@@ -903,27 +932,48 @@ ok 'warm-sealed qml-cache survives healthy power cuts while purging untrusted fi
         ENGINEX_PLANCK_STATE=$skip_root/state/PlanckClientState.json ENGINEX_STREAMING_ACCOUNTS=$skip_root/accounts.json \
         ENGINEX_ASSIGNMENT_DIR=$skip_root/assign ENGINEX_ASSIGNMENT_PATCHED=$skip_root/patched \
         ENGINEX_RB_BRIDGE=$skip_root/rb-stub ENGINEX_ENGINE_GUARDIAN=$skip_root/gd-stub
+    # First run builds identity-bound fingerprints (.rgb-prune-fp / .mp3-guard-fp); second skips both.
+    sh "$GUARD" pre
+    [[ -s $skip_root/rb.log && -s $skip_root/gd.log ]] ||
+        fail 'initial run without bound fingerprints must run rb-bridge and engine-guardian'
+    rm -f "$skip_root/rb.log" "$skip_root/gd.log"
     sh "$GUARD" pre
     [[ ! -s $skip_root/rb.log && ! -s $skip_root/gd.log ]] ||
         fail 'clean verified internal Database2 invoked rb-bridge or engine-guardian unexpectedly'
+    # P1 #1: Mutating m.db change counter (bytes 24..27) + restoring an OLDER mtime (RTC rollback) must invoke rb-bridge AND engine-guardian.
+    python3 -c 'import sys; b=bytearray(open(sys.argv[1],"rb").read()); b[24]=9; open(sys.argv[1],"wb").write(b)' "$db2/m.db"
+    touch -d '2025-01-01 00:00:00Z' "$db2/m.db"
+    sh "$GUARD" pre
+    [[ -s $skip_root/rb.log && -s $skip_root/gd.log ]] || fail 'mutated m.db with older mtime skipped rb-bridge or engine-guardian'
+    rm -f "$skip_root/rb.log" "$skip_root/gd.log"
+    sh "$GUARD" pre
+    [[ ! -s $skip_root/rb.log && ! -s $skip_root/gd.log ]] || fail 'second clean run after re-seal did not skip'
+    # P1 #1: Replacing .rgb file with older mtime must invoke rb-bridge.
+    rm -f "$db2/OverviewData/u1/1.rgb"
+    printf 'replacement-rgb-v2' > "$db2/OverviewData/u1/1.rgb"
+    touch -d '2025-01-01 00:00:00Z' "$db2/OverviewData/u1/1.rgb"
+    sh "$GUARD" pre
+    [[ -s $skip_root/rb.log ]] || fail 'replaced .rgb with older mtime skipped rb-bridge'
+    rm -f "$skip_root/rb.log"
+    # P1 #2: Replacing m.db with older mtime while keeping v1 mp3 grid stamp must invoke engine-guardian.
+    python3 -c 'import sys; hdr=bytearray(100); hdr[:16]=b"SQLite format 3\x00"; hdr[40]=42; open(sys.argv[1],"wb").write(hdr)' "$db2/m.db.new"
+    mv "$db2/m.db.new" "$db2/m.db"
+    touch -d '2025-01-01 00:00:00Z' "$db2/m.db"
+    sh "$GUARD" pre
+    [[ -s $skip_root/gd.log ]] || fail 'replaced m.db with kept v1 stamp skipped engine-guardian'
+    rm -f "$skip_root/gd.log" "$skip_root/rb.log"
     # Non-zero reserve byte in sibling DB must invoke engine-guardian.
     python3 -c 'import sys; b=bytearray(open(sys.argv[1],"rb").read()); b[20]=7; open(sys.argv[1],"wb").write(b)' "$db2/p.db"
     sh "$GUARD" pre
     [[ -s $skip_root/gd.log ]] || fail 'non-zero reserve byte skipped engine-guardian'
     rm -f "$skip_root/gd.log"
     python3 -c 'import sys; b=bytearray(open(sys.argv[1],"rb").read()); b[20]=0; open(sys.argv[1],"wb").write(b)' "$db2/p.db"
-    # Newer m.db than .rb-bridge-rgb-verified must invoke rb-bridge.
-    touch -d '2026-01-03 00:00:00Z' "$db2/m.db"
-    sh "$GUARD" pre
-    [[ -s $skip_root/rb.log ]] || fail 'modified m.db skipped rb-bridge overview prune'
-    rm -f "$skip_root/rb.log"
-    touch -d '2026-01-01 00:00:00Z' "$db2/m.db"
     # Missing MP3 grid stamp must invoke engine-guardian.
     rm -f "$db2/.enginex-mp3-grid-stamp"
     sh "$GUARD" pre
     [[ -s $skip_root/gd.log ]] || fail 'missing mp3 grid stamp skipped engine-guardian'
 )
-ok 'engine-ui-guard pre fast-skips verified internal Database2 and runs when dirty or unstamped'
+ok 'engine-ui-guard pre fast-skips identity-bound internal Database2 and runs on RTC rollback, DB swap, or dirty state'
 # Quit reasons the stock script exits 0 after: the guard must restart Engine unless
 # the system is already rebooting (FactoryReset when az01-update --erase-data worked).
 mkdir -p "$TMP/guard-bin"
@@ -1035,6 +1085,16 @@ printf 'lang=en\n' > "$TMP/ui-roles/settings.conf"
 ENGINEX_UI_DIR=$TMP/ui-roles PATH=$TMP/guard-bin:$PATH sh "$GUARD" pre
 has "umount $assign/JP07/JP07_Controller_Assignments.qml" "$GUARD_LOG"
 if grep -q '^mount --bind' "$GUARD_LOG"; then fail 'the 4-deck layout off must leave the stock assignment files'; fi
+# Non-player boards (all-in-ones / Gen-2 / AZ04) keep writing $patched/role for #160 without bind-mounting player assignment QMLs.
+printf 'four_deck_waveform=1\nfour_deck_role=12\n' > "$TMP/ui-roles/settings.conf"
+for board in JC11 JP24 RMZ2; do
+    printf '%s\n' "$board" > "$TMP/board-pcode"
+    : > "$GUARD_LOG"; rm -f "$GUARD_LOG.bound"
+    ENGINEX_PRODUCT_CODE_FILE=$TMP/board-pcode ENGINEX_UI_DIR=$TMP/ui-roles PATH=$TMP/guard-bin:$PATH sh "$GUARD" pre
+    [[ $(cat "$TMP/assign-patched/role") == 12 ]] || fail "$board did not record role"
+    if grep -q '^mount --bind' "$GUARD_LOG"; then fail "$board unexpectedly bind-mounted JP07/08/13/14 assignments"; fi
+done
+printf 'lang=en\n' > "$TMP/ui-roles/settings.conf"
 # Settings copy refreshes derived controls without replaying recovery or recoloring.
 mkdir -p "$TMP/ui-copy/qml-cache" "$TMP/copy-state"
 printf 'four_deck_waveform=1\nfour_deck_role=24\n' > "$TMP/ui-copy/settings.conf"
@@ -1439,13 +1499,84 @@ run_sdhs boot
 [[ $(cat "$sd_root/dbg/mmc1/caps") == 0x80000001 ]] || fail 'safe-mode boot should not enable 0x4'
 ok 'enginex-sd-highspeed: apply 0 clears 0x4, safe-mode boots stock, and non-RK3288 boards are skipped'
 
-# Redundant boot calls in the same boot must fast-exit without scanning sysfs/debugfs again.
+# Redundant boot calls in the same boot must fast-exit once settled, while early boot with
+# missing host or missing card retries cleanly when host/card enumerates late (P1 #3).
+lacks 'RemainAfterExit=' "$SD_HS_UNIT"
 sdhs_fixture
 run_sdhs boot
 rm -rf "$sd_root/sys/class/mmc_host/mmc1"
 run_sdhs boot
-[[ $(cat "$sd_root/run/sd-highspeed.state") == off ]] || fail 'redundant sd-highspeed boot did not keep off state'
-ok 'enginex-sd-highspeed: redundant boot call fast-exits once state is recorded'
+[[ $(cat "$sd_root/run/sd-highspeed.state") == off && -f $sd_root/run/sd-highspeed.boot-done ]] ||
+    fail 'redundant sd-highspeed boot did not keep settled off state'
+
+# Early boot with sd_high_speed=1 and missing card records armed (no boot-done), then late card arrival runs PM cycle.
+sdhs_fixture
+printf 'sd_high_speed=1\n' > "$sd_root/ui/settings.conf"
+rm -rf "$sd_root/sys/bus/mmc/devices/mmc1:aaaa" "$sd_root/dev/mmcblk1"
+run_sdhs boot
+[[ $(cat "$sd_root/dbg/mmc1/caps") == 0x80000005 ]] || fail 'no-card early boot did not set 0x4 caps'
+[[ $(cat "$sd_root/run/sd-highspeed.state") == armed && ! -e $sd_root/run/sd-highspeed.boot-done ]] ||
+    fail 'no-card early boot wrongly marked boot-done instead of armed'
+mkdir -p "$sd_root/sys/bus/mmc/devices/mmc1:aaaa/block/mmcblk1" "$sd_root/sys/bus/mmc/devices/mmc1:aaaa/power"
+printf 'SD\n' > "$sd_root/sys/bus/mmc/devices/mmc1:aaaa/type"
+dd if=/dev/zero of="$sd_root/dev/mmcblk1" bs=4096 count=2 2>/dev/null
+: > "$sd_root/caps.history"
+cat > "$sd_root/bin/dd" <<'MOCK'
+#!/bin/sh
+cat "$SDHS_CAP" >> "$SDHS_HIST"
+if [ -n "${SDHS_PM_NEW_IOS:-}" ] && grep -qx '0x80000085' "$SDHS_HIST" 2>/dev/null; then
+    printf '%s\n' "$SDHS_PM_NEW_IOS" > "$SDHS_IOS"
+fi
+exec /bin/dd "$@"
+MOCK
+chmod +x "$sd_root/bin/dd"
+SDHS_CAP="$sd_root/dbg/mmc1/caps" SDHS_HIST="$sd_root/caps.history" SDHS_IOS="$sd_root/dbg/mmc1/ios" \
+SDHS_PM_NEW_IOS="$(printf 'timing spec:\t2 (sd high-speed)')" run_sdhs boot
+has '0x80000085' "$sd_root/caps.history"
+[[ $(cat "$sd_root/run/sd-highspeed.state") == active && -f $sd_root/run/sd-highspeed.boot-done ]] ||
+    fail 'late SD card retry did not activate high-speed mode'
+: > "$sd_root/caps.history"
+chmod 0444 "$sd_root/dbg/mmc1/caps"
+run_sdhs boot
+[[ ! -s $sd_root/caps.history ]] || fail 'settled active state did not fast-exit'
+
+# Early boot with NO mmc_host at all does not record settled state, allowing late host+card udev retry.
+sdhs_fixture
+printf 'sd_high_speed=1\n' > "$sd_root/ui/settings.conf"
+mv "$sd_root/sys/class/mmc_host/mmc1" "$sd_root/mmc1.late"
+run_sdhs boot
+[[ ! -e $sd_root/run/sd-highspeed.state && ! -e $sd_root/run/sd-highspeed.boot-done ]] ||
+    fail 'missing mmc_host wrongly marked settled state'
+mv "$sd_root/mmc1.late" "$sd_root/sys/class/mmc_host/mmc1"
+: > "$sd_root/caps.history"
+cat > "$sd_root/bin/dd" <<'MOCK'
+#!/bin/sh
+cat "$SDHS_CAP" >> "$SDHS_HIST"
+if [ -n "${SDHS_PM_NEW_IOS:-}" ] && grep -qx '0x80000085' "$SDHS_HIST" 2>/dev/null; then
+    printf '%s\n' "$SDHS_PM_NEW_IOS" > "$SDHS_IOS"
+fi
+exec /bin/dd "$@"
+MOCK
+chmod +x "$sd_root/bin/dd"
+SDHS_CAP="$sd_root/dbg/mmc1/caps" SDHS_HIST="$sd_root/caps.history" SDHS_IOS="$sd_root/dbg/mmc1/ios" \
+SDHS_PM_NEW_IOS="$(printf 'timing spec:\t2 (sd high-speed)')" run_sdhs boot
+has '0x80000085' "$sd_root/caps.history"
+[[ $(cat "$sd_root/run/sd-highspeed.state") == active && -f $sd_root/run/sd-highspeed.boot-done ]] ||
+    fail 'late mmc_host retry failed to activate high-speed mode'
+# Late card arrival while UI is ready and playing must defer PM re-init cleanly.
+sdhs_fixture
+printf 'sd_high_speed=1\n' > "$sd_root/ui/settings.conf"
+printf 'ui-ready\n' > "$sd_root/ui/boot-stage"
+cat > "$sd_root/bin/dd" <<'MOCK'
+#!/bin/sh
+echo "dd should not run on late udev boot while playing" >&2
+exit 99
+MOCK
+chmod +x "$sd_root/bin/dd"
+SDHS_CLOCK_JSON='{"clockApi":true,"decks":[{"deck":1,"playing":true}]}' run_sdhs boot
+[[ $(cat "$sd_root/dbg/mmc1/caps") == 0x80000005 && $(cat "$sd_root/run/sd-highspeed.state") == deferred ]] ||
+    fail 'late boot retry did not defer while deck playing after ui-ready'
+ok 'enginex-sd-highspeed: redundant boot fast-exits once settled while late mmc_host/card enumeration retries cleanly'
 
 # Gen-1 systemd critical path does not block stream-sync/deemixd/Engine on network.target or udev-settle.
 lacks 'network.target' "$ROOT/rootfs-overlay/etc/systemd/system/stream-sync.service"

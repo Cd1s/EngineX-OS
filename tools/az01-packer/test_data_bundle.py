@@ -1862,10 +1862,12 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         deemix.chmod(0o755)
         media = self.tmp / 'media-fast'
         (media / 'STAMPED/Engine Library/Database2').mkdir(parents=True)
-        (media / 'STAMPED/Engine Library/Database2/m.db').write_bytes(b'db')
+        hdr1 = bytearray(100)
+        hdr1[:16] = b'SQLite format 3\x00'
+        (media / 'STAMPED/Engine Library/Database2/m.db').write_bytes(hdr1)
         (media / 'STAMPED/Engine Library/Database2/.enginex-mp3-grid-stamp').write_text('v1 candidates=0 corrected=0 unchanged=0 skipped=0\n')
         (media / 'UNSTAMPED/Engine Library/Database2').mkdir(parents=True)
-        (media / 'UNSTAMPED/Engine Library/Database2/m.db').write_bytes(b'db')
+        (media / 'UNSTAMPED/Engine Library/Database2/m.db').write_bytes(hdr1)
         run_dir = self.tmp / 'run-fast'
         ba = self.tmp / 'ba-fast.sh'
         ba.write_text((src / 'boot-activate.sh').read_text().replace('/run/', str(run_dir) + '/'))
@@ -1883,10 +1885,35 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         units = run_dir / 'systemd/system'
         self.assertNotIn('network.target', (units / 'enginex-stream-sync.service').read_text())
         self.assertNotIn('network.target', (units / 'enginex-deemixd.service').read_text())
+        # First --convert-mounted binds STAMPED's m.db identity into state/mp3-grid-mounts.fp.
+        res = subprocess.run(['sh', str(ba), '--convert-mounted'], env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(sorted(gcalls.read_text().splitlines()), sorted([
+            f'--heal-mount {media}/STAMPED --fix-mp3-grids --timeout 5s',
+            f'--heal-mount {media}/UNSTAMPED --fix-mp3-grids --timeout 5s',
+        ]))
+        self.assertTrue((dest / 'state/mp3-grid-mounts.fp').is_file())
+        # Next boot with unchanged STAMPED DB skips STAMPED while still checking UNSTAMPED.
+        gcalls.write_text('')
+        (run_dir / 'boot-converted').unlink(missing_ok=True)
         res = subprocess.run(['sh', str(ba), '--convert-mounted'], env=env, capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(gcalls.read_text().splitlines(),
                          [f'--heal-mount {media}/UNSTAMPED --fix-mp3-grids --timeout 5s'])
+        # Replacing STAMPED/m.db with an OLDER mtime while keeping v1 stamp forces engine-guardian to re-run (P1 #2).
+        gcalls.write_text('')
+        (run_dir / 'boot-converted').unlink(missing_ok=True)
+        hdr2 = bytearray(hdr1)
+        hdr2[24] = 9
+        stamped_db = media / 'STAMPED/Engine Library/Database2/m.db'
+        stamped_db.write_bytes(hdr2)
+        os.utime(stamped_db, (1_577_836_800, 1_577_836_800))
+        res = subprocess.run(['sh', str(ba), '--convert-mounted'], env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(sorted(gcalls.read_text().splitlines()), sorted([
+            f'--heal-mount {media}/STAMPED --fix-mp3-grids --timeout 5s',
+            f'--heal-mount {media}/UNSTAMPED --fix-mp3-grids --timeout 5s',
+        ]))
 
 if __name__ == '__main__':
     unittest.main()

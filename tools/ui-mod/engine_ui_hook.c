@@ -3946,7 +3946,7 @@ static void apply_pruned(struct walk *w, uint32_t node, const char *prefix, int 
 }
 
 #ifdef ENGINE_UI_HOOK_TEST
-static void apply(struct walk *w, uint32_t node, const char *prefix, int depth) {
+static __attribute__((unused)) void apply(struct walk *w, uint32_t node, const char *prefix, int depth) {
     apply_pruned(w, node, prefix, depth, dir_exists(w->pack), w->has_overlay);
 }
 #endif

@@ -64,6 +64,69 @@ mark_crash() {
     mkdir -p "$run_ui" 2>/dev/null && { (umask 077; printf '' > "$run_ui/last-crash"); } 2>/dev/null || :
 }
 safe_mode() { [ -e "$UI/safe-mode" ] || [ -e "$run_ui/safe-mode" ]; }
+write_ui_fp() {
+    [ -d "$UI" ] && [ ! -L "$UI/$1" ] || return 1
+    (umask 077; printf '%s\n' "$2" > "$UI/.$1.$$" && mv -f "$UI/.$1.$$" "$UI/$1") 2>/dev/null || {
+        rm -f "$UI/.$1.$$" 2>/dev/null || :
+        return 1
+    }
+}
+# SQLite increments the 4-byte change counter at offset 24 on every committed write
+# transaction; hashing page 1 alongside stat binds to real DB identity even if
+# wall-clock RTC resets backward or an edit lands within the same second.
+sqlite_fp() {
+    _sf_p=$1
+    [ -f "$_sf_p" ] || return 1
+    _sf_st=$(stat -c '%i:%s:%Y' "$_sf_p" 2>/dev/null) || return 1
+    _sf_sz=${_sf_st#*:}; _sf_sz=${_sf_sz%%:*}
+    case $_sf_sz in ''|*[!0-9]*) return 1 ;; esac
+    [ "$_sf_sz" -ge 100 ] || return 1
+    _sf_h=$(dd if="$_sf_p" bs=4096 count=1 2>/dev/null | sha256sum 2>/dev/null) || return 1
+    _sf_h=${_sf_h%% *}
+    [ "${#_sf_h}" -eq 64 ] || return 1
+    printf '%s:%s\n' "$_sf_st" "$_sf_h"
+}
+rgb_overview_fp() {
+    _rf_d=$1
+    [ -f "$_rf_d/m.db" ] && [ -f "$_rf_d/.rb-bridge-rgb-verified" ] && [ -d "$_rf_d/OverviewData" ] &&
+        [ ! -s "$_rf_d/m.db-wal" ] && [ ! -s "$_rf_d/m.db-journal" ] || return 1
+    _rf_mfp=$(sqlite_fp "$_rf_d/m.db") || return 1
+    _rf_vst=$(stat -c '%i:%s:%Y' "$_rf_d/.rb-bridge-rgb-verified" 2>/dev/null) || return 1
+    _rf_raw=$(find "$_rf_d/OverviewData" -maxdepth 2 -type f -exec stat -c '%s %i %Y %n' {} + 2>/dev/null) || return 1
+    _rf_list=
+    if [ -n "$_rf_raw" ]; then
+        _rf_list=$(printf '%s\n' "$_rf_raw" | LC_ALL=C sort) || return 1
+        printf '%s\n' "$_rf_list" | awk 'NF > 0 && ($1 + 0) <= 8 && $0 ~ /\.rgb$/ { bad = 1; exit 1 } END { exit bad }' || return 1
+    fi
+    _rf_ovh=$(printf '%s\n' "$_rf_list" | sha256sum 2>/dev/null) || return 1
+    _rf_ovh=${_rf_ovh%% *}
+    [ "${#_rf_ovh}" -eq 64 ] || return 1
+    printf '%s|%s|%s|%s\n' "$_rf_d" "$_rf_mfp" "$_rf_vst" "$_rf_ovh"
+}
+mp3_guard_fp() {
+    _mf_d=$1
+    [ -f "$_mf_d/m.db" ] && [ -f "$_mf_d/.enginex-mp3-grid-stamp" ] &&
+        [ ! -s "$_mf_d/m.db-wal" ] && [ ! -s "$_mf_d/m.db-journal" ] || return 1
+    _mf_stamp=
+    { IFS= read -r _mf_stamp < "$_mf_d/.enginex-mp3-grid-stamp" || [ -n "$_mf_stamp" ]; } 2>/dev/null || _mf_stamp=
+    case $_mf_stamp in v1|v1\ *) ;; *) return 1 ;; esac
+    _mf_mfp=$(sqlite_fp "$_mf_d/m.db") || return 1
+    _mf_sst=$(stat -c '%i:%s:%Y' "$_mf_d/.enginex-mp3-grid-stamp" 2>/dev/null) || return 1
+    _mf_raw=$(
+        for _db in "$_mf_d"/*.db; do
+            [ -f "$_db" ] || continue
+            set -- $(dd if="$_db" bs=1 skip=20 count=1 2>/dev/null | od -b 2>/dev/null)
+            [ "${2:-}" = 000 ] || exit 1
+            stat -c '%i:%s:%Y:%n' "$_db" 2>/dev/null || exit 1
+        done
+    ) || return 1
+    [ -n "$_mf_raw" ] || return 1
+    _mf_dblist=$(printf '%s\n' "$_mf_raw" | LC_ALL=C sort) || return 1
+    _mf_dbh=$(printf '%s\n' "$_mf_dblist" | sha256sum 2>/dev/null) || return 1
+    _mf_dbh=${_mf_dbh%% *}
+    [ "${#_mf_dbh}" -eq 64 ] || return 1
+    printf '%s|%s|%s|%s\n' "$_mf_d" "$_mf_mfp" "$_mf_sst" "$_mf_dbh"
+}
 uptime_seconds() { cut -d. -f1 "${ENGINEX_BOOT_UPTIME:-/proc/uptime}"; }
 # feature_off NAME: the console switched NAME off in hook-disable.conf.
 feature_off() {
@@ -363,12 +426,24 @@ pre|settings)
         if [ -f "$db2/m.db" ]; then
             if [ ! -d "$db2/OverviewData" ]; then
                 run_rgb=
-            elif [ -f "$db2/.rb-bridge-rgb-verified" ] && [ ! -s "$db2/m.db-wal" ] && [ ! -s "$db2/m.db-journal" ] && [ ! "$db2/m.db" -nt "$db2/.rb-bridge-rgb-verified" ]; then
-                stale_rgb=$(find "$db2/OverviewData" -maxdepth 2 -type f \( -newer "$db2/.rb-bridge-rgb-verified" -o \( -name '*.rgb' -size -9c \) \) -print 2>/dev/null | head -n 1)
-                [ -n "$stale_rgb" ] || run_rgb=
+                rm -f "$UI/.rgb-prune-fp" 2>/dev/null || :
+            elif cur_rgb_fp=$(rgb_overview_fp "$db2") && [ -f "$UI/.rgb-prune-fp" ]; then
+                stored_rgb_fp=
+                { IFS= read -r stored_rgb_fp < "$UI/.rgb-prune-fp" || [ -n "$stored_rgb_fp" ]; } 2>/dev/null || stored_rgb_fp=
+                [ "$cur_rgb_fp" != "$stored_rgb_fp" ] || run_rgb=
             fi
         fi
-        [ -z "$run_rgb" ] || "${ENGINEX_RB_BRIDGE:-/usr/local/bin/rb-bridge}" --prune-rgb-overviews "$db2" 2>&1 || :
+        if [ -n "$run_rgb" ]; then
+            if "${ENGINEX_RB_BRIDGE:-/usr/local/bin/rb-bridge}" --prune-rgb-overviews "$db2" 2>&1; then
+                if [ -f "$db2/m.db" ] && [ -d "$db2/OverviewData" ] && new_rgb_fp=$(rgb_overview_fp "$db2"); then
+                    write_ui_fp .rgb-prune-fp "$new_rgb_fp" || :
+                else
+                    rm -f "$UI/.rgb-prune-fp" 2>/dev/null || :
+                fi
+            else
+                rm -f "$UI/.rgb-prune-fp" 2>/dev/null || :
+            fi
+        fi
         overlay=$UI/mods-overlay
         if [ ! -d "$overlay" ] && [ -d "$primary_ui/mods-overlay" ]; then
             overlay=$primary_ui/mods-overlay
@@ -508,25 +583,21 @@ pre|settings)
     elif [ -x "$guardian" ]; then
         db2="${ENGINEX_ENGINE_DATA_DIR:-/data/AppDataUser/AIR Music Technology/Engine}/Engine Library/Database2"
         run_guard=1
-        if [ -f "$db2/m.db" ] && [ -f "$db2/.enginex-mp3-grid-stamp" ]; then
-            mp3_stamp=
-            { IFS= read -r mp3_stamp < "$db2/.enginex-mp3-grid-stamp" || [ -n "$mp3_stamp" ]; } 2>/dev/null || mp3_stamp=
-            case $mp3_stamp in
-                v1|v1\ *)
-                    if (
-                        for _db in "$db2"/*.db; do
-                            [ -f "$_db" ] || continue
-                            set -- $(dd if="$_db" bs=1 skip=20 count=1 2>/dev/null | od -b 2>/dev/null)
-                            [ "${2:-}" = 000 ] || exit 1
-                        done
-                    ); then
-                        run_guard=
-                    fi
-                    ;;
-            esac
+        if cur_mp3_fp=$(mp3_guard_fp "$db2") && [ -f "$UI/.mp3-guard-fp" ]; then
+            stored_mp3_fp=
+            { IFS= read -r stored_mp3_fp < "$UI/.mp3-guard-fp" || [ -n "$stored_mp3_fp" ]; } 2>/dev/null || stored_mp3_fp=
+            [ "$cur_mp3_fp" != "$stored_mp3_fp" ] || run_guard=
         fi
         if [ -n "$run_guard" ]; then
-            $t "$guardian" --heal-mount "${ENGINEX_ENGINE_DATA_DIR:-/data/AppDataUser/AIR Music Technology/Engine}" --normalize-reserve --fix-mp3-grids --timeout 10s > /dev/null 2>&1 || :
+            if $t "$guardian" --heal-mount "${ENGINEX_ENGINE_DATA_DIR:-/data/AppDataUser/AIR Music Technology/Engine}" --normalize-reserve --fix-mp3-grids --timeout 10s > /dev/null 2>&1; then
+                if new_mp3_fp=$(mp3_guard_fp "$db2"); then
+                    write_ui_fp .mp3-guard-fp "$new_mp3_fp" || :
+                else
+                    rm -f "$UI/.mp3-guard-fp" 2>/dev/null || :
+                fi
+            else
+                rm -f "$UI/.mp3-guard-fp" 2>/dev/null || :
+            fi
         fi
     fi
     # Engine 5.3.0 sends a TIDAL client with no saved account (or a tokenless SSO
@@ -628,25 +699,33 @@ pre|settings)
             fi
         done
     fi
-    role=$(sed -n 's/^four_deck_role=//p' "$UI/settings.conf" 2>/dev/null | tail -n 1)
-    case $role in
-    12|13|24|34|1|2) ;;
-    *) # FOOLPROOF INVARIANT (#49/#123): auto MUST map odd Player -> 13 and even Player -> 24 so linked SC5000 / Shadow Decks never cross-control each other. NEVER change auto to 12.
-        state=${ENGINEX_PLANCK_STATE:-"/data/AppDataUser/AIR Music Technology/Engine/State/PlanckClientState.json"}
-        n=$(grep -A1 '"Player": {' "$state" 2>/dev/null | sed -n 's/.*"string": "\([0-9]*\)".*/\1/p' | head -n 1)
-        case $n in *[02468]) role=24 ;; *) role=13 ;; esac ;;
-    esac
-    [ -z "$on" ] || { mkdir -p "$patched" && echo "$role" > "$patched/role"; } # the UI hook reads it
+    role=
+    player_board=1
+    if [ -n "$on" ]; then
+        role=$(sed -n 's/^four_deck_role=//p' "$UI/settings.conf" 2>/dev/null | tail -n 1)
+        case $role in
+        12|13|24|34|1|2) ;;
+        *) # FOOLPROOF INVARIANT (#49/#123): auto MUST map odd Player -> 13 and even Player -> 24 so linked SC5000 / Shadow Decks never cross-control each other. NEVER change auto to 12.
+            state=${ENGINEX_PLANCK_STATE:-"/data/AppDataUser/AIR Music Technology/Engine/State/PlanckClientState.json"}
+            n=$(grep -A1 '"Player": {' "$state" 2>/dev/null | sed -n 's/.*"string": "\([0-9]*\)".*/\1/p' | head -n 1)
+            case $n in *[02468]) role=24 ;; *) role=13 ;; esac ;;
+        esac
+        mkdir -p "$patched" && echo "$role" > "$patched/role" # the UI hook reads it
+        if [ -n "${ENGINEX_PRODUCT_CODE_FILE:-}" ] || [ -z "${ENGINEX_ASSIGNMENT_DIR:-}" ]; then
+            pfile=${ENGINEX_PRODUCT_CODE_FILE:-/sys/firmware/devicetree/base/inmusic,product-code}
+            if [ -r "$pfile" ]; then
+                pcode=$(tr -d '\000\r\n ' < "$pfile" 2>/dev/null | tr '[:lower:]' '[:upper:]')
+                case $pcode in
+                    JC11|JC11S|JC16|JP11|JP11S|JP20|JP21|JP24|NH08|NH08S|NH10|RMZ2) player_board= ;;
+                esac
+            fi
+        fi
+    fi
     # The wheel display (jog screen: cover, platter ring, logo) followed the unnamed
     # group's ActiveDeck, which stays at an empty deck 1, so it showed the logo while
     # the deck it controls played. It also has only cover slots and ring positions
     # for decks 1 and 2: map those two slots to this role's decks.
-    for f in "$assign"/JP07/JP07_Controller_Assignments.qml "$assign"/JP08/JP08_Controller_Assignments.qml \
-        "$assign"/JP13/JP13_Controller_Assignments.qml "$assign"/JP14/JP14_Controller_Assignments.qml \
-        "$assign"/JP07/JP07_Display_Assignments.qml "$assign"/JP13/JP13_Display_Assignments.qml; do
-        [ -f "$f" ] || continue
-        ! mountpoint -q "$f" || umount "$f" || continue
-        [ -n "$on" ] || continue
+    if [ -n "$on" ] && [ -n "$player_board" ]; then
         cat > "$patched/role.awk" <<'AWK'
 BEGIN {
     group = (role == "24" || role == "2") ? "\"Right\"" : "\"Left\""
@@ -703,16 +782,33 @@ layer {
 }
 { print }
 AWK
-        p=$patched/${f##*/}
-        awk -v role="$role" -f "$patched/role.awk" "$f" > "$p"
-        if grep -q 'EngineX #49: 4-deck role' "$p"; then mount --bind "$p" "$f"; else rm -f "$p"; fi
-    done
+        for f in "$assign"/JP07/JP07_Controller_Assignments.qml "$assign"/JP08/JP08_Controller_Assignments.qml \
+            "$assign"/JP13/JP13_Controller_Assignments.qml "$assign"/JP14/JP14_Controller_Assignments.qml \
+            "$assign"/JP07/JP07_Display_Assignments.qml "$assign"/JP13/JP13_Display_Assignments.qml; do
+            [ -f "$f" ] || continue
+            [ ! -f "$patched/${f##*/}" ] || ! mountpoint -q "$f" || umount "$f" || continue
+            p=$patched/${f##*/}
+            awk -v role="$role" -f "$patched/role.awk" "$f" > "$p"
+            if grep -q 'EngineX #49: 4-deck role' "$p"; then mount --bind "$p" "$f"; else rm -f "$p"; fi
+        done
+    elif [ -d "$patched" ]; then
+        for f in "$assign"/JP07/JP07_Controller_Assignments.qml "$assign"/JP08/JP08_Controller_Assignments.qml \
+            "$assign"/JP13/JP13_Controller_Assignments.qml "$assign"/JP14/JP14_Controller_Assignments.qml \
+            "$assign"/JP07/JP07_Display_Assignments.qml "$assign"/JP13/JP13_Display_Assignments.qml; do
+            [ -f "$patched/${f##*/}" ] || continue
+            [ -f "$f" ] || continue
+            if mountpoint -q "$f" && umount "$f"; then
+                rm -f "$patched/${f##*/}"
+            fi
+        done
+    fi
     ;;
 post)
     ! safe_mode || exit 0
     # Engine's setup script has just set the GPU to performance. This also covers
     # boot, when a start request would merge with an already running tune job.
-    "${ENGINEX_PERF_TUNE:-/usr/local/bin/enginex-perf-tune}" >/dev/null 2>&1
+    perf=${ENGINEX_PERF_TUNE:-/usr/local/bin/enginex-perf-tune}
+    [ ! -x "$perf" ] || "$perf" >/dev/null 2>&1
     # Legacy launchers and the release gate call post after spawning Engine.
     # New launchers create this before exec, including internal crash retries.
     if ! safe_mode && [ -z "$(state boot-token)" ]; then begin_attempt; fi

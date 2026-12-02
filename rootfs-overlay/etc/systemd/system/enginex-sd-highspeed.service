@@ -6,7 +6,6 @@ Before=edisksd.service engine.service enginex-storage-discover.service
 
 [Service]
 Type=oneshot
-RemainAfterExit=yes
 ExecStart=-/usr/local/bin/enginex-sd-highspeed boot
 TimeoutStartSec=15
 

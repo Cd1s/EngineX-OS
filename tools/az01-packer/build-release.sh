@@ -69,10 +69,17 @@ printf '%s\n' "$TAG" > "$STAGE/etc/enginex/release-tag"
 mkdir -p "$STAGE/usr/share/enginex" "$STAGE/usr/sbin"
 # BusyBox xzcat on the deck rejects BCJ filters; lc/lp/pb suit 32-bit ARM code.
 # The 8 MiB dictionary keeps the deck's decoder memory as it was with -6.
+write_sidecar() {
+    _f=$1
+    _full=$(sha256sum < "$_f" | cut -d' ' -f1)
+    _sz=$(stat -c '%s' "$_f")
+    _edge=$({ dd if="$_f" bs=4096 count=1 2>/dev/null; tail -c 4096 "$_f" 2>/dev/null; } | sha256sum | cut -d' ' -f1)
+    printf '%s %s %s\n' "$_full" "$_sz" "$_edge" > "$_f.sha256"
+}
 xz -T0 --check=crc32 --lzma2=preset=9e,dict=8MiB,lc=0,lp=2,pb=2 -c "$WORK/enginex-suite" > "$STAGE/usr/share/enginex/enginex-suite.xz"
-sha256sum < "$STAGE/usr/share/enginex/enginex-suite.xz" | cut -d' ' -f1 > "$STAGE/usr/share/enginex/enginex-suite.xz.sha256"
+write_sidecar "$STAGE/usr/share/enginex/enginex-suite.xz"
 gzip -dc "$WORK/packs.tar.gz" | xz -T0 --check=crc32 --lzma2=preset=9e,dict=8MiB -c > "$STAGE/usr/share/enginex/ui-packs.tar.xz"
-sha256sum < "$STAGE/usr/share/enginex/ui-packs.tar.xz" | cut -d' ' -f1 > "$STAGE/usr/share/enginex/ui-packs.tar.xz.sha256"
+write_sidecar "$STAGE/usr/share/enginex/ui-packs.tar.xz"
 install -m 0755 "$FSCK" "$STAGE/usr/sbin/fsck.hfsplus"
 # The live stream's SHOUTcast mode: a ~10 KB front end over the AAC encoder of the stock libavcodec
 # (tools/aacenc). stream-sync looks for it next to itself, then here.

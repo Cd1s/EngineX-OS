@@ -308,6 +308,76 @@ class FilesystemTests(unittest.TestCase):
         for name in ('safe-mode', 'mods-quarantined', 'boot-count', 'boot-token', 'last-crash'):
             self.assertFalse((ui/name).exists(), name)
 
+    def test_prepare_sha256_sidecar_binds_content_even_with_older_mtime(self):
+        import hashlib, io, lzma, shutil, tarfile
+        seed = self.root/'seed-side'
+        seed.mkdir()
+        (seed/'authorized_keys').write_bytes(self.key.with_suffix('.pub').read_bytes())
+
+        raw_tail = b''.join(hashlib.sha256(f'tail-{i}'.encode()).digest() for i in range(640))
+
+        def make_pack(label, tail_len):
+            buf = io.BytesIO()
+            payload = f'// {label}\nItem {{}}\n'.encode() + raw_tail[:tail_len]
+            with tarfile.open(fileobj=buf, mode='w') as t:
+                info = tarfile.TarInfo('packs/en/Main.qml')
+                info.size = len(payload)
+                t.addfile(info, io.BytesIO(payload))
+            return lzma.compress(buf.getvalue(), check=lzma.CHECK_CRC32, preset=0)
+
+        pack1 = make_pack('pack1', 19200)
+        self.assertGreater(len(pack1), 16384)
+        pack2 = None
+        for tail_len in range(19050, 19350):
+            cand = make_pack('pack2', tail_len)
+            if len(cand) == len(pack1):
+                pack2 = cand
+                break
+        self.assertIsNotNone(pack2, 'failed to construct equal-length .tar.xz fixture')
+
+        archive = seed/'ui-packs.tar.xz'
+        archive.write_bytes(pack1)
+        full1 = hashlib.sha256(pack1).hexdigest()
+        edge1 = hashlib.sha256(pack1[:4096] + pack1[-4096:]).hexdigest()
+        sidecar = seed/'ui-packs.tar.xz.sha256'
+        sidecar.write_text(f'{full1} {len(pack1)} {edge1}\n')
+        os.utime(sidecar, (1_700_000_000, 1_700_000_000))
+        os.utime(archive, (1_700_100_000, 1_700_100_000))
+
+        version = self.root/'version-side.txt'
+        version.write_text('5.0.4.1\n')
+        data = self.root/'data-side'
+        shim = self.root/'shim-side'
+        shim.mkdir()
+        sha_log = self.root/'sha-sizes.log'
+        real_sha = shutil.which('sha256sum')
+        (shim/'sha256sum').write_text(
+            f'#!/bin/sh\n'
+            f'_t=$(mktemp)\n'
+            f'cat > "$_t"\n'
+            f'wc -c < "$_t" >> "{sha_log}"\n'
+            f'"{real_sha}" < "$_t"\n'
+            f'rm -f "$_t"\n'
+        )
+        (shim/'sha256sum').chmod(0o755)
+        script = az.PREPARE.replace(b'/data', str(data).encode()).replace(
+            b'/usr/share/enginex', str(seed).encode()).replace(
+            b'/etc/enginex/version.txt', str(version).encode())
+        env = {**os.environ, 'PATH': f'{shim}:{os.environ["PATH"]}'}
+        # First install + second no-op boot must use the 3-field sidecar without hashing the full archive.
+        for _ in range(2):
+            subprocess.run(['sh', '-s'], input=script, env=env, check=True, capture_output=True)
+        self.assertTrue((data/'enginex/ui/packs/en/Main.qml').read_bytes().startswith(b'// pack1\n'))
+        sizes = [int(x) for x in sha_log.read_text().splitlines() if x.strip()]
+        self.assertTrue(sizes and all(n <= 8192 for n in sizes), sizes)
+
+        # Replacing archive with SAME SIZE and OLDER mtime than sidecar must still hash & install pack2.
+        archive.write_bytes(pack2)
+        os.utime(archive, (1_690_000_000, 1_690_000_000))
+        subprocess.run(['sh', '-s'], input=script, check=True, capture_output=True)
+        self.assertTrue((data/'enginex/ui/packs/en/Main.qml').read_bytes().startswith(b'// pack2\n'))
+        self.assertEqual((data/'enginex/ui/.pack-id').read_text().strip(), hashlib.sha256(pack2).hexdigest())
+
     def test_prepare_atomic_failure_retry_identity_and_symlink_guard(self):
         # Relocate every guest state/seed path into this lab fixture. Only host
         # shell utilities run; no firmware executable or real /data is accessed.
