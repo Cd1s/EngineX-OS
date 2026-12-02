@@ -496,10 +496,19 @@ func (r *exportRun) wakeStatus() {
 	}
 }
 
+func (r *exportRun) hasLivePeersLocked(now time.Time) bool {
+	for _, p := range r.peers {
+		if now.Sub(p.seen) <= 10*time.Second {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *exportRun) hasPeers() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return len(r.peers) > 0
+	return r.hasLivePeersLocked(time.Now())
 }
 
 // MountedExports does no polling and accepts read-only mounts too. Exporting
@@ -1285,27 +1294,29 @@ func (r *exportRun) announceLoop(probe time.Duration) {
 			return
 		case <-timer.C:
 			st, err := os.Stat(r.pdb)
+			now := time.Now()
 			r.mu.Lock()
 			r.probed = true
 			r.mounted = err == nil && os.SameFile(r.pdbInfo, st) && r.pdbInfo.ModTime().Equal(st.ModTime()) && r.pdbInfo.Size() == st.Size()
-			r.chooseLocked(time.Now())
-			hasPeers := len(r.peers) > 0
+			r.chooseLocked(now)
+			hasPeers := r.hasLivePeersLocked(now)
 			r.mu.Unlock()
 			syncStatusTicker(hasPeers)
 		case <-statusC:
-			r.sendStatus()
+			syncStatusTicker(r.sendStatus())
 			continue
 		case <-r.statusWake:
 			syncStatusTicker(r.hasPeers())
 			continue
 		case <-ticker.C:
 			st, err := os.Stat(r.pdb)
+			now := time.Now()
 			r.mu.Lock()
 			old := r.player
 			r.mounted = err == nil && os.SameFile(r.pdbInfo, st) && r.pdbInfo.ModTime().Equal(st.ModTime()) && r.pdbInfo.Size() == st.Size()
-			r.chooseLocked(time.Now())
+			r.chooseLocked(now)
 			changed := old != r.player
-			hasPeers := len(r.peers) > 0
+			hasPeers := r.hasLivePeersLocked(now)
 			r.mu.Unlock()
 			syncStatusTicker(hasPeers)
 			if changed {
@@ -1488,19 +1499,20 @@ func (r *exportRun) peerIPsLocked(announced ...time.Time) []net.IP {
 	return peers
 }
 
-func (r *exportRun) sendStatus() {
+func (r *exportRun) sendStatus() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	now := time.Now()
 	if r.player == 0 {
 		r.announced = time.Time{}
-		return
+		return r.hasLivePeersLocked(now)
 	}
 	if r.announced.IsZero() {
-		r.announced = time.Now()
+		r.announced = now
 	}
 	peers := r.peerIPsLocked(r.announced)
 	if len(peers) == 0 {
-		return
+		return r.hasLivePeersLocked(now)
 	}
 	pkt := r.statusPacket() // identical for every peer
 	for _, ip := range peers {
@@ -1514,4 +1526,5 @@ func (r *exportRun) sendStatus() {
 			}
 		}
 	}
+	return r.hasLivePeersLocked(now)
 }

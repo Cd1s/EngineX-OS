@@ -91,9 +91,9 @@ state_file=${ENGINEX_POWER_STATE_FILE:-}
 if [ -z "$state_file" ] && [ "$SYS" = /sys ]; then
     state_file=/run/enginex/power-profile-mode
 fi
-if [ -n "$if_changed" ] && [ -n "$state_file" ] && [ -r "$state_file" ]; then
-    read_val "$state_file" prev_mode
-    [ "$prev_mode" != "$mode" ] || exit 0
+prev_state=
+if [ -n "$state_file" ] && [ -r "$state_file" ]; then
+    read_val "$state_file" prev_state || prev_state=
 fi
 
 # Hottest thermal zone in millidegrees, 0 when unknown.
@@ -103,6 +103,19 @@ for zone in "$SYS"/class/thermal/thermal_zone*/temp; do
     case $t in ''|*[!0-9]*) continue ;; esac
     [ "$t" -gt "$hot" ] && hot=$t
 done
+prev_thermal=cool
+case $prev_state in *:hot) prev_thermal=hot ;; esac
+if [ "$hot" -gt 85000 ]; then
+    thermal=hot
+elif [ "$prev_thermal" = hot ] && [ "$hot" -gt 80000 ]; then
+    thermal=hot
+else
+    thermal=cool
+fi
+profile="$mode:$thermal"
+if [ -n "$if_changed" ] && [ -n "$state_file" ] && [ "$prev_state" = "$profile" ]; then
+    exit 0
+fi
 # Audio first. On mains CPUs stay dynamic with a 1.2 GHz (1.10 V) floor; on battery
 # use 816 MHz (1.00 V stock RK3288 OPP, still safely above the 408 MHz xrun zone) and
 # relax ondemand boost hold so light playback avoids unnecessary high-voltage bursts.
@@ -129,11 +142,11 @@ write_knob "$SYS/devices/system/cpu/cpufreq/ondemand/sampling_down_factor" "$cpu
 write_knob "$SYS/devices/system/cpu/cpufreq/ondemand/ignore_nice_load" 1 quiet
 # The Mali GPU scales on demand from 300 MHz on mains: from 100 MHz each ramp
 # for the 4-deck waveforms dropped frames, and a higher floor only adds heat. On
-# battery or above 85 C at Engine start it idles at its lowest clock. Engine's
+# battery or above 85 C (clearing at <=80 C) it idles at its lowest clock. Engine's
 # setup script sets it to performance at each start, so engine.service runs this
 # script afterwards.
 gpu_floor=300000000
-if [ -n "$battery" ] || [ "$hot" -gt 85000 ]; then
+if [ -n "$battery" ] || [ "$thermal" = hot ]; then
     gpu_floor=0
 fi
 for gpu in "$SYS"/class/devfreq/*ffa30000* "$SYS"/devices/platform/ffa30000.gpu/devfreq/*; do
@@ -214,7 +227,7 @@ done
 
 if [ -n "$state_file" ]; then
     mkdir -p "${state_file%/*}" 2>/dev/null || :
-    printf '%s\n' "$mode" > "$state_file" 2>/dev/null || :
+    printf '%s\n' "$profile" > "$state_file" 2>/dev/null || :
 fi
 
 # IRQs, IRQ threads, Engine's threads and the workqueue mask are left as stock sets them:

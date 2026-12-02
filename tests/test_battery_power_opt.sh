@@ -140,7 +140,7 @@ assert_mains_knobs() {
     done
     eq 6 "$TMP/sys/devices/virtual/workqueue/cpumask"
     eq 1 "$TMP/proc/irq/42/smp_affinity"
-    eq mains "$TMP/power-mode"
+    eq mains:cool "$TMP/power-mode"
 }
 
 assert_battery_knobs() {
@@ -165,7 +165,7 @@ assert_battery_knobs() {
     done
     eq 6 "$TMP/sys/devices/virtual/workqueue/cpumask"
     eq 1 "$TMP/proc/irq/42/smp_affinity"
-    eq battery "$TMP/power-mode"
+    eq battery:cool "$TMP/power-mode"
 }
 
 # 1. Non-battery mains deck & AC-online battery decks
@@ -211,6 +211,7 @@ printf '90000\n' > "$TMP/sys/class/thermal/thermal_zone0/temp"
 sh "$PERF"
 eq 1200000 "$TMP/sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq"
 eq 100000000 "$TMP/sys/class/devfreq/ffa30000.gpu/min_freq"
+eq mains:hot "$TMP/power-mode"
 ok "thermal >85 C drops GPU floor while keeping 1.2 GHz mains CPU floor"
 
 # 5. Live AC <-> Battery transitions + --if-changed deduplication
@@ -229,6 +230,32 @@ sh "$PERF" --if-changed
 assert_mains_knobs
 ok "live AC <-> Battery transitions and --if-changed deduplication work in both directions"
 
+# 5b. Mains stays AC across thermal rise (>85 C), hysteresis hold (83 C), and cooldown (<=80 C)
+setup_sys_fixture
+set_power_supplies Full 1
+sh "$PERF"
+assert_mains_knobs
+# Rise above 85 C while staying on AC -> --if-changed must re-apply and drop GPU floor.
+printf '90000\n' > "$TMP/sys/class/thermal/thermal_zone0/temp"
+sh "$PERF" --if-changed
+eq 1200000 "$TMP/sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq"
+eq 100000000 "$TMP/sys/class/devfreq/ffa30000.gpu/min_freq"
+eq mains:hot "$TMP/power-mode"
+# Stay hot (88 C) and inside 80-85 C hysteresis band (83 C) -> --if-changed must be a no-op.
+printf '777777\n' > "$TMP/sys/class/devfreq/ffa30000.gpu/min_freq"
+printf '88000\n' > "$TMP/sys/class/thermal/thermal_zone0/temp"
+sh "$PERF" --if-changed
+eq 777777 "$TMP/sys/class/devfreq/ffa30000.gpu/min_freq"
+printf '83000\n' > "$TMP/sys/class/thermal/thermal_zone0/temp"
+sh "$PERF" --if-changed
+eq 777777 "$TMP/sys/class/devfreq/ffa30000.gpu/min_freq"
+# Cool below hysteresis floor (<=80 C) -> --if-changed must re-apply and restore 300 MHz GPU floor.
+printf '78000\n' > "$TMP/sys/class/thermal/thermal_zone0/temp"
+sh "$PERF" --if-changed
+eq 300000000 "$TMP/sys/class/devfreq/ffa30000.gpu/min_freq"
+eq mains:cool "$TMP/power-mode"
+ok "AC-only thermal transitions (>85C -> hot no-op/hysteresis -> <=80C) trigger --if-changed accurately"
+
 # 6. Gen-1 udev rule & systemd unit assertions
 [ -f "$UDEV_RULE" ] && [ -f "$POWER_UNIT" ] || fail "missing Gen-1 power rule or unit"
 has 'SUBSYSTEM=="power_supply", ACTION=="change", TAG+="systemd", ENV{SYSTEMD_WANTS}+="enginex-power-profile.service"' "$UDEV_RULE"
@@ -241,6 +268,7 @@ ok "Gen-1 udev rule and enginex-power-profile.service follow systemd handoff pol
 
 # 7. engine-ui-guard watch: 5s steady poll, zero forks in ui-ready, and passive-ADC fallback
 REAL_SLEEP=$(command -v sleep)
+ORIG_PATH=$PATH
 mkdir -p "$TMP/watch-bin"
 cat > "$TMP/watch-bin/sleep" <<SH
 #!/bin/sh
@@ -257,18 +285,22 @@ done
 cat > "$TMP/mock-perf" <<SH
 #!/bin/sh
 printf '%s\n' "\$*" >> "$TMP/perf.calls"
-exec sh "$PERF" "\$@"
+PATH="$ORIG_PATH" exec sh "$PERF" "\$@"
 SH
 chmod +x "$TMP/watch-bin/"* "$TMP/mock-perf"
+
+setup_watch_ui() {
+    printf '100.00 0.00\n' > "$TMP/uptime"
+    printf 'tok1\n' > "$TMP/ui/boot-token"
+    printf 'tok1\n' > "$TMP/ui/boot-ready"
+    printf 'ui-ready\n' > "$TMP/ui/boot-stage"
+}
 
 # Default idle interval in ui-ready is 5s (unset ENGINEX_BOOT_POLL_INTERVAL).
 setup_sys_fixture
 set_power_supplies Full 1
-printf '100.00 0.00\n' > "$TMP/uptime"
-printf 'tok1\n' > "$TMP/ui/boot-token"
-printf 'tok1\n' > "$TMP/ui/boot-ready"
-printf 'ui-ready\n' > "$TMP/ui/boot-stage"
-PATH="$TMP/watch-bin:$PATH" ENGINEX_BOOT_UPTIME="$TMP/uptime" ENGINEX_GUARD_RUN_DIR="$TMP/run-guard" \
+setup_watch_ui
+PATH="$TMP/watch-bin:$ORIG_PATH" ENGINEX_BOOT_UPTIME="$TMP/uptime" ENGINEX_GUARD_RUN_DIR="$TMP/run-guard" \
     ENGINEX_PERF_TUNE="$TMP/mock-perf" sh "$GUARD" watch >/dev/null 2>&1 &
 wpid=$!
 for _ in $(seq 1 40); do
@@ -284,20 +316,20 @@ ok "engine-ui-guard watch sleeps 5s in ui-ready with zero cat/cut/rm forks"
 
 # Passive-ADC fallback transitions Mains -> Battery -> Mains without uevents
 rm -f "$TMP/sleep.log" "$TMP/fork.log" "$TMP/perf.calls"
-ENGINEX_BOOT_IDLE_POLL_INTERVAL=0.1 ENGINEX_BOOT_UPTIME="$TMP/uptime" ENGINEX_GUARD_RUN_DIR="$TMP/run-guard" \
+PATH="$TMP/watch-bin:$ORIG_PATH" ENGINEX_BOOT_IDLE_POLL_INTERVAL=0.1 ENGINEX_BOOT_UPTIME="$TMP/uptime" ENGINEX_GUARD_RUN_DIR="$TMP/run-guard" \
     ENGINEX_PERF_TUNE="$TMP/mock-perf" sh "$GUARD" watch >/dev/null 2>&1 &
 wpid=$!
 "$REAL_SLEEP" 0.25
 [ ! -s "$TMP/perf.calls" ] || fail "steady state before flip triggered perf-tune"
 set_power_supplies Discharging 0
 for _ in $(seq 1 30); do
-    [ "$(cat "$TMP/power-mode" 2>/dev/null || true)" = battery ] && break
+    [ "$(cat "$TMP/power-mode" 2>/dev/null || true)" = battery:cool ] && break
     "$REAL_SLEEP" 0.05
 done
 assert_battery_knobs
 set_power_supplies Charging 1
 for _ in $(seq 1 30); do
-    [ "$(cat "$TMP/power-mode" 2>/dev/null || true)" = mains ] && break
+    [ "$(cat "$TMP/power-mode" 2>/dev/null || true)" = mains:cool ] && break
     "$REAL_SLEEP" 0.05
 done
 assert_mains_knobs
@@ -306,3 +338,39 @@ wait "$wpid" 2>/dev/null || :
 [ "$(wc -l < "$TMP/perf.calls")" -eq 2 ] || fail "expected exactly 2 passive-ADC transitions, got: $(cat "$TMP/perf.calls")"
 [ ! -s "$TMP/fork.log" ] || fail "passive-ADC watch forked cat/cut/rm: $(cat "$TMP/fork.log")"
 ok "engine-ui-guard passive-ADC fallback triggers live battery/mains switches with zero steady forks"
+
+# 8. engine-ui-guard watch thermal monitoring on a mains-only unit (cool -> hot -> hysteresis hold -> cool)
+setup_sys_fixture
+set_power_supplies none
+setup_watch_ui
+sh "$PERF"
+assert_mains_knobs
+rm -f "$TMP/sleep.log" "$TMP/fork.log" "$TMP/perf.calls"
+PATH="$TMP/watch-bin:$ORIG_PATH" ENGINEX_BOOT_IDLE_POLL_INTERVAL=0.1 ENGINEX_BOOT_UPTIME="$TMP/uptime" ENGINEX_GUARD_RUN_DIR="$TMP/run-guard" \
+    ENGINEX_PERF_TUNE="$TMP/mock-perf" sh "$GUARD" watch >/dev/null 2>&1 &
+wpid=$!
+"$REAL_SLEEP" 0.25
+[ ! -s "$TMP/perf.calls" ] || fail "steady cool mains watch triggered perf-tune"
+printf '90000\n' > "$TMP/sys/class/thermal/thermal_zone0/temp"
+for _ in $(seq 1 30); do
+    [ "$(cat "$TMP/power-mode" 2>/dev/null || true)" = mains:hot ] && break
+    "$REAL_SLEEP" 0.05
+done
+eq mains:hot "$TMP/power-mode"
+eq 100000000 "$TMP/sys/class/devfreq/ffa30000.gpu/min_freq"
+# Inside 80-85 C hysteresis band must not retrigger perf-tune
+printf '83000\n' > "$TMP/sys/class/thermal/thermal_zone0/temp"
+"$REAL_SLEEP" 0.25
+[ "$(wc -l < "$TMP/perf.calls")" -eq 1 ] || fail "hysteresis band retriggered perf-tune: $(cat "$TMP/perf.calls")"
+# Cooling below 80 C restores 300 MHz GPU floor
+printf '78000\n' > "$TMP/sys/class/thermal/thermal_zone0/temp"
+for _ in $(seq 1 30); do
+    [ "$(cat "$TMP/power-mode" 2>/dev/null || true)" = mains:cool ] && break
+    "$REAL_SLEEP" 0.05
+done
+assert_mains_knobs
+kill "$wpid" 2>/dev/null || :
+wait "$wpid" 2>/dev/null || :
+[ "$(wc -l < "$TMP/perf.calls")" -eq 2 ] || fail "expected exactly 2 thermal transitions, got: $(cat "$TMP/perf.calls")"
+[ ! -s "$TMP/fork.log" ] || fail "thermal watch forked cat/cut/rm: $(cat "$TMP/fork.log")"
+ok "engine-ui-guard watch handles mains thermal hot/hysteresis/cool GPU scaling with zero steady forks"

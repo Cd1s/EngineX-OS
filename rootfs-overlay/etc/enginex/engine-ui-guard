@@ -69,6 +69,22 @@ read_power_mode_var() {
         eval "$1=mains"
     fi
 }
+read_thermal_state_var() {
+    _rt_hot=0
+    for _rt_zone in "$watch_sys"/class/thermal/thermal_zone*/temp; do
+        [ -r "$_rt_zone" ] || continue
+        read_sys_var "$_rt_zone" _rt_t
+        case $_rt_t in ''|*[!0-9]*) continue ;; esac
+        [ "$_rt_t" -gt "$_rt_hot" ] && _rt_hot=$_rt_t
+    done
+    if [ "$_rt_hot" -gt 85000 ]; then
+        eval "$1=hot"
+    elif [ "${2:-cool}" = hot ] && [ "$_rt_hot" -gt 80000 ]; then
+        eval "$1=hot"
+    else
+        eval "$1=cool"
+    fi
+}
 # When /data takes no more data, the failure counter (and its window) and the safe-mode marker are kept in the
 # run-time directory for the rest of this boot, with the same meaning. That copy is the newer one: it
 # exists only while /data refuses the write, and a write that works again drops it.
@@ -263,14 +279,19 @@ watch)
     # It never opens a library. Progress means completed work, not a heartbeat.
     IFS= read -r since < "${ENGINEX_BOOT_UPTIME:-/proc/uptime}" 2>/dev/null || since=0
     since=${since%%.*}; seen= progress= exported=0
-    has_battery_hw= last_pmode=
+    has_battery_hw= last_pmode=mains
+    has_thermal_hw= last_tstate=cool
     perf_tune=${ENGINEX_PERF_TUNE:-/usr/local/bin/enginex-perf-tune}
     for ps in "$watch_sys"/class/power_supply/*; do
         [ -d "$ps" ] || continue
         read_sys_var "$ps/type" ps_type
         [ "$ps_type" = Battery ] && has_battery_hw=1 && break
     done
+    for tz in "$watch_sys"/class/thermal/thermal_zone*/temp; do
+        [ -r "$tz" ] && has_thermal_hw=1 && break
+    done
     [ -z "$has_battery_hw" ] || read_power_mode_var last_pmode
+    [ -z "$has_thermal_hw" ] || read_thermal_state_var last_tstate ""
     trap 'exit 0' TERM INT HUP
     while :; do
         # Builtins only once the UI is ready: this turn runs every second of a session, and its
@@ -293,14 +314,23 @@ watch)
                 read_state_var boot-stage stage
                 [ "$stage" = ui-ready ] || record boot-stage ui-ready
                 sleep_for=$idle_poll
+                perf_changed=
                 if [ -n "$has_battery_hw" ]; then
                     read_power_mode_var cur_pmode
                     if [ "$cur_pmode" != "$last_pmode" ]; then
                         last_pmode=$cur_pmode
-                        if [ -x "$perf_tune" ]; then
-                            "$perf_tune" --if-changed >/dev/null 2>&1 || :
-                        fi
+                        perf_changed=1
                     fi
+                fi
+                if [ -n "$has_thermal_hw" ]; then
+                    read_thermal_state_var cur_tstate "$last_tstate"
+                    if [ "$cur_tstate" != "$last_tstate" ]; then
+                        last_tstate=$cur_tstate
+                        perf_changed=1
+                    fi
+                fi
+                if [ -n "$perf_changed" ] && [ -x "$perf_tune" ]; then
+                    "$perf_tune" --if-changed >/dev/null 2>&1 || :
                 fi
             elif [ -n "$token" ]; then
                 if [ "$token" != "$seen" ]; then
