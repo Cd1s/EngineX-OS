@@ -474,3 +474,18 @@ func TestRBBridgeWriteBackDryRunFlag(t *testing.T) {
 		t.Fatal("dry-run modified export.pdb on stick")
 	}
 }
+
+func TestLinkLogHasAnyTransitions(t *testing.T) {
+	l := linkLog{seen: map[string]time.Time{}}
+	if l.hasAny() {
+		t.Fatal("empty linkLog reported active devices")
+	}
+	t0 := time.Unix(1_700_000_000, 0)
+	l.packet(func(...any) {}, prolink.Device{Address: "10.0.0.2", Number: 1, Name: "CDJ-3000"}, t0)
+	if !l.hasAny() {
+		t.Fatal("linkLog.hasAny false after packet")
+	}
+	if expired := l.expire(func(...any) {}, t0.Add(prolink.DeviceTimeout+time.Second)); !expired || l.hasAny() {
+		t.Fatalf("expected expiry to clear active devices: expired=%v hasAny=%v", expired, l.hasAny())
+	}
+}

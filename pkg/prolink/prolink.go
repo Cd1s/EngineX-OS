@@ -1001,13 +1001,9 @@ func (d *Discovery) Listen(ctx context.Context, address net.IP, notify func(Devi
 			defer wg.Done()
 			b := make([]byte, 2048)
 			for {
-				_ = c.SetReadDeadline(time.Now().Add(time.Second))
 				n, addr, e := c.ReadFromUDP(b)
 				if ctx.Err() != nil {
 					return
-				}
-				if ne, ok := e.(net.Error); ok && ne.Timeout() {
-					continue
 				}
 				if e != nil {
 					errs <- e

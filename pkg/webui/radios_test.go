@@ -2,9 +2,7 @@ package webui
 
 import (
 	"context"
-	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -99,169 +97,57 @@ func TestEth0AndWiFiSpeakForTheirOwnAddressBeforeEitherHasOne(t *testing.T) {
 	within("an interface that came after the start", func() bool { return now(settings...) == "2 2 1 1" })
 }
 
-func TestWiFiPowerSaveWaitsForUpAndAppliesOnce(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	checks, writes := 0, 0
-	disableWiFiPowerSave(ctx, time.Millisecond, func() wifiInterfaceState {
-		checks++
-		if checks >= 6 {
-			cancel()
+func TestGuardRoutesSkipsIPForkWhenProcRouteUnchangedOrSingleIface(t *testing.T) {
+	dir := t.TempDir()
+	conf, table, procRoute := filepath.Join(dir, "conf"), filepath.Join(dir, "table"), filepath.Join(dir, "proc_route")
+	calls := filepath.Join(dir, "calls")
+	for _, dev := range []string{"eth0", "wlan0"} {
+		os.MkdirAll(filepath.Join(conf, dev), 0o755)
+		for _, name := range []string{"arp_announce", "arp_ignore"} {
+			os.WriteFile(filepath.Join(conf, dev, name), []byte("0\n"), 0o644)
 		}
-		return wifiInterfaceState{up: checks >= 3, index: 3}
-	}, func() bool { return false }, func() error { writes++; return nil })
-	if checks != 6 || writes != 1 {
-		t.Fatalf("checks=%d writes=%d, want 6 checks and 1 steady-state write", checks, writes)
 	}
-	ctx2, cancel2 := context.WithCancel(context.Background())
-	defer cancel2()
-	disableWiFiPowerSave(ctx2, time.Millisecond, func() wifiInterfaceState {
-		cancel2()
-		return wifiInterfaceState{}
-	}, func() bool { return false }, func() error { t.Fatal("set before up"); return nil })
-}
-
-func TestWiFiPowerSaveUsesStockIW(t *testing.T) {
-	for _, fail := range []bool{false, true} {
-		t.Run(map[bool]string{false: "success", true: "driver_error"}[fail], func(t *testing.T) {
-			bin := t.TempDir()
-			calls := filepath.Join(bin, "calls")
-			script := "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$COMMAND_LOG\"\n"
-			if fail {
-				script += "echo 'driver refused power save' >&2\nexit 1\n"
-			}
-			if err := os.WriteFile(filepath.Join(bin, "iw"), []byte(script), 0755); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("PATH", bin)
-			t.Setenv("COMMAND_LOG", calls)
-			err := setWiFiPowerSaveOff(context.Background())
-			if fail {
-				var exit *exec.ExitError
-				if !errors.As(err, &exit) || !strings.Contains(err.Error(), "driver refused") {
-					t.Fatalf("lost stock iw error: %v", err)
-				}
-			} else if err != nil {
-				t.Fatal(err)
-			}
-			if out, err := os.ReadFile(calls); err != nil || string(out) != "dev wlan0 set power_save off\n" {
-				t.Fatalf("stock iw arguments: %q, %v", out, err)
-			}
-		})
+	script := "#!/bin/sh\necho \"$*\" >> '" + calls + "'\nif [ \"$2\" = show ]; then cat '" + table + "'; fi\n"
+	if err := os.WriteFile(filepath.Join(dir, "ip"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
 	}
-}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	os.WriteFile(table, []byte("default via 192.168.1.6 dev wlan0 \n"), 0o644)
+	// Single interface in /proc/net/route: must not fork `ip`.
+	os.WriteFile(procRoute, []byte("Iface\tDestination\tGateway\tFlags\nwlan0\t00000000\t0601A8C0\t0003\n"), 0o644)
 
-func TestWiFiPowerSaveRetriesAfterTransientError(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	attempts, checks := 0, 0
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		disableWiFiPowerSave(ctx, time.Millisecond, func() wifiInterfaceState {
-			checks++
-			if checks >= 5 {
-				cancel()
-			}
-			return wifiInterfaceState{up: true, index: 3}
-		}, func() bool { return false }, func() error {
-			attempts++
-			if attempts == 1 {
-				return errors.New("driver busy")
-			}
-			return nil
-		})
+		guardRoutesWithRouteTable(ctx, conf, procRoute, 5*time.Millisecond)
 	}()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		cancel()
-		<-done
-		t.Fatal("timed out waiting for retry")
-	}
-	if attempts != 2 {
-		t.Fatalf("attempts=%d, want 2 (retry once after transient error, then stay quiet)", attempts)
-	}
-}
+	t.Cleanup(func() { cancel(); <-done })
 
-func TestWiFiPowerSaveReappliesAfterDownUp(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	// Sequence: UP (apply #1), UP (steady), DOWN, DOWN, UP (apply #2), UP (steady -> cancel)
-	seq := []bool{true, true, false, false, true, true}
-	step, writes := 0, 0
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		disableWiFiPowerSave(ctx, time.Millisecond, func() wifiInterfaceState {
-			if step >= len(seq) {
-				cancel()
-				return wifiInterfaceState{up: true, index: 3}
-			}
-			v := seq[step]
-			step++
-			return wifiInterfaceState{up: v, index: 3}
-		}, func() bool { return false }, func() error {
-			writes++
-			return nil
-		})
-	}()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		cancel()
-		<-done
-		t.Fatal("timed out waiting for down->up reapply")
+	time.Sleep(40 * time.Millisecond)
+	if b, _ := os.ReadFile(calls); len(b) != 0 {
+		t.Fatalf("forked ip with single-interface /proc/net/route: %q", b)
 	}
-	if writes != 2 {
-		t.Fatalf("writes=%d after UP->DOWN->UP (step=%d), want 2", writes, step)
-	}
-}
 
-func TestWiFiPowerSaveReappliesOnInterfaceIndexChange(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	// Simulates brcmf_fw_crashed -> brcmf_sdio_bus_reset recreating wlan0 within one tick.
-	indices := []int{3, 3, 4, 4}
-	step, writes := 0, 0
-	disableWiFiPowerSave(ctx, time.Millisecond, func() wifiInterfaceState {
-		if step >= len(indices) {
-			cancel()
-			return wifiInterfaceState{up: true, index: 4}
+	// Now both eth0 and wlan0 appear in /proc/net/route -> must run ip route show & fix twin route once, then stay silent.
+	os.WriteFile(table, []byte("default via 192.168.1.6 dev wlan0 \n192.168.1.0/24 dev wlan0 scope link src 192.168.1.187 \n192.168.1.0/24 dev eth0 scope link src 192.168.1.238 \n"), 0o644)
+	os.WriteFile(procRoute, []byte("Iface\tDestination\tGateway\tFlags\nwlan0\t00000000\t0601A8C0\t0003\neth0\t0001A8C0\t00000000\t0001\n"), 0o644)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		b, _ := os.ReadFile(calls)
+		if strings.Contains(string(b), "route del 192.168.1.0/24 dev wlan0") {
+			break
 		}
-		idx := indices[step]
-		step++
-		return wifiInterfaceState{up: true, index: idx}
-	}, func() bool { return false }, func() error {
-		writes++
-		return nil
-	})
-	if writes != 2 {
-		t.Fatalf("writes=%d across ifindex 3->4 reset, want 2", writes)
-	}
-}
-
-func TestWiFiPowerSaveReappliesWhenKernelResetsPowerSaveOn(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	psStates := []bool{false, false, true, false, false}
-	step, writes := 0, 0
-	ps := false
-	disableWiFiPowerSave(ctx, time.Millisecond, func() wifiInterfaceState {
-		if step >= len(psStates) {
-			cancel()
-			return wifiInterfaceState{up: true, index: 3}
+		if time.Now().After(deadline) {
+			t.Fatalf("did not fix twin route after /proc/net/route changed: %q", b)
 		}
-		ps = psStates[step]
-		step++
-		return wifiInterfaceState{up: true, index: 3}
-	}, func() bool { return ps }, func() error {
-		writes++
-		ps = false
-		return nil
-	})
-	if writes != 2 {
-		t.Fatalf("writes=%d after kernel wdev->ps flipped on once, want 2", writes)
+		time.Sleep(5 * time.Millisecond)
+	}
+	before := string(func() []byte { b, _ := os.ReadFile(calls); return b }())
+	time.Sleep(40 * time.Millisecond)
+	after := string(func() []byte { b, _ := os.ReadFile(calls); return b }())
+	if after != before {
+		t.Fatalf("kept forking ip when /proc/net/route was unchanged:\nbefore=%q\nafter=%q", before, after)
 	}
 }
 

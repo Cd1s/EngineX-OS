@@ -806,6 +806,7 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	defer func() {
 		if err == nil {
 			s.applyShadowFlags(v)
+			s.wakeProlinkExport()
 		}
 		endMut(err == nil)
 	}()

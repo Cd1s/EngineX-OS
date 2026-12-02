@@ -137,42 +137,60 @@ func (r *exportRun) beatPacket(d ExportDeck, inBar int, frac float64) []byte {
 }
 
 // beatLoop sends a beat packet to the players each time the master deck
-// crosses a beat.
+// crosses a beat. It stays parked without a timer unless a deck is actively
+// playing master tempo with at least one Pro DJ Link peer present.
 func (r *exportRun) beatLoop() {
 	defer r.wg.Done()
-	// Idle: poll slowly. Only a deck playing as master needs beat-accurate 5 ms polling.
-	const idlePoll, playPoll = 50 * time.Millisecond, 5 * time.Millisecond
-	tick := time.NewTicker(idlePoll)
-	defer tick.Stop()
-	fast := false
+	const playPoll = 5 * time.Millisecond
+	var tick *time.Ticker
+	var tickC <-chan time.Time
+	defer func() {
+		if tick != nil {
+			tick.Stop()
+		}
+	}()
+	stopTick := func() {
+		if tick != nil {
+			tick.Stop()
+			tick = nil
+			tickC = nil
+		}
+	}
 	last := -1
+	step := func(now time.Time) {
+		r.mu.Lock()
+		beat, frac, ok := r.deck.beatAt(now)
+		hasPeers := len(r.peerIPsLocked()) > 0
+		if !ok || !hasPeers {
+			last = -1
+			r.mu.Unlock()
+			stopTick()
+			return
+		}
+		if tick == nil {
+			tick = time.NewTicker(playPoll)
+			tickC = tick.C
+		}
+		if beat != last {
+			if last >= 0 && r.player != 0 { // not on the first sample: that is mid-beat
+				pkt := r.beatPacket(r.deck, beat, frac)
+				for _, ip := range r.peerIPsLocked() {
+					r.sendLocked(r.beatConn(), pkt, &net.UDPAddr{IP: ip, Port: 50001})
+				}
+			}
+			last = beat
+		}
+		r.mu.Unlock()
+	}
+	step(time.Now())
 	for {
 		select {
 		case <-r.done:
 			return
-		case now := <-tick.C:
-			r.mu.Lock()
-			beat, frac, ok := r.deck.beatAt(now)
-			if ok != fast {
-				fast = ok
-				if ok {
-					tick.Reset(playPoll)
-				} else {
-					tick.Reset(idlePoll)
-				}
-			}
-			if !ok {
-				last = -1
-			} else if beat != last {
-				if last >= 0 && r.player != 0 { // not on the first sample: that is mid-beat
-					pkt := r.beatPacket(r.deck, beat, frac)
-					for _, ip := range r.peerIPsLocked() {
-						r.sendLocked(r.beatConn(), pkt, &net.UDPAddr{IP: ip, Port: 50001})
-					}
-				}
-				last = beat
-			}
-			r.mu.Unlock()
+		case <-r.beatWake:
+			step(time.Now())
+		case now := <-tickC:
+			step(now)
 		}
 	}
 }
@@ -218,6 +236,7 @@ func (e *Exporter) SetDeck(d ExportDeck, decks ...ExportDeck) {
 		default:
 		}
 	}
+	r.wakeBeat()
 }
 
 // CachedAnalysis exposes only the already observed track; it cannot start export
@@ -454,7 +473,42 @@ type exportRun struct {
 	network                  *net.IPNet
 	done                     chan struct{}
 	wake                     chan struct{}
+	beatWake                 chan struct{}
+	statusWake               chan struct{}
 	wg                       sync.WaitGroup
+}
+
+func (r *exportRun) wakeBeat() {
+	if r.beatWake != nil {
+		select {
+		case r.beatWake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (r *exportRun) wakeStatus() {
+	if r.statusWake != nil {
+		select {
+		case r.statusWake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (r *exportRun) hasLivePeersLocked(now time.Time) bool {
+	for _, p := range r.peers {
+		if now.Sub(p.seen) <= 10*time.Second {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *exportRun) hasPeers() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.hasLivePeersLocked(time.Now())
 }
 
 // MountedExports does no polling and accepts read-only mounts too. Exporting
@@ -681,7 +735,7 @@ func startExport(cfg ExportConfig, deck ExportDeck, decks []ExportDeck) (*export
 		}
 		return net.JoinHostPort(ip.String(), port)
 	}
-	r := &exportRun{network: network, observe: cfg.Observe, nfs: nfs, deck: deck, decks: decks, ip: ip, mac: mac, lib: lib, pdb: pdb, pdbInfo: st, peers: make(map[string]exportPeer), mounted: true, done: make(chan struct{}), wake: make(chan struct{}, 1)}
+	r := &exportRun{network: network, observe: cfg.Observe, nfs: nfs, deck: deck, decks: decks, ip: ip, mac: mac, lib: lib, pdb: pdb, pdbInfo: st, peers: make(map[string]exportPeer), mounted: true, done: make(chan struct{}), wake: make(chan struct{}, 1), beatWake: make(chan struct{}, 1), statusWake: make(chan struct{}, 1)}
 	var disk syscall.Statfs_t
 	if syscall.Statfs(root, &disk) == nil {
 		r.capacity = uint64(disk.Blocks) * uint64(disk.Bsize)
@@ -937,6 +991,8 @@ func (r *exportRun) receivePeers() {
 		changed, moved := old != r.player, !slices.Equal(oldPlayers, r.players)
 		r.mu.Unlock()
 		r.renumbered(changed, moved)
+		r.wakeBeat()
+		r.wakeStatus()
 	}
 }
 
@@ -1212,30 +1268,57 @@ func (r *exportRun) announceLoop(probe time.Duration) {
 	defer timer.Stop()
 	ticker := time.NewTicker(1500 * time.Millisecond)
 	defer ticker.Stop()
-	statusTicker := time.NewTicker(200 * time.Millisecond)
-	defer statusTicker.Stop()
+	var statusTicker *time.Ticker
+	var statusC <-chan time.Time
+	defer func() {
+		if statusTicker != nil {
+			statusTicker.Stop()
+		}
+	}()
+	syncStatusTicker := func(hasPeers bool) {
+		if hasPeers {
+			if statusTicker == nil {
+				statusTicker = time.NewTicker(200 * time.Millisecond)
+				statusC = statusTicker.C
+			}
+		} else if statusTicker != nil {
+			statusTicker.Stop()
+			statusTicker = nil
+			statusC = nil
+		}
+	}
+	syncStatusTicker(r.hasPeers())
 	for {
 		select {
 		case <-r.done:
 			return
 		case <-timer.C:
 			st, err := os.Stat(r.pdb)
+			now := time.Now()
 			r.mu.Lock()
 			r.probed = true
 			r.mounted = err == nil && os.SameFile(r.pdbInfo, st) && r.pdbInfo.ModTime().Equal(st.ModTime()) && r.pdbInfo.Size() == st.Size()
-			r.chooseLocked(time.Now())
+			r.chooseLocked(now)
+			hasPeers := r.hasLivePeersLocked(now)
 			r.mu.Unlock()
-		case <-statusTicker.C:
-			r.sendStatus()
+			syncStatusTicker(hasPeers)
+		case <-statusC:
+			syncStatusTicker(r.sendStatus())
+			continue
+		case <-r.statusWake:
+			syncStatusTicker(r.hasPeers())
 			continue
 		case <-ticker.C:
 			st, err := os.Stat(r.pdb)
+			now := time.Now()
 			r.mu.Lock()
 			old := r.player
 			r.mounted = err == nil && os.SameFile(r.pdbInfo, st) && r.pdbInfo.ModTime().Equal(st.ModTime()) && r.pdbInfo.Size() == st.Size()
-			r.chooseLocked(time.Now())
+			r.chooseLocked(now)
 			changed := old != r.player
+			hasPeers := r.hasLivePeersLocked(now)
 			r.mu.Unlock()
+			syncStatusTicker(hasPeers)
 			if changed {
 				r.db.closeClients()
 			}
@@ -1416,17 +1499,21 @@ func (r *exportRun) peerIPsLocked(announced ...time.Time) []net.IP {
 	return peers
 }
 
-func (r *exportRun) sendStatus() {
+func (r *exportRun) sendStatus() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	now := time.Now()
 	if r.player == 0 {
 		r.announced = time.Time{}
-		return
+		return r.hasLivePeersLocked(now)
 	}
 	if r.announced.IsZero() {
-		r.announced = time.Now()
+		r.announced = now
 	}
 	peers := r.peerIPsLocked(r.announced)
+	if len(peers) == 0 {
+		return r.hasLivePeersLocked(now)
+	}
 	pkt := r.statusPacket() // identical for every peer
 	for _, ip := range peers {
 		r.sendLocked(r.status, pkt, &net.UDPAddr{IP: ip, Port: 50002})
@@ -1439,4 +1526,5 @@ func (r *exportRun) sendStatus() {
 			}
 		}
 	}
+	return r.hasLivePeersLocked(now)
 }

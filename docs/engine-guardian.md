@@ -259,10 +259,10 @@ drop-in runs runtime tuning before startup, and `enginex-debloat.service` repeat
 it after the vendor prerequisites. Runtime mode never rewrites the rootfs.
 IRQs and their threads keep the placement stock gives them (#298), and guardian runs with
 idle CPU/I/O scheduling on CPU 3. Missing hardware utilities are tolerated;
-gigabit negotiation failure falls back to 100 Mbps. Wi-Fi power saving is
-turned off on service execution; `stream-sync` persists `power_save off` and
-per-interface ARP isolation across transient failures, `wlan0` down/up cycles,
-and driver/SDIO interface resets without changing network manager ownership.
+gigabit negotiation failure falls back to 100 Mbps. Wi-Fi keeps the stock kernel
+power-saving default (`power_save on`); `stream-sync` persists per-interface ARP
+isolation (`arp_announce=2`, `arp_ignore=1`) across `wlan0` down/up cycles and
+driver/SDIO interface resets without changing network manager ownership.
 
 Hosts entries block known inmusicbrands.com/PostHog endpoints. The staged
 `dnsmasq.d` file additionally blocks subdomains **only on images actually using

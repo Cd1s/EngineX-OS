@@ -227,37 +227,77 @@ func rbBridgeCtx(ctx context.Context, args []string, stdout io.Writer) error {
 	_ = applyRBBridgeResourceGuard(resourceguard.DefaultConfig())
 	go watchProlinkCacheCleanup(ctx)
 	// Packets arrive many times a second; snapshot at most every 500 ms and only when something changed.
+	// Stay parked with zero timers when no Pro DJ Link peers have been seen recently.
 	var dirty, verbose atomic.Bool
+	var lastVerbose atomic.Int64
 	verbose.Store(settingOn(*uiSettings, "verbose_log"))
+	lastVerbose.Store(time.Now().UnixNano())
 	devices := linkLog{seen: map[string]time.Time{}}
+	packetWake := make(chan struct{}, 1)
+	snapCtx, cancelSnap := context.WithCancel(ctx)
+	var snapWG sync.WaitGroup
+	snapWG.Add(1)
 	go func() {
-		tick := time.NewTicker(500 * time.Millisecond)
-		defer tick.Stop()
+		defer snapWG.Done()
+		var tick *time.Ticker
+		var tickC <-chan time.Time
+		defer func() {
+			if tick != nil {
+				tick.Stop()
+			}
+		}()
+		stopTick := func() {
+			if tick != nil {
+				tick.Stop()
+				tick = nil
+				tickC = nil
+			}
+		}
+		ensureTick := func() {
+			if tick == nil && (dirty.Load() || devices.hasAny()) {
+				tick = time.NewTicker(500 * time.Millisecond)
+				tickC = tick.C
+			}
+		}
 		for {
 			select {
-			case <-ctx.Done():
+			case <-snapCtx.Done():
 				if *stateFile != "" && dirty.Swap(false) {
 					writeState(*stateFile, prolink.BuildSnapshot(discovery.Devices(time.Now())))
 				}
 				return
-			case now := <-tick.C:
-				verbose.Store(settingOn(*uiSettings, "verbose_log"))
+			case <-packetWake:
+				ensureTick()
+			case now := <-tickC:
 				if devices.expire(log.Print, now) {
 					dirty.Store(true) // publish removals even when no more packets arrive
 				}
 				if *stateFile != "" && dirty.Swap(false) {
 					writeState(*stateFile, prolink.BuildSnapshot(discovery.Devices(now)))
 				}
+				if !devices.hasAny() && !dirty.Load() {
+					stopTick()
+				}
 			}
 		}
 	}()
 	err := discovery.Listen(ctx, ip, func(d prolink.Device) {
+		now := time.Now()
+		if nowNs, prevNs := now.UnixNano(), lastVerbose.Load(); nowNs-prevNs >= int64(2*time.Second) && lastVerbose.CompareAndSwap(prevNs, nowNs) {
+			verbose.Store(settingOn(*uiSettings, "verbose_log"))
+		}
 		if verbose.Load() {
 			emit(d)
 		}
-		devices.packet(log.Print, d, time.Now())
+		devices.packet(log.Print, d, now)
 		dirty.Store(true)
+		select {
+		case packetWake <- struct{}{}:
+		default:
+		}
 	})
+	cancelSnap()
+	snapWG.Wait()
 	if errors.Is(err, context.Canceled) {
 		return nil
 	}
@@ -270,6 +310,12 @@ func rbBridgeCtx(ctx context.Context, args []string, stdout io.Writer) error {
 type linkLog struct {
 	mu   sync.Mutex
 	seen map[string]time.Time
+}
+
+func (l *linkLog) hasAny() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.seen) > 0
 }
 
 func (l *linkLog) packet(logf func(...any), d prolink.Device, now time.Time) {
