@@ -1293,6 +1293,8 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	if board != "" && !v.Player {
 		v.HifiOutput = false
+	}
+	if !v.Player {
 		v.PhonoA = "line"
 		v.PhonoB = "line"
 	}
@@ -1896,8 +1898,10 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		board := imagePrefix(deviceCompatible())
-		if board != "" && !playerBoards[board] {
-			mode = "line"
+		if mode != "line" && !playerBoards[board] {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("phono output is only supported on standalone players"))
+			return
 		}
 		v.PhonoA = mode
 	}
@@ -1913,8 +1917,10 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		board := imagePrefix(deviceCompatible())
-		if board != "" && !playerBoards[board] {
-			mode = "line"
+		if mode != "line" && !playerBoards[board] {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("phono output is only supported on standalone players"))
+			return
 		}
 		v.PhonoB = mode
 	}

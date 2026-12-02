@@ -4595,6 +4595,8 @@ SERVICES_MAIN = """
 					{text: acceptText, role: Prompt.AcceptRole}
 				]
 			})
+			if (!p || !p.finished || typeof p.finished.connect !== "function")
+				throw new Error("phono prompt unavailable")
 			p.message = message
 			p.finished.connect(function(role) {
 				if (role === Prompt.AcceptRole) {
@@ -4607,9 +4609,9 @@ SERVICES_MAIN = """
 				}
 			})
 		} catch (e) {
-			if (layer === "A") scPhonoA = nextVal
-			else scPhonoB = nextVal
-			root.scCall(key + "=" + nextVal)
+			console.warn("EngineX: PHONO confirmation prompt failed, keeping " + prev + ":", e)
+			if (layer === "A") { scPhonoA = ""; scPhonoA = prev }
+			else { scPhonoB = ""; scPhonoB = prev }
 		}
 	}
 	function scConfirmUpdate(ver) {

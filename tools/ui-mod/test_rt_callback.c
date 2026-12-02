@@ -181,7 +181,7 @@ int main(int argc, char **argv) {
     live_tap.on = 1;
     hook_test_engine = 1;
     phono_is_player = 1;
-    alsa_pcm_record(&rt_alsa_pcm, 96000u, 4u, SC_PHONO_FMT_S32_LE, 32u, 1);
+    alsa_pcm_record_dac(&rt_alsa_pcm, "hw:0", 96000u, 4u, SC_PHONO_FMT_S32_LE, 32u, 3, 1);
     for (int i = 0; i < MAX_FRAMES * 4; i++)
         rt_phono_pcm[i] = ((int32_t)(0.4f * wave[(unsigned)i & (WAVE - 1)] * 2147483647.5)) | 1;
     for (unsigned p = 0; p < 4; p++) sc_ms_prepare(&master_ms[p]); /* the polling worker's part */

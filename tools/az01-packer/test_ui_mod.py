@@ -14275,6 +14275,65 @@ assert.deepEqual(writes, ['2:0.5']); assert.equal(armed, 0);
             self.assertIn(key, d, key)
             for lang in ("zh-Hans", "zh-Hant", "es"):
                 self.assertTrue(d[key].get(lang), (key, lang))
+        fn_block = extract_qml_js_block(main, "function scConfirmPhono(layer, nextVal)")
+        catch_part = fn_block.split("} catch (e) {")[1]
+        self.assertNotIn("scCall(", catch_part)
+        self.assertIn("console.warn(", catch_part)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for PHONO confirm fail-closed test")
+    def test_phono_confirm_prompt_fails_closed_on_error_and_reject(self):
+        fn_src = "function scConfirmPhono(layer, nextVal) " + extract_qml_js_block(
+            bp.SERVICES_MAIN, "function scConfirmPhono(layer, nextVal)"
+        )
+        script = f"""
+const assert = require('node:assert/strict');
+let scPhonoA = 'line', scPhonoB = 'line', calls = [], warns = [];
+const console = {{ warn: (...args) => warns.push(args.join(' ')) }};
+const scT = s => s;
+const Prompt = {{ Warning: 1, RejectRole: 2, AcceptRole: 1 }};
+const root = {{ scCall: arg => calls.push(arg) }};
+let postImpl = () => {{ throw new Error('prompt boom'); }};
+const PlanckGUI = {{ views: {{ prompts: {{ post: cfg => postImpl(cfg) }} }} }};
+{fn_src}
+
+// 1. Prompt throws on LINE -> PHONO: fail CLOSED, do not call scCall, keep 'line'.
+scConfirmPhono('A', '5mv');
+assert.equal(calls.length, 0);
+assert.equal(scPhonoA, 'line');
+assert.ok(warns.length >= 1);
+
+// 2. Prompt returns null: fail CLOSED, keep 'line'.
+postImpl = () => null;
+scConfirmPhono('B', '10mv');
+assert.equal(calls.length, 0);
+assert.equal(scPhonoB, 'line');
+
+// 3. RejectRole keeps prior PHONO setting (and reverting back from 5mv on throw keeps 5mv).
+scPhonoA = '5mv';
+postImpl = () => ({{
+    message: '',
+    finished: {{ connect: cb => cb(Prompt.RejectRole) }}
+}});
+scConfirmPhono('A', 'line');
+assert.equal(calls.length, 0);
+assert.equal(scPhonoA, '5mv');
+
+postImpl = () => {{ throw new Error('boom2'); }};
+scConfirmPhono('A', 'line');
+assert.equal(calls.length, 0);
+assert.equal(scPhonoA, '5mv');
+
+// 4. AcceptRole commits the requested setting once.
+postImpl = () => ({{
+    message: '',
+    finished: {{ connect: cb => cb(Prompt.AcceptRole) }}
+}});
+scConfirmPhono('A', '2mv');
+assert.deepEqual(calls, ['phonoA=2mv']);
+assert.equal(scPhonoA, '2mv');
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
 
 
 class PadModeSelectStemsPageTest(unittest.TestCase):

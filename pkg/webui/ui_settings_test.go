@@ -1982,12 +1982,33 @@ func TestPhonoOutputSettingAndBoardGate(t *testing.T) {
 		t.Fatal("phonoB must never be exported in settings copy")
 	}
 
-	// Strictly suppressed on all-in-one consoles (JC11, JP21, JP24).
-	for _, console := range []string{"JC11", "JP21", "JP24"} {
-		setBoard(console)
-		code, v := uiPost(t, srv.URL, "phonoA=5mv&phonoB=20mv")
-		if code != 200 || v.PhonoA != "line" || v.PhonoB != "line" {
-			t.Fatalf("console %s leaked phono: code=%d A=%q B=%q", console, code, v.PhonoA, v.PhonoB)
+	// Strictly rejected (HTTP 400) on all-in-one consoles (JC11, NH08, JP21, JP24) AND unknown/empty board.
+	for _, tc := range []struct {
+		name   string
+		compat string
+	}{
+		{"JC11 PRIME 4", "inmusic,jc11\x00"},
+		{"NH08 Mixstream Pro", "inmusic,nh08\x00"},
+		{"JP21 SC LIVE 4", "inmusic,jp21\x00"},
+		{"JP24 PRIME 4 G2", "inmusic,jp24\x00"},
+		{"empty unknown board", ""},
+		{"unrecognized board", "inmusic,unknown99\x00"},
+	} {
+		if err := os.WriteFile(compatPath, []byte(tc.compat), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, badPost := range []string{"phonoA=5mv", "phonoB=20mv", "phono_a=2mv", "phono_b=10mv"} {
+			if code, _ := uiPost(t, srv.URL, badPost); code != http.StatusBadRequest {
+				t.Fatalf("%s POST %s: got code=%d, want 400 Bad Request", tc.name, badPost, code)
+			}
+		}
+		// Explicitly setting "line" remains allowed cleanly.
+		if code, v := uiPost(t, srv.URL, "phonoA=line&phonoB=line"); code != 200 || v.PhonoA != "line" || v.PhonoB != "line" {
+			t.Fatalf("%s POST line: code=%d A=%q B=%q", tc.name, code, v.PhonoA, v.PhonoB)
+		}
+		// Even if settings.conf had phono_a/b on disk, GET status fails closed to "line".
+		if err := os.WriteFile(filepath.Join(dir, "settings.conf"), []byte("phono_a=5mv\nphono_b=10mv\n"), 0o600); err != nil {
+			t.Fatal(err)
 		}
 		resp, err := http.Get(srv.URL + "/v1/enginex/ui")
 		if err != nil {
@@ -1997,7 +2018,17 @@ func TestPhonoOutputSettingAndBoardGate(t *testing.T) {
 		_ = json.NewDecoder(resp.Body).Decode(&st)
 		resp.Body.Close()
 		if st.PhonoA != "line" || st.PhonoB != "line" {
-			t.Fatalf("console %s GET leaked phono: A=%q B=%q", console, st.PhonoA, st.PhonoB)
+			t.Fatalf("%s GET leaked phono: A=%q B=%q", tc.name, st.PhonoA, st.PhonoB)
 		}
+	}
+
+	b, err := assets.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(b)
+	if !strings.Contains(html, "const phonoPlayers=['SC5000','SC5000M','SC6000','SC6000M']") ||
+		!strings.Contains(html, "!(v.player&&phonoPlayers.includes(v.board))") {
+		t.Fatal("pkg/webui/index.html must require explicit standalone player board for phono controls")
 	}
 }

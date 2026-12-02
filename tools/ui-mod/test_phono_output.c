@@ -10,6 +10,7 @@ int hook_test_engine = 1;
 #include <assert.h>
 #include <complex.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -414,7 +415,8 @@ static void test_streaming_short_writes_and_retries(void)
     }
     memcpy(src_copy, src, total_frames * fbytes);
 
-    alsa_pcm_record(&g_mock_pcm_handle, 96000u, 4u, SC_PHONO_FMT_S32_LE, 32u, 1);
+    alsa_pcm_forget(NULL);
+    alsa_pcm_record_dac(&g_mock_pcm_handle, "hw:0", 96000u, 4u, SC_PHONO_FMT_S32_LE, 32u, 3, 1);
     __atomic_store_n(&phono_is_player, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&phono_exit_mute, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&phono_mode[0], SC_PHONO_5MV, __ATOMIC_RELEASE);
@@ -456,6 +458,7 @@ static void test_streaming_short_writes_and_retries(void)
     assert(memcmp(src, src_copy, total_frames * fbytes) == 0);
     assert(memcmp(ref_out, adv_out, total_frames * fbytes) == 0);
     printf("ALSA short-write / -EAGAIN / -EPIPE / -EBADFD bit-identical retry: PASS\n");
+    alsa_pcm_forget(&g_mock_pcm_handle);
     free(src); free(src_copy); free(ref_out); free(adv_out);
 }
 
@@ -642,13 +645,15 @@ static void test_isolation_hermite_and_safety_guards(void)
     uint8_t unsup_sink[128 * 12];
     memset(unsup_buf, 0x5A, sizeof unsup_buf);
     memset(unsup_sink, 0xFF, sizeof unsup_sink);
-    alsa_pcm_record(&unsup_pcm, 96000u, 4u, 12 /* unsupported */, 24u, 1);
+    alsa_pcm_forget(NULL);
+    alsa_pcm_record_dac(&unsup_pcm, "hw:0", 96000u, 4u, 12 /* unsupported */, 24u, 3, 1);
     __atomic_store_n(&phono_is_player, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&phono_exit_mute, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&phono_mode[0], SC_PHONO_5MV, __ATOMIC_RELEASE);
     g_sink = (struct mock_alsa_sink){.dst = unsup_sink, .cap = sizeof unsup_sink, .frame_bytes = 12};
     assert(phono_writei_dispatch(&unsup_pcm, unsup_buf, 128u, mock_alsa_writei, NULL, NULL) == 128);
     for (size_t i = 0; i < sizeof unsup_sink; i++) assert(unsup_sink[i] == 0);
+    alsa_pcm_forget(&unsup_pcm);
 
     unlink(cfg);
     unlink(brd);
@@ -659,6 +664,265 @@ static void test_isolation_hermite_and_safety_guards(void)
     memset(&phono_state, 0, sizeof phono_state);
     memset(master_hifi, 0, sizeof master_hifi);
     printf("Isolation, single #172 Hermite, startup/exit/PHONO->LINE 100ms mute, fail-safe mute, console gate: PASS\n");
+}
+
+static void test_secondary_bt_uac2_isolation(void)
+{
+    /* Allowlist/denylist direct checks (P1-1). */
+    assert(alsa_pcm_is_dac_name("hw:0") == 1);
+    assert(alsa_pcm_is_dac_name("hw:0,0") == 1);
+    assert(alsa_pcm_is_dac_name("hw:1,0,0") == 1);
+    assert(alsa_pcm_is_dac_name("plughw:0,0") == 1);
+    assert(alsa_pcm_is_dac_name(NULL) == 0);
+    assert(alsa_pcm_is_dac_name("") == 0);
+    assert(alsa_pcm_is_dac_name("default") == 0);
+    assert(alsa_pcm_is_dac_name("dmix:0,0") == 0);
+    assert(alsa_pcm_is_dac_name("bluealsa:DEV=00:11:22:33:44:55,PROFILE=a2dp") == 0);
+    assert(alsa_pcm_is_dac_name("bt_sink") == 0);
+    assert(alsa_pcm_is_dac_name("BT-Speaker") == 0);
+    assert(alsa_pcm_is_dac_name("bluetooth") == 0);
+    assert(alsa_pcm_is_dac_name("hw:UAC2Gadget") == 0);
+    assert(alsa_pcm_is_dac_name("hw:Loopback,1,0") == 0);
+    assert(alsa_pcm_is_dac_name("null") == 0);
+    assert(alsa_pcm_is_dac_name("hw:0,") == 0);
+
+    static int dac_pcm, dac_pcm2, bluealsa_pcm, bt_pcm, uac_pcm, sec_hw_pcm, cap_pcm;
+    const size_t nframes = 256;
+    const size_t dac_fb = 16; /* 4 ch S32_LE */
+    int32_t *dac_in = calloc(nframes * 4u, sizeof(int32_t));
+    uint8_t *ref_out = calloc(nframes, dac_fb);
+    uint8_t *mix_out = calloc(nframes, dac_fb);
+    int16_t bt_in[256 * 2];
+    uint8_t bt_sink[256 * 4];
+    int32_t uac_in[256 * 4];
+    uint8_t uac_sink[256 * 16];
+    assert(dac_in && ref_out && mix_out);
+    for (size_t n = 0; n < nframes; n++) {
+        int32_t va = ((int32_t)(0.45 * sin(2.0 * M_PI * 1000.0 * (double)n / 96000.0) * 2147483647.5)) | 1;
+        dac_in[n * 4 + 0] = dac_in[n * 4 + 1] = va;
+        dac_in[n * 4 + 2] = dac_in[n * 4 + 3] = -va;
+        bt_in[n * 2 + 0] = (int16_t)(12000.0 * sin(2.0 * M_PI * 440.0 * (double)n / 48000.0));
+        bt_in[n * 2 + 1] = (int16_t)(-12000.0 * sin(2.0 * M_PI * 440.0 * (double)n / 48000.0));
+        uac_in[n * 4 + 0] = uac_in[n * 4 + 1] = uac_in[n * 4 + 2] = uac_in[n * 4 + 3] = va;
+    }
+
+    alsa_pcm_forget(NULL);
+    __atomic_store_n(&phono_is_player, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&phono_exit_mute, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&phono_mode[0], SC_PHONO_5MV, __ATOMIC_RELEASE);
+    __atomic_store_n(&phono_mode[1], SC_PHONO_2MV, __ATOMIC_RELEASE);
+
+    /* Reference primary DAC run alone. */
+    memset(&phono_state, 0, sizeof phono_state);
+    sc_phono_arm_startup(&phono_state, 0, SC_PHONO_5MV);
+    sc_phono_arm_startup(&phono_state, 1, SC_PHONO_2MV);
+    alsa_pcm_record_dac(&dac_pcm, "hw:0", 96000u, 4u, SC_PHONO_FMT_S32_LE, 32u, 3, 1);
+    g_sink = (struct mock_alsa_sink){.dst = ref_out, .cap = nframes * dac_fb, .frame_bytes = dac_fb};
+    assert(phono_writei_dispatch(&dac_pcm, dac_in, nframes, mock_alsa_writei, NULL, NULL) == (long)nframes);
+    alsa_pcm_forget(&dac_pcm);
+
+    /* Now bind primary DAC, attempt secondary/BT/UAC2/capture registrations, and interleave writes. */
+    memset(&phono_state, 0, sizeof phono_state);
+    sc_phono_arm_startup(&phono_state, 0, SC_PHONO_5MV);
+    sc_phono_arm_startup(&phono_state, 1, SC_PHONO_2MV);
+    alsa_pcm_record_dac(&dac_pcm, "hw:0", 96000u, 4u, SC_PHONO_FMT_S32_LE, 32u, 3, 1);
+    alsa_pcm_record_dac(&bluealsa_pcm, "bluealsa:DEV=00:11:22:33:44:55", 48000u, 2u, SC_PHONO_FMT_S16_LE, 16u, 3, 1);
+    alsa_pcm_record_dac(&bt_pcm, "bt_a2dp", 48000u, 2u, SC_PHONO_FMT_S16_LE, 16u, 3, 1);
+    alsa_pcm_record_dac(&uac_pcm, "hw:UAC2Gadget", 48000u, 4u, SC_PHONO_FMT_S32_LE, 32u, 3, 1);
+    alsa_pcm_record_dac(&sec_hw_pcm, "hw:1,0", 48000u, 4u, SC_PHONO_FMT_S32_LE, 32u, 3, 1);
+    alsa_pcm_record_dac(&cap_pcm, "hw:0,0", 96000u, 4u, SC_PHONO_FMT_S32_LE, 32u, 3, 0);
+
+    /* Non-primary writes before primary DAC must pass bit-exact untouched without advancing phono_state. */
+    void *non_primaries[4] = {&bluealsa_pcm, &bt_pcm, &cap_pcm, &sec_hw_pcm};
+    for (size_t i = 0; i < 4; i++) {
+        memset(bt_sink, 0, sizeof bt_sink);
+        g_sink = (struct mock_alsa_sink){.dst = bt_sink, .cap = sizeof bt_sink, .frame_bytes = 4};
+        assert(phono_writei_dispatch(non_primaries[i], bt_in, nframes, mock_alsa_writei, NULL, NULL) == (long)nframes);
+        assert(memcmp(bt_sink, bt_in, sizeof bt_sink) == 0);
+    }
+    memset(uac_sink, 0, sizeof uac_sink);
+    g_sink = (struct mock_alsa_sink){.dst = uac_sink, .cap = sizeof uac_sink, .frame_bytes = 16};
+    assert(phono_writei_dispatch(&uac_pcm, uac_in, nframes, mock_alsa_writei, NULL, NULL) == (long)nframes);
+    assert(memcmp(uac_sink, uac_in, sizeof uac_sink) == 0);
+
+    /* Primary DAC run after all non-primary handles MUST be bit-identical to isolated reference! */
+    g_sink = (struct mock_alsa_sink){.dst = mix_out, .cap = nframes * dac_fb, .frame_bytes = dac_fb};
+    assert(phono_writei_dispatch(&dac_pcm, dac_in, nframes, mock_alsa_writei, NULL, NULL) == (long)nframes);
+    assert(memcmp(ref_out, mix_out, nframes * dac_fb) == 0);
+
+    /* After forgetting primary handle, a newly opened primary DAC handle binds cleanly. */
+    alsa_pcm_forget(&dac_pcm);
+    g_sink = (struct mock_alsa_sink){.dst = uac_sink, .cap = sizeof uac_sink, .frame_bytes = 16};
+    assert(phono_writei_dispatch(&dac_pcm, uac_in, nframes, mock_alsa_writei, NULL, NULL) == (long)nframes);
+    assert(memcmp(uac_sink, uac_in, sizeof uac_sink) == 0); /* forgotten old handle passes untouched */
+
+    alsa_pcm_record_dac(&dac_pcm2, "hw:0,0", 96000u, 4u, SC_PHONO_FMT_S32_LE, 32u, 3, 1);
+    struct alsa_pcm_info info;
+    assert(alsa_pcm_lookup_primary(&dac_pcm2, &info) == 1 && info.rate == 96000u && info.channels == 4u && info.access_ok == 1);
+    alsa_pcm_forget(NULL);
+    free(dac_in); free(ref_out); free(mix_out);
+    printf("P1-1 primary DAC exclusivity vs bluealsa/bt/UAC2Gadget/secondary/capture + forget/rebind: PASS\n");
+}
+
+static void test_strict_rate_channel_access_failsafe(void)
+{
+    /* Direct phono_output.h strict validation checks (P1-2). */
+    assert(sc_phono_rate_supported(96000u) == 1 && sc_phono_rate_supported(88200u) == 1);
+    assert(sc_phono_rate_supported(48000u) == 1 && sc_phono_rate_supported(44100u) == 1);
+    assert(sc_phono_rate_supported(32000u) == 0 && sc_phono_rate_supported(192000u) == 0 && sc_phono_rate_supported(0u) == 0);
+    assert(sc_phono_coeffs_for_rate(32000u) == NULL);
+    assert(sc_phono_coeffs_for_rate(192000u) == NULL);
+    assert(sc_phono_coeffs_for_rate(0u) == NULL);
+
+    struct sc_phono_state st = {0};
+    int32_t dummy_in[64 * 6], dummy_out[64 * 6];
+    for (int i = 0; i < 64 * 6; i++) dummy_in[i] = 0x40000001;
+    assert(sc_phono_process_interleaved(&st, dummy_in, dummy_out, 64u, 2u, SC_PHONO_FMT_S32_LE, 96000u, SC_PHONO_5MV, SC_PHONO_LINE, 0) == -1);
+    assert(sc_phono_process_interleaved(&st, dummy_in, dummy_out, 64u, 6u, SC_PHONO_FMT_S32_LE, 96000u, SC_PHONO_5MV, SC_PHONO_LINE, 0) == -1);
+    assert(sc_phono_process_interleaved(&st, dummy_in, dummy_out, 64u, 4u, SC_PHONO_FMT_S32_LE, 32000u, SC_PHONO_5MV, SC_PHONO_LINE, 0) == -1);
+    assert(sc_phono_process_interleaved(&st, dummy_in, dummy_out, 64u, 4u, SC_PHONO_FMT_S32_LE, 192000u, SC_PHONO_5MV, SC_PHONO_LINE, 0) == -1);
+    assert(sc_phono_process_interleaved(&st, dummy_in, dummy_out, 64u, 4u, SC_PHONO_FMT_S32_LE, 0u, SC_PHONO_5MV, SC_PHONO_LINE, 0) == -1);
+
+    /* Fail-safe mute through phono_writei_dispatch for bad rate, bad channels, bad access. */
+    static int bad_pcm;
+    const struct { unsigned rate; unsigned ch; int access; } bad_cases[] = {
+        {32000u,  4u, 3},
+        {192000u, 4u, 3},
+        {0u,      4u, 3},
+        {96000u,  2u, 3},
+        {96000u,  6u, 3},
+        {96000u,  4u, 0}, /* non-RW_INTERLEAVED */
+    };
+    int32_t out_s32[64 * 6];
+    __atomic_store_n(&phono_is_player, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&phono_exit_mute, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&phono_mode[0], SC_PHONO_5MV, __ATOMIC_RELEASE);
+    __atomic_store_n(&phono_mode[1], SC_PHONO_LINE, __ATOMIC_RELEASE);
+
+    for (size_t c = 0; c < sizeof bad_cases / sizeof *bad_cases; c++) {
+        alsa_pcm_forget(NULL);
+        alsa_pcm_record_dac(&bad_pcm, "hw:0", bad_cases[c].rate, bad_cases[c].ch,
+                            SC_PHONO_FMT_S32_LE, 32u, bad_cases[c].access, 1);
+        memset(out_s32, 0x77, sizeof out_s32);
+        size_t fb = (size_t)bad_cases[c].ch * 4u;
+        g_sink = (struct mock_alsa_sink){.dst = (uint8_t *)out_s32, .cap = 64u * fb, .frame_bytes = fb};
+        assert(phono_writei_dispatch(&bad_pcm, dummy_in, 64u, mock_alsa_writei, NULL, NULL) == 64);
+        for (size_t i = 0; i < 64u * bad_cases[c].ch; i++)
+            assert(out_s32[i] == 1); /* exact AKM bit-0 guard silence, NEVER Line passthrough */
+    }
+    alsa_pcm_forget(NULL);
+    printf("P1-2 strict calibrated rates & 4ch/access fail-safe mute: PASS\n");
+}
+
+/* ThreadSanitizer concurrent hw_params writer + RT primary/BT readers stress test (P1-3). */
+struct tsan_ctx {
+    void *primary_pcm;
+    void *bt_pcm;
+    void *uac_pcm;
+    const int32_t *prim_in;
+    const int16_t *bt_in;
+    unsigned long nframes;
+    int stop;
+};
+
+static long tsan_primary_writei(void *pcm, const void *buf, unsigned long frames)
+{
+    (void)pcm;
+    const int32_t *w = (const int32_t *)buf;
+    for (unsigned long i = 0; i < frames * 4u; i++) {
+        assert((w[i] & 1) == 1); /* valid S32_LE sample with AKM bit-0 guard (never torn zero) */
+    }
+    return (long)frames;
+}
+
+static long tsan_bt_writei(void *pcm, const void *buf, unsigned long frames)
+{
+    (void)pcm;
+    /* BT input repeats a deterministic pattern: low 16 bits match -high 16 bits. */
+    const int16_t *w = (const int16_t *)buf;
+    for (unsigned long i = 0; i < frames; i++) {
+        assert(w[i * 2 + 0] == (int16_t)(1000 + (int)(i & 63u)));
+        assert(w[i * 2 + 1] == (int16_t)(-1000 - (int)(i & 63u)));
+    }
+    return (long)frames;
+}
+
+static void *tsan_writer_fn(void *arg)
+{
+    struct tsan_ctx *ctx = arg;
+    const unsigned rates[4] = {96000u, 48000u, 32000u, 192000u};
+    for (int i = 0; i < 4000; i++) {
+        alsa_pcm_record_dac(ctx->primary_pcm, "hw:0", rates[i & 3], 4u, SC_PHONO_FMT_S32_LE, 32u, 3, 1);
+        if ((i & 7) == 0)
+            alsa_pcm_record_dac(ctx->bt_pcm, "bluealsa:DEV=11:22:33", 48000u, 2u, SC_PHONO_FMT_S16_LE, 16u, 3, 1);
+        if ((i & 15) == 0)
+            alsa_pcm_record_dac(ctx->uac_pcm, "hw:UAC2Gadget", 48000u, 4u, SC_PHONO_FMT_S32_LE, 32u, 3, 1);
+    }
+    return NULL;
+}
+
+static void *tsan_primary_reader_fn(void *arg)
+{
+    struct tsan_ctx *ctx = arg;
+    while (!__atomic_load_n(&ctx->stop, __ATOMIC_ACQUIRE)) {
+        long rc = phono_writei_dispatch(ctx->primary_pcm, ctx->prim_in, ctx->nframes,
+                                        tsan_primary_writei, NULL, NULL);
+        assert(rc == (long)ctx->nframes || rc == -EAGAIN);
+    }
+    return NULL;
+}
+
+static void *tsan_bt_reader_fn(void *arg)
+{
+    struct tsan_ctx *ctx = arg;
+    while (!__atomic_load_n(&ctx->stop, __ATOMIC_ACQUIRE)) {
+        long rc = phono_writei_dispatch(ctx->bt_pcm, ctx->bt_in, ctx->nframes,
+                                        tsan_bt_writei, NULL, NULL);
+        assert(rc == (long)ctx->nframes);
+    }
+    return NULL;
+}
+
+static void test_concurrent_metadata_tsan(void)
+{
+    static int p_pcm, b_pcm, u_pcm;
+    const unsigned long nframes = 64;
+    int32_t *prim_in = calloc(nframes * 4u, sizeof(int32_t));
+    int16_t *bt_in = calloc(nframes * 2u, sizeof(int16_t));
+    assert(prim_in && bt_in);
+    for (unsigned long i = 0; i < nframes; i++) {
+        int32_t v = ((int32_t)(0.3 * sin(2.0 * M_PI * 1000.0 * (double)i / 96000.0) * 2147483647.5)) | 1;
+        prim_in[i * 4 + 0] = prim_in[i * 4 + 1] = prim_in[i * 4 + 2] = prim_in[i * 4 + 3] = v;
+        bt_in[i * 2 + 0] = (int16_t)(1000 + (int)(i & 63u));
+        bt_in[i * 2 + 1] = (int16_t)(-1000 - (int)(i & 63u));
+    }
+
+    alsa_pcm_forget(NULL);
+    memset(&phono_state, 0, sizeof phono_state);
+    sc_phono_arm_startup(&phono_state, 0, SC_PHONO_5MV);
+    __atomic_store_n(&phono_is_player, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&phono_exit_mute, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&phono_mode[0], SC_PHONO_5MV, __ATOMIC_RELEASE);
+    __atomic_store_n(&phono_mode[1], SC_PHONO_LINE, __ATOMIC_RELEASE);
+    alsa_pcm_record_dac(&p_pcm, "hw:0", 96000u, 4u, SC_PHONO_FMT_S32_LE, 32u, 3, 1);
+
+    struct tsan_ctx ctx = {
+        .primary_pcm = &p_pcm, .bt_pcm = &b_pcm, .uac_pcm = &u_pcm,
+        .prim_in = prim_in, .bt_in = bt_in, .nframes = nframes, .stop = 0
+    };
+    pthread_t tw, tr1, tr2;
+    assert(pthread_create(&tr1, NULL, tsan_primary_reader_fn, &ctx) == 0);
+    assert(pthread_create(&tr2, NULL, tsan_bt_reader_fn, &ctx) == 0);
+    assert(pthread_create(&tw, NULL, tsan_writer_fn, &ctx) == 0);
+    assert(pthread_join(tw, NULL) == 0);
+    __atomic_store_n(&ctx.stop, 1, __ATOMIC_RELEASE);
+    assert(pthread_join(tr1, NULL) == 0);
+    assert(pthread_join(tr2, NULL) == 0);
+
+    alsa_pcm_forget(NULL);
+    free(prim_in);
+    free(bt_in);
+    printf("P1-3 concurrent hw_params + RT writei atomic metadata stress: PASS\n");
 }
 
 int main(void)
@@ -675,6 +939,9 @@ int main(void)
     test_calibration_thdn_and_headroom();
     test_streaming_short_writes_and_retries();
     test_isolation_hermite_and_safety_guards();
+    test_secondary_bt_uac2_isolation();
+    test_strict_rate_channel_access_failsafe();
+    test_concurrent_metadata_tsan();
     puts("test_phono_output ALL PASS");
     return 0;
 }

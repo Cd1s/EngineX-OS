@@ -748,7 +748,8 @@ function showUI(v){lastUI=v;
  $('stemsTarget').closest('.setting').hidden=caps.remoteStems===false;
  tg('upfaderEcho').closest('.setting').hidden=caps.mixer!==undefined?!caps.mixer:!!v.player; // #52: players have no channel faders
  tg('hifiOutput').closest('.setting').hidden=(v.board?!v.player:false)||off.includes('dsp-guards')||off.includes('hifi-output');
- const phonoHide=(v.board?!v.player:false)||off.includes('dsp-guards')||off.includes('phono-out');
+ const phonoPlayers=['SC5000','SC5000M','SC6000','SC6000M'];
+ const phonoHide=!(v.player&&phonoPlayers.includes(v.board))||off.includes('dsp-guards')||off.includes('phono-out');
  $('phonoA').closest('.setting').hidden=phonoHide;$('phonoB').closest('.setting').hidden=phonoHide;
  setVal('phonoA',v.phonoA||'line');setVal('phonoB',v.phonoB||'line');
  const hasJog=caps.jogWheel!==undefined?!!caps.jogWheel:!v.player;

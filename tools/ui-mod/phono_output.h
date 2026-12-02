@@ -112,6 +112,11 @@ static inline int sc_phono_parse_mode(const char *s)
     return SC_PHONO_LINE;
 }
 
+static inline int sc_phono_rate_supported(unsigned rate)
+{
+    return rate == 96000u || rate == 88200u || rate == 48000u || rate == 44100u;
+}
+
 static inline const struct sc_phono_coeffs *sc_phono_coeffs_for_rate(unsigned rate)
 {
     static const struct sc_phono_coeffs table[4] = {
@@ -134,13 +139,7 @@ static inline const struct sc_phono_coeffs *sc_phono_coeffs_for_rate(unsigned ra
         if (table[i].rate == rate)
             return &table[i];
     }
-    if (rate >= 92000u)
-        return &table[0]; /* 96000 Hz */
-    if (rate >= 68000u)
-        return &table[1]; /* 88200 Hz */
-    if (rate >= 46000u)
-        return &table[2]; /* 48000 Hz */
-    return &table[3];     /* 44100 Hz */
+    return NULL;
 }
 
 static inline int sc_phono_format_supported(int format)
@@ -346,23 +345,24 @@ static inline void sc_phono_write_silence(uint8_t *p, int format)
     }
 }
 
-/* Process interleaved PCM frames from src into dst (if dst == NULL, advances
+/* Process interleaved 4-channel PCM frames from src into dst (if dst == NULL, advances
  * filter, ramp, and PRNG state only for short-write state replay).
- * Returns 0 on success, -1 if format or channel count is unsupported. */
+ * Requires exact 4 channels and exact calibrated sample rate (96/88.2/48/44.1 kHz).
+ * Returns 0 on success, -1 if format, channel count, or sample rate is unsupported. */
 static inline int sc_phono_process_interleaved(
     struct sc_phono_state *st, const void *src, void *dst,
     unsigned long frames, unsigned channels, int format, unsigned rate,
     int mode_a, int mode_b, int exit_mute)
 {
-    if (!st || !src || channels < 2u || channels > SC_PHONO_MAX_CHANNELS || !sc_phono_format_supported(format))
+    const struct sc_phono_coeffs *k = sc_phono_coeffs_for_rate(rate);
+    if (!st || !src || channels != 4u || !k || !sc_phono_format_supported(format))
         return -1;
     if (!frames)
         return 0;
 
-    unsigned r = rate ? rate : SC_PHONO_DEFAULT_RATE;
-    const struct sc_phono_coeffs *k = sc_phono_coeffs_for_rate(r);
+    unsigned r = rate;
     unsigned fbytes = sc_phono_format_bytes(format);
-    size_t stride = (size_t)channels * fbytes;
+    size_t stride = 4u * (size_t)fbytes;
 
     unsigned ramp20 = r / 50u;
     if (ramp20 < 1u)
@@ -379,16 +379,7 @@ static inline int sc_phono_process_interleaved(
     const uint8_t *sbase = (const uint8_t *)src;
     uint8_t *dbase = (uint8_t *)dst;
 
-    /* Preserve any extra channels (5..8) verbatim when dst != NULL. */
-    if (dbase && channels > 4u) {
-        for (unsigned long i = 0; i < frames; i++) {
-            memcpy(dbase + i * stride + 4u * fbytes,
-                   sbase + i * stride + 4u * fbytes,
-                   (size_t)(channels - 4u) * fbytes);
-        }
-    }
-
-    unsigned nlayers = channels >= 4u ? 2u : 1u;
+    const unsigned nlayers = 2u;
     int modes[2] = {mode_a, mode_b};
 
     for (unsigned lay = 0; lay < nlayers; lay++) {
