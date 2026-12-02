@@ -14310,6 +14310,89 @@ assert.deepEqual(writes, ['2:0.5']); assert.equal(armed, 0);
         for lang in ("zh-Hans", "zh-Hant", "es"):
             self.assertTrue(row.get(lang), lang)
 
+    def test_phono_output_menu_player_only_and_i18n(self):
+        main = bp.SERVICES_MAIN
+        self.assertIn('property string scPhonoA: "line"', main)
+        self.assertIn('property string scPhonoB: "line"', main)
+        self.assertIn("function scConfirmPhono(layer, nextVal)", main)
+        self.assertIn('scPhonoA = scIsPlayerBoard ? (v.phonoA || "line") : "line"', main)
+        self.assertIn('scPhonoB = scIsPlayerBoard ? (v.phonoB || "line") : "line"', main)
+        self.assertIn('root.scPhonoA = "line"', main)
+        self.assertIn('root.scPhonoB = "line"', main)
+        self.assertIn('text: "Layer A Output"', bp.PLAYBACK_ENTRIES)
+        self.assertIn('text: "Layer B Output"', bp.PLAYBACK_ENTRIES)
+        self.assertIn('visible: root.scIsPlayerBoard && !root.scOff("dsp-guards") && !root.scOff("phono-out")', bp.PLAYBACK_ENTRIES)
+        self.assertIn('root.scConfirmPhono("A", ids[index])', bp.PLAYBACK_ENTRIES)
+        self.assertIn('root.scConfirmPhono("B", ids[index])', bp.PLAYBACK_ENTRIES)
+        d = bp.load_dict()
+        for key in (
+            "Layer A Output", "Layer B Output", "Enable PHONO Output", "Switch to LINE Output",
+            "Connect RCA to mixer PHONO input with amplifier muted first; Safe Mode or stock firmware restores full 2 Vrms Line level!",
+            "Switch back to full 2 Vrms LINE level? Mute the amplifier or switch to a LINE input first so the mixer PHONO preamp is not overloaded!",
+        ):
+            self.assertIn(key, d, key)
+            for lang in ("zh-Hans", "zh-Hant", "es"):
+                self.assertTrue(d[key].get(lang), (key, lang))
+        fn_block = extract_qml_js_block(main, "function scConfirmPhono(layer, nextVal)")
+        catch_part = fn_block.split("} catch (e) {")[1]
+        self.assertNotIn("scCall(", catch_part)
+        self.assertIn("console.warn(", catch_part)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for PHONO confirm fail-closed test")
+    def test_phono_confirm_prompt_fails_closed_on_error_and_reject(self):
+        fn_src = "function scConfirmPhono(layer, nextVal) " + extract_qml_js_block(
+            bp.SERVICES_MAIN, "function scConfirmPhono(layer, nextVal)"
+        )
+        script = f"""
+const assert = require('node:assert/strict');
+let scPhonoA = 'line', scPhonoB = 'line', calls = [], warns = [];
+const console = {{ warn: (...args) => warns.push(args.join(' ')) }};
+const scT = s => s;
+const Prompt = {{ Warning: 1, RejectRole: 2, AcceptRole: 1 }};
+const root = {{ scCall: arg => calls.push(arg) }};
+let postImpl = () => {{ throw new Error('prompt boom'); }};
+const PlanckGUI = {{ views: {{ prompts: {{ post: cfg => postImpl(cfg) }} }} }};
+{fn_src}
+
+// 1. Prompt throws on LINE -> PHONO: fail CLOSED, do not call scCall, keep 'line'.
+scConfirmPhono('A', '5mv');
+assert.equal(calls.length, 0);
+assert.equal(scPhonoA, 'line');
+assert.ok(warns.length >= 1);
+
+// 2. Prompt returns null: fail CLOSED, keep 'line'.
+postImpl = () => null;
+scConfirmPhono('B', '10mv');
+assert.equal(calls.length, 0);
+assert.equal(scPhonoB, 'line');
+
+// 3. RejectRole keeps prior PHONO setting (and reverting back from 5mv on throw keeps 5mv).
+scPhonoA = '5mv';
+postImpl = () => ({{
+    message: '',
+    finished: {{ connect: cb => cb(Prompt.RejectRole) }}
+}});
+scConfirmPhono('A', 'line');
+assert.equal(calls.length, 0);
+assert.equal(scPhonoA, '5mv');
+
+postImpl = () => {{ throw new Error('boom2'); }};
+scConfirmPhono('A', 'line');
+assert.equal(calls.length, 0);
+assert.equal(scPhonoA, '5mv');
+
+// 4. AcceptRole commits the requested setting once.
+postImpl = () => ({{
+    message: '',
+    finished: {{ connect: cb => cb(Prompt.AcceptRole) }}
+}});
+scConfirmPhono('A', '2mv');
+assert.deepEqual(calls, ['phonoA=2mv']);
+assert.equal(scPhonoA, '2mv');
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+
 
 class PadModeSelectStemsPageTest(unittest.TestCase):
     """Gate #152's <350 ms double-tap CUE STEMS latch on stock availability across all 16 models (JP07/JP08/JP13/JP14/JC11/JC16/JP11/JP11S/JP20/JP21/JC11S/NH08/NH08S/NH10/JP24/RMZ2) while keeping 4-pad STEMS on page 1 (IndexOffset=0), SWBank no-op inside STEMS (JP20), and clean CUE exit."""

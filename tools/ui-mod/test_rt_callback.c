@@ -102,6 +102,7 @@ static void fake_cfx_process(void *node, int ins, float **in, int outs, float **
 
 static unsigned event_calls;
 static int rt_alsa_pcm;
+static int32_t rt_phono_pcm[MAX_FRAMES * 4];
 static long rt_alsa_writei_ok(void *p, const void *b, unsigned long n) { (void)p; (void)b; return (long)n; }
 static long rt_alsa_writei_epipe(void *p, const void *b, unsigned long n) { (void)p; (void)b; (void)n; return -EPIPE; }
 static unsigned long long fake_clock(void) { return clock_ns; }
@@ -141,6 +142,7 @@ static void audio_block(int channels, int frames) {
     hook_sampler_immediate(handler, event); hook_sampler_stop(handler, event); hook_sampler_play(handler, event);
     assert(alsa_writei_recover(&rt_alsa_pcm, out[0], (unsigned long)frames, rt_alsa_writei_ok, NULL, NULL) == frames);
     assert(alsa_writei_recover(&rt_alsa_pcm, out[0], (unsigned long)frames, rt_alsa_writei_epipe, NULL, NULL) == -EPIPE);
+    assert(phono_writei_dispatch(&rt_alsa_pcm, rt_phono_pcm, (unsigned long)frames, rt_alsa_writei_ok, NULL, NULL) == frames);
     if (trip) usleep(0);
     in_audio = 0;
 }
@@ -177,6 +179,11 @@ int main(int argc, char **argv) {
     stream_rate = 44100;
     echo_enabled = hifi_enabled = gain_enabled = lim_enabled = 1;
     live_tap.on = 1;
+    hook_test_engine = 1;
+    phono_is_player = 1;
+    alsa_pcm_record_dac(&rt_alsa_pcm, "hw:0", 96000u, 4u, SC_PHONO_FMT_S32_LE, 32u, 3, 1);
+    for (int i = 0; i < MAX_FRAMES * 4; i++)
+        rt_phono_pcm[i] = ((int32_t)(0.4f * wave[(unsigned)i & (WAVE - 1)] * 2147483647.5)) | 1;
     for (unsigned p = 0; p < 4; p++) sc_ms_prepare(&master_ms[p]); /* the polling worker's part */
 #if !defined(__aarch64__)
     fx_selector_supported = 1;
@@ -213,6 +220,8 @@ int main(int argc, char **argv) {
                     __atomic_store_n(&pioneer_fx_mode, (int)(block / 8 % 6), __ATOMIC_RELAXED);
                     __atomic_store_n(&pfx_time_ms, block / 48 % 2 ? 10u : 0u, __ATOMIC_RELEASE);
                     __atomic_store_n(&hifi_enabled, (int)(block / 16 % 2), __ATOMIC_RELAXED);
+                    __atomic_store_n(&phono_mode[0], (int)((block / 32) % SC_PHONO_MODE_COUNT), __ATOMIC_RELAXED);
+                    __atomic_store_n(&phono_mode[1], (int)(((block / 64) + 2u) % SC_PHONO_MODE_COUNT), __ATOMIC_RELAXED);
                     __atomic_add_fetch(&bt_encodes, 1, __ATOMIC_RELEASE); /* the speaker's encoder ran */
                     clock_ns += (unsigned long long)frames * 1000000000ull / 48000ull;
                     phase += (unsigned)frames;
