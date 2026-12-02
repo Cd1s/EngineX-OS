@@ -549,9 +549,11 @@ static int px_write_ready(const char *path) { return ready_write(path, "armhf-px
  * (armhf +0x38/+0x3c, az04 +0x60/+0x68: channel strip slot 8 pre-fader and slot 12 post-fader/
  * post-crossfader), whose process is 5.3.0 0xec127c, sclive4 0xecdbd4, az04 0xf868c0. With a style
  * picked and the knob outside stock's centre band, both nodes skip stock and the active node plays
- * the style (on armhf always primary +0x38; on az04 primary +0x60 for Spiral/Pitch Echo/Slip Roll
- * and post-fader +0x68 for Dub Echo/Space when present so tails ring out naturally when dropping a
- * channel fader without touching the master bus). Inside the band, or style Off, stock runs untouched.
+ * the style (primary +0x38/+0x60 for Spiral/Pitch Echo/Slip Roll and post-fader +0x3c/+0x68 for
+ * Dub Echo/Space when present, falling back to primary when absent, so tails ring out naturally when
+ * dropping a channel fader without touching the master bus). Inside the band, or style Off, stock runs
+ * untouched, pre-copying input to output on claimed spare nodes when out != in so inactive stock
+ * nodes and post-fader ring-down never inherit an unwritten output buffer.
  *
  * How the knob reaches the hook: SweepFxStateMapAdaptor's Value observer and setType call setValue
  * through a guarded direct call (speculative devirtualization against vtable slot 4 of
@@ -577,9 +579,8 @@ static int cfx_installed, cfx_style; /* cfx_style: pioneer_fx= in settings.conf,
 static void *cfx_value_original, *cfx_process_original;
 static struct cfx_channel {
     void *node, *spare;    /* ChannelSweepFx pair: armhf +0x38/+0x3c, az04 +0x60/+0x68 (pre/post fader) */
-#if defined(__aarch64__)
     int dsp_post;          /* audio thread only: 1 while dsp is active on spare (post-fader slot 12) */
-#endif
+    float dsp_time;        /* audio thread only: last active knob position [0..1] for Dub Echo / Space ring-down */
     struct sc_pfx_instance dsp;
 } cfx_channels[CFX_CHANNELS];
 /* Each channel's knob (float bits), written by setValue's thread. It starts at centre (0.5f): hook_cfx_value claims
@@ -595,9 +596,7 @@ static float cfx_amount(float v) {
     float a = v > 0.505f ? (v - 0.505f) / 0.495f : (v < 0.495f ? (0.495f - v) / 0.495f : 0.0f);
     return a > 1.0f ? 1.0f : a;
 }
-#if defined(__aarch64__)
 static int cfx_is_post(int style) { return style == SC_PFX_DUB_ECHO || style == SC_PFX_SPACE; }
-#endif
 static void hook_cfx_value(void *control, float v) {
 #if defined(__aarch64__)
     void *node = *(void **)((char *)control + 0x60), *spare = *(void **)((char *)control + 0x68);
@@ -629,45 +628,42 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
     }
     int style = __atomic_load_n(&cfx_style, __ATOMIC_RELAXED);
     int stereo = c && ins == 2 && outs == 2 && in && out && in[0] && in[1] && out[0] && out[1] && frames > 0;
-    float amount = 0.0f;
+    float v = 0.5f, amount = 0.0f;
     if (stereo) {
         unsigned bits = __atomic_load_n(&cfx_knobs[ci], __ATOMIC_ACQUIRE);
-        float v;
         memcpy(&v, &bits, sizeof v);
         amount = cfx_amount(v);
     }
     if (!style || amount == 0.0f) {
+        if (stereo && !main) {
+            for (unsigned ch = 0; ch < 2; ++ch)
+                if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
+        }
         ((cfx_process_fn)cfx_process_original)(node, ins, in, outs, out, frames, a, b);
-#if defined(__aarch64__)
-        int owner = c && (c->dsp_post ? !main : main);
-#else
-        int owner = main;
-#endif
+        int post_owner = c && c->dsp_post && __atomic_load_n(&c->spare, __ATOMIC_ACQUIRE) != NULL;
+        int owner = c && (post_owner ? !main : main);
         if (stereo && owner && c->dsp.current) {
+            if (!post_owner) c->dsp_post = 0;
             // Let the style ring down over stock's own output, then hand the bank back.
-            (void)sc_pfx_process(&c->dsp, out[0], out[1], (unsigned)frames, style ? style : c->dsp.mode, 0.5f, 0.5f, 0.0f);
+            int rmode = c->dsp.mode ? c->dsp.mode : style;
+            float rtime = cfx_is_post(rmode) ? c->dsp_time : 0.5f;
+            (void)sc_pfx_process(&c->dsp, out[0], out[1], (unsigned)frames, rmode, rtime, 0.5f, 0.0f);
             if (c->dsp.wet == 0.0f && !c->dsp.fade) {
                 sc_pfx_instance_reset(&c->dsp);
-#if defined(__aarch64__)
                 c->dsp_post = 0;
-#endif
+                c->dsp_time = 0.5f;
             }
         }
         return;
     }
-#if defined(__aarch64__)
     int want_post = cfx_is_post(style) && __atomic_load_n(&c->spare, __ATOMIC_ACQUIRE) != NULL;
     for (unsigned ch = 0; ch < 2; ++ch)
         if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
     if (want_post ? main : !main) return;
     c->dsp_post = want_post;
-    (void)sc_pfx_process(&c->dsp, out[0], out[1], (unsigned)frames, style, 0.5f, 0.5f, amount);
-#else
-    if (!main) return;
-    for (unsigned ch = 0; ch < 2; ++ch)
-        if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
-    (void)sc_pfx_process(&c->dsp, out[0], out[1], (unsigned)frames, style, 0.5f, 0.5f, amount);
-#endif
+    float time = cfx_is_post(style) ? sc_pfx_unit(v) : 0.5f;
+    c->dsp_time = time;
+    (void)sc_pfx_process(&c->dsp, out[0], out[1], (unsigned)frames, style, time, 0.5f, amount);
 }
 
 /* Ordinary worker only: clears the Color FX banks and publishes the marker the UI pack and

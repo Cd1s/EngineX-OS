@@ -27,9 +27,11 @@ int main(void) {
         }
 #ifndef PX_HEADER_BASELINE
 #if defined(__arm__) || defined(GOLDEN_FP_OFF)
-        static const uint64_t expected[] = {UINT64_C(0xe28d9998bbe0bddf),UINT64_C(0x1fac56ca9e685e25),UINT64_C(0x961440d4a910c858),UINT64_C(0xee9078a600ffb0d8),UINT64_C(0x1258a4e4e495f7ff)};
+        static const uint64_t expected[] = {UINT64_C(0xe28d9998bbe0bddf),UINT64_C(0x1fac56ca9e685e25),UINT64_C(0x961440d4a910c858),UINT64_C(0xdc69f75a5169f2d6),UINT64_C(0xff92159e4caab410)};
+#elif defined(__GNUC__) && __GNUC__ < 14
+        static const uint64_t expected[] = {UINT64_C(0xc95f7fdf087972c7),UINT64_C(0x15950e3e846bebaf),UINT64_C(0x65a48b655db1f960),UINT64_C(0xc69631c12bc70f9a),UINT64_C(0x493828d77ea34974)};
 #else
-        static const uint64_t expected[] = {UINT64_C(0xc95f7fdf087972c7),UINT64_C(0x15950e3e846bebaf),UINT64_C(0x65a48b655db1f960),UINT64_C(0x00535276b5f4aa02),UINT64_C(0x3033b6f2c11822b1)};
+        static const uint64_t expected[] = {UINT64_C(0xc95f7fdf087972c7),UINT64_C(0x15950e3e846bebaf),UINT64_C(0x65a48b655db1f960),UINT64_C(0xa6b56ccdb652152f),UINT64_C(0xaf12660fecd9d890)};
 #endif
         if (hash != expected[mode - 1]) return 1;
 #endif
