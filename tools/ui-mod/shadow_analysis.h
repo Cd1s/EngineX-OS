@@ -32,8 +32,7 @@ static int sc_shadow_analysis_bound(const char *sql) {
     if (!s || !sc_sql_istarts_with_n(s, -1, SC_SHADOW_TRACK_READ, sizeof SC_SHADOW_TRACK_READ - 1)) return 0;
     const char *where = sc_sql_istrstr(s, " WHERE t.id = ?");
     if (!where || strchr(s, '?') != where + sizeof " WHERE t.id = " - 1) return 0;
-    for (s = where + sizeof " WHERE t.id = ?" - 1; sc_sql_is_ws((unsigned char)*s) || *s == ';'; s++) {}
-    return !*s;
+    return sc_sql_only_trailing_ws_semi_comments(where + sizeof " WHERE t.id = ?" - 1);
 }
 
 static char *sc_shadow_hex(char *dst, const unsigned char *src, size_t n) {

@@ -29,8 +29,7 @@ static long long sc_rbx_analysis_track(const char *sql, int n) {
         id = id * 10 + (*p++ - '0');
     }
     if (p == s + len) return 0;
-    while ((!end || p < end) && (sc_sql_is_ws((unsigned char)*p) || *p == ';')) p++;
-    return (end ? (p == end || !*p) : !*p) ? id : 0;
+    return sc_sql_only_trailing_ws_semi_comments_n(p, end) ? id : 0;
 }
 
 // Whether sql is Engine's read of a track's analysis with the id bound ("… = ?"): Engine
@@ -40,8 +39,7 @@ static int sc_rbx_analysis_bound(const char *sql) {
     size_t len = sizeof SC_RBX_ANALYSIS_SELECT - 1;
     const char *s = sc_sql_skip_ws_and_comments(sql);
     if (!s || !sc_sql_istarts_with_n(s, -1, SC_RBX_ANALYSIS_SELECT, len) || s[len] != '?') return 0;
-    for (s += len + 1; sc_sql_is_ws((unsigned char)*s) || *s == ';'; s++) {}
-    return !*s;
+    return sc_sql_only_trailing_ws_semi_comments(s + len + 1);
 }
 
 // The streaming service's track id that ends Engine's uri ("…/855"), or 0.

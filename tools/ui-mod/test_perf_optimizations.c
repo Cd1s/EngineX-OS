@@ -708,6 +708,36 @@ static void test_sql_prefix_and_hooks(const char *root_in) {
     assert(s && *s == '\0' && !sc_sql_istarts_with(s, "SELECT"));
     assert(sc_sql_istrstr("select id from Track where t.path = ?", " WHERE T.PATH = ?") != NULL);
 
+    /* Trailing whitespace, semicolons, and comments validator */
+    static const char *const valid_trails[] = {
+        "",
+        " ; \t\r\n",
+        " /* comment */",
+        " -- comment",
+        "; /* comment */",
+        " -- line1\n /* why? */ ; -- tail",
+        "/* why? */",
+    };
+    for (size_t i = 0; i < sizeof valid_trails / sizeof *valid_trails; i++) {
+        assert(sc_sql_only_trailing_ws_semi_comments(valid_trails[i]));
+    }
+    static const char *const bad_trails[] = {
+        " /* unterminated",
+        " /*/",
+        " AND 1=1",
+        " /* ok */ AND 1=1",
+        " -- ok\n AND 1=1",
+        " -",
+        " /",
+    };
+    for (size_t i = 0; i < sizeof bad_trails / sizeof *bad_trails; i++) {
+        assert(!sc_sql_only_trailing_ws_semi_comments(bad_trails[i]));
+    }
+    const char bounded_trail[] = " /* ok */ junk";
+    assert(sc_sql_only_trailing_ws_semi_comments_n(bounded_trail, bounded_trail + 9));
+    assert(!sc_sql_only_trailing_ws_semi_comments_n(bounded_trail, bounded_trail + 7));
+    assert(!sc_sql_only_trailing_ws_semi_comments(NULL));
+
 #if !defined(__aarch64__)
     static const char *const inline_variants[] = {
         "   SELECT trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops FROM PerformanceData WHERE trackId = 16449",
@@ -716,38 +746,68 @@ static void test_sql_prefix_and_hooks(const char *root_in) {
         "-- leading line\n\tSELECT trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops FROM PerformanceData WHERE trackId = 16449",
         " \n-- line1\n /* block2 */  select trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops FROM PerformanceData WHERE trackId = 16449",
         "/* mixed */ SeLeCt trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops fRoM PerformanceData wHeRe trackId = 16449",
+        "SELECT trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops FROM PerformanceData WHERE trackId = 16449 /* comment */",
+        "SELECT trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops FROM PerformanceData WHERE trackId = 16449 -- comment",
+        "SELECT trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops FROM PerformanceData WHERE trackId = 16449; /* comment */",
     };
     for (size_t i = 0; i < sizeof inline_variants / sizeof *inline_variants; i++) {
         assert(sc_rbx_analysis_track(inline_variants[i], -1) == 16449);
     }
     assert(sc_rbx_analysis_track("/* c */ select trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops from PerformanceData where trackId = 77 junk", 162) == 77);
+    static const char tail_slice[] = "SELECT trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops FROM PerformanceData WHERE trackId = 77 /* ok */";
+    char tail_buf[sizeof tail_slice + 16];
+    snprintf(tail_buf, sizeof tail_buf, "%s junk", tail_slice);
+    assert(sc_rbx_analysis_track(tail_buf, (int)(sizeof tail_slice - 1)) == 77);
+    assert(!sc_rbx_analysis_track(tail_buf, (int)(sizeof tail_slice - 3)));
     assert(!sc_rbx_analysis_track("/* unterminated SELECT trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops FROM PerformanceData WHERE trackId = 16449", -1));
+    assert(!sc_rbx_analysis_track("SELECT trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops FROM PerformanceData WHERE trackId = 16449 /* unterminated", -1));
+    assert(!sc_rbx_analysis_track("SELECT trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops FROM PerformanceData WHERE trackId = 16449 AND 1=1", -1));
 
     static const char *const bound_variants[] = {
         "  select trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops from PerformanceData where trackId = ?",
         "/* lead */\n\tSeLeCt trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops FROM PerformanceData WHERE trackId = ? ;\t",
         "-- lead\n  SELECT trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops FROM PerformanceData WHERE trackId = ?",
+        "SELECT trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops FROM PerformanceData WHERE trackId = ? /* comment */",
+        "SELECT trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops FROM PerformanceData WHERE trackId = ? -- comment",
+        "SELECT trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops FROM PerformanceData WHERE trackId = ?; /* comment */",
     };
     for (size_t i = 0; i < sizeof bound_variants / sizeof *bound_variants; i++) {
         assert(sc_rbx_analysis_bound(bound_variants[i]));
     }
     assert(!sc_rbx_analysis_bound("/* unterminated SELECT trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops FROM PerformanceData WHERE trackId = ?"));
+    assert(!sc_rbx_analysis_bound("SELECT trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops FROM PerformanceData WHERE trackId = ? /* comment"));
+    assert(!sc_rbx_analysis_bound("SELECT trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops FROM PerformanceData WHERE trackId = ? AND 1=1"));
+    assert(!sc_rbx_analysis_bound("SELECT trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops FROM PerformanceData WHERE trackId = ? /* ok */ AND 1=1"));
 
     static const char *const shadow_variants[] = {
         "  select t.id, t.playOrder, t.length, t.bpm, t.year, t.path, t.isAnalyzed from Track as t where t.id = ?",
         "/* c */\n-- d\n\tSeLeCt t.id, t.playOrder, t.length, t.bpm, t.year, t.path, t.isAnalyzed FROM Track AS t WHERE t.id = ? ; ",
+        "SELECT t.id, t.playOrder, t.length, t.bpm, t.year, t.path, t.isAnalyzed FROM Track AS t WHERE t.id = ? /* why? */",
+        "SELECT t.id, t.playOrder, t.length, t.bpm, t.year, t.path, t.isAnalyzed FROM Track AS t WHERE t.id = ? -- comment",
+        "SELECT t.id, t.playOrder, t.length, t.bpm, t.year, t.path, t.isAnalyzed FROM Track AS t WHERE t.id = ?; /* comment */",
     };
     for (size_t i = 0; i < sizeof shadow_variants / sizeof *shadow_variants; i++) {
         assert(sc_shadow_analysis_bound(shadow_variants[i]));
     }
+    assert(!sc_shadow_analysis_bound("SELECT t.id, t.playOrder, t.length, t.bpm, t.year, t.path, t.isAnalyzed FROM Track AS t WHERE t.id = ? /* unterminated"));
+    assert(!sc_shadow_analysis_bound("SELECT t.id, t.playOrder, t.length, t.bpm, t.year, t.path, t.isAnalyzed FROM Track AS t WHERE t.id = ? AND 1=1"));
 
     static const char *const stage_variants[] = {
         "  select t.id, t.playOrder, t.length, t.bpm, t.year, t.path, t.isAnalyzed from Track as t where t.path = ?",
         "/* c */ -- d\nSeLeCt t.id, t.playOrder, t.length, t.bpm, t.year, t.path, t.isAnalyzed FROM Track AS t WHERE t.path = ? or t.path = ? ;",
+        "SELECT t.id, t.playOrder, t.length, t.bpm, t.year, t.path, t.isAnalyzed FROM Track AS t WHERE t.path = ? /* comment */",
+        "SELECT t.id, t.playOrder, t.length, t.bpm, t.year, t.path, t.isAnalyzed FROM Track AS t WHERE t.path = ? -- comment",
+        "SELECT t.id, t.playOrder, t.length, t.bpm, t.year, t.path, t.isAnalyzed FROM Track AS t WHERE t.path = ? OR t.path = ?; /* why? */",
     };
     assert(sc_rbs_path_bound(stage_variants[0]) == 1);
     assert(sc_rbs_path_bound(stage_variants[1]) == 2);
+    assert(sc_rbs_path_bound(stage_variants[2]) == 1);
+    assert(sc_rbs_path_bound(stage_variants[3]) == 1);
+    assert(sc_rbs_path_bound(stage_variants[4]) == 2);
     assert(!sc_rbs_path_bound("/* unterminated SELECT t.id, t.playOrder, t.length, t.bpm, t.year, t.path, t.isAnalyzed FROM Track AS t WHERE t.path = ?"));
+    assert(!sc_rbs_path_bound("SELECT t.id, t.playOrder, t.length, t.bpm, t.year, t.path, t.isAnalyzed FROM Track AS t WHERE t.path = ? /* comment"));
+    assert(!sc_rbs_path_bound("SELECT t.id, t.playOrder, t.length, t.bpm, t.year, t.path, t.isAnalyzed FROM Track AS t WHERE t.path = ? AND 1=1"));
+    assert(!sc_rbs_path_bound("SELECT t.id, t.playOrder, t.length, t.bpm, t.year, t.path, t.isAnalyzed FROM Track AS t WHERE t.path = ? -- ok\n AND 1=1"));
 
     /* Direct rbx_prepare / rbx_bind / rbx_bind_text outer guard dispatch tests */
     char rbx_dir[512], load_mark[768];
@@ -800,6 +860,8 @@ static void test_sql_prefix_and_hooks(const char *root_in) {
     assert(p1_stub_exec_calls == (int)(sizeof bound_variants / sizeof *bound_variants));
     p1_stub_sql_ptr = "-- commented SELECT trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops FROM PerformanceData WHERE trackId = ?";
     rbx_bind(&p1_stub_stmt_dummy, 1, 16449);
+    p1_stub_sql_ptr = "SELECT trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops FROM PerformanceData WHERE trackId = ? AND 1=1";
+    rbx_bind(&p1_stub_stmt_dummy, 1, 16449);
     assert(p1_stub_exec_calls == (int)(sizeof bound_variants / sizeof *bound_variants));
 
     sc_rbs_enabled = 1;
@@ -811,6 +873,8 @@ static void test_sql_prefix_and_hooks(const char *root_in) {
     }
     assert(p1_stub_fname_calls == (int)(sizeof stage_variants / sizeof *stage_variants));
     p1_stub_sql_ptr = "/* unterminated SELECT t.id, t.playOrder, t.length, t.bpm, t.year, t.path, t.isAnalyzed FROM Track AS t WHERE t.path = ?";
+    rbx_bind_text(&p1_stub_stmt_dummy, 1, "../Music/a.mp3", -1, NULL);
+    p1_stub_sql_ptr = "SELECT t.id, t.playOrder, t.length, t.bpm, t.year, t.path, t.isAnalyzed FROM Track AS t WHERE t.path = ? AND 1=1";
     rbx_bind_text(&p1_stub_stmt_dummy, 1, "../Music/a.mp3", -1, NULL);
     assert(p1_stub_fname_calls == (int)(sizeof stage_variants / sizeof *stage_variants));
 

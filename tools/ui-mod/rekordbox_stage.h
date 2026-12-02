@@ -781,8 +781,7 @@ static int sc_rbs_path_bound(const char *sql) {
         count = 2;
         s += sizeof " OR t.path = ?" - 1;
     }
-    for (; sc_sql_is_ws((unsigned char)*s) || *s == ';'; s++) {}
-    return *s ? 0 : count;
+    return sc_sql_only_trailing_ws_semi_comments(s) ? count : 0;
 }
 
 static void sc_rbs_escape_sql(const char *src, char *dst, size_t cap) {

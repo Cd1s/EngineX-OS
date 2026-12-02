@@ -87,4 +87,40 @@ static inline const char *sc_sql_istrstr(const char *hay, const char *needle) {
     return NULL;
 }
 
+static inline int sc_sql_only_trailing_ws_semi_comments_n(const char *p, const char *end) {
+    if (!p) return 0;
+    while (end ? (p < end && *p) : *p) {
+        if (sc_sql_is_ws((unsigned char)*p) || *p == ';') {
+            p++;
+            continue;
+        }
+        if (*p == '-' && (end ? (p + 1 < end && p[1] == '-') : (p[1] == '-'))) {
+            p += 2;
+            while ((end ? (p < end && *p) : *p) && *p != '\n') p++;
+            if ((end ? (p < end && *p == '\n') : (*p == '\n'))) p++;
+            continue;
+        }
+        if (*p == '/' && (end ? (p + 1 < end && p[1] == '*') : (p[1] == '*'))) {
+            p += 2;
+            int closed = 0;
+            while (end ? (p + 1 < end && *p && p[1]) : (*p && p[1])) {
+                if (p[0] == '*' && p[1] == '/') {
+                    p += 2;
+                    closed = 1;
+                    break;
+                }
+                p++;
+            }
+            if (!closed) return 0;
+            continue;
+        }
+        return 0;
+    }
+    return 1;
+}
+
+static inline int sc_sql_only_trailing_ws_semi_comments(const char *p) {
+    return sc_sql_only_trailing_ws_semi_comments_n(p, NULL);
+}
+
 #endif
