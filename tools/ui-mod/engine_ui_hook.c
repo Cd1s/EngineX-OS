@@ -2121,7 +2121,7 @@ struct engine_edit {
     int group; // all sites of a group are applied together or not at all
     int feature; // hook_features.h: HF_ALWAYS, or the switch that can leave this site stock
 };
-enum { EDIT_ONE, EDIT_STEMS, EDIT_GATEWAY, EDIT_AUX, EDIT_REC_STREAM, EDIT_REVERB, EDIT_MIXSTREAM_FX, EDIT_GROUP_COUNT };
+enum { EDIT_ONE, EDIT_STEMS, EDIT_GATEWAY, EDIT_AUX, EDIT_REC_STREAM, EDIT_REVERB, EDIT_MIXSTREAM_FX, EDIT_STAGELINQ_WLAN, EDIT_GROUP_COUNT };
 
 // Everything that differs between Engine builds. The hook only patches a build
 // listed here (exact GNU BuildID), and every site is checked byte for byte first.
@@ -4233,6 +4233,7 @@ static const int az04_exempt_features[] __attribute__((unused)) = {
     HF_STEMS_EQ, AZ04_EXEMPT("stock AZ04: Config.audio.hasStemsLevel is 1 natively")
     HF_SWEEP_FX, AZ04_EXEMPT("stock AZ04 already enables Sweep FX natively; Color FX knob hooks are active on AZ04")
     HF_AUX_INPUT, AZ04_EXEMPT("hardware N/A: JP21 SC LIVE 4 AUX input only")
+    HF_STAGELINQ_WLAN, AZ04_EXEMPT("hardware N/A: JP21 SC LIVE 4 only, the AZ04 decks have a wired port")
     HF_FOUR_DECK, AZ04_EXEMPT("Batch 3: PRIME 4 G2 is 4-deck stock and SYSTEM ONE is 2-deck; shadow browse/regrid awaiting AZ04 RE")
     HF_REVERB_TAIL, AZ04_EXEMPT("Batch 2: Reverb tail hook awaiting AZ04 RE")
 };
@@ -4361,6 +4362,11 @@ static const struct engine_edit edits_540_sclive[] = {
     {0x8c8b8cu, "\xa3\xfe\xff\x0a", "\xa3\xfe\xff\xea", 4, EDIT_REC_STREAM, HF_REC_STREAMING},
     {0x8c9548u, "\x9b\xff\xff\x1a", "\x00\xf0\x20\xe3", 4, EDIT_REC_STREAM, HF_REC_STREAMING},
     {0xdb6da0u, "\x9f\x00\x00\x1a", "\x00\xf0\x20\xe3", 4, EDIT_REC_STREAM, HF_REC_STREAMING},
+    // StageLinQ over WLAN: the SC LIVE 4 has no wired port, and Engine skips every "wl*"
+    // interface. airNetworkDiscoverer::Sender (beacons) and the twin address filter at
+    // 0x19e3714 then take "wl*" down loopback's accept path: bne <next> -> bne <accept>.
+    {0x1932e9cu, "\x03\x00\x00\x1a", "\x28\xff\xff\x1a", 4, EDIT_STAGELINQ_WLAN, HF_STAGELINQ_WLAN},
+    {0x19e3c08u, "\xb6\xff\xff\x1a", "\x1a\xff\xff\x1a", 4, EDIT_STAGELINQ_WLAN, HF_STAGELINQ_WLAN},
 };
 
 static const struct engine_build engine_builds[] = {
