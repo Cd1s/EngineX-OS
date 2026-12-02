@@ -722,9 +722,10 @@ From `v5.3.0.5-r1` to the build there are 1,088 commits:
   - `053e31f7` merges `a6bfae22` (`deploy/one-click-backend.sh` `--stems auto` default, Debian 12 Go tarfile/pip/venv fixes, `PIP_ONLY_BINARY=sphn` on `arm64`, `HF_HOME` cache env, deploy READMEs, and `tests/test_backend.sh`).
   - `21784770` merges `af1abe57` (`--stems auto` default and Debian 12 support across the three READMEs, website with `content.js?v=79` and `macOS Apple Silicon` label, and `notes-v5.3.0.5-r2.md`).
   - `7be7a3bb` merges `dda438bf` (`Go 1.20` and dotless minor version bootstrap regex fix in `deploy/one-click-backend.sh` and regression checks in `tests/test_backend.sh`).
-- Pre-hwtest wave-2 code/QML/docs merges on `agent/5306-r2-int` (a fresh 28-artifact `v5.3.0.5-r2` rebuild, `RELEASE-TAG.txt` / `SHA256SUMS.txt` / `build commit` refresh, and 3 release gates follow SC5000 hardware sign-off):
+- Pre-hwtest wave-2 and pre-release `#318` merges on `agent/5306-r2-int`:
   - `4bad0f91` merges `b32e559d` (`r2-shadow-am-perf`: streaming shadow scrolling-waveform fix — `streamedRowLibraries` up to 16 active `m.db` libraries, case-insensitive TIDAL-only `gatewayTrackID`, symlink-safe `resolveStreamingAudioPath` & `streamingDownload` cache re-validation via `regularAudioFileWithinRoot`, untitled `streamDisplay` fallback preserving shared-USB gateway-ID safety, `shadowFetchForStreamed` honoring `Service != ""`, and 7 regression tests in `pkg/webui/shadow_stream_perf_test.go`; checklist row 498).
   - `0da37a6a` merges `77d6ec6f` (`r2-stems-target`, layering `4c2b4906` from `r2-spotify-source-qml`: touchscreen `Settings → Services → Spotify Audio Source` and `Stems Processing` selectors, Web Console `Stems processing` selector, macOS `MinFree=0` default in `enginex-stemsd`, and refreshed trilingual docs/screenshots with `content.js?v=81`).
+  - `agent/5306-r2-issue318` (`c8bbcf24`, `2f0f6681`) fixes `#318`: keys `RekordboxOffsetSamples` on encoder (`Lavc`/`Lavf` `1105` vs `LAME` `2257` across `Info`/`Xing`), adds overflow-safe `mp4EditListPriming` (`trak/edts/elst` `media_time` fallback `< 16384` when `iTunSMPB` is absent), bumps `rbstate.Rules = 6` synchronized with `SC_RBS_RULES = 6` in `tools/ui-mod/rekordbox_stage.h` and rebuilt `libengine-ui-hook.so` (`c7c216e7...`), updates `docs/design/rekordbox-bridge-v2.md`, and adds row 499 to `docs/REGRESSION-CHECKLIST.md`.
 - The user-visible changes and their issues are listed in the release notes, `notes-v5.3.0.5-r2.md`, sections 1–4:
   - official Engine 5.3.0 bugs fixed;
   - EngineX fixes;
@@ -777,7 +778,7 @@ These ran on the ARM build hosts with native armhf, on the merged heads and the 
   - The controller QML compile on JP07, stock, pack and 4-deck arms: passes on `da561607`.
   - The JP07 4-deck applied count is 23.
 - **Hooks**: each committed hook was rebuilt twice from the merged source, byte-identical both times:
-  - UI hook `39312f3a3907c8128db649fd9643e707067ff75ea90cc0bcf87aa268d6ddb635` (both copies);
+  - UI hook `c7c216e7e7bda554c1ce8ca3154c4f3f099cfd88acee90605a5d170422fb048c` (both copies, updated for `SC_RBS_RULES = 6`; prior `39312f3a3907c8128db649fd9643e707067ff75ea90cc0bcf87aa268d6ddb635` tested on `da561607`);
   - edisksd hook `7dc431288bab80cf23137b95e1525c84cf1dcb87346351980f48b35c68581608`.
 - **Final-tree reruns**:
   - On `08ce48ef`, these pass when run one at a time:
@@ -813,6 +814,7 @@ Four independent reviews read the merged tree at `64925717`: A the UI pack, B th
   - `665c5108` (`r2-backend-modes`) and `0a46c9f7` (`r2-docs-modes`) passed cross-family review before merge (0 BLOCK; checked shell safety and systemd drop-in handling, test correctness, docs/website links and Stage-3 SHA-256 table integrity, zero private names or secrets, and zero shipped firmware or installer changes since `da561607`).
   - `a6bfae22` (`r2-backend-modes`) and `af1abe57` (`r2-docs-modes`) passed cross-family GPT-6.2 Astra review before merge (0 BLOCK; zero shipped firmware or installer changes since `da561607`).
   - Pre-hwtest wave-2 merges: `b32e559d` (`r2-shadow-am-perf`) passed Round 2 cross-family review (`MERGE`, 0 BLOCK); `77d6ec6f` (`r2-stems-target`, layering `4c2b4906` from `r2-spotify-source-qml`) passed cross-family code/QML/API/docs review plus visual verification of the refreshed trilingual screenshots.
+  - Issue `#318` (`agent/5306-r2-issue318`): Round 1 GPT-6.2 review found 1 BLOCK (`elst` full entry-count payload bounds check) and 2 MINOR (`compat_test.go` multi-entry bounds cases and `docs/design/rekordbox-bridge-v2.md` stale values); `2f0f6681` fixed all three and passed Round 2 GPT-6.2 re-review (`REVIEW: MERGE`, 0 BLOCK, 0 MINOR).
 
 #### Build, signing and image checks
 
@@ -856,7 +858,10 @@ The sandbox's `unsupported operation` line (it has no eMMC) is expected and is n
   - The table had 489 rows after row 497.
 - **New row 498**: the real-deck streaming shadow scrolling-waveform fix (pre-hwtest wave-2).
   - Fixed by `59f0c79d` and `b32e559d` (`agent/5306-r2-shadow-am-perf`, merged as `4bad0f91`). Its 7 regression tests in `pkg/webui/shadow_stream_perf_test.go` are named in the row, along with real-deck Apple Music `L <-> R` shadow scrolling waveform acceptance.
-  - The table now has 490 rows (numbered 1–498, with 440–447 unused).
+  - The table had 490 rows after row 498.
+- **New row 499**: `#318` MP3 encoder-keyed rekordbox offset (`Lavc`/`Lavf` `1105` vs `LAME` `2257`), M4A `edts/elst` priming fallback, and synchronized `Rules = 6` / `SC_RBS_RULES = 6`.
+  - Fixed by `c8bbcf24` and `2f0f6681` (`agent/5306-r2-issue318`).
+  - The table now has 491 rows (numbered 1–499, with 440–447 unused).
 - **Left for 5.3.0.6**:
   - Union-merge copies: rows 380, 392 and 404 repeat row 374 word for word, rows 381, 393 and 405 repeat row 375, and row 371 repeats row 376.
   - The three gap entries numbered 20 point at rows 371, 317 and 372, whose numbers now hold other rows. The service marks are row 401 and the large-stick timing is row 383, and no row names the Frequency double-tap test.
