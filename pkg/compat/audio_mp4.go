@@ -186,26 +186,33 @@ func mp4EditListPriming(r io.ReaderAt, trak mp4AudioBox, scale, rate uint64) int
 	if count == 0 || scale == 0 || rate == 0 {
 		return 0
 	}
-	var mt int64
-	var rateInt, rateFrac int16
-	var e [20]byte
+	var entrySize int64
 	switch version {
 	case 0:
-		if !mp4AudioRead(r, elst, 8, e[:12]) {
-			return 0
-		}
+		entrySize = 12
+	case 1:
+		entrySize = 20
+	default:
+		return 0
+	}
+	payload := elst.end - elst.data - 8
+	if payload < 0 || uint64(count) > uint64(payload)/uint64(entrySize) {
+		return 0
+	}
+	var e [20]byte
+	if !mp4AudioRead(r, elst, 8, e[:entrySize]) {
+		return 0
+	}
+	var mt int64
+	var rateInt, rateFrac int16
+	if version == 0 {
 		mt = int64(int32(binary.BigEndian.Uint32(e[4:8])))
 		rateInt = int16(binary.BigEndian.Uint16(e[8:10]))
 		rateFrac = int16(binary.BigEndian.Uint16(e[10:12]))
-	case 1:
-		if !mp4AudioRead(r, elst, 8, e[:20]) {
-			return 0
-		}
+	} else {
 		mt = int64(binary.BigEndian.Uint64(e[8:16]))
 		rateInt = int16(binary.BigEndian.Uint16(e[16:18]))
 		rateFrac = int16(binary.BigEndian.Uint16(e[18:20]))
-	default:
-		return 0
 	}
 	if mt <= 0 || rateInt != 1 || rateFrac != 0 {
 		return 0

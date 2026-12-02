@@ -203,28 +203,35 @@ func TestMP4EditListPrimingFallback(t *testing.T) {
 		binary.BigEndian.PutUint32(b, uint32(len(b)))
 		return b
 	}
-	buildELST := func(version byte, count uint32, segDur, mediaTime int64, rateInt, rateFrac int16) []byte {
-		var body []byte
-		hdr := make([]byte, 8)
-		hdr[0] = version
-		binary.BigEndian.PutUint32(hdr[4:], count)
-		body = append(body, hdr...)
-		if version == 0 {
-			e := make([]byte, 12)
-			binary.BigEndian.PutUint32(e[0:], uint32(segDur))
-			binary.BigEndian.PutUint32(e[4:], uint32(int32(mediaTime)))
-			binary.BigEndian.PutUint16(e[8:], uint16(rateInt))
-			binary.BigEndian.PutUint16(e[10:], uint16(rateFrac))
-			body = append(body, e...)
-		} else {
-			e := make([]byte, 20)
-			binary.BigEndian.PutUint64(e[0:], uint64(segDur))
-			binary.BigEndian.PutUint64(e[8:], uint64(mediaTime))
-			binary.BigEndian.PutUint16(e[16:], uint16(rateInt))
-			binary.BigEndian.PutUint16(e[18:], uint16(rateFrac))
-			body = append(body, e...)
+	type elstEntry struct {
+		segDur, mediaTime int64
+		rateInt, rateFrac int16
+	}
+	buildELSTEntries := func(version byte, count uint32, entries ...elstEntry) []byte {
+		body := make([]byte, 8)
+		body[0] = version
+		binary.BigEndian.PutUint32(body[4:], count)
+		for _, ent := range entries {
+			if version == 0 {
+				e := make([]byte, 12)
+				binary.BigEndian.PutUint32(e[0:], uint32(ent.segDur))
+				binary.BigEndian.PutUint32(e[4:], uint32(int32(ent.mediaTime)))
+				binary.BigEndian.PutUint16(e[8:], uint16(ent.rateInt))
+				binary.BigEndian.PutUint16(e[10:], uint16(ent.rateFrac))
+				body = append(body, e...)
+			} else {
+				e := make([]byte, 20)
+				binary.BigEndian.PutUint64(e[0:], uint64(ent.segDur))
+				binary.BigEndian.PutUint64(e[8:], uint64(ent.mediaTime))
+				binary.BigEndian.PutUint16(e[16:], uint16(ent.rateInt))
+				binary.BigEndian.PutUint16(e[18:], uint16(ent.rateFrac))
+				body = append(body, e...)
+			}
 		}
 		return box("elst", body)
+	}
+	buildELST := func(version byte, count uint32, segDur, mediaTime int64, rateInt, rateFrac int16) []byte {
+		return buildELSTEntries(version, count, elstEntry{segDur, mediaTime, rateInt, rateFrac})
 	}
 	buildM4A := func(scale, units, rate uint32, elstBox []byte, itunSMPB string) []byte {
 		mdhd := make([]byte, 24)
@@ -321,6 +328,29 @@ func TestMP4EditListPrimingFallback(t *testing.T) {
 			name: "malformed_elst_version",
 			data: buildM4A(44100, 44100*2, 44100, buildELST(2, 1, 88200, 1024, 1, 0), ""),
 			want: 0,
+		},
+		{
+			name: "truncated_multi_entry_v0",
+			data: buildM4A(44100, 44100*2, 44100, buildELST(0, 2, 88200, 1024, 1, 0), ""),
+			want: 0,
+		},
+		{
+			name: "truncated_multi_entry_v1",
+			data: buildM4A(44100, 44100*2, 44100, buildELST(1, 2, 88200, 2048, 1, 0), ""),
+			want: 0,
+		},
+		{
+			name: "huge_count_overflow_v0",
+			data: buildM4A(44100, 44100*2, 44100, buildELST(0, 0xffffffff, 88200, 1024, 1, 0), ""),
+			want: 0,
+		},
+		{
+			name: "valid_two_entry_v0",
+			data: buildM4A(44100, 44100*2, 44100, buildELSTEntries(0, 2,
+				elstEntry{44100, 1024, 1, 0},
+				elstEntry{44100, 0, 1, 0},
+			), ""),
+			want: 1024,
 		},
 	}
 
