@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -481,7 +482,7 @@ func TestRekordboxLinkOnDemandOwnerResolutionTiersAndVerification(t *testing.T) 
 		}
 		w.Header().Set("X-RB-Key", tr.Key)
 		w.Header().Set("X-RB-Written", "AAECAwQFBgcICQoLDA0ODw==")
-		w.Header().Set("X-RB-Rules", "5")
+		w.Header().Set("X-RB-Rules", strconv.Itoa(rbstate.Rules))
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("RBXA1\x01\x00\x00\x00\x00"))
 	}))
@@ -902,7 +903,7 @@ func TestRekordboxLinkOnDemandDiscoveryRequiresOwnerHeaders(t *testing.T) {
 		w.Header().Set("X-RB-UUID", libUUID)
 		w.Header().Set("X-RB-Key", tr.Key)
 		w.Header().Set("X-RB-Written", "AAECAwQFBgcICQoLDA0ODw==")
-		w.Header().Set("X-RB-Rules", "5")
+		w.Header().Set("X-RB-Rules", strconv.Itoa(rbstate.Rules))
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("RBXA1\x01\x00\x00\x00\x00"))
 	}))
@@ -1002,7 +1003,7 @@ func TestRekordboxLinkOnDemandBoundedPerStickJournalDedup(t *testing.T) {
 		return &bridge.OnDemandResult{
 			Key:     fmt.Sprintf("track-%d.mp3", i),
 			Written: []byte{byte(i), 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
-			Rules:   5,
+			Rules:   rbstate.Rules,
 			RowHash: fmt.Sprintf("hash-%d", i),
 		}
 	}

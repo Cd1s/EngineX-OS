@@ -18,8 +18,8 @@ import (
 const (
 	SnapshotName = ".rb-bridge-snapshot" // in Engine Library/Database2
 	// Rules is part of every stamp and track signature: raising it stages every track again.
-	// 5 follows the stamp versions v2-v4 of earlier builds.
-	Rules  = 5
+	// 5 follows the stamp versions v2-v4 of earlier builds; 6: #318 MP3 encoder offset + M4A elst priming fallback.
+	Rules  = 6
 	Format = 2 // of the snapshot file
 
 	// ModeFull is the full background-perf build mode (and empty legacy default).
