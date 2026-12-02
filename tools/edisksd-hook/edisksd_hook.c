@@ -23,6 +23,7 @@
 #include <sched.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
+#include <sys/prctl.h>
 #include <sys/random.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
@@ -840,7 +841,7 @@ static int prepare_view(const char *target,const char *identity,int64_t deadline
 }
 // The record in one RUN_ROOT/view-* directory, when it is ours, intact and
 // describes a view that is mounted in this namespace now.
-static struct owned_view *live_view(const char *name) {
+static struct owned_view *read_view_file(const char *name,int require_live) {
     char anchor[PATH_MAX],path[PATH_MAX];
     if(path_join(anchor,sizeof anchor,RUN_ROOT,name)||safe_path(anchor,0)||path_join(path,sizeof path,anchor,"record")||safe_path(path,0))return NULL;
     int fd=open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);if(fd<0)return NULL;struct stat st;
@@ -854,9 +855,10 @@ static struct owned_view *live_view(const char *name) {
     if(bytes>=(ssize_t)offsetof(struct owned_view,child)&&v->magic==VIEW_MAGIC&&v->count<=MAX_VIEW_ENTRIES&&
        bytes==(ssize_t)(offsetof(struct owned_view,child)+(size_t)v->count*sizeof v->child[0])&&
        memchr(v->target,0,sizeof v->target)&&memchr(v->anchor,0,sizeof v->anchor)&&memchr(v->identity,0,sizeof v->identity)&&
-       !strcmp(v->anchor,anchor)&&mount_id(v->target)==v->public_id)return v;
+       !strcmp(v->anchor,anchor)&&(!require_live||mount_id(v->target)==v->public_id))return v;
     free(v);return NULL;
 }
+static struct owned_view *live_view(const char *name) { return read_view_file(name,1); }
 static struct owned_view *find_view(const char *target,const char *identity) {
     if(secure_runtime()||(target&&safe_path(target,0)))return NULL;
     DIR *d=opendir(RUN_ROOT);if(!d)return NULL;struct dirent *e;struct owned_view *found=NULL;
@@ -864,6 +866,19 @@ static struct owned_view *find_view(const char *target,const char *identity) {
         if(strncmp(e->d_name,"view-",5))continue;
         struct owned_view *v=live_view(e->d_name);
         if(v&&(!target||!strcmp(v->target,target))&&(!identity||!strcmp(v->identity,identity)))found=v;
+        else free(v);
+    }
+    closedir(d);return found;
+}
+// For a dead FUSE mount (target lstat fails with ENOTCONN), recover its view record by target path
+// so unmount tears down the stacked view mounts and anchor directory instead of leaking them.
+static struct owned_view *find_view_record(const char *target) {
+    if(secure_runtime()||!target||!volume(target))return NULL;
+    DIR *d=opendir(RUN_ROOT);if(!d)return NULL;struct dirent *e;struct owned_view *found=NULL;
+    while(!found&&(e=readdir(d))) {
+        if(strncmp(e->d_name,"view-",5))continue;
+        struct owned_view *v=read_view_file(e->d_name,0);
+        if(v&&!strcmp(v->target,target))found=v;
         else free(v);
     }
     closedir(d);return found;
@@ -1942,7 +1957,12 @@ static void start_import(const char *target) {
     const char *sr=SYSTEMD_RUN_PATH;
     if(!sr||!*sr||!target||!volume(target)||secure_runtime())return;
     struct statvfs sv;
-    if(statvfs(target,&sv)||(sv.f_flag&ST_RDONLY))return;
+    if(statvfs(target,&sv))return;
+    // On read-only HFS+ and APFS views, target itself is ST_RDONLY while Engine Library is bound rw on /data.
+    if(sv.f_flag&ST_RDONLY) {
+        char lib[PATH_MAX];
+        if(path_join(lib,sizeof lib,target,"Engine Library")||safe_path(lib,0)||statvfs(lib,&sv)||(sv.f_flag&ST_RDONLY))return;
+    }
     const char *rb=RB_BRIDGE_PATH();
     if(!rb||!*rb)return;
     char uname[64],unit[80];import_unit(target,uname);
@@ -2902,8 +2922,16 @@ static void apfs_apply_limits(void) {
     (void)sched_setscheduler(0,SCHED_OTHER,&sp);
     (void)setpriority(PRIO_PROCESS,0,LKLFUSE_NICE);
 }
-// 0: the APFS volume is mounted on target and post_lock is held (the caller runs after_mount).
-static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline) {
+static int apfs_build_opts(char *out,size_t outsz,const char *orig_opts,unsigned long orig_mflags) {
+    size_t used=0;out[0]=0;
+    if(hfs_gen2_append_opt(out,outsz,&used,"ro,nosuid,nodev,subtype=apfs,allow_other"))return -1;
+    if((has_opt_token(orig_opts,"noexec")||(orig_mflags&MS_NOEXEC))&&
+       hfs_gen2_append_opt(out,outsz,&used,"noexec"))return -1;
+    return 0;
+}
+static int run_pre_vis_at(const char *mount_path,const char *label_target,const char *src,int64_t deadline,int whole_window);
+// 0: the APFS volume is mounted on target, pre-vis + view setup completed, and post_lock has been released.
+static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline,int whole_window) {
     const char *drv=APFS_FUSE_PATH();
     const char *source=mnt_context_get_source(ctx),*target=mnt_context_get_target(ctx);
     if(!drv){errno=ENOENT;return -1;}
@@ -2912,6 +2940,16 @@ static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline) {
     if(stat(source,&st)||(!S_ISBLK(st.st_mode)&&!S_ISREG(st.st_mode)))return -1;
     uint32_t dev_maj=S_ISBLK(st.st_mode)?(uint32_t)major(st.st_rdev):0;
     uint32_t dev_min=S_ISBLK(st.st_mode)?(uint32_t)minor(st.st_rdev):0;
+    char orig_opts[512]="";
+    pthread_mutex_lock(&ctx_lock);
+    struct hfs_ctx_state *s=ctx_slot(ctx,0);
+    if(s&&s->has_opts)snprintf(orig_opts,sizeof orig_opts,"%s",s->opts);
+    pthread_mutex_unlock(&ctx_lock);
+    unsigned long orig_mflags=0;
+    int (*get_mf)(struct libmnt_context *,unsigned long *)=REAL_MNT_CONTEXT_GET_MFLAGS();
+    if(get_mf&&get_mf(ctx,&orig_mflags))orig_mflags=0;
+    char apfs_opts[128];
+    if(apfs_build_opts(apfs_opts,sizeof apfs_opts,orig_opts,orig_mflags))return -1;
     if(secure_runtime())return -1;
     char anchor[PATH_MAX],stage[PATH_MAX];
     if(snprintf(anchor,sizeof anchor,"%s/apfs-XXXXXX",RUN_ROOT)>=(int)sizeof anchor||!mkdtemp(anchor))return -1;
@@ -2927,9 +2965,10 @@ static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline) {
         apfs_apply_limits();
         int dn=open("/dev/null",O_RDWR|O_CLOEXEC);
         if(dn>=0){dup2(dn,0);dup2(dn,1);dup2(dn,2);if(dn>2)close(dn);}
+        (void)prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0);
         // -d 1: errors only, and apfs-fuse stays in the foreground (it daemonizes only at -d 0),
-        // so this pid is the driver. apfs-fuse adds ro and fsname=<source> itself.
-        char *const argv[]={(char *)drv,"-d","1","-o","subtype=apfs,allow_other",(char *)source,stage,NULL};
+        // so this pid is the driver.
+        char *const argv[]={(char *)drv,"-d","1","-o",apfs_opts,(char *)source,stage,NULL};
         execv(argv[0],argv);_exit(127);
     }
     setpgid(pid,pid);
@@ -2952,9 +2991,57 @@ static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline) {
         hfs_gen2_cleanup_anchor(anchor,stage);
         errno=pid>0?ETIMEDOUT:EINVAL;return -1;
     }
+    int64_t pre_dl=deadline-POST_RESERVE_MS;
+    int pre=0;
+    seeded_hint[0]=0;
+    if(budget(pre_dl)) {
+        note("no time left to convert before the mount on",target,0);
+        pre=2;
+    } else {
+        int up[2]={-1,-1};if(pipe2(up,O_CLOEXEC|O_NONBLOCK))up[0]=up[1]=-1;
+        pid_t pre_pid=fork();
+        if(pre_pid<0) {
+            close(up[0]);close(up[1]);pre=0;
+        } else if(!pre_pid) {
+            seeded_as[0]=0;private_ns=1;
+            if(unshare(CLONE_NEWNS)||mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL))_exit(0);
+            mkdir(UTAB_DIR,0755);
+            if(mount("edisksd-hook",UTAB_DIR,"tmpfs",MS_NODEV|MS_NOSUID|MS_NOEXEC,"mode=0755,size=64k"))
+                note("no private utab for the pre-mount of",target,errno);
+            if(bind_checked(stage,target,MS_BIND))_exit(0);
+            int code=run_pre_vis_at(target,target,source,pre_dl,whole_window);
+            if(*seeded_as&&write(up[1],seeded_as,strlen(seeded_as))<0){}
+            umount2(target,UMOUNT_NOFOLLOW);
+            _exit(code);
+        } else {
+            close(up[1]);
+            for(;;) {
+                int pst=0;pid_t r=waitpid(pre_pid,&pst,WNOHANG);
+                if(r==pre_pid) {
+                    pre=WIFEXITED(pst)?WEXITSTATUS(pst):0;
+                    ssize_t n=read(up[0],seeded_hint,sizeof seeded_hint-1);seeded_hint[n>0?n:0]=0;
+                    break;
+                }
+                if(r<0&&errno!=EINTR){pre=0;break;}
+                if(now_ms()>=pre_dl+1000) {
+                    kill(pre_pid,SIGKILL);
+                    while(waitpid(pre_pid,&pst,0)<0&&errno==EINTR){}
+                    drop_orphans();
+                    if(access(PREPARE_STATE_PATH,F_OK)==0) {
+                        int is_sd=(target&&strstr(target,"mmcblk"))||(source&&strstr(source,"mmcblk"));
+                        set_preparing_error(target,source,is_sd?"SD card conversion timed out":"USB conversion timed out");
+                    }
+                    pre=4;break;
+                }
+                usleep(20000);
+            }
+            close(up[0]);
+        }
+    }
     pthread_mutex_lock(&post_lock);holding_post=1;
     if(mount(stage,target,NULL,MS_MOVE,NULL)) {
         int saved=errno;
+        seeded_hint[0]=0;
         release_post();
         hfs_gen2_teardown_stage(anchor,stage,pid);
         errno=saved;return -1;
@@ -2973,6 +3060,9 @@ static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline) {
     rmdir(anchor);
     mnt_context_set_syscall_status(ctx,0);
     note("APFS volume mounted read-only through apfs-fuse on",target,0);
+    clear_eject(EJECTED,target);clear_eject(EJECTING,target);
+    after_mount(ctx,pre?MOUNT_POST:MOUNT_FULL,deadline);
+    if(pre==4)start_import(target);
     return 0;
 }
 static int hfs_gen2_unmount(struct libmnt_context *ctx,const struct hfs_gen2_mount *rec,int (*real)(struct libmnt_context *)) {
@@ -3018,11 +3108,10 @@ static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_con
     seeded_hint[0]=0;carry_from[0]=0;
     in_hook=1;
     struct hfs_ctx_backup hfs_bk={0};
+    int whole_window=now_ms()-start<LOCK_WAIT_SLACK_MS;
     const char *vt=mnt_context_get_target(ctx);
     if(vt&&volume(vt)&&APFS_FUSE_PATH()&&apfs_requested(ctx,mnt_context_get_source(ctx))) {
-        if(!apfs_mount_flow(ctx,deadline)) { // holds post_lock: after_mount releases it once the view is in place
-            clear_eject(EJECTED,vt);clear_eject(EJECTING,vt);
-            after_mount(ctx,MOUNT_FULL,deadline);
+        if(!apfs_mount_flow(ctx,deadline,whole_window)) {
             release_post();clear_preparing();in_hook=0;
             seeded_hint[0]=0;carry_from[0]=0;
             pthread_mutex_unlock(&view_lock);return 0;
@@ -3033,7 +3122,7 @@ static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_con
     hfs_rw_approved=hfs_prepare_mount(ctx,&hfs_bk,deadline-POST_RESERVE_MS);
     // After the volume check: a full check of a pulled stick can use most of the window, which says no
     // more about the library's size than a wait for view_lock does (review D).
-    int whole_window=now_ms()-start<LOCK_WAIT_SLACK_MS;
+    whole_window=now_ms()-start<LOCK_WAIT_SLACK_MS;
     if(hfs_rw_approved==HFS_RW_LKLFUSE) {
         if(!hfs_gen2_mount_flow(ctx,&hfs_bk,deadline,whole_window)) {
             clear_eject(EJECTED,mnt_context_get_target(ctx));clear_eject(EJECTING,mnt_context_get_target(ctx));
@@ -3177,7 +3266,7 @@ static int unmount_view(struct libmnt_context *ctx,struct owned_view *v,int (*re
         if(path_join(pub,sizeof pub,v->target,v->child[removed].name)||umount2(pub,UMOUNT_NOFOLLOW|lazy)) {saved=errno;goto restore_children;}
     }
     if(umount2(v->target,UMOUNT_NOFOLLOW|(detach?MNT_DETACH:0))){saved=errno;goto restore_children;}
-    if(mount_id(v->target)!=v->base_id) {saved=EBUSY;goto restore_root;}
+    if(mount_id(v->target)!=v->base_id&&!(detach&&errno==ENOTCONN)) {saved=EBUSY;goto restore_root;}
     rc=real(ctx);saved=errno;
     if(!rc) {cleanup_view(v);return 0;}
  restore_root:
@@ -3351,20 +3440,54 @@ static void remove_pulled_mount_dir(const char *target) {
     }
     close(parent);
 }
+// For a pulled or dead-driver APFS volume, detach the base FUSE mount lazily even when a file
+// is held open and before udev/edisksd sets lazy on ctx.
+static __thread int (*apfs_tls_real_umount)(struct libmnt_context *);
+static int apfs_pulled_base_umount(struct libmnt_context *c) {
+    int (*set_lazy)(struct libmnt_context *,int)=REAL_MNT_CONTEXT_ENABLE_LAZY();
+    if(set_lazy)set_lazy(c,1);
+    (void)apfs_tls_real_umount(c);
+    const char *tgt=mnt_context_get_target(c);
+    if(tgt&&umount2(tgt,MNT_DETACH|UMOUNT_NOFOLLOW)&&errno!=EINVAL&&errno!=ENOENT) {
+        note("APFS lazy detach failed on",tgt,errno);
+    }
+    mnt_context_set_syscall_status(c,0);
+    return 0;
+}
 // An APFS volume: its library view comes off first (unmount_view ends with the FUSE mount itself),
 // then the driver is reaped and its record dropped. A refused Eject (a file still open) leaves
 // view, mount and driver as they were.
-static int apfs_unmount(struct libmnt_context *ctx,const struct hfs_gen2_mount *rec,int (*real)(struct libmnt_context *)) {
+static int apfs_unmount(struct libmnt_context *ctx,const struct hfs_gen2_mount *rec,int (*real)(struct libmnt_context *),int *pulled) {
     const char *target=rec->target;
+    int gone=ctx_wants_lazy(ctx)||hfs_gen2_source_pulled(rec)||!hfs_gen2_pid_alive((pid_t)rec->pid,rec->pid_starttime);
+    if(gone)*pulled=1;
     pthread_mutex_lock(&view_lock);in_hook=1;pthread_mutex_lock(&post_lock);
     struct owned_view *v=load_view(target);
-    int pulled=ctx_wants_lazy(ctx)||hfs_gen2_source_pulled(rec)||!hfs_gen2_pid_alive((pid_t)rec->pid,rec->pid_starttime);
     int rc,saved;
-    if(v){rc=unmount_view(ctx,v,real,pulled);saved=errno;free(v);}
-    else{rc=hfs_gen2_unmount(ctx,rec,real);saved=errno;pthread_mutex_unlock(&post_lock);in_hook=0;pthread_mutex_unlock(&view_lock);errno=saved;return rc;}
+    if(v) {
+        int (*base_umount)(struct libmnt_context *)=real;
+        if(gone){apfs_tls_real_umount=real;base_umount=apfs_pulled_base_umount;}
+        rc=unmount_view(ctx,v,base_umount,gone);saved=errno;free(v);
+        apfs_tls_real_umount=NULL;
+    } else {
+        struct owned_view *dv=(safe_path(target,0)&&errno==ENOTCONN)?find_view_record(target):NULL;
+        if(dv) {
+            char pub[PATH_MAX];
+            for(unsigned i=0;i<dv->count;i++) {
+                if(memchr(dv->child[i].name,0,sizeof dv->child[i].name)&&child_name_ok(dv->child[i].name)&&
+                   !path_join(pub,sizeof pub,dv->target,dv->child[i].name))
+                    (void)umount2(pub,UMOUNT_NOFOLLOW|MNT_DETACH);
+            }
+            (void)umount2(dv->target,UMOUNT_NOFOLLOW|MNT_DETACH);
+            cleanup_view(dv);free(dv);
+        }
+        rc=hfs_gen2_unmount(ctx,rec,real);saved=errno;
+        pthread_mutex_unlock(&post_lock);in_hook=0;pthread_mutex_unlock(&view_lock);
+        errno=saved;return rc;
+    }
     pthread_mutex_unlock(&post_lock);in_hook=0;pthread_mutex_unlock(&view_lock);
     if(rc){errno=saved;return rc;}
-    if(pulled)hfs_gen2_kill_and_reap((pid_t)rec->pid,rec->pid_starttime);
+    if(gone)hfs_gen2_kill_and_reap((pid_t)rec->pid,rec->pid_starttime);
     else if(hfs_gen2_wait_exit((pid_t)rec->pid,rec->pid_starttime,LKLFUSE_WAIT_EXIT_MS)) {
         note("apfs-fuse did not exit within wait budget, terminating on",target,ETIMEDOUT);
         (void)kill((pid_t)rec->pid,SIGTERM);
@@ -3396,9 +3519,10 @@ static int unmount_dispatch_inner(struct libmnt_context *ctx,int (*real)(struct 
     if(!hfs_gen2_find_record(target,&gen2_rec)) {
         // A FUSE mount with a library view on it is APFS (a Gen-2 lklfuse mount is rw and has none).
         struct owned_view *av=load_view(target);
+        if(!av&&target_err==ENOTCONN)av=find_view_record(target);
         if(av) {
             free(av);
-            int rc=apfs_unmount(ctx,&gen2_rec,real);
+            int rc=apfs_unmount(ctx,&gen2_rec,real,pulled);
             int saved=errno;if(eager&&rc)clear_eject(EJECTED,target);errno=saved;return rc;
         }
         int gone=hfs_gen2_source_pulled(&gen2_rec)||!hfs_gen2_pid_alive((pid_t)gen2_rec.pid,gen2_rec.pid_starttime);

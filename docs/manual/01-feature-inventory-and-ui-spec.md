@@ -268,7 +268,7 @@
 | 在线升级 | 一代机下载 `*-Update.img`，校验 AZ01 头尾，调用原厂 `az01-update --net`；二代机下载带 128 字节 `ENGINEX_DATA_BUNDLE_IMG_V1` 头的 `*-Update.img`（未挂载预加载更新器链路或无 `planck-remote-screen` 的 AZ04 机型由 Go 校验载荷 SHA-256 与 `SHA256SUMS` 后就地替换 `<DATA>`，64 MiB 下载上限、128 MiB 解包上限、只接受普通文件） |
 | 发版门禁 | `release-gate.sh`（上一版在线升级 → 新版开机全功能验收），不属于运行时功能 |
 
-APFS 备注：`5.3.0.5` 及更早版本不支持。下一版起（尚未发布）一代机只读支持：一代内核没有 APFS，但内置 FUSE；`build-release.sh` 把静态 armhf `apfs-fuse`（`tools/apfs-fuse/`，固定源码版本加 `patches/`，让挂载根就是卷根目录）装进一代 rootfs 的 `/usr/bin/apfs-fuse`。edisksd 按 udev 的 `ID_FS_TYPE=apfs` 以 `apfs` 类型挂载时，`edisksd_hook.c` 在 `RUN_ROOT` 下的私有目录启动 `apfs-fuse -d 1 -o subtype=apfs,allow_other`，再 `MS_MOVE` 到挂载点，并像只读 HFS+ 一样给它可写的 `Engine Library` 视图（曲库在 `/data`，盘上不写）；弹出时先拆视图，再卸载并回收驱动进程。驱动失败（如加密卷）时照旧走原厂挂载（内核报 `ENODEV`）。`kernel-modules/` 里的 `apfs.ko` 仍未装进镜像；二代机暂不支持。
+APFS 备注：`5.3.0.5` 及更早版本不支持。下一版起（尚未发布）一代机只读支持：一代内核没有 APFS，但内置 FUSE；`build-release.sh` 把静态 armhf `apfs-fuse`（`tools/apfs-fuse/`，固定源码版本加 `patches/`，让挂载根就是卷根目录）装进一代 rootfs 的 `/usr/bin/apfs-fuse`。edisksd 按 udev 的 `ID_FS_TYPE=apfs` 以 `apfs` 类型挂载时，`edisksd_hook.c` 在 `RUN_ROOT` 下的私有目录以 `PR_SET_NO_NEW_PRIVS` 启动 `apfs-fuse -d 1 -o ro,nosuid,nodev,subtype=apfs,allow_other`，在私有命名空间完成可见前导入转换/自愈后再 `MS_MOVE` 到挂载点，并像只读 HFS+ 一样给它可写的 `Engine Library` 视图（曲库在 `/data`，盘上不写）；弹出时先拆视图，再卸载并回收驱动进程，热拔或驱动异常退出时自动延迟卸载并清理空挂载目录。驱动失败（如加密卷）时照旧走原厂挂载（内核报 `ENODEV`）。`kernel-modules/` 里的 `apfs.ko` 仍未装进镜像；二代机暂不支持。
 
 ### 4.4 辅助工具（不进固件）
 
