@@ -931,3 +931,77 @@ The sandbox's `unsupported operation` line (it has no eMMC) is expected and is n
 | `RELEASE-TAG.txt` | `a6b5ea3e59b65991a2acaa568127d6254d20ab1bee8dabad80e84b9726f5450f` |
 | `SHA256SUMS.txt` | `0c23bfcedcf67a6ea1ace9a18c9434b60b0794692288750e07055831402dd4c8` |
 | `SHA256SUMS.txt.sig` | `f7f8c4e08a9d9417898afbf0bb9dd494abc8b9c29bcd649fb58b275501a52d19` |
+
+## 5.3.0.5 r2 unified rebuild (`v5.3.0.5-r2`, 2026-12-02, `0bf0e185`)
+
+- **Build commit (`BUILD_SHA`)**: `0bf0e1855dbc72bc97e3063d6871e019c7a0a042` (`1,158` commits after `v5.3.0.5-r1` `147e37fb`, superseding prior `v5.3.0.5-r2` build `c7331801`).
+- **Scope & release target**: Rebuilt all 16 firmware `.img` images, all 8 Gen-2 data bundles, and all 4 cross-platform `EngineX-Installer` archives (`28` release binaries + `RELEASE-TAG.txt`, `SHA256SUMS.txt`, and Ed25519 `SHA256SUMS.txt.sig`), published exclusively to tag `v5.3.0.5-r2` (`--latest`) with `v5.3.0.5-r1` (`147e37fb`) preserved as the clean rollback release.
+- **Included changes over prior `v5.3.0.5-r2` (`c7331801`)**:
+  - **7 integrated engineering lanes (`75b4d16b` and merges)**:
+    1. **PR `#364` read-only APFS on Gen-1 (`cddd3d4a`, `f09dc279`, `2b56f2ab`)**: `libedisksd-hook.so` (`1b66e30f0593635b74b613e539fa1fd6aa1b273b60cb471cdfd96af51b4be9cf`) + static ARM `/usr/bin/apfs-fuse` for read-only (`ro,nosuid,nodev`) APFS USB/SD mounting, pre-visibility import, pulled-drive unmount, and remount hardening.
+    2. **`armhf` Color FX `spare` passthrough & `#363` Dub Echo / Space voicing (`65fa9c6a`, `6c3d69c1`, `2ddb11dd`)**: fixed 32-bit `armhf` register/calling-convention `spare` slot passthrough, `spare -> NULL` ring-down takeover, `#363` Dub Echo ms dry path, and Space sandbox coverage.
+    3. **16-model boot speed optimization (`944d5a09`, `2fcadb7f`, `33cd767b`, `a1b6c638`)**: Gen-1 / Gen-2 boot path optimization while preserving debloat/hook modes and full archive SHA-256 verification.
+    4. **Battery / thermal hysteresis & stock Wi-Fi `power_save` restoration (`8d88eff2`, `01cf0fbf`, `23b8826e`)**: reduced idle daemon wakeups, thermal hysteresis, immediate Pro DJ Link peer-expiry status stop, and restored stock Wi-Fi `power_save` handling while keeping `eth0`/`wlan0` ARP isolation.
+    5. **Idle wakeups, lazy FX `.bss`, internal-only SQLite `mmap` & QML browse perf (`2f0ab4d2`, `f0d59e96`, `6f2bf2bc`, `7e65bcb4`)**: `inotify`+`poll()` `lim_poll` wakeup gating, lazy `.bss` zeroing, `PRAGMA main.mmap_size > 0` gated to verified internal storage (`mmap_size=0` forced on removable USB/SD to avoid `SIGBUS`), memory-gated `SCHED_IDLE`/`IOPRIO_CLASS_IDLE` prewarm, bounds-safe SQL matchers, and `X-UI-Digest` QML browse throttling.
+    6. **3-in-1 `stream-sync` resident Go daemon & RAM diet (`6568bf01`, `0ea99d55`, `36a652f3`)**: consolidated resident Go services (`stream-sync` supervising embedded `deemixd` + feature-gated embedded Pro DJ Link with `GOMEMLIMIT=48MiB`, `GOGC=50`, `GOMAXPROCS=1`), zero-alloc idle mode, generation-guarded `EADDRINUSE` recovery, and legacy resident unit cleanup.
+    7. **Native calibrated inverse-RIAA PHONO output for Gen-1 standalone players (`562ffb59`, `5abc43bd`, `94758159`, `de7d9ae9`)**: independent per-layer `phono_a`/`phono_b` (`line`/`2mv`/`5mv`/`10mv`/`20mv`, `5 mV` default on enable, `line` boot default) on `JP07`/`JP08`/`JP13`/`JP14` only, 64-bit TDF2 inverse-RIAA filter (`phono_output.h`), primary `card 0 / dev 0` exclusivity, wait-free BT/secondary bypass, startup frame-0 mute, `PHONO->LINE` confirmation + `100 ms` safety mute, and HTTP `400` rejection on non-player/unknown boards.
+  - **Post-7-lane fixes & features (`d6ea59f6`, `63540fd0`, `a9bd19d4`, `5f7990fa`, `d77c4e90`, `8d41f41f`, `0bf0e185`)**:
+    - **`FX Select Popup` timeout & `FX Knob Sensitivity` (`d6ea59f6`)**: configurable popup timeout (`0/1500/3000/5000/8000` ms) and step sensitivity (`[1, 2, 3, 4, 6]`).
+    - **`Color FX Button` slot isolation (`63540fd0`)**: `color_fx_slot` (default `echo` = `"Dub Echo"` only; configurable `Echo / Wash / Noise / Filter / All`) scopes Color FX replacement strictly to the selected `SweepFxControl` button (`Filter`/`Wash`/`Noise`/`None` stay 100% stock, with smooth ring-down on mid-tail switch).
+    - **All-16-model Beat Jump pad mode (`a9bd19d4`, `0bf0e185`)**: `Beat Jump Pad Bank` (default Off) visible and copyable across all 16 models (`Mixstream` on-screen bank + Saved Views; 13 non-Mixstream boards get `Shift + LOOP` hardware pad mode including SC LIVE 2 `ActionPadSimpleLed`, SYSTEM ONE `AK01` OLED `JUMP -`/`JUMP +`, PRIME 4 G2 `QuadPads` / `QuadPadRGBLed`).
+    - **Pioneer DJM-style Resonant `Filter` (`5f7990fa`)**: `pioneer_fx=filter` (`SC_PFX_FILTER = 7`) 24 dB/oct dual-stage cascaded TPT-SVF bipolar LPF/HPF filter (`18 kHz -> 45 Hz` CCW, `30 Hz -> 9 kHz` CW) with `cfx_uses_knob_time()` and `0..8%` center wet ramp.
+    - **Logarithmic Stems EQ knob curve (`5f7990fa`)**: `scTransformStemKnob` in `MixerChannelCore.qml` active strictly in `inStemsLevelMode === true` (`20*log10(0.01 + 0.99*(2x)^1.163)` on cut half, `0.5` at CC 64, normal EQ mode untouched).
+    - **Unified `armhf` hook binary (`d77c4e90`)**: byte-identical `libengine-ui-hook.so` (`243,952` bytes, zero `libatomic`, max `GLIBC_2.38`, SHA-256 `48ba96be743d12766ec28ad2007b26ea396c9e7993ea54642466365659e47ba5`).
+
+### Verification & Release Gates
+
+- **x86 (`d77c4e90`)**: `gofmt -l pkg/webui/` clean; `go vet ./...` PASS; `go test -race -p 4 ./pkg/webui/...` PASS (`573.443s`); `tests/test_rootfs_overlay.sh` PASS (`48 tests`).
+- **ARM (`d77c4e90`, `8d41f41f`, `0bf0e185`)**:
+  - `python3 tools/ui-mod/check_hook_features.py` PASS.
+  - `test_color_fx_hook.c` (`aarch64` ASan+UBSan & `armhf`, incl. Section `5h` `SC_PFX_FILTER` & `color_fx_slot` isolation) PASS with zero ASan/UBSan findings.
+  - `test_rt_callback.c` (`armhf`: `blocks=8400 misses=0 worst_ns=194122 of budget_ns=666666 banned=0` + `selftest` `banned=33600 usleep`) PASS; `test_rt_budget.c` (`armhf`: `0 misses` `64..8192` frames) PASS; `test_az04_hook.c` (`aarch64`) PASS.
+  - Real-Engine `CFXPROP` sandbox (`JP21` & `JC11`, with 200-block pre-settle) PASS (`CFXPROP PASS|default color_fx_slot=echo preserves stock Filter on ch1 (same=1 spare_ok=1 hook=0.067 stock=0.067)`).
+  - `test_layout_notes.py` (`4 OK`), `tools/az01-packer` unittest discovery (`781` tests, `skipped=3`), `test_rename234_names.py` (`2 OK`), `test_controller_qml_compile.sh` (`14/14` boards, `133/135` files matching stock), `test_beatjump_pads_sandbox.sh` (`9/9` boards incl. `JP20`/`JP21` `LOOP button lit s127`), ARM `tests/test_rootfs_overlay.sh` (`48 tests`, `ok 37` byte-identical hook rebuild).
+- **Artifact / Splash / `debugfs` verification (`0bf0e185`)**: `check-release-manifest` (`29` entries complete), `sign-release.sh --verify --tag v5.3.0.5-r2` PASS, `sha256sum -c SHA256SUMS.txt` (`29/29` OK), same-group image byte-identity OK, `SC5000`/`SC6000`/`PRIME4` unpack `verified: true` (`version.txt=5.3.0.5`, `release-tag=v5.3.0.5-r2`, `libengine-ui-hook.so=48ba96be...`, `libedisksd-hook.so=1b66e30f...`, static ARM `/usr/bin/apfs-fuse`), `4,096,000`-byte splashes match rendered `5.3.0.5` `1280x800` PNGs, and Gen-2 `SCLIVE4` bundle `release-tag=v5.3.0.5-r2`, `hook=48ba96be...`, and 4 language `SplashScreen.png`s match `5.3.0.5` PNGs.
+
+| Gate (`GATE_RELEASE_TAG=v5.3.0.5-r2`) | Result | Static Audit |
+|---|---|---|
+| `SC5000` | `200 PASS, 6 INFO, 0 FAIL` | `66 files, 0 FAIL, 8 WARN` |
+| `SC6000` | `200 PASS, 6 INFO, 0 FAIL` | `66 files, 0 FAIL, 8 WARN` |
+| `PRIME4` | `200 PASS, 6 INFO, 0 FAIL` | `66 files, 0 FAIL, 8 WARN` |
+
+### SHA-256 Manifest (`v5.3.0.5-r2`, `BUILD_SHA=0bf0e185`)
+
+| File | SHA-256 |
+|---|---|
+| `MIXSTREAMPRO-5.3.0.5-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img` | `8b045b3ba6a3d3122c5fdf9ee60b1c5e0ee9b1dd14f94e2fb3430219b310b222` |
+| `MIXSTREAMPROGO-5.3.0.5-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img` | `43eb521c539ec8952e9d110a2083a29b37c74845a7cf6c4b74121c1fb5fd73db` |
+| `MIXSTREAMPROPLUS-5.3.0.5-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img` | `9b4e5796fb4240942172865b1c8c9b2bfcc12d4194c9f013000df45f0613c23b` |
+| `PRIME2-5.3.0.5-EngineX-OS-Denon-PRIME-2-JC16-Update.img` | `8b045b3ba6a3d3122c5fdf9ee60b1c5e0ee9b1dd14f94e2fb3430219b310b222` |
+| `PRIME4-5.3.0.5-EngineX-OS-Denon-PRIME-4-JC11-Update.img` | `8b045b3ba6a3d3122c5fdf9ee60b1c5e0ee9b1dd14f94e2fb3430219b310b222` |
+| `PRIME4G2-5.3.0.5-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img` | `de75c68e66625aa0a9130d14a6448cbbb7fedecf5fadbd2f28a378bc19fcc8cd` |
+| `PRIME4PLUS-5.3.0.5-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img` | `6cbe7aab2c61dadd9ac6a81462fd8874982da973873b358777f74601a3baab30` |
+| `PRIMEGO-5.3.0.5-EngineX-OS-Denon-PRIME-GO-JP11-Update.img` | `8a2ef542715dc4d93cae0889c9202152e1a1660bef601e9db63d164ea4483649` |
+| `PRIMEGOPLUS-5.3.0.5-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img` | `a72b215ab0c6774cc056354b5577256a5d71c4192e1e060f790468dbc13758c0` |
+| `SC5000-5.3.0.5-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img` | `8a2ef542715dc4d93cae0889c9202152e1a1660bef601e9db63d164ea4483649` |
+| `SC5000M-5.3.0.5-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img` | `8a2ef542715dc4d93cae0889c9202152e1a1660bef601e9db63d164ea4483649` |
+| `SC6000-5.3.0.5-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img` | `35f860dcbb82f350a06908c30ea239b129c5a01fe61bff2d7554647be7e86b3d` |
+| `SC6000M-5.3.0.5-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img` | `35f860dcbb82f350a06908c30ea239b129c5a01fe61bff2d7554647be7e86b3d` |
+| `SCLIVE2-5.3.0.5-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img` | `d2943bbd2536afc96973922ae4a968f4062e4b0c712b85fbf84c0c379348a272` |
+| `SCLIVE4-5.3.0.5-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img` | `ddf4a7c8475cdef18b46e059c7ddc29e87d485ae3105928e9d67504c72d748b3` |
+| `SYSTEMONE-5.3.0.5-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img` | `de9aa030c1e639869d1b8d04821301a1291c46837d03be74ae6645849b006008` |
+| `MIXSTREAMPROGO-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `3335f649ffdb30c21555367f8389386c00f07ffef150a2d9678c99e49e7f805e` |
+| `MIXSTREAMPROPLUS-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `7787198705319bae6ae8c0acb2a443082a6cdc92aedfe60f07742827353cfc85` |
+| `PRIME4G2-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `000249b88f80a24fd728a6e7752324d515f46319e2a21ed5ecbabdb4e62d8468` |
+| `PRIME4PLUS-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `69a3f592e19d0540fe4e716dd05eb26e148448b9c9a9d62f41d5f62e2c65bebb` |
+| `PRIMEGOPLUS-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `390976e45e049fe30f644c1316715fc30b8bca1b071cd668e5892b0367edadbd` |
+| `SCLIVE2-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `2d21e62005e94bc5a4c9ba4645eb9109b344e720d6d8a18f0ea982dad9f7800f` |
+| `SCLIVE4-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `2ef30c6b3175a68da1f11ed285e9bf83685279ab5a81f783c57a62413184e9a2` |
+| `SYSTEMONE-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `d7f5d5857082766f2b31618d4735a286bed48ecdf7e096891534776f84839579` |
+| `EngineX-Installer-5.3.0.5-linux-amd64.tar.gz` | `d55136d2d34208075f8f5cea5eac40abcbe358b7a5ab8810be91ca1cf1423944` |
+| `EngineX-Installer-5.3.0.5-macos-amd64.zip` | `705016b48e9497f2c180cf8706b67c88edb963cdcdfb492ecd2bf08d35ed49de` |
+| `EngineX-Installer-5.3.0.5-macos-arm64.zip` | `8ac4ca4914608b7aa962ef27068a555cfe887ea3a7d78430a833d643fb862eb6` |
+| `EngineX-Installer-5.3.0.5-windows-amd64.zip` | `56fff12ea5a6c7e876845ec7a547198b98fce2bd0d227e84026c757c105106d5` |
+| `RELEASE-TAG.txt` | `a6b5ea3e59b65991a2acaa568127d6254d20ab1bee8dabad80e84b9726f5450f` |
+| `SHA256SUMS.txt` | `a2d1256502ef3bdcc5985b961b87fc6a160043e1a07c35d03fbe0301b864f509` |
+| `SHA256SUMS.txt.sig` | `b3bdc6bbdc92fd6bec3202427a5c9613e71042da0badeba0c00a4a4c08e9f3ba` |
