@@ -19,9 +19,30 @@ APFS_REF=${APFS_REF:-66b86bd525e8cb90f9012543be89b1f092b75cf3}
 LZFSE_URL=${LZFSE_URL:-https://github.com/lzfse/lzfse.git}
 LZFSE_REF=${LZFSE_REF:-e634ca58b4821d9f3d560cdc6df5dec02ffc93fd}
 LIBFUSE_URL=${LIBFUSE_URL:-https://github.com/libfuse/libfuse.git}
-LIBFUSE_REF=${LIBFUSE_REF:-fuse-3.17.2}
+# fuse-3.17.2
+LIBFUSE_REF=${LIBFUSE_REF:-db2a1652f0351162a4f39d9f15f1e8ff036f7a6a}
+CACHE=${APFS_FUSE_CACHE:-$HOME/.cache/enginex-apfs-fuse}
 
 die() { printf 'build_apfs_fuse: %s\n' "$*" >&2; exit 1; }
+
+verify_apfs_binary() {
+    local bin=$1
+    [[ -x $bin ]] &&
+        "${CROSS_COMPILE}readelf" -h "$bin" 2>/dev/null | grep -Eq 'Class:[[:space:]]+ELF32' &&
+        "${CROSS_COMPILE}readelf" -h "$bin" 2>/dev/null | grep -q 'Machine:.*ARM' &&
+        ! "${CROSS_COMPILE}readelf" -l "$bin" 2>/dev/null | grep -q INTERP
+}
+
+cache_key() {
+    {
+        echo "apfs-fuse $APFS_REF"
+        echo "lzfse $LZFSE_REF"
+        echo "libfuse $LIBFUSE_REF"
+        echo "cross $CROSS_COMPILE"
+        "${CROSS_COMPILE}g++" --version | head -n 1
+        sha256sum "$HERE/build_apfs_fuse.sh" "$HERE"/patches/*.patch
+    } | sha256sum | cut -c1-16
+}
 
 fetch_repo() { # url ref dir
     local url=$1 ref=$2 dir=$3
@@ -90,22 +111,48 @@ EOF
     mkdir -p "$OUT/bin"
     cp -f "$bld/apfs-fuse" "$OUT/bin/apfs-fuse"
     "${CROSS_COMPILE}strip" "$OUT/bin/apfs-fuse"
-    "${CROSS_COMPILE}readelf" -h "$OUT/bin/apfs-fuse" | grep -q 'Machine:.*ARM' || die "not an ARM binary"
-    if "${CROSS_COMPILE}readelf" -l "$OUT/bin/apfs-fuse" | grep -q INTERP; then die "apfs-fuse must be static"; fi
+    verify_apfs_binary "$OUT/bin/apfs-fuse" || die "expected static 32-bit ARM apfs-fuse"
     {
         echo "apfs-fuse $APFS_REF"; echo "lzfse $LZFSE_REF"; echo "libfuse $LIBFUSE_REF"
         (cd "$HERE" && sha256sum patches/*.patch)
-        echo "compiler $(${CROSS_COMPILE}gcc --version | head -1)"
-        sha256sum "$OUT/bin/apfs-fuse"
+        echo "compiler $(${CROSS_COMPILE}g++ --version | head -1)"
+        (cd "$OUT" && sha256sum bin/apfs-fuse)
     } > "$OUT/apfs-fuse-build-manifest.txt"
     cat "$OUT/apfs-fuse-build-manifest.txt"
+}
+
+run_all_cached() {
+    local key cdir bin_sha tmp_cache
+    key=$(cache_key)
+    cdir=$CACHE/$key
+    if [[ -s $cdir/apfs-fuse && -s $cdir/apfs-fuse-build-manifest.txt ]] && verify_apfs_binary "$cdir/apfs-fuse"; then
+        bin_sha=$(sha256sum "$cdir/apfs-fuse" | awk '{print $1}')
+        if grep -Eq "^${bin_sha}  " "$cdir/apfs-fuse-build-manifest.txt"; then
+            mkdir -p "$OUT/bin"
+            install -m 0755 "$cdir/apfs-fuse" "$OUT/bin/apfs-fuse"
+            cp -f "$cdir/apfs-fuse-build-manifest.txt" "$OUT/apfs-fuse-build-manifest.txt"
+            cat "$OUT/apfs-fuse-build-manifest.txt"
+            echo "build_apfs_fuse: cache hit ($cdir)" >&2
+            return 0
+        fi
+    fi
+    do_fetch
+    do_libfuse
+    do_apfs
+    mkdir -p "$CACHE"
+    tmp_cache=$(mktemp -d "$CACHE/.${key}.XXXXXX")
+    cp -f "$OUT/bin/apfs-fuse" "$tmp_cache/apfs-fuse"
+    cp -f "$OUT/apfs-fuse-build-manifest.txt" "$tmp_cache/apfs-fuse-build-manifest.txt"
+    chmod 0755 "$tmp_cache/apfs-fuse"
+    rm -rf "$cdir"
+    mv "$tmp_cache" "$cdir"
 }
 
 case ${1:-all} in
     fetch) do_fetch ;;
     libfuse) do_libfuse ;;
     apfs) do_apfs ;;
-    all) do_fetch; do_libfuse; do_apfs ;;
+    all) run_all_cached ;;
     -h|--help) echo "Usage: build_apfs_fuse.sh [all|fetch|libfuse|apfs]" ;;
     *) die "unknown step: $1" ;;
 esac

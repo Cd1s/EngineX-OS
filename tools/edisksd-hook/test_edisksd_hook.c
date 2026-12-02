@@ -3466,7 +3466,7 @@ static void write_apfs_img(const char *path) {
     assert(write(fd,b,sizeof b)==(ssize_t)sizeof b);close(fd);
 }
 static void test_apfs_unit(const char *root) {
-    char img[PATH_MAX],hfs[PATH_MAX];
+    char img[PATH_MAX],hfs[PATH_MAX],opts[128];
     join(img,root,"apfs-sig.img");write_apfs_img(img);
     join(hfs,root,"apfs-not.img");write_hfs_img(hfs,(1u<<8),0,0,0,0,0);
     assert(apfs_probe_signature(img)&&!apfs_probe_signature(hfs)&&!apfs_probe_signature(NULL));
@@ -3476,7 +3476,14 @@ static void test_apfs_unit(const char *root) {
     memset(&c,0,sizeof c);mnt_context_set_fstype_pattern(&c,"hfsplus");assert(!apfs_requested(&c,img));mnt_free_context(&c);
     memset(&c,0,sizeof c);mnt_context_set_fstype_pattern(&c,"ntfs3,ntfs-3g,ntfs");assert(!apfs_requested(&c,img));mnt_free_context(&c);
     memset(&c,0,sizeof c);assert(apfs_requested(&c,img)&&!apfs_requested(&c,hfs));mnt_free_context(&c);
-    puts("APFS unit checks (NXSB signature, edisksd fstype wins): PASS");
+    // Security: always force ro,nosuid,nodev and drop rw/suid/dev; propagate only noexec.
+    assert(!apfs_build_opts(opts,sizeof opts,"rw,suid,dev,nosuid,nodev,uhelper=edisksd",0));
+    assert(!strcmp(opts,"ro,nosuid,nodev,subtype=apfs,allow_other"));
+    assert(!apfs_build_opts(opts,sizeof opts,"nosuid,noexec",0));
+    assert(!strcmp(opts,"ro,nosuid,nodev,subtype=apfs,allow_other,noexec"));
+    assert(!apfs_build_opts(opts,sizeof opts,"",MS_NOEXEC));
+    assert(!strcmp(opts,"ro,nosuid,nodev,subtype=apfs,allow_other,noexec"));
+    puts("APFS unit checks (NXSB signature, edisksd fstype wins, ro/nosuid/nodev opts): PASS");
 }
 static pid_t read_pidfile(const char *pidf) {
     char b[64];int fd=open(pidf,O_RDONLY);assert(fd>=0);ssize_t n=read(fd,b,sizeof b-1);assert(n>0);b[n]=0;close(fd);
@@ -3485,15 +3492,18 @@ static pid_t read_pidfile(const char *pidf) {
 static void test_apfs_policy(const char *root,const char *self_exe) {
     assert(!mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL));
     char disk[PATH_MAX],target[PATH_MAX],img[PATH_MAX],drv[PATH_MAX],p[PATH_MAX],song[PATH_MAX];
-    char logf[PATH_MAX],pidf[PATH_MAX],exf[PATH_MAX],lbuf[2048];
+    char logf[PATH_MAX],pidf[PATH_MAX],exf[PATH_MAX],blog[PATH_MAX],slog[PATH_MAX],lbuf[2048],bsh[PATH_MAX*3],ssh[PATH_MAX*3],pidstr[32];
     join(disk,root,"apfs-disk");join(p,disk,"PIONEER/rekordbox");assert(!make_dirs(p));
     join(p,disk,"PIONEER/rekordbox/export.pdb");write_file(p,"pdb\n");
     join(p,disk,"Music");assert(!make_dirs(p));join(song,disk,"Music/a.mp3");write_file(song,"audio");
     join(target,MEDIA_ROOT,"APFSSTICK");assert(!make_dirs(target));
     join(img,root,"apfs-pol.img");write_apfs_img(img);
+    join(blog,root,"apfs-bridge.log");join(slog,root,"apfs-systemd.log");
+    snprintf(pidstr,sizeof pidstr,"%d",(int)getpid());assert(!setenv("EDISKSD_TEST_PID",pidstr,1));
     join(test_rb_bridge,root,"apfs-bridge");
-    write_file(test_rb_bridge,"#!/bin/sh\nmkdir -p \"$2/Engine Library/Database2\"\n: > \"$2/Engine Library/Database2/m.db\"\nexit 0\n");
-    assert(!chmod(test_rb_bridge,0700));
+    snprintf(bsh,sizeof bsh,"#!/bin/sh\nif grep -q \" $2 \" /proc/$EDISKSD_TEST_PID/mountinfo; then v=visible; else v=private; fi\n"
+             "echo \"$v $*\" >> '%s'\nmkdir -p \"$2/Engine Library/Database2\"\n: > \"$2/Engine Library/Database2/m.db\"\nexit 0\n",blog);
+    write_file(test_rb_bridge,bsh);assert(!chmod(test_rb_bridge,0700));
     join(drv,root,"apfs-fuse");join(logf,root,"apfs.log");join(pidf,root,"apfs.pid");join(exf,root,"apfs.exited");
     char exe_real[PATH_MAX];ssize_t er=readlink("/proc/self/exe",exe_real,sizeof exe_real-1);
     if(er>0)exe_real[er]=0;else snprintf(exe_real,sizeof exe_real,"%s",self_exe);
@@ -3503,20 +3513,23 @@ static void test_apfs_policy(const char *root,const char *self_exe) {
     snprintf(test_disk,sizeof test_disk,"%s",disk);
     // after_mount: the FUSE mount is the read-only volume that gets the writable library view.
     snprintf(test_hfs_target,sizeof test_hfs_target,"%s",target);
-    test_platform_mode_val=1;test_disk_ro=0;test_lklfuse_bin[0]=0;test_fsck_bin[0]=0;
+    test_platform_mode_val=1;test_disk_ro=0;test_lklfuse_bin[0]=0;test_fsck_bin[0]=0;test_systemd_run[0]=0;
     setenv("TEST_APFS_LOG",logf,1);setenv("TEST_APFS_DISK",disk,1);setenv("TEST_APFS_TARGET",target,1);
     setenv("TEST_APFS_PIDFILE",pidf,1);setenv("TEST_APFS_EXITED",exf,1);unsetenv("TEST_APFS_FAIL");
 
-    // 1. edisksd asks for "apfs": apfs-fuse ro on a stage, moved onto the target, library view with
-    //    the rekordbox conversion on /data; the stock mount (no apfs in the kernel) is never called.
+    // 1. edisksd asks for "apfs": apfs-fuse ro,nosuid,nodev on a stage, pre-visibility rekordbox
+    //    conversion in a private namespace, moved onto the target with library view on /data;
+    //    stock mount is never called.
     unsigned views0=count_views();
-    unlink(logf);unlink(pidf);unlink(exf);
+    unlink(logf);unlink(pidf);unlink(exf);unlink(blog);
     struct libmnt_context c={.target=target,.source=img};
-    mnt_context_set_fstype_pattern(&c,"apfs");mnt_context_set_options(&c,"nosuid,nodev,uhelper=edisksd");
+    mnt_context_set_fstype_pattern(&c,"apfs");mnt_context_set_options(&c,"rw,suid,dev,nosuid,nodev,uhelper=edisksd");
     assert(!mnt_context_mount(&c)&&c.status==1&&c.mount_calls==0);
     int lfd=open(logf,O_RDONLY);assert(lfd>=0);ssize_t ln=read(lfd,lbuf,sizeof lbuf-1);assert(ln>0);lbuf[ln]=0;close(lfd);
-    char want[PATH_MAX*2+64];snprintf(want,sizeof want,"-d 1 -o subtype=apfs,allow_other %s %s/apfs-",img,test_runtime);
+    char want[PATH_MAX*2+64];snprintf(want,sizeof want,"-d 1 -o ro,nosuid,nodev,subtype=apfs,allow_other %s %s/apfs-",img,test_runtime);
     assert(!strncmp(lbuf,want,strlen(want)));
+    char bwant[PATH_MAX+64];snprintf(bwant,sizeof bwant,"private --mount-path %s\n",target);
+    expect_file(blog,bwant);
     join(p,target,"Music/a.mp3");expect_file(p,"audio");
     join(p,target,"Engine Library/Database2/m.db");assert(!access(p,F_OK));
     join(p,disk,"Engine Library");assert(access(p,F_OK)==-1&&errno==ENOENT); // the stick is never written
@@ -3534,7 +3547,52 @@ static void test_apfs_policy(const char *root,const char *self_exe) {
     assert(hfs_gen2_find_record(target,&rec));
     mnt_free_context(&c);
 
-    // 3. Pulled with a track open (device node gone): everything detaches lazily, driver killed, no hang.
+    // 2b. Slow rekordbox APFS export creates slow marker and kicks off background rb-bridge --import-path.
+    char slow_disk[PATH_MAX],slow_tgt[PATH_MAX],want_unit[64];
+    join(slow_disk,root,"apfs-slow-disk");join(p,slow_disk,"PIONEER/rekordbox");assert(!make_dirs(p));
+    join(p,slow_disk,"PIONEER/rekordbox/export.pdb");write_file(p,"slow-apfs-export\n");
+    join(slow_tgt,MEDIA_ROOT,"APFSSLOW");assert(!make_dirs(slow_tgt));
+    join(test_systemd_run,root,"apfs-systemd-run");
+    snprintf(ssh,sizeof ssh,"#!/bin/sh\necho \"sr $*\" >> '%s'\n",slog);
+    write_file(test_systemd_run,ssh);assert(!chmod(test_systemd_run,0700));
+    snprintf(bsh,sizeof bsh,"#!/bin/sh\necho \"br $*\" >> '%s'\nexit 124\n",blog);
+    write_file(test_rb_bridge,bsh);assert(!chmod(test_rb_bridge,0700));
+    unlink(logf);unlink(pidf);unlink(exf);unlink(blog);unlink(slog);
+    setenv("TEST_APFS_DISK",slow_disk,1);setenv("TEST_APFS_TARGET",slow_tgt,1);
+    snprintf(test_disk,sizeof test_disk,"%s",slow_disk);
+    snprintf(test_hfs_target,sizeof test_hfs_target,"%s",slow_tgt);
+    unsigned slow0=count_runtime("slow-");
+    memset(&c,0,sizeof c);c.target=slow_tgt;c.source=img;
+    mnt_context_set_fstype_pattern(&c,"apfs");mnt_context_set_options(&c,"nosuid,nodev,noexec");
+    assert(!mnt_context_mount(&c)&&c.status==1&&c.mount_calls==0);
+    lfd=open(logf,O_RDONLY);assert(lfd>=0);ln=read(lfd,lbuf,sizeof lbuf-1);assert(ln>0);lbuf[ln]=0;close(lfd);
+    snprintf(want,sizeof want,"-d 1 -o ro,nosuid,nodev,subtype=apfs,allow_other,noexec %s %s/apfs-",img,test_runtime);
+    assert(!strncmp(lbuf,want,strlen(want)));
+    assert(count_runtime("slow-")==slow0+1);
+    import_unit(slow_tgt,want_unit);
+    FILE *sf=fopen(slog,"r");assert(sf);char sbuf[4096]={0};size_t sn=fread(sbuf,1,sizeof sbuf-1,sf);fclose(sf);sbuf[sn]=0;
+    assert(strstr(sbuf,want_unit)&&strstr(sbuf,"--import-path")&&strstr(sbuf,slow_tgt));
+    char err_path[PATH_MAX];assert(!prepare_err_path(err_path));
+    expect_file(err_path,"{\"state\":\"error\",\"kind\":\"usb\",\"error\":\"USB conversion timed out\"}\n");
+    unlink(err_path);
+    assert(!unmount_dispatch(&c,real_unmount)&&count_mounts(slow_tgt)==0);
+    mnt_free_context(&c);
+    test_systemd_run[0]=0;unlink(slog);unlink(blog);
+    setenv("TEST_APFS_DISK",disk,1);setenv("TEST_APFS_TARGET",target,1);
+    snprintf(test_disk,sizeof test_disk,"%s",disk);
+    snprintf(test_hfs_target,sizeof test_hfs_target,"%s",target);
+    snprintf(bsh,sizeof bsh,"#!/bin/sh\nmkdir -p \"$2/Engine Library/Database2\"\n: > \"$2/Engine Library/Database2/m.db\"\nexit 0\n");
+    write_file(test_rb_bridge,bsh);assert(!chmod(test_rb_bridge,0700));
+
+    // 3. Pulled with a track open (device node gone) WITHOUT enable_lazy pre-set: everything detaches
+    //    lazily in <1s, driver killed, record dropped, and empty mount dir cleaned up.
+    char native_disk[PATH_MAX];
+    join(native_disk,root,"apfs-native-disk");
+    join(p,native_disk,"Engine Library/Database2");assert(!make_dirs(p));
+    join(p,native_disk,"Engine Library/Database2/m.db");write_file(p,"mac-apfs-mdb");
+    join(p,native_disk,"Music");assert(!make_dirs(p));
+    join(p,native_disk,"Music/a.mp3");write_file(p,"audio");
+    setenv("TEST_APFS_DISK",native_disk,1);snprintf(test_disk,sizeof test_disk,"%s",native_disk);
     unlink(logf);unlink(pidf);unlink(exf);
     memset(&c,0,sizeof c);c.target=target;c.source=img;mnt_context_set_fstype_pattern(&c,"apfs");
     assert(!mnt_context_mount(&c)&&c.status==1&&c.mount_calls==0);
@@ -3542,9 +3600,27 @@ static void test_apfs_policy(const char *root,const char *self_exe) {
     join(p,target,"Music/a.mp3");held=open(p,O_RDONLY|O_CLOEXEC);assert(held>=0);
     assert(!unlink(img));
     int64_t u0=now_ms();assert(!unmount_dispatch(&c,real_unmount));
-    assert(now_ms()-u0<1000&&count_mounts(target)==0&&kill(dpid,0)==-1&&errno==ESRCH&&hfs_gen2_find_record(target,&rec));
+    assert(now_ms()-u0<1000&&count_mounts(target)==0&&count_views()==views0&&kill(dpid,0)==-1&&errno==ESRCH&&hfs_gen2_find_record(target,&rec));
+    assert(access(target,F_OK)==-1&&errno==ENOENT);
     char buf[16];assert(read(held,buf,sizeof buf)==5&&!memcmp(buf,"audio",5));close(held);
-    mnt_free_context(&c);write_apfs_img(img);
+    mnt_free_context(&c);write_apfs_img(img);assert(!make_dirs(target));
+
+    // 3b. Dead apfs-fuse driver (ENOTCONN on target with native Engine Library view) still tears
+    //     down stacked view + base mount, cleans view anchor + record + empty mount dir.
+    unlink(logf);unlink(pidf);unlink(exf);
+    memset(&c,0,sizeof c);c.target=target;c.source=img;mnt_context_set_fstype_pattern(&c,"apfs");
+    assert(!mnt_context_mount(&c)&&c.status==1&&c.mount_calls==0);
+    dpid=read_pidfile(pidf);
+    join(p,target,"Music/a.mp3");held=open(p,O_RDONLY|O_CLOEXEC);assert(held>=0);
+    assert(!kill(dpid,SIGKILL));
+    while(waitpid(dpid,NULL,0)<0&&errno==EINTR){}
+    snprintf(test_eio_path,sizeof test_eio_path,"%s",target);test_eio_err=ENOTCONN;
+    assert(!unmount_dispatch(&c,real_unmount)&&c.status==1);
+    test_eio_path[0]=0;test_eio_err=EIO;
+    assert(count_mounts(target)==0&&count_views()==views0&&hfs_gen2_find_record(target,&rec));
+    assert(access(target,F_OK)==-1&&errno==ENOENT);
+    close(held);mnt_free_context(&c);assert(!make_dirs(target));
+    setenv("TEST_APFS_DISK",disk,1);snprintf(test_disk,sizeof test_disk,"%s",disk);
 
     // 4. apfs-fuse fails (encrypted or damaged volume): the stock mount runs as before.
     char plain[PATH_MAX];join(plain,root,"apfs-plain");join(p,plain,"Music");assert(!make_dirs(p));
@@ -3573,7 +3649,7 @@ static void test_apfs_policy(const char *root,const char *self_exe) {
         assert(!unmount_dispatch(&c,real_unmount)&&count_mounts(target)==0);mnt_free_context(&c);
     }
 
-    unsetenv("TEST_APFS_LOG");unsetenv("TEST_APFS_DISK");unsetenv("TEST_APFS_TARGET");unsetenv("TEST_APFS_PIDFILE");unsetenv("TEST_APFS_EXITED");
+    unsetenv("TEST_APFS_LOG");unsetenv("TEST_APFS_DISK");unsetenv("TEST_APFS_TARGET");unsetenv("TEST_APFS_PIDFILE");unsetenv("TEST_APFS_EXITED");unsetenv("EDISKSD_TEST_PID");
     test_apfs_bin[0]=0;test_platform_mode_val=0;test_rb_bridge[0]=0;test_hfs_target[0]=0;test_disk[0]=0;
     puts("APFS read-only policy (apfs-fuse on a stage, library view, Eject/busy/pull reap the driver, failure and absence fall back, HFS+/exFAT/FAT untouched): PASS");
 }

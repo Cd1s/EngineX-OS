@@ -100,6 +100,7 @@ if [ -z "$APFS_FUSE_PATH" ]; then
     BUILD_ROOT="$WORK/apfs-fuse-build" OUTPUT_ROOT="$WORK/apfs-fuse-out" bash tools/apfs-fuse/build_apfs_fuse.sh >/dev/null
     APFS_FUSE_PATH=$WORK/apfs-fuse-out/bin/apfs-fuse
 fi
+readelf -h "$APFS_FUSE_PATH" | grep -Eq 'Class:[[:space:]]+ELF32' &&
 readelf -h "$APFS_FUSE_PATH" | grep -q 'Machine:.*ARM' || { echo "expected 32-bit ARM apfs-fuse: $APFS_FUSE_PATH" >&2; exit 2; }
 if readelf -l "$APFS_FUSE_PATH" | grep -q INTERP; then echo "apfs-fuse must be static: $APFS_FUSE_PATH" >&2; exit 2; fi
 mkdir -p "$STAGE/usr/bin"
