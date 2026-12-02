@@ -132,20 +132,22 @@ func (s *Server) prolinkDiag(ctx context.Context, now time.Time) prolinkDiag {
 		}
 	}
 
-	for _, dev := range prolink.BuildSnapshot(s.mergedDevices()).Devices {
-		p := diagPeer{Number: dev.Number, Name: dev.Name, Address: dev.Address, BPM: dev.EffectiveBPM, Playing: dev.Playing, Master: dev.Master, OnAir: dev.OnAir, Sync: dev.Sync}
-		if !dev.LastSeen.IsZero() {
-			p.AgeSec = now.Sub(dev.LastSeen).Round(100 * time.Millisecond).Seconds()
-		}
-		if ip := net.ParseIP(dev.Address); ip != nil {
-			for i, n := range nets {
-				if n.Contains(ip) {
-					p.SameSubnet = true
-					d.Interfaces[i].Peers++
+	if d.Settings.ProlinkShare {
+		for _, dev := range prolink.BuildSnapshot(s.mergedDevices()).Devices {
+			p := diagPeer{Number: dev.Number, Name: dev.Name, Address: dev.Address, BPM: dev.EffectiveBPM, Playing: dev.Playing, Master: dev.Master, OnAir: dev.OnAir, Sync: dev.Sync}
+			if !dev.LastSeen.IsZero() {
+				p.AgeSec = now.Sub(dev.LastSeen).Round(100 * time.Millisecond).Seconds()
+			}
+			if ip := net.ParseIP(dev.Address); ip != nil {
+				for i, n := range nets {
+					if n.Contains(ip) {
+						p.SameSubnet = true
+						d.Interfaces[i].Peers++
+					}
 				}
 			}
+			d.Peers = append(d.Peers, p)
 		}
-		d.Peers = append(d.Peers, p)
 	}
 
 	// Ask each Pioneer player's portmapper, and our own export's, where NFS listens.
@@ -258,14 +260,14 @@ func (d prolinkDiag) checks() []diagCheck {
 		switch {
 		case p.Listening:
 			add("PASS", fmt.Sprintf("%s %d", p.Proto, p.Port), p.Role)
-		case p.Port >= 50000:
+		case p.Port >= 50000 && d.Settings.ProlinkShare:
 			add("FAIL", fmt.Sprintf("%s %d", p.Proto, p.Port), p.Role+": nothing listens, check rb-bridge / stream-sync")
 		case d.Export.Enabled:
 			add("FAIL", fmt.Sprintf("%s %d", p.Proto, p.Port), p.Role+": export runs but the socket is missing")
 		}
 	}
 
-	if len(d.Peers) == 0 {
+	if d.Settings.ProlinkShare && len(d.Peers) == 0 {
 		add("WARN", "Discovery", "no other Pro DJ Link device seen: same switch/cable, CDJ powered on, LINK enabled")
 	}
 	numbers := map[byte]bool{}

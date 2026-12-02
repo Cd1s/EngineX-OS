@@ -181,7 +181,7 @@ chroot '$TARGET' /tmp/Engine / > '$TMP/stage1.log' 2>&1 || true
 
 # Allow up to 15 seconds for background boot-activate.sh under build-host load.
 for i in \$(seq 1 150); do
-    if [ -f '$TARGET/run/systemd/system/enginex-deemixd.service' ]; then
+    if [ -f '$TARGET/run/systemd/system/enginex-stream-sync.service' ]; then
         break
     fi
     sleep 0.1
@@ -214,15 +214,21 @@ grep -q 'ExecStartPre=/bin/mkdir -p -m 0700 /tmp/enginex-engine-home' \
     '$TARGET/run/systemd/system/engine.service.d/99-enginex.conf'
 grep -q 'EnvironmentFile=-/data/enginex/ui-scale.env' \
     '$TARGET/run/systemd/system/engine.service.d/99-enginex.conf'
-grep -q 'Wants=enginex-stream-sync.service' \
+grep -q 'Wants=enginex-stream-sync.service engine-guardian.service' \
     '$TARGET/run/systemd/system/engine.service.d/99-enginex.conf'
 test -f '$TARGET/run/systemd/system/enginex-stream-sync.service'
+grep -q 'Environment=GOMEMLIMIT=48MiB' \
+    '$TARGET/run/systemd/system/enginex-stream-sync.service'
+grep -q 'Environment=GOGC=50' \
+    '$TARGET/run/systemd/system/enginex-stream-sync.service'
 grep -q 'ExecStart=/data/enginex/bundle/bin/stream-sync' \
     '$TARGET/run/systemd/system/enginex-stream-sync.service'
-test -f '$TARGET/run/systemd/system/enginex-rb-bridge.service'
+test ! -f '$TARGET/run/systemd/system/enginex-rb-bridge.service'
 # rekordbox sticks are converted inside the mount, as on the 1st-gen images.
 grep -q 'LD_PRELOAD=/data/enginex/bundle/lib/libedisksd-hook.so' '$TARGET/run/systemd/system/edisksd.service.d/99-enginex.conf'
-test -f '$TARGET/run/systemd/system/enginex-deemixd.service'
+test ! -f '$TARGET/run/systemd/system/enginex-deemixd.service'
+test -x '$TARGET/data/enginex/bundle/bin/rb-bridge'
+test -x '$TARGET/data/enginex/bundle/bin/enginex-deemixd'
 # #116: KillMode=process left the hook-less Engine running after the restart.
 if grep -q KillMode '$TARGET/run/systemd/system/engine.service.d/99-enginex.conf'; then exit 1; fi
 # --ssh-key: the read-only stock authorized_keys is replaced by a bind mount, and sshd starts.
@@ -304,14 +310,16 @@ test ! -L '$TARGET$legacy_data'
 # Run boot-activate.sh to verify service unit creation and subsequent cleanup
 chroot '$TARGET' /bin/sh /data/enginex/bundle/boot-activate.sh >/dev/null 2>&1 || true
 test -f '$TARGET/run/systemd/system/enginex-stream-sync.service'
-test -f '$TARGET/run/systemd/system/enginex-rb-bridge.service'
-test -f '$TARGET/run/systemd/system/enginex-deemixd.service'
+test -f '$TARGET/run/systemd/system/engine-guardian.service'
+test ! -f '$TARGET/run/systemd/system/enginex-rb-bridge.service'
+test ! -f '$TARGET/run/systemd/system/enginex-deemixd.service'
 test -f '$TARGET/run/systemd/system/engine.service.d/99-enginex.conf'
 for i in \$(seq 1 20); do
     chroot '$TARGET' pgrep -x enginex-suite >/dev/null 2>&1 && break
     sleep 0.1
 done
 chroot '$TARGET' pgrep -x enginex-suite >/dev/null 2>&1
+test \$(chroot '$TARGET' pgrep -cx enginex-suite) -eq 1
 
 chroot '$TARGET' /bin/sh /data/enginex/bundle/uninstall.sh >/dev/null
 

@@ -205,11 +205,12 @@ type tidalGateway struct {
 	artURLs map[string]string
 	// artGen moves whenever a title gets a cover it did not have: a row the gateway had
 	// none for may have one now. The UI pack asks again only then (/v1/enginex/art/gen).
-	artGen   atomic.Int64
-	artMu    sync.Mutex
-	artCache map[string][]byte
-	artAge   []string
-	warming  atomic.Bool // a prewarmArt run is going
+	artGen        atomic.Int64
+	artMu         sync.Mutex
+	artCache      map[string][]byte
+	artAge        []string
+	artCacheBytes int
+	warming       atomic.Bool // a prewarmArt run is going
 
 	// Last-use sequence numbers for evicting the least recently used refs.
 	seq       int64
@@ -1353,8 +1354,9 @@ func thumbURL(t providers.Track) string {
 }
 
 const (
-	maxArtEntries = 128
-	maxArtBytes   = 512 << 10
+	maxArtEntries    = 64
+	maxArtBytes      = 512 << 10
+	maxArtCacheBytes = 4 << 20
 	// The hook hex-encodes staged covers in one SQLite statement; keep that
 	// statement below SQLite's default 1,000,000-byte SQL limit.
 	maxStagedArtBytes = 480 << 10
@@ -1430,15 +1432,34 @@ func (g *tidalGateway) artBytes(ctx context.Context, address string) []byte {
 	}
 	g.artMu.Lock()
 	defer g.artMu.Unlock()
-	if len(g.artAge) >= maxArtEntries {
-		delete(g.artCache, g.artAge[0])
-		g.artAge = append(g.artAge[:0], g.artAge[1:]...) // keep the backing array bounded
-	}
 	if _, ok := g.artCache[address]; !ok {
+		for len(g.artAge) > 0 && (len(g.artCache) >= maxArtEntries || g.artCacheBytes+len(data) > maxArtCacheBytes) {
+			victim := g.artAge[0]
+			g.artAge = append(g.artAge[:0], g.artAge[1:]...) // keep the backing array bounded
+			if old, exists := g.artCache[victim]; exists {
+				g.artCacheBytes -= len(old)
+				delete(g.artCache, victim)
+			}
+		}
+		if g.artCacheBytes < 0 || len(g.artCache) == 0 {
+			g.artCacheBytes = 0
+		}
 		g.artCache[address] = data
 		g.artAge = append(g.artAge, address)
+		g.artCacheBytes += len(data)
 	}
 	return data
+}
+
+func (g *tidalGateway) clearArtCache() {
+	if g == nil {
+		return
+	}
+	g.artMu.Lock()
+	clear(g.artCache)
+	g.artAge = nil
+	g.artCacheBytes = 0
+	g.artMu.Unlock()
 }
 
 // credentialContext marks ctx (providers.WithCredential) when address carries a

@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -45,6 +46,8 @@ var applyRBBridgeResourceGuard = func(cfg resourceguard.Config) error {
 // player's read-only /etc still pass --watch, so it exits at once instead of
 // failing, and systemd does not restart it.
 func RBBridge(args []string, stdout io.Writer) error {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	defer applyDefaultMemLimit(defaultMemLimitBytes)()
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	return rbBridgeCtx(ctx, args, stdout)
@@ -186,13 +189,45 @@ func rbBridgeCtx(ctx context.Context, args []string, stdout io.Writer) error {
 		return nil
 	}
 
+	opts := prolinkRunOpts{
+		BindIP:          ip,
+		StateFile:       *stateFile,
+		AnlzRoot:        *anlzRoot,
+		MediaCacheDir:   *mediaCache,
+		UISettings:      *uiSettings,
+		Emit:            emit,
+		RunCacheCleanup: true,
+	}
+	return runProlinkLoop(ctx, opts)
+}
+
+type prolinkRunOpts struct {
+	BindIP          net.IP
+	StateFile       string
+	AnlzRoot        string
+	MediaCacheDir   string
+	UISettings      string
+	EnabledCheck    func() bool
+	Emit            func(any)
+	OnDevice        func(prolink.Device)
+	RunCacheCleanup bool
+	DeferOnBusy     bool
+	StateWritten    *atomic.Bool
+}
+
+func runProlinkLoop(ctx context.Context, opts prolinkRunOpts) error {
 	discovery := prolink.NewDiscovery()
 	discovery.SetIgnoreLocal(true) // never cache the deck's own export
-	if *anlzRoot != "" {
-		discovery.SetANLZRoot(*anlzRoot)
+	if opts.AnlzRoot != "" {
+		discovery.SetANLZRoot(opts.AnlzRoot)
 	}
-	if *mediaCache != "" {
-		discovery.SetMediaCache(&prolink.MediaCache{Dir: *mediaCache, Enabled: func() bool { return prolinkSettingOn(*uiSettings) }})
+	if opts.MediaCacheDir != "" {
+		enabledFn := opts.EnabledCheck
+		if enabledFn == nil {
+			settingsPath := opts.UISettings
+			enabledFn = func() bool { return prolinkSettingOn(settingsPath) }
+		}
+		discovery.SetMediaCache(&prolink.MediaCache{Dir: opts.MediaCacheDir, Enabled: enabledFn})
 	}
 
 	var stateMu sync.Mutex
@@ -200,7 +235,7 @@ func rbBridgeCtx(ctx context.Context, args []string, stdout io.Writer) error {
 		stateMu.Lock()
 		defer stateMu.Unlock()
 		dir := filepath.Dir(path)
-		if err := os.MkdirAll(dir, 0755); err != nil {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return
 		}
 		tmp, err := os.CreateTemp(dir, ".prolink-*.tmp")
@@ -220,21 +255,28 @@ func rbBridgeCtx(ctx context.Context, args []string, stdout io.Writer) error {
 		if err := tmp.Close(); err != nil {
 			return
 		}
-		_ = os.Chmod(tmp.Name(), 0644)
-		_ = os.Rename(tmp.Name(), path)
+		_ = os.Chmod(tmp.Name(), 0o644)
+		if os.Rename(tmp.Name(), path) == nil && opts.StateWritten != nil {
+			opts.StateWritten.Store(true)
+		}
 	}
 
-	_ = applyRBBridgeResourceGuard(resourceguard.DefaultConfig())
-	go watchProlinkCacheCleanup(ctx)
+	loopCtx, loopCancel := context.WithCancel(ctx)
+	defer loopCancel()
+	if opts.RunCacheCleanup {
+		_ = applyRBBridgeResourceGuard(resourceguard.DefaultConfig())
+		go watchProlinkCacheCleanup(loopCtx)
+	}
 	// Packets arrive many times a second; snapshot at most every 500 ms and only when something changed.
 	// Stay parked with zero timers when no Pro DJ Link peers have been seen recently.
 	var dirty, verbose atomic.Bool
 	var lastVerbose atomic.Int64
-	verbose.Store(settingOn(*uiSettings, "verbose_log"))
+	if opts.UISettings != "" {
+		verbose.Store(settingOn(opts.UISettings, "verbose_log"))
+	}
 	lastVerbose.Store(time.Now().UnixNano())
 	devices := linkLog{seen: map[string]time.Time{}}
 	packetWake := make(chan struct{}, 1)
-	snapCtx, cancelSnap := context.WithCancel(ctx)
 	var snapWG sync.WaitGroup
 	snapWG.Add(1)
 	go func() {
@@ -261,19 +303,22 @@ func rbBridgeCtx(ctx context.Context, args []string, stdout io.Writer) error {
 		}
 		for {
 			select {
-			case <-snapCtx.Done():
-				if *stateFile != "" && dirty.Swap(false) {
-					writeState(*stateFile, prolink.BuildSnapshot(discovery.Devices(time.Now())))
+			case <-loopCtx.Done():
+				if opts.StateFile != "" && dirty.Swap(false) {
+					writeState(opts.StateFile, prolink.BuildSnapshot(discovery.Devices(time.Now())))
 				}
 				return
 			case <-packetWake:
 				ensureTick()
 			case now := <-tickC:
+				if opts.UISettings != "" {
+					verbose.Store(settingOn(opts.UISettings, "verbose_log"))
+				}
 				if devices.expire(log.Print, now) {
 					dirty.Store(true) // publish removals even when no more packets arrive
 				}
-				if *stateFile != "" && dirty.Swap(false) {
-					writeState(*stateFile, prolink.BuildSnapshot(discovery.Devices(now)))
+				if opts.StateFile != "" && dirty.Swap(false) {
+					writeState(opts.StateFile, prolink.BuildSnapshot(discovery.Devices(now)))
 				}
 				if !devices.hasAny() && !dirty.Load() {
 					stopTick()
@@ -281,13 +326,18 @@ func rbBridgeCtx(ctx context.Context, args []string, stdout io.Writer) error {
 			}
 		}
 	}()
-	err := discovery.Listen(ctx, ip, func(d prolink.Device) {
+	err := discovery.Listen(loopCtx, opts.BindIP, func(d prolink.Device) {
 		now := time.Now()
-		if nowNs, prevNs := now.UnixNano(), lastVerbose.Load(); nowNs-prevNs >= int64(2*time.Second) && lastVerbose.CompareAndSwap(prevNs, nowNs) {
-			verbose.Store(settingOn(*uiSettings, "verbose_log"))
+		if opts.UISettings != "" {
+			if nowNs, prevNs := now.UnixNano(), lastVerbose.Load(); nowNs-prevNs >= int64(2*time.Second) && lastVerbose.CompareAndSwap(prevNs, nowNs) {
+				verbose.Store(settingOn(opts.UISettings, "verbose_log"))
+			}
 		}
-		if verbose.Load() {
-			emit(d)
+		if verbose.Load() && opts.Emit != nil {
+			opts.Emit(d)
+		}
+		if opts.OnDevice != nil {
+			opts.OnDevice(d)
 		}
 		devices.packet(log.Print, d, now)
 		dirty.Store(true)
@@ -296,10 +346,13 @@ func rbBridgeCtx(ctx context.Context, args []string, stdout io.Writer) error {
 		default:
 		}
 	})
-	cancelSnap()
+	loopCancel()
 	snapWG.Wait()
-	if errors.Is(err, context.Canceled) {
+	if errors.Is(err, context.Canceled) && ctx.Err() != nil {
 		return nil
+	}
+	if opts.DeferOnBusy && errors.Is(err, syscall.EADDRINUSE) {
+		return err
 	}
 	return err
 }

@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -108,6 +109,11 @@ type Config struct {
 	TLSCertDir string
 	// Factory is useful for embedded integrations and deterministic tests.
 	Factory func(provider string, guest bool, userID string) (providers.Provider, error)
+
+	// Optional in-process callbacks used by stream-sync when hosting embedded services.
+	OnProlinkChange      func(bool)
+	OnHookFeaturesChange func()
+	OnModsChange         func()
 }
 type Server struct {
 	cfg          Config
@@ -193,12 +199,21 @@ type Server struct {
 	uiMutActive      atomic.Int64
 	uiMutGen         atomic.Uint64
 
-	prolinkExport  *prolink.Exporter
-	prolinkWake    chan struct{}
-	prolinkRetryWG sync.WaitGroup
-	closed         chan struct{}
-	closeOnce      sync.Once
-	lanProbeWG     sync.WaitGroup
+	prolinkExport   *prolink.Exporter
+	prolinkWake     chan struct{}
+	prolinkRetryWG  sync.WaitGroup
+	closed          chan struct{}
+	closeOnce       sync.Once
+	lanProbeWG      sync.WaitGroup
+	spotifyMDNSMu   sync.Mutex
+	spotifyMDNSStop chan struct{}
+
+	callbacksMu            sync.RWMutex
+	onProlinkChange        func(bool)
+	onHookFeaturesChange   func()
+	onModsChange           func()
+	embeddedProlinkManaged atomic.Bool
+	prolinkShareOn         atomic.Bool
 
 	streamOvMu sync.Mutex
 	streamOv   *streamOverviewQueue
@@ -275,7 +290,21 @@ func New(cfg Config, jobs *Jobs) *Server {
 	if cfg.AccessToken == "" {
 		cfg.AccessToken = GenerateAccessCode()
 	}
-	s := &Server{cfg: cfg, jobs: jobs, sessions: map[string]*Session{}, pending: map[string]pending{}, mux: http.NewServeMux(), ownerDeleted: map[string]bool{}, logins: map[string]*loginFlow{}, authFails: map[string]*authStrike{}}
+	s := &Server{
+		cfg:                  cfg,
+		jobs:                 jobs,
+		sessions:             map[string]*Session{},
+		pending:              map[string]pending{},
+		mux:                  http.NewServeMux(),
+		ownerDeleted:         map[string]bool{},
+		logins:               map[string]*loginFlow{},
+		authFails:            map[string]*authStrike{},
+		prolinkWake:          make(chan struct{}, 1),
+		closed:               make(chan struct{}),
+		onProlinkChange:      cfg.OnProlinkChange,
+		onHookFeaturesChange: cfg.OnHookFeaturesChange,
+		onModsChange:         cfg.OnModsChange,
+	}
 	s.uiEpoch = newUIEpoch()
 	s.initUIRev()
 	// A login copy cut off by a power loss is rolled back before anything reads
@@ -288,31 +317,23 @@ func New(cfg Config, jobs *Jobs) *Server {
 	// The board never changes while running: read it once.
 	s.board = imagePrefix(deviceCompatible())
 	s.remote.setBoard(s.board)
-	if isDeckStateDir(cfg.StateDir) { // on the deck, not in tests
+	s.uiMu.Lock()
+	s.migrateLinkedViewLocked()
+	initUI := s.loadUI()
+	s.uiMu.Unlock()
+	if isDeckStateDir(cfg.StateDir) && slices.Contains(initUI.Sources, "spotify") && !HookFeatureOff("gateway") { // on the deck, not in tests
 		go ensureSpotifyConnectService("/etc/avahi/services")
 	}
 	exportCfg := cfg.ProlinkExport
 	if exportCfg.MediaCache == nil {
-		exportCfg.MediaCache = &prolink.MediaCache{Dir: prolink.SharedMediaCacheDir(), Enabled: func() bool { return s.loadUI().ProlinkShare }}
+		exportCfg.MediaCache = &prolink.MediaCache{Dir: prolink.SharedMediaCacheDir(), Enabled: func() bool { return s.ProlinkShareEnabled() }}
 	}
 	if exportCfg.Observe == nil {
 		exportCfg.Observe = func(d prolink.Device) {
 			if d.Number < 1 || d.Number > 6 {
 				return
 			}
-			s.shadow.observe(d)
-			prolinkMu.Lock()
-			defer prolinkMu.Unlock()
-			for key, old := range postedDevices[s] {
-				if time.Since(old.LastSeen) > 10*time.Second {
-					delete(postedDevices[s], key)
-				}
-			}
-			if postedDevices[s] == nil {
-				postedDevices[s] = make(map[string]prolink.Device)
-			}
-			key := deviceKey(d)
-			postedDevices[s][key] = mergeDevice(postedDevices[s][key], d)
+			s.ObserveProlinkDevice(d)
 		}
 	}
 	if exportCfg.Peers == nil {
@@ -327,17 +348,9 @@ func New(cfg Config, jobs *Jobs) *Server {
 		}
 	}
 	s.prolinkExport = prolink.NewExporter(exportCfg)
-	s.prolinkWake = make(chan struct{}, 1)
-	s.closed = make(chan struct{})
-	s.uiMu.Lock()
-	s.migrateLinkedViewLocked()
-	s.uiMu.Unlock()
-	initUI := s.loadUI()
 	s.applyShadowFlags(initUI)
 	s.startDeckShareBeacon()
-	if isDeckStateDir(cfg.StateDir) { // on the deck, not in tests
-		go serveSpotifyConnectMDNS(s.closed)
-	}
+	s.syncSpotifyMDNS(initUI)
 	s.prolinkRetryWG.Add(1)
 	go s.retryExport(10*time.Second, initUI.ProlinkShare)
 	if initUI.ProlinkShare {
@@ -347,7 +360,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 			log.Printf("stream-sync: experimental Pro DJ Link export not started: %v", err)
 		}
 	}
-	if s.loadUI().ConsoleHTTPS && cfg.HTTPSAddr != "" {
+	if initUI.ConsoleHTTPS && cfg.HTTPSAddr != "" {
 		if err := s.applyHTTPS(true); err != nil {
 			log.Printf("stream-sync: HTTPS listener not started: %v", err)
 		}
@@ -570,11 +583,12 @@ func New(cfg Config, jobs *Jobs) *Server {
 
 // wakeProlinkExport nudges retryExport when ProlinkShare transitions on.
 func (s *Server) wakeProlinkExport() {
-	if s.prolinkWake != nil {
-		select {
-		case s.prolinkWake <- struct{}{}:
-		default:
-		}
+	if s == nil || s.prolinkWake == nil {
+		return
+	}
+	select {
+	case s.prolinkWake <- struct{}{}:
+	default:
 	}
 }
 
@@ -623,11 +637,158 @@ func (s *Server) retryExport(every time.Duration, initOn bool) {
 	}
 }
 
-func (s *Server) tryExport() bool {
+// SetOnProlinkChange registers a non-blocking callback invoked when prolinkShare changes.
+func (s *Server) SetOnProlinkChange(fn func(bool)) {
+	s.callbacksMu.Lock()
+	s.onProlinkChange = fn
+	s.callbacksMu.Unlock()
+}
+
+// SetOnHookFeaturesChange registers a non-blocking callback invoked when hook-disable.conf changes.
+func (s *Server) SetOnHookFeaturesChange(fn func()) {
+	s.callbacksMu.Lock()
+	s.onHookFeaturesChange = fn
+	s.callbacksMu.Unlock()
+}
+
+// SetOnModsChange registers a non-blocking callback invoked when a mod toggles.
+func (s *Server) SetOnModsChange(fn func()) {
+	s.callbacksMu.Lock()
+	s.onModsChange = fn
+	s.callbacksMu.Unlock()
+}
+
+func (s *Server) notifyProlinkChange(on bool) {
+	s.callbacksMu.RLock()
+	fn := s.onProlinkChange
+	s.callbacksMu.RUnlock()
+	if fn != nil {
+		fn(on)
+	}
+}
+
+func (s *Server) notifyHookFeaturesChange() {
+	s.callbacksMu.RLock()
+	fn := s.onHookFeaturesChange
+	s.callbacksMu.RUnlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+func (s *Server) notifyModsChange() {
+	s.callbacksMu.RLock()
+	fn := s.onModsChange
+	s.callbacksMu.RUnlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+// SettingsConfPath returns the active settings.conf file path.
+func (s *Server) SettingsConfPath() string {
+	return filepath.Join(s.uiDir(), "settings.conf")
+}
+
+// ProlinkShareEnabled reports whether Pro DJ Link sharing/discovery is currently enabled.
+func (s *Server) ProlinkShareEnabled() bool {
 	s.uiMu.Lock()
-	on := s.loadUI().ProlinkShare
-	s.uiMu.Unlock()
-	if !on {
+	defer s.uiMu.Unlock()
+	return s.loadUI().ProlinkShare
+}
+
+// ObserveProlinkDevice records an in-process Pro DJ Link device observation and feeds shadow decks.
+func (s *Server) ObserveProlinkDevice(d prolink.Device) {
+	if s == nil {
+		return
+	}
+	if d.Number >= 1 && d.Number <= 6 {
+		s.shadow.observe(d)
+	}
+	if d.Number == 0 && d.Address == "" && d.Name == "" {
+		return
+	}
+	prolinkMu.Lock()
+	defer prolinkMu.Unlock()
+	for key, old := range postedDevices[s] {
+		if time.Since(old.LastSeen) > postedDeviceTTL {
+			delete(postedDevices[s], key)
+		}
+	}
+	if postedDevices[s] == nil {
+		postedDevices[s] = make(map[string]prolink.Device)
+	}
+	key := deviceKey(d)
+	postedDevices[s][key] = mergeDevice(postedDevices[s][key], d)
+}
+
+// SetEmbeddedProlinkManaged records whether in-process Pro DJ Link management
+// owns liveProlinkStatePath, so stale snapshots are ignored when prolink_share=0.
+func (s *Server) SetEmbeddedProlinkManaged(on bool) {
+	if s == nil {
+		return
+	}
+	s.embeddedProlinkManaged.Store(on)
+}
+
+// ClearEmbeddedProlink releases Pro DJ Link device tables and CDJ shadow state on disable.
+func (s *Server) ClearEmbeddedProlink() {
+	if s == nil {
+		return
+	}
+	prolinkMu.Lock()
+	delete(postedDevices, s)
+	prolinkMu.Unlock()
+	if s.cfg.StateDir != "" {
+		_ = os.Remove(filepath.Join(s.cfg.StateDir, "prolink.json"))
+	}
+	if s.shadow != nil {
+		s.shadow.clearCDJ()
+	}
+	debug.FreeOSMemory()
+}
+
+func (s *Server) releaseBrowseCaches() {
+	if s == nil || s.tidal == nil {
+		return
+	}
+	if s.tidal.browse != nil {
+		s.tidal.browse.clearMemory()
+	}
+	if s.tidal.searches != nil {
+		s.tidal.searches.clear()
+	}
+	s.tidal.clearArtCache()
+	debug.FreeOSMemory()
+}
+
+func (s *Server) syncSpotifyMDNS(v uiSettings) {
+	if s == nil {
+		return
+	}
+	want := isDeckStateDir(s.cfg.StateDir) && slices.Contains(v.Sources, "spotify") && !HookFeatureOff("gateway")
+	s.spotifyMDNSMu.Lock()
+	running := s.spotifyMDNSStop != nil
+	if want && !running {
+		stop := make(chan struct{})
+		s.spotifyMDNSStop = stop
+		s.spotifyMDNSMu.Unlock()
+		go serveSpotifyConnectMDNS(stop)
+		return
+	}
+	if !want && running {
+		stop := s.spotifyMDNSStop
+		s.spotifyMDNSStop = nil
+		s.spotifyMDNSMu.Unlock()
+		close(stop)
+		debug.FreeOSMemory()
+		return
+	}
+	s.spotifyMDNSMu.Unlock()
+}
+
+func (s *Server) tryExport() bool {
+	if !s.ProlinkShareEnabled() {
 		return false
 	}
 	if s.prolinkExport.Status().Enabled {
@@ -644,6 +805,12 @@ func (s *Server) tryExport() bool {
 func (s *Server) Close() {
 	s.closeOnce.Do(func() { close(s.closed) })
 	s.prolinkRetryWG.Wait()
+	s.spotifyMDNSMu.Lock()
+	if s.spotifyMDNSStop != nil {
+		close(s.spotifyMDNSStop)
+		s.spotifyMDNSStop = nil
+	}
+	s.spotifyMDNSMu.Unlock()
 	s.askClose() // Line In's and Share Decks' listener (#329)
 	s.closeDeckShareBeacon()
 	s.lanProbeWG.Wait()

@@ -1089,20 +1089,27 @@ exec REAL "$@"
                      (legacy.PROJECT), (legacy.BOOT_CONVERTED), (legacy.TZ_NEWER)):
             self.assertFalse(os.path.lexists(run_dir / gone), gone)
         self.assertEqual(sorted(p.name for p in units.glob('enginex-*.service')),
-                         ['enginex-data-grow.service', 'enginex-deemixd.service',
-                          'enginex-power-profile.service', 'enginex-rb-bridge.service',
+                         ['enginex-data-grow.service', 'enginex-power-profile.service',
                           'enginex-stream-sync.service'])
-        self.assertIn(f'ExecStart={dest}/bundle/bin/enginex-deemixd ', (units / 'enginex-deemixd.service').read_text())
-        self.assertNotIn('ExecStart=old', (units / 'enginex-stream-sync.service').read_text())
+        ss_text = (units / 'enginex-stream-sync.service').read_text()
+        self.assertIn('Environment=GOMEMLIMIT=48MiB', ss_text)
+        self.assertIn('Environment=GOGC=50', ss_text)
+        self.assertNotIn('enginex-deemixd.service', ss_text)
+        self.assertNotIn('ExecStart=old', ss_text)
         self.assertEqual([p.name for p in (units / 'engine.service.d').iterdir()], ['99-enginex.conf'])
         self.assertEqual((units / 'foreign.service').read_text(), 'not ours\n')
         self.assertTrue((run_dir / 'enginex-boot-converted').exists() and (run_dir / 'enginex-tz-newer').exists())
         self.assertIn(('stop ' + legacy.DEEMIX_UNIT), cmds)
         self.assertIn(('reset-failed ' + legacy.DEEMIX_UNIT), cmds)
-        self.assertIn('restart --no-block enginex-stream-sync.service enginex-rb-bridge.service enginex-deemixd.service', cmds)
+        self.assertIn('stop enginex-rb-bridge.service enginex-deemixd.service', cmds)
+        self.assertIn('restart --no-block enginex-stream-sync.service engine-guardian.service', cmds)
+        self.assertLess(
+            cmds.index('stop enginex-rb-bridge.service enginex-deemixd.service'),
+            cmds.index('restart --no-block enginex-stream-sync.service engine-guardian.service'),
+        )
         drop = (units / 'engine.service.d/99-enginex.conf').read_text()
         self.assertNotIn((legacy.PROJECT), drop.replace((legacy.DATA_DIR), ''))
-        self.assertIn('Wants=enginex-stream-sync.service enginex-rb-bridge.service enginex-deemixd.service', drop)
+        self.assertIn('Wants=enginex-stream-sync.service engine-guardian.service', drop)
         for var, prog in (
             ('ENGINEX_ENGINE_GUARDIAN', 'engine-guardian'),
             ('ENGINEX_RB_BRIDGE', 'rb-bridge'),
@@ -1418,9 +1425,9 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         self.host_commands.write_text('')
 
     def test_service_features_off_in_hook_disable_conf(self):
-        """hook-disable.conf naming rb-bridge or deemixd: boot-activate.sh writes no unit for it,
-        removes one an earlier run left, and restarts only the services that are on. deemixd
-        also stays out when gateway, which it needs, is off."""
+        """With 3-in-1 consolidation, boot-activate.sh runs only enginex-stream-sync.service
+        and engine-guardian.service, removes/stops legacy enginex-rb-bridge/enginex-deemixd
+        units across upgrades, and leaves CLI wrappers in bin/."""
         src = self.extract(self.build())
         root = self.tmp / 'gen2-services'
         dest = root / 'enginex'
@@ -1455,30 +1462,26 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
             self.assertEqual(len(restart), 1, self.host_commands.read_text())
             return restart[0]
 
-        line = boot('# all on\n')
-        self.assertTrue(bridge.exists() and deemix.exists())
-        self.assertIn('enginex-rb-bridge.service', line)
-        self.assertIn('enginex-deemixd.service', line)
-
-        line = boot('rb-bridge # no Pro DJ Link\n')
-        self.assertFalse(bridge.exists(), 'rb-bridge off must remove its unit')
-        self.assertTrue(deemix.exists())
-        self.assertNotIn('enginex-rb-bridge.service', line)
-        self.assertIn('enginex-deemixd.service', line)
-
-        line = boot('deemixd\n')
-        self.assertTrue(bridge.exists())
-        self.assertFalse(deemix.exists(), 'deemixd off must remove its unit')
-        self.assertNotIn('deemixd', line)
-
-        wants = (units / 'engine.service.d/99-enginex.conf').read_text()
-        self.assertNotIn('deemixd', wants)
-        self.assertIn('enginex-rb-bridge.service', wants)
-
-        # The console's Deezer jobs use deemixd without the gateway.
-        line = boot('gateway\n')
-        self.assertTrue(deemix.exists(), 'gateway off must not take deemixd along')
-        self.assertIn('enginex-deemixd.service', line)
+        units.mkdir(parents=True, exist_ok=True)
+        bridge.write_text('[Unit]\n')
+        deemix.write_text('[Unit]\n')
+        for conf in ('# all on\n', 'rb-bridge # no Pro DJ Link\n', 'deemixd\n', 'gateway\n'):
+            line = boot(conf)
+            self.assertFalse(bridge.exists(), f'legacy bridge unit kept under {conf!r}')
+            self.assertFalse(deemix.exists(), f'legacy deemixd unit kept under {conf!r}')
+            self.assertEqual(' '.join([os.path.basename(line.split()[0]), *line.split()[1:]]),
+                             'systemctl restart --no-block enginex-stream-sync.service engine-guardian.service')
+            log = self.host_commands.read_text()
+            self.assertIn('stop enginex-rb-bridge.service enginex-deemixd.service', log)
+            self.assertNotIn('stop --no-block enginex-rb-bridge.service enginex-deemixd.service', log)
+            self.assertLess(
+                log.index('stop enginex-rb-bridge.service enginex-deemixd.service'),
+                log.index('restart --no-block enginex-stream-sync.service engine-guardian.service'),
+                log,
+            )
+            wants = (units / 'engine.service.d/99-enginex.conf').read_text()
+            self.assertIn('Wants=enginex-stream-sync.service engine-guardian.service', wants)
+        self.assertTrue((dest / 'bundle/bin/rb-bridge').exists() and (dest / 'bundle/bin/enginex-deemixd').exists())
         self.host_commands.write_text('')
 
     def test_boot_activate_follows_console_ssh_settings(self):
@@ -1835,7 +1838,7 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         self.assertIn('SUBSYSTEM=="power_supply", ACTION=="change", TAG+="systemd", ENV{SYSTEMD_WANTS}+="enginex-power-profile.service"',
                       udev_rule.read_text())
 
-        for svc in ('enginex-stream-sync.service', 'enginex-rb-bridge.service', 'enginex-deemixd.service'):
+        for svc in ('enginex-stream-sync.service',):
             txt = (units / svc).read_text()
             for line in ('Slice=enginex-background.slice', 'CPUAffinity=3', 'Nice=19', 'IOSchedulingClass=idle'):
                 self.assertIn(line, txt, f'{svc} missing {line}')

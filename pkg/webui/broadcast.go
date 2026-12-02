@@ -59,6 +59,14 @@ func (s *Server) closeBroadcast() {
 	broadcastRoutesRegistered.Delete(s)
 }
 
+// loadedBroadcaster returns an already-instantiated Broadcaster without creating one.
+func (s *Server) loadedBroadcaster() *broadcast.Broadcaster {
+	if v, ok := broadcasters.Load(s); ok {
+		return v.(*broadcast.Broadcaster)
+	}
+	return nil
+}
+
 // broadcaster returns the lazily initialized Broadcaster for this server.
 func (s *Server) broadcaster() *broadcast.Broadcaster {
 	if v, ok := broadcasters.Load(s); ok {
@@ -114,8 +122,16 @@ func broadcastHost(raw string) string {
 
 // broadcastGet handles GET /api/broadcast.
 func (s *Server) broadcastGet(w http.ResponseWriter, r *http.Request) {
-	b := s.broadcaster()
-	respond(w, b.Status())
+	if b := s.loadedBroadcaster(); b != nil {
+		respond(w, b.Status())
+		return
+	}
+	cfg := s.loadBroadcastConfig()
+	if !cfg.Enabled {
+		respond(w, broadcast.IdleStatus(cfg))
+		return
+	}
+	respond(w, s.broadcaster().Status())
 }
 
 type broadcastPostInput struct {
@@ -265,7 +281,10 @@ func (s *Server) broadcastMetadataPost(w http.ResponseWriter, r *http.Request) {
 
 // BroadcastEnabled reports whether broadcast streaming is enabled.
 func (s *Server) BroadcastEnabled() bool {
-	return s.broadcaster().Status().Enabled
+	if b := s.loadedBroadcaster(); b != nil {
+		return b.Status().Enabled
+	}
+	return s.loadBroadcastConfig().Enabled
 }
 
 // SetBroadcastEnabled toggles broadcast streaming and persists the preference.
@@ -463,7 +482,14 @@ func (s *Server) liveWAV(w http.ResponseWriter, r *http.Request) {
 	if format == "pcm" {
 		contentType = "audio/L16;rate=48000;channels=2"
 	}
-	b := s.broadcaster()
+	b := s.loadedBroadcaster()
+	if b == nil {
+		if !s.loadBroadcastConfig().Enabled {
+			http.Error(w, "Live Stream is off: set Live Stream to ON in the deck control centre", http.StatusServiceUnavailable)
+			return
+		}
+		b = s.broadcaster()
+	}
 	if !b.Status().Enabled {
 		http.Error(w, "Live Stream is off: set Live Stream to ON in the deck control centre", http.StatusServiceUnavailable)
 		return

@@ -221,12 +221,9 @@ hook_off() {
     sed 's/#.*//' "$dest/hook-disable.conf" | tr ',\t\r ' '\n\n\n\n' | grep -qx -- "$1"
 }
 
-# EngineX services the console can switch off (hookFeatures, Service): their units are
-# left out at boot.
-rb_bridge_on=1; deemixd_on=1
-! hook_off rb-bridge || rb_bridge_on=
-! hook_off deemixd || deemixd_on=
-services="enginex-stream-sync.service${rb_bridge_on:+ enginex-rb-bridge.service}${deemixd_on:+ enginex-deemixd.service} engine-guardian.service"
+# stream-sync hosts embedded deemixd and feature-gated Pro DJ Link in-process (3-in-1);
+# both honor hook-disable.conf live without standalone systemd daemons.
+services="enginex-stream-sync.service engine-guardian.service"
 
 @SWAP_UNDO@
 # The boot run (no arguments; --restore-tz runs on every Engine start and may overlap an
@@ -489,7 +486,7 @@ mkdir -p /run/systemd/system/engine.service.d
 # leave the hook-less /usr/Engine/Engine running and nobody to run poweroff (#116). The daemons have their own units.
 cat <<EOF > /run/systemd/system/engine.service.d/99-enginex.conf
 [Unit]
-Wants=enginex-stream-sync.service${rb_bridge_on:+ enginex-rb-bridge.service}${deemixd_on:+ enginex-deemixd.service} engine-guardian.service
+Wants=enginex-stream-sync.service engine-guardian.service
 After=enginex-stream-sync.service
 
 [Service]
@@ -681,10 +678,12 @@ if [ -x "$bin_dir/stream-sync" ]; then
     cat <<EOF > /run/systemd/system/enginex-stream-sync.service
 [Unit]
 Description=EngineX Stream Sync & Audio Analyzer Console
-After=enginex-deemixd.service
+After=local-fs.target
 
 [Service]
 Type=simple
+Environment=GOMEMLIMIT=48MiB
+Environment=GOGC=50
 ExecStart=$bin_dir/stream-sync --listen :8080 --cpu 3
 Restart=always
 RestartSec=3
@@ -714,47 +713,6 @@ IOSchedulingPriority=7
 EOF
 
 rm -f /run/systemd/system/enginex-rb-bridge.service /run/systemd/system/enginex-deemixd.service
-if [ -x "$bin_dir/rb-bridge" ] && [ -n "$rb_bridge_on" ]; then
-    cat <<EOF > /run/systemd/system/enginex-rb-bridge.service
-[Unit]
-Description=EngineX Rekordbox Zero-Scan & Pro DJ Link Bridge
-After=network.target
-
-[Service]
-Type=simple
-ExecStart=$bin_dir/rb-bridge --prolink
-Restart=always
-RestartSec=3
-Slice=enginex-background.slice
-CPUAffinity=3
-Nice=19
-IOSchedulingClass=idle
-
-[Install]
-WantedBy=multi-user.target
-EOF
-fi
-
-if [ -x "$bin_dir/enginex-deemixd" ] && [ -n "$deemixd_on" ]; then
-    cat <<EOF > /run/systemd/system/enginex-deemixd.service
-[Unit]
-Description=EngineX Deezer Download Queue
-After=local-fs.target
-
-[Service]
-Type=simple
-ExecStart=$bin_dir/enginex-deemixd -state-dir $dest/state
-Restart=always
-RestartSec=3
-Slice=enginex-background.slice
-CPUAffinity=3
-Nice=19
-IOSchedulingClass=idle
-
-[Install]
-WantedBy=multi-user.target
-EOF
-fi
 
 # host-install-userdata.py --ssh-key (#116). The root fs is read-only on these decks, so when the
 # copy fails the key is bind-mounted over the stock /root/.ssh/authorized_keys.
@@ -831,9 +789,8 @@ fi
 # In a chroot systemctl only prints "Running in chroot, ignoring" and exits 0, so require systemd as PID 1.
 if [ "$(cat "${ENGINEX_PID1_COMM:-/proc/1/comm}" 2>/dev/null)" = systemd ] && systemctl daemon-reload >/dev/null 2>&1; then
     [ -n "${ENGINEX_CUSTOM:-}" ] || [ -n "${ENGINEX_UDEV_RUN_DIR:-}" ] || ! command -v udevadm >/dev/null 2>&1 || udevadm control --reload-rules >/dev/null 2>&1 || :
-    # A service switched off since the last run (its unit is gone now) stops as well.
-    [ -n "$rb_bridge_on" ] || systemctl stop --no-block enginex-rb-bridge.service 2>/dev/null || :
-    [ -n "$deemixd_on" ] || systemctl stop --no-block enginex-deemixd.service 2>/dev/null || :
+    # Stop legacy Gen-2 standalone units before starting stream-sync so ports release before bind.
+    systemctl stop enginex-rb-bridge.service enginex-deemixd.service 2>/dev/null || :
     systemctl restart --no-block $services || :
     systemctl start --no-block enginex-data-grow.service || :
     [ -z "$ssh_start" ] || systemctl start --no-block sshd.service || :
@@ -862,9 +819,7 @@ else
             stream-sync|rb-bridge|enginex-deemixd|"$legacy_deemix") kill "$suite_pid" 2>/dev/null || : ;;
         esac
     done
-    [ -x "$bin_dir/stream-sync" ] && "$bin_dir/stream-sync" --listen :8080 --cpu 3 >/dev/null 2>&1 &
-    [ -x "$bin_dir/rb-bridge" ] && [ -n "$rb_bridge_on" ] && "$bin_dir/rb-bridge" --prolink >/dev/null 2>&1 &
-    [ -x "$bin_dir/enginex-deemixd" ] && [ -n "$deemixd_on" ] && "$bin_dir/enginex-deemixd" -state-dir "$dest/state" >/dev/null 2>&1 &
+    [ -x "$bin_dir/stream-sync" ] && GOMEMLIMIT=48MiB GOGC=50 "$bin_dir/stream-sync" --listen :8080 --cpu 3 >/dev/null 2>&1 &
 fi
 '''
 

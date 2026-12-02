@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -237,6 +238,25 @@ func Normalized(cfg Config) (Config, error) {
 	return cfg, err
 }
 
+// IdleStatus returns the normalized Status for an inactive Config without
+// allocating a Broadcaster, hub buffers, or HTTP client.
+func IdleStatus(cfg Config) Status {
+	_ = normalizeConfig(&cfg)
+	return Status{
+		Enabled:     cfg.Enabled,
+		Protocol:    cfg.Protocol,
+		ServerURL:   cfg.ServerURL,
+		Mountpoint:  cfg.Mountpoint,
+		Username:    cfg.Username,
+		PasswordSet: cfg.Password != "",
+		Format:      cfg.Format,
+		Bitrate:     cfg.Bitrate,
+		StreamName:  cfg.StreamName,
+		LANMode:     cfg.LANMode,
+		LANTarget:   cfg.LANTarget,
+	}
+}
+
 // Configure validates and updates settings, starting or stopping streaming as needed.
 func (b *Broadcaster) Configure(cfg Config) error {
 	b.ctl.Lock()
@@ -392,6 +412,7 @@ func (b *Broadcaster) startOutputsLocked() {
 
 // stopLocked cancels context, closes connection, and waits for worker. Caller must hold b.mu.
 func (b *Broadcaster) stopLocked() {
+	wasActive := b.cancel != nil || b.pushCancel != nil || b.lanStreamer != nil || b.hub.count() > 0
 	if b.cancel != nil {
 		b.cancel()
 		b.cancel = nil
@@ -402,6 +423,9 @@ func (b *Broadcaster) stopLocked() {
 	b.mu.Unlock()
 	b.wg.Wait()
 	b.mu.Lock()
+	if wasActive {
+		debug.FreeOSMemory()
+	}
 }
 
 // stopOutputsLocked stops the pusher and the LAN stream and waits for the pusher.

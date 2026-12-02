@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -16,6 +17,7 @@ import (
 	"github.com/Cd1s/EngineX-OS/pkg/analyzer"
 	"github.com/Cd1s/EngineX-OS/pkg/bridge"
 	"github.com/Cd1s/EngineX-OS/pkg/deemixclient"
+	"github.com/Cd1s/EngineX-OS/pkg/prolink"
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
 	"github.com/Cd1s/EngineX-OS/pkg/resourceguard"
 	"github.com/Cd1s/EngineX-OS/pkg/webui"
@@ -51,7 +53,17 @@ func StreamSync(args []string) error {
 	mode := fs.String("deemix-mode", "queue", "queue REST bridge or directory (/api/download + exact ID filenames)")
 	socket := fs.String("deemix-socket", "", "optional local Unix HTTP socket")
 	pid := fs.Int("deemix-pid", 0, "also isolate all existing threads of this Deemix PID")
-	deemixd := fs.String("deemixd", defaultDeemixd, "start and keep this enginex-deemixd running for "+deemixdURL+"; empty leaves it to others")
+	deemixd := fs.String("deemixd", defaultDeemixd, "fallback external enginex-deemixd when --embed-deemixd=false")
+	embedDeemixd := fs.Bool("embed-deemixd", true, "run enginex-deemixd in-process inside stream-sync (lazy queue)")
+	embedProlink := fs.Bool("embed-prolink", true, "run Pro DJ Link discovery in-process inside stream-sync when enabled")
+	prolinkBind := fs.String("prolink-bind", "0.0.0.0", "IPv4 address for embedded Pro DJ Link listeners")
+	defaultProlinkState := "/tmp/enginex-prolink.json"
+	if env := os.Getenv("ENGINEX_PROLINK_STATE"); env != "" {
+		defaultProlinkState = env
+	}
+	prolinkStateFile := fs.String("prolink-state-file", defaultProlinkState, "path to write Pro DJ Link snapshot state JSON")
+	prolinkAnlzRoot := fs.String("prolink-anlz-root", "/media", "root directory to scan for Rekordbox ANLZ analysis files")
+	prolinkMediaCache := fs.String("prolink-media-cache", prolink.SharedMediaCacheDir(), "tmpfs directory for loaded Pioneer track metadata and ANLZ display cache (#59)")
 	lossy := fs.Bool("allow-320k", true, "accept verified MP3 when FLAC is unavailable")
 	relay := fs.String("relay-url", webui.DefaultRelayURL, "cloud login relay; empty keeps logins on the LAN")
 	token := fs.String("access-token", "", "console access code (default: kept in <state-dir>/access-token)")
@@ -94,10 +106,18 @@ func StreamSync(args []string) error {
 	if cfg.CPU < 0 || cfg.ThrottleWork < 0 || cfg.ThrottleSleep < 0 || *pid < 0 {
 		return fmt.Errorf("invalid resource guard configuration")
 	}
+	var prolinkIP net.IP
+	if *embedProlink {
+		prolinkIP = net.ParseIP(*prolinkBind)
+		if prolinkIP == nil || prolinkIP.To4() == nil {
+			return fmt.Errorf("--prolink-bind must be IPv4")
+		}
+	}
 	// CPU-heavy Go workers, runtime/GC helpers and HTTP threads share the same
 	// background affinity. Never set affinity for Engine/ALSA/Qt processes here.
 	webui.UnblockRadios("/sys/class/rfkill", "/var/lib/connman/settings")
-	runtime.GOMAXPROCS(1)
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	defer applyDefaultMemLimit(defaultMemLimitBytes)()
 	guard := resourceguard.New(cfg)
 	reports, err := guard.ApplyToProcess(0)
 	if err != nil {
@@ -135,12 +155,6 @@ func StreamSync(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	// The player's systemd reads its units before the writable /etc overlay is
-	// mounted, so a unit enabled there never starts at boot. Starting the
-	// downloader here makes it part of stream-sync, which the base /etc enables.
-	if supervisesDeemixd(*deemixd, *socket, *base) {
-		go superviseDeemixd(ctx, deemixdAddr, *deemixd, "-state-dir", *state, "-download-dir", *downloads)
-	}
 	dl := &deemixclient.Client{Mode: *mode, BaseURL: *base, QueuePath: *queue, DownloadDir: *downloads, AllowLossy: *lossy, MaxCache: internalCache, MinFree: internalMinFree}
 	if *socket != "" {
 		dl.HTTP = deemixclient.UnixHTTP(*socket)
@@ -156,6 +170,44 @@ func StreamSync(args []string) error {
 	}
 	ui := webui.New(webui.Config{AccessToken: *token, PublicURL: *public, HTTPSAddr: *httpsListen, SpotifyClientID: *clientID, SpotifyRedirectURL: *redirect, SpotifyTokenPath: *spotifyToken, SpotifyBaseURL: *spotifyBaseURL, SpotifyAccountsURL: *spotifyAccountsURL, NeteaseURL: *netease, DeezerURL: *deezerURL, DeezerGatewayURL: *deezerGatewayURL, SoundCloudURL: *soundCloudURL, SoundCloudTokenURL: *soundCloudTokenURL, AppleMusicURL: *appleMusicURL, AppleMusicWebURL: *appleMusicWebURL, BeatportURL: *beatportURL, TidalAPIURL: *tidalAPIURL, TidalAuthURL: *tidalAuthURL, StateDir: *state, RelayURL: *relay, BPM: bpm, AppleMusicHelperURL: os.Getenv("ENGINEX_AM_HELPER"), AppleMusicHelperToken: os.Getenv("ENGINEX_AM_TOKEN")}, jobs)
 	defer ui.Close()
+
+	// 3-into-1 single resident daemon: manage embedded deemixd and feature-gated
+	// Pro DJ Link in-process via event-driven reconciliation (zero polling timers).
+	useEmbeddedDeemix := *embedDeemixd && *socket == "" && sameDeemixd(*base)
+	deemixMgr := newEmbeddedDeemixd(useEmbeddedDeemix, deemixdAddr, *state, *downloads)
+	defer deemixMgr.Stop()
+	prolinkMgr := newEmbeddedProlink(*embedProlink, prolinkIP, *prolinkStateFile, *prolinkAnlzRoot, *prolinkMediaCache, ui.SettingsConfPath(), ui)
+	defer prolinkMgr.Stop()
+
+	reconcileCh := make(chan struct{}, 1)
+	triggerReconcile := func() {
+		select {
+		case reconcileCh <- struct{}{}:
+		default:
+		}
+	}
+	deemixMgr.onRetry = triggerReconcile
+	prolinkMgr.onRetry = triggerReconcile
+	ui.SetOnProlinkChange(func(bool) { triggerReconcile() })
+	ui.SetOnHookFeaturesChange(triggerReconcile)
+	ui.SetOnModsChange(triggerReconcile)
+	deemixMgr.Reconcile()
+	prolinkMgr.Reconcile()
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-reconcileCh:
+				deemixMgr.Reconcile()
+				prolinkMgr.Reconcile()
+			}
+		}
+	}()
+	go watchFileDirs(ctx, []string{deemixdPausedFlag, webui.HookDisablePath(), ui.SettingsConfPath()}, triggerReconcile)
+	if !useEmbeddedDeemix && supervisesDeemixd(*deemixd, *socket, *base) {
+		go superviseDeemixd(ctx, deemixdAddr, *deemixd, "-state-dir", *state, "-download-dir", *downloads)
+	}
 	// This is the one intentional local credential output: the operator needs
 	// it to pair the touch/phone console. No provider credentials are logged.
 	// Printed once, when created; afterwards only where to find it.

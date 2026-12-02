@@ -778,6 +778,7 @@ func (s *Server) loadUI() uiSettings {
 		v.Scope = ""
 	}
 	v.SafeMode = bootMarker(s.uiDir(), "safe-mode")
+	s.prolinkShareOn.Store(v.ProlinkShare)
 	return v
 }
 
@@ -802,17 +803,35 @@ func parseUISources(val string) ([]string, error) {
 }
 
 func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
+	prev := s.loadUI()
 	endMut := s.beginUIMutation()
 	defer func() {
 		if err == nil {
+			s.prolinkShareOn.Store(v.ProlinkShare)
 			s.applyShadowFlags(v)
+			s.syncSpotifyMDNS(v)
 			s.wakeProlinkExport()
+			if prev.ProlinkShare != v.ProlinkShare {
+				s.notifyProlinkChange(v.ProlinkShare)
+				if !v.ProlinkShare {
+					s.ClearEmbeddedProlink()
+				}
+			}
+			for _, oldSrc := range prev.Sources {
+				if !slices.Contains(v.Sources, oldSrc) {
+					s.releaseBrowseCaches()
+					break
+				}
+			}
+		} else {
+			s.prolinkShareOn.Store(prev.ProlinkShare)
 		}
 		endMut(err == nil)
 	}()
 	was := false
-	if s.prolinkExport != nil && (v.ProlinkShare != s.loadUI().ProlinkShare || len(exportRequested) > 0 && exportRequested[0]) {
+	if s.prolinkExport != nil && (v.ProlinkShare != prev.ProlinkShare || len(exportRequested) > 0 && exportRequested[0]) {
 		was = s.prolinkExport.Status().Enabled
+		s.prolinkShareOn.Store(v.ProlinkShare)
 		if err = s.prolinkExport.SetEnabled(v.ProlinkShare); err != nil {
 			if !v.ProlinkShare {
 				return err

@@ -127,6 +127,9 @@ func engineAliveIn(proc string, pid int) bool {
 	return filepath.Base(argv0) == "Engine"
 }
 
+// HookDisablePath returns the active hook-disable.conf path.
+func HookDisablePath() string { return hookDisablePath }
+
 // HookFeatureOff reports whether hook-disable.conf switches name off. stream-sync
 // asks it for the services it starts itself (first generation: deemixd).
 func HookFeatureOff(name string) bool {
@@ -424,6 +427,11 @@ func (s *Server) handleHookFeatures(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("stream-sync: hook features off: %s", strings.Join(off, ","))
+	s.uiMu.Lock()
+	ui := s.loadUI()
+	s.uiMu.Unlock()
+	s.syncSpotifyMDNS(ui)
+	s.notifyHookFeaturesChange()
 	v := s.hookFeaturesView()
 	v.RebootNeeded = v.RebootNeeded || rebootChanged
 	if in.Restart && !v.RebootNeeded {

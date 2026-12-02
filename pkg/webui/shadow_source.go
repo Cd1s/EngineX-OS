@@ -260,7 +260,7 @@ func (c *shadowSourceCache) trim(keep string) bool {
 				oldest = key
 			}
 		}
-		if len(c.entries) <= 16 && size <= 32<<20 {
+		if len(c.entries) <= 8 && size <= 8<<20 {
 			return true
 		}
 		if oldest == "" {
