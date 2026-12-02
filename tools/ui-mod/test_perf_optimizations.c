@@ -59,26 +59,182 @@ static int exec_bridge(void *db, const char *sql, int (*cb)(void *, int, char **
     return sqlite3_exec((sqlite3 *)db, sql, cb, arg, err);
 }
 
+static void mkdir_p_test(const char *path) {
+    char tmp[512];
+    assert(strlen(path) < sizeof tmp);
+    snprintf(tmp, sizeof tmp, "%s", path);
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            if (mkdir(tmp, 0700) != 0) assert(errno == EEXIST);
+            *p = '/';
+        }
+    }
+    if (mkdir(tmp, 0700) != 0) assert(errno == EEXIST);
+}
+
+static void make_fake_sysfs(const char *root_in, char *sys_out, size_t sys_cap) {
+    assert(strlen(root_in) + 16 < sys_cap);
+    snprintf(sys_out, sys_cap, "%s/fake-sys", root_in);
+    char d[512], f[768];
+
+    snprintf(d, sizeof d, "%s/dev/block", sys_out);
+    mkdir_p_test(d);
+
+    /* 179:7 -> internal eMMC (mmcblk0p7, removable=0, device/type=MMC) */
+    snprintf(d, sizeof d, "%s/devices/platform/mmc0/block/mmcblk0/mmcblk0p7", sys_out);
+    mkdir_p_test(d);
+    snprintf(d, sizeof d, "%s/devices/platform/mmc0/block/mmcblk0/device", sys_out);
+    mkdir_p_test(d);
+    snprintf(f, sizeof f, "%s/devices/platform/mmc0/block/mmcblk0/removable", sys_out);
+    write_file_text(f, "0\n");
+    snprintf(f, sizeof f, "%s/devices/platform/mmc0/block/mmcblk0/device/type", sys_out);
+    write_file_text(f, "MMC\n");
+    snprintf(f, sizeof f, "%s/devices/platform/mmc0/block/mmcblk0/mmcblk0p7/partition", sys_out);
+    write_file_text(f, "7\n");
+    snprintf(f, sizeof f, "%s/dev/block/179:7", sys_out);
+    assert(symlink("../../devices/platform/mmc0/block/mmcblk0/mmcblk0p7", f) == 0);
+
+    /* 179:65 -> removable SD card even when controller reports removable=0 */
+    snprintf(d, sizeof d, "%s/devices/platform/mmc1/block/mmcblk1/mmcblk1p1", sys_out);
+    mkdir_p_test(d);
+    snprintf(d, sizeof d, "%s/devices/platform/mmc1/block/mmcblk1/device", sys_out);
+    mkdir_p_test(d);
+    snprintf(f, sizeof f, "%s/devices/platform/mmc1/block/mmcblk1/removable", sys_out);
+    write_file_text(f, "0\n");
+    snprintf(f, sizeof f, "%s/devices/platform/mmc1/block/mmcblk1/device/type", sys_out);
+    write_file_text(f, "SD\n");
+    snprintf(f, sizeof f, "%s/devices/platform/mmc1/block/mmcblk1/mmcblk1p1/partition", sys_out);
+    write_file_text(f, "1\n");
+    snprintf(f, sizeof f, "%s/dev/block/179:65", sys_out);
+    assert(symlink("../../devices/platform/mmc1/block/mmcblk1/mmcblk1p1", f) == 0);
+
+    /* 8:1 -> removable USB flash stick */
+    snprintf(d, sizeof d, "%s/devices/platform/usb1/1-1/block/sda/sda1", sys_out);
+    mkdir_p_test(d);
+    snprintf(f, sizeof f, "%s/devices/platform/usb1/1-1/block/sda/removable", sys_out);
+    write_file_text(f, "1\n");
+    snprintf(f, sizeof f, "%s/devices/platform/usb1/1-1/block/sda/sda1/partition", sys_out);
+    write_file_text(f, "1\n");
+    snprintf(f, sizeof f, "%s/dev/block/8:1", sys_out);
+    assert(symlink("../../devices/platform/usb1/1-1/block/sda/sda1", f) == 0);
+
+    /* 8:17 -> external USB-SATA enclosure claiming removable=0 */
+    snprintf(d, sizeof d, "%s/devices/platform/ff580000.usb/usb2/2-1/block/sdb/sdb1", sys_out);
+    mkdir_p_test(d);
+    snprintf(f, sizeof f, "%s/devices/platform/ff580000.usb/usb2/2-1/block/sdb/removable", sys_out);
+    write_file_text(f, "0\n");
+    snprintf(f, sizeof f, "%s/devices/platform/ff580000.usb/usb2/2-1/block/sdb/sdb1/partition", sys_out);
+    write_file_text(f, "1\n");
+    snprintf(f, sizeof f, "%s/dev/block/8:17", sys_out);
+    assert(symlink("../../devices/platform/ff580000.usb/usb2/2-1/block/sdb/sdb1", f) == 0);
+
+    /* 7:0 -> virtual loopback block device */
+    snprintf(d, sizeof d, "%s/devices/virtual/block/loop0", sys_out);
+    mkdir_p_test(d);
+    snprintf(f, sizeof f, "%s/devices/virtual/block/loop0/removable", sys_out);
+    write_file_text(f, "0\n");
+    snprintf(f, sizeof f, "%s/dev/block/7:0", sys_out);
+    assert(symlink("../../devices/virtual/block/loop0", f) == 0);
+
+    /* 254:0 -> dm-crypt over internal eMMC (allowed), 254:1 -> dm over USB (rejected) */
+    snprintf(d, sizeof d, "%s/devices/virtual/block/dm-0/slaves", sys_out);
+    mkdir_p_test(d);
+    snprintf(f, sizeof f, "%s/devices/virtual/block/dm-0/removable", sys_out);
+    write_file_text(f, "0\n");
+    snprintf(f, sizeof f, "%s/devices/virtual/block/dm-0/slaves/mmcblk0p7", sys_out);
+    assert(symlink("../../../../../devices/platform/mmc0/block/mmcblk0/mmcblk0p7", f) == 0);
+    snprintf(f, sizeof f, "%s/dev/block/254:0", sys_out);
+    assert(symlink("../../devices/virtual/block/dm-0", f) == 0);
+
+    snprintf(d, sizeof d, "%s/devices/virtual/block/dm-1/slaves", sys_out);
+    mkdir_p_test(d);
+    snprintf(f, sizeof f, "%s/devices/virtual/block/dm-1/removable", sys_out);
+    write_file_text(f, "0\n");
+    snprintf(f, sizeof f, "%s/devices/virtual/block/dm-1/slaves/sda1", sys_out);
+    assert(symlink("../../../../../devices/platform/usb1/1-1/block/sda/sda1", f) == 0);
+    snprintf(f, sizeof f, "%s/dev/block/254:1", sys_out);
+    assert(symlink("../../devices/virtual/block/dm-1", f) == 0);
+}
+
+static void create_empty_track_db(const char *path) {
+    sqlite3 *init = NULL;
+    assert(sqlite3_open(path, &init) == SQLITE_OK);
+    assert(sqlite3_exec(init, "CREATE TABLE IF NOT EXISTS Track(id INTEGER PRIMARY KEY);", NULL, NULL, NULL) == SQLITE_OK);
+    sqlite3_close(init);
+}
+
+static void assert_mdb_pragmas_at(int line, const char *open_target, int want_cache, long long want_mmap) {
+    sqlite3 *db = NULL;
+    assert(sqlite3_open_v2(open_target, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_URI, NULL) == SQLITE_OK);
+    void *dbp = db;
+    tune_database(SQLITE_OK, open_target, &dbp);
+    long long got_cache = query_i64(db, "PRAGMA main.cache_size");
+    long long got_mmap = query_i64(db, "PRAGMA main.mmap_size");
+    if (got_cache != want_cache || got_mmap != want_mmap) {
+        fprintf(stderr, "line %d target=%s cache=%lld (want %d) mmap=%lld (want %lld)\n",
+                line, open_target, got_cache, want_cache, got_mmap, want_mmap);
+        assert(got_cache == want_cache && got_mmap == want_mmap);
+    }
+    sqlite3_close(db);
+}
+#define assert_mdb_pragmas(target, wc, wm) assert_mdb_pragmas_at(__LINE__, (target), (wc), (wm))
+
 static void test_sqlite_adaptive_and_attach_isolation(const char *root_in) {
-    char root[256];
+    char root[200];
     assert(strlen(root_in) < sizeof root);
-    snprintf(root, sizeof root, "%.255s", root_in);
-    char dbdir[512], mpath[768], hmpath[768];
+    snprintf(root, sizeof root, "%.199s", root_in);
+
+    char sys_root[320];
+    make_fake_sysfs(root, sys_root, sizeof sys_root);
+
+    char dbdir[320], hmpath[512];
+    char non_internal_m[512], data_m[512], az01_int_m[512], int_m[512];
+    char usb_m[512], sym_m[512], data2_m[512], az01_bad_m[512], sym_dir[320];
+
     snprintf(dbdir, sizeof dbdir, "%s/Database2", root);
-    assert(mkdir(dbdir, 0700) == 0);
-    snprintf(mpath, sizeof mpath, "%s/m.db", dbdir);
+    mkdir_p_test(dbdir);
+    snprintf(non_internal_m, sizeof non_internal_m, "%s/m.db", dbdir);
     snprintf(hmpath, sizeof hmpath, "%s/hm.db", dbdir);
+    create_empty_track_db(non_internal_m);
+    create_empty_track_db(hmpath);
+
+    snprintf(dbdir, sizeof dbdir, "%s/data/AppDataUser/Engine/Engine Library/Database2", root);
+    mkdir_p_test(dbdir);
+    snprintf(data_m, sizeof data_m, "%s/m.db", dbdir);
+    create_empty_track_db(data_m);
+
+    snprintf(dbdir, sizeof dbdir, "%s/media/az01-internal/Engine Library/Database2", root);
+    mkdir_p_test(dbdir);
+    snprintf(az01_int_m, sizeof az01_int_m, "%s/m.db", dbdir);
+    create_empty_track_db(az01_int_m);
+
+    snprintf(dbdir, sizeof dbdir, "%s/media/internal/Engine Library/Database2", root);
+    mkdir_p_test(dbdir);
+    snprintf(int_m, sizeof int_m, "%s/m.db", dbdir);
+    create_empty_track_db(int_m);
+
+    snprintf(dbdir, sizeof dbdir, "%s/media/usb1/Engine Library/Database2", root);
+    mkdir_p_test(dbdir);
+    snprintf(usb_m, sizeof usb_m, "%s/m.db", dbdir);
+    create_empty_track_db(usb_m);
+
+    snprintf(sym_dir, sizeof sym_dir, "%s/data/sym-escape/Database2", root);
+    mkdir_p_test(sym_dir);
+    snprintf(sym_m, sizeof sym_m, "%s/m.db", sym_dir);
+    assert(symlink(usb_m, sym_m) == 0);
+
+    snprintf(dbdir, sizeof dbdir, "%s/data2/Database2", root);
+    mkdir_p_test(dbdir);
+    snprintf(data2_m, sizeof data2_m, "%s/m.db", dbdir);
+    create_empty_track_db(data2_m);
+
+    snprintf(dbdir, sizeof dbdir, "%s/media/az01-internal-usb/Database2", root);
+    mkdir_p_test(dbdir);
+    snprintf(az01_bad_m, sizeof az01_bad_m, "%s/m.db", dbdir);
+    create_empty_track_db(az01_bad_m);
 
     sqlite_exec_original = exec_bridge;
-
-    /* Create empty DBs once so subsequent opens do not need writes */
-    sqlite3 *init = NULL;
-    assert(sqlite3_open(mpath, &init) == SQLITE_OK);
-    assert(sqlite3_exec(init, "CREATE TABLE Track(id INTEGER PRIMARY KEY);", NULL, NULL, NULL) == SQLITE_OK);
-    sqlite3_close(init);
-    assert(sqlite3_open(hmpath, &init) == SQLITE_OK);
-    assert(sqlite3_exec(init, "CREATE TABLE History(id INTEGER PRIMARY KEY);", NULL, NULL, NULL) == SQLITE_OK);
-    sqlite3_close(init);
 
     struct {
         unsigned mem_mib;
@@ -96,12 +252,26 @@ static void test_sqlite_adaptive_and_attach_isolation(const char *root_in) {
 
     for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
         sqlite_test_mem_mib = cases[i].mem_mib;
-        /* Prevent background worker from waking while testing pure PRAGMA logic */
         hook_test_engine = 0;
+
+        /* 0. With zero overrides, non-internal /tmp/.../m.db keeps mmap_size == 0 while still tuning cache_size */
+        sqlite_internal_root_override = NULL;
+        sqlite_sys_root_override = NULL;
+        sqlite_test_dev_override_set = 0;
+        assert_mdb_pragmas(non_internal_m, cases[i].want_m_cache, 0);
+
+        /* Enable test internal root & sysfs device overrides */
+        sqlite_internal_root_override = root;
+        sqlite_sys_root_override = sys_root;
+        sqlite_test_dev_override_set = 1;
+
+        /* 1. Verified internal storage (/data, /media/az01-internal, /media/internal, dm over eMMC) gets mmap_size > 0 */
+        sqlite_test_dev_major = 179;
+        sqlite_test_dev_minor = 7;
         sqlite3 *db = NULL;
-        assert(sqlite3_open(mpath, &db) == SQLITE_OK);
+        assert(sqlite3_open(data_m, &db) == SQLITE_OK);
         void *dbp = db;
-        tune_database(SQLITE_OK, mpath, &dbp);
+        tune_database(SQLITE_OK, data_m, &dbp);
         assert(query_i64(db, "PRAGMA main.cache_size") == cases[i].want_m_cache);
         assert(query_i64(db, "PRAGMA main.mmap_size") == cases[i].want_m_mmap);
 
@@ -117,6 +287,47 @@ static void test_sqlite_adaptive_and_attach_isolation(const char *root_in) {
         }
         sqlite3_close(db);
 
+        assert_mdb_pragmas(az01_int_m, cases[i].want_m_cache, cases[i].want_m_mmap);
+        assert_mdb_pragmas(int_m, cases[i].want_m_cache, cases[i].want_m_mmap);
+
+        /* file:// URI form for internal storage resolves cleanly and gets mmap_size > 0 */
+        char data_uri[600];
+        snprintf(data_uri, sizeof data_uri, "file://%s", data_m);
+        assert_mdb_pragmas(data_uri, cases[i].want_m_cache, cases[i].want_m_mmap);
+
+        /* dm-0 over internal eMMC allowed; dm-1 over USB rejected */
+        sqlite_test_dev_major = 254;
+        sqlite_test_dev_minor = 0;
+        assert_mdb_pragmas(data_m, cases[i].want_m_cache, cases[i].want_m_mmap);
+        sqlite_test_dev_minor = 1;
+        assert_mdb_pragmas(data_m, cases[i].want_m_cache, 0);
+
+        /* 2. Removable paths, USB-spoofed /media/az01-internal labels, SD/USB-SATA/FUSE/loop, symlink escapes, prefix spoofs ALL get mmap_size == 0 */
+        sqlite_test_dev_major = 179;
+        sqlite_test_dev_minor = 7;
+        assert_mdb_pragmas(usb_m, cases[i].want_m_cache, 0);
+        assert_mdb_pragmas(sym_m, cases[i].want_m_cache, 0);
+        assert_mdb_pragmas(data2_m, cases[i].want_m_cache, 0);
+        assert_mdb_pragmas(az01_bad_m, cases[i].want_m_cache, 0);
+
+        static const struct { unsigned maj, min; } bad_devs[] = {
+            {8, 1},   /* USB stick removable=1 */
+            {8, 17},  /* USB-SATA bridge claiming removable=0 */
+            {179, 65},/* SD card reporting removable=0 */
+            {7, 0},   /* loop0 */
+            {0, 46},  /* FUSE / anon major=0 */
+        };
+        for (size_t d = 0; d < sizeof bad_devs / sizeof *bad_devs; d++) {
+            sqlite_test_dev_major = bad_devs[d].maj;
+            sqlite_test_dev_minor = bad_devs[d].min;
+            assert_mdb_pragmas(az01_int_m, cases[i].want_m_cache, 0);
+            assert_mdb_pragmas(data_m, cases[i].want_m_cache, 0);
+        }
+
+        sqlite_internal_root_override = NULL;
+        sqlite_sys_root_override = NULL;
+        sqlite_test_dev_override_set = 0;
+
         /* Auxiliary DB stays at bounded -8000 cache and mmap_size = 0 */
         assert(sqlite3_open(hmpath, &db) == SQLITE_OK);
         dbp = db;
@@ -126,7 +337,7 @@ static void test_sqlite_adaptive_and_attach_isolation(const char *root_in) {
         sqlite3_close(db);
 
         /* net:// remote DB stays at bounded -8000 cache and mmap_size = 0 */
-        char netpath[768];
+        char netpath[512];
         snprintf(netpath, sizeof netpath, "%s/net_backing.db", root);
         assert(sqlite3_open(netpath, &db) == SQLITE_OK);
         dbp = db;
@@ -146,9 +357,23 @@ static void test_sqlite_adaptive_and_attach_isolation(const char *root_in) {
             sqlite3_close(db);
         }
     }
-    sqlite_test_mem_mib = 0;
+
+    /* 3. Removable USB m.db still gets background page-cache prewarm safely even though mmap_size == 0 */
     hook_test_engine = 1;
-    puts("SQLite adaptive cache_size/main.mmap_size + multi-drive ATTACH isolation: PASS");
+    sqlite_test_mem_mib = 2048;
+    db_prewarm_test_avail_set = 1;
+    db_prewarm_test_avail_mib = 1024;
+    unsigned long long warmed_before = __atomic_load_n(&db_prewarm_files_warmed, __ATOMIC_RELAXED);
+    assert_mdb_pragmas(usb_m, -24000, 0);
+    db_prewarm_wait_idle_for_test();
+    assert(__atomic_load_n(&db_prewarm_files_warmed, __ATOMIC_RELAXED) == warmed_before + 1);
+    db_prewarm_test_avail_set = 0;
+
+    sqlite_test_mem_mib = 0;
+    sqlite_internal_root_override = NULL;
+    sqlite_sys_root_override = NULL;
+    sqlite_test_dev_override_set = 0;
+    puts("SQLite adaptive cache_size, strict internal-only mmap_size (USB SIGBUS-proof) & multi-drive ATTACH isolation: PASS");
 }
 
 static void test_prewarm_crash_proof(const char *root_in) {
@@ -183,6 +408,10 @@ static void test_prewarm_crash_proof(const char *root_in) {
     sqlite_test_mem_mib = 2048;
 
     /* 1. Low-memory skip */
+    __atomic_store_n(&db_prewarm_files_warmed, 0ULL, __ATOMIC_RELAXED);
+    __atomic_store_n(&db_prewarm_bytes_warmed, 0ULL, __ATOMIC_RELAXED);
+    __atomic_store_n(&db_prewarm_skipped_dedup, 0ULL, __ATOMIC_RELAXED);
+    __atomic_store_n(&db_prewarm_skipped_mem, 0ULL, __ATOMIC_RELAXED);
     db_prewarm_test_avail_mib = 128;
     db_prewarm_enqueue(mpath);
     db_prewarm_wait_idle_for_test();
@@ -213,9 +442,36 @@ static void test_prewarm_crash_proof(const char *root_in) {
     db_prewarm_wait_idle_for_test();
     assert(__atomic_load_n(&db_prewarm_files_warmed, __ATOMIC_RELAXED) == 1);
 
+    /* 5. Queue overflow evicts oldest stale pending entry cleanly, coalesces dupes, tracks counter */
+    __atomic_store_n(&db_prewarm_dropped_overflow, 0ULL, __ATOMIC_RELAXED);
+    pthread_mutex_lock(&db_prewarm_mu);
+    db_prewarm_test_hold = 1;
+    pthread_mutex_unlock(&db_prewarm_mu);
+    for (int i = 0; i < DB_PREWARM_QUEUE_CAP + 4; i++) {
+        char qpath[768];
+        snprintf(qpath, sizeof qpath, "%s/prewarm/missing-%02d.db", root, i);
+        db_prewarm_enqueue(qpath);
+    }
+    char dup_qpath[768];
+    snprintf(dup_qpath, sizeof dup_qpath, "%s/prewarm/missing-10.db", root);
+    db_prewarm_enqueue(dup_qpath);
+    pthread_mutex_lock(&db_prewarm_mu);
+    assert((unsigned)(db_prewarm_tail - db_prewarm_head) == DB_PREWARM_QUEUE_CAP);
+    assert(__atomic_load_n(&db_prewarm_dropped_overflow, __ATOMIC_RELAXED) == 4ULL);
+    for (unsigned k = 0; k < DB_PREWARM_QUEUE_CAP; k++) {
+        char want_q[768];
+        snprintf(want_q, sizeof want_q, "%s/prewarm/missing-%02u.db", root, k + 4);
+        assert(!strcmp(db_prewarm_queue[(db_prewarm_head + k) % DB_PREWARM_QUEUE_CAP], want_q));
+    }
+    db_prewarm_test_hold = 0;
+    pthread_cond_broadcast(&db_prewarm_cv);
+    pthread_mutex_unlock(&db_prewarm_mu);
+    db_prewarm_wait_idle_for_test();
+    assert(db_prewarm_head == db_prewarm_tail);
+
     db_prewarm_test_avail_set = 0;
     sqlite_test_mem_mib = 0;
-    puts("Async page-cache prewarm (mem-gated, dedup, O_NOFOLLOW, crash-safe): PASS");
+    puts("Async page-cache prewarm (mem-gated, dedup, O_NOFOLLOW, overflow-safe, crash-safe): PASS");
 }
 
 static void test_bss_lazy_and_inotify_poll(const char *root_in) {
@@ -394,12 +650,232 @@ static void test_rbb_epoch_and_prep_invalidation(const char *root_in) {
     puts("rekordbox_browse TLS thread-epoch & prepare-epoch invalidation: PASS");
 }
 
+#if !defined(__aarch64__)
+static int p1_stub_exec_calls;
+static int p1_stub_fname_calls;
+static const char *p1_stub_sql_ptr;
+static const char *p1_stub_db_fname;
+static int p1_stub_db_dummy;
+static int p1_stub_stmt_dummy;
+
+static int p1_stub_prepare_orig(void *db, const char *sql, int n, unsigned flags, void *old, void **stmt, const char **tail) {
+    (void)db; (void)sql; (void)n; (void)flags; (void)old; (void)stmt; (void)tail;
+    return 0;
+}
+static int p1_stub_bind_orig(void *stmt, int i, long long val) {
+    (void)stmt; (void)i; (void)val;
+    return 0;
+}
+static int p1_stub_bind_text_orig(void *stmt, int i, const char *text, int n, void (*dtor)(void *)) {
+    (void)stmt; (void)i; (void)text; (void)n; (void)dtor;
+    return 0;
+}
+static const char *p1_stub_stmt_sql(void *stmt) { (void)stmt; return p1_stub_sql_ptr; }
+static void *p1_stub_stmt_db(void *stmt) { (void)stmt; return &p1_stub_db_dummy; }
+static const char *p1_stub_db_filename(void *db, const char *name) {
+    (void)db; (void)name;
+    p1_stub_fname_calls++;
+    return p1_stub_db_fname;
+}
+static int p1_stub_exec(void *db, const char *sql, int (*cb)(void *, int, char **, char **), void *arg, char **err) {
+    (void)db; (void)sql; (void)cb; (void)arg; (void)err;
+    p1_stub_exec_calls++;
+    return 0;
+}
+#endif
+
+static void test_sql_prefix_and_hooks(const char *root_in) {
+    char root[256];
+    assert(strlen(root_in) < sizeof root);
+    snprintf(root, sizeof root, "%.255s", root_in);
+
+    /* 1. Low-level sc_sql_* helpers: whitespace, -- line & block comments, case-insensitivity, fail-closed bounds */
+    assert(!sc_sql_skip_ws_and_comments(NULL));
+    int rem = -1;
+    const char *s = sc_sql_skip_ws_and_comments_n(" \t\r\n-- line comment\n  /* block comment */  SeLeCt 1", -1, &rem);
+    assert(s && rem == -1 && sc_sql_istarts_with(s, "SELECT 1"));
+    const char non_nul[] = {' ', '/', '*', ' ', 'c', ' ', '*', '/', '\n', 's', 'e', 'l', 'e', 'c', 't', 'X'};
+    s = sc_sql_skip_ws_and_comments_n(non_nul, 15, &rem);
+    assert(s && rem == 6 && sc_sql_istarts_with_n(s, rem, "SELECT", 6));
+    assert(!sc_sql_istarts_with_n(s, 5, "SELECT", 6));
+
+    /* Unterminated comments must fail closed (zero remainder, never match) */
+    s = sc_sql_skip_ws_and_comments_n("/* unterminated SELECT 1", -1, &rem);
+    assert(s && *s == '\0' && !sc_sql_istarts_with(s, "SELECT"));
+    s = sc_sql_skip_ws_and_comments_n("/* unterminated SELECT 1", 24, &rem);
+    assert(rem == 0 && !sc_sql_istarts_with_n(s, rem, "SELECT", 6));
+    s = sc_sql_skip_ws_and_comments_n("-- comment SELECT 1", -1, &rem);
+    assert(s && *s == '\0' && !sc_sql_istarts_with(s, "SELECT"));
+    assert(sc_sql_istrstr("select id from Track where t.path = ?", " WHERE T.PATH = ?") != NULL);
+
+#if !defined(__aarch64__)
+    static const char *const inline_variants[] = {
+        "   SELECT trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops FROM PerformanceData WHERE trackId = 16449",
+        "\t\r\nSELECT trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops FROM PerformanceData WHERE trackId = 16449 ; ",
+        "/* leading block */ SELECT trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops FROM PerformanceData WHERE trackId = 16449",
+        "-- leading line\n\tSELECT trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops FROM PerformanceData WHERE trackId = 16449",
+        " \n-- line1\n /* block2 */  select trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops FROM PerformanceData WHERE trackId = 16449",
+        "/* mixed */ SeLeCt trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops fRoM PerformanceData wHeRe trackId = 16449",
+    };
+    for (size_t i = 0; i < sizeof inline_variants / sizeof *inline_variants; i++) {
+        assert(sc_rbx_analysis_track(inline_variants[i], -1) == 16449);
+    }
+    assert(sc_rbx_analysis_track("/* c */ select trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops from PerformanceData where trackId = 77 junk", 162) == 77);
+    assert(!sc_rbx_analysis_track("/* unterminated SELECT trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops FROM PerformanceData WHERE trackId = 16449", -1));
+
+    static const char *const bound_variants[] = {
+        "  select trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops from PerformanceData where trackId = ?",
+        "/* lead */\n\tSeLeCt trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops FROM PerformanceData WHERE trackId = ? ;\t",
+        "-- lead\n  SELECT trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops FROM PerformanceData WHERE trackId = ?",
+    };
+    for (size_t i = 0; i < sizeof bound_variants / sizeof *bound_variants; i++) {
+        assert(sc_rbx_analysis_bound(bound_variants[i]));
+    }
+    assert(!sc_rbx_analysis_bound("/* unterminated SELECT trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops FROM PerformanceData WHERE trackId = ?"));
+
+    static const char *const shadow_variants[] = {
+        "  select t.id, t.playOrder, t.length, t.bpm, t.year, t.path, t.isAnalyzed from Track as t where t.id = ?",
+        "/* c */\n-- d\n\tSeLeCt t.id, t.playOrder, t.length, t.bpm, t.year, t.path, t.isAnalyzed FROM Track AS t WHERE t.id = ? ; ",
+    };
+    for (size_t i = 0; i < sizeof shadow_variants / sizeof *shadow_variants; i++) {
+        assert(sc_shadow_analysis_bound(shadow_variants[i]));
+    }
+
+    static const char *const stage_variants[] = {
+        "  select t.id, t.playOrder, t.length, t.bpm, t.year, t.path, t.isAnalyzed from Track as t where t.path = ?",
+        "/* c */ -- d\nSeLeCt t.id, t.playOrder, t.length, t.bpm, t.year, t.path, t.isAnalyzed FROM Track AS t WHERE t.path = ? or t.path = ? ;",
+    };
+    assert(sc_rbs_path_bound(stage_variants[0]) == 1);
+    assert(sc_rbs_path_bound(stage_variants[1]) == 2);
+    assert(!sc_rbs_path_bound("/* unterminated SELECT t.id, t.playOrder, t.length, t.bpm, t.year, t.path, t.isAnalyzed FROM Track AS t WHERE t.path = ?"));
+
+    /* Direct rbx_prepare / rbx_bind / rbx_bind_text outer guard dispatch tests */
+    char rbx_dir[512], load_mark[768];
+    snprintf(rbx_dir, sizeof rbx_dir, "%s/p1-rbx", root);
+    mkdir_p_test(rbx_dir);
+    snprintf(load_mark, sizeof load_mark, "%s/.loading", rbx_dir);
+    write_file_text(load_mark, "");
+
+    const char *saved_rbx_dir = sc_rbx_dir;
+    const char *saved_rbx_drives = sc_rbx_drives;
+    sqlite_prepare_fn saved_prep = rbx_prepare_original;
+    sqlite_bind_int64_fn saved_bind = rbx_bind_original;
+    sqlite_bind_text_fn saved_btext = rbx_bind_text_original;
+    const char *(*saved_sql_fn)(void *) = rbx_statement_sql;
+    void *(*saved_db_fn)(void *) = rbx_statement_db;
+    struct sc_rbx_sqlite saved_sq = rbx_sqlite;
+    int saved_rbs = sc_rbs_enabled;
+    int saved_shadow = shadow_analysis_enabled;
+
+    sc_rbx_dir = rbx_dir;
+    sc_rbx_drives = "/media/";
+    rbx_prepare_original = p1_stub_prepare_orig;
+    rbx_bind_original = p1_stub_bind_orig;
+    rbx_bind_text_original = p1_stub_bind_text_orig;
+    rbx_statement_sql = p1_stub_stmt_sql;
+    rbx_statement_db = p1_stub_stmt_db;
+    rbx_sqlite.exec = p1_stub_exec;
+    rbx_sqlite.filename = p1_stub_db_filename;
+    p1_stub_db_fname = "/data/AppDataUser/Engine/Engine Library/Database2/stm.db";
+    sc_rbs_enabled = 0;
+    shadow_analysis_enabled = 0;
+
+    void *dummy_stmt = NULL;
+    const char *dummy_tail = NULL;
+    p1_stub_exec_calls = 0;
+    for (size_t i = 0; i < sizeof inline_variants / sizeof *inline_variants; i++) {
+        rbx_prepare(&p1_stub_db_dummy, inline_variants[i], -1, 0, NULL, &dummy_stmt, &dummy_tail);
+    }
+    assert(p1_stub_exec_calls == (int)(sizeof inline_variants / sizeof *inline_variants));
+    /* Non-matching or unterminated SQL must not reach SQLite exec */
+    rbx_prepare(&p1_stub_db_dummy, "/* bad SELECT trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops FROM PerformanceData WHERE trackId = 16449", -1, 0, NULL, &dummy_stmt, &dummy_tail);
+    rbx_prepare(&p1_stub_db_dummy, "  /* ok */ INSERT INTO PerformanceData VALUES(1)", -1, 0, NULL, &dummy_stmt, &dummy_tail);
+    assert(p1_stub_exec_calls == (int)(sizeof inline_variants / sizeof *inline_variants));
+
+    p1_stub_exec_calls = 0;
+    for (size_t i = 0; i < sizeof bound_variants / sizeof *bound_variants; i++) {
+        p1_stub_sql_ptr = bound_variants[i];
+        rbx_bind(&p1_stub_stmt_dummy, 1, 16449);
+    }
+    assert(p1_stub_exec_calls == (int)(sizeof bound_variants / sizeof *bound_variants));
+    p1_stub_sql_ptr = "-- commented SELECT trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops FROM PerformanceData WHERE trackId = ?";
+    rbx_bind(&p1_stub_stmt_dummy, 1, 16449);
+    assert(p1_stub_exec_calls == (int)(sizeof bound_variants / sizeof *bound_variants));
+
+    sc_rbs_enabled = 1;
+    p1_stub_db_fname = "/media/USB1/Engine Library/Database2/m.db";
+    p1_stub_fname_calls = 0;
+    for (size_t i = 0; i < sizeof stage_variants / sizeof *stage_variants; i++) {
+        p1_stub_sql_ptr = stage_variants[i];
+        rbx_bind_text(&p1_stub_stmt_dummy, 1, "../Music/a.mp3", -1, NULL);
+    }
+    assert(p1_stub_fname_calls == (int)(sizeof stage_variants / sizeof *stage_variants));
+    p1_stub_sql_ptr = "/* unterminated SELECT t.id, t.playOrder, t.length, t.bpm, t.year, t.path, t.isAnalyzed FROM Track AS t WHERE t.path = ?";
+    rbx_bind_text(&p1_stub_stmt_dummy, 1, "../Music/a.mp3", -1, NULL);
+    assert(p1_stub_fname_calls == (int)(sizeof stage_variants / sizeof *stage_variants));
+
+    sc_rbx_dir = saved_rbx_dir;
+    sc_rbx_drives = saved_rbx_drives;
+    rbx_prepare_original = saved_prep;
+    rbx_bind_original = saved_bind;
+    rbx_bind_text_original = saved_btext;
+    rbx_statement_sql = saved_sql_fn;
+    rbx_statement_db = saved_db_fn;
+    rbx_sqlite = saved_sq;
+    sc_rbs_enabled = saved_rbs;
+    shadow_analysis_enabled = saved_shadow;
+#endif
+    puts("SQL prefix guards & matchers (whitespace, --/block comments, case-insensitive, bounds): PASS");
+}
+
+static void test_stream_overview_neg_cache(const char *root_in) {
+    char root[256], ovdir[512], dldir[512];
+    assert(strlen(root_in) < sizeof root);
+    snprintf(root, sizeof root, "%.255s", root_in);
+    snprintf(ovdir, sizeof ovdir, "%s/ov-cache-dir", root);
+    snprintf(dldir, sizeof dldir, "%s/ov-cache-dl", root);
+
+    const char *saved_ov = sc_stream_ov_dir;
+    const char *saved_dl = sc_stream_ov_downloads;
+    sc_stream_ov_dir = ovdir;
+    sc_stream_ov_downloads = dldir;
+    sc_stream_ov_invalidate_neg_cache();
+
+    /* 1. Missing dir populates negative cache; a distinct newly inserted drive bypasses immediately (0 ms delay) */
+    assert(sc_stream_ov_dirs_present_for("/media/USB1/Engine Library/Database2/m.db") == 0);
+    assert(mkdir(ovdir, 0700) == 0);
+    assert(sc_stream_ov_dirs_present_for("/media/USB2/Engine Library/Database2/m.db") == 1);
+
+    /* 2. Explicit invalidation (called from tune_database on open) also clears same-drive negative cache immediately */
+    assert(rmdir(ovdir) == 0);
+    sc_stream_ov_invalidate_neg_cache();
+    assert(sc_stream_ov_dirs_present_for("/media/USB2/Engine Library/Database2/m.db") == 0);
+    assert(mkdir(ovdir, 0700) == 0);
+    sc_stream_ov_invalidate_neg_cache();
+    assert(sc_stream_ov_dirs_present_for("/media/USB2/Engine Library/Database2/m.db") == 1);
+
+    /* 3. Negative cache TTL expires in <= 1s (550ms) even without DB change or invalidation */
+    assert(rmdir(ovdir) == 0);
+    sc_stream_ov_invalidate_neg_cache();
+    assert(sc_stream_ov_dirs_present_for("/media/USB2/Engine Library/Database2/m.db") == 0);
+    assert(mkdir(ovdir, 0700) == 0);
+    usleep(550000);
+    assert(sc_stream_ov_dirs_present_for("/media/USB2/Engine Library/Database2/m.db") == 1);
+
+    sc_stream_ov_dir = saved_ov;
+    sc_stream_ov_downloads = saved_dl;
+    sc_stream_ov_invalidate_neg_cache();
+    puts("stream_overview negative dir cache invalidation (per-drive, open-reset, <=1s TTL): PASS");
+}
+
 int main(void) {
     char root[] = "/tmp/perf-opt-test-XXXXXX";
     assert(mkdtemp(root) != NULL);
 
     test_sqlite_adaptive_and_attach_isolation(root);
     test_prewarm_crash_proof(root);
+    test_sql_prefix_and_hooks(root);
+    test_stream_overview_neg_cache(root);
     test_bss_lazy_and_inotify_poll(root);
     test_rbb_epoch_and_prep_invalidation(root);
 

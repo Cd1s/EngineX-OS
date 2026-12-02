@@ -590,46 +590,70 @@ static inline int sc_stream_ov_pair_cb(void *arg, int n, char **v, char **names)
 // Suppresses SQLite triggers on the connection under db_mutex so ONLY main.PerformanceData
 // .overviewWaveFormData changes (leaving Track.lastEditTime and origin fields untouched),
 // and rechecks main.Track (uri, label, path) in the same UPDATE statement.
-static inline int sc_stream_ov_dirs_present(void) {
-    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
-    static char last_dir[PATH_MAX];
-    static char last_dl[PATH_MAX];
-    static time_t neg_until;
+#define SC_STREAM_OV_NEG_TTL_MS 500LL
+
+static pthread_mutex_t sc_stream_ov_dir_mu = PTHREAD_MUTEX_INITIALIZER;
+static char sc_stream_ov_last_dir[PATH_MAX];
+static char sc_stream_ov_last_dl[PATH_MAX];
+static char sc_stream_ov_last_db[PATH_MAX];
+static int64_t sc_stream_ov_neg_until_ms;
+
+static inline void sc_stream_ov_invalidate_neg_cache(void) {
+    pthread_mutex_lock(&sc_stream_ov_dir_mu);
+    sc_stream_ov_neg_until_ms = 0;
+    sc_stream_ov_last_db[0] = '\0';
+    pthread_mutex_unlock(&sc_stream_ov_dir_mu);
+}
+
+static inline int sc_stream_ov_dirs_present_for(const char *db_path) {
     const char *dir = sc_stream_ov_dir ? sc_stream_ov_dir : "";
     const char *dl = sc_stream_ov_downloads ? sc_stream_ov_downloads : "";
+    const char *db_safe = db_path ? db_path : "";
     struct timespec ts;
-    time_t now = clock_gettime(CLOCK_MONOTONIC, &ts) == 0 ? ts.tv_sec : 0;
+    int have_clock = clock_gettime(CLOCK_MONOTONIC, &ts) == 0;
+    int64_t now_ms = have_clock ? ((int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L)) : 0;
 
-    pthread_mutex_lock(&mu);
-    if (neg_until > 0 && now < neg_until && !strcmp(last_dir, dir) && !strcmp(last_dl, dl)) {
-        pthread_mutex_unlock(&mu);
-        return 0;
+    if (have_clock) {
+        pthread_mutex_lock(&sc_stream_ov_dir_mu);
+        if (sc_stream_ov_neg_until_ms > 0 && now_ms < sc_stream_ov_neg_until_ms &&
+            !strcmp(sc_stream_ov_last_dir, dir) && !strcmp(sc_stream_ov_last_dl, dl) &&
+            !strcmp(sc_stream_ov_last_db, db_safe)) {
+            pthread_mutex_unlock(&sc_stream_ov_dir_mu);
+            return 0;
+        }
+        pthread_mutex_unlock(&sc_stream_ov_dir_mu);
     }
-    pthread_mutex_unlock(&mu);
 
     struct stat st;
     if ((dir[0] && !stat(dir, &st)) || (dl[0] && !stat(dl, &st))) {
-        pthread_mutex_lock(&mu);
-        neg_until = 0;
-        pthread_mutex_unlock(&mu);
+        pthread_mutex_lock(&sc_stream_ov_dir_mu);
+        sc_stream_ov_neg_until_ms = 0;
+        pthread_mutex_unlock(&sc_stream_ov_dir_mu);
         return 1;
     }
 
-    pthread_mutex_lock(&mu);
-    snprintf(last_dir, sizeof last_dir, "%s", dir);
-    snprintf(last_dl, sizeof last_dl, "%s", dl);
-    neg_until = now + 5;
-    pthread_mutex_unlock(&mu);
+    if (have_clock) {
+        pthread_mutex_lock(&sc_stream_ov_dir_mu);
+        snprintf(sc_stream_ov_last_dir, sizeof sc_stream_ov_last_dir, "%s", dir);
+        snprintf(sc_stream_ov_last_dl, sizeof sc_stream_ov_last_dl, "%s", dl);
+        snprintf(sc_stream_ov_last_db, sizeof sc_stream_ov_last_db, "%s", db_safe);
+        sc_stream_ov_neg_until_ms = now_ms + SC_STREAM_OV_NEG_TTL_MS;
+        pthread_mutex_unlock(&sc_stream_ov_dir_mu);
+    }
     return 0;
+}
+
+static inline int sc_stream_ov_dirs_present(void) {
+    return sc_stream_ov_dirs_present_for(NULL);
 }
 
 static inline const char *sc_stream_ov_fill_track(const struct sc_stream_ov_sqlite *q, void *db, long long track,
                                                   char *audio_out, size_t audio_cap) {
     if (audio_out && audio_cap) audio_out[0] = '\0';
     if (!q || !q->exec || !q->filename || !db || track <= 0) return NULL;
-    if (!sc_stream_ov_dirs_present()) return NULL;
     const char *main_path = q->filename(db, "main");
     if (main_path && !strncmp(main_path, "net://", 6)) return NULL;
+    if (!sc_stream_ov_dirs_present_for(main_path)) return NULL;
 
     const char *result = NULL;
     unsigned char *buf = NULL;

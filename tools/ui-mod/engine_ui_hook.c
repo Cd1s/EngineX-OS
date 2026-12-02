@@ -34,12 +34,15 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/sysmacros.h>
 #include <sys/un.h>
+#include <sys/vfs.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include <math.h>
 #include "settings_copy_profile.h"
+#include "sql_match.h"
 #define SC_HOOK_HAS_THR_EPOCH 1
 #if !defined(__aarch64__)
 #include "rekordbox_rows.h"
@@ -5159,12 +5162,21 @@ static sqlite_open_fn sqlite_open_original;
 static sqlite_exec_fn sqlite_exec_original;
 
 static unsigned sqlite_test_mem_mib;
+#ifdef ENGINE_UI_HOOK_TEST
+static const char *sqlite_internal_root_override;
+static const char *sqlite_sys_root_override;
+static int sqlite_test_dev_override_set;
+static unsigned sqlite_test_dev_major;
+static unsigned sqlite_test_dev_minor;
+static int db_prewarm_test_hold;
+#endif
 static int db_prewarm_test_avail_set;
 static unsigned db_prewarm_test_avail_mib;
 static unsigned long long db_prewarm_files_warmed;
 static unsigned long long db_prewarm_bytes_warmed;
 static unsigned long long db_prewarm_skipped_dedup;
 static unsigned long long db_prewarm_skipped_mem;
+static unsigned long long db_prewarm_dropped_overflow;
 
 static unsigned sqlite_read_meminfo_mib(const char *key) {
     int fd = open("/proc/meminfo", O_RDONLY | O_CLOEXEC);
@@ -5262,6 +5274,148 @@ static int sqlite_is_master_db(const char *path) {
     return path && !strcmp(sqlite_basename_ptr(path), "m.db");
 }
 
+static void *realpath_cache;
+
+static int sqlite_read_trimmed_sysfs(const char *path, char *buf, size_t cap) {
+    if (!path || !buf || cap < 2) return 0;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    ssize_t n = read(fd, buf, cap - 1);
+    close(fd);
+    if (n <= 0) return 0;
+    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r' || buf[n - 1] == ' ' || buf[n - 1] == '\t')) n--;
+    buf[n] = '\0';
+    return n > 0;
+}
+
+static int sqlite_path_has_internal_prefix(const char *resolved) {
+    static const char *const pfxs[] = {"/data", "/media/az01-internal", "/media/internal"};
+    const char *rel = resolved;
+#ifdef ENGINE_UI_HOOK_TEST
+    if (sqlite_internal_root_override && sqlite_internal_root_override[0]) {
+        size_t rlen = strlen(sqlite_internal_root_override);
+        while (rlen > 0 && sqlite_internal_root_override[rlen - 1] == '/') rlen--;
+        if (!rlen || strncmp(resolved, sqlite_internal_root_override, rlen) != 0 || resolved[rlen] != '/')
+            return 0;
+        rel = resolved + rlen;
+    }
+#endif
+    for (size_t i = 0; i < sizeof pfxs / sizeof *pfxs; i++) {
+        size_t plen = strlen(pfxs[i]);
+        if (!strncmp(rel, pfxs[i], plen) && rel[plen] == '/') return 1;
+    }
+    return 0;
+}
+
+static int sqlite_sysfs_leaf_is_fixed_internal(const char *disk_dir) {
+    if (!disk_dir || !disk_dir[0] || strstr(disk_dir, "/usb") != NULL) return 0;
+    const char *base = sqlite_basename_ptr(disk_dir);
+    if (!strncmp(base, "loop", 4) || !strncmp(base, "ram", 3) || !strncmp(base, "zram", 4) ||
+        !strncmp(base, "nbd", 3) || !strncmp(base, "sr", 2) || !strncmp(base, "fd", 2) ||
+        !strncmp(base, "dm-", 3))
+        return 0;
+
+    char attr_path[PATH_MAX + 32], val[64];
+    int n = snprintf(attr_path, sizeof attr_path, "%s/removable", disk_dir);
+    if (n < 0 || (size_t)n >= sizeof attr_path) return 0;
+    if (!sqlite_read_trimmed_sysfs(attr_path, val, sizeof val) || strcmp(val, "0") != 0) return 0;
+
+    if (!strncmp(base, "mmcblk", 6)) {
+        n = snprintf(attr_path, sizeof attr_path, "%s/device/type", disk_dir);
+        if (n < 0 || (size_t)n >= sizeof attr_path) return 0;
+        if (!sqlite_read_trimmed_sysfs(attr_path, val, sizeof val) || strcmp(val, "MMC") != 0) return 0;
+    }
+    return 1;
+}
+
+static int sqlite_sysfs_strip_partition(char *sys_dir) {
+    char part_path[PATH_MAX + 32];
+    struct stat pst;
+    int n = snprintf(part_path, sizeof part_path, "%s/partition", sys_dir);
+    if (n < 0 || (size_t)n >= sizeof part_path) return 0;
+    if (lstat(part_path, &pst) == 0) {
+        char *slash = strrchr(sys_dir, '/');
+        if (!slash || slash == sys_dir) return 0;
+        *slash = '\0';
+    }
+    return 1;
+}
+
+static int sqlite_sysfs_dev_is_fixed_internal(unsigned maj, unsigned min) {
+    if (maj == 0) return 0;
+    char *(*real_rp)(const char *, char *) = next_symbol(&realpath_cache, "realpath");
+    if (!real_rp) return 0;
+
+    const char *sys_root = "/sys";
+#ifdef ENGINE_UI_HOOK_TEST
+    if (sqlite_sys_root_override && sqlite_sys_root_override[0]) sys_root = sqlite_sys_root_override;
+#endif
+    char sys_link[512], sys_real[PATH_MAX];
+    int n = snprintf(sys_link, sizeof sys_link, "%s/dev/block/%u:%u", sys_root, maj, min);
+    if (n < 0 || (size_t)n >= sizeof sys_link) return 0;
+    if (!real_rp(sys_link, sys_real)) return 0;
+    if (strstr(sys_real, "/usb") != NULL) return 0;
+    if (!sqlite_sysfs_strip_partition(sys_real)) return 0;
+
+    const char *base = sqlite_basename_ptr(sys_real);
+    if (!strncmp(base, "dm-", 3)) {
+        char slaves_dir[PATH_MAX + 32];
+        n = snprintf(slaves_dir, sizeof slaves_dir, "%s/slaves", sys_real);
+        if (n < 0 || (size_t)n >= sizeof slaves_dir) return 0;
+        DIR *d = opendir(slaves_dir);
+        if (!d) return 0;
+        int count = 0, ok = 1;
+        struct dirent *e;
+        while ((e = readdir(d)) != NULL) {
+            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+            count++;
+            char slave_link[PATH_MAX + 320], slave_real[PATH_MAX];
+            int sn = snprintf(slave_link, sizeof slave_link, "%s/%s", slaves_dir, e->d_name);
+            if (sn < 0 || (size_t)sn >= sizeof slave_link || !real_rp(slave_link, slave_real) ||
+                !sqlite_sysfs_strip_partition(slave_real) || !sqlite_sysfs_leaf_is_fixed_internal(slave_real)) {
+                ok = 0;
+                break;
+            }
+        }
+        closedir(d);
+        return ok && count > 0;
+    }
+    return sqlite_sysfs_leaf_is_fixed_internal(sys_real);
+}
+
+static int sqlite_is_verified_internal_path(const char *local_path) {
+    char *(*real_rp)(const char *, char *) = next_symbol(&realpath_cache, "realpath");
+    if (!local_path || !local_path[0] || !real_rp) return 0;
+    char resolved[PATH_MAX];
+    if (!real_rp(local_path, resolved)) return 0;
+    if (!sqlite_path_has_internal_prefix(resolved)) return 0;
+
+    struct stat st;
+    if (lstat(resolved, &st) != 0 || !S_ISREG(st.st_mode)) return 0;
+
+    int skip_statfs = 0;
+    unsigned maj = (unsigned)major(st.st_dev);
+    unsigned min = (unsigned)minor(st.st_dev);
+#ifdef ENGINE_UI_HOOK_TEST
+    if (sqlite_test_dev_override_set) {
+        skip_statfs = 1;
+        maj = sqlite_test_dev_major;
+        min = sqlite_test_dev_minor;
+    }
+#endif
+    if (!skip_statfs) {
+        struct statfs64 sfs;
+        if (statfs64(resolved, &sfs) != 0) return 0;
+        unsigned long ft = (unsigned long)sfs.f_type;
+        if (ft == 0x65735546UL /* FUSE */ || ft == 0x6969UL /* NFS */ ||
+            ft == 0x517BUL /* SMB */ || ft == 0xFF534D42UL /* CIFS */ ||
+            ft == 0xFE534D42UL /* SMB2 */ || ft == 0x01021994UL /* TMPFS */ ||
+            ft == 0x794C7630UL /* OVERLAYFS */)
+            return 0;
+    }
+    return sqlite_sysfs_dev_is_fixed_internal(maj, min);
+}
+
 static int sqlite_is_prewarm_db(const char *path) {
     if (!path || !strstr(path, "/Database2/")) return 0;
     const char *base = sqlite_basename_ptr(path);
@@ -5341,7 +5495,11 @@ static void *db_prewarm_worker(void *arg) {
     for (;;) {
         char path[PATH_MAX];
         pthread_mutex_lock(&db_prewarm_mu);
+#ifdef ENGINE_UI_HOOK_TEST
+        while (db_prewarm_head == db_prewarm_tail || db_prewarm_test_hold) {
+#else
         while (db_prewarm_head == db_prewarm_tail) {
+#endif
             free(buf);
             buf = NULL;
             db_prewarm_busy = 0;
@@ -5415,28 +5573,38 @@ static void *db_prewarm_worker(void *arg) {
 static void db_prewarm_enqueue(const char *path) {
     if (!path || !path[0] || strlen(path) >= PATH_MAX) return;
     int need_start = 0;
+    unsigned long long dropped = 0;
     pid_t pid = getpid();
     pthread_mutex_lock(&db_prewarm_mu);
     if (!db_prewarm_started || db_prewarm_pid != pid) {
+        if (db_prewarm_started && db_prewarm_pid != pid) {
+            db_prewarm_head = 0;
+            db_prewarm_tail = 0;
+            db_prewarm_busy = 0;
+        }
         db_prewarm_pid = pid;
         db_prewarm_started = 1;
         need_start = 1;
     }
-    if (db_prewarm_tail - db_prewarm_head < DB_PREWARM_QUEUE_CAP) {
-        int dup = 0;
-        for (unsigned i = db_prewarm_head; i < db_prewarm_tail; ++i) {
-            if (!strcmp(db_prewarm_queue[i % DB_PREWARM_QUEUE_CAP], path)) {
-                dup = 1;
-                break;
-            }
-        }
-        if (!dup) {
-            snprintf(db_prewarm_queue[db_prewarm_tail % DB_PREWARM_QUEUE_CAP], PATH_MAX, "%s", path);
-            db_prewarm_tail++;
-            pthread_cond_signal(&db_prewarm_cv);
+    int dup = 0;
+    for (unsigned i = db_prewarm_head; i != db_prewarm_tail; ++i) {
+        if (!strcmp(db_prewarm_queue[i % DB_PREWARM_QUEUE_CAP], path)) {
+            dup = 1;
+            break;
         }
     }
+    if (!dup) {
+        if ((unsigned)(db_prewarm_tail - db_prewarm_head) >= DB_PREWARM_QUEUE_CAP) {
+            db_prewarm_head++;
+            dropped = __atomic_add_fetch(&db_prewarm_dropped_overflow, 1ULL, __ATOMIC_RELAXED);
+        }
+        snprintf(db_prewarm_queue[db_prewarm_tail % DB_PREWARM_QUEUE_CAP], PATH_MAX, "%s", path);
+        db_prewarm_tail++;
+        pthread_cond_signal(&db_prewarm_cv);
+    }
     pthread_mutex_unlock(&db_prewarm_mu);
+    if (dropped == 1 || (dropped > 1 && (dropped & (dropped - 1)) == 0))
+        fprintf(stderr, "engine-ui-hook: prewarm queue full, evicted oldest entry (total=%llu)\n", dropped);
     if (need_start) start_thread(db_prewarm_worker);
 }
 
@@ -5453,6 +5621,7 @@ static void tune_database(int rc, const char *filename, void **db) {
     int is_mem = 0, is_net = 0;
     int local_ok = sqlite_extract_local_path(filename, local_path, sizeof local_path, &is_mem, &is_net);
     if (is_mem) return;
+    if (!is_net && local_ok) sc_stream_ov_invalidate_neg_cache();
     if (!is_net && local_ok && sqlite_is_master_db(local_path)) {
         unsigned mem = sqlite_mem_total_mib();
         int cache_kb;
@@ -5464,6 +5633,8 @@ static void tune_database(int rc, const char *filename, void **db) {
         if (mem >= 1536) { cache_kb = 24000; mmap_bytes = 33554432LL; }
         else { cache_kb = 16000; mmap_bytes = 16777216LL; }
 #endif
+        /* Removable USB/SD hot-unplug delivers SIGBUS on active SQLite mmap mappings; restrict mmap_size > 0 strictly to verified internal storage. */
+        if (!sqlite_is_verified_internal_path(local_path)) mmap_bytes = 0;
         char sql[256];
         snprintf(sql, sizeof sql,
                  "PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; "
@@ -5471,7 +5642,7 @@ static void tune_database(int rc, const char *filename, void **db) {
                  cache_kb, mmap_bytes);
         sqlite_exec_original(*db, sql, NULL, NULL, NULL);
     } else {
-        sqlite_exec_original(*db, "PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -8000;",
+        sqlite_exec_original(*db, "PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -8000; PRAGMA main.mmap_size = 0;",
                              NULL, NULL, NULL);
     }
     if (!is_net && local_ok && is_engine() && sqlite_is_prewarm_db(local_path))
@@ -5740,9 +5911,15 @@ static void rbs_fill_path(void *db, const char *main, const char *path, int n) {
 
 static int rbx_prepare(void *db, const char *sql, int n, unsigned flags, void *old, void **stmt, const char **tail) {
     sc_rbb_bump_prep_epoch();
-    if (!analysis_filling && sql && sql[0] == 'S' &&
-        (n < 0 || (size_t)n > sizeof SC_RBX_ANALYSIS_SELECT - 1) && !strncmp(sql, "SELECT tr", 9))
-        rbx_fill(db, 0, sql, n);
+    if (!analysis_filling && sql) {
+        int rem = n;
+        const char *s = sc_sql_skip_ws_and_comments_n(sql, n, &rem);
+        if (s && (rem < 0 || (size_t)rem > sizeof SC_RBX_ANALYSIS_SELECT - 1) &&
+            sc_sql_istarts_with_n(s, rem, "SELECT", 6) &&
+            (rem < 0 || rem > 6) &&
+            (sc_sql_is_ws((unsigned char)s[6]) || s[6] == '/' || s[6] == '-'))
+            rbx_fill(db, 0, s, rem);
+    }
     return rbx_prepare_original(db, sql, n, flags, old, stmt, tail);
 }
 
@@ -5750,9 +5927,14 @@ static int rbx_bind(void *stmt, int i, long long value) {
     int rc = rbx_bind_original(stmt, i, value);
     if (!rc && i == 1 && value > 0 && !analysis_filling && stmt) {
         const char *sql = rbx_statement_sql(stmt);
-        if (sql && sql[0] == 'S' && !strncmp(sql, "SELECT ", 7)) {
-            const int track_read = (sql[7] == 't' && sql[8] == '.') ? sc_shadow_analysis_bound(sql) : 0;
-            const int perf_read = (!track_read && sql[7] == 't' && sql[8] == 'r') ? sc_rbx_analysis_bound(sql) : 0;
+        const char *s = sc_sql_skip_ws_and_comments(sql);
+        if (s && sc_sql_istarts_with_n(s, -1, "SELECT", 6) &&
+            (sc_sql_is_ws((unsigned char)s[6]) || s[6] == '/' || s[6] == '-')) {
+            const char *after = sc_sql_skip_ws_and_comments(s + 6);
+            const int track_read = (after && sc_sql_istarts_with_n(after, -1, "t.", 2))
+                                       ? sc_shadow_analysis_bound(s) : 0;
+            const int perf_read = (!track_read && after && sc_sql_istarts_with_n(after, -1, "tr", 2))
+                                      ? sc_rbx_analysis_bound(s) : 0;
             if (track_read || perf_read) {
                 const char *drive = sc_rbs_enabled ? sc_rbs_drive(&rbx_sqlite, rbx_statement_db(stmt)) : NULL;
                 if (drive)
@@ -5772,12 +5954,17 @@ static int rbx_bind(void *stmt, int i, long long value) {
 static int rbx_bind_text(void *stmt, int i, const char *text, int n, void (*dtor)(void *)) {
     if ((i == 1 || i == 2) && text && n && *text && !analysis_filling && stmt && sc_rbs_enabled) {
         const char *sql = rbx_statement_sql(stmt);
-        if (sql && sql[0] == 'S' && !strncmp(sql, "SELECT t.", 9)) {
-            const int max_i = sc_rbs_path_bound(sql);
-            if (max_i && i <= max_i) {
-                void *db = rbx_statement_db(stmt);
-                const char *drive = db ? sc_rbs_drive(&rbx_sqlite, db) : NULL;
-                if (drive) rbs_fill_path(db, drive, text, n);
+        const char *s = sc_sql_skip_ws_and_comments(sql);
+        if (s && sc_sql_istarts_with_n(s, -1, "SELECT", 6) &&
+            (sc_sql_is_ws((unsigned char)s[6]) || s[6] == '/' || s[6] == '-')) {
+            const char *after = sc_sql_skip_ws_and_comments(s + 6);
+            if (after && sc_sql_istarts_with_n(after, -1, "t.", 2)) {
+                const int max_i = sc_rbs_path_bound(s);
+                if (max_i && i <= max_i) {
+                    void *db = rbx_statement_db(stmt);
+                    const char *drive = db ? sc_rbs_drive(&rbx_sqlite, db) : NULL;
+                    if (drive) rbs_fill_path(db, drive, text, n);
+                }
             }
         }
     }
@@ -7473,7 +7660,6 @@ static char *rbb_realpath_after(int saved, char *got, const char *path, char *re
     return art;
 }
 
-static void *realpath_cache;
 HF_INTERPOSE(HF_ALWAYS)
 char *realpath(const char *restrict path, char *restrict resolved) {
     char *(*real)(const char *, char *) = next_symbol(&realpath_cache, "realpath");

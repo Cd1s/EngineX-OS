@@ -32,6 +32,7 @@
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
+#include "sql_match.h"
 
 #ifndef MFD_CLOEXEC
 #define MFD_CLOEXEC 0x0001U
@@ -1746,7 +1747,10 @@ static const struct sc_rbb_stmt_meta *sc_rbb_inspect_stmt(void *stmt) {
     m.col_analyzed = -1;
     m.col_overview = -1;
 
-    if (sql && n > 0 && !strncasecmp(sql, "SELECT ", 7) && !sc_rbb_sql_has_path_filter(sql)) {
+    const char *s = sc_sql_skip_ws_and_comments(sql);
+    if (s && n > 0 && sc_sql_istarts_with_n(s, -1, "SELECT", 6) &&
+        (sc_sql_is_ws((unsigned char)s[6]) || s[6] == '/' || s[6] == '-') &&
+        !sc_rbb_sql_has_path_filter(s)) {
         const char *fname = db ? sc_rbb_sq.db_filename(db, "main") : NULL;
         char mount[PATH_MAX];
         const char *rel = NULL;
@@ -1765,7 +1769,7 @@ static const struct sc_rbb_stmt_meta *sc_rbb_inspect_stmt(void *stmt) {
                         m.col_overview = i;
                 }
                 if (m.col_analyzed >= 0 || m.col_overview >= 0) {
-                    if (m.col_id < 0) m.inline_id = sc_rbb_sql_inline_id(sql);
+                    if (m.col_id < 0) m.inline_id = sc_rbb_sql_inline_id(s);
                     if (m.col_id >= 0 || m.inline_id > 0) {
                         pthread_mutex_lock(&sc_rbb_mu);
                         if (sc_rbb_tbl[slot].used && sc_rbb_tbl[slot].has_index) {

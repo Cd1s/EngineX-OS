@@ -34,6 +34,7 @@
 #endif
 
 #include "rekordbox_analysis.h"
+#include "sql_match.h"
 
 // What the hook shares with pkg/rbstate. test_rekordbox_stage.py holds them to the Go source.
 #define SC_RBS_RULES 6                         // rbstate.Rules: a line of other rules is another build's
@@ -770,17 +771,18 @@ static void sc_rbs_conn_mark_bad(void *db, const char *main) {
 //   SELECT t.id, t.playOrder, ... FROM Track AS t ... WHERE t.path = ? [OR t.path = ?]
 // Returns the number of bound path parameters (1 or 2), or 0 for any other statement.
 static int sc_rbs_path_bound(const char *sql) {
-    if (!sql || strncmp(sql, SC_RBS_TRACK_READ, sizeof SC_RBS_TRACK_READ - 1)) return 0;
-    const char *where = strstr(sql, " WHERE t.path = ?");
-    if (!where || strchr(sql, '?') != where + sizeof " WHERE t.path = " - 1) return 0;
+    const char *s = sc_sql_skip_ws_and_comments(sql);
+    if (!s || !sc_sql_istarts_with_n(s, -1, SC_RBS_TRACK_READ, sizeof SC_RBS_TRACK_READ - 1)) return 0;
+    const char *where = sc_sql_istrstr(s, " WHERE t.path = ?");
+    if (!where || strchr(s, '?') != where + sizeof " WHERE t.path = " - 1) return 0;
     int count = 1;
-    sql = where + sizeof " WHERE t.path = ?" - 1;
-    if (!strncmp(sql, " OR t.path = ?", sizeof " OR t.path = ?" - 1)) {
+    s = where + sizeof " WHERE t.path = ?" - 1;
+    if (sc_sql_istarts_with_n(s, -1, " OR t.path = ?", sizeof " OR t.path = ?" - 1)) {
         count = 2;
-        sql += sizeof " OR t.path = ?" - 1;
+        s += sizeof " OR t.path = ?" - 1;
     }
-    for (; *sql == ' ' || *sql == ';'; sql++) {}
-    return *sql ? 0 : count;
+    for (; sc_sql_is_ws((unsigned char)*s) || *s == ';'; s++) {}
+    return *s ? 0 : count;
 }
 
 static void sc_rbs_escape_sql(const char *src, char *dst, size_t cap) {
