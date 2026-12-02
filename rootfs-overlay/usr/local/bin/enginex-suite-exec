@@ -23,10 +23,15 @@ decompress() {
         *) if command -v xz >/dev/null 2>&1; then xz -dc "$1"; else busybox xzcat "$1"; fi ;;
     esac
 }
-# Keyed on the archive's content, not mtime: rebuilt releases keep their version,
-# and a binary deployed by hand stays until the next image brings a new archive.
+# Keyed on full archive SHA-256 (never mtime or partial byte slices), so rebuilt
+# or patched archives of any size are always verified; a hand-deployed binary keeps running
+# until the archive's own content changes.
 ID=$(sha256sum < "$ARCHIVE" | cut -d' ' -f1)
-stale() { [ ! -x "$BIN" ] || [ "$(cat "$BIN.id" 2>/dev/null)" != "$ID" ]; }
+stale() {
+    cur_id=
+    [ -x "$BIN" ] && [ -f "$BIN.id" ] && { IFS= read -r cur_id < "$BIN.id" || [ -n "$cur_id" ]; } 2>/dev/null && [ "$cur_id" = "$ID" ] && return 1
+    return 0
+}
 # unpack <dir> [say]: put the archive's suite into <dir> under its lock, or fail without touching what is installed
 # there (no lock, no room): the temporary is removed, the old binary and its id stay. When /data refuses, the marker in
 # memory tells every later start of this boot not to try again; /tmp is memory, so the next boot tries /data.

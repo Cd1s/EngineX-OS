@@ -3874,10 +3874,17 @@ static uint32_t max_node(const struct walk *w, uint32_t node) {
     return top;
 }
 
-static void apply(struct walk *w, uint32_t node, const char *prefix, int depth) {
+static int dir_exists(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static void apply_pruned(struct walk *w, uint32_t node, const char *prefix, int depth, int in_pack, int in_overlay) {
 #if defined(__aarch64__)
     if (w->failed) return; // no address left: the whole pack is dropped anyway
 #endif
+    if (!in_pack && !in_overlay)
+        return;
     uchar *e = w->tree + node * w->node_size;
     uint16_t flags = be16(e + 4);
     char name[128], path[512];
@@ -3892,22 +3899,27 @@ static void apply(struct walk *w, uint32_t node, const char *prefix, int depth) 
     if (flags & FLAG_DIRECTORY) {
         if (depth > 32)
             return;
+        int child_pack = in_pack;
+        int child_overlay = in_overlay;
+        if (node != 0) {
+            char dir[700];
+            child_pack = in_pack && snprintf(dir, sizeof dir, "%s%s", w->pack, path) < (int)sizeof dir && dir_exists(dir);
+            child_overlay = in_overlay && snprintf(dir, sizeof dir, UI_ROOT "/mods-overlay%s", path) < (int)sizeof dir && dir_exists(dir);
+            if (!child_pack && !child_overlay)
+                return;
+        }
         uint32_t count = be32(e + 6), first = be32(e + 10);
         for (uint32_t i = 0; i < count; i++)
-            apply(w, first + i, path, depth + 1);
+            apply_pruned(w, first + i, path, depth + 1, child_pack, child_overlay);
         return;
     }
     char file[700];
     uchar *blob = NULL;
     // A QML mod's file wins over the pack, which stays untouched (quarantine switches mods off).
-    if (w->has_overlay) {
-        snprintf(file, sizeof file, UI_ROOT "/mods-overlay%s", path);
+    if (in_overlay && snprintf(file, sizeof file, UI_ROOT "/mods-overlay%s", path) < (int)sizeof file)
         blob = load_blob(file);
-    }
-    if (!blob) {
-        snprintf(file, sizeof file, "%s%s", w->pack, path);
+    if (!blob && in_pack && snprintf(file, sizeof file, "%s%s", w->pack, path) < (int)sizeof file)
         blob = load_blob(file);
-    }
     if (!blob)
         return;
 #if defined(__aarch64__)
@@ -3929,6 +3941,12 @@ static void apply(struct walk *w, uint32_t node, const char *prefix, int depth) 
     w->replaced++;
 }
 
+#ifdef ENGINE_UI_HOOK_TEST
+static __attribute__((unused)) void apply(struct walk *w, uint32_t node, const char *prefix, int depth) {
+    apply_pruned(w, node, prefix, depth, dir_exists(w->pack), w->has_overlay);
+}
+#endif
+
 HF_INTERPOSE(HF_ALWAYS)
 int _Z21qRegisterResourceDataiPKhS0_S0_(int version, const uchar *tree, const uchar *names, const uchar *data) {
     static void *cache;
@@ -3944,13 +3962,16 @@ int _Z21qRegisterResourceDataiPKhS0_S0_(int version, const uchar *tree, const uc
     struct walk w = {.tree = (uchar *)tree, .names = names, .data = data, .node_size = version >= 2 ? 22 : 14,
                   .has_overlay = access(UI_ROOT "/mods-quarantined", F_OK) != 0 && access(UI_ROOT "/mods-overlay", F_OK) == 0};
     pack_dir(w.pack, sizeof w.pack);
+    int has_pack = dir_exists(w.pack);
+    if (!has_pack && !w.has_overlay)
+        return real(version, tree, names, data);
     size_t bytes = (size_t)(max_node(&w, 0) + 1) * w.node_size;
     uchar *copy = malloc(bytes);
     if (!copy)
         return real(version, tree, names, data);
     memcpy(copy, tree, bytes);
     w.tree = copy;
-    apply(&w, 0, "", 0);
+    apply_pruned(&w, 0, "", 0, has_pack, w.has_overlay);
 #if defined(__aarch64__)
     if (w.failed) {
         fprintf(stderr, "engine-ui-hook: %s: no address for a pack file, stock UI\n", w.pack);

@@ -10092,6 +10092,64 @@ class EngineLightingDefaultOffAndPersistTest(unittest.TestCase):
                             expected["childorder"].insert(0, "SoundSwitchViewEnabled")
                         self.assertEqual(result, original)
 
+    def test_guard_handles_large_planck_state_and_skips_unchanged_writes(self):
+        import os
+        big_data = {
+            "data": {
+                "Decks": {"SoundSwitchViewEnabled": {"state": True, "type": 1}},
+                "GUI": {
+                    "childorder": ["Pads", "Escaped\\\"Key", "SoundSwitchViewEnabled"],
+                    "children": {
+                        "Pads": {"string": "x\\\"y\\\\\"z", "type": 4},
+                        "BigFiller": {"blob": "A" * 28000, "list": [1, 2, 3, True, False, None]},
+                        "SoundSwitchViewEnabled": {"state": False, "type": 1},
+                    },
+                    "type": "Node",
+                },
+            }
+        }
+        awk_variants = [False]
+        bb = shutil.which("busybox") or str(LAB / "sclive4-rea61-followup/rootfs/usr/bin/busybox")
+        if Path(bb).is_file():
+            awk_variants.append(Path(bb))
+        for compact in (False, True):
+            for busybox_awk in awk_variants:
+                with self.subTest(compact=compact, busybox=bool(busybox_awk)), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    ui, state = root / "ui", root / "state"
+                    ui.mkdir()
+                    state.mkdir()
+                    path = state / "PlanckGuiState.json"
+                    before_text = json.dumps(big_data, indent=None if compact else 4)
+                    path.write_text(before_text)
+                    os.utime(path, (1700000000, 1700000000))
+                    path_env = os.environ["PATH"]
+                    if busybox_awk:
+                        bin_dir = root / "bin"
+                        bin_dir.mkdir()
+                        (bin_dir / "awk").symlink_to(busybox_awk)
+                        path_env = str(bin_dir) + ":" + path_env
+                    env = dict(os.environ, PATH=path_env, ENGINEX_UI_DIR=str(ui), ENGINEX_PRIMARY_UI_DIR=str(ui),
+                               ENGINEX_MIGRATION=str(MIGRATION), ENGINEX_LEGACY_UI_DIR=str(ui), ENGINEX_STATE_DIR=str(state),
+                               ENGINEX_STREAMING_ACCOUNTS=str(root / "accounts"),
+                               ENGINEX_ENGINE_DATA_DIR=str(root / "engine"),
+                               ENGINEX_ASSIGNMENT_DIR=str(root / "assign"),
+                               ENGINEX_ASSIGNMENT_PATCHED=str(root / "patched"), ENGINEX_ENGINE_GUARDIAN="/bin/false",
+                               ENGINEX_RB_BRIDGE="/bin/false")
+                    # Matching lighting=0 must not rewrite the 30 KB JSON file.
+                    res = subprocess.run(["sh", str(REPO / "rootfs-overlay/etc/enginex/engine-ui-guard"), "pre"], env=env, capture_output=True, text=True)
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    self.assertEqual(path.stat().st_mtime, 1700000000)
+                    self.assertEqual(path.read_text(), before_text)
+                    # Toggling lighting=1 must update GUI only and leave nested Decks untouched.
+                    (ui / "settings.conf").write_text("engine_lighting=1\n")
+                    res = subprocess.run(["sh", str(REPO / "rootfs-overlay/etc/enginex/engine-ui-guard"), "pre"], env=env, capture_output=True, text=True)
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    updated = json.loads(path.read_text())
+                    self.assertEqual(updated["data"]["GUI"]["children"]["SoundSwitchViewEnabled"], {"state": True, "type": 1})
+                    self.assertEqual(updated["data"]["Decks"]["SoundSwitchViewEnabled"], {"state": True, "type": 1})
+                    self.assertEqual(updated["data"]["GUI"]["children"]["Pads"]["string"], 'x\\"y\\\\"z')
+
     def test_stock_switch_and_non_toggleable_startup_in_all_packs(self):
         for version, skin in (("5.0.4", "EmbeddedCommon"), ("5.3.0", "Embedded")):
             qrc = LAB / version / "qrc"

@@ -1,6 +1,7 @@
 [Unit]
 Description=EngineX On-Device Stream Sync & CPU3 Audio Analyzer Console
-After=local-fs.target network.target data.mount enginex-deemixd.service
+Wants=enginex-prepare.service
+After=local-fs.target data.mount enginex-prepare.service enginex-deemixd.service
 
 [Service]
 Type=simple

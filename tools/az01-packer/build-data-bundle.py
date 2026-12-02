@@ -183,8 +183,12 @@ set -eu
 
 # Reclaim rebuildable bloat before leave takes its lock if /data is nearly full (#244/#291).
 dest_early="${ENGINEX_CUSTOM:-/data/enginex}"
-if [ "$#" = 0 ] && [ -d "$dest_early" ] && [ "$(avail_kib "$dest_early")" -lt 16384 ]; then
-    reclaim_rebuildable "$dest_early"
+if [ "$#" = 0 ] && [ -z "${ENGINEX_SPACE_CHECKED:-}" ] && [ -d "$dest_early" ]; then
+    if [ "$(avail_kib "$dest_early")" -lt 16384 ]; then
+        reclaim_rebuildable "$dest_early"
+    fi
+    ENGINEX_SPACE_CHECKED=1
+    export ENGINEX_SPACE_CHECKED
 fi
 
 # The suite holds the upgrade lock through migration and activation. The child marker
@@ -234,7 +238,7 @@ if [ "$#" = 0 ] && [ -d "$dest/.install-old" ] && [ ! -L "$dest/.install-old" ];
 fi
 @MIGRATE_IF_DEFAULT@
 # The guard belongs to this invocation; daemons it starts must take their own lock later.
-unset ENGINEX_LEAVE_LOCKED ENGINEX_LEAVE_PID
+unset ENGINEX_LEAVE_LOCKED ENGINEX_LEAVE_PID ENGINEX_SPACE_CHECKED
 
 check_gen2_tz_newer() {
     tz_file="$dest/state/timezone"
@@ -361,6 +365,26 @@ restore_gen2_timezone() {
     fi
 }
 
+mp3_mount_fp() {
+    _mm_m=$1
+    _mm_d="$_mm_m/Engine Library/Database2"
+    _mm_db="$_mm_d/m.db"
+    _mm_st="$_mm_d/.enginex-mp3-grid-stamp"
+    [ -f "$_mm_db" ] && [ -f "$_mm_st" ] && [ ! -s "$_mm_db-wal" ] && [ ! -s "$_mm_db-journal" ] || return 1
+    _mm_line=
+    { IFS= read -r _mm_line < "$_mm_st" || [ -n "$_mm_line" ]; } 2>/dev/null || _mm_line=
+    case $_mm_line in v1|v1\ *) ;; *) return 1 ;; esac
+    _mm_dbst=$(stat -c '%s:%Y' "$_mm_db" 2>/dev/null) || return 1
+    _mm_sz=${_mm_dbst%%:*}
+    case $_mm_sz in ''|*[!0-9]*) return 1 ;; esac
+    [ "$_mm_sz" -ge 100 ] || return 1
+    _mm_dbh=$(dd if="$_mm_db" bs=4096 count=1 2>/dev/null | sha256sum 2>/dev/null) || return 1
+    _mm_dbh=${_mm_dbh%% *}
+    [ "${#_mm_dbh}" -eq 64 ] || return 1
+    _mm_sst=$(stat -c '%s:%Y' "$_mm_st" 2>/dev/null) || return 1
+    printf '%s|%s:%s|%s\n' "${_mm_m##*/}" "$_mm_dbst" "$_mm_dbh" "$_mm_sst"
+}
+
 # rekordbox sticks already mounted when the hook was not yet active (present at boot).
 convert_mounted() {
     [ ! -e "$dest/ui/safe-mode" ] || return 0
@@ -372,10 +396,30 @@ convert_mounted() {
             fi
         done
     fi
+    fp_file="$dest/state/mp3-grid-mounts.fp"
     if [ -x "$bin_dir/engine-guardian" ]; then
         for m in "${ENGINEX_MEDIA_ROOT:-/media}"/*; do
             if [ ! -d "$m/PIONEER" ] && [ ! -d "$m/.PIONEER" ] && [ -f "$m/Engine Library/Database2/m.db" ]; then
-                "$bin_dir/engine-guardian" --heal-mount "$m" --fix-mp3-grids --timeout 5s >/dev/null 2>&1 || :
+                skip_mp3=
+                if cur_fp=$(mp3_mount_fp "$m") && [ -f "$fp_file" ] && grep -Fqx -- "$cur_fp" "$fp_file" 2>/dev/null; then
+                    skip_mp3=1
+                fi
+                if [ -z "$skip_mp3" ]; then
+                    if "$bin_dir/engine-guardian" --heal-mount "$m" --fix-mp3-grids --timeout 5s >/dev/null 2>&1; then
+                        if new_fp=$(mp3_mount_fp "$m"); then
+                            mkdir -p "$dest/state" 2>/dev/null || :
+                            _mkey=${m##*/}
+                            {
+                                if [ -f "$fp_file" ]; then
+                                    awk -v key="$_mkey" -F'|' '$1 != key { print }' "$fp_file" 2>/dev/null || :
+                                fi
+                                printf '%s\n' "$new_fp"
+                            } | tail -n 32 > "$fp_file.tmp.$$" 2>/dev/null &&
+                                mv -f "$fp_file.tmp.$$" "$fp_file" 2>/dev/null ||
+                                rm -f "$fp_file.tmp.$$" 2>/dev/null || :
+                        fi
+                    fi
+                fi
             fi
         done
     fi
@@ -408,10 +452,6 @@ fi
 
 if [ -d "$dest" ] && [ ! -L "$dest/gen2-unlocked" ]; then
     [ -e "$dest/gen2-locked" ] || [ -e "$dest/gen2-unlocked" ] || printf '1\n' > "$dest/gen2-unlocked" 2>/dev/null || :
-fi
-
-if [ "$#" = 0 ] && [ -d "$dest" ] && [ "$(avail_kib "$dest")" -lt 16384 ]; then
-    reclaim_rebuildable "$dest"
 fi
 
 # Names of releases before 5.3.0.5 (#234). Their updater ends its daemons by name and runs this
@@ -641,7 +681,7 @@ if [ -x "$bin_dir/stream-sync" ]; then
     cat <<EOF > /run/systemd/system/enginex-stream-sync.service
 [Unit]
 Description=EngineX Stream Sync & Audio Analyzer Console
-After=network.target enginex-deemixd.service
+After=enginex-deemixd.service
 
 [Service]
 Type=simple
@@ -699,7 +739,7 @@ if [ -x "$bin_dir/enginex-deemixd" ] && [ -n "$deemixd_on" ]; then
     cat <<EOF > /run/systemd/system/enginex-deemixd.service
 [Unit]
 Description=EngineX Deezer Download Queue
-After=network.target
+After=local-fs.target
 
 [Service]
 Type=simple

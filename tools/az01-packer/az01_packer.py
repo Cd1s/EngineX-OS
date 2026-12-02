@@ -618,13 +618,14 @@ settle() { # <what> <command...>
 }
 # put <file> <text>: through a temporary file of its own, so a full disk never leaves half a file in the old one's place.
 put() { printf '%s\n' "$2" > "$1.new" && mv -f "$1.new" "$1" || { rm -f "$1.new"; return 1; }; }
-work=$(mktemp -d /data/enginex/.prepare.XXXXXX 2>/dev/null) || work=
+work=
+ensure_work() { [ -n "$work" ] || work=$(mktemp -d /data/enginex/.prepare.XXXXXX 2>/dev/null) || work=; [ -n "$work" ]; }
 trap '[ -z "$work" ] || rm -rf "$work"' 0
 # Public images seed no key: SSH stays off until the owner adds one (#46).
 seed_keys() {
     [ ! -e /data/enginex/authorized_keys ] && [ -s /usr/share/enginex/authorized_keys ] || return 0
     ! hold 'SSH keys' || return 0
-    [ -n "$work" ] && cp /usr/share/enginex/authorized_keys "$work/authorized_keys" &&
+    ensure_work && cp /usr/share/enginex/authorized_keys "$work/authorized_keys" &&
         chmod 600 "$work/authorized_keys" && mv "$work/authorized_keys" /data/enginex/authorized_keys
 }
 # Public images up to 5.0.4.1 seeded every deck with the maintainer's key.
@@ -634,7 +635,7 @@ retire_key() {
         grep -qF "$retired" /data/enginex/authorized_keys &&
         ! grep -qsF "$retired" /usr/share/enginex/authorized_keys || return 0
     ! hold 'SSH keys' || return 0
-    [ -n "$work" ] || return 1
+    ensure_work || return 1
     grep -vF "$retired" /data/enginex/authorized_keys > "$work/authorized_keys"
     # grep says 1 when nothing is left to write, 2 when it could not read or write
     [ $? -le 1 ] && chmod 600 "$work/authorized_keys" && mv "$work/authorized_keys" /data/enginex/authorized_keys
@@ -642,7 +643,7 @@ retire_key() {
 host_key() {
     [ ! -e /data/enginex/ssh_host_ed25519_key ] || return 0
     ! hold 'SSH host key' || return 0
-    [ -n "$work" ] && /usr/bin/ssh-keygen -q -t ed25519 -N '' -f "$work/ssh_host_ed25519_key" &&
+    ensure_work && /usr/bin/ssh-keygen -q -t ed25519 -N '' -f "$work/ssh_host_ed25519_key" &&
         mv "$work/ssh_host_ed25519_key" /data/enginex/ssh_host_ed25519_key &&
         mv "$work/ssh_host_ed25519_key.pub" /data/enginex/ssh_host_ed25519_key.pub
 }
@@ -659,11 +660,15 @@ install_ui() {
     archive=${ENGINEX_UI_ARCHIVE:-/usr/share/enginex/ui-packs.tar.xz}
     ui=${ENGINEX_UI_DIR:-/data/enginex/ui}
     [ -f "$archive" ] || return 0
-    version=$(cat /etc/enginex/version.txt 2>/dev/null || echo unknown)
-    # Releases keep their version (5.0.4.1) across rebuilds: also key on the archive.
+    version=
+    [ ! -f /etc/enginex/version.txt ] || { IFS= read -r version < /etc/enginex/version.txt || [ -n "$version" ]; } 2>/dev/null || version=
+    [ -n "$version" ] || version=unknown
+    # Releases keep their version (5.0.4.1) across rebuilds: commit to the full archive digest.
     id=$(sha256sum < "$archive" | cut -d' ' -f1)
-    if [ -d "$ui/packs" ] && [ "$(cat "$ui/.pack-version" 2>/dev/null)" = "$version" ] &&
-        [ "$(cat "$ui/.pack-id" 2>/dev/null)" = "$id" ]; then
+    pack_ver= pack_id=
+    [ ! -f "$ui/.pack-version" ] || { IFS= read -r pack_ver < "$ui/.pack-version" || [ -n "$pack_ver" ]; } 2>/dev/null || pack_ver=
+    [ ! -f "$ui/.pack-id" ] || { IFS= read -r pack_id < "$ui/.pack-id" || [ -n "$pack_id" ]; } 2>/dev/null || pack_id=
+    if [ -d "$ui/packs" ] && [ "$pack_ver" = "$version" ] && [ "$pack_id" = "$id" ]; then
         # Same release: engine-ui-guard owns the crash state (#140). Clearing boot-token
         # here hid every hang from it, so a stuck deck never reached safe-mode.
         return 0

@@ -172,7 +172,8 @@ for dev_dir in "$SYS"/block/sd* "$SYS"/block/mmcblk*; do
     ra="$dev_dir/queue/read_ahead_kb"
     ra_val=1024
     if [ -r "$dev_dir/size" ]; then
-        sectors=$(cat "$dev_dir/size" 2>/dev/null || echo 0)
+        sectors=0
+        { IFS= read -r sectors < "$dev_dir/size" || [ -n "$sectors" ]; } 2>/dev/null || sectors=0
         # 4TB SATA/USB is ~7.8e9 sectors. 32-bit safe: check if >= 10 digits and trunc >= 2000 (~1TB+)
         if [ "${#sectors}" -ge 10 ]; then
             trunc=${sectors%??????}
@@ -184,8 +185,9 @@ for dev_dir in "$SYS"/block/sd* "$SYS"/block/mmcblk*; do
     write_knob "$ra" "$ra_val" quiet
 done
 for scheduler in "$SYS"/block/*/queue/scheduler; do
-    [ -r "$scheduler" ] || continue
-    available=" $(cat "$scheduler") "
+    _sched=
+    [ -r "$scheduler" ] && { IFS= read -r _sched < "$scheduler" || [ -n "$_sched" ]; } 2>/dev/null || continue
+    available=" $_sched "
     case $available in
         # Engine's SchedulerManager sets BFQ with strict guarantees; keep it.
         *\[bfq\]*) ;;
