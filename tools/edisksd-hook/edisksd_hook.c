@@ -2140,7 +2140,7 @@ int mnt_table_parse_file(struct libmnt_table *tb,const char *filename) {
 }
 static int after_mount_at(const char *mount_path,const char *label_target,const char *src,int mode,int64_t deadline) {
     if(!volume(label_target)||safe_path(mount_path,0))return 0;
-    int pioneer=has_export(mount_path),heal=!pioneer&&mode==MOUNT_PRE&&has_engine_db(mount_path);char lib[PATH_MAX];
+    int pioneer=mode!=MOUNT_POST&&has_export(mount_path),heal=!pioneer&&mode==MOUNT_PRE&&has_engine_db(mount_path);char lib[PATH_MAX];
     if(path_join(lib,sizeof lib,mount_path,"Engine Library")||safe_path(lib,1)) {note("unsafe library path rejected on",label_target,errno);return 0;}
     struct stat existing;
     int hfs_ro=HFS_READONLY(mount_path);

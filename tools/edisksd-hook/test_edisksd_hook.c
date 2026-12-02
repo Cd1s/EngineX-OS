@@ -140,7 +140,19 @@ static int test_hfs_rw_mounted(const char *target){return *test_hfs_rw_target&&t
 static int test_dev_present_val = 1;
 static int test_hfs_dev_present(const char *target,const char *src){(void)target;(void)src;return test_dev_present_val;}
 #define HFS_DEV_PRESENT test_hfs_dev_present
+#include <dirent.h>
+static int test_count_readdir_under_post_lock;
+static unsigned test_readdir_under_post_lock;
+static struct dirent *test_readdir(DIR *d);
+#define readdir test_readdir
 #include "edisksd_hook.c"
+#undef readdir
+static struct dirent *test_readdir(DIR *d) {
+    struct dirent *e = readdir(d);
+    if (e && test_count_readdir_under_post_lock && holding_post)
+        test_readdir_under_post_lock++;
+    return e;
+}
 static int64_t test_post_reserve_fn(void) {
     if(test_expire_gen2_stage) {
         FILE *f=fopen("/proc/self/mountinfo","r");
@@ -3026,6 +3038,7 @@ static void test_stock_engine_stick_unaffected(const char *root) {
     join(p,disk,"Engine Library/Artwork/a1.jpg");write_file(p,"stock-jpg");
     join(p,disk,"Music");assert(!make_dirs(p));
     join(p,disk,"Music/track.wav");write_file(p,"stock-audio");
+    for(int i=0;i<128;i++){char name[32];snprintf(name,sizeof name,"track_%03d.wav",i);join(p,disk,name);write_file(p,"root-audio");}
     join(target,MEDIA_ROOT,"STOCK-ENGINE");assert(!make_dirs(target));
 
     join(blog,root,"stock-bridge.log");join(slog,root,"stock-systemd.log");join(glog,root,"stock-guardian.log");
@@ -3040,7 +3053,16 @@ static void test_stock_engine_stick_unaffected(const char *root) {
 
     unsigned slow_before=count_runtime("slow-");
     struct libmnt_context c={.target=target,.source="/dev/sdz1"};
+    test_readdir_under_post_lock=0;test_count_readdir_under_post_lock=1;
     assert(!mnt_context_mount(&c)&&c.status==1);
+    assert(test_readdir_under_post_lock==0);
+    // Direct MOUNT_POST with expired deadline under post_lock also visits zero root entries (#372).
+    pthread_mutex_lock(&post_lock);holding_post=1;
+    test_readdir_under_post_lock=0;
+    after_mount_at(target,target,"/dev/sdz1",MOUNT_POST,now_ms()-1);
+    release_post();
+    test_count_readdir_under_post_lock=0;
+    assert(test_readdir_under_post_lock==0);
     assert(!has_export(target)&&has_engine_db(target));
     // Zero rb-bridge / systemd-run activity; stock guardian heal ran once in pre-mount.
     assert(access(blog,F_OK)==-1&&errno==ENOENT);
