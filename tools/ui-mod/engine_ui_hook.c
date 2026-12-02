@@ -640,8 +640,10 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
                 if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
         }
         ((cfx_process_fn)cfx_process_original)(node, ins, in, outs, out, frames, a, b);
-        int owner = c && (c->dsp_post ? !main : main);
+        int post_owner = c && c->dsp_post && __atomic_load_n(&c->spare, __ATOMIC_ACQUIRE) != NULL;
+        int owner = c && (post_owner ? !main : main);
         if (stereo && owner && c->dsp.current) {
+            if (!post_owner) c->dsp_post = 0;
             // Let the style ring down over stock's own output, then hand the bank back.
             int rmode = c->dsp.mode ? c->dsp.mode : style;
             float rtime = cfx_is_post(rmode) ? c->dsp_time : 0.5f;

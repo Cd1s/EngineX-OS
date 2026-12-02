@@ -622,7 +622,17 @@ static inline int sc_pfx_process(struct sc_pfx_instance *s, float *l, float *r,
         sc_pioneer_fx_planar(n, &nl, &nr, 1, mode);
         if (!sc_pfx_replaces_dry(mode)) { nl -= dl; nr -= dr; }
         if (!mode) nl = nr = 0.0f;
-        sc_ms_mix(&s->ms, dl, dr, &nl, &nr, mode, s->time_ms, s->parameter, 0);
+        if (sc_pfx_replaces_dry(mode)) {
+            if (__atomic_load_n(&s->ms.ready, __ATOMIC_ACQUIRE) == 2 &&
+                ((s->time_ms && sc_ms_effect(mode)) || s->ms.blend > 0.0f)) {
+                float sdl = sc_ms_clean(dl), sdr = sc_ms_clean(dr);
+                float wl = nl - sdl, wr = nr - sdr;
+                sc_ms_mix(&s->ms, sdl, sdr, &wl, &wr, mode, s->time_ms, s->parameter, 0);
+                nl = sdl + wl; nr = sdr + wr;
+            }
+        } else {
+            sc_ms_mix(&s->ms, dl, dr, &nl, &nr, mode, s->time_ms, s->parameter, 0);
+        }
         if (s->fade) {
             int old_mode = __atomic_load_n(&s->bank_state[previous], __ATOMIC_RELAXED) == SC_PFX_LIVE ? o->active_mode : 0;
             if (old_mode) {

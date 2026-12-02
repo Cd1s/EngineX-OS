@@ -261,64 +261,79 @@ static void *test(void *unused) {
           "PropertyTarget 0.50 rings down to bit-exact stock dry (same=%d exact_dry=%d spare_ok=%d)",
           p50.same, p50.exact_dry, p50.spare_passthrough);
 
-    /* Step 5: Post-fader Dub Echo via vtable slot 4 on real node_of(ch1, 0/1) with out != in. */
-    write_settings_atomic("lang=en\npioneer_fx=dub_echo\n");
-    ((value_fn)vt4)(controls[ch1], 0.95f);
-    int pre_exact = 1, post_active = 0, post_finite = 1;
-    for (unsigned b = 0; b < 140; ++b) {
-        float il[BLOCK], ir[BLOCK], ml[BLOCK], mr[BLOCK], ol[BLOCK], orr[BLOCK];
-        float *hin[2] = {il, ir}, *mid[2] = {ml, mr}, *hout[2] = {ol, orr};
-        for (unsigned i = 0; i < BLOCK; ++i) {
-            float x = 0.4f * sinf((float)(b * BLOCK + i) * 0.07f);
-            il[i] = x; ir[i] = -x;
-            ml[i] = mr[i] = ol[i] = orr[i] = 7.0f;
+    /* Step 5: Post-fader Dub Echo & Space via vtable slot 4 on real node_of(ch1, 0/1) with out != in,
+     * covering CCW (0.05) vs CW (0.95) spectral tilt, post-fader tails, and ring-down to dry. */
+    static const struct { const char *name, *conf; } post_fx[2] = {
+        {"Dub Echo", "lang=en\npioneer_fx=dub_echo\n"},
+        {"Space",    "lang=en\npioneer_fx=space\n"},
+    };
+    static const float tilt_knobs[2] = {0.05f, 0.95f};
+    for (unsigned s = 0; s < 2; ++s) {
+        write_settings_atomic(post_fx[s].conf);
+        int pre_exact = 1, post_active = 0, post_finite = 1, tail_finite = 1, ring_finite = 1;
+        double tail_rms[2] = {0.0, 0.0}, hf_ratio[2] = {0.0, 0.0};
+        for (unsigned side = 0; side < 2; ++side) {
+            ((value_fn)vt4)(controls[ch1], tilt_knobs[side]);
+            for (unsigned b = 0; b < 240; ++b) {
+                float il[BLOCK], ir[BLOCK], ml[BLOCK], mr[BLOCK], ol[BLOCK], orr[BLOCK];
+                float *hin[2] = {il, ir}, *mid[2] = {ml, mr}, *hout[2] = {ol, orr};
+                for (unsigned i = 0; i < BLOCK; ++i) {
+                    il[i] = 1.6f * noise(); ir[i] = 1.6f * noise();
+                    ml[i] = mr[i] = ol[i] = orr[i] = 7.0f;
+                }
+                uint32_t ctx[64] = {0};
+                ((process_fn)(base + PROCESS))(node_of((unsigned)ch1, 0), 2, hin, 2, mid, BLOCK, ctx, ctx);
+                if (memcmp(ml, il, sizeof ml) || memcmp(mr, ir, sizeof mr)) pre_exact = 0;
+                ((process_fn)(base + PROCESS))(node_of((unsigned)ch1, 1), 2, mid, 2, hout, BLOCK, ctx, ctx);
+                for (unsigned i = 0; i < BLOCK; ++i) {
+                    if (!isfinite(ol[i]) || !isfinite(orr[i]) || fabsf(ol[i]) > 1.0f || fabsf(orr[i]) > 1.0f) post_finite = 0;
+                    if (fabsf(ol[i] - ml[i]) > 1e-4f) post_active = 1;
+                }
+            }
+            double tail_e = 0.0, e_l = 0.0, diff_e = 0.0;
+            for (unsigned b = 0; b < 160; ++b) {
+                float ml[BLOCK] = {0}, mr[BLOCK] = {0}, ol[BLOCK], orr[BLOCK];
+                float *mid[2] = {ml, mr}, *hout[2] = {ol, orr};
+                for (unsigned i = 0; i < BLOCK; ++i) { ol[i] = orr[i] = 7.0f; }
+                uint32_t ctx[64] = {0};
+                ((process_fn)(base + PROCESS))(node_of((unsigned)ch1, 1), 2, mid, 2, hout, BLOCK, ctx, ctx);
+                for (unsigned i = 0; i < BLOCK; ++i) {
+                    if (!isfinite(ol[i]) || !isfinite(orr[i]) || fabsf(ol[i]) > 1.0f || fabsf(orr[i]) > 1.0f) tail_finite = 0;
+                    tail_e += (double)ol[i] * ol[i] + (double)orr[i] * orr[i];
+                    e_l += (double)ol[i] * ol[i];
+                    if (i > 0) diff_e += (double)(ol[i] - ol[i - 1]) * (ol[i] - ol[i - 1]);
+                }
+            }
+            tail_rms[side] = sqrt(tail_e / (160.0 * BLOCK * 2.0));
+            hf_ratio[side] = e_l > 0.0 ? diff_e / e_l : 0.0;
+            ((value_fn)vt4)(controls[ch1], 0.50f);
+            for (unsigned b = 0; b < 160; ++b) {
+                float z[BLOCK] = {0}, ml[BLOCK], mr[BLOCK], ol[BLOCK], orr[BLOCK];
+                float *zin[2] = {z, z}, *mid[2] = {ml, mr}, *hout[2] = {ol, orr};
+                for (unsigned i = 0; i < BLOCK; ++i) { ml[i] = mr[i] = ol[i] = orr[i] = 7.0f; }
+                uint32_t ctx[64] = {0};
+                ((process_fn)(base + PROCESS))(node_of((unsigned)ch1, 0), 2, zin, 2, mid, BLOCK, ctx, ctx);
+                ((process_fn)(base + PROCESS))(node_of((unsigned)ch1, 1), 2, mid, 2, hout, BLOCK, ctx, ctx);
+                for (unsigned i = 0; i < BLOCK; ++i) {
+                    if (!isfinite(ol[i]) || !isfinite(orr[i]) || fabsf(ol[i]) > 1.0f || fabsf(orr[i]) > 1.0f) ring_finite = 0;
+                }
+            }
+            usleep(200000);
         }
-        uint32_t ctx[64] = {0};
-        ((process_fn)(base + PROCESS))(node_of((unsigned)ch1, 0), 2, hin, 2, mid, BLOCK, ctx, ctx);
-        if (memcmp(ml, il, sizeof ml) || memcmp(mr, ir, sizeof mr)) pre_exact = 0;
-        ((process_fn)(base + PROCESS))(node_of((unsigned)ch1, 1), 2, mid, 2, hout, BLOCK, ctx, ctx);
-        for (unsigned i = 0; i < BLOCK; ++i) {
-            if (!isfinite(ol[i]) || !isfinite(orr[i]) || fabsf(ol[i]) > 1.0f || fabsf(orr[i]) > 1.0f) post_finite = 0;
-            if (fabsf(ol[i] - ml[i]) > 1e-4f) post_active = 1;
-        }
+        struct pair p_post_reset = render((unsigned)ch1, (unsigned)ch2, 20, 1);
+        CHECK(pre_exact && post_active && post_finite,
+              "%s runs on spare (+0x3c) while node (+0x38) passes pre-fader dry through (pre=%d active=%d finite=%d)",
+              post_fx[s].name, pre_exact, post_active, post_finite);
+        CHECK(tail_finite && tail_rms[0] > 1e-3 && tail_rms[1] > 1e-3,
+              "%s on spare (+0x3c) emits decaying post-fader tails (ccw_rms=%.5f cw_rms=%.5f finite=%d)",
+              post_fx[s].name, tail_rms[0], tail_rms[1], tail_finite);
+        CHECK(hf_ratio[1] > 2.0 * hf_ratio[0],
+              "%s CCW vs CW spectral tilt on spare (+0x3c) (ccw_hf=%.4f cw_hf=%.4f)",
+              post_fx[s].name, hf_ratio[0], hf_ratio[1]);
+        CHECK(p_post_reset.same && p_post_reset.exact_dry && p_post_reset.finite && p_post_reset.spare_passthrough && ring_finite,
+              "%s rings down on spare to bit-exact stock dry (same=%d exact_dry=%d spare_ok=%d ring=%d)",
+              post_fx[s].name, p_post_reset.same, p_post_reset.exact_dry, p_post_reset.spare_passthrough, ring_finite);
     }
-    CHECK(pre_exact && post_active && post_finite,
-          "Dub Echo runs on spare (+0x3c) while node (+0x38) passes pre-fader dry through (pre=%d active=%d finite=%d)",
-          pre_exact, post_active, post_finite);
-    double tail_e = 0.0;
-    int tail_finite = 1;
-    for (unsigned b = 0; b < 160; ++b) {
-        float ml[BLOCK] = {0}, mr[BLOCK] = {0}, ol[BLOCK], orr[BLOCK];
-        float *mid[2] = {ml, mr}, *hout[2] = {ol, orr};
-        for (unsigned i = 0; i < BLOCK; ++i) { ol[i] = orr[i] = 7.0f; }
-        uint32_t ctx[64] = {0};
-        ((process_fn)(base + PROCESS))(node_of((unsigned)ch1, 1), 2, mid, 2, hout, BLOCK, ctx, ctx);
-        for (unsigned i = 0; i < BLOCK; ++i) {
-            if (!isfinite(ol[i]) || !isfinite(orr[i]) || fabsf(ol[i]) > 1.0f || fabsf(orr[i]) > 1.0f) tail_finite = 0;
-            tail_e += (double)ol[i] * ol[i] + (double)orr[i] * orr[i];
-        }
-    }
-    double tail_rms = sqrt(tail_e / (160.0 * BLOCK * 2.0));
-    CHECK(tail_finite && tail_rms > 1e-3,
-          "Dub Echo on spare (+0x3c) emits decaying post-fader tail after fader cut (rms=%.5f finite=%d)",
-          tail_rms, tail_finite);
-    ((value_fn)vt4)(controls[ch1], 0.50f);
-    int ring_finite = 1;
-    for (unsigned b = 0; b < 160; ++b) {
-        float z[BLOCK] = {0}, ml[BLOCK], mr[BLOCK], ol[BLOCK], orr[BLOCK];
-        float *zin[2] = {z, z}, *mid[2] = {ml, mr}, *hout[2] = {ol, orr};
-        for (unsigned i = 0; i < BLOCK; ++i) { ml[i] = mr[i] = ol[i] = orr[i] = 7.0f; }
-        uint32_t ctx[64] = {0};
-        ((process_fn)(base + PROCESS))(node_of((unsigned)ch1, 0), 2, zin, 2, mid, BLOCK, ctx, ctx);
-        ((process_fn)(base + PROCESS))(node_of((unsigned)ch1, 1), 2, mid, 2, hout, BLOCK, ctx, ctx);
-        for (unsigned i = 0; i < BLOCK; ++i) {
-            if (!isfinite(ol[i]) || !isfinite(orr[i]) || fabsf(ol[i]) > 1.0f || fabsf(orr[i]) > 1.0f) ring_finite = 0;
-        }
-    }
-    struct pair p_post_reset = render((unsigned)ch1, (unsigned)ch2, 20, 1);
-    CHECK(p_post_reset.same && p_post_reset.exact_dry && p_post_reset.finite && p_post_reset.spare_passthrough && ring_finite,
-          "Dub Echo rings down on spare to bit-exact stock dry (same=%d exact_dry=%d spare_ok=%d ring=%d)",
-          p_post_reset.same, p_post_reset.exact_dry, p_post_reset.spare_passthrough, ring_finite);
     write_settings_atomic("lang=en\npioneer_fx=spiral\n");
 
     /* Diagnostic: if PropertyTarget failed to trigger Color FX on unfixed hook, prove in the same

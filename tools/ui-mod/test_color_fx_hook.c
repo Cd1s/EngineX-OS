@@ -510,6 +510,30 @@ int main(void) {
     cfx_style = 0;
     cfx_process_original = (void *)stock_process;
 
+    // 5f. Post-fader tail handoff when spare disappears mid-tail: main drains ring-down and resets bank.
+    for (unsigned p = 0; p < 2; ++p) {
+        cfx_style = post_styles[p];
+        knob(0, 0.90f);
+        assert(!run(ctl[0].spare, 40).stock && cfx_channels[0].dsp_post == 1 && cfx_channels[0].dsp.current);
+        ctl[0].spare = NULL;
+        knob(0, 0.50f);
+        assert(!run(ctl[0].node, 1).stock && cfx_channels[0].dsp.current && !cfx_channels[0].dsp_post);
+        settles(0);
+        ctl[0].spare = &nodes[1];
+        prepare();
+
+        knob(0, 0.90f);
+        assert(!run(ctl[0].spare, 40).stock && cfx_channels[0].dsp_post == 1 && cfx_channels[0].dsp.current);
+        ctl[0].spare = NULL;
+        knob(0, 0.90f);
+        cfx_style = 0;
+        assert(!run(ctl[0].node, 1).stock && cfx_channels[0].dsp.current && !cfx_channels[0].dsp_post);
+        settles(0);
+        ctl[0].spare = &nodes[1];
+        knob(0, 0.50f);
+        prepare();
+    }
+
     // 6. settings.conf: pioneer_fx= drives the channel knobs only, never the master output; players keep it Off.
     char dir[] = "/tmp/cfx-hook-XXXXXX";
     assert(mkdtemp(dir));
