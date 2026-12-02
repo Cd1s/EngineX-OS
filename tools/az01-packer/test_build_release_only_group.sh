@@ -39,7 +39,10 @@ esac
 MOCK
 cat > "$TMP/bin/readelf" <<'MOCK'
 #!/bin/sh
-printf '  Machine: ARM\n'
+case "${1:-}" in
+    -h) printf '  Class: ELF32\n  Machine: ARM\n' ;;
+    -l) ;;
+esac
 MOCK
 cat > "$TMP/bin/modinfo" <<'MOCK'
 #!/bin/sh
@@ -56,7 +59,7 @@ chmod +x "$TMP/bin"/*
 OUT="$TMP/out"
 (
     cd "$ROOT"
-    PATH="$TMP/bin:$PATH" QRC="$TMP/qrc" HFSPLUSX_KO="$TMP/fsck.hfsplus" ONLY_GROUP=SC5000 \
+    PATH="$TMP/bin:$PATH" QRC="$TMP/qrc" HFSPLUSX_KO="$TMP/fsck.hfsplus" APFS_FUSE="$TMP/fsck.hfsplus" ONLY_GROUP=SC5000 \
         /bin/sh tools/az01-packer/build-release.sh 5.3.0.5 "$TMP/fw" none "$TMP/fsck.hfsplus" "$OUT"
 )
 mapfile -t images < <(find "$OUT" -maxdepth 1 -type f -name '*-Update.img' -printf '%f\n' | sort)

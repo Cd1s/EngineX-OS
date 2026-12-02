@@ -1630,6 +1630,8 @@ class Gen1RootfsRoomTests(unittest.TestCase):
             (share/'ui-packs.tar.xz').write_bytes(os.urandom(1 << 20))
             (stage/'usr/sbin').mkdir(parents=True, exist_ok=True)
             (stage/'usr/sbin/fsck.hfsplus').write_bytes(os.urandom(768 << 10))
+            (stage/'usr/bin').mkdir(parents=True, exist_ok=True)
+            (stage/'usr/bin/apfs-fuse').write_bytes(os.urandom(2 << 20))
             moddir = stage/'usr/lib/modules/6.18.57-az01-2026-10-15-rt6/extra'
             moddir.mkdir(parents=True, exist_ok=True)
             (moddir/'hfsplusx.ko').write_bytes(os.urandom(256 << 10))

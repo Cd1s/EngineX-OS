@@ -40,7 +40,7 @@ cache_key() {
         echo "libfuse $LIBFUSE_REF"
         echo "cross $CROSS_COMPILE"
         "${CROSS_COMPILE}g++" --version | head -n 1
-        sha256sum "$HERE/build_apfs_fuse.sh" "$HERE"/patches/*.patch
+        (cd "$HERE" && sha256sum build_apfs_fuse.sh patches/*.patch)
     } | sha256sum | cut -c1-16
 }
 
@@ -140,12 +140,19 @@ run_all_cached() {
     do_libfuse
     do_apfs
     mkdir -p "$CACHE"
+    cleanup_cache_tmp() { [[ -z ${tmp_cache:-} ]] || rm -rf "$tmp_cache"; }
+    trap cleanup_cache_tmp EXIT
     tmp_cache=$(mktemp -d "$CACHE/.${key}.XXXXXX")
     cp -f "$OUT/bin/apfs-fuse" "$tmp_cache/apfs-fuse"
     cp -f "$OUT/apfs-fuse-build-manifest.txt" "$tmp_cache/apfs-fuse-build-manifest.txt"
     chmod 0755 "$tmp_cache/apfs-fuse"
-    rm -rf "$cdir"
-    mv "$tmp_cache" "$cdir"
+    (
+        flock 9
+        rm -rf "$cdir"
+        mv "$tmp_cache" "$cdir"
+    ) 9>"$CACHE/.publish.lock"
+    tmp_cache=
+    trap - EXIT
 }
 
 case ${1:-all} in

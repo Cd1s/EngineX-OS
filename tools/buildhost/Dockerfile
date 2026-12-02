@@ -6,7 +6,7 @@
 # On an arm64 machine without 32-bit EL0 (Apple Silicon) armhf programs run through the container
 # runtime's qemu-arm binfmt handler (Docker Desktop registers one). That is not the build host:
 # see tools/buildhost/README.md for what it can and cannot verify.
-FROM debian:trixie
+FROM --platform=linux/arm64 debian:trixie
 ARG GO_VERSION=1.27.1
 ARG GO_SHA256=3450b45a3f9ee8568792736a5c5e70a1f2e9b36c35a8f74958c03e51d7d92bec
 ENV DEBIAN_FRONTEND=noninteractive

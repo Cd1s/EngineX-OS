@@ -16,5 +16,5 @@ tty=; [ -t 0 ] && [ -t 1 ] && tty=-it
 exec docker run --rm $tty --privileged \
     --tmpfs /tmp:exec,size=2g \
     -v "$PWD":/src -v "$VOLUME":/work \
-    -e HOME=/work/home -e TMPDIR=/work/tmp -e HFSPLUSX_CACHE=/work/cache/hfsplusx -e GOCACHE=/work/cache/go-build -e GOMODCACHE=/work/cache/go-mod \
+    -e HOME=/work/home -e TMPDIR=/work/tmp -e HFSPLUSX_CACHE=/work/cache/hfsplusx -e APFS_FUSE_CACHE=/work/cache/apfs-fuse -e GOCACHE=/work/cache/go-build -e GOMODCACHE=/work/cache/go-mod \
     -w /src "$IMAGE" bash -lc "mkdir -p /work/home /work/tmp && $*"

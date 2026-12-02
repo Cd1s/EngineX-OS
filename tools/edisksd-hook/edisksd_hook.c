@@ -889,6 +889,7 @@ static struct owned_view *find_view_record(const char *target) {
 // view_lock every view of this namespace has a live record, so whatever has none
 // is such a leftover. Only for edisksd's own namespace, never the child's, where
 // the views of the other sticks carry other mount ids.
+static int hfs_gen2_rec_path(const char *target,char *out,size_t outsz);
 static void drop_orphans(void) {
     if(secure_runtime())return;
     DIR *d=opendir(RUN_ROOT);if(!d)return;struct dirent *e;
@@ -896,7 +897,17 @@ static void drop_orphans(void) {
         if(strncmp(e->d_name,"view-",5))continue;
         struct owned_view *v=live_view(e->d_name);char anchor[PATH_MAX];
         if(v)free(v);
-        else if(!path_join(anchor,sizeof anchor,RUN_ROOT,e->d_name))cleanup_anchor(anchor);
+        else {
+            v=read_view_file(e->d_name,0);
+            if(v) {
+                struct stat st;char rec[PATH_MAX];
+                int target_err=LSTAT(v->target,&st)?errno:0;
+                int has_record=!hfs_gen2_rec_path(v->target,rec,sizeof rec)&&!access(rec,F_OK);
+                free(v);
+                if(target_err==ENOTCONN||has_record)continue;
+            }
+            if(!path_join(anchor,sizeof anchor,RUN_ROOT,e->d_name))cleanup_anchor(anchor);
+        }
     }
     closedir(d);
 }
@@ -2239,10 +2250,12 @@ static int open_engine_db2_dir(const char *mount_path) {
     int mfd=open(mount_path,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
     if(mfd<0)return -1;
     int efd=openat(mfd,"Engine Library",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
-    int saved=errno;close(mfd);
-    if(efd<0){errno=saved;return -1;}
-    int dfd=openat(efd,"Database2",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
-    saved=errno;close(efd);
+    int saved=errno,dfd;
+    if(efd<0&&errno==ENOENT)dfd=openat(mfd,"Database2",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    else if(efd>=0)dfd=openat(efd,"Database2",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    else dfd=-1;
+    if(efd>=0)close(efd);
+    close(mfd);
     if(dfd<0){errno=saved;return -1;}
     return dfd;
 }
@@ -2323,13 +2336,31 @@ static int has_unfinished_import(const char *mount_path,const char *marker_path)
         return 1;
     }
 }
+static int library_cache_for_source(const char *source,char out[PATH_MAX]) {
+    char identity[80],cache[PATH_MAX],root[PATH_MAX],newest[NAME_MAX+1]="";
+    struct stat best={0};
+    if(!source||VOLUME_IDENTITY(source,identity)||lib_root(cache)||path_join(root,sizeof root,cache,identity))return -1;
+    DIR *d=opendir(root);if(!d)return -1;
+    struct dirent *e;
+    while((e=readdir(d))) {
+        struct stat st;
+        if(!seeded_ok(e->d_name)||fstatat(dirfd(d),e->d_name,&st,AT_SYMLINK_NOFOLLOW)||!S_ISDIR(st.st_mode))continue;
+        if(!*newest||newer(&st,&best)){best=st;snprintf(newest,sizeof newest,"%s",e->d_name);}
+    }
+    closedir(d);
+    if(!*newest||path_join(out,PATH_MAX,root,newest))return -1;
+    return 0;
+}
 static void restore_carry_previous_at(const char *mount_path,const char *label_target);
 static int run_pre_vis_at(const char *mount_path,const char *label_target,const char *src,int64_t deadline,int whole_window) {
     // A library carry-over cut short is undone before a conversion could start a new library.
     if(hfs_rw_approved!=HFS_RW_NONE)restore_carry_previous_at(mount_path,label_target);
     int pioneer=has_export(mount_path);
     if(!pioneer&&!has_engine_db(mount_path))return 0;
-    char marker[PATH_MAX];int known=0,r=0;
+    char marker[PATH_MAX],cache_library[PATH_MAX];
+    const char *import_state=mount_path;
+    if(HFS_READONLY(mount_path)&&!library_cache_for_source(src,cache_library))import_state=cache_library;
+    int known=0,r=0;
     if(!pioneer) {
         if(!secure_runtime()&&!heal_marker(mount_path,marker))known=!access(marker,F_OK);
         if(known)note("Engine library too large to heal at mount, skipped on",label_target,0);
@@ -2337,9 +2368,9 @@ static int run_pre_vis_at(const char *mount_path,const char *label_target,const 
         if(r&TIMED_OUT&&whole_window&&!heal_marker(mount_path,marker)){int fd=open(marker,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);if(fd>=0)close(fd);}
         return 3; // whatever happened, the heal is not repeated after the visible mount
     }
-    if(!secure_runtime()&&!has_pending_swap(mount_path)&&!slow_marker(mount_path,marker))known=!access(marker,F_OK);
+    if(!secure_runtime()&&!has_pending_swap(import_state)&&!slow_marker(mount_path,marker))known=!access(marker,F_OK);
     if(known) {
-        int unfinished=has_unfinished_import(mount_path,marker);
+        int unfinished=has_unfinished_import(import_state,marker);
         note(unfinished?"rekordbox library too large to convert at mount, skipped on (starting background import)":"rekordbox library too large to convert at mount, skipped on",label_target,0);
         return unfinished?4:2;
     }
@@ -2748,7 +2779,10 @@ static void hfs_gen2_apply_limits(void) {
     (void)setpriority(PRIO_PROCESS,0,LKLFUSE_NICE);
 }
 static void hfs_gen2_cleanup_anchor(const char *anchor,const char *stage) {
-    if(stage&&!safe_path(stage,0)){(void)umount2(stage,MNT_DETACH|UMOUNT_NOFOLLOW);rmdir(stage);}
+    if(stage) {
+        int err=safe_path(stage,0)?errno:0;
+        if(!err||err==ENOTCONN){(void)umount2(stage,MNT_DETACH|UMOUNT_NOFOLLOW);rmdir(stage);}
+    }
     if(anchor&&!safe_path(anchor,0)){(void)umount2(anchor,MNT_DETACH|UMOUNT_NOFOLLOW);rmdir(anchor);}
 }
 static int hfs_gen2_pid_alive(pid_t pid,uint64_t starttime) {
@@ -2778,7 +2812,8 @@ static void hfs_gen2_kill_and_reap(pid_t pid,uint64_t starttime) {
     (void)hfs_gen2_wait_exit(pid,starttime,1000);
 }
 static void hfs_gen2_teardown_stage(const char *anchor,const char *stage,pid_t pid) {
-    if(stage&&!safe_path(stage,0)) {
+    int stage_err=stage&&safe_path(stage,0)?errno:0;
+    if(stage&&(!stage_err||stage_err==ENOTCONN)) {
         if(!umount2(stage,UMOUNT_NOFOLLOW)) {
             if(pid>0&&hfs_gen2_wait_exit(pid,0,2000)) {
                 (void)kill(pid,SIGTERM);
@@ -2836,12 +2871,12 @@ static int hfs_gen2_mount_flow(struct libmnt_context *ctx,const struct hfs_ctx_b
     setpgid(pid,pid);
     int64_t m_now=now_ms(),m_dl=(m_now>INT64_MAX-LKLFUSE_MOUNT_TIMEOUT_MS)?INT64_MAX:(m_now+LKLFUSE_MOUNT_TIMEOUT_MS);
     if(deadline-POST_RESERVE_MS<m_dl&&deadline-POST_RESERVE_MS>m_now)m_dl=deadline-POST_RESERVE_MS;
-    uint32_t fuse_maj=0,fuse_min=0;int mounted=0;char majmin[32]="";
+    uint32_t fuse_maj=0,fuse_min=0;int mounted=0;uint64_t pid_starttime=0;char majmin[32]="";
     for(;;) {
         if(!mountinfo_lookup(stage,NULL,0,majmin,sizeof majmin,NULL,0)) {
             unsigned a=0,b=0;
             if(sscanf(majmin,"%u:%u",&a,&b)==2){fuse_maj=a;fuse_min=b;}
-            mounted=1;break;
+            mounted=1;pid_starttime=hfs_gen2_pid_starttime(pid);break;
         }
         int mst=0;pid_t r=waitpid(pid,&mst,WNOHANG);
         if(r==pid){pid=-1;break;}
@@ -2852,6 +2887,10 @@ static int hfs_gen2_mount_flow(struct libmnt_context *ctx,const struct hfs_ctx_b
         if(pid>0)hfs_gen2_kill_and_reap(pid,0);
         hfs_gen2_cleanup_anchor(anchor,stage);
         return -1;
+    }
+    if(!hfs_gen2_pid_alive(pid,pid_starttime)) {
+        hfs_gen2_teardown_stage(anchor,stage,pid);
+        errno=EIO;return -1;
     }
     if(*carry_from&&carry_library(stage,target,carry_from,deadline-POST_RESERVE_MS)) {
         int err=errno;char marker[PATH_MAX];
@@ -2877,7 +2916,7 @@ static int hfs_gen2_mount_flow(struct libmnt_context *ctx,const struct hfs_ctx_b
     struct hfs_gen2_mount rec={0};
     rec.magic=HFS_GEN2_MAGIC;
     rec.pid=(int32_t)pid;
-    rec.pid_starttime=hfs_gen2_pid_starttime(pid);
+    rec.pid_starttime=pid_starttime;
     rec.dev_maj=dev_maj;rec.dev_min=dev_min;
     rec.fuse_maj=fuse_maj;rec.fuse_min=fuse_min;
     rec.is_journaled=bk->is_journaled;
@@ -2935,7 +2974,7 @@ static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline,int whole
     const char *drv=APFS_FUSE_PATH();
     const char *source=mnt_context_get_source(ctx),*target=mnt_context_get_target(ctx);
     if(!drv){errno=ENOENT;return -1;}
-    if(!source||!target||!volume(target)||safe_path(target,0)||strchr(source,',')){errno=EINVAL;return -1;}
+    if(!source||!target||!volume(target)||safe_path(target,0)||source[0]!='/'||strchr(source,',')||strchr(source,'\\')){errno=EINVAL;return -1;}
     struct stat st;
     if(stat(source,&st)||(!S_ISBLK(st.st_mode)&&!S_ISREG(st.st_mode)))return -1;
     uint32_t dev_maj=S_ISBLK(st.st_mode)?(uint32_t)major(st.st_rdev):0;
@@ -2968,18 +3007,18 @@ static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline,int whole
         if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0))_exit(126);
         // -d 1: errors only, and apfs-fuse stays in the foreground (it daemonizes only at -d 0),
         // so this pid is the driver.
-        char *const argv[]={(char *)drv,"-d","1","-o",apfs_opts,(char *)source,stage,NULL};
+        char *const argv[]={(char *)drv,"-d","1","-o",apfs_opts,"--",(char *)source,stage,NULL};
         execv(argv[0],argv);_exit(127);
     }
     setpgid(pid,pid);
     int64_t m_now=now_ms(),m_dl=(m_now>INT64_MAX-APFS_FUSE_MOUNT_TIMEOUT_MS)?INT64_MAX:(m_now+APFS_FUSE_MOUNT_TIMEOUT_MS);
     if(deadline-POST_RESERVE_MS<m_dl&&deadline-POST_RESERVE_MS>m_now)m_dl=deadline-POST_RESERVE_MS;
-    uint32_t fuse_maj=0,fuse_min=0;int mounted=0;char majmin[32]="";
+    uint32_t fuse_maj=0,fuse_min=0;int mounted=0;uint64_t pid_starttime=0;char majmin[32]="";
     for(;;) {
         if(!mountinfo_lookup(stage,NULL,0,majmin,sizeof majmin,NULL,0)) {
             unsigned a=0,b=0;
             if(sscanf(majmin,"%u:%u",&a,&b)==2){fuse_maj=a;fuse_min=b;}
-            mounted=1;break;
+            mounted=1;pid_starttime=hfs_gen2_pid_starttime(pid);break;
         }
         int mst=0;pid_t r=waitpid(pid,&mst,WNOHANG);
         if(r==pid){pid=-1;break;}
@@ -2990,6 +3029,10 @@ static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline,int whole
         if(pid>0)hfs_gen2_kill_and_reap(pid,0);
         hfs_gen2_cleanup_anchor(anchor,stage);
         errno=pid>0?ETIMEDOUT:EINVAL;return -1;
+    }
+    if(!hfs_gen2_pid_alive(pid,pid_starttime)) {
+        hfs_gen2_teardown_stage(anchor,stage,pid);
+        errno=EIO;return -1;
     }
     int64_t pre_dl=deadline-POST_RESERVE_MS;
     int pre=0;
@@ -3049,7 +3092,7 @@ static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline,int whole
     struct hfs_gen2_mount rec={0};
     rec.magic=HFS_GEN2_MAGIC;
     rec.pid=(int32_t)pid;
-    rec.pid_starttime=hfs_gen2_pid_starttime(pid);
+    rec.pid_starttime=pid_starttime;
     rec.dev_maj=dev_maj;rec.dev_min=dev_min;
     rec.fuse_maj=fuse_maj;rec.fuse_min=fuse_min;
     snprintf(rec.target,sizeof rec.target,"%s",target);
@@ -3251,7 +3294,8 @@ static int unmount_view(struct libmnt_context *ctx,struct owned_view *v,int (*re
        safe_path(v->target,0)||mount_id(v->target)!=v->public_id)return -EINVAL;
     for(unsigned i=0;i<v->count;i++) {
         if(!memchr(v->child[i].name,0,sizeof v->child[i].name)||!child_name_ok(v->child[i].name)||
-           path_join(pub,sizeof pub,v->target,v->child[i].name)||mount_id(pub)!=v->child[i].mount_id)return -EINVAL;
+           path_join(pub,sizeof pub,v->target,v->child[i].name)||
+           (mount_id(pub)!=v->child[i].mount_id&&!(detach&&errno==ENOTCONN)))return -EINVAL;
     }
     if(bind_checked(view,rescue,MS_BIND|MS_REC))return -errno;
     if(mount(NULL,rescue,NULL,MS_PRIVATE|MS_REC,NULL)){int saved=errno;umount2(rescue,MNT_DETACH|UMOUNT_NOFOLLOW);errno=saved;return -saved;}
@@ -3268,7 +3312,7 @@ static int unmount_view(struct libmnt_context *ctx,struct owned_view *v,int (*re
     if(umount2(v->target,UMOUNT_NOFOLLOW|(detach?MNT_DETACH:0))){saved=errno;goto restore_children;}
     if(mount_id(v->target)!=v->base_id&&!(detach&&errno==ENOTCONN)) {saved=EBUSY;goto restore_root;}
     rc=real(ctx);saved=errno;
-    if(!rc) {cleanup_view(v);return 0;}
+    if(!rc&&mnt_context_get_status(ctx)==1) {cleanup_view(v);return 0;}
  restore_root:
     if(bind_checked(rescue,v->target,MS_MOVE))note("FATAL: restoring HFS view failed on",v->target,errno);
     else if(update_public_ids(v))note("record update failed on",v->target,errno);
@@ -3459,7 +3503,7 @@ static int apfs_pulled_base_umount(struct libmnt_context *c) {
 static int apfs_unmount(struct libmnt_context *ctx,const struct hfs_gen2_mount *rec,int (*real)(struct libmnt_context *),int *pulled) {
     const char *target=rec->target;
     int gone=ctx_wants_lazy(ctx)||hfs_gen2_source_pulled(rec)||!hfs_gen2_pid_alive((pid_t)rec->pid,rec->pid_starttime);
-    if(gone)*pulled=2;
+    if(gone)*pulled=1;
     pthread_mutex_lock(&view_lock);in_hook=1;pthread_mutex_lock(&post_lock);
     struct owned_view *v=load_view(target);
     int rc,saved;
@@ -3489,7 +3533,8 @@ static int apfs_unmount(struct libmnt_context *ctx,const struct hfs_gen2_mount *
     if(gone)hfs_gen2_kill_and_reap((pid_t)rec->pid,rec->pid_starttime);
     else if(hfs_gen2_wait_exit((pid_t)rec->pid,rec->pid_starttime,LKLFUSE_WAIT_EXIT_MS)) {
         note("apfs-fuse did not exit within wait budget, terminating on",target,ETIMEDOUT);
-        (void)kill((pid_t)rec->pid,SIGTERM);
+        if(hfs_gen2_pid_alive((pid_t)rec->pid,rec->pid_starttime))
+            (void)kill((pid_t)rec->pid,SIGTERM);
         if(hfs_gen2_wait_exit((pid_t)rec->pid,rec->pid_starttime,1000))hfs_gen2_kill_and_reap((pid_t)rec->pid,rec->pid_starttime);
     }
     hfs_gen2_remove_record(target);
@@ -3525,7 +3570,7 @@ static int unmount_dispatch_inner(struct libmnt_context *ctx,int (*real)(struct 
             int saved=errno;if(eager&&rc)clear_eject(EJECTED,target);errno=saved;return rc;
         }
         int gone=hfs_gen2_source_pulled(&gen2_rec)||!hfs_gen2_pid_alive((pid_t)gen2_rec.pid,gen2_rec.pid_starttime);
-        if(gone)*pulled=3;
+        if(gone)*pulled=1;
         if(eager&&!target_err&&!gone) {
             writeback_cues_on_eject(target);
         }
@@ -3568,7 +3613,7 @@ static int unmount_dispatch_inner(struct libmnt_context *ctx,int (*real)(struct 
 static int unmount_dispatch(struct libmnt_context *ctx,int (*real)(struct libmnt_context *)) {
     int pulled=0;
     int rc=unmount_dispatch_inner(ctx,real,&pulled),saved=errno;
-    if(!rc&&(pulled==1||pulled==2)&&mnt_context_get_status(ctx)==1)remove_pulled_mount_dir(mnt_context_get_target(ctx));
+    if(!rc&&pulled&&mnt_context_get_status(ctx)==1)remove_pulled_mount_dir(mnt_context_get_target(ctx));
     errno=saved;return rc;
 }
 

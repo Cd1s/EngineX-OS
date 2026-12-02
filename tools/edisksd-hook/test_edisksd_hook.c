@@ -186,7 +186,7 @@ static int test_sys_fsconfig(int fd,unsigned int cmd,const char *key,const void 
 struct libmnt_context {
     const char *target,*source;
     char target_buf[PATH_MAX],source_buf[PATH_MAX];
-    int status,fail,fail_rw_once,lazy,disable_helpers,mount_failed,invoke_sys_mount;
+    int status,fail,fail_rw_once,lazy,disable_helpers,mount_failed,invoke_sys_mount,status_zero;
     unsigned long mflags,last_mount_mflags;
     const char *disk;
     char fstype_pattern[64],fstype[64],options[512];
@@ -248,6 +248,7 @@ static int real_unmount(struct libmnt_context *c) {
     real_calls++;
     c->last_umount_lazy=c->lazy;
     if(c->fail){c->status=0;errno=EBUSY;return -EBUSY;}
+    if(c->status_zero){c->status=0;errno=EBUSY;return 0;}
     int rc=umount2(c->target,UMOUNT_NOFOLLOW);
     c->status=(rc==0)?1:0;
     return rc;
@@ -2617,7 +2618,7 @@ static int run_mock_lklfuse(int argc,char **argv) {
     const char *pidf=getenv("TEST_LKL_PIDFILE");
     if(pidf){FILE *pf=fopen(pidf,"w");if(pf){fprintf(pf,"%d\n",(int)getpid());fclose(pf);}}
     const char *tgt=getenv("TEST_LKL_TARGET");
-    while(mock_mount_present(stage,tgt))usleep(10000);
+    while(mock_mount_present(stage,NULL)||mock_mount_present(NULL,tgt))usleep(10000);
     usleep(350000);
     const char *exf=getenv("TEST_LKL_EXITED");
     if(exf){FILE *ef=fopen(exf,"w");if(ef){fputs("exited\n",ef);fclose(ef);}}
@@ -2838,6 +2839,7 @@ static void test_hfs_gen2_lkl_policy(const char *root,const char *self_exe) {
     test_eio_path[0]=0;test_eio_err=EIO;
     assert(count_mounts(target)==0);
     close(held);mnt_free_context(&c);
+    assert(!make_dirs(target));
 
     // 5. lklfuse failure -> clean RO fallback.
     join(img,root,"g2-pol-clean.img");
@@ -2979,6 +2981,35 @@ static void test_timeout_starts_import_and_pending_swap_overrides_slow_marker(co
     assert(!umount2(target,UMOUNT_NOFOLLOW));
     (void)marker;test_systemd_run[0]=0;test_rb_bridge[0]=0;test_disk[0]=0;
     puts("RD-2 edisksd timeout -> start_import & pending swap overrides/clears slow_marker: PASS");
+}
+static void test_readonly_hfs_pending_remount(const char *root) {
+    assert(!mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL));
+    char disk[PATH_MAX],target[PATH_MAX],p[PATH_MAX],bridge[PATH_MAX],systemd[PATH_MAX],db[PATH_MAX],next[PATH_MAX],swap[PATH_MAX],publish[PATH_MAX],script[PATH_MAX*5];
+    join(disk,root,"ro-hfs-pending-disk");join(p,disk,"PIONEER/rekordbox");assert(!make_dirs(p));
+    join(p,disk,"PIONEER/rekordbox/export.pdb");write_file(p,"ro-hfs-export");
+    join(target,MEDIA_ROOT,"RO-HFS-PENDING");assert(!make_dirs(target));
+    join(bridge,root,"ro-hfs-bridge");join(systemd,root,"ro-hfs-systemd");join(publish,root,"ro-hfs-publish");
+    join(db,test_library,"uuid-hfs-stick/library-0000000000000000/Database2");
+    join(next,db,".rb-next.db");join(swap,db,".rb-bridge-snapshot.swap");
+    snprintf(script,sizeof script,"#!/bin/sh\necho \"br $*\" >> '%s'\nif [ -e '%s' ]; then rm -f '%s' '%s'; exit 0; fi\nexit 124\n",bridge,publish,next,swap);
+    write_file(bridge,script);assert(!chmod(bridge,0700));
+    snprintf(script,sizeof script,"#!/bin/sh\necho \"sr $*\" >> '%s'\n",systemd);write_file(systemd,script);assert(!chmod(systemd,0700));
+    snprintf(test_disk,sizeof test_disk,"%s",disk);snprintf(test_hfs_target,sizeof test_hfs_target,"%s",target);
+    snprintf(test_rb_bridge,sizeof test_rb_bridge,"%s",bridge);snprintf(test_systemd_run,sizeof test_systemd_run,"%s",systemd);
+    test_disk_ro=1;test_platform_mode_val=0;test_fsck_bin[0]=0;
+    unsigned slow_before=count_runtime("slow-");
+    struct libmnt_context c={.target=target,.source="/dev/sdr1"};
+    mnt_context_set_fstype_pattern(&c,"hfsplus");mnt_context_set_options(&c,"ro");
+    assert(!mnt_context_mount(&c)&&c.status==1&&count_runtime("slow-")==slow_before+1);
+    assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
+    assert(!make_dirs(db));write_file(next,"next");write_file(swap,"swap");write_file(publish,"publish");unlink(bridge);
+    snprintf(script,sizeof script,"#!/bin/sh\necho \"pub $*\" >> '%s'\nrm -f '%s' '%s'\nexit 0\n",bridge,next,swap);
+    write_file(bridge,script);assert(!chmod(bridge,0700));assert(!make_dirs(target));
+    memset(&c,0,sizeof c);c.target=target;c.source="/dev/sdr1";mnt_context_set_fstype_pattern(&c,"hfsplus");mnt_context_set_options(&c,"ro");
+    assert(!mnt_context_mount(&c)&&c.status==1&&access(next,F_OK)==-1&&access(swap,F_OK)==-1&&count_runtime("slow-")==slow_before);
+    assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
+    test_disk_ro=0;test_platform_mode_val=0;test_hfs_target[0]=0;test_rb_bridge[0]=0;test_systemd_run[0]=0;test_disk[0]=0;
+    puts("RO HFS+ timeout background import publishes pending swap on remount: PASS");
 }
 // Item 6 proof: a stock Engine DJ export stick (Engine Library/Database2/m.db, NO PIONEER/
 // folder) runs neither rb-bridge on mount nor systemd-run background import nor rb-bridge
@@ -3441,21 +3472,21 @@ static void test_pending_cues_written_then_ejected(const char *root) {
     puts("2026-11-30: pending cues are written back before the unmount; a try Engine made busy is followed by an Eject that works at once: PASS");
 }
 // ---- Read-only APFS through apfs-fuse ----
-// The mock driver: argv = drv -d 1 -o <opts> <source> <stage>. It binds TEST_APFS_DISK on the
+// The mock driver: argv = drv -d 1 -o <opts> -- <source> <stage>. It binds TEST_APFS_DISK on the
 // stage like apfs-fuse mounting the volume, then stays until its mount is gone (Eject).
 static int run_mock_apfs(int argc,char **argv) {
-    if(argc!=8)return 2;
+    if(argc!=9)return 2;
     const char *logf=getenv("TEST_APFS_LOG");
     if(logf){FILE *f=fopen(logf,"w");if(f){for(int i=2;i<argc;i++)fprintf(f,"%s%s",i>2?" ":"",argv[i]);fputc('\n',f);fclose(f);}}
     const char *fail=getenv("TEST_APFS_FAIL");
     if(fail&&!strcmp(fail,"1"))return 1;
-    const char *stage=argv[7],*disk=getenv("TEST_APFS_DISK");
+    const char *stage=argv[8],*disk=getenv("TEST_APFS_DISK");
     if(!disk||mount(disk,stage,NULL,MS_BIND,NULL))return 1;
     if(mount(NULL,stage,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY,NULL))return 1; // apfs-fuse always mounts ro
     const char *pidf=getenv("TEST_APFS_PIDFILE");
     if(pidf){FILE *pf=fopen(pidf,"w");if(pf){fprintf(pf,"%d\n",(int)getpid());fclose(pf);}}
     const char *tgt=getenv("TEST_APFS_TARGET");
-    while(mock_mount_present(stage,tgt))usleep(10000);
+    while(mock_mount_present(stage,NULL)||mock_mount_present(NULL,tgt))usleep(10000);
     const char *exf=getenv("TEST_APFS_EXITED");
     if(exf){FILE *ef=fopen(exf,"w");if(ef){fputs("exited\n",ef);fclose(ef);}}
     return 0;
@@ -3492,7 +3523,7 @@ static pid_t read_pidfile(const char *pidf) {
 static void test_apfs_policy(const char *root,const char *self_exe) {
     assert(!mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL));
     char disk[PATH_MAX],target[PATH_MAX],img[PATH_MAX],drv[PATH_MAX],p[PATH_MAX],song[PATH_MAX];
-    char logf[PATH_MAX],pidf[PATH_MAX],exf[PATH_MAX],blog[PATH_MAX],slog[PATH_MAX],lbuf[2048],bsh[PATH_MAX*3],ssh[PATH_MAX*3],pidstr[32];
+    char logf[PATH_MAX],pidf[PATH_MAX],exf[PATH_MAX],blog[PATH_MAX],slog[PATH_MAX],lbuf[2048],bsh[PATH_MAX*5],ssh[PATH_MAX*3],pidstr[32];
     join(disk,root,"apfs-disk");join(p,disk,"PIONEER/rekordbox");assert(!make_dirs(p));
     join(p,disk,"PIONEER/rekordbox/export.pdb");write_file(p,"pdb\n");
     join(p,disk,"Music");assert(!make_dirs(p));join(song,disk,"Music/a.mp3");write_file(song,"audio");
@@ -3526,7 +3557,7 @@ static void test_apfs_policy(const char *root,const char *self_exe) {
     mnt_context_set_fstype_pattern(&c,"apfs");mnt_context_set_options(&c,"rw,suid,dev,nosuid,nodev,uhelper=edisksd");
     assert(!mnt_context_mount(&c)&&c.status==1&&c.mount_calls==0);
     int lfd=open(logf,O_RDONLY);assert(lfd>=0);ssize_t ln=read(lfd,lbuf,sizeof lbuf-1);assert(ln>0);lbuf[ln]=0;close(lfd);
-    char want[PATH_MAX*2+64];snprintf(want,sizeof want,"-d 1 -o ro,nosuid,nodev,subtype=apfs,allow_other %s %s/apfs-",img,test_runtime);
+    char want[PATH_MAX*2+128];snprintf(want,sizeof want,"-d 1 -o ro,nosuid,nodev,subtype=apfs,allow_other -- %s %s/apfs-",img,test_runtime);
     assert(!strncmp(lbuf,want,strlen(want)));
     char bwant[PATH_MAX+64];snprintf(bwant,sizeof bwant,"private --mount-path %s\n",target);
     expect_file(blog,bwant);
@@ -3547,15 +3578,46 @@ static void test_apfs_policy(const char *root,const char *self_exe) {
     assert(hfs_gen2_find_record(target,&rec));
     mnt_free_context(&c);
 
+    // 2a. libmount can return 0 with status 0 when the base unmount is busy. The view and
+    // driver must remain intact so a later Eject can retry safely.
+    assert(!make_dirs(target));unlink(logf);unlink(pidf);unlink(exf);
+    memset(&c,0,sizeof c);c.target=target;c.source=img;
+    mnt_context_set_fstype_pattern(&c,"apfs");
+    assert(!mnt_context_mount(&c)&&c.status==1);
+    dpid=read_pidfile(pidf);c.status_zero=1;
+    assert(unmount_dispatch(&c,real_unmount)!=0&&count_views()==views0+1&&kill(dpid,0)==0&&
+           !hfs_gen2_find_record(target,&rec));
+    c.status_zero=0;struct libmnt_context c2={.target=target,.source=img};
+    mnt_context_set_fstype_pattern(&c2,"apfs");assert(!unmount_dispatch(&c2,real_unmount));
+    assert(count_views()==views0&&kill(dpid,0)==-1&&errno==ESRCH);
+    mnt_free_context(&c);mnt_free_context(&c2);
+
+    // 2a2. A dead driver on a tmpfs view still has live target metadata while child FUSE mounts
+    // report ENOTCONN. Lazy detach must tear down the whole view and record.
+    assert(!make_dirs(target));unlink(logf);unlink(pidf);unlink(exf);
+    memset(&c,0,sizeof c);c.target=target;c.source=img;
+    mnt_context_set_fstype_pattern(&c,"apfs");
+    assert(!mnt_context_mount(&c)&&c.status==1);
+    dpid=read_pidfile(pidf);assert(!kill(dpid,SIGKILL));
+    while(waitpid(dpid,NULL,0)<0&&errno==EINTR){}
+    join(p,target,"Music");snprintf(test_eio_path,sizeof test_eio_path,"%s",p);test_eio_err=ENOTCONN;
+    assert(!unmount_dispatch(&c,real_unmount));
+    test_eio_path[0]=0;test_eio_err=EIO;
+    assert(count_views()==views0&&hfs_gen2_find_record(target,&rec));
+    assert(access(target,F_OK)==-1&&errno==ENOENT);
+    mnt_free_context(&c);assert(!make_dirs(target));
+
     // 2b. Slow rekordbox APFS export creates slow marker and kicks off background rb-bridge --import-path.
-    char slow_disk[PATH_MAX],slow_tgt[PATH_MAX],want_unit[64];
+    char slow_disk[PATH_MAX],slow_tgt[PATH_MAX],want_unit[64],cache_db[PATH_MAX],next_db[PATH_MAX],swap[PATH_MAX],publish[PATH_MAX];
     join(slow_disk,root,"apfs-slow-disk");join(p,slow_disk,"PIONEER/rekordbox");assert(!make_dirs(p));
     join(p,slow_disk,"PIONEER/rekordbox/export.pdb");write_file(p,"slow-apfs-export\n");
     join(slow_tgt,MEDIA_ROOT,"APFSSLOW");assert(!make_dirs(slow_tgt));
     join(test_systemd_run,root,"apfs-systemd-run");
     snprintf(ssh,sizeof ssh,"#!/bin/sh\necho \"sr $*\" >> '%s'\n",slog);
     write_file(test_systemd_run,ssh);assert(!chmod(test_systemd_run,0700));
-    snprintf(bsh,sizeof bsh,"#!/bin/sh\necho \"br $*\" >> '%s'\nexit 124\n",blog);
+    join(cache_db,test_library,"uuid-hfs-stick/library-0000000000000000/Database2");
+    join(next_db,cache_db,".rb-next.db");join(swap,cache_db,".rb-bridge-snapshot.swap");join(publish,root,"apfs-remount-publish");
+    snprintf(bsh,sizeof bsh,"#!/bin/sh\necho \"br $*\" >> '%s'\nif [ -e '%s' ]; then rm -f '%s' '%s'; exit 0; fi\nexit 124\n",blog,publish,next_db,swap);
     write_file(test_rb_bridge,bsh);assert(!chmod(test_rb_bridge,0700));
     unlink(logf);unlink(pidf);unlink(exf);unlink(blog);unlink(slog);
     setenv("TEST_APFS_DISK",slow_disk,1);setenv("TEST_APFS_TARGET",slow_tgt,1);
@@ -3566,7 +3628,7 @@ static void test_apfs_policy(const char *root,const char *self_exe) {
     mnt_context_set_fstype_pattern(&c,"apfs");mnt_context_set_options(&c,"nosuid,nodev,noexec");
     assert(!mnt_context_mount(&c)&&c.status==1&&c.mount_calls==0);
     lfd=open(logf,O_RDONLY);assert(lfd>=0);ln=read(lfd,lbuf,sizeof lbuf-1);assert(ln>0);lbuf[ln]=0;close(lfd);
-    snprintf(want,sizeof want,"-d 1 -o ro,nosuid,nodev,subtype=apfs,allow_other,noexec %s %s/apfs-",img,test_runtime);
+    snprintf(want,sizeof want,"-d 1 -o ro,nosuid,nodev,subtype=apfs,allow_other,noexec -- %s %s/apfs-",img,test_runtime);
     assert(!strncmp(lbuf,want,strlen(want)));
     assert(count_runtime("slow-")==slow0+1);
     import_unit(slow_tgt,want_unit);
@@ -3577,6 +3639,17 @@ static void test_apfs_policy(const char *root,const char *self_exe) {
     unlink(err_path);
     assert(!unmount_dispatch(&c,real_unmount)&&count_mounts(slow_tgt)==0);
     mnt_free_context(&c);
+    assert(!make_dirs(cache_db));write_file(next_db,"next");write_file(swap,"swap");write_file(publish,"publish");
+    setenv("TEST_APFS_DISK",slow_disk,1);setenv("TEST_APFS_TARGET",slow_tgt,1);
+    snprintf(test_disk,sizeof test_disk,"%s",slow_disk);snprintf(test_hfs_target,sizeof test_hfs_target,"%s",slow_tgt);
+    assert(!make_dirs(slow_tgt));
+    unlink(logf);unlink(pidf);unlink(exf);unlink(blog);
+    memset(&c,0,sizeof c);c.target=slow_tgt;c.source=img;
+    mnt_context_set_fstype_pattern(&c,"apfs");mnt_context_set_options(&c,"nosuid,nodev,noexec");
+    assert(!mnt_context_mount(&c)&&c.status==1&&access(next_db,F_OK)==-1&&access(swap,F_OK)==-1);
+    FILE *rbf=fopen(blog,"r");assert(rbf);char rbbuf[4096]={0};size_t rbn=fread(rbbuf,1,sizeof rbbuf-1,rbf);fclose(rbf);rbbuf[rbn]=0;
+    assert(strstr(rbbuf,"br --mount-path ")&&count_runtime("slow-")==slow0);
+    assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
     test_systemd_run[0]=0;unlink(slog);unlink(blog);
     setenv("TEST_APFS_DISK",disk,1);setenv("TEST_APFS_TARGET",target,1);
     snprintf(test_disk,sizeof test_disk,"%s",disk);
@@ -3664,7 +3737,7 @@ int main(int argc,char **argv) {
     assert(!make_dirs(test_media));test_guardian_window_floor();test_paths_and_copy(root);test_premount_shallow_walk_large_assets(root);test_eject_stops_the_background_import(root);test_eject_stops_the_remount_helper(root);test_eject_runs_cue_writeback(root);test_eject_writeback_overrun(root);test_eject_in_sync_runs_nothing(root);test_eject_pending_cues_through_the_gateway(root);test_only_an_eject_marks_the_stick(root);test_leftover_mount_folder(root);test_compat_symlink_root(root);test_time();test_slow_marker_follows_every_export_file(root);test_only_an_export_makes_a_rekordbox_stick(root);test_monitor_sees_plain_device_mount(root);test_monitor_hides_new_and_old_view_names(root);test_hfs_rw_unit(root);test_hfs_gen2_unit(root);test_review_r2_proofs(root);test_apfs_unit(root);
     if(argc>1&&(!strcmp(argv[1],"--instant")||!strcmp(argv[1],"--mounts")))test_hfs_instant_check(root);
     if(argc>1&&(!strcmp(argv[1],"--pull-folder")||!strcmp(argv[1],"--mounts")))test_hotpull_removes_mount_folder(root);
-    if(argc>1&&!strcmp(argv[1],"--mounts")){test_prepare_state_lifecycle(root);test_hfs_rw_policy(root);test_overlapped_eject_beats_engines_reopen(root);test_single_stick_eject_is_immediate(root);test_pending_cues_written_then_ejected(root);test_hfs_gen2_lkl_policy(root,argv[0]);test_apfs_policy(root,argv[0]);test_mounts(root);test_foreign_owned_root(root);test_hfs_mount_runs_bridge(root);test_first_insert_converted_before_visible(root);test_timeout_starts_import_and_pending_swap_overrides_slow_marker(root);test_stock_engine_stick_unaffected(root);test_library_is_walked_once(root);test_two_sticks_at_once(root);test_hfs_visible_mount_reuses_the_converted_library(root);test_private_mount_leaves_nothing_behind(root);test_hfs_view_copies_only_metadata(root);test_heal_before_visible(root);test_eject_while_another_stick_converts(root);test_eject_of_a_pulled_stick(root);test_removal_detaches_a_view_in_use(root);test_heal_marker_survives_another_port(root);test_hfs_view_with_a_long_entry_name(root);test_hfs_view_artwork_is_writable(root);test_seed_keeps_its_own_previous_generation(root);test_view_binds_stay_out_of_a_shared_data(root);test_guardian_from_the_data_bundle(root);test_slow_marker_survives_another_port(root);test_hfs_view_scale_and_47879b10_253(root);}
+    if(argc>1&&!strcmp(argv[1],"--mounts")){test_prepare_state_lifecycle(root);test_hfs_rw_policy(root);test_overlapped_eject_beats_engines_reopen(root);test_single_stick_eject_is_immediate(root);test_pending_cues_written_then_ejected(root);test_hfs_gen2_lkl_policy(root,argv[0]);test_apfs_policy(root,argv[0]);test_mounts(root);test_foreign_owned_root(root);test_hfs_mount_runs_bridge(root);test_first_insert_converted_before_visible(root);test_timeout_starts_import_and_pending_swap_overrides_slow_marker(root);test_readonly_hfs_pending_remount(root);test_stock_engine_stick_unaffected(root);test_library_is_walked_once(root);test_two_sticks_at_once(root);test_hfs_visible_mount_reuses_the_converted_library(root);test_private_mount_leaves_nothing_behind(root);test_hfs_view_copies_only_metadata(root);test_heal_before_visible(root);test_eject_while_another_stick_converts(root);test_eject_of_a_pulled_stick(root);test_removal_detaches_a_view_in_use(root);test_heal_marker_survives_another_port(root);test_hfs_view_with_a_long_entry_name(root);test_hfs_view_artwork_is_writable(root);test_seed_keeps_its_own_previous_generation(root);test_view_binds_stay_out_of_a_shared_data(root);test_guardian_from_the_data_bundle(root);test_slow_marker_survives_another_port(root);test_hfs_view_scale_and_47879b10_253(root);}
     // Mount tests have removed all namespace mounts before deleting fixtures.
     int tmp=open("/tmp",O_RDONLY|O_DIRECTORY);assert(tmp>=0);remove_tree(tmp,strrchr(root,'/')+1);close(tmp);
     puts("edisksd-hook: all requested tests passed");return 0;
