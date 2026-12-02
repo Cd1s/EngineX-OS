@@ -15749,7 +15749,7 @@ for (let cc = 0; cc <= 127; cc++) {
 assert.notEqual(Math.round(transform(63 / 127.0) * 127), 64, 'CC 63 must not snap to center');
 assert.notEqual(Math.round(transform(65 / 127.0) * 127), 64, 'CC 65 must not snap to center');
 // Effective dB on stock StemsLevel (-40..0 dB on [0..0.5]) matches musical DJ EQ taper:
-const toDb = x => { const v = transform(x); return v <= 0.5 ? -40.0 * (1.0 - 2.0 * v) : 20.0 * (v - 0.5); };
+const toDb = x => { const v = transform(x); return v < 0.5 ? -40.0 * (1.0 - 2.0 * v) : v === 0.5 ? 0 : 20.0 * (v - 0.5); };
 assert.ok(toDb(0.40) > -3.0 && toDb(0.40) < -1.8, '11:00 dB=' + toDb(0.40));
 assert.ok(toDb(0.25) > -7.8 && toDb(0.25) < -6.2, '9:30 dB=' + toDb(0.25));
 assert.ok(toDb(0.10) > -17.0 && toDb(0.10) < -14.5, '8:00 dB=' + toDb(0.10));
