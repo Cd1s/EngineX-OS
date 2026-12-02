@@ -1907,7 +1907,8 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         self.host_commands.write_text('')
         units = run_dir / 'systemd/system'
         self.assertNotIn('network.target', (units / 'enginex-stream-sync.service').read_text())
-        self.assertNotIn('network.target', (units / 'enginex-deemixd.service').read_text())
+        self.assertFalse((units / 'enginex-deemixd.service').exists())
+        self.assertFalse((units / 'enginex-rb-bridge.service').exists())
         # First --convert-mounted binds STAMPED's m.db identity into state/mp3-grid-mounts.fp.
         res = subprocess.run(['sh', str(ba), '--convert-mounted'], env=env, capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
@@ -2014,7 +2015,8 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
                 self.host_commands.write_text('')
                 units = run_dir / 'systemd/system'
                 self.assertNotIn('network.target', (units / 'enginex-stream-sync.service').read_text())
-                self.assertNotIn('network.target', (units / 'enginex-deemixd.service').read_text())
+                self.assertFalse((units / 'enginex-deemixd.service').exists())
+                self.assertFalse((units / 'enginex-rb-bridge.service').exists())
                 eng_conf = (units / 'engine.service.d/99-enginex.conf').read_text()
                 for pre in ('enginex-sd-highspeed boot', '--restore-tz', 'engine-ui-guard pre', '--convert-mounted'):
                     self.assertIn(pre, eng_conf)

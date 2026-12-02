@@ -5896,10 +5896,11 @@ static void *db_prewarm_worker(void *arg) {
         char path[PATH_MAX];
         pthread_mutex_lock(&db_prewarm_mu);
 #ifdef ENGINE_UI_HOOK_TEST
-        while (db_prewarm_head == db_prewarm_tail || db_prewarm_test_hold) {
+        while (db_prewarm_head == db_prewarm_tail || db_prewarm_test_hold)
 #else
-        while (db_prewarm_head == db_prewarm_tail) {
+        while (db_prewarm_head == db_prewarm_tail)
 #endif
+        {
             free(buf);
             buf = NULL;
             db_prewarm_busy = 0;

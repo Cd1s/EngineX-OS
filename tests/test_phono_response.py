@@ -60,7 +60,7 @@ class PhonoResponseOracleTest(unittest.TestCase):
                 errs.append(abs(20.0 * math.log10(abs(h_tot))))
             self.assertLessEqual(max(errs), 0.02, (fs, max(errs)))
 
-    def test_sc5000_hermite_e2e_cascade_and_hifiberry_decode_oracle(self):
+    def test_gen1_hermite_e2e_cascade_and_hifiberry_decode_oracle(self):
         b0, b1, b2, a1, a2, s2_b1, s2_a1, has_s2 = parse_coeffs()[96000]
         self.assertEqual(has_s2, 0)
         freqs = [20.0 * (20000.0 / 20.0) ** (i / 199.0) for i in range(200)]
