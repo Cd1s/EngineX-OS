@@ -480,7 +480,8 @@ func TestWriteBackDeckDeletionOneAndAllEightHotCues(t *testing.T) {
 // Item 4(c) proof (#318 MP3 encoder-delay offsets): verifies RekordboxOffset() across
 // Info+Lavc 48 kHz (+23 ms), Info+Lavf 44.1 kHz (+25 ms), lowercase Info+Lame3.100 44.1 kHz
 // (+26 ms Xing-only, preserving a 20 ms cue clamped at sample 0 in Engine with zero spurious
-// diff — content 5373 shape), Xing+Lavc 44.1 kHz (+51 ms), and headerless MP3 (+0 ms).
+// diff — content 5373 shape), Xing+Lavc 44.1 kHz (+25 ms), Info+LAME 48 kHz (+47 ms),
+// Xing+LAME 44.1 kHz (+51 ms), and headerless MP3 (+0 ms).
 func TestWriteBackMP3EncoderDelayOffsetsIssue318(t *testing.T) {
 	t.Setenv(rbstate.StageEnv, filepath.Join(t.TempDir(), "stage"))
 	ctx := context.Background()
@@ -518,13 +519,23 @@ func TestWriteBackMP3EncoderDelayOffsetsIssue318(t *testing.T) {
 		},
 		{
 			id: 404, name: "xing_lavc_44k", srIdx: 0, sr: 44100, tag: "Xing", enc: "Lavc58.13",
-			wantStartOffset: 2257, wantRBOffset: 2257, origCueMS: 500,
-			newDeckCueMS: 1000.0, wantWrittenMS: uint32(math.Round(1000.0 + 2257.0*1000.0/44100.0)), // 1051 ms (+51 ms)
+			wantStartOffset: 2257, wantRBOffset: 1105, origCueMS: 500,
+			newDeckCueMS: 1000.0, wantWrittenMS: uint32(math.Round(1000.0 + 1105.0*1000.0/44100.0)), // 1025 ms (+25 ms)
 		},
 		{
 			id: 405, name: "headerless_44k", srIdx: 0, sr: 44100, tag: "", enc: "",
 			wantStartOffset: 0, wantRBOffset: 0, origCueMS: 500,
 			newDeckCueMS: 1000.0, wantWrittenMS: 1000, // +0 ms
+		},
+		{
+			id: 406, name: "info_lame_48k", srIdx: 1, sr: 48000, tag: "Info", enc: "LAME3.100",
+			wantStartOffset: 2257, wantRBOffset: 2257, origCueMS: 500,
+			newDeckCueMS: 1000.0, wantWrittenMS: uint32(math.Round(1000.0 + 2257.0*1000.0/48000.0)), // 1047 ms (+47 ms)
+		},
+		{
+			id: 407, name: "xing_lame_44k", srIdx: 0, sr: 44100, tag: "Xing", enc: "LAME3.100",
+			wantStartOffset: 2257, wantRBOffset: 2257, origCueMS: 500,
+			newDeckCueMS: 1000.0, wantWrittenMS: uint32(math.Round(1000.0 + 2257.0*1000.0/44100.0)), // 1051 ms (+51 ms)
 		},
 	}
 
@@ -558,7 +569,7 @@ func TestWriteBackMP3EncoderDelayOffsetsIssue318(t *testing.T) {
 		}
 	}
 
-	// Clear Written/Synced and bump lastEditTime on all 5 tracks: untouched cues (including
+	// Clear Written/Synced and bump lastEditTime on all tracks: untouched cues (including
 	// content 5373's 20 ms cue clamped to 0.0 in Engine) must produce ZERO spurious write-backs.
 	dbDir := filepath.Join(mount, "Engine Library", "Database2")
 	snap, err := rbstate.Load(dbDir)

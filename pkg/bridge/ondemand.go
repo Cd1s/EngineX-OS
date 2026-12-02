@@ -90,7 +90,7 @@ type OnDemandResult struct {
 	WrittenNoMain []byte         // 16-byte writtenDigestIgnoringMainCueTail(beats, cues, loops)
 	RowHash       string         // rbstate.Track.Row
 	ActiveLoops   uint32         // activeOnLoadLoops bitmask
-	Rules         int            // rbstate.Rules (5)
+	Rules         int            // rbstate.Rules (6)
 	Timing        OnDemandTiming // per-stage latency breakdown
 }
 

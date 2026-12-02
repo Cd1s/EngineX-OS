@@ -1827,11 +1827,11 @@ static int drive_load_kind(sqlite_bind_int64_fn id_entry, test_bind_text_fn text
     snprintf(path, sizeof path, "mkdir -p '%s' '%s/lib-x'", lib, test_stage_root);
     assert(!system(path));
     snprintf(path, sizeof path, "%s/.rb-bridge-snapshot", lib);
-    snprintf(line, sizeof line, "RBS2 {\"format\":1,\"rules\":5,\"uuid\":\"lib-x\",\"stamp\":\"s\"}\nE 0 0\n");
+    snprintf(line, sizeof line, "RBS2 {\"format\":1,\"rules\":%d,\"uuid\":\"lib-x\",\"stamp\":\"s\"}\nE 0 0\n", SC_RBS_RULES);
     analysis_file(path, line, strlen(line));
     snprintf(path, sizeof path, "%s/lib-x/index.jsonl", test_stage_root);
-    snprintf(line, sizeof line, "{\"k\":\"contents/staged.mp3\",\"sig\":{\"v\":5,\"w\":\"h\"},\"rel\":\"Contents/Staged.mp3\","
-                                "\"wr\":\"AAEC\",\"perf\":true,\"active\":2}\n");
+    snprintf(line, sizeof line, "{\"k\":\"contents/staged.mp3\",\"sig\":{\"v\":%d,\"w\":\"h\"},\"rel\":\"Contents/Staged.mp3\","
+                                "\"wr\":\"AAEC\",\"perf\":true,\"active\":2}\n", SC_RBS_RULES);
     analysis_file(path, line, strlen(line));
     // RBXA1: trackData, overviewWaveFormData, beatData, quickCues, loops, Complete; named by
     // the SHA-1 of the key.

@@ -127,6 +127,9 @@ func mp4AudioHeader(r io.ReaderAt, start, end int64) (AudioInfo, error) {
 		// compares it with the decoder's duration; priming only shifts the
 		// grid/cue positions through EncodePerformance.
 		prime := mp4AudioPriming(r, moov)
+		if prime == 0 {
+			prime = mp4EditListPriming(r, trak, scale, rate)
+		}
 		if samples <= uint64(prime) {
 			continue
 		}
@@ -170,4 +173,50 @@ func mp4AudioPriming(r io.ReaderAt, moov mp4AudioBox) int {
 		}
 	}
 	return 0
+}
+
+func mp4EditListPriming(r io.ReaderAt, trak mp4AudioBox, scale, rate uint64) int {
+	elst := mp4AudioFind(r, mp4AudioFind(r, trak, "edts"), "elst")
+	var h [8]byte
+	if !mp4AudioRead(r, elst, 0, h[:]) {
+		return 0
+	}
+	version := h[0]
+	count := binary.BigEndian.Uint32(h[4:8])
+	if count == 0 || scale == 0 || rate == 0 {
+		return 0
+	}
+	var mt int64
+	var rateInt, rateFrac int16
+	var e [20]byte
+	switch version {
+	case 0:
+		if !mp4AudioRead(r, elst, 8, e[:12]) {
+			return 0
+		}
+		mt = int64(int32(binary.BigEndian.Uint32(e[4:8])))
+		rateInt = int16(binary.BigEndian.Uint16(e[8:10]))
+		rateFrac = int16(binary.BigEndian.Uint16(e[10:12]))
+	case 1:
+		if !mp4AudioRead(r, elst, 8, e[:20]) {
+			return 0
+		}
+		mt = int64(binary.BigEndian.Uint64(e[8:16]))
+		rateInt = int16(binary.BigEndian.Uint16(e[16:18]))
+		rateFrac = int16(binary.BigEndian.Uint16(e[18:20]))
+	default:
+		return 0
+	}
+	if mt <= 0 || rateInt != 1 || rateFrac != 0 {
+		return 0
+	}
+	hi, lo := bits.Mul64(uint64(mt), rate)
+	if hi >= scale {
+		return 0
+	}
+	priming, _ := bits.Div64(hi, lo, scale)
+	if priming == 0 || priming >= 16384 {
+		return 0
+	}
+	return int(priming)
 }

@@ -1284,7 +1284,7 @@ func TestWriteBackBeatGridEditRoundTripAndByteIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Expected LAME MP3 RekordboxOffset for our fixture MP3 (576 + 529 = 1105 samples).
+	// Expected LAME MP3 RekordboxOffset for our fixture MP3 (1152 + 576 + 529 = 2257 samples).
 	r, err := compat.NewResolver(root)
 	if err != nil {
 		t.Fatal(err)
