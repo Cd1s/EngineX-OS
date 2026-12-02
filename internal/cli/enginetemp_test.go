@@ -101,3 +101,33 @@ func TestCleanEngineTempKeepsClosedCopyMatchingOpenSource(t *testing.T) {
 		t.Fatalf("removed %d loadedExists=%v otherExists=%v", n, exists(loaded), exists(other))
 	}
 }
+
+func TestCleanEngineTempKeepsFreshCopyWhenEngineStartTimeUnavailable(t *testing.T) {
+	dir, proc := t.TempDir(), t.TempDir()
+	now := time.Now().Truncate(time.Second)
+
+	engine := filepath.Join(proc, "123")
+	os.MkdirAll(filepath.Join(engine, "fd"), 0o755)
+	os.WriteFile(filepath.Join(engine, "cmdline"), []byte("/usr/Engine/Engine\x00"), 0o644)
+	os.Symlink("/media/DJUSB/cue.mp3", filepath.Join(engine, "fd", "5"))
+
+	cue := filepath.Join(dir, "123_cue.mp3")
+	os.WriteFile(cue, make([]byte, 7), 0o644)
+	mod := now.Add(-time.Minute)
+	os.Chtimes(cue, mod, mod)
+
+	exists := func(p string) bool { _, err := os.Stat(p); return err == nil }
+	if n, _ := cleanEngineTemp(dir, proc, 1<<30, 0); n != 0 || !exists(cue) {
+		t.Fatalf("removed %d cueExists=%v", n, exists(cue))
+	}
+
+	// An older unreferenced copy is still evictable when over budget, while the
+	// fresh/open-source copy stays protected.
+	old := filepath.Join(dir, "124_old.mp3")
+	os.WriteFile(old, make([]byte, 100), 0o644)
+	oldMod := now.Add(-20 * time.Minute)
+	os.Chtimes(old, oldMod, oldMod)
+	if n, _ := cleanEngineTemp(dir, proc, 50, 0); n != 1 || !exists(cue) || exists(old) {
+		t.Fatalf("over-budget removed %d cueExists=%v oldExists=%v", n, exists(cue), exists(old))
+	}
+}
