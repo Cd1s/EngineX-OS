@@ -22,14 +22,18 @@ write_knob() {
 # Hottest thermal zone in millidegrees, 0 when unknown.
 hot=0
 for zone in "$SYS"/class/thermal/thermal_zone*/temp; do
-    t=$(cat "$zone" 2>/dev/null) || continue
+    t=
+    [ -r "$zone" ] && { IFS= read -r t < "$zone" || [ -n "$t" ]; } 2>/dev/null || continue
     case $t in ''|*[!0-9]*) continue ;; esac
     [ "$t" -gt "$hot" ] && hot=$t
 done
 # On battery (PRIME GO unplugged) the GPU may drop to its lowest clock.
 battery=
 for ps in "$SYS"/class/power_supply/*; do
-    [ "$(cat "$ps/type" 2>/dev/null)" = Battery ] && [ "$(cat "$ps/status" 2>/dev/null)" = Discharging ] && battery=1
+    pstype= psstatus=
+    [ -r "$ps/type" ] && { IFS= read -r pstype < "$ps/type" || [ -n "$pstype" ]; } 2>/dev/null || :
+    [ -r "$ps/status" ] && { IFS= read -r psstatus < "$ps/status" || [ -n "$psstatus" ]; } 2>/dev/null || :
+    [ "$pstype" = Battery ] && [ "$psstatus" = Discharging ] && battery=1
 done
 # Audio first. CPU clocks stay dynamic but never drop below 1.2 GHz: at 408 MHz
 # the audio thread missed periods (ALSA xruns). Locking 1.6 GHz ran the deck
@@ -75,7 +79,8 @@ for dev_dir in "$SYS"/block/sd* "$SYS"/block/mmcblk*; do
     ra="$dev_dir/queue/read_ahead_kb"
     ra_val=1024
     if [ -r "$dev_dir/size" ]; then
-        sectors=$(cat "$dev_dir/size" 2>/dev/null || echo 0)
+        sectors=0
+        { IFS= read -r sectors < "$dev_dir/size" || [ -n "$sectors" ]; } 2>/dev/null || sectors=0
         # 4TB SATA/USB is ~7.8e9 sectors. 32-bit safe: check if >= 10 digits and trunc >= 2000 (~1TB+)
         if [ "${#sectors}" -ge 10 ]; then
             trunc=${sectors%??????}
@@ -87,8 +92,9 @@ for dev_dir in "$SYS"/block/sd* "$SYS"/block/mmcblk*; do
     write_knob "$ra" "$ra_val" quiet
 done
 for scheduler in "$SYS"/block/*/queue/scheduler; do
-    [ -r "$scheduler" ] || continue
-    available=" $(cat "$scheduler") "
+    _sched=
+    [ -r "$scheduler" ] && { IFS= read -r _sched < "$scheduler" || [ -n "$_sched" ]; } 2>/dev/null || continue
+    available=" $_sched "
     case $available in
         # Engine's SchedulerManager sets BFQ with strict guarantees; keep it.
         *\[bfq\]*) ;;

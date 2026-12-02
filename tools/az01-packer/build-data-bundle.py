@@ -375,7 +375,14 @@ convert_mounted() {
     if [ -x "$bin_dir/engine-guardian" ]; then
         for m in "${ENGINEX_MEDIA_ROOT:-/media}"/*; do
             if [ ! -d "$m/PIONEER" ] && [ ! -d "$m/.PIONEER" ] && [ -f "$m/Engine Library/Database2/m.db" ]; then
-                "$bin_dir/engine-guardian" --heal-mount "$m" --fix-mp3-grids --timeout 5s >/dev/null 2>&1 || :
+                mp3_stamp=
+                if [ -f "$m/Engine Library/Database2/.enginex-mp3-grid-stamp" ]; then
+                    { IFS= read -r mp3_stamp < "$m/Engine Library/Database2/.enginex-mp3-grid-stamp" || [ -n "$mp3_stamp" ]; } 2>/dev/null || mp3_stamp=
+                fi
+                case $mp3_stamp in
+                    v1|v1\ *) ;;
+                    *) "$bin_dir/engine-guardian" --heal-mount "$m" --fix-mp3-grids --timeout 5s >/dev/null 2>&1 || : ;;
+                esac
             fi
         done
     fi
@@ -619,7 +626,7 @@ if [ -x "$bin_dir/stream-sync" ]; then
     cat <<EOF > /run/systemd/system/enginex-stream-sync.service
 [Unit]
 Description=EngineX Stream Sync & Audio Analyzer Console
-After=network.target enginex-deemixd.service
+After=enginex-deemixd.service
 
 [Service]
 Type=simple
@@ -677,7 +684,7 @@ if [ -x "$bin_dir/enginex-deemixd" ] && [ -n "$deemixd_on" ]; then
     cat <<EOF > /run/systemd/system/enginex-deemixd.service
 [Unit]
 Description=EngineX Deezer Download Queue
-After=network.target
+After=local-fs.target
 
 [Service]
 Type=simple

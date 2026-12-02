@@ -237,7 +237,26 @@ watch)
             if [ -n "$token" ] && [ "$token" = "$ready" ]; then
                 clear_marker boot-count
                 read_state_var boot-stage stage
-                [ "$stage" = ui-ready ] || record boot-stage ui-ready
+                if [ "$stage" != ui-ready ]; then
+                    record boot-stage ui-ready
+                    if [ -d "$UI/qml-cache" ]; then
+                        pack_id= warm_id= has_qmlc=
+                        read_state_var .pack-id pack_id
+                        [ -n "$pack_id" ] || pack_id=1
+                        [ ! -f "$UI/qml-cache/.warm" ] || IFS= read -r warm_id 2>/dev/null < "$UI/qml-cache/.warm" || warm_id=
+                        if [ "$warm_id" != "$pack_id" ]; then
+                            for _q in "$UI/qml-cache"/*.qmlc; do
+                                [ -f "$_q" ] && has_qmlc=1
+                                break
+                            done
+                            if [ -n "$has_qmlc" ]; then
+                                sync 2>/dev/null || :
+                                (umask 022 && printf '%s\n' "$pack_id" > "$UI/qml-cache/.warm.$$" && mv -f "$UI/qml-cache/.warm.$$" "$UI/qml-cache/.warm") 2>/dev/null ||
+                                    rm -f "$UI/qml-cache/.warm.$$" 2>/dev/null || :
+                            fi
+                        fi
+                    fi
+                fi
             elif [ -n "$token" ]; then
                 if [ "$token" != "$seen" ]; then
                     seen=$token; progress=; since=$now
@@ -307,9 +326,29 @@ pre|settings)
     # Drop the shared cache left by older EngineX releases before a stock reflash.
     # The hook redirects EngineX's bytecode to its own cache.
     rm -rf "${ENGINEX_ENGINE_DATA_DIR:-/data/AppDataUser/AIR Music Technology/Engine}/.cache/qml"
-    # #140: Qt rebuilds EngineX's cache after a crash, power cut or fallback.
-    if [ -n "$dirty" ] || [ "$count" -ge "$failures" ] || safe_mode; then
+    # #140: Qt rebuilds EngineX's cache after a crash, safe-mode or fallback.
+    # A healthy power cut with a warm-sealed cache for the active pack keeps
+    # existing valid .qmlc files and removes only newer, truncated or temp files.
+    if [ -n "$crashed" ] || [ "$count" -ge "$failures" ] || safe_mode; then
         rm -rf "$UI/qml-cache"
+    elif [ -n "$dirty" ] && [ -d "$UI/qml-cache" ]; then
+        pack_id= warm_id=
+        read_state_var .pack-id pack_id
+        [ -n "$pack_id" ] || pack_id=1
+        [ ! -f "$UI/qml-cache/.warm" ] || IFS= read -r warm_id 2>/dev/null < "$UI/qml-cache/.warm" || warm_id=
+        if [ -f "$UI/qml-cache/.warm" ] && [ "$warm_id" = "$pack_id" ]; then
+            find "$UI/qml-cache" -maxdepth 1 -type f ! -name '.warm' \
+                \( -newer "$UI/qml-cache/.warm" -o -size -128c -o ! -name '*.qmlc' \) \
+                -exec rm -f {} + 2>/dev/null || :
+            has_qmlc=
+            for _q in "$UI/qml-cache"/*.qmlc; do
+                [ -f "$_q" ] && has_qmlc=1
+                break
+            done
+            [ -n "$has_qmlc" ] || rm -rf "$UI/qml-cache"
+        else
+            rm -rf "$UI/qml-cache"
+        fi
     fi
     if [ "$count" -ge "$failures" ]; then fallback crash-loop; fi
     if safe_mode; then
@@ -319,7 +358,17 @@ pre|settings)
     else
         # Engine's RGB overview files that are not their track's own (an old replay's 3-band
         # bytes, empty ones, another track's) go before Engine reads them; it builds them again.
-        "${ENGINEX_RB_BRIDGE:-/usr/local/bin/rb-bridge}" --prune-rgb-overviews "${ENGINEX_ENGINE_DATA_DIR:-/data/AppDataUser/AIR Music Technology/Engine}/Engine Library/Database2" 2>&1 || :
+        db2="${ENGINEX_ENGINE_DATA_DIR:-/data/AppDataUser/AIR Music Technology/Engine}/Engine Library/Database2"
+        run_rgb=1
+        if [ -f "$db2/m.db" ]; then
+            if [ ! -d "$db2/OverviewData" ]; then
+                run_rgb=
+            elif [ -f "$db2/.rb-bridge-rgb-verified" ] && [ ! -s "$db2/m.db-wal" ] && [ ! -s "$db2/m.db-journal" ] && [ ! "$db2/m.db" -nt "$db2/.rb-bridge-rgb-verified" ]; then
+                stale_rgb=$(find "$db2/OverviewData" -maxdepth 2 -type f \( -newer "$db2/.rb-bridge-rgb-verified" -o \( -name '*.rgb' -size -9c \) \) -print 2>/dev/null | head -n 1)
+                [ -n "$stale_rgb" ] || run_rgb=
+            fi
+        fi
+        [ -z "$run_rgb" ] || "${ENGINEX_RB_BRIDGE:-/usr/local/bin/rb-bridge}" --prune-rgb-overviews "$db2" 2>&1 || :
         overlay=$UI/mods-overlay
         if [ ! -d "$overlay" ] && [ -d "$primary_ui/mods-overlay" ]; then
             overlay=$primary_ui/mods-overlay
@@ -370,47 +419,80 @@ pre|settings)
             }
             return 0
         }
-        { a[NR] = $0 }
-        END {
-            for (line = 1; line <= NR; line++) s = s a[line] "\n"
-            # Lex strings with escapes before punctuation; braces inside strings
-            # cannot change object boundaries. Works with compact JSON as well.
-            for (i = 1; i <= length(s);) {
-                c = substr(s,i,1)
-                if (c ~ /[[:space:]]/) { i++; continue }
-                start = i++
-                if (c == "\"") {
-                    while (i <= length(s)) {
-                        c = substr(s,i++,1)
-                        if (c == "\\") i++
-                        else if (c == "\"") break
+        function add_edit(ln, col, del, ins) {
+            ne++
+            eline[ne] = ln; ecol[ne] = col; edel[ne] = del; eins[ne] = ins
+        }
+        {
+            a[NR] = $0
+            s = $0
+            len = length(s)
+            p = 1
+            while (p <= len) {
+                w = substr(s, p, 256)
+                if (!match(w, /[^ \t\r]/)) { p += length(w); continue }
+                p += RSTART - 1
+                c = substr(w, RSTART, 1)
+                start = p
+                if (index("[]{}:,", c)) {
+                    p++
+                } else if (c == "\"") {
+                    q = p + 1
+                    while (q <= len) {
+                        chunk = substr(s, q, 256)
+                        k = index(chunk, "\"")
+                        if (!k) { q += length(chunk); continue }
+                        bs = 0
+                        qp = q + k - 2
+                        while (qp > start && substr(s, qp, 1) == "\\") { bs++; qp-- }
+                        q += k
+                        if (bs % 2 == 0) break
                     }
-                } else if (!index("[]{}:,", c)) {
-                    while (i <= length(s) && substr(s,i,1) !~ /[[:space:]]/ && !index("[]{}:,", substr(s,i,1))) i++
+                    p = q
+                } else {
+                    p++
+                    while (p <= len) {
+                        ch = substr(s, p, 1)
+                        if (ch == " " || ch == "\t" || ch == "\r" || index("[]{}:,", ch)) break
+                        p++
+                    }
                 }
-                tok[++nt] = substr(s,start,i-start); pos[nt] = start; size[nt] = i-start
+                tok[++nt] = substr(s, start, p - start)
+                tline[nt] = NR
+                tcol[nt] = start
+                tsize[nt] = p - start
             }
+        }
+        END {
             gui = member(member(1,"data"),"GUI")
             order = member(gui,"childorder"); children = member(gui,"children")
             if (!gui || tok[order] != "[" || tok[children] != "{") exit 1
             found = 0
-            for (i = order+1; i < skip(order)-1; i++)
-                if (tok[i] == "\"SoundSwitchViewEnabled\"") found = 1
-            if (!found) add[pos[order]+1] = "\"SoundSwitchViewEnabled\"" (tok[order+1] == "]" ? "" : ",")
+            end_order = skip(order) - 1
+            for (i = order+1; i < end_order; i++)
+                if (tok[i] == "\"SoundSwitchViewEnabled\"") { found = 1; break }
             lighting = member(children,"SoundSwitchViewEnabled")
             if (lighting) {
                 value = member(lighting,"state")
                 if (!value || tok[value] !~ /^(true|false)$/) exit 1
-                add[pos[value]] = state; remove[pos[value]] = size[value]
+                if (found && tok[value] == state) exit 3
+                if (!found) add_edit(tline[order], tcol[order]+1, 0, "\"SoundSwitchViewEnabled\"" (tok[order+1] == "]" ? "" : ","))
+                if (tok[value] != state) add_edit(tline[value], tcol[value], tsize[value], state)
             } else {
-                add[pos[children]+1] = "\"SoundSwitchViewEnabled\":{\"state\":" state ",\"type\":1}" (tok[children+1] == "}" ? "" : ",")
+                if (!found) add_edit(tline[order], tcol[order]+1, 0, "\"SoundSwitchViewEnabled\"" (tok[order+1] == "]" ? "" : ","))
+                add_edit(tline[children], tcol[children]+1, 0, "\"SoundSwitchViewEnabled\":{\"state\":" state ",\"type\":1}" (tok[children+1] == "}" ? "" : ","))
             }
-            for (i = 1; i <= length(s); i++) {
-                if (i in add) printf "%s", add[i]
-                if (i in remove) i += remove[i]-1
-                else printf "%s", substr(s,i,1)
+            if (ne == 2 && eline[1] == eline[2] && ecol[1] < ecol[2]) {
+                tl=eline[1]; tc=ecol[1]; td=edel[1]; ti=eins[1]
+                eline[1]=eline[2]; ecol[1]=ecol[2]; edel[1]=edel[2]; eins[1]=eins[2]
+                eline[2]=tl; ecol[2]=tc; edel[2]=td; eins[2]=ti
             }
-        }' "$gui_state" > "$gui_state.tmp" && mv "$gui_state.tmp" "$gui_state"
+            for (e = 1; e <= ne; e++) {
+                ln = eline[e]; col = ecol[e]; del = edel[e]; ins = eins[e]
+                a[ln] = substr(a[ln], 1, col-1) ins substr(a[ln], col+del)
+            }
+            for (ln = 1; ln <= NR; ln++) print a[ln]
+        }' "$gui_state" > "$gui_state.tmp" && [ -s "$gui_state.tmp" ] && mv "$gui_state.tmp" "$gui_state"
         rm -f "$gui_state.tmp"
     fi
     if [ "$1" = pre ]; then
@@ -424,7 +506,28 @@ pre|settings)
     if feature_off internal-heal; then
         :
     elif [ -x "$guardian" ]; then
-        $t "$guardian" --heal-mount "${ENGINEX_ENGINE_DATA_DIR:-/data/AppDataUser/AIR Music Technology/Engine}" --normalize-reserve --fix-mp3-grids --timeout 10s > /dev/null 2>&1 || :
+        db2="${ENGINEX_ENGINE_DATA_DIR:-/data/AppDataUser/AIR Music Technology/Engine}/Engine Library/Database2"
+        run_guard=1
+        if [ -f "$db2/m.db" ] && [ -f "$db2/.enginex-mp3-grid-stamp" ]; then
+            mp3_stamp=
+            { IFS= read -r mp3_stamp < "$db2/.enginex-mp3-grid-stamp" || [ -n "$mp3_stamp" ]; } 2>/dev/null || mp3_stamp=
+            case $mp3_stamp in
+                v1|v1\ *)
+                    if (
+                        for _db in "$db2"/*.db; do
+                            [ -f "$_db" ] || continue
+                            set -- $(dd if="$_db" bs=1 skip=20 count=1 2>/dev/null | od -b 2>/dev/null)
+                            [ "${2:-}" = 000 ] || exit 1
+                        done
+                    ); then
+                        run_guard=
+                    fi
+                    ;;
+            esac
+        fi
+        if [ -n "$run_guard" ]; then
+            $t "$guardian" --heal-mount "${ENGINEX_ENGINE_DATA_DIR:-/data/AppDataUser/AIR Music Technology/Engine}" --normalize-reserve --fix-mp3-grids --timeout 10s > /dev/null 2>&1 || :
+        fi
     fi
     # Engine 5.3.0 sends a TIDAL client with no saved account (or a tokenless SSO
     # account) to the Engine DJ Profile login (#56, #159), and every EngineX service
@@ -507,13 +610,18 @@ pre|settings)
             cp -p "$state_file" "$state_file.tmp" || continue
             keep_colors=0; [ "$1" != settings ] || keep_colors=1
             if awk -v keep_colors="$keep_colors" '
+                BEGIN { changed = 0 }
                 /"ShowLayerB"[[:space:]]*:[[:space:]]*\{/ { field="layer" }
                 /"PlayerColor[34]"[[:space:]]*:[[:space:]]*\{/ { field="color" }
-                field == "layer" { sub(/"state"[[:space:]]*:[[:space:]]*false/, "\"state\": true") }
-                field == "color" && !keep_colors { sub(/#ff000000/, "#ff02c63e") }
+                field == "layer" { if (sub(/"state"[[:space:]]*:[[:space:]]*false/, "\"state\": true")) changed = 1 }
+                field == "color" && !keep_colors { if (sub(/#ff000000/, "#ff02c63e")) changed = 1 }
                 /}/ { field="" }
-                { print }
-            ' "$state_file" > "$state_file.tmp"; then
+                { out[NR] = $0 }
+                END {
+                    if (!changed) exit 3
+                    for (i = 1; i <= NR; i++) print out[i]
+                }
+            ' "$state_file" > "$state_file.tmp" && [ -s "$state_file.tmp" ]; then
                 mv "$state_file.tmp" "$state_file"
             else
                 rm -f "$state_file.tmp"

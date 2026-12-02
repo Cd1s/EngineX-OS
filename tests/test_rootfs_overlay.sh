@@ -532,6 +532,28 @@ wait
 [[ $(run_suite) == 'image-4 x' && -x $suite_dir/enginex-suite && $(cat "$suite_dir/enginex-suite.id") != "$installed_id" ]] || fail 'with room again the suite is installed as before'
 ok 'a suite that cannot be unpacked for want of room runs from memory, the installed one stays, said once'
 
+(
+    suite_side=$TMP/suite-side suite_side_bin=$TMP/suite-side-bin suite_side_tools=$TMP/suite-side-tools
+    mkdir -p "$suite_side" "$suite_side_bin" "$suite_side_tools"
+    printf '#!/bin/sh\necho sidecar-1 "$@"\n' | gzip -c > "$suite_side/enginex-suite.gz"
+    sha256sum < "$suite_side/enginex-suite.gz" | cut -d' ' -f1 > "$suite_side/enginex-suite.gz.sha256"
+    touch -d '2026-01-01 00:00:00Z' "$suite_side/enginex-suite.gz"
+    touch -d '2026-01-02 00:00:00Z' "$suite_side/enginex-suite.gz.sha256"
+    printf '#!/bin/sh\necho unexpected sha256sum call >&2\nexit 99\n' > "$suite_side_tools/sha256sum"
+    chmod +x "$suite_side_tools/sha256sum"
+    out=$(PATH="$suite_side_tools:$PATH" ENGINEX_SUITE_SHARE=$suite_side ENGINEX_SUITE_DIR=$suite_side_bin sh "$ROOT/rootfs-overlay/usr/local/bin/enginex-suite-exec" y)
+    [[ $out == 'sidecar-1 y' ]] || fail 'enginex-suite-exec did not use valid .sha256 sidecar'
+    # Second invocation with sidecar present must hit installed binary with 0 sha256sum calls too
+    out=$(PATH="$suite_side_tools:$PATH" ENGINEX_SUITE_SHARE=$suite_side ENGINEX_SUITE_DIR=$suite_side_bin sh "$ROOT/rootfs-overlay/usr/local/bin/enginex-suite-exec" z)
+    [[ $out == 'sidecar-1 z' ]] || fail 'enginex-suite-exec repeated run failed with .sha256 sidecar'
+    # Stale sidecar (archive newer than .sha256) must fall back to hashing archive content
+    printf '#!/bin/sh\necho sidecar-2 "$@"\n' | gzip -c > "$suite_side/enginex-suite.gz"
+    touch -d '2026-01-03 00:00:00Z' "$suite_side/enginex-suite.gz"
+    out=$(ENGINEX_SUITE_SHARE=$suite_side ENGINEX_SUITE_DIR=$suite_side_bin sh "$ROOT/rootfs-overlay/usr/local/bin/enginex-suite-exec" w)
+    [[ $out == 'sidecar-2 w' ]] || fail 'enginex-suite-exec ignored newer archive over stale .sha256'
+)
+ok 'enginex-suite-exec uses valid .sha256 sidecar without hashing and falls back when archive is newer'
+
 fixture
 expect_fail env TARGET_CONFIG= TARGET_SYMVERS= bash "$ROOT/kernel-modules/build_modules.sh" modules
 has 'TARGET_CONFIG' "$MOCK_ROOT/output"
@@ -810,6 +832,98 @@ sh "$GUARD" pre
 has '--phase boot2' "$ROOT/tools/az01-packer/release-gate.sh"
 has 'boot2: main UI acknowledged the current boot attempt' "$ROOT/tools/az01-packer/release-gate.sh"
 unset ENGINEX_UI_HEALTHY_AFTER ENGINEX_UI_ALIVE_CMD
+
+# Boot speed opt: warm-sealed qml-cache survives a healthy power cut (while purging newer/truncated/temp files)
+# and verified/stamped internal Database2 checks skip redundant Go invocations cleanly.
+(
+    warm_root=$TMP/warm-qml
+    mkdir -p "$warm_root/ui" "$warm_root/engine" "$warm_root/run" "$warm_root/state" "$warm_root/assign" "$warm_root/patched"
+    export ENGINEX_UI_DIR=$warm_root/ui ENGINEX_PRIMARY_UI_DIR=$warm_root/ui ENGINEX_LEGACY_UI_DIR=$warm_root/ui \
+        ENGINEX_ENGINE_DATA_DIR=$warm_root/engine ENGINEX_GUARD_PRE_MARK=$warm_root/pre-mark \
+        ENGINEX_GUARD_RUN_DIR=$warm_root/run ENGINEX_STATE_DIR=$warm_root/state \
+        ENGINEX_PLANCK_STATE=$warm_root/state/PlanckClientState.json ENGINEX_STREAMING_ACCOUNTS=$warm_root/accounts.json \
+        ENGINEX_ASSIGNMENT_DIR=$warm_root/assign ENGINEX_ASSIGNMENT_PATCHED=$warm_root/patched \
+        ENGINEX_RB_BRIDGE=/bin/true ENGINEX_ENGINE_GUARDIAN=/bin/true ENGINEX_BOOT_POLL_INTERVAL=.1
+    printf 'pack-a\n' > "$warm_root/ui/.pack-id"
+    sh "$GUARD" pre
+    sh "$GUARD" post
+    mkdir -p "$warm_root/ui/qml-cache"
+    printf '%0200d' 0 > "$warm_root/ui/qml-cache/good.qmlc"
+    tok=$(cat "$warm_root/ui/boot-token")
+    sh "$GUARD" ready "$tok"
+    sh "$GUARD" watch >/dev/null 2>&1 &
+    wpid=$!; sleep .25; kill "$wpid" 2>/dev/null || :; wait "$wpid" 2>/dev/null || :
+    [[ -f $warm_root/ui/qml-cache/.warm && $(cat "$warm_root/ui/qml-cache/.warm") == pack-a ]] ||
+        fail 'watch did not seal warm qml-cache on ui-ready'
+    # Healthy power cut: stop hook never ran, running-sentinel remains, no boot-token.
+    rm -f "$warm_root/ui/boot-token" "$warm_root/ui/boot-ready"
+    printf 'short' > "$warm_root/ui/qml-cache/trunc.qmlc"
+    printf '%0200d' 0 > "$warm_root/ui/qml-cache/post.qmlc"
+    printf '%0200d' 0 > "$warm_root/ui/qml-cache/scratch.qmlc.tmp"
+    touch -d '2026-01-01 00:00:00Z' "$warm_root/ui/qml-cache/good.qmlc"
+    touch -d '2026-01-02 00:00:00Z' "$warm_root/ui/qml-cache/.warm"
+    touch -d '2026-01-03 00:00:00Z' "$warm_root/ui/qml-cache/post.qmlc"
+    sh "$GUARD" pre
+    [[ -f $warm_root/ui/qml-cache/good.qmlc && -f $warm_root/ui/qml-cache/.warm ]] ||
+        fail 'healthy power cut wiped sealed warm qml-cache'
+    [[ ! -e $warm_root/ui/qml-cache/trunc.qmlc && ! -e $warm_root/ui/qml-cache/post.qmlc && ! -e $warm_root/ui/qml-cache/scratch.qmlc.tmp ]] ||
+        fail 'healthy power cut kept truncated, post-seal or temp qml-cache files'
+    # Pack change must still invalidate sealed warm cache.
+    printf 'pack-b\n' > "$warm_root/ui/.pack-id"
+    sh "$GUARD" pre
+    [[ ! -e $warm_root/ui/qml-cache ]] || fail 'pack update did not invalidate sealed warm qml-cache'
+    # Crash must still drop sealed cache.
+    mkdir -p "$warm_root/ui/qml-cache"
+    printf '%0200d' 0 > "$warm_root/ui/qml-cache/good.qmlc"
+    printf 'pack-b\n' > "$warm_root/ui/qml-cache/.warm"
+    SERVICE_RESULT=signal sh "$GUARD" stop
+    sh "$GUARD" pre
+    [[ ! -e $warm_root/ui/qml-cache ]] || fail 'crash kept warm-sealed qml-cache'
+)
+ok 'warm-sealed qml-cache survives healthy power cuts while purging untrusted files, pack updates and crashes'
+
+(
+    skip_root=$TMP/db-skip
+    db2="$skip_root/engine/Engine Library/Database2"
+    mkdir -p "$skip_root/ui" "$db2/OverviewData/u1" "$skip_root/run" "$skip_root/state" "$skip_root/assign" "$skip_root/patched"
+    # Valid minimal 100-byte SQLite header with reserve byte (offset 20) == 0.
+    python3 -c 'import sys; hdr=bytearray(100); hdr[:16]=b"SQLite format 3\x00"; open(sys.argv[1],"wb").write(hdr)' "$db2/m.db"
+    cp "$db2/m.db" "$db2/p.db"
+    printf 'v1 candidates=0 corrected=0 unchanged=0 skipped=0\n' > "$db2/.enginex-mp3-grid-stamp"
+    printf '{"uuid":"u1","mdb_size":100,"mdb_mod_time":0,"files":{}}\n' > "$db2/.rb-bridge-rgb-verified"
+    printf '0123456789abcdef' > "$db2/OverviewData/u1/1.rgb"
+    touch -d '2026-01-01 00:00:00Z' "$db2/m.db" "$db2/OverviewData/u1/1.rgb"
+    touch -d '2026-01-02 00:00:00Z' "$db2/.rb-bridge-rgb-verified"
+    printf '#!/bin/sh\necho "$*" >> "%s/rb.log"\n' "$skip_root" > "$skip_root/rb-stub"
+    printf '#!/bin/sh\necho "$*" >> "%s/gd.log"\n' "$skip_root" > "$skip_root/gd-stub"
+    chmod +x "$skip_root/rb-stub" "$skip_root/gd-stub"
+    export ENGINEX_UI_DIR=$skip_root/ui ENGINEX_PRIMARY_UI_DIR=$skip_root/ui ENGINEX_LEGACY_UI_DIR=$skip_root/ui \
+        ENGINEX_ENGINE_DATA_DIR=$skip_root/engine ENGINEX_GUARD_PRE_MARK=$skip_root/pre-mark \
+        ENGINEX_GUARD_RUN_DIR=$skip_root/run ENGINEX_STATE_DIR=$skip_root/state \
+        ENGINEX_PLANCK_STATE=$skip_root/state/PlanckClientState.json ENGINEX_STREAMING_ACCOUNTS=$skip_root/accounts.json \
+        ENGINEX_ASSIGNMENT_DIR=$skip_root/assign ENGINEX_ASSIGNMENT_PATCHED=$skip_root/patched \
+        ENGINEX_RB_BRIDGE=$skip_root/rb-stub ENGINEX_ENGINE_GUARDIAN=$skip_root/gd-stub
+    sh "$GUARD" pre
+    [[ ! -s $skip_root/rb.log && ! -s $skip_root/gd.log ]] ||
+        fail 'clean verified internal Database2 invoked rb-bridge or engine-guardian unexpectedly'
+    # Non-zero reserve byte in sibling DB must invoke engine-guardian.
+    python3 -c 'import sys; b=bytearray(open(sys.argv[1],"rb").read()); b[20]=7; open(sys.argv[1],"wb").write(b)' "$db2/p.db"
+    sh "$GUARD" pre
+    [[ -s $skip_root/gd.log ]] || fail 'non-zero reserve byte skipped engine-guardian'
+    rm -f "$skip_root/gd.log"
+    python3 -c 'import sys; b=bytearray(open(sys.argv[1],"rb").read()); b[20]=0; open(sys.argv[1],"wb").write(b)' "$db2/p.db"
+    # Newer m.db than .rb-bridge-rgb-verified must invoke rb-bridge.
+    touch -d '2026-01-03 00:00:00Z' "$db2/m.db"
+    sh "$GUARD" pre
+    [[ -s $skip_root/rb.log ]] || fail 'modified m.db skipped rb-bridge overview prune'
+    rm -f "$skip_root/rb.log"
+    touch -d '2026-01-01 00:00:00Z' "$db2/m.db"
+    # Missing MP3 grid stamp must invoke engine-guardian.
+    rm -f "$db2/.enginex-mp3-grid-stamp"
+    sh "$GUARD" pre
+    [[ -s $skip_root/gd.log ]] || fail 'missing mp3 grid stamp skipped engine-guardian'
+)
+ok 'engine-ui-guard pre fast-skips verified internal Database2 and runs when dirty or unstamped'
 # Quit reasons the stock script exits 0 after: the guard must restart Engine unless
 # the system is already rebooting (FactoryReset when az01-update --erase-data worked).
 mkdir -p "$TMP/guard-bin"
@@ -1324,6 +1438,21 @@ chmod 0444 "$sd_root/dbg/mmc1/caps"
 run_sdhs boot
 [[ $(cat "$sd_root/dbg/mmc1/caps") == 0x80000001 ]] || fail 'safe-mode boot should not enable 0x4'
 ok 'enginex-sd-highspeed: apply 0 clears 0x4, safe-mode boots stock, and non-RK3288 boards are skipped'
+
+# Redundant boot calls in the same boot must fast-exit without scanning sysfs/debugfs again.
+sdhs_fixture
+run_sdhs boot
+rm -rf "$sd_root/sys/class/mmc_host/mmc1"
+run_sdhs boot
+[[ $(cat "$sd_root/run/sd-highspeed.state") == off ]] || fail 'redundant sd-highspeed boot did not keep off state'
+ok 'enginex-sd-highspeed: redundant boot call fast-exits once state is recorded'
+
+# Gen-1 systemd critical path does not block stream-sync/deemixd/Engine on network.target or udev-settle.
+lacks 'network.target' "$ROOT/rootfs-overlay/etc/systemd/system/stream-sync.service"
+lacks 'network.target' "$ROOT/rootfs-overlay/etc/systemd/system/enginex-deemixd.service"
+grep -Eq '^After=.*enginex-prepare\.service' "$ROOT/rootfs-overlay/etc/systemd/system/stream-sync.service" || fail 'stream-sync missing After=enginex-prepare.service'
+lacks 'systemd-udev-settle.service' "$SD_HS_UNIT"
+ok 'Gen-1 stream-sync, deemixd and sd-highspeed do not block engine.service on network.target or udev-settle'
 
 python3 -m unittest discover -s "$ROOT/sim/qengine" -p test_smoke.py >/dev/null
 [[ ! -s $HOST_COMMAND_LOG ]] || fail "unexpected host command: $(cat "$HOST_COMMAND_LOG")"

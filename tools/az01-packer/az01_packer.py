@@ -661,7 +661,13 @@ install_ui() {
     [ -f "$archive" ] || return 0
     version=$(cat /etc/enginex/version.txt 2>/dev/null || echo unknown)
     # Releases keep their version (5.0.4.1) across rebuilds: also key on the archive.
-    id=$(sha256sum < "$archive" | cut -d' ' -f1)
+    id=
+    if [ -f "$archive.sha256" ] && [ ! "$archive" -nt "$archive.sha256" ]; then
+        IFS= read -r id < "$archive.sha256" || [ -n "$id" ] || id=
+        case $id in ''|*[!0-9a-fA-F]*) id= ;; esac
+        [ "${#id}" -eq 64 ] || id=
+    fi
+    [ -n "$id" ] || id=$(sha256sum < "$archive" | cut -d' ' -f1)
     if [ -d "$ui/packs" ] && [ "$(cat "$ui/.pack-version" 2>/dev/null)" = "$version" ] &&
         [ "$(cat "$ui/.pack-id" 2>/dev/null)" = "$id" ]; then
         # Same release: engine-ui-guard owns the crash state (#140). Clearing boot-token

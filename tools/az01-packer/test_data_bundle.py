@@ -1843,5 +1843,50 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         self.assertFalse((units / 'enginex-background.slice').exists())
         self.assertFalse((units / 'engine-guardian.service').exists())
 
+    def test_gen2_boot_units_decouple_network_and_skip_stamped_mp3_grids(self):
+        src = self.extract(self.build())
+        root = self.tmp / 'gen2-fast'
+        dest = root / 'enginex'
+        (dest / 'bundle/bin').mkdir(parents=True)
+        (dest / 'state').mkdir()
+        (dest / 'ui').mkdir()
+        gcalls = self.tmp / 'g-fast.calls'
+        guardian = dest / 'bundle/bin/engine-guardian'
+        guardian.write_text(f'#!/bin/sh\necho "$*" >> {gcalls}\n')
+        guardian.chmod(0o755)
+        stream = dest / 'bundle/bin/stream-sync'
+        stream.write_text('#!/bin/sh\nexit 0\n')
+        stream.chmod(0o755)
+        deemix = dest / 'bundle/bin/enginex-deemixd'
+        deemix.write_text('#!/bin/sh\nexit 0\n')
+        deemix.chmod(0o755)
+        media = self.tmp / 'media-fast'
+        (media / 'STAMPED/Engine Library/Database2').mkdir(parents=True)
+        (media / 'STAMPED/Engine Library/Database2/m.db').write_bytes(b'db')
+        (media / 'STAMPED/Engine Library/Database2/.enginex-mp3-grid-stamp').write_text('v1 candidates=0 corrected=0 unchanged=0 skipped=0\n')
+        (media / 'UNSTAMPED/Engine Library/Database2').mkdir(parents=True)
+        (media / 'UNSTAMPED/Engine Library/Database2/m.db').write_bytes(b'db')
+        run_dir = self.tmp / 'run-fast'
+        ba = self.tmp / 'ba-fast.sh'
+        ba.write_text((src / 'boot-activate.sh').read_text().replace('/run/', str(run_dir) + '/'))
+        env = dict(self.env, ENGINEX_CUSTOM=str(dest), ENGINEX_MEDIA_ROOT=str(media),
+                   ENGINEX_CONVERT_MARK=str(run_dir / 'boot-converted'),
+                   ENGINEX_PID1_COMM=str(self.pid1_systemd()),
+                   ENGINEX_CONFIG_DIR=str(root / '.config'),
+                   ENGINEX_TIMESYNC_LIB_DIR=str(root / 'timesync'),
+                   ENGINEX_STREAMING_ACCOUNTS=str(root / 'StreamingAccounts.json'),
+                   ENGINEX_PRODUCT_CODE_FILE=str(self.tmp / 'no-product-code'),
+                   ENGINEX_TZ_NEWER_MARKER=str(run_dir / 'tz-newer'))
+        res = subprocess.run(['sh', str(ba)], env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.host_commands.write_text('')
+        units = run_dir / 'systemd/system'
+        self.assertNotIn('network.target', (units / 'enginex-stream-sync.service').read_text())
+        self.assertNotIn('network.target', (units / 'enginex-deemixd.service').read_text())
+        res = subprocess.run(['sh', str(ba), '--convert-mounted'], env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(gcalls.read_text().splitlines(),
+                         [f'--heal-mount {media}/UNSTAMPED --fix-mp3-grids --timeout 5s'])
+
 if __name__ == '__main__':
     unittest.main()

@@ -25,8 +25,20 @@ decompress() {
 }
 # Keyed on the archive's content, not mtime: rebuilt releases keep their version,
 # and a binary deployed by hand stays until the next image brings a new archive.
-ID=$(sha256sum < "$ARCHIVE" | cut -d' ' -f1)
-stale() { [ ! -x "$BIN" ] || [ "$(cat "$BIN.id" 2>/dev/null)" != "$ID" ]; }
+ID=
+if [ -f "$ARCHIVE.sha256" ] && [ ! "$ARCHIVE" -nt "$ARCHIVE.sha256" ]; then
+    IFS= read -r ID < "$ARCHIVE.sha256" || [ -n "$ID" ] || ID=
+    case $ID in
+        ''|*[!0-9a-fA-F]*) ID= ;;
+    esac
+    [ "${#ID}" -eq 64 ] || ID=
+fi
+[ -n "$ID" ] || ID=$(sha256sum < "$ARCHIVE" | cut -d' ' -f1)
+stale() {
+    cur_id=
+    [ -x "$BIN" ] && [ -f "$BIN.id" ] && { IFS= read -r cur_id < "$BIN.id" || [ -n "$cur_id" ]; } 2>/dev/null && [ "$cur_id" = "$ID" ] && return 1
+    return 0
+}
 # unpack <dir> [say]: put the archive's suite into <dir> under its lock, or fail without touching what is installed
 # there (no lock, no room): the temporary is removed, the old binary and its id stay. When /data refuses, the marker in
 # memory tells every later start of this boot not to try again; /tmp is memory, so the next boot tries /data.

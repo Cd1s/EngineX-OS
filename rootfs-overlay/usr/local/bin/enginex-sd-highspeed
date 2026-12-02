@@ -63,6 +63,16 @@ if [ -z "$want" ]; then
     fi
 fi
 
+if [ "$mode" = boot ] && [ -f "$RUN/sd-highspeed.state" ]; then
+    cur_state=
+    { IFS= read -r cur_state < "$RUN/sd-highspeed.state" || [ -n "$cur_state" ]; } 2>/dev/null || cur_state=
+    if [ "$want" = 0 ] && [ "$cur_state" = off ]; then
+        exit 0
+    elif [ "$want" = 1 ] && [ "$cur_state" = active ] && [ -f "$RUN/sd-highspeed.boot-done" ]; then
+        exit 0
+    fi
+fi
+
 write_state() {
     printf '%s\n' "$1" > "$RUN/sd-highspeed.state.tmp.$$" && mv -f "$RUN/sd-highspeed.state.tmp.$$" "$RUN/sd-highspeed.state"
     [ "$1" = deferred ] || rm -f "$RUN/sd-highspeed.deferred"
