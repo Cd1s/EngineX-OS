@@ -67,6 +67,20 @@ static int sc_rbs_ondemand_timeout_ms = SC_RBS_ONDEMAND_TIMEOUT_DEFAULT_MS;
 static int sc_rbs_link_timeout_ms = SC_RBS_LINK_TIMEOUT_DEFAULT_MS;
 static int sc_rbs_ondemand_env_init;
 static int (*sc_rbs_sched_override)(void);     // test hook for RT thread bailout verification
+#ifdef SC_HOOK_HAS_THR_EPOCH
+static int sc_rbs_thr_cache_on = 1;
+#else
+static int sc_rbs_thr_cache_on = 0;
+#endif
+static uint32_t sc_rbs_thr_epoch = 1;
+static __thread uint32_t sc_rbs_thr_gen;
+static __thread int8_t sc_rbs_thr_cached;
+static __thread int8_t sc_rbs_thr_cached_set;
+
+__attribute__((unused)) static inline void sc_rbs_bump_thr_epoch(void) {
+    uint32_t next = __atomic_add_fetch(&sc_rbs_thr_epoch, 1u, __ATOMIC_RELEASE);
+    if (next == 0) __atomic_add_fetch(&sc_rbs_thr_epoch, 1u, __ATOMIC_RELEASE);
+}
 
 // Lightweight observability counters (zero-cost bailout proof in C unit tests).
 static unsigned long long sc_rbs_stat_ipc_calls;
@@ -1010,24 +1024,60 @@ static int sc_rbs_ondemand_available(void) {
 // Returns 0 if safe for blocking on-demand I/O, -1 on RT audio threads, -2 on Qt GUI threads,
 // -3 on Qt/Engine browse/cache/save/analyzer/import worker threads (which must stay non-blocking).
 static int sc_rbs_thread_safe_for_ondemand(void) {
-    int pol = sc_rbs_sched_override ? sc_rbs_sched_override() : sched_getscheduler(0);
-    if (pol == SCHED_FIFO || pol == SCHED_RR) return -1;
+    if (sc_rbs_sched_override) {
+        int pol = sc_rbs_sched_override();
+        if (pol == SCHED_FIFO || pol == SCHED_RR) return -1;
 #ifdef __linux__
-    char comm[16];
-    memset(comm, 0, sizeof comm);
-    if (!prctl(PR_GET_NAME, (unsigned long)comm, 0, 0, 0)) {
-        if (!strcmp(comm, "SceneGraph") || !strcmp(comm, "EMain") ||
-            !strcmp(comm, "EPlanckApp") || !strcmp(comm, "QSGRenderThread"))
-            return -2;
-        if (!strcmp(comm, "Thread (pooled)") || !strcmp(comm, "FileCachingThre") ||
-            !strcmp(comm, "QQuickPixmapRea") || !strcmp(comm, "J:Savingtrackda") ||
-            !strcmp(comm, "Analysis Queue") || !strcmp(comm, "OfflineAnalyzer") ||
-            !strcmp(comm, "J:I:Collecting") || !strcmp(comm, "J:I:Takingfreez") ||
-            !strcmp(comm, "J:Importingtrac") || !strcmp(comm, "J:N:Searching o"))
-            return -3;
+        char comm[16];
+        memset(comm, 0, sizeof comm);
+        if (!prctl(PR_GET_NAME, (unsigned long)comm, 0, 0, 0)) {
+            if (!strcmp(comm, "SceneGraph") || !strcmp(comm, "EMain") ||
+                !strcmp(comm, "EPlanckApp") || !strcmp(comm, "QSGRenderThread"))
+                return -2;
+            if (!strcmp(comm, "Thread (pooled)") || !strcmp(comm, "FileCachingThre") ||
+                !strcmp(comm, "QQuickPixmapRea") || !strcmp(comm, "J:Savingtrackda") ||
+                !strcmp(comm, "Analysis Queue") || !strcmp(comm, "OfflineAnalyzer") ||
+                !strcmp(comm, "J:I:Collecting") || !strcmp(comm, "J:I:Takingfreez") ||
+                !strcmp(comm, "J:Importingtrac") || !strcmp(comm, "J:N:Searching o"))
+                return -3;
+        }
+#endif
+        return 0;
+    }
+    int use_cache = __atomic_load_n(&sc_rbs_thr_cache_on, __ATOMIC_RELAXED);
+    uint32_t ep = 0;
+    if (use_cache) {
+        ep = __atomic_load_n(&sc_rbs_thr_epoch, __ATOMIC_ACQUIRE);
+        if (sc_rbs_thr_cached_set && sc_rbs_thr_gen == ep) return (int)sc_rbs_thr_cached;
+    }
+    int res = 0;
+    int pol = sched_getscheduler(0);
+    if (pol == SCHED_FIFO || pol == SCHED_RR) {
+        res = -1;
+    }
+#ifdef __linux__
+    else {
+        char comm[16];
+        memset(comm, 0, sizeof comm);
+        if (!prctl(PR_GET_NAME, (unsigned long)comm, 0, 0, 0)) {
+            if (!strcmp(comm, "SceneGraph") || !strcmp(comm, "EMain") ||
+                !strcmp(comm, "EPlanckApp") || !strcmp(comm, "QSGRenderThread"))
+                res = -2;
+            else if (!strcmp(comm, "Thread (pooled)") || !strcmp(comm, "FileCachingThre") ||
+                     !strcmp(comm, "QQuickPixmapRea") || !strcmp(comm, "J:Savingtrackda") ||
+                     !strcmp(comm, "Analysis Queue") || !strcmp(comm, "OfflineAnalyzer") ||
+                     !strcmp(comm, "J:I:Collecting") || !strcmp(comm, "J:I:Takingfreez") ||
+                     !strcmp(comm, "J:Importingtrac") || !strcmp(comm, "J:N:Searching o"))
+                res = -3;
+        }
     }
 #endif
-    return 0;
+    if (use_cache) {
+        sc_rbs_thr_cached = (int8_t)res;
+        sc_rbs_thr_gen = ep;
+        sc_rbs_thr_cached_set = 1;
+    }
+    return res;
 }
 
 static const char *sc_rbs_ondemand_skip_reason(int safe) {
@@ -1706,7 +1756,6 @@ static const char *sc_rbs_fill(const struct sc_rbx_sqlite *q, void *db, const ch
     }
     const int is_net = sc_rbs_is_net_main(main);
     if (is_net && !allow_ondemand) return NULL;
-    clock_gettime(CLOCK_MONOTONIC, &t0);
     struct stat st;
     size_t plen = 0;
     if (path) {
@@ -1733,6 +1782,45 @@ static const char *sc_rbs_fill(const struct sc_rbx_sqlite *q, void *db, const ch
     if (!stage_exists && !ondemand_avail) {
         return sc_rbx_verbose ? "skipped (nothing staged on the deck)" : NULL;
     }
+    int ascii = 0, found = 0;
+    off_t off = 0;
+    char raw_path[SC_RBS_TEXT], key_buf[SC_RBS_TEXT], uuid_buf[SC_RBS_TEXT];
+    if (path) {
+        memcpy(raw_path, path, plen);
+        raw_path[plen] = 0;
+    }
+    // Check cached bridge snapshot BEFORE allocating the 5 heap buffers.
+    pthread_mutex_lock(&sc_rbs_mu);
+    struct sc_rbs_conn *c = sc_rbs_conn_of(db, main);
+    const int known = c->known;
+    snprintf(uuid_buf, sizeof uuid_buf, "%s", c->uuid);
+    struct sc_rbs_stage *s = (!is_net && known > 0 && stage_exists) ? sc_rbs_stage_of(uuid_buf) : NULL;
+    const int staged = s != NULL;
+    if (staged && path) {
+        ascii = sc_rbs_fold(raw_path, key_buf, sizeof key_buf, 1) >= 0;
+        if (ascii || sc_rbs_fold(raw_path, key_buf, sizeof key_buf, 0) >= 0)
+            found = sc_rbs_find(s, key_buf, !ascii, &off);
+    }
+    pthread_mutex_unlock(&sc_rbs_mu);
+    if (known < 0) {
+        __atomic_fetch_add(&sc_rbs_stat_skip_neg, 1ULL, __ATOMIC_RELAXED);
+        return sc_rbx_verbose ? (is_net ? "skipped (remote library unavailable)" : "skipped (no bridge snapshot)") : NULL;
+    }
+
+    int use_ondemand = is_net ? 1 : 0;
+    if (!staged) {
+        if (!ondemand_avail) {
+            return sc_rbx_verbose ? "skipped (nothing staged for this library)" : NULL;
+        }
+        use_ondemand = 1;
+    } else if (path && !found) {
+        if (!ondemand_avail) {
+            return sc_rbx_verbose ? "skipped (not staged)" : NULL;
+        }
+        use_ondemand = 1;
+    }
+
+    clock_gettime(CLOCK_MONOTONIC, &t0);
     struct sc_rbs_line *l = malloc(sizeof *l);
     struct sc_rbs_row *r = malloc(sizeof *r);
     char *key = malloc(SC_RBS_TEXT), *uuid = malloc(SC_RBS_TEXT), *query = malloc(SC_RBS_TEXT * 2 + 640);
@@ -1744,46 +1832,9 @@ static const char *sc_rbs_fill(const struct sc_rbx_sqlite *q, void *db, const ch
         goto done;
     }
     memset(r, 0, sizeof *r);
-    int ascii = 0, found = 0;
-    off_t off = 0;
-    char raw_path[SC_RBS_TEXT];
-    if (path) {
-        memcpy(raw_path, path, plen);
-        raw_path[plen] = 0;
-    }
-    // The cached library and stage, under the lock; the statements below run without it.
-    pthread_mutex_lock(&sc_rbs_mu);
-    struct sc_rbs_conn *c = sc_rbs_conn_of(db, main);
-    const int known = c->known;
-    snprintf(uuid, SC_RBS_TEXT, "%s", c->uuid);
-    struct sc_rbs_stage *s = (!is_net && known > 0 && stage_exists) ? sc_rbs_stage_of(uuid) : NULL;
-    const int staged = s != NULL;
-    if (staged && path) {
-        ascii = sc_rbs_fold(raw_path, key, SC_RBS_TEXT, 1) >= 0;
-        if (ascii || sc_rbs_fold(raw_path, key, SC_RBS_TEXT, 0) >= 0)
-            found = sc_rbs_find(s, key, !ascii, &off);
-    }
-    pthread_mutex_unlock(&sc_rbs_mu);
-    if (known < 0) {
-        __atomic_fetch_add(&sc_rbs_stat_skip_neg, 1ULL, __ATOMIC_RELAXED);
-        why = is_net ? "skipped (remote library unavailable)" : "skipped (no bridge snapshot)";
-        goto done;
-    }
-
-    int use_ondemand = is_net ? 1 : 0;
-    if (!staged) {
-        if (!ondemand_avail) {
-            why = "skipped (nothing staged for this library)";
-            goto done;
-        }
-        use_ondemand = 1;
-    } else if (path && !found) {
-        if (!ondemand_avail) {
-            why = "skipped (not staged)";
-            goto done;
-        }
-        use_ondemand = 1;
-    }
+    snprintf(uuid, SC_RBS_TEXT, "%s", uuid_buf);
+    if (staged && path) memcpy(key, key_buf, SC_RBS_TEXT);
+    else key[0] = 0;
 
     uint64_t pre_od_hash = 0;
     if (use_ondemand && uuid[0]) {

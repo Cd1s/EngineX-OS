@@ -705,6 +705,42 @@ static void test_sqlite(void) {
     if (db) sqlite3_close(db);
     tune_database(SQLITE_OK, path, NULL);
     assert(exec_count == 3);
+
+    /* file::memory:?cache=shared and empty filename must skip PRAGMA tuning */
+    const char *extra_mem[] = {"file::memory:?cache=shared", ""};
+    for (size_t i = 0; i < sizeof extra_mem / sizeof *extra_mem; i++) {
+        assert(v2_fn(extra_mem[i], &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_URI, NULL) == SQLITE_OK);
+        assert(sqlite3_close(db) == SQLITE_OK);
+    }
+    assert(exec_count == 3);
+
+    /* Master m.db gets adaptive cache_size + bounded PRAGMA main.mmap_size without bleeding to ATTACHed DBs */
+    char mdir[160], msub[192], mpath[224], d2path[224];
+    snprintf(mdir, sizeof mdir, "/tmp/enginex-mdb-test-%ld", (long)getpid());
+    snprintf(msub, sizeof msub, "%s/Database2", mdir);
+    snprintf(mpath, sizeof mpath, "%s/m.db", msub);
+    snprintf(d2path, sizeof d2path, "%s/drv2.db", mdir);
+    mkdir(mdir, 0700);
+    mkdir(msub, 0700);
+    unlink(mpath);
+    unlink(d2path);
+    assert(v2_fn(mpath, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL) == SQLITE_OK);
+    assert(exec_count == 4);
+    int want_cache = sqlite_mem_total_mib() >= 1536 ? -24000 : -16000;
+    long long want_mmap = sqlite_mem_total_mib() >= 1536 ? 33554432LL : 16777216LL;
+    assert(pragma(db, "PRAGMA main.cache_size") == want_cache);
+    assert(pragma(db, "PRAGMA main.mmap_size") == want_mmap);
+    assert(sqlite3_exec(db, "CREATE TABLE t(x); INSERT INTO t VALUES(1);", NULL, NULL, NULL) == SQLITE_OK);
+    char attach_sql[300];
+    snprintf(attach_sql, sizeof attach_sql, "ATTACH DATABASE '%s' AS drv2;", d2path);
+    assert(sqlite3_exec(db, attach_sql, NULL, NULL, NULL) == SQLITE_OK);
+    assert(pragma(db, "PRAGMA drv2.mmap_size") == 0);
+    assert(sqlite3_close(db) == SQLITE_OK);
+    unlink(mpath);
+    unlink(d2path);
+    rmdir(msub);
+    rmdir(mdir);
+
     munmap(image, 0x2d00000);
     puts("Installed ARM SQLite hooks, real PRAGMA readback, memory telemetry, errors/readonly: PASS");
 }

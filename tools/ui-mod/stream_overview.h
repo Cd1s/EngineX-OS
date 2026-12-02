@@ -5,11 +5,13 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #define SC_STREAM_OV_MAGIC "EXOV1"
@@ -588,10 +590,44 @@ static inline int sc_stream_ov_pair_cb(void *arg, int n, char **v, char **names)
 // Suppresses SQLite triggers on the connection under db_mutex so ONLY main.PerformanceData
 // .overviewWaveFormData changes (leaving Track.lastEditTime and origin fields untouched),
 // and rechecks main.Track (uri, label, path) in the same UPDATE statement.
+static inline int sc_stream_ov_dirs_present(void) {
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    static char last_dir[PATH_MAX];
+    static char last_dl[PATH_MAX];
+    static time_t neg_until;
+    const char *dir = sc_stream_ov_dir ? sc_stream_ov_dir : "";
+    const char *dl = sc_stream_ov_downloads ? sc_stream_ov_downloads : "";
+    struct timespec ts;
+    time_t now = clock_gettime(CLOCK_MONOTONIC, &ts) == 0 ? ts.tv_sec : 0;
+
+    pthread_mutex_lock(&mu);
+    if (neg_until > 0 && now < neg_until && !strcmp(last_dir, dir) && !strcmp(last_dl, dl)) {
+        pthread_mutex_unlock(&mu);
+        return 0;
+    }
+    pthread_mutex_unlock(&mu);
+
+    struct stat st;
+    if ((dir[0] && !stat(dir, &st)) || (dl[0] && !stat(dl, &st))) {
+        pthread_mutex_lock(&mu);
+        neg_until = 0;
+        pthread_mutex_unlock(&mu);
+        return 1;
+    }
+
+    pthread_mutex_lock(&mu);
+    snprintf(last_dir, sizeof last_dir, "%s", dir);
+    snprintf(last_dl, sizeof last_dl, "%s", dl);
+    neg_until = now + 5;
+    pthread_mutex_unlock(&mu);
+    return 0;
+}
+
 static inline const char *sc_stream_ov_fill_track(const struct sc_stream_ov_sqlite *q, void *db, long long track,
                                                   char *audio_out, size_t audio_cap) {
     if (audio_out && audio_cap) audio_out[0] = '\0';
     if (!q || !q->exec || !q->filename || !db || track <= 0) return NULL;
+    if (!sc_stream_ov_dirs_present()) return NULL;
     const char *main_path = q->filename(db, "main");
     if (main_path && !strncmp(main_path, "net://", 6)) return NULL;
 
