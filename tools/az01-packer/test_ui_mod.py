@@ -8155,6 +8155,7 @@ class I18nTranslateRegressionTest(unittest.TestCase):
         "Slip Roll": "official Pioneer DJ Beat FX proper name",
         "Dub Echo": "official Pioneer DJ / Denon Sweep FX proper name",
         "Space": "official Pioneer DJ Color FX proper name",
+        "Filter": "official Pioneer DJ Color FX proper name",
         "Open Key": "official key notation system proper name",
         "Camelot": "official Camelot wheel key notation proper name",
         "Ableton Link": "official network sync protocol/product name",
@@ -14983,7 +14984,7 @@ class PlayerBeatJumpPadModeTest(unittest.TestCase):
         subprocess.run([sys.executable, str(BUILD_PACKS), "--qrc", str(cls.QRC), "--out", str(out)], check=True,
                        stdout=subprocess.DEVNULL)
         cls.gen = {name: (out / "en" / cls.CS / name).read_text(encoding="utf-8")
-                   for name in ("ActionPads.qml", "PadModeSelect.qml", "GlobalAssignmentConfig.qml",
+                   for name in ("ActionPads.qml", "PadModeSelect.qml", "GlobalAssignmentConfig.qml", "MixerChannelCore.qml",
                                 "private/ActionPadRGBLed.qml", "private/ActionPadSimpleLed.qml",
                                 "private/QuadPadsXYMode.qml", "private/QuadPadsQuadrantMode.qml", "private/QuadPadRGBLed.qml")}
         cls.gen["ColorOutputAssignment.qml"] = (out / "en/airAssignments/OutputAssignment/ColorOutputAssignment.qml").read_text(encoding="utf-8")
@@ -15719,6 +15720,45 @@ console.log('ok');
             self.assertIn("scBeatJumpOn", self.gen[name], name)
         self.assertIn("enabled: deckConfig.padsEnabled && !quadPad.scBeatJumpOn", self.gen["private/QuadPadsXYMode.qml"])
         self.assertIn("padIndex > 2 ? globalConfig.padDisabledColor", self.gen["private/QuadPadRGBLed.qml"])
+
+    def test_stems_eq_knob_logarithmic_curve(self):
+        mcc = self.gen["MixerChannelCore.qml"]
+        self.assertEqual(mcc.count("return module.scTransformStemKnob(in_val)"), 3)
+        xform = self.function(mcc, "scTransformStemKnob")
+        out = self.node(r"""
+const mixerChannelConfig = { inStemsLevelMode: false };
+const transform = fn([{ mixerChannelConfig }], @XFORM@);
+// Normal EQ mode: exact identity across all 128 MIDI CC values.
+for (let cc = 0; cc <= 127; cc++) {
+    const x = cc / 127.0;
+    assert.equal(transform(x), x, 'EQ mode identity at CC ' + cc);
+}
+// Stems Level mode: monotonic C1-continuous logarithmic cut curve with exact endpoints & center.
+mixerChannelConfig.inStemsLevelMode = true;
+assert.equal(transform(0.0), 0.0);
+assert.equal(transform(64 / 127.0), 0.5);
+assert.equal(transform(0.5), 0.5);
+assert.equal(transform(1.0), 1.0);
+let prev = -1;
+for (let cc = 0; cc <= 127; cc++) {
+    const v = transform(cc / 127.0);
+    assert.ok(v >= prev, 'monotonic at CC ' + cc + ': ' + prev + ' -> ' + v);
+    prev = v;
+}
+// Adjacent center steps must not falsely snap into ValueOutput's centerValue (round(v*127) === 64).
+assert.notEqual(Math.round(transform(63 / 127.0) * 127), 64, 'CC 63 must not snap to center');
+assert.notEqual(Math.round(transform(65 / 127.0) * 127), 64, 'CC 65 must not snap to center');
+// Effective dB on stock StemsLevel (-40..0 dB on [0..0.5]) matches musical DJ EQ taper:
+const toDb = x => { const v = transform(x); return v <= 0.5 ? -40.0 * (1.0 - 2.0 * v) : 20.0 * (v - 0.5); };
+assert.ok(toDb(0.40) > -3.0 && toDb(0.40) < -1.8, '11:00 dB=' + toDb(0.40));
+assert.ok(toDb(0.25) > -7.8 && toDb(0.25) < -6.2, '9:30 dB=' + toDb(0.25));
+assert.ok(toDb(0.10) > -17.0 && toDb(0.10) < -14.5, '8:00 dB=' + toDb(0.10));
+assert.equal(toDb(0.0), -40.0);
+assert.equal(toDb(0.5), 0.0);
+assert.equal(toDb(1.0), 10.0);
+console.log('ok');
+""", GLOBAL=self.global_parts(), XFORM=xform)
+        self.assertIn("ok", out)
 
     def test_main_ui_setting_and_its_controller_bridge(self):
         main = self.main

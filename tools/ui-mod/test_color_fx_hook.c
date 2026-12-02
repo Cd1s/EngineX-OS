@@ -590,6 +590,54 @@ int main(void) {
     cfx_slot = CFX_SLOT_ECHO;
     cfx_style = 0;
 
+    // 5h. SC_PFX_FILTER: Pioneer DJM 24 dB/oct resonant bipolar LPF (CCW) / HPF (CW) on pre-fader node.
+    cfx_style = SC_PFX_FILTER;
+    cfx_slot = CFX_SLOT_FILTER;
+    set_ctrl_type(0, "Filter");
+    knob(0, 0.50f);
+    assert(run(ctl[0].node, 8).stock && !cfx_channels[0].dsp.current);
+    // Test CCW (0.15 -> ~340 Hz LPF) on 120 Hz vs 6000 Hz sine, and CW (0.85 -> ~3.4 kHz HPF) on 120 Hz vs 6000 Hz.
+    {
+        const double two_pi = 6.283185307179586;
+        double rms_ccw_lo = 0, rms_ccw_hi = 0, rms_cw_lo = 0, rms_cw_hi = 0;
+        for (int side = 0; side < 2; ++side) {
+            knob(0, side == 0 ? 0.15f : 0.85f);
+            for (int fidx = 0; fidx < 2; ++fidx) {
+                double freq = fidx == 0 ? 120.0 : 6000.0;
+                double sum2 = 0.0;
+                unsigned total = 0;
+                for (unsigned blk = 0; blk < 40; ++blk) {
+                    float il[64], ir[64], ol[64], orr[64];
+                    float *inp[2] = {il, ir}, *outp[2] = {ol, orr};
+                    for (unsigned i = 0; i < 64; ++i) {
+                        float s = 0.5f * (float)sin(two_pi * freq * (double)(blk * 64 + i) / 48000.0);
+                        il[i] = ir[i] = s;
+                    }
+                    hook_cfx_process(ctl[0].node, 2, inp, 2, outp, 64, NULL, NULL);
+                    for (unsigned i = 0; i < 64; ++i) {
+                        assert(isfinite(ol[i]) && isfinite(orr[i]) && fabsf(ol[i]) <= 1.2f && fabsf(orr[i]) <= 1.2f);
+                        if (blk >= 20) { sum2 += (double)ol[i] * ol[i]; total++; }
+                    }
+                }
+                double rms = sqrt(sum2 / (double)total);
+                if (side == 0 && fidx == 0) rms_ccw_lo = rms;
+                if (side == 0 && fidx == 1) rms_ccw_hi = rms;
+                if (side == 1 && fidx == 0) rms_cw_lo = rms;
+                if (side == 1 && fidx == 1) rms_cw_hi = rms;
+            }
+            knob(0, 0.50f);
+            settles(0);
+            prepare();
+        }
+        // CCW LPF passes 120 Hz and cuts 6000 Hz by >20 dB (ratio > 10x).
+        assert(rms_ccw_lo > 0.25 && rms_ccw_hi < rms_ccw_lo * 0.08);
+        // CW HPF passes 6000 Hz and cuts 120 Hz by >20 dB (ratio > 10x).
+        assert(rms_cw_hi > 0.25 && rms_cw_lo < rms_cw_hi * 0.08);
+    }
+    set_ctrl_type(0, NULL);
+    cfx_slot = CFX_SLOT_ECHO;
+    cfx_style = 0;
+
     // 6. settings.conf: pioneer_fx= drives the channel knobs only, never the master output; players keep it Off.
     char dir[] = "/tmp/cfx-hook-XXXXXX";
     assert(mkdtemp(dir));
@@ -617,6 +665,10 @@ int main(void) {
     f = fopen(conf, "w"); fputs("pioneer_fx=dub_echo\ncolor_fx_slot=all\n", f); fclose(f);
     usleep(250000);
     assert(__atomic_load_n(&cfx_slot, __ATOMIC_RELAXED) == CFX_SLOT_ALL);
+    f = fopen(conf, "w"); fputs("pioneer_fx=filter\ncolor_fx_slot=filter\n", f); fclose(f);
+    usleep(250000);
+    assert(__atomic_load_n(&cfx_style, __ATOMIC_RELAXED) == SC_PFX_FILTER);
+    assert(__atomic_load_n(&cfx_slot, __ATOMIC_RELAXED) == CFX_SLOT_FILTER);
 #if defined(__aarch64__)
     f = fopen(board, "w"); fputs("RMZ2\n", f); fclose(f);
     f = fopen(conf, "w"); fputs("pioneer_fx=space\n", f); fclose(f);

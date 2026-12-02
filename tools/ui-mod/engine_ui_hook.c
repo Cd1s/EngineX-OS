@@ -998,6 +998,7 @@ static float cfx_amount(float v) {
     return a > 1.0f ? 1.0f : a;
 }
 static int cfx_is_post(int style) { return style == SC_PFX_DUB_ECHO || style == SC_PFX_SPACE; }
+static int cfx_uses_knob_time(int style) { return style == SC_PFX_DUB_ECHO || style == SC_PFX_SPACE || style == SC_PFX_FILTER; }
 static int cfx_parse_slot(const char *s) {
     if (!s) return CFX_SLOT_ECHO;
     while (*s == ' ' || *s == '\t') ++s;
@@ -1093,7 +1094,7 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
             if (!post_owner) c->dsp_post = 0;
             // Let the style ring down over stock's own output, then hand the bank back.
             int rmode = c->dsp.mode ? c->dsp.mode : style;
-            float rtime = cfx_is_post(rmode) ? c->dsp_time : 0.5f;
+            float rtime = cfx_uses_knob_time(rmode) ? c->dsp_time : 0.5f;
             (void)sc_pfx_process(&c->dsp, out[0], out[1], (unsigned)frames, rmode, rtime, 0.5f, 0.0f);
             if (c->dsp.wet == 0.0f && !c->dsp.fade) {
                 sc_pfx_instance_reset(&c->dsp);
@@ -1108,9 +1109,10 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
         if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
     if (want_post ? main : !main) return;
     c->dsp_post = want_post;
-    float time = cfx_is_post(style) ? sc_pfx_unit(v) : 0.5f;
+    float time = cfx_uses_knob_time(style) ? sc_pfx_unit(v) : 0.5f;
+    float wet = (style == SC_PFX_FILTER) ? (amount < 0.08f ? amount * (1.0f / 0.08f) : 1.0f) : amount;
     c->dsp_time = time;
-    (void)sc_pfx_process(&c->dsp, out[0], out[1], (unsigned)frames, style, time, 0.5f, amount);
+    (void)sc_pfx_process(&c->dsp, out[0], out[1], (unsigned)frames, style, time, 0.5f, wet);
 }
 
 /* Ordinary worker only: clears the Color FX banks and publishes the marker the UI pack and

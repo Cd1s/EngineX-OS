@@ -8422,8 +8422,8 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			text: "Color FX Style"
 			// Played by each channel's filter knob; shown only where the hook installed that (its ready marker).
 			visible: root.scColorFxAvailable && !root.scOff("dsp-guards")
-			readonly property var ids: ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space"]
-			values: ["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space"]
+			readonly property var ids: ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
+			values: ["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scPioneerFx))]
 			onSelected: function(index) { root.scCall("pioneerFx=" + ids[index]) }
 		},
@@ -12120,11 +12120,40 @@ def edits(dev: bool):
              '                readonly property bool assigned: fxConfig.channel[fxConfig.channelNames[0]].fxType === scSlotFx\n'),
         ]
         # #152: unlock Shift + Cue (PFL) channel-strip mode toggle (EQ <-> Stems Level) on all
-        # mixer boards, and prevent rapid double-tapping Hot Cue from bouncing STEMS back to CUES.
-        scaled["ControlSurfaceModules/ControlSurfaceModules/MixerChannelCore.qml"] = [(
-            "    readonly property bool canToggleMode: module.pflShiftAction == Action.ToggleChannelStripMode\n",
-            "    readonly property bool canToggleMode: Config.audio.hasStemsLevel || module.pflShiftAction == Action.ToggleChannelStripMode\n",
-        )]
+        # mixer boards, apply a C1-continuous logarithmic audio-taper curve on the cut half of
+        # Stems EQ knobs (stock StemsLevel maps [0, 0.5] linearly to [-40, 0] dB, making 11:00
+        # drop -8 dB and 9:30 drop -20 dB), and prevent rapid double-tapping Hot Cue from bouncing
+        # STEMS back to CUES.
+        stem_xform = (
+            "            valueTransform: QtObject {\n"
+            "                function transformValue(in_val) {\n"
+            "                    return module.scTransformStemKnob(in_val)\n"
+            "                }\n"
+            "            }\n"
+        )
+        scaled["ControlSurfaceModules/ControlSurfaceModules/MixerChannelCore.qml"] = [
+            ("    readonly property bool canToggleMode: module.pflShiftAction == Action.ToggleChannelStripMode\n",
+             "    readonly property bool canToggleMode: Config.audio.hasStemsLevel || module.pflShiftAction == Action.ToggleChannelStripMode\n"
+             "    function scTransformStemKnob(inVal) {\n"
+             "        if (!mixerChannelConfig.inStemsLevelMode) return inVal\n"
+             "        if (Math.round(inVal * 127) === 64 || inVal === 0.5) return 0.5\n"
+             "        if (inVal <= 0.0) return 0.0\n"
+             "        if (inVal >= 1.0) return 1.0\n"
+             "        if (inVal < 0.5) {\n"
+             "            const amp = 0.01 + 0.99 * Math.pow(inVal * 2.0, 1.163)\n"
+             "            const db = 20.0 * Math.log(amp) / Math.LN10\n"
+             "            const v = 0.5 * (1.0 + db / 40.0)\n"
+             "            return v < 0.0 ? 0.0 : (v > 0.499 ? 0.499 : v)\n"
+             "        }\n"
+             "        return inVal\n"
+             "    }\n"),
+            ("            cc: module.trebleCC\n            output: ValueOutput {\n",
+             "            cc: module.trebleCC\n" + stem_xform + "            output: ValueOutput {\n"),
+            ("            cc: module.midCC\n            output: ValueOutput {\n",
+             "            cc: module.midCC\n" + stem_xform + "            output: ValueOutput {\n"),
+            ("            cc: module.bassCC\n            output: ValueOutput {\n",
+             "            cc: module.bassCC\n" + stem_xform + "            output: ValueOutput {\n"),
+        ]
         scaled["ControlSurfaceModules/ControlSurfaceModules/PadModeSelect.qml"] = [(
             "    property int ledType: LedType.None\n",
             "    property int ledType: LedType.None\n"

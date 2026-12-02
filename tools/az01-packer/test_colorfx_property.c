@@ -238,9 +238,11 @@ static void *test(void *unused) {
 
     /* Step 2: Wait for QML PropertyTarget to turn Channel 2 to 0.05 as the stock reference. */
     CHECK(wait_knob((unsigned)ch2, 0.05f, 15000), "PropertyTarget updated ch2 +0x40 to 0.05");
-    /* Default color_fx_slot=echo MUST NOT hijack Filter button: ch1 on stock "Filter" stays bit-exact stock. */
-    struct pair p_filter_iso = render((unsigned)ch1, (unsigned)ch2, 40, 1);
-    CHECK(p_filter_iso.same && p_filter_iso.finite && p_filter_iso.spare_passthrough,
+    /* Default color_fx_slot=echo MUST NOT hijack Filter button: settle both instances' initial ramp,
+     * then confirm ch1 on stock "Filter" stays actively filtering (<0.6) and bit-exact stock. */
+    (void)render((unsigned)ch1, (unsigned)ch2, 200, 1);
+    struct pair p_filter_iso = render((unsigned)ch1, (unsigned)ch2, 80, 1);
+    CHECK(p_filter_iso.same && p_filter_iso.finite && p_filter_iso.spare_passthrough && p_filter_iso.ratio_stock < 0.6,
           "default color_fx_slot=echo preserves stock Filter on ch1 (same=%d spare_ok=%d hook=%.3f stock=%.3f)",
           p_filter_iso.same, p_filter_iso.spare_passthrough, p_filter_iso.ratio_hook, p_filter_iso.ratio_stock);
     /* Now opt into color_fx_slot=filter so Steps 2-5 exercise Color FX on the Filter knob path. */
