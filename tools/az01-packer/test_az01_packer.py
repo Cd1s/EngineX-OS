@@ -314,26 +314,44 @@ class FilesystemTests(unittest.TestCase):
         seed.mkdir()
         (seed/'authorized_keys').write_bytes(self.key.with_suffix('.pub').read_bytes())
 
-        raw_tail = b''.join(hashlib.sha256(f'tail-{i}'.encode()).digest() for i in range(640))
+        head_blob = b''.join(hashlib.sha256(f'head-{i}'.encode()).digest() for i in range(160))
+        tail_blob = b''.join(hashlib.sha256(f'tail-{i}'.encode()).digest() for i in range(160))
+        mid_pad = b''.join(hashlib.sha256(f'mid-{i}'.encode()).digest() for i in range(128))
 
-        def make_pack(label, tail_len):
+        def make_tar(header_text):
             buf = io.BytesIO()
-            payload = f'// {label}\nItem {{}}\n'.encode() + raw_tail[:tail_len]
+            qml = header_text.encode() + mid_pad[len(header_text):4096]
             with tarfile.open(fileobj=buf, mode='w') as t:
-                info = tarfile.TarInfo('packs/en/Main.qml')
-                info.size = len(payload)
-                t.addfile(info, io.BytesIO(payload))
-            return lzma.compress(buf.getvalue(), check=lzma.CHECK_CRC32, preset=0)
+                for name, data in (
+                    ('packs/en/_head.bin', head_blob),
+                    ('packs/en/Main.qml', qml),
+                    ('packs/en/_tail.bin', tail_blob),
+                ):
+                    info = tarfile.TarInfo(name)
+                    info.size = len(data)
+                    t.addfile(info, io.BytesIO(data))
+            return buf.getvalue()
 
-        pack1 = make_pack('pack1', 19200)
-        self.assertGreater(len(pack1), 16384)
+        tar1 = make_tar('// pack1\nItem {}\n/* 000 */\n')
+        head_len = 512 + len(head_blob)
+        mid_len = 512 + 4096
+        head_c = lzma.compress(tar1[:head_len], check=lzma.CHECK_CRC32, preset=0)
+        mid1_c = lzma.compress(tar1[head_len:head_len + mid_len], check=lzma.CHECK_CRC32, preset=0)
+        tail_c = lzma.compress(tar1[head_len + mid_len:], check=lzma.CHECK_CRC32, preset=0)
+        pack1 = head_c + mid1_c + tail_c
         pack2 = None
-        for tail_len in range(19050, 19350):
-            cand = make_pack('pack2', tail_len)
-            if len(cand) == len(pack1):
-                pack2 = cand
+        for tag in range(256):
+            tar2 = make_tar(f'// pack2\nItem {{}}\n/* {tag:03d} */\n')
+            mid2_c = lzma.compress(tar2[head_len:head_len + mid_len], check=lzma.CHECK_CRC32, preset=0)
+            if len(mid2_c) == len(mid1_c):
+                pack2 = head_c + mid2_c + tail_c
                 break
-        self.assertIsNotNone(pack2, 'failed to construct equal-length .tar.xz fixture')
+        self.assertIsNotNone(pack2, 'failed to construct equal-length middle-tampered .tar.xz fixture')
+        self.assertGreater(len(pack1), 8192)
+        self.assertEqual(len(pack1), len(pack2))
+        self.assertEqual(pack1[:4096], pack2[:4096])
+        self.assertEqual(pack1[-4096:], pack2[-4096:])
+        self.assertNotEqual(pack1, pack2)
 
         archive = seed/'ui-packs.tar.xz'
         archive.write_bytes(pack1)
@@ -350,7 +368,9 @@ class FilesystemTests(unittest.TestCase):
         shim = self.root/'shim-side'
         shim.mkdir()
         sha_log = self.root/'sha-sizes.log'
+        xz_log = self.root/'xz.calls'
         real_sha = shutil.which('sha256sum')
+        real_xzcat = shutil.which('xzcat')
         (shim/'sha256sum').write_text(
             f'#!/bin/sh\n'
             f'_t=$(mktemp)\n'
@@ -359,23 +379,31 @@ class FilesystemTests(unittest.TestCase):
             f'"{real_sha}" < "$_t"\n'
             f'rm -f "$_t"\n'
         )
+        (shim/'xzcat').write_text(
+            f'#!/bin/sh\n'
+            f'printf "1\\n" >> "{xz_log}"\n'
+            f'exec "{real_xzcat}" "$@"\n'
+        )
         (shim/'sha256sum').chmod(0o755)
+        (shim/'xzcat').chmod(0o755)
         script = az.PREPARE.replace(b'/data', str(data).encode()).replace(
             b'/usr/share/enginex', str(seed).encode()).replace(
             b'/etc/enginex/version.txt', str(version).encode())
         env = {**os.environ, 'PATH': f'{shim}:{os.environ["PATH"]}'}
-        # First install + second no-op boot must use the 3-field sidecar without hashing the full archive.
+        # First install + second no-op boot must hash the complete archive and skip second extraction.
         for _ in range(2):
             subprocess.run(['sh', '-s'], input=script, env=env, check=True, capture_output=True)
         self.assertTrue((data/'enginex/ui/packs/en/Main.qml').read_bytes().startswith(b'// pack1\n'))
+        self.assertEqual(len(xz_log.read_text().splitlines()), 1)
         sizes = [int(x) for x in sha_log.read_text().splitlines() if x.strip()]
-        self.assertTrue(sizes and all(n <= 8192 for n in sizes), sizes)
+        self.assertEqual(sizes, [len(pack1), len(pack1)])
 
-        # Replacing archive with SAME SIZE and OLDER mtime than sidecar must still hash & install pack2.
+        # Replacing ONLY middle bytes (identical size, first/last 4 KiB, stale .sha256, older mtime) must re-extract pack2.
         archive.write_bytes(pack2)
         os.utime(archive, (1_690_000_000, 1_690_000_000))
-        subprocess.run(['sh', '-s'], input=script, check=True, capture_output=True)
+        subprocess.run(['sh', '-s'], input=script, env=env, check=True, capture_output=True)
         self.assertTrue((data/'enginex/ui/packs/en/Main.qml').read_bytes().startswith(b'// pack2\n'))
+        self.assertEqual(len(xz_log.read_text().splitlines()), 2)
         self.assertEqual((data/'enginex/ui/.pack-id').read_text().strip(), hashlib.sha256(pack2).hexdigest())
 
     def test_prepare_atomic_failure_retry_identity_and_symlink_guard(self):

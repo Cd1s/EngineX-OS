@@ -663,24 +663,8 @@ install_ui() {
     version=
     [ ! -f /etc/enginex/version.txt ] || { IFS= read -r version < /etc/enginex/version.txt || [ -n "$version" ]; } 2>/dev/null || version=
     [ -n "$version" ] || version=unknown
-    # Releases keep their version (5.0.4.1) across rebuilds: also key on the archive.
-    id=
-    if [ -f "$archive.sha256" ]; then
-        s_id= s_sz= s_edge= s_extra=
-        { IFS=' ' read -r s_id s_sz s_edge s_extra < "$archive.sha256" || [ -n "$s_id" ]; } 2>/dev/null || s_id=
-        case ${s_id:-} in ''|*[!0-9a-fA-F]*) s_id= ;; esac
-        case ${s_sz:-} in ''|*[!0-9]*) s_sz= ;; esac
-        case ${s_edge:-} in ''|*[!0-9a-fA-F]*) s_edge= ;; esac
-        if [ -z "${s_extra:-}" ] && [ "${#s_id}" -eq 64 ] && [ -n "$s_sz" ] && [ "${#s_edge}" -eq 64 ]; then
-            a_sz=$(stat -c '%s' "$archive" 2>/dev/null) || a_sz=
-            if [ "$a_sz" = "$s_sz" ]; then
-                a_edge=$({ dd if="$archive" bs=4096 count=1 2>/dev/null; tail -c 4096 "$archive" 2>/dev/null; } | sha256sum 2>/dev/null) || a_edge=
-                a_edge=${a_edge%% *}
-                [ "$a_edge" != "$s_edge" ] || id=$s_id
-            fi
-        fi
-    fi
-    [ -n "$id" ] || id=$(sha256sum < "$archive" | cut -d' ' -f1)
+    # Releases keep their version (5.0.4.1) across rebuilds: commit to the full archive digest.
+    id=$(sha256sum < "$archive" | cut -d' ' -f1)
     pack_ver= pack_id=
     [ ! -f "$ui/.pack-version" ] || { IFS= read -r pack_ver < "$ui/.pack-version" || [ -n "$pack_ver" ]; } 2>/dev/null || pack_ver=
     [ ! -f "$ui/.pack-id" ] || { IFS= read -r pack_id < "$ui/.pack-id" || [ -n "$pack_id" ]; } 2>/dev/null || pack_id=

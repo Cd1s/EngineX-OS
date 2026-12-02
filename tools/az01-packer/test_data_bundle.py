@@ -1915,5 +1915,132 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
             f'--heal-mount {media}/UNSTAMPED --fix-mp3-grids --timeout 5s',
         ]))
 
+    def test_all_gen2_and_az04_models_boot_activate_matrix(self):
+        model_meta = {
+            'SCLIVE4': ('JP21', 'inmusic,jp21', 'rk3288'),
+            'SCLIVE2': ('JP20', 'inmusic,jp20', 'rk3288'),
+            'PRIME4PLUS': ('JC11S', 'inmusic,jc11s', 'rk3288'),
+            'PRIMEGOPLUS': ('JP11S', 'inmusic,jp11s', 'rk3288'),
+            'MIXSTREAMPROPLUS': ('NH08S', 'inmusic,nh08s', 'rk3288'),
+            'MIXSTREAMPROGO': ('NH10', 'inmusic,nh10', 'rk3288'),
+            'PRIME4G2': ('JP24', 'inmusic,jp24', 'rk3588'),
+            'SYSTEMONE': ('RMZ2', 'inmusic,rmz2', 'rk3588'),
+        }
+        self.assertEqual(set(model_meta), set(bdb.PREFIXES))
+        suite64 = self.tmp / 'suite64'
+        hook64 = self.tmp / 'hook64'
+        suite64.write_bytes(fake_elf(bdb.EM_AARCH64, b'suite64'))
+        hook64.write_bytes(fake_elf(bdb.EM_AARCH64, b'hook64'))
+        hdr1 = bytearray(100)
+        hdr1[:16] = b'SQLite format 3\x00'
+        hdr2 = bytearray(hdr1)
+        hdr2[24] = 9
+
+        for prefix in bdb.PREFIXES:
+            code, compat, soc = model_meta[prefix]
+            self.assertTrue(bdb.MODEL_NAMES[prefix].endswith('-' + code))
+            with self.subTest(prefix=prefix, code=code):
+                is_az04 = prefix in bdb.AZ04
+                res = self.build(
+                    out=f'out-{prefix}',
+                    prefix=prefix,
+                    suite=suite64 if is_az04 else self.suite,
+                    hook=hook64 if is_az04 else self.hook,
+                )
+                src = self.extract(res)
+                root = self.tmp / f'root-{prefix}'
+                dest = root / 'enginex'
+                (dest / 'bundle/bin').mkdir(parents=True)
+                (dest / 'state').mkdir()
+                (dest / 'ui').mkdir()
+                gcalls = self.tmp / f'g-{prefix}.calls'
+                guardian = dest / 'bundle/bin/engine-guardian'
+                guardian.write_text(f'#!/bin/sh\necho "$*" >> {gcalls}\n')
+                guardian.chmod(0o755)
+                for exe in ('stream-sync', 'enginex-deemixd'):
+                    p = dest / 'bundle/bin' / exe
+                    p.write_text('#!/bin/sh\nexit 0\n')
+                    p.chmod(0o755)
+                media = self.tmp / f'media-{prefix}'
+                stamped_db2 = media / 'STAMPED/Engine Library/Database2'
+                stamped_db2.mkdir(parents=True)
+                stamped_db = stamped_db2 / 'm.db'
+                stamped_db.write_bytes(hdr1)
+                (stamped_db2 / '.enginex-mp3-grid-stamp').write_text('v1\n')
+                run_dir = self.tmp / f'run-{prefix}'
+                pcode = self.tmp / f'pcode-{prefix}'
+                pcode.write_text(code + '\n')
+                compat_file = self.tmp / f'compat-{prefix}'
+                compat_file.write_bytes(f'{compat}\0rockchip,{soc}\0'.encode())
+                ba = self.tmp / f'ba-{prefix}.sh'
+                ba.write_text((src / 'boot-activate.sh').read_text().replace('/run/', str(run_dir) + '/'))
+                env = dict(
+                    self.env,
+                    ENGINEX_CUSTOM=str(dest),
+                    ENGINEX_MEDIA_ROOT=str(media),
+                    ENGINEX_CONVERT_MARK=str(run_dir / 'boot-converted'),
+                    ENGINEX_PID1_COMM=str(self.pid1_systemd()),
+                    ENGINEX_CONFIG_DIR=str(root / '.config'),
+                    ENGINEX_TIMESYNC_LIB_DIR=str(root / 'timesync'),
+                    ENGINEX_STREAMING_ACCOUNTS=str(root / 'StreamingAccounts.json'),
+                    ENGINEX_PRODUCT_CODE_FILE=str(pcode),
+                    ENGINEX_TZ_NEWER_MARKER=str(run_dir / 'tz-newer'),
+                )
+                r0 = subprocess.run(['sh', str(ba)], env=env, capture_output=True, text=True)
+                self.assertEqual(r0.returncode, 0, r0.stderr)
+                self.host_commands.write_text('')
+                units = run_dir / 'systemd/system'
+                self.assertNotIn('network.target', (units / 'enginex-stream-sync.service').read_text())
+                self.assertNotIn('network.target', (units / 'enginex-deemixd.service').read_text())
+                eng_conf = (units / 'engine.service.d/99-enginex.conf').read_text()
+                for pre in ('enginex-sd-highspeed boot', '--restore-tz', 'engine-ui-guard pre', '--convert-mounted'):
+                    self.assertIn(pre, eng_conf)
+
+                # First --convert-mounted binds m.db identity; second skips; older-mtime mutated m.db re-runs.
+                r1 = subprocess.run(['sh', str(ba), '--convert-mounted'], env=env, capture_output=True, text=True)
+                self.assertEqual(r1.returncode, 0, r1.stderr)
+                self.assertEqual(gcalls.read_text().splitlines(), [f'--heal-mount {media}/STAMPED --fix-mp3-grids --timeout 5s'])
+                gcalls.write_text('')
+                (run_dir / 'boot-converted').unlink(missing_ok=True)
+                r2 = subprocess.run(['sh', str(ba), '--convert-mounted'], env=env, capture_output=True, text=True)
+                self.assertEqual(r2.returncode, 0, r2.stderr)
+                self.assertEqual(gcalls.read_text(), '')
+                stamped_db.write_bytes(hdr2)
+                os.utime(stamped_db, (1_577_836_800, 1_577_836_800))
+                (run_dir / 'boot-converted').unlink(missing_ok=True)
+                r3 = subprocess.run(['sh', str(ba), '--convert-mounted'], env=env, capture_output=True, text=True)
+                self.assertEqual(r3.returncode, 0, r3.stderr)
+                self.assertEqual(gcalls.read_text().splitlines(), [f'--heal-mount {media}/STAMPED --fix-mp3-grids --timeout 5s'])
+
+                # Bundled enginex-sd-highspeed boot handles each model SoC deterministically.
+                sd_run = self.tmp / f'sdrun-{prefix}'
+                sd_sys = self.tmp / f'sdsys-{prefix}'
+                sd_dbg = self.tmp / f'sddbg-{prefix}'
+                (sd_sys / 'class/mmc_host/mmc1/device/of_node').mkdir(parents=True)
+                (sd_sys / 'class/mmc_host/mmc1/device/of_node/cd-gpios').write_bytes(b'')
+                (sd_dbg / 'mmc1').mkdir(parents=True)
+                (sd_dbg / 'mmc1/caps').write_text('0x80000001\n')
+                (sd_dbg / 'mmc1/ios').write_text('timing spec:\t0 (legacy)\n')
+                dmesg = self.tmp / f'dmesg-{prefix}'
+                dmesg.write_text('#!/bin/sh\nexit 0\n')
+                dmesg.chmod(0o755)
+                sd_env = dict(
+                    self.env,
+                    ENGINEX_RUN_ROOT=str(sd_run),
+                    ENGINEX_SYS_ROOT=str(sd_sys),
+                    ENGINEX_DEBUGFS_ROOT=str(sd_dbg),
+                    ENGINEX_UI_DIR=str(dest / 'ui'),
+                    ENGINEX_DT_COMPAT=str(compat_file),
+                    ENGINEX_DMESG_CMD=str(dmesg),
+                    ENGINEX_MMC_AUTOSUSPEND_WAIT='0',
+                    ENGINEX_MMC_SETTLE_WAIT='0',
+                )
+                rsd = subprocess.run(['sh', str(src / 'bin/enginex-sd-highspeed'), 'boot'],
+                                     env=sd_env, capture_output=True, text=True)
+                self.assertEqual(rsd.returncode, 0, rsd.stderr)
+                want_state = 'skip' if is_az04 else 'off'
+                self.assertEqual((sd_run / 'sd-highspeed.state').read_text().strip(), want_state)
+                self.assertTrue((sd_run / 'sd-highspeed.boot-done').is_file())
+
 if __name__ == '__main__':
     unittest.main()

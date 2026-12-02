@@ -23,25 +23,10 @@ decompress() {
         *) if command -v xz >/dev/null 2>&1; then xz -dc "$1"; else busybox xzcat "$1"; fi ;;
     esac
 }
-# Keyed on the archive's content, not mtime: rebuilt releases keep their version,
-# and a binary deployed by hand stays until the next image brings a new archive.
-ID=
-if [ -f "$ARCHIVE.sha256" ]; then
-    s_id= s_sz= s_edge= s_extra=
-    { IFS=' ' read -r s_id s_sz s_edge s_extra < "$ARCHIVE.sha256" || [ -n "$s_id" ]; } 2>/dev/null || s_id=
-    case ${s_id:-} in ''|*[!0-9a-fA-F]*) s_id= ;; esac
-    case ${s_sz:-} in ''|*[!0-9]*) s_sz= ;; esac
-    case ${s_edge:-} in ''|*[!0-9a-fA-F]*) s_edge= ;; esac
-    if [ -z "${s_extra:-}" ] && [ "${#s_id}" -eq 64 ] && [ -n "$s_sz" ] && [ "${#s_edge}" -eq 64 ]; then
-        a_sz=$(stat -c '%s' "$ARCHIVE" 2>/dev/null) || a_sz=
-        if [ "$a_sz" = "$s_sz" ]; then
-            a_edge=$({ dd if="$ARCHIVE" bs=4096 count=1 2>/dev/null; tail -c 4096 "$ARCHIVE" 2>/dev/null; } | sha256sum 2>/dev/null) || a_edge=
-            a_edge=${a_edge%% *}
-            [ "$a_edge" != "$s_edge" ] || ID=$s_id
-        fi
-    fi
-fi
-[ -n "$ID" ] || ID=$(sha256sum < "$ARCHIVE" | cut -d' ' -f1)
+# Keyed on full archive SHA-256 (never mtime or partial byte slices), so rebuilt
+# or patched archives of any size are always verified; a hand-deployed binary keeps running
+# until the archive's own content changes.
+ID=$(sha256sum < "$ARCHIVE" | cut -d' ' -f1)
 stale() {
     cur_id=
     [ -x "$BIN" ] && [ -f "$BIN.id" ] && { IFS= read -r cur_id < "$BIN.id" || [ -n "$cur_id" ]; } 2>/dev/null && [ "$cur_id" = "$ID" ] && return 1

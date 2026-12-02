@@ -538,13 +538,29 @@ ok 'a suite that cannot be unpacked for want of room runs from memory, the insta
 (
     suite_side=$TMP/suite-side suite_side_bin=$TMP/suite-side-bin suite_side_tools=$TMP/suite-side-tools
     mkdir -p "$suite_side" "$suite_side_bin" "$suite_side_tools"
-    # Build >16 KiB uncompressed valid .gz archives with identical byte size to test edge+size binding.
-    python3 - "$suite_side/enginex-suite.gz" "sidecar-1" <<'PY'
+    # Build two valid concatenated-member .gz archives of identical length, first 4 KiB, and last 4 KiB,
+    # differing only in middle bytes, to verify full-archive SHA-256 defeats partial-slice sidecar trust (P1-1).
+    python3 - "$suite_side/a1.gz" "$suite_side/a2.gz" <<'PY'
 import sys, zlib
-body = (f"#!/bin/sh\necho {sys.argv[2]} \"$@\"\n# ".encode() + b"A" * 20000)[:20000]
-c = zlib.compressobj(level=0, wbits=16 + zlib.MAX_WBITS)
-open(sys.argv[1], "wb").write(c.compress(body) + c.flush())
+
+def gz_member(raw: bytes) -> bytes:
+    c = zlib.compressobj(level=0, wbits=16 + zlib.MAX_WBITS)
+    return c.compress(raw) + c.flush()
+
+head = gz_member(b"#!/bin/sh\n# " + b"H" * 5000 + b"\n")
+mid1 = gz_member(b'echo middle-v1 "$@"\n')
+mid2 = gz_member(b'echo middle-v2 "$@"\n')
+tail = gz_member(b"# " + b"T" * 5000 + b"\n")
+a1 = head + mid1 + tail
+a2 = head + mid2 + tail
+assert len(a1) == len(a2) > 8192, (len(a1), len(a2))
+assert a1[:4096] == a2[:4096]
+assert a1[-4096:] == a2[-4096:]
+assert a1 != a2
+open(sys.argv[1], "wb").write(a1)
+open(sys.argv[2], "wb").write(a2)
 PY
+    cp "$suite_side/a1.gz" "$suite_side/enginex-suite.gz"
     _full=$(sha256sum < "$suite_side/enginex-suite.gz" | cut -d' ' -f1)
     _sz=$(stat -c '%s' "$suite_side/enginex-suite.gz")
     _edge=$({ dd if="$suite_side/enginex-suite.gz" bs=4096 count=1 2>/dev/null; tail -c 4096 "$suite_side/enginex-suite.gz" 2>/dev/null; } | sha256sum | cut -d' ' -f1)
@@ -552,36 +568,39 @@ PY
     touch -d '2026-01-02 00:00:00Z' "$suite_side/enginex-suite.gz"
     touch -d '2026-01-01 00:00:00Z' "$suite_side/enginex-suite.gz.sha256"
     _real_sha=$(command -v sha256sum)
+    _real_gzip=$(command -v gzip)
     cat > "$suite_side_tools/sha256sum" <<SH
 #!/bin/sh
 _tmp=\$(mktemp)
 cat > "\$_tmp"
-_bytes=\$(wc -c < "\$_tmp")
-echo "\$_bytes" >> "$suite_side/sha.sizes"
+wc -c < "\$_tmp" >> "$suite_side/sha.sizes"
 "$_real_sha" < "\$_tmp"
 rm -f "\$_tmp"
 SH
-    chmod +x "$suite_side_tools/sha256sum"
-    # Even with archive newer than sidecar, valid size+edge hits fast path without full-archive sha256sum.
+    cat > "$suite_side_tools/gzip" <<SH
+#!/bin/sh
+printf '1\n' >> "$suite_side/gzip.calls"
+exec "$_real_gzip" "\$@"
+SH
+    chmod +x "$suite_side_tools/sha256sum" "$suite_side_tools/gzip"
     out=$(PATH="$suite_side_tools:$PATH" ENGINEX_SUITE_SHARE=$suite_side ENGINEX_SUITE_DIR=$suite_side_bin sh "$ROOT/rootfs-overlay/usr/local/bin/enginex-suite-exec" y)
-    [[ $out == 'sidecar-1 y' ]] || fail 'enginex-suite-exec did not use valid 3-field .sha256 sidecar'
+    [[ $out == 'middle-v1 y' ]] || fail 'enginex-suite-exec failed on initial archive'
     out=$(PATH="$suite_side_tools:$PATH" ENGINEX_SUITE_SHARE=$suite_side ENGINEX_SUITE_DIR=$suite_side_bin sh "$ROOT/rootfs-overlay/usr/local/bin/enginex-suite-exec" z)
-    [[ $out == 'sidecar-1 z' ]] || fail 'enginex-suite-exec repeated run failed with .sha256 sidecar'
+    [[ $out == 'middle-v1 z' ]] || fail 'enginex-suite-exec failed on cached warm run'
+    [[ $(wc -l < "$suite_side/gzip.calls") == 1 ]] || fail 'warm run unexpectedly re-extracted unchanged archive'
     while IFS= read -r _n; do
-        [[ $_n -le 8192 ]] || fail "enginex-suite-exec hashed full archive ($_n bytes) instead of edge slice"
+        [[ $_n -eq $_sz ]] || fail "enginex-suite-exec hashed $_n bytes instead of complete $_sz-byte archive"
     done < "$suite_side/sha.sizes"
-    # Replacing archive with SAME SIZE and OLDER mtime than stale sidecar must detect edge mismatch and unpack v2.
-    python3 - "$suite_side/enginex-suite.gz" "sidecar-2" <<'PY'
-import sys, zlib
-body = (f"#!/bin/sh\necho {sys.argv[2]} \"$@\"\n# ".encode() + b"A" * 20000)[:20000]
-c = zlib.compressobj(level=0, wbits=16 + zlib.MAX_WBITS)
-open(sys.argv[1], "wb").write(c.compress(body) + c.flush())
-PY
+    # Replace ONLY middle bytes keeping identical size, identical head/tail 4 KiB, older mtime, and stale .sha256 sidecar.
+    cp "$suite_side/a2.gz" "$suite_side/enginex-suite.gz"
     touch -d '2025-12-31 00:00:00Z' "$suite_side/enginex-suite.gz"
-    out=$(ENGINEX_SUITE_SHARE=$suite_side ENGINEX_SUITE_DIR=$suite_side_bin sh "$ROOT/rootfs-overlay/usr/local/bin/enginex-suite-exec" w)
-    [[ $out == 'sidecar-2 w' ]] || fail 'enginex-suite-exec reused stale sidecar on older-mtime equal-size replacement'
+    out=$(PATH="$suite_side_tools:$PATH" ENGINEX_SUITE_SHARE=$suite_side ENGINEX_SUITE_DIR=$suite_side_bin sh "$ROOT/rootfs-overlay/usr/local/bin/enginex-suite-exec" w)
+    [[ $out == 'middle-v2 w' ]] || fail 'enginex-suite-exec trusted stale sidecar across middle-byte replacement'
+    [[ $(wc -l < "$suite_side/gzip.calls") == 2 ]] || fail 'middle-byte tamper did not trigger re-extraction'
+    [[ $(cat "$suite_side_bin/enginex-suite.id") == $(sha256sum < "$suite_side/a2.gz" | cut -d' ' -f1) ]] ||
+        fail 'enginex-suite.id was not updated to replacement full SHA-256'
 )
-ok 'enginex-suite-exec uses content-bound 3-field .sha256 sidecar and detects older-mtime replacement'
+ok 'enginex-suite-exec hashes full archive SHA-256 and catches middle-byte tampering despite stale sidecar'
 
 fixture
 expect_fail env TARGET_CONFIG= TARGET_SYMVERS= bash "$ROOT/kernel-modules/build_modules.sh" modules
@@ -1584,6 +1603,183 @@ lacks 'network.target' "$ROOT/rootfs-overlay/etc/systemd/system/enginex-deemixd.
 grep -Eq '^After=.*enginex-prepare\.service' "$ROOT/rootfs-overlay/etc/systemd/system/stream-sync.service" || fail 'stream-sync missing After=enginex-prepare.service'
 lacks 'systemd-udev-settle.service' "$SD_HS_UNIT"
 ok 'Gen-1 stream-sync, deemixd and sd-highspeed do not block engine.service on network.target or udev-settle'
+
+# All-model deterministic boot-path matrix: verify every Gen-1, Gen-2, and AZ04 model in the repo's
+# authoritative catalogs (az01_packer.MODELS + build-data-bundle.PREFIXES) across sd-highspeed routing/skip,
+# engine-ui-guard non-player vs player assignment mounts + SQLite/RGB/MP3 fingerprint lifecycle, and
+# (for Gen-1) enginex-suite-exec cold/warm/middle-byte tamper re-extraction.
+(
+    mm=$TMP/model-matrix
+    mkdir -p "$mm/assign/JP07" "$mm/assign/JP13" "$mm/bin"
+    printf 'import airAssignments 1.0\nMidiAssignment {\n    objectName: "SC5000 Controller Assignment"\n    Layer {\n        note: 11\n        midiChannel: globalConfig.midiChannel\n    }\n    DeckAssignmentConfig {\n        id: deckConfig\n        midiChannel: 1\n    }\n}\n' > "$mm/assign/JP07/JP07_Controller_Assignments.qml"
+    printf 'Item {}\n' > "$mm/assign/JP13/JP13_Controller_Assignments.qml"
+    cat > "$mm/bin/mount" <<'MOCK'
+#!/bin/sh
+echo "mount $*" >> "$MM_LOG"; echo "$3" >> "$MM_LOG.bound"
+MOCK
+    cat > "$mm/bin/umount" <<'MOCK'
+#!/bin/sh
+echo "umount $*" >> "$MM_LOG"; grep -vxF "$1" "$MM_LOG.bound" > "$MM_LOG.tmp" 2>/dev/null || :; mv "$MM_LOG.tmp" "$MM_LOG.bound"
+MOCK
+    cat > "$mm/bin/mountpoint" <<'MOCK'
+#!/bin/sh
+grep -qxF "$2" "$MM_LOG.bound" 2>/dev/null
+MOCK
+    chmod +x "$mm/bin/mount" "$mm/bin/umount" "$mm/bin/mountpoint"
+    printf '{\n  "Player": {\n    "string": "2",\n    "type": 4\n  }\n}\n' > "$mm/planck.json"
+
+    cat > "$mm/cases.txt" <<'EOF'
+gen1|SC5000|JP07|inmusic,jp07|rk3288|player
+gen1|SC5000M|JP08|inmusic,jp08|rk3288|player
+gen1|PRIMEGO|JP11|inmusic,jp11|rk3288|nonplayer
+gen1|SC6000|JP13|inmusic,jp13|rk3288|player
+gen1|SC6000M|JP14|inmusic,jp14|rk3288|player
+gen1|PRIME4|JC11|inmusic,jc11|rk3288|nonplayer
+gen1|PRIME2|JC16|inmusic,jc16|rk3288|nonplayer
+gen1|MIXSTREAMPRO|NH08|inmusic,nh08|rk3288|nonplayer
+gen2|SCLIVE4|JP21|inmusic,jp21|rk3288|nonplayer
+gen2|SCLIVE2|JP20|inmusic,jp20|rk3288|nonplayer
+gen2|PRIME4PLUS|JC11S|inmusic,jc11s|rk3288|nonplayer
+gen2|PRIMEGOPLUS|JP11S|inmusic,jp11s|rk3288|nonplayer
+gen2|MIXSTREAMPROPLUS|NH08S|inmusic,nh08s|rk3288|nonplayer
+gen2|MIXSTREAMPROGO|NH10|inmusic,nh10|rk3288|nonplayer
+gen2|PRIME4G2|JP24|inmusic,jp24|rk3588|nonplayer
+gen2|SYSTEMONE|RMZ2|inmusic,rmz2|rk3588|nonplayer
+EOF
+    python3 -I - "$ROOT" "$mm/cases.txt" <<'PY' || fail 'model matrix drifted from authoritative repo catalog'
+import importlib.util, sys
+from pathlib import Path
+repo, cases_path = Path(sys.argv[1]), Path(sys.argv[2])
+def load_mod(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+az = load_mod('az01_packer', repo / 'tools/az01-packer/az01_packer.py')
+bdb = load_mod('build_data_bundle', repo / 'tools/az01-packer/build-data-bundle.py')
+rows = [line.split('|') for line in cases_path.read_text().splitlines() if line.strip()]
+g1 = {c: (code, name.replace(' ', '')) for gen, name, code, c, _, _ in rows if gen == 'gen1'}
+assert {k: (v[0], v[1].replace(' ', '')) for k, v in az.MODELS.items()} == g1, (az.MODELS, g1)
+g2 = {m: (code, soc) for gen, m, code, _, soc, _ in rows if gen == 'gen2'}
+assert set(g2) == set(bdb.PREFIXES), (set(g2), set(bdb.PREFIXES))
+for m, (code, soc) in g2.items():
+    assert bdb.MODEL_NAMES[m].endswith('-' + code), (m, code, bdb.MODEL_NAMES[m])
+    assert soc == ('rk3588' if m in bdb.AZ04 else 'rk3288'), (m, soc)
+PY
+
+    python3 - "$mm/a1.gz" "$mm/a2.gz" <<'PY'
+import sys, zlib
+def gz_member(raw: bytes) -> bytes:
+    c = zlib.compressobj(level=0, wbits=16 + zlib.MAX_WBITS)
+    return c.compress(raw) + c.flush()
+head = gz_member(b"#!/bin/sh\n# " + b"H" * 5000 + b"\n")
+tail = gz_member(b"# " + b"T" * 5000 + b"\n")
+open(sys.argv[1], "wb").write(head + gz_member(b'echo m-v1 "$@"\n') + tail)
+open(sys.argv[2], "wb").write(head + gz_member(b'echo m-v2 "$@"\n') + tail)
+PY
+
+    model_count=0
+    while IFS='|' read -r gen model code compat soc role_kind; do
+        [[ -n $model ]] || continue
+        model_count=$((model_count + 1))
+
+        # 1. enginex-sd-highspeed boot behavior across all 16 models.
+        sdhs_fixture
+        printf '%s\0rockchip,%s\0' "$compat" "$soc" > "$sd_root/compatible"
+        if [[ $soc == rk3588 ]]; then
+            printf 'sd_high_speed=1\n' > "$sd_root/ui/settings.conf"
+            chmod 0444 "$sd_root/dbg/mmc1/caps"
+            run_sdhs boot
+            [[ $(cat "$sd_root/dbg/mmc1/caps") == 0x80000001 && $(cat "$sd_root/run/sd-highspeed.state") == skip && -f $sd_root/run/sd-highspeed.boot-done ]] ||
+                fail "model $model ($code): RK3588 sd-highspeed did not skip cleanly"
+            run_sdhs boot
+            [[ $(cat "$sd_root/run/sd-highspeed.state") == skip ]] || fail "model $model ($code): repeat RK3588 boot failed"
+        else
+            run_sdhs boot
+            [[ $(cat "$sd_root/dbg/mmc1/caps") == 0x80000001 && $(cat "$sd_root/run/sd-highspeed.state") == off && -f $sd_root/run/sd-highspeed.boot-done ]] ||
+                fail "model $model ($code): RK3288 off boot mismatch"
+            rm -rf "$sd_root/run"/*
+            printf 'sd_high_speed=1\n' > "$sd_root/ui/settings.conf"
+            cat > "$sd_root/bin/dd" <<'MOCK'
+#!/bin/sh
+cat "$SDHS_CAP" >> "$SDHS_HIST"
+if [ -n "${SDHS_PM_NEW_IOS:-}" ] && grep -qx '0x80000085' "$SDHS_HIST" 2>/dev/null; then
+    printf '%s\n' "$SDHS_PM_NEW_IOS" > "$SDHS_IOS"
+fi
+exec /bin/dd "$@"
+MOCK
+            chmod +x "$sd_root/bin/dd"
+            SDHS_CAP="$sd_root/dbg/mmc1/caps" SDHS_HIST="$sd_root/caps.history" SDHS_IOS="$sd_root/dbg/mmc1/ios" \
+            SDHS_PM_NEW_IOS="$(printf 'timing spec:\t2 (sd high-speed)')" run_sdhs boot
+            [[ $(cat "$sd_root/dbg/mmc1/caps") == 0x80000005 && $(cat "$sd_root/run/sd-highspeed.state") == active && -f $sd_root/run/sd-highspeed.boot-done ]] ||
+                fail "model $model ($code): RK3288 high-speed activation failed"
+            : > "$sd_root/caps.history"; chmod 0444 "$sd_root/dbg/mmc1/caps"
+            run_sdhs boot
+            [[ ! -s $sd_root/caps.history ]] || fail "model $model ($code): settled active boot did not fast-exit"
+        fi
+
+        # 2. engine-ui-guard pre: role/assignment handling + DB/RGB/MP3 fingerprint fast-skip & invalidation.
+        mc=$mm/case-$code
+        db2="$mc/engine/Engine Library/Database2"
+        mkdir -p "$mc/ui" "$db2/OverviewData/u1" "$mc/run" "$mc/state" "$mc/patched"
+        printf '%s\n' "$code" > "$mc/pcode"
+        printf 'four_deck_waveform=1\nfour_deck_role=12\n' > "$mc/ui/settings.conf"
+        python3 -c 'import sys; hdr=bytearray(100); hdr[:16]=b"SQLite format 3\x00"; open(sys.argv[1],"wb").write(hdr)' "$db2/m.db"
+        printf 'v1\n' > "$db2/.enginex-mp3-grid-stamp"
+        printf '{"uuid":"u1","mdb_size":100,"mdb_mod_time":0,"files":{}}\n' > "$db2/.rb-bridge-rgb-verified"
+        printf '0123456789abcdef' > "$db2/OverviewData/u1/1.rgb"
+        touch -d '2026-01-01 00:00:00Z' "$db2/m.db" "$db2/OverviewData/u1/1.rgb"
+        touch -d '2026-01-02 00:00:00Z' "$db2/.rb-bridge-rgb-verified"
+        printf '#!/bin/sh\necho "$*" >> "%s/rb.log"\n' "$mc" > "$mc/rb-stub"
+        printf '#!/bin/sh\necho "$*" >> "%s/gd.log"\n' "$mc" > "$mc/gd-stub"
+        chmod +x "$mc/rb-stub" "$mc/gd-stub"
+        : > "$mc/guard.log"; rm -f "$mc/guard.log.bound"
+        run_mm_guard() {
+            MM_LOG=$mc/guard.log \
+            ENGINEX_PRODUCT_CODE_FILE=$mc/pcode ENGINEX_UI_DIR=$mc/ui ENGINEX_PRIMARY_UI_DIR=$mc/ui ENGINEX_LEGACY_UI_DIR=$mc/ui \
+            ENGINEX_ENGINE_DATA_DIR=$mc/engine ENGINEX_GUARD_PRE_MARK=$mc/pre-mark ENGINEX_GUARD_RUN_DIR=$mc/run \
+            ENGINEX_STATE_DIR=$mc/state ENGINEX_PLANCK_STATE=$mm/planck.json ENGINEX_STREAMING_ACCOUNTS=$mc/accounts.json \
+            ENGINEX_ASSIGNMENT_DIR=$mm/assign ENGINEX_ASSIGNMENT_PATCHED=$mc/patched \
+            ENGINEX_RB_BRIDGE=$mc/rb-stub ENGINEX_ENGINE_GUARDIAN=$mc/gd-stub \
+            PATH=$mm/bin:$PATH sh "$GUARD" pre
+        }
+        run_mm_guard
+        [[ $(cat "$mc/patched/role") == 12 ]] || fail "model $model ($code): did not record role=12"
+        if [[ $role_kind == player ]]; then
+            grep -q '^mount --bind ' "$mc/guard.log" || fail "player $model ($code): did not bind assignment QML"
+        else
+            if grep -q '^mount --bind ' "$mc/guard.log"; then fail "non-player $model ($code): bound player assignment QML"; fi
+        fi
+        [[ -s $mc/rb.log && -s $mc/gd.log && -s $mc/ui/.rgb-prune-fp && -s $mc/ui/.mp3-guard-fp ]] ||
+            fail "model $model ($code): initial run did not run tools and write bound fingerprints"
+        : > "$mc/rb.log"; : > "$mc/gd.log"
+        run_mm_guard
+        [[ ! -s $mc/rb.log && ! -s $mc/gd.log ]] || fail "model $model ($code): warm run did not fast-skip"
+        python3 -c 'import sys; b=bytearray(open(sys.argv[1],"rb").read()); b[24]=7; open(sys.argv[1],"wb").write(b)' "$db2/m.db"
+        touch -d '2025-01-01 00:00:00Z' "$db2/m.db"
+        run_mm_guard
+        [[ -s $mc/rb.log && -s $mc/gd.log ]] || fail "model $model ($code): mutated older-mtime m.db did not re-trigger"
+
+        # 3. Gen-1 suite unpack / warm skip / middle-byte tamper check per Gen-1 model.
+        if [[ $gen == gen1 ]]; then
+            ms=$mc/share mb=$mc/suite-bin
+            mkdir -p "$ms" "$mb"
+            cp "$mm/a1.gz" "$ms/enginex-suite.gz"
+            [[ $(ENGINEX_SUITE_SHARE=$ms ENGINEX_SUITE_DIR=$mb sh "$ROOT/rootfs-overlay/usr/local/bin/enginex-suite-exec" "$code") == "m-v1 $code" ]] ||
+                fail "model $model ($code): suite cold unpack failed"
+            id1=$(cat "$mb/enginex-suite.id")
+            [[ $(ENGINEX_SUITE_SHARE=$ms ENGINEX_SUITE_DIR=$mb sh "$ROOT/rootfs-overlay/usr/local/bin/enginex-suite-exec" "$code") == "m-v1 $code" ]] ||
+                fail "model $model ($code): suite warm skip failed"
+            cp "$mm/a2.gz" "$ms/enginex-suite.gz"
+            touch -d '2025-12-31 00:00:00Z' "$ms/enginex-suite.gz"
+            [[ $(ENGINEX_SUITE_SHARE=$ms ENGINEX_SUITE_DIR=$mb sh "$ROOT/rootfs-overlay/usr/local/bin/enginex-suite-exec" "$code") == "m-v2 $code" ]] ||
+                fail "model $model ($code): suite middle-byte tamper re-unpack failed"
+            [[ $(cat "$mb/enginex-suite.id") != "$id1" ]] || fail "model $model ($code): suite.id did not rotate"
+        fi
+    done < "$mm/cases.txt"
+    [[ $model_count -eq 16 ]] || fail "expected 16 models in matrix, ran $model_count"
+)
+ok 'all-model deterministic boot matrix passed across all 16 Gen-1, Gen-2, and AZ04 models'
 
 python3 -m unittest discover -s "$ROOT/sim/qengine" -p test_smoke.py >/dev/null
 [[ ! -s $HOST_COMMAND_LOG ]] || fail "unexpected host command: $(cat "$HOST_COMMAND_LOG")"
