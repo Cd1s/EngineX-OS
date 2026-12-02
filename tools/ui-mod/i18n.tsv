@@ -867,3 +867,9 @@ Switch to LINE Output	切回 LINE 全电平输出	切回 LINE 全電平輸出	Ca
 Switch to Line	切回 Line	切回 Line	Cambiar a Line
 Connect RCA to mixer PHONO input with amplifier muted first; Safe Mode or stock firmware restores full 2 Vrms Line level!	请先关闭功放再将 RCA 接入混音台 PHONO 输入；安全模式或恢复原厂固件将恢复 2 Vrms Line 全电平输出！	請先關閉功放再將 RCA 接入混音台 PHONO 輸入；安全模式或恢復原廠韌體將恢復 2 Vrms Line 全電平輸出！	Conecta primero el RCA a una entrada PHONO con el amplificador silenciado; ¡el Modo Seguro o el firmware original restauran el nivel Line de 2 Vrms!
 Switch back to full 2 Vrms LINE level? Mute the amplifier or switch to a LINE input first so the mixer PHONO preamp is not overloaded!	切回全电平 2 Vrms LINE 输出？请先静音功放或将 RCA 换回混音台 LINE 输入，避免过载混音台 PHONO 唱放前级！	切回全電平 2 Vrms LINE 輸出？請先靜音功放或將 RCA 換回混音台 LINE 輸入，避免過載混音台 PHONO 唱放前級！	¿Volver a nivel LINE completo de 2 Vrms? ¡Silencia el amplificador o cambia el cable a entrada LINE antes para no sobrecargar el previo PHONO!
+FX Select Popup	效果选择弹窗停留	效果選擇彈窗停留	Ventana de selección FX
+Manual	手动	手動	Manual
+FX Knob Sensitivity	效果旋钮灵敏度	效果旋鈕靈敏度	Sensibilidad perilla FX
+Slowest	极慢	極慢	Muy lento
+Slow	慢	慢	Lento
+Fastest	最快	最快	Muy rápido

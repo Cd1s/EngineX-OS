@@ -194,6 +194,8 @@ var (
 	uiShadowModes         = []string{"auto", "engine", "cdj"}
 	uiRbLibraryViews      = []string{"folders", "merged", "device", "onelibrary"}
 	uiFxTimeModes         = []string{"beats", "ms"}
+	uiFxSelectTimeouts    = []int{0, 1500, 3000, 5000, 8000}
+	uiFxKnobSteps         = []int{1, 2, 3, 4, 6}
 	uiPhonoModes          = []string{"line", "2mv", "5mv", "10mv", "20mv"}
 	uiMixstreamFxDefaults = []string{"Echo", "Flanger", "Delay", "Phaser"}
 	uiMixstreamFxChoices  = []string{"Echo", "Flanger", "Delay", "Phaser"}
@@ -432,6 +434,8 @@ type uiSettings struct {
 	ColorFXAvailable    bool     `json:"colorFxAvailable"`
 	FxTimeMode          string   `json:"fxTimeMode"`
 	FxTimeMs            int      `json:"fxTimeMs"`
+	FxSelectTimeoutMs   int      `json:"fxSelectTimeoutMs"`
+	FxKnobStep          int      `json:"fxKnobStep"`
 
 	RelayURL          string `json:"relayUrl"`
 	DeemixPasswordSet bool   `json:"deemixPasswordSet"`
@@ -544,7 +548,7 @@ func (s *Server) loadUI() uiSettings {
 		Language: "en", Waveform: "denon", Sources: slices.Clone(uiServices), Scope: "deezer", Quality: qualityFLAC, NeteaseMode: neteaseOfficial, SpotifySource: "auto", StemsTarget: "auto", GitHubRepo: defaultGitHubRepo, FourDeckWaveform: false, FourDeckRole: "auto", ShadowMode: "auto", ProlinkWaveform: true,
 		TracklistWaveform: true, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BpmDecimals: 2,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", UIScale: 100,
-		FxTimeMode: "beats", FxTimeMs: 500, PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
+		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
 		// BeatJumpPads is off by default on every board, the four players' Shift + LOOP pad mode included (they have
 		// physical Beat Jump buttons): only beat_jump_pads=1 turns it on.
 	}
@@ -756,6 +760,14 @@ func (s *Server) loadUI() uiSettings {
 			v.FxTimeMs = 500
 			if n, err := uiFxTimeInteger(val); err == nil {
 				v.FxTimeMs = int(max(10, min(4000, n)))
+			}
+		case "fx_select_timeout_ms":
+			if n, err := strconv.Atoi(val); err == nil && slices.Contains(uiFxSelectTimeouts, n) {
+				v.FxSelectTimeoutMs = n
+			}
+		case "fx_knob_step":
+			if n, err := strconv.Atoi(val); err == nil && slices.Contains(uiFxKnobSteps, n) {
+				v.FxKnobStep = n
 			}
 		case "console_https":
 			v.ConsoleHTTPS = val == "1" || strings.EqualFold(val, "true")
@@ -1016,6 +1028,12 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if v.FxTimeMs != 500 && v.FxTimeMs >= 10 && v.FxTimeMs <= 4000 {
 		text += "fx_time_ms=" + strconv.Itoa(v.FxTimeMs) + "\n"
+	}
+	if v.FxSelectTimeoutMs != 3000 && slices.Contains(uiFxSelectTimeouts, v.FxSelectTimeoutMs) {
+		text += "fx_select_timeout_ms=" + strconv.Itoa(v.FxSelectTimeoutMs) + "\n"
+	}
+	if v.FxKnobStep != 3 && slices.Contains(uiFxKnobSteps, v.FxKnobStep) {
+		text += "fx_knob_step=" + strconv.Itoa(v.FxKnobStep) + "\n"
 	}
 	if v.GitHubRepo != defaultGitHubRepo {
 		text += "github_repo=" + v.GitHubRepo + "\n"
@@ -1820,6 +1838,24 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.FxTimeMs = int(n)
+	}
+	if q.Has("fxSelectTimeoutMs") {
+		n, err := strconv.Atoi(q.Get("fxSelectTimeoutMs"))
+		if err != nil || !slices.Contains(uiFxSelectTimeouts, n) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.FxSelectTimeoutMs = n
+	}
+	if q.Has("fxKnobStep") {
+		n, err := strconv.Atoi(q.Get("fxKnobStep"))
+		if err != nil || !slices.Contains(uiFxKnobSteps, n) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.FxKnobStep = n
 	}
 	var (
 		hasBroadcast bool

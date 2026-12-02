@@ -109,6 +109,7 @@ Item {
                 probe.check(c.status === Component.Ready, "native-knob-component")
                 if (c.status !== Component.Ready) { console.warn("FXPROBE component-error|" + c.errorString()); stop(); return }
                 probe.knob = c.createObject(probe, {pushNote: -1, touchNote: -1, turnCC: 0})
+                root.scFxKnobStep = 1
                 a.scFxIndex = a.scFxStock.length - 1
                 probe.phase = 1; return
             }

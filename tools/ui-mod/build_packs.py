@@ -152,6 +152,8 @@ FX_CONTROLLER = r'''
             if (scCtrl.djFxView && !scCtrl.djFxView.selectionPopoutVisible) {
                 scFxAutoCommit.stop()
                 scCtrl.scFxBrowsing = false
+                scCtrl.scFxTurnAccum = 0
+                scCtrl.scFxTurnDir = 0
                 scCtrl.scFxIndex = scCtrl.scFxSelected
                 scCtrl.scFxPublishIndex()
             }
@@ -187,6 +189,8 @@ FX_CONTROLLER = r'''
     property bool scFxBusy: false
     property bool scFxBrowsing: false
     property int scFxQueued: -1
+    property int scFxTurnAccum: 0
+    property int scFxTurnDir: 0
     Timer {
         interval: 2000; running: scCtrl.scFxBusy
         onTriggered: {
@@ -198,11 +202,17 @@ FX_CONTROLLER = r'''
     }
     Timer {
         id: scFxAutoCommit
-        interval: 600
+        interval: root.scFxSelectTimeoutMs > 0 ? root.scFxSelectTimeoutMs : 3000
         onTriggered: {
-            if (scCtrl.scFxBrowsing && scCtrl.scFxIndex >= 0) {
+            if (root.scFxSelectTimeoutMs > 0 && scCtrl.scFxBrowsing && scCtrl.scFxIndex >= 0) {
                 scCtrl.scFxAccept(scCtrl.scFxIndex)
             }
+        }
+    }
+    Connections {
+        target: root
+        function onScFxSelectTimeoutMsChanged() {
+            if (root.scFxSelectTimeoutMs <= 0) scFxAutoCommit.stop()
         }
     }
     function scFxStopAutoCommit() { scFxAutoCommit.stop() }
@@ -220,19 +230,50 @@ FX_CONTROLLER = r'''
         if (scFxReady && scFxReady.translator) scFxReady.translator.state = false
     }
     function scFxTurn(delta) {
-        if (!scFxEnabled || !djFxView) return
+        if (!scFxEnabled || !djFxView || !delta) return
+        const dir = delta > 0 ? 1 : -1
+        const step = Math.max(1, root.scFxKnobStep || 3)
+        if (!scFxBrowsing) {
+            let cur = scFxIndex >= 0 ? scFxIndex : (scFxSelected >= 0 ? scFxSelected : djFxView.selectionIndex)
+            scFxIndex = cur
+            scFxPublishIndex()
+            scFxBrowsing = true
+            if (djFxView) djFxView.selecting()
+            if (root.scFxSelectTimeoutMs > 0) scFxAutoCommit.restart()
+            else scFxAutoCommit.stop()
+            scFxTurnDir = dir
+            if (step === 1) {
+                scFxTurnAccum = 0
+                const next = Math.max(0, Math.min(scFxNames.length - 1, cur + dir))
+                if (next !== cur) {
+                    scFxIndex = next
+                    scFxPublishIndex()
+                }
+            } else {
+                scFxTurnAccum = 1
+            }
+            return
+        }
+        if (root.scFxSelectTimeoutMs > 0) scFxAutoCommit.restart()
+        else scFxAutoCommit.stop()
+        if (scFxTurnDir !== dir) {
+            scFxTurnDir = dir
+            scFxTurnAccum = 0
+        }
+        scFxTurnAccum += 1
+        if (scFxTurnAccum < step) return
+        scFxTurnAccum = 0
         let at = scFxIndex >= 0 ? scFxIndex : (scFxSelected >= 0 ? scFxSelected : djFxView.selectionIndex)
-        const next = Math.max(0, Math.min(scFxNames.length - 1, at + delta))
+        const next = Math.max(0, Math.min(scFxNames.length - 1, at + dir))
         if (next === at) return
         scFxIndex = next
         scFxPublishIndex()
-        scFxBrowsing = true
-        if (djFxView) djFxView.selecting()
-        scFxAutoCommit.restart()
     }
     function scFxAccept(index) {
         if (!djFxView || index < 0 || index >= scFxNames.length) return
         scFxAutoCommit.stop()
+        scFxTurnAccum = 0
+        scFxTurnDir = 0
         if (!scFxEnabled) { djFxView.selectEffect(index); return }
         const mode = index >= scFxStock.length ? index - scFxStock.length + 1 : 0
         if (!mode && scFxSelected < 0) {
@@ -317,6 +358,8 @@ FX_CONTROLLER = r'''
         onChanged: {
             if (!scCtrl.djFxView) return
             scFxAutoCommit.stop()
+            scCtrl.scFxTurnAccum = 0
+            scCtrl.scFxTurnDir = 0
             if (!scCtrl.djFxView.selectionPopoutVisible) {
                 if (scCtrl.scFxIndex < 0) scCtrl.scFxIndex = scCtrl.scFxSelected >= 0 ? scCtrl.scFxSelected : scCtrl.djFxView.selectionIndex
                 scCtrl.scFxBrowsing = true
@@ -348,6 +391,8 @@ FX_SELECTOR = r'''
         if (scFxController) {
             scFxController.scFxStopAutoCommit()
             scFxController.scFxBrowsing = false
+            scFxController.scFxTurnAccum = 0
+            scFxController.scFxTurnDir = 0
             scFxController.scFxIndex = scFxController.scFxSelected
             scFxController.scFxPublishIndex()
         }
@@ -4568,6 +4613,8 @@ SERVICES_MAIN = """
 	property string scPioneerFx: "off"
 	property string scFxTimeMode: "beats"
 	property int scFxTimeMs: 500
+	property int scFxSelectTimeoutMs: 3000
+	property int scFxKnobStep: 3
 	property bool scFxSelectorAvailable: false
 	property bool scColorFxAvailable: false
 	property bool scFxMasterBypassed: false
@@ -5810,6 +5857,8 @@ SERVICES_MAIN = """
 			else if (key === "pioneerFx") scPioneerFx = val || "off"
 			else if (key === "fxTimeMode") scFxMsApply(val, scFxTimeMs)
 			else if (key === "fxTimeMs") scFxMsApply(scFxTimeMode, val)
+			else if (key === "fxSelectTimeoutMs") { const t = parseInt(val); if (!isNaN(t) && [0, 1500, 3000, 5000, 8000].indexOf(t) >= 0) scFxSelectTimeoutMs = t }
+			else if (key === "fxKnobStep") { const s = parseInt(val); if (!isNaN(s) && [1, 2, 3, 4, 6].indexOf(s) >= 0) scFxKnobStep = s }
 			else if (key === "beatJumpPads") scBeatJumpPads = on
 			else if (key === "pitchBendBeatJump") scPitchBendBeatJump = on
 			else if (key === "swapLoopOrder") scSwapLoopOrder = on
@@ -6384,6 +6433,10 @@ SERVICES_MAIN = """
 			}
 			scFxMsApply(v.fxTimeMode !== undefined ? v.fxTimeMode : v.fx_time_mode,
 			            v.fxTimeMs !== undefined ? v.fxTimeMs : v.fx_time_ms)
+			if (v.fxSelectTimeoutMs !== undefined) { const t = parseInt(v.fxSelectTimeoutMs); if (!isNaN(t) && [0, 1500, 3000, 5000, 8000].indexOf(t) >= 0) scFxSelectTimeoutMs = t }
+			else if (v.fx_select_timeout_ms !== undefined) { const t = parseInt(v.fx_select_timeout_ms); if (!isNaN(t) && [0, 1500, 3000, 5000, 8000].indexOf(t) >= 0) scFxSelectTimeoutMs = t }
+			if (v.fxKnobStep !== undefined) { const s = parseInt(v.fxKnobStep); if (!isNaN(s) && [1, 2, 3, 4, 6].indexOf(s) >= 0) scFxKnobStep = s }
+			else if (v.fx_knob_step !== undefined) { const s = parseInt(v.fx_knob_step); if (!isNaN(s) && [1, 2, 3, 4, 6].indexOf(s) >= 0) scFxKnobStep = s }
 			if (v.pioneerFx !== undefined) scPioneerFx = v.pioneerFx || "off"
 			else if (v.pioneer_fx !== undefined) scPioneerFx = v.pioneer_fx || "off"
 			if (v.debugTelemetry !== undefined) scShadowDebug = !!v.debugTelemetry
@@ -6496,6 +6549,8 @@ SERVICES_MAIN = """
 			}
 			else if (key === "fx_time_mode" && line.trim().indexOf("fx_time_mode=") === 0) fxMode = line.trim().slice(13) === "ms" ? "ms" : "beats"
 			else if (key === "fx_time_ms" && line.trim().indexOf("fx_time_ms=") === 0) fxMs = scFxMsInteger(line.trim().slice(11))
+			else if (key === "fx_select_timeout_ms") { const t = parseInt(val); if (!isNaN(t) && [0, 1500, 3000, 5000, 8000].indexOf(t) >= 0) root.scFxSelectTimeoutMs = t }
+			else if (key === "fx_knob_step") { const s = parseInt(val); if (!isNaN(s) && [1, 2, 3, 4, 6].indexOf(s) >= 0) root.scFxKnobStep = s }
 			else if (key === "pioneer_fx") root.scPioneerFx = val || "off"
 			else if (key === "debug_telemetry") root.scShadowDebug = val === "1" || val === "true"
 			else if (key === "search_fields") {
@@ -8391,6 +8446,22 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			values: times.map(n => String(n))
 			currentValue: String(root.scFxTimeMs)
 			onSelected: function(index) { root.scCall("fxTimeMs=" + times[index]) }
+		},
+		EntryBase.ListEntry {
+			text: "FX Select Popup"
+			visible: root.scFxSelectorAvailable && !root.scOff("dsp-guards")
+			readonly property var ids: [0, 1500, 3000, 5000, 8000]
+			values: ["Manual", "1.5 s", "3 s", "5 s", "8 s"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scFxSelectTimeoutMs))]
+			onSelected: function(index) { root.scCall("fxSelectTimeoutMs=" + ids[index]) }
+		},
+		EntryBase.ListEntry {
+			text: "FX Knob Sensitivity"
+			visible: root.scFxSelectorAvailable && !root.scOff("dsp-guards")
+			readonly property var ids: [6, 4, 3, 2, 1]
+			values: ["Slowest", "Slow", "Normal", "Fast", "Fastest"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scFxKnobStep))]
+			onSelected: function(index) { root.scCall("fxKnobStep=" + ids[index]) }
 		},
 """)
 
