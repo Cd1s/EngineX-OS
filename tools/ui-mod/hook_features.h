@@ -50,6 +50,7 @@
     X(VENDOR_UPDATE_BLOCK, "vendor-update-block") \
     X(THREAD_TUNING, "thread-tuning") \
     X(ALSA_TIMESTAMP, "alsa-timestamp") \
+    X(STAGELINQ_WLAN, "stagelinq-wlan") \
     X(UI_PACKS, "ui-packs") \
     X(SHADOW_PAUSED_FOLLOW, "shadow-paused-follow") \
     X(MOUNT_HOOK, "mount-hook") \
