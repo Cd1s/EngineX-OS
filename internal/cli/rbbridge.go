@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -45,6 +46,8 @@ var applyRBBridgeResourceGuard = func(cfg resourceguard.Config) error {
 // player's read-only /etc still pass --watch, so it exits at once instead of
 // failing, and systemd does not restart it.
 func RBBridge(args []string, stdout io.Writer) error {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	defer applyDefaultMemLimit(defaultMemLimitBytes)()
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	return rbBridgeCtx(ctx, args, stdout)
@@ -186,13 +189,45 @@ func rbBridgeCtx(ctx context.Context, args []string, stdout io.Writer) error {
 		return nil
 	}
 
+	opts := prolinkRunOpts{
+		BindIP:          ip,
+		StateFile:       *stateFile,
+		AnlzRoot:        *anlzRoot,
+		MediaCacheDir:   *mediaCache,
+		UISettings:      *uiSettings,
+		Emit:            emit,
+		RunCacheCleanup: true,
+	}
+	return runProlinkLoop(ctx, opts)
+}
+
+type prolinkRunOpts struct {
+	BindIP          net.IP
+	StateFile       string
+	AnlzRoot        string
+	MediaCacheDir   string
+	UISettings      string
+	EnabledCheck    func() bool
+	Emit            func(any)
+	OnDevice        func(prolink.Device)
+	RunCacheCleanup bool
+	DeferOnBusy     bool
+	StateWritten    *atomic.Bool
+}
+
+func runProlinkLoop(ctx context.Context, opts prolinkRunOpts) error {
 	discovery := prolink.NewDiscovery()
 	discovery.SetIgnoreLocal(true) // never cache the deck's own export
-	if *anlzRoot != "" {
-		discovery.SetANLZRoot(*anlzRoot)
+	if opts.AnlzRoot != "" {
+		discovery.SetANLZRoot(opts.AnlzRoot)
 	}
-	if *mediaCache != "" {
-		discovery.SetMediaCache(&prolink.MediaCache{Dir: *mediaCache, Enabled: func() bool { return prolinkSettingOn(*uiSettings) }})
+	if opts.MediaCacheDir != "" {
+		enabledFn := opts.EnabledCheck
+		if enabledFn == nil {
+			settingsPath := opts.UISettings
+			enabledFn = func() bool { return prolinkSettingOn(settingsPath) }
+		}
+		discovery.SetMediaCache(&prolink.MediaCache{Dir: opts.MediaCacheDir, Enabled: enabledFn})
 	}
 
 	var stateMu sync.Mutex
@@ -200,7 +235,7 @@ func rbBridgeCtx(ctx context.Context, args []string, stdout io.Writer) error {
 		stateMu.Lock()
 		defer stateMu.Unlock()
 		dir := filepath.Dir(path)
-		if err := os.MkdirAll(dir, 0755); err != nil {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return
 		}
 		tmp, err := os.CreateTemp(dir, ".prolink-*.tmp")
@@ -220,46 +255,63 @@ func rbBridgeCtx(ctx context.Context, args []string, stdout io.Writer) error {
 		if err := tmp.Close(); err != nil {
 			return
 		}
-		_ = os.Chmod(tmp.Name(), 0644)
-		_ = os.Rename(tmp.Name(), path)
+		_ = os.Chmod(tmp.Name(), 0o644)
+		if os.Rename(tmp.Name(), path) == nil && opts.StateWritten != nil {
+			opts.StateWritten.Store(true)
+		}
 	}
 
-	_ = applyRBBridgeResourceGuard(resourceguard.DefaultConfig())
-	go watchProlinkCacheCleanup(ctx)
+	if opts.RunCacheCleanup {
+		_ = applyRBBridgeResourceGuard(resourceguard.DefaultConfig())
+		go watchProlinkCacheCleanup(ctx)
+	}
 	// Packets arrive many times a second; snapshot at most every 500 ms and only when something changed.
 	var dirty, verbose atomic.Bool
-	verbose.Store(settingOn(*uiSettings, "verbose_log"))
+	if opts.UISettings != "" {
+		verbose.Store(settingOn(opts.UISettings, "verbose_log"))
+	}
 	devices := linkLog{seen: map[string]time.Time{}}
+	snapDone := make(chan struct{})
 	go func() {
+		defer close(snapDone)
 		tick := time.NewTicker(500 * time.Millisecond)
 		defer tick.Stop()
 		for {
 			select {
 			case <-ctx.Done():
-				if *stateFile != "" && dirty.Swap(false) {
-					writeState(*stateFile, prolink.BuildSnapshot(discovery.Devices(time.Now())))
+				if opts.StateFile != "" && dirty.Swap(false) {
+					writeState(opts.StateFile, prolink.BuildSnapshot(discovery.Devices(time.Now())))
 				}
 				return
 			case now := <-tick.C:
-				verbose.Store(settingOn(*uiSettings, "verbose_log"))
+				if opts.UISettings != "" {
+					verbose.Store(settingOn(opts.UISettings, "verbose_log"))
+				}
 				if devices.expire(log.Print, now) {
 					dirty.Store(true) // publish removals even when no more packets arrive
 				}
-				if *stateFile != "" && dirty.Swap(false) {
-					writeState(*stateFile, prolink.BuildSnapshot(discovery.Devices(now)))
+				if opts.StateFile != "" && dirty.Swap(false) {
+					writeState(opts.StateFile, prolink.BuildSnapshot(discovery.Devices(now)))
 				}
 			}
 		}
 	}()
-	err := discovery.Listen(ctx, ip, func(d prolink.Device) {
-		if verbose.Load() {
-			emit(d)
+	err := discovery.Listen(ctx, opts.BindIP, func(d prolink.Device) {
+		if verbose.Load() && opts.Emit != nil {
+			opts.Emit(d)
+		}
+		if opts.OnDevice != nil {
+			opts.OnDevice(d)
 		}
 		devices.packet(log.Print, d, time.Now())
 		dirty.Store(true)
 	})
+	<-snapDone
 	if errors.Is(err, context.Canceled) {
 		return nil
+	}
+	if opts.DeferOnBusy && errors.Is(err, syscall.EADDRINUSE) {
+		return err
 	}
 	return err
 }

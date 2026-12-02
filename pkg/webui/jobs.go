@@ -24,6 +24,8 @@ import (
 	"github.com/Cd1s/EngineX-OS/pkg/resourceguard"
 )
 
+const maxJobResults = 10
+
 const (
 	maxAnalysedMS    = 15 * 60 * 1000
 	maxAnalysedBytes = 50 << 20
@@ -70,17 +72,18 @@ type Pipeline struct {
 	Timeout time.Duration
 }
 type Jobs struct {
-	p       Pipeline
-	ctx     context.Context
-	cancel  context.CancelFunc
-	queue   chan string
-	done    chan struct{}
-	mu      sync.Mutex
-	items   map[string]Job
-	order   []string
-	results map[string]*analyzer.Result
-	files   map[string]fetched
-	fetches map[string]chan struct{}
+	p           Pipeline
+	ctx         context.Context
+	cancel      context.CancelFunc
+	queue       chan string
+	done        chan struct{}
+	mu          sync.Mutex
+	items       map[string]Job
+	order       []string
+	results     map[string]*analyzer.Result
+	resultOrder []string
+	files       map[string]fetched
+	fetches     map[string]chan struct{}
 	// sources maps trackKey to the file name it was saved as, kept on disk so a
 	// restart finds a Spotify/TIDAL track's Deezer file without asking Deezer.
 	sources map[string]string
@@ -1494,6 +1497,12 @@ func (j *Jobs) run(ctx context.Context, v Job, t *resourceguard.Throttle) error 
 	}
 	j.mu.Lock()
 	j.results[v.ID] = res
+	j.resultOrder = append(j.resultOrder, v.ID)
+	for len(j.resultOrder) > maxJobResults {
+		dropID := j.resultOrder[0]
+		j.resultOrder = j.resultOrder[1:]
+		delete(j.results, dropID)
+	}
 	j.mu.Unlock()
 	j.update(v.ID, func(v *Job) { v.State = "done"; v.Progress = 1; v.TrackID = id })
 	return nil

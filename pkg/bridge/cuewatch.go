@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -375,49 +376,59 @@ func (w *CueWatcher) rescan() {
 	win := w.readinessDuration()
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.pendingReady == nil {
-		w.pendingReady = map[string]time.Time{}
-	}
-	if w.settledOther == nil {
-		w.settledOther = map[string]bool{}
-	}
-	seenOther := make(map[string]bool, len(others))
-	pendingCount := 0
-	for _, o := range others {
-		seenOther[o.key] = true
-		if o.stock {
-			w.settledOther[o.key] = true
-			delete(w.pendingReady, o.key)
-			continue
+	if len(others) > 0 || len(w.pendingReady) > 0 || len(w.settledOther) > 0 {
+		if w.pendingReady == nil {
+			w.pendingReady = map[string]time.Time{}
 		}
-		if w.settledOther[o.key] {
-			continue
+		if w.settledOther == nil {
+			w.settledOther = map[string]bool{}
 		}
-		deadline, ok := w.pendingReady[o.key]
-		if !ok {
-			w.pendingReady[o.key] = nowTime.Add(win)
+		seenOther := make(map[string]bool, len(others))
+		pendingCount := 0
+		for _, o := range others {
+			seenOther[o.key] = true
+			if o.stock {
+				w.settledOther[o.key] = true
+				delete(w.pendingReady, o.key)
+				continue
+			}
+			if w.settledOther[o.key] {
+				continue
+			}
+			deadline, ok := w.pendingReady[o.key]
+			if !ok {
+				w.pendingReady[o.key] = nowTime.Add(win)
+				pendingCount++
+				continue
+			}
+			if !nowTime.Before(deadline) {
+				delete(w.pendingReady, o.key)
+				w.settledOther[o.key] = true
+				continue
+			}
 			pendingCount++
-			continue
 		}
-		if !nowTime.Before(deadline) {
-			delete(w.pendingReady, o.key)
-			w.settledOther[o.key] = true
-			continue
+		for k := range w.pendingReady {
+			if !seenOther[k] {
+				delete(w.pendingReady, k)
+			}
 		}
-		pendingCount++
+		for k := range w.settledOther {
+			if !seenOther[k] {
+				delete(w.settledOther, k)
+			}
+		}
+		w.otherMounts = pendingCount
+		if len(w.pendingReady) == 0 {
+			w.pendingReady = nil
+		}
+		if len(w.settledOther) == 0 {
+			w.settledOther = nil
+		}
+	} else {
+		w.otherMounts = 0
 	}
-	for k := range w.pendingReady {
-		if !seenOther[k] {
-			delete(w.pendingReady, k)
-		}
-	}
-	for k := range w.settledOther {
-		if !seenOther[k] {
-			delete(w.settledOther, k)
-		}
-	}
-	w.otherMounts = pendingCount
-	if w.sticks == nil {
+	if len(now) > 0 && w.sticks == nil {
 		w.sticks = map[string]*cueStick{}
 	}
 	for mount, id := range now {
@@ -453,6 +464,7 @@ func (w *CueWatcher) forget(keep map[string]string) {
 		done  <-chan struct{}
 	}
 	var gone []forgotten
+	emptyAfterForget := false
 	w.mu.Lock()
 	for mount, st := range w.sticks {
 		wantID, ok := keep[mount]
@@ -464,6 +476,10 @@ func (w *CueWatcher) forget(keep map[string]string) {
 			gone = append(gone, forgotten{mount: mount, stick: st, done: st.running})
 		}
 	}
+	if len(gone) > 0 && len(w.sticks) == 0 {
+		w.sticks = nil
+		emptyAfterForget = true
+	}
 	w.mu.Unlock()
 	for _, item := range gone {
 		if item.done != nil {
@@ -471,6 +487,9 @@ func (w *CueWatcher) forget(keep map[string]string) {
 		}
 		item.stick.clearKeys()
 		_ = os.Remove(cueInSyncPath(item.mount))
+	}
+	if emptyAfterForget {
+		debug.FreeOSMemory()
 	}
 }
 

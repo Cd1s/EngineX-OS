@@ -802,10 +802,25 @@ func parseUISources(val string) ([]string, error) {
 }
 
 func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
+	prev := s.loadUI()
 	endMut := s.beginUIMutation()
 	defer func() {
 		if err == nil {
 			s.applyShadowFlags(v)
+			s.syncSpotifyMDNS(v)
+			if prev.ProlinkShare != v.ProlinkShare {
+				s.wakeProlinkExport()
+				s.notifyProlinkChange(v.ProlinkShare)
+				if !v.ProlinkShare {
+					s.ClearEmbeddedProlink()
+				}
+			}
+			for _, oldSrc := range prev.Sources {
+				if !slices.Contains(v.Sources, oldSrc) {
+					s.releaseBrowseCaches()
+					break
+				}
+			}
 		}
 		endMut(err == nil)
 	}()

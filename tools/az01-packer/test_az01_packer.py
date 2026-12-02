@@ -1016,8 +1016,10 @@ class FilesystemTests(unittest.TestCase):
             names = self.fs.entries(wants)
             self.assertFalse([n for n in names if legacy.PROJECT in n], wants)
         self.assertIn('enginex.target', self.fs.entries('/usr/lib/systemd/system/multi-user.target.wants'))
-        self.assertTrue({'enginex-debloat.service', 'enginex-deemixd.service', 'enginex-perf-tune.service',
-                         'enginex-storage-discover.service'} <= set(self.fs.entries('/etc/systemd/system/multi-user.target.wants')))
+        wants_entries = set(self.fs.entries('/etc/systemd/system/multi-user.target.wants'))
+        self.assertTrue({'enginex-debloat.service', 'enginex-perf-tune.service', 'enginex-storage-discover.service',
+                         'stream-sync.service'} <= wants_entries)
+        self.assertFalse({'rb-bridge.service', 'enginex-deemixd.service'} & wants_entries, wants_entries)
         # Every unit and drop-in the image enables says enginex, never the old target or prepare unit.
         for path, meta in entries.items():
             if stat.S_ISREG(meta[1]) and re.search(r'/systemd/system/.*\.(service|target|slice|conf)$', path):
@@ -1043,13 +1045,17 @@ class FilesystemTests(unittest.TestCase):
             (upper/name).write_text('r4')
         (upper/'systemd/system/multi-user.target.wants').mkdir(parents=True)
         (upper/('systemd/system/multi-user.target.wants/' + legacy.DEEMIX + '.service')).symlink_to(('../' + legacy.DEEMIX + '.service'))
+        (upper/'systemd/system/multi-user.target.wants/enginex-deemixd.service').symlink_to('../enginex-deemixd.service')
+        (upper/'systemd/system/multi-user.target.wants/rb-bridge.service').symlink_to('../rb-bridge.service')
         # An r4 prepare on a 5.0.4 image linked /etc/enginex -> legacy in the upper layer: over the
         # image's /etc/legacy -> enginex link that is a loop, and the hook would never load.
         (upper/'enginex').symlink_to((legacy.PROJECT))
         script = self.fs.read('/usr/libexec/enginex-etc-reset').replace(b'/data', str(data).encode())
         p = subprocess.run(['sh', '-s'], input=script, capture_output=True)
         self.assertEqual(p.returncode, 0, p.stderr)
-        for name in stale + ['enginex', ('systemd/system/multi-user.target.wants/' + legacy.DEEMIX + '.service')]:
+        for name in stale + ['enginex', ('systemd/system/multi-user.target.wants/' + legacy.DEEMIX + '.service'),
+                             'systemd/system/multi-user.target.wants/enginex-deemixd.service',
+                             'systemd/system/multi-user.target.wants/rb-bridge.service']:
             self.assertFalse(os.path.lexists(upper/name), name)
         self.assertEqual((upper/'keep.conf').read_text(), 'r4')
         self.assertEqual((upper/'systemd/system/user-own.service').read_text(), 'r4')

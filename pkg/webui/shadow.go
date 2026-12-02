@@ -32,6 +32,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strconv"
@@ -475,16 +476,17 @@ type shadowState struct {
 	// Console linking, stage 2 (shadow_console_send.go). A player: askConsole is the row, consoleDecks the decks a
 	// console sent, by the console's deck number. A console: hears is Line In on, askers the players that asked
 	// (address -> newest ask), askNotify wakes the QML's held request when "somebody asks" flips.
-	askConsole   atomic.Bool
-	hears        atomic.Bool
-	shares       atomic.Bool // Share Decks (#329): a player in the Stock layout; the same listener and askers, for a Line In console's ask
-	shareSession uint64      // Share Decks: the id of the current run of asks; a share post and ping carry the one they were sampled for
-	askers       map[string]time.Time
-	askNotify    chan struct{}
-	askConn      *net.UDPConn
-	consoleDecks map[int]peerDeck
-	consoleLane  map[int]int // console deck -> the lane it holds on this player
-	consoleIP    string
+	askConsole      atomic.Bool
+	hears           atomic.Bool
+	shares          atomic.Bool // Share Decks (#329): a player in the Stock layout; the same listener and askers, for a Line In console's ask
+	shadowFeatureOn atomic.Bool
+	shareSession    uint64 // Share Decks: the id of the current run of asks; a share post and ping carry the one they were sampled for
+	askers          map[string]time.Time
+	askNotify       chan struct{}
+	askConn         *net.UDPConn
+	consoleDecks    map[int]peerDeck
+	consoleLane     map[int]int // console deck -> the lane it holds on this player
+	consoleIP       string
 
 	// The last analysis read for each streamed track (rememberStreamPerf).
 	streamPerfMu sync.Mutex
@@ -500,6 +502,108 @@ type shadowState struct {
 
 func newShadowState() *shadowState {
 	return &shadowState{precise: map[byte]precisePos{}, cdj: map[byte]cdjSeen{}, peers: map[string]time.Time{}, peerDecks: map[int]peerDeck{}, peerSeq: map[string]int64{}, notify: make(chan struct{}), files: map[string]string{}, busy: map[string]bool{}, copies: map[string]*shadowCopy{}, copyRetry: time.Second, copyTimeout: 2 * time.Minute, used: map[string]time.Time{}, streamFiles: map[string]streamTrack{}, copyGens: map[string]string{}, copyGridGens: map[string]string{}, copyGridPending: map[string]string{}, copyGridNotifyRetry: map[string]time.Time{}, copyGridTries: map[string]int{}, copyGridBusy: map[string]bool{}, copyGridRetry: map[string]time.Time{}, copyTrackIDs: map[string]int64{}, copyTrackIDBusy: map[string]bool{}, regridSockPath: shadowRegridSockPath, gridGens: map[string]gridGenEntry{}, peerTaken: map[string]time.Time{}, peerClock: map[string]peerClock{}, boot: time.Now(), dataRoot: shadowDataRoot, mediaRoot: shadowMediaRoot, beacon: shadowBeaconOn, model: imagePrefix(deviceCompatible()), askers: map[string]time.Time{}, askNotify: make(chan struct{}), consoleDecks: map[int]peerDeck{}}
+}
+
+func (sh *shadowState) clearCDJ() {
+	if sh == nil {
+		return
+	}
+	sh.mu.Lock()
+	clear(sh.cdj)
+	clear(sh.precise)
+	for slot, d := range sh.peerDecks {
+		if strings.HasPrefix(d.Key, "cdj:") {
+			delete(sh.peerDecks, slot)
+		}
+	}
+	sh.mu.Unlock()
+}
+
+// releaseShadowMemory clears cached waveforms, display entries, and peer maps when
+// shadow/4-deck/console-link features stop or become idle, returning unused heap pages to the OS.
+func (s *Server) releaseShadowMemory() {
+	if s == nil || s.shadow == nil {
+		return
+	}
+	sh := s.shadow
+	hadData := false
+
+	sh.display.mu.Lock()
+	if len(sh.display.entries) > 0 {
+		clear(sh.display.entries)
+		sh.display.entries = nil
+		hadData = true
+	}
+	sh.display.mu.Unlock()
+
+	sh.sourceDisplay.mu.Lock()
+	if len(sh.sourceDisplay.entries) > 0 {
+		clear(sh.sourceDisplay.entries)
+		sh.sourceDisplay.entries = nil
+		hadData = true
+	}
+	sh.sourceDisplay.mu.Unlock()
+
+	sh.perfMu.Lock()
+	for i := range sh.deckPerf {
+		if sh.deckPerf[i] != nil {
+			sh.deckPerf[i] = nil
+			hadData = true
+		}
+		sh.perfGens[i] = perfGenAt{}
+	}
+	sh.perfMu.Unlock()
+
+	sh.streamPerfMu.Lock()
+	if len(sh.streamPerf) > 0 {
+		clear(sh.streamPerf)
+		sh.streamPerf = nil
+		hadData = true
+	}
+	sh.streamPerfMu.Unlock()
+
+	sh.streamFPMu.Lock()
+	if len(sh.streamFPs) > 0 {
+		clear(sh.streamFPs)
+		sh.streamFPs = nil
+		hadData = true
+	}
+	sh.streamFPMu.Unlock()
+
+	sh.streamLookupMu.Lock()
+	if len(sh.streamLookup) > 0 {
+		clear(sh.streamLookup)
+		sh.streamLookup = nil
+		hadData = true
+	}
+	sh.streamLookupMu.Unlock()
+
+	sh.gridGenMu.Lock()
+	if len(sh.gridGens) > 0 {
+		clear(sh.gridGens)
+		hadData = true
+	}
+	sh.gridGenMu.Unlock()
+
+	sh.mu.Lock()
+	if len(sh.peerDecks) > 0 || len(sh.consoleDecks) > 0 || len(sh.peers) > 0 || len(sh.peerLocal) > 0 || len(sh.files) > 0 {
+		hadData = true
+	}
+	clear(sh.peerDecks)
+	clear(sh.consoleDecks)
+	clear(sh.peers)
+	clear(sh.peerLocal)
+	clear(sh.peerSeq)
+	clear(sh.peerTaken)
+	clear(sh.peerClock)
+	clear(sh.cdj)
+	clear(sh.precise)
+	sh.echoPeers.Store(nil)
+	sh.mu.Unlock()
+
+	if hadData {
+		debug.FreeOSMemory()
+	}
 }
 
 // shadow-v3: copies under the old "shadow" were analysed by Engine itself,
@@ -4681,6 +4785,7 @@ func (s *Server) shadowLoop() {
 		if time.Since(sh.polled) > 10*time.Second {
 			sh.running = false
 			sh.mu.Unlock()
+			s.releaseShadowMemory()
 			return
 		}
 		askPlayers := sh.lineAsking(time.Now())

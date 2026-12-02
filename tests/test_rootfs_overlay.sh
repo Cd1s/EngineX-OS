@@ -1325,6 +1325,17 @@ run_sdhs boot
 [[ $(cat "$sd_root/dbg/mmc1/caps") == 0x80000001 ]] || fail 'safe-mode boot should not enable 0x4'
 ok 'enginex-sd-highspeed: apply 0 clears 0x4, safe-mode boots stock, and non-RK3288 boards are skipped'
 
+[[ -L $ROOT/rootfs-overlay/etc/systemd/system/multi-user.target.wants/stream-sync.service ]] ||
+    fail 'stream-sync.service must be enabled in multi-user.target.wants'
+[[ ! -e $ROOT/rootfs-overlay/etc/systemd/system/multi-user.target.wants/rb-bridge.service ]] ||
+    fail 'rb-bridge.service must not be enabled as a separate daemon (now inside stream-sync)'
+[[ ! -e $ROOT/rootfs-overlay/etc/systemd/system/multi-user.target.wants/enginex-deemixd.service ]] ||
+    fail 'enginex-deemixd.service must not be enabled as a separate daemon (now inside stream-sync)'
+has 'Environment=GOMEMLIMIT=48MiB' "$ROOT/rootfs-overlay/etc/systemd/system/stream-sync.service"
+has 'Environment=GOGC=50' "$ROOT/rootfs-overlay/etc/systemd/system/stream-sync.service"
+lacks 'enginex-deemixd.service' "$ROOT/rootfs-overlay/etc/systemd/system/stream-sync.service"
+ok '3-in-1 stream-sync systemd unit enables memory limits without separate rb-bridge/deemixd daemons'
+
 python3 -m unittest discover -s "$ROOT/sim/qengine" -p test_smoke.py >/dev/null
 [[ ! -s $HOST_COMMAND_LOG ]] || fail "unexpected host command: $(cat "$HOST_COMMAND_LOG")"
 ok 'host systemctl, pkill, killall, reboot and ip were never called'

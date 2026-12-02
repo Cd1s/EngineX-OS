@@ -271,10 +271,6 @@ SH
     # shellcheck disable=SC2046
     in_root $(unit_exec stream-sync.service) > "$W/$name-stream-sync.log" 2>&1 & pid[stream-sync]=$!
     if [ "$name" != old ]; then
-        # shellcheck disable=SC2046
-        in_root $(unit_exec $N_UNIT-deemixd.service) > "$W/$name-deemixd.log" 2>&1 & pid[deemixd]=$!
-        # shellcheck disable=SC2046
-        in_root $(unit_exec rb-bridge.service) > "$W/$name-rb-bridge.log" 2>&1 & pid[rb-bridge]=$!
         if [ "$name" = new ]; then
             # No udev here: edisksd quits after "Failed to get initial devices". Binding every
             # symbol of the preloaded hook at start is the check; the mount path itself is

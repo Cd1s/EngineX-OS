@@ -35,7 +35,7 @@ type shadowDebug struct {
 	mu   sync.Mutex
 	f    *os.File
 	size int64
-	ring [400]string
+	ring []string
 	n    int // lines so far
 }
 
@@ -49,6 +49,8 @@ func (d *shadowDebug) set(on bool) bool {
 			d.f.Close()
 			d.f = nil
 		}
+		d.ring = nil
+		d.n = 0
 		d.mu.Unlock()
 	}
 	return on
@@ -66,6 +68,9 @@ func (d *shadowDebug) event(ev string, fields map[string]any) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.ring == nil {
+		d.ring = make([]string, 400)
+	}
 	d.ring[d.n%len(d.ring)] = string(b)
 	d.n++
 	if d.f != nil && d.size+int64(len(b))+1 > shadowDebugMax {
@@ -90,6 +95,9 @@ func (d *shadowDebug) lines() []json.RawMessage {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	out := []json.RawMessage{}
+	if len(d.ring) == 0 {
+		return out
+	}
 	for i := max(0, d.n-len(d.ring)); i < d.n; i++ {
 		out = append(out, json.RawMessage(d.ring[i%len(d.ring)]))
 	}

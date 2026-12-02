@@ -258,7 +258,7 @@ func (d prolinkDiag) checks() []diagCheck {
 		switch {
 		case p.Listening:
 			add("PASS", fmt.Sprintf("%s %d", p.Proto, p.Port), p.Role)
-		case p.Port >= 50000:
+		case p.Port >= 50000 && d.Settings.ProlinkShare:
 			add("FAIL", fmt.Sprintf("%s %d", p.Proto, p.Port), p.Role+": nothing listens, check rb-bridge / stream-sync")
 		case d.Export.Enabled:
 			add("FAIL", fmt.Sprintf("%s %d", p.Proto, p.Port), p.Role+": export runs but the socket is missing")

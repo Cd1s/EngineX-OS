@@ -134,3 +134,101 @@ func TestSwitchedOffDeemixdIsNotSupervised(t *testing.T) {
 		t.Fatal("deemixd switched off in hook-disable.conf, still supervised")
 	}
 }
+
+func TestEmbeddedDeemixdLazyHealthzPauseAndDisable(t *testing.T) {
+	oldOff := deemixdOff
+	oldFlag := deemixdPausedFlag
+	t.Cleanup(func() {
+		deemixdOff = oldOff
+		deemixdPausedFlag = oldFlag
+	})
+
+	flagPath := filepath.Join(t.TempDir(), "minimal-club-mode", "paused.json")
+	deemixdPausedFlag = flagPath
+	off := false
+	deemixdOff = func() bool { return off }
+
+	addr := freeAddr(t)
+	mgr := newEmbeddedDeemixd(true, addr, t.TempDir(), t.TempDir())
+	t.Cleanup(mgr.Stop)
+
+	mgr.Reconcile()
+	if !mgr.Running() {
+		t.Fatal("expected embedded deemixd to run when enabled and unpaused")
+	}
+	resp, err := http.Get("http://" + addr + "/healthz")
+	if err != nil {
+		t.Fatalf("GET /healthz: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /healthz status = %d", resp.StatusCode)
+	}
+	// Serving /healthz alone must NOT allocate download queue, semaphore, or HTTP client.
+	if mgr.Server().ActiveAllocations() {
+		t.Fatal("embedded deemixd allocated workers/queue on /healthz")
+	}
+
+	// minimal-club-mode pause immediately stops listener and frees server state.
+	if err := os.MkdirAll(filepath.Dir(flagPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(flagPath, []byte(`{"active":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mgr.Reconcile()
+	if mgr.Running() || listening(addr) {
+		t.Fatal("embedded deemixd stayed alive after minimal-club-mode pause")
+	}
+
+	// Removing paused.json resumes lazy listener cleanly.
+	if err := os.Remove(flagPath); err != nil {
+		t.Fatal(err)
+	}
+	mgr.Reconcile()
+	if !mgr.Running() || !listening(addr) {
+		t.Fatal("embedded deemixd did not resume after unpause")
+	}
+
+	// hook-disable.conf off stops embedded deemixd cleanly.
+	off = true
+	mgr.Reconcile()
+	if mgr.Running() || listening(addr) {
+		t.Fatal("embedded deemixd did not stop when hook-disable.conf disabled deemixd")
+	}
+}
+
+func TestEmbeddedDeemixdDefersToExternalListener(t *testing.T) {
+	oldOff := deemixdOff
+	oldFlag := deemixdPausedFlag
+	t.Cleanup(func() {
+		deemixdOff = oldOff
+		deemixdPausedFlag = oldFlag
+	})
+	deemixdOff = func() bool { return false }
+	deemixdPausedFlag = filepath.Join(t.TempDir(), "absent-paused.json")
+
+	extLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer extLn.Close()
+	go http.Serve(extLn, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTeapot)
+	}))
+
+	mgr := newEmbeddedDeemixd(true, extLn.Addr().String(), t.TempDir(), t.TempDir())
+	t.Cleanup(mgr.Stop)
+	mgr.Reconcile()
+	if mgr.Running() {
+		t.Fatal("embedded deemixd must defer when external listener already owns port")
+	}
+	resp, err := http.Get("http://" + extLn.Addr().String() + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusTeapot {
+		t.Fatalf("external listener status = %d, want %d", resp.StatusCode, http.StatusTeapot)
+	}
+}
