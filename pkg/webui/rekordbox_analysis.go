@@ -430,7 +430,12 @@ func (g *tidalGateway) rbxPrefetchTrack(ctx context.Context, link rbxLink, ip st
 	}
 }
 
-func (g *tidalGateway) rbxPrefetchContinue(ctx context.Context, ip string, rows []prolink.RekordboxTrack, items []any, offset int) {
+// rbxPrefetchAhead bounds how many off-page tracks background prefetching
+// registers and analyses after publishing a browse page, so large collections
+// do not evict the visible page or previously loaded tracks from the gateway.
+const rbxPrefetchAhead = 500
+
+func (g *tidalGateway) rbxPrefetchContinue(ctx context.Context, ip string, rows []prolink.RekordboxTrack, shown []any, offset int) {
 	var check, marked time.Time
 	active := func() bool {
 		if ctx.Err() != nil {
@@ -442,9 +447,15 @@ func (g *tidalGateway) rbxPrefetchContinue(ctx context.Context, ip string, rows 
 		check = time.Now().Add(500 * time.Millisecond)
 		return g.s.rekordboxAvailable(ip)
 	}
-	for n := range rows {
+	limit := min(len(rows), len(shown)+rbxPrefetchAhead)
+	for n := 0; n < limit; n++ {
 		i := (n + offset) % len(rows)
-		id := items[i].(map[string]any)["id"].(int64)
+		var id int64
+		if n < len(shown) {
+			id = shown[n].(map[string]any)["id"].(int64)
+		} else {
+			id = g.addTrack(rbxTrackRef(ip, 0, rows[i]))
+		}
 		if !active() {
 			return
 		}

@@ -25,6 +25,7 @@ import (
 	"github.com/Cd1s/EngineX-OS/pkg/compat"
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
 	"github.com/Cd1s/EngineX-OS/pkg/prolink"
+	"github.com/Cd1s/EngineX-OS/pkg/providers"
 	"github.com/Cd1s/EngineX-OS/pkg/rekordbox"
 )
 
@@ -767,5 +768,159 @@ func TestRekordboxHeaderPastCoverArt(t *testing.T) {
 	rbxHeader(file, &tr)
 	if tr.SampleRate != 48000 || tr.SampleCount != 96000 {
 		t.Fatalf("header past the cover art: %d Hz, %d samples", tr.SampleRate, tr.SampleCount)
+	}
+}
+
+func TestRekordboxLargeCollectionPreservesPageMappings(t *testing.T) {
+	const totalTracks = maxTracks + 1 // 40,001: exceeds maxTracks (40,000)
+	rows := make([]prolink.RekordboxTrack, totalTracks)
+	for i := range rows {
+		id := uint32(i + 1)
+		rows[i] = prolink.RekordboxTrack{ID: id, Title: "Track " + strconv.Itoa(i+1)}
+	}
+
+	type pageResp struct {
+		Limit              int `json:"limit"`
+		Offset             int `json:"offset"`
+		TotalNumberOfItems int `json:"totalNumberOfItems"`
+		Items              []struct {
+			ID             int64  `json:"id"`
+			Title          string `json:"title"`
+			AllowStreaming bool   `json:"allowStreaming"`
+		} `json:"items"`
+	}
+
+	assertResolves := func(t *testing.T, base string, id int64, when string) {
+		t.Helper()
+		resp, err := http.Get(base + "/v1/tracks/" + strconv.FormatInt(id, 10))
+		if err != nil {
+			t.Fatalf("%s: GET /v1/tracks/%d: %v", when, id, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: GET /v1/tracks/%d status = %d, want 200", when, id, resp.StatusCode)
+		}
+	}
+
+	for _, tc := range []struct {
+		name       string
+		withNotice bool
+	}{
+		{name: "without notice", withNotice: false},
+		{name: "with optional notice", withNotice: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			paths := map[uint32]string{1: "/Users/dj/Music/same.flac"}
+			if tc.withNotice {
+				paths[1] = "/Users/dj/Music/missing.flac"
+			}
+			e := newRbxEnv(t, paths)
+			if !tc.withNotice {
+				if err := os.WriteFile(filepath.Join(e.share, "same.flac"), flac48k(4096), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			old := rbxAnalysisDir
+			rbxAnalysisDir = t.TempDir()
+			t.Cleanup(func() { rbxAnalysisDir = old })
+			t.Cleanup(rbxAnalysisJobs.Wait)
+
+			dialRekordbox = func(context.Context, net.IP, byte) (rbxLink, error) {
+				return rbxPrefetchLink{
+					analysedRbxLink: analysedRbxLink{fakeRbxLink{paths}},
+					rows:            rows,
+					path:            func(uint32) {},
+					close:           func() {},
+				}, nil
+			}
+
+			loadedID := e.s.tidal.addTrack(trackRef{track: providers.Track{
+				ID:       "loaded-before-browse",
+				Title:    "Loaded Track",
+				Provider: "deezer",
+			}})
+
+			ref := playlistRef{}
+			ref.list.ID = rbxListID("127.0.0.1", "all")
+			noticeCount := 0
+			if tc.withNotice {
+				noticeCount = 1
+			}
+			wantTotal := totalTracks + noticeCount
+
+			// 1. First page (offset=0, limit=500).
+			rec := httptest.NewRecorder()
+			e.s.tidal.rbxTracks(rec, httptest.NewRequest("GET", "/?offset=0&limit=500", nil), ref)
+			var firstPage pageResp
+			if err := json.Unmarshal(rec.Body.Bytes(), &firstPage); err != nil {
+				t.Fatalf("decode first page: %v", err)
+			}
+			if firstPage.TotalNumberOfItems != wantTotal || firstPage.Offset != 0 || firstPage.Limit != 500 || len(firstPage.Items) != 500 {
+				t.Fatalf("first page header = (total=%d, offset=%d, limit=%d, len=%d), want (total=%d, offset=0, limit=500, len=500)",
+					firstPage.TotalNumberOfItems, firstPage.Offset, firstPage.Limit, len(firstPage.Items), wantTotal)
+			}
+			for i, item := range firstPage.Items {
+				if tc.withNotice && i == 0 {
+					if item.AllowStreaming {
+						t.Fatalf("firstPage.Items[0].AllowStreaming = true, want false for list notice")
+					}
+					continue
+				}
+				wantTitle := "Track " + strconv.Itoa(i+1-noticeCount)
+				if item.Title != wantTitle {
+					t.Fatalf("firstPage.Items[%d].Title = %q, want %q", i, item.Title, wantTitle)
+				}
+				assertResolves(t, e.base, item.ID, "first page immediate")
+			}
+
+			e.s.tidal.mu.Lock()
+			registeredAfterFirst := len(e.s.tidal.tracks)
+			e.s.tidal.mu.Unlock()
+			if registeredAfterFirst > 1200 {
+				t.Fatalf("registered %d tracks after first page of 500, want bounded working set", registeredAfterFirst)
+			}
+
+			rbxAnalysisJobs.Wait()
+			for i, item := range firstPage.Items {
+				if tc.withNotice && i == 0 {
+					continue
+				}
+				assertResolves(t, e.base, item.ID, "first page after background work")
+			}
+			assertResolves(t, e.base, loadedID, "loaded track after first page background work")
+
+			// 2. Final page (offset=40000, limit=500).
+			rec = httptest.NewRecorder()
+			e.s.tidal.rbxTracks(rec, httptest.NewRequest("GET", "/?offset=40000&limit=500", nil), ref)
+			var lastPage pageResp
+			if err := json.Unmarshal(rec.Body.Bytes(), &lastPage); err != nil {
+				t.Fatalf("decode final page: %v", err)
+			}
+			wantLastLen := 1 + noticeCount
+			if lastPage.TotalNumberOfItems != wantTotal || lastPage.Offset != 40000 || lastPage.Limit != 500 || len(lastPage.Items) != wantLastLen {
+				t.Fatalf("final page header = (total=%d, offset=%d, limit=%d, len=%d), want (total=%d, offset=40000, limit=500, len=%d)",
+					lastPage.TotalNumberOfItems, lastPage.Offset, lastPage.Limit, len(lastPage.Items), wantTotal, wantLastLen)
+			}
+			for i, item := range lastPage.Items {
+				wantTitle := "Track " + strconv.Itoa(40000+i+1-noticeCount)
+				if item.Title != wantTitle {
+					t.Fatalf("lastPage.Items[%d].Title = %q, want %q", i, item.Title, wantTitle)
+				}
+				assertResolves(t, e.base, item.ID, "final page immediate")
+			}
+
+			rbxAnalysisJobs.Wait()
+			for _, item := range lastPage.Items {
+				assertResolves(t, e.base, item.ID, "final page after background work")
+			}
+			assertResolves(t, e.base, loadedID, "loaded track after final page background work")
+
+			e.s.tidal.mu.Lock()
+			registeredAfterBackground := len(e.s.tidal.tracks)
+			e.s.tidal.mu.Unlock()
+			if registeredAfterBackground > 2000 {
+				t.Fatalf("registered %d tracks after background work, want bounded working set", registeredAfterBackground)
+			}
+		})
 	}
 }

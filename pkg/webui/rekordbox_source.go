@@ -307,6 +307,19 @@ func (g *tidalGateway) rbxRows(ctx context.Context, ip, list string) ([]prolink.
 	return rows, first, err
 }
 
+func rbxTrackRef(ip string, slot byte, t prolink.RekordboxTrack) trackRef {
+	// The list shows the key as the wheel notation or not at all: its tempo column reads nothing else.
+	key := ""
+	if n, mode, ok := enginedb.Camelot(t.Key); ok {
+		key = fmt.Sprintf("%d%c", n, mode)
+	}
+	ref := trackRef{track: providers.Track{ID: "rbx\x00" + ip + "\x00" + strconv.FormatUint(uint64(t.ID), 10), Title: t.Title, Artist: t.Artist, BPM: t.BPM, Key: key, DurationMS: t.DurationMS, Provider: rekordboxScope}}
+	if slot == 0 && t.Art != 0 { // a computer's cover; a player's medium is left as it was
+		ref.track.CoverURL = rbxCoverScheme + ip + "/" + strconv.FormatUint(uint64(t.Art), 10)
+	}
+	return ref
+}
+
 // rbxTracks answers a rekordbox list's tracks. When none of the computer's files can be
 // reached, the first row says so: better than a load that fails.
 func (g *tidalGateway) rbxTracks(w http.ResponseWriter, r *http.Request, ref playlistRef) {
@@ -321,48 +334,41 @@ func (g *tidalGateway) rbxTracks(w http.ResponseWriter, r *http.Request, ref pla
 		fail(w, http.StatusBadGateway, openErr)
 		return
 	}
-	refs := make([]trackRef, len(rows))
-	_, slot := rbxMedia(ip)
-	for i, t := range rows {
-		// The list shows the key as the wheel notation or not at all: its tempo column reads nothing else.
-		key := ""
-		if n, mode, ok := enginedb.Camelot(t.Key); ok {
-			key = fmt.Sprintf("%d%c", n, mode)
-		}
-		refs[i] = trackRef{track: providers.Track{ID: "rbx\x00" + ip + "\x00" + strconv.FormatUint(uint64(t.ID), 10), Title: t.Title, Artist: t.Artist, BPM: t.BPM, Key: key, DurationMS: t.DurationMS, Provider: rekordboxScope}}
-		if slot == 0 && t.Art != 0 { // a computer's cover; a player's medium is left as it was
-			refs[i].track.CoverURL = rbxCoverScheme + ip + "/" + strconv.FormatUint(uint64(t.Art), 10)
-		}
-	}
-	items := g.refItems(refs)
 	noticeCount := 0
 	if first != "" {
 		if _, _, _, err := g.rbxFind(r.Context(), ip, first); err != nil {
-			notice := g.trackItems("", false, []providers.Track{{Provider: listNoticeProvider, ID: "rekordbox-files", Title: g.s.rbxText("noshare")}})
-			items = append(notice, items...)
-			noticeCount = len(notice)
+			noticeCount = 1
 		}
 	}
-	result := page(r, 500, items)
-	shown := result["items"].([]any)
-	offset := result["offset"].(int) - noticeCount
-	if offset < 0 {
-		shown = shown[min(-offset, len(shown)):]
-		offset = 0
+	total := len(rows) + noticeCount
+	offset, limit, end := pageBounds(r, 500, total)
+	rowStart := max(0, offset-noticeCount)
+	rowEnd := max(rowStart, end-noticeCount)
+	_, slot := rbxMedia(ip)
+	refs := make([]trackRef, rowEnd-rowStart)
+	for i, t := range rows[rowStart:rowEnd] {
+		refs[i] = rbxTrackRef(ip, slot, t)
 	}
+	shown := g.refItems(refs)
+	respItems := shown
+	if noticeCount > 0 && offset == 0 && end > 0 {
+		notice := g.trackItems("", false, []providers.Track{{Provider: listNoticeProvider, ID: "rekordbox-files", Title: g.s.rbxText("noshare")}})
+		respItems = append(notice, shown...)
+	}
+	result := map[string]any{"limit": limit, "offset": offset, "totalNumberOfItems": total, "items": respItems}
 	front, cancel := context.WithCancel(r.Context())
 	stop := context.AfterFunc(prefetch, cancel)
-	if g.rbxPrefetch(front, ip, rows, shown, offset) {
+	if g.rbxPrefetch(front, ip, rows, shown, rowStart) {
 		rbxMarkLoading()
 	}
 	stop()
 	cancel()
 	respond(w, result)
-	if _, slot := rbxMedia(ip); slot == 0 && len(rows) != 0 {
+	if slot == 0 && len(rows) != 0 {
 		g.rbxBrowse.enqueue(prefetch, func() {
 			release := rbxClaim()
 			defer release()
-			g.rbxPrefetchContinue(prefetch, ip, rows, items[noticeCount:], offset)
+			g.rbxPrefetchContinue(prefetch, ip, rows, shown, rowStart)
 		})
 	}
 }

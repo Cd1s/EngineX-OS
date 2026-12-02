@@ -1581,15 +1581,19 @@ func (g *tidalGateway) refJSON(id string, ref playlistRef) map[string]any {
 	label := providerLabels[ref.provider]
 	return playlistJSON(id, ref.list.Title, label+" 歌单，经 EngineX OS 下载播放", ref.list.Count)
 }
-func page(r *http.Request, def int, items []any) map[string]any {
+func pageBounds(r *http.Request, def, total int) (offset, limit, end int) {
 	q := r.URL.Query()
-	offset, _ := strconv.Atoi(q.Get("offset"))
+	offset, _ = strconv.Atoi(q.Get("offset"))
 	limit, err := strconv.Atoi(q.Get("limit"))
 	if err != nil || limit <= 0 {
 		limit = def
 	}
-	offset = max(0, min(offset, len(items)))
-	end := min(len(items), offset+min(limit, 10000))
+	offset = max(0, min(offset, total))
+	end = min(total, offset+min(limit, 10000))
+	return offset, limit, end
+}
+func page(r *http.Request, def int, items []any) map[string]any {
+	offset, limit, end := pageBounds(r, def, len(items))
 	return map[string]any{"limit": limit, "offset": offset, "totalNumberOfItems": len(items), "items": items[offset:end]}
 }
 func (g *tidalGateway) playlists(w http.ResponseWriter, r *http.Request) {
