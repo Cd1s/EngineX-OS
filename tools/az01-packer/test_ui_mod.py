@@ -4246,6 +4246,54 @@ for (let i = 0; i < 20; i++) { now += 500; scGcCheck(); }
 assert.equal(runs, 1, "startup gc() runs only once, not repeatedly");
 """)
 
+    def test_gc_check_refreshes_late_deck_handles_without_collecting_during_playback(self):
+        self.js(r"""
+let runs = 0, deck2Ready = false;
+const plays = [false, false], cmds = [false, false], lengths = [0, 0];
+globalThis.gc = () => runs++;
+globalThis.scTr = path => {
+    const d = +path[12] - 1;
+    if (d >= 2 || (d === 1 && !deck2Ready)) return null;
+    return path.endsWith('/PlayState') ? {get state(){ return plays[d]; }}
+         : path.endsWith('/Play') ? {get state(){ return cmds[d]; }}
+         : {get unnormalized(){ return lengths[d]; }};
+};
+now = 1000;
+scGcProps = null;
+scGcState = {armed: true, quietSince: 0, lastRun: -Infinity, loadSig: 0, loadSeq: 0, loadAt: 0, followAt: 0};
+scShadowDisplay = {};
+scShadowPrev = {};
+
+// First poll: deck 1 is idle and ready; decks 2-4 are not registered yet.
+assert.equal(scGcCheck(), false);
+assert.notEqual(scGcProps, null);
+const deck1Play = scGcProps[0].play;
+assert.equal(scGcProps[1].play, null);
+assert.equal(runs, 0);
+
+// Deck 2 registers and starts playing before any shadow signal arrives.
+deck2Ready = true;
+plays[1] = true;
+for (let i = 0; i < 10; i++) {
+    now += 500;
+    assert.equal(scGcCheck(), false);
+}
+assert.equal(scGcProps[0].play, deck1Play, "existing deck 1 handle must be preserved");
+assert.equal(scGcProps[1].play && scGcProps[1].play.state, true, "late deck 2 handle must be refreshed");
+assert.equal(runs, 0, "must not gc() while late-registered deck 2 is playing");
+
+// Once deck 2 stops and the 1.5s settle elapses, idle gc() runs once.
+plays[1] = false;
+now += 500; scGcCheck();
+assert.equal(runs, 0);
+now += 1000; scGcCheck();
+assert.equal(runs, 0, "must wait full 1.5s quiet settle before collecting");
+now += 500; scGcCheck();
+assert.equal(runs, 1, "idle gc() must resume after deck 2 stops and settles");
+for (let i = 0; i < 10; i++) { now += 500; scGcCheck(); }
+assert.equal(runs, 1);
+""")
+
     # ---- Console linking, stage 1 (console_line_view): a linked unit on a console channel set to Line / AUX ----
 
     def _qml_fn(self, name):

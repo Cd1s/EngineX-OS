@@ -1628,19 +1628,21 @@ SERVICES_MAIN = """
 		const now = Date.now(), g = scGcState
 		let p = scGcProps
 		if (!p) {
-			p = []
-			for (let d = 1; d <= 4; d++) p.push({play: scTr("/Engine/Deck" + d + "/PlayState"), cmd: scTr("/Engine/Deck" + d + "/Play"), length: scTr("/Engine/Deck" + d + "/Track/TrackLength")})
-			if (!p[0].play || !p[0].cmd || !p[0].length) {
-				if (typeof scGcIdle !== "undefined") scGcIdle = false
-				return false // wait for deck 1 to build
-			}
-			scGcProps = p
+			p = [{}, {}, {}, {}]
 		}
 		let playing = false, sig = 0
 		for (let d = 1; d <= 4; d++) {
 			// Playing also means a held CUE preview: PlayState stays false while it
 			// sounds and scrolls (scShadowTick's sample, own decks), or the Play command.
 			const x = p[d - 1], s = scShadowDisplay[d], own = scShadowPrev[d]
+			if (!x.play) x.play = scTr("/Engine/Deck" + d + "/PlayState")
+			if (!x.cmd) x.cmd = scTr("/Engine/Deck" + d + "/Play")
+			if (!x.length) x.length = scTr("/Engine/Deck" + d + "/Track/TrackLength")
+			if (d === 1 && (!x.play || !x.cmd || !x.length)) {
+				if (typeof scGcIdle !== "undefined") scGcIdle = false
+				return false // wait for deck 1 to build
+			}
+			if (!scGcProps && d === 1) scGcProps = p
 			if ((x.play && x.play.state) || (x.cmd && x.cmd.state) || (own && own.playing) || (s && s.playing && !s.stale)) playing = true
 			sig = sig * 31 + (x.length ? x.length.unnormalized || 0 : 0)
 		}
