@@ -32,6 +32,7 @@
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
+#include "sql_match.h"
 
 #ifndef MFD_CLOEXEC
 #define MFD_CLOEXEC 0x0001U
@@ -101,12 +102,34 @@ struct sc_rbb_cache_entry {
 static const char *sc_rbb_drives = "/media/";
 static void (*sc_rbb_on_cache_insert_hook)(void);
 static int sc_rbb_active; // relaxed atomic: 1 when at least one drive has .rb-bridge-browse
+// Incremented whenever a thread's name or scheduling policy changes (interposed in engine_ui_hook.c).
+// Standalone C tests without interposition leave sc_rbb_thr_cache_on = 0 so direct prctl() stays exact.
+#ifdef SC_HOOK_HAS_THR_EPOCH
+static int sc_rbb_thr_cache_on = 1;
+#else
+static int sc_rbb_thr_cache_on = 0;
+#endif
+static uint32_t sc_rbb_thr_epoch = 1;
+static __thread uint32_t sc_rbb_thr_gen;
+static __thread int8_t sc_rbb_thr_is_browse;
+static uint64_t sc_rbb_prep_epoch = 1;
+static int sc_rbb_use_prep_epoch;
 static pthread_mutex_t sc_rbb_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t sc_rbb_gen_seq;
 static uint64_t sc_rbb_lru_seq;
 static struct sc_rbb_drive sc_rbb_tbl[SC_RBB_MAX_DRIVES];
 static struct sc_rbb_cache_entry sc_rbb_cache[SC_RBB_CACHE_CAP];
 static __thread int sc_rbb_in_hook;
+
+__attribute__((unused)) static inline void sc_rbb_bump_thr_epoch(void) {
+    uint32_t next = __atomic_add_fetch(&sc_rbb_thr_epoch, 1u, __ATOMIC_RELEASE);
+    if (next == 0) __atomic_add_fetch(&sc_rbb_thr_epoch, 1u, __ATOMIC_RELEASE);
+}
+
+__attribute__((unused)) static inline void sc_rbb_bump_prep_epoch(void) {
+    if (__atomic_load_n(&sc_rbb_use_prep_epoch, __ATOMIC_RELAXED))
+        __atomic_add_fetch(&sc_rbb_prep_epoch, 1ULL, __ATOMIC_RELEASE);
+}
 
 static int sc_rbb_is_sched_other(void) {
     return sched_getscheduler(0) == SCHED_OTHER;
@@ -331,20 +354,6 @@ static inline int sc_rbb_path_has_media_prefix(const char *path) {
     const char *prefix = sc_rbb_drives;
     if (!path || !prefix || !*prefix) return 0;
     return strncmp(path, prefix, strlen(prefix)) == 0;
-}
-
-static uint64_t sc_rbb_hash_str(const char *s, size_t *len_out) {
-    uint64_t h = 14695981039346656037ULL;
-    size_t n = 0;
-    if (s) {
-        while (*s) {
-            h ^= (uint8_t)*s++;
-            h *= 1099511628211ULL;
-            n++;
-        }
-    }
-    if (len_out) *len_out = n;
-    return h;
 }
 
 static double sc_rbb_parse_nonneg_double(const char *s, int *ok_out) {
@@ -1557,6 +1566,7 @@ struct sc_rbb_stmt_meta {
     const char *sql_ptr;
     size_t sql_len;
     uint64_t sql_hash;
+    uint64_t prep_epoch;
     int col_count;
     int relevant;
     int drive_slot;
@@ -1569,6 +1579,13 @@ struct sc_rbb_stmt_meta {
 
 static __thread struct sc_rbb_stmt_meta sc_rbb_stmts[SC_RBB_STMT_CACHE_CAP];
 static __thread unsigned sc_rbb_stmt_next;
+static __thread int sc_rbb_stmt_last = -1;
+static __thread struct {
+    int slot;
+    uint64_t gen;
+    int64_t tid;
+    int ok;
+} sc_rbb_tls_has;
 static __thread uint8_t sc_rbb_tls_blobs[SC_RBB_TLS_BLOB_SLOTS][SC_RBB_BLOB_LEN];
 static __thread struct {
     const void *stmt;
@@ -1581,11 +1598,45 @@ static __thread struct {
 static int sc_rbb_is_browse_thread(void) {
     if (!__atomic_load_n(&sc_rbb_active, __ATOMIC_RELAXED)) return 0;
     if (sc_rbb_in_hook) return 0;
-    if (!sc_rbb_is_sched_other()) return 0;
-    char comm[16];
-    memset(comm, 0, sizeof comm);
-    if (prctl(PR_GET_NAME, comm, 0, 0, 0) != 0) return 0;
-    return strcmp(comm, "Thread (pooled)") == 0;
+    int use_cache = __atomic_load_n(&sc_rbb_thr_cache_on, __ATOMIC_RELAXED);
+    uint32_t ep = 0;
+    if (use_cache) {
+        ep = __atomic_load_n(&sc_rbb_thr_epoch, __ATOMIC_ACQUIRE);
+        if (sc_rbb_thr_gen == ep) return sc_rbb_thr_is_browse > 0;
+    }
+    int ok = 0;
+    if (sc_rbb_is_sched_other()) {
+        char comm[16];
+        memset(comm, 0, sizeof comm);
+        if (prctl(PR_GET_NAME, comm, 0, 0, 0) == 0 && strcmp(comm, "Thread (pooled)") == 0) ok = 1;
+    }
+    if (use_cache) {
+        sc_rbb_thr_is_browse = (int8_t)(ok ? 1 : -1);
+        sc_rbb_thr_gen = ep;
+    }
+    return ok;
+}
+
+static uint64_t sc_rbb_fast_sql_hash(const char *s, size_t *out_len) {
+    if (!s) {
+        if (out_len) *out_len = 0;
+        return 0;
+    }
+    size_t len = strlen(s);
+    if (out_len) *out_len = len;
+    uint64_t h = 0xcbf29ce484222325ULL ^ (uint64_t)len;
+    size_t i = 0;
+    for (; i + 8 <= len; i += 8) {
+        uint64_t w;
+        memcpy(&w, s + i, 8);
+        h = (h ^ w) * 0x9e3779b185ebca87ULL;
+    }
+    if (i < len) {
+        uint64_t w = 0;
+        memcpy(&w, s + i, len - i);
+        h = (h ^ w) * 0x9e3779b185ebca87ULL;
+    }
+    return h ^ (h >> 33);
 }
 
 static int sc_rbb_is_ident_char(char c) {
@@ -1641,21 +1692,45 @@ static const struct sc_rbb_stmt_meta *sc_rbb_inspect_stmt(void *stmt) {
     const char *sql = sc_rbb_sq.sql(stmt);
     void *db = sc_rbb_sq.db_handle(stmt);
     int n = sc_rbb_sq.col_count(stmt);
+    int use_prep = __atomic_load_n(&sc_rbb_use_prep_epoch, __ATOMIC_RELAXED);
+    uint64_t cur_prep = use_prep ? __atomic_load_n(&sc_rbb_prep_epoch, __ATOMIC_ACQUIRE) : 0;
     size_t sql_len = 0;
-    uint64_t sql_hash = sc_rbb_hash_str(sql, &sql_len);
+    uint64_t sql_hash = 0;
+    int hashed = 0;
+
+    int cand[SC_RBB_STMT_CACHE_CAP + 1];
+    int ncand = 0;
+    if (sc_rbb_stmt_last >= 0 && sc_rbb_stmt_last < SC_RBB_STMT_CACHE_CAP) cand[ncand++] = sc_rbb_stmt_last;
     for (int i = 0; i < SC_RBB_STMT_CACHE_CAP; i++) {
+        if (i != sc_rbb_stmt_last) cand[ncand++] = i;
+    }
+
+    for (int k = 0; k < ncand; k++) {
+        int i = cand[k];
         struct sc_rbb_stmt_meta *c = &sc_rbb_stmts[i];
-        if (c->stmt == stmt && c->db == db && c->sql_ptr == sql &&
-            c->sql_len == sql_len && c->sql_hash == sql_hash && c->col_count == n) {
-            if (c->relevant) {
-                uint64_t cur_gen = __atomic_load_n(&sc_rbb_tbl[c->drive_slot].gen, __ATOMIC_ACQUIRE);
-                if (cur_gen != c->drive_gen) {
-                    // Refresh stale slot when .rb-bridge-browse regenerated or evicted.
-                    break;
-                }
+        if (c->stmt != stmt || c->db != db || c->sql_ptr != sql || c->col_count != n) continue;
+        if (!use_prep || c->prep_epoch != cur_prep || cur_prep == 0) {
+            if (!hashed) {
+                sql_hash = sc_rbb_fast_sql_hash(sql, &sql_len);
+                hashed = 1;
             }
-            return c->relevant ? c : NULL;
+            if (c->sql_len != sql_len || c->sql_hash != sql_hash) continue;
+            c->prep_epoch = cur_prep;
         }
+        if (c->relevant) {
+            uint64_t cur_gen = __atomic_load_n(&sc_rbb_tbl[c->drive_slot].gen, __ATOMIC_ACQUIRE);
+            if (cur_gen != c->drive_gen) {
+                // Refresh stale slot when .rb-bridge-browse regenerated or evicted.
+                break;
+            }
+        }
+        sc_rbb_stmt_last = i;
+        return c->relevant ? c : NULL;
+    }
+
+    if (!hashed) {
+        sql_hash = sc_rbb_fast_sql_hash(sql, &sql_len);
+        hashed = 1;
     }
 
     struct sc_rbb_stmt_meta m;
@@ -1665,13 +1740,17 @@ static const struct sc_rbb_stmt_meta *sc_rbb_inspect_stmt(void *stmt) {
     m.sql_ptr = sql;
     m.sql_len = sql_len;
     m.sql_hash = sql_hash;
+    m.prep_epoch = cur_prep;
     m.col_count = n;
     m.drive_slot = -1;
     m.col_id = -1;
     m.col_analyzed = -1;
     m.col_overview = -1;
 
-    if (sql && n > 0 && !strncasecmp(sql, "SELECT ", 7) && !sc_rbb_sql_has_path_filter(sql)) {
+    const char *s = sc_sql_skip_ws_and_comments(sql);
+    if (s && n > 0 && sc_sql_istarts_with_n(s, -1, "SELECT", 6) &&
+        (sc_sql_is_ws((unsigned char)s[6]) || s[6] == '/' || s[6] == '-') &&
+        !sc_rbb_sql_has_path_filter(s)) {
         const char *fname = db ? sc_rbb_sq.db_filename(db, "main") : NULL;
         char mount[PATH_MAX];
         const char *rel = NULL;
@@ -1690,7 +1769,7 @@ static const struct sc_rbb_stmt_meta *sc_rbb_inspect_stmt(void *stmt) {
                         m.col_overview = i;
                 }
                 if (m.col_analyzed >= 0 || m.col_overview >= 0) {
-                    if (m.col_id < 0) m.inline_id = sc_rbb_sql_inline_id(sql);
+                    if (m.col_id < 0) m.inline_id = sc_rbb_sql_inline_id(s);
                     if (m.col_id >= 0 || m.inline_id > 0) {
                         pthread_mutex_lock(&sc_rbb_mu);
                         if (sc_rbb_tbl[slot].used && sc_rbb_tbl[slot].has_index) {
@@ -1709,11 +1788,13 @@ static const struct sc_rbb_stmt_meta *sc_rbb_inspect_stmt(void *stmt) {
     for (int i = 0; i < SC_RBB_STMT_CACHE_CAP; i++) {
         if (sc_rbb_stmts[i].stmt == stmt) {
             sc_rbb_stmts[i] = m;
+            sc_rbb_stmt_last = i;
             return sc_rbb_stmts[i].relevant ? &sc_rbb_stmts[i] : NULL;
         }
     }
     unsigned idx = sc_rbb_stmt_next++ % SC_RBB_STMT_CACHE_CAP;
     sc_rbb_stmts[idx] = m;
+    sc_rbb_stmt_last = (int)idx;
     return sc_rbb_stmts[idx].relevant ? &sc_rbb_stmts[idx] : NULL;
 }
 
@@ -1724,10 +1805,17 @@ static int64_t sc_rbb_stmt_track_id(void *stmt, const struct sc_rbb_stmt_meta *m
 
 static int sc_rbb_drive_has_track(int slot, uint64_t gen, int64_t tid) {
     if (slot < 0 || slot >= SC_RBB_MAX_DRIVES || tid <= 0) return 0;
+    if (sc_rbb_tls_has.gen == gen && sc_rbb_tls_has.slot == slot && sc_rbb_tls_has.tid == tid) {
+        if (__atomic_load_n(&sc_rbb_tbl[slot].gen, __ATOMIC_ACQUIRE) == gen) return sc_rbb_tls_has.ok;
+    }
     pthread_mutex_lock(&sc_rbb_mu);
     struct sc_rbb_drive *d = &sc_rbb_tbl[slot];
     int ok = d->used && d->has_index && d->gen == gen && sc_rbb_find_track_locked(d, tid) != NULL;
     pthread_mutex_unlock(&sc_rbb_mu);
+    sc_rbb_tls_has.slot = slot;
+    sc_rbb_tls_has.gen = gen;
+    sc_rbb_tls_has.tid = tid;
+    sc_rbb_tls_has.ok = ok;
     return ok;
 }
 

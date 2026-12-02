@@ -1575,6 +1575,7 @@ SERVICES_MAIN = """
 	property int scGcRuns: 0
 	property real scGcLastMs: 0
 	property var scGcProps: null
+	property bool scGcIdle: false
 	property var scGcState: ({armed: true, quietSince: 0, lastRun: -Infinity, loadSig: 0, loadSeq: 0, loadAt: 0, followAt: 0}) // start-up garbage counts as a stop
 	function scGcCheck() {
 		const now = Date.now(), g = scGcState
@@ -1582,7 +1583,10 @@ SERVICES_MAIN = """
 		if (!p) {
 			p = []
 			for (let d = 1; d <= 4; d++) p.push({play: scTr("/Engine/Deck" + d + "/PlayState"), cmd: scTr("/Engine/Deck" + d + "/Play"), length: scTr("/Engine/Deck" + d + "/Track/TrackLength")})
-			if (!p[0].play || !p[0].cmd || !p[0].length) return false // wait for deck 1 to build
+			if (!p[0].play || !p[0].cmd || !p[0].length) {
+				if (typeof scGcIdle !== "undefined") scGcIdle = false
+				return false // wait for deck 1 to build
+			}
 			scGcProps = p
 		}
 		let playing = false, sig = 0
@@ -1594,7 +1598,11 @@ SERVICES_MAIN = """
 			sig = sig * 31 + (x.length ? x.length.unnormalized || 0 : 0)
 		}
 		if (sig !== g.loadSig || scGcLoadSeq !== g.loadSeq) { g.loadSig = sig; g.loadSeq = scGcLoadSeq; g.loadAt = now }
-		if (playing) { g.armed = true; g.quietSince = 0; g.loadAt = 0; g.followAt = 0; return false }
+		if (playing) {
+			g.armed = true; g.quietSince = 0; g.loadAt = 0; g.followAt = 0
+			if (typeof scGcIdle !== "undefined") scGcIdle = false
+			return false
+		}
 		if (!g.quietSince) g.quietSince = now
 		// 1.5 s settle: a cue-play tap or a quick pause/play must not collect.
 		const stopped = g.armed && now - g.quietSince >= 1500
@@ -1603,14 +1611,18 @@ SERVICES_MAIN = """
 		// length is known: collect once more 6 s on if the deck still rests.
 		const follow = g.followAt > 0 && now >= g.followAt
 		// 3 s apart: a load and its display data arriving a moment later both count.
-		if (!(stopped || loaded || follow) || now - g.lastRun < 3000) return false
+		if (!(stopped || loaded || follow) || now - g.lastRun < 3000) {
+			if (typeof scGcIdle !== "undefined") scGcIdle = !g.armed && !g.loadAt && !g.followAt
+			return false
+		}
 		g.followAt = loaded ? now + 6000 : 0
 		g.armed = false; g.loadAt = 0; g.lastRun = now
+		if (typeof scGcIdle !== "undefined") scGcIdle = !g.followAt
 		gc()
 		scGcRuns++; scGcLastMs = Date.now() - now
 		return true
 	}
-	Timer { interval: 500; repeat: true; running: true; onTriggered: root.scGcCheck() }
+	Timer { interval: root.scGcIdle ? 2000 : 500; repeat: true; running: true; onTriggered: root.scGcCheck() }
 	// True when e shows exactly what s shows: the peer's 500 ms heartbeats and
 	// steady playback then only move the extrapolation anchor (read imperatively
 	// by the displays) instead of re-running every shadow binding per reply.
@@ -1875,7 +1887,8 @@ SERVICES_MAIN = """
 		scViewStore()
 	}
 	Timer {
-		interval: 2000; repeat: true; running: true
+		interval: (root.scUiLoaded && root.scViewsRead && root.scViewReady && root.scViewHooked && !root.scViewDirty) ? 30000 : 2000
+		repeat: true; running: true
 		onTriggered: {
 			if (!root.scUiLoaded) return
 			if (!root.scViewsRead) {
@@ -4834,8 +4847,10 @@ SERVICES_MAIN = """
 	}
 	// The gateway appends " [128 BPM 8A]" to a row's label; see labelWithBPM.
 	// Catalog previews fill empty columns; rekordbox metadata enters the native Track.
+	readonly property var scPreviewEmpty: ["", "", ""]
 	function scPreview(label) {
-		return /\\s\\[(\\d+(?:\\.\\d+)?) BPM(?: ([0-9]{1,2}[AB]))?\\]$/.exec(label || "") || ["", "", ""]
+		if (!label || label.charCodeAt(label.length - 1) !== 93) return scPreviewEmpty
+		return /\\s\\[(\\d+(?:\\.\\d+)?) BPM(?: ([0-9]{1,2}[AB]))?\\]$/.exec(label) || scPreviewEmpty
 	}
 
 	// Deck art for a streamed track: Engine hands the 7" deck / MicroDeck "" or image://streaming/, so ask the gateway by title+artist.
@@ -4879,7 +4894,10 @@ SERVICES_MAIN = """
 	}
 	function scRowArtCheck() {
 		const now = Date.now()
-		if (now - scArtCheckedAt < 20000 || Object.keys(scArtMisses).length === 0) return
+		if (now - scArtCheckedAt < 20000) return
+		let anyMiss = false
+		for (const k in scArtMisses) { anyMiss = true; break }
+		if (!anyMiss) return
 		scArtCheckedAt = now
 		const req = new XMLHttpRequest()
 		req.onreadystatechange = function() {
@@ -5072,7 +5090,11 @@ SERVICES_MAIN = """
 			x.send(JSON.stringify(body))
 		}
 	}
-	function scPlainTitle(song) { return (song || "").replace(/\\s\\[\\d+ BPM(?: [0-9]{1,2}[AB])?\\]$/, "") }
+	function scPlainTitle(song) {
+		if (!song) return ""
+		const s = String(song)
+		return s.charCodeAt(s.length - 1) === 93 ? s.replace(/\\s\\[\\d+ BPM(?: [0-9]{1,2}[AB])?\\]$/, "") : s
+	}
 	// Engine's messages name its one streaming client; say which service is showing.
 	// A deck's track says which service it is from when it has (scOwnService); otherwise the selected service speaks for it.
 	function scBrand(s, deck) {
@@ -5117,7 +5139,7 @@ SERVICES_MAIN = """
 	// lists, a drive row) takes the selected service's, as a deck with no service on record does. Real TIDAL keeps its own mark (the test
 	// scSwapStemmed makes), and so does any mark that is not the slot's. "" keeps stock's mark.
 	function scRowIcon(stock, label) {
-		if (!/tidal/i.test(String(stock || "")) || (scScope === "tidal" && scTidalLoggedIn)) return ""
+		if (!stock || !/tidal/i.test(String(stock)) || (scScope === "tidal" && scTidalLoggedIn)) return ""
 		const name = String(label || "").split(" [")[0]
 		const own = scRowLabels.hasOwnProperty(name) ? scRowLabels[name] : (scServices.find(v => v.name === name) || {}).id
 		return own ? (own === "tidal" ? "" : scIcon(own)) : scSlotIcon("TIDAL", 0)
@@ -7154,9 +7176,12 @@ SERVICES_MAIN = """
 	// A track list row's state, by Engine's id for the row.
 	// Engine serializes getTrackUrisFromUniversalIds lines as QUrl("<file>?databaseUuid=...&trackId=...&uri=<uri>#<encoded(uri)>").
 	function scStemState(uid) {
-		if (typeof root !== "undefined" && root && root.scScope === "tidal" && root.scTidalLoggedIn) return ""
-		const rows = scStemRows, total = scStemTotal, done = scStemDone
-		if (!uid || !Object.keys(rows).length) return ""
+		if (!uid || (typeof root !== "undefined" && root && root.scScope === "tidal" && root.scTidalLoggedIn)) return ""
+		const rows = scStemRows
+		let any = false
+		for (const k in rows) { any = true; break }
+		if (!any) return ""
+		const total = scStemTotal, done = scStemDone
 		const m = /(?:^|[?&\\r\\n])uri=streaming:\\/\\/TIDAL\\/Track\\/(\\d+)(?:#streaming%3A%2F%2FTIDAL%2FTrack%2F\\1)?(?:$|[\\r\\n])/.exec(Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([uid]) || "")
 		return m ? scStemPlace(rows[m[1]], total, done) : ""
 	}
@@ -7417,6 +7442,7 @@ SERVICES_MAIN = """
 	property var scPriorityXhr: null
 	property string scPriorityLast: ""
 	function scPrioritizeTrack(path, source, deck, net) {
+		if (source === "focus" && typeof scUsbPreparing === "boolean" && !scUsbPreparing) return
 		if (path && path.indexOf("file:///media/") === 0) {
 			try { path = decodeURIComponent(path.slice(7)) } catch (e) { path = path.slice(7) }
 		}
@@ -11683,6 +11709,8 @@ def edits(dev: bool):
             '    objectName: "Global Assignment Config"\n'
             '    property real scPadBrightness: 1\n'
             '    property bool scPadBrightnessLive: false\n'
+            '    property var scPollXhr: null\n'
+            '    property string scPollDigest: ""\n'
             '    property var pPadBrightness: Planck.getProperty("/GUI/Scripted/EngineXPadBrightness")\n'
             '    readonly property real scPadBrightnessSignal: pPadBrightness && pPadBrightness.translator ? pPadBrightness.translator.value : 0\n'
             '    onScPadBrightnessSignalChanged: scSyncPadBrightnessFromState()\n'
@@ -11776,25 +11804,33 @@ def edits(dev: bool):
             '    Timer {\n'
             '        interval: 10000; running: true; repeat: true; triggeredOnStart: true\n'
             '        onTriggered: {\n'
-            '            const x = new XMLHttpRequest()\n'
-            '            x.onreadystatechange = function() {\n'
-            '                if (x.readyState !== XMLHttpRequest.DONE || x.status !== 200) return\n'
-            '                try {\n'
-            '                    const j = JSON.parse(x.responseText)\n'
-            '                    const n = parseInt(j.ledBrightness)\n'
-            '                    if (!scGlobalConfig.scPadBrightnessLive && n >= 20 && n <= 100) scGlobalConfig.scPadBrightness = n / 100\n'
-            '                    scGlobalConfig.scSwapLoopOrder = !!j.swapLoopOrder\n'
-            '                    scGlobalConfig.scReverseJogLeft = !!j.jogInvertLeft\n'
-            '                    scGlobalConfig.scReverseJogRight = !!j.jogInvertRight\n'
-            '                    scGlobalConfig.scPitchBendBeatJump = !!j.pitchBendBeatJump\n'
-            '                    if (j.beatJumpPads !== undefined) scGlobalConfig.scBeatJumpPadsPolled = !!j.beatJumpPads\n'
-            '                    if (j.bpmDecimals !== undefined)\n'
-            '                        scGlobalConfig.scBpmDecimals = parseInt(j.bpmDecimals) === 1 ? 1 : 2\n'
-            '                    if (Array.isArray(j.mixstreamFx) && j.mixstreamFx.length === 4)\n'
-            '                        scGlobalConfig.scMixstreamFx = j.mixstreamFx\n'
-            '                    scGlobalConfig.scSyncReverseJogFromState()\n'
-            '                } catch (e) {}\n'
+            '            if (!scGlobalConfig.scPollXhr) {\n'
+            '                const x = new XMLHttpRequest()\n'
+            '                x.onreadystatechange = function() {\n'
+            '                    if (x.readyState !== XMLHttpRequest.DONE || x.status !== 200) return\n'
+            '                    const dg = String(x.getResponseHeader("X-UI-Digest") || "")\n'
+            '                    if (dg && dg === scGlobalConfig.scPollDigest) return\n'
+            '                    try {\n'
+            '                        const j = JSON.parse(x.responseText)\n'
+            '                        if (dg) scGlobalConfig.scPollDigest = dg\n'
+            '                        const n = parseInt(j.ledBrightness)\n'
+            '                        if (!scGlobalConfig.scPadBrightnessLive && n >= 20 && n <= 100) scGlobalConfig.scPadBrightness = n / 100\n'
+            '                        scGlobalConfig.scSwapLoopOrder = !!j.swapLoopOrder\n'
+            '                        scGlobalConfig.scReverseJogLeft = !!j.jogInvertLeft\n'
+            '                        scGlobalConfig.scReverseJogRight = !!j.jogInvertRight\n'
+            '                        scGlobalConfig.scPitchBendBeatJump = !!j.pitchBendBeatJump\n'
+            '                        if (j.beatJumpPads !== undefined) scGlobalConfig.scBeatJumpPadsPolled = !!j.beatJumpPads\n'
+            '                        if (j.bpmDecimals !== undefined)\n'
+            '                            scGlobalConfig.scBpmDecimals = parseInt(j.bpmDecimals) === 1 ? 1 : 2\n'
+            '                        if (Array.isArray(j.mixstreamFx) && j.mixstreamFx.length === 4)\n'
+            '                            scGlobalConfig.scMixstreamFx = j.mixstreamFx\n'
+            '                        scGlobalConfig.scSyncReverseJogFromState()\n'
+            '                    } catch (e) {}\n'
+            '                }\n'
+            '                scGlobalConfig.scPollXhr = x\n'
             '            }\n'
+            '            const x = scGlobalConfig.scPollXhr\n'
+            '            if (x.readyState > 0 && x.readyState < 4) return\n'
             '            x.open("GET", "http://127.0.0.1:8080/v1/enginex/ui")\n'
             '            x.send()\n'
             '        }\n'

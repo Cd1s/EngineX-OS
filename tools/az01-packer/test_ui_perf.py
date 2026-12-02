@@ -708,5 +708,112 @@ class SessionLongevityTest(unittest.TestCase):
             self.skipTest("no firmware QRC lab directory on this host")
 
 
+@unittest.skipUnless(shutil.which("node"), "Node is required for QML fast-path behavioral checks")
+class LaneEPerfLagOptimizationsTest(unittest.TestCase):
+    def _extract_fn(self, text: str, name: str) -> str:
+        m = re.search(r"(?m)^\tfunction " + re.escape(name) + r"\([^\n]*\) \{", text)
+        self.assertIsNotNone(m, f"missing function {name}")
+        line_end = text.index("\n", m.start())
+        if text[m.start():line_end].rstrip().endswith("}"):
+            return text[m.start():line_end]
+        end = text.index("\n\t}", m.end()) + 3
+        return text[m.start():end]
+
+    def test_browse_row_fast_paths_and_focus_xhr_gate(self):
+        main = packs.SERVICES_MAIN
+        fn_plain = self._extract_fn(main, "scPlainTitle")
+        fn_prev = self._extract_fn(main, "scPreview")
+        fn_icon = self._extract_fn(main, "scRowIcon")
+        fn_stem = self._extract_fn(main, "scStemState")
+        fn_art = self._extract_fn(main, "scRowArtCheck")
+        fn_prio = self._extract_fn(main, "scPrioritizeTrack")
+
+        self.assertNotIn("Object.keys", fn_stem)
+        self.assertIn("for (const k in scArtMisses)", fn_art)
+        self.assertNotIn("Object.keys", fn_art.split("scArtCheckedAt = now")[0])
+        self.assertIn("scGcIdle ? 2000 : 500", main)
+        self.assertIn("? 30000 : 2000", main)
+
+        js = f"""
+const assert = require('node:assert/strict');
+const scPreviewEmpty = ["", "", ""];
+let scScope = "deezer", scTidalLoggedIn = false, scUsbPreparing = false;
+let scStemRows = {{}}, scStemTotal = 0, scStemDone = 0;
+let scArtMisses = {{}}, scArtCheckedAt = 0, scArtGatewayGen = -1, scArtMissGen = 0;
+let scPriorityXhr = null, scPriorityLast = "";
+const scServices = [{{id: "deezer", name: "Deezer"}}, {{id: "tidal", name: "TIDAL"}}];
+const scRowLabels = {{Deezer: "deezer"}};
+function scIcon(id) {{ return id ? "icon:" + id : ""; }}
+function scSlotIcon(src, d) {{ return "slot:" + scScope; }}
+function scStemPlace(m, t, d) {{ return "wait"; }}
+const xhrs = [];
+class XMLHttpRequest {{
+    constructor() {{ this.readyState = 0; }}
+    abort() {{ this.readyState = 0; }}
+    open(m, u) {{ this.m = m; this.u = u; this.readyState = 1; }}
+    setRequestHeader() {{}}
+    send(b) {{ xhrs.push(JSON.parse(b)); this.readyState = 4; }}
+}}
+const Planck = {{
+    librarianController: {{ collectionController: {{ getTrackUrisFromUniversalIds: () => "uri=streaming://TIDAL/Track/99" }} }}
+}};
+const root = globalThis;
+{fn_plain}
+{fn_prev}
+{fn_icon}
+{fn_stem}
+{fn_art}
+{fn_prio}
+
+// 1. Plain title & preview fast-exits match exact regex behavior
+assert.equal(scPlainTitle(""), "");
+assert.equal(scPlainTitle("Local Track"), "Local Track");
+assert.equal(scPlainTitle("Local [2020] Track"), "Local [2020] Track");
+assert.equal(scPlainTitle("Streamed Song [128 BPM 8A]"), "Streamed Song");
+assert.deepEqual(scPreview(""), ["", "", ""]);
+assert.deepEqual(scPreview("Local [Tag]"), ["", "", ""]);
+assert.deepEqual(scPreview("Deezer [128.5 BPM 8A]").slice(1), ["128.5", "8A"]);
+
+// 2. scRowIcon skips empty stock cleanly
+assert.equal(scRowIcon("", "Deezer [128 BPM]"), "");
+assert.equal(scRowIcon("qrc:/SourceTIDAL.png", "Deezer [128 BPM]"), "icon:deezer");
+
+// 3. scStemState avoids Object.keys allocation & short-circuits cleanly
+assert.equal(scStemState(1), "");
+scStemRows = {{"99": "wait"}}; scStemTotal = 1;
+assert.equal(scStemState(1), "wait");
+
+// 4. scRowArtCheck skips HTTP when no misses recorded
+scRowArtCheck();
+assert.equal(xhrs.length, 0);
+
+// 5. TrackList focus XHR storm suppressed when scUsbPreparing=false, active when true, preview/deck always active
+for (let i = 0; i < 20; i++) scPrioritizeTrack("/media/USB/Track" + i + ".mp3", "focus");
+assert.equal(xhrs.length, 0, "focus posts suppressed while idle");
+scPrioritizeTrack("/media/USB/Prev.mp3", "preview");
+assert.equal(xhrs.length, 1);
+assert.equal(xhrs[0].source, "preview");
+scUsbPreparing = true;
+scPrioritizeTrack("/media/USB/Track99.mp3", "focus");
+assert.equal(xhrs.length, 2);
+assert.equal(xhrs[1].source, "focus");
+"""
+        res = subprocess.run(["node", "-e", js], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_controller_global_config_reuses_xhr_and_honors_digest(self):
+        old_root = packs.ROOT
+        try:
+            packs.ROOT = "Skins/Embedded/"
+            ed = packs.edits(True)["ControlSurfaceModules/ControlSurfaceModules/GlobalAssignmentConfig.qml"]
+        finally:
+            packs.ROOT = old_root
+        joined = "\n".join(new for _, new in ed)
+        self.assertIn("property var scPollXhr: null", joined)
+        self.assertIn('property string scPollDigest: ""', joined)
+        self.assertIn('getResponseHeader("X-UI-Digest")', joined)
+        self.assertIn("if (dg && dg === scGlobalConfig.scPollDigest) return", joined)
+
+
 if __name__ == "__main__":
     unittest.main()

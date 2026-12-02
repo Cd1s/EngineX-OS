@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include "sql_match.h"
 
 // Engine 5.3.0 reads a streamed track's analysis with this statement, the id inline.
 #define SC_RBX_ANALYSIS_SELECT "SELECT trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops FROM PerformanceData WHERE trackId = "
@@ -17,16 +18,18 @@
 // The track whose analysis sql reads (n bytes, or NUL-terminated if n < 0), or 0.
 static long long sc_rbx_analysis_track(const char *sql, int n) {
     size_t len = sizeof SC_RBX_ANALYSIS_SELECT - 1;
-    if (!sql || (n >= 0 && (size_t)n <= len) || strncmp(sql, SC_RBX_ANALYSIS_SELECT, len)) return 0;
-    const char *p = sql + len, *end = n >= 0 ? sql + n : NULL;
+    int rem = n;
+    const char *s = sc_sql_skip_ws_and_comments_n(sql, n, &rem);
+    if (!s || (rem >= 0 && (size_t)rem <= len) || !sc_sql_istarts_with_n(s, rem, SC_RBX_ANALYSIS_SELECT, len))
+        return 0;
+    const char *p = s + len, *end = rem >= 0 ? s + rem : NULL;
     long long id = 0;
     while ((!end || p < end) && *p >= '0' && *p <= '9') {
         if (id > 100000000000LL) return 0;
         id = id * 10 + (*p++ - '0');
     }
-    if (p == sql + len) return 0;
-    while ((!end || p < end) && (*p == ' ' || *p == ';')) p++;
-    return (end ? p == end : !*p) ? id : 0;
+    if (p == s + len) return 0;
+    return sc_sql_only_trailing_ws_semi_comments_n(p, end) ? id : 0;
 }
 
 // Whether sql is Engine's read of a track's analysis with the id bound ("… = ?"): Engine
@@ -34,9 +37,9 @@ static long long sc_rbx_analysis_track(const char *sql, int n) {
 // twelve reads of the loaded row, and not one with the id in the prepared text).
 static int sc_rbx_analysis_bound(const char *sql) {
     size_t len = sizeof SC_RBX_ANALYSIS_SELECT - 1;
-    if (!sql || strncmp(sql, SC_RBX_ANALYSIS_SELECT, len) || sql[len] != '?') return 0;
-    for (sql += len + 1; *sql == ' ' || *sql == ';'; sql++) {}
-    return !*sql;
+    const char *s = sc_sql_skip_ws_and_comments(sql);
+    if (!s || !sc_sql_istarts_with_n(s, -1, SC_RBX_ANALYSIS_SELECT, len) || s[len] != '?') return 0;
+    return sc_sql_only_trailing_ws_semi_comments(s + len + 1);
 }
 
 // The streaming service's track id that ends Engine's uri ("…/855"), or 0.

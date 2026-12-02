@@ -16,6 +16,7 @@
 #include <limits.h>
 #include <link.h>
 #include <netdb.h>
+#include <poll.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -26,18 +27,23 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/inotify.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/sysmacros.h>
 #include <sys/un.h>
+#include <sys/vfs.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include <math.h>
 #include "settings_copy_profile.h"
+#include "sql_match.h"
+#define SC_HOOK_HAS_THR_EPOCH 1
 #if !defined(__aarch64__)
 #include "rekordbox_rows.h"
 #include "rekordbox_analysis.h"
@@ -534,6 +540,25 @@ static int ready_write(const char *path, const char *body) {
     return 0;
 }
 
+static uint64_t mono_ms_now(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
+}
+
+static int ready_touch(const char *path, const char *body, int *written, char *last_path, size_t last_cap) {
+    if (!path || !path[0]) return 0;
+    if (*written && last_path && !strcmp(last_path, path) && utimensat(AT_FDCWD, path, NULL, 0) == 0)
+        return 1;
+    if (!ready_write(path, body)) {
+        *written = 0;
+        return 0;
+    }
+    *written = 1;
+    if (last_path && last_cap) snprintf(last_path, last_cap, "%s", path);
+    return 1;
+}
+
 #if !defined(__aarch64__)
 /* Verified Config.audio.fx: JC11 hasDJFx=true; JP07 has neither selector flag.
  * Other products/builds require their own Config/ABI verification. */
@@ -667,45 +692,102 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
 }
 
 /* Ordinary worker only: clears the Color FX banks and publishes the marker the UI pack and
- * pkg/webui check before they show Color FX Style. */
-static void cfx_poll(void) {
-    if (!cfx_installed) return;
-    for (unsigned i = 0; i < CFX_CHANNELS; ++i) sc_pfx_instance_prepare(&cfx_channels[i].dsp);
-    static time_t heartbeat;
-    time_t now = time(NULL);
-    if (now != heartbeat && ready_write(cfx_ready_path, "armhf-cfx-v1\n")) heartbeat = now;
+ * pkg/webui check before they show Color FX Style. Delay banks in .bss stay unfaulted until
+ * a Color FX style is actually enabled. */
+static int cfx_ever_armed;
+static struct { int written; uint64_t hb_ms; char path[PATH_MAX]; } cfx_ready_state;
+
+static int cfx_any_dirty(void) {
+    if (!cfx_installed || !cfx_ever_armed) return 0;
+    for (unsigned i = 0; i < CFX_CHANNELS; ++i)
+        for (unsigned b = 0; b < 2; ++b)
+            if (__atomic_load_n(&cfx_channels[i].dsp.bank_state[b], __ATOMIC_RELAXED) == SC_PFX_DIRTY)
+                return 1;
+    return 0;
 }
 
+static void cfx_poll(void) {
+    if (!cfx_installed) return;
+    int style = __atomic_load_n(&cfx_style, __ATOMIC_ACQUIRE);
+    if (cfx_ever_armed || style != SC_PFX_OFF) {
+        cfx_ever_armed = 1;
+        for (unsigned i = 0; i < CFX_CHANNELS; ++i) sc_pfx_instance_prepare(&cfx_channels[i].dsp);
+    }
+    uint64_t now_ms = mono_ms_now();
+    if (!cfx_ready_state.written || strcmp(cfx_ready_state.path, cfx_ready_path) != 0 ||
+        now_ms - cfx_ready_state.hb_ms >= 850ULL) {
+        if (ready_touch(cfx_ready_path, "armhf-cfx-v1\n", &cfx_ready_state.written,
+                        cfx_ready_state.path, sizeof cfx_ready_state.path)) {
+            cfx_ready_state.hb_ms = now_ms;
+        }
+    }
+}
+
+#if !defined(__aarch64__)
+static unsigned char px_unit_ever_armed[SC_PFX_UNITS];
+static struct { int written; uint64_t hb_ms; char path[PATH_MAX]; } px_ready_state;
+
+static int px_any_active(void) {
+    if (!fx_selector_supported) return 0;
+    for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
+        if (!px_unit_ever_armed[i] && !(__atomic_load_n(&sc_pfx_routes[i].route, __ATOMIC_RELAXED) & 7))
+            continue;
+        px_unit_ever_armed[i] = 1;
+        if (__atomic_load_n(&sc_pfx_routes[i].route, __ATOMIC_RELAXED) & 7) return 1;
+        for (unsigned b = 0; b < 2; ++b)
+            if (__atomic_load_n(&sc_pfx_routes[i].dsp.bank_state[b], __ATOMIC_RELAXED) == SC_PFX_DIRTY)
+                return 1;
+    }
+    return 0;
+}
+#else
+static int px_any_active(void) { return 0; }
+#endif
+
 /* Ordinary worker only: never poll files, log, or wait in an audio callback. */
-static void fx_selector_poll(void) {
+static void fx_selector_poll_mode(int check_req) {
 #if !defined(__aarch64__)
     if (!fx_selector_supported) return;
-    for (unsigned i = 0; i < SC_PFX_UNITS; ++i)
-        sc_pfx_instance_prepare(&sc_pfx_routes[i].dsp);
+    for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
+        if (px_unit_ever_armed[i] || (__atomic_load_n(&sc_pfx_routes[i].route, __ATOMIC_RELAXED) & 7)) {
+            px_unit_ever_armed[i] = 1;
+            sc_pfx_instance_prepare(&sc_pfx_routes[i].dsp);
+        }
+    }
     static unsigned long long last_request;
     static unsigned last_bound[SC_PFX_UNITS];
-    static time_t heartbeat;
-    time_t now = time(NULL);
-    if (now != heartbeat) {
-        if (px_write_ready("/run/enginex-fx-selector.ready")) heartbeat = now;
+    uint64_t now_ms = mono_ms_now();
+    if (!px_ready_state.written || now_ms - px_ready_state.hb_ms >= 850ULL) {
+        if (ready_touch("/run/enginex-fx-selector.ready", "armhf-px-v2 JC11\n",
+                        &px_ready_state.written, px_ready_state.path, sizeof px_ready_state.path)) {
+            px_ready_state.hb_ms = now_ms;
+        }
     }
-    FILE *f = fopen(UI_ROOT "/fx-selector.request", "r");
-    unsigned unit, mode, a, b;
-    unsigned long long request, expires;
-    int n = f ? fscanf(f, "%u %u %llu %u %u %llu", &unit, &mode, &request, &a, &b, &expires) : 0;
-    struct timespec wall; clock_gettime(CLOCK_REALTIME, &wall);
-    unsigned long long millis = (unsigned long long)wall.tv_sec * 1000 + wall.tv_nsec / 1000000;
-    if (f) fclose(f);
-    if (n == 6 && millis < expires && expires - millis <= 1000 && unit >= 1 && unit <= SC_PFX_UNITS && mode <= SC_PFX_FLANGER && request != last_request &&
-        (a & 0x7f800007u) == (0x35800000u | (unit - 1)) &&
-        (b & 0x7f800007u) == (0x36000000u | (unit - 1))) {
-        int reused = sc_pfx_arm(unit - 1, mode, a, b);
-        __atomic_store_n(&fx_selector_master_bypass, 1, __ATOMIC_RELEASE);
-        f = fopen(UI_ROOT "/fx-selector.ack.tmp", "w");
-        if (f) {
-            fprintf(f, "%u %u %llu %u %u %llu %d\n", unit, mode, request, a, b, expires, reused);
-            int ok = !fclose(f);
-            if (ok && !rename(UI_ROOT "/fx-selector.ack.tmp", UI_ROOT "/fx-selector.ack")) last_request = request;
+    if (check_req) {
+        FILE *f = fopen(UI_ROOT "/fx-selector.request", "r");
+        unsigned unit, mode, a, b;
+        unsigned long long request, expires;
+        int n = f ? fscanf(f, "%u %u %llu %u %u %llu", &unit, &mode, &request, &a, &b, &expires) : 0;
+        struct timespec wall; clock_gettime(CLOCK_REALTIME, &wall);
+        unsigned long long millis = (unsigned long long)wall.tv_sec * 1000 + wall.tv_nsec / 1000000;
+        if (f) fclose(f);
+        if (n == 6 && millis < expires && expires - millis <= 1000 && unit >= 1 && unit <= SC_PFX_UNITS && mode <= SC_PFX_FLANGER && request != last_request &&
+            (a & 0x7f800007u) == (0x35800000u | (unit - 1)) &&
+            (b & 0x7f800007u) == (0x36000000u | (unit - 1))) {
+            if (mode != 0) {
+                px_unit_ever_armed[unit - 1] = 1;
+                sc_pfx_instance_prepare(&sc_pfx_routes[unit - 1].dsp);
+                if (__atomic_load_n(&pfx_time_ms, __ATOMIC_ACQUIRE) != 0)
+                    sc_ms_prepare(&sc_pfx_routes[unit - 1].dsp.ms);
+            }
+            int reused = sc_pfx_arm(unit - 1, mode, a, b);
+            __atomic_store_n(&fx_selector_master_bypass, 1, __ATOMIC_RELEASE);
+            f = fopen(UI_ROOT "/fx-selector.ack.tmp", "w");
+            if (f) {
+                fprintf(f, "%u %u %llu %u %u %llu %d\n", unit, mode, request, a, b, expires, reused);
+                int ok = !fclose(f);
+                if (ok && !rename(UI_ROOT "/fx-selector.ack.tmp", UI_ROOT "/fx-selector.ack")) last_request = request;
+            }
         }
     }
     for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
@@ -716,7 +798,13 @@ static void fx_selector_poll(void) {
                     __atomic_load_n(&sc_pfx_routes[i].effect, __ATOMIC_ACQUIRE));
         last_bound[i] = bound;
     }
+#else
+    (void)check_req;
 #endif
+}
+
+__attribute__((unused)) static void fx_selector_poll(void) {
+    fx_selector_poll_mode(1);
 }
 
 static void xrun_publish_once(void) {
@@ -801,15 +889,30 @@ static int dp_active(void) {
            __atomic_load_n(&drive_protect_enabled, __ATOMIC_ACQUIRE);
 }
 
-static void lim_poll_once(void) {
-    fx_selector_poll();
+static unsigned long long lim_poll_wakeups;
+
+static void lim_poll_step(int fs_event, int inotify_active) {
+    fx_selector_poll_mode(fs_event || !inotify_active);
     cfx_poll();
     xrun_publish_once();
     static struct stat previous;
     static int had_settings;
+    static char last_settings_path[PATH_MAX];
+    static uint64_t last_settings_stat_ms;
+    const char *spath = four_deck_settings ? four_deck_settings : "";
+    int path_changed = strcmp(last_settings_path, spath) != 0;
+    if (path_changed) {
+        snprintf(last_settings_path, sizeof last_settings_path, "%s", spath);
+        had_settings = 0;
+    }
+    uint64_t now_ms = mono_ms_now();
+    if (!fs_event && inotify_active && had_settings && !path_changed &&
+        now_ms - last_settings_stat_ms < 10000ULL)
+        return;
+    last_settings_stat_ms = now_ms;
     struct stat st;
-    int have_settings = stat(four_deck_settings, &st) == 0;
-    // Preserve the 80 ms control poll; replacements count even with preserved mtime.
+    int have_settings = stat(spath, &st) == 0;
+    // Replacements count even with preserved mtime; inotify notifies immediately on change.
     if (have_settings && had_settings && previous.st_dev == st.st_dev &&
         previous.st_ino == st.st_ino && previous.st_size == st.st_size &&
         previous.st_mtim.tv_sec == st.st_mtim.tv_sec && previous.st_mtim.tv_nsec == st.st_mtim.tv_nsec &&
@@ -819,7 +922,7 @@ static void lim_poll_once(void) {
     if (have_settings) previous = st;
     int on = 0, gain = 0, hifi = 0, echo = 0, led = 100, btout = 0, dprot = 1, style = 0;
     struct sc_ms_config timing = {500, 0};
-    FILE *f = fopen(four_deck_settings, "r");
+    FILE *f = fopen(spath, "r");
     if (f) {
         char *line = NULL;
         size_t capacity = 0;
@@ -843,14 +946,24 @@ static void lim_poll_once(void) {
         free(line);
         fclose(f);
     }
+    int player_bypass = player_board();
+    int effective_cfx = player_bypass ? 0 : style;
+    if (cfx_installed && effective_cfx != SC_PFX_OFF) {
+        cfx_ever_armed = 1;
+        for (unsigned i = 0; i < CFX_CHANNELS; ++i) sc_pfx_instance_prepare(&cfx_channels[i].dsp);
+    }
     if (timing.enabled) {
-        for (unsigned pair = 0; pair < 4; ++pair) sc_ms_prepare(&master_ms[pair]);
+        if (__atomic_load_n(&pioneer_fx_mode, __ATOMIC_RELAXED) != SC_PFX_OFF) {
+            for (unsigned pair = 0; pair < 4; ++pair) sc_ms_prepare(&master_ms[pair]);
+        }
 #if !defined(__aarch64__)
         if (fx_selector_supported) for (unsigned i = 0; i < SC_PFX_UNITS; ++i)
-            sc_ms_prepare(&sc_pfx_routes[i].dsp.ms);
+            if (px_unit_ever_armed[i] || (__atomic_load_n(&sc_pfx_routes[i].route, __ATOMIC_RELAXED) & 7)) {
+                px_unit_ever_armed[i] = 1;
+                sc_ms_prepare(&sc_pfx_routes[i].dsp.ms);
+            }
 #endif
     }
-    int player_bypass = player_board();
     __atomic_store_n(&echo_player_bypass, player_bypass, __ATOMIC_RELAXED);
     __atomic_store_n(&lim_enabled, on, __ATOMIC_RELAXED);
     __atomic_store_n(&gain_enabled, gain, __ATOMIC_RELAXED);
@@ -859,17 +972,131 @@ static void lim_poll_once(void) {
     __atomic_store_n(&bt_out_pair, btout, __ATOMIC_RELAXED);
     __atomic_store_n(&echo_enabled, player_bypass ? 0 : echo, __ATOMIC_RELAXED);
     __atomic_store_n(&pfx_time_ms, timing.enabled ? timing.ms : 0, __ATOMIC_RELEASE);
-    __atomic_store_n(&cfx_style, player_bypass ? 0 : style, __ATOMIC_RELAXED); /* never the master output */
+    __atomic_store_n(&cfx_style, effective_cfx, __ATOMIC_RELEASE); /* never the master output */
     if (led != __atomic_load_n(&led_pct, __ATOMIC_RELAXED)) led_replay(led);
+}
+
+__attribute__((unused)) static void lim_poll_once(void) {
+    lim_poll_step(1, 0);
+}
+
+static void lim_poll_dir_of(const char *path, char *out, size_t cap) {
+    if (!path || !path[0]) {
+        snprintf(out, cap, ".");
+        return;
+    }
+    const char *slash = strrchr(path, '/');
+    if (!slash) snprintf(out, cap, ".");
+    else if (slash == path) snprintf(out, cap, "/");
+    else {
+        size_t len = (size_t)(slash - path);
+        if (len >= cap) len = cap - 1;
+        memcpy(out, path, len);
+        out[len] = 0;
+    }
+}
+
+static void lim_poll_sync_watch(int ifd, const char *dir, char *watched_dir, size_t cap, int *wd) {
+    if (ifd < 0) return;
+    if (*wd >= 0 && !strcmp(watched_dir, dir)) return;
+    if (*wd >= 0) {
+        inotify_rm_watch(ifd, *wd);
+        *wd = -1;
+        watched_dir[0] = 0;
+    }
+    int nwd = inotify_add_watch(ifd, dir,
+                                IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_DELETE |
+                                IN_ATTRIB | IN_DELETE_SELF | IN_MOVE_SELF);
+    if (nwd >= 0) {
+        *wd = nwd;
+        snprintf(watched_dir, cap, "%s", dir);
+    }
 }
 
 static void *lim_poll(void *arg) {
     (void)arg;
     struct timespec resolve; // bind clock_gettime here: its first call takes the loader lock, which the audio thread must not
     clock_gettime(CLOCK_MONOTONIC, &resolve);
+    int ifd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    int wd_settings = -1, wd_fx = -1;
+    char watched_settings[PATH_MAX] = "", watched_fx[PATH_MAX] = "";
+    int fs_event = 1;
     for (;;) {
-        lim_poll_once();
-        usleep(80000);
+        char sdir[PATH_MAX];
+        lim_poll_dir_of(four_deck_settings, sdir, sizeof sdir);
+        lim_poll_sync_watch(ifd, sdir, watched_settings, sizeof watched_settings, &wd_settings);
+        int need_fx_watch = 0;
+#if !defined(__aarch64__)
+        need_fx_watch = fx_selector_supported && strcmp(sdir, UI_ROOT) != 0;
+#endif
+        if (need_fx_watch) {
+            lim_poll_sync_watch(ifd, UI_ROOT, watched_fx, sizeof watched_fx, &wd_fx);
+        } else if (wd_fx >= 0 && ifd >= 0) {
+            inotify_rm_watch(ifd, wd_fx);
+            wd_fx = -1;
+            watched_fx[0] = 0;
+        }
+        int inotify_ok = (ifd >= 0 && wd_settings >= 0 && (!need_fx_watch || wd_fx >= 0));
+        lim_poll_step(fs_event, inotify_ok);
+        __atomic_add_fetch(&lim_poll_wakeups, 1ULL, __ATOMIC_RELAXED);
+        int timeout_ms;
+        if (!inotify_ok) {
+            timeout_ms = 250;
+        } else if (cfx_any_dirty() || (cfx_installed && __atomic_load_n(&cfx_style, __ATOMIC_RELAXED) != SC_PFX_OFF) ||
+                   px_any_active()) {
+            timeout_ms = 80;
+        } else if (cfx_installed || fx_selector_supported) {
+            timeout_ms = 900;
+        } else {
+            timeout_ms = 2000;
+        }
+        const char *spath = four_deck_settings ? four_deck_settings : "";
+        const char *sslash = strrchr(spath, '/');
+        const char *sbase = sslash ? sslash + 1 : spath;
+        fs_event = 0;
+        if (ifd >= 0) {
+            uint64_t deadline = mono_ms_now() + (uint64_t)timeout_ms;
+            for (;;) {
+                uint64_t now_ms = mono_ms_now();
+                int rem = now_ms < deadline ? (int)(deadline - now_ms) : 0;
+                if (rem > timeout_ms) rem = timeout_ms;
+                struct pollfd pfd = {.fd = ifd, .events = POLLIN, .revents = 0};
+                int pr = poll(&pfd, 1, rem);
+                if (pr < 0 && errno == EINTR) continue;
+                if (pr <= 0) break;
+                if (!(pfd.revents & POLLIN)) break;
+                int watch_lost = 0;
+                char ebuf[1024] __attribute__((aligned(__alignof__(struct inotify_event))));
+                for (;;) {
+                    ssize_t nr = read(ifd, ebuf, sizeof ebuf);
+                    if (nr <= 0) break;
+                    for (char *p = ebuf; p < ebuf + nr;) {
+                        const struct inotify_event *ev = (const struct inotify_event *)p;
+                        if (ev->mask & (IN_Q_OVERFLOW | IN_IGNORED | IN_DELETE_SELF | IN_MOVE_SELF)) {
+                            fs_event = 1;
+                            watch_lost = 1;
+                            if (ev->wd == wd_settings) {
+                                wd_settings = -1;
+                                watched_settings[0] = 0;
+                            }
+                            if (ev->wd == wd_fx) {
+                                wd_fx = -1;
+                                watched_fx[0] = 0;
+                            }
+                        } else if (ev->len == 0 ||
+                                   (ev->wd == wd_settings && sbase[0] && !strcmp(ev->name, sbase)) ||
+                                   !strcmp(ev->name, "fx-selector.request")) {
+                            fs_event = 1;
+                        }
+                        p += sizeof *ev + ev->len;
+                    }
+                }
+                if (fs_event || watch_lost) break;
+            }
+        } else {
+            usleep((useconds_t)timeout_ms * 1000u);
+            fs_event = 1;
+        }
     }
     return NULL;
 }
@@ -885,7 +1112,7 @@ static void *live_tap_drain(void *arg) {
     live_tap.fd = -1; // zero-initialised in .bss; only this thread uses fd
     for (;;) {
         sc_tap_drain_once(&live_tap, SC_TAP_PATH);
-        usleep(live_tap.fd < 0 ? 500000 : 10000);
+        usleep(live_tap.fd < 0 ? 1000000 : 10000);
     }
     return NULL;
 }
@@ -4845,7 +5072,14 @@ int sched_setscheduler(pid_t pid, int policy, const struct sched_param *param) {
     if (!real) { errno = ENOSYS; return -1; }
     static const struct sched_param idle = {.sched_priority = 0};
     if (is_engine() && hf_on(HF_THREAD_TUNING) && offline_analyzer(pid)) policy = SCHED_OTHER, param = &idle;
-    return real(pid, policy, param);
+    int rc = real(pid, policy, param);
+    if (!rc) {
+        sc_rbb_bump_thr_epoch();
+#ifdef SC_REKORDBOX_STAGE_H
+        sc_rbs_bump_thr_epoch();
+#endif
+    }
+    return rc;
 }
 
 HF_INTERPOSE(HF_ALWAYS)
@@ -4854,7 +5088,13 @@ int pthread_setname_np(pthread_t thread, const char *name) {
     int (*real)(pthread_t, const char *) = next_symbol(&cache, "pthread_setname_np");
     if (!real) return ENOSYS;
     int rc = real(thread, name);
-    if (!rc) guard_named_thread(thread, name);
+    if (!rc) {
+        sc_rbb_bump_thr_epoch();
+#ifdef SC_REKORDBOX_STAGE_H
+        sc_rbs_bump_thr_epoch();
+#endif
+        guard_named_thread(thread, name);
+    }
     return rc;
 }
 
@@ -4877,7 +5117,13 @@ static int named_prctl(void **cache, const char *symbol, int option, va_list ap)
     // While that switch is on, Engine stays dumpable (crash-1130).
     if (option == PR_SET_DUMPABLE && a2 == 0 && core_dumps_wanted()) a2 = 1;
     int rc = real(option, a2, a3, a4, a5);
-    if (!rc && option == PR_SET_NAME) guard_named_thread(pthread_self(), (const char *)a2);
+    if (!rc && option == PR_SET_NAME) {
+        sc_rbb_bump_thr_epoch();
+#ifdef SC_REKORDBOX_STAGE_H
+        sc_rbs_bump_thr_epoch();
+#endif
+        guard_named_thread(pthread_self(), (const char *)a2);
+    }
     return rc;
 }
 
@@ -4903,7 +5149,14 @@ int pthread_setschedparam(pthread_t thread, int policy, const struct sched_param
         policy = SCHED_OTHER;
         param = &idle;
     }
-    return real(thread, policy, param);
+    int rc = real(thread, policy, param);
+    if (!rc) {
+        sc_rbb_bump_thr_epoch();
+#ifdef SC_REKORDBOX_STAGE_H
+        sc_rbs_bump_thr_epoch();
+#endif
+    }
+    return rc;
 }
 
 static int analytics_db(const char *filename) {
@@ -4925,10 +5178,492 @@ static sqlite_open_v2_fn sqlite_open_v2_original;
 static sqlite_open_fn sqlite_open_original;
 static sqlite_exec_fn sqlite_exec_original;
 
+static unsigned sqlite_test_mem_mib;
+#ifdef ENGINE_UI_HOOK_TEST
+static const char *sqlite_internal_root_override;
+static const char *sqlite_sys_root_override;
+static int sqlite_test_dev_override_set;
+static unsigned sqlite_test_dev_major;
+static unsigned sqlite_test_dev_minor;
+static int db_prewarm_test_hold;
+#endif
+static int db_prewarm_test_avail_set;
+static unsigned db_prewarm_test_avail_mib;
+static unsigned long long db_prewarm_files_warmed;
+static unsigned long long db_prewarm_bytes_warmed;
+static unsigned long long db_prewarm_skipped_dedup;
+static unsigned long long db_prewarm_skipped_mem;
+static unsigned long long db_prewarm_dropped_overflow;
+
+static unsigned sqlite_read_meminfo_mib(const char *key) {
+    int fd = open("/proc/meminfo", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    char buf[2048];
+    ssize_t n = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    if (n <= 0) return 0;
+    buf[n] = 0;
+    size_t klen = strlen(key);
+    for (char *p = buf; *p;) {
+        char *nl = strchr(p, '\n');
+        if (!strncmp(p, key, klen)) {
+            unsigned long kb = strtoul(p + klen, NULL, 10);
+            return (unsigned)(kb / 1024UL);
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    return 0;
+}
+
+static unsigned sqlite_mem_total_mib(void) {
+    if (sqlite_test_mem_mib) return sqlite_test_mem_mib;
+    static unsigned cached;
+    unsigned v = __atomic_load_n(&cached, __ATOMIC_RELAXED);
+    if (v) return v;
+    v = sqlite_read_meminfo_mib("MemTotal:");
+    if (!v) v = 2048;
+    __atomic_store_n(&cached, v, __ATOMIC_RELAXED);
+    return v;
+}
+
+static unsigned db_prewarm_avail_mib(void) {
+    if (db_prewarm_test_avail_set) return db_prewarm_test_avail_mib;
+    unsigned v = sqlite_read_meminfo_mib("MemAvailable:");
+    return v ? v : 512;
+}
+
+static int sqlite_hex_val(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static int sqlite_extract_local_path(const char *filename, char *out, size_t cap, int *is_memory, int *is_net) {
+    *is_memory = 0;
+    *is_net = 0;
+    if (out && cap) out[0] = 0;
+    if (!filename || !filename[0] || !strcmp(filename, ":memory:") || !strncmp(filename, "file::memory:", 13)) {
+        *is_memory = 1;
+        return 0;
+    }
+    if (!strncmp(filename, "net://", 6)) {
+        *is_net = 1;
+        return 0;
+    }
+    if (!strncmp(filename, "file:", 5)) {
+        const char *q = strchr(filename + 5, '?');
+        if (q && strstr(q, "mode=memory")) {
+            *is_memory = 1;
+            return 0;
+        }
+        const char *p = filename + 5;
+        if (p[0] == '/' && p[1] == '/' && p[2] == '/') p += 2;
+        else if (p[0] == '/' && p[1] == '/' && !strncmp(p + 2, "localhost/", 10)) p += 11;
+        size_t n = 0;
+        while (*p && *p != '?' && *p != '#') {
+            if (n + 1 >= cap) return 0;
+            if (p[0] == '%' && sqlite_hex_val(p[1]) >= 0 && sqlite_hex_val(p[2]) >= 0) {
+                int ch = (sqlite_hex_val(p[1]) << 4) | sqlite_hex_val(p[2]);
+                if (ch == 0) return 0;
+                out[n++] = (char)ch;
+                p += 3;
+            } else {
+                out[n++] = *p++;
+            }
+        }
+        out[n] = 0;
+        return n > 0;
+    }
+    size_t len = strlen(filename);
+    if (len >= cap) return 0;
+    memcpy(out, filename, len + 1);
+    return len > 0;
+}
+
+static const char *sqlite_basename_ptr(const char *path) {
+    const char *slash = strrchr(path, '/');
+    return slash ? slash + 1 : path;
+}
+
+static int sqlite_is_master_db(const char *path) {
+    return path && !strcmp(sqlite_basename_ptr(path), "m.db");
+}
+
+static void *realpath_cache;
+
+static int sqlite_read_trimmed_sysfs(const char *path, char *buf, size_t cap) {
+    if (!path || !buf || cap < 2) return 0;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    ssize_t n = read(fd, buf, cap - 1);
+    close(fd);
+    if (n <= 0) return 0;
+    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r' || buf[n - 1] == ' ' || buf[n - 1] == '\t')) n--;
+    buf[n] = '\0';
+    return n > 0;
+}
+
+static int sqlite_path_has_internal_prefix(const char *resolved) {
+    static const char *const pfxs[] = {"/data", "/media/az01-internal", "/media/internal"};
+    const char *rel = resolved;
+#ifdef ENGINE_UI_HOOK_TEST
+    if (sqlite_internal_root_override && sqlite_internal_root_override[0]) {
+        size_t rlen = strlen(sqlite_internal_root_override);
+        while (rlen > 0 && sqlite_internal_root_override[rlen - 1] == '/') rlen--;
+        if (!rlen || strncmp(resolved, sqlite_internal_root_override, rlen) != 0 || resolved[rlen] != '/')
+            return 0;
+        rel = resolved + rlen;
+    }
+#endif
+    for (size_t i = 0; i < sizeof pfxs / sizeof *pfxs; i++) {
+        size_t plen = strlen(pfxs[i]);
+        if (!strncmp(rel, pfxs[i], plen) && rel[plen] == '/') return 1;
+    }
+    return 0;
+}
+
+static int sqlite_sysfs_leaf_is_fixed_internal(const char *disk_dir) {
+    if (!disk_dir || !disk_dir[0] || strstr(disk_dir, "/usb") != NULL) return 0;
+    const char *base = sqlite_basename_ptr(disk_dir);
+    if (!strncmp(base, "loop", 4) || !strncmp(base, "ram", 3) || !strncmp(base, "zram", 4) ||
+        !strncmp(base, "nbd", 3) || !strncmp(base, "sr", 2) || !strncmp(base, "fd", 2) ||
+        !strncmp(base, "dm-", 3))
+        return 0;
+
+    char attr_path[PATH_MAX + 32], val[64];
+    int n = snprintf(attr_path, sizeof attr_path, "%s/removable", disk_dir);
+    if (n < 0 || (size_t)n >= sizeof attr_path) return 0;
+    if (!sqlite_read_trimmed_sysfs(attr_path, val, sizeof val) || strcmp(val, "0") != 0) return 0;
+
+    if (!strncmp(base, "mmcblk", 6)) {
+        n = snprintf(attr_path, sizeof attr_path, "%s/device/type", disk_dir);
+        if (n < 0 || (size_t)n >= sizeof attr_path) return 0;
+        if (!sqlite_read_trimmed_sysfs(attr_path, val, sizeof val) || strcmp(val, "MMC") != 0) return 0;
+    }
+    return 1;
+}
+
+static int sqlite_sysfs_strip_partition(char *sys_dir) {
+    char part_path[PATH_MAX + 32];
+    struct stat pst;
+    int n = snprintf(part_path, sizeof part_path, "%s/partition", sys_dir);
+    if (n < 0 || (size_t)n >= sizeof part_path) return 0;
+    if (lstat(part_path, &pst) == 0) {
+        char *slash = strrchr(sys_dir, '/');
+        if (!slash || slash == sys_dir) return 0;
+        *slash = '\0';
+    }
+    return 1;
+}
+
+static int sqlite_sysfs_dev_is_fixed_internal(unsigned maj, unsigned min) {
+    if (maj == 0) return 0;
+    char *(*real_rp)(const char *, char *) = next_symbol(&realpath_cache, "realpath");
+    if (!real_rp) return 0;
+
+    const char *sys_root = "/sys";
+#ifdef ENGINE_UI_HOOK_TEST
+    if (sqlite_sys_root_override && sqlite_sys_root_override[0]) sys_root = sqlite_sys_root_override;
+#endif
+    char sys_link[512], sys_real[PATH_MAX];
+    int n = snprintf(sys_link, sizeof sys_link, "%s/dev/block/%u:%u", sys_root, maj, min);
+    if (n < 0 || (size_t)n >= sizeof sys_link) return 0;
+    if (!real_rp(sys_link, sys_real)) return 0;
+    if (strstr(sys_real, "/usb") != NULL) return 0;
+    if (!sqlite_sysfs_strip_partition(sys_real)) return 0;
+
+    const char *base = sqlite_basename_ptr(sys_real);
+    if (!strncmp(base, "dm-", 3)) {
+        char slaves_dir[PATH_MAX + 32];
+        n = snprintf(slaves_dir, sizeof slaves_dir, "%s/slaves", sys_real);
+        if (n < 0 || (size_t)n >= sizeof slaves_dir) return 0;
+        DIR *d = opendir(slaves_dir);
+        if (!d) return 0;
+        int count = 0, ok = 1;
+        struct dirent *e;
+        while ((e = readdir(d)) != NULL) {
+            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+            count++;
+            char slave_link[PATH_MAX + 320], slave_real[PATH_MAX];
+            int sn = snprintf(slave_link, sizeof slave_link, "%s/%s", slaves_dir, e->d_name);
+            if (sn < 0 || (size_t)sn >= sizeof slave_link || !real_rp(slave_link, slave_real) ||
+                !sqlite_sysfs_strip_partition(slave_real) || !sqlite_sysfs_leaf_is_fixed_internal(slave_real)) {
+                ok = 0;
+                break;
+            }
+        }
+        closedir(d);
+        return ok && count > 0;
+    }
+    return sqlite_sysfs_leaf_is_fixed_internal(sys_real);
+}
+
+static int sqlite_is_verified_internal_path(const char *local_path) {
+    char *(*real_rp)(const char *, char *) = next_symbol(&realpath_cache, "realpath");
+    if (!local_path || !local_path[0] || !real_rp) return 0;
+    char resolved[PATH_MAX];
+    if (!real_rp(local_path, resolved)) return 0;
+    if (!sqlite_path_has_internal_prefix(resolved)) return 0;
+
+    struct stat st;
+    if (lstat(resolved, &st) != 0 || !S_ISREG(st.st_mode)) return 0;
+
+    int skip_statfs = 0;
+    unsigned maj = (unsigned)major(st.st_dev);
+    unsigned min = (unsigned)minor(st.st_dev);
+#ifdef ENGINE_UI_HOOK_TEST
+    if (sqlite_test_dev_override_set) {
+        skip_statfs = 1;
+        maj = sqlite_test_dev_major;
+        min = sqlite_test_dev_minor;
+    }
+#endif
+    if (!skip_statfs) {
+        struct statfs64 sfs;
+        if (statfs64(resolved, &sfs) != 0) return 0;
+        unsigned long ft = (unsigned long)sfs.f_type;
+        if (ft == 0x65735546UL /* FUSE */ || ft == 0x6969UL /* NFS */ ||
+            ft == 0x517BUL /* SMB */ || ft == 0xFF534D42UL /* CIFS */ ||
+            ft == 0xFE534D42UL /* SMB2 */ || ft == 0x01021994UL /* TMPFS */ ||
+            ft == 0x794C7630UL /* OVERLAYFS */)
+            return 0;
+    }
+    return sqlite_sysfs_dev_is_fixed_internal(maj, min);
+}
+
+static int sqlite_is_prewarm_db(const char *path) {
+    if (!path || !strstr(path, "/Database2/")) return 0;
+    const char *base = sqlite_basename_ptr(path);
+    return !strcmp(base, "m.db") || !strcmp(base, "p.db") || !strcmp(base, "hm.db") ||
+           !strcmp(base, "sm.db") || !strcmp(base, "stm.db");
+}
+
+enum { DB_PREWARM_QUEUE_CAP = 16, DB_PREWARM_SEEN_CAP = 32, DB_PREWARM_CHUNK = 262144 };
+static pthread_mutex_t db_prewarm_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t db_prewarm_cv = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t db_prewarm_idle_cv = PTHREAD_COND_INITIALIZER;
+static char db_prewarm_queue[DB_PREWARM_QUEUE_CAP][PATH_MAX];
+static unsigned db_prewarm_head, db_prewarm_tail;
+static int db_prewarm_started, db_prewarm_busy;
+static pid_t db_prewarm_pid;
+static struct {
+    dev_t dev;
+    ino_t ino;
+    off_t size;
+    time_t mtime_sec;
+    long mtime_nsec;
+    int valid;
+} db_prewarm_seen[DB_PREWARM_SEEN_CAP];
+static unsigned db_prewarm_seen_next;
+
+static int db_prewarm_seen_has_locked(const struct stat *st) {
+    for (unsigned i = 0; i < DB_PREWARM_SEEN_CAP; ++i) {
+        if (!db_prewarm_seen[i].valid) continue;
+        if (db_prewarm_seen[i].dev == st->st_dev && db_prewarm_seen[i].ino == st->st_ino &&
+            db_prewarm_seen[i].size == st->st_size &&
+            db_prewarm_seen[i].mtime_sec == st->st_mtim.tv_sec &&
+            db_prewarm_seen[i].mtime_nsec == st->st_mtim.tv_nsec)
+            return 1;
+    }
+    return 0;
+}
+
+static void db_prewarm_seen_put_locked(const struct stat *st) {
+    for (unsigned i = 0; i < DB_PREWARM_SEEN_CAP; ++i) {
+        if (db_prewarm_seen[i].valid && db_prewarm_seen[i].dev == st->st_dev && db_prewarm_seen[i].ino == st->st_ino) {
+            db_prewarm_seen[i].size = st->st_size;
+            db_prewarm_seen[i].mtime_sec = st->st_mtim.tv_sec;
+            db_prewarm_seen[i].mtime_nsec = st->st_mtim.tv_nsec;
+            return;
+        }
+    }
+    unsigned idx = db_prewarm_seen_next++ % DB_PREWARM_SEEN_CAP;
+    db_prewarm_seen[idx].dev = st->st_dev;
+    db_prewarm_seen[idx].ino = st->st_ino;
+    db_prewarm_seen[idx].size = st->st_size;
+    db_prewarm_seen[idx].mtime_sec = st->st_mtim.tv_sec;
+    db_prewarm_seen[idx].mtime_nsec = st->st_mtim.tv_nsec;
+    db_prewarm_seen[idx].valid = 1;
+}
+
+static void *db_prewarm_worker(void *arg) {
+    (void)arg;
+    prctl(PR_SET_NAME, "EngineXPrewarm", 0, 0, 0);
+    long online = sysconf(_SC_NPROCESSORS_ONLN);
+    if (online > 1) {
+        cpu_set_t cp;
+        CPU_ZERO(&cp);
+        CPU_SET((int)(online - 1), &cp);
+        (void)sched_setaffinity(0, sizeof cp, &cp);
+    }
+    struct sched_param sp = {.sched_priority = 0};
+#ifdef SCHED_IDLE
+    if (sched_setscheduler(0, SCHED_IDLE, &sp) != 0)
+#endif
+    {
+        (void)sp;
+        setpriority(PRIO_PROCESS, 0, 19);
+    }
+    syscall(SYS_ioprio_set, 1, 0, (3 << 13) | 0); /* IOPRIO_CLASS_IDLE */
+
+    unsigned char *buf = NULL;
+    for (;;) {
+        char path[PATH_MAX];
+        pthread_mutex_lock(&db_prewarm_mu);
+#ifdef ENGINE_UI_HOOK_TEST
+        while (db_prewarm_head == db_prewarm_tail || db_prewarm_test_hold) {
+#else
+        while (db_prewarm_head == db_prewarm_tail) {
+#endif
+            free(buf);
+            buf = NULL;
+            db_prewarm_busy = 0;
+            pthread_cond_broadcast(&db_prewarm_idle_cv);
+            pthread_cond_wait(&db_prewarm_cv, &db_prewarm_mu);
+        }
+        db_prewarm_busy = 1;
+        snprintf(path, sizeof path, "%s", db_prewarm_queue[db_prewarm_head % DB_PREWARM_QUEUE_CAP]);
+        db_prewarm_head++;
+        pthread_mutex_unlock(&db_prewarm_mu);
+
+        int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+        if (fd < 0) continue;
+        struct stat st;
+        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) {
+            close(fd);
+            continue;
+        }
+        pthread_mutex_lock(&db_prewarm_mu);
+        int already = db_prewarm_seen_has_locked(&st);
+        pthread_mutex_unlock(&db_prewarm_mu);
+        if (already) {
+            __atomic_add_fetch(&db_prewarm_skipped_dedup, 1ULL, __ATOMIC_RELAXED);
+            close(fd);
+            continue;
+        }
+        unsigned total_mib = sqlite_mem_total_mib();
+        unsigned min_avail = total_mib >= 1536 ? 384u : 256u;
+        if (db_prewarm_avail_mib() < min_avail) {
+            __atomic_add_fetch(&db_prewarm_skipped_mem, 1ULL, __ATOMIC_RELAXED);
+            close(fd);
+            continue;
+        }
+        if (!buf) buf = malloc(DB_PREWARM_CHUNK);
+        if (!buf) {
+            close(fd);
+            continue;
+        }
+        uint64_t cap = (uint64_t)(total_mib >= 3072 ? 192ULL : 96ULL) << 20;
+        uint64_t to_read = (uint64_t)st.st_size < cap ? (uint64_t)st.st_size : cap;
+        (void)posix_fadvise(fd, 0, (off_t)to_read, POSIX_FADV_SEQUENTIAL);
+        (void)posix_fadvise(fd, 0, (off_t)to_read, POSIX_FADV_WILLNEED);
+
+        uint64_t done = 0, next_yield = 4ULL << 20, next_memchk = 16ULL << 20;
+        while (done < to_read) {
+            size_t want = (size_t)(to_read - done < DB_PREWARM_CHUNK ? to_read - done : DB_PREWARM_CHUNK);
+            ssize_t nr = read(fd, buf, want);
+            if (nr <= 0) break;
+            done += (uint64_t)nr;
+            if (done >= next_memchk) {
+                next_memchk += 16ULL << 20;
+                if (db_prewarm_avail_mib() < min_avail) break;
+            }
+            if (done >= next_yield) {
+                next_yield += 4ULL << 20;
+                usleep(1000);
+            }
+        }
+        close(fd);
+        if (done > 0) {
+            pthread_mutex_lock(&db_prewarm_mu);
+            db_prewarm_seen_put_locked(&st);
+            pthread_mutex_unlock(&db_prewarm_mu);
+            __atomic_add_fetch(&db_prewarm_files_warmed, 1ULL, __ATOMIC_RELAXED);
+            __atomic_add_fetch(&db_prewarm_bytes_warmed, done, __ATOMIC_RELAXED);
+        }
+    }
+    return NULL;
+}
+
+static void db_prewarm_enqueue(const char *path) {
+    if (!path || !path[0] || strlen(path) >= PATH_MAX) return;
+    int need_start = 0;
+    unsigned long long dropped = 0;
+    pid_t pid = getpid();
+    pthread_mutex_lock(&db_prewarm_mu);
+    if (!db_prewarm_started || db_prewarm_pid != pid) {
+        if (db_prewarm_started && db_prewarm_pid != pid) {
+            db_prewarm_head = 0;
+            db_prewarm_tail = 0;
+            db_prewarm_busy = 0;
+        }
+        db_prewarm_pid = pid;
+        db_prewarm_started = 1;
+        need_start = 1;
+    }
+    int dup = 0;
+    for (unsigned i = db_prewarm_head; i != db_prewarm_tail; ++i) {
+        if (!strcmp(db_prewarm_queue[i % DB_PREWARM_QUEUE_CAP], path)) {
+            dup = 1;
+            break;
+        }
+    }
+    if (!dup) {
+        if ((unsigned)(db_prewarm_tail - db_prewarm_head) >= DB_PREWARM_QUEUE_CAP) {
+            db_prewarm_head++;
+            dropped = __atomic_add_fetch(&db_prewarm_dropped_overflow, 1ULL, __ATOMIC_RELAXED);
+        }
+        snprintf(db_prewarm_queue[db_prewarm_tail % DB_PREWARM_QUEUE_CAP], PATH_MAX, "%s", path);
+        db_prewarm_tail++;
+        pthread_cond_signal(&db_prewarm_cv);
+    }
+    pthread_mutex_unlock(&db_prewarm_mu);
+    if (dropped == 1 || (dropped > 1 && (dropped & (dropped - 1)) == 0))
+        fprintf(stderr, "engine-ui-hook: prewarm queue full, evicted oldest entry (total=%llu)\n", dropped);
+    if (need_start) start_thread(db_prewarm_worker);
+}
+
+__attribute__((unused)) static void db_prewarm_wait_idle_for_test(void) {
+    pthread_mutex_lock(&db_prewarm_mu);
+    while (db_prewarm_head != db_prewarm_tail || db_prewarm_busy)
+        pthread_cond_wait(&db_prewarm_idle_cv, &db_prewarm_mu);
+    pthread_mutex_unlock(&db_prewarm_mu);
+}
+
 static void tune_database(int rc, const char *filename, void **db) {
-    if (rc || !db || !*db || (filename && !strcmp(filename, ":memory:")) || !hf_on(HF_SQLITE_TUNING)) return;
-    sqlite_exec_original(*db, "PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -8000;",
-                         NULL, NULL, NULL);
+    if (rc || !db || !*db || !hf_on(HF_SQLITE_TUNING)) return;
+    char local_path[PATH_MAX];
+    int is_mem = 0, is_net = 0;
+    int local_ok = sqlite_extract_local_path(filename, local_path, sizeof local_path, &is_mem, &is_net);
+    if (is_mem) return;
+    if (!is_net && local_ok) sc_stream_ov_invalidate_neg_cache();
+    if (!is_net && local_ok && sqlite_is_master_db(local_path)) {
+        unsigned mem = sqlite_mem_total_mib();
+        int cache_kb;
+        long long mmap_bytes;
+#if defined(__aarch64__)
+        if (mem >= 3072) { cache_kb = 32000; mmap_bytes = 67108864LL; }
+        else { cache_kb = 24000; mmap_bytes = 33554432LL; }
+#else
+        if (mem >= 1536) { cache_kb = 24000; mmap_bytes = 33554432LL; }
+        else { cache_kb = 16000; mmap_bytes = 16777216LL; }
+#endif
+        /* Removable USB/SD hot-unplug delivers SIGBUS on active SQLite mmap mappings; restrict mmap_size > 0 strictly to verified internal storage. */
+        if (!sqlite_is_verified_internal_path(local_path)) mmap_bytes = 0;
+        char sql[256];
+        snprintf(sql, sizeof sql,
+                 "PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; "
+                 "PRAGMA main.cache_size = -%d; PRAGMA main.mmap_size = %lld;",
+                 cache_kb, mmap_bytes);
+        sqlite_exec_original(*db, sql, NULL, NULL, NULL);
+    } else {
+        sqlite_exec_original(*db, "PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -8000; PRAGMA main.mmap_size = 0;",
+                             NULL, NULL, NULL);
+    }
+    if (!is_net && local_ok && is_engine() && sqlite_is_prewarm_db(local_path))
+        db_prewarm_enqueue(local_path);
 }
 
 static int __attribute__((used)) tuned_sqlite_open_v2(const char *filename, void **db, int flags, const char *vfs) {
@@ -5192,7 +5927,16 @@ static void rbs_fill_path(void *db, const char *main, const char *path, int n) {
 }
 
 static int rbx_prepare(void *db, const char *sql, int n, unsigned flags, void *old, void **stmt, const char **tail) {
-    if (!analysis_filling && sql && sql[0] == 'S') rbx_fill(db, 0, sql, n);
+    sc_rbb_bump_prep_epoch();
+    if (!analysis_filling && sql) {
+        int rem = n;
+        const char *s = sc_sql_skip_ws_and_comments_n(sql, n, &rem);
+        if (s && (rem < 0 || (size_t)rem > sizeof SC_RBX_ANALYSIS_SELECT - 1) &&
+            sc_sql_istarts_with_n(s, rem, "SELECT", 6) &&
+            (rem < 0 || rem > 6) &&
+            (sc_sql_is_ws((unsigned char)s[6]) || s[6] == '/' || s[6] == '-'))
+            rbx_fill(db, 0, s, rem);
+    }
     return rbx_prepare_original(db, sql, n, flags, old, stmt, tail);
 }
 
@@ -5200,29 +5944,45 @@ static int rbx_bind(void *stmt, int i, long long value) {
     int rc = rbx_bind_original(stmt, i, value);
     if (!rc && i == 1 && value > 0 && !analysis_filling && stmt) {
         const char *sql = rbx_statement_sql(stmt);
-        const int track_read = sc_shadow_analysis_bound(sql);
-        const int perf_read = !track_read && sc_rbx_analysis_bound(sql);
-        const int analysis_read = track_read || perf_read;
-        const char *drive = analysis_read && sc_rbs_enabled ? sc_rbs_drive(&rbx_sqlite, rbx_statement_db(stmt)) : NULL;
-        if (drive)
-            rbs_fill(rbx_statement_db(stmt), drive, value, 1);
-        else if (rbx_prepare_original && analysis_read)
-            rbx_fill(rbx_statement_db(stmt), value, NULL, 0);
-        if (rbx_prepare_original && perf_read)
-            stream_ov_fill(rbx_statement_db(stmt), value);
-        if (shadow_analysis_enabled && track_read)
-            shadow_fill(rbx_statement_db(stmt), value);
+        const char *s = sc_sql_skip_ws_and_comments(sql);
+        if (s && sc_sql_istarts_with_n(s, -1, "SELECT", 6) &&
+            (sc_sql_is_ws((unsigned char)s[6]) || s[6] == '/' || s[6] == '-')) {
+            const char *after = sc_sql_skip_ws_and_comments(s + 6);
+            const int track_read = (after && sc_sql_istarts_with_n(after, -1, "t.", 2))
+                                       ? sc_shadow_analysis_bound(s) : 0;
+            const int perf_read = (!track_read && after && sc_sql_istarts_with_n(after, -1, "tr", 2))
+                                      ? sc_rbx_analysis_bound(s) : 0;
+            if (track_read || perf_read) {
+                const char *drive = sc_rbs_enabled ? sc_rbs_drive(&rbx_sqlite, rbx_statement_db(stmt)) : NULL;
+                if (drive)
+                    rbs_fill(rbx_statement_db(stmt), drive, value, 1);
+                else if (rbx_prepare_original)
+                    rbx_fill(rbx_statement_db(stmt), value, NULL, 0);
+                if (rbx_prepare_original && perf_read)
+                    stream_ov_fill(rbx_statement_db(stmt), value);
+                if (shadow_analysis_enabled && track_read)
+                    shadow_fill(rbx_statement_db(stmt), value);
+            }
+        }
     }
     return rc;
 }
 
 static int rbx_bind_text(void *stmt, int i, const char *text, int n, void (*dtor)(void *)) {
     if ((i == 1 || i == 2) && text && n && *text && !analysis_filling && stmt && sc_rbs_enabled) {
-        const int max_i = sc_rbs_path_bound(rbx_statement_sql(stmt));
-        if (max_i && i <= max_i) {
-            void *db = rbx_statement_db(stmt);
-            const char *drive = db ? sc_rbs_drive(&rbx_sqlite, db) : NULL;
-            if (drive) rbs_fill_path(db, drive, text, n);
+        const char *sql = rbx_statement_sql(stmt);
+        const char *s = sc_sql_skip_ws_and_comments(sql);
+        if (s && sc_sql_istarts_with_n(s, -1, "SELECT", 6) &&
+            (sc_sql_is_ws((unsigned char)s[6]) || s[6] == '/' || s[6] == '-')) {
+            const char *after = sc_sql_skip_ws_and_comments(s + 6);
+            if (after && sc_sql_istarts_with_n(after, -1, "t.", 2)) {
+                const int max_i = sc_rbs_path_bound(s);
+                if (max_i && i <= max_i) {
+                    void *db = rbx_statement_db(stmt);
+                    const char *drive = db ? sc_rbs_drive(&rbx_sqlite, db) : NULL;
+                    if (drive) rbs_fill_path(db, drive, text, n);
+                }
+            }
         }
     }
     return rbx_bind_text_original(stmt, i, text, n, dtor);
@@ -5297,6 +6057,7 @@ A32_ONLY static void install_rekordbox_analysis(uintptr_t base, size_t page) {
             sc_rbx_load_track_map();
             redirect_function(HF_GATEWAY, entry, rbx_prepare, page);
             redirect_function(HF_GATEWAY, bind, rbx_bind, page);
+            __atomic_store_n(&sc_rbb_use_prep_epoch, 1, __ATOMIC_RELEASE);
             rbx_bind_installed = 1;
             fprintf(stderr, "engine-ui-hook: rekordbox analysis for streamed tracks enabled\n");
         }
@@ -6916,7 +7677,6 @@ static char *rbb_realpath_after(int saved, char *got, const char *path, char *re
     return art;
 }
 
-static void *realpath_cache;
 HF_INTERPOSE(HF_ALWAYS)
 char *realpath(const char *restrict path, char *restrict resolved) {
     char *(*real)(const char *, char *) = next_symbol(&realpath_cache, "realpath");

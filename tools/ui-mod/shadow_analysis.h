@@ -10,6 +10,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "sql_match.h"
 
 #define SC_SHADOW_SELECT "SELECT trackId, trackData, overviewWaveFormData, beatData, quickCues, loops, thirdPartySourceId, activeOnLoadLoops FROM PerformanceData WHERE trackId = "
 #define SC_SHADOW_TRACK_READ "SELECT t.id, t.playOrder, t.length, t.bpm, t.year, t.path, "
@@ -27,11 +28,11 @@ struct sc_shadow_sqlite {
 
 static int sc_shadow_analysis_bound(const char *sql) {
     // Engine has already copied isAnalyzed by the time it binds PerformanceData.
-    if (!sql || strncmp(sql, SC_SHADOW_TRACK_READ, sizeof SC_SHADOW_TRACK_READ - 1)) return 0;
-    const char *where = strstr(sql, " WHERE t.id = ?");
-    if (!where || strchr(sql, '?') != where + sizeof " WHERE t.id = " - 1) return 0;
-    for (sql = where + sizeof " WHERE t.id = ?" - 1; *sql == ' ' || *sql == ';'; sql++) {}
-    return !*sql;
+    const char *s = sc_sql_skip_ws_and_comments(sql);
+    if (!s || !sc_sql_istarts_with_n(s, -1, SC_SHADOW_TRACK_READ, sizeof SC_SHADOW_TRACK_READ - 1)) return 0;
+    const char *where = sc_sql_istrstr(s, " WHERE t.id = ?");
+    if (!where || strchr(s, '?') != where + sizeof " WHERE t.id = " - 1) return 0;
+    return sc_sql_only_trailing_ws_semi_comments(where + sizeof " WHERE t.id = ?" - 1);
 }
 
 static char *sc_shadow_hex(char *dst, const unsigned char *src, size_t n) {
