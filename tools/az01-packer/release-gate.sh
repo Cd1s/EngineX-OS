@@ -58,6 +58,39 @@ check() { # <name> <command...>: PASS when the command succeeds
 json() { # <file> <python expression over j>: e.g. j["currentVersion"] == "5.3.0.1"
     python3 -I -c 'import json,sys; j=json.load(open(sys.argv[1])); sys.exit(0 if eval(sys.argv[2]) else 1)' "$1" "$2"
 }
+check_single_resident_suite() {
+    python3 -I - "$1/proc" "${QEMU_INTERP:-}" <<'PY'
+import glob, os, sys
+proc, qemu = sys.argv[1], sys.argv[2]
+ss, extra = 0, []
+for p in glob.glob(os.path.join(proc, '[0-9]*/cmdline')):
+    try:
+        args = [a for a in open(p, 'rb').read().split(b'\0') if a]
+    except OSError:
+        continue
+    vals = [a.decode('utf-8', 'replace') for a in args]
+    if qemu and vals and vals[0] == qemu:
+        vals = vals[1:]
+    head = [os.path.basename(v) for v in vals[:2]]
+    if 'stream-sync' in head:
+        ss += 1
+    for leg in ('rb-bridge', 'enginex-deemixd'):
+        if leg in head:
+            extra.append(f'{p}:{vals[:3]}')
+sys.exit(0 if ss == 1 and not extra else 1)
+PY
+}
+prolink_udp_ports() {
+    awk 'NR > 1 { n = split($2, a, ":"); p = toupper(a[n]); if (p == "C350" || p == "C351" || p == "C352") print p }' \
+        "$1/proc/net/udp" "$1/proc/net/udp6" 2>/dev/null | sort -u | tr '\n' ' '
+}
+prolink_udp_50000_50002() {
+    local p; p=$(prolink_udp_ports "$1")
+    grep -qw C350 <<< "$p" && grep -qw C352 <<< "$p"
+}
+prolink_udp_closed_and_clean() {
+    [ -z "$(prolink_udp_ports "$1")" ] && [ ! -e "$1/tmp/enginex-prolink.json" ]
+}
 wait_for() { # <seconds> <command...>
     local end=$((SECONDS + $1)); shift
     until "$@" 2>/dev/null; do [ "$SECONDS" -lt "$end" ] || return 1; sleep 2; done
@@ -418,8 +451,15 @@ SH
         phone=$(python3 -I -c 'import json,sys,urllib.parse as u; p=u.urlsplit(json.load(open(sys.argv[1]))["target"]); print(p.path + "?" + p.query)' "$W/new-beatport-login.json" 2>/dev/null || :)
         check "new: Beatport phone login page" bash -c "curl -sf 'http://127.0.0.1:8080$phone' | grep -q 'Beatport'"
         check "new: UI pack carries the Beatport source" grep -rqs 'id: "beatport"' "$W/data/enginex/ui/packs/$LANG_PACK"
+        check "new: single 3-in-1 stream-sync daemon running (0 standalone rb-bridge/deemixd)" check_single_resident_suite "$R"
         curl -sf http://127.0.0.1:6595/healthz > "$W/new-deemixd.json" || :
-        check "new: deemixd /healthz" json "$W/new-deemixd.json" "j.get('ok') is True"
+        check "new: embedded deemixd /healthz" json "$W/new-deemixd.json" "j.get('ok') is True"
+        check "new: Pro DJ Link UDP 50000-50002 closed when prolink_share=0" test -z "$(prolink_udp_ports "$R")"
+        curl -sf -X POST "http://127.0.0.1:8080$N_API/prolink?share=1" > "$W/new-prolink-on.json" || :
+        check "new: embedded Pro DJ Link opens UDP 50000 and 50002 when prolink_share=1" wait_for 10 prolink_udp_50000_50002 "$R"
+        printf '{"devices":[{"number":4,"name":"Stale Gate"}]}\n' > "$R/tmp/enginex-prolink.json"
+        curl -sf -X POST "http://127.0.0.1:8080$N_API/prolink?share=0" > "$W/new-prolink-off.json" || :
+        check "new: embedded Pro DJ Link closes UDP 50000-50002 and cleans stale snapshot on prolink_share=0" wait_for 10 prolink_udp_closed_and_clean "$R"
         curl -sf -X POST -d '{"number":1,"name":"CDJ-3000","track_id":77,"bpm":128.0,"playing":true,"title":"Prolink Gate"}' http://127.0.0.1:8080$N_API/prolink > "$W/new-prolink.json" || :
         check "new: Pro DJ Link loopback API syncs CDJ-3000 to Deck 3 (#51)" json "$W/new-prolink.json" "j.get('enabled') is True and j.get('decks', {}).get('3', {}).get('title') == 'Prolink Gate'"
         curl -sf -X POST "http://127.0.0.1:8080$N_API/broadcast/metadata?artist=Denon&title=Prime" > "$W/new-broadcast.json" || :
@@ -466,8 +506,10 @@ SH
         curl -sf http://127.0.0.1:8080$N_API/ui > "$W/boot2-ui.json" || :
         check "boot2: GET $N_API/ui reports $NEWV and persisted upfaderEcho" \
             json "$W/boot2-ui.json" "j.get('version') == '$NEWV' and j.get('upfaderEcho') is True"
+        check "boot2: single 3-in-1 stream-sync daemon running (0 standalone rb-bridge/deemixd)" check_single_resident_suite "$R"
+        check "boot2: Pro DJ Link UDP 50000-50002 closed when prolink_share=0" test -z "$(prolink_udp_ports "$R")"
         curl -sf http://127.0.0.1:6595/healthz > "$W/boot2-deemixd.json" || :
-        check "boot2: deemixd /healthz" json "$W/boot2-deemixd.json" "j.get('ok') is True"
+        check "boot2: embedded deemixd /healthz" json "$W/boot2-deemixd.json" "j.get('ok') is True"
     fi
     if [ "$name" != old ]; then
         # This image must not be offered the release it was built for (a same-version

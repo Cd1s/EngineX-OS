@@ -207,10 +207,12 @@ type Server struct {
 	spotifyMDNSMu   sync.Mutex
 	spotifyMDNSStop chan struct{}
 
-	callbacksMu          sync.RWMutex
-	onProlinkChange      func(bool)
-	onHookFeaturesChange func()
-	onModsChange         func()
+	callbacksMu            sync.RWMutex
+	onProlinkChange        func(bool)
+	onHookFeaturesChange   func()
+	onModsChange           func()
+	embeddedProlinkManaged atomic.Bool
+	prolinkShareOn         atomic.Bool
 
 	streamOvMu sync.Mutex
 	streamOv   *streamOverviewQueue
@@ -662,6 +664,15 @@ func (s *Server) ObserveProlinkDevice(d prolink.Device) {
 	postedDevices[s][key] = mergeDevice(postedDevices[s][key], d)
 }
 
+// SetEmbeddedProlinkManaged records whether in-process Pro DJ Link management
+// owns liveProlinkStatePath, so stale snapshots are ignored when prolink_share=0.
+func (s *Server) SetEmbeddedProlinkManaged(on bool) {
+	if s == nil {
+		return
+	}
+	s.embeddedProlinkManaged.Store(on)
+}
+
 // ClearEmbeddedProlink releases Pro DJ Link device tables and CDJ shadow state on disable.
 func (s *Server) ClearEmbeddedProlink() {
 	if s == nil {
@@ -670,6 +681,9 @@ func (s *Server) ClearEmbeddedProlink() {
 	prolinkMu.Lock()
 	delete(postedDevices, s)
 	prolinkMu.Unlock()
+	if s.cfg.StateDir != "" {
+		_ = os.Remove(filepath.Join(s.cfg.StateDir, "prolink.json"))
+	}
 	if s.shadow != nil {
 		s.shadow.clearCDJ()
 	}

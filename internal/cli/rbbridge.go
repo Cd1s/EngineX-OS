@@ -261,9 +261,11 @@ func runProlinkLoop(ctx context.Context, opts prolinkRunOpts) error {
 		}
 	}
 
+	loopCtx, loopCancel := context.WithCancel(ctx)
+	defer loopCancel()
 	if opts.RunCacheCleanup {
 		_ = applyRBBridgeResourceGuard(resourceguard.DefaultConfig())
-		go watchProlinkCacheCleanup(ctx)
+		go watchProlinkCacheCleanup(loopCtx)
 	}
 	// Packets arrive many times a second; snapshot at most every 500 ms and only when something changed.
 	var dirty, verbose atomic.Bool
@@ -278,7 +280,7 @@ func runProlinkLoop(ctx context.Context, opts prolinkRunOpts) error {
 		defer tick.Stop()
 		for {
 			select {
-			case <-ctx.Done():
+			case <-loopCtx.Done():
 				if opts.StateFile != "" && dirty.Swap(false) {
 					writeState(opts.StateFile, prolink.BuildSnapshot(discovery.Devices(time.Now())))
 				}
@@ -296,7 +298,7 @@ func runProlinkLoop(ctx context.Context, opts prolinkRunOpts) error {
 			}
 		}
 	}()
-	err := discovery.Listen(ctx, opts.BindIP, func(d prolink.Device) {
+	err := discovery.Listen(loopCtx, opts.BindIP, func(d prolink.Device) {
 		if verbose.Load() && opts.Emit != nil {
 			opts.Emit(d)
 		}
@@ -306,8 +308,9 @@ func runProlinkLoop(ctx context.Context, opts prolinkRunOpts) error {
 		devices.packet(log.Print, d, time.Now())
 		dirty.Store(true)
 	})
+	loopCancel()
 	<-snapDone
-	if errors.Is(err, context.Canceled) {
+	if errors.Is(err, context.Canceled) && ctx.Err() != nil {
 		return nil
 	}
 	if opts.DeferOnBusy && errors.Is(err, syscall.EADDRINUSE) {

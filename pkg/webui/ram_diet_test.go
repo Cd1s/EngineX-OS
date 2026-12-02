@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/Cd1s/EngineX-OS/pkg/prolink"
 )
 
 func TestBroadcastIdleZeroAlloc(t *testing.T) {
@@ -177,5 +179,140 @@ func TestProlinkDiagOffDoesNotFailUDP50000(t *testing.T) {
 	raw, err := json.Marshal(d.checks())
 	if err != nil || bytes.Contains(raw, []byte("50000")) && net.ParseIP("192.0.2.10") == nil {
 		t.Fatal(err)
+	}
+}
+
+func TestProlinkDisabledIgnoresStaleLiveSnapshotAndDiagPeers(t *testing.T) {
+	uiDir := t.TempDir()
+	stateDir := t.TempDir()
+	staleLive := filepath.Join(t.TempDir(), "enginex-prolink.json")
+	t.Setenv("ENGINEX_PROLINK_STATE", staleLive)
+	procNetDir = t.TempDir()
+	t.Cleanup(func() { procNetDir = "/proc/net" })
+
+	if err := os.WriteFile(filepath.Join(uiDir, "settings.conf"), []byte("prolink_share=0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snapBytes, _ := json.Marshal(prolink.Snapshot{
+		UpdatedAt: time.Now(),
+		Devices: []prolink.Device{{
+			Number:   1,
+			Name:     "CDJ-3000",
+			Address:  "192.0.2.44",
+			BPM:      128,
+			Playing:  true,
+			LastSeen: time.Now(),
+		}},
+	})
+	if err := os.WriteFile(staleLive, snapBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	s := New(Config{AccessToken: "tok", UIDir: uiDir, StateDir: stateDir}, nil)
+	defer s.Close()
+	s.SetEmbeddedProlinkManaged(true)
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/enginex/prolink", nil)
+	req.RemoteAddr = "127.0.0.1:4000"
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /v1/enginex/prolink = %d: %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Share   bool                      `json:"share"`
+		Devices []prolink.Device          `json:"devices"`
+		Decks   map[string]prolink.Device `json:"decks"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Share || len(resp.Devices) != 0 || len(resp.Decks) != 0 {
+		t.Fatalf("served stale snapshot while prolink_share=0: %+v", resp)
+	}
+
+	diagReq := httptest.NewRequest(http.MethodGet, "/api/prolink/diag", nil)
+	diagReq.RemoteAddr = "192.0.2.9:1"
+	diagReq.Header.Set("Authorization", "Bearer tok")
+	diagW := httptest.NewRecorder()
+	s.ServeHTTP(diagW, diagReq)
+	if diagW.Code != http.StatusOK {
+		t.Fatalf("GET /api/prolink/diag = %d: %s", diagW.Code, diagW.Body.String())
+	}
+	var diag prolinkDiag
+	if err := json.Unmarshal(diagW.Body.Bytes(), &diag); err != nil {
+		t.Fatal(err)
+	}
+	if len(diag.Peers) != 0 {
+		t.Fatalf("diag exposed %d stale peers while prolink_share=0: %+v", len(diag.Peers), diag.Peers)
+	}
+	for _, c := range diag.Checks {
+		if c.Level == "FAIL" && (c.Item == "udp 50000" || c.Item == "udp 50001" || c.Item == "udp 50002") {
+			t.Fatalf("diag emitted UDP FAIL while prolink_share=0: %+v", c)
+		}
+	}
+
+	// Enabling prolink_share resumes reading live snapshot cleanly.
+	if err := os.WriteFile(filepath.Join(uiDir, "settings.conf"), []byte("prolink_share=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w2 := httptest.NewRecorder()
+	s.ServeHTTP(w2, req)
+	var resp2 struct {
+		Share   bool                      `json:"share"`
+		Devices []prolink.Device          `json:"devices"`
+		Decks   map[string]prolink.Device `json:"decks"`
+	}
+	if err := json.Unmarshal(w2.Body.Bytes(), &resp2); err != nil {
+		t.Fatal(err)
+	}
+	if !resp2.Share || len(resp2.Devices) != 1 || resp2.Decks["1"].Name != "CDJ-3000" {
+		t.Fatalf("live snapshot not visible after enabling prolink_share=1: %+v", resp2)
+	}
+}
+
+func TestProlinkToggleDoesNotDeadlockWithExportPeers(t *testing.T) {
+	uiDir := t.TempDir()
+	stateDir := t.TempDir()
+	t.Setenv("ENGINEX_PROLINK_STATE", filepath.Join(t.TempDir(), "none.json"))
+	if err := os.WriteFile(filepath.Join(uiDir, "settings.conf"), []byte("prolink_share=0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := New(Config{AccessToken: "tok", UIDir: uiDir, StateDir: stateDir}, nil)
+	defer s.Close()
+	if s.prolinkExport == nil {
+		t.Fatal("expected default non-nil prolinkExport")
+	}
+	s.SetEmbeddedProlinkManaged(true)
+
+	call := func(target string) int {
+		done := make(chan int, 1)
+		go func() {
+			req := httptest.NewRequest(http.MethodPost, target, nil)
+			req.RemoteAddr = "127.0.0.1:4000"
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, req)
+			done <- w.Code
+		}()
+		select {
+		case code := <-done:
+			return code
+		case <-time.After(5 * time.Second):
+			t.Fatalf("deadlock toggling %s with non-nil prolinkExport", target)
+			return 0
+		}
+	}
+
+	if code := call("/v1/enginex/prolink?share=1"); code != http.StatusOK {
+		t.Fatalf("POST /v1/enginex/prolink?share=1 = %d", code)
+	}
+	if code := call("/v1/enginex/prolink?share=0"); code != http.StatusOK {
+		t.Fatalf("POST /v1/enginex/prolink?share=0 = %d", code)
+	}
+	if code := call("/v1/enginex/ui?prolinkShare=1"); code != http.StatusOK {
+		t.Fatalf("POST /v1/enginex/ui?prolinkShare=1 = %d", code)
+	}
+	if code := call("/v1/enginex/ui?prolinkShare=0"); code != http.StatusOK {
+		t.Fatalf("POST /v1/enginex/ui?prolinkShare=0 = %d", code)
 	}
 }

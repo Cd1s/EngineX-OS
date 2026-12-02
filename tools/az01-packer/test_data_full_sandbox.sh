@@ -470,13 +470,37 @@ if unit_up enginex-sshd.service && [ -s "$C/data/enginex/authorized_keys" ]; the
 else
     up ssh-login DOWN 'unit not started'
 fi
+udp_prolink_open() {
+    awk 'NR > 1 { n = split($2, a, ":"); p = toupper(a[n]); if (p == "C350" || p == "C351" || p == "C352") found = 1 } END { exit !found }' \
+        "$R/proc/net/udp" "$R/proc/net/udp6" 2>/dev/null
+}
+deemixd_healthy() {
+    curl -sf http://127.0.0.1:6595/healthz | grep -Eq '"ok"[[:space:]]*:[[:space:]]*true'
+}
+prolink_disabled_clean() {
+    ! udp_prolink_open && [ ! -e "$R/tmp/enginex-prolink.json" ]
+}
 # shellcheck disable=SC2046
-in_root $(unit_exec stream-sync.service) > "$C/stream-sync.log" 2>&1 & pids+=($!)
+in_root $(unit_exec stream-sync.service) > "$C/stream-sync.log" 2>&1 & ss_pid=$! pids+=("$ss_pid")
 in_root ENGINEX_BOOT_POLL_INTERVAL=1 /etc/enginex/engine-ui-guard watch > "$C/guardian.log" 2>&1 & guard=$! pids+=($!)
 if wait_for 25 curl -sf -o /dev/null http://127.0.0.1:8080/boot-status; then up web-console up; else up web-console DOWN "$(tail -1 "$C/stream-sync.log" | cut -c1-120)"; fi
-if wait_for 10 curl -sf -o /dev/null http://127.0.0.1:6595/healthz; then up deemixd up; else up deemixd DOWN "$(tail -1 "$C/stream-sync.log" | cut -c1-120)"; fi
-sleep 3
-if in_root /usr/local/bin/rb-bridge --watch > "$C/rb-bridge.log" 2>&1; then up rb-bridge up; else up rb-bridge DOWN "$(tail -1 "$C/rb-bridge.log" | cut -c1-120)"; fi
+if wait_for 10 deemixd_healthy; then up embedded-deemixd up; else up embedded-deemixd DOWN "$(tail -1 "$C/stream-sync.log" | cut -c1-120)"; fi
+sleep 1
+if kill -0 "$ss_pid" 2>/dev/null && ! udp_prolink_open; then up prolink-gated up; else up prolink-gated DOWN "udp 50000-50002 open while prolink_share=0 or stream-sync exited"; fi
+if [ "$SCEN" = normal ]; then
+    curl -sf -X POST 'http://127.0.0.1:8080/v1/enginex/prolink?share=1' >/dev/null 2>&1 || :
+    if wait_for 10 udp_prolink_open; then
+        printf '{"devices":[{"number":4,"name":"Stale"}]}\n' > "$R/tmp/enginex-prolink.json"
+        curl -sf -X POST 'http://127.0.0.1:8080/v1/enginex/prolink?share=0' >/dev/null 2>&1 || :
+        if wait_for 10 prolink_disabled_clean; then
+            up prolink-toggle up
+        else
+            up prolink-toggle DOWN "udp 50000-50002 or stale /tmp/enginex-prolink.json stayed after prolink?share=0"
+        fi
+    else
+        up prolink-toggle DOWN "udp 50000-50002 did not open on prolink?share=1"
+    fi
+fi
 if kill -0 "$guard" 2> /dev/null; then up boot-watch up; else up boot-watch DOWN "$(tail -1 "$C/guardian.log" | cut -c1-120)"; fi
 if [ "$SCEN" = install ]; then
     chroot "$R" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
@@ -507,7 +531,7 @@ sync
 }
 # --- what must hold after the boot order: every scenario starts everything, with or without room
 check "$SCEN: prepare ends with success" test "$RC_prepare" = 0
-check "$SCEN: our target, our SSH unit and its key login, the web console, the downloader, the bridge and the boot watch are up" \
+check "$SCEN: our target, our SSH unit and its key login, the web console, embedded deemixd, feature-gated Pro DJ Link and the boot watch are up" \
     awk -F '\t' -v s="$SCEN" '$1 == s && $3 == "DOWN" { bad = 1 } END { exit bad }' "$W/up.tsv"
 lines=$(grep -c '^enginex-prepare: internal storage is full' "$C/prepare.log" || :)
 case $SCEN in

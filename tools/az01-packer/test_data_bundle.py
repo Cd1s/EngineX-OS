@@ -1100,8 +1100,12 @@ exec REAL "$@"
         self.assertTrue((run_dir / 'enginex-boot-converted').exists() and (run_dir / 'enginex-tz-newer').exists())
         self.assertIn(('stop ' + legacy.DEEMIX_UNIT), cmds)
         self.assertIn(('reset-failed ' + legacy.DEEMIX_UNIT), cmds)
-        self.assertIn('stop --no-block enginex-rb-bridge.service enginex-deemixd.service', cmds)
+        self.assertIn('stop enginex-rb-bridge.service enginex-deemixd.service', cmds)
         self.assertIn('restart --no-block enginex-stream-sync.service engine-guardian.service', cmds)
+        self.assertLess(
+            cmds.index('stop enginex-rb-bridge.service enginex-deemixd.service'),
+            cmds.index('restart --no-block enginex-stream-sync.service engine-guardian.service'),
+        )
         drop = (units / 'engine.service.d/99-enginex.conf').read_text()
         self.assertNotIn((legacy.PROJECT), drop.replace((legacy.DATA_DIR), ''))
         self.assertIn('Wants=enginex-stream-sync.service engine-guardian.service', drop)
@@ -1465,7 +1469,14 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
             self.assertFalse(deemix.exists(), f'legacy deemixd unit kept under {conf!r}')
             self.assertEqual(' '.join([os.path.basename(line.split()[0]), *line.split()[1:]]),
                              'systemctl restart --no-block enginex-stream-sync.service engine-guardian.service')
-            self.assertIn('stop --no-block enginex-rb-bridge.service enginex-deemixd.service', self.host_commands.read_text())
+            log = self.host_commands.read_text()
+            self.assertIn('stop enginex-rb-bridge.service enginex-deemixd.service', log)
+            self.assertNotIn('stop --no-block enginex-rb-bridge.service enginex-deemixd.service', log)
+            self.assertLess(
+                log.index('stop enginex-rb-bridge.service enginex-deemixd.service'),
+                log.index('restart --no-block enginex-stream-sync.service engine-guardian.service'),
+                log,
+            )
             wants = (units / 'engine.service.d/99-enginex.conf').read_text()
             self.assertIn('Wants=enginex-stream-sync.service engine-guardian.service', wants)
         self.assertTrue((dest / 'bundle/bin/rb-bridge').exists() and (dest / 'bundle/bin/enginex-deemixd').exists())

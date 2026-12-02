@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -230,5 +231,86 @@ func TestEmbeddedDeemixdDefersToExternalListener(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusTeapot {
 		t.Fatalf("external listener status = %d, want %d", resp.StatusCode, http.StatusTeapot)
+	}
+}
+
+func TestEmbeddedDeemixdRetriesAfterExternalListenerCloses(t *testing.T) {
+	oldOff := deemixdOff
+	oldFlag := deemixdPausedFlag
+	oldBackoffs := embedRetryBackoffs
+	t.Cleanup(func() {
+		deemixdOff = oldOff
+		deemixdPausedFlag = oldFlag
+		embedRetryBackoffs = oldBackoffs
+	})
+	var off atomic.Bool
+	deemixdOff = func() bool { return off.Load() }
+	deemixdPausedFlag = filepath.Join(t.TempDir(), "absent-paused.json")
+	embedRetryBackoffs = []time.Duration{15 * time.Millisecond, 25 * time.Millisecond, 40 * time.Millisecond}
+
+	extLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := extLn.Addr().String()
+	extClosed := false
+	defer func() {
+		if !extClosed {
+			_ = extLn.Close()
+		}
+	}()
+
+	mgr := newEmbeddedDeemixd(true, addr, t.TempDir(), t.TempDir())
+	t.Cleanup(mgr.Stop)
+
+	mgr.Reconcile()
+	if mgr.Running() {
+		t.Fatal("embedded deemixd must defer while external listener owns addr")
+	}
+
+	// Closing the external listener must allow automatic retry recovery without another Reconcile call.
+	_ = extLn.Close()
+	extClosed = true
+	waitFor(t, "embedded deemixd did not recover after external listener closed", mgr.Running)
+
+	resp, err := http.Get("http://" + addr + "/healthz")
+	if err != nil {
+		t.Fatalf("GET /healthz after recovery: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /healthz after recovery status = %d", resp.StatusCode)
+	}
+	if mgr.Server().ActiveAllocations() {
+		t.Fatal("recovered embedded deemixd eagerly allocated download workers on /healthz")
+	}
+
+	// Disabling while a retry timer is armed cancels the retry cleanly.
+	mgr.Stop()
+	extLn2, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr2 := extLn2.Addr().String()
+	ext2Closed := false
+	defer func() {
+		if !ext2Closed {
+			_ = extLn2.Close()
+		}
+	}()
+
+	mgr2 := newEmbeddedDeemixd(true, addr2, t.TempDir(), t.TempDir())
+	t.Cleanup(mgr2.Stop)
+	mgr2.Reconcile()
+	if mgr2.Running() {
+		t.Fatal("expected mgr2 to defer on busy addr")
+	}
+	off.Store(true)
+	mgr2.Reconcile()
+	_ = extLn2.Close()
+	ext2Closed = true
+	time.Sleep(60 * time.Millisecond)
+	if mgr2.Running() || listening(addr2) {
+		t.Fatal("embedded deemixd started despite being disabled while retry timer was armed")
 	}
 }

@@ -186,6 +186,8 @@ func StreamSync(args []string) error {
 		default:
 		}
 	}
+	deemixMgr.onRetry = triggerReconcile
+	prolinkMgr.onRetry = triggerReconcile
 	ui.SetOnProlinkChange(func(bool) { triggerReconcile() })
 	ui.SetOnHookFeaturesChange(triggerReconcile)
 	ui.SetOnModsChange(triggerReconcile)

@@ -726,8 +726,8 @@ fi
 # Sticks mounted before this ran never went through the edisksd hook.
 # In a chroot systemctl only prints "Running in chroot, ignoring" and exits 0, so require systemd as PID 1.
 if [ "$(cat "${ENGINEX_PID1_COMM:-/proc/1/comm}" 2>/dev/null)" = systemd ] && systemctl daemon-reload >/dev/null 2>&1; then
-    # Legacy Gen-2 standalone units from older bundles stop on upgrade (now inside stream-sync).
-    systemctl stop --no-block enginex-rb-bridge.service enginex-deemixd.service 2>/dev/null || :
+    # Stop legacy Gen-2 standalone units before starting stream-sync so ports release before bind.
+    systemctl stop enginex-rb-bridge.service enginex-deemixd.service 2>/dev/null || :
     systemctl restart --no-block $services || :
     systemctl start --no-block enginex-data-grow.service || :
     [ -z "$ssh_start" ] || systemctl start --no-block sshd.service || :
