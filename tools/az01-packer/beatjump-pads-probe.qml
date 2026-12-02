@@ -51,6 +51,7 @@ Rectangle {
             const kids = []
             if (o.children) for (let i = 0; i < o.children.length; i++) kids.push(o.children[i])
             if (o.data) for (let i = 0; i < o.data.length; i++) kids.push(o.data[i])
+            if (o.item) kids.push(o.item)
             for (const c of kids) { const f = walk(c); if (f) return f }
             return null
         }
@@ -136,6 +137,17 @@ Rectangle {
                     const o = pad(n).output
                     check(!!o && !!o.scStock && typeof o.scStock.setValue === "function", "pad " + n + " keeps the stock ActionOutput")
                     o.scStock = recorder(n)
+                }
+                if (probe.simpleModeLed) {
+                    // Stock OutputAssignment (properties: ({ ledValue: "" })) wires ledValueChanged -> _send()
+                    // in C++ only when attached to a real Midi::Device; mirror that link in the GUI-engine sandbox
+                    // so PadModeSelect's real ledValue binding and send() are exercised end-to-end.
+                    for (let i = 0; i < 4; i++) {
+                        const led = find("Pad Mode Select LED " + i, modeSelect)
+                        check(!!led && !!led.ledValueChanged && typeof led.send === "function", "simple mode LED " + i + " wired")
+                        if (led && led.ledValueChanged && typeof led.send === "function")
+                            led.ledValueChanged.connect(function() { led.send() })
+                    }
                 }
                 // The mode is off by default on the four players too (they have physical Beat Jump buttons): nothing below
                 // enters it until the setting is turned on, as the main UI does through /GUI/Scripted/EngineXBeatJumpPads.
