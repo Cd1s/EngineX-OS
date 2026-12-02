@@ -297,6 +297,69 @@ class DataBundleTest(unittest.TestCase):
                            env=bad_env, capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn('LKLFUSE', r.stderr)
+    def test_apfs_fuse_is_packaged_for_every_gen2_model(self):
+        """Read-only APFS: the edisksd hook runs bin/apfs-fuse on 32-bit Gen-2; AZ04 kernels have no FUSE."""
+        def elf(machine, cls, dynamic):
+            ehsize, phsize = (52, 32) if cls == 1 else (64, 56)
+            hdr = bytearray(ehsize + phsize)
+            hdr[0:4], hdr[4], hdr[5], hdr[6] = b'\x7fELF', cls, 1, 1
+            hdr[16:18] = (2).to_bytes(2, 'little')
+            hdr[18:20] = machine.to_bytes(2, 'little')
+            if cls == 1:
+                hdr[28:32] = ehsize.to_bytes(4, 'little'); hdr[42:44] = phsize.to_bytes(2, 'little'); hdr[44:46] = (1).to_bytes(2, 'little')
+            else:
+                hdr[32:40] = ehsize.to_bytes(8, 'little'); hdr[54:56] = phsize.to_bytes(2, 'little'); hdr[56:58] = (1).to_bytes(2, 'little')
+            hdr[ehsize:ehsize + 4] = (3 if dynamic else 1).to_bytes(4, 'little')  # PT_INTERP vs PT_LOAD
+            return bytes(hdr)
+
+        apfs32 = self.tmp / 'apfs-fuse'
+        apfs32.write_bytes(elf(bdb.EM_ARM, 1, False))
+        for prefix in ('SCLIVE4', 'SCLIVE2', 'PRIME4PLUS', 'PRIMEGOPLUS', 'MIXSTREAMPROPLUS', 'MIXSTREAMPROGO'):
+            with self.subTest(prefix=prefix):
+                src = self.extract(self.build(f'out-apfs-{prefix}', prefix=prefix))
+                self.assertEqual((src / 'bin/apfs-fuse').read_bytes(), apfs32.read_bytes())
+                self.assertTrue((src / 'bin/apfs-fuse').stat().st_mode & 0o100)
+                self.assertIn('bin/apfs-fuse', (src / 'SHA256SUMS').read_text())
+        # The hook looks for it at <bundle>/bin/apfs-fuse.
+        hook_c = (bdb.Path(__file__).resolve().parents[1] / 'edisksd-hook/edisksd_hook.c').read_text()
+        self.assertIn('"/data/enginex/bundle/bin/apfs-fuse"', hook_c)
+        self.assertIn('dest=${ENGINEX_CUSTOM:-/data/enginex}', bdb.INSTALL)
+        self.assertIn('cp -R bin lib ', bdb.INSTALL)  # bin/ lands in $dest/bundle
+
+        h64_dir = self.tmp / 'h64-apfs'
+        h64_dir.mkdir()
+        suite64, hook64 = h64_dir / 'suite64', h64_dir / 'libengine-ui-hook.so'
+        suite64.write_bytes(fake_elf(bdb.EM_AARCH64, b'suite'))
+        hook64.write_bytes(fake_elf(bdb.EM_AARCH64, b'hook'))
+        apfs64 = h64_dir / 'apfs-fuse'
+        apfs64.write_bytes(elf(bdb.EM_AARCH64, 2, False))
+        # AZ04 ignores one next to --hook and refuses an explicit one: its kernel has no FUSE.
+        for prefix in ('PRIME4G2', 'SYSTEMONE'):
+            with self.subTest(prefix=prefix):
+                src = self.extract(self.build(f'out-apfs64-{prefix}', prefix=prefix, suite=suite64, hook=hook64))
+                self.assertFalse((src / 'bin/apfs-fuse').exists())
+                with self.assertRaises(SystemExit):
+                    self.build(f'out-apfs64-explicit-{prefix}', prefix=prefix, suite=suite64, hook=hook64, apfs_fuse=apfs64)
+        # Wrong architecture, a dynamic binary, or no edisksd hook to run it are refused.
+        with self.assertRaises(SystemExit):
+            self.build('out-apfs-a64-on-sclive', prefix='SCLIVE4', apfs_fuse=apfs64)
+        dyn = self.tmp / 'apfs-dyn'
+        dyn.write_bytes(elf(bdb.EM_ARM, 1, True))
+        with self.assertRaises(SystemExit):
+            self.build('out-apfs-dyn', prefix='SCLIVE4', apfs_fuse=dyn)
+        with self.assertRaises(SystemExit):
+            self.build('out-apfs-nohook', prefix='SCLIVE4', apfs_fuse=apfs32, no_edisksd_hook=True)
+        # build-release.sh gives the Gen-1 armhf build to the 32-bit Gen-2 bundles; AZ04 kernels have no FUSE.
+        release_sh = (bdb.Path(__file__).resolve().parent / 'build-release.sh').read_text()
+        armhf_line = next(l for l in release_sh.splitlines() if '--require-lklfuse' in l)
+        self.assertIn('--apfs-fuse "$APFS_FUSE_PATH"', armhf_line)
+        az04_line = next(l for l in release_sh.splitlines() if 'hooks64/libengine-ui-hook.so' in l and '--ui-packs' in l)
+        self.assertNotIn('--apfs-fuse', az04_line)
+        # Without one next to --hook (or given), the bundle has none, as before.
+        apfs32.unlink()
+        src = self.extract(self.build('out-apfs-none', prefix='SCLIVE4'))
+        self.assertFalse((src / 'bin/apfs-fuse').exists())
+
     def test_aacenc_is_packaged_for_every_gen2_model(self):
         # The live stream's SHOUTcast mode runs bin/enginex-aacenc next to the suite (tools/aacenc).
         enc = self.tmp / 'enginex-aacenc'

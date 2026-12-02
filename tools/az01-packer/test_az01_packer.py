@@ -488,9 +488,10 @@ class FilesystemTests(unittest.TestCase):
 
     @staticmethod
     def _cleanup(script, **env):
-        """prepare with a floor no disk meets, so that every candidate of every class is tried."""
+        """prepare with a floor no disk meets, so that every candidate of every class is tried.
+        10**12 KiB (931 TiB): 10**9 (954 GiB) was met by a build host with a 1.6 TB disk."""
         return subprocess.run(['sh', '-s'], input=script, capture_output=True,
-                              env=dict(os.environ, ENGINEX_DATA_FLOOR_KIB=str(10**9), **env))
+                              env=dict(os.environ, ENGINEX_DATA_FLOOR_KIB=str(10**12), **env))
 
     def _seed_deck(self, data):
         """One file of every class prepare may remove (returned, in the order of its list) and of every class it never may."""
@@ -691,7 +692,7 @@ class FilesystemTests(unittest.TestCase):
         (zones/'Europe/Berlin').write_text('tz')
         # nothing can be freed (no class has a file), the floor is out of reach, and every write of data fails (EFBIG
         # stands in for ENOSPC: an empty file can still be made, as on a full ext4)
-        env = dict(os.environ, ENGINEX_DATA_FLOOR_KIB=str(10**9), ENGINEX_ZONEINFO_DIR=str(zones))
+        env = dict(os.environ, ENGINEX_DATA_FLOOR_KIB=str(10**12), ENGINEX_ZONEINFO_DIR=str(zones))
         p = subprocess.run(['sh', '-c', 'trap "" XFSZ; ulimit -f 0; exec sh -s'], input=script, capture_output=True, env=env)
         self.assertEqual(p.returncode, 0, p.stderr)
         lines = [l for l in p.stderr.decode().splitlines() if l.startswith('enginex-prepare: internal storage is full')]
