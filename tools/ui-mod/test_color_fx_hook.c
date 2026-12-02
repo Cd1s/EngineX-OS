@@ -17,10 +17,10 @@ static float stored_knob;
 static void stock_value(void *control, float v) { (void)control; stored_knob = v; }
 /* Stand-in for stock: a fixed gain, which the style path never produces. */
 static void stock_process(void *node, int ins, float **in, int outs, float **out, int frames, void *a, void *b) {
-    (void)node; (void)ins; (void)outs; (void)a; (void)b;
+    (void)node; (void)a; (void)b;
     ++stock_calls;
-    for (int ch = 0; ch < 2; ++ch)
-        for (int i = 0; i < frames; ++i) out[ch][i] = in[ch][i] * 0.25f;
+    for (int ch = 0; ch < outs; ++ch)
+        for (int i = 0; i < frames; ++i) out[ch][i] = (ch < ins ? in[ch][i] : 0.0f) * 0.25f;
 }
 #if defined(__aarch64__)
 struct control { char head[0x60]; void *node, *spare; };
@@ -52,31 +52,34 @@ static struct result run(void *node, unsigned blocks) {
             assert(isfinite(ol[i]) && isfinite(orr[i]));
             if (memcmp(&ol[i], &sl, 4) || memcmp(&orr[i], &sr, 4)) r.stock = 0;
             if (il[i] != kl[i] || ir[i] != kr[i] || ol[i] != 7.0f || orr[i] != 7.0f) r.changed = 1;
-            sum += (double)(ol[i] - kl[i]) * (ol[i] - kl[i]);
+            sum += (double)(ol[i] - kl[i]) * (ol[i] - kl[i]) + (double)(orr[i] - kr[i]) * (orr[i] - kr[i]);
         }
     }
-    r.off_dry = sqrt(sum / (blocks * FRAMES));
+    r.off_dry = sqrt(sum / (blocks * FRAMES * 2.0));
     return r;
 }
 /* Back to stock: the style rings down over stock's output, then the bank is handed back. */
 static void settles(int k) {
     struct result r = {0, 0, 0};
-#if defined(__aarch64__)
-    for (unsigned b = 0; b < 40 && !(r.stock && !cfx_channels[k].dsp.current); ++b) {
+    for (unsigned b = 0; b < 60 && !(r.stock && !cfx_channels[k].dsp.current); ++b) {
         struct result rn = run(ctl[k].node, 1);
         struct result rs = ctl[k].spare ? run(ctl[k].spare, 1) : (struct result){1, 0, 0};
         r.stock = rn.stock && rs.stock;
     }
     assert(r.stock && !cfx_channels[k].dsp.current && !cfx_channels[k].dsp_post);
     assert(run(ctl[k].node, 20).stock && (!ctl[k].spare || run(ctl[k].spare, 20).stock));
-#else
-    for (unsigned b = 0; b < 40 && !(r.stock && !cfx_channels[k].dsp.current); ++b) r = run(ctl[k].node, 1);
-    assert(r.stock && !cfx_channels[k].dsp.current);
-    assert(run(ctl[k].node, 20).stock);
-#endif
 }
 static void copy_stock_process(void *node, int ins, float **in, int outs, float **out, int frames, void *a, void *b) {
     (void)node; (void)ins; (void)outs; (void)a; (void)b;
+    for (int ch = 0; ch < 2; ++ch)
+        if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
+}
+/* Simulates 5.3.0 / 5.3.0-sclive4 stock ChannelSweepFx::process when the node name is not "None"
+ * (e.g. "Filter"): primary passes dry in->out, while bypassed spare leaves out unwritten if out != in. */
+static void noop_spare_stock_process(void *node, int ins, float **in, int outs, float **out, int frames, void *a, void *b) {
+    (void)ins; (void)outs; (void)a; (void)b;
+    for (int k = 0; k < 4; ++k)
+        if (node == ctl[k].spare) return;
     for (int ch = 0; ch < 2; ++ch)
         if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
 }
@@ -184,46 +187,38 @@ int main(void) {
     assert(cfx_amount(0.0f) == 1 && cfx_amount(1.0f) == 1 && cfx_amount(0.6f) > 0 && cfx_amount(0.4f) > 0);
     assert(fabsf(cfx_amount(0.25f) - cfx_amount(0.75f)) < 1e-6f); /* the same turn either way */
 
-    // A channel whose knob never moved is stock, style or not.
+    // A channel whose knob never moved is stock, style or not, on both node and spare.
     cfx_style = SC_PFX_SPIRAL;
-    assert(run(ctl[0].node, 4).stock);
+    assert(run(ctl[0].node, 4).stock && run(ctl[0].spare, 4).stock);
 
-    // 1. Centre band with a style picked: stock, bit for bit.
+    // 1. Centre band with a style picked: stock, bit for bit, on both node and spare.
     static const float centre[] = {0.5f, 0.495f, 0.505f};
-    for (unsigned i = 0; i < 3; ++i) { knob(0, centre[i]); assert(run(ctl[0].node, 8).stock); }
+    for (unsigned i = 0; i < 3; ++i) {
+        knob(0, centre[i]);
+        assert(run(ctl[0].node, 8).stock && run(ctl[0].spare, 8).stock);
+    }
 
     // 2. Either way off centre: stock is skipped and the style plays, more the further the knob goes.
     static const int styles[] = {SC_PFX_SPIRAL, SC_PFX_PITCH_ECHO, SC_PFX_SLIP_ROLL, SC_PFX_DUB_ECHO, SC_PFX_SPACE};
     for (unsigned s = 0; s < 5; ++s) {
         cfx_style = styles[s];
-#if defined(__aarch64__)
         int post = cfx_is_post(styles[s]);
-#endif
         static const float sides[] = {0.05f, 0.95f};
         for (unsigned side = 0; side < 2; ++side) {
             knob(0, side ? 0.6f : 0.4f);
-#if defined(__aarch64__)
             void *active_node = post ? ctl[0].spare : ctl[0].node;
             void *idle_node = post ? ctl[0].node : ctl[0].spare;
-#else
-            void *active_node = ctl[0].node;
-            void *idle_node = ctl[0].spare;
-#endif
             struct result small = run(active_node, 60);
             knob(0, sides[side]);
             struct result full = run(active_node, 60);
             assert(!small.stock && !full.stock && full.changed && full.off_dry > small.off_dry && full.off_dry > 1e-3);
-            // The inactive node skips stock; on armhf it leaves buffers untouched, on az04 it passes dry through.
+            // The inactive node skips stock and always passes dry through when out != in (armhf and aarch64).
             unsigned calls = stock_calls;
             struct result other = run(idle_node, 4);
-#if defined(__aarch64__)
-            assert(stock_calls == calls && other.off_dry < 1e-6);
-#else
-            assert(stock_calls == calls && !other.changed);
-#endif
+            assert(stock_calls == calls && other.changed && other.off_dry < 1e-6);
             // 3. Channels are independent: channel 2 at centre is stock while channel 1 plays.
             knob(1, 0.5f);
-            assert(run(ctl[1].node, 8).stock && !cfx_channels[1].dsp.current);
+            assert(run(ctl[1].node, 8).stock && run(ctl[1].spare, 8).stock && !cfx_channels[1].dsp.current);
             knob(0, 0.5f);
             settles(0);
             prepare(); /* the poll worker clears the handed-back bank */
@@ -233,11 +228,7 @@ int main(void) {
 
     // 4. Style Off is stock at every knob position, including a knob left turned while it plays.
     knob(0, 0.1f);
-#if defined(__aarch64__)
     assert(!run(cfx_is_post(cfx_style) ? ctl[0].spare : ctl[0].node, 30).stock);
-#else
-    assert(!run(ctl[0].node, 30).stock);
-#endif
     cfx_style = 0;
     settles(0);
     static const float anywhere[] = {0.0f, 0.3f, 0.5f, 0.7f, 1.0f};
@@ -259,11 +250,7 @@ int main(void) {
         for (int active = 0; active < 4; ++active) {
             for (int k = 0; k < 4; ++k) knob(k, k == active ? 0.90f : 0.50f);
             for (int k = 0; k < 4; ++k) {
-#if defined(__aarch64__)
                 void *tn = cfx_is_post(styles[s]) ? ctl[k].spare : ctl[k].node;
-#else
-                void *tn = ctl[k].node;
-#endif
                 struct result rk = run(tn, 60);
                 if (k == active) assert(!rk.stock && rk.changed && rk.off_dry > 1e-3);
                 else assert(rk.stock && !cfx_channels[k].dsp.current);
@@ -273,28 +260,31 @@ int main(void) {
             prepare();
         }
     }
-#if defined(__aarch64__)
-    // 5c. Post-fader tail decay on AZ04: Dub Echo and Space keep ringing out on slot 12 (spare) after
-    //     the channel fader drops to zero, without bleeding into channels 2..4. Also verify spare==NULL fallback.
+    // 5c. Post-fader tail decay on both armhf and aarch64: Dub Echo and Space keep ringing out on slot 12
+    //     (spare) after the channel fader drops to zero, preserve dsp_time on knob return, and fall back to
+    //     node when spare == NULL.
     static const int post_styles[2] = {SC_PFX_DUB_ECHO, SC_PFX_SPACE};
     for (unsigned p = 0; p < 2; ++p) {
         cfx_style = post_styles[p];
-        knob(0, 0.90f);
+        knob(0, 0.05f);
         for (int k = 1; k < 4; ++k) knob(k, 0.50f);
         float il[FRAMES], ir[FRAMES], ml[FRAMES], mr[FRAMES], ol[FRAMES], orr[FRAMES];
         float *in[2] = {il, ir}, *mid[2] = {ml, mr}, *out[2] = {ol, orr};
         for (unsigned b = 0; b < 220; ++b) {
             for (unsigned i = 0; i < FRAMES; ++i) {
                 float x = 0.5f * sinf((float)(b * FRAMES + i) * 0.05f);
-                il[i] = x; ir[i] = -x;
+                il[i] = x; ir[i] = -x; ml[i] = mr[i] = ol[i] = orr[i] = 7.0f;
             }
             hook_cfx_process(ctl[0].node, 2, in, 2, mid, FRAMES, NULL, NULL);
+            assert(!memcmp(ml, il, sizeof ml) && !memcmp(mr, ir, sizeof mr)); /* pre-fader node passes dry through */
             hook_cfx_process(ctl[0].spare, 2, mid, 2, out, FRAMES, NULL, NULL);
         }
+        assert(cfx_channels[0].dsp_post == 1 && fabsf(cfx_channels[0].dsp_time - 0.05f) < 1e-5f);
         // Drop channel 0 fader to zero: spare receives silence and must emit a decaying tail.
         double tail_e = 0.0;
         for (unsigned b = 0; b < 200; ++b) {
             memset(ml, 0, sizeof ml); memset(mr, 0, sizeof mr);
+            for (unsigned i = 0; i < FRAMES; ++i) { ol[i] = orr[i] = 7.0f; }
             hook_cfx_process(ctl[0].spare, 2, mid, 2, out, FRAMES, NULL, NULL);
             for (unsigned i = 0; i < FRAMES; ++i) {
                 assert(isfinite(ol[i]) && isfinite(orr[i]) && fabsf(ol[i]) <= 1.0f && fabsf(orr[i]) <= 1.0f);
@@ -303,7 +293,10 @@ int main(void) {
         }
         assert(sqrt(tail_e / (200.0 * FRAMES * 2.0)) > 1e-3);
         for (int k = 1; k < 4; ++k) assert(run(ctl[k].node, 4).stock && run(ctl[k].spare, 4).stock);
+        // Return knob to center: ring-down preserves dsp_time (~0.05f) until settled.
         knob(0, 0.50f);
+        assert(!run(ctl[0].spare, 1).stock && cfx_channels[0].dsp.current);
+        assert(fabsf(cfx_channels[0].dsp_time - 0.05f) < 1e-5f);
         settles(0);
         prepare();
     }
@@ -317,10 +310,117 @@ int main(void) {
     ctl[3].spare = &nodes[7];
     knob(3, 0.50f);
     prepare();
-#endif
+
+    // 5d. Mid-turn pre/post style switch (knob held at 0.85f) and CCW vs CW spectral tilt + dry presence.
+    cfx_process_original = (void *)copy_stock_process;
+    {
+        static const int seq[] = {SC_PFX_SPIRAL, SC_PFX_DUB_ECHO, SC_PFX_PITCH_ECHO, SC_PFX_SPACE, SC_PFX_SPIRAL, 0};
+        knob(0, 0.85f);
+        float prev = 0.0f, max_peak = 0.0f, max_step = 0.0f;
+        for (unsigned seg = 0; seg < sizeof seq / sizeof *seq; ++seg) {
+            cfx_style = seq[seg];
+            for (unsigned b = 0; b < 40; ++b) {
+                float il[FRAMES], ir[FRAMES], ml[FRAMES], mr[FRAMES], ol[FRAMES], orr[FRAMES];
+                float *in[2] = {il, ir}, *mid[2] = {ml, mr}, *out[2] = {ol, orr};
+                for (unsigned i = 0; i < FRAMES; ++i) {
+                    float x = 0.45f * sinf((float)((seg * 40 + b) * FRAMES + i) * 0.04f);
+                    il[i] = x; ir[i] = -x; ml[i] = mr[i] = ol[i] = orr[i] = 7.0f;
+                }
+                hook_cfx_process(ctl[0].node, 2, in, 2, mid, FRAMES, NULL, NULL);
+                hook_cfx_process(ctl[0].spare, 2, mid, 2, out, FRAMES, NULL, NULL);
+                for (unsigned i = 0; i < FRAMES; ++i) {
+                    assert(isfinite(ol[i]) && isfinite(orr[i]));
+                    if (fabsf(ol[i]) > max_peak) max_peak = fabsf(ol[i]);
+                    if (fabsf(orr[i]) > max_peak) max_peak = fabsf(orr[i]);
+                    if (seg > 0 || b > 0 || i > 0) {
+                        float st = fabsf(ol[i] - prev);
+                        if (st > max_step) max_step = st;
+                    }
+                    prev = ol[i];
+                }
+                prepare();
+            }
+        }
+        assert(max_peak <= 1.0f && max_step < 0.08f && !cfx_channels[0].dsp.current && !cfx_channels[0].dsp_post);
+        knob(0, 0.50f);
+        prepare();
+    }
+    for (unsigned p = 0; p < 2; ++p) {
+        cfx_style = post_styles[p];
+        // Dry presence check on initial transient block (well before delay taps arrive).
+        knob(0, 0.95f);
+        {
+            float il[FRAMES], ir[FRAMES], ml[FRAMES], mr[FRAMES], ol[FRAMES], orr[FRAMES];
+            float *in[2] = {il, ir}, *mid[2] = {ml, mr}, *out[2] = {ol, orr};
+            for (unsigned b = 0; b < 8; ++b) {
+                for (unsigned i = 0; i < FRAMES; ++i) {
+                    float x = 0.4f * sinf((float)(b * FRAMES + i) * 0.09f);
+                    il[i] = x; ir[i] = x; ml[i] = mr[i] = ol[i] = orr[i] = 7.0f;
+                }
+                hook_cfx_process(ctl[0].node, 2, in, 2, mid, FRAMES, NULL, NULL);
+                hook_cfx_process(ctl[0].spare, 2, mid, 2, out, FRAMES, NULL, NULL);
+                if (b == 7) {
+                    double dot = 0.0, norm = 0.0;
+                    for (unsigned i = 0; i < FRAMES; ++i) {
+                        assert(fabsf(ol[i]) <= 1.0f && fabsf(orr[i]) <= 1.0f);
+                        dot += (double)ol[i] * il[i];
+                        norm += (double)il[i] * il[i];
+                    }
+                    double dry_corr = dot / norm;
+                    assert(dry_corr > 0.60 && dry_corr < 1.05);
+                }
+            }
+            knob(0, 0.50f);
+            for (unsigned b = 0; b < 40; ++b) {
+                float z[FRAMES] = {0}, *zp[2] = {z, z};
+                hook_cfx_process(ctl[0].node, 2, zp, 2, zp, FRAMES, NULL, NULL);
+                hook_cfx_process(ctl[0].spare, 2, zp, 2, zp, FRAMES, NULL, NULL);
+            }
+            prepare();
+        }
+        // CCW (0.05, warm/dark) vs CW (0.95, bright) spectral tilt on broadband noise tail.
+        double hf_ratio[2] = {0.0, 0.0};
+        for (unsigned side = 0; side < 2; ++side) {
+            knob(0, side ? 0.95f : 0.05f);
+            float il[FRAMES], ir[FRAMES], ml[FRAMES], mr[FRAMES], ol[FRAMES], orr[FRAMES];
+            float *in[2] = {il, ir}, *mid[2] = {ml, mr}, *out[2] = {ol, orr};
+            for (unsigned b = 0; b < 320; ++b) {
+                for (unsigned i = 0; i < FRAMES; ++i) {
+                    il[i] = 1.6f * noise(); ir[i] = 1.6f * noise();
+                    ml[i] = mr[i] = ol[i] = orr[i] = 7.0f;
+                }
+                hook_cfx_process(ctl[0].node, 2, in, 2, mid, FRAMES, NULL, NULL);
+                hook_cfx_process(ctl[0].spare, 2, mid, 2, out, FRAMES, NULL, NULL);
+                for (unsigned i = 0; i < FRAMES; ++i) assert(fabsf(ol[i]) <= 1.0f && fabsf(orr[i]) <= 1.0f);
+            }
+            double e = 0.0, diff_e = 0.0;
+            for (unsigned b = 0; b < 160; ++b) {
+                memset(ml, 0, sizeof ml); memset(mr, 0, sizeof mr);
+                for (unsigned i = 0; i < FRAMES; ++i) { ol[i] = orr[i] = 7.0f; }
+                hook_cfx_process(ctl[0].spare, 2, mid, 2, out, FRAMES, NULL, NULL);
+                for (unsigned i = 0; i < FRAMES; ++i) {
+                    assert(isfinite(ol[i]) && isfinite(orr[i]) && fabsf(ol[i]) <= 1.0f && fabsf(orr[i]) <= 1.0f);
+                    e += (double)ol[i] * ol[i];
+                    if (i > 0) diff_e += (double)(ol[i] - ol[i - 1]) * (ol[i] - ol[i - 1]);
+                }
+            }
+            assert(e > 1e-4);
+            hf_ratio[side] = diff_e / e;
+            knob(0, 0.50f);
+            for (unsigned b = 0; b < 40; ++b) {
+                float z[FRAMES] = {0}, *zp[2] = {z, z};
+                hook_cfx_process(ctl[0].node, 2, zp, 2, zp, FRAMES, NULL, NULL);
+                hook_cfx_process(ctl[0].spare, 2, zp, 2, zp, FRAMES, NULL, NULL);
+            }
+            prepare();
+        }
+        printf("post style %d spectral tilt: CCW hf=%.4f CW hf=%.4f\n", post_styles[p], hf_ratio[0], hf_ratio[1]);
+        assert(hf_ratio[1] > 2.0 * hf_ratio[0]);
+    }
+    cfx_style = 0;
+
     // Smooth sine sweep with unity-gain stock stand-in: verify no clipping (<= 1.0) and no level jumps across
     // knob moves, pre/post style switches, and return to centre/Off.
-    cfx_process_original = (void *)copy_stock_process;
     for (unsigned s = 0; s < 5; ++s) {
         cfx_style = styles[s];
         float prev = 0.0f, max_peak = 0.0f, max_step = 0.0f, max_trans_step = 0.0f;
@@ -332,18 +432,13 @@ int main(void) {
             else if (b == 180) { knob(0, 0.90f); cfx_style = styles[(s + 1) % 5]; }
             else if (b == 210) cfx_style = 0;
             float il[FRAMES], ir[FRAMES], ml[FRAMES], mr[FRAMES], ol[FRAMES], orr[FRAMES];
-            float *in[2] = {il, ir}, *mid[2] = {ml, mr};
+            float *in[2] = {il, ir}, *mid[2] = {ml, mr}, *out[2] = {ol, orr};
             for (unsigned i = 0; i < FRAMES; ++i) {
                 float x = 0.5f * sinf((float)(b * FRAMES + i) * 0.04f);
                 il[i] = x; ir[i] = -x;
             }
             hook_cfx_process(ctl[0].node, 2, in, 2, mid, FRAMES, NULL, NULL);
-#if defined(__aarch64__)
-            float *out[2] = {ol, orr};
             hook_cfx_process(ctl[0].spare, 2, mid, 2, out, FRAMES, NULL, NULL);
-#else
-            memcpy(ol, ml, sizeof ol); memcpy(orr, mr, sizeof orr);
-#endif
             int near_change = (b >= 19 && b <= 24) || (b >= 79 && b <= 84) ||
                               (b >= 139 && b <= 144) || (b >= 179 && b <= 184) || (b >= 209 && b <= 214);
             for (unsigned i = 0; i < FRAMES; ++i) {
@@ -370,6 +465,49 @@ int main(void) {
         }
         prepare();
     }
+    // 5e. Post-fader Dub Echo & Space ring-down with real 5.3.0-like bypassed spare stock behavior
+    //     (out != in left unwritten by stock on spare): pre-copy keeps every ring-down block finite
+    //     (never stale 7.0f sentinel) and settles to bit-exact dry passthrough on spare.
+    cfx_process_original = (void *)noop_spare_stock_process;
+    for (unsigned p = 0; p < 2; ++p) {
+        cfx_style = post_styles[p];
+        knob(0, 0.90f);
+        float il[FRAMES], ir[FRAMES], ml[FRAMES], mr[FRAMES], ol[FRAMES], orr[FRAMES];
+        float *in[2] = {il, ir}, *mid[2] = {ml, mr}, *out[2] = {ol, orr};
+        for (unsigned b = 0; b < 120; ++b) {
+            for (unsigned i = 0; i < FRAMES; ++i) {
+                float x = 0.45f * sinf((float)(b * FRAMES + i) * 0.05f);
+                il[i] = x; ir[i] = -x; ml[i] = mr[i] = ol[i] = orr[i] = 7.0f;
+            }
+            hook_cfx_process(ctl[0].node, 2, in, 2, mid, FRAMES, NULL, NULL);
+            assert(!memcmp(ml, il, sizeof ml) && !memcmp(mr, ir, sizeof mr));
+            hook_cfx_process(ctl[0].spare, 2, mid, 2, out, FRAMES, NULL, NULL);
+            for (unsigned i = 0; i < FRAMES; ++i) assert(isfinite(ol[i]) && isfinite(orr[i]) && fabsf(ol[i]) <= 1.0f);
+        }
+        knob(0, 0.50f);
+        int settled = 0;
+        unsigned settled_blocks = 0;
+        for (unsigned b = 0; b < 200; ++b) {
+            for (unsigned i = 0; i < FRAMES; ++i) {
+                il[i] = noise(); ir[i] = noise();
+                ml[i] = mr[i] = ol[i] = orr[i] = 7.0f;
+            }
+            hook_cfx_process(ctl[0].node, 2, in, 2, mid, FRAMES, NULL, NULL);
+            assert(!memcmp(ml, il, sizeof ml) && !memcmp(mr, ir, sizeof mr));
+            int was_settled = settled;
+            hook_cfx_process(ctl[0].spare, 2, mid, 2, out, FRAMES, NULL, NULL);
+            for (unsigned i = 0; i < FRAMES; ++i)
+                assert(isfinite(ol[i]) && isfinite(orr[i]) && fabsf(ol[i]) <= 1.0f && fabsf(orr[i]) <= 1.0f);
+            if (!cfx_channels[0].dsp.current && !cfx_channels[0].dsp_post) settled = 1;
+            if (was_settled) {
+                assert(!memcmp(ol, ml, sizeof ol) && !memcmp(orr, mr, sizeof orr));
+                ++settled_blocks;
+            }
+        }
+        assert(settled && settled_blocks > 0);
+        prepare();
+    }
+    cfx_style = 0;
     cfx_process_original = (void *)stock_process;
 
     // 6. settings.conf: pioneer_fx= drives the channel knobs only, never the master output; players keep it Off.

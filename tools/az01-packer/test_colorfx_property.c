@@ -115,16 +115,27 @@ static float noise(void) {
     return 0.25f * (float)((int)(lcg >> 8) % 65536 - 32768) / 65536.0f;
 }
 
-struct pair { int same, exact_dry, finite; double ratio_hook, ratio_stock; };
-static struct pair render(unsigned a, unsigned b, unsigned blocks) {
-    struct pair r = {1, 1, 1, 0, 0};
+struct pair { int same, exact_dry, finite, spare_passthrough; double ratio_hook, ratio_stock; };
+static struct pair render(unsigned a, unsigned b, unsigned blocks, int spare_oop) {
+    struct pair r = {1, 1, 1, 1, 0, 0};
     double in2 = 0, h2 = 0, s2 = 0;
+    void *na = node_of(a, 0), *sa = node_of(a, 1);
     for (unsigned n = 0; n < blocks; ++n) {
-        float il[BLOCK], ir[BLOCK], jl[BLOCK], jr[BLOCK], hl[BLOCK], hr[BLOCK], sl[BLOCK], sr[BLOCK];
-        float *hin[2] = {il, ir}, *hout[2] = {hl, hr}, *sin_[2] = {jl, jr}, *sout[2] = {sl, sr};
-        for (unsigned i = 0; i < BLOCK; ++i) { il[i] = jl[i] = noise(); ir[i] = jr[i] = noise(); }
+        float il[BLOCK], ir[BLOCK], jl[BLOCK], jr[BLOCK], ml[BLOCK], mr[BLOCK], hl[BLOCK], hr[BLOCK], sl[BLOCK], sr[BLOCK];
+        float *hin[2] = {il, ir}, *mid[2] = {ml, mr}, *hout[2] = {hl, hr}, *sin_[2] = {jl, jr}, *sout[2] = {sl, sr};
+        for (unsigned i = 0; i < BLOCK; ++i) {
+            il[i] = jl[i] = noise(); ir[i] = jr[i] = noise();
+            ml[i] = mr[i] = hl[i] = hr[i] = 7.0f;
+        }
         uint32_t ctx[64] = {0};
-        ((process_fn)(base + PROCESS))(node_of(a, 0), 2, hin, 2, hout, BLOCK, ctx, ctx);
+        ((process_fn)(base + PROCESS))(na, 2, hin, 2, mid, BLOCK, ctx, ctx);
+        if (spare_oop) {
+            ((process_fn)(base + PROCESS))(sa, 2, mid, 2, hout, BLOCK, ctx, ctx);
+        } else {
+            ((process_fn)(base + PROCESS))(sa, 2, mid, 2, mid, BLOCK, ctx, ctx);
+            memcpy(hl, ml, sizeof hl); memcpy(hr, mr, sizeof hr);
+        }
+        if (memcmp(hl, ml, sizeof hl) || memcmp(hr, mr, sizeof hr)) r.spare_passthrough = 0;
         if (b < ncontrols) stock(node_of(b, 0), 2, sin_, 2, sout, BLOCK, ctx, ctx);
         if (b < ncontrols && (memcmp(hl, sl, sizeof hl) || memcmp(hr, sr, sizeof hr))) r.same = 0;
         if (memcmp(hl, jl, sizeof hl) || memcmp(hr, jr, sizeof hr)) r.exact_dry = 0;
@@ -136,6 +147,16 @@ static struct pair render(unsigned a, unsigned b, unsigned blocks) {
     r.ratio_hook = sqrt(h2 / in2);
     r.ratio_stock = sqrt(s2 / in2);
     return r;
+}
+
+static void write_settings_atomic(const char *content) {
+    FILE *f = fopen("/data/enginex/ui/settings.conf.tmp", "w");
+    if (f) {
+        fputs(content, f);
+        fclose(f);
+        rename("/data/enginex/ui/settings.conf.tmp", "/data/enginex/ui/settings.conf");
+    }
+    usleep(350000); /* poll worker runs every 80 ms */
 }
 
 static int wait_knob(unsigned k, float target, unsigned max_ms) {
@@ -179,6 +200,8 @@ static void *test(void *unused) {
         fprintf(stderr, "CFXPROP done|FAIL\n");
         return NULL;
     }
+    CHECK(node_of(0, 1) != NULL && node_of(0, 1) != node_of(0, 0),
+          "SweepFxControl has distinct pre-fader (+0x38) and post-fader (+0x3c) nodes");
 
     static const uint32_t entry[] = {0xe16d42f4, 0xe1cd60f8, 0xe51ff004, 0};
     uint32_t *code = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -208,40 +231,102 @@ static void *test(void *unused) {
         return NULL;
     }
 
-    struct pair p_ch2 = render((unsigned)ch2, ncontrols, 20);
-    CHECK(p_ch2.exact_dry, "channel 2 stays dry at centre while channel 1 is turned");
+    struct pair p_ch2 = render((unsigned)ch2, ncontrols, 20, 0);
+    CHECK(p_ch2.exact_dry && p_ch2.spare_passthrough,
+          "channel 2 stays dry at centre while channel 1 is turned (exact_dry=%d spare_ok=%d)",
+          p_ch2.exact_dry, p_ch2.spare_passthrough);
 
     /* Step 2: Wait for QML PropertyTarget to turn Channel 2 to 0.05 as the stock reference. */
     CHECK(wait_knob((unsigned)ch2, 0.05f, 15000), "PropertyTarget updated ch2 +0x40 to 0.05");
-    struct pair p05 = render((unsigned)ch1, (unsigned)ch2, 80);
+    struct pair p05 = render((unsigned)ch1, (unsigned)ch2, 80, 1);
     CHECK(p05.ratio_stock < 0.6, "PropertyTarget 0.05 drove stock filter on ch2 (ratio %.3f)", p05.ratio_stock);
-    CHECK(!p05.same && p05.finite && fabs(p05.ratio_hook - p05.ratio_stock) > 0.05,
-          "PropertyTarget 0.05 with spiral plays Color FX on ch1 (same=%d hook=%.3f stock=%.3f)",
-          p05.same, p05.ratio_hook, p05.ratio_stock);
+    CHECK(!p05.same && p05.finite && p05.spare_passthrough && fabs(p05.ratio_hook - p05.ratio_stock) > 0.05,
+          "PropertyTarget 0.05 with spiral plays Color FX on ch1 with spare out!=in passthrough (same=%d spare_ok=%d hook=%.3f stock=%.3f)",
+          p05.same, p05.spare_passthrough, p05.ratio_hook, p05.ratio_stock);
 
     /* Step 3: Wait for QML PropertyTarget to turn both channels to 0.95 (CW). */
     CHECK(wait_knob((unsigned)ch1, 0.95f, 15000) && wait_knob((unsigned)ch2, 0.95f, 15000),
           "PropertyTarget updated ch1 & ch2 +0x40 to 0.95");
-    struct pair p95 = render((unsigned)ch1, (unsigned)ch2, 80);
-    CHECK(!p95.same && p95.finite && fabs(p95.ratio_hook - p95.ratio_stock) > 0.05,
-          "PropertyTarget 0.95 with spiral plays Color FX on ch1 (same=%d hook=%.3f stock=%.3f)",
-          p95.same, p95.ratio_hook, p95.ratio_stock);
+    struct pair p95 = render((unsigned)ch1, (unsigned)ch2, 80, 1);
+    CHECK(!p95.same && p95.finite && p95.spare_passthrough && fabs(p95.ratio_hook - p95.ratio_stock) > 0.05,
+          "PropertyTarget 0.95 with spiral plays Color FX on ch1 with spare out!=in passthrough (same=%d spare_ok=%d hook=%.3f stock=%.3f)",
+          p95.same, p95.spare_passthrough, p95.ratio_hook, p95.ratio_stock);
 
     /* Step 4: Wait for QML PropertyTarget to return both channels to 0.50 (centre). */
     CHECK(wait_knob((unsigned)ch1, 0.50f, 15000) && wait_knob((unsigned)ch2, 0.50f, 15000),
           "PropertyTarget returned ch1 & ch2 +0x40 to 0.50");
-    (void)render((unsigned)ch1, (unsigned)ch2, 800);
-    struct pair p50 = render((unsigned)ch1, (unsigned)ch2, 20);
-    CHECK(p50.same && p50.exact_dry && p50.finite,
-          "PropertyTarget 0.50 rings down to bit-exact stock dry (same=%d exact_dry=%d)",
-          p50.same, p50.exact_dry);
+    (void)render((unsigned)ch1, (unsigned)ch2, 800, 1);
+    struct pair p50 = render((unsigned)ch1, (unsigned)ch2, 20, 1);
+    CHECK(p50.same && p50.exact_dry && p50.finite && p50.spare_passthrough,
+          "PropertyTarget 0.50 rings down to bit-exact stock dry (same=%d exact_dry=%d spare_ok=%d)",
+          p50.same, p50.exact_dry, p50.spare_passthrough);
+
+    /* Step 5: Post-fader Dub Echo via vtable slot 4 on real node_of(ch1, 0/1) with out != in. */
+    write_settings_atomic("lang=en\npioneer_fx=dub_echo\n");
+    ((value_fn)vt4)(controls[ch1], 0.95f);
+    int pre_exact = 1, post_active = 0, post_finite = 1;
+    for (unsigned b = 0; b < 140; ++b) {
+        float il[BLOCK], ir[BLOCK], ml[BLOCK], mr[BLOCK], ol[BLOCK], orr[BLOCK];
+        float *hin[2] = {il, ir}, *mid[2] = {ml, mr}, *hout[2] = {ol, orr};
+        for (unsigned i = 0; i < BLOCK; ++i) {
+            float x = 0.4f * sinf((float)(b * BLOCK + i) * 0.07f);
+            il[i] = x; ir[i] = -x;
+            ml[i] = mr[i] = ol[i] = orr[i] = 7.0f;
+        }
+        uint32_t ctx[64] = {0};
+        ((process_fn)(base + PROCESS))(node_of((unsigned)ch1, 0), 2, hin, 2, mid, BLOCK, ctx, ctx);
+        if (memcmp(ml, il, sizeof ml) || memcmp(mr, ir, sizeof mr)) pre_exact = 0;
+        ((process_fn)(base + PROCESS))(node_of((unsigned)ch1, 1), 2, mid, 2, hout, BLOCK, ctx, ctx);
+        for (unsigned i = 0; i < BLOCK; ++i) {
+            if (!isfinite(ol[i]) || !isfinite(orr[i]) || fabsf(ol[i]) > 1.0f || fabsf(orr[i]) > 1.0f) post_finite = 0;
+            if (fabsf(ol[i] - ml[i]) > 1e-4f) post_active = 1;
+        }
+    }
+    CHECK(pre_exact && post_active && post_finite,
+          "Dub Echo runs on spare (+0x3c) while node (+0x38) passes pre-fader dry through (pre=%d active=%d finite=%d)",
+          pre_exact, post_active, post_finite);
+    double tail_e = 0.0;
+    int tail_finite = 1;
+    for (unsigned b = 0; b < 160; ++b) {
+        float ml[BLOCK] = {0}, mr[BLOCK] = {0}, ol[BLOCK], orr[BLOCK];
+        float *mid[2] = {ml, mr}, *hout[2] = {ol, orr};
+        for (unsigned i = 0; i < BLOCK; ++i) { ol[i] = orr[i] = 7.0f; }
+        uint32_t ctx[64] = {0};
+        ((process_fn)(base + PROCESS))(node_of((unsigned)ch1, 1), 2, mid, 2, hout, BLOCK, ctx, ctx);
+        for (unsigned i = 0; i < BLOCK; ++i) {
+            if (!isfinite(ol[i]) || !isfinite(orr[i]) || fabsf(ol[i]) > 1.0f || fabsf(orr[i]) > 1.0f) tail_finite = 0;
+            tail_e += (double)ol[i] * ol[i] + (double)orr[i] * orr[i];
+        }
+    }
+    double tail_rms = sqrt(tail_e / (160.0 * BLOCK * 2.0));
+    CHECK(tail_finite && tail_rms > 1e-3,
+          "Dub Echo on spare (+0x3c) emits decaying post-fader tail after fader cut (rms=%.5f finite=%d)",
+          tail_rms, tail_finite);
+    ((value_fn)vt4)(controls[ch1], 0.50f);
+    int ring_finite = 1;
+    for (unsigned b = 0; b < 160; ++b) {
+        float z[BLOCK] = {0}, ml[BLOCK], mr[BLOCK], ol[BLOCK], orr[BLOCK];
+        float *zin[2] = {z, z}, *mid[2] = {ml, mr}, *hout[2] = {ol, orr};
+        for (unsigned i = 0; i < BLOCK; ++i) { ml[i] = mr[i] = ol[i] = orr[i] = 7.0f; }
+        uint32_t ctx[64] = {0};
+        ((process_fn)(base + PROCESS))(node_of((unsigned)ch1, 0), 2, zin, 2, mid, BLOCK, ctx, ctx);
+        ((process_fn)(base + PROCESS))(node_of((unsigned)ch1, 1), 2, mid, 2, hout, BLOCK, ctx, ctx);
+        for (unsigned i = 0; i < BLOCK; ++i) {
+            if (!isfinite(ol[i]) || !isfinite(orr[i]) || fabsf(ol[i]) > 1.0f || fabsf(orr[i]) > 1.0f) ring_finite = 0;
+        }
+    }
+    struct pair p_post_reset = render((unsigned)ch1, (unsigned)ch2, 20, 1);
+    CHECK(p_post_reset.same && p_post_reset.exact_dry && p_post_reset.finite && p_post_reset.spare_passthrough && ring_finite,
+          "Dub Echo rings down on spare to bit-exact stock dry (same=%d exact_dry=%d spare_ok=%d ring=%d)",
+          p_post_reset.same, p_post_reset.exact_dry, p_post_reset.spare_passthrough, ring_finite);
+    write_settings_atomic("lang=en\npioneer_fx=spiral\n");
 
     /* Diagnostic: if PropertyTarget failed to trigger Color FX on unfixed hook, prove in the same
      * process that calling inline-patched SET_VALUE directly DOES engage spiral (refutes H2/H3/H4). */
     if (failures && inline_setval) {
         ((value_fn)(base + SET_VALUE))(controls[ch1], 0.05f);
         ((value_fn)(base + SET_VALUE))(controls[ch2], 0.05f);
-        struct pair diag = render((unsigned)ch1, (unsigned)ch2, 60);
+        struct pair diag = render((unsigned)ch1, (unsigned)ch2, 60, 1);
         fprintf(stderr, "CFXPROP DIAG|direct SET_VALUE(0.05): same=%d hook=%.3f stock=%.3f\n",
                 diag.same, diag.ratio_hook, diag.ratio_stock);
     }
