@@ -17,7 +17,9 @@ Rectangle {
     color: "#282828"
     readonly property var planckQuickView: null
     readonly property string board: "@BOARD@"
-    readonly property bool player: ["JP07", "JP08", "JP13", "JP14"].indexOf(Config.device.name) >= 0
+    readonly property bool hardwareMode: ["NH08", "NH08S", "NH10"].indexOf(Config.device.name) < 0
+    readonly property bool simplePadLed: Config.device.name === "JP20"
+    readonly property bool simpleModeLed: ["JP20", "JP21", "RMZ2", "NH08", "NH08S", "NH10"].indexOf(Config.device.name) >= 0
     readonly property bool fourDecks: board.endsWith("-fourdeck")
     property var sent: ({})
     property var calls: []
@@ -105,10 +107,10 @@ Rectangle {
     // As the four players' assignment files place them (HOT CUE 27, LOOP 30, ROLL 28, SLICER 29; pads from note 32).
     PadModeSelect {
         id: modeSelect
-        ledType: LedType.RGB
+        ledType: probe.simpleModeLed ? LedType.Simple : LedType.RGB
         buttonsModel: ListModel { ListElement { note: 27 } ListElement { note: 30 } ListElement { note: 28 } ListElement { note: 29 } }
     }
-    ActionPads { id: pads; firstPadNote: 32; ledType: LedType.RGB }
+    ActionPads { id: pads; firstPadNote: 32; ledType: probe.simplePadLed ? LedType.Simple : LedType.RGB }
 
     readonly property string jumpBack1: "/Engine/Deck1/Track/BeatJump/JumpBack"
     readonly property string jumpForward1: "/Engine/Deck1/Track/BeatJump/JumpForward"
@@ -137,7 +139,7 @@ Rectangle {
                 }
                 // The mode is off by default on the four players too (they have physical Beat Jump buttons): nothing below
                 // enters it until the setting is turned on, as the main UI does through /GUI/Scripted/EngineXBeatJumpPads.
-                check(globalConfig.scBeatJumpPads === false && globalConfig.scBeatJumpDecks === 0, "setting " + globalConfig.scBeatJumpPads + " by default (player " + player + ")")
+                check(globalConfig.scBeatJumpPads === false && globalConfig.scBeatJumpDecks === 0, "setting " + globalConfig.scBeatJumpPads + " by default (hardwareMode " + hardwareMode + ")")
             },
             function() {
                 // Stock pads: press and release reach the stock output, nothing jumps.
@@ -155,19 +157,19 @@ Rectangle {
                 callsBefore = calls.length; jumpsBefore = jumps()
                 for (let n = 1; n <= Config.device.hardwarePadsCount; n++) { press(n); release(n) }
                 check(calls.length - callsBefore === 2 * Config.device.hardwarePadsCount && jumps() === jumpsBefore, "default Off: pads stay stock after Shift + LOOP")
-                // Turn the mode on, as the main UI does once its settings are loaded (players only; 1.0 is On). The
+                // Turn the mode on, as the main UI does once its settings are loaded (every non-Mixstream board; 1.0 is On). The
                 // controller's 500 ms timer reads it, so the next step waits.
                 Planck.createProperty("EngineXBeatJumpPads", 0.0, 0)
                 Planck.getProperty("/GUI/Scripted/EngineXBeatJumpPads").translator.value = 1.0
             },
             function() {},
             function() {
-                check(globalConfig.scBeatJumpPads === player, "setting On (1.0) reaches the controller: " + globalConfig.scBeatJumpPads + " (player " + player + ")")
+                check(globalConfig.scBeatJumpPads === hardwareMode, "setting On (1.0) reaches the controller: " + globalConfig.scBeatJumpPads + " (hardwareMode " + hardwareMode + ")")
                 shiftLoopBefore = count(shiftLoop1)
                 mode(1, true) // Shift + LOOP
             },
             function() {
-                if (!player) {
+                if (!hardwareMode) {
                     check(count(shiftLoop1) === shiftLoopBefore + 1 && globalConfig.scBeatJumpDecks === 0, "Shift + LOOP stays stock (PadModeButton1ShiftPressed " + count(shiftLoop1) + ")")
                     callsBefore = calls.length; jumpsBefore = jumps()
                     for (let n = 1; n <= Config.device.hardwarePadsCount; n++) { press(n); release(n) }
@@ -187,23 +189,28 @@ Rectangle {
                 check(count(jumpForward1) === 1 && count(jumpBack1) === 1 && calls.length === callsBefore, "pad 2 writes JumpForward, its release nothing")
                 release(2)
                 jumpsBefore = jumps()
-                for (let n = 3; n <= 8; n++) { press(n); release(n) }
+                for (let n = 3; n <= Config.device.hardwarePadsCount; n++) { press(n); release(n) }
                 device.shift = true; press(1); release(1); press(2); release(2); device.shift = false
             },
             function() {
-                check(jumps() === jumpsBefore && calls.length === callsBefore, "pads 3-8 and Shift + pad write nothing")
-                // LEDs: pad 1 back, pad 2 forward, pads 3-8 unlit; LOOP lit.
-                check(colour(32) === String(globalConfig.systemBlueLedColor).toLowerCase(), "pad 1 LED " + colour(32))
-                check(colour(33) === String(globalConfig.padsModeSelectedAltColor).toLowerCase(), "pad 2 LED " + colour(33))
+                check(jumps() === jumpsBefore && calls.length === callsBefore, "pads 3..N and Shift + pad write nothing")
+                // LEDs: pad 1 back, pad 2 forward, pads 3..N unlit; LOOP lit.
+                const want1 = probe.simplePadLed ? "s127" : String(globalConfig.systemBlueLedColor).toLowerCase()
+                const want2 = probe.simplePadLed ? "s127" : String(globalConfig.padsModeSelectedAltColor).toLowerCase()
+                const wantOff = probe.simplePadLed ? "s0" : "#000000"
+                check(colour(32) === want1, "pad 1 LED " + colour(32))
+                check(colour(33) === want2, "pad 2 LED " + colour(33))
                 let dark = true
-                for (let n = 34; n <= 39; n++) dark = dark && colour(n) === "#000000"
-                check(dark, "pads 3-8 unlit")
-                check(colour(30) === String(globalConfig.padsModeSelectedAltColor).toLowerCase() && modeSelect.scBeatJumpOn, "LOOP button lit " + colour(30))
+                for (let n = 34; n < 32 + Config.device.hardwarePadsCount; n++) dark = dark && colour(n) === wantOff
+                check(dark, "pads 3..N unlit")
+                const wantLoop = probe.simpleModeLed ? "s127" : String(globalConfig.padsModeSelectedAltColor).toLowerCase()
+                check(colour(30) === wantLoop && modeSelect.scBeatJumpOn, "LOOP button lit " + colour(30))
                 deckConfig.padsEnabled = false
             },
             function() {
+                const wantOff = probe.simplePadLed ? "s0" : "#000000"
                 let dark = true
-                for (let n = 32; n <= 39; n++) dark = dark && colour(n) === "#000000"
+                for (let n = 32; n < 32 + Config.device.hardwarePadsCount; n++) dark = dark && colour(n) === wantOff
                 check(dark, "padsEnabled false: every pad unlit")
                 jumpsBefore = jumps(); press(1); release(1)
                 check(jumps() === jumpsBefore, "padsEnabled false: pad 1 does not jump")
@@ -259,8 +266,8 @@ Rectangle {
             function() {
                 check(!deckBit(1) && count(loop1) === 1 && !modeSelect.scBeatJumpOn, "unshifted LOOP leaves the mode and runs its stock action")
                 callsBefore = calls.length; jumpsBefore = jumps()
-                for (let n = 1; n <= 8; n++) { press(n); release(n) }
-                check(calls.length - callsBefore === 16 && jumps() === jumpsBefore, "leaving the mode gives every pad its stock output back")
+                for (let n = 1; n <= Config.device.hardwarePadsCount; n++) { press(n); release(n) }
+                check(calls.length - callsBefore === 2 * Config.device.hardwarePadsCount && jumps() === jumpsBefore, "leaving the mode gives every pad its stock output back")
                 mode(1, true)
                 check(deckBit(1), "Shift + LOOP enters again")
                 // The setting from the main UI: Off.

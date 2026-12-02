@@ -1792,7 +1792,7 @@ SERVICES_MAIN = """
 		if (c.libraryView) s.library = !!c.libraryView.visibleSettingValue
 		if (PlanckGUI.views.isPortrait) s.albumArt = !!c.deckController.albumArtVisible
 		for (const [k] of scViewPrefs) {
-			if (k === "scBeatJumpPads" && scIsPlayerBoard) continue // on the players the setting is not part of a view (5.3.0.5 saved it Off)
+			if (k === "scBeatJumpPads" && !scIsMixstream) continue // hardware Shift + LOOP mode is not part of a view (5.3.0.5 saved it Off)
 			s[k] = typeof root[k] === "boolean" ? root[k] : String(root[k])
 		}
 		return s
@@ -1823,7 +1823,7 @@ SERVICES_MAIN = """
 		if (typeof s.albumArt === "boolean" && PlanckGUI.views.isPortrait && !!c.deckController.albumArtVisible !== s.albumArt) c.deckController.onDisplayAlbumArtClicked()
 		const q = [] // a view saved before these keys keeps the current settings
 		for (const [k, key] of scViewPrefs) {
-			if (k === "scBeatJumpPads" && scIsPlayerBoard) continue // a view saved by 5.3.0.5 holds it Off: it must not turn the mode off
+			if (k === "scBeatJumpPads" && !scIsMixstream) continue // a view saved by 5.3.0.5 holds it Off: it must not turn the mode off
 			const want = s[k]
 			if (typeof want === "boolean" && want !== !!root[k]) q.push(key + "=" + (want ? 1 : 0))
 			else if (typeof want === "string" && want !== String(root[k])) q.push(key + "=" + encodeURIComponent(want))
@@ -4529,20 +4529,20 @@ SERVICES_MAIN = """
 		}
 	}
 	property bool scBeatJumpPads: false
-	// The four players' Beat Jump pad mode (Shift + LOOP) reads this setting in the controller engine from
+	// Beat Jump pad mode (Shift + LOOP on every non-Mixstream board) reads this setting in the controller engine from
 	// /GUI/Scripted/EngineXBeatJumpPads (0.5 Off, 1 On; 0 until the settings are loaded): a change is instant there.
 	property bool scBeatJumpPadsSynced: false
-	readonly property var scBeatJumpPadsPropRef: scIsPlayerBoard && Planck.createProperty("EngineXBeatJumpPads", 0.0, 0)
+	readonly property var scBeatJumpPadsPropRef: !scIsMixstream && Planck.createProperty("EngineXBeatJumpPads", 0.0, 0)
 	readonly property var scBeatJumpPadsProp: scBeatJumpPadsPropRef && Planck.getProperty("/GUI/Scripted/EngineXBeatJumpPads")
 	function scSyncBeatJumpPads() {
-		if (!scIsPlayerBoard) return
+		if (scIsMixstream) return
 		const p = scBeatJumpPadsProp && scBeatJumpPadsProp.translator ? scBeatJumpPadsProp : Planck.getProperty("/GUI/Scripted/EngineXBeatJumpPads")
 		if (!p || !p.translator || !scUiLoaded) { scBeatJumpPadsSynced = false; return }
 		p.translator.value = scBeatJumpPads ? 1.0 : 0.5
 		scBeatJumpPadsSynced = true
 	}
 	Timer {
-		interval: 250; running: root.scIsPlayerBoard && root.scUiLoaded && !root.scBeatJumpPadsSynced; repeat: true; triggeredOnStart: true
+		interval: 250; running: !root.scIsMixstream && root.scUiLoaded && !root.scBeatJumpPadsSynced; repeat: true; triggeredOnStart: true
 		onTriggered: root.scSyncBeatJumpPads()
 	}
 	// Root keeps its one onScBeatJumpPadsChanged handler (views); a second one on root does not compile.
@@ -8491,13 +8491,13 @@ def mixstream_fx_entries():
 \t\t\t}},""")
     return "\n".join(out) + "\n"
 
-# Beat Jump Pad Bank: Mixstream's on-screen bank; on the four players Shift + LOOP's pad mode. Off by default on both
-# (the players have physical Beat Jump buttons); the row stays visible so a DJ can turn it on.
+# Beat Jump Pad Bank: Mixstream's on-screen bank; on every other board Shift + LOOP's hardware pad mode. Off by default
+# on every board; the row stays visible on every device model so a DJ can turn it on.
 # One note line under it says what it does on each kind of board (the jump length is the deck's own Beat Jump size).
-BEAT_JUMP_ENTRIES = (switch_entry("Beat Jump Pad Bank", "scBeatJumpPads", "beatJumpPads", "\t\t\tvisible: root.scIsMixstream || root.scIsPlayerBoard\n")
+BEAT_JUMP_ENTRIES = (switch_entry("Beat Jump Pad Bank", "scBeatJumpPads", "beatJumpPads")
     + """
 		@HEADLINE@ {
-			visible: root.scIsPlayerBoard
+			visible: !root.scIsMixstream
 			leftPadding: 24; rightPadding: 24
 			wrapMode: Text.WordWrap
 			Layout.preferredHeight: implicitHeight
@@ -11881,15 +11881,15 @@ def edits(dev: bool):
             '    onScPadBrightnessSignalChanged: scSyncPadBrightnessFromState()\n'
             '    property bool scSwapLoopOrder: false\n'
             '    property bool scPitchBendBeatJump: false\n'
-            '    // Beat Jump pad mode on the four players (Shift + LOOP): bit n is set while /Engine/Deck<n>/ is in it.\n'
+            '    // Beat Jump pad mode on every non-Mixstream board (Shift + LOOP): bit n is set while /Engine/Deck<n>/ is in it.\n'
             '    // Controller engine only: an Engine restart clears it; per deck: a Layer or 4-deck switch keeps it.\n'
             '    // The setting comes from /GUI/Scripted/EngineXBeatJumpPads (0 not published yet, 0.5 Off, 1 On; the 500 ms\n'
-            '    // timer reads it) or else the 10 s HTTP poll; it is Off by default on these boards (they have physical Beat Jump buttons).\n'
-            '    readonly property bool scBeatJumpPlayer: ["JP07", "JP08", "JP13", "JP14"].indexOf(String(Config.device.name)) >= 0\n'
-            '    property var pBeatJumpPads: scBeatJumpPlayer ? Planck.getProperty("/GUI/Scripted/EngineXBeatJumpPads") : null\n'
+            '    // timer reads it) or else the 10 s HTTP poll; it is Off by default on every board.\n'
+            '    readonly property bool scBeatJumpHardware: ["NH08", "NH08S", "NH10"].indexOf(String(Config.device.name)) < 0\n'
+            '    property var pBeatJumpPads: scBeatJumpHardware ? Planck.getProperty("/GUI/Scripted/EngineXBeatJumpPads") : null\n'
             '    property real scBeatJumpPadsState: 0\n'
             '    property bool scBeatJumpPadsPolled: false\n'
-            '    readonly property bool scBeatJumpPads: scBeatJumpPlayer && (scBeatJumpPadsState > 0 ? scBeatJumpPadsState > 0.75 : scBeatJumpPadsPolled)\n'
+            '    readonly property bool scBeatJumpPads: scBeatJumpHardware && (scBeatJumpPadsState > 0 ? scBeatJumpPadsState > 0.75 : scBeatJumpPadsPolled)\n'
             '    property int scBeatJumpDecks: 0\n'
             '    onScBeatJumpPadsChanged: if (!scBeatJumpPads) scBeatJumpDecks = 0\n'
             '    function scBeatJumpBit(deckPath) {\n'
@@ -11902,7 +11902,7 @@ def edits(dev: bool):
             '        if (next !== scBeatJumpDecks) scBeatJumpDecks = next\n'
             '    }\n'
             '    function scSyncBeatJumpPadsFromState() {\n'
-            '        if (!scGlobalConfig.scBeatJumpPlayer) return // the main UI creates the property on the players only\n'
+            '        if (!scGlobalConfig.scBeatJumpHardware) return // Mixstream uses its on-screen Beat Jump bank only\n'
             '        if (!scGlobalConfig.pBeatJumpPads || !scGlobalConfig.pBeatJumpPads.translator)\n'
             '            scGlobalConfig.pBeatJumpPads = Planck.getProperty("/GUI/Scripted/EngineXBeatJumpPads")\n'
             '        const t = scGlobalConfig.pBeatJumpPads && scGlobalConfig.pBeatJumpPads.translator\n'
@@ -12264,6 +12264,96 @@ def edits(dev: bool):
             "                    function setValue(channel, value, assignmentEnabled, timestamp) {\n"
             "                        if (module.scBeatJumpOn && !(scStockHeld && !(value > 0))) {\n"
             "                            if (assignmentEnabled && value > 0 && !globalConfig.shift) module.scBeatJumpPress(actionPad.padIndex)\n"
+            "                            return\n"
+            "                        }\n"
+            "                        scStockHeld = value > 0\n"
+            "                        scStock.setValue(channel, value, assignmentEnabled, timestamp)\n"
+            "                    }\n"
+            "                }\n",
+        ), (
+            "                    readonly property string label: pLabel && pLabel.translator ? pLabel.translator.string : \"\"\n",
+            "                    readonly property string label: module.scBeatJumpOn\n"
+            "                        ? (model.index === 0 ? \"JUMP -\" : model.index === 1 ? \"JUMP +\" : \"\")\n"
+            "                        : (pLabel && pLabel.translator ? pLabel.translator.string : \"\")\n",
+        ), (
+            "                    invertDisplay: (pFlash && pFlash.translator && pFlash.translator.state) ||\n"
+            "                        (pBackgroundActive && pBackgroundActive.translator && pBackgroundActive.translator.state)\n",
+            "                    invertDisplay: !module.scBeatJumpOn && ((pFlash && pFlash.translator && pFlash.translator.state) ||\n"
+            "                        (pBackgroundActive && pBackgroundActive.translator && pBackgroundActive.translator.state))\n",
+        )]
+        # Beat Jump pad mode on QuadPads (PRIME 4 G2 / JP24 MPCe pads): XY and Quadrant modes.
+        scaled["ControlSurfaceModules/ControlSurfaceModules/private/QuadPadsXYMode.qml"] = [(
+            "    readonly property string path: deckConfig.activeDeckPath + \"Pads/Pad%1/\".arg(padIndex)\n",
+            "    readonly property string path: deckConfig.activeDeckPath + \"Pads/Pad%1/\".arg(padIndex)\n"
+            "    readonly property bool scBeatJumpOn: typeof globalConfig !== \"undefined\" && !!globalConfig && !!globalConfig.scBeatJumpPads && (globalConfig.scBeatJumpDecks & globalConfig.scBeatJumpBit(deckConfig.activeDeckPath)) !== 0\n"
+            "    function scBeatJumpPress(padIdx) {\n"
+            "        const action = [\"JumpBack\", \"JumpForward\"][padIdx - 1]\n"
+            "        const p = action ? Planck.getProperty(deckConfig.activeDeckTrackPath + \"BeatJump/\" + action) : null\n"
+            "        const t = p && p.translator\n"
+            "        if (t && t.editable !== false) t.state = true\n"
+            "    }\n",
+        ), (
+            "        output: ActionOutput {\n"
+            "            target: PropertyTarget {\n"
+            "                path: globalConfig.leftParameter\n"
+            "                    ? quadPad.pathActiveOnLoad\n"
+            "                    : quadPad.path + (globalConfig.shift ? \"ShiftAction\" : \"Action\")\n"
+            "            }\n"
+            "        }\n",
+            "        output: QtObject {\n"
+            "            property QtObject scStock: ActionOutput {\n"
+            "                target: PropertyTarget {\n"
+            "                    path: globalConfig.leftParameter\n"
+            "                        ? quadPad.pathActiveOnLoad\n"
+            "                        : quadPad.path + (globalConfig.shift ? \"ShiftAction\" : \"Action\")\n"
+            "                }\n"
+            "            }\n"
+            "            property bool scStockHeld: false\n"
+            "            function setValue(channel, value, assignmentEnabled, timestamp) {\n"
+            "                if (quadPad.scBeatJumpOn && !(scStockHeld && !(value > 0))) {\n"
+            "                    if (assignmentEnabled && value > 0 && !globalConfig.shift) quadPad.scBeatJumpPress(quadPad.padIndex)\n"
+            "                    return\n"
+            "                }\n"
+            "                scStockHeld = value > 0\n"
+            "                scStock.setValue(channel, value, assignmentEnabled, timestamp)\n"
+            "            }\n"
+            "        }\n",
+        ), (
+            "                cc: quadPadXY.cc\n"
+            "                enabled: deckConfig.padsEnabled\n",
+            "                cc: quadPadXY.cc\n"
+            "                enabled: deckConfig.padsEnabled && !quadPad.scBeatJumpOn\n",
+        )]
+        scaled["ControlSurfaceModules/ControlSurfaceModules/private/QuadPadsQuadrantMode.qml"] = [(
+            "    readonly property int padIndex: index + 1\n",
+            "    readonly property int padIndex: index + 1\n"
+            "    readonly property bool scBeatJumpOn: typeof globalConfig !== \"undefined\" && !!globalConfig && !!globalConfig.scBeatJumpPads && (globalConfig.scBeatJumpDecks & globalConfig.scBeatJumpBit(deckConfig.activeDeckPath)) !== 0\n"
+            "    function scBeatJumpPress(padIdx) {\n"
+            "        const action = [\"JumpBack\", \"JumpForward\"][padIdx - 1]\n"
+            "        const p = action ? Planck.getProperty(deckConfig.activeDeckTrackPath + \"BeatJump/\" + action) : null\n"
+            "        const t = p && p.translator\n"
+            "        if (t && t.editable !== false) t.state = true\n"
+            "    }\n",
+        ), (
+            "                output: ActionOutput {\n"
+            "                    target: PropertyTarget {\n"
+            "                        path: globalConfig.leftParameter\n"
+            "                            ? quadPadControl.pathActiveOnLoad\n"
+            "                            : quadPadControl.path.arg(globalConfig.shift ? \"ShiftAction\" : \"Action\")\n"
+            "                    }\n"
+            "                }\n",
+            "                output: QtObject {\n"
+            "                    property QtObject scStock: ActionOutput {\n"
+            "                        target: PropertyTarget {\n"
+            "                            path: globalConfig.leftParameter\n"
+            "                                ? quadPadControl.pathActiveOnLoad\n"
+            "                                : quadPadControl.path.arg(globalConfig.shift ? \"ShiftAction\" : \"Action\")\n"
+            "                        }\n"
+            "                    }\n"
+            "                    property bool scStockHeld: false\n"
+            "                    function setValue(channel, value, assignmentEnabled, timestamp) {\n"
+            "                        if (quadPad.scBeatJumpOn && !(scStockHeld && !(value > 0))) {\n"
+            "                            if (assignmentEnabled && value > 0 && !globalConfig.shift) quadPad.scBeatJumpPress(quadPad.padIndex)\n"
             "                            return\n"
             "                        }\n"
             "                        scStockHeld = value > 0\n"
@@ -12999,7 +13089,28 @@ def edits(dev: bool):
             ("    onColor: {\n        if (deckConfig.padsEnabled) {\n",
              "    onColor: {\n        if (scBeatJumpOn) {\n            scBeatJumpColor\n        } else if (deckConfig.padsEnabled) {\n"),
         ]
-        scaled["ControlSurfaceModules/ControlSurfaceModules/private/QuadPadRGBLed.qml"] = [("    idx: note\n", "    idx: note\n" + pad_brt)]
+        scaled["ControlSurfaceModules/ControlSurfaceModules/private/ActionPadSimpleLed.qml"] = [
+            ("    readonly property int padIndex: index + 1\n",
+             "    readonly property int padIndex: index + 1\n"
+             "    readonly property bool scBeatJumpOn: typeof globalConfig !== \"undefined\" && !!globalConfig && !!globalConfig.scBeatJumpPads && (globalConfig.scBeatJumpDecks & globalConfig.scBeatJumpBit(deckConfig.activeDeckPath)) !== 0\n"),
+            ("    readonly property int ledValue: {\n        if (deckConfig.padsEnabled) {\n",
+             "    readonly property int ledValue: {\n        if (scBeatJumpOn) {\n            deckConfig.padsEnabled && index <= 1 ? 127 : 0\n        } else if (deckConfig.padsEnabled) {\n"),
+        ]
+        scaled["ControlSurfaceModules/ControlSurfaceModules/private/QuadPadRGBLed.qml"] = [
+            ("    idx: note\n",
+             "    idx: note\n" + pad_brt
+             + "    readonly property bool scBeatJumpOn: typeof globalConfig !== \"undefined\" && !!globalConfig && !!globalConfig.scBeatJumpPads && (globalConfig.scBeatJumpDecks & globalConfig.scBeatJumpBit(deckConfig.activeDeckPath)) !== 0\n"
+             + "    readonly property color scBeatJumpColor: !deckConfig.padsEnabled || padIndex > 2 ? globalConfig.padDisabledColor\n"
+             + "        : padIndex === 1 ? globalConfig.systemBlueLedColor : globalConfig.padsModeSelectedAltColor\n"),
+            ("    listenToEditable: !perQuadrantColors\n", "    listenToEditable: !scBeatJumpOn && !perQuadrantColors\n"),
+            ("    listenToFlash: !perQuadrantColors\n", "    listenToFlash: !scBeatJumpOn && !perQuadrantColors\n"),
+            ("    pState: perQuadrantColors ? null : Planck.getProperty(padPath + \"State\")\n",
+             "    pState: scBeatJumpOn || perQuadrantColors ? null : Planck.getProperty(padPath + \"State\")\n"),
+            ("    pColor: {\n        if (deckConfig.padsEnabled && perQuadrantColors) {\n",
+             "    pColor: {\n        if (scBeatJumpOn) {\n            null\n        } else if (deckConfig.padsEnabled && perQuadrantColors) {\n"),
+            ("    onColor: {\n        if (deckConfig.padsEnabled) {\n",
+             "    onColor: {\n        if (scBeatJumpOn) {\n            scBeatJumpColor\n        } else if (deckConfig.padsEnabled) {\n"),
+        ]
         scaled["airAssignments/OutputAssignment/ColorOutputAssignment.qml"] = [
             ("	property bool debug: false;\n",
              "	property bool debug: false;\n"

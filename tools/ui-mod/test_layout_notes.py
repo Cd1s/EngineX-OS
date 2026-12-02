@@ -60,8 +60,8 @@ class LayoutNotesTest(unittest.TestCase):
         self.assertLess(switch, view.index(players), "note above its switch")
         self.assertLess(view.index(players), view.index(mixstream))
         self.assertLess(view.index(mixstream), nxt, "note below the next row")
-        # Shift + LOOP is the players' mode; the Mixstream line is its own.
-        self.assertIn("visible: root.scIsPlayerBoard\n", players)
+        # Shift + LOOP is every non-Mixstream board's mode; the Mixstream line is its own.
+        self.assertIn("visible: !root.scIsMixstream\n", players)
         self.assertIn("visible: root.scIsMixstream\n", mixstream)
         self.assertIn('["JP07", "JP08", "JP13", "JP14"].indexOf(scBoard)', bp.SERVICES_MAIN)
         for block in (players, mixstream):

@@ -61,7 +61,7 @@ func copyUISupported(key, board string) bool {
 	case "stemsEqMode":
 		return c.StemsEq
 	case "beatJumpPads":
-		return c.BeatJumpPads || playerBoards[board] // Mixstream's on-screen bank; the players' Shift + LOOP pad mode
+		return true // Mixstream's on-screen bank; every other board's Shift + LOOP pad mode
 	case "pairedView", "hifiOutput":
 		return playerBoards[board]
 	case "fourDeckWaveform", "shadowMode":

@@ -14983,11 +14983,15 @@ class PlayerBeatJumpPadModeTest(unittest.TestCase):
         subprocess.run([sys.executable, str(BUILD_PACKS), "--qrc", str(cls.QRC), "--out", str(out)], check=True,
                        stdout=subprocess.DEVNULL)
         cls.gen = {name: (out / "en" / cls.CS / name).read_text(encoding="utf-8")
-                   for name in ("ActionPads.qml", "PadModeSelect.qml", "GlobalAssignmentConfig.qml", "private/ActionPadRGBLed.qml")}
+                   for name in ("ActionPads.qml", "PadModeSelect.qml", "GlobalAssignmentConfig.qml",
+                                "private/ActionPadRGBLed.qml", "private/ActionPadSimpleLed.qml",
+                                "private/QuadPadsXYMode.qml", "private/QuadPadsQuadrantMode.qml", "private/QuadPadRGBLed.qml")}
         cls.gen["ColorOutputAssignment.qml"] = (out / "en/airAssignments/OutputAssignment/ColorOutputAssignment.qml").read_text(encoding="utf-8")
         cls.main = (out / "en/Skins/Embedded/EmbeddedMain.qml").read_text(encoding="utf-8")
         cls.stock = {name: (cls.QRC / cls.CS / name).read_text(encoding="utf-8")
-                     for name in ("ActionPads.qml", "PadModeSelect.qml", "GlobalAssignmentConfig.qml", "private/ActionPadRGBLed.qml")}
+                     for name in ("ActionPads.qml", "PadModeSelect.qml", "GlobalAssignmentConfig.qml",
+                                  "private/ActionPadRGBLed.qml", "private/ActionPadSimpleLed.qml",
+                                  "private/QuadPadsXYMode.qml", "private/QuadPadsQuadrantMode.qml", "private/QuadPadRGBLed.qml")}
         cls.stock_action_output = (cls.QRC / "airAssignments/InputAssignment/ActionOutput.qml").read_text(encoding="utf-8")
         cls.stock_color_output = (cls.QRC / "airAssignments/OutputAssignment/ColorOutputAssignment.qml").read_text(encoding="utf-8")
 
@@ -15081,7 +15085,7 @@ const globalConfig = { get shift() { return device.shift }, get leftParameter() 
     scBeatJumpPadsState: eval(G.state), scBeatJumpPadsPolled: eval(G.polled), scBeatJumpDecks: 0, pBeatJumpPads: Planck.getProperty('/GUI/Scripted/EngineXBeatJumpPads') };
 for (const [k, v] of Object.entries(G.palette)) globalConfig[k] = v;
 const gScopes = [globalConfig, Object.assign({ scGlobalConfig: globalConfig }, ctx)];
-getter(globalConfig, 'scBeatJumpPlayer', gScopes, G.player);
+getter(globalConfig, 'scBeatJumpHardware', gScopes, G.hardware);
 getter(globalConfig, 'scBeatJumpPads', gScopes, G.pads);
 for (const f of G.functions) globalConfig[f.name] = fn(gScopes, f.src);
 let lastPads = globalConfig.scBeatJumpPads;
@@ -15096,7 +15100,7 @@ ctx.util = util;
         g = self.gen["GlobalAssignmentConfig.qml"]
         palette = dict(re.findall(r'readonly property color (\w+): "(#[0-9A-Fa-f]{6}|black)"', self.stock["GlobalAssignmentConfig.qml"]))
         # state and polled are the generated start values: no setting published, no poll answer yet.
-        return {"palette": palette, "player": self.binding(g, "scBeatJumpPlayer"), "pads": self.binding(g, "scBeatJumpPads"),
+        return {"palette": palette, "hardware": self.binding(g, "scBeatJumpHardware"), "pads": self.binding(g, "scBeatJumpPads"),
                 "state": self.binding(g, "scBeatJumpPadsState"), "polled": self.binding(g, "scBeatJumpPadsPolled"),
                 "onPads": self.binding(g, "onScBeatJumpPadsChanged"),
                 "functions": [{"name": n, "src": self.function(g, n)} for n in ("scBeatJumpBit", "scSetBeatJump", "scSyncBeatJumpPadsFromState")]}
@@ -15186,7 +15190,7 @@ function sequence() {
 const BJ = (path, kind) => '/Engine/Deck' + path + '/Track/BeatJump/' + kind + ' state=true';
 // A stock HOLD pad: press writes 1; release resets the held path and writes 0 (ActionOutput.qml).
 const tap = action => [action + ' value=1', action + ' value=0', action + ' value=0'];
-for (const name of ['JP07', 'JP08', 'JP13', 'JP14']) {
+for (const name of ['JP07', 'JP08', 'JP13', 'JP14', 'JP11', 'JP11S', 'JC11', 'JC11S', 'JC16', 'JP20', 'JP21', 'JP24', 'RMZ2', 'JC20']) {
     board.name = name; globalConfig.scBeatJumpDecks = 0; settle();
     // Off by default (test_beat_jump_pads_are_off_by_default_on_the_four_players): the main UI publishes 1.0 once it is turned on.
     assert.equal(globalConfig.scBeatJumpPads, false, name + ': off before it is turned on');
@@ -15232,8 +15236,8 @@ for (const name of ['JP07', 'JP08', 'JP13', 'JP14']) {
     assert.equal(globalConfig.scBeatJumpDecks, 0); assert.equal(module.scBeatJumpOn, false);
     globalConfig.scBeatJumpPadsState = eval(G.state); settle();
 }
-// Not on any other board, whatever the setting says.
-for (const name of ['JP11', 'JC11', 'JC16', 'NH08', 'JP20', 'JP21', 'JC11S', 'JP11S', 'NH08S', 'NH10', 'JP24', 'RMZ2', 'JC20']) {
+// Mixstream uses its on-screen Beat Jump bank only; hardware Shift + LOOP stays stock there.
+for (const name of ['NH08', 'NH08S', 'NH10']) {
     board.name = name; globalConfig.scBeatJumpPadsState = 1; globalConfig.scBeatJumpPadsPolled = true; settle();
     globalConfig.scSetBeatJump('/Engine/Deck1/', true);
     assert.equal(globalConfig.scBeatJumpDecks, 0, name);
@@ -15258,15 +15262,15 @@ console.log('ok');
         self.assertIn("ok", out)
 
     def test_beat_jump_pads_are_off_by_default_on_the_four_players(self):
-        # The players have physical Beat Jump buttons: with nothing published and no poll answer (the generated start
-        # values) Shift + LOOP, the pads and every LED are what stock does, on SC5000, SC5000M, SC6000 and SC6000M.
+        # Off by default on every board: with nothing published and no poll answer (the generated start values),
+        # Shift + LOOP, the pads and every LED are what stock does across players and all-in-ones.
         g = self.gen["GlobalAssignmentConfig.qml"]
         self.assertEqual(self.binding(g, "scBeatJumpPadsState"), "0")
         self.assertEqual(self.binding(g, "scBeatJumpPadsPolled"), "false")
         out = self.run_pads(r"""
-for (const name of ['JP07', 'JP08', 'JP13', 'JP14']) {
+for (const name of ['JP07', 'JP08', 'JP13', 'JP14', 'JC11', 'JP11', 'JP20', 'JP21', 'JP24', 'RMZ2']) {
     board.name = name; settle();
-    assert.equal(globalConfig.scBeatJumpPlayer, true, name);
+    assert.equal(globalConfig.scBeatJumpHardware, true, name);
     assert.equal(globalConfig.scBeatJumpPads, false, name + ': off by default');
     globalConfig.scSetBeatJump('/Engine/Deck1/', true); // nothing can enter the mode
     assert.equal(globalConfig.scBeatJumpDecks, 0, name);
@@ -15276,18 +15280,18 @@ console.log('ok');
 """)
         self.assertIn("ok", out)
         stock = json.loads(self.run_pads(self.STOCK_SEQUENCE + "console.log(JSON.stringify(sequence()))", gen=False))
-        for name in ("JP07", "JP08", "JP13", "JP14"):
+        for name in ("JP07", "JP08", "JP13", "JP14", "JC11", "JP11", "JP20", "JP21", "JP24", "RMZ2"):
             with self.subTest(board=name):
                 got = json.loads(self.run_pads(f"board.name = {json.dumps(name)}; settle();\n" + self.STOCK_SEQUENCE
                                                + "console.log(JSON.stringify(sequence()))"))
                 self.assertEqual(got, stock)  # every pad gesture reaches the stock output unchanged
         stock = json.loads(self.run_modes(self.STOCK_MODES + "console.log(JSON.stringify(sequence()))", gen=False))
-        for name in ("JP07", "JP08", "JP13", "JP14"):
+        for name in ("JP07", "JP08", "JP13", "JP14", "JC11", "JP11", "JP20", "JP21", "JP24", "RMZ2"):
             with self.subTest(board=name, part="pad mode buttons"):
                 got = json.loads(self.run_modes(f"board.name = {json.dumps(name)}; settle();\n" + self.STOCK_MODES
                                                 + "console.log(JSON.stringify(sequence()))"))
                 self.assertEqual(got, stock)  # including Shift + LOOP: PadModeButton1ShiftPressed, lit, flash and colour
-        for name in ("JP07", "JP08", "JP13", "JP14"):
+        for name in ("JP07", "JP08", "JP13", "JP14", "JC11", "JP11", "JP21", "RMZ2"):
             with self.subTest(board=name, part="pad LEDs"):
                 stock_leds = json.loads(self.node(self.LEDS + "console.log(JSON.stringify(deckStates()))",
                                                   GLOBAL=self.global_parts(), LEDS=self.led_parts(False)))
@@ -15303,7 +15307,7 @@ console.log('ok');
         # enters the mode and pad 1 / pad 2 jump back / forward; the published value wins over the poll, and 0.5 is Off.
         enter = r"""
 const enterShiftLoop = () => { writes = []; pressMode(1, true); return writes.slice() };
-for (const name of ['JP07', 'JP08', 'JP13', 'JP14']) {
+for (const name of ['JP07', 'JP08', 'JP13', 'JP14', 'JC11', 'JP11', 'JP20', 'JP21', 'JP24', 'RMZ2']) {
     board.name = name; globalConfig.scBeatJumpDecks = 0; deckConfig.activeDeckPath = '/Engine/Deck1/';
     engineButtons(0); settle();
     assert.deepEqual(enterShiftLoop(), ['/Engine/Deck1/PadModeButton1ShiftPressed trigger'], name + ': stock while off');
@@ -15325,7 +15329,7 @@ console.log('ok');
         self.assertIn("ok", self.run_modes(enter))
         out = self.run_pads(r"""
 const BJ = (kind) => '/Engine/Deck1/Track/BeatJump/' + kind + ' state=true';
-for (const name of ['JP07', 'JP08', 'JP13', 'JP14']) {
+for (const name of ['JP07', 'JP08', 'JP13', 'JP14', 'JC11', 'JP11', 'JP20', 'JP21', 'JP24', 'RMZ2']) {
     board.name = name; globalConfig.scBeatJumpDecks = 0; settle();
     writes = []; press(1); release(1); press(2); release(2);
     assert.ok(writes.every(w => w.includes('/Pads/Pad')), name + ' off: pads write the stock pad actions ' + writes);
@@ -15346,6 +15350,7 @@ console.log('ok');
         """The main UI's saved-view code as generated: the pref list and the functions that save, restore and switch views."""
         names = ("scViewControls", "scViewSnapshot", "scViewApply", "scViewApplySlot", "scViewOf", "scViewStore", "scViewSave", "scViewSelect")
         return {"prefs": self.binding(self.main, "scViewPrefs"), "player": self.binding(self.main, "scIsPlayerBoard"),
+                "mixstream": self.binding(self.main, "scIsMixstream"),
                 "functions": [{"name": n, "src": self.function(self.main, n)} for n in names]}
 
     # The generated view code on one board. `scCall` is what the main UI's setting calls reach stream-sync through: it
@@ -15366,7 +15371,7 @@ function viewBoard(boardName, scPlayer, setting, views) {
         deckController: { albumArtVisible: false, deckStyleSetting: settings.deckStyle, deckCountSetting: settings.deckCount },
         waveformController: { waveformCountSetting: settings.waveformCount, waveformOrientationSetting: settings.waveformOrientation },
         layoutController: { layoutSetting: settings.deckLayout } };
-    const vctx = { root, Date, console, PlanckGUI: { views: { performanceViewController: c, isPortrait: false } },
+    const vctx = { root, Date, console, Config: { audio: { fx: {} } }, PlanckGUI: { views: { performanceViewController: c, isPortrait: false } },
         Planck: { getProperty: () => null }, encodeURIComponent,
         XMLHttpRequest: function () { this.open = () => {}; this.send = data => posts.push(JSON.parse(data)); },
         scCall(query) {
@@ -15378,6 +15383,7 @@ function viewBoard(boardName, scPlayer, setting, views) {
             }
         } };
     getter(root, 'scIsPlayerBoard', [root, vctx], V.player);
+    getter(root, 'scIsMixstream', [root, vctx], V.mixstream);
     for (const f of V.functions) root[f.name] = fn([root, vctx], f.src);
     return { root, calls, posts };
 }
@@ -15389,17 +15395,17 @@ const savedView = extra => Object.assign({ scWave: 'denon', scUIScale: '100', sc
         return self.node(self.VIEWS + body, GLOBAL=self.global_parts(), VIEW=self.view_parts())
 
     def test_a_saved_view_leaves_the_players_beat_jump_setting_alone(self):
-        # Released 5.3.0.5 wrote scBeatJumpPads: false into every player's views.json (its snapshot saved the property,
-        # which was never on). A DJ who turned the players' mode on (the default is Off) keeps it: restoring such a view,
-        # at boot or with Shift + VIEW, must not turn it off. The default Off stays Off whatever a view says, even one
-        # saved On, so a view never turns the mode on either.
+        # Released 5.3.0.5 wrote scBeatJumpPads: false into every non-Mixstream board's views.json. A DJ who turned
+        # Shift + LOOP Beat Jump pad mode on keeps it: restoring such a view, at boot or with Shift + VIEW, must not
+        # turn it off, nor turn an Off setting on.
         out = self.run_views(r"""
 const old = { active: 1, views: { 1: savedView({ scBeatJumpPads: false, scUIScale: '90' }), 2: savedView({ scBeatJumpPads: false, scUIScale: '110' }),
     3: savedView({ scBeatJumpPads: false }), 4: savedView({ scBeatJumpPads: true }), 5: savedView({ scBeatJumpPads: false }) } };
-for (const name of ['JP07', 'JP08', 'JP13', 'JP14']) for (const scPlayer of [false, true]) {
+for (const name of ['JP07', 'JP08', 'JP13', 'JP14', 'JC11', 'JC16', 'JP11', 'JP20', 'JP21', 'JC11S', 'JP24', 'RMZ2']) for (const scPlayer of [false, true]) {
+    if (scPlayer && ['JP07', 'JP08', 'JP13', 'JP14'].indexOf(name) < 0) continue;
     const label = name + (scPlayer ? ' (4 Decks)' : '');
     const b = viewBoard(name, scPlayer, true, JSON.parse(JSON.stringify(old.views))); // the DJ turned the mode on
-    assert.equal(b.root.scIsPlayerBoard, true, label);
+    assert.equal(b.root.scIsMixstream, false, label);
     // Boot: the restore timer applies the active view.
     assert.equal(b.root.scViewApplySlot(1), true, label);
     assert.deepEqual(b.calls, ['uiScale=90'], label + ': the view still restores its other settings, not the Beat Jump one');
@@ -15447,7 +15453,7 @@ console.log('ok');
         out = self.run_views(r"""
 for (const name of ['NH08', 'NH08S', 'NH10']) {
     const b = viewBoard(name, false, false, { 1: savedView({ scBeatJumpPads: true }), 2: savedView({ scBeatJumpPads: false }) });
-    assert.equal(b.root.scIsPlayerBoard, false, name);
+    assert.equal(b.root.scIsMixstream, true, name);
     assert.equal(b.root.scViewApplySlot(1), true, name);
     assert.deepEqual(b.calls, ['beatJumpPads=1'], name + ' boot');
     assert.equal(b.root.scBeatJumpPads, true, name);
@@ -15460,28 +15466,20 @@ for (const name of ['NH08', 'NH08S', 'NH10']) {
     b.root.scViewSave();
     assert.equal(b.posts.at(-1).views['2'].scBeatJumpPads, true, name + ' saved view');
 }
-// Every other all-in-one: the pref is applied and saved as for any other setting.
-for (const name of ['JC11', 'JC16', 'JP11', 'JP21', 'JC11S', 'JP24', 'RMZ2']) {
-    const b = viewBoard(name, false, true, { 1: savedView({ scBeatJumpPads: false }) });
-    assert.equal(b.root.scIsPlayerBoard, false, name);
-    b.root.scViewApplySlot(1);
-    assert.deepEqual(b.calls, ['beatJumpPads=0'], name);
-    assert.equal(b.root.scViewSnapshot().scBeatJumpPads, false, name);
-}
 console.log('ok');
 """)
         self.assertIn("ok", out)
 
     def test_boards_that_are_not_players_do_not_look_up_the_beat_jump_property(self):
-        # The main UI creates /GUI/Scripted/EngineXBeatJumpPads on the four players only. The controller's 500 ms timer
-        # (shared with the jog and pad brightness syncs) must not ask Engine's C++ for it every time on the others.
+        # Mixstream uses its on-screen bank only; its controller's 500 ms timer never asks Engine's C++ for
+        # /GUI/Scripted/EngineXBeatJumpPads. Every other board looks it up and reads it.
         out = self.run_pads(r"""
 const g = @GLOBALSRC@;
 const lookups = [];
 const getProperty = Planck.getProperty;
 Planck.getProperty = path => { lookups.push(path); return getProperty(path) };
 const initial = () => fn(gScopes, 'function () { return (' + g.initial + ') }')();
-for (const name of ['JP11', 'JC11', 'JC16', 'NH08', 'JP20', 'JP21', 'JC11S', 'JP11S', 'NH08S', 'NH10', 'JP24', 'RMZ2', 'JC20']) {
+for (const name of ['NH08', 'NH08S', 'NH10']) {
     board.name = name;
     lookups.length = 0;
     assert.equal(initial(), null, name + ' starts without the property');
@@ -15492,8 +15490,7 @@ for (const name of ['JP11', 'JC11', 'JC16', 'NH08', 'JP20', 'JP21', 'JC11S', 'JP
     assert.equal(globalConfig.scBeatJumpPadsState, 0, name);
     assert.equal(globalConfig.scBeatJumpPads, false, name);
 }
-// The four players still look it up, again while it has no translator (start-up order), and read it.
-for (const name of ['JP07', 'JP08', 'JP13', 'JP14']) {
+for (const name of ['JP07', 'JP08', 'JP13', 'JP14', 'JP11', 'JC11', 'JC16', 'JP20', 'JP21', 'JC11S', 'JP11S', 'JP24', 'RMZ2', 'JC20']) {
     board.name = name;
     lookups.length = 0;
     assert.equal(initial().path, '/GUI/Scripted/EngineXBeatJumpPads', name);
@@ -15576,21 +15573,21 @@ function sequence() {
     def test_pad_mode_buttons_enter_and_leave_on_the_players_only(self):
         stock = json.loads(self.run_modes(self.STOCK_MODES + "console.log(JSON.stringify(sequence()))", gen=False))
         self.assertIn("/Engine/Deck1/PadModeButton1ShiftPressed trigger", stock)
-        for name in ("JP07", "JP11", "JC11", "NH08", "JP21", "JC20"):
+        for name in ("JP07", "JP11", "JC11", "NH08", "JP20", "JP21", "JP24", "RMZ2", "JC20"):
             for state in (0, 1):
                 with self.subTest(board=name, published=state):
                     # Outside the mode: lit, flash, colour and every press as stock.
                     got = json.loads(self.run_modes(f"board.name = {json.dumps(name)}; globalConfig.scBeatJumpPadsState = {state}; settle();\n"
                                                     + self.STOCK_MODES + "console.log(JSON.stringify(sequence()))"))
-                    if name == "JP07" and state == 1:
-                        # Turned on, Shift + LOOP enters the mode there instead of PadModeButton1ShiftPressed; the rest is stock.
+                    if name != "NH08" and state == 1:
+                        # Turned on on every non-Mixstream board, Shift + LOOP enters the mode instead of PadModeButton1ShiftPressed; the rest is stock.
                         self.assertNotIn("/Engine/Deck1/PadModeButton1ShiftPressed trigger", got)
                         self.assertEqual([g for g in got if g], [s for s in stock if s and "PadModeButton1ShiftPressed" not in s])
                     else:
-                        # Off (the default on every board) or not a player (whatever is published): all stock.
+                        # Off (the default on every board) or Mixstream (on-screen bank only): all stock.
                         self.assertEqual(got, stock)
         out = self.run_modes(r"""
-for (const name of ['JP07', 'JP08', 'JP13', 'JP14']) {
+for (const name of ['JP07', 'JP08', 'JP13', 'JP14', 'JC11', 'JP11', 'JP20', 'JP21', 'JP24', 'RMZ2']) {
     board.name = name; globalConfig.scBeatJumpDecks = 0; deckConfig.activeDeckPath = '/Engine/Deck1/';
     globalConfig.scBeatJumpPadsState = 1; settle(); // turned on: it is off by default
     engineButtons(0);
@@ -15692,7 +15689,7 @@ function deckStates() {
                                            GLOBAL=self.global_parts(), LEDS=self.led_parts()))
                 self.assertEqual(got, stock)  # stock colours outside the mode (also with another deck in it)
         out = self.node(self.LEDS + r"""
-for (const name of ['JP07', 'JP08', 'JP13', 'JP14']) {
+for (const name of ['JP07', 'JP08', 'JP13', 'JP14', 'JC11', 'JP11', 'JP21', 'RMZ2']) {
     board.name = name; globalConfig.scBeatJumpPadsState = 1; settle(); // turned on: it is off by default
     globalConfig.scSetBeatJump('/Engine/Deck1/', true);
     assert.equal(globalConfig.scBeatJumpDecks, 1 << 1, name);
@@ -15708,6 +15705,21 @@ console.log('ok');
 """, GLOBAL=self.global_parts(), LEDS=self.led_parts())
         self.assertIn("ok", out)
 
+    def test_simple_pad_leds_and_quad_pads_and_oled_labels(self):
+        # SC LIVE 2 (JP20): ActionPadSimpleLed lights pads 1-2 (127) and blanks pads 3-4 (0) in Beat Jump mode.
+        sim = self.gen["private/ActionPadSimpleLed.qml"]
+        self.assertIn("scBeatJumpOn", sim)
+        self.assertIn("deckConfig.padsEnabled && index <= 1 ? 127 : 0", sim)
+        # SYSTEM ONE (RMZ2): ActionPads OLED labels show JUMP - / JUMP + on pads 1-2 and blank on 3-8.
+        ap = self.gen["ActionPads.qml"]
+        self.assertIn('model.index === 0 ? "JUMP -" : model.index === 1 ? "JUMP +" : ""', ap)
+        self.assertIn("invertDisplay: !module.scBeatJumpOn &&", ap)
+        # PRIME 4 G2 (JP24): QuadPads XY & Quadrant modes and QuadPadRGBLed support Beat Jump pad mode.
+        for name in ("private/QuadPadsXYMode.qml", "private/QuadPadsQuadrantMode.qml", "private/QuadPadRGBLed.qml"):
+            self.assertIn("scBeatJumpOn", self.gen[name], name)
+        self.assertIn("enabled: deckConfig.padsEnabled && !quadPad.scBeatJumpOn", self.gen["private/QuadPadsXYMode.qml"])
+        self.assertIn("padIndex > 2 ? globalConfig.padDisabledColor", self.gen["private/QuadPadRGBLed.qml"])
+
     def test_main_ui_setting_and_its_controller_bridge(self):
         main = self.main
         # One handler per signal on root: a second onScBeatJumpPadsChanged made EmbeddedMain fail to compile (80b1edfc).
@@ -15715,18 +15727,20 @@ console.log('ok');
         self.assertIn("\tonScBeatJumpPadsChanged: scViewDirty = true\n", main)
         self.assertIn("\tConnections {\n\t\ttarget: root\n\t\tfunction onScBeatJumpPadsChanged() { root.scSyncBeatJumpPads() }\n\t}\n", main)
         entries = bp.BEAT_JUMP_ENTRIES
-        self.assertIn('text: "Beat Jump Pad Bank"\n\t\t\tvisible: root.scIsMixstream || root.scIsPlayerBoard\n', entries)
+        self.assertIn('text: "Beat Jump Pad Bank"\n', entries)
+        self.assertNotIn("visible: root.scIsMixstream || root.scIsPlayerBoard", entries)
+        self.assertIn('visible: !root.scIsMixstream\n', entries)
         self.assertIn('visible: root.scIsMixstream\n', entries.split("Pitch Bend")[1])  # the Mixstream rows stay Mixstream-only
         sync = self.function(main, "scSyncBeatJumpPads")
         parse = self.function(main, "scParseSettingsConf")
-        # Offline settings.conf: Off on every board, the players included, unless beat_jump_pads=1 (set before the key loop).
+        # Offline settings.conf: Off on every board unless beat_jump_pads=1 (set before the key loop).
         self.assertLess(parse.index("root.scBeatJumpPads = false"), parse.index("for (const line of"))
         self.assertNotIn("root.scBeatJumpPads = root.scIsPlayerBoard", parse)
         self.assertIn('else if (key === "beat_jump_pads") root.scBeatJumpPads = val === "1"', parse)
         self.assertIn("\tproperty bool scBeatJumpPads: false\n", main)
-        self.assertIn("scIsPlayerBoard && Planck.createProperty(\"EngineXBeatJumpPads\", 0.0, 0)", main)
+        self.assertIn('!scIsMixstream && Planck.createProperty("EngineXBeatJumpPads", 0.0, 0)', main)
         out = self.node(r"""
-const root = { scIsPlayerBoard: true, scUiLoaded: false, scBeatJumpPads: false, scBeatJumpPadsSynced: false };
+const root = { scIsMixstream: false, scUiLoaded: false, scBeatJumpPads: false, scBeatJumpPadsSynced: false };
 const value = { v: 0 };
 const prop = { translator: { set value(x) { value.v = x }, get value() { return value.v } } };
 root.scBeatJumpPadsProp = prop;
@@ -15735,7 +15749,7 @@ root.scBeatJumpPads = true; sync();
 assert.equal(value.v, 0, 'nothing before the settings are loaded'); assert.equal(root.scBeatJumpPadsSynced, false);
 root.scUiLoaded = true; sync(); assert.equal(value.v, 1); assert.equal(root.scBeatJumpPadsSynced, true);
 root.scBeatJumpPads = false; sync(); assert.equal(value.v, 0.5);
-root.scIsPlayerBoard = false; value.v = 0; root.scBeatJumpPads = true; sync(); assert.equal(value.v, 0, 'all-in-ones publish nothing');
+root.scIsMixstream = true; value.v = 0; root.scBeatJumpPads = true; sync(); assert.equal(value.v, 0, 'Mixstream publishes nothing');
 console.log('ok');
 """, GLOBAL=self.global_parts(), SYNC=sync)
         self.assertIn("ok", out)

@@ -167,19 +167,12 @@ func TestLoadUIUsesTheBoardReadAtStart(t *testing.T) {
 	}
 }
 
-// Settings Copy carries beatJumpPads between the players (and between Mixstream boards); a board without
-// either keeps its own value.
+// Settings Copy carries beatJumpPads across every board (Mixstream's on-screen bank; every other board's Shift + LOOP pad mode).
 func TestSettingsCopyBeatJumpPadsBetweenPlayers(t *testing.T) {
 	payload := map[string]json.RawMessage{"beatJumpPads": json.RawMessage("false")}
-	for _, board := range []string{"SC5000", "SC5000M", "SC6000", "SC6000M", "MIXSTREAMPRO"} {
+	for _, board := range []string{"SC5000", "SC5000M", "SC6000", "SC6000M", "MIXSTREAMPRO", "PRIME4", "PRIME4PLUS", "PRIME2", "PRIMEGO", "PRIMEGOPLUS", "SCLIVE2", "SCLIVE4", "PRIME4G2", "SYSTEMONE"} {
 		got, skipped, err := copyUIMerge(uiSettings{BeatJumpPads: true}, payload, board)
 		if err != nil || got.BeatJumpPads || slices.Contains(skipped, "beatJumpPads") {
-			t.Fatalf("%s: got %v skipped %v err %v", board, got.BeatJumpPads, skipped, err)
-		}
-	}
-	for _, board := range []string{"PRIME4", "PRIMEGO", "SCLIVE4", "PRIME4G2"} {
-		got, skipped, err := copyUIMerge(uiSettings{BeatJumpPads: true}, payload, board)
-		if err != nil || !got.BeatJumpPads || !slices.Contains(skipped, "beatJumpPads") {
 			t.Fatalf("%s: got %v skipped %v err %v", board, got.BeatJumpPads, skipped, err)
 		}
 	}

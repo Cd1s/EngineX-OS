@@ -10,7 +10,7 @@
 # padsEnabled, the LEDs, Layer B / 4-deck decks keeping their own mode, and the setting Off and On again from the main
 # UI. On every other board Shift + LOOP and the pads stay stock, also with the setting On.
 #   bash tools/az01-packer/test_beatjump_pads_sandbox.sh <new-private-dir> [BOARD ...]
-#   (default: JP07 JP08 JP13 JP14, and JP11 JC11 NH08 JP21 as all-in-ones)
+#   (default: JP07 JP08 JP13 JP14 JP11 JC11 JP20 JP21, and NH08 as Mixstream)
 # Same sandbox as test_controller_qml_compile.sh (CQC_BUILDER works here too); run it in your own mount namespace
 # under the build host's heavy-job lock.
 set -euo pipefail
@@ -18,7 +18,7 @@ REPO=$(cd "$(dirname "$0")/../.." && pwd)
 W=${1:?new private sandbox directory required}
 shift
 boards=("$@")
-[ ${#boards[@]} -gt 0 ] || boards=(JP07 JP08 JP13 JP14 JP11 JC11 NH08 JP21)
+[ ${#boards[@]} -gt 0 ] || boards=(JP07 JP08 JP13 JP14 JP11 JC11 JP20 JP21 NH08)
 # Players run twice: the stock 2-deck layout and the 4-deck layout (Paired Player is the same layout).
 exec env CQC_PROBE="$REPO/tools/az01-packer/beatjump-pads-probe.qml" CQC_TAG=BJT CQC_ARMS="pack fourdeck" \
     bash "$REPO/tools/az01-packer/test_controller_qml_compile.sh" "$W" "${boards[@]}"
