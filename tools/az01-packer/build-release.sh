@@ -23,6 +23,7 @@ TAG=${RELEASE_TAG:-v$VERSION}
 case $TAG in "v$VERSION"|"v$VERSION-r"[1-9]|"v$VERSION-r"[1-9][0-9]) ;; *) echo "RELEASE_TAG must be v$VERSION or v$VERSION-rN" >&2; exit 2 ;; esac
 [ ! -e "$OUT" ] || { echo "$OUT exists; refusing to overwrite" >&2; exit 2; }
 [ -z "${LKLFUSE:-}" ] || [ -x "$LKLFUSE" ] || { echo "missing executable LKLFUSE: $LKLFUSE" >&2; exit 2; }
+[ -z "${APFS_FUSE:-}" ] || [ -x "$APFS_FUSE" ] || { echo "missing executable APFS_FUSE: $APFS_FUSE" >&2; exit 2; }
 # A public release is signed (#239) and decks check the signature against the keys embedded in this
 # build: without one, every deck would refuse the update. Stop before the long build, not after it.
 if [ "$KEY" = none ]; then
@@ -92,6 +93,17 @@ krel=$(PATH="$PATH:/usr/sbin:/sbin" modinfo -F vermagic "$HFSPLUSX" | awk '{prin
 [ -n "$krel" ] || { echo "missing vermagic in $HFSPLUSX" >&2; exit 2; }
 mkdir -p "$STAGE/usr/lib/modules/$krel/extra"
 install -m 0644 "$HFSPLUSX" "$STAGE/usr/lib/modules/$krel/extra/hfsplusx.ko"
+# Read-only APFS sticks: the edisksd hook runs apfs-fuse (FUSE is built into the Gen-1 kernel, APFS is not).
+# Static armhf, built from pinned sources plus tools/apfs-fuse/patches unless APFS_FUSE names one.
+APFS_FUSE_PATH=${APFS_FUSE:-}
+if [ -z "$APFS_FUSE_PATH" ]; then
+    BUILD_ROOT="$WORK/apfs-fuse-build" OUTPUT_ROOT="$WORK/apfs-fuse-out" bash tools/apfs-fuse/build_apfs_fuse.sh >/dev/null
+    APFS_FUSE_PATH=$WORK/apfs-fuse-out/bin/apfs-fuse
+fi
+readelf -h "$APFS_FUSE_PATH" | grep -q 'Machine:.*ARM' || { echo "expected 32-bit ARM apfs-fuse: $APFS_FUSE_PATH" >&2; exit 2; }
+if readelf -l "$APFS_FUSE_PATH" | grep -q INTERP; then echo "apfs-fuse must be static: $APFS_FUSE_PATH" >&2; exit 2; fi
+mkdir -p "$STAGE/usr/bin"
+install -m 0755 "$APFS_FUSE_PATH" "$STAGE/usr/bin/apfs-fuse"
 chmod 0644 "$STAGE/usr/share/enginex/"*
 
 # 1b. Second generation: /data bundles. 6 armhf models share the 32-bit suite and hooks, AZ04 (PRIME 4 G2, SYSTEM ONE) needs arm64 ones.
