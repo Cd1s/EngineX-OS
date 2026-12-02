@@ -140,6 +140,31 @@ static int test_hfs_rw_mounted(const char *target){return *test_hfs_rw_target&&t
 static int test_dev_present_val = 1;
 static int test_hfs_dev_present(const char *target,const char *src){(void)target;(void)src;return test_dev_present_val;}
 #define HFS_DEV_PRESENT test_hfs_dev_present
+#include <signal.h>
+static int64_t test_premount_grace_ms = INT64_C(1000);
+static int64_t test_cancel_reap_grace_ms = INT64_C(200);
+#define PREMOUNT_GRACE_MS test_premount_grace_ms
+#define CANCEL_REAP_GRACE_MS test_cancel_reap_grace_ms
+static int test_hold_kill_active = 0;
+static int test_kill_worker_count = 0, test_kill_helper_count = 0;
+static pid_t test_killed_worker_pid = 0, test_killed_helper_pgid = 0;
+static int test_kill_proc(pid_t pid, int sig) {
+    if (test_hold_kill_active && sig == SIGKILL) {
+        if (pid > 0) { test_kill_worker_count++; test_killed_worker_pid = pid; }
+        else if (pid < 0) { test_kill_helper_count++; test_killed_helper_pgid = -pid; }
+        return 0;
+    }
+    return kill(pid, sig);
+}
+#define KILL_PROC test_kill_proc
+static int test_pending_cb_count = 0;
+static uint64_t test_last_pending_inst = 0;
+static void test_on_pending_cleanup(uint64_t inst, const char *target, const char *source) {
+    (void)target; (void)source;
+    test_pending_cb_count++;
+    test_last_pending_inst = inst;
+}
+#define ON_PENDING_CLEANUP(inst, target, source) test_on_pending_cleanup((inst), (target), (source))
 #include "edisksd_hook.c"
 static int64_t test_post_reserve_fn(void) {
     if(test_expire_gen2_stage) {
@@ -3726,6 +3751,159 @@ static void test_apfs_policy(const char *root,const char *self_exe) {
     test_apfs_bin[0]=0;test_platform_mode_val=0;test_rb_bridge[0]=0;test_hfs_target[0]=0;test_disk[0]=0;
     puts("APFS read-only policy (apfs-fuse on a stage, library view, Eject/busy/pull reap the driver, failure and absence fall back, HFS+/exFAT/FAT untouched): PASS");
 }
+static void test_pending_instance_isolation(void) {
+    pthread_mutex_lock(&pending_lock);
+    memset(pending_cleanups, 0, sizeof pending_cleanups);
+    uint64_t a = ++next_pending_inst;
+    pending_cleanups[0].active = 1;
+    pending_cleanups[0].inst = a;
+    snprintf(pending_cleanups[0].target, sizeof pending_cleanups[0].target, "/media/INST");
+    // Simulate a stale callback for instance `a` after slot 0 has been reused for instance `b`.
+    uint64_t b = ++next_pending_inst;
+    pending_cleanups[0].inst = b;
+    struct pending_cleanup *stale = find_pending_by_inst(a);
+    assert(stale == NULL);
+    struct pending_cleanup *cur = find_pending_by_inst(b);
+    assert(cur == &pending_cleanups[0]);
+    memset(pending_cleanups, 0, sizeof pending_cleanups);
+    pthread_mutex_unlock(&pending_lock);
+    puts("#373: stale pending-cleanup callback cannot clear a newer volume instance: PASS");
+}
+static void test_premount_timeout_pending_cleanup_and_reaper(const char *root) {
+    assert(!mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL));
+    char disk1[PATH_MAX], disk2[PATH_MAX], target1[PATH_MAX], target2[PATH_MAX], target1_alt[PATH_MAX];
+    char p[PATH_MAX], import_log[PATH_MAX], sr[PATH_MAX], sr_script[PATH_MAX * 2];
+    char bridge_hang[PATH_MAX], bridge_ok[PATH_MAX], helper_started[PATH_MAX], script[PATH_MAX * 2];
+    join(disk1, root, "t373-disk1"); join(p, disk1, "PIONEER/rekordbox"); assert(!make_dirs(p));
+    join(p, disk1, "PIONEER/rekordbox/export.pdb"); write_file(p, "rb1");
+    join(disk2, root, "t373-disk2"); assert(!make_dirs(disk2)); join(p, disk2, "plain"); write_file(p, "ok");
+    join(target1, MEDIA_ROOT, "T373-STICK1"); assert(!make_dirs(target1));
+    join(target1_alt, MEDIA_ROOT, "T373-STICK1-ALT"); assert(!make_dirs(target1_alt));
+    join(target2, MEDIA_ROOT, "T373-STICK2"); assert(!make_dirs(target2));
+    join(import_log, root, "t373-import.log"); unlink(import_log);
+    join(sr, root, "t373-systemd-run");
+    snprintf(sr_script, sizeof sr_script, "#!/bin/sh\necho \"$*\" >> '%s'\n", import_log);
+    write_file(sr, sr_script); assert(!chmod(sr, 0700));
+    snprintf(test_systemd_run, sizeof test_systemd_run, "%s", sr);
+    join(helper_started, root, "t373-helper-started"); unlink(helper_started);
+    join(bridge_hang, root, "t373-bridge-hang");
+    snprintf(script, sizeof script, "#!/bin/sh\n: > '%s'\nsleep 30\n", helper_started);
+    write_file(bridge_hang, script); assert(!chmod(bridge_hang, 0700));
+    join(bridge_ok, root, "t373-bridge-ok");
+    write_file(bridge_ok, "#!/bin/sh\nexit 0\n"); assert(!chmod(bridge_ok, 0700));
+
+    snprintf(test_rb_bridge, sizeof test_rb_bridge, "%s", bridge_hang);
+    snprintf(test_disk, sizeof test_disk, "%s", disk1); test_disk_ro = 0;
+    test_post_reserve = HOOK_BUDGET_MS - 30;
+    test_premount_grace_ms = 30;
+    test_cancel_reap_grace_ms = 40;
+    test_hold_kill_active = 1;
+    test_kill_worker_count = 0; test_kill_helper_count = 0;
+    test_killed_worker_pid = 0; test_killed_helper_pgid = 0;
+    test_pending_cb_count = 0; test_last_pending_inst = 0;
+
+    // 1. First volume times out past cancellation reap grace: returns -ETIMEDOUT, releases view_lock,
+    //    records zero visible mounts and zero background imports.
+    struct libmnt_context c1 = {.target = target1, .source = "/dev/sdz1"};
+    int rc1 = mnt_context_mount(&c1);
+    assert(rc1 == -ETIMEDOUT && c1.status == -ETIMEDOUT);
+    assert(c1.mount_calls == 0);
+    assert(access(import_log, F_OK) == -1);
+    assert(test_kill_worker_count >= 1 && test_killed_worker_pid > 0);
+    assert(test_kill_helper_count >= 1 && test_killed_helper_pgid > 0);
+    assert(test_pending_cb_count == 1 && test_last_pending_inst > 0);
+    assert(pending_cleanup_active(target1, "/dev/sdz1") == 1);
+
+    // 2. Second volume proceeds without being blocked on view_lock.
+    snprintf(test_disk, sizeof test_disk, "%s", disk2);
+    struct libmnt_context c2 = {.target = target2, .source = "/dev/sdz2"};
+    assert(!mnt_context_mount(&c2) && c2.status == 1 && c2.mount_calls == 1);
+    assert(!umount2(target2, UMOUNT_NOFOLLOW));
+
+    // 3. While cleanup is pending, retrying first volume (same target or same source) is refused
+    //    with zero visible mounts and zero background imports.
+    snprintf(test_disk, sizeof test_disk, "%s", disk1);
+    struct libmnt_context c1_retry = {.target = target1, .source = "/dev/sdz1"};
+    assert(mnt_context_mount(&c1_retry) == -EBUSY && c1_retry.status == -EBUSY && c1_retry.mount_calls == 0);
+    struct libmnt_context c1_src = {.target = target1_alt, .source = "/dev/sdz1"};
+    assert(mnt_context_mount(&c1_src) == -EBUSY && c1_src.status == -EBUSY && c1_src.mount_calls == 0);
+    assert(access(import_log, F_OK) == -1);
+
+    // 4. Release worker first while helper is still alive: device must stay unavailable.
+    assert(!kill(test_killed_worker_pid, SIGKILL));
+    usleep(60000);
+    assert(pending_cleanup_active(target1, "/dev/sdz1") == 1);
+
+    // 5. Release helper process group: reaper finishes cleanup once and clears pending state.
+    assert(!kill(-test_killed_helper_pgid, SIGKILL));
+    for (int i = 0; i < 100 && pending_cleanup_active(target1, "/dev/sdz1"); i++) usleep(20000);
+    assert(pending_cleanup_active(target1, "/dev/sdz1") == 0);
+    assert(test_pending_cb_count == 1);
+
+    // 6. Retry first volume now succeeds.
+    test_hold_kill_active = 0;
+    snprintf(test_rb_bridge, sizeof test_rb_bridge, "%s", bridge_ok);
+    test_post_reserve = 18500;
+    test_premount_grace_ms = 1000;
+    test_cancel_reap_grace_ms = 200;
+    struct libmnt_context c1_ok = {.target = target1, .source = "/dev/sdz1"};
+    assert(!mnt_context_mount(&c1_ok) && c1_ok.status == 1 && c1_ok.mount_calls == 1);
+    assert(!umount2(target1, UMOUNT_NOFOLLOW));
+
+    // 7. Worker + helper that exit promptly after cancellation preserve the existing fallback.
+    snprintf(test_rb_bridge, sizeof test_rb_bridge, "%s", bridge_hang);
+    test_post_reserve = HOOK_BUDGET_MS - 30;
+    test_premount_grace_ms = 30;
+    test_cancel_reap_grace_ms = 200;
+    test_hold_kill_active = 0;
+    int cb_before = test_pending_cb_count;
+    struct libmnt_context c_fast = {.target = target1, .source = "/dev/sdz1"};
+    assert(!mnt_context_mount(&c_fast) && c_fast.status == 1 && c_fast.mount_calls == 1);
+    assert(test_pending_cb_count == cb_before);
+    assert(pending_cleanup_active(target1, "/dev/sdz1") == 0);
+    assert(!umount2(target1, UMOUNT_NOFOLLOW));
+
+    test_post_reserve = 18500; test_premount_grace_ms = 1000; test_cancel_reap_grace_ms = 200;
+    test_systemd_run[0] = 0; test_rb_bridge[0] = 0; test_disk[0] = 0;
+    puts("REAL PRIVATE NAMESPACE #373: timed-out pre-mount worker releases view_lock, blocks retry until worker+helper exit, and prompt exit preserves fallback: PASS");
+}
+static void test_carry_premount_timeout_pending_cleanup(const char *root) {
+    assert(!mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL));
+    char disk[PATH_MAX], target[PATH_MAX], p[PATH_MAX], guardian[PATH_MAX], script[PATH_MAX * 2];
+    join(disk, root, "t373-carry-disk"); assert(!make_dirs(disk));
+    join(target, MEDIA_ROOT, "T373-CARRY"); assert(!make_dirs(target));
+    join(p, root, "t373-carry-from/Database2"); assert(!make_dirs(p));
+    join(p, root, "t373-carry-from/Database2/m.db"); write_file(p, "carry db");
+    join(guardian, root, "t373-carry-guardian");
+    snprintf(script, sizeof script, "#!/bin/sh\nsleep 30\n");
+    write_file(guardian, script); assert(!chmod(guardian, 0700));
+    snprintf(test_guardian_system, sizeof test_guardian_system, "%s", guardian);
+    snprintf(test_disk, sizeof test_disk, "%s", disk); test_disk_ro = 0;
+    snprintf(carry_from, sizeof carry_from, "%s/t373-carry-from", root);
+
+    test_premount_grace_ms = 30; test_cancel_reap_grace_ms = 40;
+    test_hold_kill_active = 1;
+    test_kill_worker_count = 0; test_kill_helper_count = 0;
+    test_killed_worker_pid = 0; test_killed_helper_pgid = 0;
+    int cb_before = test_pending_cb_count;
+
+    struct libmnt_context c = {.target = target, .source = "/dev/sdz9"};
+    int rc = carry_premount(&c, test_real_mount, now_ms() + 30, 1);
+    assert(rc == -2);
+    assert(test_kill_worker_count >= 1 && test_killed_worker_pid > 0);
+    assert(test_kill_helper_count >= 1 && test_killed_helper_pgid > 0);
+    assert(test_pending_cb_count == cb_before + 1);
+    assert(pending_cleanup_active(target, "/dev/sdz9") == 1);
+
+    assert(!kill(test_killed_worker_pid, SIGKILL));
+    assert(!kill(-test_killed_helper_pgid, SIGKILL));
+    for (int i = 0; i < 100 && pending_cleanup_active(target, "/dev/sdz9"); i++) usleep(20000);
+    assert(pending_cleanup_active(target, "/dev/sdz9") == 0);
+
+    test_hold_kill_active = 0; test_premount_grace_ms = 1000; test_cancel_reap_grace_ms = 200;
+    carry_from[0] = 0; test_guardian_system[0] = 0; test_disk[0] = 0;
+    puts("REAL PRIVATE NAMESPACE #373: HFS+ carry_premount pending cleanup tracks worker and helper lifetime: PASS");
+}
 int main(int argc,char **argv) {
     if(argc>1&&!strcmp(argv[1],"--mock-lklfuse"))return run_mock_lklfuse(argc,argv);
     if(argc>1&&!strcmp(argv[1],"--mock-apfs"))return run_mock_apfs(argc,argv);
@@ -3734,10 +3912,10 @@ int main(int argc,char **argv) {
     join(test_media,root,"media");join(test_library,root,"libraries");join(test_runtime,root,"runtime");
     join(test_legacy_library,root,"legacy-libraries");join(test_utab,root,"utab");assert(!make_dirs(test_utab));
     join(test_transient_dir,root,"transient");assert(!make_dirs(test_transient_dir));
-    assert(!make_dirs(test_media));test_guardian_window_floor();test_paths_and_copy(root);test_premount_shallow_walk_large_assets(root);test_eject_stops_the_background_import(root);test_eject_stops_the_remount_helper(root);test_eject_runs_cue_writeback(root);test_eject_writeback_overrun(root);test_eject_in_sync_runs_nothing(root);test_eject_pending_cues_through_the_gateway(root);test_only_an_eject_marks_the_stick(root);test_leftover_mount_folder(root);test_compat_symlink_root(root);test_time();test_slow_marker_follows_every_export_file(root);test_only_an_export_makes_a_rekordbox_stick(root);test_monitor_sees_plain_device_mount(root);test_monitor_hides_new_and_old_view_names(root);test_hfs_rw_unit(root);test_hfs_gen2_unit(root);test_review_r2_proofs(root);test_apfs_unit(root);
+    assert(!make_dirs(test_media));test_guardian_window_floor();test_pending_instance_isolation();test_paths_and_copy(root);test_premount_shallow_walk_large_assets(root);test_eject_stops_the_background_import(root);test_eject_stops_the_remount_helper(root);test_eject_runs_cue_writeback(root);test_eject_writeback_overrun(root);test_eject_in_sync_runs_nothing(root);test_eject_pending_cues_through_the_gateway(root);test_only_an_eject_marks_the_stick(root);test_leftover_mount_folder(root);test_compat_symlink_root(root);test_time();test_slow_marker_follows_every_export_file(root);test_only_an_export_makes_a_rekordbox_stick(root);test_monitor_sees_plain_device_mount(root);test_monitor_hides_new_and_old_view_names(root);test_hfs_rw_unit(root);test_hfs_gen2_unit(root);test_review_r2_proofs(root);test_apfs_unit(root);
     if(argc>1&&(!strcmp(argv[1],"--instant")||!strcmp(argv[1],"--mounts")))test_hfs_instant_check(root);
     if(argc>1&&(!strcmp(argv[1],"--pull-folder")||!strcmp(argv[1],"--mounts")))test_hotpull_removes_mount_folder(root);
-    if(argc>1&&!strcmp(argv[1],"--mounts")){test_prepare_state_lifecycle(root);test_hfs_rw_policy(root);test_overlapped_eject_beats_engines_reopen(root);test_single_stick_eject_is_immediate(root);test_pending_cues_written_then_ejected(root);test_hfs_gen2_lkl_policy(root,argv[0]);test_apfs_policy(root,argv[0]);test_mounts(root);test_foreign_owned_root(root);test_hfs_mount_runs_bridge(root);test_first_insert_converted_before_visible(root);test_timeout_starts_import_and_pending_swap_overrides_slow_marker(root);test_readonly_hfs_pending_remount(root);test_stock_engine_stick_unaffected(root);test_library_is_walked_once(root);test_two_sticks_at_once(root);test_hfs_visible_mount_reuses_the_converted_library(root);test_private_mount_leaves_nothing_behind(root);test_hfs_view_copies_only_metadata(root);test_heal_before_visible(root);test_eject_while_another_stick_converts(root);test_eject_of_a_pulled_stick(root);test_removal_detaches_a_view_in_use(root);test_heal_marker_survives_another_port(root);test_hfs_view_with_a_long_entry_name(root);test_hfs_view_artwork_is_writable(root);test_seed_keeps_its_own_previous_generation(root);test_view_binds_stay_out_of_a_shared_data(root);test_guardian_from_the_data_bundle(root);test_slow_marker_survives_another_port(root);test_hfs_view_scale_and_47879b10_253(root);}
+    if(argc>1&&!strcmp(argv[1],"--mounts")){test_prepare_state_lifecycle(root);test_premount_timeout_pending_cleanup_and_reaper(root);test_carry_premount_timeout_pending_cleanup(root);test_hfs_rw_policy(root);test_overlapped_eject_beats_engines_reopen(root);test_single_stick_eject_is_immediate(root);test_pending_cues_written_then_ejected(root);test_hfs_gen2_lkl_policy(root,argv[0]);test_apfs_policy(root,argv[0]);test_mounts(root);test_foreign_owned_root(root);test_hfs_mount_runs_bridge(root);test_first_insert_converted_before_visible(root);test_timeout_starts_import_and_pending_swap_overrides_slow_marker(root);test_readonly_hfs_pending_remount(root);test_stock_engine_stick_unaffected(root);test_library_is_walked_once(root);test_two_sticks_at_once(root);test_hfs_visible_mount_reuses_the_converted_library(root);test_private_mount_leaves_nothing_behind(root);test_hfs_view_copies_only_metadata(root);test_heal_before_visible(root);test_eject_while_another_stick_converts(root);test_eject_of_a_pulled_stick(root);test_removal_detaches_a_view_in_use(root);test_heal_marker_survives_another_port(root);test_hfs_view_with_a_long_entry_name(root);test_hfs_view_artwork_is_writable(root);test_seed_keeps_its_own_previous_generation(root);test_view_binds_stay_out_of_a_shared_data(root);test_guardian_from_the_data_bundle(root);test_slow_marker_survives_another_port(root);test_hfs_view_scale_and_47879b10_253(root);}
     // Mount tests have removed all namespace mounts before deleting fixtures.
     int tmp=open("/tmp",O_RDONLY|O_DIRECTORY);assert(tmp>=0);remove_tree(tmp,strrchr(root,'/')+1);close(tmp);
     puts("edisksd-hook: all requested tests passed");return 0;

@@ -63,6 +63,18 @@
 #ifndef LSTAT
 #define LSTAT lstat // the tests give it the I/O error of a stick pulled without Eject
 #endif
+#ifndef KILL_PROC
+#define KILL_PROC kill
+#endif
+#ifndef PREMOUNT_GRACE_MS
+#define PREMOUNT_GRACE_MS INT64_C(1000)
+#endif
+#ifndef CANCEL_REAP_GRACE_MS
+#define CANCEL_REAP_GRACE_MS INT64_C(200)
+#endif
+#ifndef ON_PENDING_CLEANUP
+#define ON_PENDING_CLEANUP(inst, target, source) ((void)(inst), (void)(target), (void)(source))
+#endif
 #define HFSPLUS_MAGIC 0x482b
 #define FUSE_SUPER_MAGIC 0x65735546
 // apfs-fuse is started with -o subtype=apfs: mountinfo shows "fuse.apfs".
@@ -957,19 +969,259 @@ static int has_export(const char *target) {
     }
     closedir(d);return found;
 }
+static void drop_orphans(void);
+#define MAX_PENDING_CLEANUPS 16
+#define MAX_PENDING_HELPERS 32
+struct helper_event {
+    pid_t pid;
+    int active;
+};
+static int helper_report_fd = -1;
+struct pending_cleanup {
+    int active;
+    int drop_orphans_on_done;
+    uint64_t inst;
+    pid_t worker_pid;
+    pid_t helper_pids[MAX_PENDING_HELPERS];
+    unsigned helper_count;
+    char target[PATH_MAX];
+    char source[PATH_MAX];
+};
+static struct pending_cleanup pending_cleanups[MAX_PENDING_CLEANUPS];
+static uint64_t next_pending_inst = 0;
+static pthread_mutex_t pending_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int pending_match(const struct pending_cleanup *s,const char *target,const char *source) {
+    if(!s->active)return 0;
+    if(target&&*target&&!strcmp(s->target,target))return 1;
+    if(source&&*source&&!strcmp(s->source,source))return 1;
+    return 0;
+}
+static int pending_cleanup_active(const char *target,const char *source) {
+    int found=0;
+    pthread_mutex_lock(&pending_lock);
+    for(unsigned i=0;i<MAX_PENDING_CLEANUPS;i++) {
+        if(pending_match(&pending_cleanups[i],target,source)){found=1;break;}
+    }
+    pthread_mutex_unlock(&pending_lock);
+    return found;
+}
+static struct pending_cleanup *find_pending_by_inst(uint64_t inst) {
+    for(unsigned i=0;i<MAX_PENDING_CLEANUPS;i++) {
+        if(pending_cleanups[i].active&&pending_cleanups[i].inst==inst)return &pending_cleanups[i];
+    }
+    return NULL;
+}
+static int proc_is_zombie(pid_t pid) {
+    char path[64],buf[1024];
+    snprintf(path,sizeof path,"/proc/%d/stat",(int)pid);
+    int fd=open(path,O_RDONLY|O_CLOEXEC);
+    if(fd<0)return 0;
+    ssize_t n=read(fd,buf,sizeof buf-1);
+    close(fd);
+    if(n<=0)return 0;
+    buf[n]=0;
+    char *rp=strrchr(buf,')');
+    return rp&&rp[1]==' '&&rp[2]=='Z';
+}
+static int helper_alive(pid_t hpid) {
+    if(hpid<=0)return 0;
+    if(KILL_PROC(-hpid,0)==0||errno!=ESRCH) {
+        if(proc_is_zombie(hpid))return 0;
+        return 1;
+    }
+    if(KILL_PROC(hpid,0)==0||errno!=ESRCH) {
+        if(proc_is_zombie(hpid))return 0;
+        return 1;
+    }
+    return 0;
+}
+static void record_helper_event(pid_t *helpers,unsigned *nhelpers,const struct helper_event *ev) {
+    if(ev->pid<=0)return;
+    if(ev->active) {
+        for(unsigned i=0;i<*nhelpers;i++)if(helpers[i]==ev->pid)return;
+        if(*nhelpers<MAX_PENDING_HELPERS)helpers[(*nhelpers)++]=ev->pid;
+    } else {
+        for(unsigned i=0;i<*nhelpers;i++) {
+            if(helpers[i]==ev->pid){helpers[i]=helpers[--(*nhelpers)];return;}
+        }
+    }
+}
+static void drain_helper_events(int fd,pid_t *helpers,unsigned *nhelpers,int kill_new) {
+    if(fd<0)return;
+    struct helper_event ev;
+    for(;;) {
+        ssize_t n=read(fd,&ev,sizeof ev);
+        if(n==(ssize_t)sizeof ev) {
+            record_helper_event(helpers,nhelpers,&ev);
+            if(kill_new&&ev.active&&ev.pid>0)KILL_PROC(-ev.pid,SIGKILL);
+        } else if(n<0&&errno==EINTR) {
+            continue;
+        } else {
+            break;
+        }
+    }
+}
+struct reaper_arg { uint64_t inst; };
+static void *cleanup_reaper_thread(void *raw) {
+    struct reaper_arg *arg=(struct reaper_arg *)raw;
+    uint64_t inst=arg->inst;
+    free(arg);
+    for(;;) {
+        int done=0,need_drop=0;
+        pthread_mutex_lock(&pending_lock);
+        struct pending_cleanup *slot=find_pending_by_inst(inst);
+        if(!slot){pthread_mutex_unlock(&pending_lock);return NULL;}
+        if(slot->worker_pid>0) {
+            int st=0;pid_t r=waitpid(slot->worker_pid,&st,WNOHANG);
+            if(r==slot->worker_pid||(r<0&&errno==EINTR?0:r<0&&errno==ECHILD))slot->worker_pid=-1;
+        }
+        int any_alive=(slot->worker_pid>0);
+        for(unsigned i=0;i<slot->helper_count;i++) {
+            if(slot->helper_pids[i]>0) {
+                if(!helper_alive(slot->helper_pids[i]))slot->helper_pids[i]=-1;
+                else any_alive=1;
+            }
+        }
+        if(!any_alive){done=1;need_drop=slot->drop_orphans_on_done;}
+        pthread_mutex_unlock(&pending_lock);
+        if(done) {
+            if(need_drop) {
+                pthread_mutex_lock(&view_lock);
+                drop_orphans();
+                pthread_mutex_unlock(&view_lock);
+            }
+            pthread_mutex_lock(&pending_lock);
+            slot=find_pending_by_inst(inst);
+            if(slot)memset(slot,0,sizeof *slot);
+            pthread_mutex_unlock(&pending_lock);
+            return NULL;
+        }
+        usleep(20000);
+    }
+}
+static void register_pending_cleanup(const char *target,const char *source,pid_t worker_pid,const pid_t *helpers,unsigned nhelpers,int drop_orphans_on_done) {
+    pthread_mutex_lock(&pending_lock);
+    struct pending_cleanup *slot=NULL;
+    for(unsigned i=0;i<MAX_PENDING_CLEANUPS;i++) {
+        if(!pending_cleanups[i].active){slot=&pending_cleanups[i];break;}
+    }
+    if(!slot) {
+        pthread_mutex_unlock(&pending_lock);
+        note("pending cleanup table full, waiting synchronously on",target?target:"(unknown)",ENOMEM);
+        if(worker_pid>0){int st=0;while(waitpid(worker_pid,&st,0)<0&&errno==EINTR){}}
+        for(unsigned i=0;i<nhelpers;i++){while(helper_alive(helpers[i]))usleep(20000);}
+        if(drop_orphans_on_done)drop_orphans();
+        return;
+    }
+    uint64_t inst=++next_pending_inst;
+    if(!inst)inst=++next_pending_inst;
+    memset(slot,0,sizeof *slot);
+    slot->active=1;
+    slot->drop_orphans_on_done=drop_orphans_on_done;
+    slot->inst=inst;
+    slot->worker_pid=worker_pid;
+    for(unsigned i=0;i<nhelpers&&slot->helper_count<MAX_PENDING_HELPERS;i++) {
+        if(helpers[i]>0)slot->helper_pids[slot->helper_count++]=helpers[i];
+    }
+    if(target)snprintf(slot->target,sizeof slot->target,"%s",target);
+    if(source)snprintf(slot->source,sizeof slot->source,"%s",source);
+    pthread_mutex_unlock(&pending_lock);
+    ON_PENDING_CLEANUP(inst,target,source);
+    struct reaper_arg *arg=malloc(sizeof *arg);
+    pthread_attr_t attr;
+    if(arg&&!pthread_attr_init(&attr)) {
+        pthread_attr_setdetachstate(&attr,PTHREAD_CREATE_DETACHED);
+        arg->inst=inst;
+        pthread_t th;
+        int rc=pthread_create(&th,&attr,cleanup_reaper_thread,arg);
+        pthread_attr_destroy(&attr);
+        if(!rc)return;
+        free(arg);
+    } else {
+        free(arg);
+    }
+    if(worker_pid>0){int st=0;while(waitpid(worker_pid,&st,0)<0&&errno==EINTR){}}
+    for(unsigned i=0;i<nhelpers;i++){while(helper_alive(helpers[i]))usleep(20000);}
+    if(drop_orphans_on_done)drop_orphans();
+    pthread_mutex_lock(&pending_lock);
+    slot=find_pending_by_inst(inst);
+    if(slot)memset(slot,0,sizeof *slot);
+    pthread_mutex_unlock(&pending_lock);
+}
+enum { WORKER_DONE=0, WORKER_TIMED_OUT_REAPED=1, WORKER_TIMED_OUT_PENDING=2 };
+struct worker_wait_result { int state; int exit_code; };
+static struct worker_wait_result wait_premount_worker(pid_t pid,int helper_read_fd,int up_read_fd,char *hint_buf,size_t hint_sz,int64_t deadline,const char *target,const char *source,int drop_orphans_on_timeout) {
+    struct worker_wait_result res={WORKER_DONE,0};
+    pid_t helpers[MAX_PENDING_HELPERS];unsigned nhelpers=0;
+    for(;;) {
+        drain_helper_events(helper_read_fd,helpers,&nhelpers,0);
+        int status=0;pid_t r=waitpid(pid,&status,WNOHANG);
+        if(r==pid) {
+            drain_helper_events(helper_read_fd,helpers,&nhelpers,0);
+            res.state=WORKER_DONE;
+            res.exit_code=WIFEXITED(status)?WEXITSTATUS(status):-1;
+            if(up_read_fd>=0&&hint_buf&&hint_sz>0) {
+                ssize_t n=read(up_read_fd,hint_buf,hint_sz-1);
+                hint_buf[n>0?n:0]=0;
+            }
+            return res;
+        }
+        if(r<0&&errno!=EINTR){res.state=WORKER_DONE;res.exit_code=-1;return res;}
+        if(now_ms()>=deadline+PREMOUNT_GRACE_MS) {
+            drain_helper_events(helper_read_fd,helpers,&nhelpers,0);
+            KILL_PROC(pid,SIGKILL);
+            for(unsigned i=0;i<nhelpers;i++)if(helpers[i]>0)KILL_PROC(-helpers[i],SIGKILL);
+            int64_t reap_dl=now_ms()+CANCEL_REAP_GRACE_MS;
+            pid_t wpid=pid;
+            for(;;) {
+                if(wpid>0) {
+                    int st=0;pid_t wr=waitpid(wpid,&st,WNOHANG);
+                    if(wr==wpid||(wr<0&&errno==ECHILD))wpid=-1;
+                }
+                drain_helper_events(helper_read_fd,helpers,&nhelpers,1);
+                int any_helper=0;
+                for(unsigned i=0;i<nhelpers;i++) {
+                    if(helpers[i]>0) {
+                        if(!helper_alive(helpers[i]))helpers[i]=-1;
+                        else any_helper=1;
+                    }
+                }
+                if(wpid<=0&&!any_helper) {
+                    if(drop_orphans_on_timeout)drop_orphans();
+                    res.state=WORKER_TIMED_OUT_REAPED;
+                    return res;
+                }
+                int64_t now=now_ms();
+                if(now>=reap_dl)break;
+                int64_t rem=reap_dl-now;
+                usleep((useconds_t)(rem>10?10000:rem*1000));
+            }
+            register_pending_cleanup(target,source,wpid,helpers,nhelpers,drop_orphans_on_timeout);
+            res.state=WORKER_TIMED_OUT_PENDING;
+            return res;
+        }
+        usleep(20000);
+    }
+}
 static int run(char *const argv[],int64_t deadline) {
     if(budget(deadline))return -1;
     pid_t pid=fork();if(pid<0)return -1;
-    if(!pid){setpgid(0,0);unsetenv("LD_PRELOAD");setenv("PATH","/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",1);execv(argv[0],argv);_exit(127);}
+    if(!pid){setpgid(0,0);if(helper_report_fd>=0){close(helper_report_fd);helper_report_fd=-1;}unsetenv("LD_PRELOAD");setenv("PATH","/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",1);execv(argv[0],argv);_exit(127);}
     setpgid(pid,pid);
+    if(helper_report_fd>=0){struct helper_event ev={pid,1};if(write(helper_report_fd,&ev,sizeof ev)<0){}}
     for(;;){int status;pid_t r=waitpid(pid,&status,WNOHANG);
         if(r==pid){
+            if(helper_report_fd>=0){struct helper_event ev={pid,0};if(write(helper_report_fd,&ev,sizeof ev)<0){}}
             if(WIFEXITED(status)&&!WEXITSTATUS(status))return 0;
             if(WIFEXITED(status)&&WEXITSTATUS(status)==124){errno=ETIMEDOUT;return -1;}
             errno=EIO;return -1;
         }
-        if(r<0&&errno!=EINTR)return -1;
-        if(budget(deadline)){kill(-pid,SIGKILL);while(waitpid(pid,&status,0)<0&&errno==EINTR){}errno=ETIMEDOUT;return -1;}usleep(20000);
+        if(r<0&&errno!=EINTR){
+            if(helper_report_fd>=0){struct helper_event ev={pid,0};if(write(helper_report_fd,&ev,sizeof ev)<0){}}
+            return -1;
+        }
+        if(budget(deadline)){KILL_PROC(-pid,SIGKILL);while(waitpid(pid,&status,0)<0&&errno==EINTR){}if(helper_report_fd>=0){struct helper_event ev={pid,0};if(write(helper_report_fd,&ev,sizeof ev)<0){}}errno=ETIMEDOUT;return -1;}usleep(20000);
     }
 }
 #ifndef SYSTEMCTL_PATH
@@ -1966,7 +2218,7 @@ static const char *rb_bridge_path(void) {
 #endif
 static void start_import(const char *target) {
     const char *sr=SYSTEMD_RUN_PATH;
-    if(!sr||!*sr||!target||!volume(target)||secure_runtime())return;
+    if(!sr||!*sr||!target||!volume(target)||secure_runtime()||pending_cleanup_active(target,NULL))return;
     struct statvfs sv;
     if(statvfs(target,&sv))return;
     // On read-only HFS+ and APFS views, target itself is ST_RDONLY while Engine Library is bound rw on /data.
@@ -2386,8 +2638,10 @@ static int premount(struct libmnt_context *ctx,int (*real)(struct libmnt_context
     // mounted as it is and converted on its next insert, never after Engine sees it.
     if(budget(deadline)){note("no time left to convert before the mount on",target,0);return 2;}
     int up[2]={-1,-1};if(pipe2(up,O_CLOEXEC|O_NONBLOCK))up[0]=up[1]=-1;
-    pid_t pid=fork();if(pid<0){close(up[0]);close(up[1]);return 0;}
+    int hp[2]={-1,-1};if(pipe2(hp,O_CLOEXEC|O_NONBLOCK))hp[0]=hp[1]=-1;
+    pid_t pid=fork();if(pid<0){close(up[0]);close(up[1]);close(hp[0]);close(hp[1]);return 0;}
     if(!pid) {
+        close(up[0]);close(hp[0]);helper_report_fd=hp[1];
         seeded_as[0]=0;
         if(private_mount(ctx,real,target))_exit(0);
         // A stick without a rekordbox export costs one look at its root directory:
@@ -2398,19 +2652,12 @@ static int premount(struct libmnt_context *ctx,int (*real)(struct libmnt_context
         umount2(target,UMOUNT_NOFOLLOW); // the namespace ending would also drop it
         _exit(code);
     }
-    close(up[1]);int result;
-    for(;;) {
-        int status;pid_t r=waitpid(pid,&status,WNOHANG);
-        if(r==pid) {
-            result=WIFEXITED(status)?WEXITSTATUS(status):0;
-            ssize_t n=read(up[0],seeded_hint,sizeof seeded_hint-1);seeded_hint[n>0?n:0]=0;
-            break;
-        }
-        if(r<0&&errno!=EINTR){result=0;break;}
-        if(now_ms()>=deadline+1000){kill(pid,SIGKILL);while(waitpid(pid,&status,0)<0&&errno==EINTR){}drop_orphans();if(access(PREPARE_STATE_PATH,F_OK)==0){const char *tgt=mnt_context_get_target(ctx),*src=mnt_context_get_source(ctx);int is_sd=(tgt&&strstr(tgt,"mmcblk"))||(src&&strstr(src,"mmcblk"));set_preparing_error(tgt,src,is_sd?"SD card conversion timed out":"USB conversion timed out");}result=4;break;}
-        usleep(20000);
-    }
-    close(up[0]);return result;
+    close(up[1]);close(hp[1]);
+    struct worker_wait_result wres=wait_premount_worker(pid,hp[0],up[0],seeded_hint,sizeof seeded_hint,deadline,target,mnt_context_get_source(ctx),1);
+    close(hp[0]);close(up[0]);
+    if(wres.state==WORKER_DONE)return wres.exit_code>=0?wres.exit_code:0;
+    if(access(PREPARE_STATE_PATH,F_OK)==0){const char *tgt=mnt_context_get_target(ctx),*src=mnt_context_get_source(ctx);int is_sd=(tgt&&strstr(tgt,"mmcblk"))||(src&&strstr(src,"mmcblk"));set_preparing_error(tgt,src,is_sd?"SD card conversion timed out":"USB conversion timed out");}
+    return wres.state==WORKER_TIMED_OUT_PENDING?-ETIMEDOUT:4;
 }
 // Free space left on the stick after a carry-over.
 #ifndef CARRY_SLACK
@@ -2596,24 +2843,25 @@ static int carry_library(const char *mount_path,const char *label_target,const c
 // large to carry at mount only when it had the whole window (whole_window, as hfs_gen2_mount_flow).
 static int carry_premount(struct libmnt_context *ctx,int (*real)(struct libmnt_context *),int64_t deadline,int whole_window) {
     const char *target=mnt_context_get_target(ctx);
-    pid_t pid=fork();if(pid<0)return -1;
+    int hp[2]={-1,-1};if(pipe2(hp,O_CLOEXEC|O_NONBLOCK))hp[0]=hp[1]=-1;
+    pid_t pid=fork();if(pid<0){close(hp[0]);close(hp[1]);return -1;}
     if(!pid) {
+        close(hp[0]);helper_report_fd=hp[1];
         struct statvfs v;
         if(private_mount(ctx,real,target)||statvfs(target,&v)||(v.f_flag&ST_RDONLY))_exit(1);
         int rc=carry_library(target,target,carry_from,deadline),err=errno;
         umount2(target,UMOUNT_NOFOLLOW);
         _exit(!rc?0:err==ETIMEDOUT?2:1);
     }
+    close(hp[1]);
+    struct worker_wait_result wres=wait_premount_worker(pid,hp[0],-1,NULL,0,deadline,target,mnt_context_get_source(ctx),0);
+    close(hp[0]);
     int result=1;
-    for(;;) {
-        int status;pid_t r=waitpid(pid,&status,WNOHANG);
-        if(r==pid){result=WIFEXITED(status)?WEXITSTATUS(status):1;break;}
-        if(r<0&&errno!=EINTR)break;
-        if(now_ms()>=deadline+1000){kill(pid,SIGKILL);while(waitpid(pid,&status,0)<0&&errno==EINTR){}result=2;break;}
-        usleep(20000);
-    }
+    if(wres.state==WORKER_DONE)result=wres.exit_code>=0?wres.exit_code:1;
+    else result=2;
     char marker[PATH_MAX];
     if(result==2&&whole_window&&!secure_runtime()&&!carry_marker(carry_from,marker)){int fd=open(marker,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);if(fd>=0)close(fd);}
+    if(wres.state==WORKER_TIMED_OUT_PENDING)return -2;
     return result?-1:0;
 }
 
@@ -3042,10 +3290,12 @@ static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline,int whole
         pre=2;
     } else {
         int up[2]={-1,-1};if(pipe2(up,O_CLOEXEC|O_NONBLOCK))up[0]=up[1]=-1;
+        int hp[2]={-1,-1};if(pipe2(hp,O_CLOEXEC|O_NONBLOCK))hp[0]=hp[1]=-1;
         pid_t pre_pid=fork();
         if(pre_pid<0) {
-            close(up[0]);close(up[1]);pre=0;
+            close(up[0]);close(up[1]);close(hp[0]);close(hp[1]);pre=0;
         } else if(!pre_pid) {
+            close(up[0]);close(hp[0]);helper_report_fd=hp[1];
             seeded_as[0]=0;private_ns=1;
             if(unshare(CLONE_NEWNS)||mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL))_exit(0);
             mkdir(UTAB_DIR,0755);
@@ -3057,28 +3307,23 @@ static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline,int whole
             umount2(target,UMOUNT_NOFOLLOW);
             _exit(code);
         } else {
-            close(up[1]);
-            for(;;) {
-                int pst=0;pid_t r=waitpid(pre_pid,&pst,WNOHANG);
-                if(r==pre_pid) {
-                    pre=WIFEXITED(pst)?WEXITSTATUS(pst):0;
-                    ssize_t n=read(up[0],seeded_hint,sizeof seeded_hint-1);seeded_hint[n>0?n:0]=0;
-                    break;
+            close(up[1]);close(hp[1]);
+            struct worker_wait_result wres=wait_premount_worker(pre_pid,hp[0],up[0],seeded_hint,sizeof seeded_hint,pre_dl,target,source,1);
+            close(hp[0]);close(up[0]);
+            if(wres.state==WORKER_DONE) {
+                pre=wres.exit_code>=0?wres.exit_code:0;
+            } else {
+                if(access(PREPARE_STATE_PATH,F_OK)==0) {
+                    int is_sd=(target&&strstr(target,"mmcblk"))||(source&&strstr(source,"mmcblk"));
+                    set_preparing_error(target,source,is_sd?"SD card conversion timed out":"USB conversion timed out");
                 }
-                if(r<0&&errno!=EINTR){pre=0;break;}
-                if(now_ms()>=pre_dl+1000) {
-                    kill(pre_pid,SIGKILL);
-                    while(waitpid(pre_pid,&pst,0)<0&&errno==EINTR){}
-                    drop_orphans();
-                    if(access(PREPARE_STATE_PATH,F_OK)==0) {
-                        int is_sd=(target&&strstr(target,"mmcblk"))||(source&&strstr(source,"mmcblk"));
-                        set_preparing_error(target,source,is_sd?"SD card conversion timed out":"USB conversion timed out");
-                    }
-                    pre=4;break;
+                if(wres.state==WORKER_TIMED_OUT_PENDING) {
+                    seeded_hint[0]=0;
+                    hfs_gen2_teardown_stage(anchor,stage,pid);
+                    errno=ETIMEDOUT;return -1;
                 }
-                usleep(20000);
+                pre=4;
             }
-            close(up[0]);
         }
     }
     pthread_mutex_lock(&post_lock);holding_post=1;
@@ -3148,16 +3393,29 @@ static int hfs_gen2_unmount(struct libmnt_context *ctx,const struct hfs_gen2_mou
 static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_context *)) {
     int64_t start=now_ms(),deadline=deadline_from(start);
     pthread_mutex_lock(&view_lock);
+    const char *vt=mnt_context_get_target(ctx),*vs=mnt_context_get_source(ctx);
+    if(pending_cleanup_active(vt,vs)) {
+        note("mount cleanup still pending on",vt?vt:"(unknown)",EBUSY);
+        mnt_context_set_syscall_status(ctx,-EBUSY);
+        pthread_mutex_unlock(&view_lock);
+        errno=EBUSY;return -EBUSY;
+    }
     seeded_hint[0]=0;carry_from[0]=0;
     in_hook=1;
     struct hfs_ctx_backup hfs_bk={0};
     int whole_window=now_ms()-start<LOCK_WAIT_SLACK_MS;
-    const char *vt=mnt_context_get_target(ctx);
-    if(vt&&volume(vt)&&APFS_FUSE_PATH()&&apfs_requested(ctx,mnt_context_get_source(ctx))) {
+    if(vt&&volume(vt)&&APFS_FUSE_PATH()&&apfs_requested(ctx,vs)) {
         if(!apfs_mount_flow(ctx,deadline,whole_window)) {
             release_post();clear_preparing();in_hook=0;
             seeded_hint[0]=0;carry_from[0]=0;
             pthread_mutex_unlock(&view_lock);return 0;
+        }
+        if(errno==ETIMEDOUT&&pending_cleanup_active(vt,vs)) {
+            release_post();clear_preparing();in_hook=0;
+            seeded_hint[0]=0;carry_from[0]=0;
+            pthread_mutex_unlock(&view_lock);
+            mnt_context_set_syscall_status(ctx,-ETIMEDOUT);
+            errno=ETIMEDOUT;return -ETIMEDOUT;
         }
         // Without apfs-fuse the kernel has no apfs: the stock mount fails as before (ENODEV).
         note("apfs-fuse mount failed on",vt,errno);
@@ -3179,11 +3437,33 @@ static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_con
         hfs_restore_ro(ctx,&hfs_bk);
         carry_from[0]=0;
     }
-    if(hfs_bk.tried_rw&&*carry_from&&carry_premount(ctx,real,deadline-POST_RESERVE_MS,whole_window)) {
-        note("HFS+ library carry-over failed, keeping read-only view on",mnt_context_get_target(ctx),0);
-        hfs_rw_approved=HFS_RW_NONE;hfs_restore_ro(ctx,&hfs_bk);hfs_bk.tried_rw=0;
+    if(hfs_bk.tried_rw&&*carry_from) {
+        int carry_rc=carry_premount(ctx,real,deadline-POST_RESERVE_MS,whole_window);
+        if(carry_rc==-2) {
+            note("HFS+ library carry-over timed out with pending cleanup on",vt?vt:"(unknown)",ETIMEDOUT);
+            hfs_rw_approved=HFS_RW_NONE;hfs_restore_ro(ctx,&hfs_bk);hfs_bk.tried_rw=0;
+            release_post();clear_preparing();in_hook=0;
+            seeded_hint[0]=0;carry_from[0]=0;
+            pthread_mutex_unlock(&view_lock);
+            mnt_context_set_syscall_status(ctx,-ETIMEDOUT);
+            errno=ETIMEDOUT;return -ETIMEDOUT;
+        }
+        if(carry_rc) {
+            note("HFS+ library carry-over failed, keeping read-only view on",mnt_context_get_target(ctx),0);
+            hfs_rw_approved=HFS_RW_NONE;hfs_restore_ro(ctx,&hfs_bk);hfs_bk.tried_rw=0;
+        }
     }
     int pre=premount(ctx,real,deadline-POST_RESERVE_MS,now_ms()-start<LOCK_WAIT_SLACK_MS);
+    if(pre==-ETIMEDOUT) {
+        note("pre-mount timed out with pending cleanup on",vt?vt:"(unknown)",ETIMEDOUT);
+        hfs_rw_approved=HFS_RW_NONE;
+        if(hfs_bk.tried_rw){hfs_restore_ro(ctx,&hfs_bk);hfs_bk.tried_rw=0;}
+        release_post();clear_preparing();in_hook=0;
+        seeded_hint[0]=0;carry_from[0]=0;
+        pthread_mutex_unlock(&view_lock);
+        mnt_context_set_syscall_status(ctx,-ETIMEDOUT);
+        errno=ETIMEDOUT;return -ETIMEDOUT;
+    }
     pthread_mutex_lock(&post_lock);holding_post=1; // after_mount releases it once the visible tree is final
     int rc=real(ctx),saved=errno;
     if((rc||mnt_context_get_status(ctx)!=1)&&hfs_bk.tried_rw) {
