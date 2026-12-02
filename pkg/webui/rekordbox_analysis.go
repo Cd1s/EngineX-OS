@@ -37,6 +37,7 @@ var rbxAnalysisDir = "/run/enginex-rbx-analysis-v3"
 func DropStaleRekordboxAnalysis(build string) {
 	stamp := filepath.Join(rbxAnalysisDir, "build")
 	if old, err := os.ReadFile(stamp); err == nil && build != "" && string(old) == build {
+		rbxEnforceBudget(nil)
 		return
 	}
 	entries, _ := os.ReadDir(rbxAnalysisDir)
@@ -45,6 +46,9 @@ func DropStaleRekordboxAnalysis(build string) {
 			os.RemoveAll(filepath.Join(rbxAnalysisDir, e.Name()))
 		}
 	}
+	rbxCache.mu.Lock()
+	rbxResetCacheStateLocked(rbxAnalysisDir)
+	rbxCache.mu.Unlock()
 	if build != "" && os.MkdirAll(rbxAnalysisDir, 0o755) == nil {
 		rbxWriteCache(stamp, []byte(build))
 	}
@@ -130,12 +134,14 @@ func rbxMarkLoading() {
 func (g *tidalGateway) rbxWriteAnalysis(id int64, ip string, tid uint32, rbPath, file string) {
 	defer rbxAnalysisJobs.Done()
 	if rbxAnalysisReady(id) {
+		rbxTouch(id)
 		return
 	}
 	if _, running := rbxAnalysing.LoadOrStore(id, true); running {
 		return
 	}
 	defer rbxAnalysing.Delete(id)
+	defer rbxPin(id)()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	defer rbxClaim()()
@@ -151,7 +157,7 @@ func (g *tidalGateway) rbxWriteAnalysis(id int64, ip string, tid uint32, rbPath,
 	rbxSession.Unlock()
 	rbxHeader(file, &t)
 	_, slot := rbxMedia(ip)
-	rbxStoreAnalysis(id, t, a, source, slot == 0)
+	rbxStoreAnalysis(id, t, a, source, slot == 0, g.rbxLoadedIDs())
 }
 
 func rbxAnalysisPath(id int64) string {
@@ -203,7 +209,7 @@ func rbxReadAnalysis(link rbxLink, tid uint32, rbPath string) (rekordbox.Track, 
 	return rbxTrackFacts(meta, tid, rbPath), a, source
 }
 
-func rbxStoreAnalysis(id int64, t rekordbox.Track, a *rekordbox.Analysis, source rbxFingerprint, replay bool) {
+func rbxStoreAnalysis(id int64, t rekordbox.Track, a *rekordbox.Analysis, source rbxFingerprint, replay bool, protect map[int64]bool) {
 	if rbxAnalysisReady(id) || t.SampleRate <= 0 || t.SampleCount == 0 {
 		return
 	}
@@ -219,11 +225,12 @@ func rbxStoreAnalysis(id int64, t rekordbox.Track, a *rekordbox.Analysis, source
 		return
 	}
 	out := rbxAnalysisPath(id)
-	if !rbxPublishAnalysis(out, p, t.BPM, replay) {
-		return
-	}
+	var sourceBytes []byte
 	if source != (rbxFingerprint{}) {
-		rbxWriteCache(out+".source", source[:])
+		sourceBytes = source[:]
+	}
+	if !rbxPublishBundle(id, out, rbxEncodeAnalysis(p), rbxEncodePerf(p, t.BPM, replay), sourceBytes, nil, protect) {
+		return
 	}
 	hot := 0
 	for _, cue := range a.Cues {
@@ -234,7 +241,7 @@ func rbxStoreAnalysis(id int64, t rekordbox.Track, a *rekordbox.Analysis, source
 	log.Printf("stream-sync: load track=%d provider=rekordbox step=analysis result=ready rate=%d grid=%d cues=%d hot=%d overview=%d", id, t.SampleRate, len(p.Beats), len(a.Cues), hot, len(p.Overview))
 }
 
-func rbxPublishAnalysis(out string, p enginedb.Performance, bpm float64, replay bool) bool {
+func rbxEncodeAnalysis(p enginedb.Performance) []byte {
 	var b bytes.Buffer
 	b.WriteString(rbxAnalysisMagic)
 	for _, blob := range [][]byte{p.TrackData, p.Overview, p.Beats, p.QuickCues, p.Loops} {
@@ -246,16 +253,23 @@ func rbxPublishAnalysis(out string, p enginedb.Performance, bpm float64, replay 
 	} else {
 		b.WriteByte(0)
 	}
-	if err := os.MkdirAll(rbxAnalysisDir, 0o755); err != nil {
-		return false
+	return b.Bytes()
+}
+
+func rbxEncodePerf(p enginedb.Performance, bpm float64, replay bool) []byte {
+	if !replay || !p.Complete {
+		return nil
 	}
-	// Engine can request OfflineAnalyzer even after reading PerformanceData.
-	if replay && p.Complete {
-		if perf, err := perfFromBlobs(bpm, p.TrackData, p.Beats, p.Overview); err == nil {
-			savePerf(out, perf)
-		}
+	perf, err := perfFromBlobs(bpm, p.TrackData, p.Beats, p.Overview)
+	if err != nil {
+		return nil
 	}
-	return rbxWriteCache(out, b.Bytes())
+	return perf
+}
+
+func rbxPublishAnalysis(out string, p enginedb.Performance, bpm float64, replay bool) bool {
+	id, _ := rbxTrackIDFromPath(out)
+	return rbxPublishBundle(id, out, rbxEncodeAnalysis(p), rbxEncodePerf(p, bpm, replay), nil, nil, nil)
 }
 
 func rbxWriteCache(out string, b []byte) bool {
@@ -297,6 +311,7 @@ func (g *tidalGateway) rbxRefresh(ctx context.Context, link rbxLink, ip string, 
 		return
 	}
 	defer rbxAnalysing.Delete(id)
+	defer rbxPin(id)()
 	out := rbxAnalysisPath(id)
 	stamp, _ := os.ReadFile(out + ".source")
 	var previous rbxFingerprint
@@ -338,11 +353,10 @@ func (g *tidalGateway) rbxRefresh(ctx context.Context, link rbxLink, ip string, 
 	}
 	changed := (gridChanged && !bytes.Equal(cached.Beats, p.Beats)) ||
 		(cuesChanged && !bytes.Equal(cached.QuickCues, p.QuickCues))
+	var bin, perf, previousBytes []byte
 	if changed {
 		// Keep the immediate predecessor for the hook's import comparison.
-		if !rbxWriteCache(out+".previous", b) {
-			return
-		}
+		previousBytes = b
 		if gridChanged {
 			cached.Beats = p.Beats
 		}
@@ -353,12 +367,15 @@ func (g *tidalGateway) rbxRefresh(ctx context.Context, link rbxLink, ip string, 
 		if len(a.Beats) > 0 {
 			bpm = a.Beats[0].BPM
 		}
-		if !rbxPublishAnalysis(out, cached, bpm, gridChanged) {
-			return
-		}
+		bin = rbxEncodeAnalysis(cached)
+		perf = rbxEncodePerf(cached, bpm, gridChanged)
+	}
+	if !rbxPublishBundle(id, out, bin, perf, next[:], previousBytes, g.rbxLoadedIDs()) {
+		return
+	}
+	if changed {
 		log.Printf("stream-sync: load track=%d provider=rekordbox step=analysis result=refreshed cues=%t grid=%t", id, cuesChanged, gridChanged)
 	}
-	rbxWriteCache(out+".source", next[:])
 }
 
 // rbxPrefetch runs before publishing the page: Engine snapshots the analysed
@@ -383,7 +400,11 @@ func (g *tidalGateway) rbxPrefetch(ctx context.Context, ip string, rows []prolin
 		}
 		id := item.(map[string]any)["id"].(int64)
 		if rbxAnalysisReady(id) {
+			rbxTouch(id)
 			ready = true
+			continue
+		}
+		if !g.rbxCanPrefetch() {
 			continue
 		}
 		if link == nil {
@@ -424,8 +445,11 @@ func (g *tidalGateway) rbxPrefetchTrack(ctx context.Context, link rbxLink, ip st
 	rbxApplyHeader(&t, info)
 	if ctx.Err() == nil {
 		if _, running := rbxAnalysing.LoadOrStore(id, true); !running {
-			rbxStoreAnalysis(id, t, a, source, true)
-			rbxAnalysing.Delete(id)
+			func() {
+				defer rbxAnalysing.Delete(id)
+				defer rbxPin(id)()
+				rbxStoreAnalysis(id, t, a, source, true, g.rbxLoadedIDs())
+			}()
 		}
 	}
 }
@@ -445,7 +469,7 @@ func (g *tidalGateway) rbxPrefetchContinue(ctx context.Context, ip string, rows 
 	for n := range rows {
 		i := (n + offset) % len(rows)
 		id := items[i].(map[string]any)["id"].(int64)
-		if !active() {
+		if !active() || !g.rbxCanPrefetch() {
 			return
 		}
 		// Yield between tracks: foreground listing and loading share this player session.
@@ -478,6 +502,9 @@ func (g *tidalGateway) rbxRefreshLoad(ctx context.Context, id int64) {
 	if _, slot := rbxMedia(ip); !ok || slot != 0 || !rbxAnalysisReady(id) {
 		return
 	}
+	g.noteRbxLoad(id)
+	defer rbxPin(id)()
+	rbxTouch(id)
 	rbxMarkLoading()
 	ctx, cancel := context.WithTimeout(ctx, rbxPrefetchBudget)
 	defer cancel()
@@ -511,8 +538,12 @@ func (g *tidalGateway) rbxPrefetchOne(ctx context.Context, ip string, id int64, 
 		return false
 	}
 	if rbxAnalysisReady(id) {
+		rbxTouch(id)
 		g.rbxRefresh(ctx, link, ip, id, tid, "")
 	} else {
+		if !g.rbxCanPrefetch() {
+			return false
+		}
 		g.rbxPrefetchTrack(ctx, link, ip, id, tid)
 	}
 	return true

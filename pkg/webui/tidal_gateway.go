@@ -192,7 +192,10 @@ type tidalGateway struct {
 	// webdavGridFix tracks whether pre-grid-fix WebDAV IDs have been retired.
 	webdavGridFix int
 
-	rbxBrowse rbxPrefetchQueue
+	rbxBrowse      rbxPrefetchQueue
+	rbxLoadMu      sync.Mutex
+	rbxRecentLoads []int64
+	rbxRecentAt    map[int64]time.Time
 
 	// pause is nil except in tests that pause a load at a point.
 	pause func(point string)
@@ -1549,7 +1552,9 @@ func (g *tidalGateway) stageAlbumArt(ctx context.Context, id int64, t providers.
 	if old, _ := os.ReadFile(out); bytes.Equal(old, staged) {
 		return
 	}
-	if os.MkdirAll(rbxAnalysisDir, 0o755) == nil && rbxWriteCache(out, staged) {
+	defer rbxPin(id)()
+	protect := g.rbxLoadedIDs()
+	if rbxPublishCover(out, staged, protect) {
 		log.Printf("stream-sync: cover staged for track %d", id)
 	}
 }
@@ -2622,6 +2627,68 @@ func (g *tidalGateway) rekordboxLoaded(net string) (ip string, id uint32, ok boo
 	}
 	n, err := strconv.ParseUint(parts[2], 10, 32)
 	return parts[1], uint32(n), err == nil
+}
+
+func (g *tidalGateway) noteRbxLoad(id int64) {
+	if g == nil || id <= 0 {
+		return
+	}
+	g.rbxLoadMu.Lock()
+	defer g.rbxLoadMu.Unlock()
+	if g.rbxRecentAt == nil {
+		g.rbxRecentAt = make(map[int64]time.Time)
+	}
+	g.rbxRecentAt[id] = time.Now()
+	for i, prev := range g.rbxRecentLoads {
+		if prev == id {
+			g.rbxRecentLoads = append(g.rbxRecentLoads[:i], g.rbxRecentLoads[i+1:]...)
+			break
+		}
+	}
+	g.rbxRecentLoads = append(g.rbxRecentLoads, id)
+	for len(g.rbxRecentLoads) > 4 {
+		oldest := g.rbxRecentLoads[0]
+		g.rbxRecentLoads = g.rbxRecentLoads[1:]
+		delete(g.rbxRecentAt, oldest)
+	}
+}
+
+func (g *tidalGateway) rbxLoadedIDs() map[int64]bool {
+	if g == nil {
+		return nil
+	}
+	loaded := make(map[int64]bool)
+	hasShadow := false
+	if g.s != nil && g.s.shadow != nil {
+		g.s.shadow.mu.Lock()
+		hasShadow = len(g.s.shadow.own) > 0 || !g.s.shadow.ownAt.IsZero()
+		for _, d := range g.s.shadow.own {
+			if id, ok := gatewayTrackID(d.Net); ok && id > 0 {
+				loaded[id] = true
+			}
+			if id, ok := gatewayTrackID(d.streamURI); ok && id > 0 {
+				loaded[id] = true
+			}
+		}
+		for _, d := range g.s.shadow.clockDecks {
+			if id, ok := gatewayTrackID(d.Net); ok && id > 0 {
+				loaded[id] = true
+			}
+			if id, ok := gatewayTrackID(d.streamURI); ok && id > 0 {
+				loaded[id] = true
+			}
+		}
+		g.s.shadow.mu.Unlock()
+	}
+	g.rbxLoadMu.Lock()
+	now := time.Now()
+	for id, at := range g.rbxRecentAt {
+		if !hasShadow || now.Sub(at) <= 5*time.Second {
+			loaded[id] = true
+		}
+	}
+	g.rbxLoadMu.Unlock()
+	return loaded
 }
 
 // playable is lookup for a row about to play: a rekordbox row first gets its audio file on
