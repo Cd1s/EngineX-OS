@@ -651,19 +651,19 @@ The maintainer confirmed both fixes on two SC5000 decks using deck-push builds. 
 | `SHA256SUMS.txt` | `1a9cddb664a12ce81c6192fb74fd342d4c05a8879f1a6d9e9a5adeab86ee3666` |
 | `SHA256SUMS.txt.sig` | `da5f95351a0f95d27f12254b254d7c9b6567aaa5a960b10b7d1484e4a08c940a` |
 
-## 5.3.0.5 r2 (`v5.3.0.5-r2`, 2026-12-01)
+## 5.3.0.5 r2 (`v5.3.0.5-r2`, 2026-12-02)
 
 This section is the release record of `v5.3.0.5-r2`, an `-rN` re-release (release workflow §0). The version stays `5.3.0.5` in `version.txt`, in every file name and in `Settings → About / Update`. Decks compare the release tag, so units on `v5.3.0.5-r1`, `v5.3.0.5-beta1`, `5.3.0.4` and earlier are offered r2.
 
-- **Date**: 2026-12-01. Build, signing and the three gates ran on the ARM build host. The maintainer's real-deck test ran from 2026-11-30 to 2026-12-01 (below).
-- **Build commit**: `da56160748f333f72835cd44e8c45f5afcf645a8` (`agent/5306-r2-int`; current staged 28-artifact build — a fresh 28-artifact `v5.3.0.5-r2` rebuild, `RELEASE-TAG.txt` / `SHA256SUMS.txt` / `build commit` refresh, and 3 release gates follow SC5000 hardware sign-off for the pre-hwtest wave-2 code/QML/docs merges below).
-- **Record commit**: `a206c5f4` (on `f088e452`, build plus the docs-only "Deck Role" rename), updated by `913c3daf` (after merging `665c5108` and `0a46c9f7`), by `8d784aae` (after merging `a6bfae22` and `af1abe57`), by `7c1e46a4` (after merging `dda438bf`, `r2-backend-modes`, Go 1.20 bootstrap regex fix — zero shipped firmware or installer files changed through `7c1e46a4`), and by this commit on `0da37a6a` after merging pre-hwtest wave-2 branches `r2-shadow-am-perf` (`b32e559d` -> `4bad0f91`) and `r2-stems-target` (`77d6ec6f`, layering `r2-spotify-source-qml` `4c2b4906` -> `0da37a6a`). The existing 28 SHA-256 rows below and in `notes-v5.3.0.5-r2.md` stay from `da561607` until the post-hwtest rebuild.
+- **Date**: 2026-12-02. Build, signing and the three gates ran on the ARM build host. The maintainer's real-deck tests ran from 2026-11-30 to 2026-12-02 (below).
+- **Build commit**: `c73318010620da26f7140ebbbafe8f0ee7c59da8` (`agent/5306-r2-int`, superseding the pre-wave-2 staged build `da56160748f333f72835cd44e8c45f5afcf645a8`).
+- **Record commit**: this commit on top of `c7331801` (following staging records `a206c5f4`, `913c3daf`, `8d784aae`, `7c1e46a4`, and `0a818cb4`, plus the `#318` merge `0dbf8fed` and checklist update `c7331801`).
 - **Rollback point**: tag `v5.3.0.5-r1` (`147e37fb30c76e02390a86d6324e762e56b8a87a`).
 - **Artifacts**: 31 files in total:
   - 28 release artifacts: 16 `*-Update.img`, 8 `*-Data-Bundle.tar.gz` and 4 `EngineX-Installer` archives;
   - `RELEASE-TAG.txt`, `SHA256SUMS.txt` and `SHA256SUMS.txt.sig`.
-- **Manifest**: `SHA256SUMS.txt` has 29 entries. Its SHA-256 is `852475a690d6f8603c5c9b7f0015fb17c34c9d902e34d1ff3aac984980a06f31`.
-- **Signature**: `SHA256SUMS.txt.sig` has SHA-256 `f40ea5bcd96c2466626f6d19c1cdfb8739b649d7bc09daba9e34aaef1bcf0116` and verifies against the manifest with the built-in release key. The private signing key was not copied into this repository or any evidence.
+- **Manifest**: `SHA256SUMS.txt` has 29 entries. Its SHA-256 is `0c23bfcedcf67a6ea1ace9a18c9434b60b0794692288750e07055831402dd4c8`.
+- **Signature**: `SHA256SUMS.txt.sig` has SHA-256 `f7f8c4e08a9d9417898afbf0bb9dd494abc8b9c29bcd649fb58b275501a52d19` and verifies against the manifest with the built-in release key. The private signing key was not copied into this repository or any evidence.
 - **Release tag file**: `RELEASE-TAG.txt` has SHA-256 `a6b5ea3e59b65991a2acaa568127d6254d20ab1bee8dabad80e84b9726f5450f` and contains `v5.3.0.5-r2`.
 
 ### Scope
@@ -818,16 +818,16 @@ Four independent reviews read the merged tree at `64925717`: A the UI pack, B th
 
 #### Build, signing and image checks
 
-- `build-release.sh`, `build-installer.sh` and `sign-release.sh` ran in that order, from a fresh clone of `da561607`, with `RELEASE_TAG=v5.3.0.5-r2`. They exited 0.
+- `build-release.sh`, `build-installer.sh` and `sign-release.sh` ran in that order, from a fresh clone of `c7331801`, with `RELEASE_TAG=v5.3.0.5-r2`. They exited 0.
 - The manifest has 29 entries. `sha256sum -c`, the manifest check and the signature check pass.
-- An earlier signed build of `08ce48ef` had passed the same checks and gates. It was replaced by this build after `paired-order`, and deleted.
-- SC5000 JP07, SC6000 JP13 and PRIME 4 JC11 unpack with `verified: true`, and each carries version `5.3.0.5` and release tag `v5.3.0.5-r2`. Each contains the r2 overlay files.
-- The Gen-1 splash payloads are 4,096,000 bytes. The Gen-2 UI pack has `img/SplashScreen.png`.
+- Earlier signed builds (`08ce48ef` and the pre-wave-2 staged `da561607` build) passed the same checks and gates and were superseded by this rebuilt `c7331801` release after pre-hwtest wave-2 (`4bad0f91`, `0da37a6a`) and `#318` (`0dbf8fed`) merged.
+- SC5000 JP07, SC6000 JP13 and PRIME 4 JC11 unpack with `verified: true`, and each carries version `5.3.0.5` and release tag `v5.3.0.5-r2`. Each contains the r2 overlay files, and the updated UI hook `c7c216e7e7bda554c1ce8ca3154c4f3f099cfd88acee90605a5d170422fb048c` is verified in both the unpacked Gen-1 images and the unpacked Gen-2 `SCLIVE4` bundle.
+- The Gen-1 boot splash payloads are 4,096,000 bytes and decode to `1280x800` PNGs. The Gen-2 `ui-packs.tar` contains `packs/en/Skins/Embedded/img/SplashScreen.png`.
 - Images of one group have the same SHA-256: SC5000 / SC5000M / PRIME GO, SC6000 / SC6000M, and PRIME 4 / PRIME 2 / Mixstream Pro.
 
 #### Release gates
 
-Each gate ran on the `da561607` build with a fresh work directory and `GATE_RELEASE_TAG=v5.3.0.5-r2`, in the required order. The old image is the published `v5.3.0.5-r1` image of the same group.
+Each gate ran on the `c7331801` build with a fresh work directory and `GATE_RELEASE_TAG=v5.3.0.5-r2`, in the required order. The old image is the published `v5.3.0.5-r1` image of the same group.
 
 | Gate | Old image (`v5.3.0.5-r1`) | Exit | Results | Static audit |
 | --- | --- | ---: | --- | --- |
@@ -869,13 +869,10 @@ The sandbox's `unsupported operation` line (it has no eMMC) is expected and is n
 
 ### Real decks
 
-- **Setup**: two linked SC5000 (`JP07`), from 2026-11-30 to 2026-12-01, running the r2 code:
-  - UI hook `39312f3a3907c8128db649fd9643e707067ff75ea90cc0bcf87aa268d6ddb635`;
-  - edisksd hook `7dc431288bab80cf23137b95e1525c84cf1dcb87346351980f48b35c68581608`;
-  - suite `ebb3d99d480c2d454a9bdb0e7413597fbcd19abbffa026a50c2f63629de1fce7`;
-  - the screen pack from `baf619c4`, whose tree is the build's.
-
-  This is the same code as the build `da561607`.
+- **Setup**: two linked SC5000 (`JP07`) units ran the `da561607` build from 2026-11-30 to 2026-12-01 and then the wave-2 `0a818cb4` build from 2026-12-01 to 2026-12-02 (paired with a LAN computer running the stems worker):
+  - `da561607` deck-test build: UI hook `39312f3a3907c8128db649fd9643e707067ff75ea90cc0bcf87aa268d6ddb635`, edisksd hook `7dc431288bab80cf23137b95e1525c84cf1dcb87346351980f48b35c68581608`, suite `ebb3d99d480c2d454a9bdb0e7413597fbcd19abbffa026a50c2f63629de1fce7`, and the screen pack from `baf619c4`;
+  - `0a818cb4` wave-2 build: adds `r2-shadow-am-perf` (`4bad0f91`) and `r2-stems-target` / `r2-spotify-source-qml` (`0da37a6a`);
+  - `#318` (`c7331801`) merged afterward and is verified by Go/Python unit, stage, and rootfs-overlay tests (with rebuilt UI hook `c7c216e7e7bda554c1ce8ca3154c4f3f099cfd88acee90605a5d170422fb048c`) and the three release gates on the `c7331801` release (awaiting reporter click-track confirmation on `SC LIVE 4`).
 - **Passed**, checked by the maintainer:
   - Instant Double in 4 Decks and in 2 Decks, without picking the other unit's drive in Source (row 481).
   - Drive Removal Protection: "Eject anyway" keeps a fully copied playing deck playing.
@@ -885,9 +882,13 @@ The sandbox's `unsupported operation` line (it has no eMMC) is expected and is n
   - An HFS+ stick pulled and re-inserted comes back writable, and its hot cues are back in rekordbox (rows 483 and 484).
   - The Stems row comes first in Merged, Device Library and OneLibrary on a dual-library stick (row 488). A card with only a Device Library shows only the root row, by design.
   - In `2 Waveforms`: deck 1 is on top on both units, the `Deck Role` choices follow the deck count, `4 Decks` with `2 Waveforms` works, and the same-deck warning shows. The bug was found and fixed during this test (row 497).
+  - Apple Music `L <-> R` shadow scrolling waveforms (`2026-12-01` to `2026-12-02` wave-2 test, row 498).
+  - `Spotify Audio Source` selector in `Settings → Services`.
+  - `Stems Processing` selector in `Settings → Services`.
 - **Not checked on the decks this round**:
   - SHOUTcast, for lack of a server;
   - streaming playback through `LOAD`, and Pad LED Brightness, which were not reported;
+  - `#318` click-track validation on `SC LIVE 4` (awaiting reporter confirmation on `v5.3.0.5-r2`);
   - #276, #329 and #359, which need other models.
 - **One Engine crash**:
   - It happened on the left unit at 02:56:43 UTC on 2026-12-01. Stock Engine's gRPC client crashed after the right unit's network dropped.
@@ -899,34 +900,34 @@ The sandbox's `unsupported operation` line (it has no eMMC) is expected and is n
 
 | File | SHA-256 |
 | --- | --- |
-| `MIXSTREAMPRO-5.3.0.5-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img` | `63e77ffdcc62f12f3b429b81dd8c3b3d730181ee760aff3481d50f5b1c54cc7d` |
-| `MIXSTREAMPROGO-5.3.0.5-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img` | `a48269f09b91d5cb96975303a9a84a0230e4a0af12b5e35f33e551d5db96da99` |
-| `MIXSTREAMPROPLUS-5.3.0.5-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img` | `0aa73c869bbdccd013f906c9cde573975c956a89a6ba4775e41e71985fe05b6c` |
-| `PRIME2-5.3.0.5-EngineX-OS-Denon-PRIME-2-JC16-Update.img` | `63e77ffdcc62f12f3b429b81dd8c3b3d730181ee760aff3481d50f5b1c54cc7d` |
-| `PRIME4-5.3.0.5-EngineX-OS-Denon-PRIME-4-JC11-Update.img` | `63e77ffdcc62f12f3b429b81dd8c3b3d730181ee760aff3481d50f5b1c54cc7d` |
-| `PRIME4G2-5.3.0.5-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img` | `e2582ed2a7fdde01345dd5a851f891232d7dbd997e630f99f6872e87dbb6d403` |
-| `PRIME4PLUS-5.3.0.5-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img` | `5de424d751ddf6f9a735c46a50c758ddb4a8a115705251393b7608ede9473553` |
-| `PRIMEGO-5.3.0.5-EngineX-OS-Denon-PRIME-GO-JP11-Update.img` | `4a6c9527c4e672801268ac74334caae52f34cdaec7b0b21cfb5e69728dc279d2` |
-| `PRIMEGOPLUS-5.3.0.5-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img` | `bce9bf42c8fad67a0d73553f513c4661590665e3d24180459fd3e54cb0cb6e64` |
-| `SC5000-5.3.0.5-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img` | `4a6c9527c4e672801268ac74334caae52f34cdaec7b0b21cfb5e69728dc279d2` |
-| `SC5000M-5.3.0.5-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img` | `4a6c9527c4e672801268ac74334caae52f34cdaec7b0b21cfb5e69728dc279d2` |
-| `SC6000-5.3.0.5-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img` | `4406f88b5478a4567a5c18d9ec54f18bdb7d084dbf95bd84e40e26c264b2d58a` |
-| `SC6000M-5.3.0.5-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img` | `4406f88b5478a4567a5c18d9ec54f18bdb7d084dbf95bd84e40e26c264b2d58a` |
-| `SCLIVE2-5.3.0.5-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img` | `0dfe5ecd2344192795b70282ece325a7547bdb858f6d207fbfb35b2c54e2ffda` |
-| `SCLIVE4-5.3.0.5-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img` | `5be4efef0893b9301f6b8cf837fde8b7fa5e0db31847eaaee095cc4ba1b0cfdd` |
-| `SYSTEMONE-5.3.0.5-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img` | `2a1cc6107c03b403e9e5858f9d51e80e56b77f14a48ce2ea5b3b29ef6806cd23` |
-| `MIXSTREAMPROGO-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `99da71af73acbb574f3546a294e809f2ae09de5bfcd8e73e01adb00a024b9954` |
-| `MIXSTREAMPROPLUS-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `2216aa6442fcdf65a6c5cfce69722b1f4334e7a299008ebc6110e53d05e7927a` |
-| `PRIME4G2-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `026b4b7bdc6972eff3753576f7963d500d4b37e2f108bfaa8bdde1d97212c2f2` |
-| `PRIME4PLUS-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `da2ab44fed86fde96f3927846d293f58376b88914e15d1b1f7216895b47dbb14` |
-| `PRIMEGOPLUS-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `0cdfb34588b84619d783990f0aa154b68d863e04d332325a291c68c07fc9a768` |
-| `SCLIVE2-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `96c4b64e917f8775389e389ac2b20673111c4353eddd1152763d7da2bbba774d` |
-| `SCLIVE4-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `d9b08ba871b5d3b327c2994e0e6052d9a195bfef7f0ee80ce07f49b2419fd2e5` |
-| `SYSTEMONE-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `d4681a9a7fcc73612cb3fde7c2d68d87b70bed42100fa4e88017b30beea82365` |
-| `EngineX-Installer-5.3.0.5-linux-amd64.tar.gz` | `5b9fa7db83faa59f6158a25c5c95d2320d33cd1a599f0c568b66cfbd037d01fb` |
-| `EngineX-Installer-5.3.0.5-macos-amd64.zip` | `ddd638a30212c74fb09aa10928f53c156f586ff4b1f9ffe157d435cfbc2dc0bd` |
-| `EngineX-Installer-5.3.0.5-macos-arm64.zip` | `6bde887165d863b21c0218b4d653f6df0748ec5d07a20ffbdbfaf9d107936355` |
-| `EngineX-Installer-5.3.0.5-windows-amd64.zip` | `4065890a07783e07d54a96c14dfb5c6fe63204df5b555343810265941d1ef4e8` |
+| `MIXSTREAMPRO-5.3.0.5-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img` | `3ace998a8e915dd5f56c023b893fa18da1bc94c7e7f1dfd7b403d615916cba8c` |
+| `MIXSTREAMPROGO-5.3.0.5-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img` | `b3c5c2e5e8e1068a1712328e4178401caf1d5fc76d555f87a86236f7a2546b08` |
+| `MIXSTREAMPROPLUS-5.3.0.5-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img` | `67cba1409b099ba4e5bee6f1ce9d3f553c4e61a1fa5adf13f2385e8d2b9d9f31` |
+| `PRIME2-5.3.0.5-EngineX-OS-Denon-PRIME-2-JC16-Update.img` | `3ace998a8e915dd5f56c023b893fa18da1bc94c7e7f1dfd7b403d615916cba8c` |
+| `PRIME4-5.3.0.5-EngineX-OS-Denon-PRIME-4-JC11-Update.img` | `3ace998a8e915dd5f56c023b893fa18da1bc94c7e7f1dfd7b403d615916cba8c` |
+| `PRIME4G2-5.3.0.5-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img` | `8301e5dd1569926ccecce9bc997683c0de2d09cf5559b7e337c29538960274e0` |
+| `PRIME4PLUS-5.3.0.5-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img` | `31f74e3289c74cf7537d532a868272fd876956d8138999dbddb3e83aab3027b1` |
+| `PRIMEGO-5.3.0.5-EngineX-OS-Denon-PRIME-GO-JP11-Update.img` | `fd0069004db8cebefb1d0270f0ca33a727410eded7d484f1503a8adf49c338e3` |
+| `PRIMEGOPLUS-5.3.0.5-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img` | `8064158e5d406c35c5ed4a95a0c891d9ca2fef36f16df85a3c8fea449fcf5685` |
+| `SC5000-5.3.0.5-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img` | `fd0069004db8cebefb1d0270f0ca33a727410eded7d484f1503a8adf49c338e3` |
+| `SC5000M-5.3.0.5-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img` | `fd0069004db8cebefb1d0270f0ca33a727410eded7d484f1503a8adf49c338e3` |
+| `SC6000-5.3.0.5-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img` | `435e5e0a87e2fa0b6073b9fbcc90fba21f979d176b660868bb2217a89dfd0d37` |
+| `SC6000M-5.3.0.5-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img` | `435e5e0a87e2fa0b6073b9fbcc90fba21f979d176b660868bb2217a89dfd0d37` |
+| `SCLIVE2-5.3.0.5-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img` | `4e48475c452483d5c3f4c5723c60c366e1f7acbbfd4dc226bacafab4bb86934e` |
+| `SCLIVE4-5.3.0.5-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img` | `5809856bf4f263fce27725be118099fe888da26a5f6b8750fd8dae9e6d9e1b69` |
+| `SYSTEMONE-5.3.0.5-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img` | `1a5abcd3e8de682814b963733093ae6682caf8fc93c17cf6569e0418b62f6343` |
+| `MIXSTREAMPROGO-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `2e72a57fc7783b0a8b7300f4d1378c20af00bad4ae12a15104012c1c77b512f0` |
+| `MIXSTREAMPROPLUS-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `5ebecbb7366d16615ca81c875cdd524f3e7c0e880efc2b13deb4071eee4afa37` |
+| `PRIME4G2-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `9bbb37dad02a9e132bf5b2a0bbc3d389e325875020d8d1607267bb1224b57a08` |
+| `PRIME4PLUS-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `012cb86f963d8ab833618114ac9b60f54db6a50dc41bbae60bbf922a076bc2b8` |
+| `PRIMEGOPLUS-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `5445e7d59e22a056efcfb0c155df6b28fde5b3e3c3d963ca5684d37e713e0751` |
+| `SCLIVE2-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `47bbfbbca9565651c8d1ef481fc9815ed21cc73baf343733553f054ee5693f0e` |
+| `SCLIVE4-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `f61458e60f02edc0e52437455b039db9c5441dcdbf9e83dcc55417e3b9833522` |
+| `SYSTEMONE-5.3.0.5-EngineX-OS-Data-Bundle.tar.gz` | `1f1c81536154a48562597e19ae4ac8bd122e50c0b2044e434e824e1c3c30551b` |
+| `EngineX-Installer-5.3.0.5-linux-amd64.tar.gz` | `b16808b4b3c2bef39d5b1b83934397f2afdfdb2186470fa178434db66e24f00a` |
+| `EngineX-Installer-5.3.0.5-macos-amd64.zip` | `c0c1bceb125fc5d2f54d4a4a0d9d127a8e2f89ef979ccef62e52a4bc899531eb` |
+| `EngineX-Installer-5.3.0.5-macos-arm64.zip` | `0e05951a13cddddf3d1dff48813a523bc653ee6402eb3a459f6d78b85e78b3eb` |
+| `EngineX-Installer-5.3.0.5-windows-amd64.zip` | `01a841abec979e720da103a1517e86e46804ea337ca5bae1807488a544ce54c9` |
 | `RELEASE-TAG.txt` | `a6b5ea3e59b65991a2acaa568127d6254d20ab1bee8dabad80e84b9726f5450f` |
-| `SHA256SUMS.txt` | `852475a690d6f8603c5c9b7f0015fb17c34c9d902e34d1ff3aac984980a06f31` |
-| `SHA256SUMS.txt.sig` | `f40ea5bcd96c2466626f6d19c1cdfb8739b649d7bc09daba9e34aaef1bcf0116` |
+| `SHA256SUMS.txt` | `0c23bfcedcf67a6ea1ace9a18c9434b60b0794692288750e07055831402dd4c8` |
+| `SHA256SUMS.txt.sig` | `f7f8c4e08a9d9417898afbf0bb9dd494abc8b9c29bcd649fb58b275501a52d19` |
