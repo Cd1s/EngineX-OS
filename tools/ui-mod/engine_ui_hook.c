@@ -193,15 +193,12 @@ struct alsa_pcm_info {
     int access_ok;
 };
 
-/* Single primary hardware DAC handle slot: packed into native word-sized atomics
- * (32-bit uint32_t metadata + uintptr_t handle) so armhf needs no -latomic and
- * every read/write is strictly atomic with zero seqlock waits on non-DAC handles. */
-struct alsa_dac_slot {
-    unsigned seq;
-    uintptr_t pcm;
-    uint32_t meta;
-};
-static struct alsa_dac_slot alsa_primary_dac;
+/* Single primary internal DAC handle slot: packed into native word-sized atomics
+ * (32-bit uint32_t metadata, uintptr_t handle, 32-bit int DSP guard) so armhf needs
+ * no -latomic and non-primary handles bypass wait-free in a single atomic load. */
+static uintptr_t phono_primary_pcm;
+static uint32_t phono_primary_meta;
+static int phono_dsp_in_use;
 static pthread_mutex_t alsa_dac_write_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static inline unsigned alsa_meta_rate_encode(unsigned rate) {
@@ -247,6 +244,15 @@ static int alsa_ascii_prefix_ci(const char *s, const char *pfx) {
     return 1;
 }
 
+static int alsa_ascii_eq_ci(const char *a, const char *b) {
+    while (*a && *b) {
+        if (alsa_ascii_lower((unsigned char)*a) != alsa_ascii_lower((unsigned char)*b)) return 0;
+        a++;
+        b++;
+    }
+    return *a == 0 && *b == 0;
+}
+
 static int alsa_ascii_contains_ci(const char *s, const char *needle) {
     if (!*needle) return 1;
     for (; *s; s++) {
@@ -255,8 +261,9 @@ static int alsa_ascii_contains_ci(const char *s, const char *needle) {
     return 0;
 }
 
-/* Accept strictly numeric direct hardware PCM devices ("hw:<card>[,dev[,subdev]]" or
- * "plughw:<card>[,dev[,subdev]]"), explicitly excluding Bluetooth / UAC2 / virtual PCMs. */
+/* Accept strictly the primary internal AK4458 DAC playback device (card 0, dev 0:
+ * "hw:0", "hw:0,0", "hw:0,0,0", "plughw:0...", or "hw:CARD=0[,DEV=0]" / "plughw:CARD=0[,DEV=0]"),
+ * explicitly excluding secondary hardware cards (hw:1,*), USB audio, Bluetooth, UAC2, and virtual PCMs. */
 static int alsa_pcm_is_dac_name(const char *name) {
     if (!name || !*name) return 0;
     if (alsa_ascii_prefix_ci(name, "bt")) return 0;
@@ -270,31 +277,51 @@ static int alsa_pcm_is_dac_name(const char *name) {
     if (alsa_ascii_prefix_ci(name, "hw:")) p = name + 3;
     else if (alsa_ascii_prefix_ci(name, "plughw:")) p = name + 7;
     else return 0;
-    for (int grp = 0; grp < 3; grp++) {
-        if (*p < '0' || *p > '9') return 0;
-        while (*p >= '0' && *p <= '9') p++;
-        if (*p == ',') {
-            if (grp == 2) return 0;
-            p++;
-            continue;
-        }
-        return *p == 0;
+    static const char *const primary_suffixes[] = {
+        "0", "0,0", "0,0,0", "card=0", "card=0,dev=0"
+    };
+    for (size_t i = 0; i < sizeof primary_suffixes / sizeof *primary_suffixes; i++) {
+        if (alsa_ascii_eq_ci(p, primary_suffixes[i])) return 1;
     }
     return 0;
+}
+
+static int alsa_meta_unpack(const void *pcm, uint32_t m, struct alsa_pcm_info *out) {
+    if (!pcm || !out || !(m & ALSA_META_VALID)) return 0;
+    out->pcm = (void *)pcm;
+    out->rate = alsa_meta_rate_decode(m & 7u);
+    out->format = alsa_meta_fmt_decode((m >> 3) & 7u);
+    out->channels = (unsigned)((m >> 6) & 0xffu);
+    out->frame_bytes = (unsigned)((m >> 14) & 0xffu);
+    out->is_playback = (m & ALSA_META_PLAYBACK) ? 1 : 0;
+    out->access_ok = (m & ALSA_META_ACCESS_OK) ? 1 : 0;
+    return 1;
+}
+
+/* Off-RT bounded wait for any in-flight RT PHONO consumer to release phono_dsp_in_use
+ * after phono_primary_pcm has been cleared, establishing happens-before across close/rebind. */
+static int alsa_pcm_wait_dsp_idle(void) {
+    for (int i = 0; i < 64; i++) {
+        if (__atomic_load_n(&phono_dsp_in_use, __ATOMIC_ACQUIRE) == 0) return 1;
+        sched_yield();
+    }
+    for (int i = 0; i < 500; i++) {
+        if (__atomic_load_n(&phono_dsp_in_use, __ATOMIC_ACQUIRE) == 0) return 1;
+        usleep(100);
+    }
+    return __atomic_load_n(&phono_dsp_in_use, __ATOMIC_ACQUIRE) == 0;
 }
 
 static void alsa_pcm_record_dac(void *pcm, const char *name, unsigned rate, unsigned channels,
                                 int format, unsigned phys_bits, int access, int is_playback) {
     pthread_mutex_lock(&alsa_dac_write_mu);
-    uintptr_t cur = __atomic_load_n(&alsa_primary_dac.pcm, __ATOMIC_RELAXED);
+    uintptr_t cur = __atomic_load_n(&phono_primary_pcm, __ATOMIC_RELAXED);
     int eligible = pcm && is_playback && alsa_pcm_is_dac_name(name);
     if (!eligible) {
         if (pcm && cur == (uintptr_t)pcm) {
-            unsigned seq = __atomic_load_n(&alsa_primary_dac.seq, __ATOMIC_RELAXED);
-            __atomic_store_n(&alsa_primary_dac.seq, seq + 1u, __ATOMIC_RELEASE);
-            __atomic_store_n(&alsa_primary_dac.pcm, (uintptr_t)0, __ATOMIC_RELEASE);
-            __atomic_store_n(&alsa_primary_dac.meta, UINT32_C(0), __ATOMIC_RELEASE);
-            __atomic_store_n(&alsa_primary_dac.seq, seq + 2u, __ATOMIC_RELEASE);
+            __atomic_store_n(&phono_primary_pcm, (uintptr_t)0, __ATOMIC_RELEASE);
+            if (alsa_pcm_wait_dsp_idle())
+                __atomic_store_n(&phono_primary_meta, UINT32_C(0), __ATOMIC_RELEASE);
         }
         pthread_mutex_unlock(&alsa_dac_write_mu);
         return;
@@ -320,54 +347,31 @@ static void alsa_pcm_record_dac(void *pcm, const char *name, unsigned rate, unsi
                     (access == 3 ? ALSA_META_ACCESS_OK : UINT32_C(0)) |
                     ALSA_META_VALID;
     if (cur == (uintptr_t)pcm) {
-        /* Same handle reconfiguration: single 32-bit atomic publish, zero seq contention. */
-        __atomic_store_n(&alsa_primary_dac.meta, meta, __ATOMIC_RELEASE);
+        __atomic_store_n(&phono_primary_meta, meta, __ATOMIC_RELEASE);
     } else {
-        unsigned seq = __atomic_load_n(&alsa_primary_dac.seq, __ATOMIC_RELAXED);
-        __atomic_store_n(&alsa_primary_dac.seq, seq + 1u, __ATOMIC_RELEASE);
-        __atomic_store_n(&alsa_primary_dac.pcm, (uintptr_t)pcm, __ATOMIC_RELEASE);
-        __atomic_store_n(&alsa_primary_dac.meta, meta, __ATOMIC_RELEASE);
-        __atomic_store_n(&alsa_primary_dac.seq, seq + 2u, __ATOMIC_RELEASE);
+        (void)alsa_pcm_wait_dsp_idle();
+        __atomic_store_n(&phono_primary_meta, meta, __ATOMIC_RELEASE);
+        __atomic_store_n(&phono_primary_pcm, (uintptr_t)pcm, __ATOMIC_RELEASE);
     }
     pthread_mutex_unlock(&alsa_dac_write_mu);
 }
 
 static void alsa_pcm_forget(void *pcm) {
     pthread_mutex_lock(&alsa_dac_write_mu);
-    uintptr_t cur = __atomic_load_n(&alsa_primary_dac.pcm, __ATOMIC_RELAXED);
+    uintptr_t cur = __atomic_load_n(&phono_primary_pcm, __ATOMIC_RELAXED);
     if (!pcm || cur == (uintptr_t)pcm) {
-        unsigned seq = __atomic_load_n(&alsa_primary_dac.seq, __ATOMIC_RELAXED);
-        __atomic_store_n(&alsa_primary_dac.seq, seq + 1u, __ATOMIC_RELEASE);
-        __atomic_store_n(&alsa_primary_dac.pcm, (uintptr_t)0, __ATOMIC_RELEASE);
-        __atomic_store_n(&alsa_primary_dac.meta, UINT32_C(0), __ATOMIC_RELEASE);
-        __atomic_store_n(&alsa_primary_dac.seq, seq + 2u, __ATOMIC_RELEASE);
+        __atomic_store_n(&phono_primary_pcm, (uintptr_t)0, __ATOMIC_RELEASE);
+        if (alsa_pcm_wait_dsp_idle())
+            __atomic_store_n(&phono_primary_meta, UINT32_C(0), __ATOMIC_RELEASE);
     }
     pthread_mutex_unlock(&alsa_dac_write_mu);
 }
 
-/* Lock-free RT lookup for primary hardware DAC handle.
- * Returns 1 if matched, 0 if not primary DAC, -1 on active bind/forget contention. */
+/* Wait-free RT lookup for primary hardware DAC handle (zero retries, zero -EAGAIN). */
 static int alsa_pcm_lookup_primary(const void *pcm, struct alsa_pcm_info *out) {
     if (!pcm || !out) return 0;
-    for (int tries = 0; tries < 64; tries++) {
-        unsigned s1 = __atomic_load_n(&alsa_primary_dac.seq, __ATOMIC_ACQUIRE);
-        if (s1 & 1u) continue;
-        uintptr_t p = __atomic_load_n(&alsa_primary_dac.pcm, __ATOMIC_ACQUIRE);
-        uint32_t m = __atomic_load_n(&alsa_primary_dac.meta, __ATOMIC_ACQUIRE);
-        unsigned s2 = __atomic_load_n(&alsa_primary_dac.seq, __ATOMIC_ACQUIRE);
-        if (s1 == s2) {
-            if (!p || p != (uintptr_t)pcm || !(m & ALSA_META_VALID)) return 0;
-            out->pcm = (void *)p;
-            out->rate = alsa_meta_rate_decode(m & 7u);
-            out->format = alsa_meta_fmt_decode((m >> 3) & 7u);
-            out->channels = (unsigned)((m >> 6) & 0xffu);
-            out->frame_bytes = (unsigned)((m >> 14) & 0xffu);
-            out->is_playback = (m & ALSA_META_PLAYBACK) ? 1 : 0;
-            out->access_ok = (m & ALSA_META_ACCESS_OK) ? 1 : 0;
-            return 1;
-        }
-    }
-    return -1;
+    if (__atomic_load_n(&phono_primary_pcm, __ATOMIC_ACQUIRE) != (uintptr_t)pcm) return 0;
+    return alsa_meta_unpack(pcm, __atomic_load_n(&phono_primary_meta, __ATOMIC_ACQUIRE), out);
 }
 
 __attribute__((destructor)) static void phono_on_exit(void) {
@@ -455,50 +459,28 @@ static long alsa_writei_recover(void *pcm, const void *buffer, unsigned long siz
     return rc;
 }
 
-static long phono_writei_dispatch(void *pcm, const void *buffer, unsigned long size,
-                                  alsa_writei_fn real, alsa_pcm_int_fn get_state,
-                                  alsa_pcm_int_fn do_prepare) {
-    /* phono_mode[0/1] is already gated on player_board() && hf_on(HF_DSP_GUARDS) && hf_on(HF_PHONO_OUT)
-     * off-RT in phono_read_initial_settings() and lim_poll_once(), so never call hf_on() on the RT thread. */
-    if (!buffer || !size || !__atomic_load_n(&phono_is_player, __ATOMIC_ACQUIRE))
-        return alsa_writei_recover(pcm, buffer, size, real, get_state, do_prepare);
-
-    struct alsa_pcm_info info;
-    int hit = alsa_pcm_lookup_primary(pcm, &info);
-    if (hit == 0)
-        return alsa_writei_recover(pcm, buffer, size, real, get_state, do_prepare);
-
-    int mode_a = __atomic_load_n(&phono_mode[0], __ATOMIC_ACQUIRE);
-    int mode_b = __atomic_load_n(&phono_mode[1], __ATOMIC_ACQUIRE);
-    int exit_mute = __atomic_load_n(&phono_exit_mute, __ATOMIC_ACQUIRE);
-    if (hit < 0) {
-        /* Never read phono_state on contention (not yet proven to own primary DAC). */
-        if (mode_a == SC_PHONO_LINE && mode_b == SC_PHONO_LINE && !exit_mute)
-            return alsa_writei_recover(pcm, buffer, size, real, get_state, do_prepare);
-        return -EAGAIN;
-    }
-
-    if (!info.is_playback || sc_phono_is_bypassed(&phono_state, mode_a, mode_b, exit_mute))
-        return alsa_writei_recover(pcm, buffer, size, real, get_state, do_prepare);
-
-    int fmt_ok = info.access_ok &&
-                 info.channels == 4u &&
-                 sc_phono_rate_supported(info.rate) &&
-                 sc_phono_format_supported(info.format) &&
-                 info.frame_bytes == 4u * sc_phono_format_bytes(info.format);
+static long phono_writei_primary_owned(void *pcm, const void *buffer, unsigned long size,
+                                       const struct alsa_pcm_info *info, int mode_a, int mode_b,
+                                       int exit_mute, alsa_writei_fn real, alsa_pcm_int_fn get_state,
+                                       alsa_pcm_int_fn do_prepare) {
+    int fmt_ok = info->access_ok &&
+                 info->channels == 4u &&
+                 sc_phono_rate_supported(info->rate) &&
+                 sc_phono_format_supported(info->format) &&
+                 info->frame_bytes == 4u * sc_phono_format_bytes(info->format);
     if (!fmt_ok) {
         /* Fail-safe mute: never pass unattenuated Line audio if PHONO is armed on an
          * unexpected rate, channel count, access mode, or sample format. */
-        if (info.frame_bytes == 0u || info.frame_bytes > sizeof phono_scratch)
+        if (info->frame_bytes == 0u || info->frame_bytes > sizeof phono_scratch)
             return -EINVAL;
-        unsigned long max_chunk = (unsigned long)(sizeof phono_scratch / info.frame_bytes);
+        unsigned long max_chunk = (unsigned long)(sizeof phono_scratch / info->frame_bytes);
         if (max_chunk > SC_PHONO_MAX_SCRATCH_FRAMES) max_chunk = SC_PHONO_MAX_SCRATCH_FRAMES;
         unsigned long done = 0;
         while (done < size) {
             unsigned long chunk = size - done;
             if (chunk > max_chunk) chunk = max_chunk;
-            size_t nbytes = (size_t)chunk * info.frame_bytes;
-            if (info.format == SC_PHONO_FMT_S32_LE && (nbytes % 4u) == 0u) {
+            size_t nbytes = (size_t)chunk * info->frame_bytes;
+            if (info->format == SC_PHONO_FMT_S32_LE && (nbytes % 4u) == 0u) {
                 int32_t *w = (int32_t *)(void *)phono_scratch;
                 size_t words = nbytes / 4u;
                 for (size_t i = 0; i < words; i++) w[i] = 1;
@@ -517,10 +499,10 @@ static long phono_writei_dispatch(void *pcm, const void *buffer, unsigned long s
     while (done < size) {
         unsigned long chunk = size - done;
         if (chunk > SC_PHONO_MAX_SCRATCH_FRAMES) chunk = SC_PHONO_MAX_SCRATCH_FRAMES;
-        const void *src_chunk = (const char *)buffer + (size_t)done * info.frame_bytes;
+        const void *src_chunk = (const char *)buffer + (size_t)done * info->frame_bytes;
         struct sc_phono_state snap = phono_state;
         sc_phono_process_interleaved(&phono_state, src_chunk, phono_scratch, chunk,
-                                     info.channels, info.format, info.rate,
+                                     info->channels, info->format, info->rate,
                                      mode_a, mode_b, exit_mute);
         long rc = alsa_writei_recover(pcm, phono_scratch, chunk, real, get_state, do_prepare);
         if (rc <= 0) {
@@ -530,13 +512,53 @@ static long phono_writei_dispatch(void *pcm, const void *buffer, unsigned long s
         if ((unsigned long)rc < chunk) {
             phono_state = snap;
             sc_phono_process_interleaved(&phono_state, src_chunk, NULL, (unsigned long)rc,
-                                         info.channels, info.format, info.rate,
+                                         info->channels, info->format, info->rate,
                                          mode_a, mode_b, exit_mute);
             return (long)(done + (unsigned long)rc);
         }
         done += (unsigned long)rc;
     }
     return (long)done;
+}
+
+static long phono_writei_dispatch(void *pcm, const void *buffer, unsigned long size,
+                                  alsa_writei_fn real, alsa_pcm_int_fn get_state,
+                                  alsa_pcm_int_fn do_prepare) {
+    /* phono_mode[0/1] is already gated on player_board() && hf_on(HF_DSP_GUARDS) && hf_on(HF_PHONO_OUT)
+     * off-RT in phono_read_initial_settings() and lim_poll_once(), so never call hf_on() on the RT thread. */
+    if (!buffer || !size || !__atomic_load_n(&phono_is_player, __ATOMIC_ACQUIRE))
+        return alsa_writei_recover(pcm, buffer, size, real, get_state, do_prepare);
+
+    /* Wait-free fast bypass for ALL non-primary handles (BT, UAC2, secondary HW):
+     * 1 atomic load, zero retries, zero -EAGAIN, never touches phono_state or phono_scratch. */
+    if (!pcm || __atomic_load_n(&phono_primary_pcm, __ATOMIC_ACQUIRE) != (uintptr_t)pcm)
+        return alsa_writei_recover(pcm, buffer, size, real, get_state, do_prepare);
+
+    /* Acquire exclusive DSP-state ownership lock-free before touching phono_state/phono_scratch. */
+    int expected = 0;
+    if (!__atomic_compare_exchange_n(&phono_dsp_in_use, &expected, 1, 0,
+                                     __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+        return -EAGAIN;
+
+    /* Re-verify primary ownership and metadata AFTER acquiring phono_dsp_in_use. */
+    struct alsa_pcm_info info;
+    if (!alsa_pcm_lookup_primary(pcm, &info) || !info.is_playback) {
+        __atomic_store_n(&phono_dsp_in_use, 0, __ATOMIC_RELEASE);
+        return alsa_writei_recover(pcm, buffer, size, real, get_state, do_prepare);
+    }
+
+    int mode_a = __atomic_load_n(&phono_mode[0], __ATOMIC_ACQUIRE);
+    int mode_b = __atomic_load_n(&phono_mode[1], __ATOMIC_ACQUIRE);
+    int exit_mute = __atomic_load_n(&phono_exit_mute, __ATOMIC_ACQUIRE);
+    if (sc_phono_is_bypassed(&phono_state, mode_a, mode_b, exit_mute)) {
+        __atomic_store_n(&phono_dsp_in_use, 0, __ATOMIC_RELEASE);
+        return alsa_writei_recover(pcm, buffer, size, real, get_state, do_prepare);
+    }
+
+    long rc = phono_writei_primary_owned(pcm, buffer, size, &info, mode_a, mode_b, exit_mute,
+                                         real, get_state, do_prepare);
+    __atomic_store_n(&phono_dsp_in_use, 0, __ATOMIC_RELEASE);
+    return rc;
 }
 
 HF_INTERPOSE(HF_DSP_GUARDS)
@@ -560,8 +582,8 @@ int snd_pcm_hw_params(void *pcm, void *params) {
         int (*fmt_width)(int) = next_symbol(&alsa_fmt_width_cache, "snd_pcm_format_physical_width");
         unsigned rate = 0, ch = 0;
         int direction = 0, fmt = -1, access_mode = -1;
-        int is_pb = !stream || stream(pcm) == 0;
-        const char *name = pcm_name ? pcm_name(pcm) : NULL;
+        int is_pb = (stream && pcm && stream(pcm) == 0) ? 1 : 0;
+        const char *name = (pcm_name && pcm) ? pcm_name(pcm) : NULL;
         if (get_rate && get_rate(params, &rate, &direction) < 0) rate = 0;
         if (is_pb && alsa_pcm_is_dac_name(name) && rate)
             __atomic_store_n(&master_rate, sc_dsp_rate_from_output(rate, player_board()), __ATOMIC_RELEASE);

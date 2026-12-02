@@ -668,11 +668,17 @@ static void test_isolation_hermite_and_safety_guards(void)
 
 static void test_secondary_bt_uac2_isolation(void)
 {
-    /* Allowlist/denylist direct checks (P1-1). */
+    /* Allowlist/denylist direct checks (Round 3 P1-1: card 0 dev 0 only). */
     assert(alsa_pcm_is_dac_name("hw:0") == 1);
     assert(alsa_pcm_is_dac_name("hw:0,0") == 1);
-    assert(alsa_pcm_is_dac_name("hw:1,0,0") == 1);
+    assert(alsa_pcm_is_dac_name("hw:0,0,0") == 1);
+    assert(alsa_pcm_is_dac_name("plughw:0") == 1);
     assert(alsa_pcm_is_dac_name("plughw:0,0") == 1);
+    assert(alsa_pcm_is_dac_name("plughw:0,0,0") == 1);
+    assert(alsa_pcm_is_dac_name("hw:CARD=0") == 1);
+    assert(alsa_pcm_is_dac_name("hw:CARD=0,DEV=0") == 1);
+    assert(alsa_pcm_is_dac_name("plughw:CARD=0,DEV=0") == 1);
+    assert(alsa_pcm_is_dac_name("HW:card=0,dev=0") == 1);
     assert(alsa_pcm_is_dac_name(NULL) == 0);
     assert(alsa_pcm_is_dac_name("") == 0);
     assert(alsa_pcm_is_dac_name("default") == 0);
@@ -685,6 +691,18 @@ static void test_secondary_bt_uac2_isolation(void)
     assert(alsa_pcm_is_dac_name("hw:Loopback,1,0") == 0);
     assert(alsa_pcm_is_dac_name("null") == 0);
     assert(alsa_pcm_is_dac_name("hw:0,") == 0);
+    assert(alsa_pcm_is_dac_name("hw:1") == 0);
+    assert(alsa_pcm_is_dac_name("hw:1,0") == 0);
+    assert(alsa_pcm_is_dac_name("hw:1,0,0") == 0);
+    assert(alsa_pcm_is_dac_name("hw:2,0") == 0);
+    assert(alsa_pcm_is_dac_name("plughw:1,0") == 0);
+    assert(alsa_pcm_is_dac_name("hw:0,1") == 0);
+    assert(alsa_pcm_is_dac_name("hw:0,0,1") == 0);
+    assert(alsa_pcm_is_dac_name("hw:00") == 0);
+    assert(alsa_pcm_is_dac_name("hw:01") == 0);
+    assert(alsa_pcm_is_dac_name("hw:CARD=1") == 0);
+    assert(alsa_pcm_is_dac_name("hw:CARD=0,DEV=1") == 0);
+    assert(alsa_pcm_is_dac_name("plughw:CARD=1,DEV=0") == 0);
 
     static int dac_pcm, dac_pcm2, bluealsa_pcm, bt_pcm, uac_pcm, sec_hw_pcm, cap_pcm;
     const size_t nframes = 256;
@@ -925,6 +943,338 @@ static void test_concurrent_metadata_tsan(void)
     printf("P1-3 concurrent hw_params + RT writei atomic metadata stress: PASS\n");
 }
 
+static void test_secondary_hw_opened_first(void)
+{
+    static int prim_ref, prim_late, hw1, hw2, hw01, plug1, card1;
+    const size_t nframes = 256;
+    const size_t dac_fb = 16; /* 4ch S32_LE */
+    int32_t *dac_in = calloc(nframes * 4u, sizeof(int32_t));
+    uint8_t *ref_out = calloc(nframes, dac_fb);
+    uint8_t *late_out = calloc(nframes, dac_fb);
+    uint8_t *sec_out = calloc(nframes, dac_fb);
+    assert(dac_in && ref_out && late_out && sec_out);
+    for (size_t n = 0; n < nframes; n++) {
+        int32_t v = ((int32_t)(0.42 * sin(2.0 * M_PI * 1000.0 * (double)n / 96000.0) * 2147483647.5)) | 1;
+        dac_in[n * 4 + 0] = dac_in[n * 4 + 1] = v;
+        dac_in[n * 4 + 2] = dac_in[n * 4 + 3] = -v;
+    }
+
+    alsa_pcm_forget(NULL);
+    __atomic_store_n(&phono_is_player, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&phono_exit_mute, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&phono_mode[0], SC_PHONO_5MV, __ATOMIC_RELEASE);
+    __atomic_store_n(&phono_mode[1], SC_PHONO_2MV, __ATOMIC_RELEASE);
+
+    /* Baseline reference on isolated hw:0,0. */
+    memset(&phono_state, 0, sizeof phono_state);
+    sc_phono_arm_startup(&phono_state, 0, SC_PHONO_5MV);
+    sc_phono_arm_startup(&phono_state, 1, SC_PHONO_2MV);
+    alsa_pcm_record_dac(&prim_ref, "hw:0,0", 96000u, 4u, SC_PHONO_FMT_S32_LE, 32u, 3, 1);
+    g_sink = (struct mock_alsa_sink){.dst = ref_out, .cap = nframes * dac_fb, .frame_bytes = dac_fb};
+    assert(phono_writei_dispatch(&prim_ref, dac_in, nframes, mock_alsa_writei, NULL, NULL) == (long)nframes);
+    alsa_pcm_forget(&prim_ref);
+
+    /* Open secondary hardware devices FIRST while the primary slot is empty. */
+    memset(&phono_state, 0, sizeof phono_state);
+    sc_phono_arm_startup(&phono_state, 0, SC_PHONO_5MV);
+    sc_phono_arm_startup(&phono_state, 1, SC_PHONO_2MV);
+    alsa_pcm_record_dac(&hw1, "hw:1,0", 96000u, 4u, SC_PHONO_FMT_S32_LE, 32u, 3, 1);
+    alsa_pcm_record_dac(&hw2, "hw:2,0", 48000u, 4u, SC_PHONO_FMT_S32_LE, 32u, 3, 1);
+    alsa_pcm_record_dac(&hw01, "hw:0,1", 96000u, 4u, SC_PHONO_FMT_S32_LE, 32u, 3, 1);
+    alsa_pcm_record_dac(&plug1, "plughw:1,0", 96000u, 4u, SC_PHONO_FMT_S32_LE, 32u, 3, 1);
+    alsa_pcm_record_dac(&card1, "hw:CARD=1,DEV=0", 96000u, 4u, SC_PHONO_FMT_S32_LE, 32u, 3, 1);
+
+    struct alsa_pcm_info info;
+    void *sec_handles[5] = {&hw1, &hw2, &hw01, &plug1, &card1};
+    for (size_t i = 0; i < 5; i++) {
+        assert(alsa_pcm_lookup_primary(sec_handles[i], &info) == 0);
+        memset(sec_out, 0, nframes * dac_fb);
+        g_sink = (struct mock_alsa_sink){.dst = sec_out, .cap = nframes * dac_fb, .frame_bytes = dac_fb};
+        assert(phono_writei_dispatch(sec_handles[i], dac_in, nframes, mock_alsa_writei, NULL, NULL) == (long)nframes);
+        assert(memcmp(sec_out, dac_in, nframes * dac_fb) == 0);
+    }
+
+    /* Opening real primary internal DAC hw:0,0 later MUST bind cleanly and match reference bit-exact. */
+    alsa_pcm_record_dac(&prim_late, "hw:0,0", 96000u, 4u, SC_PHONO_FMT_S32_LE, 32u, 3, 1);
+    assert(alsa_pcm_lookup_primary(&prim_late, &info) == 1 && info.rate == 96000u && info.channels == 4u);
+    g_sink = (struct mock_alsa_sink){.dst = late_out, .cap = nframes * dac_fb, .frame_bytes = dac_fb};
+    assert(phono_writei_dispatch(&prim_late, dac_in, nframes, mock_alsa_writei, NULL, NULL) == (long)nframes);
+    assert(memcmp(ref_out, late_out, nframes * dac_fb) == 0);
+
+    /* Secondary hw:1,0 remains untouched after primary binds. */
+    memset(sec_out, 0, nframes * dac_fb);
+    g_sink = (struct mock_alsa_sink){.dst = sec_out, .cap = nframes * dac_fb, .frame_bytes = dac_fb};
+    assert(phono_writei_dispatch(&hw1, dac_in, nframes, mock_alsa_writei, NULL, NULL) == (long)nframes);
+    assert(memcmp(sec_out, dac_in, nframes * dac_fb) == 0);
+
+    alsa_pcm_forget(NULL);
+    free(dac_in);
+    free(ref_out);
+    free(late_out);
+    free(sec_out);
+    printf("R3 P1-1 secondary HW opened before hw:0,0 stays bypassed and never steals primary: PASS\n");
+}
+
+struct rebind_tsan_ctx {
+    void *h1;
+    const int32_t *in;
+    unsigned long nframes;
+    int in_write;
+    int enter_gate;
+    int allow_exit;
+    int stop;
+    long col_rc;
+};
+static struct rebind_tsan_ctx *g_rebind_ctx;
+
+static long rebind_slow_writei(void *pcm, const void *buf, unsigned long frames)
+{
+    (void)pcm;
+    struct rebind_tsan_ctx *ctx = __atomic_load_n(&g_rebind_ctx, __ATOMIC_ACQUIRE);
+    const int32_t *w = (const int32_t *)buf;
+    for (unsigned long i = 0; i < frames * 4u; i++) assert((w[i] & 1) == 1);
+    __atomic_store_n(&ctx->in_write, 1, __ATOMIC_RELEASE);
+    usleep(1000);
+    return (long)frames;
+}
+
+static long rebind_fast_writei(void *pcm, const void *buf, unsigned long frames)
+{
+    (void)pcm;
+    const int32_t *w = (const int32_t *)buf;
+    for (unsigned long i = 0; i < frames * 4u; i++) assert((w[i] & 1) == 1);
+    return (long)frames;
+}
+
+static long rebind_gated_writei(void *pcm, const void *buf, unsigned long frames)
+{
+    (void)pcm;
+    struct rebind_tsan_ctx *ctx = __atomic_load_n(&g_rebind_ctx, __ATOMIC_ACQUIRE);
+    const int32_t *w = (const int32_t *)buf;
+    for (unsigned long i = 0; i < frames * 4u; i++) assert((w[i] & 1) == 1);
+    __atomic_store_n(&ctx->enter_gate, 1, __ATOMIC_RELEASE);
+    while (!__atomic_load_n(&ctx->allow_exit, __ATOMIC_ACQUIRE)) usleep(100);
+    return (long)frames;
+}
+
+static void *rebind_h1_loop_fn(void *arg)
+{
+    struct rebind_tsan_ctx *ctx = arg;
+    while (!__atomic_load_n(&ctx->stop, __ATOMIC_ACQUIRE)) {
+        long rc = phono_writei_dispatch(ctx->h1, ctx->in, ctx->nframes, rebind_slow_writei, NULL, NULL);
+        assert(rc == (long)ctx->nframes);
+    }
+    return NULL;
+}
+
+static void *rebind_collide_fn(void *arg)
+{
+    struct rebind_tsan_ctx *ctx = arg;
+    long rc = phono_writei_dispatch(ctx->h1, ctx->in, ctx->nframes, rebind_gated_writei, NULL, NULL);
+    __atomic_store_n(&ctx->col_rc, rc, __ATOMIC_RELEASE);
+    return NULL;
+}
+
+static void test_close_rebind_during_active_write_tsan(void)
+{
+    static int h1, h2;
+    const unsigned long nframes = 64;
+    int32_t *in_buf = calloc(nframes * 4u, sizeof(int32_t));
+    assert(in_buf);
+    for (unsigned long i = 0; i < nframes; i++) {
+        int32_t v = ((int32_t)(0.35 * sin(2.0 * M_PI * 1000.0 * (double)i / 96000.0) * 2147483647.5)) | 1;
+        in_buf[i * 4 + 0] = in_buf[i * 4 + 1] = in_buf[i * 4 + 2] = in_buf[i * 4 + 3] = v;
+    }
+
+    __atomic_store_n(&phono_is_player, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&phono_exit_mute, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&phono_mode[0], SC_PHONO_5MV, __ATOMIC_RELEASE);
+    __atomic_store_n(&phono_mode[1], SC_PHONO_2MV, __ATOMIC_RELEASE);
+
+    struct rebind_tsan_ctx ctx = {.h1 = &h1, .in = in_buf, .nframes = nframes};
+    __atomic_store_n(&g_rebind_ctx, &ctx, __ATOMIC_RELEASE);
+
+    /* Sub-test A: close/rebind quiescence across 25 active-write overlap cycles. */
+    for (int cyc = 0; cyc < 25; cyc++) {
+        alsa_pcm_forget(NULL);
+        memset(&phono_state, 0, sizeof phono_state);
+        sc_phono_arm_startup(&phono_state, 0, SC_PHONO_5MV);
+        sc_phono_arm_startup(&phono_state, 1, SC_PHONO_2MV);
+        __atomic_store_n(&ctx.in_write, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&ctx.stop, 0, __ATOMIC_RELEASE);
+        alsa_pcm_record_dac(&h1, "hw:0,0", 96000u, 4u, SC_PHONO_FMT_S32_LE, 32u, 3, 1);
+
+        pthread_t th;
+        assert(pthread_create(&th, NULL, rebind_h1_loop_fn, &ctx) == 0);
+        while (!__atomic_load_n(&ctx.in_write, __ATOMIC_ACQUIRE)) usleep(50);
+
+        /* Close H1 mid-flight: must quiesce phono_dsp_in_use before H2 binds and touches phono_state. */
+        alsa_pcm_forget(&h1);
+        assert(__atomic_load_n(&phono_dsp_in_use, __ATOMIC_ACQUIRE) == 0);
+
+        alsa_pcm_record_dac(&h2, "hw:0,0", 96000u, 4u, SC_PHONO_FMT_S32_LE, 32u, 3, 1);
+        for (int b = 0; b < 4; b++) {
+            assert(phono_writei_dispatch(&h2, in_buf, nframes, rebind_fast_writei, NULL, NULL) == (long)nframes);
+        }
+
+        __atomic_store_n(&ctx.stop, 1, __ATOMIC_RELEASE);
+        assert(pthread_join(th, NULL) == 0);
+        alsa_pcm_forget(&h2);
+    }
+
+    /* Sub-test B: deterministic colliding write on same primary handle returns -EAGAIN without racing. */
+    alsa_pcm_forget(NULL);
+    memset(&phono_state, 0, sizeof phono_state);
+    sc_phono_arm_startup(&phono_state, 0, SC_PHONO_5MV);
+    __atomic_store_n(&ctx.enter_gate, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&ctx.allow_exit, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&ctx.col_rc, 0, __ATOMIC_RELEASE);
+    alsa_pcm_record_dac(&h1, "hw:0", 96000u, 4u, SC_PHONO_FMT_S32_LE, 32u, 3, 1);
+
+    pthread_t tcol;
+    assert(pthread_create(&tcol, NULL, rebind_collide_fn, &ctx) == 0);
+    while (!__atomic_load_n(&ctx.enter_gate, __ATOMIC_ACQUIRE)) usleep(50);
+
+    assert(phono_writei_dispatch(&h1, in_buf, nframes, rebind_fast_writei, NULL, NULL) == -EAGAIN);
+    __atomic_store_n(&ctx.allow_exit, 1, __ATOMIC_RELEASE);
+    assert(pthread_join(tcol, NULL) == 0);
+    assert(__atomic_load_n(&ctx.col_rc, __ATOMIC_ACQUIRE) == (long)nframes);
+    assert(__atomic_load_n(&phono_dsp_in_use, __ATOMIC_ACQUIRE) == 0);
+    assert(phono_writei_dispatch(&h1, in_buf, nframes, rebind_fast_writei, NULL, NULL) == (long)nframes);
+
+    alsa_pcm_forget(NULL);
+    __atomic_store_n(&g_rebind_ctx, NULL, __ATOMIC_RELEASE);
+    free(in_buf);
+    printf("R3 P1-2 close/rebind quiescence & colliding -EAGAIN under TSan: PASS\n");
+}
+
+struct churn_tsan_ctx {
+    void *p1;
+    void *p2;
+    void *bt_pcm;
+    void *sec_pcm;
+    void *uac_pcm;
+    const int32_t *prim_in;
+    const int16_t *bt_in;
+    const int32_t *sec_in;
+    unsigned long nframes;
+    unsigned long bt_writes;
+    unsigned long sec_writes;
+    int stop;
+};
+
+static long churn_sec_writei(void *pcm, const void *buf, unsigned long frames)
+{
+    (void)pcm;
+    const int32_t *w = (const int32_t *)buf;
+    for (unsigned long i = 0; i < frames; i++) {
+        int32_t expected = (int32_t)(((int)(i & 127u) + 17) * 0x10002);
+        assert(w[i * 4 + 0] == expected && w[i * 4 + 1] == -expected);
+        assert(w[i * 4 + 2] == expected && w[i * 4 + 3] == -expected);
+    }
+    return (long)frames;
+}
+
+static void *churn_bt_reader_fn(void *arg)
+{
+    struct churn_tsan_ctx *ctx = arg;
+    unsigned long cnt = 0;
+    while (!__atomic_load_n(&ctx->stop, __ATOMIC_ACQUIRE)) {
+        long rc = phono_writei_dispatch(ctx->bt_pcm, ctx->bt_in, ctx->nframes, tsan_bt_writei, NULL, NULL);
+        assert(rc == (long)ctx->nframes); /* MUST NEVER return -EAGAIN */
+        cnt++;
+    }
+    __atomic_store_n(&ctx->bt_writes, cnt, __ATOMIC_RELEASE);
+    return NULL;
+}
+
+static void *churn_sec_reader_fn(void *arg)
+{
+    struct churn_tsan_ctx *ctx = arg;
+    unsigned long cnt = 0;
+    while (!__atomic_load_n(&ctx->stop, __ATOMIC_ACQUIRE)) {
+        long rc = phono_writei_dispatch(ctx->sec_pcm, ctx->sec_in, ctx->nframes, churn_sec_writei, NULL, NULL);
+        assert(rc == (long)ctx->nframes); /* MUST NEVER return -EAGAIN */
+        cnt++;
+    }
+    __atomic_store_n(&ctx->sec_writes, cnt, __ATOMIC_RELEASE);
+    return NULL;
+}
+
+static void *churn_prim_reader_fn(void *arg)
+{
+    struct churn_tsan_ctx *ctx = arg;
+    unsigned iter = 0;
+    while (!__atomic_load_n(&ctx->stop, __ATOMIC_ACQUIRE)) {
+        void *h = (iter++ & 1u) ? ctx->p1 : ctx->p2;
+        long rc = phono_writei_dispatch(h, ctx->prim_in, ctx->nframes, tsan_primary_writei, NULL, NULL);
+        assert(rc == (long)ctx->nframes || rc == -EAGAIN);
+    }
+    return NULL;
+}
+
+static void test_non_primary_waitfree_under_churn_tsan(void)
+{
+    static int p1, p2, b_pcm, s_pcm, u_pcm;
+    const unsigned long nframes = 64;
+    int32_t *prim_in = calloc(nframes * 4u, sizeof(int32_t));
+    int16_t *bt_in = calloc(nframes * 2u, sizeof(int16_t));
+    int32_t *sec_in = calloc(nframes * 4u, sizeof(int32_t));
+    assert(prim_in && bt_in && sec_in);
+    for (unsigned long i = 0; i < nframes; i++) {
+        int32_t v = ((int32_t)(0.3 * sin(2.0 * M_PI * 1000.0 * (double)i / 96000.0) * 2147483647.5)) | 1;
+        prim_in[i * 4 + 0] = prim_in[i * 4 + 1] = prim_in[i * 4 + 2] = prim_in[i * 4 + 3] = v;
+        bt_in[i * 2 + 0] = (int16_t)(1000 + (int)(i & 63u));
+        bt_in[i * 2 + 1] = (int16_t)(-1000 - (int)(i & 63u));
+        int32_t sv = (int32_t)(((int)(i & 127u) + 17) * 0x10002);
+        sec_in[i * 4 + 0] = sec_in[i * 4 + 2] = sv;
+        sec_in[i * 4 + 1] = sec_in[i * 4 + 3] = -sv;
+    }
+
+    alsa_pcm_forget(NULL);
+    memset(&phono_state, 0, sizeof phono_state);
+    sc_phono_arm_startup(&phono_state, 0, SC_PHONO_5MV);
+    __atomic_store_n(&phono_is_player, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&phono_exit_mute, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&phono_mode[0], SC_PHONO_5MV, __ATOMIC_RELEASE);
+    __atomic_store_n(&phono_mode[1], SC_PHONO_LINE, __ATOMIC_RELEASE);
+
+    struct churn_tsan_ctx ctx = {
+        .p1 = &p1, .p2 = &p2, .bt_pcm = &b_pcm, .sec_pcm = &s_pcm, .uac_pcm = &u_pcm,
+        .prim_in = prim_in, .bt_in = bt_in, .sec_in = sec_in, .nframes = nframes
+    };
+    pthread_t t_bt, t_sec, t_prim;
+    assert(pthread_create(&t_bt, NULL, churn_bt_reader_fn, &ctx) == 0);
+    assert(pthread_create(&t_sec, NULL, churn_sec_reader_fn, &ctx) == 0);
+    assert(pthread_create(&t_prim, NULL, churn_prim_reader_fn, &ctx) == 0);
+
+    const unsigned rates[4] = {96000u, 48000u, 32000u, 192000u};
+    for (int i = 0; i < 600; i++) {
+        alsa_pcm_record_dac(&p1, "hw:0", rates[i & 3], 4u, SC_PHONO_FMT_S32_LE, 32u, 3, 1);
+        alsa_pcm_record_dac(&b_pcm, "bluealsa:DEV=11:22:33", 48000u, 2u, SC_PHONO_FMT_S16_LE, 16u, 3, 1);
+        alsa_pcm_record_dac(&s_pcm, "hw:1,0", 96000u, 4u, SC_PHONO_FMT_S32_LE, 32u, 3, 1);
+        alsa_pcm_record_dac(&u_pcm, "hw:UAC2Gadget", 48000u, 4u, SC_PHONO_FMT_S32_LE, 32u, 3, 1);
+        if ((i & 3) == 0) {
+            alsa_pcm_forget(&p1);
+            alsa_pcm_record_dac(&p2, "hw:0,0", 96000u, 4u, SC_PHONO_FMT_S32_LE, 32u, 3, 1);
+            alsa_pcm_forget(&p2);
+        }
+    }
+
+    __atomic_store_n(&ctx.stop, 1, __ATOMIC_RELEASE);
+    assert(pthread_join(t_bt, NULL) == 0);
+    assert(pthread_join(t_sec, NULL) == 0);
+    assert(pthread_join(t_prim, NULL) == 0);
+    assert(__atomic_load_n(&ctx.bt_writes, __ATOMIC_ACQUIRE) > 0);
+    assert(__atomic_load_n(&ctx.sec_writes, __ATOMIC_ACQUIRE) > 0);
+
+    alsa_pcm_forget(NULL);
+    free(prim_in);
+    free(bt_in);
+    free(sec_in);
+    printf("R3 P1-3 non-primary wait-free bypass (0 -EAGAIN, bit-exact) under hw_params/close churn: PASS\n");
+}
+
 int main(void)
 {
     assert(sc_phono_parse_mode("line") == SC_PHONO_LINE);
@@ -942,6 +1292,9 @@ int main(void)
     test_secondary_bt_uac2_isolation();
     test_strict_rate_channel_access_failsafe();
     test_concurrent_metadata_tsan();
+    test_secondary_hw_opened_first();
+    test_close_rebind_during_active_write_tsan();
+    test_non_primary_waitfree_under_churn_tsan();
     puts("test_phono_output ALL PASS");
     return 0;
 }
