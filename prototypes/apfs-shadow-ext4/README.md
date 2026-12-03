@@ -78,13 +78,18 @@ reports the extent count, and `assemble_shadow.sh <raw> <src> <plan>` serves it 
   real PRIME 4 G2 / SYSTEM ONE, which neither the contributor nor the maintainer has on hand. **This is
   why it is a prototype / RFC, not a ready change** — nothing here touches the firmware, the edisksd hook
   or the release build.
-- **Uncompressed, unencrypted only.** `decmpfs`-compressed files and FileVault volumes cannot be served
-  by reference; they would have to be decompressed into the metadata image or skipped. The reader does
-  not yet detect/skip `decmpfs` inodes — a real driver must.
+- **Uncompressed, unencrypted by reference.** `decmpfs`-compressed files cannot be served by reference;
+  the hybrid mode (`assemble_shadow.sh <raw> <src> <plan> <materialize>`) shows the ext4 side of the
+  answer: such a file is copied into the metadata region and served from the same mount. The reader
+  does not yet detect or decompress `decmpfs` inodes — a real driver must (libapfs does). FileVault
+  volumes stay unsupported.
 - **Python reader is prototype-grade.** It handles the common b-tree shapes a freshly written volume
   makes (single and multi-level, virtual fs-tree, fragmented files) but skips Fletcher checksums and
   assumes the latest container superblock is at block 0 (a driver must walk the checkpoint descriptor
   ring). `apfs_shadow_mkfs.c` (libext2fs) is closer to production shape.
+
+`DESIGN.md` also lists the alternatives audited against the AZ04 kernel config, and
+`../apfs-fanotify-lazy/` is a working prototype of the fallback (fanotify pre-content lazy fill).
 
 See `DESIGN.md` for what a real driver needs: `libapfs` from `apfs-fuse` (already pinned in
 `tools/apfs-fuse/`) as the reader, the on-deck runtime (loop + dm-linear setup/teardown, RO mount,

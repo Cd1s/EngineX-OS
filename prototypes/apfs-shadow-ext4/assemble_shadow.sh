@@ -3,12 +3,16 @@
 # blocks point at a real APFS file's physical extents, glue [meta][raw-apfs-image] with dm-linear,
 # mount read-only, and confirm the file reads back byte-identical to the macOS original.
 # Fragmented files get a real ext4 extent tree via libext2fs (apfs_shadow_mkfs), not a <=4 inline hack.
-#   usage: assemble_shadow.sh [<raw.img> <track.src> <plan.json>]   (defaults to .fixture/*)
+#   usage: assemble_shadow.sh [<raw.img> <track.src> <plan.json> [<materialize>]]   (defaults to .fixture/*)
+# Hybrid: <materialize> is a file whose bytes are copied into the metadata region instead of being
+# referenced. That is how a driver would serve the files it cannot reference (decmpfs-compressed ones,
+# after decompressing them): same file system, same mount, data on /data instead of on the stick.
 set -euo pipefail
 BS=4096
 HERE=/src/prototypes/apfs-shadow-ext4
 FIX=$HERE/.fixture
-RAW=${1:-$FIX/raw.img}; SRC=${2:-$FIX/track.src}; PLAN=${3:-$FIX/plan.json}
+RAW=$(readlink -f "${1:-$FIX/raw.img}"); SRC=$(readlink -f "${2:-$FIX/track.src}"); PLAN=$(readlink -f "${3:-$FIX/plan.json}")
+MAT=${4:+$(readlink -f "$4")}
 W=/work/tmp/shadow-apfs; rm -rf "$W"; mkdir -p "$W"/mnt; cd "$W"
 command -v dmsetup >/dev/null || { apt-get update -qq && apt-get install -y -qq dmsetup >/dev/null 2>&1; }
 [ -f /usr/include/ext2fs/ext2fs.h ] || { apt-get update -qq && apt-get install -y -qq e2fslibs-dev >/dev/null 2>&1; }
@@ -40,6 +44,14 @@ PY
 SIZE=$(python3 -c "import json;print(json.load(open('$PLAN'))['file_size'])")
 ./apfs_shadow_mkfs meta.img track.bin "$SIZE" $((META/BS)) < map.txt
 
+if [ -n "$MAT" ]; then
+  echo "== hybrid: copy one file into the metadata region (stand-in for a decompressed decmpfs file)"
+  debugfs -w -R "write $MAT copied.bin" meta.img >/dev/null 2>&1
+  LAST=$(debugfs -R "blocks copied.bin" meta.img 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+$' | sort -n | tail -1)
+  [ -n "$LAST" ] && [ "$LAST" -lt $((META/BS)) ] || { echo "FAIL: copied file has a block outside the metadata region ($LAST)"; exit 1; }
+  echo "   copied.bin: $(stat -c %s "$MAT") bytes, highest block $LAST < $((META/BS)) (metadata region)"
+fi
+
 echo "== glue [meta][raw-apfs] with dm-linear, mount RO"
 LM=$(losetup --show -rf meta.img)
 LR=$(losetup --show -rf "$RAW")
@@ -56,6 +68,10 @@ if cmp -s mnt/track.bin "$SRC"; then
   echo "   sha shadow: $(sha256sum < mnt/track.bin | cut -c1-16)   origin: $(sha256sum < "$SRC" | cut -c1-16)"
   echo "   size: $(stat -c %s mnt/track.bin) bytes, served through $NEXT APFS extent(s)"
   (echo x > mnt/track.bin) 2>&1 | sed 's/^/   RO check: /' || true
+  if [ -n "$MAT" ]; then
+    cmp -s mnt/copied.bin "$MAT" || { echo "FAIL: copied file differs"; exit 1; }
+    echo "   hybrid: copied.bin reads back byte-identical next to the referenced file"
+  fi
   echo; echo "PASS: APFS file served read-only via shadow ext4 + dm-linear, byte-exact, zero data copied."
 else
   echo "FAIL: content mismatch"; exit 1

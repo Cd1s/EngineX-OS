@@ -19,8 +19,8 @@ a real filesystem, plus `loop` and device-mapper. Shadow-ext4 uses exactly those
 Per inserted APFS stick, the edisksd hook would:
 
 1. **Probe.** edisksd already reports `ID_FS_TYPE=apfs` (libblkid). On AZ04 only, instead of the RO HFS
-   view path, enter the shadow flow. Refuse volumes with `decmpfs` compression or encryption (fall back
-   to no mount, like a corrupt HFS+ volume falls back to RO).
+   view path, enter the shadow flow. Refuse encrypted volumes (no mount, like a corrupt HFS+ volume
+   falls back to RO). `decmpfs`-compressed files take the hybrid path of step 3.
 2. **Scan.** Run the on-deck reader (libapfs) over the stick's APFS partition to enumerate every
    regular file's name, size, mode, mtime and physical extents. Budget it (nice, memory cap) like the
    `apfs-fuse`/`lklfuse` paths already are.
@@ -29,6 +29,11 @@ Per inserted APFS stick, the edisksd hook would:
    size is `META + partition_size`; only the front `META` is ever populated. Reserve the external block
    range so extent-tree nodes stay in the front (see `apfs_shadow_mkfs.c`). This is the only novel
    artifact; everything downstream is stock kernel.
+   **Hybrid:** a file that cannot be referenced (`decmpfs`-compressed, or inline in the inode) is
+   decompressed by the reader and written into the metadata region as an ordinary ext4 file, under a
+   size cap. Music is almost never APFS-compressed, so this is a few small files. Proven in
+   `assemble_shadow.sh <raw> <src> <plan> <materialize>`: the copied file's blocks all stay below
+   `META`, and it reads back byte-identical next to the referenced file.
 4. **Assemble** `dm-linear`: `[meta.img on /data][the stick's APFS partition]`. Two `loop` devices (the
    meta image, and the stick — or map the partition directly), one `dmsetup` table. The inode extents
    were offset by `META` so they land on the real file data.
@@ -64,11 +69,53 @@ keyed by the APFS checkpoint xid + volume uuid, rebuild only when the stick chan
 - AZ04 bootstrap sandbox: end-to-end byte-exact read over a captured APFS image.
 - `REGRESSION-CHECKLIST.md`: a new row, `[NO AUTOMATED TEST]` for the real-deck part.
 
+## Alternatives audited
+
+Checked against the full kernel config of the official SYSTEM ONE 5.3.0 image (`IKCONFIG`). Paths that
+would defeat the signed boot chain or LoadPin are out of scope.
+
+| Path | AZ04 kernel | Verdict |
+| --- | --- | --- |
+| FUSE, CUSE | not set | closed |
+| ublk, NBD, TCMU, VDUSE, dm-user (a block device served from userspace) | not set / absent | closed |
+| userfaultfd | not set | closed |
+| NFS, CIFS, 9p, Ceph (a local server as the file system) | absent | closed |
+| EROFS with external blob devices | not set | closed |
+| a vendor driver that knows APFS | none: only `hfs`, `hfsplus`, `exfat`, `ntfs3`, `overlay` modules | closed |
+| squashfs (`=y`), exfat, vfat as the shadow file system | present | cannot reference foreign blocks as freely as ext4 extents |
+| **shadow ext4 + dm-linear** (this RFC) | ext4, loop, dm-linear present | **zero copy, kernel I/O**; hybrid copy for compressed files |
+| **fanotify pre-content lazy fill** (plan B, below) | `FANOTIFY_ACCESS_PERMISSIONS=y` | works for any file; copies what is read to `/data` |
+| `LD_PRELOAD` interposition in Engine (it is dynamically linked, the AZ04 hook exists) | n/a | large surface (Qt, SQLite, `mmap`, `statfs`), audio-thread risk, edisksd sees no drive |
+| local streaming gateway serving the tracks | n/a | not a drive: the stick's Engine Library, playlists and cues are lost |
+| plain import copy to `/data` or SD | n/a | simple, slow, needs the space up front |
+| Engine Remote Library emulation | n/a | closed protocol, unknown effort |
+
+## Plan B: fanotify pre-content lazy fill
+
+Prototype in `../apfs-fanotify-lazy/`. A sparse stub file per APFS file lives on an ext4 on `/data`; a
+daemon holds a `FAN_CLASS_PRE_CONTENT` group with `FAN_PRE_ACCESS` on it; the kernel stops each reader
+before it reads a range, the daemon copies that range from the APFS extents (or decompresses it) into
+the stub and allows the read. Proven byte-exact on the fragmented 12-extent fixture: a 4 KiB read fills
+64 KiB, a full read fills the file once, a second read copies nothing, other files are untouched.
+
+Compared with shadow ext4: it handles compressed files and needs no dm device, but every byte read is
+written to `/data` once (eMMC wear, cache space and eviction), and three things need care in a driver:
+
+- the events are Linux 6.14+; the prototype ran on Debian's 7.3.4 kernel in QEMU, **not** on
+  `6.18.45-imb`, whose config has the option but which nobody here can boot;
+- if the daemon dies, unfilled ranges read as zeros, so the stubs must only be reachable through a
+  mount that goes away with the daemon;
+- a read event fires for every read even after the file is full (4099 events for three reads in the
+  test), so a driver marks inodes one by one and drops the mark when a file is complete.
+
+Recommendation: shadow ext4 with the hybrid copy stays the primary design; plan B is the fallback if
+dm-linear over a hot-plugged USB partition turns out to misbehave on the deck.
+
 ## Open questions for the maintainer
 
 1. Is the shadow-ext4 technique acceptable in principle for AZ04, or do you prefer leaving AZ04 APFS
    unsupported (as today)?
 2. Rescan-on-insert latency vs. caching the meta image — acceptable budget?
-3. `decmpfs` is common on macOS-authored sticks. Refuse those files, or decompress them into the meta
-   image (copies data to `/data`, bounded by a size cap)?
+3. `decmpfs`-compressed files: is the hybrid copy into the meta image (data on `/data`, bounded by a
+   size cap) acceptable, and what cap?
 4. A captured real APFS stick image as an `ENGINEX_LAB` fixture for the gate — who provides it?
