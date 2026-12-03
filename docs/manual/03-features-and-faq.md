@@ -1,6 +1,6 @@
 # EngineX OS 全功能使用手册与常见问题 FAQ
 
-适用版本：EngineX OS 5.3.0.2 及以后（带 `#99`、`#100` 的开发中功能会单独标注）。
+适用版本：EngineX OS 5.4.0.1（基于官方 Engine OS `5.4.0`：`5.4.0`、`5.4.0-sclive4`、`5.4.0-az04`；已彻底清理不再维护的 5.0.4 与 5.3.0 旧兼容代码）。
 适用机型：SC5000 / SC5000M / SC6000 / SC6000M / PRIME 4 / PRIME 2 / PRIME GO / Mixstream Pro 等一代机，二代机（`/data` 数据包）功能略有差异，见各节说明。
 
 > **关于路径**：EngineX 的运行目录是 `/data/enginex/`（`#103`）。旧版数据目录会在开机时自动迁移，并保留兼容软链接。本手册所有路径均写 `/data/enginex/`。
@@ -39,7 +39,7 @@
 | SoundCloud | 填用户名或主页链接即可 | 不用密码，也不用申请 API。私密歌单在「高级」里粘贴 soundcloud.com 的 `oauth_token`。Go+ 专享曲目和非 Set 单曲的取源规则见 1.4「SoundCloud Go+ 智能路由」 |
 | Beatport | 填 Beatport 邮箱和密码 | 碟机只保存登录令牌，不保存密码。用你自己的订阅：Professional 下载 FLAC 或 256k AAC，Advanced 下载 128k AAC，Essential 只能在线播放 128k AAC。**未用真实账号完整验证**，遇到问题请反馈 |
 | Apple Music | 见 1.3 | 不需要账号也能用公开歌单 |
-| TIDAL | 在 Engine 原厂的 TIDAL 页面登录 | 选中其他流媒体服务时，不会再弹出 Engine 5.3.0 的「Connect to your Engine DJ Profile to use Tidal」提示 |
+| TIDAL | 在 Engine 原厂的 TIDAL 页面登录 | 选中其他流媒体服务时，不会再弹出 Engine 5.4.0 的「Connect to your Engine DJ Profile to use Tidal」提示 |
 
 ### 1.2a Spotify 原生直连与两种登录
 
@@ -67,7 +67,7 @@
 
 1. **只看公开歌单或专辑**：在手机页粘贴 `music.apple.com` 的歌单或专辑链接，不需要账号。
 2. **想浏览自己的资料库**：在手机页点「用 Apple Music 登录」（MusicKit JS，`#75`）。Apple 不允许在手机页登录时，页面会给出一个**书签脚本**：在 music.apple.com 登录后运行它，它会复制你的 `media-user-token`，再粘贴回手机页。
-3. **音频从哪来**：EngineX 解锁了 Engine 5.3.0 自带的 `AppleMusicProvider`（原厂登录与播放），音频由 Apple Music 自己提供；EngineX 不再按 ISRC 或歌名去 Deezer、网易云找替身，也不做跨平台兜底。手机页的歌单链接和 `media-user-token` 只用于浏览资料库。
+3. **音频从哪来**：EngineX 解锁了 Engine 5.4.0 自带的 `AppleMusicProvider`（原厂登录与播放），音频由 Apple Music 自己提供；EngineX 不再按 ISRC 或歌名去 Deezer、网易云找替身，也不做跨平台兜底。手机页的歌单链接和 `media-user-token` 只用于浏览资料库。
 
 ### 1.4 音质与缓存
 
@@ -144,6 +144,7 @@
 - 打开：`设置 → 服务 → Pro DJ Link 曲库`（`Settings → Services → Pro DJ Link Library`）选 **On**（默认关闭）。
 - 之后在音源里出现 `Pro DJ Link 曲库`，可以浏览 CDJ 上 rekordbox U 盘的曲库并加载。
 - **测试版**：开发者没有先锋实体机，主要用自研的 [OpenProLink](https://github.com/Cd1s/OpenProLink) 虚拟 CDJ-3000 联调。接真机表现请大家实测反馈。
+- **XDJ-AZ + 双 SC6000 兼容修复（5.4.0.1）**：修复连接 XDJ-AZ 共享 U 盘时 Shadow 波形恢复显示与 Pro DJ Link 兼容性识别问题。
 
 ### 2.4 先锋 CDJ-3000 读天龙 U 盘，以及天龙下载的流媒体（`#63` + `#100`）
 
@@ -226,6 +227,7 @@
   - **电脑分轨 `hpss`（基础音质）**：电脑端服务没有神经网络模型时的模式（启动时加了 `hpss`，或没有装上 PyTorch / Demucs）；频谱近似算法，不是神经网络。
   - **电脑分轨 `htdemucs`（高音质，推荐）**：同一局域网里的电脑运行 `tools/stems/run-home-worker.sh`（Windows 用 `run-home-worker.ps1`），碟机会自动发现，不需要输入 IP 或密码。想要真正的分离请用它；建议使用显卡（NVIDIA CUDA 或 Apple Silicon），没有显卡时用 CPU 运行，耗时更长。
 - 分轨结果由 Engine 自己编码保存为原生 `.stems`；EngineX 不会伪造别的格式。
+- **Stems 纯开源加速（Plan A，5.4.0.1）**：升级开源分轨管线并支持 `aac2` 编码加速；全程仅使用开源实现，绝不捆绑、提取、分发或硬编码下载任何专有 inMusic / zplane `stems-processor` 二进制或模型权重。
 
 ### 4.2 波形缩放（`#77`）
 
@@ -244,6 +246,8 @@
 | `原厂主输出限幅 (dB)`（`设置 → 混音台`） | 关 | PRIME GO / Mixstream Pro 放开了原厂的限幅，关 / 0–18 dB，可与软限幅并存 |
 
 - 切换效果器时的「咔嗒」爆音已消除，两轨同时开效果器也有淡入过渡。Flanger 不再让音量下沉（自动补偿，最多 +6 dB）。
+- **采纳官方高频修复与移除 `#172`（5.4.0.1）**：官方 Engine OS `5.4.0` 原生切换至 32-tap Kaiser Sinc `FFmpegResampler`，直接消除旧版 `48 → 96 kHz` Catmull-Rom 高频滚降；EngineX `5.4.0.1` 因此移除了 `#172` Hi-Fi 高频补偿开关与 DSP（旧 `settings.conf` 中的 `hifi_output=1` 会被静默忽略，升级零报错）。
+- **内存与实时音频路径精简（5.4.0.1）**：移除了仅 5.0.4 使用的主总线 Echo Out、主总线 Pioneer FX 死代码及 `#172` 补偿链路，32 位（armhf）音频/界面钩子的 `mlockall` 常驻 BSS 从 **56.8 MiB 降至 41.5 MiB**（净省约 **15.3 MiB** 物理内存），同时完整保留每通道 Color FX（Sweep FX 旋钮）、PRIME 4 Beat FX 选型与原生 Transition FX。
 - 这些 DSP 都挂在音频链上，不增加延迟。
 - **关于 Smart Loop**：仓库里没有 EngineX 自己的「智能循环」实现。Loop 用 Engine 原厂的 Loop / Auto Loop 功能；rekordbox 导入的 Loop 点会被保留。
 
@@ -288,7 +292,7 @@
 4. 把 MP3 / FLAC / WAV / AIFF / M4A / AAC / OGG / OPUS 文件拖进页面。
 5. 文件存到 `<盘>/Wi-Fi Drop/<歌单>/`。曲库所在盘上的 FLAC / MP3 会自动分析并加入同名歌单；其他文件会出现在 Engine 的文件浏览里，加载时再分析。
 
-安全限制：不会覆盖已有同名文件；始终给盘保留 **256 MiB** 空间；单个文件不超过 FAT32 的 4 GiB 限制；Wi-Fi 实测速度约 9~10 MB/s，大批量传歌请接**千兆有线网口**（解锁到 1 Gbps）。
+安全限制：不会覆盖已有同名文件；始终给盘保留 **256 MiB** 空间；单个文件不超过 FAT32 的 4 GiB 限制；`5.4.0.1` 优化了系统网络栈与 Wi-Fi 参数以改善在线流媒体与远程同步传输表现，大批量传歌仍建议接**千兆有线网口**（解锁到 1 Gbps）。
 
 ### 5.3 丢歌红字：一键重定位修复（`#74`）
 
@@ -317,7 +321,7 @@
 没有。用手机页的 Apple Music 登录，或粘贴歌单链接，见 1.3。
 
 **4. Apple Music 能直接播吗？**
-能。EngineX 解锁了 Engine 5.3.0 自带的 Apple Music 音源，由它直接播放，不再借 Deezer 或网易云。
+能。EngineX 解锁了 Engine 5.4.0 自带的 Apple Music 音源，由它直接播放，不再借 Deezer 或网易云。
 
 **5. 登录后过几天又要重新扫码？**
 令牌有自动续期，一般不用。但如果你改了密码、对方平台撤销了授权，或网易云 / Deezer 登录本身过期，就要重新扫一次。
