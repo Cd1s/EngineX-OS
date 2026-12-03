@@ -211,6 +211,8 @@ type tidalGateway struct {
 	artAge        []string
 	artCacheBytes int
 	warming       atomic.Bool // a prewarmArt run is going
+	coverRetryMu  sync.Mutex
+	coverRetrying map[int64]struct{}
 
 	// Last-use sequence numbers for evicting the least recently used refs.
 	seq       int64
@@ -650,6 +652,7 @@ func newTidalGateway(s *Server) *tidalGateway {
 	g.mux.HandleFunc("GET /v1/enginex/offline/tracks", s.handleOfflineTracks)
 	g.mux.HandleFunc("POST /v1/enginex/offline/remove", s.handleOfflineRemove)
 	g.mux.HandleFunc("POST /v1/enginex/offline/download", s.handleOfflineDownload)
+	g.mux.HandleFunc("POST /v1/enginex/offline/prepare", s.handleOfflinePrepare)
 	g.mux.HandleFunc("GET /v1/enginex/relay", s.relayConfigGet)
 	g.mux.HandleFunc("POST /v1/enginex/relay", s.relayConfigPost)
 	g.mux.HandleFunc("GET /v1/enginex/prolink", s.prolinkGet)
@@ -1515,7 +1518,37 @@ func (g *tidalGateway) prewarmArt(refs []trackRef) {
 
 // rbxCoverMagic heads <gateway id>.cover in the analysis cache: then the JPEG's SHA-1
 // (20 bytes, Engine's AlbumArt.hash) and the JPEG.
-const rbxCoverMagic = "RBXC1"
+const (
+	rbxCoverMagic       = "RBXC1"
+	stageAlbumArtBudget = 1200 * time.Millisecond
+)
+
+func touchCoverLoading() {
+	mark := filepath.Join(rbxAnalysisDir, ".cover-loading")
+	if err := os.MkdirAll(rbxAnalysisDir, 0o755); err != nil {
+		return
+	}
+	now := time.Now()
+	if os.Chtimes(mark, now, now) != nil {
+		_ = os.WriteFile(mark, nil, 0o644)
+	}
+}
+
+func (g *tidalGateway) coverStaged(id int64) bool {
+	if id <= 0 {
+		return false
+	}
+	st, err := os.Stat(filepath.Join(rbxAnalysisDir, strconv.FormatInt(id, 10)+".cover"))
+	return err == nil && st.Mode().IsRegular() && st.Size() > int64(len(rbxCoverMagic)+sha1.Size)
+}
+
+func (g *tidalGateway) shouldStageAlbumArtSync(ref trackRef) bool {
+	address := ref.track.CoverURL
+	if address == "" && ref.file == "" {
+		address = thumbURL(ref.track)
+	}
+	return address != "" && !strings.HasPrefix(address, rbxCoverScheme)
+}
 
 // stageAlbumArt leaves a streaming track's cover for the row Engine inserted into stm.db:
 // the picture as an Artwork file, and <gateway id>.cover for the UI hook to set on
@@ -1524,39 +1557,72 @@ const rbxCoverMagic = "RBXC1"
 // AlbumArt id, so the jog wheel (GET_ALBUM_ART) shows nothing. stream-sync used to
 // UPDATE stm.db itself: Engine takes no lock on its library, and a deck's stm.db ended
 // up with one track's analysis inside another's (LEFT, 2026-11-18).
-func (g *tidalGateway) stageAlbumArt(ctx context.Context, id int64, t providers.Track) {
+// Returns true when <id>.cover is staged on disk (including if already identical).
+func (g *tidalGateway) stageAlbumArt(ctx context.Context, id int64, t providers.Track) bool {
 	address := t.CoverURL
 	if address == "" {
 		address = thumbURL(t)
 	}
 	data := g.artBytes(ctx, address)
 	if len(data) < 3 || len(data) > maxStagedArtBytes || data[0] != 0xff || data[1] != 0xd8 { // Engine's Artwork files are JPEG
-		return
+		return false
 	}
 	sum := sha1.Sum(data)
 	lib := filepath.Join(shadowDataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library")
 	if _, err := os.Stat(filepath.Join(lib, "Database2", "stm.db")); err != nil {
-		return
+		return false
 	}
 	file := filepath.Join(lib, "Artwork", base64.RawURLEncoding.EncodeToString(sum[:])+".jpg")
 	if _, err := os.Stat(file); err != nil {
 		if os.MkdirAll(filepath.Dir(file), 0o755) != nil {
-			return
+			return false
 		}
 		tmp := file + ".part"
 		if os.WriteFile(tmp, data, 0o644) != nil || os.Rename(tmp, file) != nil {
 			os.Remove(tmp)
-			return
+			return false
 		}
 	}
 	staged := append(append([]byte(rbxCoverMagic), sum[:]...), data...)
 	out := filepath.Join(rbxAnalysisDir, strconv.FormatInt(id, 10)+".cover")
 	if old, _ := os.ReadFile(out); bytes.Equal(old, staged) {
-		return
+		touchCoverLoading()
+		return true
 	}
 	if os.MkdirAll(rbxAnalysisDir, 0o755) == nil && rbxWriteCache(out, staged) {
+		touchCoverLoading()
 		log.Printf("stream-sync: cover staged for track %d", id)
+		return true
 	}
+	return false
+}
+
+// stageAlbumArtSync stages <id>.cover within budget before returning playback
+// metadata to Engine so first-load jog-wheel cover reads succeed immediately.
+// When warmArt already cached the JPEG in memory, this finishes in <2ms. On a
+// cold timeout or transient fetch failure it falls back to stageAlbumArtLater.
+func (g *tidalGateway) stageAlbumArtSync(ctx context.Context, id int64, t providers.Track, budget time.Duration) bool {
+	address := t.CoverURL
+	if address == "" {
+		address = thumbURL(t)
+	}
+	if address == "" || strings.HasPrefix(address, rbxCoverScheme) {
+		return false
+	}
+	lib := filepath.Join(shadowDataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library")
+	if _, err := os.Stat(filepath.Join(lib, "Database2", "stm.db")); err != nil {
+		return false
+	}
+	if budget <= 0 {
+		budget = stageAlbumArtBudget
+	}
+	tctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	if g.stageAlbumArt(tctx, id, t) {
+		return true
+	}
+	g.stageAlbumArtLater(id, t)
+	return false
 }
 
 // httpsCover upgrades http:// cover links (NetEase serves them on both): the
@@ -2860,6 +2926,9 @@ func (g *tidalGateway) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			log.Printf("stream-sync: stream-overview track=%d provider=%s step=manifest result=skip reason=no-local-file", id, ref.track.Provider)
 		}
 	}
+	if g.shouldStageAlbumArtSync(ref) {
+		g.stageAlbumArtSync(r.Context(), id, ref.track, stageAlbumArtBudget)
+	}
 	log.Printf("stream-sync: load track=%d provider=%s step=manifest codec=%s mime=%s", id, ref.track.Provider, codec, mime)
 	respond(w, map[string]any{"trackId": id, "assetPresentation": "FULL", "audioMode": "STEREO", "audioQuality": "LOSSLESS", "manifestMimeType": "application/vnd.tidal.bts", "manifestHash": "", "manifest": base64.StdEncoding.EncodeToString(manifest), "albumReplayGain": 0, "albumPeakAmplitude": 1, "trackReplayGain": 0, "trackPeakAmplitude": 1})
 }
@@ -2872,6 +2941,9 @@ func (g *tidalGateway) streamURL(w http.ResponseWriter, r *http.Request) {
 			} else {
 				log.Printf("stream-sync: stream-overview track=%d provider=%s step=streamurl result=skip reason=no-local-file", id, ref.track.Provider)
 			}
+		}
+		if g.shouldStageAlbumArtSync(ref) {
+			g.stageAlbumArtSync(r.Context(), id, ref.track, stageAlbumArtBudget)
 		}
 		log.Printf("stream-sync: load track=%d provider=%s scope=%s step=manifest api=streamurl codec=%s", id, ref.track.Provider, g.s.scope(), codec)
 		respond(w, map[string]any{"url": address, "codec": codec, "soundQuality": "LOSSLESS", "trackId": id})
@@ -3114,7 +3186,11 @@ func (g *tidalGateway) stream(w http.ResponseWriter, r *http.Request) {
 		mime := localMIMEs[localCodecs[strings.ToLower(path.Ext(ref.file))]]
 		w.Header().Set("Content-Type", mime)
 		if ref.track.CoverURL != "" { // a rekordbox computer's cover
-			g.stageAlbumArtLater(id, ref.track)
+			if g.coverStaged(id) {
+				touchCoverLoading()
+			} else {
+				g.stageAlbumArtLater(id, ref.track)
+			}
 		}
 		if cp := rbxRunning(ref.file); cp != nil { // a rekordbox track still being copied
 			cp.serve(w, r)
@@ -3157,19 +3233,59 @@ func (g *tidalGateway) stream(w http.ResponseWriter, r *http.Request) {
 	log.Printf("stream-sync: load track=%d provider=%s step=stream result=ready elapsed=%s canceled=%t mime=%s", id, ref.track.Provider, time.Since(started).Round(time.Millisecond), r.Context().Err() != nil, w.Header().Get("Content-Type"))
 	g.s.enqueueStreamOverviewStep(id, ref.track.Provider, p, fmt.Sprintf("streaming://TIDAL/Track/%d", id), "stream")
 	g.s.recordOfflineTrack(ref.track, p)
-	g.stageAlbumArtLater(id, ref.track)
+	if g.coverStaged(id) {
+		touchCoverLoading()
+	} else {
+		g.stageAlbumArtLater(id, ref.track)
+	}
 	http.ServeFile(w, r, p)
 }
 
+const maxConcurrentCoverRetries = 16
+
 // stageAlbumArtLater runs stageAlbumArt by the stream request. It retries a few times:
 // a rekordbox computer's cover waits for the load to give the dbserver session back.
+// Coalesced per track ID and bounded so repeated cold playbackInfo/streamURL calls
+// cannot fan out unbounded retry goroutines.
 func (g *tidalGateway) stageAlbumArtLater(id int64, t providers.Track) {
+	if t.CoverURL == "" && thumbURL(t) == "" {
+		return
+	}
+	g.coverRetryMu.Lock()
+	if g.coverRetrying == nil {
+		g.coverRetrying = make(map[int64]struct{})
+	}
+	if _, busy := g.coverRetrying[id]; busy || len(g.coverRetrying) >= maxConcurrentCoverRetries {
+		g.coverRetryMu.Unlock()
+		return
+	}
+	g.coverRetrying[id] = struct{}{}
+	g.coverRetryMu.Unlock()
+
+	var closed <-chan struct{}
+	if g.s != nil {
+		closed = g.s.closed
+	}
 	go func() {
+		defer func() {
+			g.coverRetryMu.Lock()
+			delete(g.coverRetrying, id)
+			g.coverRetryMu.Unlock()
+		}()
 		for _, wait := range []time.Duration{0, 800 * time.Millisecond, 1700 * time.Millisecond, 3500 * time.Millisecond} {
-			time.Sleep(wait)
+			if wait > 0 {
+				select {
+				case <-time.After(wait):
+				case <-closed:
+					return
+				}
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-			g.stageAlbumArt(ctx, id, t)
+			ok := g.stageAlbumArt(ctx, id, t)
 			cancel()
+			if ok {
+				return
+			}
 		}
 	}()
 }

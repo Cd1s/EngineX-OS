@@ -10459,6 +10459,7 @@ OFFLINE_LIBRARY_OVERLAY = r"""
     property bool scOfflineConfirmClearAll: false
     property var scOfflineOverviewXhr: null
     property var scOfflineTracksXhr: null
+    property var scOfflinePrepareXhr: null
 
     function scOfflineAbortAll() {
         const ox = scOfflineOverviewXhr
@@ -10470,6 +10471,11 @@ OFFLINE_LIBRARY_OVERLAY = r"""
         scOfflineTracksXhr = null
         if (tx && tx.readyState > 0 && tx.readyState < 4) {
             try { tx.abort() } catch (e) {}
+        }
+        const px = scOfflinePrepareXhr
+        scOfflinePrepareXhr = null
+        if (px && px.readyState > 0 && px.readyState < 4) {
+            try { px.abort() } catch (e) {}
         }
         scOfflineLoading = false
     }
@@ -10520,7 +10526,7 @@ OFFLINE_LIBRARY_OVERLAY = r"""
         scOfflineToastTimer.restart()
     }
 
-    function scOfflineLoadToDeck(deck, trackPath) {
+    function scOfflineDispatchDeckLoad(deck, trackPath) {
         if (!trackPath || !deck) return
         const prop = Planck.getProperty("/Client/Librarian/AddToDatabaseAndLoadToDeck%1".arg(deck))
         if (!prop || !prop.translator) return
@@ -10529,6 +10535,42 @@ OFFLINE_LIBRARY_OVERLAY = r"""
             ? root.scT("Loaded to Deck %1").arg(deck)
             : ("Loaded to Deck " + deck)
         scOfflineShowToast(msg)
+    }
+
+    function scOfflineLoadToDeck(deck, track) {
+        const trackPath = (track && typeof track === "object") ? (track.path || "") : String(track || "")
+        if (!trackPath || !deck || !scOfflineActive) return
+        const serviceId = (track && typeof track === "object")
+            ? (track.service || scOfflineSelectedService || "")
+            : (scOfflineSelectedService || "")
+        const trackId = (track && typeof track === "object") ? (track.id || "") : ""
+        const prev = scOfflinePrepareXhr
+        scOfflinePrepareXhr = null
+        if (prev && prev.readyState > 0 && prev.readyState < 4) {
+            try { prev.abort() } catch (e) {}
+        }
+        const x = new XMLHttpRequest()
+        scOfflinePrepareXhr = x
+        x.open("POST", "http://127.0.0.1:8080/v1/enginex/offline/prepare")
+        x.setRequestHeader("Content-Type", "application/json")
+        x.onreadystatechange = function() {
+            if (x.readyState !== 4 || !scOfflineActive || scOfflinePrepareXhr !== x) return
+            scOfflinePrepareXhr = null
+            let loadPath = trackPath
+            if (x.status === 200) {
+                try {
+                    const data = JSON.parse(x.responseText)
+                    if (data && data.path) loadPath = String(data.path)
+                } catch (e) {}
+            }
+            scOfflineDispatchDeckLoad(deck, loadPath)
+        }
+        try {
+            x.send(JSON.stringify({ service: serviceId, id: trackId, path: trackPath }))
+        } catch (e) {
+            if (scOfflinePrepareXhr === x) scOfflinePrepareXhr = null
+            scOfflineDispatchDeckLoad(deck, trackPath)
+        }
     }
 
     function scOfflineFetchTracks(serviceId, playlistId) {
@@ -11201,7 +11243,7 @@ OFFLINE_LIBRARY_OVERLAY = r"""
                                     anchors.fill: parent
                                     onClicked: {
                                         const firstDeck = scTrackRow.deckIds.length > 0 ? scTrackRow.deckIds[0] : 1
-                                        browseView.scOfflineLoadToDeck(firstDeck, scTrackRow.trackItem.path)
+                                        browseView.scOfflineLoadToDeck(firstDeck, scTrackRow.trackItem)
                                     }
                                 }
 
@@ -11285,7 +11327,7 @@ OFFLINE_LIBRARY_OVERLAY = r"""
                                                 MouseArea {
                                                     id: scDeckBtnArea
                                                     anchors.fill: parent
-                                                    onClicked: browseView.scOfflineLoadToDeck(modelData, scTrackRow.trackItem.path)
+                                                    onClicked: browseView.scOfflineLoadToDeck(modelData, scTrackRow.trackItem)
                                                 }
                                             }
                                         }

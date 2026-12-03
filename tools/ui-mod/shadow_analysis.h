@@ -16,10 +16,13 @@
 #define SC_SHADOW_TRACK_READ "SELECT t.id, t.playOrder, t.length, t.bpm, t.year, t.path, "
 #define SC_SHADOW_INSERT "INSERT OR REPLACE INTO PerformanceData (trackId,trackData,overviewWaveFormData,beatData,quickCues,loops,thirdPartySourceId,activeOnLoadLoops) VALUES  ( ?, ?, ?, ?, ?, ?, ?, ?);"
 #define SC_SHADOW_REL "../../../../enginex/shadow-v3/"
+#define SC_OFFLINE_REL "../../../../enginex/Stream/Offline/"
 #define SC_SHADOW_MAX (8 << 20)
 
 static const char *sc_shadow_library = "/data/AppDataUser/AIR Music Technology/Engine/Engine Library/Database2/m.db";
 static const char *sc_shadow_root = "/data/enginex/shadow-v3";
+static const char *sc_offline_root = "/data/enginex/Stream/Offline";
+static int sc_shadow_peers_enabled = 1; // the hook clears it unless four-deck shadow copies are on
 
 struct sc_shadow_sqlite {
     int (*exec)(void *, const char *, int (*)(void *, int, char **, char **), void *, char **);
@@ -102,6 +105,31 @@ static int sc_shadow_peer_path(const char *rel) {
     const char *name = rel + 6 + hash;
     if (!strncmp(name, "Contents/", 9)) name += 9;
     return *name && strcmp(name, ".") && strcmp(name, "..") && !strchr(name, '/');
+}
+
+// An Offline Library copy is <dir>/<file>: dir from [A-Za-z0-9._-] (not . or ..), file any
+// name without '/' or control bytes. Nothing from the DB may name a file outside the root.
+static int sc_offline_rel_path(const char *rel) {
+    size_t dir = strspn(rel, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-");
+    if (!dir || dir > 128 || rel[dir] != '/' || (dir == 1 && rel[0] == '.') || (dir == 2 && !strncmp(rel, "..", 2))) return 0;
+    const char *name = rel + dir + 1;
+    if (!*name || !strcmp(name, ".") || !strcmp(name, "..")) return 0;
+    for (const unsigned char *p = (const unsigned char *)name; *p; p++)
+        if (*p == '/' || *p < 0x20 || *p == 0x7f) return 0;
+    return 1;
+}
+
+// The root a library path's copy lives under (its rel part in *rel), or NULL.
+static const char *sc_shadow_copy_root(const char *path, const char **rel) {
+    if (sc_shadow_peers_enabled && !strncmp(path, SC_SHADOW_REL, sizeof SC_SHADOW_REL - 1) && sc_shadow_peer_path(path + sizeof SC_SHADOW_REL - 1)) {
+        *rel = path + sizeof SC_SHADOW_REL - 1;
+        return sc_shadow_root;
+    }
+    if (!strncmp(path, SC_OFFLINE_REL, sizeof SC_OFFLINE_REL - 1) && sc_offline_rel_path(path + sizeof SC_OFFLINE_REL - 1)) {
+        *rel = path + sizeof SC_OFFLINE_REL - 1;
+        return sc_offline_root;
+    }
+    return NULL;
 }
 
 static int sc_shadow_regrid_path(const char *path, char *out, size_t cap, const char *suffix) {
@@ -224,8 +252,8 @@ struct sc_shadow_row_info {
 static int sc_shadow_copy_info(void *out, int n, char **values, char **names) {
     (void)names;
     struct sc_shadow_row_info *info = out;
-    if (n >= 1 && values[0] && !strncmp(values[0], SC_SHADOW_REL, sizeof SC_SHADOW_REL - 1) &&
-        sc_shadow_peer_path(values[0] + sizeof SC_SHADOW_REL - 1) && strlen(values[0]) < sizeof info->path) {
+    const char *rel;
+    if (n >= 1 && values[0] && sc_shadow_copy_root(values[0], &rel) && strlen(values[0]) < sizeof info->path) {
         strcpy(info->path, values[0]);
         info->analyzed = n >= 2 && values[1] && values[1][0] != '0';
         info->has_blobs = n >= 3 && values[2] && values[2][0] != '0';
@@ -316,19 +344,21 @@ static int sc_shadow_mark_regrid(const struct sc_shadow_sqlite *q, void *db, lon
 static int sc_shadow_analysis_fill_ex(const struct sc_shadow_sqlite *q, void *db, long long id, int regrid) {
     if (!db || id <= 0) return 0;
     const char *main = q->filename(db, "main");
-    if (!main || strcmp(main, sc_shadow_library) || access(sc_shadow_root, F_OK)) return 0;
+    if (!main || strcmp(main, sc_shadow_library) || (access(sc_shadow_root, F_OK) && access(sc_offline_root, F_OK))) return 0;
     struct sc_shadow_row_info info = {"", 0, 0};
     char query[512];
     snprintf(query, sizeof query,
              "SELECT t.path, COALESCE(t.isAnalyzed,0), "
              "CASE WHEN length(p.trackData)>4 AND length(p.overviewWaveFormData)>4 AND length(p.beatData)>4 THEN 1 ELSE 0 END "
              "FROM main.Track t JOIN main.PerformanceData p ON p.trackId=t.id "
-             "WHERE t.id=%lld AND t.path GLOB '" SC_SHADOW_REL "peer-*'", id);
+             "WHERE t.id=%lld AND (t.path GLOB '" SC_SHADOW_REL "peer-*' OR t.path GLOB '" SC_OFFLINE_REL "*')", id);
     if (q->exec(db, query, sc_shadow_copy_info, &info, NULL) || !*info.path) return 0;
-    const char *rel = info.path + sizeof SC_SHADOW_REL - 1;
-    const int do_regrid = regrid && sc_shadow_regrid_armed(rel);
+    const char *rel = NULL, *root = sc_shadow_copy_root(info.path, &rel);
+    if (!root) return 0;
+    // Offline Library copies are never regridded: only peer copies carry .perf.regrid.
+    const int do_regrid = regrid && root == sc_shadow_root && sc_shadow_regrid_armed(rel);
     char sidecar[640];
-    if ((size_t)snprintf(sidecar, sizeof sidecar, "%s/%s.analysis", sc_shadow_root, rel) >= sizeof sidecar) return 0;
+    if ((size_t)snprintf(sidecar, sizeof sidecar, "%s/%s.analysis", root, rel) >= sizeof sidecar) return 0;
     int filled = 0;
     int fd = open(sidecar, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd >= 0) {

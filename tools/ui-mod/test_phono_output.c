@@ -1229,6 +1229,116 @@ static void test_non_primary_waitfree_under_churn_tsan(void)
     printf("R3 P1-3 non-primary wait-free bypass (0 -EAGAIN, bit-exact) under hw_params/close churn: PASS\n");
 }
 
+static void write_text_file(const char *path, const char *text)
+{
+    FILE *f = fopen(path, "w");
+    assert(f != NULL);
+    assert(fputs(text, f) >= 0);
+    assert(fclose(f) == 0);
+}
+
+static void test_sc5000_card2_jp07_binding(void)
+{
+    char dir[] = "/tmp/phono-sc5000-XXXXXX";
+    assert(mkdtemp(dir) != NULL);
+
+    char pcode[128], sysfs[128], c0[160], c1[160], c2[160], c3[160], p[192];
+    snprintf(pcode, sizeof pcode, "%s/product-code", dir);
+    snprintf(sysfs, sizeof sysfs, "%s/sound", dir);
+    snprintf(c0, sizeof c0, "%s/card0", sysfs);
+    snprintf(c1, sizeof c1, "%s/card1", sysfs);
+    snprintf(c2, sizeof c2, "%s/card2", sysfs);
+    snprintf(c3, sizeof c3, "%s/card3", sysfs);
+    assert(mkdir(sysfs, 0755) == 0);
+    assert(mkdir(c0, 0755) == 0);
+    assert(mkdir(c1, 0755) == 0);
+    assert(mkdir(c2, 0755) == 0);
+    assert(mkdir(c3, 0755) == 0);
+
+    write_text_file(pcode, "JP07\n");
+    snprintf(p, sizeof p, "%s/id", c0); write_text_file(p, "Display\n");
+    snprintf(p, sizeof p, "%s/id", c1); write_text_file(p, "Controller\n");
+    snprintf(p, sizeof p, "%s/id", c2); write_text_file(p, "JP07\n");
+    snprintf(p, sizeof p, "%s/id", c3); write_text_file(p, "USB-DAC\n");
+
+    const char *saved_pcode = product_code_path;
+    const char *saved_sysfs = alsa_sysfs_sound_root;
+    product_code_path = pcode;
+    alsa_sysfs_sound_root = sysfs;
+
+    /* Real SC5000 layout: card0=Display (USB), card1=Controller (USB), card2=JP07 (AK4458 DAC). */
+    assert(alsa_pcm_is_dac_name("hw:0") == 0);
+    assert(alsa_pcm_is_dac_name("hw:0,0") == 0);
+    assert(alsa_pcm_is_dac_name("hw:1") == 0);
+    assert(alsa_pcm_is_dac_name("hw:1,0") == 0);
+    assert(alsa_pcm_is_dac_name("hw:2") == 1);
+    assert(alsa_pcm_is_dac_name("hw:2,0") == 1);
+    assert(alsa_pcm_is_dac_name("hw:2,0,0") == 1);
+    assert(alsa_pcm_is_dac_name("plughw:2") == 1);
+    assert(alsa_pcm_is_dac_name("plughw:2,0") == 1);
+    assert(alsa_pcm_is_dac_name("hw:CARD=2") == 1);
+    assert(alsa_pcm_is_dac_name("hw:CARD=2,DEV=0") == 1);
+    assert(alsa_pcm_is_dac_name("hw:JP07") == 1);
+    assert(alsa_pcm_is_dac_name("hw:JP07,0") == 1);
+    assert(alsa_pcm_is_dac_name("hw:CARD=JP07,DEV=0") == 1);
+    assert(alsa_pcm_is_dac_name("hw:2,1") == 0);
+    assert(alsa_pcm_is_dac_name("hw:3") == 0);
+    assert(alsa_pcm_is_dac_name("hw:Display") == 0);
+    assert(alsa_pcm_is_dac_name("hw:Controller") == 0);
+    assert(alsa_pcm_is_dac_name("hw:UAC2Gadget") == 0);
+
+    /* Verify PHONO 5 mV actually binds and attenuates when Engine opens hw:2 on SC5000. */
+    static int jp07_pcm;
+    const size_t nframes = 2048;
+    const size_t fb = 16; /* 4 ch S32_LE */
+    int32_t *in = calloc(nframes * 4u, sizeof(int32_t));
+    int32_t *out = calloc(nframes * 4u, sizeof(int32_t));
+    assert(in && out);
+    for (size_t n = 0; n < nframes; n++) {
+        int32_t v = (int32_t)(0.5 * sin(2.0 * M_PI * 1000.0 * (double)n / 96000.0) * 2147483647.5);
+        in[n * 4 + 0] = in[n * 4 + 1] = v;
+        in[n * 4 + 2] = in[n * 4 + 3] = v;
+    }
+    alsa_pcm_forget(NULL);
+    memset(&phono_state, 0, sizeof phono_state);
+    __atomic_store_n(&phono_is_player, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&phono_exit_mute, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&phono_mode[0], SC_PHONO_5MV, __ATOMIC_RELEASE);
+    __atomic_store_n(&phono_mode[1], SC_PHONO_LINE, __ATOMIC_RELEASE);
+    sc_phono_arm_startup(&phono_state, 0, SC_PHONO_5MV);
+    alsa_pcm_record_dac(&jp07_pcm, "hw:2", 96000u, 4u, SC_PHONO_FMT_S32_LE, 32u, 3, 1);
+    assert(__atomic_load_n(&phono_primary_pcm, __ATOMIC_ACQUIRE) == (uintptr_t)&jp07_pcm);
+
+    /* Warm up past startup ramp, then measure steady-state Layer A vs Layer B RMS. */
+    for (int pass = 0; pass < 3; pass++) {
+        g_sink = (struct mock_alsa_sink){.dst = (uint8_t *)out, .cap = nframes * fb, .frame_bytes = fb};
+        assert(phono_writei_dispatch(&jp07_pcm, in, nframes, mock_alsa_writei, NULL, NULL) == (long)nframes);
+    }
+    double sum_a = 0.0, sum_b = 0.0;
+    for (size_t n = 1024; n < nframes; n++) {
+        double a = (double)out[n * 4 + 0] / 2147483648.0;
+        double b = (double)out[n * 4 + 2] / 2147483648.0;
+        sum_a += a * a;
+        sum_b += b * b;
+    }
+    double db = 10.0 * log10((sum_a + 1e-30) / (sum_b + 1e-30));
+    assert(db < -50.0 && db > -54.0); /* 5 mV = -52.04 dB relative to 2 Vrms Line on Layer B */
+
+    alsa_pcm_forget(&jp07_pcm);
+    free(in);
+    free(out);
+    product_code_path = saved_pcode;
+    alsa_sysfs_sound_root = saved_sysfs;
+
+    snprintf(p, sizeof p, "%s/id", c0); unlink(p);
+    snprintf(p, sizeof p, "%s/id", c1); unlink(p);
+    snprintf(p, sizeof p, "%s/id", c2); unlink(p);
+    snprintf(p, sizeof p, "%s/id", c3); unlink(p);
+    rmdir(c0); rmdir(c1); rmdir(c2); rmdir(c3); rmdir(sysfs);
+    unlink(pcode); rmdir(dir);
+    printf("SC5000 card2 (JP07) internal DAC binding & 5mV attenuation (%.2f dB): PASS\n", db);
+}
+
 int main(void)
 {
     assert(sc_phono_parse_mode("line") == SC_PHONO_LINE);
@@ -1249,6 +1359,7 @@ int main(void)
     test_secondary_hw_opened_first();
     test_close_rebind_during_active_write_tsan();
     test_non_primary_waitfree_under_churn_tsan();
+    test_sc5000_card2_jp07_binding();
     puts("test_phono_output ALL PASS");
     return 0;
 }

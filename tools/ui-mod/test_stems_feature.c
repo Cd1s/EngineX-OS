@@ -2012,6 +2012,7 @@ static void test_analysis_dispatch(const char *off, int gateway, int shadow, int
     __builtin___clear_cache(image + bind_text, image + bind + sizeof bind_code + 8);
 
     char dir[] = "/tmp/enginex-dispatch-XXXXXX", board[128], loading[128], rbx[128], peer[128], sidecar[128], library[128], conf[128], history[64];
+    char offline[128], offline_album[128], offline_sidecar[160];
     assert(mkdtemp(dir));
     snprintf(test_stage_root, sizeof test_stage_root, "%s/stage", dir);
     snprintf(board, sizeof board, "%s/board", dir);
@@ -2023,11 +2024,17 @@ static void test_analysis_dispatch(const char *off, int gateway, int shadow, int
     snprintf(conf, sizeof conf, "%s/hook-disable.conf", dir);
     snprintf(history, sizeof history, "%s/history", dir);
     assert(!mkdir(peer, 0700));
+    snprintf(offline, sizeof offline, "%s/Offline", dir);
+    snprintf(offline_album, sizeof offline_album, "%s/Offline/spotify-x", dir);
+    snprintf(offline_sidecar, sizeof offline_sidecar, "%s/Offline/spotify-x/t.flac.analysis", dir);
+    assert(!mkdir(offline, 0700) && !mkdir(offline_album, 0700));
+    sc_offline_root = offline;
     static const char data[] = "RBXA1" "\5\0\0\0" "track" "\5\0\0\0" "waves" "\5\0\0\0" "beats" "\1\0\0\0" "c" "\0\0\0\0";
     analysis_file(board, "JP07", 4);
     analysis_file(loading, "", 0);
     analysis_file(rbx, data, sizeof data - 1);
     analysis_file(sidecar, data, sizeof data - 1);
+    analysis_file(offline_sidecar, data, sizeof data - 1);
     if (*off) analysis_file(conf, off, strlen(off));
     hf_path = conf;
     hf_reload();
@@ -2043,8 +2050,9 @@ static void test_analysis_dispatch(const char *off, int gateway, int shadow, int
     assert(!!rbx_bind_text_original == stage);
     assert((memcmp(image + lock, lock_code, sizeof lock_code) != 0) == gateway);
     install_shadow_analysis(base, page);
-    assert(shadow_analysis_enabled == shadow);
-    assert((memcmp(image + step, step_code, sizeof step_code) != 0) == shadow);
+    // Offline Library copies fill with the gateway alone; peer copies need four-deck.
+    assert(shadow_analysis_enabled == (shadow || gateway));
+    assert((memcmp(image + step, step_code, sizeof step_code) != 0) == (shadow || gateway));
     assert((memcmp(image + analyze, lock_code, sizeof lock_code) != 0) == shadow);
     assert((*(uintptr_t *)(image + loaded_slot) == (uintptr_t)shadow_loaded_on_deck) == shadow);
     assert((*(uintptr_t *)(image + loaded_slot) == base + loaded_fn) == !shadow);
@@ -2066,8 +2074,8 @@ static void test_analysis_dispatch(const char *off, int gateway, int shadow, int
         "CREATE TABLE PerformanceData(trackId INTEGER PRIMARY KEY,trackData BLOB,overviewWaveFormData BLOB,"
         "beatData BLOB,quickCues BLOB,loops BLOB,thirdPartySourceId INTEGER,activeOnLoadLoops INTEGER);"
         "INSERT INTO Track(id,uri,label,path) VALUES(1,'streaming://TIDAL/Track/712','rekordbox [Test]',''),"
-        "(2,'','','" SC_SHADOW_REL "peer-a/track.wav');"
-        "INSERT INTO PerformanceData(trackId) VALUES(1),(2);", NULL, NULL, NULL) == SQLITE_OK);
+        "(2,'','','" SC_SHADOW_REL "peer-a/track.wav'),(3,'','','" SC_OFFLINE_REL "spotify-x/t.flac');"
+        "INSERT INTO PerformanceData(trackId) VALUES(1),(2),(3);", NULL, NULL, NULL) == SQLITE_OK);
     sqlite_bind_int64_fn entry = (void *)(base + bind);
     const char *shadow_read = SC_SHADOW_TRACK_READ "t.isAnalyzed FROM Track AS t WHERE t.id = ?";
     analysis_bind(entry, db, SC_RBX_ANALYSIS_SELECT "?", 2);
@@ -2080,6 +2088,8 @@ static void test_analysis_dispatch(const char *off, int gateway, int shadow, int
     analysis_bind(entry, db, shadow_read, 2);
     assert(pragma(db, "SELECT isAnalyzed FROM Track WHERE id = 2") == shadow);
     assert(pragma(db, "SELECT count(*) FROM PerformanceData WHERE trackData IS NOT NULL") == gateway + shadow);
+    analysis_bind(entry, db, shadow_read, 3);
+    assert(pragma(db, "SELECT isAnalyzed FROM Track WHERE id = 3") == (gateway || shadow));
     if (shadow) {
         char regrid_marker[160], regrid_run[160], perf_file[160];
         snprintf(regrid_marker, sizeof regrid_marker, "%s/peer-a/track.wav.perf.regrid", dir);
@@ -2134,6 +2144,7 @@ static void test_analysis_dispatch(const char *off, int gateway, int shadow, int
     char rowmap[PATH_MAX];
     snprintf(rowmap, sizeof rowmap, "%s/rowmap", dir);
     unlink(rowmap);
+    assert(!unlink(offline_sidecar) && !rmdir(offline_album) && !rmdir(offline));
     assert(!unlink(library) && !unlink(sidecar) && !rmdir(peer) && !unlink(rbx) && !unlink(loading) && !unlink(board) && !rmdir(dir));
     assert(!munmap(image, size));
     printf("Installed SQLite bind dispatcher isolates rekordbox, the stage fill and shadow (off: %s): PASS\n", *off ? off : "none");

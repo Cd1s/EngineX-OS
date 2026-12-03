@@ -115,6 +115,20 @@ static void *next_symbol(void **cache, const char *name) {
     return fn;
 }
 
+static void *next_symbol_ver(void **cache, const char *name, const char *ver) {
+    void *fn = __atomic_load_n(cache, __ATOMIC_ACQUIRE);
+    if (!fn) {
+#if defined(__GLIBC__)
+        if (ver) fn = dlvsym(RTLD_NEXT, name, ver);
+#else
+        (void)ver;
+#endif
+        if (!fn) fn = dlsym(RTLD_NEXT, name);
+        if (fn) __atomic_store_n(cache, fn, __ATOMIC_RELEASE);
+    }
+    return fn;
+}
+
 static uint32_t be32(const uchar *p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
 static uint16_t be16(const uchar *p) { return (uint16_t)(p[0] << 8 | p[1]); }
 static void put32(uchar *p, uint32_t v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
@@ -265,14 +279,81 @@ static int alsa_ascii_contains_ci(const char *s, const char *needle) {
     return 0;
 }
 
-/* Accept strictly the primary internal AK4458 DAC playback device (card 0, dev 0:
- * "hw:0", "hw:0,0", "hw:0,0,0", "plughw:0...", or "hw:CARD=0[,DEV=0]" / "plughw:CARD=0[,DEV=0]"),
- * explicitly excluding secondary hardware cards (hw:1,*), USB audio, Bluetooth, UAC2, and virtual PCMs. */
+static const char *product_code_path = "/sys/firmware/devicetree/base/inmusic,product-code";
+static const char *alsa_sysfs_sound_root = "/sys/class/sound";
+
+static int alsa_read_trimmed_line(const char *path, char *buf, size_t cap) {
+    if (!path || !buf || cap < 2u) return 0;
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    size_t n = fread(buf, 1, cap - 1u, f);
+    fclose(f);
+    buf[n] = '\0';
+    for (size_t i = 0; i < n; i++) {
+        if (buf[i] == '\0' || buf[i] == '\r' || buf[i] == '\n') {
+            buf[i] = '\0';
+            break;
+        }
+    }
+    size_t len = strlen(buf);
+    while (len > 0u && (buf[len - 1u] == ' ' || buf[len - 1u] == '\t'))
+        buf[--len] = '\0';
+    return len > 0u;
+}
+
+static int alsa_path_ends_with_sound(const char *path) {
+    if (!path || !*path) return 0;
+    if (alsa_ascii_contains_ci(path, "/usb")) return 0;
+    size_t len = strlen(path);
+    if (len == 5u && alsa_ascii_eq_ci(path, "sound")) return 1;
+    return len >= 6u && path[len - 6u] == '/' && alsa_ascii_eq_ci(path + len - 5u, "sound");
+}
+
+static int alsa_card_index_is_internal_dac(const char *card_num, const char *board_code) {
+    char id_path[256], id[64];
+    int n = snprintf(id_path, sizeof id_path, "%s/card%s/id",
+                     alsa_sysfs_sound_root ? alsa_sysfs_sound_root : "/sys/class/sound",
+                     card_num);
+    if (n > 0 && (size_t)n < sizeof id_path && alsa_read_trimmed_line(id_path, id, sizeof id)) {
+        static const char *const deny_ids[] = {
+            "display", "controller", "uac2gadget", "loopback", "dummy", "bluealsa", "bluetooth"
+        };
+        for (size_t i = 0; i < sizeof deny_ids / sizeof *deny_ids; i++) {
+            if (alsa_ascii_contains_ci(id, deny_ids[i])) return 0;
+        }
+        if (board_code && board_code[0]) {
+            if (alsa_ascii_eq_ci(id, board_code)) return 1;
+            char dev_path[256], dev_link[256];
+            int dn = snprintf(dev_path, sizeof dev_path, "%s/card%s/device",
+                              alsa_sysfs_sound_root ? alsa_sysfs_sound_root : "/sys/class/sound",
+                              card_num);
+            if (dn > 0 && (size_t)dn < sizeof dev_path) {
+                ssize_t rl = readlink(dev_path, dev_link, sizeof dev_link - 1u);
+                if (rl > 0) {
+                    dev_link[rl] = '\0';
+                    if (alsa_path_ends_with_sound(dev_link)) return 1;
+                }
+            }
+            return 0;
+        }
+        return strcmp(card_num, "0") == 0;
+    }
+    /* No sysfs card entry (e.g. unit tests without /sys/class/sound): strict card 0 only. */
+    return strcmp(card_num, "0") == 0;
+}
+
+/* Accept strictly the primary internal AK4458 DAC playback device (dev 0, subdev 0).
+ * On SC5000/SC5000M/SC6000/SC6000M, USB Wheel Display & USB Controller occupy cards 0 & 1
+ * while the internal board codec (e.g. JP07) lands on card 2 (/sys/class/sound/card2/id=JP07).
+ * Match by sysfs card ID == board product code (or platform /sound device) so the true internal
+ * DAC binds regardless of USB probe order while still rejecting Display, Controller, secondary
+ * USB audio interfaces, Bluetooth, UAC2, and virtual PCMs. */
 static int alsa_pcm_is_dac_name(const char *name) {
     if (!name || !*name) return 0;
     if (alsa_ascii_prefix_ci(name, "bt")) return 0;
     static const char *const deny[] = {
-        "uac2gadget", "bluealsa", "bluetooth", "loopback", "null", "dummy", "dmix", "dsnoop"
+        "uac2gadget", "bluealsa", "bluetooth", "loopback", "null", "dummy", "dmix", "dsnoop",
+        "display", "controller"
     };
     for (size_t i = 0; i < sizeof deny / sizeof *deny; i++) {
         if (alsa_ascii_contains_ci(name, deny[i])) return 0;
@@ -281,13 +362,52 @@ static int alsa_pcm_is_dac_name(const char *name) {
     if (alsa_ascii_prefix_ci(name, "hw:")) p = name + 3;
     else if (alsa_ascii_prefix_ci(name, "plughw:")) p = name + 7;
     else return 0;
-    static const char *const primary_suffixes[] = {
-        "0", "0,0", "0,0,0", "card=0", "card=0,dev=0"
-    };
-    for (size_t i = 0; i < sizeof primary_suffixes / sizeof *primary_suffixes; i++) {
-        if (alsa_ascii_eq_ci(p, primary_suffixes[i])) return 1;
+
+    char card[32];
+    if (alsa_ascii_prefix_ci(p, "card=")) {
+        p += 5;
+        size_t len = 0;
+        while (p[len] && p[len] != ',') len++;
+        if (len == 0u || len >= sizeof card) return 0;
+        memcpy(card, p, len);
+        card[len] = '\0';
+        p += len;
+        if (*p != '\0') {
+            if (*p != ',') return 0;
+            p++;
+            if (!alsa_ascii_eq_ci(p, "dev=0")) return 0;
+        }
+    } else {
+        size_t len = 0;
+        while (p[len] && p[len] != ',') len++;
+        if (len == 0u || len >= sizeof card) return 0;
+        memcpy(card, p, len);
+        card[len] = '\0';
+        p += len;
+        if (*p != '\0') {
+            if (*p != ',') return 0;
+            p++;
+            if (!(alsa_ascii_eq_ci(p, "0") || alsa_ascii_eq_ci(p, "0,0"))) return 0;
+        }
     }
-    return 0;
+
+    char board_code[32] = "";
+    (void)alsa_read_trimmed_line(product_code_path, board_code, sizeof board_code);
+
+    int all_digits = 1;
+    for (size_t i = 0; card[i]; i++) {
+        if (card[i] < '0' || card[i] > '9') {
+            all_digits = 0;
+            break;
+        }
+    }
+    if (all_digits) {
+        if (card[0] == '0' && card[1] != '\0') return 0; /* reject leading zeros like hw:00 / hw:01 */
+        unsigned long idx = strtoul(card, NULL, 10);
+        if (idx > 31ul) return 0;
+        return alsa_card_index_is_internal_dac(card, board_code);
+    }
+    return board_code[0] != '\0' && alsa_ascii_eq_ci(card, board_code);
 }
 
 static int alsa_meta_unpack(const void *pcm, uint32_t m, struct alsa_pcm_info *out) {
@@ -356,6 +476,10 @@ static void alsa_pcm_record_dac(void *pcm, const char *name, unsigned rate, unsi
         (void)alsa_pcm_wait_dsp_idle();
         __atomic_store_n(&phono_primary_meta, meta, __ATOMIC_RELEASE);
         __atomic_store_n(&phono_primary_pcm, (uintptr_t)pcm, __ATOMIC_RELEASE);
+#ifndef ENGINE_UI_HOOK_TEST
+        fprintf(stderr, "engine-ui-hook: primary DAC bound (%s, %u Hz, %u ch, fmt=%d, access=%d)\n",
+                name ? name : "?", rate, channels, format, access);
+#endif
     }
     pthread_mutex_unlock(&alsa_dac_write_mu);
 }
@@ -577,10 +701,10 @@ int snd_pcm_hw_params(void *pcm, void *params) {
         (void)next_symbol(&alsa_state_cache, "snd_pcm_state");
         (void)next_symbol(&alsa_prepare_cache, "snd_pcm_prepare");
         (void)next_symbol(&alsa_close_cache, "snd_pcm_close");
-        int (*get_rate)(const void *, unsigned *, int *) = next_symbol(&alsa_hw_rate_cache, "snd_pcm_hw_params_get_rate");
-        int (*get_fmt)(const void *, int *) = next_symbol(&alsa_hw_fmt_cache, "snd_pcm_hw_params_get_format");
-        int (*get_ch)(const void *, unsigned *) = next_symbol(&alsa_hw_ch_cache, "snd_pcm_hw_params_get_channels");
-        int (*get_access)(const void *, int *) = next_symbol(&alsa_hw_access_cache, "snd_pcm_hw_params_get_access");
+        int (*get_rate)(const void *, unsigned *, int *) = next_symbol_ver(&alsa_hw_rate_cache, "snd_pcm_hw_params_get_rate", "ALSA_0.9.0rc4");
+        int (*get_fmt)(const void *, int *) = next_symbol_ver(&alsa_hw_fmt_cache, "snd_pcm_hw_params_get_format", "ALSA_0.9.0rc4");
+        int (*get_ch)(const void *, unsigned *) = next_symbol_ver(&alsa_hw_ch_cache, "snd_pcm_hw_params_get_channels", "ALSA_0.9.0rc4");
+        int (*get_access)(const void *, int *) = next_symbol_ver(&alsa_hw_access_cache, "snd_pcm_hw_params_get_access", "ALSA_0.9.0rc4");
         int (*stream)(void *) = next_symbol(&alsa_stream_cache, "snd_pcm_stream");
         const char *(*pcm_name)(void *) = next_symbol(&alsa_name_cache, "snd_pcm_name");
         int (*fmt_width)(int) = next_symbol(&alsa_fmt_width_cache, "snd_pcm_format_physical_width");
@@ -709,7 +833,6 @@ static int lim_enabled, gain_enabled; // gain_enabled: #64 auto_gain=1
 static int bt_out_pair;               // bt_out=: output pair sent to Bluetooth (default 0, the first)
 static unsigned pfx_time_ms;          // #162: zero OFF, otherwise 10..4000
 static const char *four_deck_settings = UI_ROOT "/settings.conf";
-static const char *product_code_path = "/sys/firmware/devicetree/base/inmusic,product-code";
 
 static void phono_read_initial_settings(void) {
     int is_p = player_board();
@@ -1379,11 +1502,25 @@ static void lim_poll_step(int fs_event, int inotify_active) {
 #endif
     }
     int phono_ok = player_bypass && hf_on(HF_DSP_GUARDS) && hf_on(HF_PHONO_OUT);
+    int eff_phono_a = phono_ok ? phono_a : SC_PHONO_LINE;
+    int eff_phono_b = phono_ok ? phono_b : SC_PHONO_LINE;
     __atomic_store_n(&lim_enabled, on, __ATOMIC_RELAXED);
     __atomic_store_n(&gain_enabled, gain, __ATOMIC_RELAXED);
     __atomic_store_n(&phono_is_player, player_bypass, __ATOMIC_RELEASE);
-    __atomic_store_n(&phono_mode[0], phono_ok ? phono_a : SC_PHONO_LINE, __ATOMIC_RELEASE);
-    __atomic_store_n(&phono_mode[1], phono_ok ? phono_b : SC_PHONO_LINE, __ATOMIC_RELEASE);
+    __atomic_store_n(&phono_mode[0], eff_phono_a, __ATOMIC_RELEASE);
+    __atomic_store_n(&phono_mode[1], eff_phono_b, __ATOMIC_RELEASE);
+#ifndef ENGINE_UI_HOOK_TEST
+    static int logged_phono_a = -1, logged_phono_b = -1;
+    if (eff_phono_a != logged_phono_a || eff_phono_b != logged_phono_b) {
+        int had_prev = (logged_phono_a >= 0);
+        logged_phono_a = eff_phono_a;
+        logged_phono_b = eff_phono_b;
+        if (had_prev || eff_phono_a != SC_PHONO_LINE || eff_phono_b != SC_PHONO_LINE)
+            fprintf(stderr, "engine-ui-hook: phono output A=%d B=%d (dac=%s)\n",
+                    eff_phono_a, eff_phono_b,
+                    __atomic_load_n(&phono_primary_pcm, __ATOMIC_ACQUIRE) ? "bound" : "unbound");
+    }
+#endif
     __atomic_store_n(&drive_protect_enabled, hf_on(HF_DRIVE_PROTECT) ? dprot : 0, __ATOMIC_RELEASE);
     __atomic_store_n(&bt_out_pair, btout, __ATOMIC_RELAXED);
     __atomic_store_n(&pfx_time_ms, timing.enabled ? timing.ms : 0, __ATOMIC_RELEASE);
@@ -6278,6 +6415,15 @@ static void rbx_fill(void *db, long long track, const char *sql, int n) {
     if (result) fprintf(stderr, "engine-ui-hook: rekordbox analysis for track %lld (%lld): %s\n", track, id, result);
 }
 
+// Engine 5.4.0 reads the jog-wheel cover by AlbumArt id before the analysis row: a streamed
+// track's staged cover goes in at that bind, so the very first load shows it.
+static void rbx_fill_album_art(void *db, long long id) {
+    analysis_filling = 1;
+    int changed = sc_rbx_fill_album_art(&rbx_sqlite, db, id);
+    analysis_filling = 0;
+    if (changed > 0) fprintf(stderr, "engine-ui-hook: streaming cover for album art %lld applied\n", id);
+}
+
 static pthread_mutex_t stream_ov_log_mu = PTHREAD_MUTEX_INITIALIZER;
 static struct {
     long long track;
@@ -6372,6 +6518,10 @@ static int rbx_bind(void *stmt, int i, long long value) {
                                        ? sc_shadow_analysis_bound(s) : 0;
             const int perf_read = (!track_read && after && sc_sql_istarts_with_n(after, -1, "tr", 2))
                                       ? sc_rbx_analysis_bound(s) : 0;
+            const int art_read = (!track_read && !perf_read && rbx_prepare_original && after &&
+                                  sc_sql_istarts_with_n(after, -1, "GET_ALBUM_ART_SIZE", 18))
+                                     ? sc_rbx_album_art_bound(s) : 0;
+            if (art_read) rbx_fill_album_art(rbx_statement_db(stmt), value);
             if (track_read || perf_read) {
                 const char *drive = sc_rbs_enabled ? sc_rbs_drive(&rbx_sqlite, rbx_statement_db(stmt)) : NULL;
                 if (drive)
@@ -7288,9 +7438,11 @@ static int shadow_step(void *stmt) {
 AZ04_EXEMPT("Batch 3: peer shadow instant analysis awaiting AZ04 RE")
 A32_ONLY static void install_shadow_analysis(uintptr_t base, size_t page) {
     // Same Gen-1 SQLite bind site as the rekordbox analysis hook. bind_int
-    // sign-extends r2 into r3 then branches to bind_int64.
+    // sign-extends r2 into r3 then branches to bind_int64. Peer shadow copies are
+    // players with four-deck only; Offline Library copies (gateway) fill on every board.
     const struct shadow_gen1_sites *sg = shadow_gen1_for(build->name);
-    if (!hf_on(HF_FOUR_DECK) || !sg || !player_board() || !rbx_bind_original) return;
+    const int peer = hf_on(HF_FOUR_DECK) && player_board();
+    if ((!peer && !hf_on(HF_GATEWAY)) || !sg || !rbx_bind_original) return;
     const uint32_t *api = (const void *)(base + build->sqlite_api);
     uintptr_t step = base + sg->step_fn, analyze = base + sg->analyze_fn;
     const uintptr_t load_call = base + sg->load_call;
@@ -7298,36 +7450,44 @@ A32_ONLY static void install_shadow_analysis(uintptr_t base, size_t page) {
     const uint32_t analyze_prefix[] = {0xe16d42f4, 0xe1cd60f8};
     if (api[65] != base + sg->last_insert_fn || api[94] != step ||
         memcmp((const void *)step, step_prefix, sizeof step_prefix) ||
-        memcmp((const void *)analyze, analyze_prefix, sizeof analyze_prefix) ||
-        memcmp((const void *)load_call, sg->load_analysis, sizeof sg->load_analysis)) return;
+        (peer && (memcmp((const void *)analyze, analyze_prefix, sizeof analyze_prefix) ||
+                  memcmp((const void *)load_call, sg->load_analysis, sizeof sg->load_analysis)))) return;
     // Relocate step's entry literal load. The original body still adds its PC.
     const uint32_t step_stub[] = {0xe59f3008, step_prefix[1], 0xe51ff004,
         (uint32_t)(step + 8), *(const uint32_t *)(step + 8 + 0xd88)};
     shadow_step_original = rx_code(step_stub, sizeof step_stub, page);
-    shadow_analyze_original = function_trampoline(analyze, page);
-    if (!shadow_step_original || !shadow_analyze_original) return;
-    shadow_deck_load_return = load_call + sizeof sg->load_analysis;
+    if (peer) shadow_analyze_original = function_trampoline(analyze, page);
+    if (!shadow_step_original || (peer && !shadow_analyze_original)) return;
     shadow_last_insert = (long long (*)(void *))(uintptr_t)api[65];
     shadow_sqlite.exec = sqlite_exec_original;
     shadow_sqlite.filename = (const char *(*)(void *, const char *))(uintptr_t)api[180];
-    redirect_function(HF_FOUR_DECK, step, shadow_step, page);
-    redirect_function(HF_FOUR_DECK, analyze, shadow_analyze, page);
-    shadow_analyze_installed = 1;
-    const uintptr_t queue_loaded_call = base + sg->queue_loaded_call;
-    const uint32_t queue_loaded_code[] = {0xe59330d8, 0xe12fff33};
-    uintptr_t *loaded_slot = (uintptr_t *)(base + sg->loaded_slot);
-    if (!memcmp((const void *)queue_loaded_call, queue_loaded_code, sizeof queue_loaded_code) &&
-        *loaded_slot == base + sg->loaded_fn) {
-        shadow_queue_loaded_return = queue_loaded_call + sizeof queue_loaded_code;
-        patch_pointer(HF_FOUR_DECK, loaded_slot, (uintptr_t)shadow_loaded_on_deck, page);
-        shadow_loaded_slot_installed = 1;
-        install_shadow_regrid(base, page);
+    sc_shadow_peers_enabled = peer;
+    if (peer) {
+        shadow_deck_load_return = load_call + sizeof sg->load_analysis;
+        redirect_function(HF_FOUR_DECK, step, shadow_step, page);
+        redirect_function(HF_FOUR_DECK, analyze, shadow_analyze, page);
+        shadow_analyze_installed = 1;
+        const uintptr_t queue_loaded_call = base + sg->queue_loaded_call;
+        const uint32_t queue_loaded_code[] = {0xe59330d8, 0xe12fff33};
+        uintptr_t *loaded_slot = (uintptr_t *)(base + sg->loaded_slot);
+        if (!memcmp((const void *)queue_loaded_call, queue_loaded_code, sizeof queue_loaded_code) &&
+            *loaded_slot == base + sg->loaded_fn) {
+            shadow_queue_loaded_return = queue_loaded_call + sizeof queue_loaded_code;
+            patch_pointer(HF_FOUR_DECK, loaded_slot, (uintptr_t)shadow_loaded_on_deck, page);
+            shadow_loaded_slot_installed = 1;
+            install_shadow_regrid(base, page);
+        }
+    } else {
+        redirect_function(HF_GATEWAY, step, shadow_step, page);
     }
     shadow_analysis_enabled = 1;
     // The gateway or the stage fill already installed the dispatcher when enabled. Shadow alone owns it otherwise.
-    if (!rbx_bind_installed) redirect_function(HF_FOUR_DECK, (uintptr_t)api[5], rbx_bind, page);
+    if (!rbx_bind_installed) {
+        if (peer) redirect_function(HF_FOUR_DECK, (uintptr_t)api[5], rbx_bind, page);
+        else redirect_function(HF_GATEWAY, (uintptr_t)api[5], rbx_bind, page);
+    }
     rbx_bind_installed = 1;
-    fprintf(stderr, "engine-ui-hook: shadow analysis hooks installed\n");
+    fprintf(stderr, "engine-ui-hook: shadow analysis hooks installed (%s)\n", peer ? "peer copies + Offline Library" : "Offline Library");
 }
 
 A32_ONLY static void install_sqlite_hooks(uintptr_t base, size_t page) {

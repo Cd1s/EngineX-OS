@@ -4,11 +4,16 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha1"
+	"database/sql"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -21,7 +26,9 @@ import (
 	"sync"
 	"time"
 	"unicode/utf16"
+	"unicode/utf8"
 
+	"github.com/Cd1s/EngineX-OS/pkg/deemixclient"
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
 )
 
@@ -31,6 +38,9 @@ const (
 	offlineMaxTagReadBytes   = 256 << 10
 	offlineMaxDownloadTracks = 500
 	offlineDownloadWorkers   = 2
+	offlinePreparedSubdir    = "Offline"
+	offlineRBXA1Magic        = "RBXA1"
+	offlineRBXA1MaxBytes     = 8 << 20
 )
 
 type offlineServiceDef struct {
@@ -179,8 +189,23 @@ type offlineDownloadResp struct {
 	Active     bool   `json:"active"`
 }
 
+type offlinePrepareReq struct {
+	Service string `json:"service"`
+	ID      string `json:"id"`
+	Path    string `json:"path"`
+}
+
+type offlinePrepareResp struct {
+	OK          bool   `json:"ok"`
+	Path        string `json:"path"`
+	Title       string `json:"title"`
+	Artist      string `json:"artist"`
+	HasAnalysis bool   `json:"hasAnalysis"`
+}
+
 type offlineLibrary struct {
 	mu     sync.Mutex
+	prepMu sync.Mutex
 	active map[string]bool // "<service>:<playlistId>" currently downloading
 	sem    chan struct{}
 	wg     sync.WaitGroup
@@ -794,19 +819,425 @@ type offlineSnapshot struct {
 	TotalBytes  int64
 }
 
-func (s *Server) gatewayTrackMetadataSnapshot() map[string]providers.Track {
-	out := map[string]providers.Track{}
-	if s.tidal == nil {
+type offlineGWEntry struct {
+	Track providers.Track
+	GWIDs []int64
+}
+
+type offlineSTMTrackMeta struct {
+	Title    string
+	Artist   string
+	Album    string
+	Duration int
+	BPM      float64
+}
+
+type offlinePerfBlobs struct {
+	TrackData []byte
+	Overview  []byte
+	Beats     []byte
+	QuickCues []byte
+	Loops     []byte
+}
+
+func offlineEngineDBDir() string {
+	return filepath.Join(shadowDataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library/Database2")
+}
+
+func openReadOnlySQLite(dbPath string) (*sql.DB, error) {
+	st, err := os.Stat(dbPath)
+	if err != nil || !st.Mode().IsRegular() {
+		if err == nil {
+			err = fs.ErrNotExist
+		}
+		return nil, err
+	}
+	dsn := (&url.URL{Scheme: "file", Path: dbPath}).String() + "?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(500)"
+	return sql.Open("sqlite", dsn)
+}
+
+func offlineTrackArtist(t providers.Track) string {
+	if a := strings.TrimSpace(t.Artist); a != "" {
+		return a
+	}
+	if len(t.Artists) > 0 {
+		return strings.TrimSpace(strings.Join(t.Artists, ", "))
+	}
+	return ""
+}
+
+func (s *Server) loadOfflineGatewayMeta() (map[string]offlineGWEntry, map[string]offlineGWEntry) {
+	byKey := map[string]offlineGWEntry{}
+	byID := map[string]offlineGWEntry{}
+
+	add := func(gwID int64, tr providers.Track) {
+		tid := strings.TrimSpace(tr.ID)
+		if tid == "" {
+			return
+		}
+		tr.Title = strings.TrimSpace(tr.Title)
+		tr.Artist = offlineTrackArtist(tr)
+		tr.Album = strings.TrimSpace(tr.Album)
+		tr.Key = strings.TrimSpace(tr.Key)
+
+		merge := func(m map[string]offlineGWEntry, k string) {
+			e := m[k]
+			if e.Track.Title == "" && tr.Title != "" {
+				e.Track.Title = tr.Title
+			}
+			if e.Track.Artist == "" && tr.Artist != "" {
+				e.Track.Artist = tr.Artist
+			}
+			if e.Track.Album == "" && tr.Album != "" {
+				e.Track.Album = tr.Album
+			}
+			if e.Track.DurationMS == 0 && tr.DurationMS > 0 {
+				e.Track.DurationMS = tr.DurationMS
+			}
+			if e.Track.BPM == 0 && tr.BPM > 0 {
+				e.Track.BPM = tr.BPM
+			}
+			if e.Track.Key == "" && tr.Key != "" {
+				e.Track.Key = tr.Key
+			}
+			if e.Track.Provider == "" && isOfflineService(tr.Provider) {
+				e.Track.Provider = tr.Provider
+			}
+			if e.Track.ID == "" {
+				e.Track.ID = tid
+			}
+			if gwID > 0 && !slices.Contains(e.GWIDs, gwID) {
+				e.GWIDs = append(e.GWIDs, gwID)
+			}
+			m[k] = e
+		}
+
+		if isOfflineService(tr.Provider) {
+			merge(byKey, offlineTrackKey(tr.Provider, tid))
+		}
+		merge(byID, tid)
+	}
+
+	if s.tidal != nil {
+		s.tidal.mu.Lock()
+		for gwID, ref := range s.tidal.tracks {
+			add(gwID, ref.track)
+		}
+		s.tidal.mu.Unlock()
+	}
+
+	if gwPath := filepath.Join(s.offlineStateDir(), "gateway-tracks.json"); gwPath != "" {
+		if b, err := os.ReadFile(gwPath); err == nil {
+			var saved savedTracks
+			if json.Unmarshal(b, &saved) == nil {
+				for _, r := range saved.Tracks {
+					add(r.ID, r.Track)
+				}
+			}
+		}
+	}
+
+	for k, e := range byKey {
+		sort.Slice(e.GWIDs, func(i, j int) bool { return e.GWIDs[i] > e.GWIDs[j] })
+		byKey[k] = e
+	}
+	for k, e := range byID {
+		sort.Slice(e.GWIDs, func(i, j int) bool { return e.GWIDs[i] > e.GWIDs[j] })
+		byID[k] = e
+	}
+	return byKey, byID
+}
+
+func loadOfflineSTMTrackMeta() map[int64]offlineSTMTrackMeta {
+	out := map[int64]offlineSTMTrackMeta{}
+	db, err := openReadOnlySQLite(filepath.Join(offlineEngineDBDir(), "stm.db"))
+	if err != nil {
 		return out
 	}
-	s.tidal.mu.Lock()
-	defer s.tidal.mu.Unlock()
-	for _, ref := range s.tidal.tracks {
-		if isOfflineService(ref.track.Provider) && ref.track.ID != "" {
-			out[offlineTrackKey(ref.track.Provider, ref.track.ID)] = ref.track
+	defer db.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	colRows, err := db.QueryContext(ctx, `PRAGMA table_info('Track')`)
+	if err != nil {
+		return out
+	}
+	cols := map[string]bool{}
+	for colRows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dflt sql.NullString
+		if colRows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk) == nil {
+			cols[strings.ToLower(name)] = true
+		}
+	}
+	colRows.Close()
+	if !cols["uri"] || !cols["title"] {
+		return out
+	}
+
+	artistExpr := "''"
+	if cols["artist"] {
+		artistExpr = "COALESCE(artist, '')"
+	}
+	albumExpr := "''"
+	if cols["album"] {
+		albumExpr = "COALESCE(album, '')"
+	}
+	lenExpr := "0"
+	if cols["length"] {
+		lenExpr = "COALESCE(length, 0)"
+	}
+	bpmExpr := "0"
+	switch {
+	case cols["bpmanalyzed"] && cols["bpm"]:
+		bpmExpr = "COALESCE(bpmAnalyzed, bpm, 0)"
+	case cols["bpmanalyzed"]:
+		bpmExpr = "COALESCE(bpmAnalyzed, 0)"
+	case cols["bpm"]:
+		bpmExpr = "COALESCE(bpm, 0)"
+	}
+
+	q := fmt.Sprintf(
+		`SELECT COALESCE(uri, ''), COALESCE(title, ''), %s, %s, %s, %s FROM Track WHERE uri LIKE 'streaming://TIDAL/Track/%%'`,
+		artistExpr, albumExpr, lenExpr, bpmExpr,
+	)
+	rows, err := db.QueryContext(ctx, q)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var uri, title, artist, album string
+		var dur int
+		var bpm float64
+		if rows.Scan(&uri, &title, &artist, &album, &dur, &bpm) != nil {
+			continue
+		}
+		rawID, ok := strings.CutPrefix(uri, "streaming://TIDAL/Track/")
+		if !ok {
+			continue
+		}
+		gwID, err := strconv.ParseInt(rawID, 10, 64)
+		if err != nil || gwID <= 0 {
+			continue
+		}
+		out[gwID] = offlineSTMTrackMeta{
+			Title:    strings.TrimSpace(title),
+			Artist:   strings.TrimSpace(artist),
+			Album:    strings.TrimSpace(album),
+			Duration: dur,
+			BPM:      bpm,
 		}
 	}
 	return out
+}
+
+func isBareNumericAudioBase(base string) bool {
+	stem := strings.TrimSuffix(base, filepath.Ext(base))
+	if stem == "" {
+		return false
+	}
+	for i := 0; i < len(stem); i++ {
+		if stem[i] < '0' || stem[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isPlaceholderOfflineTitle(title, id, base string) bool {
+	t := strings.TrimSpace(title)
+	if t == "" {
+		return true
+	}
+	stem := strings.TrimSuffix(base, filepath.Ext(base))
+	if t == base || t == stem {
+		return true
+	}
+	if id != "" && t == id && isBareNumericAudioBase(base) {
+		return true
+	}
+	return false
+}
+
+func offlineSafeDir(service, id, fallbackBase string) string {
+	raw := strings.TrimSpace(id)
+	if raw == "" {
+		raw = strings.TrimSuffix(fallbackBase, filepath.Ext(fallbackBase))
+	}
+	if svc := strings.TrimSpace(service); svc != "" {
+		raw = svc + "-" + raw
+	}
+	var b strings.Builder
+	b.Grow(len(raw))
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	out := strings.TrimLeft(b.String(), ".")
+	if out == "" || out == "." || out == ".." {
+		sum := sha1.Sum([]byte(raw))
+		return "track-" + hex.EncodeToString(sum[:8])
+	}
+	if len(out) > 128 {
+		sum := sha1.Sum([]byte(raw))
+		out = out[:111] + "-" + hex.EncodeToString(sum[:8])
+	}
+	return out
+}
+
+func encodeOfflineRBXA1(p offlinePerfBlobs) ([]byte, bool) {
+	if len(p.TrackData) <= 4 || len(p.Overview) <= 4 || len(p.Beats) <= 4 {
+		return nil, false
+	}
+	blobs := [][]byte{p.TrackData, p.Overview, p.Beats, p.QuickCues, p.Loops}
+	total := len(offlineRBXA1Magic)
+	for _, b := range blobs {
+		if len(b)+4 > offlineRBXA1MaxBytes-total {
+			return nil, false
+		}
+		total += 4 + len(b)
+	}
+	out := make([]byte, 0, total)
+	out = append(out, offlineRBXA1Magic...)
+	var sz [4]byte
+	for _, b := range blobs {
+		binary.LittleEndian.PutUint32(sz[:], uint32(len(b)))
+		out = append(out, sz[:]...)
+		out = append(out, b...)
+	}
+	return out, true
+}
+
+func queryPerfRow(ctx context.Context, db *sql.DB, query string, args ...any) (offlinePerfBlobs, bool) {
+	var p offlinePerfBlobs
+	err := db.QueryRowContext(ctx, query, args...).Scan(&p.TrackData, &p.Overview, &p.Beats, &p.QuickCues, &p.Loops)
+	if err != nil {
+		return offlinePerfBlobs{}, false
+	}
+	if len(p.TrackData) <= 4 || len(p.Overview) <= 4 || len(p.Beats) <= 4 {
+		return offlinePerfBlobs{}, false
+	}
+	return p, true
+}
+
+func lookupOfflinePerfData(gwIDs []int64, realPath, title, artist string) (offlinePerfBlobs, bool) {
+	dbDir := offlineEngineDBDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	// 1. Primary: read-only stm.db (never require t.isAnalyzed = 1 because Engine
+	// leaves isAnalyzed = 0 on analyzed stm.db streaming tracks).
+	if db, err := openReadOnlySQLite(filepath.Join(dbDir, "stm.db")); err == nil {
+		defer db.Close()
+		for _, gwID := range gwIDs {
+			if gwID <= 0 {
+				continue
+			}
+			uri := fmt.Sprintf("streaming://TIDAL/Track/%d", gwID)
+			if p, ok := queryPerfRow(ctx, db, `
+				SELECT p.trackData, p.overviewWaveFormData, p.beatData, p.quickCues, p.loops
+				FROM Track t
+				JOIN PerformanceData p ON p.trackId = t.id
+				WHERE t.uri = ?
+				  AND length(p.trackData) > 4
+				  AND length(p.overviewWaveFormData) > 4
+				  AND length(p.beatData) > 4
+				ORDER BY t.id DESC
+				LIMIT 1`, uri); ok {
+				return p, true
+			}
+		}
+		if title != "" {
+			if artist != "" {
+				if p, ok := queryPerfRow(ctx, db, `
+					SELECT p.trackData, p.overviewWaveFormData, p.beatData, p.quickCues, p.loops
+					FROM Track t
+					JOIN PerformanceData p ON p.trackId = t.id
+					WHERE t.title = ? AND t.artist = ?
+					  AND length(p.trackData) > 4
+					  AND length(p.overviewWaveFormData) > 4
+					  AND length(p.beatData) > 4
+					ORDER BY t.id DESC
+					LIMIT 1`, title, artist); ok {
+					return p, true
+				}
+			} else {
+				if p, ok := queryPerfRow(ctx, db, `
+					SELECT p.trackData, p.overviewWaveFormData, p.beatData, p.quickCues, p.loops
+					FROM Track t
+					JOIN PerformanceData p ON p.trackId = t.id
+					WHERE t.title = ? AND COALESCE(t.artist, '') = ''
+					  AND length(p.trackData) > 4
+					  AND length(p.overviewWaveFormData) > 4
+					  AND length(p.beatData) > 4
+					ORDER BY t.id DESC
+					LIMIT 1`, title); ok {
+					return p, true
+				}
+			}
+		}
+	}
+
+	// 2. Fallback: read-only m.db by path basename suffix or exact (title, artist).
+	if db, err := openReadOnlySQLite(filepath.Join(dbDir, "m.db")); err == nil {
+		defer db.Close()
+		base := filepath.Base(realPath)
+		suffix := "/" + base
+		suffixRunes := utf8.RuneCountInString(suffix)
+		if base != "" {
+			if p, ok := queryPerfRow(ctx, db, `
+				SELECT p.trackData, p.overviewWaveFormData, p.beatData, p.quickCues, p.loops
+				FROM Track t
+				JOIN PerformanceData p ON p.trackId = t.id
+				WHERE (t.path = ? OR (length(t.path) >= ? AND substr(t.path, length(t.path) - ? + 1) = ?))
+				  AND length(p.trackData) > 4
+				  AND length(p.overviewWaveFormData) > 4
+				  AND length(p.beatData) > 4
+				ORDER BY t.id DESC
+				LIMIT 1`, base, suffixRunes, suffixRunes, suffix); ok {
+				return p, true
+			}
+		}
+		if title != "" {
+			if artist != "" {
+				if p, ok := queryPerfRow(ctx, db, `
+					SELECT p.trackData, p.overviewWaveFormData, p.beatData, p.quickCues, p.loops
+					FROM Track t
+					JOIN PerformanceData p ON p.trackId = t.id
+					WHERE t.title = ? AND t.artist = ?
+					  AND length(p.trackData) > 4
+					  AND length(p.overviewWaveFormData) > 4
+					  AND length(p.beatData) > 4
+					ORDER BY t.id DESC
+					LIMIT 1`, title, artist); ok {
+					return p, true
+				}
+			} else {
+				if p, ok := queryPerfRow(ctx, db, `
+					SELECT p.trackData, p.overviewWaveFormData, p.beatData, p.quickCues, p.loops
+					FROM Track t
+					JOIN PerformanceData p ON p.trackId = t.id
+					WHERE t.title = ? AND COALESCE(t.artist, '') = ''
+					  AND length(p.trackData) > 4
+					  AND length(p.overviewWaveFormData) > 4
+					  AND length(p.beatData) > 4
+					ORDER BY t.id DESC
+					LIMIT 1`, title); ok {
+					return p, true
+				}
+			}
+		}
+	}
+
+	return offlinePerfBlobs{}, false
 }
 
 func (s *Server) scanOfflineLibrary() offlineSnapshot {
@@ -825,7 +1256,7 @@ func (s *Server) scanOfflineLibrary() offlineSnapshot {
 	}
 	s.offline.mu.Unlock()
 
-	gwMeta := s.gatewayTrackMetadataSnapshot()
+	gwByKey, gwByID := s.loadOfflineGatewayMeta()
 
 	// Resolve real streamDir if it exists on disk.
 	type diskFile struct {
@@ -861,15 +1292,69 @@ func (s *Server) scanOfflineLibrary() offlineSnapshot {
 		delete(sourcesMap, sourcesRootKey)
 	}
 
+	// Index store metadata by path/base and collect files claimed by non-Deezer services
+	// so Deemix backing files (e.g. NetEase/Spotify -> <deezerId>.flac) never duplicate under Deezer.
+	storeByPath := map[string]offlineTrackRec{}
+	storeByBase := map[string]offlineTrackRec{}
+	nonDeezerClaimedPaths := map[string]bool{}
+	resolveRecFile := func(rec offlineTrackRec) (diskFile, bool) {
+		if rec.Path != "" {
+			if d, ok := filesByPath[rec.Path]; ok {
+				return d, true
+			}
+			if d, ok := filesByBase[filepath.Base(rec.Path)]; ok {
+				return d, true
+			}
+		}
+		if name := sourcesMap[offlineTrackKey(rec.Service, rec.ID)]; name != "" {
+			if d, ok := filesByBase[filepath.Base(name)]; ok {
+				return d, true
+			}
+		}
+		return diskFile{}, false
+	}
+	for _, rec := range store.Tracks {
+		if !isOfflineService(rec.Service) || !isSafeOfflineID(rec.ID) {
+			continue
+		}
+		df, ok := resolveRecFile(rec)
+		if !ok {
+			continue
+		}
+		if rec.Service != "deezer" {
+			nonDeezerClaimedPaths[df.path] = true
+		}
+		if prev, exists := storeByPath[df.path]; !exists || (isPlaceholderOfflineTitle(prev.Title, prev.ID, df.base) && !isPlaceholderOfflineTitle(rec.Title, rec.ID, df.base)) {
+			storeByPath[df.path] = rec
+			storeByBase[df.base] = rec
+		}
+	}
+	for k, name := range sourcesMap {
+		svc, id, ok := strings.Cut(k, ":")
+		if !ok || !isOfflineService(svc) || !isSafeOfflineID(id) || svc == "deezer" {
+			continue
+		}
+		if df, exists := filesByBase[filepath.Base(name)]; exists {
+			nonDeezerClaimedPaths[df.path] = true
+		}
+	}
+
+	var stmLoaded bool
+	var stmMeta map[int64]offlineSTMTrackMeta
+	getSTMMeta := func() map[int64]offlineSTMTrackMeta {
+		if !stmLoaded {
+			stmLoaded = true
+			stmMeta = loadOfflineSTMTrackMeta()
+		}
+		return stmMeta
+	}
+
 	// Track entries keyed by "<service>:<id>".
 	tracksByKey := map[string]offlineTrackView{}
 	usedFiles := map[string]bool{}
 	uniqueCountedPaths := map[string]int64{}
 
-	addTrack := func(svc, id string, df diskFile, rec *offlineTrackRec) {
-		if !isOfflineService(svc) || !isSafeOfflineID(id) {
-			return
-		}
+	buildTrack := func(svc, id string, df diskFile, rec *offlineTrackRec) (offlineTrackView, bool) {
 		key := offlineTrackKey(svc, id)
 		tv := offlineTrackView{
 			ID:        id,
@@ -879,21 +1364,46 @@ func (s *Server) scanOfflineLibrary() offlineSnapshot {
 			Path:      df.path,
 			Cached:    true,
 		}
-		if rec != nil {
-			tv.Title = rec.Title
-			tv.Artist = rec.Artist
-			tv.Album = rec.Album
-			tv.Duration = rec.Duration
-			tv.BPM = rec.BPM
-			tv.Key = rec.Key
-			tv.ArtURL = rec.ArtURL
+		applyRec := func(r offlineTrackRec) {
+			if tv.Title == "" && !isPlaceholderOfflineTitle(r.Title, r.ID, df.base) {
+				tv.Title = strings.TrimSpace(r.Title)
+			}
+			if tv.Artist == "" {
+				tv.Artist = strings.TrimSpace(r.Artist)
+			}
+			if tv.Album == "" {
+				tv.Album = strings.TrimSpace(r.Album)
+			}
+			if tv.Duration == 0 && r.Duration > 0 {
+				tv.Duration = r.Duration
+			}
+			if tv.BPM == 0 && r.BPM > 0 {
+				tv.BPM = r.BPM
+			}
+			if tv.Key == "" && r.Key != "" {
+				tv.Key = r.Key
+			}
+			if tv.ArtURL == "" && r.ArtURL != "" && !isPlaceholderOfflineTitle(r.Title, r.ID, df.base) {
+				tv.ArtURL = r.ArtURL
+			}
 		}
-		if gm, ok := gwMeta[key]; ok {
-			if tv.Title == "" {
+		if rec != nil {
+			applyRec(*rec)
+		}
+		if r, ok := storeByPath[df.path]; ok {
+			applyRec(r)
+		} else if r, ok := storeByBase[df.base]; ok {
+			applyRec(r)
+		}
+
+		var gwIDs []int64
+		applyGW := func(e offlineGWEntry) {
+			gm := e.Track
+			if tv.Title == "" && !isPlaceholderOfflineTitle(gm.Title, id, df.base) {
 				tv.Title = strings.TrimSpace(gm.Title)
 			}
 			if tv.Artist == "" {
-				tv.Artist = strings.TrimSpace(gm.Artist)
+				tv.Artist = offlineTrackArtist(gm)
 			}
 			if tv.Album == "" {
 				tv.Album = strings.TrimSpace(gm.Album)
@@ -907,10 +1417,47 @@ func (s *Server) scanOfflineLibrary() offlineSnapshot {
 			if tv.Key == "" && gm.Key != "" {
 				tv.Key = gm.Key
 			}
+			for _, gid := range e.GWIDs {
+				if !slices.Contains(gwIDs, gid) {
+					gwIDs = append(gwIDs, gid)
+				}
+			}
 		}
-		if tv.Title == "" || tv.Duration == 0 {
+		if e, ok := gwByKey[key]; ok {
+			applyGW(e)
+		}
+		if e, ok := gwByID[id]; ok {
+			applyGW(e)
+		}
+
+		if (tv.Title == "" || tv.Artist == "" || tv.Duration == 0 || tv.BPM == 0) && len(gwIDs) > 0 {
+			sm := getSTMMeta()
+			for _, gid := range gwIDs {
+				m, ok := sm[gid]
+				if !ok {
+					continue
+				}
+				if tv.Title == "" && !isPlaceholderOfflineTitle(m.Title, id, df.base) {
+					tv.Title = m.Title
+				}
+				if tv.Artist == "" && m.Artist != "" {
+					tv.Artist = m.Artist
+				}
+				if tv.Album == "" && m.Album != "" {
+					tv.Album = m.Album
+				}
+				if tv.Duration == 0 && m.Duration > 0 {
+					tv.Duration = m.Duration
+				}
+				if tv.BPM == 0 && m.BPM > 0 {
+					tv.BPM = m.BPM
+				}
+			}
+		}
+
+		if tv.Title == "" || tv.Artist == "" || tv.Duration == 0 {
 			tags := readBasicAudioTags(df.path)
-			if tv.Title == "" && tags.Title != "" {
+			if tv.Title == "" && !isPlaceholderOfflineTitle(tags.Title, id, df.base) {
 				tv.Title = tags.Title
 			}
 			if tv.Artist == "" && tags.Artist != "" {
@@ -923,12 +1470,23 @@ func (s *Server) scanOfflineLibrary() offlineSnapshot {
 				tv.Duration = tags.Duration
 			}
 		}
+
+		hasRealTitle := strings.TrimSpace(tv.Title) != ""
 		if tv.Title == "" {
-			tv.Title = strings.TrimSuffix(df.base, filepath.Ext(df.base))
+			if rec != nil && strings.TrimSpace(rec.Title) != "" {
+				tv.Title = strings.TrimSpace(rec.Title)
+			} else {
+				tv.Title = strings.TrimSuffix(df.base, filepath.Ext(df.base))
+			}
 		}
 		if tv.ArtURL == "" {
 			tv.ArtURL = buildOfflineArtURL(tv.Title, tv.Artist)
 		}
+		return tv, hasRealTitle
+	}
+
+	commitTrack := func(svc, id string, df diskFile, tv offlineTrackView) {
+		key := offlineTrackKey(svc, id)
 		tracksByKey[key] = tv
 		usedFiles[df.path] = true
 		uniqueCountedPaths[df.path] = df.info.Size()
@@ -939,26 +1497,16 @@ func (s *Server) scanOfflineLibrary() offlineSnapshot {
 		if !isOfflineService(rec.Service) || !isSafeOfflineID(rec.ID) {
 			continue
 		}
-		var df diskFile
-		var found bool
-		if rec.Path != "" {
-			if d, ok := filesByPath[rec.Path]; ok {
-				df, found = d, true
-			} else if d, ok := filesByBase[filepath.Base(rec.Path)]; ok {
-				df, found = d, true
-			}
-		}
+		df, found := resolveRecFile(rec)
 		if !found {
-			if name := sourcesMap[offlineTrackKey(rec.Service, rec.ID)]; name != "" {
-				if d, ok := filesByBase[filepath.Base(name)]; ok {
-					df, found = d, true
-				}
-			}
+			continue
 		}
-		if found {
-			r := rec
-			addTrack(rec.Service, rec.ID, df, &r)
+		if rec.Service == "deezer" && nonDeezerClaimedPaths[df.path] && isPlaceholderOfflineTitle(rec.Title, rec.ID, df.base) {
+			continue
 		}
+		r := rec
+		tv, _ := buildTrack(rec.Service, rec.ID, df, &r)
+		commitTrack(rec.Service, rec.ID, df, tv)
 	}
 
 	// 2. Discover files referenced by .sources.json not yet in offline-library.json.
@@ -970,9 +1518,15 @@ func (s *Server) scanOfflineLibrary() offlineSnapshot {
 		if _, exists := tracksByKey[offlineTrackKey(svc, id)]; exists {
 			continue
 		}
-		if df, exists := filesByBase[filepath.Base(name)]; exists {
-			addTrack(svc, id, df, nil)
+		df, exists := filesByBase[filepath.Base(name)]
+		if !exists {
+			continue
 		}
+		if svc == "deezer" && nonDeezerClaimedPaths[df.path] {
+			continue
+		}
+		tv, _ := buildTrack(svc, id, df, nil)
+		commitTrack(svc, id, df, tv)
 	}
 
 	// 3. Synthesize entries for any remaining cached files in Stream/.
@@ -987,7 +1541,11 @@ func (s *Server) scanOfflineLibrary() offlineSnapshot {
 		if _, exists := tracksByKey[offlineTrackKey(svc, id)]; exists {
 			continue
 		}
-		addTrack(svc, id, df, nil)
+		tv, hasRealTitle := buildTrack(svc, id, df, nil)
+		if svc == "deezer" && isBareNumericAudioBase(df.base) && !hasRealTitle {
+			continue
+		}
+		commitTrack(svc, id, df, tv)
 	}
 
 	// Group by service and sort deterministically.
@@ -1209,15 +1767,16 @@ func (s *Server) handleOfflineRemove(w http.ResponseWriter, r *http.Request) {
 	removedPaths := map[string]bool{}
 	var removed int
 	var freed int64
-	if len(targets) > 0 {
-		rootReal, err := filepath.EvalSymlinks(streamDir)
-		if err != nil {
-			fail(w, http.StatusInternalServerError, err)
-			return
+	var rootReal string
+	if rr, err := filepath.EvalSymlinks(streamDir); err == nil {
+		if abs, err := filepath.Abs(rr); err == nil {
+			rootReal = abs
 		}
-		rootReal, err = filepath.Abs(rootReal)
-		if err != nil {
-			fail(w, http.StatusInternalServerError, err)
+	}
+
+	if len(targets) > 0 {
+		if rootReal == "" {
+			fail(w, http.StatusInternalServerError, errors.New("offline: stream directory unavailable"))
 			return
 		}
 		root, err := os.OpenRoot(rootReal)
@@ -1252,6 +1811,22 @@ func (s *Server) handleOfflineRemove(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	cleanupDirs := map[string]bool{}
+	addCleanupKey := func(k string) {
+		if svc, id, ok := strings.Cut(k, ":"); ok && isOfflineService(svc) && isSafeOfflineID(id) {
+			cleanupDirs[offlineSafeDir(svc, id, "")] = true
+		}
+	}
+	for _, k := range removeKeys {
+		addCleanupKey(k)
+	}
+	for p := range removedPaths {
+		base := filepath.Base(p)
+		if svc, id, ok := inferServiceFromFilename(base); ok {
+			cleanupDirs[offlineSafeDir(svc, id, base)] = true
+		}
+	}
+
 	s.offline.mu.Lock()
 	store := s.loadOfflineStoreLocked()
 	for _, k := range removeKeys {
@@ -1259,12 +1834,14 @@ func (s *Server) handleOfflineRemove(w http.ResponseWriter, r *http.Request) {
 	}
 	for k, rec := range store.Tracks {
 		if removedPaths[rec.Path] {
+			addCleanupKey(k)
 			delete(store.Tracks, k)
 		}
 	}
 	if req.All && isOfflineService(req.Service) {
 		for k, rec := range store.Tracks {
 			if rec.Service == req.Service {
+				addCleanupKey(k)
 				delete(store.Tracks, k)
 			}
 		}
@@ -1281,11 +1858,397 @@ func (s *Server) handleOfflineRemove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Clean up prepared hardlink + .analysis directories inside <streamDir>/Offline/<safeDir>.
+	if rootReal != "" && (len(cleanupDirs) > 0 || (req.All && isOfflineService(req.Service))) {
+		s.offline.prepMu.Lock()
+		if root, err := os.OpenRoot(rootReal); err == nil {
+			for dirName := range cleanupDirs {
+				rel := filepath.Join(offlinePreparedSubdir, dirName)
+				if filepath.IsLocal(rel) {
+					_ = root.RemoveAll(rel)
+				}
+			}
+			if req.All && isOfflineService(req.Service) {
+				prefix := req.Service + "-"
+				if entries, err := os.ReadDir(filepath.Join(rootReal, offlinePreparedSubdir)); err == nil {
+					for _, ent := range entries {
+						if strings.HasPrefix(ent.Name(), prefix) {
+							rel := filepath.Join(offlinePreparedSubdir, ent.Name())
+							if filepath.IsLocal(rel) {
+								_ = root.RemoveAll(rel)
+							}
+						}
+					}
+				}
+			}
+			_ = root.Close()
+		}
+		s.offline.prepMu.Unlock()
+	}
+
 	respond(w, offlineRemoveResp{
 		OK:         true,
 		Removed:    removed,
 		FreedBytes: freed,
 	})
+}
+
+func (s *Server) handleOfflinePrepare(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackRequest(r) {
+		fail(w, http.StatusForbidden, errors.New("offline library is local to the deck"))
+		return
+	}
+	var req offlinePrepareReq
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req); err != nil {
+		fail(w, http.StatusBadRequest, errors.New("invalid JSON request"))
+		return
+	}
+	req.Service = strings.TrimSpace(req.Service)
+	req.ID = strings.TrimSpace(req.ID)
+	req.Path = strings.TrimSpace(req.Path)
+
+	if req.Service != "" && !isOfflineService(req.Service) {
+		fail(w, http.StatusBadRequest, errors.New("unknown service"))
+		return
+	}
+	if req.ID != "" && !isSafeOfflineID(req.ID) {
+		fail(w, http.StatusBadRequest, errors.New("invalid track id"))
+		return
+	}
+
+	streamDir := s.offlineStreamDir()
+	candidate := req.Path
+	if candidate == "" {
+		if req.Service == "" || req.ID == "" {
+			fail(w, http.StatusBadRequest, errors.New("path or service+id is required"))
+			return
+		}
+		snap := s.scanOfflineLibrary()
+		for _, t := range snap.ByService[req.Service] {
+			if t.ID == req.ID {
+				candidate = t.Path
+				break
+			}
+		}
+		if candidate == "" {
+			fail(w, http.StatusNotFound, errors.New("cached track not found"))
+			return
+		}
+	}
+
+	realPath, realSt, err := resolveOfflineFilePath(streamDir, candidate)
+	if err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	ext := filepath.Ext(realPath)
+	if _, ok := offlineAudioExts[strings.ToLower(ext)]; !ok {
+		fail(w, http.StatusBadRequest, errors.New("offline: unsupported audio format"))
+		return
+	}
+	base := filepath.Base(realPath)
+
+	// 1. Resolve real title, artist, album, service, id, and gateway IDs from all local read-only sources.
+	s.offline.mu.Lock()
+	store := s.loadOfflineStoreLocked()
+	s.offline.mu.Unlock()
+
+	svc := req.Service
+	id := req.ID
+	if svc == "" || id == "" {
+		for _, rec := range store.Tracks {
+			if rec.Path == realPath || filepath.Base(rec.Path) == base {
+				if svc == "" && isOfflineService(rec.Service) {
+					svc = rec.Service
+				}
+				if id == "" && isSafeOfflineID(rec.ID) {
+					id = rec.ID
+				}
+				if svc != "" && svc != "deezer" && id != "" {
+					break
+				}
+			}
+		}
+	}
+	if svc == "" || id == "" {
+		if b, err := os.ReadFile(filepath.Join(streamDir, sourcesFile)); err == nil {
+			sourcesMap := map[string]string{}
+			if json.Unmarshal(b, &sourcesMap) == nil {
+				delete(sourcesMap, sourcesRootKey)
+				var fallbackSvc, fallbackID string
+				for k, name := range sourcesMap {
+					if filepath.Base(name) != base {
+						continue
+					}
+					s2, id2, ok := strings.Cut(k, ":")
+					if !ok || !isOfflineService(s2) || !isSafeOfflineID(id2) {
+						continue
+					}
+					if s2 != "deezer" {
+						if svc == "" {
+							svc = s2
+						}
+						if id == "" {
+							id = id2
+						}
+						break
+					}
+					fallbackSvc, fallbackID = s2, id2
+				}
+				if svc == "" {
+					svc = fallbackSvc
+				}
+				if id == "" {
+					id = fallbackID
+				}
+			}
+		}
+	}
+	if svc == "" || id == "" {
+		if s2, id2, ok := inferServiceFromFilename(base); ok {
+			if svc == "" {
+				svc = s2
+			}
+			if id == "" {
+				id = id2
+			}
+		}
+	}
+
+	var title, artist, album string
+	applyMeta := func(t, a, al string) {
+		if title == "" && !isPlaceholderOfflineTitle(t, id, base) {
+			title = strings.TrimSpace(t)
+		}
+		if artist == "" && strings.TrimSpace(a) != "" {
+			artist = strings.TrimSpace(a)
+		}
+		if album == "" && strings.TrimSpace(al) != "" {
+			album = strings.TrimSpace(al)
+		}
+	}
+
+	if svc != "" && id != "" {
+		if rec, ok := store.Tracks[offlineTrackKey(svc, id)]; ok {
+			applyMeta(rec.Title, rec.Artist, rec.Album)
+		}
+	}
+	for _, rec := range store.Tracks {
+		if rec.Path == realPath || filepath.Base(rec.Path) == base {
+			applyMeta(rec.Title, rec.Artist, rec.Album)
+		}
+	}
+
+	tags := readBasicAudioTags(realPath)
+	applyMeta(tags.Title, tags.Artist, tags.Album)
+
+	gwByKey, gwByID := s.loadOfflineGatewayMeta()
+	var gwIDs []int64
+	collectGW := func(e offlineGWEntry) {
+		applyMeta(e.Track.Title, e.Track.Artist, e.Track.Album)
+		for _, gid := range e.GWIDs {
+			if !slices.Contains(gwIDs, gid) {
+				gwIDs = append(gwIDs, gid)
+			}
+		}
+	}
+	if svc != "" && id != "" {
+		if e, ok := gwByKey[offlineTrackKey(svc, id)]; ok {
+			collectGW(e)
+		}
+	}
+	if id != "" {
+		if e, ok := gwByID[id]; ok {
+			collectGW(e)
+		}
+	}
+	if (title == "" || artist == "" || album == "") && len(gwIDs) > 0 {
+		sm := loadOfflineSTMTrackMeta()
+		for _, gid := range gwIDs {
+			if m, ok := sm[gid]; ok {
+				applyMeta(m.Title, m.Artist, m.Album)
+			}
+		}
+	}
+
+	// 2. Embed real metadata tags in place so Engine reads proper TITLE/ARTIST/ALBUM.
+	if title != "" {
+		if _, err := deemixclient.TagInPlace(realPath, title, artist, album); err != nil {
+			log.Printf("offline: tag in place failed for %s: %v", base, err)
+		} else if st2, err := os.Stat(realPath); err == nil {
+			realSt = st2
+		}
+	}
+
+	// 3. Create deterministic 0-extra-space hardlink in <streamDir>/Offline/<safeDir>/<fileName><ext>.
+	rootReal, err := filepath.EvalSymlinks(streamDir)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, err)
+		return
+	}
+	rootReal, err = filepath.Abs(rootReal)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, err)
+		return
+	}
+
+	safeDir := offlineSafeDir(svc, id, base)
+	fileName := stemsFileName(artist, title, ext+".analysis")
+	if fileName == "" && title != "" {
+		fileName = stemsFileName("", title, ext+".analysis")
+	}
+	if fileName == "" {
+		fileName = strings.TrimLeft(strings.TrimSuffix(base, ext), ".")
+	}
+	if fileName == "" || fileName == "." || fileName == ".." {
+		fileName = safeDir
+	}
+	preparedName := fileName + ext
+	safeRelDir := filepath.Join(offlinePreparedSubdir, safeDir)
+	safeDirPath := filepath.Join(rootReal, safeRelDir)
+	preparedPath := filepath.Join(safeDirPath, preparedName)
+
+	linked := false
+	hasAnalysis := false
+	s.offline.prepMu.Lock()
+	defer s.offline.prepMu.Unlock()
+
+	relSrc, relErr := filepath.Rel(rootReal, realPath)
+	var dirRoot *os.Root
+	if relErr != nil || relSrc == "" || relSrc == "." || strings.HasPrefix(relSrc, "..") {
+		log.Printf("offline: relative path fallback for %s: %v", base, relErr)
+		preparedPath = realPath
+	} else if root, rErr := os.OpenRoot(rootReal); rErr != nil {
+		log.Printf("offline: open root fallback for %s: %v", safeDir, rErr)
+		preparedPath = realPath
+	} else {
+		defer root.Close()
+		var openErr error
+		dirRoot, openErr = openOfflinePrepareDirRoot(root, safeDir)
+		if openErr != nil {
+			log.Printf("offline: prepare dir fallback for %s: %v", safeDir, openErr)
+			preparedPath = realPath
+		} else {
+			defer dirRoot.Close()
+			if prepSt, statErr := dirRoot.Lstat(preparedName); statErr == nil && prepSt.Mode().IsRegular() && os.SameFile(realSt, prepSt) {
+				linked = true
+				cleanOfflineDirRoot(dirRoot, preparedName, preparedName+".analysis")
+			} else {
+				cleanOfflineDirRoot(dirRoot, "", "")
+				if linkErr := root.Link(relSrc, filepath.Join(safeRelDir, preparedName)); linkErr == nil {
+					linked = true
+				} else {
+					log.Printf("offline: hardlink fallback for %s: %v", base, linkErr)
+					preparedPath = realPath
+				}
+			}
+		}
+	}
+
+	// 4. Write zero-reanalysis RBXA1 sidecar (<preparedPath>.analysis) when PerformanceData exists.
+	if linked && dirRoot != nil {
+		sidecarName := preparedName + ".analysis"
+		if perf, ok := lookupOfflinePerfData(gwIDs, realPath, title, artist); ok {
+			if rbxa1, ok := encodeOfflineRBXA1(perf); ok {
+				if st, err := dirRoot.Lstat(sidecarName); err == nil && st.Mode().IsRegular() {
+					if old, err := dirRoot.ReadFile(sidecarName); err == nil && bytes.Equal(old, rbxa1) {
+						hasAnalysis = true
+					}
+				}
+				if !hasAnalysis {
+					if err := writeAtomicInRoot(dirRoot, sidecarName, rbxa1); err == nil {
+						hasAnalysis = true
+					} else {
+						log.Printf("offline: write analysis sidecar failed for %s: %v", sidecarName, err)
+					}
+				}
+			}
+		} else {
+			_ = dirRoot.Remove(sidecarName)
+		}
+	}
+
+	respond(w, offlinePrepareResp{
+		OK:          true,
+		Path:        preparedPath,
+		Title:       title,
+		Artist:      artist,
+		HasAnalysis: hasAnalysis,
+	})
+}
+
+// openOfflinePrepareDirRoot opens <root>/Offline/<safeDir> as a confined *os.Root,
+// rejecting symlinks at either directory level so prepare writes can never escape root.
+func openOfflinePrepareDirRoot(root *os.Root, safeDir string) (*os.Root, error) {
+	if st, err := root.Lstat(offlinePreparedSubdir); err == nil {
+		if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+			return nil, errors.New("offline prepare root is not a real directory")
+		}
+	} else if os.IsNotExist(err) {
+		if mkErr := root.Mkdir(offlinePreparedSubdir, 0o755); mkErr != nil && !os.IsExist(mkErr) {
+			return nil, mkErr
+		}
+	} else {
+		return nil, err
+	}
+	offlineRoot, err := root.OpenRoot(offlinePreparedSubdir)
+	if err != nil {
+		return nil, err
+	}
+	defer offlineRoot.Close()
+
+	if st, err := offlineRoot.Lstat(safeDir); err == nil {
+		if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+			return nil, errors.New("offline prepare subdir is not a real directory")
+		}
+	} else if os.IsNotExist(err) {
+		if mkErr := offlineRoot.Mkdir(safeDir, 0o755); mkErr != nil && !os.IsExist(mkErr) {
+			return nil, mkErr
+		}
+	} else {
+		return nil, err
+	}
+	return offlineRoot.OpenRoot(safeDir)
+}
+
+func cleanOfflineDirRoot(dirRoot *os.Root, keepA, keepB string) {
+	f, err := dirRoot.Open(".")
+	if err != nil {
+		return
+	}
+	entries, _ := f.ReadDir(-1)
+	_ = f.Close()
+	for _, ent := range entries {
+		name := ent.Name()
+		if name == keepA || name == keepB {
+			continue
+		}
+		_ = dirRoot.Remove(name)
+	}
+}
+
+func writeAtomicInRoot(dirRoot *os.Root, name string, data []byte) error {
+	tmp := "." + name + ".tmp"
+	_ = dirRoot.Remove(tmp)
+	f, err := dirRoot.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(data)
+	cerr := f.Close()
+	if werr != nil {
+		_ = dirRoot.Remove(tmp)
+		return werr
+	}
+	if cerr != nil {
+		_ = dirRoot.Remove(tmp)
+		return cerr
+	}
+	if err := dirRoot.Rename(tmp, name); err != nil {
+		_ = dirRoot.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func (s *Server) handleOfflineDownload(w http.ResponseWriter, r *http.Request) {

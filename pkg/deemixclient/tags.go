@@ -8,9 +8,46 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"unicode/utf16"
 )
+
+var tagInPlaceSeq atomic.Uint64
+
+// TagInPlace embeds title, artist, and album tags into path in place when path
+// is a FLAC or MP3 without an existing title tag. It delegates to CopyTagged
+// targeting a temp file in the same directory, preserves the file mode, and
+// atomically renames it over path. It returns (false, nil) without rewriting
+// when the file already has a TITLE/TIT2 tag or is an unsupported format.
+func TagInPlace(path, title, artist, album string) (bool, error) {
+	if path == "" || title == "" {
+		return false, nil
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return false, err
+	}
+	tmpPath := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+"."+strconv.FormatUint(tagInPlaceSeq.Add(1), 10)+".tag.tmp")
+	tagged, err := CopyTagged(path, tmpPath, title, artist, album)
+	if err != nil {
+		_ = os.Remove(tmpPath)
+		return false, err
+	}
+	if !tagged {
+		return false, nil
+	}
+	if err := chmodPerm(tmpPath, info.Mode().Perm()); err != nil {
+		_ = os.Remove(tmpPath)
+		return false, err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return false, err
+	}
+	return true, nil
+}
 
 // CopyTagged writes dst as a copy of the download src with title, artist and
 // album tags, when src is a FLAC or MP3 that has no title of its own. Services

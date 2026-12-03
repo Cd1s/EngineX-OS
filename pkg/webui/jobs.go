@@ -595,6 +595,7 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 		return "", err
 	}
 	j.addCover(ctx, t, dl)
+	j.tagDownload(t, matched, dl)
 	f := fetched{matched, dl}
 	if !j.putFileIfGen(key, f, gen) {
 		return "", errNASChanged
@@ -1052,6 +1053,36 @@ func (j *Jobs) addCover(ctx context.Context, t providers.Track, dl *deemixclient
 	// A signed NAS cover follows redirects only within its own origin (#335).
 	if err := j.p.Deemix.EmbedCover(credentialContext(ctx, address), dl.Path, address); err != nil {
 		log.Printf("stream-sync: no cover for track %s: %v", t.ID, err)
+	}
+}
+
+func (j *Jobs) tagDownload(t, matched providers.Track, dl *deemixclient.Download) {
+	if dl == nil || dl.Path == "" || !isOfflineService(t.Provider) {
+		return
+	}
+	title := strings.TrimSpace(t.Title)
+	if title == "" {
+		title = strings.TrimSpace(matched.Title)
+	}
+	if title == "" {
+		return
+	}
+	artist := strings.TrimSpace(t.Artist)
+	if artist == "" && len(t.Artists) > 0 {
+		artist = strings.Join(t.Artists, ", ")
+	}
+	if artist == "" {
+		artist = strings.TrimSpace(matched.Artist)
+	}
+	if artist == "" && len(matched.Artists) > 0 {
+		artist = strings.Join(matched.Artists, ", ")
+	}
+	album := strings.TrimSpace(t.Album)
+	if album == "" {
+		album = strings.TrimSpace(matched.Album)
+	}
+	if _, err := deemixclient.TagInPlace(dl.Path, title, artist, album); err != nil {
+		log.Printf("stream-sync: tag failed for track %s: %v", t.ID, err)
 	}
 }
 

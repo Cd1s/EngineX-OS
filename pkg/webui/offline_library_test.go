@@ -3,6 +3,7 @@ package webui
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"github.com/Cd1s/EngineX-OS/pkg/analyzer"
 	"github.com/Cd1s/EngineX-OS/pkg/deemixclient"
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
+	_ "modernc.org/sqlite"
 )
 
 func buildTestFLAC(title, artist, album string, sampleRate, seconds int) []byte {
@@ -127,6 +129,8 @@ func TestOfflineLibraryLoopbackSecurity(t *testing.T) {
 		{"GET", "/v1/enginex/offline/tracks?service=spotify", "", "[2001:db8::1]:1234", nil, http.StatusForbidden},
 		{"POST", "/v1/enginex/offline/remove", `{"service":"spotify","all":true}`, "192.0.2.9:1234", nil, http.StatusForbidden},
 		{"POST", "/v1/enginex/offline/download", `{"service":"spotify","playlistId":"p1","tracks":[]}`, "192.0.2.9:1234", nil, http.StatusForbidden},
+		{"POST", "/v1/enginex/offline/prepare", `{"service":"spotify","id":"s1","path":"/tmp/x.flac"}`, "192.0.2.9:1234", nil, http.StatusForbidden},
+		{"POST", "/v1/enginex/offline/prepare", `{"service":"spotify","id":"s1","path":"/tmp/x.flac"}`, "127.0.0.1:1234", map[string]string{"Cf-Connecting-Ip": "198.51.100.1"}, http.StatusForbidden},
 		{"GET", "/v1/enginex/offline", "", "127.0.0.1:1234", map[string]string{"Cf-Connecting-Ip": "198.51.100.1"}, http.StatusForbidden},
 		{"GET", "/v1/enginex/offline", "", "127.0.0.1:1234", nil, http.StatusOK},
 		{"GET", "/v1/enginex/offline", "", "[::1]:1234", nil, http.StatusOK},
@@ -541,5 +545,447 @@ func TestOfflineLibraryViaHTTPServer(t *testing.T) {
 	}
 	if !foundTidal {
 		t.Fatalf("expected tidal service when tidal cached tracks exist, got %+v", ov.Services)
+	}
+}
+
+func buildUntaggedFLAC(sampleRate, seconds int) []byte {
+	var buf bytes.Buffer
+	buf.WriteString("fLaC")
+	buf.Write([]byte{0x80, 0x00, 0x00, 34}) // STREAMINFO only, last=1
+	var si [34]byte
+	totalSamples := uint64(sampleRate) * uint64(seconds)
+	v := (uint64(sampleRate) << 44) | (1 << 41) | (15 << 36) | (totalSamples & ((1 << 36) - 1))
+	binary.BigEndian.PutUint64(si[10:18], v)
+	buf.Write(si[:])
+	buf.WriteString("RAWUNTAGGEDFLACAUDIO")
+	return buf.Bytes()
+}
+
+func decodeTestRBXA1(t *testing.T, b []byte) [5][]byte {
+	t.Helper()
+	if len(b) < 5 || string(b[:5]) != "RBXA1" {
+		t.Fatalf("invalid RBXA1 header: len=%d", len(b))
+	}
+	at := 5
+	var out [5][]byte
+	for i := 0; i < 5; i++ {
+		if len(b)-at < 4 {
+			t.Fatalf("truncated RBXA1 length at blob %d", i)
+		}
+		n := int(binary.LittleEndian.Uint32(b[at : at+4]))
+		at += 4
+		if n > len(b)-at {
+			t.Fatalf("truncated RBXA1 payload at blob %d: need %d have %d", i, n, len(b)-at)
+		}
+		out[i] = append([]byte(nil), b[at:at+n]...)
+		at += n
+	}
+	if at != len(b) {
+		t.Fatalf("trailing RBXA1 bytes: %d", len(b)-at)
+	}
+	return out
+}
+
+func TestOfflineLibraryDeezerDedupAndMetadataEnrichment(t *testing.T) {
+	dataDir := t.TempDir()
+	oldShadow := shadowDataRoot
+	shadowDataRoot = dataDir
+	t.Cleanup(func() { shadowDataRoot = oldShadow })
+
+	dbDir := filepath.Join(dataDir, "AppDataUser/AIR Music Technology/Engine/Engine Library/Database2")
+	if err := os.MkdirAll(dbDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stmPath := filepath.Join(dbDir, "stm.db")
+	db, err := sql.Open("sqlite", stmPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`CREATE TABLE Track (id INTEGER PRIMARY KEY, uri TEXT, title TEXT, artist TEXT, album TEXT, length INTEGER, bpmAnalyzed REAL, isAnalyzed INTEGER)`,
+		`INSERT INTO Track VALUES (1, 'streaming://TIDAL/Track/685', '稻香', '周杰伦', '魔杰座', 223, 86.0, 0)`,
+		`INSERT INTO Track VALUES (2, 'streaming://TIDAL/Track/686', 'Hydraulic Fracturing', 'Acronym', 'June', 310, 132.0, 0)`,
+		`INSERT INTO Track VALUES (3, 'streaming://TIDAL/Track/687', 'Midnight City', 'M83', 'Hurry Up', 243, 105.0, 0)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+	stmBefore, err := os.ReadFile(stmPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stateDir := t.TempDir()
+	uiDir := t.TempDir()
+	streamDir := t.TempDir()
+
+	// 1. NetEase track in Deemix mode: 1095824092.flac referenced by BOTH netease:1484306246 and deezer:1095824092.
+	neBacking := filepath.Join(streamDir, "1095824092.flac")
+	if err := os.WriteFile(neBacking, buildUntaggedFLAC(44100, 223), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 2. Unreferenced raw Deemix download (leftover from Spotify Deemix mode) with NO metadata anywhere -> must be skipped.
+	orphanRaw := filepath.Join(streamDir, "3366746041.flac")
+	if err := os.WriteFile(orphanRaw, buildUntaggedFLAC(44100, 200), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 3. Spotify file with no tags, enriched via gateway-tracks.json + stm.db.
+	spFile := filepath.Join(streamDir, "spotify-4ziPahBp4ihbHFQaoutnRx.flac")
+	if err := os.WriteFile(spFile, buildUntaggedFLAC(44100, 310), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 4. Genuine Deezer track (untagged) enriched from gateway-tracks.json + stm.db.
+	dzFile := filepath.Join(streamDir, "2222222222.flac")
+	if err := os.WriteFile(dzFile, buildUntaggedFLAC(44100, 243), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(streamDir, ".sources.json"), []byte(`{
+		"netease:1484306246": "1095824092.flac",
+		"deezer:1095824092": "1095824092.flac",
+		"spotify:4ziPahBp4ihbHFQaoutnRx": "spotify-4ziPahBp4ihbHFQaoutnRx.flac"
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// gateway-tracks.json links service IDs to stm.db gwIDs (even with blank title on gateway row, stm.db fills it).
+	if err := os.WriteFile(filepath.Join(stateDir, "gateway-tracks.json"), []byte(`{
+		"next": 690,
+		"tracks": [
+			{"id": 685, "track": {"id": "1484306246", "provider": "netease"}},
+			{"id": 686, "track": {"id": "4ziPahBp4ihbHFQaoutnRx", "provider": "spotify"}},
+			{"id": 687, "track": {"id": "2222222222", "provider": "deezer"}}
+		]
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := New(Config{StateDir: stateDir, UIDir: uiDir, StreamDir: streamDir}, nil)
+	defer srv.Close()
+
+	// NetEase gets 1095824092.flac with real title & artist from stm.db.
+	w := offlineReq(t, srv, "GET", "/v1/enginex/offline/tracks?service=netease", "", "127.0.0.1:8080", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("netease tracks: %d %s", w.Code, w.Body.String())
+	}
+	var neResp offlineTracksResp
+	if err := json.Unmarshal(w.Body.Bytes(), &neResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(neResp.Tracks) != 1 || neResp.Tracks[0].Title != "稻香" || neResp.Tracks[0].Artist != "周杰伦" {
+		t.Fatalf("unexpected netease tracks: %+v", neResp.Tracks)
+	}
+
+	// Deezer has ONLY genuine 2222222222 ("Midnight City") — NOT 1095824092 duplicate, NOT orphan 3366746041!
+	w = offlineReq(t, srv, "GET", "/v1/enginex/offline/tracks?service=deezer", "", "127.0.0.1:8080", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("deezer tracks: %d %s", w.Code, w.Body.String())
+	}
+	var dzResp offlineTracksResp
+	if err := json.Unmarshal(w.Body.Bytes(), &dzResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(dzResp.Tracks) != 1 || dzResp.Tracks[0].ID != "2222222222" || dzResp.Tracks[0].Title != "Midnight City" || dzResp.Tracks[0].Artist != "M83" {
+		t.Fatalf("unexpected deezer tracks (duplicate or orphan leaked): %+v", dzResp.Tracks)
+	}
+
+	// Spotify has real song name & artist.
+	w = offlineReq(t, srv, "GET", "/v1/enginex/offline/tracks?service=spotify", "", "127.0.0.1:8080", nil)
+	var spResp offlineTracksResp
+	if err := json.Unmarshal(w.Body.Bytes(), &spResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(spResp.Tracks) != 1 || spResp.Tracks[0].Title != "Hydraulic Fracturing" || spResp.Tracks[0].Artist != "Acronym" {
+		t.Fatalf("unexpected spotify tracks: %+v", spResp.Tracks)
+	}
+
+	// stm.db must stay strictly read-only.
+	if stmAfter, err := os.ReadFile(stmPath); err != nil || !bytes.Equal(stmAfter, stmBefore) {
+		t.Fatalf("stm.db was modified: %v", err)
+	}
+	if _, err := os.Stat(stmPath + "-journal"); err == nil {
+		t.Fatal("stm.db journal was created")
+	}
+}
+
+func TestOfflineLibraryPrepareHardlinkTagAndRBXA1(t *testing.T) {
+	dataDir := t.TempDir()
+	oldShadow := shadowDataRoot
+	shadowDataRoot = dataDir
+	t.Cleanup(func() { shadowDataRoot = oldShadow })
+
+	dbDir := filepath.Join(dataDir, "AppDataUser/AIR Music Technology/Engine/Engine Library/Database2")
+	if err := os.MkdirAll(dbDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	trackBlob := []byte("TRACKDATA-BLOB-123456")
+	ovBlob := []byte("OVERVIEW-WAVEFORM-BLOB-123456")
+	beatBlob := []byte("BEATGRID-DATA-BLOB-123456")
+	cueBlob := []byte("QUICKCUES-BLOB")
+	loopBlob := []byte("LOOPS-BLOB")
+
+	stmPath := filepath.Join(dbDir, "stm.db")
+	stmDB, err := sql.Open("sqlite", stmPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`CREATE TABLE Track (id INTEGER PRIMARY KEY, uri TEXT, title TEXT, artist TEXT, album TEXT, length INTEGER, bpmAnalyzed REAL, isAnalyzed INTEGER)`,
+		`CREATE TABLE PerformanceData (trackId INTEGER PRIMARY KEY, trackData BLOB, overviewWaveFormData BLOB, beatData BLOB, quickCues BLOB, loops BLOB)`,
+		// Critically: isAnalyzed = 0 on stm.db streaming track, just like real Engine 5.4.0!
+		`INSERT INTO Track VALUES (10, 'streaming://TIDAL/Track/686', 'Hydraulic Fracturing', 'Acronym', 'June', 310, 132.0, 0)`,
+	} {
+		if _, err := stmDB.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := stmDB.Exec(`INSERT INTO PerformanceData VALUES (10, ?, ?, ?, ?, ?)`, trackBlob, ovBlob, beatBlob, cueBlob, loopBlob); err != nil {
+		t.Fatal(err)
+	}
+	stmDB.Close()
+	stmBefore, err := os.ReadFile(stmPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Also seed m.db for fallback test when track is not in stm.db.
+	mTrackBlob := []byte("MDB-TRACKDATA-BLOB-999")
+	mOvBlob := []byte("MDB-OVERVIEW-BLOB-999")
+	mBeatBlob := []byte("MDB-BEATDATA-BLOB-999")
+	mPath := filepath.Join(dbDir, "m.db")
+	mDB, err := sql.Open("sqlite", mPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`CREATE TABLE Track (id INTEGER PRIMARY KEY, path TEXT, title TEXT, artist TEXT, isAnalyzed INTEGER)`,
+		`CREATE TABLE PerformanceData (trackId INTEGER PRIMARY KEY, trackData BLOB, overviewWaveFormData BLOB, beatData BLOB, quickCues BLOB, loops BLOB)`,
+		`INSERT INTO Track VALUES (20, '../../../../enginex/Stream/1095824092.flac', 'Fallback Song', 'DJ Fall', 1)`,
+	} {
+		if _, err := mDB.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := mDB.Exec(`INSERT INTO PerformanceData VALUES (20, ?, ?, ?, NULL, NULL)`, mTrackBlob, mOvBlob, mBeatBlob); err != nil {
+		t.Fatal(err)
+	}
+	mDB.Close()
+
+	stateDir := t.TempDir()
+	uiDir := t.TempDir()
+	streamDir := t.TempDir()
+	outsideFile := filepath.Join(t.TempDir(), "escape.flac")
+	if err := os.WriteFile(outsideFile, buildUntaggedFLAC(44100, 10), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	symlinkFile := filepath.Join(streamDir, "spotify-symlink.flac")
+	if err := os.Symlink(outsideFile, symlinkFile); err != nil {
+		t.Fatal(err)
+	}
+
+	spFile := filepath.Join(streamDir, "spotify-4ziPahBp4ihbHFQaoutnRx.flac")
+	if err := os.WriteFile(spFile, buildUntaggedFLAC(44100, 310), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	neFile := filepath.Join(streamDir, "1095824092.flac")
+	if err := os.WriteFile(neFile, buildUntaggedFLAC(44100, 200), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(stateDir, "gateway-tracks.json"), []byte(`{
+		"next": 700,
+		"tracks": [
+			{"id": 686, "track": {"id": "4ziPahBp4ihbHFQaoutnRx", "provider": "spotify", "title": "Hydraulic Fracturing", "artist": "Acronym", "album": "June"}}
+		]
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := New(Config{StateDir: stateDir, UIDir: uiDir, StreamDir: streamDir}, nil)
+	defer srv.Close()
+	srv.recordOfflineTrack(providers.Track{ID: "1484306246", Provider: "netease", Title: "Fallback Song", Artist: "DJ Fall"}, neFile)
+
+	// Security: traversal, symlink, hidden file all rejected with 400.
+	for _, bad := range []string{
+		`{"path":"` + outsideFile + `"}`,
+		`{"path":"` + symlinkFile + `"}`,
+		`{"path":"` + filepath.Join(streamDir, ".sources.json") + `"}`,
+		`{"service":"../etc","id":"1","path":"` + spFile + `"}`,
+	} {
+		w := offlineReq(t, srv, "POST", "/v1/enginex/offline/prepare", bad, "127.0.0.1:8080", nil)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("bad prepare %s: got %d (%s), want 400", bad, w.Code, w.Body.String())
+		}
+	}
+
+	// 1. Prepare Spotify track: embeds tags in place, creates hardlink in Offline/spotify-4ziPahBp4ihbHFQaoutnRx/, writes RBXA1 from stm.db.
+	body := `{"service":"spotify","id":"4ziPahBp4ihbHFQaoutnRx","path":"` + spFile + `"}`
+	w := offlineReq(t, srv, "POST", "/v1/enginex/offline/prepare", body, "127.0.0.1:8080", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("prepare spotify: %d %s", w.Code, w.Body.String())
+	}
+	var resp offlinePrepareResp
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !resp.OK || !resp.HasAnalysis || resp.Title != "Hydraulic Fracturing" || resp.Artist != "Acronym" {
+		t.Fatalf("unexpected prepare resp: %+v", resp)
+	}
+	if !strings.HasSuffix(resp.Path, filepath.Join("Offline", "spotify-4ziPahBp4ihbHFQaoutnRx", "Acronym - Hydraulic Fracturing.flac")) {
+		t.Fatalf("unexpected prepared path: %q", resp.Path)
+	}
+	// Verify TagInPlace embedded tags into original file.
+	tags := readBasicAudioTags(spFile)
+	if tags.Title != "Hydraulic Fracturing" || tags.Artist != "Acronym" || tags.Album != "June" {
+		t.Fatalf("original file tags not embedded: %+v", tags)
+	}
+	// Verify 0-extra-space hardlink (same inode).
+	stSrc, err := os.Stat(spFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stPrep, err := os.Stat(resp.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(stSrc, stPrep) {
+		t.Fatal("prepared file is not a hardlink to source file")
+	}
+	// Verify RBXA1 sidecar matches stm.db PerformanceData byte-for-byte.
+	sidecarBytes, err := os.ReadFile(resp.Path + ".analysis")
+	if err != nil {
+		t.Fatalf("missing RBXA1 sidecar: %v", err)
+	}
+	blobs := decodeTestRBXA1(t, sidecarBytes)
+	if !bytes.Equal(blobs[0], trackBlob) || !bytes.Equal(blobs[1], ovBlob) || !bytes.Equal(blobs[2], beatBlob) || !bytes.Equal(blobs[3], cueBlob) || !bytes.Equal(blobs[4], loopBlob) {
+		t.Fatalf("RBXA1 sidecar blobs mismatch: %q", blobs)
+	}
+
+	// Repeat prepare reuses exact hardlink + sidecar.
+	w2 := offlineReq(t, srv, "POST", "/v1/enginex/offline/prepare", body, "127.0.0.1:8080", nil)
+	if w2.Code != http.StatusOK {
+		t.Fatalf("repeat prepare: %d %s", w2.Code, w2.Body.String())
+	}
+
+	// 2. Prepare NetEase track using m.db fallback (path basename match).
+	neBody := `{"service":"netease","id":"1484306246","path":"` + neFile + `"}`
+	w3 := offlineReq(t, srv, "POST", "/v1/enginex/offline/prepare", neBody, "127.0.0.1:8080", nil)
+	if w3.Code != http.StatusOK {
+		t.Fatalf("prepare netease: %d %s", w3.Code, w3.Body.String())
+	}
+	var neResp offlinePrepareResp
+	if err := json.Unmarshal(w3.Body.Bytes(), &neResp); err != nil {
+		t.Fatal(err)
+	}
+	if !neResp.OK || !neResp.HasAnalysis || !strings.HasSuffix(neResp.Path, filepath.Join("Offline", "netease-1484306246", "DJ Fall - Fallback Song.flac")) {
+		t.Fatalf("unexpected netease prepare resp: %+v", neResp)
+	}
+	mSidecar, err := os.ReadFile(neResp.Path + ".analysis")
+	if err != nil {
+		t.Fatalf("missing m.db fallback RBXA1 sidecar: %v", err)
+	}
+	mBlobs := decodeTestRBXA1(t, mSidecar)
+	if !bytes.Equal(mBlobs[0], mTrackBlob) || !bytes.Equal(mBlobs[1], mOvBlob) || !bytes.Equal(mBlobs[2], mBeatBlob) || len(mBlobs[3]) != 0 || len(mBlobs[4]) != 0 {
+		t.Fatalf("m.db fallback RBXA1 blobs mismatch: %q", mBlobs)
+	}
+
+	// 3. Removing the track also removes its <streamDir>/Offline/<safeDir> directory.
+	prepDir := filepath.Dir(resp.Path)
+	wRem := offlineReq(t, srv, "POST", "/v1/enginex/offline/remove", `{"service":"spotify","id":"4ziPahBp4ihbHFQaoutnRx","path":"`+spFile+`"}`, "127.0.0.1:8080", nil)
+	if wRem.Code != http.StatusOK {
+		t.Fatalf("remove spotify: %d %s", wRem.Code, wRem.Body.String())
+	}
+	if _, err := os.Stat(prepDir); !os.IsNotExist(err) {
+		t.Fatalf("prepared Offline/<safeDir> still exists after remove: %v", err)
+	}
+
+	// Clearing netease service cleans up its Offline/netease-* dir too.
+	nePrepDir := filepath.Dir(neResp.Path)
+	wClear := offlineReq(t, srv, "POST", "/v1/enginex/offline/remove", `{"service":"netease","all":true}`, "127.0.0.1:8080", nil)
+	if wClear.Code != http.StatusOK {
+		t.Fatalf("clear netease: %d %s", wClear.Code, wClear.Body.String())
+	}
+	if _, err := os.Stat(nePrepDir); !os.IsNotExist(err) {
+		t.Fatalf("prepared netease Offline/<safeDir> still exists after clear all: %v", err)
+	}
+
+	// Verify stm.db was never modified.
+	if stmAfter, err := os.ReadFile(stmPath); err != nil || !bytes.Equal(stmAfter, stmBefore) {
+		t.Fatalf("stm.db was modified: %v", err)
+	}
+}
+
+func TestOfflineLibraryPrepareRejectsSymlinkedOfflineDir(t *testing.T) {
+	stateDir := t.TempDir()
+	uiDir := t.TempDir()
+	streamDir := t.TempDir()
+	outside := t.TempDir()
+
+	srv := New(Config{StateDir: stateDir, UIDir: uiDir, StreamDir: streamDir}, nil)
+	defer srv.Close()
+
+	spFile := filepath.Join(streamDir, "spotify-4ziPahBp4ihbHFQaoutnRx.flac")
+	if err := os.WriteFile(spFile, buildUntaggedFLAC(44100, 10), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(streamDir, sourcesFile), []byte(`{
+		"spotify:4ziPahBp4ihbHFQaoutnRx": "spotify-4ziPahBp4ihbHFQaoutnRx.flac"
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	srv.recordOfflineTrack(providers.Track{
+		Provider: "spotify",
+		ID:       "4ziPahBp4ihbHFQaoutnRx",
+		Title:    "Symlink Guard",
+		Artist:   "Acronym",
+	}, spFile)
+
+	// Case 1: Stream/Offline itself is a symlink to outside directory.
+	offlineDir := filepath.Join(streamDir, offlinePreparedSubdir)
+	if err := os.Symlink(outside, offlineDir); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"service":"spotify","id":"4ziPahBp4ihbHFQaoutnRx","path":"` + spFile + `"}`
+	w := offlineReq(t, srv, "POST", "/v1/enginex/offline/prepare", body, "127.0.0.1:8080", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("prepare with symlinked Offline: %d %s", w.Code, w.Body.String())
+	}
+	var resp offlinePrepareResp
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !resp.OK || resp.Path != spFile || resp.HasAnalysis {
+		t.Fatalf("expected fallback to original file, got %+v", resp)
+	}
+	if ents, err := os.ReadDir(outside); err != nil || len(ents) != 0 {
+		t.Fatalf("prepare wrote into symlinked outside dir (Offline): ents=%v err=%v", ents, err)
+	}
+
+	// Case 2: Stream/Offline is real, but Stream/Offline/<safeDir> is a symlink to outside.
+	if err := os.Remove(offlineDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(offlineDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	safeDir := offlineSafeDir("spotify", "4ziPahBp4ihbHFQaoutnRx", filepath.Base(spFile))
+	if err := os.Symlink(outside, filepath.Join(offlineDir, safeDir)); err != nil {
+		t.Fatal(err)
+	}
+	w2 := offlineReq(t, srv, "POST", "/v1/enginex/offline/prepare", body, "127.0.0.1:8080", nil)
+	if w2.Code != http.StatusOK {
+		t.Fatalf("prepare with symlinked safeDir: %d %s", w2.Code, w2.Body.String())
+	}
+	var resp2 offlinePrepareResp
+	if err := json.Unmarshal(w2.Body.Bytes(), &resp2); err != nil {
+		t.Fatal(err)
+	}
+	if !resp2.OK || resp2.Path != spFile || resp2.HasAnalysis {
+		t.Fatalf("expected fallback to original file for symlinked safeDir, got %+v", resp2)
+	}
+	if ents, err := os.ReadDir(outside); err != nil || len(ents) != 0 {
+		t.Fatalf("prepare wrote into symlinked outside dir (safeDir): ents=%v err=%v", ents, err)
 	}
 }
