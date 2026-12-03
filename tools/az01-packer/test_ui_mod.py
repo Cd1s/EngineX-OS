@@ -637,6 +637,7 @@ class OnOffSwitchCompatibilityTest(unittest.TestCase):
             "scAutoGain": "autoGain", "scUpfaderEcho": "upfaderEcho",
             "scStemsEqMode": "stemsEqMode", "scBeatJumpPads": "beatJumpPads",
             "scPitchBendBeatJump": "pitchBendBeatJump",
+            "scRollHideTriplets": "rollHideTriplets",
             "scSwapLoopOrder": "swapLoopOrder", "scDualColumn": "browserDualColumn",
             "scTracklistWaveform": "tracklistWaveform", "scOmniSource": "omniSource",
             "scCueCountdown": "cueCountdown", "scRemoteLoad": "remoteLoad",
@@ -10702,11 +10703,11 @@ class MixstreamPadsLayoutTest(unittest.TestCase):
         self.assertIn('font.pixelSize: 18', pads_content)
         self.assertIn('background: Rectangle {', pads_content)
 
-        # 4. Non-Mixstream isolation: natural height preserved without forced stretching
+        # 4. Non-Mixstream isolation & Issue #381 tightened Mixstream pad-bar vertical margins
         column_block = pads_content.split('ColumnLayout {', 1)[1].split('GridLayout {\n                id: padsLayout', 1)[0]
-        self.assertIn('Layout.topMargin: pads.scMixstream && pads.scBeatJumpBank ? 8 : 16', column_block)
-        self.assertIn('Layout.bottomMargin: pads.scMixstream && pads.scBeatJumpBank ? 8 : 16', column_block)
-        self.assertIn('spacing: pads.scBeatJumpBank ? 4 : 0', column_block)
+        self.assertIn('Layout.topMargin: pads.scMixstream ? 4 : 16', column_block)
+        self.assertIn('Layout.bottomMargin: pads.scMixstream ? 4 : 16', column_block)
+        self.assertIn('spacing: pads.scBeatJumpBank ? 3 : 0', column_block)
         pads_layout_block = pads_content.split('id: padsLayout', 1)[1].split('Repeater {', 1)[0]
         self.assertNotIn('Layout.fillHeight: true', pads_layout_block)
 
@@ -10809,10 +10810,12 @@ channels[1].index=1; assert.deepEqual(page.current(),page.values);
 
         self.assertIn('text: "Pitch Bend → Beat Jump"', bp.BEAT_JUMP_ENTRIES)
         self.assertIn('root.scCall("pitchBendBeatJump="', bp.BEAT_JUMP_ENTRIES)
+        expected_fx_js = json.dumps(list(bp.MIXSTREAM_FX_ALL))
+        self.assertEqual(len(bp.MIXSTREAM_FX_ALL), 26)
         for i in range(1, 5):
             self.assertIn(f'text: "FX Slot {i}"', bp.BEAT_JUMP_ENTRIES)
             self.assertIn(f'root.scCall("mixstreamFx{i}="', bp.BEAT_JUMP_ENTRIES)
-            self.assertIn('values: ["Echo", "Flanger", "Delay", "Phaser"]', bp.BEAT_JUMP_ENTRIES)
+            self.assertIn(f'values: {expected_fx_js}', bp.BEAT_JUMP_ENTRIES)
 
         old_root = bp.ROOT
         try:
@@ -17947,6 +17950,697 @@ class OfflineLibraryBrowserTest(unittest.TestCase):
             self.assertIn(key, rows, f"missing Offline Library i18n key: {key!r}")
             for col_idx, val in enumerate(rows[key]):
                 self.assertTrue(val.strip(), f"empty locale column {col_idx} for {key!r}")
+
+
+class Issue381QmlAndControllerTest(unittest.TestCase):
+    """Issue #381: Hot Cue Loop in CUES mode, Mixstream tightened Pad Bar, Cue display optimization,
+    Beat Jump Plan A 5s popover & Deck Bar SLIP/Plan B, Mixstream Effect selector popup (26 Beat FX),
+    and Custom Pad Mode Configuration."""
+
+    QRC = LAB / "5.4.0/qrc"
+    CS = "ControlSurfaceModules/ControlSurfaceModules/"
+
+    @classmethod
+    def setUpClass(cls):
+        if not (cls.QRC / cls.CS / "ActionPads.qml").is_file():
+            raise unittest.SkipTest("requires 5.4.0 QRC lab on build host")
+        cls._tmp = tempfile.mkdtemp(prefix="issue381-pack-")
+        cls.out = Path(cls._tmp) / "packs"
+        subprocess.run(
+            [sys.executable, str(BUILD_PACKS), "--qrc", str(cls.QRC), "--out", str(cls.out)],
+            check=True, stdout=subprocess.DEVNULL,
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(getattr(cls, "_tmp", ""), ignore_errors=True)
+
+    def read_en(self, rel: str) -> str:
+        return (self.out / "en" / rel).read_text(encoding="utf-8")
+
+    @staticmethod
+    def _node(script: str):
+        r = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
+        if r.returncode != 0:
+            raise AssertionError(r.stdout + r.stderr)
+        return r.stdout
+
+    @unittest.skipUnless(shutil.which("node"), "node required")
+    def test_bug3_hot_cue_loop_trigger_delete_passthrough_and_leds(self):
+        ap = self.read_en(self.CS + "ActionPads.qml")
+        xy = self.read_en(self.CS + "private/QuadPadsXYMode.qml")
+        qd = self.read_en(self.CS + "private/QuadPadsQuadrantMode.qml")
+        sim_led = self.read_en(self.CS + "private/ActionPadSimpleLed.qml")
+        rgb_led = self.read_en(self.CS + "private/ActionPadRGBLed.qml")
+        quad_led = self.read_en(self.CS + "private/QuadPadRGBLed.qml")
+        ao_src = (self.QRC / "airAssignments/InputAssignment/ActionOutput.qml").read_text(encoding="utf-8")
+
+        for name, txt in (("ActionPads", ap), ("QuadPadsXYMode", xy), ("QuadPadsQuadrantMode", qd)):
+            self.assertIn("function scIsHotCueLoop(slot)", txt, name)
+            self.assertIn("LoopRegionActivate", txt, name)
+            self.assertIn("LoopRegionDelete", txt, name)
+            self.assertIn("property bool scLoopHeld: false", txt, name)
+
+        is_hcl = PlayerBeatJumpPadModeTest.function(ap, "scIsHotCueLoop")
+        out_block = ap[ap.index("output: QtObject {"):]
+        ap_set_value = PlayerBeatJumpPadModeTest.function(out_block, "setValue")
+        xy_out = xy[xy.index("output: QtObject {"):]
+        xy_set_value = PlayerBeatJumpPadModeTest.function(xy_out, "setValue")
+        qd_out = qd[qd.index("output: QtObject {"):]
+        qd_set_value = PlayerBeatJumpPadModeTest.function(qd_out, "setValue")
+        ao_fns = [PlayerBeatJumpPadModeTest.function(ao_src, n) for n in ("hold", "setValue", "storePropertyPath", "resetStoredPropertyValue")]
+        sim_active = PlayerBeatJumpPadModeTest.binding(sim_led, "scHotCueLoopActive")
+        sim_val = PlayerBeatJumpPadModeTest.binding(sim_led, "ledValue")
+        rgb_flash = PlayerBeatJumpPadModeTest.binding(rgb_led, "pFlashState")
+        quad_flash = PlayerBeatJumpPadModeTest.binding(quad_led, "pFlashState")
+
+        script = f"""
+const assert = require('node:assert/strict');
+function fn(scopes, src) {{
+    let code = 'return (' + src.replace(/^function\\s+\\w+/, 'function') + ')';
+    for (let i = 0; i < scopes.length; i++) code = 'with (s' + i + ') {{ ' + code + ' }}';
+    return new Function(...scopes.map((_, i) => 's' + i), code)(...scopes);
+}}
+let writes = [];
+const props = {{}};
+function prop(path) {{
+    if (!props[path]) {{
+        const kind = /\\/Pads\\/Pad\\d+\\/Action$/.test(path) ? 'HoldAction'
+            : /ShiftAction$/.test(path) ? 'Action'
+            : /ActiveOnLoad$/.test(path) ? 'TwoStateValue' : 'Other';
+        props[path] = {{
+            path,
+            translator: {{
+                valueType: kind, editable: true, _s: false, _v: 0, _u: 0,
+                get state() {{ return this._s }}, set state(v) {{ this._s = v; writes.push(path + ' state=' + v) }},
+                get value() {{ return this._v }}, set value(v) {{ this._v = v; writes.push(path + ' value=' + v) }},
+                get unnormalized() {{ return this._u }}, set unnormalized(v) {{ this._u = v }},
+                trigger() {{ writes.push(path + ' trigger') }},
+            }},
+        }};
+    }}
+    return props[path];
+}}
+const Planck = {{ getProperty: prop }};
+const globalConfig = {{ shift: false, leftParameter: false }};
+const deckConfig = {{
+    activeDeckPath: '/Engine/Deck1/',
+    get activeDeckTrackPath() {{ return this.activeDeckPath + 'Track/' }},
+    padsMode: 'CUES', padIndexOffset: 0, padsEnabled: true,
+    tempoSyncedFlashState: true, pTempoSyncedFlashState: 'TEMPO_FLASH',
+    padsModeIsLoop: false, padsModeIsAutoLoop: false, padsModeIsSampler: false,
+}};
+function makeStock(pathFn) {{
+    const target = {{ get path() {{ return pathFn() }}, get() {{ return prop(this.path).translator }}, getPropertyPath() {{ return this.path }} }};
+    const o = {{ target, behaviour: 0, alwaysTrigger: false, debug: false, privatePart: {{ enabledTargets: {{}}, heldPropertyPath: '' }}, force: {{ auto: 0, action: 1, hold: 2, twoState: 3 }} }};
+    for (const s of {json.dumps(ao_fns)}) o[s.match(/^function (\\w+)/)[1]] = fn([o, {{ Planck }}], s);
+    return o;
+}}
+function testPadDriver(name, setValSrc, isQuad) {{
+    const mod = {{ scBeatJumpOn: false, scCustomBeatJumpOn: false }};
+    mod.scIsHotCueLoop = fn([mod, {{ Planck, deckConfig, globalConfig }}], {json.dumps(is_hcl)});
+    const padObj = isQuad ? mod : {{ padIndex: 1 }};
+    if (isQuad) mod.padIndex = 1;
+    const pathFn = () => globalConfig.leftParameter
+        ? deckConfig.activeDeckPath + 'Track/LoopRegion' + padObj.padIndex + 'ActiveOnLoad'
+        : deckConfig.activeDeckPath + 'Pads/Pad' + padObj.padIndex + '/' + (globalConfig.shift ? 'ShiftAction' : 'Action');
+    const out = {{ scStock: makeStock(pathFn), scStockHeld: false, scLoopHeld: false }};
+    const ids = isQuad ? {{ quadPad: mod }} : {{ module: mod, actionPad: padObj }};
+    out.setValue = fn([out, ids, {{ Planck, deckConfig, globalConfig }}], setValSrc);
+
+    // Slot 1: genuine Hot Cue Loop (QuickCue1 == LoopRegionIn1 within 512 samples)
+    prop('/Engine/Deck1/Track/QuickCue1Exists').translator._s = true;
+    prop('/Engine/Deck1/Track/LoopRegionFilled1').translator._s = true;
+    prop('/Engine/Deck1/Track/QuickCue1Position').translator._u = 44100;
+    prop('/Engine/Deck1/Track/LoopRegionInPosition1').translator._u = 44400; // diff 300 <= 512
+    // Slot 2: Hot Cue + UNRELATED Memory Loop at different position (> 512 samples)
+    prop('/Engine/Deck1/Track/QuickCue2Exists').translator._s = true;
+    prop('/Engine/Deck1/Track/LoopRegionFilled2').translator._s = true;
+    prop('/Engine/Deck1/Track/QuickCue2Position').translator._u = 44100;
+    prop('/Engine/Deck1/Track/LoopRegionInPosition2').translator._u = 88200; // diff 44100 > 512
+    // Slot 3: Plain Hot Cue (no loop)
+    prop('/Engine/Deck1/Track/QuickCue3Exists').translator._s = true;
+    prop('/Engine/Deck1/Track/LoopRegionFilled3').translator._s = false;
+    // Slot 5 (4-pad page 2: padIndex=1 + padIndexOffset=4): Hot Cue Loop
+    prop('/Engine/Deck1/Track/QuickCue5Exists').translator._s = true;
+    prop('/Engine/Deck1/Track/LoopRegionFilled5').translator._s = true;
+    prop('/Engine/Deck1/Track/QuickCue5Position').translator._u = 100000;
+    prop('/Engine/Deck1/Track/LoopRegionInPosition5').translator._u = 100000;
+
+    // 1. Unshifted Hot Cue Loop activates LoopRegionActivate1 and suppresses QuickCue on press + release (even if shift flips before release)
+    padObj.padIndex = 1; deckConfig.padIndexOffset = 0; deckConfig.padsMode = 'CUES'; globalConfig.shift = false; globalConfig.leftParameter = false;
+    writes = [];
+    out.setValue(0, 1.0, true, 0);
+    globalConfig.shift = true;
+    out.setValue(0, 0.0, true, 0);
+    globalConfig.shift = false;
+    assert.deepEqual(writes, ['/Engine/Deck1/Track/LoopRegionActivate1 trigger'], name + ' unshifted HCL');
+    assert.equal(out.scLoopHeld, false, name + ' scLoopHeld cleared');
+
+    // 2. 4-pad page 2 (padIndexOffset=4): pad 1 activates LoopRegionActivate5
+    deckConfig.padIndexOffset = 4;
+    writes = [];
+    out.setValue(0, 1.0, true, 0);
+    out.setValue(0, 0.0, true, 0);
+    assert.deepEqual(writes, ['/Engine/Deck1/Track/LoopRegionActivate5 trigger'], name + ' page-2 HCL');
+    deckConfig.padIndexOffset = 0;
+
+    // 3. Shifted Hot Cue Loop deletes BOTH LoopRegionDelete1 AND stock ShiftAction
+    globalConfig.shift = true;
+    writes = [];
+    out.setValue(0, 1.0, true, 0);
+    out.setValue(0, 0.0, true, 0);
+    globalConfig.shift = false;
+    assert.deepEqual(writes, [
+        '/Engine/Deck1/Track/LoopRegionDelete1 trigger',
+        '/Engine/Deck1/Pads/Pad1/ShiftAction state=true',
+    ], name + ' shift delete HCL');
+
+    // 4. Unrelated Memory Loop at different position (> 512 samples) must NOT hijack: pure stock passthrough
+    padObj.padIndex = 2;
+    writes = [];
+    out.setValue(0, 1.0, true, 0);
+    out.setValue(0, 0.0, true, 0);
+    assert.ok(writes.every(w => w.includes('/Pads/Pad2/Action')), name + ' unrelated memory loop passthrough: ' + writes);
+
+    // 5. Plain Hot Cue (LoopRegionFilled=false): pure stock passthrough
+    padObj.padIndex = 3;
+    writes = [];
+    out.setValue(0, 1.0, true, 0);
+    out.setValue(0, 0.0, true, 0);
+    assert.ok(writes.every(w => w.includes('/Pads/Pad3/Action')), name + ' plain cue passthrough: ' + writes);
+
+    // 6. leftParameter held: goes straight to pathActiveOnLoad (use a fresh pad output matching real per-pad instances)
+    prop('/Engine/Deck1/Track/LoopRegion1ActiveOnLoad').translator._s = false;
+    const outLp = {{ scStock: makeStock(pathFn), scStockHeld: false, scLoopHeld: false }};
+    outLp.setValue = fn([outLp, ids, {{ Planck, deckConfig, globalConfig }}], setValSrc);
+    padObj.padIndex = 1; globalConfig.leftParameter = true;
+    writes = [];
+    outLp.setValue(0, 1.0, true, 0);
+    outLp.setValue(0, 0.0, true, 0);
+    globalConfig.leftParameter = false;
+    assert.deepEqual(writes, ['/Engine/Deck1/Track/LoopRegion1ActiveOnLoad state=true'], name + ' leftParameter passthrough: ' + writes);
+}}
+testPadDriver('ActionPads', {json.dumps(ap_set_value)}, false);
+testPadDriver('QuadPadsXYMode', {json.dumps(xy_set_value)}, true);
+testPadDriver('QuadPadsQuadrantMode', {json.dumps(qd_set_value)}, true);
+
+// 7. LEDs: Simple LED flashes active Hot Cue Loop, RGB & Quad RGB route pFlashState to tempoSyncedFlashState
+prop('/Engine/Deck1/Track/LoopRegion1BackgroundActive').translator._s = true;
+prop('/Engine/Deck1/Track/LoopRegion2BackgroundActive').translator._s = true;
+const evalBlock = (scopes, expr) => fn(scopes, 'function () {{ return eval(' + JSON.stringify(expr) + ') }}')();
+const evalSimple = (padIdx, flashState) => {{
+    deckConfig.tempoSyncedFlashState = flashState;
+    const s = {{ index: padIdx - 1, padIndex: padIdx, scBeatJumpOn: false, scCustomBeatJumpOn: false, scHotCueSlot: padIdx, padState: true, isPressed: false, backgroundActive: false, flashActive: false, isShiftPressed: false }};
+    s.scHotCueLoopActive = fn([s, {{ Planck, deckConfig }}], 'function () ' + {json.dumps(sim_active)})();
+    return evalBlock([s, {{ Planck, deckConfig }}], {json.dumps(sim_val)});
+}};
+assert.equal(evalSimple(1, true), 127, 'Simple LED active HCL flash on');
+assert.equal(evalSimple(1, false), 0, 'Simple LED active HCL flash off');
+assert.equal(evalSimple(2, false), 127, 'Simple LED unrelated memory loop stays steady lit');
+assert.equal(evalSimple(3, false), 127, 'Simple LED plain cue stays steady lit');
+
+const evalRgbFlash = (expr, padIdx) => evalBlock([{{ padIndex: padIdx, colorOverride: false, padState: true, pSamplerFlash: 'SAMPLER', pPadFlashState: 'PAD_FLASH', perQuadrantColors: false }}, {{ Planck, deckConfig }}], expr);
+assert.equal(evalRgbFlash({json.dumps(rgb_flash)}, 1), 'TEMPO_FLASH', 'RGB LED active HCL pulses tempo-synced');
+assert.equal(evalRgbFlash({json.dumps(rgb_flash)}, 2), 'PAD_FLASH', 'RGB LED unrelated memory loop stays stock');
+assert.equal(evalRgbFlash({json.dumps(quad_flash)}, 1), 'TEMPO_FLASH', 'Quad RGB LED active HCL pulses tempo-synced');
+assert.equal(evalRgbFlash({json.dumps(quad_flash)}, 2), 'PAD_FLASH', 'Quad RGB LED unrelated memory loop stays stock');
+console.log('OK');
+"""
+        self.assertIn("OK", self._node(script))
+
+    @unittest.skipUnless(shutil.which("node"), "node required")
+    def test_feat1_and_feat2_pad_bar_margins_cue_labels_loop_icon_and_overview_badges(self):
+        pads_qml = self.read_en("Skins/Embedded/Items/Pads/Pads.qml")
+        pad_qml = self.read_en("Skins/EngineOS/UI/Controls/Pad.qml")
+        ov_qml = self.read_en("Skins/Embedded/Views/Common/WaveformOverview/WaveformOverview.qml")
+
+        # Feat 1: Pad implicitHeight stays 32, Mixstream vertical margins tightened to 4, non-Mixstream stays 16
+        self.assertIn("implicitHeight: 32", pads_qml)
+        self.assertEqual(pads_qml.count("Layout.topMargin: pads.scMixstream ? 4 : 16"), 2)
+        self.assertEqual(pads_qml.count("Layout.bottomMargin: pads.scMixstream ? 4 : 16"), 2)
+        self.assertIn("spacing: pads.scBeatJumpBank ? 3 : 0", pads_qml)
+
+        # Feat 2A: Pads.qml passes scDeckIndex / scPadMode / scSlotIndex to Pad.qml
+        self.assertIn("scDeckIndex: pads.deckIndex", pads_qml)
+        self.assertIn("scPadMode: padsLayout.padViewMode", pads_qml)
+        self.assertIn("scSlotIndex: index", pads_qml)
+        self.assertIn('objectName: "Deck_Pad_HotCueLoop_Icon"', pad_qml)
+        self.assertIn("LoopDefault {", pad_qml)
+
+        # Feat 2B: Overview numbered cue badge lives ONLY inside WaveformOverviewQuickCueMarker (not temp cue)
+        self.assertEqual(ov_qml.count('objectName: "Deck_WaveformOverview_QuickCueBadge_" + cueIndex'), 1)
+        temp_cue_block = ov_qml.split("WaveformOverviewCueMarker {", 1)[1].split("WaveformOverviewQuickCueMarker {", 1)[0]
+        self.assertNotIn("QuickCueBadge", temp_cue_block)
+
+        label_expr = re.search(r"text: (scRawLabel\.trim\(\)[\s\S]*?\)\))", pad_qml).group(1)
+        badge_block = ov_qml.split('objectName: "Deck_WaveformOverview_QuickCueBadge_" + cueIndex', 1)[1].split("Text {", 1)[0]
+        badge_x = re.search(r"x:\s*([^\n]+)", badge_block).group(1)
+        badge_y = re.search(r"y:\s*([^\n]+)", badge_block).group(1)
+        badge_vis = re.search(r"visible:\s*([^\n]+)", badge_block).group(1)
+
+        script = f"""
+const assert = require('node:assert/strict');
+// Pad.qml fallback label logic
+function evalPadLabel(raw, empty, padMode, slotIdx, offset, index = 0) {{
+    const model = {{ label: raw, empty }};
+    const pad = {{ scPadMode: padMode, scRealSlot: slotIdx >= 0 ? slotIdx + 1 + offset : 0 }};
+    const scRawLabel = model.label ? String(model.label) : "";
+    return ({label_expr});
+}}
+assert.equal(evalPadLabel("", false, "CUES", 0, 0), "Cue 1");
+assert.equal(evalPadLabel("   ", false, "CUES", 2, 4), "Cue 7");
+assert.equal(evalPadLabel("Intro Drop", false, "CUES", 0, 0), "Intro Drop");
+assert.equal(evalPadLabel("", false, "LOOPS", 1, 0), "Loop 2");
+assert.equal(evalPadLabel("", false, "LOOPS", 3, 4), "Loop 8");
+assert.equal(evalPadLabel("Chorus", false, "LOOPS", 1, 0), "Chorus");
+assert.equal(evalPadLabel("", true, "CUES", 0, 0), "");
+assert.equal(evalPadLabel("", true, "LOOPS", 0, 0), "");
+assert.equal(evalPadLabel("", false, "ROLL", 0, 0), "");
+
+// WaveformOverview.qml cue badge clamping and visibility
+function evalBadge(ovW, ovH, cueFrac, parentVisible = true) {{
+    const width = 11, height = 11;
+    const parentW = 26, availableH = ovH - 2;
+    const parent = {{ x: cueFrac * ovW - parentW / 2.0, width: parentW, height: availableH, visible: parentVisible }};
+    const waveformOverview = {{ height: ovH }};
+    const waveformOverviewContainer = {{ width: ovW, height: ovH }};
+    const visible = ({badge_vis});
+    const x = ({badge_x});
+    const y = ({badge_y});
+    return {{ visible, globalX: parent.x + x, globalY: y }};
+}}
+assert.equal(evalBadge(600, 32, 0.5).visible, false, 'Console_Mini 32px hides badges');
+assert.equal(evalBadge(600, 64, 0.5, false).visible, false, 'non-existent cue hides badge');
+const left = evalBadge(600, 64, 0.0);
+assert.equal(left.visible, true);
+assert.ok(left.globalX >= 0 && left.globalX + 11 <= 600, '0% cue clamped inside left: ' + left.globalX);
+const mid = evalBadge(600, 64, 0.5);
+assert.ok(Math.abs(mid.globalX - (300 - 5.5)) < 0.01, '50% cue centered: ' + mid.globalX);
+assert.ok(mid.globalY >= 0 && mid.globalY + 11 <= 64, 'badge stays inside overview height: ' + mid.globalY);
+const right = evalBadge(600, 64, 1.0);
+assert.ok(right.globalX >= 0 && right.globalX + 11 <= 600, '100% cue clamped inside right: ' + right.globalX);
+console.log('OK');
+"""
+        self.assertIn("OK", self._node(script))
+
+    @unittest.skipUnless(shutil.which("node"), "node required")
+    def test_feat3_beat_jump_plan_a_popover_and_deck_bar_slip_plan_b(self):
+        bj = self.read_en("Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/BeatJump.qml")
+        perf = self.read_en("Skins/EngineOS/UI/CompositeControls/DeckPerformanceData/DeckPerformanceDataContent.qml")
+
+        # BeatJump.qml Plan A popover + 5s auto-close + existing JumpBack/JumpForward intact
+        self.assertIn("import QtQuick.Controls.Basic", bj)
+        self.assertIn('objectName: "EngineX_BeatJumpPopup_" + beatJump.deckIndex', bj)
+        self.assertIn('objectName: "EngineX_BeatJumpHalvePopup_" + beatJump.deckIndex', bj)
+        self.assertIn('objectName: "EngineX_BeatJumpDoublePopup_" + beatJump.deckIndex', bj)
+        self.assertIn("interval: 5000", bj)
+        self.assertIn("/Track/BeatJump/BeatJumpHalve", bj)
+        self.assertIn("/Track/BeatJump/BeatJumpDouble", bj)
+        self.assertIn("/GUI/ShowBrowseView", bj)
+        self.assertIn("/GUI/CloseDialogs", bj)
+        self.assertIn("onCurrentOverlayChanged", bj)
+
+        # DeckPerformanceDataContent.qml Mixstream SLIP / Plan B inline loader
+        self.assertIn("active: Config.audio.fx.hasNHFx && !deckPerformanceDataContent.isRemoteDeck && typeof root !== \"undefined\" && !!root && root.scDeckBarAction !== \"off\"", perf)
+        self.assertIn('objectName: "EngineX_DeckBarSlip_" + deckIdx', perf)
+        self.assertIn('"/Engine/Deck" + deckIdx + "/Track/SlipMode"', perf)
+        self.assertIn('pSlip.translator.editable !== false', perf)
+        self.assertIn('objectName: "EngineX_DeckBarBjHalve_" + deckIdx', perf)
+        self.assertIn('objectName: "EngineX_DeckBarBjDouble_" + deckIdx', perf)
+
+        open_fn = PlayerBeatJumpPadModeTest.function(bj, "scOpenBjPopup")
+        script = f"""
+const assert = require('node:assert/strict');
+let incCalls = 0, opens = 0, closes = 0, restarts = 0;
+const Planck = {{ getProperty(p) {{ return {{ translator: {{ incValue() {{ if (p.endsWith('/BeatJumpIndex')) incCalls++; }} }} }}; }} }};
+const beatJump = {{ deckIndex: 2 }};
+const scBjPopup = {{ opened: false, implicitWidth: 138, implicitHeight: 60, x: 0, y: 0, scCaretX: 0, open() {{ this.opened = true; opens++; }}, close() {{ this.opened = false; closes++; }} }};
+const scBjPopupTimer = {{ restart() {{ restarts++; }} }};
+function makeOpen(rootVal, mappedX, mappedY) {{
+    const beatJumpText = {{ width: 40, height: 24, mapToItem() {{ return {{ x: mappedX, y: mappedY }}; }} }};
+    return new Function('root', 'Planck', 'beatJump', 'beatJumpText', 'scBjPopup', 'scBjPopupTimer', 'return (' + {json.dumps(open_fn)}.replace(/^function\\s+\\w+/, 'function') + ')')(rootVal, Planck, beatJump, beatJumpText, scBjPopup, scBjPopupTimer);
+}}
+// Without root: safe fallback to BeatJumpIndex.incValue
+makeOpen(undefined, 100, 100)();
+assert.equal(incCalls, 1);
+assert.equal(opens, 0);
+// With root near left edge: popup clamped inside >= 8, caret points at mappedX
+makeOpen({{ width: 1280, height: 800 }}, 20, 120)();
+assert.equal(opens, 1);
+assert.equal(restarts, 1);
+assert.equal(scBjPopup.x, 8);
+assert.equal(scBjPopup.y, 124);
+assert.equal(scBjPopup.scCaretX, 14);
+// Tapping again toggles closed
+makeOpen({{ width: 1280, height: 800 }}, 20, 120)();
+assert.equal(closes, 1);
+assert.equal(scBjPopup.opened, false);
+// Near right edge: clamped inside <= 1280 - 138 - 8
+makeOpen({{ width: 1280, height: 800 }}, 1260, 120)();
+assert.equal(scBjPopup.x, 1280 - 138 - 8);
+assert.equal(scBjPopup.scCaretX, 138 - 14);
+console.log('OK');
+"""
+        self.assertIn("OK", self._node(script))
+
+    @unittest.skipUnless(shutil.which("node"), "node required")
+    def test_feat4_mixstream_effect_selector_popup_26_fx_and_fast_sync(self):
+        djfx = self.read_en("Skins/Embedded/Views/MainView/Fx/DJFx.qml")
+        btns = self.read_en(self.CS + "private/DJFxSelectButtons.qml")
+        gcfg = self.read_en(self.CS + "GlobalAssignmentConfig.qml")
+        main = self.read_en("Skins/Embedded/EmbeddedMain.qml")
+
+        self.assertIn("|| Config.audio.fx.hasNHFx", djfx)
+        self.assertIn("bottomContentItem: djFx.scMixFxOpen ? scMixFxSlotBarComp : null", djfx)
+        self.assertIn("EngineX_MixstreamFxSlotBtn_", djfx)
+        self.assertIn("/GUI/Scripted/EngineXMixstreamFxActiveSlot", btns)
+        self.assertIn("/GUI/Scripted/EngineXMixstreamFxSlot", main)
+        self.assertIn("scSyncMixstreamFxFromState", gcfg)
+
+        fn_open = PlayerBeatJumpPadModeTest.function(djfx, "scMixFxOpenPopup")
+        fn_cur = PlayerBeatJumpPadModeTest.function(djfx, "scMixFxCurrentIndex")
+        fn_acc = PlayerBeatJumpPadModeTest.function(djfx, "scFxAccept")
+        fn_abt = PlayerBeatJumpPadModeTest.function(djfx, "scFxAbort")
+        fn_sync_ui = PlayerBeatJumpPadModeTest.function(main, "scSyncMixstreamFxSlots")
+        fn_sync_ctl = PlayerBeatJumpPadModeTest.function(gcfg, "scSyncMixstreamFxFromState")
+        fn_query = PlayerBeatJumpPadModeTest.function(main, "scApplyQuery")
+
+        script = f"""
+const assert = require('node:assert/strict');
+const ALL26 = {json.dumps(list(bp.MIXSTREAM_FX_ALL))};
+assert.equal(ALL26.length, 26);
+const store = {{}};
+const Planck = {{
+    getProperty(p) {{
+        if (!store[p]) store[p] = {{ translator: {{ value: 0, string: '' }} }};
+        return store[p];
+    }},
+}};
+const calls = [];
+const root = {{
+    scUiLoaded: true,
+    scMixstreamFxOpen: false,
+    scMixstreamFxSynced: false,
+    scMixstreamFx: ['Echo', 'Flanger', 'Delay', 'Phaser'],
+    scMixstreamFxAll: ALL26,
+    scPadModeSlots: ['Default', 'Default', 'Default', 'Default'],
+    scDeckBarAction: 'slip',
+    scRollHideTriplets: false,
+    scCall(q) {{ calls.push(q); applyQuery(q); syncUi(); }},
+}};
+const applyQuery = new Function('root', 'with (root) {{ return (' + {json.dumps(fn_query)}.replace(/^function\\s+\\w+/, 'function') + '); }}')(root);
+const syncUi = new Function('root', 'Planck', 'with (root) {{ return (' + {json.dumps(fn_sync_ui)}.replace(/^function\\s+\\w+/, 'function') + '); }}')(root, Planck);
+
+const djFx = {{
+    scMixFxTargetSlot: 0,
+    scFxController: null,
+    djFxView: {{ selectParameter: {{ valueText: 'FLANGER' }}, selectEffect() {{ throw new Error('must not call stock'); }}, abortSelecting() {{ throw new Error('must not call stock'); }} }},
+    get scMixFxOpen() {{ return root.scMixstreamFxOpen; }},
+    get scFxNames() {{ return ALL26; }},
+}};
+const openPopup = new Function('djFx', 'root', 'Planck', 'with (djFx) {{ return (' + {json.dumps(fn_open)}.replace(/^function\\s+\\w+/, 'function') + '); }}')(djFx, root, Planck);
+const curIndex = new Function('djFx', 'root', 'Planck', 'with (djFx) {{ return (' + {json.dumps(fn_cur)}.replace(/^function\\s+\\w+/, 'function') + '); }}')(djFx, root, Planck);
+const acceptFx = new Function('djFx', 'root', 'Planck', 'with (djFx) {{ return (' + {json.dumps(fn_acc)}.replace(/^function\\s+\\w+/, 'function') + '); }}')(djFx, root, Planck);
+const abortFx = new Function('djFx', 'root', 'Planck', 'with (djFx) {{ return (' + {json.dumps(fn_abt)}.replace(/^function\\s+\\w+/, 'function') + '); }}')(djFx, root, Planck);
+
+// 1. Fresh boot (ActiveSlot=0): resolves active slot by matching current valueText 'FLANGER' -> slot 1
+openPopup();
+assert.equal(root.scMixstreamFxOpen, true);
+assert.equal(djFx.scMixFxTargetSlot, 1);
+assert.equal(curIndex(), ALL26.indexOf('Flanger'));
+
+// 2. Abort closes popup cleanly with zero writes
+abortFx();
+assert.equal(root.scMixstreamFxOpen, false);
+assert.deepEqual(calls, []);
+
+// 3. Hardware slot 3 pressed -> ActiveSlot = 3/8 -> opens targeting slot 2; selecting 'Reverb Rise' saves + syncs
+Planck.getProperty('/GUI/Scripted/EngineXMixstreamFxActiveSlot').translator.value = 3 / 8.0;
+djFx.djFxView.selectParameter.valueText = 'Delay';
+openPopup();
+assert.equal(djFx.scMixFxTargetSlot, 2);
+const targetIdx = ALL26.indexOf('Reverb Rise');
+acceptFx(targetIdx);
+assert.equal(root.scMixstreamFxOpen, false);
+assert.equal(Planck.getProperty('/Engine/Mixer/Channel1/DJFx/Type').translator.string, 'Reverb Rise');
+assert.equal(Planck.getProperty('/Engine/Mixer/Channel2/DJFx/Type').translator.string, 'Reverb Rise');
+assert.deepEqual(calls, ['mixstreamFx3=Reverb%20Rise']);
+assert.deepEqual(root.scMixstreamFx, ['Echo', 'Flanger', 'Reverb Rise', 'Phaser']);
+assert.equal(root.scMixstreamFxSynced, true);
+
+// 4. Controller GlobalAssignmentConfig syncs all 4 slots from /GUI/Scripted/EngineXMixstreamFxSlot0..3 on Mixstream only
+const scGlobalConfig = {{
+    scBeatJumpHardware: false,
+    scMixstreamFxAll: ALL26,
+    scMixstreamFx: ['Echo', 'Flanger', 'Delay', 'Phaser'],
+    pMixstreamFxSlots: [],
+}};
+const syncCtl = new Function('scGlobalConfig', 'Planck', 'return (' + {json.dumps(fn_sync_ctl)}.replace(/^function\\s+\\w+/, 'function') + ')')(scGlobalConfig, Planck);
+syncCtl();
+assert.deepEqual(scGlobalConfig.scMixstreamFx, ['Echo', 'Flanger', 'Reverb Rise', 'Phaser']);
+
+// Non-Mixstream stays a no-op
+scGlobalConfig.scBeatJumpHardware = true;
+scGlobalConfig.scMixstreamFx = ['Echo', 'Flanger', 'Delay', 'Phaser'];
+syncCtl();
+assert.deepEqual(scGlobalConfig.scMixstreamFx, ['Echo', 'Flanger', 'Delay', 'Phaser']);
+console.log('OK');
+"""
+        self.assertIn("OK", self._node(script))
+
+    @unittest.skipUnless(shutil.which("node"), "node required")
+    def test_feat5_and_feat6_settings_i18n_and_custom_pad_mode_routing_and_leds(self):
+        # 1. Verify all new i18n keys exist across all 4 locales and packs build for all 4 locales
+        dict_rows = bp.load_dict()
+        for key in (
+            "Deck Bar Quick Action", "Slip", "Beat Jump ×1/2 ×2",
+            "Hide Roll Triplets (1/4T, 1/2T)",
+            "Roll pads show straight 1/32 to 4 beats after restart",
+            "Pad Mode Button 1", "Pad Mode Button 2", "Pad Mode Button 3", "Pad Mode Button 4",
+            "Hot Cue", "Saved Loop", "Auto Loop", "Roll", "Slicer", "Slicer Loop",
+            "Sampler", "Beat Jump", "Slot %1", "Beat FX",
+        ):
+            self.assertIn(key, dict_rows, f"missing i18n key: {key}")
+            for lang in ("zh-Hans", "zh-Hant", "es"):
+                self.assertTrue(dict_rows[key][lang].strip(), f"empty {lang} for {key}")
+        for lang in bp.LANGUAGES:
+            self.assertTrue((self.out / lang / "Skins/Embedded/EmbeddedMain.qml").is_file(), lang)
+            self.assertTrue((self.out / lang / self.CS / "PadModeSelect.qml").is_file(), lang)
+
+        # 2. Verify Settings UI rows in BEAT_JUMP_ENTRIES
+        self.assertIn('text: "Deck Bar Quick Action"', bp.BEAT_JUMP_ENTRIES)
+        self.assertIn('text: "Hide Roll Triplets (1/4T, 1/2T)"', bp.BEAT_JUMP_ENTRIES)
+        for i in range(1, 5):
+            self.assertIn(f'text: "Pad Mode Button {i}"', bp.BEAT_JUMP_ENTRIES)
+            self.assertIn(f'root.scCall("padModeSlot{i}=" + ids[index])', bp.BEAT_JUMP_ENTRIES)
+
+        # 3. Verify EmbeddedMain settings parsing & scripted sync + GlobalAssignmentConfig + PadModeSelect + ActionPads + LEDs
+        main = self.read_en("Skins/Embedded/EmbeddedMain.qml")
+        gcfg = self.read_en(self.CS + "GlobalAssignmentConfig.qml")
+        pms = self.read_en(self.CS + "PadModeSelect.qml")
+        ap = self.read_en(self.CS + "ActionPads.qml")
+        rgb_led = self.read_en(self.CS + "private/ActionPadRGBLed.qml")
+        sim_led = self.read_en(self.CS + "private/ActionPadSimpleLed.qml")
+
+        parse_conf = re.search(r"function scParseSettingsConf\(text\)\s*\{[\s\S]*?\n\t\}", main).group(0)
+        sync_pm_ui = PlayerBeatJumpPadModeTest.function(main, "scSyncPadModeSlots")
+        sync_pm_ctl = PlayerBeatJumpPadModeTest.function(gcfg, "scSyncPadModeSlotsFromState")
+        fn_slot = PlayerBeatJumpPadModeTest.function(gcfg, "scPadModeSlot")
+        fn_is_cbj = PlayerBeatJumpPadModeTest.function(gcfg, "scIsCustomBeatJump")
+        fn_set_cbj = PlayerBeatJumpPadModeTest.function(gcfg, "scSetCustomBeatJump")
+        fn_bit = PlayerBeatJumpPadModeTest.function(gcfg, "scBeatJumpBit")
+        has_custom = PlayerBeatJumpPadModeTest.binding(gcfg, "scHasCustomPadModes")
+        owner_expr = PlayerBeatJumpPadModeTest.binding(pms, "scCustomOwnerIndex")
+        lit_expr = PlayerBeatJumpPadModeTest.binding(pms, "lit")
+        flash_expr = PlayerBeatJumpPadModeTest.binding(pms, "flash")
+        color_expr = PlayerBeatJumpPadModeTest.binding(pms, "color")
+        single_body = "function () " + extract_qml_js_block(pms, "singleAction: function ()")
+        cbj_press = PlayerBeatJumpPadModeTest.function(ap, "scCustomBeatJumpPress")
+        rgb_on = PlayerBeatJumpPadModeTest.binding(rgb_led, "scBeatJumpOn")
+        rgb_col = PlayerBeatJumpPadModeTest.binding(rgb_led, "scBeatJumpColor")
+        sim_val = PlayerBeatJumpPadModeTest.binding(sim_led, "ledValue")
+
+        script = f"""
+const assert = require('node:assert/strict');
+let clock = 50000;
+Date.now = () => (clock += 1000);
+function fn(scopes, src) {{
+    let code = 'return (' + src.replace(/^function\\s+\\w+/, 'function') + ')';
+    for (let i = 0; i < scopes.length; i++) code = 'with (s' + i + ') {{ ' + code + ' }}';
+    return new Function(...scopes.map((_, i) => 's' + i), code)(...scopes);
+}}
+const props = {{}};
+const writes = [];
+function prop(path) {{
+    if (!props[path]) {{
+        props[path] = {{
+            path,
+            translator: {{
+                editable: true, color: '#6f6f6f', _s: false, _v: 0, _u: 0, _str: '',
+                get state() {{ return this._s }}, set state(v) {{ this._s = v; writes.push(path + ' state=' + v) }},
+                get value() {{ return this._v }}, set value(v) {{ this._v = v }},
+                get unnormalized() {{ return this._u }}, set unnormalized(v) {{ this._u = v; writes.push(path + ' unnorm=' + v) }},
+                get string() {{ return this._str }}, set string(v) {{ this._str = v; writes.push(path + ' str=' + v) }},
+                trigger() {{ writes.push(path + ' trigger') }},
+            }},
+        }};
+    }}
+    return props[path];
+}}
+const Planck = {{ getProperty: prop }};
+
+// A. settings.conf parsing & defaults
+const uiRoot = {{
+    scUiLoaded: true, scIsPlayerBoard: false, scPadModeSlotsSynced: false,
+    scPadModeSlotAll: {json.dumps(list(bp.PAD_MODE_SLOT_IDS))},
+    scPadModeSlots: ['Default', 'Default', 'Default', 'Default'],
+    scDeckBarAction: 'slip', scRollHideTriplets: false,
+}};
+const uiScope = {{ root: uiRoot, scCueCountdown: true, scBpmDecimals: 2, scTracklistWaveform: true, scFxMsInteger: () => 500, scFxMsApply() {{}} }};
+const parseConf = fn([uiScope], {json.dumps(parse_conf)});
+const syncPmUi = fn([uiRoot, {{ Planck }}], {json.dumps(sync_pm_ui)});
+parseConf('');
+assert.equal(uiRoot.scDeckBarAction, 'slip');
+assert.equal(uiRoot.scRollHideTriplets, false);
+assert.deepEqual(uiRoot.scPadModeSlots, ['Default', 'Default', 'Default', 'Default']);
+parseConf('deck_bar_action=beatjump\\nroll_hide_triplets=1\\npad_mode_slots=Default,STEMS,AUTO,BEAT_JUMP\\n');
+assert.equal(uiRoot.scDeckBarAction, 'beatjump');
+assert.equal(uiRoot.scRollHideTriplets, true);
+assert.deepEqual(uiRoot.scPadModeSlots, ['Default', 'STEMS', 'AUTO', 'BEAT_JUMP']);
+syncPmUi();
+assert.equal(uiRoot.scPadModeSlotsSynced, true);
+
+// B. GlobalAssignmentConfig receives slots via /GUI/Scripted/EngineXPadModeSlot0..3
+const g = {{
+    shift: false, scBeatJumpPads: false, scBeatJumpDecks: 0, scCustomBeatJumpDecks: 0,
+    scPadModeSlotAll: {json.dumps(list(bp.PAD_MODE_SLOT_IDS))},
+    scPadModeSlots: ['Default', 'Default', 'Default', 'Default'],
+    pPadModeSlots: [],
+    padsModeSelectedAltColor: '#47C957', systemBlueLedColor: '#4B88E1', ledYellowColor: '#ECC622', systemWhiteLedColor: '#FFFFFF', padDisabledColor: 'black',
+}};
+const gScopes = [g, {{ scGlobalConfig: g, Planck }}];
+g.scBeatJumpBit = fn(gScopes, {json.dumps(fn_bit)});
+g.scPadModeSlot = fn(gScopes, {json.dumps(fn_slot)});
+g.scIsCustomBeatJump = fn(gScopes, {json.dumps(fn_is_cbj)});
+g.scSetCustomBeatJump = fn(gScopes, {json.dumps(fn_set_cbj)});
+g.scSetBeatJump = () => {{}};
+Object.defineProperty(g, 'scHasCustomPadModes', {{ get: fn(gScopes, 'function () ' + {json.dumps(has_custom)}) }});
+const syncPmCtl = fn(gScopes, {json.dumps(sync_pm_ctl)});
+assert.equal(g.scHasCustomPadModes, false, 'default slots keep scHasCustomPadModes=false');
+syncPmCtl();
+assert.deepEqual(g.scPadModeSlots, ['Default', 'STEMS', 'AUTO', 'BEAT_JUMP']);
+assert.equal(g.scHasCustomPadModes, true);
+
+// C. PadModeSelect routing, 4-pad page banking, AUTO defaultBankPadOffset, and LED sync
+const deckConfig = {{
+    activeDeckPath: '/Engine/Deck1/',
+    get activeDeckTrackPath() {{ return this.activeDeckPath + 'Track/' }},
+    pPadsView: prop('/Engine/Deck1/Pads/View'),
+    pPadIndexOffset: prop('/Engine/Deck1/Pads/IndexOffset'),
+    defaultBankPadOffset: 2,
+    padsEnabled: true,
+    get padsMode() {{ return this.pPadsView.translator._str }},
+    get padsModeIsStems() {{ return this.pPadsView.translator._str === 'STEMS' }},
+    get padIndexOffset() {{ return this.pPadIndexOffset.translator._u }},
+}};
+deckConfig.pPadsView.translator._str = 'CUES';
+// Engine C++ still thinks button 0 (CUE) is lit even after direct Pads/View writes!
+prop('/Engine/Deck1/PadModeButton0Lit').translator._s = true;
+prop('/Engine/Deck1/PadModeButton0Color').translator.color = '#47c957';
+for (let i = 1; i < 4; i++) {{
+    prop('/Engine/Deck1/PadModeButton' + i + 'Lit').translator._s = false;
+    prop('/Engine/Deck1/PadModeButton' + i + 'Color').translator.color = '#6f6f6f';
+}}
+const Config = {{ device: {{ hardwarePadsCount: 4, hasSWBankButton: false }} }};
+const mod = {{
+    scBeatJumpOn: false, scFourPad: true, scStemsAvailable: true, scDimModeColor: '#6f6f6f',
+    scLoopColorProp: prop('/Engine/Deck1/PadModeButton1Color'),
+    scResetStemsPage() {{ if (deckConfig.padsModeIsStems) deckConfig.pPadIndexOffset.translator.unnormalized = 0; }},
+    get scCustomBeatJumpOn() {{ return g.scIsCustomBeatJump(deckConfig.activeDeckPath); }},
+    get scHasCustomPadModes() {{ return g.scHasCustomPadModes; }},
+}};
+Object.defineProperty(mod, 'scCustomOwnerIndex', {{ get: fn([mod, {{ globalConfig: g, deckConfig }}], 'function () ' + {json.dumps(owner_expr)}) }});
+function makeBtn(i) {{
+    const model = {{ index: i }};
+    const b = {{
+        scStemsLatchedAt: 0, scExitedStemsAt: 0,
+        pLit: prop('/Engine/Deck1/PadModeButton' + i + 'Lit'),
+        pFlash: prop('/Engine/Deck1/PadModeButton' + i + 'Flash'),
+        pColor: prop('/Engine/Deck1/PadModeButton' + i + 'Color'),
+        get scCustomMode() {{ return g.scPadModeSlot(i); }},
+    }};
+    const sc = [b, {{ module: mod, button: b, model, globalConfig: g, deckConfig, Planck, Config }}];
+    Object.defineProperty(b, 'lit', {{ get: fn(sc, 'function () {{ return (' + {json.dumps(lit_expr)} + ') }}') }});
+    Object.defineProperty(b, 'flash', {{ get: fn(sc, 'function () {{ return (' + {json.dumps(flash_expr)} + ') }}') }});
+    Object.defineProperty(b, 'color', {{ get: fn(sc, 'function () {{ return (' + {json.dumps(color_expr)} + ') }}') }});
+    b.press = fn(sc, {json.dumps(single_body)});
+    return b;
+}}
+const btns = [0, 1, 2, 3].map(makeBtn);
+
+// Initial CUES (owned by Default button 0): only button 0 lit
+assert.deepEqual(btns.map(b => [b.lit, b.flash]), [[true, false], [false, false], [false, false], [false, false]]);
+
+// Press Button 1 ('STEMS'): switches Pads/View='STEMS', IndexOffset=0; Button 0 YIELDS even though C++ pLit=true!
+writes.length = 0;
+btns[1].press();
+assert.equal(deckConfig.padsMode, 'STEMS');
+assert.equal(deckConfig.padIndexOffset, 0);
+assert.deepEqual(btns.map(b => [b.lit, b.flash, String(b.color)]), [
+    [false, false, '#6f6f6f'], [true, false, '#47C957'], [false, false, '#6f6f6f'], [false, false, '#6f6f6f'],
+]);
+// Pressing STEMS again on 4-pad deck stays on page 1 (never banks STEMS to page 2)
+btns[1].press();
+assert.equal(deckConfig.padIndexOffset, 0);
+
+// Press Button 2 ('AUTO'): switches Pads/View='AUTO' with defaultBankPadOffset=2
+btns[2].press();
+assert.equal(deckConfig.padsMode, 'AUTO');
+assert.equal(deckConfig.padIndexOffset, 2);
+assert.deepEqual(btns.map(b => [b.lit, b.flash]), [[false, false], [false, false], [true, true], [false, false]]);
+// Pressing Button 2 again on 4-pad toggles offset 2 -> 0 -> 4
+btns[2].press();
+assert.equal(deckConfig.padIndexOffset, 0);
+assert.equal(btns[2].flash, false);
+btns[2].press();
+assert.equal(deckConfig.padIndexOffset, 4);
+assert.equal(btns[2].flash, true);
+
+// Press Button 3 ('BEAT_JUMP'): activates custom Beat Jump (button 3 lit, Pads 1..4 = Back/Fwd/Halve/Double)
+btns[3].press();
+assert.equal(mod.scCustomBeatJumpOn, true);
+assert.deepEqual(btns.map(b => [b.lit, b.flash]), [[false, false], [false, false], [false, false], [true, false]]);
+
+// ActionPads custom Beat Jump press on pads 1..4
+const cbjPress = fn([{{ Planck, deckConfig }}], {json.dumps(cbj_press)});
+writes.length = 0;
+for (let p = 1; p <= 5; p++) cbjPress(p);
+assert.deepEqual(writes, [
+    '/Engine/Deck1/Track/BeatJump/JumpBack state=true',
+    '/Engine/Deck1/Track/BeatJump/JumpForward state=true',
+    '/Engine/Deck1/Track/BeatJump/BeatJumpHalve state=true',
+    '/Engine/Deck1/Track/BeatJump/BeatJumpDouble state=true',
+]);
+
+// RGB LEDs & Simple LEDs light Pads 1..4 in custom Beat Jump mode (Pads 5..8 dark)
+const rgbColors = [0, 1, 2, 3, 4].map(index => {{
+    const sc = [{{ index }}, {{ globalConfig: g, deckConfig }}];
+    assert.equal(fn(sc, 'function () {{ return (' + {json.dumps(rgb_on)} + ') }}')(), true);
+    return fn(sc, 'function () {{ return (' + {json.dumps(rgb_col)} + ') }}')();
+}});
+assert.deepEqual(rgbColors, ['#4B88E1', '#47C957', '#ECC622', '#FFFFFF', 'black']);
+const simVals = [0, 1, 2, 3, 4].map(index => fn([{{ index, scBeatJumpOn: false, scCustomBeatJumpOn: true }}, {{ deckConfig }}], 'function () {{ return eval(' + JSON.stringify({json.dumps(sim_val)}) + ') }}')());
+assert.deepEqual(simVals, [127, 127, 127, 127, 0]);
+
+// Pressing Default Button 0 exits custom Beat Jump and triggers stock PadModeButton0Pressed
+writes.length = 0;
+btns[0].press();
+assert.equal(mod.scCustomBeatJumpOn, false);
+assert.ok(writes.includes('/Engine/Deck1/PadModeButton0Pressed trigger'));
+console.log('OK');
+"""
+        self.assertIn("OK", self._node(script))
 
 
 if __name__ == "__main__":
