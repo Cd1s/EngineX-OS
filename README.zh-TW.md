@@ -53,6 +53,12 @@
 - **多服務離線曲庫瀏覽與免重算即時波形**：斷網開啟 **離線曲庫（Offline Library）** 即可直接瀏覽並載入 Spotify、Deezer、網易雲音樂、Apple Music (EngineX)、SoundCloud 與 Beatport 的本機快取曲目（支援一鍵切換原廠 `TIDAL（原生離線）`，並修復原廠 TIDAL 列誤顯示其他平台圖示）。快取檔案就地寫入真實曲名/歌手/專輯標籤（不再顯示數字或 Spotify 編碼），載入時直接複用既有波形與拍線，無需重新分析。
 - **Engine 5.4.0 資料庫 Schema `3.0.3`、首次載入轉盤封面與一代機 PHONO 唱機輸出修復**：完整相容 Engine 5.4.0 的 `3.0.3` 資料庫格式（同時相容 `3.0.2`）；串流載入前同步暫存封面，修復轉盤螢幕首次載入不顯示封面的問題；一代獨立播放機 PHONO 唱機輸出改為依板卡 ALSA ID（如 SC5000 的 `hw:2` `JP07`）動態繫結內建 DAC，避免被 USB 轉盤螢幕與控制器佔號而失效。
 - **隨身碟與 Pro DJ Link 穩定性修復（#372–#378、#381）**：隨身碟辨識更快，一支卡住的隨身碟不再拖住其他隨身碟或 SD 卡的掛載（#372、#373）；播放機延遲註冊時 Deck 2 播放保持穩定（#374）；讀不到 Engine 啟動時間時也會保留剛快取的串流曲目（#375）；透過 Pro DJ Link 瀏覽超過 4 萬首的 rekordbox 曲庫不再遺失第一頁，略過的曲目不再導致分析錯位或當機，分析快取限制大小並預留剩餘空間（#376–#378）；設定中的 `Show Stems List` 重新開機後保留，重新匯出既有的 rekordbox 隨身碟（含隨需模式）會同步更新後的 Cue 點，同時保留在播放機上分析過的曲目與在播放機上做的修改（#381）。
+- **打擊墊、Beat Jump、Cue 顯示與 Mixstream Pro 全面升級（#381）**：
+  - **Hot Cue 模式直觸 Hot Cue Loop**：在 Hot Cue 打擊墊模式下直接觸發與管理 Hot Cue Loop（啟用時打擊墊 LED 隨拍閃爍，Shift+打擊墊同步刪除），普通 Hot Cue 與無關 Memory Loop 維持原廠行為。
+  - **Cue 編號與 Mixstream Pro 波形擴容**：收緊 Mixstream Pro 打擊墊列上下留白以放大捲動波形；無自訂備註時顯示 `Cue N` / `Loop N` 並在 Hot Cue Loop 墊上顯示循環圖示；概覽波形 Cue 標記下方新增精簡 `1`–`8` 數字編號徽章。
+  - **Beat Jump 彈出調整與 Mixstream 碟軌快捷位**：點擊 Beat Jump 數值彈出 5 秒自動關閉的 `×1/2` / `×2` 浮層；Mixstream Pro 在碟軌列新增可設定快捷位（預設 `SLIP` 開關，可切換為內嵌 `Beat Jump ×1/2 ×2` 或關閉）。
+  - **Mixstream Pro 解鎖全部 26 種 Beat FX 與左下角選效彈窗**：為 Mixstream Pro / Pro+ / Pro Go 解鎖全部 26 種 Engine Beat FX，點擊左下角 `EFFECT` 即可呼出完整效果清單與 4 槽位列，一鍵指派到 4 個實體 FX 按鍵。
+  - **Roll 隱藏三連音與自訂 Pad Mode 按鍵 1–4**：新增 `隱藏 Roll 三連音 (1/4T, 1/2T)` 開關（重開機後切換為純 `1/32`–`4` 拍直拍），並支援在播放機設定與 Web 控制台自訂 4 個打擊墊模式鍵（預設 / Hot Cue / Saved Loop / Auto Loop / Roll / Slicer / Slicer Loop / Sampler / Stems / Beat Jump）。
 - **Wi-Fi 與網路調校**：最佳化系統網路堆疊與 Wi-Fi 參數，改善線上串流與遠端同步傳輸表現。
 - **Stems 純開源加速（Plan A）**：升級開源分軌管線與 `aac2` 編碼支援（純開源實作，絕不捆綁、擷取、散佈或寫死下載專有 inMusic / zplane `stems-processor` 二進位檔或模型權重）。
 - **發佈產物精簡與二代 5.4.0 BuildID 安全校驗（#215）**：徹底退役 legacy `*-Data-Bundle.tar.gz`，精簡為 20 個乾淨發佈工件（16 個 `*-Update.img` + 4 個 `EngineX-Installer`）；二代機開機啟用新增 5.4.0 BuildID 安全校驗。

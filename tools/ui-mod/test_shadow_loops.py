@@ -148,6 +148,24 @@ Item {
                 ? currentLoopOutPosition
                 : nowLinePositionInSamples
         }
+
+        Repeater {
+            model: 8
+
+            WaveformOverviewQuickCueMarker {
+                objectName: "Deck_WaveformOverview_QuickCueMarker"
+                x: trackLength > 0 ? (quickCuePosition / trackLength) * parent.width - width / 2.0 : -width / 2.0
+                height: availableHeight
+
+                property int cueIndex: index + 1
+                property var quickCue: waveformOverview.deckData && waveformOverview.deckData.getQuickCue(cueIndex)
+                visible: quickCue ? quickCue.exists : false
+                property real quickCuePosition: quickCue ? quickCue.position : 0
+                markerColor: quickCue ? quickCue.color : "red"
+
+                triangleScale: waveformOverview.markerScale
+            }
+        }
     }
 }
 """

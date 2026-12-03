@@ -1465,8 +1465,8 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
         # #206: the gate proves streaming loads under an active recorder on all-in-ones.
         self.assertIn("SCPROBE recstream|", probe)
         self.assertIn("SCPROBE recstream|1|1|1|0|0|", gate)
-        # all-in-ones: + 8 #206 recording sites + the #207 Reverb decay site; all models: + 2 #336 S17 InstantDouble sites
-        self.assertIn("case $PRODUCT in JP07|JP08|JP13|JP14) applied=22 ;; *) applied=31 ;; esac", gate)
+        # all-in-ones: + 8 #206 recording sites + the #207 Reverb decay site; all models: + 2 #336 S17 InstantDouble sites; NH08: + 1 #381 Mixstream 26 Beat FX site
+        self.assertIn("case $PRODUCT in JP07|JP08|JP13|JP14) applied=22 ;; NH08) applied=32 ;; *) applied=31 ;; esac", gate)
         self.assertIn("powercut-truncated.qmlc", gate)
 
     def test_connected_source_disables_listview_sections_to_prevent_demo_polish_loop(self):
@@ -18068,24 +18068,24 @@ function testPadDriver(name, setValSrc, isQuad) {{
     const ids = isQuad ? {{ quadPad: mod }} : {{ module: mod, actionPad: padObj }};
     out.setValue = fn([out, ids, {{ Planck, deckConfig, globalConfig }}], setValSrc);
 
-    // Slot 1: genuine Hot Cue Loop (QuickCue1 == LoopRegionIn1 within 512 samples)
+    // Slot 1: genuine Hot Cue Loop (QuickCue1 == LoopRegionIn1 within 512 samples via .value)
     prop('/Engine/Deck1/Track/QuickCue1Exists').translator._s = true;
     prop('/Engine/Deck1/Track/LoopRegionFilled1').translator._s = true;
-    prop('/Engine/Deck1/Track/QuickCue1Position').translator._u = 44100;
-    prop('/Engine/Deck1/Track/LoopRegionInPosition1').translator._u = 44400; // diff 300 <= 512
-    // Slot 2: Hot Cue + UNRELATED Memory Loop at different position (> 512 samples)
+    prop('/Engine/Deck1/Track/QuickCue1Position').translator._v = 44100;
+    prop('/Engine/Deck1/Track/LoopRegionInPosition1').translator._v = 44400; // diff 300 <= 512
+    // Slot 2: Hot Cue + UNRELATED Memory Loop at different position (> 512 samples; _u left 0 to prove .value is read!)
     prop('/Engine/Deck1/Track/QuickCue2Exists').translator._s = true;
     prop('/Engine/Deck1/Track/LoopRegionFilled2').translator._s = true;
-    prop('/Engine/Deck1/Track/QuickCue2Position').translator._u = 44100;
-    prop('/Engine/Deck1/Track/LoopRegionInPosition2').translator._u = 88200; // diff 44100 > 512
+    prop('/Engine/Deck1/Track/QuickCue2Position').translator._v = 44100;
+    prop('/Engine/Deck1/Track/LoopRegionInPosition2').translator._v = 88200; // diff 44100 > 512
     // Slot 3: Plain Hot Cue (no loop)
     prop('/Engine/Deck1/Track/QuickCue3Exists').translator._s = true;
     prop('/Engine/Deck1/Track/LoopRegionFilled3').translator._s = false;
     // Slot 5 (4-pad page 2: padIndex=1 + padIndexOffset=4): Hot Cue Loop
     prop('/Engine/Deck1/Track/QuickCue5Exists').translator._s = true;
     prop('/Engine/Deck1/Track/LoopRegionFilled5').translator._s = true;
-    prop('/Engine/Deck1/Track/QuickCue5Position').translator._u = 100000;
-    prop('/Engine/Deck1/Track/LoopRegionInPosition5').translator._u = 100000;
+    prop('/Engine/Deck1/Track/QuickCue5Position').translator._v = 100000;
+    prop('/Engine/Deck1/Track/LoopRegionInPosition5').translator._v = 100000;
 
     // 1. Unshifted Hot Cue Loop activates LoopRegionActivate1 and suppresses QuickCue on press + release (even if shift flips before release)
     padObj.padIndex = 1; deckConfig.padIndexOffset = 0; deckConfig.padsMode = 'CUES'; globalConfig.shift = false; globalConfig.leftParameter = false;
@@ -18129,6 +18129,18 @@ function testPadDriver(name, setValSrc, isQuad) {{
     out.setValue(0, 1.0, true, 0);
     out.setValue(0, 0.0, true, 0);
     assert.ok(writes.every(w => w.includes('/Pads/Pad3/Action')), name + ' plain cue passthrough: ' + writes);
+
+    // 5b. Stale scLoopHeld (missed release while disabled) resets on next press so normal cue release is never swallowed
+    padObj.padIndex = 1;
+    out.setValue(0, 1.0, true, 0);
+    assert.equal(out.scLoopHeld, true, name + ' scLoopHeld armed');
+    // Simulate missed release, then press+release plain cue on pad 3
+    padObj.padIndex = 3;
+    writes = [];
+    out.setValue(0, 1.0, true, 0);
+    assert.equal(out.scLoopHeld, false, name + ' stale scLoopHeld cleared on new press');
+    out.setValue(0, 0.0, true, 0);
+    assert.ok(writes.some(w => w.includes('/Pads/Pad3/Action value=0')), name + ' normal cue release delivered: ' + writes);
 
     // 6. leftParameter held: goes straight to pathActiveOnLoad (use a fresh pad output matching real per-pad instances)
     prop('/Engine/Deck1/Track/LoopRegion1ActiveOnLoad').translator._s = false;
@@ -18187,6 +18199,7 @@ console.log('OK');
         self.assertIn("scSlotIndex: index", pads_qml)
         self.assertIn('objectName: "Deck_Pad_HotCueLoop_Icon"', pad_qml)
         self.assertIn("LoopDefault {", pad_qml)
+        self.assertNotIn("TextMetrics", pad_qml)
 
         # Feat 2B: Overview numbered cue badge lives ONLY inside WaveformOverviewQuickCueMarker (not temp cue)
         self.assertEqual(ov_qml.count('objectName: "Deck_WaveformOverview_QuickCueBadge_" + cueIndex'), 1)
@@ -18318,6 +18331,8 @@ console.log('OK');
         self.assertIn("/GUI/Scripted/EngineXMixstreamFxSlot", main)
         self.assertIn("scSyncMixstreamFxFromState", gcfg)
 
+        fn_to_eng = PlayerBeatJumpPadModeTest.function(djfx, "scToEngineFx")
+        fn_from_eng = PlayerBeatJumpPadModeTest.function(djfx, "scFromEngineFx")
         fn_open = PlayerBeatJumpPadModeTest.function(djfx, "scMixFxOpenPopup")
         fn_cur = PlayerBeatJumpPadModeTest.function(djfx, "scMixFxCurrentIndex")
         fn_acc = PlayerBeatJumpPadModeTest.function(djfx, "scFxAccept")
@@ -18325,6 +18340,7 @@ console.log('OK');
         fn_sync_ui = PlayerBeatJumpPadModeTest.function(main, "scSyncMixstreamFxSlots")
         fn_sync_ctl = PlayerBeatJumpPadModeTest.function(gcfg, "scSyncMixstreamFxFromState")
         fn_query = PlayerBeatJumpPadModeTest.function(main, "scApplyQuery")
+        self.assertIn('scSlotFxEngine: scSlotFx === "Flanger (-)" ? "Flanger (\\u2013)" : scSlotFx', btns)
 
         script = f"""
 const assert = require('node:assert/strict');
@@ -18359,6 +18375,8 @@ const djFx = {{
     get scMixFxOpen() {{ return root.scMixstreamFxOpen; }},
     get scFxNames() {{ return ALL26; }},
 }};
+djFx.scToEngineFx = new Function('return (' + {json.dumps(fn_to_eng)}.replace(/^function\\s+\\w+/, 'function') + ')')();
+djFx.scFromEngineFx = new Function('return (' + {json.dumps(fn_from_eng)}.replace(/^function\\s+\\w+/, 'function') + ')')();
 const openPopup = new Function('djFx', 'root', 'Planck', 'with (djFx) {{ return (' + {json.dumps(fn_open)}.replace(/^function\\s+\\w+/, 'function') + '); }}')(djFx, root, Planck);
 const curIndex = new Function('djFx', 'root', 'Planck', 'with (djFx) {{ return (' + {json.dumps(fn_cur)}.replace(/^function\\s+\\w+/, 'function') + '); }}')(djFx, root, Planck);
 const acceptFx = new Function('djFx', 'root', 'Planck', 'with (djFx) {{ return (' + {json.dumps(fn_acc)}.replace(/^function\\s+\\w+/, 'function') + '); }}')(djFx, root, Planck);
@@ -18375,11 +18393,22 @@ abortFx();
 assert.equal(root.scMixstreamFxOpen, false);
 assert.deepEqual(calls, []);
 
-// 3. Hardware slot 3 pressed -> ActiveSlot = 3/8 -> opens targeting slot 2; selecting 'Reverb Rise' saves + syncs
+// 3. Hardware slot 3 pressed -> ActiveSlot = 3/8 -> opens targeting slot 2; selecting 'Flanger (-)' writes Engine en-dash while saving ASCII
 Planck.getProperty('/GUI/Scripted/EngineXMixstreamFxActiveSlot').translator.value = 3 / 8.0;
 djFx.djFxView.selectParameter.valueText = 'Delay';
 openPopup();
 assert.equal(djFx.scMixFxTargetSlot, 2);
+acceptFx(ALL26.indexOf('Flanger (-)'));
+assert.equal(Planck.getProperty('/Engine/Mixer/Channel1/DJFx/Type').translator.string, 'Flanger (\\u2013)');
+assert.equal(Planck.getProperty('/Engine/Mixer/Channel2/DJFx/Type').translator.string, 'Flanger (\\u2013)');
+assert.deepEqual(calls, ['mixstreamFx3=Flanger%20(-)']);
+// Re-opening while Engine reports en-dash 'Flanger (–)' matches slot 2 cleanly
+Planck.getProperty('/GUI/Scripted/EngineXMixstreamFxActiveSlot').translator.value = 0;
+djFx.djFxView.selectParameter.valueText = 'Flanger (\\u2013)';
+openPopup();
+assert.equal(djFx.scMixFxTargetSlot, 2);
+assert.equal(curIndex(), ALL26.indexOf('Flanger (-)'));
+calls.length = 0;
 const targetIdx = ALL26.indexOf('Reverb Rise');
 acceptFx(targetIdx);
 assert.equal(root.scMixstreamFxOpen, false);
@@ -18490,9 +18519,11 @@ function prop(path) {{
 }}
 const Planck = {{ getProperty: prop }};
 
-// A. settings.conf parsing & defaults
+// A. settings.conf parsing, case-insensitive roll_hide_triplets, and invalid-enum rejection
 const uiRoot = {{
     scUiLoaded: true, scIsPlayerBoard: false, scPadModeSlotsSynced: false,
+    scMixstreamFxAll: {json.dumps(list(bp.MIXSTREAM_FX_ALL))},
+    scMixstreamFx: ['Echo', 'Flanger', 'Delay', 'Phaser'],
     scPadModeSlotAll: {json.dumps(list(bp.PAD_MODE_SLOT_IDS))},
     scPadModeSlots: ['Default', 'Default', 'Default', 'Default'],
     scDeckBarAction: 'slip', scRollHideTriplets: false,
@@ -18504,6 +18535,10 @@ parseConf('');
 assert.equal(uiRoot.scDeckBarAction, 'slip');
 assert.equal(uiRoot.scRollHideTriplets, false);
 assert.deepEqual(uiRoot.scPadModeSlots, ['Default', 'Default', 'Default', 'Default']);
+parseConf('roll_hide_triplets=TRUE\\nmixstream_fx=Echo,BOGUS,Delay,Phaser\\npad_mode_slots=Default,INVALID,AUTO,ROLL\\n');
+assert.equal(uiRoot.scRollHideTriplets, true, 'uppercase TRUE accepted');
+assert.deepEqual(uiRoot.scMixstreamFx, ['Echo', 'Flanger', 'Delay', 'Phaser'], 'invalid FX list rejected');
+assert.deepEqual(uiRoot.scPadModeSlots, ['Default', 'Default', 'Default', 'Default'], 'invalid pad mode list rejected');
 parseConf('deck_bar_action=beatjump\\nroll_hide_triplets=1\\npad_mode_slots=Default,STEMS,AUTO,BEAT_JUMP\\n');
 assert.equal(uiRoot.scDeckBarAction, 'beatjump');
 assert.equal(uiRoot.scRollHideTriplets, true);

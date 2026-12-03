@@ -53,6 +53,12 @@
 - **多服务离线曲库浏览与免重算即时波形**：断网打开 **离线曲库（Offline Library）** 即可直接浏览并加载 Spotify、Deezer、网易云音乐、Apple Music (EngineX)、SoundCloud 与 Beatport 的本地缓存曲目（支持一键切换原厂 `TIDAL（原生离线）`，并修复原厂 TIDAL 行误显其他平台图标）。缓存文件就地写入真实歌曲/歌手/专辑标签（不再显示数字或 Spotify 编号），加载时直接复用既有波形与拍线，无需重新分析。
 - **Engine 5.4.0 数据库 Schema `3.0.3`、首次加载转盘封面与一代机 PHONO 唱机输出修复**：完整兼容 Engine 5.4.0 的 `3.0.3` 数据库格式（同时兼容 `3.0.2`）；流媒体加载前同步暂存封面，修复转盘/碟盘屏幕首次加载不显示封面的问题；一代独立播放机 PHONO 唱机输出改为按板卡 ALSA ID（如 SC5000 的 `hw:2` `JP07`）动态绑定内置 DAC，避免被 USB 转盘屏幕与控制器占号而失效。
 - **U 盘与 Pro DJ Link 稳定性修复（#372–#378、#381）**：U 盘识别更快，一个卡住的 U 盘不再拖住其他 U 盘或 SD 卡的挂载（#372、#373）；碟机延迟注册时 Deck 2 播放保持稳定（#374）；读不到 Engine 启动时间时也会保留刚缓存的流媒体曲目（#375）；通过 Pro DJ Link 浏览超过 4 万首的 rekordbox 曲库不再丢失第一页，跳过的曲目不再导致分析错位或崩溃，分析缓存限制大小并预留剩余空间（#376–#378）；设置中的 `Show Stems List` 重启后保留，重新导出已有的 rekordbox U 盘（含按需模式）会同步更新后的 Cue 点，同时保留在碟机上分析过的曲目和在碟机上做的修改（#381）。
+- **打击垫、Beat Jump、Cue 显示与 Mixstream Pro 全面升级（#381）**：
+  - **Hot Cue 模式直触 Hot Cue Loop**：在 Hot Cue 打击垫模式下直接触发与管理 Hot Cue Loop（激活时打击垫 LED 随拍闪烁，Shift+打击垫同步删除），普通 Hot Cue 与无关 Memory Loop 保持原厂行为。
+  - **Cue 编号与 Mixstream Pro 波形扩容**：收紧 Mixstream Pro 打击垫栏上下留白以放大滚动波形；无自定义备注时显示 `Cue N` / `Loop N` 并在 Hot Cue Loop 垫上显示循环图标；概览波形 Cue 标记下方新增紧凑 `1`–`8` 数字编号徽章。
+  - **Beat Jump 弹出调节与 Mixstream 碟轨快捷位**：点击 Beat Jump 数值弹出 5 秒自动关闭的 `×1/2` / `×2` 浮层；Mixstream Pro 在碟轨栏新增可配置快捷位（默认 `SLIP` 开关，可切换为内联 `Beat Jump ×1/2 ×2` 或关闭）。
+  - **Mixstream Pro 解锁全部 26 种 Beat FX 与左下角选效弹窗**：为 Mixstream Pro / Pro+ / Pro Go 解锁全部 26 种 Engine Beat FX，点击左下角 `EFFECT` 即可呼出完整效果列表与 4 槽位栏，一键绑定到 4 个物理 FX 按键。
+  - **Roll 隐藏三连音与自定义 Pad Mode 按键 1–4**：新增 `隐藏 Roll 三连音 (1/4T, 1/2T)` 开关（重启后切换为纯 `1/32`–`4` 拍直拍），并支持在碟机设置与 Web 控制台自定义 4 个打击垫模式键（默认 / Hot Cue / Saved Loop / Auto Loop / Roll / Slicer / Slicer Loop / Sampler / Stems / Beat Jump）。
 - **Wi-Fi 与网络调优**：优化系统网络栈与 Wi-Fi 参数，改善在线流媒体与远程同步传输表现。
 - **Stems 纯开源加速（Plan A）**：升级开源分轨管线与 `aac2` 编码支持（纯开源实现，绝不捆绑、提取、分发或硬编码下载专有 inMusic / zplane `stems-processor` 二进制或模型权重）。
 - **发布产物精简与二代 5.4.0 BuildID 安全校验（#215）**：彻底退役 legacy `*-Data-Bundle.tar.gz`，精简为 20 个干净发布工件（16 个 `*-Update.img` + 4 个 `EngineX-Installer`）；二代机启动激活新增 5.4.0 BuildID 安全校验。

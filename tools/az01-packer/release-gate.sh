@@ -710,8 +710,8 @@ export BOOT2_SECONDS=${GATE_BOOT2_SECONDS:-30}
 # #206: all-in-ones also get the 8 recording-with-streaming sites; players (no recorder) do not.
 # #207: and the Reverb decay site (players have no FX units).
 # #336 S17: +2 InstantDouble remote TrackLength edits on all models.
-# #381: +1 Mixstream Pro MainFxCollection (all 26 Beat FX) edit on armhf builds.
-case $PRODUCT in JP07|JP08|JP13|JP14) applied=23 ;; *) applied=32 ;; esac
+# #381: Mixstream Pro MainFxCollection (all 26 Beat FX) edit is strictly board-gated to NH08/NH08S/NH10.
+case $PRODUCT in JP07|JP08|JP13|JP14) applied=22 ;; NH08) applied=32 ;; *) applied=31 ;; esac
 export UPDATE_TIMEOUT=${GATE_UPDATE_TIMEOUT:-900} EXPECT_APPLIED=${GATE_EXPECT_APPLIED:-$applied} EXPECT_DSP=${GATE_EXPECT_DSP:-21}
 mkdir -p "$W/bin" "$W/tls" "$W/mock/assets"
 : > "$W/results.txt"

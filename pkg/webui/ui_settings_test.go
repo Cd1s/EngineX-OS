@@ -1003,7 +1003,10 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 	if !strings.Contains(indexHTML, "caps.mixer!==undefined?!caps.mixer:!!v.player") {
 		t.Fatal("web console missing mixer capability gate for upfaderEcho")
 	}
-	if !strings.Contains(indexHTML, "tEcho:['Fader Echo','推子回音','推桿回音','Fader Echo']") || strings.Contains(indexHTML, "Echo Out") {
+	// Strip the 26-item MIXSTREAM_FX Beat FX catalog (which legitimately contains Engine's Beat FX named "Echo Out")
+	// before asserting that Fader Echo is never mislabeled "Echo Out" anywhere else in the Web Console.
+	indexWithoutFxCatalog := strings.Replace(indexHTML, "'Echo Out',", "", 1)
+	if !strings.Contains(indexHTML, "tEcho:['Fader Echo','推子回音','推桿回音','Fader Echo']") || strings.Contains(indexWithoutFxCatalog, "Echo Out") {
 		t.Fatal("web console must use Fader Echo everywhere")
 	}
 	for _, f := range hookFeatures {

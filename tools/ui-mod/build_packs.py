@@ -392,9 +392,11 @@ FX_SELECTOR = r'''
     onScFxControllerChanged: scFxRegister()
     onDjFxViewChanged: scFxRegister()
     Component.onCompleted: scFxRegister()
+    function scToEngineFx(name) { return name === "Flanger (-)" ? "Flanger (\u2013)" : name }
+    function scFromEngineFx(name) { return name === "Flanger (\u2013)" ? "Flanger (-)" : name }
     function scMixFxCurrentIndex() {
         const slotFx = (typeof root !== "undefined" && root && root.scMixstreamFx && root.scMixstreamFx[scMixFxTargetSlot]) ? String(root.scMixstreamFx[scMixFxTargetSlot]) : ""
-        const curName = slotFx || (djFxView && djFxView.selectParameter ? String(djFxView.selectParameter.valueText || "") : "")
+        const curName = slotFx || scFromEngineFx(djFxView && djFxView.selectParameter ? String(djFxView.selectParameter.valueText || "") : "")
         const lo = curName.toLowerCase()
         for (let i = 0; i < scFxNames.length; i++) {
             if (String(scFxNames[i]).toLowerCase() === lo) return i
@@ -411,7 +413,7 @@ FX_SELECTOR = r'''
         }
         let slot = activeSlot
         const slots = Array.isArray(root.scMixstreamFx) && root.scMixstreamFx.length === 4 ? root.scMixstreamFx : ["Echo", "Flanger", "Delay", "Phaser"]
-        const cur = djFxView && djFxView.selectParameter ? String(djFxView.selectParameter.valueText || "").toLowerCase() : ""
+        const cur = scFromEngineFx(djFxView && djFxView.selectParameter ? String(djFxView.selectParameter.valueText || "") : "").toLowerCase()
         if (cur && (slot < 0 || String(slots[slot]).toLowerCase() !== cur)) {
             for (let i = 0; i < slots.length; i++) {
                 if (String(slots[i]).toLowerCase() === cur) { slot = i; break }
@@ -465,9 +467,10 @@ FX_SELECTOR = r'''
         if (scMixFxOpen) {
             const fxName = (index >= 0 && index < scFxNames.length) ? scFxNames[index] : ""
             if (fxName) {
+                const engineFx = scToEngineFx(fxName)
                 for (let ch = 1; ch <= 2; ch++) {
                     const p = Planck.getProperty("/Engine/Mixer/Channel" + ch + "/DJFx/Type")
-                    if (p && p.translator) p.translator.string = fxName
+                    if (p && p.translator) p.translator.string = engineFx
                 }
                 const pSlot = Planck.getProperty("/GUI/Scripted/EngineXMixstreamFxActiveSlot")
                 if (pSlot && pSlot.translator) pSlot.translator.value = (scMixFxTargetSlot + 1) / 8.0
@@ -6559,10 +6562,10 @@ SERVICES_MAIN = """
 			if (v.restoreBpmOnUnsync !== undefined) scRestoreBpmOnUnsync = !!v.restoreBpmOnUnsync
 			else if (v.restore_bpm_on_unsync !== undefined) scRestoreBpmOnUnsync = v.restore_bpm_on_unsync === "1" || v.restore_bpm_on_unsync === 1 || v.restore_bpm_on_unsync === true
 			if (v.mixstreamFx && typeof v.mixstreamFx !== "string" && v.mixstreamFx.length === 4) {
-				if (!scSameItems(root.scMixstreamFx, v.mixstreamFx)) root.scMixstreamFx = v.mixstreamFx
+				if (v.mixstreamFx.every(x => root.scMixstreamFxAll.indexOf(x) >= 0) && !scSameItems(root.scMixstreamFx, v.mixstreamFx)) root.scMixstreamFx = v.mixstreamFx
 			} else if (typeof v.mixstream_fx === "string") {
 				const fx = v.mixstream_fx.split(",").map(s => s.trim()).filter(Boolean)
-				if (fx.length === 4 && !scSameItems(root.scMixstreamFx, fx)) root.scMixstreamFx = fx
+				if (fx.length === 4 && fx.every(x => root.scMixstreamFxAll.indexOf(x) >= 0) && !scSameItems(root.scMixstreamFx, fx)) root.scMixstreamFx = fx
 			}
 			if (v.deckBarAction !== undefined) {
 				if (["slip", "beatjump", "off"].indexOf(v.deckBarAction) >= 0) root.scDeckBarAction = v.deckBarAction
@@ -6570,12 +6573,12 @@ SERVICES_MAIN = """
 				if (["slip", "beatjump", "off"].indexOf(v.deck_bar_action) >= 0) root.scDeckBarAction = v.deck_bar_action
 			}
 			if (v.rollHideTriplets !== undefined) root.scRollHideTriplets = !!v.rollHideTriplets
-			else if (v.roll_hide_triplets !== undefined) root.scRollHideTriplets = v.roll_hide_triplets === "1" || v.roll_hide_triplets === 1 || v.roll_hide_triplets === true
+			else if (v.roll_hide_triplets !== undefined) root.scRollHideTriplets = v.roll_hide_triplets === "1" || v.roll_hide_triplets === 1 || v.roll_hide_triplets === true || String(v.roll_hide_triplets).toLowerCase() === "true"
 			if (v.padModeSlots && typeof v.padModeSlots !== "string" && v.padModeSlots.length === 4) {
-				if (!scSameItems(root.scPadModeSlots, v.padModeSlots)) root.scPadModeSlots = v.padModeSlots
+				if (v.padModeSlots.every(x => root.scPadModeSlotAll.indexOf(x) >= 0) && !scSameItems(root.scPadModeSlots, v.padModeSlots)) root.scPadModeSlots = v.padModeSlots
 			} else if (typeof v.pad_mode_slots === "string") {
 				const pm = v.pad_mode_slots.split(",").map(s => s.trim()).filter(Boolean)
-				if (pm.length === 4 && !scSameItems(root.scPadModeSlots, pm)) root.scPadModeSlots = pm
+				if (pm.length === 4 && pm.every(x => root.scPadModeSlotAll.indexOf(x) >= 0) && !scSameItems(root.scPadModeSlots, pm)) root.scPadModeSlots = pm
 			}
 			scFxMsApply(v.fxTimeMode !== undefined ? v.fxTimeMode : v.fx_time_mode,
 			            v.fxTimeMs !== undefined ? v.fxTimeMs : v.fx_time_ms)
@@ -6696,13 +6699,13 @@ SERVICES_MAIN = """
 			else if (key === "restore_bpm_on_unsync") restoreBpm = val === "1" || val === "true"
 			else if (key === "mixstream_fx") {
 				const fx = val.split(",").map(s => s.trim()).filter(Boolean)
-				if (fx.length === 4) root.scMixstreamFx = fx
+				if (fx.length === 4 && fx.every(x => root.scMixstreamFxAll.indexOf(x) >= 0)) root.scMixstreamFx = fx
 			}
 			else if (key === "deck_bar_action") root.scDeckBarAction = ["slip", "beatjump", "off"].indexOf(val) >= 0 ? val : "slip"
-			else if (key === "roll_hide_triplets") root.scRollHideTriplets = val === "1" || val === "true"
+			else if (key === "roll_hide_triplets") root.scRollHideTriplets = val === "1" || val.toLowerCase() === "true"
 			else if (key === "pad_mode_slots") {
 				const pm = val.split(",").map(s => s.trim()).filter(Boolean)
-				if (pm.length === 4) root.scPadModeSlots = pm
+				if (pm.length === 4 && pm.every(x => root.scPadModeSlotAll.indexOf(x) >= 0)) root.scPadModeSlots = pm
 			}
 			else if (key === "fx_time_mode" && line.trim().indexOf("fx_time_mode=") === 0) fxMode = line.trim().slice(13) === "ms" ? "ms" : "beats"
 			else if (key === "fx_time_ms" && line.trim().indexOf("fx_time_ms=") === 0) fxMs = scFxMsInteger(line.trim().slice(11))
@@ -13275,19 +13278,20 @@ def edits(dev: bool):
     scaled["ControlSurfaceModules/ControlSurfaceModules/private/DJFxSelectButtons.qml"] = [
         ('        Item {\n',
          '        Item {\n'
-         '            readonly property string scSlotFx: (typeof globalConfig !== "undefined" && globalConfig && globalConfig.scMixstreamFx && index >= 0 && index < globalConfig.scMixstreamFx.length) ? globalConfig.scMixstreamFx[index] : model.fxName\n'),
+         '            readonly property string scSlotFx: (typeof globalConfig !== "undefined" && globalConfig && globalConfig.scMixstreamFx && index >= 0 && index < globalConfig.scMixstreamFx.length) ? globalConfig.scMixstreamFx[index] : model.fxName\n'
+         '            readonly property string scSlotFxEngine: scSlotFx === "Flanger (-)" ? "Flanger (\\u2013)" : scSlotFx\n'),
         ('                        for (const name of fxConfig.channelNames) {\n'
          '                            fxConfig.channel[name].pFxType.translator.string = model.fxName\n'
          '                        }\n',
          '                        for (const name of fxConfig.channelNames) {\n'
-         '                            fxConfig.channel[name].pFxType.translator.string = scSlotFx\n'
+         '                            fxConfig.channel[name].pFxType.translator.string = scSlotFxEngine\n'
          '                        }\n'
          '                        if (typeof Planck !== "undefined" && Planck && Planck.getProperty) {\n'
          '                            const pSlot = Planck.getProperty("/GUI/Scripted/EngineXMixstreamFxActiveSlot")\n'
          '                            if (pSlot && pSlot.translator) pSlot.translator.value = (index + 1) / 8.0\n'
          '                        }\n'),
         ('                readonly property bool assigned: fxConfig.channel[fxConfig.channelNames[0]].fxType === model.fxName\n',
-         '                readonly property bool assigned: fxConfig.channel[fxConfig.channelNames[0]].fxType === scSlotFx\n'),
+         '                readonly property bool assigned: fxConfig.channel[fxConfig.channelNames[0]].fxType === scSlotFxEngine\n'),
     ]
     # #152: unlock Shift + Cue (PFL) channel-strip mode toggle (EQ <-> Stems Level) on all
     # mixer boards, apply a C1-continuous logarithmic audio-taper curve on the cut half of
@@ -13444,7 +13448,9 @@ def edits(dev: bool):
         "                                        deckConfig.pPadsView.translator.string = customMode\n"
         "                                    }\n"
         "                                    if (deckConfig.pPadIndexOffset && deckConfig.pPadIndexOffset.translator) {\n"
-        "                                        deckConfig.pPadIndexOffset.translator.unnormalized = customMode === \"AUTO\" ? (deckConfig.defaultBankPadOffset || 0) : 0\n"
+        "                                        const autoOff = (typeof Config !== \"undefined\" && Config.audio && Config.audio.deck && Config.audio.deck.defaultAutoLoopBankPadOffset !== undefined)\n"
+        "                                            ? Config.audio.deck.defaultAutoLoopBankPadOffset : (deckConfig.defaultBankPadOffset || 0)\n"
+        "                                        deckConfig.pPadIndexOffset.translator.unnormalized = customMode === \"AUTO\" ? autoOff : 0\n"
         "                                    }\n"
         "                                }\n"
         "                                return\n"
@@ -13526,7 +13532,7 @@ def edits(dev: bool):
         "        const pQp = Planck.getProperty(base + \"QuickCue\" + slot + \"Position\")\n"
         "        const pLp = Planck.getProperty(base + \"LoopRegionInPosition\" + slot)\n"
         "        if (!(pQp && pQp.translator) || !(pLp && pLp.translator)) return false\n"
-        "        return Math.abs(pQp.translator.unnormalized - pLp.translator.unnormalized) <= 512\n"
+        "        return Math.abs(pQp.translator.value - pLp.translator.value) <= 512\n"
         "    }\n",
     ), (
         "                output: ActionOutput {\n"
@@ -13549,6 +13555,7 @@ def edits(dev: bool):
         "                    property bool scStockHeld: false\n"
         "                    property bool scLoopHeld: false\n"
         "                    function setValue(channel, value, assignmentEnabled, timestamp) {\n"
+        "                        if (value > 0) scLoopHeld = false\n"
         "                        const anyBj = module.scBeatJumpOn || !!module.scCustomBeatJumpOn\n"
         "                        if (anyBj && !(scStockHeld && !(value > 0))) {\n"
         "                            if (assignmentEnabled && value > 0 && !globalConfig.shift) {\n"
@@ -13619,7 +13626,7 @@ def edits(dev: bool):
         "        const pQp = Planck.getProperty(base + \"QuickCue\" + slot + \"Position\")\n"
         "        const pLp = Planck.getProperty(base + \"LoopRegionInPosition\" + slot)\n"
         "        if (!(pQp && pQp.translator) || !(pLp && pLp.translator)) return false\n"
-        "        return Math.abs(pQp.translator.unnormalized - pLp.translator.unnormalized) <= 512\n"
+        "        return Math.abs(pQp.translator.value - pLp.translator.value) <= 512\n"
         "    }\n",
     ), (
         "        output: ActionOutput {\n"
@@ -13640,6 +13647,7 @@ def edits(dev: bool):
         "            property bool scStockHeld: false\n"
         "            property bool scLoopHeld: false\n"
         "            function setValue(channel, value, assignmentEnabled, timestamp) {\n"
+        "                if (value > 0) scLoopHeld = false\n"
         "                const anyBj = quadPad.scBeatJumpOn || !!quadPad.scCustomBeatJumpOn\n"
         "                if (anyBj && !(scStockHeld && !(value > 0))) {\n"
         "                    if (assignmentEnabled && value > 0 && !globalConfig.shift) {\n"
@@ -13702,7 +13710,7 @@ def edits(dev: bool):
         "        const pQp = Planck.getProperty(base + \"QuickCue\" + slot + \"Position\")\n"
         "        const pLp = Planck.getProperty(base + \"LoopRegionInPosition\" + slot)\n"
         "        if (!(pQp && pQp.translator) || !(pLp && pLp.translator)) return false\n"
-        "        return Math.abs(pQp.translator.unnormalized - pLp.translator.unnormalized) <= 512\n"
+        "        return Math.abs(pQp.translator.value - pLp.translator.value) <= 512\n"
         "    }\n",
     ), (
         "                output: ActionOutput {\n"
@@ -13723,6 +13731,7 @@ def edits(dev: bool):
         "                    property bool scStockHeld: false\n"
         "                    property bool scLoopHeld: false\n"
         "                    function setValue(channel, value, assignmentEnabled, timestamp) {\n"
+        "                        if (value > 0) scLoopHeld = false\n"
         "                        const anyBj = quadPad.scBeatJumpOn || !!quadPad.scCustomBeatJumpOn\n"
         "                        if (anyBj && !(scStockHeld && !(value > 0))) {\n"
         "                            if (assignmentEnabled && value > 0 && !globalConfig.shift) {\n"
@@ -14782,7 +14791,7 @@ def edits(dev: bool):
          "            if (!(pEx && pEx.translator && pEx.translator.state) || !(pFl && pFl.translator && pFl.translator.state)) return false\n"
          "            const pQp = Planck.getProperty(base + \"QuickCue\" + slot + \"Position\")\n"
          "            const pLp = Planck.getProperty(base + \"LoopRegionInPosition\" + slot)\n"
-         "            return !!(pQp && pQp.translator && pLp && pLp.translator && Math.abs(pQp.translator.unnormalized - pLp.translator.unnormalized) <= 512)\n"
+         "            return !!(pQp && pQp.translator && pLp && pLp.translator && Math.abs(pQp.translator.value - pLp.translator.value) <= 512)\n"
          "        })()) {\n"
          "            deckConfig.pTempoSyncedFlashState\n"),
     ]
@@ -14802,7 +14811,7 @@ def edits(dev: bool):
          "        if (!(pEx && pEx.translator && pEx.translator.state) || !(pFl && pFl.translator && pFl.translator.state)) return false\n"
          "        const pQp = Planck.getProperty(base + \"QuickCue\" + scHotCueSlot + \"Position\")\n"
          "        const pLp = Planck.getProperty(base + \"LoopRegionInPosition\" + scHotCueSlot)\n"
-         "        return !!(pQp && pQp.translator && pLp && pLp.translator && Math.abs(pQp.translator.unnormalized - pLp.translator.unnormalized) <= 512)\n"
+         "        return !!(pQp && pQp.translator && pLp && pLp.translator && Math.abs(pQp.translator.value - pLp.translator.value) <= 512)\n"
          "    }\n"),
         ("    readonly property int ledValue: {\n        if (deckConfig.padsEnabled) {\n",
          "    readonly property int ledValue: {\n        if (scBeatJumpOn) {\n            deckConfig.padsEnabled && index <= 1 ? 127 : 0\n        } else if (scCustomBeatJumpOn) {\n            deckConfig.padsEnabled && index <= 3 ? 127 : 0\n        } else if (deckConfig.padsEnabled) {\n"),
@@ -14851,7 +14860,7 @@ def edits(dev: bool):
          "            if (!(pEx && pEx.translator && pEx.translator.state) || !(pFl && pFl.translator && pFl.translator.state)) return false\n"
          "            const pQp = Planck.getProperty(base + \"QuickCue\" + slot + \"Position\")\n"
          "            const pLp = Planck.getProperty(base + \"LoopRegionInPosition\" + slot)\n"
-         "            return !!(pQp && pQp.translator && pLp && pLp.translator && Math.abs(pQp.translator.unnormalized - pLp.translator.unnormalized) <= 512)\n"
+         "            return !!(pQp && pQp.translator && pLp && pLp.translator && Math.abs(pQp.translator.value - pLp.translator.value) <= 512)\n"
          "        })()) {\n"
          "            deckConfig.pTempoSyncedFlashState\n"),
     ]
@@ -15037,7 +15046,7 @@ def edits(dev: bool):
          "    readonly property QObjProperty pScLrIn: pScQcPos\n"
          "        ? Planck.getProperty(\"/Engine/Deck\" + scDeckIndex + \"/Track/LoopRegionInPosition\" + scRealSlot) : null\n"
          "    readonly property bool scIsHotCueLoop: !!(pScQcPos && pScQcPos.translator && pScLrIn && pScLrIn.translator &&\n"
-         "        Math.abs(pScQcPos.translator.unnormalized - pScLrIn.translator.unnormalized) <= 512)\n"),
+         "        Math.abs(pScQcPos.translator.value - pScLrIn.translator.value) <= 512)\n"),
         ("                property bool shouldFlash: model.flash &&\n",
          "                readonly property bool scPadVisible: pad.visible\n"
          "                onScPadVisibleChanged: if (!scPadVisible && flashAnimation.running) { flashAnimation.stop(); opacity = Qt.binding(function() { return model.empty ? 1 : 0.3 }) }\n"
@@ -15062,19 +15071,13 @@ def edits(dev: bool):
          "                }\n"
          "                font: Style.mainFont(pad.height > 50 ? 20 : 16, Font.Normal, model.capitalization)\n"
          "            }\n",
-         "            TextMetrics {\n"
-         "                id: scPadLabelMetrics\n"
-         "                font: scPadLabel.font\n"
-         "                text: scPadLabel.text\n"
-         "            }\n"
-         "\n"
          "            Text {\n"
          "                id: scPadLabel\n"
          "                objectName: \"Deck_Pad_Label\"\n"
          "                anchors.verticalCenter: parent.verticalCenter\n"
          "                anchors.horizontalCenter: parent.horizontalCenter\n"
          "                anchors.horizontalCenterOffset: scLoopIcon.visible ? -(scLoopIcon.width + 3) / 2 : 0\n"
-         "                width: Math.min(Math.max(0, parent.width - 8 - (scLoopIcon.visible ? scLoopIcon.width + 3 : 0)), Math.ceil(scPadLabelMetrics.width) + 2)\n"
+         "                width: Math.min(Math.max(0, parent.width - 8 - (scLoopIcon.visible ? scLoopIcon.width + 3 : 0)), Math.ceil(implicitWidth) + 2)\n"
          "                height: parent.height\n"
          "                horizontalAlignment: Text.AlignHCenter\n"
          "                verticalAlignment: Text.AlignVCenter\n"

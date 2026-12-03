@@ -1704,7 +1704,7 @@ static void test_rec_stream(const char *filename) {
         if (cases[c].corrupt) image[build->edits[first + 7].offset] ^= 0xff;
         const char *board = cases[c].board;
         int gate = !cases[c].corrupt && !strcmp(build->name, "5.4.0") &&
-            (!strcmp(board, "JP07") || !strcmp(board, "JP13") || !strcmp(board, "JC11"));
+            (!strcmp(board, "JP07") || !strcmp(board, "JP13") || !strcmp(board, "JC11") || !strcmp(board, "NH08"));
         if (gate) {
             prepare_aux((uintptr_t)image, page);
             prepare_config((uintptr_t)image, page);
@@ -1716,7 +1716,8 @@ static void test_rec_stream(const char *filename) {
             unsigned applied = 0;
             for (size_t i = 0; i < build->edit_count; i++)
                 applied += edit_state((uintptr_t)image, &build->edits[i]) == 2;
-            assert(applied == (!strcmp(board, "JC11") ? 32 : 23));
+            unsigned want = !strcmp(board, "NH08") ? 32 : (!strcmp(board, "JC11") ? 31 : 22);
+            assert(applied == want);
             assert(DSP_HOOK_COUNT == 21);
             printf("Default gate compatibility (%s): %u edits, %u DSP sites: PASS\n", board, applied, (unsigned)DSP_HOOK_COUNT);
         }

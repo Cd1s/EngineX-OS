@@ -91,7 +91,7 @@ static void test_build_descriptors(void) {
             for (unsigned i = 0; i < engine_builds[b].edit_count; i++) {
                 const struct engine_edit *e = &engine_builds[b].edits[i];
                 if (e->offset == 0x00e658d8u) {
-                    assert(e->size == 4 && e->group == EDIT_ONE && e->feature == HF_SWEEP_FX);
+                    assert(e->size == 4 && e->group == EDIT_MIXSTREAM_FX && e->feature == HF_SWEEP_FX);
                     assert(!memcmp(e->expected, "\x52\x00\x00\x0a", 4));
                     assert(!memcmp(e->replacement, "\x00\xf0\x20\xe3", 4));
                     found_fx = 1;
@@ -105,7 +105,7 @@ static void test_build_descriptors(void) {
             for (unsigned i = 0; i < engine_builds[b].edit_count; i++) {
                 const struct engine_edit *e = &engine_builds[b].edits[i];
                 if (e->offset == 0x00e76364u) {
-                    assert(e->size == 4 && e->group == EDIT_ONE && e->feature == HF_SWEEP_FX);
+                    assert(e->size == 4 && e->group == EDIT_MIXSTREAM_FX && e->feature == HF_SWEEP_FX);
                     assert(!memcmp(e->expected, "\x54\x00\x00\x0a", 4));
                     assert(!memcmp(e->replacement, "\x00\xf0\x20\xe3", 4));
                     found_fx = 1;
@@ -240,6 +240,29 @@ static void test_settings_and_atexit_gate(void) {
     assert(roll_hide_triplets_enabled() == 0);
     assert(roll_maybe_hide_triplets(table) == 0);
     assert(memcmp(table, before, sizeof before) == 0);
+
+    /* 4b. Case-insensitive roll_hide_triplets=TRUE / True matches Go settings parser. */
+    write_text(conf, "roll_hide_triplets=TRUE\n");
+    assert(roll_hide_triplets_enabled() == 1);
+    write_text(conf, "roll_hide_triplets=True\r\n");
+    assert(roll_hide_triplets_enabled() == 1);
+    write_text(conf, "roll_hide_triplets=FALSE\n");
+    assert(roll_hide_triplets_enabled() == 0);
+
+    /* 4c. mixstream_board() gates EDIT_MIXSTREAM_FX strictly to NH08 / NH08S / NH10. */
+    char prod_path[256];
+    snprintf(prod_path, sizeof prod_path, "%s/product-code", dir);
+    const char *saved_prod = product_code_path;
+    product_code_path = prod_path;
+    write_text(prod_path, "NH08\n");  assert(mixstream_board() == 1);
+    write_text(prod_path, "NH08S\n"); assert(mixstream_board() == 1);
+    write_text(prod_path, "NH10\n");  assert(mixstream_board() == 1);
+    write_text(prod_path, "JP07\n");  assert(mixstream_board() == 0);
+    write_text(prod_path, "JC11\n");  assert(mixstream_board() == 0);
+    write_text(prod_path, "JP21\n");  assert(mixstream_board() == 0);
+    write_text(prod_path, "JC11S\n"); assert(mixstream_board() == 0);
+    product_code_path = saved_prod;
+    unlink(prod_path);
 
     /* 4. roll_hide_triplets=1 without trailing newline enables it, but non-matching obj is ignored. */
     write_text(conf, "lang=zh-Hans\r\nroll_hide_triplets=1");

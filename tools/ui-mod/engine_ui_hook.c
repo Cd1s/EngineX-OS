@@ -1747,7 +1747,7 @@ struct engine_edit {
     int group; // all sites of a group are applied together or not at all
     int feature; // hook_features.h: HF_ALWAYS, or the switch that can leave this site stock
 };
-enum { EDIT_ONE, EDIT_STEMS, EDIT_GATEWAY, EDIT_AUX, EDIT_REC_STREAM, EDIT_REVERB, EDIT_GROUP_COUNT };
+enum { EDIT_ONE, EDIT_STEMS, EDIT_GATEWAY, EDIT_AUX, EDIT_REC_STREAM, EDIT_REVERB, EDIT_MIXSTREAM_FX, EDIT_GROUP_COUNT };
 
 // Everything that differs between Engine builds. The hook only patches a build
 // listed here (exact GNU BuildID), and every site is checked byte for byte first.
@@ -3533,6 +3533,15 @@ static int player_board(void) {
     }
     return !strncmp(code, "JP07", 4) || !strncmp(code, "JP08", 4) || !strncmp(code, "JP13", 4) || !strncmp(code, "JP14", 4);
 }
+static int mixstream_board(void) {
+    char code[8] = "";
+    FILE *f = fopen(product_code_path, "r");
+    if (f) {
+        if (!fgets(code, sizeof code, f)) code[0] = 0;
+        fclose(f);
+    }
+    return !strncmp(code, "NH08", 4) || !strncmp(code, "NH10", 4);
+}
 static int four_deck_layout(void) {
     int v = 0;
     FILE *f = fopen(four_deck_settings, "r");
@@ -3834,7 +3843,8 @@ static const struct engine_edit edits_540[] = {
     {0x927174u, "\x8c\xc7\x9f\xe5", "\x1e\xff\x2f\xe1", 4, EDIT_STEMS, HF_STEMS},
     {0x164d2d8u, "\xe4\x20\x9f\xe5\xdc\x30\x9f\xe5", (const char *)config_jump, 8, EDIT_STEMS, HF_ALWAYS},
     // #381: Mixstream Pro (NH08, hasDJFx==0) falls through to MainFxCollection (all 26 Beat FX).
-    {0xe658d8u, "\x52\x00\x00\x0a", "\x00\xf0\x20\xe3", 4, EDIT_ONE, HF_SWEEP_FX},
+    // Strictly board-gated via EDIT_MIXSTREAM_FX so non-Mixstream players/consoles stay untouched.
+    {0xe658d8u, "\x52\x00\x00\x0a", "\x00\xf0\x20\xe3", 4, EDIT_MIXSTREAM_FX, HF_SWEEP_FX},
     {0xdfd434u, "\xbb\x03\x00\x0a", "\xbb\x03\x00\xea", 4, EDIT_STEMS, HF_SWEEP_FX},
     {0x2030618u, "aac", "mp3", 4, EDIT_ONE, HF_GATEWAY},
     {0x16588d0u, "\x24\x30\xc4\xe5", "\x00\xf0\x20\xe3", 4, EDIT_ONE, HF_LIMITER_MENU},
@@ -3885,7 +3895,8 @@ static const struct engine_edit edits_540_sclive[] = {
     {0x94fadcu, "\x8c\xc7\x9f\xe5", "\x1e\xff\x2f\xe1", 4, EDIT_STEMS, HF_STEMS},
     {0x16b40dcu, "\xe0\x20\x9f\xe5\xd8\x30\x9f\xe5", (const char *)config_jump, 8, EDIT_STEMS, HF_ALWAYS},
     // #381: Mixstream Pro+ / Pro Go (NH08S/NH10) falls through to MainFxCollection (all 26 Beat FX).
-    {0xe76364u, "\x54\x00\x00\x0a", "\x00\xf0\x20\xe3", 4, EDIT_ONE, HF_SWEEP_FX},
+    // Strictly board-gated via EDIT_MIXSTREAM_FX so SC LIVE / PRIME 4+ stay untouched.
+    {0xe76364u, "\x54\x00\x00\x0a", "\x00\xf0\x20\xe3", 4, EDIT_MIXSTREAM_FX, HF_SWEEP_FX},
     {0xe0cbf0u, "\xb3\x03\x00\x0a", "\xb3\x03\x00\xea", 4, EDIT_STEMS, HF_SWEEP_FX},
     {0x209efecu, "aac", "mp3", 4, EDIT_ONE, HF_GATEWAY},
     {0x16cbb28u, "\x24\x30\xc4\xe5", "\x00\xf0\x20\xe3", 4, EDIT_ONE, HF_LIMITER_MENU},
@@ -4365,6 +4376,7 @@ static void apply_engine_edits(uintptr_t base, size_t page) {
     ready[EDIT_AUX] = aux_ready;
     ready[EDIT_REC_STREAM] = !player_board();
     ready[EDIT_REVERB] = !player_board(); // a player has no FX units
+    ready[EDIT_MIXSTREAM_FX] = mixstream_board(); // #381: Mixstream Pro/Pro+/Go only
     for (unsigned i = 0; i < build->edit_count; i++)
         if (!edit_state(base, &build->edits[i])) ready[build->edits[i].group] = 0;
     for (unsigned i = 0; i < build->edit_count; i++) {
@@ -4459,7 +4471,9 @@ static int roll_hide_triplets_enabled(void) {
                 if (!overflow && len >= 19 && !memcmp(line, "roll_hide_triplets=", 19)) {
                     size_t vlen = len - 19;
                     const char *v = line + 19;
-                    on = (vlen == 1 && v[0] == '1') || (vlen == 4 && !memcmp(v, "true", 4));
+                    on = (vlen == 1 && v[0] == '1') ||
+                         (vlen == 4 && (v[0] | 0x20) == 't' && (v[1] | 0x20) == 'r' &&
+                          (v[2] | 0x20) == 'u' && (v[3] | 0x20) == 'e');
                 }
                 len = 0;
                 overflow = 0;
@@ -4475,7 +4489,9 @@ static int roll_hide_triplets_enabled(void) {
         if (!overflow && len >= 19 && !memcmp(line, "roll_hide_triplets=", 19)) {
             size_t vlen = len - 19;
             const char *v = line + 19;
-            on = (vlen == 1 && v[0] == '1') || (vlen == 4 && !memcmp(v, "true", 4));
+            on = (vlen == 1 && v[0] == '1') ||
+                 (vlen == 4 && (v[0] | 0x20) == 't' && (v[1] | 0x20) == 'r' &&
+                  (v[2] | 0x20) == 'u' && (v[3] | 0x20) == 'e');
         }
     }
     syscall(SYS_close, (int)fd);
