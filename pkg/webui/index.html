@@ -162,10 +162,16 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <div class="setting"><div class="txt"><b data-i18n="tJogInvertRight"></b><span class="sub" data-i18n="sJogInvert"></span></div><label class="sw"><input type="checkbox" data-toggle="jogInvertRight"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tFxTimeMode"></b><span class="sub" data-i18n="sFxTimeMode"></span></div><div class="seg" data-seg="fxTimeMode"><button data-v="beats" data-i18n="fxBeats"></button><button data-v="ms">ms</button></div></div>
   <div class="setting"><div class="txt"><b data-i18n="tPitchBendBeatJump"></b><span class="sub" data-i18n="sPitchBendBeatJump"></span></div><label class="sw"><input type="checkbox" data-toggle="pitchBendBeatJump"><span></span></label></div>
-  <div class="setting"><div class="txt"><b data-i18n="tMixstreamFx1"></b><span class="sub" data-i18n="sMixstreamFx"></span></div><select id="mixstreamFx1" aria-label="FX 1"><option value="Echo">Echo</option><option value="Flanger">Flanger</option><option value="Delay">Delay</option><option value="Phaser">Phaser</option></select></div>
-  <div class="setting"><div class="txt"><b data-i18n="tMixstreamFx2"></b><span class="sub" data-i18n="sMixstreamFx"></span></div><select id="mixstreamFx2" aria-label="FX 2"><option value="Echo">Echo</option><option value="Flanger">Flanger</option><option value="Delay">Delay</option><option value="Phaser">Phaser</option></select></div>
-  <div class="setting"><div class="txt"><b data-i18n="tMixstreamFx3"></b><span class="sub" data-i18n="sMixstreamFx"></span></div><select id="mixstreamFx3" aria-label="FX 3"><option value="Echo">Echo</option><option value="Flanger">Flanger</option><option value="Delay">Delay</option><option value="Phaser">Phaser</option></select></div>
-  <div class="setting"><div class="txt"><b data-i18n="tMixstreamFx4"></b><span class="sub" data-i18n="sMixstreamFx"></span></div><select id="mixstreamFx4" aria-label="FX 4"><option value="Echo">Echo</option><option value="Flanger">Flanger</option><option value="Delay">Delay</option><option value="Phaser">Phaser</option></select></div>
+  <div class="setting"><div class="txt"><b data-i18n="tMixstreamFx1"></b><span class="sub" data-i18n="sMixstreamFx"></span></div><select id="mixstreamFx1" aria-label="FX 1"></select></div>
+  <div class="setting"><div class="txt"><b data-i18n="tMixstreamFx2"></b><span class="sub" data-i18n="sMixstreamFx"></span></div><select id="mixstreamFx2" aria-label="FX 2"></select></div>
+  <div class="setting"><div class="txt"><b data-i18n="tMixstreamFx3"></b><span class="sub" data-i18n="sMixstreamFx"></span></div><select id="mixstreamFx3" aria-label="FX 3"></select></div>
+  <div class="setting"><div class="txt"><b data-i18n="tMixstreamFx4"></b><span class="sub" data-i18n="sMixstreamFx"></span></div><select id="mixstreamFx4" aria-label="FX 4"></select></div>
+  <div class="setting"><div class="txt"><b data-i18n="tDeckBarAction"></b><span class="sub" data-i18n="sDeckBarAction"></span></div><select id="deckBarAction" data-i18n-aria="tDeckBarAction"><option value="slip" data-i18n="deckBarSlip"></option><option value="beatjump" data-i18n="deckBarBeatJump"></option><option value="off" data-i18n="deckBarOff"></option></select></div>
+  <div class="setting"><div class="txt"><b data-i18n="tRollHideTriplets"></b><span class="sub" data-i18n="sRollHideTriplets"></span></div><label class="sw"><input type="checkbox" data-toggle="rollHideTriplets"><span></span></label></div>
+  <div class="setting"><div class="txt"><b data-i18n="tPadModeSlot1"></b><span class="sub" data-i18n="sPadModeSlot"></span></div><select id="padModeSlot1" data-i18n-aria="tPadModeSlot1"></select></div>
+  <div class="setting"><div class="txt"><b data-i18n="tPadModeSlot2"></b><span class="sub" data-i18n="sPadModeSlot"></span></div><select id="padModeSlot2" data-i18n-aria="tPadModeSlot2"></select></div>
+  <div class="setting"><div class="txt"><b data-i18n="tPadModeSlot3"></b><span class="sub" data-i18n="sPadModeSlot"></span></div><select id="padModeSlot3" data-i18n-aria="tPadModeSlot3"></select></div>
+  <div class="setting"><div class="txt"><b data-i18n="tPadModeSlot4"></b><span class="sub" data-i18n="sPadModeSlot"></span></div><select id="padModeSlot4" data-i18n-aria="tPadModeSlot4"></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tBtOut"></b><span class="sub" data-i18n="sBtOut"></span></div><select id="btOut" aria-label="Bluetooth"></select></div>
   <small id="uiState"></small>
  </section>
@@ -348,6 +354,28 @@ tMixstreamFx2:['FX slot 2 (Flanger key)','FX 槽位 2（Flanger 键）','FX 槽�
 tMixstreamFx3:['FX slot 3 (Delay key)','FX 槽位 3（Delay 键）','FX 槽位 3（Delay 鍵）','Ranura FX 3 (tecla Delay)'],
 tMixstreamFx4:['FX slot 4 (Phaser key)','FX 槽位 4（Phaser 键）','FX 槽位 4（Phaser 鍵）','Ranura FX 4 (tecla Phaser)'],
 sMixstreamFx:['Choose which stock Mixstream effect this hardware FX button selects','选择该实体 FX 按键切换的原厂 Mixstream 效果','選擇該實體 FX 按鍵切換的原廠 Mixstream 效果','Elige qué efecto original de Mixstream selecciona este botón FX'],
+tDeckBarAction:['Deck control row button','碟机控制行按钮','碟機控制列按鈕','Botón de la fila de control del deck'],
+sDeckBarAction:['Mixstream Pro: what fills the empty spot in the deck control row: an on-screen SLIP button, inline Beat Jump ×1/2 and ×2 buttons, or nothing (stock)','Mixstream Pro：选择碟机控制行里空位放什么：屏幕 SLIP 按钮、行内 Beat Jump ×1/2 和 ×2 按钮，或留空（原厂）','Mixstream Pro：選擇碟機控制列裡空位放什麼：螢幕 SLIP 按鈕、列內 Beat Jump ×1/2 與 ×2 按鈕，或留空（原廠）','Mixstream Pro: qué ocupa el hueco vacío de la fila de control del deck: un botón SLIP en pantalla, botones Beat Jump ×1/2 y ×2 en línea, o nada (original)'],
+deckBarSlip:['Slip','Slip','Slip','Slip'],
+deckBarBeatJump:['Beat Jump ×1/2 ×2','Beat Jump ×1/2 ×2','Beat Jump ×1/2 ×2','Beat Jump ×1/2 ×2'],
+deckBarOff:['Off','关闭','關閉','Desactivado'],
+tRollHideTriplets:['Roll pad: hide triplets','Roll 打击垫：隐藏三连音','Roll 打擊墊：隱藏三連音','Pad Roll: ocultar tresillos'],
+sRollHideTriplets:['Hides the 1/4T, 1/2T and 1T triplet rolls in the Roll pad mode and keeps the straight lengths. Restart Engine to apply','在 Roll 打击垫模式中隐藏 1/4T、1/2T 和 1T 三连音，只保留直拍长度。需要重启 Engine 才生效','在 Roll 打擊墊模式中隱藏 1/4T、1/2T 與 1T 三連音，只保留直拍長度。需要重新啟動 Engine 才生效','Oculta los rolls de tresillo 1/4T, 1/2T y 1T en el modo de pad Roll y deja las duraciones rectas. Requiere reiniciar Engine'],
+tPadModeSlot1:['Pad mode slot 1','打击垫模式槽位 1','打擊墊模式槽位 1','Ranura de modo de pad 1'],
+tPadModeSlot2:['Pad mode slot 2','打击垫模式槽位 2','打擊墊模式槽位 2','Ranura de modo de pad 2'],
+tPadModeSlot3:['Pad mode slot 3','打击垫模式槽位 3','打擊墊模式槽位 3','Ranura de modo de pad 3'],
+tPadModeSlot4:['Pad mode slot 4','打击垫模式槽位 4','打擊墊模式槽位 4','Ranura de modo de pad 4'],
+sPadModeSlot:['Choose which pad mode this slot of the pad-mode cycle selects; Default keeps the stock mode of the slot','选择打击垫模式循环里这个槽位切换到哪种模式；默认保留该槽位的原厂模式','選擇打擊墊模式循環裡這個槽位切換到哪種模式；預設保留該槽位的原廠模式','Elige qué modo de pad selecciona esta ranura del ciclo de modos de pad; Predeterminado conserva el modo original de la ranura'],
+padDefault:['Default','默认','預設','Predeterminado'],
+padCues:['Hot Cue','Hot Cue','Hot Cue','Hot Cue'],
+padLoops:['Saved Loop','已存循环','已存循環','Loop guardado'],
+padAuto:['Auto Loop','自动循环','自動循環','Auto Loop'],
+padRoll:['Roll','Roll','Roll','Roll'],
+padSlicer:['Slicer','Slicer','Slicer','Slicer'],
+padFixed:['Slicer Loop','Slicer Loop','Slicer Loop','Slicer Loop'],
+padSampler:['Sampler','采样器','取樣器','Sampler'],
+padStems:['Stems','分轨','分軌','Stems'],
+padBeatJump:['Beat Jump','Beat Jump','Beat Jump','Beat Jump'],
 tBtOut:['Bluetooth speaker output','蓝牙音箱输出','藍牙喇叭輸出','Salida para altavoz Bluetooth'],
 sBtOut:['What the deck sends to a speaker connected in its Bluetooth list. Adds about 150–250 ms: for monitoring or a second room, not for beatmatching','碟机发给已连接蓝牙音箱的声音。会多出约 150–250 ms 延迟：用于监听或另一个房间，不能用来对拍','碟機傳給已連線藍牙喇叭的聲音。會多出約 150–250 ms 延遲：用於監聽或另一個房間，不能用來對拍','Lo que el deck envía a un altavoz conectado en su lista Bluetooth. Añade unos 150–250 ms: para monitorización o una segunda sala, no para beatmatching'],
 btMaster:['Master','Master 主输出','Master 主輸出','Salida principal (Master)'],
@@ -725,6 +753,13 @@ let lastBt=null;const btNames={Master:'btMaster',Booth:'btBooth',Headphones:'btH
 function renderBt(){const sel=$('btOut');sel.replaceChildren();for(const n of lastBt.layers){const o=document.createElement('option');o.value=n;o.textContent=t(btNames[n]);o.selected=n===lastBt.assignLayer;sel.append(o)}sel.disabled=lastBt.layers.length<2}
 async function showBt(){lastBt=await api('bluetooth');renderBt()}
 $('btOut').onchange=()=>action(async()=>{lastBt=await post('bluetooth',{assignLayer:$('btOut').value});renderBt()});
+// The four FX slots offer all 26 Engine Beat FX (names as Engine spells them); the four pad-mode slots offer the pad modes.
+const MIXSTREAM_FX=['Echo','Echo Out','Swell Verb','Delay','Flanger','Phaser','Hold Echo','Ping Pong','Recycler','Roll','Stutter Out','Riser','Pitch Down','Scale Down','Reverb','LFO Verb','Reverb Drop','Reverse Verb','Reverb Rise','Flanger (-)','Flex Gate','BeatBreak','LFO Filter','Backspin','Brake','Crush'];
+const PAD_MODES=[['Default','padDefault'],['CUES','padCues'],['LOOPS','padLoops'],['AUTO','padAuto'],['ROLL','padRoll'],['SLICER','padSlicer'],['FIXED','padFixed'],['SAMPLER','padSampler'],['STEMS','padStems'],['BEAT_JUMP','padBeatJump']];
+for(let i=1;i<=4;i++){
+ for(const n of MIXSTREAM_FX){const o=document.createElement('option');o.value=o.textContent=n;$('mixstreamFx'+i).append(o)}
+ for(const [v,k] of PAD_MODES){const o=document.createElement('option');o.value=v;o.dataset.i18n=k;o.textContent=t(k);$('padModeSlot'+i).append(o)}
+}
 const toggleKeys=['upfaderEcho','masterLimiter','autoGain','jogInvertLeft','jogInvertRight','omniSource','prolinkShare','sdHighSpeed','driveProtect'];
 let lastHttps=null;
 function showUI(v){lastUI=v;
@@ -759,6 +794,9 @@ function showUI(v){lastUI=v;
  tg('pitchBendBeatJump').closest('.setting').hidden=!isMixstream;
  const fxList=Array.isArray(v.mixstreamFx)&&v.mixstreamFx.length===4?v.mixstreamFx:['Echo','Flanger','Delay','Phaser'];
  for(let i=1;i<=4;i++){const el=$('mixstreamFx'+i);el.closest('.setting').hidden=!isMixstream;el.value=fxList[i-1]||'Echo'}
+ $('deckBarAction').closest('.setting').hidden=!isMixstream;setVal('deckBarAction',v.deckBarAction||'slip');
+ const padSlots=Array.isArray(v.padModeSlots)&&v.padModeSlots.length===4?v.padModeSlots:['Default','Default','Default','Default'];
+ for(let i=1;i<=4;i++)setVal('padModeSlot'+i,padSlots[i-1]||'Default');
  const sdEl=tg('sdHighSpeed');
  sdEl.closest('.setting').hidden=caps.sdHighSpeed===false;
  tg('driveProtect').closest('.setting').hidden=off.includes('drive-protect');
@@ -778,6 +816,8 @@ async function showBootStatus(){try{const r=await fetch('/boot-status',{cache:'n
 showBootStatus();setInterval(showBootStatus,5000);
 for(const e of document.querySelectorAll('[data-toggle]'))e.onchange=async()=>{const restart=e.dataset.toggle==='verboseLog';if(restart&&!confirm(t('restartAsk'))){e.checked=!e.checked;return}e.disabled=true;try{why(e);showUI(await post('ui?'+e.dataset.toggle+'='+(e.checked?1:0)+(restart?'&restart=1':'')))}catch(err){e.checked=!e.checked;why(e,err.message)}finally{e.disabled=false}};
 for(let i=1;i<=4;i++){const el=$('mixstreamFx'+i);el.onchange=()=>action(async()=>showUI(await post('ui?mixstreamFx'+i+'='+encodeURIComponent(el.value))))}
+for(let i=1;i<=4;i++){const el=$('padModeSlot'+i);el.onchange=()=>action(async()=>showUI(await post('ui?padModeSlot'+i+'='+encodeURIComponent(el.value))))}
+$('deckBarAction').onchange=()=>action(async()=>showUI(await post('ui?deckBarAction='+encodeURIComponent($('deckBarAction').value))))
 for(const key of ['phonoA','phonoB']){$(key).onchange=()=>{const el=$(key),prev=(lastUI&&lastUI[key])||'line',next=el.value;if(prev==='line'&&next!=='line'&&!confirm(t('phonoEnableAsk'))){el.value=prev;return}if(prev!=='line'&&next==='line'&&!confirm(t('phonoDisableAsk'))){el.value=prev;return}action(async()=>{try{showUI(await post('ui?'+key+'='+encodeURIComponent(next)))}catch(err){el.value=prev;throw err}})}}
 for(const g of document.querySelectorAll('[data-seg]'))for(const b of g.querySelectorAll('button'))b.onclick=()=>action(async()=>{let q=g.dataset.seg+'='+b.dataset.v;if(g.dataset.seg==='lang'){if(!confirm(t('restartAsk')))return;q+='&restart=1'}showUI(await post('ui?'+q))});
 const kinds={internal:'kInternal',hd:'kHd',sd:'kSd',usb:'kUsb',drive:'kDrive'},gb=n=>(n/2**30).toFixed(1);

@@ -199,7 +199,20 @@ var (
 	uiFxKnobSteps         = []int{1, 2, 3, 4, 6}
 	uiPhonoModes          = []string{"line", "2mv", "5mv", "10mv", "20mv"}
 	uiMixstreamFxDefaults = []string{"Echo", "Flanger", "Delay", "Phaser"}
-	uiMixstreamFxChoices  = []string{"Echo", "Flanger", "Delay", "Phaser"}
+	// All 26 Engine Beat FX, spelled exactly as Engine's MainFxCollection names them (case-sensitive).
+	uiMixstreamFxChoices = []string{
+		"Echo", "Echo Out", "Swell Verb", "Delay", "Flanger", "Phaser", "Hold Echo", "Ping Pong", "Recycler",
+		"Roll", "Stutter Out", "Riser", "Pitch Down", "Scale Down", "Reverb", "LFO Verb", "Reverb Drop",
+		"Reverse Verb", "Reverb Rise", "Flanger (-)", "Flex Gate", "BeatBreak", "LFO Filter", "Backspin",
+		"Brake", "Crush",
+	}
+	// deckBarAction (#381): what the deck control row's empty gap on Mixstream Pro holds. slip is the on-screen SLIP
+	// button (default), beatjump the inline x1/2 and x2 buttons, off leaves the stock gap.
+	uiDeckBarActions       = []string{"slip", "beatjump", "off"}
+	uiDeckBarActionDefault = "slip"
+	// padModeSlots (#381): the four Pad Mode slots, each a pad mode name or Default (the stock mode of that slot).
+	uiPadModeSlotDefaults = []string{"Default", "Default", "Default", "Default"}
+	uiPadModeSlotChoices  = []string{"Default", "CUES", "LOOPS", "AUTO", "ROLL", "SLICER", "FIXED", "SAMPLER", "STEMS", "BEAT_JUMP"}
 	// Stock Search.qml menuRoles order (5.3.0 & 5.0.4). Embedded Engine resets search
 	// constraints to Title + Artist on every start; settings.conf persists custom selections.
 	uiSearchFields        = []string{"song", "artist", "album", "length", "key", "comment", "bpm", "genre", "label", "year", "dateImported", "filename"}
@@ -287,20 +300,29 @@ func parseSearchFieldsFile(val string) []string {
 	return res
 }
 
-func parseMixstreamFx(val string) ([]string, bool) {
+// parseChoiceList reads a comma-separated list of exactly count entries, each one of choices.
+func parseChoiceList(val string, count int, choices []string) ([]string, bool) {
 	parts := strings.Split(val, ",")
-	if len(parts) != len(uiMixstreamFxDefaults) {
+	if len(parts) != count {
 		return nil, false
 	}
 	out := make([]string, len(parts))
 	for i, p := range parts {
 		p = strings.TrimSpace(p)
-		if !slices.Contains(uiMixstreamFxChoices, p) {
+		if !slices.Contains(choices, p) {
 			return nil, false
 		}
 		out[i] = p
 	}
 	return out, true
+}
+
+func parseMixstreamFx(val string) ([]string, bool) {
+	return parseChoiceList(val, len(uiMixstreamFxDefaults), uiMixstreamFxChoices)
+}
+
+func parsePadModeSlots(val string) ([]string, bool) {
+	return parseChoiceList(val, len(uiPadModeSlotDefaults), uiPadModeSlotChoices)
 }
 
 const (
@@ -423,6 +445,9 @@ type uiSettings struct {
 	PitchBendBeatJump   bool     `json:"pitchBendBeatJump"`
 	RestoreBpmOnUnsync  bool     `json:"restoreBpmOnUnsync"` // #289: Sync off with the tempo control at 0 % returns the deck to the track's original BPM
 	MixstreamFx         []string `json:"mixstreamFx"`
+	DeckBarAction       string   `json:"deckBarAction"`    // #381: slip | beatjump | off (deck_bar_action=, engine_ui_hook.c)
+	RollHideTriplets    bool     `json:"rollHideTriplets"` // #381: Roll pad hides 1/4T, 1/2T and 1T (roll_hide_triplets=1, engine_ui_hook.c)
+	PadModeSlots        []string `json:"padModeSlots"`     // #381: the four Pad Mode slots (pad_mode_slots=, engine_ui_hook.c)
 	JogInvertLeft       bool     `json:"jogInvertLeft"`
 	JogInvertRight      bool     `json:"jogInvertRight"`
 	SdHighSpeed         bool     `json:"sdHighSpeed"`
@@ -548,6 +573,7 @@ func (s *Server) loadUI() uiSettings {
 		TracklistWaveform: true, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BpmDecimals: 2,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxSlot: "echo", UIScale: 100,
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
+		DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults),
 		// BeatJumpPads is off by default on every board, the four players' Shift + LOOP pad mode included (they have
 		// physical Beat Jump buttons): only beat_jump_pads=1 turns it on.
 	}
@@ -737,6 +763,16 @@ func (s *Server) loadUI() uiSettings {
 		case "mixstream_fx":
 			if fx, ok := parseMixstreamFx(val); ok {
 				v.MixstreamFx = fx
+			}
+		case "deck_bar_action":
+			if slices.Contains(uiDeckBarActions, val) {
+				v.DeckBarAction = val
+			}
+		case "roll_hide_triplets":
+			v.RollHideTriplets = val == "1" || strings.EqualFold(val, "true")
+		case "pad_mode_slots":
+			if slots, ok := parsePadModeSlots(val); ok {
+				v.PadModeSlots = slots
 			}
 		case "jog_invert_left":
 			v.JogInvertLeft = val == "1" || strings.EqualFold(val, "true")
@@ -1009,6 +1045,15 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if len(v.MixstreamFx) == len(uiMixstreamFxDefaults) && !slices.Equal(v.MixstreamFx, uiMixstreamFxDefaults) {
 		text += "mixstream_fx=" + strings.Join(v.MixstreamFx, ",") + "\n"
+	}
+	if v.DeckBarAction != uiDeckBarActionDefault && slices.Contains(uiDeckBarActions, v.DeckBarAction) {
+		text += "deck_bar_action=" + v.DeckBarAction + "\n"
+	}
+	if v.RollHideTriplets {
+		text += "roll_hide_triplets=1\n"
+	}
+	if len(v.PadModeSlots) == len(uiPadModeSlotDefaults) && !slices.Equal(v.PadModeSlots, uiPadModeSlotDefaults) {
+		text += "pad_mode_slots=" + strings.Join(v.PadModeSlots, ",") + "\n"
 	}
 	if v.JogInvertLeft {
 		text += "jog_invert_left=1\n"
@@ -1490,7 +1535,7 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	bad := func(field, val string, allowed []string) bool {
 		return q.Has(field) && !slices.Contains(allowed, val)
 	}
-	if bad("spotifySource", q.Get("spotifySource"), uiSpotifySources) || bad("stemsTarget", q.Get("stemsTarget"), uiStemsTargets) || bad("lang", q.Get("lang"), uiLanguages) || bad("waveform", q.Get("waveform"), uiWaveforms) || (bad("scope", q.Get("scope"), uiScopes) && !isServerScope(q.Get("scope")) && !isPeerServerScope(q.Get("scope"))) || bad("quality", q.Get("quality"), uiQualities) || bad("neteaseMode", q.Get("neteaseMode"), uiNeteaseModes) || bad("fourDeckRole", q.Get("fourDeckRole"), uiFourDeckRoles) || bad("streamSortRole", q.Get("streamSortRole"), uiStreamSortRoles) || bad("streamSortOrder", q.Get("streamSortOrder"), uiStreamSortOrders) || bad("pioneerFx", q.Get("pioneerFx"), uiPioneerFxModes) || bad("colorFxSlot", q.Get("colorFxSlot"), uiColorFxSlots) || bad("shadowMode", q.Get("shadowMode"), uiShadowModes) || bad("fxTimeMode", q.Get("fxTimeMode"), uiFxTimeModes) || bad("rbLibraryView", q.Get("rbLibraryView"), uiRbLibraryViews) {
+	if bad("spotifySource", q.Get("spotifySource"), uiSpotifySources) || bad("stemsTarget", q.Get("stemsTarget"), uiStemsTargets) || bad("lang", q.Get("lang"), uiLanguages) || bad("waveform", q.Get("waveform"), uiWaveforms) || (bad("scope", q.Get("scope"), uiScopes) && !isServerScope(q.Get("scope")) && !isPeerServerScope(q.Get("scope"))) || bad("quality", q.Get("quality"), uiQualities) || bad("neteaseMode", q.Get("neteaseMode"), uiNeteaseModes) || bad("fourDeckRole", q.Get("fourDeckRole"), uiFourDeckRoles) || bad("streamSortRole", q.Get("streamSortRole"), uiStreamSortRoles) || bad("streamSortOrder", q.Get("streamSortOrder"), uiStreamSortOrders) || bad("pioneerFx", q.Get("pioneerFx"), uiPioneerFxModes) || bad("colorFxSlot", q.Get("colorFxSlot"), uiColorFxSlots) || bad("shadowMode", q.Get("shadowMode"), uiShadowModes) || bad("fxTimeMode", q.Get("fxTimeMode"), uiFxTimeModes) || bad("rbLibraryView", q.Get("rbLibraryView"), uiRbLibraryViews) || bad("deckBarAction", q.Get("deckBarAction"), uiDeckBarActions) {
 		s.uiMu.Unlock()
 		s.failUI(w, 400, errors.New("invalid setting"))
 		return
@@ -1738,6 +1783,44 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			v.MixstreamFx[i] = fx
+		}
+	}
+	if q.Has("deckBarAction") {
+		v.DeckBarAction = q.Get("deckBarAction") // validated against uiDeckBarActions above
+	}
+	if q.Has("rollHideTriplets") {
+		b, ok := parseBoolParam(q.Get("rollHideTriplets"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.RollHideTriplets = b
+	}
+	if len(v.PadModeSlots) != len(uiPadModeSlotDefaults) {
+		v.PadModeSlots = slices.Clone(uiPadModeSlotDefaults)
+	} else {
+		v.PadModeSlots = slices.Clone(v.PadModeSlots)
+	}
+	if q.Has("padModeSlots") {
+		slots, ok := parsePadModeSlots(q.Get("padModeSlots"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.PadModeSlots = slots
+	}
+	for i := range uiPadModeSlotDefaults {
+		key := "padModeSlot" + strconv.Itoa(i+1)
+		if q.Has(key) {
+			slot := strings.TrimSpace(q.Get(key))
+			if !slices.Contains(uiPadModeSlotChoices, slot) {
+				s.uiMu.Unlock()
+				s.failUI(w, 400, errors.New("invalid setting"))
+				return
+			}
+			v.PadModeSlots[i] = slot
 		}
 	}
 	jogSupported := boardCapabilities(imagePrefix(deviceCompatible())).JogWheel && !s.isLegacy504Pack()

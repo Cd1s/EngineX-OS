@@ -10,7 +10,7 @@ import (
 )
 
 func TestSettingsCopyAllowlistAndModel(t *testing.T) {
-	source := uiSettings{SpotifySource: "auto", StemsTarget: "lan", Language: "en", Quality: qualityFLAC, Waveform: "rgb", ShadowMode: "auto", StreamSortRole: "default", StreamSortOrder: "asc", PioneerFx: "off", FxTimeMode: "beats", FxTimeMs: 500, LedBrightness: 100, UIScale: 100, BpmDecimals: 2, FourDeckRole: "13", Scope: "spotify", RelayURL: "https://private.invalid", GitHubRepo: "private/repo", VerboseLog: true, DebugTelemetry: true, UpfaderEcho: true, StemsEqMode: true, BeatJumpPads: true, SdHighSpeed: true}
+	source := uiSettings{SpotifySource: "auto", StemsTarget: "lan", Language: "en", Quality: qualityFLAC, Waveform: "rgb", ShadowMode: "auto", StreamSortRole: "default", StreamSortOrder: "asc", PioneerFx: "off", FxTimeMode: "beats", FxTimeMs: 500, LedBrightness: 100, UIScale: 100, BpmDecimals: 2, FourDeckRole: "13", Scope: "spotify", RelayURL: "https://private.invalid", GitHubRepo: "private/repo", VerboseLog: true, DebugTelemetry: true, UpfaderEcho: true, StemsEqMode: true, BeatJumpPads: true, SdHighSpeed: true, DeckBarAction: "slip"}
 	payload := copyUIExport(source)
 	for _, key := range []string{"fourDeckRole", "scope", "sources", "relayUrl", "githubRepo", "verboseLog", "debugTelemetry", "btOut", "loggedIn", "driveProtect"} {
 		if _, found := payload[key]; found {
@@ -128,5 +128,65 @@ func TestSettingsCopySnapshotRestoresBytesModeAndAbsence(t *testing.T) {
 	}
 	if _, err := os.Stat(missing); !os.IsNotExist(err) {
 		t.Fatal("undo did not restore file absence")
+	}
+}
+
+// #381: deckBarAction, rollHideTriplets, padModeSlots and mixstreamFx travel in a settings copy, validated like the POST.
+func TestSettingsCopyDeckBarRollPadModeAndFx(t *testing.T) {
+	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	source := s.loadUI()
+	source.DeckBarAction = "beatjump"
+	source.RollHideTriplets = true
+	source.PadModeSlots = []string{"CUES", "LOOPS", "STEMS", "BEAT_JUMP"}
+	source.MixstreamFx = []string{"Flanger (-)", "Reverb", "Crush", "BeatBreak"}
+	payload := copyUIExport(source)
+	for _, key := range []string{"deckBarAction", "rollHideTriplets", "padModeSlots", "mixstreamFx"} {
+		if !copyUIAllowed(key) {
+			t.Fatalf("%s is not on the settings-copy allow-list", key)
+		}
+		if _, ok := payload[key]; !ok {
+			t.Fatalf("%s is not exported", key)
+		}
+	}
+	for _, board := range []string{"SC5000", "MIXSTREAMPRO", "PRIME4", "PRIME4G2"} {
+		got, skipped, err := copyUIMerge(s.loadUI(), payload, board)
+		if err != nil {
+			t.Fatalf("%s: %v", board, err)
+		}
+		for _, key := range []string{"deckBarAction", "rollHideTriplets", "padModeSlots", "mixstreamFx"} {
+			if slices.Contains(skipped, key) {
+				t.Fatalf("%s skipped %s: %v", board, key, skipped)
+			}
+		}
+		if got.DeckBarAction != "beatjump" || !got.RollHideTriplets || !slices.Equal(got.PadModeSlots, source.PadModeSlots) || !slices.Equal(got.MixstreamFx, source.MixstreamFx) {
+			t.Fatalf("%s: copy lost a value: %+v", board, got)
+		}
+	}
+	// A list that was never set is left out, not exported as null: the destination keeps its own.
+	unset := s.loadUI()
+	unset.PadModeSlots, unset.MixstreamFx = nil, nil
+	bare := copyUIExport(unset)
+	for _, key := range []string{"padModeSlots", "mixstreamFx"} {
+		if _, ok := bare[key]; ok {
+			t.Fatalf("an unset %s was exported", key)
+		}
+	}
+	kept := s.loadUI()
+	kept.PadModeSlots = []string{"ROLL", "ROLL", "ROLL", "ROLL"}
+	if got, _, err := copyUIMerge(kept, bare, "SC5000"); err != nil || !slices.Equal(got.PadModeSlots, kept.PadModeSlots) {
+		t.Fatalf("destination list changed: %v err=%v", got.PadModeSlots, err)
+	}
+	// The same rules as the POST: nothing outside the enums, the counts or the booleans gets in.
+	for _, tc := range []struct{ key, value string }{
+		{"deckBarAction", `"bogus"`}, {"deckBarAction", `"Slip"`}, {"deckBarAction", `""`}, {"deckBarAction", `null`}, {"deckBarAction", `1`},
+		{"rollHideTriplets", `"1"`}, {"rollHideTriplets", `null`}, {"rollHideTriplets", `2`},
+		{"padModeSlots", `["CUES","LOOPS","AUTO"]`}, {"padModeSlots", `["CUES","LOOPS","AUTO","ROLL","SLICER"]`}, {"padModeSlots", `["CUES","LOOPS","AUTO","cues"]`},
+		{"padModeSlots", `["CUES","LOOPS","AUTO",1]`}, {"padModeSlots", `null`}, {"padModeSlots", `"CUES,LOOPS,AUTO,ROLL"`}, {"padModeSlots", `[]`},
+		{"mixstreamFx", `["Echo","Flanger","Delay"]`}, {"mixstreamFx", `["Echo","Flanger","Delay","Nope"]`}, {"mixstreamFx", `["echo","flanger","delay","phaser"]`}, {"mixstreamFx", `null`},
+	} {
+		if _, _, err := copyUIMerge(s.loadUI(), map[string]json.RawMessage{tc.key: json.RawMessage(tc.value)}, "SC5000"); err == nil {
+			t.Errorf("accepted %s=%s", tc.key, tc.value)
+		}
 	}
 }
