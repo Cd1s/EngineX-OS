@@ -140,7 +140,44 @@ static int test_hfs_rw_mounted(const char *target){return *test_hfs_rw_target&&t
 static int test_dev_present_val = 1;
 static int test_hfs_dev_present(const char *target,const char *src){(void)target;(void)src;return test_dev_present_val;}
 #define HFS_DEV_PRESENT test_hfs_dev_present
+#include <dirent.h>
+static int test_count_readdir;
+static unsigned test_readdir_total,test_readdir_under_post_lock,test_readdir_root_under_post_lock;
+static dev_t test_readdir_root_dev;
+static ino_t test_readdir_root_ino;
+static int test_readdir_have_root_stat;
+static struct dirent *test_readdir(DIR *d);
+#define HOOK_READDIR test_readdir
+static int64_t test_kill_reap_ms=1000;
+#define KILL_REAP_MS test_kill_reap_ms
+static int test_dstate_defer_kill;
+static pid_t test_dstate_pids[8];
+static unsigned test_dstate_count;
+static int test_hook_kill(pid_t pid,int sig);
+#define HOOK_KILL test_hook_kill
 #include "edisksd_hook.c"
+static struct dirent *test_readdir(DIR *d) {
+    struct dirent *e=readdir(d);
+    if(test_count_readdir&&e) {
+        test_readdir_total++;
+        if(holding_post) {
+            test_readdir_under_post_lock++;
+            if(test_readdir_have_root_stat) {
+                struct stat st;
+                if(!fstat(dirfd(d),&st)&&st.st_dev==test_readdir_root_dev&&st.st_ino==test_readdir_root_ino)
+                    test_readdir_root_under_post_lock++;
+            }
+        }
+    }
+    return e;
+}
+static int test_hook_kill(pid_t pid,int sig) {
+    if(test_dstate_defer_kill&&sig==SIGKILL&&pid>0) {
+        if(test_dstate_count<8)test_dstate_pids[test_dstate_count++]=pid;
+        return 0;
+    }
+    return kill(pid,sig);
+}
 static int64_t test_post_reserve_fn(void) {
     if(test_expire_gen2_stage) {
         FILE *f=fopen("/proc/self/mountinfo","r");
@@ -193,6 +230,7 @@ struct libmnt_context {
     char last_mount_fstype[64],last_mount_opts[512];
     int last_umount_lazy,last_mount_disable_helpers;
     unsigned mount_calls;
+    int hang_private_ms;
 };
 const char *mnt_context_get_target(struct libmnt_context *c){return c->target;}
 const char *mnt_context_get_source(struct libmnt_context *c){return c->source;}
@@ -220,6 +258,11 @@ static char test_disk[PATH_MAX];static int test_disk_ro;
 static int observing_not_preparing;
 static void expect_not_preparing(void);
 static int test_real_mount(struct libmnt_context *c) {
+    if(private_ns&&c->hang_private_ms>0) {
+        prctl(PR_SET_PDEATHSIG,SIGKILL);
+        struct timespec ts={c->hang_private_ms/1000,(c->hang_private_ms%1000)*1000000L};
+        nanosleep(&ts,NULL);
+    }
     if(observing_not_preparing)expect_not_preparing();
     c->mount_calls++;
     if(c->mount_failed){c->status=0;return 0;} // real libmount skips mounting if context was not reset after a failed mount
@@ -3726,6 +3769,242 @@ static void test_apfs_policy(const char *root,const char *self_exe) {
     test_apfs_bin[0]=0;test_platform_mode_val=0;test_rb_bridge[0]=0;test_hfs_target[0]=0;test_disk[0]=0;
     puts("APFS read-only policy (apfs-fuse on a stage, library view, Eject/busy/pull reap the driver, failure and absence fall back, HFS+/exFAT/FAT untouched): PASS");
 }
+static int wait_pid_zombie(pid_t pid,int timeout_ms) {
+    int64_t dl=now_ms()+timeout_ms;
+    for(;;) {
+        char path[64],buf[1024];
+        snprintf(path,sizeof path,"/proc/%d/stat",(int)pid);
+        int fd=open(path,O_RDONLY|O_CLOEXEC);
+        if(fd>=0) {
+            ssize_t n=read(fd,buf,sizeof buf-1);close(fd);
+            if(n>0) {
+                buf[n]=0;
+                char *rp=strrchr(buf,')');
+                if(rp&&rp[1]==' '&&rp[2]=='Z')return 1;
+            }
+        } else if(errno==ENOENT) {
+            return 0;
+        }
+        if(now_ms()>=dl)return 0;
+        usleep(10000);
+    }
+}
+static void test_issue_372_post_mount_no_root_scan(const char *root) {
+    char vol[PATH_MAX],p[PATH_MAX],glog[PATH_MAX],gscript[PATH_MAX],script[PATH_MAX*2];
+    join(vol,MEDIA_ROOT,"ISSUE372-UNIT");
+    join(p,vol,"Engine Library/Database2");assert(!make_dirs(p));
+    join(p,vol,"Engine Library/Database2/m.db");write_file(p,"engine-372");
+    for(int i=0;i<128;i++) {
+        char name[32];snprintf(name,sizeof name,"track-%03d.mp3",i);
+        join(p,vol,name);write_file(p,"audio");
+    }
+    test_hfs_target[0]=0;test_readdir_have_root_stat=0;
+
+    // 1. MOUNT_POST on a writable Engine library must release post_lock immediately and do 0 readdir scans.
+    pthread_mutex_lock(&post_lock);holding_post=1;
+    test_readdir_total=0;test_readdir_under_post_lock=0;test_readdir_root_under_post_lock=0;
+    test_count_readdir=1;
+    int rc=after_mount_at(vol,vol,"/dev/sdz1",MOUNT_POST,deadline_from(now_ms()));
+    test_count_readdir=0;
+    assert(rc==0&&holding_post==0&&test_readdir_under_post_lock==0&&test_readdir_total==0);
+    assert(pthread_mutex_trylock(&post_lock)==0);
+    pthread_mutex_unlock(&post_lock);
+
+    // 2. MOUNT_FULL on a writable volume releases post_lock before scanning.
+    pthread_mutex_lock(&post_lock);holding_post=1;
+    test_readdir_total=0;test_readdir_under_post_lock=0;test_readdir_root_under_post_lock=0;
+    test_count_readdir=1;
+    rc=after_mount_at(vol,vol,"/dev/sdz1",MOUNT_FULL,deadline_from(now_ms()));
+    test_count_readdir=0;
+    assert(rc==0&&holding_post==0&&test_readdir_under_post_lock==0);
+    assert(pthread_mutex_trylock(&post_lock)==0);
+    pthread_mutex_unlock(&post_lock);
+
+    // 3. Positive control: MOUNT_PRE still scans and runs guardian heal.
+    join(glog,root,"372-unit-guardian.log");unlink(glog);
+    join(gscript,root,"372-unit-guardian");
+    snprintf(script,sizeof script,"#!/bin/sh\necho \"$*\" >> '%s'\nexit 0\n",glog);
+    write_file(gscript,script);assert(!chmod(gscript,0700));
+    snprintf(test_guardian_system,sizeof test_guardian_system,"%s",gscript);
+    test_readdir_total=0;test_readdir_under_post_lock=0;
+    test_count_readdir=1;
+    rc=after_mount_at(vol,vol,"/dev/sdz1",MOUNT_PRE,deadline_from(now_ms()));
+    test_count_readdir=0;
+    assert((rc&HEALED)&&test_readdir_total>=128&&test_readdir_under_post_lock==0);
+    expect_guardian(glog,"--heal-mount");
+    test_guardian_system[0]=0;unlink(glog);unlink(gscript);
+    puts("#372 unit: MOUNT_POST on writable Engine stick releases post_lock and skips volume root rescan: PASS");
+}
+static void test_issue_373_bounded_reap_unit(const char *root) {
+    char notes[PATH_MAX];join(notes,root,"373-unit-notes.log");
+    test_kill_reap_ms=200;
+
+    // Case 1: simulated D-state child (SIGKILL deferred) returns within bounded deadline and is later reaped.
+    pid_t parent=getpid(),pid=fork();assert(pid>=0);
+    if(!pid){if(prctl(PR_SET_PDEATHSIG,SIGKILL)||getppid()!=parent)_exit(1);sleep(10);_exit(0);}
+    test_dstate_defer_kill=1;test_dstate_count=0;
+    int saved=notes_to(notes);
+    int64_t t0=now_ms();
+    int reaped=kill_and_reap_bounded(pid,0,"unit worker did not exit after SIGKILL, abandoning wait on","/media/STUCK");
+    int64_t took=now_ms()-t0;
+    notes_done(saved);
+    test_dstate_defer_kill=0;
+    assert(reaped==0&&took>=150&&took<1000&&test_dstate_count==1&&test_dstate_pids[0]==pid);
+    assert(kill(pid,0)==0&&count_notes(notes,"abandoning wait on")==1);
+    assert(__atomic_load_n(&abandoned_active,__ATOMIC_ACQUIRE)==1);
+
+    assert(!kill(pid,SIGKILL));
+    assert(wait_pid_zombie(pid,1000));
+    reap_abandoned();
+    assert(kill(pid,0)==-1&&errno==ESRCH);
+    assert(__atomic_load_n(&abandoned_active,__ATOMIC_ACQUIRE)==0);
+
+    // Case 2: normal hanging child is killed and reaped immediately.
+    pid=fork();assert(pid>=0);
+    if(!pid){if(prctl(PR_SET_PDEATHSIG,SIGKILL)||getppid()!=parent)_exit(1);sleep(10);_exit(0);}
+    t0=now_ms();
+    reaped=kill_and_reap_bounded(pid,0,"unit worker did not exit after SIGKILL, abandoning wait on","/media/NORMAL");
+    took=now_ms()-t0;
+    assert(reaped==1&&took<250&&kill(pid,0)==-1&&errno==ESRCH);
+    assert(__atomic_load_n(&abandoned_active,__ATOMIC_ACQUIRE)==0);
+
+    test_kill_reap_ms=1000;unlink(notes);
+    puts("#373 unit: kill_and_reap_bounded bounds D-state wait, records abandoned PID, and reaps cleanly once exited: PASS");
+}
+static void test_issue_372_visible_mount_no_root_rescan(const char *root) {
+    assert(!mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL));
+    char disk[PATH_MAX],target[PATH_MAX],p[PATH_MAX],glog[PATH_MAX],pid[32],script[PATH_MAX*3],expect[PATH_MAX+64];
+    join(disk,root,"372-mount-disk");
+    join(p,disk,"Engine Library/Database2");assert(!make_dirs(p));
+    join(p,disk,"Engine Library/Database2/m.db");write_file(p,"engine-372-disk");
+    for(int i=0;i<128;i++) {
+        char name[32];snprintf(name,sizeof name,"track-%03d.mp3",i);
+        join(p,disk,name);write_file(p,"audio");
+    }
+    join(target,MEDIA_ROOT,"ISSUE372-MNT");assert(!make_dirs(target));
+    join(glog,root,"372-mnt-guardian.log");unlink(glog);
+    join(test_guardian_system,root,"372-mnt-guardian");
+    snprintf(pid,sizeof pid,"%d",(int)getpid());assert(!setenv("EDISKSD_TEST_PID",pid,1));
+    snprintf(script,sizeof script,"#!/bin/sh\nif grep -q \" $2 \" /proc/$EDISKSD_TEST_PID/mountinfo; then v=visible; else v=private; fi\n"
+             "echo \"$v $*\" >> '%s'\nexit 0\n",glog);
+    write_file(test_guardian_system,script);assert(!chmod(test_guardian_system,0700));
+    snprintf(test_disk,sizeof test_disk,"%s",disk);
+
+    // 1. Writable Engine stick: MOUNT_PRE heals in private ns; visible MOUNT_POST does 0 readdir scans.
+    test_disk_ro=0;test_hfs_target[0]=0;test_readdir_have_root_stat=0;
+    test_readdir_total=0;test_readdir_under_post_lock=0;test_readdir_root_under_post_lock=0;
+    struct libmnt_context c={.target=target,.source="/dev/sdz1"};
+    test_count_readdir=1;
+    assert(!mnt_context_mount(&c)&&c.status==1);
+    test_count_readdir=0;
+    snprintf(expect,sizeof expect,"private --heal-mount %s --data-only",target);
+    expect_guardian(glog,expect);
+    assert(test_readdir_total==0&&test_readdir_under_post_lock==0);
+    assert(!umount2(target,UMOUNT_NOFOLLOW));
+    unlink(glog);
+
+    // 2. Read-only HFS+ stick with native Engine Library: MOUNT_POST skips root rescan under post_lock.
+    struct stat st;assert(!stat(disk,&st));
+    test_readdir_root_dev=st.st_dev;test_readdir_root_ino=st.st_ino;test_readdir_have_root_stat=1;
+    test_readdir_total=0;test_readdir_under_post_lock=0;test_readdir_root_under_post_lock=0;
+    test_disk_ro=1;snprintf(test_hfs_target,sizeof test_hfs_target,"%s",target);
+    memset(&c,0,sizeof c);c.target=target;c.source="/dev/sdz2";
+    unsigned views0=count_views();
+    test_count_readdir=1;
+    assert(!mnt_context_mount(&c)&&c.status==1);
+    test_count_readdir=0;test_readdir_have_root_stat=0;
+    assert(test_readdir_root_under_post_lock==0&&test_readdir_under_post_lock<32);
+    join(p,target,"Engine Library/Database2/m.db");expect_file(p,"engine-372-disk");
+    join(p,target,"track-000.mp3");expect_file(p,"audio");
+    assert(!unmount_dispatch(&c,real_unmount)&&count_views()==views0);
+
+    unsetenv("EDISKSD_TEST_PID");
+    test_hfs_target[0]=0;test_disk_ro=0;test_guardian_system[0]=0;test_disk[0]=0;
+    unlink(glog);
+    puts("#372 mount: visible mount never rescans 128-file volume root while holding post_lock: PASS");
+}
+struct delayed_insert { struct insert ins; int delay_ms; };
+static void *delayed_insert_thread(void *arg) {
+    struct delayed_insert *d=arg;
+    if(d->delay_ms>0)usleep((useconds_t)d->delay_ms*1000);
+    d->ins.rc=mnt_context_mount(&d->ins.c);
+    return NULL;
+}
+static void test_issue_373_dstate_premount_and_carry_release_view_lock(const char *root) {
+    assert(!mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL));
+    char d_stuck[PATH_MAX],d_ok[PATH_MAX],t_stuck[PATH_MAX],t_ok[PATH_MAX],p[PATH_MAX],notes[PATH_MAX],carry_dir[PATH_MAX];
+    join(d_stuck,root,"373-stuck-disk");join(p,d_stuck,"Music");assert(!make_dirs(p));join(p,d_stuck,"Music/a.mp3");write_file(p,"a");
+    join(d_ok,root,"373-ok-disk");join(p,d_ok,"Music");assert(!make_dirs(p));join(p,d_ok,"Music/track.mp3");write_file(p,"healthy");
+    join(t_stuck,MEDIA_ROOT,"DSTATE-PRE");assert(!make_dirs(t_stuck));
+    join(t_ok,MEDIA_ROOT,"HEALTHY-2");assert(!make_dirs(t_ok));
+    join(notes,root,"373-mount-notes.log");
+
+    int64_t saved_reserve=test_post_reserve;
+    test_post_reserve=19700;test_kill_reap_ms=250;test_disk_ro=0;test_hfs_target[0]=0;test_disk[0]=0;
+
+    // A. premount() hits deadline + 1 s, simulates D-state after SIGKILL, abandons waitpid, and releases view_lock.
+    struct delayed_insert d_ok_a={.ins={.c={.target=t_ok,.source="/dev/sdx2",.disk=d_ok}},.delay_ms=200};
+    struct libmnt_context c_stuck={.target=t_stuck,.source="/dev/sdx1",.disk=d_stuck,.hang_private_ms=10000};
+    test_dstate_defer_kill=1;test_dstate_count=0;
+    int saved=notes_to(notes);
+    int64_t t0=now_ms();
+    pthread_t th;
+    assert(!pthread_create(&th,NULL,delayed_insert_thread,&d_ok_a));
+    int stuck_rc=mnt_context_mount(&c_stuck);
+    assert(!pthread_join(th,NULL));
+    int64_t took=now_ms()-t0;
+    notes_done(saved);
+    test_dstate_defer_kill=0;
+    assert(!stuck_rc&&c_stuck.status==1&&!d_ok_a.ins.rc&&d_ok_a.ins.c.status==1);
+    assert(took<3500&&test_dstate_count==1&&test_dstate_pids[0]>0);
+    join(p,t_ok,"Music/track.mp3");expect_file(p,"healthy");
+    pid_t stuck_pid=test_dstate_pids[0];
+    assert(kill(stuck_pid,0)==0&&count_notes(notes,"abandoning wait on")==1);
+    assert(__atomic_load_n(&abandoned_active,__ATOMIC_ACQUIRE)==1);
+
+    assert(!kill(stuck_pid,SIGKILL));
+    assert(wait_pid_zombie(stuck_pid,1000));
+    assert(!unmount_dispatch(&d_ok_a.ins.c,real_unmount));
+    assert(kill(stuck_pid,0)==-1&&errno==ESRCH);
+    assert(__atomic_load_n(&abandoned_active,__ATOMIC_ACQUIRE)==0);
+    assert(!umount2(t_stuck,UMOUNT_NOFOLLOW));
+    unlink(notes);
+
+    // B. carry_premount() under view_lock hits deadline + 1 s, abandons D-state child, unlocks view_lock so second mount proceeds.
+    join(carry_dir,root,"373-carry-from");join(p,carry_dir,"Database2");assert(!make_dirs(p));
+    join(p,carry_dir,"Database2/m.db");write_file(p,"carry-db");
+    snprintf(carry_from,sizeof carry_from,"%s",carry_dir);
+    assert(!make_dirs(t_ok));
+    struct delayed_insert d_ok_b={.ins={.c={.target=t_ok,.source="/dev/sdx4",.disk=d_ok}},.delay_ms=0};
+    struct libmnt_context c_carry={.target=t_stuck,.source="/dev/sdx3",.disk=d_stuck,.hang_private_ms=10000};
+    test_dstate_defer_kill=1;test_dstate_count=0;
+    saved=notes_to(notes);
+    pthread_mutex_lock(&view_lock);
+    assert(!pthread_create(&th,NULL,delayed_insert_thread,&d_ok_b));
+    usleep(100000);
+    t0=now_ms();
+    int carry_rc=carry_premount(&c_carry,test_real_mount,t0+300,0);
+    pthread_mutex_unlock(&view_lock);
+    assert(!pthread_join(th,NULL));
+    took=now_ms()-t0;
+    notes_done(saved);
+    test_dstate_defer_kill=0;carry_from[0]=0;
+    assert(carry_rc==-1&&!d_ok_b.ins.rc&&d_ok_b.ins.c.status==1);
+    assert(took<3500&&test_dstate_count==1&&test_dstate_pids[0]>0);
+    join(p,t_ok,"Music/track.mp3");expect_file(p,"healthy");
+    stuck_pid=test_dstate_pids[0];
+    assert(kill(stuck_pid,0)==0&&count_notes(notes,"abandoning wait on")==1);
+    assert(__atomic_load_n(&abandoned_active,__ATOMIC_ACQUIRE)==1);
+
+    assert(!kill(stuck_pid,SIGKILL));
+    assert(wait_pid_zombie(stuck_pid,1000));
+    assert(!unmount_dispatch(&d_ok_b.ins.c,real_unmount));
+    assert(kill(stuck_pid,0)==-1&&errno==ESRCH);
+    assert(__atomic_load_n(&abandoned_active,__ATOMIC_ACQUIRE)==0);
+
+    test_kill_reap_ms=1000;test_post_reserve=saved_reserve;unlink(notes);
+    puts("#373 mount: D-state worker in premount() and carry_premount() abandons waitpid, releases view_lock for second mount, and reaps later: PASS");
+}
 int main(int argc,char **argv) {
     if(argc>1&&!strcmp(argv[1],"--mock-lklfuse"))return run_mock_lklfuse(argc,argv);
     if(argc>1&&!strcmp(argv[1],"--mock-apfs"))return run_mock_apfs(argc,argv);
@@ -3734,10 +4013,10 @@ int main(int argc,char **argv) {
     join(test_media,root,"media");join(test_library,root,"libraries");join(test_runtime,root,"runtime");
     join(test_legacy_library,root,"legacy-libraries");join(test_utab,root,"utab");assert(!make_dirs(test_utab));
     join(test_transient_dir,root,"transient");assert(!make_dirs(test_transient_dir));
-    assert(!make_dirs(test_media));test_guardian_window_floor();test_paths_and_copy(root);test_premount_shallow_walk_large_assets(root);test_eject_stops_the_background_import(root);test_eject_stops_the_remount_helper(root);test_eject_runs_cue_writeback(root);test_eject_writeback_overrun(root);test_eject_in_sync_runs_nothing(root);test_eject_pending_cues_through_the_gateway(root);test_only_an_eject_marks_the_stick(root);test_leftover_mount_folder(root);test_compat_symlink_root(root);test_time();test_slow_marker_follows_every_export_file(root);test_only_an_export_makes_a_rekordbox_stick(root);test_monitor_sees_plain_device_mount(root);test_monitor_hides_new_and_old_view_names(root);test_hfs_rw_unit(root);test_hfs_gen2_unit(root);test_review_r2_proofs(root);test_apfs_unit(root);
+    assert(!make_dirs(test_media));test_guardian_window_floor();test_paths_and_copy(root);test_premount_shallow_walk_large_assets(root);test_eject_stops_the_background_import(root);test_eject_stops_the_remount_helper(root);test_eject_runs_cue_writeback(root);test_eject_writeback_overrun(root);test_eject_in_sync_runs_nothing(root);test_eject_pending_cues_through_the_gateway(root);test_only_an_eject_marks_the_stick(root);test_leftover_mount_folder(root);test_compat_symlink_root(root);test_time();test_slow_marker_follows_every_export_file(root);test_only_an_export_makes_a_rekordbox_stick(root);test_monitor_sees_plain_device_mount(root);test_monitor_hides_new_and_old_view_names(root);test_hfs_rw_unit(root);test_hfs_gen2_unit(root);test_review_r2_proofs(root);test_apfs_unit(root);test_issue_372_post_mount_no_root_scan(root);test_issue_373_bounded_reap_unit(root);
     if(argc>1&&(!strcmp(argv[1],"--instant")||!strcmp(argv[1],"--mounts")))test_hfs_instant_check(root);
     if(argc>1&&(!strcmp(argv[1],"--pull-folder")||!strcmp(argv[1],"--mounts")))test_hotpull_removes_mount_folder(root);
-    if(argc>1&&!strcmp(argv[1],"--mounts")){test_prepare_state_lifecycle(root);test_hfs_rw_policy(root);test_overlapped_eject_beats_engines_reopen(root);test_single_stick_eject_is_immediate(root);test_pending_cues_written_then_ejected(root);test_hfs_gen2_lkl_policy(root,argv[0]);test_apfs_policy(root,argv[0]);test_mounts(root);test_foreign_owned_root(root);test_hfs_mount_runs_bridge(root);test_first_insert_converted_before_visible(root);test_timeout_starts_import_and_pending_swap_overrides_slow_marker(root);test_readonly_hfs_pending_remount(root);test_stock_engine_stick_unaffected(root);test_library_is_walked_once(root);test_two_sticks_at_once(root);test_hfs_visible_mount_reuses_the_converted_library(root);test_private_mount_leaves_nothing_behind(root);test_hfs_view_copies_only_metadata(root);test_heal_before_visible(root);test_eject_while_another_stick_converts(root);test_eject_of_a_pulled_stick(root);test_removal_detaches_a_view_in_use(root);test_heal_marker_survives_another_port(root);test_hfs_view_with_a_long_entry_name(root);test_hfs_view_artwork_is_writable(root);test_seed_keeps_its_own_previous_generation(root);test_view_binds_stay_out_of_a_shared_data(root);test_guardian_from_the_data_bundle(root);test_slow_marker_survives_another_port(root);test_hfs_view_scale_and_47879b10_253(root);}
+    if(argc>1&&!strcmp(argv[1],"--mounts")){test_prepare_state_lifecycle(root);test_hfs_rw_policy(root);test_overlapped_eject_beats_engines_reopen(root);test_single_stick_eject_is_immediate(root);test_pending_cues_written_then_ejected(root);test_hfs_gen2_lkl_policy(root,argv[0]);test_apfs_policy(root,argv[0]);test_mounts(root);test_foreign_owned_root(root);test_hfs_mount_runs_bridge(root);test_first_insert_converted_before_visible(root);test_timeout_starts_import_and_pending_swap_overrides_slow_marker(root);test_readonly_hfs_pending_remount(root);test_stock_engine_stick_unaffected(root);test_library_is_walked_once(root);test_two_sticks_at_once(root);test_hfs_visible_mount_reuses_the_converted_library(root);test_private_mount_leaves_nothing_behind(root);test_hfs_view_copies_only_metadata(root);test_heal_before_visible(root);test_eject_while_another_stick_converts(root);test_eject_of_a_pulled_stick(root);test_removal_detaches_a_view_in_use(root);test_heal_marker_survives_another_port(root);test_hfs_view_with_a_long_entry_name(root);test_hfs_view_artwork_is_writable(root);test_seed_keeps_its_own_previous_generation(root);test_view_binds_stay_out_of_a_shared_data(root);test_guardian_from_the_data_bundle(root);test_slow_marker_survives_another_port(root);test_hfs_view_scale_and_47879b10_253(root);test_issue_372_visible_mount_no_root_rescan(root);test_issue_373_dstate_premount_and_carry_release_view_lock(root);}
     // Mount tests have removed all namespace mounts before deleting fixtures.
     int tmp=open("/tmp",O_RDONLY|O_DIRECTORY);assert(tmp>=0);remove_tree(tmp,strrchr(root,'/')+1);close(tmp);
     puts("edisksd-hook: all requested tests passed");return 0;

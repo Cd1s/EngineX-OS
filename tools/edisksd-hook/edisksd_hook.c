@@ -63,6 +63,15 @@
 #ifndef LSTAT
 #define LSTAT lstat // the tests give it the I/O error of a stick pulled without Eject
 #endif
+#ifndef HOOK_READDIR
+#define HOOK_READDIR readdir
+#endif
+#ifndef HOOK_KILL
+#define HOOK_KILL kill
+#endif
+#ifndef KILL_REAP_MS
+#define KILL_REAP_MS INT64_C(1000)
+#endif
 #define HFSPLUS_MAGIC 0x482b
 #define FUSE_SUPER_MAGIC 0x65735546
 // apfs-fuse is started with -o subtype=apfs: mountinfo shows "fuse.apfs".
@@ -311,7 +320,7 @@ static int copy_tree(int src,int dst,int64_t deadline,unsigned depth,uint64_t *b
     DIR *dir=fdopendir(copyfd);if(!dir){close(copyfd);return -1;}
     int rc=0;struct dirent *e;
     for(;;) {
-        errno=0;e=readdir(dir);if(!e){if(errno)rc=-1;break;}
+        errno=0;e=HOOK_READDIR(dir);if(!e){if(errno)rc=-1;break;}
         if(!strcmp(e->d_name,".") || !strcmp(e->d_name,".."))continue;
         if(budget(deadline)){rc=-1;break;}
         struct stat st;
@@ -378,7 +387,7 @@ static int validate_dir_shallow(int dirfd,int64_t deadline) {
     DIR *d=fdopendir(fd);if(!d){close(fd);return -1;}
     int rc=0;struct dirent *e;
     for(;;) {
-        errno=0;e=readdir(d);if(!e){if(errno)rc=-1;break;}
+        errno=0;e=HOOK_READDIR(d);if(!e){if(errno)rc=-1;break;}
         if(!strcmp(e->d_name,".")||!strcmp(e->d_name,".."))continue;
         if(budget(deadline)){rc=-1;break;}
         if(e->d_type==DT_REG||e->d_type==DT_DIR)continue;
@@ -410,7 +419,7 @@ static int validate_pioneer_shallow(const char *mount_path,int64_t deadline) {
     int rc=0;
     struct dirent *e;
     for(;;) {
-        errno=0;e=readdir(md);
+        errno=0;e=HOOK_READDIR(md);
         if(!e){if(errno)rc=-1;break;}
         if(strcasecmp(e->d_name,"PIONEER")&&strcasecmp(e->d_name,".PIONEER"))continue;
         if(budget(deadline)){rc=-1;break;}
@@ -424,7 +433,7 @@ static int validate_pioneer_shallow(const char *mount_path,int64_t deadline) {
         if(!pd){rc=-1;close(pfd);break;}
         struct dirent *pe;
         for(;;) {
-            errno=0;pe=readdir(pd);
+            errno=0;pe=HOOK_READDIR(pd);
             if(!pe){if(errno)rc=-1;break;}
             if(strcasecmp(pe->d_name,"rekordbox"))continue;
             struct stat rst;
@@ -449,7 +458,7 @@ static int library_top(int lib,int *meta) {
     DIR *d=fdopendir(fd);if(!d){close(fd);return -1;}
     int rc=0;struct dirent *e;
     for(;;) {
-        errno=0;e=readdir(d);if(!e){if(errno)rc=-1;break;}
+        errno=0;e=HOOK_READDIR(d);if(!e){if(errno)rc=-1;break;}
         if(!strcmp(e->d_name,".")||!strcmp(e->d_name,".."))continue;
         struct stat st;
         if(fstatat(lib,e->d_name,&st,AT_SYMLINK_NOFOLLOW)){rc=-1;break;}
@@ -767,7 +776,7 @@ static int bind_native(struct owned_view *v,const char *backing,const char *libr
     DIR *d=opendir(native);if(!d){int saved=errno;close(lib);errno=saved;return -1;}
     int rc=0;struct dirent *e;
     for(;;) {
-        errno=0;e=readdir(d);if(!e){if(errno)rc=-1;break;}
+        errno=0;e=HOOK_READDIR(d);if(!e){if(errno)rc=-1;break;}
         if(!strcmp(e->d_name,".")||!strcmp(e->d_name,".."))continue;
         char source[PATH_MAX],dest[PATH_MAX],name[NAME_MAX+1];
         if(budget(deadline)||path_join(source,sizeof source,native,e->d_name)||lstat(source,&st)){rc=-1;break;}
@@ -822,7 +831,7 @@ static int prepare_view(const char *target,const char *identity,int64_t deadline
         DIR *d=opendir(backing);if(!d)goto done;
         struct dirent *e;int scan_error=0;
         for(;;) {
-            errno=0;e=readdir(d);if(!e){if(errno)scan_error=1;break;}
+            errno=0;e=HOOK_READDIR(d);if(!e){if(errno)scan_error=1;break;}
             if(!strcmp(e->d_name,".")||!strcmp(e->d_name,"..")||!strcmp(e->d_name,"Engine Library"))continue;
             char source[PATH_MAX];struct stat st;
             if(budget(deadline)||path_join(source,sizeof source,backing,e->d_name)||lstat(source,&st)||S_ISLNK(st.st_mode)||
@@ -935,10 +944,10 @@ static DIR *open_dir_at(int dir,const char *name) {
 }
 static int export_in(DIR *pioneer,int hidden) {
     int found=0;struct dirent *e,*f;
-    while(!found&&(e=readdir(pioneer))) {
+    while(!found&&(e=HOOK_READDIR(pioneer))) {
         if(strcasecmp(e->d_name,"rekordbox"))continue;
         DIR *rb=open_dir_at(dirfd(pioneer),e->d_name);if(!rb)continue;
-        while(!found&&(f=readdir(rb))) {
+        while(!found&&(f=HOOK_READDIR(rb))) {
             int pdb=!strcasecmp(f->d_name,"export.pdb");struct stat st;
             if(!pdb&&strcasecmp(f->d_name,"exportLibrary.db")&&strcasecmp(f->d_name,"exportOneLibrary.db"))continue;
             if(fstatat(dirfd(rb),f->d_name,&st,AT_SYMLINK_NOFOLLOW)||!S_ISREG(st.st_mode))continue;
@@ -951,11 +960,113 @@ static int export_in(DIR *pioneer,int hidden) {
 static int has_export(const char *target) {
     if(safe_path(target,0))return 0;
     DIR *d=opendir(target);if(!d)return 0;int found=0;struct dirent *e;
-    while(!found&&(e=readdir(d)))if(!strcasecmp(e->d_name,"PIONEER")||!strcasecmp(e->d_name,".PIONEER")) {
+    while(!found&&(e=HOOK_READDIR(d)))if(!strcasecmp(e->d_name,"PIONEER")||!strcasecmp(e->d_name,".PIONEER")) {
         DIR *pioneer=open_dir_at(dirfd(d),e->d_name);if(!pioneer)continue;
         found=export_in(pioneer,e->d_name[0]=='.');closedir(pioneer);
     }
     closedir(d);return found;
+}
+static uint64_t pid_starttime_any_state(pid_t pid,int *missing) {
+    if(missing)*missing=0;
+    if(pid<=0){if(missing)*missing=1;return 0;}
+    char path[64],buf[1024];
+    snprintf(path,sizeof path,"/proc/%d/stat",(int)pid);
+    int fd=open(path,O_RDONLY|O_CLOEXEC);
+    if(fd<0){if(missing&&errno==ENOENT&&!access("/proc/self/stat",F_OK))*missing=1;return 0;}
+    ssize_t n=read(fd,buf,sizeof buf-1);close(fd);
+    if(n<=0)return 0;
+    buf[n]=0;
+    char *rp=strrchr(buf,')');
+    if(!rp)return 0;
+    char *p=rp+1;int field=2;
+    while(*p&&field<22) {
+        while(*p==' ')p++;
+        if(!*p)break;
+        if(++field==22)return strtoull(p,NULL,10);
+        while(*p&&*p!=' ')p++;
+    }
+    return 0;
+}
+#define MAX_ABANDONED_PIDS 64
+struct abandoned_child {
+    pid_t pid;
+    uint64_t starttime;
+};
+static struct abandoned_child abandoned_children[MAX_ABANDONED_PIDS];
+static int abandoned_active;
+static void reap_abandoned(void) {
+    if(private_ns||!__atomic_load_n(&abandoned_active,__ATOMIC_ACQUIRE))return;
+    int saved=errno;
+    for(unsigned i=0;i<MAX_ABANDONED_PIDS;i++) {
+        pid_t p=__atomic_load_n(&abandoned_children[i].pid,__ATOMIC_ACQUIRE);
+        if(p<=0)continue;
+        pid_t expected=p;
+        if(!__atomic_compare_exchange_n(&abandoned_children[i].pid,&expected,(pid_t)-1,0,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED))continue;
+        uint64_t st_time=abandoned_children[i].starttime;
+        int done=0;
+        if(st_time) {
+            int missing=0;
+            uint64_t cur=pid_starttime_any_state(p,&missing);
+            if(missing||(cur&&cur!=st_time))done=1;
+        }
+        if(!done) {
+            int status=0;
+            pid_t r=waitpid(p,&status,WNOHANG);
+            if(r==p||(r<0&&errno==ECHILD))done=1;
+        }
+        if(done) {
+            abandoned_children[i].starttime=0;
+            __atomic_store_n(&abandoned_children[i].pid,0,__ATOMIC_RELEASE);
+            __atomic_sub_fetch(&abandoned_active,1,__ATOMIC_ACQ_REL);
+        } else {
+            __atomic_store_n(&abandoned_children[i].pid,p,__ATOMIC_RELEASE);
+        }
+    }
+    errno=saved;
+}
+static void record_abandoned(pid_t pid,uint64_t starttime) {
+    if(private_ns||pid<=0)return;
+    reap_abandoned();
+    int saved=errno;
+    for(unsigned i=0;i<MAX_ABANDONED_PIDS;i++) {
+        pid_t expected=0;
+        if(__atomic_compare_exchange_n(&abandoned_children[i].pid,&expected,(pid_t)-1,0,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED)) {
+            abandoned_children[i].starttime=starttime;
+            __atomic_add_fetch(&abandoned_active,1,__ATOMIC_ACQ_REL);
+            __atomic_store_n(&abandoned_children[i].pid,pid,__ATOMIC_RELEASE);
+            errno=saved;
+            return;
+        }
+    }
+    int status=0;
+    pid_t r=waitpid(pid,&status,WNOHANG);
+    if(r!=pid&&!(r<0&&errno==ECHILD))
+        fprintf(stderr,"edisksd-hook: abandoned child table full (%u slots); pid %d unreaped\n",
+                (unsigned)MAX_ABANDONED_PIDS,(int)pid);
+    errno=saved;
+}
+static int kill_and_reap_bounded(pid_t pid,int pgrp,const char *what,const char *target) {
+    reap_abandoned();
+    if(pid<=0)return 1;
+    uint64_t starttime=private_ns?0:pid_starttime_any_state(pid,NULL);
+    if(pgrp) {
+        if(HOOK_KILL(-pid,SIGKILL)&&errno==ESRCH)(void)HOOK_KILL(pid,SIGKILL);
+    } else {
+        (void)HOOK_KILL(pid,SIGKILL);
+    }
+    int64_t wait_ms=KILL_REAP_MS;
+    int64_t t0=now_ms(),dl=(wait_ms>0&&t0<=INT64_MAX-wait_ms)?(t0+wait_ms):INT64_MAX;
+    for(;;) {
+        int status=0;
+        pid_t r=waitpid(pid,&status,WNOHANG);
+        if(r==pid||(r<0&&errno==ECHILD))return 1;
+        if(r<0&&errno!=EINTR)return 1;
+        if(now_ms()>=dl)break;
+        usleep(10000);
+    }
+    note(what,target?target:"(unknown)",ETIMEDOUT);
+    record_abandoned(pid,starttime);
+    return 0;
 }
 static int run(char *const argv[],int64_t deadline) {
     if(budget(deadline))return -1;
@@ -969,7 +1080,7 @@ static int run(char *const argv[],int64_t deadline) {
             errno=EIO;return -1;
         }
         if(r<0&&errno!=EINTR)return -1;
-        if(budget(deadline)){kill(-pid,SIGKILL);while(waitpid(pid,&status,0)<0&&errno==EINTR){}errno=ETIMEDOUT;return -1;}usleep(20000);
+        if(budget(deadline)){(void)kill_and_reap_bounded(pid,1,"helper process did not exit after SIGKILL, abandoning wait on",argv[0]);errno=ETIMEDOUT;return -1;}usleep(20000);
     }
 }
 #ifndef SYSTEMCTL_PATH
@@ -1628,7 +1739,7 @@ static int run_fsck_hfsplus(const char *fsck_bin,const char *source,enum hfs_che
         else if(r<0&&errno!=EINTR){close(pfd[0]);return -1;}
         // -y writes the stick: killed mid-write it could leave it worse than it found it (hfs_prepare_mount
         // starts one only with the time for it).
-        if(!reaped&&!mark_clean&&budget(deadline)){kill(-pid,SIGKILL);while(waitpid(pid,&status,0)<0&&errno==EINTR){}close(pfd[0]);errno=ETIMEDOUT;return -1;}
+        if(!reaped&&!mark_clean&&budget(deadline)){(void)kill_and_reap_bounded(pid,1,"fsck.hfsplus did not exit after SIGKILL, abandoning wait on",source);close(pfd[0]);errno=ETIMEDOUT;return -1;}
         if(eof&&!reaped)usleep(20000);
     }
     close(pfd[0]);buf[len]=0;
@@ -2140,10 +2251,14 @@ int mnt_table_parse_file(struct libmnt_table *tb,const char *filename) {
 }
 static int after_mount_at(const char *mount_path,const char *label_target,const char *src,int mode,int64_t deadline) {
     if(!volume(label_target)||safe_path(mount_path,0))return 0;
-    int pioneer=has_export(mount_path),heal=!pioneer&&mode==MOUNT_PRE&&has_engine_db(mount_path);char lib[PATH_MAX];
+    int hfs_ro=HFS_READONLY(mount_path);
+    if(!hfs_ro)release_post(); // no read-only view to overlay: the visible mount tree is already final
+    if(mode==MOUNT_POST&&!hfs_ro)return 0; // private pre-mount already handled conversion/heal; no root rescan needed
+    int pioneer=mode!=MOUNT_POST?has_export(mount_path):0;
+    int heal=!pioneer&&mode==MOUNT_PRE&&has_engine_db(mount_path);
+    char lib[PATH_MAX];
     if(path_join(lib,sizeof lib,mount_path,"Engine Library")||safe_path(lib,1)) {note("unsafe library path rejected on",label_target,errno);return 0;}
     struct stat existing;
-    int hfs_ro=HFS_READONLY(mount_path);
     if(!pioneer&&!heal&&mode==MOUNT_PRE)return 0; // nothing to convert or heal: the visible mount does the rest
     if(hfs_ro||(pioneer&&mode!=MOUNT_POST)||heal)set_preparing(label_target,mode!=MOUNT_POST);
     // The walk guards the tool run on the library below; after the private
@@ -2388,7 +2503,7 @@ static int premount(struct libmnt_context *ctx,int (*real)(struct libmnt_context
     int up[2]={-1,-1};if(pipe2(up,O_CLOEXEC|O_NONBLOCK))up[0]=up[1]=-1;
     pid_t pid=fork();if(pid<0){close(up[0]);close(up[1]);return 0;}
     if(!pid) {
-        seeded_as[0]=0;
+        private_ns=1;seeded_as[0]=0;
         if(private_mount(ctx,real,target))_exit(0);
         // A stick without a rekordbox export costs one look at its root directory:
         // no statvfs (a FAT32 free-space scan) and no library walk, both of which
@@ -2399,6 +2514,7 @@ static int premount(struct libmnt_context *ctx,int (*real)(struct libmnt_context
         _exit(code);
     }
     close(up[1]);int result;
+    int64_t kill_at=deadline>INT64_MAX-1000?INT64_MAX:deadline+1000;
     for(;;) {
         int status;pid_t r=waitpid(pid,&status,WNOHANG);
         if(r==pid) {
@@ -2407,7 +2523,7 @@ static int premount(struct libmnt_context *ctx,int (*real)(struct libmnt_context
             break;
         }
         if(r<0&&errno!=EINTR){result=0;break;}
-        if(now_ms()>=deadline+1000){kill(pid,SIGKILL);while(waitpid(pid,&status,0)<0&&errno==EINTR){}drop_orphans();if(access(PREPARE_STATE_PATH,F_OK)==0){const char *tgt=mnt_context_get_target(ctx),*src=mnt_context_get_source(ctx);int is_sd=(tgt&&strstr(tgt,"mmcblk"))||(src&&strstr(src,"mmcblk"));set_preparing_error(tgt,src,is_sd?"SD card conversion timed out":"USB conversion timed out");}result=4;break;}
+        if(now_ms()>=kill_at){(void)kill_and_reap_bounded(pid,0,"pre-mount worker did not exit after SIGKILL, abandoning wait on",target);drop_orphans();if(access(PREPARE_STATE_PATH,F_OK)==0){const char *tgt=mnt_context_get_target(ctx),*src=mnt_context_get_source(ctx);int is_sd=(tgt&&strstr(tgt,"mmcblk"))||(src&&strstr(src,"mmcblk"));set_preparing_error(tgt,src,is_sd?"SD card conversion timed out":"USB conversion timed out");}result=4;break;}
         usleep(20000);
     }
     close(up[0]);return result;
@@ -2598,6 +2714,7 @@ static int carry_premount(struct libmnt_context *ctx,int (*real)(struct libmnt_c
     const char *target=mnt_context_get_target(ctx);
     pid_t pid=fork();if(pid<0)return -1;
     if(!pid) {
+        private_ns=1;
         struct statvfs v;
         if(private_mount(ctx,real,target)||statvfs(target,&v)||(v.f_flag&ST_RDONLY))_exit(1);
         int rc=carry_library(target,target,carry_from,deadline),err=errno;
@@ -2605,11 +2722,12 @@ static int carry_premount(struct libmnt_context *ctx,int (*real)(struct libmnt_c
         _exit(!rc?0:err==ETIMEDOUT?2:1);
     }
     int result=1;
+    int64_t kill_at=deadline>INT64_MAX-1000?INT64_MAX:deadline+1000;
     for(;;) {
         int status;pid_t r=waitpid(pid,&status,WNOHANG);
         if(r==pid){result=WIFEXITED(status)?WEXITSTATUS(status):1;break;}
         if(r<0&&errno!=EINTR)break;
-        if(now_ms()>=deadline+1000){kill(pid,SIGKILL);while(waitpid(pid,&status,0)<0&&errno==EINTR){}result=2;break;}
+        if(now_ms()>=kill_at){(void)kill_and_reap_bounded(pid,0,"carry-over worker did not exit after SIGKILL, abandoning wait on",target);result=2;break;}
         usleep(20000);
     }
     char marker[PATH_MAX];
@@ -3058,6 +3176,7 @@ static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline,int whole
             _exit(code);
         } else {
             close(up[1]);
+            int64_t kill_at=pre_dl>INT64_MAX-1000?INT64_MAX:pre_dl+1000;
             for(;;) {
                 int pst=0;pid_t r=waitpid(pre_pid,&pst,WNOHANG);
                 if(r==pre_pid) {
@@ -3066,9 +3185,8 @@ static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline,int whole
                     break;
                 }
                 if(r<0&&errno!=EINTR){pre=0;break;}
-                if(now_ms()>=pre_dl+1000) {
-                    kill(pre_pid,SIGKILL);
-                    while(waitpid(pre_pid,&pst,0)<0&&errno==EINTR){}
+                if(now_ms()>=kill_at) {
+                    (void)kill_and_reap_bounded(pre_pid,0,"APFS pre-mount worker did not exit after SIGKILL, abandoning wait on",target);
                     drop_orphans();
                     if(access(PREPARE_STATE_PATH,F_OK)==0) {
                         int is_sd=(target&&strstr(target,"mmcblk"))||(source&&strstr(source,"mmcblk"));
@@ -3148,6 +3266,7 @@ static int hfs_gen2_unmount(struct libmnt_context *ctx,const struct hfs_gen2_mou
 static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_context *)) {
     int64_t start=now_ms(),deadline=deadline_from(start);
     pthread_mutex_lock(&view_lock);
+    reap_abandoned();
     seeded_hint[0]=0;carry_from[0]=0;
     in_hook=1;
     struct hfs_ctx_backup hfs_bk={0};
@@ -3157,6 +3276,7 @@ static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_con
         if(!apfs_mount_flow(ctx,deadline,whole_window)) {
             release_post();clear_preparing();in_hook=0;
             seeded_hint[0]=0;carry_from[0]=0;
+            reap_abandoned();
             pthread_mutex_unlock(&view_lock);return 0;
         }
         // Without apfs-fuse the kernel has no apfs: the stock mount fails as before (ENODEV).
@@ -3172,6 +3292,7 @@ static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_con
             hfs_rw_approved=HFS_RW_NONE;
             release_post();clear_preparing();in_hook=0;
             seeded_hint[0]=0;carry_from[0]=0;
+            reap_abandoned();
             pthread_mutex_unlock(&view_lock);return 0;
         }
         note("Gen-2 lklfuse mount failed, falling back to ro on",mnt_context_get_target(ctx),errno);
@@ -3196,6 +3317,7 @@ static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_con
     if(!rc&&mnt_context_get_status(ctx)==1){clear_eject(EJECTED,mnt_context_get_target(ctx));clear_eject(EJECTING,mnt_context_get_target(ctx));after_mount(ctx,pre?MOUNT_POST:MOUNT_FULL,deadline);if(pre==4)start_import(mnt_context_get_target(ctx));errno=saved;}
     release_post();clear_preparing();in_hook=0;
     seeded_hint[0]=0;
+    reap_abandoned();
     pthread_mutex_unlock(&view_lock);return rc;
 }
 // edisksd mounts a stick at /media/<label> and takes <label>1 when that folder is there (its
@@ -3614,6 +3736,7 @@ static int unmount_dispatch(struct libmnt_context *ctx,int (*real)(struct libmnt
     int pulled=0;
     int rc=unmount_dispatch_inner(ctx,real,&pulled),saved=errno;
     if(!rc&&pulled&&mnt_context_get_status(ctx)==1)remove_pulled_mount_dir(mnt_context_get_target(ctx));
+    reap_abandoned();
     errno=saved;return rc;
 }
 
