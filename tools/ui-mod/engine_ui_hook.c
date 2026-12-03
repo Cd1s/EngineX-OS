@@ -22,6 +22,7 @@
 #include <signal.h>
 #include <spawn.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1814,6 +1815,8 @@ struct engine_build {
     // Background DB import for streaming Stems without loading onto a deck:
     // LibrarianCollectionController::loadTrackToDeck(path, deck, uri, universalId).
     uint32_t load_track_to_deck_fn;
+    // #381: Roll pad mode RollEntry[8] table VMA in .bss (for roll_hide_triplets=1).
+    uint32_t roll_table;
 };
 static const struct engine_build *build;
 
@@ -3818,7 +3821,8 @@ static const struct engine_build engine_builds[] = {
      .wf_pop_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xb7, 0xa9},
      .eject_deck_cb = 0x8129b0, .eject_blocker = 0x7d2388, .cached_file_map_mutex = 0x30597b8, .cached_file_map_header = 0x30597f0,
      .cache_factory = 0x1942f44,
-     .load_track_to_deck_fn = 0x85074c},
+     .load_track_to_deck_fn = 0x85074c,
+     .roll_table = 0x3070c30},
 };
 #else
 // 5.4.0 (BuildID cc223c87...): Gen-1 armhf Engine.
@@ -3829,6 +3833,8 @@ static const struct engine_edit edits_540[] = {
         "\x10\x40\x2d\xe9\x00\x40\xa0\xe1\x1e\x10\xa0\xe3\x0c\x20\x8f\xe2\x1a\x19\xe1\xeb\x04\x00\xa0\xe1\x10\x80\xbd\xe8\x00\xf0\x20\xe3\x2f\x75\x73\x72\x2f\x6c\x6f\x63\x61\x6c\x2f\x62\x69\x6e\x2f\x73\x74\x65\x6d\x73\x2d\x70\x72\x6f\x63\x65\x73\x73\x6f\x72\x00", 63, EDIT_STEMS, HF_STEMS},
     {0x927174u, "\x8c\xc7\x9f\xe5", "\x1e\xff\x2f\xe1", 4, EDIT_STEMS, HF_STEMS},
     {0x164d2d8u, "\xe4\x20\x9f\xe5\xdc\x30\x9f\xe5", (const char *)config_jump, 8, EDIT_STEMS, HF_ALWAYS},
+    // #381: Mixstream Pro (NH08, hasDJFx==0) falls through to MainFxCollection (all 26 Beat FX).
+    {0xe658d8u, "\x52\x00\x00\x0a", "\x00\xf0\x20\xe3", 4, EDIT_ONE, HF_SWEEP_FX},
     {0xdfd434u, "\xbb\x03\x00\x0a", "\xbb\x03\x00\xea", 4, EDIT_STEMS, HF_SWEEP_FX},
     {0x2030618u, "aac", "mp3", 4, EDIT_ONE, HF_GATEWAY},
     {0x16588d0u, "\x24\x30\xc4\xe5", "\x00\xf0\x20\xe3", 4, EDIT_ONE, HF_LIMITER_MENU},
@@ -3878,6 +3884,8 @@ static const struct engine_edit edits_540_sclive[] = {
         "\x10\x40\x2d\xe9\x00\x40\xa0\xe1\x1e\x10\xa0\xe3\x0c\x20\x8f\xe2\x83\x6b\xe0\xeb\x04\x00\xa0\xe1\x10\x80\xbd\xe8\x00\xf0\x20\xe3\x2f\x75\x73\x72\x2f\x6c\x6f\x63\x61\x6c\x2f\x62\x69\x6e\x2f\x73\x74\x65\x6d\x73\x2d\x70\x72\x6f\x63\x65\x73\x73\x6f\x72\x00", 63, EDIT_STEMS, HF_STEMS},
     {0x94fadcu, "\x8c\xc7\x9f\xe5", "\x1e\xff\x2f\xe1", 4, EDIT_STEMS, HF_STEMS},
     {0x16b40dcu, "\xe0\x20\x9f\xe5\xd8\x30\x9f\xe5", (const char *)config_jump, 8, EDIT_STEMS, HF_ALWAYS},
+    // #381: Mixstream Pro+ / Pro Go (NH08S/NH10) falls through to MainFxCollection (all 26 Beat FX).
+    {0xe76364u, "\x54\x00\x00\x0a", "\x00\xf0\x20\xe3", 4, EDIT_ONE, HF_SWEEP_FX},
     {0xe0cbf0u, "\xb3\x03\x00\x0a", "\xb3\x03\x00\xea", 4, EDIT_STEMS, HF_SWEEP_FX},
     {0x209efecu, "aac", "mp3", 4, EDIT_ONE, HF_GATEWAY},
     {0x16cbb28u, "\x24\x30\xc4\xe5", "\x00\xf0\x20\xe3", 4, EDIT_ONE, HF_LIMITER_MENU},
@@ -3935,7 +3943,8 @@ static const struct engine_build engine_builds[] = {
      .wf_pop_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf0, 0x81, 0xcd, 0xe1},
      .eject_deck_cb = 0x684d84, .eject_blocker = 0x63a124, .cached_file_map_mutex = 0x2e0943c, .cached_file_map_header = 0x2e09458,
      .cache_factory = 0x18d798c,
-     .load_track_to_deck_fn = 0x6cdcac},
+     .load_track_to_deck_fn = 0x6cdcac,
+     .roll_table = 0x2e15850},
     {"5.4.0-sclive4", "\x1e\x67\x2e\x73\x5d\xea\xef\x5f\x96\xf6\x6a\x89\xbd\x0c\x22\xfc\x79\x42\xf4\x7a",
      {0xf410f4, 0xf41120, 0xf411d0, 0xf411fc, 0xf41228, 0xf4114c, 0xf411a4, 0x1883cbc, 0x18861c0,
       0x1886034, 0x18846b8, 0xeb14bc, 0xe1811c, 0xe18148, 0xe18174, 0xffed88, 0x1809d04, 0x10014a8, 0x1002518, 0xffe908, 0xd31b58},
@@ -3962,7 +3971,8 @@ static const struct engine_build engine_builds[] = {
      .wf_pop_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf0, 0x81, 0xcd, 0xe1},
      .eject_deck_cb = 0x69721c, .eject_blocker = 0x64aff8, .cached_file_map_mutex = 0x2e8b990, .cached_file_map_header = 0x2e8b9ac,
      .cache_factory = 0x192b734,
-     .load_track_to_deck_fn = 0x6bac2c},
+     .load_track_to_deck_fn = 0x6bac2c,
+     .roll_table = 0x2e95a20},
 };
 #endif
 
@@ -4394,6 +4404,160 @@ static void apply_engine_edits(uintptr_t base, size_t page) {
     }
 }
 
+// #381: Roll pad mode Hide Triplets (roll_hide_triplets=1 in settings.conf).
+// Engine's static RollEntry[8] table in .bss uses libstdc++ C++11 SSO std::string
+// (all 8 stock labels are <= 4 bytes, so _M_p == _M_local_buf) plus 16-byte QColor.
+// Intercepting the table's atexit registration rewrites all 8 entries in-place to
+// pure straight binary subdivisions (1/32..4) with zero mprotect and zero free().
+struct engine_roll_entry {
+    uint32_t divider;
+    char *str_ptr;
+    size_t str_len;
+    char local_buf[16];
+    unsigned char qcolor[16];
+};
+#if defined(__aarch64__)
+_Static_assert(sizeof(struct engine_roll_entry) == 0x38, "AArch64 RollEntry size");
+_Static_assert(offsetof(struct engine_roll_entry, str_ptr) == 0x08, "AArch64 RollEntry _M_p");
+_Static_assert(offsetof(struct engine_roll_entry, str_len) == 0x10, "AArch64 RollEntry _M_len");
+_Static_assert(offsetof(struct engine_roll_entry, local_buf) == 0x18, "AArch64 RollEntry _M_local_buf");
+_Static_assert(offsetof(struct engine_roll_entry, qcolor) == 0x28, "AArch64 RollEntry QColor");
+#else
+_Static_assert(sizeof(struct engine_roll_entry) == 0x2c, "ARM32 RollEntry size");
+_Static_assert(offsetof(struct engine_roll_entry, str_ptr) == 0x04, "ARM32 RollEntry _M_p");
+_Static_assert(offsetof(struct engine_roll_entry, str_len) == 0x08, "ARM32 RollEntry _M_len");
+_Static_assert(offsetof(struct engine_roll_entry, local_buf) == 0x0c, "ARM32 RollEntry _M_local_buf");
+_Static_assert(offsetof(struct engine_roll_entry, qcolor) == 0x1c, "ARM32 RollEntry QColor");
+#endif
+
+static uintptr_t hook_engine_base;
+
+// Raw-syscall settings.conf reader so early atexit interposition never recurses
+// through interposed open()/fopen() or touches stdio/heap state.
+static int roll_hide_triplets_enabled(void) {
+    const char *path = four_deck_settings;
+    if (!path || !path[0]) return 0;
+    int saved_errno = errno;
+    long fd = syscall(SYS_openat, AT_FDCWD, path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        errno = saved_errno;
+        return 0;
+    }
+    char buf[512], line[128];
+    size_t len = 0;
+    int overflow = 0, on = 0;
+    for (;;) {
+        long n;
+        do {
+            n = syscall(SYS_read, (int)fd, buf, sizeof buf);
+        } while (n < 0 && errno == EINTR);
+        if (n <= 0) break;
+        for (long i = 0; i < n; i++) {
+            char c = buf[i];
+            if (c == '\n') {
+                while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == ' ' || line[len - 1] == '\t')) len--;
+                if (!overflow && len >= 19 && !memcmp(line, "roll_hide_triplets=", 19)) {
+                    size_t vlen = len - 19;
+                    const char *v = line + 19;
+                    on = (vlen == 1 && v[0] == '1') || (vlen == 4 && !memcmp(v, "true", 4));
+                }
+                len = 0;
+                overflow = 0;
+            } else if (len < sizeof line) {
+                line[len++] = c;
+            } else {
+                overflow = 1;
+            }
+        }
+    }
+    if (len > 0) {
+        while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == ' ' || line[len - 1] == '\t')) len--;
+        if (!overflow && len >= 19 && !memcmp(line, "roll_hide_triplets=", 19)) {
+            size_t vlen = len - 19;
+            const char *v = line + 19;
+            on = (vlen == 1 && v[0] == '1') || (vlen == 4 && !memcmp(v, "true", 4));
+        }
+    }
+    syscall(SYS_close, (int)fd);
+    errno = saved_errno;
+    return on;
+}
+
+static __attribute__((unused)) int apply_roll_hide_triplets(void *table_ptr) {
+    if (!table_ptr) {
+        hf_log("engine-ui-hook: roll_hide_triplets: null table pointer, left stock\n");
+        return 0;
+    }
+    struct engine_roll_entry *entries = (struct engine_roll_entry *)table_ptr;
+    static const uint32_t stock_dividers[8] = {32u, 24u, 16u, 12u, 8u, 6u, 4u, 2u};
+    for (size_t i = 0; i < 8; i++) {
+        if (entries[i].divider != stock_dividers[i] ||
+            entries[i].str_ptr != entries[i].local_buf ||
+            entries[i].str_len >= sizeof entries[i].local_buf ||
+            entries[i].local_buf[entries[i].str_len] != '\0') {
+            hf_log("engine-ui-hook: roll_hide_triplets: unexpected RollEntry table layout, left stock\n");
+            return 0;
+        }
+    }
+    if (entries[1].str_len != 4 || memcmp(entries[1].local_buf, "1/4T", 5) != 0) {
+        hf_log("engine-ui-hook: roll_hide_triplets: entry[1] is not \"1/4T\", left stock\n");
+        return 0;
+    }
+    static const struct {
+        uint32_t divider;
+        const char *label;
+    } straight[8] = {
+        {128u, "1/32"}, {64u, "1/16"}, {32u, "1/8"}, {16u, "1/4"},
+        {8u, "1/2"},    {4u, "1"},     {2u, "2"},    {1u, "4"},
+    };
+    unsigned char green[16];
+    memcpy(green, entries[0].qcolor, sizeof green);
+    for (size_t i = 0; i < 8; i++) {
+        size_t slen = strlen(straight[i].label);
+        entries[i].divider = straight[i].divider;
+        entries[i].str_ptr = entries[i].local_buf;
+        entries[i].str_len = slen;
+        memset(entries[i].local_buf, 0, sizeof entries[i].local_buf);
+        memcpy(entries[i].local_buf, straight[i].label, slen);
+        memcpy(entries[i].qcolor, green, sizeof green);
+    }
+    hf_log("engine-ui-hook: roll_hide_triplets applied (1/32..4 straight)\n");
+    return 1;
+}
+
+static __attribute__((unused)) int roll_maybe_hide_triplets(void *obj) {
+    uintptr_t base = __atomic_load_n(&hook_engine_base, __ATOMIC_ACQUIRE);
+    const struct engine_build *b = build;
+    if (!base || !b || !b->roll_table || obj != (void *)(base + b->roll_table))
+        return 0;
+    if (!hf_on(HF_UI_PACKS) || !roll_hide_triplets_enabled())
+        return 0;
+    return apply_roll_hide_triplets(obj);
+}
+
+#ifndef ENGINE_UI_HOOK_TEST
+#if !defined(__aarch64__)
+HF_INTERPOSE(HF_UI_PACKS)
+int __aeabi_atexit(void *obj, void (*dtor)(void *), void *dso) {
+    static void *cache;
+    int (*real)(void *, void (*)(void *), void *) = next_symbol(&cache, "__aeabi_atexit");
+    (void)roll_maybe_hide_triplets(obj);
+    if (real) return real(obj, dtor, dso);
+    static void *cxa_cache;
+    int (*cxa)(void (*)(void *), void *, void *) = next_symbol(&cxa_cache, "__cxa_atexit");
+    return cxa ? cxa(dtor, obj, dso) : -1;
+}
+#else
+HF_INTERPOSE(HF_UI_PACKS)
+int __cxa_atexit(void (*dtor)(void *), void *obj, void *dso) {
+    static void *cache;
+    int (*real)(void (*)(void *), void *, void *) = next_symbol(&cache, "__cxa_atexit");
+    (void)roll_maybe_hide_triplets(obj);
+    return real ? real(dtor, obj, dso) : -1;
+}
+#endif
+#endif
+
 int g_hook_initialized = 0;
 
 HF_INTERPOSE(HF_ALWAYS)
@@ -4412,6 +4576,7 @@ __attribute__((constructor)) static void edit_engine(void) {
     uintptr_t base = 0;
     dl_iterate_phdr(engine_base, &base);
     if (!base) return;
+    __atomic_store_n(&hook_engine_base, base, __ATOMIC_RELEASE);
     long page_size = sysconf(_SC_PAGESIZE);
     if (page_size <= 0) return;
     uintptr_t page = (uintptr_t)page_size;
