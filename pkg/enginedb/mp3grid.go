@@ -469,7 +469,7 @@ func FixMP3Grids(ctx context.Context, root string, opts MP3GridOptions) (MP3Grid
 	db.SetMaxOpenConns(1)
 
 	var major, minor, patch int
-	if err := db.QueryRowContext(ctx, `SELECT schemaVersionMajor,schemaVersionMinor,schemaVersionPatch FROM Information LIMIT 1`).Scan(&major, &minor, &patch); err != nil || major != 3 || minor != 0 || patch != 2 {
+	if err := db.QueryRowContext(ctx, `SELECT schemaVersionMajor,schemaVersionMinor,schemaVersionPatch FROM Information LIMIT 1`).Scan(&major, &minor, &patch); err != nil || !SupportedSchema(major, minor, patch) {
 		r.Bypassed = true
 		return r, nil
 	}

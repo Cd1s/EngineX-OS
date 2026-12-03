@@ -358,6 +358,8 @@ func (l *Library) init(ctx context.Context) error {
 		if _, err = tx.ExecContext(ctx, schema); err != nil {
 			return fmt.Errorf("engine schema: %w", err)
 		}
+		// A new library stays 3.0.2: Engine 5.0-5.3 only open 3.0.2, and Engine 5.4 migrates it
+		// to 3.0.3 itself (the only change is the added OfflineStreamingMetadata table).
 		if _, err = tx.ExecContext(ctx, `INSERT INTO Information(id,uuid,schemaVersionMajor,schemaVersionMinor,schemaVersionPatch,currentPlayedIndiciator,lastRekordBoxLibraryImportReadCounter) VALUES(1,?,3,0,2,?,0)`, l.uuid, playedIndicator()); err != nil {
 			return err
 		}
@@ -373,8 +375,8 @@ func (l *Library) init(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("engine library: %w", err)
 	}
-	if rows != 1 || major != 3 || minor != 0 || patch != 2 {
-		return fmt.Errorf("unsupported Engine database schema %d.%d.%d", major, minor, patch)
+	if rows != 1 || !SupportedSchema(major, minor, patch) {
+		return fmt.Errorf("unsupported Engine database schema %d.%d.%d (supported %s)", major, minor, patch, SupportedSchemas)
 	}
 	// Engine treats a library as corrupt when Information.id is not 1 or its uuid is empty, and
 	// initialises the played indicator itself; earlier builds left these unset.
@@ -389,6 +391,17 @@ func (l *Library) init(ctx context.Context) error {
 	}
 	l.uuid = strings.TrimSpace(libUUID.String)
 	return nil
+}
+
+// SupportedSchemas names the Database2 schemas EngineX reads and writes.
+const SupportedSchemas = "3.0.2, 3.0.3"
+
+// SupportedSchema reports whether an Information row's version is one EngineX knows: 3.0.2
+// (Engine 5.0-5.3) or 3.0.3 (Engine 5.4, which only adds the OfflineStreamingMetadata table).
+// Anything else, older or newer, is refused so an unknown layout is never written.
+// pkg/dbhealer keeps its own copy because pkg/enginedb's tests import it.
+func SupportedSchema(major, minor, patch int) bool {
+	return major == 3 && minor == 0 && (patch == 2 || patch == 3)
 }
 
 func (l *Library) UUID() string { return l.uuid }

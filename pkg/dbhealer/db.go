@@ -2402,8 +2402,8 @@ func validateLibraryIdentityRows(infos []libraryInfoRow) (libraryInfoRow, error)
 		return libraryInfoRow{}, fmt.Errorf("missing library version: %w", sql.ErrNoRows)
 	}
 	for _, row := range infos {
-		if row.major != 3 || row.minor != 0 || row.patch != 2 {
-			return libraryInfoRow{}, fmt.Errorf("unsupported library schema %d.%d.%d (supported 3.0.2)", row.major, row.minor, row.patch)
+		if !supportedSchema(row.major, row.minor, row.patch) {
+			return libraryInfoRow{}, fmt.Errorf("unsupported library schema %d.%d.%d (supported %s)", row.major, row.minor, row.patch, supportedSchemas)
 		}
 	}
 	if len(infos) > 1 {

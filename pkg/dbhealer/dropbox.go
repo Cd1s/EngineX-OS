@@ -50,7 +50,7 @@ func localizeDropboxTracks(ctx context.Context, db *sql.DB, mount string, r *Rep
 	if ctx.Err() != nil {
 		return 1, nil
 	}
-	dbUUID, ok, err := librarySchema302UUID(ctx, db)
+	dbUUID, ok, err := librarySupportedUUID(ctx, db)
 	if err != nil {
 		if isContextStop(ctx, err) {
 			return 1, nil
@@ -277,7 +277,7 @@ func applyDropboxUpdatesTx(tx *sql.Tx, updates []dropboxResolvedUpdate) (fixed, 
 	return fixed, normalized, nil
 }
 
-func librarySchema302UUID(ctx context.Context, db *sql.DB) (string, bool, error) {
+func librarySupportedUUID(ctx context.Context, db *sql.DB) (string, bool, error) {
 	var dbUUID string
 	var major, minor, patch int
 	err := db.QueryRowContext(
@@ -287,7 +287,7 @@ func librarySchema302UUID(ctx context.Context, db *sql.DB) (string, bool, error)
 	if err != nil {
 		return "", false, err
 	}
-	if major != 3 || minor != 0 || patch != 2 {
+	if !supportedSchema(major, minor, patch) {
 		return "", false, nil
 	}
 	return strings.TrimSpace(dbUUID), true, nil

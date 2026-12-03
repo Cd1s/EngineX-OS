@@ -112,8 +112,8 @@ func verifyHistoryHeader(ctx context.Context, q sqlQuerier, requireInfo bool) er
 	if err = q.QueryRowContext(ctx, "SELECT schemaVersionMajor,schemaVersionMinor,schemaVersionPatch FROM Information LIMIT 1").Scan(&major, &minor, &patch); err != nil {
 		return err
 	}
-	if major != 3 || minor != 0 || patch != 2 {
-		return fmt.Errorf("unsupported history schema %d.%d.%d", major, minor, patch)
+	if !supportedSchema(major, minor, patch) {
+		return fmt.Errorf("unsupported history schema %d.%d.%d (supported %s)", major, minor, patch, supportedSchemas)
 	}
 	return nil
 }
@@ -199,7 +199,7 @@ func rowExists(ctx context.Context, q sqlQuerier, table, where string) (bool, er
 }
 
 // cleanHistoryOrphansTx removes only provably dead rows from hm.db inside the
-// validateHistoryLayout checks the core 3.0.2 hm.db tables and required columns.
+// validateHistoryLayout checks the core 3.0.2/3.0.3 hm.db tables and required columns.
 func validateHistoryLayout(ctx context.Context, q sqlQuerier) error {
 	if err := ctx.Err(); err != nil {
 		return err

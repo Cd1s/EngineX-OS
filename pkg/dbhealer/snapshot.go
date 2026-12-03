@@ -908,8 +908,8 @@ func verifySnapshotFile(ctx context.Context, snapPath string, meta dbSnapshotMet
 	if err := sdb.QueryRowContext(ctx, "SELECT schemaVersionMajor,schemaVersionMinor,schemaVersionPatch FROM Information LIMIT 1").Scan(&major, &minor, &patch); err != nil {
 		return err
 	}
-	if major != 3 || minor != 0 || patch != 2 {
-		return fmt.Errorf("snapshot schema %d.%d.%d unsupported", major, minor, patch)
+	if !supportedSchema(major, minor, patch) {
+		return fmt.Errorf("snapshot schema %d.%d.%d unsupported (supported %s)", major, minor, patch, supportedSchemas)
 	}
 	var snapUUID string
 	if err := sdb.QueryRowContext(ctx, "SELECT COALESCE(uuid,'') FROM Information LIMIT 1").Scan(&snapUUID); err != nil {
@@ -1036,7 +1036,7 @@ func readLiveUUIDIfReadable(ctx context.Context, path string) (string, bool, err
 
 // inspectLiveDBState inspects livePath strictly read-only (immutable, no
 // journal writes) to determine whether it is missing, structurally corrupt,
-// an intact unsupported/future schema, or an intact 3.0.2 library.
+// an intact unsupported/future schema, or an intact 3.0.2/3.0.3 library.
 func inspectLiveDBState(ctx context.Context, path string) (liveInspectResult, error) {
 	var res liveInspectResult
 	if ctx == nil {
@@ -1134,6 +1134,15 @@ func captureAuthorizingLiveState(ctx context.Context, path string) (liveAuthStat
 	return auth, info, nil
 }
 
+// supportedSchemas mirrors enginedb.SupportedSchemas (dbhealer cannot import enginedb:
+// enginedb's tests import dbhealer). 3.0.3 is Engine 5.4's: 3.0.2 plus OfflineStreamingMetadata.
+const supportedSchemas = "3.0.2, 3.0.3"
+
+// supportedSchema is enginedb.SupportedSchema: anything but 3.0.2 and 3.0.3 stays refused.
+func supportedSchema(major, minor, patch int) bool {
+	return major == 3 && minor == 0 && (patch == 2 || patch == 3)
+}
+
 // checkSchemaVersion probes the Information table layout and version after
 // integrity has been confirmed. Intact databases with unknown or future schemas
 // return errUnsupportedSchema; operational I/O or cancellation errors are
@@ -1185,8 +1194,8 @@ func checkSchemaVersionQuerier(ctx context.Context, q sqlQuerier) (major, minor,
 		}
 		return 0, 0, 0, err
 	}
-	if major != 3 || minor != 0 || patch != 2 {
-		return major, minor, patch, fmt.Errorf("%w %d.%d.%d (supported 3.0.2)", errUnsupportedSchema, major, minor, patch)
+	if !supportedSchema(major, minor, patch) {
+		return major, minor, patch, fmt.Errorf("%w %d.%d.%d (supported %s)", errUnsupportedSchema, major, minor, patch, supportedSchemas)
 	}
 	return major, minor, patch, nil
 }
