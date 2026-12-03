@@ -18170,6 +18170,12 @@ class StemsProcessingQmlTest(unittest.TestCase):
         res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
 
+    def test_services_main_does_not_force_show_stems_list(self):
+        """Issue #381: Settings -> Profile -> Application ShowStemsList must not be forced on."""
+        self.assertNotIn("/Client/Preferences/Profile/Application/ShowStemsList", bp.SERVICES_MAIN)
+        self.assertIn("/GUI/PadsViewEnabled", bp.SERVICES_MAIN)
+        self.assertIn("/Client/AnalyticsEnabled", bp.SERVICES_MAIN)
+
 
 if __name__ == "__main__":
     unittest.main()

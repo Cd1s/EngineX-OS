@@ -7104,15 +7104,13 @@ SERVICES_MAIN = """
 		if (path.normalize) path = path.normalize("NFC")
 		scRemoteActive = {id: req.id, deck: deck, file: String(req.file), path: path, until: Date.now() + 5000, before: before, fresh: false}
 	}
-	// Keep Engine's own Stems list in the library sidebar (the hook enables it on JP07)
-	// and its Performance Pads bar on screen.
+	// Keep Engine's Performance Pads bar on screen and analytics disabled.
+	// Leave ShowStemsList to the user's Settings -> Profile -> Application toggle (#381).
 	Timer {
 		interval: 2000; running: true
 		onTriggered: {
-			for (const path of ["/Client/Preferences/Profile/Application/ShowStemsList", "/GUI/PadsViewEnabled"]) {
-				const p = Planck.getProperty(path)
-				if (p && p.translator && !p.translator.state) p.translator.state = true
-			}
+			const p = Planck.getProperty("/GUI/PadsViewEnabled")
+			if (p && p.translator && !p.translator.state) p.translator.state = true
 			const a = Planck.getProperty("/Client/AnalyticsEnabled")
 			if (a && a.translator && a.translator.state) a.translator.state = false
 		}

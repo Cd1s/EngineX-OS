@@ -932,6 +932,21 @@ func (l *Library) TrackUpdatePlan(ctx context.Context, id int64, r TrackRow, old
 	return needTrack, needCover, nil
 }
 
+// OnDemandRowLoaded reports whether track id already has analysis or performance blobs in m.db
+// (meaning sc_rbs_fill would skip it on load unless reset).
+func (l *Library) OnDemandRowLoaded(ctx context.Context, id int64) (bool, error) {
+	var loaded int
+	err := l.db.QueryRowContext(ctx, `SELECT 1 FROM Track t LEFT JOIN PerformanceData p ON p.trackId=t.id
+		WHERE t.id=? AND (COALESCE(t.isAnalyzed,0)!=0 OR p.trackData IS NOT NULL OR p.beatData IS NOT NULL OR p.overviewWaveFormData IS NOT NULL)`, id).Scan(&loaded)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // SetDirectCover links a track row to a hash-only AlbumArt row when the track currently has no
 // cover or already points at a hash-only/empty (albumArt IS NULL/empty) cover, preserving
 // non-empty embedded BLOB art without creating orphan AlbumArt rows.
@@ -997,6 +1012,68 @@ func (b *Batch) UpdateTrack(ctx context.Context, id int64, r TrackRow, oldRating
 	}
 	n, err := res.RowsAffected()
 	return n > 0, err
+}
+
+// SyncOnDemandCues updates an OnDemand track's PerformanceData cues when a rekordbox re-export
+// changed its cues/loops and the deck has not edited the row since it was staged or filled.
+// If the row already holds analysis, it is reset to an untouched stub with isAnalyzed=0 so the
+// next deck load fetches the updated cues and ANLZ data. If the deck edited the row, it is left
+// untouched and keptDeck is true.
+func (b *Batch) SyncOnDemandCues(ctx context.Context, id int64, base FastBaseData, written, filledWritten, synced []byte) (changed, keptDeck bool, err error) {
+	st, err := b.stmt(ctx, `SELECT p.trackData,p.beatData,p.overviewWaveFormData,p.quickCues,p.loops,p.activeOnLoadLoops,p.thirdPartySourceId,
+		COALESCE(t.isBeatGridLocked,0),COALESCE(t.genre,''),COALESCE(t.comment,''),COALESCE(t.label,'')
+		FROM PerformanceData p JOIN Track t ON t.id=p.trackId WHERE p.trackId=?`)
+	if err != nil {
+		return false, false, err
+	}
+	var trackData, beats, overview, cues, loops []byte
+	var active, mark sql.NullInt64
+	var locked bool
+	var genre, comment, label string
+	err = st.QueryRowContext(ctx, id).Scan(&trackData, &beats, &overview, &cues, &loops, &active, &mark, &locked, &genre, &comment, &label)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	stub := len(trackData) == 0 && len(beats) == 0 && len(overview) == 0
+	if stub && ((mark.Valid && mark.Int64 == 1) || (!mark.Valid && len(cues) == 0 && len(loops) == 0)) {
+		// Unloaded stub: sc_rbs_fill will fetch the updated cues on first load without touching m.db now.
+		return false, false, nil
+	}
+	if locked {
+		return false, true, nil
+	}
+	untouched := false
+	if len(written) > 0 || len(filledWritten) > 0 {
+		normHave, rawHave := writtenDigests(beats, cues, loops)
+		for _, w := range [][]byte{written, filledWritten} {
+			if len(w) > 0 && (bytes.Equal(normHave, w) || bytes.Equal(rawHave, w)) {
+				untouched = true
+				break
+			}
+		}
+	}
+	if !untouched && len(synced) > 0 {
+		curSynced := SyncedDigest(nil, cues, loops, active.Int64, genre, comment, label)
+		untouched = bytes.Equal(curSynced, synced)
+	}
+	if !untouched {
+		return false, true, nil
+	}
+	var newActive, newMark any
+	if len(base.Cues) > 0 || len(base.Loops) > 0 {
+		newActive, newMark = int64(base.Active), 1
+	}
+	if _, err = b.exec(ctx, `UPDATE PerformanceData SET trackData=NULL,beatData=NULL,overviewWaveFormData=NULL,quickCues=?,loops=?,activeOnLoadLoops=?,thirdPartySourceId=? WHERE trackId=?`,
+		base.Cues, base.Loops, newActive, newMark, id); err != nil {
+		return false, false, err
+	}
+	if _, err = b.exec(ctx, `UPDATE Track SET isAnalyzed=0 WHERE id=?`, id); err != nil {
+		return false, false, err
+	}
+	return true, false, nil
 }
 
 // MoveTracks gives rows new paths in one go; paths may be swapped among them (#4).

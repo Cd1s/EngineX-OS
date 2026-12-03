@@ -1027,6 +1027,18 @@ func fitUpdateCount(all int, fits func(int) bool) int {
 
 // updateRows gives rows their changed export fields after the rows and lists are committed, a
 // batch a transaction (a take-over changes thousands): the first batch is owed, the rest optional.
+func (w *window) onDemandCuesChanged(t *rbstate.Track, vt *ViewTrack) (enginedb.FastBaseData, bool) {
+	base := enginedb.FastBaseForTrack(vt.Track)
+	if !w.o.OnDemand || t.Native {
+		return base, false
+	}
+	changed := !t.FastKnown ||
+		!bytes.Equal(base.Cues, t.FastCues) ||
+		!bytes.Equal(base.Loops, t.FastLoops) ||
+		base.Active != t.FastActive
+	return base, changed
+}
+
 func (w *window) updateRows(idx []int) error {
 	if len(idx) == 0 {
 		return nil
@@ -1057,11 +1069,22 @@ func (w *window) updateRows(idx []int) error {
 			if err != nil {
 				return err
 			}
-			if !needTrack && !needCover {
+			baseCues, needCues := w.onDemandCuesChanged(t, vt)
+			if needCues {
+				loaded, lerr := w.lib.OnDemandRowLoaded(w.ctx, t.EngineID)
+				if lerr != nil {
+					return lerr
+				}
+				needCues = loaded
+			}
+			if !needTrack && !needCover && !needCues {
 				t.Row, t.Rating, t.Refs, t.AnalysisPath, t.ArtworkPath = vt.Hash, vt.Track.Rating, vt.Refs, vt.Track.AnalysisPath, vt.Track.ArtworkPath
 				t.Duration, t.SampleRate = vt.Track.Duration, vt.Track.SampleRate
 				if !t.Native {
 					t.MetaDigest = enginedb.MetadataDigest(vt.Track.Genre, vt.Track.Comment, vt.Track.Label)
+					if w.o.OnDemand {
+						t.FastCues, t.FastLoops, t.FastActive, t.FastKnown = baseCues.Cues, baseCues.Loops, baseCues.Active, true
+					}
 				}
 				w.dirty = true
 				if err := w.noteSync(nil, t, false); err != nil {
@@ -1091,6 +1114,8 @@ func (w *window) updateRows(idx []int) error {
 		w.left, writeIdx = true, writeIdx[:n]
 		log.Printf("rb-bridge: %v; %d of %d rows get the export's fields in this window", room, n, all)
 	}
+	var filled map[string]rbstate.Filled
+	filledLoaded := false
 	differed := 0
 	done, err := w.inBatches(len(writeIdx), updateBatch, func(i int) bool {
 		if i < updateBatch {
@@ -1110,6 +1135,29 @@ func (w *window) updateRows(idx []int) error {
 				return err
 			}
 			changed = changed || coverChanged
+		}
+		if base, needCues := w.onDemandCuesChanged(t, vt); needCues {
+			if !filledLoaded {
+				filled = loadFilledJournal(w.lib.UUID())
+				filledLoaded = true
+			}
+			var filledWR []byte
+			if f, ok := filled[vt.Key]; ok && (f.EngineID == 0 || f.EngineID == t.EngineID) {
+				filledWR = f.Written
+			}
+			cueChanged, keptDeck, err := b.SyncOnDemandCues(w.ctx, t.EngineID, base, t.Written, filledWR, t.Synced)
+			if err != nil {
+				return err
+			}
+			t.FastCues, t.FastLoops, t.FastActive, t.FastKnown = base.Cues, base.Loops, base.Active, true
+			if cueChanged {
+				t.Perf, t.Written, t.Built = rbstate.PerfNone, nil, rbstate.TrackSig{}
+				t.Edit = w.index[t.Key].Edit
+				changed = true
+			} else if keptDeck {
+				t.Perf, t.Synced = rbstate.PerfDeck, nil
+				differed++
+			}
 		}
 		t.Row, t.Rating, t.Refs, t.AnalysisPath, t.ArtworkPath = vt.Hash, vt.Track.Rating, vt.Refs, vt.Track.AnalysisPath, vt.Track.ArtworkPath
 		t.Duration, t.SampleRate = vt.Track.Duration, vt.Track.SampleRate
