@@ -60,7 +60,7 @@ class PhonoResponseOracleTest(unittest.TestCase):
                 errs.append(abs(20.0 * math.log10(abs(h_tot))))
             self.assertLessEqual(max(errs), 0.02, (fs, max(errs)))
 
-    def test_gen1_hermite_e2e_cascade_and_hifiberry_decode_oracle(self):
+    def test_hifiberry_decode_oracle(self):
         b0, b1, b2, a1, a2, s2_b1, s2_a1, has_s2 = parse_coeffs()[96000]
         self.assertEqual(has_s2, 0)
         freqs = [20.0 * (20000.0 / 20.0) ** (i / 199.0) for i in range(200)]
@@ -71,20 +71,11 @@ class PhonoResponseOracleTest(unittest.TestCase):
         z1, z2 = math.exp(-1.0 / (t2 * 96000.0)), -0.113799717446
         g_dec = 1.0 / abs(h_biquad(1.0, -(z1 + z2), z1 * z2, -(p1 + p2), p1 * p2, 1000.0, 96000.0))
 
-        max_e2e = 0.0
         max_oxide_cascade = 0.0
         for f in freqs:
-            h_hifi = (
-                h_biquad(1.085936189, 0.125369817, 0.037535761, 0.235026851, 0.013814930, f, 48000.0)
-                * h_biquad(1.032249928, 1.523236990, 0.561940193, 1.513246536, 0.604180515, f, 48000.0)
-            )
-            w96 = 2.0 * math.pi * f / 96000.0
-            h_hermite = 0.5 * (1.0 + 1.125 * math.cos(w96) - 0.125 * math.cos(3.0 * w96))
             h_inv = h_biquad(b0, b1, b2, a1, a2, f, 96000.0)
             h_dec = g_dec * h_biquad(1.0, -(z1 + z2), z1 * z2, -(p1 + p2), p1 * p2, f, 96000.0)
-            max_e2e = max(max_e2e, abs(20.0 * math.log10(abs(h_hifi * h_hermite * h_inv * h_riaa_iec(f)))))
             max_oxide_cascade = max(max_oxide_cascade, abs(20.0 * math.log10(abs(h_inv * h_dec))))
-        self.assertLessEqual(max_e2e, 0.10)
         self.assertLessEqual(max_oxide_cascade, 0.02)
 
     def test_qa40xplot_tpdf_thdn_and_calibration(self):

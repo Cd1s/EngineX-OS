@@ -66,6 +66,16 @@ var dialStems = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Sec
 // streaming HTTP/1.1 connection: the child speaks first. endpoint is a base URL
 // (a path prefix such as https://relay.example/legacy is kept).
 func Proxy(ctx context.Context, endpoint, secret string, in io.Reader, out io.Writer) error {
+	return proxyWithEncode(ctx, endpoint, secret, EncodeAAC, in, out)
+}
+
+// ProxyAAC2 is Proxy with aac2 negotiation enabled (post-window zero-PCM ticks once the
+// deck hook verifies renderer AAC packets, cutting Wi-Fi downlink by ~85%).
+func ProxyAAC2(ctx context.Context, endpoint, secret string, in io.Reader, out io.Writer) error {
+	return proxyWithEncode(ctx, endpoint, secret, EncodeAAC2, in, out)
+}
+
+func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, in io.Reader, out io.Writer) error {
 	u, e := url.Parse(endpoint)
 	if e != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
 		return errors.New("invalid backend URL")
@@ -94,7 +104,7 @@ func Proxy(ctx context.Context, endpoint, secret string, in io.Reader, out io.Wr
 	req.Header.Set("X-Stems-Protocol", Protocol)
 	req.Header.Set(FramingHeader, "2")
 	if link != nil {
-		req.Header.Set(EncodeHeader, EncodeAAC)
+		req.Header.Set(EncodeHeader, wantEncode)
 	}
 	req.Close = true
 	var conn atomic.Pointer[idleConn] // one request per Proxy (req.Close): its connection, for the journal's why
@@ -139,7 +149,12 @@ func Proxy(ctx context.Context, endpoint, secret string, in io.Reader, out io.Wr
 	}
 	sess.Packed = resp.Header.Get(FramingHeader) == "2"
 	pipe.decide(sess.Packed)
-	if link != nil && sess.Packed && resp.Header.Get(EncodeHeader) == EncodeAAC {
+	gotEncode := resp.Header.Get(EncodeHeader)
+	if link != nil && sess.Packed && (gotEncode == EncodeAAC || (wantEncode == EncodeAAC2 && gotEncode == EncodeAAC2)) {
+		if gotEncode == EncodeAAC2 {
+			sess.AllowNoPCM = true
+			pipe.aac2 = true
+		}
 		pipe.holdFor(link)
 		defer link.close()
 	} else if link != nil {
@@ -569,7 +584,8 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		device, _ := os.Hostname()
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"ok": true, "protocol": Protocol, "separator": separator,
-			"backend": name, "device": device, "sessions": cap(b.Slot), "busy": len(b.Slot) >= cap(b.Slot)})
+			"backend": name, "device": device, "sessions": cap(b.Slot), "busy": len(b.Slot) >= cap(b.Slot),
+			"aac2": true, "encode": []string{EncodeAAC2, EncodeAAC}})
 		return
 	}
 	if r.Method != "POST" || r.URL.Path != "/v1/engine" {
@@ -626,10 +642,15 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(FramingHeader, framing)
 	}
 	// #197: the deck asked for Engine's encode too; the worker sends it when it can (engine_aac.py).
-	aac := framing == "2" && r.Header.Get(EncodeHeader) == EncodeAAC
+	enc := r.Header.Get(EncodeHeader)
+	aac := framing == "2" && (enc == EncodeAAC || enc == EncodeAAC2)
 	if aac {
-		w.Header().Set(EncodeHeader, EncodeAAC)
-		cmd.Env = append(os.Environ(), "ENGINEX_STEMS_AAC=1")
+		w.Header().Set(EncodeHeader, enc)
+		mode := "1"
+		if enc == EncodeAAC2 {
+			mode = "2"
+		}
+		cmd.Env = append(os.Environ(), "ENGINEX_STEMS_AAC="+mode)
 	}
 	if e = cmd.Start(); e != nil {
 		stdin.Close()
@@ -664,6 +685,7 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if aac {
 			fw := dst.(frameWriter)
 			pw.aac = func(m []byte) error { return fw.frame('A', m) }
+			pw.allowNoPCM = enc == EncodeAAC2
 		}
 		dst = pw
 	}

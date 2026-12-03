@@ -2,7 +2,7 @@
 migration=${ENGINEX_MIGRATION:-/usr/libexec/enginex-migration}
 [ -f "$migration" ] || migration=$(dirname "$0")/enginex-migration
 . "$migration"
-# Idempotent Engine 5.0.4 patcher. --root permits offline staging and never
+# Idempotent Engine patcher. --root permits offline staging and never
 # executes hardware commands. No firmware/MCU, downloads or stems are removed.
 set -eu
 root=/

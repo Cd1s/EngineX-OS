@@ -23,8 +23,13 @@ import (
 // sends 'A' frames besides the stems. Renderers and relays that do not know it ignore it.
 const EncodeHeader = "X-Stems-Encode"
 
-// EncodeAAC is the only value: FFmpeg's native AAC, Engine's octagonal layout, 640 kb/s (engine_aac.py).
-const EncodeAAC = "aac1"
+// EncodeAAC is FFmpeg's native AAC, Engine's octagonal layout, 640 kb/s (engine_aac.py).
+// EncodeAAC2 adds post-window zero-PCM ticks ("pcm=0") once the renderer has sent both
+// the active check window's PCM and the AAC packets covering it, cutting Wi-Fi downlink ~85%.
+const (
+	EncodeAAC  = "aac1"
+	EncodeAAC2 = "aac2"
+)
 
 var (
 	// hookAddr is the hook's socket in the Engine that started this helper.
@@ -41,12 +46,14 @@ const (
 )
 
 type aacLink struct {
-	conn    *net.UnixConn
-	q       chan []byte
-	queued  atomic.Int64
-	gone    atomic.Bool
-	verdict atomic.Value // the hook's answer: "V" (Engine writes the renderer's packets) or "F<reason>"
-	once    sync.Once
+	conn        *net.UnixConn
+	q           chan []byte
+	queued      atomic.Int64
+	gone        atomic.Bool
+	verdict     atomic.Value // the hook's answer: "V" (Engine writes the renderer's packets) or "F<reason>"
+	verdictCh   chan struct{}
+	verdictOnce sync.Once
+	once        sync.Once
 
 	// below: only the response reader and the pipeline (under its lock) touch these
 	session  bool
@@ -70,7 +77,7 @@ func dialHook() *aacLink {
 }
 
 func newLink(c *net.UnixConn) *aacLink {
-	l := &aacLink{conn: c, q: make(chan []byte, 4096), lastEnd: -1024}
+	l := &aacLink{conn: c, q: make(chan []byte, 4096), verdictCh: make(chan struct{}), lastEnd: -1024}
 	go l.send()
 	go l.read()
 	return l
@@ -92,6 +99,36 @@ func (l *aacLink) read() {
 	if n, err := l.conn.Read(b); err == nil && n > 0 {
 		l.verdict.Store(string(b[:n]))
 	}
+	l.verdictOnce.Do(func() { close(l.verdictCh) })
+}
+
+// verified reports whether the hook has already answered "V".
+func (l *aacLink) verified() bool {
+	if l == nil {
+		return false
+	}
+	v, _ := l.verdict.Load().(string)
+	return v == "V"
+}
+
+// waitVerified waits up to timeout for the hook's verdict and reports whether it answered "V".
+func (l *aacLink) waitVerified(timeout time.Duration) bool {
+	if l == nil {
+		return false
+	}
+	if l.verified() {
+		return true
+	}
+	if v, _ := l.verdict.Load().(string); v != "" || l.gone.Load() {
+		return false
+	}
+	t := time.NewTimer(timeout)
+	defer t.Stop()
+	select {
+	case <-l.verdictCh:
+	case <-t.C:
+	}
+	return l.verified()
 }
 
 // giveUp closes the connection: the hook then lets Engine encode (from the start, or from where packets stop).
@@ -99,6 +136,7 @@ func (l *aacLink) giveUp() {
 	l.once.Do(func() {
 		l.gone.Store(true)
 		l.conn.Close()
+		l.verdictOnce.Do(func() { close(l.verdictCh) })
 	})
 }
 

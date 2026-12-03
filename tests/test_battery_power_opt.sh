@@ -374,3 +374,34 @@ wait "$wpid" 2>/dev/null || :
 [ "$(wc -l < "$TMP/perf.calls")" -eq 2 ] || fail "expected exactly 2 thermal transitions, got: $(cat "$TMP/perf.calls")"
 [ ! -s "$TMP/fork.log" ] || fail "thermal watch forked cat/cut/rm: $(cat "$TMP/fork.log")"
 ok "engine-ui-guard watch handles mains thermal hot/hysteresis/cool GPU scaling with zero steady forks"
+
+# 9. Wi-Fi power_save is off on mains (full speed) and on while discharging on battery
+setup_sys_fixture
+mkdir -p "$TMP/sys/class/net/wlan0" "$TMP/iw-bin" "$TMP/suite-bin"
+cat > "$TMP/iw-bin/iw" <<SH
+#!/bin/sh
+printf 'iw %s\n' "\$*" >> "$TMP/iw.log"
+SH
+cat > "$TMP/suite-bin/enginex-suite-exec" <<SH
+#!/bin/sh
+printf 'suite %s\n' "\$*" >> "$TMP/suite.log"
+SH
+chmod +x "$TMP/iw-bin/iw" "$TMP/suite-bin/enginex-suite-exec"
+set_power_supplies none
+PATH="$TMP/iw-bin:$ORIG_PATH" sh "$PERF"
+set_power_supplies Discharging 0
+PATH="$TMP/iw-bin:$ORIG_PATH" sh "$PERF" --if-changed
+set_power_supplies Charging 1
+PATH="$TMP/iw-bin:$ORIG_PATH" sh "$PERF" --if-changed
+expected_iw=$(printf 'iw dev wlan0 set power_save off\niw dev wlan0 set power_save on\niw dev wlan0 set power_save off\n')
+[ "$(cat "$TMP/iw.log")" = "$expected_iw" ] || fail "unexpected iw calls: $(cat "$TMP/iw.log")"
+# Fallback to enginex-suite-exec when stock iw is absent
+setup_sys_fixture
+mkdir -p "$TMP/sys/class/net/wlan0"
+set_power_supplies none
+PATH="$TMP/suite-bin:/usr/bin:/bin" sh "$PERF"
+set_power_supplies Discharging 0
+PATH="$TMP/suite-bin:/usr/bin:/bin" sh "$PERF" --if-changed
+expected_suite=$(printf 'suite iw dev wlan0 set power_save off\nsuite iw dev wlan0 set power_save on\n')
+[ "$(cat "$TMP/suite.log")" = "$expected_suite" ] || fail "unexpected suite iw calls: $(cat "$TMP/suite.log")"
+ok "Wi-Fi power_save toggles off on mains and on on battery (iw + enginex-suite-exec fallback)"

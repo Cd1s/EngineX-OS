@@ -13,6 +13,7 @@ package stems
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -20,6 +21,8 @@ import (
 	"strconv"
 	"sync"
 )
+
+var errAACNotVerified = errors.New("stems pipeline: renderer omitted PCM without hook verification")
 
 type pipeline struct {
 	mu       sync.Mutex
@@ -34,27 +37,29 @@ type pipeline struct {
 	rbuf     []byte   // the reply being assembled, reused
 	input    [][]byte // Engine's float32 frames per channel the renderer has not answered yet (melody is rebuilt
 	// from them; if the renderer stops, the deck separates them itself); the first inHead bytes of each are answered
-	inHead   int
-	returned int64  // frames the renderer returned
-	cur, in  []byte // the renderer reply, Engine block being received
-	want     int    // its payload size
-	inWant   int
-	inGot    int
-	upOut    []byte // bytes for the renderer from the current read
-	started  bool
-	done     bool
-	blocks   int  // blocks sent upstream
-	owed     int  // replies due before the renderer said how wide they are
-	replies  int  // renderer replies seen after started
-	final    bool // the renderer's own final reply came
-	ended    bool // Engine has its final reply (endedCh is closed)
-	endedCh  chan struct{}
-	err      error
-	aac      *aacLink // #197: Engine's stems are held while the hook's check window is prepared (aac.go)
-	hold     bool
-	local    *separator // #197 round 4: the renderer stopped mid-way; the deck separates the rest of the session
-	room     *sync.Cond // the uploader's reader waits on it while maxInFlight seconds are with the renderer
-	closed   bool       // the session is over: nobody waits for room any more
+	inHead      int
+	returned    int64  // frames the renderer returned
+	cur, in     []byte // the renderer reply, Engine block being received
+	want        int    // its payload size
+	inWant      int
+	inGot       int
+	upOut       []byte // bytes for the renderer from the current read
+	started     bool
+	done        bool
+	blocks      int  // blocks sent upstream
+	owed        int  // replies due before the renderer said how wide they are
+	replies     int  // renderer replies seen after started
+	final       bool // the renderer's own final reply came
+	ended       bool // Engine has its final reply (endedCh is closed)
+	endedCh     chan struct{}
+	err         error
+	aac         *aacLink // #197: Engine's stems are held while the hook's check window is prepared (aac.go)
+	aac2        bool     // renderer may omit post-window PCM (pcm=0) once the hook verified "V"
+	aacVerified bool
+	hold        bool
+	local       *separator // #197 round 4: the renderer stopped mid-way; the deck separates the rest of the session
+	room        *sync.Cond // the uploader's reader waits on it while maxInFlight seconds are with the renderer
+	closed      bool       // the session is over: nobody waits for room any more
 }
 
 // maxInFlight bounds, in seconds, the audio Engine has sent that the renderer has not answered (#197 round 4). The
@@ -168,6 +173,23 @@ func (p *pipeline) queue(data []byte) {
 		p.planes[3*ch+c], m = extend(p.planes[3*ch+c], n*4)
 		at := len(p.planes[c]) - n*4
 		rebuildMelody(m, p.input[c][p.inHead:p.inHead+n*4], p.planes[c][at:], p.planes[ch+c][at:], p.planes[2*ch+c][at:])
+	}
+	p.answered(n)
+}
+
+// queueZero appends n zeroed float32 placeholder frames per plane for aac2 post-window ticks
+// once stems_encode.h has verified "V" and freed its check window.
+func (p *pipeline) queueZero(n int) {
+	if n <= 0 {
+		return
+	}
+	p.compact()
+	p.compactInput()
+	bytesLen := n * 4
+	for i := range p.planes {
+		var dst []byte
+		p.planes[i], dst = extend(p.planes[i], bytesLen)
+		clear(dst)
 	}
 	p.answered(n)
 }
@@ -510,6 +532,43 @@ func (p *pipeline) Write(b []byte) (int, error) {
 		p.replies++
 		if n == 0 && p.done && p.replies > p.blocks {
 			p.final = true
+		}
+		if f["pcm"] == "0" {
+			if !p.aac2 || p.aac == nil {
+				return 0, errAACNotVerified
+			}
+			if n == 0 {
+				p.want, p.cur = 0, p.cur[:0]
+				return 0, nil
+			}
+			if !p.aacVerified {
+				p.checkHold(false)
+				if p.hold {
+					return 0, errAACNotVerified
+				}
+				if p.done && !p.ended {
+					p.flush()
+				}
+				if !p.aac.verified() {
+					link := p.aac
+					p.mu.Unlock()
+					ok := link.waitVerified(aacWindowWait)
+					p.mu.Lock()
+					if p.local != nil {
+						return 0, nil
+					}
+					if p.err != nil {
+						return 0, p.err
+					}
+					if !ok {
+						return 0, errAACNotVerified
+					}
+				}
+				p.aacVerified = true
+			}
+			p.queueZero(n)
+			p.want, p.cur = 0, p.cur[:0]
+			return 0, nil
 		}
 		p.want, p.cur = n*p.nplanes*4, p.cur[:0]
 		if p.packed {

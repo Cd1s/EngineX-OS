@@ -32,6 +32,17 @@ write_lpm_battery() {
     fi
     return 0
 }
+set_wifi_ps() {
+    for wdir in "$SYS"/class/net/wlan*; do
+        [ -d "$wdir" ] || continue
+        wdev=${wdir##*/}
+        if command -v iw >/dev/null 2>&1; then
+            iw dev "$wdev" set power_save "$1" 2>/dev/null || :
+        elif command -v enginex-suite-exec >/dev/null 2>&1; then
+            enginex-suite-exec iw dev "$wdev" set power_save "$1" 2>/dev/null || :
+        fi
+    done
+}
 usb_dev_keep_on() {
     read_val "$1/idVendor" u_vid
     case $u_vid in 152[dD]) return 0 ;; esac
@@ -197,8 +208,11 @@ for scheduler in "$SYS"/block/*/queue/scheduler; do
 done
 # CF018/CF001/LC001: Keep PRIME 4 JMicron USB-SATA, USB SSDs, audio/HID controllers
 # and lighting Mod adapters from autosuspending on mains or battery; allow idle USB
-# hubs and lower-power SATA link states when running on battery.
+# hubs and lower-power SATA link states when running on battery. Keep Wi-Fi 802.11
+# power_save off on mains for full throughput/low latency, and on while discharging
+# on battery to preserve runtime.
 if [ -n "$battery" ]; then
+    set_wifi_ps on
     write_knob "$SYS/module/usbcore/parameters/autosuspend" 2 quiet
     for lpm in "$SYS"/class/scsi_host/host*/link_power_management_policy; do
         write_lpm_battery "$lpm"
@@ -215,6 +229,7 @@ if [ -n "$battery" ]; then
         fi
     done
 else
+    set_wifi_ps off
     write_knob "$SYS/module/usbcore/parameters/autosuspend" -1 quiet
     for lpm in "$SYS"/class/scsi_host/host*/link_power_management_policy; do
         [ -e "$lpm" ] && write_knob "$lpm" max_performance quiet

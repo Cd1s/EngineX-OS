@@ -1,6 +1,6 @@
 [Unit]
 Description=EngineX dynamic AC/battery power profile
-After=engine.service
+After=engine.service enginex-prepare.service
 
 [Service]
 Type=oneshot

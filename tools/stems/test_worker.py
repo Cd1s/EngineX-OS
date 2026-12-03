@@ -407,4 +407,127 @@ class TorchCudaTests(unittest.TestCase):
             self.assertIn('WARNING', script)
             self.assertLess(script.index('get_model'), script.index('--cuda-check'))
 
+
+class SpeedupAndAAC2Tests(unittest.TestCase):
+    def test_demucs_default_chunk_aligns_with_htdemucs_segment(self):
+        self.assertLessEqual(worker.CHUNK, 7.8)
+        self.assertGreater(worker.CHUNK, 4.0)
+        self.assertLess(worker.OVERLAP, worker.CHUNK / 2)
+
+        class DirectModel:
+            segment = 7.8
+
+        class BagModel:
+            models = [DirectModel()]
+
+        self.assertAlmostEqual(worker.model_segment(DirectModel()), 7.8)
+        self.assertAlmostEqual(worker.model_segment(BagModel()), 7.8)
+        self.assertAlmostEqual(worker.model_segment(object()), worker.CHUNK)
+
+    def test_active_window_tracker_matches_active_and_quiet_intros(self):
+        rate = 8000
+        # Active right away: 2 s active window at [0..2s) -> win_end=2s, pcm_stop=3s
+        tr = worker._ActiveWindowTracker(rate, 2)
+        tone = np.full((4, 2, rate), 0.1, dtype=np.float32)
+        tr.feed(tone)
+        self.assertIsNone(tr.win_end)
+        tr.feed(tone)
+        self.assertEqual(tr.win_end, 2 * rate)
+        self.assertEqual(tr.pcm_stop, 3 * rate)
+        self.assertFalse(tr.can_omit_pcm(2 * rate, 2 * rate))
+        self.assertFalse(tr.can_omit_pcm(3 * rate, rate))
+        self.assertTrue(tr.can_omit_pcm(3 * rate, 2 * rate))
+
+        # Quiet 16 s intro: never activates pcm=0
+        quiet = worker._ActiveWindowTracker(rate, 2)
+        zeros = np.zeros((4, 2, rate), dtype=np.float32)
+        for _ in range(16):
+            quiet.feed(zeros)
+        self.assertIsNone(quiet.win_end)
+        self.assertFalse(quiet.can_omit_pcm(16 * rate, 16 * rate))
+
+    def test_aac2_serve_omits_post_window_pcm_and_falls_back_on_encoder_error(self):
+        import struct
+
+        class FakeEncoder:
+            def __init__(self, fail_after=None):
+                self.pts = -1024
+                self.frames = 0
+                self.fail_after = fail_after
+
+            def session(self):
+                return b'S' + b'\x01' + b'\x00' * 38
+
+            def encode(self, chunk):
+                n = chunk.shape[-1]
+                self.frames += n
+                if self.fail_after is not None and self.frames > self.fail_after:
+                    raise RuntimeError('simulated encoder error')
+                pkt = struct.pack('<cBHIqq', b'P', 0, 0, 16, self.pts, n) + b'\xaa' * 16
+                self.pts += n
+                return [pkt]
+
+            def finish(self):
+                return [struct.pack('<cBHIQ', b'E', 1, 0, 0, self.frames)]
+
+        rate = 8000
+        total = 5 * rate  # 5 seconds -> 3s PCM, 2s pcm=0
+        t = np.arange(total, dtype=np.float32) / rate
+        x = np.stack((0.4 * np.sin(2 * np.pi * 440 * t), 0.3 * np.sin(2 * np.pi * 660 * t))).astype('<f4')
+        req = b'numChannels=2\nsampleRate=%d\nmaxBlockSize=1024\n\n' % rate
+        for i in range(0, total, 1024):
+            blk = np.ascontiguousarray(x[:, i:i + 1024])
+            req += b'action=block\nnumSamples=%d\n\n' % blk.shape[1] + blk.tobytes()
+        req += b'action=done\n\n'
+
+        for threaded in ('0', '1'):
+            with self.subTest(threaded=threaded):
+                out = io.BytesIO()
+                with mock.patch.dict(os.environ, {'ENGINEX_STEMS_AAC': '2', 'STEMS_ENCODE_THREAD': threaded}), \
+                     mock.patch.object(worker, 'engine_encoder', return_value=FakeEncoder()):
+                    serve(Input(io.BytesIO(req)), out, backend='hpss')
+                src = io.BytesIO(out.getvalue())
+                pcm_frames, nopcm_frames, aac_pkts = 0, 0, 0
+                while (f := header_read(src)) is not None:
+                    if b'aac' in f:
+                        msg = src.read(int(f[b'aac']))
+                        if msg[:1] == b'P':
+                            aac_pkts += 1
+                    elif b'returnFrames' in f:
+                        n = int(f[b'returnFrames'])
+                        if f.get(b'pcm') == b'0':
+                            nopcm_frames += n
+                            self.assertGreater(aac_pkts, 0)
+                        else:
+                            raw = src.read(n * 8 * 4)
+                            self.assertEqual(len(raw), n * 8 * 4)
+                            pcm_frames += n
+                self.assertEqual(pcm_frames + nopcm_frames, total)
+                self.assertGreater(nopcm_frames, rate)
+                self.assertGreater(pcm_frames, 2 * rate)
+
+        # Mid-stream encoder error after pcm=0 started must revert cleanly to full PCM with zero lost frames.
+        out = io.BytesIO()
+        with mock.patch.dict(os.environ, {'ENGINEX_STEMS_AAC': '2', 'STEMS_ENCODE_THREAD': '1'}), \
+             mock.patch.object(worker, 'engine_encoder', return_value=FakeEncoder(fail_after=int(3.5 * rate))):
+            serve(Input(io.BytesIO(req)), out, backend='hpss')
+        src = io.BytesIO(out.getvalue())
+        pcm_after_nopcm, seen_nopcm, total_got = 0, False, 0
+        while (f := header_read(src)) is not None:
+            if b'aac' in f:
+                src.read(int(f[b'aac']))
+            elif b'returnFrames' in f:
+                n = int(f[b'returnFrames'])
+                total_got += n
+                if f.get(b'pcm') == b'0':
+                    seen_nopcm = True
+                elif n > 0:
+                    raw = src.read(n * 8 * 4)
+                    self.assertEqual(len(raw), n * 8 * 4)
+                    if seen_nopcm:
+                        pcm_after_nopcm += n
+        self.assertEqual(total_got, total)
+        self.assertTrue(seen_nopcm)
+        self.assertGreater(pcm_after_nopcm, 0)
+
 if __name__=='__main__':unittest.main()

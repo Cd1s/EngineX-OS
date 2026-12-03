@@ -117,12 +117,15 @@ func Main(args []string) int {
 // #197 round 4: should the renderer fail or stall once Engine's stream is committed to it, the deck's own
 // separator finishes the same render (a Stems job must never vanish). It then runs as a render that never left
 // the deck: on the background core at the lowest priority, on this one thread (the separator uses one).
-func proxyStems(ctx context.Context, endpoint, secret string, in io.Reader, out io.Writer) error {
+func proxyStems(ctx context.Context, endpoint, secret string, aac2 bool, in io.Reader, out io.Writer) error {
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	stems.Fallback = func() {
 		if err := applyStemsResourceGuard(resourceguard.DefaultConfig()); err != nil {
 			fmt.Fprintln(os.Stderr, "local stems: resource guard:", err)
 		}
+	}
+	if aac2 {
+		return stems.ProxyAAC2(ctx, endpoint, secret, in, out)
 	}
 	return stems.Proxy(ctx, endpoint, secret, in, out)
 }
@@ -181,15 +184,15 @@ func runTarget(ctx context.Context, target string, client stems.Client, findLAN 
 	tryServer := target == stemsTargetAuto || target == stemsTargetServer
 	tryLAN := target == stemsTargetAuto || target == stemsTargetLAN
 	if tryServer && client.Endpoint != "" {
-		backend, err := client.Offers(ctx)
+		offer, err := client.Probe(ctx)
 		if err == nil {
-			err = basic(backend)
+			err = basic(offer.Backend)
 		} else if ctx.Err() != nil {
 			return fmt.Errorf("remote stems (%s): %w", client.Source, err)
 		}
 		if err == nil {
 			v := src.view()
-			if err = proxyStems(ctx, client.Endpoint, client.Secret, v, out); !next(err, v) {
+			if err = proxyStems(ctx, client.Endpoint, client.Secret, offer.AAC2, v, out); !next(err, v) {
 				if err != nil {
 					return fmt.Errorf("remote stems (%s): %w", client.Source, err)
 				}
@@ -207,7 +210,7 @@ func runTarget(ctx context.Context, target string, client stems.Client, findLAN 
 			err := basic(st.Backend)
 			if err == nil {
 				v := src.view()
-				if err = proxyStems(ctx, st.Endpoint, "", v, out); !next(err, v) {
+				if err = proxyStems(ctx, st.Endpoint, "", st.AAC2, v, out); !next(err, v) {
 					if err != nil {
 						return fmt.Errorf("LAN stems (%s): %w", st.Endpoint, err)
 					}

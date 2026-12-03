@@ -490,3 +490,133 @@ func TestProxyAsksForTheEncodeOnlyWithAHook(t *testing.T) {
 		t.Fatal("the helper did not connect to the hook")
 	}
 }
+
+func TestAAC2PostWindowOmitsPCMWhenHookVerifies(t *testing.T) {
+	link, hook := hookPair(t)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		b := make([]byte, 1<<17)
+		replied := false
+		for {
+			n, err := hook.Read(b)
+			if err != nil || n == 0 {
+				return
+			}
+			// Reply "V" as soon as the last check-window ('W' with flags=1) arrives.
+			if !replied && b[0] == 'W' && b[1] == 1 {
+				replied = true
+				_, _ = hook.Write([]byte("V"))
+			}
+		}
+	}()
+	r := newAACRun(t, link, true)
+	r.p.aac2 = true
+	r.render.allowNoPCM = true
+
+	const totalBlocks = 5 * 44100 / 1024
+	const pcmBlocks = 3 * 44100 / 1024
+	for i := 0; i < totalBlocks; i++ {
+		r.block(0.5)
+		if i >= 1 {
+			if i-1 < pcmBlocks {
+				r.answer(i - 1)
+			} else {
+				// Post-window aac2: AAC packet + zero-PCM tick header (no PCM bytes).
+				r.render.Write(record(aacPacket(r.pts, 1024, 64)))
+				r.pts += 1024
+				if _, err := r.render.Write([]byte("returnFrames=1024\npcm=0\n\n")); err != nil {
+					t.Fatalf("block %d pcm=0 failed: %v", i-1, err)
+				}
+			}
+		}
+	}
+	r.feed([]byte("action=done\n\n"))
+	r.render.Write(record(aacPacket(r.pts, 1024, 64)))
+	r.pts += 1024
+	if _, err := r.render.Write([]byte("returnFrames=1024\npcm=0\n\n")); err != nil {
+		t.Fatalf("final block pcm=0 failed: %v", err)
+	}
+	r.render.Write(record(aacEnd(uint64(totalBlocks * 1024))))
+	r.render.Write([]byte("returnFrames=0\n\n"))
+	if err := r.p.Complete(); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.framesWithEngine(); got != totalBlocks*1024 {
+		t.Fatalf("Engine got %d frames, want %d", got, totalBlocks*1024)
+	}
+	link.close()
+	link.giveUp()
+	<-done
+	if !strings.Contains(link.result(), "encode=renderer") {
+		t.Fatalf("unexpected verdict result: %q", link.result())
+	}
+}
+
+func TestAAC2RejectsNoPCMWhenHookFails(t *testing.T) {
+	link, hook := hookPair(t)
+	go func() {
+		b := make([]byte, 1<<17)
+		for {
+			n, err := hook.Read(b)
+			if err != nil || n == 0 {
+				return
+			}
+			if b[0] == 'W' && b[1] == 1 {
+				_, _ = hook.Write([]byte("Fdecoder mismatch"))
+				return
+			}
+		}
+	}()
+	r := newAACRun(t, link, true)
+	r.p.aac2 = true
+	r.render.allowNoPCM = true
+
+	const pcmBlocks = 3 * 44100 / 1024
+	for i := 0; i < pcmBlocks+2; i++ {
+		r.block(0.5)
+		if i >= 1 && i-1 < pcmBlocks {
+			r.answer(i - 1)
+		}
+	}
+	r.render.Write(record(aacPacket(r.pts, 1024, 64)))
+	r.pts += 1024
+	_, err := r.render.Write([]byte("returnFrames=1024\npcm=0\n\n"))
+	if err == nil {
+		t.Fatal("expected pcm=0 to fail when hook rejected AAC check")
+	}
+	link.close()
+	link.giveUp()
+}
+
+func TestBackendAdvertisesAndNegotiatesAAC2(t *testing.T) {
+	b := &Backend{
+		Worker: []string{os.Args[0], "-test.run=^TestAACWorker$", "--", "aac-worker"},
+		Slot:   make(chan struct{}, 1),
+		Name:   Neural,
+	}
+	srv := httptest.NewServer(b)
+	defer srv.Close()
+
+	offer, err := (Client{Endpoint: srv.URL}).Probe(context.Background())
+	if err != nil {
+		t.Fatalf("Probe: %v", err)
+	}
+	if offer.Backend != Neural || !offer.AAC2 {
+		t.Fatalf("unexpected offer: %+v", offer)
+	}
+
+	req, _ := http.NewRequest("POST", srv.URL+"/v1/engine", strings.NewReader("numChannels=2\nsampleRate=44100\nmaxBlockSize=1024\n\naction=done\n\n"))
+	req.Header.Set("X-Stems-Protocol", Protocol)
+	req.Header.Set(FramingHeader, "2")
+	req.Header.Set(EncodeHeader, EncodeAAC2)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if got := resp.Header.Get(EncodeHeader); got != EncodeAAC2 {
+		t.Fatalf("EncodeHeader = %q, want %q", got, EncodeAAC2)
+	}
+	io.Copy(io.Discard, resp.Body)
+}

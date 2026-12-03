@@ -43,13 +43,36 @@ py=$venv/bin/python3
 "$py" -c 'import numpy, scipy' 2>/dev/null || "$py" -m pip install -q numpy scipy
 # #197: PyAV lets this computer also encode the stems for the deck; without it the deck encodes them as before.
 "$py" -c 'import av' 2>/dev/null || "$py" -m pip install -q av || echo "EngineX OS: PyAV unavailable; the deck encodes the stems itself" >&2
+is_apple_silicon=0
+if [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ]; then
+  is_apple_silicon=1
+fi
 case $backend in
-  demucs|htdemucs) "$py" -c 'import demucs' 2>/dev/null || "$py" -m pip install -q demucs ;;
-  auto) "$py" -c 'import demucs' 2>/dev/null || "$py" -m pip install -q demucs || echo "EngineX OS: demucs unavailable for auto backend; falling back to hpss" >&2 ;;
+  demucs|htdemucs)
+    if [ "$is_apple_silicon" = 1 ] && [ "${STEMS_DEMUCS_ENGINE:-auto}" != torch ]; then
+      "$py" -c 'import demucs_mlx, mlx' 2>/dev/null || "$py" -m pip install -q demucs-mlx || \
+        { "$py" -c 'import demucs' 2>/dev/null || "$py" -m pip install -q demucs; }
+    else
+      "$py" -c 'import demucs' 2>/dev/null || "$py" -m pip install -q demucs
+    fi
+    ;;
+  auto)
+    if [ "$is_apple_silicon" = 1 ] && [ "${STEMS_DEMUCS_ENGINE:-auto}" != torch ]; then
+      "$py" -c 'import demucs_mlx, mlx' 2>/dev/null || "$py" -m pip install -q demucs-mlx || \
+        "$py" -c 'import demucs' 2>/dev/null || "$py" -m pip install -q demucs || \
+        echo "EngineX OS: demucs unavailable for auto backend; falling back to hpss" >&2
+    else
+      "$py" -c 'import demucs' 2>/dev/null || "$py" -m pip install -q demucs || echo "EngineX OS: demucs unavailable for auto backend; falling back to hpss" >&2
+    fi
+    ;;
 esac
 if [ "$("$py" "$here/worker.py" --backend "$backend" --print-backend)" = htdemucs ]; then
   # Fetch the model weights now, not during a deck's first session.
-  "$py" -c 'from demucs.pretrained import get_model; get_model("htdemucs")'
+  if [ "$is_apple_silicon" = 1 ] && [ "${STEMS_DEMUCS_ENGINE:-auto}" != torch ] && "$py" -c 'import demucs_mlx, mlx' 2>/dev/null; then
+    "$py" -c 'from demucs_mlx.api import Separator; Separator(model="htdemucs")'
+  else
+    "$py" -c 'from demucs.pretrained import get_model; get_model("htdemucs")'
+  fi
   # An NVIDIA GPU that PyTorch cannot use means rendering on the CPU: say so.
   if command -v nvidia-smi >/dev/null 2>&1; then
     cuda=$("$py" "$here/worker.py" --cuda-check) || cuda="the CUDA check failed"

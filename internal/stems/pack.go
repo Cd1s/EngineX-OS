@@ -100,14 +100,15 @@ func (u *unpackWriter) Write(b []byte) (int, error) {
 // packWriter rewrites the worker's replies before they leave the renderer. With aac set (#197), the worker's
 // "aac=<n>" records (engine_aac.py) leave as aac(record) instead: 'A' frames, never in Engine's stream.
 type packWriter struct {
-	w      io.Writer
-	s      stream
-	planes int // numReturnChannels: four stems per input channel
-	cur    []byte
-	want   int
-	err    error
-	aac    func([]byte) error
-	inAAC  bool
+	w          io.Writer
+	s          stream
+	planes     int // numReturnChannels: four stems per input channel
+	cur        []byte
+	want       int
+	err        error
+	aac        func([]byte) error
+	inAAC      bool
+	allowNoPCM bool
 }
 
 func newPackWriter(w io.Writer) *packWriter {
@@ -154,6 +155,13 @@ func (p *packWriter) Write(b []byte) (int, error) {
 		n, err := count(f, "returnFrames", 1<<20)
 		if err != nil || p.planes == 0 {
 			return 0, fmt.Errorf("stems pack: bad returnFrames %q", v)
+		}
+		if f["pcm"] == "0" {
+			if !p.allowNoPCM || p.aac == nil {
+				return 0, errors.New("stems pack: unexpected pcm=0")
+			}
+			p.want, p.cur = 0, p.cur[:0]
+			return 0, nil
 		}
 		p.want, p.cur = int(n)*p.planes*4, p.cur[:0]
 		return int64(p.want), nil

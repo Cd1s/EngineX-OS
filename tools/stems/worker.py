@@ -14,6 +14,7 @@ import importlib.util
 import argparse
 import ctypes
 import io
+import math
 import os
 import queue
 import select
@@ -300,11 +301,21 @@ class Separator:
         return out
 
 
-CHUNK, OVERLAP = 10.0, 1.0  # seconds: htdemucs window and crossfade
+# Aligned to htdemucs's native 7.8 s segment so single-segment chunks avoid
+# apply_model(split=True) double-splitting (1.73x wasted compute on 10 s chunks).
+CHUNK, OVERLAP = 7.8, 0.75  # seconds: htdemucs window and crossfade
+
+
+def demucs_mlx_available():
+    return sys.platform == 'darwin' and all(importlib.util.find_spec(m) for m in ('demucs_mlx', 'mlx'))
+
+
+def torch_demucs_available():
+    return all(importlib.util.find_spec(m) for m in ('torch', 'demucs', 'julius'))
 
 
 def demucs_available():
-    return all(importlib.util.find_spec(m) for m in ('torch', 'demucs', 'julius'))
+    return demucs_mlx_available() or torch_demucs_available()
 
 
 def torch_cuda_indexes(compute_caps):
@@ -458,9 +469,93 @@ def cached_htdemucs(get_model):
     return get_model('htdemucs')
 
 
+def model_segment(model):
+    """Native segment length in seconds for an htdemucs model or BagOfModels."""
+    seg = getattr(model, 'segment', None)
+    if seg is None:
+        models = getattr(model, 'models', None)
+        if models:
+            seg = getattr(models[0], 'segment', None)
+    try:
+        seg = float(seg)
+    except (TypeError, ValueError):
+        return CHUNK
+    return seg if seg > 0 else CHUNK
+
+
+def _resample_np(x, src_rate, dst_rate):
+    """Resample (..., n) float32 NumPy audio without requiring PyTorch."""
+    src_rate, dst_rate = int(round(src_rate)), int(round(dst_rate))
+    if src_rate == dst_rate:
+        return x
+    from scipy.signal import resample_poly
+    g = math.gcd(src_rate, dst_rate)
+    return resample_poly(x, dst_rate // g, src_rate // g, axis=-1).astype(np.float32, copy=False)
+
+
+def load_demucs_mlx():
+    """Pure open-source Apple Silicon MLX htdemucs separator (demucs-mlx)."""
+    global _model
+    from demucs_mlx.api import Separator as MLXSeparator
+    demucs_overlap = _env_float('STEMS_DEMUCS_OVERLAP', 0.25, 0.0, 0.5)
+    demucs_shifts = _env_int('STEMS_DEMUCS_SHIFTS', 1, 1, 5)
+    if _model is None or not isinstance(_model, MLXSeparator):
+        _model = MLXSeparator(model='htdemucs', shifts=demucs_shifts,
+                              overlap=demucs_overlap, split=False, progress=False)
+    sep = _model
+    load_demucs.device = 'mlx'
+    seg_samples = int(round(model_segment(sep.model) * sep.samplerate))
+
+    def separate(x, rate):
+        channels, n = x.shape
+        mix = np.ascontiguousarray(x, dtype=np.float32)
+        if channels == 1:
+            mix = np.repeat(mix, 2, axis=0)
+        rate = int(round(rate))
+        if rate != sep.samplerate:
+            mix = _resample_np(mix, rate, sep.samplerate)
+        use_split = mix.shape[-1] > seg_samples
+        if sep.split != use_split:
+            sep.update_parameter(split=use_split)
+        _, stems = sep.separate_tensor(mix)
+        y = np.stack([np.asarray(stems[s], dtype=np.float32) for s in ('vocals', 'bass', 'drums')])
+        if rate != sep.samplerate:
+            y = _resample_np(y, sep.samplerate, rate)
+        y = y[..., :n]
+        if y.shape[-1] < n:
+            y = np.pad(y, ((0, 0), (0, 0), (0, n - y.shape[-1])))
+        if channels == 1:
+            y = y.mean(axis=1, keepdims=True)
+        return np.concatenate((y, (x - y.sum(axis=0))[None]))
+
+    return separate
+
+
+def _use_cuda_fp16(torch, device):
+    if device != 'cuda':
+        return False
+    mode = os.environ.get('STEMS_FP16', 'auto').strip().lower()
+    if mode in ('0', 'false', 'no', 'off'):
+        return False
+    if mode in ('1', 'true', 'yes', 'on'):
+        return True
+    try:
+        return torch.cuda.get_device_capability(0)[0] >= 7
+    except Exception:
+        return False
+
+
 def load_demucs():
     """Returns separate(x (channels, n) float32, rate) -> (4, channels, n)."""
     global _model
+    engine = os.environ.get('STEMS_DEMUCS_ENGINE', 'auto').strip().lower()
+    if engine in ('auto', 'mlx') and demucs_mlx_available():
+        try:
+            return load_demucs_mlx()
+        except Exception as exc:
+            if engine == 'mlx' or not torch_demucs_available():
+                raise
+            print('demucs-mlx unavailable, falling back to PyTorch: %s' % exc, file=sys.stderr)
     os.environ.setdefault('PYTORCH_ENABLE_MPS_FALLBACK', '1')
     import torch
     from demucs.apply import apply_model
@@ -470,9 +565,11 @@ def load_demucs():
     configure_torch_threads(torch)
     if _model is None:
         _model = cached_htdemucs(get_model).to(device).eval()
-    load_demucs.device = device
+    use_fp16 = _use_cuda_fp16(torch, device)
+    load_demucs.device = 'cuda-fp16' if use_fp16 else device
     model = _model
     order = [model.sources.index(s) for s in ('vocals', 'bass', 'drums')]
+    seg_samples = int(round(model_segment(model) * model.samplerate))
     default_overlap = 0.1 if device == 'cpu' else 0.25
     demucs_overlap = _env_float('STEMS_DEMUCS_OVERLAP', default_overlap, 0.0, 0.5)
     demucs_shifts = _env_int('STEMS_DEMUCS_SHIFTS', 1, 1, 5)
@@ -485,10 +582,19 @@ def load_demucs():
         rate = int(round(rate))
         if rate != model.samplerate:
             mix = resample_frac(mix, rate, model.samplerate)
+        mix_len = mix.shape[-1] if hasattr(mix, 'shape') else int(round(n * model.samplerate / rate))
+        use_split = mix_len > seg_samples
         with torch.no_grad():
-            y = apply_model(model, mix[None], device=device, split=True,
-                            overlap=demucs_overlap, shifts=demucs_shifts,
-                            progress=False)[0][order]
+            if use_fp16:
+                with torch.amp.autocast('cuda', dtype=torch.float16):
+                    y = apply_model(model, mix[None], device=device, split=use_split,
+                                    overlap=demucs_overlap, shifts=demucs_shifts,
+                                    progress=False)[0][order]
+                y = y.float()
+            else:
+                y = apply_model(model, mix[None], device=device, split=use_split,
+                                overlap=demucs_overlap, shifts=demucs_shifts,
+                                progress=False)[0][order]
         if rate != model.samplerate:
             y = resample_frac(y, model.samplerate, rate)
         y = y.cpu().numpy().astype(np.float32)[..., :n]
@@ -560,9 +666,69 @@ class DemucsSeparator:
         return out
 
 
+AAC_WINDOW_LEN = 2
+AAC_WINDOW_MAX = 15
+AAC_ACTIVE_POWER = 3e-5  # 50% safety margin above deck aac.go's 2e-5 threshold
+
+
+class _ActiveWindowTracker:
+    """Tracks the first active 2 s window within [0, 15 s) for aac2 pcm=0 switching.
+
+    Matches internal/stems/aac.go's active() rule with a 1.5x power margin and a 1 s
+    post-window safety tail so the deck is guaranteed to find and verify the check window
+    before PCM bytes stop. Quiet intros with no active 2 s window in the first 15 s keep
+    sending full PCM for the whole track.
+    """
+
+    def __init__(self, sample_rate, channels):
+        self.rate = max(1, int(round(sample_rate)))
+        self.nplanes = 4 * channels
+        self.max_frames = AAC_WINDOW_MAX * self.rate
+        self.buckets = np.zeros((AAC_WINDOW_MAX, self.nplanes), dtype=np.float64)
+        self.frames = 0
+        self.checked_sec = 0
+        self.win_end = None
+        self.pcm_stop = None
+
+    def feed(self, chunk):
+        if self.win_end is not None or self.frames >= self.max_frames or chunk.shape[-1] == 0:
+            return
+        flat = chunk.reshape(self.nplanes, -1)
+        pos, total = 0, flat.shape[1]
+        while pos < total and self.frames < self.max_frames:
+            sec = self.frames // self.rate
+            rem = self.rate - (self.frames % self.rate)
+            take = min(total - pos, rem, self.max_frames - self.frames)
+            seg = flat[:, pos:pos + take]
+            self.buckets[sec] += np.sum(seg.astype(np.float64) ** 2, axis=1)
+            pos += take
+            self.frames += take
+            while self.checked_sec + AAC_WINDOW_LEN <= self.frames // self.rate:
+                w = self.checked_sec
+                power = self.buckets[w:w + AAC_WINDOW_LEN].sum(axis=0)
+                if int(np.sum(power > AAC_ACTIVE_POWER * AAC_WINDOW_LEN * self.rate)) >= 2:
+                    self.win_end = (w + AAC_WINDOW_LEN) * self.rate
+                    self.pcm_stop = (w + AAC_WINDOW_LEN + 1) * self.rate
+                    return
+                self.checked_sec += 1
+
+    def can_omit_pcm(self, sent_frames, encoder_last_end):
+        return (self.pcm_stop is not None and sent_frames >= self.pcm_stop
+                and encoder_last_end >= self.win_end)
+
+
+def _aac_mode():
+    val = os.environ.get('ENGINEX_STEMS_AAC', '').strip()
+    if val == '2':
+        return 2
+    if val == '1':
+        return 1
+    return 0
+
+
 def engine_encoder(rate, channels):
-    """#197: Engine's stems encode on this computer when the deck asked for it (ENGINEX_STEMS_AAC=1), else None."""
-    if os.environ.get('ENGINEX_STEMS_AAC') != '1':
+    """#197: Engine's stems encode on this computer when the deck asked for it (ENGINEX_STEMS_AAC=1|2), else None."""
+    if _aac_mode() == 0:
         return None
     try:
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -571,7 +737,7 @@ def engine_encoder(rate, channels):
     except Exception as e:  # no PyAV, a mono track, an unknown FFmpeg layout: the deck encodes as before
         print('AAC packets for the deck: off (%s)' % e, file=sys.stderr)
         return None
-    print('AAC packets for the deck: on', file=sys.stderr)
+    print('AAC packets for the deck: on (aac%d)' % _aac_mode(), file=sys.stderr)
     return encoder
 
 
@@ -611,16 +777,21 @@ def serve(src, dst, backend='hpss'):
     else:
         separator, device = Separator(channels, sample_rate), 'hpss'
     queued = np.empty((4, channels, 0), np.float32)
+    aac_mode = _aac_mode()
     encoder = engine_encoder(sample_rate, channels)
     header_write(dst, preparing='ready')
     header_write(dst, preparing='ready', numReturnChannels=channels*4)
     lock = threading.Lock()  # the stems replies and the encoder's records share dst
 
     flushing = [True]  # the encoder thread flushes its own records; inline, reply() flushes once per reply
+    encoder_last_end = [-1024]
 
     def record(message):
         # #197: one Engine-encoder message for the deck (engine_aac.py); enginex-stemsd passes it on beside the stems
         with lock:
+            if len(message) >= 24 and message[0] == ord('P'):
+                pts, dur = struct.unpack_from('<qq', message, 8)
+                encoder_last_end[0] = pts + dur
             header_write(dst, aac=len(message))
             dst.write(message)
             if flushing[0]:
@@ -644,37 +815,94 @@ def serve(src, dst, backend='hpss'):
             encoder = None
         clock['encode'] += time.monotonic() - t
 
-    # #197 round 3, opt-in for an A/B on the renderer (STEMS_ENCODE_THREAD=1): the encode on its own thread beside
-    # the next separation. On a CPU-only build host it gained 2% (the GIL is shared), so inline stays the default.
+    def write_reply_bytes(chunk, omit_pcm):
+        t = time.monotonic()
+        with lock:
+            if omit_pcm:
+                header_write(dst, returnFrames=chunk.shape[-1], pcm=0)
+            else:
+                header_write(dst, returnFrames=chunk.shape[-1])
+                dst.write(chunk.astype('<f4', copy=False).tobytes(order='C'))
+            if flushing[0]:
+                dst.flush()
+        clock['send'] += time.monotonic() - t
+
+    # On GPUs (cuda/mps/mlx), GPU inference and C PyAV encoding overlap across threads;
+    # on CPU-only hosts inline stays the default unless STEMS_ENCODE_THREAD is set explicitly.
     jobs = queue.Queue(maxsize=256)
 
     def encoding():
         while True:
-            chunk = jobs.get()
-            encode(chunk)
-            if chunk is None:
-                return
+            item = jobs.get()
+            try:
+                if item is None:
+                    encode(None)
+                    return
+                mode, chunk = item
+                if mode == 'zero':
+                    write_reply_bytes(chunk, False)
+                    continue
+                encode(chunk)
+                if mode == 'nopcm':
+                    write_reply_bytes(chunk, encoder is not None)
+            finally:
+                jobs.task_done()
 
-    threaded = encoder is not None and os.environ.get('STEMS_ENCODE_THREAD') == '1'
+    env_thread = os.environ.get('STEMS_ENCODE_THREAD')
+    if env_thread is not None and env_thread.strip():
+        threaded = encoder is not None and env_thread.strip() == '1'
+    else:
+        threaded = encoder is not None and backend == 'htdemucs' and device not in ('cpu', 'hpss')
     encoder_thread = threading.Thread(target=encoding, daemon=True) if threaded else None
     if encoder_thread:
         encoder_thread.start()
     flushing[0] = threaded
 
+    win_tracker = _ActiveWindowTracker(sample_rate, channels) if (aac_mode == 2 and encoder is not None) else None
+    sent_frames = 0
+    pcm_omitted = False
+    pcm_omitted_at = None
+
     def reply(frames):
-        nonlocal queued
+        nonlocal queued, sent_frames, pcm_omitted, pcm_omitted_at
         chunk = queued[:, :, :frames]
         queued = queued[:, :, frames:]
-        t = time.monotonic()
-        with lock:
-            header_write(dst, returnFrames=chunk.shape[-1])
-            dst.write(chunk.astype('<f4', copy=False).tobytes(order='C'))
-            if encoder_thread:
+        n = chunk.shape[-1]
+        if n == 0:
+            if pcm_omitted and encoder_thread and encoder_thread.is_alive():
+                jobs.put(('zero', chunk))
+                return
+            write_reply_bytes(chunk, False)
+            if not encoder_thread:
+                t = time.monotonic()
                 dst.flush()
-        clock['send'] += time.monotonic() - t
-        if encoder and chunk.shape[-1]:
+                clock['send'] += time.monotonic() - t
+            return
+        if win_tracker is not None and not pcm_omitted and win_tracker.pcm_stop is not None and sent_frames >= win_tracker.pcm_stop:
             if encoder_thread:
-                jobs.put(chunk)
+                jobs.join()  # flush check-window AAC packets before switching to pcm=0
+            with lock:
+                last_end = encoder_last_end[0]
+            if encoder is not None and win_tracker.can_omit_pcm(sent_frames, last_end):
+                pcm_omitted = True
+                pcm_omitted_at = sent_frames / sample_rate
+        if pcm_omitted:
+            if encoder_thread:
+                jobs.put(('nopcm', chunk))
+            else:
+                encode(chunk)
+                write_reply_bytes(chunk, encoder is not None)
+                t = time.monotonic()
+                dst.flush()
+                clock['send'] += time.monotonic() - t
+            sent_frames += n
+            return
+        if win_tracker is not None and not pcm_omitted:
+            win_tracker.feed(chunk)
+        write_reply_bytes(chunk, False)
+        if encoder:
+            if encoder_thread:
+                jobs.put(('pcm', chunk))
             else:
                 encode(chunk)
         if not encoder_thread:
@@ -683,6 +911,7 @@ def serve(src, dst, backend='hpss'):
             t = time.monotonic()
             dst.flush()
             clock['send'] += time.monotonic() - t
+        sent_frames += n
 
     fields = timed('wait', header_read, src)
     while fields is not None:
@@ -724,11 +953,12 @@ def serve(src, dst, backend='hpss'):
             else:
                 encode(None)
             reply(0)
+            pcm_note = ', aac2 pcm=off after %.1fs' % pcm_omitted_at if pcm_omitted_at is not None else ''
             print('render: %.1f s of audio in %.1f s: waiting for the deck %.1f s, model %.1f s, separate %.1f s, '
-                  'encode %.1f s%s, send %.1f s (%s)%s'
+                  'encode %.1f s%s, send %.1f s (%s%s)%s'
                   % (received / sample_rate, time.monotonic() - started, clock['wait'], clock['model'],
                      clock['separate'], clock['encode'], ' (beside the separation)' if encoder_thread else '',
-                     clock['send'], device, peak_memory()), file=sys.stderr)
+                     clock['send'], device, pcm_note, peak_memory()), file=sys.stderr)
             return
         if fields is not None:
             fields = timed('wait', header_read, src)
