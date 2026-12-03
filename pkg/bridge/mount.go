@@ -389,6 +389,13 @@ func ConvertAtMount(ctx context.Context, mount string, o MountOptions) (res Moun
 				}
 			}
 		}
+		if unchanged && o.OnDemand && head.Pending.Perf > 0 && !deadlineReached() {
+			// Rows filled under other rules that a window had no time for (#318): the stock
+			// repair below would count them settled; a window gives them their stub back.
+			if snap, lerr := rbstate.Load(dir); lerr == nil && snap.LibraryUUID == head.LibraryUUID && staleRulesWork(snap) > 0 {
+				unchanged = false
+			}
+		}
 		if unchanged {
 			repaired, pending, rerr := repairStockOverwrittenAtMount(parentCtx, ctx, mount, dir, r, head, st, o.OnDemand, startBG)
 			if rerr != nil {

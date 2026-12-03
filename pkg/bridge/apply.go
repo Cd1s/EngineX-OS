@@ -46,6 +46,8 @@ type window struct {
 	built          bool                    // library was built fresh from exports; holds no legacy artwork
 	missingCovers  int                     // tracks with artwork missing AlbumArt linkage left for next/window
 	pendingRepairs int                     // stock-OA rows left over on an OnDemand mount that hit its deadline
+	rulesLeft      int                     // OnDemand rows filled under other rules the window did not look at (#318, rules_reset.go)
+	exportChanged  bool                    // source export stamp differed from snapshot on this mount (#381-2)
 	took           laps                    // where the time of the commits and of the staged step went
 }
 
@@ -169,6 +171,13 @@ func (w *window) run() (err error) {
 	if err = w.open(); err != nil {
 		return err
 	}
+	prevStamp := w.snap.Stamp
+	if w.lib != nil && prevStamp != "" && prevStamp != w.view.Stamp {
+		w.exportChanged = true
+		if w.o.OnDemand {
+			w.markExportRefresh()
+		}
+	}
 	if !w.o.OnDemand && w.snap.Stamp != w.view.Stamp { // the job compares every track's files with what was built
 		w.snap.Pending.Verify, w.dirty = true, true
 	}
@@ -191,6 +200,11 @@ func (w *window) run() (err error) {
 	// kill: an insert gives the DJ the stick. In OnDemand mode, tracks are read directly at load.
 	if err == nil && !w.o.OnDemand && !w.left && (w.next || w.o.Publish || w.st.kill.IsZero()) {
 		err = w.applyStaged()
+	}
+	// A rules bump does not refill an on-demand stick's rows by itself (#318): before the stock
+	// repair, which never touches a row the bridge filled.
+	if err == nil && w.o.OnDemand && !w.built && w.lib != nil {
+		err = w.refreshStaleRules()
 	}
 	if err == nil && !w.built && !w.left && w.lib != nil {
 		err = w.repairStockOverwritten()
@@ -559,6 +573,15 @@ func (w *window) count() {
 	}
 	if w.o.OnDemand && w.pendingRepairs > 0 {
 		p.Perf += w.pendingRepairs
+	}
+	if w.o.OnDemand {
+		exportPending := 0
+		for _, t := range s.Tracks {
+			if t != nil && t.ExportRefresh {
+				exportPending++
+			}
+		}
+		p.Perf += max(w.rulesLeft, exportPending)
 	}
 	s.Pending = p
 	s.Header.BrowseAt, s.Header.BrowseStamp = 0, ""
@@ -1216,6 +1239,7 @@ func (w *window) applyStaged() error {
 	}
 	keys = w.inApplyOrder(keys)
 	filled := stage.Filled()
+	filledFull := readFilledRules(w.lib.UUID())
 	overviews := map[int64][]byte{} // written once their rows are committed
 	back := map[string]bool{}       // tracks whose file is on the stick again
 	applied, kept, degraded, gone, dropped := 0, 0, 0, 0, 0
@@ -1296,8 +1320,20 @@ func (w *window) applyStaged() error {
 				HasSyncedColorTag: len(t.SyncedColorTag) > 0 || len(t.SyncedHotColors) > 0 || len(t.SyncedLoopColors) > 0,
 				InFilledJournal:   matchedFilled,
 			}
-			if inFilled && f.EngineID == t.EngineID && prev.Written == nil && prev.State != rbstate.PerfDeck {
-				prev.Written = f.Written // the UI hook filled the row from the stage: the bridge's data, as if a window had written it
+			if prev.Written == nil && prev.State != rbstate.PerfDeck {
+				if fr, ok := filledFull[key]; ok && fr.ID == t.EngineID {
+					if curRow, rok, ierr := b.ImportRow(w.ctx, t.EngineID); ierr != nil {
+						return ierr
+					} else if rok && !curRow.Untouched {
+						if bridgeWroteRow(rulesCandidate{t: t, fill: &fr}, curRow) {
+							prev.Written = enginedb.WrittenDigest(curRow.Beats, curRow.QuickCues, curRow.Loops)
+						} else {
+							prev.State = rbstate.PerfDeck
+						}
+					}
+				} else if inFilled && f.EngineID == t.EngineID {
+					prev.Written = f.Written // the UI hook filled the row from the stage: the bridge's data, as if a window had written it
+				}
 			}
 			digest, outcome, err := b.ApplyPerformance(w.ctx, t.EngineID, perf, full.Facts, prev, vt.Track)
 			if err != nil {

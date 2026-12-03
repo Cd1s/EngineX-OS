@@ -182,7 +182,12 @@ func FillInBackground(ctx context.Context, mount string, o FillOptions) (FillRes
 	// stick (right deck, 2026-11-29: "Waiting for other decks to finish…", then the HFS+ volume
 	// was gone). A snapshot of another mode is adopted through a next library, as before.
 	adopt := snap != nil && snap.Mode != rbstate.ModeOnDemand && (snap.Pending.Rows > 0 || snap.Pending.Lists)
-	needsNextRows := snap == nil || (diff != nil && (diff.structural() || (o.OnDemand && (len(diff.UpdateTracks) > 0 || adopt || needsDirectCovers || needsStockRepair))))
+	// Rows filled under other rules (#318) are given their stub back by a window: in a next library
+	// when no mount window had the time (a large stick, or one cut short). The settle below would
+	// count them done.
+	needsRulesRefresh := o.OnDemand && snap != nil && view.view != nil && staleRulesWork(snap) > 0
+	needsExportRefresh := o.OnDemand && snap != nil && view.view != nil && hasExportRefreshWork(ctx, mount, view.view, snap)
+	needsNextRows := snap == nil || (diff != nil && (diff.structural() || (o.OnDemand && (len(diff.UpdateTracks) > 0 || adopt || needsDirectCovers || needsStockRepair || needsRulesRefresh || needsExportRefresh))))
 	nextSkippedNoRoom := false
 	if needsNextRows && view.view != nil && o.Stage == nil {
 		if err = buildNext(false, true); err == nil {

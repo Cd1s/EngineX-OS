@@ -18,8 +18,10 @@ import (
 const (
 	SnapshotName = ".rb-bridge-snapshot" // in Engine Library/Database2
 	// Rules is part of every stamp and track signature: raising it stages every track again.
-	// 5 follows the stamp versions v2-v4 of earlier builds; 6: #318 MP3 encoder offset + M4A elst priming fallback.
-	Rules  = 6
+	// 5 follows the stamp versions v2-v4 of earlier builds; 6: #318 MP3 encoder offset + M4A elst priming fallback;
+	// 7: #318 M4A priming after leading empty edits, and the refresh of on-demand rows filled under
+	// rules 5 and 6 (pkg/bridge/rules_reset.go).
+	Rules  = 7
 	Format = 2 // of the snapshot file
 
 	// ModeFull is the full background-perf build mode (and empty legacy default).
@@ -148,6 +150,8 @@ const (
 
 // TrackSig is everything a track's staged data was built from.
 type TrackSig struct {
+	// Rules: the rules it was built under. An on-demand row has no other Built: the rules refresh
+	// (#318) sets Rules alone once it has looked at the row under them.
 	Rules   int       `json:"v,omitempty"`
 	Row     string    `json:"w,omitempty"` // the view's hash of the export fields
 	Audio   FileSig   `json:"a"`
@@ -189,6 +193,7 @@ type Track struct {
 	SyncedColorTag   []byte `json:"sct,omitempty"`
 	SyncedHotColors  []byte `json:"shc,omitempty"`
 	SyncedLoopColors []byte `json:"slc,omitempty"`
+	ExportRefresh    bool   `json:"er,omitempty"`
 }
 
 // List is one playlist or folder of the view.
