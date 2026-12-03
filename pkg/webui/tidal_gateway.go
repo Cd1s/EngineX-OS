@@ -646,6 +646,10 @@ func newTidalGateway(s *Server) *tidalGateway {
 	g.mux.HandleFunc("GET /v1/enginex/stems/source", g.stemsSource)
 	g.mux.HandleFunc("GET /v1/enginex/stems/local", g.stemsLocal)
 	g.mux.HandleFunc("GET /v1/enginex/stems/track-id", g.stemsTrackID)
+	g.mux.HandleFunc("GET /v1/enginex/offline", s.handleOfflineOverview)
+	g.mux.HandleFunc("GET /v1/enginex/offline/tracks", s.handleOfflineTracks)
+	g.mux.HandleFunc("POST /v1/enginex/offline/remove", s.handleOfflineRemove)
+	g.mux.HandleFunc("POST /v1/enginex/offline/download", s.handleOfflineDownload)
 	g.mux.HandleFunc("GET /v1/enginex/relay", s.relayConfigGet)
 	g.mux.HandleFunc("POST /v1/enginex/relay", s.relayConfigPost)
 	g.mux.HandleFunc("GET /v1/enginex/prolink", s.prolinkGet)
@@ -3152,6 +3156,7 @@ func (g *tidalGateway) stream(w http.ResponseWriter, r *http.Request) {
 	}
 	log.Printf("stream-sync: load track=%d provider=%s step=stream result=ready elapsed=%s canceled=%t mime=%s", id, ref.track.Provider, time.Since(started).Round(time.Millisecond), r.Context().Err() != nil, w.Header().Get("Content-Type"))
 	g.s.enqueueStreamOverviewStep(id, ref.track.Provider, p, fmt.Sprintf("streaming://TIDAL/Track/%d", id), "stream")
+	g.s.recordOfflineTrack(ref.track, p)
 	g.stageAlbumArtLater(id, ref.track)
 	http.ServeFile(w, r, p)
 }

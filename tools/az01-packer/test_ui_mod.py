@@ -11367,11 +11367,12 @@ for (const scope of ['tidal', 'deezer', 'spotify', '']) for (const paired of [tr
                 self.assertIn("width: 24", text)  # stock's size and the aspect-ratio height are untouched
                 self.assertIn("height: src.width > 0 ? (src.height / src.width) * width : 0", text)  # 5.4.0's stock line
 
-    def test_the_offline_playlist_mark_follows_the_selected_service(self):
+    def test_the_offline_playlist_mark_keeps_stock_tidal_icon(self):
         text, patched = self.patched_for("5.4.0", "Skins/Embedded/", self.OFFLINE)
-        self.assertTrue(patched)
-        self.assertIn('root.scSlotIcon("TIDAL", 0)', text)
-        self.assertIn('source: scMark !== "" ? scMark : "qrc:/Skins/UIKit/Icons/SourceTIDAL.png"', text)
+        self.assertFalse(patched, "BreadcrumbViewListEntryDelegate.qml must not override stock TidalOfflinePlaylist icon")
+        self.assertNotIn("scSlotIcon", text)
+        self.assertIn('objectName: "TidalIcon"', text)
+        self.assertIn('source: "qrc:/Skins/UIKit/Icons/SourceTIDAL.png"', text)
         self.assertIn('visible: !delegate.isFetching && delegate.isTidalOfflinePlaylist', text)
 
     def test_the_login_method_prompt_is_guarded_like_the_login_box(self):
@@ -11386,7 +11387,7 @@ for (const scope of ['tidal', 'deezer', 'spotify', '']) for (const paired of [tr
     # Every file of the browse view that draws a streaming service's mark, and what the pack does about it (#305 inventory).
     DRAW_SITES = {
         "Skins/Embedded/Views/BrowseView/Components/Components/ProviderIcon.qml": "row",
-        "Skins/Embedded/Views/BrowseView/Components/BreadcrumbView/BreadcrumbViewListEntryDelegate.qml": "row",
+        "Skins/Embedded/Views/BrowseView/Components/BreadcrumbView/BreadcrumbViewListEntryDelegate.qml": "offline playlist: stock ListsModel.TidalOfflinePlaylist keeps SourceTIDAL.png (never scSlotIcon)",
         "Skins/Embedded/Views/Common/Sidebar/LegacySidebar.qml": "sidebar",
         "Skins/Embedded/Views/MainView/ArtistSong.qml": "header",
         "Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/ArtistSong.qml": "header",
@@ -17872,6 +17873,73 @@ class StemsProcessingQmlTest(unittest.TestCase):
         self.assertNotIn("/Client/Preferences/Profile/Application/ShowStemsList", bp.SERVICES_MAIN)
         self.assertIn("/GUI/PadsViewEnabled", bp.SERVICES_MAIN)
         self.assertIn("/Client/AnalyticsEnabled", bp.SERVICES_MAIN)
+
+
+class OfflineLibraryBrowserTest(unittest.TestCase):
+    def test_breadcrumb_delegate_does_not_bleed_slot_icon_onto_tidal_offline_playlist(self):
+        rel = "Skins/Embedded/Views/BrowseView/Components/BreadcrumbView/BreadcrumbViewListEntryDelegate.qml"
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            edits = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+        self.assertNotIn(rel, edits)
+        qrc = LAB / "5.4.0/qrc" / rel
+        if qrc.is_file():
+            text = qrc.read_text(encoding="utf-8")
+            self.assertIn('objectName: "TidalIcon"', text)
+            self.assertIn('source: "qrc:/Skins/UIKit/Icons/SourceTIDAL.png"', text)
+            self.assertNotIn("scSlotIcon", text)
+
+    def test_offline_library_overlay_patches_540_and_530_cleanly(self):
+        rel = "Skins/Embedded/Views/BrowseView/BrowseView.qml"
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            changes = bp.edits(False).get(rel, [])
+        finally:
+            bp.ROOT = old_root
+        self.assertTrue(changes, "BrowseView.qml patch missing")
+        for ver in ("5.4.0", "5.3.0"):
+            qml_path = LAB / ver / "qrc" / rel
+            if not qml_path.is_file():
+                continue
+            with self.subTest(version=ver):
+                text = qml_path.read_text(encoding="utf-8")
+                for old, new in changes:
+                    text = bp.patch(text, old, new, rel)
+                self.assertIn('objectName: "EngineX_OfflineLibraryOverlay"', text)
+                self.assertIn("browseView.currentCollectionCategory === CollectionCategoryOfflineLibrary", text)
+                self.assertIn('typeof CollectionCategoryOfflineLibrary !== "undefined"', text)
+                self.assertIn("/Client/Librarian/AddToDatabaseAndLoadToDeck%1", text)
+                self.assertIn('String(trackPath).split("/").map(encodeURIComponent).join("/")', text)
+                self.assertIn("if (x.readyState !== 4 || !scOfflineActive || scOfflineTracksXhr !== x) return", text)
+                self.assertIn("if (x.readyState !== 4 || !scOfflineActive || scOfflineOverviewXhr !== x) return", text)
+                self.assertIn("const ox = scOfflineOverviewXhr\n        scOfflineOverviewXhr = null", text)
+                self.assertIn("const tx = scOfflineTracksXhr\n        scOfflineTracksXhr = null", text)
+                self.assertIn("http://127.0.0.1:8080/v1/enginex/offline", text)
+                self.assertIn("http://127.0.0.1:8080/v1/enginex/offline/tracks?service=", text)
+                self.assertIn("http://127.0.0.1:8080/v1/enginex/offline/remove", text)
+                self.assertIn("root.scTidalLoggedIn", text)
+                self.assertIn('root.scT("TIDAL (Engine)")', text)
+                # Zero background polling timers (only one-shot toast/confirm timers with repeat: false).
+                self.assertNotIn("repeat: true", bp.OFFLINE_LIBRARY_OVERLAY)
+
+    def test_offline_library_i18n_keys_exist_across_all_four_locales(self):
+        rows = {}
+        for line in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines():
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split("\t")
+            self.assertEqual(len(parts), 4, f"expected 4 locale columns in i18n.tsv: {line!r}")
+            rows[parts[0]] = parts
+        keys = set(re.findall(r'root\.scT\("([^"]+)"\)', bp.OFFLINE_LIBRARY_OVERLAY))
+        self.assertTrue(keys, "expected root.scT(...) keys in OFFLINE_LIBRARY_OVERLAY")
+        for key in sorted(keys):
+            self.assertIn(key, rows, f"missing Offline Library i18n key: {key!r}")
+            for col_idx, val in enumerate(rows[key]):
+                self.assertTrue(val.strip(), f"empty locale column {col_idx} for {key!r}")
 
 
 if __name__ == "__main__":

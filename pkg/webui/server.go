@@ -66,6 +66,8 @@ type Config struct {
 	GitHubURL, VersionFile                                                string // tests; defaults are api.github.com and versionFile
 	// UIDir holds the deck UI settings; empty means the on-device default.
 	UIDir string
+	// StreamDir optionally overrides the cached streaming audio directory (tests).
+	StreamDir string
 	// USBPreparingPath is the mount hook runtime flag; empty uses /run.
 	USBPreparingPath string
 	// FXSelectorReadyFile overrides the tmpfs heartbeat path in sandbox tests.
@@ -235,6 +237,7 @@ type Server struct {
 	appleMusicHelperTokenCleared bool
 	shadow                       *shadowState // #49 shadow decks
 	remote                       *remoteLoader
+	offline                      *offlineLibrary
 	// board is this deck's image prefix (SC5000, PRIME4, ...; "" off a deck), read once in New: the
 	// device tree never changes while running, and background loadUI calls must not read it again.
 	board string
@@ -314,6 +317,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 	}
 	s.shadow = newShadowState()
 	s.remote = newRemoteLoader(time.Now)
+	s.offline = newOfflineLibrary()
 	// The board never changes while running: read it once.
 	s.board = imagePrefix(deviceCompatible())
 	s.remote.setBoard(s.board)
@@ -565,6 +569,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 		jobs.server = s.serverLookup
 		jobs.peerServer = s.downloadPeerServerTrack
 		jobs.peerAlive = s.peerTrackLive
+		jobs.onFetched = s.recordOfflineTrack
 		if s.slotUnknown.Load() {
 			// The slot's root is not known: the index keeps the root it was filed under
 			// (its NAS entries stay on disk) and none of them is used in this run.
@@ -856,6 +861,7 @@ func (s *Server) Close() {
 	s.httpsWG.Wait()
 	s.stopRekordboxOnDemand()
 	s.stopStreamOverview()
+	s.offline.wait()
 }
 
 // isDeckStateDir reports whether dir is the deck's own state dir (not a test's): the default,

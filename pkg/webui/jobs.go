@@ -122,6 +122,7 @@ type Jobs struct {
 	server        func(k serverKind, id string) *providers.SelfHostedProvider // a server a row names
 	peerServer    func(ctx context.Context, provider, trackID, destDir string) (string, error)
 	peerAlive     func(t providers.Track) bool
+	onFetched     func(t providers.Track, path string)
 	bpm           *providers.BPMStore
 }
 type fetched struct {
@@ -328,6 +329,34 @@ func (j *Jobs) writeSources() {
 	}
 }
 
+// forgetCachedPath drops in-memory and .sources.json references to a removed cached file.
+func (j *Jobs) forgetCachedPath(path string) {
+	if j == nil || path == "" {
+		return
+	}
+	base := filepath.Base(path)
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for k, f := range j.files {
+		if f.dl != nil && (f.dl.Path == path || filepath.Base(f.dl.Path) == base) {
+			delete(j.files, k)
+		}
+	}
+	if j.p.Deemix != nil {
+		sources := j.loadSources()
+		changed := false
+		for k, name := range sources {
+			if name == base || filepath.Base(name) == base {
+				delete(sources, k)
+				changed = true
+			}
+		}
+		if changed {
+			j.writeSources()
+		}
+	}
+}
+
 var errNASChanged = errors.New("the NAS changed since this track was listed")
 
 // nasMoved reports whether v is a NAS job and the NAS changed since its track was listed.
@@ -494,6 +523,16 @@ func (j *Jobs) Fetch(wait context.Context, session string, t providers.Track, gu
 // FetchAt is Fetch for a track listed at NAS generation gen: once the NAS server,
 // share or root changed since, a NAS track is neither played nor filed (#335).
 func (j *Jobs) FetchAt(wait context.Context, session string, t providers.Track, guest bool, gen uint64) (string, error) {
+	return j.fetchAt(wait, session, t, guest, gen, false)
+}
+
+// FetchNoImport downloads t into the local stream cache without queueing
+// Engine library import/SQLite writes (#49).
+func (j *Jobs) FetchNoImport(wait context.Context, t providers.Track) (string, error) {
+	return j.fetchAt(wait, "", t, false, j.NASGen(), true)
+}
+
+func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, guest bool, gen uint64, skipImport bool) (string, error) {
 	if j.p.Catalog == nil || j.p.Deemix == nil {
 		return "", errors.New("pipeline is not configured")
 	}
@@ -516,7 +555,7 @@ func (j *Jobs) FetchAt(wait context.Context, session string, t providers.Track, 
 		}
 		if done {
 			if st, err := os.Stat(f.dl.Path); err == nil && st.Mode().IsRegular() {
-				if !j.queueImport(session, t, guest, f, gen) {
+				if !skipImport && !j.queueImport(session, t, guest, f, gen) {
 					return "", errNASChanged
 				}
 				return f.dl.Path, nil
@@ -567,8 +606,14 @@ func (j *Jobs) FetchAt(wait context.Context, session string, t providers.Track, 
 	if t.Provider == "netease" && matched.Provider == "deezer" {
 		j.putFile(trackKey(matched), f)
 	}
-	if !j.queueImport(session, t, guest, f, gen) {
+	if !skipImport && !j.queueImport(session, t, guest, f, gen) {
 		return "", errNASChanged
+	}
+	j.mu.Lock()
+	cb := j.onFetched
+	j.mu.Unlock()
+	if cb != nil {
+		cb(t, dl.Path)
 	}
 	return dl.Path, nil
 }

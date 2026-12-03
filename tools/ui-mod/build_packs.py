@@ -10431,6 +10431,928 @@ def art_retry(ind, deck, path, image):
     return "".join(ind + line + "\n" for line in lines)
 
 
+# Multi-service Offline Library overlay injected into BrowseView.qml.
+# Activates ONLY when currentCollectionCategory === CollectionCategoryOfflineLibrary
+# (and not switched to stock TIDAL Offline Library), works 100% offline with zero
+# background polling, and loads cached tracks directly from /data/enginex/Stream/
+# via AddToDatabaseAndLoadToDeck%1.
+OFFLINE_LIBRARY_OVERLAY = r"""
+    readonly property bool scOfflineAvailable: typeof CollectionCategoryOfflineLibrary !== "undefined"
+    property bool scOfflineStockTidal: false
+    readonly property bool scOfflineInCategory: scOfflineAvailable &&
+        browseView.currentCollectionCategory === CollectionCategoryOfflineLibrary
+    readonly property bool scOfflineActive: scOfflineInCategory &&
+        !scOfflineStockTidal &&
+        !(typeof root !== "undefined" && root && root.scOff && root.scOff("gateway"))
+
+    property var scOfflineServices: []
+    property var scOfflineTracks: []
+    property string scOfflineSelectedService: ""
+    property string scOfflineSelectedPlaylist: ""
+    property string scOfflineSelectedPlaylistName: ""
+    property int scOfflineTotalTracks: 0
+    property real scOfflineTotalBytes: 0
+    property bool scOfflineLoading: false
+    property string scOfflineError: ""
+    property string scOfflineToast: ""
+    property string scOfflineConfirmRemoveKey: ""
+    property bool scOfflineConfirmClearAll: false
+    property var scOfflineOverviewXhr: null
+    property var scOfflineTracksXhr: null
+
+    function scOfflineAbortAll() {
+        const ox = scOfflineOverviewXhr
+        scOfflineOverviewXhr = null
+        if (ox && ox.readyState > 0 && ox.readyState < 4) {
+            try { ox.abort() } catch (e) {}
+        }
+        const tx = scOfflineTracksXhr
+        scOfflineTracksXhr = null
+        if (tx && tx.readyState > 0 && tx.readyState < 4) {
+            try { tx.abort() } catch (e) {}
+        }
+        scOfflineLoading = false
+    }
+
+    function scOfflineFormatBytes(bytes) {
+        const b = Number(bytes || 0)
+        if (b >= 1073741824) return (b / 1073741824).toFixed(1) + " GB"
+        if (b >= 1048576) return Math.round(b / 1048576) + " MB"
+        if (b >= 1024) return Math.round(b / 1024) + " KB"
+        return b + " B"
+    }
+
+    function scOfflineFormatDuration(sec) {
+        const s = Math.max(0, Math.floor(Number(sec || 0)))
+        if (s <= 0) return ""
+        const m = Math.floor(s / 60)
+        const r = s % 60
+        return m + ":" + (r < 10 ? "0" + r : "" + r)
+    }
+
+    function scOfflineDeckLabel(deck, compact) {
+        if (compact) return "D" + deck
+        if (typeof root === "undefined" || !root || !root.scT) return "Deck " + deck
+        if (deck === 1) return root.scT("Deck 1")
+        if (deck === 2) return root.scT("Deck 2")
+        if (deck === 3) return root.scT("Deck 3")
+        if (deck === 4) return root.scT("Deck 4")
+        return "Deck " + deck
+    }
+
+    function scOfflineServiceDisplayName(svc) {
+        if (!svc) return ""
+        if (svc.id === "netease" && typeof root !== "undefined" && root && root.scT) {
+            return root.scT("NetEase Cloud Music")
+        }
+        return svc.name || svc.id || ""
+    }
+
+    function scOfflineCurrentServiceObj() {
+        for (let i = 0; i < scOfflineServices.length; i++) {
+            if (scOfflineServices[i].id === scOfflineSelectedService) return scOfflineServices[i]
+        }
+        return null
+    }
+
+    function scOfflineShowToast(msg) {
+        scOfflineToast = msg
+        scOfflineToastTimer.restart()
+    }
+
+    function scOfflineLoadToDeck(deck, trackPath) {
+        if (!trackPath || !deck) return
+        const prop = Planck.getProperty("/Client/Librarian/AddToDatabaseAndLoadToDeck%1".arg(deck))
+        if (!prop || !prop.translator) return
+        prop.translator.url = "file://" + String(trackPath).split("/").map(encodeURIComponent).join("/")
+        const msg = (typeof root !== "undefined" && root && root.scT)
+            ? root.scT("Loaded to Deck %1").arg(deck)
+            : ("Loaded to Deck " + deck)
+        scOfflineShowToast(msg)
+    }
+
+    function scOfflineFetchTracks(serviceId, playlistId) {
+        if (!scOfflineActive) return
+        if (!serviceId) {
+            scOfflineTracks = []
+            scOfflineLoading = false
+            return
+        }
+        const prev = scOfflineTracksXhr
+        scOfflineTracksXhr = null
+        if (prev && prev.readyState > 0 && prev.readyState < 4) {
+            try { prev.abort() } catch (e) {}
+        }
+        scOfflineLoading = true
+        scOfflineError = ""
+        let url = "http://127.0.0.1:8080/v1/enginex/offline/tracks?service=" + encodeURIComponent(serviceId)
+        if (playlistId) url += "&playlist=" + encodeURIComponent(playlistId)
+        const x = new XMLHttpRequest()
+        scOfflineTracksXhr = x
+        x.open("GET", url)
+        x.onreadystatechange = function() {
+            if (x.readyState !== 4 || !scOfflineActive || scOfflineTracksXhr !== x) return
+            scOfflineTracksXhr = null
+            scOfflineLoading = false
+            if (x.status !== 200) {
+                scOfflineTracks = []
+                scOfflineError = (typeof root !== "undefined" && root && root.scT)
+                    ? root.scT("Offline cache unavailable")
+                    : "Offline cache unavailable"
+                return
+            }
+            try {
+                const data = JSON.parse(x.responseText)
+                scOfflineTracks = data.tracks || []
+            } catch (e) {
+                scOfflineTracks = []
+            }
+        }
+        x.send()
+    }
+
+    function scOfflineRefresh() {
+        if (!scOfflineActive) return
+        scOfflineAbortAll()
+        scOfflineLoading = true
+        scOfflineError = ""
+        scOfflineConfirmRemoveKey = ""
+        scOfflineConfirmClearAll = false
+        const x = new XMLHttpRequest()
+        scOfflineOverviewXhr = x
+        x.open("GET", "http://127.0.0.1:8080/v1/enginex/offline")
+        x.onreadystatechange = function() {
+            if (x.readyState !== 4 || !scOfflineActive || scOfflineOverviewXhr !== x) return
+            scOfflineOverviewXhr = null
+            if (x.status !== 200) {
+                scOfflineLoading = false
+                scOfflineServices = []
+                scOfflineTracks = []
+                scOfflineError = (typeof root !== "undefined" && root && root.scT)
+                    ? root.scT("Offline cache unavailable")
+                    : "Offline cache unavailable"
+                return
+            }
+            try {
+                const data = JSON.parse(x.responseText)
+                const svcs = data.services || []
+                scOfflineServices = svcs
+                scOfflineTotalTracks = Number(data.totalTracks || 0)
+                scOfflineTotalBytes = Number(data.totalBytes || 0)
+                let chosen = scOfflineSelectedService
+                let exists = false
+                for (let i = 0; i < svcs.length; i++) {
+                    if (svcs[i].id === chosen) { exists = true; break }
+                }
+                if (!exists) {
+                    chosen = ""
+                    for (let i = 0; i < svcs.length; i++) {
+                        if ((svcs[i].trackCount || 0) > 0) { chosen = svcs[i].id; break }
+                    }
+                    if (!chosen && svcs.length > 0) chosen = svcs[0].id
+                    scOfflineSelectedService = chosen
+                    scOfflineSelectedPlaylist = ""
+                    scOfflineSelectedPlaylistName = ""
+                }
+                scOfflineFetchTracks(scOfflineSelectedService, scOfflineSelectedPlaylist)
+            } catch (e) {
+                scOfflineLoading = false
+                scOfflineError = (typeof root !== "undefined" && root && root.scT)
+                    ? root.scT("Offline cache unavailable")
+                    : "Offline cache unavailable"
+            }
+        }
+        x.send()
+    }
+
+    function scOfflineRemoveTrack(serviceId, trackId, trackPath) {
+        const key = serviceId + ":" + trackId
+        if (scOfflineConfirmRemoveKey !== key) {
+            scOfflineConfirmRemoveKey = key
+            scOfflineConfirmClearAll = false
+            scOfflineConfirmTimer.restart()
+            return
+        }
+        scOfflineConfirmRemoveKey = ""
+        const x = new XMLHttpRequest()
+        x.open("POST", "http://127.0.0.1:8080/v1/enginex/offline/remove")
+        x.setRequestHeader("Content-Type", "application/json")
+        x.onreadystatechange = function() {
+            if (x.readyState === 4 && scOfflineActive) scOfflineRefresh()
+        }
+        x.send(JSON.stringify({ service: serviceId, id: trackId, path: trackPath }))
+    }
+
+    function scOfflineClearService(serviceId) {
+        if (!serviceId) return
+        if (!scOfflineConfirmClearAll) {
+            scOfflineConfirmClearAll = true
+            scOfflineConfirmRemoveKey = ""
+            scOfflineConfirmTimer.restart()
+            return
+        }
+        scOfflineConfirmClearAll = false
+        const x = new XMLHttpRequest()
+        x.open("POST", "http://127.0.0.1:8080/v1/enginex/offline/remove")
+        x.setRequestHeader("Content-Type", "application/json")
+        x.onreadystatechange = function() {
+            if (x.readyState === 4 && scOfflineActive) {
+                scOfflineSelectedPlaylist = ""
+                scOfflineSelectedPlaylistName = ""
+                scOfflineRefresh()
+            }
+        }
+        x.send(JSON.stringify({ service: serviceId, all: true }))
+    }
+
+    onScOfflineInCategoryChanged: {
+        if (!scOfflineInCategory) {
+            scOfflineStockTidal = false
+            scOfflineAbortAll()
+            scOfflineConfirmRemoveKey = ""
+            scOfflineConfirmClearAll = false
+        }
+    }
+
+    onScOfflineActiveChanged: {
+        if (scOfflineActive) {
+            scOfflineRefresh()
+        } else {
+            scOfflineAbortAll()
+        }
+    }
+
+    Component.onCompleted: {
+        if (scOfflineActive) scOfflineRefresh()
+    }
+
+    Timer {
+        id: scOfflineToastTimer
+        interval: 2200
+        repeat: false
+        onTriggered: browseView.scOfflineToast = ""
+    }
+
+    Timer {
+        id: scOfflineConfirmTimer
+        interval: 4000
+        repeat: false
+        onTriggered: {
+            browseView.scOfflineConfirmRemoveKey = ""
+            browseView.scOfflineConfirmClearAll = false
+        }
+    }
+
+    // Floating return button when browsing stock Engine TIDAL Offline Library.
+    Rectangle {
+        id: scOfflineReturnButton
+        objectName: "EngineX_OfflineReturnButton"
+        visible: browseView.scOfflineInCategory && browseView.scOfflineStockTidal &&
+            !(typeof root !== "undefined" && root && root.scOff && root.scOff("gateway"))
+        enabled: visible
+        z: 25
+        anchors {
+            top: parent.top
+            right: parent.right
+            topMargin: 10
+            rightMargin: 14
+        }
+        height: 40
+        width: scOfflineReturnLabel.implicitWidth + 28
+        radius: 10
+        color: scOfflineReturnArea.pressed ? Style.focus02Color : Style.surface02Color
+        border.color: Style.focus02Color
+        border.width: 1
+
+        Text {
+            id: scOfflineReturnLabel
+            anchors.centerIn: parent
+            text: (typeof root !== "undefined" && root && root.scT)
+                ? root.scT("Back to EngineX Offline")
+                : "Back to EngineX Offline"
+            color: Style.font02Color
+            font: Style.fontH3
+        }
+
+        MouseArea {
+            id: scOfflineReturnArea
+            anchors.fill: parent
+            onClicked: browseView.scOfflineStockTidal = false
+        }
+    }
+
+    // EngineX Multi-Service Offline Library Browser overlay.
+    Rectangle {
+        id: scOfflineOverlay
+        objectName: "EngineX_OfflineLibraryOverlay"
+        anchors.fill: parent
+        z: 20
+        color: Style.surface01Color
+        visible: browseView.scOfflineActive
+        enabled: visible
+
+        MouseArea {
+            anchors.fill: parent
+        }
+
+        Row {
+            anchors.fill: parent
+            spacing: 2
+
+            // Left column: EngineX Streaming Services & Offline Playlists.
+            Rectangle {
+                id: scOfflineLeftPane
+                objectName: "EngineX_OfflineServicesPane"
+                width: Math.max(240, Math.min(340, Math.round(parent.width * 0.30)))
+                height: parent.height
+                color: Style.surface02Color
+
+                Column {
+                    anchors.fill: parent
+
+                    // Left header bar
+                    Rectangle {
+                        width: parent.width
+                        height: 56
+                        color: Style.surface01Color
+
+                        Row {
+                            anchors {
+                                fill: parent
+                                leftMargin: 14
+                                rightMargin: 10
+                            }
+                            spacing: 8
+
+                            Column {
+                                width: parent.width - scOfflineRefreshBtn.width - 8
+                                anchors.verticalCenter: parent.verticalCenter
+
+                                Text {
+                                    width: parent.width
+                                    text: (typeof root !== "undefined" && root && root.scT)
+                                        ? root.scT("Offline Library")
+                                        : "Offline Library"
+                                    color: Style.font02Color
+                                    font: Style.fontH2
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    width: parent.width
+                                    text: browseView.scOfflineTotalTracks + " · " + browseView.scOfflineFormatBytes(browseView.scOfflineTotalBytes)
+                                    color: Style.font01Color
+                                    font: Style.fontH4
+                                    elide: Text.ElideRight
+                                }
+                            }
+
+                            Rectangle {
+                                id: scOfflineRefreshBtn
+                                objectName: "EngineX_OfflineRefreshButton"
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: scOfflineRefreshTxt.implicitWidth + 20
+                                height: 34
+                                radius: 8
+                                color: scOfflineRefreshArea.pressed ? Style.focus02Color : Style.surface03Color
+
+                                Text {
+                                    id: scOfflineRefreshTxt
+                                    anchors.centerIn: parent
+                                    text: (typeof root !== "undefined" && root && root.scT)
+                                        ? root.scT("Refresh")
+                                        : "Refresh"
+                                    color: Style.font02Color
+                                    font: Style.fontH4
+                                }
+
+                                MouseArea {
+                                    id: scOfflineRefreshArea
+                                    anchors.fill: parent
+                                    onClicked: browseView.scOfflineRefresh()
+                                }
+                            }
+                        }
+                    }
+
+                    // Service & playlist list
+                    ListView {
+                        id: scOfflineServiceList
+                        objectName: "EngineX_OfflineServiceList"
+                        width: parent.width
+                        height: parent.height - 56 - (scOfflineStockTidalRow.visible ? scOfflineStockTidalRow.height + 2 : 0)
+                        clip: true
+                        spacing: 2
+                        model: browseView.scOfflineServices
+
+                        delegate: Column {
+                            id: scSvcCol
+                            width: scOfflineServiceList.width
+                            spacing: 2
+                            readonly property var svcItem: modelData
+                            readonly property bool isSel: browseView.scOfflineSelectedService === svcItem.id
+                            readonly property var svcPlaylists: svcItem.playlists || []
+
+                            Rectangle {
+                                width: parent.width
+                                height: 56
+                                color: isSel && browseView.scOfflineSelectedPlaylist === ""
+                                    ? Style.focus02Color
+                                    : (svcArea.pressed ? Style.focus01Color : Style.surface01Color)
+
+                                Row {
+                                    anchors {
+                                        fill: parent
+                                        leftMargin: 12
+                                        rightMargin: 12
+                                    }
+                                    spacing: 10
+
+                                    Image {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 30
+                                        height: 30
+                                        smooth: true
+                                        fillMode: Image.PreserveAspectFit
+                                        source: (typeof root !== "undefined" && root && root.scIcon) ? root.scIcon(modelData.id) : ""
+                                    }
+
+                                    Text {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: parent.width - 30 - scCountBadge.width - 20
+                                        text: browseView.scOfflineServiceDisplayName(modelData)
+                                        color: Style.font02Color
+                                        font: Style.fontH2
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Rectangle {
+                                        id: scCountBadge
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: Math.max(30, scCountTxt.implicitWidth + 14)
+                                        height: 24
+                                        radius: 12
+                                        color: isSel ? Style.surface01Color : Style.surface03Color
+
+                                        Text {
+                                            id: scCountTxt
+                                            anchors.centerIn: parent
+                                            text: String(modelData.trackCount || 0)
+                                            color: (modelData.trackCount || 0) > 0 ? Style.font02Color : Style.font01Color
+                                            font: Style.fontH4
+                                        }
+                                    }
+                                }
+
+                                MouseArea {
+                                    id: svcArea
+                                    anchors.fill: parent
+                                    onClicked: {
+                                        browseView.scOfflineSelectedService = modelData.id
+                                        browseView.scOfflineSelectedPlaylist = ""
+                                        browseView.scOfflineSelectedPlaylistName = ""
+                                        browseView.scOfflineConfirmRemoveKey = ""
+                                        browseView.scOfflineConfirmClearAll = false
+                                        browseView.scOfflineFetchTracks(modelData.id, "")
+                                    }
+                                }
+                            }
+
+                            // Offline playlist sub-items when selected service has offline playlists.
+                            Column {
+                                width: parent.width
+                                visible: isSel && svcPlaylists.length > 0
+                                spacing: 1
+
+                                Rectangle {
+                                    width: parent.width
+                                    height: 40
+                                    color: browseView.scOfflineSelectedPlaylist === "" ? Style.focus01Color : Style.surface02Color
+
+                                    Text {
+                                        anchors {
+                                            verticalCenter: parent.verticalCenter
+                                            left: parent.left
+                                            right: parent.right
+                                            leftMargin: 36
+                                            rightMargin: 12
+                                        }
+                                        text: (typeof root !== "undefined" && root && root.scT)
+                                            ? root.scT("All Cached Tracks")
+                                            : "All Cached Tracks"
+                                        color: Style.font02Color
+                                        font: Style.fontH4
+                                        elide: Text.ElideRight
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        onClicked: {
+                                            browseView.scOfflineSelectedPlaylist = ""
+                                            browseView.scOfflineSelectedPlaylistName = ""
+                                            browseView.scOfflineFetchTracks(modelData.id, "")
+                                        }
+                                    }
+                                }
+
+                                Repeater {
+                                    model: svcPlaylists
+
+                                    Rectangle {
+                                        width: scOfflineServiceList.width
+                                        height: 40
+                                        color: browseView.scOfflineSelectedPlaylist === modelData.id ? Style.focus01Color : Style.surface02Color
+
+                                        Row {
+                                            anchors {
+                                                fill: parent
+                                                leftMargin: 36
+                                                rightMargin: 12
+                                            }
+                                            spacing: 6
+
+                                            Text {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                width: parent.width - scPlCountTxt.implicitWidth - 8
+                                                text: modelData.name || modelData.id
+                                                color: Style.font02Color
+                                                font: Style.fontH4
+                                                elide: Text.ElideRight
+                                            }
+
+                                            Text {
+                                                id: scPlCountTxt
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                text: modelData.downloading
+                                                    ? ((typeof root !== "undefined" && root && root.scT) ? root.scT("Downloading…") : "Downloading…")
+                                                    : ((modelData.cachedCount || 0) + "/" + (modelData.trackCount || 0))
+                                                color: Style.font01Color
+                                                font: Style.fontH5
+                                            }
+                                        }
+
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            onClicked: {
+                                                browseView.scOfflineSelectedService = scSvcCol.svcItem.id
+                                                browseView.scOfflineSelectedPlaylist = modelData.id
+                                                browseView.scOfflineSelectedPlaylistName = modelData.name || modelData.id
+                                                browseView.scOfflineFetchTracks(scSvcCol.svcItem.id, modelData.id)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Stock Engine TIDAL Offline Library switcher when real TIDAL is signed in.
+                    Rectangle {
+                        id: scOfflineStockTidalRow
+                        objectName: "EngineX_OfflineStockTidalButton"
+                        width: parent.width
+                        height: 54
+                        visible: typeof root !== "undefined" && root && !!root.scTidalLoggedIn
+                        color: scOfflineTidalArea.pressed ? Style.focus02Color : Style.surface01Color
+
+                        Row {
+                            anchors {
+                                fill: parent
+                                leftMargin: 12
+                                rightMargin: 12
+                            }
+                            spacing: 10
+
+                            Image {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 28
+                                height: 28
+                                smooth: true
+                                fillMode: Image.PreserveAspectFit
+                                source: (typeof root !== "undefined" && root && root.scIcon) ? root.scIcon("tidal") : ""
+                            }
+
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: parent.width - 42
+                                text: (typeof root !== "undefined" && root && root.scT)
+                                    ? root.scT("TIDAL (Engine)")
+                                    : "TIDAL (Engine)"
+                                color: Style.font02Color
+                                font: Style.fontH3
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        MouseArea {
+                            id: scOfflineTidalArea
+                            anchors.fill: parent
+                            onClicked: browseView.scOfflineStockTidal = true
+                        }
+                    }
+                }
+            }
+
+            // Right column: Cached Offline Tracks for selected service / playlist.
+            Rectangle {
+                id: scOfflineRightPane
+                objectName: "EngineX_OfflineTracksPane"
+                width: parent.width - scOfflineLeftPane.width - 2
+                height: parent.height
+                color: Style.surface01Color
+
+                Column {
+                    anchors.fill: parent
+
+                    // Right header bar
+                    Rectangle {
+                        width: parent.width
+                        height: 56
+                        color: Style.surface02Color
+
+                        Row {
+                            anchors {
+                                fill: parent
+                                leftMargin: 14
+                                rightMargin: 12
+                            }
+                            spacing: 10
+
+                            Image {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 28
+                                height: 28
+                                smooth: true
+                                fillMode: Image.PreserveAspectFit
+                                visible: browseView.scOfflineSelectedService !== ""
+                                source: browseView.scOfflineSelectedService !== "" && typeof root !== "undefined" && root && root.scIcon
+                                    ? root.scIcon(browseView.scOfflineSelectedService)
+                                    : ""
+                            }
+
+                            Column {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: parent.width - 38 - (scOfflineClearBtn.visible ? scOfflineClearBtn.width + 10 : 0) - (scOfflineToastPill.visible ? scOfflineToastPill.width + 10 : 0)
+
+                                Text {
+                                    width: parent.width
+                                    text: {
+                                        const svc = browseView.scOfflineCurrentServiceObj()
+                                        const name = browseView.scOfflineServiceDisplayName(svc)
+                                        return browseView.scOfflineSelectedPlaylistName
+                                            ? (name + " — " + browseView.scOfflineSelectedPlaylistName)
+                                            : name
+                                    }
+                                    color: Style.font02Color
+                                    font: Style.fontH2
+                                    elide: Text.ElideRight
+                                }
+
+                                Text {
+                                    width: parent.width
+                                    text: {
+                                        const svc = browseView.scOfflineCurrentServiceObj()
+                                        return browseView.scOfflineTracks.length + (svc ? (" · " + browseView.scOfflineFormatBytes(svc.totalBytes)) : "")
+                                    }
+                                    color: Style.font01Color
+                                    font: Style.fontH4
+                                    elide: Text.ElideRight
+                                }
+                            }
+
+                            Rectangle {
+                                id: scOfflineToastPill
+                                anchors.verticalCenter: parent.verticalCenter
+                                visible: browseView.scOfflineToast !== ""
+                                height: 32
+                                width: scOfflineToastTxt.implicitWidth + 20
+                                radius: 8
+                                color: Style.focus02Color
+
+                                Text {
+                                    id: scOfflineToastTxt
+                                    anchors.centerIn: parent
+                                    text: browseView.scOfflineToast
+                                    color: Style.font02Color
+                                    font: Style.fontH4
+                                }
+                            }
+
+                            Rectangle {
+                                id: scOfflineClearBtn
+                                objectName: "EngineX_OfflineClearButton"
+                                anchors.verticalCenter: parent.verticalCenter
+                                visible: browseView.scOfflineTracks.length > 0 && browseView.scOfflineSelectedPlaylist === ""
+                                height: 34
+                                width: scOfflineClearTxt.implicitWidth + 20
+                                radius: 8
+                                color: browseView.scOfflineConfirmClearAll
+                                    ? "#b91c1c"
+                                    : (scOfflineClearArea.pressed ? Style.focus02Color : Style.surface03Color)
+
+                                Text {
+                                    id: scOfflineClearTxt
+                                    anchors.centerIn: parent
+                                    text: browseView.scOfflineConfirmClearAll
+                                        ? ((typeof root !== "undefined" && root && root.scT) ? root.scT("Tap again to remove") : "Tap again to remove")
+                                        : ((typeof root !== "undefined" && root && root.scT) ? root.scT("Clear Cache") : "Clear Cache")
+                                    color: Style.font02Color
+                                    font: Style.fontH4
+                                }
+
+                                MouseArea {
+                                    id: scOfflineClearArea
+                                    anchors.fill: parent
+                                    onClicked: browseView.scOfflineClearService(browseView.scOfflineSelectedService)
+                                }
+                            }
+                        }
+                    }
+
+                    // Track list & empty/loading states
+                    Item {
+                        width: parent.width
+                        height: parent.height - 56
+
+                        ListView {
+                            id: scOfflineTrackList
+                            objectName: "EngineX_OfflineTrackList"
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            clip: true
+                            spacing: 4
+                            visible: !browseView.scOfflineLoading && browseView.scOfflineTracks.length > 0
+                            model: browseView.scOfflineTracks
+
+                            delegate: Rectangle {
+                                id: scTrackRow
+                                width: scOfflineTrackList.width
+                                height: 64
+                                radius: 8
+                                color: scTrackRowArea.pressed ? Style.focus01Color : Style.surface02Color
+
+                                readonly property var trackItem: modelData
+                                readonly property var deckIds: (typeof root !== "undefined" && root && root.scDeckList) ? root.scDeckList() : [1, 2]
+                                readonly property bool compactDecks: deckIds.length > 2 || width < 560
+                                readonly property bool removeArmed: browseView.scOfflineConfirmRemoveKey === (trackItem.service + ":" + trackItem.id)
+
+                                // Row tap loads to first available deck.
+                                MouseArea {
+                                    id: scTrackRowArea
+                                    anchors.fill: parent
+                                    onClicked: {
+                                        const firstDeck = scTrackRow.deckIds.length > 0 ? scTrackRow.deckIds[0] : 1
+                                        browseView.scOfflineLoadToDeck(firstDeck, scTrackRow.trackItem.path)
+                                    }
+                                }
+
+                                Row {
+                                    anchors {
+                                        fill: parent
+                                        leftMargin: 10
+                                        rightMargin: 8
+                                    }
+                                    spacing: 10
+
+                                    // Format badge
+                                    Rectangle {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 48
+                                        height: 26
+                                        radius: 6
+                                        color: Style.surface03Color
+
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: modelData.format || "AUDIO"
+                                            color: Style.font02Color
+                                            font: Style.fontH5
+                                        }
+                                    }
+
+                                    // Title + metadata line
+                                    Column {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: Math.max(120, parent.width - 48 - scActionRow.width - 20)
+                                        spacing: 2
+
+                                        Text {
+                                            width: parent.width
+                                            text: modelData.title || modelData.id
+                                            color: Style.font02Color
+                                            font: Style.fontH2
+                                            elide: Text.ElideRight
+                                        }
+
+                                        Text {
+                                            width: parent.width
+                                            text: {
+                                                const parts = []
+                                                if (modelData.artist) parts.push(modelData.artist)
+                                                if (modelData.bpm > 0) parts.push(Math.round(modelData.bpm * 10) / 10 + " BPM")
+                                                if (modelData.key) parts.push(modelData.key)
+                                                const dur = browseView.scOfflineFormatDuration(modelData.duration)
+                                                if (dur) parts.push(dur)
+                                                return parts.join(" · ")
+                                            }
+                                            color: Style.font01Color
+                                            font: Style.fontH4
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+
+                                    // Dynamic deck load buttons + remove button
+                                    Row {
+                                        id: scActionRow
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        spacing: 6
+
+                                        Repeater {
+                                            model: deckIds
+
+                                            Rectangle {
+                                                height: 38
+                                                width: compactDecks ? 42 : 74
+                                                radius: 8
+                                                color: scDeckBtnArea.pressed ? Style.focus02Color : Style.focus01Color
+
+                                                Text {
+                                                    anchors.centerIn: parent
+                                                    text: browseView.scOfflineDeckLabel(modelData, compactDecks)
+                                                    color: Style.font02Color
+                                                    font: Style.fontH4
+                                                }
+
+                                                MouseArea {
+                                                    id: scDeckBtnArea
+                                                    anchors.fill: parent
+                                                    onClicked: browseView.scOfflineLoadToDeck(modelData, scTrackRow.trackItem.path)
+                                                }
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            height: 38
+                                            width: removeArmed ? Math.max(72, scRemoveTxt.implicitWidth + 16) : 38
+                                            radius: 8
+                                            color: removeArmed
+                                                ? "#b91c1c"
+                                                : (scRemoveBtnArea.pressed ? Style.focus02Color : Style.surface03Color)
+
+                                            Text {
+                                                id: scRemoveTxt
+                                                anchors.centerIn: parent
+                                                text: removeArmed
+                                                    ? ((typeof root !== "undefined" && root && root.scT) ? root.scT("Confirm") : "Confirm")
+                                                    : "×"
+                                                color: Style.font02Color
+                                                font: removeArmed ? Style.fontH4 : Style.fontH2
+                                            }
+
+                                            MouseArea {
+                                                id: scRemoveBtnArea
+                                                anchors.fill: parent
+                                                onClicked: browseView.scOfflineRemoveTrack(scTrackRow.trackItem.service, scTrackRow.trackItem.id, scTrackRow.trackItem.path)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Loading / Error / Empty state message
+                        Text {
+                            objectName: "EngineX_OfflineEmptyHint"
+                            anchors {
+                                centerIn: parent
+                                leftMargin: 32
+                                rightMargin: 32
+                            }
+                            width: Math.min(parent.width - 64, 520)
+                            horizontalAlignment: Text.AlignHCenter
+                            wrapMode: Text.WordWrap
+                            visible: browseView.scOfflineLoading || browseView.scOfflineTracks.length === 0
+                            color: Style.font01Color
+                            font: Style.fontH2
+                            text: {
+                                if (browseView.scOfflineLoading) {
+                                    return (typeof root !== "undefined" && root && root.scT) ? root.scT("Loading…") : "Loading…"
+                                }
+                                if (browseView.scOfflineError !== "") {
+                                    return browseView.scOfflineError
+                                }
+                                return (typeof root !== "undefined" && root && root.scT)
+                                    ? root.scT("No cached tracks yet — play or download tracks from this service to listen offline")
+                                    : "No cached tracks yet — play or download tracks from this service to listen offline"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+"""
+
+
 class PatchDict(dict):
     def __setitem__(self, k, v):
         if k in self:
@@ -10829,13 +11751,24 @@ def edits(dev: bool):
             "        useOriginal: scMark !== \"\"\n"
             '        source: scMark !== "" ? scMark : (row.modelData.providerIconUri ?? "")\n',
         )],
-        # The mark beside an offline TIDAL playlist is the slot's too (the selected service's, as a deck with no service on record).
-        **({v + "BrowseView/Components/BreadcrumbView/BreadcrumbViewListEntryDelegate.qml": [(
-            'source: "qrc:/Skins/UIKit/Icons/SourceTIDAL.png"\n',
-            'readonly property string scMark: root.scSlotIcon("TIDAL", 0)\n'
-            "            useOriginal: scMark !== \"\"\n"
-            '            source: scMark !== "" ? scMark : "qrc:/Skins/UIKit/Icons/SourceTIDAL.png"\n',
-        )]}),
+        # Stock ListsModel.TidalOfflinePlaylist (BreadcrumbViewListEntryDelegate.qml TidalIcon)
+        # belongs exclusively to Engine's own TIDAL offline rows and must keep SourceTIDAL.png
+        # (never substitute scSlotIcon, which bled Spotify/Deezer/NetEase icons onto "Tidal").
+        v + "BrowseView/BrowseView.qml": [(
+            '                missingContentHint: "No Tracks Found"\n'
+            '                hasSearch: true\n'
+            '            }\n'
+            '        }\n'
+            '    ]\n'
+            '}\n',
+            '                missingContentHint: "No Tracks Found"\n'
+            '                hasSearch: true\n'
+            '            }\n'
+            '        }\n'
+            '    ]\n'
+            + OFFLINE_LIBRARY_OVERLAY +
+            '}\n',
+        )],
         # rb-bridge converts rekordbox media at mount. Engine's own slow import of a
         # large library corrupted m.db, so always take the prompt's "Ignore" branch.
         ROOT + "Items/MessageBoxes/RekordBoxImportDialog.qml": [(
