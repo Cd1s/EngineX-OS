@@ -3186,11 +3186,7 @@ func (g *tidalGateway) stream(w http.ResponseWriter, r *http.Request) {
 		mime := localMIMEs[localCodecs[strings.ToLower(path.Ext(ref.file))]]
 		w.Header().Set("Content-Type", mime)
 		if ref.track.CoverURL != "" { // a rekordbox computer's cover
-			if g.coverStaged(id) {
-				touchCoverLoading()
-			} else {
-				g.stageAlbumArtLater(id, ref.track)
-			}
+			g.stageAlbumArtLater(id, ref.track)
 		}
 		if cp := rbxRunning(ref.file); cp != nil { // a rekordbox track still being copied
 			cp.serve(w, r)

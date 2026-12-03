@@ -1237,9 +1237,9 @@ static void write_text_file(const char *path, const char *text)
     assert(fclose(f) == 0);
 }
 
-static void test_sc5000_card2_jp07_binding(void)
+static void test_jp07_card2_dac_binding(void)
 {
-    char dir[] = "/tmp/phono-sc5000-XXXXXX";
+    char dir[] = "/tmp/phono-jp07-XXXXXX";
     assert(mkdtemp(dir) != NULL);
 
     char pcode[128], sysfs[128], c0[160], c1[160], c2[160], c3[160], p[192];
@@ -1359,7 +1359,7 @@ int main(void)
     test_secondary_hw_opened_first();
     test_close_rebind_during_active_write_tsan();
     test_non_primary_waitfree_under_churn_tsan();
-    test_sc5000_card2_jp07_binding();
+    test_jp07_card2_dac_binding();
     puts("test_phono_output ALL PASS");
     return 0;
 }
