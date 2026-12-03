@@ -3726,6 +3726,9 @@ func (s *Server) shadowLegacy(role string, now time.Time, all bool, lines ...[]i
 			}
 		}
 	}
+	if len(consoleLines) == 0 {
+		yieldEmptyPeersForCDJs(placed, shadowDecks, devices, now)
+	}
 	for _, deck := range shadowDecks {
 		p, ok := placed[deck]
 		if !ok {
@@ -3845,7 +3848,7 @@ func (s *Server) shadowLegacy(role string, now time.Time, all bool, lines ...[]i
 			d.Path = f // the CDJ plays from this deck's own drive (#63): no copy
 			d.ID = fmt.Sprintf("cdj:own:%d", dev.TrackID)
 		} else if dev.TrackID != 0 {
-			host := sourceHost(export, devices, dev.SourcePlayer)
+			host := sourceHostForDevice(export, devices, dev)
 			why := ""
 			if !all {
 				why = cdjFallback(dev, host, "")
@@ -3900,6 +3903,84 @@ func liveCDJs(devices []prolink.Device, now time.Time) []prolink.Device {
 	return cdjs
 }
 
+func peerDeckLoaded(p peerDeck) bool {
+	return p.Net != "" || p.Key != "" || p.Playing || p.Title != "" || p.Loading
+}
+
+func cdjLoaded(dev prolink.Device) bool {
+	return dev.TrackID != 0 || dev.Playing
+}
+
+func cdjPriority(dev prolink.Device) int {
+	switch {
+	case dev.Playing:
+		return 2
+	case dev.TrackID != 0:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// yieldEmptyPeersForCDJs frees unloaded EngineX peer deck slots when a live
+// Pro DJ Link CDJ/XDJ has a track loaded or playing, so linking two SC6000s to
+// an XDJ-AZ does not hide the XDJ-AZ's shadow waveforms behind empty layers.
+// Loaded EngineX peer decks are never evicted, and when no CDJ/XDJ is loaded
+// empty peer slots are left intact.
+func yieldEmptyPeersForCDJs(placed map[int]peerDeck, shadowDecks []int, devices []prolink.Device, now time.Time) {
+	cdjs := liveCDJs(devices, now)
+	var loaded []prolink.Device
+	for _, dev := range cdjs {
+		if cdjLoaded(dev) {
+			loaded = append(loaded, dev)
+		}
+	}
+	if len(loaded) == 0 {
+		return
+	}
+	freeCount := 0
+	for _, deck := range shadowDecks {
+		if _, ok := placed[deck]; !ok {
+			freeCount++
+		}
+	}
+	if freeCount >= len(loaded) {
+		return
+	}
+	// Pass 1: yield an empty slot whose deck number matches a loaded CDJ/XDJ.
+	for _, dev := range loaded {
+		if freeCount >= len(loaded) {
+			return
+		}
+		deck := int(dev.Number)
+		if !slices.Contains(shadowDecks, deck) {
+			continue
+		}
+		if p, ok := placed[deck]; ok && !peerDeckLoaded(p) {
+			delete(placed, deck)
+			freeCount++
+		}
+	}
+	// Pass 2: yield remaining empty slots — active empty layers first so
+	// 2-waveform Paired Player does not stay pinned to an empty peer layer
+	// while a loaded CDJ/XDJ sits on the other slot — in cdjDecks preferred
+	// slot order (Deck 2 before Deck 4).
+	for _, wantActive := range []bool{true, false} {
+		for _, deck := range []int{2, 4, 1, 3} {
+			if freeCount >= len(loaded) {
+				return
+			}
+			if !slices.Contains(shadowDecks, deck) {
+				continue
+			}
+			if p, ok := placed[deck]; ok && !peerDeckLoaded(p) && p.Active == wantActive {
+				delete(placed, deck)
+				freeCount++
+			}
+		}
+	}
+}
+
 // cdjDecks puts the CDJs on the free shadow decks: on their own player number
 // when it is free, the rest on what is left, Deck 2 first. A lone CDJ next to
 // a 1+3 player then shows beside Deck 1 also in the 2-waveform layout.
@@ -3916,6 +3997,22 @@ func cdjDecks(devices []prolink.Device, free []int, now time.Time, lines ...[]in
 		}
 		return out
 	}
+	if len(free) == 0 {
+		return out
+	}
+	// When more CDJs exist than free shadow slots, prefer playing and loaded
+	// decks over idle ones (preserving player-number order among equal states).
+	if len(cdjs) > len(free) {
+		ranked := slices.Clone(cdjs)
+		slices.SortStableFunc(ranked, func(a, b prolink.Device) int {
+			if pa, pb := cdjPriority(a), cdjPriority(b); pa != pb {
+				return pb - pa
+			}
+			return int(a.Number) - int(b.Number)
+		})
+		cdjs = ranked[:len(free)]
+		slices.SortFunc(cdjs, func(a, b prolink.Device) int { return int(a.Number) - int(b.Number) })
+	}
 	var rest []prolink.Device
 	for _, dev := range cdjs {
 		if deck := int(dev.Number); slices.Contains(free, deck) {
@@ -3930,6 +4027,16 @@ func cdjDecks(devices []prolink.Device, free []int, now time.Time, lines ...[]in
 		}
 	}
 	return out
+}
+
+func sourceHostForDevice(st prolink.ExportStatus, devices []prolink.Device, dev prolink.Device) net.IP {
+	if host := sourceHost(st, devices, dev.SourcePlayer); host != nil {
+		return host
+	}
+	if dev.Address != "" && strings.HasPrefix(strings.ToUpper(dev.Name), "XDJ-") {
+		return net.ParseIP(dev.Address)
+	}
+	return nil
 }
 
 // sourceHost is the player whose media holds a CDJ's track: another player,

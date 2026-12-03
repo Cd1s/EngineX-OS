@@ -243,6 +243,9 @@ func (s *Server) shadowComposeDisplay(role string, now time.Time, lines ...[]int
 		}
 		candidates = append(candidates, deck)
 	}
+	if len(consoleLines) == 0 {
+		yieldEmptyPeersForCDJs(peers, candidates, s.mergedDevices(), now)
+	}
 	for _, deck := range candidates {
 		p, ok := peers[deck]
 		if !ok {
@@ -296,7 +299,7 @@ func (s *Server) cdjDisplayDeck(dev prolink.Device, deck int, lineIn bool, why s
 	if dev.TrackID != 0 {
 		host := net.ParseIP(dev.Address)
 		if dev.SourcePlayer != dev.Number {
-			host = sourceHost(prolink.ExportStatus{}, devices, dev.SourcePlayer)
+			host = sourceHostForDevice(prolink.ExportStatus{}, devices, dev)
 		}
 		version := ""
 		if s.loadUI().ProlinkShare && s.prolinkExport != nil {

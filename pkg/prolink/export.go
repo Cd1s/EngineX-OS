@@ -41,6 +41,11 @@ type ExportConfig struct {
 	// Peers lists Pro DJ Link devices seen on the LAN; the export binds to the
 	// interface that reaches them (see exportIdentity).
 	Peers func() []net.IP
+	// AllowLinkOnly lets the exporter join Pro DJ Link (UDP 50000-50002
+	// keepalives, status, beat, and tempo master) even when Root is empty
+	// and no local Rekordbox/Engine drive is mounted yet, advertising no
+	// local media until Rebind upgrades on drive arrival.
+	AllowLinkOnly bool
 }
 
 type ExportStatus struct {
@@ -227,7 +232,7 @@ func (e *Exporter) SetDeck(d ExportDeck, decks ...ExportDeck) {
 	}
 	moved := !slices.Equal(oldPlayers, r.players)
 	r.mu.Unlock()
-	if old != r.number() {
+	if old != r.number() && r.db != nil {
 		r.db.closeClients()
 	}
 	if moved {
@@ -349,18 +354,24 @@ func (e *Exporter) Rebind() error {
 	ipChanged := err == nil && !ip.Equal(e.run.ip)
 	e.run.mu.Lock()
 	mounted := e.run.mounted
+	linkOnly := e.run.linkOnly
 	e.run.mu.Unlock()
 	if !ipChanged && mounted && e.cfg.Root != "" {
 		return nil
 	}
 	if e.cfg.Root == "" {
-		roots := MountedExports()
+		roots := mountedExports()
 		if len(roots) == 0 {
-			e.run.close()
-			e.run = nil
-			return nil
-		}
-		if !ipChanged && mounted && roots[0] == e.run.nfs.Root {
+			if e.cfg.AllowLinkOnly {
+				if !ipChanged && linkOnly {
+					return nil
+				}
+			} else {
+				e.run.close()
+				e.run = nil
+				return nil
+			}
+		} else if !ipChanged && mounted && !linkOnly && e.run.nfs != nil && roots[0] == e.run.nfs.Root {
 			return nil
 		}
 	}
@@ -386,7 +397,15 @@ func (e *Exporter) Status() ExportStatus {
 		players = append(players, strconv.Itoa(int(n)))
 	}
 	r.mu.Unlock()
-	return ExportStatus{Enabled: true, Number: r.number(), Players: strings.Join(players, ","), Root: r.nfs.Root, DBAddress: r.db.Addr().String(), PortmapPort: r.nfs.PortmapPort(), DiscoveryAddress: r.discovery.LocalAddr().String(), StatusAddress: r.status.LocalAddr().String()}
+	st := ExportStatus{Enabled: true, Number: r.number(), Players: strings.Join(players, ","), DiscoveryAddress: r.discovery.LocalAddr().String(), StatusAddress: r.status.LocalAddr().String()}
+	if r.nfs != nil {
+		st.Root = r.nfs.Root
+		st.PortmapPort = r.nfs.PortmapPort()
+	}
+	if r.db != nil {
+		st.DBAddress = r.db.Addr().String()
+	}
+	return st
 }
 
 // TrackPath is the file behind track id of the export this deck serves (the id
@@ -394,7 +413,7 @@ func (e *Exporter) Status() ExportStatus {
 func (e *Exporter) TrackPath(id uint32) string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.run == nil {
+	if e.run == nil || e.run.lib == nil || e.run.nfs == nil {
 		return ""
 	}
 	for _, t := range e.run.lib.Tracks {
@@ -412,12 +431,24 @@ func (e *Exporter) TrackPath(id uint32) string {
 }
 
 type exportPeer struct {
-	number byte
-	name   string
-	seen   time.Time
-	ip     net.IP
-	first  time.Time // its first keepalive
-	heard  bool      // it has sent us a status packet
+	number    byte
+	name      string
+	seen      time.Time
+	ip        net.IP
+	first     time.Time // its first keepalive
+	heard     bool      // it has sent us a status packet
+	sixPlayer bool      // supports 6-player Pro DJ Link (CDJ-3000 / XDJ-AZ / model code != 0)
+}
+
+func peerSupportsSix(name string, pkt []byte) bool {
+	if len(pkt) > 0x35 && pkt[0x35] != 0 {
+		return true
+	}
+	if len(pkt) > 0x24 && pkt[0x24] >= 5 && pkt[0x24] <= 6 {
+		return true
+	}
+	u := strings.ToUpper(name)
+	return strings.HasPrefix(u, "CDJ-3000") || strings.HasPrefix(u, "XDJ-AZ")
 }
 
 // exportFirmware is the least firmware version the status packets announce.
@@ -460,6 +491,7 @@ type exportRun struct {
 	player                   byte
 	probed                   bool
 	mounted                  bool
+	linkOnly                 bool // active Pro DJ Link presence without a local USB/Engine export root
 	first                    bool
 	statusCounter            uint32
 	firmware                 string    // the newest firmware a player on the link reported, "" before any
@@ -510,6 +542,9 @@ func (r *exportRun) hasPeers() bool {
 	defer r.mu.Unlock()
 	return r.hasLivePeersLocked(time.Now())
 }
+
+// mountedExports is MountedExports; tests override it to simulate drive arrival/removal.
+var mountedExports = MountedExports
 
 // MountedExports does no polling and accepts read-only mounts too. Exporting
 // never changes Engine's database or the Rekordbox drive.
@@ -643,86 +678,107 @@ func exportIdentity(cfg ExportConfig) (net.IP, net.HardwareAddr, net.IP, *net.IP
 
 func startExport(cfg ExportConfig, deck ExportDeck, decks []ExportDeck) (*exportRun, error) {
 	root := cfg.Root
+	linkOnly := false
 	if root == "" {
-		roots := MountedExports()
+		roots := mountedExports()
 		if len(roots) == 0 {
-			return nil, errors.New("prolink: mount a Rekordbox USB export first")
-		}
-		root = roots[0]
-		if root == StreamExportRoot {
-			if err := os.MkdirAll(root, 0755); err != nil {
-				return nil, err
+			if !cfg.AllowLinkOnly {
+				return nil, errors.New("prolink: mount a Rekordbox USB export first")
+			}
+			linkOnly = true
+		} else {
+			root = roots[0]
+			if root == StreamExportRoot {
+				if err := os.MkdirAll(root, 0755); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
-	root, err := filepath.Abs(root)
-	if err != nil {
-		return nil, err
-	}
-	if st, err := os.Lstat(root); err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
-		return nil, errors.New("prolink: export root must be a real directory")
-	}
-	// An Engine-only drive gets an export.pdb for the CDJs; a real rekordbox export is left alone.
-	if err := SyncEngineToPioneerExport(root); err != nil {
-		return nil, err
-	}
-	nfs := &NFSServer{Root: root, StreamDirs: StreamDirs}
-	resolveExportPDB := func(pdir string) (string, error) {
-		rel := ""
-		for _, part := range []string{pdir, "rekordbox", "export.pdb"} {
-			var status uint32
-			rel, status = nfs.child(rel, part)
-			if status != nfsOK {
-				return "", errors.New("prolink: invalid export.pdb path")
+	var (
+		nfs            *NFSServer
+		lib            *rekordbox.Library
+		pdb            string
+		pdbInfo        os.FileInfo
+		capacity, free uint64
+		err            error
+	)
+	if !linkOnly {
+		root, err = filepath.Abs(root)
+		if err != nil {
+			return nil, err
+		}
+		if st, err := os.Lstat(root); err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
+			return nil, errors.New("prolink: export root must be a real directory")
+		}
+		// An Engine-only drive gets an export.pdb for the CDJs; a real rekordbox export is left alone.
+		if err := SyncEngineToPioneerExport(root); err != nil {
+			return nil, err
+		}
+		nfs = &NFSServer{Root: root, StreamDirs: StreamDirs}
+		resolveExportPDB := func(pdir string) (string, error) {
+			rel := ""
+			for _, part := range []string{pdir, "rekordbox", "export.pdb"} {
+				var status uint32
+				rel, status = nfs.child(rel, part)
+				if status != nfsOK {
+					return "", errors.New("prolink: invalid export.pdb path")
+				}
+				if _, status = nfs.stat(rel); status != nfsOK {
+					return "", errors.New("prolink: export.pdb must not follow symlinks")
+				}
 			}
-			if _, status = nfs.stat(rel); status != nfsOK {
-				return "", errors.New("prolink: export.pdb must not follow symlinks")
+			return rel, nil
+		}
+		rel, err := resolveExportPDB("PIONEER")
+		if err != nil {
+			if dotRel, dotErr := resolveExportPDB(".PIONEER"); dotErr == nil {
+				rel, err = dotRel, nil
 			}
 		}
-		return rel, nil
-	}
-	rel, err := resolveExportPDB("PIONEER")
-	if err != nil {
-		if dotRel, dotErr := resolveExportPDB(".PIONEER"); dotErr == nil {
-			rel, err = dotRel, nil
+		if err != nil {
+			return nil, err
 		}
-	}
-	if err != nil {
-		return nil, err
-	}
-	pdb := filepath.Join(root, rel)
-	fs, err := os.OpenRoot(root)
-	if err != nil {
-		return nil, err
-	}
-	defer fs.Close()
-	f, err := fs.Open(rel)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() {
-		return nil, errors.New("prolink: export.pdb must be a regular file")
-	}
-	lib, err := rekordbox.ParsePDB(f, st.Size())
-	if err != nil {
-		return nil, err
-	}
-	if err := lib.Validate(); err != nil {
-		return nil, err
-	}
-	for i := range lib.Tracks {
-		t := &lib.Tracks[i]
-		for _, p := range []*string{&t.Path, &t.AnalysisPath} {
-			if *p == "" {
-				continue
+		pdb = filepath.Join(root, rel)
+		fs, err := os.OpenRoot(root)
+		if err != nil {
+			return nil, err
+		}
+		defer fs.Close()
+		f, err := fs.Open(rel)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		st, err := f.Stat()
+		if err != nil || !st.Mode().IsRegular() {
+			return nil, errors.New("prolink: export.pdb must be a regular file")
+		}
+		pdbInfo = st
+		lib, err = rekordbox.ParsePDB(f, st.Size())
+		if err != nil {
+			return nil, err
+		}
+		if err := lib.Validate(); err != nil {
+			return nil, err
+		}
+		for i := range lib.Tracks {
+			t := &lib.Tracks[i]
+			for _, p := range []*string{&t.Path, &t.AnalysisPath} {
+				if *p == "" {
+					continue
+				}
+				rel, ok := SafeRel(*p)
+				if !ok {
+					return nil, fmt.Errorf("prolink: unsafe path in track %d", t.ID)
+				}
+				*p = "/" + filepath.ToSlash(rel)
 			}
-			rel, ok := SafeRel(*p)
-			if !ok {
-				return nil, fmt.Errorf("prolink: unsafe path in track %d", t.ID)
-			}
-			*p = "/" + filepath.ToSlash(rel)
+		}
+		var disk syscall.Statfs_t
+		if syscall.Statfs(root, &disk) == nil {
+			capacity = uint64(disk.Blocks) * uint64(disk.Bsize)
+			free = uint64(disk.Bavail) * uint64(disk.Bsize)
 		}
 	}
 	ip, mac, broadcast, network, err := exportIdentity(cfg)
@@ -735,13 +791,10 @@ func startExport(cfg ExportConfig, deck ExportDeck, decks []ExportDeck) (*export
 		}
 		return net.JoinHostPort(ip.String(), port)
 	}
-	r := &exportRun{network: network, observe: cfg.Observe, nfs: nfs, deck: deck, decks: decks, ip: ip, mac: mac, lib: lib, pdb: pdb, pdbInfo: st, peers: make(map[string]exportPeer), mounted: true, done: make(chan struct{}), wake: make(chan struct{}, 1), beatWake: make(chan struct{}, 1), statusWake: make(chan struct{}, 1)}
-	var disk syscall.Statfs_t
-	if syscall.Statfs(root, &disk) == nil {
-		r.capacity = uint64(disk.Blocks) * uint64(disk.Bsize)
-		r.free = uint64(disk.Bavail) * uint64(disk.Bsize)
+	r := &exportRun{network: network, observe: cfg.Observe, nfs: nfs, deck: deck, decks: decks, ip: ip, mac: mac, lib: lib, pdb: pdb, pdbInfo: pdbInfo, capacity: capacity, free: free, peers: make(map[string]exportPeer), mounted: !linkOnly, linkOnly: linkOnly, done: make(chan struct{}), wake: make(chan struct{}, 1), beatWake: make(chan struct{}, 1), statusWake: make(chan struct{}, 1)}
+	if nfs != nil {
+		nfs.Available = r.mediaAvailable
 	}
-	nfs.Available = r.mediaAvailable
 	discoveryAddress := cfg.DiscoveryAddr
 	if discoveryAddress == "" {
 		discoveryAddress = "0.0.0.0:50000"
@@ -766,17 +819,19 @@ func startExport(cfg ExportConfig, deck ExportDeck, decks []ExportDeck) (*export
 		return nil, err
 	}
 	r.media = &net.UDPAddr{IP: r.announce.IP, Port: 50002}
-	if err = nfs.Listen(address(cfg.PortmapAddr, "111")); err != nil {
-		r.status.Close()
-		r.discovery.Close()
-		return nil, err
-	}
-	r.db = &DBServer{Library: lib, Number: r.number}
-	if err = r.db.Listen(address(cfg.DBAddr, "12523")); err != nil {
-		nfs.Close()
-		r.status.Close()
-		r.discovery.Close()
-		return nil, err
+	if !linkOnly {
+		if err = nfs.Listen(address(cfg.PortmapAddr, "111")); err != nil {
+			r.status.Close()
+			r.discovery.Close()
+			return nil, err
+		}
+		r.db = &DBServer{Library: lib, Number: r.number}
+		if err = r.db.Listen(address(cfg.DBAddr, "12523")); err != nil {
+			nfs.Close()
+			r.status.Close()
+			r.discovery.Close()
+			return nil, err
+		}
 	}
 	probe := cfg.ProbeDuration
 	if probe <= 0 {
@@ -855,24 +910,37 @@ func (r *exportRun) close() {
 	r.mu.Lock()
 	r.player, r.players = 0, nil
 	r.mu.Unlock()
-	r.db.Close()
-	r.nfs.Close()
+	if r.db != nil {
+		r.db.Close()
+	}
+	if r.nfs != nil {
+		r.nfs.Close()
+	}
 	r.wg.Wait()
 }
 func (r *exportRun) chooseLocked(now time.Time) {
-	used := [5]bool{}
+	used := [7]bool{}
+	playerPeers := 0
+	allowSix := true
 	for key, p := range r.peers {
 		if now.Sub(p.seen) > 10*time.Second {
 			delete(r.peers, key)
 		} else {
-			if p.number <= 4 {
+			if p.number >= 1 && p.number <= 6 {
 				used[p.number] = true
+				playerPeers++
+				if !p.sixPlayer {
+					allowSix = false
+				}
 			}
 		}
 	}
+	allowSix = playerPeers > 0 && allowSix
 	for n, until := range r.given {
 		if now.Before(until) {
-			used[n] = true // 1-4: only ours are given
+			if n >= 1 && n <= 6 {
+				used[n] = true
+			}
 		} else {
 			delete(r.given, n)
 		}
@@ -880,7 +948,7 @@ func (r *exportRun) chooseLocked(now time.Time) {
 	r.first = len(r.peers) == 0
 	old := r.player
 	r.player, r.players = 0, nil
-	if !r.probed || !r.mounted || now.Before(r.floodUntil) {
+	if !r.probed || (!r.linkOnly && !r.mounted) || now.Before(r.floodUntil) {
 		return
 	}
 	// Each deck is the player of its own number, unless a player holds it (#198).
@@ -895,12 +963,21 @@ func (r *exportRun) chooseLocked(now time.Time) {
 		return
 	}
 	// No decks, or players hold all their numbers: one free number of our own.
-	if old > 0 && !used[old] {
+	// Stay in 1..4 on legacy 4-player networks; fall back to 5..6 on 6-player
+	// networks (CDJ-3000 / XDJ-AZ) when 1..4 are occupied.
+	if old > 0 && (old <= 4 || allowSix && old <= 6) && !used[old] {
 		r.player = old
 	}
 	for n := byte(4); n > 0 && r.player == 0; n-- {
 		if !used[n] {
 			r.player = n
+		}
+	}
+	if allowSix {
+		for n := byte(6); n >= 5 && r.player == 0; n-- {
+			if !used[n] {
+				r.player = n
+			}
 		}
 	}
 	if r.player != 0 {
@@ -973,10 +1050,12 @@ func (r *exportRun) receivePeers() {
 			r.player, r.players = 0, nil
 			r.floodUntil = time.Now().Add(10 * time.Second) // resume after the bounded peer window expires
 			r.mu.Unlock()
-			r.db.closeClients()
+			if r.db != nil {
+				r.db.closeClients()
+			}
 			continue
 		}
-		p := exportPeer{number: d.Number, name: d.Name, seen: time.Now(), ip: append(net.IP(nil), addr.IP...)}
+		p := exportPeer{number: d.Number, name: d.Name, seen: time.Now(), ip: append(net.IP(nil), addr.IP...), sixPlayer: peerSupportsSix(d.Name, b[:n])}
 		if old, ok := r.peers[key]; ok {
 			p.first, p.heard = old.first, old.heard
 		} else {
@@ -985,7 +1064,7 @@ func (r *exportRun) receivePeers() {
 		r.peers[key] = p
 		old, oldPlayers := r.player, r.players
 		// No disk, menu work, or periodic timer on the collision path.
-		if r.oursLocked(d.Number) {
+		if r.oursLocked(d.Number) || (r.player == 0 && p.sixPlayer) || (r.player > 4 && !p.sixPlayer) {
 			r.chooseLocked(time.Now())
 		}
 		changed, moved := old != r.player, !slices.Equal(oldPlayers, r.players)
@@ -999,7 +1078,7 @@ func (r *exportRun) receivePeers() {
 // renumbered ends dbserver sessions when our first number changed (they asked
 // that player) and announces at once when any of our numbers did.
 func (r *exportRun) renumbered(changed, moved bool) {
-	if changed {
+	if changed && r.db != nil {
 		r.db.closeClients()
 	}
 	if moved {
@@ -1083,7 +1162,7 @@ func (r *exportRun) receiveMedia(c *net.UDPConn) {
 		if r.network.Contains(addr.IP) {
 			r.heardLocked(addr.IP, b[:n])
 		}
-		if b[10] == 5 && r.player != 0 && b[0x2b] == r.player && b[0x2f] == 3 {
+		if b[10] == 5 && r.player != 0 && !r.linkOnly && r.mounted && r.nfs != nil && r.lib != nil && b[0x2b] == r.player && b[0x2f] == 3 {
 			r.sendLocked(r.status, r.mediaPacket(), addr)
 		}
 		r.mu.Unlock()
@@ -1239,6 +1318,13 @@ func (r *exportRun) observeLoop() {
 					}
 					r.mu.Unlock()
 					if source == nil && d.SourcePlayer != 0 {
+						// An all-in-one XDJ (XDJ-AZ/XDJ-XZ) hosts its own USB slots on its
+						// own IP even when SourcePlayer names an unexposed internal deck.
+						if strings.HasPrefix(strings.ToUpper(d.Name), "XDJ-") {
+							source = net.ParseIP(d.Address)
+						}
+					}
+					if source == nil && d.SourcePlayer != 0 {
 						ready = false
 					}
 					if source != nil {
@@ -1293,11 +1379,21 @@ func (r *exportRun) announceLoop(probe time.Duration) {
 		case <-r.done:
 			return
 		case <-timer.C:
-			st, err := os.Stat(r.pdb)
+			var (
+				st  os.FileInfo
+				err error
+			)
+			if r.pdb != "" {
+				st, err = os.Stat(r.pdb)
+			}
 			now := time.Now()
 			r.mu.Lock()
 			r.probed = true
-			r.mounted = err == nil && os.SameFile(r.pdbInfo, st) && r.pdbInfo.ModTime().Equal(st.ModTime()) && r.pdbInfo.Size() == st.Size()
+			if r.pdb != "" {
+				r.mounted = err == nil && os.SameFile(r.pdbInfo, st) && r.pdbInfo.ModTime().Equal(st.ModTime()) && r.pdbInfo.Size() == st.Size()
+			} else {
+				r.mounted = false
+			}
 			r.chooseLocked(now)
 			hasPeers := r.hasLivePeersLocked(now)
 			r.mu.Unlock()
@@ -1309,17 +1405,27 @@ func (r *exportRun) announceLoop(probe time.Duration) {
 			syncStatusTicker(r.hasPeers())
 			continue
 		case <-ticker.C:
-			st, err := os.Stat(r.pdb)
+			var (
+				st  os.FileInfo
+				err error
+			)
+			if r.pdb != "" {
+				st, err = os.Stat(r.pdb)
+			}
 			now := time.Now()
 			r.mu.Lock()
 			old := r.player
-			r.mounted = err == nil && os.SameFile(r.pdbInfo, st) && r.pdbInfo.ModTime().Equal(st.ModTime()) && r.pdbInfo.Size() == st.Size()
+			if r.pdb != "" {
+				r.mounted = err == nil && os.SameFile(r.pdbInfo, st) && r.pdbInfo.ModTime().Equal(st.ModTime()) && r.pdbInfo.Size() == st.Size()
+			} else {
+				r.mounted = false
+			}
 			r.chooseLocked(now)
 			changed := old != r.player
 			hasPeers := r.hasLivePeersLocked(now)
 			r.mu.Unlock()
 			syncStatusTicker(hasPeers)
-			if changed {
+			if changed && r.db != nil {
 				r.db.closeClients()
 			}
 		case <-r.wake:
@@ -1334,7 +1440,7 @@ func (r *exportRun) announceLoop(probe time.Duration) {
 		}
 		r.mu.Unlock()
 		r.mu.Lock()
-		if r.player != 0 {
+		if r.player != 0 && !r.linkOnly && r.mounted && r.nfs != nil && r.lib != nil {
 			r.sendLocked(r.status, r.mediaPacket(), r.media)
 		}
 		r.mu.Unlock()
@@ -1412,7 +1518,7 @@ func (r *exportRun) statusFor(n byte, d ExportDeck, unit bool) []byte {
 	// "Linked to player with older firmware" whatever 7c-7f say (prolink-go, #198).
 	// 0xb7: a CDJ-3000's media presence, the USB bit (we only send while mounted).
 	b[0xb6], b[0xb7] = 1, 2
-	if n != r.player { // the media is our first player's
+	if r.linkOnly || n != r.player { // media-less link mode, or non-primary deck player
 		b[0x6f], b[0x75], b[0xb7] = 4, 0, 0
 	}
 	for _, off := range []int{0x8c, 0x98, 0xc0, 0xc4} {

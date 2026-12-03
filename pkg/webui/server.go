@@ -353,7 +353,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.syncSpotifyMDNS(initUI)
 	s.prolinkRetryWG.Add(1)
 	go s.retryExport(10*time.Second, initUI.ProlinkShare)
-	if initUI.ProlinkShare {
+	if s.prolinkExportWant(initUI.ProlinkShare) {
 		// A missing drive or occupied port must not prevent the normal console
 		// from starting. The export status reports whether it actually started.
 		if err := s.prolinkExport.SetEnabled(true); err != nil {
@@ -668,6 +668,7 @@ func (s *Server) notifyProlinkChange(on bool) {
 }
 
 func (s *Server) notifyHookFeaturesChange() {
+	s.wakeProlinkExport()
 	s.callbacksMu.RLock()
 	fn := s.onHookFeaturesChange
 	s.callbacksMu.RUnlock()
@@ -787,8 +788,21 @@ func (s *Server) syncSpotifyMDNS(v uiSettings) {
 	s.spotifyMDNSMu.Unlock()
 }
 
+func (s *Server) prolinkExportWant(share bool) bool {
+	if !share {
+		return false
+	}
+	if s.cfg.ProlinkExport.AllowLinkOnly && HookFeatureOff("rb-bridge") {
+		return false
+	}
+	return true
+}
+
 func (s *Server) tryExport() bool {
-	if !s.ProlinkShareEnabled() {
+	if !s.prolinkExportWant(s.ProlinkShareEnabled()) {
+		if s.prolinkExport != nil && s.prolinkExport.Status().Enabled {
+			_ = s.prolinkExport.SetEnabled(false)
+		}
 		return false
 	}
 	if s.prolinkExport.Status().Enabled {

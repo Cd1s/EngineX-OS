@@ -863,10 +863,11 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}()
 	was := false
 	if s.prolinkExport != nil && (v.ProlinkShare != prev.ProlinkShare || len(exportRequested) > 0 && exportRequested[0]) {
+		wantExport := s.prolinkExportWant(v.ProlinkShare)
 		was = s.prolinkExport.Status().Enabled
 		s.prolinkShareOn.Store(v.ProlinkShare)
-		if err = s.prolinkExport.SetEnabled(v.ProlinkShare); err != nil {
-			if !v.ProlinkShare {
+		if err = s.prolinkExport.SetEnabled(wantExport); err != nil {
+			if !wantExport {
 				return err
 			}
 			// ON stays ON without a Rekordbox USB; retryExport starts it once one is mounted.
@@ -874,7 +875,7 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 			err = nil
 		}
 		defer func() {
-			if err != nil && was != v.ProlinkShare {
+			if err != nil && was != wantExport {
 				_ = s.prolinkExport.SetEnabled(was)
 			}
 		}()
@@ -1316,7 +1317,10 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		relay = s.relayStatusView()
 		v.RelayURL, v.DeemixPasswordSet = relay.RelayURL, relay.PasswordSet
-		v.ProlinkExportActive = s.prolinkExport != nil && s.prolinkExport.Status().Enabled
+		if s.prolinkExport != nil {
+			st := s.prolinkExport.Status()
+			v.ProlinkExportActive = st.Enabled && st.Root != ""
+		}
 		if r.URL.Path == "/v1/enginex/ui" {
 			tunnelStatus = s.TunnelManager().Status("")
 		}

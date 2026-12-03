@@ -234,8 +234,10 @@ func (d prolinkDiag) checks() []diagCheck {
 	}
 	onOff(d.Settings.ProlinkShare, "Pro DJ Link", "turn on in Settings -> Services to connect with CDJs/rekordbox and share USB/SD")
 	if d.Settings.ProlinkShare {
-		if d.Export.Enabled {
+		if d.Export.Enabled && d.Export.Root != "" {
 			add("PASS", "Export running", fmt.Sprintf("player %d, media %s, NFS %s", d.Export.Number, d.Export.Root, d.ExportNFS))
+		} else if d.Export.Enabled {
+			add("PASS", "Pro DJ Link active", fmt.Sprintf("player %d (link-only; insert a USB/SD to also export local media)", d.Export.Number))
 		} else {
 			add("FAIL", "Export running", "switched on but not running: insert a USB/SD with a Rekordbox export or an Engine library, or another program holds UDP 111 / TCP 12523")
 		}
@@ -262,7 +264,7 @@ func (d prolinkDiag) checks() []diagCheck {
 			add("PASS", fmt.Sprintf("%s %d", p.Proto, p.Port), p.Role)
 		case p.Port >= 50000 && d.Settings.ProlinkShare:
 			add("FAIL", fmt.Sprintf("%s %d", p.Proto, p.Port), p.Role+": nothing listens, check rb-bridge / stream-sync")
-		case d.Export.Enabled:
+		case d.Export.Enabled && d.Export.Root != "":
 			add("FAIL", fmt.Sprintf("%s %d", p.Proto, p.Port), p.Role+": export runs but the socket is missing")
 		}
 	}

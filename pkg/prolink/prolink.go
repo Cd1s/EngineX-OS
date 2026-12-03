@@ -568,6 +568,9 @@ func (d *Discovery) CachedAnalysis(dev Device) (*rekordbox.Analysis, string, str
 	host := net.ParseIP(dev.Address)
 	if dev.SourcePlayer != dev.Number {
 		host = d.hostIP(dev.SourcePlayer)
+		if host == nil && strings.HasPrefix(strings.ToUpper(dev.Name), "XDJ-") {
+			host = net.ParseIP(dev.Address)
+		}
 	}
 	if d.media != nil {
 		return d.media.CachedAnalysis(dev, host)
@@ -790,6 +793,9 @@ func (d *Discovery) Observe(device Device) Device {
 		host = net.ParseIP(device.Address)
 		if device.SourcePlayer != device.Number {
 			host = d.hostIP(device.SourcePlayer)
+			if host == nil && strings.HasPrefix(strings.ToUpper(device.Name), "XDJ-") {
+				host = net.ParseIP(device.Address)
+			}
 		}
 		cacheKey = fmt.Sprintf("%s:%d:%d:%d", host, device.SourcePlayer, device.SourceSlot, device.TrackID)
 		mediaOn := d.media.allowed()
