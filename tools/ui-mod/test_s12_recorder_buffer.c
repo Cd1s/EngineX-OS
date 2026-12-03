@@ -2,11 +2,10 @@
  *
  * Build & run on ARM build host (native aarch64 and armhf):
  *   gcc -std=gnu11 -O2 -Wall -Wextra -Werror -U_FORTIFY_SOURCE tools/ui-mod/test_s12_recorder_buffer.c -ldl -lpthread -lm -o /tmp/test_s12_64
- *   /tmp/test_s12_64 $ENGINEX_LAB/systemone-analysis/rootfs/usr/Engine/Engine
+ *   /tmp/test_s12_64 $ENGINEX_LAB/re-library/inputs/engine-5.4.0-az04
  *   arm-linux-gnueabihf-gcc -std=gnu11 -O2 -Wall -Wextra -Werror -U_FORTIFY_SOURCE tools/ui-mod/test_s12_recorder_buffer.c -ldl -lpthread -lm -o /tmp/test_s12_32
- *   /tmp/test_s12_32 $ENGINEX_LAB/5.0.4/tree/usr/Engine/Engine \
- *                    $ENGINEX_LAB/5.3.0/tree/usr/Engine/Engine \
- *                    $ENGINEX_LAB/sclive4-rea61-followup/rootfs/usr/Engine/Engine
+ *   /tmp/test_s12_32 $ENGINEX_LAB/re-library/inputs/engine-5.4.0-gen1 \
+ *                    $ENGINEX_LAB/re-library/inputs/engine-5.4.0-sclive4
  */
 #define _GNU_SOURCE
 #define ENGINE_UI_HOOK_TEST
@@ -142,11 +141,10 @@ static void exec_ctor_insn_pair(const uchar *code, float *out_secs, uint32_t *ou
 
 static uint32_t expected_site_for_build(const char *name) {
 #if defined(__aarch64__)
-    if (!strcmp(name, "5.3.0-az04")) return 0x19ba0f0u;
+    if (!strcmp(name, "5.4.0-az04")) return 0x1abf6b0u;
 #else
-    if (!strcmp(name, "5.0.4")) return 0x18356b0u;
-    if (!strcmp(name, "5.3.0")) return 0x1987bc0u;
-    if (!strcmp(name, "5.3.0-sclive4")) return 0x19ea77cu;
+    if (!strcmp(name, "5.4.0")) return 0x1a9ab58u;
+    if (!strcmp(name, "5.4.0-sclive4")) return 0x1b1f82cu;
 #endif
     return 0;
 }

@@ -9,7 +9,7 @@ that loaded, and nothing remembered a miss, so every refresh asked for every mis
 This runs the pack's own AlbumArt.qml binding and handlers and the root's helpers in node, on a list of
 ten streamed rows (two with a cover) made again every 3 s, and counts the gateway requests per minute.
 Fails on origin/agent/5306-r2-int, where every refresh asks for all eight again (160 a minute). STOCK is
-the 5.3.0 qrc's own AlbumArt.qml; ENGINEX_QRC=<qrc root> checks it against a real qrc.
+the 5.4.0 qrc's own AlbumArt.qml; ENGINEX_QRC=<qrc root> checks it against a real qrc.
 """
 
 from __future__ import annotations

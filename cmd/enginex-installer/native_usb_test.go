@@ -422,7 +422,7 @@ func TestAZ04USBDeferredOpenSafeRetryAndNoWriteReplay(t *testing.T) {
 	o.USB = deck
 	opensAtPrompt := -1
 	o.Yes, o.In = false, &observingReader{
-		text: "yes\n5.3.0\n",
+		text: "yes\n5.4.0\n",
 		onGet: func() {
 			opensAtPrompt = base.opens
 		},

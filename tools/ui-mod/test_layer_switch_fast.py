@@ -23,7 +23,7 @@ SPEC.loader.exec_module(bp)
 sys.path.insert(0, str(ROOT / "tools/az01-packer"))
 import legacy_names as legacy
 
-LAB = Path(legacy.LAB) / "5.3.0/qrc"
+LAB = Path(legacy.LAB) / "5.4.0/qrc"
 LAB = LAB if LAB.is_dir() else None
 
 STOCK = {
@@ -84,7 +84,10 @@ Control {
         Loader {
             Layout.fillWidth: true
 
-            active: responsiveWaveform.padViewController && (!bottomDecks.visible || Config.device.hasSideScreens)
+            active: responsiveWaveform.padViewController &&
+                (!bottomDecks.visible ||
+                    Config.device.hasSideScreens ||
+                    responsiveWaveform.deckControl.useLayoutProxyDeck)
             visible: active && responsiveWaveform.padViewController.visible
 
             sourceComponent: DeckPads {
@@ -102,7 +105,10 @@ Control {
                     active: control.padsVisible &&
                         deckLayout.deckView.deckGroupMode === PerformanceViewDeckControllerInterface.Split &&
                         deckLayout.deckView.deckSizeMode === PerformanceViewDeckInterface.Mini &&
-                        !Config.device.hasSideScreens
+                        !Config.device.hasSideScreens &&
+                        !control.useLayoutProxyDeck &&
+                        PlanckGUI.views.performanceViewController.layoutController.layoutType !==
+                            PerformanceViewLayoutControllerInterface.SingleDeck
                     visible: active
 
                     sourceComponent: DeckPads {
@@ -395,7 +401,10 @@ console.log(JSON.stringify({{ ok: true }}));
     def test_main_view_responsive_waveforms_gates_hidden_pads_and_uses_persistent(self):
         mw = patched("Skins/EngineOS/UI/CompositeControls/PerformanceView/MainViewResponsiveWaveforms.qml")
         self.assertIn(
-            "active: responsiveWaveform.padViewController && responsiveWaveform.padViewController.visible && (!bottomDecks.visible || Config.device.hasSideScreens)",
+            "active: responsiveWaveform.padViewController && responsiveWaveform.padViewController.visible &&\n"
+            "                (!bottomDecks.visible ||\n"
+            "                    Config.device.hasSideScreens ||\n"
+            "                    responsiveWaveform.deckControl.useLayoutProxyDeck)\n",
             mw,
         )
         self.assertIn("id: bottomPads\n                persistent: true\n", mw)
@@ -511,7 +520,7 @@ console.log(JSON.stringify({{ ok: true }}));
         self.assertIn("visible: active && control.visible", ti)
         self.assertIn("when: control.visible && showing", ti)
 
-    @unittest.skipIf(LAB is None, "5.3.0 QRC lab not present")
+    @unittest.skipIf(LAB is None, "5.4.0 QRC lab not present")
     def test_full_pack_build_and_translations(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "packs"

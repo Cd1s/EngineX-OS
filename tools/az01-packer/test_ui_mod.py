@@ -94,7 +94,7 @@ class InternalStreamingStorageTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "Node is required for source selection handlers")
     def test_missing_save_drive_uses_internal_storage_then_restores_the_carrier(self):
         rel = "Skins/Embedded/Views/Streaming/StreamingNoSourceAvailableDialog.qml"
-        qml = (LAB / "5.3.0/qrc" / rel).read_text()
+        qml = (LAB / "5.4.0/qrc" / rel).read_text()
         old_root = bp.ROOT
         try:
             bp.ROOT = "Skins/Embedded/"
@@ -286,7 +286,7 @@ assert.equal(selected, 'TIDAL');
         # The maintainer saw the internal drive as a USB stick named `stream-save` in
         # the Sources list, from boot. It is Engine's save drive only: never listed,
         # whatever its name, and a user's drive with that name still is.
-        for root in ("Skins/Embedded/", "Skins/EmbeddedCommon/"):
+        for root in ("Skins/Embedded/",):
             old_root = bp.ROOT
             try:
                 bp.ROOT = root
@@ -341,7 +341,7 @@ assert.deepEqual(selected, [2]);
     @unittest.skipUnless(shutil.which("node"), "Node is required for source selection handlers")
     def test_browser_never_stays_on_the_internal_save_drive(self):
         rel = "Skins/Embedded/Views/Streaming/StreamingNoSourceAvailableDialog.qml"
-        qml = (LAB / "5.3.0/qrc" / rel).read_text()
+        qml = (LAB / "5.4.0/qrc" / rel).read_text()
         old_root = bp.ROOT
         try:
             bp.ROOT = "Skins/Embedded/"
@@ -434,11 +434,11 @@ assert.equal(opened, 0);
         qrc_env = os.environ.get("ENGINEX_TEST_QRC")
         bases = [("override", Path(qrc_env))] if qrc_env else [
             (name, LAB / sub / "qrc")
-            for name, sub in (("5.3.0", "5.3.0"), ("5.3.0-sclive4", "5.3.0-sclive4"), ("5.3.0-az04", "5.3.0-az04"))
+            for name, sub in (("5.4.0", "5.4.0"),)
             if (LAB / sub / "qrc" / rel).is_file()
         ]
         if not bases:
-            bases = [("5.3.0", LAB / "5.3.0/qrc")]
+            bases = [("5.4.0", LAB / "5.4.0/qrc")]
         harness = r"""
 const assert = require('node:assert/strict');
 const internal = '/data/enginex/stream-save';
@@ -642,11 +642,11 @@ class OnOffSwitchCompatibilityTest(unittest.TestCase):
             "scCueCountdown": "cueCountdown", "scRemoteLoad": "remoteLoad",
             "scSdHighSpeed": "sdHighSpeed", "scRemoteAccess": "remoteAccess",
             "scRestoreBpmOnUnsync": "restoreBpmOnUnsync",
-            "scHifiOutput": "hifiOutput", "scShowConsole": "consoleDecks",
+            "scShowConsole": "consoleDecks",
             "scShareDecks": "shareDecks", "scDriveProtect": "driveProtect",
             "scFourDeckOn": "fourDeckWaveform",  # #201 Show Linked Player, through scRestartCall
         }
-        for version, skin in (("5.0.4", "EmbeddedCommon"), ("5.3.0", "Embedded")):
+        for version, skin in (("5.4.0", "Embedded"),):
             qrc = LAB / version / "qrc"
             self.assertTrue(qrc.is_dir(), str(qrc))
             stock = qrc / f"Skins/{skin}/Views/ControlCenter/Tabs/Preferences/Entries/Base/SwitchEntry.qml"
@@ -751,7 +751,7 @@ assert.deepStrictEqual(calls, [['save', 'fourDeckRole=24'], ['quit', QuitReasons
 class USBProfileCompatibilityTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "Node is required for profile choices")
     def test_usb_profile_waits_for_yes_or_no_and_loads_only_on_yes(self):
-        qrc = LAB / "5.3.0/qrc"
+        qrc = LAB / "5.4.0/qrc"
         if not qrc.is_dir():
             self.skipTest(f"{qrc} not found (run on the build host)")
         with tempfile.TemporaryDirectory() as tmp:
@@ -819,22 +819,14 @@ class PrimeGoSwipeStemsTest(unittest.TestCase):
                     self.assertIn(f"!{side}Actions.some(", replacements)
                     self.assertIn(f"actionIndex >= {side}Actions.length", replacements)
                     self.assertIn('.concat(scStem ? [root.scT("Stems")] : [])', replacements)
-            bp.ROOT = "Skins/EmbeddedCommon/"
-            legacy_edits = bp.edits(False)
-            legacy_path = bp.ROOT + "Views/BrowseView/Components/Components/SwipeLeftItem.qml"
-            self.assertIn(legacy_path, legacy_edits)
-            legacy_scstem = next(new for _, new in legacy_edits[legacy_path] if "readonly property bool scStem:" in new)
-            self.assertNotIn("scIsAZ04", legacy_scstem)
         finally:
             bp.ROOT = old_root
 
     @unittest.skipUnless(shutil.which("node"), "Node is required for #224")
     def test_both_swipes_offer_stems_except_in_stems_collection_or_on_az04(self):
-        for version in ("5.0.4", "5.3.0"):
+        for version in ("5.4.0",):
             qrc = LAB / version / "qrc"
             if not qrc.is_dir():
-                if version == "5.0.4":
-                    continue
                 self.skipTest(f"{qrc} not found (run on the build host)")
             with tempfile.TemporaryDirectory() as tmp:
                 out = Path(tmp) / "packs"
@@ -842,10 +834,6 @@ class PrimeGoSwipeStemsTest(unittest.TestCase):
                     ["python3", str(BUILD_PACKS), "--qrc", str(qrc),
                      "--out", str(out)], capture_output=True, text=True)
                 self.assertEqual(built.returncode, 0, built.stderr)
-                # The shared Swipe{Left,Right}Item edits are inside if v53().
-                # Still build all legacy languages to catch patch-table regressions.
-                if version == "5.0.4":
-                    continue
                 for lang in bp.LANGUAGES:
                     for side, deck in (("left", 1), ("right", 2)):
                         with self.subTest(version=version, lang=lang, side=side):
@@ -1053,16 +1041,6 @@ assert.deepStrictEqual([takes(true, true, false), takes(true, true, true), takes
         place_fn = re.search(r"function scStemPlace\(mark, total, done\) \{[\s\S]*?\n\t\}", bp.SERVICES_MAIN).group(0)
         stream_fn = re.search(r"function scStemStream\(uid\) \{[\s\S]*?\n\t\}", bp.SERVICES_MAIN).group(0)
 
-        old_root = bp.ROOT
-        try:
-            bp.ROOT = "Skins/EmbeddedCommon/"
-            legacy_edits = bp.edits(False)
-        finally:
-            bp.ROOT = old_root
-        legacy_qml = next(new for _, new in legacy_edits["Skins/EmbeddedCommon/Views/BrowseView/Components/Components/SwipeLeftItem.qml"]
-                          if "readonly property bool scStem:" in new)
-        legacy_expr = re.search(r"readonly property bool scStem: (.*)", legacy_qml).group(1)
-
         script = f"""
 const assert = require('assert');
 String.prototype.arg = function(v) {{ return this.replace(/%1/g, v); }};
@@ -1081,7 +1059,7 @@ const root = {{
     scScope: '', scTidalLoggedIn: false, scStemMax: 8,
     scDeckList: () => [1, 2], scDeckLocked: () => false,
     scStemPending: () => ({{}}), scStemAsk: () => 1, scStemMark: () => {{}},
-    scStemFull: false, scStemWait: false,
+    scStemWait: false,
 }};
 {place_fn}
 {state_fn}
@@ -1116,16 +1094,6 @@ for (const [good, expectedId] of [
     assert.strictEqual(xhrs.length, before + 1);
     assert.ok(xhrs[xhrs.length - 1].endsWith('id=' + expectedId), xhrs[xhrs.length - 1]);
 }}
-
-const legacyCheck = uri => {{
-    const row = {{modelData: {{uri}}}}, leftActions = [];
-    return eval({json.dumps(legacy_expr)});
-}};
-assert.strictEqual(legacyCheck('streaming://TIDAL/Track/99'), true);
-assert.strictEqual(legacyCheck('streaming://TIDAL/Track/99preview'), false);
-assert.strictEqual(legacyCheck('streaming://TIDAL/Track/123abc'), false);
-assert.strictEqual(legacyCheck('streaming://TIDAL/Track/99?trackId=99'), false);
-assert.strictEqual(legacyCheck('streaming://TIDAL/Track/99&extra=1'), false);
 """
         res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
@@ -1133,7 +1101,7 @@ assert.strictEqual(legacyCheck('streaming://TIDAL/Track/99&extra=1'), false);
 
 class TrackListArtworkPlaceholderAndReaderPriorityTest(unittest.TestCase):
     def test_built_track_art_keeps_native_source_and_synchronous_fallback(self):
-        for version, skin in (("5.0.4", "EmbeddedCommon"), ("5.3.0", "Embedded")):
+        for version, skin in (("5.4.0", "Embedded"),):
             qrc = LAB / version / "qrc"
             with self.subTest(version=version):
                 if not qrc.is_dir():
@@ -1150,7 +1118,7 @@ class TrackListArtworkPlaceholderAndReaderPriorityTest(unittest.TestCase):
                                 source = archive.extractfile(path).read().decode()
                                 child = re.search(r'Image\s*\{\s*objectName: "albumArt_placeholder"(.*?)\n    \}', source, re.S)
                                 self.assertIsNotNone(child, path)
-                                placeholder = "AlbumArtPlaceholder.png" if version == "5.3.0" else "UIKit.1/UIKit/Icons/PlaceHolder.png"
+                                placeholder = "AlbumArtPlaceholder.png"
                                 self.assertTrue((qrc / placeholder).is_file())
                                 self.assertIn(f'source: "qrc:/{placeholder}"', child[1])
                                 self.assertIn("anchors.fill: parent", child[1])
@@ -1506,8 +1474,8 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
             bp.ROOT = "Skins/Embedded/"
             edits = bp.edits(False)
             cs_patches = edits["Skins/Embedded/Views/BrowserSource/ConnectedSource.qml"]
-            stock_cs = (Path(legacy.LAB + '/5.3.0/qrc/Skins/Embedded/Views/BrowserSource/ConnectedSource.qml').read_text()
-                        if Path(legacy.LAB + '/5.3.0/qrc/Skins/Embedded/Views/BrowserSource/ConnectedSource.qml').is_file()
+            stock_cs = (Path(legacy.LAB + '/5.4.0/qrc/Skins/Embedded/Views/BrowserSource/ConnectedSource.qml').read_text()
+                        if Path(legacy.LAB + '/5.4.0/qrc/Skins/Embedded/Views/BrowserSource/ConnectedSource.qml').is_file()
                         else "ListView {\n    currentIndex: -1\n    delegate: ConnectedSourceDelegate {\n        height: 108\n        leftPadding: 8\n    }\n    section.property: \"typeText\"\n}\n")
             patched = stock_cs
             for old, new in cs_patches:
@@ -1603,25 +1571,25 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
         self.assertIn("Planck.getProperty(\"/Engine/Master/WaveformZoom\")", bp.ZOOM_PROP)  # the shadow lane reads it
 
     def test_swipe_left_has_one_stems(self):
-        self.assertEqual(SRC.count("!leftActions.some(action => /stem/i.test("), 2)
-        self.assertEqual(SRC.count("/^stems?$/i.test("), 4)
+        # One Swipe-left patch on 5.4.0 (the 5.0.4 SwipeLeftItem copy is gone).
+        self.assertEqual(SRC.count("!leftActions.some(action => /stem/i.test("), 1)
+        self.assertEqual(SRC.count("/^stems?$/i.test("), 2)
         self.assertIn("/stem/i.test(String(leftActions[actionIndex]", SRC)
 
     def test_gen1_stems_first_boot_suppressed_and_row_hidden(self):
-        # Preferences -> Device -> Stems Support stays hidden on 5.3.0 packs.
+        # Preferences -> Device -> Stems Support stays hidden.
         self.assertIn('out[prefs + "Entries/StemsDownload.qml"] = [("active: manager && manager.canModifyInstall", "active: false")]', SRC)
         hook = (REPO / "tools/ui-mod/engine_ui_hook.c").read_text(encoding="utf-8")
-        # Gen1 5.3.0 only: prepare_config sets Config.hasStemsProcessorFactoryInstalled ([r0, #0x2a7] = 1)
-        # so first-boot NewFeaturePopup never offers a Download button, with zero extra edit sites
-        # and 5.0.4 / 5.3.0-sclive4 / AZ04 left untouched.
+        # Gen1 5.4.0 only: prepare_config sets Config.hasStemsProcessorFactoryInstalled ([r0, #0x2b8] = 1;
+        # it was #0x2a7 on 5.3.0) so first-boot NewFeaturePopup never offers a Download button, with zero
+        # extra edit sites and 5.4.0-sclive4 / AZ04 left untouched.
         cfg_fn = hook.split("prepare_config(uintptr_t base, size_t page) {", 1)[1].split("\n}\n", 1)[0]
-        self.assertTrue('if (!strcmp(build->name, "5.3.0"))' in cfg_fn and "0xe5c022a7" in cfg_fn,
-                        "missing gen1 5.3.0 Config[0x2a7]=1 in prepare_config")
-        edits_504 = hook.split("edits_504[] = {", 1)[1].split("};", 1)[0]
-        edits_530 = hook.split("edits_530[] = {", 1)[1].split("};", 1)[0]
-        edits_sclive = hook.split("edits_sclive[] = {", 1)[1].split("};", 1)[0]
+        self.assertTrue('if (!strcmp(build->name, "5.4.0"))' in cfg_fn and "0xe5c022b8" in cfg_fn,
+                        "missing gen1 5.4.0 Config[0x2b8]=1 in prepare_config")
+        edits_540 = hook.split("edits_540[] = {", 1)[1].split("};", 1)[0]
+        edits_sclive = hook.split("edits_540_sclive[] = {", 1)[1].split("};", 1)[0]
         edits_az04 = hook.split("edits_az04[] = {", 1)[1].split("};", 1)[0]
-        for block in (edits_504, edits_530, edits_sclive, edits_az04):
+        for block in (edits_540, edits_sclive, edits_az04):
             self.assertTrue("0x5070ecu" not in block and "0x8c5e84u" not in block
                             and "0x4e28ccu" not in block and "0x86520cu" not in block,
                             "edit tables must add no extra Stems popup sites")
@@ -1792,7 +1760,7 @@ assert.strictEqual(vfx.enabled, false);
         # Task C: build_packs.py --print-build-tag / --build-tag / --release
         self.assertIn("scAboutBuildTag", SRC)
         self.assertIn("scPackBuildTag", SRC)
-        qrc = LAB / "5.3.0" / "qrc"
+        qrc = LAB / "5.4.0" / "qrc"
         if qrc.is_dir():
             with tempfile.TemporaryDirectory(prefix="ui-tag-test-") as tmp:
                 dev_out = Path(tmp) / "dev"
@@ -2075,7 +2043,8 @@ console.log("pad brightness property round trip PASS");
                 engine_conn_patch = edits_map[bp.ROOT + "Views/EngineConnect/EngineConnect.qml"][1][1]
             finally:
                 bp.ROOT = old_root
-            js = re.sub(r"readonly property \w+ (\w+):", r"const \1 =", deck_color_patch)
+            # 5.4.0 declares playerColor as a plain (not readonly) property.
+            js = re.sub(r"(?:readonly )?property \w+ (\w+):", r"const \1 =", deck_color_patch)
             dual_js = re.sub(r"readonly property var scLayerTr:", "const scLayerTr = (() =>", dual_layer_patch)
             dual_js = dual_js.replace("        visible:", "        )();\n        const visible =")
             conn_js = re.sub(r"readonly property var scLayerTr:", "const scLayerTr = (() =>", engine_conn_patch)
@@ -2267,7 +2236,7 @@ assert.strictEqual(evalIsLead({{ master: false }}), false);
         value of a branch (`;("text")`) have no property name in front: TEXT_LINE never saw them, so the
         no-source dialog, the Factory Reset warning, Wi-Fi status and "No Tracks Found" stayed English in
         every other language although the table has rows for them (the Folder and History hints had no row)."""
-        qrc = LAB / "5.3.0/qrc"
+        qrc = LAB / "5.4.0/qrc"
         if not qrc.is_dir():
             self.skipTest(f"{qrc} not found")
         rows = bp.load_dict()
@@ -2363,8 +2332,7 @@ assert.strictEqual(evalIsLead({{ master: false }}), false);
                 val = rows[en][idx].strip()
                 self.assertTrue(val and val != en, f"{en!r} ({lang}) missing translation")
         for version, rel in (
-            ("5.0.4", "Skins/EmbeddedCommon/Views/ControlCenter/Tabs/Preferences/TabContents/DeviceTabContent.qml"),
-            ("5.3.0", "Skins/Embedded/Views/ControlCenter/Tabs/Preferences/DeviceTabContent.qml"),
+            ("5.4.0", "Skins/Embedded/Views/ControlCenter/Tabs/Preferences/DeviceTabContent.qml"),
         ):
             qrc = LAB / version / "qrc"
             with tempfile.TemporaryDirectory() as tmp:
@@ -2462,12 +2430,7 @@ for (lang of Object.keys(labels)) {
             self.assertEqual(tuple(rows[en]), want_vals, en)
         for version, dev_rel, about_rel in (
             (
-                "5.0.4",
-                "Skins/EmbeddedCommon/Views/ControlCenter/Tabs/Preferences/TabContents/DeviceTabContent.qml",
-                "Skins/EmbeddedCommon/Views/ControlCenter/Tabs/Preferences/TabContents/AboutTabContent.qml",
-            ),
-            (
-                "5.3.0",
+                "5.4.0",
                 "Skins/Embedded/Views/ControlCenter/Tabs/Preferences/DeviceTabContent.qml",
                 "Skins/Embedded/Views/ControlCenter/Tabs/Preferences/AboutTabContent.qml",
             ),
@@ -4246,6 +4209,52 @@ for (let i = 0; i < 20; i++) { now += 500; scGcCheck(); }
 assert.equal(runs, 1, "startup gc() runs only once, not repeatedly");
 """)
 
+    def test_gc_check_refreshes_late_deck_handles_without_collecting_during_playback(self):
+        # #374: a deck registering after the first poll must not stay cached as null.
+        self.js(r"""
+let runs = 0, deck2Ready = false;
+const plays = [false, false], cmds = [false, false], lengths = [0, 0];
+globalThis.gc = () => runs++;
+globalThis.scTr = path => {
+    const d = +path[12] - 1;
+    if (d >= 2 || (d === 1 && !deck2Ready)) return null;
+    return path.endsWith('/PlayState') ? {get state(){ return plays[d]; }}
+         : path.endsWith('/Play') ? {get state(){ return cmds[d]; }}
+         : {get unnormalized(){ return lengths[d]; }};
+};
+now = 1000;
+scGcProps = null;
+scGcState = {armed: true, quietSince: 0, lastRun: -Infinity, loadSig: 0, loadSeq: 0, loadAt: 0, followAt: 0};
+scShadowDisplay = {};
+scShadowPrev = {};
+
+assert.equal(scGcCheck(), false);
+assert.notEqual(scGcProps, null);
+const deck1Play = scGcProps[0].play;
+assert.equal(scGcProps[1].play, null);
+assert.equal(runs, 0);
+
+deck2Ready = true;
+plays[1] = true;
+for (let i = 0; i < 10; i++) {
+    now += 500;
+    assert.equal(scGcCheck(), false);
+}
+assert.equal(scGcProps[0].play, deck1Play, "existing deck 1 handle must be preserved");
+assert.equal(scGcProps[1].play && scGcProps[1].play.state, true, "late deck 2 handle must be refreshed");
+assert.equal(runs, 0, "must not gc() while late-registered deck 2 is playing");
+
+plays[1] = false;
+now += 500; scGcCheck();
+assert.equal(runs, 0);
+now += 1000; scGcCheck();
+assert.equal(runs, 0, "must wait full 1.5s quiet settle before collecting");
+now += 500; scGcCheck();
+assert.equal(runs, 1, "idle gc() must resume after deck 2 stops and settles");
+for (let i = 0; i < 10; i++) { now += 500; scGcCheck(); }
+assert.equal(runs, 1);
+""")
+
     # ---- Console linking, stage 1 (console_line_view): a linked unit on a console channel set to Line / AUX ----
 
     def _qml_fn(self, name):
@@ -4467,7 +4476,7 @@ assert.equal(JSON.stringify([{deck: 1, player: 3 || undefined}]), '[{"deck":1,"p
         self.assertIn('"prolink-off": (Math.scI18n ? Math.scI18n.t("%s") : "%s")' % (self.PROLINK_OFF, self.PROLINK_OFF), en)
 
     def test_the_prolink_off_reason_is_in_every_built_pack_behind_the_run_time_lookup(self):
-        qrc = LAB / "5.3.0" / "qrc"
+        qrc = LAB / "5.4.0" / "qrc"
         if not qrc.is_dir():
             self.skipTest(f"{qrc} not found")
         rows = bp.load_dict()
@@ -4732,7 +4741,7 @@ assert(urls.every(u => /[/]v1[/]enginex[/]decks([/]alive)?[?]share=42$/.test(u))
 
 class UiModBuildTest(unittest.TestCase):
     def test_crossfader_reverse_uses_the_stock_switch_in_all_languages(self):
-        qrc = LAB / "5.3.0/qrc"
+        qrc = LAB / "5.4.0/qrc"
         if not qrc.is_dir():
             self.skipTest("requires the stock 5.3.0 QML")
         with tempfile.TemporaryDirectory() as tmp:
@@ -4783,7 +4792,7 @@ class UiModBuildTest(unittest.TestCase):
         # Each supported console gets a separately built archive. The patcher
         # is board independent; stock 5.3.0 QML is the shared input for these
         # runtime board gates (the board name must affect the output under test).
-        qrc = LAB / "5.3.0" / "qrc"
+        qrc = LAB / "5.4.0" / "qrc"
         if not qrc.is_dir():
             self.skipTest(f"{qrc} not found (run on the build host)")
         with tempfile.TemporaryDirectory(prefix="ui-console-test-") as tmp:
@@ -4843,7 +4852,7 @@ console.log("PASS");
     def test_bluetooth_panel_output_source(self):
         # 5.3.0.5: the stock Bluetooth panel (which scans, lists, pairs and connects speakers itself) gets an "Output Source"
         # row under "Assign Input to", fed by /v1/enginex/bluetooth through the root's scBt* helpers.
-        qrc = LAB / "5.3.0" / "qrc"
+        qrc = LAB / "5.4.0" / "qrc"
         if not qrc.is_dir():
             self.skipTest(f"{qrc} not found (run on the build host)")
         with tempfile.TemporaryDirectory(prefix="ui-bt-test-") as tmp:
@@ -4880,7 +4889,7 @@ console.log("PASS");
                 self.assertIn("PASS", run.stdout)
 
     def test_build_530(self):
-        qrc = LAB / "5.3.0" / "qrc"
+        qrc = LAB / "5.4.0" / "qrc"
         if not qrc.is_dir():
             self.skipTest(f"{qrc} not found (run on the build host)")
         with tempfile.TemporaryDirectory(prefix="ui-mod-test-") as tmp:
@@ -5268,7 +5277,7 @@ class DeckHeaderLayoutTest(unittest.TestCase):
             self.assertIn("Reserve the Cue slot even without a cue", cap)
 
     def test_split_mini_and_main_keep_bounded_cue_and_stock_title_layout(self):
-        qrc = LAB / "5.3.0" / "qrc"
+        qrc = LAB / "5.4.0" / "qrc"
         if not qrc.is_dir():
             self.skipTest(f"{qrc} not found (run on the build host)")
         old_root = bp.ROOT
@@ -5302,7 +5311,7 @@ class DeckHeaderLayoutTest(unittest.TestCase):
         self.assertIn("Layout.fillWidth: true", mini_cue)
 
     def test_grouped_mini_header_keeps_artist_line_288(self):
-        qrc = LAB / "5.3.0" / "qrc"
+        qrc = LAB / "5.4.0" / "qrc"
         if not qrc.is_dir():
             self.skipTest(f"{qrc} not found (run on the build host)")
         old_root = bp.ROOT
@@ -5321,7 +5330,9 @@ class DeckHeaderLayoutTest(unittest.TestCase):
             text = bp.patch(text, old, new, rel)
         grouped = re.search(artist_pat, text, re.S).group()
         self.assertNotIn("artistVisible", grouped)
-        self.assertIn("deckLoaded: deckTrackDataContent.songLoaded", grouped)
+        # The other stock bindings stay (5.4.0's ArtistSong has no deckLoaded property).
+        self.assertIn("deckIndex: deckTrackDataContent.deckIndex", grouped)
+        self.assertIn("view: deckTrackDataContent.deckView.artistSongView", grouped)
 
     def test_autoloop_beatjump_and_speedinfo_preserve_safe_widths(self):
         old_root = bp.ROOT
@@ -5370,7 +5381,7 @@ class DeckHeaderLayoutTest(unittest.TestCase):
                 self.assertGreaterEqual(int(m.group(1)), 64, rel)
 
     def test_performance_header_preserves_sync_row_and_stock_bpm_formatter(self):
-        qrc = LAB / "5.3.0" / "qrc"
+        qrc = LAB / "5.4.0" / "qrc"
         if not qrc.is_dir():
             self.skipTest(f"{qrc} not found (run on the build host)")
         with tempfile.TemporaryDirectory(prefix="ui-header-test-") as tmp:
@@ -5498,7 +5509,7 @@ assert.equal(value().toFixed(2),'130.18');
         # pitch fader, the displayed BPM must update in real time from exact pitch
         # (deckData.speedState, not 1-decimal SpeedState.translator.string) and must not
         # jump when waveform loading completes.
-        qrc = LAB / "5.3.0" / "qrc"
+        qrc = LAB / "5.4.0" / "qrc"
         if not qrc.is_dir():
             self.skipTest(f"{qrc} not found")
         with tempfile.TemporaryDirectory(prefix="ui-header-bpm-test-") as tmp:
@@ -5675,8 +5686,7 @@ assert.equal(value().toFixed(2),'130.18');
         # 5.3.0.4 (BpmInfo.qml / scBpm2 and the shadow / Paired Player header in DeckTrackData &
         # DeckPerformanceData), keeping stock-default Bpm instances unchanged on both 5.3.0 and 5.0.4,
         # and matching stock formatting (including metadata BPM "128" -> "128") when set to "1".
-        qrc530 = LAB / "5.3.0" / "qrc"
-        qrc504 = LAB / "5.0.4" / "qrc"
+        qrc530 = LAB / "5.4.0" / "qrc"
         if not qrc530.is_dir():
             self.skipTest(f"{qrc530} not found")
         with tempfile.TemporaryDirectory(prefix="ui-bpm-decimals-") as tmp:
@@ -5701,7 +5711,7 @@ assert.equal(value().toFixed(2),'130.18');
                 self.assertIn(f'Math.scI18n.t("{label}") : "{label}"', disp)
                 self.assertIn('values: ["1", "2"]', disp)
                 self.assertIn('root.scCall("bpmDecimals=" + values[index])', disp)
-                # Stock-default Bpm instances on 5.3.0 stay unchanged (decimalPlaces: 1, DeckInfo untouched)
+                # Stock-default Bpm instances stay unchanged (decimalPlaces: 1, DeckInfo untouched)
                 bpm_lang = (packs / lang / "Skins/Embedded/Items/Bpm.qml").read_text(encoding="utf-8")
                 self.assertIn("property int decimalPlaces: 1\n", bpm_lang)
                 self.assertNotIn("scBpmDecimals", bpm_lang)
@@ -5718,18 +5728,6 @@ assert.equal(value().toFixed(2),'130.18');
                     txt = (packs / lang / composite / rel).read_text(encoding="utf-8")
                     self.assertIn('decimalPlaces: typeof root !== "undefined" && root && root.scBpmDecimals === 1 ? 1 : 2', txt, rel)
 
-            if qrc504.is_dir():
-                packs504 = Path(tmp) / "packs504"
-                res504 = subprocess.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc504), "--out", str(packs504)],
-                                        capture_output=True, text=True)
-                self.assertEqual(res504.returncode, 0, res504.stderr)
-                for lang in expected_labels:
-                    # No 5.0.4 pack diff in Items/Bpm.qml and no dead DisplayTabContent row on 5.0.4
-                    self.assertFalse((packs504 / lang / "Skins/EmbeddedCommon/Items/Bpm.qml").exists(), lang)
-                    self.assertFalse(
-                        (packs504 / lang / "Skins/EmbeddedCommon/Views/ControlCenter/Tabs/Preferences/TabContents/DisplayTabContent.qml").exists(),
-                        lang,
-                    )
 
             info = (packs / "en" / composite / "Deck/DeckItem/BpmInfo.qml").read_text(encoding="utf-8")
             bpm_qml = (packs / "en/Skins/Embedded/Items/Bpm.qml").read_text(encoding="utf-8")
@@ -7268,7 +7266,7 @@ class StockJogControlsTest(unittest.TestCase):
         ]
         old_root = bp.ROOT
         try:
-            for root in ("Skins/Embedded/", "Skins/EmbeddedCommon/"):
+            for root in ("Skins/Embedded/",):
                 bp.ROOT = root
                 for dev in (False, True):
                     with self.subTest(root=root, dev=dev):
@@ -7276,12 +7274,9 @@ class StockJogControlsTest(unittest.TestCase):
                         for name in ("Vinyl", "BrowseEncoder", "DeckAction"):
                             self.assertFalse(f"ControlSurfaceModules/ControlSurfaceModules/{name}.qml" in edits, name)
                         jog_rel = "ControlSurfaceModules/ControlSurfaceModules/JogWheel.qml"
-                        if root == "Skins/EmbeddedCommon/":
-                            self.assertFalse(jog_rel in edits)
-                        else:
-                            # Unconditional exact-tuple check (never weakens when 5.3.0/qrc is absent):
-                            self.assertEqual(edits[jog_rel], expected_jog_patches)
-            qrc = LAB / "5.3.0/qrc"
+                        # Unconditional exact-tuple check (never weakens when 5.4.0/qrc is absent):
+                        self.assertEqual(edits[jog_rel], expected_jog_patches)
+            qrc = LAB / "5.4.0/qrc"
             if qrc.is_dir():
                 rel = "ControlSurfaceModules/ControlSurfaceModules/JogWheel.qml"
                 stock = (qrc / rel).read_text(encoding="utf-8")
@@ -7315,7 +7310,7 @@ class MotorizedPlatterRoleTest(unittest.TestCase):
              "1": ([1, 3], [1]), "2": ([2, 4], [2])}
 
     def patched(self):
-        qrc = LAB / "5.3.0/qrc"
+        qrc = LAB / "5.4.0/qrc"
         if not qrc.is_dir():
             self.skipTest(f"{qrc} not found")
         stock = (qrc / self.REL).read_text()
@@ -7352,7 +7347,7 @@ class MotorizedPlatterRoleTest(unittest.TestCase):
         # deckConfig "Left" (roles 13, 1) or "Right" (24, 2), by layer for 12 and 34; stock leaves it unnamed. The motor
         # (the bindings of the patched Motorized.qml, evaluated as they are) must read what the knob wrote.
         stock, text = self.patched()
-        knob = (LAB / "5.3.0/qrc/ControlSurfaceModules/ControlSurfaceModules/StopTime.qml").read_text()
+        knob = (LAB / "5.4.0/qrc/ControlSurfaceModules/ControlSurfaceModules/StopTime.qml").read_text()
         suffix = re.search(r"readonly property string suffix: ([^\n]+)\n", knob).group(1)
         path = re.search(r"\n\s*path: ([^\n]+)\n", knob).group(1)
         bindings = re.findall(r"^    readonly property \w+ (scRampDownTime|rampDownTime): ([^\n]+)$", text, re.M)
@@ -7442,7 +7437,7 @@ class MasterLedStockTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "node needed for the MASTER LED behavior checks")
     def test_own_master_path_keeps_stock_dim_level_and_manual_request(self):
         rel = "ControlSurfaceModules/ControlSurfaceModules/Sync.qml"
-        qrc = LAB / "5.3.0/qrc"
+        qrc = LAB / "5.4.0/qrc"
         if not qrc.is_dir():
             self.skipTest(f"{qrc} not found")
         stock = (qrc / rel).read_text()
@@ -7978,7 +7973,7 @@ class PatchTableIntegrityTest(unittest.TestCase):
 
         old_root = getattr(bp, "ROOT", None)
         try:
-            for root in ("Skins/Embedded/", "Skins/EmbeddedCommon/"):
+            for root in ("Skins/Embedded/",):
                 bp.ROOT = root
                 self.assertIsInstance(bp.legacy_qml_fixes(), bp.PatchDict)
                 for dev in (False, True):
@@ -7987,7 +7982,7 @@ class PatchTableIntegrityTest(unittest.TestCase):
         finally:
             bp.ROOT = old_root
 
-        for ver in ("5.0.4", "5.3.0"):
+        for ver in ("5.4.0",):
             qrc = LAB / ver / "qrc"
             if not qrc.is_dir():
                 continue
@@ -8000,7 +7995,7 @@ class PatchTableIntegrityTest(unittest.TestCase):
                     self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_artist_song_retains_both_shadow_head_and_hide_title_artist_patches(self):
-        qrc = LAB / "5.3.0" / "qrc"
+        qrc = LAB / "5.4.0" / "qrc"
         if not qrc.is_dir():
             self.skipTest(f"{qrc} not found (run on the build host)")
         with tempfile.TemporaryDirectory(prefix="ui-artistsong-") as tmp:
@@ -8012,22 +8007,22 @@ class PatchTableIntegrityTest(unittest.TestCase):
                 qml = (out / lang / "Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/ArtistSong.qml").read_text()
                 for expected in (
                     'readonly property var scHead: typeof root !== "undefined" && root && root.scShadowHeadOf ? root.scShadowHeadOf(deckIndex) : null',
-                    'readonly property string songTextString: deckLoaded ? (displayText.hideTitleArtist ? "" : (scHead && scHead.title) || displayText.display) : deckLabel',
-                    'readonly property string artistTextString: deckLoaded ? (displayText.hideTitleArtist ? "" : (scHead && scHead.title ? scHead.artist : artistName)) : (Math.scI18n ? Math.scI18n.t("No Track Loaded") : "No Track Loaded")',
+                    # 5.4.0: ArtistSong reads view.songName / view.artistName; Hide Title/Artist is the stock preference.
+                    'readonly property bool scHideTitleArtist: !!(pScHideTitleArtist && pScHideTitleArtist.translator && pScHideTitleArtist.translator.state)',
+                    'readonly property string songName: scHideTitleArtist ? "" : ((scHead && scHead.title) || view.songName)',
+                    'readonly property string artistName: scHideTitleArtist ? "" : (scHead && scHead.title ? scHead.artist : view.artistName)',
                     'readonly property bool onlyFileName: view.onlyFileName && !(scHead && scHead.title)',
                     'readonly property bool isStemmed: scHead && scHead.title ? scHead.stems : view.stemmed',
-                    'respectHideTitleArtist: true',
-                    'visible: artistSong.artistVisible && !artistSong.onlyFileName && !displayText.hideTitleArtist && artistSong.artistTextString.length > 0',
+                    'visible: artistSong.artistVisible && !artistSong.onlyFileName && artistSong.artistName.length > 0',
                 ):
                     self.assertIn(expected, qml)
 
         if shutil.which("node"):
             ShadowDisplayTest.js(self, r"""
-let deckLoaded = true, deckLabel = 'Deck 2', artistName = 'Local Artist', view = {onlyFileName: false, stemmed: false};
-let displayText = {hideTitleArtist: false, display: 'Local Song'};
+let scHideTitleArtist = false, view = {songName: 'Local Song', artistName: 'Local Artist', onlyFileName: false, stemmed: false};
 let scHead = {title: 'Shadow Song', artist: 'Shadow Artist', stems: true};
-const songTextString = () => deckLoaded ? (displayText.hideTitleArtist ? "" : (scHead && scHead.title) || displayText.display) : deckLabel;
-const artistTextString = () => deckLoaded ? (displayText.hideTitleArtist ? "" : (scHead && scHead.title ? scHead.artist : artistName)) : "No Track Loaded";
+const songTextString = () => scHideTitleArtist ? "" : ((scHead && scHead.title) || view.songName);
+const artistTextString = () => scHideTitleArtist ? "" : (scHead && scHead.title ? scHead.artist : view.artistName);
 const onlyFileName = () => view.onlyFileName && !(scHead && scHead.title);
 const isStemmed = () => scHead && scHead.title ? scHead.stems : view.stemmed;
 
@@ -8036,8 +8031,7 @@ assert.equal(artistTextString(), 'Shadow Artist');
 assert.equal(onlyFileName(), false);
 assert.equal(isStemmed(), true);
 
-displayText.hideTitleArtist = true;
-displayText.display = '';
+scHideTitleArtist = true;
 assert.equal(songTextString(), '', 'shadow song title hidden when Hide Title/Artist is on');
 assert.equal(artistTextString(), '', 'shadow artist hidden when Hide Title/Artist is on');
 
@@ -8045,8 +8039,8 @@ scHead = null;
 assert.equal(songTextString(), '', 'local song title hidden when Hide Title/Artist is on');
 assert.equal(artistTextString(), '', 'local artist hidden when Hide Title/Artist is on');
 
-displayText.hideTitleArtist = false;
-displayText.display = 'track_file.flac';
+scHideTitleArtist = false;
+view.songName = 'track_file.flac';
 view.onlyFileName = true;
 assert.equal(songTextString(), 'track_file.flac', 'Display File Name preserved on local deck');
 assert.equal(artistTextString(), 'Local Artist');
@@ -8266,7 +8260,7 @@ class I18nTranslateRegressionTest(unittest.TestCase):
         rows = bp.load_dict()
         # Dynamically include stock 5.3.0 QML literals from DisplayTabContent and MixerTabContent when available.
         extra_qml = set()
-        qrc = LAB / "5.3.0" / "qrc"
+        qrc = LAB / "5.4.0" / "qrc"
         if qrc.is_dir():
             prefs_dir = qrc / "Skins/Embedded/Views/ControlCenter/Tabs/Preferences"
             for tab_qml in ("DisplayTabContent.qml", "MixerTabContent.qml"):
@@ -9763,264 +9757,22 @@ assert.equal(scroll.running,true);
 
 
 class OneLibraryNoChooseDbTest(unittest.TestCase):
-    STOCK_TAIL = (
-        "Item {\n"
-        "    id: messageBox\n"
-        '    objectName: "OneLibraryMessageBox"\n'
-        '    property string pendingDevicePath: ""\n'
-        "\n"
-        "    Connections {\n"
-        "        target: Planck.librarianController.librarySelectionController\n"
-        "        function onSelectionRequested(devicePath) {\n"
-        "            messageBox.pendingDevicePath = devicePath\n"
-        "\n"
-        "            const prompt = PlanckGUI.views.prompts.post({\n"
-        '                id: "OneLibrarySelection",\n'
-        '                title: "Choose your Database",\n'
-        '                message: "Placeholder text",\n'
-        "                options: [],\n"
-        "            })\n"
-        "            prompt.extras = messageBox.extrasComponent\n"
-        "            prompt.finished.connect(messageBox.onFinished)\n"
-        "        }\n"
-        "    }\n"
-        "\n"
-        "    Connections {\n"
-        "        target: Planck.librarianController.devicesController\n"
-        "        function onDeviceRemoved(path, databaseUuid) {\n"
-        "            if (path === messageBox.pendingDevicePath) {\n"
-        '                PlanckGUI.views.prompts.drop("OneLibrarySelection")\n'
-        "            }\n"
-        "        }\n"
-        "    }\n"
-        "}\n"
-    )
+    """5.3.0 asked "Choose your Database" from Items/MessageBoxes/OneLibraryMessageBox.qml and the pack
+    answered it through /v1/enginex/library-status. 5.4.0 dropped that dialog (OneLibraryView took its
+    place), so the pack no longer patches it and the suite no longer serves the endpoint."""
 
-    def test_patch_registered_for_530_only(self):
-        old_root = bp.ROOT
-        try:
-            bp.ROOT = "Skins/EmbeddedCommon/"
-            self.assertNotIn(
-                "Skins/EmbeddedCommon/Items/MessageBoxes/OneLibraryMessageBox.qml",
-                bp.edits(False),
-            )
-            bp.ROOT = "Skins/Embedded/"
-            for dev in (False, True):
-                out = bp.edits(dev)
-                self.assertIn(
-                    "Skins/Embedded/Items/MessageBoxes/OneLibraryMessageBox.qml",
-                    out,
-                )
-        finally:
-            bp.ROOT = old_root
-
-    def test_one_library_message_box_never_shows_prompt_and_selects_right_db(self):
-        import re, tarfile
-
+    def test_54_has_no_one_library_message_box_and_the_pack_does_not_patch_it(self):
         rel = "Skins/Embedded/Items/MessageBoxes/OneLibraryMessageBox.qml"
         old_root = bp.ROOT
         try:
             bp.ROOT = "Skins/Embedded/"
-            changes = bp.edits(False)[rel]
+            self.assertNotIn(rel, bp.edits(False))
         finally:
             bp.ROOT = old_root
-
-        patched = self.STOCK_TAIL
-        for old, new in changes:
-            patched = bp.patch(patched, old, new, rel)
-        self.assertNotIn("prompts.post", patched)
-        self.assertNotIn("Choose your Database", patched)
-        self.assertNotIn("onDeviceAdded", patched)
-        self.assertIn("/v1/enginex/library-status?path=", patched)
-
-        qrc = LAB / "5.3.0" / "qrc"
+        self.assertNotIn("library-status", SRC)
+        qrc = LAB / "5.4.0" / "qrc"
         if qrc.is_dir():
-            with tempfile.TemporaryDirectory(prefix="ui-no-choose-db-") as tmp:
-                out = Path(tmp) / "packs"
-                res = subprocess.run(
-                    ["python3", str(BUILD_PACKS), "--release", "--qrc", str(qrc), "--out", str(out)],
-                    capture_output=True, text=True,
-                )
-                self.assertEqual(res.returncode, 0, res.stderr)
-                for lang in bp.LANGUAGES:
-                    p = out / lang / rel
-                    self.assertTrue(p.is_file(), f"missing {rel} in {lang} pack")
-                    qml = p.read_text(encoding="utf-8")
-                    self.assertNotIn("prompts.post", qml, f"{lang} pack still posts Choose your Database prompt")
-                    self.assertNotIn("Choose your Database", qml, f"{lang} pack still has Choose your Database title")
-                    self.assertNotIn("onDeviceAdded", qml, f"{lang} pack still carries dead onDeviceAdded handler")
-                    for expected in (
-                        "function scHasRegisteredDatabaseUuid(devicePath)",
-                        "function scFinishSelection(devicePath, seq, useEngineLibrary)",
-                        "function scExpirePendingRequests(nowMs)",
-                        "/v1/enginex/library-status?path=",
-                        "controller.chooseEngineLibrary(devicePath)",
-                        "controller.chooseOneLibrary(devicePath)",
-                    ):
-                        self.assertIn(expected, qml)
-                    patched = qml
-                with tarfile.open(out.with_suffix(".tar.gz"), "r:gz") as tf:
-                    members = {m.name.lstrip("./") for m in tf.getmembers()}
-                    for lang in bp.LANGUAGES:
-                        self.assertIn(f"packs/{lang}/{rel}", members)
-
-        if shutil.which("node"):
-            has_fn = re.search(
-                r"function scHasRegisteredDatabaseUuid\(devicePath\)\s*\{.*?\n    \}",
-                patched, re.S,
-            )
-            fin_fn = re.search(
-                r"function scFinishSelection\(devicePath, seq, useEngineLibrary\)\s*\{.*?\n    \}",
-                patched, re.S,
-            )
-            exp_fn = re.search(
-                r"function scExpirePendingRequests\(nowMs\)\s*\{.*?\n    \}",
-                patched, re.S,
-            )
-            sel_fn = re.search(
-                r"function onSelectionRequested\(devicePath\)\s*\{.*?\n        \}",
-                patched, re.S,
-            )
-            rem_fn = re.search(
-                r"function onDeviceRemoved\(path, databaseUuid\)\s*\{.*?\n        \}",
-                patched, re.S,
-            )
-            self.assertIsNotNone(has_fn)
-            self.assertIsNotNone(fin_fn)
-            self.assertIsNotNone(exp_fn)
-            self.assertIsNotNone(sel_fn)
-            self.assertIsNotNone(rem_fn)
-            js_code = f"""
-const assert = require("assert").strict;
-let nowMs = 10000;
-Date.now = () => nowMs;
-const uuids = {{}};
-const server = {{}};
-const calls = [];
-const dropped = [];
-let heldXhr = null;
-const scRequestWatchdog = {{
-    running: false,
-    start() {{ this.running = true; }},
-    stop() {{ this.running = false; }},
-}};
-class XMLHttpRequest {{
-    constructor() {{ this.readyState = 0; this.status = 0; this.responseText = ""; this.aborted = false; }}
-    open(method, url) {{ this.method = method; this.url = url; this.readyState = 1; }}
-    send() {{
-        const u = new URL(this.url);
-        assert.equal(u.pathname, "/v1/enginex/library-status");
-        const p = u.searchParams.get("path");
-        const entry = server[p];
-        if (entry === "hold") {{
-            heldXhr = this;
-            return;
-        }}
-        if (!entry) {{
-            this.status = 500;
-            this.responseText = "error";
-        }} else {{
-            this.status = entry.status;
-            this.responseText = entry.body;
-        }}
-        this.readyState = 4;
-        if (this.onreadystatechange) this.onreadystatechange();
-    }}
-    abort() {{
-        this.aborted = true;
-        this.status = 0;
-        this.readyState = 4;
-        if (this.onreadystatechange) this.onreadystatechange();
-    }}
-}}
-const Planck = {{
-    librarianController: {{
-        devicesController: {{
-            getDatabaseUuid(p) {{ return uuids[p] || ""; }},
-        }},
-        librarySelectionController: {{
-            chooseEngineLibrary(p) {{ calls.push(["engine", p]); }},
-            chooseOneLibrary(p) {{ calls.push(["one", p]); }},
-            cancel(p) {{ calls.push(["cancel", p]); }},
-        }},
-    }},
-}};
-const PlanckGUI = {{
-    views: {{
-        prompts: {{
-            post() {{ throw new Error("Choose your Database prompt must never be posted"); }},
-            drop(id) {{ dropped.push(id); }},
-        }},
-    }},
-}};
-const messageBox = {{
-    pendingDevicePath: "",
-    scNextRequestSeq: 0,
-    scPendingRequests: {{}},
-    {has_fn.group(0).replace("function scHasRegisteredDatabaseUuid", "scHasRegisteredDatabaseUuid")},
-    {fin_fn.group(0).replace("function scFinishSelection", "scFinishSelection")},
-    {exp_fn.group(0).replace("function scExpirePendingRequests", "scExpirePendingRequests")},
-}};
-{sel_fn.group(0)}
-{rem_fn.group(0)}
-
-// 1. Stick converted by rb-bridge (UUID registered + gateway reports converted=true).
-uuids["/media/RB_READY"] = "8d4f2c10-1234-4a5b-8c9d-0123456789ab";
-server["/media/RB_READY"] = {{ status: 200, body: JSON.stringify({{ converted: true }}) }};
-onSelectionRequested("/media/RB_READY");
-assert.deepEqual(calls, [["engine", "/media/RB_READY"]]);
-assert.equal(scRequestWatchdog.running, false);
-
-// 2. Writable Rekordbox 7 stick whose pre-mount conversion missed budget:
-//    stock Engine creates an empty ~156 KB skeleton m.db so getDatabaseUuid IS non-empty,
-//    while gateway reports converted=false -> MUST pick OneLibrary, never empty Engine Library!
-calls.length = 0;
-uuids["/media/RB7_SKELETON"] = "e7a89052-6441-43bb-9c6d-e3bed7011d00";
-server["/media/RB7_SKELETON"] = {{ status: 200, body: JSON.stringify({{ converted: false }}) }};
-onSelectionRequested("/media/RB7_SKELETON");
-assert.deepEqual(calls, [["one", "/media/RB7_SKELETON"]]);
-
-// 3. Read-only HFS+ stick without writable view (UUID empty) -> immediate OneLibrary without HTTP.
-calls.length = 0;
-uuids["/media/HFS_RO"] = "";
-onSelectionRequested("/media/HFS_RO");
-assert.deepEqual(calls, [["one", "/media/HFS_RO"]]);
-
-// 4. Gateway error / malformed JSON / timeout -> fall back to OneLibrary.
-calls.length = 0;
-uuids["/media/RB_UNKNOWN"] = "11111111-2222-4333-8444-555555555555";
-server["/media/RB_UNKNOWN"] = {{ status: 502, body: "bad gateway" }};
-onSelectionRequested("/media/RB_UNKNOWN");
-assert.deepEqual(calls, [["one", "/media/RB_UNKNOWN"]]);
-
-calls.length = 0;
-uuids["/media/RB_HUNG"] = "22222222-3333-4444-8555-666666666666";
-server["/media/RB_HUNG"] = "hold";
-onSelectionRequested("/media/RB_HUNG");
-assert.deepEqual(calls, []);
-assert.equal(scRequestWatchdog.running, true);
-nowMs += 1600;
-messageBox.scExpirePendingRequests(nowMs);
-assert.deepEqual(calls, [["one", "/media/RB_HUNG"]]);
-assert.equal(heldXhr.aborted, true);
-assert.equal(scRequestWatchdog.running, false);
-
-// 5. Device removed while request is in flight cancels selection cleanly;
-//    later re-mount with converted tracks picks Engine Library on next selectionRequested.
-calls.length = 0;
-heldXhr = null;
-uuids["/media/RB7_SKELETON"] = "e7a89052-6441-43bb-9c6d-e3bed7011d00";
-server["/media/RB7_SKELETON"] = "hold";
-onSelectionRequested("/media/RB7_SKELETON");
-onDeviceRemoved("/media/RB7_SKELETON", "e7a89052-6441-43bb-9c6d-e3bed7011d00");
-assert.equal(heldXhr.aborted, true);
-assert.deepEqual(calls, []);
-server["/media/RB7_SKELETON"] = {{ status: 200, body: JSON.stringify({{ converted: true }}) }};
-onSelectionRequested("/media/RB7_SKELETON");
-assert.deepEqual(calls, [["engine", "/media/RB7_SKELETON"]]);
-"""
-            proc = subprocess.run(["node", "-e", js_code], capture_output=True, text=True)
-            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertFalse((qrc / rel).exists())
 
 
 class EngineLightingDefaultOffAndPersistTest(unittest.TestCase):
@@ -10152,7 +9904,7 @@ class EngineLightingDefaultOffAndPersistTest(unittest.TestCase):
                     self.assertEqual(updated["data"]["GUI"]["children"]["Pads"]["string"], 'x\\"y\\\\"z')
 
     def test_stock_switch_and_non_toggleable_startup_in_all_packs(self):
-        for version, skin in (("5.0.4", "EmbeddedCommon"), ("5.3.0", "Embedded")):
+        for version, skin in (("5.4.0", "Embedded"),):
             qrc = LAB / version / "qrc"
             self.assertTrue(qrc.is_dir(), str(qrc))
             with tempfile.TemporaryDirectory() as tmp:
@@ -10195,7 +9947,7 @@ class OverviewFullButterflyScaleTest(unittest.TestCase):
     def test_patches_leave_the_native_overview_geometry_alone(self):
         old_root = bp.ROOT
         try:
-            for version, root in (("5.0.4", "Skins/EmbeddedCommon/"), ("5.3.0", "Skins/Embedded/")):
+            for version, root in (("5.4.0", "Skins/Embedded/"),):
                 with self.subTest(version=version):
                     bp.ROOT = root
                     patches = bp.edits(False)
@@ -10209,7 +9961,7 @@ class OverviewFullButterflyScaleTest(unittest.TestCase):
 
     def test_built_packs_keep_the_stock_overview_geometry(self):
         built = 0
-        for version, root in (("5.0.4", "Skins/EmbeddedCommon/"), ("5.3.0", "Skins/Embedded/")):
+        for version, root in (("5.4.0", "Skins/Embedded/"),):
             qrc = LAB / version / "qrc"
             if qrc.is_dir():
                 built += 1
@@ -10278,7 +10030,7 @@ class UsbPreparingFeedbackTest(unittest.TestCase):
     def test_patches_both_versions(self):
         old_root = bp.ROOT
         try:
-            for version, root in (("5.0.4", "Skins/EmbeddedCommon/"), ("5.3.0", "Skins/Embedded/")):
+            for version, root in (("5.4.0", "Skins/Embedded/"),):
                 with self.subTest(version=version):
                     bp.ROOT = root
                     patches = bp.edits(False)
@@ -10298,7 +10050,7 @@ class UsbPreparingFeedbackTest(unittest.TestCase):
         expected_usb_fail = {'en': 'USB conversion failed', 'zh-Hans': 'U盘载入失败', 'zh-Hant': '隨身碟載入失敗', 'es': 'Error al cargar el USB'}
         expected_sd_to = {'en': 'SD card conversion timed out', 'zh-Hans': 'SD 卡载入超时', 'zh-Hant': 'SD 卡載入逾時', 'es': 'Tiempo de espera de carga de tarjeta SD agotado'}
         expected_sd_fail = {'en': 'SD card conversion failed', 'zh-Hans': 'SD 卡载入失败', 'zh-Hant': 'SD 卡載入失敗', 'es': 'Error al cargar la tarjeta SD'}
-        for version, root in (("5.0.4", "Skins/EmbeddedCommon/"), ("5.3.0", "Skins/Embedded/")):
+        for version, root in (("5.4.0", "Skins/Embedded/"),):
             qrc = LAB / version / "qrc"
             if not qrc.is_dir():
                 continue
@@ -10415,7 +10167,7 @@ class SourceScreenBrowseQmlScopeTest(unittest.TestCase):
     reach of ListView-level functions, so the footer is reached through an alias."""
 
     def test_connected_source_types_and_footer_scope(self):
-        for root in ("Skins/Embedded/", "Skins/EmbeddedCommon/"):
+        for root in ("Skins/Embedded/",):
             with self.subTest(root=root):
                 spec = importlib.util.spec_from_file_location("build_packs_a6", BUILD_PACKS)
                 mod = importlib.util.module_from_spec(spec)
@@ -10455,7 +10207,7 @@ class PrimeGoTidalQRTest(unittest.TestCase):
 
     def test_scopen_only_logs_out_confirmed_synthetic_530_sessions(self):
         with tempfile.TemporaryDirectory(prefix="issue224-open-") as tmp:
-            for version, skin in (("5.3.0", "Embedded"), ("5.0.4", "EmbeddedCommon")):
+            for version, skin in (("5.4.0", "Embedded"),):
                 out = Path(tmp) / version
                 result = subprocess.run(["python3", str(BUILD_PACKS), "--qrc", str(LAB / version / "qrc"), "--out", str(out)], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -10466,10 +10218,6 @@ class PrimeGoTidalQRTest(unittest.TestCase):
                         for name in ("scTidalProvider", "scGatewayLogin"):
                             if "function " + name + "(" in qml:
                                 functions += "\n" + self.function(qml, name)
-                        if version == "5.0.4":
-                            self.assertNotIn("logoutOfProvider", functions)
-                            self.assertNotIn("showAddAccountDialog", qml)
-                            self.assertNotIn("loginToService", functions)
                         self.run_js("""
 let logouts = 0;
 let tp = {loggedIn:true};
@@ -10485,7 +10233,7 @@ Object.assign(globalThis, {
     scSelectTidal() {return true;}, scEnterTimer:{start() {}},
     scLoginBegin() {throw Error('unexpected login');}
 });
-""" + functions + "\nconst v53=" + json.dumps(version == "5.3.0") + ";\n" + """
+""" + functions + "\nconst v53=true;  // 5.3.0 and later, so 5.4.0 too\n" + """
 for (const loaded of [false,true]) for (const loggedIn of [false,true]) for (const synthetic of [false,true]) {
     scUiLoaded=loaded; scTidalLoggedIn=loggedIn; scTidalSynthetic=synthetic;
     logouts=0; scOpen('tidal');
@@ -10609,7 +10357,7 @@ assert.equal(tp.loggedIn,true); assert.equal(scTidalLogoutPending,false);
         try:
             bp.ROOT = "Skins/Embedded/"
             sort_edits = bp.edits(True)["Skins/Embedded/Views/BrowseView/Components/SortMenu/SortMenu.qml"]
-            sort_file = LAB / "5.3.0/qrc/Skins/Embedded/Views/BrowseView/Components/SortMenu/SortMenu.qml"
+            sort_file = LAB / "5.4.0/qrc/Skins/Embedded/Views/BrowseView/Components/SortMenu/SortMenu.qml"
             if sort_file.is_file():
                 sort_qml = sort_file.read_text()
                 for old, new in sort_edits:
@@ -10637,7 +10385,7 @@ scSortReady = true;
 scPostSortSettings();
 assert.equal(sortPosts, 1, 'SortMenu should POST once ready');
 """)
-        for label, open_code in (("5.3.0", bp.TIDAL_OPEN_530), ("5.0.4", bp.TIDAL_OPEN_504)):
+        for label, open_code in (("5.4.0", bp.TIDAL_OPEN_530),):
             with self.subTest(version=label):
                 login_begin = self.function(bp.SERVICES_MAIN, "scLoginBegin")
                 login_done = self.function(bp.SERVICES_MAIN, "scLoginDone")
@@ -10837,7 +10585,7 @@ assert.deepEqual(opened, ['deezer']);
     def test_generated_530_packs_guard_profile_pairing_and_encoder(self):
         with tempfile.TemporaryDirectory(prefix="issue224-") as tmp:
             out = Path(tmp) / "packs"
-            res = subprocess.run(["python3", str(BUILD_PACKS), "--qrc", str(LAB / "5.3.0/qrc"), "--out", str(out)], capture_output=True, text=True)
+            res = subprocess.run(["python3", str(BUILD_PACKS), "--qrc", str(LAB / "5.4.0/qrc"), "--out", str(out)], capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stderr)
             for lang in bp.LANGUAGES:
                 with self.subTest(lang=lang):
@@ -10919,7 +10667,7 @@ class MixstreamPadsLayoutTest(unittest.TestCase):
     The Pad bar holds the pads, the Beat Jump bank and one Sweep FX triangle; the EQ / Stems switch is a Control Center tile."""
 
     def test_pads_layout_patch_applies_and_maintains_coexistence(self):
-        qrc = LAB / "5.3.0/qrc"
+        qrc = LAB / "5.4.0/qrc"
         if not qrc.is_dir():
             self.skipTest(f"{LAB} 5.3.0 QRC not found")
         pads_path = qrc / "Skins/Embedded/Items/Pads/Pads.qml"
@@ -10995,8 +10743,7 @@ class MixstreamPadsLayoutTest(unittest.TestCase):
         self.assertIn('onSelected: function(index) { modes[index].index = modes[index].index === 1 ? 0 : 1 }', row)
         old_root = bp.ROOT
         try:
-            for root, tab, present in (("Skins/Embedded/", "Preferences/PlaybackTabContent.qml", True),
-                                       ("Skins/EmbeddedCommon/", "Preferences/TabContents/PlaybackTabContent.qml", False)):
+            for root, tab, present in (("Skins/Embedded/", "Preferences/PlaybackTabContent.qml", True),):
                 bp.ROOT = root
                 edits = bp.edits(False)
                 injected = "".join(new for _, new in edits[root + "Views/ControlCenter/Tabs/" + tab])
@@ -11153,9 +10900,9 @@ class ControlCenterFitTest(unittest.TestCase):
     rel = "Views/ControlCenter/Tabs/ControlCenterTab.qml"
 
     def tabs(self):
-        qrc = LAB / "5.3.0/qrc"
+        qrc = LAB / "5.4.0/qrc"
         if not qrc.is_dir():
-            self.skipTest(f"{LAB} 5.3.0 QRC not found")
+            self.skipTest(f"{LAB} 5.4.0 QRC not found")
         stock = (qrc / "Skins/Embedded" / self.rel).read_text(encoding="utf-8")
         old_root = bp.ROOT
         try:
@@ -11163,14 +10910,12 @@ class ControlCenterFitTest(unittest.TestCase):
             fitted = stock
             for old, new in bp.edits(False)["Skins/Embedded/" + self.rel]:
                 fitted = bp.patch(fitted, old, new, self.rel)
-            bp.ROOT = "Skins/EmbeddedCommon/"
-            common = "".join(new for _, new in bp.edits(False)["Skins/EmbeddedCommon/" + self.rel])
         finally:
             bp.ROOT = old_root
-        return stock, fitted, common
+        return stock, fitted
 
-    def test_grid_is_fitted_above_the_bottom_row_on_5_3_0_only(self):
-        stock, fitted, common = self.tabs()
+    def test_grid_is_fitted_above_the_bottom_row(self):
+        stock, fitted = self.tabs()
         self.assertIn("readonly property int numColumns: parent.width / (tileWidth + spacing)", stock)
         self.assertNotIn("parent.width / (tileWidth + spacing)", fitted)
         self.assertIn("readonly property int numColumns: parent.width / scFit / (tileWidth + spacing)", fitted)
@@ -11181,13 +10926,12 @@ class ControlCenterFitTest(unittest.TestCase):
         self.assertLess(fitted.index("UberEntries {"), fitted.index("id: scUber"))
         # a grid that already fits keeps stock's own step (1.0): no change there
         self.assertIn("for (let f = 1; f > 0.5; f -= 0.01)", fitted)
-        self.assertNotIn("scFit", common)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required to run the grid fit rule")
     def test_fit_rule_keeps_every_row_above_the_bottom_row_at_the_real_panel_size(self):
         """Runs the patch's own scFit code for every tile count at 1280 x 800 (tab 640 px high, bottom row 104 px above a 32 px
         margin): a grid that fits stock's way keeps scale 1, any other ends one gap above the bottom row."""
-        stock, fitted, _ = self.tabs()
+        stock, fitted = self.tabs()
         self.assertIn("bottomMargin: 32", stock)
         start = fitted.index("readonly property real scFit: {") + len("readonly property real scFit: ")
         depth, end = 0, start
@@ -11222,7 +10966,7 @@ class StreamingSlotIconTest(unittest.TestCase):
              "Skins/Embedded/Items/TrackInfo.qml")
 
     def patched(self, rel):
-        qrc = LAB / "5.3.0/qrc"
+        qrc = LAB / "5.4.0/qrc"
         if not qrc.is_dir():
             self.skipTest(f"{LAB} 5.3.0 QRC not found")
         text = (qrc / rel).read_text(encoding="utf-8")
@@ -11444,6 +11188,27 @@ r = load(2, track(4)); r.answer(200, {'x-enginex-provider': 'spotify'}, {path: '
 """)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required to run the root helpers")
+    def test_immediate_playback_does_not_reload_when_stems_are_not_ready(self):
+        self.run_node(self.PRELUDE + self.functions("scNoteService", "scServiceOf", "scOwnService", "scSwapStemmed") + self.LOADING + r"""
+scScope = 'deezer'; scTidalLoggedIn = false;
+// Stems still rendering (ready: false): do NOT reload the playing/cued deck, while still recording the track's provider.
+let r = load(1, track(3));
+r.answer(200, {'x-enginex-provider': 'deezer'}, {path: '/data/pending.flac', ready: false});
+assert.equal(loaded.length, 0);
+assert.equal(scOwnService(1), 'deezer');
+// Once Stems finishes (ready: true, or legacy gateway omitting ready), loading the track swaps to the stemmed copy.
+r = load(1, track(3));
+r.answer(200, {'x-enginex-provider': 'deezer'}, {path: '/data/ready.flac', ready: true});
+assert.deepEqual(loaded, [[1, 'file:///data/ready.flac']]);
+r = load(2, track(4));
+r.answer(200, {'x-enginex-provider': 'deezer'}, {path: '/data/legacy.flac'});
+assert.deepEqual(loaded, [[1, 'file:///data/ready.flac'], [2, 'file:///data/legacy.flac']]);
+r = load(1, track(5));
+r.answer(200, {'x-enginex-provider': 'deezer'}, {path: '/data/Track #1?.flac', ready: true});
+assert.deepEqual(loaded[2], [1, 'file:///data/Track%20%231%3F.flac']);
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the root helpers")
     def test_an_empty_scope_is_not_real_tidal_even_with_an_account_paired(self):
         self.run_node(self.PRELUDE + self.functions("scIcon", "scNoteService", "scServiceOf", "scOwnService", "scSlotIcon", "scBrand", "scSwapStemmed") + self.LOADING + r"""
 // TIDAL disabled in Sources clears the scope but keeps the pairing: the gateway can still be what plays, so its valid answer counts and
@@ -11482,7 +11247,7 @@ assert.equal(scOwnService(2), 'tidal'); assert.equal(loaded.length, 1);
         self.assertIn('|| "Local Drive"', info)
 
     # #305 (5.3.0.6): the browse view's marks. Engine's providerIconUri is the slot's TIDAL mark on every row the gateway serves.
-    ROW = ("Skins/Embedded/Views/BrowseView/Components/Components/ProviderIcon.qml", "Skins/EmbeddedCommon/Views/BrowseView/Components/Components/ProviderIcon.qml")
+    ROW = ("Skins/Embedded/Views/BrowseView/Components/Components/ProviderIcon.qml",)
     OFFLINE = "Skins/Embedded/Views/BrowseView/Components/BreadcrumbView/BreadcrumbViewListEntryDelegate.qml"
     SLOT_MARKS = ("qrc:/Skins/UIKit/Icons/SourceTIDAL.png", "qrc:/Skins/UIKit/Icons/SourceTIDALColored.png", "qrc:/streaming/TIDAL/Icon.png", "qrc:/Skins/UIKit/Icons/SourceTidal.png")
     MARKS = {"deezer": "file:///data/enginex/ui/icons/deezer.png", "spotify": "file:///data/enginex/ui/icons/spotify.png",
@@ -11592,7 +11357,7 @@ for (const scope of ['tidal', 'deezer', 'spotify', '']) for (const paired of [tr
             bp.ROOT = old_root
 
     def test_the_track_rows_mark_is_the_rows_own_service_on_every_base(self):
-        for base, root, rel in (("5.3.0", "Skins/Embedded/", self.ROW[0]), ("5.0.4", "Skins/EmbeddedCommon/", self.ROW[1])):
+        for base, root, rel in (("5.4.0", "Skins/Embedded/", self.ROW[0]),):
             with self.subTest(base=base):
                 text, patched = self.patched_for(base, root, rel)
                 self.assertTrue(patched, "ProviderIcon.qml is patched")
@@ -11600,20 +11365,23 @@ for (const scope of ['tidal', 'deezer', 'spotify', '']) for (const paired of [tr
                 self.assertIn('useOriginal: scMark !== ""', text)  # a service's own colours; stock's tinted mark otherwise
                 self.assertIn('source: scMark !== "" ? scMark : (row.modelData.providerIconUri ?? "")', text)  # stock's mark stays for everything else
                 self.assertIn("width: 24", text)  # stock's size and the aspect-ratio height are untouched
-                self.assertIn("height: (src.height / src.width) * width", text)
+                self.assertIn("height: src.width > 0 ? (src.height / src.width) * width : 0", text)  # 5.4.0's stock line
 
-    def test_the_offline_playlist_mark_follows_the_selected_service_on_530_only(self):
-        text, patched = self.patched_for("5.3.0", "Skins/Embedded/", self.OFFLINE)
+    def test_the_offline_playlist_mark_follows_the_selected_service(self):
+        text, patched = self.patched_for("5.4.0", "Skins/Embedded/", self.OFFLINE)
         self.assertTrue(patched)
         self.assertIn('root.scSlotIcon("TIDAL", 0)', text)
         self.assertIn('source: scMark !== "" ? scMark : "qrc:/Skins/UIKit/Icons/SourceTIDAL.png"', text)
         self.assertIn('visible: !delegate.isFetching && delegate.isTidalOfflinePlaylist', text)
-        old_root = bp.ROOT
-        try:
-            bp.ROOT = "Skins/EmbeddedCommon/"
-            self.assertNotIn(self.OFFLINE.replace("Skins/Embedded/", "Skins/EmbeddedCommon/"), bp.edits(False))  # 5.0.4 has no such mark
-        finally:
-            bp.ROOT = old_root
+
+    def test_the_login_method_prompt_is_guarded_like_the_login_box(self):
+        # 5.4.0's Profile / Legacy Pairing prompt names and draws TIDAL for every service on the slot (#48, #305).
+        text, patched = self.patched_for("5.4.0", "Skins/Embedded/", "Skins/Embedded/Views/Streaming/StreamingDialog.qml")
+        self.assertTrue(patched)
+        guard = "if (root.scCarries(provider) && (root.scQuiet() || root.scUnasked(provider))) return"
+        body = text.split("function onShowLoginMethodDialog(provider) {", 1)[1]
+        self.assertEqual(body.split("\n", 2)[1].strip(), guard)
+        self.assertLess(body.index(guard), body.index("PlanckGUI.views.prompts.post"))
 
     # Every file of the browse view that draws a streaming service's mark, and what the pack does about it (#305 inventory).
     DRAW_SITES = {
@@ -11624,6 +11392,7 @@ for (const scope of ['tidal', 'deezer', 'spotify', '']) for (const paired of [tr
         "Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/ArtistSong.qml": "header",
         "Skins/Embedded/Views/BrowserSource/ConnectedSourceDelegate.qml": "source list: the TIDAL row is hidden, each service has its own row",
         "Skins/Embedded/Views/BrowserSource/AvailableSourceDelegate.qml": "source list: the TIDAL cell is hidden",
+        "Skins/Embedded/Views/Streaming/StreamingDialog.qml": "5.4.0's Login Method prompt (onShowLoginMethodDialog): closed for the TIDAL slot unless TIDAL itself is open, like the login box",
         "Skins/Embedded/Views/ControlCenter/Tabs/Preferences/Entries/StreamingServices.qml": "settings, not the browse view: the TIDAL switch is hidden, each service has its own",
         "Skins/Embedded/Views/ControlCenter/Tabs/Preferences/Entries/CloudServices.qml": "settings: Dropbox and Engine DJ cloud only",
         "Skins/UIKit/Compounds/Sidebar.qml": "the OneLibrary view only: a streaming source browses in the legacy view",
@@ -11632,9 +11401,9 @@ for (const scope of ['tidal', 'deezer', 'spotify', '']) for (const paired of [tr
     }
 
     def test_every_place_stock_draws_the_streaming_mark_is_either_replaced_or_accounted_for(self):
-        qrc = LAB / "5.3.0/qrc"
+        qrc = LAB / "5.4.0/qrc"
         if not qrc.is_dir():
-            self.skipTest(f"{LAB} 5.3.0 QRC not found")
+            self.skipTest(f"{LAB} 5.4.0 QRC not found")
         draws = re.compile(r"providerIconUri|SourceTIDAL(?:Colored)?\.png|Icons/Source\$\{|/streaming/\$\{[^}]*\}/Icon\.png|sourceIconUrl|model\.iconUrl|headerIconUrl:")
         found = {f.relative_to(qrc).as_posix() for f in (qrc / "Skins").rglob("*.qml") if draws.search(f.read_text(encoding="utf-8", errors="replace"))}
         found -= {p for p in found if p.startswith("Skins/UIKit/Icons/")}
@@ -11654,7 +11423,7 @@ for (const scope of ['tidal', 'deezer', 'spotify', '']) for (const paired of [tr
 
 
 class ReverseJogWheelTest(unittest.TestCase):
-    def test_device_tab_and_jog_wheel_patches_on_530_and_504_compat(self):
+    def test_device_tab_and_jog_wheel_patches(self):
         rows = bp.load_dict()
         for key, hans, hant in (
             ("Reverse Jog Wheel", "反转转盘方向", "反轉轉盤方向"),
@@ -11664,17 +11433,7 @@ class ReverseJogWheelTest(unittest.TestCase):
             self.assertEqual(rows[key]["zh-Hans"], hans)
             self.assertEqual(rows[key]["zh-Hant"], hant)
 
-        old_root = bp.ROOT
-        try:
-            bp.ROOT = "Skins/EmbeddedCommon/"
-            e504 = bp.edits(False)
-            self.assertNotIn("ControlSurfaceModules/ControlSurfaceModules/JogWheel.qml", e504)
-            dev_504 = "".join(new for _, new in e504["Skins/EmbeddedCommon/Views/ControlCenter/Tabs/Preferences/TabContents/DeviceTabContent.qml"])
-            self.assertNotIn("EngineX_JogInvert", dev_504)
-        finally:
-            bp.ROOT = old_root
-
-        qrc = LAB / "5.3.0" / "qrc"
+        qrc = LAB / "5.4.0" / "qrc"
         if not qrc.is_dir():
             self.skipTest(f"{qrc} not found")
         with tempfile.TemporaryDirectory(prefix="ui-reverse-jog-") as tmp:
@@ -11819,7 +11578,7 @@ assert.equal(effective(false, false, ""), false);
         self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_cross_engine_polling_and_player_board_assignments(self):
-        qrc = LAB / "5.3.0" / "qrc"
+        qrc = LAB / "5.4.0" / "qrc"
         if not qrc.is_dir():
             self.skipTest(f"{qrc} not found")
         with tempfile.TemporaryDirectory(prefix="ui-reverse-jog-ctrl-") as tmp:
@@ -12395,7 +12154,7 @@ class Prime4ViewsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "packs"
             subprocess.run(
-                ["python3", str(BUILD_PACKS), "--qrc", str(LAB / "5.3.0" / "qrc"), "--out", str(out)],
+                ["python3", str(BUILD_PACKS), "--qrc", str(LAB / "5.4.0" / "qrc"), "--out", str(out)],
                 check=True,
                 capture_output=True,
                 text=True,
@@ -12487,7 +12246,7 @@ assert.deepEqual(applied, [{{ pads: false, deckCount: "4 Decks", waveformCount: 
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "packs"
             subprocess.run(
-                ["python3", str(BUILD_PACKS), "--qrc", str(LAB / "5.3.0" / "qrc"), "--out", str(out)],
+                ["python3", str(BUILD_PACKS), "--qrc", str(LAB / "5.4.0" / "qrc"), "--out", str(out)],
                 check=True,
                 capture_output=True,
                 text=True,
@@ -12575,8 +12334,7 @@ assert.deepEqual(
     def test_preview_waveform_tap_seek_270(self):
         """#270: tapping preview waveform starts+seeks when idle, seeks on second tap, clears on hide."""
         for ver, rel in [
-            ("5.3.0", "Skins/Embedded/Views/BrowseView/Components/TrackList.qml"),
-            ("5.0.4", "Skins/EmbeddedCommon/Views/BrowseView/Components/TrackList.qml"),
+            ("5.4.0", "Skins/Embedded/Views/BrowseView/Components/TrackList.qml"),
         ]:
             qrc = LAB / ver / "qrc"
             if not qrc.is_dir():
@@ -12695,7 +12453,7 @@ assert.equal(previewItem.scPendingSeek, -1);
 
     def test_preview_idle_tap_only_starts_on_drawn_waveform_337(self):
         """#337: execute the generated row handler on both QML base variants."""
-        for version, skin in (("5.3.0", "Embedded"), ("5.0.4", "EmbeddedCommon")):
+        for version, skin in (("5.4.0", "Embedded"),):
             qrc = LAB / version / "qrc"
             self.assertTrue(qrc.is_dir(), str(qrc))
             with self.subTest(version=version), tempfile.TemporaryDirectory(prefix=f"preview-waveform-{version}-") as tmp:
@@ -13190,11 +12948,13 @@ for (const [lang, waiting, rendering, nearly, failed] of [
         self.assertIn('root.scStemMark([gid], "fail")', failure)
         self.assertIn("scStemFailed.restart()", failure)
         self.assertIn("return", failure)
-        self.assertEqual(stream.count('root.scStemMark([gid], "")'), 1)
+        self.assertEqual(stream.count('root.scStemMark([gid], "")'), 0)
         # The reply names the "Stems not ready" row: both rows wait for the import.
-        self.assertIn('scStemImport.rows = [gid, reply.row ? String(reply.row) : ""]', stream)
+        self.assertIn('const rows = [gid, reply.row ? String(reply.row) : ""]', stream)
+        self.assertIn('root.scStemMark(rows, "wait")', stream)
+        self.assertIn('scStemImport.rows = rows', stream)
         self.assertIn('root.scStemMark(scStemImport.rows, "wait")', stream)
-        importer = main.split("id: scStemImport", 1)[1].split("id: scStemUnload", 1)[0]
+        importer = main.split("id: scStemImport", 1)[1].split("\tInstantiator {", 1)[0]
         render = importer.split("function render(id) {", 1)[1].split("onTriggered", 1)[0]
         # Handed to Engine one track at a time (its answer names no track): its queue
         # is read before the call (Engine may answer inside it), and the rows get the
@@ -13216,20 +12976,22 @@ for (const [lang, waiting, rendering, nearly, failed] of [
         self.assertIn('if (tries-- <= 0) { root.scStemMark(rows, ""); stop(); return }', importer)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
-    def test_a_tap_with_every_deck_playing_says_so(self):
-        """The import needs a deck that is not playing. With none, the tap
-        started nothing and showed nothing, which looked broken."""
-        stream = re.search(r"function scStemStream\(uid\) \{[\s\S]*?\n\t\}", bp.SERVICES_MAIN).group(0)
-        self.assertIn('if (!deck) { console.warn("EngineX stems step=busy"); return "busy" }', stream)
-        # Nothing is marked, requested or loaded before that answer.
-        for later in ('root.scStemMark([gid], "wait")', "new XMLHttpRequest()", "AddToDatabaseAndLoadToDeck"):
-            self.assertLess(stream.index('return "busy"'), stream.index(later))
-        hint = "Both decks are playing. Free one deck, then tap Stems again"
-        rows = {l.split("\t")[0]: l.split("\t") for l in
-                (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")}
-        self.assertEqual(len(rows[hint]), 4)
-        for text in rows[hint]:
-            self.assertIn("Stems", text)
+    def test_a_tap_works_even_when_every_deck_is_loaded_and_playing(self):
+        """Stems import never checks deck loaded/playing state, never touches a deck or ejects it,
+        and never asks the user to eject a deck."""
+        main = bp.SERVICES_MAIN
+        stream = re.search(r"function scStemStream\(uid\) \{[\s\S]*?\n\t\}", main).group(0)
+        importer = main.split("id: scStemImport", 1)[1].split("\tInstantiator {", 1)[0]
+        for forbidden in ("scStemFull", "scStemUnload", "Every deck has a track", "Both decks are playing", "All decks are playing"):
+            self.assertNotIn(forbidden, main)
+        for deck_ref in ("/Engine/Deck", "SongLoaded", "PlayState"):
+            self.assertNotIn(deck_ref, stream + importer)
+        self.assertIn('#enginex-import-only=', stream)
+        i18n_text = (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8")
+        for obsolete in ("Every deck has a track loaded. Eject one, then tap Stems again",
+                         "Both decks are playing. Free one deck, then tap Stems again",
+                         "All decks are playing. Free one deck, then tap Stems again"):
+            self.assertNotIn(obsolete, i18n_text)
         old_root = bp.ROOT
         try:
             bp.ROOT = "Skins/Embedded/"
@@ -13260,12 +13022,12 @@ function commit(answer) {{
 {body}
     return [eval(msgsExpr)[0], calls];
 }}
-// Started: the swipe says "Stems", as before.
+// Started: the swipe says "Stems", even with every deck loaded and playing.
 assert.deepStrictEqual(commit(true), ['T:Stems', [['stream', 99]]]);
 // Not a streamed row: Engine renders the local track itself.
 assert.deepStrictEqual(commit(false), ['T:Stems', [['stream', 99], ['render', '99']]]);
-// Every deck is playing: nothing is started, and the swipe says why.
-assert.deepStrictEqual(commit('busy'), ['T:' + {json.dumps(hint)}, [['stream', 99]]]);
+// Import queue full: nothing is started, and the swipe asks to wait briefly.
+assert.deepStrictEqual(commit('busy'), ['T:Please wait...', [['stream', 99]]]);
 """
                 res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
                 self.assertEqual(res.returncode, 0, res.stderr)
@@ -13287,11 +13049,9 @@ assert.deepStrictEqual(commit('busy'), ['T:' + {json.dumps(hint)}, [['stream', 9
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
     def test_stock_row_elements_follow_the_streamed_row(self):
-        for version, skin in (("5.0.4", "EmbeddedCommon"), ("5.3.0", "Embedded")):
+        for version, skin in (("5.4.0", "Embedded"),):
             qrc = LAB / version / "qrc"
             if not qrc.is_dir():
-                if version == "5.0.4":
-                    continue
                 self.skipTest(f"{qrc} not found (run on the build host)")
             with tempfile.TemporaryDirectory() as tmp:
                 out = Path(tmp) / "packs"
@@ -13344,7 +13104,7 @@ assert.deepEqual(row('', {{trackId: 8, stems: 2, stemsRenderProgress: 0.7}}, 0.4
                         # Stock's own text for a local track stays, after ours.
                         self.assertLess(ours, length.index("row.isRenderingStems"))
                         self.assertRegex(length, r"""["']Rendering ["'] \+ String\(Math\.round\(row\.stemsRenderProgress \* 100\)\)""")
-                        if version == "5.3.0":
+                        if version == "5.4.0":
                             view = (views / "Views/EmbeddedView.qml").read_text()
                             shown = re.search(r"showBrowerViewStemsRenderIndicator: (.*)", view).group(1)
                             indicator = f"""
@@ -13368,15 +13128,12 @@ assert.equal(shown(true, true, false), true);
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
     def test_stems_busy_4deck_and_preserves_textCommitValid_binding(self):
-        """L5-1: 4-deck units say All decks are playing; textCommitValid only ever takes the message list's value."""
-        hint2 = "Both decks are playing. Free one deck, then tap Stems again"
-        hint4 = "All decks are playing. Free one deck, then tap Stems again"
+        """Busy queue says Please wait... on 2-deck and 4-deck units; textCommitValid only ever takes the message list's value."""
+        hint = "Please wait..."
         rows = {l.split("\t")[0]: l.split("\t") for l in
                 (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")}
-        self.assertIn(hint4, rows)
-        self.assertEqual(len(rows[hint4]), 4)
-        for text in rows[hint4]:
-            self.assertIn("Stems", text)
+        self.assertIn(hint, rows)
+        self.assertEqual(len(rows[hint]), 4)
         old_root = bp.ROOT
         try:
             bp.ROOT = "Skins/Embedded/"
@@ -13427,19 +13184,18 @@ function runFor(decks) {{
     const nextMsg = evalMsgs()[0];
     return [busyMsg, nextMsg];
 }}
-assert.deepStrictEqual(runFor([1, 2]), ['T:' + {json.dumps(hint2)}, 'T:Stems']);
-assert.deepStrictEqual(runFor([1, 2, 3, 4]), ['T:' + {json.dumps(hint4)}, 'T:Stems']);
+assert.deepStrictEqual(runFor([1, 2]), ['T:' + {json.dumps(hint)}, 'T:Stems']);
+assert.deepStrictEqual(runFor([1, 2, 3, 4]), ['T:' + {json.dumps(hint)}, 'T:Stems']);
 """
                 res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
                 self.assertEqual(res.returncode, 0, res.stderr)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
-    def test_busy_message_shows_on_the_swipe_that_found_every_deck_playing(self):
+    def test_busy_message_shows_immediately_on_the_swipe_when_queue_is_full(self):
         """Stock's onCommit copies actionCommitMessages into textCommitValid, and only then triggers the
         action (SwipeLeftItem.qml, SwipeRightItem.qml). The busy answer is found while triggering, so the
-        message has to be read again after it: it was one swipe late."""
-        hint2 = "Both decks are playing. Free one deck, then tap Stems again"
-        hint4 = "All decks are playing. Free one deck, then tap Stems again"
+        message has to be read again after it."""
+        hint = "Please wait..."
         old_root = bp.ROOT
         try:
             bp.ROOT = "Skins/Embedded/"
@@ -13473,11 +13229,11 @@ function taps(decks, answers) {{
         return textCommitValid; // what the swipe shows
     }});
 }}
-assert.deepStrictEqual(taps([1, 2], ['busy']), ['T:' + {json.dumps(hint2)}]);
-assert.deepStrictEqual(taps([1, 2, 3, 4], ['busy']), ['T:' + {json.dumps(hint4)}]);
-// The next tap, a deck free (streamed or local), says Stems at once, not the last answer.
+assert.deepStrictEqual(taps([1, 2], ['busy']), ['T:' + {json.dumps(hint)}]);
+assert.deepStrictEqual(taps([1, 2, 3, 4], ['busy']), ['T:' + {json.dumps(hint)}]);
+// The next tap, when not full (streamed or local), says Stems at once, not the last answer.
 assert.deepStrictEqual(taps([1, 2], ['busy', true, 'busy', false]),
-    ['T:' + {json.dumps(hint2)}, 'T:Stems', 'T:' + {json.dumps(hint2)}, 'T:Stems']);
+    ['T:' + {json.dumps(hint)}, 'T:Stems', 'T:' + {json.dumps(hint)}, 'T:Stems']);
 """
                 res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
                 self.assertEqual(res.returncode, 0, res.stderr)
@@ -13638,7 +13394,7 @@ assert.equal(scStemText('fail', 0, ''), 'Download failed');
     def test_remote_library_sort_menu_includes_date_imported(self):
         """Engine Remote Library gets dateImported in SortMenu menuRoles; other streaming providers do not."""
         rel = "Skins/Embedded/Views/BrowseView/Components/SortMenu/SortMenu.qml"
-        qml = (LAB / "5.3.0/qrc" / rel).read_text()
+        qml = (LAB / "5.4.0/qrc" / rel).read_text()
         old_root = bp.ROOT
         try:
             bp.ROOT = "Skins/Embedded/"
@@ -13779,7 +13535,7 @@ class WholeBpmTest(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
     def test_built_speed_slider_mapping_and_bridge(self):
-        qrc = LAB / "5.3.0/qrc"
+        qrc = LAB / "5.4.0/qrc"
         if not qrc.is_dir():
             self.skipTest(f"{qrc} not found")
         with tempfile.TemporaryDirectory(prefix="ui-whole-bpm-") as tmp:
@@ -14299,17 +14055,15 @@ assert.deepEqual(writes, ['2:0.5']); assert.equal(armed, 0);
         for lang in ("zh-Hans", "zh-Hant", "es"):
             self.assertTrue(row.get(lang), lang)
 
-    def test_hifi_output_menu_player_only_and_i18n(self):
+    def test_hifi_output_menu_is_gone_on_540(self):
+        # #172 Hi-Fi Output compensated the 5.3.0 output stage; 5.4.0 resamples natively and the
+        # hook, the suite and the pack dropped it (5.4.0.1).
         main = bp.SERVICES_MAIN
-        self.assertIn("property bool scHifiOutput: false", main)
-        self.assertIn("scHifiOutput = !!v.hifiOutput", main)
-        self.assertIn("root.scHifiOutput = false", main)
-        self.assertIn('text: "Hi-Fi Output"', bp.PLAYBACK_ENTRIES)
-        self.assertIn('visible: root.scIsPlayerBoard && !root.scOff("dsp-guards") && !root.scOff("hifi-output")', bp.PLAYBACK_ENTRIES)
-        self.assertIn('root.scCall("hifiOutput=" + (root.scHifiOutput ? 0 : 1))', bp.PLAYBACK_ENTRIES)
-        row = bp.load_dict()["Hi-Fi Output"]
-        for lang in ("zh-Hans", "zh-Hant", "es"):
-            self.assertTrue(row.get(lang), lang)
+        for gone in ("scHifiOutput", "hifiOutput", "hifi_output"):
+            self.assertNotIn(gone, main)
+        self.assertNotIn("Hi-Fi Output", bp.PLAYBACK_ENTRIES)
+        self.assertNotIn("hifi-output", bp.PLAYBACK_ENTRIES)
+        self.assertNotIn("Hi-Fi Output", bp.load_dict())
 
     def test_phono_output_menu_player_only_and_i18n(self):
         main = bp.SERVICES_MAIN
@@ -14410,7 +14164,7 @@ class PadModeSelectStemsPageTest(unittest.TestCase):
         raise AssertionError(start)
 
     def test_four_pad_stems_stays_on_page_one_and_preserves_eight_pad_exit(self):
-        stock_path = LAB / "5.3.0/qrc/ControlSurfaceModules/ControlSurfaceModules/PadModeSelect.qml"
+        stock_path = LAB / "5.4.0/qrc/ControlSurfaceModules/ControlSurfaceModules/PadModeSelect.qml"
         if stock_path.is_file():
             qml = stock_path.read_text(encoding="utf-8")
         else:
@@ -14589,8 +14343,8 @@ assert.equal(p8NoStems.state().view, 'CUES');
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_sclive2_jp20_stems_stays_on_page_one_and_bank_keeps_stock_paging(self):
-        pad_path = LAB / "5.3.0/qrc/ControlSurfaceModules/ControlSurfaceModules/PadModeSelect.qml"
-        bank_path = LAB / "5.3.0/qrc/ControlSurfaceModules/ControlSurfaceModules/private/SWBank.qml"
+        pad_path = LAB / "5.4.0/qrc/ControlSurfaceModules/ControlSurfaceModules/PadModeSelect.qml"
+        bank_path = LAB / "5.4.0/qrc/ControlSurfaceModules/ControlSurfaceModules/private/SWBank.qml"
         if pad_path.is_file() and bank_path.is_file():
             pad_qml = pad_path.read_text(encoding="utf-8")
             bank_qml = bank_path.read_text(encoding="utf-8")
@@ -14972,7 +14726,7 @@ class PlayerBeatJumpPadModeTest(unittest.TestCase):
     JavaScript scopes. Outside the mode every pad, LED and pad mode button must do exactly what stock does.
     test_controller_qml_compile.sh compiles these files in the Engine; test_beatjump_pads_sandbox.sh runs them there."""
 
-    QRC = LAB / "5.3.0/qrc"
+    QRC = LAB / "5.4.0/qrc"
     CS = "ControlSurfaceModules/ControlSurfaceModules/"
 
     @classmethod
@@ -15827,7 +15581,7 @@ console.log('ok');
 
 class EnginesOwnAppleMusicTest(unittest.TestCase):
     """#323 (5.3.0.6): Engine's own Apple Music row is Engine's again; EngineX's reads "Apple Music (EngineX)"."""
-    BASES = (("5.3.0", "Skins/Embedded/"), ("5.0.4", "Skins/EmbeddedCommon/"))
+    BASES = (("5.4.0", "Skins/Embedded/"),)
     ENGINE_NAMES = ("Apple Music", "AppleMusic")
     HIDDEN = ["TIDAL", "Tidal", "SoundCloud", "Beatport LINK"]  # the rows ours replace
     # Borrowed from the #305 tests: the real scServices and scRowLabels in the Node prelude, and the helper that runs it.
@@ -16423,7 +16177,7 @@ class ShadowLayerDeckBindingTest(unittest.TestCase):
         return found
 
     def stock(self, rel):
-        qrc = LAB / "5.3.0/qrc"
+        qrc = LAB / "5.4.0/qrc"
         if not (qrc / rel).is_file():
             self.skipTest(f"{qrc / rel} not found")
         return (qrc / rel).read_text(encoding="utf-8")
@@ -16434,7 +16188,7 @@ class ShadowLayerDeckBindingTest(unittest.TestCase):
             bp.ROOT = "Skins/Embedded/"
             for rel, kind in self.FILES:
                 with self.subTest(file=rel.rsplit("/", 1)[1]):
-                    self.assertIn(rel, bp.shadow_targets(LAB / "5.3.0/qrc") if (LAB / "5.3.0/qrc").is_dir() else {rel: kind})
+                    self.assertIn(rel, bp.shadow_targets(LAB / "5.4.0/qrc") if (LAB / "5.4.0/qrc").is_dir() else {rel: kind})
                     self.assertEqual(self.problems(bp.shadow_layer(self.stock(rel), kind), kind), [])
         finally:
             bp.ROOT = old_root
@@ -16461,13 +16215,12 @@ class ShadowLayerDeckBindingTest(unittest.TestCase):
 
 
 class StemImportDeckTest(unittest.TestCase):
-    """#316 BH-GF2-13: a streamed track's Stems import never replaces a track on a deck, and two quick taps do not share one set of timers.
+    """Streaming Stems import never touches, loads, or ejects any deck and never refreshes the UI.
 
-    scStemStream loads the downloaded file on a deck (Engine imports a file only through a deck load) and ejects it again.
-    It used to take the first deck that was not playing, so a track cued on a paused deck was loaded over; the
-    two timers that hold the import (scStemImport) and the eject (scStemUnload) have one set of properties, so a second
-    tap before the first import ended replaced them: the first track's rows stopped waiting and it was never rendered,
-    and a deck that already held the first temporary file was no longer ejected."""
+    scStemStream imports the downloaded file silently via AddToDatabaseAndLoadToDeck1 with the
+    #enginex-import-only=<seq> fragment (intercepted before touching any deck by engine_ui_hook.c),
+    or jumps directly to scStemHand(reply.trackId, rows) when already in m.db.
+    Two quick taps still serialize on scStemImport without clobbering each other's state."""
     SRC = None
 
     @staticmethod
@@ -16485,12 +16238,10 @@ class StemImportDeckTest(unittest.TestCase):
     def script(cls, scenario, decks="[1, 2]", locked="[]"):
         main = bp.SERVICES_MAIN
         fn = lambda name, sig: (re.search(r"function " + name + r"\(" + sig + r"\) \{[\s\S]*?\n\t\}", main) or [""])[0]
-        importer = main.split("id: scStemImport", 1)[1].split("id: scStemUnload", 1)[0]
-        unloader = main.split("id: scStemUnload", 1)[1].split("\tInstantiator {", 1)[0]
+        importer = main.split("id: scStemImport", 1)[1].split("\tInstantiator {", 1)[0]
         changed = lambda text: (re.search(r"onRunningChanged: (.*)", text) or [None, ""])[1]
         render = "function render(id)" + cls.block(importer, importer.index("function render(id)"))
         trigger = "function()" + cls.block(importer, importer.index("onTriggered:"))
-        unload = "function()" + cls.block(unloader, unloader.index("onTriggered:"))
         return r"""
 const assert = require('assert');
 String.prototype.arg = function(v) { return this.replace(/%1/g, v); };
@@ -16505,11 +16256,16 @@ const Planck = {
     librarianController: {collectionController: {getTrackUrisFromUniversalIds: ids => 'uri=streaming://TIDAL/Track/' + String(ids[0]).replace(/^[a-z]/, '')}},
     getProperty(path) {
         let m = /^\/Engine\/Deck(\d)\/PlayState$/.exec(path);
-        if (m) return {translator: {get state() { return deck(+m[1]).playing; }}};
-        if ((m = /^\/Engine\/Deck(\d)\/Track\/SongLoaded$/.exec(path))) return {translator: {get state() { return deck(+m[1]).loaded; }}};
-        if ((m = /^\/Engine\/Deck(\d)\/Track\/TrackUri$/.exec(path))) return {translator: {get string() { return deck(+m[1]).uri; }}};
-        if ((m = /^\/Engine\/Deck(\d)\/Track\/Unload$/.exec(path))) return {translator: {set state(v) { if (v) { unloads.push(+m[1]); deck(+m[1]).loaded = false; deck(+m[1]).uri = ''; } }}};
-        if ((m = /^\/Client\/Librarian\/AddToDatabaseAndLoadToDeck(\d)$/.exec(path))) return {translator: {set url(u) { loads.push([+m[1], u]); deck(+m[1]).loaded = true; deck(+m[1]).uri = u; }}};
+        if (m) throw new Error('Stems must not inspect or gate on deck PlayState: ' + path);
+        if ((m = /^\/Engine\/Deck(\d)\/Track\/SongLoaded$/.exec(path))) throw new Error('Stems must not inspect SongLoaded: ' + path);
+        if ((m = /^\/Engine\/Deck(\d)\/Track\/Unload$/.exec(path))) throw new Error('Stems must not unload any deck: ' + path);
+        if ((m = /^\/Client\/Librarian\/AddToDatabaseAndLoadToDeck(\d)$/.exec(path))) {
+            return {translator: {set url(u) {
+                assert.strictEqual(+m[1], 1, 'import-only trigger always uses index 1');
+                assert.ok(/#enginex-import-only=\d+$/.test(u), 'missing #enginex-import-only fragment: ' + u);
+                loads.push([+m[1], u]);
+            }}};
+        }
         throw new Error('unexpected property ' + path);
     },
 };
@@ -16523,7 +16279,7 @@ let scStemGen = 0;
 const scStemAsking = {};
 const scStemAskMs = 120000;
 const root = {
-    scDeckList: () => DECKS, scDeckLocked: d => LOCKED.indexOf(d) >= 0, scStemFull: false, scStemWait: false, scStemMax: 8, scStemAsking: scStemAsking, scStemGen: 0,
+    scDeckList: () => DECKS, scDeckLocked: d => LOCKED.indexOf(d) >= 0, scStemWait: false, scStemMax: 8, scStemAsking: scStemAsking, scStemGen: 0, scStemImportSeq: 0,
     scStemMark(ids, mark) { for (const id of ids) { if (!id) continue; if (mark) rowsNow[id] = mark; else delete rowsNow[id]; } },
     scStemHand(id, rows) { handed.push(String(id)); },
     scStemTurns: [],
@@ -16540,12 +16296,10 @@ function timer(onChanged, extra) {
     return t;
 }
 const changed = src => src ? (running => new Function('running', 'Qt', 'root', src)(running, Qt, root)) : null;
-const scStemUnload = timer(changed(__UNLOADCHANGED__), {deck: 0, armed: false, name: '', tries: 0});
 const scStemImport = timer(changed(__IMPORTCHANGED__), {url: '', path: '', tries: 0, trackIds: null, rows: []});
 const compile = (t, src, ...names) => new Function('timer', ...names, 'with (timer) { return (' + src + ') }')(t, ...names.map(n => eval(n)));
-const importRender = compile(scStemImport, __RENDER__, 'root', 'scStemUnload', 'Qt');
+const importRender = compile(scStemImport, __RENDER__, 'root', 'Qt');
 const importTick = compile(scStemImport, __TRIGGER__, 'root', 'Planck', 'XMLHttpRequest');
-const unloadTick = compile(scStemUnload, __UNLOAD__, 'Planck');
 const scStemMark = (ids, mark) => root.scStemMark(ids, mark);
 __STREAM__
 __TURN__
@@ -16563,8 +16317,8 @@ root.scStemTurnNext = typeof scStemTurnNext === 'function' ? scStemTurnNext : un
 const stream = uid => scStemStream(uid);
 const tap = uid => stream(uid);
 """.replace("__DECKS__", decks).replace("__LOCKED__", locked) \
-           .replace("__UNLOADCHANGED__", json.dumps(changed(unloader))).replace("__IMPORTCHANGED__", json.dumps(changed(importer))) \
-           .replace("__RENDER__", render).replace("__TRIGGER__", trigger).replace("__UNLOAD__", unload) \
+           .replace("__IMPORTCHANGED__", json.dumps(changed(importer))) \
+           .replace("__RENDER__", render).replace("__TRIGGER__", trigger) \
            .replace("__EXPIRYHANDLER__", "(() => new Function('root', %s)(root))" % json.dumps((re.search(r"id: scStemExpiry\s*\n\s*onTriggered: (.*)", main) or [None, ""])[1]) if re.search(r"id: scStemExpiry", main) else "(() => {})") \
            .replace("__ASK__", fn("scStemAsk", "gid")).replace("__ANSWERED__", fn("scStemAnswered", "gid, gen")).replace("__EXPIRE__", fn("scStemExpire", "")) \
            .replace("__STREAM__", fn("scStemStream", "uid")).replace("__TURN__", fn("scStemTurn", "gid, run") or fn("scStemTurn", "job")).replace("__TURNNEXT__", fn("scStemTurnNext", "")).replace("__PENDING__", fn("scStemPending", "")) + scenario
@@ -16574,122 +16328,118 @@ const tap = uid => stream(uid);
         self.assertEqual(res.returncode, 0, res.stderr[-1500:])
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
-    def test_an_empty_deck_is_used_before_a_deck_with_a_cued_track(self):
-        """Deck 2 holds a cued, paused track and deck 1 is empty: the import goes to deck 1 (it used to take deck 2, the first not playing)."""
-        self.run_node("""
-deck(2).loaded = true; deck(2).uri = 'file:///cued.mp3';
+    def test_stems_succeeds_with_all_decks_loaded_and_playing(self):
+        """Even when every deck (2 or 4) is loaded and playing, Stems proceeds without touching any deck or asking to eject."""
+        for decks, locked in (("[1, 2]", "[1, 2]"), ("[1, 2, 3, 4]", "[1, 2, 3, 4]")):
+            with self.subTest(decks=decks):
+                self.run_node("""
+for (const d of DECKS) { deck(d).playing = true; deck(d).loaded = true; deck(d).uri = 'file:///playing-' + d + '.mp3'; }
 assert.strictEqual(tap('u11'), true);
 answer(0, 200, {path: '/data/a.mp3', row: 100});
-assert.deepStrictEqual(loads.map(l => l[0]), [1], 'loaded on the empty deck');
-assert.strictEqual(deck(2).uri, 'file:///cued.mp3', 'the cued track is still there');
-assert.strictEqual(root.scStemFull, false);
+assert.strictEqual(loads.length, 1);
+assert.strictEqual(loads[0][1], 'file:///data/a.mp3#enginex-import-only=1');
+assert.deepStrictEqual([rowsNow['11'], rowsNow['100']], ['wait', 'wait']);
+for (const d of DECKS) {
+    assert.strictEqual(deck(d).playing, true);
+    assert.strictEqual(deck(d).loaded, true);
+    assert.strictEqual(deck(d).uri, 'file:///playing-' + d + '.mp3');
+}
+assert.deepStrictEqual(unloads, []);
+importRender('5');
+flush();
+assert.deepStrictEqual(handed, ['5']);
+""", decks=decks, locked=locked)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_filename_with_hash_and_question_keeps_import_only_fragment(self):
+        """# and ? in track titles must be percent-encoded so QUrl::fragment() stays #enginex-import-only=<seq>."""
+        self.run_node("""
+assert.strictEqual(tap('u11'), true);
+answer(0, 200, {path: '/data/Song #1?.mp3', row: 100});
+assert.strictEqual(loads.length, 1);
+assert.strictEqual(loads[0][1], 'file:///data/Song%20%231%3F.mp3#enginex-import-only=1');
+const urlObj = new URL(loads[0][1]);
+assert.strictEqual(urlObj.pathname, '/data/Song%20%231%3F.mp3');
+assert.strictEqual(urlObj.search, '');
+assert.strictEqual(urlObj.hash, '#enginex-import-only=1');
 """)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
-    def test_no_empty_deck_means_the_tap_says_so_and_starts_nothing(self):
-        """Every deck that is not playing holds a track: busy answer, the swipe's own hint (scStemFull), nothing marked, requested or loaded."""
+    def test_fast_path_skips_import_when_gateway_returns_existing_track_id(self):
+        """When /v1/enginex/stems/source already found the trackId in m.db, skip AddToDatabaseAndLoadToDeck altogether."""
         self.run_node("""
-deck(1).playing = true; deck(1).loaded = true;
-deck(2).loaded = true; deck(2).uri = 'file:///cued.mp3';
-assert.strictEqual(tap('u11'), 'busy');
-assert.strictEqual(root.scStemFull, true, 'a deck is free to play but none is empty');
-assert.deepStrictEqual([xhrs.length, loads.length, Object.keys(rowsNow).length], [0, 0, 0]);
-// Both playing: the old answer, with the old hint.
-deck(2).playing = true;
-assert.strictEqual(tap('u11'), 'busy');
-assert.strictEqual(root.scStemFull, false, 'every deck is playing: the "free one deck" hint');
-// A deck is ejected: the next tap goes ahead and the flag is gone.
-deck(2).playing = false; deck(2).loaded = false; deck(2).uri = '';
 assert.strictEqual(tap('u11'), true);
-assert.strictEqual(root.scStemFull, false);
-assert.strictEqual(xhrs.length, 1);
-""")
-
-    @unittest.skipUnless(shutil.which("node"), "Node is required")
-    def test_a_deck_that_got_a_track_while_the_file_came_is_not_loaded_over(self):
-        """The file takes a while: a track loaded on the chosen deck meanwhile is the DJ's, so nothing is loaded and the row stops waiting."""
-        self.run_node("""
-deck(2).playing = true; deck(2).loaded = true;
-assert.strictEqual(tap('u11'), true);
-assert.strictEqual(rowsNow['11'], 'wait');
-deck(1).loaded = true; deck(1).uri = 'file:///dj.mp3';
-answer(0, 200, {path: '/data/a.mp3', row: 100});
-assert.deepStrictEqual(loads, [], 'nothing loaded over the DJ\\'s track');
-assert.strictEqual(deck(1).uri, 'file:///dj.mp3');
-assert.strictEqual(rowsNow['11'], undefined, 'the row stops waiting');
+answer(0, 200, {path: '/data/a.mp3', row: 100, trackId: 77});
+flush();
+assert.deepStrictEqual(loads, [], 'fast path must not call AddToDatabaseAndLoadToDeck1');
 assert.strictEqual(scStemImport.running, false);
+assert.deepStrictEqual(handed, ['77']);
+assert.deepStrictEqual([rowsNow['11'], rowsNow['100']], ['wait', 'wait']);
 """)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
     def test_two_quick_taps_are_imported_one_after_the_other(self):
-        """Both files arrive before the first import ended: the second waits for the first one's eject, then both are handed to Engine."""
+        """Both files arrive before the first import ended: the second waits for the first import to settle, then both go to Engine."""
         self.run_node("""
 assert.strictEqual(tap('u11'), true);
 assert.strictEqual(tap('u22'), true);
 answer(0, 200, {path: '/data/a.mp3', row: 100});
 answer(1, 200, {path: '/data/b.mp3', row: 200});
 flush();
-assert.strictEqual(loads.length, 1, 'only the first file is loaded: the timers are its');
+assert.strictEqual(loads.length, 1, 'only the first file starts importing: scStemImport holds its state');
 assert.deepStrictEqual([rowsNow['11'], rowsNow['100'], rowsNow['22']], ['wait', 'wait', 'wait'], 'the second row waits, the first keeps waiting');
-const first = loads[0][0];
-importRender('5');                      // Engine imported the first file
+importRender('5');                      // Engine imported the first file and stopped scStemImport
 assert.deepStrictEqual(handed, ['5']);
 flush();
-assert.strictEqual(loads.length, 1, 'the first file is still on its deck: the second goes on after the eject');
-unloadTick();                           // the eject
-assert.deepStrictEqual(unloads, [first]);
-flush();
-assert.strictEqual(loads.length, 2, 'the second file goes now');
-assert.ok(loads[1][1].endsWith('b.mp3'));
+assert.strictEqual(loads.length, 2, 'the second file goes right after scStemImport stops');
+assert.strictEqual(loads[1][1], 'file:///data/b.mp3#enginex-import-only=2');
 assert.deepStrictEqual([rowsNow['22'], rowsNow['200']], ['wait', 'wait']);
 importRender('6');
-unloadTick();
 flush();
 assert.deepStrictEqual(handed, ['5', '6'], 'both tracks are rendered, in the order of the taps');
-assert.deepStrictEqual(unloads.length, 2, 'both temporary files are ejected');
-assert.deepStrictEqual([deck(1).loaded, deck(2).loaded], [false, false]);
+assert.deepStrictEqual(unloads, []);
 assert.deepStrictEqual(scStemTurns, []);
 """)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
-    def test_three_taps_on_one_free_deck_all_get_their_turn(self):
-        """One empty deck, three tracks (a multi-selection): each goes through it in turn."""
+    def test_three_taps_all_get_their_turn_while_all_decks_play(self):
+        """All decks loaded & playing, three tracks (a multi-selection): each imports silently in turn."""
         self.run_node("""
+deck(1).playing = true; deck(1).loaded = true; deck(1).uri = 'file:///dj.mp3';
 for (const id of ['u11', 'u22', 'u33']) assert.strictEqual(tap(id), true);
 for (let i = 0; i < 3; i++) answer(i, 200, {path: '/data/t' + i + '.mp3', row: 100 + i});
 flush();
 for (let i = 0; i < 3; i++) {
-    assert.strictEqual(loads.length, i + 1, 'the ' + (i + 1) + '. file waits for the eject of the one before');
+    assert.strictEqual(loads.length, i + 1, 'the ' + (i + 1) + '. file waits for the one before to import');
+    assert.strictEqual(loads[i][1], 'file:///data/t' + i + '.mp3#enginex-import-only=' + (i + 1));
     importRender(String(50 + i));
-    flush();
-    unloadTick();
     flush();
 }
 assert.deepStrictEqual(handed, ['50', '51', '52']);
-assert.strictEqual(unloads.length, 3);
+assert.strictEqual(deck(1).uri, 'file:///dj.mp3');
+assert.deepStrictEqual(unloads, []);
 """, decks="[1]")
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
-    def test_a_temporary_track_the_dj_started_stays_and_the_next_import_does_not_replace_it(self):
-        """The eject leaves a deck that is playing: the DJ's now. The next import finds no empty deck and its row stops waiting."""
+    def test_immediate_deck_load_during_stems_import_stays_untouched(self):
+        """If the DJ loads the deck immediately after tapping Stems, the deck stays intact and both finish cleanly."""
         self.run_node("""
 assert.strictEqual(tap('u11'), true);
-assert.strictEqual(tap('u22'), true);
+deck(1).loaded = true; deck(1).playing = true; deck(1).uri = 'streaming://TIDAL/Track/11';
 answer(0, 200, {path: '/data/a.mp3', row: 100});
-answer(1, 200, {path: '/data/b.mp3', row: 200});
+assert.strictEqual(loads.length, 1);
+assert.strictEqual(deck(1).uri, 'streaming://TIDAL/Track/11');
+assert.strictEqual(deck(1).playing, true);
 importRender('5');
-deck(1).playing = true;                 // the DJ presses play on the imported file
-unloadTick();
 flush();
-assert.deepStrictEqual(unloads, [], 'a playing deck is not ejected');
-assert.strictEqual(loads.length, 1, 'and not loaded over');
-assert.strictEqual(rowsNow['22'], undefined, 'the second row stops waiting');
-assert.deepStrictEqual(scStemTurns, []);
+assert.deepStrictEqual(handed, ['5']);
+assert.deepStrictEqual(unloads, []);
+assert.strictEqual(deck(1).uri, 'streaming://TIDAL/Track/11');
 """, decks="[1]")
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
     def test_an_import_that_never_lands_does_not_block_the_next_one(self):
-        """Engine never imports the first file: its rows stop waiting after the tries and the queue goes on."""
+        """Engine never imports the first file: its rows stop waiting after the tries and the queue runs the next one."""
         self.run_node("""
 assert.strictEqual(tap('u11'), true);
 assert.strictEqual(tap('u22'), true);
@@ -16697,13 +16447,15 @@ answer(0, 200, {path: '/data/a.mp3', row: 100});
 answer(1, 200, {path: '/data/b.mp3', row: 200});
 assert.strictEqual(loads.length, 1);
 scStemImport.tries = 0;
-importTick();                           // the last try is used up
+importTick();                           // the last try is used up -> stop()
 assert.strictEqual(rowsNow['11'], undefined);
 flush();
-assert.strictEqual(scStemUnload.running, false);
-// The first file is still on its deck, as Engine never took it: the second finds no empty deck on a one-deck unit.
-assert.strictEqual(loads.length, 1);
-assert.strictEqual(rowsNow['22'], undefined);
+assert.strictEqual(loads.length, 2, 'the next import still starts immediately');
+assert.strictEqual(loads[1][1], 'file:///data/b.mp3#enginex-import-only=2');
+importRender('6');
+flush();
+assert.deepStrictEqual(handed, ['6']);
+assert.deepStrictEqual(scStemTurns, []);
 """, decks="[1]")
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
@@ -16720,14 +16472,14 @@ answer(0, 200, {path: '/data/a.mp3', row: 100});
 flush();
 assert.strictEqual(scStemTurns.length, 0);
 assert.strictEqual(loads.length, 1);
-importRender('5'); unloadTick(); flush();
+importRender('5'); flush();
 assert.deepStrictEqual(handed, ['5'], 'one render for one track');
-assert.deepStrictEqual(unloads, [1]);
+assert.deepStrictEqual(unloads, []);
 """, decks="[1]")
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
     def test_a_track_that_is_queued_or_importing_is_not_taken_again(self):
-        """Queued, importing, or on a deck waiting for its eject: a tap adds nothing. Once it is over, the track can be tapped again."""
+        """Queued or currently importing: a second tap adds nothing. Once finished, the track can be tapped again."""
         self.run_node("""
 assert.strictEqual(tap('u11'), true);
 assert.strictEqual(tap('u22'), true);
@@ -16740,11 +16492,8 @@ assert.strictEqual(tap('u22'), true, 'queued');
 assert.strictEqual(tap('u11'), true, 'importing');
 assert.strictEqual(xhrs.length, asked);
 assert.strictEqual(scStemTurns.length, 1, 'the queue did not grow');
-importRender('5'); flush();                      // imported, the temporary file is still on its deck
-assert.strictEqual(tap('u11'), true, 'on its deck, waiting for the eject');
-assert.strictEqual(xhrs.length, asked);
-unloadTick(); flush();                           // ejected: the second track goes
-importRender('6'); unloadTick(); flush();
+importRender('5'); flush();                      // imported: the second track goes immediately
+importRender('6'); flush();
 assert.deepStrictEqual(handed, ['5', '6']);
 assert.deepStrictEqual(scStemTurns, []);
 // all over: the same track can be asked for again
@@ -16755,9 +16504,8 @@ assert.strictEqual(xhrs.length, asked + 1);
     @unittest.skipUnless(shutil.which("node"), "Node is required")
     def test_a_burst_beyond_the_bound_is_turned_away_and_the_rest_runs_in_order(self):
         """Eight distinct tracks at most are on their way (asked for, queued, importing). The ninth tap starts nothing, gives the hint
-        ("Please wait...", not the deck hint) and marks no row; the earlier ones run in order and the queue never grows past the bound."""
+        ("Please wait...") and marks no row; the earlier ones run in order and the queue never grows past the bound."""
         self.run_node("""
-const longest = () => Math.max(...[scStemTurns.length]);
 let most = 0;
 const watch = () => { most = Math.max(most, scStemTurns.length); };
 for (let i = 1; i <= 8; i++) assert.strictEqual(tap('u' + i), true, 'tap ' + i);
@@ -16765,7 +16513,6 @@ assert.strictEqual(xhrs.length, 8);
 for (let i = 9; i <= 12; i++) {
     assert.strictEqual(tap('u' + i), 'busy', 'tap ' + i + ' is turned away');
     assert.strictEqual(root.scStemWait, true, 'the swipe says to wait');
-    assert.strictEqual(root.scStemFull, false, 'not the deck hint');
     assert.strictEqual(rowsNow[String(i)], undefined, 'no row is marked');
 }
 assert.strictEqual(xhrs.length, 8, 'nothing was asked for');
@@ -16778,13 +16525,12 @@ assert.strictEqual(tap('u13'), 'busy', 'still eight on their way');
 for (let i = 0; i < 8; i++) {
     assert.strictEqual(loads.length, i + 1, 'the ' + (i + 1) + '. file goes after the one before');
     importRender(String(50 + i)); flush(); watch();
-    unloadTick(); flush(); watch();
 }
 assert.deepStrictEqual(handed, ['50', '51', '52', '53', '54', '55', '56', '57'], 'in the order of the taps');
 assert.ok(most <= 8);
 // the queue has drained: nothing runs, nothing waits, and a tap goes ahead again
 assert.deepStrictEqual(scStemTurns, []);
-assert.deepStrictEqual([scStemImport.running, scStemUnload.running, later.length], [false, false, 0]);
+assert.deepStrictEqual([scStemImport.running, later.length], [false, 0]);
 assert.deepStrictEqual(root.scStemPending(), {});
 assert.deepStrictEqual(Object.keys(scStemAsking), []);
 assert.strictEqual(tap('u13'), true);
@@ -16836,7 +16582,7 @@ assert.deepStrictEqual(scStemTurns, [], 'nothing queued');
 assert.strictEqual(loads.length, 0, 'nothing loaded');
 assert.strictEqual(rowsNow['11'], undefined);
 assert.strictEqual(rowsNow['22'], undefined, 'a late failure does not mark the row either');
-assert.deepStrictEqual([scStemImport.running, scStemUnload.running, scStemExpiry.running], [false, false, false]);
+assert.deepStrictEqual([scStemImport.running, scStemExpiry.running], [false, false]);
 """, decks="[1]")
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
@@ -16857,11 +16603,10 @@ if (!lateFirst) answer(0, 200, {path: '/data/a.mp3', row: 100});
 flush();
 assert.strictEqual(loads.length, 1, 'one entry, the second request\\'s');
 assert.deepStrictEqual(scStemTurns, []);
-importRender('5'); unloadTick(); flush();
+importRender('5'); flush();
 assert.deepStrictEqual(handed, ['5'], 'one render');
-assert.deepStrictEqual(unloads, [1]);
 assert.strictEqual(loads.length, 1, 'nothing queued behind it');
-assert.deepStrictEqual([scStemImport.running, scStemUnload.running, scStemExpiry.running], [false, false, false]);
+assert.deepStrictEqual([scStemImport.running, scStemExpiry.running], [false, false]);
 """ % ("true" if late_first else "false"), decks="[1]")
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
@@ -16876,7 +16621,7 @@ assert.strictEqual(loads.length, 1, 'taken');
 assert.strictEqual(scStemExpiry.running, false, 'the only request has answered: the timer has stopped');
 advance(300000);
 assert.strictEqual(rowsNow['11'], 'wait', 'nothing runs later to clear it');
-importRender('5'); unloadTick(); flush();
+importRender('5'); flush();
 assert.deepStrictEqual(handed, ['5']);
 """, decks="[1]")
 
@@ -16990,7 +16735,7 @@ assert.strictEqual(xhrs.length, 2);
 """, decks="[1]")
 
     def test_the_hint_for_too_many_imports_is_an_existing_string(self):
-        """No new string: 'Please wait...' (the table has it, four languages) shows on the swipe when the tap was turned away for the queue."""
+        """No new string: 'Please wait...' (four languages) shows on the swipe whenever scStemBusy is true."""
         hint = "Please wait..."
         rows = {l.split("\t")[0]: l.split("\t") for l in
                 (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")}
@@ -17009,80 +16754,41 @@ assert.strictEqual(xhrs.length, 2);
                 script = """
 const assert = require('assert');
 const msgs = %s;
-function say(wait, full, decks, busy) {
+function say(decks, busy) {
     const scStemBusy = busy, scLabel = s => s, scStem = true, leftActions = [], rightActions = [];
-    const root = {scT: s => 'T:' + s, scDeckList: () => decks, scStemFull: full, scStemWait: wait};
+    const root = {scT: s => 'T:' + s, scDeckList: () => decks};
     return eval(msgs)[0];
 }
-assert.strictEqual(say(true, false, [1, 2], true), 'T:Please wait...');
-assert.strictEqual(say(true, false, [1, 2, 3, 4], true), 'T:Please wait...');
-assert.strictEqual(say(false, true, [1, 2], true), 'T:Every deck has a track loaded. Eject one, then tap Stems again');
-assert.strictEqual(say(false, false, [1, 2], true), 'T:Both decks are playing. Free one deck, then tap Stems again');
-assert.strictEqual(say(false, false, [1, 2, 3, 4], true), 'T:All decks are playing. Free one deck, then tap Stems again');
-assert.strictEqual(say(true, false, [1, 2], false), 'T:Stems', 'no hint without a busy answer');
+assert.strictEqual(say([1, 2], true), 'T:Please wait...');
+assert.strictEqual(say([1, 2, 3, 4], true), 'T:Please wait...');
+assert.strictEqual(say([1, 2], false), 'T:Stems', 'no hint without a busy answer');
+assert.strictEqual(say([1, 2, 3, 4], false), 'T:Stems', 'no hint without a busy answer');
 """ % json.dumps(msgs)
                 res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
                 self.assertEqual(res.returncode, 0, res.stderr[-1500:])
 
-    def test_the_hint_for_a_full_set_of_decks_is_in_every_language_and_on_the_swipe(self):
-        """The swipe's message names the situation: 'every deck has a track loaded' only when scStemFull, the old words otherwise."""
-        hint = "Every deck has a track loaded. Eject one, then tap Stems again"
-        rows = {l.split("\t")[0]: l.split("\t") for l in
-                (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")}
-        self.assertEqual(len(rows[hint]), 4)
-        for text in rows[hint]:
-            self.assertIn("Stems", text)
-        old_root = bp.ROOT
-        try:
-            bp.ROOT = "Skins/Embedded/"
-            edits = bp.edits(False)
-        finally:
-            bp.ROOT = old_root
-        for side in ("Left", "Right"):
-            with self.subTest(side=side):
-                path = "Skins/Embedded/Views/BrowseView/Components/Components/Swipe" + side + "Item.qml"
-                msgs = next(re.search(r"readonly property list<string> actionCommitMessages: (.*)", new).group(1)
-                            for _, new in edits[path] if "actionCommitMessages:" in new)
-                script = """
-const assert = require('assert');
-const msgs = %s;
-function say(full, decks, busy) {
-    const scStemBusy = busy, scLabel = s => s, scStem = true, leftActions = [], rightActions = [];
-    const root = {scT: s => 'T:' + s, scDeckList: () => decks, scStemFull: full};
-    const actionLeft = [], actionRight = [];
-    return eval(msgs)[0];
-}
-assert.strictEqual(say(true, [1, 2], true), 'T:' + %s);
-assert.strictEqual(say(true, [1, 2, 3, 4], true), 'T:' + %s);
-assert.strictEqual(say(false, [1, 2], true), 'T:Both decks are playing. Free one deck, then tap Stems again');
-assert.strictEqual(say(false, [1, 2, 3, 4], true), 'T:All decks are playing. Free one deck, then tap Stems again');
-assert.strictEqual(say(true, [1, 2], false), 'T:Stems', 'no hint without a busy answer');
-""" % (json.dumps(msgs), json.dumps(hint), json.dumps(hint))
-                res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
-                self.assertEqual(res.returncode, 0, res.stderr[-1500:])
-
     def test_the_neighbours_are_untouched(self):
-        """The hand-over to Engine (#271/#273/#305), the eject rules and the busy answer keep their text."""
+        """The hand-over to Engine (#271/#273/#305), the import-only trigger and the queue limit keep their text."""
         src = bp.SERVICES_MAIN
-        for text in ('if (!deck) { console.warn("EngineX stems step=busy"); return "busy" }',
-                     'scStemImport.rows = [gid, reply.row ? String(reply.row) : ""]',
+        for text in ('console.warn("EngineX stems step=queue-full")',
+                     'const rows = [gid, reply.row ? String(reply.row) : ""]',
+                     'scStemImport.rows = rows',
                      'root.scStemMark(scStemImport.rows, "wait")',
+                     'Planck.getProperty("/Client/Librarian/AddToDatabaseAndLoadToDeck1").translator.url = url + "#enginex-import-only=" + (++root.scStemImportSeq)',
                      'if (tries-- <= 0) { root.scStemMark(rows, ""); stop(); return }',
-                     "root.scStemHand(id, rows)",
-                     "if (--tries <= 0 || !armed) { stop(); return }",
-                     'if (u.indexOf(name) < 0) return',
-                     'if (!Planck.getProperty("/Engine/Deck%1/PlayState".arg(deck)).translator.state)',
-                     'Planck.getProperty("/Engine/Deck%1/Track/Unload".arg(deck)).translator.state = true'):
+                     "root.scStemHand(id, rows)"):
             self.assertIn(text, src, text)
+        for removed in ("scStemFull", "scStemUnload", "/Engine/Deck%1/Track/Unload"):
+            self.assertNotIn(removed, src, removed)
 
 
 class TrackListRekordboxPriorityWiringTest(unittest.TestCase):
     TRACK_LIST = "Views/BrowseView/Components/TrackList.qml"
 
-    def test_patch_table_wires_focus_and_preview_priority_for_504_and_530(self):
+    def test_patch_table_wires_focus_and_preview_priority(self):
         old_root = bp.ROOT
         try:
-            for version, root in (("5.0.4", "Skins/EmbeddedCommon/"), ("5.3.0", "Skins/Embedded/")):
+            for version, root in (("5.4.0", "Skins/Embedded/"),):
                 with self.subTest(version=version):
                     bp.ROOT = root
                     edits = bp.edits(False)
@@ -17099,11 +16805,9 @@ class TrackListRekordboxPriorityWiringTest(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
     def test_generated_tracklist_focus_and_preview_handlers_coalesce_and_abort(self):
-        for version, skin in (("5.0.4", "EmbeddedCommon"), ("5.3.0", "Embedded")):
+        for version, skin in (("5.4.0", "Embedded"),):
             qrc = LAB / version / "qrc"
             if not qrc.is_dir():
-                if version == "5.0.4":
-                    continue
                 self.skipTest(f"{qrc} not found (run on the build host)")
             with tempfile.TemporaryDirectory() as tmp:
                 out = Path(tmp) / "packs"
@@ -17170,7 +16874,7 @@ assert.strictEqual(arbitrations.length, 0);
 
 // Focused row decodes file:// URI and posts focus priority; duplicate focus on same row coalesces.
 simulatedReadyState = 2; // leave XHR in-flight to verify abort on next distinct event
-assert.strictEqual(runFocus(true, "file:///media/USB/Contents/A%201.mp3"), {json.dumps(version == "5.3.0")});
+assert.strictEqual(runFocus(true, "file:///media/USB/Contents/A%201.mp3"), true);  // 5.3.0 and later (5.4.0)
 assert.strictEqual(arbitrations.length, 1);
 assert.strictEqual(sent.length, 1);
 assert.deepStrictEqual(sent[0].body, {{ path: "/media/USB/Contents/A 1.mp3", net: "", source: "focus", deck: 0 }});
@@ -17207,7 +16911,7 @@ class NASSeparateSourceTest(unittest.TestCase):
         self.assertLess(services.index('id: "nas"'), services.index('id: "tidal"'))
 
         self.assertIn('if (id === "nas") return "qrc:/@ICONS@/SourceNetwork.png"', main)
-        for rel in ("5.0.4/qrc/UIKit.1/UIKit/Icons/SourceNetwork.png", "5.3.0/qrc/Skins/UIKit/Icons/SourceNetwork.png"):
+        for rel in ("5.4.0/qrc/Skins/UIKit/Icons/SourceNetwork.png",):
             if (LAB / rel.split("/", 1)[0] / "qrc").is_dir():
                 self.assertTrue((LAB / rel).is_file(), f"stock icon missing: {rel}")
 
@@ -17241,7 +16945,7 @@ class NASSeparateSourceTest(unittest.TestCase):
             extract_fn(main, "scSlotIcon"),
             extract_fn(main, "scRowIcon"),
         ])
-        for version, open_code in (("5.3.0", bp.TIDAL_OPEN_530), ("5.0.4", bp.TIDAL_OPEN_504)):
+        for version, open_code in (("5.4.0", bp.TIDAL_OPEN_530),):
             with self.subTest(version=version):
                 script = f"""
 const assert = require('assert');
@@ -17499,8 +17203,6 @@ assert.strictEqual(scServerTyping, false);
         try:
             bp.ROOT = "Skins/Embedded/"
             edits_530 = bp.edits(False)["Skins/Embedded/EmbeddedMain.qml"]
-            bp.ROOT = "Skins/EmbeddedCommon/"
-            edits_504 = bp.edits(False)["Skins/EmbeddedCommon/EmbeddedMain.qml"]
         finally:
             bp.ROOT = old_root
 
@@ -17529,14 +17231,11 @@ assert.strictEqual(scServerTyping, false);
         self.assertNotIn("root.scServerDlgs = []", joined_530)
         self.assertIn("onIsQuittingChanged", joined_530)
 
-        joined_504 = "\n".join(new for _old, new in edits_504)
-        self.assertIn("readonly property Component scServerInput: null", joined_504)
-        self.assertNotIn("Popup {", joined_504)
-        self.assertNotIn("z: ZValues.Modal", joined_504)
-        self.assertNotIn("onIsQuittingChanged", joined_504)
-        self.assertIn("z: 1000000", joined_504)
+        # The 5.0.4 fallbacks (no server input component, a z: 1000000 login layer) are gone.
+        self.assertNotIn("readonly property Component scServerInput: null", joined_530)
+        self.assertNotIn("z: 1000000", joined_530)
 
-        stock_em = LAB / "5.3.0/qrc/Skins/Embedded/EmbeddedMain.qml"
+        stock_em = LAB / "5.4.0/qrc/Skins/Embedded/EmbeddedMain.qml"
         if stock_em.is_file():
             patched = stock_em.read_text(encoding="utf-8")
             old_root = bp.ROOT
@@ -17891,7 +17590,6 @@ class SpotifyAudioSourceQmlTest(unittest.TestCase):
         try:
             for qml_root, rel_svc in (
                 ("Skins/Embedded/", "Skins/Embedded/Views/ControlCenter/Tabs/Preferences/ServicesTabContent.qml"),
-                ("Skins/EmbeddedCommon/", "Skins/EmbeddedCommon/Views/ControlCenter/Tabs/Preferences/TabContents/ServicesTabContent.qml"),
             ):
                 bp.ROOT = qml_root
                 ed = bp.edits(False)
@@ -18045,7 +17743,6 @@ class StemsProcessingQmlTest(unittest.TestCase):
         try:
             for qml_root, rel_svc in (
                 ("Skins/Embedded/", "Skins/Embedded/Views/ControlCenter/Tabs/Preferences/ServicesTabContent.qml"),
-                ("Skins/EmbeddedCommon/", "Skins/EmbeddedCommon/Views/ControlCenter/Tabs/Preferences/TabContents/ServicesTabContent.qml"),
             ):
                 bp.ROOT = qml_root
                 ed = bp.edits(False)
@@ -18169,6 +17866,12 @@ class StemsProcessingQmlTest(unittest.TestCase):
         )
         res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_services_main_does_not_force_show_stems_list(self):
+        """Issue #381: Settings -> Profile -> Application ShowStemsList must not be forced on."""
+        self.assertNotIn("/Client/Preferences/Profile/Application/ShowStemsList", bp.SERVICES_MAIN)
+        self.assertIn("/GUI/PadsViewEnabled", bp.SERVICES_MAIN)
+        self.assertIn("/Client/AnalyticsEnabled", bp.SERVICES_MAIN)
 
 
 if __name__ == "__main__":

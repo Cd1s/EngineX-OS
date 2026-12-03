@@ -32,6 +32,12 @@ def fake_elf(machine, tag):
     return b'\x7fELF' + bytes(14) + machine.to_bytes(2, 'little') + tag
 
 
+
+def fake_engine_build_id(build_id, offset=0x1f0):
+    """An Engine head with the little-endian GNU BuildID note where the real 5.4.0 ELFs keep it."""
+    head = bytearray(b'\x7fELF' + b'\x00' * (offset - 4))
+    return bytes(head) + bytes.fromhex('040000001400000003000000474e5500' + build_id) + b'\x00' * 64
+
 class DataBundleTest(unittest.TestCase):
     def test_no_partial_iw_applet_over_stock(self):
         self.assertNotIn('iw', bdb.APPLETS)  # #309: stock iw supports more than power_save.
@@ -46,8 +52,12 @@ class DataBundleTest(unittest.TestCase):
             shim = shim_bin / name
             shim.write_text('#!/bin/sh\nprintf "%s\\n" "$0 $*" >> "$HOST_COMMAND_LOG"\nexit 0\n')
             shim.chmod(0o755)
+        # boot-activate.sh fails closed without a readable 5.4.0 Engine; hand every test a fake SC LIVE 4 one.
+        self.engine_540 = self.tmp / 'Engine-540'
+        self.engine_540.write_bytes(fake_engine_build_id('1e672e735deaef5f96f66a89bd0c22fc7942f47a'))
         self.env = {'PATH': f"{shim_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
-                    'HOST_COMMAND_LOG': str(self.host_commands)}
+                    'HOST_COMMAND_LOG': str(self.host_commands),
+                    'ENGINEX_ENGINE_BIN': str(self.engine_540)}
         self.suite = self.tmp / 'enginex-suite'
         self.suite_bytes = fake_elf(bdb.EM_ARM, b'suite')
         self.suite.write_bytes(self.suite_bytes)
@@ -1686,11 +1696,11 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         self.assertIn('/usr/sbin/az01-update preload hook missing', res.stderr)
         self.host_commands.write_text('')
 
-    def test_release_scripts_emit_28_artifacts_and_sha256sums(self):
+    def test_release_scripts_emit_20_artifacts_and_sha256sums(self):
         rel_sh = (HERE / 'build-release.sh').read_text()
-        self.assertIn('-Data-Bundle.tar.gz"', rel_sh)
+        self.assertNotIn('-Data-Bundle.tar.gz"', rel_sh)
         # RELEASE-TAG.txt (#239) is listed too: it is how the signed list names its release tag.
-        self.assertIn('sha256sum *-Update.img *-Data-Bundle.tar.gz RELEASE-TAG.txt > SHA256SUMS.txt', rel_sh)
+        self.assertIn('sha256sum *-Update.img RELEASE-TAG.txt > SHA256SUMS.txt', rel_sh)
 
         out_dir = self.tmp / 'release-out'
         out_dir.mkdir()
@@ -1705,11 +1715,10 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
             ('MIXSTREAMPRO', 'Numark-Mixstream-Pro-NH08'),
         )
         for pfx, model in gen1:
-            (out_dir / f'{pfx}-5.3.0.4-EngineX-OS-{model}-Update.img').write_bytes(f'gen1-{pfx}'.encode())
+            (out_dir / f'{pfx}-5.4.0.1-EngineX-OS-{model}-Update.img').write_bytes(f'gen1-{pfx}'.encode())
         for pfx, model in bdb.MODEL_NAMES.items():
-            (out_dir / f'{pfx}-5.3.0.4-EngineX-OS-{model}-Update.img').write_bytes(f'gen2-img-{pfx}'.encode())
-            (out_dir / f'{pfx}-5.3.0.4-EngineX-OS-Data-Bundle.tar.gz').write_bytes(f'gen2-bundle-{pfx}'.encode())
-        (out_dir / 'RELEASE-TAG.txt').write_text('v5.3.0.4\n')
+            (out_dir / f'{pfx}-5.4.0.1-EngineX-OS-{model}-Update.img').write_bytes(f'gen2-img-{pfx}'.encode())
+        (out_dir / 'RELEASE-TAG.txt').write_text('v5.4.0.1\n')
 
         fake_bin = self.tmp / 'fake-go-bin'
         fake_bin.mkdir()
@@ -1722,19 +1731,93 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         fake_go.chmod(0o755)
         go_log = self.tmp / 'go-args'
         env = {**self.env, 'PATH': f"{fake_bin}:{self.env['PATH']}", 'GO_ARGS_LOG': str(go_log)}
-        res = subprocess.run(['sh', str(HERE / 'build-installer.sh'), '5.3.0.4', str(out_dir)],
+        res = subprocess.run(['sh', str(HERE / 'build-installer.sh'), '5.4.0.1', str(out_dir)],
                              env=env, capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertEqual(go_log.read_text().count('-X main.installerVersion=5.3.0.4'), 4)
+        self.assertEqual(go_log.read_text().count('-X main.installerVersion=5.4.0.1'), 4)
         self.assertEqual(len(list(out_dir.glob('*-Update.img'))), 16)
-        self.assertEqual(len(list(out_dir.glob('*-Data-Bundle.tar.gz'))), 8)
-        self.assertEqual(len(list(out_dir.glob('EngineX-Installer-5.3.0.4-*'))), 4)
+        self.assertEqual(len(list(out_dir.glob('*-Data-Bundle.tar.gz'))), 0)
+        self.assertEqual(len(list(out_dir.glob('EngineX-Installer-5.4.0.1-*'))), 4)
         lines = (out_dir / 'SHA256SUMS.txt').read_text().splitlines()
-        self.assertEqual(len(lines), 29, lines)  # the 28 artifacts and RELEASE-TAG.txt
+        self.assertEqual(len(lines), 21, lines)  # the 20 artifacts and RELEASE-TAG.txt
         self.assertIn('RELEASE-TAG.txt', [line.split('  ')[1] for line in lines])
         for line in lines:
             digest, fname = line.split('  ')
             self.assertEqual(hashlib.sha256((out_dir / fname).read_bytes()).hexdigest(), digest, fname)
+
+    def test_boot_activate_skips_stock_530_build_id(self):
+        src = self.extract(self.build(prefix='SCLIVE4'))
+        boot_sh = (src / 'boot-activate.sh').read_text()
+        self.assertIn('cc223c8741b465a49a983619bae9fab0bc132958', boot_sh)
+        self.assertIn('1e672e735deaef5f96f66a89bd0c22fc7942f47a', boot_sh)
+        self.assertIn('aa7f6cc4b06396d69a498e5e0228649ad58f9729', boot_sh)
+        fake_engine = self.tmp / 'Engine-530'
+        fake_engine.write_bytes(fake_engine_build_id('be537e908121e76164ddbbf9730d472ba0b8f9d4'))
+        env = {**self.env, 'ENGINEX_LEAVE_LOCKED': '1', 'ENGINEX_ENGINE_BIN': str(fake_engine)}
+        res = subprocess.run(['sh', str(src / 'boot-activate.sh')], env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn('is not 5.4.0; skipping EngineX OS activation', res.stderr)
+
+    def boot_activate_gate(self, engine, path=None):
+        """Runs only the BuildID gate: the script relocated so that passing it writes a marker drop-in dir."""
+        if not hasattr(self, 'gate_src'):  # build() refuses a second run in the same test
+            self.gate_src = self.extract(self.build(prefix='SCLIVE4'))
+        src = self.gate_src
+        run_dir = self.tmp / f'gate-run-{len(list(self.tmp.glob("gate-run-*")))}'
+        run_dir.mkdir()
+        ba = run_dir / 'boot-activate.sh'
+        gate_end = 'mkdir -p /run/systemd/system/engine.service.d\n'
+        text = (src / 'boot-activate.sh').read_text()
+        self.assertEqual(text.count(gate_end), 1)
+        # Stop right after the gate: the rest of activation is covered elsewhere and touches /data.
+        ba.write_text(text.replace(gate_end, gate_end + 'exit 0\n').replace('/run/', str(run_dir) + '/'))
+        env = {**self.env, 'ENGINEX_LEAVE_LOCKED': '1', 'ENGINEX_ENGINE_BIN': str(engine),
+               'ENGINEX_CUSTOM': str(self.tmp / 'gate-dest')}
+        if path is not None:
+            env['PATH'] = path
+        res = subprocess.run(['sh', str(ba)], env=env, capture_output=True, text=True)
+        return res, (run_dir / 'systemd/system/engine.service.d').exists()
+
+    def test_boot_activate_fails_closed_without_readable_engine(self):
+        """P2-2: a missing or unreadable Engine let activation inject 5.4.0 QML unproven."""
+        res, activated = self.boot_activate_gate(self.tmp / 'no-such-Engine')
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(activated)
+        self.assertIn('(unknown) is not 5.4.0; skipping', res.stderr)
+        if os.geteuid() != 0:  # root reads mode-000 files, so the unreadable case only holds for non-root
+            locked = self.tmp / 'Engine-locked'
+            locked.write_bytes(self.engine_540.read_bytes())
+            locked.chmod(0)
+            res, activated = self.boot_activate_gate(locked)
+            self.assertFalse(activated)
+            self.assertIn('skipping EngineX OS activation', res.stderr)
+
+    def test_boot_activate_reads_build_id_without_od_A(self):
+        """P0: BusyBox 1.36.1 od rejects -A, so every Gen-2 deck skipped activation. hexdump must be used,
+        and the od fallback must still work where hexdump is missing."""
+        for build_id in ('1e672e735deaef5f96f66a89bd0c22fc7942f47a', 'aa7f6cc4b06396d69a498e5e0228649ad58f9729'):
+            engine = self.tmp / f'Engine-{build_id[:8]}'
+            engine.write_bytes(fake_engine_build_id(build_id, offset=0x2d0))
+            for tool in ('hexdump', 'od'):
+                bin_dir = self.tmp / f'gate-bin-{build_id[:8]}-{tool}'
+                bin_dir.mkdir()
+                if tool == 'hexdump':
+                    if not shutil.which('hexdump'):
+                        continue
+                    # BusyBox 1.36.1's od: hexdump must win over it.
+                    (bin_dir / 'od').write_text("#!/bin/sh\necho \"od: invalid option -- 'A'\" >&2\nexit 1\n")
+                    (bin_dir / 'od').chmod(0o755)
+                    path = f"{bin_dir}:{self.env['PATH']}"
+                else:
+                    # A host without hexdump: every tool on PATH except it, so the od fallback runs.
+                    for d in self.env['PATH'].split(':'):
+                        for exe in (Path(d).iterdir() if Path(d).is_dir() else ()):
+                            if exe.name != 'hexdump' and not os.path.lexists(bin_dir / exe.name):
+                                (bin_dir / exe.name).symlink_to(exe)
+                    path = str(bin_dir)
+                res, activated = self.boot_activate_gate(engine, path=path)
+                self.assertNotIn('is not 5.4.0', res.stderr, (build_id, tool))
+                self.assertTrue(activated, (build_id, tool, res.stderr))
 
     def test_installer_launchers_pass_their_arguments_on(self):
         """BH-G2-8: the macOS and Windows launchers started the installer without arguments, so

@@ -574,6 +574,8 @@ func evict[K comparable](seen map[K]int64, limit int, drop func(K)) {
 func newTidalGateway(s *Server) *tidalGateway {
 	g := &tidalGateway{browse: newBrowseCache(s.cfg.StateDir), artURLs: map[string]string{}, artCache: map[string][]byte{}, s: s, catalog: &providers.Deezer{BaseURL: s.cfg.DeezerURL, HTTP: s.cfg.HTTP}, mux: http.NewServeMux(), ids: map[string]int64{}, tracks: map[int64]trackRef{}, lists: map[string]playlistRef{}, albums: map[int64]albumRef{}, albumIDs: map[string]int64{}, trackSeen: map[int64]int64{}, listSeen: map[string]int64{}, albumSeen: map[int64]int64{}}
 	g.searches = newSearchCache()
+	loaded := g.rbxLoadedIDs
+	rbxLoadedProvider.Store(&loaded)
 	g.seedFromStreamingAccounts()
 	_ = g.realAuth()
 	s.stemsMu.Lock()
@@ -596,7 +598,6 @@ func newTidalGateway(s *Server) *tidalGateway {
 	g.mux.HandleFunc("POST /v1/enginex/settings-copy/prestart", s.settingsCopyPrestart)
 	g.mux.HandleFunc("GET /v1/enginex/deck-share", s.deckShareStatus)
 	g.mux.HandleFunc("POST /v1/enginex/deck-share", s.deckShareControl)
-	g.mux.HandleFunc("GET /v1/enginex/library-status", s.libraryStatusGet)
 	g.mux.HandleFunc("GET /v1/enginex/update", s.update)
 	g.mux.HandleFunc("POST /v1/enginex/ui", s.uiUpdate)
 	g.mux.HandleFunc("POST /v1/enginex/remote-load", s.remoteLoadPoll)
@@ -2885,7 +2886,12 @@ func (g *tidalGateway) stemsSource(w http.ResponseWriter, r *http.Request) {
 		if p, err := localFile(ref); err != nil {
 			fail(w, 404, err)
 		} else {
-			respond(w, map[string]any{"path": p})
+			ids, err := internalTrackIDsSettled(r.Context(), p)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				fail(w, http.StatusServiceUnavailable, err)
+				return
+			}
+			respond(w, map[string]any{"path": p, "trackId": ids[p]})
 		}
 		return
 	}
@@ -2937,10 +2943,16 @@ func (g *tidalGateway) stemsSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g.s.sweepStemsSources(r.Context(), filepath.Join(cacheDir, "Stems"))
+	ids, err := internalTrackIDsSettled(r.Context(), p)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		// A busy m.db is not "not imported": trackId 0 would start a second import. The UI retries.
+		fail(w, http.StatusServiceUnavailable, err)
+		return
+	}
 	// "row" is the id of this track's "Stems not ready" row in its service's
 	// Stems list: the UI draws the render's progress on that row and on the
 	// row that was tapped.
-	respond(w, map[string]any{"path": p, "row": g.addTrack(trackRef{track: g.stemsNotice(ref.track)})})
+	respond(w, map[string]any{"path": p, "row": g.addTrack(trackRef{track: g.stemsNotice(ref.track)}), "trackId": ids[p]})
 }
 
 // stemsTrackID answers the internal library id of an imported file.
@@ -2975,6 +2987,9 @@ func internalLibrary() string {
 func internalTrackIDs(ctx context.Context, paths ...string) (map[string]int64, error) {
 	lib := internalLibrary()
 	mdb := filepath.Join(lib, "Database2/m.db")
+	if _, err := os.Stat(mdb); err != nil {
+		return nil, err // os.ErrNotExist: a deck with no internal library yet
+	}
 	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: mdb}).String()+"?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(500)")
 	if err != nil {
 		return nil, err
@@ -2991,6 +3006,22 @@ func internalTrackIDs(ctx context.Context, paths ...string) (map[string]int64, e
 		}
 	}
 	return ids, nil
+}
+
+// internalTrackIDsSettled retries internalTrackIDs a few times: Engine holds m.db's write
+// lock while it imports or renders Stems. A missing m.db is final and comes back at once.
+func internalTrackIDsSettled(ctx context.Context, paths ...string) (map[string]int64, error) {
+	for try := 1; ; try++ {
+		ids, err := internalTrackIDs(ctx, paths...)
+		if err == nil || try == 3 || errors.Is(err, os.ErrNotExist) {
+			return ids, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, err
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }
 
 func internalTrackID(ctx context.Context, db *sql.DB, lib, p string) (int64, error) {
@@ -3036,6 +3067,26 @@ func stemsPending(ctx context.Context, paths []string) map[string]bool {
 		pending[p] = len(done) == 0
 	}
 	return pending
+}
+
+// stemsReady reports whether p already has a rendered "<id> *.stems" file in
+// Engine's internal library. With no m.db at all (non-deck storage) it returns
+// true to keep the swap behaviour; an m.db it cannot read (locked during an import
+// or render) is "not ready": a premature true reloads a loaded track before its Stems exist.
+func stemsReady(ctx context.Context, p string) bool {
+	ids, err := internalTrackIDsSettled(ctx, p)
+	if errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	if err != nil {
+		return false
+	}
+	id := ids[p]
+	if id == 0 {
+		return false
+	}
+	done, _ := filepath.Glob(filepath.Join(internalLibrary(), "Stems", fmt.Sprintf("%d *.stems", id)))
+	return len(done) > 0
 }
 
 // stream serves a finished download (with Range support) or downloads it now;

@@ -116,7 +116,7 @@ static void mock_common_process(void *self, float *const *in, float *const *out,
 // Execute the actual ARM entry patches and displaced prologues, followed by
 // small ABI-correct native tails into mocks. No vendor DSP needs to be emulated.
 static void test_dsp_hooks(void) {
-    size_t page = (size_t)sysconf(_SC_PAGESIZE), image_size = 0x1800000;
+    size_t page = (size_t)sysconf(_SC_PAGESIZE), image_size = 0x1900000;
     char *image = mmap(NULL, image_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     assert(image != MAP_FAILED);
     const uint32_t dispatcher[] = {
@@ -457,7 +457,7 @@ __attribute__((naked)) static void invoke_stub(void *feature __attribute__((unus
 
 static void test_stems(void) {
     size_t page = (size_t)sysconf(_SC_PAGESIZE);
-    char *image = mmap(NULL, 0x2d20000, PROT_READ | PROT_WRITE,
+    char *image = mmap(NULL, 0x2f00000, PROT_READ | PROT_WRITE,
                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     assert(image != MAP_FAILED);
     int is_sclive = build->feature_displaced == 0xe51b3338;
@@ -498,7 +498,7 @@ static void test_stems(void) {
     assert(other[1] == false_ptr);
     assert(out[0] == 17 && out[1] == 23 && out[2] == 29 && out[3] == false_ptr);
     puts("ARM Stems binding, other-feature isolation and register replay: PASS");
-    munmap(image, 0x2d20000);
+    munmap(image, 0x2f00000);
 }
 
 __attribute__((naked)) static void invoke_config(void *config __attribute__((unused)),
@@ -508,7 +508,7 @@ __attribute__((naked)) static void invoke_config(void *config __attribute__((unu
 
 static void test_config(void) {
     size_t page = (size_t)sysconf(_SC_PAGESIZE);
-    char *image = mmap(NULL, 0x1600000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    char *image = mmap(NULL, 0x1700000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     assert(image != MAP_FAILED);
     uint32_t resume = 0xe12fff1e;
     memcpy(image + (build->config_site + 8), &resume, 4);
@@ -521,24 +521,25 @@ static void test_config(void) {
     for (int model = 0; model < 6; model++) {
         uchar config[0x600], expected[0x600];
         memset(config, 0xa0 + model, sizeof config);
-        if (build->config_zoom == 0x52c) config[0x12e] = model & 1; // #166: NH and non-NH
+        config[0x12e] = model & 1; // #166: NH and non-NH
         memcpy(expected, config, sizeof expected);
         for (size_t i = 0; i < 5; i++) expected[fields[i]] = i == 4 ? 0 : 1;
-        if (!strcmp(build->name, "5.3.0"))
-            expected[0x2a7] = 1; // gen1 5.3.0 only: hasStemsProcessorFactoryInstalled
-        if (build->config_zoom == 0x52c) expected[0x54] = 1; // #152: Config.audio.hasStemsLevel
-        if (strcmp(build->name, "5.0.4")) expected[3] = 1; // Config.audio.hasBluetoothOutput: Engine's own A2DP source
-        if (build->config_zoom == 0x52c && config[0x12e])
-            expected[0xe1] = expected[0x19c] = expected[0x19d] = expected[0x4cd] = 1; // #166; retain hasNHFx
-        if (build->config_zoom) *(uint32_t *)(expected + build->config_zoom) = 30; // #77
+        if (!strcmp(build->name, "5.4.0"))
+            expected[0x2b8] = 1; // gen1 only: hasStemsProcessorFactoryInstalled
+        expected[0x54] = 1; // #152: Config.audio.hasStemsLevel
+        expected[3] = 1; // Config.audio.hasBluetoothOutput: Engine's own A2DP source
+        if (config[0x12e])
+            expected[0xe1] = expected[0x19c] = expected[0x19d] = expected[0x4fd] = 1; // #166; retain hasNHFx
+        *(uint32_t *)(expected + build->config_zoom) = 30; // #77
         uint32_t out[3];
         invoke_config(config, (void *)(uintptr_t)config_jump[1], out);
         assert(!memcmp(config, expected, sizeof config));
         assert(out[0] == (uintptr_t)config && out[1] == 123 && out[2] == 456);
     }
-    // #49: four_deck_waveform=1 turns a 5.3.0 player into a 4-deck non-player and
+    // #49: four_deck_waveform=1 turns a 5.4.0 player into a 4-deck non-player and
     // leaves an all-in-one (already not a player) alone.
-    if (!strcmp(build->name, "5.3.0")) {
+    if (!strcmp(build->name, "5.4.0")) {
+        const size_t player_off = 0x23du;
         char path[] = "/tmp/four-deck-XXXXXX";
         int fd = mkstemp(path);
         const char flag[] = "lang=en\nfour_deck_waveform=1\n";
@@ -549,12 +550,12 @@ static void test_config(void) {
         for (int player = 0; player < 2; player++) {
             uchar config[0x600];
             memset(config, 0, sizeof config);
-            config[0x239] = (uchar)player;
+            config[player_off] = (uchar)player;
             *(uint32_t *)(config + 0x90) = 2;
             *(uint32_t *)(config + build->config_zoom) = player ? 30 : 10;
             uint32_t out[3];
             invoke_config(config, (void *)(uintptr_t)config_jump[1], out);
-            assert(config[0x239] == 0 && *(uint32_t *)(config + 0x90) == (player ? 4u : 2u));
+            assert(config[player_off] == 0 && *(uint32_t *)(config + 0x90) == (player ? 4u : 2u));
             assert(*(uint32_t *)(config + build->config_zoom) == 30); // #77, also in 4-deck mode
             assert(config[fields[0]] == 1 && config[fields[3] + 1] == 1 && config[fields[4]] == 0);
             assert(out[0] == (uintptr_t)config && out[1] == 123 && out[2] == 456);
@@ -600,7 +601,7 @@ static void test_config(void) {
         prepare_config((uintptr_t)image, page);
         puts("4-deck layout unlock: players only: PASS");
     }
-    munmap(image, 0x1600000);
+    munmap(image, 0x1700000);
     puts("Common config hook, six input layouts, literal/register replay: PASS");
 }
 
@@ -627,7 +628,7 @@ static int pragma(sqlite3 *db, const char *sql) {
 
 static void test_sqlite(void) {
     size_t page = (size_t)sysconf(_SC_PAGESIZE);
-    char *image = mmap(NULL, 0x2d00000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    char *image = mmap(NULL, 0x2e00000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     assert(image != MAP_FAILED);
     // Replay each build's actual prologues before tail-calling real SQLite.
     uint32_t open_code[] = {0xe52db004, 0xe3a03000, 0xe28db000, 0xe28bd000, 0xe49db004};
@@ -658,8 +659,8 @@ static void test_sqlite(void) {
     install_sqlite_hooks((uintptr_t)image, page);
     assert(*(uint32_t *)(image + entry) == original);
     image[build->sqlite_exec] ^= 1;
-    assert(!mprotect(image, 0x2d00000, PROT_READ | PROT_EXEC));
-    __builtin___clear_cache(image, image + 0x2d00000);
+    assert(!mprotect(image, 0x2e00000, PROT_READ | PROT_EXEC));
+    __builtin___clear_cache(image, image + 0x2e00000);
     assert(!mprotect(image + build->sqlite_api / page * page, page, PROT_READ | PROT_WRITE));
     api[55] = 0;
     install_sqlite_hooks((uintptr_t)image, page);
@@ -800,7 +801,7 @@ static void test_sqlite(void) {
     snprintf(rm_cmd, sizeof rm_cmd, "rm -rf '%s'", mdir);
     assert(system(rm_cmd) == 0);
 
-    munmap(image, 0x2d00000);
+    munmap(image, 0x2e00000);
     puts("Installed ARM SQLite hooks, real PRAGMA readback, memory telemetry, errors/readonly: PASS");
 }
 
@@ -1126,14 +1127,17 @@ static void test_patch_files(const char *filename) {
         if (build->edits[i].replacement == (const char *)reverb_time_jump) {
             assert(build->edits[i].group == EDIT_REVERB && build->edits[i].size == 8);
             assert(sc_reverb_time_context(image + build->edits[i].offset));
-            float value; // the displaced vldr s16, [pc, #380] loads 0.65
-            memcpy(&value, image + build->edits[i].offset + 4 + 8 + 380, 4);
+            uint32_t vldr; // the displaced vldr s16, [pc, #imm] loads 0.65
+            memcpy(&vldr, build->edits[i].expected + 4, 4);
+            assert((vldr & 0xffffff00u) == 0xed9f8a00u);
+            float value;
+            memcpy(&value, image + build->edits[i].offset + 4 + 8 + (vldr & 0xffu) * 4u, 4);
             assert(value == 0.65f);
             reverb_sites++;
         }
     assert(reverb_sites == 1);
-    // Engine's A2DP sender is where install_bt_send looks for it (5.0.4 has none)
-    assert(!!build->bt_send == !!strcmp(build->name, "5.0.4"));
+    // Engine's A2DP sender is where install_bt_send looks for it
+    assert(build->bt_send != 0);
     if (build->bt_send) {
         static const uint32_t sender_prologue[] = {0xe16d42f4, 0xe1a04001}; // strd r4,[sp,#-36]!; mov r4,r1
         assert((size_t)size >= build->bt_send + sizeof sender_prologue && !memcmp(image + build->bt_send, sender_prologue, sizeof sender_prologue));
@@ -1141,31 +1145,33 @@ static void test_patch_files(const char *filename) {
         const uint32_t ring_loads[] = {0xe5970000u | 5u << 12 | BT_RING_WR, 0xe5970000u | 10u << 12 | BT_RING_SIZE}; // ldr r5, [r7, #0x34]; ldr sl, [r7, #0x2c]
         assert(!memcmp(image + build->bt_send + 0xa8, ring_loads, sizeof ring_loads));
     }
-    if (!strcmp(build->name, "5.0.4")) assert(build->edit_count == 19); // +1: #207 Reverb decay, +2: #336 S17 InstantDouble
-    if (!strcmp(build->name, "5.3.0")) {
+    if (!strcmp(build->name, "5.4.0")) {
         assert(build->edit_count == 32);
-        // #49: consoles (isConsole +0x23a != 0) skip 0x193f6cc; players have
-        // isConsole == 0, and when four_deck_waveform=1 clears isPlayer (+0x239),
-        // 0x193f6d8 must still branch unconditionally to Layer A / Layer B (0x193fc18).
+        // #49: consoles (isConsole +0x23e != 0) skip SamplerOutput fallback; players have
+        // isConsole == 0, and when four_deck_waveform=1 clears isPlayer (+0x23d),
+        // the branch must still target Layer A / Layer B unconditionally.
+        const uint32_t sampler_br = 0x1a4ca28u;
         uint32_t is_console_load, console_beq, is_player_load;
-        memcpy(&is_console_load, image + 0x193f500, 4);
-        memcpy(&console_beq, image + 0x193f534, 4);
-        memcpy(&is_player_load, image + 0x193f6cc, 4);
-        assert(is_console_load == 0xe5d0323a && console_beq == 0x0a000064 && is_player_load == 0xe5d03239);
+        memcpy(&is_console_load, image + (sampler_br - 0x1d8u), 4);
+        memcpy(&console_beq, image + (sampler_br - 0x1a4u), 4);
+        memcpy(&is_player_load, image + (sampler_br - 0xcu), 4);
+        assert(is_console_load == 0xe5d0323eu &&
+               console_beq == 0x0a000064u &&
+               is_player_load == 0xe5d0323du);
         int sampler_patched = 0;
         for (size_t i = 0; i < build->edit_count; i++) {
             const struct engine_edit *e = &build->edits[i];
-            if (e->offset == 0x193f6d8u) {
+            if (e->offset == sampler_br) {
                 uint32_t branch;
                 assert(e->size == 4 && e->group == EDIT_ONE);
                 memcpy(&branch, e->replacement, 4);
-                assert(branch == 0xea00014e); // unconditional b 0x193fc18
+                assert(branch == 0xea00014eu); // unconditional b Layer A / Layer B
                 sampler_patched = 1;
             }
         }
         assert(sampler_patched);
     }
-    if (!strcmp(build->name, "5.3.0-sclive4")) assert(build->edit_count == 34);
+    if (!strcmp(build->name, "5.4.0-sclive4")) assert(build->edit_count == 34);
     for (unsigned i = 0; i < DSP_HOOK_COUNT; i++) {
         size_t bytes;
         const void *expected = dsp_expected(i, &bytes);
@@ -1235,9 +1241,11 @@ static void test_patch_files(const char *filename) {
     }
     // Color FX channel knobs (install_cfx_scope): on the real Engine the two prologues are the ones the
     // hook checks, and slot 4 of SweepFxControl's vtable holds setValue, so the slot patch has something to replace.
-    if (!strcmp(build->name, "5.3.0") || !strcmp(build->name, "5.3.0-sclive4")) {
-        int sclive4 = !strcmp(build->name, "5.3.0-sclive4");
-        uint32_t value = sclive4 ? 0xd9619c : 0xd8ba3c, slot = sclive4 ? 0x2b9e0b0 : 0x2b1e488, process = sclive4 ? 0xecdbd4 : 0xec127c;
+    {
+        uint32_t value = 0, slot = 0, process = 0;
+        if (!strcmp(build->name, "5.4.0")) value = 0xe53d64, slot = 0x2c8921c, process = 0xfa87e8;
+        else if (!strcmp(build->name, "5.4.0-sclive4")) value = 0xe632dc, slot = 0x2d0a97c, process = 0xfb83a4;
+        assert(value && slot && process);
         static const uint32_t value_prefix[] = {0xe52d400c, 0xe98d4800}, process_prefix[] = {0xe16d42f4, 0xe1cd60f8};
         uint32_t held = 0;
         for (unsigned i = 0; i < info.dlpi_phnum; i++) {
@@ -1291,16 +1299,6 @@ static void test_patch_files(const char *filename) {
     uint32_t fn[4];
     memcpy(fn, image + fn_off, sizeof fn);
     assert(fn[0] == 0xe5903004 && fn[1] == 0xe52db004 && fn[2] == 0xe28db000 && fn[3] == 0xe5d30000);
-    if (!strcmp(build->name, "5.3.0-sclive4")) {
-        uint32_t base_off, init_add, init_off, planck_off;
-        memcpy(&base_off, image + 0x360dc4, 4);
-        memcpy(&init_add, image + 0x360d3c, 4);
-        memcpy(&init_off, image + 0x360e1c, 4);
-        memcpy(&planck_off, image + 0x9d7b50, 4);
-        assert(init_add == 0xe2844f46); // add r4, r4, #0x118 -> 0x2d0eb78
-        assert(0x360b54u + 8u + base_off + 0x118u == build->feature_object);
-        assert(0x360d64u + 8u + init_off == 0x9d7808u + 8u + planck_off);
-    }
     free(image);
     printf("Stock/patched/mismatched edit classification: %s PASS\n", filename);
 }
@@ -1671,7 +1669,6 @@ static char *rec_stream_image(const char *filename, size_t *len) {
 static void test_rec_stream(const char *filename) {
     size_t len, page = (size_t)sysconf(_SC_PAGESIZE);
     char *image = rec_stream_image(filename, &len);
-    if (!strcmp(build->name, "5.0.4")) { munmap(image, len); return; }
     size_t first = build->edit_count, count = 0;
     for (size_t i = 0; i < build->edit_count; i++)
         if (build->edits[i].group == EDIT_REC_STREAM) { if (first > i) first = i; count++; }
@@ -1706,7 +1703,7 @@ static void test_rec_stream(const char *filename) {
         image = rec_stream_image(filename, &len);
         if (cases[c].corrupt) image[build->edits[first + 7].offset] ^= 0xff;
         const char *board = cases[c].board;
-        int gate = !cases[c].corrupt && !strcmp(build->name, "5.3.0") &&
+        int gate = !cases[c].corrupt && !strcmp(build->name, "5.4.0") &&
             (!strcmp(board, "JP07") || !strcmp(board, "JP13") || !strcmp(board, "JC11"));
         if (gate) {
             prepare_aux((uintptr_t)image, page);
@@ -1753,24 +1750,24 @@ static int eval_arm_toint_default(const char *image, uint32_t off, size_t page) 
     return rc;
 }
 
-static int eval_arm_sync_guard(const char *image, uint32_t cmp_off, int use_r6,
+static int eval_arm_sync_guard(const char *image, uint32_t cmp_off, unsigned reg,
                                int32_t remote_len, uint32_t local_lo, uint32_t local_hi, size_t page) {
     uint32_t cmp_ins, br_ins;
     memcpy(&cmp_ins, image + cmp_off, 4);
     memcpy(&br_ins, image + cmp_off + 4, 4);
     uint32_t code[] = {
-        use_r6 ? 0xe52d6004u : 0xe52da004u, // str r6/sl, [sp, #-4]!
-        use_r6 ? 0xe1a06000u : 0xe1a0a000u, // mov r6/sl, r0
-        cmp_ins,                            // cmp sl, #0  OR  cmn r6, #1 / cmp r6, #0
+        0xe52d0004u | (reg << 12),          // str r<reg>, [sp, #-4]!
+        0xe1a00000u | (reg << 12),          // mov r<reg>, r0
+        cmp_ins,                            // cmp sl/r9, #0  OR  cmn r6, #1 / cmp r6, #0
         (br_ins & 0xff000000u) | 5u,        // b<cc> skip (index 10)
-        use_r6 ? 0xe1a03fc6u : 0xe1a03fcau, // asr r3, r6/sl, #31
+        0xe1a03fc0u | reg,                  // asr r3, r<reg>, #31
         0xe1520003u,                        // cmp r2, r3
-        use_r6 ? 0x01510006u : 0x0151000au, // cmpeq r1, r6/sl
+        0x01510000u | reg,                  // cmpeq r1, r<reg>
         0x03a00000u,                        // moveq r0, #0 (match)
         0x13a00001u,                        // movne r0, #1 (StreamingQualityMismatch)
         0xea000000u,                        // b epilogue (index 11)
         0xe3a00000u,                        // skip: mov r0, #0
-        use_r6 ? 0xe49d6004u : 0xe49da004u, // ldr r6/sl, [sp], #4
+        0xe49d0004u | (reg << 12),          // ldr r<reg>, [sp], #4
         0xe12fff1eu,                        // bx lr
     };
     int (*fn)(int32_t, uint32_t, uint32_t) = rx_code(code, sizeof code, page);
@@ -1782,29 +1779,28 @@ static int eval_arm_sync_guard(const char *image, uint32_t cmp_off, int use_r6,
 static void test_instant_double_track_length(const char *filename) {
     size_t len, page = (size_t)sysconf(_SC_PAGESIZE);
     char *image = rec_stream_image(filename, &len);
-    const int is_504 = !strcmp(build->name, "5.0.4");
-    const int is_sclive = !strcmp(build->name, "5.3.0-sclive4");
-    const uint32_t toint_off = is_504 ? 0xc48544u : (is_sclive ? 0xcfc47cu : 0xcf3674u);
-    const uint32_t cmp_off = is_504 ? 0xc37248u : (is_sclive ? 0xd12c9cu : 0xcefc78u);
-    const uint32_t want_br_imm = is_504 ? 0x00ffffdau : 0x00000070u;
+    const int is_sclive = !strcmp(build->name, "5.4.0-sclive4");
+    const uint32_t toint_off = is_sclive ? 0xdddb60u : 0xdd1b78u;
+    const uint32_t cmp_off = is_sclive ? 0xdd1644u : 0xdc565cu;
+    const uint32_t want_br_imm = 0x00000070u;
+    const unsigned reg = 9u;
 
     // Context pins on the real stock binary:
-    // doLoad(): mov r1, #0; mov r0, r5; bl QJsonValue::toInt; str r0, [r4, #220/#208]
+    // doLoad(): mov r1, #0; mov r0, r5; bl QJsonValue::toInt; str r0, [r4, #220]
     uint32_t load_ctx[4];
     memcpy(load_ctx, image + toint_off, sizeof load_ctx);
     assert(load_ctx[0] == 0xe3a01000u && load_ctx[1] == 0xe1a00005u && (load_ctx[2] >> 24) == 0xebu);
-    assert(load_ctx[3] == (is_504 ? 0xe58400d0u : 0xe58400dcu));
-    // doPositionSync(): cmp/cmn + blt/beq right after TrackData::getLengthInSamples() / ldr m_remoteTrackLength
+    assert(load_ctx[3] == 0xe58400dcu);
+    // doPositionSync(): cmp + blt right after TrackData::getLengthInSamples() / ldr m_remoteTrackLength
     uint32_t sync_ctx[2];
     memcpy(sync_ctx, image + cmp_off, sizeof sync_ctx);
     assert((sync_ctx[1] & 0x00ffffffu) == want_br_imm);
-    assert(is_504 ? (sync_ctx[0] == 0xe3760001u && (sync_ctx[1] >> 28) == 0x0u)
-                  : (sync_ctx[0] == 0xe35a0000u && (sync_ctx[1] >> 28) == 0xbu));
+    assert(sync_ctx[0] == (0xe3500000u | (reg << 16)) && (sync_ctx[1] >> 28) == 0xbu);
 
     // Stock behavior executes the bug: default=0 and remoteLen=0 triggers false mismatch!
     assert(eval_arm_toint_default(image, toint_off, page) == 0);
-    assert(eval_arm_sync_guard(image, cmp_off, is_504, 0, 10584000u, 0u, page) == 1);
-    assert(eval_arm_sync_guard(image, cmp_off, is_504, -1, 10584000u, 0u, page) == 0);
+    assert(eval_arm_sync_guard(image, cmp_off, reg, 0, 10584000u, 0u, page) == 1);
+    assert(eval_arm_sync_guard(image, cmp_off, reg, -1, 10584000u, 0u, page) == 0);
 
     apply_engine_edits((uintptr_t)image, page);
 
@@ -1814,10 +1810,10 @@ static void test_instant_double_track_length(const char *filename) {
     memcpy(&patched_br, image + cmp_off + 4, 4);
     assert((patched_br & 0x00ffffffu) == want_br_imm);
     assert(eval_arm_toint_default(image, toint_off, page) == -1);
-    assert(eval_arm_sync_guard(image, cmp_off, is_504, -1, 10584000u, 0u, page) == 0);
-    assert(eval_arm_sync_guard(image, cmp_off, is_504, 0, 10584000u, 0u, page) == 0);
-    assert(eval_arm_sync_guard(image, cmp_off, is_504, 10584000, 10584000u, 0u, page) == 0);
-    assert(eval_arm_sync_guard(image, cmp_off, is_504, 10583000, 10584000u, 0u, page) == 1);
+    assert(eval_arm_sync_guard(image, cmp_off, reg, -1, 10584000u, 0u, page) == 0);
+    assert(eval_arm_sync_guard(image, cmp_off, reg, 0, 10584000u, 0u, page) == 0);
+    assert(eval_arm_sync_guard(image, cmp_off, reg, 10584000, 10584000u, 0u, page) == 0);
+    assert(eval_arm_sync_guard(image, cmp_off, reg, 10583000, 10584000u, 0u, page) == 1);
     munmap(image, len);
 
     // Switching instant-double off in hook-disable.conf leaves both sites stock.
@@ -1831,7 +1827,7 @@ static void test_instant_double_track_length(const char *filename) {
     image = rec_stream_image(filename, &len);
     apply_engine_edits((uintptr_t)image, page);
     assert(eval_arm_toint_default(image, toint_off, page) == 0);
-    assert(eval_arm_sync_guard(image, cmp_off, is_504, 0, 10584000u, 0u, page) == 1);
+    assert(eval_arm_sync_guard(image, cmp_off, reg, 0, 10584000u, 0u, page) == 1);
     munmap(image, len);
     hf_path = saved_hf;
     hf_reload();
@@ -1973,26 +1969,26 @@ static int drive_load(sqlite_bind_int64_fn entry, const char *dir) {
 }
 
 static void test_analysis_dispatch(const char *off, int gateway, int shadow, int stage) {
-    enum { lock = 0x1d55120, prepare = 0x1d55634, close_v2 = 0x1d21af4, filename = 0x1cb0d94,
-           bind = 0x1cdfb90, bind_int = 0x1cdfc28, bind_text = 0x1cdfa3c, db_handle = 0x1c9a210, sql_text = 0x1c9a2a0,
-           step = 0x1d6fef8, analyze = 0xe525ec, load = 0xd6b100,
-           queue_loaded = 0xac6870, loaded_slot = 0x2b7d480, loaded_fn = 0xe3b148, size = 0x2d00000 };
+    enum { lock = 0x1e85860, prepare = 0x1e85d74, close_v2 = 0x1e52234, filename = 0x1de14d4,
+           bind = 0x1e102d0, bind_int = 0x1e10368, bind_text = 0x1e1017c, db_handle = 0x1dca950, sql_text = 0x1dca9e0,
+           step = 0x1ea0638, last_insert = 0x1dcc348, analyze = 0xf15130, load = 0xe268c0,
+           queue_loaded = 0xb652d0, loaded_slot = 0x2cec620, loaded_fn = 0xefdfcc, size = 0x2e00000 };
     size_t page = (size_t)sysconf(_SC_PAGESIZE);
     char *image = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     assert(image != MAP_FAILED);
     uintptr_t base = (uintptr_t)image;
     for (size_t i = 0; i < sizeof engine_builds / sizeof *engine_builds; i++)
-        if (!strcmp(engine_builds[i].name, "5.3.0")) select_build(&engine_builds[i]);
-    assert(!strcmp(build->name, "5.3.0"));
+        if (!strcmp(engine_builds[i].name, "5.4.0")) select_build(&engine_builds[i]);
+    assert(!strcmp(build->name, "5.4.0"));
     uint32_t *api = (void *)(base + build->sqlite_api);
     api[116] = base + prepare; api[179] = base + close_v2; api[180] = base + filename;
     api[5] = base + bind; api[4] = base + bind_int; api[10] = base + bind_text; api[49] = base + db_handle; api[153] = base + sql_text;
-    api[65] = base + 0x1c9bc08; api[94] = base + step;
+    api[65] = base + last_insert; api[94] = base + step;
     const uint32_t lock_code[] = {0xe16d42f4, 0xe1cd60f8};
     const uint32_t db_code[] = {0xe3500000, 0x15900000, 0xe12fff1e};
     const uint32_t sql_code[] = {0xe3500000, 0x159000d0, 0xe12fff1e};
     const uint32_t step_code[] = {0xe59f3d88, 0xe16d42f4};
-    const uint32_t load_code[] = {0xe24b105c, 0xe1a00007, 0xe59330c8, 0xe12fff33};
+    const uint32_t load_code[] = {0xebffbd5f, 0xe1a01005, 0xe1a00007, 0xe12fff36};
     const uint32_t queue_loaded_code[] = {0xe59330d8, 0xe12fff33};
     memcpy(image + lock, lock_code, sizeof lock_code);
     memcpy(image + analyze, lock_code, sizeof lock_code);
@@ -2179,11 +2175,11 @@ static void mock_aq_add_tracks(void *self, const struct sc_qlist_i64 *ids, int a
     for (int i = 0; i < mock_aq_added_count && i < 16; i++) mock_aq_added_ids[i] = ids->ptr[i];
 }
 
-// #346: verify 5.3.0-only fail-closed gating and native AnalysisQueue event dispatch.
+// #346: verify 5.4.0-only fail-closed gating and native AnalysisQueue event dispatch.
 static void test_shadow_regrid_native(const char *build_name, const char *off, int expect_enabled) {
-    enum { add_tracks = 0xab8014, vtable = 0x2b6d1cc,
-           meta_fn = 0x911e04, dtor_d1 = 0x915874, dtor_d0 = 0x915b58,
-           event_plt = 0x160434, connect_plt = 0x160470, size = 0x2d00000 };
+    enum { add_tracks = 0xb568a4, vtable = 0x2cdb3d4,
+           meta_fn = 0x9737a8, dtor_d1 = 0x97cfac, dtor_d0 = 0x97d290,
+           event_plt = 0x16c84c, connect_plt = 0x16c888, size = 0x2e00000 };
     size_t page = (size_t)sysconf(_SC_PAGESIZE);
     char *image = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     assert(image != MAP_FAILED);
@@ -2339,13 +2335,13 @@ static void mock_wov_mc_orig(void *obj, int call, int id, void **args) {
 }
 
 static void test_stream_ov_live_replay_native(const char *build_name, const char *off, int expect_enabled) {
-    enum { add_tracks = 0xab8014, vtable = 0x2b6d1cc,
-           meta_fn = 0x911e04, dtor_d1 = 0x915874, dtor_d0 = 0x915b58,
-           event_plt = 0x160434, connect_plt = 0x160470,
-           queue_loaded_call = 0xac6870, loaded_slot = 0x2b7d480, loaded_orig = 0xe3b148,
-           ltd_d1_slot = 0x2b7d3b4, ltd_d0_slot = 0x2b7d3b8, ltd_d1_orig = 0xe51df8, ltd_d0_orig = 0xe523f8,
-           ov_fn = 0xe48aac, wov_mc_slot = 0x2b4ca60, wov_mc_fn = 0x98bf5c,
-           analyze_fn = 0xe525ec, size = 0x2d00000 };
+    enum { add_tracks = 0xb568a4, vtable = 0x2cdb3d4,
+           meta_fn = 0x9737a8, dtor_d1 = 0x97cfac, dtor_d0 = 0x97d290,
+           event_plt = 0x16c84c, connect_plt = 0x16c888,
+           queue_loaded_call = 0xb652d0, loaded_slot = 0x2cec620, loaded_orig = 0xefdfcc,
+           ltd_d1_slot = 0x2cec554, ltd_d0_slot = 0x2cec558, ltd_d1_orig = 0xf1fa88, ltd_d0_orig = 0xf20088,
+           ov_fn = 0xf10200, wov_mc_slot = 0x2cb8980, wov_mc_fn = 0xa2d72c,
+           analyze_fn = 0xf15130, size = 0x2e00000 };
     size_t page = (size_t)sysconf(_SC_PAGESIZE);
     char *image = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     assert(image != MAP_FAILED);
@@ -2384,7 +2380,7 @@ static void test_stream_ov_live_replay_native(const char *build_name, const char
     memcpy(image + queue_loaded_call, loaded_code, sizeof loaded_code);
     memcpy(image + ov_fn, ov_prefix, sizeof ov_prefix);
     *(uint32_t *)(image + ov_fn + 0x28) = 0xe2800080;
-    *(uint32_t *)(image + ov_fn + 0x3c) = 0xebf7ca05;
+    *(uint32_t *)(image + ov_fn + 0x3c) = 0xebf806a8;
     *(uintptr_t *)(image + wov_mc_slot) = base + wov_mc_fn;
     *(uint32_t *)(image + wov_mc_fn + 0x00) = 0xe59fcc84;
     *(uint32_t *)(image + wov_mc_fn + 0x04) = 0xe16d41f4;
@@ -2609,14 +2605,14 @@ static void test_stream_ov_live_replay_native(const char *build_name, const char
 }
 
 static void test_stream_ov_swap_sclive4(void) {
-    enum { ov_fn = 0xe5517c, wov_mc_slot = 0x2bcc324, wov_mc_fn = 0x9bc94c, size = 0x2d00000 };
+    enum { ov_fn = 0xf20fe8, wov_mc_slot = 0x2d3a2d4, wov_mc_fn = 0xa2a2c4, size = 0x2e00000 };
     size_t page = (size_t)sysconf(_SC_PAGESIZE);
     char *image = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     assert(image != MAP_FAILED);
     uintptr_t base = (uintptr_t)image;
     const struct engine_build *selected = NULL;
     for (size_t i = 0; i < sizeof engine_builds / sizeof *engine_builds; i++) {
-        if (!strcmp(engine_builds[i].name, "5.3.0-sclive4")) { selected = &engine_builds[i]; break; }
+        if (!strcmp(engine_builds[i].name, "5.4.0-sclive4")) { selected = &engine_builds[i]; break; }
     }
     assert(selected != NULL);
     select_build(selected);
@@ -2634,7 +2630,7 @@ static void test_stream_ov_swap_sclive4(void) {
     const uint32_t ov_prefix[] = {0xe59f2098u, 0xe59f3098u};
     memcpy(image + ov_fn, ov_prefix, sizeof ov_prefix);
     *(uint32_t *)(image + ov_fn + 0x28) = 0xe2800080u;
-    *(uint32_t *)(image + ov_fn + 0x3c) = 0xebf7be45u;
+    *(uint32_t *)(image + ov_fn + 0x3c) = 0xebf7df3cu;
     *(uintptr_t *)(image + wov_mc_slot) = base + wov_mc_fn;
     *(uint32_t *)(image + wov_mc_fn + 0x00) = 0xe59fcc84u;
     *(uint32_t *)(image + wov_mc_fn + 0x04) = 0xe16d41f4u;
@@ -2682,20 +2678,20 @@ static void test_stream_ov_swap_sclive4(void) {
     assert(mock_wov_mc_calls == 2 && mock_wov_mc_last_id == 12 && fake_wov[0x14] == 1);
     rmdir(dldir); rmdir(dir);
     assert(!munmap(image, size));
-    printf("Native stream overview progressive swap (5.3.0-sclive4): PASS\n");
+    printf("Native stream overview progressive swap (5.4.0-sclive4): PASS\n");
 }
 
 static void test_shadow_regrid_fail_closed_gates(int fault) {
-    enum { add_tracks = 0xab8014, vtable = 0x2b6d1cc,
-           meta_fn = 0x911e04, dtor_d1 = 0x915874, dtor_d0 = 0x915b58,
-           event_plt = 0x160434, connect_plt = 0x160470, size = 0x2d00000 };
+    enum { add_tracks = 0xb568a4, vtable = 0x2cdb3d4,
+           meta_fn = 0x9737a8, dtor_d1 = 0x97cfac, dtor_d0 = 0x97d290,
+           event_plt = 0x16c84c, connect_plt = 0x16c888, size = 0x2e00000 };
     size_t page = (size_t)sysconf(_SC_PAGESIZE);
     char *image = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     assert(image != MAP_FAILED);
     uintptr_t base = (uintptr_t)image;
     const struct engine_build *selected = NULL;
     for (size_t i = 0; i < sizeof engine_builds / sizeof *engine_builds; i++) {
-        if (!strcmp(engine_builds[i].name, "5.3.0")) { selected = &engine_builds[i]; break; }
+        if (!strcmp(engine_builds[i].name, "5.4.0")) { selected = &engine_builds[i]; break; }
     }
     assert(selected != NULL);
     select_build(selected);
@@ -2921,11 +2917,10 @@ int main(int argc, char **argv) {
         assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
     }
     static const struct { const char *build_name; const char *off; int enabled; } regrid_cases[] = {
-        {"5.3.0", "", 1},
-        {"5.3.0", "four-deck", 0},
-        {"5.3.0", "rb-bridge", 0},
-        {"5.0.4", "", 0},
-        {"5.3.0-sclive4", "", 0},
+        {"5.4.0", "", 1},
+        {"5.4.0", "four-deck", 0},
+        {"5.4.0", "rb-bridge", 0},
+        {"5.4.0-sclive4", "", 0},
     };
     for (size_t i = 0; i < sizeof regrid_cases / sizeof *regrid_cases; i++) {
         fflush(NULL);
@@ -2951,11 +2946,10 @@ int main(int argc, char **argv) {
     }
     test_shadow_regrid_missing_perf_fallback();
     const struct { const char *build_name; const char *off; int enabled; } stov_cases[] = {
-        {"5.3.0", "", 1},
-        {"5.3.0", "four-deck\nrb-bridge\n", 1},
-        {"5.3.0", "gateway", 0},
-        {"5.0.4", "", 0},
-        {"5.3.0-sclive4", "", 0},
+        {"5.4.0", "", 1},
+        {"5.4.0", "four-deck\nrb-bridge\n", 1},
+        {"5.4.0", "gateway", 0},
+        {"5.4.0-sclive4", "", 0},
     };
     for (size_t i = 0; i < sizeof stov_cases / sizeof *stov_cases; i++) {
         fflush(NULL);

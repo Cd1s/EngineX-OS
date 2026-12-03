@@ -39,7 +39,7 @@ func cleanEngineTempAt(dir, proc string, budget, minFree int64, now time.Time) (
 	if err != nil {
 		return 0, 0
 	}
-	start, open, openSourceBase := engineState(dir, proc)
+	running, start, open, openSourceBase := engineState(dir, proc)
 	type file struct {
 		path string
 		size int64
@@ -57,8 +57,10 @@ func cleanEngineTempAt(dir, proc string, budget, minFree int64, now time.Time) (
 		if open[path] {
 			continue
 		}
-		// No Engine running (start is zero) means every copy is a leftover.
-		if info.ModTime().Before(start) || start.IsZero() {
+		// When no Engine runs (!running), every closed copy is a leftover; when Engine runs with a
+		// known start time, copies older than start belong to an earlier run. If Engine runs with
+		// an unknown start time (start.IsZero()), skip this branch so grace and open-fd guards hold.
+		if !running || (!start.IsZero() && info.ModTime().Before(start)) {
 			if os.Remove(path) == nil {
 				removed++
 				freed += info.Size()
@@ -119,12 +121,14 @@ func isEngineSourceFD(dir, link string) bool {
 	return filepath.Base(link) != ""
 }
 
-// engineState returns when the running Engine started (zero if none runs),
-// which files in dir any process holds open, and basenames of source files Engine
-// currently keeps open outside dir.
-func engineState(dir, proc string) (time.Time, map[string]bool, map[string]bool) {
+// engineState returns whether Engine is running, when the running Engine started (zero if none
+// runs or its start time could not be read), which files in dir any process holds open, and
+// basenames of source files Engine currently keeps open outside dir.
+func engineState(dir, proc string) (bool, time.Time, map[string]bool, map[string]bool) {
 	open := map[string]bool{}
 	openSourceBase := map[string]bool{}
+	running := false
+	unknownStart := false
 	var start time.Time
 	pids, _ := os.ReadDir(proc)
 	for _, p := range pids {
@@ -137,7 +141,10 @@ func engineState(dir, proc string) (time.Time, map[string]bool, map[string]bool)
 		exe, _, _ := bytes.Cut(cmd, []byte{0})
 		isEngine := string(exe) == "/usr/Engine/Engine"
 		if isEngine {
-			if t := startTime(proc, base); t.After(start) {
+			running = true
+			if t := startTime(proc, base); t.IsZero() {
+				unknownStart = true
+			} else if t.After(start) {
 				start = t
 			}
 		}
@@ -154,11 +161,14 @@ func engineState(dir, proc string) (time.Time, map[string]bool, map[string]bool)
 			}
 		}
 	}
-	return start, open, openSourceBase
+	if unknownStart {
+		start = time.Time{}
+	}
+	return running, start, open, openSourceBase
 }
 
 // startTime reads field 22 of <base>/stat (clock ticks after boot, USER_HZ 100).
-// An unreadable time counts as "now", so nothing of the current run is removed.
+// An unreadable time returns zero (unknown), so callers fall back to grace and open-fd checks.
 func startTime(proc, base string) time.Time {
 	stat, _ := os.ReadFile(filepath.Join(base, "stat"))
 	sys, _ := os.ReadFile(filepath.Join(proc, "stat"))
@@ -174,7 +184,7 @@ func startTime(proc, base string) time.Time {
 		}
 	}
 	if ticks <= 0 || btime <= 0 {
-		return time.Now()
+		return time.Time{}
 	}
 	return time.Unix(btime, 0).Add(time.Duration(ticks) * time.Second / 100)
 }

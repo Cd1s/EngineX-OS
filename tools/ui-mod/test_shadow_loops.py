@@ -23,7 +23,7 @@ bp = importlib.util.module_from_spec(SPEC)
 assert SPEC.loader is not None
 SPEC.loader.exec_module(bp)
 
-LAB_QRC_530 = Path(legacy.LAB) / "5.3.0/qrc"
+LAB_QRC = Path(legacy.LAB) / "5.4.0/qrc"
 
 STOCK_WAVEFORM_QML = """import QtQuick 2.0
 import StateMap 1.0
@@ -162,13 +162,17 @@ import UIKit.Icons
 import Planck
 
 RowLayout {
+    id: autoLoop
+
     required property AutoLoopViewInterface view
+
+    readonly property bool loopEnabled: !!view?.loopEnableState
 
     property alias textFont: autoLoopText.font
     property alias iconWidth: autoloopImage.implicitWidth
     property alias iconHeight: autoloopImage.implicitHeight
 
-    readonly property bool showText: Config.device.hasAutoLoop || view.loopEnableState
+    readonly property bool showText: Config.device.hasAutoLoop || loopEnabled
 
     spacing: 6
 
@@ -179,7 +183,7 @@ RowLayout {
         implicitWidth: 48
         implicitHeight: 25
 
-        color: view.loopEnableState ? Style.active01Color : Style.icon01Color
+        color: autoLoop.loopEnabled ? Style.active01Color : Style.icon01Color
         Behavior on color {
             ColorAnimation {
                 duration: Style.colorAnimationDuration
@@ -201,14 +205,14 @@ RowLayout {
         textFormat: Text.StyledText
 
         font: Style.fontH0
-        color: view.loopEnableState ? Style.active01Color : Style.font01Color
+        color: autoLoop.loopEnabled ? Style.active01Color : Style.font01Color
         Behavior on color {
             ColorAnimation {
                 duration: Style.colorAnimationDuration
             }
         }
 
-        text: parent.showText ? view.autoLoopLabel : "--"
+        text: parent.showText && autoLoop.view ? autoLoop.view.autoLoopLabel : "--"
     }
 }
 """
@@ -343,7 +347,7 @@ class ShadowLoopsQmlPatchTest(unittest.TestCase):
         self.assertIn("deckIndex: scDisplay.deck\n                                        view: scHeader.dv ? scHeader.dv.autoLoopView : null", bp.SHADOW_LAYER)
         self.assertIn("deckIndex: scDisplay.deck\n                                view: scHeader.dv ? scHeader.dv.autoLoopView : null", bp.SHADOW_LAYER)
 
-        if LAB_QRC_530.is_dir():
+        if LAB_QRC.is_dir():
             old_root = bp.ROOT
             try:
                 bp.ROOT = "Skins/Embedded/"
@@ -353,7 +357,7 @@ class ShadowLoopsQmlPatchTest(unittest.TestCase):
                     "Skins/Embedded/Views/Common/WaveformOverview/WaveformOverview.qml",
                     "Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/AutoLoop.qml",
                 ):
-                    stock_text = (LAB_QRC_530 / rel).read_text(encoding="utf-8")
+                    stock_text = (LAB_QRC / rel).read_text(encoding="utf-8")
                     text = stock_text
                     for old, new in patches[rel]:
                         text = bp.patch(text, old, new, rel)
@@ -407,7 +411,9 @@ const view = {{ loopEnableState: true, autoLoopLabel: "2" }};
 let parent = {{
     get showText() {{ return Config.device.hasAutoLoop || evalLoop(); }},
     get scHead() {{ return heads[deckIndex] || null; }},
+    get view() {{ return view; }},
 }};
+const autoLoop = parent; // 5.4.0: the Text's parent is the root RowLayout, id: autoLoop
 function evalWaveform() {{
     const scHead = root.scShadowHeadOf(deckIndex);
     const scHasShadowLoop = !!scHead && typeof scHead.loopStatus === "number";

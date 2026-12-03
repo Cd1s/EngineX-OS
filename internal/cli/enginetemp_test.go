@@ -101,3 +101,46 @@ func TestCleanEngineTempKeepsClosedCopyMatchingOpenSource(t *testing.T) {
 		t.Fatalf("removed %d loadedExists=%v otherExists=%v", n, exists(loaded), exists(other))
 	}
 }
+
+func TestCleanEngineTempKeepsFreshCopiesWhenStartTimeUnavailable(t *testing.T) {
+	dir, proc := t.TempDir(), t.TempDir()
+	now := time.Now().Truncate(time.Second)
+	write := func(name string, size int, mod time.Time) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, make([]byte, size), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, mod, mod); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	freshCue := write("1_cue.mp3", 100, now.Add(-time.Minute))
+	freshOther := write("2_fresh.mp3", 100, now.Add(-time.Minute))
+	oldCue := write("3_cue.mp3", 100, now.Add(-30*time.Minute))
+	oldUnref := write("4_old.mp3", 100, now.Add(-30*time.Minute))
+
+	engine := filepath.Join(proc, "123")
+	if err := os.MkdirAll(filepath.Join(engine, "fd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(engine, "cmdline"), []byte("/usr/Engine/Engine\x00"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/media/DJUSB/cue.mp3", filepath.Join(engine, "fd", "5")); err != nil {
+		t.Fatal(err)
+	}
+	// Missing proc/123/stat and proc/stat: Engine start time is unavailable.
+
+	exists := func(p string) bool { _, err := os.Stat(p); return err == nil }
+	if n, _ := cleanEngineTempAt(dir, proc, 1<<20, 0, now); n != 0 ||
+		!exists(freshCue) || !exists(freshOther) || !exists(oldCue) || !exists(oldUnref) {
+		t.Fatalf("under budget removed %d freshCue=%v freshOther=%v oldCue=%v oldUnref=%v",
+			n, exists(freshCue), exists(freshOther), exists(oldCue), exists(oldUnref))
+	}
+	if n, _ := cleanEngineTempAt(dir, proc, 250, 0, now); n != 1 ||
+		!exists(freshCue) || !exists(freshOther) || !exists(oldCue) || exists(oldUnref) {
+		t.Fatalf("over budget removed %d freshCue=%v freshOther=%v oldCue=%v oldUnref=%v",
+			n, exists(freshCue), exists(freshOther), exists(oldCue), exists(oldUnref))
+	}
+}

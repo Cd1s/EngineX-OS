@@ -8,6 +8,10 @@
 #include <sqlite3.h>
 #include "rekordbox_stage.h"
 
+// The rules number as text, for fixtures written as string literals.
+#define RULES_STR_(x) #x
+#define RULES_STR(x) RULES_STR_(x)
+
 // Engine's connection, played by a real SQLite database: every statement the hook runs is
 // counted, and a test can change the row just before the hook's next statement.
 static int statements, meanwhile_at;
@@ -75,8 +79,8 @@ static sqlite3 *stick(const char *label, const char *uuid, const char *snapshot)
     assert(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
     if (snapshot) {
         char head[512];
-        int n = snprintf(head, sizeof head, "RBS2 {\"format\":1,\"rules\":6,\"uuid\":\"%s\",\"stamp\":\"s\",\"layout\":\"folders\",\"sources\":[],\"tracks\":9,\"lists\":0,"
-                                            "\"pending\":{\"Rows\":0,\"Lists\":false,\"Perf\":9,\"Art\":0,\"Verify\":false},\"applied\":1,\"commit\":2}\nT {}\nE 1 0\n", snapshot);
+        int n = snprintf(head, sizeof head, "RBS2 {\"format\":1,\"rules\":%d,\"uuid\":\"%s\",\"stamp\":\"s\",\"layout\":\"folders\",\"sources\":[],\"tracks\":9,\"lists\":0,"
+                                            "\"pending\":{\"Rows\":0,\"Lists\":false,\"Perf\":9,\"Art\":0,\"Verify\":false},\"applied\":1,\"commit\":2}\nT {}\nE 1 0\n", SC_RBS_RULES, snapshot);
         snprintf(path, sizeof path, "%s/%s", lib, SC_RBS_SNAPSHOT);
         put_file(path, head, (size_t)n, "wb");
     }
@@ -258,7 +262,7 @@ static void *od_mock_serve(void *arg) {
                             "X-RB-Written-NoMain: %s\r\n"
                             "X-RB-Row: %s\r\n"
                             "X-RB-Active-Loops: 3\r\n"
-                            "X-RB-Rules: 6\r\n"
+                            "X-RB-Rules: " RULES_STR(SC_RBS_RULES) "\r\n"
                             "Connection: close\r\n\r\n",
                             body_n, key, wr, wrnm, row);
             (void)!send(cfd, hdr, (size_t)hlen, MSG_NOSIGNAL);
@@ -416,7 +420,7 @@ static void *link_mock_serve(void *arg) {
                             "X-RB-Written-NoMain: %s\r\n"
                             "X-RB-Row: %s\r\n"
                             "X-RB-Active-Loops: 3\r\n"
-                            "X-RB-Rules: 6\r\n"
+                            "X-RB-Rules: " RULES_STR(SC_RBS_RULES) "\r\n"
                             "Connection: close\r\n\r\n",
                             body_n, key, wr, wrnm, row);
             (void)!send(cfd, hdr, (size_t)hlen, MSG_NOSIGNAL);
@@ -630,7 +634,7 @@ int main(int argc, char **argv) {
     // read and one write, the row the staged data exactly, the import mark gone, analysed.
     unsigned char bin[256];
     size_t bin_n = rbxa1(bin, "TD", "OV", "BT", "QC", "LP", 1);
-    stage("lib-a", "contents/artist/track one.mp3", "contents/artist/track one.mp3", "Contents/Artist/Track One.MP3", 6, ",\"perf\":true,\"rgb\":true,\"active\":3", bin, bin_n);
+    stage("lib-a", "contents/artist/track one.mp3", "contents/artist/track one.mp3", "Contents/Artist/Track One.MP3", SC_RBS_RULES, ",\"perf\":true,\"rgb\":true,\"active\":3", bin, bin_n);
     const char *r = load(db, t1);
     assert(starts(r, "filled (") && statements == 2);
     assert(!strcmp(text(db, ROW, t1), FILLED));
@@ -640,13 +644,13 @@ int main(int argc, char **argv) {
     f = fopen(path, "r");
     assert(f && fgets(journal, sizeof journal, f) && !fclose(f));
     char want[512];
-    snprintf(want, sizeof want, "{\"id\":%lld,\"k\":\"contents/artist/track one.mp3\",\"wr\":\"AAECAwQFBgcICQoLDA0ODw==\",\"al\":3,\"v\":6,\"w\":\"row-lib-a\",\"at\":", t1);
+    snprintf(want, sizeof want, "{\"id\":%lld,\"k\":\"contents/artist/track one.mp3\",\"wr\":\"AAECAwQFBgcICQoLDA0ODw==\",\"al\":3,\"v\":%d,\"w\":\"row-lib-a\",\"at\":", t1, SC_RBS_RULES);
     assert(starts(journal, want) && journal[strlen(journal) - 1] == '\n');
     // Without the trace a fill still says so.
     sc_rbx_verbose = 0;
     long long t5 = track(db, "../Contents/No Cues.wav", 1, 0);
     assert(!strcmp(text(db, ROW, t5), NOTHING));
-    stage("lib-a", "contents/no cues.wav", "contents/no cues.wav", "Contents/No Cues.wav", 6, ",\"perf\":true,\"active\":3", bin, bin_n);
+    stage("lib-a", "contents/no cues.wav", "contents/no cues.wav", "Contents/No Cues.wav", SC_RBS_RULES, ",\"perf\":true,\"active\":3", bin, bin_n);
     statements = 0;
     assert(starts(load(db, t5), "filled (") && statements == 2 && !strcmp(text(db, ROW, t5), FILLED));
     sc_rbx_verbose = 1;
@@ -673,7 +677,7 @@ int main(int argc, char **argv) {
         {t4, "contents/engine made.mp3", "Contents/Engine made.mp3", "skipped (Engine's own row)"},
     };
     for (unsigned i = 0; i < sizeof kept / sizeof *kept; i++) {
-        stage("lib-a", kept[i].key, kept[i].key, kept[i].rel, 6, ",\"perf\":true", bin, bin_n);
+        stage("lib-a", kept[i].key, kept[i].key, kept[i].rel, SC_RBS_RULES, ",\"perf\":true", bin, bin_n);
         char before[4096];
         snprintf(before, sizeof before, "%s", text(db, ROW, kept[i].id));
         statements = 0;
@@ -692,15 +696,16 @@ int main(int argc, char **argv) {
     size_t magic_n = rbxa1(magic, "TD", "OV", "BT", "QC", "LP", 1);
     magic[4] = '0';
     const struct { const char *name; int rules; const char *extra; const unsigned char *bin; size_t n; const char *result; } partial[] = {
-        {"no file", 6, ",\"perf\":true", NULL, 0, "skipped (no staged file)"},
-        {"cut", 6, ",\"perf\":true", cut, cut_n, "skipped (staged file cut short)"},
-        {"open", 6, ",\"perf\":true", open_, open_n, "skipped (staged file not complete)"},
-        {"no grid", 6, ",\"perf\":true", nogrid, nogrid_n, "skipped (staged file no grid or track data)"},
-        {"magic", 6, ",\"perf\":true", magic, magic_n, "skipped (staged file not an RBXA1 file)"},
-        {"no perf", 6, "", bin, bin_n, "skipped (staged without analysis)"},
-        {"degraded", 6, ",\"deg\":\"bad audio header\",\"perf\":true", bin, bin_n, "skipped (staged without analysis)"},
-        {"missing", 6, ",\"missing\":true,\"perf\":true", bin, bin_n, "skipped (staged without analysis)"},
+        {"no file", SC_RBS_RULES, ",\"perf\":true", NULL, 0, "skipped (no staged file)"},
+        {"cut", SC_RBS_RULES, ",\"perf\":true", cut, cut_n, "skipped (staged file cut short)"},
+        {"open", SC_RBS_RULES, ",\"perf\":true", open_, open_n, "skipped (staged file not complete)"},
+        {"no grid", SC_RBS_RULES, ",\"perf\":true", nogrid, nogrid_n, "skipped (staged file no grid or track data)"},
+        {"magic", SC_RBS_RULES, ",\"perf\":true", magic, magic_n, "skipped (staged file not an RBXA1 file)"},
+        {"no perf", SC_RBS_RULES, "", bin, bin_n, "skipped (staged without analysis)"},
+        {"degraded", SC_RBS_RULES, ",\"deg\":\"bad audio header\",\"perf\":true", bin, bin_n, "skipped (staged without analysis)"},
+        {"missing", SC_RBS_RULES, ",\"missing\":true,\"perf\":true", bin, bin_n, "skipped (staged without analysis)"},
         {"old rules", 4, ",\"perf\":true", bin, bin_n, "skipped (staged by other rules)"},
+        {"previous rules", SC_RBS_RULES - 1, ",\"perf\":true", bin, bin_n, "skipped (staged by other rules)"},
     };
     for (unsigned i = 0; i < sizeof partial / sizeof *partial; i++) {
         char p[128], k[128], rel[128];
@@ -717,7 +722,7 @@ int main(int argc, char **argv) {
 
     // A window applied an entry (a drop line): it is not staged any more.
     long long t7 = track(db, "../Contents/Applied.mp3", 1, 1);
-    stage("lib-a", "contents/applied.mp3", "contents/applied.mp3", "Contents/Applied.mp3", 6, ",\"perf\":true", bin, bin_n);
+    stage("lib-a", "contents/applied.mp3", "contents/applied.mp3", "Contents/Applied.mp3", SC_RBS_RULES, ",\"perf\":true", bin, bin_n);
     stage_line("lib-a", "{\"drop\":\"contents/applied.mp3\"}\n");
     assert(!strcmp(load(db, t7), "skipped (not staged)"));
     // A line the job is still writing is not read; once it is whole it is.
@@ -726,7 +731,7 @@ int main(int argc, char **argv) {
     sc_rbs_sha1_hex("contents/torn.mp3", 17, hex8);
     snprintf(path, sizeof path, "%s/lib-a/%s.bin", root, hex8);
     put_file(path, bin, bin_n, "wb");
-    stage_line("lib-a", "{\"k\":\"contents/torn.mp3\",\"sig\":{\"v\":6,\"w\":\"row\"},\"rel\":\"Contents/Torn.mp3\",\"wr\":\"AAEC\",\"perf\":true,\"act");
+    stage_line("lib-a", "{\"k\":\"contents/torn.mp3\",\"sig\":{\"v\":" RULES_STR(SC_RBS_RULES) ",\"w\":\"row\"},\"rel\":\"Contents/Torn.mp3\",\"wr\":\"AAEC\",\"perf\":true,\"act");
     assert(!strcmp(load(db, t8), "skipped (not staged)"));
     stage_line("lib-a", "ive\":3}\n");
     assert(starts(load(db, t8), "filled (") && !strcmp(text(db, ROW, t8), FILLED));
@@ -734,29 +739,29 @@ int main(int argc, char **argv) {
     long long t9 = track(db, "../Contents/Again.mp3", 1, 1);
     unsigned char first[256];
     size_t first_n = rbxa1(first, "T0", "O0", "B0", "Q0", "L0", 1);
-    stage("lib-a", "contents/again.mp3", "contents/again.mp3", "Contents/Again.mp3", 6, ",\"perf\":true,\"active\":1", first, first_n);
-    stage("lib-a", "contents/again.mp3", "contents/again.mp3", "Contents/Again.mp3", 6, ",\"perf\":true,\"active\":3", bin, bin_n);
+    stage("lib-a", "contents/again.mp3", "contents/again.mp3", "Contents/Again.mp3", SC_RBS_RULES, ",\"perf\":true,\"active\":1", first, first_n);
+    stage("lib-a", "contents/again.mp3", "contents/again.mp3", "Contents/Again.mp3", SC_RBS_RULES, ",\"perf\":true,\"active\":3", bin, bin_n);
     assert(starts(load(db, t9), "filled (") && !strcmp(text(db, ROW, t9), FILLED));
 
     // Keys Go escapes in JSON, and the case of an ASCII path.
     long long t10 = track(db, "../CONTENTS/Rock & Roll/\"Q\" <Mix>.mp3", 1, 1);
     stage("lib-a", "contents/rock \\u0026 roll/\\\"q\\\" \\u003cmix\\u003e.mp3", "contents/rock & roll/\"q\" <mix>.mp3",
-          "CONTENTS/Rock \\u0026 Roll/\\\"Q\\\" \\u003cMix\\u003e.mp3", 6, ",\"perf\":true,\"active\":3", bin, bin_n);
+          "CONTENTS/Rock \\u0026 Roll/\\\"Q\\\" \\u003cMix\\u003e.mp3", SC_RBS_RULES, ",\"perf\":true,\"active\":3", bin, bin_n);
     assert(starts(load(db, t10), "filled (") && !strcmp(text(db, ROW, t10), FILLED));
     // A non-ASCII path is found by the volume's spelling ("rel"); the key is Go's fold.
     long long t11 = track(db, "../Contents/Caf\xc3\xa9/\xc3\x89t\xc3\xa9.mp3", 1, 1);
-    stage("lib-a", "contents/caf\\u00e9/\\u00e9t\\u00e9.mp3", "contents/caf\xc3\xa9/\xc3\xa9t\xc3\xa9.mp3", "Contents/Caf\xc3\xa9/\xc3\x89t\xc3\xa9.mp3", 6,
+    stage("lib-a", "contents/caf\\u00e9/\\u00e9t\\u00e9.mp3", "contents/caf\xc3\xa9/\xc3\xa9t\xc3\xa9.mp3", "Contents/Caf\xc3\xa9/\xc3\x89t\xc3\xa9.mp3", SC_RBS_RULES,
           ",\"perf\":true,\"active\":3", bin, bin_n);
     assert(starts(load(db, t11), "filled (") && !strcmp(text(db, ROW, t11), FILLED));
     // A row whose spelling is not the volume's (NFD against NFC here) is not found.
     long long t12 = track(db, "../Contents/Cafe\xcc\x81.mp3", 1, 1);
-    stage("lib-a", "contents/caf\\u00e9.mp3", "contents/caf\xc3\xa9.mp3", "Contents/Caf\xc3\xa9.mp3", 6, ",\"perf\":true,\"active\":3", bin, bin_n);
+    stage("lib-a", "contents/caf\\u00e9.mp3", "contents/caf\xc3\xa9.mp3", "Contents/Caf\xc3\xa9.mp3", SC_RBS_RULES, ",\"perf\":true,\"active\":3", bin, bin_n);
     assert(!strcmp(load(db, t12), "skipped (not staged)") && !strcmp(text(db, ROW, t12), INSERTED));
 
     // The row changes between the hook's read and its write: the write's own conditions keep
     // what Engine wrote.
     long long t13 = track(db, "../Contents/Race.mp3", 1, 1);
-    stage("lib-a", "contents/race.mp3", "contents/race.mp3", "Contents/Race.mp3", 6, ",\"perf\":true,\"active\":3", bin, bin_n);
+    stage("lib-a", "contents/race.mp3", "contents/race.mp3", "Contents/Race.mp3", SC_RBS_RULES, ",\"perf\":true,\"active\":3", bin, bin_n);
     char race[256];
     snprintf(race, sizeof race, "UPDATE PerformanceData SET quickCues = X'dd', thirdPartySourceId = NULL WHERE trackId = %lld", t13);
     statements = 0;
@@ -780,7 +785,7 @@ int main(int argc, char **argv) {
     sqlite3_close(plain);
     plain = stick("PLAIN", "lib-a", "lib-a"); // the same path, now a bridge stick
     p1 = track(plain, "../Contents/Artist/Track One.MP3", 1, 1);
-    stage("lib-a", "contents/artist/track one.mp3", "contents/artist/track one.mp3", "Contents/Artist/Track One.MP3", 6, ",\"perf\":true,\"active\":3", bin, bin_n);
+    stage("lib-a", "contents/artist/track one.mp3", "contents/artist/track one.mp3", "Contents/Artist/Track One.MP3", SC_RBS_RULES, ",\"perf\":true,\"active\":3", bin, bin_n);
     for (unsigned i = 0; i < SC_RBS_CONNS; i++) // Engine's new connection may have the old one's address
         if (sc_rbs_conns[i].known < 0) sc_rbs_conns[i].db = plain;
     assert(!strcmp(load(plain, p1), "skipped (no bridge snapshot)") && !statements);
@@ -792,7 +797,7 @@ int main(int argc, char **argv) {
     char lib[256], head[8192];
     snprintf(lib, sizeof lib, "%s/media/LONG/Engine Library/Database2", dir);
     sqlite3 *longhead = stick("LONG", "lib-a", NULL);
-    int at = snprintf(head, sizeof head, "RBS2 {\"format\":1,\"rules\":6,\"uuid\":\"lib-a\",\"stamp\":\"s\",\"layout\":\"folders\",\"sources\":[");
+    int at = snprintf(head, sizeof head, "RBS2 {\"format\":1,\"rules\":%d,\"uuid\":\"lib-a\",\"stamp\":\"s\",\"layout\":\"folders\",\"sources\":[", SC_RBS_RULES);
     for (int i = 0; i < 100; i++) at += snprintf(head + at, sizeof head - (size_t)at, "%s{\"r\":\"PIONEER/rekordbox/export%03d.pdb\",\"s\":1,\"m\":2}", i ? "," : "", i);
     at += snprintf(head + at, sizeof head - (size_t)at, "]}\nE 0 0\n");
     assert(at > 4096 && (size_t)at < sizeof head);
@@ -818,7 +823,7 @@ int main(int argc, char **argv) {
     f = fopen(path, "a");
     assert(f);
     for (int i = 0; i < 20000; i++)
-        fprintf(f, "{\"k\":\"contents/bulk/%05d.mp3\",\"sig\":{\"v\":6,\"w\":\"r\"},\"rel\":\"Contents/Bulk/%05d.mp3\",\"wr\":\"AAEC\",\"perf\":true}\n", i, i);
+        fprintf(f, "{\"k\":\"contents/bulk/%05d.mp3\",\"sig\":{\"v\":%d,\"w\":\"r\"},\"rel\":\"Contents/Bulk/%05d.mp3\",\"wr\":\"AAEC\",\"perf\":true}\n", i, SC_RBS_RULES, i);
     assert(!fclose(f));
     struct timespec a, b;
     clock_gettime(CLOCK_MONOTONIC, &a);
@@ -829,7 +834,7 @@ int main(int argc, char **argv) {
     assert(s && s->live == 20000);
     const off_t parsed = s->parsed;
     pthread_mutex_unlock(&sc_rbs_mu);
-    stage("lib-a", "contents/late.mp3", "contents/late.mp3", "Contents/Late.mp3", 6, ",\"perf\":true,\"active\":3", bin, bin_n);
+    stage("lib-a", "contents/late.mp3", "contents/late.mp3", "Contents/Late.mp3", SC_RBS_RULES, ",\"perf\":true,\"active\":3", bin, bin_n);
     assert(starts(load(db, t14), "filled (") && !strcmp(text(db, ROW, t14), FILLED));
     pthread_mutex_lock(&sc_rbs_mu);
     assert(sc_rbs_stage_of("lib-a")->live == 20001 && sc_rbs_stage_of("lib-a")->parsed > parsed);
@@ -853,14 +858,14 @@ int main(int argc, char **argv) {
     assert(!strcmp(text(db, ROW, t15), INSERTED));
 
     long long t16 = track(db, "../Contents/PathOne.mp3", 1, 1);
-    stage("lib-a", "contents/pathone.mp3", "contents/pathone.mp3", "Contents/PathOne.mp3", 6, ",\"perf\":true,\"active\":3", bin, bin_n);
+    stage("lib-a", "contents/pathone.mp3", "contents/pathone.mp3", "Contents/PathOne.mp3", SC_RBS_RULES, ",\"perf\":true,\"active\":3", bin, bin_n);
     statements = 0;
     out_id = 0;
     assert(starts(load_path(db, "../Contents/PathOne.mp3", -1, &out_id), "filled (") && statements == 2 && out_id == t16);
     assert(!strcmp(text(db, ROW, t16), FILLED));
 
     long long t17 = track(db, "../Contents/O'Brien.mp3", 1, 1);
-    stage("lib-a", "contents/o'brien.mp3", "contents/o'brien.mp3", "Contents/O'Brien.mp3", 6, ",\"perf\":true,\"active\":3", bin, bin_n);
+    stage("lib-a", "contents/o'brien.mp3", "contents/o'brien.mp3", "Contents/O'Brien.mp3", SC_RBS_RULES, ",\"perf\":true,\"active\":3", bin, bin_n);
     const char non_nul[] = "../Contents/O'Brien.mp3EXTRA";
     statements = 0;
     out_id = 0;
@@ -868,19 +873,19 @@ int main(int argc, char **argv) {
     assert(!strcmp(text(db, ROW, t17), FILLED));
 
     long long t18 = track(db, "../Contents/Caf\xc3\xa9/Track.mp3", 1, 1);
-    stage("lib-a", "contents/caf\\u00e9/track.mp3", "contents/caf\xc3\xa9/track.mp3", "Contents/Caf\xc3\xa9/Track.mp3", 6, ",\"perf\":true,\"active\":3", bin, bin_n);
+    stage("lib-a", "contents/caf\\u00e9/track.mp3", "contents/caf\xc3\xa9/track.mp3", "Contents/Caf\xc3\xa9/Track.mp3", SC_RBS_RULES, ",\"perf\":true,\"active\":3", bin, bin_n);
     statements = 0;
     out_id = 0;
     assert(starts(load_path(db, "../Contents/Caf\xc3\xa9/Track.mp3", -1, &out_id), "filled (") && statements == 2 && out_id == t18);
     assert(!strcmp(text(db, ROW, t18), FILLED));
 
-    stage("lib-a", "contents/missing-row.mp3", "contents/missing-row.mp3", "Contents/Missing-Row.mp3", 6, ",\"perf\":true,\"active\":3", bin, bin_n);
+    stage("lib-a", "contents/missing-row.mp3", "contents/missing-row.mp3", "Contents/Missing-Row.mp3", SC_RBS_RULES, ",\"perf\":true,\"active\":3", bin, bin_n);
     assert(!strcmp(load_path(db, "../Contents/Missing-Row.mp3", -1, NULL), "skipped (no row)"));
 
     // Atomic savepoint: if UPDATE Track fails, UPDATE PerformanceData must also roll back
     // (never exposing filled PerformanceData with isAnalyzed = 0) and leave autocommit clean.
     long long t19 = track(db, "../Contents/Atomic.mp3", 1, 1);
-    stage("lib-a", "contents/atomic.mp3", "contents/atomic.mp3", "Contents/Atomic.mp3", 6, ",\"perf\":true,\"active\":3", bin, bin_n);
+    stage("lib-a", "contents/atomic.mp3", "contents/atomic.mp3", "Contents/Atomic.mp3", SC_RBS_RULES, ",\"perf\":true,\"active\":3", bin, bin_n);
     char trig[256];
     snprintf(trig, sizeof trig, "CREATE TEMP TRIGGER fail_track BEFORE UPDATE ON Track WHEN NEW.id = %lld BEGIN SELECT RAISE(ABORT, 'boom'); END;", t19);
     assert(sqlite3_exec(db, trig, NULL, NULL, NULL) == SQLITE_OK);
@@ -893,7 +898,7 @@ int main(int argc, char **argv) {
     // Concurrent second connection with busy_timeout=0 during an in-flight fill inside an outer
     // transaction: retries past SQLITE_BUSY, sees the committed atomic fill, leaves autocommit clean.
     long long t20 = track(db, "../Contents/RacePath.mp3", 1, 1);
-    stage("lib-a", "contents/racepath.mp3", "contents/racepath.mp3", "Contents/RacePath.mp3", 6, ",\"perf\":true,\"active\":3", bin, bin_n);
+    stage("lib-a", "contents/racepath.mp3", "contents/racepath.mp3", "Contents/RacePath.mp3", SC_RBS_RULES, ",\"perf\":true,\"active\":3", bin, bin_n);
     sqlite3 *db2 = NULL;
     assert(sqlite3_open(sqlite3_db_filename(db, "main"), &db2) == SQLITE_OK);
     assert(sqlite3_busy_timeout(db2, 0) == SQLITE_OK);
@@ -928,9 +933,9 @@ int main(int argc, char **argv) {
         char r1line[1024], r1hex[41], r1bin[PATH_MAX];
         const char *r1key = "contents/r1-caf\xc3\xa9.mp3";
         snprintf(r1line, sizeof r1line,
-                 "{\"k\":\"contents/r1-caf\\u00e9.mp3\",\"id\":%lld,\"sig\":{\"v\":6,\"w\":\"row-lib-a\",\"a\":{\"r\":\"Contents/R1-Caf\xc3\xa9.mp3\",\"s\":1,\"m\":1},\"z\":[],\"c\":{\"r\":\"\",\"s\":0,\"m\":0}},"
+                 "{\"k\":\"contents/r1-caf\\u00e9.mp3\",\"id\":%lld,\"sig\":{\"v\":%d,\"w\":\"row-lib-a\",\"a\":{\"r\":\"Contents/R1-Caf\xc3\xa9.mp3\",\"s\":1,\"m\":1},\"z\":[],\"c\":{\"r\":\"\",\"s\":0,\"m\":0}},"
                  "\"rel\":\"Contents/R1-Caf\xc3\xa9.mp3\",\"wr\":\"AAECAwQFBgcICQoLDA0ODw==\",\"perf\":true,\"active\":3}\n",
-                 t21);
+                 t21, SC_RBS_RULES);
         stage_line("lib-a", r1line);
         sc_rbs_sha1_hex(r1key, strlen(r1key), r1hex);
         snprintf(r1bin, sizeof r1bin, "%s/lib-a/%s.bin", sc_rbs_root, r1hex);
@@ -947,7 +952,7 @@ int main(int argc, char **argv) {
     assert(sqlite3_busy_timeout(db, 0) == SQLITE_OK);
     assert(sqlite3_extended_result_codes(db, 1) == SQLITE_OK);
     long long t22 = track(db, "../Contents/BusyRelease.mp3", 1, 1);
-    stage("lib-a", "contents/busyrelease.mp3", "contents/busyrelease.mp3", "Contents/BusyRelease.mp3", 6, ",\"perf\":true,\"active\":3", bin, bin_n);
+    stage("lib-a", "contents/busyrelease.mp3", "contents/busyrelease.mp3", "Contents/BusyRelease.mp3", SC_RBS_RULES, ",\"perf\":true,\"active\":3", bin, bin_n);
     sqlite3 *db_r = NULL;
     assert(sqlite3_open(sqlite3_db_filename(db, "main"), &db_r) == SQLITE_OK);
     assert(sqlite3_busy_timeout(db_r, 0) == SQLITE_OK);
@@ -967,7 +972,7 @@ int main(int argc, char **argv) {
     // Non-zero busy_timeout (as tune_database sets on decks) must NOT be multiplied by 40 retries:
     // wall-clock deadline bounds both sc_rbs_exec_write and sc_rbs_exec_read and leaves autocommit clean.
     long long t25 = track(db, "../Contents/BusyCap.mp3", 1, 1);
-    stage("lib-a", "contents/busycap.mp3", "contents/busycap.mp3", "Contents/BusyCap.mp3", 6, ",\"perf\":true,\"active\":3", bin, bin_n);
+    stage("lib-a", "contents/busycap.mp3", "contents/busycap.mp3", "Contents/BusyCap.mp3", SC_RBS_RULES, ",\"perf\":true,\"active\":3", bin, bin_n);
     sqlite3 *db_b = NULL;
     assert(sqlite3_open(sqlite3_db_filename(db, "main"), &db_b) == SQLITE_OK);
     assert(sqlite3_busy_timeout(db_b, 120) == SQLITE_OK);
@@ -994,7 +999,7 @@ int main(int argc, char **argv) {
     // Nested savepoint inside an explicit outer BEGIN: a failing fill rolls back only sc_rbs
     // without aborting Engine's outer transaction.
     long long t23 = track(db, "../Contents/NestedTx.mp3", 1, 1);
-    stage("lib-a", "contents/nestedtx.mp3", "contents/nestedtx.mp3", "Contents/NestedTx.mp3", 6, ",\"perf\":true,\"active\":3", bin, bin_n);
+    stage("lib-a", "contents/nestedtx.mp3", "contents/nestedtx.mp3", "Contents/NestedTx.mp3", SC_RBS_RULES, ",\"perf\":true,\"active\":3", bin, bin_n);
     snprintf(trig, sizeof trig, "CREATE TEMP TRIGGER fail_track2 BEFORE UPDATE ON Track WHEN NEW.id = %lld BEGIN SELECT RAISE(ABORT, 'boom'); END;", t23);
     assert(sqlite3_exec(db, trig, NULL, NULL, NULL) == SQLITE_OK);
     assert(sqlite3_exec(db, "BEGIN", NULL, NULL, NULL) == SQLITE_OK);
@@ -1273,7 +1278,7 @@ int main(int argc, char **argv) {
         sc_rbs_ondemand_url = burl;
 
         const char *bad_replies[2] = {
-            "HTTP/1.1 200 OK\r\nContent-Length: 4294967301\r\nX-RB-Key: k\r\nX-RB-Written: AAEC\r\nX-RB-Rules: 6\r\n\r\nRBXA1",
+            "HTTP/1.1 200 OK\r\nContent-Length: 4294967301\r\nX-RB-Key: k\r\nX-RB-Written: AAEC\r\nX-RB-Rules: " RULES_STR(SC_RBS_RULES) "\r\n\r\nRBXA1",
             "HTTP/1.1 200 OK\r\nContent-Length: abc\r\n\r\n",
         };
         for (int k = 0; k < 2; k++) {
@@ -1372,7 +1377,7 @@ int main(int argc, char **argv) {
         char *big_hdr = malloc(pad_len + 512 + bin_n);
         assert(big_hdr);
         int hlen = snprintf(big_hdr, pad_len + 512,
-                            "HTTP/1.1 200 OK\r\nContent-Length: %zu\r\nX-RB-Key: k\r\nX-RB-Written: AAEC\r\nX-RB-Rules: 6\r\nX-Pad: ",
+                            "HTTP/1.1 200 OK\r\nContent-Length: %zu\r\nX-RB-Key: k\r\nX-RB-Written: AAEC\r\nX-RB-Rules: " RULES_STR(SC_RBS_RULES) "\r\nX-Pad: ",
                             bin_n);
         memset(big_hdr + hlen, 'A', pad_len);
         memcpy(big_hdr + hlen + pad_len, "\r\n\r\n", 4);
@@ -1396,7 +1401,7 @@ int main(int argc, char **argv) {
         // Proof B2a: Already-expired deadline against an immediate 200 OK server must fail immediately.
         char ok_reply[512];
         int ok_hlen = snprintf(ok_reply, sizeof ok_reply,
-                               "HTTP/1.1 200 OK\r\nContent-Length: %zu\r\nX-RB-Key: k\r\nX-RB-Written: AAEC\r\nX-RB-Rules: 6\r\n\r\n",
+                               "HTTP/1.1 200 OK\r\nContent-Length: %zu\r\nX-RB-Key: k\r\nX-RB-Written: AAEC\r\nX-RB-Rules: " RULES_STR(SC_RBS_RULES) "\r\n\r\n",
                                bin_n);
         assert(ok_hlen > 0 && (size_t)ok_hlen + bin_n <= sizeof ok_reply);
         memcpy(ok_reply + ok_hlen, bin, bin_n);

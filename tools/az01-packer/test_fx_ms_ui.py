@@ -148,7 +148,7 @@ root.scT = s => s;
 root.scOff = name => root.scFeaturesOff.indexOf(name) >= 0;
 Object.assign(root, {{
     scPlayer: false, scUiLoaded: false, scFxMsWanted: -1, scFeaturesOff: [],
-    scMasterLimiter: false, scAutoGain: false, scHifiOutput: false, scUpfaderEcho: false,
+    scMasterLimiter: false, scAutoGain: false, scUpfaderEcho: false,
     scStemsEqApplied: false, scStemsEqWatched: false, scBeatJumpPads: false,
     scPioneerFx: 'off', scFxTimeMode: 'beats', scFxTimeMs: 500,
     scFxSelectorAvailable: false, scFxMasterBypassed: false, scColorFxAvailable: false,
@@ -215,12 +215,9 @@ for (const board of ['JP07', 'JP08', 'JP13', 'JP14']) {{
     }});
     assert.equal(visible['Master Soft Clipper'](), true, board);
     assert.equal(visible['Auto-Gain'](), true, board);
-    assert.equal(visible['Hi-Fi Output'](), true, board + ' Hi-Fi Output shown');
+    assert.equal(visible['Hi-Fi Output'], undefined, board + ' #172 Hi-Fi Output row is gone (5.4.0 resamples natively)');
     assert.equal(visible['Layer A Output'](), true, board + ' Layer A Output shown');
     assert.equal(visible['Layer B Output'](), true, board + ' Layer B Output shown');
-    scFeaturesOff = ['hifi-output'];
-    assert.equal(visible['Hi-Fi Output'](), false, board + ' Hi-Fi Output hidden when hifi-output off');
-    assert.equal(visible['Layer A Output'](), true, board + ' Layer A Output stays shown when only hifi-output off');
     scFeaturesOff = ['phono-out'];
     assert.equal(visible['Layer A Output'](), false, board + ' Layer A Output hidden when phono-out off');
     assert.equal(visible['Layer B Output'](), false, board + ' Layer B Output hidden when phono-out off');
@@ -277,7 +274,6 @@ for (const [board, hasStems, colorFx] of [['JC16', true, true], ['JP11', true, t
         pioneerFx: 'off', fxTimeMode: 'ms', fxTimeMs: 364,
     }});
     assert.equal(visible['Fader Echo'](), false, board + ' duplicate Fader Echo hidden when TransitionFx or Fader FX buttons present');
-    assert.equal(visible['Hi-Fi Output'](), false, board + ' Hi-Fi Output hidden on consoles');
     assert.equal(visible['Layer A Output'](), false, board + ' Layer A Output hidden on consoles');
     assert.equal(visible['Layer B Output'](), false, board + ' Layer B Output hidden on consoles');
     assert.equal(transitionFx.enabled, true, board + ' Fader Echo active');
@@ -425,7 +421,7 @@ root.scT = s => s;
 root.scOff = name => root.scFeaturesOff.indexOf(name) >= 0;
 Object.assign(root, {{
     scPlayer: false, scUiLoaded: false, scFxMsWanted: -1, scFeaturesOff: [],
-    scMasterLimiter: false, scAutoGain: false, scHifiOutput: false, scUpfaderEcho: false,
+    scMasterLimiter: false, scAutoGain: false, scUpfaderEcho: false,
     scStemsEqApplied: false, scStemsEqWatched: false, scBeatJumpPads: false,
     scPioneerFx: 'off', scFxTimeMode: 'beats', scFxTimeMs: 500,
     scFxSelectorAvailable: false, scFxMasterBypassed: false, scColorFxAvailable: false,

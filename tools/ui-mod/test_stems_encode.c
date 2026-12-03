@@ -118,6 +118,7 @@ static struct stream computer_n(const int *perm, const char *coder, int64_t fram
  * initialize() and starts the stems-processor child on the first block afterwards: start_child() runs there. */
 static pid_t child_pid;
 static pid_t (*start_child)(void);
+static int64_t writer_zero_from = -1;
 static struct stream engine_writer(int set_name) {
     if (set_name) prctl(PR_SET_NAME, "StemRender", 0, 0, 0);
     struct stream s = {0};
@@ -128,6 +129,8 @@ static struct stream engine_writer(int set_name) {
     AVPacket *p = av_packet_alloc();
     for (int64_t t = 0; t + 1024 <= N; t += 1024) { /* whole frames only: Engine never encodes the short tail */
         AVFrame *f = frame_at(t, 1024, NULL);
+        if (writer_zero_from >= 0 && t >= writer_zero_from)
+            for (int c = 0; c < 8; c++) memset(f->extended_data[c], 0, 1024 * sizeof(float));
         assert(se_send_frame(e, f, (void *)avcodec_send_frame) == 0);
         av_frame_free(&f);
         if (se_receive_packet(e, p, (void *)avcodec_receive_packet) == 0) { add(&s, p); av_packet_unref(p); }
@@ -378,6 +381,16 @@ int main(void) {
     static const uint8_t e8[] = {0x12, 0x00, 0x05, 0x08, 0x0c, 0x00, 0x01, 0x08, 0xc8, 0x20, 0x0c};
     CHECK(se_engine_extradata(e44, sizeof e44, 44100) && !se_engine_extradata(e44, sizeof e44, 48000), "4.4 PCE");
     CHECK(!se_engine_extradata(e8, sizeof e8, 44100), "FFmpeg 8 PCE taken for Engine's");
+
+    /* 11: aac2 post-window zeroed PCM frames: after the 2 s verification window passes under SE_SUB,
+     * Engine receives zeroed placeholder frames (skipping PCM download) and still writes the renderer's
+     * AAC packets bit-for-bit. */
+    writer_zero_from = 2 * RATE;
+    struct stream s11 = run(C_OK, &ok, 0);
+    writer_zero_from = -1;
+    CHECK(s11.n == ref.n && same(&s11, &ok, 0, s11.n) && contiguous(&s11),
+          "aac2 post-window zeroed frames did not produce bit-exact renderer packets (%d packets)", s11.n);
+    CHECK(worst_snr(&s11) >= wr - 0.1, "aac2 stream SNR dropped: %.1f vs %.1f", worst_snr(&s11), wr);
 
     printf("%s (%d failures)\n", failures ? "FAIL" : "PASS", failures);
     return failures != 0;

@@ -341,9 +341,6 @@ type uiSettings struct {
 	// AutoGain raises quiet material toward 0 dBFS (at most +9 dB) ahead of the
 	// limiter, which then always runs (#64). Off by default.
 	AutoGain bool `json:"autoGain"`
-	// HifiOutput compensates the fixed 48->96 kHz Hermite output roll-off on Gen-1
-	// standalone players (JP07/JP08/JP13/JP14) ahead of the soft limiter (#172). Off by default.
-	HifiOutput bool `json:"hifiOutput"`
 	// PhonoA / PhonoB configure native inverse-RIAA PHONO output per layer on Gen-1
 	// standalone players ("line", "2mv", "5mv", "10mv", "20mv"). Default "line".
 	PhonoA string `json:"phonoA"`
@@ -609,8 +606,6 @@ func (s *Server) loadUI() uiSettings {
 			v.MasterLimiter = val == "1"
 		case "auto_gain":
 			v.AutoGain = val == "1"
-		case "hifi_output":
-			v.HifiOutput = val == "1"
 		case "phono_a":
 			mode := strings.ToLower(strings.TrimSpace(val))
 			if slices.Contains(uiPhonoModes, mode) {
@@ -939,9 +934,6 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if v.AutoGain {
 		text += "auto_gain=1\n"
-	}
-	if v.HifiOutput {
-		text += "hifi_output=1\n"
 	}
 	if v.PhonoA != "" && v.PhonoA != "line" {
 		text += "phono_a=" + v.PhonoA + "\n"
@@ -1341,9 +1333,6 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 	if !v.Capabilities.JogWheel {
 		v.JogInvertLeft = false
 		v.JogInvertRight = false
-	}
-	if board != "" && !v.Player {
-		v.HifiOutput = false
 	}
 	if !v.Player {
 		v.PhonoA = "line"
@@ -1943,20 +1932,6 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.AutoGain = on == "1"
-	}
-	if q.Has("hifiOutput") || q.Has("hifi_output") {
-		raw := q.Get("hifiOutput")
-		if !q.Has("hifiOutput") {
-			raw = q.Get("hifi_output")
-		}
-		on, ok := parseBoolParam(raw)
-		if !ok {
-			s.uiMu.Unlock()
-			s.failUI(w, 400, errors.New("invalid setting"))
-			return
-		}
-		board := imagePrefix(deviceCompatible())
-		v.HifiOutput = on && (board == "" || playerBoards[board])
 	}
 	if q.Has("phonoA") || q.Has("phono_a") {
 		raw := q.Get("phonoA")

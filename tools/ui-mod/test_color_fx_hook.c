@@ -1,4 +1,4 @@
-/* Color FX on each channel's filter knob (5.3.0 / 5.3.0-sclive4 / 5.3.0-az04 all-in-ones): the hook's
+/* Color FX on each channel's filter knob (5.4.0 / 5.4.0-sclive4 / 5.4.0-az04 all-in-ones): the hook's
  * real setValue and ChannelSweepFx::process wrappers around a stand-in for stock.
  * armhf:   arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -Werror tools/ui-mod/test_color_fx_hook.c -ldl -lpthread -lm -o /tmp/test_color_fx_hook && /tmp/test_color_fx_hook
  * aarch64: gcc -O2 -Wall -Wextra -Werror tools/ui-mod/test_color_fx_hook.c -ldl -lpthread -lm -o /tmp/test_color_fx_hook_a64 && /tmp/test_color_fx_hook_a64
@@ -111,21 +111,21 @@ static char *capture_stderr(int (*fn)(uintptr_t, size_t, const char *), uintptr_
 static void test_install_scope_mismatch(void) {
 #if defined(__aarch64__)
     static const struct { const char *version; uintptr_t value, slot, process; } sites[] = {
-        {"5.3.0-az04", 0xe5f04c, 0x2cba338, 0xf868c0},
+        {"5.4.0-az04", 0xf22fc0, 0x2e211c8, 0x10504e0},
     };
     static const uint32_t value_prefix[4] = {0xd503233f, 0xa9bd7bfd, 0x910003fd, 0xa90153f3};
     static const uint32_t process_prefix[4] = {0xd503233f, 0xa9bc7bfd, 0x910003fd, 0xa90153f3};
     enum { PFX_BYTES = 16 };
-    const size_t len = 0x2d00000;
+    const size_t len = 0x2f00000;
 #else
     static const struct { const char *version; uintptr_t value, slot, process; } sites[] = {
-        {"5.3.0", 0xd8ba3c, 0x2b1e488, 0xec127c},
-        {"5.3.0-sclive4", 0xd9619c, 0x2b9e0b0, 0xecdbd4},
+        {"5.4.0", 0xe53d64, 0x2c8921c, 0xfa87e8},
+        {"5.4.0-sclive4", 0xe632dc, 0x2d0a97c, 0xfb83a4},
     };
     static const uint32_t value_prefix[] = {0xe52d400c, 0xe98d4800};
     static const uint32_t process_prefix[] = {0xe16d42f4, 0xe1cd60f8};
     enum { PFX_BYTES = 8 };
-    const size_t len = 0x2c00000;
+    const size_t len = 0x2e00000;
 #endif
     const char *saved_board = product_code_path;
     product_code_path = "/nonexistent-product-code"; /* an all-in-one: not a player */
@@ -161,7 +161,7 @@ static void test_install_scope_mismatch(void) {
         munmap(img, len);
     }
     int rc = -1;
-    assert(!*capture_stderr(install_cfx_scope, 0, "5.0.4", &rc) && rc == 0); /* unknown build: silent, as before */
+    assert(!*capture_stderr(install_cfx_scope, 0, "unknown", &rc) && rc == 0); /* unknown build: silent */
     product_code_path = saved_board;
 }
 
@@ -658,7 +658,6 @@ int main(void) {
     usleep(250000);
     assert(__atomic_load_n(&cfx_style, __ATOMIC_RELAXED) == SC_PFX_DUB_ECHO);
     assert(__atomic_load_n(&cfx_slot, __ATOMIC_RELAXED) == CFX_SLOT_ECHO);
-    assert(__atomic_load_n(&pioneer_fx_mode, __ATOMIC_RELAXED) == 0);
     f = fopen(conf, "w"); fputs("pioneer_fx=dub_echo\ncolor_fx_slot=wash\n", f); fclose(f);
     usleep(250000);
     assert(__atomic_load_n(&cfx_slot, __ATOMIC_RELAXED) == CFX_SLOT_WASH);
@@ -674,7 +673,6 @@ int main(void) {
     f = fopen(conf, "w"); fputs("pioneer_fx=space\n", f); fclose(f);
     usleep(250000);
     assert(__atomic_load_n(&cfx_style, __ATOMIC_RELAXED) == SC_PFX_SPACE);
-    assert(__atomic_load_n(&pioneer_fx_mode, __ATOMIC_RELAXED) == 0);
 #endif
     f = fopen(board, "w"); fputs("JP07\n", f); fclose(f);
     f = fopen(conf, "w"); fputs("pioneer_fx=space\nlang=en\n", f); fclose(f);

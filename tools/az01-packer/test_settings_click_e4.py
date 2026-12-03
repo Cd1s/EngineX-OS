@@ -1,7 +1,7 @@
 """Regression tests for #336 E4: settings must take effect on a single click/gesture.
 
 Covers:
-1. SwitchEntry.qml (5.0.4, 5.3.0, UIKit) keeps T.Switch.checked in sync with checkedExternally
+1. SwitchEntry.qml (5.4.0 Embedded and UIKit) keeps T.Switch.checked in sync with checkedExternally
    so touch slides/drags on default-ON or externally updated switches emit toggled() on the
    first gesture, while leaving stock checked:-only bindings untouched.
 2. STREAM_SWITCHES uses checkedExternally (not checked) and scSetSource updates scSources
@@ -69,7 +69,7 @@ class SettingsSingleClickE4Test(unittest.TestCase):
         cls.bp = load_build_packs()
 
     def test_switch_entry_syncs_checked_with_checked_externally_and_stream_switches_use_it(self):
-        for version, skin in (("5.0.4", "EmbeddedCommon"), ("5.3.0", "Embedded")):
+        for version, skin in (("5.4.0", "Embedded"),):
             qrc = LAB / version / "qrc"
             if not qrc.is_dir():
                 self.skipTest(f"{qrc} not found (run on build host)")
@@ -91,7 +91,7 @@ class SettingsSingleClickE4Test(unittest.TestCase):
                         streaming = (out / lang / f"Skins/{skin}/Views/ControlCenter/Tabs/Preferences/Entries/StreamingServices.qml").read_text(encoding="utf-8")
                         self.assertIn("checkedExternally: root.scSources.indexOf(modelData.id) >= 0", streaming)
                         self.assertNotIn("checked: root.scSources.indexOf(modelData.id) >= 0", streaming)
-                        if version == "5.3.0":
+                        if version == "5.4.0":
                             uikit_sw = (out / lang / "Skins/UIKit/Elements/Settings/Entries/SwitchEntry.qml").read_text(encoding="utf-8")
                             self.assertIn("Component.onCompleted: if (checked !== checkedExternally) checked = checkedExternally", uikit_sw)
                             self.assertIn("onCheckedExternallyChanged: if (checked !== checkedExternally) checked = checkedExternally", uikit_sw)
@@ -1194,7 +1194,7 @@ assert.equal(scBtLayer, 'Booth');
     def test_unsigned_provider_choice_blocks_stale_qr_both_firmwares(self):
         begin = extract_function(self.bp.SERVICES_MAIN, "scLoginBegin")
         login_req = extract_function(self.bp.SERVICES_MAIN, "scLoginRequest")
-        for firmware in ("504", "530"):
+        for firmware in ("530",):  # TIDAL_OPEN_530: the 5.4.0 base
             with self.subTest(firmware=firmware):
                 source = getattr(self.bp, "TIDAL_OPEN_" + firmware)
                 real_open = extract_function(source, "scOpen")
@@ -1288,7 +1288,7 @@ assert.equal(scUiDigest, 'd-poll-cleared');
         click_js = click_line.split("onClicked:", 1)[1].strip()
         begin = extract_function(self.bp.SERVICES_MAIN, "scLoginBegin")
         login_req = extract_function(self.bp.SERVICES_MAIN, "scLoginRequest")
-        for firmware in ("504", "530"):
+        for firmware in ("530",):  # TIDAL_OPEN_530: the 5.4.0 base
             with self.subTest(firmware=firmware):
                 real_open = extract_function(getattr(self.bp, "TIDAL_OPEN_" + firmware), "scOpen")
                 script = self._round2_js_harness().replace("function scOpen(id) { scScope = id; }", real_open)
@@ -1451,7 +1451,7 @@ assert.equal(root.scRestartPending, false);
         self.assertIsNotNone(login_line, "missing scLoggedIn assignment in scApply")
         begin = extract_function(self.bp.SERVICES_MAIN, "scLoginBegin")
         login_req = extract_function(self.bp.SERVICES_MAIN, "scLoginRequest")
-        for firmware in ("504", "530"):
+        for firmware in ("530",):  # TIDAL_OPEN_530: the 5.4.0 base
             real_open = extract_function(getattr(self.bp, "TIDAL_OPEN_" + firmware), "scOpen")
             harness = (
                 self._round2_js_harness()
@@ -1500,7 +1500,7 @@ assert.deepEqual([scopeWrites, loginWrites], wantSigned ? [1, 0] : [0, 1], 'expl
         actual_apply = extract_function(self.bp.SERVICES_MAIN, "scApply")
         sources_line = next(ln.strip() for ln in actual_apply.splitlines() if "scSources = v.sources" in ln)
         login_line = next(ln.strip() for ln in actual_apply.splitlines() if "scLoggedIn = v.loggedIn" in ln)
-        for firmware in ("504", "530"):
+        for firmware in ("530",):  # TIDAL_OPEN_530: the 5.4.0 base
             real_open = extract_function(getattr(self.bp, "TIDAL_OPEN_" + firmware), "scOpen")
             harness = (
                 self._round2_js_harness()
@@ -1595,7 +1595,7 @@ assert.equal(scUiDigest, 'omit-poll', 'scUiPollReply omitting optional sources m
         login_line = next(ln.strip() for ln in actual_apply.splitlines() if "scLoggedIn = v.loggedIn" in ln)
         begin = extract_function(self.bp.SERVICES_MAIN, "scLoginBegin")
         login_req = extract_function(self.bp.SERVICES_MAIN, "scLoginRequest")
-        for firmware in ("504", "530"):
+        for firmware in ("530",):  # TIDAL_OPEN_530: the 5.4.0 base
             real_open = extract_function(getattr(self.bp, "TIDAL_OPEN_" + firmware), "scOpen")
             harness = (
                 self._round2_js_harness()
@@ -1753,7 +1753,7 @@ assert.equal(scUiRev, 5, 'malformed callback GET 200 must not advance scUiRev');
         actual_apply = extract_function(self.bp.SERVICES_MAIN, "scApply")
         sources_line = next(ln.strip() for ln in actual_apply.splitlines() if "scSources = v.sources" in ln)
         login_line = next(ln.strip() for ln in actual_apply.splitlines() if "scLoggedIn = v.loggedIn" in ln)
-        for firmware in ("504", "530"):
+        for firmware in ("530",):  # TIDAL_OPEN_530: the 5.4.0 base
             real_open = extract_function(getattr(self.bp, "TIDAL_OPEN_" + firmware), "scOpen")
             harness = (
                 self._round2_js_harness()
@@ -1821,7 +1821,7 @@ assert.equal(reqs.at(-1).url, 'http://127.0.0.1:8080/v1/enginex/ui?source_spotif
         login_line = next(ln.strip() for ln in actual_apply.splitlines() if "scLoggedIn = v.loggedIn" in ln)
         begin = extract_function(self.bp.SERVICES_MAIN, "scLoginBegin")
         login_req = extract_function(self.bp.SERVICES_MAIN, "scLoginRequest")
-        for firmware in ("504", "530"):
+        for firmware in ("530",):  # TIDAL_OPEN_530: the 5.4.0 base
             real_open = extract_function(getattr(self.bp, "TIDAL_OPEN_" + firmware), "scOpen")
             harness = (
                 self._round2_js_harness()
@@ -1986,7 +1986,7 @@ assert.deepEqual([scopePosts().length, scScope, loginPosts().length], [Number(la
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
     def test_r16_epoch_restart_strict_rev_stale_callbacks_and_parked_tap(self):
-        """Permanent regression suite for all R15 client findings (BLOCK 2 + FIX 3/4/5) across 5.0.4 and 5.3.0."""
+        """Permanent regression suite for all R15 client findings (BLOCK 2 + FIX 3/4/5) on the 5.4.0 base (it ran across 5.0.4 and 5.3.0 before 5.4.0.1)."""
         main = self.bp.SERVICES_MAIN
         for prop in ("property string scUiEpoch: \"\"", "property int scUiEpochGen: 0", "property int scUiPollEpochGen: 0", "property var scRetiredEpochs: ({})"):
             self.assertIn(prop, main)
@@ -1995,7 +1995,7 @@ assert.deepEqual([scopePosts().length, scScope, loginPosts().length], [Number(la
         login_line = next(ln.strip() for ln in actual_apply.splitlines() if "scLoggedIn = v.loggedIn" in ln)
         begin = extract_function(main, "scLoginBegin")
         login_req = extract_function(main, "scLoginRequest")
-        for firmware in ("504", "530"):
+        for firmware in ("530",):  # TIDAL_OPEN_530: the 5.4.0 base
             real_open = extract_function(getattr(self.bp, "TIDAL_OPEN_" + firmware), "scOpen")
             harness = (
                 self._round2_js_harness()
@@ -2353,7 +2353,7 @@ for (const signedIn of [false, true]) {
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
     def test_r16_full_services_matrix_274_plus_epoch_cases_both_firmwares(self):
-        """Permanent 274-case R15 matrix (178 R11-R14 + 96 adversarial) + epoch/header cases across 5.0.4 and 5.3.0."""
+        """Permanent 274-case R15 matrix (178 R11-R14 + 96 adversarial) + epoch/header cases on the 5.4.0 base (274 when it also ran on 5.0.4)."""
         from itertools import product
 
         names = (
@@ -2680,7 +2680,7 @@ function exercise(group,args){
             "A.external": dims(["deezer", "applemusic", "tidal", "spotify", "netease"]),
             "A.partialTap": dims(["no-login", "no-sources", "neither", "bad-login", "bad-sources"], binary),
         }
-        # 89 R11-R14 + 48 R15 adversarial = 137 per firmware (274 across 5.0.4 & 5.3.0),
+        # 89 R11-R14 + 48 R15 adversarial = 137 per firmware (it ran on 5.0.4 and 5.3.0 before 5.4.0.1),
         # plus 16 epoch/unseen-epoch/header-mismatch = 153 per firmware (306 across both firmwares).
         total_per_fw = sum(len(v) for v in groups.values())
         self.assertEqual(total_per_fw, 153)
@@ -2709,19 +2709,19 @@ for (const [group, rows] of Object.entries(p.groups)) {
             bad = [r for r in rows if not r["ok"]]
             self.assertEqual(bad, [], f"{label}: {len(bad)}/{total_per_fw} matrix failures: {bad[:5]}")
 
-        # 1. Always run against build_packs.py source for both 5.0.4 and 5.3.0.
-        for fw in ("504", "530"):
+        # 1. Always run against build_packs.py source (the 5.4.0 base).
+        for fw in ("530",):  # TIDAL_OPEN_530: the 5.4.0 base
             combined = self.bp.SERVICES_MAIN + "\n" + getattr(self.bp, "TIDAL_OPEN_" + fw)
             methods = "\n".join(extract_function(combined, n) for n in names)
             driver = self._round2_js_harness() + "\n" + methods + "\nconst tap = modelData => root.scOpen(modelData.id);\n" + fixture_js
             with self.subTest(source="build_packs", firmware=fw):
                 run_matrix(driver, f"build_packs/{fw}")
 
-        # 2. When firmware QRC lab is present, also build real 5.0.4 and 5.3.0 packs and run matrix + shadow check.
+        # 2. When the firmware QRC lab is present, also build the real 5.4.0 pack and run matrix + shadow check.
         lab = Path(os.environ.get("ENGINEX_LAB", str(LAB)))
-        if (lab / "5.0.4" / "qrc").is_dir() and (lab / "5.3.0" / "qrc").is_dir():
+        if (lab / "5.4.0" / "qrc").is_dir():
             with tempfile.TemporaryDirectory(prefix="e4-matrix-packs-") as td:
-                for ver in ("5.0.4", "5.3.0"):
+                for ver in ("5.4.0",):
                     out_dir = Path(td) / f"packs-{ver}"
                     cmd = [sys.executable, str(REPO / "tools" / "ui-mod" / "build_packs.py"),
                            "--qrc", str(lab / ver / "qrc"), "--out", str(out_dir)]

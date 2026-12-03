@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -210,5 +211,154 @@ func TestGuardRoutesReappliesARPAfterInterfaceReset(t *testing.T) {
 		if b, _ := os.ReadFile(filepath.Join(conf, name)); strings.TrimSpace(string(b)) != "0" {
 			t.Fatalf("%s changed to %q", name, b)
 		}
+	}
+}
+
+func TestOnBatteryPowerMatchesPerfTunePolicy(t *testing.T) {
+	writeSupply := func(root, name string, files map[string]string) {
+		dir := filepath.Join(root, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for k, v := range files {
+			if err := os.WriteFile(filepath.Join(dir, k), []byte(v+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	cases := []struct {
+		name     string
+		setup    func(root string)
+		wantBatt bool
+	}{
+		{"no power_supply entries (mains-only deck)", func(string) {}, false},
+		{"AC only offline (mains-only deck)", func(r string) {
+			writeSupply(r, "ac", map[string]string{"type": "Mains", "online": "0"})
+		}, false},
+		{"battery Charging on AC", func(r string) {
+			writeSupply(r, "ac", map[string]string{"type": "Mains", "online": "1"})
+			writeSupply(r, "bat", map[string]string{"type": "Battery", "status": "Charging"})
+		}, false},
+		{"battery Full on AC", func(r string) {
+			writeSupply(r, "ac", map[string]string{"type": "Mains", "online": "1"})
+			writeSupply(r, "bat", map[string]string{"type": "Battery", "status": "Full"})
+		}, false},
+		{"battery Discharging", func(r string) {
+			writeSupply(r, "ac", map[string]string{"type": "Mains", "online": "0"})
+			writeSupply(r, "bat", map[string]string{"type": "Battery", "status": "Discharging"})
+		}, true},
+		{"battery Not charging with AC offline", func(r string) {
+			writeSupply(r, "ac", map[string]string{"type": "Mains", "online": "0"})
+			writeSupply(r, "bat", map[string]string{"type": "Battery", "status": "Not charging"})
+		}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			tc.setup(root)
+			if got := onBatteryPower(root); got != tc.wantBatt {
+				t.Fatalf("onBatteryPower = %v, want %v", got, tc.wantBatt)
+			}
+		})
+	}
+}
+
+func TestGuardWiFiPowerSaveTracksMainsBatteryAndResets(t *testing.T) {
+	var mu sync.Mutex
+	st := wifiInterfaceState{up: true, index: 3}
+	battery := false
+	curPS := true
+	var calls []bool
+
+	readState := func() wifiInterfaceState {
+		mu.Lock()
+		defer mu.Unlock()
+		return st
+	}
+	isBatt := func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return battery
+	}
+	getPS := func() (bool, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		return curPS, true
+	}
+	setPS := func(enable bool) error {
+		mu.Lock()
+		defer mu.Unlock()
+		curPS = enable
+		calls = append(calls, enable)
+		return nil
+	}
+	snapshot := func() []bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]bool(nil), calls...)
+	}
+	waitLen := func(n int) []bool {
+		t.Helper()
+		for end := time.Now().Add(2 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			if got := snapshot(); len(got) >= n {
+				return got
+			}
+		}
+		t.Fatalf("timed out waiting for %d calls, got %v", n, snapshot())
+		return nil
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		guardWiFiPowerSave(ctx, 5*time.Millisecond, readState, isBatt, getPS, setPS)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+
+	// 1. Mains boot disables power_save (false), steady state does zero extra calls.
+	got := waitLen(1)
+	if got[0] != false {
+		t.Fatalf("initial mains call = %v, want false", got)
+	}
+	time.Sleep(30 * time.Millisecond)
+	if n := len(snapshot()); n != 1 {
+		t.Fatalf("steady mains made %d calls, want 1", n)
+	}
+
+	// 2. Kernel / wpa_supplicant flips wdev->ps back on -> re-disabled automatically.
+	mu.Lock()
+	curPS = true
+	mu.Unlock()
+	got = waitLen(2)
+	if got[1] != false {
+		t.Fatalf("re-disable call = %v, want false", got)
+	}
+
+	// 3. SDIO interface reset (new ifindex) -> re-disabled automatically.
+	mu.Lock()
+	st.index = 7
+	mu.Unlock()
+	got = waitLen(3)
+	if got[2] != false {
+		t.Fatalf("interface reset call = %v, want false", got)
+	}
+
+	// 4. Unplugged onto battery -> enables power_save (true) to preserve battery life.
+	mu.Lock()
+	battery = true
+	mu.Unlock()
+	got = waitLen(4)
+	if got[3] != true {
+		t.Fatalf("battery switch call = %v, want true", got)
+	}
+
+	// 5. Plugged back into AC -> disables power_save (false) again for full Wi-Fi speed.
+	mu.Lock()
+	battery = false
+	mu.Unlock()
+	got = waitLen(5)
+	if got[4] != false {
+		t.Fatalf("mains restore call = %v, want false", got)
 	}
 }

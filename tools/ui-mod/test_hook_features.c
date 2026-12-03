@@ -66,7 +66,7 @@ static void test_masks(void) {
     use_conf("sso");
     assert(!hf_on(HF_SSO) && !hf_on(HF_GATEWAY));
     use_conf("dsp-guards");
-    assert(!hf_on(HF_DSP_GUARDS) && !hf_on(HF_HIFI_OUTPUT) && !hf_on(HF_PHONO_OUT));
+    assert(!hf_on(HF_DSP_GUARDS) && !hf_on(HF_PHONO_OUT));
     use_conf("");
     // A commented file longer than 4 KiB: the last name still counts (it once read 4 KiB only).
     static char big[20000];
@@ -136,7 +136,7 @@ static void test_reverb_tail_switch(void) {
             assert(e->feature == HF_REVERB_TAIL);
             sites++;
         }
-    assert(sites == 3); // 5.0.4, 5.3.0 and 5.3.0-sclive4
+    assert(sites == 2); // 5.4.0 and 5.4.0-sclive4
     assert(!strcmp(hf_names[HF_REVERB_TAIL], "reverb-tail"));
     puts("the longer Reverb tail (#207) has its own switch on every build: PASS");
 }
@@ -146,7 +146,7 @@ static void test_instant_double_switch(void) {
     for (unsigned b = 0; b < sizeof engine_builds / sizeof *engine_builds; b++)
         for (unsigned i = 0; i < engine_builds[b].edit_count; i++)
             if (engine_builds[b].edits[i].feature == HF_INSTANT_DOUBLE) sites++;
-    assert(sites == 6); // 2 each on 5.0.4, 5.3.0 and 5.3.0-sclive4
+    assert(sites == 4); // 2 each on 5.4.0 and 5.4.0-sclive4
     assert(!strcmp(hf_names[HF_INSTANT_DOUBLE], "instant-double"));
     puts("InstantDouble remote TrackLength fix (#336 S17) has its own switch on every armhf build: PASS");
 }
@@ -156,8 +156,7 @@ static uint32_t noop_master_cb(void *host, void *ctx, int ic, const float *const
     return 0;
 }
 
-static void test_hifi_output_switch(void) {
-    assert(!strcmp(hf_names[HF_HIFI_OUTPUT], "hifi-output"));
+static void test_legacy_hifi_setting_ignored(void) {
     write_file(board, "JP07");
     assert(player_board() == 1);
     write_file(board, "JP14");
@@ -167,43 +166,30 @@ static void test_hifi_output_switch(void) {
 
     float l[512], r[512], ref[512];
     float *outs[2] = {l, r};
-    for (int i = 0; i < 512; i++) ref[i] = l[i] = r[i] = (i & 1) ? -0.25f : 0.25f;
+    for (int i = 0; i < 512; i++) ref[i] = l[i] = r[i] = (i % 3 == 0) ? 0.25f : -0.125f;
     void *saved_orig = dsp_originals[DSP_MASTER];
     const char *saved_settings = four_deck_settings;
     char settings[sizeof dir + 32];
-    snprintf(settings, sizeof settings, "%s/hifi-settings.conf", dir);
+    snprintf(settings, sizeof settings, "%s/legacy-settings.conf", dir);
     four_deck_settings = settings;
     dsp_originals[DSP_MASTER] = (void *)noop_master_cb;
-    memset(master_hifi, 0, sizeof master_hifi);
 
-    write_file(board, "JP21");
-    use_conf("");
-    write_file(settings, "hifi_output=1\n");
-    lim_poll_once();
-    hook_master_output(NULL, NULL, 0, NULL, 2, outs, 512);
-    assert(memcmp(l, ref, sizeof l) == 0);
-
+    // 5.4.0 uses Engine's native 32-tap Kaiser Sinc resampler; legacy hifi_output=1 from
+    // upgraded settings.conf must be silently ignored and leave master audio bit-identical.
     write_file(board, "JP07");
-    use_conf("hifi-output");
-    write_file(settings, "hifi_output=1\n\n");
-    lim_poll_once();
-    hook_master_output(NULL, NULL, 0, NULL, 2, outs, 512);
-    assert(memcmp(l, ref, sizeof l) == 0);
-
-    for (int i = 0; i < 512; i++) ref[i] = l[i] = r[i] = (i % 3 == 0) ? 0.25f : -0.125f; /* 16 kHz at 48 kHz */
     use_conf("");
     write_file(settings, "hifi_output=1\n");
     lim_poll_once();
     hook_master_output(NULL, NULL, 0, NULL, 2, outs, 512);
-    assert(memcmp(l, ref, sizeof l) != 0);
+    assert(memcmp(l, ref, sizeof l) == 0);
+    assert(memcmp(r, ref, sizeof r) == 0);
 
     unlink(settings);
     write_file(board, "JP21");
     lim_poll_once();
     four_deck_settings = saved_settings;
-    memset(master_hifi, 0, sizeof master_hifi);
     dsp_originals[DSP_MASTER] = saved_orig;
-    puts("Hi-Fi output (#172) respects hifi-output switch and Gen-1 player board gate: PASS");
+    puts("legacy hifi_output=1 in settings.conf is silently ignored on 5.4.0: PASS");
 }
 
 static void test_phono_out_switch(void) {
@@ -255,8 +241,8 @@ static void test_config_lines(void) {
     size_t page = (size_t)sysconf(_SC_PAGESIZE);
     const struct engine_build *saved = build;
     for (unsigned i = 0; i < sizeof engine_builds / sizeof *engine_builds; i++)
-        if (!strcmp(engine_builds[i].name, "5.3.0-sclive4")) build = &engine_builds[i];
-    assert(build != saved || !strcmp(saved->name, "5.3.0-sclive4"));
+        if (!strcmp(engine_builds[i].name, "5.4.0-sclive4")) build = &engine_builds[i];
+    assert(build != saved || !strcmp(saved->name, "5.4.0-sclive4"));
     const uint32_t nop = 0xe320f000;
     aux_ready = 0;
     use_conf(NULL);
@@ -370,7 +356,7 @@ int main(void) {
     test_config_lines();
     test_reverb_tail_switch();
     test_instant_double_switch();
-    test_hifi_output_switch();
+    test_legacy_hifi_setting_ignored();
     test_phono_out_switch();
     test_runtime_hooks();
     test_publish();

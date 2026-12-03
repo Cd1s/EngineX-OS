@@ -34,20 +34,17 @@ import Planck 1.0
     }
 """,
     "airAssignments/InputAssignment/IncDecValueOutput.qml": (
+        # The 5.4.0 qrc's own lines (qmlformat output).
         "import airAssignments 1.0\n"
         "import QtQuick 2.0\n"
-        "\tfunction changeValue(channel, value)\n"
-        "\t{\n"
-        "\t\tvar t = target.get(channel, value);\n"
-        "\t\t\n"
-        "\t\tif(!t || (t.editable !== undefined && !t.editable))\n"
-        "\t\t\treturn;\n"
-        "\t\t\n"
-        "\t\tif(increaseValue)\n"
-        "\t\t\tt.incValue( changeAmount, maximum, minimum, roundRobin, false);\n"
-        "\t\telse\n"
-        "\t\t\tt.decValue( changeAmount, minimum, maximum, roundRobin, false);\n"
-        "\t}\n"
+        "    function changeValue(channel, value) {\n"
+        "        var t = target.get(channel, value)\n"
+        "\n"
+        "        if (!t || (t.editable !== undefined && !t.editable)) return\n"
+        "\n"
+        "        if (increaseValue) t.incValue(changeAmount, maximum, minimum, roundRobin, false)\n"
+        "        else t.decValue(changeAmount, minimum, maximum, roundRobin, false)\n"
+        "    }\n"
     ),
     ED + "ShiftGridLeft.qml": "    onPressedChanged: viewController.setShiftingGridLeft(pressed)\n",
     ED + "ShiftGridRight.qml": "    onPressedChanged: viewController.setShiftingGridRight(pressed)\n",
@@ -149,7 +146,8 @@ class PerfTelemetryRuntimeTest(unittest.TestCase):
     def test_inc_dec_layer_press_only_stamps_when_perf_debug_enabled(self):
         qml = patched("airAssignments/InputAssignment/IncDecValueOutput.qml")
         self.assertIn("import Planck 1.0\n", qml)
-        fn = re.search(r"\tfunction changeValue\(channel, value\).*?\n\t\}\n", qml, re.S).group(0)
+        self.assertIn("EngineXLayerPress", qml)  # the stamp patch matched the stock lines
+        fn = re.search(r"    function changeValue\(channel, value\) \{.*?\n    \}\n", qml, re.S).group(0)
         out = node(f"""
             const props = {{
                 "/GUI/Scripted/EngineXPerfDebug": {{translator: {{state: false}}}},

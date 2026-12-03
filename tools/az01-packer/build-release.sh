@@ -211,17 +211,16 @@ for f in "$OUT/"*-Update.img; do
 done
 
 if [ -z "$ONLY_GROUP" ]; then
-    # 5.3.0.5 bridge (#215): keep all eight legacy bundles for older on-deck updaters.
-    # This build's updater selects only *-Update.img; retire release bundles in 5.3.0.6.
+    # #215: legacy *-Data-Bundle.tar.gz artifacts are retired; ship only *-Update.img.
     for m in SCLIVE4 SCLIVE2 PRIME4PLUS PRIMEGOPLUS MIXSTREAMPROPLUS MIXSTREAMPROGO; do
         python3 tools/az01-packer/build-data-bundle.py "$VERSION" --release-tag "$TAG" --prefix "$m" --suite "$WORK/enginex-suite" \
             --hook "$WORK/hooks32/libengine-ui-hook.so" --fsck-hfsplus "$FSCK" --lklfuse "$LKLFUSE_PATH" --require-lklfuse --aacenc "$WORK/hooks32/enginex-aacenc" --ui-packs "$WORK/packs.tar.gz" --out "$WORK/bundle-$m" >/dev/null
-        cp "$WORK/bundle-$m/$m-$VERSION-EngineX-OS-Data-Bundle.tar.gz" "$WORK/bundle-$m/$m-$VERSION-EngineX-OS-"*-Update.img "$OUT/"
+        cp "$WORK/bundle-$m/$m-$VERSION-EngineX-OS-"*-Update.img "$OUT/"
     done
     for m in PRIME4G2 SYSTEMONE; do
         python3 tools/az01-packer/build-data-bundle.py "$VERSION" --release-tag "$TAG" --prefix "$m" --suite "$WORK/enginex-suite-arm64" \
             --hook "$WORK/hooks64/libengine-ui-hook.so" --fsck-hfsplus "$WORK/hooks64/fsck.hfsplus" --aacenc "$WORK/hooks64/enginex-aacenc" --ui-packs "$WORK/packs.tar.gz" --out "$WORK/bundle-$m" >/dev/null
-        cp "$WORK/bundle-$m/$m-$VERSION-EngineX-OS-Data-Bundle.tar.gz" "$WORK/bundle-$m/$m-$VERSION-EngineX-OS-"*-Update.img "$OUT/"
+        cp "$WORK/bundle-$m/$m-$VERSION-EngineX-OS-"*-Update.img "$OUT/"
     done
 fi
 
@@ -230,10 +229,6 @@ cd "$OUT"
 # -rN revision, so the signed list names the tag through this file: a deck checks the hash of the tag
 # it is offered against it and refuses a genuine older revision shown under a newer tag (#239).
 printf '%s\n' "$TAG" > RELEASE-TAG.txt
-if [ -z "$ONLY_GROUP" ]; then
-    sha256sum *-Update.img *-Data-Bundle.tar.gz RELEASE-TAG.txt > SHA256SUMS.txt
-else
-    sha256sum *-Update.img RELEASE-TAG.txt > SHA256SUMS.txt
-fi
+sha256sum *-Update.img RELEASE-TAG.txt > SHA256SUMS.txt
 # Not signed yet: build-installer.sh adds the installers to this list, then sign-release.sh signs it (#239).
 ls -l

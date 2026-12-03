@@ -2,9 +2,9 @@
  *
  * Native armhf on the build host (the header reads 32-bit Qt layouts):
  *   arm-linux-gnueabihf-gcc -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_stems_folder_row.c -o /tmp/test_stems_folder_row
- *   /tmp/test_stems_folder_row [<5.3.0 Engine> <5.3.0-sclive4 Engine>]
+ *   /tmp/test_stems_folder_row [<5.4.0 Engine> <5.4.0-sclive4 Engine>]
  * With the two stock Engines it also checks the hook's sites in them (first 8 bytes, the literal
- * the 5.3.0 constructor loads). Fakes stand for Engine's items and QtCore below; the stub test
+ * each constructor loads). Fakes stand for Engine's items and QtCore below; the stub test
  * runs a relocated literal-pool load for real. */
 #define _GNU_SOURCE
 #include <assert.h>
@@ -300,7 +300,7 @@ static void test_shared_string(void) {
     assert(sfr_after_make(&qt, &it) && int_of(&it, SFR_TYPE_ROLE) == SFR_STEMS_TYPE);
 }
 
-// The 5.3.0 constructor starts with a literal-pool load: the stub must load the same word and go on
+// The 5.4.0 constructors start with a literal-pool load: the stub must load the same word and go on
 // at entry + 8. Built and run for real: ldr r0,[pc,#4]; add r0,r0,#1; bx lr; .word 0x12345678.
 static void test_pc_literal_stub(void) {
     uint32_t *fn = mmap(NULL, 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -330,7 +330,10 @@ static void test_pc_literal_stub(void) {
     assert(!sfr_pc_literal_stub(code, (uintptr_t)(fn + 9)));
     fn[10] = 0xe59ff004; // ldr pc, [pc, #4]
     assert(!sfr_pc_literal_stub(code, (uintptr_t)(fn + 10)));
-    assert(sfr_is_pc_literal(sfr_sites[0].ctor_prefix[0]) && !sfr_is_pc_literal(sfr_sites[1].ctor_prefix[0]));
+    // One site per 5.4.0 armhf Engine, and both constructors start with a literal-pool load.
+    assert(sizeof sfr_sites / sizeof *sfr_sites == 2);
+    assert(!strcmp(sfr_sites[0].engine, "5.4.0") && !strcmp(sfr_sites[1].engine, "5.4.0-sclive4"));
+    assert(sfr_is_pc_literal(sfr_sites[0].ctor_prefix[0]) && sfr_is_pc_literal(sfr_sites[1].ctor_prefix[0]));
     munmap(fn, 4096);
     munmap(stub, 4096);
 }

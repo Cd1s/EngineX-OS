@@ -336,7 +336,7 @@ class SessionLongevityTest(unittest.TestCase):
         raise ValueError(f"unterminated block for {marker}")
 
     def test_breadcrumb_proxy_model_ownership_edits_registered_on_both_bases(self):
-        for root, label in (("Skins/Embedded/", "5.3.0"), ("Skins/EmbeddedCommon/", "5.0.4")):
+        for root, label in (("Skins/Embedded/", "5.4.0"),):
             with self.subTest(base=label):
                 ed = self._edits_for(root)
                 svh = root + "Views/BrowseView/Components/BreadcrumbView/Handlers/StackViewHandler.qml"
@@ -361,7 +361,7 @@ class SessionLongevityTest(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node"), "Node is needed to exercise QML JavaScript")
     def test_breadcrumb_release_and_handoff_state_machine_under_node(self):
-        for root, label in (("Skins/Embedded/", "5.3.0"), ("Skins/EmbeddedCommon/", "5.0.4")):
+        for root, label in (("Skins/Embedded/", "5.4.0"),):
             with self.subTest(base=label):
                 ed = self._edits_for(root)
                 svh = root + "Views/BrowseView/Components/BreadcrumbView/Handlers/StackViewHandler.qml"
@@ -628,8 +628,8 @@ class SessionLongevityTest(unittest.TestCase):
             ("Skins/EngineOS/UI/CompositeControls/LoadOverlay/LoadOverlayTrackInfo.qml", "Qt.size(160, 160)"),
             ("Skins/Embedded/Items/TrackInfo.qml", "Qt.size(144, 144)"),
         ):
-            with self.subTest(base="5.3.0", rel=rel):
-                self.assertTrue(rel in ed53, f"5.3.0: missing edits for {rel}")
+            with self.subTest(base="5.4.0", rel=rel):
+                self.assertTrue(rel in ed53, f"5.4.0: missing edits for {rel}")
                 joined = self._join_replacements(ed53[rel])
                 self.assertIn(f"sourceSize: {expected_sz}", joined)
                 self.assertIn("asynchronous: true", joined)
@@ -637,19 +637,8 @@ class SessionLongevityTest(unittest.TestCase):
                     self.assertEqual(joined.count(f"sourceSize: {expected_sz}"), 2)
                     self.assertEqual(joined.count("asynchronous: true"), 2)
 
-        ed50 = self._edits_for("Skins/EmbeddedCommon/")
-        for rel, expected_sz, count in (
-            ("Skins/EmbeddedCommon/Items/TrackInfo.qml", "Qt.size(144, 144)", 2),
-            ("Skins/EmbeddedCommon/Views/LoadToDeckMenu/LoadToDeckTrackInfo.qml", "Qt.size(144, 144)", 1),
-        ):
-            with self.subTest(base="5.0.4", rel=rel):
-                self.assertTrue(rel in ed50, f"5.0.4: missing edits for {rel}")
-                joined = self._join_replacements(ed50[rel])
-                self.assertEqual(joined.count(f"sourceSize: {expected_sz}"), count)
-                self.assertEqual(joined.count("asynchronous: true"), count)
-
         # Row 69 / Row 185 pin: BrowseView AlbumArt placeholder & native image://planck handling stay intact.
-        for root in ("Skins/Embedded/", "Skins/EmbeddedCommon/"):
+        for root in ("Skins/Embedded/",):
             ed = self._edits_for(root)
             browse_art = self._join_replacements(ed[root + "Views/BrowseView/Components/Components/AlbumArt.qml"])
             self.assertIn('objectName: "albumArt_placeholder"', browse_art)
@@ -658,8 +647,7 @@ class SessionLongevityTest(unittest.TestCase):
     def test_generated_packs_compile_and_contain_s7_fixes_when_lab_present(self):
         lab = Path(legacy.LAB)
         lab_roots = [
-            ("5.3.0", lab / "5.3.0/qrc", "Skins/Embedded/"),
-            ("5.0.4", lab / "5.0.4/qrc", "Skins/EmbeddedCommon/"),
+            ("5.4.0", lab / "5.4.0/qrc", "Skins/Embedded/"),
         ]
         found_any = False
         import tempfile
@@ -691,7 +679,7 @@ class SessionLongevityTest(unittest.TestCase):
                     ba = (pdir / root / "Views/BrowseView/Components/Components/AlbumArt.qml").read_text()
                     self.assertIn('objectName: "albumArt_placeholder"', ba)
                     self.assertIn("sourceSize.width: parent.height", ba)
-                    if ver == "5.3.0":
+                    if ver == "5.4.0":
                         for rel, sz in (
                             ("Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/AlbumArt.qml", "Qt.size(256, 256)"),
                             ("Skins/EngineOS/UI/CompositeControls/Deck/MicroDeck.qml", "Qt.size(160, 160)"),

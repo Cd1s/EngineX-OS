@@ -71,11 +71,11 @@ func TestHookFeatureMenuWritesTheFileTheHookReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	// deemixd stays on: the console's Deezer job queue needs it without the gateway.
-	// hifi-output and phono-out go off along with dsp-guards: hook_master_output is not installed without it.
-	if got := parseHookFeatureNames(string(b)); !slices.Equal(got, []string{"gateway", "dsp-guards", "hifi-output", "phono-out"}) {
+	// phono-out goes off along with dsp-guards: hook_master_output is not installed without it.
+	if got := parseHookFeatureNames(string(b)); !slices.Equal(got, []string{"gateway", "dsp-guards", "phono-out"}) {
 		t.Fatalf("file switches off %v:\n%s", got, b)
 	}
-	if along := hookFeaturesAlong(string(b)); !slices.Equal(along, []string{"hifi-output", "phono-out"}) {
+	if along := hookFeaturesAlong(string(b)); !slices.Equal(along, []string{"phono-out"}) {
 		t.Fatalf("along = %v:\n%s", along, b)
 	}
 	// Every feature is documented in the file, the ones left on behind '#'.
@@ -99,8 +99,8 @@ func TestHookFeatureMenuWritesTheFileTheHookReads(t *testing.T) {
 		t.Fatalf("file changed by a refused request:\n%s", after)
 	}
 
-	// Everything on again, without a restart; hifi-output and phono-out come back with dsp-guards even if still listed.
-	if w := postHookFeatures(t, s, `{"off":["hifi-output","phono-out"]}`); w.Code != http.StatusOK {
+	// Everything on again, without a restart; phono-out comes back with dsp-guards even if still listed.
+	if w := postHookFeatures(t, s, `{"off":["phono-out"]}`); w.Code != http.StatusOK {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
 	if b, _ := os.ReadFile(conf); len(parseHookFeatureNames(string(b))) != 0 || restarts != 1 {

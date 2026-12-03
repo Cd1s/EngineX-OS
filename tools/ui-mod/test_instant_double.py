@@ -14,7 +14,7 @@ opened without Engine's press only when exactly one copy was counted.
 The 2-deck tests fail on 0f82e13b (id-1130 round 4): there 2 Decks kept stock's own press, which needs the
 other unit's drive picked in Source first, the pack logged no Instant Double line in 2 Decks, and with the press
 through the pack it waited first for decks 3 and 4 a 2-deck unit never has.
-The stock snippets are the 5.3.0 qrc's own lines the pack patches.
+The stock snippets are excerpts of the 5.4.0 qrc's own lines the pack patches.
 """
 
 from __future__ import annotations

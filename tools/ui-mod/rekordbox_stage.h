@@ -37,7 +37,7 @@
 #include "sql_match.h"
 
 // What the hook shares with pkg/rbstate. test_rekordbox_stage.py holds them to the Go source.
-#define SC_RBS_RULES 6                         // rbstate.Rules: a line of other rules is another build's
+#define SC_RBS_RULES 7                         // rbstate.Rules: a line of other rules is another build's
 #define SC_RBS_INDEX "index.jsonl"             // the stage's index (rbstate stageIndex)
 #define SC_RBS_SNAPSHOT ".rb-bridge-snapshot"  // beside m.db (rbstate.SnapshotName)
 #define SC_RBS_SNAPSHOT_MAGIC "RBS2 "          // its first line: the magic, then the header's JSON

@@ -480,6 +480,31 @@ leave_old_names() {
 }
 leave_old_names
 
+# Gen-2 boot safety gate: require stock Engine 5.4.0 GNU BuildID before injecting 5.4.0 QML.
+# If a Gen-2 deck is still on stock 5.3.0 (or another mismatched build), skip activation cleanly.
+# Fail closed: an Engine we cannot read is an Engine we cannot prove is 5.4.0.
+# BusyBox 1.36.1 od rejects -A (stock Gen-2 rootfs), so hexdump comes first; the note sits at 0x1f0/0x2d0.
+engine_bin=${ENGINEX_ENGINE_BIN:-/usr/Engine/Engine}
+build_id=
+if [ -r "$engine_bin" ]; then
+    if command -v hexdump >/dev/null 2>&1; then
+        engine_hex=$(dd if="$engine_bin" bs=8192 count=1 2>/dev/null | hexdump -ve '1/1 "%02x"')
+    else
+        engine_hex=$(dd if="$engine_bin" bs=8192 count=1 2>/dev/null | od -An -tx1 -v | tr -d ' \n')
+    fi
+    build_id=$(printf '%s\n' "$engine_hex" | sed -n 's/.*040000001400000003000000474e5500\([0-9a-f]\{40\}\).*/\1/p')
+fi
+case $build_id in
+    cc223c8741b465a49a983619bae9fab0bc132958|1e672e735deaef5f96f66a89bd0c22fc7942f47a|aa7f6cc4b06396d69a498e5e0228649ad58f9729)
+        ;;
+    *)
+        msg="boot-activate: stock Engine build ID (${build_id:-unknown}) is not 5.4.0; skipping EngineX OS activation so 5.4.0 QML is not injected into older Engine"
+        echo "$msg" >&2
+        ! command -v logger >/dev/null 2>&1 || logger -p user.warning -t enginex-boot-activate "$msg" 2>/dev/null || :
+        exit 0
+        ;;
+esac
+
 mkdir -p /run/systemd/system/engine.service.d
 
 # No KillMode=process: engine.service is Type=forking with the Scripts/engine shell as main PID, so it would

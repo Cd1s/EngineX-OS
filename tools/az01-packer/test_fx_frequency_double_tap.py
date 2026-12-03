@@ -26,9 +26,9 @@ class FxFrequencyDoubleTapTest(unittest.TestCase):
         self.assertIn('function triggerValueAnimation()', text)
 
     def test_patch_applies_cleanly_to_stock_qml(self):
-        lab = Path(legacy.LAB) / "5.3.0" / "qrc"
+        lab = Path(legacy.LAB) / "5.4.0" / "qrc"
         if not lab.is_dir():
-            self.skipTest("Firmware lab 5.3.0/qrc not available")
+            self.skipTest("Firmware lab 5.4.0/qrc not available")
 
         bp.ROOT = "Skins/Embedded/"
         # Test DJFxProgressParameter.qml

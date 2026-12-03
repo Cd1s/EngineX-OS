@@ -5,11 +5,14 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/Cd1s/EngineX-OS/pkg/wifi"
 )
 
 // storedFalse reports whether an INI-style file has key set to false in section (key
@@ -187,6 +190,185 @@ func bluetoothPowered(ctx context.Context) (bool, error) {
 func bluetoothPowerOff(ctx context.Context) error {
 	_, err := busctlBluetooth(ctx, "set-property", "b", "false")
 	return err
+}
+
+type wifiInterfaceState struct {
+	up    bool
+	index int
+}
+
+func readWiFiInterfaceState() wifiInterfaceState {
+	iface, err := net.InterfaceByName("wlan0")
+	if err != nil {
+		return wifiInterfaceState{}
+	}
+	return wifiInterfaceState{up: iface.Flags&net.FlagUp != 0, index: iface.Index}
+}
+
+func readWiFiPowerSave() (bool, bool) {
+	on, err := wifi.GetPowerSave("wlan0")
+	if err != nil {
+		return false, false
+	}
+	return on, true
+}
+
+// onBatteryPower mirrors enginex-perf-tune's live power-source rule: only units
+// with a Battery supply enter battery mode, either while actively Discharging or
+// when external Mains/USB is offline and the battery is not Charging.
+func onBatteryPower(powerSupplyRoot string) bool {
+	entries, err := os.ReadDir(powerSupplyRoot)
+	if err != nil {
+		return false
+	}
+	readTrim := func(p string) string {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return ""
+		}
+		return strings.TrimSpace(string(b))
+	}
+	var hasBattery, batDischarging, batCharging, hasAC, acOnline bool
+	for _, e := range entries {
+		dir := filepath.Join(powerSupplyRoot, e.Name())
+		switch readTrim(filepath.Join(dir, "type")) {
+		case "Battery":
+			hasBattery = true
+			switch readTrim(filepath.Join(dir, "status")) {
+			case "Discharging":
+				batDischarging = true
+			case "Charging":
+				batCharging = true
+			}
+		case "Mains", "USB":
+			hasAC = true
+			if readTrim(filepath.Join(dir, "online")) == "1" {
+				acOnline = true
+			}
+		}
+	}
+	if !hasBattery {
+		return false
+	}
+	if batDischarging {
+		return true
+	}
+	return hasAC && !acOnline && !batCharging
+}
+
+func setWiFiPowerSave(ctx context.Context, enable bool) error {
+	if err := wifi.SetPowerSave("wlan0", enable); err == nil {
+		return nil
+	} else if stock, lookErr := exec.LookPath("iw"); lookErr == nil {
+		mode := "off"
+		if enable {
+			mode = "on"
+		}
+		c, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		out, cmdErr := exec.CommandContext(c, stock, "dev", "wlan0", "set", "power_save", mode).CombinedOutput()
+		if cmdErr != nil {
+			return fmt.Errorf("iw: %w: %s", cmdErr, strings.TrimSpace(string(out)))
+		}
+		return nil
+	} else {
+		return err
+	}
+}
+
+// GuardWiFiPowerSave keeps 802.11 power saving off on wlan0 while running on AC/mains
+// for full throughput and low latency, and enabled while discharging on battery to
+// preserve runtime. Kernel 6.18 initializes wdev->ps=1 on new interfaces, BCM4339 SDIO
+// resets re-probe wlan0 with a new ifindex, and wpa_supplicant can re-enable power_save
+// on reconnect. Steady-state passes read only interface state, sysfs power_supply, and
+// kernel wdev->ps over nl80211 (zero forks and zero driver writes).
+func GuardWiFiPowerSave(ctx context.Context) {
+	if guardHostCommand("iw") != nil {
+		return
+	}
+	guardWiFiPowerSave(ctx, 5*time.Second, readWiFiInterfaceState, func() bool {
+		return onBatteryPower("/sys/class/power_supply")
+	}, readWiFiPowerSave, func(enable bool) error {
+		return setWiFiPowerSave(ctx, enable)
+	})
+}
+
+func guardWiFiPowerSave(ctx context.Context, every time.Duration, state func() wifiInterfaceState, onBattery func() bool, getPS func() (bool, bool), setPS func(bool) error) {
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	applied, everApplied, errLogged := false, false, false
+	lastWant := false
+	prevIndex := 0
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		st := state()
+		if !st.up {
+			applied = false
+			errLogged = false
+			if st.index == 0 {
+				prevIndex = 0
+			}
+		} else {
+			wantPS := onBattery != nil && onBattery()
+			reason := ""
+			switch {
+			case applied && st.index != prevIndex:
+				reason = "interface reset"
+			case applied && wantPS != lastWant:
+				if wantPS {
+					reason = "switched to battery"
+				} else {
+					reason = "switched to mains"
+				}
+			case !applied:
+				reason = "interface up"
+			default:
+				if getPS != nil {
+					if curPS, ok := getPS(); ok && curPS != wantPS {
+						if wantPS {
+							reason = "power_save disabled on battery"
+						} else {
+							reason = "power_save re-enabled"
+						}
+					}
+				}
+			}
+			if reason != "" {
+				if err := setPS(wantPS); err != nil {
+					if ctx.Err() != nil {
+						return
+					}
+					applied = false
+					if !errLogged {
+						errLogged = true
+						log.Printf("stream-sync: could not set Wi-Fi power saving (%v): %v", wantPS, err)
+					}
+				} else {
+					applied = true
+					lastWant = wantPS
+					prevIndex = st.index
+					errLogged = false
+					action := "disabled"
+					if wantPS {
+						action = "enabled"
+					}
+					if !everApplied {
+						everApplied = true
+						log.Printf("stream-sync: Wi-Fi power saving %s on wlan0", action)
+					} else {
+						log.Printf("stream-sync: Wi-Fi power saving %s on wlan0 (%s)", action, reason)
+					}
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
 }
 
 // strayEthernetDefault finds a default route on eth0 with no gateway, while wlan0 has

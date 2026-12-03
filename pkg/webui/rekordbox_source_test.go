@@ -875,3 +875,98 @@ func TestRekordboxCacheRespectsBudgetAndLeavesProlinkCacheUntouched(t *testing.T
 		}
 	})
 }
+
+type largeRbxLink struct {
+	fakeRbxLink
+	rows []prolink.RekordboxTrack
+}
+
+func (l largeRbxLink) Tracks() ([]prolink.RekordboxTrack, error) { return l.rows, nil }
+
+func TestRekordboxLargeCollectionPaginatesWithoutEvictingPageOne(t *testing.T) {
+	const totalTracks = 45000
+	rows := make([]prolink.RekordboxTrack, totalTracks)
+	for i := range rows {
+		id := uint32(i + 1)
+		rows[i] = prolink.RekordboxTrack{ID: id, Title: "Track " + strconv.Itoa(int(id)), BPM: 124}
+	}
+	paths := map[uint32]string{1: "/Users/dj/Music/a.flac"}
+	e := newRbxEnv(t, paths)
+	if err := os.WriteFile(filepath.Join(e.share, "a.flac"), []byte("fLaC12345"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldAnalysisDir := rbxAnalysisDir
+	rbxAnalysisDir = t.TempDir()
+	t.Cleanup(func() { rbxAnalysisDir = oldAnalysisDir })
+	t.Cleanup(rbxAnalysisJobs.Wait)
+
+	dialRekordbox = func(context.Context, net.IP, byte) (rbxLink, error) {
+		return largeRbxLink{fakeRbxLink: fakeRbxLink{paths: paths}, rows: rows}, nil
+	}
+
+	var lists tidalList
+	tidalGet(t, e.base, "/v1/users/1/playlists", 200, &lists)
+	var allUUID string
+	for _, raw := range lists.Items {
+		var p tidalPlaylist
+		if err := json.Unmarshal(raw, &p); err == nil && p.Title == "Tracks" {
+			allUUID = p.UUID
+			break
+		}
+	}
+	if allUUID == "" {
+		t.Fatal("missing Tracks playlist")
+	}
+
+	var page1 struct {
+		Limit              int `json:"limit"`
+		Offset             int `json:"offset"`
+		TotalNumberOfItems int `json:"totalNumberOfItems"`
+		Items              []struct {
+			ID   int64 `json:"id"`
+			Item struct {
+				ID int64 `json:"id"`
+			} `json:"item"`
+		} `json:"items"`
+	}
+	tidalGet(t, e.base, "/v1/playlists/"+allUUID+"/tracks?offset=0&limit=500", 200, &page1)
+	if page1.TotalNumberOfItems != totalTracks || page1.Offset != 0 || page1.Limit != 500 || len(page1.Items) != 500 {
+		t.Fatalf("page1 = total:%d offset:%d limit:%d items:%d", page1.TotalNumberOfItems, page1.Offset, page1.Limit, len(page1.Items))
+	}
+
+	rbxAnalysisJobs.Wait()
+
+	e.s.tidal.mu.Lock()
+	trackCount := len(e.s.tidal.tracks)
+	missing := 0
+	for _, it := range page1.Items {
+		if _, ok := e.s.tidal.tracks[it.ID]; !ok {
+			missing++
+		}
+	}
+	e.s.tidal.mu.Unlock()
+	if missing != 0 {
+		t.Fatalf("%d of %d page-1 tracks were evicted from gateway map", missing, len(page1.Items))
+	}
+	if trackCount > rbxBackgroundPrefetchMax+10 {
+		t.Fatalf("gateway map registered %d tracks for 45k collection browse, want <= %d", trackCount, rbxBackgroundPrefetchMax+10)
+	}
+
+	for _, id := range []int64{page1.Items[0].ID, page1.Items[len(page1.Items)-1].ID} {
+		tidalGet(t, e.base, "/v1/tracks/"+strconv.FormatInt(id, 10), 200, nil)
+	}
+
+	var lastPage struct {
+		Offset             int `json:"offset"`
+		TotalNumberOfItems int `json:"totalNumberOfItems"`
+		Items              []struct {
+			ID int64 `json:"id"`
+		} `json:"items"`
+	}
+	tidalGet(t, e.base, "/v1/playlists/"+allUUID+"/tracks?offset=44800&limit=500", 200, &lastPage)
+	rbxAnalysisJobs.Wait()
+	if lastPage.TotalNumberOfItems != totalTracks || lastPage.Offset != 44800 || len(lastPage.Items) != 200 {
+		t.Fatalf("lastPage = total:%d offset:%d items:%d", lastPage.TotalNumberOfItems, lastPage.Offset, len(lastPage.Items))
+	}
+	tidalGet(t, e.base, "/v1/tracks/"+strconv.FormatInt(lastPage.Items[0].ID, 10), 200, nil)
+}

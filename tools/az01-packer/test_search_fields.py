@@ -48,8 +48,8 @@ class SearchFieldsPersistenceTest(unittest.TestCase):
         self.assertEqual(res.returncode, 0, f"{version} build failed:\n{res.stderr}\n{res.stdout}")
         return out
 
-    def test_search_qml_and_embedded_main_patched_for_530_and_504_all_languages(self):
-        for version, skin in (("5.3.0", "Skins/Embedded"), ("5.0.4", "Skins/EmbeddedCommon")):
+    def test_search_qml_and_embedded_main_patched_for_540_all_languages(self):
+        for version, skin in (("5.4.0", "Skins/Embedded"),):
             with self.subTest(version=version):
                 with tempfile.TemporaryDirectory() as td:
                     out = self._build_pack(version, Path(td) / "packs")
@@ -109,16 +109,16 @@ class SearchFieldsPersistenceTest(unittest.TestCase):
                         en_main = (out / "en" / skin / "EmbeddedMain.qml").read_text(encoding="utf-8")
                         self._run_state_machine_js(en_main, label=f"pack-{version}")
 
-    def _services_main_for_firmware(self, version: str) -> str:
-        is_530 = version == "5.3.0"
+    def _services_main(self) -> str:
+        # The placeholders build_packs.edits() fills for the 5.4.0 base.
         return (
             bp.SERVICES_MAIN
-            .replace("@TIDAL_OPEN@", bp.TIDAL_OPEN_530 if is_530 else bp.TIDAL_OPEN_504)
-            .replace("@STOCK_FADER_REVERSE@", "true" if is_530 else "false")
-            .replace("@TIDAL_SELECT@", bp.TIDAL_SELECT_530 if is_530 else "")
-            .replace("@TIDAL_PAIRING@", bp.TIDAL_PAIRING_530 if is_530 else "")
-            .replace("@TIDAL_LOGIN_PENDING@", "\tproperty bool scTidalLoginPending: false" if is_530 else "")
-            .replace("@SERVER_INPUT@", bp.SERVER_INPUT if is_530 else "\treadonly property Component scServerInput: null")
+            .replace("@TIDAL_OPEN@", bp.TIDAL_OPEN_530)
+            .replace("@STOCK_FADER_REVERSE@", "true")
+            .replace("@TIDAL_SELECT@", bp.TIDAL_SELECT_530)
+            .replace("@TIDAL_PAIRING@", bp.TIDAL_PAIRING_530)
+            .replace("@TIDAL_LOGIN_PENDING@", "\tproperty bool scTidalLoginPending: false")
+            .replace("@SERVER_INPUT@", bp.SERVER_INPUT)
         )
 
     def _run_state_machine_js(self, source: str, label: str = "source"):
@@ -202,7 +202,7 @@ function scApply(v) {
 const root = {
     scIsPlayerBoard: false,
     scReverseJogLeft: false, scReverseJogRight: false,
-    scSdHighSpeed: false, scHifiOutput: false, scBeatJumpPads: false,
+    scSdHighSpeed: false, scBeatJumpPads: false,
     scRestoreBpmOnUnsync: false, scDualColumn: false, scTracklistWaveform: true,
     scCueCountdown: true, scBpmDecimals: 2, scSyncGuardPct: 0, scSwapLoopOrder: false,
     scLedBrightness: 100, scUIScale: 100, scStemsEqMode: false, scPitchBendBeatJump: false,
@@ -577,9 +577,7 @@ assert.deepEqual(failures, []);
 
     @unittest.skipUnless(shutil.which("node"), "node required for QML JS behavior checks")
     def test_search_fields_state_machine_js(self):
-        for version in ("5.0.4", "5.3.0"):
-            with self.subTest(firmware=version):
-                self._run_state_machine_js(self._services_main_for_firmware(version), label=version)
+        self._run_state_machine_js(self._services_main(), label="5.4.0")
 
 
 if __name__ == "__main__":

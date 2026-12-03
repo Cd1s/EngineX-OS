@@ -1021,7 +1021,7 @@ int main(int argc, char **argv) {
     assert(sqlite3_exec(db, upd_paths, NULL, NULL, NULL) == SQLITE_OK);
 
     struct sc_stream_ov_sqlite q = make_ov_sqlite(ov_exec, 1);
-    char audio_out[256];
+    char audio_out[PATH_MAX]; // the hook passes PATH_MAX too (stream_ov_fill)
     const char *r1 = sc_stream_ov_fill_track(&q, db, 1, audio_out, sizeof audio_out);
     assert(r1 && !strcmp(r1, "stream-ov-db-swap") && !strcmp(audio_out, audio));
     const char *r1b = sc_stream_ov_fill_track(&q, db, 1, audio_out, sizeof audio_out);

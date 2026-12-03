@@ -93,9 +93,9 @@ class FxAssignBadgeTest(unittest.TestCase):
             self.assertEqual(sorted(badge_targets(new)[board]), sorted(stock), board)
 
     def test_patch_applies_to_the_stock_djfx_qml(self):
-        stock = LAB / "5.3.0" / "qrc" / DJFX
+        stock = LAB / "5.4.0" / "qrc" / DJFX
         if not stock.is_file():
-            self.skipTest("firmware lab 5.3.0/qrc not available")
+            self.skipTest("firmware lab 5.4.0/qrc not available")
         text = stock.read_text(encoding="utf-8")
         for old, new in self.edits():
             text = bp.patch(text, old, new, DJFX)

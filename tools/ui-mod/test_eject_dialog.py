@@ -5,7 +5,7 @@ Right deck, 2026-11-30: KDATA's Eject and the HFS+ stick's overlapped. Engine ha
 every Eject: posted when EjectionInProgress turns true, dropped when it turns false. KDATA's end
 dropped it while the HFS+ stick's Eject still ran, so that Eject's failure (EjectionFailed) had no
 prompt to appear in, and the DJ saw nothing. Fails on 5bb6d3de, where the pack leaves the stock file
-as it is. STOCK is the 5.3.0 qrc's own text; ENGINEX_QRC=<qrc root> checks it against a real qrc.
+as it is. STOCK is the 5.4.0 qrc's own text; ENGINEX_QRC=<qrc root> checks it against a real qrc.
 """
 
 from __future__ import annotations
@@ -239,7 +239,7 @@ class EjectDialogPatchTest(unittest.TestCase):
         for a, b in ("{}", "()"):
             self.assertEqual(text.count(a) - text.count(b), STOCK.count(a) - STOCK.count(b))
 
-    @unittest.skipUnless(os.environ.get("ENGINEX_QRC"), "ENGINEX_QRC=<5.3.0 qrc root> checks the stock lines")
+    @unittest.skipUnless(os.environ.get("ENGINEX_QRC"), "ENGINEX_QRC=<5.4.0 qrc root> checks the stock lines")
     def test_stock_lines_are_the_qrcs_own(self):
         real = (Path(os.environ["ENGINEX_QRC"]) / REL).read_text()
         self.assertIn(STOCK, real)

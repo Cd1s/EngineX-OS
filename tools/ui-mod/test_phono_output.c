@@ -45,19 +45,6 @@ static double complex eval_phono_digital(const struct sc_phono_coeffs *k, double
     return h;
 }
 
-static double complex eval_hifi_48k(double f)
-{
-    return eval_biquad_z(1.085936189, 0.125369817, 0.037535761, 0.235026851, 0.013814930, f, 48000.0) *
-           eval_biquad_z(1.032249928, 1.523236990, 0.561940193, 1.513246536, 0.604180515, f, 48000.0);
-}
-
-/* Exact baseband transfer of Engine's 4-pt Catmull-Rom cubic Hermite 2x upsampler (phases {0, 0.5}). */
-static double eval_hermite_2x(double f)
-{
-    double w96 = 2.0 * M_PI * f / 96000.0;
-    return 0.5 * (1.0 + 1.125 * cos(w96) - 0.125 * cos(3.0 * w96));
-}
-
 /* Independent digital playback-RIAA oracle (HiFiBerry / OxideAV style: bilinear/matched-Z
  * 64-bit TDF2 cascade with HF pole matching exact analog playback RIAA to < 0.008 dB at 96 kHz). */
 struct ref_playback_riaa {
@@ -174,57 +161,30 @@ static void test_poles_and_frequency_response(void)
     }
     assert(max_ph_deg < 2.0);
 
-    /* Full SC5000 end-to-end cascade: 48k #172 -> Catmull-Rom 2x -> 96k inv-RIAA -> Analog IEC RIAA. */
-    double e2e_max = 0.0;
-    for (int i = 0; i < 200; i++) {
-        double f = freqs[i];
-        double complex h_e2e = eval_hifi_48k(f) * eval_hermite_2x(f) * eval_phono_digital(k96, f, 96000.0) * analog_riaa_playback(f);
-        double err_db = fabs(20.0 * log10(cabs(h_e2e)));
-        if (err_db > e2e_max) e2e_max = err_db;
-    }
-    assert(e2e_max <= 0.10);
-
-    printf("FR 96k/88.2k/48k/44.1k max_err=%.6f/%.6f/%.6f/%.6f dB (td_96k=%.6f dB, resid_ph=%.3f deg @ tau=%.2f us, e2e=%.6f dB): PASS\n",
+    printf("FR 96k/88.2k/48k/44.1k max_err=%.6f/%.6f/%.6f/%.6f dB (td_96k=%.6f dB, resid_ph=%.3f deg @ tau=%.2f us): PASS\n",
            max_dig_err[0], max_dig_err[1], max_dig_err[2], max_dig_err[3],
-           td_max_err, max_ph_deg, tau * 1e6, e2e_max);
+           td_max_err, max_ph_deg, tau * 1e6);
 }
 
 static void test_oxide_hifiberry_cascade_and_e2e_time(void)
 {
-    /* Time-domain end-to-end cascade: 48 kHz #172 sc_hifi_planar -> exact Catmull-Rom 2x ->
+    /* Time-domain end-to-end cascade on 5.4.0's flat 96 kHz FFmpegResampler output:
      * 96 kHz sc_phono_process_interleaved (S32_LE) -> independent digital playback-RIAA oracle. */
     const double test_freqs[] = {25.0, 50.0, 100.0, 500.0, 1000.0, 2122.0, 5000.0, 10000.0, 15000.0, 19500.0};
     double max_cascade_err = 0.0;
 
     for (size_t fi = 0; fi < sizeof test_freqs / sizeof *test_freqs; fi++) {
         double f = test_freqs[fi];
-        const int n48 = 16384;
-        float *l48 = calloc((size_t)n48, sizeof(float));
-        float *r48 = calloc((size_t)n48, sizeof(float));
-        int32_t *pcm96 = calloc((size_t)(n48 * 2 * 4), sizeof(int32_t));
-        int32_t *out96 = calloc((size_t)(n48 * 2 * 4), sizeof(int32_t));
-        assert(l48 && r48 && pcm96 && out96);
+        const int n96 = 32768;
+        int32_t *pcm96 = calloc((size_t)(n96 * 4), sizeof(int32_t));
+        int32_t *out96 = calloc((size_t)(n96 * 4), sizeof(int32_t));
+        assert(pcm96 && out96);
 
-        double w48 = 2.0 * M_PI * f / 48000.0;
-        for (int n = 0; n < n48; n++) {
-            l48[n] = (float)(0.05 * sin(w48 * (double)n));
-            r48[n] = l48[n];
-        }
-        struct sc_hifi h = {0};
-        h.mix = 1.0f;
-        sc_hifi_planar(&h, l48, r48, (unsigned)n48, 1);
-
-        /* Upsample 2x via exact 4-point Catmull-Rom Hermite {0, 0.5} -> S32_LE (matching ALSACombinedDevice). */
-        int n96 = n48 * 2 - 6;
-        for (int n = 1; n < n48 - 2; n++) {
-            double s0 = (double)l48[n];
-            double s1 = -0.0625 * (double)l48[n - 1] + 0.5625 * (double)l48[n] +
-                        0.5625 * (double)l48[n + 1] - 0.0625 * (double)l48[n + 2];
-            int idx = (n - 1) * 2;
-            pcm96[idx * 4 + 0] = ((int32_t)(s0 * 2147483647.5)) | 1;
-            pcm96[idx * 4 + 1] = pcm96[idx * 4 + 0];
-            pcm96[(idx + 1) * 4 + 0] = ((int32_t)(s1 * 2147483647.5)) | 1;
-            pcm96[(idx + 1) * 4 + 1] = pcm96[(idx + 1) * 4 + 0];
+        double w96 = 2.0 * M_PI * f / 96000.0;
+        for (int i = 0; i < n96; i++) {
+            double s = 0.05 * sin(w96 * (double)i);
+            pcm96[i * 4 + 0] = ((int32_t)(s * 2147483647.5)) | 1;
+            pcm96[i * 4 + 1] = pcm96[i * 4 + 0];
         }
 
         struct sc_phono_state st = {0};
@@ -235,15 +195,13 @@ static void test_oxide_hifiberry_cascade_and_e2e_time(void)
                                             SC_PHONO_20MV, SC_PHONO_LINE, 0) == 0);
 
         struct ref_playback_riaa rx = {0};
-        double w96 = 2.0 * M_PI * f / 96000.0;
         int start = n96 / 2;
         double ss = 0.0, cc = 0.0, sc = 0.0, ys = 0.0, yc = 0.0;
         for (int i = 0; i < n96 - 64; i++) {
             double y_phono = (double)out96[i * 4 + 0] / 2147483648.0;
             double y_dec = ref_playback_riaa_step(&rx, y_phono) / 0.010000;
             if (i >= start) {
-                /* Recall pcm96 index i corresponds to 48k sample n = 1 + i/2, so phase is w96 * (i + 2). */
-                double arg = w96 * (double)(i + 2);
+                double arg = w96 * (double)i;
                 double sv = sin(arg), cv = cos(arg);
                 ss += sv * sv;
                 cc += cv * cv;
@@ -258,11 +216,11 @@ static void test_oxide_hifiberry_cascade_and_e2e_time(void)
         double amp_out = hypot(cs, ccc);
         double err_db = fabs(20.0 * log10(amp_out / 0.05));
         if (err_db > max_cascade_err) max_cascade_err = err_db;
-        assert(err_db <= 0.10);
+        assert(err_db <= 0.03);
 
-        free(l48); free(r48); free(pcm96); free(out96);
+        free(pcm96); free(out96);
     }
-    printf("OxideAV/HiFiBerry E2E digital cascade max_err=%.6f dB (target <= 0.10 dB): PASS\n", max_cascade_err);
+    printf("OxideAV/HiFiBerry E2E 96 kHz digital cascade max_err=%.6f dB (target <= 0.03 dB): PASS\n", max_cascade_err);
 }
 
 static void test_calibration_thdn_and_headroom(void)
@@ -536,9 +494,9 @@ static void test_isolation_hermite_and_safety_guards(void)
     assert(out4[0] == in4[0] && out4[1] == in4[1]); /* Layer A bit-exact */
     assert(out4[2] == 1 && out4[3] == 1);           /* Layer B muted at frame 0 (step 0 -> near 0, AKM |1) */
 
-    /* Check shared #172 Hermite compensation in hook_master_output:
-     * With hifi_output=0, Layer A=LINE stays bit-exact, Layer B=PHONO gets #172 ONCE! */
-    memset(master_hifi, 0, sizeof master_hifi);
+    /* Check hook_master_output leaves 48 kHz master audio untouched (5.4.0's native FFmpegResampler
+     * is flat; legacy hifi_output=1 in settings.conf is ignored even when PHONO is active),
+     * while Live tap & Bluetooth capture stay at full clean LINE level (pre-PHONO). */
     float m_in[4][512], m_out[4][512], m_ref[4][512];
     for (int n = 0; n < 512; n++) {
         float x = 0.25f * sinf(2.0f * (float)M_PI * 18000.0f * (float)n / 48000.0f);
@@ -555,11 +513,10 @@ static void test_isolation_hermite_and_safety_guards(void)
     bt_render = 48000u;
     g_bt_peak = 0.0f;
     hook_master_output(NULL, NULL, 4, pin, 4, pout, 512);
-    assert(memcmp(m_out[0], m_ref[0], sizeof m_out[0]) == 0); /* Layer A untouched stock LINE */
+    assert(memcmp(m_out[0], m_ref[0], sizeof m_out[0]) == 0);
     assert(memcmp(m_out[1], m_ref[1], sizeof m_out[1]) == 0);
-    assert(memcmp(m_out[2], m_ref[2], sizeof m_out[2]) != 0); /* Layer B got #172 Hermite comp! */
-    float m_out_once[512];
-    memcpy(m_out_once, m_out[2], sizeof m_out_once);
+    assert(memcmp(m_out[2], m_ref[2], sizeof m_out[2]) == 0);
+    assert(memcmp(m_out[3], m_ref[3], sizeof m_out[3]) == 0);
 
     /* Live tap & Bluetooth capture stay at full clean LINE level (pre-PHONO)! */
     assert(live_tap.head == 512u && live_tap.l[0] == m_ref[0][0] && live_tap.r[0] == m_ref[1][0]);
@@ -571,17 +528,15 @@ static void test_isolation_hermite_and_safety_guards(void)
     bt_send_orig = NULL;
     bt_out_pair = 0;
 
-    /* Now enable BOTH hifi_output=1 AND Layer B=PHONO: output of Layer B MUST be identical to
-     * running #172 ONCE (never double-compensated!). */
+    /* Legacy hifi_output=1 from an upgraded settings.conf must be ignored (zero shelf distortion). */
     {
         FILE *f = fopen(cfg, "w"); assert(f);
         fputs("hifi_output=1\nphono_a=line\nphono_b=5mv\n", f); fclose(f);
     }
     lim_poll_once();
-    memset(master_hifi, 0, sizeof master_hifi);
     hook_master_output(NULL, NULL, 4, pin, 4, pout, 512);
-    assert(memcmp(m_out[2], m_out_once, sizeof m_out_once) == 0); /* NEVER double-compensated! */
-    assert(memcmp(m_out[0], m_out_once, sizeof m_out_once) == 0); /* Layer A now gets #172 too */
+    assert(memcmp(m_out[0], m_ref[0], sizeof m_out[0]) == 0);
+    assert(memcmp(m_out[2], m_ref[2], sizeof m_out[2]) == 0);
 
     /* Also verify Live Stream tap stays full clean LINE level even when Layer A is PHONO 2 mV (-60 dB)! */
     {
@@ -662,8 +617,7 @@ static void test_isolation_hermite_and_safety_guards(void)
     four_deck_settings = saved_settings;
     dsp_originals[DSP_MASTER] = saved_orig;
     memset(&phono_state, 0, sizeof phono_state);
-    memset(master_hifi, 0, sizeof master_hifi);
-    printf("Isolation, single #172 Hermite, startup/exit/PHONO->LINE 100ms mute, fail-safe mute, console gate: PASS\n");
+    printf("Isolation, flat 5.4.0 pass-through, startup/exit/PHONO->LINE 100ms mute, fail-safe mute, console gate: PASS\n");
 }
 
 static void test_secondary_bt_uac2_isolation(void)

@@ -23,7 +23,7 @@ bp = importlib.util.module_from_spec(SPEC)
 assert SPEC.loader is not None
 SPEC.loader.exec_module(bp)
 
-QRC = Path(legacy.LAB) / "5.3.0/qrc"
+QRC = Path(legacy.LAB) / "5.4.0/qrc"
 
 
 def _extract_fn(src: str, name: str) -> str:
@@ -697,7 +697,7 @@ for (const role of ['13', '24', '1', '2']) {{
 
     def test_build_packs_four_languages_and_layer_fast_intact(self):
         if not QRC.is_dir():
-            self.skipTest("5.3.0 qrc fixture not available")
+            self.skipTest("5.4.0 qrc fixture not available")
         rows = bp.load_dict()
         with tempfile.TemporaryDirectory(prefix="show-linked-player-") as tmp:
             out = Path(tmp) / "packs"

@@ -111,6 +111,7 @@ static __attribute__((noinline, target("arm"))) void run_site_arm(struct arm_sit
 #endif
 
 static void run_case(uintptr_t base, uintptr_t site_rva, uintptr_t feat_slot_rva,
+                     uintptr_t x22_page,
                      struct fake_obj *feat, int feat_en,
                      struct fake_obj *track, int demo, int stemmed,
                      struct fake_obj *translator, int expected_state) {
@@ -125,15 +126,16 @@ static void run_case(uintptr_t base, uintptr_t site_rva, uintptr_t feat_slot_rva
 #if defined(__aarch64__)
     struct a64_site_io io = {
         .entry = base + site_rva,
-        .x22_val = base + 0x16a7000u,
+        .x22_val = base + x22_page,
         .track = (uintptr_t)track,
         .translator = (uintptr_t)translator,
     };
     run_site_a64(&io);
     assert(io.out_x19 == (uintptr_t)track);
-    assert(io.out_x22 == base + 0x16a7000u);
+    assert(io.out_x22 == base + x22_page);
     assert(io.out_x24 == (uintptr_t)translator);
 #else
+    (void)x22_page;
     struct arm_site_io io = {
         .entry = base + site_rva,
         .track = (uintptr_t)track,
@@ -150,7 +152,7 @@ static void run_case(uintptr_t base, uintptr_t site_rva, uintptr_t feat_slot_rva
 
 static void test_binary(const char *label, const char *filename,
                         uintptr_t site_rva, uintptr_t resume_rva,
-                        uintptr_t feat_slot_rva,
+                        uintptr_t feat_slot_rva, uintptr_t x22_page,
                         unsigned demo_slot, unsigned stemmed_slot) {
     FILE *f = fopen(filename, "rb");
     assert(f);
@@ -213,7 +215,7 @@ static void test_binary(const char *label, const char *filename,
 
     // 1. Reproduce stock bug: HideTitleArtist clears Stemmed even on a stemmed
     //    track with StemsPreRenderedPlayback enabled.
-    run_case(base, site_rva, feat_slot_rva, &feat, 1, &track, 0, 1, &translator, 0);
+    run_case(base, site_rva, feat_slot_rva, x22_page, &feat, 1, &track, 0, 1, &translator, 0);
 
     // 2. Respect HF_STEMS disable: site stays untouched when stems is disabled.
     char dis_file[] = "/tmp/s20-disable-XXXXXX";
@@ -230,7 +232,7 @@ static void test_binary(const char *label, const char *filename,
     uint32_t after_disabled = 0;
     memcpy(&after_disabled, (const void *)(base + site_rva), sizeof after_disabled);
     assert(after_disabled == saved_word0);
-    run_case(base, site_rva, feat_slot_rva, &feat, 1, &track, 0, 1, &translator, 0);
+    run_case(base, site_rva, feat_slot_rva, x22_page, &feat, 1, &track, 0, 1, &translator, 0);
     unlink(dis_file);
     hf_path = "/nonexistent-s20-hook-disable";
     hf_reload();
@@ -256,13 +258,13 @@ static void test_binary(const char *label, const char *filename,
     // 5. Full truth table matching Deck::updateTrackMetadata's normal branch:
     //    (StemsPreRenderedPlayback::isEnabled() || Track::isDemoContentTrack())
     //      ? Track::isStemmed() : false
-    run_case(base, site_rva, feat_slot_rva, &feat, 1, &track, 0, 1, &translator, 1);
-    run_case(base, site_rva, feat_slot_rva, &feat, 1, &track, 0, 0, &translator, 0);
-    run_case(base, site_rva, feat_slot_rva, &feat, 0, &track, 1, 1, &translator, 1);
-    run_case(base, site_rva, feat_slot_rva, &feat, 0, &track, 1, 0, &translator, 0);
-    run_case(base, site_rva, feat_slot_rva, &feat, 0, &track, 0, 1, &translator, 0);
-    run_case(base, site_rva, feat_slot_rva, NULL,  0, &track, 0, 1, &translator, 0);
-    run_case(base, site_rva, feat_slot_rva, NULL,  0, &track, 1, 1, &translator, 1);
+    run_case(base, site_rva, feat_slot_rva, x22_page, &feat, 1, &track, 0, 1, &translator, 1);
+    run_case(base, site_rva, feat_slot_rva, x22_page, &feat, 1, &track, 0, 0, &translator, 0);
+    run_case(base, site_rva, feat_slot_rva, x22_page, &feat, 0, &track, 1, 1, &translator, 1);
+    run_case(base, site_rva, feat_slot_rva, x22_page, &feat, 0, &track, 1, 0, &translator, 0);
+    run_case(base, site_rva, feat_slot_rva, x22_page, &feat, 0, &track, 0, 1, &translator, 0);
+    run_case(base, site_rva, feat_slot_rva, x22_page, NULL,  0, &track, 0, 1, &translator, 0);
+    run_case(base, site_rva, feat_slot_rva, x22_page, NULL,  0, &track, 1, 1, &translator, 1);
 
     printf("#336 S20 %s: HideTitleArtist preserves Stemmed truth table & registers: PASS\n", label);
     munmap(image, len);
@@ -272,12 +274,11 @@ static void test_binary(const char *label, const char *filename,
 int main(int argc, char **argv) {
 #if defined(__aarch64__)
     assert(argc == 2);
-    test_binary("5.3.0-az04", argv[1], 0xe29f98u, 0xe29fb4u, 0x2ee6f90u, 69, 66);
+    test_binary("5.4.0-az04", argv[1], 0xeec0b0u, 0xeec0ccu, 0x3059830u, 0x17ad000u, 69, 66);
 #else
-    assert(argc == 4);
-    test_binary("5.0.4", argv[1], 0xca5fc8u, 0xca5fe8u, 0x2a91e9cu, 68, 65);
-    test_binary("5.3.0", argv[2], 0xd4c6f8u, 0xd4c718u, 0x2c97bd4u, 69, 66);
-    test_binary("5.3.0-sclive4", argv[3], 0xd7edf8u, 0xd7ee18u, 0x2d180c8u, 69, 66);
+    assert(argc == 3);
+    test_binary("5.4.0", argv[1], 0xe2f254u, 0xe2f274u, 0x2e094fcu, 0, 69, 66);
+    test_binary("5.4.0-sclive4", argv[2], 0xe3e7e4u, 0xe3e804u, 0x2e8b9e4u, 0, 69, 66);
 #endif
     return 0;
 }

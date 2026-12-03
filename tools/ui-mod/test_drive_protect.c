@@ -1,10 +1,10 @@
 /* Drive Removal Protection (drive_protect.h and its hook paths in engine_ui_hook.c).
  * Native on an ARM build host; the Engine images are optional and checked when given:
  *   armhf:   arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -Werror tools/ui-mod/test_drive_protect.c -ldl -lpthread -lm \
- *              -o /tmp/test_drive_protect32 && /tmp/test_drive_protect32 <5.3.0 Engine> <5.3.0-sclive4 Engine>
+ *              -o /tmp/test_drive_protect32 && /tmp/test_drive_protect32 <5.4.0 Engine> <5.4.0-sclive4 Engine>
  *   aarch64: gcc -O2 -Wall -Wextra -Werror tools/ui-mod/test_drive_protect.c -ldl -lpthread -lm \
- *              -o /tmp/test_drive_protect64 && /tmp/test_drive_protect64 <5.3.0-az04 Engine>
- * Engine images: <firmware lab>/re-library/inputs/engine-5.3.0-{gen1,sclive4,az04}. */
+ *              -o /tmp/test_drive_protect64 && /tmp/test_drive_protect64 <5.4.0-az04 Engine>
+ * Engine images: <firmware lab>/re-library/inputs/engine-5.4.0-{gen1,sclive4,az04}. */
 #define ENGINE_UI_HOOK_TEST
 int hook_test_engine = 1;
 #define SC_DP_TEST_ROOT "/tmp/enginex-test-drive-protect"
@@ -453,12 +453,12 @@ struct dp_site_facts {
 };
 static const struct dp_site_facts dp_facts[] = {
 #if defined(__aarch64__)
-    {"5.3.0-az04", 0x173f674, 0x173f670, 0x52800022u /* mov w2, #1 */, 0x186b9bc, 0x186b9b8,
+    {"5.4.0-az04", 0x1840544, 0x1840540, 0x52800022u /* mov w2, #1 */, 0x1953e5c, 0x1953e58,
      0x52800002u /* mov w2, #0 */, 0xd8},
 #else
-    {"5.3.0", 0x16a2d48, 0x16a2d40, 0xe3a03001u /* mov r3, #1 */, 0x17c8e90, 0x17c8e80, 0xe1a0300au /* mov r3, sl */,
+    {"5.4.0", 0x17dc494, 0x17dc48c, 0xe3a03001u /* mov r3, #1 */, 0x18d8498, 0x18d8488, 0xe1a0300au /* mov r3, sl */,
      0x104},
-    {"5.3.0-sclive4", 0x16f9f1c, 0x16f9f14, 0xe3a03001u, 0x18243b8, 0x18243a8, 0xe1a0300au, 0x104},
+    {"5.4.0-sclive4", 0x1835728, 0x1835720, 0xe3a03001u, 0x192c240, 0x192c230, 0xe1a0300au, 0x104},
 #endif
 };
 
@@ -541,12 +541,14 @@ static void test_engine_site(const char *filename) {
     const uint32_t *at = (const uint32_t *)entry, *tramp = (const uint32_t *)(uintptr_t)dp_eject_cb_orig;
     const uint32_t *gat = (const uint32_t *)gate, *gtramp = (const uint32_t *)(uintptr_t)dp_eject_blocker_orig;
 #if defined(__aarch64__)
+    const uint32_t want_cb_sub = 0xd10283ffu;
+    const uintptr_t want_got = base + 0x2f28710u;
     assert(at[0] == 0x58000050u && at[1] == 0xd61f0200u && quad(&at[2]) == (uintptr_t)hook_eject_check_track_on_deck);
-    assert(tramp[0] == 0xd503233fu && tramp[1] == 0xd10303ffu && tramp[2] == 0x58000083u && tramp[3] == 0xf9400063u);
-    assert(quad(&tramp[6]) == base + 0x2db8860u && quad(&tramp[8]) == entry + 16);
+    assert(tramp[0] == 0xd503233fu && tramp[1] == want_cb_sub && tramp[2] == 0x58000083u && tramp[3] == 0xf9400063u);
+    assert(quad(&tramp[6]) == want_got && quad(&tramp[8]) == entry + 16);
     assert(gat[0] == 0x58000050u && gat[1] == 0xd61f0200u && quad(&gat[2]) == (uintptr_t)hook_eject_blocker);
     assert(gtramp[0] == 0xd503233fu && gtramp[1] == 0xd10543ffu && gtramp[2] == 0x58000082u && gtramp[3] == 0xf9400042u);
-    assert(quad(&gtramp[6]) == base + 0x2db8860u && quad(&gtramp[8]) == gate + 16);
+    assert(quad(&gtramp[6]) == want_got && quad(&gtramp[8]) == gate + 16);
     /* The factory: a jump to the note thunk, which keeps x0-x8, x29, x30 around the note, then runs the
      * four displaced instructions and goes on at entry + 16. */
     assert(fat[0] == 0x58000050u && fat[1] == 0xd61f0200u);
@@ -558,14 +560,15 @@ static void test_engine_site(const char *filename) {
     assert(th[19] == 0x580000b0u && th[20] == 0xd61f0200u);
     assert(quad(&th[22]) == (uintptr_t)sc_dp_note_cache_mode && quad(&th[24]) == factory + 16);
     /* The job's drive path offset in both callers of the check and in the callback. */
-    assert(*(const uint32_t *)(base + 0x7c6ddc) == 0x910522e1u && *(const uint32_t *)(base + 0x7c55e0) == 0x91052281u);
-    assert(*(const uint32_t *)(base + 0x7ba8a0) == 0x91052000u);
+    assert(*(const uint32_t *)(base + 0x81485c) == 0x910522e1u && *(const uint32_t *)(base + 0x810d48) == 0x910522bau);
+    assert(*(const uint32_t *)(base + 0x812a00) == 0x91052000u);
 #else
     assert(at[0] == 0xe51ff004u && at[1] == (uint32_t)(uintptr_t)hook_eject_check_track_on_deck);
     assert(tramp[0] == 0xe16d42f0u && tramp[1] == 0xe1a05000u && tramp[2] == 0xe51ff004u && tramp[3] == entry + 8);
     assert(gat[0] == 0xe51ff004u && gat[1] == (uint32_t)(uintptr_t)hook_eject_blocker);
     assert(gtramp[0] == 0xe59f3008u && gtramp[1] == 0xe16d42f4u && gtramp[2] == 0xe51ff004u && gtramp[3] == gate + 8);
-    assert(gtramp[4] == *(const uint32_t *)(gate + 8 + 0xa68)); /* the literal the displaced ldr read */
+    uint32_t gate_w0; memcpy(&gate_w0, saved_gate, 4);
+    assert(gtramp[4] == *(const uint32_t *)(gate + 8 + (gate_w0 & 0xfffu))); /* the literal the displaced ldr read */
     /* The callback reads the job's drive path at capture[1] + 0xb4. */
     assert(*(const uint32_t *)(entry + 0x50) == 0xe28110b4u);
     /* The factory: a jump to the note thunk, which keeps r0-r3, ip, lr around the note, then runs the

@@ -89,7 +89,7 @@ class LayoutNotesTest(unittest.TestCase):
 
     def test_built_layout_page_has_each_line_in_each_language(self):
         rows = i18n_rows()
-        for version, skin in (("5.3.0", "Embedded"), ("5.0.4", "EmbeddedCommon")):
+        for version, skin in (("5.4.0", "Embedded"),):
             qrc = LAB / version / "qrc"
             with self.subTest(version=version):
                 if not qrc.is_dir():

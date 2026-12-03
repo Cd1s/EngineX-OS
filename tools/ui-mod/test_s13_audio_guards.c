@@ -36,9 +36,6 @@ static uint32_t fake_master_with_nonfinite(void *host, void *ctx, int in_ch, con
 static void test_master_sanitizes_with_limiter_off(void) {
     dsp_originals[DSP_MASTER] = (void *)fake_master_with_nonfinite;
     four_deck_pad_on = 0;
-    echo_enabled = 0;
-    pioneer_fx_mode = 0;
-    hifi_enabled = 0;
     gain_enabled = 0;
     lim_enabled = 0;
     bt_send_orig = NULL;
@@ -56,19 +53,17 @@ static void test_master_sanitizes_with_limiter_off(void) {
     assert(out[0][1] == 0.0f && out[0][2] == 0.0f && out[0][3] == 0.0f);
     assert(out[1][4] == 0.0f && out[1][5] == 0.0f);
     assert(out[2][0] == 0.0f && out[3][7] == 0.0f);
-    /* Finite samples must remain bit-exact when limiter/gain/FX are off. */
+    /* Finite samples must remain bit-exact when limiter and auto-gain are off. */
     assert(out[0][0] == 0.25f && out[1][0] == 0.50f && out[2][1] == 0.75f && out[3][0] == 1.0f);
-    puts("S13 master sanitizer (limiter/gain/FX off): PASS");
+    puts("S13 master sanitizer (limiter/gain off): PASS");
 }
 
-static void test_master_sanitizes_before_echo_and_hifi(void) {
+static void test_master_sanitizes_before_gain_and_limiter(void) {
     dsp_originals[DSP_MASTER] = (void *)fake_master_with_nonfinite;
-    echo_enabled = 1;
-    hifi_enabled = 1;
-    gain_enabled = 0;
-    lim_enabled = 0;
-    memset(master_echo, 0, sizeof master_echo);
-    memset(master_hifi, 0, sizeof master_hifi);
+    gain_enabled = 1;
+    lim_enabled = 1;
+    memset(master_gain, 0, sizeof master_gain);
+    memset(master_lim, 0, sizeof master_lim);
 
     float b0[16], b1[16];
     float *out[2] = {b0, b1};
@@ -78,9 +73,9 @@ static void test_master_sanitizes_before_echo_and_hifi(void) {
             for (int i = 0; i < 16; i++)
                 assert(isfinite(out[ch][i]));
     }
-    echo_enabled = 0;
-    hifi_enabled = 0;
-    puts("S13 master sanitizer (before echo/hifi): PASS");
+    gain_enabled = 0;
+    lim_enabled = 0;
+    puts("S13 master sanitizer (before gain/limiter): PASS");
 }
 
 struct mock_pcm {
@@ -266,7 +261,7 @@ static void test_alsa_xrun_counter_and_publish(void) {
 
 int main(void) {
     test_master_sanitizes_with_limiter_off();
-    test_master_sanitizes_before_echo_and_hifi();
+    test_master_sanitizes_before_gain_and_limiter();
     test_alsa_ebadfd_recovery();
     test_alsa_xrun_counter_and_publish();
     puts("test_s13_audio_guards: all passed");

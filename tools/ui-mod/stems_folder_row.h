@@ -22,7 +22,7 @@
  * Cost: one role read and compare for each item Engine makes (tree build at insert, a folder's
  * refresh after an edit) and for each title or type it sets; nothing while playing or browsing.
  *
- * Included by engine_ui_hook.c (armhf: 5.3.0 and 5.3.0-sclive4) and by test_stems_folder_row.c. */
+ * Included by engine_ui_hook.c (armhf: 5.4.0 and 5.4.0-sclive4) and by test_stems_folder_row.c. */
 #ifndef ENGINEX_STEMS_FOLDER_ROW_H
 #define ENGINEX_STEMS_FOLDER_ROW_H
 
@@ -59,17 +59,15 @@ static const uint16_t sfr_title[] = {'S', 't', 'e', 'm', 's', 0};
 
 // DatabaseModelItem's constructor (item, roles, parent; it returns the item, as ARM constructors
 // do), its role setter (item, role, const QVariant &) and its role getter (QVariant out, item, role)
-// in each armhf Engine: link addresses (the RE library shows them + 0x10000; on 5.3.0 the
-// playlist-structure builder "Loading playlist structure" is 0xb4073c there and makes the root
-// Stems row through the factory 0x1bce624, which calls this constructor). The first 8 bytes of each
-// must be these; on 5.3.0 the constructor starts with a literal-pool load.
+// in each 5.4.0 armhf Engine. The first 8 bytes of each must match; the constructor starts with a
+// literal-pool load.
 static const struct sfr_site {
     const char *engine;
     uint32_t ctor, set, get;
     uint32_t ctor_prefix[2];
 } sfr_sites[] = {
-    {"5.3.0", 0xbaab90, 0x72eb98, 0x72e200, {0xe59f3710, 0xe16d42f4}},         // ldr r3,[pc,#1808]; strd r4,[sp,#-36]!
-    {"5.3.0-sclive4", 0xbada84, 0x723988, 0x722ff0, {0xe16d42f4, 0xe1cd60f8}}, // strd r4,[sp,#-36]!; strd r6,[sp,#8]
+    {"5.4.0", 0xc2fdb4, 0x76a5bc, 0x7689c0, {0xe59f3710, 0xe16d42f4}},         // ldr r3,[pc,#1808]; strd r4,[sp,#-36]!
+    {"5.4.0-sclive4", 0xc362c0, 0x772e24, 0x77248c, {0xe59f3710, 0xe16d42f4}}, // ldr r3,[pc,#1808]; strd r4,[sp,#-36]!
 };
 static const uint32_t sfr_set_prefix[2] = {0xe16d42f4, 0xe1a05001}; // strd r4,[sp,#-36]!; mov r5,r1
 static const uint32_t sfr_get_prefix[2] = {0xe16d41f0, 0xe1a04000}; // strd r4,[sp,#-16]!; mov r4,r0

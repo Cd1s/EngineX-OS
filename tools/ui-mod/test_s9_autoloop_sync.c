@@ -1,20 +1,19 @@
 /* #336 S9 (t/71431): Auto loops lose beat-grid sync on loop wrap in Bar/Beat Sync.
  *
  * Natively executes the real stock LoopRegion::isLengthMultipleOf and SyncModifier::onJump
- * machine code extracted from all 4 stock Engine binaries (5.0.4, 5.3.0, 5.3.0-sclive4
- * armhf; 5.3.0-az04 aarch64), before and after apply_engine_edits().
+ * machine code extracted from the 3 stock Engine 5.4.0 binaries (5.4.0, 5.4.0-sclive4
+ * armhf; 5.4.0-az04 aarch64), before and after apply_engine_edits().
  *
  * Build & run on ARM build host (native aarch64 and armhf):
  *   gcc -std=gnu11 -O2 -Wall -Wextra -Werror -U_FORTIFY_SOURCE \
  *       tools/ui-mod/test_s9_autoloop_sync.c -ldl -lpthread -lm -o /tmp/test_s9_64
- *   /tmp/test_s9_64 $ENGINEX_LAB/systemone-analysis/rootfs/usr/Engine/Engine
+ *   /tmp/test_s9_64 $ENGINEX_LAB/re-library/inputs/engine-5.4.0-az04
  *
  *   arm-linux-gnueabihf-gcc -std=gnu11 -O2 -Wall -Wextra -Werror -U_FORTIFY_SOURCE \
  *       -mthumb -march=armv7-a -mfpu=neon -mfloat-abi=hard \
  *       tools/ui-mod/test_s9_autoloop_sync.c -ldl -lpthread -lm -o /tmp/test_s9_32
- *   /tmp/test_s9_32 $ENGINEX_LAB/5.0.4/tree/usr/Engine/Engine \
- *                   $ENGINEX_LAB/5.3.0/tree/usr/Engine/Engine \
- *                   $ENGINEX_LAB/sclive4-rea61-followup/rootfs/usr/Engine/Engine
+ *   /tmp/test_s9_32 $ENGINEX_LAB/re-library/inputs/engine-5.4.0-gen1 \
+ *                   $ENGINEX_LAB/re-library/inputs/engine-5.4.0-sclive4
  */
 #define _GNU_SOURCE
 #define ENGINE_UI_HOOK_TEST
@@ -151,10 +150,9 @@ struct build_addrs {
 
 static const struct build_addrs *lookup_addrs(const char *name) {
     static const struct build_addrs table[] = {
-        {"5.0.4",         0x17759c4u, 0x1775abcu, 0x15211c0u, 0u,         0u},
-        {"5.3.0",         0x18baca4u, 0x18bad9cu, 0x1735548u, 0u,         0u},
-        {"5.3.0-sclive4", 0x191a8ecu, 0x191a9e4u, 0x17ab900u, 0u,         0u},
-        {"5.3.0-az04",    0x1920400u, 0x19204d8u, 0x17c6d60u, 0x1dc0b90u, 0x2db8860u},
+        {"5.4.0",         0x19c5c54u, 0x19c5d4cu, 0x185ecd8u, 0u,         0u},
+        {"5.4.0-sclive4", 0x1a1c944u, 0x1a1ca3cu, 0x18ad510u, 0u,         0u},
+        {"5.4.0-az04",    0x1a25360u, 0x1a25438u, 0x18d9aecu, 0x1eda778u, 0x2f28710u},
     };
     for (size_t i = 0; i < sizeof table / sizeof *table; i++) {
         if (!strcmp(table[i].name, name)) return &table[i];
@@ -239,7 +237,7 @@ static void test_real_binary(const char *path) {
     assert(a);
 
     size_t page = (size_t)sysconf(_SC_PAGESIZE);
-    const size_t img_size = 0x3000000u; /* 48 MiB virtual; only ~4 pages faulted */
+    const size_t img_size = 0x3100000u; /* 49 MiB virtual; only ~4 pages faulted */
     uint8_t *img = mmap(NULL, img_size, PROT_READ | PROT_WRITE,
                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     assert(img != MAP_FAILED);

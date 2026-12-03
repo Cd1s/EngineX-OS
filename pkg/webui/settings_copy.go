@@ -13,7 +13,7 @@ import (
 )
 
 var copyUIBools = []string{
-	"engineLighting", "autoAnalyze", "masterLimiter", "autoGain", "hifiOutput",
+	"engineLighting", "autoAnalyze", "masterLimiter", "autoGain",
 	"fourDeckWaveform", "pairedView", "prolinkWaveform", "upfaderEcho",
 	"browserDualColumn", "tracklistWaveform", "cueCountdown", "swapLoopOrder",
 	"stemsEqMode", "beatJumpPads", "sdHighSpeed",
@@ -62,7 +62,7 @@ func copyUISupported(key, board string) bool {
 		return c.StemsEq
 	case "beatJumpPads":
 		return true // Mixstream's on-screen bank; every other board's Shift + LOOP pad mode
-	case "pairedView", "hifiOutput":
+	case "pairedView":
 		return playerBoards[board]
 	case "fourDeckWaveform", "shadowMode":
 		return c.FourDeck

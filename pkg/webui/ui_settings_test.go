@@ -2032,3 +2032,29 @@ func TestPhonoOutputSettingAndBoardGate(t *testing.T) {
 		t.Fatal("pkg/webui/index.html must require explicit standalone player board for phono controls")
 	}
 }
+
+func TestUISettingsUpgradeIgnoresLegacyHifiOutput(t *testing.T) {
+	dir := t.TempDir()
+	confPath := filepath.Join(dir, "settings.conf")
+	if err := os.WriteFile(confPath, []byte("hifi_output=1\nauto_gain=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := New(Config{UIDir: dir, StateDir: t.TempDir()}, nil)
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+
+	code, v := uiPost(t, srv.URL, "masterLimiter=1")
+	if code != 200 || !v.AutoGain || !v.MasterLimiter {
+		t.Fatalf("POST after legacy settings.conf: code=%d %+v", code, v)
+	}
+	raw, err := os.ReadFile(confPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "hifi_output") {
+		t.Fatalf("saved settings.conf still contains legacy hifi_output:\n%s", raw)
+	}
+	if !strings.Contains(string(raw), "auto_gain=1") || !strings.Contains(string(raw), "master_limiter=1") {
+		t.Fatalf("saved settings.conf dropped valid settings:\n%s", raw)
+	}
+}

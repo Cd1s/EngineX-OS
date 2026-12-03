@@ -168,17 +168,17 @@ class HookFeatureCoverageTest(unittest.TestCase):
         self.assertEqual(coverage.check(source), [])
 
         cases = [
-            ('remove .bt_send', '     .bt_send = 0x102eb20,\n', '', 'bt_send'),
-            ('zero .bt_send', '     .bt_send = 0x102eb20,\n', '     .bt_send = 0,\n', 'bt_send'),
-            ('remove .tidal_sso', '     .tidal_sso_slot = 0x2d52870, .tidal_sso_getter = 0x713b80,\n', '', ('tidal_sso_slot', 'tidal_sso_getter')),
-            ('remove .shadow_owner_slot', '.shadow_owner_slot = 0x2d27a10, ', '', 'shadow_owner_slot'),
-            ('remove .sqlite_opendb', '.sqlite_opendb = 0x1b8b060,\n', '', 'sqlite_opendb'),
+            ('remove .bt_send', '     .bt_send = 0x10f9b20,\n', '', 'bt_send'),
+            ('zero .bt_send', '     .bt_send = 0x10f9b20,\n', '     .bt_send = 0,\n', 'bt_send'),
+            ('remove .tidal_sso', '     .tidal_sso_slot = 0x2ebe858, .tidal_sso_getter = 0x73e9e0,\n', '', ('tidal_sso_slot', 'tidal_sso_getter')),
+            ('remove .shadow_owner_slot', '.shadow_owner_slot = 0x2e91068, ', '', 'shadow_owner_slot'),
+            ('remove .sqlite_opendb', '.sqlite_opendb = 0x1c9f720,\n', '', 'sqlite_opendb'),
             ('empty .sqlite_prefix[1]',
              '.sqlite_prefix = {"", "\\x3f\\x23\\x03\\xd5\\xff\\x43\\x02\\xd1\\xfd\\x7b\\x03\\xa9\\xfd\\xc3\\x00\\x91", ""},',
              '.sqlite_prefix = {"", "", ""},',
              'sqlite_prefix'),
-            ('zero .dsp slot', '             0xff08c0, 0xfda420, 0xd30e68},', '             0xff08c0, 0xfda420, 0},', 'dsp'),
-            ('short .dsp array', '             0xff08c0, 0xfda420, 0xd30e68},', '             0xff08c0, 0xfda420},', 'dsp'),
+            ('zero .dsp slot', '             0x10aa02c, 0x10a6c28, 0xddf900},', '             0x10aa02c, 0x10a6c28, 0},', 'dsp'),
+            ('short .dsp array', '             0x10aa02c, 0x10a6c28, 0xddf900},', '             0x10aa02c, 0x10a6c28},', 'dsp'),
         ]
         for label, old, new, expected_fields in cases:
             expected = (expected_fields,) if isinstance(expected_fields, str) else expected_fields
@@ -189,7 +189,7 @@ class HookFeatureCoverageTest(unittest.TestCase):
                 for field in expected:
                     self.assertTrue(any(field in e for e in errs), (label, field, errs))
 
-        # A new build->field read in a shared/A64 installer must also be required on 5.3.0-az04.
+        # A new build->field read in a shared/A64 installer must also be required on 5.4.0-az04.
         future_field = source.replace(
             '    uint32_t bt_send;\n',
             '    uint32_t bt_send;\n    uint32_t future_a64_hook;\n',

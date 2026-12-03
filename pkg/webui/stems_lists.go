@@ -514,7 +514,7 @@ func (g *tidalGateway) stemsLocal(w http.ResponseWriter, r *http.Request) {
 			g.pause("stems-local")
 		}
 		if p := g.s.stemmedPathAt(ref.track, ref.gen); p != "" {
-			respond(w, map[string]any{"path": p})
+			respond(w, map[string]any{"path": p, "ready": stemsReady(r.Context(), p)})
 		} else {
 			http.NotFound(w, r)
 		}

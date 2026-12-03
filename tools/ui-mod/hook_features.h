@@ -43,7 +43,6 @@
     X(FOUR_DECK, "four-deck") \
     X(INSTANT_DOUBLE, "instant-double") \
     X(DSP_GUARDS, "dsp-guards") \
-    X(HIFI_OUTPUT, "hifi-output") \
     X(PHONO_OUT, "phono-out") \
     X(REVERB_TAIL, "reverb-tail") \
     X(SQLITE_TUNING, "sqlite-tuning") \
@@ -148,7 +147,7 @@ static void hf_log(const char *text) {
 
 static uint64_t hf_with_needs(uint64_t mask) {
     if (mask & (UINT64_C(1) << HF_SSO)) mask |= UINT64_C(1) << HF_GATEWAY;
-    if (mask & (UINT64_C(1) << HF_DSP_GUARDS)) mask |= (UINT64_C(1) << HF_HIFI_OUTPUT) | (UINT64_C(1) << HF_PHONO_OUT);
+    if (mask & (UINT64_C(1) << HF_DSP_GUARDS)) mask |= UINT64_C(1) << HF_PHONO_OUT;
     return mask;
 }
 

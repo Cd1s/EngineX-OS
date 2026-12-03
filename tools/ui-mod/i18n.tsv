@@ -278,7 +278,6 @@ Max	最高	最高	Máxima
 OmniSource (Drives in Streaming)	OmniSource（在流媒体中显示 U 盘/SD）	OmniSource（在串流中顯示 USB/SD）	OmniSource (unidades en streaming)
 Master Soft Clipper	0dB 防破音软限幅	0dB 防破音軟限幅	Soft Clipper master
 Auto-Gain	自动增益	自動增益	Ganancia automática
-Hi-Fi Output	Hi-Fi 高频补偿输出	Hi-Fi 高頻補償輸出	Salida Hi-Fi
 Pro DJ Link	Pro DJ Link	Pro DJ Link	Pro DJ Link
 Remote Load (LAN API)	远程加载（局域网 API）	遠端載入（區域網路 API）	Carga remota (API LAN)
 Lossless	无损	無損	Sin pérdidas
@@ -363,9 +362,6 @@ On-deck stems (basic quality): %1 only offers hpss, which is not used.	本机分
 For high-quality stems, that computer needs the htdemucs model.	如需高音质分轨，该电脑需要安装 htdemucs 模型。	如需高音質分軌，該電腦需要安裝 htdemucs 模型。	Para stems de alta calidad, ese ordenador necesita el modelo htdemucs.
 ~%1 min	约 %1 分钟	約 %1 分鐘	~%1 min
 <1 min	不到 1 分钟	不到 1 分鐘	<1 min
-Both decks are playing. Free one deck, then tap Stems again	两台都在播放，空出一台再点 Stems	兩台都在播放，空出一台再點 Stems	Los dos decks están sonando. Libera uno y vuelve a pulsar Stems
-All decks are playing. Free one deck, then tap Stems again	所有碟机都在播放，空出一台再点 Stems	所有碟機都在播放，空出一台再點 Stems	Todos los decks están sonando. Libera uno y vuelve a pulsar Stems
-Every deck has a track loaded. Eject one, then tap Stems again	每台碟机都已载入曲目，卸载一首再点 Stems	每台碟機都已載入曲目，卸載一首再點 Stems	Todos los decks tienen una pista cargada. Expulsa una y vuelve a pulsar Stems
 Download failed	下载失败	下載失敗	Descarga fallida
 Stem	分轨 Stems	分軌 Stems	Separar
 Cue Countdown	热标拍数倒数	熱標拍數倒數	Cuenta atrás de Cue

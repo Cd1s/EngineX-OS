@@ -5,7 +5,7 @@ Left SC5000, 2026-11-30: the switch changed nothing on the deck. Stock SortRole.
 sorted by year, dateImported, genre or comment, and the pack only put the row's BPM in front of that text. So for
 every other sort nothing showed, and for those four it repeated the BPM that BrowseViewBpm.qml always shows.
 
-This applies the pack's own patches to the stock SortRole.qml of the 5.3.0 and 5.0.4 qrc and runs the patched
+This applies the pack's own patches to the stock SortRole.qml of the 5.4.0 qrc and runs the patched
 displayData block, visible binding and text binding in node. With the switch on: the sort field for those four
 roles (stock), else Genre on a row that has one; no BPM in the text; Prepare, file lists, song-edit drags and
 downloading or rendering rows stay stock. With it off the file behaves as stock. Fails on
@@ -28,7 +28,7 @@ sys.path.insert(0, str(REPO / "tools/az01-packer"))
 import legacy_names as legacy
 
 LAB = Path(legacy.LAB)
-VERSIONS = (("5.3.0", "Skins/Embedded/"), ("5.0.4", "Skins/EmbeddedCommon/"))
+VERSIONS = (("5.4.0", "Skins/Embedded/"),)
 
 
 def pack_module(version: str):
