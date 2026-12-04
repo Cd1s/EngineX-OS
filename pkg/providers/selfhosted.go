@@ -45,6 +45,7 @@ type SelfHostedProvider struct {
 	plexPartKeys     []string                   // FIFO eviction queue
 	maxCache         int                        // max entries for webdavCache and plexPartMap (<=0 uses defaultMaxCache)
 	maxDownloadBytes int64                      // max bytes for DownloadTrack (<=0: no limit, the default)
+	smbWalk          smbWalkCache
 }
 
 // ErrNotWebDAV reports that an HTTP server returned HTML or non-DAV markup instead of a WebDAV multistatus response.
