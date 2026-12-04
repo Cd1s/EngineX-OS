@@ -62,6 +62,7 @@ type Library struct {
 // - <mountRoot>/djay Media Library/djay_music_library.db
 // - <mountRoot>/Algoriddim/djay_music_library.db
 // - <mountRoot>/djay_music_library.db
+// - <mountRoot>/[djay Media Library|djay Media Library.djayMediaLibrary|Algoriddim]/MediaLibrary.db (SQLite tables or YapDatabase TSAF)
 // - <mountRoot>/djay/*.m3u8 or *.m3u
 func Discover(mountRoot string) ([]Library, error) {
 	if mountRoot == "" {
@@ -86,7 +87,10 @@ func Discover(mountRoot string) ([]Library, error) {
 		filepath.Join(mountRoot, "Algoriddim", "djay_music_library.db"),
 		filepath.Join(mountRoot, "djay_music_library.db"),
 		filepath.Join(mountRoot, "djay Media Library", "MediaLibrary.db"),
+		filepath.Join(mountRoot, "djay Media Library.djayMediaLibrary", "MediaLibrary.db"),
+		filepath.Join(mountRoot, "djay", "djay Media Library.djayMediaLibrary", "MediaLibrary.db"),
 		filepath.Join(mountRoot, "Algoriddim", "MediaLibrary.db"),
+		filepath.Join(mountRoot, "Algoriddim", "djay Media Library.djayMediaLibrary", "MediaLibrary.db"),
 		filepath.Join(mountRoot, "MediaLibrary.db"),
 	}
 
@@ -162,6 +166,9 @@ func readSQLiteLibrary(mountRoot, dbPath string) (*Library, error) {
 	playlistItemTable := findTable("mediaItemListItems", "mediaitemlistitems", "playlist_tracks", "playlist_items", "media_item_list_items")
 
 	if trackTable == "" {
+		if tables["yap2"] != "" && tables["database2"] != "" {
+			return readYapDatabaseLibrary(ctx, db, mountRoot, dbPath)
+		}
 		return nil, fmt.Errorf("no tracks table found in %s", dbPath)
 	}
 
