@@ -1122,7 +1122,8 @@ STREAMING_INTERNAL_SAVE = """
     // To Engine the internal save drive is a second drive, so its own single-source
     // auto-select stopped and the Sources list opened at every start. The only drive is
     // a row whose identifier is a path (another deck's drive over Engine Link is
-    // net://…), other than the internal drive and the read-only demo devices (type 6).
+    // net://…), other than the internal drive, the read-only demo devices (type 6) and
+    // Engine 5.4.0's Offline Streaming source (type 8, /data/Offline Streaming).
     // Re-check on each try within the 15 x 2 s window so a late-mounting drive is
     // picked and a second drive arriving during start-up stops selection; wait while
     // an internal save or native device selection is running, and stop once any real
@@ -1134,7 +1135,8 @@ STREAMING_INTERNAL_SAVE = """
         for (let row = 0; row < model.rowCount(); row++) {
             const index = model.index(row, 0)
             const id = String(model.data(index, 257) || "")
-            if (!id.startsWith("/") || id === "/data/enginex/stream-save" || model.data(index, 259) === 6) continue
+            const type = model.data(index, 259)
+            if (!id.startsWith("/") || id === "/data/enginex/stream-save" || type === 6 || type === 8) continue
             if (only) return null
             only = id
         }
