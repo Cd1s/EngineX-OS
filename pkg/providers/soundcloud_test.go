@@ -234,12 +234,12 @@ func TestSoundCloudWebMediaPrefersHighestQuality(t *testing.T) {
 			w.WriteHeader(404)
 		}
 	}))
-		defer srv.Close()
-		t.Cleanup(func() { delete(scWebIDs, srv.URL) })
-		scWebIDs[srv.URL] = scWebIDEntry{id: id, fetchedAt: time.Now()}
-		sc := &SoundCloud{WebURL: srv.URL, SiteURL: srv.URL}
-		ctx := context.Background()
-		m, err := sc.Media(ctx, "31", true)
+	defer srv.Close()
+	t.Cleanup(func() { delete(scWebIDs, srv.URL) })
+	scWebIDs[srv.URL] = scWebIDEntry{id: id, fetchedAt: time.Now()}
+	sc := &SoundCloud{WebURL: srv.URL, SiteURL: srv.URL}
+	ctx := context.Background()
+	m, err := sc.Media(ctx, "31", true)
 	if err != nil || m.Ext != "mp4" || strings.Join(m.URLs, " ") != srv.URL+"/cdn/hq.m4s" || m.Original != srv.URL+"/orig.wav" {
 		t.Fatalf("lossless %+v %v", m, err)
 	}

@@ -66,14 +66,14 @@ type BPMStore struct {
 	// PreviewAllowed overrides the accepted clip hosts in tests.
 	PreviewAllowed func(*url.URL) bool
 
-	mu           sync.Mutex
-	loaded       bool
-	known        map[string]BPMInfo
-	tried        map[string]bool // lookups that found nothing, until the next restart
-	queue        chan Track
-	previews     chan Track
-	previewOnce  sync.Once
-	waitTill     time.Time
+	mu          sync.Mutex
+	loaded      bool
+	known       map[string]BPMInfo
+	tried       map[string]bool // lookups that found nothing, until the next restart
+	queue       chan Track
+	previews    chan Track
+	previewOnce sync.Once
+	waitTill    time.Time
 	// Spotify's own rate limit, separate from ReccoBeats'.
 	spotifyWaitTill time.Time
 	spotifyNext     time.Time

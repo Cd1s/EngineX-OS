@@ -578,7 +578,10 @@ func (a *AppleMusic) developerToken(ctx context.Context) (string, error) {
 		a.mu.Lock()
 		a.web, a.webAt = token, until
 		a.mu.Unlock()
-		select { case ch <- token: default: }
+		select {
+		case ch <- token:
+		default:
+		}
 		return token, nil
 	}
 	if ctx.Err() == nil && cfg.URL != "" && helperToken == "" {
@@ -599,11 +602,17 @@ func (a *AppleMusic) developerToken(ctx context.Context) (string, error) {
 			a.mu.Lock()
 			a.web, a.webAt = helperToken, until
 			a.mu.Unlock()
-			select { case ch <- helperToken: default: }
+			select {
+			case ch <- helperToken:
+			default:
+			}
 			return helperToken, nil
 		}
 	}
-	select { case ch <- "": default: }
+	select {
+	case ch <- "":
+	default:
+	}
 	return "", err
 }
 
