@@ -63,6 +63,7 @@ struct sc_pioneer_fx {
     /* Dub Echo: resonant bandpass (HPF + LPF) + tape saturation */
     float dub_hp_l, dub_hp_r;
     float dub_lp_l, dub_lp_r;
+    uint32_t dub_fade;
 
     /* Space: multi-tap delay + decorrelated L/R allpass diffusers */
     float ap1_l[149], ap1_r[173];
@@ -260,6 +261,7 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
         s->roll_active = 0;
         s->dub_hp_l = s->dub_hp_r = 0.0f;
         s->dub_lp_l = s->dub_lp_r = 0.0f;
+        s->dub_fade = 0;
         s->space_lp_l = s->space_lp_r = 0.0f;
         s->fl_phase = s->fl_lp_l = s->fl_lp_r = 0.0f;
         s->flt_ic1_l[0] = s->flt_ic1_l[1] = s->flt_ic2_l[0] = s->flt_ic2_l[1] = 0.0f;
@@ -320,14 +322,14 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
             if (s->spiral_head_a >= W)
                 s->spiral_head_a -= W;
 
-            float fb_l = sc_pfx_soft_sat(dl * feedback);
-            float fb_r = sc_pfx_soft_sat(dr * feedback);
+            float fb_l = s->controlled ? sc_pfx_soft_clip(dl * feedback) : sc_pfx_soft_sat(dl * feedback);
+            float fb_r = s->controlled ? sc_pfx_soft_clip(dr * feedback) : sc_pfx_soft_sat(dr * feedback);
 
             s->buf_l[wpos] = sc_pfx_state(in_l + fb_l);
             s->buf_r[wpos] = sc_pfx_state(in_r + fb_r);
 
-            out_l = in_l + dl * 0.70f;
-            out_r = in_r + dr * 0.70f;
+            out_l = in_l + (s->controlled ? sc_pfx_soft_clip(dl) : dl * 0.70f);
+            out_r = in_r + (s->controlled ? sc_pfx_soft_clip(dr) : dr * 0.70f);
             break;
         }
 
@@ -373,14 +375,14 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
             s->pe_lp_l = sc_pfx_state(s->pe_lp_l + 0.40f * (mix_l - s->pe_lp_l));
             s->pe_lp_r = sc_pfx_state(s->pe_lp_r + 0.40f * (mix_r - s->pe_lp_r));
 
-            float fb_l = sc_pfx_soft_sat(s->pe_lp_l * (s->controlled ? feedback : 0.65f));
-            float fb_r = sc_pfx_soft_sat(s->pe_lp_r * (s->controlled ? feedback : 0.65f));
+            float fb_l = s->controlled ? sc_pfx_soft_clip(s->pe_lp_l * feedback) : sc_pfx_soft_sat(s->pe_lp_l * 0.65f);
+            float fb_r = s->controlled ? sc_pfx_soft_clip(s->pe_lp_r * feedback) : sc_pfx_soft_sat(s->pe_lp_r * 0.65f);
 
             s->buf_l[wpos] = sc_pfx_state(in_l + fb_l);
             s->buf_r[wpos] = sc_pfx_state(in_r + fb_r);
 
-            out_l = in_l + s->pe_lp_l * 0.65f;
-            out_r = in_r + s->pe_lp_r * 0.65f;
+            out_l = in_l + (s->controlled ? sc_pfx_soft_clip(s->pe_lp_l) : s->pe_lp_l * 0.65f);
+            out_r = in_r + (s->controlled ? sc_pfx_soft_clip(s->pe_lp_r) : s->pe_lp_r * 0.65f);
             break;
         }
 
@@ -455,18 +457,21 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
             s->dub_lp_l = sc_pfx_state(s->dub_lp_l + lc * (bpl - s->dub_lp_l));
             s->dub_lp_r = sc_pfx_state(s->dub_lp_r + lc * (bpr - s->dub_lp_r));
 
-            /* Calibrated -1.25 dB/repeat decay at param=0.5 (fb=0.866 max throw), modulated by param */
-            float fb = 0.78f + amt * 0.086f + (param - 0.5f) * 0.16f;
+            /* Calibrated club-level feedback with unity-below-0.80 soft-clip (avoids x/(1+|x|) -6 dB collapse) */
+            float fb = 0.78f + amt * 0.10f + (param - 0.5f) * 0.16f;
             if (fb < 0.25f) fb = 0.25f;
-            if (fb > 0.90f) fb = 0.90f;
-            s->buf_l[wpos] = sc_pfx_state(in_l * 0.85f + sc_pfx_soft_sat(s->dub_lp_l * 0.98f) * fb);
-            s->buf_r[wpos] = sc_pfx_state(in_r * 0.85f + sc_pfx_soft_sat(s->dub_lp_r * 0.98f) * fb);
+            if (fb > 0.89f) fb = 0.89f;
+            float in_send = 0.92f;
+            if (s->dub_fade < 64u)
+                in_send *= (float)(++s->dub_fade) * (1.0f / 64.0f);
+            s->buf_l[wpos] = sc_pfx_state(in_l * in_send + sc_pfx_soft_clip(s->dub_lp_l) * fb);
+            s->buf_r[wpos] = sc_pfx_state(in_r * in_send + sc_pfx_soft_clip(s->dub_lp_r) * fb);
 
-            /* Constant-loudness dry/wet throw (whole signal; see sc_pfx_replaces_dry) */
-            float wet_g = (0.36f + amt * 0.26f) * (1.0f - 0.06f * amt * amt);
-            float dub_dry = 1.0f - 0.24f * amt;
-            out_l = sc_pfx_soft_clip(in_l * dub_dry + sc_pfx_soft_sat(s->dub_lp_l * 1.15f) * wet_g);
-            out_r = sc_pfx_soft_clip(in_r * dub_dry + sc_pfx_soft_sat(s->dub_lp_r * 1.15f) * wet_g);
+            /* Bold Pioneer DJM Dub Echo dry/wet throw (whole signal; see sc_pfx_replaces_dry) */
+            float wet_g = 0.48f + amt * 0.44f;
+            float dub_dry = 1.0f - 0.28f * amt;
+            out_l = sc_pfx_soft_clip(in_l * dub_dry + sc_pfx_soft_clip(s->dub_lp_l) * wet_g);
+            out_r = sc_pfx_soft_clip(in_r * dub_dry + sc_pfx_soft_clip(s->dub_lp_r) * wet_g);
             break;
         }
 
@@ -507,19 +512,19 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
             s->space_lp_l = sc_pfx_state(s->space_lp_l + lc * (hpl - s->space_lp_l));
             s->space_lp_r = sc_pfx_state(s->space_lp_r + lc * (hpr - s->space_lp_r));
 
-            float fb = 0.74f + amt * 0.09f + (param - 0.5f) * 0.16f;
+            float fb = 0.62f + amt * 0.12f + (param - 0.5f) * 0.16f;
             if (fb < 0.25f) fb = 0.25f;
-            if (fb > 0.87f) fb = 0.87f;
-            s->buf_l[wpos] = sc_pfx_state(dl * 0.74f + sc_pfx_soft_sat(s->space_lp_l * 0.96f) * fb);
-            s->buf_r[wpos] = sc_pfx_state(dr * 0.74f + sc_pfx_soft_sat(s->space_lp_r * 0.96f) * fb);
+            if (fb > 0.78f) fb = 0.78f;
+            s->buf_l[wpos] = sc_pfx_state(dl * 0.78f + sc_pfx_soft_clip(s->space_lp_l) * fb);
+            s->buf_r[wpos] = sc_pfx_state(dr * 0.78f + sc_pfx_soft_clip(s->space_lp_r) * fb);
 
-            /* Cross-coupled stereo width + constant-loudness dry ducking (whole signal; see sc_pfx_replaces_dry) */
-            float wet_l = 0.78f * s->space_lp_l + 0.36f * s->space_lp_r;
-            float wet_r = 0.78f * s->space_lp_r + 0.36f * s->space_lp_l;
-            float sp_out = (0.76f + ccw * 0.32f + cw * 0.44f) * (1.0f - 0.05f * amt * amt);
+            /* Cross-coupled stereo width + bold Pioneer DJM Space wash (whole signal; see sc_pfx_replaces_dry) */
+            float wet_l = 0.80f * s->space_lp_l + 0.36f * s->space_lp_r;
+            float wet_r = 0.80f * s->space_lp_r + 0.36f * s->space_lp_l;
+            float sp_out = 0.72f + ccw * 0.28f + cw * 0.42f;
             float sp_dry = 1.0f - 0.30f * amt;
-            out_l = sc_pfx_soft_clip(in_l * sp_dry + sc_pfx_soft_sat(wet_l * 1.25f) * sp_out);
-            out_r = sc_pfx_soft_clip(in_r * sp_dry + sc_pfx_soft_sat(wet_r * 1.25f) * sp_out);
+            out_l = sc_pfx_soft_clip(in_l * sp_dry + sc_pfx_soft_clip(wet_l * 1.10f) * sp_out);
+            out_r = sc_pfx_soft_clip(in_r * sp_dry + sc_pfx_soft_clip(wet_r * 1.10f) * sp_out);
             break;
         }
 

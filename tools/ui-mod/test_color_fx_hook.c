@@ -647,6 +647,64 @@ int main(void) {
         assert(rms_cw_hi > 0.25 && rms_cw_lo < rms_cw_hi * 0.08);
     }
     set_ctrl_type(0, NULL);
+    cfx_slot = CFX_SLOT_ALL;
+    cfx_style = 0;
+
+    // 5i. Club-level Color FX wet strength regression (0.70 amplitude burst at half-knob 0.75/0.25):
+    //     Dub Echo and Space must not suffer amt^2 double-attenuation or soft_sat feedback collapse,
+    //     and Spiral / Pitch Echo must deliver strong wet presence without clipping (>1.0).
+    cfx_process_original = (void *)copy_stock_process;
+    {
+        static const struct { int style; double min_tail_ratio; } strength_cases[] = {
+            {SC_PFX_DUB_ECHO, 0.22},
+            {SC_PFX_SPACE, 0.16},
+            {SC_PFX_SPIRAL, 0.25},
+            {SC_PFX_PITCH_ECHO, 0.22},
+        };
+        const double two_pi = 6.283185307179586;
+        for (unsigned cidx = 0; cidx < sizeof strength_cases / sizeof *strength_cases; ++cidx) {
+            int st = strength_cases[cidx].style;
+            cfx_style = st;
+            int post = cfx_is_post(st);
+            static const float half_knobs[2] = {0.25f, 0.75f};
+            for (unsigned side = 0; side < 2; ++side) {
+                knob(0, half_knobs[side]);
+                double burst_e = 0.0, tail_e = 0.0;
+                unsigned burst_n = 0, tail_n = 0;
+                // Feed 640 ms club-level 1 kHz burst (240 blocks * 128 @ 48 kHz = 30720 samples > 24000 delay),
+                // then measure the first 256 ms of decaying tail after silence.
+                for (unsigned b = 0; b < 340; ++b) {
+                    float il[FRAMES], ir[FRAMES], ml[FRAMES], mr[FRAMES], ol[FRAMES], orr[FRAMES];
+                    float *in[2] = {il, ir}, *mid[2] = {ml, mr}, *out[2] = {ol, orr};
+                    int active = b < 240;
+                    for (unsigned i = 0; i < FRAMES; ++i) {
+                        float x = active ? 0.70f * (float)sin(two_pi * 1000.0 * (double)(b * FRAMES + i) / 48000.0) : 0.0f;
+                        il[i] = x; ir[i] = x;
+                        ml[i] = mr[i] = ol[i] = orr[i] = 0.0f;
+                    }
+                    hook_cfx_process(ctl[0].node, 2, in, 2, mid, FRAMES, NULL, NULL);
+                    hook_cfx_process(ctl[0].spare, 2, mid, 2, out, FRAMES, NULL, NULL);
+                    for (unsigned i = 0; i < FRAMES; ++i) {
+                        assert(isfinite(ol[i]) && isfinite(orr[i]) && fabsf(ol[i]) <= 1.0f && fabsf(orr[i]) <= 1.0f);
+                        if (active) { burst_e += (double)il[i] * il[i]; burst_n++; }
+                        else { tail_e += (double)ol[i] * ol[i]; tail_n++; }
+                    }
+                }
+                double ratio = sqrt((tail_e / (double)tail_n) / (burst_e / (double)burst_n));
+                printf("5i style %d (%s, v=%.2f): club tail/dry=%.3f (min %.3f)\n",
+                       st, post ? "post" : "pre", half_knobs[side], ratio, strength_cases[cidx].min_tail_ratio);
+                assert(ratio >= strength_cases[cidx].min_tail_ratio);
+                knob(0, 0.50f);
+                for (unsigned b = 0; b < 40; ++b) {
+                    float z[FRAMES] = {0}, *zp[2] = {z, z};
+                    hook_cfx_process(ctl[0].node, 2, zp, 2, zp, FRAMES, NULL, NULL);
+                    hook_cfx_process(ctl[0].spare, 2, zp, 2, zp, FRAMES, NULL, NULL);
+                }
+                prepare();
+            }
+        }
+    }
+    cfx_process_original = (void *)stock_process;
     cfx_slot = CFX_SLOT_ECHO;
     cfx_style = 0;
 

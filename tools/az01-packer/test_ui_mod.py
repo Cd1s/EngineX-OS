@@ -1365,6 +1365,127 @@ class UiModSourceTest(unittest.TestCase):
         finally:
             bp.ROOT = old_root
 
+    def test_prime4_fx_continuous_knob_commits_without_popup_timeout_lag(self):
+        # Regression: PRIME 4 (JC11) has a continuous FX SELECT knob with no push switch
+        # (pushNote == -1). Waiting for scFxSelectTimeoutMs (3 s, or never in Manual=0) to
+        # commit froze DSP/OLED 2 on the old effect for 3 s and then killed Active=false.
+        qml = bp.FX_CONTROLLER
+        self.assertIn('property bool scFxPopupOpen: false', qml)
+        self.assertIn('id: scFxPxCommit', qml)
+        self.assertIn('onScFxActiveChanged:', qml)
+        self.assertIn('!scCtrl.scFxPopupOpen', qml)
+
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            edits = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+        djfx_code = "\n".join(rep for _, rep in edits["Skins/Embedded/Views/MainView/Fx/DJFx.qml"])
+        self.assertIn("djFx.scFxPopupOpen", djfx_code)
+        self.assertIn("onScCommittedIndexChanged: if (!djFx.scMixFxOpen && visible) current = scCommittedIndex", djfx_code)
+
+        # Execute the real QML controller functions in Node to verify exact state transitions.
+        start = qml.index("function scFxTurn(delta) {")
+        end = qml.index("property var scFxMix: null")
+        fn_block = qml[start:end]
+        script = f"""
+const assert = require('assert');
+const Config = {{ device: {{ hasDJFxContinuousKnobs: true }} }};
+const root = {{
+    scFxKnobStep: 3,
+    scFxSelectTimeoutMs: 3000,
+    calls: [],
+    scCall(arg, cb) {{
+        this.calls.push({{ arg, cb }});
+    }},
+}};
+let selectedCalls = [];
+let abortCalls = 0;
+let selectingCalls = 0;
+const djFxView = {{
+    selectionIndex: 17,
+    selectionPopoutVisible: false,
+    selecting() {{ selectingCalls++; this.selectionPopoutVisible = true; }},
+    selectEffect(idx) {{
+        selectedCalls.push(idx);
+        this.selectionIndex = idx;
+        this.selectionPopoutVisible = false;
+    }},
+    abortSelecting() {{ abortCalls++; this.selectionPopoutVisible = false; }},
+}};
+let scFxEnabled = true;
+const scFxStock = Array.from({{ length: 26 }}, (_, i) => i === 4 ? "Flanger" : "FX" + i);
+const scFxNames = scFxStock.concat(["Spiral (PX)", "Pitch Echo (PX)", "Slip Roll (PX)", "Dub Echo (PX)", "Space (PX)", "Jet Flanger (PX)"]);
+const scFxUnit = 2;
+const scFxPath = "/Engine/Mixer/DJFxUnit2/";
+let scFxIndex = -1, scFxSelected = -1, scFxRequest = 0, scFxBusy = false, scFxBrowsing = false;
+let scFxPopupOpen = false, scFxPendingCommit = -1, scFxQueued = -1, scFxQueuedKeepPopup = false;
+let scFxTurnAccum = 0, scFxTurnDir = 0, scFxHandshakePhase = 0, scFxSavedWet = 0, scFxChallengeB = 0, scFxMix = null;
+let published = [];
+function scFxPublishIndex() {{ published.push(scFxIndex); }}
+const scFxAutoCommit = {{ running: false, restart() {{ this.running = true; }}, stop() {{ this.running = false; }} }};
+const scFxPxCommit = {{ running: false, restart() {{ this.running = true; }}, stop() {{ this.running = false; }} }};
+const scFxHandshake = {{ start() {{}} }};
+const Planck = {{ getProperty() {{ return {{ translator: {{ value: 0.5 }} }}; }} }};
+function scFxFinish() {{
+    scFxHandshakePhase = 0; scFxBusy = false;
+    if (scFxQueued >= 0) {{
+        const next = scFxQueued, keep = scFxQueuedKeepPopup && scFxPopupOpen;
+        scFxQueued = -1; scFxQueuedKeepPopup = false;
+        scFxCommit(next, keep);
+    }}
+}}
+{fn_block}
+// 1. Turning CCW 3 ticks (default scFxKnobStep=3) from Reverse Verb (17) -> Reverb Drop (16):
+//    must commit immediately (0 ms) via selectEffect(16) while keeping scFxPopupOpen=true.
+scFxTurn(-1);
+assert.strictEqual(scFxPopupOpen, true);
+assert.strictEqual(selectedCalls.length, 0);
+scFxTurn(-1);
+scFxTurn(-1);
+assert.deepStrictEqual(selectedCalls, [16], 'stock->stock must commit immediately on knob move');
+assert.strictEqual(scFxPopupOpen, true, 'popup stays visible for scFxSelectTimeoutMs after instant commit');
+assert.strictEqual(scFxAutoCommit.running, true, 'popup auto-hide timer runs');
+assert.strictEqual(abortCalls, 0, 'instant commit must not call abortSelecting while popup stays open');
+
+// 2. Manual popup mode (scFxSelectTimeoutMs = 0) on continuous knob STILL commits immediately!
+root.scFxSelectTimeoutMs = 0;
+scFxTurn(-1); scFxTurn(-1); scFxTurn(-1);
+assert.deepStrictEqual(selectedCalls, [16, 15], 'Manual popup timeout must still commit stock effect immediately');
+assert.strictEqual(scFxPopupOpen, true);
+assert.strictEqual(scFxAutoCommit.running, false);
+
+// 3. Turning onto Spiral (PX) (index 26) schedules short scFxPxCommit (150 ms) without HTTP spam,
+//    then committing keeps popup open; leaving PX back to stock commits immediately.
+root.scFxSelectTimeoutMs = 3000;
+root.scFxKnobStep = 1;
+scFxIndex = 25;
+scFxTurn(1);
+assert.strictEqual(scFxIndex, 26);
+assert.strictEqual(scFxPxCommit.running, true, 'PX target schedules 150 ms settle commit');
+assert.strictEqual(scFxPendingCommit, 26);
+assert.strictEqual(root.calls.length, 0, 'spinning across PX does not flood HTTP before 150 ms settle');
+scFxCommit(26, scFxPopupOpen);
+assert.strictEqual(root.calls.length, 1);
+assert.strictEqual(root.calls[0].arg, 'fxUnit=2&fxMode=1');
+root.calls[0].cb({{ fxBind: false }});
+assert.strictEqual(scFxSelected, 26);
+assert.strictEqual(scFxPopupOpen, true, 'PX commit keeps popup open');
+// Leaving PX (26) back to stock (25) commits immediately (fxMode=0) without extra 150 ms wait:
+scFxTurn(-1);
+assert.strictEqual(scFxIndex, 25);
+assert.strictEqual(scFxPxCommit.running, false);
+assert.strictEqual(root.calls.length, 2);
+assert.strictEqual(root.calls[1].arg, 'fxUnit=2&fxMode=0');
+root.calls[1].cb({{}});
+assert.strictEqual(scFxSelected, -1);
+assert.strictEqual(selectedCalls[selectedCalls.length - 1], 25);
+assert.strictEqual(scFxPopupOpen, true);
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
     def test_shadow_layer_deck_binding_waits_for_construction(self):
         # Walking the ancestors while parent/deckData were still being set up made Qt log
         # 'Binding loop detected for property "deck"' for every track, performance and mini-deck layer.

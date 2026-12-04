@@ -1232,9 +1232,23 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
     if (want_post ? main : !main) return;
     c->dsp_post = want_post;
     float time = cfx_uses_knob_time(style) ? sc_pfx_unit(v) : 0.5f;
-    float wet = (style == SC_PFX_FILTER) ? (amount < 0.08f ? amount * (1.0f / 0.08f) : 1.0f) : amount;
+    float wet;
+    float param = 0.5f;
+    if (style == SC_PFX_FILTER) {
+        wet = amount < 0.08f ? amount * (1.0f / 0.08f) : 1.0f;
+    } else if (cfx_is_post(style)) {
+        /* Dub Echo and Space already shape wet depth & dry ducking from bipolar knob `time`;
+         * ramp outer wet to 1.0 over 0..35% travel so the knob isn't double-attenuated (amt^2). */
+        wet = amount < 0.35f ? amount * (1.0f / 0.35f) : 1.0f;
+    } else {
+        /* Spiral / Pitch Echo / Slip Roll: concave DJM-style wet curve (75% wet at half knob)
+         * and bold feedback scaling (0.65..0.82) matching classic Pioneer Color FX presence. */
+        float rem = 1.0f - amount;
+        wet = 1.0f - rem * rem;
+        param = 0.72f + 0.24f * amount;
+    }
     c->dsp_time = time;
-    (void)sc_pfx_process(&c->dsp, out[0], out[1], (unsigned)frames, style, time, 0.5f, wet);
+    (void)sc_pfx_process(&c->dsp, out[0], out[1], (unsigned)frames, style, time, param, wet);
 }
 
 /* Ordinary worker only: clears the Color FX banks and publishes the marker the UI pack and

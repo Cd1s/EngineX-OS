@@ -133,11 +133,30 @@ FX_CONTROLLER = r'''
         : "/Engine/Mixer/Channel" + (scFxUnit - 2) + "/DJFx/"
     readonly property var scFxType: Planck.getProperty(scFxPath + "Type")
     readonly property string scFxTypeName: scFxType && scFxType.translator ? scFxType.translator.string : ""
+    readonly property var scFxActiveProp: Planck.getProperty(scFxPath + "Active")
+    readonly property bool scFxActive: !!(scFxActiveProp && scFxActiveProp.translator && scFxActiveProp.translator.state)
     onScFxTypeNameChanged: {
         if (scFxSelected >= 0 && !scFxBusy && scFxTypeName !== "Flanger") {
             scFxSelected = -1; scFxIndex = djFxView ? djFxView.selectionIndex : -1
             scFxPublishIndex()
             root.scCall("fxUnit=" + scFxUnit + "&fxMode=0")
+        }
+    }
+    onScFxActiveChanged: {
+        if (scFxActive && scFxPopupOpen) {
+            scFxAutoCommit.stop()
+            if (scFxPxCommit.running && scFxPendingCommit >= 0) {
+                const idx = scFxPendingCommit
+                scFxPxCommit.stop()
+                scFxPendingCommit = -1
+                scFxCommit(idx, false)
+            } else {
+                scFxPopupOpen = false
+                scFxBrowsing = false
+                scFxTurnAccum = 0
+                scFxTurnDir = 0
+                if (djFxView && djFxView.selectionPopoutVisible) djFxView.abortSelecting()
+            }
         }
     }
     Connections {
@@ -149,8 +168,10 @@ FX_CONTROLLER = r'''
             }
         }
         function onSelectionPopoutVisibleChanged() {
-            if (scCtrl.djFxView && !scCtrl.djFxView.selectionPopoutVisible) {
+            if (scCtrl.djFxView && !scCtrl.djFxView.selectionPopoutVisible && !scCtrl.scFxPopupOpen) {
                 scFxAutoCommit.stop()
+                scFxPxCommit.stop()
+                scCtrl.scFxPendingCommit = -1
                 scCtrl.scFxBrowsing = false
                 scCtrl.scFxTurnAccum = 0
                 scCtrl.scFxTurnDir = 0
@@ -188,23 +209,50 @@ FX_CONTROLLER = r'''
     property int scFxRequest: 0
     property bool scFxBusy: false
     property bool scFxBrowsing: false
+    property bool scFxPopupOpen: false
+    property int scFxPendingCommit: -1
     property int scFxQueued: -1
+    property bool scFxQueuedKeepPopup: false
     property int scFxTurnAccum: 0
     property int scFxTurnDir: 0
     Timer {
         interval: 2000; running: scCtrl.scFxBusy
         onTriggered: {
             ++scCtrl.scFxRequest
-            scCtrl.scFxBusy = false; scCtrl.scFxQueued = -1
+            scCtrl.scFxBusy = false; scCtrl.scFxQueued = -1; scCtrl.scFxQueuedKeepPopup = false
             scCtrl.scFxIndex = scCtrl.scFxSelected
             scCtrl.scFxPublishIndex()
+        }
+    }
+    Timer {
+        id: scFxPxCommit
+        interval: 150
+        onTriggered: {
+            if (scCtrl.scFxPendingCommit >= 0) {
+                const idx = scCtrl.scFxPendingCommit
+                scCtrl.scFxPendingCommit = -1
+                scCtrl.scFxCommit(idx, scCtrl.scFxPopupOpen)
+            }
         }
     }
     Timer {
         id: scFxAutoCommit
         interval: root.scFxSelectTimeoutMs > 0 ? root.scFxSelectTimeoutMs : 3000
         onTriggered: {
-            if (root.scFxSelectTimeoutMs > 0 && scCtrl.scFxBrowsing && scCtrl.scFxIndex >= 0) {
+            if (Config.device.hasDJFxContinuousKnobs) {
+                if (scFxPxCommit.running && scCtrl.scFxPendingCommit >= 0) {
+                    const idx = scCtrl.scFxPendingCommit
+                    scFxPxCommit.stop()
+                    scCtrl.scFxPendingCommit = -1
+                    scCtrl.scFxCommit(idx, false)
+                } else {
+                    scCtrl.scFxPopupOpen = false
+                    scCtrl.scFxBrowsing = false
+                    scCtrl.scFxTurnAccum = 0
+                    scCtrl.scFxTurnDir = 0
+                    if (scCtrl.djFxView && scCtrl.djFxView.selectionPopoutVisible) scCtrl.djFxView.abortSelecting()
+                }
+            } else if (root.scFxSelectTimeoutMs > 0 && scCtrl.scFxBrowsing && scCtrl.scFxIndex >= 0) {
                 scCtrl.scFxAccept(scCtrl.scFxIndex)
             }
         }
@@ -215,7 +263,12 @@ FX_CONTROLLER = r'''
             if (root.scFxSelectTimeoutMs <= 0) scFxAutoCommit.stop()
         }
     }
-    function scFxStopAutoCommit() { scFxAutoCommit.stop() }
+    function scFxStopAutoCommit() {
+        scFxAutoCommit.stop()
+        scFxPxCommit.stop()
+        scFxPendingCommit = -1
+        scFxPopupOpen = false
+    }
     function scFxSetReady() {
         if (scFxReady && scFxReady.translator) scFxReady.translator.state = scFxEnabled
     }
@@ -233,11 +286,14 @@ FX_CONTROLLER = r'''
         if (!scFxEnabled || !djFxView || !delta) return
         const dir = delta > 0 ? 1 : -1
         const step = Math.max(1, root.scFxKnobStep || 3)
+        const continuous = Config.device.hasDJFxContinuousKnobs
+        let moved = false
         if (!scFxBrowsing) {
             let cur = scFxIndex >= 0 ? scFxIndex : (scFxSelected >= 0 ? scFxSelected : djFxView.selectionIndex)
             scFxIndex = cur
             scFxPublishIndex()
             scFxBrowsing = true
+            if (continuous) scFxPopupOpen = true
             if (djFxView) djFxView.selecting()
             if (root.scFxSelectTimeoutMs > 0) scFxAutoCommit.restart()
             else scFxAutoCommit.stop()
@@ -248,44 +304,67 @@ FX_CONTROLLER = r'''
                 if (next !== cur) {
                     scFxIndex = next
                     scFxPublishIndex()
+                    moved = true
                 }
             } else {
                 scFxTurnAccum = 1
             }
-            return
-        }
-        if (root.scFxSelectTimeoutMs > 0) scFxAutoCommit.restart()
-        else scFxAutoCommit.stop()
-        if (scFxTurnDir !== dir) {
-            scFxTurnDir = dir
+        } else {
+            if (continuous) scFxPopupOpen = true
+            if (root.scFxSelectTimeoutMs > 0) scFxAutoCommit.restart()
+            else scFxAutoCommit.stop()
+            if (scFxTurnDir !== dir) {
+                scFxTurnDir = dir
+                scFxTurnAccum = Math.floor(step / 2)
+            }
+            scFxTurnAccum += 1
+            if (scFxTurnAccum < step) return
             scFxTurnAccum = 0
+            let at = scFxIndex >= 0 ? scFxIndex : (scFxSelected >= 0 ? scFxSelected : djFxView.selectionIndex)
+            const next = Math.max(0, Math.min(scFxNames.length - 1, at + dir))
+            if (next === at) return
+            scFxIndex = next
+            scFxPublishIndex()
+            moved = true
         }
-        scFxTurnAccum += 1
-        if (scFxTurnAccum < step) return
-        scFxTurnAccum = 0
-        let at = scFxIndex >= 0 ? scFxIndex : (scFxSelected >= 0 ? scFxSelected : djFxView.selectionIndex)
-        const next = Math.max(0, Math.min(scFxNames.length - 1, at + dir))
-        if (next === at) return
-        scFxIndex = next
-        scFxPublishIndex()
+        if (!moved || !continuous) return
+        const next = scFxIndex
+        const nextMode = next >= scFxStock.length ? next - scFxStock.length + 1 : 0
+        if (!nextMode) {
+            scFxPxCommit.stop()
+            scFxPendingCommit = -1
+            scFxCommit(next, true)
+        } else {
+            scFxPendingCommit = next
+            scFxPxCommit.restart()
+        }
     }
     function scFxAccept(index) {
+        scFxCommit(index, false)
+    }
+    function scFxCommit(index, keepPopup) {
         if (!djFxView || index < 0 || index >= scFxNames.length) return
-        scFxAutoCommit.stop()
-        scFxTurnAccum = 0
-        scFxTurnDir = 0
+        const keep = !!keepPopup
+        scFxPxCommit.stop()
+        scFxPendingCommit = -1
+        if (!keep) {
+            scFxAutoCommit.stop()
+            scFxPopupOpen = false
+            scFxTurnAccum = 0
+            scFxTurnDir = 0
+        }
         if (!scFxEnabled) { djFxView.selectEffect(index); return }
         const mode = index >= scFxStock.length ? index - scFxStock.length + 1 : 0
         if (!mode && scFxSelected < 0) {
             scFxIndex = index
             scFxSelected = -1
-            scFxBrowsing = false
+            scFxBrowsing = keep
             scFxPublishIndex()
             djFxView.selectEffect(index)
-            djFxView.abortSelecting()
+            if (!keep) djFxView.abortSelecting()
             return
         }
-        if (scFxBusy) { scFxQueued = index; return }
+        if (scFxBusy) { scFxQueued = index; scFxQueuedKeepPopup = keep; return }
         const request = ++scFxRequest
         scFxIndex = index
         scFxBusy = true
@@ -297,7 +376,8 @@ FX_CONTROLLER = r'''
                 return
             }
             scFxSelected = mode ? index : -1
-            scFxBrowsing = false
+            const stayOpen = keep && scFxPopupOpen
+            scFxBrowsing = stayOpen
             scFxPublishIndex()
             if (!mode || reply.fxBind) djFxView.selectEffect(mode ? scFxStock.indexOf("Flanger") : index)
             if (mode && reply.fxBind) {
@@ -309,7 +389,7 @@ FX_CONTROLLER = r'''
                 scFxHandshakePhase = 1
                 scFxHandshake.start()
             } else scFxFinish()
-            djFxView.abortSelecting()
+            if (!stayOpen) djFxView.abortSelecting()
         })
     }
     property var scFxMix: null
@@ -340,7 +420,13 @@ FX_CONTROLLER = r'''
     function scFxFinish() {
         scFxHandshakePhase = 0
         scFxBusy = false
-        if (scFxQueued >= 0) { const next = scFxQueued; scFxQueued = -1; scFxAccept(next) }
+        if (scFxQueued >= 0) {
+            const next = scFxQueued
+            const keep = scFxQueuedKeepPopup && scFxPopupOpen
+            scFxQueued = -1
+            scFxQueuedKeepPopup = false
+            scFxCommit(next, keep)
+        }
     }
     ActionTranslatorStateChangeNotifier {
         prop: scCtrl.scFxProps && Planck.getProperty("/GUI/Scripted/" + scCtrl.scFxBus + "Plus")
@@ -388,6 +474,7 @@ FX_SELECTOR = r'''
     readonly property var scFxNames: scMixFxOpen ? scMixFxList : (scFxController ? scFxController.scFxNames : (djFxView ? Array.from(djFxView.effectsNames) : []))
     readonly property int scFxIndex: scFxController ? scFxController.scFxIndex : -1
     readonly property int scFxSelected: scFxController ? scFxController.scFxSelected : -1
+    readonly property bool scFxPopupOpen: scFxController ? scFxController.scFxPopupOpen : false
     function scFxRegister() { if (scFxController && djFxView) scFxController.djFxView = djFxView }
     onScFxControllerChanged: scFxRegister()
     onDjFxViewChanged: scFxRegister()
@@ -16286,6 +16373,8 @@ def edits(dev: bool):
     out[ROOT + "Views/MainView/Fx/DJFx.qml"] = [
         ("import Planck 1.0", "import Planck 1.0\nimport Common"),
         ("    property string indicator\n", "    property string indicator\n" + FX_SELECTOR),
+        ("    onSuppressPopupsChanged: djFxView && djFxView.onSuppressPopups(suppressPopups)\n",
+         "    onSuppressPopupsChanged: { if (suppressPopups && djFx.scFxController) djFx.scFxController.scFxStopAutoCommit(); djFxView && djFxView.onSuppressPopups(suppressPopups) }\n"),
         ("    Button {\n        Layout.minimumWidth: 160\n", FX_ASSIGN_BADGE + "    Button {\n        Layout.minimumWidth: 160\n"),
         ("        enabled: djFxView && djFxView.selectParameter && djFxView.selectParameter.isTouchable\n",
          "        enabled: (djFxView && djFxView.selectParameter && djFxView.selectParameter.isTouchable) || Config.audio.fx.hasNHFx\n"),
@@ -16295,6 +16384,8 @@ def edits(dev: bool):
          "                model: djFx.scFxNames"),
         ("index: djFxView ? djFxView.selectionIndex : 0",
          "index: djFx.scMixFxOpen ? djFx.scMixFxCurrentIndex() : (djFx.scFxIndex >= 0 ? djFx.scFxIndex : (djFxView ? djFxView.selectionIndex : 0))\n"
+         "                readonly property int scCommittedIndex: djFx.scFxSelected >= 0 ? djFx.scFxSelected : (djFxView ? djFxView.selectionIndex : 0)\n"
+         "                onScCommittedIndexChanged: if (!djFx.scMixFxOpen && visible) current = scCommittedIndex\n"
          "                onIndexChanged: if (djFx.scMixFxOpen && visible) current = index"),
         ("onAccepted: result => djFxView.selectEffect(result)", "onAccepted: result => djFx.scFxAccept(result)"),
         ("onRejected: djFxView.abortSelecting()", "onRejected: djFx.scFxAbort()"),
@@ -16303,7 +16394,7 @@ def edits(dev: bool):
          "                    djFxView.selectionPopoutVisible &&\n"
          "                    !djFx.suppressPopups\n",
          "                visible: (Config.device.hasSideScreens || playerViewVisible) &&\n"
-         "                    ((djFxView && djFxView.selectionPopoutVisible) || djFx.scMixFxOpen) &&\n"
+         "                    ((djFxView && djFxView.selectionPopoutVisible) || djFx.scFxPopupOpen || djFx.scMixFxOpen) &&\n"
          "                    !djFx.suppressPopups\n"),
         ("                    djFxView.isSelecting = visible\n",
          "                    if (djFxView && !djFx.scMixFxOpen) djFxView.isSelecting = visible\n"),
