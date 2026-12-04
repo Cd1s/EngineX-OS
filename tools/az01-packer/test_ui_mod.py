@@ -18677,6 +18677,14 @@ console.log('OK');
 """
         self.assertIn("OK", self._node(script))
 
+    def test_list_entry_narrow_spinbox_fallback(self):
+        edits = bp.edits(dev=False)
+        entry_edits = edits[bp.ROOT + "Views/ControlCenter/Tabs/Preferences/Entries/Base/ListEntry.qml"]
+        stock = "property int style: narrow && values.length > 4 ? ListEntryStyles.Style.SpinBox : ListEntryStyles.Style.Row"
+        repl = dict(entry_edits).get(stock)
+        self.assertIsNotNone(repl)
+        self.assertIn("entryWidth * values.length > 400", repl)
+
 
 if __name__ == "__main__":
     unittest.main()

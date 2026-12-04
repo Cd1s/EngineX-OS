@@ -11825,6 +11825,8 @@ def edits(dev: bool):
              "        }\n"),
         ],
         prefs + "Entries/Base/ListEntry.qml": [
+            ("property int style: narrow && values.length > 4 ? ListEntryStyles.Style.SpinBox : ListEntryStyles.Style.Row",
+             "property int style: narrow && (values.length > 4 || (values && entryWidth * values.length > 400)) ? ListEntryStyles.Style.SpinBox : ListEntryStyles.Style.Row"),
             ("function isSelected(text) {", "function isSelected(value) {"),
             ("return entry.currentValue === text\n", "return entry.currentValue === value\n"),
             ("entry.currentValue.includes(text)", "entry.currentValue.includes(value)"),
