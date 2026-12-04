@@ -29,3 +29,8 @@
 - No breaking changes to public APIs
 - Follow existing code style and patterns
 - Zero `TODO`, `FIXME`, `unimplemented!()`, `pass` stubs
+
+## Change Log
+- 2026-12-05 — Audit of the whole repository found 10 bugs: 5 Track A (BPMStore `spotifySearch` race and `enqueuePreview` channel leak, AppleMusic.developerToken lock-order deadlock, Spotify.CompletePKCE token-save/rollback race, Rekordbox SQLite missing `PRAGMA foreign_keys = ON`) and 5 Track B (SoundCloud `HasGoPlus` package mutex, SoundCloud `webClientID` cache never invalidated, `SaveJSON` concurrent write corruption, dbhealer unbounded WAL checkpoint). Fixes landed in `pkg/providers`, `pkg/dbhealer` and `pkg/rekordbox` with regression tests for Track B.
+- 2026-12-05 — `cmd/enginex-installer` `TestSigpipeStdoutSubprocess` env-gated with `need(...)` like its sibling mode B tests; `go vet ./...`, `go build ./...`, providers `-race` suite and the cmd test packages pass; the dbhealer `-race` suite passes with `-timeout 900s`.
+- 2026-12-05 — SPEC.md, PLAN.md, PROGRESS.md and AUDIT.md synchronised with the fixes (the three READMEs already carry the 5.4.0.1 user-facing content and stay in sync).

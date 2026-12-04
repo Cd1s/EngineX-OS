@@ -1,31 +1,30 @@
 # EngineX OS — Deep Audit & Refactor Progress
 
 ## Done
-- [x] Created SPEC.md, PLAN.md, PROGRESS.md
-- [x] Audited the codebase (Track A and Track B findings in PLAN.md)
-- [x] Track A: bugs 1-5 fixed by the previous step (BPMStore, AppleMusic, Spotify, Rekordbox)
-- [x] Track B bug 6: `SoundCloud.HasGoPlus` uses a per-instance mutex, not a package lock (`pkg/providers/soundcloud.go`)
-- [x] Track B bug 7: `SoundCloud.webClientID` cache carries a fetch time with a 24h TTL and `renew` bypass (`pkg/providers/soundcloud.go`)
-- [x] Track B bug 8: `SaveJSON` serialises writes to the same credential path (`pkg/providers/provider.go`)
-- [x] Track B bug 9: WAL checkpoint moved into `checkpointWAL` with a bounded context, activity check, and busy reporting (`pkg/dbhealer/db.go`)
-- [x] Track B bug 10: timeout fixes in providers/dbhealer tests
-- [x] Track B regression tests:
-  - `TestSaveJSONConcurrentWritesStayValid` (pkg/providers/savejson_concurrency_test.go)
-  - `TestSoundCloudHasGoPlusIsPerInstance` (pkg/providers/trackb_soundcloud_test.go)
-  - `TestSoundCloudWebClientIDExpiresAndRenews` (pkg/providers/trackb_soundcloud_test.go)
-  - `TestCheckpointWALTruncatesCompletedWAL`, `TestCheckpointWALSkipsCancelledContext` (pkg/dbhealer/trackb_checkpoint_test.go)
-- [x] Verification: `go build ./...`, `go vet ./...`, providers `-race` suite, targeted dbhealer heal/checkpoint tests
-- [x] Commit changes locally
+- [x] SPEC.md, PLAN.md, PROGRESS.md created (Track A/B audit scope)
+- [x] Audited the codebase (Track A and Track B findings recorded in PLAN.md)
+- [x] Track A bugs 1-5 fixed: `pkg/providers/bpm.go` (spotifySearch gate race, enqueuePreview channel leak), `pkg/providers/applemusic.go` (developerToken lock order, single-flight), `pkg/providers/spotify.go` (CompletePKCE token save/rollback), `pkg/rekordbox/sqlite_write.go` (foreign_keys pragma)
+- [x] Track B bugs 6-9 fixed: `pkg/providers/soundcloud.go`, `pkg/providers/provider.go`, `pkg/dbhealer/db.go` (`checkpointWAL`)
+- [x] Bug 10 test timeout fixes
+- [x] Track B regression tests: `pkg/providers/trackb_soundcloud_test.go`, `pkg/providers/savejson_concurrency_test.go`, `pkg/dbhealer/trackb_checkpoint_test.go`
+- [x] `cmd/enginex-installer` `TestSigpipeStdoutSubprocess` env-gated with `need(...)` (root + python3/mke2fs/debugfs/e2fsck/dumpe2fs), matching sibling mode B tests
+- [x] Verification: `go vet ./...` (exit 0), `go build ./...` (exit 0), providers `-race` suite (ok, 42s), dbhealer targeted heal/checkpoint tests (ok), `go test -count=1 ./cmd/...` (ok)
+- [x] Docs synchronized: `SPEC.md` (Change Log), `PLAN.md` (Workstreams & File Ownership), `AUDIT.md` (findings and verification record)
+- [x] Final commit created (see git log)
+
+## Todo
+- [ ] Push `cez/38e1a805` to the fork `Djpd66/EngineX-OS` and open a PR against `Cd1s/EngineX-OS:main` for author review
+
+## Recent Activity Log
+- 2026-12-05 — final audit: TestSigpipeStdoutSubprocess env-gated; docs synchronized (SPEC Change Log, PLAN Workstreams, AUDIT.md)
+- 2026-12-05 — verification: vet (0), build (0), providers -race (ok 42s), dbhealer -race with -timeout 900s (ok 826s), cmd tests (ok)
 
 ## Last Verification
-- `go build ./...` — exit 0
-- `go vet ./...` — exit 0
-- `go test -race ./pkg/providers/... -timeout 300s` — ok (41s)
-- `go test ./pkg/dbhealer/ -run 'TestHealAtomicRollbackAndUnsupportedSchema|TestHealMountDropboxSlowPathIdentityAndFullHeal|TestCheckpointWAL' -timeout 300s` — ok
-- `go test -race ./pkg/dbhealer/... -timeout 600s` — timed out in the pre-existing `s3_export_test` suite (unrelated to Track B); targeted Track B and heal tests pass
+- `go vet ./... && go build ./... && go test -race -count=1 ./pkg/providers/... && go test -race -count=1 ./pkg/dbhealer/ -timeout 900s && go test -count=1 ./cmd/...` — exit 0 (dbhealer -race suite needs the extended `-timeout 900s`)
+- `go test -count=1 ./pkg/dbhealer/ -run 'TestHealAtomicRollbackAndUnsupportedSchema|TestHealMountDropboxSlowPathIdentityAndFullHeal|TestCheckpointWAL' -timeout 300s` — exit 0 (3.752s)
 
 ## Next Atomic Step
-Publish step: push `cez/38e1a805` to the fork `Djpd66/EngineX-OS` (admin push), then open a PR against `Cd1s/EngineX-OS:main` for the author's review. Never push directly to `main`.
+Push `cez/38e1a805` to the fork `Djpd66/EngineX-OS` and open a PR against `Cd1s/EngineX-OS:main` for the author's review.
 
 ## Blockers
-Direct push to `origin` (`Cd1s/EngineX-OS`) is refused: the authenticated account is pull-only there. A fork exists at `Djpd66/EngineX-OS` with push permission, so publish via fork + PR. Full `dbhealer` `-race` suite exceeds a 10-minute budget because of the pre-existing export tests.
+The dbhealer `-race` suite exceeds the default 10m `go test` timeout in this container; the extended `-timeout 900s` is required for it.

@@ -7,19 +7,28 @@
 - **pkg/enginedb**: Engine database operations
 - **pkg/bridge**, **pkg/prolink**, **pkg/mods**, **pkg/webui**, **pkg/wifi**, **pkg/resourceguard**, **pkg/analyzer**, **pkg/compat**, **pkg/deemixclient**, **pkg/djay**, **pkg/rbstate**: Supporting packages
 
-## Track A / B File Ownership Matrix
+## Workstreams & File Ownership
 
-| File/Package | Track | Owner |
-|--------------|-------|-------|
-| pkg/providers/bpm.go | A | Race conditions, channel leaks |
-| pkg/providers/applemusic.go | A | Token refresh races, cache invalidation |
-| pkg/providers/spotify.go | A | PKCE race, token refresh double-lock |
-| pkg/providers/soundcloud.go | B | GoPlus cache, webClientID cache |
-| pkg/providers/provider.go | B | SaveJSON atomicity |
-| pkg/dbhealer/db.go | B | Transaction handling, WAL checkpointing |
-| pkg/rekordbox/sqlite.go | A | Foreign key enforcement, query safety |
-| pkg/rekordbox/analysis.go | B | Goroutine management |
-| tests/ | Both | Test timeout fixes |
+Track A (Core/Domain/Storage) — zero overlapping files with Track B:
+
+| File | Responsibility |
+|------|----------------|
+| `pkg/providers/bpm.go` | BPM store concurrency: `spotifySearch` gate lazy-init race and `enqueuePreview` channel leak |
+| `pkg/providers/applemusic.go` | Apple Music developer-token single-flight and lock-order deadlock |
+| `pkg/providers/spotify.go` | Spotify CompletePKCE token-save/rollback race |
+| `pkg/rekordbox/sqlite_write.go` | Rekordbox SQLite `PRAGMA foreign_keys = ON` for cue/metadata/grid writes |
+
+Track B (Surface/API/CLI/UI/Tests) — zero overlapping files with Track A:
+
+| File | Responsibility |
+|------|----------------|
+| `pkg/providers/soundcloud.go` | SoundCloud `HasGoPlus` per-instance mutex and `webClientID` cache TTL/renew |
+| `pkg/providers/provider.go` | `SaveJSON` serialisation per credential path |
+| `pkg/dbhealer/db.go` | Bounded, busy-reporting WAL checkpoint (`checkpointWAL`) |
+| `pkg/dbhealer/trackb_checkpoint_test.go` | Regression tests for the WAL checkpoint fix |
+| `pkg/providers/trackb_soundcloud_test.go` | Regression tests for the SoundCloud fixes |
+| `pkg/providers/savejson_concurrency_test.go` | Regression test for the SaveJSON fix |
+| `cmd/enginex-installer/main_test.go` | `TestSigpipeStdoutSubprocess` environment gating |
 
 ## Bugs to Fix (10 Total)
 
@@ -52,10 +61,16 @@
 - github.com/gorilla/websocket v1.5.3
 - Other deps per go.mod
 
-## Verification Gates
+## Verification Commands
 ```bash
-go mod tidy && go vet ./... && go test -race ./pkg/rekordbox/... ./pkg/dbhealer/... -timeout 60s && go build ./...
+go vet ./...
+go build ./...
+go test -race -count=1 ./pkg/providers/...
+go test -race -count=1 ./pkg/dbhealer/ -timeout 900s
+go test -count=1 ./cmd/...
 ```
+Note: the dbhealer `-race` suite exceeds the default 10m `go test` timeout in this
+container, so the extended `-timeout 900s` is required for it.
 
 ## Milestones
 1. Create SPEC.md, PLAN.md, PROGRESS.md
