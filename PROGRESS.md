@@ -8,6 +8,7 @@
 - [x] Bug 10 test timeout fixes
 - [x] Track B regression tests: `pkg/providers/trackb_soundcloud_test.go`, `pkg/providers/savejson_concurrency_test.go`, `pkg/dbhealer/trackb_checkpoint_test.go`
 - [x] `cmd/enginex-installer` `TestSigpipeStdoutSubprocess` env-gated with `need(...)` (root + python3/mke2fs/debugfs/e2fsck/dumpe2fs), matching sibling mode B tests
+- [x] gofmt applied to `pkg/providers/applemusic.go`, `pkg/providers/bpm.go`, `pkg/providers/soundcloud_test.go`
 - [x] Verification: `go vet ./...` (exit 0), `go build ./...` (exit 0), providers `-race` suite (ok, 42s), dbhealer targeted heal/checkpoint tests (ok), `go test -count=1 ./cmd/...` (ok), rekordbox suite (ok, 6.258s)
 - [x] Docs synchronized: `SPEC.md` (Change Log), `PLAN.md` (Workstreams & File Ownership), `PROGRESS.md`, new `AUDIT.md`
 - [x] Final commits: b4d51a0a (test gate), b70f22f9 (docs)
