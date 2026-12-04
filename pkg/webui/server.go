@@ -87,6 +87,11 @@ type Config struct {
 	BPM *providers.BPMStore
 	// MediaRoot is where drives mount for OmniSource (#62); empty means /media.
 	MediaRoot string
+	// DataRoot is the deck's internal /data partition fallback for Wi-Fi Drop
+	// when firmware does not bind-mount /data under MediaRoot (e.g. AZ04).
+	// Empty uses /data when MediaRoot is empty, and stays off when MediaRoot is
+	// overridden in tests.
+	DataRoot string
 	// RestartEngine replaces "systemctl restart engine.service" in tests.
 	RestartEngine func() error
 	// SDHighSpeedRunDir overrides /run/enginex for SD high-speed state in tests.
