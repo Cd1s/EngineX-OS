@@ -4724,7 +4724,7 @@ SERVICES_MAIN = """
 		onTriggered: root.scSyncPadModeSlots()
 	}
 	property string scPioneerFx: "off"
-	property string scColorFxSlot: "echo"
+	property string scColorFxSlot: "all"
 	property string scFxTimeMode: "beats"
 	property int scFxTimeMs: 500
 	property int scFxSelectTimeoutMs: 3000
@@ -5968,7 +5968,7 @@ SERVICES_MAIN = """
 			}
 			else if (key === "stemsEqMode") scStemsEqMode = on
 			else if (key === "pioneerFx") scPioneerFx = val || "off"
-			else if (key === "colorFxSlot") { if (["echo", "wash", "noise", "filter", "all"].indexOf(val) >= 0) scColorFxSlot = val }
+			else if (key === "colorFxSlot") { if (["all", "filter", "echo", "wash", "noise", "reverb"].indexOf(val) >= 0) scColorFxSlot = val }
 			else if (key === "fxTimeMode") scFxMsApply(val, scFxTimeMs)
 			else if (key === "fxTimeMs") scFxMsApply(scFxTimeMode, val)
 			else if (key === "fxSelectTimeoutMs") { const t = parseInt(val); if (!isNaN(t) && [0, 1500, 3000, 5000, 8000].indexOf(t) >= 0) scFxSelectTimeoutMs = t }
@@ -6588,8 +6588,8 @@ SERVICES_MAIN = """
 			else if (v.fx_knob_step !== undefined) { const s = parseInt(v.fx_knob_step); if (!isNaN(s) && [1, 2, 3, 4, 6].indexOf(s) >= 0) scFxKnobStep = s }
 			if (v.pioneerFx !== undefined) scPioneerFx = v.pioneerFx || "off"
 			else if (v.pioneer_fx !== undefined) scPioneerFx = v.pioneer_fx || "off"
-			if (v.colorFxSlot !== undefined) { if (["echo", "wash", "noise", "filter", "all"].indexOf(v.colorFxSlot) >= 0) scColorFxSlot = v.colorFxSlot }
-			else if (v.color_fx_slot !== undefined) { if (["echo", "wash", "noise", "filter", "all"].indexOf(v.color_fx_slot) >= 0) scColorFxSlot = v.color_fx_slot }
+			if (v.colorFxSlot !== undefined) { if (["all", "filter", "echo", "wash", "noise", "reverb"].indexOf(v.colorFxSlot) >= 0) scColorFxSlot = v.colorFxSlot }
+			else if (v.color_fx_slot !== undefined) { if (["all", "filter", "echo", "wash", "noise", "reverb"].indexOf(v.color_fx_slot) >= 0) scColorFxSlot = v.color_fx_slot }
 			if (v.debugTelemetry !== undefined) scShadowDebug = !!v.debugTelemetry
 			else if (v.debug_telemetry !== undefined) scShadowDebug = v.debug_telemetry === "1" || v.debug_telemetry === 1 || v.debug_telemetry === true
 		}
@@ -6712,7 +6712,7 @@ SERVICES_MAIN = """
 			else if (key === "fx_select_timeout_ms") { const t = parseInt(val); if (!isNaN(t) && [0, 1500, 3000, 5000, 8000].indexOf(t) >= 0) root.scFxSelectTimeoutMs = t }
 			else if (key === "fx_knob_step") { const s = parseInt(val); if (!isNaN(s) && [1, 2, 3, 4, 6].indexOf(s) >= 0) root.scFxKnobStep = s }
 			else if (key === "pioneer_fx") root.scPioneerFx = val || "off"
-			else if (key === "color_fx_slot") { if (["echo", "wash", "noise", "filter", "all"].indexOf(val) >= 0) root.scColorFxSlot = val }
+			else if (key === "color_fx_slot") { if (["all", "filter", "echo", "wash", "noise", "reverb"].indexOf(val) >= 0) root.scColorFxSlot = val }
 			else if (key === "debug_telemetry") root.scShadowDebug = val === "1" || val === "true"
 			else if (key === "search_fields") {
 				const sf = val.split(",").map(s => s.trim()).filter(Boolean)
@@ -8543,8 +8543,8 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 		EntryBase.ListEntry {
 			text: "Color FX Button"
 			visible: root.scColorFxAvailable && root.scPioneerFx !== "off" && !root.scOff("dsp-guards")
-			readonly property var ids: ["echo", "wash", "noise", "filter", "all"]
-			values: ["Echo", "Wash", "Noise", "Filter", "All"]
+			readonly property var ids: ["all", "filter", "echo", "wash", "noise", "reverb"]
+			values: ["All", "Filter", "Echo", "Wash", "Noise", "Reverb"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scColorFxSlot))]
 			onSelected: function(index) { root.scCall("colorFxSlot=" + ids[index]) }
 		},
@@ -9373,6 +9373,274 @@ SYNC_TILE = """
 							onClicked: {
 								scSyncTile.translator.index = index
 								root.scWidenAll() // show the effect at once
+							}
+						}
+					}
+				}
+			}
+		}
+"""
+
+# Control Center: quick Pioneer-style Color FX switcher (prev/next + full picker Popup with trigger button selector)
+# so DJs can switch Color FX styles and trigger buttons from the pull-down drawer without entering Settings.
+COLOR_FX_TILE = """
+		Rectangle {
+			id: scColorFxTile
+			objectName: "ControlCenter_ColorFx"
+			visible: root.scColorFxAvailable && !root.scOff("dsp-guards")
+			width: 256
+			height: 104
+			radius: 16
+			color: Style.surface03Color
+			readonly property var styleIds: ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
+			readonly property var styleLabels: ["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter"]
+			readonly property var slotIds: ["all", "filter", "echo", "wash", "noise", "reverb"]
+			readonly property var slotLabels: ["All", "Filter", "Echo", "Wash", "Noise", "Reverb"]
+			readonly property int curIdx: Math.max(0, styleIds.indexOf(root.scPioneerFx))
+			readonly property int curSlotIdx: Math.max(0, slotIds.indexOf(root.scColorFxSlot))
+			readonly property bool activeOn: root.scPioneerFx !== "off"
+			onVisibleChanged: if (!visible && scCfxPopup.opened) scCfxPopup.close()
+			Component.onDestruction: if (scCfxPopup.opened) scCfxPopup.close()
+			function scStepStyle(delta) {
+				const n = styleIds.length
+				const next = (curIdx + delta + n) % n
+				root.scCall("pioneerFx=" + styleIds[next])
+			}
+			Item {
+				x: 14
+				y: 8
+				width: scColorFxTile.width - 28
+				height: 22
+				Text {
+					anchors.left: parent.left
+					anchors.verticalCenter: parent.verticalCenter
+					text: "Color FX"
+					font: Style.fontH4
+					color: Style.font01Color
+				}
+				Text {
+					anchors.right: parent.right
+					anchors.verticalCenter: parent.verticalCenter
+					visible: scColorFxTile.activeOn
+					text: root.scT(scColorFxTile.slotLabels[scColorFxTile.curSlotIdx])
+					font.pixelSize: 13
+					font.bold: true
+					color: "#00c3e3"
+				}
+			}
+			Row {
+				x: 12
+				y: 36
+				spacing: -1
+				Rectangle {
+					objectName: "ControlCenter_ColorFx_Prev"
+					width: 44
+					height: 56
+					color: cfxPrevTap.pressed ? "#6a6a6a" : "#4a4a4a"
+					border { width: 1; color: "#a8a8a8" }
+					Text {
+						anchors.centerIn: parent
+						text: "<"
+						font: Style.fontH3
+						color: "#ffffff"
+					}
+					MouseArea {
+						id: cfxPrevTap
+						anchors.fill: parent
+						onClicked: scColorFxTile.scStepStyle(-1)
+					}
+				}
+				Rectangle {
+					id: cfxPicker
+					objectName: "ControlCenter_ColorFx_Picker"
+					width: scColorFxTile.width - 24 - 88 + 2
+					height: 56
+					z: 1
+					color: scColorFxTile.activeOn ? (cfxPickTap.pressed ? "#009bb5" : "#00c3e3") : (cfxPickTap.pressed ? "#6a6a6a" : "#4a4a4a")
+					border { width: 1; color: "#a8a8a8" }
+					Row {
+						anchors.centerIn: parent
+						spacing: 6
+						Text {
+							width: Math.min(implicitWidth, cfxPicker.width - 26)
+							anchors.verticalCenter: parent.verticalCenter
+							horizontalAlignment: Text.AlignHCenter
+							elide: Text.ElideRight
+							text: root.scT(scColorFxTile.styleLabels[scColorFxTile.curIdx])
+							font: Style.fontH4
+							color: "#ffffff"
+						}
+						Item {
+							width: 10
+							height: 6
+							clip: true
+							anchors.verticalCenter: parent.verticalCenter
+							Rectangle {
+								width: 7
+								height: 7
+								rotation: 45
+								color: "#ffffff"
+								anchors.horizontalCenter: parent.horizontalCenter
+								y: -4
+							}
+						}
+					}
+					MouseArea {
+						id: cfxPickTap
+						anchors.fill: parent
+						onClicked: scCfxPopup.opened ? scCfxPopup.close() : scCfxPopup.open()
+					}
+				}
+				Rectangle {
+					objectName: "ControlCenter_ColorFx_Next"
+					width: 44
+					height: 56
+					color: cfxNextTap.pressed ? "#6a6a6a" : "#4a4a4a"
+					border { width: 1; color: "#a8a8a8" }
+					Text {
+						anchors.centerIn: parent
+						text: ">"
+						font: Style.fontH3
+						color: "#ffffff"
+					}
+					MouseArea {
+						id: cfxNextTap
+						anchors.fill: parent
+						onClicked: scColorFxTile.scStepStyle(1)
+					}
+				}
+			}
+			Popup {
+				id: scCfxPopup
+				objectName: "ControlCenter_ColorFx_Popup"
+				parent: root
+				anchors.centerIn: parent
+				width: Math.min((parent && parent.width > 0 ? parent.width : 800) - 48, 640)
+				padding: 20
+				z: typeof ZValues !== "undefined" ? ZValues.Modal : 1000
+				modal: true
+				dim: true
+				closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+				background: Rectangle {
+					radius: 16
+					color: Style.surface02Color
+					border { width: 1; color: "#68707c" }
+				}
+				contentItem: Column {
+					spacing: 14
+					Item {
+						width: parent.width
+						height: 38
+						Text {
+							anchors.left: parent.left
+							anchors.verticalCenter: parent.verticalCenter
+							width: parent.width - 52
+							elide: Text.ElideRight
+							text: root.scT("Color FX Style")
+							font: Style.fontH2
+							color: Style.font01Color
+						}
+						Rectangle {
+							objectName: "ControlCenter_ColorFx_Close"
+							anchors.right: parent.right
+							anchors.verticalCenter: parent.verticalCenter
+							width: 40
+							height: 36
+							radius: 8
+							color: cfxCloseTap.pressed ? "#6a6a6a" : "#3a3f48"
+							border { width: 1; color: "#707884" }
+							Text {
+								anchors.centerIn: parent
+								text: "\u00d7"
+								font: Style.fontH2
+								color: "#ffffff"
+							}
+							MouseArea {
+								id: cfxCloseTap
+								anchors.fill: parent
+								onClicked: scCfxPopup.close()
+							}
+						}
+					}
+					Grid {
+						id: cfxStyleGrid
+						width: parent.width
+						columns: width >= 500 ? 4 : 3
+						spacing: 10
+						Repeater {
+							model: scColorFxTile.styleIds.length
+							Rectangle {
+								objectName: "ControlCenter_ColorFx_Style_" + scColorFxTile.styleIds[index]
+								width: Math.floor((cfxStyleGrid.width - (cfxStyleGrid.columns - 1) * cfxStyleGrid.spacing) / cfxStyleGrid.columns)
+								height: 54
+								radius: 10
+								readonly property bool chosen: root.scPioneerFx === scColorFxTile.styleIds[index]
+								color: chosen ? "#00c3e3" : cfxStyleTap.pressed ? "#5e6570" : "#3a3f48"
+								border { width: 1; color: chosen ? "#7ef0ff" : "#666e7a" }
+								Text {
+									anchors.fill: parent
+									anchors.leftMargin: 6
+									anchors.rightMargin: 6
+									horizontalAlignment: Text.AlignHCenter
+									verticalAlignment: Text.AlignVCenter
+									elide: Text.ElideRight
+									text: root.scT(scColorFxTile.styleLabels[index])
+									font: Style.fontH3
+									color: "#ffffff"
+								}
+								MouseArea {
+									id: cfxStyleTap
+									anchors.fill: parent
+									onClicked: root.scCall("pioneerFx=" + scColorFxTile.styleIds[index])
+								}
+							}
+						}
+					}
+					Rectangle {
+						width: parent.width
+						height: 1
+						color: "#444b55"
+						visible: scColorFxTile.activeOn
+					}
+					Text {
+						width: parent.width
+						visible: scColorFxTile.activeOn
+						text: root.scT("Color FX Button")
+						font: Style.fontH4
+						color: "#b8c0cc"
+					}
+					Grid {
+						id: cfxSlotGrid
+						width: parent.width
+						visible: scColorFxTile.activeOn
+						columns: width >= 500 ? 6 : 3
+						spacing: 8
+						Repeater {
+							model: scColorFxTile.slotIds.length
+							Rectangle {
+								objectName: "ControlCenter_ColorFx_Slot_" + scColorFxTile.slotIds[index]
+								width: Math.floor((cfxSlotGrid.width - (cfxSlotGrid.columns - 1) * cfxSlotGrid.spacing) / cfxSlotGrid.columns)
+								height: 46
+								radius: 8
+								readonly property bool chosen: root.scColorFxSlot === scColorFxTile.slotIds[index]
+								color: chosen ? "#00c3e3" : cfxSlotTap.pressed ? "#5e6570" : "#353a42"
+								border { width: 1; color: chosen ? "#7ef0ff" : "#5c6470" }
+								Text {
+									anchors.fill: parent
+									anchors.leftMargin: 4
+									anchors.rightMargin: 4
+									horizontalAlignment: Text.AlignHCenter
+									verticalAlignment: Text.AlignVCenter
+									elide: Text.ElideRight
+									text: root.scT(scColorFxTile.slotLabels[index])
+									font: Style.fontH4
+									color: "#ffffff"
+								}
+								MouseArea {
+									id: cfxSlotTap
+									anchors.fill: parent
+									onClicked: root.scCall("colorFxSlot=" + scColorFxTile.slotIds[index])
+								}
 							}
 						}
 					}
@@ -11824,14 +12092,103 @@ def edits(dev: bool):
              "            if (checked !== checkedExternally) checked = checkedExternally\n"
              "        }\n"),
         ],
+        prefs + "Entries/Base/PrefsEntry.qml": [
+            ("    property real iconMaxVerticalFill: 0.75 // Max icon height as fraction of element's total height\n",
+             "    property real iconMaxVerticalFill: 0.75 // Max icon height as fraction of element's total height\n"
+             "    readonly property real scLabelWidth: textItem.implicitWidth + (iconItem.source != \"\" ? 64 : 0)\n"
+             "    property real scRightReserve: 0\n"),
+            ("            width: parent.width - x\n",
+             "            width: Math.max(80, parent.width - x - entry.scRightReserve)\n"
+             "            elide: Text.ElideRight\n"),
+        ],
         prefs + "Entries/Base/ListEntry.qml": [
+            ("    property int style: narrow && values.length > 4 ? ListEntryStyles.Style.SpinBox : ListEntryStyles.Style.Row\n",
+             "    function scEstTextPx(s) {\n"
+             "        const t = String(s || \"\")\n"
+             "        let w = 0\n"
+             "        for (let i = 0; i < t.length; ++i) w += t.charCodeAt(i) > 0x2e7f ? 20 : 10.5\n"
+             "        return Math.ceil(w)\n"
+             "    }\n"
+             "    readonly property int scCount: entry.values ? entry.values.length : 0\n"
+             "    readonly property real scAvailWidth: Math.max(180, entry.width - Math.min(entry.width * 0.44, entry.scLabelWidth + 44) - entry.rightMargin)\n"
+             "    readonly property real scFixedRowWidth: scCount * entry.entryWidth + Math.max(0, scCount - 1) * entry.spacing\n"
+             "    readonly property real scCompactRowWidth: {\n"
+             "        if (!entry.values || !scCount) return 0\n"
+             "        let sum = Math.max(0, scCount - 1) * entry.spacing\n"
+             "        for (let i = 0; i < scCount; ++i) {\n"
+             "            const raw = entry.values[i]\n"
+             "            const lbl = (typeof root !== \"undefined\" && root && root.scT) ? root.scT(raw) : raw\n"
+             "            sum += Math.max(54, scEstTextPx(lbl) + 28)\n"
+             "        }\n"
+             "        return sum\n"
+             "    }\n"
+             "    readonly property bool scUseSpinBox: scCount > 8 || (narrow && scCount > 4) || (scFixedRowWidth > scAvailWidth && scCompactRowWidth > scAvailWidth)\n"
+             "    readonly property bool scCompactRow: !scUseSpinBox && scFixedRowWidth > scAvailWidth\n"
+             "    scRightReserve: entry.width > 0 ? Math.min(entry.width * 0.62, (scUseSpinBox ? Math.min(340, Math.max(220, Math.floor(scAvailWidth))) : (scCompactRow ? scCompactRowWidth : scFixedRowWidth)) + 16) : 0\n"
+             "    property int style: scUseSpinBox ? ListEntryStyles.Style.SpinBox : ListEntryStyles.Style.Row\n"),
             ("function isSelected(text) {", "function isSelected(value) {"),
             ("return entry.currentValue === text\n", "return entry.currentValue === value\n"),
             ("entry.currentValue.includes(text)", "entry.currentValue.includes(value)"),
             ("					text: modelData\n", "					text: root.scT(modelData)\n"),
+            ("                    width: entry.entryWidth\n", "                    width: entry.scCompactRow ? Math.max(54, Math.ceil(implicitWidth)) : entry.entryWidth\n"),
             ("down: pressed || isSelected(text)", "down: pressed || isSelected(modelData)"),
             ("if(isSelected(text) && entry.defaultIndex", "if(isSelected(modelData) && entry.defaultIndex"),
+            ("            width: 286\n"
+             "            height: parent.height\n"
+             "            font: Style.fontH2\n"
+             "            value: valueFromText(entry.currentValue)\n"
+             "            onValueModified: entry.selected(value)\n"
+             "            from: 0\n"
+             "            to: entry.values.length - 1\n"
+             "            wrap: false\n",
+             "            width: Math.min(340, Math.max(220, Math.floor(entry.scAvailWidth)))\n"
+             "            height: parent.height\n"
+             "            font: Style.fontH2\n"
+             "            value: valueFromText(entry.currentValue)\n"
+             "            onValueModified: entry.selected(value)\n"
+             "            from: 0\n"
+             "            to: Math.max(0, entry.values.length - 1)\n"
+             "            wrap: true\n"),
+            ("            valueFromText: function (text) {\n"
+             "                for (let i = 0; i < entry.values.length; ++i) {\n"
+             "                    if (entry.values[i].toLowerCase() === text.toLowerCase()) {\n"
+             "                        return i\n"
+             "                    }\n"
+             "                }\n"
+             "                return value\n"
+             "            }\n",
+             "            valueFromText: function (text) {\n"
+             "                if (text === undefined || text === null) return 0\n"
+             "                const needle = String(text).toLowerCase()\n"
+             "                for (let i = 0; i < entry.values.length; ++i) {\n"
+             "                    if (String(entry.values[i]).toLowerCase() === needle) {\n"
+             "                        return i\n"
+             "                    }\n"
+             "                }\n"
+             "                return value\n"
+             "            }\n"),
+            ("                    objectName: \"valueItem\"\n"
+             "                    width: parent.height\n"
+             "                    height: parent.height\n"
+             "                    anchors.right: parent.right\n",
+             "                    objectName: \"valueItem\"\n"
+             "                    x: 56\n"
+             "                    width: Math.max(80, parent.width - 112)\n"
+             "                    height: parent.height\n"
+             "                    elide: Text.ElideRight\n"),
             ("					text: control.textFromValue(control.value, control.locale)\n", "					text: root.scT(control.textFromValue(control.value, control.locale))\n"),
+            ("                objectName: \"decButton\"\n"
+             "                x: 0\n"
+             "                width: parent.height\n",
+             "                objectName: \"decButton\"\n"
+             "                x: 0\n"
+             "                width: 48\n"),
+            ("                objectName: \"incButton\"\n"
+             "                x: width + 8\n"
+             "                width: parent.height\n",
+             "                objectName: \"incButton\"\n"
+             "                x: control.width - width\n"
+             "                width: 48\n"),
         ],
         # The Device page: its own imports for the EngineX rows.
         prefs + "DeviceTabContent.qml": [
@@ -11911,8 +12268,8 @@ def edits(dev: bool):
             ('	section.property: "typeText"\n', '	section.property: ""\n'),
         ],
         v + "ControlCenter/Tabs/ControlCenterTab.qml": [
-            ("import QtQuick.Layouts 1.12\n", "import QtQuick.Layouts 1.12\nimport EngineOS.UI.Style 1.0\n"),
-            ("		DayModeEnable { }\n", "		DayModeEnable { }\n" + WAVE_TILE.replace("@LOW@", BAND_COLORS["Low"]).replace("@MID@", BAND_COLORS["Mid"]).replace("@HIGH@", BAND_COLORS["High"]) + UPFADER_ECHO_TILE + SYNC_TILE),
+            ("import QtQuick.Layouts 1.12\n", "import QtQuick.Layouts 1.12\nimport QtQuick.Controls 2.12\nimport Planck 1.0\nimport EngineOS.UI.Style 1.0\n"),
+            ("		DayModeEnable { }\n", "		DayModeEnable { }\n" + WAVE_TILE.replace("@LOW@", BAND_COLORS["Low"]).replace("@MID@", BAND_COLORS["Mid"]).replace("@HIGH@", BAND_COLORS["High"]) + UPFADER_ECHO_TILE + SYNC_TILE + COLOR_FX_TILE),
         ] + CC_FIT_EDITS,
         v + "ControlCenter/ControlCenterTabView.qml": [("text: tabView.hideTabButtonLabel ? \"\" : modelData", "text: tabView.hideTabButtonLabel ? \"\" : root.scT(modelData)")],
         prefs + "PreferencesTabView.qml": [("					text: modelData\n", "					text: root.scT(modelData)\n")],

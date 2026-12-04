@@ -18695,5 +18695,59 @@ console.log('OK');
         self.assertEqual(offenders, [], "QObjProperty used without StateMap/airAssignments import:\n" + "\n".join(offenders))
 
 
+class ColorFxOptionAAndListEntryLayoutTest(unittest.TestCase):
+    """Color FX Option A (default color_fx_slot=all + Reverb), ListEntry overlap fix, and Control Center quick switcher."""
+
+    def test_color_fx_default_slot_all_reverb_and_control_center_tile(self):
+        self.assertIn('property string scColorFxSlot: "all"', bp.SERVICES_MAIN)
+        self.assertIn('"reverb"', bp.PLAYBACK_ENTRIES)
+        self.assertIn('ids: ["all", "filter", "echo", "wash", "noise", "reverb"]', bp.PLAYBACK_ENTRIES)
+        self.assertIn('objectName: "ControlCenter_ColorFx"', bp.COLOR_FX_TILE)
+        self.assertIn('objectName: "ControlCenter_ColorFx_Popup"', bp.COLOR_FX_TILE)
+        self.assertIn('objectName: "ControlCenter_ColorFx_Prev"', bp.COLOR_FX_TILE)
+        self.assertIn('objectName: "ControlCenter_ColorFx_Next"', bp.COLOR_FX_TILE)
+        self.assertIn('visible: root.scColorFxAvailable && !root.scOff("dsp-guards")', bp.COLOR_FX_TILE)
+        self.assertNotIn('\u25be', bp.COLOR_FX_TILE)
+        for style_id in ("off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"):
+            self.assertIn(f'"{style_id}"', bp.COLOR_FX_TILE)
+        for slot_id in ("all", "filter", "echo", "wash", "noise", "reverb"):
+            self.assertIn(f'"{slot_id}"', bp.COLOR_FX_TILE)
+
+    def test_prefs_entry_and_list_entry_prevent_label_overlap_on_540_qrc(self):
+        qrc = LAB / "5.4.0/qrc"
+        if not qrc.is_dir():
+            self.skipTest(f"{LAB} 5.4.0 QRC not found")
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            patch_table = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+        prefs = "Skins/Embedded/Views/ControlCenter/Tabs/Preferences/"
+        pe_src = (qrc / (prefs + "Entries/Base/PrefsEntry.qml")).read_text(encoding="utf-8")
+        for old, new in patch_table[prefs + "Entries/Base/PrefsEntry.qml"]:
+            pe_src = bp.patch(pe_src, old, new, "PrefsEntry.qml")
+        self.assertIn("readonly property real scLabelWidth:", pe_src)
+        self.assertIn("property real scRightReserve: 0", pe_src)
+        self.assertIn("elide: Text.ElideRight", pe_src)
+
+        le_src = (qrc / (prefs + "Entries/Base/ListEntry.qml")).read_text(encoding="utf-8")
+        for old, new in patch_table[prefs + "Entries/Base/ListEntry.qml"]:
+            le_src = bp.patch(le_src, old, new, "ListEntry.qml")
+        self.assertIn("readonly property bool scUseSpinBox:", le_src)
+        self.assertIn("readonly property bool scCompactRow:", le_src)
+        self.assertIn("width: entry.scCompactRow ? Math.max(54, Math.ceil(implicitWidth)) : entry.entryWidth", le_src)
+        self.assertIn("x: control.width - width", le_src)
+        self.assertIn("width: Math.max(80, parent.width - 112)", le_src)
+
+        cc_rel = "Skins/Embedded/Views/ControlCenter/Tabs/ControlCenterTab.qml"
+        cc_src = (qrc / cc_rel).read_text(encoding="utf-8")
+        for old, new in patch_table[cc_rel]:
+            cc_src = bp.patch(cc_src, old, new, cc_rel)
+        self.assertIn("import QtQuick.Controls 2.12", cc_src)
+        self.assertIn("import Planck 1.0", cc_src)
+        self.assertIn('objectName: "ControlCenter_ColorFx"', cc_src)
+
+
 if __name__ == "__main__":
     unittest.main()

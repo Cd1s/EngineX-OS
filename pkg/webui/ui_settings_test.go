@@ -714,12 +714,12 @@ func TestUISettingsQoLFXAndStreamingSort(t *testing.T) {
 	if v.StreamSortRole != "default" || v.StreamSortOrder != "asc" || v.BrowserDualColumn != false ||
 		!v.TracklistWaveform || v.RbLibraryView != "folders" ||
 		v.SyncGuardPct != 0 || v.SwapLoopOrder != false || v.LedBrightness != 100 || !v.CueCountdown || !v.DriveProtect ||
-		v.StemsEqMode != false || v.BeatJumpPads != false || v.PioneerFx != "off" {
+		v.StemsEqMode != false || v.BeatJumpPads != false || v.PioneerFx != "off" || v.ColorFxSlot != "all" {
 		t.Fatalf("unexpected defaults: %+v", v)
 	}
 
 	// 2. Update via POST /api/ui with query params and Bearer token
-	updateParams := "streamSortRole=bpm&streamSortOrder=desc&browserDualColumn=1&tracklistWaveform=0&rbLibraryView=onelibrary&cueCountdown=0&driveProtect=0&syncGuardPct=15&swapLoopOrder=1&ledBrightness=60&stemsEqMode=1&beatJumpPads=1&pioneerFx=spiral"
+	updateParams := "streamSortRole=bpm&streamSortOrder=desc&browserDualColumn=1&tracklistWaveform=0&rbLibraryView=onelibrary&cueCountdown=0&driveProtect=0&syncGuardPct=15&swapLoopOrder=1&ledBrightness=60&stemsEqMode=1&beatJumpPads=1&pioneerFx=spiral&colorFxSlot=reverb"
 	postReq, _ := http.NewRequest("POST", srv.URL+"/api/ui?"+updateParams, nil)
 	postReq.Header.Set("Authorization", "Bearer "+token)
 	postResp, err := client.Do(postReq)
@@ -735,7 +735,7 @@ func TestUISettingsQoLFXAndStreamingSort(t *testing.T) {
 	if updated.StreamSortRole != "bpm" || updated.StreamSortOrder != "desc" || !updated.BrowserDualColumn || updated.CueCountdown || updated.DriveProtect ||
 		updated.TracklistWaveform || updated.RbLibraryView != "onelibrary" ||
 		updated.SyncGuardPct != 15 || !updated.SwapLoopOrder || updated.LedBrightness != 60 ||
-		!updated.StemsEqMode || !updated.BeatJumpPads || updated.PioneerFx != "spiral" {
+		!updated.StemsEqMode || !updated.BeatJumpPads || updated.PioneerFx != "spiral" || updated.ColorFxSlot != "reverb" {
 		t.Fatalf("updated values mismatch: %+v", updated)
 	}
 
@@ -752,7 +752,7 @@ func TestUISettingsQoLFXAndStreamingSort(t *testing.T) {
 	if fetched.StreamSortRole != "bpm" || fetched.StreamSortOrder != "desc" || !fetched.BrowserDualColumn ||
 		fetched.TracklistWaveform || fetched.DriveProtect || fetched.RbLibraryView != "onelibrary" ||
 		fetched.SyncGuardPct != 15 || !fetched.SwapLoopOrder || fetched.LedBrightness != 60 ||
-		!fetched.StemsEqMode || !fetched.BeatJumpPads || fetched.PioneerFx != "spiral" {
+		!fetched.StemsEqMode || !fetched.BeatJumpPads || fetched.PioneerFx != "spiral" || fetched.ColorFxSlot != "reverb" {
 		t.Fatalf("fetched values mismatch: %+v", fetched)
 	}
 
@@ -775,6 +775,7 @@ func TestUISettingsQoLFXAndStreamingSort(t *testing.T) {
 		"stems_eq_mode=1",
 		"beat_jump_pads=1",
 		"pioneer_fx=spiral",
+		"color_fx_slot=reverb",
 	} {
 		if !slices.Contains(lines, expected) {
 			t.Errorf("settings.conf missing %q in:\n%s", expected, string(confBytes))
@@ -796,7 +797,7 @@ func TestUISettingsQoLFXAndStreamingSort(t *testing.T) {
 	if reloaded.StreamSortRole != "bpm" || reloaded.StreamSortOrder != "desc" || !reloaded.BrowserDualColumn || reloaded.CueCountdown || reloaded.DriveProtect ||
 		reloaded.TracklistWaveform || reloaded.RbLibraryView != "onelibrary" ||
 		reloaded.SyncGuardPct != 15 || !reloaded.SwapLoopOrder || reloaded.LedBrightness != 60 ||
-		!reloaded.StemsEqMode || !reloaded.BeatJumpPads || reloaded.PioneerFx != "spiral" {
+		!reloaded.StemsEqMode || !reloaded.BeatJumpPads || reloaded.PioneerFx != "spiral" || reloaded.ColorFxSlot != "reverb" {
 		t.Fatalf("reloaded values mismatch: %+v", reloaded)
 	}
 
@@ -816,6 +817,7 @@ func TestUISettingsQoLFXAndStreamingSort(t *testing.T) {
 		"stemsEqMode=trueish",
 		"beatJumpPads=2",
 		"pioneerFx=echo_delay",
+		"colorFxSlot=invalid_slot",
 	}
 	for _, bad := range badCases {
 		badReq, _ := http.NewRequest("POST", srv.URL+"/api/ui?"+bad, nil)

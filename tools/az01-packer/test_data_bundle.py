@@ -1329,6 +1329,116 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         self.assertTrue((root / 'deck/bundle/bin/enginex-suite').is_file())
         self.assertFalse(calls.exists(), calls.read_text() if calls.exists() else '')
 
+    def test_244_data_grows_when_activation_is_skipped(self):
+        """#244: the installer allows official 5.4.0 or newer before mode C, but activation runs only on
+        the 5.4.0 BuildIDs. On any other stock Engine the boot run left the gate before data-grow, so
+        stock kept mode C's 64 MiB /data: its Folder view listed folders but no tracks (fsm.db sits in
+        /data's Engine Library), updates and Stems failed. The skipped boot still grows /data."""
+        src = self.extract(self.build())
+        root = self.tmp / 'grow-skip'
+        dest = root / 'enginex'
+        res = subprocess.run(['sh', str(src / 'install.sh')], env={**self.env, 'ENGINEX_CUSTOM': str(dest),
+                             'ENGINEX_ALSA_OVERLAY': str(root / 'alsa')}, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.host_commands.write_text('')
+        run_dir = self.tmp / 'run-grow-skip'
+        (run_dir / 'systemd/system').mkdir(parents=True)
+        ba = self.tmp / 'boot-activate-grow-skip.sh'
+        ba.write_text((src / 'boot-activate.sh').read_text().replace('/run/', str(run_dir) + '/')
+                      .replace('/usr/Engine/Scripts/engine', str(self.tmp / 'no-engine-script')))
+        newer = self.tmp / 'Engine-newer'  # an official Engine that is not 5.4.0, e.g. a later release
+        newer.write_bytes(fake_engine_build_id('55005500550055005500550055005500550055ab'))
+        env = dict(self.env, ENGINEX_CUSTOM=str(dest), ENGINEX_TIMESTAMP_FILE=str(self.tmp / 'no-ts'),
+                   ENGINEX_CONFIG_DIR=str(root / '.config'), ENGINEX_PID1_COMM=str(self.pid1_systemd()),
+                   ENGINEX_STREAMING_ACCOUNTS=str(self.tmp / 'StreamingAccounts.json'), ENGINEX_ENGINE_BIN=str(newer))
+        res = subprocess.run(['sh', str(ba)], env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn('is not 5.4.0; skipping EngineX OS activation', res.stderr)
+        self.assertFalse((run_dir / 'systemd/system/engine.service.d').exists())  # still no activation
+        unit = (run_dir / 'systemd/system/enginex-data-grow.service').read_text()
+        self.assertIn(f'ExecStart={dest}/bundle/bin/enginex-suite data-grow /data\n', unit)
+        cmds = self.host_commands.read_text().splitlines()
+        start = [i for i, c in enumerate(cmds) if c.endswith('systemctl start --no-block enginex-data-grow.service')]
+        reload = [i for i, c in enumerate(cmds) if c.endswith('systemctl daemon-reload')]
+        self.assertEqual(len(start), 1, cmds)
+        self.assertTrue(reload and reload[0] < start[0], cmds)
+        self.assertFalse([c for c in cmds if 'restart' in c or 'engine.service' in c], cmds)
+        # Without systemd as PID 1 (a chroot) nothing is started.
+        self.host_commands.write_text('')
+        pid1 = self.tmp / 'pid1-other'
+        pid1.write_text('sh\n')
+        res = subprocess.run(['sh', str(ba)], env=dict(env, ENGINEX_PID1_COMM=str(pid1)), capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.host_commands.read_text(), '')
+
+    def test_gen2_automatic_base_upgrade_stage_before_swap_and_apply_after_commit(self):
+        """Existing Gen-2 5.3.0.x OTA upgrades stage & verify official 5.4.0 BEFORE swapping /data/enginex,
+        so a staging failure keeps the prior install intact, and apply via stock az01-update (no LD_PRELOAD)
+        after committing the new bundle."""
+        root = self.tmp / 'base-upg'
+        dest = root / 'deck'
+        alsa = root / 'alsa'
+        compat = self.tmp / 'compat-sclive4'
+        compat.write_bytes(b'inmusic,jp21\0')
+        engine = self.tmp / 'Engine-arm'
+        engine.write_bytes(b'\x7fELF' + b'\0' * 14 + bytes([40]) + b'\0' * 64)
+
+        # Seed a prior 5.3.0.5 installation.
+        (dest / 'bundle').mkdir(parents=True)
+        (dest / 'version.txt').write_text('5.3.0.5\n')
+
+        calls = root / 'calls.log'
+        az_log = root / 'az.log'
+        az_fake = root / 'fake-az01-update'
+        az_fake.write_text(
+            '#!/bin/sh\n'
+            'printf "LD=%s ARGS=%s\\n" "${LD_PRELOAD:-}" "$*" >> ' + str(az_log) + '\n'
+            '[ -f "$2" ] || exit 9\n'
+        )
+        az_fake.chmod(0o755)
+        staged_img = root / 'az01-update.img'
+
+        def make_src(name, stage_ok):
+            src = self.extract(self.build(out=name, prefix='SCLIVE4'))
+            st = src / 'bin/enginex-suite'
+            st.write_text(
+                '#!/bin/sh\n'
+                '#abcdefg(\n'  # byte 18 = 40 (EM_ARM)
+                'printf "%s\\n" "$*" >> ' + str(calls) + '\n'
+                'if [ "$1" = base-upgrade ] && [ "$2" = --check ]; then exit 0; fi\n'
+                'if [ "$1" = base-upgrade ] && [ "$2" = --stage ]; then\n'
+                + ('  printf "OFFICIAL540" > "$3"; exit 0\n' if stage_ok else '  echo "offline" >&2; exit 1\n')
+                + 'fi\n'
+                'exit 0\n'
+            )
+            st.chmod(0o755)
+            d = hashlib.sha256(st.read_bytes()).hexdigest()
+            sums = [d + '  bin/enginex-suite' if l.endswith('  bin/enginex-suite') else l
+                    for l in (src / 'SHA256SUMS').read_text().splitlines()]
+            (src / 'SHA256SUMS').write_text('\n'.join(sums) + '\n')
+            return src
+
+        # 1. Stage failure aborts BEFORE modifying /data/enginex (5.3.0.5 preserved).
+        src_fail = make_src('bu-fail', stage_ok=False)
+        env = {
+            **self.env, 'ENGINEX_COMPATIBLE': str(compat), 'ENGINEX_SYSTEM_ELF': str(engine),
+            'ENGINEX_CUSTOM': str(dest), 'ENGINEX_ALSA_OVERLAY': str(alsa),
+            'ENGINEX_BASE_UPGRADE_TEST': '1', 'ENGINEX_BASE_UPGRADE_IMG': str(staged_img),
+            'ENGINEX_AZ01_UPDATE': str(az_fake), 'LD_PRELOAD': '/fake/hook.so',
+        }
+        r1 = subprocess.run(['sh', str(src_fail / 'install.sh')], env=env, capture_output=True, text=True)
+        self.assertNotEqual(r1.returncode, 0)
+        self.assertEqual((dest / 'version.txt').read_text().strip(), '5.3.0.5')
+        self.assertFalse(az_log.exists())
+
+        # 2. Stage success commits new bundle and runs az01-update --file with LD_PRELOAD unset.
+        src_ok = make_src('bu-ok', stage_ok=True)
+        r2 = subprocess.run(['sh', str(src_ok / 'install.sh')], env=env, capture_output=True, text=True)
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertEqual((dest / 'version.txt').read_text().strip(), '5.3.0.1.1')
+        self.assertTrue(az_log.exists())
+        self.assertEqual(az_log.read_text().strip(), f'LD= ARGS=--file {staged_img}')
+
     def pid1_systemd(self):
         comm = self.tmp / 'pid1-comm'
         comm.write_text('systemd\n')

@@ -538,9 +538,21 @@ int main(void) {
         prepare();
     }
 
-    // 5g. Sweep FX button slot isolation: default slot=echo only replaces "Dub Echo";
-    //     Filter, Filter Roll, Wash, Reverb, Noise, and None (Bypass) stay 100% stock!
+    // 5g. Sweep FX button slot isolation: default slot=all works immediately on any active Sweep FX button
+    //     (Filter, Dub Echo, Wash, Reverb, Noise) while keeping "None" (Bypass) 100% stock; explicit single-button
+    //     slots isolate ONLY that button (including distinct Wash vs Reverb for PRIME 4 G2).
     cfx_style = SC_PFX_DUB_ECHO;
+    cfx_slot = CFX_SLOT_ALL;
+    static const char *const active_types[] = {"Filter", "Filter Roll", "Dub Echo", "Wash", "Reverb", "Noise"};
+    for (unsigned t = 0; t < sizeof active_types / sizeof *active_types; ++t) {
+        set_ctrl_type(0, active_types[t]);
+        knob(0, 0.90f);
+        assert(!run(ctl[0].spare, 30).stock && cfx_channels[0].dsp_post == 1 && cfx_channels[0].dsp.current);
+        set_ctrl_type(0, "None"); knob(0, 0.50f); settles(0); prepare();
+    }
+    set_ctrl_type(0, "None"); knob(0, 0.90f);
+    assert(run(ctl[0].node, 16).stock && run(ctl[0].spare, 16).stock && !cfx_channels[0].dsp.current);
+    prepare();
     cfx_slot = CFX_SLOT_ECHO;
     static const char *const non_echo_types[] = {"None", "Filter", "Filter Roll", "Wash", "Reverb", "Noise"};
     for (unsigned t = 0; t < sizeof non_echo_types / sizeof *non_echo_types; ++t) {
@@ -561,11 +573,17 @@ int main(void) {
     settles(0);
     assert(run(ctl[0].node, 16).stock && run(ctl[0].spare, 16).stock);
     prepare();
-    // Each selectable slot targets ONLY its own button; "None" (Bypass) stays stock even under CFX_SLOT_ALL.
+    // Each selectable slot targets ONLY its own button (Wash and Reverb are distinct for PRIME 4 G2).
     cfx_slot = CFX_SLOT_WASH;
-    set_ctrl_type(0, "Dub Echo"); knob(0, 0.90f);
+    set_ctrl_type(0, "Reverb"); knob(0, 0.90f);
     assert(run(ctl[0].node, 8).stock && run(ctl[0].spare, 8).stock);
     set_ctrl_type(0, "Wash"); knob(0, 0.90f);
+    assert(!run(ctl[0].spare, 30).stock);
+    set_ctrl_type(0, "None"); knob(0, 0.90f); settles(0); prepare();
+    cfx_slot = CFX_SLOT_REVERB;
+    set_ctrl_type(0, "Wash"); knob(0, 0.90f);
+    assert(run(ctl[0].node, 8).stock && run(ctl[0].spare, 8).stock);
+    set_ctrl_type(0, "Reverb"); knob(0, 0.90f);
     assert(!run(ctl[0].spare, 30).stock);
     set_ctrl_type(0, "None"); knob(0, 0.90f); settles(0); prepare();
     cfx_slot = CFX_SLOT_NOISE;
@@ -579,15 +597,9 @@ int main(void) {
     assert(run(ctl[0].node, 8).stock && run(ctl[0].spare, 8).stock);
     set_ctrl_type(0, "Filter"); knob(0, 0.90f);
     assert(!run(ctl[0].spare, 30).stock);
-    set_ctrl_type(0, "None"); knob(0, 0.90f); settles(0); prepare();
-    cfx_slot = CFX_SLOT_ALL;
-    set_ctrl_type(0, "None"); knob(0, 0.90f);
-    assert(run(ctl[0].node, 16).stock && run(ctl[0].spare, 16).stock);
-    set_ctrl_type(0, "Filter"); knob(0, 0.90f);
-    assert(!run(ctl[0].spare, 30).stock);
     set_ctrl_type(0, "None"); knob(0, 0.50f); settles(0); prepare();
     set_ctrl_type(0, NULL);
-    cfx_slot = CFX_SLOT_ECHO;
+    cfx_slot = CFX_SLOT_ALL;
     cfx_style = 0;
 
     // 5h. SC_PFX_FILTER: Pioneer DJM 24 dB/oct resonant bipolar LPF (CCW) / HPF (CW) on pre-fader node.
@@ -653,14 +665,20 @@ int main(void) {
 #endif
     f = fopen(conf, "w"); fputs("pioneer_fx=dub_echo\n", f); fclose(f);
     cfx_style = 0;
-    cfx_slot = CFX_SLOT_ALL;
+    cfx_slot = CFX_SLOT_ECHO;
     lim_start_poll();
     usleep(250000);
     assert(__atomic_load_n(&cfx_style, __ATOMIC_RELAXED) == SC_PFX_DUB_ECHO);
+    assert(__atomic_load_n(&cfx_slot, __ATOMIC_RELAXED) == CFX_SLOT_ALL);
+    f = fopen(conf, "w"); fputs("pioneer_fx=dub_echo\ncolor_fx_slot=echo\n", f); fclose(f);
+    usleep(250000);
     assert(__atomic_load_n(&cfx_slot, __ATOMIC_RELAXED) == CFX_SLOT_ECHO);
     f = fopen(conf, "w"); fputs("pioneer_fx=dub_echo\ncolor_fx_slot=wash\n", f); fclose(f);
     usleep(250000);
     assert(__atomic_load_n(&cfx_slot, __ATOMIC_RELAXED) == CFX_SLOT_WASH);
+    f = fopen(conf, "w"); fputs("pioneer_fx=dub_echo\ncolor_fx_slot=reverb\n", f); fclose(f);
+    usleep(250000);
+    assert(__atomic_load_n(&cfx_slot, __ATOMIC_RELAXED) == CFX_SLOT_REVERB);
     f = fopen(conf, "w"); fputs("pioneer_fx=dub_echo\ncolor_fx_slot=all\n", f); fclose(f);
     usleep(250000);
     assert(__atomic_load_n(&cfx_slot, __ATOMIC_RELAXED) == CFX_SLOT_ALL);
