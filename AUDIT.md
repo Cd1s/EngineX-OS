@@ -43,3 +43,7 @@ Track A fixes are covered by the existing provider/dbhealer/rekordbox suites
   suite exceeds the default 10m `go test` timeout, so the extended timeout is required)
 - `go test -count=1 ./cmd/...` — ok
 - Targeted dbhealer heal/checkpoint tests — ok
+
+## Publication
+- Branch `cez/38e1a805` pushed to the fork `Djpd66/EngineX-OS`.
+- PR #392 open: https://github.com/Cd1s/EngineX-OS/pull/392 (base `Cd1s/EngineX-OS:main`).
