@@ -34,8 +34,17 @@
 6. **SoundCloud.HasGoPlus package-level mutex with instance fields** — Shared state corruption
 7. **SoundCloud.webClientID cache never invalidated** — Stale client IDs cause 401 loops
 8. **provider.go SaveJSON concurrent write corruption** — No file locking for credential files
-9. **dbhealer/db.go WAL checkpoint race** — Checkpoint without verifying connection state
+9. **dbhealer/db.go WAL checkpoint race** — Checkpoint ran unbounded and ignored busy/connection state; now `checkpointWAL` uses a 5s bounded context, skips on a cancelled heal, and reports a busy WAL
 10. **Test timeout fixes** — TestColdCursorLatency300ms and TestPlaylistPathCacheMatchesVendorAcrossTrees
+
+### Track B Regression Tests
+| Bug | Test | File |
+|-----|------|------|
+| 6 | `TestSoundCloudHasGoPlusIsPerInstance` | `pkg/providers/trackb_soundcloud_test.go` |
+| 7 | `TestSoundCloudWebClientIDExpiresAndRenews` | `pkg/providers/trackb_soundcloud_test.go` |
+| 8 | `TestSaveJSONConcurrentWritesStayValid` | `pkg/providers/savejson_concurrency_test.go` |
+| 9 | `TestCheckpointWALTruncatesCompletedWAL`, `TestCheckpointWALSkipsCancelledContext` | `pkg/dbhealer/trackb_checkpoint_test.go` |
+| 10 | existing timeout-adjusted tests | `pkg/providers/*_test.go`, `pkg/dbhealer/*_test.go` |
 
 ## Dependencies
 - Go 1.26.0

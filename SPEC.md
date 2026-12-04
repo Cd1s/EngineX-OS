@@ -22,6 +22,7 @@
 - Code builds without warnings (`go build ./...`, `go vet ./...`)
 - No new test failures introduced
 - Changes are committed with conventional commit messages
+- Every Track B fix has an automated regression test (concurrency, cache expiry, or WAL truncation)
 
 ## Non-Functional Requirements
 - Maintain backward compatibility
