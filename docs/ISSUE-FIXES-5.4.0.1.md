@@ -1,11 +1,11 @@
 # EngineX OS 5.4.0.1 Release and Issue Fix Record
 
 - **Date**: `2026-12-04` (UTC+7)
-- **Scope**: `v5.3.0.5-r2` (`8eb94805`) → `v5.4.0.1` (build commit `944b6fa53c7089548b316a0044d2b65851f9c2ef`)
+- **Scope**: `v5.3.0.5-r2` (`8eb94805`) → `v5.4.0.1` (re-released build commit `b679bda1acbc64033131e8d246d640c39a2cae5f`; previous `v5.4.0.1` candidate `944b6fa5`)
 - **Rollback point**: tag `v5.3.0.5-r2` (`8eb94805`)
 - **Artifacts**: 20 release artifacts (`16 *-Update.img` [8 Gen-1 + 8 Gen-2] + `4 EngineX-Installer-5.4.0.1-*`; legacy `*-Data-Bundle.tar.gz` retired per `#215`), plus `RELEASE-TAG.txt`, `SHA256SUMS.txt`, and `SHA256SUMS.txt.sig` (23 files total)
-- **Signature**: `SHA256SUMS.txt` signed with the EngineX Ed25519 release key on the build host (`sign-release.sh`) and verified against the embedded public key via `enginex-sign --verify`; no private key material is stored in this repository or evidence
-- **Publication status**: Published as GitHub Release `v5.4.0.1` (`--latest`) at build commit `944b6fa53c7089548b316a0044d2b65851f9c2ef` after all 3 mandatory release gates (`SC5000`, `SC6000`, `PRIME4`) passed `200 PASS / 0 FAIL` each.
+- **Signature**: `SHA256SUMS.txt` signed with the EngineX Ed25519 release key on the build host (`sign-release.sh`) and verified against the embedded public key via `enginex-sign --verify --tag v5.4.0.1`; no private key material is stored in this repository or evidence
+- **Publication status**: Re-published as GitHub Release `v5.4.0.1` (`--latest`) at build commit `b679bda1acbc64033131e8d246d640c39a2cae5f` after all 3 mandatory release gates (`SC5000`, `SC6000`, `PRIME4`) passed `200 PASS / 0 FAIL` each, 4/4 decoded splash PNGs verified, 6/6 live `eglfs_kms` UI visual checks passed, and all 3 Gen-2 `5.4.0` bootstraps (`SCLIVE4`, `PRIME4PLUS` `JC11S`, `PRIME4G2` `AZ04`) passed.
 
 ---
 
@@ -26,7 +26,9 @@
 | **#112** (djay Pro 6 OneLibrary Cue Write-Back Safeguard & 22-Column `cue` Fix) | `pkg/rekordbox/{library,sqlite,sqlite_write}.go`<br>`pkg/rbstate/rbstate.go`<br>`pkg/bridge/{view,apply,cuewatch,writeback}.go`<br>`pkg/webui/index.html` | Detects `djay_content` / `djay_migrations` vendor tables on OneLibrary USB sticks (`Header.DjayOneLibrary`) and skips manual/watcher/eject Rekordbox cue write-back (`SkippedReason: "djay-onelibrary"`, leaving `PIONEER/` untouched, with 4-language Web Console notice and legacy snapshot fallback). Populates all 10 OneLibrary `cue` MPEG/block seek columns (incl. `OutFileOffsetInBlock`) with `0` instead of `NULL` on native Rekordbox sticks (`2087c797`). | `TestReadOneLibraryDetectsDjayVendorTables`, `TestUpdateOneLibraryCuesZeroesMPEGColumns`, `TestP3WriteBackSkipsDjayOneLibraryAndPreservesAllFiles`, `TestConsoleIsFullyTranslated`, `go test -race`, Row `534`. |
 | **Engine 5.4.0 Database Schema `3.0.3`** | `pkg/enginedb/`<br>`pkg/dbhealer/`<br>`pkg/analyzer/`<br>`internal/testlibrary/` | Widened all `m.db` and `hm.db` schema gates to accept both `3.0.2` (Engine 5.0–5.3) and `3.0.3` (Engine 5.4.0, which adds `OfflineStreamingMetadata` to `m.db` and bumps `schemaVersionPatch` on `hm.db`), while preserving `OfflineStreamingMetadata` and `schemaVersionPatch=3` across heal/rebuild/snapshot/Dropbox paths and keeping `3.0.1`, `3.0.4+`, `3.1.x`, and `4.x` fail-closed. | `schema303_test.go` across `enginedb`, `dbhealer`, `analyzer`; full `go test -race` (`enginedb`, `dbhealer -timeout 45m`, `analyzer`, `bridge`, `internal/cli`, `internal/testlibrary`); verified on real SC5000 hardware with a 6,013-track `3.0.3` library (`0` schema errors). |
 | **Multi-Service Offline Library Browser & TIDAL Icon Fix** | `pkg/webui/offline_library.go`<br>`pkg/webui/{jobs,server,tidal_gateway}.go`<br>`tools/ui-mod/build_packs.py`<br>`tools/ui-mod/i18n.tsv`<br>`tools/az01-packer/test_ui_mod.py` | Removed `scSlotIcon("TIDAL", 0)` bleed on stock `BreadcrumbViewListEntryDelegate.qml` (`TidalIcon` keeps `SourceTIDAL.png`). Added loopback-only `/v1/enginex/offline{,/tracks,/remove,/download}` APIs backed by `/data/enginex/Stream/` + atomic `/data/enginex/state/offline-library.json` (zero SQLite writes via `Jobs.FetchNoImport`, TOCTOU-safe `os.OpenRoot` removal) and `EngineX_OfflineLibraryOverlay` inside `BrowseView.qml` (`CollectionCategoryOfflineLibrary`) supporting Spotify, Deezer, NetEase, Apple Music, SoundCloud, Beatport, and stock `TIDAL (Engine)` across 4 locales, with 100% offline `file://` segment-encoded deck loading. | `go test -race ./pkg/webui/...` (`TestOfflineLibrary*` incl. `#49` `forbidImporter` guard), `test_ui_mod.py` (443 OK + targeted post-review checks), 5.4.0 UI pack build across all 4 locales, GPT-6.2 Sol review (3 P1 + 1 P2 fixed), verified live on real SC5000 hardware (`HTTP 200`, cached Apple Music FLAC discovery). |
-| **Docs, Boot Splash & Screenshots** | `README*.md`, `docs/site/content.js`, `docs/assets/`, `docs/manual/` | Bumped version to `5.4.0.1` across trilingual READMEs, website, hero SVG titles, and manuals; rendered `docs/assets/boot-splash-enginex.png` from official `SC5000-5.4.0-Update.img`; re-rendered 14 trilingual OpenGL `eglfs` screenshots (`About`, `OTA`, `Settings -> Device`, `Settings -> Services`). | `test_docs_audit.py` (7/7), `node --check docs/site/content.js`, privacy audit clean. |
+| **Gen-2 1-Click Official `5.4.0` Base OTA & `#244` `/data` Grow Backstop** | `internal/baseupgrade/`<br>`cmd/enginex-suite/main.go`<br>`tools/az01-packer/build-data-bundle.py`<br>`tools/az01-packer/test_data_bundle.py` | Added pure-Go `base-upgrade` subcommand (`--check`, `--stage`, `--print-path`) with ELF GNU BuildID verification (strictly allowlisting known older `5.3.0` BuildIDs, refusing to downgrade newer/unknown builds) and SHA-256-verified official `5.4.0` firmware staging across all 8 Gen-2 models (USB `/media/*` offline fallback or Denon public CDN, 640 MiB free-space floor). Gen-2 `INSTALL` stages & verifies official `5.4.0` BEFORE modifying `/data/enginex`, commits `5.4.0.1`, invokes unhooked `/usr/sbin/az01-update --file /data/az01-update.img`, and reclaims `/data/az01-update.img{,.part,.url}` on first `5.4.0` boot. Moved `enginex-data-grow.service` installation before the BuildID gate in `boot-activate.sh` and starts it even when activation is skipped on an older base, preventing 64 MiB `/data` exhaustion and empty `Folder` views (`fsm.db`) on `5.3.0.5-r1` upgrades / stock reverts (`b679bda1`). | `go test -race ./internal/baseupgrade/... ./cmd/enginex-suite/...`, `test_data_bundle.py` (**58/58**), `SCLIVE4 + PRIME4PLUS (JC11S) + PRIME4G2 (AZ04)` `5.4.0` bootstraps (ALL PASS), `docs/REGRESSION-CHECKLIST.md` Row `535`. |
+| **Color FX Option A (`All` + `Reverb`), Control Center Quick Switcher, `ListEntry` Overlap & Console Polish** | `tools/ui-mod/{engine_ui_hook.c,build_packs.py,test_color_fx_hook.c}`<br>`pkg/webui/{ui_settings,settings_copy,index.html}`<br>`cmd/enginex-installer/console_windows.go`<br>`tools/az01-packer/{test_ui_mod.py,test_colorfx_property.c}` | Changed default `color_fx_slot` to `"all"` (`CFX_SLOT_ALL = 0` in BSS; `None` stays stock bypass) and added distinct `CFX_TYPE_REVERB` / `CFX_SLOT_REVERB` (`"reverb"`) for `PRIME 4 G2`. Fixed `PrefsEntry.qml` + `ListEntry.qml` option/label overlap on wide (`1280×800`) and narrow (`800×480`) screens (compact auto-fit row on wide; centered `[-] Value [+]` `SpinBox` on narrow/crowded/`>8`). Added `ControlCenter_ColorFx` tile (`<` / modal style + trigger-slot `Popup` / `>`) with pure-QtQuick geometric down-triangle (zero missing font glyphs) and flush 1px shared borders. Added Windows installer UTF-8 console codepage (`65001`) and fixed `.setting>input:not([type=checkbox])` width in Web Console (`b679bda1`). | `test_color_fx_hook` (armhf + aarch64), `test_az04_hook`, `test_rt_callback` (`banned=0 misses=0`), `test_rootfs_overlay.sh` (48/48), `GOOS=windows GOARCH=amd64 go build`, `go test -race ./pkg/webui/...` UI/copy/console tests, `tools/az01-packer` (**797/797** + `test_rename234_names` 2/2), `tools/ui-mod` (72/72), live `eglfs_kms` visual verification **6/6 PASS** (`1280×800` & `800×480`), Rows `536`–`537`. |
+| **Docs, Boot Splash & Screenshots** | `README*.md`, `docs/index.html`, `docs/site/content.js`, `docs/assets/`, `docs/manual/` | Bumped version to `5.4.0.1` across trilingual READMEs, website (`content.js?v=86`), hero SVG titles, and manuals; documented Gen-2 1-click `5.4.0` base OTA and Color FX Option A + Control Center switcher; rendered `docs/assets/boot-splash-enginex.png` from official `SC5000-5.4.0-Update.img`; verified all 4 release splash PNGs (`SC5000`, `SC6000`, `PRIME4`, Gen-2 `SplashScreen.png`) visually. | `test_docs_audit.py` (7/7), `node --check docs/site/content.js`, 4/4 splash visual checks PASS, privacy audit clean. |
 
 ---
 
@@ -53,7 +55,7 @@
 | **PRIME 4 (`JC11`)** | `PRIME4-5.3.0.5-...-JC11-Update.img` | `PRIME4-5.4.0.1-...-JC11-Update.img` | **200 PASS, 0 FAIL** (`rc=0`) | All-in-one console boot: 31 patches, 21 DSP guards, Color FX channel knobs installed, `#206` recording with streaming, 8 Gen-2 audits, power-cut recovery, signed update checks |
 
 ### 2.3 Gen-1 Spot-Checks & Same-Group Hash Parity
-- Unpack verification (`az01_packer.py unpack`): `SC5000`, `SC6000`, `PRIME4` all `"verified": true`, `/etc/enginex/version.txt == 5.4.0.1`, decoded `splash.payload` (`12,194 B` PNG) valid for all 3 groups.
+- Unpack verification (`az01_packer.py unpack`): `SC5000`, `SC6000`, `PRIME4` all `"verified": true`, `/etc/enginex/version.txt == 5.4.0.1`, `/etc/enginex/release-tag == v5.4.0.1`; all 4 splash PNGs (`SC5000`, `SC6000`, `PRIME4`, and Gen-2 `SplashScreen.png`, `12,194 B` each) visually verified right-side-up with `5.4.0.1`.
 - Same-group byte identity confirmed: `SC5000 == SC5000M == PRIMEGO`, `SC6000 == SC6000M`, `PRIME4 == PRIME2 == MIXSTREAMPRO`.
 
 ---
@@ -64,26 +66,26 @@
 
 | Artifact | SHA-256 |
 | --- | --- |
-| `SC5000-5.4.0.1-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img` | `ccdbfbb4ff024f6920a7c6c132ea358629765a372e53690a54c34a88f21be641` |
-| `SC5000M-5.4.0.1-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img` | `ccdbfbb4ff024f6920a7c6c132ea358629765a372e53690a54c34a88f21be641` |
-| `PRIMEGO-5.4.0.1-EngineX-OS-Denon-PRIME-GO-JP11-Update.img` | `ccdbfbb4ff024f6920a7c6c132ea358629765a372e53690a54c34a88f21be641` |
-| `SC6000-5.4.0.1-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img` | `9d10ce0652155a88d66971126fafaaea6545a578cb56cb1321a293751cc35b1e` |
-| `SC6000M-5.4.0.1-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img` | `9d10ce0652155a88d66971126fafaaea6545a578cb56cb1321a293751cc35b1e` |
-| `PRIME4-5.4.0.1-EngineX-OS-Denon-PRIME-4-JC11-Update.img` | `7fe01c4853cb67f9ee0ce7034a4fe35c9b2510414a1d27ee93700c04efdf7e66` |
-| `PRIME2-5.4.0.1-EngineX-OS-Denon-PRIME-2-JC16-Update.img` | `7fe01c4853cb67f9ee0ce7034a4fe35c9b2510414a1d27ee93700c04efdf7e66` |
-| `MIXSTREAMPRO-5.4.0.1-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img` | `7fe01c4853cb67f9ee0ce7034a4fe35c9b2510414a1d27ee93700c04efdf7e66` |
-| `SCLIVE4-5.4.0.1-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img` | `32379cd3389b5d8159af25f7c1d3164ea71e96e2b433f6c87fce19dcd4e4021e` |
-| `SCLIVE2-5.4.0.1-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img` | `a70fbe8409323accd73a796a073de694696ad013b7628de7e95512e6f3749716` |
-| `PRIME4PLUS-5.4.0.1-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img` | `1c588585540fe71ff8cbe0d97b0bdf6dc2fc15ac73067fc8cc26119d43a90f61` |
-| `PRIMEGOPLUS-5.4.0.1-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img` | `840e469cb85bb50422652b8aba54a1f4e4685baebf1708eae780a10b291ef38a` |
-| `MIXSTREAMPROPLUS-5.4.0.1-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img` | `78fe474c04e35bcf69a5f42bd6ae69881ced7a673d16040844e3424f5462d126` |
-| `MIXSTREAMPROGO-5.4.0.1-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img` | `274f01d62ea09a5912b45a16e5007a87fa2601d629efe5cc6cae01cccee080a2` |
-| `PRIME4G2-5.4.0.1-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img` | `dfeac22914f497ba713ef6b3e846d611f2ab9c35655b4cb39061ccb4b2210d7f` |
-| `SYSTEMONE-5.4.0.1-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img` | `62a07af2ce94b378793ac94a5c12737410e0b5211d722cf790d859ccf3f75cd5` |
-| `EngineX-Installer-5.4.0.1-linux-amd64.tar.gz` | `72ec0456fa46ad488b04276ef667b04d45a560b9e0bc24f74c14f1d9e6154953` |
-| `EngineX-Installer-5.4.0.1-macos-amd64.zip` | `8938adb7c78373a2f74fe9073c7d810ead1d58e61e63d5b05bb23a30eb345a26` |
-| `EngineX-Installer-5.4.0.1-macos-arm64.zip` | `8eeb9b862902c15abe924c80acaed9bfaa512288ac1f8bad5188093156f886aa` |
-| `EngineX-Installer-5.4.0.1-windows-amd64.zip` | `28e7cfbd3d766e0386348f1993bb8c7708f35bf9a08f92215962dcc2a70cd2ec` |
+| `SC5000-5.4.0.1-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img` | `cedcce8d8e3752d40c500a2869288a9f4c8e4b15ba47786300640fce2f4ff47b` |
+| `SC5000M-5.4.0.1-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img` | `cedcce8d8e3752d40c500a2869288a9f4c8e4b15ba47786300640fce2f4ff47b` |
+| `PRIMEGO-5.4.0.1-EngineX-OS-Denon-PRIME-GO-JP11-Update.img` | `cedcce8d8e3752d40c500a2869288a9f4c8e4b15ba47786300640fce2f4ff47b` |
+| `SC6000-5.4.0.1-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img` | `061c5e902a12eabdb03f60b85b226536e669a0c77ec6366ccf51882bf845e866` |
+| `SC6000M-5.4.0.1-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img` | `061c5e902a12eabdb03f60b85b226536e669a0c77ec6366ccf51882bf845e866` |
+| `PRIME4-5.4.0.1-EngineX-OS-Denon-PRIME-4-JC11-Update.img` | `a029ed72c33c5dc9d06ea70ae5b6a7dbafff1dfb15a6b56edbb404517bd8fd27` |
+| `PRIME2-5.4.0.1-EngineX-OS-Denon-PRIME-2-JC16-Update.img` | `a029ed72c33c5dc9d06ea70ae5b6a7dbafff1dfb15a6b56edbb404517bd8fd27` |
+| `MIXSTREAMPRO-5.4.0.1-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img` | `a029ed72c33c5dc9d06ea70ae5b6a7dbafff1dfb15a6b56edbb404517bd8fd27` |
+| `SCLIVE4-5.4.0.1-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img` | `d0588c2365c8bd50b93dd52e1f678ed1ebb3d442a182fad8bb9f27f9a4bb10a2` |
+| `SCLIVE2-5.4.0.1-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img` | `6267c852a9655f2da1d4561a1021f11a9d72d75a736f61912091cdbb54925d3d` |
+| `PRIME4PLUS-5.4.0.1-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img` | `0b1bc9df1275f43a5a1cde56b55a6358c0a8df83cca329fe004cb2f1e0450578` |
+| `PRIMEGOPLUS-5.4.0.1-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img` | `7fba9ca80d439ea03f061f8b93871f327127eed36eb4cccf12623a6010effdc3` |
+| `MIXSTREAMPROPLUS-5.4.0.1-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img` | `b83f76c503bf89fb5d6a42003f13ad05d57f91773f18e2bd906581e349d60cdc` |
+| `MIXSTREAMPROGO-5.4.0.1-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img` | `c0bc69f154958221fe004751e0cb083113adfff9deb49424d17656f5cc472a69` |
+| `PRIME4G2-5.4.0.1-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img` | `fcd3bc03f06a4e057c334472b53f13e89857fed9148944401798ba5ac3cc9353` |
+| `SYSTEMONE-5.4.0.1-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img` | `2e948f9493a2af0f3a8a2b971d142f4f49b599928a5502f430b36029df2fed8a` |
+| `EngineX-Installer-5.4.0.1-linux-amd64.tar.gz` | `7d24cdb5a17814468d87fa0ebbfb919e89bb65c81dc27b46644e37f4f2002797` |
+| `EngineX-Installer-5.4.0.1-macos-amd64.zip` | `805c2d03c9f14163b86f44543ea0124500a33c44c4435189f165a6bd0369f0a4` |
+| `EngineX-Installer-5.4.0.1-macos-arm64.zip` | `6eb9c8bd8f56765631a44479ae09c6bc1af43967c01b6664221c10e02191bfa4` |
+| `EngineX-Installer-5.4.0.1-windows-amd64.zip` | `2d3799b6622d944961fcbc1e0953131cedeca8c47e32c56300372ebaab64a5e3` |
 | `RELEASE-TAG.txt` | `9612a03e04b6ab1b385b6591903f35cf3bd766a0719c01bbe759eae4f7320f2f` |
 
 ---
