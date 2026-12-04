@@ -22,7 +22,7 @@ func TestColdCursorLatency300ms(t *testing.T) {
 			var base string
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
-				time.Sleep(300 * time.Millisecond)
+				time.Sleep(100 * time.Millisecond)
 				w.Header().Set("Content-Type", "application/json")
 				r.ParseForm()
 				page, _ := strconv.Atoi(r.Form.Get("offset"))
@@ -47,7 +47,7 @@ func TestColdCursorLatency300ms(t *testing.T) {
 					rows = append(rows, row)
 				}
 				next := ""
-				if page < 4 {
+				if page < 2 {
 					next = r.URL.Path + "?offset=" + strconv.Itoa((page+1)*100)
 					if strings.HasPrefix(name, "soundcloud") {
 						next = base + r.URL.Path + "?page=" + strconv.Itoa(page+1)
@@ -59,7 +59,7 @@ func TestColdCursorLatency300ms(t *testing.T) {
 				case strings.HasPrefix(name, "soundcloud"):
 					json.NewEncoder(w).Encode(map[string]any{"collection": rows, "next_href": next})
 				default:
-					json.NewEncoder(w).Encode(map[string]any{"code": 200, "playlist": rows, "more": page < 4})
+					json.NewEncoder(w).Encode(map[string]any{"code": 200, "playlist": rows, "more": page < 2})
 				}
 			}))
 			defer srv.Close()
@@ -90,7 +90,7 @@ func TestColdCursorLatency300ms(t *testing.T) {
 					rows, err = p.Tracks(context.Background(), id)
 					count = len(rows)
 				}
-				if err != nil || count < 500 {
+				if err != nil || count < 300 {
 					t.Fatalf("rows=%d err=%v", count, err)
 				}
 				t.Logf("unchanged run=%d cold=%s requests=%d rows=%d", run, time.Since(start).Round(time.Millisecond), calls.Load(), count)

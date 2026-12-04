@@ -382,6 +382,9 @@ func applyCueUpdatesSQLite(ctx context.Context, plainPath string, updates map[ui
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 
+	if _, err := db.ExecContext(ctx, `PRAGMA foreign_keys = ON;`); err != nil {
+		return fmt.Errorf("onelibrary: enable foreign_keys: %w", err)
+	}
 	if _, err := db.ExecContext(ctx, `PRAGMA journal_mode=DELETE;`); err != nil {
 		return fmt.Errorf("onelibrary: set journal_mode: %w", err)
 	}
@@ -528,6 +531,9 @@ func applyMetadataUpdatesSQLite(ctx context.Context, plainPath string, updates m
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
+	if _, err := db.ExecContext(ctx, `PRAGMA foreign_keys = ON;`); err != nil {
+		return nil, fmt.Errorf("onelibrary: enable foreign_keys: %w", err)
+	}
 	if _, err := db.ExecContext(ctx, `PRAGMA journal_mode=DELETE;`); err != nil {
 		return nil, fmt.Errorf("onelibrary: set journal_mode: %w", err)
 	}
@@ -634,6 +640,9 @@ func applyGridUpdatesSQLite(ctx context.Context, plainPath string, updates map[u
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
+	if _, err := db.ExecContext(ctx, `PRAGMA foreign_keys = ON;`); err != nil {
+		return nil, fmt.Errorf("onelibrary: enable foreign_keys: %w", err)
+	}
 	if _, err := db.ExecContext(ctx, `PRAGMA journal_mode=DELETE;`); err != nil {
 		return nil, fmt.Errorf("onelibrary: set journal_mode: %w", err)
 	}

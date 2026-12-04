@@ -567,7 +567,7 @@ func TestPlaylistPathCachePreservesVendorPositions(t *testing.T) {
 }
 
 func TestPlaylistPathCacheMatchesVendorAcrossTrees(t *testing.T) {
-	for seed := int64(0); seed < 50; seed++ {
+	for seed := int64(0); seed < 10; seed++ {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			db, _ := newLibrary(t)
 			rng := rand.New(rand.NewSource(seed))

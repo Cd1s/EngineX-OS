@@ -1,0 +1,30 @@
+# EngineX OS — Deep Audit & Refactor Fix 10 Bugs
+
+## Goals
+- Audit the entire repository for logic bugs, security vulnerabilities, race conditions, leaks, SQLite integrity issues, and maintainability bottlenecks
+- Fix 10 identified bugs across the codebase
+- Push fixes to GitHub for author acceptance
+
+## Scope
+- Core packages: `pkg/providers`, `pkg/dbhealer`, `pkg/rekordbox`, `pkg/enginedb`, `pkg/bridge`, `pkg/mods`, `pkg/prolink`, `pkg/webui`, `pkg/wifi`, `pkg/resourceguard`, `pkg/dbhealer`, `pkg/analyzer`, `pkg/compat`, `pkg/deemixclient`, `pkg/djay`, `pkg/rbstate`
+- Test files and infrastructure
+
+## Functional Requirements
+1. **Race Condition Fixes**: Fix concurrent access issues in BPMStore, Spotify, SoundCloud, AppleMusic providers
+2. **Memory Leak Fixes**: Fix goroutine leaks, channel leaks, cache invalidation issues
+3. **Security Fixes**: Fix credential handling, token refresh races, redirect validation
+4. **SQLite Integrity**: Fix transaction handling, foreign key enforcement, WAL checkpointing
+5. **Logic Bugs**: Fix incorrect conditional logic, off-by-one errors, edge case handling
+
+## Acceptance Criteria
+- All 10 bugs fixed with minimal, focused changes
+- All existing tests pass (or test timeouts fixed)
+- Code builds without warnings (`go build ./...`, `go vet ./...`)
+- No new test failures introduced
+- Changes are committed with conventional commit messages
+
+## Non-Functional Requirements
+- Maintain backward compatibility
+- No breaking changes to public APIs
+- Follow existing code style and patterns
+- Zero `TODO`, `FIXME`, `unimplemented!()`, `pass` stubs

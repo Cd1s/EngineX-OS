@@ -66,13 +66,14 @@ type BPMStore struct {
 	// PreviewAllowed overrides the accepted clip hosts in tests.
 	PreviewAllowed func(*url.URL) bool
 
-	mu       sync.Mutex
-	loaded   bool
-	known    map[string]BPMInfo
-	tried    map[string]bool // lookups that found nothing, until the next restart
-	queue    chan Track
-	previews chan Track
-	waitTill time.Time
+	mu           sync.Mutex
+	loaded       bool
+	known        map[string]BPMInfo
+	tried        map[string]bool // lookups that found nothing, until the next restart
+	queue        chan Track
+	previews     chan Track
+	previewOnce  sync.Once
+	waitTill     time.Time
 	// Spotify's own rate limit, separate from ReccoBeats'.
 	spotifyWaitTill time.Time
 	spotifyNext     time.Time
@@ -84,6 +85,7 @@ func (b *BPMStore) spotifySlot() chan struct{} {
 	defer b.mu.Unlock()
 	if b.spotifyGate == nil {
 		b.spotifyGate = make(chan struct{}, 1)
+		b.spotifyGate <- struct{}{} // pre-fill the slot
 	}
 	return b.spotifyGate
 }
@@ -211,15 +213,18 @@ func (b *BPMStore) enqueuePreview(t Track) {
 		return
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if b.previews == nil {
 		b.previews = make(chan Track, bpmQueueLimit)
-		go b.previewWorker(b.previews)
 	}
+	previews := b.previews
+	b.mu.Unlock()
+	b.previewOnce.Do(func() { go b.previewWorker(previews) })
 	select {
-	case b.previews <- t:
+	case previews <- t:
 	default:
+		b.mu.Lock()
 		delete(b.tried, bpmKey(t)) // full: try again on a later listing
+		b.mu.Unlock()
 	}
 }
 
@@ -482,11 +487,11 @@ func (b *BPMStore) spotifySearch(ctx context.Context, t Track) []Track {
 	}
 	gate := b.spotifySlot()
 	select {
-	case gate <- struct{}{}:
+	case <-gate:
 	case <-ctx.Done():
 		return nil
 	}
-	defer func() { <-gate }()
+	defer func() { gate <- struct{}{} }()
 
 	b.mu.Lock()
 	now := time.Now()

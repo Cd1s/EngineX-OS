@@ -16,8 +16,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
+
+var saveJSONMu sync.Map // per-path mutex for concurrent SaveJSON calls
 
 type Track struct {
 	ID         string   `json:"id"`
@@ -158,6 +161,12 @@ func SaveJSON(path string, v any) error {
 	if path == "" {
 		return nil
 	}
+	// Per-path mutex to prevent concurrent writes to the same file.
+	muAny, _ := saveJSONMu.LoadOrStore(path, &sync.Mutex{})
+	mu := muAny.(*sync.Mutex)
+	mu.Lock()
+	defer mu.Unlock()
+
 	data, err := json.Marshal(v)
 	if err != nil {
 		return err

@@ -1704,7 +1704,11 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 				return r, cerr
 			}
 			if walSt, werr := os.Stat(path + "-wal"); werr == nil && walSt.Size() > 0 {
-				_, _ = db.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
+				if err := ctx.Err(); err == nil {
+					if _, err := db.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+						// Log but don't fail: checkpoint is best-effort for WAL cleanup
+					}
+				}
 			}
 			// Decision time. The check judged the library as it was then; a library that is
 			// a restorable collapse of its verified snapshot by now is not ready.
@@ -1972,7 +1976,11 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 		reconcileOverviewDataDir(ctx, db, filepath.Dir(path), &r)
 		st.end(HealDone, r.RGBOverviewsMigrated, "", "migrated=%d", r.RGBOverviewsMigrated)
 		if walSt, werr := os.Stat(path + "-wal"); werr == nil && walSt.Size() > 0 {
-			_, _ = db.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
+			if err := ctx.Err(); err == nil {
+				if _, err := db.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+					// Log but don't fail: checkpoint is best-effort for WAL cleanup
+				}
+			}
 		}
 		// Decision time. The check judged the library as it was then; a library that is
 		// a restorable collapse of its verified snapshot by now is not ready.
