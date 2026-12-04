@@ -16245,10 +16245,6 @@ def edits(dev: bool):
     }
 """),
     ])
-    out.setdefault(v + "Profiles/ProfilesStreamingProviderPairingContent.qml", []).extend([
-        ('visible: profilesLoginContent.provider && profilesLoginContent.provider.supportLegacyPairing',
-         'visible: profilesLoginContent.provider && (profilesLoginContent.provider.supportLegacyPairing || (String(provider.name).toUpperCase() === "TIDAL" && !root.scQuiet() && root.scScope === "tidal"))'),
-    ])
     out.setdefault(ROOT + "Views/MainView/Fx/DJFxParameter.qml", []).extend([
         ('    LabelWithLED {\n        id: header',
          '    function triggerValueAnimation() {\n        animation.restart()\n    }\n\n    LabelWithLED {\n        id: header'),
