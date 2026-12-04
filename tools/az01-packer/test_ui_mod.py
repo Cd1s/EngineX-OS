@@ -18677,6 +18677,23 @@ console.log('OK');
 """
         self.assertIn("OK", self._node(script))
 
+    def test_no_unimported_qobjproperty_in_built_pack(self):
+        # Regression guard: QObjProperty is only registered by StateMap or airAssignments.
+        # Declaring `property QObjProperty` in a QML file without either import causes Engine
+        # to fail loading the component tree (`QObjProperty is not a type`).
+        prop_re = re.compile(r"^\s*(?:readonly\s+|default\s+|required\s+)?property\s+QObjProperty\b")
+        offenders = []
+        for path in sorted((self.out / "en").rglob("*.qml")):
+            text = path.read_text(encoding="utf-8", errors="replace")
+            imports = [line.strip() for line in text.splitlines() if line.strip().startswith("import ")]
+            has_provider = any("StateMap" in imp or "airAssignments" in imp for imp in imports)
+            if has_provider:
+                continue
+            for lineno, line in enumerate(text.splitlines(), 1):
+                if prop_re.match(line):
+                    offenders.append(f"{path.relative_to(self.out / 'en')}:{lineno}: {line.strip()}")
+        self.assertEqual(offenders, [], "QObjProperty used without StateMap/airAssignments import:\n" + "\n".join(offenders))
+
 
 if __name__ == "__main__":
     unittest.main()
