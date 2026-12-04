@@ -90,6 +90,7 @@ type WriteBackResult struct {
 	Changes           []WriteBackTrackDiff `json:"changes,omitempty"`
 	FilesUpdated      int                  `json:"filesUpdated"`
 	OneLibraryUpdated bool                 `json:"oneLibraryUpdated"`
+	SkippedReason     string               `json:"skippedReason,omitempty"`
 	BackupDir         string               `json:"backupDir,omitempty"`
 	PhasesMS          map[string]int64     `json:"phasesMs,omitempty"`
 	BytesWritten      int64                `json:"bytesWritten,omitempty"`
@@ -142,12 +143,13 @@ func statIdent(path string) (fileIdent, bool) {
 }
 
 type snapHeaderIdent struct {
-	uuid         string
-	stamp        string
-	commit       int64
-	applied      int64
-	repairStamp  string
-	settleCursor int64
+	uuid           string
+	stamp          string
+	commit         int64
+	applied        int64
+	repairStamp    string
+	settleCursor   int64
+	djayOneLibrary bool
 }
 
 func headerIdent(h *rbstate.Header) snapHeaderIdent {
@@ -155,12 +157,13 @@ func headerIdent(h *rbstate.Header) snapHeaderIdent {
 		return snapHeaderIdent{}
 	}
 	return snapHeaderIdent{
-		uuid:         h.LibraryUUID,
-		stamp:        h.Stamp,
-		commit:       h.Commit,
-		applied:      h.Applied,
-		repairStamp:  h.RepairStamp,
-		settleCursor: h.SettleCursor,
+		uuid:           h.LibraryUUID,
+		stamp:          h.Stamp,
+		commit:         h.Commit,
+		applied:        h.Applied,
+		repairStamp:    h.RepairStamp,
+		settleCursor:   h.SettleCursor,
+		djayOneLibrary: h.DjayOneLibrary,
 	}
 }
 
@@ -680,6 +683,49 @@ func noteWriteBackCtx(ctx context.Context, mount string, written map[string][]rb
 	}, nil
 }
 
+func hasDjayOneLibrary(libs map[rbstate.LibraryKind]SourceLibrary) bool {
+	if one, ok := libs[rbstate.OneLibrary]; ok && one.Lib != nil && one.Lib.DjayOneLibrary {
+		return true
+	}
+	return false
+}
+
+func noteDjayOneLibraryCtx(ctx context.Context, mount string) (savedSnapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return savedSnapshot{}, err
+	}
+	abs, err := filepath.Abs(mount)
+	if err != nil {
+		return savedSnapshot{}, err
+	}
+	dbDir := filepath.Join(abs, "Engine Library", "Database2")
+	snap, err := rbstate.Load(dbDir)
+	if err != nil {
+		return savedSnapshot{}, err
+	}
+	snapPath := filepath.Join(dbDir, rbstate.SnapshotName)
+	if snap.Header.DjayOneLibrary {
+		fi, fiOK := statIdent(snapPath)
+		return savedSnapshot{path: snapPath, snap: snap, hdr: headerIdent(&snap.Header), file: fi, fileOK: fiOK}, nil
+	}
+	if snap.Header.Mode == rbstate.ModeOnDemand && snap.Header.BrowseStamp == "" && rbstate.BrowseIndexMatches(dbDir, snap.Header) {
+		snap.Header.BrowseAt, snap.Header.BrowseStamp = snap.Header.Applied, snap.Header.Stamp
+	}
+	snap.Header.DjayOneLibrary = true
+	snap.Header.Applied = time.Now().Unix()
+	if err := snap.SaveCtx(ctx, dbDir); err != nil {
+		return savedSnapshot{}, err
+	}
+	fi, fiOK := statIdent(snapPath)
+	return savedSnapshot{
+		path:   snapPath,
+		snap:   snap,
+		hdr:    headerIdent(&snap.Header),
+		file:   fi,
+		fileOK: fiOK,
+	}, nil
+}
+
 // WriteBackCues writes changed deck cues, loops, and editable metadata to the ANLZ files and
 // every source library named by the snapshot (design 1.6). It never uses pdbImportKey.
 func WriteBackCues(ctx context.Context, mountPath string, opts WriteBackOptions) (WriteBackResult, error) {
@@ -843,6 +889,14 @@ func (p *pass) run(ctx context.Context, mountPath string) (skip string, err erro
 		p.opts.Session.reset()
 		return "snapshot is unavailable", nil
 	}
+	if snap.Header.DjayOneLibrary {
+		p.res.TracksChecked = len(byID)
+		p.res.SkippedReason = "djay-onelibrary"
+		if curMDBIdent, mdbOK := readMDBCommitIdent(dbDir); mdbOK {
+			p.opts.Session.recordCleanMDBScan(curMDBIdent, true, headerIdent(&snap.Header), snapIdent, snapIdentOK)
+		}
+		return "djay OneLibrary write-back is disabled to protect existing djay cues", nil
+	}
 	if p.keys = p.opts.Session.keys; p.keys == nil {
 		p.keys = newKeyCache()
 		defer p.keys.Clear()
@@ -898,6 +952,15 @@ func (p *pass) run(ctx context.Context, mountPath string) (skip string, err erro
 		if err != nil {
 			return "", err
 		}
+		if hasDjayOneLibrary(libs) {
+			p.res.SkippedReason = "djay-onelibrary"
+			if !p.opts.DryRun && settle() == nil {
+				if saved, serr := noteDjayOneLibraryCtx(ctx, p.mount); serr == nil {
+					p.opts.Session.afterOwnSave(saved, cs.mdbIdentOK, cs.mdbIdent)
+				}
+			}
+			return "djay OneLibrary write-back is disabled to protect existing djay cues", nil
+		}
 		changes, matched, err = buildChanges(ctx, p.r, libs, cs.rows)
 		if err != nil {
 			return "", err
@@ -907,6 +970,15 @@ func (p *pass) run(ctx context.Context, mountPath string) (skip string, err erro
 		libs, err = p.readRepairLibraries(ctx, libs)
 		if err != nil {
 			return "", err
+		}
+		if hasDjayOneLibrary(libs) {
+			p.res.SkippedReason = "djay-onelibrary"
+			if !p.opts.DryRun && settle() == nil {
+				if saved, serr := noteDjayOneLibraryCtx(ctx, p.mount); serr == nil {
+					p.opts.Session.afterOwnSave(saved, cs.mdbIdentOK, cs.mdbIdent)
+				}
+			}
+			return "djay OneLibrary write-back is disabled to protect existing djay cues", nil
 		}
 		changes = planANLZLayoutRepairs(p.r, p.mount, snap, libs, changes)
 	}

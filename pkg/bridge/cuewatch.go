@@ -304,7 +304,7 @@ func rekordboxStick(mount string) bool {
 func needsInitialSettle(mount string) bool {
 	dbDir := filepath.Join(mount, "Engine Library", "Database2")
 	head, err := rbstate.ReadHeader(dbDir)
-	if err != nil || !head.Pending.None() || head.AllSettled {
+	if err != nil || !head.Pending.None() || head.AllSettled || head.DjayOneLibrary {
 		return false
 	}
 	snap, err := rbstate.Load(dbDir)

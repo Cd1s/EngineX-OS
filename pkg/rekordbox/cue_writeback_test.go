@@ -1572,3 +1572,135 @@ func TestRewriteANLZCuesPreservesUnchangedEntriesOnEdit(t *testing.T) {
 		t.Fatalf("untouched HotCue 2 PCP2 entry changed: orig=%d got=%d", len(origHC2), len(gotHC2))
 	}
 }
+
+func TestReadOneLibraryDetectsDjayVendorTables(t *testing.T) {
+	makeDB := func(withDjay bool) string {
+		p := filepath.Join(t.TempDir(), "exportLibrary.db")
+		db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: p}).String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		stmt := `
+			PRAGMA journal_mode=DELETE;
+			CREATE TABLE content(content_id integer primary key, title varchar, bpmx100 integer, length integer, path varchar, samplingRate integer);
+			CREATE TABLE cue(cue_id integer primary key, content_id integer, kind integer, colorTableIndex integer, cueComment varchar, isActiveLoop integer, inUsec integer, outUsec integer);
+			INSERT INTO content VALUES (1, 'Track 1', 12800, 180, '/Contents/t1.mp3', 44100);
+		`
+		if withDjay {
+			stmt += `
+				CREATE TABLE djay_content(content_id integer primary key, data text);
+				CREATE TABLE djay_migrations(version integer primary key);
+			`
+		}
+		_, err = db.Exec(stmt)
+		_ = db.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	rbPath := makeDB(false)
+	rbLib, err := ReadSQLite(context.Background(), rbPath, nil)
+	if err != nil {
+		t.Fatalf("ReadSQLite native: %v", err)
+	}
+	if rbLib.DjayOneLibrary {
+		t.Fatalf("native OneLibrary should have DjayOneLibrary=false")
+	}
+
+	djayPath := makeDB(true)
+	djayLib, err := ReadSQLite(context.Background(), djayPath, nil)
+	if err != nil {
+		t.Fatalf("ReadSQLite djay: %v", err)
+	}
+	if !djayLib.DjayOneLibrary {
+		t.Fatalf("djay OneLibrary should have DjayOneLibrary=true")
+	}
+
+	prep, _, err := PrepareOneLibrary(context.Background(), djayPath, nil)
+	if err != nil {
+		t.Fatalf("PrepareOneLibrary djay: %v", err)
+	}
+	defer prep.Close()
+	partial, err := prep.ReadTracksByID(context.Background(), map[uint32]bool{1: true})
+	if err != nil {
+		t.Fatalf("ReadTracksByID djay: %v", err)
+	}
+	if !partial.DjayOneLibrary {
+		t.Fatalf("PreparedOneLibrary.ReadTracksByID should preserve DjayOneLibrary=true")
+	}
+}
+
+func TestUpdateOneLibraryCuesZeroesMPEGColumns(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "exportLibrary.db")
+	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: dbPath}).String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`
+		PRAGMA journal_mode=DELETE;
+		CREATE TABLE content(content_id integer primary key, title varchar, path varchar, hasModified integer, cueUpdateCount integer);
+		CREATE TABLE cue(
+			cue_id integer primary key,
+			content_id integer,
+			kind integer,
+			colorTableIndex integer,
+			cueComment varchar,
+			isActiveLoop integer,
+			beatLoopNumerator integer,
+			beatLoopDenominator integer,
+			inUsec integer,
+			outUsec integer,
+			in150FramePerSec integer,
+			out150FramePerSec integer,
+			inMpegFrameNumber integer,
+			outMpegFrameNumber integer,
+			inMpegAbs integer,
+			outMpegAbs integer,
+			inDecodingStartFramePosition integer,
+			outDecodingStartFramePosition integer,
+			inFileOffsetInBlock integer,
+			OutFileOffsetInBlock integer,
+			inNumberOfSampleInBlock integer,
+			outNumberOfSampleInBlock integer
+		);
+		INSERT INTO content VALUES (1, 'Track 1', '/Contents/t1.mp3', 0, NULL);
+	`)
+	_ = db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	outPath := filepath.Join(dir, "out.db")
+	if err := UpdateOneLibraryCues(context.Background(), dbPath, map[uint32][]Cue{
+		1: {{HotCue: 1, TimeMS: 1200, ColorCode: 1}},
+	}, outPath); err != nil {
+		t.Fatalf("UpdateOneLibraryCues: %v", err)
+	}
+
+	checkDB, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: outPath}).String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer checkDB.Close()
+
+	var vals [10]sql.NullInt64
+	err = checkDB.QueryRow(`
+		SELECT inMpegFrameNumber, outMpegFrameNumber,
+		       inMpegAbs, outMpegAbs,
+		       inDecodingStartFramePosition, outDecodingStartFramePosition,
+		       inFileOffsetInBlock, OutFileOffsetInBlock,
+		       inNumberOfSampleInBlock, outNumberOfSampleInBlock
+		FROM cue WHERE content_id = 1
+	`).Scan(&vals[0], &vals[1], &vals[2], &vals[3], &vals[4], &vals[5], &vals[6], &vals[7], &vals[8], &vals[9])
+	if err != nil {
+		t.Fatalf("query MPEG columns: %v", err)
+	}
+	for i, v := range vals {
+		if !v.Valid || v.Int64 != 0 {
+			t.Fatalf("MPEG/block column %d = %+v, want non-NULL 0", i, v)
+		}
+	}
+}

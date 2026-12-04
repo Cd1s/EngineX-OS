@@ -121,6 +121,9 @@ type Header struct {
 	BrowseStamp string `json:"browseStamp,omitempty"`
 	// AllSettled reports that every non-native track in the snapshot already has a baseline Synced digest.
 	AllSettled bool `json:"allSettled,omitempty"`
+	// DjayOneLibrary reports that exportLibrary.db contains Algoriddim djay vendor tables
+	// (djay_content / djay_migrations), so cue write-back stays read-only until verified (#112).
+	DjayOneLibrary bool `json:"djayOneLibrary,omitempty"`
 }
 
 // ComputeAllSettled reports whether every non-native track in s has a recorded Synced digest

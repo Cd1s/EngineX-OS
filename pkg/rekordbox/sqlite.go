@@ -758,7 +758,11 @@ func readOneLibraryPlainTracksByID(ctx context.Context, plainPath string, wantID
 		return nil, fmt.Errorf("OneLibrary SQLite: unsupported schema: missing content table")
 	}
 
-	l := &Library{Artwork: map[uint32]string{}, Keys: map[uint32]string{}}
+	l := &Library{
+		Artwork:        map[uint32]string{},
+		Keys:           map[uint32]string{},
+		DjayOneLibrary: isDjayOneLibraryTables(tables),
+	}
 	if len(wantIDs) == 0 {
 		return l, nil
 	}
@@ -1069,7 +1073,11 @@ func (OneLibraryAdapter) Read(ctx context.Context, db *sql.DB) (*Library, error)
 		}
 		return ""
 	}
-	l := &Library{Artwork: map[uint32]string{}, Keys: map[uint32]string{}}
+	l := &Library{
+		Artwork:        map[uint32]string{},
+		Keys:           map[uint32]string{},
+		DjayOneLibrary: isDjayOneLibraryTables(tables),
+	}
 	lookups := map[string]map[uint32]string{}
 	for _, kind := range []string{"artist", "album", "genre", "label", "key", "artwork", "image"} {
 		m := map[uint32]string{}
@@ -1181,6 +1189,10 @@ func (OneLibraryAdapter) Read(ctx context.Context, db *sql.DB) (*Library, error)
 		}
 	}
 	return l, nil
+}
+
+func isDjayOneLibraryTables(tables map[string]string) bool {
+	return tables["djaycontent"] != "" || tables["djaymigrations"] != ""
 }
 
 // sqlitePagesWhole reports an error when the SQLite file at path is not a whole number of its

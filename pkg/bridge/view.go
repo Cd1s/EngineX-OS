@@ -58,12 +58,13 @@ type ViewList struct {
 
 // View is the library the deck shows for a set of exports.
 type View struct {
-	Stamp   string
-	Layout  string
-	Sources []rbstate.FileSig
-	Tracks  []ViewTrack // every track once, in the order the libraries list them
-	Lists   []ViewList  // a folder before its children, siblings in display order
-	index   map[string]int
+	Stamp          string
+	Layout         string
+	Sources        []rbstate.FileSig
+	Tracks         []ViewTrack // every track once, in the order the libraries list them
+	Lists          []ViewList  // a folder before its children, siblings in display order
+	DjayOneLibrary bool        // exportLibrary.db contains djay vendor tables (#112)
+	index          map[string]int
 }
 
 // Track returns the view's track of a key.
@@ -132,6 +133,7 @@ func BuildViewCtx(ctx context.Context, libs []SourceLibrary, layout, lang string
 			one = &libs[i]
 		}
 	}
+	djayOneLibrary := one != nil && one.Lib != nil && one.Lib.DjayOneLibrary
 	if one != nil && device != nil {
 		filtered := *one
 		cleanOne, err := withoutGhostRootLists(ctx, one.Lib, device.Lib)
@@ -146,7 +148,7 @@ func BuildViewCtx(ctx context.Context, libs []SourceLibrary, layout, lang string
 			device = nil
 		}
 	}
-	v := &View{Layout: layout, index: map[string]int{}}
+	v := &View{Layout: layout, DjayOneLibrary: djayOneLibrary, index: map[string]int{}}
 	h := sha1.New()
 	keys := map[*SourceLibrary]map[uint32]string{} // a library's track ID to its key
 	for _, l := range []*SourceLibrary{one, device} {

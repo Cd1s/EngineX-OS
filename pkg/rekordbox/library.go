@@ -56,11 +56,12 @@ type Playlist struct {
 }
 
 type Library struct {
-	Tracks    []Track
-	Playlists []Playlist
-	Artwork   map[uint32]string
-	Keys      map[uint32]string
-	Columns   [][]byte // unknown browse-column definitions retained verbatim
+	Tracks         []Track
+	Playlists      []Playlist
+	Artwork        map[uint32]string
+	Keys           map[uint32]string
+	Columns        [][]byte // unknown browse-column definitions retained verbatim
+	DjayOneLibrary bool     // exportLibrary.db contains Algoriddim djay vendor tables (djay_content / djay_migrations)
 }
 
 func RecordHash(t Track) string {

@@ -533,6 +533,10 @@ func (w *window) count() {
 		w.dirty = true
 	}
 	s.Header.Tracks, s.Header.Lists = len(s.Tracks), len(s.Lists)
+	if s.Header.DjayOneLibrary != w.view.DjayOneLibrary {
+		s.Header.DjayOneLibrary = w.view.DjayOneLibrary
+		w.dirty = true
+	}
 	prevStamp := s.Stamp
 	s.Layout, s.Sources, s.Stamp = w.view.Layout, w.view.Sources, w.view.Stamp
 	if w.partial {

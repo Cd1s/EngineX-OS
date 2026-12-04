@@ -390,6 +390,10 @@ func applyCueUpdatesSQLite(ctx context.Context, plainPath string, updates map[ui
 	if err != nil {
 		return err
 	}
+	exactCueCols, err := sqliteTableColumns(ctx, db, "cue")
+	if err != nil {
+		return err
+	}
 	contentCols, _ := tableColumns(ctx, db, "content")
 	hasBeatLoop := cols["beatloopnumerator"] && cols["beatloopdenominator"]
 	has150FPS := cols["in150framepersec"] && cols["out150framepersec"]
@@ -402,6 +406,20 @@ func applyCueUpdatesSQLite(ctx context.Context, plainPath string, updates map[ui
 	if has150FPS {
 		colNames = append(colNames, "in150FramePerSec", "out150FramePerSec")
 	}
+	// Populate OneLibrary MPEG/block seek anchor columns with 0 instead of NULL when present.
+	var zeroCols []string
+	for _, name := range []string{
+		"inMpegFrameNumber", "outMpegFrameNumber",
+		"inMpegAbs", "outMpegAbs",
+		"inDecodingStartFramePosition", "outDecodingStartFramePosition",
+		"inFileOffsetInBlock", "OutFileOffsetInBlock",
+		"inNumberOfSampleInBlock", "outNumberOfSampleInBlock",
+	} {
+		if actual := exactCueCols[normalized(name)]; actual != "" {
+			zeroCols = append(zeroCols, quoteSQLiteIdentifier(actual))
+		}
+	}
+	colNames = append(colNames, zeroCols...)
 	placeholders := make([]string, len(colNames))
 	for i := range placeholders {
 		placeholders[i] = "?"
@@ -485,6 +503,9 @@ func applyCueUpdatesSQLite(ctx context.Context, plainPath string, updates map[ui
 			args = append(args, inUsec, outUsec)
 			if has150FPS {
 				args = append(args, in150, out150)
+			}
+			for range zeroCols {
+				args = append(args, 0)
 			}
 			if _, err := tx.ExecContext(ctx, insertSQL, args...); err != nil {
 				return fmt.Errorf("onelibrary: insert cue for %d: %w", contentID, err)
