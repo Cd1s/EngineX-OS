@@ -25,7 +25,7 @@
 - `go test -race ./pkg/dbhealer/... -timeout 600s` — timed out in the pre-existing `s3_export_test` suite (unrelated to Track B); targeted Track B and heal tests pass
 
 ## Next Atomic Step
-Push the branch for author review when GitHub credentials are available; do not push to the base branch.
+Publish step: push `cez/38e1a805` to the fork `Djpd66/EngineX-OS` (admin push), then open a PR against `Cd1s/EngineX-OS:main` for the author's review. Never push directly to `main`.
 
 ## Blockers
-GitHub push requires authentication (403 in the previous step). Full `dbhealer` `-race` suite exceeds a 10-minute budget because of the pre-existing export tests.
+Direct push to `origin` (`Cd1s/EngineX-OS`) is refused: the authenticated account is pull-only there. A fork exists at `Djpd66/EngineX-OS` with push permission, so publish via fork + PR. Full `dbhealer` `-race` suite exceeds a 10-minute budget because of the pre-existing export tests.
