@@ -236,12 +236,10 @@ type SoundCloud struct {
 	WebURL   string // overrides the web API in tests
 	SiteURL  string // overrides soundcloud.com in tests
 
-	// goPlus caches HasGoPlus under scGoPlusMu (a package lock keeps the struct copyable).
+	goPlusMu sync.Mutex
 	goPlus   bool
 	goPlusAt time.Time
 }
-
-var scGoPlusMu sync.Mutex
 
 const scGoPlusTTL = 10 * time.Minute
 
@@ -252,13 +250,13 @@ func (s *SoundCloud) HasGoPlus(ctx context.Context) bool {
 	if s.Token == "" && !s.Auth.HasUser() {
 		return false
 	}
-	scGoPlusMu.Lock()
+	s.goPlusMu.Lock()
 	if !s.goPlusAt.IsZero() && time.Since(s.goPlusAt) < scGoPlusTTL {
 		ok := s.goPlus
-		scGoPlusMu.Unlock()
+		s.goPlusMu.Unlock()
 		return ok
 	}
-	scGoPlusMu.Unlock()
+	s.goPlusMu.Unlock()
 	var me struct {
 		Sub  *scSubscription  `json:"consumer_subscription"`
 		Subs []scSubscription `json:"consumer_subscriptions"`
@@ -270,9 +268,9 @@ func (s *SoundCloud) HasGoPlus(ctx context.Context) bool {
 	for i := range me.Subs {
 		ok = ok || me.Subs[i].goPlus()
 	}
-	scGoPlusMu.Lock()
+	s.goPlusMu.Lock()
 	s.goPlus, s.goPlusAt = ok, time.Now()
-	scGoPlusMu.Unlock()
+	s.goPlusMu.Unlock()
 	return ok
 }
 
@@ -297,9 +295,16 @@ func (s *SoundCloud) web() bool {
 	return s.ClientID == "" || s.Secret == ""
 }
 
+const scWebIDTTL = 24 * time.Hour
+
+type scWebIDEntry struct {
+	id        string
+	fetchedAt time.Time
+}
+
 var (
 	scWebMu      sync.Mutex
-	scWebIDs     = map[string]string{} // by site, shared by every instance
+	scWebIDs     = map[string]scWebIDEntry{} // by site, shared by every instance
 	scScriptRe   = regexp.MustCompile(`<script[^>]+src="(https?://[^"]+\.js)"`)
 	scClientIDRe = regexp.MustCompile(`client_id\s*[:=]\s*"([A-Za-z0-9]{32})"`)
 )
@@ -316,7 +321,8 @@ func (s *SoundCloud) site() string {
 func (s *SoundCloud) webClientID(ctx context.Context, renew bool) (string, error) {
 	site := s.site()
 	scWebMu.Lock()
-	if id := scWebIDs[site]; id != "" && !renew {
+	if entry, ok := scWebIDs[site]; ok && !renew && time.Since(entry.fetchedAt) < scWebIDTTL {
+		id := entry.id
 		scWebMu.Unlock()
 		return id, nil
 	}
@@ -334,7 +340,7 @@ func (s *SoundCloud) webClientID(ctx context.Context, renew bool) (string, error
 		}
 		if m := scClientIDRe.FindStringSubmatch(js); m != nil {
 			scWebMu.Lock()
-			scWebIDs[site] = m[1]
+			scWebIDs[site] = scWebIDEntry{id: m[1], fetchedAt: time.Now()}
 			scWebMu.Unlock()
 			return m[1], nil
 		}

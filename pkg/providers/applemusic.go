@@ -44,6 +44,7 @@ type AppleMusic struct {
 	helperProbedAt time.Time
 	web            string // developer token scraped from the web player
 	webAt          time.Time
+	tokenFetch     sync.Map // single-flight for developerToken fetches
 }
 
 // AppleMusicLikedID names the owner's library & favourite songs view.
@@ -291,15 +292,13 @@ func (a *AppleMusic) Forget() error {
 	a.web = ""
 	a.webAt = time.Time{}
 	path := a.OwnerPath
+	stillForgot := a.ownerForgot
+	forgotHash := a.forgotHash
 	a.mu.Unlock()
 	if path == "" {
 		return nil
 	}
 	a.saveMu.Lock()
-	a.mu.Lock()
-	stillForgot := a.ownerForgot
-	forgotHash := a.forgotHash
-	a.mu.Unlock()
 	var markerErr, err error
 	if stillForgot {
 		// Write the marker before removing the owner file so a crash in between
@@ -533,6 +532,29 @@ func (a *AppleMusic) developerToken(ctx context.Context) (string, error) {
 	cfg := AppleMusicHelperConfig{a.HelperURL, a.HelperLoginURL, a.HelperToken}
 	a.mu.Unlock()
 
+	// Single-flight: only one goroutine does the scrape/sync at a time.
+	key := "devtoken"
+	if v, loaded := a.tokenFetch.LoadOrStore(key, make(chan string, 1)); loaded {
+		// Another fetch is in progress, wait for its result.
+		ch := v.(chan string)
+		select {
+		case token := <-ch:
+			if token != "" {
+				return token, nil
+			}
+			// Fetch failed, fall through to try ourselves (but we'll just return error)
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	// We are the one doing the fetch.
+	ch := make(chan string, 1)
+	a.tokenFetch.Store(key, ch)
+	defer func() {
+		a.tokenFetch.Delete(key)
+		close(ch)
+	}()
+
 	scrapeCtx := ctx
 	var cancelScrape context.CancelFunc
 	if helperToken != "" || cfg.URL != "" {
@@ -556,6 +578,10 @@ func (a *AppleMusic) developerToken(ctx context.Context) (string, error) {
 		a.mu.Lock()
 		a.web, a.webAt = token, until
 		a.mu.Unlock()
+		select {
+		case ch <- token:
+		default:
+		}
 		return token, nil
 	}
 	if ctx.Err() == nil && cfg.URL != "" && helperToken == "" {
@@ -576,8 +602,16 @@ func (a *AppleMusic) developerToken(ctx context.Context) (string, error) {
 			a.mu.Lock()
 			a.web, a.webAt = helperToken, until
 			a.mu.Unlock()
+			select {
+			case ch <- helperToken:
+			default:
+			}
 			return helperToken, nil
 		}
+	}
+	select {
+	case ch <- "":
+	default:
 	}
 	return "", err
 }

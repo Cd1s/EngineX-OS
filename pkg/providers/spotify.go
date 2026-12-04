@@ -322,31 +322,36 @@ func (s *Spotify) BeginPKCE(state, redirect string) (authURL, verifier string) {
 	return
 }
 func (s *Spotify) CompletePKCE(ctx context.Context, code, verifier, redirect string) error {
-	s.nativeMu.Lock()
-	closed := s.nativeClosed
-	s.nativeMu.Unlock()
-	if closed {
+	s.mu.Lock()
+	if s.nativeClosed {
+		s.mu.Unlock()
 		return errors.New("spotify: session closed")
 	}
-	s.mu.Lock()
 	prev, clientID := s.Token, s.ClientID
 	s.mu.Unlock()
+
 	refreshed, err := s.doTokenRequest(ctx, clientID, prev, url.Values{"grant_type": {"authorization_code"}, "code": {code}, "code_verifier": {verifier}, "redirect_uri": {redirect}})
 	if err != nil {
 		return err
 	}
-	s.nativeMu.Lock()
+
+	s.mu.Lock()
 	if s.nativeClosed {
-		s.nativeMu.Unlock()
+		s.mu.Unlock()
 		return errors.New("spotify: session closed")
 	}
-	s.mu.Lock()
-	s.Token = refreshed
-	saveErr := SaveJSON(s.TokenPath, refreshed)
-	s.mu.Unlock()
-	s.nativeMu.Unlock()
-	if saveErr != nil {
-		return saveErr
+	// Only update if the token hasn't been changed by another caller
+	if s.Token.AccessToken == prev.AccessToken {
+		s.Token = refreshed
+		saveErr := SaveJSON(s.TokenPath, refreshed)
+		s.mu.Unlock()
+		if saveErr != nil {
+			return saveErr
+		}
+	} else {
+		// Another caller already updated the token, use the newer one
+		refreshed = s.Token
+		s.mu.Unlock()
 	}
 	return s.ExchangeOAuthCredentials(ctx)
 }

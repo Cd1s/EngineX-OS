@@ -1628,6 +1628,7 @@ func TestNativeTransferSurvivesDisplayErrors(t *testing.T) {
 }
 
 func TestSigpipeStdoutSubprocess(t *testing.T) {
+	need(t, "python3", "mke2fs", "debugfs", "e2fsck", "dumpe2fs")
 	if os.Getenv("TEST_SIGPIPE_CHILD") == "1" {
 		fb := newFastboot(t, "JC11S", true)
 		b := buildBundle(t, "PRIME4PLUS", "5.3.0.2")
