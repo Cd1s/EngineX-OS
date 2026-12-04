@@ -1,6 +1,6 @@
 ## EngineX OS 5.4.0.1
 
-Custom system built on the official Engine OS 5.4.0 base for all 16 Denon DJ, Numark, and Rane standalone units. Build commit: `944b6fa53c7089548b316a0044d2b65851f9c2ef`. Release tag: `v5.4.0.1`. Rollback point: tag `v5.3.0.5-r2` (`8eb94805`).
+Custom system built on the official Engine OS 5.4.0 base for all 16 Denon DJ, Numark, and Rane standalone units. Build commit: `b679bda1acbc64033131e8d246d640c39a2cae5f`. Release tag: `v5.4.0.1`. Rollback point: tag `v5.3.0.5-r2` (`8eb94805`).
 
 > **All 3 release gates passed (`200 PASS / 0 FAIL` each across SC5000 `JP07`, SC6000 `JP13`, and PRIME 4 `JC11`).** All 20 release artifacts, `RELEASE-TAG.txt`, and `SHA256SUMS.txt` are signed with the EngineX Ed25519 release key (`SHA256SUMS.txt.sig`). The full change and verification record is in `docs/ISSUE-FIXES-5.4.0.1.md`.
 
@@ -10,7 +10,8 @@ Custom system built on the official Engine OS 5.4.0 base for all 16 Denon DJ, Nu
 
 ### New
 
-- **Official Engine OS 5.4.0 base (all 16 models)**: Migrated all Gen-1 (`5.4.0`), Gen-2 32-bit armhf (`5.4.0-sclive4`), and Gen-2 64-bit aarch64 (`5.4.0-az04`) hook tables, QML packs, database schema (`3.0.2` and `3.0.3` across `m.db` / `hm.db`), and installers to official Engine OS `5.4.0`. Adopts Engine 5.4.0's native 32-tap Kaiser Sinc `FFmpegResampler` and reduces armhf `libengine-ui-hook.so` BSS by 15.33 MiB (`mlockall` RAM savings).
+- **Official Engine OS 5.4.0 base + Gen-2 1-click official `5.4.0` base OTA (all 16 models)**: Migrated all Gen-1 (`5.4.0`), Gen-2 32-bit armhf (`5.4.0-sclive4`), and Gen-2 64-bit aarch64 (`5.4.0-az04`) hook tables, QML packs, database schema (`3.0.2` and `3.0.3` across `m.db` / `hm.db`), and installers to official Engine OS `5.4.0`. Existing 2nd-gen EngineX `5.3.0.x` units (`SC LIVE 4/2`, `PRIME 4+`, `PRIME GO+`, `Mixstream Pro+/Go`, `PRIME 4 G2`, `SYSTEM ONE`) can now upgrade straight to official `5.4.0` + EngineX `5.4.0.1` in a single on-screen OTA tap (automatically staging & SHA-256-verifying Denon's official `5.4.0` firmware from USB or public CDN before modifying `/data/enginex`, never downgrading newer/unknown builds, and keeping all music, library, and settings). Adopts Engine 5.4.0's native 32-tap Kaiser Sinc `FFmpegResampler` and reduces armhf `libengine-ui-hook.so` BSS by 15.33 MiB (`mlockall` RAM savings).
+- **Control Center `Color FX` quick switcher & Option A defaults**: Added a `Color FX` tile (`<` / modal style & trigger-slot picker / `>`) directly in the Control Center pull-down drawer so DJs can switch all 7 Pioneer-style Color FX styles and 6 trigger buttons without entering Settings. `Color FX Button` now defaults to `All` (triggering across `Filter`, `Echo`, `Wash`, `Noise`, and `PRIME 4 G2`'s `Reverb`, while leaving `None` untouched as stock bypass).
 - **Multi-Service Offline Library Browser**: Browse and play cached tracks from Spotify, Deezer, NetEase, Apple Music, SoundCloud, Beatport, and stock `TIDAL (Engine)` completely offline directly inside the deck's Offline Library browser (`CollectionCategoryOfflineLibrary`), without touching Engine's SQLite library.
 - **Streaming Stems deck-free import & immediate playback**: Tapping Stems on a streamed track imports it silently in the background without needing a free deck or interrupting playback, and never reloads a playing deck prematurely while rendering. Includes pure open-source Plan A Stems (`aac2`) and Wi-Fi speed improvements.
 - **Read-only `APFS` on 1st-gen decks**: `SC5000`, `SC5000M`, `PRIME GO`, `SC6000`, `SC6000M`, `PRIME 4`, `PRIME 2`, and `Mixstream Pro` now mount unencrypted Mac `APFS` drives read-only via static `apfs-fuse` (music plays and rekordbox exports convert as usual; Engine library/analysis stays on internal storage).
@@ -32,6 +33,8 @@ Custom system built on the official Engine OS 5.4.0 base for all 16 Denon DJ, Nu
 - **djay Pro 6 OneLibrary cue write-back protection (#112)**: Automatically detects Algoriddim djay Pro OneLibrary USB sticks (`djay_content` / `djay_migrations`) and safely skips Rekordbox cue write-back so `PIONEER/` is never modified (showing a clear notice in the `:8080` console). Native Rekordbox OneLibrary cue write-back also populates all 10 MPEG/block seek columns with `0` instead of `NULL`.
 - **USB mount lock & bounded reaping (#372, #373)**: Removes redundant volume root rescan under `post_lock` and replaces unbounded post-`SIGKILL` `waitpid` calls in `edisksd-hook` with bounded lock-free reaping.
 - **Pro DJ Link, cache & stability fixes (#374, #375, #376, #377, #378)**: Refreshes late-registered deck handles in `scGcCheck`, avoids pruning fresh temp tracks when Engine `/proc` start time is unreadable, fixes skipped gateway ID alignment, paginates >40k rekordbox collections without evicting page 1, and enforces a 32 MiB tmpfs analysis cache cap with loaded-track protection.
+- **Color FX slot activation, `ListEntry` text overlap & console polish**: Fixed Pioneer-style Color FX appearing inactive when the hardware Sweep FX button did not match the old `Echo`-only default (`Color FX Button` now defaults to `All` with distinct `Reverb` slot support for `PRIME 4 G2`), fixed `PrefsEntry` / `ListEntry` option-label overlap on both wide (`1280×800`) and narrow (`800×480`) screens (compact auto-fit rows on wide, centered `[-] Value [+]` SpinBoxes on narrow), fixed Windows installer UTF-8 console output (`CP 65001`), and fixed Web Console text-input width crowding.
+- **Gen-2 `/data` automatic expansion on skipped activation (`#244` backstop)**: `boot-activate.sh` now writes and starts `enginex-data-grow.service` even when activation is skipped at the `5.4.0` BuildID gate, preventing 64 MiB `/data` exhaustion (insufficient-space alerts and empty `Folder` views caused by `fsm.db` failing to write) on `PRIME 4 G2` / `SYSTEM ONE` units coming from `5.3.0.5-r1` or reverting to stock.
 - **Deck UI & audio fixes**: Fixes SC5000 first-load turntable cover art, offline track titles/waveforms, PHONO `card2` DAC binding, TIDAL source icon bleed in BrowseView, and Rekordbox cover retry.
 
 ---
@@ -46,7 +49,7 @@ Custom system built on the official Engine OS 5.4.0 base for all 16 Denon DJ, Nu
 
 ### How to update
 
-- **Already running EngineX OS 5.3.0.5 (all 16 models)**: Connect to Wi-Fi or Ethernet and tap `Settings → About / Update → Update` (music, library, and settings are kept).
+- **Already running EngineX OS 5.3.0.x (all 16 models, including all 8 Gen-2 units)**: Connect to Wi-Fi or Ethernet and tap `Settings → About / Update → Update` (music, library, and settings are kept). On 2nd-gen units still on a `5.3.0` stock base, `5.4.0.1` automatically downloads, SHA-256-verifies, and flashes official Engine OS `5.4.0` in one step before booting straight into EngineX `5.4.0.1` (no PC or data wipe needed; placing the official `<PREFIX>-5.4.0-Update.img` on a USB stick also works offline).
 - **First-time install on a 1st-gen unit** (`SC5000`, `SC5000M`, `SC6000`, `SC6000M`, `PRIME 4`, `PRIME 2`, `PRIME GO`, `Mixstream Pro`): Copy your model's `*-Update.img` unrenamed to the root of a FAT32 or exFAT USB drive and select it in `Settings → About / Update → Firmware Update Mode → Options`.
 - **First-time install on a stock 2nd-gen unit** (`SC LIVE 4`, `SC LIVE 2`, `PRIME 4+`, `PRIME GO+`, `Mixstream Pro+`, `Mixstream Pro Go`, `PRIME 4 G2`, `SYSTEM ONE`): Update to official Engine OS `5.4.0` or newer first, back up your deck while running (USB `/data` flash erases internal music, library, and settings), and run `EngineX-Installer-5.4.0.1-*`.
 - **Going back to stock**: Boot `5.4.0.1` once, shut down normally, then run `Restore-Official-Firmware.*` (`enginex-installer --restore-stock`).
@@ -59,24 +62,24 @@ Custom system built on the official Engine OS 5.4.0 base for all 16 Denon DJ, Nu
 
 | File | SHA-256 |
 | --- | --- |
-| `MIXSTREAMPRO-5.4.0.1-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img` | `7fe01c4853cb67f9ee0ce7034a4fe35c9b2510414a1d27ee93700c04efdf7e66` |
-| `MIXSTREAMPROGO-5.4.0.1-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img` | `274f01d62ea09a5912b45a16e5007a87fa2601d629efe5cc6cae01cccee080a2` |
-| `MIXSTREAMPROPLUS-5.4.0.1-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img` | `78fe474c04e35bcf69a5f42bd6ae69881ced7a673d16040844e3424f5462d126` |
-| `PRIME2-5.4.0.1-EngineX-OS-Denon-PRIME-2-JC16-Update.img` | `7fe01c4853cb67f9ee0ce7034a4fe35c9b2510414a1d27ee93700c04efdf7e66` |
-| `PRIME4-5.4.0.1-EngineX-OS-Denon-PRIME-4-JC11-Update.img` | `7fe01c4853cb67f9ee0ce7034a4fe35c9b2510414a1d27ee93700c04efdf7e66` |
-| `PRIME4G2-5.4.0.1-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img` | `dfeac22914f497ba713ef6b3e846d611f2ab9c35655b4cb39061ccb4b2210d7f` |
-| `PRIME4PLUS-5.4.0.1-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img` | `1c588585540fe71ff8cbe0d97b0bdf6dc2fc15ac73067fc8cc26119d43a90f61` |
-| `PRIMEGO-5.4.0.1-EngineX-OS-Denon-PRIME-GO-JP11-Update.img` | `ccdbfbb4ff024f6920a7c6c132ea358629765a372e53690a54c34a88f21be641` |
-| `PRIMEGOPLUS-5.4.0.1-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img` | `840e469cb85bb50422652b8aba54a1f4e4685baebf1708eae780a10b291ef38a` |
-| `SC5000-5.4.0.1-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img` | `ccdbfbb4ff024f6920a7c6c132ea358629765a372e53690a54c34a88f21be641` |
-| `SC5000M-5.4.0.1-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img` | `ccdbfbb4ff024f6920a7c6c132ea358629765a372e53690a54c34a88f21be641` |
-| `SC6000-5.4.0.1-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img` | `9d10ce0652155a88d66971126fafaaea6545a578cb56cb1321a293751cc35b1e` |
-| `SC6000M-5.4.0.1-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img` | `9d10ce0652155a88d66971126fafaaea6545a578cb56cb1321a293751cc35b1e` |
-| `SCLIVE2-5.4.0.1-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img` | `a70fbe8409323accd73a796a073de694696ad013b7628de7e95512e6f3749716` |
-| `SCLIVE4-5.4.0.1-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img` | `32379cd3389b5d8159af25f7c1d3164ea71e96e2b433f6c87fce19dcd4e4021e` |
-| `SYSTEMONE-5.4.0.1-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img` | `62a07af2ce94b378793ac94a5c12737410e0b5211d722cf790d859ccf3f75cd5` |
-| `EngineX-Installer-5.4.0.1-linux-amd64.tar.gz` | `72ec0456fa46ad488b04276ef667b04d45a560b9e0bc24f74c14f1d9e6154953` |
-| `EngineX-Installer-5.4.0.1-macos-amd64.zip` | `8938adb7c78373a2f74fe9073c7d810ead1d58e61e63d5b05bb23a30eb345a26` |
-| `EngineX-Installer-5.4.0.1-macos-arm64.zip` | `8eeb9b862902c15abe924c80acaed9bfaa512288ac1f8bad5188093156f886aa` |
-| `EngineX-Installer-5.4.0.1-windows-amd64.zip` | `28e7cfbd3d766e0386348f1993bb8c7708f35bf9a08f92215962dcc2a70cd2ec` |
+| `MIXSTREAMPRO-5.4.0.1-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img` | `a029ed72c33c5dc9d06ea70ae5b6a7dbafff1dfb15a6b56edbb404517bd8fd27` |
+| `MIXSTREAMPROGO-5.4.0.1-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img` | `c0bc69f154958221fe004751e0cb083113adfff9deb49424d17656f5cc472a69` |
+| `MIXSTREAMPROPLUS-5.4.0.1-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img` | `b83f76c503bf89fb5d6a42003f13ad05d57f91773f18e2bd906581e349d60cdc` |
+| `PRIME2-5.4.0.1-EngineX-OS-Denon-PRIME-2-JC16-Update.img` | `a029ed72c33c5dc9d06ea70ae5b6a7dbafff1dfb15a6b56edbb404517bd8fd27` |
+| `PRIME4-5.4.0.1-EngineX-OS-Denon-PRIME-4-JC11-Update.img` | `a029ed72c33c5dc9d06ea70ae5b6a7dbafff1dfb15a6b56edbb404517bd8fd27` |
+| `PRIME4G2-5.4.0.1-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img` | `fcd3bc03f06a4e057c334472b53f13e89857fed9148944401798ba5ac3cc9353` |
+| `PRIME4PLUS-5.4.0.1-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img` | `0b1bc9df1275f43a5a1cde56b55a6358c0a8df83cca329fe004cb2f1e0450578` |
+| `PRIMEGO-5.4.0.1-EngineX-OS-Denon-PRIME-GO-JP11-Update.img` | `cedcce8d8e3752d40c500a2869288a9f4c8e4b15ba47786300640fce2f4ff47b` |
+| `PRIMEGOPLUS-5.4.0.1-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img` | `7fba9ca80d439ea03f061f8b93871f327127eed36eb4cccf12623a6010effdc3` |
+| `SC5000-5.4.0.1-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img` | `cedcce8d8e3752d40c500a2869288a9f4c8e4b15ba47786300640fce2f4ff47b` |
+| `SC5000M-5.4.0.1-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img` | `cedcce8d8e3752d40c500a2869288a9f4c8e4b15ba47786300640fce2f4ff47b` |
+| `SC6000-5.4.0.1-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img` | `061c5e902a12eabdb03f60b85b226536e669a0c77ec6366ccf51882bf845e866` |
+| `SC6000M-5.4.0.1-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img` | `061c5e902a12eabdb03f60b85b226536e669a0c77ec6366ccf51882bf845e866` |
+| `SCLIVE2-5.4.0.1-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img` | `6267c852a9655f2da1d4561a1021f11a9d72d75a736f61912091cdbb54925d3d` |
+| `SCLIVE4-5.4.0.1-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img` | `d0588c2365c8bd50b93dd52e1f678ed1ebb3d442a182fad8bb9f27f9a4bb10a2` |
+| `SYSTEMONE-5.4.0.1-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img` | `2e948f9493a2af0f3a8a2b971d142f4f49b599928a5502f430b36029df2fed8a` |
+| `EngineX-Installer-5.4.0.1-linux-amd64.tar.gz` | `7d24cdb5a17814468d87fa0ebbfb919e89bb65c81dc27b46644e37f4f2002797` |
+| `EngineX-Installer-5.4.0.1-macos-amd64.zip` | `805c2d03c9f14163b86f44543ea0124500a33c44c4435189f165a6bd0369f0a4` |
+| `EngineX-Installer-5.4.0.1-macos-arm64.zip` | `6eb9c8bd8f56765631a44479ae09c6bc1af43967c01b6664221c10e02191bfa4` |
+| `EngineX-Installer-5.4.0.1-windows-amd64.zip` | `2d3799b6622d944961fcbc1e0953131cedeca8c47e32c56300372ebaab64a5e3` |
 | `RELEASE-TAG.txt` | `9612a03e04b6ab1b385b6591903f35cf3bd766a0719c01bbe759eae4f7320f2f` |
