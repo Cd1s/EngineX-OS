@@ -589,7 +589,7 @@ make_room() {
             while IFS= read -r n; do case " $(echo $named) " in *" $n "*) ;; *) echo "$p/USBANLZ/$n" ;; esac; done | reap tree
     }
     # 5. the stream download cache: the names, the order and the regular files only that Trim in deemixclient uses
-    room || ls -tr $e/Stream 2>/dev/null | grep -E '^((netease-|soundcloud-|beatport-)?[0-9]+[.](flac|mp3|mp4)|spotify-[A-Za-z0-9]+[.](ogg|flac|mp3|mp4)|applemusic-(i[.])?[A-Za-z0-9]+[.]flac|nas-[0-9a-f]{64}[.][^/]*|subsonic-[A-Za-z0-9_-]*[.][^/]*)$' |
+    room || ls -tr $e/Stream 2>/dev/null | grep -E '^((netease-|soundcloud-|beatport-)?[0-9]+[.](flac|mp3|mp4)|spotify-[A-Za-z0-9]+[.](ogg|flac|mp3|mp4)|applemusic-(i[.])?[A-Za-z0-9]+[.]flac|cloud-[0-9a-f]{64}[.](flac|mp3|ogg|m4a|aac|wav|aif|aiff|alac)|nas-[0-9a-f]{64}[.][^/]*|subsonic-[A-Za-z0-9_-]*[.][^/]*)$' |
         while IFS= read -r n; do echo "$e/Stream/$n"; done | reap file
 }
 low=
