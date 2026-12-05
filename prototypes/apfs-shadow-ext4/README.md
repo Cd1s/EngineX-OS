@@ -1,0 +1,96 @@
+# APFS read-only on AZ04 via a "shadow ext4" (prototype)
+
+AZ04 decks (PRIME 4 G2 / SYSTEM ONE, kernel `6.18.45-imb`) cannot read APFS the way the other
+models do. Their kernel has **no FUSE** (`# CONFIG_FUSE_FS is not set`), so neither `apfs-fuse`
+nor `lklfuse` can mount anything. A custom `fuse.ko` cannot be loaded either: the kernel enforces
+`CONFIG_SECURITY_LOADPIN_ENFORCE` + `LOADPIN_VERITY`, so modules load only from the signed rootfs
+or trusted dm-verity roots. Rebuilding the kernel is blocked one level up: a signed boot chain
+(Rockchip OTP fuses → SPL/U-Boot FIT signed `sha256,rsa2048` with keys `denon-1`/`rane-1` →
+`bootm`-verified `kernel.fit`), whose keys are inMusic's. See the APFS memory note for the full
+teardown.
+
+Every userspace→kernel filesystem bridge is also compiled out: no FUSE, CUSE, NBD, 9p, NFS/CIFS,
+virtio-blk, iSCSI, RBD. The only surfaces the kernel accepts are **real block devices and real
+filesystems** — and `loop` + device-mapper (`dm-linear`) are present.
+
+## The idea
+
+Serve an APFS stick's files through an ordinary **read-only ext4** that the AZ04 kernel already
+trusts, without copying data:
+
+1. A userspace tool reads the APFS file tree and each file's **physical extents** (phys block + length).
+2. It writes a small **ext4 metadata image** (directories + inodes) onto `/data` (eMMC). The inodes'
+   extents point at high block numbers.
+3. `dm-linear` concatenates `[ext4-metadata-image][the APFS stick partition]`. The inode extents are
+   offset so they land exactly on the APFS file data inside the second region.
+4. The kernel mounts the dm device as a normal ext4, read-only. Engine reads it like any other stick.
+   Only a few MB of metadata live on `/data`; the audio bytes are never copied.
+
+This works because APFS and ext4 both use 4096-byte blocks, and uncompressed APFS file extents are
+block-aligned — they map 1:1 onto ext4 extents.
+
+## What the prototype proves (all PASS in the `tools/buildhost` container)
+
+- **`kernel-path-prototype.sh`** — the risky kernel behaviour in isolation: an ext4 inode whose extent
+  points at a block on a *separate* device (stand-in for the stick), glued by `dm-linear`, mounts RO
+  and reads back correctly. No FUSE, no custom module.
+- **`apfs_extents.py`** — a minimal read-only APFS reader (pure Python, no kernel/FUSE). On a real
+  APFS image it parses GPT → NXSB → container omap → volume APSB → volume omap → fs-tree (a *virtual*
+  b-tree: internal child pointers are resolved through the volume omap), finds a file's `FILE_EXTENT`
+  records, reassembles the bytes straight from the raw device, and confirms a **byte-exact** SHA-256
+  match. Verified on a single-extent file *and* a deliberately fragmented one (**12 extents**, multi-level
+  b-tree).
+- **`apfs_shadow_mkfs.c`** — builds the shadow file's inode with **libext2fs**, so a fragmented file gets
+  a real ext4 **extent tree**, not the ≤4 inline extents a `debugfs` hack is limited to. It first marks
+  the external (APFS) block range in-use, so extent-tree nodes are only ever allocated in the front
+  metadata region (otherwise the kernel would read a tree node out of the APFS image → I/O error).
+- **`assemble_shadow.sh`** — end to end: builds the shadow ext4 from `apfs_extents.py`'s plan, glues
+  `[meta][raw-APFS-image]` with `dm-linear`, mounts RO, and the file reads back **byte-identical** to
+  the macOS original (zero data copied, write refused). Passes for both the contiguous (1 extent) and
+  fragmented (12 extent) fixtures.
+
+## Reproduce
+
+```sh
+# 1. Make a real APFS fixture on macOS (a 200 KB file with known content):
+FX=prototypes/apfs-shadow-ext4/.fixture; mkdir -p "$FX"
+python3 -c 'open("'"$FX"'/track.src","wb").write(bytes((i*131+j*7)&0xff for i in range(50) for j in range(4096)))'
+hdiutil create -size 128m -fs APFS -volname SHADOWTEST "$FX/src.dmg"
+D=$(hdiutil attach "$FX/src.dmg" | awk 'NR==1{print $1}')
+cp "$FX/track.src" /Volumes/SHADOWTEST/track.bin; sync; hdiutil detach "$D"
+cp "$FX/src.dmg" "$FX/raw.img"   # the .dmg is already a flat GPT+APFS raw image
+
+# 2. Parse APFS and emit the extent plan (byte-exact check):
+python3 -I prototypes/apfs-shadow-ext4/apfs_extents.py "$FX/raw.img" "$FX/track.src" "$FX/plan.json"
+
+# 3. Build the shadow ext4 + dm-linear and verify RO read in the build container:
+sh tools/buildhost/run.sh 'bash prototypes/apfs-shadow-ext4/assemble_shadow.sh'
+```
+
+To exercise fragmentation, fill the volume completely with `dd` fillers, delete every other one, then
+write the target (see the git history of this dir for the exact fixture commands); `apfs_extents.py`
+reports the extent count, and `assemble_shadow.sh <raw> <src> <plan>` serves it through the extent tree.
+
+## Honest limits (why this is a prototype, not a driver)
+
+- **Not the AZ04 kernel, not a real deck.** The container uses the Docker Desktop VM kernel. Basic ext4
+  RO reads are identical across modern kernels, but final acceptance needs the `6.18.45-imb` kernel or a
+  real PRIME 4 G2 / SYSTEM ONE, which neither the contributor nor the maintainer has on hand. **This is
+  why it is a prototype / RFC, not a ready change** — nothing here touches the firmware, the edisksd hook
+  or the release build.
+- **Uncompressed, unencrypted by reference.** `decmpfs`-compressed files cannot be served by reference;
+  the hybrid mode (`assemble_shadow.sh <raw> <src> <plan> <materialize>`) shows the ext4 side of the
+  answer: such a file is copied into the metadata region and served from the same mount. The reader
+  does not yet detect or decompress `decmpfs` inodes — a real driver must (libapfs does). FileVault
+  volumes stay unsupported.
+- **Python reader is prototype-grade.** It handles the common b-tree shapes a freshly written volume
+  makes (single and multi-level, virtual fs-tree, fragmented files) but skips Fletcher checksums and
+  assumes the latest container superblock is at block 0 (a driver must walk the checkpoint descriptor
+  ring). `apfs_shadow_mkfs.c` (libext2fs) is closer to production shape.
+
+`DESIGN.md` also lists the alternatives audited against the AZ04 kernel config, and
+`../apfs-fanotify-lazy/` is a working prototype of the fallback (fanotify pre-content lazy fill).
+
+See `DESIGN.md` for what a real driver needs: `libapfs` from `apfs-fuse` (already pinned in
+`tools/apfs-fuse/`) as the reader, the on-deck runtime (loop + dm-linear setup/teardown, RO mount,
+library view, safe eject), edisksd-hook integration, bundle packaging, and gate coverage.
