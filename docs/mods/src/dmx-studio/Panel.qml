@@ -1,20 +1,37 @@
 import QtQuick 2.12
-import QtQuick.Controls 2.5
-import QtQuick.Layouts 1.12
 
-Rectangle {
-    id: root
-    width: 1024; height: 640; color: "#111923"
+// MaestroDMX in the Control Center. Talks to the mod's helper, then shows the native page
+// (Engine's own Settings parts, MaestroNative.qml); when those parts are unavailable it shows
+// the earlier panel (LegacyPanel.qml), which polls the helper itself.
+//
+// The id is `panel`, never `root`: Engine's own Settings rows translate their text with
+// root.scT(), which must reach the main screen's root, not this file.
+Item {
+    id: panel
+    implicitWidth: 1024
+    implicitHeight: 640
+
+    function openShows() { if (directLive.item) directLive.item.bank = 4 }
+    property bool liveOnly: false
+    readonly property bool liveSending: !!directLive.item && directLive.item.sending
     property var state: ({})
     property string lastText: ""
-    property var config: ({})
-    property string message: "Start this Mod's start.sh helper to connect."
-    property int universe: 1
-    property bool initialized: false
-    // #209 beat clock: the Go helper polls stream-sync directly (no deck Panel
-    // required). Toggling the panel switch sends `follow` without writing show.json.
+    property string message: "DMX Studio is unavailable."
+    property bool helperOnline: false
+    property string actionError: ""
+    property string toolsError: ""
     property bool followDeck: true
     property string clockText: "Beat: manual BPM"
+    readonly property bool nativeReady: nativePage.status === Loader.Ready
+    readonly property bool usingLegacy: legacyPage.status === Loader.Ready
+
+    function explainError(value) {
+        if (!value || typeof value.error !== "string" || !value.error)
+            return "DMX Studio did not respond. Try again."
+        if (value.error === "configure an output first")
+            return "Add and apply a DMX output before starting DMX."
+        return value.error
+    }
     function formatClock(c) {
         if (!c) return "Beat: manual BPM"
         if (c.source === "deck") {
@@ -25,177 +42,83 @@ Rectangle {
         }
         return "Beat: manual " + (c.bpm || 120) + " BPM" + (c.phrase ? " · phrase " + c.phrase : "")
     }
+    StatusPoll {
+        id: statusPoll
+        onTimedOut: {
+            panel.helperOnline = false
+            panel.message = "DMX Studio is unavailable."
+        }
+    }
+
     function request(body) {
-        var xhr = new XMLHttpRequest()
+        var xhr = body ? new XMLHttpRequest() : statusPoll.begin()
+        if (!xhr) return
         xhr.open(body ? "POST" : "GET", "http://127.0.0.1:17834/" + (body ? "action" : "status"))
         if (body) xhr.setRequestHeader("Content-Type", "application/json")
         xhr.onreadystatechange = function() {
-            if (xhr.readyState !== XMLHttpRequest.DONE) return
-            if (xhr.status !== 200) { root.message = xhr.responseText || "Helper unavailable. Run start.sh on the player."; return }
-            var value = JSON.parse(xhr.responseText)
+            if (xhr.readyState !== XMLHttpRequest.DONE || !panel) return
+            if (!body && !statusPoll.finish(xhr)) return
+            var value = null
+            try { value = JSON.parse(xhr.responseText) } catch (error) { }
+            if (xhr.status !== 200 || !value) {
+                if (!body) {
+                    panel.helperOnline = false
+                    panel.message = "DMX Studio is unavailable."
+                } else if (body.action.indexOf("maestro") === 0) {
+                    panel.actionError = panel.explainError(value)
+                } else {
+                    panel.toolsError = panel.explainError(value)
+                }
+                return
+            }
+            panel.helperOnline = true
+            if (body && body.action.indexOf("maestro") === 0) panel.actionError = ""
+            if (body && body.action.indexOf("maestro") !== 0) panel.toolsError = ""
             if (value.clock) {
-                root.clockText = root.formatClock(value.clock)
-                if (value.clock.followDeck !== undefined) root.followDeck = !!value.clock.followDeck
+                panel.clockText = panel.formatClock(value.clock)
+                if (value.clock.followDeck !== undefined) panel.followDeck = !!value.clock.followDeck
             }
             if (!value.config) return
-            var changed = xhr.responseText !== root.lastText
-            root.lastText = xhr.responseText
-            root.state = value
-            root.message = value.error || (value.running ? "OUTPUT LIVE — 30 Hz" : "Output stopped / preview only")
-            if (!root.initialized) {
-                root.config = value.config
-                outputs.text = JSON.stringify(value.config.outputs, null, 2)
-                patch.text = JSON.stringify(value.config.patch, null, 2)
-                root.followDeck = value.config.followDeck !== false
-                root.initialized = true
-            }
-            if (changed) stage.requestPaint()
+            if (xhr.responseText === panel.lastText) return
+            panel.lastText = xhr.responseText
+            panel.state = value
+            panel.message = value.error || (value.running ? "Output live · 30 Hz" : "Output stopped")
         }
         xhr.send(body ? JSON.stringify(body) : "")
     }
-    function apply() {
-        try {
-            config.outputs = JSON.parse(outputs.text); config.patch = JSON.parse(patch.text)
-            config.bpm = bpm.value; config.effect = effect.currentText
-            config.followDeck = root.followDeck
-            config.phraseBeats = phraseBeats.value
-            config.midiClock = midiClock.checked
-            config.intensity = intensity.value; config.red = red.value; config.green = green.value; config.blue = blue.value
-            config.smokeLevel = smoke.value; config.smokeInterval = interval.value; config.smokeDuration = duration.value
-            config.smokeArmed = armed.checked
-            request({action:"configure", config:config})
-        } catch (error) { message = String(error) }
+
+    // The legacy panel polls on its own; this one polls only for the native page.
+    Timer {
+        interval: 500
+        running: panel.visible && (panel.nativeReady || panel.liveOnly)
+        repeat: true
+        triggeredOnStart: true
+        onTriggered: panel.request(null)
     }
-    Component.onCompleted: request(null)
-    Timer { interval: 500; running: root.visible; repeat: true; onTriggered: root.request(null) }
-    Timer { interval: 150; running: flash.down; repeat: true; onTriggered: root.request({action:"flash", held:true}) }
-    ColumnLayout {
-        anchors.fill: parent; anchors.margins: 14; spacing: 8
-        Label { text: "DMX STUDIO · Independent lighting console"; color: "white"; font.pixelSize: 24 }
-        Label { text: root.message; color: root.state.running ? "#54f0b1" : "#f8ca76"; wrapMode: Text.Wrap; Layout.fillWidth: true }
-        RowLayout {
-            Button { text: "Apply controls / show"; enabled: root.initialized; onClicked: root.apply() }
-            Button { text: "START OUTPUT"; onClicked: root.request({action:"start"}) }
-            Button { text: "BLACKOUT / STOP"; onClicked: { armed.checked = false; root.request({action:"stop"}) } }
-            Label { text: "Monitor universe"; color: "white" }
-            SpinBox { from: 1; to: 32768; value: 1; onValueModified: root.universe = value }
-        }
-        TabBar {
-            id: tabs; Layout.fillWidth: true
-            TabButton { text: "Fixtures & output" }
-            TabButton { text: "BPM / EFX / smoke" }
-            TabButton { text: "2D stage" }
-            TabButton { text: "512-channel monitor" }
-        }
-        StackLayout {
-            currentIndex: tabs.currentIndex; Layout.fillWidth: true; Layout.fillHeight: true
-            ScrollView {
-                clip: true
-                ColumnLayout {
-                    width: root.width - 60
-                    Label { text: "Outputs JSON · select host/device explicitly; internal universe 1 → Art-Net 0"; color: "white" }
-                    TextArea {
-                        id: outputs; Layout.fillWidth: true; Layout.preferredHeight: 125; selectByMouse: true; color: "white"
-                        placeholderText: '[{"protocol":"artnet","universe":1,"host":"192.168.1.50"}]'
-                        wrapMode: TextEdit.Wrap
-                    }
-                    Label { text: "USB route: ftdi + device:/dev/ttyUSB0, or udmx + bus:1,address:2. sACN uses host/universe."; color: "#abb9cc"; wrapMode: Text.Wrap; Layout.fillWidth: true }
-                    RowLayout {
-                        ComboBox { id: profile; model: ["LED Par", "LED Bar", "Moving Head Beam", "Moving Head Wash", "Moving Head Spot", "Moving Head 3-in-1", "Smoke"] }
-                        Label { text: "Address"; color: "white" }
-                        SpinBox { id: address; from: 1; to: 512 }
-                        Button {
-                            text: "Add fixture to patch"
-                            onClicked: {
-                                try {
-                                    var fixtures = JSON.parse(patch.text || "[]")
-                                    fixtures.push({profile:profile.currentText, address:address.value, universe:root.universe, x:0.5, y:0.5, gobo:0, beam:0, mode:0})
-                                    patch.text = JSON.stringify(fixtures, null, 2)
-                                } catch (error) { root.message = String(error) }
-                            }
-                        }
-                    }
-                    TextArea { id: patch; Layout.fillWidth: true; Layout.preferredHeight: 160; selectByMouse: true; color: "white"; wrapMode: TextEdit.Wrap; placeholderText: "[]" }
-                    Label { text: "Generic profiles: verify channel order with your fixture manual. x/y: 0..1 stage position; gobo/beam/mode/strobe: 0..255. Stop before editing routes/patch."; color: "#abb9cc"; wrapMode: Text.Wrap; Layout.fillWidth: true }
-                }
-            }
-            ScrollView {
-                clip: true
-                ColumnLayout {
-                    width: root.width - 60
-                    RowLayout {
-                        Label { text: "BPM"; color: "white" }
-                        SpinBox { id: bpm; from: 20; to: 300; value: root.config.bpm || 120 }
-                        ComboBox { id: effect; model: ["Circle", "8-Figure", "Pan-Tilt Sweep", "Static"] }
-                        CheckBox { text: "Follow MASTER deck beat"; checked: root.followDeck; onToggled: { root.followDeck = checked; root.request({action:"follow", enabled:checked}) } }
-                        Label { text: root.followDeck ? root.clockText : "BPM is manually set."; color: "#abb9cc" }
-                    }
-                    RowLayout {
-                        Label { text: "Phrase beats (0=off)"; color: "white" }
-                        SpinBox { id: phraseBeats; from: 0; to: 256; value: root.config.phraseBeats || 0 }
-                        CheckBox { id: midiClock; text: "MIDI clock out (24 PPQN)"; checked: !!root.config.midiClock }
-                    }
-                    Label { text: "Master intensity"; color: "white" }
-                    Slider { id: intensity; from: 0; to: 255; stepSize: 1; value: root.config.intensity || 0; Layout.fillWidth: true }
-                    RowLayout {
-                        Label { text: "RGB"; color: "white" }
-                        SpinBox { id: red; from: 0; to: 255; value: root.config.red === undefined ? 255 : root.config.red }
-                        SpinBox { id: green; from: 0; to: 255; value: root.config.green === undefined ? 255 : root.config.green }
-                        SpinBox { id: blue; from: 0; to: 255; value: root.config.blue === undefined ? 255 : root.config.blue }
-                    }
-                    Label { text: "Smoke level · mapped only to fixtures with the Smoke profile"; color: "white" }
-                    Slider { id: smoke; from: 0; to: 255; stepSize: 1; value: root.config.smokeLevel || 0; Layout.fillWidth: true }
-                    RowLayout {
-                        Label { text: "Interval seconds"; color: "white" }
-                        SpinBox { id: interval; from: 1; to: 3600; value: root.config.smokeInterval || 30 }
-                        Label { text: "Duration seconds"; color: "white" }
-                        SpinBox { id: duration; from: 0; to: 60; value: root.config.smokeDuration || 0 }
-                        CheckBox { id: armed; text: "Arm smoke"; checked: false }
-                        Button {
-                            id: flash; text: "SMOKE FLASH · HOLD"; enabled: armed.checked && !!root.state.running
-                            onPressed: root.request({action:"flash", held:true})
-                            onReleased: root.request({action:"flash", held:false})
-                            onCanceled: root.request({action:"flash", held:false})
-                        }
-                    }
-                    Label { text: "Apply after changing controls. Set duration to 0 for flash-only. Flash expires within 0.5s without a held heartbeat. Smoke disarms on restart/blackout."; color: "#abb9cc"; wrapMode: Text.Wrap; Layout.fillWidth: true }
-                }
-            }
-            Canvas {
-                id: stage
-                onPaint: {
-                    var ctx = getContext("2d")
-                    ctx.fillStyle = "#080e17"; ctx.fillRect(0, 0, width, height)
-                    var fixtures = root.state.config ? root.state.config.patch : []
-                    for (var i = 0; i < fixtures.length; ++i) {
-                        var f = fixtures[i], x = (f.x === undefined ? 0.5 : f.x) * width, y = (f.y === undefined ? 0.5 : f.y) * height
-                        var frame = root.state.frames[String(f.universe)] || []
-                        ctx.fillStyle = root.state.running ? "#52e8b0" : "#63738a"
-                        ctx.beginPath(); ctx.arc(x, y, 12, 0, Math.PI * 2); ctx.fill()
-                        ctx.fillStyle = "white"; ctx.fillText(f.profile + " U" + f.universe + ":" + f.address, x + 16, y)
-                        if (f.profile.indexOf("Moving Head") === 0) {
-                            var pan = ((frame[f.address - 1] || 0) * 256 + (frame[f.address] || 0)) / 65535
-                            var tilt = ((frame[f.address + 1] || 0) * 256 + (frame[f.address + 2] || 0)) / 65535
-                            ctx.strokeStyle = "#52e8b0"; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + (pan - 0.5) * 160, y + (tilt - 0.5) * 160); ctx.stroke()
-                        }
-                    }
-                }
-            }
-            ScrollView {
-                clip: true
-                Grid {
-                    columns: 16; spacing: 3
-                    Repeater {
-                        model: 512
-                        Rectangle {
-                            width: 55; height: 34
-                            property int level: root.state.frames && root.state.frames[String(root.universe)] ? root.state.frames[String(root.universe)][index] : 0
-                            color: Qt.rgba(0.1, 0.25 + level / 510, 0.28, 1)
-                            Label { anchors.centerIn: parent; text: (index + 1) + ": " + parent.level; font.pixelSize: 10; color: "white" }
-                        }
-                    }
-                }
-            }
-        }
+
+    Loader {
+        id: nativePage
+        objectName: "maestroNativeLoader"
+        anchors.fill: parent
+        active: !panel.liveOnly
+        source: "MaestroNative.qml"
+        onLoaded: item.panel = panel
+        onStatusChanged: if (status === Loader.Error) console.warn("MaestroDMX: Engine's Settings parts are unavailable, using the earlier panel")
+    }
+    Loader {
+        id: legacyPage
+        objectName: "maestroLegacyLoader"
+        anchors.fill: parent
+        active: !panel.liveOnly && nativePage.status === Loader.Error
+        source: "LegacyPanel.qml"
+    }
+    Loader {
+        anchors.fill: parent
+        id: directLive
+        active: panel.liveOnly
+        source: "LivePanel.qml"
+        onLoaded: panel.openShows()
+        Binding { target: directLive.item; property: "status"; value: panel.state.maestro || ({}); when: !!directLive.item }
+        Binding { target: directLive.item; property: "online"; value: panel.helperOnline; when: !!directLive.item }
     }
 }
