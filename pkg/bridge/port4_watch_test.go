@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
 )
 
 func p4StartWatcher(t *testing.T, mount string, quiet time.Duration) (*CueWatcher, *atomic.Int32, context.CancelFunc, <-chan struct{}) {
@@ -166,4 +168,64 @@ func TestPort4WatcherCleansCutLeftoversOnAttach(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("watcher left cut-write leftovers on attach")
+}
+
+func TestPort4WatcherDefersCleanupWhileVolumeLocked(t *testing.T) {
+	mount := p4ImportedStick(t)
+	dbDir := filepath.Join(mount, "Engine Library", "Database2")
+
+	// Simulate an active USB writer holding the volume lock with a valid staging file
+	// before its final rename, alongside a separate abandoned temp file.
+	unlock, err := rbstate.LockVolume(mount, 0)
+	if err != nil {
+		t.Fatalf("LockVolume: %v", err)
+	}
+	locked := true
+	defer func() {
+		if locked {
+			unlock()
+		}
+	}()
+
+	activeTmp := filepath.Join(dbDir, ".enginex-rb-active.tmp")
+	if err := os.WriteFile(activeTmp, []byte("valid-staging-payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	abandonedTmp := filepath.Join(dbDir, ".enginex-rb-abandoned.tmp")
+	if err := os.WriteFile(abandonedTmp, []byte("abandoned"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, cancel, done := p4StartWatcher(t, mount, time.Second)
+	defer func() { cancel(); <-done }()
+
+	// Give the watcher time to discover the volume and attempt initial attach cleanup.
+	time.Sleep(250 * time.Millisecond)
+
+	// While the writer holds the volume lock, its staging file must not be removed.
+	if _, err := os.Stat(activeTmp); err != nil {
+		t.Fatalf("active staging file disappeared while volume lock held: %v", err)
+	}
+
+	// Writer publishes its staging file and releases the volume lock.
+	published := filepath.Join(dbDir, "published.bin")
+	if err := os.Rename(activeTmp, published); err != nil {
+		t.Fatalf("publish active staging file: %v", err)
+	}
+	unlock()
+	locked = false
+
+	// After lock release, the deferred cleanup retry should remove the abandoned temp.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(abandonedTmp); os.IsNotExist(err) {
+			data, readErr := os.ReadFile(published)
+			if readErr != nil || string(data) != "valid-staging-payload" {
+				t.Fatalf("published file corrupted or missing: %v %q", readErr, data)
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("watcher did not retry and clean abandoned temp after volume lock release")
 }

@@ -19,7 +19,6 @@ import (
 
 	"github.com/Cd1s/EngineX-OS/pkg/compat"
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
-	"github.com/Cd1s/EngineX-OS/pkg/rekordbox"
 )
 
 const CueQuiet = 5 * time.Second
@@ -135,6 +134,13 @@ func (w *CueWatcher) baselineDelay() time.Duration {
 	return cueBaselineDelay
 }
 
+func (w *CueWatcher) retryDelay() time.Duration {
+	if w.retry > 0 {
+		return w.retry
+	}
+	return 200 * time.Millisecond
+}
+
 const (
 	cueWatcherDefaultFallback  = 15 * time.Second
 	cueWatcherDefaultReadiness = 60 * time.Second
@@ -172,15 +178,19 @@ type CueWatcher struct {
 }
 
 type cueStick struct {
-	identity  string
-	viewUUID  string
-	session   CueSession
-	events    atomic.Uint64 // changes of m.db seen: a pass that saw one during its read is dropped
-	state     string        // quietState at the last poll
-	due       time.Time     // when the next pass starts; zero: none is due
-	running   chan struct{} // closed when the pass in progress ends
-	cancel    context.CancelFunc
-	clearOnce sync.Once
+	identity     string
+	viewUUID     string
+	session      CueSession
+	events       atomic.Uint64 // changes of m.db seen: a pass that saw one during its read is dropped
+	state        string        // quietState at the last poll
+	due          time.Time     // when the next pass starts; zero: none is due
+	running      chan struct{} // closed when the pass in progress ends
+	cancel       context.CancelFunc
+	needsClean   bool          // attach cleanup still needs to run (or retry after ErrLocked)
+	cleanDue     time.Time     // when the next attach cleanup attempt may start
+	cleanRunning chan struct{} // closed when the attach cleanup in progress ends
+	cleanCancel  context.CancelFunc
+	clearOnce    sync.Once
 }
 
 func (st *cueStick) clearKeys() {
@@ -440,18 +450,14 @@ func (w *CueWatcher) rescan() {
 				due = time.Now().Add(w.quiet)
 			}
 			w.sticks[mount] = &cueStick{
-				identity: id,
-				viewUUID: views[mount],
-				session:  CueSession{keys: newKeyCache()},
-				state:    quietState(mount),
-				due:      due,
+				identity:   id,
+				viewUUID:   views[mount],
+				session:    CueSession{keys: newKeyCache()},
+				state:      quietState(mount),
+				due:        due,
+				needsClean: true,
+				cleanDue:   time.Now(),
 			}
-			keys := w.sticks[mount].session.keys
-			go func(mount string, keys *rekordbox.KeyCache) {
-				if n := CleanWriteBackLeftoversWithKeys(mount, keys); n > 0 {
-					log.Printf("rb-bridge: removed %d temporary files a cut write-back left on %s", n, mount)
-				}
-			}(mount, keys)
 		}
 	}
 }
@@ -459,9 +465,10 @@ func (w *CueWatcher) rescan() {
 // forget stops watching the sticks keep does not match by mount path and mount/view identity.
 func (w *CueWatcher) forget(keep map[string]string) {
 	type forgotten struct {
-		mount string
-		stick *cueStick
-		done  <-chan struct{}
+		mount     string
+		stick     *cueStick
+		done      <-chan struct{}
+		cleanDone <-chan struct{}
 	}
 	var gone []forgotten
 	emptyAfterForget := false
@@ -472,8 +479,11 @@ func (w *CueWatcher) forget(keep map[string]string) {
 			if st.cancel != nil {
 				st.cancel()
 			}
+			if st.cleanCancel != nil {
+				st.cleanCancel()
+			}
 			delete(w.sticks, mount)
-			gone = append(gone, forgotten{mount: mount, stick: st, done: st.running})
+			gone = append(gone, forgotten{mount: mount, stick: st, done: st.running, cleanDone: st.cleanRunning})
 		}
 	}
 	if len(gone) > 0 && len(w.sticks) == 0 {
@@ -484,6 +494,9 @@ func (w *CueWatcher) forget(keep map[string]string) {
 	for _, item := range gone {
 		if item.done != nil {
 			<-item.done
+		}
+		if item.cleanDone != nil {
+			<-item.cleanDone
 		}
 		item.stick.clearKeys()
 		_ = os.Remove(cueInSyncPath(item.mount))
@@ -507,7 +520,14 @@ func (w *CueWatcher) tick(ctx context.Context, now time.Time) {
 			st.events.Add(1)
 			st.due = now.Add(w.quiet)
 		}
-		if st.running == nil && !st.due.IsZero() && !st.due.After(now) {
+		if st.needsClean && st.cleanRunning == nil && st.running == nil && !st.cleanDue.After(now) {
+			st.needsClean = false
+			st.cleanDue = time.Time{}
+			pctx, cancel := context.WithCancel(ctx)
+			st.cleanRunning, st.cleanCancel = make(chan struct{}), cancel
+			go w.runCleanup(pctx, mount, st, st.cleanRunning)
+		}
+		if st.running == nil && st.cleanRunning == nil && !st.due.IsZero() && !st.due.After(now) {
 			st.due = time.Time{}
 			pctx, cancel := context.WithCancel(ctx)
 			st.running, st.cancel = make(chan struct{}), cancel
@@ -517,6 +537,38 @@ func (w *CueWatcher) tick(ctx context.Context, now time.Time) {
 	w.mu.Unlock()
 	if needRescan {
 		w.Notify()
+	}
+}
+
+// runCleanup acquires the volume lock before removing leftover staging files on attach,
+// deferring and retrying if an active USB writer currently holds the lock (#394).
+func (w *CueWatcher) runCleanup(ctx context.Context, mount string, st *cueStick, done chan struct{}) {
+	retryClean := false
+	if ctx.Err() == nil {
+		unlock, err := rbstate.LockVolume(mount, 0)
+		if err != nil {
+			if errors.Is(err, rbstate.ErrLocked) {
+				retryClean = true
+			}
+		} else {
+			if n := CleanWriteBackLeftoversCtxKeys(ctx, mount, st.session.keys); n > 0 {
+				log.Printf("rb-bridge: removed %d temporary files a cut write-back left on %s", n, mount)
+			}
+			unlock()
+		}
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	close(done)
+	if st.cleanRunning == done {
+		st.cleanRunning, st.cleanCancel = nil, nil
+	}
+	if retryClean && ctx.Err() == nil {
+		st.needsClean = true
+		st.cleanDue = time.Now().Add(w.retryDelay())
+	} else if ctx.Err() == nil {
+		st.needsClean = false
+		st.cleanDue = time.Time{}
 	}
 }
 
@@ -572,11 +624,17 @@ func (w *CueWatcher) exclusive(ctx context.Context, mount string, opts WriteBack
 			if st.cancel != nil {
 				st.cancel()
 			}
+			if st.cleanCancel != nil {
+				st.cleanCancel()
+			}
 			delete(w.sticks, mount)
-			done := st.running
+			done, cleanDone := st.running, st.cleanRunning
 			w.mu.Unlock()
 			if done != nil {
 				<-done
+			}
+			if cleanDone != nil {
+				<-cleanDone
 			}
 			st.clearKeys()
 			w.Notify()
@@ -591,8 +649,8 @@ func (w *CueWatcher) exclusive(ctx context.Context, mount string, opts WriteBack
 			}
 			return res, err
 		}
-		done := st.running
-		if done == nil {
+		done, cleanDone := st.running, st.cleanRunning
+		if done == nil && cleanDone == nil {
 			done = make(chan struct{})
 			st.running, st.due = done, time.Time{}
 			w.mu.Unlock()
@@ -610,9 +668,16 @@ func (w *CueWatcher) exclusive(ctx context.Context, mount string, opts WriteBack
 		if st.cancel != nil {
 			st.cancel()
 		}
+		if st.cleanCancel != nil {
+			st.cleanCancel()
+		}
 		w.mu.Unlock()
+		waitDone := done
+		if waitDone == nil {
+			waitDone = cleanDone
+		}
 		select {
-		case <-done:
+		case <-waitDone:
 		case <-ctx.Done():
 			return WriteBackResult{}, ctx.Err()
 		}
