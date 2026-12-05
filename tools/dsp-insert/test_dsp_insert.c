@@ -217,10 +217,37 @@ static void sample_rates_and_signal(void)
     }
 }
 
+static void timestamp_width_and_rebind(void)
+{
+    struct ex_dsp_instance s;
+    struct ex_dsp_capability c = capability(EX_DSP_CHANNEL, 3, EX_DSP_POST_FADER);
+    uint64_t now = UINT64_C(0x2fffffff0); /* deadline crosses a 32-bit word */
+    assert(ex_dsp_init(&s, &c) == EX_DSP_OK);
+    struct ex_dsp_command q = command(&c, .5f, now + 1000);
+    assert(ex_dsp_publish(&s, &q, now) == EX_DSP_OK);
+    float l[512], r[512]; fill(l, r, 512);
+    struct ex_dsp_block b = block(&c, l, r, 512);
+    assert(ex_dsp_process(&s, &b, now) == EX_DSP_PROCESSED);
+    assert(s.published_ns == now && s.deadline_ns == now + 1000 && l[511] == .25f);
+    q.valid_until_ns = now + 1000000000; q.gain = NAN;
+    assert(ex_dsp_publish(&s, &q, now + 500) == EX_DSP_INVALID);
+    fill(l, r, 512);
+    assert(ex_dsp_process(&s, &b, now + 1000) == EX_DSP_PROCESSED);
+    assert(l[511] == .5f); /* invalid publication did not renew the old lease */
+    c.format_epoch++;
+    assert(ex_dsp_init(&s, &c) == EX_DSP_OK); /* callers are quiescent */
+    q.gain = .5f;
+    assert(ex_dsp_publish(&s, &q, now + 1000) == EX_DSP_INVALID);
+    assert(ex_dsp_process(&s, &b, now + 1000) == EX_DSP_UNSUPPORTED);
+    b.format_epoch = c.format_epoch;
+    assert(ex_dsp_process(&s, &b, now + 1000) == EX_DSP_OK);
+}
+
 int main(void)
 {
     routes_and_rejections(); bit_exact_bypass_and_bounds(); commands_and_snapshot();
     block_cuts_and_heartbeats(); expiry_clock_wrap_and_isolation(); sample_rates_and_signal();
+    timestamp_width_and_rebind();
     puts("PASS DSP insert: routes, bypass, bounds, leases, suspended publisher, block cuts, signal and rates");
     return 0;
 }
