@@ -1480,6 +1480,14 @@ func credentialContext(ctx context.Context, address string) context.Context {
 }
 
 func fetchArt(ctx context.Context, address string) []byte {
+	// Bound the whole wait (including admission). Cached art bypasses this
+	// path, and a slow CDN does not hold the Link CPU/decode slot.
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	if !networkCovers.take(ctx) {
+		return nil
+	}
+	defer networkCovers.release()
 	req, err := http.NewRequestWithContext(ctx, "GET", address, nil)
 	if err != nil {
 		return nil
@@ -1489,8 +1497,11 @@ func fetchArt(ctx context.Context, address string) []byte {
 		return nil
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.ContentLength > maxArtBytes {
+		return nil
+	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxArtBytes+1))
-	if err != nil || resp.StatusCode != http.StatusOK || len(data) > maxArtBytes {
+	if err != nil || ctx.Err() != nil || len(data) > maxArtBytes || networkCoverOversized(data) {
 		return nil
 	}
 	return data
