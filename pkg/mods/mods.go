@@ -32,6 +32,7 @@ import (
 
 // Manifest defines the metadata and files of an external mod on a USB drive.
 type Manifest struct {
+	compatFields
 	Category    string            `json:"category,omitempty"`
 	Homepage    string            `json:"homepage,omitempty"`
 	Official    bool              `json:"official,omitempty"`
@@ -46,6 +47,8 @@ type Manifest struct {
 
 // Mod represents a discovered mod along with its runtime and validation status.
 type Mod struct {
+	compatErr   *CompatibilityError
+	compatHost  string
 	Category    string            `json:"category,omitempty"`
 	Homepage    string            `json:"homepage,omitempty"`
 	Official    bool              `json:"official,omitempty"`
@@ -67,8 +70,9 @@ type Mod struct {
 
 // ModState tracks whether an individual mod is enabled or quarantined.
 type ModState struct {
-	Enabled     bool `json:"enabled"`
-	Quarantined bool `json:"quarantined"`
+	ForcedHost  string `json:"forcedCompatibilityHost,omitempty"`
+	Enabled     bool   `json:"enabled"`
+	Quarantined bool   `json:"quarantined"`
 	// For a mod on a removable drive: the drive and the content it was enabled with. It stays
 	// enabled only while both still match; anything else needs enabling again.
 	Source string `json:"source,omitempty"`
@@ -91,6 +95,7 @@ type OverlayManifest struct {
 
 // Manager coordinates discovery, validation, state, and overlay generation.
 type Manager struct {
+	host      func() modHost
 	mediaRoot string
 	uiDir     string
 	mu        *sync.Mutex
@@ -132,6 +137,31 @@ func (m *Manager) StartEnabled() {
 	if err != nil {
 		log.Printf("mods: start enabled: %v", err)
 		return
+	}
+	// The very first Engine process can precede this service. This is
+	// service-side reconciliation, not a substitute for the early boot gate.
+	state := m.loadStateLocked()
+	dirty := false
+	for _, mod := range list {
+		ms := state.Mods[mod.ID]
+		if ms.Enabled && !mod.Valid && mod.compatErr != nil && (mod.Drive == "internal" || approvedContent(ms, mod.Drive, mod.Dir)) {
+			log.Printf("mods: boot: skipping %s: %v", mod.ID, mod.compatErr)
+			ms.Enabled = false
+			ms.Quarantined = true
+			ms.ForcedHost = ""
+			state.Mods[mod.ID] = ms
+			dirty = true
+		}
+	}
+	if dirty {
+		if err := m.saveStateLocked(state); err != nil {
+			log.Printf("mods: saving compatibility quarantine: %v", err)
+		}
+		// Drop stale replay inputs but do not restore an old firmware pack's
+		// backup over a new firmware file. Early boot must select a clean pack.
+		if err := m.applyActiveOverlayLocked(""); err != nil {
+			log.Printf("mods: rebuilding compatible overlay: %v", err)
+		}
 	}
 	for _, mod := range list {
 		if mod.Enabled && mod.Valid && !mod.Quarantined && mod.Script != "" {
@@ -273,6 +303,7 @@ func approvedContent(ms ModState, drive, dir string) bool {
 // NewManager creates a mod manager operating on the given media and UI directories.
 func NewManager(mediaRoot, uiDir string) *Manager {
 	return &Manager{
+		host:      detectModHost,
 		mediaRoot: mediaRoot,
 		uiDir:     uiDir,
 		mu:        &managerMu,
@@ -290,6 +321,9 @@ func ValidateMod(modDir string, m *Manifest) error {
 		return fmt.Errorf("invalid mod ID %q: must match ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$", m.ID)
 	}
 
+	if err := m.compatFields.check(nil); err != nil {
+		return err
+	}
 	evalModDir, err := filepath.EvalSymlinks(modDir)
 	if err != nil {
 		return fmt.Errorf("cannot resolve mod directory: %w", err)
@@ -503,6 +537,7 @@ func (m *Manager) Discover() ([]Mod, error) {
 }
 
 func (m *Manager) discoverLocked() ([]Mod, error) {
+	host := sync.OnceValue(m.host)
 	state := m.loadStateLocked()
 	quarantined := m.isSafeModeQuarantinedLocked(state)
 
@@ -623,8 +658,20 @@ func (m *Manager) discoverLocked() ([]Mod, error) {
 				if valErr := ValidateMod(modDir, &manifest); valErr != nil {
 					mod.Valid = false
 					mod.Error = valErr.Error()
+					if errors.As(valErr, &mod.compatErr) {
+						mod.Enabled = false
+					}
 				} else {
 					mod.Valid = true
+					if problem := manifest.compatFields.check(host); problem != nil {
+						mod.compatErr = problem
+						mod.compatHost = host().identity()
+						if !(modState.Enabled && problem.canForce && modState.ForcedHost == mod.compatHost && approvedContent(modState, source.drive, modDir)) {
+							mod.Valid = false
+							mod.Enabled = false
+							mod.Error = problem.Error()
+						}
+					}
 				}
 
 				result = append(result, mod)
@@ -640,6 +687,10 @@ func (m *Manager) discoverLocked() ([]Mod, error) {
 
 // InstallArchive validates and installs a gzip-compressed tar archive.
 func (m *Manager) InstallArchive(r io.Reader) (*Mod, error) {
+	return m.InstallArchiveWithOptions(r, CompatibilityOptions{})
+}
+
+func (m *Manager) InstallArchiveWithOptions(r io.Reader, opts CompatibilityOptions) (*Mod, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	const limit = 16 << 20
@@ -734,7 +785,7 @@ func (m *Manager) InstallArchive(r io.Reader) (*Mod, error) {
 	if len(manifests) != 1 {
 		return nil, errors.New("archive must contain exactly one root or first-level manifest")
 	}
-	data, err := os.ReadFile(manifests[0])
+	data, err := readManifestFile(manifests[0])
 	if err != nil {
 		return nil, err
 	}
@@ -745,6 +796,9 @@ func (m *Manager) InstallArchive(r io.Reader) (*Mod, error) {
 	dir := filepath.Dir(manifests[0])
 	if err := ValidateMod(dir, &manifest); err != nil {
 		return nil, err
+	}
+	if problem := manifest.compatFields.check(m.host); problem != nil && !(opts.ForceCompatibility && problem.canForce) {
+		return nil, problem
 	}
 	if manifest.ID == "tailscale-remote" {
 		return nil, errors.New("tailscale-remote is built in: install and enable it from Mods in the web console")
@@ -824,6 +878,20 @@ func (m *Manager) upgradeLocked(old Mod, staged, id string) (*Mod, error) {
 	for i := range list {
 		if list[i].ID != id {
 			continue
+		}
+		// A forced archive install is not permission to start the new bytes.
+		// In particular, a previous forced enable cannot be inherited by an upgrade.
+		if enabled && !list[i].Valid && list[i].compatErr != nil {
+			ms := state.Mods[id]
+			ms.Enabled = false
+			ms.Quarantined = true
+			ms.ForcedHost = ""
+			state.Mods[id] = ms
+			if err := m.saveStateLocked(state); err != nil {
+				return nil, err
+			}
+			list[i].Quarantined = true
+			log.Printf("mods: upgrade %s left disabled: %v", id, list[i].compatErr)
 		}
 		if enabled && (!list[i].Valid || m.isSafeModeQuarantinedLocked(state) || m.lifecycle(list[i], "start") != nil) {
 			if list[i].Valid && !m.isSafeModeQuarantinedLocked(state) {
@@ -1006,10 +1074,14 @@ func (m *Manager) saveStateLocked(s State) error {
 
 // SetModEnabled toggles the enabled state of a mod and reapplies overlays.
 func (m *Manager) SetModEnabled(id string, enabled bool) error {
+	return m.SetModEnabledWithOptions(id, enabled, CompatibilityOptions{})
+}
+
+func (m *Manager) SetModEnabledWithOptions(id string, enabled bool, opts CompatibilityOptions) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	var enabledFrom struct{ drive, digest string }
+	var enabledFrom struct{ drive, digest, forcedHost string }
 	state := m.loadStateLocked()
 	{
 		modsList, err := m.discoverLocked()
@@ -1026,11 +1098,18 @@ func (m *Manager) SetModEnabled(id string, enabled bool) error {
 		if found == nil {
 			return fmt.Errorf("mod %q not found", id)
 		}
+		if enabled && found.compatErr != nil {
+			if !(opts.ForceCompatibility && found.compatErr.canForce) {
+				return found.compatErr
+			}
+			enabledFrom.forcedHost = found.compatHost
+			found.Valid = true
+		}
 		if enabled && !found.Valid {
 			return fmt.Errorf("cannot enable invalid mod %q: %s", id, found.Error)
 		}
 		enabledFrom.drive = found.Drive
-		if enabled && found.Drive != "internal" {
+		if enabled && (found.Drive != "internal" || enabledFrom.forcedHost != "") {
 			// The content approved now, before any of its scripts runs.
 			d, err := modDigest(found.Dir)
 			if err != nil {
@@ -1062,7 +1141,8 @@ func (m *Manager) SetModEnabled(id string, enabled bool) error {
 	modState.Enabled = enabled
 	modState.Quarantined = false // an explicit user choice lifts a per-mod quarantine
 	modState.Source, modState.Digest = "", ""
-	if enabled && enabledFrom.drive != "internal" {
+	modState.ForcedHost = enabledFrom.forcedHost
+	if enabled && (enabledFrom.drive != "internal" || enabledFrom.forcedHost != "") {
 		modState.Source, modState.Digest = enabledFrom.drive, enabledFrom.digest
 	}
 	state.Mods[id] = modState
