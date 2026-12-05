@@ -113,8 +113,8 @@ static unsigned long sbc_fake[2];
 static int listening = 1, last_frames;
 
 static void set_stream(unsigned hz) {
-    ((uint8_t *)sbc_fake)[sizeof(unsigned long)] = hz == 44100 ? 2 : hz == 48000 ? 3 : 200;
-    stream_rate = hz;
+    ((uint8_t *)sbc_fake)[sizeof(unsigned long)] = hz == 16000 ? 0 : hz == 32000 ? 1 : hz == 44100 ? 2 : hz == 48000 ? 3 : 200;
+    stream_rate = hz < 44100 ? 0 : hz;
 }
 
 /* One master callback of `frames` while the speaker's encoder runs. */
@@ -747,6 +747,22 @@ int main(int argc, char **argv) {
     assert(bt_pend == 0 && bt_rate == 0 && stock_calls == 0);
     drain();
     assert(got_n == 0);
+
+    /* #403: keep the low-rate stream's passband and suppress tones that fold into it. */
+    const unsigned low_rates[] = {16000, 32000};
+    const int high_tones[] = {13000, 18000};
+    for (unsigned i = 0; i < sizeof low_rates / sizeof *low_rates; ++i) {
+        const unsigned rate = low_rates[i];
+        const int alias = rate - high_tones[i];
+        for (unsigned render = 44100; render <= 48000; render += 3900) {
+            int n = run(render, rate, 1000, 18000, 450);
+            assert(n > 2000 && bt_rate == rate);
+            assert(fabs(amplitude(got[0] + n - 2000, 2000, 1000, rate) - 0.5) < 0.012);
+            n = run(render, rate, high_tones[i], 18000, 450);
+            assert(n > 2000 && bt_rate == rate);
+            assert(amplitude(got[0] + n - 2000, 2000, alias, rate) < 0.005);
+        }
+    }
 
     /* regressions, above */
     test_ring();
