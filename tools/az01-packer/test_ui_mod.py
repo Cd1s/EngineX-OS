@@ -446,7 +446,8 @@ let scStartDrive = '', scStartTries = 0, scInternalPending = false, scLastSource
 const scSelectingDevice = {state: false};
 let selected = '', selections = [], deferred = [], accept = 1, timer = false;
 // Rows as an SC LIVE 4 with one SD card lists them (role 259 is the source type:
-// 0 drive, 3 streaming, 6 the read-only demo / sampler demo devices).
+// 0 drive, 3 streaming, 6 the read-only demo / sampler demo devices, 8 Engine 5.4.0's
+// Offline Streaming source).
 let rows = [['/media/Denon DJ', 0], [internal, 0], ['TIDAL', 3], ['/usr/Engine/Content/SamplerDemoDevice', 6], ['/usr/Engine/Content/DemoDevice', 6]];
 const model = {
     rowCount: () => rows.length, index: row => row,
@@ -574,6 +575,20 @@ assert.equal(timer, false);
 rows.pop();
 tick();
 assert.deepEqual(selections, ['/media/Denon DJ']);
+""",
+            "offline_streaming_source_is_not_a_drive": r"""
+// SC LIVE 4 on Engine 5.4.0, 2026-12-04: a few seconds after start-up Engine adds its
+// Offline Streaming source (type 8, identifier /data/Offline Streaming). It is not a
+// drive: the deck still browses its only SD card instead of stopping as for two drives.
+rows = [['/media/Denon DJ', 0], [internal, 0], ['TIDAL', 3], ['/usr/Engine/Content/DemoDevice', 6]];
+accept = 2; startUp();
+assert.deepEqual(selections, ['/media/Denon DJ']);
+assert.equal(timer, true);
+rows.splice(3, 0, ['/data/Offline Streaming', 8], ['/usr/Engine/Content/SamplerDemoDevice', 6]);
+tick();
+assert.deepEqual(selections, ['/media/Denon DJ', '/media/Denon DJ']);
+assert.equal(selected, '/media/Denon DJ');
+assert.equal(timer, false);
 """,
             "internal_save_and_busy_guards": r"""
 // Engine remembered the internal save drive at start-up: it is not a browsable
