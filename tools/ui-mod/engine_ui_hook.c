@@ -2806,14 +2806,27 @@ static int bt_halve(int n) {
 }
 
 // The m frames in bt_h into bt_y: through the low-pass (a stream below the input rate), or as they are.
-static void bt_lowpass(int m, int lowpass) {
+static void bt_lowpass(int m, unsigned in, unsigned rate) {
     // Kaiser 4.0, cutoff 20.5 kHz at 48 kHz: flat to 18 kHz, -3.4 dB at 20 kHz, -23 dB at 22.05 kHz, -58 dB from 23 kHz.
-    static const float h[BT_TAPS / 2 + 1] = {-0.00026274f, -0.00113703f, 0.00394938f, -0.00782638f, 0.01161028f, -0.01338495f, 0.01083794f,
+    static const float h44100[BT_TAPS / 2 + 1] = {-0.00026274f, -0.00113703f, 0.00394938f, -0.00782638f, 0.01161028f, -0.01338495f, 0.01083794f,
                                               -0.00188502f, -0.01460163f, 0.03819024f, -0.06663593f, 0.09611627f, -0.12194986f, 0.13963411f, 0.85469065f};
+    static const float h16000[BT_TAPS / 2 + 1] = {
+        -0.00200776f, -0.00249478f, 0.00000000f, 0.00582913f, 0.01168019f,
+        0.01135354f, 0.00000000f, -0.02032727f, -0.03805725f, -0.03582513f,
+        0.00000000f, 0.06911682f, 0.15331703f, 0.22266216f, 0.24950663f
+    };
+    static const float h32000[BT_TAPS / 2 + 1] = {
+        -0.00194566f, -0.00046201f, 0.00558895f, -0.00107951f, -0.01131890f,
+        0.00616448f, 0.01878424f, -0.01755705f, -0.02699808f, 0.04032552f,
+        0.03451604f, -0.09059925f, -0.03981046f, 0.31321353f, 0.54235633f
+    };
+    // These profiles use 6 and 13 kHz cutoffs at 48 kHz input. At 44.1
+    // kHz input their cutoffs also fall safely below the stream's Nyquist.
+    const float *h = rate <= 16000 ? h16000 : rate <= 32000 ? h32000 : h44100;
     for (int c = 0; c < 2; c++) {
         float *s = bt_h[c], *y = bt_y[c] + 3;
         for (int k = 0; k < m; k++) {
-            if (lowpass) {
+            if (in > rate) {
                 float a = h[BT_TAPS / 2] * s[k + BT_TAPS / 2];
                 for (int j = 0; j < BT_TAPS / 2; j++) a += h[j] * (s[k + j] + s[k + BT_TAPS - 1 - j]);
                 y[k] = a;
@@ -2908,7 +2921,7 @@ static void bt_capture(int channels, float *const *out, int frames, unsigned ren
     }
     if (pair != bt_pair || in != bt_in || rate != bt_rate) bt_reset(pair, in, rate, halve);
     int m = halve ? bt_halve(frames) : frames;
-    bt_lowpass(m, in > rate);
+    bt_lowpass(m, in, rate);
     bt_resample(m, in, rate);
 }
 
