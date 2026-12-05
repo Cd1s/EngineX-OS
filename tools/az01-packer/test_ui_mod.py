@@ -18857,9 +18857,18 @@ class ColorFxOptionAAndListEntryLayoutTest(unittest.TestCase):
             le_src = bp.patch(le_src, old, new, "ListEntry.qml")
         self.assertIn("readonly property bool scUseSpinBox:", le_src)
         self.assertIn("readonly property bool scCompactRow:", le_src)
-        self.assertIn("width: entry.scCompactRow ? Math.max(54, Math.ceil(implicitWidth)) : entry.entryWidth", le_src)
+        # Widths come from the button font, and every button gets the width its row was sized for: a row whose
+        # total fits kept 136 px buttons and "Waveform Zoom" (172 px) ran into its neighbour (5.4.0.1 deck photos).
+        # The on-screen proof is doc-shots.sh DOC_SHOT_OVERLAP=1 (settings-overlap-probe.qml).
+        self.assertIn("Text { visible: false; font: Style.fontH2; text:", le_src)
+        self.assertIn("out.push(Math.max(54, Math.ceil(scMeasure.itemAt(i).implicitWidth) + 26))", le_src)
+        self.assertNotIn("scEstTextPx", le_src)
+        self.assertNotIn("advanceWidth", le_src)
+        self.assertIn("readonly property real scUniformWidth: Math.max(entry.entryWidth, scMaxNeed)", le_src)
+        self.assertIn("width: entry.scCompactRow ? (entry.scNeed[index] || entry.scUniformWidth) : entry.scUniformWidth", le_src)
+        self.assertIn("width: entry.scSpinWidth", le_src)
+        self.assertIn("scRightReserve: entry.width > 0 ? (scUseSpinBox ? scSpinWidth", le_src)
         self.assertIn("x: control.width - width", le_src)
-        self.assertIn("width: Math.max(80, parent.width - 112)", le_src)
 
         cc_rel = "Skins/Embedded/Views/ControlCenter/Tabs/ControlCenterTab.qml"
         cc_src = (qrc / cc_rel).read_text(encoding="utf-8")

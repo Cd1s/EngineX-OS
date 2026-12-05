@@ -12190,34 +12190,36 @@ def edits(dev: bool):
         ],
         prefs + "Entries/Base/ListEntry.qml": [
             ("    property int style: narrow && values.length > 4 ? ListEntryStyles.Style.SpinBox : ListEntryStyles.Style.Row\n",
-             "    function scEstTextPx(s) {\n"
-             "        const t = String(s || \"\")\n"
-             "        let w = 0\n"
-             "        for (let i = 0; i < t.length; ++i) w += t.charCodeAt(i) > 0x2e7f ? 20 : 10.5\n"
-             "        return Math.ceil(w)\n"
+             # Measured, not estimated: the stock Button is a Text in Style.fontH2 plus 12 + 12 px padding, so a
+             # hidden Text per option gives its exact width (FontMetrics.advanceWidth came out 7-12 px short).
+             "    Repeater {\n"
+             "        id: scMeasure\n"
+             "        model: entry.values\n"
+             "        Text { visible: false; font: Style.fontH2; text: (typeof root !== \"undefined\" && root && root.scT) ? root.scT(modelData) : modelData }\n"
              "    }\n"
              "    readonly property int scCount: entry.values ? entry.values.length : 0\n"
-             "    readonly property real scAvailWidth: Math.max(180, entry.width - Math.min(entry.width * 0.44, entry.scLabelWidth + 44) - entry.rightMargin)\n"
-             "    readonly property real scFixedRowWidth: scCount * entry.entryWidth + Math.max(0, scCount - 1) * entry.spacing\n"
-             "    readonly property real scCompactRowWidth: {\n"
-             "        if (!entry.values || !scCount) return 0\n"
-             "        let sum = Math.max(0, scCount - 1) * entry.spacing\n"
-             "        for (let i = 0; i < scCount; ++i) {\n"
-             "            const raw = entry.values[i]\n"
-             "            const lbl = (typeof root !== \"undefined\" && root && root.scT) ? root.scT(raw) : raw\n"
-             "            sum += Math.max(54, scEstTextPx(lbl) + 28)\n"
-             "        }\n"
-             "        return sum\n"
+             "    readonly property var scNeed: {\n"
+             "        const out = []\n"
+             "        for (let i = 0; i < scCount && scMeasure.count === scCount; ++i)\n"
+             "            out.push(Math.max(54, Math.ceil(scMeasure.itemAt(i).implicitWidth) + 26))\n"
+             "        return out\n"
              "    }\n"
+             "    readonly property real scMaxNeed: scNeed.length ? Math.max.apply(null, scNeed) : 0\n"
+             "    readonly property real scAvailWidth: Math.max(180, entry.width - Math.min(entry.width * 0.44, entry.scLabelWidth + 44) - entry.rightMargin)\n"
+             "    readonly property real scGaps: Math.max(0, scCount - 1) * entry.spacing\n"
+             "    readonly property real scUniformWidth: Math.max(entry.entryWidth, scMaxNeed)\n"
+             "    readonly property real scFixedRowWidth: scCount * scUniformWidth + scGaps\n"
+             "    readonly property real scCompactRowWidth: scNeed.reduce(function (a, b) { return a + b }, 0) + scGaps\n"
              "    readonly property bool scUseSpinBox: scCount > 8 || (narrow && scCount > 4) || (scFixedRowWidth > scAvailWidth && scCompactRowWidth > scAvailWidth)\n"
              "    readonly property bool scCompactRow: !scUseSpinBox && scFixedRowWidth > scAvailWidth\n"
-             "    scRightReserve: entry.width > 0 ? Math.min(entry.width * 0.62, (scUseSpinBox ? Math.min(340, Math.max(220, Math.floor(scAvailWidth))) : (scCompactRow ? scCompactRowWidth : scFixedRowWidth)) + 16) : 0\n"
+             "    readonly property real scSpinWidth: Math.min(Math.floor(scAvailWidth), Math.max(220, scMaxNeed + 108))\n"
+             "    scRightReserve: entry.width > 0 ? (scUseSpinBox ? scSpinWidth : (scCompactRow ? scCompactRowWidth : scFixedRowWidth)) + 16 : 0\n"
              "    property int style: scUseSpinBox ? ListEntryStyles.Style.SpinBox : ListEntryStyles.Style.Row\n"),
             ("function isSelected(text) {", "function isSelected(value) {"),
             ("return entry.currentValue === text\n", "return entry.currentValue === value\n"),
             ("entry.currentValue.includes(text)", "entry.currentValue.includes(value)"),
             ("					text: modelData\n", "					text: root.scT(modelData)\n"),
-            ("                    width: entry.entryWidth\n", "                    width: entry.scCompactRow ? Math.max(54, Math.ceil(implicitWidth)) : entry.entryWidth\n"),
+            ("                    width: entry.entryWidth\n", "                    width: entry.scCompactRow ? (entry.scNeed[index] || entry.scUniformWidth) : entry.scUniformWidth\n"),
             ("down: pressed || isSelected(text)", "down: pressed || isSelected(modelData)"),
             ("if(isSelected(text) && entry.defaultIndex", "if(isSelected(modelData) && entry.defaultIndex"),
             ("            width: 286\n"
@@ -12228,7 +12230,7 @@ def edits(dev: bool):
              "            from: 0\n"
              "            to: entry.values.length - 1\n"
              "            wrap: false\n",
-             "            width: Math.min(340, Math.max(220, Math.floor(entry.scAvailWidth)))\n"
+             "            width: entry.scSpinWidth\n"
              "            height: parent.height\n"
              "            font: Style.fontH2\n"
              "            value: valueFromText(entry.currentValue)\n"
@@ -12259,8 +12261,8 @@ def edits(dev: bool):
              "                    height: parent.height\n"
              "                    anchors.right: parent.right\n",
              "                    objectName: \"valueItem\"\n"
-             "                    x: 56\n"
-             "                    width: Math.max(80, parent.width - 112)\n"
+             "                    x: 0\n"
+             "                    width: parent.width\n"
              "                    height: parent.height\n"
              "                    elide: Text.ElideRight\n"),
             ("					text: control.textFromValue(control.value, control.locale)\n", "					text: root.scT(control.textFromValue(control.value, control.locale))\n"),
