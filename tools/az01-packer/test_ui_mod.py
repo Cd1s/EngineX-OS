@@ -1482,6 +1482,25 @@ root.calls[1].cb({{}});
 assert.strictEqual(scFxSelected, -1);
 assert.strictEqual(selectedCalls[selectedCalls.length - 1], 25);
 assert.strictEqual(scFxPopupOpen, true);
+
+// 4. The acknowledgement can still be in flight when the knob returns to stock.
+for (const bind of [false, true]) {{
+    root.calls.length = 0;
+    selectedCalls = [];
+    scFxTurn(1);
+    scFxCommit(26, scFxPopupOpen);
+    scFxTurn(-1);
+    assert.strictEqual(scFxQueued, 25);
+    assert.strictEqual(root.calls.length, 1);
+    root.calls[0].cb({{ fxBind: bind, fxChallengeA: 0.00001, fxChallengeB: 0.00002 }});
+    assert.strictEqual(scFxHandshakePhase, 0, "superseded PX must skip the carrier handshake");
+    assert.deepStrictEqual(selectedCalls, [], "superseded PX must keep the stock effect until mode zero");
+    assert.deepStrictEqual(root.calls.map(call => call.arg), ['fxUnit=2&fxMode=1', 'fxUnit=2&fxMode=0']);
+    root.calls[1].cb({{}});
+    assert.strictEqual(scFxSelected, -1);
+    assert.strictEqual(djFxView.selectionIndex, 25);
+    assert.strictEqual(scFxPopupOpen, true);
+}}
 """
         res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
