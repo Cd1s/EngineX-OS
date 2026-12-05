@@ -355,6 +355,7 @@ FX_CONTROLLER = r'''
         }
         if (!scFxEnabled) { djFxView.selectEffect(index); return }
         const mode = index >= scFxStock.length ? index - scFxStock.length + 1 : 0
+        if (scFxBusy) { scFxQueued = index; scFxQueuedKeepPopup = keep; return }
         if (!mode && scFxSelected < 0) {
             scFxIndex = index
             scFxSelected = -1
@@ -364,7 +365,6 @@ FX_CONTROLLER = r'''
             if (!keep) djFxView.abortSelecting()
             return
         }
-        if (scFxBusy) { scFxQueued = index; scFxQueuedKeepPopup = keep; return }
         const request = ++scFxRequest
         scFxIndex = index
         scFxBusy = true
@@ -376,6 +376,12 @@ FX_CONTROLLER = r'''
                 return
             }
             scFxSelected = mode ? index : -1
+            // The mapping already reached the hook. If stock is now queued,
+            // clear that mapping without briefly binding a stale carrier.
+            if (mode && scFxQueued >= 0 && scFxQueued < scFxStock.length) {
+                scFxFinish()
+                return
+            }
             const stayOpen = keep && scFxPopupOpen
             scFxBrowsing = stayOpen
             scFxPublishIndex()
