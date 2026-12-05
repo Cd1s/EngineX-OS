@@ -870,6 +870,7 @@ Slowest	极慢	極慢	Muy lento
 Slow	慢	慢	Lento
 Fastest	最快	最快	Muy rápido
 Color FX Button	Color FX 触发按键	Color FX 觸發按鍵	Botón Color FX
+Color FX plays on the chosen Sweep FX button only; All = any button	Color FX 只在所选的滤波效果按键上生效；全部 = 任意按键	Color FX 只在所選的濾波效果按鍵上生效；全部 = 任意按鍵	Color FX solo suena en el botón FX de barrido elegido; Todos = cualquier botón
 Offline Library	离线曲库	離線曲庫	Biblioteca sin conexión
 All Cached Tracks	全部已缓存曲目	全部已快取曲目	Todas las pistas en caché
 Refresh	刷新	重新整理	Actualizar

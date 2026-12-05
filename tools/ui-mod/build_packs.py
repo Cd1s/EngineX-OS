@@ -9553,8 +9553,12 @@ COLOR_FX_TILE = """
 				Text {
 					anchors.right: parent.right
 					anchors.verticalCenter: parent.verticalCenter
+					objectName: "ControlCenter_ColorFx_SlotReadout"
 					visible: scColorFxTile.activeOn
-					text: root.scT(scColorFxTile.slotLabels[scColorFxTile.curSlotIdx])
+					width: Math.min(implicitWidth, parent.width - 84)
+					horizontalAlignment: Text.AlignRight
+					elide: Text.ElideRight
+					text: root.scT("Sweep FX") + ": " + root.scT(scColorFxTile.slotLabels[scColorFxTile.curSlotIdx])
 					font.pixelSize: 13
 					font.bold: true
 					color: "#00c3e3"
@@ -9668,7 +9672,7 @@ COLOR_FX_TILE = """
 							anchors.verticalCenter: parent.verticalCenter
 							width: parent.width - 52
 							elide: Text.ElideRight
-							text: root.scT("Color FX Style")
+							text: "Color FX"
 							font: Style.fontH2
 							color: Style.font01Color
 						}
@@ -9694,16 +9698,25 @@ COLOR_FX_TILE = """
 							}
 						}
 					}
-					Grid {
+					Text {
+						width: parent.width
+						text: root.scT("Color FX Style")
+						font: Style.fontH4
+						color: "#b8c0cc"
+					}
+					// Seven styles: Off takes two cells (wide) or the whole row (narrow) so the six effects form even rows of
+					// four+two / three+three instead of a ragged 4+3 / 3+3+1 wrap.
+					Flow {
 						id: cfxStyleGrid
 						width: parent.width
-						columns: width >= 500 ? 4 : 3
+						readonly property int columns: width >= 500 ? 4 : 3
 						spacing: 10
+						readonly property int cell: Math.floor((width - (columns - 1) * spacing) / columns)
 						Repeater {
 							model: scColorFxTile.styleIds.length
 							Rectangle {
 								objectName: "ControlCenter_ColorFx_Style_" + scColorFxTile.styleIds[index]
-								width: Math.floor((cfxStyleGrid.width - (cfxStyleGrid.columns - 1) * cfxStyleGrid.spacing) / cfxStyleGrid.columns)
+								width: index === 0 ? (cfxStyleGrid.columns === 4 ? cfxStyleGrid.cell * 2 + cfxStyleGrid.spacing : cfxStyleGrid.width) : cfxStyleGrid.cell
 								height: 54
 								radius: 10
 								readonly property bool chosen: root.scPioneerFx === scColorFxTile.styleIds[index]
@@ -9775,6 +9788,15 @@ COLOR_FX_TILE = """
 								}
 							}
 						}
+					}
+					Text {
+						objectName: "ControlCenter_ColorFx_SlotHint"
+						width: parent.width
+						visible: scColorFxTile.activeOn
+						wrapMode: Text.WordWrap
+						text: root.scT("Color FX plays on the chosen Sweep FX button only; All = any button")
+						font.pixelSize: 13
+						color: "#8d96a4"
 					}
 				}
 			}

@@ -18878,6 +18878,56 @@ class ColorFxOptionAAndListEntryLayoutTest(unittest.TestCase):
         for slot_id in ("all", "filter", "echo", "wash", "noise", "reverb"):
             self.assertIn(f'"{slot_id}"', bp.COLOR_FX_TILE)
 
+    def test_color_fx_popup_sections_are_labelled_and_tile_names_the_slot(self):
+        # #420: the popup was titled "Color FX Style" yet also held the trigger row, the tile's bare "All" / "Filter"
+        # readout looked like a second style, and the seven styles wrapped 4+3 / 3+3+1.
+        tile = bp.COLOR_FX_TILE
+        self.assertIn('objectName: "ControlCenter_ColorFx_SlotReadout"', tile)
+        self.assertIn('text: root.scT("Sweep FX") + ": " + root.scT(scColorFxTile.slotLabels[scColorFxTile.curSlotIdx])', tile)
+        popup = tile[tile.index('id: scCfxPopup'):]
+        self.assertNotIn('text: root.scT("Color FX Style")\n\t\t\t\t\t\t\tfont: Style.fontH2', popup)
+        self.assertIn('text: "Color FX"', popup)
+        # Each section carries the exact name of its Settings row, in order: style, then trigger button.
+        style_label = popup.index('text: root.scT("Color FX Style")')
+        style_flow = popup.index('id: cfxStyleGrid')
+        slot_label = popup.index('text: root.scT("Color FX Button")')
+        slot_grid = popup.index('id: cfxSlotGrid')
+        hint = popup.index('objectName: "ControlCenter_ColorFx_SlotHint"')
+        self.assertLess(style_label, style_flow)
+        self.assertLess(style_flow, slot_label)
+        self.assertLess(slot_label, slot_grid)
+        self.assertLess(slot_grid, hint)
+        self.assertLess(popup.index('model: scColorFxTile.slotIds.length'), hint)
+        self.assertIn('\t\t\t\t\t}\n\t\t\t\t\tText {\n\t\t\t\t\t\tobjectName: "ControlCenter_ColorFx_SlotHint"', popup)  # same level as the Grid
+        # The style list is a Flow whose Off cell spans two (wide) or all (narrow) columns: even rows, no orphan cell.
+        self.assertIn('Flow {\n\t\t\t\t\t\tid: cfxStyleGrid', popup)
+        self.assertIn('index === 0 ? (cfxStyleGrid.columns === 4 ? cfxStyleGrid.cell * 2 + cfxStyleGrid.spacing : cfxStyleGrid.width) : cfxStyleGrid.cell', popup)
+        # Braces balance in the whole tile (an unclosed Grid broke ControlCenterTab.qml:537 on the real Engine), and the
+        # hint opens at exactly the depth of the slot Grid, i.e. as its sibling inside the popup's Column.
+        import re as _re
+        def depth_at(src, pos):
+            d = 0
+            for ch in _re.sub(r'"(?:\\.|[^"\\\n])*"', '""', src[:pos]):
+                d += (ch == "{") - (ch == "}")
+            return d
+        self.assertEqual(depth_at(tile, len(tile)), 0)
+        self.assertEqual(depth_at(tile, tile.index('objectName: "ControlCenter_ColorFx_SlotHint"')),
+                         depth_at(tile, tile.index('id: cfxSlotGrid')))
+        self.assertEqual(depth_at(tile, tile.index('objectName: "ControlCenter_ColorFx_Slot_"')),
+                         depth_at(tile, tile.index('id: cfxSlotGrid')) + 2)  # Grid > Repeater > Rectangle
+        # The trigger row and its hint exist only while a style is on; the stored schema is untouched.
+        self.assertEqual(popup.count('visible: scColorFxTile.activeOn'), 4)
+        self.assertIn('root.scCall("pioneerFx=" + scColorFxTile.styleIds[index])', popup)
+        self.assertIn('root.scCall("colorFxSlot=" + scColorFxTile.slotIds[index])', popup)
+        self.assertIn('colorFxSlot=" + ids[index]', bp.PLAYBACK_ENTRIES)
+        # Every string the popup shows is translated in all four languages.
+        rows = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")}
+        for key in ("Sweep FX", "Color FX Style", "Color FX Button", "All", "Off",
+                    "Color FX plays on the chosen Sweep FX button only; All = any button"):
+            self.assertIn(key, rows, key)
+            self.assertEqual(len(rows[key]), 3, key)
+            self.assertTrue(all(v.strip() for v in rows[key]), key)
+
     def test_prefs_entry_and_list_entry_prevent_label_overlap_on_540_qrc(self):
         qrc = LAB / "5.4.0/qrc"
         if not qrc.is_dir():
