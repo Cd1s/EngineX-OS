@@ -900,3 +900,10 @@ Sampler	采样器 Sampler	取樣器 Sampler	Sampler
 Beat Jump	节拍跳跃 Beat Jump	節拍跳躍 Beat Jump	Beat Jump
 Slot %1	槽位 %1	槽位 %1	Ranura %1
 Beat FX	节拍效果 Beat FX	節拍效果 Beat FX	Beat FX
+Transition Hints	过渡提示	過渡提示	Avisos de transición
+Hint Duration	提示显示时长	提示顯示時長	Duración del aviso
+Until dismissed	直到手动关闭	直到手動關閉	Hasta cerrarlo
+Hint Text Size	提示文字大小	提示文字大小	Tamaño del texto del aviso
+Small	小	小	Pequeño
+Medium	中	中	Mediano
+Extra Large	特大	特大	Extra grande

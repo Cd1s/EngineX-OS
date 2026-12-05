@@ -4257,6 +4257,45 @@ cue=false; run(2500); assert.equal(scShadowTickTimer.interval,200);
 assert.equal(wakes.length,16,'a signal was connected again');
 """)
 
+    def test_safe_gc_waits_for_a_moving_or_touched_deck(self):
+        # Real SC LIVE 4: with four-deck off scShadowTick never runs, so a held CUE
+        # preview, a scratch or a jog search on a paused deck (PlayState and Play false)
+        # looked like rest, and the forced collection froze the moving waveform.
+        self.js(r"""
+let runs=0, pos=[0,0,0,0], touch=[false,false,false,false], lengths=[0,0,0,0];
+globalThis.gc=()=>runs++;
+globalThis.scTr=path=>{const d=+path[12]-1;
+    if(path.endsWith('/Track/TrackPosition'))return {get value(){return pos[d]}};
+    if(path.endsWith('/ExternalScratchWheelTouch'))return {get state(){return touch[d]}};
+    if(path.endsWith('/PlatterUserAction'))return {get state(){return false}};
+    return path.endsWith('/PlayState')||path.endsWith('/Play')?{get state(){return false}}:{get unnormalized(){return lengths[d]}}};
+for(let i=0;i<20;i++){now+=500;scGcCheck();} // start-up collection and first positions
+runs=0;
+// A track loads, and the DJ holds CUE to preview it: it sounds and scrolls with
+// PlayState false. The load's collection (1.5 s and 7.5 s on) must wait.
+lengths[0]=4242; now+=500; scGcCheck();
+for(let i=0;i<20;i++){now+=500;pos[0]+=500*48;scGcCheck();}
+assert.equal(runs,0,'collected while a paused deck moved');
+touch[1]=true;
+for(let i=0;i<20;i++){now+=500;scGcCheck();} // jog touched, not moving yet
+assert.equal(runs,0,'collected while a jog was touched');
+touch[1]=false;
+now+=500; scGcCheck(); now+=1000; scGcCheck();
+assert.equal(runs,0); // 1.5 s settle after the movement
+now+=500; scGcCheck(); assert.equal(runs,1,'collects once the deck rests');
+// A load moves the position once (to the cue point). That movement only defers the
+// load's two collections (1.5 s settle, then 6 s on); it must not drop them.
+for(let i=0;i<20;i++){now+=500;scGcCheck();}
+runs=0;
+lengths[2]=999; pos[2]=7777; now+=500; scGcCheck();
+for(let i=0;i<8;i++){now+=500;scGcCheck();}
+assert.equal(runs,1,'the load collects once its first position settled');
+for(let i=0;i<12;i++){now+=500;scGcCheck();}
+assert.equal(runs,2,'and once more 6 s on: the movement must not drop the follow-up');
+for(let i=0;i<20;i++){now+=500;scGcCheck();}
+assert.equal(runs,2);
+""")
+
     def test_safe_gc_only_when_nothing_plays(self):
         self.js(r"""
 let runs=0, plays=[false,false,false,false], cmds=[false,false,false,false], lengths=[0,0,0,0];
@@ -11808,7 +11847,10 @@ class RemoteLoadBehaviourTest(unittest.TestCase):
     def js(self, body):
         functions = []
         for name in ("scRemoteLocal", "scRemoteDecks", "scRemoteName", "scRemoteReport", "scRemoteHeld", "scRemoteCheck", "scRemoteReset",
-                     "scRemotePoll", "scRemoteReply", "scRemoteExecute", "scRemoteLock", "scRemoteBusy"):
+                     "scRemotePoll", "scRemoteReply", "scRemoteExecute", "scRemoteLock", "scRemoteBusy",
+                     # transition hints run inside the same poll
+                     "scHintAudible", "scHintStep", "scHintFor", "scHintSet", "scHintAttach", "scHintSame",
+                     "scHintApply", "scHintRevs", "scHintTick"):
             start = re.search(r"(?m)^\tfunction " + name + r"\([^\n]*\) \{", bp.SERVICES_MAIN)
             self.assertIsNotNone(start, name)
             line_end = bp.SERVICES_MAIN.index("\n", start.start())
@@ -11837,6 +11879,7 @@ const locked = {};
 Object.assign(globalThis, {
     scRemoteLoad: true, scRemoteActive: null, scRemoteUpdates: [], scRemoteSent: [], scRemoteXhr: null, scRemoteAt: 0,
     scRemotePositions: {}, scRemoteMovedAt: {},
+    scHints: {}, scHintAt: 0, scHintSeconds: 15, scHasMixer: true, scHintShowable: {},
     scIsPlayerBoard: false, deckList: [1, 2],
     scDeckList() { return deckList; },
     scDeckLocked(d) { return !!locked[d]; },

@@ -437,6 +437,12 @@ type uiSettings struct {
 	BtOut             int      `json:"btOut"` // output pair Bluetooth audio out sends (bt_out=, engine_ui_hook.c; 0 = Master / Layer A), named per model in bluetooth.go
 	SwapLoopOrder     bool     `json:"swapLoopOrder"`
 	LedBrightness     int      `json:"ledBrightness"`
+	// TransitionHints shows Remote Load crowd announcements on the waveform;
+	// HintSeconds is how long they stay while the track is audible (0: until
+	// the DJ taps them away). HintSize is their text size, 0 Small to 3 Extra Large.
+	TransitionHints bool `json:"transitionHints"`
+	HintSeconds     int  `json:"hintSeconds"`
+	HintSize        int  `json:"hintSize"`
 	// UIScale enlarges or shrinks Engine's whole interface; it takes effect at the next
 	// Engine start, so the Control Center row asks before applying it.
 	UIScale             int      `json:"uiScale"`
@@ -570,7 +576,7 @@ func (s *Server) loadUI() uiSettings {
 	known, saved, shadowModeSet := uiServicesBeforeKnown, false, false
 	v := uiSettings{
 		Language: "en", Waveform: "denon", Sources: slices.Clone(uiServices), Scope: "deezer", Quality: qualityFLAC, NeteaseMode: neteaseOfficial, SpotifySource: "auto", StemsTarget: "auto", GitHubRepo: defaultGitHubRepo, FourDeckWaveform: false, FourDeckRole: "auto", ShadowMode: "auto", ProlinkWaveform: true,
-		TracklistWaveform: true, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BpmDecimals: 2,
+		TracklistWaveform: true, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxSlot: "all", UIScale: 100,
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
 		DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults),
@@ -716,6 +722,16 @@ func (s *Server) loadUI() uiSettings {
 			v.CueCountdown = val != "0" && !strings.EqualFold(val, "false")
 		case "drive_protect":
 			v.DriveProtect = val != "0" && !strings.EqualFold(val, "false")
+		case "transition_hints":
+			v.TransitionHints = val != "0"
+		case "hint_seconds":
+			if n, err := strconv.Atoi(val); err == nil && validHintSeconds(n) {
+				v.HintSeconds = n
+			}
+		case "hint_size":
+			if n, err := strconv.Atoi(val); err == nil && n >= 0 && n <= 3 {
+				v.HintSize = n
+			}
 		case "bpm_decimals":
 			if val == "1" {
 				v.BpmDecimals = 1
@@ -1003,6 +1019,15 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if !v.DriveProtect {
 		text += "drive_protect=0\n"
+	}
+	if !v.TransitionHints {
+		text += "transition_hints=0\n"
+	}
+	if v.HintSeconds != 15 {
+		text += "hint_seconds=" + strconv.Itoa(v.HintSeconds) + "\n"
+	}
+	if v.HintSize != 1 {
+		text += "hint_size=" + strconv.Itoa(v.HintSize) + "\n"
 	}
 	if v.BpmDecimals == 1 {
 		text += "bpm_decimals=1\n"
@@ -1678,6 +1703,33 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.DriveProtect = b
+	}
+	if q.Has("transitionHints") {
+		b, ok := parseBoolParam(q.Get("transitionHints"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.TransitionHints = b
+	}
+	if q.Has("hintSeconds") {
+		n, err := strconv.Atoi(strings.TrimSpace(q.Get("hintSeconds")))
+		if err != nil || !validHintSeconds(n) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.HintSeconds = n
+	}
+	if q.Has("hintSize") {
+		n, err := strconv.Atoi(strings.TrimSpace(q.Get("hintSize")))
+		if err != nil || n < 0 || n > 3 {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.HintSize = n
 	}
 	if q.Has("bpmDecimals") || q.Has("bpm_decimals") {
 		param := q.Get("bpmDecimals")
