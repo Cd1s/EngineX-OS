@@ -18790,10 +18790,43 @@ const simVals = [0, 1, 2, 3, 4].map(index => fn([{{ index, scBeatJumpOn: false, 
 assert.deepEqual(simVals, [127, 127, 127, 127, 0]);
 
 // Pressing Default Button 0 exits custom Beat Jump and triggers stock PadModeButton0Pressed
+// Issue #413: when C++ still has PadModeButton0Lit=true, unlatch C++ via another button first
+// so Engine switches back to CUES on the first press instead of toggling bank.
 writes.length = 0;
 btns[0].press();
 assert.equal(mod.scCustomBeatJumpOn, false);
-assert.ok(writes.includes('/Engine/Deck1/PadModeButton0Pressed trigger'));
+assert.deepEqual(writes, [
+    '/Engine/Deck1/PadModeButton1Pressed trigger',
+    '/Engine/Deck1/PadModeButton0Pressed trigger',
+]);
+
+// Same when exiting custom AUTO (Button 2) back to Default Button 0 while C++ Button 0 is still lit
+deckConfig.pPadsView.translator._str = 'CUES';
+btns[2].press();
+assert.equal(deckConfig.padsMode, 'AUTO');
+writes.length = 0;
+btns[0].press();
+assert.deepEqual(writes, [
+    '/Engine/Deck1/PadModeButton1Pressed trigger',
+    '/Engine/Deck1/PadModeButton0Pressed trigger',
+]);
+
+// Same when exiting custom STEMS (Button 1) back to Default Button 0 while C++ Button 0 is still lit
+btns[1].press();
+assert.equal(deckConfig.padsMode, 'STEMS');
+writes.length = 0;
+btns[0].press();
+assert.deepEqual(writes, [
+    '/Engine/Deck1/PadModeButton1Pressed trigger',
+    '/Engine/Deck1/PadModeButton0Pressed trigger',
+]);
+
+// When C++ PadModeButton0Lit is false (C++ is on another button), only Button 0 is triggered
+prop('/Engine/Deck1/PadModeButton0Lit').translator._s = false;
+btns[2].press();
+writes.length = 0;
+btns[0].press();
+assert.deepEqual(writes, ['/Engine/Deck1/PadModeButton0Pressed trigger']);
 console.log('OK');
 """
         self.assertIn("OK", self._node(script))
