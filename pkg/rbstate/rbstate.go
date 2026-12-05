@@ -119,7 +119,7 @@ type Header struct {
 	// so cue write-back metadata bumps (Applied/Stamp) do not invalidate an unchanged browse index.
 	BrowseAt    int64  `json:"browseAt,omitempty"`
 	BrowseStamp string `json:"browseStamp,omitempty"`
-	// AllSettled reports that every non-native track in the snapshot already has a baseline Synced digest.
+	// AllSettled reports that no non-native track needs a baseline settle or write-back retry.
 	AllSettled bool `json:"allSettled,omitempty"`
 	// DjayOneLibrary reports that exportLibrary.db contains Algoriddim djay vendor tables
 	// (djay_content / djay_migrations), so cue write-back stays read-only until verified (#112).
@@ -127,13 +127,13 @@ type Header struct {
 }
 
 // ComputeAllSettled reports whether every non-native track in s has a recorded Synced digest
-// or has already been covered by SettleCursor.
+// or has been covered by SettleCursor, and no separate write-back target is pending.
 func ComputeAllSettled(s *Snapshot) bool {
 	if s == nil {
 		return false
 	}
 	for _, t := range s.Tracks {
-		if t != nil && !t.Native && len(t.Synced) == 0 && (t.EngineID == 0 || t.EngineID > s.Header.SettleCursor) {
+		if t != nil && !t.Native && (t.WriteBackPending != 0 || len(t.Synced) == 0 && (t.EngineID == 0 || t.EngineID > s.Header.SettleCursor)) {
 			return false
 		}
 	}
@@ -200,6 +200,7 @@ type Track struct {
 	ExportRefresh    bool   `json:"er,omitempty"`
 
 	ANLZDeckOwned bool `json:"anlzDeckOwned,omitempty"` // Sticky: a local write-back is not an original import baseline.
+	WriteBackPending uint8  `json:"wbp,omitempty"` // bit per outstanding Device/OneLibrary source kind
 }
 
 // List is one playlist or folder of the view.

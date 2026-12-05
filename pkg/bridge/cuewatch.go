@@ -312,7 +312,7 @@ func needsInitialSettle(mount string) bool {
 		return false
 	}
 	for _, tr := range snap.Tracks {
-		if !tr.Native && tr.Synced == nil && tr.EngineID > snap.Header.SettleCursor {
+		if !tr.Native && (tr.WriteBackPending != 0 || tr.Synced == nil && tr.EngineID > snap.Header.SettleCursor) {
 			return true
 		}
 	}
@@ -536,6 +536,9 @@ func (w *CueWatcher) run(ctx context.Context, mount string, st *cueStick, done c
 			return nil
 		}})
 		moreSettle = err == nil && res.PendingSettle > 0
+		if ctx.Err() == nil && res.PendingTargets > 0 && !errors.Is(err, errUnownedClusters) {
+			retry = true
+		}
 		publishInSync(mount, &st.session)
 		switch {
 		case err == nil, ctx.Err() != nil, errors.Is(err, errUnownedClusters):
