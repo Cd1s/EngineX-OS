@@ -100,27 +100,41 @@ func label(b *bytes.Buffer, s string) { // Engine uses an 8-bit UTF-8 byte lengt
 	b.WriteString(s)
 }
 
+func sourceBeatMS(b rekordbox.Beat) float64 {
+	return float64(b.TimeMS) + float64(b.SubUS)/1000
+}
+
+// PQTZ alone rounds/truncates times to whole milliseconds. Keep the legacy
+// de-jittering for a genuinely straight grid but do not average out a hand
+// edit (even if every BPM label is identical).
 func beatPositionsWithOffset(beats []rekordbox.Beat, sampleRate, offsetSamples float64) []float64 {
+	if len(beats) < 2 || !(beats[0].BPM > 0) || !finiteFloat(beats[0].BPM) {
+		return exactBeatPositions(beats, sampleRate, offsetSamples)
+	}
+	first := float64(beats[0].TimeMS)
+	step := 60000 / beats[0].BPM
+	span := float64(len(beats) - 1)
+	last := float64(beats[len(beats)-1].TimeMS)
+	if math.Abs(first+step*span-last) > 1 {
+		step = (last - first) / span
+	}
+	for i, b := range beats {
+		if b.SubUS != 0 || b.BPM != beats[0].BPM ||
+			math.Abs(first+float64(i)*step-float64(b.TimeMS)) > 1 {
+			return exactBeatPositions(beats, sampleRate, offsetSamples)
+		}
+	}
 	positions := make([]float64, len(beats))
-	for start := 0; start < len(beats); {
-		end := start + 1
-		for end < len(beats) && beats[start].BPM > 0 && math.Abs(beats[end].BPM-beats[start].BPM) < 0.005 {
-			end++
-		}
-		first := float64(beats[start].TimeMS)
-		stepMS := 0.0
-		if beats[start].BPM > 0 && end-start > 1 {
-			stepMS = 60000 / beats[start].BPM
-			span := float64(end - start - 1)
-			last := float64(beats[end-1].TimeMS)
-			if math.Abs(first+span*stepMS-last) > 1 {
-				stepMS = (last - first) / span
-			}
-		}
-		for i := start; i < end; i++ {
-			positions[i] = (first+float64(i-start)*stepMS)*sampleRate/1000 - offsetSamples
-		}
-		start = end
+	for i := range positions {
+		positions[i] = (first+float64(i)*step)*sampleRate/1000 - offsetSamples
+	}
+	return positions
+}
+
+func exactBeatPositions(beats []rekordbox.Beat, sampleRate, offsetSamples float64) []float64 {
+	positions := make([]float64, len(beats))
+	for i, b := range beats {
+		positions[i] = sourceBeatMS(b)*sampleRate/1000 - offsetSamples
 	}
 	return positions
 }
@@ -226,7 +240,7 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly bool) 
 		// Short exports may omit duration/sample count but still contain analysis.
 		sampleCount = 1024
 		if len(a.Beats) > 0 {
-			if last := float64(a.Beats[len(a.Beats)-1].TimeMS)*float64(sr)/1000 - offset; last >= 0 {
+			if last := sourceBeatMS(a.Beats[len(a.Beats)-1])*float64(sr)/1000 - offset; last >= 0 {
 				sampleCount = max(sampleCount, uint64(last)+1)
 			}
 		}
@@ -242,19 +256,26 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly bool) 
 	if len(a.Beats) > 0 {
 		// Engine beatData natively supports negative pre-zero sample_position anchors
 		// (see stock samples and ParseDisplayPerformance), keeping bar-1 BPM exact.
-		positions := beatPositionsWithOffset(a.Beats, float64(sr), offset)
+		var positions []float64
+		if len(a.BeatSubUS) == len(a.Beats) {
+			// ParseAnalysis/Merge attached the matching PQT2 residuals to Beats.
+			// A residual of zero is just as authoritative as a nonzero one.
+			positions = exactBeatPositions(a.Beats, float64(sr), offset)
+		} else {
+			positions = beatPositionsWithOffset(a.Beats, float64(sr), offset)
+		}
+		for i, b := range a.Beats {
+			if b.SubUS > 999 || i > 0 && (sourceBeatMS(b) <= sourceBeatMS(a.Beats[i-1]) || positions[i] <= positions[i-1]) {
+				return p, fmt.Errorf("invalid or non-increasing beatgrid")
+			}
+		}
 		var b bytes.Buffer
 		put(&b, big, float64(sr))
 		put(&b, big, samples)
 		b.WriteByte(1)
 		for grid := 0; grid < 2; grid++ {
 			put(&b, big, uint64(len(a.Beats)))
-			var previous uint32
-			for i, beat := range a.Beats {
-				if i > 0 && beat.TimeMS <= previous {
-					return p, fmt.Errorf("non-increasing beatgrid")
-				}
-				previous = beat.TimeMS
+			for i := range a.Beats {
 				put(&b, little, positions[i])
 				put(&b, little, int64(i)+int64(a.Beats[0].Number)-1)
 				next := uint32(1)
