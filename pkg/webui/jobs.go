@@ -108,7 +108,9 @@ type Jobs struct {
 	pause func(point string)
 
 	// netease returns the NetEase login a session may fetch audio with, or nil.
-	netease func(session string, guest bool) *providers.Netease
+	cloud       func(session, kind string, guest bool) *providers.Cloud
+	cloudActive func(providers.Track) bool
+	netease     func(session string, guest bool) *providers.Netease
 	// neteaseDirect reports whether NetEase tracks skip Deemix; nil tries Deemix first.
 	neteaseDirect func() bool
 	// deezerReady reports whether a Deezer ARL is saved; nil skips the hint.
@@ -158,6 +160,9 @@ func (j *Jobs) File(t providers.Track) string {
 // nothing once the NAS changed since. The check and the lookup are one step
 // under j.mu, which the reset takes (#335).
 func (j *Jobs) FileAt(t providers.Track, gen uint64) string {
+	if isCloud(t.Provider) && (j.cloudActive == nil || !j.cloudActive(t)) {
+		return ""
+	}
 	if j.peerAlive != nil && !j.peerAlive(t) {
 		return ""
 	}
@@ -179,7 +184,16 @@ func (j *Jobs) FileAt(t providers.Track, gen uint64) string {
 		if !j.reusable(t, name) {
 			return ""
 		}
-		dl := j.p.Deemix.Cached(strings.TrimSuffix(name, filepath.Ext(name)))
+		var dl *deemixclient.Download
+		if isCloud(t.Provider) {
+			p := filepath.Join(j.p.Deemix.DownloadDir, name)
+			if f, _, e := providers.OpenCloudAudio(j.p.Deemix.DownloadDir, name); e == nil {
+				f.Close()
+				dl, _ = j.cloudDownload(p)
+			}
+		} else {
+			dl = j.p.Deemix.Cached(strings.TrimSuffix(name, filepath.Ext(name)))
+		}
 		if dl == nil {
 			return ""
 		}
@@ -236,6 +250,17 @@ func (j *Jobs) FileAt(t providers.Track, gen uint64) string {
 // their requesting provider prefix, as do Apple Music and Beatport files.
 func (j *Jobs) reusable(t providers.Track, path string) bool {
 	base := filepath.Base(path)
+	if isCloud(t.Provider) {
+		if base != providers.CloudCacheName(t.Provider, t.ID)+filepath.Ext(t.ID) || j.p.Deemix == nil {
+			return false
+		}
+		f, _, e := providers.OpenCloudAudio(j.p.Deemix.DownloadDir, base)
+		if e != nil {
+			return false
+		}
+		f.Close()
+		return true
+	}
 	switch t.Provider {
 	case "spotify":
 		return strings.HasPrefix(base, "spotify-")
@@ -536,6 +561,9 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 	if j.p.Catalog == nil || j.p.Deemix == nil {
 		return "", errors.New("pipeline is not configured")
 	}
+	if !j.cloudAllowed(session, t, guest) {
+		return "", providers.ErrCloudSignIn
+	}
 	key := trackKey(t)
 	j.File(t) // loads a download saved before a restart
 	j.dropUnusable(t)
@@ -656,6 +684,10 @@ func (j *Jobs) putFileLocked(key string, f fetched) {
 // straight to NetEase unless the owner chose Deemix first. All audio lands on
 // the deck.
 func (j *Jobs) acquire(ctx context.Context, session string, t providers.Track, guest bool, progress func(deemixclient.QueueStatus)) (providers.Track, *deemixclient.Download, error) {
+	if isCloud(t.Provider) {
+		dl, e := j.fromCloud(ctx, session, t, guest)
+		return t, dl, e
+	}
 	// Spotify and SoundCloud may match other connected services.
 	switch t.Provider {
 	case "soundcloud":
@@ -1502,6 +1534,9 @@ func (j *Jobs) run(ctx context.Context, v Job, t *resourceguard.Throttle) error 
 	if err := t.Tick(); err != nil {
 		return err
 	}
+	if !j.cloudAllowed(v.SessionID, v.Track, v.Playlist == providers.GuestPlaylist) {
+		return providers.ErrCloudSignIn
+	}
 	matched, dl := v.matched, v.dl
 	if dl == nil {
 		var err error
@@ -1518,6 +1553,12 @@ func (j *Jobs) run(ctx context.Context, v Job, t *resourceguard.Throttle) error 
 	if tooLongToAnalyse(v.Track, dl.Path) {
 		j.update(v.ID, func(v *Job) { v.State = "done"; v.Quality = dl.Quality.Label; v.Progress = 1 })
 		return nil
+	}
+	if isCloud(v.Track.Provider) {
+		switch filepath.Ext(dl.Path) {
+		case ".m4a", ".aac", ".alac", ".aif", ".aiff":
+			return j.cloudMetadataImport(ctx, v, dl)
+		}
 	}
 	j.update(v.ID, func(v *Job) { v.State = "analyzing"; v.Quality = dl.Quality.Label; v.Progress = .65 })
 	before, err := os.Stat(dl.Path)
@@ -1567,7 +1608,11 @@ func (j *Jobs) run(ctx context.Context, v Job, t *resourceguard.Throttle) error 
 		defer release()
 		ctx = held
 	}
-	id, err := j.p.Library.Import(ctx, analyzer.Import{Path: dl.Path, Title: v.Track.Title, Artist: v.Track.Artist, Album: v.Track.Album, Comment: dl.Quality.Comment(), Format: audio.Format, Playlist: v.Playlist, Result: res})
+	comment := dl.Quality.Comment()
+	if isCloud(v.Track.Provider) && audio.Format == "wav" {
+		comment = dl.Quality.Label
+	}
+	id, err := j.p.Library.Import(ctx, analyzer.Import{Path: dl.Path, Title: v.Track.Title, Artist: v.Track.Artist, Album: v.Track.Album, Comment: comment, Format: audio.Format, Playlist: v.Playlist, Result: res})
 	if err != nil {
 		return err
 	}

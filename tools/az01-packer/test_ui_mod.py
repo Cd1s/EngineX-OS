@@ -1297,6 +1297,50 @@ scenario(true, false); // Demo never connects; no Collection is opened.
 
 
 class UiModSourceTest(unittest.TestCase):
+    def test_cloud_source_switches_and_translations(self):
+        entries = bp.CLOUD_ENTRIES
+        translations = {row[0]: row for row in (line.split("\t") for line in
+            (REPO / "tools/ui-mod/i18n.tsv").read_text().splitlines())}
+        # Exercise the actual emitted JS, not just the Settings labels.
+        setter = extract_qml_js_block(SRC, "function scSetSource(id, on)")
+        js = "let scUiLoaded=true, scSources=['nas:keep']; const sent=[]; const scCall=v=>sent.push(v);function set(id,on)" + setter
+        for kind, title in [('googledrive','Google Drive'), ('onedrive','OneDrive')]:
+            self.assertIn(f'root.scSetSource("{kind}"',entries)
+            self.assertIn(f'root.scLoginBegin("{kind}")',entries)
+            for label in [title,title+' account','Sign in']:
+                self.assertIn(label, translations)
+                self.assertEqual(len([x for x in translations[label] if x]),4)
+            js += f";set('{kind}',true);set('{kind}',false);"
+        js += """if(JSON.stringify(sent)!==JSON.stringify(['source_googledrive=1','source_googledrive=0','source_onedrive=1','source_onedrive=0'])||scSources.join(',')!=='nas:keep')throw Error('bad persistence')"""
+        if not shutil.which('node'):
+            self.skipTest('node unavailable')
+        # The renderer and hardware navigation must share *exactly* one footer
+        # model, including available accounts and virtual server entries.
+        entries = bp.SERVICES_MAIN.split("readonly property var scSourceEntries: {", 1)[1].split("\n\t}\n", 1)[0]
+        focus = extract_qml_js_block(bp.SOURCE_FOOTER, "function scEntries()")
+        js += """;{
+        const scServices = ['googledrive','onedrive','nas'].map(id => ({id, name:id}));
+        scSources = ['googledrive','onedrive','nas:keep'];
+        const scCloudAvailable = ['onedrive'], scServersOf = () => [{scope:'nas:keep',name:'local'}];
+        const connectedSource = {expanded:false};
+        const Planck = {librarianController:{browserSourceControllerPtr:() => ({connectedSourceModel:() => null})}};
+        let root = {get scSourceEntries(){""" + entries + """}};
+        function hardwareRows()""" + focus + """
+        const rows = hardwareRows();
+        if (JSON.stringify(rows.map(x => x.id)) !== JSON.stringify(['onedrive','nas:keep']) ||
+            rows.some((x,i) => x.row !== i)) throw Error('footer focus diverges from rendering');
+        const flat = {scServices: ['nas','onedrive','deezer','tidal'].map(id => ({id})),
+                      scSources: ['nas','onedrive','deezer']};
+        root = Object.assign({scSourceEntries: []}, flat);
+        if (hardwareRows().length) throw Error('empty rendered footer must win');
+        root = flat;
+        if (JSON.stringify(hardwareRows().map(x => x.id)) !== '["deezer"]')
+            throw Error('legacy footer selected an unavailable or virtual service');
+        root = {};
+        if (hardwareRows().length) throw Error('uninitialized footer');
+        }"""
+        subprocess.run(['node','-e',js],check=True,capture_output=True)
+
     def test_boot_ready_waits_for_main_splash_and_never_blocks_gui(self):
         self.assertIn('!scBootSplash.active && planckQuickView.isMainScreen', bp.BOOT_READY)
         self.assertNotIn('scBootReadyTimer.parent', bp.BOOT_READY)

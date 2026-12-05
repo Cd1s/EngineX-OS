@@ -39,14 +39,15 @@ import (
 var assets embed.FS
 
 type Session struct {
-	ID       string `json:"id"`
-	Provider string `json:"provider"`
-	Guest    bool   `json:"guest"`
-	Ready    bool   `json:"ready"`
-	p        providers.Provider
-	qr       providers.QRLogin
-	tracks   map[string]providers.Track
-	expires  time.Time
+	ID         string `json:"id"`
+	Provider   string `json:"provider"`
+	Guest      bool   `json:"guest"`
+	Ready      bool   `json:"ready"`
+	p          providers.Provider
+	cloudState string
+	qr         providers.QRLogin
+	tracks     map[string]providers.Track
+	expires    time.Time
 }
 type pending struct {
 	session, verifier, redirect string
@@ -230,6 +231,8 @@ type Server struct {
 	updateCache updateStatus
 
 	// Owner logins ended in the console; the deck must not restore them.
+	cloudExtras         atomic.Uint32   // immutable per-search enabled, unselected owner drives
+	cloudOwnerClosing   map[string]bool // protected by mu; disk credential is being deleted
 	spotifyOwnerClosing bool
 	ownerDeleted        map[string]bool
 	logins              map[string]*loginFlow
@@ -419,6 +422,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("POST /api/sessions", s.createSession)
 	s.mux.HandleFunc("DELETE /api/sessions/{id}", s.deleteSession)
 	s.mux.HandleFunc("POST /api/sessions/{id}/login", s.beginLogin)
+	s.mux.HandleFunc("GET /oauth/google/callback", s.cloudCallback)
 	s.mux.HandleFunc("POST /api/sessions/{id}/poll", s.pollLogin)
 	s.mux.HandleFunc("GET /api/sessions/{id}/qr", s.qr)
 	s.mux.HandleFunc("GET /api/sessions/{id}/playlists", s.playlists)
@@ -564,6 +568,8 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.tunnelResume()
 	if jobs != nil {
 		jobs.mu.Lock()
+		jobs.cloud = s.cloudFor
+		jobs.cloudActive = s.cloudActive
 		jobs.netease = s.neteaseFor
 		jobs.neteaseDirect = s.neteaseDirect
 		jobs.spotifySource = s.spotifySource
@@ -1304,6 +1310,8 @@ func (s *Server) makeProvider(name string, guest bool, user string) (providers.P
 		return s.cfg.Factory(name, guest, user)
 	}
 	switch name {
+	case providers.GoogleDrive, providers.OneDrive:
+		return s.newCloud(name, guest)
 	case "deezer":
 		arl := ""
 		if user == "" && !guest {
@@ -1728,6 +1736,10 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		fail(w, 429, errors.New("too many sessions"))
 		return
 	}
+	if !v.Guest && s.cloudOwnerClosing[v.Provider] {
+		fail(w, 503, errors.New("cloud: logout in progress"))
+		return
+	}
 	if !v.Guest && v.Provider == "spotify" && s.spotifyOwnerClosing {
 		fail(w, 503, errors.New("spotify: logout in progress"))
 		return
@@ -1764,6 +1776,9 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		session := &Session{ID: providers.RandomID(), Provider: v.Provider, Guest: v.Guest, p: p, tracks: map[string]providers.Track{}, expires: time.Now().Add(8 * time.Hour), Ready: v.Provider == "deezer"}
+		if cp, ok := p.(*providers.Cloud); ok {
+			session.Ready = cp.Ready()
+		}
 		if sp, ok := p.(*providers.Spotify); ok {
 			session.Ready = ready(sp)
 		}
@@ -1790,6 +1805,9 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session := &Session{ID: providers.RandomID(), Provider: v.Provider, Guest: v.Guest, p: p, tracks: map[string]providers.Track{}, expires: time.Now().Add(8 * time.Hour), Ready: v.Provider == "deezer"}
+	if cp, ok := p.(*providers.Cloud); ok {
+		session.Ready = cp.Ready()
+	}
 	if sp, ok := p.(*providers.Spotify); ok {
 		session.Ready = ready(sp)
 	}
@@ -1813,6 +1831,13 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
 	if session != nil && !session.Guest {
 		endMut = s.beginUIMutation()
 		s.ownerDeleted[session.Provider] = true
+		if isCloud(session.Provider) {
+			if s.cloudOwnerClosing == nil {
+				s.cloudOwnerClosing = make(map[string]bool)
+			}
+			s.cloudOwnerClosing[session.Provider] = true
+			defer func() { s.mu.Lock(); delete(s.cloudOwnerClosing, session.Provider); s.mu.Unlock() }()
+		}
 		if session.Provider == "spotify" {
 			s.spotifyOwnerClosing = true
 		}
@@ -1860,6 +1885,8 @@ func (s *Server) beginLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch p := v.p.(type) {
+	case *providers.Cloud:
+		s.cloudLogin(w, r, v, p)
 	case *providers.Netease:
 		q, e := p.BeginQR(r.Context())
 		if e != nil {
@@ -1900,6 +1927,10 @@ func (s *Server) pollLogin(w http.ResponseWriter, r *http.Request) {
 	v, err := s.session(r)
 	if err != nil {
 		fail(w, 404, err)
+		return
+	}
+	if p, ok := v.p.(*providers.Cloud); ok {
+		s.cloudPoll(w, r, v, p)
 		return
 	}
 	p, ok := v.p.(*providers.Netease)

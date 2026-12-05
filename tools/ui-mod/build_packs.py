@@ -5095,6 +5095,7 @@ SERVICES_MAIN = """
 		}
 		return true
 	}
+	property var scCloudAvailable: []
 	property var scSources: []
 	property var scLoggedIn: []
 	property bool scTidalLoggedIn: false
@@ -5108,6 +5109,8 @@ SERVICES_MAIN = """
 		{ id: "rekordbox", name: scRekordboxName ? "rekordbox (" + scRekordboxName + ")" : "rekordbox" },
 		{ id: "nas", name: "NAS" },
 		{ id: "webdav", name: "WebDAV" },
+		{ id: "googledrive", name: scT("Google Drive") },
+		{ id: "onedrive", name: scT("OneDrive") },
 		{ id: "tidal", name: "TIDAL" },
 		{ id: "netease", name: scT("NetEase Cloud Music") },
 		{ id: "spotify", name: "Spotify" },
@@ -5117,7 +5120,7 @@ SERVICES_MAIN = """
 		{ id: "applemusic", name: "Apple Music (EngineX)" }
 	]
 	// The label the gateway puts on a streamed row (providerLabels in tidal_gateway.go) is the service's name except for these three.
-	readonly property var scRowLabels: ({ "rekordbox": "rekordbox", "网易云音乐": "netease", "Apple Music": "applemusic" })
+	readonly property var scRowLabels: ({ "rekordbox": "rekordbox", "网易云音乐": "netease", "Apple Music": "applemusic", "Google Drive": "googledrive", "OneDrive": "onedrive" })
 	// Keep inactive dictionaries as scalar JSON strings. Only the selected language
 	// becomes a JS object/GC root; retain all spellings for live language switching.
 	readonly property var scDicts: (@DICTS@)
@@ -5131,6 +5134,7 @@ SERVICES_MAIN = """
 	// Evaluated while this file's bindings are enabled, before any Loader below creates its content.
 	readonly property bool scI18nShared: { Math.scI18n = scI18n; return true }
 	function scIcon(id) {
+		if (id === "googledrive" || id === "onedrive") return "http://127.0.0.1:8080/icons/" + id
 		if (id === "tidal") return "qrc:/@ICONS@/SourceTIDALColored.png"
 		if (id === "soundcloud") return "qrc:/@ICONS@/SourceSoundCloudColored.png"
 		if (id === "beatport") return "qrc:/@ICONS@/SourceBeatport%20LINKColored.png"
@@ -6087,14 +6091,14 @@ SERVICES_MAIN = """
 			else if (key === "jogInvertLeft") { scReverseJogLeft = on; if (typeof scSyncReverseJog === "function") scSyncReverseJog(true) }
 			else if (key === "jogInvertRight") { scReverseJogRight = on; if (typeof scSyncReverseJog === "function") scSyncReverseJog(true) }
 			else if (key === "sources") {
-				const configurable = ["tidal", "netease", "spotify", "deezer", "soundcloud", "beatport", "applemusic"]
+				const configurable = ["tidal", "netease", "spotify", "deezer", "soundcloud", "beatport", "applemusic", "googledrive", "onedrive"]
 				const list = val ? val.split(",").filter(Boolean) : []
 				const extras = Array.isArray(scSources) ? scSources.filter(s => configurable.indexOf(s) < 0 && list.indexOf(s) < 0) : []
 				const next = list.concat(extras)
 				if (!scSameItems(scSources, next)) scSources = next
 			}
 			else if (key.indexOf("source_") === 0) {
-				const configurable = ["tidal", "netease", "spotify", "deezer", "soundcloud", "beatport", "applemusic"]
+				const configurable = ["tidal", "netease", "spotify", "deezer", "soundcloud", "beatport", "applemusic", "googledrive", "onedrive"]
 				const id = key.slice(7)
 				if (configurable.indexOf(id) >= 0 && Array.isArray(scSources)) {
 					const saved = scSources.filter(s => configurable.indexOf(s) >= 0 && s !== id)
@@ -6594,6 +6598,7 @@ SERVICES_MAIN = """
 			if (v && v.searchFields !== undefined) scSyncSearchFields(v.searchFields)
 			else if (v && v.search_fields !== undefined) scSyncSearchFields(v.search_fields)
 		}
+		if (Array.isArray(v.cloudAvailable) && !scSameItems(scCloudAvailable, v.cloudAvailable)) scCloudAvailable = v.cloudAvailable
 		if (Array.isArray(v.sources) && !scSameItems(scSources, v.sources)) scSources = v.sources
 		if (Array.isArray(v.loggedIn) && !scSameItems(scLoggedIn, v.loggedIn)) scLoggedIn = v.loggedIn
 		scTidalLoggedIn = !!v.tidalLoggedIn
@@ -6854,7 +6859,7 @@ SERVICES_MAIN = """
 	}
 	function scSetSource(id, on) {
 		if (!scUiLoaded) return
-		const configurable = ["tidal", "netease", "spotify", "deezer", "soundcloud", "beatport", "applemusic"]
+		const configurable = ["tidal", "netease", "spotify", "deezer", "soundcloud", "beatport", "applemusic", "googledrive", "onedrive"]
 		if (configurable.indexOf(id) < 0) return
 		if (!on && typeof root !== "undefined" && root) {
 			if (typeof scLogin !== "undefined" && scLogin === id) {
@@ -6894,6 +6899,7 @@ SERVICES_MAIN = """
 		c.restorePreviouslySelectedSource()
 		return true
 	}
+	property string scCloudUserCode: ""
 	property string scLogin: ""
 	property string scLoginOpen: ""
 	property string scLoginStatus: ""
@@ -6974,9 +6980,11 @@ SERVICES_MAIN = """
 			root.scPendingTap = ""
 		}
 		scLogin = id
+		scCloudUserCode = ""
 		scLoginStatus = "starting"
 		scLoginRequest("POST", id, function(v) {
 			scLoginSerial++
+			scCloudUserCode = v.userCode || ""
 			scLoginStatus = v.status
 			scLoginLocal = /:8080\\/m\\//.test(v.target || "")
 		})
@@ -7037,7 +7045,7 @@ SERVICES_MAIN = """
 				for (const lv of linked) {
 					if (lv.kind === s.id && scSources.indexOf(lv.scope) >= 0) out.push({id: lv.scope, name: lv.name, kind: s.id, linked: true})
 				}
-			} else if (scSources.indexOf(s.id) >= 0) out.push({id: s.id, name: s.name, kind: s.id})
+			} else if (scSources.indexOf(s.id) >= 0 && (["googledrive","onedrive"].indexOf(s.id) < 0 || scCloudAvailable.indexOf(s.id) >= 0)) out.push({id: s.id, name: s.name, kind: s.id})
 		}
 		return out
 	}
@@ -8033,6 +8041,7 @@ LOGIN_DIALOG = """
 						if (root.scLoginStatus === "error") return root.scT("Couldn't load the login code. Tap the code to retry.")
 						if (root.scLoginStatus === "expired") return root.scT("The QR code expired.")
 						if (root.scLoginStatus === "scanned") return root.scT("Confirm on your phone")
+						if (root.scLogin === "onedrive" && root.scCloudUserCode) return root.scT("Scan with your phone camera.") + " " + root.scCloudUserCode
 						if (root.scLogin === "netease") return root.scT("Scan in the NetEase Cloud Music app, not with the camera or WeChat") + "\n\n" + root.scT("Only one phone? Take a photo of this code, then in the app tap Scan and pick the photo from Album.")
 						return root.scT(root.scLoginLocal ? "Scan with your phone camera. Phone and deck must be on the same network." : "Scan with your phone camera.")
 					}
@@ -8222,7 +8231,13 @@ SOURCE_FOOTER = """
 			const nm = cm.data(cm.index(i, 0), root.scSourceNameRole)
 			if (!scHiddenSource(nm, nm, root.scSourceTypeText(cm, i))) list.push({ kind: "conn", row: i, id: "" })
 		}
-		const svcs = root.scServices.filter(s => root.scSources.indexOf(s.id) >= 0)
+		// Use the rendered footer even when it is empty. An older root may
+		// only expose the flat lists; never invent cloud accounts or server rows.
+		const rendered = root.scSourceEntries
+		const svcs = Array.isArray(rendered) ? rendered :
+			(Array.isArray(root.scServices) && Array.isArray(root.scSources) ?
+				root.scServices.filter(s => root.scSources.indexOf(s.id) >= 0 &&
+					["nas", "webdav", "googledrive", "onedrive"].indexOf(s.id) < 0) : [])
 		for (let i = 0; i < svcs.length; i++) {
 			list.push({ kind: "footer", row: i, id: svcs[i].id })
 		}
@@ -8461,7 +8476,7 @@ BLUETOOTH_SELECT = [
 
 STREAM_SWITCHES = """
 	Repeater {
-		model: root.scServices.filter(s => s.id !== "rekordbox").filter(s => s.id !== "nas").filter(s => s.id !== "webdav") // libraries, not services to switch
+		model: root.scServices.filter(s => s.id !== "rekordbox").filter(s => s.id !== "nas").filter(s => s.id !== "webdav").filter(s => s.id !== "googledrive" && s.id !== "onedrive") // libraries, not services to switch
 		SwitchEntry {
 			text: modelData.name
 			visible: !root.scOff("gateway")
@@ -8478,6 +8493,36 @@ STREAM_SWITCHES = """
 # button that opens the panel where its servers are added, edited and removed.
 CLOUD_ENTRIES = """
 	labelVisible: true
+	SwitchEntry {
+        text: root.scT("Google Drive")
+        icon.source: root.scIcon("googledrive")
+        icon.useOriginal: true
+        visible: !root.scOff("gateway") && root.scCloudAvailable.indexOf("googledrive") >= 0
+        checkedExternally: root.scSources.indexOf("googledrive") >= 0
+        onClicked: root.scSetSource("googledrive", root.scSources.indexOf("googledrive") < 0)
+    }
+    PrefsButtonEntry {
+        text: root.scT("Google Drive account")
+        buttonText: root.scT("Sign in")
+        visible: !root.scOff("gateway") && root.scCloudAvailable.indexOf("googledrive") >= 0 && root.scSources.indexOf("googledrive") >= 0
+        onClicked: { root.scLoginOpen = ""; root.scLoginBegin("googledrive") }
+    }
+
+	SwitchEntry {
+        text: root.scT("OneDrive")
+        icon.source: root.scIcon("onedrive")
+        icon.useOriginal: true
+        visible: !root.scOff("gateway") && root.scCloudAvailable.indexOf("onedrive") >= 0
+        checkedExternally: root.scSources.indexOf("onedrive") >= 0
+        onClicked: root.scSetSource("onedrive", root.scSources.indexOf("onedrive") < 0)
+    }
+    PrefsButtonEntry {
+        text: root.scT("OneDrive account")
+        buttonText: root.scT("Sign in")
+        visible: !root.scOff("gateway") && root.scCloudAvailable.indexOf("onedrive") >= 0 && root.scSources.indexOf("onedrive") >= 0
+        onClicked: { root.scLoginOpen = ""; root.scLoginBegin("onedrive") }
+    }
+
 	SwitchEntry {
 		text: "NAS"
 		objectName: "EngineX_NASSwitch"

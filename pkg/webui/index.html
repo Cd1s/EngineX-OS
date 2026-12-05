@@ -64,6 +64,8 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <h3><span data-i18n="streaming"></span></h3>
   <div class="providers">
    <button class="prov" data-provider="netease" style="--c:#e60026"><img src="/icons/netease" alt=""><span data-i18n="pNetease"></span></button>
+   <button class="prov" style="--c:#34a853;display:none" data-provider="googledrive"><img src="/icons/googledrive" alt=""><span data-i18n="cloudGoogle"></span></button>
+   <button class="prov" style="--c:#0078d4;display:none" data-provider="onedrive"><img src="/icons/onedrive" alt=""><span data-i18n="cloudOne"></span></button>
    <button class="prov" data-provider="spotify" style="--c:#1ed760"><img src="/icons/spotify" alt="">Spotify</button>
    <button class="prov" data-provider="applemusic" style="--c:#fa2d48"><img src="/icons/applemusic" alt="">Apple Music</button>
    <button class="prov" data-provider="soundcloud" style="--c:#ff5500"><img src="/icons/soundcloud" alt="">SoundCloud</button>
@@ -79,7 +81,7 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <div class="bar"><input id="user" data-i18n-ph="deezerUser" data-i18n-aria="deezerUser"></div>
   <div class="bar"><select id="sessions" data-i18n-aria="account"></select></div>
   <div class="bar"><button class="btn primary" id="browse" data-i18n="browse"></button><button class="btn" id="relogin" data-i18n="relogin"></button><button class="btn" id="logout" data-i18n="logout"></button></div>
-  <div id="login"><img id="qr" data-i18n-alt="loginQr"><p><a id="auth" target="_blank" rel="noreferrer" data-i18n="openOnPhone"></a></p><button class="btn" id="check" data-i18n="checkNetease"></button><small id="loginStatus"></small></div>
+  <div id="login"><strong id="cloudUserCode"></strong><img id="qr" data-i18n-alt="loginQr"><p><a id="auth" target="_blank" rel="noreferrer" data-i18n="openOnPhone"></a></p><button class="btn" id="check" data-i18n="checkNetease"></button><small id="loginStatus"></small></div>
  </section>
  <section class="card" id="nasCard">
   <h3 data-i18n="nasTitle"></h3><p class="sub" data-i18n="nasHint"></p>
@@ -478,6 +480,8 @@ noAccount:['No account yet: pick a service above','还没有账号：先点上�
 guestShort:['guest','访客','訪客','invitado'],
 needLogin:['needs login','待登录','待登入','requiere iniciar sesión'],
 chooseAccount:['Choose an account first','先选择账号','先選擇帳號','Elige primero una cuenta'],
+cloudGoogle:['Google Drive','Google 云端硬盘','Google 雲端硬碟','Google Drive'],
+cloudOne:['OneDrive','OneDrive','OneDrive','OneDrive'],
 scanPhone:['Scan with your phone. For Spotify, tap “Browse playlists” after logging in.','请用手机扫码；Spotify 登录后点“浏览歌单”。','請用手機掃碼；Spotify 登入後點「瀏覽歌單」。','Escanea con el teléfono. En Spotify, toca «Ver listas» después de iniciar sesión.'],
 deckQr:['Log in to {0} on the deck: Settings → Services → Streaming → {0}, then scan the QR code on its screen.','请在碟机上登录 {0}：设置 → 服务 → 流媒体 → {0}，用手机扫屏幕上的二维码。','請在碟機上登入 {0}：設定 → 服務 → 串流 → {0}，用手機掃螢幕上的 QR Code。','Inicia sesión en {0} desde el deck: Ajustes → Servicios → Streaming → {0} y escanea el código QR de su pantalla.'],
 tidalHint:['TIDAL logs in on the deck with Engine’s own TIDAL login.','TIDAL 在碟机上用 Engine 自带的 TIDAL 登录。','TIDAL 在碟機上用 Engine 內建的 TIDAL 登入。','TIDAL inicia sesión en el deck con el inicio de sesión de TIDAL propio de Engine.'],
@@ -699,11 +703,12 @@ $('sessions').onchange=()=>{current=$('sessions').value;$('rows').replaceChildre
 async function beginLogin(id){
  const q=await post('sessions/'+id+'/login');loginSession=id;clearInterval(qrTimer);
  const session=sessions.find(s=>s.id===id);
- if(session?.provider==='netease')qrTimer=setInterval(()=>action(checkLogin),2500);
+ $('cloudUserCode').textContent=q.userCode||'';
+ if(['netease','googledrive','onedrive'].includes(session?.provider))qrTimer=setInterval(()=>action(checkLogin),2500);
  $('login').style.display='block';$('qr').src='/api/sessions/'+id+'/qr';$('auth').href=q.url;
  $('check').hidden=session?.provider!=='netease';$('loginStatus').textContent=t('scanPhone');
 }
-const consoleLogin=['netease','spotify'],names={soundcloud:'SoundCloud',beatport:'Beatport',applemusic:'Apple Music'};
+const consoleLogin=['netease','spotify','googledrive','onedrive'],names={soundcloud:'SoundCloud',beatport:'Beatport',applemusic:'Apple Music'};
 for(const b of document.querySelectorAll('[data-provider]'))b.onclick=()=>action(async()=>{
  const s=await post('sessions',{provider:b.dataset.provider,guest:$('guest').checked,userId:$('user').value.trim()});
  current=s.id;await refreshSessions();
@@ -767,6 +772,7 @@ for(let i=1;i<=4;i++){
 const toggleKeys=['upfaderEcho','masterLimiter','autoGain','jogInvertLeft','jogInvertRight','omniSource','prolinkShare','sdHighSpeed','driveProtect'];
 let lastHttps=null;
 function showUI(v){lastUI=v;
+ for(const name of ['googledrive','onedrive'])document.querySelector('[data-provider="'+name+'"]').style.display=(v.cloudAvailable||[]).includes(name)?'':'none';
  const httpsOn=!!v.consoleHttps;
  const link=$('consoleHttpsLink');
  if(httpsOn){const h=location.hostname.includes(':')&&!location.hostname.startsWith('[')?'['+location.hostname+']':location.hostname;const u='https://'+h+':'+(v.httpsPort||8443);link.href=u;link.textContent=u;link.hidden=false}else{link.hidden=true;link.removeAttribute('href');link.textContent=''}

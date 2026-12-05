@@ -127,8 +127,8 @@ func sourceFailedTitle(provider string, err error) string {
 
 var (
 	tidalNS        = uuid.MustParse("6f1c5a52-3c55-4c2e-9d0b-5c5000000000")
-	providerLabels = map[string]string{"netease": "网易云音乐", "spotify": "Spotify", "deezer": "Deezer", "soundcloud": "SoundCloud", "beatport": "Beatport", localProvider: "USB/SD", "applemusic": "Apple Music", rekordboxScope: "rekordbox", "nas": "NAS", "webdav": "WebDAV"}
-	providerOrder  = map[string]int{"netease": 0, "spotify": 1, "deezer": 2, "soundcloud": 3, "beatport": 4, "applemusic": 5}
+	providerLabels = map[string]string{"netease": "网易云音乐", "spotify": "Spotify", "deezer": "Deezer", "soundcloud": "SoundCloud", "beatport": "Beatport", localProvider: "USB/SD", "applemusic": "Apple Music", "googledrive": "Google Drive", "onedrive": "OneDrive", rekordboxScope: "rekordbox", "nas": "NAS", "webdav": "WebDAV"}
+	providerOrder  = map[string]int{"netease": 0, "spotify": 1, "deezer": 2, "soundcloud": 3, "beatport": 4, "applemusic": 5, providers.GoogleDrive: 6, providers.OneDrive: 7}
 )
 
 type trackRef struct {
@@ -1139,7 +1139,7 @@ func (g *tidalGateway) sourcesFor(scope string) []*Session {
 	}
 	var out []*Session
 	for _, v := range s.sessions {
-		if v.Ready && (scope == "" || v.Provider == scope) {
+		if v.Ready && (!isCloud(v.Provider) || ready(v.p)) && (scope == "" || v.Provider == scope) {
 			out = append(out, v)
 		}
 	}
@@ -1157,6 +1157,8 @@ func (g *tidalGateway) sourcesFor(scope string) []*Session {
 }
 func ready(p providers.Provider) bool {
 	switch v := p.(type) {
+	case *providers.Cloud:
+		return v.Ready()
 	case *providers.Spotify:
 		return v.HasToken() || v.HasStoredCredentials() || v.HasLinks()
 	case *providers.Netease:
@@ -2710,6 +2712,13 @@ func (g *tidalGateway) rekordboxLoaded(net string) (ip string, id uint32, ok boo
 // the deck, which can take a while (a copy over the network), then it is a drive row.
 func (g *tidalGateway) playable(w http.ResponseWriter, r *http.Request, raw string) (int64, trackRef, bool) {
 	id, ref, ok := g.lookup(w, raw)
+	if ok && isCloud(ref.track.Provider) {
+		p := g.s.cloudFor(ref.session, ref.track.Provider, ref.guest)
+		if p == nil || !p.Owns(ref.track.ID) {
+			fail(w, 404, providers.ErrCloudSignIn)
+			return 0, trackRef{}, false
+		}
+	}
 	if ok && ref.track.Provider == rekordboxScope {
 		http.NewResponseController(w).SetWriteDeadline(time.Time{})
 		var err error
@@ -2814,8 +2823,18 @@ func (g *tidalGateway) streamTarget(r *http.Request, id int64, ref trackRef) (ad
 		case ".mp4", ".m4a", ".aac":
 			// Engine saves this codec as .mp4, which its AAC reader opens.
 			codec, ext = "mp4a.40.2", "mp4"
+		case ".aif", ".aiff":
+			codec, ext = "aiff", "aiff"
+		case ".alac":
+			codec, ext = "alac", "mp4"
 		case ".wav":
 			codec, ext = "wav", "wav"
+		}
+	}
+	if isCloud(ref.track.Provider) && g.s.jobs != nil && g.s.jobs.p.Deemix != nil {
+		p := g.s.jobs.FileAt(ref.track, ref.gen)
+		if actual, suffix, e := providers.CloudCodec(g.s.jobs.p.Deemix.DownloadDir, filepath.Base(p)); e == nil {
+			codec, ext = actual, suffix
 		}
 	}
 	host := r.Host
@@ -2856,6 +2875,12 @@ func (g *tidalGateway) knownCodecAt(w http.ResponseWriter, r *http.Request, id i
 		return true
 	}
 	if local := j.FileAt(ref.track, ref.gen); local != "" {
+		if isCloud(ref.track.Provider) {
+			if _, _, e := providers.CloudCodec(j.p.Deemix.DownloadDir, filepath.Base(local)); e != nil {
+				fail(w, 422, e)
+				return false
+			}
+		}
 		if ref.track.Provider == webdavScope && ref.track.DurationMS == 0 {
 			if id == 0 {
 				g.mu.Lock()
@@ -2870,7 +2895,7 @@ func (g *tidalGateway) knownCodecAt(w http.ResponseWriter, r *http.Request, id i
 	}
 	// These providers can deliver different codecs regardless of the quality setting.
 	switch ref.track.Provider {
-	case "soundcloud", "beatport", "webdav", "subsonic", "plex", "smb", peerWebDAVProvider, peerSMBProvider:
+	case providers.GoogleDrive, providers.OneDrive, "soundcloud", "beatport", "webdav", "subsonic", "plex", "smb", peerWebDAVProvider, peerSMBProvider:
 	default:
 		if !j.Lossy() {
 			return true
@@ -2881,6 +2906,12 @@ func (g *tidalGateway) knownCodecAt(w http.ResponseWriter, r *http.Request, id i
 	if err != nil {
 		fail(w, fetchFailStatus(err), err)
 		return false
+	}
+	if isCloud(ref.track.Provider) {
+		if _, _, e := providers.CloudCodec(j.p.Deemix.DownloadDir, filepath.Base(local)); e != nil {
+			fail(w, 422, e)
+			return false
+		}
 	}
 	if ref.track.Provider == webdavScope && ref.track.DurationMS == 0 && local != "" {
 		if id == 0 {
@@ -2902,6 +2933,24 @@ func (g *tidalGateway) knownCodecAt(w http.ResponseWriter, r *http.Request, id i
 	}
 	return true
 }
+func streamAudioMIME(name string) string {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".mp3":
+		return "audio/mpeg"
+	case ".mp4", ".alac", ".m4a":
+		return "audio/mp4"
+	case ".aif", ".aiff":
+		return "audio/aiff"
+	case ".wav":
+		return "audio/wav"
+	case ".aac":
+		return "audio/aac"
+	case ".ogg":
+		return "audio/ogg"
+	default:
+		return "audio/flac"
+	}
+}
 func (g *tidalGateway) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	id, ref, ok := g.playable(w, r, r.PathValue("id"))
 	if !ok {
@@ -2915,13 +2964,9 @@ func (g *tidalGateway) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	address, codec := g.streamTarget(r, id, ref)
-	mime := "audio/flac"
+	mime := streamAudioMIME(address)
 	if codec == "mp3" {
 		mime = "audio/mpeg"
-	} else if ext := path.Ext(address); ext == ".mp4" {
-		mime = "audio/mp4"
-	} else if ext == ".ogg" {
-		mime = "audio/ogg"
 	}
 	if ref.track.Provider == "spotify" && g.s.jobs != nil && strings.EqualFold(path.Ext(g.s.jobs.File(ref.track)), ".ogg") {
 		mime = "audio/ogg" // #277: the naming tag does not change legacy Ogg bytes.
@@ -3182,7 +3227,7 @@ func (g *tidalGateway) stream(w http.ResponseWriter, r *http.Request) {
 	file := r.PathValue("file")
 	suffix := path.Ext(file)
 	switch suffix {
-	case ".flac", ".mp3", ".mp4", ".ogg", ".wav", ".aif", ".aiff", ".aifc":
+	case ".flac", ".mp3", ".mp4", ".ogg", ".wav", ".aif", ".aiff", ".aifc", ".aac":
 	default:
 		http.NotFound(w, r)
 		return
@@ -3227,15 +3272,20 @@ func (g *tidalGateway) stream(w http.ResponseWriter, r *http.Request) {
 		fail(w, fetchFailStatus(err), err)
 		return
 	}
-	w.Header().Set("Content-Type", "audio/flac")
-	if strings.HasSuffix(strings.ToLower(p), ".mp4") {
-		w.Header().Set("Content-Type", "audio/mp4")
-	} else if strings.HasSuffix(strings.ToLower(p), ".mp3") {
-		w.Header().Set("Content-Type", "audio/mpeg")
-	} else if strings.HasSuffix(strings.ToLower(p), ".ogg") {
-		w.Header().Set("Content-Type", "audio/ogg")
-	} else if strings.HasSuffix(strings.ToLower(p), ".wav") {
-		w.Header().Set("Content-Type", "audio/wav")
+	w.Header().Set("Content-Type", streamAudioMIME(p))
+	serve := func() { http.ServeFile(w, r, p) }
+	if isCloud(ref.track.Provider) {
+		if !g.s.jobs.cloudAllowed(ref.session, ref.track, ref.guest) {
+			fail(w, 404, providers.ErrCloudSignIn)
+			return
+		}
+		f, st, e := providers.OpenCloudAudio(g.s.jobs.p.Deemix.DownloadDir, filepath.Base(p))
+		if e != nil {
+			fail(w, 404, e)
+			return
+		}
+		defer f.Close()
+		serve = func() { http.ServeContent(w, r, filepath.Base(p), st.ModTime(), f) }
 	}
 	log.Printf("stream-sync: load track=%d provider=%s step=stream result=ready elapsed=%s canceled=%t mime=%s", id, ref.track.Provider, time.Since(started).Round(time.Millisecond), r.Context().Err() != nil, w.Header().Get("Content-Type"))
 	g.s.enqueueStreamOverviewStep(id, ref.track.Provider, p, fmt.Sprintf("streaming://TIDAL/Track/%d", id), "stream")
@@ -3245,7 +3295,7 @@ func (g *tidalGateway) stream(w http.ResponseWriter, r *http.Request) {
 	} else {
 		g.stageAlbumArtLater(id, ref.track)
 	}
-	http.ServeFile(w, r, p)
+	serve()
 }
 
 const maxConcurrentCoverRetries = 16

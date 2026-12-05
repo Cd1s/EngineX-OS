@@ -25,6 +25,7 @@ import (
 
 	"github.com/Cd1s/EngineX-OS/internal/stems"
 	"github.com/Cd1s/EngineX-OS/pkg/bridge"
+	"github.com/Cd1s/EngineX-OS/pkg/providers"
 )
 
 // Build metadata injected at link time via -ldflags:
@@ -175,15 +176,17 @@ func (t *writeSeqTracker) record(clientID string, seq int64) {
 }
 
 var (
-	uiLanguages      = []string{"en", "zh-Hans", "zh-Hant", "es"}
-	uiWaveforms      = []string{"denon", "rgb", "3band"}
+	uiLanguages = []string{"en", "zh-Hans", "zh-Hant", "es"}
+	uiWaveforms = []string{"denon", "rgb", "3band"}
+	// Built-in services migrate on by default; personal cloud storage requires an explicit opt-in.
 	uiServices       = []string{"tidal", "netease", "spotify", "deezer", "soundcloud", "beatport", "applemusic"}
+	allUIServices    = append(slices.Clone(uiServices), providers.GoogleDrive, providers.OneDrive)
 	uiQualities      = []string{qualityFLAC, quality320k}
 	uiSpotifySources = []string{"auto", "deezer", "netease", "beatport", "applemusic", "soundcloud"}
 	uiNeteaseModes   = []string{neteaseOfficial, neteaseDeemix}
 	uiStemsTargets   = []string{"auto", "lan", "server", "local"}
 	// TIDAL logs in through Engine's own flow against TIDAL's servers.
-	loginServices = []string{"netease", "spotify", "deezer", "soundcloud", "beatport", "applemusic"}
+	loginServices = []string{"netease", "spotify", "deezer", "soundcloud", "beatport", "applemusic", providers.GoogleDrive, providers.OneDrive}
 
 	uiStreamSortRoles  = []string{"default", "bpm", "key", "rating", "song", "artist", "length", "dateImported"}
 	uiStreamSortOrders = []string{"asc", "desc"}
@@ -345,6 +348,7 @@ type usbPrepareStatus struct {
 }
 
 type uiSettings struct {
+	CloudAvailable []string          `json:"cloudAvailable"`
 	SpotifySource  string            `json:"spotifySource"`
 	EngineLighting bool              `json:"engineLighting"` // Stock lighting switch; opt in, saved independently of Engine shutdown.
 	USBPreparing   bool              `json:"usbPreparing,omitempty"`
@@ -577,6 +581,11 @@ func (s *Server) loadUI() uiSettings {
 		// BeatJumpPads is off by default on every board, the four players' Shift + LOOP pad mode included (they have
 		// physical Beat Jump buttons): only beat_jump_pads=1 turns it on.
 	}
+	for _, k := range []string{providers.GoogleDrive, providers.OneDrive} {
+		if providers.CloudConfigured(k) {
+			v.CloudAvailable = append(v.CloudAvailable, k)
+		}
+	}
 	b, _ := readSettingsBytes(s.uiDir())
 	for _, line := range strings.Split(string(b), "\n") {
 		key, val, ok := strings.Cut(strings.TrimSpace(line), "=")
@@ -599,7 +608,7 @@ func (s *Server) loadUI() uiSettings {
 				v.GitHubRepo = val
 			}
 		case "scope":
-			if _, _, server := serverScopeOf(val); val == "" || server || isPeerServerScope(val) || slices.Contains(uiScopes, val) {
+			if _, _, server := serverScopeOf(val); val == "" || server || isPeerServerScope(val) || isCloud(val) || slices.Contains(uiScopes, val) {
 				v.Scope = val
 			}
 		case "quality":
@@ -818,6 +827,11 @@ func (s *Server) loadUI() uiSettings {
 			}
 		}
 	}
+	// A legacy scope-only file is an explicit selection. Never resurrect a source
+	// that the owner has explicitly disabled with a sources= line.
+	if !saved && isCloud(v.Scope) {
+		v.Sources = append(v.Sources, v.Scope)
+	}
 	if saved { // services added since the file was written start enabled; ones turned off stay off
 		for _, name := range uiServices {
 			if !slices.Contains(known, name) && !slices.Contains(v.Sources, name) {
@@ -838,17 +852,18 @@ func (s *Server) loadUI() uiSettings {
 	if v.ShareDecks && !playerBoards[imagePrefix(deviceCompatible())] {
 		v.ShareDecks = false // a stored or copied value means nothing on any other board
 	}
-	if slices.Contains(uiServices, v.Scope) && !slices.Contains(v.Sources, v.Scope) {
+	if slices.Contains(allUIServices, v.Scope) && !slices.Contains(v.Sources, v.Scope) {
 		v.Scope = ""
 	}
 	v.SafeMode = bootMarker(s.uiDir(), "safe-mode")
+	s.cloudExtras.Store(cloudExtraMask(v))
 	s.prolinkShareOn.Store(v.ProlinkShare)
 	return v
 }
 
 func parseUISources(val string) ([]string, error) {
 	list := []string{}
-	for _, name := range uiServices { // fixed order and no duplicates
+	for _, name := range allUIServices { // fixed order and no duplicates
 		if slices.Contains(strings.Split(val, ","), name) {
 			list = append(list, name)
 		}
@@ -859,7 +874,7 @@ func parseUISources(val string) ([]string, error) {
 		if _, _, server := serverScopeOf(name); server || isPeerServerScope(name) || name == rekordboxScope || name == nasScope || name == webdavScope {
 			continue
 		}
-		if name != "" && !slices.Contains(uiServices, name) {
+		if name != "" && !slices.Contains(allUIServices, name) {
 			return nil, errors.New("unknown source: " + name)
 		}
 	}
@@ -871,6 +886,7 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	endMut := s.beginUIMutation()
 	defer func() {
 		if err == nil {
+			s.cloudExtras.Store(cloudExtraMask(v))
 			s.prolinkShareOn.Store(v.ProlinkShare)
 			s.applyShadowFlags(v)
 			s.syncSpotifyMDNS(v)
@@ -919,7 +935,7 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	if !slices.Contains(uiStemsTargets, stemsTarget) {
 		stemsTarget = "auto"
 	}
-	text := "lang=" + v.Language + "\nwaveform=" + v.Waveform + "\nsources=" + strings.Join(v.Sources, ",") + "\nknown=" + strings.Join(uiServices, ",") + "\nscope=" + v.Scope + "\nquality=" + v.Quality + "\nspotify_source=" + v.SpotifySource + "\nnetease_mode=" + v.NeteaseMode + "\nstems_target=" + stemsTarget + "\nplayhead=" + strconv.FormatFloat(v.Playhead, 'f', -1, 64) + "\n"
+	text := "lang=" + v.Language + "\nwaveform=" + v.Waveform + "\nsources=" + strings.Join(v.Sources, ",") + "\nknown=" + strings.Join(allUIServices, ",") + "\nscope=" + v.Scope + "\nquality=" + v.Quality + "\nspotify_source=" + v.SpotifySource + "\nnetease_mode=" + v.NeteaseMode + "\nstems_target=" + stemsTarget + "\nplayhead=" + strconv.FormatFloat(v.Playhead, 'f', -1, 64) + "\n"
 	if v.EngineLighting {
 		text += "engine_lighting=1\n"
 	}
@@ -1504,9 +1520,10 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		s.failUI(w, 400, errInvalidRelayURL)
 		return
 	}
+	// Validate the scope once, before login lookup and before taking uiMu.
 	if q.Has("scope") {
 		want := q.Get("scope")
-		if _, _, server := serverScopeOf(want); !server && !isPeerServerScope(want) && !slices.Contains(uiScopes, want) {
+		if _, _, server := serverScopeOf(want); !server && !isPeerServerScope(want) && !isCloud(want) && !slices.Contains(uiScopes, want) {
 			s.failUI(w, 400, errors.New("invalid setting"))
 			return
 		}
@@ -1535,7 +1552,7 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	bad := func(field, val string, allowed []string) bool {
 		return q.Has(field) && !slices.Contains(allowed, val)
 	}
-	if bad("spotifySource", q.Get("spotifySource"), uiSpotifySources) || bad("stemsTarget", q.Get("stemsTarget"), uiStemsTargets) || bad("lang", q.Get("lang"), uiLanguages) || bad("waveform", q.Get("waveform"), uiWaveforms) || (bad("scope", q.Get("scope"), uiScopes) && !isServerScope(q.Get("scope")) && !isPeerServerScope(q.Get("scope"))) || bad("quality", q.Get("quality"), uiQualities) || bad("neteaseMode", q.Get("neteaseMode"), uiNeteaseModes) || bad("fourDeckRole", q.Get("fourDeckRole"), uiFourDeckRoles) || bad("streamSortRole", q.Get("streamSortRole"), uiStreamSortRoles) || bad("streamSortOrder", q.Get("streamSortOrder"), uiStreamSortOrders) || bad("pioneerFx", q.Get("pioneerFx"), uiPioneerFxModes) || bad("colorFxSlot", q.Get("colorFxSlot"), uiColorFxSlots) || bad("shadowMode", q.Get("shadowMode"), uiShadowModes) || bad("fxTimeMode", q.Get("fxTimeMode"), uiFxTimeModes) || bad("rbLibraryView", q.Get("rbLibraryView"), uiRbLibraryViews) || bad("deckBarAction", q.Get("deckBarAction"), uiDeckBarActions) {
+	if bad("spotifySource", q.Get("spotifySource"), uiSpotifySources) || bad("stemsTarget", q.Get("stemsTarget"), uiStemsTargets) || bad("lang", q.Get("lang"), uiLanguages) || bad("waveform", q.Get("waveform"), uiWaveforms) || bad("quality", q.Get("quality"), uiQualities) || bad("neteaseMode", q.Get("neteaseMode"), uiNeteaseModes) || bad("fourDeckRole", q.Get("fourDeckRole"), uiFourDeckRoles) || bad("streamSortRole", q.Get("streamSortRole"), uiStreamSortRoles) || bad("streamSortOrder", q.Get("streamSortOrder"), uiStreamSortOrders) || bad("pioneerFx", q.Get("pioneerFx"), uiPioneerFxModes) || bad("colorFxSlot", q.Get("colorFxSlot"), uiColorFxSlots) || bad("shadowMode", q.Get("shadowMode"), uiShadowModes) || bad("fxTimeMode", q.Get("fxTimeMode"), uiFxTimeModes) || bad("rbLibraryView", q.Get("rbLibraryView"), uiRbLibraryViews) || bad("deckBarAction", q.Get("deckBarAction"), uiDeckBarActions) {
 		s.uiMu.Unlock()
 		s.failUI(w, 400, errors.New("invalid setting"))
 		return
@@ -2134,7 +2151,7 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	slices.Sort(sourceKeys)
 	for _, k := range sourceKeys {
 		id := strings.TrimPrefix(k, "source_")
-		if !slices.Contains(uiServices, id) {
+		if !slices.Contains(allUIServices, id) {
 			s.uiMu.Unlock()
 			s.failUI(w, http.StatusBadRequest, errors.New("unknown source: "+id))
 			return
@@ -2155,7 +2172,7 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			delete(have, id)
 		}
 		next := make([]string, 0, len(have))
-		for _, svc := range uiServices {
+		for _, svc := range allUIServices {
 			if have[svc] {
 				next = append(next, svc)
 			}
@@ -2164,7 +2181,7 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if q.Has("scope") {
 		want := q.Get("scope")
-		if slices.Contains(uiServices, want) && !slices.Contains(v.Sources, want) {
+		if slices.Contains(allUIServices, want) && !slices.Contains(v.Sources, want) {
 			s.uiMu.Unlock()
 			s.failUI(w, http.StatusConflict, errors.New("source is disabled"))
 			return
@@ -2201,7 +2218,7 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if slices.Contains(uiServices, v.Scope) && !slices.Contains(v.Sources, v.Scope) {
+	if slices.Contains(allUIServices, v.Scope) && !slices.Contains(v.Sources, v.Scope) {
 		v.Scope = ""
 	}
 	err := s.saveUI(v, q.Has("prolinkShare"))
