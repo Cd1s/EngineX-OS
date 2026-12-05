@@ -199,8 +199,8 @@ type Track struct {
 	SyncedLoopColors []byte `json:"slc,omitempty"`
 	ExportRefresh    bool   `json:"er,omitempty"`
 
-	ANLZDeckOwned bool `json:"anlzDeckOwned,omitempty"` // Sticky: a local write-back is not an original import baseline.
-	WriteBackPending uint8  `json:"wbp,omitempty"` // bit per outstanding Device/OneLibrary source kind
+	ANLZDeckOwned    bool  `json:"anlzDeckOwned,omitempty"` // Sticky: a local write-back is not an original import baseline.
+	WriteBackPending uint8 `json:"wbp,omitempty"`           // bit per outstanding Device/OneLibrary source kind
 }
 
 // List is one playlist or folder of the view.
