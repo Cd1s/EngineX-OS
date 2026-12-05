@@ -8654,9 +8654,14 @@ int enginex_alsa_boot_hook(void *root, void *config, void **dst, void *private_d
     if (dst) *dst = NULL;
     if (g_hook_initialized) return 0;
     if (!is_engine()) return 0;
-    if (access("/run/enginex-alsa-reexec.once", F_OK) == 0) return 0;
+    const char *run_dir = getenv("ENGINEX_RUN_DIR");
+    if (!run_dir || !*run_dir) run_dir = "/run";
+    char once_path[PATH_MAX];
+    int once_n = snprintf(once_path, sizeof once_path, "%s/enginex-alsa-reexec.once", run_dir);
+    if (once_n < 0 || (size_t)once_n >= sizeof once_path) return 0;
+    if (access(once_path, F_OK) == 0) return 0;
 
-    int fd = open("/run/enginex-alsa-reexec.once", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    int fd = open(once_path, O_CREAT | O_WRONLY | O_TRUNC, 0644);
     if (fd >= 0) close(fd);
 
     fprintf(stderr, "engine-ui-hook: ALSA one-shot boot hook triggered; activating EngineX OS\n");
@@ -8672,11 +8677,28 @@ int enginex_alsa_boot_hook(void *root, void *config, void **dst, void *private_d
         }
         unsetenv("LD_PRELOAD");
         // An installed pre-5.3.0.5 ALSA configuration can enter the one-time
-        // activator before its real data directory has moved to the current path.
-        const char *activate = "/data/enginex/bundle/boot-activate.sh";
-        if (access(activate, R_OK) != 0) activate = LEGACY_BOOT_ACTIVATE;
-        char *const argv[] = {"/bin/sh", (char *)activate, NULL};
-        execv("/bin/sh", argv);
+        // activator before its real data directory has moved to the current path,
+        // and an interrupted bundle swap leaves the previous activator in .install-old.
+        const char *custom = getenv("ENGINEX_CUSTOM");
+        char live_activate[PATH_MAX];
+        char old_activate[PATH_MAX];
+        const char *activate = NULL;
+        if (custom && *custom) {
+            int n1 = snprintf(live_activate, sizeof live_activate, "%s/bundle/boot-activate.sh", custom);
+            int n2 = snprintf(old_activate, sizeof old_activate, "%s/.install-old/bundle/boot-activate.sh", custom);
+            if (n1 > 0 && (size_t)n1 < sizeof live_activate && access(live_activate, R_OK) == 0)
+                activate = live_activate;
+            else if (n2 > 0 && (size_t)n2 < sizeof old_activate && access(old_activate, R_OK) == 0)
+                activate = old_activate;
+        } else {
+            activate = "/data/enginex/bundle/boot-activate.sh";
+            if (access(activate, R_OK) != 0) activate = "/data/enginex/.install-old/bundle/boot-activate.sh";
+            if (access(activate, R_OK) != 0) activate = LEGACY_BOOT_ACTIVATE;
+        }
+        if (activate) {
+            char *const argv[] = {"/bin/sh", (char *)activate, NULL};
+            execv("/bin/sh", argv);
+        }
         _exit(1);
     }
     return 0;

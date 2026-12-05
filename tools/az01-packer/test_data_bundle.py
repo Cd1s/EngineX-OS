@@ -922,6 +922,116 @@ exec REAL "$@"
         self.assert_generation_a(dest, alsa)
         self.assertEqual(mark.read_text().strip(), str(dest / 'bundle/boot-activate.sh'))
 
+    def test_boot_undoes_an_install_cut_off_mid_bundle_swap(self):
+        """#397: a power cut after moving the old bundle to .install-old and before moving the new
+        bundle into place must still leave the ALSA boot loader able to roll back to generation A."""
+        import re
+        import time
+        if not shutil.which('gcc'):
+            self.skipTest('gcc not available')
+        alsa_stock = Path('/usr/share/alsa/alsa.conf')
+        if not alsa_stock.exists():
+            self.skipTest('alsa.conf not available')
+        real_hook = self.tmp / 'libengine-ui-hook.so'
+        ui_mod = Path(__file__).resolve().parents[2] / 'tools/ui-mod'
+        build_res = subprocess.run(
+            ['sh', 'build.sh'],
+            cwd=str(ui_mod),
+            env={**os.environ, 'CROSS': '', 'OUT': str(real_hook)},
+            capture_output=True, text=True,
+        )
+        self.assertEqual(build_res.returncode, 0, build_res.stderr)
+
+        engine_bin = self.tmp / 'Engine'
+        engine_c = self.tmp / 'engine_probe.c'
+        engine_c.write_text(
+            '#include <dlfcn.h>\n'
+            'int main(void) {\n'
+            '    void *h = dlopen("libasound.so.2", RTLD_NOW);\n'
+            '    if (!h) return 2;\n'
+            '    int (*pcm_open)(void **, const char *, int, int) = dlsym(h, "snd_pcm_open");\n'
+            '    int (*pcm_close)(void *) = dlsym(h, "snd_pcm_close");\n'
+            '    if (!pcm_open) return 3;\n'
+            '    void *pcm = 0;\n'
+            '    int rc = pcm_open(&pcm, "null", 0, 0);\n'
+            '    if (rc == 0 && pcm && pcm_close) pcm_close(pcm);\n'
+            '    return rc == 0 ? 0 : 4;\n'
+            '}\n'
+        )
+        cc_res = subprocess.run(['gcc', str(engine_c), '-ldl', '-o', str(engine_bin)], capture_output=True, text=True)
+        self.assertEqual(cc_res.returncode, 0, cc_res.stderr)
+
+        dest, alsa = self.tmp / 'gen397', self.tmp / 'gen397-alsa'
+
+        def unpack(result):
+            shutil.rmtree(self.tmp / 'x', ignore_errors=True)
+            self.extract(result)
+            return next((self.tmp / 'x').iterdir())
+
+        suite64 = self.tmp / 'suite64'
+        suite64.write_bytes(fake_elf(bdb.EM_AARCH64, b'suite'))
+        a = self.build('a397', prefix='PRIME4G2', suite=suite64, hook=real_hook)
+        self.sh(unpack(a) / 'install.sh', dest, alsa_dest=alsa)
+
+        b = self.build('b397', version='5.3.0.2', prefix='PRIME4G2', suite=suite64, hook=real_hook,
+                       ui_packs=self.ui_tar({'packs/a/Main.qml': b'Item { B }'}, 'b.tar.gz'))
+        shims = self.tmp / 'mv-shim-397'
+        shims.mkdir(exist_ok=True)
+        (shims / 'mv').write_text(
+            '#!/bin/sh\n'
+            'case "$1" in */.bundle.*/bundle) kill -9 $PPID; exit 1 ;; esac\n'
+            f'exec {shutil.which("mv")} "$@"\n'
+        )
+        (shims / 'mv').chmod(0o755)
+        env = {**self.env, 'ENGINEX_CUSTOM': str(dest), 'ENGINEX_ALSA_OVERLAY': str(alsa),
+               'PATH': f"{shims}:{self.env['PATH']}"}
+        res = subprocess.run(['sh', str(unpack(b) / 'install.sh')], env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, -9, res.stderr)
+        self.assertFalse((dest / 'bundle').exists())
+        self.assertTrue((dest / '.install-old/bundle').is_dir())
+
+        conf_text = (alsa / '99-enginex.conf').read_text()
+        m = re.search(r'lib\s+"([^"]+)"', conf_text)
+        self.assertIsNotNone(m, conf_text)
+        self.assertTrue(Path(m.group(1)).is_file(), f'ALSA hook library missing: {m.group(1)}')
+
+        run_dir = self.tmp / 'run397'
+        (run_dir / 'systemd/system').mkdir(parents=True)
+        done_mark = run_dir / 'boot-done'
+        old_activate = dest / '.install-old/bundle/boot-activate.sh'
+        old_activate.write_text(
+            old_activate.read_text().replace('/run/', f'{run_dir}/')
+            + f'\n: > "{done_mark}"\n'
+        )
+
+        alsa_cfg = self.tmp / 'alsa397.conf'
+        alsa_cfg.write_text(f'{alsa_stock.read_text()}\n<{alsa / "99-enginex.conf"}>\n')
+
+        boot_env = {
+            **self.env,
+            'HOST_COMMAND_LOG': str(self.tmp / 'boot-host-commands.log'),
+            'ALSA_CONFIG_PATH': str(alsa_cfg),
+            'ENGINEX_CUSTOM': str(dest),
+            'ENGINEX_ALSA_OVERLAY': str(alsa),
+            'ENGINEX_RUN_DIR': str(run_dir),
+            'ENGINEX_PID1_COMM': str(self.pid1_systemd()),
+            'ENGINEX_STREAMING_ACCOUNTS': str(self.tmp / 'StreamingAccounts.json'),
+            'ENGINEX_PRODUCT_CODE_FILE': str(self.tmp / 'product-code'),
+            'ENGINEX_TIMESYNC_LIB_DIR': str(self.tmp / 'no-lib'),
+        }
+        eng = subprocess.run([str(engine_bin)], env=boot_env, capture_output=True, text=True)
+        self.assertEqual(eng.returncode, 0, eng.stderr)
+
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if done_mark.exists() and not (dest / '.install-old').exists() and (dest / 'bundle/version.txt').exists():
+                break
+            time.sleep(0.05)
+
+        self.assertTrue(done_mark.exists(), 'background boot-activate.sh did not finish')
+        self.assert_generation_a(dest, alsa)
+        self.assertFalse((dest / '.boot-loader').exists())
+
     def migrate(self, legacy_files, new_files=None):
         """Run the bundle's install.sh with /data pointed at a scratch dir."""
         src = self.extract(self.build())
