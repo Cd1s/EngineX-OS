@@ -1364,6 +1364,31 @@ func fileExists(p string) bool {
 	return err == nil
 }
 
+// Keep the final backup name absent until its entire contents have been synced.
+func backupPackFile(src, dst string) error {
+	dir := filepath.Dir(dst)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".mods-backup-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	chmodErr := tmp.Chmod(0644)
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if chmodErr != nil {
+		return chmodErr
+	}
+	if err := copyFile(src, name); err != nil {
+		return err
+	}
+	return os.Rename(name, dst)
+}
+
 func (m *Manager) syncToActivePackDir(activePackDir, overlayDir string, appliedFiles []string, manifestData []byte) error {
 	ours := make(map[string]bool) // files a previous sync already wrote (their original is in the backup dir, if any)
 	if old, ok := readOldManifest(activePackDir); ok {
@@ -1377,7 +1402,7 @@ func (m *Manager) syncToActivePackDir(activePackDir, overlayDir string, appliedF
 		src := filepath.Join(overlayDir, f)
 		dst := filepath.Join(activePackDir, f)
 		if bak := filepath.Join(activePackDir, modsBackupDir, f); !ours[f] && fileExists(dst) && !fileExists(bak) {
-			if err := copyFile(dst, bak); err != nil {
+			if err := backupPackFile(dst, bak); err != nil {
 				return err
 			}
 		}
