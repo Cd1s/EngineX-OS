@@ -123,7 +123,7 @@ func TestScriptEnvironment(t *testing.T) {
 // Every shipped official package must install and validate; tailscale-remote is a built-in system Mod.
 func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 	paths, err := filepath.Glob("../../docs/mods/packages/*.tar.gz")
-	if err != nil || len(paths) != 9 {
+	if err != nil || len(paths) != 10 {
 		t.Fatalf("official packages: %v %v", paths, err)
 	}
 	mgr := NewManager("", filepath.Join(t.TempDir(), "ui"))
@@ -156,8 +156,9 @@ func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		// settings-polish is a community Mod (#219): its own manifest is not marked official.
-		if !mod.Valid || mod.Official != !strings.HasPrefix(name, "settings-polish-") || mod.Enabled || mod.Drive != "internal" || mod.QMLCount < 1 || mod.Category == "" ||
+		// settings-polish (#219) and prime4-steady-leds (#414) are community Mods: their manifests are not marked official.
+		isCommunity := strings.HasPrefix(name, "settings-polish-") || strings.HasPrefix(name, "prime4-steady-leds-")
+		if !mod.Valid || mod.Official == isCommunity || mod.Enabled || mod.Drive != "internal" || mod.QMLCount < 1 || mod.Category == "" ||
 			name != mod.ID+"-"+mod.Version+".tar.gz" {
 			t.Fatalf("%s: unexpected mod %+v", name, mod)
 		}
@@ -166,7 +167,7 @@ func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 		}
 	}
 	list, err := mgr.Discover()
-	if err != nil || len(list) != 8 {
+	if err != nil || len(list) != 9 {
 		t.Fatalf("installed: %+v %v", list, err)
 	}
 	for _, m := range list {

@@ -19,8 +19,8 @@ ELF_MACHINE = {"enginex-mod-helper-armv7": (1, 40), "enginex-mod-helper-arm64": 
 class ModTests(unittest.TestCase):
     def test_registry_and_archive_members(self):
         registry = json.loads((BASE / "registry.json").read_text())
-        self.assertEqual(registry["updatedAt"], "2026-11-17")
-        self.assertEqual(len(registry["mods"]), 9)
+        self.assertEqual(registry["updatedAt"], "2026-12-05")
+        self.assertEqual(len(registry["mods"]), 10)
         for mod in registry["mods"]:
             blob = (BASE / "packages" / Path(mod["downloadUrl"]).name).read_bytes()
             self.assertEqual(len(blob), mod["size"])
