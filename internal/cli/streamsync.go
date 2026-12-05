@@ -160,6 +160,7 @@ func StreamSync(args []string) error {
 		dl.HTTP = deemixclient.UnixHTTP(*socket)
 	}
 	bpm := &providers.BPMStore{Path: filepath.Join(*state, "bpm-cache.json"), ConfigPath: filepath.Join(*state, "bpm-config.json"), PreviewBPM: webui.PreviewAnalyzer(guard)}
+	defer bpm.Close()
 	jobs := webui.NewJobs(webui.Pipeline{Guard: guard, Catalog: &providers.Deezer{BaseURL: *deezerURL, GatewayURL: *deezerGatewayURL}, Deemix: dl, Library: importer})
 	defer jobs.Close()
 	newToken, explicitToken := false, *token != ""
