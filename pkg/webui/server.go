@@ -254,9 +254,11 @@ type Server struct {
 	addUserRetryAt atomic.Int64
 	authMu         sync.Mutex
 	authFails      map[string]*authStrike // wrong access codes per client network
-	consoles       consoleSessions        // console sign-ins; the cookie carries one of these, not the code
-	relayRefresh   relayRefresher         // status probes, off the request path (BH-GC2-12)
-	relaySeen      lanStemsSeen           // their last answer, when stems-lan.json could not keep it
+	authSweepAfter time.Time
+	authOverflow   authStrike      // shared penalty for untracked networks at capacity
+	consoles       consoleSessions // console sign-ins; the cookie carries one of these, not the code
+	relayRefresh   relayRefresher  // status probes, off the request path (BH-GC2-12)
+	relaySeen      lanStemsSeen    // their last answer, when stems-lan.json could not keep it
 
 	httpsMu   sync.Mutex
 	httpsSrv  *http.Server
@@ -1005,9 +1007,10 @@ func normalizeAccessCode(s string) string {
 }
 
 const (
-	authMaxFails = 5
-	authWindow   = time.Minute
-	authLockout  = time.Minute
+	authEntryBudget = 4096
+	authMaxFails    = 5
+	authWindow      = time.Minute
+	authLockout     = time.Minute
 )
 
 type authStrike struct {
@@ -1033,7 +1036,10 @@ func (s *Server) isAuthLocked(r *http.Request) bool {
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
 	f := s.authFails[key]
-	return f != nil && now.Before(f.until)
+	if f != nil {
+		return now.Before(f.until)
+	}
+	return now.Before(s.authOverflow.until)
 }
 
 // tryAuthCheck evaluates match under the shared auth rate limiter.
@@ -1042,23 +1048,31 @@ func (s *Server) tryAuthCheck(r *http.Request, match func() bool) (ok, locked bo
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
 	f := s.authFails[key]
-	if f != nil && now.Before(f.until) {
+	if f != nil && now.Before(f.until) || f == nil && now.Before(s.authOverflow.until) {
 		return false, true
 	}
 	if match() {
-		delete(s.authFails, key)
+		delete(s.authFails, key) // a success never clears the shared overflow bucket
 		return true, false
 	}
-	if f == nil || now.Sub(f.first) > authWindow {
-		if len(s.authFails) >= 4096 { // bound memory against address-spraying clients
+	if f == nil {
+		if len(s.authFails) >= authEntryBudget && !now.Before(s.authSweepAfter) {
+			s.authSweepAfter = now.Add(authWindow)
 			for k, v := range s.authFails {
-				if now.Sub(v.first) > authWindow && now.After(v.until) {
+				if now.Sub(v.first) > authWindow && !now.Before(v.until) {
 					delete(s.authFails, k)
 				}
 			}
 		}
-		f = &authStrike{first: now}
-		s.authFails[key] = f
+		if len(s.authFails) < authEntryBudget {
+			f = &authStrike{first: now}
+			s.authFails[key] = f
+		} else {
+			f = &s.authOverflow
+		}
+	}
+	if now.Sub(f.first) > authWindow {
+		*f = authStrike{first: now}
 	}
 	if f.n++; f.n >= authMaxFails {
 		f.until = now.Add(authLockout)
@@ -1127,9 +1141,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Phone pages carry a one-time token instead of a cookie, and iOS web
 		// views send "Origin: null". The console cookie is SameSite=Strict, so a
 		// null origin cannot ride on it either.
-		if origin := r.Header.Get("Origin"); origin != "" && origin != "null" && !strings.HasPrefix(r.URL.Path, "/m/") && r.URL.Path != "/spotify-connect" {
-			u, e := url.Parse(origin)
-			if e != nil || u.Host != r.Host {
+		if !strings.HasPrefix(r.URL.Path, "/m/") && r.URL.Path != "/spotify-connect" {
+			origins := r.Header.Values("Origin")
+			if len(origins) > 1 || len(origins) == 1 && origins[0] != "null" && !s.matchesBrowserOrigin(r, origins[0]) {
 				if isUIServicesRoute(r.URL.Path) {
 					s.failUI(w, 403, errors.New("same-origin request required"))
 				} else {
@@ -1160,6 +1174,67 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mux.ServeHTTP(w, r)
 }
+
+// effectiveAuthority compares the browser origin tuple, including the default port.
+// Host is always the request authority, never a client-supplied forwarding header.
+func effectiveAuthority(host, scheme string) string {
+	u := &url.URL{Host: host}
+	if u.Hostname() == "" || strings.HasSuffix(host, ":") {
+		return ""
+	}
+	port := u.Port()
+	if port == "" {
+		if scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return net.JoinHostPort(strings.ToLower(u.Hostname()), port)
+}
+
+func (s *Server) matchesBrowserOrigin(r *http.Request, origin string) bool {
+	u, err := url.Parse(origin)
+	if err != nil || u.User != nil || u.Path != "" || u.ForceQuery || u.RawQuery != "" || strings.Contains(origin, "#") || u.Opaque != "" {
+		return false
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	} else if peer, _, e := net.SplitHostPort(r.RemoteAddr); e == nil && net.ParseIP(peer).IsLoopback() {
+		// The deck runs a TLS-terminating Quick/Named Tunnel and a *plain TCP*
+		// Tailscale forward on the same local socket. A raw TCP client controls
+		// every request header. Use our published authority and listener instead.
+		trusted := func(raw string) bool {
+			public, e := url.Parse(raw)
+			return e == nil && public.Scheme == "https" && public.Host != "" &&
+				effectiveAuthority(public.Host, "https") == effectiveAuthority(r.Host, "https")
+		}
+		if trusted(s.cfg.PublicURL) {
+			scheme = "https"
+		} else if addr, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok && addr.String() == ForwardAddr {
+			if v, ok := tunnelManagers.Load(s); ok {
+				m := v.(*TunnelManager)
+				m.mu.Lock()
+				// Unlike Quick Tunnels, named tunnels do not advertise the public
+				// hostname here. Do not infer it from forwarding headers. Pin
+				// --public-url for browser mutations through such a terminator.
+				running := m.enabled && m.status == "running"
+				quick := running && trusted(m.publicURL)
+				named := running && m.token != ""
+				m.mu.Unlock()
+				if quick {
+					scheme = "https"
+				} else if named && (&url.URL{Host: r.Host}).Port() != strconv.Itoa(tailscaleWebPort) {
+					return false
+				}
+			}
+		}
+	}
+	want := effectiveAuthority(r.Host, scheme)
+	return u.Scheme == scheme && want != "" && effectiveAuthority(u.Host, scheme) == want
+}
+
 func respond(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(v)
@@ -1170,7 +1245,11 @@ func fail(w http.ResponseWriter, status int, err error) {
 	json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 }
 func input(w http.ResponseWriter, r *http.Request, v any) bool {
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384))
+	return inputBounded(w, r, v, 16<<10)
+}
+
+func inputBounded(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	d.DisallowUnknownFields()
 	err := d.Decode(v)
 	if err == nil {

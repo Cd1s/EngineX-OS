@@ -207,36 +207,96 @@ func readManifestFile(path string) ([]byte, error) {
 
 // maxModDigestBytes bounds the content hashed for a mod on a removable drive; a larger one is
 // installed through the console instead.
-const maxModDigestBytes = 256 << 20
+const (
+	maxModDigestBytes   = 256 << 20
+	maxModDigestEntries = 4096 // includes the root and all non-regular entries
+	maxModDigestDepth   = 32
+	maxModDigestCache   = 256
+)
+
+var errModEntries = errors.New("mod directory entry limit exceeded")
+
+// readBoundedEntries owns and closes the directory handle before recursion.
+// Reading one sentinel detects overflow without allocating an entire directory.
+// Failing closed avoids filesystem-order-dependent subsets when over budget.
+func readBoundedEntries(f *os.File, limit int) ([]os.DirEntry, error) {
+	defer f.Close()
+	entries, err := f.ReadDir(limit + 1)
+	if err != nil && err != io.EOF {
+		return nil, err
+	}
+	if len(entries) > limit {
+		return nil, errModEntries
+	}
+	slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	return entries, nil
+}
+
+func boundedDir(path string, limit int) ([]os.DirEntry, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_DIRECTORY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	return readBoundedEntries(f, limit)
+}
 
 // modDigest hashes a mod folder's complete content: every path, its type and its bytes, links
 // by their target, without following them. Cached per folder until a file's size, time or
 // inode changes.
 func modDigest(dir string) (string, error) {
+	return modDigestBounded(dir, maxModDigestEntries, maxModDigestDepth)
+}
+
+func modDigestBounded(dir string, entryLimit, depthLimit int) (string, error) {
 	type file struct {
 		rel  string
 		info fs.FileInfo
 	}
 	var files []file
 	var total int64
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	remaining := entryLimit - 1 // the root
+	var visit func(string, int) error
+	visit = func(rel string, depth int) error {
+		if depth > depthLimit {
+			return errors.New("mod directory depth limit exceeded")
+		}
+		info, err := root.Lstat(rel)
 		if err != nil {
 			return err
 		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		rel, _ := filepath.Rel(dir, path)
 		files = append(files, file{rel, info})
 		if info.Mode().IsRegular() {
-			if total += info.Size(); total > maxModDigestBytes {
+			if info.Size() > maxModDigestBytes-total {
 				return fmt.Errorf("content larger than %d MiB", maxModDigestBytes>>20)
+			}
+			total += info.Size()
+		}
+		if !info.IsDir() {
+			return nil
+		}
+		f, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_DIRECTORY|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			return err
+		}
+		children, err := readBoundedEntries(f, remaining)
+		if err != nil {
+			return err
+		}
+		// Reserve all children before descending: siblings consume the same budget.
+		remaining -= len(children)
+		for _, e := range children {
+			if err := visit(filepath.Join(rel, e.Name()), depth+1); err != nil {
+				return err
 			}
 		}
 		return nil
-	})
-	if err != nil {
+	}
+	if err := visit(".", 0); err != nil {
 		return "", err
 	}
 	sig := sha256.New()
@@ -259,18 +319,26 @@ func modDigest(dir string) (string, error) {
 		fmt.Fprintf(h, "%q %v\n", f.rel, f.info.Mode().Type())
 		switch {
 		case f.info.Mode().IsRegular():
-			fh, err := os.OpenFile(filepath.Join(dir, f.rel), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+			fh, err := root.OpenFile(f.rel, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 			if err != nil {
 				return "", err
+			}
+			current, err := fh.Stat()
+			if err != nil || !os.SameFile(f.info, current) || !current.Mode().IsRegular() || current.Size() != f.info.Size() {
+				fh.Close()
+				return "", errors.New("mod content changed while hashing")
 			}
 			n, err := io.Copy(h, io.LimitReader(fh, f.info.Size()+1))
 			fh.Close()
 			if err != nil {
 				return "", err
 			}
+			if n != f.info.Size() {
+				return "", errors.New("mod content changed while hashing")
+			}
 			fmt.Fprintf(h, "%d\n", n)
 		case f.info.Mode()&fs.ModeSymlink != 0:
-			target, err := os.Readlink(filepath.Join(dir, f.rel))
+			target, err := root.Readlink(f.rel)
 			if err != nil {
 				return "", err
 			}
@@ -279,6 +347,13 @@ func modDigest(dir string) (string, error) {
 	}
 	d := hex.EncodeToString(h.Sum(nil))
 	digestCacheMu.Lock()
+	if _, exists := digestCache[dir]; !exists && len(digestCache) >= maxModDigestCache {
+		// Eviction only costs a rehash; it must never confer approval.
+		for old := range digestCache {
+			delete(digestCache, old)
+			break
+		}
+	}
 	digestCache[dir] = digestEntry{key, d}
 	digestCacheMu.Unlock()
 	return d, nil
@@ -547,15 +622,11 @@ func (m *Manager) discoverLocked() ([]Mod, error) {
 	var entries []os.DirEntry
 	if m.mediaRoot != "" {
 		var err error
-		entries, err = os.ReadDir(m.mediaRoot)
+		entries, err = boundedDir(m.mediaRoot, maxModCandidates)
 		if err != nil && !os.IsNotExist(err) {
 			return nil, err
 		}
 	}
-
-	slices.SortFunc(entries, func(a, b os.DirEntry) int {
-		return strings.Compare(a.Name(), b.Name())
-	})
 
 	type source struct {
 		drive string
@@ -581,16 +652,12 @@ func (m *Manager) discoverLocked() ([]Mod, error) {
 			if st, err := os.Lstat(candidate); err != nil || !st.IsDir() {
 				continue // also a mods folder that is a link
 			}
-			modEntries, err := os.ReadDir(candidate)
+			modEntries, err := boundedDir(candidate, maxModCandidates)
+			if source.drive == "internal" && errors.Is(err, errModEntries) {
+				return nil, err
+			}
 			if err != nil {
 				continue
-			}
-			slices.SortFunc(modEntries, func(a, b os.DirEntry) int {
-				return strings.Compare(a.Name(), b.Name())
-			})
-
-			if len(modEntries) > maxModCandidates {
-				modEntries = modEntries[:maxModCandidates]
 			}
 			for _, me := range modEntries {
 				if source.drive == "internal" && strings.HasPrefix(me.Name(), ".install-") {
@@ -973,6 +1040,9 @@ func (m *Manager) UninstallMod(id string) error {
 		if err := os.RemoveAll(mod.Dir); err != nil {
 			return err
 		}
+		digestCacheMu.Lock()
+		delete(digestCache, mod.Dir)
+		digestCacheMu.Unlock()
 		state := m.loadStateLocked()
 		delete(state.Mods, id)
 		if err := m.saveStateLocked(state); err != nil {
