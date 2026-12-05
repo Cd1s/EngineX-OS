@@ -222,8 +222,9 @@ type shadowCue struct {
 
 type peerDeck struct {
 	deckState
-	ip string
-	at time.Time
+	ip        string
+	at        time.Time
+	gridSince time.Time // receipt-clock time of this load and grid generation
 	// The playhead line as of the last version bump: what the QML extrapolates
 	// from until the next bump. Updates on this line do not bump (see takePeer).
 	anchorPos float64
@@ -1959,6 +1960,15 @@ func (sh *shadowState) takePeer(ip string, decks []deckState, now time.Time) {
 		old, ok := sh.peerDecks[slot]
 		if ok = ok && (old.ip == ip || old.Link != "" && old.Link == d.Link); ok {
 			p.skew = old.skew
+		}
+		// A heartbeat must not restart the stability window. A new load,
+		// stale peer, or generation starts a new window.
+		if d.GridGen != "" && d.Key != "" && !d.Stale {
+			p.gridSince = now
+			if ok && old.Key == d.Key && old.GridGen == d.GridGen &&
+				!old.Stale && now.Sub(old.at) < 2*time.Second && !old.gridSince.IsZero() {
+				p.gridSince = old.gridSince
+			}
 		}
 		if d.Scratch {
 			p.refAt = time.Time{}
@@ -3788,7 +3798,7 @@ func (s *Server) shadowLegacy(role string, now time.Time, all bool, lines ...[]i
 				s.shadowFetchPeer(key, p)
 				d.Progress, d.Error = sh.copyShown(key)
 			} else if p.GridGen != "" {
-				if p.GridGen != sh.copyGridGens[key] {
+				if p.GridGen != sh.copyGridGens[key] && now.Sub(p.gridSince) >= shadowGridSettle {
 					// The source edited this track's beat grid. Refresh sidecars
 					// in place without changing d.Path so Engine updates the loaded
 					// shadow deck without reloading it.
@@ -4250,6 +4260,10 @@ func (s *Server) shadowCopyGridGen(key, gen string) {
 	s.shadow.copyGridGens[key] = gen
 }
 
+// The existing native shadow poll checks this deadline; no timer or
+// goroutine is needed to track an unsettled edit.
+const shadowGridSettle = 350 * time.Millisecond
+
 const shadowRegridSockPath = "/run/enginex/shadow-regrid.sock"
 const shadowRegridMaxTries = 12
 
@@ -4273,6 +4287,11 @@ func sendShadowRegrid(sockPath string, trackID int64, localPath string) bool {
 // socket with "<trackId>\t<local>" (zero QML analyzer calls).
 // Called with sh.mu held.
 func (s *Server) shadowRefreshPeerGrid(key string, p peerDeck, local string) {
+	select {
+	case <-s.closed:
+		return
+	default:
+	}
 	sh := s.shadow
 	if sh.copyGridBusy == nil {
 		sh.copyGridBusy = map[string]bool{}

@@ -31,6 +31,7 @@ import Planck 1.0
     MainViewResponsiveWaveforms {
         id: mainViewLayoutResponsiveWaveforms
         visible: canToggleBrowseView && playerViewVisible && PlanckGUI.views.controlCenter.dragPosition !== 1
+        control: PlanckGUI.views.performanceViewController
     }
 """,
     "airAssignments/InputAssignment/IncDecValueOutput.qml": (
@@ -88,8 +89,7 @@ class PerfTelemetryPatchTest(unittest.TestCase):
         self.assertIn("id: scPerfTelemetry\n        active: typeof root !== \"undefined\" && !!root && !!root.scShadowDebug\n", ev)
         self.assertIn("ignoreUnknownSignals: true", ev)
         self.assertIn('Object.assign({}, ev, {mode: ev.act, act: "perf-grid"})', ev)
-        # Ensure we did NOT alter beatGridEditView or mainViewLayoutResponsiveWaveforms visibility (problem must remain unfixed).
-        self.assertIn("visible: canToggleBrowseView && playerViewVisible && PlanckGUI.views.controlCenter.dragPosition !== 1\n", ev)
+        self.assertIn("sourceComponent: BeatGridEditView {}", ev)
         for btn in ("ShiftGridLeft.qml", "ShiftGridRight.qml", "ShiftDownbeatLeft.qml", "ShiftDownbeatRight.qml", "IncreaseBpm.qml", "DecreaseBpm.qml"):
             out = patched(ED + btn)
             self.assertIn("root.scShadowDebug", out, btn)
@@ -97,6 +97,26 @@ class PerfTelemetryPatchTest(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("node"), "node runs the patched QML JavaScript")
 class PerfTelemetryRuntimeTest(unittest.TestCase):
+    def test_background_waveforms_only_hidden_for_visible_grid_editor(self):
+        qml = patched("Skins/Embedded/Views/EmbeddedView.qml")
+        block = qml.split("id: mainViewLayoutResponsiveWaveforms", 1)[1]
+        binding = re.search(r"^\s*visible: (.+)$", block, re.MULTILINE).group(1)
+        out = node(f"""
+            function shown(canToggleBrowseView, playerViewVisible, dragPosition, item) {{
+                const PlanckGUI = {{views: {{controlCenter: {{dragPosition}}}}}};
+                const beatGridEditView = {{item}};
+                return {binding};
+            }}
+            const rows = [];
+            for (const toggle of [false, true]) for (const player of [false, true])
+                for (const drag of [0, 0.5, 1]) for (const item of [null, {{visible:false}}, {{visible:true}}])
+                    rows.push(shown(toggle, player, drag, item));
+            console.log(JSON.stringify(rows));
+        """)
+        self.assertEqual(out, [toggle and player and drag != 1 and editor != "shown"
+                               for toggle in (False, True) for player in (False, True)
+                               for drag in (0, 0.5, 1) for editor in ("unloaded", "hidden", "shown")])
+
     def test_silent_when_off_and_bounded_when_on(self):
         fns = "\n".join(service_function(n) for n in ("scPerfEmit", "scPerfPressAge", "scPerfCopyCount", "scPerfLayerLine", "scPerfGridLine"))
         out = node(f"""

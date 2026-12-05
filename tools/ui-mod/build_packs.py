@@ -16164,6 +16164,14 @@ def edits(dev: bool):
         "showBrowerViewStemsRenderIndicator: Config.device.hasSideScreens\n",
         'showBrowerViewStemsRenderIndicator: Config.device.hasSideScreens || (typeof root !== "undefined" && !!root && !!root.scStemStreamed)\n',
     ), (
+        # The editor's loader exists even while closed. Match the loaded item's
+        # visibility, just like stock additionalOpenDialogs, not the loader's.
+        "        visible: canToggleBrowseView && playerViewVisible && PlanckGUI.views.controlCenter.dragPosition !== 1\n"
+        "        control: PlanckGUI.views.performanceViewController\n",
+        "        visible: canToggleBrowseView && playerViewVisible && PlanckGUI.views.controlCenter.dragPosition !== 1"
+        " && !(beatGridEditView.item && beatGridEditView.item.visible)\n"
+        "        control: PlanckGUI.views.performanceViewController\n",
+    ), (
         "import QtQuick 2.0\n",
         "import QtQuick 2.0\nimport QtQuick.Window 2.15\n",
     ), (
