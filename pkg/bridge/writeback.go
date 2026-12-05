@@ -611,11 +611,16 @@ func noteWriteBackCtx(ctx context.Context, mount string, written map[string][]rb
 	}
 	for key, sigs := range written {
 		if t, ok := snap.Tracks[rbstate.FoldPath(key)]; ok {
+			t.ANLZDeckOwned = true
 			t.Built.ANLZ = sigs
+			t.Built.ANLZHash = [32]byte{} // Old content proof no longer describes the local export.
 		}
 	}
 	for key, n := range rows {
 		if t, ok := snap.Tracks[key]; ok {
+			if t.Edit != n.edit || len(t.Synced) > 0 && !bytes.Equal(t.Synced, n.digest) || len(n.written) > 0 && len(t.Written) > 0 && !bytes.Equal(t.Written, n.written) {
+				t.ANLZDeckOwned = true
+			}
 			t.Edit, t.Synced = n.edit, n.digest
 			if len(n.metaDigest) > 0 {
 				t.MetaDigest = n.metaDigest
@@ -884,6 +889,9 @@ func (p *pass) run(ctx context.Context, mountPath string) (skip string, err erro
 		}
 	}
 	dbDir := filepath.Join(p.mount, "Engine Library", "Database2")
+	if _, e := os.Lstat(filepath.Join(dbDir, rbstate.SnapshotName+".next")); !errors.Is(e, os.ErrNotExist) {
+		return "import transaction awaiting recovery", nil
+	}
 	snap, byID, unsettledIDs, snapIdent, snapIdentOK, err := p.opts.Session.loadSnapshotHeader(dbDir, &st.Header)
 	if err != nil {
 		p.opts.Session.reset()

@@ -153,6 +153,7 @@ const (
 
 // TrackSig is everything a track's staged data was built from.
 type TrackSig struct {
+	ANLZHash [32]byte `json:"anlzHash,omitzero"` // Optional content baseline witnessed on both sides of decoding; not part of stat-only Equal.
 	// Rules: the rules it was built under. An on-demand row has no other Built: the rules refresh
 	// (#318) sets Rules alone once it has looked at the row under them.
 	Rules   int       `json:"v,omitempty"`
@@ -197,6 +198,8 @@ type Track struct {
 	SyncedHotColors  []byte `json:"shc,omitempty"`
 	SyncedLoopColors []byte `json:"slc,omitempty"`
 	ExportRefresh    bool   `json:"er,omitempty"`
+
+	ANLZDeckOwned bool `json:"anlzDeckOwned,omitempty"` // Sticky: a local write-back is not an original import baseline.
 }
 
 // List is one playlist or folder of the view.

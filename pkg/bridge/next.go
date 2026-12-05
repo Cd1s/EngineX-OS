@@ -155,6 +155,7 @@ func takeLive(s, base *rbstate.Snapshot, ch enginedb.MirrorChange) {
 				current.SyncedHotColors = bytes.Clone(old.SyncedHotColors)
 				current.SyncedLoopColors = bytes.Clone(old.SyncedLoopColors)
 				current.ExportRefresh = old.ExportRefresh
+				current.ANLZDeckOwned = current.ANLZDeckOwned || old.ANLZDeckOwned
 				current.Edit = old.Edit
 				current.Native = old.Native
 			}

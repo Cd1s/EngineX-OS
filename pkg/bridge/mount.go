@@ -33,8 +33,9 @@ type MountOptions struct {
 	Settings   string    // the deck's settings file (layout, language), "" for the defaults
 	// StartBackground starts the mount's job. It is called before any step that can be long, so a
 	// window the hook kills has still left the job running.
-	StartBackground func() error
-	Progress        func(done, total int) // for the deck's "loading" banner
+	StartVerification func() error // A separate silent service; never transfers ownership of the foreground reporter.
+	StartBackground   func() error
+	Progress          func(done, total int) // for the deck's "loading" banner
 }
 
 // MountResult is what a window did; the command line prints it.
@@ -362,11 +363,33 @@ func ConvertAtMount(ctx context.Context, mount string, o MountOptions) (res Moun
 	if !swapped && (swapDeadline || deadlineReached()) {
 		return stopAtDeadline()
 	}
+	if !swapped && st.more(applyReserve) {
+		n, e := applyANLZ(ctx, mount, dir, stamp, o.OnDemand)
+		if e != nil {
+			if deadlineReached() {
+				return stopAtDeadline()
+			}
+			return res, e
+		}
+		res.Applied += n
+	}
 	head, headErr := rbstate.ReadHeader(dir)
 	if swapped && o.OnDemand && (headErr != nil || !head.Pending.None()) {
 		startBG()
 	}
 	_, nextErr := os.Stat(filepath.Join(dir, rbstate.SnapshotName+".next"))
+	if nextErr == nil && o.StartVerification != nil {
+		// After an interrupted SQL commit, settle() promotes or drops the journal.
+		// The rollback can change the DB revision: a fresh silent worker, not a
+		// stale READY file, must authorize a retry.
+		defer func() {
+			if err == nil && !res.Background && res.Pending.None() {
+				if e := o.StartVerification(); e != nil {
+					log.Printf("rb-bridge: post-recovery verification not started: %v", e)
+				}
+			}
+		}()
+	}
 	unchanged := headErr == nil && head.Stamp == stamp && head.Rules == rbstate.Rules && errors.Is(nextErr, os.ErrNotExist) &&
 		!o.Full && o.SmartMatch == 0 && libraryUUID(dir) == head.LibraryUUID
 	st.done("stat", "%d export files, snapshot %v, unchanged %v", len(files), headErr == nil, unchanged)
@@ -413,7 +436,13 @@ func ConvertAtMount(ctx context.Context, mount string, o MountOptions) (res Moun
 				return res, nil
 			}
 			chores(ctx, mount, st, !o.Publish)
-			return MountResult{Bypassed: true, Background: res.Background}, nil
+			if !res.Background && !swapped && (!o.Publish || res.Applied > 0) && o.StartVerification != nil {
+				if e := o.StartVerification(); e != nil {
+					log.Printf("rb-bridge: silent ANLZ verification not started: %v", e)
+				}
+			}
+			res.Bypassed = res.Applied == 0
+			return res, nil
 		}
 	}
 	if unchanged && swapped && !o.Full {
