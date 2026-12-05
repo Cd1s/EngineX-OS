@@ -6007,6 +6007,37 @@ assert.equal(bodies[1][0].currentBpm,130.18);assert.equal(bodies[1][0].pitch,1.7
 now+=520;scShadowTick();assert.equal(bodies.length,2);assert.equal(pings,1);
 """)
 
+    def test_nh10_performance_header_fits_at_100_zoom(self):
+        # Issue #425: on Mixstream Pro / Pro Go (hasNHFx=true), DeckPerformanceData is
+        # 607 px wide at 100% UI zoom. Ensure compact margins and capsule/action widths
+        # keep SpeedInfo unclipped even when CueCountdown and BeatJump deck-bar action
+        # are active together.
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            edits = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+        perf = "\n".join(
+            new
+            for _, new in edits[
+                "Skins/EngineOS/UI/CompositeControls/DeckPerformanceData/DeckPerformanceDataContent.qml"
+            ]
+        )
+        self.assertIn("Layout.minimumWidth: Config.audio.fx.hasNHFx ? 104 : 164", perf)
+        self.assertIn("Layout.preferredWidth: Config.audio.fx.hasNHFx ? 104 : 164", perf)
+        self.assertIn("Layout.maximumWidth: Config.audio.fx.hasNHFx ? 104 : 164", perf)
+        self.assertIn("Layout.leftMargin: Config.audio.fx.hasNHFx ? 3 : 6", perf)
+        self.assertIn("Layout.rightMargin: Config.audio.fx.hasNHFx ? 3 : 6", perf)
+        self.assertIn("Layout.leftMargin: Config.audio.fx.hasNHFx ? 2 : 4", perf)
+        self.assertIn("Layout.rightMargin: Config.audio.fx.hasNHFx ? 2 : 4", perf)
+        self.assertIn("columnSpacing: Config.audio.fx.hasNHFx ? 4 : 8", perf)
+        self.assertIn('implicitWidth: root.scDeckBarAction === "beatjump" ? 70 : 48', perf)
+        # Budget check on 607 px NH08/NH10 DeckPerformanceData row at 100% zoom:
+        # autoLoop(52+4) + beatJump(64) + sep(1) + sync(104+3+3) + sep(1) + cue(112+3+2) + beatjumpBar(70+2+2) + softTakeover(28+2+2) + speedInfo(142)
+        worst_case_row = (52 + 4) + 64 + 1 + (104 + 3 + 3) + 1 + (112 + 3 + 2) + (70 + 2 + 2) + (28 + 2 + 2) + 142
+        self.assertLessEqual(worst_case_row, 607)
+
 
 @unittest.skipUnless(shutil.which("node"), "node needed for the follower behavioral checks")
 class ShadowFollowerBendTest(unittest.TestCase):

@@ -14406,15 +14406,15 @@ def edits(dev: bool):
          "        objectName: \"EngineX_DeckBarActionLoader_\" + deckPerformanceDataContent.deckData.deckIndex\n"
          "        Layout.fillWidth: false\n"
          "        Layout.alignment: Qt.AlignVCenter\n"
-         "        Layout.leftMargin: 4\n"
-         "        Layout.rightMargin: 4\n"
+         "        Layout.leftMargin: 2\n"
+         "        Layout.rightMargin: 2\n"
          "        active: Config.audio.fx.hasNHFx && !deckPerformanceDataContent.isRemoteDeck && typeof root !== \"undefined\" && !!root && root.scDeckBarAction !== \"off\"\n"
          "        visible: active\n"
          "        sourceComponent: Item {\n"
          "            readonly property int deckIdx: deckPerformanceDataContent.deckData.deckIndex\n"
          "            readonly property var pSlip: Planck.getProperty(\"/Engine/Deck\" + deckIdx + \"/Track/SlipMode\")\n"
          "            readonly property bool slipOn: !!(pSlip && pSlip.translator && pSlip.translator.state)\n"
-         "            implicitWidth: root.scDeckBarAction === \"beatjump\" ? 80 : 56\n"
+         "            implicitWidth: root.scDeckBarAction === \"beatjump\" ? 70 : 48\n"
          "            implicitHeight: 24\n"
          "            Rectangle {\n"
          "                objectName: \"EngineX_DeckBarSlip_\" + deckIdx\n"
@@ -14443,10 +14443,10 @@ def edits(dev: bool):
          "            Row {\n"
          "                anchors.fill: parent\n"
          "                visible: root.scDeckBarAction === \"beatjump\"\n"
-         "                spacing: 4\n"
+         "                spacing: 2\n"
          "                Rectangle {\n"
          "                    objectName: \"EngineX_DeckBarBjHalve_\" + deckIdx\n"
-         "                    width: 38\n"
+         "                    width: 34\n"
          "                    height: 24\n"
          "                    radius: 5\n"
          "                    color: scBarBjHalveMa.pressed ? \"#2c3038\" : \"#14161a\"\n"
@@ -14470,7 +14470,7 @@ def edits(dev: bool):
          "                }\n"
          "                Rectangle {\n"
          "                    objectName: \"EngineX_DeckBarBjDouble_\" + deckIdx\n"
-         "                    width: 38\n"
+         "                    width: 34\n"
          "                    height: 24\n"
          "                    radius: 5\n"
          "                    color: scBarBjDoubleMa.pressed ? \"#2c3038\" : \"#14161a\"\n"
@@ -14521,13 +14521,13 @@ def edits(dev: bool):
     ]
     scaled[performance] += [
         ("        Layout.fillWidth: true\n        Layout.preferredHeight: 24\n        Layout.maximumWidth: 200\n        Layout.leftMargin: 24\n        Layout.rightMargin: 24\n",
-         "        Layout.fillWidth: false\n        Layout.preferredHeight: 24\n        Layout.minimumWidth: 164\n        Layout.preferredWidth: 164\n        Layout.maximumWidth: 164\n        Layout.leftMargin: 6\n        Layout.rightMargin: 6\n"),
+         "        Layout.fillWidth: false\n        Layout.preferredHeight: 24\n        Layout.minimumWidth: Config.audio.fx.hasNHFx ? 104 : 164\n        Layout.preferredWidth: Config.audio.fx.hasNHFx ? 104 : 164\n        Layout.maximumWidth: Config.audio.fx.hasNHFx ? 104 : 164\n        Layout.leftMargin: Config.audio.fx.hasNHFx ? 3 : 6\n        Layout.rightMargin: Config.audio.fx.hasNHFx ? 3 : 6\n"),
         ("                Layout.leftMargin: 24\n                Layout.rightMargin: 12\n",
-         "                Layout.leftMargin: 4\n                Layout.rightMargin: 4\n"),
+         "                Layout.leftMargin: Config.audio.fx.hasNHFx ? 2 : 4\n                Layout.rightMargin: Config.audio.fx.hasNHFx ? 2 : 4\n"),
         ("                target: softTakeoverIndicators\n                Layout.rightMargin: 32\n",
          "                target: softTakeoverIndicators\n                Layout.rightMargin: 6\n"),
         ("        speedRangeTextFont: Style.fontH1\n        speedRangeTextWidth: 80\n        speedRangeTextHorizontalAlignment: Text.AlignHCenter\n\n        speedStateTextFont: Style.fontH1\n        speedStateTextWidth: 80\n        speedStateTextHorizontalAlignment: Text.AlignRight\n\n        textLayoutAlignment: Qt.AlignCenter\n        columnSpacing: 0\n",
-         "        speedRangeTextFont: Style.fontH1\n        speedRangeTextWidth: 0\n        speedRangeTextHorizontalAlignment: Text.AlignRight\n\n        speedStateTextFont: Style.fontH1\n        speedStateTextWidth: 0\n        speedStateTextHorizontalAlignment: Text.AlignRight\n\n        textLayoutAlignment: Qt.AlignCenter\n        columnSpacing: 8\n"),
+         "        speedRangeTextFont: Style.fontH1\n        speedRangeTextWidth: 0\n        speedRangeTextHorizontalAlignment: Text.AlignRight\n\n        speedStateTextFont: Style.fontH1\n        speedStateTextWidth: 0\n        speedStateTextHorizontalAlignment: Text.AlignRight\n\n        textLayoutAlignment: Qt.AlignCenter\n        columnSpacing: Config.audio.fx.hasNHFx ? 4 : 8\n"),
         ("                speedRangeTextFont: Style.fontTitle\n                speedRangeTextWidth: 144\n                speedRangeTextColor: Style.font02Color\n\n                speedStateTextFont: Style.fontTitle\n                speedStateTextWidth: 144\n",
          "                speedRangeTextFont: Style.fontTitle\n                speedRangeTextWidth: 0\n                speedRangeTextHorizontalAlignment: Text.AlignRight\n                speedRangeTextColor: Style.font02Color\n\n                speedStateTextFont: Style.fontTitle\n                speedStateTextWidth: 0\n                columnSpacing: 12\n"),
     ]
