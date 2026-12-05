@@ -5585,8 +5585,9 @@ class DeckHeaderLayoutTest(unittest.TestCase):
                     forward = jump.index('objectName: "Deck_BeatJump_Forward"')
                     self.assertLess(jump.index('objectName: "Deck_BeatJump_Text"'), forward)
                     self.assertLess(forward, jump.index("id: beatJumpTextAnimation"))
-                    for action in ("JumpBack", "JumpForward", "BeatJumpIndex"):
+                    for action in ("JumpForward", "BeatJumpIndex"):
                         self.assertIn("/Track/BeatJump/" + action, jump)
+                    self.assertNotIn("/Track/BeatJump/JumpBack", jump)
                     self.assertNotIn("anchors.margins: -6", jump)
                     self.assertIn("rightPadding: 14", jump)
                     self.assertIn("EngineXEmbedded.Bpm {", performance)
@@ -18383,17 +18384,21 @@ console.log('OK');
         bj = self.read_en("Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/BeatJump.qml")
         perf = self.read_en("Skins/EngineOS/UI/CompositeControls/DeckPerformanceData/DeckPerformanceDataContent.qml")
 
-        # BeatJump.qml Plan A popover + 5s auto-close + existing JumpBack/JumpForward intact
+        # BeatJump.qml Plan A popover + 5s auto-close + transformed host alignment + icon opens popover (#422)
         self.assertIn("import QtQuick.Controls.Basic", bj)
         self.assertIn('objectName: "EngineX_BeatJumpPopup_" + beatJump.deckIndex', bj)
         self.assertIn('objectName: "EngineX_BeatJumpHalvePopup_" + beatJump.deckIndex', bj)
         self.assertIn('objectName: "EngineX_BeatJumpDoublePopup_" + beatJump.deckIndex', bj)
+        self.assertIn('parent: typeof root !== "undefined" && root ? (root.transformed ? root.transformed : root) : beatJump', bj)
         self.assertIn("interval: 5000", bj)
         self.assertIn("/Track/BeatJump/BeatJumpHalve", bj)
         self.assertIn("/Track/BeatJump/BeatJumpDouble", bj)
         self.assertIn("/GUI/ShowBrowseView", bj)
         self.assertIn("/GUI/CloseDialogs", bj)
         self.assertIn("onCurrentOverlayChanged", bj)
+        self.assertNotIn("/Track/BeatJump/JumpBack", bj)
+        icon_block = bj[bj.index('objectName: "Deck_BeatJump_Icon"'):bj.index("id: beatJumpImageAnimation")]
+        self.assertIn("onClicked: beatJump.scOpenBjPopup()", icon_block)
 
         # DeckPerformanceDataContent.qml Mixstream SLIP / Plan B inline loader
         self.assertIn("active: Config.audio.fx.hasNHFx && !deckPerformanceDataContent.isRemoteDeck && typeof root !== \"undefined\" && !!root && root.scDeckBarAction !== \"off\"", perf)
@@ -18406,32 +18411,36 @@ console.log('OK');
         open_fn = PlayerBeatJumpPadModeTest.function(bj, "scOpenBjPopup")
         script = f"""
 const assert = require('node:assert/strict');
-let incCalls = 0, opens = 0, closes = 0, restarts = 0;
+let incCalls = 0, opens = 0, closes = 0, restarts = 0, mappedHost = null;
 const Planck = {{ getProperty(p) {{ return {{ translator: {{ incValue() {{ if (p.endsWith('/BeatJumpIndex')) incCalls++; }} }} }}; }} }};
-const beatJump = {{ deckIndex: 2 }};
 const scBjPopup = {{ opened: false, implicitWidth: 138, implicitHeight: 60, x: 0, y: 0, scCaretX: 0, open() {{ this.opened = true; opens++; }}, close() {{ this.opened = false; closes++; }} }};
 const scBjPopupTimer = {{ restart() {{ restarts++; }} }};
 function makeOpen(rootVal, mappedX, mappedY) {{
-    const beatJumpText = {{ width: 40, height: 24, mapToItem() {{ return {{ x: mappedX, y: mappedY }}; }} }};
-    return new Function('root', 'Planck', 'beatJump', 'beatJumpText', 'scBjPopup', 'scBjPopupTimer', 'return (' + {json.dumps(open_fn)}.replace(/^function\\s+\\w+/, 'function') + ')')(rootVal, Planck, beatJump, beatJumpText, scBjPopup, scBjPopupTimer);
+    const beatJump = {{ deckIndex: 2, width: 88, height: 25, mapToItem(target) {{ mappedHost = target; return {{ x: mappedX, y: mappedY }}; }} }};
+    return new Function('root', 'Planck', 'beatJump', 'scBjPopup', 'scBjPopupTimer', 'return (' + {json.dumps(open_fn)}.replace(/^function\\s+\\w+/, 'function') + ')')(rootVal, Planck, beatJump, scBjPopup, scBjPopupTimer);
 }}
 // Without root: safe fallback to BeatJumpIndex.incValue
 makeOpen(undefined, 100, 100)();
 assert.equal(incCalls, 1);
 assert.equal(opens, 0);
 // With root near left edge: popup clamped inside >= 8, caret points at mappedX
-makeOpen({{ width: 1280, height: 800 }}, 20, 120)();
+const plainRoot = {{ width: 1280, height: 800 }};
+makeOpen(plainRoot, 20, 120)();
+assert.equal(mappedHost, plainRoot);
 assert.equal(opens, 1);
 assert.equal(restarts, 1);
 assert.equal(scBjPopup.x, 8);
 assert.equal(scBjPopup.y, 124);
 assert.equal(scBjPopup.scCaretX, 14);
 // Tapping again toggles closed
-makeOpen({{ width: 1280, height: 800 }}, 20, 120)();
+makeOpen(plainRoot, 20, 120)();
 assert.equal(closes, 1);
 assert.equal(scBjPopup.opened, false);
-// Near right edge: clamped inside <= 1280 - 138 - 8
-makeOpen({{ width: 1280, height: 800 }}, 1260, 120)();
+// Near right edge with transformed UI container (e.g. rotated/scaled Mixstream): uses root.transformed
+const transformed = {{ width: 1280, height: 800 }};
+const rotatedRoot = {{ width: 800, height: 1280, transformed }};
+makeOpen(rotatedRoot, 1260, 120)();
+assert.equal(mappedHost, transformed);
 assert.equal(scBjPopup.x, 1280 - 138 - 8);
 assert.equal(scBjPopup.scCaretX, 138 - 14);
 console.log('OK');

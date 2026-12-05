@@ -14217,6 +14217,11 @@ def edits(dev: bool):
                 f'            anchors.rightMargin: {right_margin}\n            anchors.topMargin: -6\n            anchors.bottomMargin: -6\n'
                 f'            onClicked: {{ const p = Planck.getProperty("/Engine/Deck" + beatJump.deckIndex + "/Track/BeatJump/{action}"); if (p && p.translator) {call} }}\n'
                 '        }\n')
+    def bj_popup_tap(right_margin=0):
+        return ('        MouseArea {\n            anchors.fill: parent\n'
+                f'            anchors.rightMargin: {right_margin}\n            anchors.topMargin: -6\n            anchors.bottomMargin: -6\n'
+                '            onClicked: beatJump.scOpenBjPopup()\n'
+                '        }\n')
     scaled[bj + "Deck/DeckItem/BeatJump.qml"] = [
         ("import QtQuick.Layouts\n",
          "import QtQuick.Layouts\nimport QtQuick.Controls.Basic\n"),
@@ -14230,11 +14235,12 @@ def edits(dev: bool):
          "            return\n"
          "        }\n"
          "        if (scBjPopup.opened) { scBjPopup.close(); return }\n"
-         "        const pt = beatJumpText.mapToItem(root, beatJumpText.width / 2, beatJumpText.height)\n"
-         "        const pw = scBjPopup.implicitWidth > 0 ? scBjPopup.implicitWidth : 138\n"
-         "        const ph = scBjPopup.implicitHeight > 0 ? scBjPopup.implicitHeight : 60\n"
-         "        const rw = root.width > 0 ? root.width : 1280\n"
-         "        const rh = root.height > 0 ? root.height : 800\n"
+         "        const host = root.transformed ? root.transformed : root\n"
+         "        const pt = beatJump.mapToItem(host, beatJump.width / 2, beatJump.height)\n"
+         "        const pw = scBjPopup.implicitWidth > 0 ? scBjPopup.implicitWidth : 136\n"
+         "        const ph = scBjPopup.implicitHeight > 0 ? scBjPopup.implicitHeight : 58\n"
+         "        const rw = host.width > 0 ? host.width : 1280\n"
+         "        const rh = host.height > 0 ? host.height : 800\n"
          "        const px = Math.max(8, Math.min(rw - pw - 8, Math.round(pt.x - pw / 2)))\n"
          "        const py = Math.max(8, Math.min(rh - ph - 8, Math.round(pt.y + 4)))\n"
          "        scBjPopup.x = px\n"
@@ -14269,7 +14275,7 @@ def edits(dev: bool):
          "        id: scBjPopup\n"
          "        objectName: \"EngineX_BeatJumpPopup_\" + beatJump.deckIndex\n"
          "        property real scCaretX: 69\n"
-         "        parent: typeof root !== \"undefined\" && root ? root : beatJump\n"
+         "        parent: typeof root !== \"undefined\" && root ? (root.transformed ? root.transformed : root) : beatJump\n"
          "        modal: false\n"
          "        dim: false\n"
          "        padding: 0\n"
@@ -14364,11 +14370,9 @@ def edits(dev: bool):
          "        }\n"
          "    }\n"),
         ("        SequentialAnimation {\n            id: beatJumpImageAnimation\n",
-         bj_tap("JumpBack") + "\n        SequentialAnimation {\n            id: beatJumpImageAnimation\n"),
+         bj_popup_tap() + "\n        SequentialAnimation {\n            id: beatJumpImageAnimation\n"),
         ("        SequentialAnimation {\n            id: beatJumpTextAnimation\n",
-         '        MouseArea {\n            anchors.fill: parent\n'
-         '            anchors.rightMargin: 14\n            anchors.topMargin: -6\n            anchors.bottomMargin: -6\n'
-         '            onClicked: beatJump.scOpenBjPopup()\n        }\n' +
+         bj_popup_tap(14) +
          '        Text {\n            objectName: "Deck_BeatJump_Forward"\n'
          '            anchors.right: parent.right\n            height: parent.height\n            width: 14\n'
          '            verticalAlignment: Text.AlignVCenter\n            horizontalAlignment: Text.AlignRight\n'
