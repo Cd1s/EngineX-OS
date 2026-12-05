@@ -1814,7 +1814,15 @@ func buildChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbsta
 			}
 			metaDiff = false
 		}
+		// Still publish the refs we could verify, but retry the row if any
+		// expected export did not yield its track.
 		matched[row.key] = true
+		for _, ref := range row.track.Refs {
+			if _, ok := refs[ref.Kind]; !ok {
+				matched[row.key] = false
+				break
+			}
+		}
 		// needsCue: a row that still holds the import's written digest needs no ANLZ read. A
 		// missing baseline, another written digest, or a row noted before and changed now is
 		// compared with the ANLZ, so a deleted cue or a loop no longer active on load is written
