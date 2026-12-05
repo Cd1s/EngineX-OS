@@ -1096,9 +1096,8 @@ func IsRockchipUSBLoader(line string) bool {
 // gen2USB is the USB id each 2nd-gen U-Boot DTB sets (inmusic,usb-vendor/-product); Engine keeps the
 // same id in normal operation, where RattyDAVE's PRIME 4+ showed 15e4:d007 (#129).
 // Mixstream Pro+ uses 15e4:103f (computer mode) and 15e4:303f (firmware update mode),
-// both captured on NH08S in #164. The official 5.3.0 Mixstream image that both NH08S and NH10
-// accept lists usb_devices 15e4:303f and 15e4:2059, so 2059 is taken as NH10's update-mode id
-// (not yet seen on a real NH10; modeB still reads the model from fastboot before flashing).
+// both captured on NH08S in #164. NH10's id is 15e4:2059: the NH10 U-Boot DTB in the official
+// MIXSTREAMPROGO-5.4.0 image sets inmusic,usb-product = 0x2059, as NH08S's sets 0x303f.
 var gen2USB = map[string]string{
 	"15e4:d007": "jc11s", "15e4:c00c": "jp11s", "15e4:d011": "jp20", "15e4:d012": "jp21",
 	azPrime4G2ID: "jp24", // PRIME 4 G2 seen on a Mac (#311); the interface determines the mode.
@@ -1299,24 +1298,24 @@ func readLine(o *options) string {
 
 var stockVersionRE = regexp.MustCompile(`\d+(?:\.\d+){1,3}`)
 
-// stockBaseOK reports whether the version a stock deck shows is official Engine OS 5.3.0 or newer.
+// stockBaseOK reports whether the version a stock deck shows is official Engine OS 5.4.0 or newer.
 func stockBaseOK(answer string) bool {
 	v := stockVersionRE.FindString(answer)
-	return v != "" && !releasesig.NewerVersion("5.3.0", v)
+	return v != "" && !releasesig.NewerVersion("5.4.0", v)
 }
 
-// confirmStockBase (#311): a 2nd-gen first install writes EngineX's data over official Engine OS 5.3.0 or newer,
-// and a deck in update mode cannot report its version. A PRIME 4 G2 still on stock 5.0.3 did not boot after the
-// install, so a first install asks for the version Settings → About / Update shows and stops below 5.3.0.
+// confirmStockBase (#311): a 2nd-gen first install writes EngineX's data over official Engine OS 5.4.0 or newer,
+// and a deck in update mode cannot report its version. A deck still on older stock firmware did not boot after the
+// install, so a first install asks for the version Settings → About / Update shows and stops below 5.4.0.
 func confirmStockBase(o *options) error {
 	if o.Yes {
 		return nil
 	}
-	o.say("首次安装前，碟机必须已在运行官方 Engine OS 5.3.0 或更新版本；更早的原厂系统（例如 5.0.x）写入 EngineX 后无法开机。请输入碟机正常开机时「设置 → 关于 / 更新」显示的版本号（例如 5.3.0）：",
-		"Before a first install the deck must already run official Engine OS 5.3.0 or newer; on older stock firmware (for example 5.0.x) it does not boot once EngineX is written. Type the version Settings → About / Update shows on the running deck (for example 5.3.0):")
+	o.say("首次安装前，碟机必须已在运行官方 Engine OS 5.4.0 或更新版本；更早的原厂系统（例如 5.3.0 或 5.0.x）写入 EngineX 后无法开机。请输入碟机正常开机时「设置 → 关于 / 更新」显示的版本号（例如 5.4.0）：",
+		"Before a first install the deck must already run official Engine OS 5.4.0 or newer; on older stock firmware (for example 5.3.0 or 5.0.x) it does not boot once EngineX is written. Type the version Settings → About / Update shows on the running deck (for example 5.4.0):")
 	if !stockBaseOK(readLine(o)) {
-		return errors.New("碟机原厂系统低于 5.3.0 或版本号无法识别：请先用 Denon DJ 官方更新工具把碟机升级到 Engine OS 5.3.0 或更新版本，再运行本安装器；没有刷写任何东西 / " +
-			"the deck's stock firmware is older than 5.3.0 or the version was not recognised: update it to official Engine OS 5.3.0 or newer with Denon DJ's updater first, then run this installer again; nothing flashed")
+		return errors.New("碟机原厂系统低于 5.4.0 或版本号无法识别：请先用 Denon DJ 官方更新工具把碟机升级到 Engine OS 5.4.0 或更新版本，再运行本安装器；没有刷写任何东西 / " +
+			"the deck's stock firmware is older than 5.4.0 or the version was not recognised: update it to official Engine OS 5.4.0 or newer with Denon DJ's updater first, then run this installer again; nothing flashed")
 	}
 	return nil
 }
