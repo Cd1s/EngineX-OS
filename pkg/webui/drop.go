@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -27,7 +28,6 @@ const (
 	dropDir           = "Wi-Fi Drop"
 	dropReserve       = 256 << 20
 	maxDropFile       = 4<<30 - 1 // FAT32's limit
-	dropCheck         = 64 << 20  // free space is checked again after this many bytes
 	defaultDataRoot   = "/data"
 	internalDriveName = "az01-internal"
 )
@@ -197,21 +197,25 @@ func dropFolder(drive, playlist string) (string, error) {
 	return dir, nil
 }
 
+// Reserve checks and writes must see the previous upload's allocation, even
+// when two playlist paths live on the same filesystem. No network read is held
+// under this lock.
+var dropWriteMu sync.Mutex
+
 type dropWriter struct {
-	f                  *os.File
-	drive              string
-	written, nextCheck int64
+	f       *os.File
+	space   func() (int64, error)
+	written int64
 }
 
 func (d *dropWriter) Write(b []byte) (int, error) {
 	if d.written+int64(len(b)) > maxDropFile {
 		return 0, errDropLarge
 	}
-	if d.written >= d.nextCheck {
-		if free, _, _, err := freeSpace(d.drive); err != nil || free-int64(len(b)) < dropReserve {
-			return 0, errDropFull
-		}
-		d.nextCheck += dropCheck
+	dropWriteMu.Lock()
+	defer dropWriteMu.Unlock()
+	if free, err := d.space(); err != nil || free-int64(len(b)) < dropReserve {
+		return 0, errDropFull
 	}
 	n, err := d.f.Write(b)
 	d.written += int64(n)
@@ -231,7 +235,10 @@ func saveDrop(drive, dir, name string, src io.Reader) (string, error) {
 		return "", err
 	}
 	defer os.Remove(tmp.Name())
-	w := &dropWriter{f: tmp, drive: drive}
+	w := &dropWriter{f: tmp, space: func() (int64, error) {
+		free, _, _, err := freeSpace(drive)
+		return free, err
+	}}
 	_, err = io.CopyBuffer(w, src, make([]byte, 1<<20))
 	if err == nil && w.written == 0 {
 		err = errors.New("empty file")
