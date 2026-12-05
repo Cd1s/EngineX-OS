@@ -19,8 +19,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -245,6 +248,22 @@ func saveDrop(drive, dir, name string, src io.Reader) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return publishDrop(tmp.Name(), dir, name)
+}
+
+// Old firmware kernels/filesystems may not implement RENAME_NOREPLACE. Serialize
+// their fallback check and rename across all Wi-Fi Drop requests.
+var dropPublishMu sync.Mutex
+
+func publishDrop(tmp, dir, name string) (string, error) {
+	return publishDropUsing(tmp, dir, name, func(from, to string) error {
+		return unix.Renameat2(unix.AT_FDCWD, from, unix.AT_FDCWD, to, unix.RENAME_NOREPLACE)
+	})
+}
+
+func publishDropUsing(tmp, dir, name string, noReplace func(string, string) error) (string, error) {
+	dropPublishMu.Lock()
+	defer dropPublishMu.Unlock()
 	ext := filepath.Ext(name)
 	stem := strings.TrimSuffix(name, ext)
 	for i := 1; i < 1000; i++ {
@@ -252,9 +271,19 @@ func saveDrop(drive, dir, name string, src io.Reader) (string, error) {
 		if i > 1 {
 			final = fmt.Sprintf("%s (%d)%s", stem, i, ext)
 		}
-		// shortcut: check-then-rename can race a second upload of the same name; FAT has no link(2) to make it atomic.
-		if _, err := os.Lstat(filepath.Join(dir, final)); errors.Is(err, os.ErrNotExist) {
-			return final, os.Rename(tmp.Name(), filepath.Join(dir, final))
+		path := filepath.Join(dir, final)
+		err := noReplace(tmp, path)
+		if errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EINVAL) || errors.Is(err, unix.EOPNOTSUPP) {
+			_, err = os.Lstat(path)
+			switch {
+			case err == nil:
+				err = os.ErrExist
+			case errors.Is(err, os.ErrNotExist):
+				err = os.Rename(tmp, path)
+			}
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return final, err
 		}
 	}
 	return "", errors.New("too many files with this name")
