@@ -172,7 +172,7 @@ swap_undo() {
         fi
         rm -rf "$su_old"
     fi
-    rm -rf "$dest/.install-done"
+    rm -rf "$dest/.install-done" "$dest/.boot-loader"
 }"""
 
 BOOT_ACTIVATE = r'''#!/bin/sh
@@ -973,7 +973,7 @@ case " $boards" in *" inmusic,"*)
         fi
     fi ;;
 esac
-for path in "$dest" "$dest/bundle" "$dest/ui" "$dest/ui/packs" "$dest/ui/icons" "$dest/.install-old" "$dest/.install-done"; do
+for path in "$dest" "$dest/bundle" "$dest/ui" "$dest/ui/packs" "$dest/ui/icons" "$dest/.install-old" "$dest/.install-done" "$dest/.boot-loader"; do
     [ ! -L "$path" ] || { echo "refusing symlink: $path" >&2; exit 1; }
 done
 mkdir -p "$dest/ui"
@@ -1009,12 +1009,19 @@ if [ -f "$alsa_file" ]; then
 else
     : > "$old/files/alsa.absent"
 fi
+# Keep an independent ALSA boot loader reachable across the bundle swap (#397), so an
+# interruption between moving the old bundle out and moving the new one in can still roll back.
+loader="$dest/.boot-loader"
+mkdir -p "$loader" "$alsa_dest"
+cp lib/libengine-ui-hook.so "$loader/.libengine-ui-hook.so.new"
+mv "$loader/.libengine-ui-hook.so.new" "$loader/libengine-ui-hook.so"
+sed "s|lib \"[^\"]*/bundle/lib/libengine-ui-hook\\.so\"|lib \"$loader/libengine-ui-hook.so\"|" 99-enginex.conf > "$alsa_dest/.99-enginex.conf.new"
+mv "$alsa_dest/.99-enginex.conf.new" "$alsa_file"
 for part in bundle ui/packs ui/icons; do
     [ -d "$stage/$part" ] || continue
     if [ -e "$dest/$part" ]; then mv "$dest/$part" "$old/$part"; else : > "$old/$part.absent"; fi
     mv "$stage/$part" "$dest/$part"
 done
-mkdir -p "$alsa_dest"
 cp 99-enginex.conf "$alsa_dest/.99-enginex.conf.new"
 mv "$alsa_dest/.99-enginex.conf.new" "$alsa_file"
 # Same-version repairs preserve fallback. A newly installed version gets one try.
@@ -1032,7 +1039,7 @@ cp version.txt "$dest/version.txt"
 printf '1\n' > "$dest/gen2-unlocked"
 mv "$old" "$dest/.install-done"  # commit: from here the new generation stays
 trap 'rm -rf "$stage"' 0
-rm -rf "$dest/.install-done"
+rm -rf "$dest/.install-done" "$dest/.boot-loader"
 [ "$alsa_file" = "$alsa_dest/99-enginex.conf" ] || mv "$alsa_file" "$alsa_dest/99-enginex.conf"
 rm -f "$alsa_dest/$legacy_alsa"
 @MIGRATE_IF_DEFAULT@
@@ -1112,7 +1119,7 @@ if [ -z "${ENGINEX_CUSTOM:-}" ] && [ -e /run/enginex-engine-script ]; then
     ! mountpoint -q /usr/Engine/Scripts/engine || umount /usr/Engine/Scripts/engine || :
     rm -f /run/enginex-engine-script
 fi
-rm -rf "$dest/bundle"
+rm -rf "$dest/bundle" "$dest/.boot-loader"
 if [ -z "${ENGINEX_CUSTOM:-}" ]; then
     if command -v systemctl >/dev/null 2>&1 && systemctl is-active basic.target >/dev/null 2>&1; then
         # enginex-deemixd: the unit's name before 5.3.0.5 (#234), still loaded until a reboot after an update.
