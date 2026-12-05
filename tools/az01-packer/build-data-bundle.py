@@ -480,6 +480,26 @@ leave_old_names() {
 }
 leave_old_names
 
+# #244: EngineX-Installer's mode C writes a 64 MiB /data (it cannot ask the deck how big the
+# partition is) and the stock boot formats only an empty partition, so the kernel grows /data to
+# its partition once, in the background; on a /data that already fills it, this only reads.
+# Written before the gate below: a skipped activation still grows /data, or stock Engine is left
+# on 64 MiB (its Folder view lists no tracks, updates and Stems fail).
+if [ -x "$bin_dir/enginex-suite" ]; then
+    mkdir -p /run/systemd/system
+    cat <<EOF > /run/systemd/system/enginex-data-grow.service
+[Unit]
+Description=EngineX /data uses its whole partition (#244)
+
+[Service]
+Type=oneshot
+ExecStart=$bin_dir/enginex-suite data-grow /data
+Nice=19
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+EOF
+fi
+
 # Gen-2 boot safety gate: require stock Engine 5.4.0 GNU BuildID before injecting 5.4.0 QML.
 # If a Gen-2 deck is still on stock 5.3.0 (or another mismatched build), skip activation cleanly.
 # Fail closed: an Engine we cannot read is an Engine we cannot prove is 5.4.0.
@@ -501,9 +521,20 @@ case $build_id in
         msg="boot-activate: stock Engine build ID (${build_id:-unknown}) is not 5.4.0; skipping EngineX OS activation so 5.4.0 QML is not injected into older Engine"
         echo "$msg" >&2
         ! command -v logger >/dev/null 2>&1 || logger -p user.warning -t enginex-boot-activate "$msg" 2>/dev/null || :
+        if [ -f /run/systemd/system/enginex-data-grow.service ] &&
+            [ "$(cat "${ENGINEX_PID1_COMM:-/proc/1/comm}" 2>/dev/null)" = systemd ] && systemctl daemon-reload >/dev/null 2>&1; then
+            systemctl start --no-block enginex-data-grow.service || :
+        fi
         exit 0
         ;;
 esac
+
+# Reclaim a staged official 5.4.0 base image once official 5.4.0 is running.
+if [ "$dest" = /data/enginex ] && ! pgrep -x az01-update >/dev/null 2>&1; then
+    for stale_img in /data/az01-update.img /data/az01-update.img.part /data/az01-update.img.url; do
+        [ ! -f "$stale_img" ] || [ -L "$stale_img" ] || rm -f "$stale_img" 2>/dev/null || :
+    done
+fi
 
 mkdir -p /run/systemd/system/engine.service.d
 
@@ -722,21 +753,6 @@ WantedBy=multi-user.target
 EOF
 fi
 
-# #244: EngineX-Installer's mode C writes a 64 MiB /data (it cannot ask the deck how big the
-# partition is) and the stock boot formats only an empty partition, so the kernel grows /data to
-# its partition once, in the background; on a /data that already fills it, this only reads.
-cat <<EOF > /run/systemd/system/enginex-data-grow.service
-[Unit]
-Description=EngineX /data uses its whole partition (#244)
-
-[Service]
-Type=oneshot
-ExecStart=$bin_dir/enginex-suite data-grow /data
-Nice=19
-IOSchedulingClass=best-effort
-IOSchedulingPriority=7
-EOF
-
 rm -f /run/systemd/system/enginex-rb-bridge.service /run/systemd/system/enginex-deemixd.service
 
 # host-install-userdata.py --ssh-key (#116). The root fs is read-only on these decks, so when the
@@ -939,7 +955,23 @@ case " $boards" in *" inmusic,"*)
     if [ -d "$dest" ] && [ ! -L "$dest" ] && [ "$(avail_kib "$dest")" -lt 16384 ]; then
         reclaim_rebuildable "$dest" "$src"
     fi
-    [ "$dest" != /data/enginex ] || "$src/bin/enginex-suite" data-grow /data || : ;;
+    [ "$dest" != /data/enginex ] || "$src/bin/enginex-suite" data-grow /data || :
+    # Automatic 1-click official 5.4.0 base upgrade for existing Gen-2 decks still on official 5.3.0:
+    # stage & SHA-256-verify the official 5.4.0 image BEFORE modifying /data/enginex so any network,
+    # space or verification error leaves the existing 5.3.0.x installation untouched.
+    need_base_upgrade=
+    base_upgrade_img=${ENGINEX_BASE_UPGRADE_IMG:-/data/az01-update.img}
+    if [ -z "${ENGINEX_SKIP_BASE_UPGRADE:-}" ] && { [ "$dest" = /data/enginex ] || [ -n "${ENGINEX_BASE_UPGRADE_TEST:-}" ]; }; then
+        bu_rc=0
+        "$src/bin/enginex-suite" base-upgrade --check >/dev/null 2>&1 || bu_rc=$?
+        if [ "$bu_rc" -eq 0 ]; then
+            need_base_upgrade=1
+            if [ -d "$dest" ] && [ ! -L "$dest" ] && [ "$(avail_kib "$dest")" -lt 655360 ]; then
+                reclaim_rebuildable "$dest" "$src"
+            fi
+            "$src/bin/enginex-suite" base-upgrade --stage "$base_upgrade_img"
+        fi
+    fi ;;
 esac
 for path in "$dest" "$dest/bundle" "$dest/ui" "$dest/ui/packs" "$dest/ui/icons" "$dest/.install-old" "$dest/.install-done"; do
     [ ! -L "$path" ] || { echo "refusing symlink: $path" >&2; exit 1; }
@@ -1005,6 +1037,17 @@ rm -rf "$dest/.install-done"
 rm -f "$alsa_dest/$legacy_alsa"
 @MIGRATE_IF_DEFAULT@
 echo "EngineX OS $(cat version.txt) installed in $dest"
+if [ -n "${need_base_upgrade:-}" ]; then
+    rm -rf "$stage"
+    sync
+    az_bin=${ENGINEX_AZ01_UPDATE:-/usr/sbin/az01-update}
+    echo "EngineX OS $(cat version.txt): applying official Engine OS 5.4.0 base update..." >&2
+    if ! env -u LD_PRELOAD "$az_bin" --file "$base_upgrade_img"; then
+        rm -f "$base_upgrade_img" "$base_upgrade_img.part"
+        echo "official Engine OS 5.4.0 base update failed; EngineX $(cat version.txt) will activate once official 5.4.0 is installed" >&2
+        exit 1
+    fi
+fi
 '''
 
 UNINSTALL = r'''#!/bin/sh

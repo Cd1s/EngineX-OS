@@ -25,7 +25,7 @@ var copyUIEnums = map[string][]string{
 	"spotifySource":  uiSpotifySources,
 	"stemsTarget":    uiStemsTargets,
 	"streamSortRole": uiStreamSortRoles, "streamSortOrder": uiStreamSortOrders,
-	"pioneerFx": uiPioneerFxModes, "fxTimeMode": uiFxTimeModes,
+	"pioneerFx": uiPioneerFxModes, "colorFxSlot": uiColorFxSlots, "fxTimeMode": uiFxTimeModes,
 	"deckBarAction": uiDeckBarActions,
 }
 
@@ -73,7 +73,7 @@ func copyUIExport(v uiSettings) map[string]json.RawMessage {
 func copyUISupported(key, board string) bool {
 	c := boardCapabilities(board)
 	switch key {
-	case "upfaderEcho", "pioneerFx", "fxTimeMode", "fxTimeMs":
+	case "upfaderEcho", "pioneerFx", "colorFxSlot", "fxTimeMode", "fxTimeMs":
 		return c.Mixer
 	case "stemsEqMode":
 		return c.StemsEq

@@ -538,9 +538,21 @@ int main(void) {
         prepare();
     }
 
-    // 5g. Sweep FX button slot isolation: default slot=echo only replaces "Dub Echo";
-    //     Filter, Filter Roll, Wash, Reverb, Noise, and None (Bypass) stay 100% stock!
+    // 5g. Sweep FX button slot isolation: default slot=all works immediately on any active Sweep FX button
+    //     (Filter, Dub Echo, Wash, Reverb, Noise) while keeping "None" (Bypass) 100% stock; explicit single-button
+    //     slots isolate ONLY that button (including distinct Wash vs Reverb for PRIME 4 G2).
     cfx_style = SC_PFX_DUB_ECHO;
+    cfx_slot = CFX_SLOT_ALL;
+    static const char *const active_types[] = {"Filter", "Filter Roll", "Dub Echo", "Wash", "Reverb", "Noise"};
+    for (unsigned t = 0; t < sizeof active_types / sizeof *active_types; ++t) {
+        set_ctrl_type(0, active_types[t]);
+        knob(0, 0.90f);
+        assert(!run(ctl[0].spare, 30).stock && cfx_channels[0].dsp_post == 1 && cfx_channels[0].dsp.current);
+        set_ctrl_type(0, "None"); knob(0, 0.50f); settles(0); prepare();
+    }
+    set_ctrl_type(0, "None"); knob(0, 0.90f);
+    assert(run(ctl[0].node, 16).stock && run(ctl[0].spare, 16).stock && !cfx_channels[0].dsp.current);
+    prepare();
     cfx_slot = CFX_SLOT_ECHO;
     static const char *const non_echo_types[] = {"None", "Filter", "Filter Roll", "Wash", "Reverb", "Noise"};
     for (unsigned t = 0; t < sizeof non_echo_types / sizeof *non_echo_types; ++t) {
@@ -561,11 +573,17 @@ int main(void) {
     settles(0);
     assert(run(ctl[0].node, 16).stock && run(ctl[0].spare, 16).stock);
     prepare();
-    // Each selectable slot targets ONLY its own button; "None" (Bypass) stays stock even under CFX_SLOT_ALL.
+    // Each selectable slot targets ONLY its own button (Wash and Reverb are distinct for PRIME 4 G2).
     cfx_slot = CFX_SLOT_WASH;
-    set_ctrl_type(0, "Dub Echo"); knob(0, 0.90f);
+    set_ctrl_type(0, "Reverb"); knob(0, 0.90f);
     assert(run(ctl[0].node, 8).stock && run(ctl[0].spare, 8).stock);
     set_ctrl_type(0, "Wash"); knob(0, 0.90f);
+    assert(!run(ctl[0].spare, 30).stock);
+    set_ctrl_type(0, "None"); knob(0, 0.90f); settles(0); prepare();
+    cfx_slot = CFX_SLOT_REVERB;
+    set_ctrl_type(0, "Wash"); knob(0, 0.90f);
+    assert(run(ctl[0].node, 8).stock && run(ctl[0].spare, 8).stock);
+    set_ctrl_type(0, "Reverb"); knob(0, 0.90f);
     assert(!run(ctl[0].spare, 30).stock);
     set_ctrl_type(0, "None"); knob(0, 0.90f); settles(0); prepare();
     cfx_slot = CFX_SLOT_NOISE;
@@ -579,15 +597,9 @@ int main(void) {
     assert(run(ctl[0].node, 8).stock && run(ctl[0].spare, 8).stock);
     set_ctrl_type(0, "Filter"); knob(0, 0.90f);
     assert(!run(ctl[0].spare, 30).stock);
-    set_ctrl_type(0, "None"); knob(0, 0.90f); settles(0); prepare();
-    cfx_slot = CFX_SLOT_ALL;
-    set_ctrl_type(0, "None"); knob(0, 0.90f);
-    assert(run(ctl[0].node, 16).stock && run(ctl[0].spare, 16).stock);
-    set_ctrl_type(0, "Filter"); knob(0, 0.90f);
-    assert(!run(ctl[0].spare, 30).stock);
     set_ctrl_type(0, "None"); knob(0, 0.50f); settles(0); prepare();
     set_ctrl_type(0, NULL);
-    cfx_slot = CFX_SLOT_ECHO;
+    cfx_slot = CFX_SLOT_ALL;
     cfx_style = 0;
 
     // 5h. SC_PFX_FILTER: Pioneer DJM 24 dB/oct resonant bipolar LPF (CCW) / HPF (CW) on pre-fader node.
@@ -635,6 +647,64 @@ int main(void) {
         assert(rms_cw_hi > 0.25 && rms_cw_lo < rms_cw_hi * 0.08);
     }
     set_ctrl_type(0, NULL);
+    cfx_slot = CFX_SLOT_ALL;
+    cfx_style = 0;
+
+    // 5i. Club-level Color FX wet strength regression (0.70 amplitude burst at half-knob 0.75/0.25):
+    //     Dub Echo and Space must not suffer amt^2 double-attenuation or soft_sat feedback collapse,
+    //     and Spiral / Pitch Echo must deliver strong wet presence without clipping (>1.0).
+    cfx_process_original = (void *)copy_stock_process;
+    {
+        static const struct { int style; double min_tail_ratio; } strength_cases[] = {
+            {SC_PFX_DUB_ECHO, 0.22},
+            {SC_PFX_SPACE, 0.16},
+            {SC_PFX_SPIRAL, 0.25},
+            {SC_PFX_PITCH_ECHO, 0.22},
+        };
+        const double two_pi = 6.283185307179586;
+        for (unsigned cidx = 0; cidx < sizeof strength_cases / sizeof *strength_cases; ++cidx) {
+            int st = strength_cases[cidx].style;
+            cfx_style = st;
+            int post = cfx_is_post(st);
+            static const float half_knobs[2] = {0.25f, 0.75f};
+            for (unsigned side = 0; side < 2; ++side) {
+                knob(0, half_knobs[side]);
+                double burst_e = 0.0, tail_e = 0.0;
+                unsigned burst_n = 0, tail_n = 0;
+                // Feed 640 ms club-level 1 kHz burst (240 blocks * 128 @ 48 kHz = 30720 samples > 24000 delay),
+                // then measure the first 256 ms of decaying tail after silence.
+                for (unsigned b = 0; b < 340; ++b) {
+                    float il[FRAMES], ir[FRAMES], ml[FRAMES], mr[FRAMES], ol[FRAMES], orr[FRAMES];
+                    float *in[2] = {il, ir}, *mid[2] = {ml, mr}, *out[2] = {ol, orr};
+                    int active = b < 240;
+                    for (unsigned i = 0; i < FRAMES; ++i) {
+                        float x = active ? 0.70f * (float)sin(two_pi * 1000.0 * (double)(b * FRAMES + i) / 48000.0) : 0.0f;
+                        il[i] = x; ir[i] = x;
+                        ml[i] = mr[i] = ol[i] = orr[i] = 0.0f;
+                    }
+                    hook_cfx_process(ctl[0].node, 2, in, 2, mid, FRAMES, NULL, NULL);
+                    hook_cfx_process(ctl[0].spare, 2, mid, 2, out, FRAMES, NULL, NULL);
+                    for (unsigned i = 0; i < FRAMES; ++i) {
+                        assert(isfinite(ol[i]) && isfinite(orr[i]) && fabsf(ol[i]) <= 1.0f && fabsf(orr[i]) <= 1.0f);
+                        if (active) { burst_e += (double)il[i] * il[i]; burst_n++; }
+                        else { tail_e += (double)ol[i] * ol[i]; tail_n++; }
+                    }
+                }
+                double ratio = sqrt((tail_e / (double)tail_n) / (burst_e / (double)burst_n));
+                printf("5i style %d (%s, v=%.2f): club tail/dry=%.3f (min %.3f)\n",
+                       st, post ? "post" : "pre", half_knobs[side], ratio, strength_cases[cidx].min_tail_ratio);
+                assert(ratio >= strength_cases[cidx].min_tail_ratio);
+                knob(0, 0.50f);
+                for (unsigned b = 0; b < 40; ++b) {
+                    float z[FRAMES] = {0}, *zp[2] = {z, z};
+                    hook_cfx_process(ctl[0].node, 2, zp, 2, zp, FRAMES, NULL, NULL);
+                    hook_cfx_process(ctl[0].spare, 2, zp, 2, zp, FRAMES, NULL, NULL);
+                }
+                prepare();
+            }
+        }
+    }
+    cfx_process_original = (void *)stock_process;
     cfx_slot = CFX_SLOT_ECHO;
     cfx_style = 0;
 
@@ -653,14 +723,20 @@ int main(void) {
 #endif
     f = fopen(conf, "w"); fputs("pioneer_fx=dub_echo\n", f); fclose(f);
     cfx_style = 0;
-    cfx_slot = CFX_SLOT_ALL;
+    cfx_slot = CFX_SLOT_ECHO;
     lim_start_poll();
     usleep(250000);
     assert(__atomic_load_n(&cfx_style, __ATOMIC_RELAXED) == SC_PFX_DUB_ECHO);
+    assert(__atomic_load_n(&cfx_slot, __ATOMIC_RELAXED) == CFX_SLOT_ALL);
+    f = fopen(conf, "w"); fputs("pioneer_fx=dub_echo\ncolor_fx_slot=echo\n", f); fclose(f);
+    usleep(250000);
     assert(__atomic_load_n(&cfx_slot, __ATOMIC_RELAXED) == CFX_SLOT_ECHO);
     f = fopen(conf, "w"); fputs("pioneer_fx=dub_echo\ncolor_fx_slot=wash\n", f); fclose(f);
     usleep(250000);
     assert(__atomic_load_n(&cfx_slot, __ATOMIC_RELAXED) == CFX_SLOT_WASH);
+    f = fopen(conf, "w"); fputs("pioneer_fx=dub_echo\ncolor_fx_slot=reverb\n", f); fclose(f);
+    usleep(250000);
+    assert(__atomic_load_n(&cfx_slot, __ATOMIC_RELAXED) == CFX_SLOT_REVERB);
     f = fopen(conf, "w"); fputs("pioneer_fx=dub_echo\ncolor_fx_slot=all\n", f); fclose(f);
     usleep(250000);
     assert(__atomic_load_n(&cfx_slot, __ATOMIC_RELAXED) == CFX_SLOT_ALL);

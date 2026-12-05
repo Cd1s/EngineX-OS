@@ -1080,16 +1080,18 @@ enum {
     CFX_TYPE_UNKNOWN = 0, /* synthetic unit-test control with NULL/empty std::string */
     CFX_TYPE_NONE    = 1, /* "None" (Sweep FX bypassed) */
     CFX_TYPE_FILTER  = 2, /* "Filter" / "Filter Roll" */
-    CFX_TYPE_WASH    = 3, /* "Wash" / "Reverb" */
+    CFX_TYPE_WASH    = 3, /* "Wash" */
     CFX_TYPE_ECHO    = 4, /* "Dub Echo" */
     CFX_TYPE_NOISE   = 5, /* "Noise" */
+    CFX_TYPE_REVERB  = 6, /* "Reverb" (PRIME 4 G2 physical Reverb button) */
 };
 enum {
-    CFX_SLOT_ECHO   = 0, /* default: only ECHO ("Dub Echo") plays Color FX Style; FILTER/NOISE/WASH stay stock */
-    CFX_SLOT_WASH   = 1,
-    CFX_SLOT_NOISE  = 2,
-    CFX_SLOT_FILTER = 3,
-    CFX_SLOT_ALL    = 4,
+    CFX_SLOT_ALL    = 0, /* default: any active Sweep FX button (except None/Bypass) plays Color FX Style */
+    CFX_SLOT_ECHO   = 1,
+    CFX_SLOT_WASH   = 2,
+    CFX_SLOT_NOISE  = 3,
+    CFX_SLOT_FILTER = 4,
+    CFX_SLOT_REVERB = 5,
 };
 static int cfx_installed, cfx_style, cfx_slot; /* cfx_style: pioneer_fx=, cfx_slot: color_fx_slot= */
 static void *cfx_value_original, *cfx_process_original;
@@ -1116,14 +1118,16 @@ static float cfx_amount(float v) {
 static int cfx_is_post(int style) { return style == SC_PFX_DUB_ECHO || style == SC_PFX_SPACE; }
 static int cfx_uses_knob_time(int style) { return style == SC_PFX_DUB_ECHO || style == SC_PFX_SPACE || style == SC_PFX_FILTER; }
 static int cfx_parse_slot(const char *s) {
-    if (!s) return CFX_SLOT_ECHO;
+    if (!s) return CFX_SLOT_ALL;
     while (*s == ' ' || *s == '\t') ++s;
     size_t n = strcspn(s, " \t\r\n");
+    if (n == 4 && !memcmp(s, "echo", 4)) return CFX_SLOT_ECHO;
     if (n == 4 && !memcmp(s, "wash", 4)) return CFX_SLOT_WASH;
     if (n == 5 && !memcmp(s, "noise", 5)) return CFX_SLOT_NOISE;
     if (n == 6 && !memcmp(s, "filter", 6)) return CFX_SLOT_FILTER;
+    if (n == 6 && !memcmp(s, "reverb", 6)) return CFX_SLOT_REVERB;
     if (n == 3 && !memcmp(s, "all", 3)) return CFX_SLOT_ALL;
-    return CFX_SLOT_ECHO;
+    return CFX_SLOT_ALL;
 }
 /* SweepFxControl stores its active effect name as a libstdc++ std::string at +0x20/+0x24 (armhf)
  * or +0x40/+0x48 (aarch64), updated in SweepFxControl::setType before calling vtable slot 4
@@ -1140,7 +1144,8 @@ static int cfx_parse_control_type(const void *control) {
     if (n == 4 && !memcmp(p, "None", 4)) return CFX_TYPE_NONE;
     if (n == 8 && !memcmp(p, "Dub Echo", 8)) return CFX_TYPE_ECHO;
     if ((n == 6 && !memcmp(p, "Filter", 6)) || (n == 11 && !memcmp(p, "Filter Roll", 11))) return CFX_TYPE_FILTER;
-    if ((n == 4 && !memcmp(p, "Wash", 4)) || (n == 6 && !memcmp(p, "Reverb", 6))) return CFX_TYPE_WASH;
+    if (n == 4 && !memcmp(p, "Wash", 4)) return CFX_TYPE_WASH;
+    if (n == 6 && !memcmp(p, "Reverb", 6)) return CFX_TYPE_REVERB;
     if (n == 5 && !memcmp(p, "Noise", 5)) return CFX_TYPE_NOISE;
     return CFX_TYPE_NONE;
 }
@@ -1152,8 +1157,9 @@ static int cfx_slot_matches(int slot, int type) {
         case CFX_SLOT_WASH:   return type == CFX_TYPE_WASH;
         case CFX_SLOT_NOISE:  return type == CFX_TYPE_NOISE;
         case CFX_SLOT_FILTER: return type == CFX_TYPE_FILTER;
-        case CFX_SLOT_ALL:    return 1;
-        default:              return type == CFX_TYPE_ECHO;
+        case CFX_SLOT_REVERB: return type == CFX_TYPE_REVERB;
+        case CFX_SLOT_ALL:
+        default:              return 1;
     }
 }
 static void hook_cfx_value(void *control, float v) {
@@ -1226,9 +1232,23 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
     if (want_post ? main : !main) return;
     c->dsp_post = want_post;
     float time = cfx_uses_knob_time(style) ? sc_pfx_unit(v) : 0.5f;
-    float wet = (style == SC_PFX_FILTER) ? (amount < 0.08f ? amount * (1.0f / 0.08f) : 1.0f) : amount;
+    float wet;
+    float param = 0.5f;
+    if (style == SC_PFX_FILTER) {
+        wet = amount < 0.08f ? amount * (1.0f / 0.08f) : 1.0f;
+    } else if (cfx_is_post(style)) {
+        /* Dub Echo and Space already shape wet depth & dry ducking from bipolar knob `time`;
+         * ramp outer wet to 1.0 over 0..35% travel so the knob isn't double-attenuated (amt^2). */
+        wet = amount < 0.35f ? amount * (1.0f / 0.35f) : 1.0f;
+    } else {
+        /* Spiral / Pitch Echo / Slip Roll: concave DJM-style wet curve (75% wet at half knob)
+         * and bold feedback scaling (0.65..0.82) matching classic Pioneer Color FX presence. */
+        float rem = 1.0f - amount;
+        wet = 1.0f - rem * rem;
+        param = 0.72f + 0.24f * amount;
+    }
     c->dsp_time = time;
-    (void)sc_pfx_process(&c->dsp, out[0], out[1], (unsigned)frames, style, time, 0.5f, wet);
+    (void)sc_pfx_process(&c->dsp, out[0], out[1], (unsigned)frames, style, time, param, wet);
 }
 
 /* Ordinary worker only: clears the Color FX banks and publishes the marker the UI pack and
@@ -1459,7 +1479,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
         return;
     had_settings = have_settings;
     if (have_settings) previous = st;
-    int on = 0, gain = 0, led = 100, btout = 0, dprot = 1, style = 0, slot = CFX_SLOT_ECHO;
+    int on = 0, gain = 0, led = 100, btout = 0, dprot = 1, style = 0, slot = CFX_SLOT_ALL;
     int phono_a = SC_PHONO_LINE, phono_b = SC_PHONO_LINE;
     struct sc_ms_config timing = {500, 0};
     FILE *f = fopen(spath, "r");

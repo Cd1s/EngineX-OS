@@ -26,15 +26,14 @@ int main(void) {
             }
         }
 #ifndef PX_HEADER_BASELINE
-        /* Refreshed for the fresh-bank snap (time and parameter start at the target on a bank's
-         * first take, not ramped up from 0): modes 1, 2, 4 and 5 moved, Slip Roll (3) did not.
-         * The gcc < 14 AArch64 row predates that change and still needs a refresh on such a host. */
+        /* Refreshed for Color FX / PX club-level soft-clip voicing (Spiral, Pitch Echo, Dub Echo, Space);
+         * Slip Roll (mode 3) is unchanged. The gcc < 14 AArch64 row needs a refresh on such a host. */
 #if defined(__arm__) || defined(GOLDEN_FP_OFF)
-        static const uint64_t expected[] = {UINT64_C(0x1d4d572573ac1709),UINT64_C(0xf31fdf5e69d00bef),UINT64_C(0x961440d4a910c858),UINT64_C(0x0136ee8d05c5efed),UINT64_C(0x945d52e64a585a63)};
+        static const uint64_t expected[] = {UINT64_C(0x3b23bbae06c9f7e9),UINT64_C(0x1c30e3f936a4e885),UINT64_C(0x961440d4a910c858),UINT64_C(0xc66c2842e30f814a),UINT64_C(0x7f3df92b104fc992)};
 #elif defined(__GNUC__) && __GNUC__ < 14
         static const uint64_t expected[] = {UINT64_C(0xc95f7fdf087972c7),UINT64_C(0x15950e3e846bebaf),UINT64_C(0x65a48b655db1f960),UINT64_C(0xc69631c12bc70f9a),UINT64_C(0x493828d77ea34974)};
 #else
-        static const uint64_t expected[] = {UINT64_C(0x2b0accf80c84131c),UINT64_C(0x1e1ba959df9baeaa),UINT64_C(0x65a48b655db1f960),UINT64_C(0xeef0d3809f070303),UINT64_C(0xe6646122393db646)};
+        static const uint64_t expected[] = {UINT64_C(0x01e9793add78ef9c),UINT64_C(0xa442fe20aa2e5ecb),UINT64_C(0x65a48b655db1f960),UINT64_C(0xc5fbc58bbf302e3c),UINT64_C(0xca87457ed034fb5b)};
 #endif
         if (hash != expected[mode - 1]) return 1;
 #endif

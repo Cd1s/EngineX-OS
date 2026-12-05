@@ -61,7 +61,8 @@
   - **Roll 隐藏三连音与自定义 Pad Mode 按键 1–4**：新增 `隐藏 Roll 三连音 (1/4T, 1/2T)` 开关（重启后切换为纯 `1/32`–`4` 拍直拍），并支持在碟机设置与 Web 控制台自定义 4 个打击垫模式键（默认 / Hot Cue / Saved Loop / Auto Loop / Roll / Slicer / Slicer Loop / Sampler / Stems / Beat Jump）。
 - **Wi-Fi 与网络调优**：优化系统网络栈与 Wi-Fi 参数，改善在线流媒体与远程同步传输表现。
 - **Stems 纯开源加速（Plan A）**：升级开源分轨管线与 `aac2` 编码支持（纯开源实现，绝不捆绑、提取、分发或硬编码下载专有 inMusic / zplane `stems-processor` 二进制或模型权重）。
-- **发布产物精简与二代 5.4.0 BuildID 安全校验（#215）**：彻底退役 legacy `*-Data-Bundle.tar.gz`，精简为 20 个干净发布工件（16 个 `*-Update.img` + 4 个 `EngineX-Installer`）；二代机启动激活新增 5.4.0 BuildID 安全校验。
+- **发布产物精简、二代机一键自动升官方 `5.4.0` 底座与 `/data` 扩容兜底（#215）**：彻底退役 legacy `*-Data-Bundle.tar.gz`，精简为 20 个干净发布工件（16 个 `*-Update.img` + 4 个 `EngineX-Installer`）。已在运行 EngineX `5.3.0.x` 的全系 8 款二代机无需电脑或重刷，直接在屏幕点在线升级（OTA）即可自动从 U 盘或官方 CDN 拉取并 SHA-256 校验官方 Engine OS `5.4.0` 底座、自动升底并直接进入 EngineX `5.4.0.1`（保留全部音乐、曲库与设置）；开机激活新增 `5.4.0` BuildID 安全校验，并在旧底跳过激活时也会触发 `#244` `/data` 自动扩容，避免满盘导致 `Folder` 视图无歌或空间不足。
+- **Color FX 默认全槽生效、控制中心快捷切换与设置排版修复**：`Color FX 触发按键` 默认改为 `全部`（开箱即可在 `Filter` / `Echo` / `Wash` / `Noise` 及 `PRIME 4 G2` 的 `Reverb` 槽位生效，选 `None` 时仍保持原厂直通），在下拉控制中心新增 `Color FX` 快捷磁贴（`<` / 弹窗选择全部 7 种风格与 6 种触发槽位 / `>`），修复宽屏与窄屏下 `ListEntry` 选项与标题重叠乱码，同时修复 Windows 安装器 UTF-8 控制台乱码与 Web 控制台输入框挤压文字。
 
 ---
 
@@ -189,7 +190,7 @@
 
 ### 3. 二代机——统一 `*-Update.img` 与屏幕在线升级（OTA）
 
-二代机先升级到官方 Engine OS `5.4.0+` 并用 `EngineX-Installer` 解锁一次后（或已在已解锁的 EngineX 上运行），即可将下方 `*-Update.img` 放入 FAT32/exFAT U 盘升级，或在联网后点 **设置 → 关于 / 更新 → 更新** 在线升级（`5.4.0.1` 已彻底退役 legacy `*-Data-Bundle.tar.gz`，#215；Release 精简为 20 个统一工件：`16` 个 `*-Update.img` + `4` 个 `EngineX-Installer`）：
+原厂二代机先升级到官方 Engine OS `5.4.0+` 并用 `EngineX-Installer` 解锁一次后，即可将下方 `*-Update.img` 放入 FAT32/exFAT U 盘升级，或在联网后点 **设置 → 关于 / 更新 → 更新** 在线升级。已在运行 EngineX `5.3.0.x` 的二代机直接点屏幕 **设置 → 关于 / 更新 → 更新** 即可——`5.4.0.1` 会自动下载、SHA-256 校验并一并刷入官方 Engine OS `5.4.0` 底座（无需接电脑，不丢数据；U 盘放有官方 `<PREFIX>-5.4.0-Update.img` 也可离线完成）。`5.4.0.1` 已彻底退役 legacy `*-Data-Bundle.tar.gz`（#215），Release 精简为 20 个统一工件（`16` 个 `*-Update.img` + `4` 个 `EngineX-Installer`）：
 
 - **Denon DJ SC LIVE 4**：[`SCLIVE4-5.4.0.1-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SCLIVE4-5.4.0.1-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img)
 - **Denon DJ SC LIVE 2**：[`SCLIVE2-5.4.0.1-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SCLIVE2-5.4.0.1-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img)
