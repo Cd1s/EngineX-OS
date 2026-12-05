@@ -3,10 +3,12 @@ package providers
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -111,5 +113,73 @@ func TestSMBNASFolderNamedRoot(t *testing.T) {
 	tracks, err := p.Tracks(context.Background(), lists[1].ID)
 	if err != nil || len(tracks) != 1 || tracks[0].Title != "a" || tracks[0].ID != "root/a.mp3" || tracks[0].Album != "root" {
 		t.Fatalf("folder named root is confused with the root playlist: %+v %v", tracks, err)
+	}
+}
+
+func TestSMBNASListsNestedFoldersAndSkipsHousekeeping(t *testing.T) {
+	s := testsmb.Start(t)
+	write := func(rel string) {
+		full := filepath.Join(s.Root, filepath.FromSlash(rel))
+		os.MkdirAll(filepath.Dir(full), 0700)
+		os.WriteFile(full, []byte("ID3 fixture"), 0600)
+	}
+	write("House/Artist B/Album/b.mp3")
+	write("House/Artist/Album/a.mp3")
+	write("House/Artist/Album/._a.mp3")
+	write("House/Artist/Album/@eaDir/a.mp3/SYNOAUDIO.jpg")
+	write("House/Artist/Album/@eaDir/cover.mp3") // within the walk's depth: listed if @eaDir were walked
+	write("House/Artist/notes.txt")
+	write("#recycle/old.mp3")
+	write("@eaDir/x.mp3")
+	write(".Trashes/y.mp3")
+	write("Empty/readme.txt")
+	p := NewSelfHostedProvider(NASConfig{Protocol: "smb", URL: s.URL, Username: s.User, Password: s.Password}, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	lists, err := p.Playlists(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, l := range lists {
+		got = append(got, fmt.Sprintf("%s:%d", l.Title, l.Count))
+	}
+	// Top-level folders stay listed; deeper ones only when they hold audio.
+	want := "Root:0 Empty:0 House:0 House/Artist/Album:1 House/Artist B/Album:1"
+	if strings.Join(got, " ") != want {
+		t.Fatalf("playlists = %q, want %q", strings.Join(got, " "), want)
+	}
+	tracks, err := p.Tracks(ctx, lists[3].ID)
+	if err != nil || len(tracks) != 1 || tracks[0].ID != "House/Artist/Album/a.mp3" {
+		t.Fatalf("nested folder tracks: %+v %v", tracks, err)
+	}
+	fresh := NewSelfHostedProvider(NASConfig{Protocol: "smb", URL: s.URL, Username: s.User, Password: s.Password}, nil)
+	if hits, err := fresh.Search(ctx, "b.mp3"); err != nil || len(hits) != 1 || hits[0].ID != "House/Artist B/Album/b.mp3" {
+		t.Fatalf("search below the root: %+v %v", hits, err)
+	}
+	// The deck asks for the list page by page: later pages reuse the walk instead of redoing it.
+	s.Stop()
+	if again, err := p.Playlists(ctx); err != nil || len(again) != len(lists) {
+		t.Fatalf("second page walked the share again: %+v %v", again, err)
+	}
+}
+
+func TestSMBNASWalkLimitKeepsTopLevelFolders(t *testing.T) {
+	s := testsmb.Start(t)
+	for _, d := range []string{"A", "B", "C"} {
+		os.MkdirAll(filepath.Join(s.Root, d), 0700)
+		os.WriteFile(filepath.Join(s.Root, d, "t.mp3"), []byte("ID3 fixture"), 0600)
+	}
+	old := smbWalkFolders
+	smbWalkFolders = 2 // the root and A
+	defer func() { smbWalkFolders = old }()
+	p := NewSelfHostedProvider(NASConfig{Protocol: "smb", URL: s.URL, Username: s.User, Password: s.Password}, nil)
+	lists, err := p.Playlists(context.Background())
+	var got []string
+	for _, l := range lists {
+		got = append(got, fmt.Sprintf("%s:%d", l.Title, l.Count))
+	}
+	if err != nil || strings.Join(got, " ") != "Root:0 A:1 B:0 C:0" {
+		t.Fatalf("cut-short walk = %q %v, want B and C listed but not read", strings.Join(got, " "), err)
 	}
 }
