@@ -555,9 +555,16 @@ func CleanWriteBackLeftovers(mount string) int {
 	return CleanWriteBackLeftoversCtxKeys(context.Background(), mount, exportKeys())
 }
 
-// CleanWriteBackLeftoversWithKeys uses the session's warm key cache when it validates a staged
-// OneLibrary recovery copy.
+// CleanWriteBackLeftoversWithKeys is used by discovery outside the volume's
+// transaction. Leave an active writer's staging area alone; its own commit
+// removes the marker. The pre-mount caller uses the context entry point
+// from within its existing volume transaction.
 func CleanWriteBackLeftoversWithKeys(mount string, keys *rekordbox.KeyCache) int {
+	unlock, err := rbstate.LockVolume(mount, 0)
+	if err != nil {
+		return 0
+	}
+	defer unlock()
 	return CleanWriteBackLeftoversCtxKeys(context.Background(), mount, keys)
 }
 
