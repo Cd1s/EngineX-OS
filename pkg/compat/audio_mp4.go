@@ -134,6 +134,8 @@ func mp4AudioHeader(r io.ReaderAt, start, end int64) (AudioInfo, error) {
 			continue
 		}
 		info := AudioInfo{Format: "aac", SampleRate: int(rate), Channels: channels, Samples: samples, Duration: float64(samples) / float64(rate), StartOffsetSamples: prime}
+		info.Timeline.MP4 = readMP4Timing(r, start, end)
+		info.Timeline.Parsed = info.Timeline.MP4.OK
 		return info, nil
 	}
 	return AudioInfo{}, nil
@@ -260,9 +262,11 @@ type MP4Timing struct {
 }
 
 // ReadMP4Timing reads MP4Timing from container headers only.
-func ReadMP4Timing(r io.ReaderAt, size int64) MP4Timing {
+func ReadMP4Timing(r io.ReaderAt, size int64) MP4Timing { return readMP4Timing(r, 0, size) }
+
+func readMP4Timing(r io.ReaderAt, start, end int64) MP4Timing {
 	var t MP4Timing
-	moov := mp4AudioFind(r, mp4AudioBox{data: 0, end: size}, "moov")
+	moov := mp4AudioFind(r, mp4AudioBox{data: start, end: end}, "moov")
 	var last [1]byte
 	if moov.name == "" || !mp4AudioRead(r, moov, moov.end-moov.data-1, last[:]) {
 		return t

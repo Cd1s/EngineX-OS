@@ -28,6 +28,7 @@ import (
 
 	"github.com/Cd1s/EngineX-OS/pkg/compat"
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
+	"github.com/Cd1s/EngineX-OS/pkg/offsetengine"
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
 	"github.com/Cd1s/EngineX-OS/pkg/rekordbox"
 	_ "modernc.org/sqlite"
@@ -2141,7 +2142,7 @@ func trackRekordboxOffset(r *compat.Resolver, trackPath string) (float64, bool) 
 	if (strings.HasSuffix(lower, ".mp3") || compat.IsMP4AudioPath(lower)) && info.SampleRate <= 0 {
 		return 0, false
 	}
-	return float64(info.RekordboxOffset()), true
+	return float64(offsetengine.RekordboxOffset(info)), true
 }
 
 // anlzBase is an analysis path without its extension, if it is a relative path in USBANLZ.

@@ -5,11 +5,13 @@ import (
 	"encoding/binary"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/Cd1s/EngineX-OS/internal/testfixture"
 	"github.com/Cd1s/EngineX-OS/pkg/compat"
+	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
 )
 
 const fixtures = "../../internal/audioheader/testdata"
@@ -224,5 +226,58 @@ func TestPVBRWitness(t *testing.T) {
 	}
 	if _, ok := p.TagFrameCounted(f, 100); ok {
 		t.Fatal("a total that fits neither reading must not decide")
+	}
+}
+
+// appliedTable is RekordboxToEngine's applied offset for one file of every class the rules know, legacy chosen so
+// that it differs from the engine's value (999999): an entry shows 999999 where the engine defers to legacy.
+func appliedTable() string {
+	var b strings.Builder
+	mp3 := func(tag, enc string, delay bool) Facts {
+		return Facts{Format: "mp3", SampleRate: 44100, Tag: tag, F: map[bool]int{true: 1152, false: 0}[tag != ""],
+			Encoder: enc, Family: family(enc), D: map[bool]int{true: 576, false: 0}[delay], DelayField: delay}
+	}
+	cases := []Facts{
+		mp3("Info", "LAME3.100", true), mp3("Xing", "LAME3.100", true), mp3("Info", "Lavc61.19", true),
+		mp3("Xing", "Lavc61.19", true), mp3("Info", "Lavf58.76", true), mp3("Xing", "", false),
+		mp3("Info", "iTunes12.", false), mp3("Info", "Lame3.100", false), mp3("VBRI", "", false), mp3("", "", false),
+		{Format: "aac", MP4: compat.MP4Timing{OK: true, SMPBPriming: 2112}},
+		{Format: "aac", MP4: compat.MP4Timing{OK: true, ElstPriming: 1024}},
+		{Format: "wav"}, {Format: "flac"}, {Format: "aiff"},
+	}
+	for _, f := range cases {
+		if f.Tag == "VBRI" {
+			f.Family = ""
+		}
+		d := RekordboxToEngine(f, 999999)
+		b.WriteString(f.Class() + "=" + strconv.Itoa(d.Delta) + ";")
+	}
+	return b.String()
+}
+
+// The applied offsets are part of every staged track (rbstate.Rules). Changing what the engine applies must raise
+// Rules (and SC_RBS_RULES) in the same commit, so already-imported sticks are converted again exactly once; then
+// update both pins here.
+func TestAppliedOffsetsArePinnedToRules(t *testing.T) {
+	const pinnedRules = 7
+	const pinned = "mp3:Info:LAME=2257;mp3:Xing:LAME=2257;mp3:Info:Lavc=999999;mp3:Xing:Lavc=999999;" +
+		"mp3:Info:Lavf=999999;mp3:Xing:none=1152;mp3:Info:iTunes=999999;mp3:Info:Lame=999999;mp3:VBRI:none=999999;" +
+		"mp3:none:none=0;aac:smpb=999999;aac:elst=999999;wav=0;flac=999999;aiff=999999;"
+	if got := appliedTable(); got != pinned || rbstate.Rules != pinnedRules {
+		t.Fatalf("applied offsets or Rules changed without updating the pins:\n got %s (Rules %d)\nwant %s (Rules %d)",
+			got, rbstate.Rules, pinned, pinnedRules)
+	}
+}
+
+// A hand-built AudioInfo (no header facts) must keep its legacy offset: TestRbxApplyHeaderUsesInfoLinkTimeline in
+// pkg/webui builds one with RekordboxOffsetSamples 1105 and no Timeline facts.
+func TestFactlessAudioInfoKeepsLegacy(t *testing.T) {
+	info := compat.AudioInfo{Format: "mp3", SampleRate: 44100, StartOffsetSamples: 2257, RekordboxOffsetSamples: 1105}
+	if got := RekordboxOffset(info); got != 1105 {
+		t.Fatalf("RekordboxOffset = %d, want the legacy 1105", got)
+	}
+	aac := compat.AudioInfo{Format: "aac", SampleRate: 44100, StartOffsetSamples: 2112}
+	if got := RekordboxOffset(aac); got != 2112 {
+		t.Fatalf("AAC RekordboxOffset = %d, want the legacy 2112", got)
 	}
 }

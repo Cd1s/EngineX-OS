@@ -1,6 +1,9 @@
 package offsetengine
 
-import "fmt"
+import (
+	"fmt"
+	"strconv"
+)
 
 // Result is the offset between two timelines for one file.
 type Result struct {
@@ -62,4 +65,13 @@ func RekordboxToEngine(f Facts, legacy int) Decision {
 		d.Delta, d.Applied = r.Delta, "engine"
 	}
 	return d
+}
+
+// TrimOf is t's trim of f as a decimal string, or "" when t has no usable rule for f's class (open or missing).
+func TrimOf(t Timeline, f Facts) string {
+	r, ok := t.rule(f.Class())
+	if !ok || r.Status == Open {
+		return ""
+	}
+	return strconv.Itoa(trim(r.Trim, f))
 }

@@ -21,7 +21,6 @@ import (
 	"os"
 	"strings"
 
-	"github.com/Cd1s/EngineX-OS/internal/audioheader"
 	"github.com/Cd1s/EngineX-OS/pkg/compat"
 )
 
@@ -119,37 +118,46 @@ func Probe(path string) (Facts, error) {
 	return ProbeReader(f, st.Size(), path)
 }
 
+// FactsOf builds Facts from what compat's header parse already read (no further I/O).
+func FactsOf(info compat.AudioInfo) Facts {
+	tl := info.Timeline
+	f := Facts{Format: info.Format, SampleRate: info.SampleRate}
+	if (info.Format == "mp3" || info.Format == "aac") && !tl.Parsed {
+		// No facts were read (a hand-built or partial AudioInfo): no class, so the caller's legacy value stands.
+		f.Format = ""
+		return f
+	}
+	switch info.Format {
+	case "mp3":
+		f.Tag, f.F, f.Encoder = tl.Tag, tl.TagFrameSamples, tl.Encoder
+		if tl.Tag == "Xing" || tl.Tag == "Info" {
+			f.Family = family(tl.Encoder)
+		}
+		f.D, f.DelayField = tl.EncoderDelay, tl.DelayField
+		f.TagCRC, f.CRCProtected = tl.TagCRC, tl.CRCProtected
+	case "aac":
+		f.MP4 = tl.MP4
+	}
+	return f
+}
+
+// RekordboxOffset is the rekordbox-to-Engine offset of the file info describes: the engine's Delta where its rules
+// allow, else info.RekordboxOffset() (see RekordboxToEngine).
+func RekordboxOffset(info compat.AudioInfo) int {
+	return RekordboxToEngine(FactsOf(info), info.RekordboxOffset()).Delta
+}
+
 // ProbeReader reads Facts from r (of the given size); nameHint gives the extension.
 func ProbeReader(r io.ReaderAt, size int64, nameHint string) (Facts, error) {
 	info, err := compat.AudioHeaderReader(r, size, nameHint)
 	if err != nil {
 		return Facts{}, err
 	}
-	fa := Facts{Format: info.Format, SampleRate: info.SampleRate}
-	switch info.Format {
-	case "mp3":
-		m, err := audioheader.ReadMP3(io.NewSectionReader(r, 0, size), size)
-		if err != nil {
-			return Facts{}, err
-		}
-		fa.Tag, fa.F, fa.Encoder = m.Tag, m.TagFrameSamples, m.Encoder
-		if m.Tag == "Xing" || m.Tag == "Info" {
-			fa.Family = family(m.Encoder)
-		}
-		fa.D, fa.DelayField = m.EncoderDelay, m.LAMEApplied
-		fa.TagCRC, fa.CRCProtected = m.TagCRC, m.CRCProtected
-	case "aac", "":
-		if compat.IsMP4AudioPath(nameHint) {
-			fa.MP4 = compat.ReadMP4Timing(r, size)
-			if fa.MP4.OK && fa.MP4.Codec == "alac" {
-				fa.Format = "alac"
-			} else if fa.MP4.OK && fa.MP4.Codec == "mp4a" {
-				fa.Format = "aac"
-				if fa.SampleRate == 0 {
-					fa.SampleRate = fa.MP4.SampleRate
-				}
-			}
+	f := FactsOf(info)
+	if f.Format == "" && compat.IsMP4AudioPath(nameHint) {
+		if t := compat.ReadMP4Timing(r, size); t.OK && t.Codec == "alac" {
+			f.Format, f.MP4, f.SampleRate = "alac", t, t.SampleRate
 		}
 	}
-	return fa, nil
+	return f, nil
 }
