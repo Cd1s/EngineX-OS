@@ -355,6 +355,12 @@ func (s *DBServer) serve(c net.Conn, port uint16) {
 		if !introduced {
 			return
 		}
+		if m.kind == 0x3007 {
+			if reply(0x4000) != nil {
+				return
+			}
+			continue
+		}
 		valid := len(m.args) > 0
 		for _, f := range m.args {
 			valid = valid && f.tag == 0x11

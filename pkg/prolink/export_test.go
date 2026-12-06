@@ -329,6 +329,10 @@ func TestExportDBServerAndNFS(t *testing.T) {
 	if dbResponse(t, c).kind != 0x4000 || dbResponse(t, c).kind != 0x4000 {
 		t.Fatal("menu setup")
 	}
+	_, _ = c.Write(dbRequest(101, 0x3007))
+	if m := dbResponse(t, c); m.kind != 0x4000 || len(m.args) != 0 {
+		t.Fatalf("empty menu reply: %+v", m)
+	}
 	_, _ = c.Write(dbRequest(102, 0x3000, 0x01010301, 0, 2, 0, 2, 0))
 	if dbResponse(t, c).kind != 0x4001 || dbResponse(t, c).args[6].n != 0x84 || dbResponse(t, c).args[6].n != 0x83 || dbResponse(t, c).kind != 0x4201 {
 		t.Fatal("interleaved submenu replaced root")
