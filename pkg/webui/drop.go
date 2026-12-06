@@ -245,19 +245,7 @@ func saveDrop(drive, dir, name string, src io.Reader) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	ext := filepath.Ext(name)
-	stem := strings.TrimSuffix(name, ext)
-	for i := 1; i < 1000; i++ {
-		final := name
-		if i > 1 {
-			final = fmt.Sprintf("%s (%d)%s", stem, i, ext)
-		}
-		// shortcut: check-then-rename can race a second upload of the same name; FAT has no link(2) to make it atomic.
-		if _, err := os.Lstat(filepath.Join(dir, final)); errors.Is(err, os.ErrNotExist) {
-			return final, os.Rename(tmp.Name(), filepath.Join(dir, final))
-		}
-	}
-	return "", errors.New("too many files with this name")
+	return publishDrop(tmp.Name(), dir, name, renameDropNoReplace, os.Link)
 }
 
 type dropResult struct {
