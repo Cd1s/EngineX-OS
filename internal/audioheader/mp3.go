@@ -72,6 +72,12 @@ type MP3Info struct {
 	// start trimmed by pkg/analyzer.
 	RekordboxOffsetSamples int
 	OffsetClass            string // "", "xing:<samples>", or "lame:<samples>"
+
+	// Structural facts for pkg/offsetengine. They do not change any value above.
+	TagFrameSamples int    // samples of the leading Xing/Info/VBRI tag frame (0 when there is none)
+	CRCProtected    bool   // the first frame header has the MPEG CRC flag set
+	TagCRC          string // LAME-style tag CRC: "valid", "valid190" (FFmpeg mp3enc's fixed 190 bytes), "invalid", or "" without an extension
+	VBRIDelay       int    // the VBRI header's delay field (unused by FFmpeg)
 }
 
 type mpegHeader struct {
@@ -283,6 +289,7 @@ func ReadMP3(r io.ReadSeeker, size int64) (MP3Info, error) {
 		return MP3Info{}, err
 	}
 	if f, ok := decodeMPEGHeader(binary.BigEndian.Uint32(firstHdr[:])); ok && f.layer == 3 && off+int64(f.frameSize) <= size {
+		info.CRCProtected = binary.BigEndian.Uint32(firstHdr[:])&0x10000 == 0
 		frame := make([]byte, f.frameSize)
 		copy(frame, firstHdr[:])
 		if _, err := io.ReadFull(r, frame[4:]); err != nil {
@@ -345,6 +352,9 @@ func ReadMP3(r io.ReadSeeker, size int64) (MP3Info, error) {
 					info.LAMEApplied = true
 					lameSkip = info.EncoderDelay + lameDecoderPad
 				}
+				if p+36 <= len(frame) {
+					info.TagCRC = lameTagCRC(frame, p)
+				}
 			}
 			if frames != 0 || headerFilesize != 0 {
 				info.HasXing = true
@@ -377,6 +387,7 @@ func ReadMP3(r io.ReadSeeker, size int64) (MP3Info, error) {
 				vbriBytes >= vbriFrames*minFrame &&
 				uint64(vbriFrames)*uint64(f.spf)/uint64(f.sampleRate) <= 1e7 {
 				info.Tag = "VBRI"
+				info.VBRIDelay = int(binary.BigEndian.Uint16(frame[42:44]))
 				vbrFrame = f
 				frames = uint32(vbriFrames)
 				off += int64(f.frameSize)
@@ -477,6 +488,10 @@ func finalizeMP3Info(info MP3Info, audio mpegHeader, vbrKbps, xingSkip, lameSkip
 			info.Duration = float64(info.Samples) / float64(audio.sampleRate)
 		}
 	}
+	info.TagFrameSamples = 0
+	if info.HasXing || info.Tag == "VBRI" {
+		info.TagFrameSamples = audio.spf // the tag frame has the stream's MPEG version, so its frame length
+	}
 	info.StartOffsetSamples = xingSkip + lameSkip
 	if info.LAMEApplied && !strings.HasPrefix(info.Encoder, "LAME") {
 		info.RekordboxOffsetSamples = lameSkip
@@ -491,4 +506,39 @@ func finalizeMP3Info(info MP3Info, audio mpegHeader, vbrKbps, xingSkip, lameSkip
 		}
 	}
 	return info
+}
+
+// lameTagCRC checks the 16-bit tag CRC at ext+34 of a Xing/Info frame. LAME covers every byte before the CRC field;
+// FFmpeg's mp3enc covers a fixed 190 bytes (with the field still zero), which differs for mono and MPEG-2 frames.
+func lameTagCRC(frame []byte, ext int) string {
+	stored := binary.BigEndian.Uint16(frame[ext+34 : ext+36])
+	if crc16ARC(frame[:ext+34], 0) == stored {
+		return "valid"
+	}
+	if len(frame) >= 190 {
+		var buf [190]byte
+		copy(buf[:], frame[:190])
+		if ext+36 <= 190 {
+			buf[ext+34], buf[ext+35] = 0, 0
+		}
+		if crc16ARC(buf[:], 0) == stored {
+			return "valid190"
+		}
+	}
+	return "invalid"
+}
+
+// crc16ARC is CRC-16/ARC (polynomial 0xA001 reflected), the LAME tag CRC.
+func crc16ARC(b []byte, crc uint16) uint16 {
+	for _, c := range b {
+		crc ^= uint16(c)
+		for i := 0; i < 8; i++ {
+			if crc&1 != 0 {
+				crc = crc>>1 ^ 0xA001
+			} else {
+				crc >>= 1
+			}
+		}
+	}
+	return crc
 }
