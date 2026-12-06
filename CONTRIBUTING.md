@@ -2,6 +2,10 @@
 
 Thanks for helping. EngineX OS runs on decks that people play live on, so the bar is: never break audio, never lose a DJ's library, never brick a deck.
 
+## Licensing contributions
+
+New contributions are accepted under GPL-3.0-or-later with the `LICENSE-EXCEPTION` where its covered paths apply. Do not add code from another project to a covered path unless that project grants the same permission. Preserve the separate licences of the components listed in `LICENSING.md`.
+
 ## Issues
 
 - Use the **Bug report** or **Feature request** form. Blank issues are disabled.

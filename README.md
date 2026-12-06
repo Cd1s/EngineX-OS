@@ -237,5 +237,5 @@ After a stock 2nd-gen deck has been updated to official Engine OS `5.4.0+` and u
 </table>
 
 <div align="center">
-<sub>MIT License · EngineX OS is an independent open-source project not affiliated with inMusic Brands, Denon DJ, Numark, or Rane. No stock firmware binaries are distributed in this repository.</sub>
+<sub>GPL-3.0-or-later · EngineX OS is an independent open-source project not affiliated with inMusic Brands, Denon DJ, Numark, or Rane. No stock firmware binaries are distributed in this repository.</sub>
 </div>
