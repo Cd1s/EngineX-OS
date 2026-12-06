@@ -21,8 +21,19 @@ const (
 // The envelope peaks a few ms after a transient starts (filter group delay, 1 ms frames); Refine
 // subtracts the calibrated onsetLag.
 func onsetEnvelope(x []float32, sr int) []float64 {
+	low, high := bandEnvelopes(x, sr)
+	env := make([]float64, len(low))
+	for i := range env {
+		env[i] = 2*low[i] + high[i]
+	}
+	return env
+}
+
+// bandEnvelopes returns the normalised 1 kHz onset functions of the kick band (< 150 Hz) and the
+// high band (> 2 kHz).
+func bandEnvelopes(x []float32, sr int) (low, high []float64) {
 	if sr <= 0 || len(x) == 0 {
-		return nil
+		return nil, nil
 	}
 	lp := newBiquadLP(float64(sr), 150, 0.707)
 	lp2 := newBiquadLP(float64(sr), 150, 0.707)
@@ -73,11 +84,7 @@ func onsetEnvelope(x []float32, sr int) []float64 {
 	}
 	scale(dl)
 	scale(dh)
-	env := make([]float64, n)
-	for i := range env {
-		env[i] = 2*dl[i] + dh[i]
-	}
-	return env
+	return dl, dh
 }
 
 type biquad struct{ b0, b1, b2, a1, a2, z1, z2 float64 }

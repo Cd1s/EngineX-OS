@@ -25,10 +25,13 @@ type Options struct {
 
 // Result is a full engine run.
 type Result struct {
-	Grid   Grid
-	Align  AlignResult
-	Frames int
-	Timing Timing
+	Grid Grid
+	// OctaveFixed: the network's grid was at half tempo and the onset envelope showed attacks on every
+	// half beat, so the tempo was doubled.
+	OctaveFixed bool
+	Align       AlignResult
+	Frames      int
+	Timing      Timing
 }
 
 // Timing records wall time per stage.
@@ -77,6 +80,19 @@ func Analyze(samples []float32, sr int, opt Options) (*Result, error) {
 		res.Grid = g
 		return res, ErrNoGrid
 	}
+	var env []float64
+	if g.Mode == "constant" && g.BPM < octaveCheckBelow {
+		low, high := bandEnvelopes(samples, sr)
+		env = make([]float64, len(low))
+		for i := range env {
+			env[i] = 2*low[i] + high[i]
+		}
+		// kick-band attacks on the half beats prove the faster tempo; hats alone do not (half-time genres)
+		if r := halfBeatStrength(low, g.Beats); r >= octaveMidRatio {
+			g = doubleTempo(g, down, dur)
+			res.OctaveFixed = true
+		}
+	}
 	if g.Mode == "constant" {
 		snapConstant(&g, dur)
 	}
@@ -84,7 +100,9 @@ func Analyze(samples []float32, sr int, opt Options) (*Result, error) {
 		if err := tick(); err != nil {
 			return nil, err
 		}
-		env := onsetEnvelope(samples, sr)
+		if env == nil {
+			env = onsetEnvelope(samples, sr)
+		}
 		off, sharp := alignOffset(env, g.Beats)
 		res.Align = AlignResult{Measured: off, Sharpness: sharp}
 		if sharp >= opt.MinSharpness {
@@ -96,6 +114,81 @@ func Analyze(samples []float32, sr int, opt Options) (*Result, error) {
 	}
 	res.Grid = g
 	return res, nil
+}
+
+const (
+	// octaveCheckBelow: constant grids slower than this are checked for half-tempo errors (DJ material is
+	// rarely slower than 90 BPM; true 60–89 BPM tracks have no attacks on the half beats and stay).
+	octaveCheckBelow = 90.0
+	// octaveMidRatio: half-beat attack strength, relative to the beats', that proves the faster tempo.
+	octaveMidRatio = 0.5
+)
+
+// halfBeatStrength returns the mean onset strength at the half-beat midpoints relative to the beats
+// (each the max within ±10 ms).
+func halfBeatStrength(env []float64, beats []float64) float64 {
+	at := func(t float64) (float64, bool) {
+		c := int(math.Round(t * envRate))
+		if c-10 < 0 || c+10 >= len(env) {
+			return 0, false
+		}
+		m := 0.0
+		for i := c - 10; i <= c+10; i++ {
+			m = math.Max(m, env[i])
+		}
+		return m, true
+	}
+	var on, mid float64
+	n := 0
+	for i := 0; i+1 < len(beats); i++ {
+		a, ok1 := at(beats[i])
+		b, ok2 := at((beats[i] + beats[i+1]) / 2)
+		if ok1 && ok2 {
+			on += a
+			mid += b
+			n++
+		}
+	}
+	if n < 8 || on <= 0 {
+		return 0
+	}
+	return mid / on
+}
+
+// doubleTempo rebuilds a constant grid at twice the tempo, with the bar phase taken again from the
+// downbeat activations.
+func doubleTempo(g Grid, down []float32, dur float64) Grid {
+	P := 60 / g.BPM / 2
+	m0 := g.Markers[0]
+	t0 := m0.Time - float64(m0.Beat)*2*P // time of old beat 0
+	kmin := int64(math.Floor((0-t0)/P)) - 4
+	kmax := int64(math.Ceil((dur-t0)/P)) + 1
+	var kin []int64
+	var tin []float64
+	for k := kmin; k <= kmax; k++ {
+		if t := t0 + float64(k)*P; t >= 0 && t <= dur {
+			kin, tin = append(kin, k), append(tin, t)
+		}
+	}
+	d := make([]float64, len(down))
+	for i, v := range down {
+		d[i] = float64(v)
+	}
+	out := Grid{Mode: "constant", BPM: 2 * g.BPM, Conf: g.Conf}
+	if len(tin) < 2 || len(d) == 0 {
+		return g
+	}
+	p4, conf := barPhase(tin, d)
+	out.Conf.BarPhase = conf
+	shift := kin[0] + int64(p4)
+	out.Beats = tin
+	for i, k := range kin {
+		if ((k-shift)%4+4)%4 == 0 {
+			out.Downbeats = append(out.Downbeats, tin[i])
+		}
+	}
+	out.Markers = []Marker{{t0 + float64(kmin)*P, kmin - shift}, {t0 + float64(kmax)*P, kmax - shift}}
+	return out
 }
 
 // plausible rejects grids whose tempo is outside the search range or whose beats leave long holes

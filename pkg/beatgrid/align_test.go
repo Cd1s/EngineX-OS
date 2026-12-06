@@ -69,3 +69,40 @@ func TestAlignmentCorrectsShiftedGrid(t *testing.T) {
 		t.Fatalf("correction %.4f s, want 0.012", got)
 	}
 }
+
+// A grid at half tempo over four-on-the-floor kicks is doubled; a real 70 BPM pulse with only hats on the
+// half beats (half-time) is not.
+func TestHalfTempoCheck(t *testing.T) {
+	x, beats := synthKicks(44100, 128, 0.25, 60, 3)
+	env, _ := bandEnvelopes(x, 44100)
+	var half []float64
+	for i := 0; i < len(beats); i += 2 {
+		half = append(half, beats[i])
+	}
+	if r := halfBeatStrength(env, half); r < octaveMidRatio {
+		t.Fatalf("half-tempo grid over 128 BPM kicks: mid/on %.2f", r)
+	}
+	y, slow := synthKicks(44100, 70, 0.25, 60, 4)
+	low, _ := bandEnvelopes(y, 44100)
+	if r := halfBeatStrength(low, slow); r >= octaveMidRatio { // off-beat hats only: stays at 70
+		t.Fatalf("70 BPM pulse: mid/on %.2f", r)
+	}
+}
+
+func TestDoubleTempoKeepsGridAligned(t *testing.T) {
+	P := 60.0 / 64
+	g := Grid{Mode: "constant", BPM: 64, Markers: []Marker{{0.5 - 4*P, -4}, {0.5 + 60*P, 60}}}
+	down := make([]float32, 3000)
+	for i := 0; i < 3000; i++ { // downbeats every 4 fast beats from 0.5 s
+		if tt := float64(i) / FPS; math.Mod(tt-0.5+1e-9, 4*P/2) < 0.02 && tt >= 0.5 {
+			down[i] = 1
+		}
+	}
+	d := doubleTempo(g, down, 60)
+	if d.BPM != 128 || len(d.Markers) != 2 {
+		t.Fatalf("%+v", d)
+	}
+	if math.Abs(d.Downbeats[0]-0.5) > 0.001 {
+		t.Fatalf("first downbeat %.3f", d.Downbeats[0])
+	}
+}
