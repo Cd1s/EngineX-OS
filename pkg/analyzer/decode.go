@@ -8,6 +8,8 @@ import (
 	"io"
 	"math"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/Cd1s/EngineX-OS/internal/audioheader"
 	"github.com/hajimehoshi/go-mp3"
@@ -67,6 +69,18 @@ func decodeFile(path string, ticker Ticker) (audio *Audio, err error) {
 	}
 	defer f.Close()
 	br := bufio.NewReaderSize(tickReader{f, ticker}, 1<<16)
+	if strings.EqualFold(filepath.Ext(path), ".mp3") {
+		if err := audioheader.SkipID3NoPadding(br); err != nil {
+			return nil, err
+		}
+		if audio, err := DecodeMP3(br); err == nil {
+			return audio, nil
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return nil, err
+		}
+		br = bufio.NewReaderSize(tickReader{f, ticker}, 1<<16)
+	}
 	if err := audioheader.SkipID3(br); err != nil {
 		return nil, err
 	}
@@ -309,7 +323,7 @@ func DecodeMP3(r io.Reader) (audio *Audio, err error) {
 	}()
 	// go-mp3 不跳过 ID3v2 标签，这里手动跳过。
 	br := bufio.NewReaderSize(r, 8192)
-	if err := audioheader.SkipID3(br); err != nil {
+	if err := audioheader.SkipID3NoPadding(br); err != nil {
 		return nil, err
 	}
 	startTrim := audioheader.PeekMP3StartOffset(br)

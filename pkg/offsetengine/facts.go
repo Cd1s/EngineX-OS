@@ -130,7 +130,7 @@ func Probe(path string) (Facts, error) {
 func FactsOf(info compat.AudioInfo) Facts {
 	tl := info.Timeline
 	f := Facts{Format: info.Format, SampleRate: info.SampleRate}
-	if (info.Format == "mp3" || info.Format == "aac") && !tl.Parsed {
+	if !tl.Parsed {
 		// No facts were read (a hand-built or partial AudioInfo): no class, so the caller's legacy value stands.
 		f.Format = ""
 		return f

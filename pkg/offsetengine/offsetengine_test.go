@@ -289,6 +289,12 @@ func TestFactlessAudioInfoKeepsLegacy(t *testing.T) {
 	if got := RekordboxOffset(aac); got != 2112 {
 		t.Fatalf("AAC RekordboxOffset = %d, want the legacy 2112", got)
 	}
+	for _, format := range []string{"flac", "wav", "aiff", "alac"} {
+		info := compat.AudioInfo{Format: format, SampleRate: 44100, StartOffsetSamples: 777}
+		if got := RekordboxOffset(info); got != 777 {
+			t.Fatalf("%s RekordboxOffset = %d, want the legacy 777", format, got)
+		}
+	}
 }
 
 // An M4A whose iTunSMPB sits in a udta before the trak and has no edit list: stock lavf58 trims nothing (H2), but the

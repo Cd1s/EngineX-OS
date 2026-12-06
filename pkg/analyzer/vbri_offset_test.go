@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"math"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -81,5 +82,28 @@ func TestDecodeMP3JunkBeforeASkippedTagFrame(t *testing.T) {
 	}
 	if got, want := len(j.Samples)-len(c.Samples), 576+529; got != want {
 		t.Fatalf("junk decode has %d samples more than the clean gapless decode, want %d (delay + 529, not the tag frame)", got, want)
+	}
+}
+
+func TestDecodeFilePostID3ZeroPaddingKeepsLavfTagFrame(t *testing.T) {
+	clean, err := os.ReadFile("../../internal/audioheader/testdata/08-lavc-cbr-info-48000-noid3.mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := DecodeMP3(bytes.NewReader(clean))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id3 := []byte{'I', 'D', '3', 4, 0, 0, 0, 0, 0, 0}
+	p := filepath.Join(t.TempDir(), "padded.mp3")
+	if err := os.WriteFile(p, append(append(id3, 0, 0, 0, 0), clean...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	padded, err := DecodeFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := len(padded.Samples)-len(base.Samples), 1105; got != want {
+		t.Fatalf("post-ID3 zero padding trim difference = %d, want %d", got, want)
 	}
 }

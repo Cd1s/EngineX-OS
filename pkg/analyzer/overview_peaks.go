@@ -795,6 +795,18 @@ func ComputeOverviewPeaks(ctx context.Context, path string, ticker Ticker) (*Ove
 	defer f.Close()
 
 	br := bufio.NewReaderSize(tickReader{f, ticker}, 1<<16)
+	if strings.EqualFold(filepath.Ext(path), ".mp3") {
+		if err := audioheader.SkipID3NoPadding(br); err != nil {
+			return nil, err
+		}
+		if ov, err := computeMP3Peaks(br, ticker); err == nil {
+			return ov, nil
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return nil, err
+		}
+		br = bufio.NewReaderSize(tickReader{f, ticker}, 1<<16)
+	}
 	if err := audioheader.SkipID3(br); err != nil {
 		return nil, err
 	}
