@@ -253,7 +253,12 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly bool) 
 	samples := float64(sampleCount)
 	p := Performance{}
 	var e error
-	if len(a.Beats) > 0 {
+	if len(a.Beats) == 1 {
+		p.Beats, e = encodeSingleBeatGrid(a.Beats[0], t.BPM, sr, samples, offset)
+		if e != nil {
+			return p, e
+		}
+	} else if len(a.Beats) > 1 {
 		// Engine beatData natively supports negative pre-zero sample_position anchors
 		// (see stock samples and ParseDisplayPerformance), keeping bar-1 BPM exact.
 		var positions []float64
@@ -451,8 +456,65 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly bool) 
 		}
 	}
 	p.Loops = loops.Bytes()
-	p.Complete = len(a.Beats) > 0 && wave != nil
+	p.Complete = len(p.Beats) > 0 && wave != nil
 	return p, nil
+}
+
+// encodeSingleBeatGrid expands a single beatgrid anchor into a constant-BPM 2-marker
+// Engine beatData blob anchored at b0 while preserving downbeat phase. When neither
+// b0.BPM nor trackBPM yields a valid tempo, it returns nil so the track remains
+// unanalyzed rather than emitting a 1-marker grid that breaks Quantize.
+func encodeSingleBeatGrid(b0 rekordbox.Beat, trackBPM float64, sr int, samples, offset float64) ([]byte, error) {
+	if b0.SubUS > 999 {
+		return nil, fmt.Errorf("invalid or non-increasing beatgrid")
+	}
+	bpm := b0.BPM
+	if !finiteFloat(bpm) || bpm < 1.0 || bpm >= 499.5 {
+		bpm = trackBPM
+	}
+	if !finiteFloat(bpm) || bpm < 1.0 || bpm >= 499.5 {
+		return nil, nil
+	}
+	spb := 60.0 / bpm * float64(sr)
+	anchor := sourceBeatMS(b0)*float64(sr)/1000 - offset
+	beatIdx := int64(0)
+	if b0.Number > 0 {
+		beatIdx = int64(b0.Number) - 1
+	}
+	var nBack int64
+	if anchor > 0 {
+		nBack = int64(math.Ceil(anchor / spb))
+	}
+	startPos := anchor - float64(nBack)*spb
+	startBeat := beatIdx - nBack
+	spanBeats := int64(math.Ceil(max(0, samples-startPos) / spb))
+	if spanBeats < 1 {
+		spanBeats = 1
+	}
+	endBeat := startBeat + spanBeats
+	endPos := startPos + float64(spanBeats)*spb
+	if spanBeats >= 65536 || spanBeats > math.MaxUint32 ||
+		startBeat < -1000000 || endBeat > 1000000 ||
+		math.Abs(startPos) > 1e12 || math.Abs(endPos) > 1e12 || !(endPos > startPos) {
+		return nil, nil
+	}
+	var b bytes.Buffer
+	put(&b, big, float64(sr))
+	put(&b, big, samples)
+	b.WriteByte(1)
+	for grid := 0; grid < 2; grid++ {
+		put(&b, big, uint64(2))
+		put(&b, little, startPos)
+		put(&b, little, startBeat)
+		put(&b, little, uint32(spanBeats))
+		put(&b, little, uint32(0))
+		put(&b, little, endPos)
+		put(&b, little, endBeat)
+		put(&b, little, uint32(0))
+		put(&b, little, uint32(0))
+	}
+	b.WriteByte(0)
+	return QCompress(b.Bytes())
 }
 
 // Older PCOB entries have implicit Pioneer pad colors, not transparent pads.
