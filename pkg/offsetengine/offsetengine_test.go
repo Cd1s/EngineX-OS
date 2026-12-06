@@ -309,3 +309,18 @@ func TestImpossibleLegacyAACOffsetIsReplaced(t *testing.T) {
 		t.Fatalf("possible legacy (a source that trims the edit list) replaced: %+v", d)
 	}
 }
+
+// Engine's timeline for an M4A whose iTunSMPB (after the trak) disagrees with its edit list differs between linear
+// playback and positions after a seek, so no offset is right for both: the class is open and legacy stays.
+func TestSeekInconsistentAACClassIsOpen(t *testing.T) {
+	f := Facts{Format: "aac", SampleRate: 44100, MP4: compat.MP4Timing{OK: true, Codec: "mp4a", SMPBPriming: 2112, ElstPriming: 1024}}
+	if c := f.Class(); c != "aac:smpb:elst:disagree" {
+		t.Fatalf("class %q", c)
+	}
+	if r := Resolve(Rekordbox7, Engine53, f); r.OK || r.Status != Open {
+		t.Fatalf("resolve %+v, want open", r)
+	}
+	if d := RekordboxToEngine(f, 2112); d.Delta != 2112 || d.Applied != "legacy" {
+		t.Fatalf("decision %+v", d)
+	}
+}

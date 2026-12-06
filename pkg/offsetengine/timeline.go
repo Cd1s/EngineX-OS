@@ -93,7 +93,12 @@ var Engine53 = Timeline{Name: "engine-5.3", Version: 2, Rules: []Rule{
 	{"mp3:Info:*", AtomF, Measured, ev53 + " (enc-Lame-mixed, enc-iTunes)"},
 	{"mp3:VBRI:*", AtomF, Measured, ev53 + ": the VBRI frame is dropped (H2 pink-vbri-155, K1 vbri)"},
 	{"mp3:none:*", 0, Measured, ev53},
-	{"aac*", AtomLastMP4, Measured, ev53 + "; H2 M4A matrix: an iTunSMPB in a udta before the trak is ignored, after it it wins"},
+	// iTunSMPB after the trak and an edit list that disagree: linear decoding trims the iTunSMPB priming, but after a
+	// seek libavformat's timestamps follow the edit list (lead's engine-seek on K1 aac-smpbmismatch: every seek lands
+	// 1088 = 2112 - 1024 samples off the linear timeline, exact match otherwise). No single offset is right for both.
+	{"aac:smpb:elst:disagree", AtomLastMP4, Open, ev53 + "; seek timeline differs from linear by SMPB - elst"},
+	{"aac:smpb:elst:emptyedit:disagree", AtomLastMP4, Open, ev53 + "; seek timeline differs from linear by SMPB - elst"},
+	{"aac*", AtomLastMP4, Measured, ev53 + "; H2 M4A matrix: an iTunSMPB in a udta before the trak is ignored, after it it wins; seeks consistent"},
 	{"alac", 0, Measured, ev53},
 	{"flac", 0, Measured, ev53},
 	{"wav", 0, Measured, ev53},
