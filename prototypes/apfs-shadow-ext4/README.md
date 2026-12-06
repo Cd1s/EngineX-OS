@@ -49,7 +49,23 @@ block-aligned — they map 1:1 onto ext4 extents.
   the macOS original (zero data copied, write refused). Passes for both the contiguous (1 extent) and
   fragmented (12 extent) fixtures.
 
-## Reproduce
+## Test kit (one command)
+
+```sh
+# on a Mac: build the fixture (blank disk images, about a minute, 2.6 GB of output)
+bash prototypes/apfs-shadow-ext4/make_macos_fixture.sh /path/to/fixture
+# on Linux as root (ext4, loop, dm-linear; python3, cc, libext2fs headers, e2fsprogs, dmsetup):
+sudo bash prototypes/apfs-shadow-ext4/run_test_kit.sh /path/to/fixture
+# or in the build container:
+sh tools/buildhost/run.sh 'bash prototypes/apfs-shadow-ext4/run_test_kit.sh /path/to/fixture'
+```
+
+`run_test_kit.sh` checks the image digests against `expected.json`, runs `test_reader.py`, serves every
+expected file through shadow ext4 + dm-linear (byte-exact, six refused write attempts, backing images
+unchanged), checks that no mapper or loop device is left, and ends with `TEST KIT: PASS` or `FAIL`.
+It prints the kernel it ran on. Outside a container it installs nothing and stops if a tool is missing.
+
+## Reproduce (the first, hand-made fixtures)
 
 ```sh
 # 1. Make a real APFS fixture on macOS (a 200 KB file with known content):

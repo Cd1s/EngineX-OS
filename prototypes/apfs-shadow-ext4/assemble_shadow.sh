@@ -1,5 +1,5 @@
 #!/bin/bash
-# Final prototype step (run in tools/buildhost container): build a shadow ext4 whose file data
+# Final prototype step (as root on Linux, e.g. in the tools/buildhost container): build a shadow ext4 whose file data
 # blocks point at a real APFS file's physical extents, glue [meta][raw-apfs-image] with dm-linear,
 # mount read-only, and confirm the file reads back byte-identical to the macOS original.
 # Fragmented files get a real ext4 extent tree via libext2fs (apfs_shadow_mkfs), not a <=4 inline hack.
@@ -9,13 +9,16 @@
 # after decompressing them): same file system, same mount, data on /data instead of on the stick.
 set -euo pipefail
 BS=4096
-HERE=/src/prototypes/apfs-shadow-ext4
+HERE=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 FIX=$HERE/.fixture
 RAW=$(readlink -f "${1:-$FIX/raw.img}"); SRC=$(readlink -f "${2:-$FIX/track.src}"); PLAN=$(readlink -f "${3:-$FIX/plan.json}")
 MAT=${4:+$(readlink -f "$4")}
-W=/work/tmp/shadow-apfs; rm -rf "$W"; mkdir -p "$W"/mnt; cd "$W"
-command -v dmsetup >/dev/null || { apt-get update -qq && apt-get install -y -qq dmsetup >/dev/null 2>&1; }
-[ -f /usr/include/ext2fs/ext2fs.h ] || { apt-get update -qq && apt-get install -y -qq e2fslibs-dev >/dev/null 2>&1; }
+W=${SHADOW_WORK:-${TMPDIR:-/tmp}/shadow-apfs}; rm -rf "$W"; mkdir -p "$W"/mnt; cd "$W"
+# Missing tools are installed only inside the throwaway build container, never on a real host.
+if ! command -v dmsetup >/dev/null || [ ! -f /usr/include/ext2fs/ext2fs.h ]; then
+  [ -f /.dockerenv ] || { echo "need dmsetup and the libext2fs headers (Debian: dmsetup e2fslibs-dev)" >&2; exit 2; }
+  apt-get update -qq && apt-get install -y -qq dmsetup e2fslibs-dev >/dev/null 2>&1
+fi
 
 echo "== compile the libext2fs shadow builder (extent-tree capable)"
 cc -O2 -o apfs_shadow_mkfs "$HERE/apfs_shadow_mkfs.c" -lext2fs -lcom_err
