@@ -12,6 +12,7 @@
 # %USERPROFILE%\.enginex-stems\venv.
 param(
     [ValidateSet('auto', 'hpss', 'demucs', 'htdemucs')][string]$Backend = $(if ($env:ENGINEX_STEMS_BACKEND) { $env:ENGINEX_STEMS_BACKEND } else { 'demucs' }),
+    [ValidateSet('auto', 'torch')][string]$Engine = $(if ($env:ENGINEX_STEMS_ENGINE) { $env:ENGINEX_STEMS_ENGINE } elseif ($env:STEMS_DEMUCS_ENGINE) { $env:STEMS_DEMUCS_ENGINE } else { 'auto' }),
     [switch]$AllowPublicFirewall
 )
 # Not 'Stop': Windows PowerShell 5.1 would turn a probe's stderr (2>$null) into an error. Failures throw.
@@ -66,10 +67,13 @@ if ($Backend -in 'auto', 'demucs', 'htdemucs') {
         }
     }
 }
-$resolvedBackend = (& $py $worker --backend $Backend --print-backend)
+$env:STEMS_DEMUCS_ENGINE = $Engine
+$resolvedBackend = (& $py $worker --backend $Backend --engine $Engine --print-backend)
 if ($resolvedBackend -eq 'htdemucs') {
     # Fetch the model weights now, not during a deck's first session.
     Invoke-Checked $py -c "from demucs.pretrained import get_model; get_model('htdemucs')"
+    $resolvedEngine = (& $py $worker --backend $Backend --engine $Engine --print-engine)
+    Write-Host "EngineX OS: HTDemucs engine: $resolvedEngine"
     # An NVIDIA GPU that PyTorch cannot use means rendering on the CPU: say so.
     if ($hasNvidia) {
         $cuda = (& $py $worker --cuda-check) | Select-Object -Last 1

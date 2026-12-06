@@ -5,6 +5,7 @@
 # and --with-tunnel starts a zero-config https://*.trycloudflare.com public relay.
 #
 #   tools/stems/run-home-worker.sh                        # default: install demucs (htdemucs) and use it
+#   tools/stems/run-home-worker.sh --engine auto|torch|mlx # select the neural implementation
 #   tools/stems/run-home-worker.sh hpss                   # fast spectral split, numpy + scipy only
 #   tools/stems/run-home-worker.sh --with-tunnel [hpss]   # also launch domain-free Cloudflare Quick Tunnel
 #
@@ -18,17 +19,29 @@ venv=$home_dir/venv
 with_tunnel=${ENGINEX_WITH_TUNNEL:-0}
 backend=""
 
-for arg in "$@"; do
+engine=${ENGINEX_STEMS_ENGINE:-${STEMS_DEMUCS_ENGINE:-auto}}
+while [ "$#" -gt 0 ]; do
+  arg=$1
+  shift
   case "$arg" in
-    --with-tunnel|--tunnel)
-      with_tunnel=1
-      ;;
-    *)
-      backend="$arg"
-      ;;
+    --with-tunnel|--tunnel) with_tunnel=1 ;;
+    --engine)
+      [ "$#" -gt 0 ] || { echo "missing value for --engine" >&2; exit 2; }
+      engine=$1; shift ;;
+    --engine=*) engine=${arg#*=} ;;
+    demucs|htdemucs|auto|hpss) backend=$arg ;;
+    *) echo "unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
 backend=${backend:-${ENGINEX_STEMS_BACKEND:-demucs}}
+case "$backend" in demucs|htdemucs|auto|hpss) ;; *) echo "invalid Stems backend" >&2; exit 2 ;; esac
+engine=$(printf '%s' "$engine" | tr '[:upper:]' '[:lower:]')
+case "$engine" in
+  auto|mlx|torch) ;;
+  0|off|false|no) engine=torch ;;
+  *) echo "expected --engine auto, torch or mlx" >&2; exit 2 ;;
+esac
+export STEMS_DEMUCS_ENGINE="$engine"
 
 bin=${ENGINEX_STEMSD:-$(command -v enginex-stemsd || echo "$here/enginex-stemsd")}
 if [ ! -x "$bin" ] && [ -x "$here/enginex-stemsd" ]; then
@@ -47,32 +60,34 @@ is_apple_silicon=0
 if [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ]; then
   is_apple_silicon=1
 fi
-case $backend in
-  demucs|htdemucs)
-    if [ "$is_apple_silicon" = 1 ] && [ "${STEMS_DEMUCS_ENGINE:-auto}" != torch ]; then
-      "$py" -c 'import demucs_mlx, mlx' 2>/dev/null || "$py" -m pip install -q demucs-mlx || \
-        { "$py" -c 'import demucs' 2>/dev/null || "$py" -m pip install -q demucs; }
-    else
-      "$py" -c 'import demucs' 2>/dev/null || "$py" -m pip install -q demucs
-    fi
-    ;;
-  auto)
-    if [ "$is_apple_silicon" = 1 ] && [ "${STEMS_DEMUCS_ENGINE:-auto}" != torch ]; then
-      "$py" -c 'import demucs_mlx, mlx' 2>/dev/null || "$py" -m pip install -q demucs-mlx || \
-        "$py" -c 'import demucs' 2>/dev/null || "$py" -m pip install -q demucs || \
-        echo "EngineX OS: demucs unavailable for auto backend; falling back to hpss" >&2
-    else
-      "$py" -c 'import demucs' 2>/dev/null || "$py" -m pip install -q demucs || echo "EngineX OS: demucs unavailable for auto backend; falling back to hpss" >&2
-    fi
-    ;;
-esac
-if [ "$("$py" "$here/worker.py" --backend "$backend" --print-backend)" = htdemucs ]; then
-  # Fetch the model weights now, not during a deck's first session.
-  if [ "$is_apple_silicon" = 1 ] && [ "${STEMS_DEMUCS_ENGINE:-auto}" != torch ] && "$py" -c 'import demucs_mlx, mlx' 2>/dev/null; then
-    "$py" -c 'from demucs_mlx.api import Separator; Separator(model="htdemucs")'
+prepare_mlx() {
+  "$py" -c 'import demucs_mlx, mlx' 2>/dev/null || "$py" -m pip install -q demucs-mlx || return 1
+  "$py" -c 'from demucs_mlx.api import Separator; Separator(model="htdemucs")'
+}
+prepare_torch() {
+  "$py" -c 'import demucs, torch, julius' 2>/dev/null || "$py" -m pip install -q demucs || return 1
+  "$py" -c 'from demucs.pretrained import get_model; get_model("htdemucs")'
+}
+prepared=
+if [ "$backend" != hpss ]; then
+  if [ "$is_apple_silicon" = 1 ] && [ "$engine" != torch ] && prepare_mlx; then
+    # Leave auto as auto: a later MLX init failure may use installed Torch.
+    prepared=mlx
+  elif [ "$engine" = mlx ]; then
+    echo "requested MLX HTDemucs could not initialize (requires native Apple Silicon macOS)" >&2; exit 1
+  elif prepare_torch; then
+    # If an installed-but-broken MLX just failed, do not reselect it in the child.
+    prepared=torch; export STEMS_DEMUCS_ENGINE=torch
+  elif [ "$backend" = auto ] && [ "$engine" = auto ]; then
+    echo "EngineX OS: no usable HTDemucs engine; using hpss" >&2; backend=hpss
   else
-    "$py" -c 'from demucs.pretrained import get_model; get_model("htdemucs")'
+    echo "requested HTDemucs engine could not initialize" >&2; exit 1
   fi
+fi
+if [ -n "$prepared" ]; then
+  echo "EngineX OS: HTDemucs engine prepared: $prepared" >&2
+fi
+if [ "$prepared" = torch ]; then
   # An NVIDIA GPU that PyTorch cannot use means rendering on the CPU: say so.
   if command -v nvidia-smi >/dev/null 2>&1; then
     cuda=$("$py" "$here/worker.py" --cuda-check) || cuda="the CUDA check failed"
