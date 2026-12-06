@@ -58,6 +58,7 @@ static struct sc_gain gain[PAIRS];
 static struct sc_lim limiter[PAIRS];
 static struct sc_pfx_instance selector;
 static struct sc_tap tap;
+static int32_t capture_samples[MAX_FRAMES * 2];
 static struct sc_phono_state phono_st;
 static int32_t phono_in[MAX_FRAMES * 4], phono_out[MAX_FRAMES * 4];
 static unsigned char gate[0x300];
@@ -97,6 +98,10 @@ static void master_block(unsigned frames)
         sc_lim_planar(&limiter[p], l, r, frames);
     }
     sc_tap_push(&tap, samples[0][0], samples[0][1], frames);
+    /* Exercise the same interleaved capture conversion used by the ALSA hook,
+     * including source-rate publication for a capture/master handoff. */
+    if (sc_tap_capture_has_signal(capture_samples, frames, 8u, SC_PHONO_FMT_S32_LE))
+        sc_tap_push_capture_rate(&tap, capture_samples, frames, 8u, SC_PHONO_FMT_S32_LE, 48000u);
 }
 
 int main(void)
@@ -107,6 +112,7 @@ int main(void)
     resident(phono_in, sizeof phono_in);
     resident(phono_out, sizeof phono_out);
     tap.on = 1;
+    for (unsigned i = 0; i < MAX_FRAMES * 2u; i++) capture_samples[i] = (i & 1u) ? -100000000 : 100000000;
     for (unsigned i = 0; i < MAX_FRAMES * 4u; ++i)
         phono_in[i] = ((int32_t)(0.3 * sinf((float)i * 0.031f) * 2147483647.5)) | 1;
     const unsigned sizes[] = {64, 128, 256, 450, 512, 1024, 4096, MAX_FRAMES};

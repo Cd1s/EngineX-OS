@@ -109,7 +109,11 @@ static void fake_cfx_process(void *node, int ins, float **in, int outs, float **
 
 static unsigned event_calls;
 static int rt_alsa_pcm;
+static int rt_capture_handle;
+static int rt_capture_enabled;
+static struct alsa_pcm_info rt_capture_info;
 static int32_t rt_phono_pcm[MAX_FRAMES * 4];
+static int32_t rt_capture_pcm[MAX_FRAMES * 2];
 static long rt_alsa_writei_ok(void *p, const void *b, unsigned long n) { (void)p; (void)b; return (long)n; }
 static long rt_alsa_writei_epipe(void *p, const void *b, unsigned long n) { (void)p; (void)b; (void)n; return -EPIPE; }
 static unsigned long long fake_clock(void) { return clock_ns; }
@@ -150,6 +154,7 @@ static void audio_block(int channels, int frames) {
     assert(alsa_writei_recover(&rt_alsa_pcm, out[0], (unsigned long)frames, rt_alsa_writei_ok, NULL, NULL) == frames);
     assert(alsa_writei_recover(&rt_alsa_pcm, out[0], (unsigned long)frames, rt_alsa_writei_epipe, NULL, NULL) == -EPIPE);
     assert(phono_writei_dispatch(&rt_alsa_pcm, rt_phono_pcm, (unsigned long)frames, rt_alsa_writei_ok, NULL, NULL) == frames);
+    if (rt_capture_enabled) live_capture_push(rt_capture_pcm, (uint32_t)frames, &rt_capture_info);
     if (trip) usleep(0);
     in_audio = 0;
 }
@@ -163,6 +168,7 @@ static unsigned long long now_ns(void) {
 int main(int argc, char **argv) {
     trip = argc > 1 && !strcmp(argv[1], "selftest");
     for (int i = 0; i < WAVE; i++) wave[i] = sinf((float)i * 6.2831853f / WAVE);
+    for (unsigned i = 0; i < MAX_FRAMES * 2u; i++) rt_capture_pcm[i] = (i & 1u) ? -100000000 : 100000000;
     for (int ch = 0; ch < 8; ch++) out[ch] = buffers[ch];
     for (int slot = 0; slot < DSP_HOOK_COUNT; slot++) dsp_originals[slot] = (void *)fake_event;
     dsp_originals[DSP_AUTOGATE] = dsp_originals[DSP_COMMON] = dsp_originals[DSP_DUB_ECHO] = (void *)fake_process;
@@ -187,6 +193,17 @@ int main(int argc, char **argv) {
     gain_enabled = lim_enabled = 1;
     live_tap.on = 1;
     hook_test_engine = 1;
+    static char product_path[] = "/tmp/enginex-test-rt-product";
+    FILE *product = fopen(product_path, "w");
+    assert(product && fputs("JC11\n", product) >= 0 && !fclose(product));
+    product_code_path = product_path;
+    alsa_pcm_record_capture(&rt_capture_handle, "hw:JC11", 48000u, 2u,
+                            SC_PHONO_FMT_S32_LE, 32u, 3, 0);
+    rt_capture_info = (struct alsa_pcm_info){
+        .pcm = &rt_capture_handle, .rate = 48000u, .channels = 2u,
+        .frame_bytes = 8u, .format = SC_PHONO_FMT_S32_LE, .is_playback = 0, .access_ok = 1
+    };
+    rt_capture_enabled = __atomic_load_n(&alsa_capture_pcm, __ATOMIC_ACQUIRE) == (uintptr_t)&rt_capture_handle;
     phono_is_player = 1;
     alsa_pcm_record_dac(&rt_alsa_pcm, "hw:0", 96000u, 4u, SC_PHONO_FMT_S32_LE, 32u, 3, 1);
     for (int i = 0; i < MAX_FRAMES * 4; i++)
@@ -264,6 +281,8 @@ int main(int argc, char **argv) {
     assert(sc_pfx_routes[0].dsp.mode == SC_PFX_FLANGER && sc_pfx_routes[0].dsp.wet > 0.99f); /* and so did the Jet Flanger */
 #endif
     assert(cfx_peak > 0.85f); /* and a channel knob's Color FX */
+    alsa_pcm_forget_capture(&rt_capture_handle);
+    unlink(product_path);
     printf("rt-callback blocks=%u misses=%u worst_ns=%llu of budget_ns=%llu banned=%u %s\n", blocks, misses, worst, worst_budget, banned, banned_name);
     if (trip) return banned && !strcmp(banned_name, "usleep") ? EXIT_SUCCESS : EXIT_FAILURE;
     return banned || misses ? EXIT_FAILURE : EXIT_SUCCESS;

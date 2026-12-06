@@ -183,7 +183,8 @@ int setenv(const char *name, const char *value, int overwrite) {
 static void *alsa_sw_cache, *alsa_tstamp_set_cache, *alsa_tstamp_get_cache;
 static void *alsa_hw_cache, *alsa_hw_rate_cache, *alsa_stream_cache;
 static void *alsa_hw_fmt_cache, *alsa_hw_ch_cache, *alsa_hw_access_cache, *alsa_name_cache, *alsa_fmt_width_cache;
-static void *alsa_writei_cache, *alsa_state_cache, *alsa_prepare_cache, *alsa_close_cache;
+static void *alsa_writei_cache, *alsa_readi_cache, *alsa_mmap_begin_cache, *alsa_mmap_commit_cache;
+static void *alsa_state_cache, *alsa_prepare_cache, *alsa_close_cache;
 /* Rate after Engine's own pre-DAC render stage; Gen-1 renders at half its 96 kHz ALSA rate. */
 static unsigned master_rate = SC_DSP_DEFAULT_RATE;
 static int player_board(void);
@@ -218,8 +219,31 @@ struct alsa_pcm_info {
  * no -latomic and non-primary handles bypass wait-free in a single atomic load. */
 static uintptr_t phono_primary_pcm;
 static uint32_t phono_primary_meta;
+static uintptr_t alsa_capture_pcm;
+static uint32_t alsa_capture_meta;
+static uint32_t alsa_capture_epoch = 1u;
+static int capture_in_use;
 static int phono_dsp_in_use;
 static pthread_mutex_t alsa_dac_write_mu = PTHREAD_MUTEX_INITIALIZER;
+static int live_capture_active;
+static unsigned live_capture_silent_blocks;
+static unsigned live_capture_error_streak;
+static uint64_t live_capture_push_generation;
+static uint64_t live_capture_callback_generation;
+static uint64_t live_capture_last_push_generation;
+#define LIVE_CAPTURE_MAX_ERRORS 3u
+#define LIVE_CAPTURE_STALE_CALLBACKS 32u
+struct alsa_mmap_pending {
+    void *pcm;
+    const void *buffer;
+    unsigned long begin_offset;
+    unsigned long frames;
+    unsigned rate;
+    uint32_t epoch;
+    unsigned frame_bytes;
+    int format;
+};
+static _Thread_local struct alsa_mmap_pending alsa_mmap_pending;
 
 static inline unsigned alsa_meta_rate_encode(unsigned rate) {
     switch (rate) {
@@ -344,6 +368,21 @@ static int alsa_card_index_is_internal_dac(const char *card_num, const char *boa
     return strcmp(card_num, "0") == 0;
 }
 
+/* These product codes are the all-in-one boards whose verified internal
+ * hw:<card>,0 capture is the post-codec stereo Master bus. Keep this list
+ * explicit because product-code discovery must fail closed and JP21 carries
+ * packed AUX|MIC2 samples instead. */
+static int alsa_capture_board_allowed(void) {
+    char board_code[32] = "";
+    if (!alsa_read_trimmed_line(product_code_path, board_code, sizeof board_code)) return 0;
+    static const char *const allowed[] = {
+        "JC11", "JC16", "JP11", "JP20", "JC11S", "JP11S", "NH08", "NH08S", "NH10", "JP24", "RMZ2"
+    };
+    for (size_t i = 0; i < sizeof allowed / sizeof *allowed; i++)
+        if (alsa_ascii_eq_ci(board_code, allowed[i])) return 1;
+    return 0;
+}
+
 /* Accept strictly the primary internal AK4458 DAC playback device (dev 0, subdev 0).
  * On SC5000/SC5000M/SC6000/SC6000M, USB Wheel Display & USB Controller occupy cards 0 & 1
  * while the internal board codec (e.g. JP07) lands on card 2 (/sys/class/sound/card2/id=JP07).
@@ -395,7 +434,6 @@ static int alsa_pcm_is_dac_name(const char *name) {
 
     char board_code[32] = "";
     (void)alsa_read_trimmed_line(product_code_path, board_code, sizeof board_code);
-
     int all_digits = 1;
     for (size_t i = 0; card[i]; i++) {
         if (card[i] < '0' || card[i] > '9') {
@@ -410,6 +448,66 @@ static int alsa_pcm_is_dac_name(const char *name) {
         return alsa_card_index_is_internal_dac(card, board_code);
     }
     return board_code[0] != '\0' && alsa_ascii_eq_ci(card, board_code);
+}
+
+/* Internal capture is the post-codec stereo loopback used by all-in-ones for
+ * Master Recording. Standalone players have no such mix bus and stay on the
+ * master-output tap. */
+static int alsa_pcm_is_capture_name(const char *name) {
+    if (!name || !*name) return 0;
+    if (alsa_ascii_prefix_ci(name, "bt")) return 0;
+    static const char *const deny[] = {
+        "uac2gadget", "bluealsa", "bluetooth", "loopback", "null", "dummy", "dmix", "dsnoop",
+        "display", "controller", "usb"
+    };
+    for (size_t i = 0; i < sizeof deny / sizeof *deny; i++)
+        if (alsa_ascii_contains_ci(name, deny[i])) return 0;
+    const char *p = NULL;
+    if (alsa_ascii_prefix_ci(name, "hw:")) p = name + 3;
+    else if (alsa_ascii_prefix_ci(name, "plughw:")) p = name + 7;
+    else return 0;
+
+    char card[32];
+    if (alsa_ascii_prefix_ci(p, "card=")) {
+        p += 5;
+        size_t len = 0;
+        while (p[len] && p[len] != ',') len++;
+        if (len == 0u || len >= sizeof card) return 0;
+        memcpy(card, p, len);
+        card[len] = '\0';
+        p += len;
+        if (*p != '\0') {
+            if (*p != ',' || !(alsa_ascii_eq_ci(p + 1, "dev=0") ||
+                               alsa_ascii_eq_ci(p + 1, "device=0"))) return 0;
+        }
+    } else {
+        size_t len = 0;
+        while (p[len] && p[len] != ',') len++;
+        if (len == 0u || len >= sizeof card) return 0;
+        memcpy(card, p, len);
+        card[len] = '\0';
+        p += len;
+        if (*p != '\0') {
+            if (*p != ',' || !(alsa_ascii_eq_ci(p + 1, "0") || alsa_ascii_eq_ci(p + 1, "0,0"))) return 0;
+        }
+    }
+    int all_digits = 1;
+    for (size_t i = 0; card[i]; i++) {
+        if (card[i] < '0' || card[i] > '9') {
+            all_digits = 0;
+            break;
+        }
+    }
+    char board_code[32] = "";
+    (void)alsa_read_trimmed_line(product_code_path, board_code, sizeof board_code);
+    if (all_digits) {
+        if (card[0] == '0' && card[1] != '\0') return 0;
+        unsigned long idx = strtoul(card, NULL, 10);
+        if (idx > 31ul) return 0;
+    } else if (!board_code[0] || !alsa_ascii_eq_ci(card, board_code)) return 0;
+    if (!alsa_capture_board_allowed()) return 0;
+    if (!all_digits) return alsa_ascii_eq_ci(card, board_code);
+    return alsa_card_index_is_internal_dac(card, board_code);
 }
 
 static int alsa_meta_unpack(const void *pcm, uint32_t m, struct alsa_pcm_info *out) {
@@ -504,12 +602,160 @@ static int alsa_pcm_lookup_primary(const void *pcm, struct alsa_pcm_info *out) {
     return alsa_meta_unpack(pcm, __atomic_load_n(&phono_primary_meta, __ATOMIC_ACQUIRE), out);
 }
 
+static int alsa_pcm_lookup_capture(const void *pcm, struct alsa_pcm_info *out) {
+    if (!pcm || !out) return 0;
+    if (__atomic_load_n(&alsa_capture_pcm, __ATOMIC_ACQUIRE) != (uintptr_t)pcm) return 0;
+    if (!alsa_meta_unpack(pcm, __atomic_load_n(&alsa_capture_meta, __ATOMIC_ACQUIRE), out)) return 0;
+    return !out->is_playback && out->channels == 2u && out->frame_bytes >= 4u;
+}
+
+/* A capture callback holds this reference while it reads from the registered
+ * PCM buffer. Close/rebind clears the handle first, then waits for references
+ * to drain before allowing the old PCM storage to disappear. */
+static int alsa_pcm_enter_capture(const void *pcm, struct alsa_pcm_info *out) {
+    if (!pcm || !out) return 0;
+    __atomic_add_fetch(&capture_in_use, 1, __ATOMIC_ACQUIRE);
+    if (!alsa_pcm_lookup_capture(pcm, out)) {
+        __atomic_sub_fetch(&capture_in_use, 1, __ATOMIC_RELEASE);
+        return 0;
+    }
+    return 1;
+}
+
+static void alsa_pcm_leave_capture(void) {
+    __atomic_sub_fetch(&capture_in_use, 1, __ATOMIC_RELEASE);
+}
+
+static int alsa_pcm_wait_capture_idle(void) {
+    for (int i = 0; i < 64; i++) {
+        if (__atomic_load_n(&capture_in_use, __ATOMIC_ACQUIRE) == 0) return 1;
+        sched_yield();
+    }
+    for (int i = 0; i < 500; i++) {
+        if (__atomic_load_n(&capture_in_use, __ATOMIC_ACQUIRE) == 0) return 1;
+        usleep(100);
+    }
+    return __atomic_load_n(&capture_in_use, __ATOMIC_ACQUIRE) == 0;
+}
+
+static void alsa_pcm_record_capture(void *pcm, const char *name, unsigned rate, unsigned channels,
+                                    int format, unsigned phys_bits, int access, int is_playback) {
+    pthread_mutex_lock(&alsa_dac_write_mu);
+    uintptr_t cur = __atomic_load_n(&alsa_capture_pcm, __ATOMIC_RELAXED);
+    int eligible = pcm && !is_playback && alsa_pcm_is_capture_name(name) &&
+                   channels == 2u && sc_phono_rate_supported(rate) && sc_phono_format_supported(format) &&
+                   (access == 0 || access == 3 || access < 0);
+    if (!eligible) {
+        if (pcm && cur == (uintptr_t)pcm) {
+            __atomic_add_fetch(&alsa_capture_epoch, 1u, __ATOMIC_RELEASE);
+            __atomic_store_n(&alsa_capture_pcm, (uintptr_t)0, __ATOMIC_RELEASE);
+            __atomic_store_n(&alsa_capture_meta, UINT32_C(0), __ATOMIC_RELEASE);
+            (void)alsa_pcm_wait_capture_idle();
+            __atomic_store_n(&live_capture_active, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&live_capture_silent_blocks, 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&live_capture_error_streak, 0u, __ATOMIC_RELAXED);
+        }
+        pthread_mutex_unlock(&alsa_dac_write_mu);
+        return;
+    }
+    unsigned bpers = sc_phono_format_bytes(format);
+    if (!bpers && phys_bits >= 8u && (phys_bits % 8u) == 0u) bpers = phys_bits / 8u;
+    unsigned fbytes = bpers * channels;
+    if (fbytes == 0u || fbytes > 255u) {
+        pthread_mutex_unlock(&alsa_dac_write_mu);
+        return;
+    }
+    uint32_t meta = alsa_meta_rate_encode(rate) |
+                    (alsa_meta_fmt_encode(format) << 3) |
+                    (channels << 6) |
+                    ((fbytes & 0xffu) << 14) |
+                    (access == 3 ? ALSA_META_ACCESS_OK : UINT32_C(0)) |
+                    ALSA_META_VALID;
+    if (cur != (uintptr_t)0 && cur != (uintptr_t)pcm) {
+        pthread_mutex_unlock(&alsa_dac_write_mu);
+        return;
+    }
+    __atomic_add_fetch(&alsa_capture_epoch, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&alsa_capture_meta, meta, __ATOMIC_RELEASE);
+    __atomic_store_n(&alsa_capture_pcm, (uintptr_t)pcm, __ATOMIC_RELEASE);
+    __atomic_store_n(&live_capture_error_streak, 0u, __ATOMIC_RELAXED);
+    pthread_mutex_unlock(&alsa_dac_write_mu);
+}
+
+static void alsa_pcm_forget_capture(void *pcm) {
+    pthread_mutex_lock(&alsa_dac_write_mu);
+    uintptr_t cur = __atomic_load_n(&alsa_capture_pcm, __ATOMIC_RELAXED);
+    if (!pcm || cur == (uintptr_t)pcm) {
+        __atomic_add_fetch(&alsa_capture_epoch, 1u, __ATOMIC_RELEASE);
+        __atomic_store_n(&alsa_capture_pcm, (uintptr_t)0, __ATOMIC_RELEASE);
+        __atomic_store_n(&alsa_capture_meta, UINT32_C(0), __ATOMIC_RELEASE);
+        (void)alsa_pcm_wait_capture_idle();
+        __atomic_store_n(&live_capture_active, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&live_capture_silent_blocks, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&live_capture_error_streak, 0u, __ATOMIC_RELAXED);
+    }
+    pthread_mutex_unlock(&alsa_dac_write_mu);
+}
+
 __attribute__((destructor)) static void phono_on_exit(void) {
     __atomic_store_n(&phono_exit_mute, 1, __ATOMIC_RELEASE);
 }
 
 typedef long (*alsa_writei_fn)(void *, const void *, unsigned long);
+typedef long (*alsa_readi_fn)(void *, void *, unsigned long);
+typedef int (*alsa_mmap_begin_fn)(void *, const void *, unsigned long *, unsigned long *);
+typedef long (*alsa_mmap_commit_fn)(void *, unsigned long, unsigned long);
 typedef int (*alsa_pcm_int_fn)(void *);
+
+static void live_capture_push(const void *buffer, uint32_t frames, const struct alsa_pcm_info *info) {
+    if (!info || !buffer || !frames ||
+        __atomic_load_n(&alsa_capture_pcm, __ATOMIC_ACQUIRE) != (uintptr_t)info->pcm ||
+        !__atomic_load_n(&live_tap.on, __ATOMIC_RELAXED)) return;
+    int signal = sc_tap_capture_has_signal(buffer, frames, info->frame_bytes, info->format);
+    int active = __atomic_load_n(&live_capture_active, __ATOMIC_ACQUIRE);
+    if (!signal && active) {
+        unsigned silent = __atomic_add_fetch(&live_capture_silent_blocks, 1u, __ATOMIC_RELAXED);
+        if (silent >= 8u) {
+            __atomic_store_n(&live_capture_active, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&live_capture_silent_blocks, 0u, __ATOMIC_RELEASE);
+            return;
+        }
+    } else if (signal) {
+        __atomic_store_n(&live_capture_silent_blocks, 0u, __ATOMIC_RELAXED);
+    } else {
+        return;
+    }
+    int latched = 0;
+    if (!active) {
+        /* Close/rebind clears the registered handle before waiting for this
+         * reference. Do not latch the capture source after that clear. */
+        if (__atomic_load_n(&alsa_capture_pcm, __ATOMIC_ACQUIRE) != (uintptr_t)info->pcm) return;
+        int expected = 0;
+        if (!__atomic_compare_exchange_n(&live_capture_active, &expected, 1, 0,
+                                          __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            active = 1;
+        else
+            latched = 1;
+    }
+    if (!sc_tap_push_capture_rate(&live_tap, buffer, frames, info->frame_bytes, info->format, info->rate)) {
+        if (latched) __atomic_store_n(&live_capture_active, 0, __ATOMIC_RELEASE);
+        return;
+    }
+    __atomic_add_fetch(&live_capture_push_generation, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&live_capture_last_push_generation,
+                     __atomic_load_n(&live_capture_callback_generation, __ATOMIC_RELAXED),
+                     __ATOMIC_RELEASE);
+    __atomic_store_n(&live_capture_error_streak, 0u, __ATOMIC_RELAXED);
+}
+
+static void live_capture_note_error(void *pcm) {
+    if (__atomic_load_n(&alsa_capture_pcm, __ATOMIC_ACQUIRE) != (uintptr_t)pcm) return;
+    unsigned streak = __atomic_add_fetch(&live_capture_error_streak, 1u, __ATOMIC_RELAXED);
+    if (streak >= LIVE_CAPTURE_MAX_ERRORS) {
+        __atomic_store_n(&live_capture_active, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&live_capture_error_streak, 0u, __ATOMIC_RELAXED);
+    }
+}
 
 enum { ALSA_RECOV_SLOTS = 4, ALSA_RECOV_MAX_STREAK = 3 };
 static struct {
@@ -700,6 +946,9 @@ int snd_pcm_hw_params(void *pcm, void *params) {
         if (pcm) alsa_recov_reset(pcm);
         // Pre-resolve playback recovery & format query symbols off the RT audio write thread.
         (void)next_symbol(&alsa_writei_cache, "snd_pcm_writei");
+        (void)next_symbol(&alsa_readi_cache, "snd_pcm_readi");
+        (void)next_symbol(&alsa_mmap_begin_cache, "snd_pcm_mmap_begin");
+        (void)next_symbol(&alsa_mmap_commit_cache, "snd_pcm_mmap_commit");
         (void)next_symbol(&alsa_state_cache, "snd_pcm_state");
         (void)next_symbol(&alsa_prepare_cache, "snd_pcm_prepare");
         (void)next_symbol(&alsa_close_cache, "snd_pcm_close");
@@ -722,6 +971,7 @@ int snd_pcm_hw_params(void *pcm, void *params) {
         if (get_access && get_access(params, &access_mode) < 0) access_mode = -1;
         int w = (fmt >= 0 && fmt_width) ? fmt_width(fmt) : 0;
         alsa_pcm_record_dac(pcm, name, rate, ch, fmt, w > 0 ? (unsigned)w : 0u, access_mode, is_pb);
+        alsa_pcm_record_capture(pcm, name, rate, ch, fmt, w > 0 ? (unsigned)w : 0u, access_mode, is_pb);
     }
     return rc;
 }
@@ -730,8 +980,10 @@ HF_INTERPOSE(HF_DSP_GUARDS)
 int snd_pcm_close(void *pcm) {
     int (*real)(void *) = (int (*)(void *))__atomic_load_n(&alsa_close_cache, __ATOMIC_ACQUIRE);
     if (!real) real = next_symbol(&alsa_close_cache, "snd_pcm_close");
+    if (pcm == alsa_mmap_pending.pcm) memset(&alsa_mmap_pending, 0, sizeof alsa_mmap_pending);
     if (pcm && is_engine() && hf_on(HF_DSP_GUARDS)) {
         alsa_pcm_forget(pcm);
+        alsa_pcm_forget_capture(pcm);
         alsa_recov_reset(pcm);
     }
     return real ? real(pcm) : -ENOSYS;
@@ -746,6 +998,133 @@ long snd_pcm_writei(void *pcm, const void *buffer, unsigned long size) {
     alsa_pcm_int_fn get_state = (alsa_pcm_int_fn)__atomic_load_n(&alsa_state_cache, __ATOMIC_ACQUIRE);
     alsa_pcm_int_fn do_prepare = (alsa_pcm_int_fn)__atomic_load_n(&alsa_prepare_cache, __ATOMIC_ACQUIRE);
     return phono_writei_dispatch(pcm, buffer, size, real, get_state, do_prepare);
+}
+
+HF_INTERPOSE(HF_DSP_GUARDS)
+long snd_pcm_readi(void *pcm, void *buffer, unsigned long size) {
+    alsa_readi_fn real = (alsa_readi_fn)__atomic_load_n(&alsa_readi_cache, __ATOMIC_ACQUIRE);
+    if (!real) real = (alsa_readi_fn)next_symbol(&alsa_readi_cache, "snd_pcm_readi");
+    if (!real) return -ENOSYS;
+    struct alsa_pcm_info info;
+    int capture_ref = is_engine() && hf_on(HF_DSP_GUARDS) && alsa_pcm_enter_capture(pcm, &info);
+    long rc = real(pcm, buffer, size);
+    if (rc <= 0) {
+        if (capture_ref) {
+            live_capture_note_error(pcm);
+            alsa_pcm_leave_capture();
+        }
+        return rc;
+    }
+    if (!capture_ref || !buffer) {
+        if (capture_ref) alsa_pcm_leave_capture();
+        return rc;
+    }
+    if ((unsigned long)(uint32_t)rc != (unsigned long)rc) {
+        alsa_pcm_leave_capture();
+        return rc;
+    }
+    live_capture_push(buffer, (uint32_t)rc, &info);
+    alsa_pcm_leave_capture();
+    return rc;
+}
+
+/* ALSA's mmap capture path hands Engine an interleaved stereo area. Capture it
+ * before commit advances the hardware pointer, with no work beyond the bounded
+ * sample conversion already used by snd_pcm_readi. */
+struct alsa_channel_area {
+    const void *addr;
+    unsigned first;
+    unsigned step;
+};
+
+HF_INTERPOSE(HF_DSP_GUARDS)
+int snd_pcm_mmap_begin(void *pcm, const void *areas, unsigned long *offset, unsigned long *frames) {
+    alsa_mmap_begin_fn real = (alsa_mmap_begin_fn)__atomic_load_n(&alsa_mmap_begin_cache, __ATOMIC_ACQUIRE);
+    if (!real) real = (alsa_mmap_begin_fn)next_symbol(&alsa_mmap_begin_cache, "snd_pcm_mmap_begin");
+    if (!real) return -ENOSYS;
+    int rc = real(pcm, areas, offset, frames);
+    if (alsa_mmap_pending.pcm == pcm) memset(&alsa_mmap_pending, 0, sizeof alsa_mmap_pending);
+    if (rc < 0 || !is_engine() || !hf_on(HF_DSP_GUARDS) || !areas || !offset || !frames || !*frames)
+        return rc;
+    struct alsa_pcm_info info;
+    if (!alsa_pcm_lookup_capture(pcm, &info)) return rc;
+    const struct alsa_channel_area *a = *(const struct alsa_channel_area *const *)areas;
+    if (!a) return rc;
+    if (!a[0].addr || !a[1].addr || a[0].addr != a[1].addr || a[0].step != a[1].step ||
+        (a[0].first & 7u) != 0u || (a[0].step & 7u) != 0u ||
+        a[0].step / 8u != info.frame_bytes ||
+        a[1].first != a[0].first + (info.frame_bytes / 2u) * 8u)
+        return rc;
+    const unsigned char *buffer = (const unsigned char *)a[0].addr + a[0].first / 8u +
+                                  (size_t)*offset * info.frame_bytes;
+    alsa_mmap_pending.pcm = pcm;
+    alsa_mmap_pending.buffer = buffer;
+    alsa_mmap_pending.begin_offset = *offset;
+    alsa_mmap_pending.frames = *frames;
+    alsa_mmap_pending.rate = info.rate;
+    alsa_mmap_pending.epoch = __atomic_load_n(&alsa_capture_epoch, __ATOMIC_ACQUIRE);
+    alsa_mmap_pending.frame_bytes = info.frame_bytes;
+    alsa_mmap_pending.format = info.format;
+    return rc;
+}
+
+HF_INTERPOSE(HF_DSP_GUARDS)
+long snd_pcm_mmap_commit(void *pcm, unsigned long offset, unsigned long frames) {
+    alsa_mmap_commit_fn real = (alsa_mmap_commit_fn)__atomic_load_n(&alsa_mmap_commit_cache, __ATOMIC_ACQUIRE);
+    if (!real) real = (alsa_mmap_commit_fn)next_symbol(&alsa_mmap_commit_cache, "snd_pcm_mmap_commit");
+    if (!real) return -ENOSYS;
+    long rc = real(pcm, offset, frames);
+    if (rc < 0) {
+        if (pcm == alsa_mmap_pending.pcm) memset(&alsa_mmap_pending, 0, sizeof alsa_mmap_pending);
+        return rc;
+    }
+    if (pcm != alsa_mmap_pending.pcm || !frames || !is_engine() || !hf_on(HF_DSP_GUARDS) ||
+        __atomic_load_n(&alsa_capture_epoch, __ATOMIC_ACQUIRE) != alsa_mmap_pending.epoch) {
+        if (pcm == alsa_mmap_pending.pcm &&
+            __atomic_load_n(&alsa_capture_epoch, __ATOMIC_ACQUIRE) != alsa_mmap_pending.epoch)
+            memset(&alsa_mmap_pending, 0, sizeof alsa_mmap_pending);
+        return rc;
+    }
+    if (offset < alsa_mmap_pending.begin_offset) {
+        memset(&alsa_mmap_pending, 0, sizeof alsa_mmap_pending);
+        return rc;
+    }
+    unsigned long delta = offset - alsa_mmap_pending.begin_offset;
+    if (delta > alsa_mmap_pending.frames) {
+        memset(&alsa_mmap_pending, 0, sizeof alsa_mmap_pending);
+        return rc;
+    }
+    unsigned long available = alsa_mmap_pending.frames - delta;
+    unsigned long committed = (unsigned long)rc;
+    if (committed > frames) committed = frames;
+    if (committed > available) committed = available;
+    if (committed && committed <= UINT32_MAX) {
+        struct alsa_pcm_info info = {
+            .pcm = pcm,
+            .rate = alsa_mmap_pending.rate,
+            .channels = 2,
+            .frame_bytes = alsa_mmap_pending.frame_bytes,
+            .format = alsa_mmap_pending.format,
+            .is_playback = 0,
+            .access_ok = 1
+        };
+        struct alsa_pcm_info registered;
+        if (alsa_pcm_enter_capture(pcm, &registered)) {
+            info.rate = registered.rate;
+            info.frame_bytes = registered.frame_bytes;
+            info.format = registered.format;
+            live_capture_push((const unsigned char *)alsa_mmap_pending.buffer +
+                              (size_t)delta * alsa_mmap_pending.frame_bytes,
+                              (uint32_t)committed, &info);
+            alsa_pcm_leave_capture();
+        }
+        alsa_mmap_pending.begin_offset = offset + committed;
+        alsa_mmap_pending.buffer = (const unsigned char *)alsa_mmap_pending.buffer +
+                                   (size_t)(delta + committed) * alsa_mmap_pending.frame_bytes;
+        alsa_mmap_pending.frames -= delta + committed;
+    }
+    if (!alsa_mmap_pending.frames) memset(&alsa_mmap_pending, 0, sizeof alsa_mmap_pending);
+    return rc;
 }
 
 HF_INTERPOSE(HF_ALSA_TIMESTAMP)
@@ -2980,9 +3359,18 @@ static uint32_t hook_master_output(void *host, void *context, int in_channels, c
         }
     // Final master-bus finiteness barrier before live tap, BT capture, and DAC.
     if (out && frames > 0) sc_dsp_sanitize_master_planar(out, out_channels, frames);
+    uint64_t callback_generation = __atomic_add_fetch(&live_capture_callback_generation, 1u, __ATOMIC_RELAXED);
+    uint64_t last_capture = __atomic_load_n(&live_capture_last_push_generation, __ATOMIC_ACQUIRE);
+    if (__atomic_load_n(&live_capture_active, __ATOMIC_ACQUIRE) &&
+        callback_generation - last_capture > LIVE_CAPTURE_STALE_CALLBACKS) {
+        __atomic_store_n(&live_capture_active, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&live_capture_silent_blocks, 0u, __ATOMIC_RELAXED);
+    }
     // #50 Live Stream: the first pair as it goes to the DAC; one relaxed load when nobody listens.
-    if (out && frames > 0 && out_channels > 0)
-        sc_tap_push(&live_tap, out[0], out_channels > 1 ? out[1] : NULL, (uint32_t)frames);
+    if (out && frames > 0 && out_channels > 0 &&
+        !__atomic_load_n(&live_capture_active, __ATOMIC_ACQUIRE))
+        sc_tap_push_rate(&live_tap, out[0], out_channels > 1 ? out[1] : NULL,
+                         (uint32_t)frames, rate);
     // The sender called during orig is still alive here: hand it the finished output now.
     // Calls without outputs (a player also makes those) add nothing and take nothing away.
     if (out && out_channels > 0 && bt_send_orig) {
@@ -4650,16 +5038,22 @@ __attribute__((constructor)) static void edit_engine(void) {
     if (off[0]) fprintf(stderr, "engine-ui-hook: features off: %s\n", off);
     if (!install_shadow_position_hooks(base, page)) hf_runtime_off(HF_SHADOW_PAUSED_FOLLOW);
     hf_publish();
+    /* Resolve RT ALSA entry points even when DSP guards are disabled. The
+     * interposed callbacks remain present in every feature mask, so a late
+     * fallback dlsym would still run on Engine's audio thread. */
+    (void)next_symbol(&alsa_readi_cache, "snd_pcm_readi");
+    (void)next_symbol(&alsa_mmap_begin_cache, "snd_pcm_mmap_begin");
+    (void)next_symbol(&alsa_mmap_commit_cache, "snd_pcm_mmap_commit");
     if (hf_on(HF_DSP_GUARDS)) {
         /* Pre-resolve ALSA writei recovery & format query symbols in ctor so RT write never calls dlsym. */
         (void)next_symbol(&alsa_writei_cache, "snd_pcm_writei");
         (void)next_symbol(&alsa_state_cache, "snd_pcm_state");
         (void)next_symbol(&alsa_prepare_cache, "snd_pcm_prepare");
         (void)next_symbol(&alsa_close_cache, "snd_pcm_close");
-        (void)next_symbol(&alsa_hw_rate_cache, "snd_pcm_hw_params_get_rate");
-        (void)next_symbol(&alsa_hw_fmt_cache, "snd_pcm_hw_params_get_format");
-        (void)next_symbol(&alsa_hw_ch_cache, "snd_pcm_hw_params_get_channels");
-        (void)next_symbol(&alsa_hw_access_cache, "snd_pcm_hw_params_get_access");
+        (void)next_symbol_ver(&alsa_hw_rate_cache, "snd_pcm_hw_params_get_rate", "ALSA_0.9.0rc4");
+        (void)next_symbol_ver(&alsa_hw_fmt_cache, "snd_pcm_hw_params_get_format", "ALSA_0.9.0rc4");
+        (void)next_symbol_ver(&alsa_hw_ch_cache, "snd_pcm_hw_params_get_channels", "ALSA_0.9.0rc4");
+        (void)next_symbol_ver(&alsa_hw_access_cache, "snd_pcm_hw_params_get_access", "ALSA_0.9.0rc4");
         (void)next_symbol(&alsa_stream_cache, "snd_pcm_stream");
         (void)next_symbol(&alsa_name_cache, "snd_pcm_name");
         (void)next_symbol(&alsa_fmt_width_cache, "snd_pcm_format_physical_width");
