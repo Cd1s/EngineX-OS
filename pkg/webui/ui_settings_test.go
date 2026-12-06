@@ -1663,6 +1663,58 @@ func TestMixstreamPitchBendBeatJumpAndFxSlots(t *testing.T) {
 	}
 }
 
+func TestFineTempoModeAndRange(t *testing.T) {
+	dir := t.TempDir()
+	srv := httptest.NewServer(New(Config{UIDir: dir, StateDir: t.TempDir()}, nil))
+	defer srv.Close()
+
+	code, def := uiPost(t, srv.URL, "")
+	if code != 200 {
+		t.Fatalf("GET-like empty POST failed: %d", code)
+	}
+	if def.FineTempoMode {
+		t.Fatalf("expected FineTempoMode false by default, got true")
+	}
+	if def.FineTempoRange != 4 {
+		t.Fatalf("expected FineTempoRange 4 by default, got %d", def.FineTempoRange)
+	}
+
+	code, updated := uiPost(t, srv.URL, "fineTempoMode=1&fineTempoRange=2")
+	if code != 200 || !updated.FineTempoMode || updated.FineTempoRange != 2 {
+		t.Fatalf("update failed: code=%d %+v", code, updated)
+	}
+
+	srv2 := httptest.NewServer(New(Config{UIDir: dir, StateDir: t.TempDir()}, nil))
+	defer srv2.Close()
+	code, reloaded := uiPost(t, srv2.URL, "")
+	if code != 200 || !reloaded.FineTempoMode || reloaded.FineTempoRange != 2 {
+		t.Fatalf("reloaded mismatch: code=%d mode=%v range=%d", code, reloaded.FineTempoMode, reloaded.FineTempoRange)
+	}
+
+	for _, bad := range []string{"fineTempoMode=maybe", "fineTempoRange=3", "fineTempoRange=16"} {
+		code, _ = uiPost(t, srv.URL, bad)
+		if code != 400 {
+			t.Fatalf("expected 400 for %q, got %d", bad, code)
+		}
+	}
+
+	b, err := assets.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(b)
+	for _, want := range []string{"fineTempoMode", "fineTempoRange"} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("index.html missing %q", want)
+		}
+	}
+	for _, want := range []string{"tg('fineTempoMode').closest('.setting').hidden=!isMixstream", "$('fineTempoRange').closest('.setting').hidden=!isMixstream"} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("index.html missing Mixstream visibility guard %q", want)
+		}
+	}
+}
+
 func TestScopeRejectsDisabledOrUnloggedAndPreservesUnchangedConf(t *testing.T) {
 	dir := t.TempDir()
 	s := New(Config{AccessToken: "code", UIDir: dir, StateDir: t.TempDir()}, nil)

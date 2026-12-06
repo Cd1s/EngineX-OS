@@ -66,6 +66,31 @@ func TestSettingsCopyAllowlistAndModel(t *testing.T) {
 	}
 }
 
+func TestSettingsCopyFineTempoIsMixstreamOnly(t *testing.T) {
+	source := uiSettings{Language: "en", Waveform: "denon", Quality: qualityFLAC, SpotifySource: "auto", StemsTarget: "official", ShadowMode: "auto", StreamSortRole: "default", StreamSortOrder: "asc", PioneerFx: "off", ColorFxSlot: "all", FxTimeMode: "beats", FxTimeMs: 500, BpmDecimals: 2, UIScale: 100, LedBrightness: 100, DeckBarAction: uiDeckBarActionDefault, FineTempoMode: true, FineTempoRange: 2}
+	payload := copyUIExport(source)
+	if _, ok := payload["fineTempoMode"]; !ok {
+		t.Fatal("fineTempoMode missing from settings copy")
+	}
+	if _, ok := payload["fineTempoRange"]; !ok {
+		t.Fatal("fineTempoRange missing from settings copy")
+	}
+	full, skipped, err := copyUIMerge(uiSettings{}, payload, "SC5000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(skipped, "fineTempoMode") || !slices.Contains(skipped, "fineTempoRange") || full.FineTempoMode || full.FineTempoRange != 0 {
+		t.Fatalf("full-size deck accepted Fine Tempo: got=%+v skipped=%v", full, skipped)
+	}
+	mix, skipped, err := copyUIMerge(uiSettings{}, payload, "MIXSTREAMPROGO")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(skipped, "fineTempoMode") || slices.Contains(skipped, "fineTempoRange") || !mix.FineTempoMode || mix.FineTempoRange != 2 {
+		t.Fatalf("Mixstream did not copy Fine Tempo: got=%+v skipped=%v", mix, skipped)
+	}
+}
+
 func TestSettingsCopyStemsTargetModes(t *testing.T) {
 	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
 	defer s.Close()

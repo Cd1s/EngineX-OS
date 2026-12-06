@@ -4763,6 +4763,24 @@ SERVICES_MAIN = """
 		function onScBeatJumpPadsChanged() { root.scSyncBeatJumpPads() }
 	}
 	property bool scPitchBendBeatJump: false
+	property bool scFineTempoMode: false
+	property int scFineTempoRange: 4
+	property bool scFineTempoSynced: false
+	readonly property var scFineTempoConfigPropRef: Planck.createProperty("EngineXFineTempoConfig", 0.0, 0)
+	readonly property var scFineTempoConfigProp: scFineTempoConfigPropRef && Planck.getProperty("/GUI/Scripted/EngineXFineTempoConfig")
+	readonly property var scFineTempoDeckPropRefs: [1, 2, 3, 4].map(n => Planck.createProperty("EngineXFineTempoDeck" + n, 0.0, 0))
+	function scSyncFineTempoConfig() {
+		const p = scFineTempoConfigProp && scFineTempoConfigProp.translator ? scFineTempoConfigProp : Planck.getProperty("/GUI/Scripted/EngineXFineTempoConfig")
+		if (!p || !p.translator || !scUiLoaded) { scFineTempoSynced = false; return }
+		p.translator.value = scFineTempoMode ? (scFineTempoRange / 16.0) : 0.0
+		scFineTempoSynced = true
+	}
+	onScFineTempoModeChanged: scSyncFineTempoConfig()
+	onScFineTempoRangeChanged: scSyncFineTempoConfig()
+	Timer {
+		interval: 250; running: root.scUiLoaded && !root.scFineTempoSynced; repeat: true; triggeredOnStart: true
+		onTriggered: root.scSyncFineTempoConfig()
+	}
 	property bool scRestoreBpmOnUnsync: false
 	// #289: the controller engine reads the setting from /GUI/Scripted/EngineXRestoreBpm (its
 	// centre LED), written here on every change: instant, no poll field.
@@ -6164,6 +6182,8 @@ SERVICES_MAIN = """
 			else if (key === "fxKnobStep") { const s = parseInt(val); if (!isNaN(s) && [1, 2, 3, 4, 6].indexOf(s) >= 0) scFxKnobStep = s }
 			else if (key === "beatJumpPads") scBeatJumpPads = on
 			else if (key === "pitchBendBeatJump") scPitchBendBeatJump = on
+			else if (key === "fineTempoMode") scFineTempoMode = on
+			else if (key === "fineTempoRange") { const r = parseInt(val); if (!isNaN(r) && [1, 2, 4, 6, 8].indexOf(r) >= 0) scFineTempoRange = r }
 			else if (key === "swapLoopOrder") scSwapLoopOrder = on
 			else if (key === "syncGuardPct") scSyncGuardPct = parseInt(val) || 0
 			else if (key === "browserDualColumn") scDualColumn = on
@@ -6753,6 +6773,10 @@ SERVICES_MAIN = """
 			else if (v.beat_jump_pads !== undefined) scBeatJumpPads = v.beat_jump_pads === "1" || v.beat_jump_pads === 1 || v.beat_jump_pads === true
 			if (v.pitchBendBeatJump !== undefined) scPitchBendBeatJump = !!v.pitchBendBeatJump
 			else if (v.pitch_bend_beat_jump !== undefined) scPitchBendBeatJump = v.pitch_bend_beat_jump === "1" || v.pitch_bend_beat_jump === 1 || v.pitch_bend_beat_jump === true
+			if (v.fineTempoMode !== undefined) scFineTempoMode = !!v.fineTempoMode
+			else if (v.fine_tempo_mode !== undefined) scFineTempoMode = v.fine_tempo_mode === "1" || v.fine_tempo_mode === 1 || v.fine_tempo_mode === true
+			if (v.fineTempoRange !== undefined) { const r = parseInt(v.fineTempoRange); if (!isNaN(r) && [1, 2, 4, 6, 8].indexOf(r) >= 0) scFineTempoRange = r }
+			else if (v.fine_tempo_range !== undefined) { const r = parseInt(v.fine_tempo_range); if (!isNaN(r) && [1, 2, 4, 6, 8].indexOf(r) >= 0) scFineTempoRange = r }
 			if (v.restoreBpmOnUnsync !== undefined) scRestoreBpmOnUnsync = !!v.restoreBpmOnUnsync
 			else if (v.restore_bpm_on_unsync !== undefined) scRestoreBpmOnUnsync = v.restore_bpm_on_unsync === "1" || v.restore_bpm_on_unsync === 1 || v.restore_bpm_on_unsync === true
 			if (v.mixstreamFx && typeof v.mixstreamFx !== "string" && v.mixstreamFx.length === 4) {
@@ -6904,6 +6928,8 @@ SERVICES_MAIN = """
 			else if (key === "stems_eq_mode") root.scStemsEqMode = val === "1"
 			else if (key === "beat_jump_pads") root.scBeatJumpPads = val === "1"
 			else if (key === "pitch_bend_beat_jump") root.scPitchBendBeatJump = val === "1" || val === "true"
+			else if (key === "fine_tempo_mode") root.scFineTempoMode = val === "1" || val === "true"
+			else if (key === "fine_tempo_range") { const r = parseInt(val); if (!isNaN(r) && [1, 2, 4, 6, 8].indexOf(r) >= 0) root.scFineTempoRange = r }
 			else if (key === "restore_bpm_on_unsync") restoreBpm = val === "1" || val === "true"
 			else if (key === "mixstream_fx") {
 				const fx = val.split(",").map(s => s.trim()).filter(Boolean)
@@ -9089,6 +9115,17 @@ BEAT_JUMP_ENTRIES = (switch_entry("Beat Jump Pad Bank", "scBeatJumpPads", "beatJ
 		},
 """
     + switch_entry("Pitch Bend → Beat Jump", "scPitchBendBeatJump", "pitchBendBeatJump", "\t\t\tvisible: root.scIsMixstream\n")
+    + switch_entry("Fine Tempo Mode", "scFineTempoMode", "fineTempoMode", "\t\t\tvisible: root.scIsMixstream\n")
+    + """
+			EntryBase.ListEntry {
+				visible: root.scIsMixstream
+				text: "Fine Tempo Range"
+				readonly property var ids: [1, 2, 4, 6, 8]
+				values: ["±1%", "±2%", "±4%", "±6%", "±8%"]
+				currentValue: values[Math.max(0, ids.indexOf(root.scFineTempoRange))]
+				onSelected: function(index) { root.scCall("fineTempoRange=" + ids[index]) }
+			},
+"""
     + """
 			EntryBase.ListEntry {
 				visible: root.scIsMixstream
@@ -13986,6 +14023,131 @@ def edits(dev: bool):
         '    onScPadBrightnessSignalChanged: scSyncPadBrightnessFromState()\n'
         '    property bool scSwapLoopOrder: false\n'
         '    property bool scPitchBendBeatJump: false\n'
+        '    property bool scFineTempoMode: false\n'
+        '    property int scFineTempoRange: 4\n'
+        '    readonly property bool scFineTempoSupported: typeof Config !== "undefined" && Config && Config.audio && Config.audio.fx && Config.audio.fx.hasNHFx !== undefined ? !!Config.audio.fx.hasNHFx : (typeof Config !== "undefined" && Config && Config.device ? ["NH08", "NH08S", "NH10"].indexOf(String(Config.device.name)) >= 0 : false)\n'
+        '    property var pFineTempoConfig: Planck.getProperty("/GUI/Scripted/EngineXFineTempoConfig")\n'
+        '    property var pFineTempoDecks: [1, 2, 3, 4].map(n => Planck.getProperty("/GUI/Scripted/EngineXFineTempoDeck" + n))\n'
+        '    property var scFineTempoState: ({})\n'
+        '    property int scFineTempoRev: 0\n'
+        '    function scFineTempoDeckNum(deckPath) {\n'
+        '        const m = /^\\/Engine\\/Deck([1-4])\\//.exec(String(deckPath || ""))\n'
+        '        return m ? parseInt(m[1]) : 0\n'
+        '    }\n'
+        '    function scGetFineTempoEnabled() {\n'
+        '        if (scGlobalConfig.scFineTempoSupported === false) return false\n'
+        '        if (!scGlobalConfig.pFineTempoConfig || !scGlobalConfig.pFineTempoConfig.translator)\n'
+        '            scGlobalConfig.pFineTempoConfig = Planck.getProperty("/GUI/Scripted/EngineXFineTempoConfig")\n'
+        '        const t = scGlobalConfig.pFineTempoConfig && scGlobalConfig.pFineTempoConfig.translator\n'
+        '        return t ? (t.value > 0.01) : scGlobalConfig.scFineTempoMode\n'
+        '    }\n'
+        '    function scGetFineTempoRange() {\n'
+        '        const t = scGlobalConfig.pFineTempoConfig && scGlobalConfig.pFineTempoConfig.translator\n'
+        '        if (t && t.value > 0.01) {\n'
+        '            const r = Math.round(t.value * 16.0)\n'
+        '            if ([1, 2, 4, 6, 8].indexOf(r) >= 0) return r\n'
+        '        }\n'
+        '        return scGlobalConfig.scFineTempoRange\n'
+        '    }\n'
+        '    function scFineTempoPublish(n, stateVal) {\n'
+        '        if (n < 1 || n > 4) return\n'
+        '        if (!scGlobalConfig.pFineTempoDecks || scGlobalConfig.pFineTempoDecks.length < 4)\n'
+        '            scGlobalConfig.pFineTempoDecks = [1, 2, 3, 4].map(i => Planck.getProperty("/GUI/Scripted/EngineXFineTempoDeck" + i))\n'
+        '        if (!scGlobalConfig.pFineTempoDecks[n - 1] || !scGlobalConfig.pFineTempoDecks[n - 1].translator)\n'
+        '            scGlobalConfig.pFineTempoDecks[n - 1] = Planck.getProperty("/GUI/Scripted/EngineXFineTempoDeck" + n)\n'
+        '        const t = scGlobalConfig.pFineTempoDecks[n - 1] && scGlobalConfig.pFineTempoDecks[n - 1].translator\n'
+        '        if (t) t.value = stateVal\n'
+        '    }\n'
+        '    function scEnterFineTempo(n, deckPath) {\n'
+        '        const pSpeed = Planck.getProperty(deckPath + "Speed")\n'
+        '        const pRange = Planck.getProperty(deckPath + "SpeedRange")\n'
+        '        const pSync = Planck.getProperty(deckPath + "SyncMode")\n'
+        '        if (!pSpeed || !pSpeed.translator || !pRange || !pRange.translator) return\n'
+        '        if (pSync && pSync.translator && pSync.translator.string !== "Off") return\n'
+        '        const origRangeIdx = pRange.translator.index\n'
+        '        const origRangePct = parseFloat(pRange.translator.string) || 0\n'
+        '        if (!(origRangePct > 0)) return\n'
+        '        const origSpeed = pSpeed.translator.value\n'
+        '        const softVal = pSpeed.translator.softValue\n'
+        '        const basePitchFrac = (2.0 * origSpeed - 1.0) * (origRangePct / 100.0)\n'
+        '        const finePct = scGlobalConfig.scGetFineTempoRange()\n'
+        '        const needPct = Math.abs(basePitchFrac * 100.0) + finePct\n'
+        '        const entries = pRange.translator.entries || []\n'
+        '        let targetIdx = -1\n'
+        '        for (let i = 0; i < entries.length; i++) {\n'
+        '            if (parseFloat(entries[i]) >= needPct) { targetIdx = i; break }\n'
+        '        }\n'
+        '        if (targetIdx < 0 && entries.length > 0) targetIdx = entries.length - 1\n'
+        '        const activeRangeIdx = targetIdx >= 0 ? targetIdx : origRangeIdx\n'
+        '        const activeRangePct = (entries[activeRangeIdx] !== undefined ? parseFloat(entries[activeRangeIdx]) : 0) || origRangePct\n'
+        '        const baseSpeed = Math.max(0.0, Math.min(1.0, 0.5 + basePitchFrac / (2.0 * (activeRangePct / 100.0))))\n'
+        '        const alreadyZero = Math.abs(softVal - 0.5) <= 0.005\n'
+        '        scGlobalConfig.scFineTempoState[n] = {\n'
+        '            active: true,\n'
+        '            waitingForZero: !alreadyZero,\n'
+        '            origRangeIndex: origRangeIdx,\n'
+        '            origSpeed: origSpeed,\n'
+        '            basePitchFrac: basePitchFrac,\n'
+        '            activeRangePct: activeRangePct,\n'
+        '            baseSpeed: baseSpeed\n'
+        '        }\n'
+        '        scGlobalConfig.scFineTempoRev++\n'
+        '        if (pRange.translator.index !== activeRangeIdx) pRange.translator.index = activeRangeIdx\n'
+        '        pSpeed.translator.value = baseSpeed\n'
+        '        scGlobalConfig.scFineTempoPublish(n, alreadyZero ? 1.0 : 0.25)\n'
+        '    }\n'
+        '    function scExitFineTempo(n, restore) {\n'
+        '        const st = scGlobalConfig.scFineTempoState[n]\n'
+        '        if (!st) return\n'
+        '        delete scGlobalConfig.scFineTempoState[n]\n'
+        '        scGlobalConfig.scFineTempoRev++\n'
+        '        if (restore) {\n'
+        '            const deckPath = "/Engine/Deck" + n + "/"\n'
+        '            const pRange = Planck.getProperty(deckPath + "SpeedRange")\n'
+        '            const pSpeed = Planck.getProperty(deckPath + "Speed")\n'
+        '            // Restore pitch to baseSpeed within the widened range first so Engine\'s\n'
+        '            // MinimumSelectableSpeedRangeIndex allows returning to origRangeIndex.\n'
+        '            if (pSpeed && pSpeed.translator)\n'
+        '                pSpeed.translator.value = st.baseSpeed\n'
+        '            if (pRange && pRange.translator && pRange.translator.index !== st.origRangeIndex)\n'
+        '                pRange.translator.index = st.origRangeIndex\n'
+        '            if (pSpeed && pSpeed.translator)\n'
+        '                pSpeed.translator.value = st.origSpeed\n'
+        '        }\n'
+        '        scGlobalConfig.scFineTempoPublish(n, 0.0)\n'
+        '    }\n'
+        '    function scToggleFineTempo(deckPath) {\n'
+        '        const n = scGlobalConfig.scFineTempoDeckNum(deckPath)\n'
+        '        if (n < 1) return\n'
+        '        if (scGlobalConfig.scFineTempoState[n] && scGlobalConfig.scFineTempoState[n].active) {\n'
+        '            scGlobalConfig.scExitFineTempo(n, true)\n'
+        '            return\n'
+        '        }\n'
+        '        if (!scGlobalConfig.scGetFineTempoEnabled()) return\n'
+        '        scGlobalConfig.scEnterFineTempo(n, deckPath)\n'
+        '    }\n'
+        '    function scTransformFineTempo(deckPath, u, loaded, synced) {\n'
+        '        const n = scGlobalConfig.scFineTempoDeckNum(deckPath)\n'
+        '        const st = n > 0 ? scGlobalConfig.scFineTempoState[n] : null\n'
+        '        if (!st || !st.active) return -1\n'
+        '        if (!loaded || synced || !scGlobalConfig.scGetFineTempoEnabled()) {\n'
+        '            scGlobalConfig.scExitFineTempo(n, false)\n'
+        '            return -1\n'
+        '        }\n'
+        '        if (st.waitingForZero) {\n'
+        '            if (Math.abs(u - 0.5) <= 0.005) {\n'
+        '                st.waitingForZero = false\n'
+        '                scGlobalConfig.scFineTempoRev++\n'
+        '                scGlobalConfig.scFineTempoPublish(n, 1.0)\n'
+        '            } else {\n'
+        '                return st.baseSpeed\n'
+        '            }\n'
+        '        }\n'
+        '        const finePct = scGlobalConfig.scGetFineTempoRange()\n'
+        '        const deltaFrac = (2.0 * u - 1.0) * (finePct / 100.0)\n'
+        '        const totalFrac = st.basePitchFrac + deltaFrac\n'
+        '        return Math.max(0.0, Math.min(1.0, 0.5 + totalFrac / (2.0 * (st.activeRangePct / 100.0))))\n'
+        '    }\n'
         '    // Beat Jump pad mode on every non-Mixstream board (Shift + LOOP): bit n is set while /Engine/Deck<n>/ is in it.\n'
         '    // Controller engine only: an Engine restart clears it; per deck: a Layer or 4-deck switch keeps it.\n'
         '    // The setting comes from /GUI/Scripted/EngineXBeatJumpPads (0 not published yet, 0.5 Off, 1 On; the 500 ms\n'
@@ -14155,6 +14317,8 @@ def edits(dev: bool):
         '                        scGlobalConfig.scReverseJogLeft = !!j.jogInvertLeft\n'
         '                        scGlobalConfig.scReverseJogRight = !!j.jogInvertRight\n'
         '                        scGlobalConfig.scPitchBendBeatJump = !!j.pitchBendBeatJump\n'
+        '                        scGlobalConfig.scFineTempoMode = !!j.fineTempoMode\n'
+        '                        if (j.fineTempoRange !== undefined) { const fr = parseInt(j.fineTempoRange); if (!isNaN(fr) && [1, 2, 4, 6, 8].indexOf(fr) >= 0) scGlobalConfig.scFineTempoRange = fr }\n'
         '                        if (j.beatJumpPads !== undefined) scGlobalConfig.scBeatJumpPadsPolled = !!j.beatJumpPads\n'
         '                        if (j.bpmDecimals !== undefined)\n'
         '                            scGlobalConfig.scBpmDecimals = parseInt(j.bpmDecimals) === 1 ? 1 : 2\n'
@@ -14202,13 +14366,45 @@ def edits(dev: bool):
     scaled["ControlSurfaceModules/ControlSurfaceModules/PitchBend.qml"] = [
         ('    readonly property bool isShiftAction: globalConfig.pitchBendActionIsNormal === globalConfig.shift\n',
          '    readonly property bool isShiftAction: globalConfig.pitchBendActionIsNormal === globalConfig.shift\n'
-         '    readonly property bool scBeatJumpActive: typeof globalConfig !== "undefined" && globalConfig && !!globalConfig.scPitchBendBeatJump\n'),
+         '    readonly property bool scBeatJumpActive: typeof globalConfig !== "undefined" && globalConfig && !!globalConfig.scPitchBendBeatJump\n'
+         '    property bool scMinusDown: false\n'
+         '    property bool scPlusDown: false\n'
+         '    property bool scFineChordConsumed: false\n'
+         '    function scHandlePitchButton(sign, direction, jumpAction, value) {\n'
+         '        const down = value > 0\n'
+         '        if (sign === "-") scMinusDown = down\n'
+         '        else if (sign === "+") scPlusDown = down\n'
+         '        const fineEnabled = typeof globalConfig !== "undefined" && globalConfig && globalConfig.scGetFineTempoEnabled && globalConfig.scGetFineTempoEnabled()\n'
+         '        if (down && fineEnabled && scMinusDown && scPlusDown && !scFineChordConsumed) {\n'
+         '            scFineChordConsumed = true\n'
+         '            for (const dir of ["Backward", "Forward"]) {\n'
+         '                const np = Planck.getProperty(deckConfig.activeDeckTrackPath + "Nudge" + dir)\n'
+         '                if (np && np.translator) np.translator.state = false\n'
+         '            }\n'
+         '            globalConfig.scToggleFineTempo(deckConfig.activeDeckPath)\n'
+         '            return\n'
+         '        }\n'
+         '        if (!down && !scMinusDown && !scPlusDown) scFineChordConsumed = false\n'
+         '        if (scFineChordConsumed) return\n'
+         '        const targetPath = deckConfig.activeDeckTrackPath + (scBeatJumpActive ? ("BeatJump/" + jumpAction) : ("Nudge" + direction))\n'
+         '        const p = Planck.getProperty(targetPath)\n'
+         '        if (p && p.translator) p.translator.state = down\n'
+         '    }\n'),
         ('                    direction: "Backward",\n',
          '                    direction: "Backward",\n                    jumpAction: "JumpBack",\n'),
         ('                    direction: "Forward",\n',
          '                    direction: "Forward",\n                    jumpAction: "JumpForward",\n'),
-        ('                        path: deckConfig.activeDeckTrackPath + "Nudge%1".arg(model.direction)\n',
-         '                        path: deckConfig.activeDeckTrackPath + (module.scBeatJumpActive ? ("BeatJump/" + model.jumpAction) : ("Nudge%1".arg(model.direction)))\n'),
+        ('                output: ActionOutput {\n'
+         '                    target: PropertyTarget {\n'
+         '                        path: deckConfig.activeDeckTrackPath + "Nudge%1".arg(model.direction)\n'
+         '                    }\n'
+         '                }\n',
+         '                output: QtObject {\n'
+         '                    function setValue(channel, value, assignmentEnabled) {\n'
+         '                        if (!assignmentEnabled) return\n'
+         '                        module.scHandlePitchButton(model.sign, model.direction, model.jumpAction, value)\n'
+         '                    }\n'
+         '                }\n'),
         ('                        deckConfig.activeDeckTrackPath + "Nudge%1".arg(model.direction)\n',
          '                        deckConfig.activeDeckTrackPath + (module.scBeatJumpActive ? ("BeatJump/" + model.jumpAction) : ("Nudge%1".arg(model.direction)))\n'),
     ]
@@ -14217,10 +14413,14 @@ def edits(dev: bool):
         ('    property bool invert: false\n',
          '''    property bool invert: false
 
-    function scTransformSpeed(inVal, invert, loaded, origProp, metaProp, rangeProp, synced) {
+    function scTransformSpeed(inVal, invert, loaded, origProp, metaProp, rangeProp, synced, deckPath) {
         let u = invert ? 1.0 - inVal : inVal
         if (u < 0.0) u = 0.0
         else if (u > 1.0) u = 1.0
+        if (typeof globalConfig !== "undefined" && globalConfig && globalConfig.scTransformFineTempo) {
+            const fineOut = globalConfig.scTransformFineTempo(deckPath, u, loaded, synced)
+            if (fineOut >= 0) return fineOut
+        }
         const dec = typeof globalConfig !== "undefined" && globalConfig && globalConfig.scGetBpmDecimals ? globalConfig.scGetBpmDecimals() : 2
         if (dec !== 2 || !loaded || synced) return u
         let B = origProp && origProp.translator ? origProp.translator.unnormalized : 0
@@ -14274,7 +14474,8 @@ def edits(dev: bool):
          '                function transformValue(in_val) {\n'
          '                    return module.scTransformSpeed(\n'
          '                        in_val, invert, scSpeedAssign.songLoaded,\n'
-         '                        scSpeedAssign.pOrigBpm, scSpeedAssign.pMetaBpm, scSpeedAssign.pSpeedRange, !scSpeedAssign.syncOff\n'
+         '                        scSpeedAssign.pOrigBpm, scSpeedAssign.pMetaBpm, scSpeedAssign.pSpeedRange, !scSpeedAssign.syncOff,\n'
+         '                        typeof deckConfig !== "undefined" && deckConfig ? deckConfig.activeDeckPath : ""\n'
          '                    )\n'
          '                }\n'
          '            }\n'),
@@ -15094,12 +15295,18 @@ def edits(dev: bool):
     # speed*TextWidth is 0, while keeping stock >0 widths 100% unchanged.
     scaled[bj + "Deck/DeckItem/SpeedInfo.qml"] = [
         ("    Text {\n        id: speedRangeText\n",
+         '    readonly property int scDeckIdx: typeof deckPerformanceDataContent !== "undefined" && deckPerformanceDataContent && deckPerformanceDataContent.deckView && deckPerformanceDataContent.deckView.deckData ? deckPerformanceDataContent.deckView.deckData.deckIndex : (typeof deckTrackDataContent !== "undefined" && deckTrackDataContent ? deckTrackDataContent.deckIndex : (typeof scDisplay !== "undefined" && scDisplay ? scDisplay.deck : 0))\n'
+         '    readonly property var scFineDeckProp: scDeckIdx > 0 ? Planck.getProperty("/GUI/Scripted/EngineXFineTempoDeck" + scDeckIdx) : null\n'
+         '    readonly property real scFineDeckVal: scFineDeckProp && scFineDeckProp.translator ? scFineDeckProp.translator.value : 0\n'
          '    TextMetrics { id: scRangeWorstMetrics; font: speedRangeText.font; text: "\\u00b1100" }\n'
-         '    TextMetrics { id: scStateWorstMetrics; font: speedStateText.font; text: "-100.00%" }\n\n'
+         '    TextMetrics { id: scFineRangeWorstMetrics; font: speedRangeText.font; text: "FINE \\u00b18%" }\n'
+         '    TextMetrics { id: scStateWorstMetrics; font: speedStateText.font; text: "-100.00%" }\n'
+         '    Binding { target: speedRangeText; property: "text"; when: scFineDeckVal > 0; value: scFineDeckVal < 0.5 ? "FINE 0" : ("FINE \\u00b1" + (typeof root !== "undefined" && root ? root.scFineTempoRange : 4) + "%") }\n'
+         '    Binding { target: speedRangeText; property: "color"; when: scFineDeckVal > 0; value: scFineDeckVal < 0.5 ? "#ffb020" : "#4cd964" }\n\n'
          "    Text {\n        id: speedRangeText\n"),
         ("        Layout.minimumWidth: speedRangeTextWidth\n",
-         "        Layout.minimumWidth: speedRangeTextWidth > 0 ? speedRangeTextWidth : Math.max(speedRangeTextWidth, Math.ceil(scRangeWorstMetrics.width))\n"
-         "        Layout.maximumWidth: speedRangeTextWidth > 0 ? Number.POSITIVE_INFINITY : Math.max(speedRangeTextWidth, Math.ceil(scRangeWorstMetrics.width))\n"),
+         "        Layout.minimumWidth: speedRangeTextWidth > 0 ? speedRangeTextWidth : Math.max(speedRangeTextWidth, Math.ceil(scRangeWorstMetrics.width), Math.ceil(scFineRangeWorstMetrics.width))\n"
+         "        Layout.maximumWidth: speedRangeTextWidth > 0 ? Number.POSITIVE_INFINITY : Math.max(speedRangeTextWidth, Math.ceil(scRangeWorstMetrics.width), Math.ceil(scFineRangeWorstMetrics.width))\n"),
         ("        Layout.minimumWidth: speedStateTextWidth\n        Layout.maximumWidth: speedStateTextWidth\n",
          "        Layout.minimumWidth: speedStateTextWidth > 0 ? speedStateTextWidth : Math.max(speedStateTextWidth, Math.ceil(scStateWorstMetrics.width))\n"
          "        Layout.maximumWidth: speedStateTextWidth > 0 ? speedStateTextWidth : Math.max(speedStateTextWidth, Math.ceil(scStateWorstMetrics.width))\n"),

@@ -197,6 +197,7 @@ var (
 	uiSyncGuardPcts    = []int{0, 10, 15, 20}
 	// StageLinQ Timeout in s; 5 is Engine's own, the only ones the UI hook writes are the others.
 	uiStagelinqTimeouts = []int{5, 10, 15, 20, 30}
+	uiFineTempoRanges   = []int{1, 2, 4, 6, 8}
 	// UI Scale presets: the QML mod scales the loaded UI live (EmbeddedMain uiLoader).
 	uiUIScales            = []int{110, 105, 100, 95, 90, 85, 80, 75}
 	uiPioneerFxModes      = []string{"off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"}
@@ -461,6 +462,8 @@ type uiSettings struct {
 	StemsEqMode         bool     `json:"stemsEqMode"`
 	BeatJumpPads        bool     `json:"beatJumpPads"`
 	PitchBendBeatJump   bool     `json:"pitchBendBeatJump"`
+	FineTempoMode       bool     `json:"fineTempoMode"`
+	FineTempoRange      int      `json:"fineTempoRange"`
 	RestoreBpmOnUnsync  bool     `json:"restoreBpmOnUnsync"` // #289: Sync off with the tempo control at 0 % returns the deck to the track's original BPM
 	MixstreamFx         []string `json:"mixstreamFx"`
 	DeckBarAction       string   `json:"deckBarAction"`    // #381: slip | beatjump | off (deck_bar_action=, engine_ui_hook.c)
@@ -593,7 +596,7 @@ func (s *Server) loadUI() uiSettings {
 	known, saved, shadowModeSet := uiServicesBeforeKnown, false, false
 	v := uiSettings{
 		Language: "en", Waveform: "denon", Sources: slices.Clone(uiServices), Scope: "deezer", Quality: qualityFLAC, NeteaseMode: neteaseOfficial, SpotifySource: "auto", StemsTarget: "official", GitHubRepo: defaultGitHubRepo, FourDeckWaveform: false, FourDeckRole: "auto", ShadowMode: "auto", ProlinkWaveform: true,
-		TracklistWaveform: true, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1,
+		TracklistWaveform: true, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxSlot: "all", UIScale: 100,
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
 		DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults),
@@ -802,6 +805,12 @@ func (s *Server) loadUI() uiSettings {
 			v.BeatJumpPads = val == "1" || strings.EqualFold(val, "true")
 		case "pitch_bend_beat_jump":
 			v.PitchBendBeatJump = val == "1" || strings.EqualFold(val, "true")
+		case "fine_tempo_mode":
+			v.FineTempoMode = val == "1" || strings.EqualFold(val, "true")
+		case "fine_tempo_range":
+			if n, err := strconv.Atoi(val); err == nil && slices.Contains(uiFineTempoRanges, n) {
+				v.FineTempoRange = n
+			}
 		case "restore_bpm_on_unsync":
 			v.RestoreBpmOnUnsync = val == "1" || strings.EqualFold(val, "true")
 		case "mixstream_fx":
@@ -1106,6 +1115,12 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if v.PitchBendBeatJump {
 		text += "pitch_bend_beat_jump=1\n"
+	}
+	if v.FineTempoMode {
+		text += "fine_tempo_mode=1\n"
+	}
+	if slices.Contains(uiFineTempoRanges, v.FineTempoRange) && v.FineTempoRange != 4 {
+		text += "fine_tempo_range=" + strconv.Itoa(v.FineTempoRange) + "\n"
 	}
 	if v.RestoreBpmOnUnsync {
 		text += "restore_bpm_on_unsync=1\n"
@@ -1898,6 +1913,24 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.PitchBendBeatJump = b
+	}
+	if q.Has("fineTempoMode") {
+		b, ok := parseBoolParam(q.Get("fineTempoMode"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.FineTempoMode = b
+	}
+	if q.Has("fineTempoRange") {
+		n, err := strconv.Atoi(q.Get("fineTempoRange"))
+		if err != nil || !slices.Contains(uiFineTempoRanges, n) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.FineTempoRange = n
 	}
 	if q.Has("restoreBpmOnUnsync") {
 		b, ok := parseBoolParam(q.Get("restoreBpmOnUnsync"))
