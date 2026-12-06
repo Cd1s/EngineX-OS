@@ -202,6 +202,9 @@ func PeekMP3StartOffset(br *bufio.Reader) int {
 	if len(hdr) < 4 {
 		return 0
 	}
+	if _, ok := decodeMPEGHeader(binary.BigEndian.Uint32(hdr)); !ok {
+		return peekJunkTagSkip(br)
+	}
 	f, ok := decodeMPEGHeader(binary.BigEndian.Uint32(hdr))
 	if !ok || f.layer != 3 {
 		return 0
@@ -594,4 +597,38 @@ func frameTag(frame []byte, f mpegHeader) string {
 		return "VBRI"
 	}
 	return ""
+}
+
+// peekJunkTagSkip handles junk before the first frame within the reader's buffer: FFmpeg's resync accepts the first
+// frame whose header matches the next one (MP3_MASK) and skips a tag frame whose header differs, so Engine never
+// decodes it, while go-mp3 does. It returns that tag frame's samples, or 0 (no junk tag frame, or the resync lands
+// on the tag frame and Engine decodes it as silent audio too).
+func peekJunkTagSkip(br *bufio.Reader) int {
+	win, _ := br.Peek(br.Size())
+	for i := 0; i+4 <= len(win); i++ {
+		h1 := binary.BigEndian.Uint32(win[i:])
+		f1, ok := decodeMPEGHeader(h1)
+		if !ok {
+			continue
+		}
+		next := i + f1.frameSize
+		if next+4 > len(win) {
+			return 0
+		}
+		h2 := binary.BigEndian.Uint32(win[next:])
+		if _, ok2 := decodeMPEGHeader(h2); !ok2 || h1&mp3Mask != h2&mp3Mask {
+			continue
+		}
+		if frameTag(win[i:next], f1) != "" {
+			return 0
+		}
+		for j := 0; j+4 <= i; j++ {
+			fj, ok := decodeMPEGHeader(binary.BigEndian.Uint32(win[j:]))
+			if ok && fj.layer == 3 && frameTag(win[j:min(i, j+fj.frameSize)], fj) != "" {
+				return fj.spf
+			}
+		}
+		return 0
+	}
+	return 0
 }

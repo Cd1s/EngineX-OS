@@ -61,3 +61,25 @@ func TestDecodeMP3DropsTheVBRIFrameLikeEngine(t *testing.T) {
 		t.Fatalf("VBRI decode differs from the untagged decode by %g", maxd)
 	}
 }
+
+// Junk before a tag frame whose header differs from the audio frames (FFmpeg's libmp3lame writes its Info frame in
+// stereo mode on a joint-stereo stream): Engine's resync skips the tag frame and applies no gapless delay (stock lavf58,
+// E-R8-1); go-mp3 decodes it. The analyzer must drop exactly that frame: its output is then the clean file's gapless
+// decode plus the encoder delay and 529 that Engine no longer trims.
+func TestDecodeMP3JunkBeforeASkippedTagFrame(t *testing.T) {
+	clean, err := os.ReadFile("../../internal/audioheader/testdata/08-lavc-cbr-info-48000-noid3.mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := DecodeMP3(bytes.NewReader(clean))
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := DecodeMP3(bytes.NewReader(append([]byte{1, 2, 3}, clean...)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := len(j.Samples)-len(c.Samples), 576+529; got != want {
+		t.Fatalf("junk decode has %d samples more than the clean gapless decode, want %d (delay + 529, not the tag frame)", got, want)
+	}
+}
