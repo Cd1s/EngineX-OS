@@ -132,7 +132,7 @@ func (m dbMessage) bytes() []byte {
 	b = dbNumber(m.tx).appendTo(b)
 	b = (dbField{tag: 0x10, n: uint32(m.kind)}).appendTo(b)
 	b = (dbField{tag: 0x0f, n: uint32(len(m.args))}).appendTo(b)
-	tags := make([]byte, 12)
+	tags := make([]byte, max(12, len(m.args)))
 	for i, f := range m.args {
 		tags[i] = f.argumentTag()
 	}
@@ -177,12 +177,19 @@ func readDBMessageMax(r io.Reader, maxBlob uint32) (dbMessage, error) {
 
 type dbItem struct {
 	parent, id, kind, position, art uint32
-	label, secondary                string
+	flags, keyID, bpm               uint32
+	label, secondary, keyName       string
+	cdj3000                         bool
 }
 
 func (i dbItem) fields() []dbField {
 	a, b := dbString(i.label), dbString(i.secondary)
-	return []dbField{dbNumber(i.parent), dbNumber(i.id), dbNumber(uint32(len(a.data))), a, dbNumber(uint32(len(b.data))), b, dbNumber(i.kind), dbNumber(0), dbNumber(i.art), dbNumber(i.position), dbNumber(0), dbNumber(0)}
+	fields := []dbField{dbNumber(i.parent), dbNumber(i.id), dbNumber(uint32(len(a.data))), a, dbNumber(uint32(len(b.data))), b, dbNumber(i.kind), dbNumber(i.flags), dbNumber(i.art), dbNumber(i.position), dbNumber(0), dbNumber(0)}
+	if i.cdj3000 {
+		key := dbString(i.keyName)
+		fields = append(fields, dbNumber(i.keyID), dbNumber(uint32(len(key.data))), key, dbNumber(i.bpm))
+	}
+	return fields
 }
 
 // DBServer implements the TCP 12523 port query and dbserver on the same port.
@@ -215,7 +222,7 @@ func (s *DBServer) Listen(address string) error {
 	}
 	trackItems := make([]dbItem, 0, len(s.Library.Tracks))
 	for _, t := range s.Library.Tracks {
-		trackItems = append(trackItems, dbItem{id: t.ID, kind: 0x0704, label: t.Title, secondary: t.Artist})
+		trackItems = append(trackItems, s.trackItem(t, 0))
 	}
 	sort.SliceStable(trackItems, func(i, j int) bool {
 		return strings.ToUpper(trackItems[i].label) < strings.ToUpper(trackItems[j].label)
@@ -424,10 +431,27 @@ func (s *DBServer) serve(c net.Conn, port uint16) {
 		}
 	}
 }
+func (s *DBServer) trackItem(t rekordbox.Track, position uint32) dbItem {
+	item := dbItem{id: t.ID, kind: 0x0001_0004, label: t.Title, secondary: t.Artist, position: position, flags: 0x0100_0000, bpm: uint32(math.Round(t.BPM * 100)), cdj3000: true}
+	for id, name := range s.Library.Keys {
+		if name == t.Key {
+			item.keyID, item.keyName = id, name
+			break
+		}
+	}
+	for id, path := range s.Library.Artwork {
+		if path == t.ArtworkPath {
+			item.art = id
+			break
+		}
+	}
+	return item
+}
+
 func (s *DBServer) query(m dbMessage) ([]dbItem, error) {
 	items := make([]dbItem, 0)
 	track := func(t rekordbox.Track, position uint32) dbItem {
-		return dbItem{id: t.ID, kind: 0x0704, label: t.Title, secondary: t.Artist, position: position}
+		return s.trackItem(t, position)
 	}
 	switch m.kind {
 	case 0x1000:

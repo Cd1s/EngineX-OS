@@ -227,22 +227,30 @@ func dbRequest(tx uint32, kind uint16, args ...uint32) []byte {
 func dbResponse(t *testing.T, c net.Conn) dbMessage {
 	t.Helper()
 	_ = c.SetReadDeadline(time.Now().Add(time.Second))
-	h := make([]byte, 32)
+	h := make([]byte, 20)
 	if _, err := io.ReadFull(c, h); err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(h[:5], []byte{0x11, 0x87, 0x23, 0x49, 0xae}) || h[5] != 0x11 || h[10] != 0x10 || h[13] != 0x0f || h[15] != 0x14 || binary.BigEndian.Uint32(h[16:]) != 12 || h[14] > 12 {
+	if !bytes.Equal(h[:5], []byte{0x11, 0x87, 0x23, 0x49, 0xae}) || h[5] != 0x11 || h[10] != 0x10 || h[13] != 0x0f || h[15] != 0x14 {
 		t.Fatalf("bad response header: %x", h)
 	}
+	count, tagsLen := int(h[14]), int(binary.BigEndian.Uint32(h[16:]))
+	if count > tagsLen || tagsLen > 32 {
+		t.Fatalf("bad response tag list: %x", h)
+	}
+	tags := make([]byte, tagsLen)
+	if _, err := io.ReadFull(c, tags); err != nil {
+		t.Fatal(err)
+	}
 	m := dbMessage{tx: binary.BigEndian.Uint32(h[6:]), kind: binary.BigEndian.Uint16(h[11:])}
-	for i := 0; i < int(h[14]); i++ {
+	for i := 0; i < count; i++ {
 		f := make([]byte, 5)
 		if _, err := io.ReadFull(c, f); err != nil {
 			t.Fatal(err)
 		}
 		n := binary.BigEndian.Uint32(f[1:])
 		arg := dbField{tag: f[0], n: n}
-		switch h[20+i] {
+		switch tags[i] {
 		case 6:
 			if f[0] != 0x11 {
 				t.Fatal("number tag mismatch")
@@ -258,8 +266,16 @@ func dbResponse(t *testing.T, c net.Conn) dbMessage {
 			if !bytes.Equal(arg.data[len(arg.data)-2:], []byte{0, 0}) {
 				t.Fatal("string missing terminator")
 			}
+		case 3:
+			if f[0] != 0x14 || n > 16<<20 {
+				t.Fatal("invalid blob field")
+			}
+			arg.data = make([]byte, n)
+			if _, err := io.ReadFull(c, arg.data); err != nil {
+				t.Fatal(err)
+			}
 		default:
-			t.Fatalf("unexpected argument tag %x", h[20+i])
+			t.Fatalf("unexpected argument tag %x", tags[i])
 		}
 		m.args = append(m.args, arg)
 	}
@@ -363,6 +379,9 @@ func TestExportDBServerAndNFS(t *testing.T) {
 	if items = query(0x1004, 0); len(items) != 5 {
 		t.Fatal("track list")
 	}
+	if len(items[0].args) != 16 || items[0].args[7].n != 0x01000000 || items[0].args[15].n == 0 {
+		t.Fatalf("CDJ-3000 track row: %+v", items[0].args)
+	}
 	items = query(0x2102, 1)
 	if len(items) != 1 || fieldText(items[0].args[3]) != "/Music/"+testfixture.UnicodeName || fieldText(items[0].args[5]) != "" {
 		t.Fatal("track path reply must contain only the audio path")
@@ -437,7 +456,7 @@ func dbMenu(t *testing.T, c net.Conn, txp *uint32, kind uint16, args ...uint32) 
 	var items []dbMessage
 	for range available.args[1].n {
 		m := dbResponse(t, c)
-		if m.kind != 0x4101 || m.tx != tx || len(m.args) != 12 {
+		if m.kind != 0x4101 || m.tx != tx || (len(m.args) != 12 && len(m.args) != 16) {
 			t.Fatalf("menu item: %+v", m)
 		}
 		items = append(items, m)
