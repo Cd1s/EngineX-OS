@@ -127,34 +127,44 @@ func (m *Model) Forward(mel []float32, T int, tick func() error) (beat, down []f
 	projw, projb := m.t["proj.w"], m.t["proj.b"]
 
 	// Stage 1 per frame: conv1 (3x3, pad 1) + ELU + maxpool(1,4) -> p1[t] = [C1][F1].
+	// ELU is monotonic, so the max is taken before the activation (exact).
+	padded := [3][]float32{make([]float32, melBins+2), make([]float32, melBins+2), make([]float32, melBins+2)}
+	pre := make([]float32, melBins)
 	stage1 := func(t int, out []float32) {
+		for dt := 0; dt < 3; dt++ {
+			row := padded[dt]
+			tt := t + dt - 1
+			if tt < 0 || tt >= T {
+				for i := range row {
+					row[i] = 0
+				}
+				continue
+			}
+			copy(row[1:melBins+1], mel[tt*melBins:(tt+1)*melBins])
+		}
+		r0, r1, r2 := padded[0], padded[1], padded[2]
 		for ch := 0; ch < c.C1; ch++ {
 			w := conv1w[ch*9 : ch*9+9]
+			w0, w1, w2, w3, w4, w5, w6, w7, w8 := w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8]
+			bias := conv1b[ch]
+			for f := 0; f < melBins; f++ {
+				a, b, cc := r0[f:f+3], r1[f:f+3], r2[f:f+3]
+				pre[f] = bias + w0*a[0] + w1*a[1] + w2*a[2] + w3*b[0] + w4*b[1] + w5*b[2] + w6*cc[0] + w7*cc[1] + w8*cc[2]
+			}
 			o := out[ch*F1 : (ch+1)*F1]
-			for fb := 0; fb < F1; fb++ {
-				best := float32(math.Inf(-1))
-				for q := 0; q < 4; q++ {
-					f := fb*4 + q
-					s := conv1b[ch]
-					for dt := 0; dt < 3; dt++ {
-						tt := t + dt - 1
-						if tt < 0 || tt >= T {
-							continue
-						}
-						row := mel[tt*melBins:]
-						for df := 0; df < 3; df++ {
-							ff := f + df - 1
-							if ff < 0 || ff >= melBins {
-								continue
-							}
-							s += w[dt*3+df] * row[ff]
-						}
-					}
-					if v := elu(s); v > best {
-						best = v
-					}
+			for fb := range o {
+				q := pre[fb*4 : fb*4+4]
+				m := q[0]
+				if q[1] > m {
+					m = q[1]
 				}
-				o[fb] = best
+				if q[2] > m {
+					m = q[2]
+				}
+				if q[3] > m {
+					m = q[3]
+				}
+				o[fb] = elu(m)
 			}
 		}
 	}
@@ -213,13 +223,14 @@ func (m *Model) Forward(mel []float32, T int, tick func() error) (beat, down []f
 				}
 			}
 			for f := 0; f < F2; f++ {
-				best := float32(math.Inf(-1))
-				for q := 0; q < 4; q++ {
-					if v := elu(dst[f*4+q]); v > best {
-						best = v
+				q := dst[f*4 : f*4+4]
+				m := q[0]
+				for _, v := range q[1:] {
+					if v > m {
+						m = v
 					}
 				}
-				flat[o*F2+f] = best
+				flat[o*F2+f] = elu(m)
 			}
 		}
 		// projection
