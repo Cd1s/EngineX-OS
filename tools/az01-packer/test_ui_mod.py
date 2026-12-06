@@ -1385,7 +1385,7 @@ class UiModSourceTest(unittest.TestCase):
         self.assertIn('scFxAutoCommit.stop()', qml)
         self.assertIn('scFxPublishIndex()', qml)
         self.assertIn('Planck.createProperty(scFxBus + "Index", 0.0, 0)', qml)
-        self.assertIn('if (!mode && scFxSelected < 0)', qml)
+        self.assertIn('if (!mode && scFxSelected < 0 && !scFxNeedsUnmap)', qml)
         self.assertNotIn('if (Config.device.hasDJFxContinuousKnobs) scFxAccept(scFxIndex)', qml)
 
         # Check FX_SELECTOR abort logic
@@ -1429,10 +1429,35 @@ class UiModSourceTest(unittest.TestCase):
         self.assertIn("djFx.scFxPopupOpen", djfx_code)
         self.assertIn("onScCommittedIndexChanged: if (!djFx.scMixFxOpen && visible) current = scCommittedIndex", djfx_code)
 
-        # Execute the real QML controller functions in Node to verify exact state transitions.
+        self._run_prime4_fx_knob("normal")
+
+    def test_prime4_late_px_ack_does_not_replace_stock_402(self):
+        self._run_prime4_fx_knob("late")
+
+    def test_prime4_stock_cancels_active_carrier_challenge_402(self):
+        self._run_prime4_fx_knob("handshake")
+
+    def test_prime4_latest_debounced_px_wins_402(self):
+        self._run_prime4_fx_knob("recross")
+
+    def test_prime4_lost_px_ack_preserves_queued_stock_402(self):
+        self._run_prime4_fx_knob("watchdog")
+
+    def _run_prime4_fx_knob(self, scenario):
+        # Execute the real QML functions and the bodies of the four Qt timer
+        # handlers; the fixture controls delivery order, not wall-clock time.
+        qml = bp.FX_CONTROLLER
+        def timer(marker):
+            start = qml.index("onTriggered: {", qml.index(marker)) + len("onTriggered: {")
+            end = qml.index("\n        }\n    }", start)
+            return qml[start:end]
+
         start = qml.index("function scFxTurn(delta) {")
-        end = qml.index("property var scFxMix: null")
-        fn_block = qml[start:end]
+        end = qml.index("property var scFxMix: null", start)
+        hand_end = qml.index("\n        }\n    }", qml.index("onTriggered: {", qml.index("id: scFxHandshake")))
+        finish_start = qml.index("    function ", hand_end)
+        finish_end = qml.index("ActionTranslatorStateChangeNotifier", finish_start)
+        fn_block = qml[start:end] + qml[finish_start:finish_end]
         script = f"""
 const assert = require('assert');
 const Config = {{ device: {{ hasDJFxContinuousKnobs: true }} }};
@@ -1464,23 +1489,41 @@ const scFxNames = scFxStock.concat(["Spiral (PX)", "Pitch Echo (PX)", "Slip Roll
 const scFxUnit = 2;
 const scFxPath = "/Engine/Mixer/DJFxUnit2/";
 let scFxIndex = -1, scFxSelected = -1, scFxRequest = 0, scFxBusy = false, scFxBrowsing = false;
+let scFxNeedsUnmap = false;
 let scFxPopupOpen = false, scFxPendingCommit = -1, scFxQueued = -1, scFxQueuedKeepPopup = false;
 let scFxTurnAccum = 0, scFxTurnDir = 0, scFxHandshakePhase = 0, scFxSavedWet = 0, scFxChallengeB = 0, scFxMix = null;
 let published = [];
 function scFxPublishIndex() {{ published.push(scFxIndex); }}
 const scFxAutoCommit = {{ running: false, restart() {{ this.running = true; }}, stop() {{ this.running = false; }} }};
 const scFxPxCommit = {{ running: false, restart() {{ this.running = true; }}, stop() {{ this.running = false; }} }};
-const scFxHandshake = {{ start() {{}} }};
-const Planck = {{ getProperty() {{ return {{ translator: {{ value: 0.5 }} }}; }} }};
-function scFxFinish() {{
-    scFxHandshakePhase = 0; scFxBusy = false;
-    if (scFxQueued >= 0) {{
-        const next = scFxQueued, keep = scFxQueuedKeepPopup && scFxPopupOpen;
-        scFxQueued = -1; scFxQueuedKeepPopup = false;
-        scFxCommit(next, keep);
-    }}
-}}
+const scFxHandshake = {{ running: false, start() {{ this.running = true; }}, stop() {{ this.running = false; }} }};
+let mixValues = [], wet = 0.5;
+const mix = {{ translator: {{ get value() {{ return wet; }}, set value(v) {{ wet = v; mixValues.push(v); }} }} }};
+const Planck = {{ getProperty() {{ return mix; }} }};
+const scCtrl = {{
+    get scFxPopupOpen() {{ return scFxPopupOpen; }}, set scFxPopupOpen(v) {{ scFxPopupOpen = v; }},
+    set scFxBrowsing(v) {{ scFxBrowsing = v; }},
+    set scFxTurnAccum(v) {{ scFxTurnAccum = v; }}, set scFxTurnDir(v) {{ scFxTurnDir = v; }},
+    get djFxView() {{ return djFxView; }},
+    get scFxPendingCommit() {{ return scFxPendingCommit; }}, set scFxPendingCommit(v) {{ scFxPendingCommit = v; }},
+    get scFxQueued() {{ return scFxQueued; }}, set scFxQueued(v) {{ scFxQueued = v; }},
+    set scFxQueuedKeepPopup(v) {{ scFxQueuedKeepPopup = v; }},
+    get scFxRequest() {{ return scFxRequest; }}, set scFxRequest(v) {{ scFxRequest = v; }},
+    get scFxSelected() {{ return scFxSelected; }}, set scFxIndex(v) {{ scFxIndex = v; }},
+    set scFxNeedsUnmap(v) {{ scFxNeedsUnmap = v; }}, set scFxBusy(v) {{ scFxBusy = v; }},
+    scFxPublishIndex, scFxCommit,
+    get scFxMix() {{ return scFxMix; }},
+    get scFxHandshakePhase() {{ return scFxHandshakePhase; }}, set scFxHandshakePhase(v) {{ scFxHandshakePhase = v; }},
+    get scFxChallengeB() {{ return scFxChallengeB; }}, get scFxSavedWet() {{ return scFxSavedWet; }},
+    scFxFinish, scFxCancelHandshake() {{ scFxCancelHandshake(); }},
+}};
 {fn_block}
+function fireDebounce() {{ scFxPxCommit.running = false; {timer("id: scFxPxCommit")} }}
+function fireHandshake() {{ const stop = () => scFxHandshake.stop(); {timer("id: scFxHandshake")} }}
+function popupTimeout() {{ {timer("id: scFxAutoCommit")} }}
+function watchdog() {{ {timer("interval: 2000; running: scCtrl.scFxBusy")} }}
+if ("{scenario}" === "normal") {{
+
 // 1. Turning CCW 3 ticks (default scFxKnobStep=3) from Reverse Verb (17) -> Reverb Drop (16):
 //    must commit immediately (0 ms) via selectEffect(16) while keeping scFxPopupOpen=true.
 scFxTurn(-1);
@@ -1526,6 +1569,93 @@ root.calls[1].cb({{}});
 assert.strictEqual(scFxSelected, -1);
 assert.strictEqual(selectedCalls[selectedCalls.length - 1], 25);
 assert.strictEqual(scFxPopupOpen, true);
+
+}} else {{
+root.scFxKnobStep = 1;
+djFxView.selectionIndex = 25;
+if ("{scenario}" === "late") {{
+// #402: turn back while the PX request is in flight. Both a binding ack and a
+// plain ack must flush mode zero, without selecting the superseded carrier.
+for (const bind of [false, true]) {{
+    root.calls = []; selectedCalls = [];
+    scFxIndex = 25; scFxSelected = -1; scFxBrowsing = false;
+    scFxBusy = false; scFxQueued = -1; scFxQueuedKeepPopup = false;
+    djFxView.selectionIndex = 25;
+    scFxTurn(1);
+    fireDebounce();
+    scFxTurn(-1);
+    assert.strictEqual(scFxQueued, 25);
+    assert.strictEqual(root.calls.length, 1);
+    assert.strictEqual(scFxIndex, 25);
+    assert.strictEqual(djFxView.selectionIndex, 25);
+    root.calls[0].cb({{ fxBind: bind, fxChallengeA: 0.00001, fxChallengeB: 0.00002 }});
+    assert.deepStrictEqual(root.calls.map(x => x.arg), ['fxUnit=2&fxMode=1', 'fxUnit=2&fxMode=0']);
+    assert.strictEqual(scFxHandshakePhase, 0, 'superseded ack must not start carrier handshake');
+    assert.deepStrictEqual(selectedCalls, [], 'do not write a stale effect or carrier');
+    if (bind) {{ popupTimeout(); }}
+    root.calls[1].cb({{}});
+    assert.deepStrictEqual(selectedCalls, [25]);
+    assert.strictEqual(scFxSelected, -1);
+    assert.strictEqual(scFxBusy, false);
+    assert.strictEqual(scFxPopupOpen, !bind, 'ack never reopens a timed-out popup');
+}}
+
+}} else if ("{scenario}" === "handshake") {{
+// Cancel an already-started handshake after challenge A or challenge B.
+for (const phase of [1, 2]) {{
+    root.calls = []; selectedCalls = []; mixValues = [];
+    scFxIndex = 25; scFxBrowsing = false;
+    scFxTurn(1); fireDebounce();
+    root.calls[0].cb({{ fxBind: true, fxChallengeA: 0.00001, fxChallengeB: 0.00002 }});
+    if (phase === 2) fireHandshake();
+    assert.strictEqual(scFxHandshakePhase, phase);
+    scFxTurn(-1); scFxTurn(-1);
+    assert.strictEqual(scFxIndex, 24);
+    assert.strictEqual(scFxHandshake.running, false);
+    assert.strictEqual(scFxHandshakePhase, 0);
+    assert.deepStrictEqual(mixValues, phase === 1 ? [0.00001, 0.5] : [0.00001, 0.00002, 0.5]);
+    assert.strictEqual(root.calls[1].arg, 'fxUnit=2&fxMode=0');
+    fireHandshake(); // any already queued timer delivery is inert
+    assert.strictEqual(mixValues.length, phase + 1);
+    assert.strictEqual(root.calls.length, 2);
+    root.calls[1].cb({{}});
+    assert.deepStrictEqual(selectedCalls, [4, 24]);
+    assert.strictEqual(scFxSelected, -1);
+}}
+
+}} else if ("{scenario}" === "recross") {{
+// Rapid re-cross: a newer debounced PX target supersedes a queued stock choice.
+root.calls = []; selectedCalls = [];
+scFxIndex = 25; scFxBrowsing = false;
+scFxTurn(1); fireDebounce();
+scFxTurn(-1); scFxTurn(1); scFxTurn(1);
+assert.strictEqual(scFxPendingCommit, 27);
+root.calls[0].cb({{ fxBind: true }});
+assert.deepStrictEqual(selectedCalls, []);
+assert.strictEqual(root.calls.length, 1);
+assert.strictEqual(scFxIndex, 27);
+fireDebounce();
+assert.strictEqual(root.calls[1].arg, 'fxUnit=2&fxMode=2');
+root.calls[1].cb({{ fxBind: false }});
+assert.strictEqual(scFxSelected, 27);
+}} else if ("{scenario}" === "watchdog") {{
+    // A slow reply arrives after the watchdog while the newer unmap is busy.
+    // It must neither select Flanger nor end/reorder the newer transaction.
+    scFxIndex = 25; scFxTurn(1); fireDebounce();
+    const late = root.calls[0].cb;
+    scFxTurn(-1); watchdog();
+    assert.deepStrictEqual(root.calls.map(x => x.arg), ['fxUnit=2&fxMode=1', 'fxUnit=2&fxMode=0']);
+    scFxTurn(-1);  // choose 24 while unmap for 25 is outstanding
+    late({{fxBind: true, fxChallengeA: 0.00001, fxChallengeB: 0.00002}});
+    assert.deepStrictEqual(selectedCalls, []);
+    assert.strictEqual(root.calls.length, 2);
+    assert.strictEqual(scFxHandshakePhase, 0);
+    root.calls[1].cb({{}});
+    assert.deepStrictEqual(selectedCalls, [24]);
+    assert.strictEqual(scFxSelected, -1);
+    assert.strictEqual(scFxBusy, false);
+}} else {{ throw Error("unknown scenario"); }}
+}}
 """
         res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)

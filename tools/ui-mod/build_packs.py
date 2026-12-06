@@ -206,6 +206,7 @@ FX_CONTROLLER = r'''
     }
     property int scFxIndex: -1
     property int scFxSelected: -1
+    property bool scFxNeedsUnmap: false // hook may still have a superseded PX mapping
     property int scFxRequest: 0
     property bool scFxBusy: false
     property bool scFxBrowsing: false
@@ -218,10 +219,16 @@ FX_CONTROLLER = r'''
     Timer {
         interval: 2000; running: scCtrl.scFxBusy
         onTriggered: {
+            // The reply can be lost after the hook published a route. Treat it
+            // as unknown; a queued stock choice still needs the mode-zero barrier.
             ++scCtrl.scFxRequest
-            scCtrl.scFxBusy = false; scCtrl.scFxQueued = -1; scCtrl.scFxQueuedKeepPopup = false
-            scCtrl.scFxIndex = scCtrl.scFxSelected
-            scCtrl.scFxPublishIndex()
+            scCtrl.scFxNeedsUnmap = true
+            if (scCtrl.scFxQueued < 0 && scCtrl.scFxPendingCommit < 0) {
+                scCtrl.scFxIndex = scCtrl.scFxSelected
+                scCtrl.scFxPublishIndex()
+            }
+            if (scCtrl.scFxHandshakePhase) scCtrl.scFxCancelHandshake()
+            else scCtrl.scFxFinish()
         }
     }
     Timer {
@@ -335,8 +342,12 @@ FX_CONTROLLER = r'''
             scFxPendingCommit = -1
             scFxCommit(next, true)
         } else {
+            // Debounce the latest PX target, not an older queued commit.
+            scFxQueued = -1
+            scFxQueuedKeepPopup = false
             scFxPendingCommit = next
             scFxPxCommit.restart()
+            scFxCancelHandshake()
         }
     }
     function scFxAccept(index) {
@@ -355,7 +366,15 @@ FX_CONTROLLER = r'''
         }
         if (!scFxEnabled) { djFxView.selectEffect(index); return }
         const mode = index >= scFxStock.length ? index - scFxStock.length + 1 : 0
-        if (!mode && scFxSelected < 0) {
+        if (scFxBusy) {
+            scFxQueued = index
+            scFxQueuedKeepPopup = keep
+            scFxIndex = index
+            scFxPublishIndex()
+            scFxCancelHandshake()
+            return
+        }
+        if (!mode && scFxSelected < 0 && !scFxNeedsUnmap) {
             scFxIndex = index
             scFxSelected = -1
             scFxBrowsing = keep
@@ -364,17 +383,22 @@ FX_CONTROLLER = r'''
             if (!keep) djFxView.abortSelecting()
             return
         }
-        if (scFxBusy) { scFxQueued = index; scFxQueuedKeepPopup = keep; return }
         const request = ++scFxRequest
         scFxIndex = index
         scFxBusy = true
         scFxPublishIndex()
         // The hook acknowledgement is a barrier: mapping ALWAYS precedes Type.
         root.scCall("fxUnit=" + scFxUnit + "&fxMode=" + mode, function(reply) {
-            if (request !== scFxRequest || !djFxView) {
-                if (scFxQueued >= 0) scFxFinish()
+            if (request !== scFxRequest) return
+            if (scFxQueued >= 0 || scFxPendingCommit >= 0 || !djFxView) {
+                // The hook applied this mapping, but newer intent wins. Do
+                // not switch Type or start the stale carrier handshake.
+                scFxNeedsUnmap = !!mode
+                if (!mode) scFxSelected = -1
+                scFxFinish()
                 return
             }
+            scFxNeedsUnmap = false
             scFxSelected = mode ? index : -1
             const stayOpen = keep && scFxPopupOpen
             scFxBrowsing = stayOpen
@@ -382,7 +406,7 @@ FX_CONTROLLER = r'''
             if (!mode || reply.fxBind) djFxView.selectEffect(mode ? scFxStock.indexOf("Flanger") : index)
             if (mode && reply.fxBind) {
                 scFxMix = Planck.getProperty(scFxPath + "Mix")
-                if (!scFxMix || !scFxMix.translator) { scFxBusy = false; return }
+                if (!scFxMix || !scFxMix.translator) { scFxFinish(); return }
                 scFxSavedWet = scFxMix.translator.value
                 scFxChallengeB = reply.fxChallengeB
                 scFxMix.translator.value = reply.fxChallengeA
@@ -407,7 +431,11 @@ FX_CONTROLLER = r'''
         id: scFxHandshake
         interval: 40; repeat: true
         onTriggered: {
-            if (!scCtrl.scFxMix || !scCtrl.scFxMix.translator) { stop(); scCtrl.scFxFinish(); return }
+            if (!scCtrl.scFxHandshakePhase || !scCtrl.scFxMix || !scCtrl.scFxMix.translator) {
+                stop()
+                if (scCtrl.scFxHandshakePhase) scCtrl.scFxFinish()
+                return
+            }
             if (scCtrl.scFxHandshakePhase === 1) {
                 scCtrl.scFxMix.translator.value = scCtrl.scFxChallengeB
                 scCtrl.scFxHandshakePhase = 2
@@ -416,6 +444,15 @@ FX_CONTROLLER = r'''
                 stop(); scCtrl.scFxFinish()
             }
         }
+    }
+    function scFxCancelHandshake() {
+        if (!scFxHandshakePhase) return
+        scFxHandshake.stop()
+        scFxHandshakePhase = 0
+        // Stop before restoring Mix: the challenge must not continue after
+        // the user picks another effect, and Mix must never stay at a token.
+        if (scFxMix && scFxMix.translator) scFxMix.translator.value = scFxSavedWet
+        scFxFinish()
     }
     function scFxFinish() {
         scFxHandshakePhase = 0
