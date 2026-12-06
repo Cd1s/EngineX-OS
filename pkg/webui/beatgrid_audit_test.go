@@ -22,7 +22,7 @@ func TestBeatgridAuditInputValidation(t *testing.T) {
 		{s.handleBeatgridAudit, "/v1/enginex/beatgrid/audit?drive=../etc&track=1", 400},
 		{s.handleBeatgridAudit, "/v1/enginex/beatgrid/audit?drive=USB1&track=x", 400},
 		{s.handleBeatgridAudit, "/v1/enginex/beatgrid/audit?drive=MISSING&track=1", 400},
-		{s.handleBeatgridAudit, "/v1/enginex/beatgrid/audit?drive=USB1&track=1", 404}, // no library
+		{s.handleBeatgridAudit, "/v1/enginex/beatgrid/audit?drive=USB1&track=1", 404},   // no library
 		{s.handleBeatgridRepair, "/v1/enginex/beatgrid/repair?drive=USB1&track=1", 409}, // not audited
 	} {
 		w := httptest.NewRecorder()
