@@ -216,3 +216,27 @@ func TestSMBNASWalkDepthBound(t *testing.T) {
 		t.Fatalf("depth-bounded playlists: %+v", lists)
 	}
 }
+
+func TestSMBFiltersHousekeepingAndSymlinkEntries(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "song.mp3")
+	if err := os.WriteFile(target, []byte("ID3 fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "linked.mp3")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if smbAudio(info) {
+		t.Fatal("symlink audio entry was accepted")
+	}
+	for _, name := range []string{"@eaDir", "#recycle", "#snapshot", "$Recycle.Bin", "System Volume Information", ".Trashes"} {
+		if !smbSkipped(name, true) {
+			t.Fatalf("housekeeping directory %q was not filtered", name)
+		}
+	}
+}
