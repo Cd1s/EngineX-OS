@@ -130,6 +130,7 @@ func TestSMBNASListsNestedFoldersAndSkipsHousekeeping(t *testing.T) {
 	write("House/Artist/Album/@eaDir/cover.mp3") // within the walk's depth: listed if @eaDir were walked
 	write("House/Artist/notes.txt")
 	write("#recycle/old.mp3")
+	write("$Recycle.Bin/old-windows.mp3")
 	write("@eaDir/x.mp3")
 	write(".Trashes/y.mp3")
 	write("Empty/readme.txt")
@@ -181,5 +182,37 @@ func TestSMBNASWalkLimitKeepsTopLevelFolders(t *testing.T) {
 	}
 	if err != nil || strings.Join(got, " ") != "Root:0 A:1 B:0 C:0" {
 		t.Fatalf("cut-short walk = %q %v, want B and C listed but not read", strings.Join(got, " "), err)
+	}
+}
+
+func TestSMBNASWalkDepthBound(t *testing.T) {
+	s := testsmb.Start(t)
+	write := func(rel string) {
+		full := filepath.Join(s.Root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("ID3 fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("A/B/C/D/in-bound.mp3")
+	write("A/B/C/D/E/out-of-bound.mp3")
+	p := NewSelfHostedProvider(NASConfig{Protocol: "smb", URL: s.URL, Username: s.User, Password: s.Password}, nil)
+	lists, err := p.Playlists(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	seenBound, seenTooDeep := false, false
+	for _, list := range lists {
+		switch list.ID {
+		case "./A/B/C/D":
+			seenBound = list.Count == 1
+		case "./A/B/C/D/E":
+			seenTooDeep = true
+		}
+	}
+	if !seenBound || seenTooDeep {
+		t.Fatalf("depth-bounded playlists: %+v", lists)
 	}
 }

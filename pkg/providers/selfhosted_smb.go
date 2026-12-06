@@ -77,15 +77,15 @@ func smbSkipped(name string, dir bool) bool {
 	if !dir {
 		return false
 	}
-	switch name {
-	case "@eaDir", "#recycle", "#snapshot", "$RECYCLE.BIN", "System Volume Information":
+	switch strings.ToLower(name) {
+	case "@eadir", "#recycle", "#snapshot", "$recycle.bin", "system volume information":
 		return true
 	}
 	return false
 }
 
 func smbAudio(e os.FileInfo) bool {
-	return !e.IsDir() && !smbSkipped(e.Name(), false) && webdavAudioExts[strings.ToLower(path.Ext(e.Name()))]
+	return e != nil && e.Mode()&os.ModeSymlink == 0 && !e.IsDir() && !smbSkipped(e.Name(), false) && webdavAudioExts[strings.ToLower(path.Ext(e.Name()))]
 }
 
 func (p *SelfHostedProvider) smbPlaylists(ctx context.Context) ([]Playlist, error) {
@@ -137,11 +137,12 @@ func (p *SelfHostedProvider) smbWalkShare(ctx context.Context) ([]Playlist, erro
 			}
 			continue // one unreadable folder keeps the rest browsable
 		}
+		entries = slices.DeleteFunc(entries, func(e os.FileInfo) bool { return e == nil })
 		sort.Slice(entries, func(i, j int) bool { return smbOrder(entries[i].Name()) < smbOrder(entries[j].Name()) })
 		count := 0
 		for _, e := range entries {
 			switch {
-			case e.IsDir() && !smbSkipped(e.Name(), true):
+			case e.Mode()&os.ModeSymlink == 0 && e.IsDir() && !smbSkipped(e.Name(), true):
 				rel := path.Join(f.rel, e.Name())
 				if _, err := smbclient.Relative(rel); err != nil {
 					continue // a name the playlist could not be opened by
