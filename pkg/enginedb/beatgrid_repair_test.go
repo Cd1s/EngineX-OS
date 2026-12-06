@@ -119,3 +119,35 @@ func TestRepairBeatgridRefusals(t *testing.T) {
 		}
 	}
 }
+
+// A repair queued while Engine had the drive open is applied by the next mount's ApplyPending; one whose
+// row changed meanwhile (or with bad anchors) is dropped without blocking other queued edits.
+func TestQueuedBeatgridRepairAppliesAtMount(t *testing.T) {
+	root, blob, _ := repairFixture(t, 0, stockGrid, stockGrid)
+	good := []GridAnchor{{-60000, -4}, {13250000, 640}}
+	if err := QueueBeatgridRepair(context.Background(), root, blob, 1, good); err != nil {
+		t.Fatal(err)
+	}
+	if err := QueueBeatgridRepair(context.Background(), root, []byte("other"), 2, good); err != nil { // stale: no such grid
+		t.Fatal(err)
+	}
+	if err := QueueBeatgridRepair(context.Background(), root, blob, 3, []GridAnchor{{5, 1}, {4, 2}}); err != nil {
+		t.Fatal(err)
+	}
+	n, err := ApplyPending(context.Background(), root)
+	if err != nil || n != 1 {
+		t.Fatalf("applied %d, err %v", n, err)
+	}
+	db := readOnly(t, root)
+	defer db.Close()
+	var got []byte
+	if err := db.QueryRow(`SELECT beatData FROM PerformanceData WHERE trackId=1`).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if _, adj := readBeatPositions(t, got); len(adj) != 2 || adj[0] != -60000 {
+		t.Fatalf("adjusted %v", adj)
+	}
+	if _, err := os.Stat(pendingPath(root)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("queue not cleared: %v", err)
+	}
+}

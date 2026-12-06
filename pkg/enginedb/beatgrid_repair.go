@@ -3,10 +3,14 @@ package enginedb
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"database/sql"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"os"
 	"path/filepath"
 )
@@ -21,6 +25,7 @@ var (
 	ErrGridEdited     = errors.New("beatgrid was edited on the deck")
 	ErrGridChanged    = errors.New("beatgrid changed since it was audited")
 	ErrGridUnreadable = errors.New("beatgrid cannot be parsed")
+	ErrGridAnchors    = errors.New("beatgrid repair: invalid anchors")
 	// ErrGridImported: rekordbox / bridge rows carry the DJ's rekordbox grid and are never repaired
 	// (a differing adjusted grid would also read as a deck edit to the write-back, pkg/bridge).
 	ErrGridImported = errors.New("beatgrid comes from rekordbox")
@@ -53,14 +58,14 @@ func encodeAdjustedGrid(raw []byte, anchors []GridAnchor) ([]byte, error) {
 		return nil, ErrGridEdited
 	}
 	if len(anchors) < 2 || len(anchors) > 1<<16 {
-		return nil, fmt.Errorf("beatgrid: %d anchors", len(anchors))
+		return nil, fmt.Errorf("%w: %d anchors", ErrGridAnchors, len(anchors))
 	}
 	for i, a := range anchors {
 		if math.IsNaN(a.SamplePos) || math.IsInf(a.SamplePos, 0) {
-			return nil, errors.New("beatgrid: non-finite anchor")
+			return nil, fmt.Errorf("%w: non-finite", ErrGridAnchors)
 		}
 		if i > 0 && (!(a.SamplePos > anchors[i-1].SamplePos) || a.Beat <= anchors[i-1].Beat) {
-			return nil, errors.New("beatgrid: anchors not increasing")
+			return nil, fmt.Errorf("%w: not increasing", ErrGridAnchors)
 		}
 	}
 	var b bytes.Buffer
@@ -115,54 +120,25 @@ func RepairBeatgrid(ctx context.Context, root string, rep BeatgridRepair) (strin
 		return "", fmt.Errorf("beatgrid repair: unsupported library schema")
 	}
 	var blob []byte
-	var locked bool
-	var pdbKey, thirdParty int64
-	if err := db.QueryRowContext(ctx, `SELECT p.beatData, COALESCE(t.isBeatGridLocked,0), COALESCE(t.pdbImportKey,0), COALESCE(p.thirdPartySourceId,0) FROM PerformanceData p JOIN Track t ON t.id=p.trackId WHERE p.trackId=?`, rep.TrackID).Scan(&blob, &locked, &pdbKey, &thirdParty); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT beatData FROM PerformanceData WHERE trackId=?`, rep.TrackID).Scan(&blob); err != nil {
 		return "", err
-	}
-	if locked {
-		return "", ErrGridLocked
-	}
-	if pdbKey != 0 || thirdParty != 0 {
-		return "", ErrGridImported
 	}
 	if !bytes.Equal(blob, rep.Audited) {
 		return "", ErrGridChanged
 	}
-	raw, err := QUncompress(blob, 8<<20)
-	if err != nil {
-		return "", ErrGridUnreadable
-	}
-	newRaw, err := encodeAdjustedGrid(raw, rep.Anchors)
-	if err != nil {
-		return "", err
-	}
-	newBlob, err := QCompress(newRaw)
-	if err != nil {
-		return "", err
-	}
-	if back, err := QUncompress(newBlob, 8<<20); err != nil || !bytes.Equal(back, newRaw) {
-		return "", errors.New("beatgrid repair: compressed blob does not round-trip")
-	}
 	// The first repair on a drive keeps a full snapshot; later ones rely on the untouched default grid.
-	backup := dbPath + BeatgridRepairBackupSuffix
-	if _, err := os.Lstat(backup); errors.Is(err, os.ErrNotExist) {
-		if _, err := db.ExecContext(ctx, `VACUUM INTO ?`, backup); err != nil {
-			os.Remove(backup)
-			return "", fmt.Errorf("beatgrid repair: backup: %w", err)
-		}
+	backup, err := beatgridBackup(ctx, db, dbPath)
+	if err != nil {
+		return "", err
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return backup, err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE PerformanceData SET beatData=? WHERE trackId=? AND beatData=? AND (SELECT COALESCE(isBeatGridLocked,0) FROM Track WHERE id=?)=0`, newBlob, rep.TrackID, blob, rep.TrackID)
+	newBlob, err := repairBeatgridTx(ctx, tx, rep.TrackID, func(b []byte) bool { return bytes.Equal(b, rep.Audited) }, rep.Anchors)
 	if err != nil {
 		return backup, err
-	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		return backup, ErrGridChanged
 	}
 	if err := tx.Commit(); err != nil {
 		return backup, err
@@ -172,4 +148,155 @@ func RepairBeatgrid(ctx context.Context, root string, rep BeatgridRepair) (strin
 		return backup, errors.New("beatgrid repair: read-back mismatch")
 	}
 	return backup, nil
+}
+
+// BeatgridRow is what the beatgrid audit needs from one library row (read-only).
+type BeatgridRow struct {
+	TrackID   int64
+	AudioPath string // resolved, inside the drive
+	FileType  string
+	BeatData  []byte // as stored (compressed); pass back as BeatgridRepair.Audited
+	// SampleRate and Default/Adjusted anchors are parsed from BeatData (empty if unparsable).
+	SampleRate        float64
+	Default, Adjusted []GridAnchor
+	Locked            bool
+	Imported          bool // rekordbox / bridge row
+	Edited            bool // adjusted grid differs from the default grid
+}
+
+func parseAnchors(g []byte) []GridAnchor {
+	if len(g) < 8 {
+		return nil
+	}
+	n := int(big.Uint64(g))
+	out := make([]GridAnchor, 0, n)
+	for i := 0; i < n && 8+24*(i+1) <= len(g); i++ {
+		m := g[8+24*i:]
+		out = append(out, GridAnchor{SamplePos: math.Float64frombits(little.Uint64(m)), Beat: int64(little.Uint64(m[8:]))})
+	}
+	return out
+}
+
+// ReadBeatgridRow reads one track's grid and audio path without writing anything.
+func ReadBeatgridRow(ctx context.Context, root string, trackID int64) (BeatgridRow, error) {
+	r := BeatgridRow{TrackID: trackID}
+	dbPath := filepath.Join(root, "Engine Library", "Database2", "m.db")
+	if err := safeFile(dbPath); err != nil {
+		return r, err
+	}
+	dsn := (&url.URL{Scheme: "file", Path: dbPath}).String() + "?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(2000)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return r, err
+	}
+	defer db.Close()
+	var path string
+	var pdbKey, thirdParty int64
+	if err := db.QueryRowContext(ctx, `SELECT COALESCE(t.path,''), COALESCE(t.fileType,''), p.beatData, COALESCE(t.isBeatGridLocked,0), COALESCE(t.pdbImportKey,0), COALESCE(p.thirdPartySourceId,0) FROM Track t JOIN PerformanceData p ON p.trackId=t.id WHERE t.id=?`, trackID).
+		Scan(&path, &r.FileType, &r.BeatData, &r.Locked, &pdbKey, &thirdParty); err != nil {
+		return r, err
+	}
+	r.Imported = pdbKey != 0 || thirdParty != 0
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return r, err
+	}
+	rootReal, err := filepath.EvalSymlinks(rootAbs)
+	if err != nil {
+		rootReal = rootAbs
+	}
+	if r.AudioPath, err = resolveTrackAudioPath(rootAbs, rootReal, path); err != nil {
+		return r, err
+	}
+	if len(r.BeatData) > 0 {
+		if raw, err := QUncompress(r.BeatData, 8<<20); err == nil && len(raw) >= 17 {
+			if def, adj, ok := beatGrids(raw); ok {
+				r.SampleRate = math.Float64frombits(big.Uint64(raw[0:8]))
+				r.Default, r.Adjusted = parseAnchors(def), parseAnchors(adj)
+				r.Edited = !bytes.Equal(def, adj)
+			}
+		}
+	}
+	return r, nil
+}
+
+func beatgridBackup(ctx context.Context, db *sql.DB, dbPath string) (string, error) {
+	backup := dbPath + BeatgridRepairBackupSuffix
+	if _, err := os.Lstat(backup); errors.Is(err, os.ErrNotExist) {
+		if _, err := db.ExecContext(ctx, `VACUUM INTO ?`, backup); err != nil {
+			os.Remove(backup)
+			return "", fmt.Errorf("beatgrid repair: backup: %w", err)
+		}
+	}
+	return backup, nil
+}
+
+// repairBeatgridTx replaces the adjusted grid of one row inside tx when audited(beatData) holds and the
+// row may be repaired; it returns the new blob.
+func repairBeatgridTx(ctx context.Context, tx sqlExecQuerier, trackID int64, audited func([]byte) bool, anchors []GridAnchor) ([]byte, error) {
+	var blob []byte
+	var locked bool
+	var pdbKey, thirdParty int64
+	if err := tx.QueryRowContext(ctx, `SELECT p.beatData, COALESCE(t.isBeatGridLocked,0), COALESCE(t.pdbImportKey,0), COALESCE(p.thirdPartySourceId,0) FROM PerformanceData p JOIN Track t ON t.id=p.trackId WHERE p.trackId=?`, trackID).Scan(&blob, &locked, &pdbKey, &thirdParty); err != nil {
+		return nil, err
+	}
+	if locked {
+		return nil, ErrGridLocked
+	}
+	if pdbKey != 0 || thirdParty != 0 {
+		return nil, ErrGridImported
+	}
+	if !audited(blob) {
+		return nil, ErrGridChanged
+	}
+	raw, err := QUncompress(blob, 8<<20)
+	if err != nil {
+		return nil, ErrGridUnreadable
+	}
+	newRaw, err := encodeAdjustedGrid(raw, anchors)
+	if err != nil {
+		return nil, err
+	}
+	newBlob, err := QCompress(newRaw)
+	if err != nil {
+		return nil, err
+	}
+	if back, err := QUncompress(newBlob, 8<<20); err != nil || !bytes.Equal(back, newRaw) {
+		return nil, errors.New("beatgrid repair: compressed blob does not round-trip")
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE PerformanceData SET beatData=? WHERE trackId=? AND beatData=?`, newBlob, trackID, blob)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return nil, ErrGridChanged
+	}
+	return newBlob, nil
+}
+
+// PendingBeatgrid is a repair queued while Engine had the library open (Pending.BeatGrids). It applies
+// at the next mount only if the row still holds the grid whose SHA-256 was audited.
+type PendingBeatgrid struct {
+	TrackID       int64        `json:"trackId"`
+	AuditedSHA256 string       `json:"auditedSha256"`
+	Anchors       []GridAnchor `json:"anchors"`
+}
+
+// BeatDataSHA256 names a stored beatData blob for PendingBeatgrid.
+func BeatDataSHA256(b []byte) string {
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
+}
+
+// QueueBeatgridRepair queues a repair in the drive's pending edits (one per track; newer replaces older).
+func QueueBeatgridRepair(ctx context.Context, root string, audited []byte, trackID int64, anchors []GridAnchor) error {
+	return QueuePending(ctx, root, func(p *Pending) {
+		out := p.BeatGrids[:0]
+		for _, e := range p.BeatGrids {
+			if e.TrackID != trackID {
+				out = append(out, e)
+			}
+		}
+		p.BeatGrids = append(out, PendingBeatgrid{TrackID: trackID, AuditedSHA256: BeatDataSHA256(audited), Anchors: anchors})
+	})
 }
