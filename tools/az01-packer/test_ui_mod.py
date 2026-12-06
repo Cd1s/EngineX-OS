@@ -5814,7 +5814,7 @@ class DeckHeaderLayoutTest(unittest.TestCase):
                     forward = jump.index('objectName: "Deck_BeatJump_Forward"')
                     self.assertLess(jump.index('objectName: "Deck_BeatJump_Text"'), forward)
                     self.assertLess(forward, jump.index("id: beatJumpTextAnimation"))
-                    for action in ("JumpBack", "JumpForward", "BeatJumpIndex"):
+                    for action in ("JumpForward", "BeatJumpIndex"):
                         self.assertIn("/Track/BeatJump/" + action, jump)
                     self.assertNotIn("anchors.margins: -6", jump)
                     self.assertIn("rightPadding: 14", jump)
@@ -19505,6 +19505,378 @@ class ColorFxPerSweepTypeTest(unittest.TestCase):
             self.assertNotEqual(rows[k][0], k, f"{k} has no zh-Hans translation")
         for lang, val in zip(bp.LANGUAGES[1:], rows["Style for %1"]):
             self.assertIn("%1", val, lang)
+
+
+class Issue422MixstreamBeatJumpTest(unittest.TestCase):
+    """Fail-before regression test for #422 (Beat Jump icon + popover)."""
+
+    STOCK_540_BEATJUMP = """import QtQuick
+import QtQuick.Layouts
+
+import EngineOS.UI.Style
+import EngineOS.UI.Controls
+import UIKit.Icons
+
+import Planck
+
+RowLayout {
+    id: beatJump
+
+    required property BeatJumpViewInterface view
+
+    property alias textFont: beatJumpText.font
+    property alias iconWidth: beatJumpImage.implicitWidth
+    property alias iconHeight: beatJumpImage.implicitHeight
+    property alias textHorizontalAlignment: beatJumpText.horizontalAlignment
+
+    readonly property string beatJumpLabel: view ? view.beatJumpLabel : ""
+
+    spacing: 6
+
+    Connections {
+        enabled: view
+        target: view
+        function onBeatJumpActiveTriggered() {
+            beatJumpImageAnimation.running = true
+            beatJumpTextAnimation.running = true
+        }
+    }
+
+    BeatJumpSize {
+        id: beatJumpImage
+        objectName: "Deck_BeatJump_Icon"
+        implicitWidth: 48
+        implicitHeight: 25
+
+        color: Style.icon01Color
+
+        SequentialAnimation {
+            id: beatJumpImageAnimation
+
+            PropertyAnimation {
+                target: beatJumpImage
+                property: "color"
+                to: Style.active01Color
+                duration: Style.colorAnimationDuration
+            }
+
+            PropertyAnimation {
+                target: beatJumpImage
+                property: "color"
+                to: Style.icon01Color
+                duration: Style.colorAnimationDuration
+            }
+        }
+    }
+
+    Text {
+        id: beatJumpText
+        objectName: "Deck_BeatJump_Text"
+
+        horizontalAlignment: Text.AlignLeft
+        verticalAlignment: Text.AlignVCenter
+        textFormat: Text.StyledText
+
+        Layout.alignment: Qt.AlignHCenter | Qt.AlignLeft
+        Layout.preferredWidth: parent.Layout.preferredWidth
+            ? parent.Layout.preferredWidth - parent.spacing - beatJumpImage.width
+            : -1
+
+        font: Style.fontH0
+        color: Style.font01Color
+
+        text: beatJump.beatJumpLabel
+
+        SequentialAnimation {
+            id: beatJumpTextAnimation
+
+            PropertyAnimation {
+                target: beatJumpText
+                property: "color"
+                to: Style.active01Color
+                duration: Style.colorAnimationDuration
+            }
+
+            PropertyAnimation {
+                target: beatJumpText
+                property: "color"
+                to: Style.font01Color
+                duration: Style.colorAnimationDuration
+            }
+        }
+    }
+}
+"""
+
+    STOCK_540_PERF_DATA = """import QtQuick 2.12
+import QtQuick.Controls 2.12
+import QtQuick.Layouts 1.12
+
+import Embedded
+import EngineOS.UI.CompositeControls 1.0
+import EngineOS.UI.Style 1.0
+
+import Planck 1.0
+
+RowLayout {
+    id: deckPerformanceDataContent
+
+    spacing: 0
+
+    required property PerformanceViewDeckInterface deckView
+    readonly property PerformanceViewDeckDataInterface deckData: deckView.deckData
+    readonly property bool isRemoteDeck: PlanckGUI.views.performanceViewController.deckController.isRemoteDeck[
+        deckPerformanceDataContent.deckData.deckIndex - 1
+    ]
+
+    component Separator: Rectangle {
+        Layout.fillHeight: true
+        Layout.topMargin: 2
+        Layout.bottomMargin: 2
+        width: 1
+        color: Style.surface03Color
+    }
+
+    AutoLoop {
+        id: autoLoop
+
+        Layout.fillHeight: true
+        view: deckPerformanceDataContent.deckView.autoLoopView
+        spacing: 6
+    }
+
+    BeatJump {
+        id: beatJump
+
+        Layout.fillHeight: true
+        view: deckPerformanceDataContent.deckView.beatJumpView
+        spacing: 6
+        visible: Config.audio.deck.hasBeatJump
+    }
+
+    Separator {
+        visible: !spacer1.visible && syncIndicator.visible
+    }
+    Item {
+        id: spacer1
+        Layout.fillWidth: true
+        visible: deckPerformanceDataContent.isRemoteDeck
+    }
+
+    JP07SyncIndicator {
+        id: syncIndicator
+
+        Layout.fillWidth: true
+        Layout.preferredHeight: 24
+        Layout.maximumWidth: 200
+        Layout.leftMargin: 24
+        Layout.rightMargin: 24
+        Layout.alignment: Qt.AlignCenter
+
+        visible: !deckPerformanceDataContent.isRemoteDeck
+        deckIndex: deckPerformanceDataContent.deckData.deckIndex
+    }
+
+    Separator {
+        visible: !spacer2.visible && softTakeoverIndicators.visible
+    }
+    Item {
+        id: spacer2
+        Layout.fillWidth: true
+        visible: false
+    }
+
+    SoftTakeoverIndicators {
+        id: softTakeoverIndicators
+
+        Layout.alignment: Qt.AlignCenter
+        visible: !deckPerformanceDataContent.isRemoteDeck
+        speedOffsetIsUp: deckPerformanceDataContent.deckView.speedOffsetIsUp
+        speedOffsetIsDown: deckPerformanceDataContent.deckView.speedOffsetIsDown
+    }
+
+    Separator {
+        id: speedInfoSeparator
+        visible: speedInfo.visible
+    }
+
+    SpeedInfo {
+        id: speedInfo
+
+        Layout.fillHeight: true
+        speedState: deckPerformanceDataContent.deckData.speedState
+        speedRange: deckPerformanceDataContent.deckData.speedRange
+
+        speedRangeTextFont: Style.fontH1
+        speedRangeTextWidth: 80
+        speedRangeTextHorizontalAlignment: Text.AlignHCenter
+
+        speedStateTextFont: Style.fontH1
+        speedStateTextWidth: 80
+        speedStateTextHorizontalAlignment: Text.AlignRight
+
+        textLayoutAlignment: Qt.AlignCenter
+        columnSpacing: 0
+        flat: true
+    }
+
+    states: [
+        State {
+            name: "Grouped_Main"
+            when: deckPerformanceDataContent.visible &&
+                deckPerformanceDataContent.deckView.deckGroupMode === PerformanceViewDeckControllerInterface.Grouped &&
+                deckPerformanceDataContent.deckView.deckSizeMode === PerformanceViewDeckInterface.Main
+
+            PropertyChanges {
+                target: autoLoop
+                Layout.preferredWidth: 88
+                iconWidth: 20
+                iconHeight: 12
+                textFont: Style.fontH1
+            }
+            PropertyChanges {
+                target: beatJump
+                Layout.preferredWidth: 88
+                iconWidth: 20
+                iconHeight: 12
+                textFont: Style.fontH1
+            }
+            PropertyChanges {
+                target: softTakeoverIndicators
+                Layout.leftMargin: 24
+                Layout.rightMargin: 12
+                flow: Flow.LeftToRight
+                spacing: -4
+            }
+            PropertyChanges {
+                target: speedInfoSeparator
+                visible: false
+            }
+        },
+        State {
+            name: "Split_Main"
+            when: deckPerformanceDataContent.visible &&
+                deckPerformanceDataContent.deckView.deckGroupMode === PerformanceViewDeckControllerInterface.Split &&
+                deckPerformanceDataContent.deckView.deckSizeMode === PerformanceViewDeckInterface.Main
+
+            PropertyChanges {
+                target: autoLoop
+                Layout.preferredWidth: 116
+                textFont: Style.fontTitle
+                iconWidth: 26
+                iconHeight: 16
+            }
+            PropertyChanges {
+                target: beatJump
+                Layout.preferredWidth: 116
+                textFont: Style.fontTitle
+                iconWidth: 26
+                iconHeight: 16
+            }
+            PropertyChanges {
+                target: spacer1
+                visible: true
+            }
+            PropertyChanges {
+                target: syncIndicator
+                leadTextFont: Style.fontTitle
+            }
+            PropertyChanges {
+                target: spacer2
+                visible: true
+            }
+            PropertyChanges {
+                target: softTakeoverIndicators
+                Layout.rightMargin: 32
+                iconWidth: 24
+                iconHeight: 16
+                flow: Flow.LeftToRight
+                spacing: -4
+            }
+            PropertyChanges {
+                target: speedInfo
+                speedRangeTextFont: Style.fontTitle
+                speedRangeTextWidth: 144
+                speedRangeTextColor: Style.font02Color
+
+                speedStateTextFont: Style.fontTitle
+                speedStateTextWidth: 144
+                speedStateTextColor: Style.font02Color
+
+                separatorHeight: 32
+            }
+        }
+    ]
+}
+"""
+
+    def _patch_one(self, rel: str, stock: str) -> str:
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            edits = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+        out = stock
+        for old, new in edits[rel]:
+            out = bp.patch(out, old, new, rel)
+        return out
+
+    @unittest.skipUnless(shutil.which("node"), "node required")
+    def test_422_beat_jump_icon_opens_popover_only_and_aligns_to_overlay(self):
+        bj = self._patch_one(
+            "Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/BeatJump.qml",
+            self.STOCK_540_BEATJUMP,
+        )
+        self.assertIn("import QtQuick.Controls 2.12", bj)
+        self.assertIn("import QtQuick.Controls.Basic", bj)
+        icon_block = bj.split('objectName: "Deck_BeatJump_Icon"', 1)[1].split('objectName: "Deck_BeatJump_Text"', 1)[0]
+        self.assertNotIn("/Track/BeatJump/JumpBack", icon_block)
+        self.assertIn("onClicked: beatJump.scOpenBjPopup()", icon_block)
+        self.assertIn('parent: (typeof Overlay !== "undefined" && Overlay && Overlay.overlay) ? Overlay.overlay :', bj)
+
+        open_fn = PlayerBeatJumpPadModeTest.function(bj, "scOpenBjPopup")
+        script = f"""
+const assert = require('node:assert/strict');
+let opens = 0, closes = 0, restarts = 0, mapTargets = [];
+const Planck = {{ getProperty() {{ return null; }} }};
+const scBjPopup = {{
+    opened: false, implicitWidth: 136, implicitHeight: 58, x: 0, y: 0, scCaretX: 0,
+    parent: null,
+    open() {{ this.opened = true; opens++; }},
+    close() {{ this.opened = false; closes++; }},
+}};
+const scBjPopupTimer = {{ restart() {{ restarts++; }} }};
+const overlayItem = {{ width: 1422, height: 889 }};
+const Overlay = {{ overlay: overlayItem }};
+const beatJump = {{
+    deckIndex: 1, width: 64, height: 28,
+    mapToItem(target, x, y) {{
+        mapTargets.push({{ target, x, y }});
+        return {{ x: 92, y: 84 }};
+    }},
+}};
+const beatJumpText = {{
+    width: 44, height: 20,
+    mapToItem() {{ throw new Error('must center on beatJump, not beatJumpText'); }},
+}};
+scBjPopup.parent = overlayItem;
+const fn = new Function('root', 'Overlay', 'Planck', 'beatJump', 'beatJumpText', 'scBjPopup', 'scBjPopupTimer',
+    'return (' + {json.dumps(open_fn)}.replace(/^function\\s+\\w+/, 'function') + ')')({{ width: 1280, height: 800 }}, Overlay, Planck, beatJump, beatJumpText, scBjPopup, scBjPopupTimer);
+fn();
+assert.equal(opens, 1);
+assert.equal(restarts, 1);
+assert.equal(mapTargets[0].target, overlayItem);
+assert.equal(mapTargets[0].x, 32);
+assert.equal(mapTargets[0].y, 28);
+assert.equal(scBjPopup.x, 92 - 136 / 2);
+assert.equal(scBjPopup.y, 84 + 4);
+assert.equal(scBjPopup.scCaretX, 68);
+console.log('OK');
+"""
+        proc = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("OK", proc.stdout)
 
 
 if __name__ == "__main__":
