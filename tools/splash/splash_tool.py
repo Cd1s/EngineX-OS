@@ -221,7 +221,28 @@ VERSION_GLYPHS = {"5": (1122, 1151), ".": (1158, 1166), "3": (1174, 1204), "0": 
 # Straight-stroke digits the stock art lacks, drawn to the stock metrics: 30 px wide,
 # rows 727-774, ~6 px strokes, grey 126 (5.3.0.4 shipped "5.3.0.3" for want of a "4").
 DIGIT_W, DIGIT_TOP, DIGIT_BOT, DIGIT_GREY = 30, 727, 775, 126
+def _digit_two():
+    """Sans-serif '2' matching DIGIT_W=30, DIGIT_TOP=727..DIGIT_BOT=775, ~6 px stroke."""
+    cx, cy, r_out, r_in = 15.0, 742.0, 15.0, 9.0
+    polys = []
+    steps = 10
+    a0, a1 = math.radians(190), math.radians(-25)
+    for i in range(steps):
+        t0 = a0 + (a1 - a0) * max(0.0, i - 0.08) / steps
+        t1 = a0 + (a1 - a0) * (i + 1) / steps
+        polys.append([
+            (cx + r_out * math.cos(t0), cy - r_out * math.sin(t0)),
+            (cx + r_out * math.cos(t1), cy - r_out * math.sin(t1)),
+            (cx + r_in * math.cos(t1), cy - r_in * math.sin(t1)),
+            (cx + r_in * math.cos(t0), cy - r_in * math.sin(t0)),
+        ])
+    polys.append([(22.7, 744.5), (28.9, 747.0), (8.0, 775.0), (0.5, 775.0)])
+    polys.append([(0.0, 769.0), (30.0, 769.0), (30.0, 775.0), (0.0, 775.0)])
+    return polys
+
+
 DRAWN_GLYPHS = {
+    "2": _digit_two(),
     "4": [[(18, 727), (24, 727), (24, 775), (18, 775)],             # stem
           [(0, 759), (30, 759), (30, 765), (0, 765)],               # bar
           [(18, 727), (24, 727), (6.5, 759), (0, 759)]],            # diagonal
