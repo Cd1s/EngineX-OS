@@ -21,11 +21,26 @@ type Options struct {
 	// MinSharpness is the folded-onset peak/mean ratio needed to apply fine alignment (default 2).
 	MinSharpness float64
 	Tick         func() error
+	// DSP is a grid from a DSP analyzer (Refine passes the current analyzer's). With it the engine works
+	// as AI + DSP: the DSP grid is kept unless the network's own grid is better supported by the network's
+	// beat activation by NetMargin; the network then sets the bar phase (downbeats), checks the tempo
+	// octave and the alignment of whichever grid is kept.
+	DSP *Grid
+	// NetMargin: support the network's grid needs over the DSP grid to replace it (default 0.15).
+	NetMargin float64
+	// BarMin: downbeat-activation margin needed to re-number the bars (default 0.05).
+	BarMin float64
 }
 
 // Result is a full engine run.
 type Result struct {
 	Grid Grid
+	// Source is "network" or "dsp": whose beat positions the grid has.
+	Source string
+	// Support of the network's and the DSP grid (mean beat activation at their beats, 0–1).
+	NetSupport, DSPSupport float64
+	// Rebarred: the bar phase was set from the downbeat activations.
+	Rebarred bool
 	// OctaveFixed: the network's grid was at half tempo and the onset envelope showed attacks on every
 	// half beat, so the tempo was doubled.
 	OctaveFixed bool
@@ -58,6 +73,12 @@ func Analyze(samples []float32, sr int, opt Options) (*Result, error) {
 	if opt.MinSharpness <= 0 {
 		opt.MinSharpness = 2
 	}
+	if opt.NetMargin <= 0 {
+		opt.NetMargin = 0.15
+	}
+	if opt.BarMin <= 0 {
+		opt.BarMin = 0.05
+	}
 	res := &Result{}
 	t0 := time.Now()
 	mel, T, err := LogMel(samples, sr, tick)
@@ -76,7 +97,22 @@ func Analyze(samples []float32, sr int, opt Options) (*Result, error) {
 	g := Fit(beat, down, dur, opt.Fit)
 	t3 := time.Now()
 	res.Timing = Timing{Frontend: t1.Sub(t0), Model: t2.Sub(t1), Fit: t3.Sub(t2)}
-	if g.Mode == "none" || len(g.Beats) < 8 || !plausible(g, dur, opt.Fit) {
+	netOK := g.Mode != "none" && len(g.Beats) >= 8 && plausible(g, dur, opt.Fit)
+	res.Source = "network"
+	if opt.DSP != nil && len(opt.DSP.Beats) >= 8 {
+		lo, hi := activeSpan(beat)
+		res.DSPSupport = support(opt.DSP.Beats, beat, lo, hi)
+		if netOK {
+			res.NetSupport = support(g.Beats, beat, lo, hi)
+		}
+		if !netOK || res.NetSupport < res.DSPSupport+opt.NetMargin {
+			g = *opt.DSP
+			res.Source = "dsp"
+		}
+		if ng, ok := rephase(g, down, opt.BarMin); ok {
+			g, res.Rebarred = ng, true
+		}
+	} else if !netOK {
 		res.Grid = g
 		return res, ErrNoGrid
 	}
@@ -189,6 +225,131 @@ func doubleTempo(g Grid, down []float32, dur float64) Grid {
 	}
 	out.Markers = []Marker{{t0 + float64(kmin)*P, kmin - shift}, {t0 + float64(kmax)*P, kmax - shift}}
 	return out
+}
+
+// activeSpan returns the first and last time (s) with a beat activation peak above 0.3.
+func activeSpan(act []float32) (float64, float64) {
+	first, last := -1, -1
+	for i, v := range act {
+		if v > 0.3 {
+			if first < 0 {
+				first = i
+			}
+			last = i
+		}
+	}
+	if first < 0 {
+		return 0, float64(len(act)) / FPS
+	}
+	return float64(first)/FPS - 1, float64(last)/FPS + 1
+}
+
+// support is the mean, over a grid's beats inside [lo, hi], of the beat activation's maximum within ±40 ms.
+func support(beats []float64, act []float32, lo, hi float64) float64 {
+	var s float64
+	n := 0
+	for _, b := range beats {
+		if b < lo || b > hi {
+			continue
+		}
+		c := int(math.Round(b * FPS))
+		if c-2 < 0 || c+2 >= len(act) {
+			continue
+		}
+		m := float32(0)
+		for i := c - 2; i <= c+2; i++ {
+			if act[i] > m {
+				m = act[i]
+			}
+		}
+		s += float64(m)
+		n++
+	}
+	if n == 0 {
+		return 0
+	}
+	return s / float64(n)
+}
+
+// rephase re-numbers a grid's beats so the beats the downbeat activation favours get beatNumber % 4 == 0.
+// Beat positions do not change. ok is false when the evidence margin is below minMargin.
+func rephase(g Grid, down []float32, minMargin float64) (Grid, bool) {
+	if len(g.Markers) < 2 || len(down) == 0 {
+		return g, false
+	}
+	t, k := gridTimes(g.Markers, math.Inf(1))
+	var sc [4]float64
+	var cnt [4]int
+	n := len(down)
+	for i, bt := range t {
+		fi := int(math.Round(bt * FPS))
+		if fi < 0 || fi >= n {
+			continue
+		}
+		m := float32(0)
+		for j := max(0, fi-2); j <= min(n-1, fi+2); j++ {
+			if down[j] > m {
+				m = down[j]
+			}
+		}
+		r := ((k[i] % 4) + 4) % 4
+		sc[r] += float64(m)
+		cnt[r]++
+	}
+	best, second := -1, -1
+	for r := 0; r < 4; r++ {
+		if cnt[r] == 0 {
+			return g, false
+		}
+		sc[r] /= float64(cnt[r])
+		if best < 0 || sc[r] > sc[best] {
+			best, second = r, best
+		} else if second < 0 || sc[r] > sc[second] {
+			second = r
+		}
+	}
+	if sc[best]-sc[second] < minMargin {
+		return g, false
+	}
+	out := g
+	out.Markers = make([]Marker, len(g.Markers))
+	for i, mk := range g.Markers {
+		out.Markers[i] = Marker{Time: mk.Time, Beat: mk.Beat - int64(best)}
+	}
+	out.Downbeats = nil
+	for i, bt := range t {
+		if (((k[i]-int64(best))%4)+4)%4 == 0 && bt >= 0 {
+			out.Downbeats = append(out.Downbeats, bt)
+		}
+	}
+	out.Conf.BarPhase = sc[best] - sc[second]
+	return out, true
+}
+
+// GridFromBeatMarkers turns Engine anchors (analyzer.BeatMarker, samples at sr) into a Grid over
+// [0, dur]: two anchors are a constant grid, more a fluid one.
+func GridFromBeatMarkers(ms []analyzer.BeatMarker, sr int, dur float64) Grid {
+	var g Grid
+	if len(ms) < 2 || sr <= 0 {
+		return g
+	}
+	g.Markers = make([]Marker, len(ms))
+	for i, m := range ms {
+		g.Markers[i] = Marker{Time: m.SampleOffset / float64(sr), Beat: m.BeatNumber}
+	}
+	t, k := gridTimes(g.Markers, dur)
+	g.Beats = t
+	for i := range t {
+		if ((k[i]%4)+4)%4 == 0 {
+			g.Downbeats = append(g.Downbeats, t[i])
+		}
+	}
+	g.Mode = "fluid"
+	if len(ms) == 2 {
+		g.Mode = "constant"
+	}
+	g.BPM = gridBPM(g.Markers)
+	return g
 }
 
 // plausible rejects grids whose tempo is outside the search range or whose beats leave long holes
@@ -315,6 +476,10 @@ func Refine(a *analyzer.Audio, res *analyzer.Result, opt Options) (used bool, r 
 	}
 	if opt.Fit.HintBPM == 0 && res.BPM > 0 {
 		opt.Fit.HintBPM, opt.Fit.HintPhase = res.BPM, res.FirstBeat
+	}
+	if opt.DSP == nil && len(res.Beatgrid) >= 2 {
+		dg := GridFromBeatMarkers(res.Beatgrid, a.SampleRate, a.Duration())
+		opt.DSP = &dg
 	}
 	r, err = Analyze(a.Samples, a.SampleRate, opt)
 	if err != nil {

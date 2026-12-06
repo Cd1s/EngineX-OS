@@ -66,6 +66,13 @@ func expand(ms []analyzer.BeatMarker, sr int, dur float64) (beats, downs []float
 	return
 }
 
+func b2f(b bool) float64 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
 func analyseOne(system, model, path string) pred {
 	var p pred
 	fail := func(err error) pred { s := err.Error(); p.Error = &s; return p }
@@ -104,7 +111,10 @@ func analyseOne(system, model, path string) pred {
 		}
 		p.Mode = "fallback"
 		if used {
-			p.Mode = r.Grid.Mode
+			p.Mode = r.Grid.Mode + "/" + r.Source
+			p.Extra = map[string]float64{"net_support": r.NetSupport, "dsp_support": r.DSPSupport,
+				"rebarred": b2f(r.Rebarred), "octave": b2f(r.OctaveFixed), "align_shift_ms": r.Align.Shift * 1000,
+				"frontend_s": r.Timing.Frontend.Seconds(), "model_s": r.Timing.Model.Seconds(), "fit_s": r.Timing.Fit.Seconds(), "align_s": r.Timing.Align.Seconds()}
 		}
 		p.BPM = res.BPM
 		p.Beats, p.Downbeats = expand(res.Beatgrid, a.SampleRate, dur)
