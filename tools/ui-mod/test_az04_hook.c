@@ -9,6 +9,8 @@ static char stems_bundle_file[4096], stems_bin_file[4096];
 static char stems_no_enginex[1];
 #define STEMS_ENGINEX_PROCESSOR stems_no_enginex
 #define STEMS_ENGINEX_BIN_PROCESSOR stems_no_enginex
+static char stems_settings_file[4096];
+#define STEMS_SETTINGS_PATH stems_settings_file
 #include "engine_ui_hook.c"
 #include <assert.h>
 
@@ -525,6 +527,24 @@ static void test_led_replay_on_engine_thread(void) {
     puts("pad LED brightness: a change is replayed on Engine's thread with its next event, never from the poll thread (BH-O55-4): PASS");
 }
 
+static int stock_processor;
+static int fake_access(const char *path, int mode) {
+    if (mode != X_OK) return -1;
+    if (stock_processor && (!strcmp(path, "/usr/local/bin/stems-processor") ||
+                            !strcmp(path, "/usr/Engine/stems-processor") ||
+                            !strcmp(path, "/secure-media/stems-processor/bin/stems-processor") ||
+                            !strcmp(path, "/secure-media/stems-child-process/bin/stems-processor")))
+        return 0;
+    return syscall(SYS_faccessat, AT_FDCWD, path, mode, 0);
+}
+
+static void write_stems_target(const char *target) {
+    FILE *f = fopen(stems_settings_file, "w");
+    assert(f);
+    if (target) assert(fprintf(f, "stems_target=%s\n", target) > 0);
+    assert(!fclose(f));
+}
+
 static void test_stems_processor_fallback(void) {
     char dir[] = "/tmp/stems-fallback-XXXXXX", bin[PATH_MAX];
     assert(mkdtemp(dir));
@@ -532,25 +552,45 @@ static void test_stems_processor_fallback(void) {
     assert(snprintf(bin, sizeof bin, "%s/bin", dir) > 0);
     assert(!mkdir(bin, 0700));
     assert(snprintf(stems_bin_file, sizeof stems_bin_file, "%s/bin/stems-processor", dir) > 0);
+    assert(snprintf(stems_settings_file, sizeof stems_settings_file, "%s/settings.conf", dir) > 0);
     const char *stock = "/usr/local/bin/stems-processor";
     assert(raw_access(stock, F_OK) != 0); // Run on the build host, never a deck.
-    hook_test_engine = 1;
-    assert(!strcmp(stems_processor_path(stock), stock));
+    const char *engine_paths[] = {
+        "/usr/local/bin/stems-processor",
+        "/usr/Engine/stems-processor",
+        "/secure-media/stems-processor/bin/stems-processor",
+        "/secure-media/stems-child-process/bin/stems-processor",
+    };
+    const char *targets[] = {"lan", "auto", "server", "local"};
     struct statx stx;
     struct stat st;
+
+    // 1. Default / official leaves missing stock paths unmodified (including access/statx/stat/open).
+    hook_test_engine = 1;
+    write_stems_target(NULL);
+    assert(!strcmp(stems_processor_path(stock), stock));
+    assert(access(stock, X_OK) == -1);
     assert(statx(AT_FDCWD, stock, 0, 0xfffu, &stx) == -1);
     assert(open(stock, O_RDONLY) == -1);
     assert(stat(stock, &st) == -1);
-    const char *paths[] = {stems_bundle_file, stems_bin_file};
-    for (unsigned i = 0; i < sizeof paths / sizeof *paths; i++) {
-        FILE *f = fopen(paths[i], "w");
+
+    // 2. Explicit backend (stems_target=lan): verify isolated access/statx/stat/open redirect,
+    // non-executable 0644 bundle refusal, both bundle locations, and non-Engine process isolation.
+    write_stems_target("lan");
+    assert(!strcmp(stems_processor_path(stock), stock));
+    assert(statx(AT_FDCWD, stock, 0, 0xfffu, &stx) == -1);
+    assert(open(stock, O_RDONLY) == -1);
+    assert(stat(stock, &st) == -1);
+    const char *bundle_paths[] = {stems_bundle_file, stems_bin_file};
+    for (unsigned i = 0; i < sizeof bundle_paths / sizeof *bundle_paths; i++) {
+        FILE *f = fopen(bundle_paths[i], "w");
         assert(f && fputs("#!/bin/sh\nexit 0\n", f) >= 0 && !fclose(f));
-        assert(!chmod(paths[i], 0644));
+        assert(!chmod(bundle_paths[i], 0644));
         assert(!strcmp(stems_processor_path(stock), stock));
         assert(statx(AT_FDCWD, stock, 0, 0xfffu, &stx) == -1);
         assert(open(stock, O_RDONLY) == -1);
         assert(stat(stock, &st) == -1);
-        assert(!chmod(paths[i], 0755));
+        assert(!chmod(bundle_paths[i], 0755));
         // Other processes must still see the missing original path.
         hook_test_engine = 0;
         assert(access(stock, X_OK) == -1);
@@ -558,7 +598,7 @@ static void test_stems_processor_fallback(void) {
         assert(open(stock, O_RDONLY) == -1);
         assert(stat(stock, &st) == -1);
         hook_test_engine = 1;
-        assert(!strcmp(stems_processor_path(stock), paths[i]));
+        assert(!strcmp(stems_processor_path(stock), bundle_paths[i]));
         assert(access(stock, X_OK) == 0);
         memset(&stx, 0, sizeof stx);
         assert(statx(AT_FDCWD, stock, AT_NO_AUTOMOUNT, 0xfffu, &stx) == 0);
@@ -570,14 +610,39 @@ static void test_stems_processor_fallback(void) {
         assert(fd >= 0);
         char bytes[2];
         assert(read(fd, bytes, sizeof bytes) == sizeof bytes && !memcmp(bytes, "#!", sizeof bytes));
-        assert(!close(fd) && !unlink(paths[i]));
+        assert(!close(fd) && !unlink(bundle_paths[i]));
     }
     assert(!strcmp(stems_processor_path("/bin/sh"), "/bin/sh"));
-    hook_test_engine = 0;
-    assert(!rmdir(bin) && !rmdir(dir));
-    puts("stems-processor fallback: isolated access/statx/stat/open, missing/non-executable and non-Engine paths: PASS");
-}
 
+    // 3. Full AZ04 target matrix across all Engine processor paths (official vs explicit targets).
+    FILE *f = fopen(stems_bundle_file, "w");
+    assert(f && fputs("#!/bin/sh\nexit 0\n", f) >= 0 && !fclose(f) && !chmod(stems_bundle_file, 0755));
+    access_cache = (void *)fake_access;
+    stock_processor = 0;
+    write_stems_target(NULL);
+    for (size_t i = 0; i < sizeof engine_paths / sizeof *engine_paths; i++)
+        assert(!strcmp(stems_processor_path(engine_paths[i]), engine_paths[i]));
+    write_stems_target("official");
+    for (size_t i = 0; i < sizeof engine_paths / sizeof *engine_paths; i++)
+        assert(!strcmp(stems_processor_path(engine_paths[i]), engine_paths[i]));
+    stock_processor = 1;
+    write_stems_target(NULL);
+    for (size_t i = 0; i < sizeof engine_paths / sizeof *engine_paths; i++)
+        assert(!strcmp(stems_processor_path(engine_paths[i]), engine_paths[i]));
+    for (size_t t = 0; t < sizeof targets / sizeof *targets; t++) {
+        write_stems_target(targets[t]);
+        for (size_t i = 0; i < sizeof engine_paths / sizeof *engine_paths; i++)
+            assert(!strcmp(stems_processor_path(engine_paths[i]), stems_bundle_file));
+    }
+    write_stems_target("bogus");
+    for (size_t i = 0; i < sizeof engine_paths / sizeof *engine_paths; i++)
+        assert(!strcmp(stems_processor_path(engine_paths[i]), engine_paths[i]));
+    access_cache = NULL;
+    hook_test_engine = 0;
+    assert(!unlink(stems_bundle_file) && !unlink(stems_settings_file) && !rmdir(bin) && !rmdir(dir));
+    stems_bundle_file[0] = stems_bin_file[0] = stems_settings_file[0] = 0;
+    puts("AZ04 stems-processor: official preserves stock/missing paths; explicit backends pass full access/statx/stat/open & isolation checks: PASS");
+}
 
 // #206: the 8 AArch64 sites apply together on the all-in-one AZ04 decks, never on a
 // player board code, and none of them on a 1-site mismatch.

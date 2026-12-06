@@ -1282,7 +1282,7 @@ SERVICES_MAIN = """
 	property string scQuality: "flac"
 	property string scNeteaseMode: "official"
 	property string scSpotifySource: "auto"
-	property string scStemsTarget: "auto"
+	property string scStemsTarget: "official"
 	property bool scMasterLimiter: false // #58, applied by engine_ui_hook.c
 	property bool scAutoGain: false // #64, applied by engine_ui_hook.c
 	property string scPhonoA: "line" // native inverse-RIAA PHONO output Layer A (players only)
@@ -6564,7 +6564,7 @@ SERVICES_MAIN = """
 		scQuality = v.quality || "flac"
 		scNeteaseMode = v.neteaseMode || "official"
 		scSpotifySource = v.spotifySource || "auto"
-		scStemsTarget = v.stemsTarget || "auto"
+		scStemsTarget = v.stemsTarget || "official"
 		scUpdateRepo = v.githubRepo || scUpdateRepo
 		if (v.accessCode) scAccessCode = v.accessCode
 		if (v.consoleUrl !== undefined) scConsoleUrl = v.consoleUrl || ""
@@ -8597,9 +8597,8 @@ QUALITY_ENTRY = """
 		},
 		EntryBase.ListEntry {
 			text: "Stems Processing"
-			visible: !root.scIsAZ04
-			readonly property var ids: ["auto", "lan", "server", "local"]
-			values: ["Auto", "LAN Computer", "Server", "On Deck"]
+			readonly property var ids: ["official", "auto", "lan", "server", "local"]
+			values: ["Official (Engine)", "Auto", "LAN Computer", "Server", "On Deck"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scStemsTarget))]
 			onSelected: function(index) { root.scCall("stemsTarget=" + ids[index]) }
 		},

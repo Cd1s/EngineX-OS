@@ -17888,10 +17888,10 @@ class StemsProcessingQmlTest(unittest.TestCase):
         m_go = re.search(r'uiStemsTargets\s*=\s*\[\]string\{([^}]+)\}', go_src)
         self.assertIsNotNone(m_go)
         expected_ids = re.findall(r'"([^"]+)"', m_go.group(1))
-        self.assertEqual(expected_ids, ["auto", "lan", "server", "local"])
-        expected_values = ["Auto", "LAN Computer", "Server", "On Deck"]
+        self.assertEqual(expected_ids, ["official", "auto", "lan", "server", "local"])
+        expected_values = ["Official (Engine)", "Auto", "LAN Computer", "Server", "On Deck"]
 
-        self.assertIn('property string scStemsTarget: "auto"', bp.SERVICES_MAIN)
+        self.assertIn('property string scStemsTarget: "official"', bp.SERVICES_MAIN)
         self.assertLess(
             bp.QUALITY_ENTRY.index('text: "NetEase Download"'),
             bp.QUALITY_ENTRY.index('text: "Stems Processing"'),
@@ -17902,7 +17902,6 @@ class StemsProcessingQmlTest(unittest.TestCase):
         )
         self.assertIsNotNone(block, "Stems Processing ListEntry missing from QUALITY_ENTRY")
         body = block.group(1)
-        self.assertIn('visible: !root.scIsAZ04', body)
         self.assertIn(f"readonly property var ids: {json.dumps(expected_ids)}", body)
         self.assertIn(f"values: {json.dumps(expected_values)}", body)
         self.assertIn("currentValue: values[Math.max(0, ids.indexOf(root.scStemsTarget))]", body)
@@ -17932,19 +17931,21 @@ class StemsProcessingQmlTest(unittest.TestCase):
         self.assertEqual(len(keys), len(set(keys)), "duplicate keys in i18n.tsv")
         table = {r[0]: r[1:] for r in raw_rows}
         self.assertEqual(table.get("Stems Processing"), ["Stems 分轨方式", "Stems 分軌方式", "Procesamiento de Stems"])
+        self.assertEqual(table.get("Official (Engine)"), ["官方引擎", "官方引擎", "Oficial (Engine)"])
         self.assertEqual(table.get("Auto"), ["自动", "自動", "Automático"])
         self.assertEqual(table.get("LAN Computer"), ["局域网电脑", "區域網路電腦", "Ordenador LAN"])
         self.assertEqual(table.get("Server"), ["服务器", "伺服器", "Servidor"])
         self.assertEqual(table.get("On Deck"), ["本机分轨", "本機分軌", "En reproductor"])
         dicts = bp.encoded_dicts(bp.load_dict())
-        for lang, want_title, want_auto, want_lan, want_srv, want_local in (
-            ("en", "Stems Processing", "Auto", "LAN Computer", "Server", "On Deck"),
-            ("zh-Hans", "Stems 分轨方式", "自动", "局域网电脑", "服务器", "本机分轨"),
-            ("zh-Hant", "Stems 分軌方式", "自動", "區域網路電腦", "伺服器", "本機分軌"),
-            ("es", "Procesamiento de Stems", "Automático", "Ordenador LAN", "Servidor", "En reproductor"),
+        for lang, want_title, want_official, want_auto, want_lan, want_srv, want_local in (
+            ("en", "Stems Processing", "Official (Engine)", "Auto", "LAN Computer", "Server", "On Deck"),
+            ("zh-Hans", "Stems 分轨方式", "官方引擎", "自动", "局域网电脑", "服务器", "本机分轨"),
+            ("zh-Hant", "Stems 分軌方式", "官方引擎", "自動", "區域網路電腦", "伺服器", "本機分軌"),
+            ("es", "Procesamiento de Stems", "Oficial (Engine)", "Automático", "Ordenador LAN", "Servidor", "En reproductor"),
         ):
             d = json.loads(dicts[lang])
             self.assertEqual(d["Stems Processing"], want_title, lang)
+            self.assertEqual(d["Official (Engine)"], want_official, lang)
             self.assertEqual(d["Auto"], want_auto, lang)
             self.assertEqual(d["LAN Computer"], want_lan, lang)
             self.assertEqual(d["Server"], want_srv, lang)
@@ -17968,7 +17969,8 @@ class StemsProcessingQmlTest(unittest.TestCase):
         )
         self.assertIsNotNone(block)
         body = block.group(1)
-        vis_expr = re.search(r'visible:\s*(.+)', body).group(1).strip()
+        vis_match = re.search(r'visible:\s*(.+)', body)
+        vis_expr = vis_match.group(1).strip() if vis_match else 'true'
         ids_expr = re.search(r'readonly property var ids:\s*(.+)', body).group(1).strip()
         vals_expr = re.search(r'values:\s*(.+)', body).group(1).strip()
         cur_expr = re.search(r'currentValue:\s*(.+)', body).group(1).strip()
@@ -17980,7 +17982,7 @@ class StemsProcessingQmlTest(unittest.TestCase):
             "const noop = new Proxy(function() {}, {get: () => noop, apply: () => noop});\n"
             "const calls = [];\n"
             "const state = {\n"
-            "  scIsAZ04: false, scStemsTarget: 'auto', scSpotifySource: 'auto', scNeteaseMode: 'official', scQuality: 'flac',\n"
+            "  scIsAZ04: false, scStemsTarget: 'official', scSpotifySource: 'auto', scNeteaseMode: 'official', scQuality: 'flac',\n"
             "  scFeaturesOff: [], scSources: [], scLoggedIn: [], scHasMixer: false,\n"
             "  scHasStemsEq: false, scIsPlayerBoard: false, scUiLoaded: true, scLastGoodTimeZone: '',\n"
             "  Number, String, Array, Math, decodeURIComponent,\n"
@@ -18002,9 +18004,9 @@ class StemsProcessingQmlTest(unittest.TestCase):
             f"  onSelected: function(index) {{ const ids = this.ids; ({sel_expr})(index); }},\n"
             "})`, ctx);\n"
             "assert.equal(entry.visible, true);\n"
-            "assert.equal(entry.currentValue, 'Auto');\n"
+            "assert.equal(entry.currentValue, 'Official (Engine)');\n"
             "const expected = [\n"
-            "  ['auto', 'Auto'], ['lan', 'LAN Computer'], ['server', 'Server'], ['local', 'On Deck'],\n"
+            "  ['official', 'Official (Engine)'], ['auto', 'Auto'], ['lan', 'LAN Computer'], ['server', 'Server'], ['local', 'On Deck'],\n"
             "];\n"
             "for (let i = 0; i < expected.length; i++) {\n"
             "  entry.onSelected(i);\n"
@@ -18019,18 +18021,16 @@ class StemsProcessingQmlTest(unittest.TestCase):
             "  assert.equal(state.scStemsTarget, id);\n"
             "  assert.equal(entry.currentValue, label);\n"
             "}\n"
-            "// Omitted or empty stemsTarget defaults to auto; unknown falls back to values[0].\n"
+            "// Omitted or empty stemsTarget defaults to official; unknown falls back to values[0].\n"
             "state.scApply({});\n"
-            "assert.equal(state.scStemsTarget, 'auto');\n"
-            "assert.equal(entry.currentValue, 'Auto');\n"
+            "assert.equal(state.scStemsTarget, 'official');\n"
+            "assert.equal(entry.currentValue, 'Official (Engine)');\n"
             "state.scApply({stemsTarget: ''});\n"
-            "assert.equal(state.scStemsTarget, 'auto');\n"
+            "assert.equal(state.scStemsTarget, 'official');\n"
             "state.scStemsTarget = 'unknown';\n"
-            "assert.equal(entry.currentValue, 'Auto');\n"
-            "// 64-bit AZ04 boards hide the row.\n"
+            "assert.equal(entry.currentValue, 'Official (Engine)');\n"
+            "// AZ04 boards expose the row.\n"
             "state.scIsAZ04 = true;\n"
-            "assert.equal(entry.visible, false);\n"
-            "state.scIsAZ04 = false;\n"
             "assert.equal(entry.visible, true);\n"
         )
         res = subprocess.run(["node", "-e", script], capture_output=True, text=True)

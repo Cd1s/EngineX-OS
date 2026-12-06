@@ -114,7 +114,7 @@ func boardCapabilities(board string) uiCapabilities {
 		StemsEq:       !isPlayer,
 		LineInAux:     board == "SCLIVE4",
 		Gen2:          dataBundleBoards[board],
-		RemoteStems:   !isAZ04,
+		RemoteStems:   true,
 		JogWheel:      !isPlayer && !motorizedBoards[board],
 		SDHighSpeed:   !isAZ04,
 	}
@@ -184,7 +184,7 @@ var (
 	uiQualities      = []string{qualityFLAC, quality320k}
 	uiSpotifySources = []string{"auto", "deezer", "netease", "beatport", "applemusic", "soundcloud"}
 	uiNeteaseModes   = []string{neteaseOfficial, neteaseDeemix}
-	uiStemsTargets   = []string{"auto", "lan", "server", "local"}
+	uiStemsTargets   = []string{"official", "auto", "lan", "server", "local"}
 	// TIDAL logs in through Engine's own flow against TIDAL's servers.
 	loginServices = []string{"netease", "spotify", "deezer", "soundcloud", "beatport", "applemusic", providers.GoogleDrive, providers.OneDrive}
 
@@ -573,7 +573,7 @@ func uiFxTimeInteger(text string) (int64, error) {
 func (s *Server) loadUI() uiSettings {
 	known, saved, shadowModeSet := uiServicesBeforeKnown, false, false
 	v := uiSettings{
-		Language: "en", Waveform: "denon", Sources: slices.Clone(uiServices), Scope: "deezer", Quality: qualityFLAC, NeteaseMode: neteaseOfficial, SpotifySource: "auto", StemsTarget: "auto", GitHubRepo: defaultGitHubRepo, FourDeckWaveform: false, FourDeckRole: "auto", ShadowMode: "auto", ProlinkWaveform: true,
+		Language: "en", Waveform: "denon", Sources: slices.Clone(uiServices), Scope: "deezer", Quality: qualityFLAC, NeteaseMode: neteaseOfficial, SpotifySource: "auto", StemsTarget: "official", GitHubRepo: defaultGitHubRepo, FourDeckWaveform: false, FourDeckRole: "auto", ShadowMode: "auto", ProlinkWaveform: true,
 		TracklistWaveform: true, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BpmDecimals: 2,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxSlot: "all", UIScale: 100,
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
@@ -933,7 +933,7 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	stemsTarget := v.StemsTarget
 	if !slices.Contains(uiStemsTargets, stemsTarget) {
-		stemsTarget = "auto"
+		stemsTarget = "official"
 	}
 	text := "lang=" + v.Language + "\nwaveform=" + v.Waveform + "\nsources=" + strings.Join(v.Sources, ",") + "\nknown=" + strings.Join(allUIServices, ",") + "\nscope=" + v.Scope + "\nquality=" + v.Quality + "\nspotify_source=" + v.SpotifySource + "\nnetease_mode=" + v.NeteaseMode + "\nstems_target=" + stemsTarget + "\nplayhead=" + strconv.FormatFloat(v.Playhead, 'f', -1, 64) + "\n"
 	if v.EngineLighting {

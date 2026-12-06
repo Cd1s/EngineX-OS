@@ -952,7 +952,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			player:    false,
 			caps: uiCapabilities{
 				Mixer: true, FourDeck: true, AutoLoopKnob: true, BeatJumpPads: false,
-				TrackSkipKeys: true, StemsEq: true, LineInAux: false, Gen2: true, RemoteStems: false, JogWheel: true,
+				TrackSkipKeys: true, StemsEq: true, LineInAux: false, Gen2: true, RemoteStems: true, JogWheel: true,
 			},
 		},
 		{
@@ -972,7 +972,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			player:    false,
 			caps: uiCapabilities{
 				Mixer: true, FourDeck: false, AutoLoopKnob: true, BeatJumpPads: false,
-				TrackSkipKeys: true, StemsEq: true, LineInAux: false, Gen2: true, RemoteStems: false, JogWheel: false,
+				TrackSkipKeys: true, StemsEq: true, LineInAux: false, Gen2: true, RemoteStems: true, JogWheel: false,
 			},
 		},
 	}
@@ -1807,7 +1807,7 @@ func TestStemsTargetSettingsPersistenceAndConsole(t *testing.T) {
 	s := New(cfg, nil)
 	defer s.Close()
 
-	// Default on both GET /v1/enginex/ui and GET /api/ui is "auto".
+	// Default on both GET /v1/enginex/ui and GET /api/ui is "official".
 	for _, path := range []string{"/v1/enginex/ui", "/api/ui"} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.RemoteAddr = "127.0.0.1:1234"
@@ -1823,13 +1823,13 @@ func TestStemsTargetSettingsPersistenceAndConsole(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 			t.Fatalf("GET %s decode: %v", path, err)
 		}
-		if got.StemsTarget != "auto" {
-			t.Fatalf("GET %s default stemsTarget = %q, want auto", path, got.StemsTarget)
+		if got.StemsTarget != "official" {
+			t.Fatalf("GET %s default stemsTarget = %q, want official", path, got.StemsTarget)
 		}
 	}
 
 	// All 4 valid targets persist through both /api/ui and /v1/enginex/ui and survive restart.
-	for _, target := range []string{"lan", "server", "local", "auto"} {
+	for _, target := range []string{"official", "auto", "lan", "server", "local"} {
 		t.Run(target, func(t *testing.T) {
 			for _, path := range []string{"/api/ui", "/v1/enginex/ui"} {
 				req := httptest.NewRequest(http.MethodPost, path+"?stemsTarget="+target, nil)
@@ -1888,15 +1888,15 @@ func TestStemsTargetSettingsPersistenceAndConsole(t *testing.T) {
 		t.Fatal("invalid stemsTarget modified settings.conf")
 	}
 
-	// Unknown saved value in settings.conf falls back to "auto".
+	// Unknown saved value in settings.conf falls back to "official".
 	if err := os.WriteFile(filepath.Join(dir, "settings.conf"), []byte("stems_target=bogus\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	s.uiMu.Lock()
 	fallback := s.loadUI().StemsTarget
 	s.uiMu.Unlock()
-	if fallback != "auto" {
-		t.Fatalf("invalid saved stems_target gave %q, want auto", fallback)
+	if fallback != "official" {
+		t.Fatalf("invalid saved stems_target gave %q, want official", fallback)
 	}
 
 	page, err := assets.ReadFile("index.html")
@@ -1907,6 +1907,7 @@ func TestStemsTargetSettingsPersistenceAndConsole(t *testing.T) {
 	for _, want := range []string{
 		`id="stemsTarget"`,
 		`data-i18n="stemsTarget"`,
+		`value="official"`,
 		`value="auto"`,
 		`value="lan"`,
 		`value="server"`,
