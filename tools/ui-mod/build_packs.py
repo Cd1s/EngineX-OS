@@ -8030,6 +8030,8 @@ LOGIN_DIALOG = """
 			Rectangle {
 				anchors.centerIn: parent
 				width: 1040; height: 660
+				transformOrigin: Item.Center
+				scale: (parent.width > 32 && parent.height > 32) ? Math.min(1, (parent.width - 32) / width, (parent.height - 32) / height) : 1
 				radius: 24
 				color: Style.surface02Color
 				Rectangle {
@@ -9979,8 +9981,15 @@ CC_FIT_EDITS = [
     ("        readonly property int numColumns: parent.width / (tileWidth + spacing)\n", """        readonly property real scFit: {
             const room = scUber.y - y - spacing
             for (let f = 1; f > 0.5; f -= 0.01) {
-                const rows = Math.ceil(visibleChildren.length / Math.floor(parent.width / f / (tileWidth + spacing)))
-                if ((rows * 104 + (rows - 1) * spacing) * f <= room) return f
+                const cols = Math.max(1, Math.floor(parent.width / f / (tileWidth + spacing)))
+                let rows = 0, col = cols
+                for (let i = 0; i < visibleChildren.length; i++) {
+                    const c = visibleChildren[i]
+                    const cw = c && c.width > 0 ? c.width : tileWidth
+                    const span = Math.min(cols, Math.max(1, Math.ceil((cw + spacing) / (tileWidth + spacing))))
+                    if (col + span > cols) { rows += 1; col = span } else { col += span }
+                }
+                if ((rows * 104 + Math.max(0, rows - 1) * spacing) * f <= room) return f
             }
             return 0.5
         }

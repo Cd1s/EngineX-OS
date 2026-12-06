@@ -11128,6 +11128,44 @@ assert.equal(shrunk, 54 - 12);
         subprocess.run(["node", "-e", script], check=True)
 
 
+class PortraitMenuFitTest(unittest.TestCase):
+    """#384: RMZ2 portrait (800x1280) must fit login/QR modal and multi-column Control Center tiles without clipping."""
+
+    def test_login_dialog_scales_to_fit_portrait_screen(self):
+        self.assertIn("scale:", bp.LOGIN_DIALOG)
+        self.assertIn("parent.width - 32", bp.LOGIN_DIALOG)
+        self.assertIn("parent.height - 32", bp.LOGIN_DIALOG)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the grid fit rule")
+    def test_cc_fit_accounts_for_wide_tiles_on_portrait_800x1280(self):
+        sc_fit_new = dict(bp.CC_FIT_EDITS)["        readonly property int numColumns: parent.width / (tileWidth + spacing)\n"]
+        start = sc_fit_new.index("readonly property real scFit: {") + len("readonly property real scFit: ")
+        depth, end = 0, start
+        for end, ch in enumerate(sc_fit_new[start:], start):
+            depth += (ch == "{") - (ch == "}")
+            if depth == 0:
+                break
+        script = "const assert = require('node:assert/strict');\n" \
+            "const fit = (scUber, y, spacing, visibleChildren, parent) => " + sc_fit_new[start:end + 1] + ";\n" + r"""
+const width = 800, tab = 1280 - 80 - 120, uber = {y: tab - 32 - 104}, y = 64, spacing = 24, tileWidth = 256;
+// 14 single tiles (256px) + 4 double-wide tiles (536px, e.g. BeatGridEdit, CrossfaderCurve, SamplerVol, BtVol)
+const children = [
+    ...Array.from({length: 14}, () => ({width: 256, height: 104})),
+    ...Array.from({length: 4}, () => ({width: 536, height: 104})),
+];
+const f = fit(uber, y, spacing, children, {width});
+const cols = Math.max(1, Math.floor(width / f / (tileWidth + spacing)));
+let rows = 0, col = cols;
+for (const c of children) {
+    const span = Math.min(cols, Math.max(1, Math.ceil((c.width + spacing) / (tileWidth + spacing))));
+    if (col + span > cols) { rows += 1; col = span; } else { col += span; }
+}
+const bottom = y + (rows * 104 + Math.max(0, rows - 1) * spacing) * f;
+assert.ok(bottom <= uber.y - spacing + 1e-9, `portrait grid ends at ${bottom}, uber starts at ${uber.y} (f=${f}, rows=${rows}, cols=${cols})`);
+"""
+        subprocess.run(["node", "-e", script], check=True)
+
+
 class StreamingSlotIconTest(unittest.TestCase):
     """#305: every service rides Engine's TIDAL slot, so a deck's track reports the source "TIDAL" whoever it comes from."""
     ROOTS = ("Skins/Embedded/Views/MainView/ArtistSong.qml",
