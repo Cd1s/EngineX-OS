@@ -789,6 +789,14 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 		fail(w, 500, errors.New("invalid upstream"))
 		return
 	}
+	isDeviceAuth := r.Method == http.MethodPost && clean == "/au/oauth2/device_authorization"
+	if isDeviceAuth {
+		// Media streaming disables the downstream write deadline. Unlike media,
+		// a one-shot pairing request must not strand the dialog on a stalled issuer.
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		defer cancel()
+		r = r.WithContext(ctx)
+	}
 	isRefreshGrant := r.Method == http.MethodPost && strings.HasSuffix(clean, "/oauth2/token") && r.Form.Get("grant_type") == "refresh_token"
 	refreshTok := r.Form.Get("refresh_token")
 	var refreshResponseReceived atomic.Bool
@@ -813,8 +821,18 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 			out.SetURL(base)
 			out.Out.URL.Path, out.Out.URL.RawPath = upstream, ""
 			out.Out.Host = base.Host
+			if isDeviceAuth {
+				out.Out.Header.Set("Accept-Encoding", "identity")
+			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
+			if isDeviceAuth {
+				// Pairing is unauthenticated. Its failures are not expired sessions.
+				if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+					return normalizeTidalPairing(resp)
+				}
+				return nil
+			}
 			if strings.HasSuffix(clean, "/oauth2/token") {
 				if isRefreshGrant {
 					refreshResponseReceived.Store(true)
@@ -914,6 +932,11 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if isDeviceAuth {
+				w.Header().Set("Cache-Control", "no-store")
+				fail(w, http.StatusBadGateway, errors.New("TIDAL pairing unavailable; check the connection and reopen TIDAL sign-in"))
+				return
+			}
 			if isRefreshGrant && !refreshResponseReceived.Load() && !errors.Is(err, errTidalTransient) && errors.Is(err, errTidalNotSent) {
 				// Confirmed pre-connect failure on every attempt: grant never reached upstream.
 				g.clearUncertainIfGrant(refreshTok)
