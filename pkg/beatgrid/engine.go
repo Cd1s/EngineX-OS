@@ -9,8 +9,9 @@ import (
 )
 
 // onsetLag is how much later the 1 kHz onset envelope peaks than the transient start (s);
-// calibrated on synthetic tracks with exact labels (ebg/calibrate_align.py).
-const onsetLag = 0.003
+// measured 1.3–1.7 ms on exact synthetic kicks at 44.1/48 kHz (TestOnsetLagCalibration); to be re-checked
+// on the synthetic benchmark sets.
+const onsetLag = 0.0014
 
 // Options control one analysis. Zero values take defaults.
 type Options struct {

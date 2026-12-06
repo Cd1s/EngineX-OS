@@ -154,5 +154,12 @@ func alignOffset(env []float64, beats []float64) (float64, float64) {
 	if mean <= 0 {
 		return 0, 0
 	}
-	return float64(bi-w) / envRate, sm[bi] / mean
+	pos := float64(bi - w)
+	if bi > 0 && bi < len(sm)-1 { // parabolic sub-millisecond refinement
+		l, c, r := sm[bi-1], sm[bi], sm[bi+1]
+		if den := l - 2*c + r; den < 0 {
+			pos += math.Max(-0.5, math.Min(0.5, 0.5*(l-r)/den))
+		}
+	}
+	return pos / envRate, sm[bi] / mean
 }
