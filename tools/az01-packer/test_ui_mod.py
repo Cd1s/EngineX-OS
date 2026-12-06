@@ -11013,6 +11013,15 @@ class ThreeBandPaletteTest(unittest.TestCase):
                 self.assertIn(f'elapsed{band}Color: rgbMode ? "{rgb_past}" : (root.scWave === "3band" ? "{past}" : Style.waveform{band}PastColor)', overview)
 
 
+class LayerSwitchDeckSceneGraphTest(unittest.TestCase):
+    def test_proxy_deck_dimming_does_not_toggle_an_offscreen_layer(self):
+        patches = bp.edits(False)["Skins/EngineOS/UI/CompositeControls/Deck/Deck.qml"]
+        self.assertEqual(len(patches), 1)
+        old, new = patches[0]
+        self.assertEqual(old, "            layer.enabled: deck.contentOpacity < 1\n")
+        self.assertEqual(new, "            layer.enabled: false\n")
+
+
 class MixstreamPadsLayoutTest(unittest.TestCase):
     """#261 / #286: Mixstream Pro (NH08/NH08S/NH10) pads bar layout tests.
     The Pad bar holds the pads, the Beat Jump bank and one Sweep FX triangle; the EQ / Stems switch is a Control Center tile."""

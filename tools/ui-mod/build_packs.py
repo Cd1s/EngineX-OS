@@ -15952,6 +15952,15 @@ def edits(dev: bool):
          "                id: albumArt\n" + art_retry("                ", "microDeck.deckIndex", "microDeck.loadedDeckAlbumArtPath", "albumArt")),
         ("                source: microDeck.loadedDeckAlbumArtPath\n",
          f"                source: {GUARD} ? root.scDeckArtUrl(microDeck.deckIndex, microDeck.loadedDeckAlbumArtPath, albumArt.scArtTick, microDeck.loadedDeckSongName) : microDeck.loadedDeckAlbumArtPath\n")]
+    # Layer switches flip activeDeck on the proxy deck.  Stock then toggles an
+    # offscreen layer for the whole DeckContent subtree, rebuilding its scene
+    # graph (including ShaderEffectSource, Loader and Stems30x30 descendants)
+    # on every press.  Item opacity already dims the subtree without that
+    # allocation, so keep the content in the normal scene graph.
+    scaled["Skins/EngineOS/UI/CompositeControls/Deck/Deck.qml"] = [(
+        "            layer.enabled: deck.contentOpacity < 1\n",
+        "            layer.enabled: false\n",
+    )]
     scaled["Skins/EngineOS/UI/CompositeControls/Waveform/Waveform.qml"] = [(
         "                visible: lockedDeckHint.active\n",
         '                visible: lockedDeckHint.active && !(typeof root !== "undefined" && root && root.scShadowVisible && root.scShadowVisible(waveform.deckIndex))\n')]

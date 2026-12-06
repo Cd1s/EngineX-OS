@@ -9,18 +9,39 @@ Item {
     readonly property int runs: @RUNS@
     readonly property bool load: @LOAD@ // false: empty decks (a model whose audio the sandbox cannot fake)
     readonly property bool census: @CENSUS@ // list the objects each toggle creates (not for timing)
+    readonly property string mode: "@MODE@"
     property var seen: null
     readonly property bool player: Config.device.isPlayer
-    readonly property int decks: player ? 2 : 4
+    readonly property int decks: mode === "4d" ? 4 : mode === "2d" ? 2 : (player ? 2 : 4)
     property int stage: 0
     property int deck: 1
+    property int modeIdx: 0
     property int run: 0
+    property int globalRun: 0
     property real waitUntil: Date.now() + 15000
     property real deadline: 0
     property real t0: 0
     property real tPre: 0
     property real cpuPre: 0
     property real cpu0: 0
+    readonly property var modes2d: [
+        { name: "single_legacy", layout: 0, proxy: false, pads: true },
+        { name: "single_proxy",  layout: 0, proxy: true,  pads: true },
+        { name: "split_legacy",  layout: 1, proxy: false, pads: true },
+        { name: "split_proxy",   layout: 1, proxy: true,  pads: true },
+        { name: "grouped_legacy",layout: 2, proxy: false, pads: true }
+    ]
+    readonly property var modes4d: [
+        { name: "grouped_4d_legacy", dcIdx: 1, wcIdx: 1, proxy: false, pads: true },
+        { name: "grouped_4d_proxy",  dcIdx: 1, wcIdx: 1, proxy: true,  pads: true },
+        { name: "twodeck_4d_proxy",  dcIdx: 0, wcIdx: 0, proxy: true,  pads: true }
+    ]
+    function trackUrl(d) {
+        return mode === "default"
+            ? "file:///data/music/t" + d + ".wav"
+            : "file:///data/music/Very_Long_Artist_And_Track_Title_For_ScrollableWrapper_Overflow_Test_Deck_" + d + ".wav"
+    }
+    function activeModes() { return mode === "4d" ? modes4d : mode === "2d" ? modes2d : [] }
     function tr(path) { const p = Planck.getProperty(path); return p ? p.translator : null }
     function log(s) { console.warn("LSW " + s + "|") }
     // CPU time of this (GUI) thread in ms: the switch's QML work, apart from the llvmpipe frames.
@@ -30,7 +51,7 @@ Item {
         return Number(x.responseText.split(" ")[0]) / 1e6
     }
     function side() { return player ? "" : run % 2 ? "Right" : "Left" }
-    function layerTr() { return tr("/GUI/Decks/Deck" + side() + "/Layer") }
+    function layerTr() { return tr("/GUI/Decks/Deck" + (mode === "4d" ? "Left" : side()) + "/Layer") }
     function snapshot() {
         const all = new Map(), stack = [probe.Window.window.contentItem]
         while (stack.length) {
@@ -69,12 +90,17 @@ Item {
         }
     }
     function step(now) {
+        const pvc = PlanckGUI.views.performanceViewController
+        const dc = pvc && pvc.deckController
+        const lc = pvc && pvc.layoutController
+        const wc = pvc && pvc.waveformController
         if (stage === 0) {
             closeFirstRun()
-            log("CONFIG|" + Config.device.name + "|player=" + player + "|fourDeckMode=" +
+            if (mode === "2d") { const showB = tr("/GUI/ShowLayerB"); if (showB && !showB.state) showB.state = true }
+            log("CONFIG|" + Config.device.name + "|mode=" + mode + "|player=" + player + "|fourDeckMode=" +
                 (PlanckGUI.views.layoutObserver && PlanckGUI.views.layoutObserver.fourDeckMode))
-            stage = load ? 1 : 3; deadline = now + 120000
-            if (load) tr("/Client/Librarian/AddToDatabaseAndLoadToDeck" + deck).url = "file:///data/music/t" + deck + ".wav"
+            stage = load ? 1 : (mode === "default" ? 3 : 6); deadline = now + 120000
+            if (load) tr("/Client/Librarian/AddToDatabaseAndLoadToDeck" + deck).url = trackUrl(deck)
         } else if (stage === 1) {
             if (!tr("/Engine/Deck" + deck + "/Track/SongLoaded").state) {
                 if (now > deadline) throw new Error("deck " + deck + " did not load")
@@ -83,37 +109,70 @@ Item {
             log("LOADED|" + deck)
             if (deck < decks) {
                 deck++; deadline = now + 120000
-                tr("/Client/Librarian/AddToDatabaseAndLoadToDeck" + deck).url = "file:///data/music/t" + deck + ".wav"
+                tr("/Client/Librarian/AddToDatabaseAndLoadToDeck" + deck).url = trackUrl(deck)
                 return
             }
             for (let d = 1; d <= decks; d++) tr("/Engine/Deck" + d + "/Play").state = true
             closeFirstRun()
-            stage = 2; waitUntil = now + 20000 // analysis and waveforms settle while playing
+            stage = 2; waitUntil = now + (mode === "default" ? 20000 : 5000) // analysis and waveforms settle while playing
         } else if (stage === 2) {
             for (let d = 1; d <= decks; d++) {
                 const playing = tr("/Engine/Deck" + d + "/PlayState").state
                 log("PLAY|" + d + "|" + playing + "|" + tr("/Engine/Deck" + d + "/Track/TrackPosition").unnormalized)
                 if (!playing) throw new Error("deck " + d + " is not playing")
             }
-            stage = 3
+            stage = mode === "default" ? 3 : 6
+        } else if (stage === 6) {
+            const ms = activeModes()
+            if (modeIdx >= ms.length) { log("DONE|PASS"); stage = 9; return }
+            const m = ms[modeIdx]
+            if (mode === "2d") {
+                const lt = layerTr(); if (lt && lt.index !== 0) lt.incValue(0, 1, 0, true)
+                if (lc && lc.layoutSetting) lc.layoutSetting.setCurrentIndex(m.layout)
+                if (dc) dc.useLayoutProxyDeck = m.proxy
+            } else {
+                if (dc && dc.deckCountSetting) dc.deckCountSetting.setCurrentIndex(m.dcIdx)
+                if (wc && wc.waveformCountSetting) wc.waveformCountSetting.setCurrentIndex(m.wcIdx)
+                if (dc) dc.useLayoutProxyDeck = m.proxy
+                const tL = tr("/GUI/Decks/DeckLeft/Layer"); if (tL && tL.state) tL.state = false
+                const tR = tr("/GUI/Decks/DeckRight/Layer"); if (tR && tR.state) tR.state = false
+            }
+            const pt = tr("/GUI/PadsViewEnabled"); if (pt) pt.state = m.pads
+            run = 0; stage = 3; waitUntil = now + 2000
         } else if (stage === 3) { // a quiet second before each toggle is the reference
-            if (run === runs) { log("DONE|PASS"); stage = 9; return }
+            if (mode === "default") {
+                if (run === runs) { log("DONE|PASS"); stage = 9; return }
+            } else {
+                const ms = activeModes()
+                if (run === 0) {
+                    const m = ms[modeIdx]
+                    log("MODE|" + m.name + "|lt=" + (lc ? lc.layoutType : -1) + "|proxy=" + (dc ? dc.useLayoutProxyDeck : "na") +
+                        "|pads=" + !!(pvc && pvc.padViewController && pvc.padViewController.visible))
+                }
+                if (run >= runs) { modeIdx++; stage = 6; waitUntil = now + 400; return }
+            }
             tPre = Date.now(); cpuPre = cpu(); stage = 4; waitUntil = now + 1000
         } else if (stage === 4) {
-            const t = layerTr(), before = t.index
+            const t = layerTr()
+            const is4d = mode === "4d"
+            const before = is4d ? (t.state ? 1 : 0) : t.index
             if (census) seen = snapshot()
             cpu0 = cpu(); cpuPre = cpu0 - cpuPre
             t0 = Date.now(); tPre = t0 - tPre
-            if (player) t.incValue(0, 1, 0, true); else t.state = !t.state
+            if (player && !is4d) t.incValue(0, 1, 0, true); else t.state = !t.state
             const set = Date.now() - t0, cpuSet = cpu() - cpu0
-            log("T0|" + run + "|" + (side() || "Deck") + "|" + t0 + "|set=" + set + "|from=" + before + "|to=" + t.index + "|cpuset=" + Math.round(cpuSet))
+            const afterIdx = is4d ? (t.state ? 1 : 0) : t.index
+            const tag = mode === "default" ? (side() || "Deck") : activeModes()[modeIdx].name
+            const idx = mode === "default" ? run : globalRun
+            log("T0|" + idx + "|" + tag + "|" + t0 + "|set=" + set + "|from=" + before + "|to=" + afterIdx + "|cpuset=" + Math.round(cpuSet))
             stage = 5; waitUntil = t0 + 1000
         } else if (stage === 5) {
             // GUI CPU in the second after the toggle, less the reference second's (scaled to length).
             const post = cpu() - cpu0, span = Date.now() - t0
-            log("GUI|" + run + "|extra=" + Math.round(post - cpuPre * span / tPre) + "|post=" + Math.round(post) + "|pre=" + Math.round(cpuPre * span / tPre))
-            if (census) { const after = snapshot(); log("NEW|" + run + "|" + created(seen, after)); log("GONE|" + run + "|" + created(after, seen)) }
-            run++; stage = 3; waitUntil = now + 1000
+            const idx = mode === "default" ? run : globalRun
+            log("GUI|" + idx + "|extra=" + Math.round(post - cpuPre * span / tPre) + "|post=" + Math.round(post) + "|pre=" + Math.round(cpuPre * span / tPre))
+            if (census) { const after = snapshot(); log("NEW|" + idx + "|" + created(seen, after)); log("GONE|" + idx + "|" + created(after, seen)) }
+            run++; globalRun++; stage = 3; waitUntil = now + 1000
         }
     }
 }
