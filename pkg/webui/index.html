@@ -163,6 +163,13 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <div class="setting"><div class="txt"><b data-i18n="tJogInvertLeft"></b><span class="sub" data-i18n="sJogInvert"></span></div><label class="sw"><input type="checkbox" data-toggle="jogInvertLeft"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tJogInvertRight"></b><span class="sub" data-i18n="sJogInvert"></span></div><label class="sw"><input type="checkbox" data-toggle="jogInvertRight"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tFxTimeMode"></b><span class="sub" data-i18n="sFxTimeMode"></span></div><div class="seg" data-seg="fxTimeMode"><button data-v="beats" data-i18n="fxBeats"></button><button data-v="ms">ms</button></div></div>
+  <div class="setting"><div class="txt"><b data-i18n="tColorFxSlot"></b><span class="sub" data-i18n="sColorFxSlot"></span></div><select id="colorFxSlot" data-i18n-aria="tColorFxSlot"></select></div>
+  <div class="setting"><div class="txt"><b data-i18n="tColorFx"></b><span class="sub" data-i18n="sColorFx"></span></div><select id="pioneerFx" data-i18n-aria="tColorFx"></select></div>
+  <div class="setting"><div class="txt"><b data-i18n="tColorFxFilter"></b><span class="sub" data-i18n="sColorFxSweep"></span></div><select id="pioneerFxFilter" data-i18n-aria="tColorFxFilter"></select></div>
+  <div class="setting"><div class="txt"><b data-i18n="tColorFxNoise"></b><span class="sub" data-i18n="sColorFxSweep"></span></div><select id="pioneerFxNoise" data-i18n-aria="tColorFxNoise"></select></div>
+  <div class="setting"><div class="txt"><b data-i18n="tColorFxEcho"></b><span class="sub" data-i18n="sColorFxSweep"></span></div><select id="pioneerFxEcho" data-i18n-aria="tColorFxEcho"></select></div>
+  <div class="setting"><div class="txt"><b data-i18n="tColorFxWash"></b><span class="sub" data-i18n="sColorFxSweep"></span></div><select id="pioneerFxWash" data-i18n-aria="tColorFxWash"></select></div>
+  <div class="setting"><div class="txt"><b data-i18n="tColorFxReverb"></b><span class="sub" data-i18n="sColorFxSweep"></span></div><select id="pioneerFxReverb" data-i18n-aria="tColorFxReverb"></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tPitchBendBeatJump"></b><span class="sub" data-i18n="sPitchBendBeatJump"></span></div><label class="sw"><input type="checkbox" data-toggle="pitchBendBeatJump"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tMixstreamFx1"></b><span class="sub" data-i18n="sMixstreamFx"></span></div><select id="mixstreamFx1" aria-label="FX 1"></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tMixstreamFx2"></b><span class="sub" data-i18n="sMixstreamFx"></span></div><select id="mixstreamFx2" aria-label="FX 2"></select></div>
@@ -344,6 +351,19 @@ sSdHighSpeed:['Experimental: faster SD card reading (about 2x). Turn off if the 
 sdHighSpeedPending:['Applies at next start or SD insert','将在下次启动或重新插入 SD 卡时生效','將在下次啟動或重新插入 SD 卡時生效','Se aplicará al próximo inicio o al insertar la tarjeta SD'],
 tDriveProtect:['Drive Removal Protection','设备拔出保护','儲存裝置拔除保護','Protección al extraer unidad'],
 sDriveProtect:['Keeps playing fully cached local tracks (up to 150 MiB, preserving /data headroom) on pull or Eject anyway; off restores factory behavior','在热拔或点击强行弹出后继续播放已完整缓存的本机曲目（上限 150 MiB 并保留 /data 空间余量）；关闭则恢复原厂行为','在熱拔或點選強制退出後繼續播放已完整快取的本機曲目（上限 150 MiB 並保留 /data 空間餘量）；關閉則恢復原廠行為','Mantiene en reproducción las pistas locales ya copiadas en caché (hasta 150 MiB conservando margen en /data) al desconectar o expulsar; desactivado vuelve al comportamiento de fábrica'],
+tColorFxSlot:['Color FX button','Color FX 触发按键','Color FX 觸發按鍵','Botón Color FX'],
+sColorFxSlot:['Which Sweep FX button plays Color FX: All or one button play the global style below; Per Sweep FX gives each button its own style; None stays stock','哪个滤波效果按键播放 Color FX：全部或单个按键播放下方的全局风格；按滤波效果按键 = 每个按键各用自己的风格；None 保持原厂直通','哪個濾波效果按鍵播放 Color FX：全部或單一按鍵播放下方的全域風格；依濾波效果按鍵 = 每個按鍵各用自己的風格；None 保持原廠直通','Qué botón Sweep FX toca Color FX: Todos o un botón tocan el estilo global de abajo; Por botón Sweep FX da a cada botón su propio estilo; None queda de fábrica'],
+tColorFx:['Global Color FX style','全局 Color FX 风格','全域 Color FX 風格','Estilo Color FX global'],
+sColorFx:['What each channel FILTER knob plays on the Color FX button above (all-in-ones); not used with Per Sweep FX, kept for later','各通道 FILTER 旋钮在上方触发按键上播放的效果（一体机）；按滤波效果按键时不使用，但会保留','各通道 FILTER 旋鈕在上方觸發按鍵上播放的效果（一體機）；依濾波效果按鍵時不使用，但會保留','Lo que toca el knob FILTER de cada canal en el botón Color FX de arriba (equipos todo en uno); sin uso con Por botón Sweep FX, se conserva'],
+tColorFxFilter:['Color FX: Filter button','Color FX：Filter 键','Color FX：Filter 鍵','Color FX: botón Filter'],
+tColorFxNoise:['Color FX: Noise button','Color FX：Noise 键','Color FX：Noise 鍵','Color FX: botón Noise'],
+tColorFxEcho:['Color FX: Echo button','Color FX：Echo 键','Color FX：Echo 鍵','Color FX: botón Echo'],
+tColorFxWash:['Color FX: Wash button','Color FX：Wash 键','Color FX：Wash 鍵','Color FX: botón Wash'],
+tColorFxReverb:['Color FX: Reverb button','Color FX：Reverb 键','Color FX：Reverb 鍵','Color FX: botón Reverb'],
+sColorFxSweep:['With Color FX button = Per Sweep FX: the style this button plays (Off keeps it stock)','Color FX 触发按键为“按滤波效果按键”时：此按键播放的风格（关 = 保持原厂）','Color FX 觸發按鍵為「依濾波效果按鍵」時：此按鍵播放的風格（關 = 保持原廠）','Con Botón Color FX = Por botón Sweep FX: el estilo que toca este botón (Desactivado lo deja de fábrica)'],
+cfxOff:['Off','关','關','Desactivado'],
+cfxAll:['All','全部','全部','Todos'],
+cfxPerSweep:['Per Sweep FX','按滤波效果按键','依濾波效果按鍵','Por botón Sweep FX'],
 tFxTimeMode:['PX delay time mode','先锋效果延时模式 (PX)','先鋒效果延遲模式 (PX)','Modo de tiempo de delay PX'],
 sFxTimeMode:['Spiral / Pitch Echo / Dub Echo only: default timing or 10–4000 ms; stock FX stay in beats','仅作用于 Spiral / Pitch Echo / Dub Echo（默认或 10–4000 ms）；原厂效果仍按节拍同步','僅作用於 Spiral / Pitch Echo / Dub Echo（預設或 10–4000 ms）；原廠效果仍依節拍同步','Solo Spiral / Pitch Echo / Dub Echo: tiempo predeterminado o 10–4000 ms; los FX originales siguen en beats'],
 fxBeats:['Default (Off)','默认（关闭）','預設（關閉）','Predeterminado (desactivado)'],
@@ -769,6 +789,16 @@ for(let i=1;i<=4;i++){
  for(const n of MIXSTREAM_FX){const o=document.createElement('option');o.value=o.textContent=n;$('mixstreamFx'+i).append(o)}
  for(const [v,k] of PAD_MODES){const o=document.createElement('option');o.value=v;o.dataset.i18n=k;o.textContent=t(k);$('padModeSlot'+i).append(o)}
 }
+// Color FX: Color FX Button (color_fx_slot=: All, Per Sweep FX, one button), the global style (pioneer_fx=) and with
+// Per Sweep FX a style per Sweep FX button (pioneer_fx_<type>=), in the deck's order.
+const CFX_STYLES=[['spiral','Spiral'],['pitch_echo','Pitch Echo'],['slip_roll','Slip Roll'],['dub_echo','Dub Echo'],['space','Space'],['filter','Filter']];
+const CFX_TYPES=['Filter','Noise','Echo','Wash','Reverb'],CFX_IDS=['colorFxSlot','pioneerFx',...CFX_TYPES.map(n=>'pioneerFx'+n)];
+const CFX_DEFAULT_TYPES=['Filter','Noise','Echo','Wash'];
+// Sweep FX buttons per model (official manuals; Echo = stock Dub Echo): the PRIME 4 G2 has no Echo, SYSTEM ONE and G2 have Reverb, PRIME GO / GO+ Filter and Wash only, PRIME 2 the Filter knob only.
+const CFX_BOARD_TYPES={PRIME4:CFX_DEFAULT_TYPES,PRIME4PLUS:CFX_DEFAULT_TYPES,SCLIVE4:CFX_DEFAULT_TYPES,SCLIVE2:CFX_DEFAULT_TYPES,PRIME4G2:['Filter','Noise','Wash','Reverb'],SYSTEMONE:['Filter','Noise','Echo','Wash','Reverb'],PRIMEGO:['Filter','Wash'],PRIMEGOPLUS:['Filter','Wash'],PRIME2:['Filter']};
+function cfxOpt(sel,v,text,key){const o=document.createElement('option');o.value=v;if(key){o.dataset.i18n=key;o.textContent=t(key)}else o.textContent=text;sel.append(o)}
+cfxOpt($('colorFxSlot'),'all','','cfxAll');cfxOpt($('colorFxSlot'),'per_sweep','','cfxPerSweep');for(const n of CFX_TYPES)cfxOpt($('colorFxSlot'),n.toLowerCase(),n);
+for(const id of ['pioneerFx',...CFX_TYPES.map(n=>'pioneerFx'+n)]){cfxOpt($(id),'off','','cfxOff');for(const [v,l] of CFX_STYLES)cfxOpt($(id),v,l)}
 const toggleKeys=['upfaderEcho','masterLimiter','autoGain','jogInvertLeft','jogInvertRight','omniSource','prolinkShare','sdHighSpeed','driveProtect'];
 let lastHttps=null;
 function showUI(v){lastUI=v;
@@ -807,6 +837,15 @@ function showUI(v){lastUI=v;
  $('deckBarAction').closest('.setting').hidden=!isMixstream;setVal('deckBarAction',v.deckBarAction||'slip');
  const padSlots=Array.isArray(v.padModeSlots)&&v.padModeSlots.length===4?v.padModeSlots:['Default','Default','Default','Default'];
  for(let i=1;i<=4;i++)setVal('padModeSlot'+i,padSlots[i-1]||'Default');
+ // Color FX rows only where the hook installed the channel knobs (its ready marker), and only for the Sweep FX buttons this
+ // model has (CFX_BOARD_TYPES; a saved color_fx_slot of a missing button still shows). Per Sweep FX: the global style is
+ // disabled and shows Off (its saved value is kept), the per-button rows are enabled only then.
+ const cfxOn=!!v.colorFxAvailable&&!off.includes('dsp-guards'),cfxTypes=CFX_BOARD_TYPES[v.board]||CFX_DEFAULT_TYPES,perSweep=v.colorFxSlot==='per_sweep';
+ for(const id of CFX_IDS)$(id).closest('.setting').hidden=!cfxOn||(id.startsWith('pioneerFx')&&id.length>9&&!cfxTypes.includes(id.slice(9)));
+ for(const n of CFX_TYPES){const o=$('colorFxSlot').querySelector('option[value="'+n.toLowerCase()+'"]'),has=cfxTypes.includes(n);o.hidden=o.disabled=!has}
+ setVal('colorFxSlot',v.colorFxSlot||'all');
+ $('pioneerFx').disabled=perSweep;setVal('pioneerFx',perSweep?'off':(v.pioneerFx||'off'));
+ for(const n of CFX_TYPES){$('pioneerFx'+n).disabled=!perSweep;setVal('pioneerFx'+n,v['pioneerFx'+n]||'off')}
  const sdEl=tg('sdHighSpeed');
  sdEl.closest('.setting').hidden=caps.sdHighSpeed===false;
  tg('driveProtect').closest('.setting').hidden=off.includes('drive-protect');
@@ -827,6 +866,7 @@ showBootStatus();setInterval(showBootStatus,5000);
 for(const e of document.querySelectorAll('[data-toggle]'))e.onchange=async()=>{const restart=e.dataset.toggle==='verboseLog';if(restart&&!confirm(t('restartAsk'))){e.checked=!e.checked;return}e.disabled=true;try{why(e);showUI(await post('ui?'+e.dataset.toggle+'='+(e.checked?1:0)+(restart?'&restart=1':'')))}catch(err){e.checked=!e.checked;why(e,err.message)}finally{e.disabled=false}};
 for(let i=1;i<=4;i++){const el=$('mixstreamFx'+i);el.onchange=()=>action(async()=>showUI(await post('ui?mixstreamFx'+i+'='+encodeURIComponent(el.value))))}
 for(let i=1;i<=4;i++){const el=$('padModeSlot'+i);el.onchange=()=>action(async()=>showUI(await post('ui?padModeSlot'+i+'='+encodeURIComponent(el.value))))}
+for(const id of CFX_IDS)$(id).onchange=()=>action(async()=>showUI(await post('ui?'+id+'='+encodeURIComponent($(id).value))));
 $('deckBarAction').onchange=()=>action(async()=>showUI(await post('ui?deckBarAction='+encodeURIComponent($('deckBarAction').value))))
 for(const key of ['phonoA','phonoB']){$(key).onchange=()=>{const el=$(key),prev=(lastUI&&lastUI[key])||'line',next=el.value;if(prev==='line'&&next!=='line'&&!confirm(t('phonoEnableAsk'))){el.value=prev;return}if(prev!=='line'&&next==='line'&&!confirm(t('phonoDisableAsk'))){el.value=prev;return}action(async()=>{try{showUI(await post('ui?'+key+'='+encodeURIComponent(next)))}catch(err){el.value=prev;throw err}})}}
 for(const g of document.querySelectorAll('[data-seg]'))for(const b of g.querySelectorAll('button'))b.onclick=()=>action(async()=>{let q=g.dataset.seg+'='+b.dataset.v;if(g.dataset.seg==='lang'){if(!confirm(t('restartAsk')))return;q+='&restart=1'}showUI(await post('ui?'+q))});

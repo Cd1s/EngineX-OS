@@ -194,7 +194,8 @@ var (
 	// UI Scale presets: the QML mod scales the loaded UI live (EmbeddedMain uiLoader).
 	uiUIScales            = []int{110, 105, 100, 95, 90, 85, 80, 75}
 	uiPioneerFxModes      = []string{"off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"}
-	uiColorFxSlots        = []string{"all", "filter", "echo", "wash", "noise", "reverb"}
+	uiColorFxSlots        = []string{"all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"}
+	uiPioneerFxOverrides  = uiPioneerFxModes // a Sweep FX button's own style: off or one of the global styles
 	uiShadowModes         = []string{"auto", "engine", "cdj"}
 	uiRbLibraryViews      = []string{"folders", "merged", "device", "onelibrary"}
 	uiFxTimeModes         = []string{"beats", "ms"}
@@ -458,6 +459,11 @@ type uiSettings struct {
 	SdHighSpeedPending  bool     `json:"sdHighSpeedPending,omitempty"`
 	PioneerFx           string   `json:"pioneerFx"`
 	ColorFxSlot         string   `json:"colorFxSlot"`
+	PioneerFxFilter     string   `json:"pioneerFxFilter,omitempty"`
+	PioneerFxEcho       string   `json:"pioneerFxEcho,omitempty"`
+	PioneerFxWash       string   `json:"pioneerFxWash,omitempty"`
+	PioneerFxNoise      string   `json:"pioneerFxNoise,omitempty"`
+	PioneerFxReverb     string   `json:"pioneerFxReverb,omitempty"`
 	FXSelectorAvailable bool     `json:"fxSelectorAvailable"`
 	ColorFXAvailable    bool     `json:"colorFxAvailable"`
 	FxTimeMode          string   `json:"fxTimeMode"`
@@ -578,6 +584,7 @@ func (s *Server) loadUI() uiSettings {
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxSlot: "all", UIScale: 100,
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
 		DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults),
+		PioneerFxFilter: "off", PioneerFxNoise: "off", PioneerFxEcho: "off", PioneerFxWash: "off", PioneerFxReverb: "off",
 		// BeatJumpPads is off by default on every board, the four players' Shift + LOOP pad mode included (they have
 		// physical Beat Jump buttons): only beat_jump_pads=1 turns it on.
 	}
@@ -796,6 +803,10 @@ func (s *Server) loadUI() uiSettings {
 		case "color_fx_slot":
 			if slices.Contains(uiColorFxSlots, val) {
 				v.ColorFxSlot = val
+			}
+		case "pioneer_fx_filter", "pioneer_fx_noise", "pioneer_fx_echo", "pioneer_fx_wash", "pioneer_fx_reverb":
+			if p := v.pioneerFxOverride(strings.TrimPrefix(key, "pioneer_fx_")); p != nil && slices.Contains(uiPioneerFxOverrides, val) {
+				*p = val
 			}
 		case "fx_time_mode":
 			v.FxTimeMode = "beats"
@@ -1086,6 +1097,13 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	if v.ColorFxSlot != "" && v.ColorFxSlot != "all" && slices.Contains(uiColorFxSlots, v.ColorFxSlot) {
 		text += "color_fx_slot=" + v.ColorFxSlot + "\n"
 	}
+	if !s.fxSelectorAvailable() || s.colorFXAvailable() {
+		for _, t := range uiPioneerFxTypes {
+			if val := *v.pioneerFxOverride(t); val != "off" && slices.Contains(uiPioneerFxOverrides, val) {
+				text += "pioneer_fx_" + t + "=" + val + "\n"
+			}
+		}
+	}
 	if v.FxTimeMode == "ms" {
 		text += "fx_time_mode=ms\n"
 	}
@@ -1115,6 +1133,42 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 		return err
 	}
 	return writeUIScaleEnv(v.UIScale)
+}
+
+// Color FX Button = Per Sweep FX (color_fx_slot=per_sweep, engine_ui_hook.c color_fx_route.h): pioneer_fx_<type>= is
+// what one Sweep FX button's filter knob plays then, off (the default, never written) or a style; pioneer_fx= stays saved
+// but is not played. With any other color_fx_slot= the per-button styles are kept but not played. A value that is not a
+// style (the "global" of earlier test builds, a typo) reads as off, as in the hook. The JSON fields are omitempty so a
+// settings copy from a deck without them names no invalid empty value.
+// The buttons, in the Color FX Button order:
+var uiPioneerFxTypes = []string{"filter", "noise", "echo", "wash", "reverb"}
+
+// colorFXOnBoard: this deck has Color FX on its channel knobs, so Per Sweep FX can be chosen. Not on the players
+// (no channel knob) nor on a PX board whose hook runs the FX selector without Color FX.
+func (s *Server) colorFXOnBoard() bool {
+	return !playerBoards[s.board] && (!s.fxSelectorAvailable() || s.colorFXAvailable())
+}
+
+// pioneerFxOverride is the field of one Sweep FX button's style, or nil for a name that is not one.
+func (v *uiSettings) pioneerFxOverride(t string) *string {
+	switch t {
+	case "filter":
+		return &v.PioneerFxFilter
+	case "echo":
+		return &v.PioneerFxEcho
+	case "wash":
+		return &v.PioneerFxWash
+	case "noise":
+		return &v.PioneerFxNoise
+	case "reverb":
+		return &v.PioneerFxReverb
+	}
+	return nil
+}
+
+// uiPioneerFxQueryKey is the /api/ui parameter and JSON name of a Sweep FX button's style: pioneerFxFilter, ...
+func uiPioneerFxQueryKey(t string) string {
+	return "pioneerFx" + strings.ToUpper(t[:1]) + t[1:]
 }
 
 // Caller holds uiMu. Preserve unrelated/unknown settings during migration.
@@ -1327,6 +1381,12 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 				log.Printf("FX selector settings migration: %v", err)
 			}
 			v.PioneerFx = "off"
+			if v.ColorFxSlot == "per_sweep" {
+				v.ColorFxSlot = "all"
+			}
+			for _, t := range uiPioneerFxTypes {
+				*v.pioneerFxOverride(t) = "off"
+			}
 		}
 		v.TimeZone = s.loadSavedTimeZoneLocked()
 		s.uiMu.Unlock()
@@ -1552,7 +1612,12 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	bad := func(field, val string, allowed []string) bool {
 		return q.Has(field) && !slices.Contains(allowed, val)
 	}
-	if bad("spotifySource", q.Get("spotifySource"), uiSpotifySources) || bad("stemsTarget", q.Get("stemsTarget"), uiStemsTargets) || bad("lang", q.Get("lang"), uiLanguages) || bad("waveform", q.Get("waveform"), uiWaveforms) || bad("quality", q.Get("quality"), uiQualities) || bad("neteaseMode", q.Get("neteaseMode"), uiNeteaseModes) || bad("fourDeckRole", q.Get("fourDeckRole"), uiFourDeckRoles) || bad("streamSortRole", q.Get("streamSortRole"), uiStreamSortRoles) || bad("streamSortOrder", q.Get("streamSortOrder"), uiStreamSortOrders) || bad("pioneerFx", q.Get("pioneerFx"), uiPioneerFxModes) || bad("colorFxSlot", q.Get("colorFxSlot"), uiColorFxSlots) || bad("shadowMode", q.Get("shadowMode"), uiShadowModes) || bad("fxTimeMode", q.Get("fxTimeMode"), uiFxTimeModes) || bad("rbLibraryView", q.Get("rbLibraryView"), uiRbLibraryViews) || bad("deckBarAction", q.Get("deckBarAction"), uiDeckBarActions) {
+	if bad("spotifySource", q.Get("spotifySource"), uiSpotifySources) || bad("stemsTarget", q.Get("stemsTarget"), uiStemsTargets) || bad("lang", q.Get("lang"), uiLanguages) || bad("waveform", q.Get("waveform"), uiWaveforms) || bad("quality", q.Get("quality"), uiQualities) || bad("neteaseMode", q.Get("neteaseMode"), uiNeteaseModes) || bad("fourDeckRole", q.Get("fourDeckRole"), uiFourDeckRoles) || bad("streamSortRole", q.Get("streamSortRole"), uiStreamSortRoles) || bad("streamSortOrder", q.Get("streamSortOrder"), uiStreamSortOrders) || bad("pioneerFx", q.Get("pioneerFx"), uiPioneerFxModes) || bad("colorFxSlot", q.Get("colorFxSlot"), uiColorFxSlots) || bad("pioneerFxFilter", q.Get("pioneerFxFilter"), uiPioneerFxOverrides) || bad("pioneerFxEcho", q.Get("pioneerFxEcho"), uiPioneerFxOverrides) || bad("pioneerFxWash", q.Get("pioneerFxWash"), uiPioneerFxOverrides) || bad("pioneerFxNoise", q.Get("pioneerFxNoise"), uiPioneerFxOverrides) || bad("pioneerFxReverb", q.Get("pioneerFxReverb"), uiPioneerFxOverrides) || bad("shadowMode", q.Get("shadowMode"), uiShadowModes) || bad("fxTimeMode", q.Get("fxTimeMode"), uiFxTimeModes) || bad("rbLibraryView", q.Get("rbLibraryView"), uiRbLibraryViews) || bad("deckBarAction", q.Get("deckBarAction"), uiDeckBarActions) {
+		s.uiMu.Unlock()
+		s.failUI(w, 400, errors.New("invalid setting"))
+		return
+	}
+	if q.Get("colorFxSlot") == "per_sweep" && !s.colorFXOnBoard() {
 		s.uiMu.Unlock()
 		s.failUI(w, 400, errors.New("invalid setting"))
 		return
@@ -1931,6 +1996,11 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if q.Has("colorFxSlot") {
 		v.ColorFxSlot = q.Get("colorFxSlot")
+	}
+	for _, t := range uiPioneerFxTypes {
+		if key := uiPioneerFxQueryKey(t); q.Has(key) {
+			*v.pioneerFxOverride(t) = q.Get(key)
+		}
 	}
 	if q.Has("fxTimeMode") {
 		v.FxTimeMode = q.Get("fxTimeMode")
