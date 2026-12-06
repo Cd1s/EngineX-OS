@@ -10989,6 +10989,118 @@ channels[1].index=1; assert.deepEqual(page.current(),page.values);
         self.assertIn('jumpAction: "JumpForward"', pb_patched)
         self.assertIn('"BeatJump/" + model.jumpAction', pb_patched)
 
+    @unittest.skipUnless(shutil.which("node"), "Node is required for fine tempo logic")
+    def test_fine_tempo_mode_enter_wait_zero_scale_and_exit(self):
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            edits = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+        gac = "\n".join(new for _, new in edits["ControlSurfaceModules/ControlSurfaceModules/GlobalAssignmentConfig.qml"])
+        pb = "\n".join(new for _, new in edits["ControlSurfaceModules/ControlSurfaceModules/PitchBend.qml"])
+        ss = "\n".join(new for _, new in edits["ControlSurfaceModules/ControlSurfaceModules/SpeedSlider.qml"])
+        si = "\n".join(new for _, new in edits["Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/SpeedInfo.qml"])
+        self.assertIn('FINE 0', si)
+        self.assertIn('scHandlePitchButton', pb)
+        self.assertIn('scTransformFineTempo', ss)
+
+        def extract_fn(src, name):
+            start = src.index(f"function {name}(")
+            i = src.index("{", start)
+            depth = 0
+            for pos in range(i, len(src)):
+                if src[pos] == "{":
+                    depth += 1
+                elif src[pos] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        return src[start:pos + 1]
+            raise AssertionError(f"unclosed {name}")
+
+        js_fns = "\n".join(extract_fn(gac, fn) for fn in (
+            "scFineTempoDeckNum", "scGetFineTempoEnabled", "scGetFineTempoRange",
+            "scFineTempoPublish", "scEnterFineTempo", "scExitFineTempo",
+            "scToggleFineTempo", "scTransformFineTempo",
+        )) + "\n" + extract_fn(pb, "scHandlePitchButton")
+
+        script = f"""
+const assert = require("assert");
+const props = {{
+    "/GUI/Scripted/EngineXFineTempoConfig": {{ translator: {{ value: 4 / 16.0 }} }},
+    "/GUI/Scripted/EngineXFineTempoDeck1": {{ translator: {{ value: 0.0 }} }},
+    "/Engine/Deck1/Speed": {{ translator: {{ value: 1.0, softValue: 1.0 }} }},
+    "/Engine/Deck1/SpeedRange": {{ translator: {{ index: 2, entries: ["4%", "8%", "20%", "50%", "100%"], get string() {{ return this.entries[this.index]; }} }} }},
+    "/Engine/Deck1/SyncMode": {{ translator: {{ string: "Off" }} }},
+    "/Engine/Deck1/Track/NudgeBackward": {{ translator: {{ state: false }} }},
+    "/Engine/Deck1/Track/NudgeForward": {{ translator: {{ state: false }} }},
+}};
+const Planck = {{ getProperty: (p) => props[p] || null }};
+const deckConfig = {{ activeDeckPath: "/Engine/Deck1/", activeDeckTrackPath: "/Engine/Deck1/Track/" }};
+const scGlobalConfig = {{
+    scFineTempoMode: true, scFineTempoRange: 4,
+    pFineTempoConfig: props["/GUI/Scripted/EngineXFineTempoConfig"],
+    pFineTempoDecks: [props["/GUI/Scripted/EngineXFineTempoDeck1"], null, null, null],
+    scFineTempoState: {{}}, scFineTempoRev: 0,
+}};
+{js_fns}
+scGlobalConfig.scFineTempoDeckNum = scFineTempoDeckNum;
+scGlobalConfig.scGetFineTempoEnabled = scGetFineTempoEnabled;
+scGlobalConfig.scGetFineTempoRange = scGetFineTempoRange;
+scGlobalConfig.scFineTempoPublish = scFineTempoPublish;
+scGlobalConfig.scEnterFineTempo = scEnterFineTempo;
+scGlobalConfig.scExitFineTempo = scExitFineTempo;
+scGlobalConfig.scToggleFineTempo = scToggleFineTempo;
+scGlobalConfig.scTransformFineTempo = scTransformFineTempo;
+const globalConfig = scGlobalConfig;
+const scBeatJumpActive = false;
+let scMinusDown = false, scPlusDown = false, scFineChordConsumed = false;
+
+const bpm = () => {{
+    const s = props["/Engine/Deck1/Speed"].translator.value;
+    const r = parseFloat(props["/Engine/Deck1/SpeedRange"].translator.string) / 100.0;
+    return 100.0 * (1.0 + (2.0 * s - 1.0) * r);
+}};
+assert.strictEqual(Math.round(bpm()), 120);
+
+// Press - and + together to enter Fine Tempo Mode at 120 BPM.
+scHandlePitchButton("-", "Backward", "JumpBack", 127);
+scHandlePitchButton("+", "Forward", "JumpForward", 127);
+scHandlePitchButton("+", "Forward", "JumpForward", 0);
+scHandlePitchButton("-", "Backward", "JumpBack", 0);
+
+assert.strictEqual(props["/GUI/Scripted/EngineXFineTempoDeck1"].translator.value, 0.25, "waiting for zero");
+assert.strictEqual(props["/Engine/Deck1/SpeedRange"].translator.string, "50%", "widened range");
+assert.ok(Math.abs(bpm() - 120.0) < 1e-6, "BPM remains 120 on entry");
+
+// Moving fader before returning to zero must NOT change tempo.
+for (const u of [0.9, 0.7, 0.55]) {{
+    props["/Engine/Deck1/Speed"].translator.value = scTransformFineTempo("/Engine/Deck1/", u, true, false);
+    assert.ok(Math.abs(bpm() - 120.0) < 1e-6, "held at 120 while waiting for zero");
+}}
+assert.strictEqual(props["/GUI/Scripted/EngineXFineTempoDeck1"].translator.value, 0.25);
+
+// Returning fader to zero latches fine mode.
+props["/Engine/Deck1/Speed"].translator.value = scTransformFineTempo("/Engine/Deck1/", 0.5, true, false);
+assert.strictEqual(props["/GUI/Scripted/EngineXFineTempoDeck1"].translator.value, 1.0, "latched");
+assert.ok(Math.abs(bpm() - 120.0) < 1e-6, "still 120 at zero");
+
+// Full positive deflection (+4%) increases BPM to 124.
+props["/Engine/Deck1/Speed"].translator.value = scTransformFineTempo("/Engine/Deck1/", 1.0, true, false);
+assert.ok(Math.abs(bpm() - 124.0) < 1e-6, "full + deflection reaches 124 BPM");
+
+// Exiting with - and + together restores 120 BPM and +/-20% range.
+scHandlePitchButton("+", "Forward", "JumpForward", 127);
+scHandlePitchButton("-", "Backward", "JumpBack", 127);
+scHandlePitchButton("-", "Backward", "JumpBack", 0);
+scHandlePitchButton("+", "Forward", "JumpForward", 0);
+assert.strictEqual(props["/GUI/Scripted/EngineXFineTempoDeck1"].translator.value, 0.0, "exited");
+assert.strictEqual(props["/Engine/Deck1/SpeedRange"].translator.string, "20%", "restored range");
+assert.ok(Math.abs(bpm() - 120.0) < 1e-6, "restored 120 BPM");
+"""
+        proc = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
         fx_stock = (
             'Item {\n'
             '    Repeater {\n'
