@@ -825,7 +825,7 @@ func startExport(cfg ExportConfig, deck ExportDeck, decks []ExportDeck) (*export
 			r.discovery.Close()
 			return nil, err
 		}
-		r.db = &DBServer{Library: lib, Number: r.number}
+		r.db = &DBServer{Library: lib, Root: root, Number: r.number}
 		if err = r.db.Listen(address(cfg.DBAddr, "12523")); err != nil {
 			nfs.Close()
 			r.status.Close()

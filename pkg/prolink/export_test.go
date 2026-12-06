@@ -386,6 +386,10 @@ func TestExportDBServerAndNFS(t *testing.T) {
 	if len(items) != 1 || fieldText(items[0].args[3]) != "/Music/"+testfixture.UnicodeName || fieldText(items[0].args[5]) != "" {
 		t.Fatal("track path reply must contain only the audio path")
 	}
+	_, _ = c.Write(dbRequest(103, 0x2204, 0x01080301, 1))
+	if m := dbResponse(t, c); m.kind != 0x4602 || len(m.args) < 4 || m.args[3].tag != 0x14 || len(m.args[3].data) == 0 {
+		t.Fatalf("beat-grid blob reply: %+v", m)
+	}
 	nfs := &NFSClient{IP: net.IPv4(127, 63, 0, 1), Portmap: e.Status().PortmapPort, Timeout: 200 * time.Millisecond}
 	pdb, _, err := nfs.Fetch(t.Context(), "/C/", "/PIONEER/rekordbox/export.pdb", 1<<26)
 	if err != nil {
