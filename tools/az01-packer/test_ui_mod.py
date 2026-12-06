@@ -1805,7 +1805,7 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
         self.assertIn("if (v.shadowPausedFollow !== undefined) scHookFollows = v.shadowPausedFollow === true", bp.SERVICES_MAIN)
         self.assertIn('readonly property bool scPausedShadowFollow: scHookFollows && !scOff("shadow-paused-follow")', bp.SERVICES_MAIN)
         dsp = '!root.scOff("dsp-guards")'
-        for text in ("Master Soft Clipper", "Auto-Gain", "Fader Echo", "Color FX Style",
+        for text in ("Master Soft Clipper", "Auto-Gain", "Fader Echo", "Color FX Button", "Global Color FX Style",
                      "PX Delay Time Mode", "PX Delay Time (ms)"):
             entry = bp.PLAYBACK_ENTRIES.split('text: "%s"' % text, 1)[1].split("EntryBase.ListEntry", 1)[0]
             self.assertIn(dsp, entry.split("values:", 1)[0], text)
@@ -10914,9 +10914,10 @@ class MixstreamPadsLayoutTest(unittest.TestCase):
                 edits = bp.edits(False)
                 injected = "".join(new for _, new in edits[root + "Views/ControlCenter/Tabs/" + tab])
                 self.assertEqual("EngineX_StemsEqDecks" in injected, present, root)
-                if present:  # right after the global "Stems EQ Mode" switch, before "Color FX Style"
+                if present:  # right after the global "Stems EQ Mode" switch, before the Color FX rows ("Color FX Button" first)
                     self.assertLess(injected.index('"Stems EQ Mode"'), injected.index("EngineX_StemsEqDecks"))
-                    self.assertLess(injected.index("EngineX_StemsEqDecks"), injected.index('"Color FX Style"'))
+                    self.assertLess(injected.index("EngineX_StemsEqDecks"), injected.index('"Color FX Button"'))
+                    self.assertLess(injected.index('"Color FX Button"'), injected.index('"Global Color FX Style"'))
                 self.assertNotIn("ControlCenter_StemsEq", "".join(new for _, new in edits[root + "Views/ControlCenter/Tabs/ControlCenterTab.qml"]))
         finally:
             bp.ROOT = old_root
@@ -18865,40 +18866,43 @@ class ColorFxOptionAAndListEntryLayoutTest(unittest.TestCase):
 
     def test_color_fx_default_slot_all_reverb_and_control_center_tile(self):
         self.assertIn('property string scColorFxSlot: "all"', bp.SERVICES_MAIN)
-        self.assertIn('"reverb"', bp.PLAYBACK_ENTRIES)
-        self.assertIn('ids: ["all", "filter", "echo", "wash", "noise", "reverb"]', bp.PLAYBACK_ENTRIES)
+        # Color FX Button ids live in EmbeddedMain (Per Sweep FX added; each board offers only its Sweep FX buttons)
+        self.assertIn('readonly property var scCfxSlotIdsAll: ["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"]', bp.SERVICES_MAIN)
+        self.assertIn('readonly property var ids: root.scCfxSlotIds', bp.PLAYBACK_ENTRIES)
         self.assertIn('objectName: "ControlCenter_ColorFx"', bp.COLOR_FX_TILE)
         self.assertIn('objectName: "ControlCenter_ColorFx_Popup"', bp.COLOR_FX_TILE)
         self.assertIn('objectName: "ControlCenter_ColorFx_Prev"', bp.COLOR_FX_TILE)
         self.assertIn('objectName: "ControlCenter_ColorFx_Next"', bp.COLOR_FX_TILE)
         self.assertIn('visible: root.scColorFxAvailable && !root.scOff("dsp-guards")', bp.COLOR_FX_TILE)
         self.assertNotIn('\u25be', bp.COLOR_FX_TILE)
-        for style_id in ("off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"):
-            self.assertIn(f'"{style_id}"', bp.COLOR_FX_TILE)
-        for slot_id in ("all", "filter", "echo", "wash", "noise", "reverb"):
-            self.assertIn(f'"{slot_id}"', bp.COLOR_FX_TILE)
+        self.assertIn('readonly property var scCfxStyleIds: ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]', bp.SERVICES_MAIN)
+        self.assertIn("readonly property var styleIds: root.scCfxStyleIds", bp.COLOR_FX_TILE)
+        self.assertIn("readonly property var slotIds: root.scCfxSlotIds", bp.COLOR_FX_TILE)
 
     def test_color_fx_popup_sections_are_labelled_and_tile_names_the_slot(self):
-        # #420: the popup was titled "Color FX Style" yet also held the trigger row, the tile's bare "All" / "Filter"
-        # readout looked like a second style, and the seven styles wrapped 4+3 / 3+3+1.
+        # #420: the tile's bare "All" / "Filter" readout looked like a second style, and the seven styles wrapped 4+3 / 3+3+1.
+        # Popup order here: Color FX Button first (it decides what the rest sets), then the style (global or per button).
         tile = bp.COLOR_FX_TILE
         self.assertIn('objectName: "ControlCenter_ColorFx_SlotReadout"', tile)
-        self.assertIn('text: root.scT("Sweep FX") + ": " + root.scT(scColorFxTile.slotLabels[scColorFxTile.curSlotIdx])', tile)
+        self.assertIn('root.scT("Sweep FX") + ": " + root.scT(scColorFxTile.slotLabels[Math.max(0, scColorFxTile.curSlotIdx)])', tile)
+        self.assertIn('scColorFxTile.perSweep ? root.scT("Per Sweep FX") :', tile)  # per_sweep: no single slot to name
+        # Hidden when the saved button is not offered on this board (Reverb without a Reverb).
+        self.assertIn("visible: scColorFxTile.curSlotIdx >= 0 && (scColorFxTile.perSweep || scColorFxTile.activeOn)", tile)
         popup = tile[tile.index('id: scCfxPopup'):]
         self.assertNotIn('text: root.scT("Color FX Style")\n\t\t\t\t\t\t\tfont: Style.fontH2', popup)
         self.assertIn('text: "Color FX"', popup)
-        # Each section carries the exact name of its Settings row, in order: style, then trigger button.
-        style_label = popup.index('text: root.scT("Color FX Style")')
-        style_flow = popup.index('id: cfxStyleGrid')
         slot_label = popup.index('text: root.scT("Color FX Button")')
         slot_grid = popup.index('id: cfxSlotGrid')
         hint = popup.index('objectName: "ControlCenter_ColorFx_SlotHint"')
-        self.assertLess(style_label, style_flow)
-        self.assertLess(style_flow, slot_label)
+        style_label = popup.index('root.scT("Global Color FX Style")')
+        style_flow = popup.index('id: cfxStyleGrid')
         self.assertLess(slot_label, slot_grid)
         self.assertLess(slot_grid, hint)
-        self.assertLess(popup.index('model: scColorFxTile.slotIds.length'), hint)
+        self.assertLess(hint, style_label)
+        self.assertLess(style_label, style_flow)
         self.assertIn('\t\t\t\t\t}\n\t\t\t\t\tText {\n\t\t\t\t\t\tobjectName: "ControlCenter_ColorFx_SlotHint"', popup)  # same level as the Grid
+        # The hint explains a single button choice: it is not shown with Per Sweep FX, where every button has its own style.
+        self.assertIn('visible: !scColorFxTile.perSweep\n\t\t\t\t\t\twrapMode: Text.WordWrap\n\t\t\t\t\t\ttext: root.scT("Color FX plays on', popup)
         # The style list is a Flow whose Off cell spans two (wide) or all (narrow) columns: even rows, no orphan cell.
         self.assertIn('Flow {\n\t\t\t\t\t\tid: cfxStyleGrid', popup)
         self.assertIn('index === 0 ? (cfxStyleGrid.columns === 4 ? cfxStyleGrid.cell * 2 + cfxStyleGrid.spacing : cfxStyleGrid.width) : cfxStyleGrid.cell', popup)
@@ -18915,14 +18919,13 @@ class ColorFxOptionAAndListEntryLayoutTest(unittest.TestCase):
                          depth_at(tile, tile.index('id: cfxSlotGrid')))
         self.assertEqual(depth_at(tile, tile.index('objectName: "ControlCenter_ColorFx_Slot_"')),
                          depth_at(tile, tile.index('id: cfxSlotGrid')) + 2)  # Grid > Repeater > Rectangle
-        # The trigger row and its hint exist only while a style is on; the stored schema is untouched.
-        self.assertEqual(popup.count('visible: scColorFxTile.activeOn'), 4)
-        self.assertIn('root.scCall("pioneerFx=" + scColorFxTile.styleIds[index])', popup)
+        # The Color FX Button row is always shown (it is what turns Per Sweep FX on); no row of the popup hides with the style.
+        self.assertNotIn('visible: scColorFxTile.activeOn', popup)
         self.assertIn('root.scCall("colorFxSlot=" + scColorFxTile.slotIds[index])', popup)
         self.assertIn('colorFxSlot=" + ids[index]', bp.PLAYBACK_ENTRIES)
         # Every string the popup shows is translated in all four languages.
         rows = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")}
-        for key in ("Sweep FX", "Color FX Style", "Color FX Button", "All", "Off",
+        for key in ("Sweep FX", "Global Color FX Style", "Color FX Button", "All", "Off",
                     "Color FX plays on the chosen Sweep FX button only; All = any button"):
             self.assertIn(key, rows, key)
             self.assertEqual(len(rows[key]), 3, key)
@@ -18971,6 +18974,258 @@ class ColorFxOptionAAndListEntryLayoutTest(unittest.TestCase):
         self.assertIn("import QtQuick.Controls 2.12", cc_src)
         self.assertIn("import Planck 1.0", cc_src)
         self.assertIn('objectName: "ControlCenter_ColorFx"', cc_src)
+
+
+
+class ColorFxPerSweepTypeTest(unittest.TestCase):
+    """Color FX Button = Per Sweep FX (color_fx_slot=per_sweep, pioneer_fx_<type>=): Profile -> Playback rows, the
+    Control Center tile and popup, the three ways the deck learns the values (query echo, /api/ui JSON,
+    settings.conf), only the Sweep FX buttons each model has, contrast of lit popup buttons, and i18n."""
+    TYPES = (("filter", "Filter"), ("noise", "Noise"), ("echo", "Echo"), ("wash", "Wash"), ("reverb", "Reverb"))
+    STYLE_IDS = '["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]'
+    SLOT_IDS = '["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"]'
+
+    def test_state_defaults_and_parsers(self):
+        main = bp.SERVICES_MAIN
+        for t, label in self.TYPES:
+            self.assertIn(f'property string scPioneerFx{label}: "off"', main)
+        block = main[main.index("// Color FX Button = Per Sweep FX"):main.index('property string scFxTimeMode: "beats"')]
+        self.assertNotIn('"global"', block)  # the per-button rows have no Global any more
+        self.assertIn("readonly property var scCfxStyleIds: " + self.STYLE_IDS, main)
+        self.assertIn("readonly property var scCfxSlotIdsAll: " + self.SLOT_IDS, main)
+        self.assertIn('readonly property bool scCfxPerSweep: scColorFxSlot === "per_sweep"', main)
+        # per_sweep accepted by all three readers (query echo, /api/ui JSON in both spellings, settings.conf)
+        for reader in ('else if (key === "colorFxSlot") { if (', 'if (v.colorFxSlot !== undefined) { if (',
+                       'else if (v.color_fx_slot !== undefined) { if (', 'else if (key === "color_fx_slot") { if ('):
+            self.assertIn(reader + self.SLOT_IDS + ".indexOf(", main)
+        self.assertIn('else if (/^pioneerFx(Filter|Noise|Echo|Wash|Reverb)$/.test(key)) scSetCfxOverride(key.slice(9).toLowerCase(), val)', main)
+        self.assertIn('const ov = v[ck] !== undefined ? v[ck] : v["pioneer_fx_" + t]', main)
+        self.assertIn('if (ov !== undefined) scSetCfxOverride(t, ov)', main)
+        self.assertIn('else if (/^pioneer_fx_(filter|noise|echo|wash|reverb)$/.test(key)) root.scSetCfxOverride(key.slice(11), val)', main)
+        # settings.conf only carries styles: a parse starts from off
+        parse = extract_qml_js_block(main, "function scParseSettingsConf(text)")
+        self.assertIn('root.scPioneerFxFilter = root.scPioneerFxNoise = root.scPioneerFxEcho = root.scPioneerFxWash = root.scPioneerFxReverb = "off"', parse)
+        self.assertLess(parse.index('root.scPioneerFxReverb = "off"'), parse.index("for (const line of"))
+        # the global rows keep their old ids and query keys (old settings.conf files read the same)
+        self.assertIn('property string scPioneerFx: "off"', main)
+        self.assertIn('property string scColorFxSlot: "all"', main)
+
+    def _node_root(self, board):
+        """EmbeddedMain's Color FX state and functions, evaluated by node for one board."""
+        main = bp.SERVICES_MAIN
+        props = {}
+        for name in ("scCfxSlotIdsAll", "scCfxStyleIds", "scCfxStyleLabels", "scCfxTypesByBoard"):
+            props[name] = re.search(r"readonly property var %s: (.*)" % name, main).group(1)
+        derived = []
+        for name in ("scCfxTypeIds", "scCfxTypeLabels", "scCfxSlotIds", "scCfxSlotLabels"):
+            derived.append((name, re.search(r"readonly property var %s: (.*)" % name, main).group(1)))
+        fns = []
+        for sig in ("function scCfxOverride(type)", "function scSetCfxOverride(type, val)", "function scCfxOverrideKey(type)",
+                    "function scCfxStyleLabel(id)"):
+            body = extract_qml_js_block(main, sig)
+            name, args = sig[len("function "):].split("(", 1)
+            fns.append(f"o.{name} = function({args} {body};")
+        js = "const o = {scBoard: %s, scColorFxSlot: 'all', scPioneerFx: 'off'};\n" % json.dumps(board)
+        js += "".join(f"o.{t} = 'off';\n" for t in ("scPioneerFxFilter", "scPioneerFxNoise", "scPioneerFxEcho", "scPioneerFxWash", "scPioneerFxReverb"))
+        js += "".join(f"o.{k} = {v};\n" for k, v in props.items())
+        js += "with (o) {\n" + "".join(f"o.{k} = {v};\n" for k, v in derived) + "\n".join(fns) + "\n}\n"
+        return js
+
+    def _node(self, script):
+        r = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("OK", r.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "node required")
+    def test_override_setter_accepts_styles_only_and_legacy_global_is_off(self):
+        self._node(self._node_root("JP24") + (
+            "const a = require('assert');\n"
+            "o.scSetCfxOverride('filter', 'filter'); o.scSetCfxOverride('echo', 'dub_echo');\n"
+            "o.scSetCfxOverride('wash', 'space'); o.scSetCfxOverride('noise', 'off');\n"
+            "o.scSetCfxOverride('reverb', 'jet_flanger');\n"
+            "a.deepStrictEqual(['filter','noise','echo','wash','reverb'].map(t => o.scCfxOverride(t)), ['filter','off','dub_echo','space','off']);\n"
+            "o.scSetCfxOverride('wash', 'global'); a.strictEqual(o.scPioneerFxWash, 'off');\n"
+            "o.scSetCfxOverride('noise', 'bogus'); a.strictEqual(o.scPioneerFxNoise, 'off');\n"
+            "o.scSetCfxOverride('none', 'spiral'); a.strictEqual(o.scCfxOverride('none'), 'off');\n"
+            "a.strictEqual(o.scCfxOverrideKey('reverb'), 'pioneerFxReverb');\n"
+            "a.strictEqual(o.scCfxStyleLabel('pitch_echo'), 'Pitch Echo'); a.strictEqual(o.scCfxStyleLabel('global'), 'Off');\n"
+            "console.log('OK');\n"))
+
+    # Sweep FX buttons per model, from the official manuals ("echo" is the stock Dub Echo): board code -> (model, types).
+    BOARD_TYPES = {
+        "JP21": ("SC LIVE 4", ["filter", "noise", "echo", "wash"]),
+        "JP20": ("SC LIVE 2", ["filter", "noise", "echo", "wash"]),
+        "JC11": ("PRIME 4", ["filter", "noise", "echo", "wash"]),
+        "JC11S": ("PRIME 4+", ["filter", "noise", "echo", "wash"]),
+        "JP24": ("PRIME 4 G2: no Echo", ["filter", "noise", "wash", "reverb"]),
+        "RMZ2": ("SYSTEM ONE: Dub Echo and Reverb", ["filter", "noise", "echo", "wash", "reverb"]),
+        "JP11": ("PRIME GO", ["filter", "wash"]),
+        "JP11S": ("PRIME GO+", ["filter", "wash"]),
+        "JC16": ("PRIME 2: Filter knob only", ["filter"]),
+        "NH08": ("unlisted board: the four buttons offered before", ["filter", "noise", "echo", "wash"]),
+        "": ("unknown board", ["filter", "noise", "echo", "wash"]),
+    }
+
+    @unittest.skipUnless(shutil.which("node"), "node required")
+    def test_only_the_sweep_fx_buttons_of_each_board_are_offered(self):
+        # Both the Playback rows and the popup take their buttons from these lists (checked below).
+        for board, (model, types) in self.BOARD_TYPES.items():
+            labels = [t.capitalize() for t in types]
+            with self.subTest(board=board, model=model):
+                self._node(self._node_root(board) + (
+                    "const a = require('assert');\n"
+                    f"a.deepStrictEqual(o.scCfxTypeIds, {json.dumps(types)});\n"
+                    f"a.deepStrictEqual(o.scCfxTypeLabels, {json.dumps(labels)});\n"
+                    f"a.deepStrictEqual(o.scCfxSlotIds, {json.dumps(['all', 'per_sweep'] + types)});\n"
+                    f"a.deepStrictEqual(o.scCfxSlotLabels, {json.dumps(['All', 'Per Sweep FX'] + labels)});\n"
+                    # a saved button the board lacks: no slot lit (readout hidden), nothing throws
+                    "o.scColorFxSlot = 'reverb'; a.strictEqual(o.scCfxSlotIds.indexOf(o.scColorFxSlot) >= 0, "
+                    f"{json.dumps('reverb' in types)});\n"
+                    "console.log('OK');\n"))
+        # The saved reverb of a board without it is still a valid value for the readers.
+        self.assertIn('scCfxSlotIdsAll: ["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"]', bp.SERVICES_MAIN)
+        self.assertNotIn("scHasSweepReverb", bp.SERVICES_MAIN + bp.PLAYBACK_ENTRIES + bp.COLOR_FX_TILE)
+        # the web console carries the same table (web board names)
+        page = (REPO / "pkg/webui/index.html").read_text(encoding="utf-8")
+        web = {"JP21": "SCLIVE4", "JP20": "SCLIVE2", "JC11": "PRIME4", "JC11S": "PRIME4PLUS", "JP24": "PRIME4G2",
+               "RMZ2": "SYSTEMONE", "JP11": "PRIMEGO", "JP11S": "PRIMEGOPLUS", "JC16": "PRIME2"}
+        table = re.search(r"CFX_BOARD_TYPES=\{(.*?)\};", page, re.S).group(1)
+        for code, name in web.items():
+            want = [t.capitalize() for t in self.BOARD_TYPES[code][1]]
+            m = re.search(name + r":(CFX_DEFAULT_TYPES|\[[^\]]*\])", table)
+            self.assertIsNotNone(m, name)
+            got = ["Filter", "Noise", "Echo", "Wash"] if m.group(1) == "CFX_DEFAULT_TYPES" else re.findall(r"'(\w+)'", m.group(1))
+            self.assertEqual(got, want, name)
+        pe, tile = bp.PLAYBACK_ENTRIES, bp.COLOR_FX_TILE
+        # Profile -> Playback: Color FX Button from the board's list, the Reverb row gated
+        button = pe.split('text: "Color FX Button"', 1)[1].split("EntryBase.ListEntry", 1)[0]
+        self.assertIn("readonly property var ids: root.scCfxSlotIds", button)
+        self.assertIn("values: root.scCfxSlotLabels", button)
+        self.assertNotIn("Reverb", button.split("//", 1)[0] + button.split("visible:", 1)[1])
+        for t, _label in self.TYPES:
+            self.assertIn(f'visible: root.scColorFxAvailable && root.scCfxTypeIds.indexOf("{t}") >= 0 && !root.scOff("dsp-guards")', pe)
+        # popup: the Color FX Button row and the Per Sweep FX button row use the same lists, nothing hard-coded
+        self.assertIn("readonly property var slotIds: root.scCfxSlotIds", tile)
+        self.assertIn("model: scColorFxTile.slotIds.length", tile)
+        self.assertIn("model: root.scCfxTypeIds.length", tile)
+        code = "\n".join(l.split("//", 1)[0] for l in tile.splitlines())
+        self.assertNotIn('"reverb"', code)
+        self.assertNotIn('"Reverb"', code)
+
+    def test_playback_rows_order_and_enabled_state(self):
+        pe = bp.PLAYBACK_ENTRIES
+        order = ['text: "Color FX Button"', 'text: "Global Color FX Style"'] + [f'text: "Color FX: {l}"' for _, l in self.TYPES] + ['text: "PX Delay Time Mode"']
+        at = [pe.index(x) for x in order]
+        self.assertEqual(at, sorted(at), "Color FX Button, Global Color FX Style, Filter, Noise, Echo, Wash, Reverb, PX Delay")
+        button = pe.split('text: "Color FX Button"', 1)[1].split("EntryBase.ListEntry", 1)[0]
+        # offered even with the global style Off (Per Sweep FX needs none); a saved value not offered lights nothing
+        self.assertIn('visible: root.scColorFxAvailable && !root.scOff("dsp-guards")', button)
+        self.assertNotIn("scPioneerFx", button)
+        self.assertIn('currentValue: ids.indexOf(root.scColorFxSlot) >= 0 ? values[ids.indexOf(root.scColorFxSlot)] : ""', button)
+        # the global row: greyed out and showing Off in per_sweep, its saved value untouched (no write from it)
+        glob = pe.split('text: "Global Color FX Style"', 1)[1].split("EntryBase.ListEntry", 1)[0]
+        self.assertIn("enabled: !root.scCfxPerSweep", glob)
+        self.assertIn('currentValue: root.scCfxPerSweep ? "Off" : values[Math.max(0, ids.indexOf(root.scPioneerFx))]', glob)
+        self.assertIn('onSelected: function(index) { if (!root.scCfxPerSweep) root.scCall("pioneerFx=" + ids[index]) }', glob)
+        for t, label in self.TYPES:
+            row = pe.split(f'text: "Color FX: {label}"', 1)[1].split("EntryBase.ListEntry", 1)[0]
+            self.assertIn("enabled: root.scCfxPerSweep", row)  # visible, greyed out with any other Color FX Button
+            self.assertIn('values: ["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter"]', row)
+            self.assertIn(f'ids.indexOf(root.scCfxOverride("{t}"))', row)
+            self.assertIn(f'if (root.scCfxPerSweep) root.scCall(root.scCfxOverrideKey("{t}") + "=" + ids[index])', row)
+        self.assertNotIn("Global\"", pe.replace('"Global Color FX Style"', ""))
+
+    @unittest.skipUnless(shutil.which("node"), "node required")
+    def test_global_row_in_per_sweep_keeps_pioneer_fx(self):
+        pe = bp.PLAYBACK_ENTRIES
+        glob = pe.split('text: "Global Color FX Style"', 1)[1].split("EntryBase.ListEntry", 1)[0]
+        cur = re.search(r"currentValue: (.*)", glob).group(1)
+        sel = re.search(r"onSelected: (function\(index\) \{.*\})", glob).group(1)
+        ids = re.search(r"readonly property var ids: (\[.*\])", glob).group(1)
+        values = re.search(r"values: (\[.*\])", glob).group(1)
+        script = (
+            "const a = require('assert'); const calls = [];\n"
+            "const root = {scPioneerFx: 'space', scColorFxSlot: 'per_sweep', scCall: q => calls.push(q)};\n"
+            "Object.defineProperty(root, 'scCfxPerSweep', {get() { return this.scColorFxSlot === 'per_sweep' }});\n"
+            f"const ids = {ids}, values = {values};\n"
+            f"const cur = () => {cur}; const sel = {sel};\n"
+            "a.strictEqual(cur(), 'Off'); sel(1); a.deepStrictEqual(calls, []); a.strictEqual(root.scPioneerFx, 'space');\n"
+            "root.scColorFxSlot = 'all'; a.strictEqual(cur(), 'Space');\n"
+            "sel(1); a.deepStrictEqual(calls, ['pioneerFx=spiral']);\n"
+            "console.log('OK');\n")
+        self._node(script)
+
+    def test_control_center_tile_and_popup(self):
+        tile = bp.COLOR_FX_TILE
+        # the tile keeps its size
+        self.assertIn("width: 256\n\t\t\theight: 104", tile)
+        # top-right label: Per Sweep FX, or the button the global style plays on (hidden for a slot not offered)
+        self.assertIn('visible: scColorFxTile.curSlotIdx >= 0 && (scColorFxTile.perSweep || scColorFxTile.activeOn)', tile)
+        self.assertIn('text: scColorFxTile.perSweep ? root.scT("Per Sweep FX") : root.scT("Sweep FX") + ": "', tile)
+        # < > and the style grid: the global style, or with Per Sweep FX the button selected in the popup
+        self.assertIn('if (perSweep) root.scCall(root.scCfxOverrideKey(selTypeId) + "=" + id)', tile)
+        self.assertIn('else root.scCall("pioneerFx=" + id)', tile)
+        self.assertIn("scSetStyle(styleIds[(curIdx + delta + n) % n])", tile)
+        self.assertIn("readonly property string shownStyle: perSweep ? root.scCfxOverride(selTypeId) : root.scPioneerFx", tile)
+        self.assertIn("onClicked: scColorFxTile.scSetStyle(scColorFxTile.styleIds[index])", tile)
+        # popup: Color FX Button first, then (Per Sweep FX only) the Sweep FX buttons, then the style grid
+        popup = tile[tile.index('objectName: "ControlCenter_ColorFx_Popup"'):]
+        order = ['root.scT("Color FX Button")', 'objectName: "ControlCenter_ColorFx_Slot_"', 'root.scT("Sweep FX Button")',
+                 'objectName: "ControlCenter_ColorFx_Types"', 'root.scT("Style for %1")', 'objectName: "ControlCenter_ColorFx_Style_"']
+        at = [popup.index(x) for x in order]
+        self.assertEqual(at, sorted(at))
+        self.assertIn('root.scT("Global Color FX Style")', popup)
+        types = popup.split('objectName: "ControlCenter_ColorFx_Types"', 1)[1].split("Grid {", 1)[0]
+        self.assertIn("visible: scColorFxTile.perSweep", types)
+        self.assertIn("onClicked: scColorFxTile.selType = typeId", types)  # a tap selects, no more cycling
+        self.assertNotIn("onPressAndHold", tile)
+        self.assertNotIn("scStepOverride", tile)
+        # the Color FX Button row is always there (Per Sweep FX needs no global style)
+        slots = popup.split('id: cfxSlotGrid', 1)[1].split("Repeater", 1)[0]
+        self.assertNotIn("visible:", slots)
+        # 800x480: smaller buttons
+        self.assertIn("readonly property int btnH: compact ? 40 : 48", popup)
+
+    def test_lit_popup_buttons_have_dark_text_with_contrast(self):
+        tile = bp.COLOR_FX_TILE
+
+        def lum(hexcolor):
+            ch = [int(hexcolor[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+            ch = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in ch]
+            return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2]
+
+        def ratio(a, b):
+            la, lb = sorted((lum(a), lum(b)), reverse=True)
+            return (la + 0.05) / (lb + 0.05)
+
+        sel = re.search(r'readonly property color selColor: "(#[0-9a-f]{6})"', tile).group(1)
+        pressed = re.search(r'readonly property color selPressedColor: "(#[0-9a-f]{6})"', tile).group(1)
+        ink = re.search(r'readonly property color selTextColor: "(#[0-9a-f]{6})"', tile).group(1)
+        self.assertGreaterEqual(ratio(sel, ink), 4.5)
+        self.assertGreaterEqual(ratio(pressed, ink), 4.5)
+        self.assertLess(ratio(sel, "#ffffff"), 4.5)  # why: white on the lit cyan was unreadable on the deck
+        # every lit background in the tile and popup comes from selColor/selPressedColor and its text from selTextColor
+        fills = [l.strip() for l in tile.splitlines() if l.strip().startswith("color:") and "?" in l]
+        self.assertTrue(fills)
+        for line in fills:
+            self.assertNotIn('"#00c3e3"', line)
+            self.assertNotIn('"#009bb5"', line)
+        self.assertEqual(tile.count("color: parent.chosen ? scColorFxTile.selTextColor : \"#ffffff\""), 2)  # slot, style
+        self.assertIn('readonly property color ink: chosen ? scColorFxTile.selTextColor : "#ffffff"', tile)    # Sweep FX buttons
+        self.assertIn('readonly property color ink: scColorFxTile.activeOn ? scColorFxTile.selTextColor : "#ffffff"', tile)  # picker
+
+    def test_i18n_rows(self):
+        rows = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines()
+                if l and not l.startswith("#")}
+        keys = ["Global Color FX Style", "Per Sweep FX", "Sweep FX Button", "Style for %1"] + [f"Color FX: {label}" for _, label in self.TYPES]
+        for k in keys:
+            self.assertIn(k, rows, f"missing translation in tools/ui-mod/i18n.tsv: {k!r}")
+            self.assertEqual(len(rows[k]), len(bp.LANGUAGES) - 1, k)
+            for lang, val in zip(bp.LANGUAGES[1:], rows[k]):
+                self.assertTrue(val.strip(), f"{k} ({lang}) is empty")
+            self.assertNotEqual(rows[k][0], k, f"{k} has no zh-Hans translation")
+        for lang, val in zip(bp.LANGUAGES[1:], rows["Style for %1"]):
+            self.assertIn("%1", val, lang)
 
 
 if __name__ == "__main__":

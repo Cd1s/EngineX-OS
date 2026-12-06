@@ -229,7 +229,7 @@ for (const board of ['JP07', 'JP08', 'JP13', 'JP14']) {{
     assert.equal(visible['Master Soft Clipper'](), true, board + ' Master Soft Clipper stays shown');
     assert.equal(visible['Fader Echo'](), false, board + ' Fader Echo hidden');
     assert.equal(visible['Stems EQ Mode'](), false, board + ' Stems EQ hidden');
-    assert.equal(visible['Color FX Style'](), false, board + ' Color FX Style hidden (players have no filter knob; no hook marker)');
+    assert.equal(visible['Global Color FX Style'](), false, board + ' Color FX Style hidden (players have no filter knob; no hook marker)');
     assert.equal(visible['PX Delay Time Mode'](), false, board + ' PX Delay Time Mode hidden when Color FX Off');
     assert.equal(visible['PX Delay Time (ms)'](), false, board + ' PX Delay Time (ms) hidden when Color FX Off');
     // Hidden entries keep stored values and behave as Off:
@@ -280,7 +280,8 @@ for (const [board, hasStems, colorFx] of [['JC16', true, true], ['JP11', true, t
     assert.equal(visible['Stems EQ Mode'](), hasStems, board + ' Stems EQ gate');
     for (let ch = 1; ch <= 4; ch++) assert.equal(stripModes[ch].index, hasStems ? 1 : 0, board + ' Stems EQ state');
     assert.equal(scStemsEqMode, true);
-    assert.equal(visible['Color FX Style'](), colorFx, board + ' Color FX Style follows the channel-knob marker');
+    assert.equal(visible['Global Color FX Style'](), colorFx, board + ' Color FX Style follows the channel-knob marker');
+    assert.equal(visible['Color FX Button'](), colorFx, board + ' Color FX Button follows the channel-knob marker (Per Sweep FX needs no global style)');
     assert.equal(visible['PX Delay Time Mode'](), false, board + ' PX Delay hidden when Off');
     assert.equal(visible['PX Delay Time (ms)'](), false, board + ' PX Delay ms hidden when Off');
     assert.equal(scFxTimeMode, 'ms');
@@ -331,9 +332,9 @@ scApply({{
 }});
 assert.equal(visible['Fader Echo'](), false, 'JC11 duplicate Fader Echo hidden');
 assert.equal(visible['Stems EQ Mode'](), true, 'JC11 Stems EQ shown');
-assert.equal(visible['Color FX Style'](), false, 'JC11 Color FX Style hidden without the channel-knob marker');
+assert.equal(visible['Global Color FX Style'](), false, 'JC11 Color FX Style hidden without the channel-knob marker');
 scApply({{colorFxAvailable: true}});
-assert.equal(visible['Color FX Style'](), true, 'JC11 Color FX Style shown with the channel-knob marker, next to PX');
+assert.equal(visible['Global Color FX Style'](), true, 'JC11 Color FX Style shown with the channel-knob marker, next to PX');
 assert.equal(visible['PX Delay Time Mode'](), true, 'JC11 PX Delay Time Mode shown');
 assert.equal(visible['PX Delay Time (ms)'](), false, 'JC11 PX Delay Time (ms) hidden when beats');
 scFxMsApply('ms', 663);
@@ -342,7 +343,7 @@ assert.equal(visible['PX Delay Time (ms)'](), true, 'JC11 PX Delay Time (ms) sho
 // Safety fallback: master bypassed without selector flags hides all three:
 resetUnit('JP07', {{isPlayer: true, hasStemsLevel: false, hasDJFx: false, hasNHFx: false}});
 scApply({{player: true, fxSelectorAvailable: true, pioneerFx: 'spiral', fxTimeMode: 'ms', fxTimeMs: 500}});
-assert.equal(visible['Color FX Style'](), false);
+assert.equal(visible['Global Color FX Style'](), false);
 assert.equal(visible['PX Delay Time Mode'](), false);
 assert.equal(visible['PX Delay Time (ms)'](), false);
 
