@@ -553,6 +553,7 @@ func ConvertAtMount(ctx context.Context, mount string, o MountOptions) (res Moun
 		}
 		return res, err
 	}
+	normalizeFastPaths(view)
 	view.Stamp, view.Sources = stamp, files
 	if o.SmartMatch != 0 {
 		if err = addSmartMatchCtx(ctx, st, view, o.SmartMatch); err != nil {
