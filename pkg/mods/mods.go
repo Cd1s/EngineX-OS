@@ -1297,6 +1297,11 @@ func (m *Manager) ApplyActiveOverlay(activePackDir string) error {
 
 func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 	overlayDir := filepath.Join(m.uiDir, "mods-overlay")
+	if activePackDir != "" {
+		if err := cleanStalePackBackupTemps(activePackDir, time.Now()); err != nil {
+			log.Printf("mods: cleaning old backup staging files: %v", err)
+		}
+	}
 
 	state := m.loadStateLocked()
 	if m.isSafeModeQuarantinedLocked(state) {
@@ -1468,8 +1473,145 @@ func copyDir(src, dst string) error {
 	})
 }
 
+// savePackBackup writes only to an unpublished temporary file until it is
+// complete. Manager's lock excludes another overlay writer in this process.
+func (m *Manager) savePackBackup(src, dst string) error {
+	dir := filepath.Dir(dst)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.CreateTemp(dir, packBackupTempPrefix+"*"+packBackupTempSuffix)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(out.Name())
+	// Keep the advisory lease through the close and rename below. If a
+	// filesystem does not implement flock, leave age-based cleanup disabled
+	// there rather than deleting a file that another process may be using.
+	lease, err := os.OpenFile(out.Name(), os.O_WRONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		out.Close()
+		return err
+	}
+	defer lease.Close()
+	if err = syscall.Flock(int(lease.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil &&
+		!errors.Is(err, syscall.ENOSYS) && !errors.Is(err, syscall.EOPNOTSUPP) {
+		out.Close()
+		return err
+	}
+	if _, err = io.Copy(out, in); err == nil {
+		err = out.Chmod(0644)
+	}
+	if err == nil {
+		err = out.Sync()
+	}
+	if closeErr := out.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(out.Name(), dst)
+}
+
+// Sync the backup's final entry and any freshly created directories up to the
+// active pack before overwriting its original. Retry this even if the backup
+// name exists: an earlier sync may have failed after the rename.
+func syncPackBackupDirs(activePackDir, backup string) error {
+	activePackDir = filepath.Clean(activePackDir)
+	for dir := filepath.Dir(backup); ; dir = filepath.Dir(dir) {
+		f, err := os.Open(dir)
+		if err != nil {
+			return err
+		}
+		err = f.Sync()
+		if closeErr := f.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil || dir == activePackDir {
+			return err
+		}
+		if filepath.Dir(dir) == dir {
+			return errors.New("mods: backup directory outside active pack")
+		}
+	}
+}
+
 // modsBackupDir keeps the base UI pack's own copy of any file a mod replaced in the active pack.
 const modsBackupDir = ".mods-backup"
+
+const (
+	packBackupTempPrefix = ".mods-backup-"
+	packBackupTempSuffix = ".part"
+	packBackupTempAge    = 24 * time.Hour
+)
+
+// A hard interruption can leave a staging file with no manifest entry. Sweep
+// only our old, regular temp names inside the backup tree under the manager
+// lock, without following symlinks or interfering with recent work.
+func cleanStalePackBackupTemps(activePackDir string, now time.Time) error {
+	root := filepath.Join(activePackDir, modsBackupDir)
+	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		number, ok := strings.CutPrefix(entry.Name(), packBackupTempPrefix)
+		if !ok || !entry.Type().IsRegular() {
+			return nil
+		}
+		number, ok = strings.CutSuffix(number, packBackupTempSuffix)
+		if !ok || number == "" || strings.Trim(number, "0123456789") != "" {
+			return nil
+		}
+		info, err := entry.Info()
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() || now.Sub(info.ModTime()) < packBackupTempAge {
+			return nil
+		}
+		lease, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ELOOP) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		defer lease.Close()
+		if err := syscall.Flock(int(lease.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			return nil // a writer may still own it, or the filesystem cannot establish that it does not
+		}
+		current, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		held, err := lease.Stat()
+		if err != nil {
+			return err
+		}
+		if !held.Mode().IsRegular() || !os.SameFile(current, held) || now.Sub(held.ModTime()) < packBackupTempAge {
+			return nil
+		}
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	})
+}
 
 func readOldManifest(activePackDir string) (OverlayManifest, bool) {
 	var old OverlayManifest
@@ -1528,8 +1670,13 @@ func (m *Manager) syncToActivePackDir(activePackDir, overlayDir string, appliedF
 	for _, f := range appliedFiles {
 		src := filepath.Join(overlayDir, f)
 		dst := filepath.Join(activePackDir, f)
-		if bak := filepath.Join(activePackDir, modsBackupDir, f); !ours[f] && fileExists(dst) && !fileExists(bak) {
-			if err := copyFile(dst, bak); err != nil {
+		if bak := filepath.Join(activePackDir, modsBackupDir, f); !ours[f] && fileExists(dst) {
+			if !fileExists(bak) {
+				if err := m.savePackBackup(dst, bak); err != nil {
+					return err
+				}
+			}
+			if err := syncPackBackupDirs(activePackDir, bak); err != nil {
 				return err
 			}
 		}
