@@ -1631,12 +1631,13 @@ func buildArtistRow(id uint32, name string) []byte {
 	encoded := rekordbox.EncodeDeviceSQLString(name)
 	if len(encoded)+10 <= 255 {
 		b := make([]byte, 10)
+		binary.LittleEndian.PutUint16(b, 0x60)
 		binary.LittleEndian.PutUint32(b[4:], id)
 		b[9] = 10
 		return append(b, encoded...)
 	}
 	b := make([]byte, 12)
-	binary.LittleEndian.PutUint16(b, 4)
+	binary.LittleEndian.PutUint16(b, 0x64)
 	binary.LittleEndian.PutUint32(b[4:], id)
 	binary.LittleEndian.PutUint16(b[10:], uint16(len(b)))
 	return append(b, encoded...)
@@ -1652,6 +1653,7 @@ func buildAlbumRow(id uint32, name string) []byte {
 	encoded := rekordbox.EncodeDeviceSQLString(name)
 	if len(encoded)+22 <= 255 {
 		b := make([]byte, 22)
+		binary.LittleEndian.PutUint16(b, 0x80)
 		binary.LittleEndian.PutUint32(b[12:], id)
 		b[21] = byte(len(b))
 		return append(b, encoded...)
@@ -1700,6 +1702,8 @@ func containsString(values []string, want string) bool {
 
 func buildTrackRow(t rekordbox.Track, artistID, composerID, remixerID, albumID, genreID, labelID, keyID uint32) []byte {
 	b := make([]byte, 136)
+	binary.LittleEndian.PutUint16(b[0:], 0x24)
+	binary.LittleEndian.PutUint32(b[4:], 0x000c0700)
 	sampleRate := t.SampleRate
 	if sampleRate < 0 {
 		sampleRate = 0
@@ -1913,6 +1917,24 @@ func buildPDB(tracks []rekordbox.Track, playlists []rekordbox.Playlist) ([]byte,
 		var curPageNum, firstPageNum uint32
 		var curRowCount int
 		var curOff int
+
+		strangePageNum := uint32(len(pages))
+		strange := make([]byte, pageSize)
+		binary.LittleEndian.PutUint32(strange[4:], strangePageNum)
+		binary.LittleEndian.PutUint32(strange[8:], t.typ)
+		binary.LittleEndian.PutUint32(strange[12:], strangePageNum+1)
+		binary.LittleEndian.PutUint32(strange[16:], 31)
+		strange[27] = 0x64
+		binary.LittleEndian.PutUint16(strange[36:], 1004)
+		binary.LittleEndian.PutUint16(strange[38:], 1)
+		binary.LittleEndian.PutUint32(strange[40:], strangePageNum)
+		binary.LittleEndian.PutUint32(strange[44:], strangePageNum+1)
+		binary.LittleEndian.PutUint32(strange[48:], 0x03ffffff)
+		for off := 52; off < pageSize-20; off += 4 {
+			binary.LittleEndian.PutUint32(strange[off:], 0x1ffffff8)
+		}
+		pages = append(pages, strange)
+		firstPageNum = strangePageNum
 
 		startNewPage := func() {
 			curPageNum = uint32(len(pages))
