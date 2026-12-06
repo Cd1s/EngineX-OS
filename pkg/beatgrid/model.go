@@ -21,6 +21,8 @@ type ModelConfig struct {
 	Kernel  int     `json:"kernel"`
 	Dropout float64 `json:"dropout"`
 	Stride  int     `json:"stride"`
+	// Pool2 is the second frequency max-pool (32 bins -> 32/Pool2); 0 means 4 (models before it existed).
+	Pool2 int `json:"pool2"`
 }
 
 type tensorInfo struct {
@@ -58,10 +60,16 @@ func LoadModel(blob []byte) (*Model, error) {
 		return nil, fmt.Errorf("beatgrid: model header: %w", err)
 	}
 	c := meta.Cfg
+	if c.Pool2 == 0 {
+		c.Pool2 = 4
+	}
+	if c.Pool2 != 1 && c.Pool2 != 2 && c.Pool2 != 4 {
+		return nil, fmt.Errorf("beatgrid: bad model pool2 %d", c.Pool2)
+	}
 	if c.C1 <= 0 || c.C2 <= 0 || c.Ch <= 0 || c.Blocks <= 0 || c.Blocks > 16 || c.Kernel <= 0 || c.Kernel%2 == 0 || c.Stride <= 0 || c.Stride > 8 {
 		return nil, fmt.Errorf("beatgrid: bad model config %+v", c)
 	}
-	m := &Model{Cfg: c, t: map[string][]float32{}, nMels: melBins, melPool: melBins / 16}
+	m := &Model{Cfg: c, t: map[string][]float32{}, nMels: melBins, melPool: melBins / 4 / c.Pool2}
 	off := 12 + n
 	for _, ti := range meta.Tensors {
 		cnt := 1
@@ -119,8 +127,9 @@ func (m *Model) Forward(mel []float32, T int, tick func() error) (beat, down []f
 		tick = func() error { return nil }
 	}
 	c := m.Cfg
-	F1 := melBins / 4 // after first pool
-	F2 := F1 / 4      // after second pool
+	F1 := melBins / 4  // after first pool
+	F2 := F1 / c.Pool2 // after second pool
+	P2 := c.Pool2
 	conv1w, conv1b := m.t["conv1.w"], m.t["conv1.b"]
 	dw2w, dw2b := m.t["dw2.w"], m.t["dw2.b"]
 	pw2w, pw2b := m.t["pw2.w"], m.t["pw2.b"]
@@ -223,7 +232,7 @@ func (m *Model) Forward(mel []float32, T int, tick func() error) (beat, down []f
 				}
 			}
 			for f := 0; f < F2; f++ {
-				q := dst[f*4 : f*4+4]
+				q := dst[f*P2 : f*P2+P2]
 				m := q[0]
 				for _, v := range q[1:] {
 					if v > m {
