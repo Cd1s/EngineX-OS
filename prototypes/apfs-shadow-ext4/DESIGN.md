@@ -111,11 +111,35 @@ written to `/data` once (eMMC wear, cache space and eviction), and three things 
 Recommendation: shadow ext4 with the hybrid copy stays the primary design; plan B is the fallback if
 dm-linear over a hot-plugged USB partition turns out to misbehave on the deck.
 
-## Open questions for the maintainer
+## Maintainer decisions for v1 (PR #379, 2026-12-05)
 
-1. Is the shadow-ext4 technique acceptable in principle for AZ04, or do you prefer leaving AZ04 APFS
-   unsupported (as today)?
-2. Rescan-on-insert latency vs. caching the meta image — acceptable budget?
-3. `decmpfs`-compressed files: is the hybrid copy into the meta image (data on `/data`, bounded by a
-   size cap) acceptable, and what cap?
-4. A captured real APFS stick image as an `ENGINEX_LAB` fixture for the gate — who provides it?
+Shadow ext4 is accepted as an **opt-in AZ04 lab prototype, not for release yet**.
+
+1. **Scope.** One unencrypted, uncompressed 4 KiB APFS volume on disposable media. Pin the latest valid
+   checkpoint, bound the extent math, enforce read-only on the backing devices, the mapper and the
+   journal-free ext4 mount. The read-only library-view policy does not know shadow ext4: track the
+   owned mapper and its original partition identity explicitly, keep a busy mount intact on eject, and
+   prevent any reuse after removal or replacement. No fanotify in v1 (a missing helper must not turn a
+   sparse stub into silent zeros).
+2. **Rescan per insert**, no cache. Measure time to a browsable library and to a playable file on small
+   and fragmented sticks, also with playback and a second stick active. Initial targets (not measured):
+   p95 within 3 s for a typical fixture, 8 s scan/build cutoff. Keep the space reserve; do not hold the
+   shared mount lock during scan/build. A cache only if cold scans justify it.
+3. **`decmpfs`: skip and count** in v1. The hybrid copy stays a separate opt-in experiment (start at
+   32 MiB decoded per file, 64 MiB per volume, global scratch quota); never fall back to copying the stick.
+4. **Fixture.** A reproducible macOS-created image from blank disposable media: generated audio, an EFI
+   partition before APFS, a fragmented file, expected SHA-256 hashes; pinned in `ENGINEX_LAB`, tested
+   against copies. Report the build-host sandbox and JP24/RMZ2 hardware acceptance separately.
+
+## Layout rules found with the EFI + APFS fixture
+
+A stick whose size is not exactly one 128 MiB block group exposed two rules the first prototype broke;
+`assemble_shadow.sh` and `apfs_shadow_mkfs` now enforce both.
+
+- **The file system must cover the whole partition.** `mke2fs` drops a short last block group and the
+  kernel rejects an extent past the end of the file system. The device is padded to whole block groups;
+  the pad maps to the sparse tail of the metadata image and no extent may point into it.
+- **No group metadata inside the APFS region.** The kernel refuses an extent that overlaps a block
+  group's bitmaps or inode table. `flex_bg` + `packed_meta_blocks=1` pack them at the start, and
+  `sparse_super2` with `num_backup_sb=0` removes the superblock copies. The front region therefore grows
+  with the stick: two bitmap blocks per 128 MiB group, about 64 MiB per TiB, plus the inode tables.

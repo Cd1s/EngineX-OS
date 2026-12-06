@@ -71,6 +71,20 @@ To exercise fragmentation, fill the volume completely with `dd` fillers, delete 
 write the target (see the git history of this dir for the exact fixture commands); `apfs_extents.py`
 reports the extent count, and `assemble_shadow.sh <raw> <src> <plan>` serves it through the extent tree.
 
+## Checks added after review (PR #379)
+
+- **Partition picker.** `apfs_extents.py` takes the one partition with the APFS type GUID that lies
+  inside the image and starts with `NXSB`; an EFI partition in front is skipped, and a bare APFS
+  partition image works too. The plan carries `part_byte_offset` (partition-relative) and
+  `abs_byte_offset` (whole disk) separately, and every extent is bounded by the partition.
+  `make_efi_fixture.py <gpt+apfs image> <out>` builds the two-entry GPT regression fixture; the previous
+  reader fails on it (`no NXSB`).
+- **Read-only is tested, not assumed.** A write that succeeds on the file, the mount, a read-write
+  remount, the mapper or either loop device fails the smoke test, and the SHA-256 of both backing
+  images must be unchanged after unmount.
+- **ext4 layout.** See "Layout rules" in `DESIGN.md`: the device is padded to whole block groups and all
+  group metadata is packed into the front region; `apfs_shadow_mkfs` refuses out-of-bounds mappings.
+
 ## Honest limits (why this is a prototype, not a driver)
 
 - **Not the AZ04 kernel, not a real deck.** The container uses the Docker Desktop VM kernel. Basic ext4

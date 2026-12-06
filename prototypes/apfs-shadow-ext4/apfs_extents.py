@@ -6,7 +6,8 @@
 import struct, sys, json, hashlib
 
 SECTOR = 512
-APFS_PART_GUID = bytes.fromhex("efcd5a40bbaf0011aa11003065430cac")  # mixed-endian GPT GUID form
+# GPT type GUID 7C3457EF-0000-11AA-AA11-00306543ECAC as stored on disk (first three fields little-endian)
+APFS_PART_GUID = bytes.fromhex("ef57347c0000aa11aa1100306543ecac")
 OBJ_PHYS = 32
 # b-tree node flags
 BTNODE_ROOT, BTNODE_LEAF, BTNODE_FIXED = 0x1, 0x2, 0x4
@@ -19,25 +20,37 @@ def u32(b, o): return struct.unpack_from("<I", b, o)[0]
 def u64(b, o): return struct.unpack_from("<Q", b, o)[0]
 
 class Img:
-    def __init__(self, path): self.f = open(path, "rb")
+    def __init__(self, path):
+        self.f = open(path, "rb"); self.size = self.f.seek(0, 2)
     def read_at(self, off, n): self.f.seek(off); return self.f.read(n)
 
 def find_apfs_partition(img):
+    """Return (whole-disk byte offset, byte length) of the one APFS partition.
+    A partition counts only if its GPT type GUID is APFS, it lies inside the image and it starts with
+    a container superblock; an EFI or other partition in front of it is skipped. No GPT but NXSB at
+    byte 0 means the image is an already identified APFS partition (offset 0)."""
+    if img.read_at(OBJ_PHYS, 4) == b"NXSB": return 0, img.size
     hdr = img.read_at(1 * SECTOR, SECTOR)
-    assert hdr[:8] == b"EFI PART", "no GPT"
+    if hdr[:8] != b"EFI PART": raise SystemExit("neither a GPT disk nor an APFS partition")
     part_lba = u64(hdr, 72); nparts = u32(hdr, 80); psize = u32(hdr, 84)
+    if not (128 <= psize <= 4096 and nparts <= 1024): raise SystemExit("implausible GPT entry table")
     table = img.read_at(part_lba * SECTOR, nparts * psize)
+    found = []
     for i in range(nparts):
         e = table[i*psize:(i+1)*psize]
-        if e[:16] == b"\0"*16: continue
+        if len(e) < 48 or e[:16] != APFS_PART_GUID: continue
         first, last = u64(e, 32), u64(e, 40)
-        # match APFS by type GUID (first 16 bytes), tolerant of GUID endianness quirks
-        return first * SECTOR, (last - first + 1) * SECTOR
-    raise SystemExit("no partition found")
+        if not (first <= last and (last + 1) * SECTOR <= img.size):
+            raise SystemExit(f"GPT entry {i}: APFS partition outside the image")
+        if img.read_at(first * SECTOR + OBJ_PHYS, 4) != b"NXSB":
+            raise SystemExit(f"GPT entry {i}: APFS type GUID but no container superblock")
+        found.append((first * SECTOR, (last - first + 1) * SECTOR))
+    if len(found) != 1: raise SystemExit(f"expected exactly one APFS partition, found {len(found)}")
+    return found[0]
 
 class Apfs:
-    def __init__(self, img, part_off):
-        self.img = img; self.base = part_off
+    def __init__(self, img, part_off, part_len):
+        self.img = img; self.base = part_off; self.part_len = part_len
         nxsb = self.blk0 = img.read_at(part_off, 4096)
         assert nxsb[OBJ_PHYS:OBJ_PHYS+4] == b"NXSB", "no NXSB"
         self.bs = u32(nxsb, 36)
@@ -47,6 +60,7 @@ class Apfs:
         self.fs_oid0 = u64(nxsb, 184)  # nx_fs_oid[0], virtual oid of first volume APSB
 
     def block(self, paddr):
+        if (paddr + 1) * self.bs > self.part_len: raise SystemExit(f"block {paddr} outside the APFS partition")
         return self.img.read_at(self.base + paddr * self.bs, self.bs)
 
     def btree_root_of_omap(self, omap_paddr):
@@ -129,7 +143,7 @@ def main():
     img = Img(img_path)
     part_off, part_len = find_apfs_partition(img)
     print(f"APFS partition: offset {part_off} ({part_off//SECTOR} LBA), {part_len} bytes")
-    a = Apfs(img, part_off)
+    a = Apfs(img, part_off, part_len)
     print(f"NXSB: block_size={a.bs}, nx_omap_oid={a.nx_omap_oid}, fs_oid[0]={a.fs_oid0}")
     # container omap -> resolve volume APSB (virtual) to a physical block
     nx_tree = a.btree_root_of_omap(a.nx_omap_oid)
@@ -160,15 +174,17 @@ def main():
     plan = []
     for logical, length, phys in exs:
         nblocks = (length + a.bs - 1) // a.bs
-        abs_off = part_off + phys * a.bs
+        part_rel = phys * a.bs                      # byte offset inside the APFS partition
+        if part_rel + nblocks * a.bs > part_len: raise SystemExit(f"extent at block {phys} runs past the APFS partition")
+        abs_off = part_off + part_rel               # byte offset on the whole disk
         data = img.read_at(abs_off, length)
         buf += data
         plan.append({"logical": logical, "length": length, "phys_block": phys,
-                     "abs_byte_offset": abs_off, "nblocks": nblocks})
+                     "part_byte_offset": part_rel, "abs_byte_offset": abs_off, "nblocks": nblocks})
     ok = bytes(buf) == expect
     print(f"reassembled {len(buf)} bytes; sha {hashlib.sha256(buf).hexdigest()[:16]} vs {hashlib.sha256(expect).hexdigest()[:16]}")
     print("BYTE-EXACT MATCH" if ok else "MISMATCH")
-    json.dump({"part_off": part_off, "block_size": a.bs, "file_size": want,
+    json.dump({"part_off": part_off, "part_len": part_len, "block_size": a.bs, "file_size": want,
                "match": ok, "extents": plan}, open(out_json, "w"), indent=2)
     sys.exit(0 if ok else 1)
 

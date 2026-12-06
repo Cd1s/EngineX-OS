@@ -3,7 +3,7 @@
  * ext4 extent tree instead of the <=4 inline extents a debugfs hack is limited to.
  *
  * Build:  cc -O2 -o apfs_shadow_mkfs apfs_shadow_mkfs.c -lext2fs -lcom_err
- * Usage:  apfs_shadow_mkfs <ext4.img> <filename> <size_bytes> <meta_blocks>  (mappings on stdin: "<lblk> <dblk> <len>")
+ * Usage:  apfs_shadow_mkfs <ext4.img> <filename> <size_bytes> <meta_blocks> <data_end_block>  (mappings on stdin: "<lblk> <dblk> <len>")
  *   lblk = logical block in the file, dblk = device block in the assembled dm-linear device, len = run length.
  *   meta_blocks = size of the front metadata region in fs blocks; every block >= meta_blocks lives on the
  *   external (APFS) device, so it is marked in-use first — otherwise libext2fs could allocate an extent-tree
@@ -21,10 +21,11 @@ static void die(const char *what, errcode_t e) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 5) { fprintf(stderr, "usage: %s <ext4.img> <name> <size_bytes> <meta_blocks>\n", argv[0]); return 2; }
+    if (argc != 6) { fprintf(stderr, "usage: %s <ext4.img> <name> <size_bytes> <meta_blocks> <data_end_block>\n", argv[0]); return 2; }
     const char *img = argv[1], *name = argv[2];
     unsigned long long size = strtoull(argv[3], NULL, 10);
     blk64_t meta_blocks = strtoull(argv[4], NULL, 10);
+    blk64_t data_end = strtoull(argv[5], NULL, 10); /* first block after the external (APFS) region */
 
     ext2_filsys fs;
     errcode_t e = ext2fs_open(img, EXT2_FLAG_RW, 0, 0, unix_io_manager, &fs);
@@ -56,12 +57,26 @@ int main(int argc, char **argv) {
 
     /* feed mappings; the library coalesces contiguous blocks into runs and spills to an extent tree */
     unsigned long long lblk, dblk, len, mapped = 0;
-    while (scanf("%llu %llu %llu", &lblk, &dblk, &len) == 3)
+    unsigned long long file_blocks = (size + fs->blocksize - 1) / fs->blocksize;
+    if (data_end > ext2fs_blocks_count(fs->super) || meta_blocks > data_end) {
+        /* the kernel rejects an extent past the end of the file system ("invalid extent entries") */
+        fprintf(stderr, "apfs_shadow_mkfs: external region %llu..%llu does not fit the file system (%llu blocks)\n",
+                (unsigned long long)meta_blocks, (unsigned long long)data_end,
+                (unsigned long long)ext2fs_blocks_count(fs->super));
+        return 1;
+    }
+    while (scanf("%llu %llu %llu", &lblk, &dblk, &len) == 3) {
+        if (!len || len > file_blocks || lblk > file_blocks - len ||
+            dblk < meta_blocks || len > data_end || dblk > data_end - len) {
+            fprintf(stderr, "apfs_shadow_mkfs: mapping %llu %llu %llu out of bounds\n", lblk, dblk, len);
+            return 1;
+        }
         for (unsigned long long i = 0; i < len; i++) {
             e = ext2fs_extent_set_bmap(h, lblk + i, (blk64_t)(dblk + i), 0);
             if (e) die("extent_set_bmap", e);
             mapped++;
         }
+    }
     ext2fs_extent_free(h);
 
     /* set_bmap rewrote i_block/i_blocks on disk; reload, then stamp size and link it in */

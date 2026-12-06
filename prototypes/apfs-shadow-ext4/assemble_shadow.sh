@@ -22,13 +22,26 @@ cc -O2 -o apfs_shadow_mkfs "$HERE/apfs_shadow_mkfs.c" -lext2fs -lcom_err
 
 META=$((32 * 1024 * 1024))                 # front region for ext4 metadata (stand-in for eMMC /data)
 RAWSZ=$(stat -c %s "$RAW")
-TOTAL=$((META + RAWSZ))
+# ext4 drops a short last block group, and the kernel rejects extents past the end of the file system.
+# So the device is padded to whole 128 MiB block groups; the pad maps to the sparse tail of meta.img.
+GROUP=$((8 * BS * BS))
+TOTAL=$(( (META + RAWSZ + GROUP - 1) / GROUP * GROUP ))
+PAD=$((TOTAL - META - RAWSZ))
 NEXT=$(python3 -c "import json;print(len(json.load(open('$PLAN'))['extents']))")
 echo "kernel: $(uname -r)   META=$META raw=$RAWSZ total=$TOTAL   file extents=$NEXT"
 
 echo "== build the ext4 metadata image (front holds all read metadata; later groups land in the raw region)"
 truncate -s "$TOTAL" meta.img
-mke2fs -q -t ext4 -b $BS -O ^has_journal,^resize_inode,^flex_bg,^metadata_csum,^64bit -N 256 -I 256 meta.img >/dev/null
+# Every block group's bitmaps and inode table must sit in the front region: the kernel refuses an extent
+# that overlaps group metadata ("system zone"), and a group that starts inside the APFS region would
+# otherwise keep its metadata there. flex_bg + packed_meta_blocks packs them at the start, and
+# sparse_super2 with no backups removes the superblock copies from later groups.
+NGROUPS=$((TOTAL / GROUP)); FLEX=16; while [ "$FLEX" -lt "$NGROUPS" ]; do FLEX=$((FLEX * 2)); done
+mke2fs -q -t ext4 -b $BS -O ^has_journal,^resize_inode,flex_bg,sparse_super2,^metadata_csum,^64bit \
+    -E num_backup_sb=0,packed_meta_blocks=1,lazy_itable_init=0 -G "$FLEX" -N 256 -I 256 meta.img >/dev/null
+HIGH=$(dumpe2fs meta.img 2>/dev/null | grep -Eo '(bitmap at|table at|superblock at|descriptors at) [0-9]+(-[0-9]+)?' | grep -Eo '[0-9]+$' | sort -n | tail -1)
+[ -n "$HIGH" ] && [ "$HIGH" -lt $((META/BS)) ] || { echo "FAIL: group metadata reaches block $HIGH, outside the front region"; exit 1; }
+echo "   $NGROUPS block group(s); all group metadata ends at block $HIGH < $((META/BS))"
 
 echo "== map the APFS physical extents into the shadow inode (device-block coordinates)"
 python3 -I - "$PLAN" "$META" "$BS" > map.txt <<'PY'
@@ -42,7 +55,7 @@ for e in plan["extents"]:
     print(lblk, dblk, nblk)
 PY
 SIZE=$(python3 -c "import json;print(json.load(open('$PLAN'))['file_size'])")
-./apfs_shadow_mkfs meta.img track.bin "$SIZE" $((META/BS)) < map.txt
+./apfs_shadow_mkfs meta.img track.bin "$SIZE" $((META/BS)) $(( (META + RAWSZ) / BS )) < map.txt
 
 if [ -n "$MAT" ]; then
   echo "== hybrid: copy one file into the metadata region (stand-in for a decompressed decmpfs file)"
@@ -52,26 +65,43 @@ if [ -n "$MAT" ]; then
   echo "   copied.bin: $(stat -c %s "$MAT") bytes, highest block $LAST < $((META/BS)) (metadata region)"
 fi
 
-echo "== glue [meta][raw-apfs] with dm-linear, mount RO"
+echo "== glue [meta][raw-apfs] with dm-linear, mount RO (read-only loops, read-only mapper, read-only mount)"
+RAW_SHA=$(sha256sum < "$RAW"); META_SHA=$(sha256sum < meta.img)
 LM=$(losetup --show -rf meta.img)
 LR=$(losetup --show -rf "$RAW")
 cleanup(){ mountpoint -q mnt && umount mnt||true; dmsetup remove shadow 2>/dev/null||true; losetup -d "$LM" 2>/dev/null||true; losetup -d "$LR" 2>/dev/null||true; }
 trap cleanup EXIT
-dmsetup create shadow --table "0 $((META/512)) linear $LM 0
-$((META/512)) $((RAWSZ/512)) linear $LR 0"
+dmsetup create shadow --readonly --table "0 $((META/512)) linear $LM 0
+$((META/512)) $((RAWSZ/512)) linear $LR 0$( [ "$PAD" -gt 0 ] && printf '\n%s %s linear %s %s' $(( (META+RAWSZ)/512 )) $((PAD/512)) "$LM" $(( (META+RAWSZ)/512 )) )"
 dmsetup mknodes shadow || true
 DM=/dev/mapper/shadow; [ -b "$DM" ] || DM=$(readlink -f "/dev/$(dmsetup info -c --noheadings -o blkdevname shadow)")
 mount -o ro "$DM" mnt
+
+# A write that succeeds at any layer fails the test; so does a backing image whose digest changed.
+must_fail() { # <what> <command...>
+  local what=$1; shift
+  if "$@" 2>/dev/null; then echo "FAIL: write to $what succeeded"; exit 1; fi
+  echo "   write to $what refused"
+}
 
 echo "== verify: the shadow file reads back byte-identical to the macOS APFS original"
 if cmp -s mnt/track.bin "$SRC"; then
   echo "   sha shadow: $(sha256sum < mnt/track.bin | cut -c1-16)   origin: $(sha256sum < "$SRC" | cut -c1-16)"
   echo "   size: $(stat -c %s mnt/track.bin) bytes, served through $NEXT APFS extent(s)"
-  (echo x > mnt/track.bin) 2>&1 | sed 's/^/   RO check: /' || true
+  must_fail "the shadow file" sh -c 'echo x > mnt/track.bin'
+  must_fail "a new file in the mount" sh -c 'echo x > mnt/new.bin'
+  must_fail "a remount read-write" mount -o remount,rw mnt
+  must_fail "the mapper device" dd if=/dev/zero of="$DM" bs=4096 count=1 seek=$((META/BS + 100)) oflag=direct conv=notrunc status=none
+  must_fail "the APFS loop device" dd if=/dev/zero of="$LR" bs=4096 count=1 seek=100 oflag=direct conv=notrunc status=none
+  must_fail "the metadata loop device" dd if=/dev/zero of="$LM" bs=4096 count=1 seek=100 oflag=direct conv=notrunc status=none
   if [ -n "$MAT" ]; then
     cmp -s mnt/copied.bin "$MAT" || { echo "FAIL: copied file differs"; exit 1; }
     echo "   hybrid: copied.bin reads back byte-identical next to the referenced file"
   fi
+  umount mnt; dmsetup remove shadow; losetup -d "$LM" "$LR"; sync
+  [ "$(sha256sum < "$RAW")" = "$RAW_SHA" ] || { echo "FAIL: the APFS image changed"; exit 1; }
+  [ "$(sha256sum < meta.img)" = "$META_SHA" ] || { echo "FAIL: the metadata image changed"; exit 1; }
+  echo "   backing images unchanged after unmount (SHA-256 of the APFS image and of the metadata image)"
   echo; echo "PASS: APFS file served read-only via shadow ext4 + dm-linear, byte-exact, zero data copied."
 else
   echo "FAIL: content mismatch"; exit 1
