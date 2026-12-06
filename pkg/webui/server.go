@@ -570,6 +570,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 		jobs.mu.Lock()
 		jobs.cloud = s.cloudFor
 		jobs.cloudActive = s.cloudActive
+		jobs.aiBeatgrid = func() bool { return s.loadUI().AIBeatgrid }
 		jobs.netease = s.neteaseFor
 		jobs.neteaseDirect = s.neteaseDirect
 		jobs.spotifySource = s.spotifySource

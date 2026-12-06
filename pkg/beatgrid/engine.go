@@ -1,0 +1,227 @@
+package beatgrid
+
+import (
+	"errors"
+	"math"
+	"time"
+
+	"github.com/Cd1s/EngineX-OS/pkg/analyzer"
+)
+
+// onsetLag is how much later the 1 kHz onset envelope peaks than the transient start (s);
+// calibrated on synthetic tracks with exact labels (ebg/calibrate_align.py).
+const onsetLag = 0.003
+
+// Options control one analysis. Zero values take defaults.
+type Options struct {
+	Model   *Model // nil: the embedded default model
+	Fit     FitOptions
+	NoAlign bool // skip DSP fine alignment
+	// MinSharpness is the folded-onset peak/mean ratio needed to apply fine alignment (default 2).
+	MinSharpness float64
+	Tick         func() error
+}
+
+// Result is a full engine run.
+type Result struct {
+	Grid   Grid
+	Align  AlignResult
+	Frames int
+	Timing Timing
+}
+
+// Timing records wall time per stage.
+type Timing struct {
+	Frontend, Model, Fit, Align time.Duration
+}
+
+// ErrNoGrid means the engine found no usable beat structure (the caller keeps its fallback).
+var ErrNoGrid = errors.New("beatgrid: no usable beat grid")
+
+// Analyze runs frontend, network, fitter and fine alignment on mono audio.
+func Analyze(samples []float32, sr int, opt Options) (*Result, error) {
+	m := opt.Model
+	if m == nil {
+		var err error
+		if m, err = DefaultModel(); err != nil {
+			return nil, err
+		}
+	}
+	tick := opt.Tick
+	if tick == nil {
+		tick = func() error { return nil }
+	}
+	if opt.MinSharpness <= 0 {
+		opt.MinSharpness = 2
+	}
+	res := &Result{}
+	t0 := time.Now()
+	mel, T, err := LogMel(samples, sr, tick)
+	if err != nil {
+		return nil, err
+	}
+	res.Frames = T
+	t1 := time.Now()
+	beat, down, err := m.Forward(mel, T, tick)
+	if err != nil {
+		return nil, err
+	}
+	mel = nil
+	t2 := time.Now()
+	dur := float64(len(samples)) / float64(sr)
+	g := Fit(beat, down, dur, opt.Fit)
+	t3 := time.Now()
+	res.Timing = Timing{Frontend: t1.Sub(t0), Model: t2.Sub(t1), Fit: t3.Sub(t2)}
+	if g.Mode == "none" || len(g.Beats) < 8 {
+		res.Grid = g
+		return res, ErrNoGrid
+	}
+	if g.Mode == "constant" {
+		snapConstant(&g, dur)
+	}
+	if !opt.NoAlign {
+		if err := tick(); err != nil {
+			return nil, err
+		}
+		env := onsetEnvelope(samples, sr)
+		off, sharp := alignOffset(env, g.Beats)
+		res.Align = AlignResult{Measured: off, Sharpness: sharp}
+		if sharp >= opt.MinSharpness {
+			shift := math.Max(-alignMax, math.Min(alignMax, off-onsetLag))
+			res.Align.Shift, res.Align.Applied = shift, true
+			shiftGrid(&g, shift, dur)
+		}
+		res.Timing.Align = time.Since(t3)
+	}
+	res.Grid = g
+	return res, nil
+}
+
+// snapConstant rounds a constant tempo to an integer BPM when that moves no beat inside the
+// track by more than 5 ms (most electronic music is produced at integer tempi).
+func snapConstant(g *Grid, dur float64) {
+	if len(g.Markers) != 2 || g.BPM <= 0 {
+		return
+	}
+	r := math.Round(g.BPM)
+	if r == g.BPM {
+		return
+	}
+	P, Pr := 60/g.BPM, 60/r
+	// anchor on the first downbeat (beat 0), the grid's reference in the middle of the evidence
+	t0 := g.Markers[0].Time + float64(-g.Markers[0].Beat)*P
+	nBeats := dur / P
+	if math.Abs(Pr-P)*nBeats > 0.005 {
+		return
+	}
+	// re-anchor at the centre of the track to halve the worst-case displacement
+	kc := math.Round((dur/2 - t0) / P)
+	tc := t0 + kc*P
+	for i := range g.Markers {
+		g.Markers[i].Time = tc + float64(int64(g.Markers[i].Beat)-int64(kc))*Pr
+	}
+	for i, b := range g.Beats {
+		k := math.Round((b - t0) / P)
+		g.Beats[i] = tc + (k-kc)*Pr
+	}
+	for i, b := range g.Downbeats {
+		k := math.Round((b - t0) / P)
+		g.Downbeats[i] = tc + (k-kc)*Pr
+	}
+	g.BPM = r
+}
+
+func shiftGrid(g *Grid, s, dur float64) {
+	for i := range g.Markers {
+		g.Markers[i].Time += s
+	}
+	keep := func(x []float64) []float64 {
+		out := x[:0]
+		for _, v := range x {
+			if v+s >= 0 && v+s <= dur {
+				out = append(out, v+s)
+			}
+		}
+		return out
+	}
+	g.Beats = keep(g.Beats)
+	g.Downbeats = keep(g.Downbeats)
+}
+
+// BeatMarkers converts the grid to Engine beatData anchors (analyzer.BeatMarker, sample offsets).
+// A fluid grid's collinear runs are merged (within 0.5 ms) to keep beatData small.
+func (g Grid) BeatMarkers(sr int) []analyzer.BeatMarker {
+	ms := g.Markers
+	if g.Mode == "fluid" && len(ms) > 2 {
+		ms = simplify(ms, 0.0005)
+	}
+	out := make([]analyzer.BeatMarker, len(ms))
+	for i, m := range ms {
+		out[i] = analyzer.BeatMarker{SampleOffset: m.Time * float64(sr), BeatNumber: m.Beat}
+		if i+1 < len(ms) {
+			out[i].NumBeats = int32(ms[i+1].Beat - m.Beat)
+		}
+	}
+	return out
+}
+
+// simplify drops interior anchors whose removal moves no beat by more than tol seconds.
+func simplify(ms []Marker, tol float64) []Marker {
+	out := []Marker{ms[0]}
+	i := 0
+	for i < len(ms)-1 {
+		j := i + 1
+		for j+1 < len(ms) {
+			a, b := ms[i], ms[j+1]
+			ok := true
+			for k := i + 1; k <= j; k++ {
+				lin := a.Time + (b.Time-a.Time)*float64(ms[k].Beat-a.Beat)/float64(b.Beat-a.Beat)
+				if math.Abs(lin-ms[k].Time) > tol {
+					ok = false
+					break
+				}
+			}
+			if !ok {
+				break
+			}
+			j++
+		}
+		out = append(out, ms[j])
+		i = j
+	}
+	return out
+}
+
+// Refine replaces res's BPM and beatgrid with the engine's when it finds a valid grid and leaves
+// res untouched otherwise (the current analyzer stays the fallback). It never touches cues, loops,
+// key or waveforms. used reports whether the AI grid was applied.
+func Refine(a *analyzer.Audio, res *analyzer.Result, opt Options) (used bool, r *Result, err error) {
+	if a == nil || res == nil || a.SampleRate <= 0 {
+		return false, nil, errors.New("beatgrid: no audio")
+	}
+	r, err = Analyze(a.Samples, a.SampleRate, opt)
+	if err != nil {
+		if errors.Is(err, ErrNoGrid) {
+			return false, r, nil
+		}
+		return false, r, err
+	}
+	g := r.Grid
+	ms := g.BeatMarkers(a.SampleRate)
+	if len(ms) < 2 || !(g.BPM > 0) || math.IsInf(g.BPM, 0) {
+		return false, r, nil
+	}
+	for i := 1; i < len(ms); i++ {
+		if !(ms[i].SampleOffset > ms[i-1].SampleOffset) || ms[i].BeatNumber <= ms[i-1].BeatNumber {
+			return false, r, nil
+		}
+	}
+	res.BPM = math.Round(g.BPM*100) / 100
+	if len(g.Downbeats) > 0 {
+		res.FirstBeat = g.Downbeats[0]
+	} else {
+		res.FirstBeat = g.Beats[0]
+	}
+	res.Beatgrid = ms
+	return true, r, nil
+}

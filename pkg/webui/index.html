@@ -157,6 +157,7 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <div class="setting"><div class="txt"><b data-i18n="tEcho"></b><span class="sub" data-i18n="sEcho"></span></div><label class="sw"><input type="checkbox" data-toggle="upfaderEcho"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tLimiter"></b><span class="sub" data-i18n="sLimiter"></span></div><label class="sw"><input type="checkbox" data-toggle="masterLimiter"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tGain"></b><span class="sub" data-i18n="sGain"></span></div><label class="sw"><input type="checkbox" data-toggle="autoGain"><span></span></label></div>
+  <div class="setting"><div class="txt"><b data-i18n="tAIGrid"></b><span class="sub" data-i18n="sAIGrid"></span></div><label class="sw"><input type="checkbox" data-toggle="aiBeatgrid"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tPhonoA"></b><span class="sub" data-i18n="sPhono"></span></div><select id="phonoA" data-i18n-aria="tPhonoA"><option value="line" data-i18n="phonoLine"></option><option value="2mv">Phono 2 mV</option><option value="5mv">Phono 5 mV</option><option value="10mv">Phono 10 mV</option><option value="20mv">Phono 20 mV</option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tPhonoB"></b><span class="sub" data-i18n="sPhono"></span></div><select id="phonoB" data-i18n-aria="tPhonoB"><option value="line" data-i18n="phonoLine"></option><option value="2mv">Phono 2 mV</option><option value="5mv">Phono 5 mV</option><option value="10mv">Phono 10 mV</option><option value="20mv">Phono 20 mV</option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tRestoreBpm"></b><span class="sub" data-i18n="sRestoreBpm"></span></div><label class="sw"><input type="checkbox" data-toggle="restoreBpmOnUnsync"><span></span></label></div>
@@ -329,6 +330,8 @@ tLimiter:['Master soft clipper','0dB 防破音软限幅','0dB 防破音軟限幅
 sLimiter:['Stops clipping at the master output; applies right away','防止主输出削波，立即生效','防止主輸出削波，立即生效','Evita la saturación en la salida master; se aplica al instante'],
 tGain:['Auto-Gain 0 dB','自动增益 0 dB 归一化','自動增益 0 dB 正規化','Ganancia automática 0 dB'],
 sGain:['Lifts quiet tracks smoothly towards about -4.4 dBFS (up to +9 dB), with clip protection','把偏小的歌平滑提到约 -4.4 dBFS（最多 +9 dB），包含防削波保护','把偏小的歌平滑提到約 -4.4 dBFS（最多 +9 dB），包含防削波保護','Eleva suavemente las pistas silenciosas hacia aproximadamente -4,4 dBFS (hasta +9 dB), con protección contra recortes'],
+tAIGrid:['AI Beatgrid','AI 节拍网格','AI 節拍網格','Beatgrid con IA'],
+sAIGrid:['Tracks EngineX downloads or streams get an AI-analysed BPM, a bar-aligned grid and, for live recordings, a fluid grid; locked grids are never changed','EngineX 下载或串流导入的曲目用 AI 分析 BPM、按小节对齐的节拍网格，现场录音用流动网格；已锁定的网格不会被改动','EngineX 下載或串流匯入的曲目用 AI 分析 BPM、按小節對齊的節拍網格，現場錄音用流動網格；已鎖定的網格不會被改動','Las pistas que EngineX descarga o transmite reciben BPM analizado con IA, una cuadrícula alineada al compás y, en grabaciones en vivo, una cuadrícula fluida; las cuadrículas bloqueadas nunca se cambian'],
 tPhonoA:['Layer A Output','Layer A 输出模式','Layer A 輸出模式','Salida Layer A'],
 tPhonoB:['Layer B Output','Layer B 输出模式','Layer B 輸出模式','Salida Layer B'],
 sPhono:['Inverse-RIAA PHONO level on Gen-1 players (SC5000/SC6000). Connect RCA to mixer PHONO input with amplifier muted first; Safe Mode or stock firmware restores full 2 Vrms Line level!','第一代独立播放器（SC5000/SC6000）反 RIAA 唱放输出。请先关闭功放再将 RCA 接入混音台 PHONO 输入；进入安全模式或刷回原厂固件将恢复 2 Vrms LINE 全电平输出！','第一代獨立播放器（SC5000/SC6000）反 RIAA 唱放輸出。請先關閉功放再將 RCA 接入混音台 PHONO 輸入；進入安全模式或刷回原廠韌體將恢復 2 Vrms LINE 全電平輸出！','Salida PHONO con inversa RIAA en reproductores Gen-1 (SC5000/SC6000). Conecta RCA a la entrada PHONO del mezclador con el amplificador silenciado primero; el Modo Seguro o el firmware original restauran el nivel Line de 2 Vrms.'],
@@ -769,7 +772,7 @@ for(let i=1;i<=4;i++){
  for(const n of MIXSTREAM_FX){const o=document.createElement('option');o.value=o.textContent=n;$('mixstreamFx'+i).append(o)}
  for(const [v,k] of PAD_MODES){const o=document.createElement('option');o.value=v;o.dataset.i18n=k;o.textContent=t(k);$('padModeSlot'+i).append(o)}
 }
-const toggleKeys=['upfaderEcho','masterLimiter','autoGain','jogInvertLeft','jogInvertRight','omniSource','prolinkShare','sdHighSpeed','driveProtect'];
+const toggleKeys=['upfaderEcho','masterLimiter','autoGain','aiBeatgrid','jogInvertLeft','jogInvertRight','omniSource','prolinkShare','sdHighSpeed','driveProtect'];
 let lastHttps=null;
 function showUI(v){lastUI=v;
  for(const name of ['googledrive','onedrive'])document.querySelector('[data-provider="'+name+'"]').style.display=(v.cloudAvailable||[]).includes(name)?'':'none';
