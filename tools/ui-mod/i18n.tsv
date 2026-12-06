@@ -872,6 +872,15 @@ Slow	慢	慢	Lento
 Fastest	最快	最快	Muy rápido
 Color FX Button	Color FX 触发按键	Color FX 觸發按鍵	Botón Color FX
 Color FX plays on the chosen Sweep FX button only; All = any button	Color FX 只在所选的滤波效果按键上生效；全部 = 任意按键	Color FX 只在所選的濾波效果按鍵上生效；全部 = 任意按鍵	Color FX solo suena en el botón FX de barrido elegido; Todos = cualquier botón
+Global Color FX Style	全局 Color FX 风格	全域 Color FX 風格	Estilo Color FX global
+Per Sweep FX	按滤波效果按键	依濾波效果按鍵	Por botón Sweep FX
+Sweep FX Button	滤波效果按键	濾波效果按鍵	Botón Sweep FX
+Style for %1	%1 键的风格	%1 鍵的風格	Estilo para %1
+Color FX: Filter	Color FX：Filter 键	Color FX：Filter 鍵	Color FX: botón Filter
+Color FX: Noise	Color FX：Noise 键	Color FX：Noise 鍵	Color FX: botón Noise
+Color FX: Echo	Color FX：Echo 键	Color FX：Echo 鍵	Color FX: botón Echo
+Color FX: Wash	Color FX：Wash 键	Color FX：Wash 鍵	Color FX: botón Wash
+Color FX: Reverb	Color FX：Reverb 键	Color FX：Reverb 鍵	Color FX: botón Reverb
 Offline Library	离线曲库	離線曲庫	Biblioteca sin conexión
 All Cached Tracks	全部已缓存曲目	全部已快取曲目	Todas las pistas en caché
 Refresh	刷新	重新整理	Actualizar

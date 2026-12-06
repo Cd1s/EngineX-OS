@@ -4812,6 +4812,46 @@ SERVICES_MAIN = """
 	}
 	property string scPioneerFx: "off"
 	property string scColorFxSlot: "all"
+	// Color FX Button = Per Sweep FX (color_fx_slot=per_sweep): each Sweep FX button plays its own style
+	// (pioneer_fx_<type>= in settings.conf, engine_ui_hook.c color_fx_route.h), Off by default; pioneer_fx= is kept
+	// but not played. Any other Color FX Button: pioneer_fx= on that button, the per-button styles not played.
+	property string scPioneerFxFilter: "off"
+	property string scPioneerFxNoise: "off"
+	property string scPioneerFxEcho: "off"
+	property string scPioneerFxWash: "off"
+	property string scPioneerFxReverb: "off"
+	readonly property bool scCfxPerSweep: scColorFxSlot === "per_sweep"
+	// The Sweep FX buttons each model really has (official manuals), in the Color FX Button order. Only those are offered, in
+	// the Color FX Button row (Playback + Control Center popup), the per-button rows and "Style for <button>". "echo" is the
+	// stock "Dub Echo" (hook: CFX_TYPE_ECHO). PRIME 4 / 4+, SC LIVE 4 / 2: Filter, Echo, Noise, Wash Out. PRIME 4 G2 (JP24):
+	// Filter, Noise, Wash, Reverb (no Echo). SYSTEM ONE (RMZ2): Filter, Noise, Wash, Reverb, Dub Echo. PRIME GO / GO+: Filter
+	// and Wash Out. PRIME 2: the Filter knob only. Any other board keeps the four buttons offered before. A saved
+	// color_fx_slot / pioneer_fx_<type> of a button the board lacks stays as it is (readout hidden, no button lit); the hook plays it.
+	readonly property var scCfxTypesByBoard: ({"JC11": ["filter", "noise", "echo", "wash"], "JC11S": ["filter", "noise", "echo", "wash"], "JP21": ["filter", "noise", "echo", "wash"], "JP20": ["filter", "noise", "echo", "wash"], "JP24": ["filter", "noise", "wash", "reverb"], "RMZ2": ["filter", "noise", "echo", "wash", "reverb"], "JP11": ["filter", "wash"], "JP11S": ["filter", "wash"], "JC16": ["filter"]})
+	// Every value a settings.conf / the web console may carry, whatever the board (the readers below accept all of them).
+	readonly property var scCfxSlotIdsAll: ["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"]
+	readonly property var scCfxTypeIds: scCfxTypesByBoard[scBoard] !== undefined ? scCfxTypesByBoard[scBoard] : ["filter", "noise", "echo", "wash"]
+	readonly property var scCfxTypeLabels: scCfxTypeIds.map(function(t) { return t.charAt(0).toUpperCase() + t.slice(1) })
+	readonly property var scCfxSlotIds: ["all", "per_sweep"].concat(scCfxTypeIds)
+	readonly property var scCfxSlotLabels: ["All", "Per Sweep FX"].concat(scCfxTypeLabels)
+	readonly property var scCfxStyleIds: ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
+	readonly property var scCfxStyleLabels: ["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter"]
+	function scCfxOverride(type) {
+		return type === "filter" ? scPioneerFxFilter : type === "noise" ? scPioneerFxNoise : type === "echo" ? scPioneerFxEcho
+			: type === "wash" ? scPioneerFxWash : type === "reverb" ? scPioneerFxReverb : "off"
+	}
+	// Anything but a style is off, as in the hook: unknown text, and the global value of earlier test builds.
+	function scSetCfxOverride(type, val) {
+		const v = scCfxStyleIds.indexOf(val) >= 0 ? val : "off"
+		if (type === "filter") scPioneerFxFilter = v
+		else if (type === "noise") scPioneerFxNoise = v
+		else if (type === "echo") scPioneerFxEcho = v
+		else if (type === "wash") scPioneerFxWash = v
+		else if (type === "reverb") scPioneerFxReverb = v
+	}
+	// pioneerFxFilter=... query key for a Sweep FX type.
+	function scCfxOverrideKey(type) { return "pioneerFx" + type.charAt(0).toUpperCase() + type.slice(1) }
+	function scCfxStyleLabel(id) { return scCfxStyleLabels[Math.max(0, scCfxStyleIds.indexOf(id))] }
 	property string scFxTimeMode: "beats"
 	property int scFxTimeMs: 500
 	property int scFxSelectTimeoutMs: 3000
@@ -6059,7 +6099,8 @@ SERVICES_MAIN = """
 			}
 			else if (key === "stemsEqMode") scStemsEqMode = on
 			else if (key === "pioneerFx") scPioneerFx = val || "off"
-			else if (key === "colorFxSlot") { if (["all", "filter", "echo", "wash", "noise", "reverb"].indexOf(val) >= 0) scColorFxSlot = val }
+			else if (key === "colorFxSlot") { if (["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"].indexOf(val) >= 0) scColorFxSlot = val }
+			else if (/^pioneerFx(Filter|Noise|Echo|Wash|Reverb)$/.test(key)) scSetCfxOverride(key.slice(9).toLowerCase(), val)
 			else if (key === "fxTimeMode") scFxMsApply(val, scFxTimeMs)
 			else if (key === "fxTimeMs") scFxMsApply(scFxTimeMode, val)
 			else if (key === "fxSelectTimeoutMs") { const t = parseInt(val); if (!isNaN(t) && [0, 1500, 3000, 5000, 8000].indexOf(t) >= 0) scFxSelectTimeoutMs = t }
@@ -6680,8 +6721,13 @@ SERVICES_MAIN = """
 			else if (v.fx_knob_step !== undefined) { const s = parseInt(v.fx_knob_step); if (!isNaN(s) && [1, 2, 3, 4, 6].indexOf(s) >= 0) scFxKnobStep = s }
 			if (v.pioneerFx !== undefined) scPioneerFx = v.pioneerFx || "off"
 			else if (v.pioneer_fx !== undefined) scPioneerFx = v.pioneer_fx || "off"
-			if (v.colorFxSlot !== undefined) { if (["all", "filter", "echo", "wash", "noise", "reverb"].indexOf(v.colorFxSlot) >= 0) scColorFxSlot = v.colorFxSlot }
-			else if (v.color_fx_slot !== undefined) { if (["all", "filter", "echo", "wash", "noise", "reverb"].indexOf(v.color_fx_slot) >= 0) scColorFxSlot = v.color_fx_slot }
+			if (v.colorFxSlot !== undefined) { if (["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"].indexOf(v.colorFxSlot) >= 0) scColorFxSlot = v.colorFxSlot }
+			else if (v.color_fx_slot !== undefined) { if (["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"].indexOf(v.color_fx_slot) >= 0) scColorFxSlot = v.color_fx_slot }
+			for (const t of ["filter", "noise", "echo", "wash", "reverb"]) {
+				const ck = "pioneerFx" + t.charAt(0).toUpperCase() + t.slice(1)
+				const ov = v[ck] !== undefined ? v[ck] : v["pioneer_fx_" + t]
+				if (ov !== undefined) scSetCfxOverride(t, ov)
+			}
 			if (v.debugTelemetry !== undefined) scShadowDebug = !!v.debugTelemetry
 			else if (v.debug_telemetry !== undefined) scShadowDebug = v.debug_telemetry === "1" || v.debug_telemetry === 1 || v.debug_telemetry === true
 		}
@@ -6763,6 +6809,7 @@ SERVICES_MAIN = """
 		root.scRollHideTriplets = false
 		root.scPadModeSlots = ["Default", "Default", "Default", "Default"]
 		root.scShadowDebug = false
+		root.scPioneerFxFilter = root.scPioneerFxNoise = root.scPioneerFxEcho = root.scPioneerFxWash = root.scPioneerFxReverb = "off" // only styles are saved
 		let searchFields = ["song", "artist"]
 		let restoreBpm = false // assigned once below: no Off/On blink on the controller's centre LED
 		for (const line of (text || "").split("\\n")) {
@@ -6804,7 +6851,8 @@ SERVICES_MAIN = """
 			else if (key === "fx_select_timeout_ms") { const t = parseInt(val); if (!isNaN(t) && [0, 1500, 3000, 5000, 8000].indexOf(t) >= 0) root.scFxSelectTimeoutMs = t }
 			else if (key === "fx_knob_step") { const s = parseInt(val); if (!isNaN(s) && [1, 2, 3, 4, 6].indexOf(s) >= 0) root.scFxKnobStep = s }
 			else if (key === "pioneer_fx") root.scPioneerFx = val || "off"
-			else if (key === "color_fx_slot") { if (["all", "filter", "echo", "wash", "noise", "reverb"].indexOf(val) >= 0) root.scColorFxSlot = val }
+			else if (key === "color_fx_slot") { if (["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"].indexOf(val) >= 0) root.scColorFxSlot = val }
+			else if (/^pioneer_fx_(filter|noise|echo|wash|reverb)$/.test(key)) root.scSetCfxOverride(key.slice(11), val)
 			else if (key === "debug_telemetry") root.scShadowDebug = val === "1" || val === "true"
 			else if (key === "search_fields") {
 				const sf = val.split(",").map(s => s.trim()).filter(Boolean)
@@ -8631,6 +8679,30 @@ DISPLAY_ENTRIES = """
 """
 
 # User Profile -> Playback: audio DSP and playback.
+# Profile -> Playback: one Color FX row per Sweep FX button (pioneer_fx_<type>=), in the Color FX Button order: Off or
+# a style, played on that button when Color FX Button is Per Sweep FX (color_fx_slot=per_sweep). Shown with the hook's
+# Color FX marker, greyed out (values kept, not clickable) with any other Color FX Button; only the Sweep FX buttons the
+# board has (scCfxTypeIds).
+CFX_OVERRIDE_TYPES = (("filter", "Filter"), ("noise", "Noise"), ("echo", "Echo"), ("wash", "Wash"), ("reverb", "Reverb"))
+
+
+def cfx_override_entry(type_id, label):
+    gate = f' && root.scCfxTypeIds.indexOf("{type_id}") >= 0'
+    return f"""
+		EntryBase.ListEntry {{
+			objectName: "EngineX_ColorFx_{label}"
+			text: "Color FX: {label}"
+			visible: root.scColorFxAvailable{gate} && !root.scOff("dsp-guards")
+			enabled: root.scCfxPerSweep
+			readonly property var ids: root.scCfxStyleIds
+			values: ["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scCfxOverride("{type_id}")))]
+			onSelected: function(index) {{ if (root.scCfxPerSweep) root.scCall(root.scCfxOverrideKey("{type_id}") + "=" + ids[index]) }}
+		}},"""
+
+
+CFX_OVERRIDE_ENTRIES = "".join(cfx_override_entry(t, l) for t, l in CFX_OVERRIDE_TYPES) + "\n"
+
 PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsync", "restoreBpmOnUnsync")
     + switch_entry("Master Soft Clipper", "scMasterLimiter", "masterLimiter", '\t\t\tvisible: !root.scOff("dsp-guards")\n')
     + switch_entry("Auto-Gain", "scAutoGain", "autoGain", '\t\t\tvisible: !root.scOff("dsp-guards")\n') + """
@@ -8663,23 +8735,27 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
     + switch_entry("Fader Echo", "scUpfaderEcho", "upfaderEcho", '\t\t\tvisible: root.scHasMixer && !root.scHasStockTransitionTile && !root.scHasHardwareFaderFxButtons && !root.scOff("dsp-guards")\n')
     + switch_entry("Stems EQ Mode", "scStemsEqMode", "stemsEqMode", '\t\t\tvisible: root.scHasStemsEq && !root.scOff("stems-eq")\n') + """
 		EntryBase.ListEntry {
-			text: "Color FX Style"
-			// Played by each channel's filter knob; shown only where the hook installed that (its ready marker).
-			visible: root.scColorFxAvailable && !root.scOff("dsp-guards")
-			readonly property var ids: ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
-			values: ["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter"]
-			currentValue: values[Math.max(0, ids.indexOf(root.scPioneerFx))]
-			onSelected: function(index) { root.scCall("pioneerFx=" + ids[index]) }
-		},
-		EntryBase.ListEntry {
 			text: "Color FX Button"
-			visible: root.scColorFxAvailable && root.scPioneerFx !== "off" && !root.scOff("dsp-guards")
-			readonly property var ids: ["all", "filter", "echo", "wash", "noise", "reverb"]
-			values: ["All", "Filter", "Echo", "Wash", "Noise", "Reverb"]
-			currentValue: values[Math.max(0, ids.indexOf(root.scColorFxSlot))]
+			// Always offered with Color FX: Per Sweep FX needs no global style. Only the Sweep FX buttons the board has (scCfxSlotIds); a saved
+			// button the board lacks lights no button.
+			visible: root.scColorFxAvailable && !root.scOff("dsp-guards")
+			readonly property var ids: root.scCfxSlotIds
+			values: root.scCfxSlotLabels
+			currentValue: ids.indexOf(root.scColorFxSlot) >= 0 ? values[ids.indexOf(root.scColorFxSlot)] : ""
 			onSelected: function(index) { root.scCall("colorFxSlot=" + ids[index]) }
 		},
 		EntryBase.ListEntry {
+			text: "Global Color FX Style"
+			// Played by each channel's filter knob; shown only where the hook installed that (its ready marker).
+			// With Color FX Button = Per Sweep FX it is not played: greyed out, showing Off; pioneer_fx= is kept.
+			visible: root.scColorFxAvailable && !root.scOff("dsp-guards")
+			enabled: !root.scCfxPerSweep
+			readonly property var ids: ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
+			values: ["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter"]
+			currentValue: root.scCfxPerSweep ? "Off" : values[Math.max(0, ids.indexOf(root.scPioneerFx))]
+			onSelected: function(index) { if (!root.scCfxPerSweep) root.scCall("pioneerFx=" + ids[index]) }
+		},"""
+    + CFX_OVERRIDE_ENTRIES + """		EntryBase.ListEntry {
 			text: "PX Delay Time Mode"
 			visible: root.scHasPxDelay && !root.scOff("dsp-guards")
 			entryWidth: 232 // two long labels in every language ("Predeterminado (desactivado)"): the 136 px default made them run into each other
@@ -9512,8 +9588,10 @@ SYNC_TILE = """
 		}
 """
 
-# Control Center: quick Pioneer-style Color FX switcher (prev/next + full picker Popup with trigger button selector)
-# so DJs can switch Color FX styles and trigger buttons from the pull-down drawer without entering Settings.
+# Control Center: quick Pioneer-style Color FX switcher (prev/next + full picker Popup with the Color FX Button selector)
+# so DJs can switch Color FX styles and trigger buttons from the pull-down drawer without entering Settings. With
+# Color FX Button = Per Sweep FX the popup sets one Sweep FX button's style at a time (tap a button, then a style), and
+# the tile's < > step the style of the button selected there.
 COLOR_FX_TILE = """
 		Rectangle {
 			id: scColorFxTile
@@ -9523,19 +9601,33 @@ COLOR_FX_TILE = """
 			height: 104
 			radius: 16
 			color: Style.surface03Color
-			readonly property var styleIds: ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
-			readonly property var styleLabels: ["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter"]
-			readonly property var slotIds: ["all", "filter", "echo", "wash", "noise", "reverb"]
-			readonly property var slotLabels: ["All", "Filter", "Echo", "Wash", "Noise", "Reverb"]
-			readonly property int curIdx: Math.max(0, styleIds.indexOf(root.scPioneerFx))
-			readonly property int curSlotIdx: Math.max(0, slotIds.indexOf(root.scColorFxSlot))
-			readonly property bool activeOn: root.scPioneerFx !== "off"
+			readonly property var styleIds: root.scCfxStyleIds // ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
+			readonly property var styleLabels: root.scCfxStyleLabels
+			readonly property var slotIds: root.scCfxSlotIds // ["all", "per_sweep", "filter", "noise", "echo", "wash"(, "reverb")]
+			readonly property var slotLabels: root.scCfxSlotLabels
+			readonly property bool perSweep: root.scCfxPerSweep
+			// Per Sweep FX: the Sweep FX button whose style the popup's style grid and the tile's < > set (not saved).
+			property string selType: "filter"
+			readonly property string selTypeId: root.scCfxTypeIds.indexOf(selType) >= 0 ? selType : "filter"
+			readonly property string shownStyle: perSweep ? root.scCfxOverride(selTypeId) : root.scPioneerFx
+			readonly property int curIdx: Math.max(0, styleIds.indexOf(shownStyle))
+			readonly property int curSlotIdx: slotIds.indexOf(root.scColorFxSlot) // -1: reverb saved on a board without it
+			readonly property bool activeOn: shownStyle !== "off"
+			// Lit buttons: light cyan with dark text (8.4:1, pressed 5.4:1; white on it was 2.1:1), the others dark with white text.
+			readonly property color selColor: "#00c3e3"
+			readonly property color selPressedColor: "#009bb5"
+			readonly property color selTextColor: "#0b1a1f"
 			onVisibleChanged: if (!visible && scCfxPopup.opened) scCfxPopup.close()
 			Component.onDestruction: if (scCfxPopup.opened) scCfxPopup.close()
+			function scTypeLabel(typeId) { return root.scCfxTypeLabels[Math.max(0, root.scCfxTypeIds.indexOf(typeId))] }
+			// The global style, or with Per Sweep FX the selected Sweep FX button's style.
+			function scSetStyle(id) {
+				if (perSweep) root.scCall(root.scCfxOverrideKey(selTypeId) + "=" + id)
+				else root.scCall("pioneerFx=" + id)
+			}
 			function scStepStyle(delta) {
 				const n = styleIds.length
-				const next = (curIdx + delta + n) % n
-				root.scCall("pioneerFx=" + styleIds[next])
+				scSetStyle(styleIds[(curIdx + delta + n) % n])
 			}
 			Item {
 				x: 14
@@ -9550,14 +9642,15 @@ COLOR_FX_TILE = """
 					color: Style.font01Color
 				}
 				Text {
+					objectName: "ControlCenter_ColorFx_SlotReadout"
 					anchors.right: parent.right
 					anchors.verticalCenter: parent.verticalCenter
-					objectName: "ControlCenter_ColorFx_SlotReadout"
-					visible: scColorFxTile.activeOn
+					// Hidden when the saved button is not offered here (Reverb on a board without it).
+					visible: scColorFxTile.curSlotIdx >= 0 && (scColorFxTile.perSweep || scColorFxTile.activeOn)
 					width: Math.min(implicitWidth, parent.width - 84)
 					horizontalAlignment: Text.AlignRight
 					elide: Text.ElideRight
-					text: root.scT("Sweep FX") + ": " + root.scT(scColorFxTile.slotLabels[scColorFxTile.curSlotIdx])
+					text: scColorFxTile.perSweep ? root.scT("Per Sweep FX") : root.scT("Sweep FX") + ": " + root.scT(scColorFxTile.slotLabels[Math.max(0, scColorFxTile.curSlotIdx)])
 					font.pixelSize: 13
 					font.bold: true
 					color: "#00c3e3"
@@ -9591,7 +9684,8 @@ COLOR_FX_TILE = """
 					width: scColorFxTile.width - 24 - 88 + 2
 					height: 56
 					z: 1
-					color: scColorFxTile.activeOn ? (cfxPickTap.pressed ? "#009bb5" : "#00c3e3") : (cfxPickTap.pressed ? "#6a6a6a" : "#4a4a4a")
+					readonly property color ink: scColorFxTile.activeOn ? scColorFxTile.selTextColor : "#ffffff"
+					color: scColorFxTile.activeOn ? (cfxPickTap.pressed ? scColorFxTile.selPressedColor : scColorFxTile.selColor) : (cfxPickTap.pressed ? "#6a6a6a" : "#4a4a4a")
 					border { width: 1; color: "#a8a8a8" }
 					Row {
 						anchors.centerIn: parent
@@ -9601,9 +9695,10 @@ COLOR_FX_TILE = """
 							anchors.verticalCenter: parent.verticalCenter
 							horizontalAlignment: Text.AlignHCenter
 							elide: Text.ElideRight
-							text: root.scT(scColorFxTile.styleLabels[scColorFxTile.curIdx])
+							// Per Sweep FX: "<button>: <style>" of the button selected in the popup, which < > step.
+							text: (scColorFxTile.perSweep ? root.scT(scColorFxTile.scTypeLabel(scColorFxTile.selTypeId)) + ": " : "") + root.scT(scColorFxTile.styleLabels[scColorFxTile.curIdx])
 							font: Style.fontH4
-							color: "#ffffff"
+							color: cfxPicker.ink
 						}
 						Item {
 							width: 10
@@ -9614,7 +9709,7 @@ COLOR_FX_TILE = """
 								width: 7
 								height: 7
 								rotation: 45
-								color: "#ffffff"
+								color: cfxPicker.ink
 								anchors.horizontalCenter: parent.horizontalCenter
 								y: -4
 							}
@@ -9645,13 +9740,18 @@ COLOR_FX_TILE = """
 					}
 				}
 			}
+			// Color FX Button first (it decides what the rest sets), then either the global style, or with Per Sweep FX
+			// the Sweep FX buttons (tap one to select it) and the style of the selected one.
 			Popup {
 				id: scCfxPopup
 				objectName: "ControlCenter_ColorFx_Popup"
 				parent: root
 				anchors.centerIn: parent
 				width: Math.min((parent && parent.width > 0 ? parent.width : 800) - 48, 640)
-				padding: 20
+				// 800x480 screens: smaller buttons and gaps, the Per Sweep FX layout stays about 410 px tall.
+				readonly property bool compact: (parent && parent.height > 0 ? parent.height : 800) < 620
+				readonly property int btnH: compact ? 40 : 48
+				padding: compact ? 14 : 20
 				z: typeof ZValues !== "undefined" ? ZValues.Modal : 1000
 				modal: true
 				dim: true
@@ -9662,7 +9762,7 @@ COLOR_FX_TILE = """
 					border { width: 1; color: "#68707c" }
 				}
 				contentItem: Column {
-					spacing: 14
+					spacing: scCfxPopup.compact ? 8 : 12
 					Item {
 						width: parent.width
 						height: 38
@@ -9686,7 +9786,7 @@ COLOR_FX_TILE = """
 							border { width: 1; color: "#707884" }
 							Text {
 								anchors.centerIn: parent
-								text: "\u00d7"
+								text: "×"
 								font: Style.fontH2
 								color: "#ffffff"
 							}
@@ -9699,56 +9799,6 @@ COLOR_FX_TILE = """
 					}
 					Text {
 						width: parent.width
-						text: root.scT("Color FX Style")
-						font: Style.fontH4
-						color: "#b8c0cc"
-					}
-					// Seven styles: Off takes two cells (wide) or the whole row (narrow) so the six effects form even rows of
-					// four+two / three+three instead of a ragged 4+3 / 3+3+1 wrap.
-					Flow {
-						id: cfxStyleGrid
-						width: parent.width
-						readonly property int columns: width >= 500 ? 4 : 3
-						spacing: 10
-						readonly property int cell: Math.floor((width - (columns - 1) * spacing) / columns)
-						Repeater {
-							model: scColorFxTile.styleIds.length
-							Rectangle {
-								objectName: "ControlCenter_ColorFx_Style_" + scColorFxTile.styleIds[index]
-								width: index === 0 ? (cfxStyleGrid.columns === 4 ? cfxStyleGrid.cell * 2 + cfxStyleGrid.spacing : cfxStyleGrid.width) : cfxStyleGrid.cell
-								height: 54
-								radius: 10
-								readonly property bool chosen: root.scPioneerFx === scColorFxTile.styleIds[index]
-								color: chosen ? "#00c3e3" : cfxStyleTap.pressed ? "#5e6570" : "#3a3f48"
-								border { width: 1; color: chosen ? "#7ef0ff" : "#666e7a" }
-								Text {
-									anchors.fill: parent
-									anchors.leftMargin: 6
-									anchors.rightMargin: 6
-									horizontalAlignment: Text.AlignHCenter
-									verticalAlignment: Text.AlignVCenter
-									elide: Text.ElideRight
-									text: root.scT(scColorFxTile.styleLabels[index])
-									font: Style.fontH3
-									color: "#ffffff"
-								}
-								MouseArea {
-									id: cfxStyleTap
-									anchors.fill: parent
-									onClicked: root.scCall("pioneerFx=" + scColorFxTile.styleIds[index])
-								}
-							}
-						}
-					}
-					Rectangle {
-						width: parent.width
-						height: 1
-						color: "#444b55"
-						visible: scColorFxTile.activeOn
-					}
-					Text {
-						width: parent.width
-						visible: scColorFxTile.activeOn
 						text: root.scT("Color FX Button")
 						font: Style.fontH4
 						color: "#b8c0cc"
@@ -9756,18 +9806,17 @@ COLOR_FX_TILE = """
 					Grid {
 						id: cfxSlotGrid
 						width: parent.width
-						visible: scColorFxTile.activeOn
-						columns: width >= 500 ? 6 : 3
+						columns: width >= 500 ? Math.ceil(scColorFxTile.slotIds.length / 2) : 3
 						spacing: 8
 						Repeater {
 							model: scColorFxTile.slotIds.length
 							Rectangle {
 								objectName: "ControlCenter_ColorFx_Slot_" + scColorFxTile.slotIds[index]
 								width: Math.floor((cfxSlotGrid.width - (cfxSlotGrid.columns - 1) * cfxSlotGrid.spacing) / cfxSlotGrid.columns)
-								height: 46
+								height: scCfxPopup.btnH
 								radius: 8
 								readonly property bool chosen: root.scColorFxSlot === scColorFxTile.slotIds[index]
-								color: chosen ? "#00c3e3" : cfxSlotTap.pressed ? "#5e6570" : "#353a42"
+								color: chosen ? (cfxSlotTap.pressed ? scColorFxTile.selPressedColor : scColorFxTile.selColor) : cfxSlotTap.pressed ? "#5e6570" : "#353a42"
 								border { width: 1; color: chosen ? "#7ef0ff" : "#5c6470" }
 								Text {
 									anchors.fill: parent
@@ -9778,7 +9827,7 @@ COLOR_FX_TILE = """
 									elide: Text.ElideRight
 									text: root.scT(scColorFxTile.slotLabels[index])
 									font: Style.fontH4
-									color: "#ffffff"
+									color: parent.chosen ? scColorFxTile.selTextColor : "#ffffff"
 								}
 								MouseArea {
 									id: cfxSlotTap
@@ -9791,11 +9840,111 @@ COLOR_FX_TILE = """
 					Text {
 						objectName: "ControlCenter_ColorFx_SlotHint"
 						width: parent.width
-						visible: scColorFxTile.activeOn
+						visible: !scColorFxTile.perSweep
 						wrapMode: Text.WordWrap
 						text: root.scT("Color FX plays on the chosen Sweep FX button only; All = any button")
 						font.pixelSize: 13
 						color: "#8d96a4"
+					}
+					Text {
+						width: parent.width
+						visible: scColorFxTile.perSweep
+						text: root.scT("Sweep FX Button")
+						font: Style.fontH4
+						color: "#b8c0cc"
+					}
+					// Per Sweep FX: one button per Sweep FX type with what its filter knob plays; a tap selects it.
+					Grid {
+						id: cfxTypeGrid
+						objectName: "ControlCenter_ColorFx_Types"
+						width: parent.width
+						visible: scColorFxTile.perSweep
+						columns: width >= 500 ? root.scCfxTypeIds.length : 2
+						spacing: 8
+						Repeater {
+							model: root.scCfxTypeIds.length
+							Rectangle {
+								readonly property string typeId: root.scCfxTypeIds[index]
+								readonly property string value: root.scCfxOverride(typeId)
+								readonly property bool chosen: scColorFxTile.selTypeId === typeId
+								readonly property color ink: chosen ? scColorFxTile.selTextColor : "#ffffff"
+								objectName: "ControlCenter_ColorFx_Type_" + typeId
+								width: Math.floor((cfxTypeGrid.width - (cfxTypeGrid.columns - 1) * cfxTypeGrid.spacing) / cfxTypeGrid.columns)
+								height: scCfxPopup.btnH + 6
+								radius: 8
+								color: chosen ? (cfxTypeTap.pressed ? scColorFxTile.selPressedColor : scColorFxTile.selColor) : cfxTypeTap.pressed ? "#5e6570" : "#353a42"
+								border { width: chosen || value !== "off" ? 2 : 1; color: chosen ? "#7ef0ff" : value !== "off" ? "#00c3e3" : "#5c6470" }
+								Column {
+									anchors.centerIn: parent
+									width: parent.width - 8
+									Text {
+										width: parent.width
+										horizontalAlignment: Text.AlignHCenter
+										elide: Text.ElideRight
+										text: root.scT(root.scCfxTypeLabels[index]) + ":"
+										font.pixelSize: 13
+										color: parent.parent.ink
+									}
+									Text {
+										width: parent.width
+										horizontalAlignment: Text.AlignHCenter
+										elide: Text.ElideRight
+										text: root.scT(root.scCfxStyleLabel(value))
+										font: Style.fontH4
+										color: parent.parent.ink
+									}
+								}
+								MouseArea {
+									id: cfxTypeTap
+									anchors.fill: parent
+									onClicked: scColorFxTile.selType = typeId
+								}
+							}
+						}
+					}
+					Text {
+						width: parent.width
+						elide: Text.ElideRight
+						text: scColorFxTile.perSweep ? root.scT("Style for %1").replace("%1", root.scT(scColorFxTile.scTypeLabel(scColorFxTile.selTypeId))) : root.scT("Global Color FX Style")
+						font: Style.fontH4
+						color: "#b8c0cc"
+					}
+					// The global style, or with Per Sweep FX the selected button's style (Off + the six styles). Off takes two
+					// cells (wide) or the whole row (narrow) so the six effects form even rows of four+two / three+three.
+					Flow {
+						id: cfxStyleGrid
+						width: parent.width
+						readonly property int columns: width >= 500 ? 4 : 3
+						spacing: 8
+						readonly property int cell: Math.floor((width - (columns - 1) * spacing) / columns)
+						Repeater {
+							model: scColorFxTile.styleIds.length
+							Rectangle {
+								objectName: "ControlCenter_ColorFx_Style_" + scColorFxTile.styleIds[index]
+								width: index === 0 ? (cfxStyleGrid.columns === 4 ? cfxStyleGrid.cell * 2 + cfxStyleGrid.spacing : cfxStyleGrid.width) : cfxStyleGrid.cell
+								height: scCfxPopup.btnH
+								radius: 10
+								readonly property bool chosen: scColorFxTile.shownStyle === scColorFxTile.styleIds[index]
+								color: chosen ? (cfxStyleTap.pressed ? scColorFxTile.selPressedColor : scColorFxTile.selColor) : cfxStyleTap.pressed ? "#5e6570" : "#3a3f48"
+								border { width: 1; color: chosen ? "#7ef0ff" : "#666e7a" }
+								Text {
+									anchors.fill: parent
+									anchors.leftMargin: 6
+									anchors.rightMargin: 6
+									horizontalAlignment: Text.AlignHCenter
+									verticalAlignment: Text.AlignVCenter
+									elide: Text.ElideRight
+									text: root.scT(scColorFxTile.styleLabels[index])
+									font: Style.fontH3
+									color: parent.chosen ? scColorFxTile.selTextColor : "#ffffff"
+								}
+								MouseArea {
+									id: cfxStyleTap
+									anchors.fill: parent
+									onClicked: scColorFxTile.scSetStyle(scColorFxTile.styleIds[index])
+								}
+							}
+						}
 					}
 				}
 			}
@@ -12362,7 +12511,7 @@ def edits(dev: bool):
             ("Display", "TrackOverviewStyle", DISPLAY_ENTRIES),
         ]) + [
             ("Services", "SpotifyEnable", SERVICES_ENTRIES),
-            ("Playback", "KeySyncMode", PLAYBACK_ENTRIES.replace('\n\t\tEntryBase.ListEntry {\n\t\t\ttext: "Color FX Style"', STEMS_EQ_DECKS_ENTRY + '\n\t\tEntryBase.ListEntry {\n\t\t\ttext: "Color FX Style"', 1)),
+            ("Playback", "KeySyncMode", PLAYBACK_ENTRIES.replace('\n\t\tEntryBase.ListEntry {\n\t\t\ttext: "Color FX Button"', STEMS_EQ_DECKS_ENTRY + '\n\t\tEntryBase.ListEntry {\n\t\t\ttext: "Color FX Button"', 1)),
             ("Safety", "KeyAdjust", SAFETY_ENTRIES),
             ("Library", "CollectionBrowseBehavior", LIBRARY_ENTRIES),
         ]},
