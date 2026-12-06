@@ -85,6 +85,32 @@ func analyseOne(system, model, path string) pred {
 		for _, m := range res.Beatgrid {
 			p.Markers = append(p.Markers, marker{m.SampleOffset / float64(a.SampleRate), m.BeatNumber})
 		}
+	case "ebg_path": // what ships: the analyzer, then Refine (DSP hint, fallback to the analyzer's grid)
+		blob, err := os.ReadFile(model)
+		if err != nil {
+			return fail(err)
+		}
+		m, err := beatgrid.LoadModel(blob)
+		if err != nil {
+			return fail(err)
+		}
+		res, err := analyzer.Analyze(a, analyzer.Options{})
+		if err != nil {
+			return fail(err)
+		}
+		used, r, err := beatgrid.Refine(a, res, beatgrid.Options{Model: m})
+		if err != nil {
+			return fail(err)
+		}
+		p.Mode = "fallback"
+		if used {
+			p.Mode = r.Grid.Mode
+		}
+		p.BPM = res.BPM
+		p.Beats, p.Downbeats = expand(res.Beatgrid, a.SampleRate, dur)
+		for _, mk := range res.Beatgrid {
+			p.Markers = append(p.Markers, marker{mk.SampleOffset / float64(a.SampleRate), mk.BeatNumber})
+		}
 	case "ebg", "ebg_noalign":
 		blob, err := os.ReadFile(model)
 		if err != nil {
@@ -119,7 +145,7 @@ func analyseOne(system, model, path string) pred {
 }
 
 func main() {
-	system := flag.String("system", "ebg", "ebg | ebg_noalign | enginex_main")
+	system := flag.String("system", "ebg", "ebg | ebg_noalign | ebg_path | enginex_main")
 	model := flag.String("model", "", "EBGW model file (ebg)")
 	list := flag.String("list", "", "tracks.tsv (track_id, audio path relative to -audio)")
 	audioDir := flag.String("audio", "", "audio directory")

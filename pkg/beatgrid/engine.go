@@ -73,7 +73,7 @@ func Analyze(samples []float32, sr int, opt Options) (*Result, error) {
 	g := Fit(beat, down, dur, opt.Fit)
 	t3 := time.Now()
 	res.Timing = Timing{Frontend: t1.Sub(t0), Model: t2.Sub(t1), Fit: t3.Sub(t2)}
-	if g.Mode == "none" || len(g.Beats) < 8 {
+	if g.Mode == "none" || len(g.Beats) < 8 || !plausible(g, dur, opt.Fit) {
 		res.Grid = g
 		return res, ErrNoGrid
 	}
@@ -96,6 +96,26 @@ func Analyze(samples []float32, sr int, opt Options) (*Result, error) {
 	}
 	res.Grid = g
 	return res, nil
+}
+
+// plausible rejects grids whose tempo is outside the search range or whose beats leave long holes
+// (sparse peaks on material the network does not understand): the analyzer's grid is kept then.
+func plausible(g Grid, dur float64, fo FitOptions) bool {
+	fo.defaults()
+	if !(g.BPM >= fo.BPMLo*0.97 && g.BPM <= fo.BPMHi*1.03) {
+		return false
+	}
+	if g.Mode != "fluid" {
+		return true
+	}
+	ibi := diffs(g.Beats)
+	med := median(ibi)
+	if !(med > 0) || 60/med < fo.BPMLo*0.97 || 60/med > fo.BPMHi*1.03 {
+		return false
+	}
+	span := g.Beats[len(g.Beats)-1] - g.Beats[0]
+	covered := float64(len(g.Beats)-1) * med
+	return span > 0 && covered/span > 0.8 && span > 0.5*dur
 }
 
 // snapConstant rounds a constant tempo to an integer BPM when that moves no beat inside the
@@ -199,6 +219,9 @@ func simplify(ms []Marker, tol float64) []Marker {
 func Refine(a *analyzer.Audio, res *analyzer.Result, opt Options) (used bool, r *Result, err error) {
 	if a == nil || res == nil || a.SampleRate <= 0 {
 		return false, nil, errors.New("beatgrid: no audio")
+	}
+	if opt.Fit.HintBPM == 0 && res.BPM > 0 {
+		opt.Fit.HintBPM, opt.Fit.HintPhase = res.BPM, res.FirstBeat
 	}
 	r, err = Analyze(a.Samples, a.SampleRate, opt)
 	if err != nil {

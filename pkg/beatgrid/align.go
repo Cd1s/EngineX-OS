@@ -13,7 +13,7 @@ import (
 
 const (
 	envRate  = 1000.0 // onset envelope rate (Hz)
-	alignMax = 0.030  // largest correction (s)
+	alignMax = 0.045  // largest correction (s); below a 1/16 note at 174 BPM (86 ms)
 )
 
 // onsetEnvelope returns a 1 kHz onset-strength function of mono audio: the half-wave rectified

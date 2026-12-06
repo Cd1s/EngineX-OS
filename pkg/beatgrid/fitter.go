@@ -40,6 +40,9 @@ type FitOptions struct {
 	ConstTol     float64 // largest 16-beat median residual (s) of on-beat peaks that still counts as constant (default 0.030)
 	ConstFrac    float64 // fraction of 16-beat windows that must hold for a constant grid (default 0.9)
 	ConstRec     float64 // fraction of the network's peaks the constant grid must explain (default 0.5)
+	// HintBPM/HintPhase (s): a DSP tempo and beat phase (the current analyzer's) offered as one more
+	// candidate; it wins only if its grid explains the network's peaks best.
+	HintBPM, HintPhase float64
 }
 
 func (o *FitOptions) defaults() {
@@ -428,6 +431,9 @@ func Fit(beatAct, downAct []float32, duration float64, opt FitOptions) Grid {
 			}
 		}
 		periods = append(periods, pc{median(diffs(pt)), pt[strongest]})
+	}
+	if opt.HintBPM > 0 && !math.IsInf(opt.HintBPM, 0) {
+		periods = append(periods, pc{60 / opt.HintBPM, opt.HintPhase})
 	}
 	a0, a1 := pt[0]-0.5, pt[len(pt)-1]+0.5
 	bestF, P, phase, rec, prec := -1.0, 0.0, 0.0, 0.0, 0.0
