@@ -85,6 +85,34 @@ reports the extent count, and `assemble_shadow.sh <raw> <src> <plan>` serves it 
 - **ext4 layout.** See "Layout rules" in `DESIGN.md`: the device is padded to whole block groups and all
   group metadata is packed into the front region; `apfs_shadow_mkfs` refuses out-of-bounds mappings.
 
+## Reader and fixture after the second review (PR #379)
+
+- **Latest checkpoint.** Block 0 only locates the checkpoint descriptor area. The reader takes the
+  container superblock with the highest transaction id and a valid Fletcher-64 checksum from that area,
+  and refuses the volume if a newer one there fails its checksum.
+- **Checksums and types.** Every object read (container omap, volume superblock, volume omap, every
+  b-tree node) has its checksum and object type verified and must not be newer than the checkpoint.
+  Any failure refuses the whole volume; nothing is mapped.
+- **Skip and count.** A file with `UF_COMPRESSED` (decmpfs, inline or resource fork) or with a non-zero
+  crypto id on an extent is skipped and counted. An encrypted volume is refused. Extents are looked up
+  by the inode's data-stream id, so a resource fork is never mistaken for file content.
+- **Fixture.** `make_macos_fixture.sh <out>` builds it on macOS with macOS tools from blank disk images:
+  `diskutil partitionDisk` lays out the EFI partition and APFS itself, the audio is generated, one file
+  is fragmented (21 extents here), two files are decmpfs-compressed, and a second image holds only an
+  encrypted volume. It writes `expected.json` with the SHA-256 of every served file and of both images.
+  The file hashes are the same on every rebuild; the image digests are not (UUIDs, timestamps).
+  These are attached disk images, **not physical media**.
+- **`test_reader.py <fixture dir>`** (pure Python): served files byte-exact against `expected.json`,
+  fragmentation, skip counts, newest checkpoint used, a stale block 0 not trusted, and no mount for a
+  corrupt newest superblock, block 0, container omap, fs-tree root, or an encrypted volume. Damage is
+  patched in memory; the fixture is never written.
+
+| File in the fixture | SHA-256 |
+| --- | --- |
+| `Music/track-01.wav` | `43bf9e835b58b599e5344b47805e37e883a20e3d1fbb7d9f757271ea282260c0` |
+| `Music/track-02.wav` | `a5d04b72cde26dbe27d98a5ebcba4b71e2c8887c4f4bf2e1b558d653a9d1cae6` |
+| `Music/fragmented.wav` | `366b3d722cc30a25b54ad2d240df21e85737eba8e17d43ad8a529fab0fb3f721` |
+
 ## Honest limits (why this is a prototype, not a driver)
 
 - **Not the AZ04 kernel, not a real deck.** The container uses the Docker Desktop VM kernel. Basic ext4
@@ -97,10 +125,10 @@ reports the extent count, and `assemble_shadow.sh <raw> <src> <plan>` serves it 
   answer: such a file is copied into the metadata region and served from the same mount. The reader
   does not yet detect or decompress `decmpfs` inodes — a real driver must (libapfs does). FileVault
   volumes stay unsupported.
-- **Python reader is prototype-grade.** It handles the common b-tree shapes a freshly written volume
-  makes (single and multi-level, virtual fs-tree, fragmented files) but skips Fletcher checksums and
-  assumes the latest container superblock is at block 0 (a driver must walk the checkpoint descriptor
-  ring). `apfs_shadow_mkfs.c` (libext2fs) is closer to production shape.
+- **Python reader is still a prototype.** It verifies checksums and picks the latest checkpoint, but it
+  does not validate the checkpoint map, does not handle a non-contiguous checkpoint area, snapshots or
+  several volumes (all refused or ignored), and the end-to-end script still maps one file, not the
+  directory tree. `apfs_shadow_mkfs.c` (libext2fs) is closer to production shape.
 
 `DESIGN.md` also lists the alternatives audited against the AZ04 kernel config, and
 `../apfs-fanotify-lazy/` is a working prototype of the fallback (fanotify pre-content lazy fill).
