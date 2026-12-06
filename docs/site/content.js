@@ -98,6 +98,7 @@
       title: L("5.4.0.1 更新内容", "5.4.0.1 更新內容", "What's new in 5.4.0.1"),
       nav: L("5.4.0.1 更新内容", "5.4.0.1 更新內容", "What's new in 5.4.0.1"),
       blocks: [
+        { k: "note", x: L("**PRIME 4 G2 原生支持 LC6000**：官方 Engine OS 5.3.0 及更新版本已支持 LC6000；接入机身后置 USB 3/4 端口即可控制 3/4 轨。该能力属于原厂 Engine，不是 EngineX 新增代码路径。", "**PRIME 4 G2 原生支援 LC6000**：官方 Engine OS 5.3.0 及更新版本已支援 LC6000；接入機身後置 USB 3/4 連接埠即可控制 3/4 軌。此能力屬於原廠 Engine，不是 EngineX 新增程式路徑。", "**Native LC6000 support on PRIME 4 G2**: official Engine OS 5.3.0 and newer supports LC6000 on the rear USB 3/4 ports for decks 3/4. This is stock Engine behavior, not an EngineX-added code path.") },
         { k: "h", id: "whatsnew-5401", x: L("5.4.0.1 核心变更", "5.4.0.1 核心變更", "5.4.0.1 highlights"), nav: L("5.4.0.1 核心变更", "5.4.0.1 核心變更", "5.4.0.1 highlights") },
         { k: "ul", x: [
           L("**官方 Engine OS 5.4.0 底座**：全系 16 款机型升级至官方 Engine OS `5.4.0`（`5.4.0`、`5.4.0-sclive4`、`5.4.0-az04`），安装器要求原厂 `5.4.0+`，彻底清理不再维护的 5.0.4 与 5.3.0 旧兼容代码。", "**官方 Engine OS 5.4.0 底座**：全系 16 款機型升級至官方 Engine OS `5.4.0`（`5.4.0`、`5.4.0-sclive4`、`5.4.0-az04`），安裝器要求原廠 `5.4.0+`，徹底清理不再維護的 5.0.4 與 5.3.0 舊相容程式碼。", "**Official Engine OS 5.4.0 base**: Upgrades all 16 models to official Engine OS `5.4.0` (`5.4.0`, `5.4.0-sclive4`, `5.4.0-az04`), requires stock `5.4.0+` in `EngineX-Installer`, and removes unmaintained `5.0.4` and `5.3.0` legacy compatibility code."),

@@ -34,6 +34,8 @@
 
 ## 核心功能
 
+- **PRIME 4 G2 外接 LC6000**：官方 Engine OS 5.3.0 及更新版本原生支持 LC6000，接入机身后置 USB 3/4 端口即可控制 3/4 轨；这不是 EngineX 新增的代码路径。
+
 - **4 轨 Stems 分轨**：在本地、rekordbox 文件夹或流媒体曲目上向左滑即可拆出人声、旋律、贝斯、鼓组四轨并归入 `Stems` 列表（对流媒体曲目拆分轨优先使用空闲碟机，不覆盖已预备曲目）。可通过打击垫或通道 EQ 旋钮（`配置 → 播放 → 分轨 EQ 模式` 或 `Shift + Cue`）控制，支持本机频谱分轨（基础音质）或局域网电脑运行 `htdemucs` 高音质分轨（`PRIME 4 G2` 与 `SYSTEM ONE` 在本地与流媒体曲目上均使用官方 Stems Pro 并开启 `分轨 EQ 模式`）。
 - **7 大流媒体音源与 WebDAV/NAS**：音源菜单内置 TIDAL、网易云音乐、Spotify、Deezer、SoundCloud、Beatport 与 `Apple Music (EngineX)`（保留原厂 `Apple Music`），支持手机扫码登录、FLAC / 320 kbps 音质切换（`设置 → 服务 → 流媒体音质`）、分平台缓存、跨音源搜索 `配置 → 曲库 → OmniSource（在流媒体中显示 U 盘/SD）` 与全机型歌单排序按钮。`设置 → 服务 → 云端` 管理多组 `WebDAV` 与 `NAS` 服务器（各自独立列于 `来源` 并跨 Engine Link 共享），`设置 → 设备 → 从另一台设备复制登录信息` 可凭 `设备代码` 在碟机间复制登录与服务器。
 - **Rekordbox U 盘直读与 Pro DJ Link**：直读 rekordbox 5/6/7 U 盘（`FAT32`、`exFAT`、`NTFS` 与 Mac `HFS+` 读写；不支持 `APFS`），插盘即显示 `Device Library` 歌单并在播放期间后台完成 `OneLibrary` 导入，封面原位直读不拷贝，支持 Hot Cue / Memory Cue / Loop 自动写回、`曲目信息` 编辑 `Genre` / `Label` / `Comment`、`三个文件夹` 各目录顶部显示 `Stems` 行，以及 `配置 → 曲库 → rekordbox 曲库视图`（`三个文件夹` / `合并曲库` / `Device Library` / `OneLibrary`）。`设置 → 服务 → Pro DJ Link` 支持与 CDJ、XDJ-AZ 及电脑 rekordbox 7（`Export` 开 `LINK`）互联、按需加载拍线与 Cue、共享 USB/SD、交接 `MASTER` 并在影子轨或一体机 `线路输入` 通道显示波形。
