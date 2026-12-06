@@ -123,7 +123,7 @@ reports the extent count, and `assemble_shadow.sh <raw> <src> <plan>` serves it 
 - **Uncompressed, unencrypted by reference.** `decmpfs`-compressed files cannot be served by reference;
   the hybrid mode (`assemble_shadow.sh <raw> <src> <plan> <materialize>`) shows the ext4 side of the
   answer: such a file is copied into the metadata region and served from the same mount. The reader
-  does not yet detect or decompress `decmpfs` inodes — a real driver must (libapfs does). FileVault
+  detects and skips `decmpfs` inodes but does not decompress them (libapfs does). FileVault
   volumes stay unsupported.
 - **Python reader is still a prototype.** It verifies checksums and picks the latest checkpoint, but it
   does not validate the checkpoint map, does not handle a non-contiguous checkpoint area, snapshots or
