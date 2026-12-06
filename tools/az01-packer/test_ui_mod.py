@@ -19879,5 +19879,31 @@ console.log('OK');
         self.assertIn("OK", proc.stdout)
 
 
+class Issue425Nh10PitchClippingTest(unittest.TestCase):
+    """Fail-before regression test for #425 (NH10 pitch % clipping at 100% UI zoom)."""
+
+    def test_425_nh10_deck_bar_minimum_width_fits_at_100_percent_zoom(self):
+        perf = Issue422MixstreamBeatJumpTest._patch_one(
+            self,
+            "Skins/EngineOS/UI/CompositeControls/DeckPerformanceData/DeckPerformanceDataContent.qml",
+            Issue422MixstreamBeatJumpTest.STOCK_540_PERF_DATA,
+        )
+        # Sum the fixed/minimum horizontal footprint in Grouped_Main on Mixstream (hasNHFx) at 100% zoom:
+        # autoLoop (52 + 4) + beatJump (64) + sep (1) + JP07SyncIndicator (min + margins) + sep (1)
+        # + cue_capsule (min + 5) + DeckBarAction (beatjump max 80 + margins) + SoftTakeover (~34) + SpeedInfo (~123).
+        sync_min = int(re.search(r"id: syncIndicator[\s\S]*?Layout\.minimumWidth:\s*(\d+)", perf).group(1))
+        sync_margins = 12  # leftMargin: 6 + rightMargin: 6
+        cue_block = perf.split('objectName: "EngineX_CueCountdown"', 1)[0].rsplit("Item {", 1)[1]
+        self.assertIn("Layout.fillWidth: Config.audio.fx.hasNHFx", cue_block)
+        self.assertIn("Config.audio.fx.hasNHFx ? 0 : 112", cue_block)
+        cue_min_nh10 = 0
+        bar_loader = perf.split('objectName: "EngineX_DeckBarActionLoader_"', 1)[1].split("SoftTakeoverIndicators {", 1)[0]
+        bar_left = int(re.search(r"Layout\.leftMargin:\s*(\d+)", bar_loader).group(1))
+        bar_right = int(re.search(r"Layout\.rightMargin:\s*(\d+)", bar_loader).group(1))
+        bar_bj = int(re.search(r'scDeckBarAction === "beatjump" \? (\d+) :', bar_loader).group(1))
+        total_min_nh10 = (52 + 4) + 64 + 1 + (sync_min + sync_margins) + 1 + cue_min_nh10 + (bar_bj + bar_left + bar_right) + 34 + 123
+        self.assertLessEqual(total_min_nh10, 580, f"NH10 Grouped_Main min width {total_min_nh10}px overflows deck bar")
+
+
 if __name__ == "__main__":
     unittest.main()

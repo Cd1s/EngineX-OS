@@ -11554,11 +11554,12 @@ def shadow_targets(qrc: Path):
     return {rel: kind for rel, kind in targets.items() if (qrc / rel).is_file()}
 
 
-def cue_capsule(ind: str, deck_expr: str, h: int, px: int, compact: bool = False, lead_sep: bool = True, fill_width: bool = False) -> str:
+def cue_capsule(ind: str, deck_expr: str, h: int, px: int, compact: bool = False, lead_sep: bool = True, fill_width: bool = False, min_width_expr: str = "", fill_width_expr: str = "") -> str:
     """Bound the countdown after LEAD; only its cue name may elide."""
+    fill_line = f"    Layout.fillWidth: {fill_width_expr}\n" if fill_width_expr else ""
     sizing = ("    Layout.fillWidth: true\n    Layout.minimumWidth: 50\n    Layout.preferredWidth: 100"
               if fill_width else
-              "    Layout.minimumWidth: 112\n    Layout.preferredWidth: 112\n    Layout.maximumWidth: 112")
+              f"{fill_line}    Layout.minimumWidth: {min_width_expr or '112'}\n    Layout.preferredWidth: 112\n    Layout.maximumWidth: 112")
     q = f"""Item {{
     // Reserve the Cue slot even without a cue: LEAD never changes width.
     Layout.alignment: Qt.AlignVCenter
@@ -14981,7 +14982,7 @@ def edits(dev: bool):
     scaled[performance] += [
         ("    Separator {\n        visible: !spacer2.visible && softTakeoverIndicators.visible\n    }\n    Item {\n        id: spacer2\n        Layout.fillWidth: true\n        visible: false\n",
          "    Separator {\n        visible: !spacer1.visible && softTakeoverIndicators.visible\n    }\n" +
-         cue_capsule("    ", "deckPerformanceDataContent.deckData.deckIndex", 22, 16, compact=True, lead_sep=False, fill_width=False) +
+         cue_capsule("    ", "deckPerformanceDataContent.deckData.deckIndex", 22, 16, compact=True, lead_sep=False, fill_width=False, min_width_expr="Config.audio.fx.hasNHFx ? 0 : 112", fill_width_expr="Config.audio.fx.hasNHFx") +
          "\n    Item {\n        id: spacer2\n        Layout.fillWidth: true\n        visible: true\n"),
         ("        id: autoLoop\n", "        id: autoLoop\n        Layout.fillWidth: false\n        Layout.rightMargin: 4\n"),
         ("        id: beatJump\n", "        id: beatJump\n        Layout.fillWidth: false\n"),
