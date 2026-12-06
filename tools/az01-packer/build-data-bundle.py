@@ -173,6 +173,7 @@ swap_undo() {
         rm -rf "$su_old"
     fi
     rm -rf "$dest/.install-done" "$dest/.boot-loader"
+    rm -f "$dest/.base-upgrade-pending" "$dest/.base-upgrade-pending.new"
 }"""
 
 BOOT_ACTIVATE = r'''#!/bin/sh
@@ -232,6 +233,22 @@ if [ "$#" = 0 ] && [ -d "$dest/.install-old" ] && [ ! -L "$dest/.install-old" ];
     swap_undo
     [ ! -f "$bundle_dir/boot-activate.sh" ] || exec sh "$bundle_dir/boot-activate.sh"
     exit 0
+fi
+# Keep the previous generation until the stock base upgrade is confirmed at boot. If the updater
+# failed, or power was lost before it ran, the new bundle must not stay committed on the old base.
+if [ "$#" = 0 ] && [ -f "$dest/.base-upgrade-pending" ] &&
+    [ -d "$dest/.install-done" ] && [ ! -L "$dest/.install-done" ]; then
+    bu_rc=0
+    bu_diag=$("$bin_dir/enginex-suite" base-upgrade --check 2>&1) || bu_rc=$?
+    if [ "$bu_rc" -eq 10 ]; then
+        rm -f "$dest/.base-upgrade-pending"
+        rm -rf "$dest/.install-done" "$dest/.boot-loader"
+    else
+        mv "$dest/.install-done" "$dest/.install-old"
+        swap_undo
+        [ ! -f "$bundle_dir/boot-activate.sh" ] || exec sh "$bundle_dir/boot-activate.sh"
+        exit 0
+    fi
 fi
 @MIGRATE_IF_DEFAULT@
 # The guard belongs to this invocation; daemons it starts must take their own lock later.
@@ -963,17 +980,24 @@ case " $boards" in *" inmusic,"*)
     base_upgrade_img=${ENGINEX_BASE_UPGRADE_IMG:-/data/az01-update.img}
     if [ -z "${ENGINEX_SKIP_BASE_UPGRADE:-}" ] && { [ "$dest" = /data/enginex ] || [ -n "${ENGINEX_BASE_UPGRADE_TEST:-}" ]; }; then
         bu_rc=0
-        "$src/bin/enginex-suite" base-upgrade --check >/dev/null 2>&1 || bu_rc=$?
-        if [ "$bu_rc" -eq 0 ]; then
+        bu_diag=$("$src/bin/enginex-suite" base-upgrade --check 2>&1) || bu_rc=$?
+        case "$bu_rc" in
+        0)
             need_base_upgrade=1
             if [ -d "$dest" ] && [ ! -L "$dest" ] && [ "$(avail_kib "$dest")" -lt 655360 ]; then
                 reclaim_rebuildable "$dest" "$src"
             fi
             "$src/bin/enginex-suite" base-upgrade --stage "$base_upgrade_img"
-        fi
+            ;;
+        10|11) : ;;
+        *)
+            echo "cannot identify the stock Engine OS base (base-upgrade --check exited $bu_rc): ${bu_diag:-no diagnostic}" >&2
+            exit 1
+            ;;
+        esac
     fi ;;
 esac
-for path in "$dest" "$dest/bundle" "$dest/ui" "$dest/ui/packs" "$dest/ui/icons" "$dest/.install-old" "$dest/.install-done" "$dest/.boot-loader"; do
+for path in "$dest" "$dest/bundle" "$dest/ui" "$dest/ui/packs" "$dest/ui/icons" "$dest/.install-old" "$dest/.install-done" "$dest/.boot-loader" "$dest/.base-upgrade-pending" "$dest/.base-upgrade-pending.new"; do
     [ ! -L "$path" ] || { echo "refusing symlink: $path" >&2; exit 1; }
 done
 mkdir -p "$dest/ui"
@@ -1008,6 +1032,12 @@ if [ -f "$alsa_file" ]; then
     cp -p "$alsa_file" "$old/files/alsa.conf"
 else
     : > "$old/files/alsa.absent"
+fi
+# Mark the base upgrade before moving the old generation. A power cut at the commit-to-flash
+# boundary leaves this record and .install-done for the next boot to verify or undo.
+if [ -n "${need_base_upgrade:-}" ]; then
+    printf '5.4.0\n%s\n' "$base_upgrade_img" > "$dest/.base-upgrade-pending.new"
+    mv "$dest/.base-upgrade-pending.new" "$dest/.base-upgrade-pending"
 fi
 # Keep an independent ALSA boot loader reachable across the bundle swap (#397), so an
 # interruption between moving the old bundle out and moving the new one in can still roll back.
@@ -1044,7 +1074,9 @@ cp version.txt "$dest/version.txt"
 printf '1\n' > "$dest/gen2-unlocked"
 mv "$old" "$dest/.install-done"  # commit: from here the new generation stays
 trap 'rm -rf "$stage"' 0
-rm -rf "$dest/.install-done" "$dest/.boot-loader"
+if [ -z "${need_base_upgrade:-}" ]; then
+    rm -rf "$dest/.install-done" "$dest/.boot-loader"
+fi
 [ "$alsa_file" = "$alsa_dest/99-enginex.conf" ] || mv "$alsa_file" "$alsa_dest/99-enginex.conf"
 rm -f "$alsa_dest/$legacy_alsa"
 @MIGRATE_IF_DEFAULT@
@@ -1055,7 +1087,8 @@ if [ -n "${need_base_upgrade:-}" ]; then
     az_bin=${ENGINEX_AZ01_UPDATE:-/usr/sbin/az01-update}
     echo "EngineX OS $(cat version.txt): applying official Engine OS 5.4.0 base update..." >&2
     if ! env -u LD_PRELOAD "$az_bin" --file "$base_upgrade_img"; then
-        rm -f "$base_upgrade_img" "$base_upgrade_img.part"
+        mv "$dest/.install-done" "$dest/.install-old"
+        swap_undo
         echo "official Engine OS 5.4.0 base update failed; EngineX $(cat version.txt) will activate once official 5.4.0 is installed" >&2
         exit 1
     fi

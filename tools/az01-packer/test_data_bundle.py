@@ -1525,7 +1525,7 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         compat = self.tmp / 'compat-sclive4'
         compat.write_bytes(b'inmusic,jp21\0')
         engine = self.tmp / 'Engine-arm'
-        engine.write_bytes(b'\x7fELF' + b'\0' * 14 + bytes([40]) + b'\0' * 64)
+        engine.write_bytes(fake_elf(bdb.EM_ARM, b'engine'))
 
         # Seed a prior 5.3.0.5 installation.
         (dest / 'bundle').mkdir(parents=True)
@@ -1582,6 +1582,143 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         self.assertEqual((dest / 'version.txt').read_text().strip(), '5.3.0.1.1')
         self.assertTrue(az_log.exists())
         self.assertEqual(az_log.read_text().strip(), f'LD= ARGS=--file {staged_img}')
+
+    def test_gen2_base_check_error_fails_closed_before_swap(self):
+        """#398: an unreadable stock BuildID must stop before replacing the working bundle."""
+        root = self.tmp / 'base-check-error'
+        dest = root / 'deck'
+        (dest / 'bundle').mkdir(parents=True)
+        (dest / 'version.txt').write_text('5.3.0.5\n')
+        compat = self.tmp / 'compat-check-error'
+        compat.write_bytes(b'inmusic,jp21\0')
+        engine = self.tmp / 'Engine-check-error'
+        engine.write_bytes(fake_elf(bdb.EM_ARM, b'engine'))
+        calls = root / 'calls.log'
+        az_log = root / 'az.log'
+        az_fake = root / 'fake-az01-update'
+        az_fake.write_text('#!/bin/sh\nprintf "called\n" >> ' + str(az_log) + '\nexit 9\n')
+        az_fake.chmod(0o755)
+        src = self.extract(self.build(out='base-check-error-src', prefix='SCLIVE4'))
+        suite = src / 'bin/enginex-suite'
+        suite.write_text(
+            '#!/bin/sh\n'
+            '#abcdefg(\n'
+            'printf "%s\\n" "$*" >> ' + str(calls) + '\n'
+            'if [ "$1" = base-upgrade ] && [ "$2" = --check ]; then echo "cannot read Engine BuildID" >&2; exit 1; fi\n'
+            'exit 0\n'
+        )
+        suite.chmod(0o755)
+        digest = hashlib.sha256(suite.read_bytes()).hexdigest()
+        (src / 'SHA256SUMS').write_text('\n'.join(
+            digest + '  bin/enginex-suite' if line.endswith('  bin/enginex-suite') else line
+            for line in (src / 'SHA256SUMS').read_text().splitlines()
+        ) + '\n')
+        env = {
+            **self.env, 'ENGINEX_COMPATIBLE': str(compat), 'ENGINEX_SYSTEM_ELF': str(engine),
+            'ENGINEX_CUSTOM': str(dest), 'ENGINEX_ALSA_OVERLAY': str(root / 'alsa'),
+            'ENGINEX_BASE_UPGRADE_TEST': '1', 'ENGINEX_BASE_UPGRADE_IMG': str(root / 'az01-update.img'),
+            'ENGINEX_AZ01_UPDATE': str(az_fake),
+        }
+        res = subprocess.run(['sh', str(src / 'install.sh')], env=env, capture_output=True, text=True)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('cannot identify the stock Engine OS base', res.stderr)
+        self.assertIn('cannot read Engine BuildID', res.stderr)
+        self.assertEqual((dest / 'version.txt').read_text().strip(), '5.3.0.5')
+        self.assertFalse(az_log.exists())
+        self.assertFalse((root / 'az01-update.img').exists())
+
+    def test_gen2_base_flash_failure_rolls_back_and_keeps_staged_image(self):
+        """#396: a stock flash error restores the old generation and leaves the verified image for retry."""
+        root = self.tmp / 'base-flash-error'
+        dest = root / 'deck'
+        (dest / 'bundle').mkdir(parents=True)
+        (dest / 'version.txt').write_text('5.3.0.5\n')
+        compat = self.tmp / 'compat-flash-error'
+        compat.write_bytes(b'inmusic,jp21\0')
+        engine = self.tmp / 'Engine-flash-error'
+        engine.write_bytes(fake_elf(bdb.EM_ARM, b'engine'))
+        calls = root / 'calls.log'
+        az_log = root / 'az.log'
+        az_fake = root / 'fake-az01-update'
+        az_fake.write_text(
+            '#!/bin/sh\nprintf "LD=%s ARGS=%s\\n" "${LD_PRELOAD:-}" "$*" >> ' + str(az_log) + '\n'
+            'exit 9\n'
+        )
+        az_fake.chmod(0o755)
+        staged_img = root / 'az01-update.img'
+        src = self.extract(self.build(out='base-flash-error-src', prefix='SCLIVE4'))
+        suite = src / 'bin/enginex-suite'
+        suite.write_text(
+            '#!/bin/sh\n'
+            '#abcdefg(\n'
+            'printf "%s\\n" "$*" >> ' + str(calls) + '\n'
+            'if [ "$1" = base-upgrade ] && [ "$2" = --check ]; then exit 0; fi\n'
+            'if [ "$1" = base-upgrade ] && [ "$2" = --stage ]; then printf OFFICIAL540 > "$3"; exit 0; fi\n'
+            'exit 0\n'
+        )
+        suite.chmod(0o755)
+        digest = hashlib.sha256(suite.read_bytes()).hexdigest()
+        (src / 'SHA256SUMS').write_text('\n'.join(
+            digest + '  bin/enginex-suite' if line.endswith('  bin/enginex-suite') else line
+            for line in (src / 'SHA256SUMS').read_text().splitlines()
+        ) + '\n')
+        env = {
+            **self.env, 'ENGINEX_COMPATIBLE': str(compat), 'ENGINEX_SYSTEM_ELF': str(engine),
+            'ENGINEX_CUSTOM': str(dest), 'ENGINEX_ALSA_OVERLAY': str(root / 'alsa'),
+            'ENGINEX_BASE_UPGRADE_TEST': '1', 'ENGINEX_BASE_UPGRADE_IMG': str(staged_img),
+            'ENGINEX_AZ01_UPDATE': str(az_fake), 'LD_PRELOAD': '/fake/hook.so',
+        }
+        res = subprocess.run(['sh', str(src / 'install.sh')], env=env, capture_output=True, text=True)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertEqual((dest / 'version.txt').read_text().strip(), '5.3.0.5')
+        self.assertTrue((dest / 'bundle').is_dir())
+        self.assertTrue(staged_img.exists())
+        self.assertNotIn('.base-upgrade-pending', '\n'.join(p.name for p in dest.iterdir()))
+        self.assertIn('LD= ARGS=--file', az_log.read_text())
+
+    def test_gen2_base_flash_boundary_recovers_on_boot(self):
+        """#396: power loss after the bundle commit leaves a pending record that boot can undo."""
+        root = self.tmp / 'base-flash-cut'
+        dest = root / 'deck'
+        (dest / 'bundle').mkdir(parents=True)
+        (dest / 'version.txt').write_text('5.3.0.5\n')
+        compat = self.tmp / 'compat-flash-cut'
+        compat.write_bytes(b'inmusic,jp21\0')
+        engine = self.tmp / 'Engine-flash-cut'
+        engine.write_bytes(fake_elf(bdb.EM_ARM, b'engine'))
+        az_fake = root / 'fake-az01-update'
+        az_fake.write_text('#!/bin/sh\nkill -KILL "$PPID"\n')
+        az_fake.chmod(0o755)
+        staged_img = root / 'az01-update.img'
+        src = self.extract(self.build(out='base-flash-cut-src', prefix='SCLIVE4'))
+        suite = src / 'bin/enginex-suite'
+        suite.write_text(
+            '#!/bin/sh\n'
+            '#abcdefg(\n'
+            'if [ "$1" = base-upgrade ] && [ "$2" = --check ]; then exit 0; fi\n'
+            'if [ "$1" = base-upgrade ] && [ "$2" = --stage ]; then printf OFFICIAL540 > "$3"; exit 0; fi\n'
+            'exit 0\n'
+        )
+        suite.chmod(0o755)
+        digest = hashlib.sha256(suite.read_bytes()).hexdigest()
+        (src / 'SHA256SUMS').write_text('\n'.join(
+            digest + '  bin/enginex-suite' if line.endswith('  bin/enginex-suite') else line
+            for line in (src / 'SHA256SUMS').read_text().splitlines()
+        ) + '\n')
+        env = {
+            **self.env, 'ENGINEX_COMPATIBLE': str(compat), 'ENGINEX_SYSTEM_ELF': str(engine),
+            'ENGINEX_CUSTOM': str(dest), 'ENGINEX_ALSA_OVERLAY': str(root / 'alsa'),
+            'ENGINEX_BASE_UPGRADE_TEST': '1', 'ENGINEX_BASE_UPGRADE_IMG': str(staged_img),
+            'ENGINEX_AZ01_UPDATE': str(az_fake),
+        }
+        res = subprocess.run(['sh', str(src / 'install.sh')], env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, -9, res.stderr)
+        self.assertEqual((dest / 'version.txt').read_text().strip(), '5.3.0.1.1')
+        boot_env = {**env, 'ENGINEX_ENGINE_BIN': str(engine)}
+        res = subprocess.run(['sh', str(dest / 'bundle/boot-activate.sh')], env=boot_env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual((dest / 'version.txt').read_text().strip(), '5.3.0.5')
+        self.assertTrue(staged_img.exists())
 
     def pid1_systemd(self):
         comm = self.tmp / 'pid1-comm'
