@@ -27,7 +27,6 @@ const (
 	dropDir           = "Wi-Fi Drop"
 	dropReserve       = 256 << 20
 	maxDropFile       = 4<<30 - 1 // FAT32's limit
-	dropCheck         = 64 << 20  // free space is checked again after this many bytes
 	defaultDataRoot   = "/data"
 	internalDriveName = "az01-internal"
 )
@@ -197,27 +196,6 @@ func dropFolder(drive, playlist string) (string, error) {
 	return dir, nil
 }
 
-type dropWriter struct {
-	f                  *os.File
-	drive              string
-	written, nextCheck int64
-}
-
-func (d *dropWriter) Write(b []byte) (int, error) {
-	if d.written+int64(len(b)) > maxDropFile {
-		return 0, errDropLarge
-	}
-	if d.written >= d.nextCheck {
-		if free, _, _, err := freeSpace(d.drive); err != nil || free-int64(len(b)) < dropReserve {
-			return 0, errDropFull
-		}
-		d.nextCheck += dropCheck
-	}
-	n, err := d.f.Write(b)
-	d.written += int64(n)
-	return n, err
-}
-
 var (
 	errDropFull  = errors.New("not enough free space on the drive (256 MiB stays free)")
 	errDropLarge = errors.New("file larger than 4 GiB")
@@ -225,22 +203,28 @@ var (
 
 // saveDrop streams src into dir/name, or "name (2).ext" and so on when the
 // name is taken. Nothing is left behind on failure.
-func saveDrop(drive, dir, name string, src io.Reader) (string, error) {
+func saveDrop(_ string, dir, name string, src io.Reader) (string, error) {
 	tmp, err := os.CreateTemp(dir, ".wifi-drop-*.part")
 	if err != nil {
-		return "", err
+		return "", dropStorageError(err)
 	}
 	defer os.Remove(tmp.Name())
-	w := &dropWriter{f: tmp, drive: drive}
+	volume, release, err := retainDropVolume(tmp)
+	if err != nil {
+		tmp.Close()
+		return "", err
+	}
+	defer release()
+	w := &dropWriter{f: tmp, volume: volume}
 	_, err = io.CopyBuffer(w, src, make([]byte, 1<<20))
 	if err == nil && w.written == 0 {
 		err = errors.New("empty file")
 	}
 	if err == nil {
-		err = tmp.Sync()
+		err = dropStorageError(tmp.Sync())
 	}
 	if cerr := tmp.Close(); err == nil {
-		err = cerr
+		err = dropStorageError(cerr)
 	}
 	if err != nil {
 		return "", err
@@ -322,8 +306,12 @@ func (s *Server) drop(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		final, err := saveDrop(d.Path, dir, name, part)
-		part.Close()
 		if err != nil {
+			// Part.Close drains to the boundary. We close the connection on
+			// errors; do not wait up to the upload deadline for rejected bytes.
+			_ = rc.SetReadDeadline(time.Now())
+			_ = r.Body.Close()
+			_ = part.Close()
 			status, res.Error = 500, name+": "+err.Error()
 			if errors.Is(err, errDropFull) {
 				status = 507
@@ -332,6 +320,7 @@ func (s *Server) drop(w http.ResponseWriter, r *http.Request) {
 			}
 			break
 		}
+		part.Close()
 		res.Saved = append(res.Saved, filepath.ToSlash(filepath.Join(dropDir, playlist, final)))
 		if s.jobs != nil {
 			if _, ok, _ := s.jobs.SubmitFile(filepath.Join(dir, final), playlist); ok {
