@@ -78,6 +78,14 @@ type MP3Info struct {
 	CRCProtected    bool   // the first frame header has the MPEG CRC flag set
 	TagCRC          string // LAME-style tag CRC: "valid", "valid190" (FFmpeg mp3enc's fixed 190 bytes), "invalid", or "" without an extension
 	VBRIDelay       int    // the VBRI header's delay field (unused by FFmpeg)
+	// JunkBytes: bytes between the ID3v2 tag and the first MPEG frame FFmpeg's resync accepts (a frame whose header
+	// matches the next one under MP3_MASK). FFmpeg then parses no Xing/Info/LAME tag (it looks only at the exact
+	// post-ID3 offset). If the accepted frame is the tag frame, it is decoded as silent audio (trim 0); if the tag
+	// frame's header differs from the audio frames' (Lavc writes stereo mode on a joint-stereo stream), the resync
+	// skips it with the junk (trim = one frame). No gapless delay either way (stock lavf58, E-R8-1).
+	JunkBytes      int
+	JunkTag        string
+	JunkTagSkipped bool // the tag frame lies in the skipped bytes (its header differs from the audio frames)
 }
 
 type mpegHeader struct {
@@ -432,6 +440,14 @@ func ReadMP3(r io.ReadSeeker, size int64) (MP3Info, error) {
 			}
 			h2 := binary.BigEndian.Uint32(win[next : next+4])
 			if _, ok2 := decodeMPEGHeader(h2); ok2 && (h1&mp3Mask) == (h2&mp3Mask) {
+				if i > 0 && info.Tag == "" {
+					info.JunkBytes = i
+					if t := frameTag(win[i:next], f1); t != "" {
+						info.JunkTag = t // the resync lands on the tag frame: FFmpeg decodes it as (silent) audio
+					} else if t := skippedTag(win[:i]); t != "" {
+						info.JunkTag, info.JunkTagSkipped = t, true // the resync skipped a tag frame whose header differs
+					}
+				}
 				return finalizeMP3Info(info, f1, vbrKbps, xingSkip, lameSkip, frames, size), nil
 			}
 		} else if i == 0 && off+int64(next) == size {
@@ -548,4 +564,34 @@ func crc16ARC(b []byte, crc uint16) uint16 {
 		}
 	}
 	return crc
+}
+
+// skippedTag returns the tag of a Layer III tag frame that starts inside the skipped bytes b, or "".
+func skippedTag(b []byte) string {
+	for j := 0; j+4 <= len(b); j++ {
+		f, ok := decodeMPEGHeader(binary.BigEndian.Uint32(b[j:]))
+		if !ok || f.layer != 3 {
+			continue
+		}
+		end := min(len(b), j+f.frameSize)
+		if t := frameTag(b[j:end], f); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+// frameTag returns "Xing", "Info" or "VBRI" when the Layer III frame (starting at frame[0]) carries that tag.
+func frameTag(frame []byte, f mpegHeader) string {
+	if f.layer != 3 {
+		return ""
+	}
+	p := 4 + f.sideInfo
+	if p+4 <= len(frame) && (string(frame[p:p+4]) == "Xing" || string(frame[p:p+4]) == "Info") {
+		return string(frame[p : p+4])
+	}
+	if len(frame) >= 40 && string(frame[36:40]) == "VBRI" {
+		return "VBRI"
+	}
+	return ""
 }

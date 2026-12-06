@@ -42,6 +42,8 @@ type Facts struct {
 	DelayField   bool   // the extension is one FFmpeg takes a delay from
 	TagCRC       string // see audioheader.MP3Info.TagCRC
 	CRCProtected bool
+	JunkTag      string // a tag frame around junk before the first frame (no tag is read from it)
+	JunkSkipped  bool   // that tag frame was skipped with the junk (else it is decoded as audio)
 
 	// MP4
 	MP4 compat.MP4Timing
@@ -51,6 +53,12 @@ type Facts struct {
 func (f Facts) Class() string {
 	switch f.Format {
 	case "mp3":
+		if f.Tag == "" && f.JunkTag != "" {
+			if f.JunkSkipped {
+				return "mp3:junk:" + f.JunkTag + ":skipped"
+			}
+			return "mp3:junk:" + f.JunkTag + ":played"
+		}
 		c := "mp3:" + orNone(f.Tag) + ":" + orNone(f.Family)
 		if f.CRCProtected {
 			c += ":crcprot"
@@ -135,6 +143,9 @@ func FactsOf(info compat.AudioInfo) Facts {
 		}
 		f.D, f.DelayField = tl.EncoderDelay, tl.DelayField
 		f.TagCRC, f.CRCProtected = tl.TagCRC, tl.CRCProtected
+		if tl.Tag == "" && tl.JunkTag != "" {
+			f.JunkTag, f.JunkSkipped, f.F = tl.JunkTag, tl.JunkTagSkipped, frameSamples(info.SampleRate)
+		}
 	case "aac":
 		f.MP4 = tl.MP4
 	}
@@ -160,4 +171,12 @@ func ProbeReader(r io.ReaderAt, size int64, nameHint string) (Facts, error) {
 		}
 	}
 	return f, nil
+}
+
+// frameSamples is the Layer III frame length at a sample rate: 1152 for MPEG-1 rates, 576 for MPEG-2/2.5.
+func frameSamples(rate int) int {
+	if rate >= 32000 {
+		return 1152
+	}
+	return 576
 }

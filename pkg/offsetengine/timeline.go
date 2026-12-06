@@ -92,6 +92,13 @@ var Engine53 = Timeline{Name: "engine-5.3", Version: 2, Rules: []Rule{
 	{"mp3:Xing:*", AtomF, Measured, ev53 + ": tag frame dropped, no delay without a LAME/Lavc/Lavf prefix (xingonly)"},
 	{"mp3:Info:*", AtomF, Measured, ev53 + " (enc-Lame-mixed, enc-iTunes)"},
 	{"mp3:VBRI:*", AtomF, Measured, ev53 + ": the VBRI frame is dropped (H2 pink-vbri-155, K1 vbri)"},
+	// Junk before the first frame (E-R8-1, stock lavf58): FFmpeg reads no tag; a tag frame its resync accepts is decoded
+	// as silent audio, one whose header differs from the audio frames is skipped with the junk. No gapless delay.
+	{"mp3:junk:Xing:played", 0, Measured, "E-R8-1 (lavf58 engine-decode vs go-mp3 of the clean file)"},
+	{"mp3:junk:Info:played", 0, Measured, "E-R8-1"},
+	{"mp3:junk:Xing:skipped", AtomF, Measured, "E-R8-1; FFmpeg 7.1 junk 1-8 bytes before a Lavc file"},
+	{"mp3:junk:Info:skipped", AtomF, Measured, "E-R8-1; FFmpeg 7.1 junk 1-8 bytes before a Lavc file"},
+	{"mp3:junk:*", 0, Open, "VBRI after junk: not measured"},
 	{"mp3:none:*", 0, Measured, ev53},
 	// iTunSMPB after the trak and an edit list that disagree: linear decoding trims the iTunSMPB priming, but after a
 	// seek libavformat's timestamps follow the edit list (lead's engine-seek on K1 aac-smpbmismatch: every seek lands

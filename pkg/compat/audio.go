@@ -33,6 +33,8 @@ type TimelineFacts struct {
 	DelayField      bool // a LAME/Lavf/Lavc extension (FFmpeg takes the delay from it)
 	TagCRC          string
 	CRCProtected    bool
+	JunkTag         string // MP3: tag frame found after junk before the first frame (see audioheader.MP3Info)
+	JunkTagSkipped  bool
 	MP4             MP4Timing
 }
 
@@ -125,7 +127,8 @@ func AudioHeaderReader(r io.ReaderAt, size int64, nameHint string) (AudioInfo, e
 				RekordboxOffsetSamples: mp3.RekordboxOffsetSamples,
 				OffsetClass:            mp3.OffsetClass,
 				Timeline: TimelineFacts{Parsed: true, Tag: mp3.Tag, TagFrameSamples: mp3.TagFrameSamples, Encoder: mp3.Encoder,
-					EncoderDelay: mp3.EncoderDelay, DelayField: mp3.LAMEApplied, TagCRC: mp3.TagCRC, CRCProtected: mp3.CRCProtected},
+					EncoderDelay: mp3.EncoderDelay, DelayField: mp3.LAMEApplied, TagCRC: mp3.TagCRC, CRCProtected: mp3.CRCProtected,
+					JunkTag: mp3.JunkTag, JunkTagSkipped: mp3.JunkTagSkipped},
 			}, nil
 		}
 		return AudioInfo{}, nil // exported metadata remains authoritative for other codecs

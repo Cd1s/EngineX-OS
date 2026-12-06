@@ -324,3 +324,30 @@ func TestSeekInconsistentAACClassIsOpen(t *testing.T) {
 		t.Fatalf("decision %+v", d)
 	}
 }
+
+// Junk before the first frame: FFmpeg's resync skips a tag frame whose header differs from the audio frames
+// (stock lavf58 drops it and applies no gapless delay: E-R8-1). The class must say so, not "no tag".
+func TestJunkBeforeTheTagFrameIsItsOwnClass(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join(fixtures, "08-lavc-cbr-info-48000-noid3.mp3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "junk.mp3")
+	if err := os.WriteFile(p, append([]byte{1, 2, 3}, b...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f, err := Probe(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Class() != "mp3:junk:Info:skipped" || TrimOf(Engine53, f) != "1152" {
+		t.Fatalf("class %q engine trim %q, want mp3:junk:Info:skipped / 1152", f.Class(), TrimOf(Engine53, f))
+	}
+	info, err := compat.AudioHeader(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := RekordboxToEngine(f, info.RekordboxOffset()); d.Delta != info.RekordboxOffset() {
+		t.Fatalf("an open rekordbox class moved the legacy offset: %+v", d)
+	}
+}
