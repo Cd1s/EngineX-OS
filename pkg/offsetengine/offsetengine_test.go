@@ -109,8 +109,10 @@ func TestOpenOrInferredRulesNeverMoveALegacyOffset(t *testing.T) {
 		if d := RekordboxToEngine(f, info.RekordboxOffset()); d.Delta != info.RekordboxOffset() {
 			t.Fatalf("%s: moved legacy %d to %+v", c.enc, info.RekordboxOffset(), d)
 		}
-		if d := RekordboxToEngine(f, 4321); d.Delta != 4321 && r.Status != Measured {
-			t.Fatalf("%s: a non-measured rule replaced a differing legacy value: %+v", c.enc, d)
+		// A differing legacy value that some source behaviour could produce (0: the source drops the tag frame too)
+		// is not replaced by a rule that is not measured.
+		if d := RekordboxToEngine(f, 0); d.Delta != 0 && r.Status != Measured {
+			t.Fatalf("%s: a non-measured rule replaced a possible legacy value: %+v", c.enc, d)
 		}
 	}
 }
@@ -210,8 +212,8 @@ func TestAACPrimingPrecedenceFollowsBoxOrder(t *testing.T) {
 	if trim(AtomLastMP4, h) != 0 {
 		t.Fatal("udta before trak and no edit list: Engine trims nothing (stock lavf58: 353824 samples, no trim)")
 	}
-	if d := RekordboxToEngine(g, 2048); d.Delta != 2048 {
-		t.Fatalf("an Inferred rule moved the legacy AAC offset: %+v", d)
+	if d := RekordboxToEngine(g, 0); d.Delta != 0 {
+		t.Fatalf("an Inferred rule moved a possible legacy AAC offset: %+v", d)
 	}
 }
 
@@ -235,8 +237,8 @@ func TestPVBRWitness(t *testing.T) {
 	}
 }
 
-// appliedTable is RekordboxToEngine's applied offset for one file of every class the rules know, legacy chosen so
-// that it differs from the engine's value (999999): an entry shows 999999 where the engine defers to legacy.
+// appliedTable is RekordboxToEngine's applied offset for one file of every class the rules know, with an impossible
+// legacy value (999999): every entry shows what the engine applies on its own, 999999 where it defers to legacy.
 func appliedTable() string {
 	var b strings.Builder
 	mp3 := func(tag, enc string, delay bool) Facts {
@@ -249,6 +251,7 @@ func appliedTable() string {
 		mp3("Info", "iTunes12.", false), mp3("Info", "Lame3.100", false), mp3("VBRI", "", false), mp3("", "", false),
 		{Format: "aac", MP4: compat.MP4Timing{OK: true, SMPBPriming: 2112}},
 		{Format: "aac", MP4: compat.MP4Timing{OK: true, ElstPriming: 1024}},
+		{Format: "aac", MP4: compat.MP4Timing{OK: true, SMPBPriming: 1024, UdtaBeforeTrak: true}},
 		{Format: "wav"}, {Format: "flac"}, {Format: "aiff"},
 	}
 	for _, f := range cases {
@@ -266,9 +269,9 @@ func appliedTable() string {
 // update both pins here.
 func TestAppliedOffsetsArePinnedToRules(t *testing.T) {
 	const pinnedRules = 7
-	const pinned = "mp3:Info:LAME=2257;mp3:Xing:LAME=2257;mp3:Info:Lavc=999999;mp3:Xing:Lavc=999999;" +
-		"mp3:Info:Lavf=999999;mp3:Xing:none=1152;mp3:Info:iTunes=999999;mp3:Info:Lame=999999;mp3:VBRI:none=999999;" +
-		"mp3:none:none=0;aac:smpb=999999;aac:elst=999999;wav=0;flac=999999;aiff=999999;"
+	const pinned = "mp3:Info:LAME=2257;mp3:Xing:LAME=2257;mp3:Info:Lavc=1105;mp3:Xing:Lavc=1105;" +
+		"mp3:Info:Lavf=1105;mp3:Xing:none=1152;mp3:Info:iTunes=1152;mp3:Info:Lame=999999;mp3:VBRI:none=999999;" +
+		"mp3:none:none=0;aac:smpb=2112;aac:elst=1024;aac:smpb:udtafirst=0;wav=0;flac=0;aiff=0;"
 	if got := appliedTable(); got != pinned || rbstate.Rules != pinnedRules {
 		t.Fatalf("applied offsets or Rules changed without updating the pins:\n got %s (Rules %d)\nwant %s (Rules %d)",
 			got, rbstate.Rules, pinned, pinnedRules)
@@ -285,5 +288,24 @@ func TestFactlessAudioInfoKeepsLegacy(t *testing.T) {
 	aac := compat.AudioInfo{Format: "aac", SampleRate: 44100, StartOffsetSamples: 2112}
 	if got := RekordboxOffset(aac); got != 2112 {
 		t.Fatalf("AAC RekordboxOffset = %d, want the legacy 2112", got)
+	}
+}
+
+// An M4A whose iTunSMPB sits in a udta before the trak and has no edit list: stock lavf58 trims nothing (H2), but the
+// legacy rule applied the iTunSMPB priming. No rekordbox behaviour (keep, trim iTunSMPB, trim the edit list) can make
+// that legacy value right, so the engine replaces it although the rekordbox AAC rule is only inferred.
+func TestImpossibleLegacyAACOffsetIsReplaced(t *testing.T) {
+	f := Facts{Format: "aac", SampleRate: 44100, MP4: compat.MP4Timing{OK: true, Codec: "mp4a", SMPBPriming: 1024, UdtaBeforeTrak: true}}
+	if c := f.Class(); c != "aac:smpb:udtafirst" {
+		t.Fatalf("class %q", c)
+	}
+	d := RekordboxToEngine(f, 1024)
+	if d.Delta != 0 || d.Applied != "engine-legacy-impossible" {
+		t.Fatalf("decision %+v, want 0 replacing the impossible legacy 1024", d)
+	}
+	// A legacy value some source behaviour can produce stays while the rekordbox rule is inferred.
+	g := Facts{Format: "aac", SampleRate: 44100, MP4: compat.MP4Timing{OK: true, Codec: "mp4a", SMPBPriming: 2112, ElstPriming: 1024}}
+	if d := RekordboxToEngine(g, 1088); d.Delta != 1088 || d.Applied != "legacy" {
+		t.Fatalf("possible legacy (a source that trims the edit list) replaced: %+v", d)
 	}
 }

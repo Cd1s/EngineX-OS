@@ -63,8 +63,35 @@ func RekordboxToEngine(f Facts, legacy int) Decision {
 	}
 	if r.Delta == legacy || r.Status == Measured {
 		d.Delta, d.Applied = r.Delta, "engine"
+		return d
+	}
+	// An inferred source rule may still replace a legacy value that no source behaviour at all could produce once the
+	// target is measured: then the legacy value is wrong whatever the source does.
+	if rt, ok := Engine53.rule(r.Class); ok && rt.Status == Measured && !possibleDelta(f, trim(rt.Trim, f), legacy) {
+		d.Delta, d.Applied = r.Delta, "engine-legacy-impossible"
 	}
 	return d
+}
+
+// possibleDelta reports whether some source behaviour in the atom lattice gives delta against a target trim.
+func possibleDelta(f Facts, targetTrim, delta int) bool {
+	var atoms []Atom
+	switch f.Format {
+	case "mp3":
+		for a := Atom(0); a < 8; a++ { // every subset of F, D, P
+			atoms = append(atoms, a)
+		}
+	case "aac":
+		atoms = []Atom{0, AtomSMPB, AtomElst, AtomLastMP4}
+	default:
+		atoms = []Atom{0}
+	}
+	for _, a := range atoms {
+		if targetTrim-trim(a, f) == delta {
+			return true
+		}
+	}
+	return false
 }
 
 // TrimOf is t's trim of f as a decimal string, or "" when t has no usable rule for f's class (open or missing).

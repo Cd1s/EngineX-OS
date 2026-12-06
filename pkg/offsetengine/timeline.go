@@ -56,8 +56,8 @@ func trim(a Atom, f Facts) int {
 	if a&AtomD != 0 && f.DelayField {
 		n += f.D
 	}
-	if a&AtomP != 0 && f.DelayField {
-		n += 529
+	if a&AtomP != 0 && (f.DelayField || a == AtomP) {
+		n += 529 // with D, only where the extension has a delay field; alone (lame --decode) on any MP3
 	}
 	if a&AtomSMPB != 0 {
 		n += f.MP4.SMPBPriming
