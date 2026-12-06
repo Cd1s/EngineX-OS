@@ -102,3 +102,15 @@ func TrimOf(t Timeline, f Facts) string {
 	}
 	return strconv.Itoa(trim(r.Trim, f))
 }
+
+// StatusOf is t's rule status for f's class ("" when t has no rule).
+func StatusOf(t Timeline, f Facts) string {
+	r, ok := t.rule(f.Class())
+	if !ok {
+		return ""
+	}
+	return string(r.Status)
+}
+
+// TrimAtoms is the trim of an atom set on f.
+func TrimAtoms(a Atom, f Facts) int { return trim(a, f) }
