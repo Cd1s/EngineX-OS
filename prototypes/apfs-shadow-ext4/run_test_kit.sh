@@ -45,6 +45,7 @@ for n, f in enumerate(x for x in info["files"] if x["path"] in want):
     open(f"{out}/{n}.src", "wb").write(data)
     json.dump({"file_size": f["file_size"], "extents": f["extents"], "path": f["path"]}, open(f"{out}/{n}.json", "w"))
 PY
+out=""
 for plan in "$K"/*.json; do
     [ -e "$plan" ] || { echo "FAIL: the reader produced no plans"; fail=1; break; }
     path=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["path"])' "$plan")
