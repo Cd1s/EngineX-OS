@@ -280,3 +280,45 @@ func TestCompatForceDoesNotOverrideSafetyChecks(t *testing.T) {
 		t.Fatal("force accepted invalid script")
 	}
 }
+
+func TestStartEnabledReconcilesStaleAndClearedOverlays(t *testing.T) {
+	// Case 1: orphan mods-overlay left while no enabled mod needs quarantine must be removed on boot.
+	d1 := testCompatibilityDeck(t)
+	m1 := d1.manager
+	if _, err := m1.InstallArchive(bytes.NewReader(compatArchive(t, "1", ""))); err != nil {
+		t.Fatal(err)
+	}
+	staleOverlay := filepath.Join(m1.uiDir, "mods-overlay", "Stale.qml")
+	if err := os.MkdirAll(filepath.Dir(staleOverlay), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staleOverlay, []byte("Item {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m1.StartEnabled()
+	if fileExists(staleOverlay) {
+		t.Fatalf("StartEnabled left stale orphan overlay behind: %s", staleOverlay)
+	}
+
+	// Case 2: compatible enabled QML mod whose mods-overlay was cleared by a firmware upgrade
+	// must have its overlay rebuilt during StartEnabled.
+	d2 := testCompatibilityDeck(t)
+	d2.host.version = "5.4.0"
+	m2 := d2.manager
+	mod, err := m2.InstallArchive(bytes.NewReader(compatArchive(t, "1", `"maxEngineVersion":"5.4.99"`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m2.SetModEnabled(mod.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	overlayDir := filepath.Join(m2.uiDir, "mods-overlay")
+	if err := os.RemoveAll(overlayDir); err != nil {
+		t.Fatal(err)
+	}
+	m2.StartEnabled()
+	rebuilt := filepath.Join(overlayDir, "Example.qml")
+	if !fileExists(rebuilt) {
+		t.Fatalf("StartEnabled failed to rebuild compatible mod overlay after upgrade cleanup: %s", rebuilt)
+	}
+}

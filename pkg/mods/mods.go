@@ -157,11 +157,13 @@ func (m *Manager) StartEnabled() {
 		if err := m.saveStateLocked(state); err != nil {
 			log.Printf("mods: saving compatibility quarantine: %v", err)
 		}
-		// Drop stale replay inputs but do not restore an old firmware pack's
-		// backup over a new firmware file. Early boot must select a clean pack.
-		if err := m.applyActiveOverlayLocked(""); err != nil {
-			log.Printf("mods: rebuilding compatible overlay: %v", err)
-		}
+	}
+	// Reconcile mods-overlay unconditionally: drops stale replay inputs from
+	// removed/incompatible mods and rebuilds overlays for compatible enabled mods
+	// after a firmware version upgrade cleared ui/mods-overlay. Keep activePackDir
+	// empty so an old firmware pack's backup is never restored over a new pack.
+	if err := m.applyActiveOverlayLocked(""); err != nil {
+		log.Printf("mods: rebuilding compatible overlay: %v", err)
 	}
 	for _, mod := range list {
 		if mod.Enabled && mod.Valid && !mod.Quarantined && mod.Script != "" {

@@ -307,6 +307,73 @@ class FilesystemTests(unittest.TestCase):
         for name in ('safe-mode', 'mods-quarantined', 'boot-count', 'boot-token', 'last-crash'):
             self.assertFalse((ui/name).exists(), name)
 
+    def test_prepare_upgrade_clears_stale_qml_cache_markers_and_version_upgrade_mods_overlay(self):
+        import io, lzma, tarfile
+        def make_pack_xz(body):
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode='w') as t:
+                info = tarfile.TarInfo('packs/en/Main.qml')
+                info.size = len(body)
+                t.addfile(info, io.BytesIO(body))
+            return lzma.compress(buf.getvalue(), check=lzma.CHECK_CRC32)
+
+        seed = self.root/'seed-421'
+        seed.mkdir()
+        (seed/'authorized_keys').write_bytes(self.key.with_suffix('.pub').read_bytes())
+        (seed/'ui-packs.tar.xz').write_bytes(make_pack_xz(b'// v5.4.0.1\nItem {}\n'))
+        version = self.root/'version-421.txt'
+        version.write_text('5.4.0.1\n')
+        data = self.root/'data-421'
+        eng = data/'enginex'
+        ui = eng/'ui'
+        shared_qml = data/'AppDataUser/AIR Music Technology/Engine/.cache/qml'
+        for d in (ui/'packs/en', ui/'qml-cache', shared_qml, ui/'mods-overlay', eng/'state', eng/'mods/m', eng/'mods-state/m'):
+            d.mkdir(parents=True, exist_ok=True)
+        (ui/'packs/en/Main.qml').write_text('// v5.3.0.5\n')
+        (ui/'.pack-version').write_text('5.3.0.5\n')
+        (ui/'.pack-id').write_text('old-pack-id\n')
+        (ui/'qml-cache/stale.qmlc').write_bytes(b'stale')
+        (ui/'qml-cache/.warm').write_text('old-pack-id\n')
+        (shared_qml/'old.qmlc').write_bytes(b'old')
+        (ui/'mods-overlay/OldMod.qml').write_text('OldMod {}')
+        (ui/'fx-selector.request').write_text('1 2 0\n')
+        (ui/'fx-selector.ack').write_text('1 2 0\n')
+        (ui/'.rgb-prune-fp').write_text('old-fp\n')
+        (ui/'.mp3-guard-fp').write_text('old-fp\n')
+        keep = {
+            ui/'settings.conf': b'color_fx_slot=wash\nui_scale=100\n',
+            eng/'ui-scale.env': b'ENGINEX_UI_SCALE=0.9\n',
+            eng/'state/keep.json': b'{"token":"keep"}\n',
+            eng/'mods/m/mod.json': b'{"id":"m"}\n',
+            eng/'mods-state/m/s.json': b'{"ok":true}\n',
+        }
+        for p, raw in keep.items():
+            p.write_bytes(raw)
+
+        script = az.PREPARE.replace(b'/data', str(data).encode()).replace(
+            b'/usr/share/enginex', str(seed).encode()).replace(
+            b'/etc/enginex/version.txt', str(version).encode())
+        res = subprocess.run(['sh', '-s'], input=script, capture_output=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual((ui/'packs/en/Main.qml').read_text(), '// v5.4.0.1\nItem {}\n')
+        for stale in (ui/'qml-cache', shared_qml, ui/'mods-overlay', ui/'fx-selector.request',
+                      ui/'fx-selector.ack', ui/'.rgb-prune-fp', ui/'.mp3-guard-fp'):
+            self.assertFalse(stale.exists(), f'{stale} must be cleared on firmware version upgrade (#421)')
+        for p, raw in keep.items():
+            self.assertEqual(p.read_bytes(), raw, f'user/config file altered: {p}')
+
+        # Same-version pack rebuild: clear QML cache & transient markers, keep mods-overlay.
+        for path in (ui/'qml-cache/stale.qmlc', ui/'mods-overlay/Compat.qml', ui/'fx-selector.request',
+                     ui/'.rgb-prune-fp', ui/'.mp3-guard-fp'):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('seed')
+        (seed/'ui-packs.tar.xz').write_bytes(make_pack_xz(b'// v5.4.0.1-r2\nItem {}\n'))
+        res2 = subprocess.run(['sh', '-s'], input=script, capture_output=True)
+        self.assertEqual(res2.returncode, 0, res2.stderr)
+        for stale in (ui/'qml-cache', ui/'fx-selector.request', ui/'.rgb-prune-fp', ui/'.mp3-guard-fp'):
+            self.assertFalse(stale.exists(), f'{stale} must be cleared on same-version rebuild (#421)')
+        self.assertTrue((ui/'mods-overlay/Compat.qml').exists(), 'same-version rebuild keeps mods-overlay')
+
     def test_prepare_sha256_sidecar_binds_content_even_with_older_mtime(self):
         import hashlib, io, lzma, shutil, tarfile
         seed = self.root/'seed-side'

@@ -1026,10 +1026,15 @@ cp 99-enginex.conf "$alsa_dest/.99-enginex.conf.new"
 mv "$alsa_dest/.99-enginex.conf.new" "$alsa_file"
 # Same-version repairs preserve fallback. A newly installed version gets one try.
 if [ "$(cat "$dest/ui/.pack-version" 2>/dev/null)" != "$(cat version.txt)" ]; then
+    rm -rf "$dest/ui/mods-overlay"
     rm -f "$dest/ui/safe-mode" "$dest/ui/mods-quarantined" "$dest/ui/boot-count" "$dest/ui/boot-token" "$dest/ui/boot-ready" \
         "$dest/ui/last-crash" "$dest/ui/boot-failures" "$dest/ui/boot-window" "$dest/ui/boot-progress" "$dest/ui/boot-stage" "$dest/ui/boot-report-latest"
 fi
-if [ -z "${ENGINEX_CUSTOM:-}" ]; then
+rm -rf "$dest/ui/qml-cache"
+rm -f "$dest/ui/fx-selector.request" "$dest/ui/fx-selector.ack" "$dest/ui/.rgb-prune-fp" "$dest/ui/.mp3-guard-fp"
+if [ -n "${ENGINEX_ENGINE_DATA_DIR:-}" ]; then
+    rm -rf "$ENGINEX_ENGINE_DATA_DIR/.cache/qml"
+elif [ -z "${ENGINEX_CUSTOM:-}" ]; then
     rm -rf "/data/AppDataUser/AIR Music Technology/Engine/.cache/qml"
 fi
 cp version.txt "$dest/ui/.pack-version"

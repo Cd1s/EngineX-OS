@@ -483,27 +483,34 @@ pre|settings)
     # Drop the shared cache left by older EngineX releases before a stock reflash.
     # The hook redirects EngineX's bytecode to its own cache.
     rm -rf "${ENGINEX_ENGINE_DATA_DIR:-/data/AppDataUser/AIR Music Technology/Engine}/.cache/qml"
-    # #140: Qt rebuilds EngineX's cache after a crash, safe-mode or fallback.
+    # Clear stale FX selector handshakes left by an interrupted session or upgrade.
+    rm -f "$UI/fx-selector.request" "$UI/fx-selector.ack" 2>/dev/null || :
+    # #140 / #421: Qt rebuilds EngineX's cache after a crash, safe-mode, fallback,
+    # or pack mismatch (even on a clean boot before watch can seal .warm with the new .pack-id).
     # A healthy power cut with a warm-sealed cache for the active pack keeps
     # existing valid .qmlc files and removes only newer, truncated or temp files.
     if [ -n "$crashed" ] || [ "$count" -ge "$failures" ] || safe_mode; then
         rm -rf "$UI/qml-cache"
-    elif [ -n "$dirty" ] && [ -d "$UI/qml-cache" ]; then
+    elif [ -d "$UI/qml-cache" ]; then
         pack_id= warm_id=
         read_state_var .pack-id pack_id
-        [ -n "$pack_id" ] || pack_id=1
         [ ! -f "$UI/qml-cache/.warm" ] || IFS= read -r warm_id 2>/dev/null < "$UI/qml-cache/.warm" || warm_id=
-        if [ -f "$UI/qml-cache/.warm" ] && [ "$warm_id" = "$pack_id" ]; then
-            find "$UI/qml-cache" -maxdepth 1 -type f ! -name '.warm' \
-                \( -newer "$UI/qml-cache/.warm" -o -size -128c -o ! -name '*.qmlc' \) \
-                -exec rm -f {} + 2>/dev/null || :
-            has_qmlc=
-            for _q in "$UI/qml-cache"/*.qmlc; do
-                [ -f "$_q" ] && has_qmlc=1
-                break
-            done
-            [ -n "$has_qmlc" ] || rm -rf "$UI/qml-cache"
-        else
+        if [ -n "$dirty" ]; then
+            [ -n "$pack_id" ] || pack_id=1
+            if [ -f "$UI/qml-cache/.warm" ] && [ "$warm_id" = "$pack_id" ]; then
+                find "$UI/qml-cache" -maxdepth 1 -type f ! -name '.warm' \
+                    \( -newer "$UI/qml-cache/.warm" -o -size -128c -o ! -name '*.qmlc' \) \
+                    -exec rm -f {} + 2>/dev/null || :
+                has_qmlc=
+                for _q in "$UI/qml-cache"/*.qmlc; do
+                    [ -f "$_q" ] && has_qmlc=1
+                    break
+                done
+                [ -n "$has_qmlc" ] || rm -rf "$UI/qml-cache"
+            else
+                rm -rf "$UI/qml-cache"
+            fi
+        elif [ -n "$pack_id" ] && { [ ! -f "$UI/qml-cache/.warm" ] || [ "$warm_id" != "$pack_id" ]; }; then
             rm -rf "$UI/qml-cache"
         fi
     fi
