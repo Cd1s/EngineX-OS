@@ -37,9 +37,9 @@ type Confidence struct {
 type FitOptions struct {
 	BPMLo, BPMHi float64 // tempo search range (default 55–215)
 	PeakThr      float64 // activation peak threshold (default 0.5)
-	ConstTol     float64 // tolerance (s) for a peak to count as on the constant grid (default 0.035)
-	ConstFrac    float64 // fraction of peaks that must hold for a constant grid (default 0.9)
-	ConstPrec    float64 // fraction of grid beats in the active span that must have a peak (default 0.75)
+	ConstTol     float64 // largest 16-beat median residual (s) of on-beat peaks that still counts as constant (default 0.030)
+	ConstFrac    float64 // fraction of 16-beat windows that must hold for a constant grid (default 0.9)
+	ConstRec     float64 // fraction of the network's peaks the constant grid must explain (default 0.5)
 }
 
 func (o *FitOptions) defaults() {
@@ -53,13 +53,13 @@ func (o *FitOptions) defaults() {
 		o.PeakThr = 0.5
 	}
 	if o.ConstTol <= 0 {
-		o.ConstTol = 0.035
+		o.ConstTol = 0.030
 	}
 	if o.ConstFrac <= 0 {
 		o.ConstFrac = 0.9
 	}
-	if o.ConstPrec <= 0 {
-		o.ConstPrec = 0.75
+	if o.ConstRec <= 0 {
+		o.ConstRec = 0.5
 	}
 }
 
@@ -288,6 +288,43 @@ func diffs(t []float64) []float64 {
 	return d
 }
 
+// driftHold is the fraction of win-beat windows whose median residual of on-beat peaks (within a quarter
+// beat of the constant grid) stays within tol. Off-beat peaks (hats, gallop bass) are ignored; a drifting
+// tempo fails windows, a detector whose bias changes between sections does not.
+func driftHold(pt []float64, phase, P float64, win int, tol float64) float64 {
+	type kr struct{ k, r float64 }
+	var on []kr
+	for _, t := range pt {
+		k := math.Round((t - phase) / P)
+		r := t - (phase + k*P)
+		if math.Abs(r) < P/4 {
+			on = append(on, kr{k, r})
+		}
+	}
+	if len(on) < 4 {
+		return 0
+	}
+	sort.SliceStable(on, func(i, j int) bool { return on[i].k < on[j].k })
+	r := make([]float64, len(on))
+	for i := range on {
+		r[i] = on[i].r
+	}
+	if len(r) < win {
+		if math.Abs(median(r)) <= tol {
+			return 1
+		}
+		return 0
+	}
+	ok := 0
+	for i := range r {
+		lo, hi := max(0, i-win/2), min(len(r), i+win/2)
+		if math.Abs(median(r[lo:hi])) <= tol {
+			ok++
+		}
+	}
+	return float64(ok) / float64(len(r))
+}
+
 // cleanSequence makes fluid beats from peaks: drop the weaker of too-close pairs, fill gaps of ~n local IBIs.
 func cleanSequence(pt, ph []float64) []float64 {
 	t := append([]float64(nil), pt...)
@@ -425,23 +462,13 @@ func Fit(beatAct, downAct []float32, duration float64, opt FitOptions) Grid {
 	if len(ks) >= 4 {
 		phase, P = robustLine(ks, ts, ws)
 	}
-	snapped := make([]float64, len(pt))
-	for i, t := range pt {
-		snapped[i] = phase + math.Round((t-phase)/P)*P
-	}
-	hold := 0.0
-	for i, t := range pt {
-		if math.Abs(t-snapped[i]) <= opt.ConstTol {
-			hold++
-		}
-	}
-	hold /= float64(len(pt))
+	hold := driftHold(pt, phase, P, 16, opt.ConstTol)
 	g.Conf = Confidence{ConstF: bestF, Hold: hold, Rec: rec, Prec: prec}
 	var kIdx []int64
 	var bt []float64
 	var knotK []int64
 	var knotT []float64
-	if hold >= opt.ConstFrac && prec >= opt.ConstPrec {
+	if hold >= opt.ConstFrac && rec >= opt.ConstRec {
 		g.Mode = "constant"
 		kmin := int64(math.Floor((0-phase)/P)) - 4
 		kmax := int64(math.Ceil((duration-phase)/P)) + 1
