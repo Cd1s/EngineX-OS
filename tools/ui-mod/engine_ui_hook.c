@@ -2666,14 +2666,14 @@ static signed char four_deck_route[2] = {0, 1}; // deck (0-3) on RCA A and RCA B
 // sender is called before rendering; remember it and hand over the finished block before this callback returns.
 // The sender does not resample: the SBC stream has the rate BlueZ negotiated (44.1 kHz when the speaker offers both;
 // sbc_encode reports it) while the callback runs at its own rate (48 kHz on a Gen-1 player, measured on the wall clock).
-// A render of 88.2 kHz or more is halved by an 11-tap half-band, a 29-tap low-pass at 20.5 kHz keeps what a lower stream rate cannot carry from folding down, and a
-// Catmull-Rom interpolation brings the result to the stream rate. Every frame is saturated last: the sender converts
+// At 88.2/96 kHz a half-band first halves the rate (31 taps for low-rate SBC, otherwise 11). A rate-specific low-pass
+// and Catmull-Rom interpolation then convert to the stream rate. Every frame is saturated last: the sender converts
 // float to s16 without clipping, and the filters overshoot. A new source, render rate or stream rate restarts the
 // filters and fades in from the last frame handed over.
 #define BT_BLOCK 4096                    // longest render block carried
 #define BT_OUT (BT_BLOCK + BT_BLOCK / 8) // its frames at the stream rate; 44.1 -> 48 kHz adds 9%
-#define BT_HIST 10                       // half-band: taps +-5 around a sample
-#define BT_TAPS 29                       // low-pass
+#define BT_HIST 30                       // longest half-band history, taps +-15
+#define BT_TAPS 61                       // longest low-pass, including its center tap
 #define BT_FADE 128                      // frames a new source, rate or speaker takes to come in
 #define BT_IDLE 64                       // master callbacks without an encoder call: nobody listens
 static void (*bt_send_orig)(void *, const float *const *, int);
@@ -2689,7 +2689,7 @@ static int bt_phase;                           // 0 or 1: input samples to skip 
 static int bt_ip = -2;                         // position of the next stream frame in bt_y, relative to the block
 static unsigned bt_rem;                        // its fraction, in 1/stream-rate input samples
 static int bt_pair = -1;                       // the pair, input rate and stream rate that state belongs to
-static unsigned bt_in, bt_rate;
+static unsigned bt_input_key, bt_rate;
 static float bt_last[2], bt_from[2];           // the last frame produced; the one a fade-in starts from
 static int bt_fade;                            // fade-in frames left
 static unsigned bt_encodes, bt_seen;           // sbc_encode calls (encoder thread); the count at the last callback
@@ -2746,7 +2746,7 @@ static float bt_sat(float v) { return v > 1.0f ? 1.0f : v < -1.0f ? -1.0f : v ==
 
 // Another source, render rate or stream rate: the filters start as if the new block's first frame had always been
 // there, and the next frames come in from the last one produced.
-static void bt_reset(int pair, unsigned in, unsigned rate, int halve) {
+static void bt_reset(int pair, unsigned input_key, unsigned rate, int halve) {
     for (int c = 0; c < 2; c++) {
         float x0 = halve ? bt_x[c][BT_HIST] : bt_h[c][BT_TAPS - 1];
         for (int i = 0; i < BT_HIST; i++) bt_x[c][i] = x0;
@@ -2755,7 +2755,7 @@ static void bt_reset(int pair, unsigned in, unsigned rate, int halve) {
         bt_from[c] = bt_last[c];
     }
     bt_phase = 0; bt_ip = -2; bt_rem = 0; bt_fade = BT_FADE;
-    bt_pair = pair; bt_in = in; bt_rate = rate;
+    bt_pair = pair; bt_input_key = input_key; bt_rate = rate;
 }
 
 // Nobody listens: drop what waits, and start the next speaker from silence.
@@ -2764,39 +2764,88 @@ static void bt_off(void) {
     bt_last[0] = bt_last[1] = 0.0f;
 }
 
-// Halves bt_x (the previous block's last BT_HIST samples, then n new ones) into bt_h: y = x/2 centred on every
-// second sample, taps +-1, +-3, +-5. bt_phase carries an odd split across blocks. Returns the outputs.
-static int bt_halve(int n) {
-    static const float c1 = 0.2918f, c3 = -0.0441f, c5 = 0.0023f;
-    int count = 0, p = BT_HIST / 2 + bt_phase;
-    for (; p + BT_HIST / 2 < BT_HIST + n; p += 2, count++)
+// Halves bt_x (history plus n new frames) into bt_h. The SBC 44.1/48 kHz path keeps its old
+// 11-tap coefficients. At 16/32 kHz a tone folded by this first stage can reach the final
+// passband, so use a 31-tap Kaiser 6.75 half-band there. Only odd tap pairs are nonzero.
+static int bt_halve(int n, int narrow) {
+    static const float standard[] = {0.2918f, -0.0441f, 0.0023f};
+    static const float low[] = {0.3139114163f, -0.0935634526f, 0.0446249514f, -0.0222276888f,
+                                0.0103094263f, -0.0040889711f, 0.0012081569f, -0.0001585708f};
+    const float *h = narrow ? low : standard;
+    const float center = narrow ? 0.4999694649f : 0.5f;
+    const int half = narrow ? 15 : 5;
+    const int pos0 = BT_HIST - half;
+    int count = 0, p = pos0 + bt_phase;
+    for (; p + half < BT_HIST + n; p += 2, count++) {
         for (int c = 0; c < 2; c++) {
-            const float *x = bt_x[c];
-            bt_h[c][BT_TAPS - 1 + count] = 0.5f * x[p] + c1 * (x[p - 1] + x[p + 1]) + c3 * (x[p - 3] + x[p + 3]) + c5 * (x[p - 5] + x[p + 5]);
+            const float *x = bt_x[c] + p;
+            float a = center * x[0];
+            for (int j = 1; j <= half; j += 2) a += h[j / 2] * (x[-j] + x[j]);
+            bt_h[c][BT_TAPS - 1 + count] = a;
         }
-    bt_phase = p - n - BT_HIST / 2;
+    }
+    bt_phase = p - n - pos0;
     for (int c = 0; c < 2; c++)
-        for (int i = 0; i < BT_HIST; i++) bt_x[c][i] = bt_x[c][n + i];
+        for (int i = BT_HIST - 2 * half; i < BT_HIST; i++) bt_x[c][i] = bt_x[c][n + i];
     return count;
 }
 
-// The m frames in bt_h into bt_y: through the low-pass (a stream below the input rate), or as they are.
-static void bt_lowpass(int m, int lowpass) {
-    // Kaiser 4.0, cutoff 20.5 kHz at 48 kHz: flat to 18 kHz, -3.4 dB at 20 kHz, -23 dB at 22.05 kHz, -58 dB from 23 kHz.
-    static const float h[BT_TAPS / 2 + 1] = {-0.00026274f, -0.00113703f, 0.00394938f, -0.00782638f, 0.01161028f, -0.01338495f, 0.01083794f,
-                                              -0.00188502f, -0.01460163f, 0.03819024f, -0.06663593f, 0.09611627f, -0.12194986f, 0.13963411f, 0.85469065f};
+// After any halving, Engine runs at 44.1 or 48 kHz. The symmetric, unity-DC
+// Kaiser 5.65 FIRs below use cutoff 6.35 kHz (16 kHz SBC) or 14 kHz (32 kHz SBC).
+// Use sinc(2*fc*(k-M)) * (2*fc) * Kaiser(k) and normalize by the tap sum,
+// where M is the center index and fc is cutoff divided by effective input rate.
+// Coefficients are stored edge-to-center. All four profiles enter the stopband
+// by the output Nyquist; 44.1 kHz SBC intentionally keeps its legacy 29 taps.
+static void bt_lowpass(int m, unsigned in, unsigned rate) {
+    static const float legacy[] = {-0.00026274f, -0.00113703f, 0.00394938f, -0.00782638f, 0.01161028f, -0.01338495f, 0.01083794f,
+                                   -0.00188502f, -0.01460163f, 0.03819024f, -0.06663593f, 0.09611627f, -0.12194986f, 0.13963411f, 0.85469065f};
+    static const float h16_44100[] = {
+        0.0001964582f, 0.0003198406f, 0.0001071024f, -0.0004996693f, -0.0010554602f, -0.0008240472f,
+        0.0005004376f, 0.0021522133f, 0.0025362688f, 0.0005380476f, -0.0030277180f, -0.0053320988f,
+        -0.0035095119f, 0.0024705433f, 0.0085873235f, 0.0090662276f, 0.0012575579f, -0.0106731625f,
+        -0.0171646929f, -0.0102038329f, 0.0087627016f, 0.0267949784f, 0.0269820075f, 0.0019680826f,
+        -0.0360927987f, -0.0582069910f, -0.0349202009f, 0.0428654840f, 0.1528813670f, 0.2495429414f,
+        0.2879612025f,
+    };
+    static const float h16_48000[] = {
+        -0.0000423419f, -0.0003066953f, -0.0005184763f, -0.0003365325f, 0.0003915699f, 0.0013152156f,
+        0.0016264282f, 0.0006167657f, -0.0015570378f, -0.0035552730f, -0.0035061511f, -0.0004551228f,
+        0.0043686265f, 0.0076787968f, 0.0060939690f, -0.0010534932f, -0.0101241226f, -0.0145469766f,
+        -0.0090594830f, 0.0056354968f, 0.0213269071f, 0.0260383584f, 0.0118536288f, -0.0177017024f,
+        -0.0460610863f, -0.0503442401f, -0.0138585752f, 0.0624376406f, 0.1567449340f, 0.2345624390f,
+        0.2646730680f,
+    };
+    static const float h32_44100[] = {
+        0.0002502299f, -0.0001717997f, -0.0004755315f, 0.0009791299f, -0.0001450582f, -0.0017195221f,
+        0.0021393177f, 0.0006781339f, -0.0042583927f, 0.0033170956f, 0.0032642692f, -0.0083700259f,
+        0.0035005339f, 0.0088736428f, -0.0139029761f, 0.0008939179f, 0.0191325962f, -0.0201664759f,
+        -0.0076621600f, 0.0370747286f, -0.0260281304f, -0.0301677394f, 0.0742815074f, -0.0302188329f,
+        -0.1175179124f, 0.2890034770f, 0.6348319542f,
+    };
+    static const float h32_48000[] = {
+        -0.0001251600f, 0.0004272374f, 0.0f, -0.0009977694f, 0.0007284746f, 0.0014040523f,
+        -0.0022819399f, -0.0008858236f, 0.0043681179f, -0.0014219329f, -0.0059112478f, 0.0059353869f,
+        0.0051176874f, -0.0119738723f, 0.0f, 0.0173234043f, -0.0107507215f, -0.0182399234f,
+        0.0268926017f, 0.0097441487f, -0.0462071210f, 0.0149747576f, 0.0648359843f, -0.0724973953f,
+        -0.0783719541f, 0.3062728755f, 0.5832802649f,
+    };
+    const float *h = legacy;
+    int half = in > rate ? 14 : 0;
+    if (rate == 16000) { h = in == 44100 ? h16_44100 : h16_48000; half = 30; }
+    else if (rate == 32000) { h = in == 44100 ? h32_44100 : h32_48000; half = 26; }
     for (int c = 0; c < 2; c++) {
         float *s = bt_h[c], *y = bt_y[c] + 3;
-        for (int k = 0; k < m; k++) {
-            if (lowpass) {
-                float a = h[BT_TAPS / 2] * s[k + BT_TAPS / 2];
-                for (int j = 0; j < BT_TAPS / 2; j++) a += h[j] * (s[k + j] + s[k + BT_TAPS - 1 - j]);
+        if (half) {
+            const float *x = s + BT_TAPS - 1 - half;
+            for (int k = 0; k < m; k++, x++) {
+                float a = h[half] * x[0];
+                for (int j = 0; j < half; j++) a += h[j] * (x[j - half] + x[half - j]);
                 y[k] = a;
-            } else {
-                y[k] = s[k + BT_TAPS - 1];
             }
+        } else {
+            memcpy(y, s + BT_TAPS - 1, (size_t)m * sizeof(float));
         }
-        for (int i = 0; i < BT_TAPS - 1; i++) s[i] = s[m + i];
+        for (int i = BT_TAPS - 1 - 2 * half; i < BT_TAPS - 1; i++) s[i] = s[m + i];
     }
 }
 
@@ -2879,11 +2928,15 @@ static void bt_capture(int channels, float *const *out, int frames, unsigned ren
     for (int c = 0; c < 2; c++) {
         const float *src = out[pair * 2 + c];
         float *dst = halve ? bt_x[c] + BT_HIST : bt_h[c] + BT_TAPS - 1;
-        memcpy(dst, src, (size_t)frames * sizeof(float)); // FIR: a NaN or an overshoot leaves within 43 frames, bt_resample saturates
+        memcpy(dst, src, (size_t)frames * sizeof(float)); // FIR state is bounded; bt_resample sanitizes and saturates
     }
-    if (pair != bt_pair || in != bt_in || rate != bt_rate) bt_reset(pair, in, rate, halve);
-    int m = halve ? bt_halve(frames) : frames;
-    bt_lowpass(m, in > rate);
+    const int narrow = rate == 16000 || rate == 32000;
+    // Low-rate profiles use a separate half-band at 2x render. Preserve the
+    // existing reset/fade semantics for the normal 44.1/48 kHz profiles.
+    const unsigned key = narrow ? render : in;
+    if (pair != bt_pair || key != bt_input_key || rate != bt_rate) bt_reset(pair, key, rate, halve);
+    int m = halve ? bt_halve(frames, narrow) : frames;
+    bt_lowpass(m, in, rate);
     bt_resample(m, in, rate);
 }
 

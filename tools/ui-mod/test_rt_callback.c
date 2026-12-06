@@ -217,7 +217,7 @@ int main(int argc, char **argv) {
     static const int sizes[] = {64, 225, 256, MAX_FRAMES};
     enum { SIZES = sizeof sizes / sizeof *sizes, LAYOUTS = 3, BLOCKS = 700, PASSES = 4 };
     static unsigned long long best[SIZES][LAYOUTS][BLOCKS];
-    unsigned misses = 0, blocks = 0;
+    unsigned misses = 0, blocks = 0, bt_rates_seen = 0;
     unsigned long long worst = 0, worst_budget = 1;
     event_calls = 0;
     /* Pass 0 makes the state resident, as Engine's locked memory is on a deck; the others are timed. */
@@ -231,6 +231,9 @@ int main(int argc, char **argv) {
                     __atomic_store_n(&pfx_time_ms, block / 48 % 2 ? 10u : 0u, __ATOMIC_RELEASE);
                     __atomic_store_n(&phono_mode[0], (int)((block / 32) % SC_PHONO_MODE_COUNT), __ATOMIC_RELAXED);
                     __atomic_store_n(&phono_mode[1], (int)(((block / 64) + 2u) % SC_PHONO_MODE_COUNT), __ATOMIC_RELAXED);
+                    static const unsigned rates[] = {44100, 16000, 32000};
+                    unsigned rate = rates[block / 64 % 3];
+                    __atomic_store_n(&stream_rate, rate, __ATOMIC_RELAXED);
                     __atomic_add_fetch(&bt_encodes, 1, __ATOMIC_RELEASE); /* the speaker's encoder ran */
                     clock_ns += (unsigned long long)frames * 1000000000ull / 48000ull;
                     phase += (unsigned)frames;
@@ -246,6 +249,7 @@ int main(int argc, char **argv) {
                     unsigned long long start = now_ns();
                     audio_block(channels, frames);
                     unsigned long long elapsed = now_ns() - start, *least = &best[n][layout][block];
+                    if (bt_rate == rate) bt_rates_seen |= 1u << (block / 64 % 3);
                     if (cfx_channels[0].dsp.wet > cfx_peak) cfx_peak = cfx_channels[0].dsp.wet;
                     if (pass && (pass == 1 || elapsed < *least)) *least = elapsed;
                     if (pass < PASSES - 1) continue;
@@ -254,7 +258,7 @@ int main(int argc, char **argv) {
                     if (*least * worst_budget > worst * budget) { worst = *least; worst_budget = budget; }
                 }
             }
-    assert(bt_render == 48000 && bt_idle < BT_IDLE); /* the Bluetooth path really ran */
+    assert(bt_render == 48000 && bt_idle < BT_IDLE && bt_rates_seen == 7); /* all three Bluetooth paths ran */
     assert(event_calls == (unsigned)(PASSES * SIZES * LAYOUTS * BLOCKS * 15));
 #if !defined(__aarch64__)
     assert(sc_pfx_routes[0].dsp.mode == SC_PFX_FLANGER && sc_pfx_routes[0].dsp.wet > 0.99f); /* and so did the Jet Flanger */
