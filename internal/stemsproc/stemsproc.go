@@ -38,6 +38,7 @@ var lanFinder = defaultFindLAN
 
 const (
 	defaultUISettingsPath = "/data/enginex/ui/settings.conf"
+	stemsTargetOfficial   = "official"
 	stemsTargetAuto       = "auto"
 	stemsTargetLAN        = "lan"
 	stemsTargetServer     = "server"
@@ -46,10 +47,10 @@ const (
 
 func normalizeStemsTarget(val string) string {
 	switch strings.TrimSpace(val) {
-	case stemsTargetAuto, stemsTargetLAN, stemsTargetServer, stemsTargetLocal:
+	case stemsTargetOfficial, stemsTargetAuto, stemsTargetLAN, stemsTargetServer, stemsTargetLocal:
 		return strings.TrimSpace(val)
 	default:
-		return stemsTargetAuto
+		return stemsTargetOfficial
 	}
 }
 
@@ -60,9 +61,9 @@ func readStemsTarget(getenv func(string) string) string {
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return stemsTargetAuto
+		return stemsTargetOfficial
 	}
-	target := stemsTargetAuto
+	target := stemsTargetOfficial
 	for _, line := range strings.Split(string(b), "\n") {
 		key, val, ok := strings.Cut(strings.TrimSpace(line), "=")
 		if !ok || strings.TrimSpace(key) != "stems_target" {
@@ -79,7 +80,7 @@ func Main(args []string) int {
 	_ = args
 	target := readStemsTarget(os.Getenv)
 	var client stems.Client
-	if target == stemsTargetAuto || target == stemsTargetServer {
+	if target == stemsTargetOfficial || target == stemsTargetAuto || target == stemsTargetServer {
 		var err error
 		client, err = stems.ResolveClient(os.Getenv)
 		if err != nil {
@@ -154,8 +155,8 @@ func run(ctx context.Context, client stems.Client, findLAN func(context.Context)
 }
 
 // runTarget runs stems separation using the selected target policy:
-// auto (Server -> LAN -> On Deck), lan (LAN -> On Deck), server (Server -> On Deck),
-// or local (On Deck directly without probing Server or LAN).
+// official and auto (Server -> LAN -> On Deck), lan (LAN -> On Deck),
+// server (Server -> On Deck), or local (On Deck directly without probing Server or LAN).
 func runTarget(ctx context.Context, target string, client stems.Client, findLAN func(context.Context) (stems.LANState, bool), local func(io.Reader, io.Writer) error, in io.Reader, out io.Writer) error {
 	target = normalizeStemsTarget(target)
 	if target == stemsTargetLocal {
@@ -181,8 +182,11 @@ func runTarget(ctx context.Context, target string, client stems.Client, findLAN 
 		}
 		return fmt.Errorf("it only offers %s, the deck's own separator is better", cmp.Or(backend, "hpss"))
 	}
-	tryServer := target == stemsTargetAuto || target == stemsTargetServer
+	tryServer := target == stemsTargetOfficial || target == stemsTargetAuto || target == stemsTargetServer
 	tryLAN := target == stemsTargetAuto || target == stemsTargetLAN
+	if target == stemsTargetOfficial {
+		tryLAN = true
+	}
 	if tryServer && client.Endpoint != "" {
 		offer, err := client.Probe(ctx)
 		if err == nil {

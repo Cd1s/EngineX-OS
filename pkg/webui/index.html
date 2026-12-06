@@ -152,7 +152,7 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
  <section class="card">
   <h3><span data-i18n="deck"></span></h3>
   <div class="setting"><div class="txt"><b data-i18n="quality"></b><span class="sub" data-i18n="qualitySub"></span></div><div class="seg" data-seg="quality"><button data-v="flac">FLAC</button><button data-v="320k">320 kbps</button></div></div>
-  <div class="setting"><div class="txt"><b data-i18n="stemsTarget"></b><span class="sub" data-i18n="stemsTargetHint"></span></div><select id="stemsTarget" data-i18n-aria="stemsTarget"><option value="auto" data-i18n="stemsTargetAuto"></option><option value="lan" data-i18n="stemsTargetLan"></option><option value="server" data-i18n="stemsTargetServer"></option><option value="local" data-i18n="stemsTargetLocal"></option></select></div>
+  <div class="setting"><div class="txt"><b data-i18n="stemsTarget"></b><span class="sub" data-i18n="stemsTargetHint"></span></div><select id="stemsTarget" data-i18n-aria="stemsTarget"><option value="official" data-i18n="stemsTargetOfficial"></option><option value="auto" data-i18n="stemsTargetAuto"></option><option value="lan" data-i18n="stemsTargetLan"></option><option value="server" data-i18n="stemsTargetServer"></option><option value="local" data-i18n="stemsTargetLocal"></option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="deckLang"></b><span class="sub" data-i18n="deckLangSub"></span></div><div class="seg" data-seg="lang"><button data-v="en">English</button><button data-v="zh-Hans">简体中文</button><button data-v="zh-Hant">繁體中文</button><button data-v="es">Español</button></div></div>
   <div class="setting"><div class="txt"><b data-i18n="tEcho"></b><span class="sub" data-i18n="sEcho"></span></div><label class="sw"><input type="checkbox" data-toggle="upfaderEcho"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tLimiter"></b><span class="sub" data-i18n="sLimiter"></span></div><label class="sw"><input type="checkbox" data-toggle="masterLimiter"><span></span></label></div>
@@ -239,7 +239,8 @@ spotifySource:['Spotify audio source','Spotify 音源','Spotify 音源','Fuente 
 spotifySourceHint:['Auto tries Deezer → NetEase → Beatport → Apple Music → SoundCloud. A selected service is used exclusively. Cached tracks are reused.','自动依次尝试 Deezer → 网易云 → Beatport → Apple Music → SoundCloud。指定音源时仅使用该服务；已有缓存会复用。','自動依序嘗試 Deezer → 網易雲 → Beatport → Apple Music → SoundCloud。指定音源時僅使用該服務；已有快取會重用。','Automático prueba Deezer → NetEase → Beatport → Apple Music → SoundCloud. Al elegir un servicio, se usa exclusivamente. Se reutilizan las pistas en caché.'],
 spotifyAuto:['Auto','自动','自動','Automático'],
 stemsTarget:['Stems processing','Stems 分轨方式','Stems 分軌方式','Procesamiento de Stems'],
-stemsTargetHint:['Auto tries Server → LAN Computer → On Deck. LAN Computer or Server falls back to On Deck if unavailable.','自动依次尝试服务器 → 局域网电脑 → 本机分轨；选择局域网电脑或服务器且不可用时自动回退到本机分轨。','自動依序嘗試伺服器 → 區域網路電腦 → 本機分軌；選擇區域網路電腦或伺服器且不可用時自動退回本機分軌。','Automático prueba Servidor → Ordenador LAN → En reproductor. Si el ordenador LAN o el servidor no están disponibles, vuelve a procesarse en el reproductor.'],
+stemsTargetHint:['Official (Engine) uses Engine’s signed processor on supported 64-bit models and falls back to Auto on 32-bit models. Auto tries Server → LAN Computer → On Deck. LAN Computer or Server falls back to On Deck if unavailable.','官方引擎在支持的 64 位机型上使用 Engine 签名处理器，在 32 位机型上回退到自动模式。自动依次尝试服务器 → 局域网电脑 → 本机分轨；局域网电脑或服务器不可用时回退到本机分轨。','官方引擎在支援的 64 位元機型上使用 Engine 簽名處理器，在 32 位元機型上退回自動模式。自動依序嘗試伺服器 → 區域網路電腦 → 本機分軌；區域網路電腦或伺服器不可用時退回本機分軌。','Oficial (Engine) usa el procesador firmado de Engine en modelos de 64 bits compatibles y cambia a Automático en modelos de 32 bits. Automático prueba Servidor → Ordenador LAN → En reproductor. Si no están disponibles, vuelve al procesamiento en el reproductor.'],
+stemsTargetOfficial:['Official (Engine)','官方引擎','官方引擎','Oficial (Engine)'],
 stemsTargetAuto:['Auto','自动','自動','Automático'],
 stemsTargetLan:['LAN Computer','局域网电脑','區域網路電腦','Ordenador LAN'],
 stemsTargetServer:['Server','服务器','伺服器','Servidor'],
@@ -783,7 +784,7 @@ function showUI(v){lastUI=v;
  for(const e of document.querySelectorAll('[data-toggle]'))e.checked=!!v[e.dataset.toggle];
  const tg=k=>document.querySelector('[data-toggle="'+k+'"]');
  setVal('spotifySource',v.spotifySource||'auto');
- setVal('stemsTarget',v.stemsTarget||'auto');
+ setVal('stemsTarget',v.stemsTarget||'official');
  setVal('rbLibraryView',v.rbLibraryView||'folders');
  const caps=v.capabilities||{},off=Array.isArray(v.featuresOff)?v.featuresOff:[];
  $('stemsTarget').closest('.setting').hidden=caps.remoteStems===false;

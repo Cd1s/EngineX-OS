@@ -4,6 +4,8 @@
 // ./test_mixstream_hook <5.4.0>/usr/Engine/Engine <5.4.0-sclive4>/usr/Engine/Engine
 #define ENGINE_UI_HOOK_TEST
 int hook_test_engine;
+static char stems_settings_file[4096];
+#define STEMS_SETTINGS_PATH stems_settings_file
 #include "engine_ui_hook.c"
 #include <assert.h>
 
@@ -20,14 +22,33 @@ static int fake_access(const char *path, int mode) {
            (stock_processor && !strcmp(path, "/usr/local/bin/stems-processor")) ? 0 : -1;
 }
 
+static void write_stems_target(const char *target) {
+    FILE *f = fopen(stems_settings_file, "w");
+    assert(f);
+    if (target) assert(fprintf(f, "stems_target=%s\n", target) > 0);
+    assert(!fclose(f));
+}
+
 static void test_processor_delivery(void) {
+    assert(snprintf(stems_settings_file, sizeof stems_settings_file, "/tmp/stems-mixstream-settings-%ld", (long)getpid()) > 0);
     access_cache = (void *)fake_access;
+    write_stems_target(NULL);
+    stock_processor = 0;
     assert(!strcmp(stems_processor_path("/usr/local/bin/stems-processor"),
                    LEGACY_BUNDLE_BIN_PROCESSOR));
     stock_processor = 1;
     assert(!strcmp(stems_processor_path("/usr/local/bin/stems-processor"), "/usr/local/bin/stems-processor"));
+    static const char *const targets[] = {"official", "lan", "auto", "server", "local"};
+    for (size_t i = 0; i < sizeof targets / sizeof *targets; i++) {
+        write_stems_target(targets[i]);
+        if (!strcmp(targets[i], "official"))
+            assert(!strcmp(stems_processor_path("/usr/local/bin/stems-processor"), "/usr/local/bin/stems-processor"));
+        else
+            assert(!strcmp(stems_processor_path("/usr/local/bin/stems-processor"), LEGACY_BUNDLE_BIN_PROCESSOR));
+    }
     assert(!strcmp(stems_processor_path("/usr/bin/other"), "/usr/bin/other"));
     access_cache = NULL;
+    unlink(stems_settings_file);
     puts("Gen-2 Stems: absent stock processor redirects to executable bundle wrapper; stock retained: PASS");
 }
 

@@ -6,6 +6,8 @@ int hook_test_engine;
 #define OA_SHADOW "/tmp/test-oa-replay/shadow-v3"
 #define OA_ENGINE_COPIES "/tmp/test-oa-replay/copies/"
 static char stems_bundle_file[4096], stems_bin_file[4096], stems_enginex_file[4096], stems_enginex_bin_file[4096];
+static char stems_settings_file[4096];
+#define STEMS_SETTINGS_PATH stems_settings_file
 static char test_stage_root[128]; // the rekordbox stage (rekordbox_stage.h) of the dispatch test
 #define SC_RBS_ROOT test_stage_root
 #define STEMS_BUNDLE_PROCESSOR stems_bundle_file
@@ -20,6 +22,13 @@ static char test_stage_root[128]; // the rekordbox stage (rekordbox_stage.h) of 
 #include <float.h>
 
 static unsigned dsp_calls, dsp_seen_generation, dsp_seen_sampler_generation;
+
+static void write_stems_target(const char *target) {
+    FILE *f = fopen(stems_settings_file, "w");
+    assert(f);
+    if (target) assert(fprintf(f, "stems_target=%s\n", target) > 0);
+    assert(!fclose(f));
+}
 
 // Frames left in the ramp of one common tail; -1 if it has no slot yet.
 static int32_t chain_ramp(const void *common) {
@@ -1550,12 +1559,19 @@ static void test_stems_processor_prefers_enginex(void) {
     snprintf(stems_enginex_bin_file, sizeof stems_enginex_bin_file, "%s/enginex/bin/stems-processor", dir);
     snprintf(stems_bundle_file, sizeof stems_bundle_file, "%s/legacy/stems-processor", dir);
     snprintf(stems_bin_file, sizeof stems_bin_file, "%s/legacy/bin-stems-processor", dir);
+    snprintf(stems_settings_file, sizeof stems_settings_file, "%s/settings.conf", dir);
     const char *stock = "/usr/local/bin/stems-processor";
     assert(raw_access(stock, F_OK) != 0); // Run on the build host, never a deck.
     hook_test_engine = 1;
     FILE *f = fopen(stems_enginex_bin_file, "w");
     assert(f && fputs("#!/bin/sh\nexit 0\n", f) >= 0 && !fclose(f) && !chmod(stems_enginex_bin_file, 0755));
     assert(!strcmp(stems_processor_path(stock), stems_enginex_bin_file)); // no compat link needed
+    static const char *const targets[] = {"official", "auto", "lan", "server", "local"};
+    for (size_t i = 1; i < sizeof targets / sizeof *targets; i++) {
+        write_stems_target(targets[i]);
+        assert(!strcmp(stems_processor_path(stock), stems_enginex_bin_file));
+    }
+    write_stems_target("official");
     f = fopen(stems_bundle_file, "w");
     assert(f && fputs("#!/bin/sh\nexit 1\n", f) >= 0 && !fclose(f) && !chmod(stems_bundle_file, 0755));
     assert(!strcmp(stems_processor_path(stock), stems_enginex_bin_file)); // and it wins over a legacy copy
@@ -1563,7 +1579,8 @@ static void test_stems_processor_prefers_enginex(void) {
     assert(!strcmp(stems_processor_path(stock), stems_bundle_file)); // a deck not migrated yet
     assert(!unlink(stems_bundle_file));
     hook_test_engine = 0;
-    stems_enginex_file[0] = stems_enginex_bin_file[0] = stems_bundle_file[0] = stems_bin_file[0] = 0;
+    unlink(stems_settings_file);
+    stems_enginex_file[0] = stems_enginex_bin_file[0] = stems_bundle_file[0] = stems_bin_file[0] = stems_settings_file[0] = 0;
     assert(snprintf(p, sizeof p, "%s/enginex/bin", dir) > 0 && !rmdir(p));
     assert(snprintf(p, sizeof p, "%s/enginex", dir) > 0 && !rmdir(p));
     assert(snprintf(p, sizeof p, "%s/legacy", dir) > 0 && !rmdir(p) && !rmdir(dir));

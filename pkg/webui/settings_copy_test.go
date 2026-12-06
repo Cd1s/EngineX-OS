@@ -56,8 +56,8 @@ func TestSettingsCopyAllowlistAndModel(t *testing.T) {
 	if az04Got.SdHighSpeed || !slices.Contains(az04Skipped, "sdHighSpeed") {
 		t.Fatalf("sdHighSpeed must be skipped on AZ04 board: got=%+v skipped=%v", az04Got, az04Skipped)
 	}
-	if az04Got.StemsTarget != "auto" || !slices.Contains(az04Skipped, "stemsTarget") {
-		t.Fatalf("stemsTarget must be skipped on AZ04 board: got=%+v skipped=%v", az04Got, az04Skipped)
+	if az04Got.StemsTarget != "lan" || slices.Contains(az04Skipped, "stemsTarget") {
+		t.Fatalf("stemsTarget must be copied on AZ04 board: got=%+v skipped=%v", az04Got, az04Skipped)
 	}
 	for _, tc := range []struct{ key, value string }{{"fourDeckRole", `"13"`}, {"scope", `"tidal"`}, {"stemsTarget", `"cloud"`}, {"stemsTarget", `""`}, {"uiScale", `88`}, {"waveform", `"unknown"`}, {"masterLimiter", `null`}, {"uiScale", `null`}, {"playhead", `2`}} {
 		if _, _, err := copyUIMerge(destination, map[string]json.RawMessage{tc.key: json.RawMessage(tc.value)}, "SC5000"); err == nil {
@@ -69,20 +69,20 @@ func TestSettingsCopyAllowlistAndModel(t *testing.T) {
 func TestSettingsCopyStemsTargetModes(t *testing.T) {
 	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
 	defer s.Close()
-	for _, mode := range []string{"auto", "lan", "server", "local"} {
+	for _, mode := range []string{"official", "auto", "lan", "server", "local"} {
 		original := s.loadUI()
 		original.StemsTarget = mode
 		exported := copyUIExport(original)
 		if _, ok := exported["stemsTarget"]; !ok {
 			t.Fatalf("stemsTarget (%s) dropped from settings_copy export", mode)
 		}
-		restored, skipped, err := copyUIMerge(uiSettings{StemsTarget: "auto"}, exported, "SC5000")
+		restored, skipped, err := copyUIMerge(uiSettings{StemsTarget: "official"}, exported, "SC5000")
 		if err != nil || slices.Contains(skipped, "stemsTarget") || restored.StemsTarget != mode {
 			t.Fatalf("copy lost stemsTarget %s: got=%+v skipped=%v err=%v", mode, restored, skipped, err)
 		}
-		az04, az04Skipped, err := copyUIMerge(uiSettings{StemsTarget: "auto"}, exported, "SYSTEMONE")
-		if err != nil || !slices.Contains(az04Skipped, "stemsTarget") || az04.StemsTarget != "auto" {
-			t.Fatalf("AZ04 should skip stemsTarget %s: got=%+v skipped=%v err=%v", mode, az04, az04Skipped, err)
+		az04, az04Skipped, err := copyUIMerge(uiSettings{StemsTarget: "official"}, exported, "SYSTEMONE")
+		if err != nil || slices.Contains(az04Skipped, "stemsTarget") || az04.StemsTarget != mode {
+			t.Fatalf("AZ04 should copy stemsTarget %s: got=%+v skipped=%v err=%v", mode, az04, az04Skipped, err)
 		}
 	}
 }

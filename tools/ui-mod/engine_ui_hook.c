@@ -8403,19 +8403,87 @@ static int raw_access(const char *path, int mode) {
 #define STEMS_BUNDLE_BIN_PROCESSOR LEGACY_BUNDLE_BIN_PROCESSOR
 #endif
 
-static const char *stems_processor_path(const char *path) {
-    // AZ04 looks in the official add-on mount and /usr/Engine; redirect only while the stock binary is absent.
-    if (path && (!strcmp(path, "/usr/local/bin/stems-processor") ||
-                 !strcmp(path, "/usr/Engine/stems-processor") ||
-                 !strcmp(path, "/secure-media/stems-processor/bin/stems-processor"))) {
-        if (raw_access(path, X_OK) != 0 && hf_on(HF_STEMS)) {
-            const char *const bundled[] = {STEMS_ENGINEX_PROCESSOR, STEMS_ENGINEX_BIN_PROCESSOR,
-                                           STEMS_BUNDLE_PROCESSOR, STEMS_BUNDLE_BIN_PROCESSOR};
-            for (size_t i = 0; i < sizeof bundled / sizeof *bundled; i++)
-                if (raw_access(bundled[i], X_OK) == 0) return bundled[i];
-        }
+#ifndef STEMS_SETTINGS_PATH
+#define STEMS_SETTINGS_PATH UI_ROOT "/settings.conf"
+#endif
+
+static int stems_processor_name(const char *path) {
+    static const char secure_prefix[] = "/secure-media/";
+    static const char suffix[] = "/stems-processor";
+    size_t n;
+    if (!path) return 0;
+    if (!strcmp(path, "/usr/local/bin/stems-processor") ||
+        !strcmp(path, "/usr/Engine/stems-processor")) return 1;
+    n = strlen(path);
+    return n > sizeof secure_prefix - 1 + sizeof suffix - 1 &&
+           !strncmp(path, secure_prefix, sizeof secure_prefix - 1) &&
+           !strcmp(path + n - (sizeof suffix - 1), suffix);
+}
+
+static int stems_target_valid(const char *value) {
+    return !strcmp(value, "official") || !strcmp(value, "auto") || !strcmp(value, "lan") ||
+           !strcmp(value, "server") || !strcmp(value, "local");
+}
+
+static int stems_custom_backend_requested(void) {
+    char buf[4096], target[16] = "official";
+    ssize_t n, used = 0;
+    int fd = (int)syscall(SYS_openat, AT_FDCWD, STEMS_SETTINGS_PATH, O_RDONLY | O_CLOEXEC, 0);
+    if (fd < 0) return 0;
+    while (used < (ssize_t)sizeof buf - 1) {
+        n = (ssize_t)syscall(SYS_read, fd, buf + used, sizeof buf - 1 - (size_t)used);
+        if (n <= 0) break;
+        used += n;
+        if (n < (ssize_t)(sizeof buf - 1 - (size_t)(used - n))) break;
     }
+    (void)syscall(SYS_close, fd);
+    buf[used] = 0;
+    for (char *line = buf; line < buf + used;) {
+        char *end = strchr(line, '\n');
+        if (!end) end = buf + used;
+        char *eq = memchr(line, '=', (size_t)(end - line));
+        if (eq) {
+            char *key = line;
+            char *key_end = eq;
+            while (key < key_end && (*key == ' ' || *key == '\t' || *key == '\r')) key++;
+            while (key_end > key && (key_end[-1] == ' ' || key_end[-1] == '\t' || key_end[-1] == '\r')) key_end--;
+            if (key_end - key == 12 && !memcmp(key, "stems_target", 12)) {
+                char *value = eq + 1;
+                while (value < end && (*value == ' ' || *value == '\t' || *value == '\r')) value++;
+                while (end > value && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r')) end--;
+                size_t len = (size_t)(end - value);
+                if (len < sizeof target) {
+                    memcpy(target, value, len);
+                    target[len] = 0;
+                    if (!stems_target_valid(target)) strcpy(target, "official");
+                } else {
+                    strcpy(target, "official");
+                }
+            }
+        }
+        line = end < buf + used ? end + 1 : buf + used;
+    }
+    return strcmp(target, "official") != 0;
+}
+
+static const char *find_bundled_stems_processor(void) {
+    const char *const bundled[] = {STEMS_ENGINEX_PROCESSOR, STEMS_ENGINEX_BIN_PROCESSOR,
+                                   STEMS_BUNDLE_PROCESSOR, STEMS_BUNDLE_BIN_PROCESSOR};
+    for (size_t i = 0; i < sizeof bundled / sizeof *bundled; i++)
+        if (raw_access(bundled[i], X_OK) == 0) return bundled[i];
+    return NULL;
+}
+
+static const char *stems_processor_path(const char *path) {
+    if (!hf_on(HF_STEMS) || !stems_processor_name(path)) return path;
+    if (stems_custom_backend_requested()) return find_bundled_stems_processor() ?: path;
+#if defined(__aarch64__)
     return path;
+#else
+    if (raw_access(path, X_OK) == 0) return path;
+    const char *bundled = find_bundled_stems_processor();
+    return bundled ?: path;
+#endif
 }
 
 // Engine's own file first; a cover the stick does not have is there to read when the table maps it.
