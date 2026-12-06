@@ -1,0 +1,63 @@
+package analyzer
+
+import (
+	"bytes"
+	"encoding/binary"
+	"math"
+	"os"
+	"testing"
+)
+
+// withVBRIFrame prepends one silent MPEG-1 Layer III frame carrying a Fraunhofer VBRI header (after any ID3v2 tag),
+// the layout FFmpeg's demuxer (and so Engine) seeks past without decoding.
+func withVBRIFrame(t *testing.T, b []byte) []byte {
+	t.Helper()
+	id3 := 0
+	if string(b[:3]) == "ID3" {
+		id3 = 10 + (int(b[6])<<21 | int(b[7])<<14 | int(b[8])<<7 | int(b[9]))
+	}
+	h := binary.BigEndian.Uint32(b[id3:]) &^ (1 << 9)
+	kbps := [15]int{0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320}[(h>>12)&15]
+	if (h>>19)&3 != 3 || (h>>17)&3 != 1 || (h>>10)&3 != 0 {
+		t.Fatalf("fixture is not MPEG-1 Layer III 44.1 kHz: %08x", h)
+	}
+	size := 144000 * kbps / 44100
+	fr := make([]byte, size)
+	binary.BigEndian.PutUint32(fr, h)
+	copy(fr[36:], "VBRI")
+	binary.BigEndian.PutUint16(fr[40:], 1)
+	binary.BigEndian.PutUint16(fr[42:], 1105)
+	binary.BigEndian.PutUint16(fr[44:], 75)
+	audio := b[id3:]
+	binary.BigEndian.PutUint32(fr[46:], uint32(len(audio)+size))
+	binary.BigEndian.PutUint32(fr[50:], uint32(len(audio)/size+1))
+	return append(append(append([]byte{}, b[:id3]...), fr...), audio...)
+}
+
+// Engine (stock lavf58) drops a VBRI tag frame; the analyzer must place sample 0 where Engine does, or every grid it
+// writes for a Fraunhofer VBR file sits 1152 samples (26 ms) late (offset-engine H2 measurement, 2026-12-06).
+func TestDecodeMP3DropsTheVBRIFrameLikeEngine(t *testing.T) {
+	plain, err := os.ReadFile("../../internal/audioheader/testdata/05-headerless-lame-44100.mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := DecodeMP3(bytes.NewReader(plain))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := DecodeMP3(bytes.NewReader(withVBRIFrame(t, plain)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Samples) != len(a.Samples) {
+		t.Fatalf("VBRI decode has %d samples, the same audio without the tag frame %d (want equal: the tag frame is not audio)",
+			len(v.Samples), len(a.Samples))
+	}
+	maxd := 0.0
+	for i := range a.Samples {
+		maxd = math.Max(maxd, math.Abs(float64(a.Samples[i]-v.Samples[i])))
+	}
+	if maxd > 1e-3 {
+		t.Fatalf("VBRI decode differs from the untagged decode by %g", maxd)
+	}
+}

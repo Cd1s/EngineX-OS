@@ -208,6 +208,13 @@ func PeekMP3StartOffset(br *bufio.Reader) int {
 	}
 	tag := string(frame[p : p+4])
 	if tag != "Xing" && tag != "Info" {
+		// FFmpeg's mp3_parse_vbri_tag: a version-1 VBRI header with a frame or byte count makes the demuxer seek past
+		// the whole frame, so Engine never decodes it (stock lavf58 measured, offset-engine H2). Without this the
+		// analyzer's grid sits one frame late on Fraunhofer VBR files.
+		if len(frame) >= 54 && string(frame[36:40]) == "VBRI" && binary.BigEndian.Uint16(frame[40:42]) == 1 &&
+			(binary.BigEndian.Uint32(frame[46:50]) != 0 || binary.BigEndian.Uint32(frame[50:54]) != 0) {
+			return f.spf
+		}
 		return 0
 	}
 	flags := binary.BigEndian.Uint32(frame[p+4 : p+8])

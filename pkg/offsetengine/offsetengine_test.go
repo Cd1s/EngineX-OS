@@ -194,15 +194,21 @@ func TestAACPrimingPrecedenceFollowsBoxOrder(t *testing.T) {
 	if d := RekordboxToEngine(f, info.RekordboxOffset()); d.Delta != 2048 || info.RekordboxOffset() != 2048 {
 		t.Fatalf("decision %+v legacy %d", d, info.RekordboxOffset())
 	}
-	// FFmpeg's rule on a disagreement: the value parsed last wins.
+	// libavformat 58 (H2's M4A matrix): an iTunSMPB in a udta after the trak overrides the edit list; one in a udta
+	// before the trak is ignored, with or without an edit list.
 	g := f
 	g.MP4.ElstPriming = 1024
 	if trim(AtomLastMP4, g) != 2048 {
 		t.Fatal("udta after trak: iTunSMPB must win")
 	}
 	g.MP4.UdtaBeforeTrak = true
-	if trim(AtomLastMP4, g) != 1024 || !strings.HasSuffix(g.Class(), ":disagree:udtafirst") {
+	if trim(AtomLastMP4, g) != 1024 || g.Class() != "aac:smpb:elst:udtafirst:disagree" {
 		t.Fatalf("udta before trak: the edit list must win (class %q)", g.Class())
+	}
+	h := f
+	h.MP4.UdtaBeforeTrak = true
+	if trim(AtomLastMP4, h) != 0 {
+		t.Fatal("udta before trak and no edit list: Engine trims nothing (stock lavf58: 353824 samples, no trim)")
 	}
 	if d := RekordboxToEngine(g, 2048); d.Delta != 2048 {
 		t.Fatalf("an Inferred rule moved the legacy AAC offset: %+v", d)

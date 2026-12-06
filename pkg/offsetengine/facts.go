@@ -67,11 +67,11 @@ func (f Facts) Class() string {
 		if f.MP4.EmptyEdits > 0 {
 			c += ":emptyedit"
 		}
+		if f.MP4.SMPBPriming > 0 && f.MP4.UdtaBeforeTrak {
+			c += ":udtafirst" // libavformat ignores this iTunSMPB
+		}
 		if f.MP4.SMPBPriming > 0 && f.MP4.ElstPriming > 0 && f.MP4.SMPBPriming != f.MP4.ElstPriming {
 			c += ":disagree"
-			if f.MP4.UdtaBeforeTrak {
-				c += ":udtafirst"
-			}
 		}
 		return c
 	}
