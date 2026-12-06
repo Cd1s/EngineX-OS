@@ -21,7 +21,7 @@ New contributions are accepted under GPL-3.0-or-later with the `LICENSE-EXCEPTIO
 
 ### Ground rules
 
-- **Real-time audio** (#237): everything that runs in Engine's audio callback or on its `SCHED_RR 49` render threads must finish in a bounded time and wait for nothing. That is every `hook_*` DSP function in `tools/ui-mod/engine_ui_hook.c` and the headers they call (`dsp_smooth.h`, `master_limiter.h`, `echo_out.h`, `pioneer_*.h`, `fx_selector.h`, `sc_tap_push` in `live_tap.h`). In that code:
+- **Real-time audio** (#237): everything that runs in Engine's audio callback or on its `SCHED_RR 49` render threads must finish in a bounded time and wait for nothing. That is every `hook_*` DSP function in `tools/ui-mod/engine_ui_hook.c` and the headers they call (`dsp_smooth.h`, `master_limiter.h`, `echo_out.h`, `pioneer_*.h`, `color_fx_route.h`, `fx_selector.h`, `sc_tap_push` in `live_tap.h`). In that code:
   - no allocation, no lock, no wait and no call that can block or enter the kernel: `malloc` / `free`, mutexes and condition variables, file, socket and log output, `usleep`, `dlsym`. The one such call in the tree is `clock_gettime(CLOCK_MONOTONIC)`, once per master block;
   - a loop runs once per frame of the block, or a small fixed number of times. Nothing whose size does not come from the block is cleared, copied or searched there: prepare and clear state on the polling worker and hand it over with one atomic word (`sc_pfx_instance_prepare`, `sc_ms_prepare`);
   - other threads are reached through atomics only, and a slot that is taken is skipped, never waited for (`sc_dsp_chain_enter`, `sc_pfx_enter_input`);

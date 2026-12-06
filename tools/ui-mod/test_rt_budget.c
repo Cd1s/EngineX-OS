@@ -48,6 +48,7 @@ static void report(const char *path, unsigned frames, unsigned ms,
 #include "master_limiter.h"
 #include "phono_output.h"
 #include "pioneer_fx.h"
+#include "color_fx_route.h" /* cfx_type_style: once per channel-knob block in hook_cfx_process */
 
 /* Match the hook's maxima for master output and selector effects. Large buffers and
  * delay state live in BSS, never in an audio-thread stack frame. */

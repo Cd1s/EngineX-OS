@@ -95,6 +95,13 @@ static int px_owner, px_effect; /* #195: an FX unit whose selector plays the Jet
 static struct { char head[sizeof(void *) == 8 ? 0x60 : 0x38]; void *node, *spare; } cfx_control; /* a SweepFxControl and its two nodes */
 static char cfx_nodes[2];
 static float cfx_peak;
+/* The Sweep FX button the control has active: its std::string at +0x20/+0x24 (armhf) or +0x40/+0x48 (aarch64). */
+static void cfx_control_type(const char *name) {
+    size_t at = sizeof(void *) == 8 ? 0x40 : 0x20, len = name ? strlen(name) : 0;
+    memcpy(cfx_control.head + at, &name, sizeof name);
+    if (sizeof(void *) == 8) memcpy(cfx_control.head + at + 8, &len, sizeof len);
+    else { uint32_t n = (uint32_t)len; memcpy(cfx_control.head + at + 4, &n, sizeof n); }
+}
 static void fake_cfx_value(void *c, float v) { (void)c; (void)v; }
 static void fake_cfx_process(void *node, int ins, float **in, int outs, float **o, int frames, void *a, void *b) {
     (void)node; (void)ins; (void)in; (void)outs; (void)o; (void)frames; (void)a; (void)b;
@@ -201,6 +208,11 @@ int main(int argc, char **argv) {
     cfx_value_original = (void *)fake_cfx_value;
     cfx_process_original = (void *)fake_cfx_process;
     cfx_control.node = cfx_nodes; cfx_control.spare = cfx_nodes + 1;
+    unsigned cfx_overrides_mix = 0;
+    cfx_overrides_mix = cfx_override_line(cfx_overrides_mix, "pioneer_fx_filter=filter");
+    cfx_overrides_mix = cfx_override_line(cfx_overrides_mix, "pioneer_fx_echo=dub_echo");
+    cfx_overrides_mix = cfx_override_line(cfx_overrides_mix, "pioneer_fx_wash=slip_roll");
+    cfx_overrides_mix = cfx_override_line(cfx_overrides_mix, "pioneer_fx_noise=off");
 
     static const int sizes[] = {64, 225, 256, MAX_FRAMES};
     enum { SIZES = sizeof sizes / sizeof *sizes, LAYOUTS = 3, BLOCKS = 700, PASSES = 4 };
@@ -223,8 +235,13 @@ int main(int argc, char **argv) {
                     clock_ns += (unsigned long long)frames * 1000000000ull / 48000ull;
                     phase += (unsigned)frames;
                     /* Engine's thread turns the knob; the worker clears handed-back banks. */
+                    /* and switches its Sweep FX button; Color FX Button = Per Sweep FX half the time (pioneer_fx_<type>=) */
+                    static const char *const sweep[] = {NULL, "Filter", "Dub Echo", "Wash", "Noise"};
+                    cfx_control_type(sweep[block / 32 % 5]);
                     hook_cfx_value(&cfx_control, block / 16 % 3 ? 0.95f : 0.5f);
                     __atomic_store_n(&cfx_style, (int)(block / 64 % 6), __ATOMIC_RELAXED);
+                    __atomic_store_n(&cfx_overrides, block / 256 % 2 ? cfx_overrides_mix : 0u, __ATOMIC_RELAXED);
+                    __atomic_store_n(&cfx_slot, block / 128 % 2 ? CFX_SLOT_PER_SWEEP : CFX_SLOT_ALL, __ATOMIC_RELAXED);
                     sc_pfx_instance_prepare(&cfx_channels[0].dsp);
                     unsigned long long start = now_ns();
                     audio_block(channels, frames);

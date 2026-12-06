@@ -565,6 +565,54 @@ static void test_bss_lazy_and_inotify_poll(const char *root_in) {
         assert(__atomic_load_n(&cfx_channels[i].dsp.bank_state[0], __ATOMIC_ACQUIRE) == SC_PFX_READY);
     }
 
+    /*    d) a per-button style without color_fx_slot=per_sweep plays nothing: published, banks left unfaulted;
+     *       with per_sweep (global Off) it plays, and the banks are prepared before it is published.
+     *       First nothing to play (the worker would re-arm for c)'s Spiral), then dirty banks, disarmed. */
+    write_file_text(spath, "led_brightness=45\npioneer_fx=off\n");
+    for (int i = 0; i < 40 && !(__atomic_load_n(&led_pct, __ATOMIC_RELAXED) == 45 &&
+                                __atomic_load_n(&cfx_style, __ATOMIC_ACQUIRE) == SC_PFX_OFF); i++)
+        usleep(5000);
+    assert(__atomic_load_n(&cfx_style, __ATOMIC_ACQUIRE) == SC_PFX_OFF);
+    usleep(100000); /* one more worker pass with nothing to play */
+    cfx_ever_armed = 0;
+    usleep(100000); /* a worker pass that saw it armed is over before the banks are dirtied */
+    for (unsigned i = 0; i < CFX_CHANNELS; i++)
+        for (unsigned b = 0; b < 2; b++)
+            __atomic_store_n(&cfx_channels[i].dsp.bank_state[b], SC_PFX_DIRTY, __ATOMIC_RELEASE);
+    unsigned want_ovr = cfx_override_line(0u, "pioneer_fx_echo=dub_echo\n");
+    write_file_text(spath, "led_brightness=44\npioneer_fx=off\npioneer_fx_echo=dub_echo\n");
+    got_fast = 0;
+    for (int i = 0; i < 40; i++) {
+        if (__atomic_load_n(&led_pct, __ATOMIC_RELAXED) == 44 &&
+            __atomic_load_n(&cfx_overrides, __ATOMIC_ACQUIRE) == want_ovr) {
+            got_fast = 1;
+            break;
+        }
+        usleep(5000);
+    }
+    assert(got_fast && __atomic_load_n(&cfx_slot, __ATOMIC_ACQUIRE) == CFX_SLOT_ALL && !cfx_ever_armed);
+    usleep(100000);
+    for (unsigned i = 0; i < CFX_CHANNELS; i++)
+        for (unsigned b = 0; b < 2; b++)
+            assert(__atomic_load_n(&cfx_channels[i].dsp.bank_state[b], __ATOMIC_ACQUIRE) == SC_PFX_DIRTY);
+    write_file_text(spath, "led_brightness=43\npioneer_fx=off\ncolor_fx_slot=per_sweep\npioneer_fx_echo=dub_echo\n");
+    got_fast = 0;
+    for (int i = 0; i < 40; i++) {
+        if (__atomic_load_n(&led_pct, __ATOMIC_RELAXED) == 43 &&
+            __atomic_load_n(&cfx_slot, __ATOMIC_ACQUIRE) == CFX_SLOT_PER_SWEEP) {
+            got_fast = 1;
+            break;
+        }
+        usleep(5000);
+    }
+    assert(got_fast && __atomic_load_n(&cfx_style, __ATOMIC_ACQUIRE) == SC_PFX_OFF &&
+           __atomic_load_n(&cfx_overrides, __ATOMIC_ACQUIRE) == want_ovr);
+    for (unsigned i = 0; i < CFX_CHANNELS; i++)
+        for (unsigned b = 0; b < 2; b++)
+            assert(__atomic_load_n(&cfx_channels[i].dsp.bank_state[b], __ATOMIC_ACQUIRE) == SC_PFX_READY);
+    __atomic_store_n(&cfx_overrides, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&cfx_slot, CFX_SLOT_ALL, __ATOMIC_RELEASE);
+
     cfx_installed = 0;
     cfx_style = 0;
     cfx_ever_armed = 0;
