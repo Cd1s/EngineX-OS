@@ -1,11 +1,11 @@
 # EngineX OS 5.4.0.2 Release and Issue Fix Record
 
 - **Date**: `2026-12-07` (UTC+7)
-- **Scope**: `v5.4.0.1` (`b679bda1acbc64033131e8d246d640c39a2cae5f`) → `v5.4.0.2` (build commit `069ee2afcc9583b198313249d74f73a9b3b9ca50`)
+- **Scope**: `v5.4.0.1` (`b679bda1acbc64033131e8d246d640c39a2cae5f`) → `v5.4.0.2` (build commit `a4e70f7e11b642c1acac6c24f63091e4864cd34f`)
 - **Rollback point**: tag `v5.4.0.1` (`b679bda1acbc64033131e8d246d640c39a2cae5f`)
 - **Artifacts**: 20 release artifacts (`16 *-Update.img` [8 Gen-1 + 8 Gen-2] + `4 EngineX-Installer-5.4.0.2-*`), plus `RELEASE-TAG.txt`, `SHA256SUMS.txt`, and `SHA256SUMS.txt.sig` (23 files total)
 - **Signature**: `SHA256SUMS.txt` signed with the EngineX Ed25519 release key on the build host (`sign-release.sh`) and verified against the embedded public key via `enginex-sign --verify --tag v5.4.0.2`; no private key material is stored in this repository or evidence
-- **Publication status**: Uploaded as **GitHub Draft Release `v5.4.0.2`** targeting `069ee2afcc9583b198313249d74f73a9b3b9ca50` awaiting maintainer smoke test and `--latest` promotion. All 3 mandatory release gates (`SC5000`, `SC6000`, `PRIME4`) passed `200 PASS / 0 FAIL` each (`600/600`), 4/4 splash PNGs matched and visually verified upright displaying `5.4.0.2`, and all 3 Gen-2 `5.4.0` bootstraps (`SCLIVE4`, `PRIME4PLUS` `JC11S`, `PRIME4G2` `AZ04`) passed.
+- **Publication status**: Published as **official GitHub Release `v5.4.0.2` (`--latest`)** built from `a4e70f7e11b642c1acac6c24f63091e4864cd34f`. All 3 mandatory release gates (`SC5000`, `SC6000`, `PRIME4`) passed `200 PASS / 0 FAIL` each (`600/600`), 4/4 splash PNGs matched and visually verified upright displaying `5.4.0.2`, and all 3 Gen-2 `5.4.0` bootstraps (`SCLIVE4`, `PRIME4PLUS` `JC11S`, `PRIME4G2` `AZ04`) passed.
 
 ---
 
@@ -13,6 +13,13 @@
 
 | Topic / Issue | Scope | Summary of Changes | Verification |
 | --- | --- | --- | --- |
+| **Audio Offset Engine (`pkg/offsetengine`)** | `pkg/offsetengine/`, `internal/audioheader/`, `pkg/analyzer/`, `pkg/compat/`, `pkg/enginedb/`, `pkg/webui/` | Unifies all Rekordbox-to-Engine offsets under measured timeline rules: Fraunhofer VBRI MP3 (+1152 samples), M4A `udta`-before-`trak` priming, junk-prefix MP3 resync parity, and rules-pinned `rbstate` migration (`74107a29`, `c93c7531`). | `go test -race ./pkg/offsetengine/... ./internal/audioheader/... ./pkg/analyzer/...`, Rows `586`–`589`. |
+| **Embedded `Beat This!` AI Beatgrid Engine (`v2s2.ebgw`)** | `pkg/beatgrid/`, `pkg/enginedb/`, `pkg/webui/`, `cmd/beatgrid-bench/` | Embeds pure-Go `v2s2.ebgw` (`ch=64, stride=2`) neural beat/downbeat model with 32-bit ARM checked `uint64` dimension bounds (`checkedMulCount`), spectrogram/TCN forward pass, alignment, and beatgrid audit/repair (`b9f3c1ba`, `739d7b39`). | `go test -race ./pkg/beatgrid/... ./pkg/enginedb/... ./pkg/webui/...`, `GOARCH=arm go vet/build`, Row `591`. |
+| **Optional `usb-4ch-mixer` Official Mod & `tap4.h` SHM Hook (DJM-450)** | `tools/ui-mod/{tap4.h,engine_ui_hook.c,test_tap4_hook.c}`, `docs/mods/src/usb-4ch-mixer/`, `pkg/webui/shadow.go`, `tools/mods/build_official_mods.py` | Lock-free 4-channel post-limiter SHM tap (`tap4.h`) + optional static Go helper (`armv7`/`arm64`) streaming 8ch 48 kHz `S24_3LE` to Pioneer DJM-450 USB mode `102` with isolated `EXQM` v1 beat metadata; all official mod metadata aligned to `GPL-3.0-or-later` (`88298caa`, `8de0a693`, `a8d9f61a`). | `test_tap4_hook` (`arm64`+`armhf`), `test_rt_callback` (0 banned/0 misses), `go test -race ./docs/mods/src/...`, `build_official_mods.py --check`, Row `585`. |
+| **Remote Playback History & Prepare List (`#268`)** | `pkg/webui/`, `pkg/history/` | Adds bounded per-source (`local`/`prolink`) playback history, crash-safe flush/close without queue-full deadlock, and validated Prepare list loading in Web Console (`cfc96870`, `24fafeee`, `c1022dc5`). | `go test -race ./pkg/webui/... ./pkg/history/...`, Row `596`. |
+| **Progressive Apple Music Streaming (`#362`)** | `pkg/webui/` | Streams Apple Music downloads progressively while decoding with unified locked flight/cache-hit handling (`ec4911ea`, `e1586353`, `e76b2f7f`). | `go test -race ./pkg/webui/...`, Row `595`. |
+| **PRIME 4 + Dual SC5000 4-Deck Mapping (`#433`), Beatgrid Overdraw (`#358`) & AZ04 Stems UI (`#432`)** | `pkg/webui/`, `tools/ui-mod/build_packs.py` | Allows PRIME 4 console decks to borrow empty standalone peer lanes (`#433`, `9184308f`); hides occluded views during beatgrid editing (`#358`) and gates AZ04 Stems UI only when `Official (Engine)` is selected (`#432`, `5e839b1b`). | `go test -race ./pkg/webui/...`, `tools/az01-packer/test_ui_mod.py` (`866/866`), Rows `594`, `597`. |
+| **Rekordbox Cue/Loop Write-Back (`#381`), Beatport Charts (`#384`), Mixstream Beat FX Amount (`#424`), BT Jog (`#339`) & Hot Cue Stem Arrows (`#383`)** | `pkg/bridge/`, `pkg/providers/`, `tools/ui-mod/build_packs.py`, `pkg/webui/` | Separates Hot Cue vs. Memory Loop deletion semantics (`#381`, `27ef90f6`); skips Beatport fallback charts when user playlists exist & prefixes `[Chart] ` (`#384`, `bf1a0772`); defaults/persists Mixstream (`NH08`/`NH08S`/`NH10`) Beat FX `Amount` (`#424`, `bf6b1dae`, `739d7b39`); restores NH10 Deck 2 jog after Bluetooth audio (`#339`) and adds opt-in Hot Cue Parameter Arrows Stems (`#383`, `642a5799`, `e1862085`). | `go test -race ./pkg/bridge/... ./pkg/providers/... ./pkg/webui/...`, `test_mixstream_fx_amount.py` (`3/3`), `test_ui_mod.py` (`866/866`), Rows `590`, `592`, `593`, `598`. |
 | **Engine 5.4.0 Layer-Switch Stutter Fix** | `tools/ui-mod/build_packs.py`<br>`tools/az01-packer/{test_ui_mod.py,layer-switch-probe.qml,layer-switch-sandbox.sh}` | Root-caused 5.4.0 layer-switch stutters on the live ARM Engine binary: stock `Deck.qml` toggled `layer.enabled: deck.contentOpacity < 1` on `activeDeck` changes, triggering offscreen FBO/scenegraph allocation and rebuilding up to 324–341 proxy subtree objects (`QQuickShaderEffectSource`, loaders, `Stems30x30`) per toggle. Setting `layer.enabled: false` while preserving `DeckContent` item opacity eliminates object churn to `0` (`b9f44c9`). | `LayerSwitchDeckSceneGraphTest`, `test_ui_mod.py` (473/473 on 5.4.0 QRC), live 5.4.0 ARM `layer-switch-sandbox.sh`, Row `583`. |
 | **Official Engine Stems Default, Live Switching & Apple Silicon HTDemucs (`#427`, PR `#430`)** | `internal/stemsproc/`<br>`pkg/webui/`<br>`tools/ui-mod/`<br>`tools/stems/`<br>`README*.md`, `docs/site/content.js` | Defaults `Stems Processing` to `Official (Engine)` after install (stock processor on 64-bit AZ04, `Auto` fallback on 32-bit), enables live backend switching (`Official`, `Auto`, `LAN Computer`, `Server`, `On Deck`) across all 16 models including AZ04 without restarting Engine, and fixes Apple Silicon PyTorch/MLX HTDemucs shift windowing and strict `--engine` selection (`f991949`, `71ad8e2`). | `tools/stems` (45 OK, 1 skipped), `test_az04_hook`, `test_mixstream_hook`, `test_stems_feature`, `go test -race ./internal/stemsproc/... ./pkg/webui/...`, Rows `560`–`561`. |
 | **Color FX `Per Sweep FX` (`#420`, PR `#429`)** | `tools/ui-mod/{engine_ui_hook.c,build_packs.py,test_color_fx_hook.c}`<br>`pkg/webui/`<br>`README*.md`, `docs/site/content.js` | Adds `Color FX Button = Per Sweep FX` (`color_fx_slot=per_sweep`) with per-button styles (`pioneer_fx_filter`..`pioneer_fx_reverb`) per channel and click-free mid-turn crossfading (`46b1c20..7789595`, author Christian Zucchelli). | `test_color_fx_hook` (`5j` max step `0.0194`), `test_dsp_smooth` (`-O2` + ASan/UBSan + TSan), `test_rt_callback`, `test_ui_mod.py`, Row `568`. |
@@ -66,30 +73,30 @@
 
 ## 3. Release Artifacts SHA-256 (`v5.4.0.2`, 20 Artifacts + `RELEASE-TAG.txt`)
 
-`check-release-manifest.sh`: **21 entries for `v5.4.0.2`, complete** (`SHA256SUMS.txt.sig` verified).
+`check-release-manifest.sh`: **21 entries for `v5.4.0.2`, complete** (`SHA256SUMS.txt.sig` verified via `enginex-sign --verify --tag v5.4.0.2`).
 
 | Artifact | SHA-256 |
 | --- | --- |
-| `SC5000-5.4.0.2-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img` | `f4b97f0da2b8bfe3edc3f84d4952621dee2bacddc6b460efdbb26ccb5f4ef89b` |
-| `SC5000M-5.4.0.2-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img` | `f4b97f0da2b8bfe3edc3f84d4952621dee2bacddc6b460efdbb26ccb5f4ef89b` |
-| `PRIMEGO-5.4.0.2-EngineX-OS-Denon-PRIME-GO-JP11-Update.img` | `f4b97f0da2b8bfe3edc3f84d4952621dee2bacddc6b460efdbb26ccb5f4ef89b` |
-| `SC6000-5.4.0.2-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img` | `1968fde8c090705d54d3d97eee90fa0ab8c19d77828fa1c04369e014c0970542` |
-| `SC6000M-5.4.0.2-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img` | `1968fde8c090705d54d3d97eee90fa0ab8c19d77828fa1c04369e014c0970542` |
-| `PRIME4-5.4.0.2-EngineX-OS-Denon-PRIME-4-JC11-Update.img` | `617527a2a5deaf593e54e807be9653a438629e97985dde3640d13435dca6925f` |
-| `PRIME2-5.4.0.2-EngineX-OS-Denon-PRIME-2-JC16-Update.img` | `617527a2a5deaf593e54e807be9653a438629e97985dde3640d13435dca6925f` |
-| `MIXSTREAMPRO-5.4.0.2-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img` | `617527a2a5deaf593e54e807be9653a438629e97985dde3640d13435dca6925f` |
-| `SCLIVE4-5.4.0.2-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img` | `34abaa3d822c758768e79851e47c9713a62606a1fc2558e2552334b43c989556` |
-| `SCLIVE2-5.4.0.2-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img` | `4bfeef4e94fa9d1ed7662884f5e3b65794782aa5a905b979d1c60a4d61cb1e40` |
-| `PRIME4PLUS-5.4.0.2-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img` | `184028a65f31ae8ad9caed003ed080f7a81a29f867834f482086cd678fa5919a` |
-| `PRIMEGOPLUS-5.4.0.2-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img` | `70fd30852240bf52068c2df4fcc155dc8ff36f85fd06e69141412dcb5ca970c6` |
-| `MIXSTREAMPROPLUS-5.4.0.2-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img` | `0d554717916bf14e09d9aa58f817a7f6d545d2b4f1de88cf971479cb83a73f82` |
-| `MIXSTREAMPROGO-5.4.0.2-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img` | `2d729b77e9600018afea7fe9f4f4b3a80e7a4a5adb69f6c93fb723299676d4b6` |
-| `PRIME4G2-5.4.0.2-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img` | `72e5d193885ad47864071da81a9895db3eaebede174a211623f1384f0f7c25d6` |
-| `SYSTEMONE-5.4.0.2-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img` | `24152f25d6c81069f163bdf06580dff109c63c832354a3b97cd604d087daa047` |
-| `EngineX-Installer-5.4.0.2-linux-amd64.tar.gz` | `9ae5ff293192658e9f7f84d8df221b692b854630947fca9508fa4b2db9d8cdc7` |
-| `EngineX-Installer-5.4.0.2-macos-amd64.zip` | `b10a008bd85d028d502c07cc2cbe03c7c0ac31d01510368eadf4eae1696cb15d` |
-| `EngineX-Installer-5.4.0.2-macos-arm64.zip` | `add025a19323a8dd7aa4856b74a8b7c5ab0bf33c598183f721d7ecf1c60eced9` |
-| `EngineX-Installer-5.4.0.2-windows-amd64.zip` | `0d784e2c09b7253133ee84be6294cbd2ca1319b05657a0865a1bbcce92649c19` |
+| `MIXSTREAMPRO-5.4.0.2-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img` | `b45c80cb39135252d6df7f5b61247536789822ce79ccd8d20b040c10c0b3cad9` |
+| `MIXSTREAMPROGO-5.4.0.2-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img` | `4759e43c18f107d9e015b23517bcc3781a1a8fde209a83105a3a15125b00a09b` |
+| `MIXSTREAMPROPLUS-5.4.0.2-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img` | `0ef14d17afe8f0442dbdbf3298c1a65eabc352d9bf042fb824d67aca02a8a813` |
+| `PRIME2-5.4.0.2-EngineX-OS-Denon-PRIME-2-JC16-Update.img` | `b45c80cb39135252d6df7f5b61247536789822ce79ccd8d20b040c10c0b3cad9` |
+| `PRIME4-5.4.0.2-EngineX-OS-Denon-PRIME-4-JC11-Update.img` | `b45c80cb39135252d6df7f5b61247536789822ce79ccd8d20b040c10c0b3cad9` |
+| `PRIME4G2-5.4.0.2-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img` | `0f0afd51faa3bb90e08694e294ad71cfc903c335840bb7ba1d42d7a9088f7a15` |
+| `PRIME4PLUS-5.4.0.2-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img` | `fca418a3dca09a0a79e8dfd61241a14ed66b2f5f63de99aa59383afaf9d87d72` |
+| `PRIMEGO-5.4.0.2-EngineX-OS-Denon-PRIME-GO-JP11-Update.img` | `cb60b7624f0c522b1f116d532df861a95c439b36991f41a84d6b074fd93bc7a4` |
+| `PRIMEGOPLUS-5.4.0.2-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img` | `4ee6bba31e0b46d59e4a0a5c21ec9d7a7af1cef192401e48ab49e839d2761970` |
+| `SC5000-5.4.0.2-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img` | `cb60b7624f0c522b1f116d532df861a95c439b36991f41a84d6b074fd93bc7a4` |
+| `SC5000M-5.4.0.2-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img` | `cb60b7624f0c522b1f116d532df861a95c439b36991f41a84d6b074fd93bc7a4` |
+| `SC6000-5.4.0.2-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img` | `0a7c9f2daa25935fb024509f54a0cb292074ee30892098f1ec6460eeb80a284b` |
+| `SC6000M-5.4.0.2-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img` | `0a7c9f2daa25935fb024509f54a0cb292074ee30892098f1ec6460eeb80a284b` |
+| `SCLIVE2-5.4.0.2-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img` | `d94143d12705e8e52fb921d87be969886a56a8670e682124103ffd9012ec60a6` |
+| `SCLIVE4-5.4.0.2-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img` | `e6de5322c1aac09f50892608f6a25b8ce3153be81b46e0bf3e3c833b32ad5a65` |
+| `SYSTEMONE-5.4.0.2-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img` | `1fcf408ec3de9363fdedfe55e5e70526635914ea6b4c09ad3db4c35ab05b3363` |
+| `EngineX-Installer-5.4.0.2-linux-amd64.tar.gz` | `b425fdbd909b00767743ae27c12bcc7aa532613e8f35e03e67a58a617d8c1588` |
+| `EngineX-Installer-5.4.0.2-macos-amd64.zip` | `39baa1216b87309fa8a7cd56cd513f45c35d140311bcc479e43402e49b0c2291` |
+| `EngineX-Installer-5.4.0.2-macos-arm64.zip` | `4c2ba33eca7c7a547fb383ccd48e62ed9b06998f9fea374c79d9f40859319d9c` |
+| `EngineX-Installer-5.4.0.2-windows-amd64.zip` | `c83929a157bf509848727f0d5ac89e80777192e0cd707c2e394b2689dffe7b71` |
 | `RELEASE-TAG.txt` | `4437ffb9654eb20d36ca9c7e44d156564b0df82717783c3f130170cba54b4ee9` |
 
 ---
