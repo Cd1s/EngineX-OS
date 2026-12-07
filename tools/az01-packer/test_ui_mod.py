@@ -18491,6 +18491,64 @@ class OfflineLibraryBrowserTest(unittest.TestCase):
                 self.assertTrue(val.strip(), f"empty locale column {col_idx} for {key!r}")
 
 
+class CueShiftDeleteRoutingTest(unittest.TestCase):
+    """Exercise the emitted JS without firmware QRCs. Stock consumes both pad edges;
+    only the native pad mode knows what its ShiftAction may delete."""
+
+    @unittest.skipUnless(shutil.which("node"), "node required")
+    def test_same_slot_and_start_are_not_delete_provenance(self):
+        edits = bp.edits(False)
+        for name in ("ActionPads.qml", "private/QuadPadsXYMode.qml", "private/QuadPadsQuadrantMode.qml"):
+            with self.subTest(driver=name):
+                generated = "\n".join(new for _, new in edits["ControlSurfaceModules/ControlSurfaceModules/" + name])
+                function = PlayerBeatJumpPadModeTest.function
+                predicate = function(generated, "scIsHotCueLoop")
+                handler = function(generated, "setValue", generated.index("output: QtObject {"))
+                # The emitted bodies run with the same pad IDs/properties they use in QML.
+                script = """
+const assert = require('node:assert/strict');
+const base = '/Engine/Deck2/Track/';
+const deckConfig = { activeDeckTrackPath: base, padsMode: 'CUES', padIndexOffset: 4 };
+const globalConfig = { shift: true, leftParameter: false };
+const actionPad = { padIndex: 1 }, quadPad = actionPad;
+const module = quadPad;
+let cueStart = 44100, loopStart = 44100, writes = [], edges = [];
+const Planck = { getProperty(path) {
+    const k = path.slice(base.length);
+    switch (k) {
+    case 'QuickCue5Exists': case 'LoopRegionFilled5': return {translator: {state: true}};
+    case 'QuickCue5Position': return {translator: {value: cueStart}};
+    case 'LoopRegionInPosition5': return {translator: {value: loopStart}};
+    case 'LoopRegionActivate5': case 'LoopRegionDelete5':
+        return {translator: {trigger() { writes.push(k) }}};
+    default: throw Error('unexpected property ' + path);
+    }
+}};
+let scStockHeld = false, scLoopHeld = false;
+const scStock = { setValue(...args) { edges.push(args) } };
+""" + predicate + "\nmodule.scIsHotCueLoop = scIsHotCueLoop;\n" + handler + """
+const press = [2, 1, true, 100], release = [2, 0, true, 103];
+function tap() { writes = []; edges = []; setValue(...press); setValue(...release); }
+for (const offset of [0, 300, 512, 513]) {
+    loopStart = cueStart + offset;
+    for (const mode of ['CUES', 'LOOPS']) {
+        deckConfig.padsMode = mode;
+        tap();
+        assert.deepEqual(writes, [], mode + ' must not send a side-band loop command, offset=' + offset);
+        assert.deepEqual(edges, [press, release], mode + ' must forward the exact stock edges');
+    }
+}
+// Keep #381 unshifted loop activation and suppression of its matching release.
+deckConfig.padsMode = 'CUES'; loopStart = cueStart; globalConfig.shift = false;
+tap();
+assert.deepEqual(writes, ['LoopRegionActivate5']); assert.deepEqual(edges, []);
+"""
+                # The QML ID "module" would shadow Node's CommonJS binding at top-level.
+                result = subprocess.run(["node", "-e", "(function() {\n" + script + "\n})()"],
+                                        capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
 class Issue381QmlAndControllerTest(unittest.TestCase):
     """Issue #381: Hot Cue Loop in CUES mode, Mixstream tightened Pad Bar, Cue display optimization,
     Beat Jump Plan A 5s popover & Deck Bar SLIP/Plan B, Mixstream Effect selector popup (26 Beat FX),
@@ -18537,7 +18595,7 @@ class Issue381QmlAndControllerTest(unittest.TestCase):
         for name, txt in (("ActionPads", ap), ("QuadPadsXYMode", xy), ("QuadPadsQuadrantMode", qd)):
             self.assertIn("function scIsHotCueLoop(slot)", txt, name)
             self.assertIn("LoopRegionActivate", txt, name)
-            self.assertIn("LoopRegionDelete", txt, name)
+            self.assertNotIn("LoopRegionDelete", txt, name)
             self.assertIn("property bool scLoopHeld: false", txt, name)
 
         is_hcl = PlayerBeatJumpPadModeTest.function(ap, "scIsHotCueLoop")
@@ -18607,7 +18665,7 @@ function testPadDriver(name, setValSrc, isQuad) {{
     const ids = isQuad ? {{ quadPad: mod }} : {{ module: mod, actionPad: padObj }};
     out.setValue = fn([out, ids, {{ Planck, deckConfig, globalConfig }}], setValSrc);
 
-    // Slot 1: genuine Hot Cue Loop (QuickCue1 == LoopRegionIn1 within 512 samples via .value)
+    // Slot 1: candidate Hot Cue Loop (nearby starts are enough for playback, not proof of ownership)
     prop('/Engine/Deck1/Track/QuickCue1Exists').translator._s = true;
     prop('/Engine/Deck1/Track/LoopRegionFilled1').translator._s = true;
     prop('/Engine/Deck1/Track/QuickCue1Position').translator._v = 44100;
@@ -18644,14 +18702,13 @@ function testPadDriver(name, setValSrc, isQuad) {{
     assert.deepEqual(writes, ['/Engine/Deck1/Track/LoopRegionActivate5 trigger'], name + ' page-2 HCL');
     deckConfig.padIndexOffset = 0;
 
-    // 3. Shifted Hot Cue Loop deletes BOTH LoopRegionDelete1 AND stock ShiftAction
+    // 3. Shifted CUES dispatches only stock ShiftAction, never a separate loop delete
     globalConfig.shift = true;
     writes = [];
     out.setValue(0, 1.0, true, 0);
     out.setValue(0, 0.0, true, 0);
     globalConfig.shift = false;
     assert.deepEqual(writes, [
-        '/Engine/Deck1/Track/LoopRegionDelete1 trigger',
         '/Engine/Deck1/Pads/Pad1/ShiftAction state=true',
     ], name + ' shift delete HCL');
 

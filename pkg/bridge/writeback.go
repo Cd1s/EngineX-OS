@@ -1979,11 +1979,14 @@ func buildChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbsta
 					if !cuesMatchedLegacy {
 						legacyMP3 := len(row.track.Written) == 0 && strings.HasSuffix(strings.ToLower(primary.Path), ".mp3")
 						colorEdits := buildCueColorEdits(row, deck, offset, change.refs, anlzOrig, oneOrig)
+						// An empty/downgraded target may omit the typed records present
+						// on its siblings. Consult their kinds, never copy their payload.
+						cueSources := [][]rekordbox.Cue{anlzOrig[0], anlzOrig[1], anlzOrig[2], oneOrig}
 						for i := 0; i < 3; i++ {
 							if !anlzExists[i] {
 								continue
 							}
-							merged := mergeEngineCuesWithBaseline(anlzOrig[i], deck, offset, legacyMP3, colorEdits)
+							merged := mergeEngineCuesWithBaseline(anlzOrig[i], deck, offset, legacyMP3, colorEdits, cueSources...)
 							var changed bool
 							if i == 0 {
 								changed = !cuesEquivalent(projectDATCues(anlzOrig[i]), projectDATCues(merged))
@@ -1991,7 +1994,7 @@ func buildChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbsta
 								changed = !cuesEquivalentExactColor(anlzOrig[i], merged)
 							}
 							if takeOver && changed {
-								mergedZero := mergeEngineCuesWithBaseline(anlzOrig[i], deck, 0, true, colorEdits)
+								mergedZero := mergeEngineCuesWithBaseline(anlzOrig[i], deck, 0, true, colorEdits, cueSources...)
 								if i == 0 && cuesEquivalent(projectDATCues(anlzOrig[i]), projectDATCues(mergedZero)) {
 									changed = false
 								} else if i > 0 && cuesEquivalentExactColor(anlzOrig[i], mergedZero) {
@@ -2005,9 +2008,9 @@ func buildChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbsta
 							}
 						}
 						if _, hasOne := change.refs[rbstate.OneLibrary]; hasOne {
-							oneMerged := mergeEngineCuesWithBaseline(oneOrig, deck, offset, legacyMP3, colorEdits)
+							oneMerged := mergeEngineCuesWithBaseline(oneOrig, deck, offset, legacyMP3, colorEdits, cueSources...)
 							oneChanged := !cuesEquivalent(oneOrig, oneMerged)
-							if takeOver && oneChanged && cuesEquivalent(oneOrig, mergeEngineCuesWithBaseline(oneOrig, deck, 0, true, colorEdits)) {
+							if takeOver && oneChanged && cuesEquivalent(oneOrig, mergeEngineCuesWithBaseline(oneOrig, deck, 0, true, colorEdits, cueSources...)) {
 								oneChanged = false
 							}
 							if oneChanged && (anlzDiff || !hasANLZCues || (!takeOver && len(oneOrig) > 0 && !cuesValuesMatchIgnoringMinimalMissing(oneOrig, oneMerged))) {
@@ -3261,7 +3264,7 @@ func mergeEngineCues(orig []rekordbox.Cue, deck enginedb.DeckCues, offset float6
 	return mergeEngineCuesWithBaseline(orig, deck, offset, legacy, cueColorEdits{})
 }
 
-func mergeEngineCuesWithBaseline(orig []rekordbox.Cue, deck enginedb.DeckCues, offset float64, legacy bool, colorEdits cueColorEdits) []rekordbox.Cue {
+func mergeEngineCuesWithBaseline(orig []rekordbox.Cue, deck enginedb.DeckCues, offset float64, legacy bool, colorEdits cueColorEdits, cueSources ...[]rekordbox.Cue) []rekordbox.Cue {
 	if deck.QuickCuesUnknown && deck.LoopsUnknown {
 		return append([]rekordbox.Cue(nil), orig...)
 	}
@@ -3291,6 +3294,50 @@ func mergeEngineCuesWithBaseline(orig []rekordbox.Cue, deck enginedb.DeckCues, o
 		}
 		return start, near(oc.TimeMS, start) && near(oc.EndMS, end)
 	}
+	// Engine serializes a true hot loop as a point plus a saved loop, but
+	// independent pads use the very same two blobs. A coincident start isn't
+	// proof of ownership. Prefer typed export evidence; retain the existing
+	// pairing for newly programmed hot loops with no contrary source record.
+	if len(cueSources) == 0 {
+		cueSources = [][]rekordbox.Cue{orig}
+	}
+	ownsHotLoop := func(pad uint32, lp *enginedb.DeckLoop) bool {
+		start, end := toMS(lp.StartSamples), toMS(lp.EndSamples)
+		// Preserve a real hot loop when both exports have the same bounds.
+		// If ms rounding makes two nearby ends match, prefer the closer one.
+		endDelta := func(c rekordbox.Cue) uint32 { return max(c.EndMS, end) - min(c.EndMS, end) }
+		const noMatch = uint32(math.MaxUint32)
+		bestHot, bestMemory := noMatch, noMatch
+		plainAtStart := false
+		considerPad := func(c rekordbox.Cue) {
+			if !c.Loop {
+				// Resizing the independent loop does not change the cue's type.
+				plainAtStart = plainAtStart || near(c.TimeMS, start) || atZero(lp.StartSamples, c)
+			} else if _, match := sameLoop(lp.StartSamples, c, start, end); match {
+				bestHot = min(bestHot, endDelta(c))
+			}
+		}
+		oc, localPad := origHot[pad]
+		if localPad {
+			considerPad(oc)
+		}
+		for _, src := range cueSources {
+			for _, c := range src {
+				switch {
+				case c.HotCue == pad && !localPad:
+					considerPad(c)
+				case c.HotCue == 0 && c.Loop:
+					if _, match := sameLoop(lp.StartSamples, c, start, end); match {
+						bestMemory = min(bestMemory, endDelta(c))
+					}
+				}
+			}
+		}
+		if bestMemory < bestHot {
+			return false
+		}
+		return bestHot != noMatch || !plainAtStart
+	}
 	var out []rekordbox.Cue
 	var consumed [8]bool
 	if deck.QuickCuesUnknown {
@@ -3301,7 +3348,7 @@ func mergeEngineCuesWithBaseline(orig []rekordbox.Cue, deck enginedb.DeckCues, o
 				continue
 			}
 			if oc.Loop && !deck.LoopsUnknown {
-				if lp := deck.Loops[s]; lp != nil && near(oc.TimeMS, toMS(lp.StartSamples)) {
+				if lp := deck.Loops[s]; lp != nil && near(oc.TimeMS, toMS(lp.StartSamples)) && ownsHotLoop(pad, lp) {
 					consumed[s] = true
 					start, end := oc.TimeMS, max(toMS(lp.EndSamples), oc.TimeMS+1)
 					name := lp.Name
@@ -3335,7 +3382,7 @@ func mergeEngineCuesWithBaseline(orig []rekordbox.Cue, deck enginedb.DeckCues, o
 			pad := uint32(s + 1)
 			start := toMS(hc.Samples)
 			oc, hasOrig := origHot[pad]
-			if lp := deck.Loops[s]; lp != nil && near(start, toMS(lp.StartSamples)) {
+			if lp := deck.Loops[s]; lp != nil && near(start, toMS(lp.StartSamples)) && ownsHotLoop(pad, lp) {
 				consumed[s] = true
 				end := max(toMS(lp.EndSamples), start+1)
 				name, deckRGB := cmp.Or(lp.Name, hc.Name), cmp.Or(lp.Color, hc.Color)
@@ -3406,10 +3453,15 @@ func mergeEngineCuesWithBaseline(orig []rekordbox.Cue, deck enginedb.DeckCues, o
 			}
 		}
 		if !seenMain {
-			for _, ml := range memLoops {
-				if near(ml.TimeMS, mainMS) || atZero(deck.MainCue, ml) {
-					seenMain = true
-					break
+			// The first imported memory loop can also supply Engine's main
+			// cue. Don't invent an extra memory point for a sparse target.
+		findMainLoop:
+			for _, src := range cueSources {
+				for _, ml := range src {
+					if ml.HotCue == 0 && ml.Loop && (near(ml.TimeMS, mainMS) || atZero(deck.MainCue, ml)) {
+						seenMain = true
+						break findMainLoop
+					}
 				}
 			}
 		}
