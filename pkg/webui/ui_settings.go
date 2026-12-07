@@ -375,6 +375,10 @@ type uiSettings struct {
 	// AutoGain raises quiet material toward 0 dBFS (at most +9 dB) ahead of the
 	// limiter, which then always runs (#64). Off by default.
 	AutoGain bool `json:"autoGain"`
+	// AIBeatgrid analyses tracks EngineX imports (downloads, streams) with the AI beatgrid engine
+	// (pkg/beatgrid): BPM, downbeat-aligned and, for live material, fluid grids. The current analyzer
+	// stays the fallback. Never touches locked grids or existing analyses. Off by default.
+	AIBeatgrid bool `json:"aiBeatgrid"`
 	// PhonoA / PhonoB configure native inverse-RIAA PHONO output per layer on Gen-1
 	// standalone players ("line", "2mv", "5mv", "10mv", "20mv"). Default "line".
 	PhonoA string `json:"phonoA"`
@@ -665,6 +669,8 @@ func (s *Server) loadUI() uiSettings {
 			v.MasterLimiter = val == "1"
 		case "auto_gain":
 			v.AutoGain = val == "1"
+		case "ai_beatgrid":
+			v.AIBeatgrid = val == "1"
 		case "phono_a":
 			mode := strings.ToLower(strings.TrimSpace(val))
 			if slices.Contains(uiPhonoModes, mode) {
@@ -1034,6 +1040,9 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if v.AutoGain {
 		text += "auto_gain=1\n"
+	}
+	if v.AIBeatgrid {
+		text += "ai_beatgrid=1\n"
 	}
 	if v.PhonoA != "" && v.PhonoA != "line" {
 		text += "phono_a=" + v.PhonoA + "\n"
@@ -2211,6 +2220,15 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.AutoGain = on == "1"
+	}
+	if q.Has("aiBeatgrid") {
+		on := q.Get("aiBeatgrid")
+		if on != "0" && on != "1" {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.AIBeatgrid = on == "1"
 	}
 	if q.Has("phonoA") || q.Has("phono_a") {
 		raw := q.Get("phonoA")
