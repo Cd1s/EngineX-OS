@@ -571,43 +571,59 @@ func (j *Jobs) StreamAppleMusic(wait context.Context, session string, t provider
 	if j.p.Deemix == nil {
 		return "", errors.New("pipeline is not configured")
 	}
-	if cached := j.FileAt(t, gen); cached != "" {
-		return cached, nil
-	}
 	key := trackKey(t)
-	j.mu.Lock()
-	if flight := j.fetches[key]; flight != nil {
+	j.FileAt(t, gen) // prime a finished file saved before this request
+	var ownerFlight *downloadFlight
+	for {
+		j.mu.Lock()
+		f, done := j.files[key]
+		flight, ok := j.fetches[key]
+		if !ok && !done {
+			flight = &downloadFlight{done: make(chan struct{})}
+			j.fetches[key] = flight
+		}
 		j.mu.Unlock()
+		if done {
+			if st, err := os.Stat(f.dl.Path); err == nil && st.Mode().IsRegular() {
+				if !j.queueImport(session, t, guest, f, gen) {
+					return "", errNASChanged
+				}
+				return f.dl.Path, nil
+			}
+			j.mu.Lock()
+			if j.files[key].dl == f.dl {
+				delete(j.files, key)
+			}
+			j.mu.Unlock()
+			continue
+		}
+		if !ok {
+			ownerFlight = flight
+			break
+		}
+		if j.pause != nil {
+			j.pause("wait")
+		}
 		select {
 		case <-flight.done:
+			if j.pause != nil {
+				j.pause("woke")
+			}
 			if flight.err != nil {
 				return "", flight.err
 			}
-			j.mu.Lock()
-			f := j.files[key]
-			j.mu.Unlock()
-			if f.dl == nil {
-				return flight.path, nil
-			}
-			if !j.queueImport(session, t, guest, f, gen) {
-				return "", errNASChanged
-			}
-			return f.dl.Path, nil
 		case <-wait.Done():
 			return "", wait.Err()
 		}
 	}
-	flight := &downloadFlight{done: make(chan struct{})}
-	j.fetches[key] = flight
-	j.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(j.ctx, j.timeout())
 	defer cancel()
 	finish := func(path string, err error) (string, error) {
 		j.mu.Lock()
-		flight.path, flight.err = path, err
-		close(flight.done)
-		if j.fetches[key] == flight {
+		ownerFlight.path, ownerFlight.err = path, err
+		if j.fetches[key] == ownerFlight {
+			close(ownerFlight.done)
 			delete(j.fetches, key)
 		}
 		j.mu.Unlock()
@@ -719,8 +735,8 @@ func (j *Jobs) StreamAppleMusic(wait context.Context, session string, t provider
 	dl := &deemixclient.Download{Path: tempName, Quality: quality}
 	j.tagDownload(t, t, dl)
 	j.addCover(ctx, t, dl)
-	chmodErr := os.Chmod(tempName, 0o644)
-	if chmodErr != nil && !errors.Is(chmodErr, syscall.EPERM) && !errors.Is(chmodErr, syscall.EOPNOTSUPP) && !errors.Is(chmodErr, syscall.ENOSYS) {
+	chmodErr := chmodStreamPerm(tempName, 0o644)
+	if chmodErr != nil {
 		return finish("", chmodErr)
 	}
 	finalName := filepath.Join(j.p.Deemix.DownloadDir, name+".flac")

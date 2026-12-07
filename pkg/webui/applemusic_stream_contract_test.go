@@ -615,3 +615,35 @@ func TestAppleMusicProgressiveRejectsNonFLACBeforeDelivery(t *testing.T) {
 		t.Fatalf("non-FLAC stream: path=%q err=%v delivered=%d", path, err, delivered.Load())
 	}
 }
+
+func TestAppleMusicStreamCacheHitQueuesGuestImport(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "applemusic-cache-hit.flac")
+	var audio bytes.Buffer
+	if err := testaudio.FLAC(&audio, testaudio.Song(3)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, audio.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := chmodStreamPerm(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	track := providers.Track{ID: "cache-hit", Provider: "applemusic", Title: "Cached"}
+	j := NewJobs(Pipeline{Catalog: noCatalog{}, Deemix: &deemixclient.Client{DownloadDir: dir}, Library: smbTestImporter{}})
+	defer j.Close()
+	got, err := j.StreamAppleMusic(context.Background(), "guest-session", track, true, j.NASGen(), nil, nil)
+	if err != nil || got != path {
+		t.Fatalf("cache hit: path=%q err=%v", got, err)
+	}
+	queued := false
+	for _, job := range j.List() {
+		if job.Track.ID == track.ID && job.Playlist == providers.GuestPlaylist {
+			queued = true
+			break
+		}
+	}
+	if !queued {
+		t.Fatalf("cache hit did not queue guest import: %+v", j.List())
+	}
+}
