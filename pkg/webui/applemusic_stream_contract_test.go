@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -148,6 +149,149 @@ func TestAppleMusicStreamLegacyHelperPublication(t *testing.T) {
 			}
 			if prepares.Load() != 1 || gets.Load() != 1 {
 				t.Fatalf("helper called %d/%d times", prepares.Load(), gets.Load())
+			}
+		})
+	}
+}
+
+func TestAppleMusicProgressiveFirstByteAndAtomicCache(t *testing.T) {
+	var source bytes.Buffer
+	if err := testaudio.FLAC(&source, testaudio.Song(2)); err != nil {
+		t.Fatal(err)
+	}
+	for _, broken := range []bool{false, true} {
+		t.Run(map[bool]string{false: "complete", true: "truncated"}[broken], func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			delivered := make(chan struct{})
+			var deliveredOnce sync.Once
+			release := make(chan struct{})
+			var gets atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/download":
+					fmt.Fprint(w, `{"file":"/file","quality":{"lossless":true}}`)
+				case "/file":
+					gets.Add(1)
+					w.Header().Set("Content-Length", fmt.Sprint(source.Len()))
+					n := source.Len() / 2
+					_, _ = w.Write(source.Bytes()[:n])
+					w.(http.Flusher).Flush()
+					if !broken {
+						<-release
+						_, _ = w.Write(source.Bytes()[n:])
+					}
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			dir := t.TempDir()
+			j := NewJobs(Pipeline{Catalog: noCatalog{}, Deemix: &deemixclient.Client{DownloadDir: dir}})
+			defer j.Close()
+			j.applemusic = func() *providers.AppleMusic { return &providers.AppleMusic{HelperURL: srv.URL} }
+			track := providers.Track{ID: "progressive-1", Provider: "applemusic"}
+			var gotMu sync.Mutex
+			var got []byte
+			done := make(chan struct {
+				path string
+				err  error
+			}, 1)
+			go func() {
+				p, err := j.StreamAppleMusic(ctx, "", track, false, j.NASGen(), func(b []byte) error {
+					gotMu.Lock()
+					got = append(got, b...)
+					deliveredOnce.Do(func() { close(delivered) })
+					gotMu.Unlock()
+					return nil
+				}, nil)
+				done <- struct {
+					path string
+					err  error
+				}{p, err}
+			}()
+			select {
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			case <-delivered:
+			}
+			gotMu.Lock()
+			gotLen := len(got)
+			gotMu.Unlock()
+			if gotLen == 0 {
+				t.Fatal("progressive stream did not deliver its first bytes")
+			}
+			if p := j.File(track); p != "" {
+				t.Fatalf("partial progressive file advertised as complete: %q", p)
+			}
+			if !broken {
+				select {
+				case <-done:
+					t.Fatal("progressive stream completed before the source")
+				default:
+				}
+			}
+			duplicate := make(chan struct {
+				path string
+				err  error
+			}, 1)
+			if !broken {
+				go func() {
+					p, err := j.StreamAppleMusic(ctx, "", track, false, j.NASGen(), nil, nil)
+					duplicate <- struct {
+						path string
+						err  error
+					}{p, err}
+				}()
+			}
+			if !broken {
+				close(release)
+			}
+			var result struct {
+				path string
+				err  error
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			case result = <-done:
+			}
+			if broken {
+				if result.err == nil || result.path != "" || j.File(track) != "" {
+					t.Fatalf("truncated stream was cached: path=%q err=%v", result.path, result.err)
+				}
+				entries, err := os.ReadDir(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, entry := range entries {
+					if strings.HasPrefix(entry.Name(), ".part-") || strings.HasSuffix(entry.Name(), ".flac") {
+						t.Fatalf("truncated stream left cache file %s", entry.Name())
+					}
+				}
+			} else {
+				if result.err != nil || result.path == "" {
+					t.Fatalf("complete progressive stream: path=%q err=%v", result.path, result.err)
+				}
+				gotMu.Lock()
+				payload := append([]byte(nil), got...)
+				gotMu.Unlock()
+				if !bytes.Equal(payload, source.Bytes()) {
+					t.Fatalf("progressive payload mismatch: got %d want %d bytes", len(payload), source.Len())
+				}
+			}
+			if gets.Load() != 1 {
+				t.Fatalf("helper file requested %d times", gets.Load())
+			}
+			if !broken {
+				select {
+				case duplicateResult := <-duplicate:
+					if duplicateResult.err != nil || duplicateResult.path != result.path {
+						t.Fatalf("duplicate stream result: path=%q err=%v", duplicateResult.path, duplicateResult.err)
+					}
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
 			}
 		})
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"math"
 	"os"
@@ -84,6 +85,7 @@ type Jobs struct {
 	resultOrder []string
 	files       map[string]fetched
 	fetches     map[string]chan struct{}
+	progressive map[string]*progressiveFlight
 	// sources maps trackKey to the file name it was saved as, kept on disk so a
 	// restart finds a Spotify/TIDAL track's Deezer file without asking Deezer.
 	sources map[string]string
@@ -132,12 +134,18 @@ type fetched struct {
 	dl      *deemixclient.Download
 }
 
+type progressiveFlight struct {
+	done chan struct{}
+	path string
+	err  error
+}
+
 func NewJobs(p Pipeline) *Jobs {
 	if p.Guard == nil {
 		p.Guard = resourceguard.New(resourceguard.DefaultConfig())
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	j := &Jobs{p: p, ctx: ctx, cancel: cancel, queue: make(chan string, 16), done: make(chan struct{}), items: make(map[string]Job), results: make(map[string]*analyzer.Result), files: make(map[string]fetched), fetches: make(map[string]chan struct{}), queued: make(map[string]bool)}
+	j := &Jobs{p: p, ctx: ctx, cancel: cancel, queue: make(chan string, 16), done: make(chan struct{}), items: make(map[string]Job), results: make(map[string]*analyzer.Result), files: make(map[string]fetched), fetches: make(map[string]chan struct{}), progressive: make(map[string]*progressiveFlight), queued: make(map[string]bool)}
 	go j.worker()
 	return j
 }
@@ -555,6 +563,138 @@ func (j *Jobs) FetchAt(wait context.Context, session string, t providers.Track, 
 // Engine library import/SQLite writes (#49).
 func (j *Jobs) FetchNoImport(wait context.Context, t providers.Track) (string, error) {
 	return j.fetchAt(wait, "", t, false, j.NASGen(), true)
+}
+
+// StreamAppleMusic streams a helper response to write while atomically filling
+// the normal Apple Music cache. A second caller joins the same flight and gets
+// the completed path, so only one helper download can exist for a track.
+func (j *Jobs) StreamAppleMusic(wait context.Context, session string, t providers.Track, guest bool, gen uint64, write func([]byte) error, flush func()) (string, error) {
+	if j.p.Deemix == nil {
+		return "", errors.New("pipeline is not configured")
+	}
+	if cached := j.FileAt(t, gen); cached != "" {
+		return cached, nil
+	}
+	key := trackKey(t)
+	j.mu.Lock()
+	if f := j.progressive[key]; f != nil {
+		j.mu.Unlock()
+		select {
+		case <-f.done:
+			return f.path, f.err
+		case <-wait.Done():
+			return "", wait.Err()
+		}
+	}
+	flight := &progressiveFlight{done: make(chan struct{})}
+	j.progressive[key] = flight
+	j.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(j.ctx, j.timeout())
+	defer cancel()
+	finish := func(path string, err error) (string, error) {
+		j.mu.Lock()
+		flight.path, flight.err = path, err
+		close(flight.done)
+		delete(j.progressive, key)
+		j.mu.Unlock()
+		return path, err
+	}
+	var lookup func() *providers.AppleMusic
+	j.mu.Lock()
+	lookup = j.applemusic
+	j.mu.Unlock()
+	if lookup == nil {
+		return finish("", errors.New("applemusic: download helper is not configured"))
+	}
+	am := lookup()
+	if am == nil {
+		return finish("", errors.New("applemusic: download helper is not configured"))
+	}
+	stream, err := am.OpenDownload(ctx, t)
+	if err != nil {
+		return finish("", err)
+	}
+	defer stream.Body.Close()
+	name := "applemusic-" + t.ID
+	if name == "applemusic-" || filepath.Base(name) != name || strings.ContainsAny(name, `/\\`) {
+		return finish("", errors.New("applemusic: invalid cache name"))
+	}
+	if err := os.MkdirAll(j.p.Deemix.DownloadDir, 0o755); err != nil {
+		return finish("", err)
+	}
+	file, err := os.CreateTemp(j.p.Deemix.DownloadDir, ".part-am-*.flac")
+	if err != nil {
+		return finish("", err)
+	}
+	tempName := file.Name()
+	defer os.Remove(tempName)
+	clientOpen := true
+	var size int64
+	buf := make([]byte, 32<<10)
+	for {
+		n, readErr := stream.Body.Read(buf)
+		if n > 0 {
+			if _, err := file.Write(buf[:n]); err != nil {
+				file.Close()
+				return finish("", err)
+			}
+			size += int64(n)
+			if clientOpen && write != nil {
+				if err := write(buf[:n]); err != nil {
+					clientOpen = false
+				}
+				if clientOpen && flush != nil {
+					flush()
+				}
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			file.Close()
+			return finish("", readErr)
+		}
+	}
+	if stream.Size >= 0 && size != stream.Size {
+		file.Close()
+		return finish("", io.ErrUnexpectedEOF)
+	}
+	if err := file.Sync(); err != nil {
+		file.Close()
+		return finish("", err)
+	}
+	if err := file.Close(); err != nil {
+		return finish("", err)
+	}
+	quality, err := deemixclient.Inspect(tempName)
+	if err != nil {
+		return finish("", err)
+	}
+	dl := &deemixclient.Download{Path: tempName, Quality: quality}
+	j.tagDownload(t, t, dl)
+	finalName := filepath.Join(j.p.Deemix.DownloadDir, name+".flac")
+	if err := os.Rename(tempName, finalName); err != nil {
+		return finish("", err)
+	}
+	dl.Path = finalName
+	j.p.Deemix.Trim(finalName)
+	if !j.putFileIfGen(key, fetched{t, dl}, gen) {
+		_ = os.Remove(finalName)
+		return finish("", errNASChanged)
+	}
+	j.addCover(ctx, t, dl)
+	if !j.queueImport(session, t, guest, fetched{t, dl}, gen) {
+		return finish("", errNASChanged)
+	}
+	j.mu.Lock()
+	cb := j.onFetched
+	j.mu.Unlock()
+	if cb != nil {
+		cb(t, finalName)
+	}
+	return finish(finalName, nil)
 }
 
 func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, guest bool, gen uint64, skipImport bool) (string, error) {
