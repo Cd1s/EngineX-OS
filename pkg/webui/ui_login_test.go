@@ -1237,3 +1237,82 @@ func TestSpotifyConnectEndpoints(t *testing.T) {
 		t.Fatalf("token mismatch: %+v", savedTok)
 	}
 }
+
+func TestDeezerFamilyProfileLinkPreservesARL(t *testing.T) {
+	const testARL = "0123456789abcdef0123456789abcdef"
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("method") == "deezer.getUserData" {
+			json.NewEncoder(w).Encode(map[string]any{
+				"results": map[string]any{
+					"USER": map[string]any{"USER_ID": 101},
+				},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer gw.Close()
+
+	state := t.TempDir()
+	ui := New(Config{
+		AccessToken:      "code",
+		UIDir:            t.TempDir(),
+		StateDir:         state,
+		DeezerURL:        deezerProfiles(t).URL,
+		DeezerGatewayURL: gw.URL,
+	}, nil)
+	srv := httptest.NewServer(ui)
+	defer srv.Close()
+
+	postLogin := func(form url.Values) deezerOwner {
+		t.Helper()
+		resp, err := http.Post(srv.URL+"/v1/enginex/login?provider=deezer", "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		ui.mu.Lock()
+		flow := ui.logins["deezer"]
+		token := flow.token
+		ui.mu.Unlock()
+		res, err := http.PostForm(srv.URL+"/m/deezer?t="+token, form)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != 200 {
+			t.Fatalf("POST /m/deezer status %d", res.StatusCode)
+		}
+		return ui.savedDeezerOwner()
+	}
+
+	// 1. ARL login resolves to the Family admin ID (101).
+	got := postLogin(url.Values{"arl": {testARL}})
+	if got.UserID != "101" || got.ARL != testARL {
+		t.Fatalf("after ARL login: got %+v, want UserID=101 ARL=%s", got, testARL)
+	}
+
+	// 2. Linking a Family sub-profile (202) without re-entering ARL keeps the saved ARL.
+	got = postLogin(url.Values{"user": {"https://www.deezer.com/profile/202"}})
+	if got.UserID != "202" || got.ARL != testARL {
+		t.Fatalf("after sub-profile link: got %+v, want UserID=202 ARL=%s", got, testARL)
+	}
+	if !ui.deezerARLReady() {
+		t.Fatalf("expected deezerARLReady() == true after linking sub-profile")
+	}
+
+	// 3. After forgetting the owner, linking a profile does not resurrect any ARL.
+	if err := ui.forgetOwner("deezer"); err != nil {
+		t.Fatal(err)
+	}
+	got = postLogin(url.Values{"user": {"303"}})
+	if got.UserID != "303" || got.ARL != "" {
+		t.Fatalf("after forget + profile link: got %+v, want UserID=303 ARL=\"\"", got)
+	}
+
+	// 4. Submitting both ARL and profile together uses the profile ID with the ARL.
+	got = postLogin(url.Values{"arl": {testARL}, "user": {"404"}})
+	if got.UserID != "404" || got.ARL != testARL {
+		t.Fatalf("after combined ARL+profile: got %+v, want UserID=404 ARL=%s", got, testARL)
+	}
+}

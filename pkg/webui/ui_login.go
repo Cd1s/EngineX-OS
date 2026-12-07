@@ -835,12 +835,13 @@ func (s *Server) phonePost(w http.ResponseWriter, r *http.Request) {
 	case *providers.Deezer:
 		// The relay URL and password are not settable here: holding the QR
 		// token is not owning the deck (#8). The console and deck UI set them.
-		if strings.TrimSpace(r.Form.Get("user")+r.Form.Get("arl")) == "" {
+		arl := strings.TrimSpace(r.Form.Get("arl"))
+		userRaw := strings.TrimSpace(r.Form.Get("user"))
+		if arl == "" && userRaw == "" {
 			refuse("badForm", "")
 			return
 		}
 		check := &providers.Deezer{BaseURL: s.cfg.DeezerURL, GatewayURL: s.cfg.DeezerGatewayURL, HTTP: s.cfg.HTTP}
-		arl := strings.TrimSpace(r.Form.Get("arl"))
 		var user string
 		var err error
 		if arl != "" {
@@ -850,19 +851,28 @@ func (s *Server) phonePost(w http.ResponseWriter, r *http.Request) {
 				refuse("deezerBadARL", "")
 				return
 			}
-		} else {
-			if user, err = check.ResolveUser(r.Context(), r.Form.Get("user")); err != nil {
+		}
+		if userRaw != "" {
+			// A Deezer Family sub-profile shares the master account's ARL cookie,
+			// so IdentifyARL returns the admin's ID; allow overriding which
+			// profile's playlists are browsed while keeping the ARL.
+			var resolved string
+			if resolved, err = check.ResolveUser(r.Context(), userRaw); err != nil {
 				refuse("deezerBadUser", "")
 				return
 			}
-			check.UserID = user
-			if _, err = check.Playlists(r.Context()); err != nil {
-				refuse("deezerNoLists", "")
-				return
+			if arl == "" {
+				check.UserID = resolved
+				if _, err = check.Playlists(r.Context()); err != nil {
+					refuse("deezerNoLists", "")
+					return
+				}
 			}
+			user = resolved
 		}
-		// Linking the same profile again by its link keeps the saved login.
-		if old := s.savedDeezerOwner(); arl == "" && old.UserID == user {
+		// Linking a profile by its link keeps any saved ARL (e.g. a Family
+		// sub-profile switching from the admin's playlists after ARL login).
+		if old := s.savedDeezerOwner(); arl == "" && old.ARL != "" {
 			arl = old.ARL
 		}
 		if err = s.saveDeezerOwner(p, deezerOwner{user, arl}); err != nil {
