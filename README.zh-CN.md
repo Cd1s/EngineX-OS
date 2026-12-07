@@ -44,6 +44,9 @@
 
 ## 5.4.0.2 更新内容（基于官方 Engine OS 5.4.0）
 
+- **音频偏移引擎（`pkg/offsetengine`）与内置 `Beat This!` AI 拍线引擎（`v2s2.ebgw`）**：将所有 rekordbox 与 Engine 音频偏移统一收口到实测时间线规则（覆盖 Fraunhofer VBRI MP3、`udta` 前置 M4A 预热延迟、MP3 前置垃圾字节重同步与按规则版本锚定的一次性重算），并内置纯 Go `Beat This!`（`v2s2.ebgw`）神经网络拍点/重拍分析与拍线审计修复链路。
+- **网页控制台播放历史与 Prepare 列表（#268）、Apple Music 边下边播（#362）与 rekordbox 热标/记忆循环回写修复（#381）**：新增按本地/Pro DJ Link 隔离的远程播放历史记录与 Prepare 列表加载；Apple Music 改为边下载解码边流式播放，无需等待整首解码；修复 rekordbox Hot Cue 与 Memory Loop 删除及回写语义。
+- **四轨/界面/硬件多项修复（#339、#358、#383、#384、#424、#432、#433）与可选 `usb-4ch-mixer` 官方 Mod（DJM-450）**：修复 PRIME 4 + 双 SC5000 四轨映射（#433）、AZ04（PRIME 4 G2 / SYSTEM ONE）切换 EngineX 分轨后的 Stems 界面显示（#432）、拍线编辑重绘掉帧（#358）、Mixstream Beat FX `Amount` 默认 50% 与切效记忆（#424）、NH10 蓝牙后 Jog 转盘失灵（#339）、Hot Cue 模式参数箭头一键人声/伴奏 Stems（#383）、Beatport 歌单优先与 `[Chart] ` 前缀（#384），并新增支持 Pioneer DJM-450 USB 4 通道模式的 `usb-4ch-mixer` 官方 Mod 及无锁 4 通道音频 SHM 采集（`tap4.h`）。
 - **修复 Engine 5.4.0 切层（Layer Switch）卡顿**：在 `Deck.qml` 中保持 `layer.enabled: false` 同时保留暗化透明度，彻底消除 2 轨与 4 轨布局切换 Layer 时的离屏 FBO / 场景图（`QQuickShaderEffectSource` / `Stems30x30`）重建卡顿。
 - **Stems 默认改回官方引擎、免重启实时切换与 Apple Silicon HTDemucs 修复（#427、#430）**：安装后 `Stems 分轨方式` 默认 `官方引擎`（64 位机型调用原厂官方引擎，32 位机型自动回退 `Auto`），全系 16 款机型均可在不重启 Engine 的情况下切换 `官方引擎` / `自动` / `局域网电脑` / `服务器` / `本机分轨`，并修复 Apple Silicon PyTorch/MLX HTDemucs 随机偏移窗口裁切。
 - **Color FX 新增“按滤波效果按键”独立风格（#420、PR #429）**：支持为每个硬件 Sweep FX 按键分别指定先锋风格 Color FX，双通道互不干扰，旋钮转动中切换按键无爆音平滑过渡。

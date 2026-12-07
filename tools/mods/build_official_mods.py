@@ -163,7 +163,7 @@ def package_files(mod, helpers):
     qml_files.update(EXTRA_QML.get(mid, {}))
     manifest = {key: mod[key] for key in ("id", "version", "author", "category")}
     manifest.update(name=mod["name"]["e"], description=mod["description"]["e"], official=True,
-                    homepage="https://enginexdj.com/#mods", license="MIT",
+                    homepage="https://enginexdj.com/#mods", license="GPL-3.0-or-later",
                     qmlFiles=qml_files,
                     script="tailscale-helper.sh" if mid == "tailscale-remote" else "start.sh")
     files = {"mod.json": json_bytes(manifest),
@@ -244,7 +244,7 @@ def main():
         entry = dict({k: v for k, v in mod.items() if k != "community"}, official=not community, downloadUrl=f"mods/packages/{path.name}",
                      sha256=hashlib.sha256(blob).hexdigest(), size=len(blob),
                      models="All 16 Models", hardwareValidation="not-tested", stars=0, downloads=0,
-                     license="MIT", sourceUrl="https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src" + (f"/{mod['id']}" if community else ""),
+                     license="GPL-3.0-or-later" if not community else "Community", sourceUrl="https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src" + (f"/{mod['id']}" if community else ""),
                      runtimeStatus="declarative-qml" if community else "background-helper" if mod["id"] != "tailscale-remote" else "system-api-required",
                      **({} if community or mod["id"] == "tailscale-remote" else dict(helperArch=["armv7", "arm64"], requiresPython=False)))
         registry["mods"].append(entry)
