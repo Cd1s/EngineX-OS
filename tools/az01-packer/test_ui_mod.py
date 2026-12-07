@@ -20089,5 +20089,241 @@ class Issue425Nh10PitchClippingTest(unittest.TestCase):
         self.assertLessEqual(total_min_nh10, 580, f"NH10 Grouped_Main min width {total_min_nh10}px overflows deck bar")
 
 
+class Issue424MixstreamFxAmountTest(unittest.TestCase):
+    """Regression test for #424: Mixstream Beat FX Amount default/persistence and physical-knob isolation."""
+
+    STOCK_DJFX = """import QtQuick 2.15
+import QtQuick.Controls 2.12
+import QtQuick.Layouts 1.12
+
+import Planck 1.0
+import EngineOS.UI.Controls 1.0
+import EngineOS.UI.Style 1.0
+
+RowLayout {
+    id: djFx
+    property string indicator
+    required property EmbeddedDJFxViewInterface djFxView
+    required property bool suppressPopups
+    onSuppressPopupsChanged: djFxView && djFxView.onSuppressPopups(suppressPopups)
+    Button {
+        Layout.minimumWidth: 160
+        enabled: djFxView && djFxView.selectParameter && djFxView.selectParameter.isTouchable
+        contentItem: DJFxTextParameter {
+            parameter: djFxView ? djFxView.selectParameter : null
+            DJFxSelectCarousel {
+                model: djFxView ? djFxView.effectsNames : {}
+                index: djFxView ? djFxView.selectionIndex : 0
+                onAccepted: result => djFxView.selectEffect(result)
+                onRejected: djFxView.abortSelecting()
+                visible: (Config.device.hasSideScreens || playerViewVisible) &&
+                    djFxView &&
+                    djFxView.selectionPopoutVisible &&
+                    !djFx.suppressPopups
+                onVisibleChanged: {
+                    current = index
+                    djFxView.isSelecting = visible
+                }
+            }
+        }
+        onClicked: djFxView && djFxView.selecting()
+    }
+    FxParameters {
+        model: djFxView ? djFxView.variantParameters : 0
+    }
+}
+"""
+
+    @unittest.skipUnless(shutil.which("node"), "node required")
+    def test_424_mixstream_only_amount_default_persistence_and_knob_guard(self):
+        djfx = Issue422MixstreamBeatJumpTest._patch_one(
+            self,
+            "Skins/Embedded/Views/MainView/Fx/DJFx.qml",
+            self.STOCK_DJFX,
+        )
+        self.assertIn("scSyncMixFxAmount", djfx)
+        self.assertIn("Config.audio.fx.hasNHFx", djfx)
+        self.assertNotIn("DJFx/Mix", bp.SERVICES_MAIN[bp.SERVICES_MAIN.index("scMixFxAmount"):])
+
+        fn_register = PlayerBeatJumpPadModeTest.function(djfx, "scFxRegister")
+        fn_sync = PlayerBeatJumpPadModeTest.function(bp.SERVICES_MAIN, "scSyncMixFxAmount")
+        fn_on_param_val = extract_qml_js_block(
+            bp.SERVICES_MAIN,
+            "function onValueChanged()",
+            bp.SERVICES_MAIN.index("target: root.scMixFxAmountParam"),
+        )
+        enabled_expr = PlayerBeatJumpPadModeTest.binding(bp.SERVICES_MAIN, "scMixFxAmountEnabled")
+        is_ms_expr = PlayerBeatJumpPadModeTest.binding(bp.SERVICES_MAIN, "scIsMixstream")
+
+        script = f"""
+const assert = require('node:assert/strict');
+
+function makeParam(label, initial, touchable = true) {{
+    const listeners = [];
+    let val = initial;
+    let writes = 0;
+    return {{
+        label,
+        isTouchable: touchable,
+        get writes() {{ return writes; }},
+        get value() {{ return val; }},
+        set value(v) {{
+            writes++;
+            val = v;
+            for (const fn of listeners) fn();
+        }},
+        setUserValue(v) {{
+            val = v;
+            for (const fn of listeners) fn();
+        }},
+        connect(fn) {{ listeners.push(fn); }},
+    }};
+}}
+
+function makeHarness(board, cfg) {{
+    globalThis.Config = cfg;
+    const fx1 = {{ variantParameters: [] }};
+    globalThis.PlanckGUI = {{ views: {{ embeddedDJFx: {{ fx1 }} }} }};
+    const root = {{
+        scBoard: board,
+        scUiLoaded: true,
+        scMixFxAmount: 0.5,
+        scMixFxAmountInit: false,
+        scMixFxUnit: null,
+        scMixFxAmountParam: null,
+        scMixFxAmountUpdating: false,
+    }};
+    Object.defineProperty(root, 'scIsMixstream', {{
+        get() {{ return Boolean(eval('with (root) {{ (' + {json.dumps(is_ms_expr)} + ') }}')); }},
+    }});
+    Object.defineProperty(root, 'scMixFxAmountEnabled', {{
+        get() {{ return Boolean(eval('with (root) {{ (' + {json.dumps(enabled_expr)} + ') }}')); }},
+    }});
+    const syncFn = new Function('root', 'PlanckGUI', 'Config',
+        'with (root) {{ return (' + {json.dumps(fn_sync)}.replace(/^function\\s+\\w+/, 'function') + '); }}');
+    root.scSyncMixFxAmount = () => syncFn(root, PlanckGUI, Config)();
+    const onValueChanged = new Function('root',
+        'return (function () ' + {json.dumps(fn_on_param_val)} + ')');
+    const regFn = new Function('Config', 'root', 'scFxController', 'djFxView',
+        'return (' + {json.dumps(fn_register)}.replace(/^function\\s+\\w+/, 'function') + ')');
+
+    function setEffect(params) {{
+        fx1.variantParameters = params;
+        if (root.scMixFxUnit) root.scSyncMixFxAmount();
+        if (root.scMixFxAmountParam && !root.scMixFxAmountParam._wired) {{
+            root.scMixFxAmountParam._wired = true;
+            root.scMixFxAmountParam.connect(() => onValueChanged(root)());
+        }}
+    }}
+    function register() {{
+        regFn(Config, root, null, null)();
+        if (root.scMixFxAmountParam && !root.scMixFxAmountParam._wired) {{
+            root.scMixFxAmountParam._wired = true;
+            root.scMixFxAmountParam.connect(() => onValueChanged(root)());
+        }}
+    }}
+    return {{ root, fx1, setEffect, register }};
+}}
+
+// 1. Physical-knob hardware and standalone players must never be touched (even if Amount is marked touchable).
+const physicalBoards = [
+    ['JP07', {{ device: {{ name: 'JP07', hasDJFxContinuousKnobs: false }}, audio: {{ fx: {{ hasNHFx: false, hasDJFx: false, sendEffectSlots: 0 }} }} }}],
+    ['JC11', {{ device: {{ name: 'JC11', hasDJFxContinuousKnobs: true }}, audio: {{ fx: {{ hasNHFx: false, hasDJFx: true, sendEffectSlots: 2 }} }} }}],
+    ['JC11S', {{ device: {{ name: 'JC11S', hasDJFxContinuousKnobs: true }}, audio: {{ fx: {{ hasNHFx: false, hasDJFx: true, sendEffectSlots: 2 }} }} }}],
+    ['JP24', {{ device: {{ name: 'JP24', hasDJFxContinuousKnobs: true }}, audio: {{ fx: {{ hasNHFx: false, hasDJFx: true, sendEffectSlots: 2 }} }} }}],
+    ['JC16', {{ device: {{ name: 'JC16', hasDJFxContinuousKnobs: false }}, audio: {{ fx: {{ hasNHFx: false, hasDJFx: true, sendEffectSlots: 1 }} }} }}],
+    ['JP11', {{ device: {{ name: 'JP11', hasDJFxContinuousKnobs: false }}, audio: {{ fx: {{ hasNHFx: false, hasDJFx: true, sendEffectSlots: 1 }} }} }}],
+    ['JP20', {{ device: {{ name: 'JP20', hasDJFxContinuousKnobs: false }}, audio: {{ fx: {{ hasNHFx: false, hasDJFx: true, sendEffectSlots: 1 }} }} }}],
+    ['JP21', {{ device: {{ name: 'JP21', hasDJFxContinuousKnobs: false }}, audio: {{ fx: {{ hasNHFx: false, hasDJFx: true, sendEffectSlots: 1 }} }} }}],
+    ['RMZ2', {{ device: {{ name: 'RMZ2', hasDJFxContinuousKnobs: false }}, audio: {{ fx: {{ hasNHFx: false, hasDJFx: true, sendEffectSlots: 2 }} }} }}],
+    // Defense in depth: even a contradictory config with both hasNHFx and hasDJFx/continuous knobs stays disabled.
+    ['MIX_GUARD', {{ device: {{ name: 'JC11', hasDJFxContinuousKnobs: true }}, audio: {{ fx: {{ hasNHFx: true, hasDJFx: true, sendEffectSlots: 2 }} }} }}],
+];
+for (const [board, cfg] of physicalBoards) {{
+    const h = makeHarness(board, cfg);
+    const p1 = makeParam('Amount', 0.25, false);
+    const p2 = makeParam('Amount', 0.25, true);
+    h.fx1.variantParameters = [p1];
+    h.register();
+    h.root.scSyncMixFxAmount();
+    h.setEffect([p2]);
+    assert.equal(h.root.scMixFxAmountEnabled, false, board + ' must stay disabled');
+    assert.equal(h.root.scMixFxUnit, null, board + ' must not bind scMixFxUnit');
+    assert.equal(h.root.scMixFxAmountParam, null, board + ' must not bind scMixFxAmountParam');
+    assert.equal(p1.writes, 0, board + ' must not write non-touchable Amount');
+    assert.equal(p2.writes, 0, board + ' must not write touchable Amount');
+}}
+
+// 2. Mixstream (NH08/NH08S/NH10): initializes 0.0 -> 0.5, persists user changes across effect switches,
+// survives effects without an Amount parameter without old teardown clobbering, and respects explicit 0.0.
+for (const board of ['NH08', 'NH08S', 'NH10']) {{
+    const h = makeHarness(board, {{
+        device: {{ name: board, hasDJFxContinuousKnobs: false }},
+        audio: {{ fx: {{ hasNHFx: true, hasDJFx: false, sendEffectSlots: 0 }} }},
+    }});
+    assert.equal(h.root.scMixFxAmountEnabled, true, board + ' must enable Mixstream Amount sync');
+    const echoAmt = makeParam('Amount', 0.0, true);
+    h.fx1.variantParameters = [makeParam('Time', 0.5, true), echoAmt];
+    h.register();
+    assert.equal(echoAmt.value, 0.5, board + ' initializes 0.0 to 0.5');
+
+    // User adjusts slider to 0.6; switch Echo -> Flanger -> Brake (no Amount) -> Delay preserves 0.6.
+    echoAmt.setUserValue(0.6);
+    assert.equal(h.root.scMixFxAmount, 0.6);
+    const flangerAmt = makeParam('Amount', 0.0, true);
+    h.setEffect([flangerAmt]);
+    assert.equal(flangerAmt.value, 0.6, board + ' preserves 0.6 on Flanger');
+
+    h.setEffect([makeParam('Rate', 0.5, true)]);
+    assert.equal(h.root.scMixFxAmountParam, null, board + ' clears param ref on effect without Amount');
+    flangerAmt.setUserValue(0.0); // stale teardown write on detached param must not clobber saved 0.6
+    assert.equal(h.root.scMixFxAmount, 0.6);
+
+    const delayAmt = makeParam('Amount', 0.0, true);
+    h.setEffect([delayAmt]);
+    assert.equal(delayAmt.value, 0.6, board + ' restores 0.6 after Amount-less effect');
+
+    // User explicitly sets 0.0 -> next effect keeps 0.0 (does not jump back to 0.5).
+    delayAmt.setUserValue(0.0);
+    const phaserAmt = makeParam('Amount', 0.0, true);
+    h.setEffect([phaserAmt]);
+    assert.equal(phaserAmt.value, 0.0, board + ' keeps explicit 0.0');
+    assert.equal(phaserAmt.writes, 0, board + ' avoids redundant write when already 0.0');
+
+    // 3. First attachment onto a pre-existing non-zero Amount adopts it rather than jumping back to 0.5.
+    const hPre = makeHarness(board, {{
+        device: {{ name: board, hasDJFxContinuousKnobs: false }},
+        audio: {{ fx: {{ hasNHFx: true, hasDJFx: false, sendEffectSlots: 0 }} }},
+    }});
+    const preAmt = makeParam('Amount', 0.75, true);
+    hPre.fx1.variantParameters = [preAmt];
+    hPre.register();
+    assert.equal(preAmt.value, 0.75);
+    assert.equal(preAmt.writes, 0);
+    assert.equal(hPre.root.scMixFxAmount, 0.75);
+
+    // 4. Empty or Amount-less variantParameters at startup leaves scMixFxAmountInit=false until Amount appears.
+    const hLate = makeHarness(board, {{
+        device: {{ name: board, hasDJFxContinuousKnobs: false }},
+        audio: {{ fx: {{ hasNHFx: true, hasDJFx: false, sendEffectSlots: 0 }} }},
+    }});
+    hLate.register();
+    assert.equal(hLate.root.scMixFxAmountInit, false);
+    assert.equal(hLate.root.scMixFxAmountParam, null);
+    hLate.setEffect([makeParam('Rate', 0.5, true)]);
+    assert.equal(hLate.root.scMixFxAmountInit, false);
+    const lateAmt = makeParam('Amount', 0.0, true);
+    hLate.setEffect([lateAmt]);
+    assert.equal(hLate.root.scMixFxAmountInit, true);
+    assert.equal(lateAmt.value, 0.5);
+    assert.equal(lateAmt.writes, 1);
+}}
+console.log('OK');
+"""
+        proc = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("OK", proc.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

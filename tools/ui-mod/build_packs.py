@@ -512,7 +512,10 @@ FX_SELECTOR = r'''
     readonly property int scFxIndex: scFxController ? scFxController.scFxIndex : -1
     readonly property int scFxSelected: scFxController ? scFxController.scFxSelected : -1
     readonly property bool scFxPopupOpen: scFxController ? scFxController.scFxPopupOpen : false
-    function scFxRegister() { if (scFxController && djFxView) scFxController.djFxView = djFxView }
+    function scFxRegister() {
+        if (scFxController && djFxView) scFxController.djFxView = djFxView
+        if (typeof Config !== "undefined" && Config && Config.audio && Config.audio.fx && Config.audio.fx.hasNHFx && !Config.audio.fx.hasDJFx && !(Number(Config.audio.fx.sendEffectSlots) > 0) && typeof root !== "undefined" && root && root.scMixFxAmountEnabled && root.scSyncMixFxAmount) root.scSyncMixFxAmount()
+    }
     onScFxControllerChanged: scFxRegister()
     onDjFxViewChanged: scFxRegister()
     Component.onCompleted: scFxRegister()
@@ -4865,6 +4868,73 @@ SERVICES_MAIN = """
 	Timer {
 		interval: 250; running: root.scUiLoaded && !root.scMixstreamFxSynced; repeat: true; triggeredOnStart: true
 		onTriggered: root.scSyncMixstreamFxSlots()
+	}
+	// #424: Mixstream (NH08/NH08S/NH10, hasNHFx, no physical Wet/Dry knob) initializes each
+	// effect's Amount parameter to 0.0 and replaces it with a 0.0 instance on Beat FX Type changes.
+	// Strictly gated off on physical-knob hardware (hasDJFx / continuous knobs / sendEffectSlots > 0)
+	// and never touches /Engine/Mixer/*/DJFx/Mix directly.
+	readonly property bool scMixFxAmountEnabled: scIsMixstream &&
+		!(typeof Config !== "undefined" && Config && Config.audio && Config.audio.fx &&
+			(!!Config.audio.fx.hasDJFx || Number(Config.audio.fx.sendEffectSlots) > 0)) &&
+		!(typeof Config !== "undefined" && Config && Config.device && !!Config.device.hasDJFxContinuousKnobs)
+	property real scMixFxAmount: 0.5
+	property bool scMixFxAmountInit: false
+	property var scMixFxUnit: null
+	property var scMixFxAmountParam: null
+	property bool scMixFxAmountUpdating: false
+	function scSyncMixFxAmount() {
+		if (!scMixFxAmountEnabled) return
+		const views = typeof PlanckGUI !== "undefined" && PlanckGUI ? PlanckGUI.views : null
+		const fx1 = views && views.embeddedDJFx ? views.embeddedDJFx.fx1 : null
+		if (!fx1) return
+		if (scMixFxUnit !== fx1) scMixFxUnit = fx1
+		const params = fx1.variantParameters
+		if (!params) return
+		let amt = null
+		for (let i = 0; i < params.length; i++) {
+			if (params[i] && params[i].label === "Amount") { amt = params[i]; break }
+		}
+		if (!amt || !amt.isTouchable) {
+			scMixFxAmountParam = null
+			return
+		}
+		if (amt === scMixFxAmountParam) return
+		scMixFxAmountParam = amt
+		if (!scMixFxAmountInit) {
+			scMixFxAmountInit = true
+			const cur = Number(amt.value)
+			if (isFinite(cur) && cur > 0) {
+				scMixFxAmount = cur <= 1 ? cur : 1
+				return
+			}
+		}
+		if (Number(amt.value) !== scMixFxAmount) {
+			scMixFxAmountUpdating = true
+			try {
+				amt.value = scMixFxAmount
+			} finally {
+				scMixFxAmountUpdating = false
+			}
+		}
+	}
+	Timer {
+		interval: 250; running: root.scMixFxAmountEnabled && root.scUiLoaded && !root.scMixFxAmountInit; repeat: true; triggeredOnStart: true
+		onTriggered: root.scSyncMixFxAmount()
+	}
+	Connections {
+		target: root.scMixFxUnit
+		ignoreUnknownSignals: true
+		function onVariantParametersChanged() { root.scSyncMixFxAmount() }
+	}
+	Connections {
+		target: root.scMixFxAmountParam
+		ignoreUnknownSignals: true
+		function onValueChanged() {
+			if (!root.scMixFxAmountUpdating && root.scMixFxAmountEnabled && root.scMixFxAmountParam && root.scMixFxAmountParam.isTouchable) {
+				const v = Number(root.scMixFxAmountParam.value)
+				if (isFinite(v) && v >= 0 && v <= 1) root.scMixFxAmount = v
+			}
+		}
 	}
 	property bool scPadModeSlotsSynced: false
 	readonly property var scPadModeSlotPropRefs: [0, 1, 2, 3].map(i => Planck.createProperty("EngineXPadModeSlot" + i, 0.0, 0))
