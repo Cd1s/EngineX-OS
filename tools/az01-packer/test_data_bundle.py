@@ -2227,7 +2227,7 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
                              env=env, capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
         args = ['--uninstall', '--image', 'my deck.img']
-        retained = ('az01_packer.py', 'host-install-userdata.py', 'host-install-fastboot.sh',
+        retained = ('az01_packer.py', 'legacy_names.py', 'host-install-userdata.py', 'host-install-fastboot.sh',
                     'third_party/installer/GO-LICENSE',
                     'third_party/installer/xz/LICENSE', 'third_party/installer/purego/LICENSE')
         for t in ('linux-amd64', 'macos-arm64', 'macos-amd64'):
@@ -2247,6 +2247,11 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
                 log = self.tmp / f'args-{t}'
                 for member in retained:
                     self.assertTrue((d / member).is_file(), member)
+                # The helper imports legacy_names at start: without that file in the archive it
+                # stops with ModuleNotFoundError before it reads its arguments.
+                res = subprocess.run([sys.executable, str(d / 'host-install-userdata.py'), '--help'],
+                                     cwd=d, capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, res.stderr)
                 res = subprocess.run(['sh', str(launcher), *args], env={**env, 'ARGS_LOG': str(log)},
                                      input='\n', capture_output=True, text=True)
                 self.assertEqual(res.returncode, 0, res.stderr)
