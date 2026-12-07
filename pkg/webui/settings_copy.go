@@ -16,7 +16,7 @@ var copyUIBools = []string{
 	"engineLighting", "autoAnalyze", "masterLimiter", "autoGain",
 	"fourDeckWaveform", "pairedView", "prolinkWaveform", "upfaderEcho",
 	"browserDualColumn", "tracklistWaveform", "cueCountdown", "swapLoopOrder",
-	"stemsEqMode", "beatJumpPads", "fineTempoMode", "sdHighSpeed", "rollHideTriplets",
+	"stemsEqMode", "hotCueParameterStems", "beatJumpPads", "fineTempoMode", "sdHighSpeed", "rollHideTriplets",
 }
 
 var copyUIEnums = map[string][]string{

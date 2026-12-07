@@ -2266,6 +2266,37 @@ func TestDeckBarActionDefaultPersistenceAndValidation(t *testing.T) {
 	}
 }
 
+// #383: the Parameter-arrow stem action is opt-in and persists through settings.conf.
+func TestHotCueParameterStemsDefaultPersistenceAndValidation(t *testing.T) {
+	dir := t.TempDir()
+	srv := httptest.NewServer(New(Config{UIDir: dir, StateDir: t.TempDir()}, nil))
+	defer srv.Close()
+	conf := func() string { b, _ := os.ReadFile(filepath.Join(dir, "settings.conf")); return string(b) }
+	if code, v := uiPost(t, srv.URL, ""); code != 200 || v.HotCueParameterStems || strings.Contains(conf(), "hot_cue_parameter_stems") {
+		t.Fatalf("default: code=%d on=%v conf=%q", code, v.HotCueParameterStems, conf())
+	}
+	if code, v := uiPost(t, srv.URL, "hotCueParameterStems=1"); code != 200 || !v.HotCueParameterStems || !strings.Contains(conf(), "hot_cue_parameter_stems=1\n") {
+		t.Fatalf("on: code=%d on=%v conf=%q", code, v.HotCueParameterStems, conf())
+	}
+	fresh := New(Config{UIDir: dir, StateDir: t.TempDir()}, nil)
+	if !fresh.loadUI().HotCueParameterStems {
+		t.Fatal("not restored from settings.conf")
+	}
+	fresh.Close()
+	if code, v := uiPost(t, srv.URL, "hotCueParameterStems=0"); code != 200 || v.HotCueParameterStems || strings.Contains(conf(), "hot_cue_parameter_stems") {
+		t.Fatalf("off: code=%d on=%v conf=%q", code, v.HotCueParameterStems, conf())
+	}
+	before := conf()
+	for _, bad := range []string{"hotCueParameterStems=maybe", "hotCueParameterStems=2", "hotCueParameterStems=yes", "hotCueParameterStems="} {
+		if code, _ := uiPost(t, srv.URL, bad); code != 400 {
+			t.Fatalf("%s accepted with code=%d", bad, code)
+		}
+	}
+	if conf() != before {
+		t.Fatalf("a rejected write changed settings.conf:\n%s", conf())
+	}
+}
+
 // #381: rollHideTriplets is read by engine_ui_hook.c straight from settings.conf as roll_hide_triplets=1.
 func TestRollHideTripletsDefaultPersistenceAndValidation(t *testing.T) {
 	dir := t.TempDir()

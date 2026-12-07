@@ -458,34 +458,35 @@ type uiSettings struct {
 	HintSize        int  `json:"hintSize"`
 	// UIScale enlarges or shrinks Engine's whole interface; it takes effect at the next
 	// Engine start, so the Control Center row asks before applying it.
-	UIScale             int      `json:"uiScale"`
-	StemsEqMode         bool     `json:"stemsEqMode"`
-	BeatJumpPads        bool     `json:"beatJumpPads"`
-	PitchBendBeatJump   bool     `json:"pitchBendBeatJump"`
-	FineTempoMode       bool     `json:"fineTempoMode"`
-	FineTempoRange      int      `json:"fineTempoRange"`
-	RestoreBpmOnUnsync  bool     `json:"restoreBpmOnUnsync"` // #289: Sync off with the tempo control at 0 % returns the deck to the track's original BPM
-	MixstreamFx         []string `json:"mixstreamFx"`
-	DeckBarAction       string   `json:"deckBarAction"`    // #381: slip | beatjump | off (deck_bar_action=, engine_ui_hook.c)
-	RollHideTriplets    bool     `json:"rollHideTriplets"` // #381: Roll pad hides 1/4T, 1/2T and 1T (roll_hide_triplets=1, engine_ui_hook.c)
-	PadModeSlots        []string `json:"padModeSlots"`     // #381: the four Pad Mode slots (pad_mode_slots=, engine_ui_hook.c)
-	JogInvertLeft       bool     `json:"jogInvertLeft"`
-	JogInvertRight      bool     `json:"jogInvertRight"`
-	SdHighSpeed         bool     `json:"sdHighSpeed"`
-	SdHighSpeedPending  bool     `json:"sdHighSpeedPending,omitempty"`
-	PioneerFx           string   `json:"pioneerFx"`
-	ColorFxSlot         string   `json:"colorFxSlot"`
-	PioneerFxFilter     string   `json:"pioneerFxFilter,omitempty"`
-	PioneerFxEcho       string   `json:"pioneerFxEcho,omitempty"`
-	PioneerFxWash       string   `json:"pioneerFxWash,omitempty"`
-	PioneerFxNoise      string   `json:"pioneerFxNoise,omitempty"`
-	PioneerFxReverb     string   `json:"pioneerFxReverb,omitempty"`
-	FXSelectorAvailable bool     `json:"fxSelectorAvailable"`
-	ColorFXAvailable    bool     `json:"colorFxAvailable"`
-	FxTimeMode          string   `json:"fxTimeMode"`
-	FxTimeMs            int      `json:"fxTimeMs"`
-	FxSelectTimeoutMs   int      `json:"fxSelectTimeoutMs"`
-	FxKnobStep          int      `json:"fxKnobStep"`
+	UIScale              int      `json:"uiScale"`
+	StemsEqMode          bool     `json:"stemsEqMode"`
+	HotCueParameterStems bool     `json:"hotCueParameterStems"`
+	BeatJumpPads         bool     `json:"beatJumpPads"`
+	PitchBendBeatJump    bool     `json:"pitchBendBeatJump"`
+	FineTempoMode        bool     `json:"fineTempoMode"`
+	FineTempoRange       int      `json:"fineTempoRange"`
+	RestoreBpmOnUnsync   bool     `json:"restoreBpmOnUnsync"` // #289: Sync off with the tempo control at 0 % returns the deck to the track's original BPM
+	MixstreamFx          []string `json:"mixstreamFx"`
+	DeckBarAction        string   `json:"deckBarAction"`    // #381: slip | beatjump | off (deck_bar_action=, engine_ui_hook.c)
+	RollHideTriplets     bool     `json:"rollHideTriplets"` // #381: Roll pad hides 1/4T, 1/2T and 1T (roll_hide_triplets=1, engine_ui_hook.c)
+	PadModeSlots         []string `json:"padModeSlots"`     // #381: the four Pad Mode slots (pad_mode_slots=, engine_ui_hook.c)
+	JogInvertLeft        bool     `json:"jogInvertLeft"`
+	JogInvertRight       bool     `json:"jogInvertRight"`
+	SdHighSpeed          bool     `json:"sdHighSpeed"`
+	SdHighSpeedPending   bool     `json:"sdHighSpeedPending,omitempty"`
+	PioneerFx            string   `json:"pioneerFx"`
+	ColorFxSlot          string   `json:"colorFxSlot"`
+	PioneerFxFilter      string   `json:"pioneerFxFilter,omitempty"`
+	PioneerFxEcho        string   `json:"pioneerFxEcho,omitempty"`
+	PioneerFxWash        string   `json:"pioneerFxWash,omitempty"`
+	PioneerFxNoise       string   `json:"pioneerFxNoise,omitempty"`
+	PioneerFxReverb      string   `json:"pioneerFxReverb,omitempty"`
+	FXSelectorAvailable  bool     `json:"fxSelectorAvailable"`
+	ColorFXAvailable     bool     `json:"colorFxAvailable"`
+	FxTimeMode           string   `json:"fxTimeMode"`
+	FxTimeMs             int      `json:"fxTimeMs"`
+	FxSelectTimeoutMs    int      `json:"fxSelectTimeoutMs"`
+	FxKnobStep           int      `json:"fxKnobStep"`
 
 	RelayURL          string `json:"relayUrl"`
 	DeemixPasswordSet bool   `json:"deemixPasswordSet"`
@@ -801,6 +802,8 @@ func (s *Server) loadUI() uiSettings {
 			}
 		case "stems_eq_mode":
 			v.StemsEqMode = val == "1" || strings.EqualFold(val, "true")
+		case "hot_cue_parameter_stems":
+			v.HotCueParameterStems = val == "1" || strings.EqualFold(val, "true")
 		case "beat_jump_pads":
 			v.BeatJumpPads = val == "1" || strings.EqualFold(val, "true")
 		case "pitch_bend_beat_jump":
@@ -1109,6 +1112,9 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if v.StemsEqMode {
 		text += "stems_eq_mode=1\n"
+	}
+	if v.HotCueParameterStems {
+		text += "hot_cue_parameter_stems=1\n"
 	}
 	if v.BeatJumpPads {
 		text += "beat_jump_pads=1\n"
@@ -1895,6 +1901,15 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.StemsEqMode = b
+	}
+	if q.Has("hotCueParameterStems") {
+		b, ok := parseBoolParam(q.Get("hotCueParameterStems"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.HotCueParameterStems = b
 	}
 	if q.Has("beatJumpPads") {
 		b, ok := parseBoolParam(q.Get("beatJumpPads"))

@@ -4702,6 +4702,22 @@ SERVICES_MAIN = """
 	property int scLedBrightness: 100
 	property int scUIScale: 100
 	property bool scStemsEqMode: false
+	// #383: opt-in Parameter arrows in Hot Cue mode trigger the active stem override.
+	property bool scHotCueParameterStems: false
+	property bool scHotCueParameterStemsSynced: false
+	readonly property var scHotCueParameterStemsPropRef: Planck.createProperty("EngineXHotCueParameterStems", 0.0, 0)
+	readonly property var scHotCueParameterStemsProp: scHotCueParameterStemsPropRef && Planck.getProperty("/GUI/Scripted/EngineXHotCueParameterStems")
+	function scSyncHotCueParameterStems() {
+		const p = scHotCueParameterStemsProp && scHotCueParameterStemsProp.translator ? scHotCueParameterStemsProp : Planck.getProperty("/GUI/Scripted/EngineXHotCueParameterStems")
+		if (!p || !p.translator || !scUiLoaded) { scHotCueParameterStemsSynced = false; return }
+		p.translator.value = scHotCueParameterStems ? 1.0 : 0.5
+		scHotCueParameterStemsSynced = true
+	}
+	onScHotCueParameterStemsChanged: scSyncHotCueParameterStems()
+	Timer {
+		interval: 250; running: root.scUiLoaded && !root.scHotCueParameterStemsSynced; repeat: true; triggeredOnStart: true
+		onTriggered: root.scSyncHotCueParameterStems()
+	}
 	property bool scStemsEqApplied: false
 	property bool scStemsEqWatched: false
 	function scSyncStemsEqChannel(ch) {
@@ -6173,6 +6189,7 @@ SERVICES_MAIN = """
 					scTransitionFxView.enabled = on
 			}
 			else if (key === "stemsEqMode") scStemsEqMode = on
+			else if (key === "hotCueParameterStems") scHotCueParameterStems = on
 			else if (key === "pioneerFx") scPioneerFx = val || "off"
 			else if (key === "colorFxSlot") { if (["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"].indexOf(val) >= 0) scColorFxSlot = val }
 			else if (/^pioneerFx(Filter|Noise|Echo|Wash|Reverb)$/.test(key)) scSetCfxOverride(key.slice(9).toLowerCase(), val)
@@ -6769,6 +6786,8 @@ SERVICES_MAIN = """
 			else if (v.ui_scale !== undefined) scUIScale = parseInt(v.ui_scale) || 100
 			if (v.stemsEqMode !== undefined) scStemsEqMode = !!v.stemsEqMode
 			else if (v.stems_eq_mode !== undefined) scStemsEqMode = v.stems_eq_mode === "1" || v.stems_eq_mode === 1 || v.stems_eq_mode === true
+			if (v.hotCueParameterStems !== undefined) scHotCueParameterStems = !!v.hotCueParameterStems
+			else if (v.hot_cue_parameter_stems !== undefined) scHotCueParameterStems = v.hot_cue_parameter_stems === "1" || v.hot_cue_parameter_stems === 1 || v.hot_cue_parameter_stems === true
 			if (v.beatJumpPads !== undefined) scBeatJumpPads = !!v.beatJumpPads
 			else if (v.beat_jump_pads !== undefined) scBeatJumpPads = v.beat_jump_pads === "1" || v.beat_jump_pads === 1 || v.beat_jump_pads === true
 			if (v.pitchBendBeatJump !== undefined) scPitchBendBeatJump = !!v.pitchBendBeatJump
@@ -6890,6 +6909,7 @@ SERVICES_MAIN = """
 		root.scStemsTarget = "official"
 		root.scPhonoA = "line"
 		root.scPhonoB = "line"
+		root.scHotCueParameterStems = false
 		root.scBeatJumpPads = false // off unless beat_jump_pads=1, on the four players too (they have physical Beat Jump buttons)
 		root.scDeckBarAction = "slip"
 		root.scRollHideTriplets = false
@@ -6928,6 +6948,7 @@ SERVICES_MAIN = """
 			else if (key === "led_brightness") { const brt = parseInt(val) || 100; root.scLedBrightness = brt; if (typeof root.scLedBrightnessSaved !== "undefined") root.scLedBrightnessSaved = brt }
 			else if (key === "ui_scale") root.scUIScale = parseInt(val) || 100
 			else if (key === "stems_eq_mode") root.scStemsEqMode = val === "1"
+			else if (key === "hot_cue_parameter_stems") root.scHotCueParameterStems = val === "1" || val === "true"
 			else if (key === "beat_jump_pads") root.scBeatJumpPads = val === "1"
 			else if (key === "pitch_bend_beat_jump") root.scPitchBendBeatJump = val === "1" || val === "true"
 			else if (key === "fine_tempo_mode") root.scFineTempoMode = val === "1" || val === "true"
@@ -8982,7 +9003,8 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 		},
 """
     + switch_entry("Fader Echo", "scUpfaderEcho", "upfaderEcho", '\t\t\tvisible: root.scHasMixer && !root.scHasStockTransitionTile && !root.scHasHardwareFaderFxButtons && !root.scOff("dsp-guards")\n')
-    + switch_entry("Stems EQ Mode", "scStemsEqMode", "stemsEqMode", '\t\t\tvisible: root.scHasStemsEq && !root.scOff("stems-eq")\n') + """
+    + switch_entry("Stems EQ Mode", "scStemsEqMode", "stemsEqMode", '\t\t\tvisible: root.scHasStemsEq && !root.scOff("stems-eq")\n')
+    + switch_entry("Hot Cue Parameter Arrows", "scHotCueParameterStems", "hotCueParameterStems", '\t\t\tvisible: root.scHasStemsEq && !root.scOff("stems-eq")\n') + """
 		EntryBase.ListEntry {
 			text: "Color FX Button"
 			// Always offered with Color FX: Per Sweep FX needs no global style. Only the Sweep FX buttons the board has (scCfxSlotIds); a saved
@@ -12642,6 +12664,19 @@ def edits(dev: bool):
     services = (services_main + FX_CONTROLLER + SETTINGS_COPY_MAIN).replace("@ICONS@", "Skins/UIKit/Icons") \
         .replace("@ART_PLACEHOLDER@", ART_PLACEHOLDER_53) + SMART_SYNC_MAIN
     out = PatchDict({
+        # #339: BluetoothDeckInfo leaves /Engine/Bluetooth/DeckNumber assigned after the
+        # touchscreen X closes the playback view. Clear the assignment before forwarding
+        # closeClicked(), restoring DeckAssignmentConfig.inDJMode and jog input on Deck 2.
+        "Skins/EngineOS/UI/CompositeControls/MediaDeck/BluetoothDeckInfo.qml": [(
+            "    onClose: PlanckGUI.views.bluetoothDeck.closeClicked()\n",
+            '    onClose: {\n'
+            '        const p = Planck.getProperty("/Engine/Bluetooth/DeckNumber")\n'
+            '        if (p && p.translator) {\n'
+            '            p.translator.string = ""\n'
+            '        }\n'
+            '        PlanckGUI.views.bluetoothDeck.closeClicked()\n'
+            '    }\n',
+        )],
         # The file name shadows the native SoundSwitch context object.
         prefs + "Entries/SoundSwitch.qml": [(
             "onClicked: pSoundSwitchEnabled.translator.state = !pSoundSwitchEnabled.translator.state",
@@ -14020,6 +14055,28 @@ def edits(dev: bool):
         '    objectName: "Global Assignment Config"\n',
         '    id: scGlobalConfig\n'
         '    objectName: "Global Assignment Config"\n'
+        '    property bool scHotCueParameterStems: false\n'
+        '    property var pHotCueParameterStems: Planck.getProperty("/GUI/Scripted/EngineXHotCueParameterStems")\n'
+        '    property var scParameterState: ({})\n'
+        '    function scHotCueParameterStemsEnabled() {\n'
+        '        if (!scGlobalConfig.pHotCueParameterStems || !scGlobalConfig.pHotCueParameterStems.translator)\n'
+        '            scGlobalConfig.pHotCueParameterStems = Planck.getProperty("/GUI/Scripted/EngineXHotCueParameterStems")\n'
+        '        const t = scGlobalConfig.pHotCueParameterStems && scGlobalConfig.pHotCueParameterStems.translator\n'
+        '        return !!(t && t.value > 0.75)\n'
+        '    }\n'
+        '    function scParameterPress(deckName) {\n'
+        '        scGlobalConfig.scParameterState[String(deckName || "")] = {held: true, pad: false}\n'
+        '    }\n'
+        '    function scParameterPadPress(deckName) {\n'
+        '        const state = scGlobalConfig.scParameterState[String(deckName || "")]\n'
+        '        if (state && state.held) state.pad = true\n'
+        '    }\n'
+        '    function scParameterRelease(deckName) {\n'
+        '        const key = String(deckName || "")\n'
+        '        const state = scGlobalConfig.scParameterState[key]\n'
+        '        delete scGlobalConfig.scParameterState[key]\n'
+        '        return !!(state && state.held && !state.pad)\n'
+        '    }\n'
         '    property real scPadBrightness: 1\n'
         '    property bool scPadBrightnessLive: false\n'
         '    property var scPollXhr: null\n'
@@ -14324,6 +14381,7 @@ def edits(dev: bool):
         '                        scGlobalConfig.scReverseJogRight = !!j.jogInvertRight\n'
         '                        scGlobalConfig.scPitchBendBeatJump = !!j.pitchBendBeatJump\n'
         '                        scGlobalConfig.scFineTempoMode = !!j.fineTempoMode\n'
+        '                        if (j.hotCueParameterStems !== undefined) scGlobalConfig.scHotCueParameterStems = !!j.hotCueParameterStems\n'
         '                        if (j.fineTempoRange !== undefined) { const fr = parseInt(j.fineTempoRange); if (!isNaN(fr) && [1, 2, 4, 6, 8].indexOf(fr) >= 0) scGlobalConfig.scFineTempoRange = fr }\n'
         '                        if (j.beatJumpPads !== undefined) scGlobalConfig.scBeatJumpPadsPolled = !!j.beatJumpPads\n'
         '                        if (j.bpmDecimals !== undefined)\n'
@@ -14359,6 +14417,24 @@ def edits(dev: bool):
          '        master: device\n        invert: module.scReverseJogActive\n'),
         ('                targetLeft: PropertyTarget {\n                    path: deckConfig.activeDeckTrackPath + "SeekBackward"\n                }\n                targetRight: PropertyTarget {\n                    path: deckConfig.activeDeckTrackPath + "SeekForward"\n                }\n',
          '                targetLeft: PropertyTarget {\n                    path: deckConfig.activeDeckTrackPath + (module.scReverseJogActive ? "SeekForward" : "SeekBackward")\n                }\n                targetRight: PropertyTarget {\n                    path: deckConfig.activeDeckTrackPath + (module.scReverseJogActive ? "SeekBackward" : "SeekForward")\n                }\n'),
+    ]
+    # #383: opt-in Parameter arrows in Hot Cue mode trigger the active stem override.
+    scaled["ControlSurfaceModules/ControlSurfaceModules/Parameter.qml"] = [(
+        '                    function setValue(channel, value, assignmentEnabled) {\n',
+        '                    function setValue(channel, value, assignmentEnabled) {\n'
+        '                        if (value > 0 && assignmentEnabled && globalConfig.scParameterPress) {\n'
+        '                            globalConfig.scParameterPress(deckConfig.name)\n'
+        '                        } else if (value <= 0 && globalConfig.scParameterRelease) {\n'
+        '                            const bareRelease = globalConfig.scParameterRelease(deckConfig.name)\n'
+        '                            const pStemmed = Planck.getProperty(deckConfig.activeDeckTrackPath + "Stemmed")\n'
+        '                            if (bareRelease && globalConfig.scHotCueParameterStemsEnabled &&\n'
+        '                                globalConfig.scHotCueParameterStemsEnabled() &&\n'
+        '                                deckConfig.padsMode === "CUES" && pStemmed && pStemmed.translator &&\n'
+        '                                pStemmed.translator.state && pStemOverride && pStemOverride.translator) {\n'
+        '                                pStemOverride.translator.state = true\n'
+        '                                return\n'
+        '                            }\n'
+        '                        }\n'),
     ]
     pad_brt = '    scBrightness: typeof globalConfig !== "undefined" && globalConfig && globalConfig.scPadBrightness ? globalConfig.scPadBrightness : 1\n'
     # #135: Swap Loop / Beat Jump: the Auto Loop knob beat-jumps unshifted and resizes the loop with Shift.
@@ -14786,6 +14862,7 @@ def edits(dev: bool):
         "                    property bool scStockHeld: false\n"
         "                    property bool scLoopHeld: false\n"
         "                    function setValue(channel, value, assignmentEnabled, timestamp) {\n"
+        "                        if (value > 0 && assignmentEnabled && globalConfig.scParameterPadPress) globalConfig.scParameterPadPress(deckConfig.name)\n"
         "                        if (value > 0) scLoopHeld = false\n"
         "                        const anyBj = module.scBeatJumpOn || !!module.scCustomBeatJumpOn\n"
         "                        if (anyBj && !(scStockHeld && !(value > 0))) {\n"
@@ -14878,6 +14955,7 @@ def edits(dev: bool):
         "            property bool scStockHeld: false\n"
         "            property bool scLoopHeld: false\n"
         "            function setValue(channel, value, assignmentEnabled, timestamp) {\n"
+        "                if (value > 0 && assignmentEnabled && globalConfig.scParameterPadPress) globalConfig.scParameterPadPress(deckConfig.name)\n"
         "                if (value > 0) scLoopHeld = false\n"
         "                const anyBj = quadPad.scBeatJumpOn || !!quadPad.scCustomBeatJumpOn\n"
         "                if (anyBj && !(scStockHeld && !(value > 0))) {\n"
@@ -14962,6 +15040,7 @@ def edits(dev: bool):
         "                    property bool scStockHeld: false\n"
         "                    property bool scLoopHeld: false\n"
         "                    function setValue(channel, value, assignmentEnabled, timestamp) {\n"
+        "                        if (value > 0 && assignmentEnabled && globalConfig.scParameterPadPress) globalConfig.scParameterPadPress(deckConfig.name)\n"
         "                        if (value > 0) scLoopHeld = false\n"
         "                        const anyBj = quadPad.scBeatJumpOn || !!quadPad.scCustomBeatJumpOn\n"
         "                        if (anyBj && !(scStockHeld && !(value > 0))) {\n"

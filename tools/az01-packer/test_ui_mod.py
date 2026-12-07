@@ -650,8 +650,9 @@ class OnOffSwitchCompatibilityTest(unittest.TestCase):
             "scBroadcastOn": "broadcast", "scProlinkShare": "prolinkShare",
             "scMasterLimiter": "masterLimiter",
             "scAutoGain": "autoGain", "scUpfaderEcho": "upfaderEcho",
-            "scStemsEqMode": "stemsEqMode", "scBeatJumpPads": "beatJumpPads",
+            "scStemsEqMode": "stemsEqMode", "scHotCueParameterStems": "hotCueParameterStems", "scBeatJumpPads": "beatJumpPads",
             "scPitchBendBeatJump": "pitchBendBeatJump",
+            "scFineTempoMode": "fineTempoMode",
             "scRollHideTriplets": "rollHideTriplets",
             "scSwapLoopOrder": "swapLoopOrder", "scDualColumn": "browserDualColumn",
             "scTracklistWaveform": "tracklistWaveform", "scOmniSource": "omniSource",
@@ -2147,6 +2148,7 @@ assert.strictEqual(vfx.enabled, false);
             "Auto-Gain": ("scAutoGain", "autoGain", bp.PLAYBACK_ENTRIES),
             "Fader Echo": ("scUpfaderEcho", "upfaderEcho", bp.PLAYBACK_ENTRIES),
             "Stems EQ Mode": ("scStemsEqMode", "stemsEqMode", bp.PLAYBACK_ENTRIES),
+            "Hot Cue Parameter Arrows": ("scHotCueParameterStems", "hotCueParameterStems", bp.PLAYBACK_ENTRIES),
             "Beat Jump Pad Bank": ("scBeatJumpPads", "beatJumpPads", bp.BEAT_JUMP_ENTRIES),
             "Swap Loop / Beat Jump": ("scSwapLoopOrder", "swapLoopOrder", bp.BEAT_JUMP_ENTRIES),
             "Dual-Column Browser": ("scDualColumn", "browserDualColumn", bp.DUAL_COLUMN_ENTRY),
@@ -7664,6 +7666,27 @@ class StockJogControlsTest(unittest.TestCase):
                     stock.split("        readonly property string propertyPath: {", 1)[1].split("    Loader {\n        active: module.hasTrackSearch", 1)[0],
                 )
                 self.assertNotIn("gridEditActive &&", patched)
+        finally:
+            bp.ROOT = old_root
+
+    def test_bluetooth_deck_info_on_close_clears_deck_number(self):
+        # #339: closing Bluetooth playback via the touchscreen X must release the
+        # Engine Bluetooth deck assignment before the GUI forwards closeClicked().
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            rel = "Skins/EngineOS/UI/CompositeControls/MediaDeck/BluetoothDeckInfo.qml"
+            patches = bp.edits(False).get(rel, [])
+            self.assertEqual(len(patches), 1)
+            old, new = patches[0]
+            self.assertIn("onClose: PlanckGUI.views.bluetoothDeck.closeClicked()", old)
+            self.assertIn('p.translator.string = ""', new)
+
+            qrc = LAB / "5.4.0/qrc"
+            stock = (qrc / rel).read_text(encoding="utf-8")
+            patched = bp.patch(stock, old, new, rel)
+            self.assertIn('p.translator.string = ""', patched)
+            self.assertIn("PlanckGUI.views.bluetoothDeck.closeClicked()", patched)
         finally:
             bp.ROOT = old_root
 
@@ -19262,6 +19285,41 @@ assert.deepEqual(writes, ['/Engine/Deck1/PadModeButton0Pressed trigger']);
 console.log('OK');
 """
         self.assertIn("OK", self._node(script))
+
+    @unittest.skipUnless(shutil.which("node"), "Node runs the controller latch")
+    def test_hot_cue_parameter_release_latch_preserves_parameter_pad_modifier(self):
+        parameter = self.read_en(self.CS + "Parameter.qml")
+        action_pads = self.read_en(self.CS + "ActionPads.qml")
+        gcfg = self.read_en(self.CS + "GlobalAssignmentConfig.qml")
+        main = self.read_en("Skins/Embedded/EmbeddedMain.qml")
+        self.assertIn("property bool scHotCueParameterStems: false", main)
+        self.assertIn('key === "hot_cue_parameter_stems"', main)
+        self.assertIn('key === "hotCueParameterStems"', main)
+        self.assertIn('root.scCall("hotCueParameterStems=" + (root.scHotCueParameterStems ? 0 : 1))', bp.PLAYBACK_ENTRIES)
+        i18n = {row[0]: row for row in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if row and not row.startswith("#") for row in [row.split("\t")]}
+        self.assertEqual(len(i18n["Hot Cue Parameter Arrows"]), 4)
+        self.assertIn("globalConfig.scParameterPress(deckConfig.name)", parameter)
+        self.assertIn("globalConfig.scParameterRelease(deckConfig.name)", parameter)
+        self.assertIn("globalConfig.scParameterPadPress(deckConfig.name)", action_pads)
+        self.assertIn("deckConfig.padsMode === \"CUES\"", parameter)
+        press = PlayerBeatJumpPadModeTest.function(gcfg, "scParameterPress")
+        pad = PlayerBeatJumpPadModeTest.function(gcfg, "scParameterPadPress")
+        release = PlayerBeatJumpPadModeTest.function(gcfg, "scParameterRelease")
+        script = f"""
+const assert = require('node:assert/strict');
+const scGlobalConfig = {{ scParameterState: {{}} }};
+const press = eval('(' + {press!r} + ')');
+const pad = eval('(' + {pad!r} + ')');
+const release = eval('(' + {release!r} + ')');
+press.call(scGlobalConfig, 'Left');
+assert.equal(release.call(scGlobalConfig, 'Left'), true);
+press.call(scGlobalConfig, 'Left');
+pad.call(scGlobalConfig, 'Left');
+assert.equal(release.call(scGlobalConfig, 'Left'), false);
+assert.deepEqual(scGlobalConfig.scParameterState, {{}});
+"""
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_no_unimported_qobjproperty_in_built_pack(self):
         # Regression guard: QObjProperty is only registered by StateMap or airAssignments.
