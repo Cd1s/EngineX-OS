@@ -546,6 +546,8 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("POST /v1/enginex/sampler/loop-to-pad", s.handleSamplerLoopToPad)
 	s.mux.HandleFunc("POST /api/rekordbox/writeback", s.handleRekordboxWriteback)
 	s.mux.HandleFunc("POST /v1/enginex/rekordbox/writeback", s.handleRekordboxWriteback)
+	s.mux.HandleFunc("GET /v1/enginex/beatgrid/audit", s.handleBeatgridAudit)
+	s.mux.HandleFunc("POST /v1/enginex/beatgrid/repair", s.handleBeatgridRepair)
 	s.mux.HandleFunc("POST "+RekordboxOnDemandRoute, s.handleRekordboxOnDemand)
 	s.mux.HandleFunc("POST "+RekordboxOnDemandFilledRoute, s.handleRekordboxOnDemandFilled)
 	s.mux.HandleFunc("GET "+RekordboxPeerOnDemandRoute, s.handlePeerRekordboxOnDemand)
@@ -598,6 +600,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 		jobs.mu.Lock()
 		jobs.cloud = s.cloudFor
 		jobs.cloudActive = s.cloudActive
+		jobs.aiBeatgrid = func() bool { return s.loadUI().AIBeatgrid }
 		jobs.netease = s.neteaseFor
 		jobs.neteaseDirect = s.neteaseDirect
 		jobs.spotifySource = s.spotifySource

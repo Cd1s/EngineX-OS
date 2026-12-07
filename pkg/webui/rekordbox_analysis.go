@@ -28,6 +28,7 @@ import (
 	"github.com/Cd1s/EngineX-OS/internal/smbclient"
 	"github.com/Cd1s/EngineX-OS/pkg/compat"
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
+	"github.com/Cd1s/EngineX-OS/pkg/offsetengine"
 	"github.com/Cd1s/EngineX-OS/pkg/prolink"
 	"github.com/Cd1s/EngineX-OS/pkg/rekordbox"
 )
@@ -1198,7 +1199,7 @@ func rbxHeader(file string, t *rekordbox.Track) {
 }
 
 func rbxApplyHeader(t *rekordbox.Track, info compat.AudioInfo) {
-	t.SampleRate, t.StartOffsetSamples = info.SampleRate, info.RekordboxOffset()
+	t.SampleRate, t.StartOffsetSamples = info.SampleRate, offsetengine.RekordboxOffset(info)
 	if info.Duration > 0 {
 		t.Duration = info.Duration
 	}

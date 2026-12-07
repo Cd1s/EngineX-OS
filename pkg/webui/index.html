@@ -170,6 +170,7 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <div class="setting"><div class="txt"><b data-i18n="tEcho"></b><span class="sub" data-i18n="sEcho"></span></div><label class="sw"><input type="checkbox" data-toggle="upfaderEcho"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tLimiter"></b><span class="sub" data-i18n="sLimiter"></span></div><label class="sw"><input type="checkbox" data-toggle="masterLimiter"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tGain"></b><span class="sub" data-i18n="sGain"></span></div><label class="sw"><input type="checkbox" data-toggle="autoGain"><span></span></label></div>
+  <div class="setting"><div class="txt"><b data-i18n="tAIGrid"></b><span class="sub" data-i18n="sAIGrid"></span></div><label class="sw"><input type="checkbox" data-toggle="aiBeatgrid"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tPhonoA"></b><span class="sub" data-i18n="sPhono"></span></div><select id="phonoA" data-i18n-aria="tPhonoA"><option value="line" data-i18n="phonoLine"></option><option value="2mv">Phono 2 mV</option><option value="5mv">Phono 5 mV</option><option value="10mv">Phono 10 mV</option><option value="20mv">Phono 20 mV</option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tPhonoB"></b><span class="sub" data-i18n="sPhono"></span></div><select id="phonoB" data-i18n-aria="tPhonoB"><option value="line" data-i18n="phonoLine"></option><option value="2mv">Phono 2 mV</option><option value="5mv">Phono 5 mV</option><option value="10mv">Phono 10 mV</option><option value="20mv">Phono 20 mV</option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tRestoreBpm"></b><span class="sub" data-i18n="sRestoreBpm"></span></div><label class="sw"><input type="checkbox" data-toggle="restoreBpmOnUnsync"><span></span></label></div>
@@ -254,6 +255,7 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
 </div>
 <div id="notice" role="status"></div>
 <script>
+
 'use strict';
 const $=id=>document.getElementById(id);let current='',loginSession='',lastWave='',sessions=[],qrTimer=null,qrChecking=false,lastUI=null,lastDrives=[],redrawList=null,lastJobs=null;
 // Every visible string: [English, 简体中文, 繁體中文, Español].
@@ -710,6 +712,8 @@ hfd_stagelinq_wlan:['SC LIVE 4: StageLinQ (now playing for apps and lighting) al
 tStagelinqTimeout:['StageLinQ timeout','StageLinQ 超时','StageLinQ 逾時','Tiempo de espera de StageLinQ'],
 sStagelinqTimeout:['SC LIVE 4 on WLAN: how long a StageLinQ app (now playing for apps and lighting) may stay silent before the deck drops it. 5 s is stock; longer rides out short WLAN stalls. Applies when Engine restarts.','SC LIVE 4 使用 WLAN 时：StageLinQ 应用（供应用和灯光读取正在播放）多久没有消息后会被碟机断开。5 秒为原厂设置；更长可避免 WLAN 短暂卡顿导致断开。Engine 重启后生效。','SC LIVE 4 使用 WLAN 時：StageLinQ 應用程式（供應用程式與燈光讀取正在播放）多久沒有訊息後會被碟機中斷。5 秒為原廠設定；更長可避免 WLAN 短暫停頓導致中斷。Engine 重新啟動後生效。','SC LIVE 4 por WLAN: cuánto tiempo puede una app de StageLinQ (lo que suena para apps e iluminación) estar en silencio antes de que el deck la desconecte. 5 s es el valor original; más tiempo evita cortes por pausas breves del WLAN. Se aplica al reiniciar Engine.'],
 hfd_stagelinq_timeout:['SC LIVE 4: StageLinQ apps stay connected for the StageLinQ timeout chosen under Library, network & system (10, 15, 20 or 30 s instead of 5 s), so short WLAN stalls on the deck no longer drop them. Off: always 5 s (stock).','SC LIVE 4：StageLinQ 应用按「曲库、网络与系统」中选择的 StageLinQ 超时保持连接（10、15、20 或 30 秒，而非 5 秒），碟机 WLAN 短暂卡顿时不再断开。关闭后始终为 5 秒（原厂）。','SC LIVE 4：StageLinQ 應用程式依「曲庫、網路與系統」中選擇的 StageLinQ 逾時保持連線（10、15、20 或 30 秒，而非 5 秒），碟機 WLAN 短暫停頓時不再中斷。關閉後始終為 5 秒（原廠）。','SC LIVE 4: las apps de StageLinQ siguen conectadas durante el tiempo de espera de StageLinQ elegido en Biblioteca, red y sistema (10, 15, 20 o 30 s en lugar de 5 s), así que las pausas breves del WLAN ya no las desconectan. Desactivado: siempre 5 s (original).'],
+tAIGrid:['AI Beatgrid','AI 节拍网格','AI 節拍網格','Beatgrid con IA'],
+sAIGrid:['Tracks EngineX downloads or streams get an AI-analysed BPM, a bar-aligned grid and, for live recordings, a fluid grid; locked grids are never changed','EngineX 下载或串流导入的曲目用 AI 分析 BPM、按小节对齐的节拍网格，现场录音用流动网格；已锁定的网格不会被改动','EngineX 下載或串流匯入的曲目用 AI 分析 BPM、按小節對齊的節拍網格，現場錄音用流動網格；已鎖定的網格不會被改動','Las pistas que EngineX descarga o transmite reciben BPM analizado con IA, una cuadrícula alineada al compás y, en grabaciones en vivo, una cuadrícula fluida; las cuadrículas bloqueadas nunca se cambian'],
 rbWbDjaySkipped:['Skipped: djay Pro OneLibrary cue write-back is disabled to protect existing djay cues (read-only playback is supported).','已跳过：为保护 djay 原有 Cue，已暂停对 djay Pro OneLibrary U 盘写回 Cue（仍可正常读取与播放）。','已略過：為保護 djay 原有 Cue，已暫停對 djay Pro OneLibrary 隨身碟寫回 Cue（仍可正常讀取與播放）。','Omitido: la escritura de cues en USB OneLibrary de djay Pro está desactivada para proteger los cues existentes de djay (la lectura y reproducción siguen funcionando).']
 };
 const LANGS=['en','zh-Hans','zh-Hant','es'];
@@ -858,7 +862,7 @@ const CFX_BOARD_TYPES={PRIME4:CFX_DEFAULT_TYPES,PRIME4PLUS:CFX_DEFAULT_TYPES,SCL
 function cfxOpt(sel,v,text,key){const o=document.createElement('option');o.value=v;if(key){o.dataset.i18n=key;o.textContent=t(key)}else o.textContent=text;sel.append(o)}
 cfxOpt($('colorFxSlot'),'all','','cfxAll');cfxOpt($('colorFxSlot'),'per_sweep','','cfxPerSweep');for(const n of CFX_TYPES)cfxOpt($('colorFxSlot'),n.toLowerCase(),n);
 for(const id of ['pioneerFx',...CFX_TYPES.map(n=>'pioneerFx'+n)]){cfxOpt($(id),'off','','cfxOff');for(const [v,l] of CFX_STYLES)cfxOpt($(id),v,l)}
-const toggleKeys=['upfaderEcho','masterLimiter','autoGain','jogInvertLeft','jogInvertRight','omniSource','prolinkShare','sdHighSpeed','driveProtect'];
+const toggleKeys=['upfaderEcho','masterLimiter','autoGain','aiBeatgrid','jogInvertLeft','jogInvertRight','omniSource','prolinkShare','sdHighSpeed','driveProtect'];
 let lastHttps=null;
 function showUI(v){lastUI=v;
  for(const name of ['googledrive','onedrive'])document.querySelector('[data-provider="'+name+'"]').style.display=(v.cloudAvailable||[]).includes(name)?'':'none';

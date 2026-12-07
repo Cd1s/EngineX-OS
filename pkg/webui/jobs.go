@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/analyzer"
+	"github.com/Cd1s/EngineX-OS/pkg/beatgrid"
 	"github.com/Cd1s/EngineX-OS/pkg/deemixclient"
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
@@ -111,7 +112,9 @@ type Jobs struct {
 	// netease returns the NetEase login a session may fetch audio with, or nil.
 	cloud       func(session, kind string, guest bool) *providers.Cloud
 	cloudActive func(providers.Track) bool
-	netease     func(session string, guest bool) *providers.Netease
+	// aiBeatgrid reports the ai_beatgrid setting (pkg/beatgrid replaces the analyzer's grid).
+	aiBeatgrid func() bool
+	netease    func(session string, guest bool) *providers.Netease
 	// neteaseDirect reports whether NetEase tracks skip Deemix; nil tries Deemix first.
 	neteaseDirect func() bool
 	// deezerReady reports whether a Deezer ARL is saved; nil skips the hint.
@@ -1788,6 +1791,9 @@ func (j *Jobs) run(ctx context.Context, v Job, t *resourceguard.Throttle) error 
 	if matched.DurationMS > 0 && math.Abs(res.Duration*1000-float64(matched.DurationMS)) > maxDurationGapMS {
 		return errors.New("download duration differs from matched recording by more than 15 seconds")
 	}
+	if err := j.refineBeatgrid(audio, res, t); err != nil {
+		return err
+	}
 	// What the deck measured replaces the preview shown in lists.
 	if j.bpm != nil {
 		j.bpm.Put(v.Track, providers.BPMInfo{BPM: res.BPM, Key: res.Key.Camelot, Measured: true})
@@ -1839,5 +1845,36 @@ func (j *Jobs) run(ctx context.Context, v Job, t *resourceguard.Throttle) error 
 	}
 	j.mu.Unlock()
 	j.update(v.ID, func(v *Job) { v.State = "done"; v.Progress = 1; v.TrackID = id })
+	return nil
+}
+
+// refineBeatgrid runs the AI beatgrid engine when ai_beatgrid is on. Its grid replaces the
+// analyzer's only when it is valid; otherwise (no beat structure, model unavailable) the analyzer's
+// result stays. Only a throttle error (cancel, shutdown) is returned.
+func (j *Jobs) refineBeatgrid(audio *analyzer.Audio, res *analyzer.Result, t *resourceguard.Throttle) error {
+	j.mu.Lock()
+	on := j.aiBeatgrid
+	j.mu.Unlock()
+	if on == nil || !on() {
+		return nil
+	}
+	var tick func() error
+	if t != nil {
+		tick = t.Tick
+	}
+	used, r, err := beatgrid.Refine(audio, res, beatgrid.Options{Tick: tick})
+	if err != nil {
+		if t != nil {
+			if terr := t.Tick(); terr != nil {
+				return terr
+			}
+		}
+		log.Printf("ai-beatgrid: kept analyzer grid: %v", err)
+		return nil
+	}
+	if r != nil {
+		log.Printf("ai-beatgrid: used=%v mode=%s bpm=%.2f frontend=%s model=%s fit=%s align=%s shift=%.1fms",
+			used, r.Grid.Mode, r.Grid.BPM, r.Timing.Frontend, r.Timing.Model, r.Timing.Fit, r.Timing.Align, r.Align.Shift*1000)
+	}
 	return nil
 }

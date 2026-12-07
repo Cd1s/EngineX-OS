@@ -512,7 +512,12 @@ FX_SELECTOR = r'''
     readonly property int scFxIndex: scFxController ? scFxController.scFxIndex : -1
     readonly property int scFxSelected: scFxController ? scFxController.scFxSelected : -1
     readonly property bool scFxPopupOpen: scFxController ? scFxController.scFxPopupOpen : false
-    function scFxRegister() { if (scFxController && djFxView) scFxController.djFxView = djFxView }
+    function scFxRegister() {
+        if (scFxController && djFxView) scFxController.djFxView = djFxView
+        const scBoard = typeof root !== "undefined" && root && root.scBoard !== undefined ? String(root.scBoard || "") : (typeof Config !== "undefined" && Config && Config.device ? String(Config.device.name || "") : "")
+        const cfgBoard = typeof Config !== "undefined" && Config && Config.device && Config.device.name !== undefined ? String(Config.device.name || "") : scBoard
+        if (["NH08", "NH08S", "NH10"].indexOf(scBoard) >= 0 && ["NH08", "NH08S", "NH10"].indexOf(cfgBoard) >= 0 && typeof Config !== "undefined" && Config && Config.audio && Config.audio.fx && Config.audio.fx.hasNHFx && !Config.audio.fx.hasDJFx && !(Number(Config.audio.fx.sendEffectSlots) > 0) && !(Config.device && Config.device.hasDJFxContinuousKnobs) && typeof root !== "undefined" && root && root.scMixFxAmountEnabled && root.scSyncMixFxAmount) root.scSyncMixFxAmount()
+    }
     onScFxControllerChanged: scFxRegister()
     onDjFxViewChanged: scFxRegister()
     Component.onCompleted: scFxRegister()
@@ -4882,6 +4887,75 @@ SERVICES_MAIN = """
 	Timer {
 		interval: 250; running: root.scUiLoaded && !root.scMixstreamFxSynced; repeat: true; triggeredOnStart: true
 		onTriggered: root.scSyncMixstreamFxSlots()
+	}
+	// #424: Mixstream (NH08/NH08S/NH10, hasNHFx, no physical Wet/Dry knob) initializes each
+	// effect's Amount parameter to 0.0 and replaces it with a 0.0 instance on Beat FX Type changes.
+	// Strictly gated to the explicit Mixstream board allowlist (NH08/NH08S/NH10) plus capability
+	// checks (hasNHFx && !hasDJFx && sendEffectSlots === 0 && !hasDJFxContinuousKnobs), and never
+	// touches /Engine/Mixer/*/DJFx/Mix directly.
+	readonly property bool scMixFxAmountEnabled: ["NH08", "NH08S", "NH10"].indexOf(scBoard) >= 0 &&
+		scIsMixstream &&
+		typeof Config !== "undefined" && Config && Config.audio && Config.audio.fx &&
+		!!Config.audio.fx.hasNHFx && !Config.audio.fx.hasDJFx && !(Number(Config.audio.fx.sendEffectSlots) > 0) &&
+		!(Config.device && !!Config.device.hasDJFxContinuousKnobs)
+	property real scMixFxAmount: 0.5
+	property bool scMixFxAmountInit: false
+	property var scMixFxUnit: null
+	property var scMixFxAmountParam: null
+	property bool scMixFxAmountUpdating: false
+	function scSyncMixFxAmount() {
+		if (!scMixFxAmountEnabled) return
+		const views = typeof PlanckGUI !== "undefined" && PlanckGUI ? PlanckGUI.views : null
+		const fx1 = views && views.embeddedDJFx ? views.embeddedDJFx.fx1 : null
+		if (!fx1) return
+		if (scMixFxUnit !== fx1) scMixFxUnit = fx1
+		const params = fx1.variantParameters
+		if (!params) return
+		let amt = null
+		for (let i = 0; i < params.length; i++) {
+			if (params[i] && params[i].label === "Amount") { amt = params[i]; break }
+		}
+		if (!amt || !amt.isTouchable) {
+			scMixFxAmountParam = null
+			return
+		}
+		if (amt === scMixFxAmountParam) return
+		scMixFxAmountParam = amt
+		if (!scMixFxAmountInit) {
+			scMixFxAmountInit = true
+			const cur = Number(amt.value)
+			if (isFinite(cur) && cur > 0) {
+				scMixFxAmount = cur <= 1 ? cur : 1
+				return
+			}
+		}
+		if (Number(amt.value) !== scMixFxAmount) {
+			scMixFxAmountUpdating = true
+			try {
+				amt.value = scMixFxAmount
+			} finally {
+				scMixFxAmountUpdating = false
+			}
+		}
+	}
+	Timer {
+		interval: 250; running: root.scMixFxAmountEnabled && root.scUiLoaded && !root.scMixFxAmountInit; repeat: true; triggeredOnStart: true
+		onTriggered: root.scSyncMixFxAmount()
+	}
+	Connections {
+		target: root.scMixFxUnit
+		ignoreUnknownSignals: true
+		function onVariantParametersChanged() { root.scSyncMixFxAmount() }
+	}
+	Connections {
+		target: root.scMixFxAmountParam
+		ignoreUnknownSignals: true
+		function onValueChanged() {
+			if (!root.scMixFxAmountUpdating && root.scMixFxAmountEnabled && root.scMixFxAmountParam && root.scMixFxAmountParam.isTouchable) {
+				const v = Number(root.scMixFxAmountParam.value)
+				if (isFinite(v) && v >= 0 && v <= 1) root.scMixFxAmount = v
+			}
+		}
 	}
 	property bool scPadModeSlotsSynced: false
 	readonly property var scPadModeSlotPropRefs: [0, 1, 2, 3].map(i => Planck.createProperty("EngineXPadModeSlot" + i, 0.0, 0))
@@ -14831,6 +14905,9 @@ def edits(dev: bool):
         "                if (value > 0.5) {\n",
         "                if (value > 0.5 && !deckConfig.padsModeIsStems) {\n",
     )]
+    # All three controller drivers below may use nearby cue/loop positions for playback,
+    # never for deletion: neither the slot nor the start sample proves a linked loop.
+    # Leave Shift+Pad to the stock action in the current mode (CUES or LOOPS).
     scaled["ControlSurfaceModules/ControlSurfaceModules/ActionPads.qml"] = [(
         "    property int displayOffset: deckConfig.name === \"Right\" ? 8 : 0\n",
         "    property int displayOffset: deckConfig.name === \"Right\" ? 8 : 0\n"
@@ -14896,18 +14973,13 @@ def edits(dev: bool):
         "                            scLoopHeld = false\n"
         "                            return\n"
         "                        }\n"
-        "                        if (assignmentEnabled && value > 0 && !globalConfig.leftParameter && typeof module.scIsHotCueLoop === \"function\") {\n"
+        "                        if (assignmentEnabled && value > 0 && !globalConfig.shift && !globalConfig.leftParameter && typeof module.scIsHotCueLoop === \"function\") {\n"
         "                            const slot = actionPad.padIndex + (deckConfig.padIndexOffset || 0)\n"
         "                            if (module.scIsHotCueLoop(slot)) {\n"
-        "                                if (!globalConfig.shift) {\n"
-        "                                    const pAct = Planck.getProperty(deckConfig.activeDeckTrackPath + \"LoopRegionActivate\" + slot)\n"
-        "                                    if (pAct && pAct.translator) pAct.translator.trigger()\n"
-        "                                    scLoopHeld = true\n"
-        "                                    return\n"
-        "                                } else {\n"
-        "                                    const pDel = Planck.getProperty(deckConfig.activeDeckTrackPath + \"LoopRegionDelete\" + slot)\n"
-        "                                    if (pDel && pDel.translator) pDel.translator.trigger()\n"
-        "                                }\n"
+        "                                const pAct = Planck.getProperty(deckConfig.activeDeckTrackPath + \"LoopRegionActivate\" + slot)\n"
+        "                                if (pAct && pAct.translator) pAct.translator.trigger()\n"
+        "                                scLoopHeld = true\n"
+        "                                return\n"
         "                            }\n"
         "                        }\n"
         "                        scStockHeld = value > 0\n"
@@ -14989,18 +15061,13 @@ def edits(dev: bool):
         "                    scLoopHeld = false\n"
         "                    return\n"
         "                }\n"
-        "                if (assignmentEnabled && value > 0 && !globalConfig.leftParameter && typeof quadPad.scIsHotCueLoop === \"function\") {\n"
+        "                if (assignmentEnabled && value > 0 && !globalConfig.shift && !globalConfig.leftParameter && typeof quadPad.scIsHotCueLoop === \"function\") {\n"
         "                    const slot = quadPad.padIndex + (deckConfig.padIndexOffset || 0)\n"
         "                    if (quadPad.scIsHotCueLoop(slot)) {\n"
-        "                        if (!globalConfig.shift) {\n"
-        "                            const pAct = Planck.getProperty(deckConfig.activeDeckTrackPath + \"LoopRegionActivate\" + slot)\n"
-        "                            if (pAct && pAct.translator) pAct.translator.trigger()\n"
-        "                            scLoopHeld = true\n"
-        "                            return\n"
-        "                        } else {\n"
-        "                            const pDel = Planck.getProperty(deckConfig.activeDeckTrackPath + \"LoopRegionDelete\" + slot)\n"
-        "                            if (pDel && pDel.translator) pDel.translator.trigger()\n"
-        "                        }\n"
+        "                        const pAct = Planck.getProperty(deckConfig.activeDeckTrackPath + \"LoopRegionActivate\" + slot)\n"
+        "                        if (pAct && pAct.translator) pAct.translator.trigger()\n"
+        "                        scLoopHeld = true\n"
+        "                        return\n"
         "                    }\n"
         "                }\n"
         "                scStockHeld = value > 0\n"
@@ -15074,18 +15141,13 @@ def edits(dev: bool):
         "                            scLoopHeld = false\n"
         "                            return\n"
         "                        }\n"
-        "                        if (assignmentEnabled && value > 0 && !globalConfig.leftParameter && typeof quadPad.scIsHotCueLoop === \"function\") {\n"
+        "                        if (assignmentEnabled && value > 0 && !globalConfig.shift && !globalConfig.leftParameter && typeof quadPad.scIsHotCueLoop === \"function\") {\n"
         "                            const slot = quadPad.padIndex + (deckConfig.padIndexOffset || 0)\n"
         "                            if (quadPad.scIsHotCueLoop(slot)) {\n"
-        "                                if (!globalConfig.shift) {\n"
-        "                                    const pAct = Planck.getProperty(deckConfig.activeDeckTrackPath + \"LoopRegionActivate\" + slot)\n"
-        "                                    if (pAct && pAct.translator) pAct.translator.trigger()\n"
-        "                                    scLoopHeld = true\n"
-        "                                    return\n"
-        "                                } else {\n"
-        "                                    const pDel = Planck.getProperty(deckConfig.activeDeckTrackPath + \"LoopRegionDelete\" + slot)\n"
-        "                                    if (pDel && pDel.translator) pDel.translator.trigger()\n"
-        "                                }\n"
+        "                                const pAct = Planck.getProperty(deckConfig.activeDeckTrackPath + \"LoopRegionActivate\" + slot)\n"
+        "                                if (pAct && pAct.translator) pAct.translator.trigger()\n"
+        "                                scLoopHeld = true\n"
+        "                                return\n"
         "                            }\n"
         "                        }\n"
         "                        scStockHeld = value > 0\n"

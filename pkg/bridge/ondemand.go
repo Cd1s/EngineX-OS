@@ -19,6 +19,7 @@ import (
 
 	"github.com/Cd1s/EngineX-OS/pkg/compat"
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
+	"github.com/Cd1s/EngineX-OS/pkg/offsetengine"
 	"github.com/Cd1s/EngineX-OS/pkg/prolink"
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
 	"github.com/Cd1s/EngineX-OS/pkg/rekordbox"
@@ -1210,7 +1211,7 @@ func (b *OnDemandBuilder) buildOnce(ctx context.Context, req OnDemandRequest) (*
 
 	if audio.Format == "aac" && rt.SampleRate > 0 && rt.SampleRate != audio.SampleRate {
 		// Implicit SBR: keep export sample rate/duration; priming tag is in decoded samples.
-		rt.StartOffsetSamples = audio.RekordboxOffset()
+		rt.StartOffsetSamples = offsetengine.RekordboxOffset(audio)
 	} else if audio.SampleRate > 0 {
 		rt.SampleRate = audio.SampleRate
 		if audio.Samples > 0 {
@@ -1219,7 +1220,7 @@ func (b *OnDemandBuilder) buildOnce(ctx context.Context, req OnDemandRequest) (*
 		if audio.Duration > 0 {
 			rt.Duration = audio.Duration
 		}
-		rt.StartOffsetSamples = audio.RekordboxOffset()
+		rt.StartOffsetSamples = offsetengine.RekordboxOffset(audio)
 	}
 
 	// Preserve OneLibrary-only cues recorded in snapshot FastCues/FastLoops without touching export DB.
