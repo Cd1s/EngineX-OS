@@ -124,6 +124,9 @@ func validMedia(s string) bool {
 	return false
 }
 
+// ValidMedia reports whether s is a safe local audio basename for exports.
+func ValidMedia(s string) bool { return validMedia(s) }
+
 func validMeta(s string) bool { return len(s) <= 512 && utf8.ValidString(s) }
 func validMS(ms int64) bool   { return ms > 0 && ms < 253402300800000 }
 

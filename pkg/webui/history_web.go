@@ -13,6 +13,11 @@ import (
 	"github.com/Cd1s/EngineX-OS/pkg/history"
 )
 
+type historyObservation struct {
+	event history.Event
+	done  chan struct{}
+}
+
 func (s *Server) openPlaybackHistory() {
 	if s.cfg.StateDir == "" {
 		return
@@ -42,32 +47,77 @@ func (s *Server) ensurePlaybackHistoryLocked() error {
 	return nil
 }
 
-func (s *Server) recordHistory(decks []deckState, at time.Time) {
+func (s *Server) startHistoryWorkerLocked() {
+	if s.historyStarted || s.historyClosed {
+		return
+	}
+	s.historyQueue = make(chan historyObservation, 512)
+	s.historyStarted = true
+	s.historyWG.Add(1)
+	go s.historyWorker()
+}
+
+func (s *Server) historyWorker() {
+	defer s.historyWG.Done()
+	for observation := range s.historyQueue {
+		if observation.done != nil {
+			close(observation.done)
+			continue
+		}
+		s.historyMu.Lock()
+		if s.historyStore == nil {
+			_ = s.ensurePlaybackHistoryLocked()
+		}
+		store := s.historyStore
+		s.historyMu.Unlock()
+		if store == nil {
+			continue
+		}
+		if _, err := store.Observe(observation.event); err != nil && !errors.Is(err, history.ErrClosed) {
+			log.Printf("webui: playback history observation failed: %v", err)
+		}
+	}
+}
+
+func (s *Server) flushHistory() {
+	s.historyMu.Lock()
+	if !s.historyStarted || s.historyClosed {
+		s.historyMu.Unlock()
+		return
+	}
+	done := make(chan struct{})
+	s.historyQueue <- historyObservation{done: done}
+	s.historyMu.Unlock()
+	<-done
+}
+
+func (s *Server) recordHistory(decks []deckState, at time.Time, source string, clearMissing bool) {
 	if s == nil {
 		return
 	}
 	s.historyMu.Lock()
 	defer s.historyMu.Unlock()
-	if err := s.ensurePlaybackHistoryLocked(); err != nil {
+	if s.historyClosed {
 		return
 	}
+	s.startHistoryWorkerLocked()
 	present := [5]bool{}
 	for _, d := range decks {
 		if d.Deck < 1 || d.Deck > 4 {
 			continue
 		}
 		present[d.Deck] = true
-		identity := d.Net
-		if identity == "" {
-			identity = d.Key
+		identity := source + ":" + d.Net
+		if d.Net == "" {
+			identity = source + ":" + d.Key
 		}
-		if identity == "" {
-			identity = d.Path
+		if d.Net == "" && d.Key == "" {
+			identity = source + ":" + d.Path
 		}
-		if identity == "" {
-			identity = d.Artist + "\x00" + d.Title
+		if d.Net == "" && d.Key == "" && d.Path == "" {
+			identity = source + ":" + d.Artist + "\x00" + d.Title
 		}
-		if identity == "" || strings.TrimSpace(d.Title) == "" {
+		if strings.TrimSuffix(identity, ":") == source || strings.TrimSpace(d.Title) == "" {
 			s.historyPlaying[d.Deck] = d.Playing
 			s.historySongLoading[d.Deck] = d.SongLoading
 			continue
@@ -77,46 +127,31 @@ func (s *Server) recordHistory(decks []deckState, at time.Time) {
 			s.historyIdentity[d.Deck] = identity
 		}
 		media := d.Name
-		if !validHistoryMedia(media) {
+		if !history.ValidMedia(media) {
 			media = ""
 		}
-		_, err := s.historyStore.Observe(history.Event{Deck: d.Deck, Generation: s.historyGeneration[d.Deck], At: at, Playing: d.Playing, Artist: d.Artist, Title: d.Title, Media: media})
-		if err != nil && !errors.Is(err, history.ErrClosed) {
-			log.Printf("webui: playback history observation failed: %v", err)
+		observation := historyObservation{event: history.Event{Deck: d.Deck, Generation: s.historyGeneration[d.Deck], At: at, Playing: d.Playing, Artist: d.Artist, Title: d.Title, Media: media}}
+		select {
+		case s.historyQueue <- observation:
+		default:
+			log.Printf("webui: playback history queue full; dropping deck %d observation", d.Deck)
 		}
 		s.historyPlaying[d.Deck] = d.Playing
 		s.historySongLoading[d.Deck] = d.SongLoading
 	}
-	for deck := 1; deck <= 4; deck++ {
-		if !present[deck] {
-			s.historyIdentity[deck] = ""
-			s.historyPlaying[deck] = false
-			s.historySongLoading[deck] = false
+	if clearMissing {
+		for deck := 1; deck <= 4; deck++ {
+			if !present[deck] {
+				s.historyIdentity[deck] = ""
+				s.historyPlaying[deck] = false
+				s.historySongLoading[deck] = false
+			}
 		}
 	}
 }
 
-func validHistoryMedia(name string) bool {
-	if name == "" {
-		return false
-	}
-	return historyMediaName(name)
-}
-
-func historyMediaName(name string) bool {
-	name = filepath.Base(name)
-	if name != strings.TrimSpace(name) || strings.ContainsAny(name, `/\\`) {
-		return false
-	}
-	ext := strings.ToLower(filepath.Ext(name))
-	switch ext {
-	case ".mp3", ".flac", ".wav", ".aiff", ".aif", ".m4a", ".aac", ".ogg", ".alac":
-		return true
-	}
-	return false
-}
-
 func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
+	s.flushHistory()
 	s.historyMu.Lock()
 	defer s.historyMu.Unlock()
 	if r.Method == http.MethodDelete || strings.HasSuffix(r.URL.Path, "/clear") {

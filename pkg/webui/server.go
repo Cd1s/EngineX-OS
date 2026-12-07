@@ -256,6 +256,10 @@ type Server struct {
 	historyGeneration            [5]uint64
 	historyPlaying               [5]bool
 	historySongLoading           [5]bool
+	historyQueue                 chan historyObservation
+	historyWG                    sync.WaitGroup
+	historyStarted               bool
+	historyClosed                bool
 	// board is this deck's image prefix (SC5000, PRIME4, ...; "" off a deck), read once in New: the
 	// device tree never changes while running, and background loadUI calls must not read it again.
 	board string
@@ -764,8 +768,8 @@ func (s *Server) ObserveProlinkDevice(d prolink.Device) {
 	merged := mergeDevice(postedDevices[s][key], d)
 	postedDevices[s][key] = merged
 	prolinkMu.Unlock()
-	if merged.Number >= 1 && merged.Number <= 4 && strings.TrimSpace(merged.Title) != "" {
-		s.recordHistory([]deckState{{Deck: int(merged.Number), Net: fmt.Sprintf("prolink:%d:%d", merged.Number, merged.TrackID), Title: merged.Title, Artist: merged.Artist, Playing: merged.Playing}}, time.Now())
+	if merged.Number >= 1 && merged.Number <= 4 && !strings.HasPrefix(merged.Name, "EngineX") && strings.TrimSpace(merged.Title) != "" {
+		s.recordHistory([]deckState{{Deck: int(merged.Number), Net: fmt.Sprintf("%d:%d", merged.Number, merged.TrackID), Title: merged.Title, Artist: merged.Artist, Playing: merged.Playing}}, time.Now(), "prolink", false)
 	}
 	return
 }
@@ -865,6 +869,15 @@ func (s *Server) tryExport() bool {
 // Close releases optional network exports, including active dbserver clients.
 func (s *Server) Close() {
 	s.closeOnce.Do(func() { close(s.closed) })
+	s.historyMu.Lock()
+	if !s.historyClosed {
+		s.historyClosed = true
+		if s.historyStarted {
+			close(s.historyQueue)
+		}
+	}
+	s.historyMu.Unlock()
+	s.historyWG.Wait()
 	s.historyMu.Lock()
 	if s.historyStore != nil {
 		_ = s.historyStore.Close()

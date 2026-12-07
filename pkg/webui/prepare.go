@@ -39,6 +39,7 @@ func newPrepareStore(stateDir string) *prepareStore {
 		p.path = ""
 		return p
 	}
+	_ = os.Remove(p.path + ".tmp")
 	b, err := os.ReadFile(p.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return p
@@ -120,9 +121,14 @@ func (p *prepareStore) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	tmp := p.path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	f, err := os.CreateTemp(filepath.Dir(p.path), filepath.Base(p.path)+".tmp-")
 	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	if err = f.Chmod(0600); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
 		return err
 	}
 	if _, err = f.Write(b); err == nil {
@@ -179,8 +185,12 @@ func (s *Server) handlePrepare(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusRequestEntityTooLarge, errors.New("prepare list is full"))
 			return
 		}
+		before := append([]prepareItem(nil), s.prepare.items...)
 		s.prepare.items = append(s.prepare.items, item)
 		err := s.prepare.saveLocked()
+		if err != nil {
+			s.prepare.items = before
+		}
 		s.prepare.mu.Unlock()
 		if err != nil {
 			fail(w, http.StatusInternalServerError, errors.New("could not save prepare list"))
@@ -189,8 +199,12 @@ func (s *Server) handlePrepare(w http.ResponseWriter, r *http.Request) {
 		respond(w, item)
 	case http.MethodDelete:
 		s.prepare.mu.Lock()
+		before := append([]prepareItem(nil), s.prepare.items...)
 		s.prepare.items = nil
 		err := s.prepare.saveLocked()
+		if err != nil {
+			s.prepare.items = before
+		}
 		s.prepare.mu.Unlock()
 		if err != nil {
 			fail(w, http.StatusInternalServerError, errors.New("could not clear prepare list"))
@@ -218,8 +232,12 @@ func (s *Server) handlePrepareItem(w http.ResponseWriter, r *http.Request) {
 		s.prepare.mu.Lock()
 		for i := range s.prepare.items {
 			if s.prepare.items[i].ID == id {
+				before := append([]prepareItem(nil), s.prepare.items...)
 				s.prepare.items = append(s.prepare.items[:i], s.prepare.items[i+1:]...)
 				err := s.prepare.saveLocked()
+				if err != nil {
+					s.prepare.items = before
+				}
 				s.prepare.mu.Unlock()
 				if err != nil {
 					fail(w, http.StatusInternalServerError, errors.New("could not save prepare list"))
@@ -252,11 +270,15 @@ func (s *Server) handlePrepareItem(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		item := s.prepare.items[from]
+		before := append([]prepareItem(nil), s.prepare.items...)
 		s.prepare.items = append(s.prepare.items[:from], s.prepare.items[from+1:]...)
 		s.prepare.items = append(s.prepare.items, prepareItem{})
 		copy(s.prepare.items[in.Index+1:], s.prepare.items[in.Index:])
 		s.prepare.items[in.Index] = item
 		err := s.prepare.saveLocked()
+		if err != nil {
+			s.prepare.items = before
+		}
 		s.prepare.mu.Unlock()
 		if err != nil {
 			fail(w, http.StatusInternalServerError, errors.New("could not save prepare list"))
@@ -270,6 +292,9 @@ func (s *Server) handlePrepareItem(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePrepareLoad(w http.ResponseWriter, r *http.Request, id string) {
+	if refuseTunnel(w, r) {
+		return
+	}
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
 		fail(w, http.StatusMethodNotAllowed, errors.New("method not allowed"))
@@ -299,20 +324,17 @@ func (s *Server) handlePrepareLoad(w http.ResponseWriter, r *http.Request, id st
 		fail(w, status, err)
 		return
 	}
-	respond(w, map[string]any{"id": item.ID, "deck": in.Deck, "status": "accepted"})
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
+	_ = json.NewEncoder(w).Encode(map[string]any{"id": item.ID, "deck": in.Deck, "status": "accepted"})
 }
 
 func (s *Server) submitPreparedLoad(deck int, item prepareItem) (int, error) {
-	if refuseTunnelResponse := s.remoteLoadEnabled(); !refuseTunnelResponse {
+	if !s.remoteLoadEnabled() {
 		return http.StatusForbidden, errors.New("remote load is switched off")
 	}
-	if strings.HasPrefix(item.Path, "streaming://") || strings.HasPrefix(item.Path, "net://") || strings.HasPrefix(item.Path, "file://") {
-		req, status, err := s.remote.submitHint(deck, item.Path, item.Drive, item.Path, item.Path, hintPatch{}, true)
-		if err != nil {
-			return status, err
-		}
-		_ = req
-		return http.StatusAccepted, nil
+	if strings.Contains(item.Path, "://") {
+		return http.StatusBadRequest, errors.New("prepare item must use a removable-drive relative path")
 	}
 	if status, err := s.remote.precheck(deck, true); err != nil {
 		return status, err

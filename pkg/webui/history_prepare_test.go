@@ -3,10 +3,12 @@ package webui
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -65,6 +67,28 @@ func TestRemotePlaybackHistoryRecordsOncePerPlay(t *testing.T) {
 	}
 }
 
+func TestPlaybackHistorySanitizesMediaAndKeepsSourcesSeparate(t *testing.T) {
+	s := New(Config{AccessToken: "history-code", StateDir: t.TempDir(), UIDir: t.TempDir()}, nil)
+	defer s.Close()
+	t0 := time.Now()
+	s.recordHistory([]deckState{{Deck: 2, Net: "local-track", Title: "Local", Artist: "Artist", Playing: true}}, t0, "local", true)
+	s.recordHistory([]deckState{{Deck: 1, Net: "prolink-track", Title: "Remote", Artist: "Artist", Name: "A&B [Remix]!.mp3", Playing: true}}, t0, "prolink", false)
+	s.recordHistory([]deckState{{Deck: 1, Net: "prolink-track", Title: "Remote", Artist: "Artist", Name: "A&B [Remix]!.mp3", Playing: false}}, t0.Add(2*time.Second), "prolink", false)
+	s.flushHistory()
+	s.historyMu.Lock()
+	plays, err := s.historyStore.SnapshotAll()
+	s.historyMu.Unlock()
+	if err != nil || len(plays) != 1 || plays[0].Media != "" {
+		t.Fatalf("plays=%+v err=%v", plays, err)
+	}
+	s.historyMu.Lock()
+	localIdentity := s.historyIdentity[2]
+	s.historyMu.Unlock()
+	if localIdentity == "" {
+		t.Fatal("a Pro DJ Link observation cleared the local deck state")
+	}
+}
+
 func TestPrepareListCRUDPersistsAndProtectsRoutes(t *testing.T) {
 	state := t.TempDir()
 	s := New(Config{AccessToken: "prepare-code", StateDir: state, UIDir: t.TempDir()}, nil)
@@ -113,4 +137,114 @@ func TestPrepareListCRUDPersistsAndProtectsRoutes(t *testing.T) {
 	if unauth.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated prepare route: %d", unauth.Code)
 	}
+}
+
+func TestPrepareLoadValidatesTunnelAndRemovablePaths(t *testing.T) {
+	root := t.TempDir()
+	stick := filepath.Join(root, "STICK")
+	if err := os.MkdirAll(filepath.Join(stick, "Music"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stick, "Music", "one.mp3"), []byte("audio"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldMounts := remoteMountDevices
+	remoteMountDevices = func() map[string]string { return map[string]string{stick: "/dev/sda1"} }
+	t.Cleanup(func() { remoteMountDevices = oldMounts })
+	s := New(Config{AccessToken: "prepare-code", MediaRoot: root, StateDir: t.TempDir(), UIDir: t.TempDir()}, nil)
+	defer s.Close()
+	loopback := func(method, path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		r.RemoteAddr = "127.0.0.1:1"
+		if body != "" {
+			r.Header.Set("Content-Type", "application/json")
+		}
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		return w
+	}
+	if w := loopback(http.MethodPost, "/v1/enginex/ui?remoteLoad=1", ""); w.Code != http.StatusOK {
+		t.Fatalf("enable remote load: %d %s", w.Code, w.Body.String())
+	}
+	if w := loopback(http.MethodPost, "/v1/enginex/remote-load", `{"decks":[{"deck":1,"local":true}]}`); w.Code != http.StatusOK {
+		t.Fatalf("remote state: %d %s", w.Code, w.Body.String())
+	}
+	add := func(path string) string {
+		t.Helper()
+		body := fmt.Sprintf(`{"path":%q}`, path)
+		r := httptest.NewRequest(http.MethodPost, "/api/prepare", strings.NewReader(body))
+		r.RemoteAddr = "192.0.2.1:1"
+		r.Header.Set("Authorization", "Bearer prepare-code")
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("add %q: %d %s", path, w.Code, w.Body.String())
+		}
+		var item prepareItem
+		if err := json.Unmarshal(w.Body.Bytes(), &item); err != nil {
+			t.Fatal(err)
+		}
+		return item.ID
+	}
+	load := func(id string, headers map[string]string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "/api/prepare/"+id+"/load", strings.NewReader(`{"deck":1}`))
+		r.RemoteAddr = "192.0.2.1:1"
+		r.Header.Set("Authorization", "Bearer prepare-code")
+		r.Header.Set("Content-Type", "application/json")
+		for key, value := range headers {
+			r.Header.Set(key, value)
+		}
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		return w
+	}
+	if w := load(add("Music/one.mp3"), nil); w.Code != http.StatusAccepted {
+		t.Fatalf("valid load: %d %s", w.Code, w.Body.String())
+	}
+	s.remote.mu.Lock()
+	requestID := s.remote.reqs[len(s.remote.reqs)-1].ID
+	s.remote.mu.Unlock()
+	s.remote.report([]remoteDeck{{Deck: 1, Local: true}}, nil, true)
+	s.remote.report([]remoteDeck{{Deck: 1, Local: true}}, []remoteLoadUpdate{{ID: requestID, Status: "loaded"}}, true)
+	if w := loopback(http.MethodPost, "/v1/enginex/remote-load", `{"decks":[{"deck":1,"local":true}]}`); w.Code != http.StatusOK {
+		t.Fatalf("refresh remote state: %d %s", w.Code, w.Body.String())
+	}
+	if w := load(add("../outside.mp3"), nil); w.Code != http.StatusBadRequest {
+		t.Fatalf("traversal load: %d %s", w.Code, w.Body.String())
+	}
+	if w := load(add("file:///media/STICK/Music/one.mp3"), nil); w.Code != http.StatusBadRequest {
+		t.Fatalf("file URI load: %d %s", w.Code, w.Body.String())
+	}
+	if w := load(add("Music/one.mp3"), map[string]string{"Cf-Connecting-Ip": "198.51.100.10"}); w.Code != http.StatusForbidden {
+		t.Fatalf("tunnel load: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestPrepareStoreRecoversTempAndRollsBackSaveFailure(t *testing.T) {
+	state := t.TempDir()
+	tmp := filepath.Join(state, "prepare-list.json.tmp")
+	if err := os.WriteFile(tmp, []byte("stale"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := newPrepareStore(state)
+	if _, err := os.Stat(tmp); !os.IsNotExist(err) {
+		t.Fatalf("stale temp remains: %v", err)
+	}
+	s := New(Config{AccessToken: "prepare-code", StateDir: state, UIDir: t.TempDir()}, nil)
+	defer s.Close()
+	s.prepare.path = filepath.Join(state, "missing", "prepare-list.json")
+	r := httptest.NewRequest(http.MethodPost, "/api/prepare", strings.NewReader(`{"path":"Music/one.mp3"}`))
+	r.RemoteAddr = "192.0.2.1:1"
+	r.Header.Set("Authorization", "Bearer prepare-code")
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("save failure: %d %s", w.Code, w.Body.String())
+	}
+	if got := len(s.prepare.snapshot()); got != 0 {
+		t.Fatalf("in-memory list diverged after save failure: %d", got)
+	}
+	_ = p
 }
