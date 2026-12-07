@@ -95,7 +95,7 @@ func TestBeatportLoginRefreshAndBrowse(t *testing.T) {
 		t.Fatalf("credential file: %v %v", st, err)
 	}
 	lists, err := b.Playlists(ctx)
-	if err != nil || len(lists) != 2 || lists[0] != (Playlist{"11", "Peak", 2}) || lists[1] != (Playlist{"chart:7", "【榜单】Top 10", 10}) {
+	if err != nil || len(lists) != 1 || lists[0] != (Playlist{"11", "Peak", 2}) {
 		t.Fatalf("playlists %+v %v", lists, err)
 	}
 	if refreshes != 1 {
@@ -325,5 +325,33 @@ func TestBeatportStreamBecomesMP4(t *testing.T) {
 	}
 	if !bytes.Contains(out, []byte{0x05, 0x02, 0x12, 0x10}) { // AAC LC, 44.1 kHz, stereo
 		t.Fatal("missing AudioSpecificConfig")
+	}
+}
+
+func TestBeatportPlaylistsFallsBackToChartsOnlyWhenEmpty(t *testing.T) {
+	chartsCalled := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/my/playlists/":
+			io.WriteString(w, `{"results":[]}`)
+		case "/catalog/charts/":
+			chartsCalled++
+			io.WriteString(w, `{"results":[{"id":7,"name":"Top 10","track_count":10}]}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	b := &Beatport{BaseURL: srv.URL, loaded: true, tok: BeatportToken{Access: "fixture"}}
+	lists, err := b.Playlists(context.Background())
+	if err != nil {
+		t.Fatalf("Playlists: %v", err)
+	}
+	if chartsCalled != 1 {
+		t.Fatalf("chartsCalled = %d, want 1", chartsCalled)
+	}
+	if len(lists) != 1 || lists[0] != (Playlist{"chart:7", "[Chart] Top 10", 10}) {
+		t.Fatalf("lists = %+v, want [Chart] Top 10", lists)
 	}
 }

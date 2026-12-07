@@ -392,18 +392,18 @@ type bpList struct {
 	Count int    `json:"track_count"`
 }
 
-// Playlists lists the account's own playlists, then Beatport's newest charts, so a
-// new account still has something to browse.
+// Playlists lists the account's own playlists; if the account has none, it falls
+// back to Beatport's newest charts so a new account still has something to browse.
 func (b *Beatport) Playlists(ctx context.Context) ([]Playlist, error) {
 	var out []Playlist
 	mine := beatportPages(ctx, b, "/my/playlists/", url.Values{}, 50, beatportListLimit, func(p bpList) {
 		out = append(out, Playlist{strconv.FormatInt(p.ID, 10), p.Name, p.Count})
 	})
-	if mine != nil {
+	if mine != nil || len(out) > 0 {
 		return out, mine
 	}
 	charts := beatportPages(ctx, b, "/catalog/charts/", url.Values{"order_by": {"-publish_date"}}, 30, 30, func(p bpList) {
-		out = append(out, Playlist{beatportChartPrefix + strconv.FormatInt(p.ID, 10), "【榜单】" + p.Name, p.Count})
+		out = append(out, Playlist{beatportChartPrefix + strconv.FormatInt(p.ID, 10), "[Chart] " + p.Name, p.Count})
 	})
 	return out, charts
 }
