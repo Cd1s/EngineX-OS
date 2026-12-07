@@ -6887,6 +6887,7 @@ SERVICES_MAIN = """
 		root.scReverseJogLeft = false
 		root.scReverseJogRight = false
 		root.scSdHighSpeed = false
+		root.scStemsTarget = "official"
 		root.scPhonoA = "line"
 		root.scPhonoB = "line"
 		root.scBeatJumpPads = false // off unless beat_jump_pads=1, on the four players too (they have physical Beat Jump buttons)
@@ -6921,6 +6922,7 @@ SERVICES_MAIN = """
 			else if (key === "jog_invert_left") root.scReverseJogLeft = val === "1" || val === "true"
 			else if (key === "jog_invert_right") root.scReverseJogRight = val === "1" || val === "true"
 			else if (key === "sd_high_speed") root.scSdHighSpeed = val === "1" || val === "true"
+			else if (key === "stems_target") root.scStemsTarget = ["official", "auto", "lan", "server", "local"].indexOf(val) >= 0 ? val : "official"
 			else if (key === "phono_a") root.scPhonoA = root.scIsPlayerBoard && ["line", "2mv", "5mv", "10mv", "20mv"].indexOf(val) >= 0 ? val : "line"
 			else if (key === "phono_b") root.scPhonoB = root.scIsPlayerBoard && ["line", "2mv", "5mv", "10mv", "20mv"].indexOf(val) >= 0 ? val : "line"
 			else if (key === "led_brightness") { const brt = parseInt(val) || 100; root.scLedBrightness = brt; if (typeof root.scLedBrightnessSaved !== "undefined") root.scLedBrightnessSaved = brt }
@@ -12614,6 +12616,9 @@ class PatchDict(dict):
 def edits(dev: bool):
     v = ROOT + "Views/"
     prefs = v + "ControlCenter/Tabs/Preferences/"
+    # AZ04 keeps stock Stems UI only while "Official (Engine)" is selected; any
+    # EngineX Stems backend ("auto"/"lan"/"server"/"local") uses the armhf UI (#432).
+    az04_official_stems = 'typeof root !== "undefined" && root && root.scIsAZ04 && (!root.scStemsTarget || root.scStemsTarget === "official")'
     wave = [(f"rgbMode ? Style.waveformRGB{b}Color : Style.waveform{b}FadeColor", f'rgbMode ? "{RGB_COLORS[b]}" : ' + three_band(f"waveform{b}FadeColor", b, BAND_FADE)) for b in BAND_COLORS]
     wave += [(f"color{b}Color: Style.waveform{b}Color", f"color{b}Color: {three_band(f'waveform{b}Color', b)}") for b in BAND_COLORS]
     overview = [(f"rgbMode ? Style.waveformRGB{b}Color : Style.waveform{b}Color", f'rgbMode ? "{RGB_COLORS[b]}" : ' + three_band(f"waveform{b}Color", b)) for b in BAND_COLORS]
@@ -12722,7 +12727,7 @@ def edits(dev: bool):
             "	text: `Engine OS ${versionString} <font color=\\\"${grey}\\\">(${gitHashString})</font>`",
             "	wrapMode: Text.WordWrap\n"
             "	Layout.preferredHeight: implicitHeight\n"
-            "	text: `EngineX OS ${root.scVersion || versionString}${root.scAboutBuildTag() ? ` · ${root.scAboutBuildTag()}` : \"\"} <font color=\\\"${grey}\\\">(github.com/${root.scUpdateRepo})</font>${root.scAccessCode ? `<br><small>${root.scT(\"Web Console\")} ${root.scConsoleUrl}<br>${root.scT(\"Access Code\")} ${root.scAccessCode}${!root.scIsAZ04 && root.scLanStems ? `<br>${String(root.scLanStems).replace(/&/g, \"&amp;\").replace(/</g, \"&lt;\").replace(/>/g, \"&gt;\")}` : \"\"}</small>` : \"\"}`")],
+            "	text: `EngineX OS ${root.scVersion || versionString}${root.scAboutBuildTag() ? ` · ${root.scAboutBuildTag()}` : \"\"} <font color=\\\"${grey}\\\">(github.com/${root.scUpdateRepo})</font>${root.scAccessCode ? `<br><small>${root.scT(\"Web Console\")} ${root.scConsoleUrl}<br>${root.scT(\"Access Code\")} ${root.scAccessCode}${(!root.scIsAZ04 || (!!root.scStemsTarget && root.scStemsTarget !== \"official\")) && root.scLanStems ? `<br>${String(root.scLanStems).replace(/&/g, \"&amp;\").replace(/</g, \"&lt;\").replace(/>/g, \"&gt;\")}` : \"\"}</small>` : \"\"}`")],
         prefs + "Entries/Analytics.qml": [(
             "\t\tchecked = pAnalyticsEnabled.translator.state\n\t\tPlanck.quit(QuitReasons.AnalyticsChange, false)",
             "\t\tpAnalyticsEnabled.translator.state = !pAnalyticsEnabled.translator.state")],
@@ -12752,7 +12757,7 @@ def edits(dev: bool):
         # Engine has nowhere to write them and answers "not enough space" for a card with room.
         v + "BrowseView/Components/Craylist.qml": [
             ("Config.device.hasStemsProEmbeddedRendering && !isCurrentDeviceNetworkDrive",
-             '(typeof root !== "undefined" && root && root.scIsAZ04 ? (' + "Config.device.hasStemsProEmbeddedRendering && !isCurrentDeviceNetworkDrive" + ') : ' + "!isCurrentDeviceNetworkDrive" + ')'),
+             f'({az04_official_stems} ? (' + "Config.device.hasStemsProEmbeddedRendering && !isCurrentDeviceNetworkDrive" + ') : ' + "!isCurrentDeviceNetworkDrive" + ')'),
             (
                 "				var trackInfo = info.payload[key]\n				tracks.push(trackInfo.uniqueID)\n			}\n			Planck.librarianController.stemsQueueManager.startRenderTracks(",
                 "				var trackInfo = info.payload[key]\n				if (!root.scStemStream(trackInfo.uniqueID)) tracks.push(trackInfo.uniqueID)\n			}\n			if (tracks.length) Planck.librarianController.stemsQueueManager.startRenderTracks(")],
@@ -12767,11 +12772,12 @@ def edits(dev: bool):
         ],
         prefs + "Entries/WaveformStyle.qml": WAVEFORM_ENTRY,
         prefs + "Entries/LinkBeatJumpLoopSize.qml": [("active: Config.audio.deck.beatJump.canLinkToAutoLoop", "active: true")],
-        # Same gate as above: show the Stems List switch and the per-track stems icon on armhf; keep AZ04 stock.
-        prefs + "Entries/StemsList.qml": [("active: Planck.hasStemsPreRenderedPlayback()", 'active: Planck.hasStemsPreRenderedPlayback() || !(typeof root !== "undefined" && root && root.scIsAZ04)')],
+        # Same gate as above: show the Stems List switch and the per-track stems icon on armhf,
+        # and on AZ04 when an EngineX Stems backend is selected; keep AZ04 stock for Official (Engine).
+        prefs + "Entries/StemsList.qml": [("active: Planck.hasStemsPreRenderedPlayback()", f'active: Planck.hasStemsPreRenderedPlayback() || !({az04_official_stems})')],
         v + "BrowseView/Components/Components/StemsIcon.qml": [(
             "visible: (Planck.hasStemsPreRenderedPlayback() || (!!row.modelData.isDemoTrack && Config.device.hasDemoContentPreRenderedStems) ) && row.modelData.stems !== 0",
-            'visible: (typeof root !== "undefined" && root && root.scIsAZ04 ? (Planck.hasStemsPreRenderedPlayback() || (!!row.modelData.isDemoTrack && Config.device.hasDemoContentPreRenderedStems)) : true) && row.modelData.stems !== 0')],
+            f'visible: ({az04_official_stems} ? (Planck.hasStemsPreRenderedPlayback() || (!!row.modelData.isDemoTrack && Config.device.hasDemoContentPreRenderedStems)) : true) && row.modelData.stems !== 0')],
         prefs + "Entries/Base/SwitchEntry.qml": [
             ("        onToggled: parent.clicked()\n",
              "        Component.onCompleted: if (checked !== checkedExternally) checked = checkedExternally\n"
@@ -13284,7 +13290,7 @@ def edits(dev: bool):
         "StemsList {},",
         "StemsList {}," + """
 \t\tText {
-\t\t\tvisible: !(typeof root !== "undefined" && root && root.scIsAZ04)
+\t\t\tvisible: !(""" + az04_official_stems + """)
 \t\t\tLayout.fillWidth: true
 \t\t\tleftPadding: 24; rightPadding: 24
 \t\t\twrapMode: Text.WordWrap
@@ -13646,7 +13652,7 @@ def edits(dev: bool):
         swipe_edits = [
             (f"    readonly property list<string> actionLabels: {a}.map(action => action.display.label)\n",
              '    property bool scStemBusy: false\n'
-             '    readonly property bool scStem: !(typeof trackList !== "undefined" && trackList && trackList.isStemsList) && !Planck.librarianController.devicesController.isCurrentDeviceNetworkDrive && ((row.isStreamingTrack || row.streamingProviderName || /^streaming:\\/\\//i.test(String(row.modelData && row.modelData.uri || ""))) ? !(typeof root !== "undefined" && root && root.scScope === "tidal" && root.scTidalLoggedIn) && (row.modelData && row.modelData.uri ? /^streaming:\\/\\/TIDAL\\/Track\\/\\d+$/.test(String(row.modelData.uri)) : !!(row.modelData && row.modelData.trackId > 0 && Planck.librarianController && Planck.librarianController.collectionController && Planck.librarianController.collectionController.getTrackUrisFromUniversalIds && /(?:^|[?&\\r\\n])uri=streaming:\\/\\/TIDAL\\/Track\\/(\\d+)(?:#streaming%3A%2F%2FTIDAL%2FTrack%2F\\1)?(?:$|[\\r\\n])/.test(String(Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([row.modelData.trackId]) || "")))) : !(typeof root !== "undefined" && root && root.scIsAZ04) && !!(row.modelData && row.modelData.trackId > 0)) && !leftActions.some(action => /stem/i.test(String(action.display && action.display.label || "")))\n'
+             '    readonly property bool scStem: !(typeof trackList !== "undefined" && trackList && trackList.isStemsList) && !Planck.librarianController.devicesController.isCurrentDeviceNetworkDrive && ((row.isStreamingTrack || row.streamingProviderName || /^streaming:\\/\\//i.test(String(row.modelData && row.modelData.uri || ""))) ? !(typeof root !== "undefined" && root && root.scScope === "tidal" && root.scTidalLoggedIn) && (row.modelData && row.modelData.uri ? /^streaming:\\/\\/TIDAL\\/Track\\/\\d+$/.test(String(row.modelData.uri)) : !!(row.modelData && row.modelData.trackId > 0 && Planck.librarianController && Planck.librarianController.collectionController && Planck.librarianController.collectionController.getTrackUrisFromUniversalIds && /(?:^|[?&\\r\\n])uri=streaming:\\/\\/TIDAL\\/Track\\/(\\d+)(?:#streaming%3A%2F%2FTIDAL%2FTrack%2F\\1)?(?:$|[\\r\\n])/.test(String(Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([row.modelData.trackId]) || "")))) : !(' + az04_official_stems + ') && !!(row.modelData && row.modelData.trackId > 0)) && !leftActions.some(action => /stem/i.test(String(action.display && action.display.label || "")))\n'
              f"    readonly property int scDeck: root.scSwipeDeck({right})\n"
              "    function scLabel(s) { return scDeck > 0 ? String(s).replace(/\\d+/, scDeck) : s }\n"
              f"    readonly property list<string> actionLabels: {a}.map(action => /^stems?$/i.test(String(action.display && action.display.label || \"\")) ? root.scT(\"Stems\") : scLabel(action.display.label)).concat(scStem ? [root.scT(\"Stems\")] : [])\n"),
@@ -16916,7 +16922,33 @@ def edits(dev: bool):
     # screens only, and that stays so for a local track's render: it is
     # added only while a streamed row's Stems are in Engine's queue (the
     # row may be in a list that is not open).
+    # #358: JP22SideScreen embeds BeatGridEditView directly at z: 2 above
+    # performanceView (which has no stock visible binding); hide it while editing.
+    out.setdefault("Skins/JP22SideScreen/Views/JP22SideScreenView.qml", []).append((
+        """        MainViewResponsiveWaveforms {
+            id: performanceView
+""",
+        """        MainViewResponsiveWaveforms {
+            id: performanceView
+            visible: !beatGridEditView.visible
+""",
+    ))
     out.setdefault(v + "EmbeddedView.qml", []).extend([(
+        """        visible: active && !parent.playerViewVisible && PlanckGUI.views.controlCenter.dragPosition !== 1
+""",
+        """        visible: active && !parent.playerViewVisible && PlanckGUI.views.controlCenter.dragPosition !== 1 && !(beatGridEditView.item && beatGridEditView.item.visible)
+""",
+    ), (
+        """        visible: !parent.playerViewVisible && PlanckGUI.views.controlCenter.dragPosition !== 1 && !showLibraryView
+""",
+        """        visible: !parent.playerViewVisible && PlanckGUI.views.controlCenter.dragPosition !== 1 && !showLibraryView && !(beatGridEditView.item && beatGridEditView.item.visible)
+""",
+    ), (
+        """        visible: fxView.active && fxView.fxViewEnabled && parent.playerViewVisible
+""",
+        """        visible: fxView.active && fxView.fxViewEnabled && parent.playerViewVisible && !(beatGridEditView.item && beatGridEditView.item.visible)
+""",
+    ), (
         "showBrowerViewStemsRenderIndicator: Config.device.hasSideScreens\n",
         'showBrowerViewStemsRenderIndicator: Config.device.hasSideScreens || (typeof root !== "undefined" && !!root && !!root.scStemStreamed)\n',
     ), (

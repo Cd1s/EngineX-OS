@@ -887,7 +887,7 @@ function run(opts = {}) {
                        pCurrentIndex: {translator: {unnormalized: -1}}};
     const lookup = opts.rawLookup !== undefined ? opts.rawLookup : ('uri=' + uri);
     const collectionController = {getTrackUrisFromUniversalIds: ids => lookup};
-    const root = {scIsAZ04: !!opts.az04, scScope: opts.scope || '', scTidalLoggedIn: !!opts.tidalLoggedIn, scT: s => s,
+    const root = {scIsAZ04: !!opts.az04, scStemsTarget: opts.stemsTarget || '', scScope: opts.scope || '', scTidalLoggedIn: !!opts.tidalLoggedIn, scT: s => s,
                   scStemStream: id => {
                       calls.push(['stream', id]);
                       return !!/(?:^|[?&\r\n])uri=streaming:\/\/TIDAL\/Track\/(\d+)(?:#streaming%3A%2F%2FTIDAL%2FTrack%2F\1)?(?:$|[\r\n])/.exec(collectionController.getTrackUrisFromUniversalIds([id]) || '');
@@ -933,7 +933,7 @@ for (const streaming of [false, true]) {
 }
 // The other player's drive over Link: no Stems entry, as in stock. Real decks, two SC5000:
 // a swipe there answered "not enough space available on SD (SD)" for a card with 52 GiB free.
-for (const opts of [{stemsList: true}, {az04: true}, {link: true}, {link: true, streaming: true}]) {
+for (const opts of [{stemsList: true}, {az04: true}, {az04: true, stemsTarget: 'official'}, {link: true}, {link: true, streaming: true}]) {
     const r = run(opts);
     assert.deepStrictEqual(r.labels, stock);
     assert.deepStrictEqual(r.colors, ['stock0', 'stock1']);
@@ -968,7 +968,17 @@ const tidalLocal = run({streaming: false, scope: 'tidal', commit: 2});
 assert.deepStrictEqual(tidalLocal.labels, [...stock, 'Stems']);
 assert.deepStrictEqual(tidalLocal.calls, [['stream', 42], ['render', '42']]);
 
-// AZ04 keeps local tracks stock (onboard Stems), while gateway streaming tracks use stock Stems via scStemStream (keeping #332 real TIDAL exclusion).
+// AZ04 keeps local tracks stock when Official (Engine) is active, while non-official backends (auto/lan/server/local) offer Stems on local tracks too (without duplicating stock Stem) and gateway streaming tracks keep #332 rules.
+for (const target of ['auto', 'lan', 'server', 'local']) {
+    const az04Local = run({az04: true, stemsTarget: target, commit: 2});
+    assert.deepStrictEqual(az04Local.labels, [...stock, 'Stems'], target);
+    assert.deepStrictEqual(az04Local.colors, ['stock0', 'stock1', 'blue'], target);
+    assert.deepStrictEqual(az04Local.calls, [['stream', 42], ['render', '42']], target);
+    const az04WithStockStem = run({az04: true, stemsTarget: target, labels: [...stock, 'Stem']});
+    assert.deepStrictEqual(az04WithStockStem.labels, [...stock, 'Stems'], target);
+    assert.deepStrictEqual(run({az04: true, stemsTarget: target, link: true}).labels, stock, target);
+    assert.deepStrictEqual(run({az04: true, stemsTarget: target, stemsList: true}).labels, stock, target);
+}
 const az04Streaming = run({az04: true, streaming: true, provider: 'TIDAL', uri: 'streaming://TIDAL/Track/99', commit: 2});
 assert.deepStrictEqual(az04Streaming.labels, [...stock, 'Stems']);
 assert.deepStrictEqual(az04Streaming.colors, ['stock0', 'stock1', 'blue']);
@@ -1042,12 +1052,16 @@ for (const excluded of [{az04: true, streaming: true, link: true}, {az04: true, 
                         self.assertIsNotNone(gate)
                         script = r"""
 const assert = require('assert');
-const takes = (az04, rendering, isCurrentDeviceNetworkDrive) => {
-    const root = {scIsAZ04: az04}, Config = {device: {hasStemsProEmbeddedRendering: rendering}};
+const takes = (az04, stemsTarget, rendering, isCurrentDeviceNetworkDrive) => {
+    const root = {scIsAZ04: az04, scStemsTarget: stemsTarget}, Config = {device: {hasStemsProEmbeddedRendering: rendering}};
     return !!eval(GATE);
 };
-assert.deepStrictEqual([takes(false, false, false), takes(false, false, true)], [true, false]);
-assert.deepStrictEqual([takes(true, true, false), takes(true, true, true), takes(true, false, false)], [true, false, false]);
+assert.deepStrictEqual([takes(false, 'official', false, false), takes(false, 'official', false, true)], [true, false]);
+assert.deepStrictEqual([takes(true, '', true, false), takes(true, '', false, false)], [true, false]);
+assert.deepStrictEqual([takes(true, 'official', true, false), takes(true, 'official', true, true), takes(true, 'official', false, false)], [true, false, false]);
+for (const target of ['auto', 'lan', 'server', 'local']) {
+    assert.deepStrictEqual([takes(true, target, false, false), takes(true, target, true, false), takes(true, target, true, true)], [true, true, false], target);
+}
 """.replace("GATE", json.dumps(gate.group(1)))
                         checked = subprocess.run(["node"], input=script, capture_output=True, text=True)
                         self.assertEqual(checked.returncode, 0, checked.stderr)
@@ -20030,6 +20044,214 @@ class Issue425Nh10PitchClippingTest(unittest.TestCase):
         bar_bj = int(re.search(r'scDeckBarAction === "beatjump" \? (\d+) :', bar_loader).group(1))
         total_min_nh10 = (52 + 4) + 64 + 1 + (sync_min + sync_margins) + 1 + cue_min_nh10 + (bar_bj + bar_left + bar_right) + 34 + 123
         self.assertLessEqual(total_min_nh10, 580, f"NH10 Grouped_Main min width {total_min_nh10}px overflows deck bar")
+
+
+class Issue432Az04StemsUiGatesTest(unittest.TestCase):
+    """#432: AZ04 keeps stock Stems UI on Official (Engine) and enables EngineX Stems UI on non-official backends."""
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to evaluate QML expressions")
+    def test_432_az04_stems_ui_gates_and_settings_conf_parse(self):
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            ed = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+
+        # Hardware-only RK3288 SD High Speed stays gated on !root.scIsAZ04 regardless of stemsTarget.
+        self.assertIn('objectName: "EngineX_SdHighSpeed"\n\t\t\tvisible: !root.scIsAZ04\n', bp.SD_HIGH_SPEED_ENTRIES)
+
+        # settings.conf fallback must restore stems_target cleanly.
+        parse_fn = re.search(r"\tfunction scParseSettingsConf\(text\) \{[\s\S]*?\n\t\}", bp.SERVICES_MAIN)
+        self.assertIsNotNone(parse_fn)
+        parse_script = (
+            "const assert = require('node:assert/strict');\n"
+            "const vm = require('vm');\n"
+            "const noop = new Proxy(function() {}, {get: () => noop, apply: () => noop});\n"
+            "const state = {scIsPlayerBoard: false, scHintSecondsOf: () => 15, scHintSizeOf: () => 1, scFxMsApply: () => {}, scPadModeSlotAll: ['Default'], scMixstreamFxAll: ['Echo']};\n"
+            "state.root = state;\n"
+            "const ctx = new Proxy(state, {has: () => true, get: (o, k) => k in o ? o[k] : noop, set: (o, k, v) => { o[k] = v; return true; }});\n"
+            "vm.createContext(ctx);\n"
+            f"vm.runInContext({json.dumps(parse_fn.group(0))}, ctx);\n"
+            "vm.runInContext(\"scParseSettingsConf('')\", ctx);\n"
+            "assert.equal(state.scStemsTarget, 'official');\n"
+            "for (const target of ['official', 'auto', 'lan', 'server', 'local']) {\n"
+            "  vm.runInContext(`scParseSettingsConf('stems_target=${target}\\\\n')`, ctx);\n"
+            "  assert.equal(state.scStemsTarget, target);\n"
+            "}\n"
+            "vm.runInContext(\"scParseSettingsConf('stems_target=bogus\\\\n')\", ctx);\n"
+            "assert.equal(state.scStemsTarget, 'official');\n"
+        )
+        res = subprocess.run(["node", "-e", parse_script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+        # Verify all non-swipe edits without requiring lab QRC.
+        prefs = "Skins/Embedded/Views/ControlCenter/Tabs/Preferences/"
+        for rel in (
+            prefs + "Entries/Version.qml",
+            prefs + "Entries/StemsList.qml",
+            prefs + "LibraryTabContent.qml",
+            "Skins/Embedded/Views/BrowseView/Components/Craylist.qml",
+            "Skins/Embedded/Views/BrowseView/Components/Components/StemsIcon.qml",
+        ):
+            self.assertIn(rel, ed)
+            self.assertIn("scStemsTarget", "".join(new for _, new in ed[rel]), rel)
+
+        qrc = LAB / "5.4.0/qrc"
+        if not qrc.is_dir():
+            return
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "packs"
+            built = subprocess.run(
+                ["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(built.returncode, 0, built.stderr)
+            for lang in bp.LANGUAGES:
+                with self.subTest(lang=lang):
+                    views = out / lang / "Skins/Embedded/Views"
+                    ver = (views / "ControlCenter/Tabs/Preferences/Entries/Version.qml").read_text()
+                    ver_m = re.search(r"\$\{([^}]+&&\s*root\.scLanStems)\s*\?", ver)
+                    self.assertIsNotNone(ver_m, "Version.qml LAN Stems gate missing")
+
+                    sl = (views / "ControlCenter/Tabs/Preferences/Entries/StemsList.qml").read_text()
+                    sl_m = re.search(r"active:\s*(.+)", sl)
+                    self.assertIsNotNone(sl_m, "StemsList.qml active binding missing")
+
+                    lib = (views / "ControlCenter/Tabs/Preferences/LibraryTabContent.qml").read_text()
+                    lib_m = re.search(r"StemsList \{\},\s*Text \{\s*visible:\s*([^\n]+)", lib)
+                    self.assertIsNotNone(lib_m, "LibraryTabContent.qml LAN Stems Text visible binding missing")
+                    self.assertIn("root.scLanStemsLine(root.scLanStemsInfo, root.scLang)", lib)
+
+                    icon = (views / "BrowseView/Components/Components/StemsIcon.qml").read_text()
+                    icon_m = re.search(r"visible:\s*(.+)", icon)
+                    self.assertIsNotNone(icon_m, "StemsIcon.qml visible binding missing")
+
+                    script = (
+                        "const assert = require('node:assert/strict');\n"
+                        f"const verExpr = {json.dumps(ver_m.group(1))};\n"
+                        f"const slExpr = {json.dumps(sl_m.group(1))};\n"
+                        f"const libExpr = {json.dumps(lib_m.group(1))};\n"
+                        f"const iconExpr = {json.dumps(icon_m.group(1))};\n"
+                        "function evalAll({az04, target, lanStems = 'High-quality stems: host (htdemucs)', preRendered = false, demo = false, demoPre = false, scStems = 3}) {\n"
+                        "  const root = {scIsAZ04: az04, scStemsTarget: target, scLanStems: lanStems};\n"
+                        "  const Planck = {hasStemsPreRenderedPlayback: () => preRendered};\n"
+                        "  const Config = {device: {hasDemoContentPreRenderedStems: demoPre}};\n"
+                        "  const row = {modelData: {isDemoTrack: demo, stems: scStems}};\n"
+                        "  return {\n"
+                        "    ver: !!eval(verExpr),\n"
+                        "    stemsList: !!eval(slExpr),\n"
+                        "    libText: !!eval(libExpr),\n"
+                        "    icon: !!eval(iconExpr),\n"
+                        "  };\n"
+                        "}\n"
+                        "// 32-bit armhf always exposes EngineX Stems UI regardless of scStemsTarget.\n"
+                        "for (const target of ['', 'official', 'auto', 'lan', 'server', 'local']) {\n"
+                        "  assert.deepEqual(evalAll({az04: false, target}), {ver: true, stemsList: true, libText: true, icon: true}, target);\n"
+                        "}\n"
+                        "// AZ04 preserves stock Official (Engine) gating when unset or 'official'.\n"
+                        "for (const target of ['', 'official']) {\n"
+                        "  assert.deepEqual(evalAll({az04: true, target, preRendered: false}), {ver: false, stemsList: false, libText: false, icon: false}, target);\n"
+                        "  assert.deepEqual(evalAll({az04: true, target, preRendered: true}), {ver: false, stemsList: true, libText: false, icon: true}, target);\n"
+                        "}\n"
+                        "// AZ04 with any EngineX Stems target enables About LAN status, StemsList switch, Library caption, and StemsIcon.\n"
+                        "for (const target of ['auto', 'lan', 'server', 'local']) {\n"
+                        "  assert.deepEqual(evalAll({az04: true, target, preRendered: false}), {ver: true, stemsList: true, libText: true, icon: true}, target);\n"
+                        "  assert.equal(evalAll({az04: true, target, scStems: 0}).icon, false, target);\n"
+                        "}\n"
+                    )
+                    ev = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+                    self.assertEqual(ev.returncode, 0, ev.stderr)
+
+
+class Issue358BeatGridOverdrawTest(unittest.TestCase):
+    """#358: Hide occluded background views/waveforms while BeatGridEditView is open."""
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to evaluate QML visibility bindings")
+    def test_358_beat_grid_edit_hides_occluded_views_on_main_and_side_screens(self):
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            ed = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+
+        side_rel = "Skins/JP22SideScreen/Views/JP22SideScreenView.qml"
+        emb_rel = "Skins/Embedded/Views/EmbeddedView.qml"
+        self.assertIn(side_rel, ed)
+        self.assertIn("visible: !beatGridEditView.visible", "".join(new for _, new in ed[side_rel]))
+        self.assertIn(emb_rel, ed)
+        emb_new = "\n".join(new for _, new in ed[emb_rel])
+        self.assertGreaterEqual(emb_new.count("!(beatGridEditView.item && beatGridEditView.item.visible)"), 4)
+
+        qrc = LAB / "5.4.0/qrc"
+        if not qrc.is_dir():
+            return
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "packs"
+            built = subprocess.run(
+                ["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(built.returncode, 0, built.stderr)
+            for lang in bp.LANGUAGES:
+                with self.subTest(lang=lang):
+                    side = (out / lang / side_rel).read_text()
+                    perf_block = side.split("MainViewResponsiveWaveforms {", 1)[1].split("BeatGridEditView {", 1)[0]
+                    self.assertEqual(len(re.findall(r"^\s*visible:", perf_block, re.MULTILINE)), 1)
+                    side_vis = re.search(r"^\s*visible:\s*(.+)$", perf_block, re.MULTILINE).group(1)
+                    self.assertEqual(side_vis, "!beatGridEditView.visible")
+                    # Side-screen properties referencing performanceView stay intact while hidden.
+                    self.assertIn("performanceView.padModeSelectVisible", side)
+                    self.assertIn("performanceView.gradientVisible", side)
+
+                    emb = (out / lang / emb_rel).read_text()
+                    exprs = {}
+                    for item_id in ("libraryViewLoader", "responsiveBrowseView", "fxView", "mainViewLayoutResponsiveWaveforms"):
+                        block = emb.split(f"id: {item_id}", 1)[1].split("\n    }", 1)[0]
+                        m = re.search(r"^\s*visible:\s*(.+)$", block, re.MULTILINE)
+                        self.assertIsNotNone(m, f"{item_id} visible binding missing in {lang}")
+                        exprs[item_id] = m.group(1)
+
+                    script = (
+                        "const assert = require('node:assert/strict');\n"
+                        f"const sideExpr = {json.dumps(side_vis)};\n"
+                        f"const exprs = {json.dumps(exprs)};\n"
+                        "for (const editorVisible of [false, true]) {\n"
+                        "  const beatGridEditView = {visible: editorVisible};\n"
+                        "  assert.equal(!!eval(sideExpr), !editorVisible);\n"
+                        "}\n"
+                        "function evalEmb(item, opts = {}) {\n"
+                        "  const parent = {playerViewVisible: opts.player ?? true};\n"
+                        "  const playerViewVisible = parent.playerViewVisible;\n"
+                        "  const canToggleBrowseView = opts.canToggle ?? true;\n"
+                        "  const showLibraryView = opts.showLib ?? false;\n"
+                        "  const active = opts.active ?? showLibraryView;\n"
+                        "  const fxView = {active: opts.fxActive ?? true, fxViewEnabled: opts.fxEnabled ?? true};\n"
+                        "  const PlanckGUI = {views: {controlCenter: {dragPosition: opts.drag ?? 0}}};\n"
+                        "  const beatGridEditView = {item};\n"
+                        "  return {\n"
+                        "    libraryViewLoader: !!eval(exprs.libraryViewLoader),\n"
+                        "    responsiveBrowseView: !!eval(exprs.responsiveBrowseView),\n"
+                        "    fxView: !!eval(exprs.fxView),\n"
+                        "    mainViewLayoutResponsiveWaveforms: !!eval(exprs.mainViewLayoutResponsiveWaveforms),\n"
+                        "  };\n"
+                        "}\n"
+                        "// Closed or unloaded BeatGridEditView preserves stock visibility.\n"
+                        "for (const item of [null, {visible: false}]) {\n"
+                        "  assert.deepEqual(evalEmb(item, {player: true}), {libraryViewLoader: false, responsiveBrowseView: false, fxView: true, mainViewLayoutResponsiveWaveforms: true});\n"
+                        "  assert.deepEqual(evalEmb(item, {player: false, showLib: false}), {libraryViewLoader: false, responsiveBrowseView: true, fxView: false, mainViewLayoutResponsiveWaveforms: false});\n"
+                        "  assert.deepEqual(evalEmb(item, {player: false, showLib: true}), {libraryViewLoader: true, responsiveBrowseView: false, fxView: false, mainViewLayoutResponsiveWaveforms: false});\n"
+                        "}\n"
+                        "// Visible BeatGridEditView hides every occluded view underneath it.\n"
+                        "for (const player of [false, true]) for (const showLib of [false, true]) {\n"
+                        "  assert.deepEqual(evalEmb({visible: true}, {player, showLib}), {libraryViewLoader: false, responsiveBrowseView: false, fxView: false, mainViewLayoutResponsiveWaveforms: false});\n"
+                        "}\n"
+                    )
+                    res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+                    self.assertEqual(res.returncode, 0, res.stderr)
 
 
 if __name__ == "__main__":
