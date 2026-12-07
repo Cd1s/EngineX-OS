@@ -56,6 +56,7 @@
 #include "phono_output.h"
 #include "pioneer_ms.h"
 #include "live_tap.h"
+#include "tap4.h"
 #include "reverb_time.h"
 #include "flac_guard.h"
 #include "hook_features.h"
@@ -65,7 +66,11 @@
 #ifndef SC_TAP_PATH
 #define SC_TAP_PATH "/tmp/enginex-broadcast.pcm" // pkg/broadcast DefaultInputPath
 #endif
+#ifndef SC_TAP4_PATH
+#define SC_TAP4_PATH "/dev/shm/enginex-tap4.shm" // 4ch lock-free SHM tap (Layer A + Layer B)
+#endif
 static struct sc_tap live_tap; // #50, every Engine build; .bss (512 KiB ring), fd set by live_tap_drain
+static struct sc_tap4_shm *live_tap4; // 4ch master bus SHM ring; mapped by live_tap_drain
 #include "pioneer_fx.h"
 #include "color_fx_route.h"
 #if !defined(__aarch64__)
@@ -2038,9 +2043,13 @@ static void *live_tap_drain(void *arg) {
     sigaddset(&pipe_set, SIGPIPE);
     pthread_sigmask(SIG_BLOCK, &pipe_set, NULL);
     live_tap.fd = -1; // zero-initialised in .bss; only this thread uses fd
+    struct sc_tap4_shm *tap4 = sc_tap4_init(SC_TAP4_PATH);
+    if (tap4) __atomic_store_n(&live_tap4, tap4, __ATOMIC_RELEASE);
+    struct sc_tap4_probe tap4_probe = {0, 0};
     for (;;) {
         sc_tap_drain_once(&live_tap, SC_TAP_PATH);
-        usleep(live_tap.fd < 0 ? 1000000 : 10000);
+        if (tap4) sc_tap4_housekeep(tap4, &tap4_probe);
+        usleep(live_tap.fd < 0 ? 500000 : 10000);
     }
     return NULL;
 }
@@ -3392,10 +3401,13 @@ static uint32_t hook_master_output(void *host, void *context, int in_channels, c
         __atomic_store_n(&live_capture_silent_blocks, 0u, __ATOMIC_RELAXED);
     }
     // #50 Live Stream: the first pair as it goes to the DAC; one relaxed load when nobody listens.
-    if (out && frames > 0 && out_channels > 0 &&
-        !__atomic_load_n(&live_capture_active, __ATOMIC_ACQUIRE))
-        sc_tap_push_rate(&live_tap, out[0], out_channels > 1 ? out[1] : NULL,
-                         (uint32_t)frames, rate);
+    if (out && frames > 0 && out_channels > 0) {
+        if (!__atomic_load_n(&live_capture_active, __ATOMIC_ACQUIRE))
+            sc_tap_push_rate(&live_tap, out[0], out_channels > 1 ? out[1] : NULL,
+                             (uint32_t)frames, rate);
+        struct sc_tap4_shm *t4 = __atomic_load_n(&live_tap4, __ATOMIC_ACQUIRE);
+        if (t4) sc_tap4_push(t4, out_channels, out, (uint32_t)frames);
+    }
     // The sender called during orig is still alive here: hand it the finished output now.
     // Calls without outputs (a player also makes those) add nothing and take nothing away.
     if (out && out_channels > 0 && bt_send_orig) {
