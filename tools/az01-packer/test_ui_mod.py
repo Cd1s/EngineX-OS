@@ -20142,6 +20142,8 @@ RowLayout {
             self.STOCK_DJFX,
         )
         self.assertIn("scSyncMixFxAmount", djfx)
+        self.assertIn('["NH08", "NH08S", "NH10"].indexOf(scBoard) >= 0', djfx)
+        self.assertIn('["NH08", "NH08S", "NH10"].indexOf(scBoard) >= 0', bp.SERVICES_MAIN[bp.SERVICES_MAIN.index("scMixFxAmountEnabled"):][:450])
         self.assertIn("Config.audio.fx.hasNHFx", djfx)
         self.assertNotIn("DJFx/Mix", bp.SERVICES_MAIN[bp.SERVICES_MAIN.index("scMixFxAmount"):])
 
@@ -20184,6 +20186,7 @@ function makeHarness(board, cfg) {{
     globalThis.Config = cfg;
     const fx1 = {{ variantParameters: [] }};
     globalThis.PlanckGUI = {{ views: {{ embeddedDJFx: {{ fx1 }} }} }};
+    let syncCalls = 0;
     const root = {{
         scBoard: board,
         scUiLoaded: true,
@@ -20201,7 +20204,7 @@ function makeHarness(board, cfg) {{
     }});
     const syncFn = new Function('root', 'PlanckGUI', 'Config',
         'with (root) {{ return (' + {json.dumps(fn_sync)}.replace(/^function\\s+\\w+/, 'function') + '); }}');
-    root.scSyncMixFxAmount = () => syncFn(root, PlanckGUI, Config)();
+    root.scSyncMixFxAmount = () => {{ syncCalls++; return syncFn(root, PlanckGUI, Config)(); }};
     const onValueChanged = new Function('root',
         'return (function () ' + {json.dumps(fn_on_param_val)} + ')');
     const regFn = new Function('Config', 'root', 'scFxController', 'djFxView',
@@ -20222,7 +20225,7 @@ function makeHarness(board, cfg) {{
             root.scMixFxAmountParam.connect(() => onValueChanged(root)());
         }}
     }}
-    return {{ root, fx1, setEffect, register }};
+    return {{ root, fx1, setEffect, register, get syncCalls() {{ return syncCalls; }} }};
 }}
 
 // 1. Physical-knob hardware and standalone players must never be touched (even if Amount is marked touchable).
@@ -20238,21 +20241,46 @@ const physicalBoards = [
     ['RMZ2', {{ device: {{ name: 'RMZ2', hasDJFxContinuousKnobs: false }}, audio: {{ fx: {{ hasNHFx: false, hasDJFx: true, sendEffectSlots: 2 }} }} }}],
     // Defense in depth: even a contradictory config with both hasNHFx and hasDJFx/continuous knobs stays disabled.
     ['MIX_GUARD', {{ device: {{ name: 'JC11', hasDJFxContinuousKnobs: true }}, audio: {{ fx: {{ hasNHFx: true, hasDJFx: true, sendEffectSlots: 2 }} }} }}],
+    // Explicit board allowlist: non-Mixstream board with anomalous hasNHFx=true and no DJFx flags must still NOT enable or write Amount.
+    ['JC11', {{ device: {{ name: 'JC11', hasDJFxContinuousKnobs: false }}, audio: {{ fx: {{ hasNHFx: true, hasDJFx: false, sendEffectSlots: 0 }} }} }}],
+    ['JP21', {{ device: {{ name: 'JP21', hasDJFxContinuousKnobs: false }}, audio: {{ fx: {{ hasNHFx: true, hasDJFx: false, sendEffectSlots: 0 }} }} }}],
+    ['JP07', {{ device: {{ name: 'JP07', hasDJFxContinuousKnobs: false }}, audio: {{ fx: {{ hasNHFx: true, hasDJFx: false, sendEffectSlots: 0 }} }} }}],
+    ['JC16', {{ device: {{ name: 'JC16', hasDJFxContinuousKnobs: false }}, audio: {{ fx: {{ hasNHFx: true, hasDJFx: false, sendEffectSlots: 0 }} }} }}],
+    ['JP24', {{ device: {{ name: 'JP24', hasDJFxContinuousKnobs: false }}, audio: {{ fx: {{ hasNHFx: true, hasDJFx: false, sendEffectSlots: 0 }} }} }}],
+    ['RMZ2', {{ device: {{ name: 'RMZ2', hasDJFxContinuousKnobs: false }}, audio: {{ fx: {{ hasNHFx: true, hasDJFx: false, sendEffectSlots: 0 }} }} }}],
+    // Capability guard: Mixstream board without hasNHFx or with DJFx flags stays disabled.
+    ['NH08', {{ device: {{ name: 'NH08', hasDJFxContinuousKnobs: false }}, audio: {{ fx: {{ hasNHFx: false, hasDJFx: false, sendEffectSlots: 0 }} }} }}],
+    ['NH08', {{ device: {{ name: 'NH08', hasDJFxContinuousKnobs: true }}, audio: {{ fx: {{ hasNHFx: true, hasDJFx: false, sendEffectSlots: 0 }} }} }}],
 ];
 for (const [board, cfg] of physicalBoards) {{
     const h = makeHarness(board, cfg);
+    const pZero = makeParam('Amount', 0.0, true);
     const p1 = makeParam('Amount', 0.25, false);
     const p2 = makeParam('Amount', 0.25, true);
-    h.fx1.variantParameters = [p1];
+    h.fx1.variantParameters = [pZero, p1];
     h.register();
+    assert.equal(h.syncCalls, 0, board + ' scFxRegister must not call scSyncMixFxAmount');
     h.root.scSyncMixFxAmount();
     h.setEffect([p2]);
     assert.equal(h.root.scMixFxAmountEnabled, false, board + ' must stay disabled');
     assert.equal(h.root.scMixFxUnit, null, board + ' must not bind scMixFxUnit');
     assert.equal(h.root.scMixFxAmountParam, null, board + ' must not bind scMixFxAmountParam');
+    assert.equal(pZero.writes, 0, board + ' must not write 0.0 touchable Amount');
+    assert.equal(pZero.value, 0.0, board + ' 0.0 Amount must stay 0.0');
     assert.equal(p1.writes, 0, board + ' must not write non-touchable Amount');
     assert.equal(p2.writes, 0, board + ' must not write touchable Amount');
 }}
+
+// Mismatched root.scBoard vs Config.device.name in scFxRegister must not invoke scSyncMixFxAmount.
+const hMismatch = makeHarness('NH08', {{
+    device: {{ name: 'JC11', hasDJFxContinuousKnobs: false }},
+    audio: {{ fx: {{ hasNHFx: true, hasDJFx: false, sendEffectSlots: 0 }} }},
+}});
+const mismatchAmt = makeParam('Amount', 0.0, true);
+hMismatch.fx1.variantParameters = [mismatchAmt];
+hMismatch.register();
+assert.equal(hMismatch.syncCalls, 0, 'scFxRegister must ignore mismatched Config.device.name');
+assert.equal(mismatchAmt.writes, 0);
 
 // 2. Mixstream (NH08/NH08S/NH10): initializes 0.0 -> 0.5, persists user changes across effect switches,
 // survives effects without an Amount parameter without old teardown clobbering, and respects explicit 0.0.

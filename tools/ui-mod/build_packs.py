@@ -514,7 +514,9 @@ FX_SELECTOR = r'''
     readonly property bool scFxPopupOpen: scFxController ? scFxController.scFxPopupOpen : false
     function scFxRegister() {
         if (scFxController && djFxView) scFxController.djFxView = djFxView
-        if (typeof Config !== "undefined" && Config && Config.audio && Config.audio.fx && Config.audio.fx.hasNHFx && !Config.audio.fx.hasDJFx && !(Number(Config.audio.fx.sendEffectSlots) > 0) && typeof root !== "undefined" && root && root.scMixFxAmountEnabled && root.scSyncMixFxAmount) root.scSyncMixFxAmount()
+        const scBoard = typeof root !== "undefined" && root && root.scBoard !== undefined ? String(root.scBoard || "") : (typeof Config !== "undefined" && Config && Config.device ? String(Config.device.name || "") : "")
+        const cfgBoard = typeof Config !== "undefined" && Config && Config.device && Config.device.name !== undefined ? String(Config.device.name || "") : scBoard
+        if (["NH08", "NH08S", "NH10"].indexOf(scBoard) >= 0 && ["NH08", "NH08S", "NH10"].indexOf(cfgBoard) >= 0 && typeof Config !== "undefined" && Config && Config.audio && Config.audio.fx && Config.audio.fx.hasNHFx && !Config.audio.fx.hasDJFx && !(Number(Config.audio.fx.sendEffectSlots) > 0) && !(Config.device && Config.device.hasDJFxContinuousKnobs) && typeof root !== "undefined" && root && root.scMixFxAmountEnabled && root.scSyncMixFxAmount) root.scSyncMixFxAmount()
     }
     onScFxControllerChanged: scFxRegister()
     onDjFxViewChanged: scFxRegister()
@@ -4871,12 +4873,14 @@ SERVICES_MAIN = """
 	}
 	// #424: Mixstream (NH08/NH08S/NH10, hasNHFx, no physical Wet/Dry knob) initializes each
 	// effect's Amount parameter to 0.0 and replaces it with a 0.0 instance on Beat FX Type changes.
-	// Strictly gated off on physical-knob hardware (hasDJFx / continuous knobs / sendEffectSlots > 0)
-	// and never touches /Engine/Mixer/*/DJFx/Mix directly.
-	readonly property bool scMixFxAmountEnabled: scIsMixstream &&
-		!(typeof Config !== "undefined" && Config && Config.audio && Config.audio.fx &&
-			(!!Config.audio.fx.hasDJFx || Number(Config.audio.fx.sendEffectSlots) > 0)) &&
-		!(typeof Config !== "undefined" && Config && Config.device && !!Config.device.hasDJFxContinuousKnobs)
+	// Strictly gated to the explicit Mixstream board allowlist (NH08/NH08S/NH10) plus capability
+	// checks (hasNHFx && !hasDJFx && sendEffectSlots === 0 && !hasDJFxContinuousKnobs), and never
+	// touches /Engine/Mixer/*/DJFx/Mix directly.
+	readonly property bool scMixFxAmountEnabled: ["NH08", "NH08S", "NH10"].indexOf(scBoard) >= 0 &&
+		scIsMixstream &&
+		typeof Config !== "undefined" && Config && Config.audio && Config.audio.fx &&
+		!!Config.audio.fx.hasNHFx && !Config.audio.fx.hasDJFx && !(Number(Config.audio.fx.sendEffectSlots) > 0) &&
+		!(Config.device && !!Config.device.hasDJFxContinuousKnobs)
 	property real scMixFxAmount: 0.5
 	property bool scMixFxAmountInit: false
 	property var scMixFxUnit: null

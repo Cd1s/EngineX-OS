@@ -38,7 +38,70 @@ type Model struct {
 	melPool int // frequency bins after the two max-pools
 }
 
-const melBins = 128
+const (
+	melBins          = 128
+	maxModelChannels = 1024
+	maxModelKernel   = 63
+	maxTensorDim     = 1 << 20
+	maxTensorDims    = 8
+	maxTensorFloats  = 16 << 20 // 64 MiB of float32 (matches maxOverrideModelBytes)
+)
+
+// checkedMulCount multiplies positive dims in uint64, rejecting dimensions outside
+// [1, maxTensorDim], overflow, or products exceeding limit (and 32-bit int32 byte bounds).
+func checkedMulCount(limit uint64, dims ...int) (int, bool) {
+	if len(dims) == 0 || len(dims) > maxTensorDims {
+		return 0, false
+	}
+	prod := uint64(1)
+	for _, d := range dims {
+		if d <= 0 || d > maxTensorDim {
+			return 0, false
+		}
+		ud := uint64(d)
+		if ud > limit || prod > limit/ud {
+			return 0, false
+		}
+		prod *= ud
+	}
+	if prod > uint64(math.MaxInt32/4) {
+		return 0, false
+	}
+	return int(prod), true
+}
+
+func buildExpectedTensors(c ModelConfig, melPool int) (map[string]int, bool) {
+	want := make(map[string]int, 12+2*c.Blocks)
+	var total uint64
+	add := func(name string, dims ...int) bool {
+		cnt, ok := checkedMulCount(maxTensorFloats, dims...)
+		if !ok {
+			return false
+		}
+		uc := uint64(cnt)
+		if uc > maxTensorFloats || total > maxTensorFloats-uc {
+			return false
+		}
+		total += uc
+		want[name] = cnt
+		return true
+	}
+	if !add("conv1.w", c.C1, 9) || !add("conv1.b", c.C1) ||
+		!add("dw2.w", c.C1, 9) || !add("dw2.b", c.C1) ||
+		!add("pw2.w", c.C2, c.C1) || !add("pw2.b", c.C2) ||
+		!add("proj.w", c.Ch, c.C2, melPool) || !add("proj.b", c.Ch) ||
+		!add("bnp.scale", c.Ch) || !add("bnp.shift", c.Ch) ||
+		!add("head.w", 2, c.Stride, c.Ch) || !add("head.b", 2, c.Stride) {
+		return nil, false
+	}
+	for i := 0; i < c.Blocks; i++ {
+		if !add(fmt.Sprintf("tcn%d.w", i), c.Ch, c.Ch, c.Kernel) ||
+			!add(fmt.Sprintf("tcn%d.b", i), c.Ch) {
+			return nil, false
+		}
+	}
+	return want, true
+}
 
 // LoadModel parses an EBGW blob (ebg/export.py).
 func LoadModel(blob []byte) (*Model, error) {
@@ -48,10 +111,11 @@ func LoadModel(blob []byte) (*Model, error) {
 	if v := binary.LittleEndian.Uint32(blob[4:]); v != 1 {
 		return nil, fmt.Errorf("beatgrid: unsupported model version %d", v)
 	}
-	n := int(binary.LittleEndian.Uint32(blob[8:]))
-	if n <= 0 || 12+n > len(blob) {
+	hdrLen := binary.LittleEndian.Uint32(blob[8:])
+	if hdrLen == 0 || uint64(hdrLen) > uint64(len(blob)-12) {
 		return nil, errors.New("beatgrid: corrupt model header")
 	}
+	n := int(hdrLen)
 	var meta struct {
 		Cfg     ModelConfig  `json:"cfg"`
 		Tensors []tensorInfo `json:"tensors"`
@@ -66,21 +130,37 @@ func LoadModel(blob []byte) (*Model, error) {
 	if c.Pool2 != 1 && c.Pool2 != 2 && c.Pool2 != 4 {
 		return nil, fmt.Errorf("beatgrid: bad model pool2 %d", c.Pool2)
 	}
-	if c.C1 <= 0 || c.C2 <= 0 || c.Ch <= 0 || c.Blocks <= 0 || c.Blocks > 16 || c.Kernel <= 0 || c.Kernel%2 == 0 || c.Stride <= 0 || c.Stride > 8 {
+	if c.C1 <= 0 || c.C1 > maxModelChannels || c.C2 <= 0 || c.C2 > maxModelChannels || c.Ch <= 0 || c.Ch > maxModelChannels ||
+		c.Blocks <= 0 || c.Blocks > 16 || c.Kernel <= 0 || c.Kernel > maxModelKernel || c.Kernel%2 == 0 || c.Stride <= 0 || c.Stride > 8 {
 		return nil, fmt.Errorf("beatgrid: bad model config %+v", c)
 	}
-	m := &Model{Cfg: c, t: map[string][]float32{}, nMels: melBins, melPool: melBins / 4 / c.Pool2}
+	melPool := melBins / 4 / c.Pool2
+	want, ok := buildExpectedTensors(c, melPool)
+	if !ok {
+		return nil, fmt.Errorf("beatgrid: bad model config %+v", c)
+	}
+	m := &Model{Cfg: c, t: map[string][]float32{}, nMels: melBins, melPool: melPool}
 	off := 12 + n
+	var totalRead uint64
 	for _, ti := range meta.Tensors {
-		cnt := 1
-		for _, d := range ti.Shape {
-			if d <= 0 || d > 1<<20 {
-				return nil, fmt.Errorf("beatgrid: bad tensor shape %s %v", ti.Name, ti.Shape)
-			}
-			cnt *= d
+		cnt, ok := checkedMulCount(maxTensorFloats, ti.Shape...)
+		if !ok {
+			return nil, fmt.Errorf("beatgrid: bad tensor shape %s %v", ti.Name, ti.Shape)
 		}
-		if off+4*cnt > len(blob) {
+		avail := (len(blob) - off) / 4
+		if cnt > avail {
 			return nil, fmt.Errorf("beatgrid: model truncated at %s", ti.Name)
+		}
+		if _, dup := m.t[ti.Name]; dup {
+			return nil, fmt.Errorf("beatgrid: duplicate tensor %s", ti.Name)
+		}
+		if wantCnt, expected := want[ti.Name]; expected && cnt != wantCnt {
+			return nil, fmt.Errorf("beatgrid: tensor %s has %d values, want %d", ti.Name, cnt, wantCnt)
+		}
+		if uc := uint64(cnt); uc > maxTensorFloats || totalRead > maxTensorFloats-uc {
+			return nil, fmt.Errorf("beatgrid: model exceeds tensor budget at %s", ti.Name)
+		} else {
+			totalRead += uc
 		}
 		v := make([]float32, cnt)
 		for i := range v {
@@ -91,16 +171,6 @@ func LoadModel(blob []byte) (*Model, error) {
 	}
 	if off != len(blob) {
 		return nil, errors.New("beatgrid: trailing model data")
-	}
-	// shape checks for every tensor the forward pass reads
-	want := map[string]int{
-		"conv1.w": c.C1 * 9, "conv1.b": c.C1, "dw2.w": c.C1 * 9, "dw2.b": c.C1,
-		"pw2.w": c.C2 * c.C1, "pw2.b": c.C2, "proj.w": c.Ch * c.C2 * m.melPool, "proj.b": c.Ch,
-		"bnp.scale": c.Ch, "bnp.shift": c.Ch, "head.w": 2 * c.Stride * c.Ch, "head.b": 2 * c.Stride,
-	}
-	for i := 0; i < c.Blocks; i++ {
-		want[fmt.Sprintf("tcn%d.w", i)] = c.Ch * c.Ch * c.Kernel
-		want[fmt.Sprintf("tcn%d.b", i)] = c.Ch
 	}
 	for k, cnt := range want {
 		if len(m.t[k]) != cnt {
@@ -120,7 +190,9 @@ func elu(x float32) float32 {
 // Forward runs the network on a log-mel spectrogram (T frames x 128, row-major) and returns
 // sigmoid beat and downbeat activations (T each). tick is called periodically for throttling.
 func (m *Model) Forward(mel []float32, T int, tick func() error) (beat, down []float32, err error) {
-	if T <= 0 || len(mel) != T*melBins {
+	if m == nil || m.Cfg.C1 <= 0 || m.Cfg.C2 <= 0 || m.Cfg.Ch <= 0 || m.Cfg.Stride <= 0 ||
+		T <= 0 || len(mel)%melBins != 0 || len(mel)/melBins != T ||
+		uint64(T) > uint64(math.MaxInt32/4)/uint64(m.Cfg.Ch) {
 		return nil, nil, errors.New("beatgrid: bad spectrogram size")
 	}
 	if tick == nil {
