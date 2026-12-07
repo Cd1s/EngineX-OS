@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/bridge"
+	"github.com/Cd1s/EngineX-OS/pkg/history"
 	"github.com/Cd1s/EngineX-OS/pkg/prolink"
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
 	"github.com/skip2/go-qrcode"
@@ -246,6 +247,19 @@ type Server struct {
 	shadow                       *shadowState // #49 shadow decks
 	remote                       *remoteLoader
 	offline                      *offlineLibrary
+	prepare                      *prepareStore
+	historyMu                    sync.Mutex
+	historyStore                 *history.Store
+	historyStores                map[string]*history.Store
+	historyDir                   string
+	historySessions              map[string]string
+	historyDecks                 map[string][5]historyDeckState
+	historyQueue                 chan historyObservation
+	historyWG                    sync.WaitGroup
+	historyStarted               bool
+	historyClosed                bool
+	historyQueueMu               sync.Mutex
+	historyQueueClosed           bool
 	// board is this deck's image prefix (SC5000, PRIME4, ...; "" off a deck), read once in New: the
 	// device tree never changes while running, and background loadUI calls must not read it again.
 	board string
@@ -382,6 +396,8 @@ func New(cfg Config, jobs *Jobs) *Server {
 	if cfg.StateDir != "" {
 		os.MkdirAll(cfg.StateDir, 0o700)
 	}
+	s.prepare = newPrepareStore(cfg.StateDir)
+	s.openPlaybackHistory()
 	s.mux.HandleFunc("GET /", s.index)
 	s.mux.HandleFunc("POST /login", s.login)
 	s.mux.HandleFunc("GET /oauth/spotify/callback", s.callback)
@@ -395,6 +411,16 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("GET /v1/enginex/audio-xruns", s.audioXruns)
 	s.mux.HandleFunc("GET /api/tracklists", s.tracklists)
 	s.mux.HandleFunc("GET /api/tracklists/export", s.exportTracklist)
+	s.mux.HandleFunc("GET /api/history", s.handleHistory)
+	s.mux.HandleFunc("DELETE /api/history", s.handleHistory)
+	s.mux.HandleFunc("POST /api/history/clear", s.handleHistory)
+	s.mux.HandleFunc("GET /api/history/export", s.handleHistory)
+	s.mux.HandleFunc("GET /api/prepare", s.handlePrepare)
+	s.mux.HandleFunc("POST /api/prepare", s.handlePrepare)
+	s.mux.HandleFunc("DELETE /api/prepare", s.handlePrepare)
+	s.mux.HandleFunc("DELETE /api/prepare/{id}", s.handlePrepareItem)
+	s.mux.HandleFunc("PATCH /api/prepare/{id}", s.handlePrepareItem)
+	s.mux.HandleFunc("POST /api/prepare/{id}/load", s.handlePrepareItem)
 	s.mux.HandleFunc("GET /boot-status", s.bootStatus)
 	s.mux.HandleFunc("POST /api/boot-reset", s.bootReset)
 	s.mux.HandleFunc("GET /api/boot-reset", func(w http.ResponseWriter, r *http.Request) {
@@ -730,7 +756,6 @@ func (s *Server) ObserveProlinkDevice(d prolink.Device) {
 		return
 	}
 	prolinkMu.Lock()
-	defer prolinkMu.Unlock()
 	for key, old := range postedDevices[s] {
 		if time.Since(old.LastSeen) > postedDeviceTTL {
 			delete(postedDevices[s], key)
@@ -740,7 +765,13 @@ func (s *Server) ObserveProlinkDevice(d prolink.Device) {
 		postedDevices[s] = make(map[string]prolink.Device)
 	}
 	key := deviceKey(d)
-	postedDevices[s][key] = mergeDevice(postedDevices[s][key], d)
+	merged := mergeDevice(postedDevices[s][key], d)
+	postedDevices[s][key] = merged
+	prolinkMu.Unlock()
+	if merged.Number >= 1 && merged.Number <= 4 && !strings.HasPrefix(merged.Name, "EngineX") && strings.TrimSpace(merged.Title) != "" {
+		s.recordHistory([]deckState{{Deck: int(merged.Number), Net: fmt.Sprintf("%d:%d", merged.Number, merged.TrackID), Title: merged.Title, Artist: merged.Artist, Playing: merged.Playing}}, time.Now(), "prolink", false)
+	}
+	return
 }
 
 // SetEmbeddedProlinkManaged records whether in-process Pro DJ Link management
@@ -838,6 +869,25 @@ func (s *Server) tryExport() bool {
 // Close releases optional network exports, including active dbserver clients.
 func (s *Server) Close() {
 	s.closeOnce.Do(func() { close(s.closed) })
+	s.historyMu.Lock()
+	if !s.historyClosed {
+		s.historyClosed = true
+	}
+	s.historyMu.Unlock()
+	s.historyQueueMu.Lock()
+	if s.historyStarted && !s.historyQueueClosed {
+		s.historyQueueClosed = true
+		close(s.historyQueue)
+	}
+	s.historyQueueMu.Unlock()
+	s.historyWG.Wait()
+	s.historyMu.Lock()
+	for source, store := range s.historyStores {
+		_ = store.Close()
+		delete(s.historyStores, source)
+	}
+	s.historyStore = nil
+	s.historyMu.Unlock()
 	s.prolinkRetryWG.Wait()
 	s.spotifyMDNSMu.Lock()
 	if s.spotifyMDNSStop != nil {

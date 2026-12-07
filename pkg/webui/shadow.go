@@ -1099,7 +1099,9 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.shadow.perfMu.Unlock()
-	s.noteDeckPriority(own, time.Now())
+	now := time.Now()
+	s.recordHistory(own, now, "local", true)
+	s.noteDeckPriority(own, now)
 	if consoleLineBoards[s.shadow.model] {
 		respond(w, map[string]any{"ok": true}) // a console's decks are a picture for the players that ask: no Pro DJ Link status, no MASTER claim, no loop, no push
 		return
@@ -1176,6 +1178,7 @@ func (s *Server) decksAlive(w http.ResponseWriter, r *http.Request) {
 	ownCopy := append([]deckState(nil), sh.own...)
 	sh.mu.Unlock()
 	s.refreshOwnGridGens(r.Context(), ownCopy)
+	s.recordHistory(ownCopy, now, "local", true)
 	s.noteDeckPriority(ownCopy, now)
 	if consoleLineBoards[sh.model] {
 		w.WriteHeader(http.StatusNoContent)

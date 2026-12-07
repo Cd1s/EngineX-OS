@@ -144,6 +144,19 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <div class="bar"><button class="btn" onclick="action(showTracklists)" data-i18n="tlLoad"></button><select id="tracklistSet" data-i18n-aria="tlSet"></select></div>
   <div class="bar"><button class="btn" id="tracklistTxt" onclick="downloadTracklist('txt')" data-i18n="tlText" disabled></button><button class="btn" id="tracklistCsv" onclick="downloadTracklist('csv')" disabled>CSV</button></div>
  </section>
+ <section class="card">
+  <h3><span data-i18n="histTitle"></span></h3>
+  <small data-i18n="histHint"></small><small id="historyState" role="status"></small>
+  <div class="bar"><button class="btn" onclick="action(showHistory)" data-i18n="histLoad"></button><button class="btn" onclick="downloadHistory('txt')" data-i18n="histText"></button><button class="btn" onclick="downloadHistory('csv')" data-i18n="histCsv"></button><button class="btn" onclick="downloadHistory('m3u')" data-i18n="histM3u"></button><button class="btn" onclick="action(clearHistory)" data-i18n="histClear"></button></div>
+  <div id="historyRows" class="rows"></div>
+ </section>
+ <section class="card">
+  <h3><span data-i18n="prepareTitle"></span></h3>
+  <small data-i18n="prepareHint"></small><small id="prepareState" role="status"></small>
+  <div class="bar"><input id="preparePath" data-i18n-ph="preparePath" data-i18n-aria="preparePath" autocomplete="off"><input id="prepareDrive" data-i18n-ph="prepareDrive" data-i18n-aria="prepareDrive" autocomplete="off"><button class="btn primary" onclick="action(addPrepare)" data-i18n="prepareAdd"></button></div>
+  <div class="bar"><input id="prepareArtist" data-i18n-ph="prepareArtist" data-i18n-aria="prepareArtist" autocomplete="off"><input id="prepareTitle" data-i18n-ph="prepareTrackTitle" data-i18n-aria="prepareTrackTitle" autocomplete="off"><select id="prepareDeck" data-i18n-aria="prepareDeck"><option value="1">Deck 1</option><option value="2">Deck 2</option><option value="3">Deck 3</option><option value="4">Deck 4</option></select><button class="btn" onclick="action(clearPrepare)" data-i18n="prepareClear"></button></div>
+  <div id="prepareRows" class="rows"></div>
+ </section>
 </div>
 </section>
 <section class="sec" id="s-deck"><h2 class="sech" data-i18n="navDeck"></h2>
@@ -282,6 +295,28 @@ tlLoad:['Refresh recorded sets','刷新已记录的演出','重新整理已記�
 tlSet:['Recorded set','已记录的演出','已記錄的演出','Sesión grabada'],
 tlEmpty:['No recorded sets','没有已记录的演出','沒有已記錄的演出','No hay sesiones grabadas'],
 tlText:['Download text','下载文本','下載文字','Descargar texto'],
+histTitle:['Remote play history','远程播放历史','遠端播放歷史','Historial de reproducción remota'],
+histHint:['Tracks played from Remote Library, StageLinQ, network and local decks are kept in a bounded on-device log.','Remote Library、StageLinQ、网络和本地碟机播放的曲目会保存在设备上的限量日志中。','Remote Library、StageLinQ、網路與本機碟機播放的曲目會保存在裝置上的限量記錄中。','Las pistas reproducidas desde Remote Library, StageLinQ, red y decks locales se guardan en un registro limitado del dispositivo.'],
+histLoad:['Refresh history','刷新历史','重新整理歷史','Actualizar historial'],
+histText:['Text','文本','文字','Texto'],
+histCsv:['CSV','CSV','CSV','CSV'],
+histM3u:['M3U','M3U','M3U','M3U'],
+histClear:['Clear history','清除历史','清除歷史','Borrar historial'],
+histEmpty:['No remote plays recorded','没有远程播放记录','沒有遠端播放記錄','No hay reproducciones remotas'],
+prepareTitle:['Prepare list','准备列表','準備清單','Lista de preparación'],
+prepareHint:['Keep removable-drive tracks ready for one-tap Remote Load.','保存可移动磁盘曲目以便一键 Remote Load。','保存可移動磁碟曲目以便一鍵 Remote Load。','Guarda pistas de unidades extraíbles para Remote Load con un toque.'],
+preparePath:['Track path or URI','曲目路径或 URI','曲目路徑或 URI','Ruta o URI de la pista'],
+prepareDrive:['Drive (optional)','磁盘（可选）','磁碟（選填）','Unidad (opcional)'],
+prepareArtist:['Artist (optional)','艺术家（可选）','演出者（選填）','Artista (opcional)'],
+prepareTrackTitle:['Title (optional)','标题（可选）','標題（選填）','Título (opcional)'],
+prepareDeck:['Load to deck','加载到碟机','載入至碟機','Cargar en deck'],
+prepareAdd:['Add','添加','加入','Añadir'],
+prepareClear:['Clear list','清除列表','清除清單','Borrar lista'],
+prepareLoad:['Load','加载','載入','Cargar'],
+prepareRemove:['Remove','移除','移除','Quitar'],
+prepareUp:['Up','上移','上移','Subir'],
+prepareDown:['Down','下移','下移','Bajar'],
+prepareLoaded:['Remote Load request sent','已发送 Remote Load 请求','已傳送 Remote Load 請求','Solicitud de Remote Load enviada'],
 verboseLog:['Verbose logging','详细日志','詳細日誌','Registro detallado'],
 verboseLogSub:['Off by default. Engine will restart; playback will stop.','默认关闭。Engine 会重启，播放会中断。','預設關閉。Engine 會重新啟動，播放會中斷。','Desactivado por defecto. Engine se reiniciará; la reproducción se detendrá.'],
 downloadLogs:['Download logs','下载日志','下載日誌','Descargar registros'],
@@ -729,6 +764,18 @@ let lastTracklists=[],lastTracklistUnavailable=[];
 function renderTracklists(){const sel=$('tracklistSet'),keep=sel.value;sel.replaceChildren();for(const set of lastTracklists){const o=document.createElement('option');o.value=new URLSearchParams({drive:set.drive,id:set.id}).toString();o.textContent=set.drive+' · '+(set.title||set.id)+(set.startTime?' · '+set.startTime:'');sel.append(o)}if(!lastTracklists.length){const o=document.createElement('option');o.value='';o.dataset.i18n='tlEmpty';o.textContent=t('tlEmpty');sel.append(o)}else if([...sel.options].some(o=>o.value===keep))sel.value=keep;sel.disabled=$('tracklistTxt').disabled=$('tracklistCsv').disabled=!lastTracklists.length;$('tracklistState').textContent=lastTracklistUnavailable.length?t('tlReadError',lastTracklistUnavailable.join(', ')):''}
 async function showTracklists(){const v=await api('tracklists');lastTracklists=v.sets;lastTracklistUnavailable=v.unavailable;renderTracklists()}
 function downloadTracklist(format){if(lastTracklists.length)location.href='/api/tracklists/export?'+$('tracklistSet').value+'&format='+format}
+let lastHistory=[],prepareItems=[];
+function renderHistory(){const box=$('historyRows');box.replaceChildren();if(!lastHistory.length){const e=document.createElement('small');e.dataset.i18n='histEmpty';e.textContent=t('histEmpty');box.append(e);return}for(const p of lastHistory.slice().reverse()){const e=document.createElement('div');e.className='row';e.textContent=(p.artist||'')+' - '+p.title+' · '+new Date(p.startedMs).toLocaleString();box.append(e)}}
+async function showHistory(){const v=await api('history');lastHistory=v.plays||[];renderHistory()}
+function downloadHistory(format){location.href='/api/history?format='+format}
+async function clearHistory(){await api('history',{method:'DELETE'});lastHistory=[];renderHistory()}
+function renderPrepare(){const box=$('prepareRows');box.replaceChildren();for(let i=0;i<prepareItems.length;i++){const p=prepareItems[i],row=document.createElement('div');row.className='row';const label=document.createElement('span');label.textContent=(p.artist?p.artist+' - ':'')+(p.title||p.path);row.append(label);for(const [key,fn] of [['prepareUp',()=>movePrepare(p.id,Math.max(0,i-1))],['prepareDown',()=>movePrepare(p.id,Math.min(prepareItems.length-1,i+1))],['prepareLoad',()=>loadPrepare(p.id)],['prepareRemove',()=>removePrepare(p.id)]]){const b=document.createElement('button');b.className='btn';b.dataset.i18n=key;b.textContent=t(key);b.onclick=()=>action(fn);row.append(b)}box.append(row)}}
+async function showPrepare(){const v=await api('prepare');prepareItems=v.items||[];renderPrepare()}
+async function addPrepare(){const path=$('preparePath').value.trim();if(!path)throw Error(t('preparePath'));const p=await post('prepare',{path,drive:$('prepareDrive').value.trim(),artist:$('prepareArtist').value.trim(),title:$('prepareTitle').value.trim()});prepareItems.push(p);for(const id of ['preparePath','prepareDrive','prepareArtist','prepareTitle'])$(id).value='';renderPrepare()}
+async function clearPrepare(){await api('prepare',{method:'DELETE'});prepareItems=[];renderPrepare()}
+async function removePrepare(id){await api('prepare/'+encodeURIComponent(id),{method:'DELETE'});await showPrepare()}
+async function movePrepare(id,index){await api('prepare/'+encodeURIComponent(id),{method:'PATCH',body:JSON.stringify({index})});await showPrepare()}
+async function loadPrepare(id){await post('prepare/'+encodeURIComponent(id)+'/load',{deck:Number($('prepareDeck').value)});$('prepareState').textContent=t('prepareLoaded')}
 function renderSessions(){const selected=current;$('sessions').replaceChildren();for(const s of sessions){const o=document.createElement('option');o.value=s.id;o.textContent=s.provider+' · '+(s.guest?t('guestShort'):t('owner'))+(s.ready?' ✓':' · '+t('needLogin'));$('sessions').append(o)}if(!sessions.length){const o=document.createElement('option');o.value='';o.textContent=t('noAccount');o.disabled=true;o.selected=true;$('sessions').append(o)}current=sessions.some(s=>s.id===selected)?selected:(sessions[0]?.id||'');if(current)$('sessions').value=current;for(const b of document.querySelectorAll('[data-provider]'))b.classList.toggle('ok',sessions.some(s=>s.provider===b.dataset.provider&&s.ready))}
 async function refreshSessions(){sessions=await api('sessions');renderSessions()}
 $('sessions').onchange=()=>{current=$('sessions').value;$('rows').replaceChildren();redrawList=null};
@@ -963,5 +1010,5 @@ function renderXruns(v){lastXruns=v;const el=$('audioXrunsVal');if(!el||!v)retur
 async function showXruns(){renderXruns(await api('audio-xruns'))}
 $('refreshXruns').onclick=()=>action(showXruns);
 applyLang();renderSessions();renderDrives();renderTracklists();
-action(async()=>{const v=await api('ui');if(!localStorage.getItem('enginex-console-lang')&&LANGS.includes(v.language))setLang(v.language,false,true);showUI(v);await showDrives();await showRelay();await showTunnel().catch(()=>{});await showSpotify();await showAppleMusic();await showBt().catch(()=>{});await showBpm();await showNAS();await showBroadcast();await showTailscale().catch(()=>{});await showSSH().catch(()=>{});await showHF().catch(()=>{});await showGen2().catch(()=>{});await showMods().catch(()=>{});await refreshSessions();await showXruns().catch(()=>{});await jobs()});setInterval(()=>{jobs().catch(()=>{})},2000);
+action(async()=>{const v=await api('ui');if(!localStorage.getItem('enginex-console-lang')&&LANGS.includes(v.language))setLang(v.language,false,true);showUI(v);await showDrives();await showRelay();await showTunnel().catch(()=>{});await showSpotify();await showAppleMusic();await showBt().catch(()=>{});await showBpm();await showNAS();await showBroadcast();await showTailscale().catch(()=>{});await showSSH().catch(()=>{});await showHF().catch(()=>{});await showGen2().catch(()=>{});await showMods().catch(()=>{});await refreshSessions();await showHistory().catch(()=>{});await showPrepare().catch(()=>{});await showXruns().catch(()=>{});await jobs()});setInterval(()=>{jobs().catch(()=>{})},2000);
 </script></html>
