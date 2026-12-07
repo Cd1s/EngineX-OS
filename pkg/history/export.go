@@ -56,7 +56,21 @@ func (s *Store) Export(w io.Writer, session string, format Format, recording *Re
 	if err != nil {
 		return err
 	}
+	return exportRows(w, rows, format, recording)
+}
+
+// ExportAll writes the bounded retained history across all store sessions.
+func (s *Store) ExportAll(w io.Writer, format Format, recording *Recording) error {
+	rows, err := s.SnapshotAll()
+	if err != nil {
+		return err
+	}
+	return exportRows(w, rows, format, recording)
+}
+
+func exportRows(w io.Writer, rows []Play, format Format, recording *Recording) error {
 	var b bytes.Buffer
+	var err error
 	switch format {
 	case JSONL:
 		enc := json.NewEncoder(&b)

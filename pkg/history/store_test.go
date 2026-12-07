@@ -253,6 +253,25 @@ func TestSafeExports(t *testing.T) {
 		}
 	}
 }
+
+func TestSnapshotAllAndClear(t *testing.T) {
+	s := open(t, private(t), "session")
+	obs(t, s, event(1, 1, 0, true), false)
+	obs(t, s, event(1, 1, 1000, true), true)
+	all, err := s.SnapshotAll()
+	if err != nil || len(all) != 1 {
+		t.Fatalf("snapshot all: %v %v", all, err)
+	}
+	if err := s.Clear(); err != nil {
+		t.Fatal(err)
+	}
+	all, err = s.SnapshotAll()
+	if err != nil || len(all) != 0 {
+		t.Fatalf("snapshot after clear: %v %v", all, err)
+	}
+	obs(t, s, event(1, 1, 2000, true), false)
+	obs(t, s, event(1, 1, 3000, true), true)
+}
 func TestRacingCloseAndWriters(t *testing.T) {
 	s := open(t, private(t), "set")
 	var wg sync.WaitGroup

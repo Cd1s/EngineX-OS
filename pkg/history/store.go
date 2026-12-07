@@ -402,3 +402,72 @@ func (s *Store) Snapshot(session string) ([]Play, error) {
 	})
 	return out, nil
 }
+
+// SnapshotAll returns the retained plays from every session, ordered by start
+// time. The store keeps only its bounded journal, so this is also bounded.
+func (s *Store) SnapshotAll() ([]Play, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.root == nil {
+		return nil, ErrClosed
+	}
+	if s.broken != nil {
+		return nil, s.broken
+	}
+	out := make([]Play, 0, len(s.rows))
+	for _, r := range s.rows {
+		out = append(out, r.play)
+	}
+	slices.SortStableFunc(out, func(a, b Play) int {
+		if a.StartedMS < b.StartedMS {
+			return -1
+		}
+		if a.StartedMS > b.StartedMS {
+			return 1
+		}
+		return 0
+	})
+	return out, nil
+}
+
+// Clear durably removes every retained play while keeping the current session
+// available for new observations.
+func (s *Store) Clear() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.root == nil {
+		return ErrClosed
+	}
+	if s.broken != nil {
+		return s.broken
+	}
+	h := header{Version: 1, Session: s.head.Session}
+	b, err := json.Marshal(h)
+	if err != nil {
+		return err
+	}
+	f, err := s.root.OpenFile(stage, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	_, writeErr := f.Write(append(b, '\n'))
+	syncErr := f.Sync()
+	closeErr := f.Close()
+	if err = errors.Join(writeErr, syncErr, closeErr); err != nil {
+		_ = s.root.Remove(stage)
+		return err
+	}
+	if err = s.root.Rename(stage, journal); err != nil {
+		_ = s.root.Remove(stage)
+		return err
+	}
+	if err = s.dir.Sync(); err != nil {
+		s.broken = fmt.Errorf("history clear publication uncertain; reopen: %w", err)
+		return s.broken
+	}
+	s.rows = nil
+	s.bytes = 0
+	s.head = h
+	s.slots = [4]slot{}
+	return nil
+}
