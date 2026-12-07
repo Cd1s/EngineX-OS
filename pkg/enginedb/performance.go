@@ -139,6 +139,94 @@ func exactBeatPositions(beats []rekordbox.Beat, sampleRate, offsetSamples float6
 	return positions
 }
 
+type beatRun struct {
+	a, z int
+	b, c float64
+}
+
+// chebLine returns the minimax line c+(i-a)*b over y[a:z], together with its
+// maximum absolute residual. The ternary search is bounded because this runs
+// only during import, outside Engine's real-time path.
+func chebLine(y []float64, a, z int) (b, c, dev float64) {
+	if z == a {
+		return 0, y[a], 0
+	}
+	lo, hi := math.Inf(1), math.Inf(-1)
+	for i := a; i < z; i++ {
+		d := y[i+1] - y[i]
+		lo, hi = math.Min(lo, d), math.Max(hi, d)
+	}
+	span := func(slope float64) (mn, mx float64) {
+		mn, mx = math.Inf(1), math.Inf(-1)
+		for i := a; i <= z; i++ {
+			v := y[i] - float64(i-a)*slope
+			mn, mx = math.Min(mn, v), math.Max(mx, v)
+		}
+		return
+	}
+	for k := 0; k < 100 && hi-lo > 1e-12; k++ {
+		m1, m2 := lo+(hi-lo)/3, hi-(hi-lo)/3
+		n1, x1 := span(m1)
+		n2, x2 := span(m2)
+		if x1-n1 <= x2-n2 {
+			hi = m2
+		} else {
+			lo = m1
+		}
+	}
+	b = (lo + hi) / 2
+	mn, mx := span(b)
+	return b, (mn + mx) / 2, (mx - mn) / 2
+}
+
+// pqt2StraightRuns greedily partitions a fine-resolution grid into the
+// longest Chebyshev straight runs accepted by tol samples.
+func pqt2StraightRuns(y []float64, tol float64) []beatRun {
+	if len(y) < 2 {
+		return nil
+	}
+	runs := make([]beatRun, 0, len(y)/2)
+	for a := 0; a < len(y)-1; {
+		lo, hi := a+1, len(y)-1
+		for lo <= hi {
+			mid := lo + (hi-lo)/2
+			_, _, dev := chebLine(y, a, mid)
+			if dev <= tol {
+				lo = mid + 1
+			} else {
+				hi = mid - 1
+			}
+		}
+		z := hi
+		if z < a+1 {
+			z = a + 1
+		}
+		b, c, _ := chebLine(y, a, z)
+		runs = append(runs, beatRun{a: a, z: z, b: b, c: c})
+		a = z
+	}
+	return runs
+}
+
+func pqt2FourFour(beats []rekordbox.Beat) bool {
+	haveNumbers := false
+	for _, b := range beats {
+		if b.Number != 0 {
+			haveNumbers = true
+			break
+		}
+	}
+	if !haveNumbers {
+		return true
+	}
+	for i, b := range beats {
+		if b.Number < 1 || b.Number > 4 || i > 0 && b.Number != beats[i-1].Number%4+1 {
+			return false
+		}
+	}
+	return true
+}
+
 // Engine 5.3.0 trackData (68 bytes): sample rate, sample count, key, then the
 // low/mid/high waveform peaks (0..1) and the same three for stems. Engine reads
 // the peaks as floats and ignores an all-zero triple; its analyser sets them and
@@ -274,20 +362,49 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly bool) 
 				return p, fmt.Errorf("invalid or non-increasing beatgrid")
 			}
 		}
+		type marker struct {
+			position float64
+			beat     int64
+			next     uint32
+		}
+		markers := make([]marker, 0, len(positions))
+		if len(a.BeatSubUS) == len(a.Beats) && pqt2FourFour(a.Beats) {
+			tolSamples := 100e-6 * float64(sr)
+			runs := pqt2StraightRuns(positions, tolSamples)
+			firstBeat := int64(a.Beats[0].Number) - 1
+			for _, r := range runs {
+				markers = append(markers, marker{
+					position: r.c,
+					beat:     int64(r.a) + firstBeat,
+					next:     uint32(r.z - r.a),
+				})
+			}
+			last := runs[len(runs)-1]
+			markers = append(markers, marker{
+				position: last.c + float64(last.z-last.a)*last.b,
+				beat:     int64(last.z) + firstBeat,
+				next:     0,
+			})
+		} else {
+			markers = make([]marker, len(positions))
+			for i, position := range positions {
+				next := uint32(1)
+				if i == len(positions)-1 {
+					next = 0
+				}
+				markers[i] = marker{position: position, beat: int64(i) + int64(a.Beats[0].Number) - 1, next: next}
+			}
+		}
 		var b bytes.Buffer
 		put(&b, big, float64(sr))
 		put(&b, big, samples)
 		b.WriteByte(1)
 		for grid := 0; grid < 2; grid++ {
-			put(&b, big, uint64(len(a.Beats)))
-			for i := range a.Beats {
-				put(&b, little, positions[i])
-				put(&b, little, int64(i)+int64(a.Beats[0].Number)-1)
-				next := uint32(1)
-				if i == len(a.Beats)-1 {
-					next = 0
-				}
-				put(&b, little, next)
+			put(&b, big, uint64(len(markers)))
+			for _, m := range markers {
+				put(&b, little, m.position)
+				put(&b, little, m.beat)
+				put(&b, little, m.next)
 				put(&b, little, uint32(0))
 			}
 		}
