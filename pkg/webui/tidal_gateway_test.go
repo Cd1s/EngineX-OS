@@ -879,6 +879,12 @@ func TestStreamingPlaylistSortByBPMKeyTitle(t *testing.T) {
 	if len(titles) != 3 || titles[0] != "Track One" || titles[1] != "Track Two" || titles[2] != "Track Three" {
 		t.Fatalf("Configured sort by bpm desc failed: %v", titles)
 	}
+
+	// Stock Engine TidalAPI sends order=INDEX&orderDirection=ASC; must still use configured UI sort
+	titles = getTitles("/v1/playlists/" + playlistUUID + "/items?countryCode=US&order=INDEX&orderDirection=ASC&limit=500&offset=0")
+	if len(titles) != 3 || titles[0] != "Track One" || titles[1] != "Track Two" || titles[2] != "Track Three" {
+		t.Fatalf("Engine order=INDEX sort by bpm desc failed: %v", titles)
+	}
 }
 
 func TestEnrichRatingsFromSTMAndMDB(t *testing.T) {

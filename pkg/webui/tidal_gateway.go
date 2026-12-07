@@ -2198,7 +2198,9 @@ func (g *tidalGateway) playlistTracks(w http.ResponseWriter, r *http.Request) {
 	orderParam := strings.ToLower(q.Get("order"))
 	role := sortParam
 	order := orderParam
-	if role == "" && orderParam != "" && orderParam != "asc" && orderParam != "desc" {
+	if orderParam == "index" {
+		order = ""
+	} else if role == "" && orderParam != "" && orderParam != "asc" && orderParam != "desc" {
 		role = orderParam
 		order = ""
 	}
