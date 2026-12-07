@@ -794,13 +794,12 @@ func ComputeOverviewPeaks(ctx context.Context, path string, ticker Ticker) (*Ove
 	}
 	defer f.Close()
 
-	br := bufio.NewReaderSize(tickReader{f, ticker}, 1<<16)
-	if err := audioheader.SkipID3(br); err != nil {
+	br, kind, err := openSniffedAudio(f, path, ticker)
+	if err != nil {
 		return nil, err
 	}
-	head, _ := br.Peek(12)
-	switch {
-	case len(head) >= 4 && string(head[0:4]) == "fLaC":
+	switch kind {
+	case sniffFLAC:
 		if _, err := f.Seek(0, io.SeekStart); err != nil {
 			return nil, err
 		}
@@ -812,19 +811,14 @@ func ComputeOverviewPeaks(ctx context.Context, path string, ticker Ticker) (*Ove
 			return nil, err
 		}
 		return computeFLACPeaksSlow(f, ticker)
-	case len(head) >= 12 && string(head[0:4]) == "RIFF" && string(head[8:12]) == "WAVE":
+	case sniffWAV:
 		return computeWAVPeaks(br, ticker)
-	case len(head) >= 4 && string(head[0:4]) == "OggS":
+	case sniffOgg:
 		return computeOggPeaks(br, ticker)
-	case len(head) >= 12 && string(head[4:8]) == "ftyp":
+	case sniffMP4, sniffADTS:
 		return nil, ErrUnsupportedOverviewFormat
-	case len(head) >= 2 && head[0] == 0xFF && head[1]&0xF6 == 0xF0:
-		// ADTS AAC sync word (layer bits == 00)
-		return nil, ErrUnsupportedOverviewFormat
-	case len(head) >= 2 && head[0] == 0xFF && head[1]&0xE0 == 0xE0:
+	case sniffMP3Sync:
 		return computeMP3Peaks(br, ticker)
-	case strings.EqualFold(filepath.Ext(path), ".mp4") || strings.EqualFold(filepath.Ext(path), ".m4a") || strings.EqualFold(filepath.Ext(path), ".aac"):
-		return nil, ErrUnsupportedOverviewFormat
 	default:
 		return nil, ErrUnsupportedOverviewFormat
 	}
