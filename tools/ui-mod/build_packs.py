@@ -1414,6 +1414,7 @@ SERVICES_MAIN = """
 	readonly property bool scHasAutoLoopKnob: typeof Config !== "undefined" && Config && Config.device && Config.device.hasAutoLoopKnob !== undefined ? !!Config.device.hasAutoLoopKnob : ["NH08", "NH08S", "NH10"].indexOf(scBoard) < 0
 	readonly property bool scIsMixstream: typeof Config !== "undefined" && Config && Config.audio && Config.audio.fx && Config.audio.fx.hasNHFx !== undefined ? !!Config.audio.fx.hasNHFx : ["NH08", "NH08S", "NH10"].indexOf(scBoard) >= 0
 	readonly property bool scHasStemsEq: scHasMixer && (typeof Config !== "undefined" && Config && Config.audio ? !!Config.audio.hasStemsLevel : false)
+	readonly property bool scHasParameterButtons: scBoard === "" || ["JP07", "JP08", "JP13", "JP14", "JC11", "JC11S", "JC16", "JC20", "JP20", "JP21", "JP24", "RMZ2"].indexOf(scBoard) >= 0
 	readonly property bool scIsAZ04: ["JP24", "RMZ2"].indexOf(scBoard) >= 0
 	readonly property bool scHasJogWheel: !scIsPlayerBoard && !(typeof Config !== "undefined" && Config && Config.device && Config.device.hasMotorizedPlatters) && ["JP08", "JP14", "RMZ2"].indexOf(scBoard) < 0
 	readonly property var scTransitionFxView: typeof PlanckGUI !== "undefined" && PlanckGUI && PlanckGUI.views ? (PlanckGUI.views.transitionFx || null) : null
@@ -9004,7 +9005,7 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 """
     + switch_entry("Fader Echo", "scUpfaderEcho", "upfaderEcho", '\t\t\tvisible: root.scHasMixer && !root.scHasStockTransitionTile && !root.scHasHardwareFaderFxButtons && !root.scOff("dsp-guards")\n')
     + switch_entry("Stems EQ Mode", "scStemsEqMode", "stemsEqMode", '\t\t\tvisible: root.scHasStemsEq && !root.scOff("stems-eq")\n')
-    + switch_entry("Hot Cue Parameter Arrows", "scHotCueParameterStems", "hotCueParameterStems", '\t\t\tvisible: root.scHasStemsEq && !root.scOff("stems-eq")\n') + """
+    + switch_entry("Hot Cue Parameter Arrows", "scHotCueParameterStems", "hotCueParameterStems", '\t\t\tvisible: root.scHasParameterButtons\n') + """
 		EntryBase.ListEntry {
 			text: "Color FX Button"
 			// Always offered with Color FX: Per Sweep FX needs no global style. Only the Sweep FX buttons the board has (scCfxSlotIds); a saved
@@ -14062,17 +14063,22 @@ def edits(dev: bool):
         '        if (!scGlobalConfig.pHotCueParameterStems || !scGlobalConfig.pHotCueParameterStems.translator)\n'
         '            scGlobalConfig.pHotCueParameterStems = Planck.getProperty("/GUI/Scripted/EngineXHotCueParameterStems")\n'
         '        const t = scGlobalConfig.pHotCueParameterStems && scGlobalConfig.pHotCueParameterStems.translator\n'
-        '        return !!(t && t.value > 0.75)\n'
+        '        return t && t.value !== undefined ? t.value > 0.75 : !!scGlobalConfig.scHotCueParameterStems\n'
         '    }\n'
-        '    function scParameterPress(deckName) {\n'
-        '        scGlobalConfig.scParameterState[String(deckName || "")] = {held: true, pad: false}\n'
+        '    function scParameterKey(deckName, direction) {\n'
+        '        return String(deckName || "") + ":" + String(direction || "")\n'
+        '    }\n'
+        '    function scParameterPress(deckName, direction) {\n'
+        '        scGlobalConfig.scParameterState[scGlobalConfig.scParameterKey(deckName, direction)] = {held: true, pad: false}\n'
         '    }\n'
         '    function scParameterPadPress(deckName) {\n'
-        '        const state = scGlobalConfig.scParameterState[String(deckName || "")]\n'
-        '        if (state && state.held) state.pad = true\n'
+        '        const prefix = String(deckName || "") + ":"\n'
+        '        for (const key in scGlobalConfig.scParameterState) {\n'
+        '            if (key.indexOf(prefix) === 0 && scGlobalConfig.scParameterState[key].held) scGlobalConfig.scParameterState[key].pad = true\n'
+        '        }\n'
         '    }\n'
-        '    function scParameterRelease(deckName) {\n'
-        '        const key = String(deckName || "")\n'
+        '    function scParameterRelease(deckName, direction) {\n'
+        '        const key = scGlobalConfig.scParameterKey(deckName, direction)\n'
         '        const state = scGlobalConfig.scParameterState[key]\n'
         '        delete scGlobalConfig.scParameterState[key]\n'
         '        return !!(state && state.held && !state.pad)\n'
@@ -14423,18 +14429,32 @@ def edits(dev: bool):
         '                    function setValue(channel, value, assignmentEnabled) {\n',
         '                    function setValue(channel, value, assignmentEnabled) {\n'
         '                        if (value > 0 && assignmentEnabled && globalConfig.scParameterPress) {\n'
-        '                            globalConfig.scParameterPress(deckConfig.name)\n'
-        '                        } else if (value <= 0 && globalConfig.scParameterRelease) {\n'
-        '                            const bareRelease = globalConfig.scParameterRelease(deckConfig.name)\n'
-        '                            const pStemmed = Planck.getProperty(deckConfig.activeDeckTrackPath + "Stemmed")\n'
-        '                            if (bareRelease && globalConfig.scHotCueParameterStemsEnabled &&\n'
-        '                                globalConfig.scHotCueParameterStemsEnabled() &&\n'
-        '                                deckConfig.padsMode === "CUES" && pStemmed && pStemmed.translator &&\n'
-        '                                pStemmed.translator.state && pStemOverride && pStemOverride.translator) {\n'
-        '                                pStemOverride.translator.state = true\n'
-        '                                return\n'
+        '                            globalConfig.scParameterPress(deckConfig.name, model.direction)\n'
+        '                        }\n'
+        '                        let hotCueStemRelease = false\n'
+        '                        if (value <= 0 && globalConfig.scParameterRelease) {\n'
+        '                            const bareRelease = globalConfig.scParameterRelease(deckConfig.name, model.direction)\n'
+        '                            if (assignmentEnabled && bareRelease && globalConfig.scHotCueParameterStemsEnabled &&\n'
+        '                                globalConfig.scHotCueParameterStemsEnabled() && deckConfig.padsMode === "CUES") {\n'
+        '                                const pStemmed = Planck.getProperty(deckConfig.activeDeckTrackPath + "Stemmed")\n'
+        '                                hotCueStemRelease = !!(pStemmed && pStemmed.translator && pStemmed.translator.state &&\n'
+        '                                    pStemOverride && pStemOverride.translator)\n'
         '                            }\n'
+        '                        }\n'
+        '                        if ((deckConfig.padsModeIsLoop || !value) && model.loopModeTarget) {\n'
+        '                            parameterAssignment.loopModeAction.setValue(channel, value, assignmentEnabled)\n'
+        '                            if (hotCueStemRelease) pStemOverride.translator.state = true\n'
+        '                            return\n'
+        '                        }\n'
+        '                        if (hotCueStemRelease) {\n'
+        '                            pStemOverride.translator.state = true\n'
+        '                            return\n'
         '                        }\n'),
+        ('                        if ((deckConfig.padsModeIsLoop || !value) && model.loopModeTarget) {\n'
+         '                            parameterAssignment.loopModeAction.setValue(channel, value, assignmentEnabled)\n'
+         '                            return\n'
+         '                        }\n',
+         ''),
     ]
     pad_brt = '    scBrightness: typeof globalConfig !== "undefined" && globalConfig && globalConfig.scPadBrightness ? globalConfig.scPadBrightness : 1\n'
     # #135: Swap Loop / Beat Jump: the Auto Loop knob beat-jumps unshifted and resizes the loop with Shift.

@@ -19293,30 +19293,58 @@ console.log('OK');
         gcfg = self.read_en(self.CS + "GlobalAssignmentConfig.qml")
         main = self.read_en("Skins/Embedded/EmbeddedMain.qml")
         self.assertIn("property bool scHotCueParameterStems: false", main)
+        self.assertIn("readonly property bool scHasParameterButtons:", main)
+        self.assertIn('["JP07", "JP08", "JP13", "JP14", "JC11", "JC11S", "JC16", "JC20", "JP20", "JP21", "JP24", "RMZ2"]', main)
+        self.assertIn('visible: root.scHasParameterButtons', bp.PLAYBACK_ENTRIES)
         self.assertIn('key === "hot_cue_parameter_stems"', main)
         self.assertIn('key === "hotCueParameterStems"', main)
         self.assertIn('root.scCall("hotCueParameterStems=" + (root.scHotCueParameterStems ? 0 : 1))', bp.PLAYBACK_ENTRIES)
         i18n = {row[0]: row for row in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if row and not row.startswith("#") for row in [row.split("\t")]}
         self.assertEqual(len(i18n["Hot Cue Parameter Arrows"]), 4)
-        self.assertIn("globalConfig.scParameterPress(deckConfig.name)", parameter)
-        self.assertIn("globalConfig.scParameterRelease(deckConfig.name)", parameter)
+        self.assertIn("globalConfig.scParameterPress(deckConfig.name, model.direction)", parameter)
+        self.assertIn("globalConfig.scParameterRelease(deckConfig.name, model.direction)", parameter)
         self.assertIn("globalConfig.scParameterPadPress(deckConfig.name)", action_pads)
         self.assertIn("deckConfig.padsMode === \"CUES\"", parameter)
+        self.assertIn("assignmentEnabled && bareRelease", parameter)
+        self.assertLess(parameter.index("parameterAssignment.loopModeAction.setValue"), parameter.index("if (hotCueStemRelease)"))
+        key = PlayerBeatJumpPadModeTest.function(gcfg, "scParameterKey")
         press = PlayerBeatJumpPadModeTest.function(gcfg, "scParameterPress")
         pad = PlayerBeatJumpPadModeTest.function(gcfg, "scParameterPadPress")
         release = PlayerBeatJumpPadModeTest.function(gcfg, "scParameterRelease")
+        set_value = PlayerBeatJumpPadModeTest.function(parameter, "setValue")
         script = f"""
 const assert = require('node:assert/strict');
 const scGlobalConfig = {{ scParameterState: {{}} }};
+scGlobalConfig.scParameterKey = eval('(' + {key!r} + ')');
 const press = eval('(' + {press!r} + ')');
 const pad = eval('(' + {pad!r} + ')');
 const release = eval('(' + {release!r} + ')');
-press.call(scGlobalConfig, 'Left');
-assert.equal(release.call(scGlobalConfig, 'Left'), true);
-press.call(scGlobalConfig, 'Left');
+press.call(scGlobalConfig, '', 'Left');
+press.call(scGlobalConfig, '', 'Right');
+assert.equal(release.call(scGlobalConfig, '', 'Left'), true);
+assert.equal(release.call(scGlobalConfig, '', 'Right'), true);
+press.call(scGlobalConfig, 'Left', 'Left');
 pad.call(scGlobalConfig, 'Left');
-assert.equal(release.call(scGlobalConfig, 'Left'), false);
+assert.equal(release.call(scGlobalConfig, 'Left', 'Left'), false);
 assert.deepEqual(scGlobalConfig.scParameterState, {{}});
+function runParameterRelease(assignmentEnabled) {{
+    let cleanup = 0, stems = 0;
+    const pStemmed = {{ translator: {{ state: true }} }};
+    const parameterAssignment = {{ loopModeAction: {{ setValue() {{ cleanup++; }} }} }};
+    const model = {{ direction: 'Left', loopModeTarget: {{}} }};
+    const deckConfig = {{ padsModeIsLoop: false, padsMode: 'CUES', activeDeckTrackPath: '/Engine/Deck1/Track/' }};
+    const globalConfig = {{
+        scParameterRelease() {{ return true; }},
+        scHotCueParameterStemsEnabled() {{ return true; }},
+    }};
+    const Planck = {{ getProperty(path) {{ return path.endsWith('/Stemmed') ? pStemmed : null; }} }};
+    const pStemOverride = {{ translator: {{ set state(v) {{ if (v) stems++; }} }} }};
+    const fn = eval('(' + {set_value!r} + ')');
+    fn.call(null, 1, 0, assignmentEnabled);
+    return {{cleanup, stems}};
+}}
+assert.deepEqual(runParameterRelease(false), {{cleanup: 1, stems: 0}});
+assert.deepEqual(runParameterRelease(true), {{cleanup: 1, stems: 1}});
 """
         result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)

@@ -76,13 +76,14 @@ func currentBuildTag() string {
 // uiCapabilities describes hardware-gated EngineX features derived from the
 // device-tree board prefix (never Engine's Config.device.isPlayer).
 type uiCapabilities struct {
-	Mixer         bool `json:"mixer"`
-	FourDeck      bool `json:"fourDeck"`
-	AutoLoopKnob  bool `json:"autoLoopKnob"`
-	BeatJumpPads  bool `json:"beatJumpPads"`
-	TrackSkipKeys bool `json:"trackSkipKeys"`
-	StemsEq       bool `json:"stemsEq"`
-	LineInAux     bool `json:"lineInAux"`
+	Mixer            bool `json:"mixer"`
+	FourDeck         bool `json:"fourDeck"`
+	AutoLoopKnob     bool `json:"autoLoopKnob"`
+	BeatJumpPads     bool `json:"beatJumpPads"`
+	TrackSkipKeys    bool `json:"trackSkipKeys"`
+	ParameterButtons bool `json:"parameterButtons"`
+	StemsEq          bool `json:"stemsEq"`
+	LineInAux        bool `json:"lineInAux"`
 	// StagelinqTimeout: the StageLinQ peer expiry site the UI hook can lengthen exists
 	// only in the SC LIVE 4's Engine (stagelinq-timeout, test_stagelinq_wlan.c).
 	StagelinqTimeout bool `json:"stagelinqTimeout"`
@@ -95,14 +96,15 @@ type uiCapabilities struct {
 func boardCapabilities(board string) uiCapabilities {
 	if board == "" {
 		return uiCapabilities{
-			Mixer:         true,
-			FourDeck:      true,
-			AutoLoopKnob:  true,
-			TrackSkipKeys: true,
-			StemsEq:       true,
-			RemoteStems:   true,
-			JogWheel:      true,
-			SDHighSpeed:   true,
+			Mixer:            true,
+			FourDeck:         true,
+			AutoLoopKnob:     true,
+			TrackSkipKeys:    true,
+			ParameterButtons: true,
+			StemsEq:          true,
+			RemoteStems:      true,
+			JogWheel:         true,
+			SDHighSpeed:      true,
 		}
 	}
 	isPlayer := playerBoards[board]
@@ -114,6 +116,7 @@ func boardCapabilities(board string) uiCapabilities {
 		AutoLoopKnob:     !isMixstream,
 		BeatJumpPads:     isMixstream,
 		TrackSkipKeys:    !noTrackSkipKeyBoards[board],
+		ParameterButtons: parameterButtonBoards[board],
 		StemsEq:          !isPlayer,
 		LineInAux:        board == "SCLIVE4",
 		StagelinqTimeout: board == "SCLIVE4",
