@@ -327,18 +327,28 @@ type AppleMusicAudio struct {
 	Lossless   bool
 }
 
+// AppleMusicStream is the helper's file response. A helper may expose the
+// response before the file is complete, so callers can consume the body while
+// retaining the content length for completeness validation.
+type AppleMusicStream struct {
+	Body       io.ReadCloser
+	Size       int64
+	SampleRate int
+	Channels   int
+	Bits       int
+	Lossless   bool
+}
+
 func (a *AppleMusic) Download(ctx context.Context, t Track) (*AppleMusicAudio, error) {
 	return a.DownloadTo(ctx, t, "", "")
 }
 
-// DownloadTo writes on the destination filesystem and publishes only a complete file.
-func (a *AppleMusic) DownloadTo(ctx context.Context, t Track, dstDir, name string) (*AppleMusicAudio, error) {
+// OpenDownload asks the helper for a track and opens its file response. The
+// response can be progressive when the helper is still decoding the source.
+func (a *AppleMusic) OpenDownload(ctx context.Context, t Track) (*AppleMusicStream, error) {
 	cfg := a.HelperConfig()
 	if cfg.URL == "" {
 		return nil, errors.New("applemusic: download helper is not configured")
-	}
-	if dstDir != "" && (name == "" || name == "." || name == ".." || filepath.Base(name) != name || strings.ContainsAny(name, `/\`)) {
-		return nil, errors.New("applemusic: invalid cache name")
 	}
 	songID := t.CatalogID
 	if songID == "" {
@@ -361,7 +371,6 @@ func (a *AppleMusic) DownloadTo(ctx context.Context, t Track, dstDir, name strin
 	if hc == nil {
 		hc = &http.Client{Timeout: 5 * time.Minute}
 	}
-	// Never forward the helper credential across redirects.
 	copyClient := *hc
 	copyClient.CheckRedirect = func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }
 	hc = &copyClient
@@ -386,7 +395,7 @@ func (a *AppleMusic) DownloadTo(ctx context.Context, t Track, dstDir, name strin
 		return nil, errors.New("applemusic: download helper unreachable")
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
+	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("applemusic: download helper HTTP %d", resp.StatusCode)
 	}
 	var out struct {
@@ -410,8 +419,7 @@ func (a *AppleMusic) DownloadTo(ctx context.Context, t Track, dstDir, name strin
 	if file.Scheme != base.Scheme || file.Host != base.Host || file.User != nil {
 		return nil, errors.New("applemusic: helper file must use the configured helper origin")
 	}
-	fileURL := file.String()
-	freq, err := http.NewRequestWithContext(ctx, "GET", fileURL, nil)
+	freq, err := http.NewRequestWithContext(ctx, "GET", file.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -422,10 +430,23 @@ func (a *AppleMusic) DownloadTo(ctx context.Context, t Track, dstDir, name strin
 	if err != nil {
 		return nil, errors.New("applemusic: helper file unreachable")
 	}
-	defer fresp.Body.Close()
-	if fresp.StatusCode != 200 {
+	if fresp.StatusCode != http.StatusOK {
+		fresp.Body.Close()
 		return nil, fmt.Errorf("applemusic: helper file HTTP %d", fresp.StatusCode)
 	}
+	return &AppleMusicStream{Body: fresp.Body, Size: fresp.ContentLength, SampleRate: out.Quality.SampleRate, Channels: out.Quality.Channels, Bits: out.Quality.Bits, Lossless: out.Quality.Lossless}, nil
+}
+
+// DownloadTo writes on the destination filesystem and publishes only a complete file.
+func (a *AppleMusic) DownloadTo(ctx context.Context, t Track, dstDir, name string) (*AppleMusicAudio, error) {
+	if dstDir != "" && (name == "" || name == "." || name == ".." || filepath.Base(name) != name || strings.ContainsAny(name, `/\`)) {
+		return nil, errors.New("applemusic: invalid cache name")
+	}
+	stream, err := a.OpenDownload(ctx, t)
+	if err != nil {
+		return nil, err
+	}
+	defer stream.Body.Close()
 	if dstDir != "" {
 		if err := os.MkdirAll(dstDir, 0o755); err != nil {
 			return nil, err
@@ -442,7 +463,7 @@ func (a *AppleMusic) DownloadTo(ctx context.Context, t Track, dstDir, name strin
 		finalName = filepath.Join(dstDir, name+".flac")
 	}
 	var size int64
-	if size, err = io.Copy(f, io.LimitReader(fresp.Body, (1<<30)+1)); err == nil {
+	if size, err = io.Copy(f, io.LimitReader(stream.Body, (1<<30)+1)); err == nil {
 		err = f.Sync()
 	}
 	if closeErr := f.Close(); err == nil {
@@ -450,6 +471,9 @@ func (a *AppleMusic) DownloadTo(ctx context.Context, t Track, dstDir, name strin
 	}
 	if err == nil && size > 1<<30 {
 		err = errors.New("applemusic: helper file exceeds size limit")
+	}
+	if err == nil && stream.Size >= 0 && size != stream.Size {
+		err = io.ErrUnexpectedEOF
 	}
 	if err == nil && ctx.Err() != nil {
 		err = ctx.Err()
@@ -475,7 +499,7 @@ func (a *AppleMusic) DownloadTo(ctx context.Context, t Track, dstDir, name strin
 		}
 		finalName = keep
 	}
-	return &AppleMusicAudio{Path: finalName, SampleRate: out.Quality.SampleRate, Channels: out.Quality.Channels, Bits: out.Quality.Bits, Lossless: out.Quality.Lossless}, nil
+	return &AppleMusicAudio{Path: finalName, SampleRate: stream.SampleRate, Channels: stream.Channels, Bits: stream.Bits, Lossless: stream.Lossless}, nil
 }
 
 // Ready reports whether there is anything to show: a link, a library login, or an active helper session.

@@ -2868,7 +2868,8 @@ func (g *tidalGateway) streamTarget(r *http.Request, id int64, ref trackRef) (ad
 }
 
 // Spotify defers a cold match to the media request to preserve #269 carrier
-// isolation. Other variable-codec sources download before returning a manifest.
+// isolation. Apple Music has a fixed FLAC carrier and can stream its cold body
+// progressively. Other variable-codec sources download before returning a manifest.
 // fetchFailStatus: a NAS track listed before the NAS changed is gone (#335).
 func fetchFailStatus(err error) int {
 	if errors.Is(err, errNASChanged) || errors.Is(err, errServerGone) {
@@ -2894,7 +2895,7 @@ func (g *tidalGateway) knownCodecAt(w http.ResponseWriter, r *http.Request, id i
 	if g.pause != nil {
 		g.pause("codec")
 	}
-	if ref.file != "" || ref.track.Provider == "spotify" || j == nil {
+	if ref.file != "" || ref.track.Provider == "spotify" || ref.track.Provider == "applemusic" || j == nil {
 		return true
 	}
 	if local := j.FileAt(ref.track, ref.gen); local != "" {
@@ -3289,6 +3290,47 @@ func (g *tidalGateway) stream(w http.ResponseWriter, r *http.Request) {
 	}
 	// A first play waits for Deemix; lift the server's 2-minute write limit.
 	http.NewResponseController(w).SetWriteDeadline(time.Time{})
+	if ref.track.Provider == "applemusic" && r.Header.Get("Range") == "" {
+		w.Header().Set("Content-Type", "audio/flac")
+		wrote := false
+		flush := func() {
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+		}
+		write := func(chunk []byte) error {
+			if r.Context().Err() != nil {
+				return r.Context().Err()
+			}
+			n, err := w.Write(chunk)
+			if n > 0 {
+				wrote = true
+			}
+			return err
+		}
+		p, err := g.s.jobs.StreamAppleMusic(r.Context(), ref.session, ref.track, ref.guest, ref.gen, write, flush)
+		if err != nil {
+			log.Printf("stream-sync: load track=%d provider=%s step=stream result=failed elapsed=%s canceled=%t error_type=%T", id, ref.track.Provider, time.Since(started).Round(time.Millisecond), r.Context().Err() != nil, err)
+			if wrote {
+				return
+			}
+			fail(w, fetchFailStatus(err), err)
+			return
+		}
+		if !wrote {
+			w.Header().Set("Content-Type", streamAudioMIME(p))
+			http.ServeFile(w, r, p)
+		}
+		log.Printf("stream-sync: load track=%d provider=%s step=stream result=ready elapsed=%s canceled=%t mime=%s", id, ref.track.Provider, time.Since(started).Round(time.Millisecond), r.Context().Err() != nil, w.Header().Get("Content-Type"))
+		g.s.enqueueStreamOverviewStep(id, ref.track.Provider, p, fmt.Sprintf("streaming://TIDAL/Track/%d", id), "stream")
+		g.s.recordOfflineTrack(ref.track, p)
+		if g.coverStaged(id) {
+			touchCoverLoading()
+		} else {
+			g.stageAlbumArtLater(id, ref.track)
+		}
+		return
+	}
 	p, err := g.s.jobs.FetchAt(r.Context(), ref.session, ref.track, ref.guest, ref.gen)
 	if err != nil {
 		log.Printf("stream-sync: load track=%d provider=%s step=stream result=failed elapsed=%s canceled=%t error_type=%T", id, ref.track.Provider, time.Since(started).Round(time.Millisecond), r.Context().Err() != nil, err)

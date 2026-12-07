@@ -57,6 +57,9 @@ var shadowDataRoot, shadowMediaRoot, shadowBeaconOn = "/data", "/media", true
 
 // deckState is one deck as a shadow deck follows it.
 type deckState struct {
+	// Receiver-only: this composed lane is an empty player layer, not an idle CDJ
+	// or a loaded player whose renderer stripped the source path/key.
+	emptyPeer    bool
 	baseKey      string  // source-only file identity; Key also identifies the loaded session
 	Deck         int     `json:"deck"`
 	Src          int     `json:"src,omitempty"`  // shadow deck in another slot than the source's own deck number (#160): that number, by which stock's position mirror names it
@@ -1981,7 +1984,8 @@ func (sh *shadowState) takePeer(ip string, decks []deckState, now time.Time) {
 		if d.Scratch {
 			p.refAt = time.Time{}
 		}
-		if ok && samePeerPictureWithDrift(old, d, now, driftMS) {
+		if ok && samePeerPictureWithDrift(old, d, now, driftMS) &&
+			(!sh.askConsole.Load() || old.emptyConsoleLane() == p.emptyConsoleLane()) {
 			p.anchorPos, p.anchorAt, p.refPos, p.refAt = old.anchorPos, old.anchorAt, old.refPos, old.refAt
 			if d.Phase != nil && rawPhaseAge == 0 && !old.phaseAt.IsZero() {
 				p.phaseAt = old.phaseAt
@@ -3567,7 +3571,7 @@ func (s *Server) shadowGet(w http.ResponseWriter, r *http.Request) {
 	// The peer version alone says nothing about copy readiness, retries, or
 	// extrapolation. Skip only empty Engine slots after the client applied one.
 	if role != "" && v.ShadowMode != "cdj" && !debug && !metaOnly && !slices.ContainsFunc(out, func(d deckState) bool {
-		return d.Link == "" || d.Path != "" || d.ID != "" || d.Loading || d.Playing ||
+		return d.Console > 0 || d.Link == "" || d.Path != "" || d.ID != "" || d.Loading || d.Playing ||
 			d.ShadowMaster != 0 || d.Master != nil && *d.Master || d.LineIn
 	}) {
 		if seenErr == nil && seen > 0 && ver == seen && query.Get("idle") == "1" {
@@ -3622,7 +3626,11 @@ func (s *Server) shadowComposeMode(mode, role string, now time.Time, lines ...[]
 	out := s.shadowComposeModeBase(mode, role, now, lines...)
 	if lanes := s.consoleLanes(role, out, now); len(lanes) > 0 { // the row Show Console: after everyone else is placed
 		for _, l := range lanes {
-			out = append(out, l.d)
+			if i := slices.IndexFunc(out, func(d deckState) bool { return d.Deck == l.d.Deck }); i >= 0 {
+				out[i] = l.d // the layout lends this empty player layer; never emit two owners
+			} else {
+				out = append(out, l.d)
+			}
 		}
 		slices.SortFunc(out, func(a, b deckState) int { return a.Deck - b.Deck })
 	}
@@ -3754,6 +3762,7 @@ func (s *Server) shadowLegacy(role string, now time.Time, all bool, lines ...[]i
 			continue
 		}
 		d := p.deckState
+		d.emptyPeer = p.emptyConsoleLane()
 		d.Player, d.Model = 0, "" // only a console's Line In lane uses them
 		d.Src = 0
 		if d.Deck != deck {
@@ -3923,6 +3932,12 @@ func liveCDJs(devices []prolink.Device, now time.Time) []prolink.Device {
 
 func peerDeckLoaded(p peerDeck) bool {
 	return p.Net != "" || p.Key != "" || p.Playing || p.Title != "" || p.Loading
+}
+
+// Classify the raw advertised deck, before either renderer rewrites its fields.
+func (p peerDeck) emptyConsoleLane() bool {
+	return !peerDeckLoaded(p) && !p.SongLoading && !p.MetadataOnly && !p.Cue && !p.Scratch &&
+		p.DurationMS == 0 && p.Name == "" && p.Artist == "" && p.StreamURI == ""
 }
 
 func cdjLoaded(dev prolink.Device) bool {

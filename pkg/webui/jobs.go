@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"math"
 	"os"
@@ -83,7 +84,7 @@ type Jobs struct {
 	results     map[string]*analyzer.Result
 	resultOrder []string
 	files       map[string]fetched
-	fetches     map[string]chan struct{}
+	fetches     map[string]*downloadFlight
 	// sources maps trackKey to the file name it was saved as, kept on disk so a
 	// restart finds a Spotify/TIDAL track's Deezer file without asking Deezer.
 	sources map[string]string
@@ -132,12 +133,18 @@ type fetched struct {
 	dl      *deemixclient.Download
 }
 
+type downloadFlight struct {
+	done chan struct{}
+	path string
+	err  error
+}
+
 func NewJobs(p Pipeline) *Jobs {
 	if p.Guard == nil {
 		p.Guard = resourceguard.New(resourceguard.DefaultConfig())
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	j := &Jobs{p: p, ctx: ctx, cancel: cancel, queue: make(chan string, 16), done: make(chan struct{}), items: make(map[string]Job), results: make(map[string]*analyzer.Result), files: make(map[string]fetched), fetches: make(map[string]chan struct{}), queued: make(map[string]bool)}
+	j := &Jobs{p: p, ctx: ctx, cancel: cancel, queue: make(chan string, 16), done: make(chan struct{}), items: make(map[string]Job), results: make(map[string]*analyzer.Result), files: make(map[string]fetched), fetches: make(map[string]*downloadFlight), queued: make(map[string]bool)}
 	go j.worker()
 	return j
 }
@@ -557,7 +564,204 @@ func (j *Jobs) FetchNoImport(wait context.Context, t providers.Track) (string, e
 	return j.fetchAt(wait, "", t, false, j.NASGen(), true)
 }
 
-func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, guest bool, gen uint64, skipImport bool) (string, error) {
+// StreamAppleMusic streams a helper response to write while atomically filling
+// the normal Apple Music cache. A second caller joins the same flight and gets
+// the completed path, so only one helper download can exist for a track.
+func (j *Jobs) StreamAppleMusic(wait context.Context, session string, t providers.Track, guest bool, gen uint64, write func([]byte) error, flush func()) (string, error) {
+	if j.p.Deemix == nil {
+		return "", errors.New("pipeline is not configured")
+	}
+	key := trackKey(t)
+	j.FileAt(t, gen) // prime a finished file saved before this request
+	var ownerFlight *downloadFlight
+	for {
+		j.mu.Lock()
+		f, done := j.files[key]
+		flight, ok := j.fetches[key]
+		if !ok && !done {
+			flight = &downloadFlight{done: make(chan struct{})}
+			j.fetches[key] = flight
+		}
+		j.mu.Unlock()
+		if done {
+			if st, err := os.Stat(f.dl.Path); err == nil && st.Mode().IsRegular() {
+				if !j.queueImport(session, t, guest, f, gen) {
+					return "", errNASChanged
+				}
+				return f.dl.Path, nil
+			}
+			j.mu.Lock()
+			if j.files[key].dl == f.dl {
+				delete(j.files, key)
+			}
+			j.mu.Unlock()
+			continue
+		}
+		if !ok {
+			ownerFlight = flight
+			break
+		}
+		if j.pause != nil {
+			j.pause("wait")
+		}
+		select {
+		case <-flight.done:
+			if j.pause != nil {
+				j.pause("woke")
+			}
+			if flight.err != nil {
+				return "", flight.err
+			}
+		case <-wait.Done():
+			return "", wait.Err()
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(j.ctx, j.timeout())
+	defer cancel()
+	finish := func(path string, err error) (string, error) {
+		j.mu.Lock()
+		ownerFlight.path, ownerFlight.err = path, err
+		if j.fetches[key] == ownerFlight {
+			close(ownerFlight.done)
+			delete(j.fetches, key)
+		}
+		j.mu.Unlock()
+		return path, err
+	}
+	var lookup func() *providers.AppleMusic
+	j.mu.Lock()
+	lookup = j.applemusic
+	j.mu.Unlock()
+	if lookup == nil {
+		return finish("", errors.New("applemusic: download helper is not configured"))
+	}
+	am := lookup()
+	if am == nil {
+		return finish("", errors.New("applemusic: download helper is not configured"))
+	}
+	stream, err := am.OpenDownload(ctx, t)
+	if err != nil {
+		return finish("", err)
+	}
+	defer stream.Body.Close()
+	name := "applemusic-" + t.ID
+	if name == "applemusic-" || filepath.Base(name) != name || strings.ContainsAny(name, `/\\`) {
+		return finish("", errors.New("applemusic: invalid cache name"))
+	}
+	if err := os.MkdirAll(j.p.Deemix.DownloadDir, 0o755); err != nil {
+		return finish("", err)
+	}
+	file, err := os.CreateTemp(j.p.Deemix.DownloadDir, ".part-am-*.flac")
+	if err != nil {
+		return finish("", err)
+	}
+	tempName := file.Name()
+	defer os.Remove(tempName)
+	clientOpen := true
+	var size int64
+	buf := make([]byte, 32<<10)
+	header := make([]byte, 0, 4)
+	validated := false
+	emit := func(chunk []byte) error {
+		if !validated {
+			header = append(header, chunk...)
+			if len(header) < 4 {
+				return nil
+			}
+			if string(header[:4]) != "fLaC" {
+				return errors.New("applemusic: helper stream is not FLAC")
+			}
+			validated = true
+			chunk = header
+		}
+		if clientOpen && write != nil {
+			if err := write(chunk); err != nil {
+				clientOpen = false
+			}
+			if clientOpen && flush != nil {
+				flush()
+			}
+		}
+		return nil
+	}
+	for {
+		n, readErr := stream.Body.Read(buf)
+		if n > 0 {
+			if _, err := file.Write(buf[:n]); err != nil {
+				file.Close()
+				return finish("", err)
+			}
+			size += int64(n)
+			if size > 1<<30 {
+				file.Close()
+				return finish("", errors.New("applemusic: helper file exceeds size limit"))
+			}
+			if err := emit(buf[:n]); err != nil {
+				file.Close()
+				return finish("", err)
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			file.Close()
+			return finish("", readErr)
+		}
+	}
+	if !validated {
+		file.Close()
+		return finish("", errors.New("applemusic: helper stream has no FLAC header"))
+	}
+	if stream.Size >= 0 && size != stream.Size {
+		file.Close()
+		return finish("", io.ErrUnexpectedEOF)
+	}
+	if err := file.Sync(); err != nil {
+		file.Close()
+		return finish("", err)
+	}
+	if err := file.Close(); err != nil {
+		return finish("", err)
+	}
+	quality, err := deemixclient.Inspect(tempName)
+	if err != nil {
+		return finish("", err)
+	}
+	if quality.Format != "flac" {
+		return finish("", errors.New("applemusic: helper stream is not FLAC"))
+	}
+	dl := &deemixclient.Download{Path: tempName, Quality: quality}
+	j.tagDownload(t, t, dl)
+	j.addCover(ctx, t, dl)
+	chmodErr := chmodStreamPerm(tempName, 0o644)
+	if chmodErr != nil {
+		return finish("", chmodErr)
+	}
+	finalName := filepath.Join(j.p.Deemix.DownloadDir, name+".flac")
+	if err := os.Rename(tempName, finalName); err != nil {
+		return finish("", err)
+	}
+	dl.Path = finalName
+	j.p.Deemix.Trim(finalName)
+	if !j.putFileIfGen(key, fetched{t, dl}, gen) {
+		_ = os.Remove(finalName)
+		return finish("", errNASChanged)
+	}
+	if !j.queueImport(session, t, guest, fetched{t, dl}, gen) {
+		return finish("", errNASChanged)
+	}
+	j.mu.Lock()
+	cb := j.onFetched
+	j.mu.Unlock()
+	if cb != nil {
+		cb(t, finalName)
+	}
+	return finish(finalName, nil)
+}
+
+func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, guest bool, gen uint64, skipImport bool) (result string, resultErr error) {
 	if j.p.Catalog == nil || j.p.Deemix == nil {
 		return "", errors.New("pipeline is not configured")
 	}
@@ -567,6 +771,7 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 	key := trackKey(t)
 	j.File(t) // loads a download saved before a restart
 	j.dropUnusable(t)
+	var ownerFlight *downloadFlight
 	for {
 		// Check the cache and claim the download under one lock so a fetch
 		// finishing in between cannot trigger a second download.
@@ -575,7 +780,8 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 		f, done := j.files[key]
 		busy, ok := j.fetches[key]
 		if !ok && !done && !moved {
-			j.fetches[key] = make(chan struct{})
+			busy = &downloadFlight{done: make(chan struct{})}
+			j.fetches[key] = busy
 		}
 		j.mu.Unlock()
 		if moved {
@@ -596,15 +802,19 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 			continue
 		}
 		if !ok {
+			ownerFlight = busy
 			break
 		}
 		if j.pause != nil {
 			j.pause("wait")
 		}
 		select {
-		case <-busy:
+		case <-busy.done:
 			if j.pause != nil {
 				j.pause("woke")
+			}
+			if busy.err != nil {
+				return "", busy.err
 			}
 		case <-wait.Done():
 			return "", wait.Err()
@@ -612,8 +822,11 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 	}
 	defer func() {
 		j.mu.Lock()
-		close(j.fetches[key])
-		delete(j.fetches, key)
+		ownerFlight.path, ownerFlight.err = result, resultErr
+		if j.fetches[key] == ownerFlight {
+			close(ownerFlight.done)
+			delete(j.fetches, key)
+		}
 		j.mu.Unlock()
 	}()
 	ctx, cancel := context.WithTimeout(j.ctx, j.timeout())
