@@ -511,17 +511,17 @@ func chooseLAN(ctx context.Context, cached string, skip func(endpoint string) bo
 	if cached != "" {
 		st, ok = lanHealth(ctx, cached, timeout)
 	}
-	if ok && st.Backend == Neural {
+	if ok && IsNeural(st.Backend) {
 		return st, true
 	}
 	_ = discoverLANServers(ctx, timeout, func(endpoint string, _ Beacon) bool {
 		if (skip != nil && skip(endpoint)) || (ok && sameEndpoint(endpoint, st.Endpoint)) {
 			return false
 		}
-		if got, up := lanHealth(ctx, endpoint, timeout); up && (!ok || got.Backend == Neural) {
+		if got, up := lanHealth(ctx, endpoint, timeout); up && (!ok || IsNeural(got.Backend)) {
 			st, ok = got, true
 		}
-		return ok && st.Backend == Neural
+		return ok && IsNeural(st.Backend)
 	})
 	return st, ok
 }

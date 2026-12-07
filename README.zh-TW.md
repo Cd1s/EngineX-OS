@@ -254,3 +254,5 @@
 <div align="center">
 <sub>GPL-3.0-or-later · EngineX OS 是獨立的開源專案，與 inMusic Brands、Denon DJ、Numark 或 Rane 無關。本儲存庫不散佈任何受版權保護的原廠韌體二進位檔案。</sub>
 </div>
+
+官方 Engine DJ Stems 可由使用者自行安裝 Engine DJ Desktop 後帶入，並透過 Switch Mode 即時切換。詳見 [tools/stems/README.md](tools/stems/README.md) 與 [deploy/stems/README.md](deploy/stems/README.md)。EngineX 不打包或下載專有 Stems 檔案。

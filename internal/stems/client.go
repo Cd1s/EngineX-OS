@@ -25,6 +25,14 @@ import (
 // measured better than a renderer's hpss (#238).
 const Neural = "htdemucs"
 
+// OfficialEngine is the user-supplied official Engine DJ / Engine OS stems processor.
+const OfficialEngine = "engine"
+
+// IsNeural reports whether a renderer provides high-quality neural/official stems.
+func IsNeural(backend string) bool {
+	return backend == Neural || backend == OfficialEngine
+}
+
 // Offer describes what a remote renderer advertises on /healthz.
 type Offer struct {
 	Backend string

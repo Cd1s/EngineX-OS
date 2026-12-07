@@ -48,3 +48,37 @@ The deck defaults to `Official (Engine)` after installation. On supported 64-bit
    - **Windows（PowerShell）**：`powershell -ExecutionPolicy Bypass -File .\stems\run-home-worker.ps1`
    - *（可選輕量頻譜模式，免裝 PyTorch）*：在指令末尾加上 `hpss`。它是基礎音質，不是神經網路。EngineX OS 5.3.0.5 及以後的播放機不會使用它：播放機自己的分離在我們的測試裡得分更高，所以改由播放機本機分軌，並在 Stems 狀態列寫明。
 3. `htdemucs` 建議使用顯示卡（NVIDIA CUDA 或 Apple Silicon）；沒有顯示卡時以 CPU 執行，耗時更長。`--engine mlx` 需要 Apple Silicon macOS 以及 `demucs-mlx`、`mlx` 套件。
+
+## Official Engine DJ Stems (bring your own)
+
+EngineX OS can relay the official Engine DJ Desktop / Engine OS `stems-processor` in `engine` mode. EngineX never bundles, downloads, or distributes inMusic or zplane binaries or model weights. Install Engine DJ Desktop yourself from the official Engine DJ site, open its Stems settings, and let it obtain the Stems model. The processor is normally found at these local paths.
+
+- macOS: `~/Library/Application Support/AIR Music Technology/EnginePrime/bin/stems-processor` or the adjacent `EnginePrime/stems-processor` path.
+- Windows: `%LOCALAPPDATA%\AIR Music Technology\EnginePrime\bin\stems-processor.exe` or the adjacent `EnginePrime\stems-processor.exe` path.
+- Linux server: copy your own executable and sibling libraries into `/opt/enginex-stems/engine-native/bin/`.
+
+Run `./run-home-worker.sh engine --engine-stems-bin /path/to/stems-processor`, or use `./run-home-worker.sh --switch` and choose Official Engine DJ Stems. The macOS Finder launcher opens Switch Mode when double-clicked without arguments. Windows uses `-Backend engine -EngineStemsBin C:\path\stems-processor.exe -Switch`. A non-interactive invocation with no arguments remains `demucs` for compatibility.
+
+`engine` keeps Engine's `preparing=initialising`, `session`, and init headers intact. Set `ENGINEX_ENGINE_STEMS_THREADS=0` to leave the official processor's thread setting untouched. Set `ENGINEX_STEMS_AAC=2` only when the local PyAV encoder is available.
+
+### LAN and remote switching
+
+On a LAN, the worker advertises `backend: engine` over UDP 17891 and mDNS. On a remote Linux server, use `sudo bash deploy/one-click-backend.sh --stems engine --engine-stems-bin /path/to/stems-processor` or `--engine-stems-sqsh /path/to/your-local.sqsh.signed`. The `.sqsh.signed` file must be supplied locally and contain an `AZSI` header with SquashFS at the 1024-byte offset. Switch back with `--stems demucs`, `--stems hpss`, or `--stems none`. The native Engine directory stays installed for a later switch back to `engine`.
+
+On the deck, choose `Settings → Services → Stems Processing` or use the `:8080` WebUI. The choices are `Official (Engine)`, `Auto`, `LAN Computer`, `Server`, and `On Deck`.
+
+## 官方 Engine DJ Stems（自带文件）
+
+EngineX OS 支持在 `engine` 模式转发用户自己安装的 Engine DJ Desktop / Engine OS `stems-processor`。EngineX 不打包、下载或分发 inMusic、zplane 二进制文件或模型权重。请自行从官方 Engine DJ 网站安装 Engine DJ Desktop，在其中打开 Stems 设置并取得模型。桌面版通常位于上面列出的 macOS 与 Windows 本地路径。
+
+运行 `./run-home-worker.sh engine --engine-stems-bin /path/to/stems-processor`，或运行 `./run-home-worker.sh --switch` 进入切换菜单。macOS Finder 双击启动器且不带参数时会进入菜单。Windows 使用 `-Backend engine -EngineStemsBin C:\path\stems-processor.exe -Switch`。不带参数的非交互运行仍默认为 `demucs`。
+
+远程 Linux 使用 `sudo bash deploy/one-click-backend.sh --stems engine --engine-stems-bin /path/to/stems-processor` 或本地 `--engine-stems-sqsh /path/to/your-local.sqsh.signed`，也可以切回 `demucs`、`hpss` 或 `none`。碟机可在 `设置 → 服务 → Stems Processing` 或 `:8080` 网页控制台切换 `Official (Engine)`、`Auto`、`LAN Computer`、`Server` 与 `On Deck`。
+
+## 官方 Engine DJ Stems（自備檔案）
+
+EngineX OS 支援在 `engine` 模式轉發使用者自行安裝的 Engine DJ Desktop / Engine OS `stems-processor`。EngineX 不打包、下載或分發 inMusic、zplane 二進位檔或模型權重。請自行從官方 Engine DJ 網站安裝 Engine DJ Desktop，在其中開啟 Stems 設定並取得模型。桌面版通常位於上面列出的 macOS 與 Windows 本機路徑。
+
+執行 `./run-home-worker.sh engine --engine-stems-bin /path/to/stems-processor`，或執行 `./run-home-worker.sh --switch` 進入切換選單。macOS Finder 雙擊啟動器且不帶參數時會進入選單。Windows 使用 `-Backend engine -EngineStemsBin C:\path\stems-processor.exe -Switch`。不帶參數的非互動執行仍預設為 `demucs`。
+
+遠端 Linux 使用 `sudo bash deploy/one-click-backend.sh --stems engine --engine-stems-bin /path/to/stems-processor` 或本機 `--engine-stems-sqsh /path/to/your-local.sqsh.signed`，也可切回 `demucs`、`hpss` 或 `none`。碟機可在 `設定 → 服務 → Stems Processing` 或 `:8080` 網頁控制台切換 `Official (Engine)`、`Auto`、`LAN Computer`、`Server` 與 `On Deck`。

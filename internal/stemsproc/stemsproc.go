@@ -177,7 +177,7 @@ func runTarget(ctx context.Context, target string, client stems.Client, findLAN 
 		return errors.Is(err, stems.ErrUnavailable) || strings.HasPrefix(err.Error(), "backend status ") || err.Error() == "backend protocol mismatch"
 	}
 	basic := func(backend string) error {
-		if backend == stems.Neural {
+		if stems.IsNeural(backend) {
 			return nil
 		}
 		return fmt.Errorf("it only offers %s, the deck's own separator is better", cmp.Or(backend, "hpss"))

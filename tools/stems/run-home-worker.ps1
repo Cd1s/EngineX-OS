@@ -11,8 +11,10 @@
 # PATH, next to this script, or $env:ENGINEX_STEMSD). Packages go into
 # %USERPROFILE%\.enginex-stems\venv.
 param(
-    [ValidateSet('auto', 'hpss', 'demucs', 'htdemucs')][string]$Backend = $(if ($env:ENGINEX_STEMS_BACKEND) { $env:ENGINEX_STEMS_BACKEND } else { 'demucs' }),
+    [ValidateSet('auto', 'hpss', 'demucs', 'htdemucs', 'engine', 'official')][string]$Backend = $(if ($env:ENGINEX_STEMS_BACKEND) { $env:ENGINEX_STEMS_BACKEND } else { 'demucs' }),
     [ValidateSet('auto', 'torch')][string]$Engine = $(if ($env:ENGINEX_STEMS_ENGINE) { $env:ENGINEX_STEMS_ENGINE } elseif ($env:STEMS_DEMUCS_ENGINE) { $env:STEMS_DEMUCS_ENGINE } else { 'auto' }),
+    [string]$EngineStemsBin = $(if ($env:ENGINEX_ENGINE_STEMS_BIN) { $env:ENGINEX_ENGINE_STEMS_BIN } elseif ($env:ENGINEX_NATIVE_STEMS_BIN) { $env:ENGINEX_NATIVE_STEMS_BIN } else { '' }),
+    [switch]$Switch,
     [switch]$AllowPublicFirewall
 )
 # Not 'Stop': Windows PowerShell 5.1 would turn a probe's stderr (2>$null) into an error. Failures throw.
@@ -21,6 +23,28 @@ $here = $PSScriptRoot
 $home_ = if ($env:ENGINEX_STEMS_HOME) { $env:ENGINEX_STEMS_HOME } else { Join-Path $env:USERPROFILE '.enginex-stems' }
 $venv = Join-Path $home_ 'venv'
 $py = Join-Path $venv 'Scripts\python.exe'
+if ($Switch) {
+    $modeFile = Join-Path $home_ 'mode.conf'
+    $saved = if (Test-Path $modeFile) { (Get-Content $modeFile -Raw).Trim() } else { 'demucs' }
+    Write-Host '[1] Official Engine DJ Stems (engine)'
+    Write-Host '[2] HTDemucs Neural (demucs)'
+    Write-Host '[3] HPSS Lightweight (hpss)'
+    $choice = Read-Host "Choose Stems mode [$saved]"
+    if (-not $choice) { $choice = $saved }
+    switch ($choice.ToLower()) {
+        '1' { $Backend = 'engine' }
+        'engine' { $Backend = 'engine' }
+        'official' { $Backend = 'engine' }
+        '2' { $Backend = 'demucs' }
+        'demucs' { $Backend = 'demucs' }
+        '3' { $Backend = 'hpss' }
+        'hpss' { $Backend = 'hpss' }
+        default { throw 'invalid Switch Mode selection' }
+    }
+    New-Item -ItemType Directory -Force -Path $home_ | Out-Null
+    Set-Content -Path $modeFile -Value $Backend
+}
+if ($Backend -eq 'official') { $Backend = 'engine' }
 
 $bin = $env:ENGINEX_STEMSD
 if (-not $bin) { $bin = (Get-Command enginex-stemsd.exe -ErrorAction SilentlyContinue).Source }
@@ -36,8 +60,13 @@ if (-not (Test-Path $py)) {
     if (Get-Command py.exe -ErrorAction SilentlyContinue) { Invoke-Checked py.exe -3 -m venv $venv }
     else { Invoke-Checked python.exe -m venv $venv }
 }
-& $py -c 'import numpy, scipy' 2>$null
-if ($LASTEXITCODE) { Invoke-Checked $py -m pip install -q numpy scipy }
+if ($Backend -eq 'engine') {
+    & $py -c 'import numpy' 2>$null
+    if ($LASTEXITCODE) { Invoke-Checked $py -m pip install -q numpy }
+} else {
+    & $py -c 'import numpy, scipy' 2>$null
+    if ($LASTEXITCODE) { Invoke-Checked $py -m pip install -q numpy scipy }
+}
 # #197: PyAV lets this computer also encode the stems for the deck; without it the deck encodes them as before.
 & $py -c 'import av' 2>$null
 if ($LASTEXITCODE) { & $py -m pip install -q av; if ($LASTEXITCODE) { Write-Warning 'EngineX OS: PyAV unavailable; the deck encodes the stems itself' } }
@@ -66,6 +95,17 @@ if ($Backend -in 'auto', 'demucs', 'htdemucs') {
             Invoke-Checked $py -m pip install -q demucs
         }
     }
+}
+if ($Backend -eq 'engine' -and -not $EngineStemsBin) {
+    $EngineStemsBin = Join-Path $env:LOCALAPPDATA 'AIR Music Technology\EnginePrime\bin\stems-processor.exe'
+}
+if ($Backend -eq 'engine') {
+    $engineArgs = @('--backend', 'engine', '--print-engine-bin')
+    if ($EngineStemsBin) { $engineArgs += @('--engine-stems-bin', $EngineStemsBin) }
+    $resolvedEngineBin = (& $py $worker @engineArgs 2>$null) | Select-Object -Last 1
+    if ($LASTEXITCODE -or -not $resolvedEngineBin) { throw 'Official Engine Stems processor not found. Install Engine DJ Desktop and enable/download Stems, or pass -EngineStemsBin.' }
+    $EngineStemsBin = $resolvedEngineBin.Trim()
+    $env:ENGINEX_ENGINE_STEMS_BIN = $EngineStemsBin
 }
 $env:STEMS_DEMUCS_ENGINE = $Engine
 $resolvedBackend = (& $py $worker --backend $Backend --engine $Engine --print-backend)
@@ -116,5 +156,7 @@ try {
     }
 } catch {}
 
-& $bin -listen '0.0.0.0:17890' '-token-file=' -python $py -worker $worker -backend $Backend -sessions 2
+$daemonArgs = @('-listen', '0.0.0.0:17890', '-token-file=', '-python', $py, '-worker', $worker, '-backend', $Backend, '-sessions', '2')
+if ($Backend -eq 'engine') { $daemonArgs += @('-engine-stems-bin', $EngineStemsBin) }
+& $bin @daemonArgs
 exit $LASTEXITCODE

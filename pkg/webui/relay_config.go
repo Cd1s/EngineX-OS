@@ -312,7 +312,7 @@ func (s *Server) scheduleLANStemsProbe(saved *stems.LANState, neuralOnly bool) {
 		}
 
 		path := filepath.Join(dir, stems.LANStateName)
-		if ok && neuralOnly && got.Backend != stems.Neural {
+		if ok && neuralOnly && !stems.IsNeural(got.Backend) {
 			return
 		}
 		if ok {

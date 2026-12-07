@@ -195,12 +195,19 @@ Control {
             }
             Text {
                 objectName: "Deck_Pad_Label"
+                anchors.fill: parent
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                visible: pad.padStyle === PadViewInterface.Verbal
+                elide: Text.ElideMiddle
+                text: model.label
                 color: model.backgroundActive ? Style.font02Color : Style.font01Color
                 Behavior on color {
                     ColorAnimation {
                         duration: Style.colorAnimationDuration
                     }
                 }
+                font: Style.mainFont(pad.height > 50 ? 20 : 16, Font.Normal, model.capitalization)
             }
 }
 """,
