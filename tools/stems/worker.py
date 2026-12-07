@@ -34,6 +34,7 @@ MAX_HEADER = 8192
 MAX_BLOCK = 65536
 MAX_RATE = 192000
 BATCH = 64  # blocks separated together when they are already waiting
+AAC2_BATCH_FRAMES = 32768  # native Engine replies are encoded in large PyAV batches
 HISTORY = 17
 
 
@@ -885,19 +886,50 @@ class _MixFIFO:
     def __init__(self, channels):
         self.channels = channels
         self._lock = threading.Lock()
-        self._data = np.empty((channels, 0), np.float32)
+        self._chunks = deque()
+        self._off = 0
+        self._frames = 0
 
     def push(self, x):
         if x.size:
             with self._lock:
-                self._data = np.concatenate((self._data, x), axis=1)
+                self._chunks.append(x)
+                self._frames += x.shape[1]
 
     def pop(self, frames):
         with self._lock:
-            frames = min(frames, self._data.shape[1])
-            out = self._data[:, :frames].copy()
-            self._data = self._data[:, frames:]
+            frames = min(frames, self._frames)
+            out = np.empty((self.channels, frames), np.float32)
+            copied = 0
+            while copied < frames:
+                chunk = self._chunks[0]
+                take = min(frames - copied, chunk.shape[1] - self._off)
+                out[:, copied:copied + take] = chunk[:, self._off:self._off + take]
+                copied += take
+                self._off += take
+                self._frames -= take
+                if self._off == chunk.shape[1]:
+                    self._chunks.popleft()
+                    self._off = 0
             return out
+
+
+def _rewrite_num_threads(raw, threads):
+    """Replace or add numThreads while preserving every other init line byte-for-byte."""
+    lines = raw.splitlines(keepends=True)
+    if not lines or lines[-1].strip(b'\r\n'):
+        raise ValueError('native init header is not terminated')
+    blank = lines.pop()
+    replaced = False
+    for i, line in enumerate(lines):
+        if line.startswith(b'numThreads='):
+            newline = b'\r\n' if line.endswith(b'\r\n') else b'\n'
+            lines[i] = b'numThreads=' + str(threads).encode() + newline
+            replaced = True
+    if not replaced:
+        newline = b'\r\n' if any(line.endswith(b'\r\n') for line in lines) else b'\n'
+        lines.append(b'numThreads=' + str(threads).encode() + newline)
+    return b''.join(lines) + blank
 
 
 def _engine_threads():
@@ -920,94 +952,272 @@ def serve_engine_native(native_bin, src, dst, hv='1.0.0', pv='1.6.0'):
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=1 << 20,
                             env=_native_env(native_bin))
     started = time.monotonic()
-    mix = None
-    return_channels = 0
-    last_reply_frames = 0
-    sent_frames = 0
-    init_raw = None
-    try:
-        init, init_raw = _header_raw(src)
-        if init is None:
+    state = {
+        'channels': 0,
+        'sample_rate': 0.0,
+        'max_block': 0,
+        'mix': None,
+        'init_ready': threading.Event(),
+        'input_error': [],
+    }
+    output_lock = threading.Lock()
+    encoder_lock = threading.Lock()
+    encoder = None
+    encoder_thread = None
+    encoder_jobs = None
+    encoder_failed = False
+    encoder_last_end = [-1024]
+    flushing = [True]
+    aac_mode = _aac_mode()
+    active_window = None
+    pcm_omitted = False
+    input_thread = None
+
+    def write_output(data, flush=True):
+        with output_lock:
+            dst.write(data)
+            if flush:
+                dst.flush()
+
+    def record(message, flush=False):
+        nonlocal encoder_last_end
+        with output_lock:
+            if len(message) >= 24 and message[0] == ord('P'):
+                pts, dur = struct.unpack_from('<qq', message, 8)
+                with encoder_lock:
+                    encoder_last_end[0] = pts + dur
+            header_write(dst, aac=len(message))
+            dst.write(message)
+            if flush or flushing[0]:
+                dst.flush()
+
+    def disable_encoder():
+        nonlocal encoder, encoder_failed
+        with encoder_lock:
+            encoder = None
+            encoder_failed = True
+        flushing[0] = True
+
+    def encode_batch(batch):
+        if batch is None or batch.shape[-1] == 0:
             return
-        channels = int(init[b'numChannels'])
-        max_block = int(init[b'maxBlockSize'])
-        mix = _MixFIFO(channels)
-        init_out = init_raw
-        threads = _engine_threads()
-        if threads > 0:
-            lines = init_out.splitlines(keepends=True)
-            if not any(line.startswith(b'numThreads=') for line in lines):
-                init_out = init_out[:-2] + (b'numThreads=' + str(threads).encode() + b'\n\n')
-        proc.stdin.write(init_out)
-        proc.stdin.flush()
-        input_error = []
-        def pump_in():
+        with encoder_lock:
+            current = encoder
+        if current is None:
+            return
+        try:
+            messages = current.encode(batch)
+            for message in messages:
+                record(message)
+            with output_lock:
+                dst.flush()
+        except Exception as exc:
+            print('AAC packets for the deck stopped: %s' % exc, file=sys.stderr)
             try:
-                while True:
-                    fields, raw = _header_raw(src)
-                    if fields is None:
-                        break
-                    action = fields.get(b'action')
-                    proc.stdin.write(raw)
-                    if action == b'block':
-                        count = int(fields[b'numSamples'])
-                        if count < 0 or count > max_block:
-                            raise ValueError('invalid PCM frame count')
-                        payload = read_exact(src, count * channels * 4) if count else b''
-                        if payload:
-                            mix.push(np.frombuffer(payload, dtype='<f4').reshape(channels, count))
-                            proc.stdin.write(payload)
-                    proc.stdin.flush()
-                    if action == b'done':
-                        break
-            except Exception as exc:
-                input_error.append(exc)
+                record(struct.pack('<cBHIQ', b'E', 0, 0, 0, 0), flush=True)
             finally:
-                try:
-                    proc.stdin.close()
-                except OSError:
-                    pass
+                disable_encoder()
+
+    def encoder_loop():
+        pending = []
+        pending_frames = 0
+
+        def flush_pending():
+            nonlocal pending, pending_frames
+            if pending:
+                encode_batch(np.concatenate(pending, axis=2))
+                pending, pending_frames = [], 0
+
+        while True:
+            item = encoder_jobs.get()
+            try:
+                if item is None:
+                    flush_pending()
+                    with encoder_lock:
+                        current = encoder
+                    if current is not None and not encoder_failed:
+                        try:
+                            for message in current.finish():
+                                record(message)
+                            with output_lock:
+                                dst.flush()
+                        except Exception as exc:
+                            print('AAC packets for the deck stopped: %s' % exc, file=sys.stderr)
+                            try:
+                                record(struct.pack('<cBHIQ', b'E', 0, 0, 0, 0), flush=True)
+                            finally:
+                                disable_encoder()
+                    return
+                pending.append(item)
+                pending_frames += item.shape[-1]
+                if pending_frames >= AAC2_BATCH_FRAMES:
+                    flush_pending()
+            finally:
+                encoder_jobs.task_done()
+
+    def start_encoder():
+        nonlocal encoder, encoder_thread, encoder_jobs, active_window
+        if encoder_thread is not None or aac_mode == 0 or state['channels'] != 2:
+            return
+        current = engine_encoder(state['sample_rate'], state['channels'])
+        if current is None:
+            return
+        encoder = current
+        record(current.session(), flush=True)
+        flushing[0] = False
+        encoder_jobs = queue.Queue()
+        encoder_thread = threading.Thread(target=encoder_loop, daemon=True)
+        encoder_thread.start()
+        if aac_mode == 2:
+            active_window = _ActiveWindowTracker(state['sample_rate'], state['channels'])
+
+    def stop_encoder():
+        if encoder_thread is None:
+            return
+        encoder_jobs.put(None)
+        encoder_jobs.join()
+        encoder_thread.join()
+
+    def pump_in():
+        blocks_since_flush = 0
+        try:
+            fields, raw = _header_raw(src)
+            if fields is None:
+                return
+            channels = int(fields[b'numChannels'])
+            sample_rate = float(fields[b'sampleRate'])
+            max_block = int(fields[b'maxBlockSize'])
+            if channels not in (1, 2) or not 8000 <= sample_rate <= MAX_RATE:
+                raise ValueError('unsupported channel count or sample rate')
+            if not 1 <= max_block <= MAX_BLOCK:
+                raise ValueError('unsupported block size')
+            threads = _engine_threads()
+            init_out = _rewrite_num_threads(raw, threads) if threads > 0 else raw
+            state.update(channels=channels, sample_rate=sample_rate, max_block=max_block,
+                         mix=_MixFIFO(channels))
+            proc.stdin.write(init_out)
+            proc.stdin.flush()
+            state['init_ready'].set()
+            while True:
+                fields, raw = _header_raw(src)
+                if fields is None:
+                    break
+                action = fields.get(b'action')
+                proc.stdin.write(raw)
+                if action == b'block':
+                    count = int(fields[b'numSamples'])
+                    if count < 0 or count > max_block:
+                        raise ValueError('invalid PCM frame count')
+                    payload = read_exact(src, count * channels * 4) if count else b''
+                    if payload:
+                        state['mix'].push(np.frombuffer(payload, dtype='<f4').reshape(channels, count))
+                        proc.stdin.write(payload)
+                    blocks_since_flush += 1
+                if action == b'done' or blocks_since_flush >= 16 or not src.waiting():
+                    proc.stdin.flush()
+                    blocks_since_flush = 0
+                if action == b'done':
+                    break
+        except Exception as exc:
+            state['input_error'].append(exc)
+        finally:
+            state['init_ready'].set()
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+
+    try:
         input_thread = threading.Thread(target=pump_in, daemon=True)
         input_thread.start()
-        # The official process owns the greeting. Forward every non-reply header byte-for-byte.
+        return_channels = 0
+        sent_frames = 0
+        pending_zero = False
+        renderer_done = False
         while True:
             fields, raw = _header_raw(proc.stdout)
             if fields is None:
                 break
-            if b'done' in fields:
-                continue
+            is_done = b'done' in fields
             if b'numReturnChannels' in fields:
+                if not state['init_ready'].wait(10):
+                    raise TimeoutError('official stems processor did not receive init')
+                if state['input_error']:
+                    raise state['input_error'][0]
                 return_channels = int(fields[b'numReturnChannels'])
+                if return_channels != state['channels'] * 4:
+                    raise ValueError('official stems processor returned an unsupported channel count')
+                start_encoder()
             if b'returnFrames' not in fields:
-                dst.write(raw)
-                dst.flush()
+                if not is_done:
+                    write_output(raw, flush=encoder_thread is None)
+                renderer_done = renderer_done or is_done
                 continue
             n = int(fields[b'returnFrames'])
+            if return_channels <= 0:
+                raise ValueError('official stems processor returned PCM before numReturnChannels')
+            if n < 0 or n > state['max_block']:
+                raise ValueError('official stems processor returned an invalid frame count')
             pcm = fields.get(b'pcm') != b'0'
             payload = b'' if not pcm or n == 0 else read_exact(proc.stdout, n * return_channels * 4)
+            chunk = None
             if n and pcm and return_channels:
-                arr = np.frombuffer(payload, dtype='<f4').reshape(return_channels, n)
-                if return_channels == channels * 4:
-                    mix_n = mix.pop(n)
-                    if mix_n.shape[1] == n:
-                        arr[3*channels:4*channels] = mix_n - arr[:3*channels].reshape(3, channels, n).sum(axis=0)
-                    payload = arr.astype('<f4', copy=False).tobytes(order='C')
+                arr = np.frombuffer(payload, dtype='<f4').reshape(return_channels, n).copy()
+                if return_channels == state['channels'] * 4:
+                    chunk = arr.reshape(4, state['channels'], n)
+                    mix_n = state['mix'].pop(n)
+                    if mix_n.shape[1] != n:
+                        raise ValueError('official stems processor returned frames before input was queued')
+                    chunk[3] = mix_n - chunk[:3].sum(axis=0)
+                    payload = chunk.astype('<f4', copy=False).tobytes(order='C')
                 sent_frames += n
-            if b'done' in fields:
+            if n == 0:
+                if is_done or encoder_thread is not None:
+                    pending_zero = True
+                else:
+                    write_output(raw)
+                renderer_done = renderer_done or is_done
                 continue
-            dst.write(raw)
-            if payload:
-                dst.write(payload)
-            dst.flush()
-            last_reply_frames = n
-        input_thread.join(timeout=5)
-        if input_error:
-            raise input_error[0]
+            omit_pcm = False
+            if chunk is not None and encoder_thread is not None:
+                if active_window is not None and not pcm_omitted:
+                    if active_window.pcm_stop is not None and sent_frames - n >= active_window.pcm_stop:
+                        encoder_jobs.join()
+                        with encoder_lock:
+                            last_end = encoder_last_end[0]
+                            current = encoder
+                        if current is not None and active_window.can_omit_pcm(sent_frames - n, last_end):
+                            pcm_omitted = True
+                    if not pcm_omitted:
+                        active_window.feed(chunk)
+                if encoder is not None:
+                    encoder_jobs.put(chunk)
+                omit_pcm = pcm_omitted
+            if omit_pcm:
+                reply = b'returnFrames=' + str(n).encode() + b'\npcm=0\n\n'
+                write_output(reply, flush=False)
+            else:
+                write_output(raw + (payload if payload else b''), flush=encoder_thread is None)
+            renderer_done = renderer_done or is_done
+        input_thread.join(timeout=10)
+        if state['input_error']:
+            raise state['input_error'][0]
         rc = proc.wait()
-        if rc == 0 and return_channels > 0 and last_reply_frames != 0:
-            dst.write(b'returnFrames=0\n\n')
-            dst.flush()
+        if rc != 0:
+            raise ValueError('official stems processor exited with status %d' % rc)
+        stop_encoder()
+        if return_channels > 0 and (renderer_done or pending_zero or sent_frames > 0):
+            write_output(b'returnFrames=0\n\n')
     finally:
+        if input_thread is not None and input_thread.is_alive():
+            input_thread.join(timeout=1)
+        if encoder_thread is not None and encoder_thread.is_alive():
+            try:
+                encoder_jobs.put(None)
+                encoder_jobs.join()
+                encoder_thread.join(timeout=5)
+            except Exception:
+                pass
         try:
             if proc.stdin and not proc.stdin.closed:
                 proc.stdin.close()
