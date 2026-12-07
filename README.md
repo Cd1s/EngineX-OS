@@ -254,3 +254,5 @@ After a stock 2nd-gen deck has been updated to official Engine OS `5.4.0+` and u
 <div align="center">
 <sub>GPL-3.0-or-later · EngineX OS is an independent open-source project not affiliated with inMusic Brands, Denon DJ, Numark, or Rane. No stock firmware binaries are distributed in this repository.</sub>
 </div>
+
+Official Engine DJ Stems can be brought from a user-installed Engine DJ Desktop and selected live with Switch Mode. See [tools/stems/README.md](tools/stems/README.md) and [deploy/stems/README.md](deploy/stems/README.md). EngineX never bundles or downloads proprietary Stems files.

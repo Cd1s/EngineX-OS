@@ -29,8 +29,6 @@ os.environ.setdefault('OPENBLAS_NUM_THREADS', '4')
 os.environ.setdefault('OMP_NUM_THREADS', '4')
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
-from scipy.fft import rfft, irfft
-from scipy.ndimage import median_filter
 
 MAX_HEADER = 8192
 MAX_BLOCK = 65536
@@ -203,6 +201,9 @@ class Separator:
         self.skip = n-h
         self.received = self.returned = 0
         self.finished = False
+        from scipy.fft import rfft, irfft
+        from scipy.ndimage import median_filter
+        self._rfft, self._irfft, self._median_filter = rfft, irfft, median_filter
         self.workers = int(os.environ.get('STEMS_WORKERS', '4'))
         f = np.fft.rfftfreq(n, 1/sample_rate)
         self.low = (1 / (1 + (f/220)**6)).astype(np.float32)
@@ -223,7 +224,7 @@ class Separator:
             # origin ends each window at its own frame; the outputs kept never
             # reach into the neighbouring bin.
             seg = np.ascontiguousarray(hist[start+early+1-HISTORY:].T)
-            flat = median_filter(seg.ravel(), size=HISTORY, origin=HISTORY//2, mode='nearest')
+            flat = self._median_filter(seg.ravel(), size=HISTORY, origin=HISTORY//2, mode='nearest')
             out[early:] = flat.reshape(seg.shape)[:, HISTORY-1:].T
         self.history = hist[-HISTORY:]
         return out
@@ -236,13 +237,13 @@ class Separator:
             return np.empty((4, self.channels, 0), np.float32)
         # Every complete window at once: (channels, frames, n).
         frames = sliding_window_view(self.pending, n, axis=1)[:, :count*h:h]
-        z = rfft(frames*self.window, workers=self.workers)
+        z = self._rfft(frames*self.window, workers=self.workers)
         mag = np.mean(abs(z), axis=0)
         harmonic = self._harmonic(mag)
         # Each frame's median across frequency, as one 1-D pass: 15 edge copies on
         # both sides of every row are exactly mode='nearest' for a 31-bin window.
         padded = np.pad(mag, ((0, 0), (15, 15)), mode='edge')
-        percussive = median_filter(padded.ravel(), size=31, mode='nearest').reshape(padded.shape)[:, 15:-15]
+        percussive = self._median_filter(padded.ravel(), size=31, mode='nearest').reshape(padded.shape)[:, 15:-15]
         p_mask = percussive**2 / (harmonic**2 + percussive**2 + 1e-20)
         h_mask = 1-p_mask
         bass_mask = h_mask*self.low
@@ -258,7 +259,7 @@ class Separator:
         melody_mask = 1-p_mask-bass_mask-vocal_mask
         # Canonical worker order; native output mapping is documented in PROTOCOL.md.
         masks = np.stack((vocal_mask, bass_mask, p_mask, melody_mask))
-        waves = irfft(masks[:, None]*z[None], n=n, workers=self.workers)*self.window
+        waves = self._irfft(masks[:, None]*z[None], n=n, workers=self.workers)*self.window
         pieces = []
         for i in range(count):
             self.ola += waves[:, :, i]
@@ -383,6 +384,10 @@ def cuda_check():
 
 def resolve_backend(name):
     """auto|hpss|demucs|htdemucs -> hpss or htdemucs."""
+    if name in ('engine', 'official'):
+        if not find_engine_stems_bin():
+            raise ValueError('official Engine stems-processor was not found; install Engine DJ Desktop Stems or pass --engine-stems-bin')
+        return 'engine'
     if name == 'hpss':
         return 'hpss'
     if not available_engine():
@@ -774,7 +779,250 @@ def engine_encoder(rate, channels):
     return encoder
 
 
+
+def _engine_exe_name():
+    return 'stems-processor.exe' if os.name == 'nt' else 'stems-processor'
+
+
+def _engine_candidates(home=None):
+    exe = _engine_exe_name()
+    home = home or os.path.expanduser('~')
+    out = []
+    explicit_home = os.environ.get('ENGINEX_STEMS_HOME', '').strip()
+    if explicit_home:
+        home = explicit_home
+    out.extend([
+        os.path.join(home, 'engine-native', 'bin', exe),
+        os.path.join(home, 'engine-native', exe),
+    ])
+    if sys.platform == 'darwin':
+        root = os.path.join(home, 'Library', 'Application Support', 'AIR Music Technology', 'EnginePrime')
+        out.extend([os.path.join(root, 'bin', exe), os.path.join(root, exe)])
+    elif os.name == 'nt':
+        local = os.environ.get('LOCALAPPDATA', os.path.join(home, 'AppData', 'Local'))
+        root = os.path.join(local, 'AIR Music Technology', 'EnginePrime')
+        out.extend([os.path.join(root, 'bin', exe), os.path.join(root, exe)])
+    out.extend([
+        '/opt/enginex-stems/engine-native/bin/stems-processor',
+        '/var/lib/enginex-stems/engine-native/bin/stems-processor',
+        '/usr/local/lib/enginex-stems/bin/stems-processor',
+    ])
+    # Desktop installs have changed layout over time. Keep the search bounded.
+    roots = []
+    if sys.platform == 'darwin':
+        roots.append(os.path.join(home, 'Library', 'Application Support', 'AIR Music Technology', 'EnginePrime'))
+    elif os.name == 'nt':
+        local = os.environ.get('LOCALAPPDATA', os.path.join(home, 'AppData', 'Local'))
+        roots.append(os.path.join(local, 'AIR Music Technology', 'EnginePrime'))
+    for root in roots:
+        if os.path.isdir(root):
+            for base, dirs, files in os.walk(root):
+                depth = os.path.relpath(base, root).count(os.sep) + 1
+                dirs[:] = [d for d in dirs if depth < 2]
+                if depth > 2:
+                    continue
+                if exe in files:
+                    out.append(os.path.join(base, exe))
+    return out
+
+
+def find_engine_stems_bin(explicit=None):
+    """Find a user-supplied official stems-processor without downloading it."""
+    values = []
+    if explicit:
+        values.append(explicit)
+    for name in ('ENGINEX_ENGINE_STEMS_BIN', 'ENGINEX_NATIVE_STEMS_BIN'):
+        value = os.environ.get(name, '').strip()
+        if value:
+            values.append(value)
+    exe = _engine_exe_name()
+    candidates = []
+    for value in values:
+        value = os.path.expanduser(value)
+        if os.path.isdir(value):
+            candidates.extend((os.path.join(value, exe), os.path.join(value, 'bin', exe)))
+        else:
+            candidates.append(value)
+    candidates.extend(_engine_candidates())
+    for candidate in candidates:
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return os.path.abspath(candidate)
+    return None
+
+
+def _header_raw(stream):
+    raw = bytearray()
+    fields = {}
+    while True:
+        line = stream.readline(MAX_HEADER + 1)
+        if not line:
+            if not fields:
+                return None, b''
+            raise ValueError('truncated native header')
+        raw.extend(line)
+        if len(raw) > MAX_HEADER or not line.endswith(b'\n'):
+            raise ValueError('native header too large or unterminated')
+        line = line.rstrip(b'\r\n')
+        if not line:
+            return fields, bytes(raw)
+        key, sep, value = line.partition(b'=')
+        if not sep or not key or key in fields:
+            raise ValueError('invalid native header')
+        fields[key] = value
+
+
+def _native_env(native_bin):
+    env = os.environ.copy()
+    directory = os.path.dirname(os.path.abspath(native_bin))
+    if os.name == 'nt':
+        env['PATH'] = directory + os.pathsep + env.get('PATH', '')
+    else:
+        env['LD_LIBRARY_PATH'] = directory + os.pathsep + env.get('LD_LIBRARY_PATH', '')
+    return env
+
+
+class _MixFIFO:
+    def __init__(self, channels):
+        self.channels = channels
+        self._lock = threading.Lock()
+        self._data = np.empty((channels, 0), np.float32)
+
+    def push(self, x):
+        if x.size:
+            with self._lock:
+                self._data = np.concatenate((self._data, x), axis=1)
+
+    def pop(self, frames):
+        with self._lock:
+            frames = min(frames, self._data.shape[1])
+            out = self._data[:, :frames].copy()
+            self._data = self._data[:, frames:]
+            return out
+
+
+def _engine_threads():
+    raw = os.environ.get('ENGINEX_ENGINE_STEMS_THREADS', '').strip()
+    if not raw:
+        return min(4, os.cpu_count() or 1)
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return min(4, os.cpu_count() or 1)
+
+
+def serve_engine_native(native_bin, src, dst, hv='1.0.0', pv='1.6.0'):
+    """Relay Engine's stream to a user-installed official stems processor."""
+    import subprocess
+    native_bin = find_engine_stems_bin(native_bin) or native_bin
+    if not native_bin or not os.path.isfile(native_bin):
+        raise ValueError('official Engine stems-processor was not found; install Engine DJ Desktop Stems or pass --engine-stems-bin')
+    proc = subprocess.Popen([native_bin, '-s', '-hv', hv, '-pv', pv], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=1 << 20,
+                            env=_native_env(native_bin))
+    started = time.monotonic()
+    mix = None
+    return_channels = 0
+    last_reply_frames = 0
+    sent_frames = 0
+    init_raw = None
+    try:
+        init, init_raw = _header_raw(src)
+        if init is None:
+            return
+        channels = int(init[b'numChannels'])
+        max_block = int(init[b'maxBlockSize'])
+        mix = _MixFIFO(channels)
+        init_out = init_raw
+        threads = _engine_threads()
+        if threads > 0:
+            lines = init_out.splitlines(keepends=True)
+            if not any(line.startswith(b'numThreads=') for line in lines):
+                init_out = init_out[:-2] + (b'numThreads=' + str(threads).encode() + b'\n\n')
+        proc.stdin.write(init_out)
+        proc.stdin.flush()
+        input_error = []
+        def pump_in():
+            try:
+                while True:
+                    fields, raw = _header_raw(src)
+                    if fields is None:
+                        break
+                    action = fields.get(b'action')
+                    proc.stdin.write(raw)
+                    if action == b'block':
+                        count = int(fields[b'numSamples'])
+                        if count < 0 or count > max_block:
+                            raise ValueError('invalid PCM frame count')
+                        payload = read_exact(src, count * channels * 4) if count else b''
+                        if payload:
+                            mix.push(np.frombuffer(payload, dtype='<f4').reshape(channels, count))
+                            proc.stdin.write(payload)
+                    proc.stdin.flush()
+                    if action == b'done':
+                        break
+            except Exception as exc:
+                input_error.append(exc)
+            finally:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
+        input_thread = threading.Thread(target=pump_in, daemon=True)
+        input_thread.start()
+        # The official process owns the greeting. Forward every non-reply header byte-for-byte.
+        while True:
+            fields, raw = _header_raw(proc.stdout)
+            if fields is None:
+                break
+            if b'done' in fields:
+                continue
+            if b'numReturnChannels' in fields:
+                return_channels = int(fields[b'numReturnChannels'])
+            if b'returnFrames' not in fields:
+                dst.write(raw)
+                dst.flush()
+                continue
+            n = int(fields[b'returnFrames'])
+            pcm = fields.get(b'pcm') != b'0'
+            payload = b'' if not pcm or n == 0 else read_exact(proc.stdout, n * return_channels * 4)
+            if n and pcm and return_channels:
+                arr = np.frombuffer(payload, dtype='<f4').reshape(return_channels, n)
+                if return_channels == channels * 4:
+                    mix_n = mix.pop(n)
+                    if mix_n.shape[1] == n:
+                        arr[3*channels:4*channels] = mix_n - arr[:3*channels].reshape(3, channels, n).sum(axis=0)
+                    payload = arr.astype('<f4', copy=False).tobytes(order='C')
+                sent_frames += n
+            if b'done' in fields:
+                continue
+            dst.write(raw)
+            if payload:
+                dst.write(payload)
+            dst.flush()
+            last_reply_frames = n
+        input_thread.join(timeout=5)
+        if input_error:
+            raise input_error[0]
+        rc = proc.wait()
+        if rc == 0 and return_channels > 0 and last_reply_frames != 0:
+            dst.write(b'returnFrames=0\n\n')
+            dst.flush()
+    finally:
+        try:
+            if proc.stdin and not proc.stdin.closed:
+                proc.stdin.close()
+        except OSError:
+            pass
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=5)
+        elapsed = time.monotonic() - started
+        print('render: engine prep=0.0 run=%.3f wait_in=0.0 encode=0.0 aac2_at=%.3f' %
+              (elapsed, sent_frames), file=sys.stderr)
+
 def serve(src, dst, backend='hpss'):
+    if backend == 'engine':
+        return serve_engine_native(os.environ.get('ENGINEX_ENGINE_STEMS_BIN') or os.environ.get('ENGINEX_NATIVE_STEMS_BIN'), src, dst)
     # The original parent treats initReply/ack/feedback/reply as log labels;
     # they are not required keys on the wire.
     header_write(dst, session='FFFFFFFFFFFFFFFF')
@@ -1003,7 +1251,9 @@ def main():
     parser.add_argument('-hv')
     parser.add_argument('-pv')
     parser.add_argument('--backend', default=os.environ.get('ENGINEX_STEMS_BACKEND', 'hpss'),
-                        choices=('auto', 'hpss', 'demucs', 'htdemucs'))
+                        choices=('auto', 'hpss', 'demucs', 'htdemucs', 'engine', 'official'))
+    parser.add_argument('--engine-stems-bin', help='path to a user-installed official stems-processor')
+    parser.add_argument('--print-engine-bin', action='store_true', help='print the detected official stems-processor path')
     parser.add_argument('--engine', choices=('auto', 'torch', 'mlx'),
                         help='HTDemucs implementation; overrides STEMS_DEMUCS_ENGINE')
     parser.add_argument('--print-engine', action='store_true', help='print the available HTDemucs engine and exit')
@@ -1025,12 +1275,22 @@ def main():
             print('the CUDA check failed: %s' % (str(exc).splitlines() or [''])[0])
         return 0
     try:
+        if args.print_engine_bin:
+            path = find_engine_stems_bin(args.engine_stems_bin)
+            if not path:
+                raise ValueError('official Engine stems-processor was not found; install Engine DJ Desktop Stems or pass --engine-stems-bin')
+            print(path)
+            return 0
         if args.print_engine:
             engine = available_engine()
             if engine is None:
                 raise ValueError('no HTDemucs engine is available')
             print(engine)
             return 0
+        if args.engine_stems_bin:
+            os.environ['ENGINEX_ENGINE_STEMS_BIN'] = args.engine_stems_bin
+        if args.backend == 'official':
+            args.backend = 'engine'
         backend = resolve_backend(args.backend)
         if args.print_backend:
             print(backend)

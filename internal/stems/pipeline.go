@@ -45,6 +45,7 @@ type pipeline struct {
 	inGot       int
 	upOut       []byte // bytes for the renderer from the current read
 	started     bool
+	greeted     bool // an official renderer forwarded a non-reply greeting before width
 	done        bool
 	blocks      int  // blocks sent upstream
 	owed        int  // replies due before the renderer said how wide they are
@@ -267,6 +268,9 @@ func (p *pipeline) goLocal() (int64, bool) {
 		return 0, false
 	}
 	if p.nplanes == 0 { // the renderer stopped before it said how wide its replies are: the deck says it now
+		if p.greeted {
+			return 0, false
+		}
 		p.write([]byte("preparing=ready\nnumReturnChannels=" + strconv.Itoa(4*ch) + "\n\n"))
 		p.nplanes, p.planes = 4*ch, make([][]byte, 4*ch)
 		for ; p.owed > 0; p.owed-- {
@@ -516,6 +520,9 @@ func (p *pipeline) Write(b []byte) (int, error) {
 				return 0, nil
 			}
 			p.write(p.down.raw)
+			if f["preparing"] == "initialising" {
+				p.greeted = true
+			}
 			return 0, nil
 		}
 		n64, err := count(f, "returnFrames", 1<<20)

@@ -155,3 +155,21 @@ installer's drop-in and keeps the venv and cache for reuse.
 The renderer installer preserves `/etc/enginex-stems/token` on rerun. See
 [`deploy/relay-host`](../relay-host/README.md) for relay compatibility names and
 backend setup on a flashed deck.
+
+## Official Engine backend
+
+`install-backend.sh <staging> --stems engine --engine-stems-bin <file-or-directory>` installs a user-supplied official `stems-processor` and sibling libraries under `/opt/enginex-stems/engine-native/bin/`. A local signed Linux image can be supplied with `--engine-stems-sqsh <path>`. The installer checks the `AZSI` header, reads SquashFS at the 1024-byte offset, and extracts it locally with `unsquashfs`. It never downloads proprietary files.
+
+Switch with `--stems engine`, `--stems demucs`, `--stems hpss`, or `--stems none`. `50-engine.conf` is removed when leaving `engine`, while `/opt/enginex-stems/engine-native` remains available for the next switch. `one-click-backend.sh` accepts the same options and verifies `/healthz` reports the selected backend.
+
+## 官方 Engine 模式
+
+`install-backend.sh <staging> --stems engine --engine-stems-bin <文件或目录>` 会把用户提供的官方 `stems-processor` 及同目录库文件安装到 `/opt/enginex-stems/engine-native/bin/`。本地 Linux 签名镜像可通过 `--engine-stems-sqsh <路径>` 提供。安装器只在本地检查 `AZSI` 头并从 1024 字节偏移提取 SquashFS，不下载专有文件。
+
+可用 `--stems engine`、`--stems demucs`、`--stems hpss` 或 `--stems none` 切换。离开 `engine` 时删除 `50-engine.conf`，保留 `engine-native` 目录以便下次无需重新复制。
+
+## 官方 Engine 模式
+
+`install-backend.sh <staging> --stems engine --engine-stems-bin <檔案或目錄>` 會把使用者提供的官方 `stems-processor` 及同目錄函式庫安裝到 `/opt/enginex-stems/engine-native/bin/`。本機 Linux 簽名映像可透過 `--engine-stems-sqsh <路徑>` 提供。安裝器只在本機檢查 `AZSI` 標頭並從 1024 位元組偏移擷取 SquashFS，不下載專有檔案。
+
+可用 `--stems engine`、`--stems demucs`、`--stems hpss` 或 `--stems none` 切換。離開 `engine` 時刪除 `50-engine.conf`，保留 `engine-native` 目錄以便下次無需重新複製。

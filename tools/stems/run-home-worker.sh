@@ -18,6 +18,8 @@ home_dir=${ENGINEX_STEMS_HOME:-$HOME/.enginex-stems}
 venv=$home_dir/venv
 with_tunnel=${ENGINEX_WITH_TUNNEL:-0}
 backend=""
+engine_stems_bin=${ENGINEX_ENGINE_STEMS_BIN:-${ENGINEX_NATIVE_STEMS_BIN:-}}
+switch_mode=0
 
 engine=${ENGINEX_STEMS_ENGINE:-${STEMS_DEMUCS_ENGINE:-auto}}
 while [ "$#" -gt 0 ]; do
@@ -25,16 +27,39 @@ while [ "$#" -gt 0 ]; do
   shift
   case "$arg" in
     --with-tunnel|--tunnel) with_tunnel=1 ;;
+    --switch) switch_mode=1 ;;
+    --backend) [ "$#" -gt 0 ] || { echo "missing value for --backend" >&2; exit 2; }; backend=$1; shift ;;
+    --backend=*) backend=${arg#*=} ;;
+    --engine-stems-bin) [ "$#" -gt 0 ] || { echo "missing value for --engine-stems-bin" >&2; exit 2; }; engine_stems_bin=$1; shift ;;
+    --engine-stems-bin=*) engine_stems_bin=${arg#*=} ;;
+    --engine-stems-bin*) engine_stems_bin=${arg#--engine-stems-bin} ;;
     --engine)
       [ "$#" -gt 0 ] || { echo "missing value for --engine" >&2; exit 2; }
       engine=$1; shift ;;
     --engine=*) engine=${arg#*=} ;;
-    demucs|htdemucs|auto|hpss) backend=$arg ;;
+    demucs|htdemucs|official|engine|auto|hpss) backend=$arg ;;
     *) echo "unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
 backend=${backend:-${ENGINEX_STEMS_BACKEND:-demucs}}
-case "$backend" in demucs|htdemucs|auto|hpss) ;; *) echo "invalid Stems backend" >&2; exit 2 ;; esac
+[ "$backend" = official ] && backend=engine
+case "$backend" in demucs|htdemucs|engine|auto|hpss) ;; *) echo "invalid Stems backend" >&2; exit 2 ;; esac
+if [ "$switch_mode" = 1 ]; then
+  saved=
+  [ -f "$home_dir/mode.conf" ] && saved=$(cat "$home_dir/mode.conf" 2>/dev/null || true)
+  printf '%s\n' '[1] Official Engine DJ Stems (engine)' '[2] HTDemucs Neural (demucs)' '[3] HPSS Lightweight (hpss)'
+  printf 'Choose Stems mode [%s]: ' "${saved:-2}"
+  IFS= read -r choice || choice=
+  [ -n "$choice" ] || choice=${saved:-2}
+  case "$choice" in
+    1|engine|official) backend=engine ;;
+    2|demucs|htdemucs) backend=demucs ;;
+    3|hpss) backend=hpss ;;
+    *) echo 'invalid Switch Mode selection' >&2; exit 2 ;;
+  esac
+  mkdir -p "$home_dir"
+  printf '%s\n' "$backend" > "$home_dir/mode.conf"
+fi
 engine=$(printf '%s' "$engine" | tr '[:upper:]' '[:lower:]')
 case "$engine" in
   auto|mlx|torch) ;;
@@ -53,9 +78,21 @@ if [ ! -x "$bin" ]; then
 fi
 [ -x "$venv/bin/python3" ] || python3 -m venv "$venv"
 py=$venv/bin/python3
-"$py" -c 'import numpy, scipy' 2>/dev/null || "$py" -m pip install -q numpy scipy
+if [ "$backend" = engine ]; then
+  "$py" -c 'import numpy' 2>/dev/null || "$py" -m pip install -q numpy
+else
+  "$py" -c 'import numpy, scipy' 2>/dev/null || "$py" -m pip install -q numpy scipy
+fi
 # #197: PyAV lets this computer also encode the stems for the deck; without it the deck encodes them as before.
 "$py" -c 'import av' 2>/dev/null || "$py" -m pip install -q av || echo "EngineX OS: PyAV unavailable; the deck encodes the stems itself" >&2
+if [ "$backend" = engine ]; then
+  if ! engine_bin=$("$py" "$here/worker.py" --backend engine --engine-stems-bin "$engine_stems_bin" --print-engine-bin 2>/dev/null); then
+    echo 'EngineX OS: official Engine Stems processor not found.' >&2
+    echo 'Install official Engine DJ Desktop, enable/download Stems in it, or pass --engine-stems-bin <path>.' >&2
+    exit 1
+  fi
+  engine_stems_bin=$engine_bin
+fi
 is_apple_silicon=0
 if [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ]; then
   is_apple_silicon=1
@@ -69,7 +106,7 @@ prepare_torch() {
   "$py" -c 'from demucs.pretrained import get_model; get_model("htdemucs")'
 }
 prepared=
-if [ "$backend" != hpss ]; then
+if [ "$backend" != hpss ] && [ "$backend" != engine ]; then
   if [ "$is_apple_silicon" = 1 ] && [ "$engine" != torch ] && prepare_mlx; then
     # Leave auto as auto: a later MLX init failure may use installed Torch.
     prepared=mlx
@@ -168,4 +205,7 @@ case ${ENGINEX_STEMS_MIN_FREE_MB:-} in
   *) min_free="-min-free-mb $ENGINEX_STEMS_MIN_FREE_MB" ;;
 esac
 # shellcheck disable=SC2086 # min_free is a flag and its value, or nothing
-exec "$bin" -listen 0.0.0.0:17890 -token-file "$token_file" -python "$py" -worker "$here/worker.py" -backend "$backend" -sessions "$sessions" $min_free
+set -- "$bin" -listen 0.0.0.0:17890 -token-file "$token_file" -python "$py" -worker "$here/worker.py" -backend "$backend" -sessions "$sessions"
+[ "$backend" = engine ] && set -- "$@" -engine-stems-bin "$engine_stems_bin"
+[ -n "$min_free" ] && set -- "$@" $min_free
+exec "$@"

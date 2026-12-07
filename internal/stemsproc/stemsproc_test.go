@@ -537,3 +537,9 @@ func TestMainHonorsStemsTargetSetting(t *testing.T) {
 		t.Fatalf("lan mode unexpectedly applied resource guard: %+v", guards)
 	}
 }
+
+func TestOfficialEngineIsAcceptedAsNeuralRenderer(t *testing.T) {
+	if !stems.IsNeural(stems.OfficialEngine) {
+		t.Fatal("official Engine renderer must be accepted as high quality")
+	}
+}

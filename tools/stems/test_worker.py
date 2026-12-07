@@ -9,7 +9,7 @@ from unittest import mock
 import numpy as np
 import worker
 from worker import (DemucsSeparator, Input, Separator, configure_torch_threads,
-                    header_read, resolve_backend, serve)
+                    header_read, resolve_backend, serve, serve_engine_native)
 from render import run
 
 WORKER_PY = str(Path(__file__).with_name('worker.py'))
@@ -101,6 +101,53 @@ class WorkerTests(unittest.TestCase):
                        channels,48000,output.append)
             self.assertEqual(result['input_frames'],4381)
             np.testing.assert_allclose(np.concatenate(output,axis=2).sum(axis=0),x,atol=2e-6)
+
+    def test_native_bridge_discards_child_stderr_and_finishes_after_width(self):
+        class FakeStdin:
+            closed = False
+
+            def write(self, data):
+                return len(data)
+
+            def flush(self):
+                pass
+
+            def close(self):
+                self.closed = True
+
+        class FakeProcess:
+            def __init__(self):
+                self.stdin = FakeStdin()
+                self.stdout = io.BytesIO(
+                    b'session=FAKE\n\n'
+                    b'preparing=ready\n\n'
+                    b'numReturnChannels=8\n\n'
+                    b'returnFrames=1\n\n' + bytes(32) +
+                    b'done=1\n\n')
+
+            def poll(self):
+                return 0
+
+            def wait(self, timeout=None):
+                return 0
+
+            def terminate(self):
+                pass
+
+        request = (b'numChannels=2\nsampleRate=44100\nmaxBlockSize=4\n\n'
+                   b'action=block\nnumSamples=1\n\n' + bytes(8) +
+                   b'action=done\n\n')
+        with tempfile.TemporaryDirectory() as td:
+            native = Path(td) / 'stems-processor'
+            native.write_bytes(b'fake')
+            native.chmod(0o755)
+            process = FakeProcess()
+            with mock.patch('subprocess.Popen', return_value=process) as popen:
+                out = io.BytesIO()
+                serve_engine_native(str(native), Input(io.BytesIO(request)), out)
+        self.assertIs(popen.call_args.kwargs['stderr'], subprocess.DEVNULL)
+        self.assertIn(b'numReturnChannels=8\n\n', out.getvalue())
+        self.assertTrue(out.getvalue().endswith(b'returnFrames=0\n\n'))
 
     def test_non_hop_aligned_native_block_limit(self):
         for limit in (1, 511, 513, 1000):

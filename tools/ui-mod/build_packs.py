@@ -4632,6 +4632,7 @@ SERVICES_MAIN = """
 		// offers hpss (so did every service that does not name its backend), and
 		// stems-processor then separates on the deck: the line says which one is used.
 		if (st.backend === "htdemucs") return scT("High-quality stems:") + sp + host + " (htdemucs)"
+		if (st.backend === "engine") return scT("High-quality stems:") + sp + host + " (Engine)"
 		return scT("On-deck stems (basic quality): %1 only offers hpss, which is not used.").replace("%1", () => host) + sp + scT("For high-quality stems, that computer needs the htdemucs model.")
 	}
 	property string scUpdateText: ""
