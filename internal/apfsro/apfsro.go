@@ -418,7 +418,7 @@ func (rd *reader) checkpoint(nxsb []byte, nxsbPaddr int64) error {
 	descBlocks, dataBlocks := int64(u32(nxsb, 104)), int64(u32(nxsb, 108))
 	descBase, dataBase := int64(u64(nxsb, 112)), int64(u64(nxsb, 120))
 	index, length := int64(u32(nxsb, 136)), int64(u32(nxsb, 140))
-	if dataBlocks&0x80000000 != 0 || dataBase < 0 || dataBlocks <= 0 || dataBase+dataBlocks > rd.blocks {
+	if dataBlocks&0x80000000 != 0 || dataBase < 0 || dataBlocks <= 0 || dataBase > rd.blocks || dataBlocks > rd.blocks-dataBase {
 		return refuse("implausible checkpoint data area")
 	}
 	if length < 2 || length > descBlocks || index >= descBlocks {
@@ -532,7 +532,7 @@ func Open(r io.ReaderAt, size int64, lim Limits) (*Volume, error) {
 	if descBlocks&0x80000000 != 0 || descBase>>63 != 0 {
 		return nil, refuse("non-contiguous checkpoint descriptor area")
 	}
-	if descBlocks == 0 || descBlocks > 4096 || descBase > uint64(partLen/BlockSize)-uint64(descBlocks) {
+	if descBlocks == 0 || descBlocks > 4096 || uint64(descBlocks) > uint64(partLen/BlockSize) || descBase > uint64(partLen/BlockSize)-uint64(descBlocks) {
 		return nil, refuse("implausible checkpoint descriptor area")
 	}
 	rd := &reader{r: r, base: partOff, blocks: partLen / BlockSize, lim: lim, omapMem: map[int64]*node{}}
