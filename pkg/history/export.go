@@ -68,6 +68,11 @@ func (s *Store) ExportAll(w io.Writer, format Format, recording *Recording) erro
 	return exportRows(w, rows, format, recording)
 }
 
+// ExportPlays writes a caller-provided bounded play snapshot.
+func ExportPlays(w io.Writer, rows []Play, format Format, recording *Recording) error {
+	return exportRows(w, rows, format, recording)
+}
+
 func exportRows(w io.Writer, rows []Play, format Format, recording *Recording) error {
 	var b bytes.Buffer
 	var err error

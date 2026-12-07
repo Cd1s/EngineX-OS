@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,8 +15,16 @@ import (
 )
 
 type historyObservation struct {
-	event history.Event
-	done  chan struct{}
+	event  history.Event
+	source string
+	done   chan struct{}
+}
+
+type historyDeckState struct {
+	identity    string
+	generation  uint64
+	playing     bool
+	songLoading bool
 }
 
 func (s *Server) openPlaybackHistory() {
@@ -25,26 +34,37 @@ func (s *Server) openPlaybackHistory() {
 	s.historyDir = filepath.Join(s.cfg.StateDir, "history")
 }
 
-func (s *Server) ensurePlaybackHistoryLocked() error {
-	if s.historyStore != nil {
-		return nil
+func (s *Server) ensurePlaybackHistoryLocked(source string) (*history.Store, error) {
+	if s.historyStores == nil {
+		s.historyStores = make(map[string]*history.Store)
+	}
+	if store := s.historyStores[source]; store != nil {
+		return store, nil
 	}
 	if s.historyDir == "" {
-		return errors.New("playback history is unavailable")
+		return nil, errors.New("playback history is unavailable")
 	}
-	if err := os.MkdirAll(s.historyDir, 0o700); err != nil {
+	dir := filepath.Join(s.historyDir, source)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		log.Printf("webui: playback history disabled: %v", err)
-		return err
+		return nil, err
 	}
-	_ = os.Chmod(s.historyDir, 0o700)
+	_ = os.Chmod(dir, 0o700)
 	session := fmt.Sprintf("boot-%d", time.Now().UnixNano())
-	st, err := history.Open(s.historyDir, session, history.Config{ByteBudget: 1 << 20, MinPlay: time.Second, MaxGap: 5 * time.Second})
+	st, err := history.Open(dir, session, history.Config{ByteBudget: 1 << 20, MinPlay: time.Second, MaxGap: 5 * time.Second})
 	if err != nil {
 		log.Printf("webui: playback history disabled: %v", err)
-		return err
+		return nil, err
 	}
-	s.historyStore, s.historySession = st, session
-	return nil
+	s.historyStores[source] = st
+	if s.historySessions == nil {
+		s.historySessions = make(map[string]string)
+	}
+	s.historySessions[source] = session
+	if source == "local" {
+		s.historyStore = st
+	}
+	return st, nil
 }
 
 func (s *Server) startHistoryWorkerLocked() {
@@ -65,10 +85,7 @@ func (s *Server) historyWorker() {
 			continue
 		}
 		s.historyMu.Lock()
-		if s.historyStore == nil {
-			_ = s.ensurePlaybackHistoryLocked()
-		}
-		store := s.historyStore
+		store, _ := s.ensurePlaybackHistoryLocked(observation.source)
 		s.historyMu.Unlock()
 		if store == nil {
 			continue
@@ -86,8 +103,15 @@ func (s *Server) flushHistory() {
 		return
 	}
 	done := make(chan struct{})
-	s.historyQueue <- historyObservation{done: done}
+	queue := s.historyQueue
 	s.historyMu.Unlock()
+	s.historyQueueMu.Lock()
+	if s.historyQueueClosed {
+		s.historyQueueMu.Unlock()
+		return
+	}
+	queue <- historyObservation{done: done}
+	s.historyQueueMu.Unlock()
 	<-done
 }
 
@@ -101,7 +125,11 @@ func (s *Server) recordHistory(decks []deckState, at time.Time, source string, c
 		return
 	}
 	s.startHistoryWorkerLocked()
+	if s.historyDecks == nil {
+		s.historyDecks = make(map[string][5]historyDeckState)
+	}
 	present := [5]bool{}
+	states := s.historyDecks[source]
 	for _, d := range decks {
 		if d.Deck < 1 || d.Deck > 4 {
 			continue
@@ -118,35 +146,40 @@ func (s *Server) recordHistory(decks []deckState, at time.Time, source string, c
 			identity = source + ":" + d.Artist + "\x00" + d.Title
 		}
 		if strings.TrimSuffix(identity, ":") == source || strings.TrimSpace(d.Title) == "" {
-			s.historyPlaying[d.Deck] = d.Playing
-			s.historySongLoading[d.Deck] = d.SongLoading
+			states[d.Deck].playing = d.Playing
+			states[d.Deck].songLoading = d.SongLoading
 			continue
 		}
-		if identity != s.historyIdentity[d.Deck] || s.historyGeneration[d.Deck] == 0 || d.SongLoading && !s.historySongLoading[d.Deck] {
-			s.historyGeneration[d.Deck]++
-			s.historyIdentity[d.Deck] = identity
+		if identity != states[d.Deck].identity || states[d.Deck].generation == 0 || d.SongLoading && !states[d.Deck].songLoading {
+			states[d.Deck].generation++
+			states[d.Deck].identity = identity
 		}
 		media := d.Name
 		if !history.ValidMedia(media) {
 			media = ""
 		}
-		observation := historyObservation{event: history.Event{Deck: d.Deck, Generation: s.historyGeneration[d.Deck], At: at, Playing: d.Playing, Artist: d.Artist, Title: d.Title, Media: media}}
+		observation := historyObservation{source: source, event: history.Event{Deck: d.Deck, Generation: states[d.Deck].generation, At: at, Playing: d.Playing, Artist: d.Artist, Title: d.Title, Media: media}}
+		s.historyQueueMu.Lock()
+		queueClosed := s.historyQueueClosed
 		select {
 		case s.historyQueue <- observation:
 		default:
-			log.Printf("webui: playback history queue full; dropping deck %d observation", d.Deck)
+			if !queueClosed {
+				log.Printf("webui: playback history queue full; dropping deck %d observation", d.Deck)
+			}
 		}
-		s.historyPlaying[d.Deck] = d.Playing
-		s.historySongLoading[d.Deck] = d.SongLoading
+		s.historyQueueMu.Unlock()
+		states[d.Deck].playing = d.Playing
+		states[d.Deck].songLoading = d.SongLoading
 	}
+	s.historyDecks[source] = states
 	if clearMissing {
 		for deck := 1; deck <= 4; deck++ {
 			if !present[deck] {
-				s.historyIdentity[deck] = ""
-				s.historyPlaying[deck] = false
-				s.historySongLoading[deck] = false
+				states[deck] = historyDeckState{}
 			}
 		}
+		s.historyDecks[source] = states
 	}
 }
 
@@ -155,13 +188,15 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	s.historyMu.Lock()
 	defer s.historyMu.Unlock()
 	if r.Method == http.MethodDelete || strings.HasSuffix(r.URL.Path, "/clear") {
-		if s.historyStore == nil {
+		if len(s.historyStores) == 0 {
 			respond(w, map[string]any{"cleared": true})
 			return
 		}
-		if err := s.historyStore.Clear(); err != nil {
-			fail(w, http.StatusInternalServerError, errors.New("could not clear playback history"))
-			return
+		for _, store := range s.historyStores {
+			if err := store.Clear(); err != nil {
+				fail(w, http.StatusInternalServerError, errors.New("could not clear playback history"))
+				return
+			}
 		}
 		respond(w, map[string]any{"cleared": true})
 		return
@@ -171,21 +206,34 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusMethodNotAllowed, errors.New("method not allowed"))
 		return
 	}
-	if s.historyStore == nil && s.historyDir != "" {
-		_ = s.ensurePlaybackHistoryLocked()
+	if len(s.historyStores) == 0 && s.historyDir != "" {
+		_, _ = s.ensurePlaybackHistoryLocked("local")
 	}
-	if s.historyStore == nil {
+	if len(s.historyStores) == 0 {
 		respond(w, map[string]any{"session": "", "plays": []history.Play{}})
 		return
 	}
-	format := strings.ToLower(r.URL.Query().Get("format"))
-	if format == "" {
-		plays, err := s.historyStore.SnapshotAll()
+	var plays []history.Play
+	for _, store := range s.historyStores {
+		rows, err := store.SnapshotAll()
 		if err != nil {
 			fail(w, http.StatusInternalServerError, errors.New("could not read playback history"))
 			return
 		}
-		respond(w, map[string]any{"session": s.historySession, "plays": plays})
+		plays = append(plays, rows...)
+	}
+	slices.SortStableFunc(plays, func(a, b history.Play) int {
+		if a.StartedMS < b.StartedMS {
+			return -1
+		}
+		if a.StartedMS > b.StartedMS {
+			return 1
+		}
+		return 0
+	})
+	format := strings.ToLower(r.URL.Query().Get("format"))
+	if format == "" {
+		respond(w, map[string]any{"session": s.historySessions["local"], "plays": plays})
 		return
 	}
 	var f history.Format
@@ -205,7 +253,7 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="enginex-history.%s"`, ext))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if err := s.historyStore.ExportAll(w, f, nil); err != nil {
+	if err := history.ExportPlays(w, plays, f, nil); err != nil {
 		return
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -76,13 +77,13 @@ func TestPlaybackHistorySanitizesMediaAndKeepsSourcesSeparate(t *testing.T) {
 	s.recordHistory([]deckState{{Deck: 1, Net: "prolink-track", Title: "Remote", Artist: "Artist", Name: "A&B [Remix]!.mp3", Playing: false}}, t0.Add(2*time.Second), "prolink", false)
 	s.flushHistory()
 	s.historyMu.Lock()
-	plays, err := s.historyStore.SnapshotAll()
+	plays, err := s.historyStores["prolink"].SnapshotAll()
 	s.historyMu.Unlock()
 	if err != nil || len(plays) != 1 || plays[0].Media != "" {
 		t.Fatalf("plays=%+v err=%v", plays, err)
 	}
 	s.historyMu.Lock()
-	localIdentity := s.historyIdentity[2]
+	localIdentity := s.historyDecks["local"][2].identity
 	s.historyMu.Unlock()
 	if localIdentity == "" {
 		t.Fatal("a Pro DJ Link observation cleared the local deck state")
@@ -247,4 +248,35 @@ func TestPrepareStoreRecoversTempAndRollsBackSaveFailure(t *testing.T) {
 		t.Fatalf("in-memory list diverged after save failure: %d", got)
 	}
 	_ = p
+}
+
+func TestHistoryFlushAndCloseWhenQueueIsFull(t *testing.T) {
+	s := New(Config{AccessToken: "history-code"}, nil)
+	s.historyMu.Lock()
+	s.startHistoryWorkerLocked()
+	for i := 0; i < cap(s.historyQueue); i++ {
+		s.historyQueue <- historyObservation{}
+	}
+	s.historyMu.Unlock()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		s.flushHistory()
+	}()
+	go func() {
+		defer wg.Done()
+		s.Close()
+	}()
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("history flush and close deadlocked with a full queue")
+	}
 }

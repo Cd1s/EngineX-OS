@@ -250,16 +250,16 @@ type Server struct {
 	prepare                      *prepareStore
 	historyMu                    sync.Mutex
 	historyStore                 *history.Store
+	historyStores                map[string]*history.Store
 	historyDir                   string
-	historySession               string
-	historyIdentity              [5]string
-	historyGeneration            [5]uint64
-	historyPlaying               [5]bool
-	historySongLoading           [5]bool
+	historySessions              map[string]string
+	historyDecks                 map[string][5]historyDeckState
 	historyQueue                 chan historyObservation
 	historyWG                    sync.WaitGroup
 	historyStarted               bool
 	historyClosed                bool
+	historyQueueMu               sync.Mutex
+	historyQueueClosed           bool
 	// board is this deck's image prefix (SC5000, PRIME4, ...; "" off a deck), read once in New: the
 	// device tree never changes while running, and background loadUI calls must not read it again.
 	board string
@@ -872,17 +872,21 @@ func (s *Server) Close() {
 	s.historyMu.Lock()
 	if !s.historyClosed {
 		s.historyClosed = true
-		if s.historyStarted {
-			close(s.historyQueue)
-		}
 	}
 	s.historyMu.Unlock()
+	s.historyQueueMu.Lock()
+	if s.historyStarted && !s.historyQueueClosed {
+		s.historyQueueClosed = true
+		close(s.historyQueue)
+	}
+	s.historyQueueMu.Unlock()
 	s.historyWG.Wait()
 	s.historyMu.Lock()
-	if s.historyStore != nil {
-		_ = s.historyStore.Close()
-		s.historyStore = nil
+	for source, store := range s.historyStores {
+		_ = store.Close()
+		delete(s.historyStores, source)
 	}
+	s.historyStore = nil
 	s.historyMu.Unlock()
 	s.prolinkRetryWG.Wait()
 	s.spotifyMDNSMu.Lock()
