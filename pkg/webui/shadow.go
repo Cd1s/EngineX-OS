@@ -1243,19 +1243,21 @@ func (sh *shadowState) ownForPeer(now time.Time) []deckState {
 }
 
 type clockDeck struct {
-	Deck       int     `json:"deck"`
-	Source     string  `json:"source"`
-	SourceID   string  `json:"sourceId,omitempty"`
-	Master     bool    `json:"master,omitempty"`
-	Lead       bool    `json:"lead,omitempty"`
-	Playing    bool    `json:"playing"`
-	Cue        bool    `json:"cue,omitempty"`
-	BPM        float64 `json:"bpm,omitempty"`
-	CurrentBPM float64 `json:"currentBpm,omitempty"`
-	Pitch      float64 `json:"pitch,omitempty"`
-	Beat       float64 `json:"beat"`
-	PositionMS float64 `json:"positionMs,omitempty"`
-	At         int64   `json:"at"`
+	Deck          int     `json:"deck"`
+	Source        string  `json:"source"`
+	SourceID      string  `json:"sourceId,omitempty"`
+	Master        bool    `json:"master,omitempty"`
+	Lead          bool    `json:"lead,omitempty"`
+	Playing       bool    `json:"playing"`
+	Cue           bool    `json:"cue,omitempty"`
+	BPM           float64 `json:"bpm,omitempty"`
+	CurrentBPM    float64 `json:"currentBpm,omitempty"`
+	Pitch         float64 `json:"pitch,omitempty"`
+	Beat          float64 `json:"beat"`
+	PositionMS    float64 `json:"positionMs,omitempty"`
+	At            int64   `json:"at"`
+	ObservedAt    int64   `json:"observedAt,omitempty"`
+	ObservedAgeMs *int64  `json:"observedAgeMs,omitempty"`
 }
 
 // deckClockPost takes lightweight local deck beat samples from Engine's UI pack
@@ -1330,20 +1332,23 @@ func carriedClockDeck(d deckState, source, sourceID string, lastSeen time.Time, 
 	}
 	master := d.Master != nil && *d.Master
 	lead := d.Lead != nil && *d.Lead
+	ageMS := max(int64(0), now.Sub(lastSeen).Milliseconds())
 	return clockDeck{
-		Deck:       d.Deck,
-		Source:     source,
-		SourceID:   sourceID,
-		Master:     master,
-		Lead:       lead,
-		Playing:    d.Playing || d.Cue,
-		Cue:        d.Cue,
-		BPM:        d.BPM,
-		CurrentBPM: d.CurrentBPM,
-		Pitch:      d.Pitch,
-		Beat:       beat,
-		PositionMS: pos,
-		At:         now.UnixMilli(),
+		Deck:          d.Deck,
+		Source:        source,
+		SourceID:      sourceID,
+		Master:        master,
+		Lead:          lead,
+		Playing:       d.Playing || d.Cue,
+		Cue:           d.Cue,
+		BPM:           d.BPM,
+		CurrentBPM:    d.CurrentBPM,
+		Pitch:         d.Pitch,
+		Beat:          beat,
+		PositionMS:    pos,
+		At:            now.UnixMilli(),
+		ObservedAt:    at,
+		ObservedAgeMs: &ageMS,
 	}
 }
 
@@ -1409,20 +1414,23 @@ func (s *Server) deckClockGet(w http.ResponseWriter, r *http.Request) {
 		} else {
 			beat = wrapBarBeat(beat)
 		}
+		devAgeMS := max(int64(0), now.Sub(dev.LastSeen).Milliseconds())
 		out = append(out, clockDeck{
-			Deck:       int(dev.Number),
-			Source:     "prolink",
-			SourceID:   fmt.Sprintf("prolink:%d", dev.Number),
-			Master:     dev.Master,
-			Lead:       dev.Master,
-			Playing:    playing,
-			Cue:        cue,
-			BPM:        dev.BPM,
-			CurrentBPM: tempo,
-			Pitch:      dev.Pitch,
-			Beat:       beat,
-			PositionMS: float64(dev.PlayPositionMS),
-			At:         nowMS,
+			Deck:          int(dev.Number),
+			Source:        "prolink",
+			SourceID:      fmt.Sprintf("prolink:%d", dev.Number),
+			Master:        dev.Master,
+			Lead:          dev.Master,
+			Playing:       playing,
+			Cue:           cue,
+			BPM:           dev.BPM,
+			CurrentBPM:    tempo,
+			Pitch:         dev.Pitch,
+			Beat:          beat,
+			PositionMS:    float64(dev.PlayPositionMS),
+			At:            nowMS,
+			ObservedAt:    dev.LastSeen.UnixMilli(),
+			ObservedAgeMs: &devAgeMS,
 		})
 	}
 	respond(w, map[string]any{"clockApi": true, "now": nowMS, "decks": out})

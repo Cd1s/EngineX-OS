@@ -192,6 +192,9 @@ int main(int argc, char **argv) {
     stream_rate = 44100;
     gain_enabled = lim_enabled = 1;
     live_tap.on = 1;
+    static struct sc_tap4_shm rt_tap4;
+    rt_tap4.armed = 1;
+    live_tap4 = &rt_tap4;
     hook_test_engine = 1;
     static char product_path[] = "/tmp/enginex-test-rt-product";
     FILE *product = fopen(product_path, "w");

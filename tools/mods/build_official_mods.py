@@ -23,7 +23,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 DEST = ROOT / "docs/mods"
 SRC = DEST / "src"
-DATE = "2026-12-05"
+DATE = "2026-12-07"
 LEGACY_COMMENT_DATE = "2026-11-08"
 
 
@@ -91,6 +91,13 @@ MODS = [
          summary=tri("在顶部状态栏时间旁实时显示 CPU 与内存占用。", "於頂部狀態列時間旁即時顯示 CPU 與記憶體佔用。", "Display live CPU and RAM load in the top status bar next to the clock."),
          description=tri("通过状态栏 TimeIndicator.qml 叠加层与轻量级 loopback Go helper（读取 /proc/stat 与 /proc/meminfo），在顶部时间旁每 2 秒刷新显示 CPU 与内存占用百分比。未启用或 helper 未运行时自动隐藏，不影响原生时钟显示。", "透過狀態列 TimeIndicator.qml 疊加層與輕量級 loopback Go helper（讀取 /proc/stat 與 /proc/meminfo），於頂部時間旁每 2 秒重新整理顯示 CPU 與記憶體佔用百分比。未啟用或 helper 未執行時自動隱藏，不影響原生時鐘顯示。", "Overlays TimeIndicator.qml in the top status bar and pairs it with a lightweight loopback Go helper reading /proc/stat and /proc/meminfo to display live CPU and RAM usage next to the clock every 2 seconds. Automatically hides the load readout if the helper is not running."),
          initialComments=[comment("Djpd66", "display CPU and RAM load at the top, next to the time", 296, "", "2026-11-17")],
+         ),
+    dict(id="usb-4ch-mixer", version="1.0.0", category="audio", issueNumber=381,
+         author="EngineX Official", tags=["USB Audio", "DJM-450", "8ch", "24-bit", "Dual Layer"],
+         name=tri("USB 四轨混音输出 (DJM-450)", "USB 四軌混音輸出 (DJM-450)", "USB 4-Channel Mixer (DJM-450)"),
+         summary=tri("导出 SC5000 双层独立立体声，经单 USB 主机向 DJM-450 背部 USB-B 输出 8 声道 48 kHz 24-bit PCM，并附独立 EXQM 节拍元数据通道。", "匯出 SC5000 雙層獨立立體聲，經單 USB 主機向 DJM-450 背部 USB-B 輸出 8 聲道 48 kHz 24-bit PCM，並附獨立 EXQM 節拍中繼資料通道。", "Export dual-layer SC5000 stereo pairs over a single USB host as one 8-channel 48 kHz S24_3LE stream to DJM-450 rear USB-B, with a separate EXQM beat metadata control path."),
+         description=tri("面向 MixerX-450（Pioneer DJM-450 USB 4-track 模式 102）的可选官方静态 Go helper（armhf + arm64，无需外部工具）：以 Left A (CH1)、Right A (CH2)、Left B (CH3/AUX)、Right B (CH4/MIC) 顺序直推 8 声道 48 kHz packed 24-bit（S24_3LE）流到 DJM-450 背部 USB-B。本机双层经无锁共享内存 4ch tap 低延迟采集，右机输入支持外接 USB 采集卡（零网线 PCM）、同款 Mod 局域网对端（零额外硬件）及单机模式；内置 4 组不同频率（440/554/659/880 Hz）测试音一键验证声道映射，并提供独立 EXQM v1 节拍元数据发布通道（250 ms 过期 / 500 ms 自动解除武装，不触碰 PCM 音频线程）。", "面向 MixerX-450（Pioneer DJM-450 USB 4-track 模式 102）的可選官方靜態 Go helper（armhf + arm64，無須外部工具）：依 Left A (CH1)、Right A (CH2)、Left B (CH3/AUX)、Right B (CH4/MIC) 順序直推 8 聲道 48 kHz packed 24-bit（S24_3LE）流至 DJM-450 背部 USB-B。本機雙層經無鎖共享記憶體 4ch tap 低延遲擷取，右機輸入支援外接 USB 擷取卡（零網線 PCM）、同款 Mod 區網對端（零額外硬體）及單機模式；內建 4 組不同頻率（440/554/659/880 Hz）測試音一鍵驗證聲道映射，並提供獨立 EXQM v1 節拍中繼資料發布通道（250 ms 過期 / 500 ms 自動解除武裝，不觸碰 PCM 音訊執行緒）。", "Optional official static Go helper (armhf + arm64, zero external binaries) for MixerX-450 (Pioneer DJM-450 USB 4-track mode 102): streams one 8-channel 48 kHz packed 24-bit (S24_3LE) PCM stream to DJM-450 rear USB-B in Left A (CH1), Right A (CH2), Left B (CH3/AUX), Right B (CH4/MIC) order. Captures local Layer A + Layer B via lock-free 4ch SHM tap, supports Right deck via USB capture (zero LAN PCM), LAN peer (zero extra hardware), or single-deck mode, includes 4 distinct test tones (440/554/659/880 Hz) for channel verification, and publishes beat metadata on a separate EXQM v1 control path (250 ms stale / 500 ms auto-disarm, fully isolated from the PCM audio thread)."),
+         initialComments=[],
          ),
     # Community Mod: the author's mod.json and QML are packaged unchanged (no helper, no script).
     dict(id="settings-polish", version="1.0.0", category="ui", issueNumber=219, community=True,
