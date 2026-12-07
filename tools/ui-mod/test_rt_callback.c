@@ -233,6 +233,24 @@ int main(int argc, char **argv) {
     cfx_overrides_mix = cfx_override_line(cfx_overrides_mix, "pioneer_fx_echo=dub_echo");
     cfx_overrides_mix = cfx_override_line(cfx_overrides_mix, "pioneer_fx_wash=slip_roll");
     cfx_overrides_mix = cfx_override_line(cfx_overrides_mix, "pioneer_fx_noise=off");
+    static struct sc_rmx_shm cb_rmx_shm;
+    cb_rmx_shm.magic = SC_RMX_SHM_MAGIC;
+    cb_rmx_shm.version = SC_RMX_SHM_VERSION;
+    cb_rmx_shm.connected = 1;
+    cb_rmx_shm.enabled = 1;
+    cb_rmx_shm.bpm = 128.0f;
+    cb_rmx_shm.band_knob[0] = 0.8f;
+    cb_rmx_shm.band_knob[1] = 0.5f;
+    cb_rmx_shm.band_knob[2] = 0.8f;
+    cb_rmx_shm.scene_type = SC_RMX_SCENE_SPIRAL;
+    cb_rmx_shm.scene_knob = 0.85f;
+    cb_rmx_shm.source_input = 1u;
+    cb_rmx_shm.subparam_time = 0.5f;
+    cb_rmx_shm.subparam_res = 0.5f;
+    cb_rmx_shm.sampler_pitch = 1.0f;
+    cb_rmx_shm.sampler_level = 0.8f;
+    __atomic_store_n(&rmx_shm, &cb_rmx_shm, __ATOMIC_RELEASE);
+    sc_rmx_prepare(&rmx_dsp);
 
     static const int sizes[] = {64, 225, 256, MAX_FRAMES};
     enum { SIZES = sizeof sizes / sizeof *sizes, LAYOUTS = 3, BLOCKS = 700, PASSES = 4 };

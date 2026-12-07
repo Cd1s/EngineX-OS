@@ -50,6 +50,7 @@ static void report(const char *path, unsigned frames, unsigned ms,
 #include "phono_output.h"
 #include "pioneer_fx.h"
 #include "color_fx_route.h" /* cfx_type_style: once per channel-knob block in hook_cfx_process */
+#include "rmx_dsp.h"
 
 /* Match the hook's maxima for master output and selector effects. Large buffers and
  * delay state live in BSS, never in an audio-thread stack frame. */
@@ -61,6 +62,8 @@ static struct sc_pfx_instance selector;
 static struct sc_tap tap;
 static struct sc_tap4_shm tap4;
 static int32_t capture_samples[MAX_FRAMES * 2];
+static struct sc_rmx_dsp rmx_test_dsp;
+static struct sc_rmx_shm rmx_test_shm;
 static struct sc_phono_state phono_st;
 static int32_t phono_in[MAX_FRAMES * 4], phono_out[MAX_FRAMES * 4];
 static unsigned char gate[0x300];
@@ -113,6 +116,24 @@ int main(void)
     resident(limiter, sizeof limiter); resident(&selector, sizeof selector);
     resident(&tap, sizeof tap);
     resident(&tap4, sizeof tap4);
+    resident(&rmx_test_dsp, sizeof rmx_test_dsp);
+    resident(&rmx_test_shm, sizeof rmx_test_shm);
+    rmx_test_shm.magic = SC_RMX_SHM_MAGIC;
+    rmx_test_shm.version = SC_RMX_SHM_VERSION;
+    rmx_test_shm.connected = 1;
+    rmx_test_shm.enabled = 1;
+    rmx_test_shm.bpm = 128.0f;
+    rmx_test_shm.source_input = 1u;
+    rmx_test_shm.scene_type = SC_RMX_SCENE_SPIRAL;
+    rmx_test_shm.subparam_time = 0.5f;
+    rmx_test_shm.subparam_res = 0.5f;
+    rmx_test_shm.sampler_pitch = 1.0f;
+    rmx_test_shm.sampler_level = 0.8f;
+    rmx_test_shm.slots[0].frames = 4096u;
+    rmx_test_shm.slots[0].sample_rate = 48000u;
+    for (unsigned i = 0; i < 4096u; ++i) rmx_test_shm.slots[0].l[i] = rmx_test_shm.slots[0].r[i] = 0.25f;
+    rmx_test_shm.slots[0].ready = 1u;
+    sc_rmx_prepare(&rmx_test_dsp);
     resident(&phono_st, sizeof phono_st);
     resident(phono_in, sizeof phono_in);
     resident(phono_out, sizeof phono_out);
@@ -126,7 +147,7 @@ int main(void)
     for (unsigned n = 0; n < sizeof sizes / sizeof *sizes; ++n) {
         unsigned frames = sizes[n];
         uint64_t budget = (uint64_t)frames * 1000000000u / 96000u;
-        for (unsigned path = 0; path < 4; ++path) {
+        for (unsigned path = 0; path < 5; ++path) {
             for (unsigned ms_case = 0; ms_case < (path == 2 ? 3u : 1u); ++ms_case) {
                 unsigned ms = ms_case == 0 ? 0 : (ms_case == 1 ? 10 : 4000);
                 uint64_t maximum = 0, best[BLOCKS];
@@ -142,7 +163,7 @@ int main(void)
                 for (unsigned pass = 0; pass < PASSES; ++pass)
                 for (unsigned block = 0; block < BLOCKS; ++block) {
                     /* Fresh finite input; setup and worker clears are not timed. */
-                    if (path < 3) {
+                    if (path != 3) {
                         for (unsigned i = 0; i < frames; ++i) {
                             float x = 0.2f * sinf((float)(block * frames + i) * 0.065f);
                             dry[0][i] = x; dry[1][i] = -x;
@@ -157,18 +178,30 @@ int main(void)
                         sc_pfx_instance_prepare(&selector);
                         sc_ms_prepare(&selector.ms);
                     }
+                    if (path == 4) {
+                        rmx_test_shm.band_knob[0] = (block & 16) ? 0.85f : 0.25f;
+                        rmx_test_shm.scene_knob = 0.80f;
+                        rmx_test_shm.scene_type = (uint32_t)((block / 64u) % SC_RMX_SCENE_COUNT);
+                        sc_rmx_prepare(&rmx_test_dsp);
+                        if ((block % 32u) == 0) {
+                            rmx_test_shm.trig_vel[0] = 0.9f;
+                            __atomic_add_fetch(&rmx_test_shm.trig_seq[0], 1u, __ATOMIC_RELEASE);
+                        }
+                    }
                     uint64_t start = now_ns();
                     if (path == 0) guards(frames);
                     else if (path == 1) master_block(frames);
                     else if (path == 2) (void)sc_pfx_process(&selector, samples[0][0], samples[0][1],
                                                              frames, mode, 0.5f, 0.5f, 1.0f);
-                    else (void)sc_phono_process_interleaved(&phono_st, phono_in, phono_out, frames,
+                    else if (path == 3) (void)sc_phono_process_interleaved(&phono_st, phono_in, phono_out, frames,
                                                             4u, SC_PHONO_FMT_S32_LE, 96000u,
                                                             SC_PHONO_5MV, SC_PHONO_10MV, 0);
+                    else sc_rmx_process(&rmx_test_dsp, &rmx_test_shm, &rmx_test_shm,
+                                        samples[0][0], samples[0][1], frames, 96000u);
                     uint64_t elapsed = now_ns() - start;
                     if (elapsed < best[block]) best[block] = elapsed;
                     /* Keep the computation observable; inspect outside the budget. */
-                    if (path < 3) {
+                    if (path != 3) {
                         for (unsigned i = 0; i < frames; ++i) {
                             assert(sc_dsp_finite_f32(samples[0][0][i]));
                             assert(sc_dsp_finite_f32(samples[0][1][i]));
@@ -182,7 +215,7 @@ int main(void)
                     if (best[block] > maximum) maximum = best[block];
                     if (best[block] > budget) ++misses;
                 }
-                report(path == 0 ? "guards" : (path == 1 ? "master-4-pairs" : (path == 2 ? "selector-1-pair" : "phono-4ch-96k")),
+                report(path == 0 ? "guards" : (path == 1 ? "master-4-pairs" : (path == 2 ? "selector-1-pair" : (path == 3 ? "phono-4ch-96k" : "rmx-master-96k"))),
                        frames, ms, budget, maximum, misses);
                 failures += misses;
             }
