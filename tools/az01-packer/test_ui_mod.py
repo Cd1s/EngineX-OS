@@ -5817,7 +5817,7 @@ class DeckHeaderLayoutTest(unittest.TestCase):
                     self.assertIn("columnSpacing: 16", speed)
                     self.assertIn('TextMetrics { id: scRangeWorstMetrics; font: speedRangeText.font; text: "\\u00b1100" }', speed)
                     self.assertIn('TextMetrics { id: scStateWorstMetrics; font: speedStateText.font; text: "-100.00%" }', speed)
-                    self.assertIn("speedRangeTextWidth > 0 ? speedRangeTextWidth : Math.max(speedRangeTextWidth, Math.ceil(scRangeWorstMetrics.width))", speed)
+                    self.assertIn("speedRangeTextWidth > 0 ? speedRangeTextWidth : Math.max(speedRangeTextWidth, Math.ceil(scRangeWorstMetrics.width), Math.ceil(scFineRangeWorstMetrics.width))", speed)
                     self.assertIn("speedStateTextWidth > 0 ? speedStateTextWidth : Math.max(speedStateTextWidth, Math.ceil(scStateWorstMetrics.width))", speed)
                     # Unpatched stock layouts (DeckOverview, DeckSharedItems, GroupedMainDeckLayout,
                     # StackedMainDeckLayout, StackedMiniDeckLayout) stay untouched vs 1de13b7.
