@@ -565,4 +565,40 @@ func TestDeckClockExposesObservedProvenanceAndAge(t *testing.T) {
 	if d2.ObservedAgeMs == nil || *d2.ObservedAgeMs <= *d1.ObservedAgeMs {
 		t.Fatalf("repeated GET did not increase observedAgeMs: first=%v second=%v", d1.ObservedAgeMs, d2.ObservedAgeMs)
 	}
+
+	// A pre-aged sample posted just now (d.At 320 ms in the past, lastSeen == now) must report
+	// observedAgeMs >= 300 ms from capture time rather than 0 ms from HTTP receipt time.
+	s2 := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s2.Close()
+	agedAt := time.Now().Add(-320 * time.Millisecond).UnixMilli()
+	postBody := fmt.Sprintf(`[{"deck":1,"playing":true,"master":true,"bpm":128,"currentBpm":128,"beat":1.0,"positionMs":5000,"at":%d}]`, agedAt)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/v1/enginex/clock", strings.NewReader(postBody))
+	req.RemoteAddr = "127.0.0.1:4302"
+	s2.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("POST aged /v1/enginex/clock = %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("GET", "/v1/enginex/clock", nil)
+	req.RemoteAddr = "127.0.0.1:4303"
+	s2.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("GET aged /v1/enginex/clock = %d", rec.Code)
+	}
+	var aged struct {
+		Decks []clockDeck `json:"decks"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &aged); err != nil {
+		t.Fatalf("decode aged clock: %v", err)
+	}
+	if len(aged.Decks) != 1 {
+		t.Fatalf("got %d aged decks, want 1", len(aged.Decks))
+	}
+	if aged.Decks[0].ObservedAt != agedAt {
+		t.Fatalf("aged observedAt = %d, want %d", aged.Decks[0].ObservedAt, agedAt)
+	}
+	if aged.Decks[0].ObservedAgeMs == nil || *aged.Decks[0].ObservedAgeMs < 300 {
+		t.Fatalf("aged observedAgeMs = %v, want >= 300ms", aged.Decks[0].ObservedAgeMs)
+	}
 }

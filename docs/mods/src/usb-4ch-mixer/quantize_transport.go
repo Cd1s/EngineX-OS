@@ -67,12 +67,18 @@ func openQuantizeSink(target string) (*quantizeSink, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve quantize UDP target %q: %w", target, err)
 	}
-	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
-	if err != nil {
+	var bindAddr *net.UDPAddr
+	if dst.IP == nil || dst.IP.IsLoopback() {
+		bindAddr = &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0}
+	} else {
+		bindAddr = &net.UDPAddr{Port: 0}
+	}
+	conn, err := net.ListenUDP("udp4", bindAddr)
+	if err != nil && bindAddr.IP != nil {
 		conn, err = net.ListenUDP("udp4", &net.UDPAddr{Port: 0})
-		if err != nil {
-			return nil, err
-		}
+	}
+	if err != nil {
+		return nil, err
 	}
 	return &quantizeSink{target: target, udpConn: conn, udpDst: dst}, nil
 }

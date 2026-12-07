@@ -863,3 +863,61 @@ func TestQuantizeTask44ProvenanceAndFreshness(t *testing.T) {
 		t.Fatalf("replayed capture TimestampNs refreshed lastUpdateNs: got %d want %d", snap.LastUpdateNs, rxFirst)
 	}
 }
+
+func TestQuantizeConcurrentControlContextAndSinkBind(t *testing.T) {
+	q := newQuantizeController(RoleLeftHost, RightSourceOff, "test", newQuantizeLogger(&bytes.Buffer{}))
+	q.SetUSBMode(true)
+	q.ObserveEngineDeck(&engineClockDeck{
+		Deck: 1, Source: "local", SourceID: "local:1", Playing: true, Master: true,
+		BPM: 128.0, CurrentBPM: 128.0, Beat: 1.0, PositionMS: 5000,
+	})
+
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				q.SetControlContext(true, RoleLeftHost, RightSourceOff)
+				_ = q.SetEnabled(true)
+				_ = q.SetEnabled(false)
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = q.Snapshot()
+			}
+		}
+	}()
+	time.Sleep(40 * time.Millisecond)
+	close(stop)
+	wg.Wait()
+
+	loSink, err := openQuantizeSink("udp://127.0.0.1:17846")
+	if err != nil {
+		t.Fatalf("open loopback sink: %v", err)
+	}
+	defer loSink.Close()
+	if ip := loSink.udpConn.LocalAddr().(*net.UDPAddr).IP; !ip.IsLoopback() {
+		t.Fatalf("loopback target bound non-loopback local IP %v", ip)
+	}
+
+	extSink, err := openQuantizeSink("udp://192.0.2.1:17846")
+	if err != nil {
+		t.Fatalf("open non-loopback sink: %v", err)
+	}
+	defer extSink.Close()
+	if ip := extSink.udpConn.LocalAddr().(*net.UDPAddr).IP; ip.IsLoopback() {
+		t.Fatalf("non-loopback target bound loopback local IP %v", ip)
+	}
+}

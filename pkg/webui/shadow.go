@@ -1332,7 +1332,7 @@ func carriedClockDeck(d deckState, source, sourceID string, lastSeen time.Time, 
 	}
 	master := d.Master != nil && *d.Master
 	lead := d.Lead != nil && *d.Lead
-	ageMS := max(int64(0), now.Sub(lastSeen).Milliseconds())
+	ageMS := max(int64(0), max(now.UnixMilli()-at, now.Sub(lastSeen).Milliseconds()))
 	return clockDeck{
 		Deck:          d.Deck,
 		Source:        source,

@@ -595,12 +595,13 @@ func (q *quantizeController) SetControlContext(usbMode bool, role, rightSource s
 		q.enabled = false
 		disarmed = true
 	}
+	isArmed := q.enabled
 	q.mu.Unlock()
 
 	if disarmed {
 		q.logger.Logf(now, "usb_disarm", "quantize forced disarmed: USB 4-track mode inactive")
 		q.signalImmediate()
-	} else if wasUSB != usbMode || wasArmed != q.enabled {
+	} else if wasUSB != usbMode || wasArmed != isArmed {
 		q.signalImmediate()
 	}
 }
