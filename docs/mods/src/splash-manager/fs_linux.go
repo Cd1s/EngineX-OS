@@ -96,7 +96,7 @@ func openFileNoFollowAt(dirFD int, name string) (int, error) {
 	if err := validateComponent(name); err != nil {
 		return -1, err
 	}
-	fd, err := syscall.Openat(dirFD, name, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	fd, err := syscall.Openat(dirFD, name, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return -1, err
 	}
@@ -108,6 +108,10 @@ func openFileNoFollowAt(dirFD int, name string) (int, error) {
 	if st.Mode&syscall.S_IFMT != syscall.S_IFREG {
 		_ = syscall.Close(fd)
 		return -1, fmt.Errorf("non-regular file %q", name)
+	}
+	if err := syscall.SetNonblock(fd, false); err != nil {
+		_ = syscall.Close(fd)
+		return -1, err
 	}
 	return fd, nil
 }

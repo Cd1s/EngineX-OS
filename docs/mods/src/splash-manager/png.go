@@ -18,8 +18,9 @@ const (
 var pngSignature = [8]byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}
 
 // validatePNG strictly validates a PNG file in O(1) extra RAM: size bounds,
-// 8-byte signature, per-chunk CRC32 integrity, IHDR first, IEND last with no
-// trailing bytes, and decoded dimensions within 1..4096.
+// 8-byte signature, per-chunk CRC32 integrity, IHDR first, at least one
+// non-empty IDAT chunk before IEND, IEND last with no trailing bytes, and
+// decoded dimensions within 1..4096.
 func validatePNG(data []byte) error {
 	if len(data) < minPNGBytes {
 		return errors.New("PNG data is too small")
@@ -34,6 +35,7 @@ func validatePNG(data []byte) error {
 	pos := 8
 	chunkIdx := 0
 	sawIEND := false
+	seenIDAT := false
 
 	for pos < len(data) {
 		if len(data)-pos < 12 {
@@ -64,6 +66,9 @@ func validatePNG(data []byte) error {
 				return errors.New("first PNG chunk must be 13-byte IHDR")
 			}
 		}
+		if string(chunkType) == "IDAT" && chunkLen > 0 {
+			seenIDAT = true
+		}
 
 		pos = endPayload + 4
 		chunkIdx++
@@ -82,6 +87,9 @@ func validatePNG(data []byte) error {
 
 	if !sawIEND {
 		return errors.New("missing PNG IEND chunk")
+	}
+	if !seenIDAT {
+		return errors.New("missing PNG IDAT chunk")
 	}
 
 	cfg, err := png.DecodeConfig(bytes.NewReader(data))

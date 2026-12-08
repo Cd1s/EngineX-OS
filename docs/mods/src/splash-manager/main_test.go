@@ -39,7 +39,7 @@ func makeTestPNG(t *testing.T, w, h int, c color.RGBA) []byte {
 	return buf.Bytes()
 }
 
-func makeRawIHDRPNG(t *testing.T, w, h uint32) []byte {
+func buildRawPNG(t *testing.T, w, h uint32, includeIDAT bool, idatPayload []byte) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	buf.Write(pngSignature[:])
@@ -61,8 +61,21 @@ func makeRawIHDRPNG(t *testing.T, w, h uint32) []byte {
 		buf.Write(crcBuf[:])
 	}
 	writeChunk("IHDR", ihdr[:])
+	if includeIDAT {
+		writeChunk("IDAT", idatPayload)
+	}
 	writeChunk("IEND", nil)
 	return buf.Bytes()
+}
+
+func makeRawIHDRPNG(t *testing.T, w, h uint32) []byte {
+	t.Helper()
+	return buildRawPNG(t, w, h, false, nil)
+}
+
+func makeRawIHDRWithIDATPNG(t *testing.T, w, h uint32, idatPayload []byte) []byte {
+	t.Helper()
+	return buildRawPNG(t, w, h, true, idatPayload)
 }
 
 func setupTestEnv(t *testing.T, langs []string) (config, *manager, map[string][]byte) {
@@ -106,6 +119,11 @@ func TestValidatePNG(t *testing.T) {
 		t.Fatalf("expected valid PNG, got %v", err)
 	}
 
+	valid1x1 := makeTestPNG(t, 1, 1, color.RGBA{R: 1, G: 2, B: 3, A: 255})
+	if err := validatePNG(valid1x1); err != nil {
+		t.Fatalf("expected valid 1x1 PNG, got %v", err)
+	}
+
 	if err := validatePNG([]byte("not a png")); err == nil {
 		t.Fatal("expected error for short non-PNG")
 	}
@@ -127,12 +145,22 @@ func TestValidatePNG(t *testing.T) {
 		t.Fatal("expected error for trailing bytes after IEND")
 	}
 
-	tooBigDim := makeRawIHDRPNG(t, 4097, 100)
-	if err := validatePNG(tooBigDim); err == nil {
-		t.Fatal("expected error for dimension > 4096")
+	headerOnly := makeRawIHDRPNG(t, 1, 1)
+	if err := validatePNG(headerOnly); err == nil || !strings.Contains(err.Error(), "IDAT") {
+		t.Fatalf("expected missing IDAT error for header-only 1x1 PNG, got %v", err)
 	}
 
-	zeroDim := makeRawIHDRPNG(t, 0, 100)
+	emptyIDAT := makeRawIHDRWithIDATPNG(t, 1, 1, nil)
+	if err := validatePNG(emptyIDAT); err == nil || !strings.Contains(err.Error(), "IDAT") {
+		t.Fatalf("expected missing IDAT error for zero-length IDAT PNG, got %v", err)
+	}
+
+	tooBigDim := makeRawIHDRWithIDATPNG(t, 4097, 100, []byte{0x00})
+	if err := validatePNG(tooBigDim); err == nil || !strings.Contains(err.Error(), "dimensions") {
+		t.Fatalf("expected dimensions error for > 4096, got %v", err)
+	}
+
+	zeroDim := makeRawIHDRWithIDATPNG(t, 0, 100, []byte{0x00})
 	if err := validatePNG(zeroDim); err == nil {
 		t.Fatal("expected error for zero dimension")
 	}
@@ -950,4 +978,186 @@ func TestStopServerPidfdAndIdentity(t *testing.T) {
 	if _, err := os.Stat(cfg.pidFile); !os.IsNotExist(err) {
 		t.Fatal("expected server.pid removed after stopServer")
 	}
+}
+
+func assertNoHangReject(t *testing.T, label string, wantSubstr string, fn func() error) {
+	t.Helper()
+	start := time.Now()
+	done := make(chan error, 1)
+	go func() {
+		done <- fn()
+	}()
+	select {
+	case err := <-done:
+		elapsed := time.Since(start)
+		if elapsed >= 200*time.Millisecond {
+			t.Fatalf("%s took %v (>= 200ms)", label, elapsed)
+		}
+		if err == nil {
+			t.Fatalf("%s unexpectedly succeeded", label)
+		}
+		if wantSubstr != "" && !strings.Contains(err.Error(), wantSubstr) {
+			t.Fatalf("%s error = %q, want substring %q", label, err.Error(), wantSubstr)
+		}
+	case <-time.After(200 * time.Millisecond):
+		t.Fatalf("%s hung (> 200ms)", label)
+	}
+}
+
+func TestFIFORejectionNoBlock(t *testing.T) {
+	custom := makeTestPNG(t, 4, 4, color.RGBA{R: 12, G: 34, B: 56, A: 255})
+
+	t.Run("regular_file_clears_nonblock", func(t *testing.T) {
+		dir := t.TempDir()
+		samplePath := filepath.Join(dir, "sample.txt")
+		want := []byte("regular-file-payload")
+		if err := os.WriteFile(samplePath, want, 0644); err != nil {
+			t.Fatal(err)
+		}
+		dirFD, err := openDirNoFollow(dir)
+		if err != nil {
+			t.Fatalf("openDirNoFollow: %v", err)
+		}
+		defer syscall.Close(dirFD)
+
+		fd, err := openFileNoFollowAt(dirFD, "sample.txt")
+		if err != nil {
+			t.Fatalf("openFileNoFollowAt: %v", err)
+		}
+		flags, _, errno := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_GETFL, 0)
+		_ = syscall.Close(fd)
+		if errno != 0 {
+			t.Fatalf("fcntl(F_GETFL): %v", errno)
+		}
+		if flags&syscall.O_NONBLOCK != 0 {
+			t.Fatalf("expected O_NONBLOCK cleared on regular file fd, flags=%#x", flags)
+		}
+
+		got, err := readFileNoFollowAt(dirFD, "sample.txt")
+		if err != nil {
+			t.Fatalf("readFileNoFollowAt: %v", err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("readFileNoFollowAt = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("openFileNoFollowAt_and_readFileNoFollowAt_fifo", func(t *testing.T) {
+		dir := t.TempDir()
+		fifoPath := filepath.Join(dir, "pipe.fifo")
+		if err := syscall.Mkfifo(fifoPath, 0644); err != nil {
+			t.Fatalf("Mkfifo: %v", err)
+		}
+		dirFD, err := openDirNoFollow(dir)
+		if err != nil {
+			t.Fatalf("openDirNoFollow: %v", err)
+		}
+		defer syscall.Close(dirFD)
+
+		assertNoHangReject(t, "openFileNoFollowAt(fifo)", "non-regular file", func() error {
+			fd, err := openFileNoFollowAt(dirFD, "pipe.fifo")
+			if err == nil {
+				_ = syscall.Close(fd)
+			}
+			return err
+		})
+		assertNoHangReject(t, "readFileNoFollowAt(fifo)", "non-regular file", func() error {
+			_, err := readFileNoFollowAt(dirFD, "pipe.fifo")
+			return err
+		})
+	})
+
+	t.Run("fifo_state_json_loadState", func(t *testing.T) {
+		cfg, mgr, _ := setupTestEnv(t, []string{"en"})
+		if err := os.MkdirAll(cfg.backupDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Mkfifo(cfg.stateFile, 0644); err != nil {
+			t.Fatalf("Mkfifo(state.json): %v", err)
+		}
+		stateFD, err := openDirNoFollow(cfg.stateDir)
+		if err != nil {
+			t.Fatalf("openDirNoFollow(stateDir): %v", err)
+		}
+		defer syscall.Close(stateFD)
+		backupFD, err := openDirNoFollow(cfg.backupDir)
+		if err != nil {
+			t.Fatalf("openDirNoFollow(backupDir): %v", err)
+		}
+		defer syscall.Close(backupFD)
+
+		assertNoHangReject(t, "loadOrMigrateStateAtLocked(fifo)", "non-regular file", func() error {
+			mgr.mu.Lock()
+			defer mgr.mu.Unlock()
+			_, err := mgr.loadOrMigrateStateAtLocked(stateFD, backupFD)
+			return err
+		})
+		assertNoHangReject(t, "applyCustom(fifo state.json)", "non-regular file", func() error {
+			return mgr.applyCustom(custom)
+		})
+	})
+
+	t.Run("fifo_custom_png", func(t *testing.T) {
+		cfg, mgr, _ := setupTestEnv(t, []string{"en"})
+		if err := os.MkdirAll(cfg.backupDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Mkfifo(cfg.customPath, 0644); err != nil {
+			t.Fatalf("Mkfifo(custom.png): %v", err)
+		}
+
+		assertNoHangReject(t, "reapply(fifo custom.png)", "non-regular file", func() error {
+			return mgr.reapply()
+		})
+		assertNoHangReject(t, "applyCustom(fifo custom.png)", "non-regular file", func() error {
+			return mgr.applyCustom(custom)
+		})
+		assertNoHangReject(t, "restore(fifo custom.png)", "non-regular file", func() error {
+			_, _, err := mgr.restore(true)
+			return err
+		})
+	})
+
+	t.Run("fifo_backup_file", func(t *testing.T) {
+		cfg, mgr, _ := setupTestEnv(t, []string{"en"})
+		if err := os.MkdirAll(cfg.backupDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		backupPath := filepath.Join(cfg.backupDir, "en__SplashScreen.png")
+		if err := syscall.Mkfifo(backupPath, 0644); err != nil {
+			t.Fatalf("Mkfifo(backup preflight): %v", err)
+		}
+		assertNoHangReject(t, "applyCustom(fifo backup)", "non-regular file", func() error {
+			return mgr.applyCustom(custom)
+		})
+
+		cfg2, mgr2, _ := setupTestEnv(t, []string{"en"})
+		if err := mgr2.applyCustom(custom); err != nil {
+			t.Fatalf("applyCustom setup: %v", err)
+		}
+		backupPath2 := filepath.Join(cfg2.backupDir, "en__SplashScreen.png")
+		if err := os.Remove(backupPath2); err != nil {
+			t.Fatalf("Remove backup: %v", err)
+		}
+		if err := syscall.Mkfifo(backupPath2, 0644); err != nil {
+			t.Fatalf("Mkfifo(backup restore): %v", err)
+		}
+		assertNoHangReject(t, "restore(fifo backup)", "non-regular file", func() error {
+			_, _, err := mgr2.restore(true)
+			return err
+		})
+	})
+
+	t.Run("fifo_server_pid_stopServer", func(t *testing.T) {
+		cfg, _, _ := setupTestEnv(t, []string{"en"})
+		if err := os.MkdirAll(cfg.stateDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Mkfifo(cfg.pidFile, 0644); err != nil {
+			t.Fatalf("Mkfifo(server.pid): %v", err)
+		}
+		assertNoHangReject(t, "stopServer(fifo server.pid)", "non-regular file", func() error {
+			return stopServer(cfg, io.Discard)
+		})
+	})
 }
