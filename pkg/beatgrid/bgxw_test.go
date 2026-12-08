@@ -518,6 +518,29 @@ func TestBGXWTickCancelAndOverrideHotSwap(t *testing.T) {
 
 func TestBGXWMalformedRejectedWithoutPanicOrOOM(t *testing.T) {
 	validBlob, _, _ := makeSyntheticBGXW(t, "D", false)
+	validInt8Blob, _, _ := makeSyntheticBGXW(t, "D", true)
+
+	mutateFirstTensorPayload := func(src []byte, wantDType byte, mut func(payload []byte)) []byte {
+		b := append([]byte(nil), src...)
+		cfgLen := int(binary.LittleEndian.Uint32(b[12:16]))
+		numTensors := int(binary.LittleEndian.Uint32(b[16:20]))
+		off := 20 + cfgLen
+		for i := 0; i < numTensors; i++ {
+			nameLen := int(binary.LittleEndian.Uint16(b[off : off+2]))
+			dtype := b[off+2]
+			ndim := int(b[off+3])
+			off += 4 + nameLen + ndim*4
+			dbytes := int(binary.LittleEndian.Uint64(b[off : off+8]))
+			off += 8
+			if dtype == wantDType {
+				mut(b[off : off+dbytes])
+				return b
+			}
+			off += dbytes
+		}
+		t.Fatalf("no tensor of dtype %d found", wantDType)
+		return nil
+	}
 
 	cases := []struct {
 		name string
@@ -559,7 +582,7 @@ func TestBGXWMalformedRejectedWithoutPanicOrOOM(t *testing.T) {
 			return buf.Bytes()
 		}()},
 		{"shape_overflow_no_oom", func() []byte {
-			cfg := []byte(`{"family":"D","c1":4,"c2":8,"h":10,"n_layers":1}`)
+			cfg := []byte(`{"family":"D","c1":4,"c2":8,"h":10,"n_layers":1,"bn_folded":true,"quantize":"fp32"}`)
 			var buf bytes.Buffer
 			buf.WriteString(bgxwMagic)
 			var hdr [16]byte
@@ -581,7 +604,7 @@ func TestBGXWMalformedRejectedWithoutPanicOrOOM(t *testing.T) {
 			return buf.Bytes()
 		}()},
 		{"rank0_tensor_rejected", func() []byte {
-			cfg := []byte(`{"family":"D","c1":4,"c2":8,"h":10,"n_layers":1}`)
+			cfg := []byte(`{"family":"D","c1":4,"c2":8,"h":10,"n_layers":1,"bn_folded":true,"quantize":"fp32"}`)
 			var buf bytes.Buffer
 			buf.WriteString(bgxwMagic)
 			var hdr [16]byte
@@ -596,6 +619,67 @@ func TestBGXWMalformedRejectedWithoutPanicOrOOM(t *testing.T) {
 			buf.Write(sz[:])
 			return buf.Bytes()
 		}()},
+		{"invalid_quantize", func() []byte {
+			b := bytes.Replace(validInt8Blob, []byte(`"quantize":"int8"`), []byte(`"quantize":"garb"`), 1)
+			if bytes.Equal(b, validInt8Blob) {
+				t.Fatal("failed to mutate quantize field")
+			}
+			return b
+		}()},
+		{"bn_folded_false", func() []byte {
+			cfgLen := int(binary.LittleEndian.Uint32(validBlob[12:16]))
+			var c bgxwConfig
+			if err := json.Unmarshal(validBlob[20:20+cfgLen], &c); err != nil {
+				t.Fatal(err)
+			}
+			c.BNFolded = false
+			nc, _ := json.Marshal(c)
+			var buf bytes.Buffer
+			buf.Write(validBlob[:12])
+			var cl [4]byte
+			binary.LittleEndian.PutUint32(cl[:], uint32(len(nc)))
+			buf.Write(cl[:])
+			buf.Write(validBlob[16:20])
+			buf.Write(nc)
+			buf.Write(validBlob[20+cfgLen:])
+			return buf.Bytes()
+		}()},
+		{"flags_quantize_mismatch_fp32", func() []byte {
+			b := append([]byte(nil), validBlob...)
+			binary.LittleEndian.PutUint32(b[8:12], 1)
+			return b
+		}()},
+		{"flags_quantize_mismatch_int8", func() []byte {
+			b := append([]byte(nil), validInt8Blob...)
+			binary.LittleEndian.PutUint32(b[8:12], 0)
+			return b
+		}()},
+		{"fp32_config_with_int8_tensor", func() []byte {
+			b := bytes.Replace(validInt8Blob, []byte(`"quantize":"int8"`), []byte(`"quantize":"fp32"`), 1)
+			binary.LittleEndian.PutUint32(b[8:12], 0)
+			return b
+		}()},
+		{"int8_nan_scale", mutateFirstTensorPayload(validInt8Blob, bgxwDTypeInt8Chan, func(p []byte) {
+			binary.LittleEndian.PutUint32(p[0:4], math.Float32bits(float32(math.NaN())))
+		})},
+		{"int8_zero_scale", mutateFirstTensorPayload(validInt8Blob, bgxwDTypeInt8Chan, func(p []byte) {
+			binary.LittleEndian.PutUint32(p[0:4], math.Float32bits(0))
+		})},
+		{"int8_neg_scale", mutateFirstTensorPayload(validInt8Blob, bgxwDTypeInt8Chan, func(p []byte) {
+			binary.LittleEndian.PutUint32(p[0:4], math.Float32bits(-0.01))
+		})},
+		{"int8_inf_scale", mutateFirstTensorPayload(validInt8Blob, bgxwDTypeInt8Chan, func(p []byte) {
+			binary.LittleEndian.PutUint32(p[0:4], math.Float32bits(float32(math.Inf(1))))
+		})},
+		{"int8_overflow_scale", mutateFirstTensorPayload(validInt8Blob, bgxwDTypeInt8Chan, func(p []byte) {
+			binary.LittleEndian.PutUint32(p[0:4], math.Float32bits(math.MaxFloat32))
+		})},
+		{"fp32_nan_weight", mutateFirstTensorPayload(validBlob, bgxwDTypeFP32, func(p []byte) {
+			binary.LittleEndian.PutUint32(p[0:4], math.Float32bits(float32(math.NaN())))
+		})},
+		{"fp32_inf_weight", mutateFirstTensorPayload(validBlob, bgxwDTypeFP32, func(p []byte) {
+			binary.LittleEndian.PutUint32(p[0:4], math.Float32bits(float32(math.Inf(-1))))
+		})},
 	}
 
 	for _, tc := range cases {
@@ -604,5 +688,38 @@ func TestBGXWMalformedRejectedWithoutPanicOrOOM(t *testing.T) {
 				t.Fatalf("case %s: expected error, got nil", tc.name)
 			}
 		})
+	}
+}
+
+func TestFoldProfileBoundaryWrap(t *testing.T) {
+	const nbins = 48
+	act := make([]float64, 512)
+	for i := range act {
+		act[i] = 1.0
+	}
+	h := make([]float64, nbins)
+	c := make([]float64, nbins)
+	// Exercise periods whose inverse hits near-integer phase boundaries.
+	for _, period := range []float64{13.0, 29.0, 37.0, 48.0, 60.0 * FPS / 128.0, 60.0 * FPS / 173.3} {
+		foldProfile(act, period, nbins, h, c)
+		for i := 0; i < nbins; i++ {
+			if math.IsNaN(h[i]) || c[i] < 0 || h[i] < -1e-9 || h[i] > 1.0+1e-9 {
+				t.Fatalf("period=%v bin=%d bad h=%v c=%v", period, i, h[i], c[i])
+			}
+		}
+	}
+}
+
+func TestResampleUp1TickCancel(t *testing.T) {
+	// 44.1 kHz -> 22.05 kHz (up=1, down=2), enough samples to cross the 65536 tick boundary.
+	x := make([]float32, 140000*2)
+	wantErr := errors.New("resample-cancelled")
+	calls := 0
+	_, err := resample(x, 44100, func() error {
+		calls++
+		return wantErr
+	})
+	if !errors.Is(err, wantErr) || calls == 0 {
+		t.Fatalf("expected resample cancellation error, got err=%v calls=%d", err, calls)
 	}
 }

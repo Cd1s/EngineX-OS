@@ -131,8 +131,23 @@ func loadBGXWModel(blob []byte) (*Model, error) {
 	}
 	off += int(cfgLen)
 
-	if c.C1 <= 0 || c.C1 > maxModelChannels || c.C2 <= 0 || c.C2 > maxModelChannels || c.H <= 0 || c.H > maxModelChannels {
+	if c.C1 <= 0 || c.C1 > maxModelChannels || c.C2 <= 0 || c.C2 > maxModelChannels || c.H <= 0 || c.H > maxModelChannels || c.Size < 0 {
 		return nil, fmt.Errorf("beatgrid: bad BGXW config %+v", c)
+	}
+	if !c.BNFolded {
+		return nil, errors.New("beatgrid: BGXW requires bn_folded=true")
+	}
+	var wantFlags uint32
+	switch c.Quantize {
+	case "fp32":
+		wantFlags = 0
+	case "int8":
+		wantFlags = 1
+	default:
+		return nil, fmt.Errorf("beatgrid: unsupported BGXW quantize %q", c.Quantize)
+	}
+	if flags != wantFlags {
+		return nil, fmt.Errorf("beatgrid: BGXW flags 0x%x disagree with quantize %q", flags, c.Quantize)
 	}
 	switch c.Family {
 	case "A", "B":
@@ -173,6 +188,9 @@ func loadBGXWModel(blob []byte) (*Model, error) {
 		}
 		if dtype != bgxwDTypeFP32 && dtype != bgxwDTypeInt8Chan {
 			return nil, fmt.Errorf("beatgrid: BGXW tensor %d unsupported dtype %d", ti, dtype)
+		}
+		if c.Quantize == "fp32" && dtype == bgxwDTypeInt8Chan {
+			return nil, fmt.Errorf("beatgrid: BGXW fp32 model cannot contain int8 tensor %d", ti)
 		}
 		if ndim == 0 || ndim > maxBGXWNDim {
 			return nil, fmt.Errorf("beatgrid: BGXW tensor %d invalid ndim %d", ti, ndim)
@@ -229,17 +247,25 @@ func loadBGXWModel(blob []byte) (*Model, error) {
 		switch dtype {
 		case bgxwDTypeFP32:
 			for i := 0; i < cnt; i++ {
-				out[i] = math.Float32frombits(binary.LittleEndian.Uint32(raw[4*i:]))
+				v := math.Float32frombits(binary.LittleEndian.Uint32(raw[4*i:]))
+				if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+					return nil, fmt.Errorf("beatgrid: BGXW fp32 tensor %q has non-finite value at %d", name, i)
+				}
+				out[i] = v
 			}
 		case bgxwDTypeInt8Chan:
 			outC := shape[0]
 			if cnt%outC != 0 {
 				return nil, fmt.Errorf("beatgrid: BGXW int8 tensor %q count mismatch", name)
 			}
+			const maxInt8Scale = math.MaxFloat32 / 128.0
 			stride := cnt / outC
 			q := raw[outC*4:]
 			for oc := 0; oc < outC; oc++ {
 				sc := math.Float32frombits(binary.LittleEndian.Uint32(raw[4*oc:]))
+				if !(sc > 0) || math.IsInf(float64(sc), 0) || sc > maxInt8Scale {
+					return nil, fmt.Errorf("beatgrid: BGXW int8 tensor %q invalid scale %v at channel %d", name, sc, oc)
+				}
 				base := oc * stride
 				for k := 0; k < stride; k++ {
 					out[base+k] = float32(int8(q[base+k])) * sc

@@ -113,10 +113,11 @@ func foldProfile(act []float64, period float64, nbins int, h, c []float64) {
 		pos := float64(i) * invP
 		ph := (pos - float64(int(pos))) * fBins
 		i0 := int(ph)
+		f := ph - float64(i0)
 		if i0 >= nbins {
 			i0 = 0
+			f = 0
 		}
-		f := ph - float64(i0)
 		i1 := i0 + 1
 		if i1 == nbins {
 			i1 = 0

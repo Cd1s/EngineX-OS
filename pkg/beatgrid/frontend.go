@@ -169,7 +169,7 @@ func resample(x []float32, sr int, tick func() error) ([]float32, error) {
 		}
 		// Interior: 2 output samples per iteration sharing fHalf[k] loads and 4 accumulators each
 		for ; j+1 < jEnd; j += 2 {
-			if j&0xffff == 0 {
+			if j&0xfffe == 0 {
 				if err := tick(); err != nil {
 					return nil, err
 				}
