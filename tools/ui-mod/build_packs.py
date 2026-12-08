@@ -4834,6 +4834,26 @@ SERVICES_MAIN = """
 		interval: 250; running: root.scUiLoaded && !root.scBpmDecimalsSynced; repeat: true; triggeredOnStart: true
 		onTriggered: root.scSyncBpmDecimals()
 	}
+	property bool scSyncGuardPctSynced: false
+	readonly property var scSyncGuardPctPropRef: Planck.createProperty("EngineXSyncGuardPct", 0.0, 0)
+	readonly property var scSyncGuardPctProp: scSyncGuardPctPropRef && Planck.getProperty("/GUI/Scripted/EngineXSyncGuardPct")
+	function scSyncGuardPctCode(pct) {
+		if (pct === 20) return 1.0
+		if (pct === 15) return 0.75
+		if (pct === 10) return 0.5
+		return 0.25
+	}
+	function scSyncGuardPctUpdate() {
+		const p = scSyncGuardPctProp && scSyncGuardPctProp.translator ? scSyncGuardPctProp : Planck.getProperty("/GUI/Scripted/EngineXSyncGuardPct")
+		if (!p || !p.translator || !scUiLoaded) { scSyncGuardPctSynced = false; return }
+		p.translator.value = scSyncGuardPctCode(scSyncGuardPct)
+		scSyncGuardPctSynced = true
+	}
+	onScSyncGuardPctChanged: scSyncGuardPctUpdate()
+	Timer {
+		interval: 250; running: root.scUiLoaded && !root.scSyncGuardPctSynced; repeat: true; triggeredOnStart: true
+		onTriggered: root.scSyncGuardPctUpdate()
+	}
 	// #325: the controller engine reads Pad LED Brightness from /GUI/Scripted/EngineXPadBrightness (its 500 ms
 	// timer), so the pads follow the picker within a fraction of a second, not after its 10 s HTTP poll. The level
 	// is published 200 ms after the last change (restarted by each pick): the hook's 80 ms settings poll must hold
@@ -13629,6 +13649,18 @@ def edits(dev: bool):
         "    }\n",
     )]
     out["ControlSurfaceModules/ControlSurfaceModules/Sync.qml"].append((
+        "            singleTarget: PropertyTarget {\n"
+        "                path: `${deckConfig.activeDeckPath}${actionOutput.propertyName}`\n"
+        "            }\n",
+        "            singleAction: function () {\n"
+        "                const name = actionOutput.propertyName\n"
+        "                if (name === \"Sync\" && globalConfig.scSyncGuardBlocks && globalConfig.scSyncGuardBlocks(deckConfig.activeDeckPath))\n"
+        "                    return\n"
+        "                const p = Planck.getProperty(`${deckConfig.activeDeckPath}${name}`)\n"
+        "                if (p && p.translator) p.translator.state = true\n"
+        "            }\n",
+    ))
+    out["ControlSurfaceModules/ControlSurfaceModules/Sync.qml"].append((
         "                    case Action.InstantDouble:\n                        return deckAction.instantDouble\n",
         f"                    case Action.InstantDouble:\n                        return {id_action(1)}\n",
     ))
@@ -14322,6 +14354,7 @@ def edits(dev: bool):
         '    property var pRestoreBpm: Planck.getProperty("/GUI/Scripted/EngineXRestoreBpm")\n'
         '    readonly property bool scRestoreBpmOnUnsync: !!(pRestoreBpm && pRestoreBpm.translator && pRestoreBpm.translator.state)\n'
         '    property int scBpmDecimals: 2\n'
+        '    property int scSyncGuardPct: 0\n'
         '    property var scMixstreamFx: ["Echo", "Flanger", "Delay", "Phaser"]\n'
         '    readonly property var scMixstreamFxAll: ["Echo", "Echo Out", "Swell Verb", "Delay", "Flanger", "Phaser", "Hold Echo", "Ping Pong", "Recycler", "Roll", "Stutter Out", "Riser", "Pitch Down", "Scale Down", "Reverb", "LFO Verb", "Reverb Drop", "Reverse Verb", "Reverb Rise", "Flanger (-)", "Flex Gate", "BeatBreak", "LFO Filter", "Backspin", "Brake", "Crush"]\n'
         '    property var pMixstreamFxSlots: !scBeatJumpHardware ? [0, 1, 2, 3].map(i => Planck.getProperty("/GUI/Scripted/EngineXMixstreamFxSlot" + i)) : []\n'
@@ -14394,6 +14427,7 @@ def edits(dev: bool):
         '    property var pReverseJogReady: Planck.getProperty("/GUI/Scripted/EngineXJogInvertReady")\n'
         '    property var pPerfLibVisible: Planck.getProperty("/GUI/Scripted/EngineXPerfLibVisible")\n'
         '    property var pBpmDecimals: Planck.getProperty("/GUI/Scripted/EngineXBpmDecimals")\n'
+        '    property var pSyncGuardPct: Planck.getProperty("/GUI/Scripted/EngineXSyncGuardPct")\n'
         '    readonly property bool scPerformanceLibraryVisible: !!(pPerfLibVisible && pPerfLibVisible.translator && pPerfLibVisible.translator.state)\n'
         '    property bool scReverseJogLeftEffective: false\n'
         '    property bool scReverseJogRightEffective: false\n'
@@ -14405,6 +14439,44 @@ def edits(dev: bool):
         '            scGlobalConfig.pBpmDecimals = Planck.getProperty("/GUI/Scripted/EngineXBpmDecimals")\n'
         '        const t = scGlobalConfig.pBpmDecimals && scGlobalConfig.pBpmDecimals.translator\n'
         '        return (t && t.value > 0) ? (t.value >= 0.75 ? 2 : 1) : scGlobalConfig.scBpmDecimals\n'
+        '    }\n'
+        '    function scGetSyncGuardPct() {\n'
+        '        if (!scGlobalConfig.pSyncGuardPct || !scGlobalConfig.pSyncGuardPct.translator)\n'
+        '            scGlobalConfig.pSyncGuardPct = Planck.getProperty("/GUI/Scripted/EngineXSyncGuardPct")\n'
+        '        const t = scGlobalConfig.pSyncGuardPct && scGlobalConfig.pSyncGuardPct.translator\n'
+        '        if (t && t.value > 0) {\n'
+        '            if (t.value >= 0.875) return 20\n'
+        '            if (t.value >= 0.625) return 15\n'
+        '            if (t.value >= 0.375) return 10\n'
+        '            return 0\n'
+        '        }\n'
+        '        return scGlobalConfig.scSyncGuardPct\n'
+        '    }\n'
+        '    function scSyncGuardBlocks(deckPath) {\n'
+        '        const pct = scGlobalConfig.scGetSyncGuardPct()\n'
+        '        if (!(pct > 0)) return false\n'
+        '        const tr = function (path) {\n'
+        '            const p = Planck.getProperty(path)\n'
+        '            return p && p.translator ? p.translator : null\n'
+        '        }\n'
+        '        const pLoaded = tr(deckPath + "Track/SongLoaded")\n'
+        '        if (!pLoaded || !pLoaded.state) return false\n'
+        '        const pMaster = tr(deckPath + "DeckIsMaster")\n'
+        '        if (pMaster && pMaster.state) return false\n'
+        '        const pBpm = tr(deckPath + "CurrentBPM"), pOrig = tr(deckPath + "OriginalBPM")\n'
+        '        const deckBpm = (pBpm && pBpm.unnormalized > 0) ? pBpm.unnormalized : (pOrig ? pOrig.unnormalized : 0)\n'
+        '        if (!(deckBpm > 0)) return false\n'
+        '        const pMasterTempo = tr("/Engine/Master/MasterTempo")\n'
+        '        let masterBpm = pMasterTempo ? pMasterTempo.unnormalized : 0\n'
+        '        if (!(masterBpm > 0)) {\n'
+        '            const pLinkOn = tr("/Engine/Sync/Network/EnableAbletonLink")\n'
+        '            if (pLinkOn && pLinkOn.state) {\n'
+        '                const pLinkTempo = tr("/Engine/Sync/Network/AbletonLink/Tempo")\n'
+        '                masterBpm = pLinkTempo ? pLinkTempo.unnormalized : 0\n'
+        '            }\n'
+        '        }\n'
+        '        if (!(masterBpm > 0)) return false\n'
+        '        return (Math.abs(masterBpm - deckBpm) / deckBpm * 100) > (pct + 1e-6)\n'
         '    }\n'
         '    function scSyncPadBrightnessFromState() {\n'
         '        if (!scGlobalConfig.pPadBrightness || !scGlobalConfig.pPadBrightness.translator)\n'
@@ -14466,6 +14538,10 @@ def edits(dev: bool):
         '                        if (j.beatJumpPads !== undefined) scGlobalConfig.scBeatJumpPadsPolled = !!j.beatJumpPads\n'
         '                        if (j.bpmDecimals !== undefined)\n'
         '                            scGlobalConfig.scBpmDecimals = parseInt(j.bpmDecimals) === 1 ? 1 : 2\n'
+        '                        if (j.syncGuardPct !== undefined) {\n'
+        '                            const sg = parseInt(j.syncGuardPct)\n'
+        '                            if (!isNaN(sg) && [0, 10, 15, 20].indexOf(sg) >= 0) scGlobalConfig.scSyncGuardPct = sg\n'
+        '                        }\n'
         '                        if (Array.isArray(j.mixstreamFx) && j.mixstreamFx.length === 4)\n'
         '                            scGlobalConfig.scMixstreamFx = j.mixstreamFx\n'
         '                        if (Array.isArray(j.padModeSlots) && j.padModeSlots.length === 4) {\n'
@@ -16675,7 +16751,48 @@ def edits(dev: bool):
             '        ? (pActiveDeckLayer.translator.index === 1 ? "B" : "A")\n'
             '        : "A"\n'
             '    readonly property int activeLayerIndex: activeDeckLayer === "A" ? 1 : 2\n'
-            '    readonly property QObjProperty pDeckColor: Planck.getProperty("/Engine/Deck%1/Color".arg(root.scFourDeckRole !== "" ? activeDeck : activeLayerIndex))\n',
+            '    readonly property QObjProperty pDeckColor: Planck.getProperty("/Engine/Deck%1/Color".arg(root.scFourDeckRole !== "" ? activeDeck : activeLayerIndex))\n'
+            '    function scSyncGuardBlocks(deckPath) {\n'
+            '        const gp = Planck.getProperty("/GUI/Scripted/EngineXSyncGuardPct")\n'
+            '        const gv = gp && gp.translator ? gp.translator.value : 0\n'
+            '        const pct = gv >= 0.875 ? 20 : (gv >= 0.625 ? 15 : (gv >= 0.375 ? 10 : 0))\n'
+            '        if (!(pct > 0)) return false\n'
+            '        const tr = function (path) { const p = Planck.getProperty(path); return p && p.translator ? p.translator : null }\n'
+            '        const pLoaded = tr(deckPath + "Track/SongLoaded")\n'
+            '        if (!pLoaded || !pLoaded.state) return false\n'
+            '        const pMaster = tr(deckPath + "DeckIsMaster")\n'
+            '        if (pMaster && pMaster.state) return false\n'
+            '        const pBpm = tr(deckPath + "CurrentBPM"), pOrig = tr(deckPath + "OriginalBPM")\n'
+            '        const deckBpm = (pBpm && pBpm.unnormalized > 0) ? pBpm.unnormalized : (pOrig ? pOrig.unnormalized : 0)\n'
+            '        if (!(deckBpm > 0)) return false\n'
+            '        const pMasterTempo = tr("/Engine/Master/MasterTempo")\n'
+            '        let masterBpm = pMasterTempo ? pMasterTempo.unnormalized : 0\n'
+            '        if (!(masterBpm > 0)) {\n'
+            '            const pLinkOn = tr("/Engine/Sync/Network/EnableAbletonLink")\n'
+            '            if (pLinkOn && pLinkOn.state) {\n'
+            '                const pLinkTempo = tr("/Engine/Sync/Network/AbletonLink/Tempo")\n'
+            '                masterBpm = pLinkTempo ? pLinkTempo.unnormalized : 0\n'
+            '            }\n'
+            '        }\n'
+            '        if (!(masterBpm > 0)) return false\n'
+            '        return (Math.abs(masterBpm - deckBpm) / deckBpm * 100) > (pct + 1e-6)\n'
+            '    }\n',
+        ),
+        (
+            '            var translator = Planck.getProperty("/Engine/Deck%1/Sync".arg(root.activeDeckLeft)).translator\n'
+            '            translator.state = true\n',
+            '            const path = "/Engine/Deck%1/".arg(root.activeDeckLeft)\n'
+            '            if (root.scSyncGuardBlocks && root.scSyncGuardBlocks(path)) return\n'
+            '            var translator = Planck.getProperty(path + "Sync").translator\n'
+            '            translator.state = true\n',
+        ),
+        (
+            '            var translator = Planck.getProperty("/Engine/Deck%1/Sync".arg(root.activeDeckRight)).translator\n'
+            '            translator.state = true\n',
+            '            const path = "/Engine/Deck%1/".arg(root.activeDeckRight)\n'
+            '            if (root.scSyncGuardBlocks && root.scSyncGuardBlocks(path)) return\n'
+            '            var translator = Planck.getProperty(path + "Sync").translator\n'
+            '            translator.state = true\n',
         ),
     ]
     scaled[prefs + "Entries/DeckColorSelect.qml"] = [(

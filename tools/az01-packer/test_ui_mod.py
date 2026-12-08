@@ -20661,5 +20661,196 @@ console.log('OK');
         self.assertIn("OK", proc.stdout)
 
 
+class SyncGuardToleranceTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "node needed for Sync Guard JS behavior checks")
+    def test_sync_guard_blocks_only_large_bpm_diff_and_never_unsync(self):
+        qrc = LAB / "5.4.0/qrc"
+        if not qrc.is_dir():
+            self.skipTest(f"{qrc} not found")
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = subprocess.run(
+                [sys.executable, str(BUILD_PACKS),
+                 "--qrc", str(qrc), "--out", tmp],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            en = Path(tmp) / "en"
+            main_qml = (en / "Skins/Embedded/EmbeddedMain.qml").read_text()
+            root_main_qml = (en / "Skins/Embedded/main.qml").read_text()
+            gcfg = (en / "ControlSurfaceModules/ControlSurfaceModules/GlobalAssignmentConfig.qml").read_text()
+            sync_qml = (en / "ControlSurfaceModules/ControlSurfaceModules/Sync.qml").read_text()
+
+            self.assertIn('Planck.createProperty("EngineXSyncGuardPct", 0.0, 0)', main_qml)
+            self.assertIn("scSyncGuardBlocks", root_main_qml)
+            self.assertIn("scGlobalConfig.scSyncGuardPct = sg", gcfg)
+            self.assertIn("singleAction: function () {", sync_qml)
+            self.assertNotIn("singleTarget:", sync_qml)
+
+            fn_code = re.search(r"function scSyncGuardPctCode\(pct\)\s*\{[\s\S]*?\n\t\}", main_qml)
+            fn_upd = re.search(r"function scSyncGuardPctUpdate\(\)\s*\{[\s\S]*?\n\t\}", main_qml)
+            fn_parse = re.search(r"function scParseSettingsConf\(text\)\s*\{[\s\S]*?\n\t\}", main_qml)
+            fn_main_blk = re.search(r"function scSyncGuardBlocks\(deckPath\)\s*\{[\s\S]*?\n    \}", root_main_qml)
+            fn_get = re.search(r"function scGetSyncGuardPct\(\)\s*\{[\s\S]*?\n    \}", gcfg)
+            fn_gcfg_blk = re.search(r"function scSyncGuardBlocks\(deckPath\)\s*\{[\s\S]*?\n    \}", gcfg)
+            fn_single = re.search(r"singleAction: (function \(\) \{[\s\S]*?\n            \})", sync_qml)
+            for name, m in [
+                ("scSyncGuardPctCode", fn_code),
+                ("scSyncGuardPctUpdate", fn_upd),
+                ("scParseSettingsConf", fn_parse),
+                ("main scSyncGuardBlocks", fn_main_blk),
+                ("scGetSyncGuardPct", fn_get),
+                ("gcfg scSyncGuardBlocks", fn_gcfg_blk),
+                ("singleAction", fn_single),
+            ]:
+                self.assertIsNotNone(m, f"missing {name}")
+
+            js = f"""
+const assert = require('node:assert/strict');
+const props = {{
+    "/GUI/Scripted/EngineXSyncGuardPct": {{ value: 0.0 }},
+    "/Engine/Master/MasterTempo": {{ unnormalized: 120 }},
+    "/Engine/Sync/Network/EnableAbletonLink": {{ state: false }},
+    "/Engine/Sync/Network/AbletonLink/Tempo": {{ unnormalized: 0 }},
+    "/Engine/Deck1/Track/SongLoaded": {{ state: true }},
+    "/Engine/Deck1/DeckIsMaster": {{ state: false }},
+    "/Engine/Deck1/CurrentBPM": {{ unnormalized: 100 }},
+    "/Engine/Deck1/OriginalBPM": {{ unnormalized: 100 }},
+    "/Engine/Deck1/Sync": {{ state: false, writes: 0 }},
+    "/Engine/Deck1/UnSync": {{ state: false, writes: 0 }},
+}};
+globalThis.Planck = {{
+    getProperty: (p) => {{
+        const entry = props[p];
+        if (!entry) return null;
+        return {{
+            translator: {{
+                get value() {{ return entry.value; }},
+                set value(v) {{ entry.value = v; }},
+                get state() {{ return entry.state; }},
+                set state(v) {{ entry.state = v; entry.writes = (entry.writes || 0) + 1; }},
+                get unnormalized() {{ return entry.unnormalized; }},
+            }}
+        }};
+    }}
+}};
+function scTr(path) {{
+    const p = Planck.getProperty(path);
+    return p && p.translator ? p.translator : null;
+}}
+const scSyncGuardPctProp = Planck.getProperty("/GUI/Scripted/EngineXSyncGuardPct");
+let scSyncGuardPct = 0, scSyncGuardPctSynced = false, scUiLoaded = true;
+let scCueCountdown = true, scTracklistWaveform = true, scDualColumn = false, scBpmDecimals = 2;
+let scSwapLoopOrder = false, scLedBrightness = 100, scUIScale = 100, scStemsEqMode = false;
+let scBeatJumpPads = false, scPitchBendBeatJump = false, scPioneerFx = "off";
+let scMixstreamFx = ["Echo", "Flanger", "Delay", "Phaser"], scReverseJogLeft = false, scReverseJogRight = false;
+function scFxMsInteger(v) {{ return parseInt(v) || 500; }}
+function scFxMsApply() {{}}
+function scSyncReverseJog() {{}}
+function scSyncBpmDecimals() {{}}
+globalThis.root = {{
+    get scSyncGuardPct() {{ return scSyncGuardPct; }},
+    set scSyncGuardPct(v) {{ scSyncGuardPct = v; scSyncGuardPctUpdate(); }},
+    get scBpmDecimals() {{ return scBpmDecimals; }}, set scBpmDecimals(v) {{ scBpmDecimals = v; }},
+    get scDualColumn() {{ return scDualColumn; }}, set scDualColumn(v) {{ scDualColumn = v; }},
+    get scTracklistWaveform() {{ return scTracklistWaveform; }}, set scTracklistWaveform(v) {{ scTracklistWaveform = v; }},
+    get scCueCountdown() {{ return scCueCountdown; }}, set scCueCountdown(v) {{ scCueCountdown = v; }},
+    get scSwapLoopOrder() {{ return scSwapLoopOrder; }}, set scSwapLoopOrder(v) {{ scSwapLoopOrder = v; }},
+    get scReverseJogLeft() {{ return scReverseJogLeft; }}, set scReverseJogLeft(v) {{ scReverseJogLeft = v; }},
+    get scReverseJogRight() {{ return scReverseJogRight; }}, set scReverseJogRight(v) {{ scReverseJogRight = v; }},
+    get scLedBrightness() {{ return scLedBrightness; }}, set scLedBrightness(v) {{ scLedBrightness = v; }},
+    get scUIScale() {{ return scUIScale; }}, set scUIScale(v) {{ scUIScale = v; }},
+    get scStemsEqMode() {{ return scStemsEqMode; }}, set scStemsEqMode(v) {{ scStemsEqMode = v; }},
+    get scBeatJumpPads() {{ return scBeatJumpPads; }}, set scBeatJumpPads(v) {{ scBeatJumpPads = v; }},
+    get scPitchBendBeatJump() {{ return scPitchBendBeatJump; }}, set scPitchBendBeatJump(v) {{ scPitchBendBeatJump = v; }},
+    get scMixstreamFx() {{ return scMixstreamFx; }}, set scMixstreamFx(v) {{ scMixstreamFx = v; }},
+    get scPioneerFx() {{ return scPioneerFx; }}, set scPioneerFx(v) {{ scPioneerFx = v; }},
+}};
+{fn_code.group(0)}
+{fn_upd.group(0)}
+{fn_parse.group(0)}
+{fn_main_blk.group(0)}
+const scMainSyncGuardBlocks = scSyncGuardBlocks;
+
+const scGlobalConfig = {{ scSyncGuardPct: 0, pSyncGuardPct: null }};
+{fn_get.group(0)}
+{fn_gcfg_blk.group(0)}
+scGlobalConfig.scGetSyncGuardPct = scGetSyncGuardPct;
+globalThis.globalConfig = {{ scGetSyncGuardPct, scSyncGuardBlocks }};
+const deckConfig = {{ activeDeckPath: "/Engine/Deck1/" }};
+const actionOutput = {{ propertyName: "Sync" }};
+const pressSync = ({fn_single.group(1)});
+
+// 1. Off (0%) never blocks even at 20% BPM diff
+assert.equal(scGetSyncGuardPct(), 0);
+assert.equal(scMainSyncGuardBlocks("/Engine/Deck1/"), false);
+assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), false);
+pressSync();
+assert.equal(props["/Engine/Deck1/Sync"].writes, 1);
+
+// 2. HTTP fallback before EngineXSyncGuardPct is populated (value=0)
+scGlobalConfig.scSyncGuardPct = 10;
+assert.equal(scGetSyncGuardPct(), 10);
+pressSync();
+assert.equal(props["/Engine/Deck1/Sync"].writes, 1, "20% diff must be blocked at 10% tolerance");
+
+// 3. Round-trip via scParseSettingsConf updates EngineXSyncGuardPct (10% -> 0.5)
+scGlobalConfig.scSyncGuardPct = 0;
+scParseSettingsConf("sync_guard_pct=10\\n");
+assert.equal(props["/GUI/Scripted/EngineXSyncGuardPct"].value, 0.5);
+assert.equal(scGetSyncGuardPct(), 10);
+assert.equal(scMainSyncGuardBlocks("/Engine/Deck1/"), true);
+pressSync();
+assert.equal(props["/Engine/Deck1/Sync"].writes, 1);
+
+// 4. Exact boundary (100 BPM vs 110 BPM = 10.0%) is allowed, 110.1 BPM is blocked
+props["/Engine/Master/MasterTempo"].unnormalized = 110;
+assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), false);
+pressSync();
+assert.equal(props["/Engine/Deck1/Sync"].writes, 2);
+
+props["/Engine/Master/MasterTempo"].unnormalized = 110.1;
+assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), true);
+pressSync();
+assert.equal(props["/Engine/Deck1/Sync"].writes, 2);
+
+// 5. UnSync is never blocked even when BPM diff exceeds tolerance
+actionOutput.propertyName = "UnSync";
+pressSync();
+assert.equal(props["/Engine/Deck1/UnSync"].writes, 1);
+actionOutput.propertyName = "Sync";
+
+// 6. DeckIsMaster, unloaded deck, and no master tempo never block
+props["/Engine/Master/MasterTempo"].unnormalized = 120;
+props["/Engine/Deck1/DeckIsMaster"].state = true;
+assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), false);
+props["/Engine/Deck1/DeckIsMaster"].state = false;
+
+props["/Engine/Deck1/Track/SongLoaded"].state = false;
+assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), false);
+props["/Engine/Deck1/Track/SongLoaded"].state = true;
+
+props["/Engine/Master/MasterTempo"].unnormalized = 0;
+assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), false);
+
+// 7. Ableton Link tempo fallback when MasterTempo is 0
+props["/Engine/Sync/Network/EnableAbletonLink"].state = true;
+props["/Engine/Sync/Network/AbletonLink/Tempo"].unnormalized = 125;
+assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), true);
+
+// 8. 15% and 20% tiers via scParseSettingsConf
+props["/Engine/Master/MasterTempo"].unnormalized = 118;
+scParseSettingsConf("sync_guard_pct=15\\n");
+assert.equal(scGetSyncGuardPct(), 15);
+assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), true);
+scParseSettingsConf("sync_guard_pct=20\\n");
+assert.equal(scGetSyncGuardPct(), 20);
+assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), false);
+console.log("OK");
+"""
+            node_proc = subprocess.run(["node", "-e", js], capture_output=True, text=True)
+            self.assertEqual(node_proc.returncode, 0, node_proc.stdout + node_proc.stderr)
+            self.assertIn("OK", node_proc.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
