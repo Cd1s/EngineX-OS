@@ -6,6 +6,8 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"hash/crc32"
 	"image"
 	"image/color"
@@ -85,6 +87,7 @@ func setupTestEnv(t *testing.T, langs []string) (config, *manager, map[string][]
 	}
 	stateDir := filepath.Join(stateBase, "splash-manager")
 	cfg := config{
+		stateBase:  stateBase,
 		stateDir:   stateDir,
 		backupDir:  filepath.Join(stateDir, "backup"),
 		customPath: filepath.Join(stateDir, "custom.png"),
@@ -190,23 +193,28 @@ func TestValidOrigin(t *testing.T) {
 	cases := []struct {
 		origin string
 		host   string
+		scheme string
 		want   bool
 	}{
-		{"http://127.0.0.1:8081", "127.0.0.1:8081", true},
-		{"http://localhost", "LOCALHOST:80", true},
-		{"https://prime4.local", "prime4.local:443", true},
-		{"http://[::1]:8081", "[0:0:0:0:0:0:0:1]:8081", true},
-		{"http://127.0.0.1:8081", "127.0.0.1:8082", false},
-		{"http://evil.com:8081", "127.0.0.1:8081", false},
-		{"null", "127.0.0.1:8081", false},
-		{"", "127.0.0.1:8081", false},
-		{"ftp://127.0.0.1:8081", "127.0.0.1:8081", false},
-		{"http://127.0.0.1:8081/path", "127.0.0.1:8081", false},
-		{"http://user@127.0.0.1:8081", "127.0.0.1:8081", false},
+		{"http://127.0.0.1:8081", "127.0.0.1:8081", "http", true},
+		{"https://127.0.0.1:8081", "127.0.0.1:8081", "http", false},
+		{"http://127.0.0.1:8081", "127.0.0.1:8081", "https", false},
+		{"http://localhost", "LOCALHOST:80", "http", true},
+		{"https://prime4.local", "prime4.local:443", "https", true},
+		{"https://prime4.local", "prime4.local:80", "http", false},
+		{"http://[::1]:8081", "[0:0:0:0:0:0:0:1]:8081", "http", true},
+		{"http://127.0.0.1:8081", "127.0.0.1:8082", "http", false},
+		{"http://evil.com:8081", "127.0.0.1:8081", "http", false},
+		{"null", "127.0.0.1:8081", "http", false},
+		{"", "127.0.0.1:8081", "http", false},
+		{"ftp://127.0.0.1:8081", "127.0.0.1:8081", "http", false},
+		{"http://127.0.0.1:8081/path", "127.0.0.1:8081", "http", false},
+		{"http://user@127.0.0.1:8081", "127.0.0.1:8081", "http", false},
+		{"http://127.0.0.1:8081", "127.0.0.1:8081", "ftp", false},
 	}
 	for _, tc := range cases {
-		if got := validOrigin(tc.origin, tc.host); got != tc.want {
-			t.Errorf("validOrigin(%q, %q) = %v, want %v", tc.origin, tc.host, got, tc.want)
+		if got := validOrigin(tc.origin, tc.host, tc.scheme); got != tc.want {
+			t.Errorf("validOrigin(%q, %q, %q) = %v, want %v", tc.origin, tc.host, tc.scheme, got, tc.want)
 		}
 	}
 }
@@ -405,6 +413,10 @@ func TestHTTPHandlersAndSecurity(t *testing.T) {
 	if rec.Header().Get("Access-Control-Allow-Origin") != "" {
 		t.Fatal("unexpected CORS header")
 	}
+	bodyHTML := rec.Body.String()
+	if !strings.Contains(bodyHTML, "DJ MR. BROWN") || !strings.Contains(bodyHTML, "@Frequenzbetrieb") {
+		t.Fatal("missing author attribution in GET / HTML")
+	}
 
 	// OPTIONS -> 405
 	req = httptest.NewRequest(http.MethodOptions, "http://127.0.0.1:8081/upload", nil)
@@ -424,8 +436,20 @@ func TestHTTPHandlersAndSecurity(t *testing.T) {
 		t.Fatalf("GET /current.png?t=12345 got %d, len=%d", rec.Code, rec.Body.Len())
 	}
 
-	// POST /upload with evil Origin -> 403
 	custom := makeTestPNG(t, 4, 4, color.RGBA{R: 99, G: 88, B: 77, A: 255})
+
+	// POST /upload with mismatched https Origin on plain HTTP -> 403
+	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8081/upload", bytes.NewReader(custom))
+	req.Host = "127.0.0.1:8081"
+	req.Header.Set("Content-Type", "image/png")
+	req.Header.Set("Origin", "https://127.0.0.1:8081")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("https origin on http got %d, want 403", rec.Code)
+	}
+
+	// POST /upload with evil Origin -> 403
 	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8081/upload", bytes.NewReader(custom))
 	req.Host = "127.0.0.1:8081"
 	req.Header.Set("Content-Type", "image/png")
@@ -542,4 +566,388 @@ func TestShutdownOnSIGTERMPreservesCustomSplash(t *testing.T) {
 	sum := sha256.Sum256(got)
 	_ = hex.EncodeToString(sum[:])
 	_ = io.Discard
+}
+
+func TestSymlinkRejectionComprehensive(t *testing.T) {
+	custom := makeTestPNG(t, 4, 4, color.RGBA{R: 1, G: 2, B: 3, A: 255})
+
+	// 1. Symlinked stateBase
+	t.Run("symlinked_stateBase", func(t *testing.T) {
+		cfg, mgr, _ := setupTestEnv(t, []string{"en"})
+		outside := t.TempDir()
+		if err := os.Symlink(outside, cfg.stateBase); err != nil {
+			t.Fatal(err)
+		}
+		if err := mgr.applyCustom(custom); err == nil {
+			t.Fatal("expected error for symlinked stateBase")
+		}
+		if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+			t.Fatalf("wrote outside symlinked stateBase: %v", entries)
+		}
+	})
+
+	// 2. Symlinked stateDir
+	t.Run("symlinked_stateDir", func(t *testing.T) {
+		cfg, mgr, _ := setupTestEnv(t, []string{"en"})
+		outside := t.TempDir()
+		if err := os.MkdirAll(cfg.stateBase, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, cfg.stateDir); err != nil {
+			t.Fatal(err)
+		}
+		if err := mgr.applyCustom(custom); err == nil {
+			t.Fatal("expected error for symlinked stateDir")
+		}
+		if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+			t.Fatalf("wrote outside symlinked stateDir: %v", entries)
+		}
+	})
+
+	// 3. Symlinked backupDir
+	t.Run("symlinked_backupDir", func(t *testing.T) {
+		cfg, mgr, _ := setupTestEnv(t, []string{"en"})
+		outside := t.TempDir()
+		if err := os.MkdirAll(cfg.stateDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, cfg.backupDir); err != nil {
+			t.Fatal(err)
+		}
+		if err := mgr.applyCustom(custom); err == nil {
+			t.Fatal("expected error for symlinked backupDir")
+		}
+		if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+			t.Fatalf("wrote outside symlinked backupDir: %v", entries)
+		}
+	})
+
+	// 4. Symlinked packsDir
+	t.Run("symlinked_packsDir", func(t *testing.T) {
+		cfg, mgr, _ := setupTestEnv(t, []string{"en"})
+		outside := t.TempDir()
+		symPacks := filepath.Join(t.TempDir(), "packs-link")
+		if err := os.Symlink(outside, symPacks); err != nil {
+			t.Fatal(err)
+		}
+		cfg.packsDir = symPacks
+		mgr = newManager(cfg)
+		if err := mgr.applyCustom(custom); err == nil {
+			t.Fatal("expected error for symlinked packsDir")
+		}
+	})
+
+	// 5. Symlinked pack subdir (ignored in discoverPacksFD, never traversed)
+	t.Run("symlinked_pack_subdir", func(t *testing.T) {
+		cfg, mgr, _ := setupTestEnv(t, []string{"en"})
+		outside := t.TempDir()
+		outsideImg := filepath.Join(outside, "Skins", "Embedded", "img")
+		if err := os.MkdirAll(outsideImg, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(cfg.packsDir, "es")); err != nil {
+			t.Fatal(err)
+		}
+		if err := mgr.applyCustom(custom); err != nil {
+			t.Fatalf("applyCustom: %v", err)
+		}
+		if entries, _ := os.ReadDir(outsideImg); len(entries) != 0 {
+			t.Fatalf("traversed symlinked pack subdir: %v", entries)
+		}
+	})
+
+	// 6. Symlinked img dir
+	t.Run("symlinked_img_dir", func(t *testing.T) {
+		cfg, mgr, _ := setupTestEnv(t, []string{"en"})
+		outside := t.TempDir()
+		imgDir := filepath.Join(cfg.packsDir, "en", "Skins", "Embedded", "img")
+		if err := os.RemoveAll(imgDir); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, imgDir); err != nil {
+			t.Fatal(err)
+		}
+		if err := mgr.applyCustom(custom); err == nil {
+			t.Fatal("expected error for symlinked img dir")
+		}
+		if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+			t.Fatalf("wrote outside symlinked img dir: %v", entries)
+		}
+	})
+
+	// 7. Symlinked state.json, custom.png, backup file, server.pid
+	for _, tc := range []struct {
+		name string
+		path func(config) string
+		op   func(*manager, config) error
+	}{
+		{
+			name: "symlinked_state_json",
+			path: func(c config) string { return c.stateFile },
+			op:   func(m *manager, c config) error { return m.applyCustom(custom) },
+		},
+		{
+			name: "symlinked_custom_png",
+			path: func(c config) string { return c.customPath },
+			op:   func(m *manager, c config) error { return m.applyCustom(custom) },
+		},
+		{
+			name: "symlinked_backup_file",
+			path: func(c config) string { return filepath.Join(c.backupDir, "en__SplashScreen.png") },
+			op:   func(m *manager, c config) error { return m.applyCustom(custom) },
+		},
+		{
+			name: "symlinked_server_pid_stop",
+			path: func(c config) string { return c.pidFile },
+			op:   func(m *manager, c config) error { return stopServer(c, io.Discard) },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, mgr, _ := setupTestEnv(t, []string{"en"})
+			if err := os.MkdirAll(cfg.backupDir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			outside := filepath.Join(t.TempDir(), "outside.dat")
+			if err := os.WriteFile(outside, []byte("secret"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, tc.path(cfg)); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.op(mgr, cfg); err == nil {
+				t.Fatalf("expected symlink rejection for %s", tc.name)
+			}
+			got, _ := os.ReadFile(outside)
+			if string(got) != "secret" {
+				t.Fatalf("outside target modified for %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestPartialApplyRollbackAndDurableJournaling(t *testing.T) {
+	custom := makeTestPNG(t, 6, 6, color.RGBA{R: 11, G: 22, B: 33, A: 255})
+
+	// 1. Static invalid target (symlink on pack 2): applyCustom fails cleanly without mutating pack 1 or custom.png.
+	t.Run("static_preflight_symlink_pack2", func(t *testing.T) {
+		cfg, mgr, stocks := setupTestEnv(t, []string{"en", "zh-Hans"})
+		outside := filepath.Join(t.TempDir(), "outside.png")
+		if err := os.WriteFile(outside, []byte("keep"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(cfg.packsDir, "zh-Hans", "Skins", "Embedded", "img", "SplashScreen_16x9.png")); err != nil {
+			t.Fatal(err)
+		}
+		if err := mgr.applyCustom(custom); err == nil {
+			t.Fatal("expected preflight failure on pack 2 symlink")
+		}
+		if _, err := os.Lstat(cfg.customPath); !os.IsNotExist(err) {
+			t.Fatalf("custom.png must not be written when preflight fails, got err=%v", err)
+		}
+		gotEn, err := os.ReadFile(filepath.Join(cfg.packsDir, "en", "Skins", "Embedded", "img", "SplashScreen.png"))
+		if err != nil || !bytes.Equal(gotEn, stocks["en"]) {
+			t.Fatal("pack 1 must not be mutated when preflight fails")
+		}
+	})
+
+	// 2. Mid-loop failure after pack 1 succeeds: retry reapply() -> restore(true) restores pack 1's exact stock bytes.
+	t.Run("mid_loop_failure_preserves_pack1_backup", func(t *testing.T) {
+		cfg, mgr, stocks := setupTestEnv(t, []string{"en", "zh-Hans"})
+		mgr.testBeforeTargetWrite = func(lang, variant string) error {
+			if lang == "zh-Hans" && variant == "SplashScreen.png" {
+				return errors.New("injected write failure on pack 2")
+			}
+			return nil
+		}
+		if err := mgr.applyCustom(custom); err == nil {
+			t.Fatal("expected mid-loop failure on pack 2")
+		}
+
+		// Clear injected failure and retry reapply().
+		mgr.testBeforeTargetWrite = nil
+		if err := mgr.reapply(); err != nil {
+			t.Fatalf("retry reapply: %v", err)
+		}
+
+		// Restore must bring back exact original stock bytes for both en and zh-Hans!
+		if _, _, err := mgr.restore(true); err != nil {
+			t.Fatalf("restore(true): %v", err)
+		}
+		for _, lang := range []string{"en", "zh-Hans"} {
+			got, err := os.ReadFile(filepath.Join(cfg.packsDir, lang, "Skins", "Embedded", "img", "SplashScreen.png"))
+			if err != nil || !bytes.Equal(got, stocks[lang]) {
+				t.Fatalf("pack %s original stock corrupted after mid-loop failure + retry", lang)
+			}
+		}
+	})
+}
+
+func TestMissingOrCorruptedBackupFailsRestore(t *testing.T) {
+	cfg, mgr, stocks := setupTestEnv(t, []string{"en", "es"})
+	custom := makeTestPNG(t, 5, 5, color.RGBA{R: 50, G: 60, B: 70, A: 255})
+	if err := mgr.applyCustom(custom); err != nil {
+		t.Fatal(err)
+	}
+
+	// Delete backup/en__SplashScreen.png.
+	enBackup := filepath.Join(cfg.backupDir, "en__SplashScreen.png")
+	if err := os.Remove(enBackup); err != nil {
+		t.Fatal(err)
+	}
+
+	// restore(false) must return an error, keep en/SplashScreen.png LastWrittenSha256 intact, and still restore es.
+	if _, _, err := mgr.restore(false); err == nil {
+		t.Fatal("expected error from restore(false) with missing backup")
+	}
+	gotEs, err := os.ReadFile(filepath.Join(cfg.packsDir, "es", "Skins", "Embedded", "img", "SplashScreen.png"))
+	if err != nil || !bytes.Equal(gotEs, stocks["es"]) {
+		t.Fatal("expected es/SplashScreen.png to still restore cleanly")
+	}
+	rawState, err := os.ReadFile(cfg.stateFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st splashState
+	if err := json.Unmarshal(rawState, &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.Entries["en/SplashScreen.png"].LastWrittenSha256 == "" {
+		t.Fatal("expected en/SplashScreen.png LastWrittenSha256 to remain intact after failed restore")
+	}
+
+	// restore(true) must also fail and leave custom.png untouched.
+	if _, _, err := mgr.restore(true); err == nil {
+		t.Fatal("expected error from restore(true) with missing backup")
+	}
+	if _, err := os.Stat(cfg.customPath); err != nil {
+		t.Fatalf("expected custom.png untouched on failed restore(true): %v", err)
+	}
+
+	// POST /restore must return HTTP 500 JSON error.
+	h := mgr.handler()
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8081/restore", strings.NewReader("restore"))
+	req.Host = "127.0.0.1:8081"
+	req.Header.Set("Content-Type", "application/x-restore")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("POST /restore with missing backup got %d, want 500", rec.Code)
+	}
+	var errBody struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &errBody); err != nil || errBody.OK || errBody.Error == "" {
+		t.Fatalf("expected JSON error body on 500, got %s (%v)", rec.Body.String(), err)
+	}
+
+	// Corrupted backup (sha256 mismatch) must also fail restore.
+	if err := os.WriteFile(enBackup, []byte("corrupted"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := mgr.restore(true); err == nil {
+		t.Fatal("expected error from restore(true) with corrupted backup")
+	}
+}
+
+func TestStopServerPidfdAndIdentity(t *testing.T) {
+	// 1. Exact cmdline identity checks.
+	if isSplashServerServeCmdline([]byte("splash-server-evil\x00serve\x00")) {
+		t.Fatal("must reject splash-server-evil")
+	}
+	if isSplashServerServeCmdline([]byte("/usr/bin/splash-server\x00status\x00")) {
+		t.Fatal("must reject non-serve subcommand")
+	}
+	if !isSplashServerServeCmdline([]byte("/tmp/bin/splash-server-armv7\x00serve\x00")) {
+		t.Fatal("must accept splash-server-armv7 serve")
+	}
+	if !isSplashServerServeCmdline([]byte("/tmp/bin/splash-server-arm64\x00serve\x00")) {
+		t.Fatal("must accept splash-server-arm64 serve")
+	}
+
+	// 2. /proc/<pid>/stat parsing with spaces and parentheses in comm.
+	statSample := []byte("12345 (my (weird) comm) S 1 12345 12345 0 -1 4194304 10 0 0 0 0 0 0 0 20 0 1 0 987654321 1000 10 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0")
+	st, start, ok := parseProcStat(statSample)
+	if !ok || st != "S" || start != "987654321" {
+		t.Fatalf("parseProcStat got (%q, %q, %v), want (S, 987654321, true)", st, start, ok)
+	}
+
+	// 3. Mismatched start time in server.pid must not signal the process.
+	cfg, _, _ := setupTestEnv(t, []string{"en"})
+	if err := os.MkdirAll(cfg.stateDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	sleepCmd := exec.Command("sleep", "30")
+	if err := sleepCmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if sleepCmd.Process != nil {
+			_ = sleepCmd.Process.Kill()
+			_ = sleepCmd.Wait()
+		}
+	}()
+	if err := os.WriteFile(cfg.pidFile, []byte(fmt.Sprintf("%d 999999999999\n", sleepCmd.Process.Pid)), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := stopServer(cfg, io.Discard); err != nil {
+		t.Fatalf("stopServer mismatch: %v", err)
+	}
+	if _, err := os.Stat(cfg.pidFile); !os.IsNotExist(err) {
+		t.Fatal("expected stale pidfile removed on start-time mismatch")
+	}
+	if err := sleepCmd.Process.Signal(syscall.Signal(0)); err != nil {
+		t.Fatalf("sleep process should not have been signaled: %v", err)
+	}
+
+	// 4. Real child splash-server stopped via pidfd.
+	bin := filepath.Join(t.TempDir(), "splash-server")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	srvCmd := exec.Command(bin, "serve")
+	srvCmd.Env = append(os.Environ(),
+		"ENGINEX_MOD_STATE="+cfg.stateBase,
+		"ENGINEX_UI_PACKS="+cfg.packsDir,
+		"SPLASH_LISTEN_ADDR=127.0.0.1:18082",
+	)
+	if err := srvCmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if srvCmd.Process != nil {
+			_ = srvCmd.Process.Kill()
+			_ = srvCmd.Wait()
+		}
+	}()
+	if !probeHealth("127.0.0.1:18082", 20) {
+		t.Fatal("server did not become healthy")
+	}
+	pidRaw, err := os.ReadFile(cfg.pidFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, startTime, ok := parsePIDFile(pidRaw)
+	if !ok || pid != srvCmd.Process.Pid || startTime == "" {
+		t.Fatalf("unexpected server.pid content %q", string(pidRaw))
+	}
+
+	waitDone := make(chan error, 1)
+	go func() { waitDone <- srvCmd.Wait() }()
+
+	if err := stopServer(cfg, io.Discard); err != nil {
+		t.Fatalf("stopServer(real): %v", err)
+	}
+	select {
+	case err := <-waitDone:
+		if err != nil {
+			t.Fatalf("child exited with error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("child did not exit after stopServer")
+	}
+	if _, err := os.Stat(cfg.pidFile); !os.IsNotExist(err) {
+		t.Fatal("expected server.pid removed after stopServer")
+	}
 }

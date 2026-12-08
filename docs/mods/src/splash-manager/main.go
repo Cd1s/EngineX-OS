@@ -34,7 +34,14 @@ var splashVariants = []string{
 	"SplashScreen_portrait.png",
 }
 
+var allowedServerNames = map[string]bool{
+	"splash-server":       true,
+	"splash-server-armv7": true,
+	"splash-server-arm64": true,
+}
+
 type config struct {
+	stateBase  string
 	stateDir   string
 	backupDir  string
 	customPath string
@@ -60,6 +67,7 @@ func loadConfig() config {
 	}
 	stateDir := filepath.Join(base, "splash-manager")
 	return config{
+		stateBase:  base,
 		stateDir:   stateDir,
 		backupDir:  filepath.Join(stateDir, "backup"),
 		customPath: filepath.Join(stateDir, "custom.png"),
@@ -98,8 +106,9 @@ type splashState struct {
 }
 
 type manager struct {
-	cfg config
-	mu  sync.Mutex
+	cfg                   config
+	mu                    sync.Mutex
+	testBeforeTargetWrite func(lang, variant string) error
 }
 
 func newManager(cfg config) *manager {
@@ -144,7 +153,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	case "stop":
-		if err := stopServer(cfg.pidFile, stderr); err != nil {
+		if err := stopServer(cfg, stderr); err != nil {
 			fmt.Fprintf(stderr, "splash-server stop: %v\n", err)
 			return 1
 		}
@@ -184,100 +193,291 @@ func probeHealth(addr string, attempts int) bool {
 	return false
 }
 
-func stopServer(pidFile string, stderr io.Writer) error {
-	raw, err := os.ReadFile(pidFile)
+func openExistingStateDir(cfg config) (int, error) {
+	if cfg.stateBase != "" {
+		baseFD, err := openDirNoFollow(cfg.stateBase)
+		if err != nil {
+			return -1, err
+		}
+		if filepath.Dir(filepath.Clean(cfg.stateDir)) == filepath.Clean(cfg.stateBase) {
+			fd, err := openDirNoFollowAt(baseFD, filepath.Base(cfg.stateDir))
+			_ = syscall.Close(baseFD)
+			return fd, err
+		}
+		_ = syscall.Close(baseFD)
+	}
+	return openDirNoFollow(cfg.stateDir)
+}
+
+func (m *manager) openStateDirsLocked() (stateFD int, backupFD int, err error) {
+	if m.cfg.stateBase != "" {
+		baseFD, err := openOrCreateDirChain(m.cfg.stateBase, 0755)
+		if err != nil {
+			return -1, -1, err
+		}
+		if filepath.Dir(filepath.Clean(m.cfg.stateDir)) == filepath.Clean(m.cfg.stateBase) {
+			stateFD, err = mkdirAtAndOpen(baseFD, filepath.Base(m.cfg.stateDir), 0755)
+			_ = syscall.Close(baseFD)
+			if err != nil {
+				return -1, -1, err
+			}
+		} else {
+			_ = syscall.Close(baseFD)
+			stateFD, err = openOrCreateDirChain(m.cfg.stateDir, 0755)
+			if err != nil {
+				return -1, -1, err
+			}
+		}
+	} else {
+		stateFD, err = openOrCreateDirChain(m.cfg.stateDir, 0755)
+		if err != nil {
+			return -1, -1, err
+		}
+	}
+
+	if filepath.Dir(filepath.Clean(m.cfg.backupDir)) == filepath.Clean(m.cfg.stateDir) {
+		backupFD, err = mkdirAtAndOpen(stateFD, filepath.Base(m.cfg.backupDir), 0755)
+	} else {
+		backupFD, err = openOrCreateDirChain(m.cfg.backupDir, 0755)
+	}
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+		_ = syscall.Close(stateFD)
+		return -1, -1, err
+	}
+	return stateFD, backupFD, nil
+}
+
+func parsePIDFile(raw []byte) (pid int, startTime string, ok bool) {
+	fields := strings.Fields(string(raw))
+	if len(fields) == 0 || len(fields) > 2 {
+		return 0, "", false
+	}
+	p, err := strconv.Atoi(fields[0])
+	if err != nil || p <= 1 {
+		return 0, "", false
+	}
+	if len(fields) == 2 {
+		if _, err := strconv.ParseUint(fields[1], 10, 64); err != nil {
+			return 0, "", false
+		}
+		return p, fields[1], true
+	}
+	return p, "", true
+}
+
+func parseProcStat(statBytes []byte) (state string, startTime string, ok bool) {
+	s := string(statBytes)
+	rparen := strings.LastIndexByte(s, ')')
+	if rparen == -1 || rparen+2 >= len(s) {
+		return "", "", false
+	}
+	fields := strings.Fields(s[rparen+1:])
+	// Field 3 (state) is fields[0]; field 22 (starttime) is fields[19].
+	if len(fields) < 20 {
+		return "", "", false
+	}
+	return fields[0], fields[19], true
+}
+
+func readProcStat(pid int) (state string, startTime string, err error) {
+	statBytes, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return "", "", err
+	}
+	st, start, ok := parseProcStat(statBytes)
+	if !ok {
+		return "", "", fmt.Errorf("malformed /proc/%d/stat", pid)
+	}
+	return st, start, nil
+}
+
+func procAliveWithStartTime(pid int, expectedStartTime string) bool {
+	state, startTime, err := readProcStat(pid)
+	if err != nil {
+		return false
+	}
+	if expectedStartTime != "" && startTime != expectedStartTime {
+		return false
+	}
+	return state != "Z" && state != "X"
+}
+
+func isSplashServerServeCmdline(cmdline []byte) bool {
+	if len(cmdline) == 0 {
+		return false
+	}
+	rawParts := strings.Split(string(cmdline), "\x00")
+	parts := make([]string, 0, len(rawParts))
+	for _, p := range rawParts {
+		if p != "" {
+			parts = append(parts, p)
+		}
+	}
+	if len(parts) < 2 {
+		return false
+	}
+	return allowedServerNames[filepath.Base(parts[0])] && parts[1] == "serve"
+}
+
+func isSplashServerServeProc(pid int) bool {
+	procBase := filepath.Join("/proc", strconv.Itoa(pid))
+	cmdline, err := os.ReadFile(filepath.Join(procBase, "cmdline"))
+	if err != nil || !isSplashServerServeCmdline(cmdline) {
+		return false
+	}
+	if exeTarget, err := os.Readlink(filepath.Join(procBase, "exe")); err == nil {
+		exeTarget = strings.TrimSuffix(exeTarget, " (deleted)")
+		if !allowedServerNames[filepath.Base(exeTarget)] {
+			return false
+		}
+	}
+	return true
+}
+
+func stopServer(cfg config, stderr io.Writer) error {
+	stateFD, err := openExistingStateDir(cfg)
+	if err != nil {
+		if errors.Is(err, syscall.ENOENT) || errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 		return err
 	}
-	pidStr := strings.TrimSpace(string(raw))
-	pid, err := strconv.Atoi(pidStr)
-	if err != nil || pid <= 1 {
-		_ = os.Remove(pidFile)
+	defer syscall.Close(stateFD)
+
+	raw, err := readFileNoFollowAt(stateFD, "server.pid")
+	if err != nil {
+		if errors.Is(err, syscall.ENOENT) || errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	pid, recordedStart, ok := parsePIDFile(raw)
+	if !ok {
+		_ = unlinkAt(stateFD, "server.pid")
 		return nil
 	}
 
-	procDir := filepath.Join("/proc", strconv.Itoa(pid))
-	if _, err := os.Stat(procDir); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			_ = os.Remove(pidFile)
+	state1, startTime1, err := readProcStat(pid)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ESRCH) {
+			_ = unlinkAt(stateFD, "server.pid")
 			return nil
 		}
 		return err
 	}
-
+	if state1 == "Z" || state1 == "X" {
+		_ = unlinkAt(stateFD, "server.pid")
+		return nil
+	}
+	if recordedStart != "" && startTime1 != recordedStart {
+		fmt.Fprintf(stderr, "splash-server stop: pid %d start time mismatch; removing stale pidfile\n", pid)
+		_ = unlinkAt(stateFD, "server.pid")
+		return nil
+	}
 	if !isSplashServerServeProc(pid) {
 		fmt.Fprintf(stderr, "splash-server stop: stale pid %d is not splash-server serve; removing pidfile\n", pid)
-		_ = os.Remove(pidFile)
+		_ = unlinkAt(stateFD, "server.pid")
 		return nil
 	}
 
+	pidfd, err := pidfdOpen(pid)
+	if err == nil {
+		defer syscall.Close(pidfd)
+		state2, startTime2, statErr := readProcStat(pid)
+		if statErr != nil || state2 == "Z" || state2 == "X" || startTime2 != startTime1 || !isSplashServerServeProc(pid) {
+			_ = unlinkAt(stateFD, "server.pid")
+			return nil
+		}
+		if sigErr := pidfdSendSignal(pidfd, 0); sigErr != nil {
+			if errors.Is(sigErr, syscall.ESRCH) {
+				_ = unlinkAt(stateFD, "server.pid")
+				return nil
+			}
+			return sigErr
+		}
+		if sigErr := pidfdSendSignal(pidfd, syscall.SIGTERM); sigErr != nil && !errors.Is(sigErr, syscall.ESRCH) {
+			return sigErr
+		}
+		deadline := time.Now().Add(2500 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			if !procAliveWithStartTime(pid, startTime1) {
+				_ = unlinkAt(stateFD, "server.pid")
+				return nil
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if procAliveWithStartTime(pid, startTime1) {
+			_ = pidfdSendSignal(pidfd, syscall.SIGKILL)
+			killDeadline := time.Now().Add(1 * time.Second)
+			for time.Now().Before(killDeadline) {
+				if !procAliveWithStartTime(pid, startTime1) {
+					break
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+		}
+		_ = unlinkAt(stateFD, "server.pid")
+		return nil
+	}
+
+	if !errors.Is(err, syscall.ENOSYS) {
+		if errors.Is(err, syscall.ESRCH) {
+			_ = unlinkAt(stateFD, "server.pid")
+			return nil
+		}
+		return err
+	}
+
+	// Fallback when kernel lacks pidfd_open (ENOSYS).
+	_, startTime2, statErr := readProcStat(pid)
+	if statErr != nil || startTime2 != startTime1 || !isSplashServerServeProc(pid) {
+		_ = unlinkAt(stateFD, "server.pid")
+		return nil
+	}
 	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
 		return err
 	}
-
 	deadline := time.Now().Add(2500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if !procAlive(pid) {
-			_ = os.Remove(pidFile)
+		if !procAliveWithStartTime(pid, startTime1) {
+			_ = unlinkAt(stateFD, "server.pid")
 			return nil
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-
-	if procAlive(pid) && isSplashServerServeProc(pid) {
-		_ = syscall.Kill(pid, syscall.SIGKILL)
-		killDeadline := time.Now().Add(1 * time.Second)
-		for time.Now().Before(killDeadline) {
-			if !procAlive(pid) {
-				break
+	if procAliveWithStartTime(pid, startTime1) {
+		if _, stNow, sErr := readProcStat(pid); sErr == nil && stNow == startTime1 && isSplashServerServeProc(pid) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			killDeadline := time.Now().Add(1 * time.Second)
+			for time.Now().Before(killDeadline) {
+				if !procAliveWithStartTime(pid, startTime1) {
+					break
+				}
+				time.Sleep(50 * time.Millisecond)
 			}
-			time.Sleep(50 * time.Millisecond)
 		}
 	}
-	_ = os.Remove(pidFile)
+	_ = unlinkAt(stateFD, "server.pid")
 	return nil
 }
 
-func isSplashServerServeProc(pid int) bool {
-	cmdline, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline"))
-	if err != nil || len(cmdline) == 0 {
-		return false
-	}
-	parts := strings.Split(string(cmdline), "\x00")
-	hasBinary := false
-	hasServe := false
-	for _, p := range parts {
-		if p == "" {
-			continue
-		}
-		if strings.HasPrefix(filepath.Base(p), "splash-server") {
-			hasBinary = true
-		}
-		if p == "serve" {
-			hasServe = true
-		}
-	}
-	return hasBinary && hasServe
-}
+func writeSelfPIDFile(mgr *manager) error {
+	mgr.mu.Lock()
+	defer mgr.mu.Unlock()
 
-func procAlive(pid int) bool {
-	statBytes, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	stateFD, backupFD, err := mgr.openStateDirsLocked()
 	if err != nil {
-		return false
+		return err
 	}
-	s := string(statBytes)
-	rparen := strings.LastIndexByte(s, ')')
-	if rparen == -1 || rparen+2 >= len(s) {
-		return false
+	_ = syscall.Close(backupFD)
+	defer syscall.Close(stateFD)
+
+	pid := os.Getpid()
+	content := fmt.Sprintf("%d\n", pid)
+	if _, startTime, err := readProcStat(pid); err == nil && startTime != "" {
+		content = fmt.Sprintf("%d %s\n", pid, startTime)
 	}
-	fields := strings.Fields(s[rparen+1:])
-	if len(fields) == 0 {
-		return false
-	}
-	return fields[0] != "Z" && fields[0] != "X"
+	return writeFileAtomicAt(stateFD, "server.pid", []byte(content), 0644)
 }
 
 func serve(mgr *manager, cfg config, stderr io.Writer) error {
@@ -286,6 +486,10 @@ func serve(mgr *manager, cfg config, stderr io.Writer) error {
 	}
 	ln, err := net.Listen("tcp", cfg.listenAddr)
 	if err != nil {
+		return err
+	}
+	if err := writeSelfPIDFile(mgr); err != nil {
+		_ = ln.Close()
 		return err
 	}
 
@@ -333,8 +537,12 @@ func (m *manager) handler() http.Handler {
 			return
 		}
 		if r.Method == http.MethodPost {
+			expectedScheme := "http"
+			if r.TLS != nil {
+				expectedScheme = "https"
+			}
 			if originVals, ok := r.Header["Origin"]; ok {
-				if len(originVals) != 1 || !validOrigin(originVals[0], r.Host) {
+				if len(originVals) != 1 || !validOrigin(originVals[0], r.Host, expectedScheme) {
 					http.Error(w, "Forbidden", http.StatusForbidden)
 					return
 				}
@@ -380,10 +588,17 @@ func (m *manager) handler() http.Handler {
 }
 
 func (m *manager) handleStatus(w http.ResponseWriter) {
-	packs, _ := discoverPacks(m.cfg.packsDir)
+	packsFD, packs, err := discoverPacksFD(m.cfg.packsDir)
+	if err == nil {
+		_ = syscall.Close(packsFD)
+	}
 	customActive := false
-	if st, err := os.Lstat(m.cfg.customPath); err == nil && st.Mode().IsRegular() {
-		customActive = true
+	if stateFD, sErr := openExistingStateDir(m.cfg); sErr == nil {
+		if fd, fErr := openFileNoFollowAt(stateFD, "custom.png"); fErr == nil {
+			customActive = true
+			_ = syscall.Close(fd)
+		}
+		_ = syscall.Close(stateFD)
 	}
 	resp := struct {
 		OK           bool     `json:"ok"`
@@ -406,11 +621,13 @@ func (m *manager) handleStatus(w http.ResponseWriter) {
 }
 
 func (m *manager) handleCurrentPNG(w http.ResponseWriter) {
-	packs, err := discoverPacks(m.cfg.packsDir)
+	packsFD, packs, err := discoverPacksFD(m.cfg.packsDir)
 	if err != nil {
 		http.NotFound(w, nil)
 		return
 	}
+	defer syscall.Close(packsFD)
+
 	ordered := make([]string, 0, len(packs))
 	hasEn := false
 	for _, p := range packs {
@@ -424,11 +641,17 @@ func (m *manager) handleCurrentPNG(w http.ResponseWriter) {
 		ordered = append([]string{"en"}, ordered...)
 	}
 	for _, lang := range ordered {
-		rel := filepath.Join(lang, "Skins", "Embedded", "img", "SplashScreen.png")
-		if err := checkNoSymlinks(m.cfg.packsDir, rel); err != nil {
+		packFD, err := openDirNoFollowAt(packsFD, lang)
+		if err != nil {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(m.cfg.packsDir, rel))
+		imgFD, err := walkDirNoFollowAt(packFD, []string{"Skins", "Embedded", "img"}, false, 0)
+		_ = syscall.Close(packFD)
+		if err != nil {
+			continue
+		}
+		data, err := readFileNoFollowAt(imgFD, "SplashScreen.png")
+		_ = syscall.Close(imgFD)
 		if err != nil {
 			continue
 		}
@@ -480,7 +703,15 @@ func (m *manager) handleRestore(w http.ResponseWriter, r *http.Request) {
 	}
 	restoredCount, hadCustom, err := m.restore(true)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to restore: %v", err), http.StatusInternalServerError)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(struct {
+			OK    bool   `json:"ok"`
+			Error string `json:"error"`
+		}{
+			OK:    false,
+			Error: err.Error(),
+		})
 		return
 	}
 	if restoredCount == 0 && !hadCustom {
@@ -589,8 +820,11 @@ func isValidDotLocal(host string) bool {
 }
 
 // validOrigin validates that an Origin header (when present) matches the
-// request's Host header in scheme, host, and normalized port.
-func validOrigin(originHeader, hostHeader string) bool {
+// request's expected scheme, Host header, and normalized port.
+func validOrigin(originHeader, hostHeader, expectedScheme string) bool {
+	if expectedScheme != "http" && expectedScheme != "https" {
+		return false
+	}
 	if originHeader == "" || strings.EqualFold(originHeader, "null") {
 		return false
 	}
@@ -599,7 +833,7 @@ func validOrigin(originHeader, hostHeader string) bool {
 		return false
 	}
 	scheme := strings.ToLower(u.Scheme)
-	if scheme != "http" && scheme != "https" {
+	if scheme != expectedScheme {
 		return false
 	}
 	if u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
@@ -618,7 +852,7 @@ func validOrigin(originHeader, hostHeader string) bool {
 		return false
 	}
 	defaultPort := "80"
-	if scheme == "https" {
+	if expectedScheme == "https" {
 		defaultPort = "443"
 	}
 	if origPort == "" {
@@ -639,119 +873,30 @@ func hostsEqual(a, b string) bool {
 	return strings.EqualFold(a, b)
 }
 
-func discoverPacks(packsDir string) ([]string, error) {
-	entries, err := os.ReadDir(packsDir)
+func discoverPacksFD(packsDir string) (int, []string, error) {
+	packsFD, err := openDirNoFollow(packsDir)
 	if err != nil {
-		return nil, err
+		return -1, nil, err
+	}
+	names, err := readDirNamesAt(packsFD)
+	if err != nil {
+		_ = syscall.Close(packsFD)
+		return -1, nil, err
 	}
 	var packs []string
-	for _, entry := range entries {
-		name := entry.Name()
-		if name == "" || strings.HasPrefix(name, ".") || strings.ContainsAny(name, "/\\") || name == ".." {
+	for _, name := range names {
+		if name == "" || strings.HasPrefix(name, ".") || name == ".." || strings.ContainsAny(name, "/\\\x00") {
 			continue
 		}
-		info, err := os.Lstat(filepath.Join(packsDir, name))
+		fd, err := openDirNoFollowAt(packsFD, name)
 		if err != nil {
 			continue
 		}
-		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			continue
-		}
+		_ = syscall.Close(fd)
 		packs = append(packs, name)
 	}
 	sort.Strings(packs)
-	return packs, nil
-}
-
-func checkNoSymlinks(root, rel string) error {
-	clean := filepath.Clean(rel)
-	if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) || filepath.IsAbs(clean) {
-		return fmt.Errorf("unsafe relative path %q", rel)
-	}
-	cur := root
-	parts := strings.Split(clean, string(filepath.Separator))
-	for i, part := range parts {
-		if part == "" || part == "." || part == ".." {
-			return fmt.Errorf("unsafe path component in %q", rel)
-		}
-		cur = filepath.Join(cur, part)
-		info, err := os.Lstat(cur)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return nil
-			}
-			return err
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("symlink rejected at %s", cur)
-		}
-		if i < len(parts)-1 && !info.IsDir() {
-			return fmt.Errorf("non-directory component at %s", cur)
-		}
-	}
-	return nil
-}
-
-func mkdirAllSafe(root, relDir string, perm os.FileMode) error {
-	if err := checkNoSymlinks(root, relDir); err != nil {
-		return err
-	}
-	cur := root
-	for _, part := range strings.Split(filepath.Clean(relDir), string(filepath.Separator)) {
-		if part == "" || part == "." {
-			continue
-		}
-		cur = filepath.Join(cur, part)
-		info, err := os.Lstat(cur)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				if err := os.Mkdir(cur, perm); err != nil && !errors.Is(err, os.ErrExist) {
-					return err
-				}
-				continue
-			}
-			return err
-		}
-		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			return fmt.Errorf("unsafe directory component %s", cur)
-		}
-	}
-	return nil
-}
-
-func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return packsFD, packs, nil
 }
 
 func sha256Hex(data []byte) string {
@@ -767,17 +912,8 @@ func backupName(lang, variant string) string {
 	return lang + "__" + variant
 }
 
-func (m *manager) loadOrMigrateStateLocked() (*splashState, error) {
-	if err := os.MkdirAll(m.cfg.stateDir, 0755); err != nil {
-		return nil, err
-	}
-	if err := os.MkdirAll(m.cfg.backupDir, 0755); err != nil {
-		return nil, err
-	}
-	if err := checkNoSymlinks(m.cfg.stateDir, "state.json"); err != nil {
-		return nil, err
-	}
-	raw, err := os.ReadFile(m.cfg.stateFile)
+func (m *manager) loadOrMigrateStateAtLocked(stateFD, backupFD int) (*splashState, error) {
+	raw, err := readFileNoFollowAt(stateFD, "state.json")
 	if err == nil {
 		var st splashState
 		if err := json.Unmarshal(raw, &st); err != nil {
@@ -788,7 +924,7 @@ func (m *manager) loadOrMigrateStateLocked() (*splashState, error) {
 		}
 		return &st, nil
 	}
-	if !errors.Is(err, os.ErrNotExist) {
+	if !errors.Is(err, syscall.ENOENT) && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 
@@ -798,10 +934,10 @@ func (m *manager) loadOrMigrateStateLocked() (*splashState, error) {
 	}
 
 	// Legacy v1.0.2 migration when backup/.done exists.
-	if _, doneErr := os.Lstat(filepath.Join(m.cfg.backupDir, ".done")); doneErr == nil {
-		bEntries, _ := os.ReadDir(m.cfg.backupDir)
-		for _, be := range bEntries {
-			name := be.Name()
+	if doneFD, doneErr := openFileNoFollowAt(backupFD, ".done"); doneErr == nil {
+		_ = syscall.Close(doneFD)
+		bNames, _ := readDirNamesAt(backupFD)
+		for _, name := range bNames {
 			if name == ".done" || !strings.Contains(name, "__") {
 				continue
 			}
@@ -810,10 +946,7 @@ func (m *manager) loadOrMigrateStateLocked() (*splashState, error) {
 				continue
 			}
 			lang, variant := parts[0], parts[1]
-			if err := checkNoSymlinks(m.cfg.backupDir, name); err != nil {
-				continue
-			}
-			bData, err := os.ReadFile(filepath.Join(m.cfg.backupDir, name))
+			bData, err := readFileNoFollowAt(backupFD, name)
 			if err != nil {
 				continue
 			}
@@ -824,37 +957,51 @@ func (m *manager) loadOrMigrateStateLocked() (*splashState, error) {
 		}
 
 		// Detect active v1.0.2 custom splash by comparing en/SplashScreen.png with its backup.
-		enRel := filepath.Join("en", "Skins", "Embedded", "img", "SplashScreen.png")
-		if err := checkNoSymlinks(m.cfg.packsDir, enRel); err == nil {
-			if enData, err := os.ReadFile(filepath.Join(m.cfg.packsDir, enRel)); err == nil && validatePNG(enData) == nil {
-				enHash := sha256Hex(enData)
-				enBackup, hasEnBackup := st.Entries[entryKey("en", "SplashScreen.png")]
-				if hasEnBackup && enHash != enBackup.OriginalSha256 {
-					if _, cErr := os.Lstat(m.cfg.customPath); errors.Is(cErr, os.ErrNotExist) {
-						_ = writeFileAtomic(m.cfg.customPath, enData, 0644)
-					}
-					if packs, pErr := discoverPacks(m.cfg.packsDir); pErr == nil {
-						for _, lang := range packs {
-							for _, variant := range splashVariants {
-								rel := filepath.Join(lang, "Skins", "Embedded", "img", variant)
-								if err := checkNoSymlinks(m.cfg.packsDir, rel); err != nil {
+		if packsFD, packs, pErr := discoverPacksFD(m.cfg.packsDir); pErr == nil {
+			defer syscall.Close(packsFD)
+			if enPackFD, err := openDirNoFollowAt(packsFD, "en"); err == nil {
+				enImgFD, imgErr := walkDirNoFollowAt(enPackFD, []string{"Skins", "Embedded", "img"}, false, 0)
+				_ = syscall.Close(enPackFD)
+				if imgErr == nil {
+					enData, rErr := readFileNoFollowAt(enImgFD, "SplashScreen.png")
+					_ = syscall.Close(enImgFD)
+					if rErr == nil && validatePNG(enData) == nil {
+						enHash := sha256Hex(enData)
+						enBackup, hasEnBackup := st.Entries[entryKey("en", "SplashScreen.png")]
+						if hasEnBackup && enHash != enBackup.OriginalSha256 {
+							if cfd, cErr := openFileNoFollowAt(stateFD, "custom.png"); errors.Is(cErr, syscall.ENOENT) || errors.Is(cErr, os.ErrNotExist) {
+								_ = writeFileAtomicAt(stateFD, "custom.png", enData, 0644)
+							} else if cErr == nil {
+								_ = syscall.Close(cfd)
+							}
+							for _, lang := range packs {
+								packFD, err := openDirNoFollowAt(packsFD, lang)
+								if err != nil {
 									continue
 								}
-								curData, err := os.ReadFile(filepath.Join(m.cfg.packsDir, rel))
-								if err != nil || sha256Hex(curData) != enHash {
+								imgFD, imgErr := walkDirNoFollowAt(packFD, []string{"Skins", "Embedded", "img"}, false, 0)
+								_ = syscall.Close(packFD)
+								if imgErr != nil {
 									continue
 								}
-								k := entryKey(lang, variant)
-								ent := st.Entries[k]
-								ent.LastWrittenSha256 = enHash
-								st.Entries[k] = ent
+								for _, variant := range splashVariants {
+									curData, err := readFileNoFollowAt(imgFD, variant)
+									if err != nil || sha256Hex(curData) != enHash {
+										continue
+									}
+									k := entryKey(lang, variant)
+									ent := st.Entries[k]
+									ent.LastWrittenSha256 = enHash
+									st.Entries[k] = ent
+								}
+								_ = syscall.Close(imgFD)
 							}
 						}
 					}
 				}
 			}
 		}
-		if err := m.saveStateLocked(st); err != nil {
+		if err := m.saveStateAtLocked(stateFD, st); err != nil {
 			return nil, err
 		}
 	}
@@ -862,49 +1009,117 @@ func (m *manager) loadOrMigrateStateLocked() (*splashState, error) {
 	return st, nil
 }
 
-func (m *manager) saveStateLocked(st *splashState) error {
-	if err := checkNoSymlinks(m.cfg.stateDir, "state.json"); err != nil {
-		return err
-	}
+func (m *manager) saveStateAtLocked(stateFD int, st *splashState) error {
 	data, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return err
 	}
 	data = append(data, '\n')
-	return writeFileAtomic(m.cfg.stateFile, data, 0644)
+	return writeFileAtomicAt(stateFD, "state.json", data, 0644)
+}
+
+func (m *manager) preflightApplyLocked(stateFD, backupFD int) (int, []string, bool, error) {
+	if err := checkTargetFileNoFollowAt(stateFD, "state.json"); err != nil {
+		return -1, nil, false, err
+	}
+	if err := checkTargetFileNoFollowAt(stateFD, "custom.png"); err != nil {
+		return -1, nil, false, err
+	}
+
+	packsFD, packs, err := discoverPacksFD(m.cfg.packsDir)
+	if err != nil {
+		if errors.Is(err, syscall.ENOENT) || errors.Is(err, os.ErrNotExist) {
+			return -1, nil, false, nil
+		}
+		return -1, nil, false, err
+	}
+
+	for _, lang := range packs {
+		packFD, err := openDirNoFollowAt(packsFD, lang)
+		if err != nil {
+			_ = syscall.Close(packsFD)
+			return -1, nil, false, err
+		}
+		if err := checkDirChainNoFollowAt(packFD, []string{"Skins", "Embedded", "img"}); err != nil {
+			_ = syscall.Close(packFD)
+			_ = syscall.Close(packsFD)
+			return -1, nil, false, err
+		}
+		imgFD, imgErr := walkDirNoFollowAt(packFD, []string{"Skins", "Embedded", "img"}, false, 0)
+		_ = syscall.Close(packFD)
+		if imgErr == nil {
+			for _, variant := range splashVariants {
+				if err := checkTargetFileNoFollowAt(imgFD, variant); err != nil {
+					_ = syscall.Close(imgFD)
+					_ = syscall.Close(packsFD)
+					return -1, nil, false, err
+				}
+			}
+			_ = syscall.Close(imgFD)
+		} else if !errors.Is(imgErr, syscall.ENOENT) && !errors.Is(imgErr, os.ErrNotExist) {
+			_ = syscall.Close(packsFD)
+			return -1, nil, false, imgErr
+		}
+		for _, variant := range splashVariants {
+			if err := checkTargetFileNoFollowAt(backupFD, backupName(lang, variant)); err != nil {
+				_ = syscall.Close(packsFD)
+				return -1, nil, false, err
+			}
+		}
+	}
+
+	return packsFD, packs, true, nil
 }
 
 func (m *manager) applyCustom(data []byte) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	st, err := m.loadOrMigrateStateLocked()
+	stateFD, backupFD, err := m.openStateDirsLocked()
 	if err != nil {
 		return err
 	}
-	if err := checkNoSymlinks(m.cfg.stateDir, "custom.png"); err != nil {
+	defer syscall.Close(stateFD)
+	defer syscall.Close(backupFD)
+
+	st, err := m.loadOrMigrateStateAtLocked(stateFD, backupFD)
+	if err != nil {
 		return err
 	}
-	if err := writeFileAtomic(m.cfg.customPath, data, 0644); err != nil {
+
+	packsFD, packs, hasPacks, err := m.preflightApplyLocked(stateFD, backupFD)
+	if err != nil {
 		return err
 	}
-	return m.applyToPacksLocked(st, data)
+	if hasPacks {
+		defer syscall.Close(packsFD)
+	}
+
+	if err := writeFileAtomicAt(stateFD, "custom.png", data, 0644); err != nil {
+		return err
+	}
+	return m.applyToPacksAtLocked(stateFD, backupFD, packsFD, packs, hasPacks, st, data)
 }
 
 func (m *manager) reapply() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	st, err := m.loadOrMigrateStateLocked()
+	stateFD, backupFD, err := m.openStateDirsLocked()
 	if err != nil {
 		return err
 	}
-	if err := checkNoSymlinks(m.cfg.stateDir, "custom.png"); err != nil {
+	defer syscall.Close(stateFD)
+	defer syscall.Close(backupFD)
+
+	st, err := m.loadOrMigrateStateAtLocked(stateFD, backupFD)
+	if err != nil {
 		return err
 	}
-	data, err := os.ReadFile(m.cfg.customPath)
+
+	data, err := readFileNoFollowAt(stateFD, "custom.png")
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, syscall.ENOENT) || errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 		return err
@@ -912,33 +1127,44 @@ func (m *manager) reapply() error {
 	if err := validatePNG(data); err != nil {
 		return fmt.Errorf("stored custom.png invalid: %w", err)
 	}
-	return m.applyToPacksLocked(st, data)
+
+	packsFD, packs, hasPacks, err := m.preflightApplyLocked(stateFD, backupFD)
+	if err != nil {
+		return err
+	}
+	if hasPacks {
+		defer syscall.Close(packsFD)
+	}
+	return m.applyToPacksAtLocked(stateFD, backupFD, packsFD, packs, hasPacks, st, data)
 }
 
-func (m *manager) applyToPacksLocked(st *splashState, customData []byte) error {
-	packs, err := discoverPacks(m.cfg.packsDir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return m.saveStateLocked(st)
-		}
-		return err
+func (m *manager) applyToPacksAtLocked(stateFD, backupFD, packsFD int, packs []string, hasPacks bool, st *splashState, customData []byte) error {
+	if !hasPacks {
+		return m.saveStateAtLocked(stateFD, st)
 	}
 	customHash := sha256Hex(customData)
 
 	for _, lang := range packs {
-		relDir := filepath.Join(lang, "Skins", "Embedded", "img")
+		packFD, err := openDirNoFollowAt(packsFD, lang)
+		if err != nil {
+			return err
+		}
+		imgFD, err := walkDirNoFollowAt(packFD, []string{"Skins", "Embedded", "img"}, true, 0755)
+		_ = syscall.Close(packFD)
+		if err != nil {
+			return err
+		}
+
 		for _, variant := range splashVariants {
-			relPath := filepath.Join(relDir, variant)
-			if err := checkNoSymlinks(m.cfg.packsDir, relPath); err != nil {
-				return err
-			}
-			targetPath := filepath.Join(m.cfg.packsDir, relPath)
 			key := entryKey(lang, variant)
 			ent, hasRecord := st.Entries[key]
 
-			curData, readErr := os.ReadFile(targetPath)
+			curData, readErr := readFileNoFollowAt(imgFD, variant)
+			var curHash string
+			hadFile := false
 			if readErr == nil {
-				curHash := sha256Hex(curData)
+				hadFile = true
+				curHash = sha256Hex(curData)
 				if hasRecord && ent.LastWrittenSha256 == customHash && curHash == ent.LastWrittenSha256 {
 					continue
 				}
@@ -947,49 +1173,88 @@ func (m *manager) applyToPacksLocked(st *splashState, customData []byte) error {
 					(ent.LastWrittenSha256 == "" && curHash != ent.OriginalSha256)
 				if needsBackup {
 					bName := backupName(lang, variant)
-					if err := checkNoSymlinks(m.cfg.backupDir, bName); err != nil {
-						return err
-					}
-					if err := writeFileAtomic(filepath.Join(m.cfg.backupDir, bName), curData, 0644); err != nil {
+					if err := writeFileAtomicAt(backupFD, bName, curData, 0644); err != nil {
+						_ = syscall.Close(imgFD)
 						return err
 					}
 					ent.ExistedOriginally = true
 					ent.OriginalSha256 = curHash
+					st.Entries[key] = ent
+					if err := m.saveStateAtLocked(stateFD, st); err != nil {
+						_ = syscall.Close(imgFD)
+						return err
+					}
 				}
-			} else if errors.Is(readErr, os.ErrNotExist) {
+			} else if errors.Is(readErr, syscall.ENOENT) || errors.Is(readErr, os.ErrNotExist) {
 				if !hasRecord || ent.LastWrittenSha256 != "" {
-					bName := backupName(lang, variant)
-					if err := checkNoSymlinks(m.cfg.backupDir, bName); err == nil {
-						_ = os.Remove(filepath.Join(m.cfg.backupDir, bName))
+					if rmErr := unlinkAt(backupFD, backupName(lang, variant)); rmErr != nil && !errors.Is(rmErr, syscall.ENOENT) && !errors.Is(rmErr, os.ErrNotExist) {
+						_ = syscall.Close(imgFD)
+						return rmErr
 					}
 					ent.ExistedOriginally = false
 					ent.OriginalSha256 = ""
+					st.Entries[key] = ent
+					if err := m.saveStateAtLocked(stateFD, st); err != nil {
+						_ = syscall.Close(imgFD)
+						return err
+					}
 				}
 			} else {
+				_ = syscall.Close(imgFD)
 				return readErr
 			}
 
-			if err := mkdirAllSafe(m.cfg.packsDir, relDir, 0755); err != nil {
-				return err
+			if m.testBeforeTargetWrite != nil {
+				if err := m.testBeforeTargetWrite(lang, variant); err != nil {
+					_ = syscall.Close(imgFD)
+					return err
+				}
 			}
-			if err := writeFileAtomic(targetPath, customData, 0644); err != nil {
+
+			if err := writeFileAtomicAt(imgFD, variant, customData, 0644); err != nil {
+				_ = syscall.Close(imgFD)
 				return err
 			}
 			ent.LastWrittenSha256 = customHash
 			st.Entries[key] = ent
+			if err := m.saveStateAtLocked(stateFD, st); err != nil {
+				if hadFile {
+					_ = writeFileAtomicAt(imgFD, variant, curData, 0644)
+				} else {
+					_ = unlinkAt(imgFD, variant)
+				}
+				_ = syscall.Close(imgFD)
+				return err
+			}
 		}
+		_ = syscall.Close(imgFD)
 	}
 
-	return m.saveStateLocked(st)
+	return m.saveStateAtLocked(stateFD, st)
 }
 
 func (m *manager) restore(clearCustom bool) (restoredCount int, hadCustom bool, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	st, err := m.loadOrMigrateStateLocked()
+	stateFD, backupFD, err := m.openStateDirsLocked()
 	if err != nil {
 		return 0, false, err
+	}
+	defer syscall.Close(stateFD)
+	defer syscall.Close(backupFD)
+
+	st, err := m.loadOrMigrateStateAtLocked(stateFD, backupFD)
+	if err != nil {
+		return 0, false, err
+	}
+
+	packsFD, packsErr := openDirNoFollow(m.cfg.packsDir)
+	if packsErr != nil && !errors.Is(packsErr, syscall.ENOENT) && !errors.Is(packsErr, os.ErrNotExist) {
+		return 0, false, packsErr
+	}
+	if packsErr == nil {
+		defer syscall.Close(packsFD)
 	}
 
 	keys := make([]string, 0, len(st.Entries))
@@ -998,6 +1263,7 @@ func (m *manager) restore(clearCustom bool) (restoredCount int, hadCustom bool, 
 	}
 	sort.Strings(keys)
 
+	var restoreErrs []error
 	for _, key := range keys {
 		ent := st.Entries[key]
 		if ent.LastWrittenSha256 == "" {
@@ -1008,64 +1274,131 @@ func (m *manager) restore(clearCustom bool) (restoredCount int, hadCustom bool, 
 			continue
 		}
 		lang, variant := parts[0], parts[1]
-		relPath := filepath.Join(lang, "Skins", "Embedded", "img", variant)
-		if err := checkNoSymlinks(m.cfg.packsDir, relPath); err != nil {
-			return restoredCount, hadCustom, err
-		}
-		targetPath := filepath.Join(m.cfg.packsDir, relPath)
 
-		curData, readErr := os.ReadFile(targetPath)
-		if readErr == nil && sha256Hex(curData) != ent.LastWrittenSha256 {
-			// Externally modified (e.g. firmware update): do not clobber.
-			ent.LastWrittenSha256 = ""
-			st.Entries[key] = ent
+		if packsErr != nil {
+			restoreErrs = append(restoreErrs, fmt.Errorf("%s: packs dir unavailable: %w", key, packsErr))
 			continue
-		} else if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
-			return restoredCount, hadCustom, readErr
+		}
+
+		packFD, err := openDirNoFollowAt(packsFD, lang)
+		if err != nil {
+			if errors.Is(err, syscall.ENOENT) || errors.Is(err, os.ErrNotExist) {
+				if !ent.ExistedOriginally {
+					ent.LastWrittenSha256 = ""
+					st.Entries[key] = ent
+					continue
+				}
+			}
+			restoreErrs = append(restoreErrs, fmt.Errorf("%s: open pack dir: %w", key, err))
+			continue
+		}
+
+		imgFD, imgErr := walkDirNoFollowAt(packFD, []string{"Skins", "Embedded", "img"}, false, 0)
+		if imgErr != nil {
+			if (errors.Is(imgErr, syscall.ENOENT) || errors.Is(imgErr, os.ErrNotExist)) && !ent.ExistedOriginally {
+				_ = syscall.Close(packFD)
+				ent.LastWrittenSha256 = ""
+				st.Entries[key] = ent
+				continue
+			}
+			if !errors.Is(imgErr, syscall.ENOENT) && !errors.Is(imgErr, os.ErrNotExist) {
+				_ = syscall.Close(packFD)
+				restoreErrs = append(restoreErrs, fmt.Errorf("%s: open img dir: %w", key, imgErr))
+				continue
+			}
+		}
+
+		if imgErr == nil {
+			curData, readErr := readFileNoFollowAt(imgFD, variant)
+			if readErr == nil && sha256Hex(curData) != ent.LastWrittenSha256 {
+				// Externally modified (e.g. firmware update): do not clobber.
+				_ = syscall.Close(imgFD)
+				_ = syscall.Close(packFD)
+				ent.LastWrittenSha256 = ""
+				st.Entries[key] = ent
+				continue
+			} else if readErr != nil && !errors.Is(readErr, syscall.ENOENT) && !errors.Is(readErr, os.ErrNotExist) {
+				_ = syscall.Close(imgFD)
+				_ = syscall.Close(packFD)
+				restoreErrs = append(restoreErrs, fmt.Errorf("%s: read target: %w", key, readErr))
+				continue
+			}
 		}
 
 		if ent.ExistedOriginally {
-			bName := backupName(lang, variant)
-			if err := checkNoSymlinks(m.cfg.backupDir, bName); err != nil {
-				return restoredCount, hadCustom, err
-			}
-			bData, bErr := os.ReadFile(filepath.Join(m.cfg.backupDir, bName))
-			if bErr == nil {
-				if err := mkdirAllSafe(m.cfg.packsDir, filepath.Join(lang, "Skins", "Embedded", "img"), 0755); err != nil {
-					return restoredCount, hadCustom, err
+			bData, bErr := readFileNoFollowAt(backupFD, backupName(lang, variant))
+			if bErr != nil {
+				if imgErr == nil {
+					_ = syscall.Close(imgFD)
 				}
-				if err := writeFileAtomic(targetPath, bData, 0644); err != nil {
-					return restoredCount, hadCustom, err
-				}
-				restoredCount++
+				_ = syscall.Close(packFD)
+				restoreErrs = append(restoreErrs, fmt.Errorf("%s: missing backup: %w", key, bErr))
+				continue
 			}
+			if ent.OriginalSha256 != "" && sha256Hex(bData) != ent.OriginalSha256 {
+				if imgErr == nil {
+					_ = syscall.Close(imgFD)
+				}
+				_ = syscall.Close(packFD)
+				restoreErrs = append(restoreErrs, fmt.Errorf("%s: corrupted backup (sha256 mismatch)", key))
+				continue
+			}
+			if imgErr != nil {
+				imgFD, imgErr = walkDirNoFollowAt(packFD, []string{"Skins", "Embedded", "img"}, true, 0755)
+				if imgErr != nil {
+					_ = syscall.Close(packFD)
+					restoreErrs = append(restoreErrs, fmt.Errorf("%s: create img dir: %w", key, imgErr))
+					continue
+				}
+			}
+			if wErr := writeFileAtomicAt(imgFD, variant, bData, 0644); wErr != nil {
+				_ = syscall.Close(imgFD)
+				_ = syscall.Close(packFD)
+				restoreErrs = append(restoreErrs, fmt.Errorf("%s: write restored file: %w", key, wErr))
+				continue
+			}
+			_ = syscall.Close(imgFD)
+			_ = syscall.Close(packFD)
+			restoredCount++
 			ent.LastWrittenSha256 = ""
 			st.Entries[key] = ent
 		} else {
-			if rmErr := os.Remove(targetPath); rmErr == nil {
-				restoredCount++
-			} else if !errors.Is(rmErr, os.ErrNotExist) {
-				return restoredCount, hadCustom, rmErr
+			if imgErr == nil {
+				rmErr := unlinkAt(imgFD, variant)
+				_ = syscall.Close(imgFD)
+				_ = syscall.Close(packFD)
+				if rmErr == nil {
+					restoredCount++
+				} else if !errors.Is(rmErr, syscall.ENOENT) && !errors.Is(rmErr, os.ErrNotExist) {
+					restoreErrs = append(restoreErrs, fmt.Errorf("%s: remove created file: %w", key, rmErr))
+					continue
+				}
+			} else {
+				_ = syscall.Close(packFD)
 			}
 			ent.LastWrittenSha256 = ""
 			st.Entries[key] = ent
 		}
 	}
 
+	if err := m.saveStateAtLocked(stateFD, st); err != nil {
+		restoreErrs = append(restoreErrs, err)
+	}
+	if len(restoreErrs) > 0 {
+		return restoredCount, hadCustom, errors.Join(restoreErrs...)
+	}
+
 	if clearCustom {
-		if err := checkNoSymlinks(m.cfg.stateDir, "custom.png"); err != nil {
-			return restoredCount, hadCustom, err
-		}
-		if _, statErr := os.Lstat(m.cfg.customPath); statErr == nil {
+		if cfd, cErr := openFileNoFollowAt(stateFD, "custom.png"); cErr == nil {
+			_ = syscall.Close(cfd)
 			hadCustom = true
-			if rmErr := os.Remove(m.cfg.customPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			if rmErr := unlinkAt(stateFD, "custom.png"); rmErr != nil && !errors.Is(rmErr, syscall.ENOENT) && !errors.Is(rmErr, os.ErrNotExist) {
 				return restoredCount, hadCustom, rmErr
 			}
+		} else if !errors.Is(cErr, syscall.ENOENT) && !errors.Is(cErr, os.ErrNotExist) {
+			return restoredCount, hadCustom, cErr
 		}
 	}
 
-	if err := m.saveStateLocked(st); err != nil {
-		return restoredCount, hadCustom, err
-	}
 	return restoredCount, hadCustom, nil
 }

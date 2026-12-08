@@ -127,6 +127,7 @@ const indexHTML = `<!doctype html>
 
   <div id="msg"></div>
   <div class="meta" id="statusLine">Loading pack status...</div>
+  <div class="meta">Originally created by DJ MR. BROWN (<code>@Frequenzbetrieb</code>) &middot; EngineX Community Mod (#170)</div>
 </main>
 <script>
 (function () {

@@ -47,7 +47,7 @@ if [ "$ID" = splash-manager ]; then
         printf 'STOCK-V1-%s\n' "$lang" >"$R/data/enginex/ui/packs/$lang/Skins/Embedded/img/SplashScreen.png"
     done
     run sh /data/mods/$ID/start.sh start
-    pid=$(cat "$R/data/enginex/mods-state/$ID/server.pid")
+    read -r pid _ <"$R/data/enginex/mods-state/$ID/server.pid"
     grep -q "splash-server-$helper" "$R/proc/$pid/cmdline" 2>/dev/null || { tr '\0' ' ' <"$R/proc/$pid/cmdline"; exit 1; }
     run /data/mods/$ID/bin/splash-server-$helper health-once && echo "health OK ($helper, pid $pid)"
     printf '\211\120\116\107\015\012\032\012\000\000\000\015\111\110\104\122\000\000\000\001\000\000\000\001\010\002\000\000\000\220\167\123\336\000\000\000\014\111\104\101\124\170\234\143\370\317\300\000\000\003\001\001\000\311\376\222\357\000\000\000\000\111\105\116\104\256\102\140\202' >"$R/tmp/custom.png"
@@ -59,7 +59,7 @@ if [ "$ID" = splash-manager ]; then
     done
     kill -TERM "$pid"
     i=0; while [ -d "$R/proc/$pid" ] && ! grep -q '^State:.*Z' "$R/proc/$pid/status" && [ "$i" -lt 20 ]; do sleep 0.05; i=$((i+1)); done
-    [ ! -d "$R/proc/$pid" ] || grep -q '^State:.*Z' "$R/proc/$pid/status" || { echo "FAIL splash-server did not exit on SIGTERM"; exit 1; }
+    grep -q '^State:.*Z' "$R/proc/$pid/status" 2>/dev/null || [ ! -d "$R/proc/$pid" ] || { echo "FAIL splash-server did not exit on SIGTERM"; exit 1; }
     ! run /data/mods/$ID/bin/splash-server-$helper health-once >/dev/null 2>&1 || { echo "FAIL port 8081 still listening after SIGTERM"; exit 1; }
     cmp -s "$R/tmp/custom.png" "$R/data/enginex/ui/packs/en/Skins/Embedded/img/SplashScreen.png" || { echo "FAIL SIGTERM wiped custom splash"; exit 1; }
     printf 'STOCK-V2-en\n' >"$R/data/enginex/ui/packs/en/Skins/Embedded/img/SplashScreen.png"
@@ -67,7 +67,7 @@ if [ "$ID" = splash-manager ]; then
     mkdir -p "$R/data/enginex/ui/packs/fr/Skins/Embedded/img"
     printf 'STOCK-V2-fr\n' >"$R/data/enginex/ui/packs/fr/Skins/Embedded/img/SplashScreen.png"
     run sh /data/mods/$ID/start.sh start
-    pid=$(cat "$R/data/enginex/mods-state/$ID/server.pid")
+    read -r pid _ <"$R/data/enginex/mods-state/$ID/server.pid"
     for lang in en zh-Hans zh-Hant es fr; do
         for v in SplashScreen.png SplashScreen_16x9.png SplashScreen_portrait.png; do
             cmp -s "$R/tmp/custom.png" "$R/data/enginex/ui/packs/$lang/Skins/Embedded/img/$v" || { echo "FAIL reapply missing $lang/$v"; exit 1; }
@@ -76,7 +76,7 @@ if [ "$ID" = splash-manager ]; then
     printf 'STOCK-V2-en\n' | cmp -s - "$R/data/enginex/mods-state/$ID/backup/en__SplashScreen.png" || { echo "FAIL firmware backup refresh"; exit 1; }
     run sh /data/mods/$ID/start.sh stop
     [ ! -e "$R/data/enginex/mods-state/$ID/server.pid" ] || { echo "FAIL pid file left"; exit 1; }
-    [ ! -d "$R/proc/$pid" ] || grep -q '^State:.*Z' "$R/proc/$pid/status" || { echo "FAIL splash-server still running"; exit 1; }
+    grep -q '^State:.*Z' "$R/proc/$pid/status" 2>/dev/null || [ ! -d "$R/proc/$pid" ] || { echo "FAIL splash-server still running"; exit 1; }
     ! run /data/mods/$ID/bin/splash-server-$helper health-once >/dev/null 2>&1 || { echo "FAIL port 8081 still listening after stop"; exit 1; }
     printf 'STOCK-V2-en\n' | cmp -s - "$R/data/enginex/ui/packs/en/Skins/Embedded/img/SplashScreen.png" || { echo "FAIL en stock v2 not restored"; exit 1; }
     printf 'STOCK-V2-fr\n' | cmp -s - "$R/data/enginex/ui/packs/fr/Skins/Embedded/img/SplashScreen.png" || { echo "FAIL fr stock v2 not restored"; exit 1; }
