@@ -1,0 +1,86 @@
+name: DSP insert foundation (no device integration)
+on:
+  push:
+    branches: [feature/dsp-insert-foundation]
+    paths: ['tools/dsp-insert/**', 'docs/dsp-insert-foundation.md', '.github/workflows/dsp-insert-foundation.yml']
+  pull_request:
+    paths: ['tools/dsp-insert/**', 'docs/dsp-insert-foundation.md', '.github/workflows/dsp-insert-foundation.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: dsp-insert-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  components:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: tools/dsp-insert
+    steps:
+      - uses: actions/checkout@v4
+      - name: GCC, API purity and C++ consumer
+        run: |
+          set -eu
+          for test in test_dsp_insert test_dsp_insert_threads test_dsp_insert_budget; do
+            gcc -std=c11 -O2 -Wall -Wextra -Werror dsp_insert.c "$test.c" -pthread -lm -o /tmp/dsp-test
+            /tmp/dsp-test
+          done
+          gcc -std=c11 -O2 -Wall -Wextra -Werror test_dsp_insert_purity.c -o /tmp/dsp-pure
+          /tmp/dsp-pure
+          gcc -std=c11 -O2 -c dsp_insert.c -o /tmp/dsp-insert.o
+          g++ -std=c++17 -Wall -Wextra -Werror test_dsp_insert_cpp.cc /tmp/dsp-insert.o -o /tmp/dsp-cpp
+          /tmp/dsp-cpp
+      - name: Clang address and undefined-behavior sanitizers
+        run: |
+          set -eu
+          for test in test_dsp_insert test_dsp_insert_threads; do
+            clang -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer dsp_insert.c "$test.c" -pthread -lm -o /tmp/dsp-san
+            /tmp/dsp-san
+          done
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Native ARM64 component, concurrency, purity and budget
+        working-directory: tools/dsp-insert
+        run: |
+          set -eu
+          for test in test_dsp_insert test_dsp_insert_threads test_dsp_insert_budget; do
+            gcc -std=c11 -O2 -Wall -Wextra -Werror dsp_insert.c "$test.c" -pthread -lm -o /tmp/dsp-arm64
+            /tmp/dsp-arm64
+          done
+          gcc -std=c11 -O2 -Wall -Wextra -Werror test_dsp_insert_purity.c -o /tmp/dsp-pure
+          /tmp/dsp-pure
+  armhf:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cross compiler in disposable runner
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends gcc-arm-linux-gnueabihf libc6-dev-armhf-cross qemu-user
+      - name: ARMv7 component and concurrency (functional, not timing)
+        working-directory: tools/dsp-insert
+        run: |
+          set -eu
+          for test in test_dsp_insert test_dsp_insert_threads test_dsp_insert_purity; do
+            extra=dsp_insert.c
+            if test "$test" = test_dsp_insert_purity; then extra=; fi
+            arm-linux-gnueabihf-gcc -std=c11 -O2 -Wall -Wextra -Werror -march=armv7-a -mfpu=neon -mfloat-abi=hard $extra "$test.c" -pthread -lm -o /tmp/dsp-armhf
+            qemu-arm -L /usr/arm-linux-gnueabihf /tmp/dsp-armhf
+          done
+  threads:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: ThreadSanitizer publication and render ownership
+        working-directory: tools/dsp-insert
+        run: |
+          set -eu
+          gcc -std=c11 -O1 -g -fsanitize=thread -fno-pie -no-pie dsp_insert.c test_dsp_insert_threads.c -pthread -lm -o /tmp/dsp-tsan
+          /tmp/dsp-tsan
