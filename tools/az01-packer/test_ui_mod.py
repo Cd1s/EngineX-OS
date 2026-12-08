@@ -10740,6 +10740,69 @@ scTidalLogoutPending=true; scOpen('spotify'); pending[14].finish('spotify');
 assert.equal(tp.loggedIn,true); assert.equal(scTidalLogoutPending,false);
 """)
 
+    def test_scopen_skips_double_invalidate_on_provider_switch_435(self):
+        timer_m = re.search(
+            r'id:\s*scEnterTimer\b.*?onTriggered:\s*\{(.*?)\n\t\t\}',
+            bp.SERVICES_MAIN,
+            re.S,
+        )
+        self.assertIsNotNone(timer_m)
+        timer_body = timer_m[1].replace("@TIDAL_PAIRING@", "")
+        self.run_js("""
+const calls = [];
+const tp = { loggedIn: true, loginToService() {} };
+const si = { selectedProviderName: 'Apple Music', logoutOfProvider() {} };
+globalThis.root = globalThis;
+globalThis.Planck = {
+    librarianController: {
+        streamingInterfaceController: si,
+        streamingPlaylistsController: { invalidateUI() { calls.push('invalidateUI'); } }
+    }
+};
+Object.assign(globalThis, {
+    scSources: ['beatport', 'tidal'], scLoggedIn: ['beatport'], scScope: '',
+    scUiLoaded: true, scTidalLoggedIn: false, scTidalSynthetic: true,
+    scScopePending: 0, scTidalLogoutPending: false, scTidalLoginPending: false,
+    scSelectPending: false, scEnterTries: 0, uiContainer: {},
+    scProviders: { count: 1, objectAt() { return { tidalProvider: tp }; } },
+    scEnsureTidal() {},
+    scCall(q, done) { done(); },
+    scSelectTidal() { calls.push('selectTidal'); si.selectedProviderName = 'TIDAL'; return true; },
+    scEnterTimer: { start() { calls.push('startTimer'); } },
+    scLoginBegin() { throw Error('unexpected login'); }
+});
+""" + bp.TIDAL_OPEN_530 + """
+// Switching from Apple Music to Beatport must not invalidateUI() before scSelectTidal()
+// triggers onCurrentStreamingProviderChanged -> invalidate().
+scOpen('beatport');
+assert.deepEqual(calls, ['selectTidal', 'startTimer']);
+
+// Re-opening while already on TIDAL/Tidal still invalidates after selectTidal().
+calls.length = 0;
+si.selectedProviderName = 'TIDAL';
+scOpen('beatport');
+assert.deepEqual(calls, ['selectTidal', 'invalidateUI', 'startTimer']);
+
+calls.length = 0;
+si.selectedProviderName = 'Tidal';
+scOpen('beatport');
+assert.deepEqual(calls, ['selectTidal', 'invalidateUI', 'startTimer']);
+
+// scEnterTimer must ignore disabled delegates while transitioning.
+let pushes = 0, stops = 0, mockRow = { enabled: false, push() { pushes++; } };
+globalThis.scFindMyPlaylists = () => mockRow;
+function stop() { stops++; }
+function enterTick() {
+""" + timer_body + """
+}
+scEnterTries = 3; scSelectPending = false;
+enterTick();
+assert.equal(pushes, 0); assert.equal(stops, 0); assert.equal(scEnterTries, 2);
+mockRow = { enabled: true, push() { pushes++; } };
+enterTick();
+assert.equal(pushes, 1); assert.equal(stops, 1);
+""")
+
     def test_scopen_refuses_unloaded_disabled_or_unlogged_service_and_opens_after_login(self):
         self.assertIn("property var scSources: []", bp.SERVICES_MAIN)
         old_root = bp.ROOT
