@@ -285,9 +285,8 @@ func Mount(cfg Config) (*Mounted, error) {
 	if rep.MetaWritten, err = im.WriteTo(meta); err != nil {
 		return nil, err
 	}
-	if err := meta.Sync(); err != nil {
-		return nil, err
-	}
+	// No fsync: the loop device reads the image through the page cache, and an image that is gone
+	// before writeback never has to reach the eMMC.
 	rep.BuildMs = time.Since(t1).Milliseconds()
 	if err := late("the build"); err != nil {
 		return nil, err

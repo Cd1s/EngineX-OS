@@ -96,6 +96,11 @@ umount "$MNT"; wait "$DRV"; rc=$?
 [ $rc = 0 ] && ok "the driver exited 0 after the unmount" || bad "driver exit status $rc"
 wait_for clean && ok "no mapper, no loop device" || bad "left: $(ours) mapper(s), $(loops) loop(s)"
 [ -z "$(ls -A "$META")" ] && ok "no metadata image left in the metadata directory" || bad "left in $META: $(ls -A "$META")"
+"$BIN" mount --meta-dir "$META" --no-wait "$IMG" "$MNT" 2>/dev/null && umount "$MNT"
+grep -q '"scan_ms"' "$META/last-mount.json" 2>/dev/null && [ "$(ls -A "$META")" = last-mount.json ] && ok "the mount report is the only file in the metadata directory" || bad "metadata directory: $(ls -A "$META")"
+"$BIN" mount --meta-dir "$META" "$FIX/apfs-encrypted.img" "$MNT" 2>/dev/null
+grep -q '"refused":true' "$META/last-mount.json" && ok "a refusal is reported: $(cat "$META/last-mount.json")" || bad "no refusal report"
+rm -f "$META/last-mount.json"
 }
 
 step "4. Eject refused while a file is open; lazy detach frees everything on the last close"
@@ -162,10 +167,10 @@ head -c 1048576 /dev/urandom > "$W/garbage.img"
 "$BIN" mount --meta-dir "$META" "$W/garbage.img" "$MNT" 2>"$W/refuse.log"; rc=$?
 [ $rc = 3 ] && clean && ok "not APFS: $(cat "$W/refuse.log")" || bad "garbage: exit $rc"
 
-step "9. two sticks at once, under an address-space limit of $((ASLIMIT_KB >> 10)) MiB"
+step "9. two sticks at once, under the hook's limits ($((ASLIMIT_KB >> 10)) MiB of address space, 1 MiB of stack)"
 cp --sparse=always "$IMG" "$W/second.img"
-( ulimit -v $ASLIMIT_KB; exec "$BIN" mount --meta-dir "$META" "$IMG" "$MNT" 2>"$W/d1.log" ) & D1=$!
-( ulimit -v $ASLIMIT_KB; exec "$BIN" mount --meta-dir "$META" "$W/second.img" "$W/mnt2" 2>"$W/d2.log" ) & D2=$!
+( ulimit -v $ASLIMIT_KB; ulimit -s 1024; exec "$BIN" mount --meta-dir "$META" "$IMG" "$MNT" 2>"$W/d1.log" ) & D1=$!
+( ulimit -v $ASLIMIT_KB; ulimit -s 1024; exec "$BIN" mount --meta-dir "$META" "$W/second.img" "$W/mnt2" 2>"$W/d2.log" ) & D2=$!
 if wait_for mounted "$MNT" && wait_for mounted "$W/mnt2"; then
     check "both volumes read at the same time" cmp -s "$MNT/Music/fragmented.wav" "$W/mnt2/Music/fragmented.wav"
     [ "$(ours)" = 2 ] && ok "two mappers, one per stick" || bad "$(ours) mapper(s) for two sticks"

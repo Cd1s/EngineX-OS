@@ -73,6 +73,7 @@
 #define KILL_REAP_MS INT64_C(1000)
 #endif
 #define HFSPLUS_MAGIC 0x482b
+#define EXT4_SUPER_MAGIC_VALUE 0xef53
 #define FUSE_SUPER_MAGIC 0x65735546
 // apfs-fuse is started with -o subtype=apfs: mountinfo shows "fuse.apfs".
 #define APFS_FUSE_FSTYPE "fuse.apfs"
@@ -1222,6 +1223,42 @@ static const char *apfs_fuse_path(void) {
 #ifndef APFS_FUSE_MOUNT_TIMEOUT_MS
 #define APFS_FUSE_MOUNT_TIMEOUT_MS INT64_C(10000)
 #endif
+// Read-only APFS where the kernel has no FUSE (AZ04: PRIME 4 G2, SYSTEM ONE). apfs-shadow
+// (cmd/apfs-shadow) serves the volume through the kernel's own ext4: a metadata image on /data whose
+// file extents point at the APFS blocks, glued to the stick with dm-linear. It is a lab prototype:
+// it runs only from the data bundle and only when the opt-in file exists, and never when apfs-fuse
+// is there. Like apfs-fuse it mounts on the stage and stays until the volume is unmounted, so the
+// rest of the APFS flow (record, library view, Eject, pull) is shared.
+#ifndef APFS_SHADOW_BUNDLE
+#define APFS_SHADOW_BUNDLE "/data/enginex/bundle/bin/apfs-shadow"
+#endif
+#ifndef APFS_SHADOW_OPT_IN
+#define APFS_SHADOW_OPT_IN "/data/enginex/apfs-shadow.enable"
+#endif
+#ifndef APFS_SHADOW_META_DIR
+#define APFS_SHADOW_META_DIR "/data/enginex/apfs-shadow"
+#endif
+// The mapper name apfs-shadow gives every device it creates (internal/shadowmount MapperPrefix).
+#define APFS_SHADOW_MAPPER_PREFIX "enginex-apfs-"
+static const char *apfs_shadow_enabled(const char *opt_in,const char *bin) {
+    return (!access(opt_in,F_OK)&&!access(bin,X_OK))?bin:NULL;
+}
+#ifndef APFS_SHADOW_PATH
+static const char *apfs_shadow_path(void){return apfs_shadow_enabled(APFS_SHADOW_OPT_IN,APFS_SHADOW_BUNDLE);}
+#define APFS_SHADOW_PATH apfs_shadow_path
+#endif
+// A Go runtime reserves several hundred MiB of address space before it allocates anything; its heap
+// is bounded inside the program (memory limit, and limits on what it reads from the volume).
+#ifndef APFS_SHADOW_AS_LIMIT_BYTES
+#define APFS_SHADOW_AS_LIMIT_BYTES (1024ULL * 1024ULL * 1024ULL)
+#endif
+// The driver for this deck: apfs-fuse where it exists, else apfs-shadow when opted in.
+static const char *apfs_driver(int *shadow) {
+    const char *drv=APFS_FUSE_PATH();
+    *shadow=0;
+    if(!drv&&(drv=APFS_SHADOW_PATH()))*shadow=1;
+    return drv;
+}
 #ifndef GEN1_ROOTFS_MARKER
 #define GEN1_ROOTFS_MARKER "/etc/enginex/release-tag"
 #endif
@@ -1531,12 +1568,26 @@ static int hfs_dev_present_probe(const char *target,const char *ctx_source) {
 #ifndef HFS_DEV_PRESENT
 #define HFS_DEV_PRESENT hfs_dev_present_probe
 #endif
+// A shadow APFS mount is ext4 on a mapper that apfs-shadow named.
+static int apfs_shadow_mapper_name(const char *name){return name&&!strncmp(name,APFS_SHADOW_MAPPER_PREFIX,sizeof APFS_SHADOW_MAPPER_PREFIX-1);}
+static int apfs_shadow_mount(const char *target) {
+    char majmin[32]="",path[96],name[160];
+    if(mountinfo_lookup(target,NULL,0,majmin,sizeof majmin,NULL,0)||!*majmin)return 0;
+    if(snprintf(path,sizeof path,"/sys/dev/block/%s/dm/name",majmin)>=(int)sizeof path)return 0;
+    int fd=open(path,O_RDONLY|O_CLOEXEC);if(fd<0)return 0;
+    ssize_t n=read(fd,name,sizeof name-1);close(fd);
+    if(n<=0)return 0;
+    name[n]=0;
+    return apfs_shadow_mapper_name(name);
+}
 // The mount tests replace these; a bind mount is never HFS+ nor a block device.
 #ifndef HFS_READONLY
-// Also an APFS volume mounted read-only through apfs-fuse: it gets the same writable library view.
+// Also an APFS volume mounted read-only through apfs-fuse or apfs-shadow: it gets the same writable
+// library view. A shadow mount is ext4 on a mapper that apfs-shadow named.
 static int hfs_readonly(const char *target) {
     struct statfs f;struct statvfs v;char ft[64]="";
     if(!statfs(target,&f)&&f.f_type==FUSE_SUPER_MAGIC)return !mountinfo_fstype(target,ft,sizeof ft)&&!strcmp(ft,APFS_FUSE_FSTYPE);
+    if(!statfs(target,&f)&&f.f_type==EXT4_SUPER_MAGIC_VALUE)return !statvfs(target,&v)&&(v.f_flag&ST_RDONLY)&&apfs_shadow_mount(target);
     if(statfs(target,&f)||f.f_type!=HFSPLUS_MAGIC||statvfs(target,&v)||!(v.f_flag&ST_RDONLY))return 0;
     if(!mountinfo_fstype(target,ft,sizeof ft)&&!strcmp(ft,"ufsd"))return 0;
     return 1;
@@ -3069,11 +3120,13 @@ static int apfs_requested(struct libmnt_context *ctx,const char *source) {
     if(has&&*ft)return has_opt_token(ft,"apfs");
     return apfs_probe_signature(source);
 }
-static void apfs_apply_limits(void) {
+static void apfs_apply_limits(int shadow) {
     setenv("MALLOC_ARENA_MAX","1",1);
     hfs_gen2_cap_rlimit(RLIMIT_STACK,LKLFUSE_STACK_LIMIT_BYTES);
 #if APFS_FUSE_AS_LIMIT_BYTES > 0
-    hfs_gen2_cap_rlimit(RLIMIT_AS,APFS_FUSE_AS_LIMIT_BYTES);
+    hfs_gen2_cap_rlimit(RLIMIT_AS,shadow?APFS_SHADOW_AS_LIMIT_BYTES:APFS_FUSE_AS_LIMIT_BYTES);
+#else
+    (void)shadow;
 #endif
     struct sched_param sp={.sched_priority=0};
     (void)sched_setscheduler(0,SCHED_OTHER,&sp);
@@ -3089,7 +3142,8 @@ static int apfs_build_opts(char *out,size_t outsz,const char *orig_opts,unsigned
 static int run_pre_vis_at(const char *mount_path,const char *label_target,const char *src,int64_t deadline,int whole_window);
 // 0: the APFS volume is mounted on target, pre-vis + view setup completed, and post_lock has been released.
 static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline,int whole_window) {
-    const char *drv=APFS_FUSE_PATH();
+    int shadow=0;
+    const char *drv=apfs_driver(&shadow);
     const char *source=mnt_context_get_source(ctx),*target=mnt_context_get_target(ctx);
     if(!drv){errno=ENOENT;return -1;}
     if(!source||!target||!volume(target)||safe_path(target,0)||source[0]!='/'||strchr(source,',')||strchr(source,'\\')){errno=EINVAL;return -1;}
@@ -3119,14 +3173,18 @@ static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline,int whole
     if(!pid) {
         setpgid(0,0);unsetenv("LD_PRELOAD");
         setenv("PATH","/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",1);
-        apfs_apply_limits();
+        apfs_apply_limits(shadow);
         int dn=open("/dev/null",O_RDWR|O_CLOEXEC);
         if(dn>=0){dup2(dn,0);dup2(dn,1);dup2(dn,2);if(dn>2)close(dn);}
         if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0))_exit(126);
         // -d 1: errors only, and apfs-fuse stays in the foreground (it daemonizes only at -d 0),
         // so this pid is the driver.
         char *const argv[]={(char *)drv,"-d","1","-o",apfs_opts,"--",(char *)source,stage,NULL};
-        execv(argv[0],argv);_exit(127);
+        // apfs-shadow reads only noexec from the options; its mount is always ro,nosuid,nodev.
+        char *const shadow_argv[]={(char *)drv,"mount","--meta-dir",APFS_SHADOW_META_DIR,"-o",apfs_opts,"--",(char *)source,stage,NULL};
+        if(shadow)execv(shadow_argv[0],shadow_argv);
+        else execv(argv[0],argv);
+        _exit(127);
     }
     setpgid(pid,pid);
     int64_t m_now=now_ms(),m_dl=(m_now>INT64_MAX-APFS_FUSE_MOUNT_TIMEOUT_MS)?INT64_MAX:(m_now+APFS_FUSE_MOUNT_TIMEOUT_MS);
@@ -3220,7 +3278,7 @@ static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline,int whole
     (void)umount2(anchor,UMOUNT_NOFOLLOW);
     rmdir(anchor);
     mnt_context_set_syscall_status(ctx,0);
-    note("APFS volume mounted read-only through apfs-fuse on",target,0);
+    note(shadow?"APFS volume mounted read-only through apfs-shadow on":"APFS volume mounted read-only through apfs-fuse on",target,0);
     clear_eject(EJECTED,target);clear_eject(EJECTING,target);
     after_mount(ctx,pre?MOUNT_POST:MOUNT_FULL,deadline);
     if(pre==4)start_import(target);
@@ -3272,15 +3330,16 @@ static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_con
     struct hfs_ctx_backup hfs_bk={0};
     int whole_window=now_ms()-start<LOCK_WAIT_SLACK_MS;
     const char *vt=mnt_context_get_target(ctx);
-    if(vt&&volume(vt)&&APFS_FUSE_PATH()&&apfs_requested(ctx,mnt_context_get_source(ctx))) {
+    int apfs_shadow=0;
+    if(vt&&volume(vt)&&apfs_driver(&apfs_shadow)&&apfs_requested(ctx,mnt_context_get_source(ctx))) {
         if(!apfs_mount_flow(ctx,deadline,whole_window)) {
             release_post();clear_preparing();in_hook=0;
             seeded_hint[0]=0;carry_from[0]=0;
             reap_abandoned();
             pthread_mutex_unlock(&view_lock);return 0;
         }
-        // Without apfs-fuse the kernel has no apfs: the stock mount fails as before (ENODEV).
-        note("apfs-fuse mount failed on",vt,errno);
+        // Without a driver the kernel has no apfs: the stock mount fails as before (ENODEV).
+        note(apfs_shadow?"apfs-shadow mount failed on":"apfs-fuse mount failed on",vt,errno);
     }
     hfs_rw_approved=hfs_prepare_mount(ctx,&hfs_bk,deadline-POST_RESERVE_MS);
     // After the volume check: a full check of a pulled stick can use most of the window, which says no
@@ -3654,7 +3713,7 @@ static int apfs_unmount(struct libmnt_context *ctx,const struct hfs_gen2_mount *
     if(rc){errno=saved;return rc;}
     if(gone)hfs_gen2_kill_and_reap((pid_t)rec->pid,rec->pid_starttime);
     else if(hfs_gen2_wait_exit((pid_t)rec->pid,rec->pid_starttime,LKLFUSE_WAIT_EXIT_MS)) {
-        note("apfs-fuse did not exit within wait budget, terminating on",target,ETIMEDOUT);
+        note("APFS driver did not exit within wait budget, terminating on",target,ETIMEDOUT);
         if(hfs_gen2_pid_alive((pid_t)rec->pid,rec->pid_starttime))
             (void)kill((pid_t)rec->pid,SIGTERM);
         if(hfs_gen2_wait_exit((pid_t)rec->pid,rec->pid_starttime,1000))hfs_gen2_kill_and_reap((pid_t)rec->pid,rec->pid_starttime);

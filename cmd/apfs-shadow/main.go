@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"syscall"
@@ -62,13 +63,23 @@ func main() {
 		metaDir := fs.String("meta-dir", "/data/enginex/apfs-shadow", "directory for the metadata image")
 		timeout := fs.Duration("timeout", 8*time.Second, "scan and build budget")
 		reserve := fs.Int64("reserve-mib", 512, "free space to leave in the metadata directory")
-		status := fs.String("status", "", "write the mount report (JSON) to this file")
+		status := fs.String("status", "", "write the mount report (JSON) to this file (default: last-mount.json in the metadata directory)")
 		opts := fs.String("o", "", "mount options; only noexec is read, the mount is always ro,nosuid,nodev")
 		noWait := fs.Bool("no-wait", false, "exit as soon as the volume is mounted")
 		fs.Parse(os.Args[2:])
 		if fs.NArg() != 2 {
 			fmt.Fprintln(os.Stderr, "usage: apfs-shadow mount [flags] <source> <mountpoint>")
 			os.Exit(2)
+		}
+		if *status == "" {
+			*status = filepath.Join(*metaDir, "last-mount.json")
+		}
+		// The report is the lab's record of a mount: what was skipped, how long each step took, or why
+		// the volume was refused. The hook sends the driver's stderr to /dev/null.
+		report := func(v any) {
+			if raw, err := json.Marshal(v); err == nil && os.MkdirAll(filepath.Dir(*status), 0o700) == nil {
+				os.WriteFile(*status, append(raw, '\n'), 0o644)
+			}
 		}
 		cfg := shadowmount.Config{Source: fs.Arg(0), Target: fs.Arg(1), MetaDir: *metaDir, Timeout: *timeout,
 			ReserveBytes: *reserve << 20, Limits: apfsro.DefaultLimits()}
@@ -82,6 +93,7 @@ func main() {
 				select {
 				case <-mounted:
 				case <-time.After(*timeout + 2*time.Second):
+					report(map[string]string{"source": fs.Arg(0), "error": "timed out"})
 					fmt.Fprintln(os.Stderr, "apfs-shadow: timed out")
 					os.Exit(1)
 				}
@@ -89,14 +101,11 @@ func main() {
 		}
 		m, err := shadowmount.Mount(cfg)
 		if err != nil {
+			report(map[string]any{"source": fs.Arg(0), "error": err.Error(), "refused": apfsro.IsRefusal(err)})
 			fail(err)
 		}
 		close(mounted)
-		if *status != "" {
-			if raw, err := json.Marshal(m.Report); err == nil {
-				os.WriteFile(*status, append(raw, '\n'), 0o644)
-			}
-		}
+		report(m.Report)
 		fmt.Fprintf(os.Stderr, "apfs-shadow: %q mounted read-only on %s: %d files, %d directories, skipped %+v; scan %d ms, build %d ms, mount %d ms\n",
 			m.Report.Volume, cfg.Target, m.Report.Files, m.Report.Dirs, m.Report.Skipped, m.Report.ScanMs, m.Report.BuildMs, m.Report.MountMs)
 		if *noWait {

@@ -138,6 +138,13 @@ CROSS64=aarch64-linux-gnu-; [ "$(uname -m)" != aarch64 ] || CROSS64=
 CROSS=$CROSS64 OUT=$WORK/hooks64/libengine-ui-hook.so sh tools/ui-mod/build.sh
 CROSS=$CROSS64 OUT=$WORK/hooks64/libedisksd-hook.so sh tools/edisksd-hook/build.sh
 CROSS=$CROSS64 OUT=$WORK/hooks64/enginex-aacenc sh tools/aacenc/build.sh
+# Read-only APFS on AZ04 is a lab prototype (docs/apfs-shadow.md): the driver goes into the PRIME 4 G2 /
+# SYSTEM ONE bundles only when ENGINEX_LAB_APFS_SHADOW=1, never into a public release by default.
+APFS_SHADOW_ARG=
+if [ "${ENGINEX_LAB_APFS_SHADOW:-0}" = 1 ]; then
+    GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$WORK/apfs-shadow-arm64" ./cmd/apfs-shadow
+    APFS_SHADOW_ARG="--apfs-shadow $WORK/apfs-shadow-arm64"
+fi
 FSCK64_PATH=${FSCK64:-}
 if [ -z "$FSCK64_PATH" ]; then
     for candidate in "$(dirname "$FSCK")/fsck.hfsplus-arm64" kernel-modules/out-arm64/sbin/fsck.hfsplus; do
@@ -219,7 +226,7 @@ if [ -z "$ONLY_GROUP" ]; then
     done
     for m in PRIME4G2 SYSTEMONE; do
         python3 tools/az01-packer/build-data-bundle.py "$VERSION" --release-tag "$TAG" --prefix "$m" --suite "$WORK/enginex-suite-arm64" \
-            --hook "$WORK/hooks64/libengine-ui-hook.so" --fsck-hfsplus "$WORK/hooks64/fsck.hfsplus" --aacenc "$WORK/hooks64/enginex-aacenc" --ui-packs "$WORK/packs.tar.gz" --out "$WORK/bundle-$m" >/dev/null
+            --hook "$WORK/hooks64/libengine-ui-hook.so" --fsck-hfsplus "$WORK/hooks64/fsck.hfsplus" --aacenc "$WORK/hooks64/enginex-aacenc" $APFS_SHADOW_ARG --ui-packs "$WORK/packs.tar.gz" --out "$WORK/bundle-$m" >/dev/null
         cp "$WORK/bundle-$m/$m-$VERSION-EngineX-OS-"*-Update.img "$OUT/"
     done
 fi
