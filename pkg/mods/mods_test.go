@@ -123,7 +123,7 @@ func TestScriptEnvironment(t *testing.T) {
 // Every shipped official package must install and validate; tailscale-remote is a built-in system Mod.
 func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 	paths, err := filepath.Glob("../../docs/mods/packages/*.tar.gz")
-	if err != nil || len(paths) != 11 {
+	if err != nil || len(paths) != 12 {
 		t.Fatalf("official packages: %v %v", paths, err)
 	}
 	mgr := NewManager("", filepath.Join(t.TempDir(), "ui"))
@@ -156,10 +156,14 @@ func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		// settings-polish (#219) and prime4-steady-leds (#414) are community Mods: their manifests are not marked official.
-		isCommunity := strings.HasPrefix(name, "settings-polish-") || strings.HasPrefix(name, "prime4-steady-leds-")
-		if !mod.Valid || mod.Official == isCommunity || mod.Enabled || mod.Drive != "internal" || mod.QMLCount < 1 || mod.Category == "" ||
-			name != mod.ID+"-"+mod.Version+".tar.gz" {
+		// settings-polish (#219), prime4-steady-leds (#414), and splash-manager (#170) are community Mods: their manifests are not marked official.
+		isCommunity := strings.HasPrefix(name, "settings-polish-") ||
+			strings.HasPrefix(name, "prime4-steady-leds-") ||
+			strings.HasPrefix(name, "splash-manager-")
+		isSplashManager := strings.HasPrefix(name, "splash-manager-")
+		if !mod.Valid || mod.Official == isCommunity || mod.Enabled || mod.Drive != "internal" || mod.Category == "" ||
+			name != mod.ID+"-"+mod.Version+".tar.gz" ||
+			(isSplashManager && mod.Script != "start.sh") || (!isSplashManager && mod.QMLCount < 1) {
 			t.Fatalf("%s: unexpected mod %+v", name, mod)
 		}
 		if err := mgr.SetModEnabled(mod.ID, true); err != nil {
@@ -167,7 +171,7 @@ func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 		}
 	}
 	list, err := mgr.Discover()
-	if err != nil || len(list) != 10 {
+	if err != nil || len(list) != 11 {
 		t.Fatalf("installed: %+v %v", list, err)
 	}
 	for _, m := range list {
@@ -720,6 +724,45 @@ func TestInstallArchiveUpgradesNewerVersionInPlace(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(base, "mods", "dmx-studio.old")); !os.IsNotExist(err) {
 		t.Fatalf("backup left behind: %v", err)
+	}
+}
+
+func TestSplashManagerUpgradesOver102InPlace(t *testing.T) {
+	base := t.TempDir()
+	mgr := NewManager("", filepath.Join(base, "ui"))
+	var actions []string
+	mgr.runScript = func(mod Mod, action string) error {
+		actions = append(actions, mod.ID+":"+mod.Version+":"+action)
+		return nil
+	}
+	v102 := testArchive(t, map[string]string{
+		"mod.json": `{"id":"splash-manager","version":"1.0.2","author":"DJ MR. BROWN","category":"ui","script":"start.sh"}`,
+		"start.sh": "#!/bin/sh\necho old\n",
+	}, "")
+	if _, err := mgr.InstallArchive(bytes.NewReader(v102)); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.SetModEnabled("splash-manager", true); err != nil {
+		t.Fatal(err)
+	}
+	actions = nil
+	v103, err := os.ReadFile("../../docs/mods/packages/splash-manager-1.0.3.tar.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mod, err := mgr.InstallArchive(bytes.NewReader(v103))
+	if err != nil {
+		t.Fatalf("upgrade 1.0.3 over 1.0.2: %v", err)
+	}
+	if mod.Version != "1.0.3" || !mod.Enabled || !mod.Valid || mod.Official || mod.Script != "start.sh" {
+		t.Fatalf("upgraded mod: %+v", mod)
+	}
+	if strings.Join(actions, ",") != "splash-manager:1.0.2:stop,splash-manager:1.0.3:start" {
+		t.Fatalf("upgrade actions: %v", actions)
+	}
+	list, err := mgr.Discover()
+	if err != nil || len(list) != 1 {
+		t.Fatalf("mods after upgrade: %+v %v", list, err)
 	}
 }
 
