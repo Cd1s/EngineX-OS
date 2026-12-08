@@ -107,16 +107,24 @@ func foldProfile(act []float64, period float64, nbins int, h, c []float64) {
 	for i := range h {
 		h[i], c[i] = 0, 0
 	}
+	invP := 1.0 / period
+	fBins := float64(nbins)
 	for i, v := range act {
-		pos := float64(i) / period
-		ph := (pos - math.Floor(pos)) * float64(nbins)
-		fl := math.Floor(ph)
-		i0 := int(fl) % nbins
-		f := ph - fl
-		i1 := (i0 + 1) % nbins
-		h[i0] += v * (1 - f)
+		pos := float64(i) * invP
+		ph := (pos - float64(int(pos))) * fBins
+		i0 := int(ph)
+		if i0 >= nbins {
+			i0 = 0
+		}
+		f := ph - float64(i0)
+		i1 := i0 + 1
+		if i1 == nbins {
+			i1 = 0
+		}
+		cf := 1 - f
+		h[i0] += v * cf
 		h[i1] += v * f
-		c[i0] += 1 - f
+		c[i0] += cf
 		c[i1] += f
 	}
 	for i := range h {
@@ -243,21 +251,43 @@ func matchFrac(a, b []float64, tol float64) float64 {
 func combRefine(actS []float64, P, phase float64) (float64, float64) {
 	const span, steps, nph = 0.015, 121, 40
 	n := len(actS)
+	if n < 2 || P <= 0 {
+		return P, phase
+	}
+	lim := float64(n - 1)
 	bestV, bestP, bestPh := -1.0, P, phase
 	for si := 0; si < steps; si++ {
 		Pc := P * (1 - span + 2*span*float64(si)/float64(steps-1))
-		kmax := int(float64(n)/FPS/Pc) + 1
+		stepF := Pc * FPS
+		invStepF := 1.0 / stepF
+		kmax := int(float64(n)/stepF) + 1
 		for pi := 0; pi < nph; pi++ {
 			ph := phase + (-0.5+float64(pi)/nph)*Pc*0.5
-			v := 0.0
-			for k := -1; k <= kmax; k++ {
-				x := (ph + float64(k)*Pc) * FPS
-				if x < 0 || x >= float64(n-1) {
-					continue
+			phF := ph * FPS
+			kStart := -1
+			if phF < stepF {
+				ks := int(math.Ceil(-phF * invStepF))
+				if ks > kStart {
+					kStart = ks
 				}
+			}
+			for kStart <= kmax && phF+float64(kStart)*stepF < 0 {
+				kStart++
+			}
+			kEnd := int((lim - phF) * invStepF)
+			if kEnd > kmax {
+				kEnd = kmax
+			}
+			for kEnd >= kStart && phF+float64(kEnd)*stepF >= lim {
+				kEnd--
+			}
+			v := 0.0
+			for k := kStart; k <= kEnd; k++ {
+				x := phF + float64(k)*stepF
 				i := int(x)
 				f := x - float64(i)
-				v += actS[i]*(1-f) + actS[i+1]*f
+				a0 := actS[i]
+				v += a0 + f*(actS[i+1]-a0)
 			}
 			if v > bestV {
 				bestV, bestP, bestPh = v, Pc, ph
