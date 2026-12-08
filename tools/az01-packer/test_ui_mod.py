@@ -11247,6 +11247,16 @@ channels[1].index=1; assert.deepEqual(page.current(),page.values);
             '                    }\n'
             '                }\n'
             '            }\n'
+            '            ValueNoteAssignment {\n'
+            '                output: IncDecValueOutput {\n'
+            '                    target: PropertyTarget {\n'
+            '                        path: deckConfig.activeDeckPath + "SpeedRange"\n'
+            '                    }\n'
+            '                    changeAmount: 1\n'
+            '                    increaseValue: model.sign === "+"\n'
+            '                    roundRobin: false\n'
+            '                }\n'
+            '            }\n'
             '            Loader {\n'
             '                sourceComponent: OutputAssignment {\n'
             '                    readonly property bool pitchButtonActive: Planck.getProperty(\n'
@@ -11284,7 +11294,7 @@ channels[1].index=1; assert.deepEqual(page.current(),page.values);
         self.assertIn("visible: root.scIsMixstream", bp.BEAT_JUMP_ENTRIES[range_pos - 100:range_pos])
         self.assertIn("scFineTempoSupported", gac)
         self.assertIn('FINE 0', si)
-        self.assertIn('scHandlePitchButton', pb)
+        self.assertIn('scHandleShiftPitchButton', pb)
         self.assertIn('scTransformFineTempo', ss)
 
         def extract_fn(src, name):
@@ -11304,7 +11314,7 @@ channels[1].index=1; assert.deepEqual(page.current(),page.values);
             "scFineTempoDeckNum", "scGetFineTempoEnabled", "scGetFineTempoRange",
             "scFineTempoPublish", "scEnterFineTempo", "scExitFineTempo",
             "scToggleFineTempo", "scTransformFineTempo",
-        )) + "\n" + extract_fn(pb, "scHandlePitchButton")
+        )) + "\n" + extract_fn(pb, "scStepSpeedRange") + "\n" + extract_fn(pb, "scHandleShiftPitchButton")
 
         script = f"""
 const assert = require("assert");
@@ -11336,7 +11346,7 @@ scGlobalConfig.scToggleFineTempo = scToggleFineTempo;
 scGlobalConfig.scTransformFineTempo = scTransformFineTempo;
 const globalConfig = scGlobalConfig;
 const scBeatJumpActive = false;
-let scMinusDown = false, scPlusDown = false, scFineChordConsumed = false;
+let scShiftMinusDown = false, scShiftPlusDown = false, scFineChordConsumed = false;
 
 const bpm = () => {{
     const s = props["/Engine/Deck1/Speed"].translator.value;
@@ -11345,11 +11355,19 @@ const bpm = () => {{
 }};
 assert.strictEqual(Math.round(bpm()), 120);
 
-// Press - and + together to enter Fine Tempo Mode at 120 BPM.
-scHandlePitchButton("-", "Backward", "JumpBack", 127);
-scHandlePitchButton("+", "Forward", "JumpForward", 127);
-scHandlePitchButton("+", "Forward", "JumpForward", 0);
-scHandlePitchButton("-", "Backward", "JumpBack", 0);
+// Single Shift + + / - still steps SpeedRange on release.
+scHandleShiftPitchButton("+", 127);
+scHandleShiftPitchButton("+", 0);
+assert.strictEqual(props["/Engine/Deck1/SpeedRange"].translator.string, "50%", "single Shift + + steps range up");
+scHandleShiftPitchButton("-", 127);
+scHandleShiftPitchButton("-", 0);
+assert.strictEqual(props["/Engine/Deck1/SpeedRange"].translator.string, "20%", "single Shift + - steps range down");
+
+// Hold Shift and press - and + together to enter Fine Tempo Mode at 120 BPM.
+scHandleShiftPitchButton("-", 127);
+scHandleShiftPitchButton("+", 127);
+scHandleShiftPitchButton("+", 0);
+scHandleShiftPitchButton("-", 0);
 
 assert.strictEqual(props["/GUI/Scripted/EngineXFineTempoDeck1"].translator.value, 0.25, "waiting for zero");
 assert.strictEqual(props["/Engine/Deck1/SpeedRange"].translator.string, "50%", "widened range");
@@ -11371,11 +11389,11 @@ assert.ok(Math.abs(bpm() - 120.0) < 1e-6, "still 120 at zero");
 props["/Engine/Deck1/Speed"].translator.value = scTransformFineTempo("/Engine/Deck1/", 1.0, true, false);
 assert.ok(Math.abs(bpm() - 124.0) < 1e-6, "full + deflection reaches 124 BPM");
 
-// Exiting with - and + together restores 120 BPM and +/-20% range.
-scHandlePitchButton("+", "Forward", "JumpForward", 127);
-scHandlePitchButton("-", "Backward", "JumpBack", 127);
-scHandlePitchButton("-", "Backward", "JumpBack", 0);
-scHandlePitchButton("+", "Forward", "JumpForward", 0);
+// Exiting with Shift + - and + together restores 120 BPM and +/-20% range.
+scHandleShiftPitchButton("+", 127);
+scHandleShiftPitchButton("-", 127);
+scHandleShiftPitchButton("-", 0);
+scHandleShiftPitchButton("+", 0);
 assert.strictEqual(props["/GUI/Scripted/EngineXFineTempoDeck1"].translator.value, 0.0, "exited");
 assert.strictEqual(props["/Engine/Deck1/SpeedRange"].translator.string, "20%", "restored range");
 assert.ok(Math.abs(bpm() - 120.0) < 1e-6, "restored 120 BPM");
