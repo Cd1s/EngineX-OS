@@ -16,7 +16,13 @@ static char test_prepare_state[PATH_MAX];
 #define UTAB_DIR test_utab
 // after_mount seams: a bind mount is neither HFS+ nor a block device.
 static char test_hfs_target[PATH_MAX],test_rb_bridge[PATH_MAX];
-static int test_hfs_readonly(const char *target){return *test_hfs_target&&!strcmp(target,test_hfs_target);}
+// test_shadow_probe: also ask the hook's own check whether the mount is an apfs-shadow one.
+static int apfs_shadow_mount(const char *target);
+static int test_shadow_probe,test_shadow_seen;
+static int test_hfs_readonly(const char *target){
+    if(test_shadow_probe&&*test_hfs_target&&!strcmp(target,test_hfs_target)&&apfs_shadow_mount(target))test_shadow_seen++;
+    return *test_hfs_target&&!strcmp(target,test_hfs_target);
+}
 static void observe_prepare_view(void);
 static int test_volume_identity(const char *source,char out[80]){(void)source;observe_prepare_view();snprintf(out,80,"uuid-hfs-stick");return 0;}
 static int test_bridge_hangs;
@@ -113,6 +119,11 @@ static const char *test_lklfuse_path(void){return *test_lklfuse_bin&&!access(tes
 static char test_apfs_bin[PATH_MAX];
 static const char *test_apfs_path(void){return *test_apfs_bin&&!access(test_apfs_bin,X_OK)?test_apfs_bin:NULL;}
 #define APFS_FUSE_PATH test_apfs_path
+static char test_apfs_shadow_bin[PATH_MAX];
+static const char *test_apfs_shadow_path(void){return *test_apfs_shadow_bin&&!access(test_apfs_shadow_bin,X_OK)?test_apfs_shadow_bin:NULL;}
+#define APFS_SHADOW_PATH test_apfs_shadow_path
+static char test_shadow_meta[PATH_MAX]="/nonexistent/apfs-shadow-meta";
+#define APFS_SHADOW_META_DIR test_shadow_meta
 #ifdef __SANITIZE_ADDRESS__
 #define LKLFUSE_AS_LIMIT_BYTES 0
 #define APFS_FUSE_AS_LIMIT_BYTES 0
@@ -3515,15 +3526,16 @@ static void test_pending_cues_written_then_ejected(const char *root) {
     puts("2026-11-30: pending cues are written back before the unmount; a try Engine made busy is followed by an Eject that works at once: PASS");
 }
 // ---- Read-only APFS through apfs-fuse ----
-// The mock driver: argv = drv -d 1 -o <opts> -- <source> <stage>. It binds TEST_APFS_DISK on the
-// stage like apfs-fuse mounting the volume, then stays until its mount is gone (Eject).
+// The mock driver: argv = drv -d 1 -o <opts> -- <source> <stage> (apfs-fuse), or
+// drv mount --meta-dir <dir> -o <opts> -- <source> <stage> (apfs-shadow). It binds TEST_APFS_DISK on
+// the stage like the driver mounting the volume, then stays until its mount is gone (Eject).
 static int run_mock_apfs(int argc,char **argv) {
-    if(argc!=9)return 2;
+    if(argc!=9&&argc!=10)return 2;
     const char *logf=getenv("TEST_APFS_LOG");
     if(logf){FILE *f=fopen(logf,"w");if(f){for(int i=2;i<argc;i++)fprintf(f,"%s%s",i>2?" ":"",argv[i]);fputc('\n',f);fclose(f);}}
     const char *fail=getenv("TEST_APFS_FAIL");
     if(fail&&!strcmp(fail,"1"))return 1;
-    const char *stage=argv[8],*disk=getenv("TEST_APFS_DISK");
+    const char *stage=argv[argc-1],*disk=getenv("TEST_APFS_DISK");
     if(!disk||mount(disk,stage,NULL,MS_BIND,NULL))return 1;
     if(mount(NULL,stage,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY,NULL))return 1; // apfs-fuse always mounts ro
     const char *pidf=getenv("TEST_APFS_PIDFILE");
@@ -3557,7 +3569,26 @@ static void test_apfs_unit(const char *root) {
     assert(!strcmp(opts,"ro,nosuid,nodev,subtype=apfs,allow_other,noexec"));
     assert(!apfs_build_opts(opts,sizeof opts,"",MS_NOEXEC));
     assert(!strcmp(opts,"ro,nosuid,nodev,subtype=apfs,allow_other,noexec"));
-    puts("APFS unit checks (NXSB signature, edisksd fstype wins, ro/nosuid/nodev opts): PASS");
+    // apfs-shadow is a lab opt-in: it needs both its opt-in file and its binary, and apfs-fuse wins.
+    char optin[PATH_MAX],sbin[PATH_MAX],fbin[PATH_MAX];int shadow=7;
+    join(optin,root,"apfs-shadow.enable");join(sbin,root,"apfs-shadow-bin");join(fbin,root,"apfs-fuse-bin");
+    assert(!apfs_shadow_enabled(optin,sbin));
+    write_file(sbin,"#!/bin/sh\n");assert(!chmod(sbin,0700));
+    assert(!apfs_shadow_enabled(optin,sbin));                     // installed but not opted in
+    write_file(optin,"");assert(apfs_shadow_enabled(optin,sbin)==sbin);
+    assert(!chmod(sbin,0600)&&!apfs_shadow_enabled(optin,sbin));  // opted in but not executable
+    assert(!chmod(sbin,0700));
+    test_apfs_bin[0]=0;test_apfs_shadow_bin[0]=0;
+    assert(!apfs_driver(&shadow)&&shadow==0);
+    snprintf(test_apfs_shadow_bin,sizeof test_apfs_shadow_bin,"%s",sbin);
+    assert(apfs_driver(&shadow)==test_apfs_shadow_bin&&shadow==1);
+    write_file(fbin,"#!/bin/sh\n");assert(!chmod(fbin,0700));
+    snprintf(test_apfs_bin,sizeof test_apfs_bin,"%s",fbin);
+    assert(apfs_driver(&shadow)==test_apfs_bin&&shadow==0);       // apfs-fuse wins where it exists
+    test_apfs_bin[0]=0;test_apfs_shadow_bin[0]=0;
+    assert(apfs_shadow_mapper_name("enginex-apfs-8-17\n")&&!apfs_shadow_mapper_name("vg-root")&&!apfs_shadow_mapper_name(NULL));
+    assert(!apfs_shadow_mount(root));                             // a plain directory is not a shadow mount
+    puts("APFS unit checks (NXSB signature, edisksd fstype wins, ro/nosuid/nodev opts, apfs-shadow opt-in and driver choice): PASS");
 }
 static pid_t read_pidfile(const char *pidf) {
     char b[64];int fd=open(pidf,O_RDONLY);assert(fd>=0);ssize_t n=read(fd,b,sizeof b-1);assert(n>0);b[n]=0;close(fd);
@@ -3574,6 +3605,7 @@ static void test_apfs_policy(const char *root,const char *self_exe) {
     join(img,root,"apfs-pol.img");write_apfs_img(img);
     join(blog,root,"apfs-bridge.log");join(slog,root,"apfs-systemd.log");
     snprintf(pidstr,sizeof pidstr,"%d",(int)getpid());assert(!setenv("EDISKSD_TEST_PID",pidstr,1));
+    join(test_shadow_meta,root,"shadow-meta");
     join(test_rb_bridge,root,"apfs-bridge");
     snprintf(bsh,sizeof bsh,"#!/bin/sh\nif grep -q \" $2 \" /proc/$EDISKSD_TEST_PID/mountinfo; then v=visible; else v=private; fi\n"
              "echo \"$v $*\" >> '%s'\nmkdir -p \"$2/Engine Library/Database2\"\n: > \"$2/Engine Library/Database2/m.db\"\nexit 0\n",blog);
@@ -3755,6 +3787,48 @@ static void test_apfs_policy(const char *root,const char *self_exe) {
     assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
     snprintf(test_apfs_bin,sizeof test_apfs_bin,"%s",drv);
 
+    // 5a. AZ04: no apfs-fuse, apfs-shadow opted in. The same flow runs with the shadow driver:
+    //     stage, private pre-visibility conversion, library view, refused Eject, Eject reaps it.
+    test_apfs_bin[0]=0;snprintf(test_apfs_shadow_bin,sizeof test_apfs_shadow_bin,"%s",drv);
+    snprintf(test_hfs_target,sizeof test_hfs_target,"%s",target);
+    unlink(logf);unlink(pidf);unlink(exf);unlink(blog);views0=count_views();
+    memset(&c,0,sizeof c);c.target=target;c.source=img;
+    mnt_context_set_fstype_pattern(&c,"apfs");mnt_context_set_options(&c,"nosuid,nodev,noexec");
+    assert(!mnt_context_mount(&c)&&c.status==1&&c.mount_calls==0);
+    lfd=open(logf,O_RDONLY);assert(lfd>=0);ln=read(lfd,lbuf,sizeof lbuf-1);assert(ln>0);lbuf[ln]=0;close(lfd);
+    char swant[PATH_MAX*3+128];
+    assert(snprintf(swant,sizeof swant,"mount --meta-dir %s -o ro,nosuid,nodev,subtype=apfs,allow_other,noexec -- %s %s/apfs-",APFS_SHADOW_META_DIR,img,test_runtime)<(int)sizeof swant);
+    assert(!strncmp(lbuf,swant,strlen(swant)));
+    join(p,target,"Music/a.mp3");expect_file(p,"audio");
+    join(p,target,"Engine Library/Database2/m.db");assert(!access(p,F_OK));  // the library converted in step 1, from /data
+    join(p,disk,"Engine Library");assert(access(p,F_OK)==-1&&errno==ENOENT); // the stick is never written
+    join(p,target,"Music/new");assert(open(p,O_WRONLY|O_CREAT|O_CLOEXEC,0600)<0&&errno==EROFS);
+    assert(count_runtime("apfs-")==0&&count_views()==views0+1);
+    dpid=read_pidfile(pidf);assert(!hfs_gen2_find_record(target,&rec)&&rec.pid==dpid);
+    join(p,target,"Music/a.mp3");held=open(p,O_RDONLY|O_CLOEXEC);assert(held>=0);
+    assert(unmount_dispatch(&c,real_unmount)!=0);
+    assert(kill(dpid,0)==0&&access(exf,F_OK)==-1&&count_views()==views0+1&&!hfs_gen2_find_record(target,&rec));
+    close(held);
+    assert(!unmount_dispatch(&c,real_unmount));
+    assert(count_mounts(target)==0&&count_views()==views0&&!access(exf,F_OK)&&kill(dpid,0)==-1&&errno==ESRCH);
+    assert(hfs_gen2_find_record(target,&rec));
+    mnt_free_context(&c);assert(!make_dirs(target));
+    // 5b. With both installed, apfs-fuse is the one that runs.
+    snprintf(test_apfs_bin,sizeof test_apfs_bin,"%s",drv);unlink(logf);unlink(pidf);unlink(exf);
+    memset(&c,0,sizeof c);c.target=target;c.source=img;mnt_context_set_fstype_pattern(&c,"apfs");
+    assert(!mnt_context_mount(&c)&&c.status==1);
+    lfd=open(logf,O_RDONLY);assert(lfd>=0);ln=read(lfd,lbuf,sizeof lbuf-1);assert(ln>0);lbuf[ln]=0;close(lfd);
+    assert(!strncmp(lbuf,"-d 1 -o ",8));
+    assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);assert(!make_dirs(target));
+    // 5c. apfs-shadow refuses the volume (encrypted, snapshots, damaged): the stock mount runs as before.
+    test_apfs_bin[0]=0;test_hfs_target[0]=0;setenv("TEST_APFS_FAIL","1",1);unlink(logf);
+    memset(&c,0,sizeof c);c.target=target;c.source=img;c.disk=plain;mnt_context_set_fstype_pattern(&c,"apfs");
+    assert(!mnt_context_mount(&c)&&c.mount_calls==1&&!strcmp(c.last_mount_fstype,"apfs")&&!access(logf,F_OK));
+    assert(count_runtime("apfs-")==0&&hfs_gen2_find_record(target,&rec));
+    assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
+    unsetenv("TEST_APFS_FAIL");test_apfs_shadow_bin[0]=0;
+    snprintf(test_apfs_bin,sizeof test_apfs_bin,"%s",drv);
+
     // 6. Neighbours: HFS+, exFAT and a plain stick never reach apfs-fuse, even with it installed.
     char hfs[PATH_MAX];join(hfs,root,"apfs-pol-hfs.img");write_hfs_img(hfs,(1u<<8),0,0,0,0,0);
     const char *types[]={"hfsplus","exfat","vfat",""};
@@ -3767,7 +3841,71 @@ static void test_apfs_policy(const char *root,const char *self_exe) {
 
     unsetenv("TEST_APFS_LOG");unsetenv("TEST_APFS_DISK");unsetenv("TEST_APFS_TARGET");unsetenv("TEST_APFS_PIDFILE");unsetenv("TEST_APFS_EXITED");unsetenv("EDISKSD_TEST_PID");
     test_apfs_bin[0]=0;test_platform_mode_val=0;test_rb_bridge[0]=0;test_hfs_target[0]=0;test_disk[0]=0;
-    puts("APFS read-only policy (apfs-fuse on a stage, library view, Eject/busy/pull reap the driver, failure and absence fall back, HFS+/exFAT/FAT untouched): PASS");
+    puts("APFS read-only policy (apfs-fuse on a stage, library view, Eject/busy/pull reap the driver, failure and absence fall back, apfs-shadow where there is no apfs-fuse, HFS+/exFAT/FAT untouched): PASS");
+}
+// The real apfs-shadow driver under the hook, on the macOS-made fixture: run only when
+// APFS_SHADOW_BIN (the built driver) and APFS_SHADOW_FIXTURE (the fixture directory) are set, as root
+// on a kernel with ext4, loop and dm-linear. It proves what the mock cannot: the Go driver starts
+// under the hook's limits, the kernel mount moves from the stage to the target, the hook recognises
+// the mapper, and Eject ends the driver and frees the mapper.
+static int shadow_mappers(void) {
+    int n=0;DIR *d=opendir("/sys/block");if(!d)return -1;
+    struct dirent *e;
+    while((e=readdir(d))) {
+        char p[PATH_MAX],name[160];
+        if(strncmp(e->d_name,"dm-",3)||snprintf(p,sizeof p,"/sys/block/%s/dm/name",e->d_name)>=(int)sizeof p)continue;
+        int fd=open(p,O_RDONLY|O_CLOEXEC);if(fd<0)continue;
+        ssize_t r=read(fd,name,sizeof name-1);close(fd);
+        if(r>0){name[r]=0;n+=apfs_shadow_mapper_name(name);}
+    }
+    closedir(d);return n;
+}
+static void test_apfs_shadow_real(const char *root) {
+    const char *bin=getenv("APFS_SHADOW_BIN"),*fix=getenv("APFS_SHADOW_FIXTURE");
+    if(!bin||!fix){puts("APFS shadow driver under the hook: SKIPPED (set APFS_SHADOW_BIN and APFS_SHADOW_FIXTURE)");return;}
+    assert(!mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL));
+    char img[PATH_MAX],target[PATH_MAX],p[PATH_MAX];struct stat st;struct hfs_gen2_mount rec;
+    join(img,fix,"apfs-tree.img");assert(!access(img,R_OK));
+    join(target,MEDIA_ROOT,"SHADOWFIX");assert(!make_dirs(target));
+    join(test_shadow_meta,root,"shadow-meta");
+    test_apfs_bin[0]=0;snprintf(test_apfs_shadow_bin,sizeof test_apfs_shadow_bin,"%s",bin);
+    snprintf(test_hfs_target,sizeof test_hfs_target,"%s",target);
+    test_platform_mode_val=1;test_disk_ro=0;test_lklfuse_bin[0]=0;test_fsck_bin[0]=0;test_systemd_run[0]=0;test_rb_bridge[0]=0;
+    int mappers0=shadow_mappers();unsigned views0=count_views();
+    test_shadow_probe=1;test_shadow_seen=0;
+    struct libmnt_context c={.target=target,.source=img};
+    mnt_context_set_fstype_pattern(&c,"apfs");mnt_context_set_options(&c,"rw,nosuid,nodev,uhelper=edisksd");
+    assert(!mnt_context_mount(&c)&&c.status==1&&c.mount_calls==0);
+    // The volume itself: a real file from the stick, read-only, on a mapper the hook recognises.
+    join(p,target,"Music/track-02.wav");assert(!stat(p,&st)&&st.st_size==3528044);
+    int fd=open(p,O_RDONLY|O_CLOEXEC);assert(fd>=0);char riff[4];assert(read(fd,riff,4)==4&&!memcmp(riff,"RIFF",4));
+    join(p,target,"Music/new");assert(open(p,O_WRONLY|O_CREAT|O_CLOEXEC,0600)<0&&errno==EROFS);
+    assert(shadow_mappers()==mappers0+1&&count_views()==views0+1);
+    assert(test_shadow_seen>0);     // the hook's own check saw ext4 on a mapper apfs-shadow named
+    test_shadow_probe=0;
+    assert(!hfs_gen2_find_record(target,&rec)&&rec.pid>0&&kill(rec.pid,0)==0);
+    pid_t dpid=(pid_t)rec.pid;
+    // The library view is writable and lives on /data: the stick's image is not touched.
+    join(p,target,"Engine Library/probe");int wfd=open(p,O_WRONLY|O_CREAT|O_CLOEXEC,0600);assert(wfd>=0);close(wfd);
+    // Eject with the track open is refused and keeps mount, mapper and driver.
+    assert(unmount_dispatch(&c,real_unmount)!=0);
+    assert(kill(dpid,0)==0&&shadow_mappers()==mappers0+1&&count_views()==views0+1);
+    close(fd);
+    assert(!unmount_dispatch(&c,real_unmount));
+    assert(count_mounts(target)==0&&count_views()==views0&&hfs_gen2_find_record(target,&rec));
+    for(int i=0;i<300&&(kill(dpid,0)==0||shadow_mappers()!=mappers0);i++)usleep(10000);
+    assert(kill(dpid,0)==-1&&errno==ESRCH&&shadow_mappers()==mappers0);
+    mnt_free_context(&c);
+    // A volume the driver refuses (encrypted): the stock mount runs, nothing is left.
+    char plain[PATH_MAX];join(plain,root,"shadow-plain");join(p,plain,"Music");assert(!make_dirs(p));
+    join(img,fix,"apfs-encrypted.img");assert(!access(img,R_OK));assert(!make_dirs(target));
+    test_hfs_target[0]=0;
+    memset(&c,0,sizeof c);c.target=target;c.source=img;c.disk=plain;mnt_context_set_fstype_pattern(&c,"apfs");
+    assert(!mnt_context_mount(&c)&&c.mount_calls==1&&!strcmp(c.last_mount_fstype,"apfs"));
+    assert(shadow_mappers()==mappers0&&hfs_gen2_find_record(target,&rec));
+    assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
+    test_apfs_shadow_bin[0]=0;test_platform_mode_val=0;test_hfs_target[0]=0;
+    puts("APFS shadow driver under the hook (real driver and kernel mount on the macOS fixture, library view, refused Eject, Eject frees the mapper, encrypted volume falls back): PASS");
 }
 static int wait_pid_zombie(pid_t pid,int timeout_ms) {
     int64_t dl=now_ms()+timeout_ms;
@@ -4016,7 +4154,7 @@ int main(int argc,char **argv) {
     assert(!make_dirs(test_media));test_guardian_window_floor();test_paths_and_copy(root);test_premount_shallow_walk_large_assets(root);test_eject_stops_the_background_import(root);test_eject_stops_the_remount_helper(root);test_eject_runs_cue_writeback(root);test_eject_writeback_overrun(root);test_eject_in_sync_runs_nothing(root);test_eject_pending_cues_through_the_gateway(root);test_only_an_eject_marks_the_stick(root);test_leftover_mount_folder(root);test_compat_symlink_root(root);test_time();test_slow_marker_follows_every_export_file(root);test_only_an_export_makes_a_rekordbox_stick(root);test_monitor_sees_plain_device_mount(root);test_monitor_hides_new_and_old_view_names(root);test_hfs_rw_unit(root);test_hfs_gen2_unit(root);test_review_r2_proofs(root);test_apfs_unit(root);test_issue_372_post_mount_no_root_scan(root);test_issue_373_bounded_reap_unit(root);
     if(argc>1&&(!strcmp(argv[1],"--instant")||!strcmp(argv[1],"--mounts")))test_hfs_instant_check(root);
     if(argc>1&&(!strcmp(argv[1],"--pull-folder")||!strcmp(argv[1],"--mounts")))test_hotpull_removes_mount_folder(root);
-    if(argc>1&&!strcmp(argv[1],"--mounts")){test_prepare_state_lifecycle(root);test_hfs_rw_policy(root);test_overlapped_eject_beats_engines_reopen(root);test_single_stick_eject_is_immediate(root);test_pending_cues_written_then_ejected(root);test_hfs_gen2_lkl_policy(root,argv[0]);test_apfs_policy(root,argv[0]);test_mounts(root);test_foreign_owned_root(root);test_hfs_mount_runs_bridge(root);test_first_insert_converted_before_visible(root);test_timeout_starts_import_and_pending_swap_overrides_slow_marker(root);test_readonly_hfs_pending_remount(root);test_stock_engine_stick_unaffected(root);test_library_is_walked_once(root);test_two_sticks_at_once(root);test_hfs_visible_mount_reuses_the_converted_library(root);test_private_mount_leaves_nothing_behind(root);test_hfs_view_copies_only_metadata(root);test_heal_before_visible(root);test_eject_while_another_stick_converts(root);test_eject_of_a_pulled_stick(root);test_removal_detaches_a_view_in_use(root);test_heal_marker_survives_another_port(root);test_hfs_view_with_a_long_entry_name(root);test_hfs_view_artwork_is_writable(root);test_seed_keeps_its_own_previous_generation(root);test_view_binds_stay_out_of_a_shared_data(root);test_guardian_from_the_data_bundle(root);test_slow_marker_survives_another_port(root);test_hfs_view_scale_and_47879b10_253(root);test_issue_372_visible_mount_no_root_rescan(root);test_issue_373_dstate_premount_and_carry_release_view_lock(root);}
+    if(argc>1&&!strcmp(argv[1],"--mounts")){test_prepare_state_lifecycle(root);test_hfs_rw_policy(root);test_overlapped_eject_beats_engines_reopen(root);test_single_stick_eject_is_immediate(root);test_pending_cues_written_then_ejected(root);test_hfs_gen2_lkl_policy(root,argv[0]);test_apfs_policy(root,argv[0]);test_apfs_shadow_real(root);test_mounts(root);test_foreign_owned_root(root);test_hfs_mount_runs_bridge(root);test_first_insert_converted_before_visible(root);test_timeout_starts_import_and_pending_swap_overrides_slow_marker(root);test_readonly_hfs_pending_remount(root);test_stock_engine_stick_unaffected(root);test_library_is_walked_once(root);test_two_sticks_at_once(root);test_hfs_visible_mount_reuses_the_converted_library(root);test_private_mount_leaves_nothing_behind(root);test_hfs_view_copies_only_metadata(root);test_heal_before_visible(root);test_eject_while_another_stick_converts(root);test_eject_of_a_pulled_stick(root);test_removal_detaches_a_view_in_use(root);test_heal_marker_survives_another_port(root);test_hfs_view_with_a_long_entry_name(root);test_hfs_view_artwork_is_writable(root);test_seed_keeps_its_own_previous_generation(root);test_view_binds_stay_out_of_a_shared_data(root);test_guardian_from_the_data_bundle(root);test_slow_marker_survives_another_port(root);test_hfs_view_scale_and_47879b10_253(root);test_issue_372_visible_mount_no_root_rescan(root);test_issue_373_dstate_premount_and_carry_release_view_lock(root);}
     // Mount tests have removed all namespace mounts before deleting fixtures.
     int tmp=open("/tmp",O_RDONLY|O_DIRECTORY);assert(tmp>=0);remove_tree(tmp,strrchr(root,'/')+1);close(tmp);
     puts("edisksd-hook: all requested tests passed");return 0;

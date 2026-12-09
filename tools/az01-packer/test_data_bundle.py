@@ -33,6 +33,17 @@ def fake_elf(machine, tag):
 
 
 
+def dynamic_elf64(machine=183):
+    """A 64-bit ELF with one PT_INTERP program header: a dynamically linked program."""
+    head = bytearray(64)
+    head[:6] = b'\x7fELF\x02\x01'
+    head[18:20] = machine.to_bytes(2, 'little')
+    head[32:40] = (64).to_bytes(8, 'little')
+    head[54:56] = (56).to_bytes(2, 'little')
+    head[56:58] = (1).to_bytes(2, 'little')
+    return bytes(head) + (3).to_bytes(4, 'little') + bytes(52)
+
+
 def fake_engine_build_id(build_id, offset=0x1f0):
     """An Engine head with the little-endian GNU BuildID note where the real 5.4.0 ELFs keep it."""
     head = bytearray(b'\x7fELF' + b'\x00' * (offset - 4))
@@ -307,6 +318,49 @@ class DataBundleTest(unittest.TestCase):
                            env=bad_env, capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn('LKLFUSE', r.stderr)
+    def test_az04_apfs_shadow_is_packaged_only_for_az04_and_only_on_request(self):
+        h64_dir = self.tmp / 'h64-shadow'
+        h64_dir.mkdir()
+        suite64, hook64, ehook64 = h64_dir / 'suite64', h64_dir / 'libengine-ui-hook.so', h64_dir / 'libedisksd-hook.so'
+        suite64.write_bytes(fake_elf(bdb.EM_AARCH64, b'suite'))
+        hook64.write_bytes(fake_elf(bdb.EM_AARCH64, b'hook'))
+        ehook64.write_bytes(fake_elf(bdb.EM_AARCH64, b'ehook'))
+        shadow = self.tmp / 'apfs-shadow'
+        shadow.write_bytes(fake_elf(bdb.EM_AARCH64, b'shadow'))
+        for prefix in ('PRIME4G2', 'SYSTEMONE'):
+            with self.subTest(prefix=prefix):
+                src = self.extract(self.build(f'out-shadow-{prefix}', prefix=prefix, suite=suite64, hook=hook64, apfs_shadow=shadow))
+                self.assertEqual((src / 'bin/apfs-shadow').read_bytes(), shadow.read_bytes())
+                self.assertTrue((src / 'bin/apfs-shadow').stat().st_mode & 0o100)
+                self.assertIn('bin/apfs-shadow', (src / 'SHA256SUMS').read_text())
+                # without the driver the bundle has none: the hook then leaves APFS to the stock mount
+                plain = self.extract(self.build(f'out-noshadow-{prefix}', prefix=prefix, suite=suite64, hook=hook64))
+                self.assertFalse((plain / 'bin/apfs-shadow').exists())
+        # The armhf models use apfs-fuse: an explicit --apfs-shadow is refused, one next to --hook is ignored.
+        with self.assertRaises(SystemExit):
+            self.build('out-shadow-armhf', prefix='SCLIVE4', apfs_shadow=shadow)
+        (self.tmp / 'libedisksd-hook.so').write_bytes(fake_elf(bdb.EM_ARM, b'ehook'))
+        self.assertFalse((self.extract(self.build('out-shadow-armhf-ignored', prefix='SCLIVE4')) / 'bin/apfs-shadow').exists())
+        (self.tmp / 'libedisksd-hook.so').unlink()
+        # Wrong architecture, a dynamic binary and a bundle without the edisksd hook are refused.
+        shadow.write_bytes(fake_elf(bdb.EM_ARM, b'shadow'))
+        with self.assertRaises(SystemExit):
+            self.build('out-shadow-arch', prefix='PRIME4G2', suite=suite64, hook=hook64, apfs_shadow=shadow)
+        shadow.write_bytes(dynamic_elf64())
+        with self.assertRaises(SystemExit):
+            self.build('out-shadow-dyn', prefix='PRIME4G2', suite=suite64, hook=hook64, apfs_shadow=shadow)
+        shadow.write_bytes(fake_elf(bdb.EM_AARCH64, b'shadow'))
+        ehook64.unlink()
+        with self.assertRaises(SystemExit):
+            self.build('out-shadow-nohook', prefix='PRIME4G2', suite=suite64, hook=hook64, apfs_shadow=shadow)
+        # build-release.sh ships it only in a lab build, and only on the AZ04 line.
+        release_sh = (bdb.Path(__file__).resolve().parent / 'build-release.sh').read_text()
+        self.assertIn('ENGINEX_LAB_APFS_SHADOW:-0}" = 1', release_sh)
+        az04_line = next(l for l in release_sh.splitlines() if '--hook "$WORK/hooks64/libengine-ui-hook.so"' in l)
+        armhf_line = next(l for l in release_sh.splitlines() if '--hook "$WORK/hooks32/libengine-ui-hook.so"' in l)
+        self.assertIn('$APFS_SHADOW_ARG', az04_line)
+        self.assertNotIn('APFS_SHADOW', armhf_line)
+
     def test_aacenc_is_packaged_for_every_gen2_model(self):
         # The live stream's SHOUTcast mode runs bin/enginex-aacenc next to the suite (tools/aacenc).
         enc = self.tmp / 'enginex-aacenc'
