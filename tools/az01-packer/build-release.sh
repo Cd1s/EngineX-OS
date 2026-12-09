@@ -76,8 +76,10 @@ install -m 0755 "$FSCK" "$STAGE/usr/sbin/fsck.hfsplus"
 # The live stream's SHOUTcast mode: a ~10 KB front end over the AAC encoder of the stock libavcodec
 # (tools/aacenc). stream-sync looks for it next to itself, then here.
 OUT=$WORK/enginex-aacenc sh tools/aacenc/build.sh
+OUT=$WORK/enginex-avdec sh tools/avdec/build.sh
 mkdir -p "$STAGE/usr/local/lib/enginex"
 install -m 0755 "$WORK/enginex-aacenc" "$STAGE/usr/local/lib/enginex/enginex-aacenc"
+install -m 0755 "$WORK/enginex-avdec" "$STAGE/usr/local/lib/enginex/enginex-avdec"
 # Gen-1 LoadPin loads modules only from the rootfs: without hfsplusx.ko every HFS+ stick stays read-only.
 # Built here for the base image's own kernel (cached across builds) unless HFSPLUSX_KO names one.
 HFSPLUSX=${HFSPLUSX_KO:-}
@@ -133,11 +135,13 @@ install -m 0755 "$WORK/hooks32/libengine-ui-hook.so" "$STAGE/etc/enginex/libengi
 install -m 0755 "$WORK/hooks32/libengine-ui-hook.so" "$STAGE/usr/local/lib/enginex/libengine-ui-hook.so"
 install -m 0755 "$WORK/hooks32/libedisksd-hook.so" "$STAGE/etc/enginex/libedisksd-hook.so"
 cp "$WORK/enginex-aacenc" "$WORK/hooks32/enginex-aacenc"
+cp "$WORK/enginex-avdec" "$WORK/hooks32/enginex-avdec"
 GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/Cd1s/EngineX-OS/pkg/webui.ReleaseBuild=1" -o "$WORK/enginex-suite-arm64" ./cmd/enginex-suite
 CROSS64=aarch64-linux-gnu-; [ "$(uname -m)" != aarch64 ] || CROSS64=
 CROSS=$CROSS64 OUT=$WORK/hooks64/libengine-ui-hook.so sh tools/ui-mod/build.sh
 CROSS=$CROSS64 OUT=$WORK/hooks64/libedisksd-hook.so sh tools/edisksd-hook/build.sh
 CROSS=$CROSS64 OUT=$WORK/hooks64/enginex-aacenc sh tools/aacenc/build.sh
+CROSS=$CROSS64 OUT=$WORK/hooks64/enginex-avdec sh tools/avdec/build.sh
 FSCK64_PATH=${FSCK64:-}
 if [ -z "$FSCK64_PATH" ]; then
     for candidate in "$(dirname "$FSCK")/fsck.hfsplus-arm64" kernel-modules/out-arm64/sbin/fsck.hfsplus; do
@@ -214,12 +218,12 @@ if [ -z "$ONLY_GROUP" ]; then
     # #215: legacy *-Data-Bundle.tar.gz artifacts are retired; ship only *-Update.img.
     for m in SCLIVE4 SCLIVE2 PRIME4PLUS PRIMEGOPLUS MIXSTREAMPROPLUS MIXSTREAMPROGO; do
         python3 tools/az01-packer/build-data-bundle.py "$VERSION" --release-tag "$TAG" --prefix "$m" --suite "$WORK/enginex-suite" \
-            --hook "$WORK/hooks32/libengine-ui-hook.so" --fsck-hfsplus "$FSCK" --lklfuse "$LKLFUSE_PATH" --require-lklfuse --aacenc "$WORK/hooks32/enginex-aacenc" --ui-packs "$WORK/packs.tar.gz" --out "$WORK/bundle-$m" >/dev/null
+            --hook "$WORK/hooks32/libengine-ui-hook.so" --fsck-hfsplus "$FSCK" --lklfuse "$LKLFUSE_PATH" --require-lklfuse --aacenc "$WORK/hooks32/enginex-aacenc" --avdec "$WORK/hooks32/enginex-avdec" --ui-packs "$WORK/packs.tar.gz" --out "$WORK/bundle-$m" >/dev/null
         cp "$WORK/bundle-$m/$m-$VERSION-EngineX-OS-"*-Update.img "$OUT/"
     done
     for m in PRIME4G2 SYSTEMONE; do
         python3 tools/az01-packer/build-data-bundle.py "$VERSION" --release-tag "$TAG" --prefix "$m" --suite "$WORK/enginex-suite-arm64" \
-            --hook "$WORK/hooks64/libengine-ui-hook.so" --fsck-hfsplus "$WORK/hooks64/fsck.hfsplus" --aacenc "$WORK/hooks64/enginex-aacenc" --ui-packs "$WORK/packs.tar.gz" --out "$WORK/bundle-$m" >/dev/null
+            --hook "$WORK/hooks64/libengine-ui-hook.so" --fsck-hfsplus "$WORK/hooks64/fsck.hfsplus" --aacenc "$WORK/hooks64/enginex-aacenc" --avdec "$WORK/hooks64/enginex-avdec" --ui-packs "$WORK/packs.tar.gz" --out "$WORK/bundle-$m" >/dev/null
         cp "$WORK/bundle-$m/$m-$VERSION-EngineX-OS-"*-Update.img "$OUT/"
     done
 fi

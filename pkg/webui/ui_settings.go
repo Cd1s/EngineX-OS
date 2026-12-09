@@ -378,9 +378,10 @@ type uiSettings struct {
 	// AutoGain raises quiet material toward 0 dBFS (at most +9 dB) ahead of the
 	// limiter, which then always runs (#64). Off by default.
 	AutoGain bool `json:"autoGain"`
-	// AIBeatgrid analyses tracks EngineX imports (downloads, streams) with the AI beatgrid engine
-	// (pkg/beatgrid): BPM, downbeat-aligned and, for live material, fluid grids. The current analyzer
-	// stays the fallback. Never touches locked grids or existing analyses. Off by default.
+	// AIBeatgrid analyses tracks EngineX imports (downloads, streams, Wi-Fi Drop) with BeatGridX
+	// (pkg/beatgrid): O(1)-RAM NEON streaming DiagSSM + Solver v1.3 + AudioTimeline offset alignment
+	// across all formats and multi-hour sets. Never hijacks direct USB/SD OfflineAnalyzer loads and
+	// never touches locked grids or existing analyses. On by default.
 	AIBeatgrid bool `json:"aiBeatgrid"`
 	// PhonoA / PhonoB configure native inverse-RIAA PHONO output per layer on Gen-1
 	// standalone players ("line", "2mv", "5mv", "10mv", "20mv"). Default "line".
@@ -604,7 +605,7 @@ func (s *Server) loadUI() uiSettings {
 	known, saved, shadowModeSet := uiServicesBeforeKnown, false, false
 	v := uiSettings{
 		Language: "en", Waveform: "denon", Sources: slices.Clone(uiServices), Scope: "deezer", Quality: qualityFLAC, NeteaseMode: neteaseOfficial, SpotifySource: "auto", StemsTarget: "official", GitHubRepo: defaultGitHubRepo, FourDeckWaveform: false, FourDeckRole: "auto", ShadowMode: "auto", ProlinkWaveform: true,
-		TracklistWaveform: true, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4,
+		AIBeatgrid: true, TracklistWaveform: true, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxSlot: "all", UIScale: 100,
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
 		DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults),
@@ -674,7 +675,7 @@ func (s *Server) loadUI() uiSettings {
 		case "auto_gain":
 			v.AutoGain = val == "1"
 		case "ai_beatgrid":
-			v.AIBeatgrid = val == "1"
+			v.AIBeatgrid = val != "0" && !strings.EqualFold(val, "false")
 		case "phono_a":
 			mode := strings.ToLower(strings.TrimSpace(val))
 			if slices.Contains(uiPhonoModes, mode) {
@@ -1047,8 +1048,8 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	if v.AutoGain {
 		text += "auto_gain=1\n"
 	}
-	if v.AIBeatgrid {
-		text += "ai_beatgrid=1\n"
+	if !v.AIBeatgrid {
+		text += "ai_beatgrid=0\n"
 	}
 	if v.PhonoA != "" && v.PhonoA != "line" {
 		text += "phono_a=" + v.PhonoA + "\n"

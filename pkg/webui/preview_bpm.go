@@ -3,10 +3,12 @@ package webui
 import (
 	"context"
 	"io"
+	"math"
 	"net/http"
 	"os"
 
 	"github.com/Cd1s/EngineX-OS/pkg/analyzer"
+	"github.com/Cd1s/EngineX-OS/pkg/beatgrid"
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
 	"github.com/Cd1s/EngineX-OS/pkg/resourceguard"
 )
@@ -21,8 +23,9 @@ const (
 // providers' redirect rule: no redirect carries a Referer (a preview URL can be signed).
 var previewClient = &http.Client{CheckRedirect: providers.CheckRedirect(false, nil)}
 
-// PreviewAnalyzer estimates tempo and key from a short public preview clip, under
-// the same resource guard as full analysis. Nothing is kept once it returns.
+// PreviewAnalyzer estimates tempo and key from a short public preview clip using streaming
+// BeatGridX + streaming Key under the same resource guard as full analysis. Nothing is kept
+// once it returns.
 func PreviewAnalyzer(guard *resourceguard.Guard) func(context.Context, string) providers.BPMInfo {
 	return func(ctx context.Context, address string) providers.BPMInfo {
 		req, err := http.NewRequestWithContext(ctx, "GET", address, nil)
@@ -37,7 +40,7 @@ func PreviewAnalyzer(guard *resourceguard.Guard) func(context.Context, string) p
 		if resp.StatusCode != http.StatusOK {
 			return providers.BPMInfo{}
 		}
-		f, err := os.CreateTemp("", "bpm-preview-*.mp3")
+		f, err := os.CreateTemp("", "bpm-preview-*.audio")
 		if err != nil {
 			return providers.BPMInfo{}
 		}
@@ -48,11 +51,44 @@ func PreviewAnalyzer(guard *resourceguard.Guard) func(context.Context, string) p
 		}
 		var info providers.BPMInfo
 		guard.Run(ctx, func(t *resourceguard.Throttle) error {
-			_, res, err := analyzer.AnalyzeFile(f.Name(), analyzer.Options{Ticker: t})
-			if err == nil && res.Duration >= minPreviewSeconds {
-				info = providers.BPMInfo{BPM: res.BPM, Key: res.Key.Camelot}
+			stream, serr := analyzer.OpenStream(f.Name(), t)
+			if serr != nil {
+				_, res, aerr := analyzer.AnalyzeFile(f.Name(), analyzer.Options{Ticker: t})
+				if aerr == nil && res.Duration >= minPreviewSeconds {
+					info = providers.BPMInfo{BPM: res.BPM, Key: res.Key.Camelot}
+				}
+				return aerr
 			}
-			return err
+			defer stream.Close()
+			var tick func() error
+			if t != nil {
+				tick = t.Tick
+			}
+			sa, saErr := beatgrid.NewStreamAnalyzer(stream.SampleRate(), beatgrid.Options{
+				Tick:    tick,
+				NoOnset: true,
+			})
+			var onChunk func([]float32) error
+			if saErr == nil {
+				onChunk = sa.Push
+			}
+			res, _, aerr := analyzer.AnalyzeStream(stream, analyzer.StreamAnalyzeOptions{
+				Ticker:  t,
+				OnChunk: onChunk,
+			})
+			if aerr != nil || res.Duration < minPreviewSeconds {
+				return aerr
+			}
+			if sa != nil {
+				if bgRes, berr := sa.Finish(); berr == nil && bgRes != nil && bgRes.Grid.BPM > 0 && !math.IsInf(bgRes.Grid.BPM, 0) {
+					info = providers.BPMInfo{BPM: math.Round(bgRes.Grid.BPM*100) / 100, Key: res.Key.Camelot}
+					return nil
+				}
+			}
+			if _, dspRes, derr := analyzer.AnalyzeFile(f.Name(), analyzer.Options{Ticker: t}); derr == nil && dspRes.Duration >= minPreviewSeconds {
+				info = providers.BPMInfo{BPM: dspRes.BPM, Key: dspRes.Key.Camelot}
+			}
+			return nil
 		})
 		return info
 	}

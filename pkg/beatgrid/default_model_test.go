@@ -85,7 +85,10 @@ func TestDefaultModelEmbedded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DefaultModel embedded: %v", err)
 	}
-	if m.Cfg.C1 != 16 || m.Cfg.C2 != 32 || m.Cfg.Ch != 64 || m.Cfg.Blocks != 10 || m.Cfg.Kernel != 3 || m.Cfg.Stride != 2 || m.Cfg.Pool2 != 4 {
+	if m.Format() != "BGXW" || m.Family() != "D" {
+		t.Fatalf("unexpected embedded format/family: %s/%s", m.Format(), m.Family())
+	}
+	if m.Cfg.C1 != 16 || m.Cfg.C2 != 32 || m.Cfg.Ch != 90 || m.Cfg.Blocks != 6 || m.Cfg.Kernel != 3 || m.Cfg.Stride != 1 || m.Cfg.Pool2 != 2 {
 		t.Fatalf("unexpected embedded config: %+v", m.Cfg)
 	}
 	x, _ := synthKicks(44100, 128, 0.3, 20, 42)
@@ -103,13 +106,13 @@ func TestDefaultModelOverrideLifecycleAndErrorFallback(t *testing.T) {
 	restore := SetOverrideModelPath(p)
 	defer restore()
 
-	// 1. Absent override uses embedded model (Ch=64).
+	// 1. Absent override uses embedded BGXW DiagSSM model (Ch=90).
 	m0, err := DefaultModel()
 	if err != nil {
 		t.Fatalf("absent override: %v", err)
 	}
-	if m0.Cfg.Ch != 64 {
-		t.Fatalf("expected embedded Ch=64, got %d", m0.Cfg.Ch)
+	if m0.Format() != "BGXW" || m0.Family() != "D" || m0.Cfg.Ch != 90 {
+		t.Fatalf("expected embedded BGXW/D Ch=90, got %s/%s Ch=%d", m0.Format(), m0.Family(), m0.Cfg.Ch)
 	}
 
 	// 2. Valid drop-in override replaces embedded model and caches.
@@ -121,8 +124,8 @@ func TestDefaultModelOverrideLifecycleAndErrorFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("valid override: %v", err)
 	}
-	if m1.Cfg.Ch != 2 || m1.Cfg.Stride != 1 {
-		t.Fatalf("expected override Ch=2 Stride=1, got %+v", m1.Cfg)
+	if m1.Format() != "EBGW" || m1.Cfg.Ch != 2 || m1.Cfg.Stride != 1 {
+		t.Fatalf("expected EBGW override Ch=2 Stride=1, got fmt=%s cfg=%+v", m1.Format(), m1.Cfg)
 	}
 	m1Again, err := DefaultModel()
 	if err != nil || m1Again != m1 {
@@ -168,7 +171,7 @@ func TestDefaultModelOverrideLifecycleAndErrorFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	m3, err := DefaultModel()
-	if err != nil || m3.Cfg.Ch != 64 {
-		t.Fatalf("after removal: err=%v cfg=%+v", err, m3)
+	if err != nil || m3.Format() != "BGXW" || m3.Cfg.Ch != 90 {
+		t.Fatalf("after removal: err=%v fmt=%s cfg=%+v", err, m3.Format(), m3)
 	}
 }

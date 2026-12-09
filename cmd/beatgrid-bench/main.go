@@ -76,6 +76,89 @@ func b2f(b bool) float64 {
 func analyseOne(system, model, path string) pred {
 	var p pred
 	fail := func(err error) pred { s := err.Error(); p.Error = &s; return p }
+	switch system {
+	case "bgx_v13", "bgx_v13_noonset":
+		var m *beatgrid.Model
+		var err error
+		if model != "" {
+			blob, rerr := os.ReadFile(model)
+			if rerr != nil {
+				return fail(rerr)
+			}
+			m, err = beatgrid.LoadModel(blob)
+		} else {
+			m, err = beatgrid.DefaultModel()
+		}
+		if err != nil {
+			return fail(err)
+		}
+		r, err := beatgrid.AnalyzeFile(path, beatgrid.Options{
+			Model:       m,
+			NoOnset:     system == "bgx_v13_noonset",
+			AlignEngine: true,
+		})
+		if r != nil {
+			p.Extra = map[string]float64{
+				"frontend_s": r.Timing.Frontend.Seconds(), "model_s": r.Timing.Model.Seconds(),
+				"fit_s": r.Timing.Fit.Seconds(), "onset_s": r.Timing.Align.Seconds(),
+				"timeline_shift_ms": r.Timeline.FFmpegToEngineSec * 1000,
+			}
+			p.Mode = r.Grid.Mode
+		}
+		if err != nil {
+			return fail(err)
+		}
+		g := r.Grid
+		p.BPM, p.Beats, p.Downbeats = g.BPM, g.Beats, g.Downbeats
+		for _, mk := range g.Markers {
+			p.Markers = append(p.Markers, marker{mk.Time, mk.Beat})
+		}
+		return p
+	case "enginex_import_stream":
+		var m *beatgrid.Model
+		var err error
+		if model != "" {
+			blob, rerr := os.ReadFile(model)
+			if rerr != nil {
+				return fail(rerr)
+			}
+			m, err = beatgrid.LoadModel(blob)
+		} else {
+			m, err = beatgrid.DefaultModel()
+		}
+		if err != nil {
+			return fail(err)
+		}
+		stream, err := analyzer.OpenStream(path, nil)
+		if err != nil {
+			return fail(err)
+		}
+		defer stream.Close()
+		sa, err := beatgrid.NewStreamAnalyzer(stream.SampleRate(), beatgrid.Options{Model: m, AlignEngine: true})
+		if err != nil {
+			return fail(err)
+		}
+		res, meta, err := analyzer.AnalyzeStream(stream, analyzer.StreamAnalyzeOptions{OnChunk: sa.Push})
+		if err != nil {
+			return fail(err)
+		}
+		r, err := sa.Finish()
+		if err != nil {
+			return fail(err)
+		}
+		p.Mode = r.Grid.Mode
+		p.BPM, p.Beats, p.Downbeats = r.Grid.BPM, r.Grid.Beats, r.Grid.Downbeats
+		p.Extra = map[string]float64{
+			"frontend_s": r.Timing.Frontend.Seconds(), "model_s": r.Timing.Model.Seconds(),
+			"fit_s": r.Timing.Fit.Seconds(), "onset_s": r.Timing.Align.Seconds(),
+			"wave_pts": float64(len(res.Waveform)), "key_id": float64(res.Key.EngineID),
+			"sr": float64(meta.SampleRate),
+		}
+		for _, mk := range r.Grid.Markers {
+			p.Markers = append(p.Markers, marker{mk.Time, mk.Beat})
+		}
+		return p
+	}
 	a, err := analyzer.DecodeFile(path)
 	if err != nil {
 		return fail(err)
@@ -155,7 +238,7 @@ func analyseOne(system, model, path string) pred {
 }
 
 func main() {
-	system := flag.String("system", "ebg", "ebg | ebg_noalign | ebg_path | enginex_main")
+	system := flag.String("system", "bgx_v13", "bgx_v13 | bgx_v13_noonset | enginex_import_stream | ebg | ebg_noalign | ebg_path | enginex_main")
 	model := flag.String("model", "", "EBGW model file (ebg)")
 	list := flag.String("list", "", "tracks.tsv (track_id, audio path relative to -audio)")
 	audioDir := flag.String("audio", "", "audio directory")

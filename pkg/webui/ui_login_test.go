@@ -783,11 +783,15 @@ func TestUnblockRadiosKeepsStoredWiFiChoice(t *testing.T) {
 }
 
 func TestLongTracksSkipAnalysis(t *testing.T) {
-	if !tooLongToAnalyse(providers.Track{DurationMS: 2 * 60 * 60 * 1000}, "/x/a.mp3") {
-		t.Fatal("two-hour set would be analysed")
+	// Streaming O(1)-RAM BeatGridX supports 1h-2h DJ sets and all formats (.mp4/.m4a/.mp3/.flac).
+	if tooLongToAnalyse(providers.Track{DurationMS: 2 * 60 * 60 * 1000}, "/x/set.mp3") {
+		t.Fatal("two-hour set should be analyzed with streaming BeatGridX")
 	}
-	if tooLongToAnalyse(providers.Track{DurationMS: 5 * 60 * 1000}, "/missing/a.flac") {
-		t.Fatal("ordinary track skipped")
+	if tooLongToAnalyse(providers.Track{DurationMS: 5 * 60 * 1000}, "/missing/a.mp4") {
+		t.Fatal("mp4/m4a track skipped")
+	}
+	if !tooLongToAnalyse(providers.Track{DurationMS: 7 * 60 * 60 * 1000}, "/x/extreme.flac") {
+		t.Fatal("pathological >6h track would be analysed")
 	}
 }
 
