@@ -511,8 +511,8 @@ func TestBGXWTickCancelAndOverrideHotSwap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DefaultModel with BGXW override failed: %v", err)
 	}
-	if got.Format() != "BGXW" || got.Family() != "D" {
-		t.Fatalf("got fmt=%s fam=%s, want BGXW/D", got.Format(), got.Family())
+	if got.Format() != "BGXW" || got.Family() != "D" || got.Cfg.Ch != m.Cfg.Ch || got.Cfg.Ch == 90 {
+		t.Fatalf("got fmt=%s fam=%s ch=%d, want override BGXW/D ch=%d (not embedded 90)", got.Format(), got.Family(), got.Cfg.Ch, m.Cfg.Ch)
 	}
 }
 

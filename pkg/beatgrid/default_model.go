@@ -9,7 +9,8 @@ import (
 )
 
 // DefaultOverrideModelPath is the optional runtime drop-in path where users can
-// supply newer BeatGridX weights without reflashing firmware.
+// supply custom BeatGridX (BGXW) or legacy EBGW weights without reflashing firmware
+// (LoadModel auto-detects the container magic regardless of filename extension).
 const DefaultOverrideModelPath = "/data/enginex/beatgrid-model.ebgw"
 
 // OverrideModelPath controls the runtime override file path; update via
@@ -18,9 +19,11 @@ var OverrideModelPath = DefaultOverrideModelPath
 
 const maxOverrideModelBytes = 64 << 20
 
-// defaultModelBlob is the shipped student (v2s2: c1=16, c2=32, ch=64, blocks=10, kernel=3, stride=2, pool2=4).
+// defaultModelBlob is the shipped BeatGridX Stage 3b INT8 DiagSSM student
+// (D128_enginex_12k_ema: family=D, c1=16, c2=32, h=90, n_layers=6, per-channel INT8,
+// val_r4 prior-odds calibrated head.bias delta=[-1.50, -2.50], 155,787 bytes).
 //
-//go:embed model.ebgw
+//go:embed model.bgxw
 var defaultModelBlob []byte
 
 var (
