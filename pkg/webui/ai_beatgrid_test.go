@@ -50,8 +50,8 @@ func synthBarredTestTrack(sr int, bpm, first, dur float64) *analyzer.Audio {
 	return &analyzer.Audio{Samples: x, SampleRate: sr}
 }
 
-// AI beatgrid: defaults off, persists as ai_beatgrid=1, only takes 0 or 1, and reaches the
-// import jobs through Jobs.aiBeatgrid.
+// AI beatgrid (BeatGridX): defaults on, persists ai_beatgrid=0 when disabled, only takes 0 or 1,
+// and reaches import jobs through Jobs.aiBeatgrid.
 func TestAIBeatgridToggle(t *testing.T) {
 	dir := t.TempDir()
 	jobs := NewJobs(Pipeline{})
@@ -59,19 +59,19 @@ func TestAIBeatgridToggle(t *testing.T) {
 	ui := New(Config{AccessToken: "c", UIDir: dir, StateDir: t.TempDir()}, jobs)
 	srv := httptest.NewServer(ui)
 	defer srv.Close()
-	if v := ui.loadUI(); v.AIBeatgrid || jobs.aiBeatgrid == nil || jobs.aiBeatgrid() {
+	if v := ui.loadUI(); !v.AIBeatgrid || jobs.aiBeatgrid == nil || !jobs.aiBeatgrid() {
 		t.Fatalf("defaults: %+v", v)
 	}
-	if code, v := uiPost(t, srv.URL, "aiBeatgrid=1"); code != 200 || !v.AIBeatgrid || v.AutoGain {
+	if code, v := uiPost(t, srv.URL, "aiBeatgrid=0"); code != 200 || v.AIBeatgrid || v.AutoGain {
 		t.Fatalf("%d %+v", code, v)
 	}
-	if b, _ := os.ReadFile(filepath.Join(dir, "settings.conf")); !strings.Contains(string(b), "\nai_beatgrid=1\n") {
+	if b, _ := os.ReadFile(filepath.Join(dir, "settings.conf")); !strings.Contains(string(b), "\nai_beatgrid=0\n") {
 		t.Fatalf("settings.conf: %q", b)
 	}
-	if v := ui.loadUI(); !v.AIBeatgrid || !jobs.aiBeatgrid() {
+	if v := ui.loadUI(); v.AIBeatgrid || jobs.aiBeatgrid() {
 		t.Fatalf("reload: %+v", v)
 	}
-	if code, v := uiPost(t, srv.URL, "aiBeatgrid=0"); code != 200 || v.AIBeatgrid || jobs.aiBeatgrid() {
+	if code, v := uiPost(t, srv.URL, "aiBeatgrid=1"); code != 200 || !v.AIBeatgrid || !jobs.aiBeatgrid() {
 		t.Fatalf("%d %+v", code, v)
 	}
 	if code, _ := uiPost(t, srv.URL, "aiBeatgrid=yes"); code != 400 {
@@ -139,5 +139,74 @@ func TestAIBeatgridRefinesAndFallsBackOnModelLoadError(t *testing.T) {
 	}
 	if dspOnly.BPM != bpm || dspOnly.FirstBeat != first+P || len(dspOnly.Beatgrid) != len(shiftedMarkers) || dspOnly.Beatgrid[0] != shiftedMarkers[0] {
 		t.Fatalf("corrupt override modified DSP fallback: %+v", dspOnly)
+	}
+}
+
+// Streaming single-pass analyzeImportFile computes RGB waveforms, 1024-bin Overview, Key,
+// and BeatGridX BPM/downbeats in one O(1)-RAM pass without running legacy DSP detectTempo.
+func TestAIBeatgridStreamingImportSinglePass(t *testing.T) {
+	restore := beatgrid.SetOverrideModelPath(filepath.Join(t.TempDir(), "none.ebgw"))
+	defer restore()
+
+	dir := t.TempDir()
+	a := synthBarredTestTrack(44100, 128.0, 0.45, 24)
+	wavPath := filepath.Join(dir, "barred.wav")
+	// Write 16-bit stereo WAV
+	f, err := os.Create(wavPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dataLen := uint32(len(a.Samples) * 4)
+	var hdr [44]byte
+	copy(hdr[0:4], "RIFF")
+	hdr[4], hdr[5], hdr[6], hdr[7] = byte(36+dataLen), byte((36+dataLen)>>8), byte((36+dataLen)>>16), byte((36+dataLen)>>24)
+	copy(hdr[8:12], "WAVE")
+	copy(hdr[12:16], "fmt ")
+	hdr[16] = 16
+	hdr[20] = 1
+	hdr[22] = 2
+	sr := uint32(44100)
+	hdr[24], hdr[25], hdr[26], hdr[27] = byte(sr), byte(sr>>8), byte(sr>>16), byte(sr>>24)
+	br := sr * 4
+	hdr[28], hdr[29], hdr[30], hdr[31] = byte(br), byte(br>>8), byte(br>>16), byte(br>>24)
+	hdr[32] = 4
+	hdr[34] = 16
+	copy(hdr[36:40], "data")
+	hdr[40], hdr[41], hdr[42], hdr[43] = byte(dataLen), byte(dataLen>>8), byte(dataLen>>16), byte(dataLen>>24)
+	_, _ = f.Write(hdr[:])
+	pcm := make([]byte, len(a.Samples)*4)
+	for i, v := range a.Samples {
+		iv := int(math.Round(float64(v) * 32767.0))
+		if iv > 32767 {
+			iv = 32767
+		} else if iv < -32768 {
+			iv = -32768
+		}
+		u := uint16(int16(iv))
+		pcm[i*4], pcm[i*4+1] = byte(u), byte(u>>8)
+		pcm[i*4+2], pcm[i*4+3] = byte(u), byte(u>>8)
+	}
+	_, _ = f.Write(pcm)
+	_ = f.Close()
+
+	jobs := NewJobs(Pipeline{})
+	defer jobs.Close()
+	jobs.aiBeatgrid = func() bool { return true }
+
+	meta, res, err := jobs.analyzeImportFile(wavPath, nil)
+	if err != nil {
+		t.Fatalf("analyzeImportFile: %v", err)
+	}
+	if meta.Format != "wav" || meta.SampleRate != 44100 {
+		t.Fatalf("unexpected meta: %+v", meta)
+	}
+	if math.Abs(res.BPM-128.0) > 0.2 {
+		t.Fatalf("BPM = %.2f, want ~128.0", res.BPM)
+	}
+	if math.Abs(res.FirstBeat-0.45) > 0.04 {
+		t.Fatalf("FirstBeat = %.3f, want ~0.45", res.FirstBeat)
+	}
+	if len(res.Beatgrid) != 2 || len(res.Overview) != analyzer.OverviewEntries || len(res.Waveform) < 20*100 {
+		t.Fatalf("incomplete analysis: markers=%d overview=%d wave=%d", len(res.Beatgrid), len(res.Overview), len(res.Waveform))
 	}
 }

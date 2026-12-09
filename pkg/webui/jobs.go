@@ -29,17 +29,15 @@ import (
 const maxJobResults = 10
 
 const (
-	maxAnalysedMS    = 15 * 60 * 1000
-	maxAnalysedBytes = 50 << 20
-	maxJobFiles      = 500
+	// Streaming BeatGridX + waveform analysis runs in O(1) PCM memory (~15-35 MB RSS),
+	// so multi-hour DJ sets and all containers (.mp4/.m4a/.aac/.alac/.flac/.mp3/.wav/.aiff/.ogg)
+	// are analyzed directly; only pathological >6-hour streams are skipped.
+	maxAnalysedMS = 6 * 60 * 60 * 1000
+	maxJobFiles   = 500
 )
 
-func tooLongToAnalyse(t providers.Track, path string) bool {
-	if t.DurationMS > maxAnalysedMS || strings.HasSuffix(path, ".mp4") {
-		return true
-	}
-	st, err := os.Stat(path)
-	return err == nil && st.Size() > maxAnalysedBytes && strings.HasSuffix(path, ".mp3")
+func tooLongToAnalyse(t providers.Track, _ string) bool {
+	return t.DurationMS > maxAnalysedMS
 }
 
 // Stores' editions of one recording differ by their fades.
@@ -1651,7 +1649,31 @@ func (j *Jobs) SubmitFile(path, playlist string) (job Job, ok bool, err error) {
 	}
 	q, err := deemixclient.Inspect(path)
 	if err != nil {
-		return Job{}, false, nil
+		ti, terr := analyzer.ProbeTimeline(path)
+		if terr != nil || ti.Format == "" || ti.Format == "unknown" {
+			return Job{}, false, nil
+		}
+		if ti.Format == "wav" {
+			if ws, werr := analyzer.OpenWAVStream(path, nil); werr == nil {
+				meta := ws.Meta()
+				_ = ws.Close()
+				if meta.TotalFramesHint > 0 && meta.SampleRate > 0 && float64(meta.TotalFramesHint)/float64(meta.SampleRate) < 4 {
+					return Job{}, false, nil
+				}
+			}
+		}
+		fmtName := ti.Format
+		if ti.Codec == "alac" {
+			fmtName = "alac"
+		} else if ti.Codec == "aac" {
+			fmtName = "aac"
+		}
+		q = deemixclient.Quality{
+			Format:     fmtName,
+			Label:      "[" + strings.ToUpper(fmtName) + "]",
+			SampleRate: ti.SampleRate,
+			Lossless:   fmtName == "wav" || fmtName == "flac" || fmtName == "aiff" || fmtName == "alac",
+		}
 	}
 	t := providers.Track{ID: "drop:" + path, Title: strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)), Provider: localProvider}
 	job, err = j.submitTo("wifi-drop", t, playlist, providers.Track{}, &deemixclient.Download{Path: path, Quality: q})
@@ -1770,29 +1792,28 @@ func (j *Jobs) run(ctx context.Context, v Job, t *resourceguard.Throttle) error 
 		j.update(v.ID, func(v *Job) { v.State = "done"; v.Quality = dl.Quality.Label; v.Progress = 1 })
 		return nil
 	}
-	if isCloud(v.Track.Provider) {
-		switch filepath.Ext(dl.Path) {
-		case ".m4a", ".aac", ".alac", ".aif", ".aiff":
-			return j.cloudMetadataImport(ctx, v, dl)
-		}
-	}
 	j.update(v.ID, func(v *Job) { v.State = "analyzing"; v.Quality = dl.Quality.Label; v.Progress = .65 })
 	before, err := os.Stat(dl.Path)
 	if err != nil {
 		return err
 	}
-	audio, res, err := analyzer.AnalyzeFile(dl.Path, analyzer.Options{Ticker: t})
+	meta, res, err := j.analyzeImportFile(dl.Path, t)
 	if err != nil {
+		if isCloud(v.Track.Provider) {
+			switch strings.ToLower(filepath.Ext(dl.Path)) {
+			case ".m4a", ".aac", ".alac", ".aif", ".aiff":
+				return j.cloudMetadataImport(ctx, v, dl)
+			}
+		}
 		return err
 	}
-	if audio.Format != dl.Quality.Format || audio.SampleRate != dl.Quality.SampleRate || (dl.Quality.Lossless && audio.BitsPerSample != dl.Quality.Bits) {
+	if !formatsCompatible(meta.Format, dl.Quality.Format) ||
+		(dl.Quality.SampleRate > 0 && meta.SampleRate != dl.Quality.SampleRate) ||
+		(dl.Quality.Lossless && dl.Quality.Bits > 0 && meta.BitsPerSample != dl.Quality.Bits) {
 		return errors.New("download format changed after quality inspection")
 	}
 	if matched.DurationMS > 0 && math.Abs(res.Duration*1000-float64(matched.DurationMS)) > maxDurationGapMS {
 		return errors.New("download duration differs from matched recording by more than 15 seconds")
-	}
-	if err := j.refineBeatgrid(audio, res, t); err != nil {
-		return err
 	}
 	// What the deck measured replaces the preview shown in lists.
 	if j.bpm != nil {
@@ -1828,10 +1849,10 @@ func (j *Jobs) run(ctx context.Context, v Job, t *resourceguard.Throttle) error 
 		ctx = held
 	}
 	comment := dl.Quality.Comment()
-	if isCloud(v.Track.Provider) && audio.Format == "wav" {
+	if isCloud(v.Track.Provider) && meta.Format == "wav" {
 		comment = dl.Quality.Label
 	}
-	id, err := j.p.Library.Import(ctx, analyzer.Import{Path: dl.Path, Title: v.Track.Title, Artist: v.Track.Artist, Album: v.Track.Album, Comment: comment, Format: audio.Format, Playlist: v.Playlist, Result: res})
+	id, err := j.p.Library.Import(ctx, analyzer.Import{Path: dl.Path, Title: v.Track.Title, Artist: v.Track.Artist, Album: v.Track.Album, Comment: comment, Format: meta.Format, Playlist: v.Playlist, Result: res})
 	if err != nil {
 		return err
 	}
@@ -1846,6 +1867,137 @@ func (j *Jobs) run(ctx context.Context, v Job, t *resourceguard.Throttle) error 
 	j.mu.Unlock()
 	j.update(v.ID, func(v *Job) { v.State = "done"; v.Progress = 1; v.TrackID = id })
 	return nil
+}
+
+func formatsCompatible(decoded, inspected string) bool {
+	a, b := strings.ToLower(strings.TrimSpace(decoded)), strings.ToLower(strings.TrimSpace(inspected))
+	if a == b || b == "" {
+		return true
+	}
+	norm := func(f string) string {
+		switch f {
+		case "wave":
+			return "wav"
+		case "aif", "aifc":
+			return "aiff"
+		case "m4a", "mp4", "aac", "alac":
+			return "mp4"
+		}
+		return f
+	}
+	return norm(a) == norm(b)
+}
+
+// analyzeImportFile performs single-pass O(1)-memory streaming analysis of any supported audio
+// format (WAV, FLAC, MP3, OGG, Opus, M4A/MP4/AAC, ALAC, AIFF, WMA) for EngineX imports and
+// streaming tracks. When ai_beatgrid is on (default), BeatGridX replaces DSP tempo detection in
+// the same streaming pass and applies verified AudioTimeline Engine 5.3/5.4 sample alignment;
+// legacy DSP tempo stays as fallback only when BeatGridX is disabled or finds no beat structure.
+func (j *Jobs) analyzeImportFile(path string, t *resourceguard.Throttle) (analyzer.StreamMeta, *analyzer.Result, error) {
+	j.mu.Lock()
+	onFn := j.aiBeatgrid
+	j.mu.Unlock()
+	useBGX := onFn == nil || onFn()
+
+	var tick func() error
+	if t != nil {
+		tick = t.Tick
+	}
+
+	if !useBGX {
+		audio, res, err := analyzer.AnalyzeFile(path, analyzer.Options{Ticker: t})
+		if err != nil {
+			return analyzer.StreamMeta{}, nil, err
+		}
+		return analyzer.StreamMeta{
+			SampleRate:    audio.SampleRate,
+			Channels:      audio.Channels,
+			BitsPerSample: audio.BitsPerSample,
+			Format:        audio.Format,
+			Decoder:       audio.Format,
+		}, res, nil
+	}
+
+	tl, _ := analyzer.ProbeTimeline(path)
+	stream, err := analyzer.OpenStream(path, t)
+	if err != nil {
+		return analyzer.StreamMeta{}, nil, err
+	}
+	defer stream.Close()
+
+	sa, saErr := beatgrid.NewStreamAnalyzer(stream.SampleRate(), beatgrid.Options{
+		Tick:        tick,
+		AlignEngine: true,
+	})
+	var onChunk func([]float32) error
+	if saErr == nil {
+		onChunk = sa.Push
+	} else {
+		log.Printf("ai-beatgrid: model unavailable, falling back to DSP analyzer: %v", saErr)
+	}
+
+	res, meta, err := analyzer.AnalyzeStream(stream, analyzer.StreamAnalyzeOptions{
+		Ticker:  t,
+		OnChunk: onChunk,
+	})
+	if err != nil {
+		return meta, nil, err
+	}
+
+	if sa != nil {
+		bgRes, bgErr := sa.Finish()
+		if bgErr == nil && bgRes != nil {
+			// Apply verified AudioTimeline Engine 5.3/5.4 offset for libav/ffmpeg streams
+			// (native go-mp3 fallback already trims Engine 5.3 start offset via PeekMP3StartOffset).
+			if tl.FFmpegToEngineSec != 0 && meta.Decoder != "mp3" {
+				beatgrid.ApplyTimelineShift(&bgRes.Grid, tl.FFmpegToEngineSec, res.Duration)
+				bgRes.TimelineApplied = true
+			}
+			ms := bgRes.Grid.BeatMarkers(meta.SampleRate)
+			if len(ms) >= 2 && bgRes.Grid.BPM > 0 && !math.IsInf(bgRes.Grid.BPM, 0) {
+				res.BPM = math.Round(bgRes.Grid.BPM*100) / 100
+				if len(bgRes.Grid.Downbeats) > 0 {
+					res.FirstBeat = bgRes.Grid.Downbeats[0]
+				} else if len(bgRes.Grid.Beats) > 0 {
+					res.FirstBeat = bgRes.Grid.Beats[0]
+				}
+				res.Beatgrid = ms
+				log.Printf("ai-beatgrid: stream mode=%s bpm=%.2f decoder=%s timeline=%s(%.1fms) frontend=%s model=%s fit=%s onset=%s",
+					bgRes.Grid.Mode, bgRes.Grid.BPM, meta.Decoder, tl.Rule, tl.FFmpegToEngineSec*1000,
+					bgRes.Timing.Frontend, bgRes.Timing.Model, bgRes.Timing.Fit, bgRes.Timing.Align)
+				return meta, res, nil
+			}
+		} else if bgErr != nil {
+			if t != nil {
+				if terr := t.Tick(); terr != nil {
+					return meta, nil, terr
+				}
+			}
+			log.Printf("ai-beatgrid: stream fallback to DSP (%v)", bgErr)
+		}
+	}
+
+	// Fallback when BeatGridX returned ErrNoGrid (e.g. beatless/ambient/corrupt override):
+	// try legacy DSP analyzer if within RAM budget, otherwise attach a neutral 120 BPM grid
+	// while preserving the already-computed streaming waveforms and key.
+	if _, dspRes, derr := analyzer.AnalyzeFile(path, analyzer.Options{Ticker: t}); derr == nil && dspRes != nil && len(dspRes.Beatgrid) >= 2 {
+		res.BPM = dspRes.BPM
+		res.FirstBeat = dspRes.FirstBeat
+		res.Beatgrid = dspRes.Beatgrid
+		return meta, res, nil
+	}
+	spb := 60 * float64(meta.SampleRate) / 120.0
+	nBeats := int64(math.Ceil(float64(res.TotalSamples)/spb)) + 1
+	if nBeats < 1 {
+		nBeats = 1
+	}
+	res.BPM = 120.0
+	res.FirstBeat = 0
+	res.Beatgrid = []analyzer.BeatMarker{
+		{SampleOffset: -4 * spb, BeatNumber: -4, NumBeats: int32(nBeats + 4)},
+		{SampleOffset: float64(nBeats) * spb, BeatNumber: nBeats, NumBeats: 0},
+	}
+	return meta, res, nil
 }
 
 // refineBeatgrid runs the AI beatgrid engine when ai_beatgrid is on. Its grid replaces the

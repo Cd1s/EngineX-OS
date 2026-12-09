@@ -19,9 +19,9 @@ var OverrideModelPath = DefaultOverrideModelPath
 
 const maxOverrideModelBytes = 64 << 20
 
-// defaultModelBlob is the shipped BeatGridX Stage 3b INT8 DiagSSM student
-// (D128_enginex_12k_ema: family=D, c1=16, c2=32, h=90, n_layers=6, per-channel INT8,
-// val_r4 prior-odds calibrated head.bias delta=[-1.50, -2.50], 155,787 bytes).
+// defaultModelBlob is the exact frozen BeatGridX Stage 3b INT8 DiagSSM student
+// (models/D128_enginex_12k_ema.int8.bgxw, SHA-256 73af62ae9802c01318fe69e674ab1e048140bfe67827c179497698a7eb28542b:
+// family=D, c1=16, c2=32, h=90, n_layers=6, per-channel INT8, 155,787 bytes, paired with Solver v1.3).
 //
 //go:embed model.bgxw
 var defaultModelBlob []byte

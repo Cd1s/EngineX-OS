@@ -337,6 +337,35 @@ class DataBundleTest(unittest.TestCase):
         self.assertIn('--aacenc "$WORK/hooks64/enginex-aacenc"', release_sh)
         self.assertIn('"$STAGE/usr/local/lib/enginex/enginex-aacenc"', release_sh)
 
+    def test_avdec_is_packaged_for_every_gen2_model(self):
+        # All-format streaming analysis runs bin/enginex-avdec next to the suite (tools/avdec).
+        dec = self.tmp / 'enginex-avdec'
+        dec.write_bytes(fake_elf(bdb.EM_ARM, b'avdec'))
+        for prefix in ('SCLIVE4', 'SCLIVE2', 'PRIME4PLUS', 'PRIMEGOPLUS', 'MIXSTREAMPROPLUS', 'MIXSTREAMPROGO'):
+            with self.subTest(prefix=prefix):
+                src = self.extract(self.build(f'out-avdec-{prefix}', prefix=prefix))
+                self.assertEqual((src / 'bin/enginex-avdec').read_bytes(), dec.read_bytes())
+                self.assertTrue((src / 'bin/enginex-avdec').stat().st_mode & 0o100)
+                self.assertIn('bin/enginex-avdec', (src / 'SHA256SUMS').read_text())
+        h64_dir = self.tmp / 'h64-avdec'
+        h64_dir.mkdir()
+        suite64, hook64 = h64_dir / 'suite64', h64_dir / 'libengine-ui-hook.so'
+        suite64.write_bytes(fake_elf(bdb.EM_AARCH64, b'suite'))
+        hook64.write_bytes(fake_elf(bdb.EM_AARCH64, b'hook'))
+        (h64_dir / 'enginex-avdec').write_bytes(fake_elf(bdb.EM_AARCH64, b'avdec64'))
+        for prefix in ('PRIME4G2', 'SYSTEMONE'):
+            with self.subTest(prefix=prefix):
+                src = self.extract(self.build(f'out-avdec-{prefix}', prefix=prefix, suite=suite64, hook=hook64))
+                self.assertEqual((src / 'bin/enginex-avdec').read_bytes(), (h64_dir / 'enginex-avdec').read_bytes())
+        with self.assertRaises(SystemExit):
+            self.build('out-avdec-wrong', prefix='PRIME4G2', suite=suite64, hook=hook64, avdec=dec)
+        with self.assertRaises(SystemExit):
+            self.build('out-avdec-missing', prefix='SCLIVE4', avdec=self.tmp / 'nonexistent')
+        release_sh = (bdb.Path(__file__).resolve().parent / 'build-release.sh').read_text()
+        self.assertIn('--avdec "$WORK/hooks32/enginex-avdec"', release_sh)
+        self.assertIn('--avdec "$WORK/hooks64/enginex-avdec"', release_sh)
+        self.assertIn('"$STAGE/usr/local/lib/enginex/enginex-avdec"', release_sh)
+
     def test_no_edisksd_hook_option_leaves_the_mount_hook_out(self):
         edisksd = self.tmp / 'libedisksd-hook.so'  # would be found next to --hook
         edisksd.write_bytes(fake_elf(bdb.EM_ARM, b'edisksd'))

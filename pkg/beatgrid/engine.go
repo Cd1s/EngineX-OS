@@ -30,6 +30,14 @@ type Options struct {
 	NetMargin float64
 	// BarMin: downbeat-activation margin needed to re-number the bars (default 0.05).
 	BarMin float64
+	// NoOnset skips the 200-fps spectral-flux onset stream (faster on low-spec CPUs; default false).
+	NoOnset bool
+	// AlignEngine applies verified AudioTimeline Engine 5.3/5.4 sample-origin offset in AnalyzeFile.
+	AlignEngine bool
+	// ChunkFrames / HaloFrames / Workers tune overlap-save streaming inference (0 = defaults 8192/512/1).
+	ChunkFrames int
+	HaloFrames  int
+	Workers     int
 }
 
 // Result is a full engine run.
@@ -44,9 +52,16 @@ type Result struct {
 	// OctaveFixed: the network's grid was at half tempo and the onset envelope showed attacks on every
 	// half beat, so the tempo was doubled.
 	OctaveFixed bool
-	Align       AlignResult
-	Frames      int
-	Timing      Timing
+	Align           AlignResult
+	Frames          int
+	Duration        float64
+	SampleRate      int
+	Meter           int
+	BarAbstain      bool
+	Decoder         string
+	Timeline        TimelineInfo
+	TimelineApplied bool
+	Timing          Timing
 }
 
 // Timing records wall time per stage.
@@ -65,6 +80,25 @@ func Analyze(samples []float32, sr int, opt Options) (*Result, error) {
 		if m, err = DefaultModel(); err != nil {
 			return nil, err
 		}
+	}
+	// BeatGridX BGXW models use the O(1)-RAM NEON streaming pipeline + Solver v1.3 directly.
+	if m.bgxw != nil && m.bgxw.inner != nil {
+		opt.Model = m
+		sa, err := NewStreamAnalyzer(sr, opt)
+		if err != nil {
+			return nil, err
+		}
+		const step = 32768
+		for off := 0; off < len(samples); off += step {
+			end := off + step
+			if end > len(samples) {
+				end = len(samples)
+			}
+			if err := sa.Push(samples[off:end]); err != nil {
+				return nil, err
+			}
+		}
+		return sa.Finish()
 	}
 	tick := opt.Tick
 	if tick == nil {
