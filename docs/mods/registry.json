@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-07",
+  "updatedAt": "2026-12-08",
   "mods": [
     {
       "id": "tailscale-remote",
@@ -569,6 +569,61 @@
       "license": "Community",
       "sourceUrl": "https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src/prime4-steady-leds",
       "runtimeStatus": "declarative-qml"
+    },
+    {
+      "id": "splash-manager",
+      "version": "1.0.3",
+      "category": "ui",
+      "issueNumber": 170,
+      "author": "DJ MR. BROWN (@Frequenzbetrieb)",
+      "tags": [
+        "Splash",
+        "Boot Screen",
+        "PNG",
+        "Web UI",
+        "16:9",
+        "Portrait"
+      ],
+      "name": {
+        "s": "开机画面管理器",
+        "t": "開機畫面管理器",
+        "e": "Splash Manager"
+      },
+      "summary": {
+        "s": "在局域网 :8081 上传并管理所有语言包与屏幕比例的 Engine 启动画面。",
+        "t": "於區網 :8081 上傳並管理所有語言包與螢幕比例的 Engine 啟動畫面。",
+        "e": "Upload and manage custom Engine startup splash screens on LAN :8081 across all language packs and screen geometries."
+      },
+      "description": {
+        "s": "独立静态 Go 社区 Mod（#170，原作者 DJ MR. BROWN，MIT 协议；armhf + arm64，无需 Python）：在 :8081 提供暗色拖拽网页界面上传自定义 PNG（限 4 MiB / 4096×4096，逐块校验 CRC），动态发现所有语言包并覆盖 16:10、16:9 与竖屏三种 SplashScreen 变体；记录原厂文件是否存在以便停用/卸载时彻底还原与清理，固件更新后自动备份新版原厂图并重新应用；正常关机/重启（SIGTERM）保留自定义画面，仅在显式停用/卸载或点击恢复默认时还原。",
+        "t": "獨立靜態 Go 社群 Mod（#170，原作者 DJ MR. BROWN，MIT 授權；armhf + arm64，無須 Python）：於 :8081 提供暗色拖曳網頁介面上傳自訂 PNG（限 4 MiB / 4096×4096，逐塊校驗 CRC），動態探索所有語言包並覆蓋 16:10、16:9 與直螢幕三種 SplashScreen 變體；記錄原廠檔案是否存在以便停用/卸載時徹底還原與清理，韌體更新後自動備份新版原廠圖並重新套用；正常關機/重啟（SIGTERM）保留自訂畫面，僅於明確停用/卸載或點擊恢復預設時還原。",
+        "e": "Standalone static Go community Mod (#170, originally by DJ MR. BROWN, MIT license; armhf + arm64, no Python needed): serves a dark drag-and-drop Web UI on :8081 to upload a custom PNG (4 MiB / 4096×4096 limit with per-chunk CRC validation), dynamically discovers all language packs and updates 16:10, 16:9, and portrait SplashScreen variants; tracks whether stock variants existed so disable/uninstall restores or removes them cleanly, survives EngineX OS firmware updates by backing up updated stock files and re-applying custom.png, and preserves the custom splash across normal deck reboots (SIGTERM), restoring only on explicit stop/disable/uninstall or Restore Default."
+      },
+      "initialComments": [
+        {
+          "author": "Frequenzbetrieb",
+          "body": "Splash Manager for EngineX OS (#170)",
+          "date": "2026-12-08",
+          "issueNumber": 170,
+          "url": "https://github.com/Cd1s/EngineX-OS/issues/170"
+        }
+      ],
+      "official": false,
+      "downloadUrl": "mods/packages/splash-manager-1.0.3.tar.gz",
+      "sha256": "9924c0ba0744b028c277d6bd94d93135bf0ed9e3c784c7ce0c4e0579d2450060",
+      "size": 5743388,
+      "models": "All 16 Models",
+      "hardwareValidation": "not-tested",
+      "stars": 0,
+      "downloads": 0,
+      "license": "MIT",
+      "sourceUrl": "https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src/splash-manager",
+      "runtimeStatus": "background-helper",
+      "helperArch": [
+        "armv7",
+        "arm64"
+      ],
+      "requiresPython": false
     }
   ]
 }

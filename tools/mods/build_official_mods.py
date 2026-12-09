@@ -14,6 +14,7 @@ import gzip
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -23,7 +24,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 DEST = ROOT / "docs/mods"
 SRC = DEST / "src"
-DATE = "2026-12-07"
+DATE = "2026-12-08"
 LEGACY_COMMENT_DATE = "2026-11-08"
 
 
@@ -114,6 +115,15 @@ MODS = [
          description=tri("纯 QML 社区 Mod（实验性，仅限初代 PRIME 4 / JC11 与 Engine OS 5.3.0）：覆盖 PlayCue.qml、DJFxActivate.qml 与 SweepFxSelect.qml，使 DJ-FX ON 与 Sweep-FX 选择 LED 保持常亮，并使 PLAY LED 在暂停、曲终或空槽时熄灭。启用或停用后需重启 Engine UI 生效；停用或卸载后还原原厂文件。", "純 QML 社群 Mod（實驗性，僅限初代 PRIME 4 / JC11 與 Engine OS 5.3.0）：覆蓋 PlayCue.qml、DJFxActivate.qml 與 SweepFxSelect.qml，使 DJ-FX ON 與 Sweep-FX 選擇 LED 保持恆亮，並使 PLAY LED 在暫停、曲終或空槽時熄滅。啟用或停用後需重啟 Engine UI 生效；停用或解除安裝後還原原廠檔案。", "Declarative-QML community Mod (experimental, original PRIME 4 / JC11 and Engine OS 5.3.0 only): overlays PlayCue.qml, DJFxActivate.qml and SweepFxSelect.qml so DJ-FX ON and Sweep-FX selection LEDs stay steady and PLAY stays off while paused, ended or empty. Engine UI restart required after enable/disable; stock files come back when disabled or removed."),
          initialComments=[],
          ),
+    dict(id="splash-manager", version="1.0.3", category="ui", issueNumber=170, community=True,
+         standalone_go="splash-server", license="MIT",
+         author="DJ MR. BROWN (@Frequenzbetrieb)",
+         tags=["Splash", "Boot Screen", "PNG", "Web UI", "16:9", "Portrait"],
+         name=tri("开机画面管理器", "開機畫面管理器", "Splash Manager"),
+         summary=tri("在局域网 :8081 上传并管理所有语言包与屏幕比例的 Engine 启动画面。", "於區網 :8081 上傳並管理所有語言包與螢幕比例的 Engine 啟動畫面。", "Upload and manage custom Engine startup splash screens on LAN :8081 across all language packs and screen geometries."),
+         description=tri("独立静态 Go 社区 Mod（#170，原作者 DJ MR. BROWN，MIT 协议；armhf + arm64，无需 Python）：在 :8081 提供暗色拖拽网页界面上传自定义 PNG（限 4 MiB / 4096×4096，逐块校验 CRC），动态发现所有语言包并覆盖 16:10、16:9 与竖屏三种 SplashScreen 变体；记录原厂文件是否存在以便停用/卸载时彻底还原与清理，固件更新后自动备份新版原厂图并重新应用；正常关机/重启（SIGTERM）保留自定义画面，仅在显式停用/卸载或点击恢复默认时还原。", "獨立靜態 Go 社群 Mod（#170，原作者 DJ MR. BROWN，MIT 授權；armhf + arm64，無須 Python）：於 :8081 提供暗色拖曳網頁介面上傳自訂 PNG（限 4 MiB / 4096×4096，逐塊校驗 CRC），動態探索所有語言包並覆蓋 16:10、16:9 與直螢幕三種 SplashScreen 變體；記錄原廠檔案是否存在以便停用/卸載時徹底還原與清理，韌體更新後自動備份新版原廠圖並重新套用；正常關機/重啟（SIGTERM）保留自訂畫面，僅於明確停用/卸載或點擊恢復預設時還原。", "Standalone static Go community Mod (#170, originally by DJ MR. BROWN, MIT license; armhf + arm64, no Python needed): serves a dark drag-and-drop Web UI on :8081 to upload a custom PNG (4 MiB / 4096×4096 limit with per-chunk CRC validation), dynamically discovers all language packs and updates 16:10, 16:9, and portrait SplashScreen variants; tracks whether stock variants existed so disable/uninstall restores or removes them cleanly, survives EngineX OS firmware updates by backing up updated stock files and re-applying custom.png, and preserves the custom splash across normal deck reboots (SIGTERM), restoring only on explicit stop/disable/uninstall or Restore Default."),
+         initialComments=[comment("Frequenzbetrieb", "Splash Manager for EngineX OS (#170)", 170, "", "2026-12-08")],
+         ),
 ]
 
 
@@ -135,6 +145,15 @@ def build_helpers(out):
     return {arch: (out / f"enginex-mod-helper-{arch}").read_bytes() for arch in HELPERS}
 
 
+def build_standalone_go(out, mid, binary_name):
+    for arch, env in HELPERS.items():
+        target = out / f"{binary_name}-{arch}"
+        subprocess.run(["go", "build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w -buildid=",
+                        "-o", str(target), f"./docs/mods/src/{mid}"], cwd=ROOT, check=True,
+                       env=dict(os.environ, CGO_ENABLED="0", GOOS="linux", GOFLAGS="", **env))
+    return {arch: (out / f"{binary_name}-{arch}").read_bytes() for arch in HELPERS}
+
+
 def go_sources(mid):
     files = {}
     for part in ("helper", "modkit", mid):
@@ -151,8 +170,22 @@ EXTRA_QML = {
 }
 
 
-def package_files(mod, helpers):
+def package_files(mod, helpers, standalone_bins):
     mid = mod["id"]
+    if mod.get("standalone_go"):
+        bin_name = mod["standalone_go"]
+        files = {
+            "mod.json": (SRC / mid / "mod.json").read_bytes(),
+            "README.md": (SRC / mid / "README.md").read_bytes(),
+            "LICENSE": (SRC / mid / "LICENSE").read_bytes(),
+            "start.sh": (SRC / mid / "start.sh").read_bytes(),
+        }
+        for arch, blob in standalone_bins[mid].items():
+            files[f"bin/{bin_name}-{arch}"] = blob
+        for source in sorted((SRC / mid).glob("*.go")):
+            if not source.name.endswith("_test.go"):
+                files[f"src/{mid}/{source.name}"] = source.read_bytes()
+        return files
     if mod.get("community"):
         # The author's manifest and QML verbatim, plus our README; no helper, script or repo LICENSE.
         files = {"mod.json": (SRC / mid / "mod.json").read_bytes(), "README.md": (SRC / mid / "README.md").read_bytes()}
@@ -201,8 +234,8 @@ def archive(files):
 def validate(files):
     manifest = json.loads(files["mod.json"])
     assert re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}", manifest["id"])
-    assert manifest["qmlFiles"] and ("script" not in manifest or manifest["script"] in files)
-    for src, dst in manifest["qmlFiles"].items():
+    assert (manifest.get("qmlFiles") or manifest.get("script")) and ("script" not in manifest or manifest["script"] in files)
+    for src, dst in manifest.get("qmlFiles", {}).items():
         assert not Path(dst).is_absolute() and ".." not in Path(dst).parts and dst.endswith(".qml")
         assert 0 < len(files[src]) <= 512 * 1024
         files[src].decode("utf-8")
@@ -225,8 +258,10 @@ def main():
     registry = dict(version=1, updatedAt=DATE, mods=[])
     with tempfile.TemporaryDirectory() as temp:
         helpers = build_helpers(Path(temp))
+        standalone_bins = {mod["id"]: build_standalone_go(Path(temp), mod["id"], mod["standalone_go"])
+                           for mod in MODS if mod.get("standalone_go")}
     for mod in MODS:
-        files = package_files(mod, helpers)
+        files = package_files(mod, helpers, standalone_bins)
         validate(files)
         blob = archive(files)
         assert blob == archive(files), "archive must be deterministic"
@@ -241,12 +276,20 @@ def main():
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(blob)
         community = mod.get("community", False)
-        entry = dict({k: v for k, v in mod.items() if k != "community"}, official=not community, downloadUrl=f"mods/packages/{path.name}",
+        has_standalone = bool(mod.get("standalone_go"))
+        runtime_status = (
+            "system-api-required" if mod["id"] == "tailscale-remote"
+            else "background-helper" if (not community or has_standalone)
+            else "declarative-qml"
+        )
+        entry = dict({k: v for k, v in mod.items() if k not in ("community", "standalone_go", "license")},
+                     official=not community, downloadUrl=f"mods/packages/{path.name}",
                      sha256=hashlib.sha256(blob).hexdigest(), size=len(blob),
                      models="All 16 Models", hardwareValidation="not-tested", stars=0, downloads=0,
-                     license="GPL-3.0-or-later" if not community else "Community", sourceUrl="https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src" + (f"/{mod['id']}" if community else ""),
-                     runtimeStatus="declarative-qml" if community else "background-helper" if mod["id"] != "tailscale-remote" else "system-api-required",
-                     **({} if community or mod["id"] == "tailscale-remote" else dict(helperArch=["armv7", "arm64"], requiresPython=False)))
+                     license=mod.get("license", "GPL-3.0-or-later" if not community else "Community"),
+                     sourceUrl="https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src" + (f"/{mod['id']}" if community else ""),
+                     runtimeStatus=runtime_status,
+                     **({} if (community and not has_standalone) or mod["id"] == "tailscale-remote" else dict(helperArch=["armv7", "arm64"], requiresPython=False)))
         registry["mods"].append(entry)
         print(f'{mod["id"]}: {len(files)} files, {len(blob)} bytes, sha256={entry["sha256"]}')
     data = json_bytes(registry)
