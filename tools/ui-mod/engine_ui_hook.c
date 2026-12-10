@@ -73,6 +73,9 @@ static struct sc_tap live_tap; // #50, every Engine build; .bss (512 KiB ring), 
 static struct sc_tap4_shm *live_tap4; // 4ch master bus SHM ring; mapped by live_tap_drain
 #include "pioneer_fx.h"
 #include "color_fx_route.h"
+#include "rmx_dsp.h"
+static struct sc_rmx_dsp rmx_dsp;
+static struct sc_rmx_shm *rmx_shm;
 #if !defined(__aarch64__)
 #include "fx_selector.h"
 #include "stems_folder_row.h"
@@ -354,6 +357,9 @@ static int alsa_card_index_is_internal_dac(const char *card_num, const char *boa
         }
         if (board_code && board_code[0]) {
             if (alsa_ascii_eq_ci(id, board_code)) return 1;
+            /* All-in-one consoles (Prime 4/2/Go: JC11/JC16/JP11) expose their internal 8-ch
+             * mixer/DAC as ALSA card0 with sysfs id "Audio". */
+            if (!player_board() && strcmp(card_num, "0") == 0 && alsa_ascii_eq_ci(id, "Audio")) return 1;
             char dev_path[256], dev_link[256];
             int dn = snprintf(dev_path, sizeof dev_path, "%s/card%s/device",
                               alsa_sysfs_sound_root ? alsa_sysfs_sound_root : "/sys/class/sound",
@@ -452,7 +458,8 @@ static int alsa_pcm_is_dac_name(const char *name) {
         if (idx > 31ul) return 0;
         return alsa_card_index_is_internal_dac(card, board_code);
     }
-    return board_code[0] != '\0' && alsa_ascii_eq_ci(card, board_code);
+    return board_code[0] != '\0' &&
+           (alsa_ascii_eq_ci(card, board_code) || (!player_board() && alsa_ascii_eq_ci(card, "Audio")));
 }
 
 /* Internal capture is the post-codec stereo loopback used by all-in-ones for
@@ -1803,9 +1810,50 @@ static int dp_active(void) {
 
 static unsigned long long lim_poll_wakeups;
 
+static int rmx_any_dirty(void) {
+    if (!hf_on(HF_RMX_FX)) return 0;
+    if (__atomic_load_n(&rmx_dsp.state, __ATOMIC_RELAXED) == SC_RMX_DIRTY) return 1;
+    if (__atomic_load_n(&rmx_dsp.echo_state, __ATOMIC_RELAXED) == SC_RMX_DIRTY) return 1;
+    if (__atomic_load_n(&rmx_shm, __ATOMIC_RELAXED)) {
+        for (unsigned b = 0; b < 2; ++b)
+            if (__atomic_load_n(&rmx_dsp.pfx.bank_state[b], __ATOMIC_RELAXED) == SC_PFX_DIRTY)
+                return 1;
+    }
+    return 0;
+}
+
+static void rmx_poll(void) {
+    if (!hf_on(HF_RMX_FX)) {
+        sc_rmx_reset_request(&rmx_dsp);
+        return;
+    }
+    struct sc_rmx_shm *cur = __atomic_load_n(&rmx_shm, __ATOMIC_RELAXED);
+    if (!cur) {
+        int fd = open(SC_RMX_SHM_PATH, O_RDWR | O_CLOEXEC);
+        if (fd >= 0) {
+            struct stat st;
+            if (fstat(fd, &st) == 0 && (size_t)st.st_size >= sizeof(struct sc_rmx_shm)) {
+                void *m = mmap(NULL, sizeof(struct sc_rmx_shm), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+                if (m != MAP_FAILED) {
+                    const struct sc_rmx_shm *hdr = (const struct sc_rmx_shm *)m;
+                    if (hdr->magic == SC_RMX_SHM_MAGIC && hdr->version == SC_RMX_SHM_VERSION) {
+                        __atomic_store_n(&rmx_shm, (struct sc_rmx_shm *)m, __ATOMIC_RELEASE);
+                        cur = (struct sc_rmx_shm *)m;
+                    } else {
+                        munmap(m, sizeof(struct sc_rmx_shm));
+                    }
+                }
+            }
+            close(fd);
+        }
+    }
+    if (cur) sc_rmx_prepare(&rmx_dsp);
+}
+
 static void lim_poll_step(int fs_event, int inotify_active) {
     fx_selector_poll_mode(fs_event || !inotify_active);
     cfx_poll();
+    rmx_poll();
     xrun_publish_once();
     static struct stat previous;
     static int had_settings;
@@ -1976,7 +2024,7 @@ static void *lim_poll(void *arg) {
         if (!inotify_ok) {
             timeout_ms = 250;
         } else if (cfx_any_dirty() || (cfx_installed && cfx_any_style()) ||
-                   px_any_active()) {
+                   px_any_active() || rmx_any_dirty()) {
             timeout_ms = 80;
         } else if (cfx_installed || fx_selector_supported) {
             timeout_ms = 900;
@@ -3375,11 +3423,15 @@ static uint32_t hook_master_output(void *host, void *context, int in_channels, c
     } else {
         rc = orig(host, context, in_channels, in, out_channels, out, frames);
     }
-    // #336 S13: always scrub NaN/Inf on the master bus before Auto-Gain,
+    // #336 S13: always scrub NaN/Inf on the master bus before RMX FX, Auto-Gain,
     // soft limiter, native 5.4.0 FFmpegResampler, and S32_LE DAC conversion.
     if (out && frames > 0) sc_dsp_sanitize_master_planar(out, out_channels, frames);
-    int gain = __atomic_load_n(&gain_enabled, __ATOMIC_RELAXED);
     unsigned rate = __atomic_load_n(&master_rate, __ATOMIC_ACQUIRE);
+    if (hf_on(HF_RMX_FX) && out && frames > 0 && out_channels >= 2 && out[0] && out[1]) {
+        struct sc_rmx_shm *rshm = __atomic_load_n(&rmx_shm, __ATOMIC_ACQUIRE);
+        if (rshm) sc_rmx_process(&rmx_dsp, rshm, rshm, out[0], out[1], (unsigned)frames, rate);
+    }
+    int gain = __atomic_load_n(&gain_enabled, __ATOMIC_RELAXED);
     // Auto-Gain (#64) always runs into the limiter, so a boost never clips.
     if ((gain || __atomic_load_n(&lim_enabled, __ATOMIC_RELAXED)) && out && frames > 0)
         for (int ch = 0; ch < out_channels && ch < 16; ch += 2) {

@@ -1,0 +1,12 @@
+{
+  "id": "rmx-lpd8",
+  "name": "EngineX RMX Studio (Akai LPD8)",
+  "version": "1.0.0",
+  "author": "EngineX-OS",
+  "category": "audio",
+  "description": "Real-time EngineX Pioneer FX, BPM Echo, 3-Band LR4 Isolator & BPM-synced X-Pad Sampler controlled via Akai LPD8 (MK1/MK2), Web Studio (:17840) and on-deck touch UI.",
+  "qmlFiles": {
+    "Panel.qml": "EngineXMods/rmx-lpd8/Panel.qml"
+  },
+  "script": "start.sh"
+}
