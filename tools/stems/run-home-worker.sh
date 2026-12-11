@@ -5,6 +5,7 @@
 # and --with-tunnel starts a zero-config https://*.trycloudflare.com public relay.
 #
 #   tools/stems/run-home-worker.sh                        # default: install demucs (htdemucs) and use it
+#   tools/stems/run-home-worker.sh --engine auto|torch|mlx # select the neural implementation
 #   tools/stems/run-home-worker.sh hpss                   # fast spectral split, numpy + scipy only
 #   tools/stems/run-home-worker.sh --with-tunnel [hpss]   # also launch domain-free Cloudflare Quick Tunnel
 #
@@ -18,17 +19,29 @@ venv=$home_dir/venv
 with_tunnel=${ENGINEX_WITH_TUNNEL:-0}
 backend=""
 
-for arg in "$@"; do
+engine=${ENGINEX_STEMS_ENGINE:-${STEMS_DEMUCS_ENGINE:-auto}}
+while [ "$#" -gt 0 ]; do
+  arg=$1
+  shift
   case "$arg" in
-    --with-tunnel|--tunnel)
-      with_tunnel=1
-      ;;
-    *)
-      backend="$arg"
-      ;;
+    --with-tunnel|--tunnel) with_tunnel=1 ;;
+    --engine)
+      [ "$#" -gt 0 ] || { echo "missing value for --engine" >&2; exit 2; }
+      engine=$1; shift ;;
+    --engine=*) engine=${arg#*=} ;;
+    demucs|htdemucs|auto|hpss) backend=$arg ;;
+    *) echo "unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
 backend=${backend:-${ENGINEX_STEMS_BACKEND:-demucs}}
+case "$backend" in demucs|htdemucs|auto|hpss) ;; *) echo "invalid Stems backend" >&2; exit 2 ;; esac
+engine=$(printf '%s' "$engine" | tr '[:upper:]' '[:lower:]')
+case "$engine" in
+  auto|mlx|torch) ;;
+  0|off|false|no) engine=torch ;;
+  *) echo "expected --engine auto, torch or mlx" >&2; exit 2 ;;
+esac
+export STEMS_DEMUCS_ENGINE="$engine"
 
 bin=${ENGINEX_STEMSD:-$(command -v enginex-stemsd || echo "$here/enginex-stemsd")}
 if [ ! -x "$bin" ] && [ -x "$here/enginex-stemsd" ]; then
@@ -41,13 +54,40 @@ fi
 [ -x "$venv/bin/python3" ] || python3 -m venv "$venv"
 py=$venv/bin/python3
 "$py" -c 'import numpy, scipy' 2>/dev/null || "$py" -m pip install -q numpy scipy
-case $backend in
-  demucs|htdemucs) "$py" -c 'import demucs' 2>/dev/null || "$py" -m pip install -q demucs ;;
-  auto) "$py" -c 'import demucs' 2>/dev/null || "$py" -m pip install -q demucs || echo "EngineX OS: demucs unavailable for auto backend; falling back to hpss" >&2 ;;
-esac
-if [ "$("$py" "$here/worker.py" --backend "$backend" --print-backend)" = htdemucs ]; then
-  # Fetch the model weights now, not during a deck's first session.
+# #197: PyAV lets this computer also encode the stems for the deck; without it the deck encodes them as before.
+"$py" -c 'import av' 2>/dev/null || "$py" -m pip install -q av || echo "EngineX OS: PyAV unavailable; the deck encodes the stems itself" >&2
+is_apple_silicon=0
+if [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ]; then
+  is_apple_silicon=1
+fi
+prepare_mlx() {
+  "$py" -c 'import demucs_mlx, mlx' 2>/dev/null || "$py" -m pip install -q demucs-mlx || return 1
+  "$py" -c 'from demucs_mlx.api import Separator; Separator(model="htdemucs")'
+}
+prepare_torch() {
+  "$py" -c 'import demucs, torch, julius' 2>/dev/null || "$py" -m pip install -q demucs || return 1
   "$py" -c 'from demucs.pretrained import get_model; get_model("htdemucs")'
+}
+prepared=
+if [ "$backend" != hpss ]; then
+  if [ "$is_apple_silicon" = 1 ] && [ "$engine" != torch ] && prepare_mlx; then
+    # Leave auto as auto: a later MLX init failure may use installed Torch.
+    prepared=mlx
+  elif [ "$engine" = mlx ]; then
+    echo "requested MLX HTDemucs could not initialize (requires native Apple Silicon macOS)" >&2; exit 1
+  elif prepare_torch; then
+    # If an installed-but-broken MLX just failed, do not reselect it in the child.
+    prepared=torch; export STEMS_DEMUCS_ENGINE=torch
+  elif [ "$backend" = auto ] && [ "$engine" = auto ]; then
+    echo "EngineX OS: no usable HTDemucs engine; using hpss" >&2; backend=hpss
+  else
+    echo "requested HTDemucs engine could not initialize" >&2; exit 1
+  fi
+fi
+if [ -n "$prepared" ]; then
+  echo "EngineX OS: HTDemucs engine prepared: $prepared" >&2
+fi
+if [ "$prepared" = torch ]; then
   # An NVIDIA GPU that PyTorch cannot use means rendering on the CPU: say so.
   if command -v nvidia-smi >/dev/null 2>&1; then
     cuda=$("$py" "$here/worker.py" --cuda-check) || cuda="the CUDA check failed"
@@ -111,4 +151,21 @@ else
   echo "EngineX OS: LAN Stems worker starting (tip: pass --with-tunnel to also launch a domain-free Cloudflare Quick Tunnel)" >&2
 fi
 
-exec "$bin" -listen 0.0.0.0:17890 -token-file "$token_file" -python "$py" -worker "$here/worker.py" -backend "$backend" -sessions 2
+# One render at a time on a computer with 8 GB or less: two htdemucs sessions next to other work made an 8 GB Mac
+# mini swap and stall a render (#197 round 3). ENGINEX_STEMS_SESSIONS overrides; unknown memory keeps two.
+sessions=${ENGINEX_STEMS_SESSIONS:-}
+if [ -z "$sessions" ]; then
+  mem=$(sysctl -n hw.memsize 2>/dev/null || awk '/^MemTotal:/ {printf "%.0f", $2 * 1024}' /proc/meminfo 2>/dev/null || echo 0)
+  sessions=2
+  case $mem in ''|0|*[!0-9]*) ;; *) [ "$mem" -gt 9126805504 ] || sessions=1 ;; esac
+fi
+# A render starts only with this much memory free (enginex-stemsd's default: 2048 MB for htdemucs, 512 for hpss).
+# ENGINEX_STEMS_MIN_FREE_MB raises it when the worker's `render:` line shows a larger peak on this computer.
+min_free=
+case ${ENGINEX_STEMS_MIN_FREE_MB:-} in
+  '') ;;
+  *[!0-9]*) echo "ENGINEX_STEMS_MIN_FREE_MB must be a whole number of MB" >&2; exit 2 ;;
+  *) min_free="-min-free-mb $ENGINEX_STEMS_MIN_FREE_MB" ;;
+esac
+# shellcheck disable=SC2086 # min_free is a flag and its value, or nothing
+exec "$bin" -listen 0.0.0.0:17890 -token-file "$token_file" -python "$py" -worker "$here/worker.py" -backend "$backend" -sessions "$sessions" $min_free

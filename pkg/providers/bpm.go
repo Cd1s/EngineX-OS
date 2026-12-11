@@ -66,13 +66,17 @@ type BPMStore struct {
 	// PreviewAllowed overrides the accepted clip hosts in tests.
 	PreviewAllowed func(*url.URL) bool
 
-	mu       sync.Mutex
-	loaded   bool
-	known    map[string]BPMInfo
-	tried    map[string]bool // lookups that found nothing, until the next restart
-	queue    chan Track
-	previews chan Track
-	waitTill time.Time
+	mu            sync.Mutex
+	loaded        bool
+	known         map[string]BPMInfo
+	tried         map[string]bool // lookups that found nothing, until the next restart
+	queue         chan Track
+	previews      chan Track
+	waitTill      time.Time
+	closed        bool
+	workerCtx     context.Context
+	cancelWorkers context.CancelFunc
+	workers       sync.WaitGroup
 	// Spotify's own rate limit, separate from ReccoBeats'.
 	spotifyWaitTill time.Time
 	spotifyNext     time.Time
@@ -173,7 +177,7 @@ func (b *BPMStore) claim(t Track) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.load()
-	if b.tried[bpmKey(t)] {
+	if b.closed || b.tried[bpmKey(t)] {
 		return false
 	}
 	if len(b.tried) >= maxBPMEntries {
@@ -212,24 +216,65 @@ func (b *BPMStore) enqueuePreview(t Track) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.previews == nil {
-		b.previews = make(chan Track, bpmQueueLimit)
-		go b.previewWorker(b.previews)
+	b.queueLocked(t, &b.previews, true)
+}
+
+// Close rejects new background work, cancels both workers and joins them.
+// Producers never close a work channel; queue operations and retirement share mu.
+func (b *BPMStore) Close() {
+	b.mu.Lock()
+	b.closed = true
+	if b.cancelWorkers != nil {
+		b.cancelWorkers()
+	}
+	b.mu.Unlock()
+	b.workers.Wait()
+}
+
+func (b *BPMStore) queueLocked(t Track, slot *chan Track, preview bool) {
+	if b.closed {
+		return
+	}
+	if *slot == nil {
+		if b.workerCtx == nil {
+			b.workerCtx, b.cancelWorkers = context.WithCancel(context.Background())
+		}
+		*slot = make(chan Track, bpmQueueLimit)
+		b.workers.Add(1)
+		go b.runQueue(b.workerCtx, slot, preview)
 	}
 	select {
-	case b.previews <- t:
+	case *slot <- t:
 	default:
-		delete(b.tried, bpmKey(t)) // full: try again on a later listing
+		delete(b.tried, bpmKey(t))
 	}
 }
 
-func (b *BPMStore) previewWorker(previews chan Track) {
-	for t := range previews {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		if address := b.previewFor(ctx, t); address != "" {
-			b.Put(t, b.PreviewBPM(ctx, address))
+func (b *BPMStore) runQueue(parent context.Context, slot *chan Track, preview bool) {
+	defer b.workers.Done()
+	for {
+		b.mu.Lock()
+		if b.closed || len(*slot) == 0 {
+			*slot = nil // retired under producer lock; a later enqueue can start a new worker
+			b.mu.Unlock()
+			return
 		}
-		cancel()
+		t := <-*slot
+		b.mu.Unlock()
+		if preview {
+			ctx, cancel := context.WithTimeout(parent, time.Minute)
+			if addr := b.previewFor(ctx, t); addr != "" && ctx.Err() == nil {
+				info := b.PreviewBPM(ctx, addr)
+				if ctx.Err() == nil {
+					_ = b.Put(t, info)
+				}
+			}
+			cancel()
+		} else {
+			ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+			b.attempt(ctx, t)
+			cancel()
+		}
 	}
 }
 
@@ -280,23 +325,7 @@ func (b *BPMStore) enqueue(t Track) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.queue == nil {
-		b.queue = make(chan Track, bpmQueueLimit)
-		go b.worker(b.queue)
-	}
-	select {
-	case b.queue <- t:
-	default:
-		delete(b.tried, bpmKey(t)) // full: try again on a later listing
-	}
-}
-
-func (b *BPMStore) worker(queue chan Track) {
-	for t := range queue {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		b.attempt(ctx, t)
-		cancel()
-	}
+	b.queueLocked(t, &b.queue, false)
 }
 
 func (b *BPMStore) rateLimited() bool {

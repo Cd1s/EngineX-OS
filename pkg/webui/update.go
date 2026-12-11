@@ -483,8 +483,22 @@ var fourDeckBoards = map[string]bool{
 	"PRIME4": true, "PRIME4PLUS": true, "SCLIVE4": true, "PRIME4G2": true,
 }
 
+// consoleLineBoards are the all-in-ones that can show a linked unit on a channel set to
+// Line / AUX (console_line_view, console linking stage 1): PRIME 4, PRIME 4+, SC LIVE 4, PRIME 4 G2.
+var consoleLineBoards = map[string]bool{"PRIME4": true, "PRIME4PLUS": true, "SCLIVE4": true, "PRIME4G2": true}
+
 // mixstreamBoards are the compact 4-pad Numark Mixstream consoles (hasNHFx, no AutoLoop knob; #166).
 var mixstreamBoards = map[string]bool{"MIXSTREAMPRO": true, "MIXSTREAMPROPLUS": true, "MIXSTREAMPROGO": true}
+
+// parameterButtonBoards have physical Parameter arrows and the controller's Parameter module.
+var parameterButtonBoards = map[string]bool{
+	"JP07": true, "JP08": true, "JP13": true, "JP14": true,
+	"JC11": true, "JC11S": true, "JC16": true, "JC20": true,
+	"JP20": true, "JP21": true, "JP24": true, "RMZ2": true,
+	"SC5000": true, "SC5000M": true, "SC6000": true, "SC6000M": true,
+	"PRIME4": true, "PRIME2": true, "SCLIVE4": true, "SCLIVE2": true,
+	"PRIME4PLUS": true, "PRIME4G2": true, "SYSTEMONE": true,
+}
 
 // noTrackSkipKeyBoards lack physical Previous/Next Track keys (#146).
 var noTrackSkipKeyBoards = map[string]bool{
@@ -563,6 +577,8 @@ func (s *Server) applyDataBundleUpdate(downloadURL, want string) {
 		fail("cannot write " + customDir)
 		return
 	}
+	doneWork := registerActiveWorkDir(work)
+	defer doneWork()
 	defer os.RemoveAll(work)
 	archive := filepath.Join(work, "bundle.tar.gz")
 	if msg := s.downloadBundle(downloadURL, archive, want); msg != "" {
@@ -592,6 +608,8 @@ func (s *Server) applyDataBundleFromReader(r io.Reader) {
 		fail("cannot write " + customDir)
 		return
 	}
+	doneWork := registerActiveWorkDir(work)
+	defer doneWork()
 	defer os.RemoveAll(work)
 	s.installDataBundleReader(r, work)
 }

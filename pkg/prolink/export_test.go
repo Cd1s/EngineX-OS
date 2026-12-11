@@ -227,22 +227,30 @@ func dbRequest(tx uint32, kind uint16, args ...uint32) []byte {
 func dbResponse(t *testing.T, c net.Conn) dbMessage {
 	t.Helper()
 	_ = c.SetReadDeadline(time.Now().Add(time.Second))
-	h := make([]byte, 32)
+	h := make([]byte, 20)
 	if _, err := io.ReadFull(c, h); err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(h[:5], []byte{0x11, 0x87, 0x23, 0x49, 0xae}) || h[5] != 0x11 || h[10] != 0x10 || h[13] != 0x0f || h[15] != 0x14 || binary.BigEndian.Uint32(h[16:]) != 12 || h[14] > 12 {
+	if !bytes.Equal(h[:5], []byte{0x11, 0x87, 0x23, 0x49, 0xae}) || h[5] != 0x11 || h[10] != 0x10 || h[13] != 0x0f || h[15] != 0x14 {
 		t.Fatalf("bad response header: %x", h)
 	}
+	count, tagsLen := int(h[14]), int(binary.BigEndian.Uint32(h[16:]))
+	if count > tagsLen || tagsLen > 32 {
+		t.Fatalf("bad response tag list: %x", h)
+	}
+	tags := make([]byte, tagsLen)
+	if _, err := io.ReadFull(c, tags); err != nil {
+		t.Fatal(err)
+	}
 	m := dbMessage{tx: binary.BigEndian.Uint32(h[6:]), kind: binary.BigEndian.Uint16(h[11:])}
-	for i := 0; i < int(h[14]); i++ {
+	for i := 0; i < count; i++ {
 		f := make([]byte, 5)
 		if _, err := io.ReadFull(c, f); err != nil {
 			t.Fatal(err)
 		}
 		n := binary.BigEndian.Uint32(f[1:])
 		arg := dbField{tag: f[0], n: n}
-		switch h[20+i] {
+		switch tags[i] {
 		case 6:
 			if f[0] != 0x11 {
 				t.Fatal("number tag mismatch")
@@ -258,8 +266,16 @@ func dbResponse(t *testing.T, c net.Conn) dbMessage {
 			if !bytes.Equal(arg.data[len(arg.data)-2:], []byte{0, 0}) {
 				t.Fatal("string missing terminator")
 			}
+		case 3:
+			if f[0] != 0x14 || n > 16<<20 {
+				t.Fatal("invalid blob field")
+			}
+			arg.data = make([]byte, n)
+			if _, err := io.ReadFull(c, arg.data); err != nil {
+				t.Fatal(err)
+			}
 		default:
-			t.Fatalf("unexpected argument tag %x", h[20+i])
+			t.Fatalf("unexpected argument tag %x", tags[i])
 		}
 		m.args = append(m.args, arg)
 	}
@@ -329,6 +345,10 @@ func TestExportDBServerAndNFS(t *testing.T) {
 	if dbResponse(t, c).kind != 0x4000 || dbResponse(t, c).kind != 0x4000 {
 		t.Fatal("menu setup")
 	}
+	_, _ = c.Write(dbRequest(101, 0x3007))
+	if m := dbResponse(t, c); m.kind != 0x4000 || len(m.args) != 0 {
+		t.Fatalf("empty menu reply: %+v", m)
+	}
 	_, _ = c.Write(dbRequest(102, 0x3000, 0x01010301, 0, 2, 0, 2, 0))
 	if dbResponse(t, c).kind != 0x4001 || dbResponse(t, c).args[6].n != 0x84 || dbResponse(t, c).args[6].n != 0x83 || dbResponse(t, c).kind != 0x4201 {
 		t.Fatal("interleaved submenu replaced root")
@@ -359,9 +379,16 @@ func TestExportDBServerAndNFS(t *testing.T) {
 	if items = query(0x1004, 0); len(items) != 5 {
 		t.Fatal("track list")
 	}
+	if len(items[0].args) != 16 || items[0].args[7].n != 0x01000000 || items[0].args[15].n == 0 {
+		t.Fatalf("CDJ-3000 track row: %+v", items[0].args)
+	}
 	items = query(0x2102, 1)
 	if len(items) != 1 || fieldText(items[0].args[3]) != "/Music/"+testfixture.UnicodeName || fieldText(items[0].args[5]) != "" {
 		t.Fatal("track path reply must contain only the audio path")
+	}
+	_, _ = c.Write(dbRequest(103, 0x2204, 0x01080301, 1))
+	if m := dbResponse(t, c); m.kind != 0x4602 || len(m.args) < 4 || m.args[3].tag != 0x14 || len(m.args[3].data) == 0 {
+		t.Fatalf("beat-grid blob reply: %+v", m)
 	}
 	nfs := &NFSClient{IP: net.IPv4(127, 63, 0, 1), Portmap: e.Status().PortmapPort, Timeout: 200 * time.Millisecond}
 	pdb, _, err := nfs.Fetch(t.Context(), "/C/", "/PIONEER/rekordbox/export.pdb", 1<<26)
@@ -433,7 +460,7 @@ func dbMenu(t *testing.T, c net.Conn, txp *uint32, kind uint16, args ...uint32) 
 	var items []dbMessage
 	for range available.args[1].n {
 		m := dbResponse(t, c)
-		if m.kind != 0x4101 || m.tx != tx || len(m.args) != 12 {
+		if m.kind != 0x4101 || m.tx != tx || (len(m.args) != 12 && len(m.args) != 16) {
 			t.Fatalf("menu item: %+v", m)
 		}
 		items = append(items, m)
@@ -1739,5 +1766,118 @@ func TestNFSServerStopsServingAVolumeBeingEjected(t *testing.T) {
 	}
 	if _, _, err := c.Fetch(t.Context(), "/C/", "/Music/two.flac", 1<<26); err == nil {
 		t.Fatal("export still serves a stick Engine is ejecting")
+	}
+}
+
+func TestExportIdleWithoutPeersAndWakesOnPeerArrival(t *testing.T) {
+	root := t.TempDir()
+	testfixture.Export(t, root)
+	ip := net.IPv4(127, 63, 0, 12)
+	cfg := ExportConfig{
+		Root:          root,
+		IP:            ip,
+		MAC:           net.HardwareAddr{2, 0, 0, 0, 0, 12},
+		DBAddr:        "127.63.0.12:0",
+		PortmapAddr:   "127.63.0.12:0",
+		DiscoveryAddr: "127.63.0.12:0",
+		StatusAddr:    "127.63.0.12:0",
+		AnnounceAddr:  "127.63.0.12:9",
+		BeatAddr:      "127.63.0.12:0",
+		ProbeDuration: 20 * time.Millisecond,
+	}
+	e := NewExporter(cfg)
+	defer e.Close()
+	if err := e.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	waitNumber(t, e, 4, 500*time.Millisecond)
+	e.SetDeck(ExportDeck{Number: 1, Master: true, Playing: true, BPM: 128, Beat: 0, At: time.Now()})
+	e.mu.Lock()
+	r := e.run
+	e.mu.Unlock()
+	if r.hasPeers() {
+		t.Fatal("unexpected peer before discovery announcement")
+	}
+	// Calling sendStatus while peerless must return cleanly without peers.
+	r.sendStatus()
+
+	state := e.Status()
+	discAddr, err := net.ResolveUDPAddr("udp4", state.DiscoveryAddress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerIP := net.IPv4(127, 63, 0, 13)
+	peer, err := net.ListenUDP("udp4", &net.UDPAddr{IP: peerIP, Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	pkt := make([]byte, 0x36)
+	copy(pkt, magic)
+	pkt[10] = 6
+	pkt[0x24] = 2
+	copy(pkt[0x26:], []byte{2, 0, 0, 0, 0, 99})
+	copy(pkt[0x2c:], peerIP.To4())
+	if _, err := peer.WriteToUDP(pkt, discAddr); err != nil {
+		t.Fatal(err)
+	}
+	until := time.Now().Add(time.Second)
+	for time.Now().Before(until) {
+		if r.hasPeers() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("exporter did not record arriving peer")
+}
+
+func TestExportStatusStopsWhenPeersExpire(t *testing.T) {
+	root := t.TempDir()
+	testfixture.Export(t, root)
+	ip := net.IPv4(127, 63, 0, 14)
+	cfg := ExportConfig{
+		Root:          root,
+		IP:            ip,
+		MAC:           net.HardwareAddr{2, 0, 0, 0, 0, 14},
+		DBAddr:        "127.63.0.14:0",
+		PortmapAddr:   "127.63.0.14:0",
+		DiscoveryAddr: "127.63.0.14:0",
+		StatusAddr:    "127.63.0.14:0",
+		AnnounceAddr:  "127.63.0.14:9",
+		BeatAddr:      "127.63.0.14:0",
+		ProbeDuration: 20 * time.Millisecond,
+	}
+	e := NewExporter(cfg)
+	defer e.Close()
+	if err := e.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	waitNumber(t, e, 4, 500*time.Millisecond)
+	e.mu.Lock()
+	r := e.run
+	e.mu.Unlock()
+
+	now := time.Now()
+	r.mu.Lock()
+	r.peers["127.63.0.15/02:00:00:00:00:15/2"] = exportPeer{
+		number: 2,
+		name:   "CDJ-3000",
+		first:  now,
+		seen:   now,
+		heard:  false,
+		ip:     net.IPv4(127, 63, 0, 15),
+	}
+	r.mu.Unlock()
+	if !r.hasPeers() || !r.sendStatus() {
+		t.Fatal("fresh un-heard peer within firmwareWait must keep status ticker active")
+	}
+
+	r.mu.Lock()
+	p := r.peers["127.63.0.15/02:00:00:00:00:15/2"]
+	p.seen = time.Now().Add(-11 * time.Second)
+	r.peers["127.63.0.15/02:00:00:00:00:15/2"] = p
+	r.mu.Unlock()
+	if r.hasPeers() || r.sendStatus() {
+		t.Fatal("expired peer must stop status ticker immediately before 1.5s prune tick")
 	}
 }

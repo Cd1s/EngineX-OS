@@ -11,8 +11,10 @@ import (
 )
 
 const (
-	searchTimeout = 4 * time.Second
-	searchTTL     = time.Minute
+	searchTimeout         = 4 * time.Second
+	searchTTL             = time.Minute
+	searchCacheMaxBytes   = 2 << 20
+	searchCacheMaxEntries = 32
 )
 
 type searchCache struct {
@@ -26,9 +28,10 @@ type searchWorker struct{ started time.Time }
 
 func newSearchCache() *searchCache {
 	// Search is volatile: keep the existing provider/session/operation/query key
-	// scheme and memory budgets, but never persist or serve day-old search hits.
+	// scheme while tightening memory budgets so search hits do not consume excess RAM.
 	c := newBrowseCache("")
 	c.ttl, c.stale = searchTTL, searchTTL
+	c.maxBytes, c.maxEntries = searchCacheMaxBytes, searchCacheMaxEntries
 	return &searchCache{browseCache: c, workers: make(map[string]map[*searchWorker]struct{})}
 }
 
@@ -117,6 +120,7 @@ func searchCall(ctx context.Context, provider, kind string, load func(context.Co
 }
 
 func (g *tidalGateway) searchTracks(ctx context.Context, provider, session string, p trackSearcher, query string) ([]providers.Track, error) {
+	session = cloudCacheSession(session, p)
 	data, err := g.searches.get(ctx, browseKey(provider, session, "search-tracks", query), func(ctx context.Context) (browseData, error) {
 		return g.searches.call(ctx, provider, session, "tracks", func(ctx context.Context) (browseData, error) {
 			tracks, err := p.Search(ctx, query)

@@ -13,31 +13,46 @@ import (
 )
 
 var copyUIBools = []string{
-	"engineLighting", "autoAnalyze", "masterLimiter", "autoGain", "hifiOutput",
+	"engineLighting", "autoAnalyze", "masterLimiter", "autoGain", "aiBeatgrid",
 	"fourDeckWaveform", "pairedView", "prolinkWaveform", "upfaderEcho",
 	"browserDualColumn", "tracklistWaveform", "cueCountdown", "swapLoopOrder",
-	"stemsEqMode", "beatJumpPads", "sdHighSpeed",
+	"stemsEqMode", "hotCueParameterStems", "beatJumpPads", "fineTempoMode", "sdHighSpeed", "rollHideTriplets",
 }
 
 var copyUIEnums = map[string][]string{
 	"language": uiLanguages, "waveform": uiWaveforms, "shadowMode": uiShadowModes,
 	"quality":        uiQualities,
 	"spotifySource":  uiSpotifySources,
+	"stemsTarget":    uiStemsTargets,
 	"streamSortRole": uiStreamSortRoles, "streamSortOrder": uiStreamSortOrders,
-	"pioneerFx": uiPioneerFxModes, "fxTimeMode": uiFxTimeModes,
+	"pioneerFx": uiPioneerFxModes, "colorFxSlot": uiColorFxSlots, "fxTimeMode": uiFxTimeModes,
+	"pioneerFxFilter": uiPioneerFxOverrides, "pioneerFxEcho": uiPioneerFxOverrides, "pioneerFxWash": uiPioneerFxOverrides,
+	"pioneerFxNoise": uiPioneerFxOverrides, "pioneerFxReverb": uiPioneerFxOverrides,
+	"deckBarAction": uiDeckBarActions,
+}
+
+// copyUILists are the fixed-length string lists: exactly count entries, each one of choices.
+var copyUILists = map[string]struct {
+	count   int
+	choices []string
+}{
+	"mixstreamFx":  {len(uiMixstreamFxDefaults), uiMixstreamFxChoices},
+	"padModeSlots": {len(uiPadModeSlotDefaults), uiPadModeSlotChoices},
 }
 
 var copyUINumbers = map[string]func(float64) bool{
-	"playhead":      validPlayhead,
-	"bpmDecimals":   func(n float64) bool { return n == 1 || n == 2 },
-	"syncGuardPct":  func(n float64) bool { return n == float64(int(n)) && slices.Contains(uiSyncGuardPcts, int(n)) },
-	"ledBrightness": func(n float64) bool { return n == float64(int(n)) && n >= 20 && n <= 100 },
-	"uiScale":       func(n float64) bool { return n == float64(int(n)) && slices.Contains(uiUIScales, int(n)) },
-	"fxTimeMs":      func(n float64) bool { return n == float64(int(n)) && n >= 10 && n <= 4000 },
+	"playhead":       validPlayhead,
+	"bpmDecimals":    func(n float64) bool { return n == 1 || n == 2 },
+	"syncGuardPct":   func(n float64) bool { return n == float64(int(n)) && slices.Contains(uiSyncGuardPcts, int(n)) },
+	"ledBrightness":  func(n float64) bool { return n == float64(int(n)) && n >= 20 && n <= 100 },
+	"uiScale":        func(n float64) bool { return n == float64(int(n)) && slices.Contains(uiUIScales, int(n)) },
+	"fxTimeMs":       func(n float64) bool { return n == float64(int(n)) && n >= 10 && n <= 4000 },
+	"fineTempoRange": func(n float64) bool { return n == float64(int(n)) && slices.Contains(uiFineTempoRanges, int(n)) },
 }
 
 func copyUIAllowed(key string) bool {
-	return slices.Contains(copyUIBools, key) || copyUIEnums[key] != nil || copyUINumbers[key] != nil
+	_, list := copyUILists[key]
+	return slices.Contains(copyUIBools, key) || copyUIEnums[key] != nil || copyUINumbers[key] != nil || list
 }
 
 func copyUIExport(v uiSettings) map[string]json.RawMessage {
@@ -49,24 +64,40 @@ func copyUIExport(v uiSettings) map[string]json.RawMessage {
 			delete(all, key)
 		}
 	}
+	// A list that was never set (nil) is absent, not null: the destination keeps its own.
+	for key := range copyUILists {
+		if string(all[key]) == "null" {
+			delete(all, key)
+		}
+	}
+	if string(all["fineTempoRange"]) == "0" {
+		delete(all, "fineTempoRange")
+	}
 	return all
 }
 
 func copyUISupported(key, board string) bool {
 	c := boardCapabilities(board)
 	switch key {
-	case "upfaderEcho", "pioneerFx", "fxTimeMode", "fxTimeMs":
+	case "upfaderEcho", "pioneerFx", "colorFxSlot", "fxTimeMode", "fxTimeMs",
+		"pioneerFxFilter", "pioneerFxEcho", "pioneerFxWash", "pioneerFxNoise", "pioneerFxReverb":
 		return c.Mixer
 	case "stemsEqMode":
 		return c.StemsEq
+	case "hotCueParameterStems":
+		return c.ParameterButtons
 	case "beatJumpPads":
+		return true // Mixstream's on-screen bank; every other board's Shift + LOOP pad mode
+	case "fineTempoMode", "fineTempoRange":
 		return c.BeatJumpPads
-	case "pairedView", "hifiOutput":
+	case "pairedView":
 		return playerBoards[board]
 	case "fourDeckWaveform", "shadowMode":
 		return c.FourDeck
 	case "sdHighSpeed":
 		return c.SDHighSpeed
+	case "stemsTarget":
+		return c.RemoteStems
 	}
 	return true
 }
@@ -91,6 +122,12 @@ func copyUIMerge(current uiSettings, values map[string]json.RawMessage, board st
 		} else if enums := copyUIEnums[key]; enums != nil {
 			var v string
 			valid = json.Unmarshal(raw, &v) == nil && slices.Contains(enums, v)
+		} else if list, ok := copyUILists[key]; ok {
+			var v []string
+			valid = json.Unmarshal(raw, &v) == nil && len(v) == list.count
+			for _, entry := range v {
+				valid = valid && slices.Contains(list.choices, entry)
+			}
 		} else {
 			var v any
 			if json.Unmarshal(raw, &v) == nil {
@@ -113,9 +150,7 @@ func copyUIMerge(current uiSettings, values map[string]json.RawMessage, board st
 	if err := json.Unmarshal(b, &result); err != nil {
 		return current, nil, err
 	}
-	if !result.FourDeckWaveform {
-		result.PairedView = false
-	}
+	result.PairedView = false
 	sort.Strings(skipped)
 	return result, skipped, nil
 }
@@ -151,25 +186,27 @@ func restoreCopyFile(path string, snap copyFileSnapshot) error {
 		}
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".settings-copy-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if err = f.Chmod(snap.Mode); err == nil {
-		_, err = f.Write(snap.Bytes)
-	}
-	if err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), path)
+	return retryAfterReap(customDirFromStatePath(path), func() error {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return err
+		}
+		f, err := os.CreateTemp(filepath.Dir(path), ".settings-copy-*")
+		if err != nil {
+			return err
+		}
+		defer os.Remove(f.Name())
+		if err = f.Chmod(snap.Mode); err == nil {
+			_, err = f.Write(snap.Bytes)
+		}
+		if err == nil {
+			err = f.Sync()
+		}
+		if closeErr := f.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			return err
+		}
+		return os.Rename(f.Name(), path)
+	})
 }

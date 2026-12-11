@@ -509,12 +509,17 @@ func TestEngineBridgeNativePerformance(t *testing.T) {
 			t.Errorf("extended cue: %+v", got[1])
 		}
 	}
-	if len(ext.Waveforms) != 1 || len(two.Waveforms) != 1 {
+	if len(dat.Waveforms) != 1 || dat.Waveforms[0].Tag != "PWAV" || dat.Waveforms[0].EntryBytes != 1 || len(dat.Waveforms[0].Data) != 400 {
+		t.Fatalf("missing preview PWAV waveform: %+v", dat.Waveforms)
+	}
+	if len(ext.Waveforms) != 2 || len(two.Waveforms) != 2 {
 		t.Fatal("missing measured waveforms")
 	}
-	w5, w7 := ext.Waveforms[0], two.Waveforms[0]
-	if w5.Tag != "PWV5" || w5.EntryBytes != 2 || len(w5.Data) != 600*2 || w7.Tag != "PWV7" || len(w7.Data) != 600*3 {
-		t.Fatalf("waveform timeline: %+v / %d", w5, len(w7.Data))
+	w5, w4 := ext.Waveforms[0], ext.Waveforms[1]
+	w7, w6 := two.Waveforms[0], two.Waveforms[1]
+	if w5.Tag != "PWV5" || w5.EntryBytes != 2 || len(w5.Data) != 600*2 || w4.Tag != "PWV4" || w4.EntryBytes != 6 || len(w4.Data) != 1200*6 ||
+		w7.Tag != "PWV7" || len(w7.Data) != 600*3 || w6.Tag != "PWV6" || w6.EntryBytes != 3 || len(w6.Data) != 1200*3 {
+		t.Fatalf("waveform timeline: %+v / %+v / %d / %+v", w5, w4, len(w7.Data), w6)
 	}
 	if !bytes.Equal(w7.Data[:3], []byte{10, 20, 30}) || !bytes.Equal(w7.Data[len(w7.Data)-3:], []byte{40, 50, 60}) {
 		t.Fatal("PWV7 bands/variation lost")
@@ -573,7 +578,8 @@ func TestEngineBridgeIncrementalAndWALRefresh(t *testing.T) {
 		t.Fatal("deferred track lost its actual audio metadata")
 	}
 	lastWave := bridgeReadAnalysis(t, root, strings.TrimSuffix(lib.Tracks[69].AnalysisPath, "DAT")+"2EX")
-	if len(lastWave.Waveforms) != 1 || len(lastWave.Waveforms[0].Data) != 600*3 {
+	if len(lastWave.Waveforms) != 2 || lastWave.Waveforms[0].Tag != "PWV7" || len(lastWave.Waveforms[0].Data) != 600*3 ||
+		lastWave.Waveforms[1].Tag != "PWV6" || lastWave.Waveforms[1].EntryBytes != 3 || len(lastWave.Waveforms[1].Data) != 1200*3 {
 		t.Fatal("background waveform did not complete")
 	}
 	pdbAfter, err := os.ReadFile(filepath.Join(root, "PIONEER/rekordbox/export.pdb"))

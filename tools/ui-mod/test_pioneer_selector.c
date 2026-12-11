@@ -45,7 +45,13 @@ static double render(int mode, float time, float param, float wet) {
 
 static void test_modes(void) {
     const float values[] = {0, 0.3f, 1};
-    for (int mode = 1; mode <= SC_PFX_FLANGER; ++mode) {
+    static const int beat_modes[] = {
+        SC_PFX_SPIRAL, SC_PFX_PITCH_ECHO, SC_PFX_SLIP_ROLL, SC_PFX_DUB_ECHO,
+        SC_PFX_SPACE, SC_PFX_FLANGER, SC_PFX_CRUSH, SC_PFX_LOW_CUT_ECHO,
+        SC_PFX_MOBIUS_SAW, SC_PFX_PITCH
+    };
+    for (unsigned mi = 0; mi < sizeof beat_modes / sizeof *beat_modes; ++mi) {
+        int mode = beat_modes[mi];
         for (unsigned t = 0; t < 3; ++t)
             for (unsigned p = 0; p < 3; ++p)
                 for (unsigned w = 0; w < 3; ++w)
@@ -97,15 +103,26 @@ static void test_roll_time_increase(void) {
 
 static void *independent(void *arg) {
     struct sc_pfx_instance *s = arg;
+    static const int beat_modes[] = {
+        SC_PFX_SPIRAL, SC_PFX_PITCH_ECHO, SC_PFX_SLIP_ROLL, SC_PFX_DUB_ECHO,
+        SC_PFX_SPACE, SC_PFX_FLANGER, SC_PFX_CRUSH, SC_PFX_LOW_CUT_ECHO,
+        SC_PFX_MOBIUS_SAW, SC_PFX_PITCH
+    };
     for (unsigned n = 0; n < 1000; ++n) {
         float l[64] = {0.1f}, r[64] = {0.2f};
-        prepared_process(s, l, r, 64, 1 + n % SC_PFX_FLANGER, 0.5f, 0.5f, 0.5f);
+        prepared_process(s, l, r, 64, beat_modes[n % 10], 0.5f, 0.5f, 0.5f);
     }
     return NULL;
 }
 
 static void test_wet_zero_fade(void) {
-    for (int mode = 1; mode <= SC_PFX_FLANGER; ++mode) {
+    static const int beat_modes[] = {
+        SC_PFX_SPIRAL, SC_PFX_PITCH_ECHO, SC_PFX_SLIP_ROLL, SC_PFX_DUB_ECHO,
+        SC_PFX_SPACE, SC_PFX_FLANGER, SC_PFX_CRUSH, SC_PFX_LOW_CUT_ECHO,
+        SC_PFX_MOBIUS_SAW, SC_PFX_PITCH
+    };
+    for (unsigned mi = 0; mi < sizeof beat_modes / sizeof *beat_modes; ++mi) {
+        int mode = beat_modes[mi];
         memset(&fx[0], 0, sizeof fx[0]);
         float previous = 0;
         for (unsigned n = 0; n < 120000; n += 128) {
@@ -115,7 +132,9 @@ static void test_wet_zero_fade(void) {
             CHECK(prepared_process(&fx[0], l, r, 128, mode, 0.5f, 0.5f, wet));
             if (n >= 96000 && n < 100096) {
                 for (unsigned i = 0; i < 128; ++i) {
-                    CHECK(fabsf(l[i] - previous) < 0.025f);
+                    /* Mobius Saw / Crush can have slightly higher normal sample slew at 48 kHz */
+                    float limit = (mode == SC_PFX_MOBIUS_SAW || mode == SC_PFX_CRUSH) ? 0.15f : 0.025f;
+                    CHECK(fabsf(l[i] - previous) < limit);
                     previous = l[i];
                 }
             } else previous = l[127];
@@ -325,9 +344,98 @@ static void test_concurrent_routes(void) {
     sc_pfx_forget_owner(&concurrent_owner);
 }
 
+static void test_dub_echo_ms_preserves_dry(void) {
+    static const float wets[] = {0.0f, 0.5f, 1.0f};
+    for (unsigned wi = 0; wi < 3; ++wi) {
+        memset(&fx[0], 0, sizeof fx[0]);
+        fx[0].time_ms = 500;
+        sc_ms_prepare(&fx[0].ms);
+        unsigned rng = 0x12345678u;
+        double dot = 0.0, norm = 0.0, out_e = 0.0;
+        for (unsigned n = 0; n < 25600; ++n) {
+            rng = rng * 1664525u + 1013904223u;
+            float dl = 0.25f * (float)((int)(rng >> 8) % 65536 - 32768) / 32768.0f;
+            float l = dl, r = -dl;
+            CHECK(prepared_process(&fx[0], &l, &r, 1, SC_PFX_DUB_ECHO, 0.5f, 0.5f, wets[wi]));
+            CHECK(isfinite(l) && isfinite(r) && fabsf(l) <= 4.0f && fabsf(r) <= 4.0f);
+            if (n >= 4096) {
+                dot += (double)l * dl;
+                norm += (double)dl * dl;
+                out_e += (double)l * l;
+            }
+        }
+        double dry_corr = dot / norm;
+        double rms_ratio = sqrt(out_e / norm);
+        CHECK(dry_corr > 0.95 && dry_corr < 1.05 && rms_ratio > 0.95 && rms_ratio < 1.05);
+    }
+
+    double tail_e[2] = {0.0, 0.0};
+    static const float params[2] = {0.2f, 0.8f};
+    for (unsigned pi = 0; pi < 2; ++pi) {
+        memset(&fx[0], 0, sizeof fx[0]);
+        fx[0].time_ms = 500;
+        sc_ms_prepare(&fx[0].ms);
+        unsigned rng = 0x9e3779b9u;
+        double dot = 0.0, norm = 0.0, diff_e = 0.0;
+        for (unsigned n = 0; n < 144000; ++n) {
+            rng = rng * 1664525u + 1013904223u;
+            float dl = 0.20f * (float)((int)(rng >> 8) % 65536 - 32768) / 32768.0f;
+            float l = dl, r = -dl;
+            CHECK(prepared_process(&fx[0], &l, &r, 1, SC_PFX_DUB_ECHO, 0.5f, params[pi], 1.0f));
+            CHECK(isfinite(l) && isfinite(r) && fabsf(l) <= 4.0f && fabsf(r) <= 4.0f);
+            if (n >= 98000) {
+                dot += (double)l * dl;
+                norm += (double)dl * dl;
+                diff_e += (double)(l - dl) * (l - dl);
+            }
+        }
+        double dry_corr = dot / norm;
+        double off_dry_rms = sqrt(diff_e / 46000.0);
+        CHECK(dry_corr > 0.80 && off_dry_rms > 0.01);
+        tail_e[pi] = off_dry_rms;
+    }
+    CHECK(tail_e[1] > tail_e[0] + 0.001);
+
+    memset(&fx[0], 0, sizeof fx[0]);
+    fx[0].time_ms = 0;
+    sc_ms_prepare(&fx[0].ms);
+    unsigned rng = 0x55aa33ccu;
+    float prev = 0.0f, max_step = 0.0f;
+    double dot = 0.0, norm = 0.0;
+    for (unsigned n = 0; n < 48000; ++n) {
+        fx[0].time_ms = n < 8000 ? 0u : (n < 32000 ? 500u : 0u);
+        float s = 0.2f * sinf((float)n * 0.02f);
+        float l = s, r = -s;
+        CHECK(prepared_process(&fx[0], &l, &r, 1, SC_PFX_DUB_ECHO, 0.25f, 0.5f, 1.0f));
+        CHECK(isfinite(l) && isfinite(r) && fabsf(l) <= 4.0f && fabsf(r) <= 4.0f);
+        if (n > 0) {
+            float st = fabsf(l - prev);
+            if (st > max_step) max_step = st;
+        }
+        prev = l;
+    }
+    CHECK(max_step < 0.08f);
+    for (unsigned n = 0; n < 64000; ++n) {
+        rng = rng * 1664525u + 1013904223u;
+        float dl = 0.2f * (float)((int)(rng >> 8) % 65536 - 32768) / 32768.0f;
+        float l = dl, r = -dl;
+        fx[0].time_ms = n < 16000 ? 500u : (n < 40000 ? 0u : 500u);
+        int mode = n < 48000 ? SC_PFX_DUB_ECHO : SC_PFX_SPACE;
+        CHECK(prepared_process(&fx[0], &l, &r, 1, mode, 0.5f, 0.5f, 1.0f));
+        CHECK(isfinite(l) && isfinite(r) && fabsf(l) <= 4.0f && fabsf(r) <= 4.0f);
+        if (n >= 50560) {
+            dot += (double)l * dl;
+            norm += (double)dl * dl;
+        }
+    }
+    CHECK(fx[0].ms.blend == 0.0f && (dot / norm) > 0.60);
+    puts("test_dub_echo_ms_preserves_dry PASS");
+}
+
 int main(void) {
     test_wet_zero_fade(); test_worker_banks(); test_double_reset_no_prepare(); test_smoother_denormals(); test_arm_arm();
     test_modes(); test_switch(); test_roll_time_increase(); test_routes(); test_null_owner(); test_concurrent_routes();
+    test_dub_echo_ms_preserves_dry();
     pthread_t a, b;
     CHECK(!pthread_create(&a, NULL, independent, &fx[1]));
     CHECK(!pthread_create(&b, NULL, independent, &fx[2]));

@@ -12,6 +12,7 @@
 # %USERPROFILE%\.enginex-stems\venv.
 param(
     [ValidateSet('auto', 'hpss', 'demucs', 'htdemucs')][string]$Backend = $(if ($env:ENGINEX_STEMS_BACKEND) { $env:ENGINEX_STEMS_BACKEND } else { 'demucs' }),
+    [ValidateSet('auto', 'torch')][string]$Engine = $(if ($env:ENGINEX_STEMS_ENGINE) { $env:ENGINEX_STEMS_ENGINE } elseif ($env:STEMS_DEMUCS_ENGINE) { $env:STEMS_DEMUCS_ENGINE } else { 'auto' }),
     [switch]$AllowPublicFirewall
 )
 # Not 'Stop': Windows PowerShell 5.1 would turn a probe's stderr (2>$null) into an error. Failures throw.
@@ -37,6 +38,9 @@ if (-not (Test-Path $py)) {
 }
 & $py -c 'import numpy, scipy' 2>$null
 if ($LASTEXITCODE) { Invoke-Checked $py -m pip install -q numpy scipy }
+# #197: PyAV lets this computer also encode the stems for the deck; without it the deck encodes them as before.
+& $py -c 'import av' 2>$null
+if ($LASTEXITCODE) { & $py -m pip install -q av; if ($LASTEXITCODE) { Write-Warning 'EngineX OS: PyAV unavailable; the deck encodes the stems itself' } }
 $worker = Join-Path $here 'worker.py'
 $smi = (Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue).Source
 if (-not $smi -and (Test-Path (Join-Path $env:SystemRoot 'System32\nvidia-smi.exe'))) { $smi = Join-Path $env:SystemRoot 'System32\nvidia-smi.exe' }
@@ -63,10 +67,13 @@ if ($Backend -in 'auto', 'demucs', 'htdemucs') {
         }
     }
 }
-$resolvedBackend = (& $py $worker --backend $Backend --print-backend)
+$env:STEMS_DEMUCS_ENGINE = $Engine
+$resolvedBackend = (& $py $worker --backend $Backend --engine $Engine --print-backend)
 if ($resolvedBackend -eq 'htdemucs') {
     # Fetch the model weights now, not during a deck's first session.
     Invoke-Checked $py -c "from demucs.pretrained import get_model; get_model('htdemucs')"
+    $resolvedEngine = (& $py $worker --backend $Backend --engine $Engine --print-engine)
+    Write-Host "EngineX OS: HTDemucs engine: $resolvedEngine"
     # An NVIDIA GPU that PyTorch cannot use means rendering on the CPU: say so.
     if ($hasNvidia) {
         $cuda = (& $py $worker --cuda-check) | Select-Object -Last 1

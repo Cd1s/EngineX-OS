@@ -24,10 +24,11 @@ import (
 )
 
 const (
-	dropDir     = "Wi-Fi Drop"
-	dropReserve = 256 << 20
-	maxDropFile = 4<<30 - 1 // FAT32's limit
-	dropCheck   = 64 << 20  // free space is checked again after this many bytes
+	dropDir           = "Wi-Fi Drop"
+	dropReserve       = 256 << 20
+	maxDropFile       = 4<<30 - 1 // FAT32's limit
+	defaultDataRoot   = "/data"
+	internalDriveName = "az01-internal"
 )
 
 var dropTypes = map[string]bool{".mp3": true, ".flac": true, ".wav": true, ".aiff": true, ".aif": true, ".m4a": true, ".aac": true, ".ogg": true, ".opus": true}
@@ -82,12 +83,33 @@ func freeSpace(path string) (free, total int64, readOnly bool, err error) {
 
 const unix_ST_RDONLY = 0x1 // ST_RDONLY from statvfs(3)
 
-// dropDrives lists the writable volumes under the media root.
+func (s *Server) internalDataRoot() string {
+	if s.cfg.DataRoot != "" {
+		return s.cfg.DataRoot
+	}
+	if s.cfg.MediaRoot != "" {
+		return ""
+	}
+	return defaultDataRoot
+}
+
+// dropDrives lists the writable volumes under the media root, plus the deck's
+// internal /data partition when firmware does not bind-mount it under /media
+// (AZ04 boards such as PRIME 4 G2 and SYSTEM ONE).
 func (s *Server) dropDrives() []dropDrive {
 	root := s.mediaRoot()
 	entries, _ := os.ReadDir(root)
 	devs := mountDevices()
+	dataDir := s.internalDataRoot()
+	var dataInfo os.FileInfo
+	if dataDir != "" {
+		if st, err := os.Lstat(dataDir); err == nil && st.IsDir() && st.Mode()&os.ModeSymlink == 0 {
+			dataInfo = st
+		}
+	}
 	out := []dropDrive{}
+	seenInternal := false
+	seenNames := map[string]bool{}
 	for _, e := range entries {
 		if !e.IsDir() || e.Type()&os.ModeSymlink != 0 || strings.HasPrefix(e.Name(), ".") {
 			continue
@@ -99,7 +121,26 @@ func (s *Server) dropDrives() []dropDrive {
 		}
 		dev := devs[p]
 		sys, _ := filepath.EvalSymlinks(filepath.Join("/sys/class/block", filepath.Base(dev)))
-		out = append(out, dropDrive{Name: e.Name(), Kind: driveKind(dev, sys), Free: free, Total: total, Path: p})
+		kind := driveKind(dev, sys)
+		if dataInfo != nil {
+			if fi, err := os.Lstat(p); err == nil && os.SameFile(fi, dataInfo) {
+				seenInternal = true
+				kind = "internal"
+			}
+		}
+		seenNames[e.Name()] = true
+		out = append(out, dropDrive{Name: e.Name(), Kind: kind, Free: free, Total: total, Path: p})
+	}
+	if !seenInternal && dataInfo != nil {
+		if free, total, ro, err := freeSpace(dataDir); err == nil && !ro && total > 0 {
+			name := internalDriveName
+			if seenNames[name] {
+				name = "internal"
+			}
+			if !seenNames[name] {
+				out = append(out, dropDrive{Name: name, Kind: "internal", Free: free, Total: total, Path: dataDir})
+			}
+		}
 	}
 	return out
 }
@@ -155,27 +196,6 @@ func dropFolder(drive, playlist string) (string, error) {
 	return dir, nil
 }
 
-type dropWriter struct {
-	f                  *os.File
-	drive              string
-	written, nextCheck int64
-}
-
-func (d *dropWriter) Write(b []byte) (int, error) {
-	if d.written+int64(len(b)) > maxDropFile {
-		return 0, errDropLarge
-	}
-	if d.written >= d.nextCheck {
-		if free, _, _, err := freeSpace(d.drive); err != nil || free-int64(len(b)) < dropReserve {
-			return 0, errDropFull
-		}
-		d.nextCheck += dropCheck
-	}
-	n, err := d.f.Write(b)
-	d.written += int64(n)
-	return n, err
-}
-
 var (
 	errDropFull  = errors.New("not enough free space on the drive (256 MiB stays free)")
 	errDropLarge = errors.New("file larger than 4 GiB")
@@ -183,39 +203,33 @@ var (
 
 // saveDrop streams src into dir/name, or "name (2).ext" and so on when the
 // name is taken. Nothing is left behind on failure.
-func saveDrop(drive, dir, name string, src io.Reader) (string, error) {
+func saveDrop(_ string, dir, name string, src io.Reader) (string, error) {
 	tmp, err := os.CreateTemp(dir, ".wifi-drop-*.part")
 	if err != nil {
-		return "", err
+		return "", dropStorageError(err)
 	}
 	defer os.Remove(tmp.Name())
-	w := &dropWriter{f: tmp, drive: drive}
+	volume, release, err := retainDropVolume(tmp)
+	if err != nil {
+		tmp.Close()
+		return "", err
+	}
+	defer release()
+	w := &dropWriter{f: tmp, volume: volume}
 	_, err = io.CopyBuffer(w, src, make([]byte, 1<<20))
 	if err == nil && w.written == 0 {
 		err = errors.New("empty file")
 	}
 	if err == nil {
-		err = tmp.Sync()
+		err = dropStorageError(tmp.Sync())
 	}
 	if cerr := tmp.Close(); err == nil {
-		err = cerr
+		err = dropStorageError(cerr)
 	}
 	if err != nil {
 		return "", err
 	}
-	ext := filepath.Ext(name)
-	stem := strings.TrimSuffix(name, ext)
-	for i := 1; i < 1000; i++ {
-		final := name
-		if i > 1 {
-			final = fmt.Sprintf("%s (%d)%s", stem, i, ext)
-		}
-		// shortcut: check-then-rename can race a second upload of the same name; FAT has no link(2) to make it atomic.
-		if _, err := os.Lstat(filepath.Join(dir, final)); errors.Is(err, os.ErrNotExist) {
-			return final, os.Rename(tmp.Name(), filepath.Join(dir, final))
-		}
-	}
-	return "", errors.New("too many files with this name")
+	return publishDrop(tmp.Name(), dir, name, renameDropNoReplace, os.Link)
 }
 
 type dropResult struct {
@@ -234,10 +248,13 @@ func (s *Server) drop(w http.ResponseWriter, r *http.Request) {
 	var d *dropDrive
 	for _, v := range s.dropDrives() {
 		if v.Name == q.Get("drive") {
+			v := v
 			d = &v
+			break
 		}
 	}
 	if d == nil {
+		w.Header().Set("Connection", "close")
 		fail(w, 400, errors.New("unknown or read-only drive"))
 		return
 	}
@@ -246,20 +263,24 @@ func (s *Server) drop(w http.ResponseWriter, r *http.Request) {
 		playlist = dropDir
 	}
 	if !plainName(playlist) {
+		w.Header().Set("Connection", "close")
 		fail(w, 400, errors.New("invalid playlist name"))
 		return
 	}
 	if r.ContentLength > 0 && d.Free-r.ContentLength < dropReserve {
+		w.Header().Set("Connection", "close")
 		fail(w, 507, errDropFull)
 		return
 	}
 	mr, err := r.MultipartReader()
 	if err != nil {
+		w.Header().Set("Connection", "close")
 		fail(w, 400, errors.New("multipart upload required"))
 		return
 	}
 	dir, err := dropFolder(d.Path, playlist)
 	if err != nil {
+		w.Header().Set("Connection", "close")
 		fail(w, 500, err)
 		return
 	}
@@ -285,8 +306,12 @@ func (s *Server) drop(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		final, err := saveDrop(d.Path, dir, name, part)
-		part.Close()
 		if err != nil {
+			// Part.Close drains to the boundary. We close the connection on
+			// errors; do not wait up to the upload deadline for rejected bytes.
+			_ = rc.SetReadDeadline(time.Now())
+			_ = r.Body.Close()
+			_ = part.Close()
 			status, res.Error = 500, name+": "+err.Error()
 			if errors.Is(err, errDropFull) {
 				status = 507
@@ -295,12 +320,16 @@ func (s *Server) drop(w http.ResponseWriter, r *http.Request) {
 			}
 			break
 		}
+		part.Close()
 		res.Saved = append(res.Saved, filepath.ToSlash(filepath.Join(dropDir, playlist, final)))
 		if s.jobs != nil {
 			if _, ok, _ := s.jobs.SubmitFile(filepath.Join(dir, final), playlist); ok {
 				res.Imported++
 			}
 		}
+	}
+	if status != 200 {
+		w.Header().Set("Connection", "close")
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

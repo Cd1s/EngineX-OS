@@ -19,8 +19,8 @@ ELF_MACHINE = {"enginex-mod-helper-armv7": (1, 40), "enginex-mod-helper-arm64": 
 class ModTests(unittest.TestCase):
     def test_registry_and_archive_members(self):
         registry = json.loads((BASE / "registry.json").read_text())
-        self.assertEqual(registry["updatedAt"], "2026-11-17")
-        self.assertEqual(len(registry["mods"]), 9)
+        self.assertEqual(registry["updatedAt"], "2026-12-08")
+        self.assertEqual(len(registry["mods"]), 12)
         for mod in registry["mods"]:
             blob = (BASE / "packages" / Path(mod["downloadUrl"]).name).read_bytes()
             self.assertEqual(len(blob), mod["size"])
@@ -31,12 +31,12 @@ class ModTests(unittest.TestCase):
                 manifest = json.load(tar.extractfile("mod.json"))
                 self.assertEqual(manifest["id"], mod["id"])
                 self.assertEqual(manifest["version"], mod["version"])
-                if mod["official"]:
+                if mod["official"] or mod["runtimeStatus"] == "background-helper":
                     self.assertIn(manifest["script"], tar.getnames())
                 else:  # community Mod: declarative QML only
                     self.assertNotIn("script", manifest)
                     self.assertEqual(mod["runtimeStatus"], "declarative-qml")
-                for source in manifest["qmlFiles"]:
+                for source in manifest.get("qmlFiles", {}):
                     self.assertGreater(len(tar.extractfile(source).read()), 0)
             for key in ("name", "summary", "description"):
                 self.assertEqual(set(mod[key]), {"s", "t", "e"})
@@ -61,11 +61,13 @@ class ModTests(unittest.TestCase):
                     data = tar.extractfile(member).read()
                     if member.name.endswith((".sh", ".qml")):
                         self.assertNotIn(b"python", data.lower(), member.name)
-                if mod["id"] == "tailscale-remote" or not mod["official"]:
+                if mod["id"] == "tailscale-remote" or (not mod["official"] and mod["runtimeStatus"] != "background-helper"):
                     continue
                 self.assertEqual(manifest["script"], "start.sh")
                 self.assertFalse(mod["requiresPython"])
-                for name, (ei_class, machine) in ELF_MACHINE.items():
+                bin_prefix = "splash-server" if mod["id"] == "splash-manager" else "enginex-mod-helper"
+                for arch_key, (ei_class, machine) in (("armv7", (1, 40)), ("arm64", (2, 183))):
+                    name = f"{bin_prefix}-{arch_key}"
                     member = tar.getmember("bin/" + name)
                     self.assertEqual(member.mode & 0o111, 0o111, name)
                     elf = tar.extractfile(member).read()
@@ -80,8 +82,8 @@ class ModTests(unittest.TestCase):
                     self.assertNotIn(3, types, f"{name} is dynamically linked")
                 start = tar.extractfile("start.sh").read().decode()
                 self.assertIn("uname -m", start)
-                self.assertIn("enginex-mod-helper-armv7", start)
-                self.assertIn("enginex-mod-helper-arm64", start)
+                self.assertIn(f"{bin_prefix}-armv7", start)
+                self.assertIn(f"{bin_prefix}-arm64", start)
 
 
 if __name__ == "__main__":

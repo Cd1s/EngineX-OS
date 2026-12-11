@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Cd1s/EngineX-OS/pkg/bridge"
 	"github.com/Cd1s/EngineX-OS/pkg/prolink"
 )
 
@@ -310,6 +311,63 @@ func TestDeckClockIncludesProlinkAndModEnabledFlag(t *testing.T) {
 	}
 }
 
+func TestDeckClockActiveWhileUSBPreparingAndScratchMarksDeckActive(t *testing.T) {
+	priDir := t.TempDir()
+	restore := bridge.SetPriorityDirForTest(priDir)
+	defer restore()
+
+	base := t.TempDir()
+	uiDir := filepath.Join(base, "ui")
+	if err := os.MkdirAll(uiDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prepPath := filepath.Join(base, "usb-preparing")
+	s := New(Config{UIDir: uiDir, StateDir: filepath.Join(base, "state"), USBPreparingPath: prepPath}, nil)
+	defer s.Close()
+
+	// Without USBPreparing, dmx-studio, or /clock poll, deckClock is omitted.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/v1/enginex/ui", nil)
+	req.RemoteAddr = "127.0.0.1:4100"
+	s.ServeHTTP(rec, req)
+	if strings.Contains(rec.Body.String(), `"deckClock"`) {
+		t.Fatalf("expected deckClock omitted when idle, got %s", rec.Body.String())
+	}
+
+	// Active background USB import (/run/enginex-usb-preparing) enables deckClock on 2-deck players.
+	if err := os.WriteFile(prepPath, []byte(`{"state":"loading","done":12,"total":2416}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("GET", "/v1/enginex/ui", nil)
+	req.RemoteAddr = "127.0.0.1:4101"
+	s.ServeHTTP(rec, req)
+	if !strings.Contains(rec.Body.String(), `"deckClock":true`) {
+		t.Fatalf("expected deckClock:true while usbPreparing is active, got %s", rec.Body.String())
+	}
+
+	// Paused platter/scratch sample via POST /v1/enginex/clock marks deck active without PlayState.
+	nowMS := time.Now().UnixMilli()
+	cBody := fmt.Sprintf(`[{"deck":1,"playing":false,"cue":false,"scratch":true,"at":%d}]`, nowMS)
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/v1/enginex/clock", strings.NewReader(cBody))
+	req.RemoteAddr = "127.0.0.1:4102"
+	s.ServeHTTP(rec, req)
+	if rec.Code != 200 || !bridge.IsDeckActive() {
+		t.Fatalf("expected scratch clock post to mark deck active: code=%d active=%v", rec.Code, bridge.IsDeckActive())
+	}
+
+	// Removing usb-preparing returns deckClock to omitted once no /clock GET is active.
+	_ = os.Remove(prepPath)
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("GET", "/v1/enginex/ui", nil)
+	req.RemoteAddr = "127.0.0.1:4103"
+	s.ServeHTTP(rec, req)
+	if strings.Contains(rec.Body.String(), `"deckClock"`) {
+		t.Fatalf("expected deckClock omitted after usbPreparing ends, got %s", rec.Body.String())
+	}
+}
+
 func TestUIStatusNeverBlocksOnModsManagerLock(t *testing.T) {
 	base := t.TempDir()
 	uiDir := filepath.Join(base, "ui")
@@ -371,5 +429,176 @@ func TestUIStatusNeverBlocksOnModsManagerLock(t *testing.T) {
 		}
 	case <-time.After(1 * time.Second):
 		t.Fatal("GET /v1/enginex/ui stalled while StartEnabled held managerMu")
+	}
+}
+
+// Findings 4.1 & 4.4:
+//  1. SongLoading posted on /v1/enginex/clock or /v1/enginex/decks persists loading:true in
+//     rb-deck-activity.json even while all decks are paused.
+//  2. When a deck was already playing before /run/enginex-usb-preparing appeared, GET
+//     /v1/enginex/ui refreshes rb-deck-activity.json immediately without a 3 s blind spot.
+func TestSongLoadingAndImmediateDeckClockRefresh(t *testing.T) {
+	priDir := t.TempDir()
+	defer bridge.SetPriorityDirForTest(priDir)()
+
+	base := t.TempDir()
+	uiDir := filepath.Join(base, "ui")
+	if err := os.MkdirAll(uiDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prepPath := filepath.Join(base, "usb-preparing")
+	s := New(Config{UIDir: uiDir, StateDir: filepath.Join(base, "state"), USBPreparingPath: prepPath}, nil)
+	defer s.Close()
+
+	actFile := filepath.Join(priDir, "rb-deck-activity.json")
+	nowMS := time.Now().UnixMilli()
+
+	// 1. Paused deck loading a track via /v1/enginex/clock must persist loading:true.
+	cBody := fmt.Sprintf(`[{"deck":1,"playing":false,"loading":true,"at":%d}]`, nowMS)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/v1/enginex/clock", strings.NewReader(cBody))
+	req.RemoteAddr = "127.0.0.1:4201"
+	s.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("clock post: %d", rec.Code)
+	}
+	raw, err := os.ReadFile(actFile)
+	if err != nil || !strings.Contains(string(raw), `"loading":true`) {
+		t.Fatalf("clock post loading=true did not persist loading in rb-deck-activity.json: err=%v body=%s", err, string(raw))
+	}
+
+	// Clear loading via /v1/enginex/clock, then verify /v1/enginex/decks songLoading also works.
+	cBody = fmt.Sprintf(`[{"deck":1,"playing":false,"loading":false,"at":%d}]`, nowMS+10)
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/v1/enginex/clock", strings.NewReader(cBody))
+	req.RemoteAddr = "127.0.0.1:4202"
+	s.ServeHTTP(rec, req)
+	raw, _ = os.ReadFile(actFile)
+	if strings.Contains(string(raw), `"loading":true`) {
+		t.Fatalf("loading did not clear: %s", string(raw))
+	}
+
+	dBody := fmt.Sprintf(`[{"deck":1,"playing":false,"songLoading":true,"at":%d}]`, nowMS+20)
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/v1/enginex/decks", strings.NewReader(dBody))
+	req.RemoteAddr = "127.0.0.1:4203"
+	s.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("decks post: %d", rec.Code)
+	}
+	raw, err = os.ReadFile(actFile)
+	if err != nil || !strings.Contains(string(raw), `"loading":true`) {
+		t.Fatalf("decks post songLoading=true did not persist loading: err=%v body=%s", err, string(raw))
+	}
+
+	// 2. Deck started playing earlier; rb-deck-activity.json expired/removed; USB preparing starts.
+	// GET /v1/enginex/ui must immediately refresh rb-deck-activity.json to active=true (0 s lag).
+	cBody = fmt.Sprintf(`[{"deck":1,"playing":true,"loading":false,"at":%d}]`, nowMS+30)
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/v1/enginex/clock", strings.NewReader(cBody))
+	req.RemoteAddr = "127.0.0.1:4204"
+	s.ServeHTTP(rec, req)
+	_ = os.Remove(actFile)
+	if bridge.IsDeckActive() {
+		t.Fatal("expected inactive after removing activity file")
+	}
+	if err := os.WriteFile(prepPath, []byte(`{"state":"importing","done":0,"total":100}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("GET", "/v1/enginex/ui", nil)
+	req.RemoteAddr = "127.0.0.1:4205"
+	s.ServeHTTP(rec, req)
+	if rec.Code != 200 || !bridge.IsDeckActive() {
+		t.Fatalf("GET /v1/enginex/ui did not immediately refresh playing deck activity on USB prepare: code=%d active=%v", rec.Code, bridge.IsDeckActive())
+	}
+}
+
+func TestDeckClockExposesObservedProvenanceAndAge(t *testing.T) {
+	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+
+	sampleAt := time.Now().Add(-120 * time.Millisecond)
+	s.shadow.mu.Lock()
+	s.shadow.clockAt = sampleAt
+	s.shadow.clockDecks = []deckState{{
+		Deck: 1, Playing: true, BPM: 128, CurrentBPM: 128, Beat: 1.0, PositionMS: 5000, At: sampleAt.UnixMilli(),
+	}}
+	s.shadow.mu.Unlock()
+
+	get := func() struct {
+		Decks []clockDeck `json:"decks"`
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", "/v1/enginex/clock", nil)
+		req.RemoteAddr = "127.0.0.1:4301"
+		s.ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("GET /v1/enginex/clock = %d", rec.Code)
+		}
+		var out struct {
+			Decks []clockDeck `json:"decks"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode clock: %v", err)
+		}
+		return out
+	}
+
+	first := get()
+	if len(first.Decks) != 1 {
+		t.Fatalf("got %d decks, want 1", len(first.Decks))
+	}
+	d1 := first.Decks[0]
+	if d1.ObservedAt != sampleAt.UnixMilli() {
+		t.Fatalf("observedAt = %d, want %d", d1.ObservedAt, sampleAt.UnixMilli())
+	}
+	if d1.ObservedAgeMs == nil || *d1.ObservedAgeMs < 100 || *d1.ObservedAgeMs > 1000 {
+		t.Fatalf("observedAgeMs = %v, want ~120ms", d1.ObservedAgeMs)
+	}
+	time.Sleep(25 * time.Millisecond)
+	second := get()
+	d2 := second.Decks[0]
+	if d2.ObservedAt != d1.ObservedAt {
+		t.Fatalf("repeated GET changed observedAt: %d -> %d", d1.ObservedAt, d2.ObservedAt)
+	}
+	if d2.ObservedAgeMs == nil || *d2.ObservedAgeMs <= *d1.ObservedAgeMs {
+		t.Fatalf("repeated GET did not increase observedAgeMs: first=%v second=%v", d1.ObservedAgeMs, d2.ObservedAgeMs)
+	}
+
+	// A pre-aged sample posted just now (d.At 320 ms in the past, lastSeen == now) must report
+	// observedAgeMs >= 300 ms from capture time rather than 0 ms from HTTP receipt time.
+	s2 := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s2.Close()
+	agedAt := time.Now().Add(-320 * time.Millisecond).UnixMilli()
+	postBody := fmt.Sprintf(`[{"deck":1,"playing":true,"master":true,"bpm":128,"currentBpm":128,"beat":1.0,"positionMs":5000,"at":%d}]`, agedAt)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/v1/enginex/clock", strings.NewReader(postBody))
+	req.RemoteAddr = "127.0.0.1:4302"
+	s2.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("POST aged /v1/enginex/clock = %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("GET", "/v1/enginex/clock", nil)
+	req.RemoteAddr = "127.0.0.1:4303"
+	s2.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("GET aged /v1/enginex/clock = %d", rec.Code)
+	}
+	var aged struct {
+		Decks []clockDeck `json:"decks"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &aged); err != nil {
+		t.Fatalf("decode aged clock: %v", err)
+	}
+	if len(aged.Decks) != 1 {
+		t.Fatalf("got %d aged decks, want 1", len(aged.Decks))
+	}
+	if aged.Decks[0].ObservedAt != agedAt {
+		t.Fatalf("aged observedAt = %d, want %d", aged.Decks[0].ObservedAt, agedAt)
+	}
+	if aged.Decks[0].ObservedAgeMs == nil || *aged.Decks[0].ObservedAgeMs < 300 {
+		t.Fatalf("aged observedAgeMs = %v, want >= 300ms", aged.Decks[0].ObservedAgeMs)
 	}
 }

@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"log"
 	"os"
 	"regexp"
@@ -287,10 +286,10 @@ func writeFileAtomic(path string, b []byte, mode os.FileMode) error {
 }
 
 var (
-	errSessionGone = errors.New("会话已过期，请在碟机上重新生成二维码")
+	errSessionGone = newErr("err.sessionGone")
 	// errSessionDone: another request (double tap, browser prefetch) already
 	// finished this login. Callers show success and change nothing (#12).
-	errSessionDone = errors.New("这次登录已经完成")
+	errSessionDone = newErr("err.sessionDone")
 )
 
 // complete commits a login result only while its QR is live, for its provider,
@@ -345,7 +344,7 @@ func (st *sessionStore) replace(token, provider string, syncConfig func(trusted 
 func (st *sessionStore) completeDeezer(token, userID, arl string, syncConfig func(bool) error) error {
 	err := st.complete(token, "deezer", syncConfig, func(s *session) { s.Deezer = &deezerInfo{UserID: userID, ARL: arl} })
 	if err == errSessionGone || err == errSessionDone {
-		return errors.New("Deezer 会话已过期或已完成，请重新扫码")
+		return newErr("err.dzSessionGone")
 	}
 	return err
 }

@@ -79,7 +79,8 @@ const rates=[1/16,1/8,1/4,1/2,3/4,1,2,4,8,16,32];
 const ms=[10,18,33,60,110,200,364,663,1207,2197,4000];
 for (let i=0;i<11;i++) { parameter.value=rates[i];scFxMsKnob(parameter);assert.equal(scFxTimeMs,ms[i]); }
 scFxMsStep(parameter,1); assert.equal(scFxTimeMs,4000);
-for (const selected of [-1,4,6]) { c.scFxSelected=selected;assert.equal(scFxMsController(parameter),null); }
+for (const selected of [-1,4,6,8,10,11]) { c.scFxSelected=selected;assert.equal(scFxMsController(parameter),null); }
+c.scFxSelected=9; assert.equal(scFxMsController(parameter),c); // Low Cut Echo (pxIdx=7 -> mode=9)
 scParseSettingsConf(''); assert.equal(scFxTimeMode,'beats'); assert.equal(scFxTimeMs,500);
 scParseSettingsConf('fx_time_mode=msjunk\nfx_time_ms=ms\n');
 assert.equal(scFxTimeMode,'beats'); assert.equal(scFxTimeMs,500);
@@ -107,7 +108,7 @@ assert.equal(scFxTimeMode,'beats'); assert.equal(scFxTimeMs,500);
         props = {}
         for line in bp.SERVICES_MAIN.splitlines():
             m = re.match(r"\s*readonly property \w+ (sc\w+):\s*(.+)$", line)
-            if m and m.group(1) in ("scBoard", "scIsPlayerBoard", "scHasMixer", "scHasStemsEq", "scHasPxDelay", "scTransitionFxView", "scHasHardwareFaderFxButtons"):
+            if m and m.group(1) in ("scBoard", "scIsPlayerBoard", "scConsoleLineBoard", "scHasMixer", "scHasStemsEq", "scHasPxDelay", "scTransitionFxView", "scHasHardwareFaderFxButtons"):
                 props[m.group(1)] = m.group(2).strip()
         m_tile = re.search(r"readonly property bool scHasStockTransitionTile:\s*([\s\S]*?:\s*false)", bp.SERVICES_MAIN)
         props["scHasStockTransitionTile"] = " ".join(m_tile.group(1).split())
@@ -148,18 +149,19 @@ root.scT = s => s;
 root.scOff = name => root.scFeaturesOff.indexOf(name) >= 0;
 Object.assign(root, {{
     scPlayer: false, scUiLoaded: false, scFxMsWanted: -1, scFeaturesOff: [],
-    scMasterLimiter: false, scAutoGain: false, scHifiOutput: false, scUpfaderEcho: false,
+    scMasterLimiter: false, scAutoGain: false, scUpfaderEcho: false,
     scStemsEqApplied: false, scStemsEqWatched: false, scBeatJumpPads: false,
     scPioneerFx: 'off', scFxTimeMode: 'beats', scFxTimeMs: 500,
     scFxSelectorAvailable: false, scFxMasterBypassed: false, scColorFxAvailable: false,
     scVersion: '', scBuildTag: '', scLang: 'en', scWave: 'denon', scQuality: 'flac',
-    scNeteaseMode: 'official', scUpdateRepo: '', scAccessCode: '', scConsoleUrl: '',
+    scNeteaseMode: 'official', scSpotifySource: 'auto', scStemsTarget: 'auto', scUpdateRepo: '', scAccessCode: '', scConsoleUrl: '',
     scLanStems: '', scAutoAnalyze: false, scOmniSource: false, scProlinkShare: false,
-    scFourDeckRole: '', scFourDeckOn: false,
+    scFourDeckRole: '', scFourDeckOn: false, scViewReady: false,
     scFourDeckRoleSetting: 'auto', scShadowMode: 'auto', scSources: [], scLoggedIn: [],
     scScope: 'deezer', scBroadcastOn: false, scCueCountdown: true, scDualColumn: false,
     scTracklistWaveform: true, scSyncGuardPct: 0, scSwapLoopOrder: false,
     scLedBrightness: 100, scUIScale: 100,
+    scWebdavOn: false, scNasOn: false, scWebdav: [], scNasServers: [], scLinkedServers: [],
     scLastGoodTimeZone: '', scPendingTimeZone: '', scRestoringTimeZone: false,
 }});
 let stemsEqVal = false;
@@ -214,14 +216,21 @@ for (const board of ['JP07', 'JP08', 'JP13', 'JP14']) {{
     }});
     assert.equal(visible['Master Soft Clipper'](), true, board);
     assert.equal(visible['Auto-Gain'](), true, board);
-    assert.equal(visible['Hi-Fi Output'](), true, board + ' Hi-Fi Output shown');
-    scFeaturesOff = ['hifi-output'];
-    assert.equal(visible['Hi-Fi Output'](), false, board + ' Hi-Fi Output hidden when hifi-output off');
-    assert.equal(visible['Master Soft Clipper'](), true, board + ' Master Soft Clipper stays shown');
+    assert.equal(visible['Hi-Fi Output'], undefined, board + ' #172 Hi-Fi Output row is gone (5.4.0 resamples natively)');
+    assert.equal(visible['Layer A Output'](), true, board + ' Layer A Output shown');
+    assert.equal(visible['Layer B Output'](), true, board + ' Layer B Output shown');
+    scFeaturesOff = ['phono-out'];
+    assert.equal(visible['Layer A Output'](), false, board + ' Layer A Output hidden when phono-out off');
+    assert.equal(visible['Layer B Output'](), false, board + ' Layer B Output hidden when phono-out off');
+    scFeaturesOff = ['dsp-guards'];
+    assert.equal(visible['Layer A Output'](), false, board + ' Layer A Output hidden when dsp-guards off');
+    assert.equal(visible['Layer B Output'](), false, board + ' Layer B Output hidden when dsp-guards off');
+    assert.equal(visible['Master Soft Clipper'](), false, board + ' Master Soft Clipper hidden when dsp-guards off');
     scFeaturesOff = [];
+    assert.equal(visible['Master Soft Clipper'](), true, board + ' Master Soft Clipper stays shown');
     assert.equal(visible['Fader Echo'](), false, board + ' Fader Echo hidden');
     assert.equal(visible['Stems EQ Mode'](), false, board + ' Stems EQ hidden');
-    assert.equal(visible['Color FX Style'](), false, board + ' Color FX Style hidden (players have no filter knob; no hook marker)');
+    assert.equal(visible['Global Color FX Style'](), false, board + ' Color FX Style hidden (players have no filter knob; no hook marker)');
     assert.equal(visible['PX Delay Time Mode'](), false, board + ' PX Delay Time Mode hidden when Color FX Off');
     assert.equal(visible['PX Delay Time (ms)'](), false, board + ' PX Delay Time (ms) hidden when Color FX Off');
     // Hidden entries keep stored values and behave as Off:
@@ -258,7 +267,7 @@ for (let ch = 1; ch <= 4; ch++) assert.equal(stripModes[ch].index, 0, 'late scPl
 
 // 2. Mixer consoles without native PX selector (PRIME 2, PRIME GO, Mixstream, SC LIVE 4, PRIME 4+, AZ04).
 // Color FX Style follows the hook's channel-knob marker only: the armhf all-in-ones (5.3.0 and Gen-2) have it, AZ04 does not.
-for (const [board, hasStems, colorFx] of [['JC16', true, true], ['JP11', true, true], ['NH08', true, true], ['JP21', true, true], ['JC11S', true, true], ['JP24', false, false], ['RMZ2', true, false]]) {{
+for (const [board, hasStems, colorFx] of [['JC16', true, true], ['JP11', true, true], ['NH08', true, true], ['JP21', true, true], ['JC11S', true, true], ['JP24', true, false], ['RMZ2', true, false]]) {{
     resetUnit(board, {{isPlayer: false, hasStemsLevel: hasStems, hasNHFx: board === 'NH08'}});
     scApply({{
         player: false, fxSelectorAvailable: false, colorFxAvailable: colorFx,
@@ -266,12 +275,14 @@ for (const [board, hasStems, colorFx] of [['JC16', true, true], ['JP11', true, t
         pioneerFx: 'off', fxTimeMode: 'ms', fxTimeMs: 364,
     }});
     assert.equal(visible['Fader Echo'](), false, board + ' duplicate Fader Echo hidden when TransitionFx or Fader FX buttons present');
-    assert.equal(visible['Hi-Fi Output'](), false, board + ' Hi-Fi Output hidden on consoles');
+    assert.equal(visible['Layer A Output'](), false, board + ' Layer A Output hidden on consoles');
+    assert.equal(visible['Layer B Output'](), false, board + ' Layer B Output hidden on consoles');
     assert.equal(transitionFx.enabled, true, board + ' Fader Echo active');
     assert.equal(visible['Stems EQ Mode'](), hasStems, board + ' Stems EQ gate');
     for (let ch = 1; ch <= 4; ch++) assert.equal(stripModes[ch].index, hasStems ? 1 : 0, board + ' Stems EQ state');
     assert.equal(scStemsEqMode, true);
-    assert.equal(visible['Color FX Style'](), colorFx, board + ' Color FX Style follows the channel-knob marker');
+    assert.equal(visible['Global Color FX Style'](), colorFx, board + ' Color FX Style follows the channel-knob marker');
+    assert.equal(visible['Color FX Button'](), colorFx, board + ' Color FX Button follows the channel-knob marker (Per Sweep FX needs no global style)');
     assert.equal(visible['PX Delay Time Mode'](), false, board + ' PX Delay hidden when Off');
     assert.equal(visible['PX Delay Time (ms)'](), false, board + ' PX Delay ms hidden when Off');
     assert.equal(scFxTimeMode, 'ms');
@@ -322,9 +333,9 @@ scApply({{
 }});
 assert.equal(visible['Fader Echo'](), false, 'JC11 duplicate Fader Echo hidden');
 assert.equal(visible['Stems EQ Mode'](), true, 'JC11 Stems EQ shown');
-assert.equal(visible['Color FX Style'](), false, 'JC11 Color FX Style hidden without the channel-knob marker');
+assert.equal(visible['Global Color FX Style'](), false, 'JC11 Color FX Style hidden without the channel-knob marker');
 scApply({{colorFxAvailable: true}});
-assert.equal(visible['Color FX Style'](), true, 'JC11 Color FX Style shown with the channel-knob marker, next to PX');
+assert.equal(visible['Global Color FX Style'](), true, 'JC11 Color FX Style shown with the channel-knob marker, next to PX');
 assert.equal(visible['PX Delay Time Mode'](), true, 'JC11 PX Delay Time Mode shown');
 assert.equal(visible['PX Delay Time (ms)'](), false, 'JC11 PX Delay Time (ms) hidden when beats');
 scFxMsApply('ms', 663);
@@ -333,7 +344,7 @@ assert.equal(visible['PX Delay Time (ms)'](), true, 'JC11 PX Delay Time (ms) sho
 // Safety fallback: master bypassed without selector flags hides all three:
 resetUnit('JP07', {{isPlayer: true, hasStemsLevel: false, hasDJFx: false, hasNHFx: false}});
 scApply({{player: true, fxSelectorAvailable: true, pioneerFx: 'spiral', fxTimeMode: 'ms', fxTimeMs: 500}});
-assert.equal(visible['Color FX Style'](), false);
+assert.equal(visible['Global Color FX Style'](), false);
 assert.equal(visible['PX Delay Time Mode'](), false);
 assert.equal(visible['PX Delay Time (ms)'](), false);
 
@@ -359,7 +370,7 @@ assert.deepEqual(faderWrites, [['reverse', true], ['position', 38]]);
         props = {}
         for line in bp.SERVICES_MAIN.splitlines():
             m = re.match(r"\s*readonly property \w+ (sc\w+):\s*(.+)$", line)
-            if m and m.group(1) in ("scBoard", "scIsPlayerBoard", "scHasMixer", "scHasStemsEq", "scTransitionFxView"):
+            if m and m.group(1) in ("scBoard", "scIsPlayerBoard", "scConsoleLineBoard", "scHasMixer", "scHasStemsEq", "scTransitionFxView"):
                 props[m.group(1)] = m.group(2).strip()
         stems_handler = re.search(r"onScStemsEqModeChanged:\s*\{([\s\S]*?)\n\t\}", bp.SERVICES_MAIN).group(1)
         helpers = "\n".join(function(bp.SERVICES_MAIN, n) for n in ("scFxMsInteger", "scFxMsApply", "scParseSettingsConf", "scSyncStemsEqChannel", "scWatchStemsEq", "scApply"))
@@ -412,18 +423,19 @@ root.scT = s => s;
 root.scOff = name => root.scFeaturesOff.indexOf(name) >= 0;
 Object.assign(root, {{
     scPlayer: false, scUiLoaded: false, scFxMsWanted: -1, scFeaturesOff: [],
-    scMasterLimiter: false, scAutoGain: false, scHifiOutput: false, scUpfaderEcho: false,
+    scMasterLimiter: false, scAutoGain: false, scUpfaderEcho: false,
     scStemsEqApplied: false, scStemsEqWatched: false, scBeatJumpPads: false,
     scPioneerFx: 'off', scFxTimeMode: 'beats', scFxTimeMs: 500,
     scFxSelectorAvailable: false, scFxMasterBypassed: false, scColorFxAvailable: false,
     scVersion: '', scBuildTag: '', scLang: 'en', scWave: 'denon', scQuality: 'flac',
-    scNeteaseMode: 'official', scUpdateRepo: '', scAccessCode: '', scConsoleUrl: '',
+    scNeteaseMode: 'official', scSpotifySource: 'auto', scStemsTarget: 'auto', scUpdateRepo: '', scAccessCode: '', scConsoleUrl: '',
     scLanStems: '', scAutoAnalyze: false, scOmniSource: false, scProlinkShare: false,
-    scFourDeckRole: '', scFourDeckOn: false,
+    scFourDeckRole: '', scFourDeckOn: false, scViewReady: false,
     scFourDeckRoleSetting: 'auto', scShadowMode: 'auto', scSources: [], scLoggedIn: [],
     scScope: 'deezer', scBroadcastOn: false, scCueCountdown: true, scDualColumn: false,
     scTracklistWaveform: true, scSyncGuardPct: 0, scSwapLoopOrder: false,
     scLedBrightness: 100, scUIScale: 100,
+    scWebdavOn: false, scNasOn: false, scWebdav: [], scNasServers: [], scLinkedServers: [],
     scLastGoodTimeZone: '', scPendingTimeZone: '', scRestoringTimeZone: false,
 }});
 let stemsEqVal = false;
@@ -486,7 +498,7 @@ stemmed[2].state = true;
 stemmed[2].stateChanged.emit();
 assert.equal(stripModes[2].index, 0);
 
-// #176: board without Stems EQ (e.g. JP24 hasStemsLevel=false) never writes ChannelStrip/Mode=1.
+// #176: hardware without Stems EQ (hasStemsLevel=false) never writes ChannelStrip/Mode=1.
 Config.device.name = 'JP24';
 Config.audio.hasStemsLevel = false;
 stemmed[4].state = true;
@@ -496,7 +508,7 @@ scApply({{stemsEqMode: true}});
 stemmed[4].stateChanged.emit();
 songLoaded[4].state = true;
 songLoaded[4].stateChanged.emit();
-assert.equal(stripModes[4].index, 0, '#176 JP24 stays EQ');
+assert.equal(stripModes[4].index, 0, '#176 stays EQ when hasStemsLevel is false');
 assert.equal(stripModes[4].writes, w4);
 
 // Initial sync on first UI load when a stemmed track is already loaded on Deck 4.
@@ -507,6 +519,79 @@ scStemsEqWatched = false;
 scStemsEqApplied = false;
 scApply({{stemsEqMode: true}});
 assert.equal(stripModes[4].index, 1, 'initial sync applies Stems on already-loaded Deck 4');
+"""
+        result = subprocess.run(["node", "-e", script], text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_knob_keeps_last_step_while_another_setting_is_slow(self):
+        """#162/#336 E4: FX ms knob steps queued behind a slow setting keep the final value."""
+        helpers = "\n".join(function(bp.SERVICES_MAIN, n) for n in (
+            "scSameItems", "scFxMsInteger", "scFxMsApply", "scApplyQuery",
+            "scUiSyncPending", "scUiFlush", "scCall", "scUiPollReply",
+        ))
+        knob = "\n".join(function(bp.FX_CONTROLLER, n) for n in ("scFxMsSet", "scFxMsFlush", "scFxMsExpire"))
+        script = f"""
+const assert = require('node:assert/strict'), reqs = [];
+let now = 100000;
+Date.now = () => now;
+globalThis.root = globalThis;
+Object.assign(root, {{
+    scClientId: 'qml-fx', scUiWriteSeq: 0, scUiAppliedSeq: 0, scScopeNeedRefresh: false,
+    scUiWriteGen: 0, scUiPollGen: 0, scUiPending: 0, scUiQueue: [], scUiSending: false,
+    scUiSendingAt: 0, scUiSendToken: 0, scUiSendXhr: null, scUiHadError: false,
+    scScope: '', scScopePending: 0, scUiPoll: null, scUiPollScope: '', scUiPollAt: 0,
+    scUiDigest: '', scUiAppliedAt: 0, scUiLoaded: true, scLoggedIn: [], scSources: [],
+    scSdHighSpeed: false, scFxTimeMode: 'ms', scFxTimeMs: 500,
+    scFxMsSending: false, scFxMsRequest: 0, scFxMsWanted: -1, scFxMsSent: -1,
+}});
+class XMLHttpRequest {{
+    constructor() {{ this.readyState = 0; this.headers = {{}}; }}
+    open(method, url) {{ Object.assign(this, {{method, url, readyState: 1}}); }}
+    setRequestHeader(k, v) {{ this.headers[k] = v; }}
+    send() {{ reqs.push(this); }}
+    abort() {{ this.readyState = 0; }}
+    getResponseHeader() {{ return this.digest || ''; }}
+    finish(data, digest, status = 200) {{
+        Object.assign(this, {{readyState: 4, status, responseText: JSON.stringify(data), digest}});
+        this.onreadystatechange();
+    }}
+}}
+function scEnsureTidal() {{}}
+function scOpen(id) {{ scScope = id; }}
+function scApply(v) {{
+    if (v.fxTimeMs !== undefined) scFxMsApply('ms', v.fxTimeMs);
+}}
+{helpers}
+{knob}
+let deadline = 0, persisted = 500;
+const scFxMsTimeout = {{ restart() {{ deadline = now + 2000; }}, stop() {{ deadline = 0; }} }};
+function completeKnobWrites() {{
+    let x;
+    while ((x = reqs.find(q => q.method === 'POST' && q.readyState !== 4 && q.url.includes('?fxTimeMs=')))) {{
+        persisted = Number(x.url.split('=').at(-1));
+        x.finish({{fxTimeMs: persisted}}, String(persisted));
+    }}
+}}
+scCall('sdHighSpeed=1');
+const slow = reqs[0];
+scFxMsSet(510);
+scFxMsSet(520);
+completeKnobWrites();
+now += 2100;
+if (deadline && now >= deadline) scFxMsExpire();
+slow.finish({{fxTimeMs: persisted}}, 'sd-ready');
+completeKnobWrites();
+assert.equal(persisted, 520, 'the last knob step was discarded while waiting for the unrelated write');
+// Even if scFxMsExpire fires while a knob write is genuinely in flight, a newer scFxMsWanted is preserved.
+scFxMsSet(530);
+const hung530 = reqs.at(-1);
+scFxMsSet(540);
+now += 2100;
+scFxMsExpire();
+assert.equal(scFxMsSending, true, 'expiry immediately re-queues preserved newer step');
+hung530.finish({{fxTimeMs: 530}}, '530');
+completeKnobWrites();
+assert.equal(persisted, 540, 'preserved newer knob step persisted after expiry');
 """
         result = subprocess.run(["node", "-e", script], text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
