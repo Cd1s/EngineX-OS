@@ -100,8 +100,10 @@ FX_CONTROLLER = r'''
         for (let i = 0; i < scFxControllers.length; ++i) {
             const c = scFxControllers[i]
             if (!c || !c.djFxView || c.scFxBusy) continue
-            const mode = c.scFxSelected - c.scFxStock.length + 1
-            if ((mode === 1 || mode === 2 || mode === 4) && c.djFxView.variantParameters[0] === parameter) return c
+            const pxModes = c.scFxPxModes || [1, 2, 3, 4, 5, 6, 8, 9, 10, 11]
+            const pxIdx = c.scFxSelected - c.scFxStock.length
+            const mode = pxIdx >= 0 && pxIdx < pxModes.length ? pxModes[pxIdx] : 0
+            if ((mode === 1 || mode === 2 || mode === 4 || mode === 9) && c.djFxView.variantParameters[0] === parameter) return c
         }
         return null
     }
@@ -192,13 +194,15 @@ FX_CONTROLLER = r'''
     function scFxPublishIndex() {
         if (scFxIndexProp && scFxIndexProp.translator) {
             const idx = scFxIndex >= 0 ? scFxIndex : (scFxSelected >= 0 ? scFxSelected : (djFxView ? djFxView.selectionIndex : -1))
-            scFxIndexProp.translator.value = idx >= 0 ? (idx + 1) / 32.0 : 0.0
+            scFxIndexProp.translator.value = idx >= 0 ? (idx + 1) / 64.0 : 0.0
         }
     }
     readonly property var scFxStock: djFxView ? Array.from(djFxView.effectsNames) : []
     readonly property bool scFxEnabled: !!root.scFxSelectorAvailable && scFxStock.indexOf("Flanger") >= 0
+    readonly property var scFxPxModes: [1, 2, 3, 4, 5, 6, 8, 9, 10, 11]
     readonly property var scFxNames: scFxEnabled ? scFxStock.concat([
-        "Spiral (PX)", "Pitch Echo (PX)", "Slip Roll (PX)", "Dub Echo (PX)", "Space (PX)", "Jet Flanger (PX)"]) : scFxStock
+        "Spiral (PX)", "Pitch Echo (PX)", "Slip Roll (PX)", "Dub Echo (PX)", "Space (PX)", "Jet Flanger (PX)",
+        "Crush (PX)", "Low Cut Echo (PX)", "Mobius Saw (PX)", "Pitch (PX)"]) : scFxStock
     readonly property var scFxTimeParameter: djFxView && djFxView.variantParameters.length ? djFxView.variantParameters[0] : null
     Connections {
         target: scCtrl.scFxTimeParameter
@@ -336,7 +340,8 @@ FX_CONTROLLER = r'''
         }
         if (!moved || !continuous) return
         const next = scFxIndex
-        const nextMode = next >= scFxStock.length ? next - scFxStock.length + 1 : 0
+        const pxModes = typeof scFxPxModes !== "undefined" ? scFxPxModes : [1, 2, 3, 4, 5, 6, 8, 9, 10, 11]
+        const nextMode = next >= scFxStock.length ? (pxModes[next - scFxStock.length] || 0) : 0
         if (!nextMode) {
             scFxPxCommit.stop()
             scFxPendingCommit = -1
@@ -365,7 +370,8 @@ FX_CONTROLLER = r'''
             scFxTurnDir = 0
         }
         if (!scFxEnabled) { djFxView.selectEffect(index); return }
-        const mode = index >= scFxStock.length ? index - scFxStock.length + 1 : 0
+        const pxModes = typeof scFxPxModes !== "undefined" ? scFxPxModes : [1, 2, 3, 4, 5, 6, 8, 9, 10, 11]
+        const mode = index >= scFxStock.length ? (pxModes[index - scFxStock.length] || 0) : 0
         if (scFxBusy) {
             scFxQueued = index
             scFxQueuedKeepPopup = keep
@@ -5000,8 +5006,8 @@ SERVICES_MAIN = """
 	readonly property var scCfxTypeLabels: scCfxTypeIds.map(function(t) { return t.charAt(0).toUpperCase() + t.slice(1) })
 	readonly property var scCfxSlotIds: ["all", "per_sweep"].concat(scCfxTypeIds)
 	readonly property var scCfxSlotLabels: ["All", "Per Sweep FX"].concat(scCfxTypeLabels)
-	readonly property var scCfxStyleIds: ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
-	readonly property var scCfxStyleLabels: ["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter"]
+	readonly property var scCfxStyleIds: ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "jet", "filter", "crush", "low_cut_echo", "mobius_saw", "pitch"]
+	readonly property var scCfxStyleLabels: ["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Jet", "Filter", "Crush", "Low Cut Echo", "Mobius Saw", "Pitch"]
 	function scCfxOverride(type) {
 		return type === "filter" ? scPioneerFxFilter : type === "noise" ? scPioneerFxNoise : type === "echo" ? scPioneerFxEcho
 			: type === "wash" ? scPioneerFxWash : type === "reverb" ? scPioneerFxReverb : "off"
@@ -9040,7 +9046,7 @@ def cfx_override_entry(type_id, label):
 			visible: root.scColorFxAvailable{gate} && !root.scOff("dsp-guards")
 			enabled: root.scCfxPerSweep
 			readonly property var ids: root.scCfxStyleIds
-			values: ["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter"]
+			values: ["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Jet", "Filter", "Crush", "Low Cut Echo", "Mobius Saw", "Pitch"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scCfxOverride("{type_id}")))]
 			onSelected: function(index) {{ if (root.scCfxPerSweep) root.scCall(root.scCfxOverrideKey("{type_id}") + "=" + ids[index]) }}
 		}},"""
@@ -9096,8 +9102,8 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			// With Color FX Button = Per Sweep FX it is not played: greyed out, showing Off; pioneer_fx= is kept.
 			visible: root.scColorFxAvailable && !root.scOff("dsp-guards")
 			enabled: !root.scCfxPerSweep
-			readonly property var ids: ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
-			values: ["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter"]
+			readonly property var ids: root.scCfxStyleIds
+			values: ["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Jet", "Filter", "Crush", "Low Cut Echo", "Mobius Saw", "Pitch"]
 			currentValue: root.scCfxPerSweep ? "Off" : values[Math.max(0, ids.indexOf(root.scPioneerFx))]
 			onSelected: function(index) { if (!root.scCfxPerSweep) root.scCall("pioneerFx=" + ids[index]) }
 		},"""
@@ -9116,7 +9122,7 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			wrapMode: Text.WordWrap
 			color: "#9a9a9a"
 			font.pixelSize: 16
-			text: "Spiral / Pitch Echo / Dub Echo only; stock Beat FX stay in beats"
+			text: "Spiral / Pitch Echo / Dub Echo / Low Cut Echo only; stock Beat FX stay in beats"
 		},
 		EntryBase.ListEntry {
 			text: "PX Delay Time (ms)"
@@ -10266,8 +10272,8 @@ COLOR_FX_TILE = """
 						font: Style.fontH4
 						color: "#b8c0cc"
 					}
-					// The global style, or with Per Sweep FX the selected button's style (Off + the six styles). Off takes two
-					// cells (wide) or the whole row (narrow) so the six effects form even rows of four+two / three+three.
+					// The global style, or with Per Sweep FX the selected button's style (Off + the eleven styles = 12 buttons:
+					// uniform 4x3 grid on wide screens, 3x4 on narrow screens).
 					Flow {
 						id: cfxStyleGrid
 						width: parent.width
@@ -10278,7 +10284,7 @@ COLOR_FX_TILE = """
 							model: scColorFxTile.styleIds.length
 							Rectangle {
 								objectName: "ControlCenter_ColorFx_Style_" + scColorFxTile.styleIds[index]
-								width: index === 0 ? (cfxStyleGrid.columns === 4 ? cfxStyleGrid.cell * 2 + cfxStyleGrid.spacing : cfxStyleGrid.width) : cfxStyleGrid.cell
+								width: cfxStyleGrid.cell
 								height: scCfxPopup.btnH
 								radius: 10
 								readonly property bool chosen: scColorFxTile.shownStyle === scColorFxTile.styleIds[index]
@@ -10292,7 +10298,7 @@ COLOR_FX_TILE = """
 									verticalAlignment: Text.AlignVCenter
 									elide: Text.ElideRight
 									text: root.scT(scColorFxTile.styleLabels[index])
-									font: Style.fontH3
+									font: Style.fontH4
 									color: parent.chosen ? scColorFxTile.selTextColor : "#ffffff"
 								}
 								MouseArea {
@@ -17410,14 +17416,15 @@ def edits(dev: bool):
         ("import QtQuick 2.12", "import QtQuick 2.12\nimport Planck 1.0"),
         ("                readonly property string fxType: fxConfig.channel[modelData].fxType", """                readonly property int scUnit: fxConfig.hasSendStyleEffects ? Number(modelData) : 3 + Math.max(0, Number(String(modelData).replace("Channel", "")) - 1)
                 readonly property var scPxProp: Planck.getProperty("/GUI/Scripted/EngineXFx" + scUnit + "Index")
-                readonly property int scPxIndex: scPxProp && scPxProp.translator && scPxProp.translator.value > 0 ? Math.round(scPxProp.translator.value * 32.0) - 1 : -1
+                readonly property int scPxIndex: scPxProp && scPxProp.translator && scPxProp.translator.value > 0 ? Math.round(scPxProp.translator.value * 64.0) - 1 : -1
                 readonly property var scAllNames: [
                     "ECHO", "ECHO OUT", "SWELL VERB", "DELAY", "FLANGER", "PHASER", "HOLD ECHO",
                     "PING PONG", "RECYCLER", "ROLL", "STUTTER OUT", "RISER", "PITCH DOWN",
                     "SCALE DOWN", "REVERB", "LFO VERB", "REVERB DROP", "REVERSE VERB",
                     "REVERB RISE", "FLANGER (-)", "FLEX GATE", "BEATBREAK", "LFO FILTER",
                     "BACKSPIN", "BRAKE", "CRUSH",
-                    "SPIRAL", "PITCH ECHO", "SLIP ROLL", "DUB ECHO", "SPACE", "JET FLANGER"
+                    "SPIRAL", "PITCH ECHO", "SLIP ROLL", "DUB ECHO", "SPACE", "JET FLANGER",
+                    "CRUSH (PX)", "LOW CUT ECHO", "MOBIUS SAW", "PITCH"
                 ]
                 readonly property string scCustomName: scPxIndex >= 0 && scPxIndex < scAllNames.length ? scAllNames[scPxIndex] : ""
                 readonly property string fxType: scCustomName !== "" ? scCustomName : fxConfig.channel[modelData].fxType"""),

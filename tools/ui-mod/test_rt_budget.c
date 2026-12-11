@@ -151,7 +151,7 @@ int main(void)
                             }
                         }
                     }
-                    int mode = (int)((block / 8) % 7); /* OFF, all selector modes (#195), transitions */
+                    int mode = (int)((block / 8) % (SC_PFX_MAX_MODE + 1)); /* OFF, all Pioneer FX modes, transitions */
                     if (path == 2) {
                         selector.time_ms = ms;
                         sc_pfx_instance_prepare(&selector);

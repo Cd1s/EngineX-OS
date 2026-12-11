@@ -1392,14 +1392,15 @@ class UiModSourceTest(unittest.TestCase):
                 bp.verify_boot_ready_loader(source)
 
     def test_px_selector_maps_before_selecting_stock_carrier(self):
-        for name in ("Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Jet Flanger"):
+        for name in ("Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Jet Flanger",
+                     "Crush", "Low Cut Echo", "Mobius Saw", "Pitch"):
             self.assertIn(name + " (PX)", bp.FX_CONTROLLER)
         qml = bp.FX_CONTROLLER
         selection = qml.split("function scFxAccept(index) {", 1)[1].split("property var scFxMix", 1)[0]
         self.assertLess(selection.index('root.scCall("fxUnit="'), selection.index('djFxView.selectEffect(mode ?'))
         self.assertLess(selection.index("function(reply)"), selection.index('djFxView.selectEffect(mode ?'))
         self.assertIn('scFxStock.indexOf("Flanger")', qml)
-        self.assertIn('index - scFxStock.length + 1 : 0', qml)
+        self.assertIn('pxModes[index - scFxStock.length] || 0', qml)
         self.assertIn('Planck.createProperty(scFxBus + "Plus", false, 3)', qml)
         self.assertIn('ActionTranslatorStateChangeNotifier', qml)
         self.assertIn('scFxReady.translator.state = false', qml)
@@ -1433,8 +1434,10 @@ class UiModSourceTest(unittest.TestCase):
             self.assertIn("ControlSurfaceModules/ControlSurfaceModules/DJFxSelect.qml", edits)
             oled_edits = edits["ControlSurfaceModules/ControlSurfaceModules/DJFxSelect.qml"]
             oled_code = "".join(rep for _, rep in oled_edits)
-            for px_name in ("SPIRAL", "PITCH ECHO", "SLIP ROLL", "DUB ECHO", "SPACE", "JET FLANGER"):
+            for px_name in ("SPIRAL", "PITCH ECHO", "SLIP ROLL", "DUB ECHO", "SPACE", "JET FLANGER",
+                            "CRUSH (PX)", "LOW CUT ECHO", "MOBIUS SAW", "PITCH"):
                 self.assertIn(px_name, oled_code)
+            self.assertIn("* 64.0", oled_code)
             self.assertIn("/GUI/Scripted/EngineXFx", oled_code)
             self.assertIn("scPxIndex < scAllNames.length", oled_code)
         finally:
@@ -19438,7 +19441,7 @@ class ColorFxOptionAAndListEntryLayoutTest(unittest.TestCase):
         self.assertIn('objectName: "ControlCenter_ColorFx_Next"', bp.COLOR_FX_TILE)
         self.assertIn('visible: root.scColorFxAvailable && !root.scOff("dsp-guards")', bp.COLOR_FX_TILE)
         self.assertNotIn('\u25be', bp.COLOR_FX_TILE)
-        self.assertIn('readonly property var scCfxStyleIds: ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]', bp.SERVICES_MAIN)
+        self.assertIn('readonly property var scCfxStyleIds: ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "jet", "filter", "crush", "low_cut_echo", "mobius_saw", "pitch"]', bp.SERVICES_MAIN)
         self.assertIn("readonly property var styleIds: root.scCfxStyleIds", bp.COLOR_FX_TILE)
         self.assertIn("readonly property var slotIds: root.scCfxSlotIds", bp.COLOR_FX_TILE)
 
@@ -19466,9 +19469,9 @@ class ColorFxOptionAAndListEntryLayoutTest(unittest.TestCase):
         self.assertIn('\t\t\t\t\t}\n\t\t\t\t\tText {\n\t\t\t\t\t\tobjectName: "ControlCenter_ColorFx_SlotHint"', popup)  # same level as the Grid
         # The hint explains a single button choice: it is not shown with Per Sweep FX, where every button has its own style.
         self.assertIn('visible: !scColorFxTile.perSweep\n\t\t\t\t\t\twrapMode: Text.WordWrap\n\t\t\t\t\t\ttext: root.scT("Color FX plays on', popup)
-        # The style list is a Flow whose Off cell spans two (wide) or all (narrow) columns: even rows, no orphan cell.
+        # The 12-style Flow (Off + 11 Pioneer FX) lays out uniform cells (4x3 wide, 3x4 narrow).
         self.assertIn('Flow {\n\t\t\t\t\t\tid: cfxStyleGrid', popup)
-        self.assertIn('index === 0 ? (cfxStyleGrid.columns === 4 ? cfxStyleGrid.cell * 2 + cfxStyleGrid.spacing : cfxStyleGrid.width) : cfxStyleGrid.cell', popup)
+        self.assertIn('width: cfxStyleGrid.cell', popup)
         # Braces balance in the whole tile (an unclosed Grid broke ControlCenterTab.qml:537 on the real Engine), and the
         # hint opens at exactly the depth of the slot Grid, i.e. as its sibling inside the popup's Column.
         import re as _re
@@ -19545,7 +19548,7 @@ class ColorFxPerSweepTypeTest(unittest.TestCase):
     Control Center tile and popup, the three ways the deck learns the values (query echo, /api/ui JSON,
     settings.conf), only the Sweep FX buttons each model has, contrast of lit popup buttons, and i18n."""
     TYPES = (("filter", "Filter"), ("noise", "Noise"), ("echo", "Echo"), ("wash", "Wash"), ("reverb", "Reverb"))
-    STYLE_IDS = '["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]'
+    STYLE_IDS = '["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "jet", "filter", "crush", "low_cut_echo", "mobius_saw", "pitch"]'
     SLOT_IDS = '["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"]'
 
     def test_state_defaults_and_parsers(self):
@@ -19604,14 +19607,19 @@ class ColorFxPerSweepTypeTest(unittest.TestCase):
         self._node(self._node_root("JP24") + (
             "const a = require('assert');\n"
             "o.scSetCfxOverride('filter', 'filter'); o.scSetCfxOverride('echo', 'dub_echo');\n"
-            "o.scSetCfxOverride('wash', 'space'); o.scSetCfxOverride('noise', 'off');\n"
-            "o.scSetCfxOverride('reverb', 'jet_flanger');\n"
-            "a.deepStrictEqual(['filter','noise','echo','wash','reverb'].map(t => o.scCfxOverride(t)), ['filter','off','dub_echo','space','off']);\n"
+            "o.scSetCfxOverride('wash', 'space'); o.scSetCfxOverride('noise', 'crush');\n"
+            "o.scSetCfxOverride('reverb', 'low_cut_echo');\n"
+            "a.deepStrictEqual(['filter','noise','echo','wash','reverb'].map(t => o.scCfxOverride(t)), ['filter','crush','dub_echo','space','low_cut_echo']);\n"
+            "o.scSetCfxOverride('noise', 'jet'); a.strictEqual(o.scPioneerFxNoise, 'jet');\n"
+            "o.scSetCfxOverride('wash', 'mobius_saw'); a.strictEqual(o.scPioneerFxWash, 'mobius_saw');\n"
+            "o.scSetCfxOverride('reverb', 'pitch'); a.strictEqual(o.scPioneerFxReverb, 'pitch');\n"
+            "o.scSetCfxOverride('reverb', 'jet_flanger'); a.strictEqual(o.scPioneerFxReverb, 'off');\n"
             "o.scSetCfxOverride('wash', 'global'); a.strictEqual(o.scPioneerFxWash, 'off');\n"
             "o.scSetCfxOverride('noise', 'bogus'); a.strictEqual(o.scPioneerFxNoise, 'off');\n"
             "o.scSetCfxOverride('none', 'spiral'); a.strictEqual(o.scCfxOverride('none'), 'off');\n"
             "a.strictEqual(o.scCfxOverrideKey('reverb'), 'pioneerFxReverb');\n"
-            "a.strictEqual(o.scCfxStyleLabel('pitch_echo'), 'Pitch Echo'); a.strictEqual(o.scCfxStyleLabel('global'), 'Off');\n"
+            "a.strictEqual(o.scCfxStyleLabel('pitch_echo'), 'Pitch Echo'); a.strictEqual(o.scCfxStyleLabel('low_cut_echo'), 'Low Cut Echo');\n"
+            "a.strictEqual(o.scCfxStyleLabel('global'), 'Off');\n"
             "console.log('OK');\n"))
 
     # Sweep FX buttons per model, from the official manuals ("echo" is the stock Dub Echo): board code -> (model, types).
@@ -19693,7 +19701,7 @@ class ColorFxPerSweepTypeTest(unittest.TestCase):
         for t, label in self.TYPES:
             row = pe.split(f'text: "Color FX: {label}"', 1)[1].split("EntryBase.ListEntry", 1)[0]
             self.assertIn("enabled: root.scCfxPerSweep", row)  # visible, greyed out with any other Color FX Button
-            self.assertIn('values: ["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter"]', row)
+            self.assertIn('values: ["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Jet", "Filter", "Crush", "Low Cut Echo", "Mobius Saw", "Pitch"]', row)
             self.assertIn(f'ids.indexOf(root.scCfxOverride("{t}"))', row)
             self.assertIn(f'if (root.scCfxPerSweep) root.scCall(root.scCfxOverrideKey("{t}") + "=" + ids[index])', row)
         self.assertNotIn("Global\"", pe.replace('"Global Color FX Style"', ""))
@@ -19704,7 +19712,8 @@ class ColorFxPerSweepTypeTest(unittest.TestCase):
         glob = pe.split('text: "Global Color FX Style"', 1)[1].split("EntryBase.ListEntry", 1)[0]
         cur = re.search(r"currentValue: (.*)", glob).group(1)
         sel = re.search(r"onSelected: (function\(index\) \{.*\})", glob).group(1)
-        ids = re.search(r"readonly property var ids: (\[.*\])", glob).group(1)
+        self.assertIn("readonly property var ids: root.scCfxStyleIds", glob)
+        ids = re.search(r"readonly property var scCfxStyleIds: (\[.*\])", bp.SERVICES_MAIN).group(1)
         values = re.search(r"values: (\[.*\])", glob).group(1)
         script = (
             "const a = require('assert'); const calls = [];\n"

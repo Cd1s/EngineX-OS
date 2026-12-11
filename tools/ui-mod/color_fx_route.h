@@ -106,10 +106,10 @@ static inline int cfx_override_key(const char *s, const char **value) {
 }
 
 /* Value of pioneer_fx_<type>= -> nibble (= SC_PFX_* style). Anything but one of the pioneer_fx= styles is off:
- * "off", empty, a typo, and "global" (the value earlier test builds wrote). Jet Flanger is selector-only. */
+ * "off", empty, a typo, and "global" (the value earlier test builds wrote). */
 static inline unsigned cfx_parse_override(const char *s) {
     int style = sc_pioneer_fx_parse(s);
-    return style > SC_PFX_OFF && style <= SC_PFX_FILTER && style != SC_PFX_FLANGER ? (unsigned)style : 0u;
+    return style > SC_PFX_OFF && style <= SC_PFX_MAX_MODE ? (unsigned)style : 0u;
 }
 
 static inline unsigned cfx_override_get(unsigned word, int type) {
@@ -117,7 +117,7 @@ static inline unsigned cfx_override_get(unsigned word, int type) {
 }
 
 static inline unsigned cfx_override_set(unsigned word, int type, unsigned style) {
-    if (!cfx_type_overridable(type) || style > SC_PFX_FILTER || style == SC_PFX_FLANGER) return word;
+    if (!cfx_type_overridable(type) || style > (unsigned)SC_PFX_MAX_MODE) return word;
     unsigned shift = 4u * (unsigned)type;
     return (word & ~(15u << shift)) | (style << shift);
 }

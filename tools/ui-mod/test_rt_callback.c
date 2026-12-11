@@ -229,10 +229,10 @@ int main(int argc, char **argv) {
     cfx_process_original = (void *)fake_cfx_process;
     cfx_control.node = cfx_nodes; cfx_control.spare = cfx_nodes + 1;
     unsigned cfx_overrides_mix = 0;
-    cfx_overrides_mix = cfx_override_line(cfx_overrides_mix, "pioneer_fx_filter=filter");
-    cfx_overrides_mix = cfx_override_line(cfx_overrides_mix, "pioneer_fx_echo=dub_echo");
-    cfx_overrides_mix = cfx_override_line(cfx_overrides_mix, "pioneer_fx_wash=slip_roll");
-    cfx_overrides_mix = cfx_override_line(cfx_overrides_mix, "pioneer_fx_noise=off");
+    cfx_overrides_mix = cfx_override_line(cfx_overrides_mix, "pioneer_fx_filter=crush");
+    cfx_overrides_mix = cfx_override_line(cfx_overrides_mix, "pioneer_fx_echo=low_cut_echo");
+    cfx_overrides_mix = cfx_override_line(cfx_overrides_mix, "pioneer_fx_wash=mobius_saw");
+    cfx_overrides_mix = cfx_override_line(cfx_overrides_mix, "pioneer_fx_noise=pitch");
 
     static const int sizes[] = {64, 225, 256, MAX_FRAMES};
     enum { SIZES = sizeof sizes / sizeof *sizes, LAYOUTS = 3, BLOCKS = 700, PASSES = 4 };
@@ -262,7 +262,7 @@ int main(int argc, char **argv) {
                     static const char *const sweep[] = {NULL, "Filter", "Dub Echo", "Wash", "Noise"};
                     cfx_control_type(sweep[block / 32 % 5]);
                     hook_cfx_value(&cfx_control, block / 16 % 3 ? 0.95f : 0.5f);
-                    __atomic_store_n(&cfx_style, (int)(block / 64 % 6), __ATOMIC_RELAXED);
+                    __atomic_store_n(&cfx_style, (int)(block / 32 % (SC_PFX_MAX_MODE + 1)), __ATOMIC_RELAXED);
                     __atomic_store_n(&cfx_overrides, block / 256 % 2 ? cfx_overrides_mix : 0u, __ATOMIC_RELAXED);
                     __atomic_store_n(&cfx_slot, block / 128 % 2 ? CFX_SLOT_PER_SWEEP : CFX_SLOT_ALL, __ATOMIC_RELAXED);
                     sc_pfx_instance_prepare(&cfx_channels[0].dsp);

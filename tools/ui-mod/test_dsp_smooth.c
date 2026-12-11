@@ -998,6 +998,92 @@ static void test_pioneer_fx(void)
     }
 }
 
+/* Crush, Low Cut Echo, Mobius Saw, and Pitch parsing, audio character, NaN immunity, and mono safety. */
+static void test_pioneer_extended_fx(void)
+{
+    CHECK(sc_pioneer_fx_parse("jet") == SC_PFX_FLANGER);
+    CHECK(sc_pioneer_fx_parse("crush") == SC_PFX_CRUSH);
+    CHECK(sc_pioneer_fx_parse("low_cut_echo") == SC_PFX_LOW_CUT_ECHO);
+    CHECK(sc_pioneer_fx_parse("mobius_saw") == SC_PFX_MOBIUS_SAW);
+    CHECK(sc_pioneer_fx_parse("pitch") == SC_PFX_PITCH);
+    CHECK(sc_pioneer_fx_parse("flanger") == SC_PFX_OFF);
+
+    static struct sc_pioneer_fx fx;
+    static const int ext_modes[] = { SC_PFX_CRUSH, SC_PFX_LOW_CUT_ECHO, SC_PFX_MOBIUS_SAW, SC_PFX_PITCH };
+    for (unsigned mi = 0; mi < 4; ++mi) {
+        int mode = ext_modes[mi];
+        memset(&fx, 0, sizeof fx);
+        fx.controlled = 1;
+        fx.time = 0.8f;
+        fx.parameter = 0.6f;
+        float bl[256], br[256];
+        double energy = 0.0;
+        for (int b = 0; b < 16; ++b) {
+            for (int i = 0; i < 256; ++i) {
+                float s = 0.4f * sinf(6.2831853f * 440.0f * (float)(b * 256 + i) / 48000.0f);
+                bl[i] = s; br[i] = -s;
+            }
+            sc_pioneer_fx_planar(&fx, bl, br, 256, mode);
+            for (int i = 0; i < 256; ++i) {
+                CHECK(isfinite(bl[i]) && isfinite(br[i]));
+                CHECK(fabsf(bl[i]) <= 4.0f && fabsf(br[i]) <= 4.0f);
+                energy += (double)(bl[i] * bl[i] + br[i] * br[i]);
+            }
+        }
+        CHECK(energy > 0.5);
+        bl[0] = NAN; bl[1] = INFINITY; bl[2] = -INFINITY; bl[3] = 3.0e38f;
+        br[0] = -INFINITY; br[1] = NAN; br[2] = 3.0e38f; br[3] = INFINITY;
+        sc_pioneer_fx_planar(&fx, bl, br, 256, mode);
+        for (int i = 0; i < 256; ++i) CHECK(isfinite(bl[i]) && isfinite(br[i]));
+        for (int i = 0; i < 64; ++i) bl[i] = 0.25f;
+        sc_pioneer_fx_planar(&fx, bl, NULL, 64, mode);
+        for (int i = 0; i < 64; ++i) CHECK(isfinite(bl[i]));
+    }
+
+    double lce_bass = 0.0, lce_high = 0.0;
+    for (int test_hi = 0; test_hi < 2; ++test_hi) {
+        memset(&fx, 0, sizeof fx);
+        fx.controlled = 1; fx.time = 0.2f; fx.parameter = 0.7f;
+        float hz = test_hi ? 2000.0f : 60.0f;
+        for (unsigned n = 0; n < 48000; ++n) {
+            float l = (n < 12000) ? 0.5f * sinf(6.2831853f * hz * (float)n / 48000.0f) : 0.0f;
+            float r = l;
+            sc_pioneer_fx_planar(&fx, &l, &r, 1, SC_PFX_LOW_CUT_ECHO);
+            if (n >= 14000) {
+                if (test_hi) lce_high += (double)l * l;
+                else lce_bass += (double)l * l;
+            }
+        }
+    }
+    CHECK(lce_high > lce_bass * 8.0);
+
+    memset(&fx, 0, sizeof fx);
+    fx.controlled = 1; fx.time = 0.5f; fx.parameter = 0.7f;
+    double mob_e = 0.0;
+    for (unsigned n = 0; n < 4096; ++n) {
+        float l = 0.0f, r = 0.0f;
+        sc_pioneer_fx_planar(&fx, &l, &r, 1, SC_PFX_MOBIUS_SAW);
+        mob_e += (double)(l * l + r * r);
+    }
+    CHECK(mob_e > 1.0);
+
+    unsigned zc_down = 0, zc_up = 0;
+    for (int up = 0; up < 2; ++up) {
+        memset(&fx, 0, sizeof fx);
+        fx.controlled = 1; fx.time = up ? 1.0f : 0.0f; fx.parameter = 0.5f;
+        float prev = 0.0f;
+        for (unsigned n = 0; n < 24000; ++n) {
+            float l = 0.5f * sinf(6.2831853f * 440.0f * (float)n / 48000.0f), r = l;
+            sc_pioneer_fx_planar(&fx, &l, &r, 1, SC_PFX_PITCH);
+            if (n >= 4000 && ((prev <= 0.0f && l > 0.0f) || (prev >= 0.0f && l < 0.0f))) {
+                if (up) ++zc_up; else ++zc_down;
+            }
+            prev = l;
+        }
+    }
+    CHECK(zc_up > zc_down * 3);
+}
+
 /* Color FX Button = Per Sweep FX (color_fx_slot=per_sweep, pioneer_fx_<type>=, color_fx_route.h). */
 
 /* The routing before Per Sweep FX, kept verbatim as the reference: with any Color FX Button but per_sweep the
@@ -1065,7 +1151,7 @@ static void test_color_fx_route(void)
     for (unsigned i = 0; i < sizeof unrelated / sizeof *unrelated; i++) w = cfx_override_line(w, unrelated[i]);
     CHECK(w == 0u && !cfx_overrides_play(w));
 
-    /* 2. parsing: off and the six styles; anything else is off, the old "global" value included */
+    /* 2. parsing: off and all eleven styles; anything else is off, the old "global" value included */
     CHECK(cfx_parse_override("global") == SC_PFX_OFF);
     CHECK(cfx_parse_override("") == SC_PFX_OFF && cfx_parse_override(NULL) == SC_PFX_OFF);
     CHECK(cfx_parse_override("bogus") == SC_PFX_OFF);
@@ -1075,8 +1161,13 @@ static void test_color_fx_route(void)
     CHECK(cfx_parse_override("slip_roll") == SC_PFX_SLIP_ROLL);
     CHECK(cfx_parse_override("dub_echo\n") == SC_PFX_DUB_ECHO);
     CHECK(cfx_parse_override("space") == SC_PFX_SPACE);
+    CHECK(cfx_parse_override("jet") == SC_PFX_FLANGER);
     CHECK(cfx_parse_override("filter") == SC_PFX_FILTER);
-    CHECK(cfx_parse_override("6") == SC_PFX_OFF && cfx_parse_override("jet_flanger") == SC_PFX_OFF); /* selector-only */
+    CHECK(cfx_parse_override("crush") == SC_PFX_CRUSH);
+    CHECK(cfx_parse_override("low_cut_echo") == SC_PFX_LOW_CUT_ECHO);
+    CHECK(cfx_parse_override("mobius_saw") == SC_PFX_MOBIUS_SAW);
+    CHECK(cfx_parse_override("pitch") == SC_PFX_PITCH);
+    CHECK(cfx_parse_override("flanger") == SC_PFX_OFF && cfx_parse_override("jet_flanger") == SC_PFX_OFF);
     w = 0;
     w = cfx_override_line(w, "pioneer_fx_filter=filter\n");
     w = cfx_override_line(w, "pioneer_fx_echo=dub_echo\n");
@@ -1094,10 +1185,11 @@ static void test_color_fx_route(void)
     /* the last line for a key wins; the old global clears it */
     CHECK(cfx_override_line(w, "pioneer_fx_filter=global\n") == cfx_override_set(w, CFX_TYPE_FILTER, 0u));
     CHECK(cfx_override_set(w, CFX_TYPE_NONE, 3u) == w && cfx_override_set(w, CFX_TYPE_FILTER, 99u) == w);
-    CHECK(cfx_override_set(w, CFX_TYPE_FILTER, SC_PFX_FLANGER) == w);
+    CHECK(cfx_override_get(cfx_override_set(w, CFX_TYPE_FILTER, SC_PFX_FLANGER), CFX_TYPE_FILTER) == SC_PFX_FLANGER);
+    CHECK(cfx_override_get(cfx_override_set(w, CFX_TYPE_ECHO, SC_PFX_PITCH), CFX_TYPE_ECHO) == SC_PFX_PITCH);
 
     /* 3. per_sweep: each button its own style, the global style ignored, unset = off, None and unknown stock */
-    for (int style = SC_PFX_OFF; style <= SC_PFX_FILTER; style++) {
+    for (int style = SC_PFX_OFF; style <= SC_PFX_MAX_MODE; style++) {
         CHECK(cfx_type_style(style, CFX_SLOT_PER_SWEEP, w, CFX_TYPE_FILTER) == SC_PFX_FILTER);
         CHECK(cfx_type_style(style, CFX_SLOT_PER_SWEEP, w, CFX_TYPE_ECHO) == SC_PFX_DUB_ECHO);
         CHECK(cfx_type_style(style, CFX_SLOT_PER_SWEEP, w, CFX_TYPE_WASH) == SC_PFX_SPACE);
@@ -1227,6 +1319,7 @@ int main(void)
     test_auto_gain();
     test_auto_gain_pumping();
     test_pioneer_fx();
+    test_pioneer_extended_fx();
     test_slip_roll_seam();
     test_color_fx_route();
     test_color_fx_two_channels();

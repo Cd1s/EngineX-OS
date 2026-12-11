@@ -852,6 +852,68 @@ func TestUISettingsQoLFXAndStreamingSort(t *testing.T) {
 	}
 }
 
+func TestUISettingsExtendedColorFXModes(t *testing.T) {
+	dir := t.TempDir()
+	token := "secret-code"
+	cfg := Config{AccessToken: token, UIDir: dir, StateDir: t.TempDir()}
+	srv := httptest.NewServer(New(cfg, nil))
+	defer srv.Close()
+
+	client := srv.Client()
+	for _, mode := range []string{"jet", "crush", "low_cut_echo", "mobius_saw", "pitch"} {
+		req, _ := http.NewRequest("POST", srv.URL+"/api/ui?pioneerFx="+mode+"&pioneerFxFilter="+mode, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got uiSettings
+		_ = json.NewDecoder(resp.Body).Decode(&got)
+		resp.Body.Close()
+		if resp.StatusCode != 200 || got.PioneerFx != mode || got.PioneerFxFilter != mode {
+			t.Fatalf("mode=%q: status=%d got pioneerFx=%q filter=%q", mode, resp.StatusCode, got.PioneerFx, got.PioneerFxFilter)
+		}
+	}
+
+	req, _ := http.NewRequest("POST", srv.URL+"/api/ui?colorFxSlot=per_sweep&pioneerFxNoise=crush&pioneerFxEcho=low_cut_echo&pioneerFxWash=mobius_saw&pioneerFxReverb=pitch&pioneerFxFilter=jet", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("per_sweep override update returned %d", resp.StatusCode)
+	}
+
+	srv2 := httptest.NewServer(New(cfg, nil))
+	defer srv2.Close()
+	req2, _ := http.NewRequest("GET", srv2.URL+"/api/ui", nil)
+	req2.Header.Set("Authorization", "Bearer "+token)
+	resp2, err := client.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp2.Body.Close()
+	var reloaded uiSettings
+	_ = json.NewDecoder(resp2.Body).Decode(&reloaded)
+	if reloaded.ColorFxSlot != "per_sweep" || reloaded.PioneerFxFilter != "jet" || reloaded.PioneerFxNoise != "crush" ||
+		reloaded.PioneerFxEcho != "low_cut_echo" || reloaded.PioneerFxWash != "mobius_saw" || reloaded.PioneerFxReverb != "pitch" {
+		t.Fatalf("reloaded overrides mismatch: %+v", reloaded)
+	}
+
+	badReq, _ := http.NewRequest("POST", srv.URL+"/api/ui?pioneerFx=jet_flanger", nil)
+	badReq.Header.Set("Authorization", "Bearer "+token)
+	badResp, err := client.Do(badReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badResp.Body.Close()
+	if badResp.StatusCode != 400 {
+		t.Fatalf("expected 400 for removed jet_flanger spelling, got %d", badResp.StatusCode)
+	}
+}
+
 func TestUIStatusDigestFollowsTheBody(t *testing.T) {
 	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
 	srv := httptest.NewServer(s)

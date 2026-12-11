@@ -796,6 +796,29 @@ int main(void) {
         assert(max_peak <= 1.0f && max_step < 0.08f && !cfx_channels[0].dsp.current && !cfx_channels[0].dsp_post);
         cfx_process_original = (void *)stock_process;
         knob(0, 0.50f); settles(0);
+        // 5k. Extended Pioneer DJM/rekordbox FX (Jet, Crush, Low Cut Echo, Mobius Saw, Pitch) in pre/post hooks and per_sweep.
+        assert(cfx_is_post(SC_PFX_LOW_CUT_ECHO) == 1);
+        assert(cfx_is_post(SC_PFX_FLANGER) == 0 && cfx_is_post(SC_PFX_CRUSH) == 0 &&
+               cfx_is_post(SC_PFX_MOBIUS_SAW) == 0 && cfx_is_post(SC_PFX_PITCH) == 0);
+        assert(cfx_parse_override("jet") == SC_PFX_FLANGER && cfx_parse_override("crush") == SC_PFX_CRUSH &&
+               cfx_parse_override("low_cut_echo") == SC_PFX_LOW_CUT_ECHO &&
+               cfx_parse_override("mobius_saw") == SC_PFX_MOBIUS_SAW &&
+               cfx_parse_override("pitch") == SC_PFX_PITCH);
+        assert(cfx_parse_override("flanger") == SC_PFX_OFF);
+        {
+            static const int new_cfx[5] = {SC_PFX_FLANGER, SC_PFX_CRUSH, SC_PFX_LOW_CUT_ECHO, SC_PFX_MOBIUS_SAW, SC_PFX_PITCH};
+            __atomic_store_n(&cfx_overrides, 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&cfx_slot, CFX_SLOT_ALL, __ATOMIC_RELEASE);
+            for (int k = 0; k < 5; ++k) {
+                __atomic_store_n(&cfx_style, new_cfx[k], __ATOMIC_RELEASE);
+                set_ctrl_type(0, "Filter"); knob(0, 0.85f);
+                prepare();
+                void *target_node = cfx_is_post(new_cfx[k]) ? ctl[0].spare : ctl[0].node;
+                assert(!run(target_node, 16).stock && cfx_channels[0].dsp.mode == new_cfx[k]);
+                set_ctrl_type(0, "None"); knob(0, 0.50f); settles(0); prepare();
+            }
+            __atomic_store_n(&cfx_style, SC_PFX_OFF, __ATOMIC_RELEASE);
+        }
         set_ctrl_type(0, NULL); set_ctrl_type(1, NULL);
         knob(1, 0.50f); settles(1);
         __atomic_store_n(&cfx_overrides, 0u, __ATOMIC_RELEASE);
