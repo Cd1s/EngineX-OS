@@ -253,6 +253,7 @@ func (s *Server) shadowComposeDisplay(role string, now time.Time, lines ...[]int
 			continue
 		}
 		d, _ := s.peerDisplayDeck(p, deck, now)
+		d.emptyPeer = p.emptyConsoleLane()
 		d.Player, d.Model = 0, "" // only a console's Line In lane uses them
 		out = append(out, d)
 	}
@@ -1205,18 +1206,23 @@ func (s *Server) currentShadowDisplay(r *http.Request) (*shadowDisplayEntry, dec
 		return nil, deckState{}
 	}
 	s.shadow.mu.Lock()
+	hasConsole := len(s.shadow.consoleDecks) > 0
 	peers := make(map[int]peerDeck, len(s.shadow.peerDecks))
 	for n, p := range s.shadow.peerDecks {
 		peers[n] = p
 	}
 	s.shadow.mu.Unlock()
-	p, ok := placeDisplayPeers(peers, role, time.Now())[deck]
-	if !ok { // a CDJ: only a deck on the display path has assets
+	now := time.Now()
+	p, ok := placeDisplayPeers(peers, role, now)[deck]
+	// A present empty peer is not necessarily the owner. Engine/auto also omit
+	// stale players sooner than display mode; consult the actual composed lane.
+	if !ok || hasConsole && s.shadow.askConsole.Load() && (p.emptyConsoleLane() ||
+		v.ShadowMode != "cdj" && (p.Stale || now.Sub(p.at) >= 2*time.Second)) {
 		// Compose and HTTP use the same placement, including peer priority and
 		// exact current track keys. An old CDJ URL cannot read a different song.
-		for _, d := range s.shadowCompose(role, time.Now(), lines) {
+		for _, d := range s.shadowComposeMode(v.ShadowMode, role, now, lines) {
 			if d.Deck == deck && d.Key == key && d.DisplayOnly && !d.MetadataOnly && d.Console > 0 { // a console's deck on this player
-				return s.consoleDeckEntry(d.Console, time.Now()), d
+				return s.consoleDeckEntry(d.Console, key, now), d
 			}
 			if d.Deck == deck && d.Key == key && d.DisplayOnly && !d.MetadataOnly {
 				c := &s.shadow.display

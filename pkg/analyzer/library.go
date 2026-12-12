@@ -80,37 +80,9 @@ func (l *Library) Import(ctx context.Context, in Import) (int64, error) {
 		len(r.Overview) != OverviewEntries || len(r.Beatgrid) < 2 {
 		return 0, errors.New("library: incomplete analysis")
 	}
-	if in.Playlist == "" {
-		return 0, errors.New("library: playlist is required")
-	}
-	p, err := filepath.EvalSymlinks(in.Path)
+	p, enginePath, st, err := l.importFile(in)
 	if err != nil {
 		return 0, err
-	}
-	p, err = filepath.Abs(p)
-	if err != nil {
-		return 0, err
-	}
-	root, err := filepath.EvalSymlinks(l.root)
-	if err != nil {
-		return 0, err
-	}
-	rel, err := filepath.Rel(root, p)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return 0, errors.New("library: audio must reside on the same SD volume")
-	}
-	// Engine resolves Track.path from Engine Library, not the volume root.
-	engineRel, err := filepath.Rel(filepath.Join(root, "Engine Library"), p)
-	if err != nil {
-		return 0, err
-	}
-	enginePath := filepath.ToSlash(engineRel)
-	st, err := os.Stat(p)
-	if err != nil {
-		return 0, err
-	}
-	if !st.Mode().IsRegular() {
-		return 0, errors.New("library: audio is not a regular file")
 	}
 	track, overview, beats, err := PerformanceBlobs(r)
 	if err != nil {
@@ -165,43 +137,7 @@ func (l *Library) Import(ctx context.Context, in Import) (int64, error) {
 			return 0, err
 		}
 	}
-	var listID int64
-	err = tx.QueryRowContext(ctx, "SELECT id FROM Playlist WHERE title=? AND parentListId=0", in.Playlist).Scan(&listID)
-	if errors.Is(err, sql.ErrNoRows) {
-		// Original BEFORE/AFTER INSERT triggers splice the new list at the tail.
-		rr, e := tx.ExecContext(ctx, `INSERT INTO Playlist(title,parentListId,isPersisted,nextListId,isExplicitlyExported,lastEditTime) VALUES(?,0,1,0,1,strftime('%s'))`, in.Playlist)
-		if e != nil {
-			return 0, e
-		}
-		listID, err = rr.LastInsertId()
-	}
-	if err != nil {
-		return 0, err
-	}
-	var exists int
-	err = tx.QueryRowContext(ctx, "SELECT count(*) FROM PlaylistEntity WHERE listId=? AND trackId=? AND databaseUuid=?", listID, id, l.uuid).Scan(&exists)
-	if err != nil {
-		return 0, err
-	}
-	if exists == 0 {
-		rr, e := tx.ExecContext(ctx, "INSERT INTO PlaylistEntity(listId,trackId,databaseUuid,nextEntityId,membershipReference) VALUES(?,?,?,0,0)", listID, id, l.uuid)
-		if e != nil {
-			return 0, e
-		}
-		entityID, e := rr.LastInsertId()
-		if e != nil {
-			return 0, e
-		}
-		// A list is a singly linked chain ending at nextEntityId=0 (or NULL in some
-		// databases). Link exactly one tail, the newest, even in a damaged list (#34).
-		if _, err = tx.ExecContext(ctx, "UPDATE PlaylistEntity SET nextEntityId=? WHERE id=(SELECT max(id) FROM PlaylistEntity WHERE listId=? AND coalesce(nextEntityId,0)=0 AND id<>?)", entityID, listID, entityID); err != nil {
-			return 0, err
-		}
-	}
-	if err = tx.Commit(); err != nil {
-		return 0, err
-	}
-	return id, nil
+	return l.finishImport(ctx, tx, id, in.Playlist)
 }
 
 func qCompress(raw []byte) ([]byte, error) {

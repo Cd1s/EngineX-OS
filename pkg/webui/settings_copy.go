@@ -13,10 +13,10 @@ import (
 )
 
 var copyUIBools = []string{
-	"engineLighting", "autoAnalyze", "masterLimiter", "autoGain",
+	"engineLighting", "autoAnalyze", "masterLimiter", "autoGain", "aiBeatgrid",
 	"fourDeckWaveform", "pairedView", "prolinkWaveform", "upfaderEcho",
 	"browserDualColumn", "tracklistWaveform", "cueCountdown", "swapLoopOrder",
-	"stemsEqMode", "beatJumpPads", "sdHighSpeed", "rollHideTriplets",
+	"stemsEqMode", "hotCueParameterStems", "beatJumpPads", "fineTempoMode", "sdHighSpeed", "rollHideTriplets",
 }
 
 var copyUIEnums = map[string][]string{
@@ -26,6 +26,8 @@ var copyUIEnums = map[string][]string{
 	"stemsTarget":    uiStemsTargets,
 	"streamSortRole": uiStreamSortRoles, "streamSortOrder": uiStreamSortOrders,
 	"pioneerFx": uiPioneerFxModes, "colorFxSlot": uiColorFxSlots, "fxTimeMode": uiFxTimeModes,
+	"pioneerFxFilter": uiPioneerFxOverrides, "pioneerFxEcho": uiPioneerFxOverrides, "pioneerFxWash": uiPioneerFxOverrides,
+	"pioneerFxNoise": uiPioneerFxOverrides, "pioneerFxReverb": uiPioneerFxOverrides,
 	"deckBarAction": uiDeckBarActions,
 }
 
@@ -39,12 +41,13 @@ var copyUILists = map[string]struct {
 }
 
 var copyUINumbers = map[string]func(float64) bool{
-	"playhead":      validPlayhead,
-	"bpmDecimals":   func(n float64) bool { return n == 1 || n == 2 },
-	"syncGuardPct":  func(n float64) bool { return n == float64(int(n)) && slices.Contains(uiSyncGuardPcts, int(n)) },
-	"ledBrightness": func(n float64) bool { return n == float64(int(n)) && n >= 20 && n <= 100 },
-	"uiScale":       func(n float64) bool { return n == float64(int(n)) && slices.Contains(uiUIScales, int(n)) },
-	"fxTimeMs":      func(n float64) bool { return n == float64(int(n)) && n >= 10 && n <= 4000 },
+	"playhead":       validPlayhead,
+	"bpmDecimals":    func(n float64) bool { return n == 1 || n == 2 },
+	"syncGuardPct":   func(n float64) bool { return n == float64(int(n)) && slices.Contains(uiSyncGuardPcts, int(n)) },
+	"ledBrightness":  func(n float64) bool { return n == float64(int(n)) && n >= 20 && n <= 100 },
+	"uiScale":        func(n float64) bool { return n == float64(int(n)) && slices.Contains(uiUIScales, int(n)) },
+	"fxTimeMs":       func(n float64) bool { return n == float64(int(n)) && n >= 10 && n <= 4000 },
+	"fineTempoRange": func(n float64) bool { return n == float64(int(n)) && slices.Contains(uiFineTempoRanges, int(n)) },
 }
 
 func copyUIAllowed(key string) bool {
@@ -67,18 +70,26 @@ func copyUIExport(v uiSettings) map[string]json.RawMessage {
 			delete(all, key)
 		}
 	}
+	if string(all["fineTempoRange"]) == "0" {
+		delete(all, "fineTempoRange")
+	}
 	return all
 }
 
 func copyUISupported(key, board string) bool {
 	c := boardCapabilities(board)
 	switch key {
-	case "upfaderEcho", "pioneerFx", "colorFxSlot", "fxTimeMode", "fxTimeMs":
+	case "upfaderEcho", "pioneerFx", "colorFxSlot", "fxTimeMode", "fxTimeMs",
+		"pioneerFxFilter", "pioneerFxEcho", "pioneerFxWash", "pioneerFxNoise", "pioneerFxReverb":
 		return c.Mixer
 	case "stemsEqMode":
 		return c.StemsEq
+	case "hotCueParameterStems":
+		return c.ParameterButtons
 	case "beatJumpPads":
 		return true // Mixstream's on-screen bank; every other board's Shift + LOOP pad mode
+	case "fineTempoMode", "fineTempoRange":
+		return c.BeatJumpPads
 	case "pairedView":
 		return playerBoards[board]
 	case "fourDeckWaveform", "shadowMode":

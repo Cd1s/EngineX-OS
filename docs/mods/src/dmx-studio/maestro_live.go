@@ -1,3 +1,5 @@
+//go:build !officialhelper
+
 // Manual controls use Maestro's OSC input.
 // The sending deck owns the temporary cue override and the blackout release timer.
 package dmxstudio
@@ -5,7 +7,6 @@ package dmxstudio
 import (
 	"fmt"
 	"maps"
-	"path/filepath"
 	"slices"
 	"time"
 
@@ -99,18 +100,15 @@ func (m *maestro) writeLive(packet []byte) error {
 }
 
 // A show takeover gates automatic output even after closing the panel or restarting the helper.
-func (m *maestro) setTakeover(id string) error {
-	if id != m.takeoverID {
-		if err := modkit.SaveJSON(filepath.Join(m.dimmer.state, "manual-show.json"), id); err != nil {
-			return err
-		}
-	}
+func (m *maestro) applyTakeover(id string) {
 	m.takeoverID, m.takeoverError, m.pendingShow = id, "", ""
 	m.takeoverAt, m.takeoverCueAt = time.Time{}, time.Time{}
-	return nil
 }
 
 func (m *maestro) chooseLiveShow(id string) error {
+	if m.storage.pending == "manual-show.json" {
+		return modkit.Bad("Wait for the show selection to save")
+	}
 	if m.socket == nil || !m.catalog.Reachable || !planUUID.MatchString(id) {
 		return modkit.Bad("Connect Maestro and enable OSC first")
 	}
@@ -145,7 +143,7 @@ func (m *maestro) failTakeover(message string) {
 // Wait for fresh selection feedback before starting cue one. Never send the
 // cue against the preceding show or repeatedly restart an automatic show.
 func (m *maestro) tickTakeover(now time.Time) {
-	if m.takeoverAt.IsZero() {
+	if m.takeoverAt.IsZero() || m.storage.pending == "manual-show.json" {
 		return
 	}
 	if now.Sub(m.takeoverAt) > 10*time.Second {
@@ -174,8 +172,20 @@ func (m *maestro) tickTakeover(now time.Time) {
 			}
 		}
 		if firstOrAdvanced {
-			if err := m.setTakeover(m.pendingShow); err != nil {
-				m.failTakeover(err.Error())
+			if m.pendingShow == m.takeoverID {
+				m.applyTakeover(m.pendingShow)
+			} else if m.storage.pending == "" {
+				id := m.pendingShow
+				_, err := m.queueState("manual-show.json", id, func(err error) {
+					if err != nil {
+						m.failTakeover(err.Error())
+						return
+					}
+					m.applyTakeover(id)
+				})
+				if err != nil {
+					m.failTakeover(err.Error())
+				}
 			}
 		}
 	}
@@ -186,17 +196,17 @@ func (c maestroSettings) controllerKey() string {
 }
 
 // Editing the shortlist is a local preference; it never sends a lighting command.
-func (m *maestro) editFavorite(req map[string]any) error {
+func (m *maestro) editFavorite(req map[string]any) (<-chan error, error) {
 	id, _ := req["showId"].(string)
 	key, _ := req["controller"].(string)
 	on, ok := req["on"].(bool)
 	if !ok || key != m.cfg.controllerKey() || !m.catalog.Reachable || !planUUID.MatchString(id) ||
 		!slices.ContainsFunc(m.catalog.Shows, func(s catalogShow) bool { return s.ID == id }) {
-		return modkit.Bad("Refresh the show list and select the favorite again")
+		return nil, modkit.Bad("Refresh the show list and select the favorite again")
 	}
 	current := m.favorites[key]
 	if slices.Contains(current, id) == on {
-		return nil
+		return nil, nil
 	}
 	next := maps.Clone(m.favorites)
 	if next == nil {
@@ -213,11 +223,14 @@ func (m *maestro) editFavorite(req map[string]any) error {
 	} else {
 		next[key] = ids
 	}
-	if err := modkit.SaveJSON(filepath.Join(m.dimmer.state, "favorite-shows.json"), next); err != nil {
-		return err
+	if !validFavorites(next) {
+		return nil, modkit.Bad("Too many saved Maestro favorites")
 	}
-	m.favorites = next
-	return nil
+	return m.queueState("favorite-shows.json", next, func(err error) {
+		if err == nil {
+			m.favorites = next
+		}
+	})
 }
 
 func (m *maestro) liveAction(req map[string]any) error {
@@ -228,25 +241,12 @@ func (m *maestro) liveAction(req map[string]any) error {
 	var packet []byte
 	override := false
 	switch control {
-	case "favorite":
-		return m.editFavorite(req)
 	case "show":
 		if key, present := req["controller"]; present && key != m.cfg.controllerKey() {
 			return modkit.Bad("The connected Maestro has changed. Select the show again")
 		}
 		id, _ := req["showId"].(string)
 		return m.chooseLiveShow(id)
-	case "follow":
-		if m.takeoverID != "" || m.pendingShow != "" {
-			if err := m.setTakeover(""); err != nil {
-				return err
-			}
-			if beat, valid := m.phase(time.Now()); valid && m.cfg.Phrase > 0 {
-				m.boundary = int((beat+float64(m.cfg.LeadMS)/1000*m.bpm/60)/float64(m.cfg.Phrase)) - 1
-			}
-		}
-		m.resumeFollow()
-		return nil
 	case "cue":
 		limit := 128 // OSC-only panels have no catalogue to supply a cue count.
 		if show, present := req["showId"]; present {

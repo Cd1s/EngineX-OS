@@ -285,10 +285,6 @@ QtObject {
             assert js("maestroPane.playing.energy === 30")
             assert js("maestroPane.beatsLeft >= 1 && maestroPane.beatsLeft <= 16")
             assert js("maestroPane.energyColor(0).b > maestroPane.energyColor(0).r && maestroPane.energyColor(100).r > maestroPane.energyColor(100).b")
-            js("maestroPane.dimSet(2, 70)")
-            wait_for("maestroPane.dimGroups.length === 3 && maestroPane.dimGroups[1].percent === 70 && maestroPane.dimGroups[2].fixtures === 0")
-            assert FakeMaestro.fixtures["par1"][0]["staticValue"]["value"] == 179
-            assert FakeMaestro.fixtures["shark"][0]["staticValue"]["value"] == 60
             js("maestroPane.globalSet(80)")
             wait_for("root.state.maestro.dim.global === 80")
             assert rx.recv(256) == b"/global/brightness\0\0,f\0\0" + struct.pack(">f", 0.8)
@@ -329,14 +325,14 @@ QtObject {
             js("maestroPane.settingUp = false")
             js("maestroPane.command({action:'maestroStop'})")
             wait_for("!root.state.maestro.armed")
-        view.close()
-        # Qt retains a pointer to this byte buffer across both views.
-        rcc = qrc_pack.from_directory(STANDINS / "qrc")
-        assert QResource.registerResourceData(rcc), "stand-in resources not registered"
-        check_native(app, tmp, manifest["version"])
-        if private_skin:
-            check_live_shortcut(app, tmp, fake.server_port)
-        assert QResource.unregisterResourceData(rcc)
+            view.close()
+            # Qt retains a pointer to this byte buffer across both views.
+            rcc = qrc_pack.from_directory(STANDINS / "qrc")
+            assert QResource.registerResourceData(rcc), "stand-in resources not registered"
+            check_native(app, tmp, manifest["version"])
+            if private_skin:
+                check_live_shortcut(app, tmp, fake.server_port)
+            assert QResource.unregisterResourceData(rcc)
     finally:
         helper.terminate()
         helper.wait(timeout=5)

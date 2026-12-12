@@ -1,3 +1,5 @@
+//go:build !officialhelper
+
 package dmxstudio
 
 import (
@@ -106,6 +108,7 @@ func TestLiveControllerPacketsAndHoldRelease(t *testing.T) {
 		{"next", map[string]any{}, oscMessage("/show/cue/next")},
 		{"playPause", map[string]any{}, oscMessage("/show/play_pause")},
 		{"master", map[string]any{"percent": 0}, oscFloat("/global/brightness", 0)},
+		{"brightness", map[string]any{"zone": 2, "percent": 70}, oscFloat("/live/2/brightness", .7)},
 		{"excitement", map[string]any{"zone": 4, "percent": 50}, oscFloat("/live/4/excitement", .5)},
 		{"motion/range", map[string]any{"zone": 1, "percent": 100}, oscFloat("/live/1/motion/range", 1)},
 		{"smoke", map[string]any{"on": true}, triggerPacket("fog", true)},
@@ -185,6 +188,8 @@ func TestLiveShowTakeoverSurvivesTrackChangesAndRestart(t *testing.T) {
 	m.catalog.Playing = &catalogPlaying{ShowID: id, Index: 1, Status: "playing"}
 	m.catalogAt = time.Now()
 	m.tick(time.Now())
+	t.Cleanup(m.close)
+	waitMaestroState(t, m)
 	m.cfg.Shows["track A"] = "Automatic A"
 	m.cfg.Shows["track B"] = "Automatic B"
 	for _, key := range []string{"track A", "track B"} {
@@ -202,7 +207,7 @@ func TestLiveShowTakeoverSurvivesTrackChangesAndRestart(t *testing.T) {
 	if err != nil || restarted.takeoverID != id {
 		t.Fatal("lost takeover after restart", err)
 	}
-	if err = m.liveAction(map[string]any{"control": "follow"}); err != nil {
+	if err = m.action("maestroLive", map[string]any{"control": "follow"}, state); err != nil {
 		t.Fatal(err)
 	}
 	m.tick(time.Now())

@@ -14,6 +14,7 @@ import gzip
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -23,7 +24,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 DEST = ROOT / "docs/mods"
 SRC = DEST / "src"
-DATE = "2026-11-17"
+DATE = "2026-12-08"
 LEGACY_COMMENT_DATE = "2026-11-08"
 
 
@@ -44,7 +45,7 @@ MODS = [
          description=tri("检测现有客户端并显示连接状态；使用系统远程访问页面按需下载、校验与登录。此包不内置二进制，也不自动开启远程访问。", "偵測既有用戶端並顯示連線狀態；使用系統遠端存取頁面按需下載、校驗與登入。此套件不內建二進位檔，也不自動開啟遠端存取。", "Detects the installed client and displays connectivity. Use the system Remote access page to download, verify and sign in. No binary is bundled and remote access is never enabled automatically."),
          upstreamReleaseUrl="https://github.com/Cd1s/EngineX-OS/releases/download/tailscale-v1.104.5/",
          initialComments=[comment("Cd1s", "The client is a trimmed Tailscale v1.104.5 build", 130, "#issuecomment-6707656533", "2026-11-07")]),
-    dict(id="dmx-studio", version="1.2.0", category="lighting", issueNumber=134,
+    dict(id="dmx-studio", version="1.2.1", category="lighting", issueNumber=134,
          issueNumbers=[134, 137, 209], author="EngineX Official & @TribalDE & @Djpd66",
          tags=["DMX512", "FTDI", "uDMX", "Art-Net", "sACN", "BPM", "EFX", "MIDI"],
          name=tri("DMX 独立灯光工作站", "DMX 獨立燈光工作站", "DMX Studio"),
@@ -92,6 +93,13 @@ MODS = [
          description=tri("通过状态栏 TimeIndicator.qml 叠加层与轻量级 loopback Go helper（读取 /proc/stat 与 /proc/meminfo），在顶部时间旁每 2 秒刷新显示 CPU 与内存占用百分比。未启用或 helper 未运行时自动隐藏，不影响原生时钟显示。", "透過狀態列 TimeIndicator.qml 疊加層與輕量級 loopback Go helper（讀取 /proc/stat 與 /proc/meminfo），於頂部時間旁每 2 秒重新整理顯示 CPU 與記憶體佔用百分比。未啟用或 helper 未執行時自動隱藏，不影響原生時鐘顯示。", "Overlays TimeIndicator.qml in the top status bar and pairs it with a lightweight loopback Go helper reading /proc/stat and /proc/meminfo to display live CPU and RAM usage next to the clock every 2 seconds. Automatically hides the load readout if the helper is not running."),
          initialComments=[comment("Djpd66", "display CPU and RAM load at the top, next to the time", 296, "", "2026-11-17")],
          ),
+    dict(id="usb-4ch-mixer", version="1.0.0", category="audio", issueNumber=381,
+         author="EngineX Official", tags=["USB Audio", "DJM-450", "8ch", "24-bit", "Dual Layer"],
+         name=tri("USB 四轨混音输出 (DJM-450)", "USB 四軌混音輸出 (DJM-450)", "USB 4-Channel Mixer (DJM-450)"),
+         summary=tri("导出 SC5000 双层独立立体声，经单 USB 主机向 DJM-450 背部 USB-B 输出 8 声道 48 kHz 24-bit PCM，并附独立 EXQM 节拍元数据通道。", "匯出 SC5000 雙層獨立立體聲，經單 USB 主機向 DJM-450 背部 USB-B 輸出 8 聲道 48 kHz 24-bit PCM，並附獨立 EXQM 節拍中繼資料通道。", "Export dual-layer SC5000 stereo pairs over a single USB host as one 8-channel 48 kHz S24_3LE stream to DJM-450 rear USB-B, with a separate EXQM beat metadata control path."),
+         description=tri("面向 MixerX-450（Pioneer DJM-450 USB 4-track 模式 102）的可选官方静态 Go helper（armhf + arm64，无需外部工具）：以 Left A (CH1)、Right A (CH2)、Left B (CH3/AUX)、Right B (CH4/MIC) 顺序直推 8 声道 48 kHz packed 24-bit（S24_3LE）流到 DJM-450 背部 USB-B。本机双层经无锁共享内存 4ch tap 低延迟采集，右机输入支持外接 USB 采集卡（零网线 PCM）、同款 Mod 局域网对端（零额外硬件）及单机模式；内置 4 组不同频率（440/554/659/880 Hz）测试音一键验证声道映射，并提供独立 EXQM v1 节拍元数据发布通道（250 ms 过期 / 500 ms 自动解除武装，不触碰 PCM 音频线程）。", "面向 MixerX-450（Pioneer DJM-450 USB 4-track 模式 102）的可選官方靜態 Go helper（armhf + arm64，無須外部工具）：依 Left A (CH1)、Right A (CH2)、Left B (CH3/AUX)、Right B (CH4/MIC) 順序直推 8 聲道 48 kHz packed 24-bit（S24_3LE）流至 DJM-450 背部 USB-B。本機雙層經無鎖共享記憶體 4ch tap 低延遲擷取，右機輸入支援外接 USB 擷取卡（零網線 PCM）、同款 Mod 區網對端（零額外硬體）及單機模式；內建 4 組不同頻率（440/554/659/880 Hz）測試音一鍵驗證聲道映射，並提供獨立 EXQM v1 節拍中繼資料發布通道（250 ms 過期 / 500 ms 自動解除武裝，不觸碰 PCM 音訊執行緒）。", "Optional official static Go helper (armhf + arm64, zero external binaries) for MixerX-450 (Pioneer DJM-450 USB 4-track mode 102): streams one 8-channel 48 kHz packed 24-bit (S24_3LE) PCM stream to DJM-450 rear USB-B in Left A (CH1), Right A (CH2), Left B (CH3/AUX), Right B (CH4/MIC) order. Captures local Layer A + Layer B via lock-free 4ch SHM tap, supports Right deck via USB capture (zero LAN PCM), LAN peer (zero extra hardware), or single-deck mode, includes 4 distinct test tones (440/554/659/880 Hz) for channel verification, and publishes beat metadata on a separate EXQM v1 control path (250 ms stale / 500 ms auto-disarm, fully isolated from the PCM audio thread)."),
+         initialComments=[],
+         ),
     # Community Mod: the author's mod.json and QML are packaged unchanged (no helper, no script).
     dict(id="settings-polish", version="1.0.0", category="ui", issueNumber=219, community=True,
          author="JaviLabarumDJ", tags=["Settings", "Layout", "QML", "Style"],
@@ -99,6 +107,22 @@ MODS = [
          summary=tri("更清爽的设置与布局页面：分段式选项、对齐的标题、圆角按钮。", "更清爽的設定與版面頁面：分段式選項、對齊的標題、圓角按鈕。", "Cleaner Settings and Layout screens: segmented options, aligned headlines, rounded buttons."),
          description=tri("纯 QML 社区 Mod：列表选项变为分段式控件（选中项以当前主题色描边），分区标题与各行对齐，入口按钮改为圆角。仅改变外观，选择与数值行为与 EngineX OS 完全一致；停用或卸载后还原原厂文件。为 EngineX OS 5.3.0.4 制作。", "純 QML 社群 Mod：清單選項變為分段式控制項（選中項以目前主題色描邊），分區標題與各列對齊，入口按鈕改為圓角。僅改變外觀，選擇與數值行為與 EngineX OS 完全一致；停用或解除安裝後還原原廠檔案。為 EngineX OS 5.3.0.4 製作。", "Declarative-QML community Mod: list options become a segmented control (the chosen one outlined in the active colour), section headlines line up with the rows and entry buttons are rounded. Visual only: selection and values behave exactly as in EngineX OS, and the stock files come back when it is disabled or removed. Built for EngineX OS 5.3.0.4."),
          initialComments=[],
+         ),
+    dict(id="prime4-steady-leds", version="0.1.0", category="interface", issueNumber=414, community=True,
+         author="Sebluu", tags=["PRIME 4", "JC11", "LED", "QML", "Experimental"],
+         name=tri("PRIME 4 常亮 LED", "PRIME 4 恆亮 LED", "PRIME 4 Steady LEDs"),
+         summary=tri("实验性初代 PRIME 4 / JC11 Mod：DJ-FX/Sweep-FX LED 常亮，PLAY 仅播放时点亮。", "實驗性初代 PRIME 4 / JC11 Mod：DJ-FX/Sweep-FX LED 恆亮，PLAY 僅播放時點亮。", "Experimental original PRIME 4 / JC11 Mod: steady DJ-FX/Sweep-FX LEDs; PLAY on only while playing."),
+         description=tri("纯 QML 社区 Mod（实验性，仅限初代 PRIME 4 / JC11 与 Engine OS 5.3.0）：覆盖 PlayCue.qml、DJFxActivate.qml 与 SweepFxSelect.qml，使 DJ-FX ON 与 Sweep-FX 选择 LED 保持常亮，并使 PLAY LED 在暂停、曲终或空槽时熄灭。启用或停用后需重启 Engine UI 生效；停用或卸载后还原原厂文件。", "純 QML 社群 Mod（實驗性，僅限初代 PRIME 4 / JC11 與 Engine OS 5.3.0）：覆蓋 PlayCue.qml、DJFxActivate.qml 與 SweepFxSelect.qml，使 DJ-FX ON 與 Sweep-FX 選擇 LED 保持恆亮，並使 PLAY LED 在暫停、曲終或空槽時熄滅。啟用或停用後需重啟 Engine UI 生效；停用或解除安裝後還原原廠檔案。", "Declarative-QML community Mod (experimental, original PRIME 4 / JC11 and Engine OS 5.3.0 only): overlays PlayCue.qml, DJFxActivate.qml and SweepFxSelect.qml so DJ-FX ON and Sweep-FX selection LEDs stay steady and PLAY stays off while paused, ended or empty. Engine UI restart required after enable/disable; stock files come back when disabled or removed."),
+         initialComments=[],
+         ),
+    dict(id="splash-manager", version="1.0.3", category="ui", issueNumber=170, community=True,
+         standalone_go="splash-server", license="MIT",
+         author="DJ MR. BROWN (@Frequenzbetrieb)",
+         tags=["Splash", "Boot Screen", "PNG", "Web UI", "16:9", "Portrait"],
+         name=tri("开机画面管理器", "開機畫面管理器", "Splash Manager"),
+         summary=tri("在局域网 :8081 上传并管理所有语言包与屏幕比例的 Engine 启动画面。", "於區網 :8081 上傳並管理所有語言包與螢幕比例的 Engine 啟動畫面。", "Upload and manage custom Engine startup splash screens on LAN :8081 across all language packs and screen geometries."),
+         description=tri("独立静态 Go 社区 Mod（#170，原作者 DJ MR. BROWN，MIT 协议；armhf + arm64，无需 Python）：在 :8081 提供暗色拖拽网页界面上传自定义 PNG（限 4 MiB / 4096×4096，逐块校验 CRC），动态发现所有语言包并覆盖 16:10、16:9 与竖屏三种 SplashScreen 变体；记录原厂文件是否存在以便停用/卸载时彻底还原与清理，固件更新后自动备份新版原厂图并重新应用；正常关机/重启（SIGTERM）保留自定义画面，仅在显式停用/卸载或点击恢复默认时还原。", "獨立靜態 Go 社群 Mod（#170，原作者 DJ MR. BROWN，MIT 授權；armhf + arm64，無須 Python）：於 :8081 提供暗色拖曳網頁介面上傳自訂 PNG（限 4 MiB / 4096×4096，逐塊校驗 CRC），動態探索所有語言包並覆蓋 16:10、16:9 與直螢幕三種 SplashScreen 變體；記錄原廠檔案是否存在以便停用/卸載時徹底還原與清理，韌體更新後自動備份新版原廠圖並重新套用；正常關機/重啟（SIGTERM）保留自訂畫面，僅於明確停用/卸載或點擊恢復預設時還原。", "Standalone static Go community Mod (#170, originally by DJ MR. BROWN, MIT license; armhf + arm64, no Python needed): serves a dark drag-and-drop Web UI on :8081 to upload a custom PNG (4 MiB / 4096×4096 limit with per-chunk CRC validation), dynamically discovers all language packs and updates 16:10, 16:9, and portrait SplashScreen variants; tracks whether stock variants existed so disable/uninstall restores or removes them cleanly, survives EngineX OS firmware updates by backing up updated stock files and re-applying custom.png, and preserves the custom splash across normal deck reboots (SIGTERM), restoring only on explicit stop/disable/uninstall or Restore Default."),
+         initialComments=[comment("Frequenzbetrieb", "Splash Manager for EngineX OS (#170)", 170, "", "2026-12-08")],
          ),
 ]
 
@@ -115,40 +139,63 @@ def build_helpers(out):
     import os
     for arch, env in HELPERS.items():
         target = out / f"enginex-mod-helper-{arch}"
-        subprocess.run(["go", "build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w -buildid=",
+        subprocess.run(["go", "build", "-tags=officialhelper", "-trimpath", "-buildvcs=false", "-ldflags=-s -w -buildid=",
                         "-o", str(target), "./docs/mods/src/helper"], cwd=ROOT, check=True,
                        env=dict(os.environ, CGO_ENABLED="0", GOOS="linux", GOFLAGS="", **env))
     return {arch: (out / f"enginex-mod-helper-{arch}").read_bytes() for arch in HELPERS}
 
 
-def go_sources(mid):
+def build_standalone_go(out, mid, binary_name):
+    for arch, env in HELPERS.items():
+        target = out / f"{binary_name}-{arch}"
+        subprocess.run(["go", "build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w -buildid=",
+                        "-o", str(target), f"./docs/mods/src/{mid}"], cwd=ROOT, check=True,
+                       env=dict(os.environ, CGO_ENABLED="0", GOOS="linux", GOFLAGS="", **env))
+    return {arch: (out / f"{binary_name}-{arch}").read_bytes() for arch in HELPERS}
+
+
+def go_sources(mid, *, maestro=False):
     files = {}
     for part in ("helper", "modkit", mid):
         for source in sorted((SRC / part).glob("*.go")):
-            if not source.name.endswith("_test.go"):
-                files[f"src/{part}/{source.name}"] = source.read_bytes()
+            if source.name.endswith("_test.go"):
+                continue
+            data = source.read_bytes()
+            if maestro:
+                if source.name in ("features.go", "features_maestro_dev.go", "maestro_official.go"):
+                    continue
+            elif data.startswith(b"//go:build !officialhelper") or source.name in ("features_maestro.go", "features_maestro_dev.go"):
+                continue
+            files[f"src/{part}/{source.name}"] = data
     if mid == "dmx-studio":
-        source = ROOT / "pkg/lighting/marker.go"
-        files["src/pkg/lighting/marker.go"] = source.read_bytes()
+        marker = "pkg/lighting/marker.go"
+        files[marker] = (ROOT / marker).read_bytes()
     return files
 
 
 EXTRA_QML = {
-    # Panel.qml loads MaestroNative.qml (Engine's own Settings parts) or, without them, LegacyPanel.qml.
-    "dmx-studio": {name: f"EngineXMods/dmx-studio/{name}" for name in (
-        "LegacyPanel.qml", "MaestroPane.qml", "HostAppearance.qml", "StatusPoll.qml",
-        "MaestroNative.qml", "MaestroModel.qml", "NativeShow.qml", "NativeDecks.qml", "NativeTags.qml",
-        "NativeBrightness.qml", "NativeSettings.qml", "LivePanel.qml", "LiveShortcut.qml", "LiveButton.qml",
-        "NativeHint.qml", "NativeChoice.qml", "NativeTextEntry.qml", "NativeLevelEntry.qml", "NativeStripEntry.qml",
-        "NativeSection.qml")},
     "cpu-ram-monitor": {
         "TimeIndicator.qml": "Skins/Embedded/Views/StatusBar/Indicators/TimeIndicator.qml",
     },
 }
 
 
-def package_files(mod, helpers):
+def package_files(mod, helpers, standalone_bins):
     mid = mod["id"]
+    if mod.get("standalone_go"):
+        bin_name = mod["standalone_go"]
+        files = {
+            "mod.json": (SRC / mid / "mod.json").read_bytes(),
+            "README.md": (SRC / mid / "README.md").read_bytes(),
+            "LICENSE": (SRC / mid / "LICENSE").read_bytes(),
+            "start.sh": (SRC / mid / "start.sh").read_bytes(),
+        }
+        for arch, blob in standalone_bins[mid].items():
+            files[f"bin/{bin_name}-{arch}"] = blob
+        for source in sorted((SRC / mid).glob("*.go")):
+            if not source.name.endswith("_test.go"):
+                files[f"src/{mid}/{source.name}"] = source.read_bytes()
+        return files
     if mod.get("community"):
         # The author's manifest and QML verbatim, plus our README; no helper, script or repo LICENSE.
         files = {"mod.json": (SRC / mid / "mod.json").read_bytes(), "README.md": (SRC / mid / "README.md").read_bytes()}
@@ -159,7 +206,7 @@ def package_files(mod, helpers):
     qml_files.update(EXTRA_QML.get(mid, {}))
     manifest = {key: mod[key] for key in ("id", "version", "author", "category")}
     manifest.update(name=mod["name"]["e"], description=mod["description"]["e"], official=True,
-                    homepage="https://enginexdj.com/#mods", license="MIT",
+                    homepage="https://enginexdj.com/#mods", license="GPL-3.0-or-later",
                     qmlFiles=qml_files,
                     script="tailscale-helper.sh" if mid == "tailscale-remote" else "start.sh")
     files = {"mod.json": json_bytes(manifest),
@@ -195,10 +242,11 @@ def archive(files):
 
 
 def validate(files):
+    assert sum(map(len, files.values())) <= 16 * 1024 * 1024, "Mod exceeds the installer's expanded size limit"
     manifest = json.loads(files["mod.json"])
     assert re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}", manifest["id"])
-    assert manifest["qmlFiles"] and ("script" not in manifest or manifest["script"] in files)
-    for src, dst in manifest["qmlFiles"].items():
+    assert (manifest.get("qmlFiles") or manifest.get("script")) and ("script" not in manifest or manifest["script"] in files)
+    for src, dst in manifest.get("qmlFiles", {}).items():
         assert not Path(dst).is_absolute() and ".." not in Path(dst).parts and dst.endswith(".qml")
         assert 0 < len(files[src]) <= 512 * 1024
         files[src].decode("utf-8")
@@ -221,8 +269,10 @@ def main():
     registry = dict(version=1, updatedAt=DATE, mods=[])
     with tempfile.TemporaryDirectory() as temp:
         helpers = build_helpers(Path(temp))
+        standalone_bins = {mod["id"]: build_standalone_go(Path(temp), mod["id"], mod["standalone_go"])
+                           for mod in MODS if mod.get("standalone_go")}
     for mod in MODS:
-        files = package_files(mod, helpers)
+        files = package_files(mod, helpers, standalone_bins)
         validate(files)
         blob = archive(files)
         assert blob == archive(files), "archive must be deterministic"
@@ -237,12 +287,20 @@ def main():
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(blob)
         community = mod.get("community", False)
-        entry = dict({k: v for k, v in mod.items() if k != "community"}, official=not community, downloadUrl=f"mods/packages/{path.name}",
+        has_standalone = bool(mod.get("standalone_go"))
+        runtime_status = (
+            "system-api-required" if mod["id"] == "tailscale-remote"
+            else "background-helper" if (not community or has_standalone)
+            else "declarative-qml"
+        )
+        entry = dict({k: v for k, v in mod.items() if k not in ("community", "standalone_go", "license")},
+                     official=not community, downloadUrl=f"mods/packages/{path.name}",
                      sha256=hashlib.sha256(blob).hexdigest(), size=len(blob),
                      models="All 16 Models", hardwareValidation="not-tested", stars=0, downloads=0,
-                     license="MIT", sourceUrl="https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src" + (f"/{mod['id']}" if community else ""),
-                     runtimeStatus="declarative-qml" if community else "background-helper" if mod["id"] != "tailscale-remote" else "system-api-required",
-                     **({} if community or mod["id"] == "tailscale-remote" else dict(helperArch=["armv7", "arm64"], requiresPython=False)))
+                     license=mod.get("license", "GPL-3.0-or-later" if not community else "Community"),
+                     sourceUrl="https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src" + (f"/{mod['id']}" if community else ""),
+                     runtimeStatus=runtime_status,
+                     **({} if (community and not has_standalone) or mod["id"] == "tailscale-remote" else dict(helperArch=["armv7", "arm64"], requiresPython=False)))
         registry["mods"].append(entry)
         print(f'{mod["id"]}: {len(files)} files, {len(blob)} bytes, sha256={entry["sha256"]}')
     data = json_bytes(registry)

@@ -1,3 +1,5 @@
+//go:build !officialhelper
+
 package dmxstudio
 
 import (
@@ -22,6 +24,9 @@ const (
 
 // settingsFiles mark a state directory that already holds this mod's settings. They are
 // copied last, so an interrupted adoption leaves none of them and runs again next start.
+// dimFile is kept only for legacy-state migration; it no longer drives Stage writes.
+const dimFile = "maestro-dim.json"
+
 var settingsFiles = []string{"maestro.json", "show.json", dimFile}
 
 // adoptedMarker records where the settings came from.

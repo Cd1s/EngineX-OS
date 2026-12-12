@@ -446,7 +446,8 @@ let scStartDrive = '', scStartTries = 0, scInternalPending = false, scLastSource
 const scSelectingDevice = {state: false};
 let selected = '', selections = [], deferred = [], accept = 1, timer = false;
 // Rows as an SC LIVE 4 with one SD card lists them (role 259 is the source type:
-// 0 drive, 3 streaming, 6 the read-only demo / sampler demo devices).
+// 0 drive, 3 streaming, 6 the read-only demo / sampler demo devices, 8 Engine 5.4.0's
+// Offline Streaming source).
 let rows = [['/media/Denon DJ', 0], [internal, 0], ['TIDAL', 3], ['/usr/Engine/Content/SamplerDemoDevice', 6], ['/usr/Engine/Content/DemoDevice', 6]];
 const model = {
     rowCount: () => rows.length, index: row => row,
@@ -575,6 +576,20 @@ rows.pop();
 tick();
 assert.deepEqual(selections, ['/media/Denon DJ']);
 """,
+            "offline_streaming_source_is_not_a_drive": r"""
+// SC LIVE 4 on Engine 5.4.0, 2026-12-04: a few seconds after start-up Engine adds its
+// Offline Streaming source (type 8, identifier /data/Offline Streaming). It is not a
+// drive: the deck still browses its only SD card instead of stopping as for two drives.
+rows = [['/media/Denon DJ', 0], [internal, 0], ['TIDAL', 3], ['/usr/Engine/Content/DemoDevice', 6]];
+accept = 2; startUp();
+assert.deepEqual(selections, ['/media/Denon DJ']);
+assert.equal(timer, true);
+rows.splice(3, 0, ['/data/Offline Streaming', 8], ['/usr/Engine/Content/SamplerDemoDevice', 6]);
+tick();
+assert.deepEqual(selections, ['/media/Denon DJ', '/media/Denon DJ']);
+assert.equal(selected, '/media/Denon DJ');
+assert.equal(timer, false);
+""",
             "internal_save_and_busy_guards": r"""
 // Engine remembered the internal save drive at start-up: it is not a browsable
 // source, so the deck still browses its only local drive.
@@ -635,12 +650,14 @@ class OnOffSwitchCompatibilityTest(unittest.TestCase):
             "scBroadcastOn": "broadcast", "scProlinkShare": "prolinkShare",
             "scMasterLimiter": "masterLimiter",
             "scAutoGain": "autoGain", "scUpfaderEcho": "upfaderEcho",
-            "scStemsEqMode": "stemsEqMode", "scBeatJumpPads": "beatJumpPads",
+            "scStemsEqMode": "stemsEqMode", "scHotCueParameterStems": "hotCueParameterStems", "scBeatJumpPads": "beatJumpPads",
             "scPitchBendBeatJump": "pitchBendBeatJump",
+            "scFineTempoMode": "fineTempoMode",
             "scRollHideTriplets": "rollHideTriplets",
             "scSwapLoopOrder": "swapLoopOrder", "scDualColumn": "browserDualColumn",
             "scTracklistWaveform": "tracklistWaveform", "scOmniSource": "omniSource",
             "scCueCountdown": "cueCountdown", "scRemoteLoad": "remoteLoad",
+            "scTransitionHints": "transitionHints",
             "scSdHighSpeed": "sdHighSpeed", "scRemoteAccess": "remoteAccess",
             "scRestoreBpmOnUnsync": "restoreBpmOnUnsync",
             "scShowConsole": "consoleDecks",
@@ -871,7 +888,7 @@ function run(opts = {}) {
                        pCurrentIndex: {translator: {unnormalized: -1}}};
     const lookup = opts.rawLookup !== undefined ? opts.rawLookup : ('uri=' + uri);
     const collectionController = {getTrackUrisFromUniversalIds: ids => lookup};
-    const root = {scIsAZ04: !!opts.az04, scScope: opts.scope || '', scTidalLoggedIn: !!opts.tidalLoggedIn, scT: s => s,
+    const root = {scIsAZ04: !!opts.az04, scStemsTarget: opts.stemsTarget || '', scScope: opts.scope || '', scTidalLoggedIn: !!opts.tidalLoggedIn, scT: s => s,
                   scStemStream: id => {
                       calls.push(['stream', id]);
                       return !!/(?:^|[?&\r\n])uri=streaming:\/\/TIDAL\/Track\/(\d+)(?:#streaming%3A%2F%2FTIDAL%2FTrack%2F\1)?(?:$|[\r\n])/.exec(collectionController.getTrackUrisFromUniversalIds([id]) || '');
@@ -917,7 +934,7 @@ for (const streaming of [false, true]) {
 }
 // The other player's drive over Link: no Stems entry, as in stock. Real decks, two SC5000:
 // a swipe there answered "not enough space available on SD (SD)" for a card with 52 GiB free.
-for (const opts of [{stemsList: true}, {az04: true}, {link: true}, {link: true, streaming: true}]) {
+for (const opts of [{stemsList: true}, {az04: true}, {az04: true, stemsTarget: 'official'}, {link: true}, {link: true, streaming: true}]) {
     const r = run(opts);
     assert.deepStrictEqual(r.labels, stock);
     assert.deepStrictEqual(r.colors, ['stock0', 'stock1']);
@@ -952,7 +969,17 @@ const tidalLocal = run({streaming: false, scope: 'tidal', commit: 2});
 assert.deepStrictEqual(tidalLocal.labels, [...stock, 'Stems']);
 assert.deepStrictEqual(tidalLocal.calls, [['stream', 42], ['render', '42']]);
 
-// AZ04 keeps local tracks stock (onboard Stems), while gateway streaming tracks use stock Stems via scStemStream (keeping #332 real TIDAL exclusion).
+// AZ04 keeps local tracks stock when Official (Engine) is active, while non-official backends (auto/lan/server/local) offer Stems on local tracks too (without duplicating stock Stem) and gateway streaming tracks keep #332 rules.
+for (const target of ['auto', 'lan', 'server', 'local']) {
+    const az04Local = run({az04: true, stemsTarget: target, commit: 2});
+    assert.deepStrictEqual(az04Local.labels, [...stock, 'Stems'], target);
+    assert.deepStrictEqual(az04Local.colors, ['stock0', 'stock1', 'blue'], target);
+    assert.deepStrictEqual(az04Local.calls, [['stream', 42], ['render', '42']], target);
+    const az04WithStockStem = run({az04: true, stemsTarget: target, labels: [...stock, 'Stem']});
+    assert.deepStrictEqual(az04WithStockStem.labels, [...stock, 'Stems'], target);
+    assert.deepStrictEqual(run({az04: true, stemsTarget: target, link: true}).labels, stock, target);
+    assert.deepStrictEqual(run({az04: true, stemsTarget: target, stemsList: true}).labels, stock, target);
+}
 const az04Streaming = run({az04: true, streaming: true, provider: 'TIDAL', uri: 'streaming://TIDAL/Track/99', commit: 2});
 assert.deepStrictEqual(az04Streaming.labels, [...stock, 'Stems']);
 assert.deepStrictEqual(az04Streaming.colors, ['stock0', 'stock1', 'blue']);
@@ -1026,12 +1053,16 @@ for (const excluded of [{az04: true, streaming: true, link: true}, {az04: true, 
                         self.assertIsNotNone(gate)
                         script = r"""
 const assert = require('assert');
-const takes = (az04, rendering, isCurrentDeviceNetworkDrive) => {
-    const root = {scIsAZ04: az04}, Config = {device: {hasStemsProEmbeddedRendering: rendering}};
+const takes = (az04, stemsTarget, rendering, isCurrentDeviceNetworkDrive) => {
+    const root = {scIsAZ04: az04, scStemsTarget: stemsTarget}, Config = {device: {hasStemsProEmbeddedRendering: rendering}};
     return !!eval(GATE);
 };
-assert.deepStrictEqual([takes(false, false, false), takes(false, false, true)], [true, false]);
-assert.deepStrictEqual([takes(true, true, false), takes(true, true, true), takes(true, false, false)], [true, false, false]);
+assert.deepStrictEqual([takes(false, 'official', false, false), takes(false, 'official', false, true)], [true, false]);
+assert.deepStrictEqual([takes(true, '', true, false), takes(true, '', false, false)], [true, false]);
+assert.deepStrictEqual([takes(true, 'official', true, false), takes(true, 'official', true, true), takes(true, 'official', false, false)], [true, false, false]);
+for (const target of ['auto', 'lan', 'server', 'local']) {
+    assert.deepStrictEqual([takes(true, target, false, false), takes(true, target, true, false), takes(true, target, true, true)], [true, true, false], target);
+}
 """.replace("GATE", json.dumps(gate.group(1)))
                         checked = subprocess.run(["node"], input=script, capture_output=True, text=True)
                         self.assertEqual(checked.returncode, 0, checked.stderr)
@@ -1297,6 +1328,50 @@ scenario(true, false); // Demo never connects; no Collection is opened.
 
 
 class UiModSourceTest(unittest.TestCase):
+    def test_cloud_source_switches_and_translations(self):
+        entries = bp.CLOUD_ENTRIES
+        translations = {row[0]: row for row in (line.split("\t") for line in
+            (REPO / "tools/ui-mod/i18n.tsv").read_text().splitlines())}
+        # Exercise the actual emitted JS, not just the Settings labels.
+        setter = extract_qml_js_block(SRC, "function scSetSource(id, on)")
+        js = "let scUiLoaded=true, scSources=['nas:keep']; const sent=[]; const scCall=v=>sent.push(v);function set(id,on)" + setter
+        for kind, title in [('googledrive','Google Drive'), ('onedrive','OneDrive')]:
+            self.assertIn(f'root.scSetSource("{kind}"',entries)
+            self.assertIn(f'root.scLoginBegin("{kind}")',entries)
+            for label in [title,title+' account','Sign in']:
+                self.assertIn(label, translations)
+                self.assertEqual(len([x for x in translations[label] if x]),4)
+            js += f";set('{kind}',true);set('{kind}',false);"
+        js += """if(JSON.stringify(sent)!==JSON.stringify(['source_googledrive=1','source_googledrive=0','source_onedrive=1','source_onedrive=0'])||scSources.join(',')!=='nas:keep')throw Error('bad persistence')"""
+        if not shutil.which('node'):
+            self.skipTest('node unavailable')
+        # The renderer and hardware navigation must share *exactly* one footer
+        # model, including available accounts and virtual server entries.
+        entries = bp.SERVICES_MAIN.split("readonly property var scSourceEntries: {", 1)[1].split("\n\t}\n", 1)[0]
+        focus = extract_qml_js_block(bp.SOURCE_FOOTER, "function scEntries()")
+        js += """;{
+        const scServices = ['googledrive','onedrive','nas'].map(id => ({id, name:id}));
+        scSources = ['googledrive','onedrive','nas:keep'];
+        const scCloudAvailable = ['onedrive'], scServersOf = () => [{scope:'nas:keep',name:'local'}];
+        const connectedSource = {expanded:false};
+        const Planck = {librarianController:{browserSourceControllerPtr:() => ({connectedSourceModel:() => null})}};
+        let root = {get scSourceEntries(){""" + entries + """}};
+        function hardwareRows()""" + focus + """
+        const rows = hardwareRows();
+        if (JSON.stringify(rows.map(x => x.id)) !== JSON.stringify(['onedrive','nas:keep']) ||
+            rows.some((x,i) => x.row !== i)) throw Error('footer focus diverges from rendering');
+        const flat = {scServices: ['nas','onedrive','deezer','tidal'].map(id => ({id})),
+                      scSources: ['nas','onedrive','deezer']};
+        root = Object.assign({scSourceEntries: []}, flat);
+        if (hardwareRows().length) throw Error('empty rendered footer must win');
+        root = flat;
+        if (JSON.stringify(hardwareRows().map(x => x.id)) !== '["deezer"]')
+            throw Error('legacy footer selected an unavailable or virtual service');
+        root = {};
+        if (hardwareRows().length) throw Error('uninitialized footer');
+        }"""
+        subprocess.run(['node','-e',js],check=True,capture_output=True)
+
     def test_boot_ready_waits_for_main_splash_and_never_blocks_gui(self):
         self.assertIn('!scBootSplash.active && planckQuickView.isMainScreen', bp.BOOT_READY)
         self.assertNotIn('scBootReadyTimer.parent', bp.BOOT_READY)
@@ -1341,7 +1416,7 @@ class UiModSourceTest(unittest.TestCase):
         self.assertIn('scFxAutoCommit.stop()', qml)
         self.assertIn('scFxPublishIndex()', qml)
         self.assertIn('Planck.createProperty(scFxBus + "Index", 0.0, 0)', qml)
-        self.assertIn('if (!mode && scFxSelected < 0)', qml)
+        self.assertIn('if (!mode && scFxSelected < 0 && !scFxNeedsUnmap)', qml)
         self.assertNotIn('if (Config.device.hasDJFxContinuousKnobs) scFxAccept(scFxIndex)', qml)
 
         # Check FX_SELECTOR abort logic
@@ -1385,10 +1460,35 @@ class UiModSourceTest(unittest.TestCase):
         self.assertIn("djFx.scFxPopupOpen", djfx_code)
         self.assertIn("onScCommittedIndexChanged: if (!djFx.scMixFxOpen && visible) current = scCommittedIndex", djfx_code)
 
-        # Execute the real QML controller functions in Node to verify exact state transitions.
+        self._run_prime4_fx_knob("normal")
+
+    def test_prime4_late_px_ack_does_not_replace_stock_402(self):
+        self._run_prime4_fx_knob("late")
+
+    def test_prime4_stock_cancels_active_carrier_challenge_402(self):
+        self._run_prime4_fx_knob("handshake")
+
+    def test_prime4_latest_debounced_px_wins_402(self):
+        self._run_prime4_fx_knob("recross")
+
+    def test_prime4_lost_px_ack_preserves_queued_stock_402(self):
+        self._run_prime4_fx_knob("watchdog")
+
+    def _run_prime4_fx_knob(self, scenario):
+        # Execute the real QML functions and the bodies of the four Qt timer
+        # handlers; the fixture controls delivery order, not wall-clock time.
+        qml = bp.FX_CONTROLLER
+        def timer(marker):
+            start = qml.index("onTriggered: {", qml.index(marker)) + len("onTriggered: {")
+            end = qml.index("\n        }\n    }", start)
+            return qml[start:end]
+
         start = qml.index("function scFxTurn(delta) {")
-        end = qml.index("property var scFxMix: null")
-        fn_block = qml[start:end]
+        end = qml.index("property var scFxMix: null", start)
+        hand_end = qml.index("\n        }\n    }", qml.index("onTriggered: {", qml.index("id: scFxHandshake")))
+        finish_start = qml.index("    function ", hand_end)
+        finish_end = qml.index("ActionTranslatorStateChangeNotifier", finish_start)
+        fn_block = qml[start:end] + qml[finish_start:finish_end]
         script = f"""
 const assert = require('assert');
 const Config = {{ device: {{ hasDJFxContinuousKnobs: true }} }};
@@ -1420,23 +1520,41 @@ const scFxNames = scFxStock.concat(["Spiral (PX)", "Pitch Echo (PX)", "Slip Roll
 const scFxUnit = 2;
 const scFxPath = "/Engine/Mixer/DJFxUnit2/";
 let scFxIndex = -1, scFxSelected = -1, scFxRequest = 0, scFxBusy = false, scFxBrowsing = false;
+let scFxNeedsUnmap = false;
 let scFxPopupOpen = false, scFxPendingCommit = -1, scFxQueued = -1, scFxQueuedKeepPopup = false;
 let scFxTurnAccum = 0, scFxTurnDir = 0, scFxHandshakePhase = 0, scFxSavedWet = 0, scFxChallengeB = 0, scFxMix = null;
 let published = [];
 function scFxPublishIndex() {{ published.push(scFxIndex); }}
 const scFxAutoCommit = {{ running: false, restart() {{ this.running = true; }}, stop() {{ this.running = false; }} }};
 const scFxPxCommit = {{ running: false, restart() {{ this.running = true; }}, stop() {{ this.running = false; }} }};
-const scFxHandshake = {{ start() {{}} }};
-const Planck = {{ getProperty() {{ return {{ translator: {{ value: 0.5 }} }}; }} }};
-function scFxFinish() {{
-    scFxHandshakePhase = 0; scFxBusy = false;
-    if (scFxQueued >= 0) {{
-        const next = scFxQueued, keep = scFxQueuedKeepPopup && scFxPopupOpen;
-        scFxQueued = -1; scFxQueuedKeepPopup = false;
-        scFxCommit(next, keep);
-    }}
-}}
+const scFxHandshake = {{ running: false, start() {{ this.running = true; }}, stop() {{ this.running = false; }} }};
+let mixValues = [], wet = 0.5;
+const mix = {{ translator: {{ get value() {{ return wet; }}, set value(v) {{ wet = v; mixValues.push(v); }} }} }};
+const Planck = {{ getProperty() {{ return mix; }} }};
+const scCtrl = {{
+    get scFxPopupOpen() {{ return scFxPopupOpen; }}, set scFxPopupOpen(v) {{ scFxPopupOpen = v; }},
+    set scFxBrowsing(v) {{ scFxBrowsing = v; }},
+    set scFxTurnAccum(v) {{ scFxTurnAccum = v; }}, set scFxTurnDir(v) {{ scFxTurnDir = v; }},
+    get djFxView() {{ return djFxView; }},
+    get scFxPendingCommit() {{ return scFxPendingCommit; }}, set scFxPendingCommit(v) {{ scFxPendingCommit = v; }},
+    get scFxQueued() {{ return scFxQueued; }}, set scFxQueued(v) {{ scFxQueued = v; }},
+    set scFxQueuedKeepPopup(v) {{ scFxQueuedKeepPopup = v; }},
+    get scFxRequest() {{ return scFxRequest; }}, set scFxRequest(v) {{ scFxRequest = v; }},
+    get scFxSelected() {{ return scFxSelected; }}, set scFxIndex(v) {{ scFxIndex = v; }},
+    set scFxNeedsUnmap(v) {{ scFxNeedsUnmap = v; }}, set scFxBusy(v) {{ scFxBusy = v; }},
+    scFxPublishIndex, scFxCommit,
+    get scFxMix() {{ return scFxMix; }},
+    get scFxHandshakePhase() {{ return scFxHandshakePhase; }}, set scFxHandshakePhase(v) {{ scFxHandshakePhase = v; }},
+    get scFxChallengeB() {{ return scFxChallengeB; }}, get scFxSavedWet() {{ return scFxSavedWet; }},
+    scFxFinish, scFxCancelHandshake() {{ scFxCancelHandshake(); }},
+}};
 {fn_block}
+function fireDebounce() {{ scFxPxCommit.running = false; {timer("id: scFxPxCommit")} }}
+function fireHandshake() {{ const stop = () => scFxHandshake.stop(); {timer("id: scFxHandshake")} }}
+function popupTimeout() {{ {timer("id: scFxAutoCommit")} }}
+function watchdog() {{ {timer("interval: 2000; running: scCtrl.scFxBusy")} }}
+if ("{scenario}" === "normal") {{
+
 // 1. Turning CCW 3 ticks (default scFxKnobStep=3) from Reverse Verb (17) -> Reverb Drop (16):
 //    must commit immediately (0 ms) via selectEffect(16) while keeping scFxPopupOpen=true.
 scFxTurn(-1);
@@ -1482,6 +1600,93 @@ root.calls[1].cb({{}});
 assert.strictEqual(scFxSelected, -1);
 assert.strictEqual(selectedCalls[selectedCalls.length - 1], 25);
 assert.strictEqual(scFxPopupOpen, true);
+
+}} else {{
+root.scFxKnobStep = 1;
+djFxView.selectionIndex = 25;
+if ("{scenario}" === "late") {{
+// #402: turn back while the PX request is in flight. Both a binding ack and a
+// plain ack must flush mode zero, without selecting the superseded carrier.
+for (const bind of [false, true]) {{
+    root.calls = []; selectedCalls = [];
+    scFxIndex = 25; scFxSelected = -1; scFxBrowsing = false;
+    scFxBusy = false; scFxQueued = -1; scFxQueuedKeepPopup = false;
+    djFxView.selectionIndex = 25;
+    scFxTurn(1);
+    fireDebounce();
+    scFxTurn(-1);
+    assert.strictEqual(scFxQueued, 25);
+    assert.strictEqual(root.calls.length, 1);
+    assert.strictEqual(scFxIndex, 25);
+    assert.strictEqual(djFxView.selectionIndex, 25);
+    root.calls[0].cb({{ fxBind: bind, fxChallengeA: 0.00001, fxChallengeB: 0.00002 }});
+    assert.deepStrictEqual(root.calls.map(x => x.arg), ['fxUnit=2&fxMode=1', 'fxUnit=2&fxMode=0']);
+    assert.strictEqual(scFxHandshakePhase, 0, 'superseded ack must not start carrier handshake');
+    assert.deepStrictEqual(selectedCalls, [], 'do not write a stale effect or carrier');
+    if (bind) {{ popupTimeout(); }}
+    root.calls[1].cb({{}});
+    assert.deepStrictEqual(selectedCalls, [25]);
+    assert.strictEqual(scFxSelected, -1);
+    assert.strictEqual(scFxBusy, false);
+    assert.strictEqual(scFxPopupOpen, !bind, 'ack never reopens a timed-out popup');
+}}
+
+}} else if ("{scenario}" === "handshake") {{
+// Cancel an already-started handshake after challenge A or challenge B.
+for (const phase of [1, 2]) {{
+    root.calls = []; selectedCalls = []; mixValues = [];
+    scFxIndex = 25; scFxBrowsing = false;
+    scFxTurn(1); fireDebounce();
+    root.calls[0].cb({{ fxBind: true, fxChallengeA: 0.00001, fxChallengeB: 0.00002 }});
+    if (phase === 2) fireHandshake();
+    assert.strictEqual(scFxHandshakePhase, phase);
+    scFxTurn(-1); scFxTurn(-1);
+    assert.strictEqual(scFxIndex, 24);
+    assert.strictEqual(scFxHandshake.running, false);
+    assert.strictEqual(scFxHandshakePhase, 0);
+    assert.deepStrictEqual(mixValues, phase === 1 ? [0.00001, 0.5] : [0.00001, 0.00002, 0.5]);
+    assert.strictEqual(root.calls[1].arg, 'fxUnit=2&fxMode=0');
+    fireHandshake(); // any already queued timer delivery is inert
+    assert.strictEqual(mixValues.length, phase + 1);
+    assert.strictEqual(root.calls.length, 2);
+    root.calls[1].cb({{}});
+    assert.deepStrictEqual(selectedCalls, [4, 24]);
+    assert.strictEqual(scFxSelected, -1);
+}}
+
+}} else if ("{scenario}" === "recross") {{
+// Rapid re-cross: a newer debounced PX target supersedes a queued stock choice.
+root.calls = []; selectedCalls = [];
+scFxIndex = 25; scFxBrowsing = false;
+scFxTurn(1); fireDebounce();
+scFxTurn(-1); scFxTurn(1); scFxTurn(1);
+assert.strictEqual(scFxPendingCommit, 27);
+root.calls[0].cb({{ fxBind: true }});
+assert.deepStrictEqual(selectedCalls, []);
+assert.strictEqual(root.calls.length, 1);
+assert.strictEqual(scFxIndex, 27);
+fireDebounce();
+assert.strictEqual(root.calls[1].arg, 'fxUnit=2&fxMode=2');
+root.calls[1].cb({{ fxBind: false }});
+assert.strictEqual(scFxSelected, 27);
+}} else if ("{scenario}" === "watchdog") {{
+    // A slow reply arrives after the watchdog while the newer unmap is busy.
+    // It must neither select Flanger nor end/reorder the newer transaction.
+    scFxIndex = 25; scFxTurn(1); fireDebounce();
+    const late = root.calls[0].cb;
+    scFxTurn(-1); watchdog();
+    assert.deepStrictEqual(root.calls.map(x => x.arg), ['fxUnit=2&fxMode=1', 'fxUnit=2&fxMode=0']);
+    scFxTurn(-1);  // choose 24 while unmap for 25 is outstanding
+    late({{fxBind: true, fxChallengeA: 0.00001, fxChallengeB: 0.00002}});
+    assert.deepStrictEqual(selectedCalls, []);
+    assert.strictEqual(root.calls.length, 2);
+    assert.strictEqual(scFxHandshakePhase, 0);
+    root.calls[1].cb({{}});
+    assert.deepStrictEqual(selectedCalls, [24]);
+    assert.strictEqual(scFxSelected, -1);
+    assert.strictEqual(scFxBusy, false);
+}} else {{ throw Error("unknown scenario"); }}
+}}
 """
         res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
@@ -1761,7 +1966,7 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
         self.assertIn("if (v.shadowPausedFollow !== undefined) scHookFollows = v.shadowPausedFollow === true", bp.SERVICES_MAIN)
         self.assertIn('readonly property bool scPausedShadowFollow: scHookFollows && !scOff("shadow-paused-follow")', bp.SERVICES_MAIN)
         dsp = '!root.scOff("dsp-guards")'
-        for text in ("Master Soft Clipper", "Auto-Gain", "Fader Echo", "Color FX Style",
+        for text in ("Master Soft Clipper", "Auto-Gain", "Fader Echo", "Color FX Button", "Global Color FX Style",
                      "PX Delay Time Mode", "PX Delay Time (ms)"):
             entry = bp.PLAYBACK_ENTRIES.split('text: "%s"' % text, 1)[1].split("EntryBase.ListEntry", 1)[0]
             self.assertIn(dsp, entry.split("values:", 1)[0], text)
@@ -1943,6 +2148,7 @@ assert.strictEqual(vfx.enabled, false);
             "Auto-Gain": ("scAutoGain", "autoGain", bp.PLAYBACK_ENTRIES),
             "Fader Echo": ("scUpfaderEcho", "upfaderEcho", bp.PLAYBACK_ENTRIES),
             "Stems EQ Mode": ("scStemsEqMode", "stemsEqMode", bp.PLAYBACK_ENTRIES),
+            "Hot Cue Parameter Arrows": ("scHotCueParameterStems", "hotCueParameterStems", bp.PLAYBACK_ENTRIES),
             "Beat Jump Pad Bank": ("scBeatJumpPads", "beatJumpPads", bp.BEAT_JUMP_ENTRIES),
             "Swap Loop / Beat Jump": ("scSwapLoopOrder", "swapLoopOrder", bp.BEAT_JUMP_ENTRIES),
             "Dual-Column Browser": ("scDualColumn", "browserDualColumn", bp.DUAL_COLUMN_ENTRY),
@@ -4257,6 +4463,45 @@ cue=false; run(2500); assert.equal(scShadowTickTimer.interval,200);
 assert.equal(wakes.length,16,'a signal was connected again');
 """)
 
+    def test_safe_gc_waits_for_a_moving_or_touched_deck(self):
+        # Real SC LIVE 4: with four-deck off scShadowTick never runs, so a held CUE
+        # preview, a scratch or a jog search on a paused deck (PlayState and Play false)
+        # looked like rest, and the forced collection froze the moving waveform.
+        self.js(r"""
+let runs=0, pos=[0,0,0,0], touch=[false,false,false,false], lengths=[0,0,0,0];
+globalThis.gc=()=>runs++;
+globalThis.scTr=path=>{const d=+path[12]-1;
+    if(path.endsWith('/Track/TrackPosition'))return {get value(){return pos[d]}};
+    if(path.endsWith('/ExternalScratchWheelTouch'))return {get state(){return touch[d]}};
+    if(path.endsWith('/PlatterUserAction'))return {get state(){return false}};
+    return path.endsWith('/PlayState')||path.endsWith('/Play')?{get state(){return false}}:{get unnormalized(){return lengths[d]}}};
+for(let i=0;i<20;i++){now+=500;scGcCheck();} // start-up collection and first positions
+runs=0;
+// A track loads, and the DJ holds CUE to preview it: it sounds and scrolls with
+// PlayState false. The load's collection (1.5 s and 7.5 s on) must wait.
+lengths[0]=4242; now+=500; scGcCheck();
+for(let i=0;i<20;i++){now+=500;pos[0]+=500*48;scGcCheck();}
+assert.equal(runs,0,'collected while a paused deck moved');
+touch[1]=true;
+for(let i=0;i<20;i++){now+=500;scGcCheck();} // jog touched, not moving yet
+assert.equal(runs,0,'collected while a jog was touched');
+touch[1]=false;
+now+=500; scGcCheck(); now+=1000; scGcCheck();
+assert.equal(runs,0); // 1.5 s settle after the movement
+now+=500; scGcCheck(); assert.equal(runs,1,'collects once the deck rests');
+// A load moves the position once (to the cue point). That movement only defers the
+// load's two collections (1.5 s settle, then 6 s on); it must not drop them.
+for(let i=0;i<20;i++){now+=500;scGcCheck();}
+runs=0;
+lengths[2]=999; pos[2]=7777; now+=500; scGcCheck();
+for(let i=0;i<8;i++){now+=500;scGcCheck();}
+assert.equal(runs,1,'the load collects once its first position settled');
+for(let i=0;i<12;i++){now+=500;scGcCheck();}
+assert.equal(runs,2,'and once more 6 s on: the movement must not drop the follow-up');
+for(let i=0;i<20;i++){now+=500;scGcCheck();}
+assert.equal(runs,2);
+""")
+
     def test_safe_gc_only_when_nothing_plays(self):
         self.js(r"""
 let runs=0, plays=[false,false,false,false], cmds=[false,false,false,false], lengths=[0,0,0,0];
@@ -5468,7 +5713,8 @@ class DeckHeaderLayoutTest(unittest.TestCase):
         speed_patches = edits["Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/SpeedInfo.qml"]
         self.assertFalse(any("columnSpacing" in old for old, _ in speed_patches))
         self.assertTrue(any('text: "\\u00b1100"' in new and 'text: "-100.00%"' in new for _, new in speed_patches))
-        self.assertTrue(any("Math.max(speedRangeTextWidth, Math.ceil(scRangeWorstMetrics.width))" in new for _, new in speed_patches))
+        self.assertTrue(any("Math.max(speedRangeTextWidth, Math.ceil(scRangeWorstMetrics.width)" in new for _, new in speed_patches))
+        self.assertTrue(any("scFineRangeWorstMetrics.width" in new for _, new in speed_patches))
         self.assertTrue(any("Math.max(speedStateTextWidth, Math.ceil(scStateWorstMetrics.width))" in new for _, new in speed_patches))
         self.assertFalse(any("implicitWidth" in new for _, new in speed_patches))
         for item in ("AutoLoop", "BeatJump"):
@@ -5571,7 +5817,7 @@ class DeckHeaderLayoutTest(unittest.TestCase):
                     self.assertIn("columnSpacing: 16", speed)
                     self.assertIn('TextMetrics { id: scRangeWorstMetrics; font: speedRangeText.font; text: "\\u00b1100" }', speed)
                     self.assertIn('TextMetrics { id: scStateWorstMetrics; font: speedStateText.font; text: "-100.00%" }', speed)
-                    self.assertIn("speedRangeTextWidth > 0 ? speedRangeTextWidth : Math.max(speedRangeTextWidth, Math.ceil(scRangeWorstMetrics.width))", speed)
+                    self.assertIn("speedRangeTextWidth > 0 ? speedRangeTextWidth : Math.max(speedRangeTextWidth, Math.ceil(scRangeWorstMetrics.width), Math.ceil(scFineRangeWorstMetrics.width))", speed)
                     self.assertIn("speedStateTextWidth > 0 ? speedStateTextWidth : Math.max(speedStateTextWidth, Math.ceil(scStateWorstMetrics.width))", speed)
                     # Unpatched stock layouts (DeckOverview, DeckSharedItems, GroupedMainDeckLayout,
                     # StackedMainDeckLayout, StackedMiniDeckLayout) stay untouched vs 1de13b7.
@@ -5585,7 +5831,7 @@ class DeckHeaderLayoutTest(unittest.TestCase):
                     forward = jump.index('objectName: "Deck_BeatJump_Forward"')
                     self.assertLess(jump.index('objectName: "Deck_BeatJump_Text"'), forward)
                     self.assertLess(forward, jump.index("id: beatJumpTextAnimation"))
-                    for action in ("JumpBack", "JumpForward", "BeatJumpIndex"):
+                    for action in ("JumpForward", "BeatJumpIndex"):
                         self.assertIn("/Track/BeatJump/" + action, jump)
                     self.assertNotIn("anchors.margins: -6", jump)
                     self.assertIn("rightPadding: 14", jump)
@@ -7420,6 +7666,27 @@ class StockJogControlsTest(unittest.TestCase):
                     stock.split("        readonly property string propertyPath: {", 1)[1].split("    Loader {\n        active: module.hasTrackSearch", 1)[0],
                 )
                 self.assertNotIn("gridEditActive &&", patched)
+        finally:
+            bp.ROOT = old_root
+
+    def test_bluetooth_deck_info_on_close_clears_deck_number(self):
+        # #339: closing Bluetooth playback via the touchscreen X must release the
+        # Engine Bluetooth deck assignment before the GUI forwards closeClicked().
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            rel = "Skins/EngineOS/UI/CompositeControls/MediaDeck/BluetoothDeckInfo.qml"
+            patches = bp.edits(False).get(rel, [])
+            self.assertEqual(len(patches), 1)
+            old, new = patches[0]
+            self.assertIn("onClose: PlanckGUI.views.bluetoothDeck.closeClicked()", old)
+            self.assertIn('p.translator.string = ""', new)
+
+            qrc = LAB / "5.4.0/qrc"
+            stock = (qrc / rel).read_text(encoding="utf-8")
+            patched = bp.patch(stock, old, new, rel)
+            self.assertIn('p.translator.string = ""', patched)
+            self.assertIn("PlanckGUI.views.bluetoothDeck.closeClicked()", patched)
         finally:
             bp.ROOT = old_root
 
@@ -10863,6 +11130,15 @@ class ThreeBandPaletteTest(unittest.TestCase):
                 self.assertIn(f'elapsed{band}Color: rgbMode ? "{rgb_past}" : (root.scWave === "3band" ? "{past}" : Style.waveform{band}PastColor)', overview)
 
 
+class LayerSwitchDeckSceneGraphTest(unittest.TestCase):
+    def test_proxy_deck_dimming_does_not_toggle_an_offscreen_layer(self):
+        patches = bp.edits(False)["Skins/EngineOS/UI/CompositeControls/Deck/Deck.qml"]
+        self.assertEqual(len(patches), 1)
+        old, new = patches[0]
+        self.assertEqual(old, "            layer.enabled: deck.contentOpacity < 1\n")
+        self.assertEqual(new, "            layer.enabled: false\n")
+
+
 class MixstreamPadsLayoutTest(unittest.TestCase):
     """#261 / #286: Mixstream Pro (NH08/NH08S/NH10) pads bar layout tests.
     The Pad bar holds the pads, the Beat Jump bank and one Sweep FX triangle; the EQ / Stems switch is a Control Center tile."""
@@ -10949,9 +11225,10 @@ class MixstreamPadsLayoutTest(unittest.TestCase):
                 edits = bp.edits(False)
                 injected = "".join(new for _, new in edits[root + "Views/ControlCenter/Tabs/" + tab])
                 self.assertEqual("EngineX_StemsEqDecks" in injected, present, root)
-                if present:  # right after the global "Stems EQ Mode" switch, before "Color FX Style"
+                if present:  # right after the global "Stems EQ Mode" switch, before the Color FX rows ("Color FX Button" first)
                     self.assertLess(injected.index('"Stems EQ Mode"'), injected.index("EngineX_StemsEqDecks"))
-                    self.assertLess(injected.index("EngineX_StemsEqDecks"), injected.index('"Color FX Style"'))
+                    self.assertLess(injected.index("EngineX_StemsEqDecks"), injected.index('"Color FX Button"'))
+                    self.assertLess(injected.index('"Color FX Button"'), injected.index('"Global Color FX Style"'))
                 self.assertNotIn("ControlCenter_StemsEq", "".join(new for _, new in edits[root + "Views/ControlCenter/Tabs/ControlCenterTab.qml"]))
         finally:
             bp.ROOT = old_root
@@ -11068,6 +11345,123 @@ channels[1].index=1; assert.deepEqual(page.current(),page.values);
         self.assertIn('jumpAction: "JumpForward"', pb_patched)
         self.assertIn('"BeatJump/" + model.jumpAction', pb_patched)
 
+    @unittest.skipUnless(shutil.which("node"), "Node is required for fine tempo logic")
+    def test_fine_tempo_mode_enter_wait_zero_scale_and_exit(self):
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            edits = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+        gac = "\n".join(new for _, new in edits["ControlSurfaceModules/ControlSurfaceModules/GlobalAssignmentConfig.qml"])
+        pb = "\n".join(new for _, new in edits["ControlSurfaceModules/ControlSurfaceModules/PitchBend.qml"])
+        ss = "\n".join(new for _, new in edits["ControlSurfaceModules/ControlSurfaceModules/SpeedSlider.qml"])
+        si = "\n".join(new for _, new in edits["Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/SpeedInfo.qml"])
+        mode_pos = bp.BEAT_JUMP_ENTRIES.index('text: "Fine Tempo Mode"')
+        range_pos = bp.BEAT_JUMP_ENTRIES.index('text: "Fine Tempo Range"')
+        self.assertIn("visible: root.scIsMixstream", bp.BEAT_JUMP_ENTRIES[mode_pos:mode_pos + 100])
+        self.assertIn("visible: root.scIsMixstream", bp.BEAT_JUMP_ENTRIES[range_pos - 100:range_pos])
+        self.assertIn("scFineTempoSupported", gac)
+        self.assertIn('FINE 0', si)
+        self.assertIn('scHandlePitchButton', pb)
+        self.assertIn('scTransformFineTempo', ss)
+
+        def extract_fn(src, name):
+            start = src.index(f"function {name}(")
+            i = src.index("{", start)
+            depth = 0
+            for pos in range(i, len(src)):
+                if src[pos] == "{":
+                    depth += 1
+                elif src[pos] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        return src[start:pos + 1]
+            raise AssertionError(f"unclosed {name}")
+
+        js_fns = "\n".join(extract_fn(gac, fn) for fn in (
+            "scFineTempoDeckNum", "scGetFineTempoEnabled", "scGetFineTempoRange",
+            "scFineTempoPublish", "scEnterFineTempo", "scExitFineTempo",
+            "scToggleFineTempo", "scTransformFineTempo",
+        )) + "\n" + extract_fn(pb, "scHandlePitchButton")
+
+        script = f"""
+const assert = require("assert");
+const props = {{
+    "/GUI/Scripted/EngineXFineTempoConfig": {{ translator: {{ value: 4 / 16.0 }} }},
+    "/GUI/Scripted/EngineXFineTempoDeck1": {{ translator: {{ value: 0.0 }} }},
+    "/Engine/Deck1/Speed": {{ translator: {{ value: 1.0, softValue: 1.0 }} }},
+    "/Engine/Deck1/SpeedRange": {{ translator: {{ index: 2, entries: ["4%", "8%", "20%", "50%", "100%"], get string() {{ return this.entries[this.index]; }} }} }},
+    "/Engine/Deck1/SyncMode": {{ translator: {{ string: "Off" }} }},
+    "/Engine/Deck1/Track/NudgeBackward": {{ translator: {{ state: false }} }},
+    "/Engine/Deck1/Track/NudgeForward": {{ translator: {{ state: false }} }},
+}};
+const Planck = {{ getProperty: (p) => props[p] || null }};
+const deckConfig = {{ activeDeckPath: "/Engine/Deck1/", activeDeckTrackPath: "/Engine/Deck1/Track/" }};
+const scGlobalConfig = {{
+    scFineTempoMode: true, scFineTempoRange: 4,
+    pFineTempoConfig: props["/GUI/Scripted/EngineXFineTempoConfig"],
+    pFineTempoDecks: [props["/GUI/Scripted/EngineXFineTempoDeck1"], null, null, null],
+    scFineTempoState: {{}}, scFineTempoRev: 0,
+}};
+{js_fns}
+scGlobalConfig.scFineTempoDeckNum = scFineTempoDeckNum;
+scGlobalConfig.scGetFineTempoEnabled = scGetFineTempoEnabled;
+scGlobalConfig.scGetFineTempoRange = scGetFineTempoRange;
+scGlobalConfig.scFineTempoPublish = scFineTempoPublish;
+scGlobalConfig.scEnterFineTempo = scEnterFineTempo;
+scGlobalConfig.scExitFineTempo = scExitFineTempo;
+scGlobalConfig.scToggleFineTempo = scToggleFineTempo;
+scGlobalConfig.scTransformFineTempo = scTransformFineTempo;
+const globalConfig = scGlobalConfig;
+const scBeatJumpActive = false;
+let scMinusDown = false, scPlusDown = false, scFineChordConsumed = false;
+
+const bpm = () => {{
+    const s = props["/Engine/Deck1/Speed"].translator.value;
+    const r = parseFloat(props["/Engine/Deck1/SpeedRange"].translator.string) / 100.0;
+    return 100.0 * (1.0 + (2.0 * s - 1.0) * r);
+}};
+assert.strictEqual(Math.round(bpm()), 120);
+
+// Press - and + together to enter Fine Tempo Mode at 120 BPM.
+scHandlePitchButton("-", "Backward", "JumpBack", 127);
+scHandlePitchButton("+", "Forward", "JumpForward", 127);
+scHandlePitchButton("+", "Forward", "JumpForward", 0);
+scHandlePitchButton("-", "Backward", "JumpBack", 0);
+
+assert.strictEqual(props["/GUI/Scripted/EngineXFineTempoDeck1"].translator.value, 0.25, "waiting for zero");
+assert.strictEqual(props["/Engine/Deck1/SpeedRange"].translator.string, "50%", "widened range");
+assert.ok(Math.abs(bpm() - 120.0) < 1e-6, "BPM remains 120 on entry");
+
+// Moving fader before returning to zero must NOT change tempo.
+for (const u of [0.9, 0.7, 0.55]) {{
+    props["/Engine/Deck1/Speed"].translator.value = scTransformFineTempo("/Engine/Deck1/", u, true, false);
+    assert.ok(Math.abs(bpm() - 120.0) < 1e-6, "held at 120 while waiting for zero");
+}}
+assert.strictEqual(props["/GUI/Scripted/EngineXFineTempoDeck1"].translator.value, 0.25);
+
+// Returning fader to zero latches fine mode.
+props["/Engine/Deck1/Speed"].translator.value = scTransformFineTempo("/Engine/Deck1/", 0.5, true, false);
+assert.strictEqual(props["/GUI/Scripted/EngineXFineTempoDeck1"].translator.value, 1.0, "latched");
+assert.ok(Math.abs(bpm() - 120.0) < 1e-6, "still 120 at zero");
+
+// Full positive deflection (+4%) increases BPM to 124.
+props["/Engine/Deck1/Speed"].translator.value = scTransformFineTempo("/Engine/Deck1/", 1.0, true, false);
+assert.ok(Math.abs(bpm() - 124.0) < 1e-6, "full + deflection reaches 124 BPM");
+
+// Exiting with - and + together restores 120 BPM and +/-20% range.
+scHandlePitchButton("+", "Forward", "JumpForward", 127);
+scHandlePitchButton("-", "Backward", "JumpBack", 127);
+scHandlePitchButton("-", "Backward", "JumpBack", 0);
+scHandlePitchButton("+", "Forward", "JumpForward", 0);
+assert.strictEqual(props["/GUI/Scripted/EngineXFineTempoDeck1"].translator.value, 0.0, "exited");
+assert.strictEqual(props["/Engine/Deck1/SpeedRange"].translator.string, "20%", "restored range");
+assert.ok(Math.abs(bpm() - 120.0) < 1e-6, "restored 120 BPM");
+"""
+        proc = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
         fx_stock = (
             'Item {\n'
             '    Repeater {\n'
@@ -11158,6 +11552,44 @@ for (let n = 1; n <= 54; n++) {
 }
 assert.equal(fitting, 12); // three rows of four
 assert.equal(shrunk, 54 - 12);
+"""
+        subprocess.run(["node", "-e", script], check=True)
+
+
+class PortraitMenuFitTest(unittest.TestCase):
+    """#384: RMZ2 portrait (800x1280) must fit login/QR modal and multi-column Control Center tiles without clipping."""
+
+    def test_login_dialog_scales_to_fit_portrait_screen(self):
+        self.assertIn("scale:", bp.LOGIN_DIALOG)
+        self.assertIn("parent.width - 32", bp.LOGIN_DIALOG)
+        self.assertIn("parent.height - 32", bp.LOGIN_DIALOG)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the grid fit rule")
+    def test_cc_fit_accounts_for_wide_tiles_on_portrait_800x1280(self):
+        sc_fit_new = dict(bp.CC_FIT_EDITS)["        readonly property int numColumns: parent.width / (tileWidth + spacing)\n"]
+        start = sc_fit_new.index("readonly property real scFit: {") + len("readonly property real scFit: ")
+        depth, end = 0, start
+        for end, ch in enumerate(sc_fit_new[start:], start):
+            depth += (ch == "{") - (ch == "}")
+            if depth == 0:
+                break
+        script = "const assert = require('node:assert/strict');\n" \
+            "const fit = (scUber, y, spacing, visibleChildren, parent) => " + sc_fit_new[start:end + 1] + ";\n" + r"""
+const width = 800, tab = 1280 - 80 - 120, uber = {y: tab - 32 - 104}, y = 64, spacing = 24, tileWidth = 256;
+// 14 single tiles (256px) + 4 double-wide tiles (536px, e.g. BeatGridEdit, CrossfaderCurve, SamplerVol, BtVol)
+const children = [
+    ...Array.from({length: 14}, () => ({width: 256, height: 104})),
+    ...Array.from({length: 4}, () => ({width: 536, height: 104})),
+];
+const f = fit(uber, y, spacing, children, {width});
+const cols = Math.max(1, Math.floor(width / f / (tileWidth + spacing)));
+let rows = 0, col = cols;
+for (const c of children) {
+    const span = Math.min(cols, Math.max(1, Math.ceil((c.width + spacing) / (tileWidth + spacing))));
+    if (col + span > cols) { rows += 1; col = span; } else { col += span; }
+}
+const bottom = y + (rows * 104 + Math.max(0, rows - 1) * spacing) * f;
+assert.ok(bottom <= uber.y - spacing + 1e-9, `portrait grid ends at ${bottom}, uber starts at ${uber.y} (f=${f}, rows=${rows}, cols=${cols})`);
 """
         subprocess.run(["node", "-e", script], check=True)
 
@@ -11887,7 +12319,10 @@ class RemoteLoadBehaviourTest(unittest.TestCase):
     def js(self, body):
         functions = []
         for name in ("scRemoteLocal", "scRemoteDecks", "scRemoteName", "scRemoteReport", "scRemoteHeld", "scRemoteCheck", "scRemoteReset",
-                     "scRemotePoll", "scRemoteReply", "scRemoteExecute", "scRemoteLock", "scRemoteBusy"):
+                     "scRemotePoll", "scRemoteReply", "scRemoteExecute", "scRemoteLock", "scRemoteBusy",
+                     # transition hints run inside the same poll
+                     "scHintAudible", "scHintStep", "scHintFor", "scHintSet", "scHintAttach", "scHintSame",
+                     "scHintApply", "scHintRevs", "scHintTick"):
             start = re.search(r"(?m)^\tfunction " + name + r"\([^\n]*\) \{", bp.SERVICES_MAIN)
             self.assertIsNotNone(start, name)
             line_end = bp.SERVICES_MAIN.index("\n", start.start())
@@ -11916,6 +12351,7 @@ const locked = {};
 Object.assign(globalThis, {
     scRemoteLoad: true, scRemoteActive: null, scRemoteUpdates: [], scRemoteSent: [], scRemoteXhr: null, scRemoteAt: 0,
     scRemotePositions: {}, scRemoteMovedAt: {},
+    scHints: {}, scHintAt: 0, scHintSeconds: 15, scHasMixer: true, scHintShowable: {},
     scIsPlayerBoard: false, deckList: [1, 2],
     scDeckList() { return deckList; },
     scDeckLocked(d) { return !!locked[d]; },
@@ -11947,6 +12383,25 @@ globalThis.XMLHttpRequest = class {
         m = re.search(r"readonly property bool scCanFourDeck: ([^\n]+)", bp.SERVICES_MAIN)
         self.assertIsNotNone(m)
         return m.group(1)
+
+    def test_transition_hints_stop_counting_when_hidden_in_settings(self):
+        self.js(r"""
+scTransitionHints = true;
+scHintAt = 10000;
+scHintShowable = {1: 1};
+scHints = {1: {id: 'h1', held: 'track', audibleMs: 0, hidden: false, empty: false}};
+scRemoteHeld = d => 'track';
+scTr = path => path.includes('PostCrossfadeLevel') ? {value: 1} : path.includes('/Line') ? {state: false} : null;
+scShadowProperties = d => ({play: {state: true}});
+scHintTick(10500);
+assert.equal(scHints[1].audibleMs, 500);
+scTransitionHints = false;
+scHintTick(11500);
+assert.equal(scHints[1].audibleMs, 500, 'hidden hints must not expire while Transition Hints is off');
+scTransitionHints = true;
+scHintTick(12500);
+assert.equal(scHints[1].audibleMs, 1500);
+""")
 
     def test_local_decks_follow_the_board(self):
         self.js(r"""
@@ -17923,10 +18378,10 @@ class StemsProcessingQmlTest(unittest.TestCase):
         m_go = re.search(r'uiStemsTargets\s*=\s*\[\]string\{([^}]+)\}', go_src)
         self.assertIsNotNone(m_go)
         expected_ids = re.findall(r'"([^"]+)"', m_go.group(1))
-        self.assertEqual(expected_ids, ["auto", "lan", "server", "local"])
-        expected_values = ["Auto", "LAN Computer", "Server", "On Deck"]
+        self.assertEqual(expected_ids, ["official", "auto", "lan", "server", "local"])
+        expected_values = ["Official (Engine)", "Auto", "LAN Computer", "Server", "On Deck"]
 
-        self.assertIn('property string scStemsTarget: "auto"', bp.SERVICES_MAIN)
+        self.assertIn('property string scStemsTarget: "official"', bp.SERVICES_MAIN)
         self.assertLess(
             bp.QUALITY_ENTRY.index('text: "NetEase Download"'),
             bp.QUALITY_ENTRY.index('text: "Stems Processing"'),
@@ -17937,7 +18392,6 @@ class StemsProcessingQmlTest(unittest.TestCase):
         )
         self.assertIsNotNone(block, "Stems Processing ListEntry missing from QUALITY_ENTRY")
         body = block.group(1)
-        self.assertIn('visible: !root.scIsAZ04', body)
         self.assertIn(f"readonly property var ids: {json.dumps(expected_ids)}", body)
         self.assertIn(f"values: {json.dumps(expected_values)}", body)
         self.assertIn("currentValue: values[Math.max(0, ids.indexOf(root.scStemsTarget))]", body)
@@ -17967,19 +18421,21 @@ class StemsProcessingQmlTest(unittest.TestCase):
         self.assertEqual(len(keys), len(set(keys)), "duplicate keys in i18n.tsv")
         table = {r[0]: r[1:] for r in raw_rows}
         self.assertEqual(table.get("Stems Processing"), ["Stems 分轨方式", "Stems 分軌方式", "Procesamiento de Stems"])
+        self.assertEqual(table.get("Official (Engine)"), ["官方引擎", "官方引擎", "Oficial (Engine)"])
         self.assertEqual(table.get("Auto"), ["自动", "自動", "Automático"])
         self.assertEqual(table.get("LAN Computer"), ["局域网电脑", "區域網路電腦", "Ordenador LAN"])
         self.assertEqual(table.get("Server"), ["服务器", "伺服器", "Servidor"])
         self.assertEqual(table.get("On Deck"), ["本机分轨", "本機分軌", "En reproductor"])
         dicts = bp.encoded_dicts(bp.load_dict())
-        for lang, want_title, want_auto, want_lan, want_srv, want_local in (
-            ("en", "Stems Processing", "Auto", "LAN Computer", "Server", "On Deck"),
-            ("zh-Hans", "Stems 分轨方式", "自动", "局域网电脑", "服务器", "本机分轨"),
-            ("zh-Hant", "Stems 分軌方式", "自動", "區域網路電腦", "伺服器", "本機分軌"),
-            ("es", "Procesamiento de Stems", "Automático", "Ordenador LAN", "Servidor", "En reproductor"),
+        for lang, want_title, want_official, want_auto, want_lan, want_srv, want_local in (
+            ("en", "Stems Processing", "Official (Engine)", "Auto", "LAN Computer", "Server", "On Deck"),
+            ("zh-Hans", "Stems 分轨方式", "官方引擎", "自动", "局域网电脑", "服务器", "本机分轨"),
+            ("zh-Hant", "Stems 分軌方式", "官方引擎", "自動", "區域網路電腦", "伺服器", "本機分軌"),
+            ("es", "Procesamiento de Stems", "Oficial (Engine)", "Automático", "Ordenador LAN", "Servidor", "En reproductor"),
         ):
             d = json.loads(dicts[lang])
             self.assertEqual(d["Stems Processing"], want_title, lang)
+            self.assertEqual(d["Official (Engine)"], want_official, lang)
             self.assertEqual(d["Auto"], want_auto, lang)
             self.assertEqual(d["LAN Computer"], want_lan, lang)
             self.assertEqual(d["Server"], want_srv, lang)
@@ -18003,7 +18459,8 @@ class StemsProcessingQmlTest(unittest.TestCase):
         )
         self.assertIsNotNone(block)
         body = block.group(1)
-        vis_expr = re.search(r'visible:\s*(.+)', body).group(1).strip()
+        vis_match = re.search(r'visible:\s*(.+)', body)
+        vis_expr = vis_match.group(1).strip() if vis_match else 'true'
         ids_expr = re.search(r'readonly property var ids:\s*(.+)', body).group(1).strip()
         vals_expr = re.search(r'values:\s*(.+)', body).group(1).strip()
         cur_expr = re.search(r'currentValue:\s*(.+)', body).group(1).strip()
@@ -18015,7 +18472,7 @@ class StemsProcessingQmlTest(unittest.TestCase):
             "const noop = new Proxy(function() {}, {get: () => noop, apply: () => noop});\n"
             "const calls = [];\n"
             "const state = {\n"
-            "  scIsAZ04: false, scStemsTarget: 'auto', scSpotifySource: 'auto', scNeteaseMode: 'official', scQuality: 'flac',\n"
+            "  scIsAZ04: false, scStemsTarget: 'official', scSpotifySource: 'auto', scNeteaseMode: 'official', scQuality: 'flac',\n"
             "  scFeaturesOff: [], scSources: [], scLoggedIn: [], scHasMixer: false,\n"
             "  scHasStemsEq: false, scIsPlayerBoard: false, scUiLoaded: true, scLastGoodTimeZone: '',\n"
             "  Number, String, Array, Math, decodeURIComponent,\n"
@@ -18037,9 +18494,9 @@ class StemsProcessingQmlTest(unittest.TestCase):
             f"  onSelected: function(index) {{ const ids = this.ids; ({sel_expr})(index); }},\n"
             "})`, ctx);\n"
             "assert.equal(entry.visible, true);\n"
-            "assert.equal(entry.currentValue, 'Auto');\n"
+            "assert.equal(entry.currentValue, 'Official (Engine)');\n"
             "const expected = [\n"
-            "  ['auto', 'Auto'], ['lan', 'LAN Computer'], ['server', 'Server'], ['local', 'On Deck'],\n"
+            "  ['official', 'Official (Engine)'], ['auto', 'Auto'], ['lan', 'LAN Computer'], ['server', 'Server'], ['local', 'On Deck'],\n"
             "];\n"
             "for (let i = 0; i < expected.length; i++) {\n"
             "  entry.onSelected(i);\n"
@@ -18054,18 +18511,16 @@ class StemsProcessingQmlTest(unittest.TestCase):
             "  assert.equal(state.scStemsTarget, id);\n"
             "  assert.equal(entry.currentValue, label);\n"
             "}\n"
-            "// Omitted or empty stemsTarget defaults to auto; unknown falls back to values[0].\n"
+            "// Omitted or empty stemsTarget defaults to official; unknown falls back to values[0].\n"
             "state.scApply({});\n"
-            "assert.equal(state.scStemsTarget, 'auto');\n"
-            "assert.equal(entry.currentValue, 'Auto');\n"
+            "assert.equal(state.scStemsTarget, 'official');\n"
+            "assert.equal(entry.currentValue, 'Official (Engine)');\n"
             "state.scApply({stemsTarget: ''});\n"
-            "assert.equal(state.scStemsTarget, 'auto');\n"
+            "assert.equal(state.scStemsTarget, 'official');\n"
             "state.scStemsTarget = 'unknown';\n"
-            "assert.equal(entry.currentValue, 'Auto');\n"
-            "// 64-bit AZ04 boards hide the row.\n"
+            "assert.equal(entry.currentValue, 'Official (Engine)');\n"
+            "// AZ04 boards expose the row.\n"
             "state.scIsAZ04 = true;\n"
-            "assert.equal(entry.visible, false);\n"
-            "state.scIsAZ04 = false;\n"
             "assert.equal(entry.visible, true);\n"
         )
         res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
@@ -18152,6 +18607,64 @@ class OfflineLibraryBrowserTest(unittest.TestCase):
                 self.assertTrue(val.strip(), f"empty locale column {col_idx} for {key!r}")
 
 
+class CueShiftDeleteRoutingTest(unittest.TestCase):
+    """Exercise the emitted JS without firmware QRCs. Stock consumes both pad edges;
+    only the native pad mode knows what its ShiftAction may delete."""
+
+    @unittest.skipUnless(shutil.which("node"), "node required")
+    def test_same_slot_and_start_are_not_delete_provenance(self):
+        edits = bp.edits(False)
+        for name in ("ActionPads.qml", "private/QuadPadsXYMode.qml", "private/QuadPadsQuadrantMode.qml"):
+            with self.subTest(driver=name):
+                generated = "\n".join(new for _, new in edits["ControlSurfaceModules/ControlSurfaceModules/" + name])
+                function = PlayerBeatJumpPadModeTest.function
+                predicate = function(generated, "scIsHotCueLoop")
+                handler = function(generated, "setValue", generated.index("output: QtObject {"))
+                # The emitted bodies run with the same pad IDs/properties they use in QML.
+                script = """
+const assert = require('node:assert/strict');
+const base = '/Engine/Deck2/Track/';
+const deckConfig = { activeDeckTrackPath: base, padsMode: 'CUES', padIndexOffset: 4 };
+const globalConfig = { shift: true, leftParameter: false };
+const actionPad = { padIndex: 1 }, quadPad = actionPad;
+const module = quadPad;
+let cueStart = 44100, loopStart = 44100, writes = [], edges = [];
+const Planck = { getProperty(path) {
+    const k = path.slice(base.length);
+    switch (k) {
+    case 'QuickCue5Exists': case 'LoopRegionFilled5': return {translator: {state: true}};
+    case 'QuickCue5Position': return {translator: {value: cueStart}};
+    case 'LoopRegionInPosition5': return {translator: {value: loopStart}};
+    case 'LoopRegionActivate5': case 'LoopRegionDelete5':
+        return {translator: {trigger() { writes.push(k) }}};
+    default: throw Error('unexpected property ' + path);
+    }
+}};
+let scStockHeld = false, scLoopHeld = false;
+const scStock = { setValue(...args) { edges.push(args) } };
+""" + predicate + "\nmodule.scIsHotCueLoop = scIsHotCueLoop;\n" + handler + """
+const press = [2, 1, true, 100], release = [2, 0, true, 103];
+function tap() { writes = []; edges = []; setValue(...press); setValue(...release); }
+for (const offset of [0, 300, 512, 513]) {
+    loopStart = cueStart + offset;
+    for (const mode of ['CUES', 'LOOPS']) {
+        deckConfig.padsMode = mode;
+        tap();
+        assert.deepEqual(writes, [], mode + ' must not send a side-band loop command, offset=' + offset);
+        assert.deepEqual(edges, [press, release], mode + ' must forward the exact stock edges');
+    }
+}
+// Keep #381 unshifted loop activation and suppression of its matching release.
+deckConfig.padsMode = 'CUES'; loopStart = cueStart; globalConfig.shift = false;
+tap();
+assert.deepEqual(writes, ['LoopRegionActivate5']); assert.deepEqual(edges, []);
+"""
+                # The QML ID "module" would shadow Node's CommonJS binding at top-level.
+                result = subprocess.run(["node", "-e", "(function() {\n" + script + "\n})()"],
+                                        capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
 class Issue381QmlAndControllerTest(unittest.TestCase):
     """Issue #381: Hot Cue Loop in CUES mode, Mixstream tightened Pad Bar, Cue display optimization,
     Beat Jump Plan A 5s popover & Deck Bar SLIP/Plan B, Mixstream Effect selector popup (26 Beat FX),
@@ -18198,7 +18711,7 @@ class Issue381QmlAndControllerTest(unittest.TestCase):
         for name, txt in (("ActionPads", ap), ("QuadPadsXYMode", xy), ("QuadPadsQuadrantMode", qd)):
             self.assertIn("function scIsHotCueLoop(slot)", txt, name)
             self.assertIn("LoopRegionActivate", txt, name)
-            self.assertIn("LoopRegionDelete", txt, name)
+            self.assertNotIn("LoopRegionDelete", txt, name)
             self.assertIn("property bool scLoopHeld: false", txt, name)
 
         is_hcl = PlayerBeatJumpPadModeTest.function(ap, "scIsHotCueLoop")
@@ -18268,7 +18781,7 @@ function testPadDriver(name, setValSrc, isQuad) {{
     const ids = isQuad ? {{ quadPad: mod }} : {{ module: mod, actionPad: padObj }};
     out.setValue = fn([out, ids, {{ Planck, deckConfig, globalConfig }}], setValSrc);
 
-    // Slot 1: genuine Hot Cue Loop (QuickCue1 == LoopRegionIn1 within 512 samples via .value)
+    // Slot 1: candidate Hot Cue Loop (nearby starts are enough for playback, not proof of ownership)
     prop('/Engine/Deck1/Track/QuickCue1Exists').translator._s = true;
     prop('/Engine/Deck1/Track/LoopRegionFilled1').translator._s = true;
     prop('/Engine/Deck1/Track/QuickCue1Position').translator._v = 44100;
@@ -18305,14 +18818,13 @@ function testPadDriver(name, setValSrc, isQuad) {{
     assert.deepEqual(writes, ['/Engine/Deck1/Track/LoopRegionActivate5 trigger'], name + ' page-2 HCL');
     deckConfig.padIndexOffset = 0;
 
-    // 3. Shifted Hot Cue Loop deletes BOTH LoopRegionDelete1 AND stock ShiftAction
+    // 3. Shifted CUES dispatches only stock ShiftAction, never a separate loop delete
     globalConfig.shift = true;
     writes = [];
     out.setValue(0, 1.0, true, 0);
     out.setValue(0, 0.0, true, 0);
     globalConfig.shift = false;
     assert.deepEqual(writes, [
-        '/Engine/Deck1/Track/LoopRegionDelete1 trigger',
         '/Engine/Deck1/Pads/Pad1/ShiftAction state=true',
     ], name + ' shift delete HCL');
 
@@ -18869,13 +19381,109 @@ const simVals = [0, 1, 2, 3, 4].map(index => fn([{{ index, scBeatJumpOn: false, 
 assert.deepEqual(simVals, [127, 127, 127, 127, 0]);
 
 // Pressing Default Button 0 exits custom Beat Jump and triggers stock PadModeButton0Pressed
+// Issue #413: when C++ still has PadModeButton0Lit=true, unlatch C++ via another button first
+// so Engine switches back to CUES on the first press instead of toggling bank.
 writes.length = 0;
 btns[0].press();
 assert.equal(mod.scCustomBeatJumpOn, false);
-assert.ok(writes.includes('/Engine/Deck1/PadModeButton0Pressed trigger'));
+assert.deepEqual(writes, [
+    '/Engine/Deck1/PadModeButton1Pressed trigger',
+    '/Engine/Deck1/PadModeButton0Pressed trigger',
+]);
+
+// Same when exiting custom AUTO (Button 2) back to Default Button 0 while C++ Button 0 is still lit
+deckConfig.pPadsView.translator._str = 'CUES';
+btns[2].press();
+assert.equal(deckConfig.padsMode, 'AUTO');
+writes.length = 0;
+btns[0].press();
+assert.deepEqual(writes, [
+    '/Engine/Deck1/PadModeButton1Pressed trigger',
+    '/Engine/Deck1/PadModeButton0Pressed trigger',
+]);
+
+// Same when exiting custom STEMS (Button 1) back to Default Button 0 while C++ Button 0 is still lit
+btns[1].press();
+assert.equal(deckConfig.padsMode, 'STEMS');
+writes.length = 0;
+btns[0].press();
+assert.deepEqual(writes, [
+    '/Engine/Deck1/PadModeButton1Pressed trigger',
+    '/Engine/Deck1/PadModeButton0Pressed trigger',
+]);
+
+// When C++ PadModeButton0Lit is false (C++ is on another button), only Button 0 is triggered
+prop('/Engine/Deck1/PadModeButton0Lit').translator._s = false;
+btns[2].press();
+writes.length = 0;
+btns[0].press();
+assert.deepEqual(writes, ['/Engine/Deck1/PadModeButton0Pressed trigger']);
 console.log('OK');
 """
         self.assertIn("OK", self._node(script))
+
+    @unittest.skipUnless(shutil.which("node"), "Node runs the controller latch")
+    def test_hot_cue_parameter_release_latch_preserves_parameter_pad_modifier(self):
+        parameter = self.read_en(self.CS + "Parameter.qml")
+        action_pads = self.read_en(self.CS + "ActionPads.qml")
+        gcfg = self.read_en(self.CS + "GlobalAssignmentConfig.qml")
+        main = self.read_en("Skins/Embedded/EmbeddedMain.qml")
+        self.assertIn("property bool scHotCueParameterStems: false", main)
+        self.assertIn("readonly property bool scHasParameterButtons:", main)
+        self.assertIn('["JP07", "JP08", "JP13", "JP14", "JC11", "JC11S", "JC16", "JC20", "JP20", "JP21", "JP24", "RMZ2"]', main)
+        self.assertIn('visible: root.scHasParameterButtons', bp.PLAYBACK_ENTRIES)
+        self.assertIn('key === "hot_cue_parameter_stems"', main)
+        self.assertIn('key === "hotCueParameterStems"', main)
+        self.assertIn('root.scCall("hotCueParameterStems=" + (root.scHotCueParameterStems ? 0 : 1))', bp.PLAYBACK_ENTRIES)
+        i18n = {row[0]: row for row in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if row and not row.startswith("#") for row in [row.split("\t")]}
+        self.assertEqual(len(i18n["Hot Cue Parameter Arrows"]), 4)
+        self.assertIn("globalConfig.scParameterPress(deckConfig.name, model.direction)", parameter)
+        self.assertIn("globalConfig.scParameterRelease(deckConfig.name, model.direction)", parameter)
+        self.assertIn("globalConfig.scParameterPadPress(deckConfig.name)", action_pads)
+        self.assertIn("deckConfig.padsMode === \"CUES\"", parameter)
+        self.assertIn("assignmentEnabled && bareRelease", parameter)
+        self.assertLess(parameter.index("parameterAssignment.loopModeAction.setValue"), parameter.index("if (hotCueStemRelease)"))
+        key = PlayerBeatJumpPadModeTest.function(gcfg, "scParameterKey")
+        press = PlayerBeatJumpPadModeTest.function(gcfg, "scParameterPress")
+        pad = PlayerBeatJumpPadModeTest.function(gcfg, "scParameterPadPress")
+        release = PlayerBeatJumpPadModeTest.function(gcfg, "scParameterRelease")
+        set_value = PlayerBeatJumpPadModeTest.function(parameter, "setValue")
+        script = f"""
+const assert = require('node:assert/strict');
+const scGlobalConfig = {{ scParameterState: {{}} }};
+scGlobalConfig.scParameterKey = eval('(' + {key!r} + ')');
+const press = eval('(' + {press!r} + ')');
+const pad = eval('(' + {pad!r} + ')');
+const release = eval('(' + {release!r} + ')');
+press.call(scGlobalConfig, '', 'Left');
+press.call(scGlobalConfig, '', 'Right');
+assert.equal(release.call(scGlobalConfig, '', 'Left'), true);
+assert.equal(release.call(scGlobalConfig, '', 'Right'), true);
+press.call(scGlobalConfig, 'Left', 'Left');
+pad.call(scGlobalConfig, 'Left');
+assert.equal(release.call(scGlobalConfig, 'Left', 'Left'), false);
+assert.deepEqual(scGlobalConfig.scParameterState, {{}});
+function runParameterRelease(assignmentEnabled) {{
+    let cleanup = 0, stems = 0;
+    const pStemmed = {{ translator: {{ state: true }} }};
+    const parameterAssignment = {{ loopModeAction: {{ setValue() {{ cleanup++; }} }} }};
+    const model = {{ direction: 'Left', loopModeTarget: {{}} }};
+    const deckConfig = {{ padsModeIsLoop: false, padsMode: 'CUES', activeDeckTrackPath: '/Engine/Deck1/Track/' }};
+    const globalConfig = {{
+        scParameterRelease() {{ return true; }},
+        scHotCueParameterStemsEnabled() {{ return true; }},
+    }};
+    const Planck = {{ getProperty(path) {{ return path.endsWith('/Stemmed') ? pStemmed : null; }} }};
+    const pStemOverride = {{ translator: {{ set state(v) {{ if (v) stems++; }} }} }};
+    const fn = eval('(' + {set_value!r} + ')');
+    fn.call(null, 1, 0, assignmentEnabled);
+    return {{cleanup, stems}};
+}}
+assert.deepEqual(runParameterRelease(false), {{cleanup: 1, stems: 0}});
+assert.deepEqual(runParameterRelease(true), {{cleanup: 1, stems: 1}});
+"""
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_no_unimported_qobjproperty_in_built_pack(self):
         # Regression guard: QObjProperty is only registered by StateMap or airAssignments.
@@ -18900,18 +19508,70 @@ class ColorFxOptionAAndListEntryLayoutTest(unittest.TestCase):
 
     def test_color_fx_default_slot_all_reverb_and_control_center_tile(self):
         self.assertIn('property string scColorFxSlot: "all"', bp.SERVICES_MAIN)
-        self.assertIn('"reverb"', bp.PLAYBACK_ENTRIES)
-        self.assertIn('ids: ["all", "filter", "echo", "wash", "noise", "reverb"]', bp.PLAYBACK_ENTRIES)
+        # Color FX Button ids live in EmbeddedMain (Per Sweep FX added; each board offers only its Sweep FX buttons)
+        self.assertIn('readonly property var scCfxSlotIdsAll: ["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"]', bp.SERVICES_MAIN)
+        self.assertIn('readonly property var ids: root.scCfxSlotIds', bp.PLAYBACK_ENTRIES)
         self.assertIn('objectName: "ControlCenter_ColorFx"', bp.COLOR_FX_TILE)
         self.assertIn('objectName: "ControlCenter_ColorFx_Popup"', bp.COLOR_FX_TILE)
         self.assertIn('objectName: "ControlCenter_ColorFx_Prev"', bp.COLOR_FX_TILE)
         self.assertIn('objectName: "ControlCenter_ColorFx_Next"', bp.COLOR_FX_TILE)
         self.assertIn('visible: root.scColorFxAvailable && !root.scOff("dsp-guards")', bp.COLOR_FX_TILE)
         self.assertNotIn('\u25be', bp.COLOR_FX_TILE)
-        for style_id in ("off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"):
-            self.assertIn(f'"{style_id}"', bp.COLOR_FX_TILE)
-        for slot_id in ("all", "filter", "echo", "wash", "noise", "reverb"):
-            self.assertIn(f'"{slot_id}"', bp.COLOR_FX_TILE)
+        self.assertIn('readonly property var scCfxStyleIds: ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]', bp.SERVICES_MAIN)
+        self.assertIn("readonly property var styleIds: root.scCfxStyleIds", bp.COLOR_FX_TILE)
+        self.assertIn("readonly property var slotIds: root.scCfxSlotIds", bp.COLOR_FX_TILE)
+
+    def test_color_fx_popup_sections_are_labelled_and_tile_names_the_slot(self):
+        # #420: the tile's bare "All" / "Filter" readout looked like a second style, and the seven styles wrapped 4+3 / 3+3+1.
+        # Popup order here: Color FX Button first (it decides what the rest sets), then the style (global or per button).
+        tile = bp.COLOR_FX_TILE
+        self.assertIn('objectName: "ControlCenter_ColorFx_SlotReadout"', tile)
+        self.assertIn('root.scT("Sweep FX") + ": " + root.scT(scColorFxTile.slotLabels[Math.max(0, scColorFxTile.curSlotIdx)])', tile)
+        self.assertIn('scColorFxTile.perSweep ? root.scT("Per Sweep FX") :', tile)  # per_sweep: no single slot to name
+        # Hidden when the saved button is not offered on this board (Reverb without a Reverb).
+        self.assertIn("visible: scColorFxTile.curSlotIdx >= 0 && (scColorFxTile.perSweep || scColorFxTile.activeOn)", tile)
+        popup = tile[tile.index('id: scCfxPopup'):]
+        self.assertNotIn('text: root.scT("Color FX Style")\n\t\t\t\t\t\t\tfont: Style.fontH2', popup)
+        self.assertIn('text: "Color FX"', popup)
+        slot_label = popup.index('text: root.scT("Color FX Button")')
+        slot_grid = popup.index('id: cfxSlotGrid')
+        hint = popup.index('objectName: "ControlCenter_ColorFx_SlotHint"')
+        style_label = popup.index('root.scT("Global Color FX Style")')
+        style_flow = popup.index('id: cfxStyleGrid')
+        self.assertLess(slot_label, slot_grid)
+        self.assertLess(slot_grid, hint)
+        self.assertLess(hint, style_label)
+        self.assertLess(style_label, style_flow)
+        self.assertIn('\t\t\t\t\t}\n\t\t\t\t\tText {\n\t\t\t\t\t\tobjectName: "ControlCenter_ColorFx_SlotHint"', popup)  # same level as the Grid
+        # The hint explains a single button choice: it is not shown with Per Sweep FX, where every button has its own style.
+        self.assertIn('visible: !scColorFxTile.perSweep\n\t\t\t\t\t\twrapMode: Text.WordWrap\n\t\t\t\t\t\ttext: root.scT("Color FX plays on', popup)
+        # The style list is a Flow whose Off cell spans two (wide) or all (narrow) columns: even rows, no orphan cell.
+        self.assertIn('Flow {\n\t\t\t\t\t\tid: cfxStyleGrid', popup)
+        self.assertIn('index === 0 ? (cfxStyleGrid.columns === 4 ? cfxStyleGrid.cell * 2 + cfxStyleGrid.spacing : cfxStyleGrid.width) : cfxStyleGrid.cell', popup)
+        # Braces balance in the whole tile (an unclosed Grid broke ControlCenterTab.qml:537 on the real Engine), and the
+        # hint opens at exactly the depth of the slot Grid, i.e. as its sibling inside the popup's Column.
+        import re as _re
+        def depth_at(src, pos):
+            d = 0
+            for ch in _re.sub(r'"(?:\\.|[^"\\\n])*"', '""', src[:pos]):
+                d += (ch == "{") - (ch == "}")
+            return d
+        self.assertEqual(depth_at(tile, len(tile)), 0)
+        self.assertEqual(depth_at(tile, tile.index('objectName: "ControlCenter_ColorFx_SlotHint"')),
+                         depth_at(tile, tile.index('id: cfxSlotGrid')))
+        self.assertEqual(depth_at(tile, tile.index('objectName: "ControlCenter_ColorFx_Slot_"')),
+                         depth_at(tile, tile.index('id: cfxSlotGrid')) + 2)  # Grid > Repeater > Rectangle
+        # The Color FX Button row is always shown (it is what turns Per Sweep FX on); no row of the popup hides with the style.
+        self.assertNotIn('visible: scColorFxTile.activeOn', popup)
+        self.assertIn('root.scCall("colorFxSlot=" + scColorFxTile.slotIds[index])', popup)
+        self.assertIn('colorFxSlot=" + ids[index]', bp.PLAYBACK_ENTRIES)
+        # Every string the popup shows is translated in all four languages.
+        rows = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")}
+        for key in ("Sweep FX", "Global Color FX Style", "Color FX Button", "All", "Off",
+                    "Color FX plays on the chosen Sweep FX button only; All = any button"):
+            self.assertIn(key, rows, key)
+            self.assertEqual(len(rows[key]), 3, key)
+            self.assertTrue(all(v.strip() for v in rows[key]), key)
 
     def test_prefs_entry_and_list_entry_prevent_label_overlap_on_540_qrc(self):
         qrc = LAB / "5.4.0/qrc"
@@ -18956,6 +19616,1128 @@ class ColorFxOptionAAndListEntryLayoutTest(unittest.TestCase):
         self.assertIn("import QtQuick.Controls 2.12", cc_src)
         self.assertIn("import Planck 1.0", cc_src)
         self.assertIn('objectName: "ControlCenter_ColorFx"', cc_src)
+
+
+
+class ColorFxPerSweepTypeTest(unittest.TestCase):
+    """Color FX Button = Per Sweep FX (color_fx_slot=per_sweep, pioneer_fx_<type>=): Profile -> Playback rows, the
+    Control Center tile and popup, the three ways the deck learns the values (query echo, /api/ui JSON,
+    settings.conf), only the Sweep FX buttons each model has, contrast of lit popup buttons, and i18n."""
+    TYPES = (("filter", "Filter"), ("noise", "Noise"), ("echo", "Echo"), ("wash", "Wash"), ("reverb", "Reverb"))
+    STYLE_IDS = '["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]'
+    SLOT_IDS = '["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"]'
+
+    def test_state_defaults_and_parsers(self):
+        main = bp.SERVICES_MAIN
+        for t, label in self.TYPES:
+            self.assertIn(f'property string scPioneerFx{label}: "off"', main)
+        block = main[main.index("// Color FX Button = Per Sweep FX"):main.index('property string scFxTimeMode: "beats"')]
+        self.assertNotIn('"global"', block)  # the per-button rows have no Global any more
+        self.assertIn("readonly property var scCfxStyleIds: " + self.STYLE_IDS, main)
+        self.assertIn("readonly property var scCfxSlotIdsAll: " + self.SLOT_IDS, main)
+        self.assertIn('readonly property bool scCfxPerSweep: scColorFxSlot === "per_sweep"', main)
+        # per_sweep accepted by all three readers (query echo, /api/ui JSON in both spellings, settings.conf)
+        for reader in ('else if (key === "colorFxSlot") { if (', 'if (v.colorFxSlot !== undefined) { if (',
+                       'else if (v.color_fx_slot !== undefined) { if (', 'else if (key === "color_fx_slot") { if ('):
+            self.assertIn(reader + self.SLOT_IDS + ".indexOf(", main)
+        self.assertIn('else if (/^pioneerFx(Filter|Noise|Echo|Wash|Reverb)$/.test(key)) scSetCfxOverride(key.slice(9).toLowerCase(), val)', main)
+        self.assertIn('const ov = v[ck] !== undefined ? v[ck] : v["pioneer_fx_" + t]', main)
+        self.assertIn('if (ov !== undefined) scSetCfxOverride(t, ov)', main)
+        self.assertIn('else if (/^pioneer_fx_(filter|noise|echo|wash|reverb)$/.test(key)) root.scSetCfxOverride(key.slice(11), val)', main)
+        # settings.conf only carries styles: a parse starts from off
+        parse = extract_qml_js_block(main, "function scParseSettingsConf(text)")
+        self.assertIn('root.scPioneerFxFilter = root.scPioneerFxNoise = root.scPioneerFxEcho = root.scPioneerFxWash = root.scPioneerFxReverb = "off"', parse)
+        self.assertLess(parse.index('root.scPioneerFxReverb = "off"'), parse.index("for (const line of"))
+        # the global rows keep their old ids and query keys (old settings.conf files read the same)
+        self.assertIn('property string scPioneerFx: "off"', main)
+        self.assertIn('property string scColorFxSlot: "all"', main)
+
+    def _node_root(self, board):
+        """EmbeddedMain's Color FX state and functions, evaluated by node for one board."""
+        main = bp.SERVICES_MAIN
+        props = {}
+        for name in ("scCfxSlotIdsAll", "scCfxStyleIds", "scCfxStyleLabels", "scCfxTypesByBoard"):
+            props[name] = re.search(r"readonly property var %s: (.*)" % name, main).group(1)
+        derived = []
+        for name in ("scCfxTypeIds", "scCfxTypeLabels", "scCfxSlotIds", "scCfxSlotLabels"):
+            derived.append((name, re.search(r"readonly property var %s: (.*)" % name, main).group(1)))
+        fns = []
+        for sig in ("function scCfxOverride(type)", "function scSetCfxOverride(type, val)", "function scCfxOverrideKey(type)",
+                    "function scCfxStyleLabel(id)"):
+            body = extract_qml_js_block(main, sig)
+            name, args = sig[len("function "):].split("(", 1)
+            fns.append(f"o.{name} = function({args} {body};")
+        js = "const o = {scBoard: %s, scColorFxSlot: 'all', scPioneerFx: 'off'};\n" % json.dumps(board)
+        js += "".join(f"o.{t} = 'off';\n" for t in ("scPioneerFxFilter", "scPioneerFxNoise", "scPioneerFxEcho", "scPioneerFxWash", "scPioneerFxReverb"))
+        js += "".join(f"o.{k} = {v};\n" for k, v in props.items())
+        js += "with (o) {\n" + "".join(f"o.{k} = {v};\n" for k, v in derived) + "\n".join(fns) + "\n}\n"
+        return js
+
+    def _node(self, script):
+        r = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("OK", r.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "node required")
+    def test_override_setter_accepts_styles_only_and_legacy_global_is_off(self):
+        self._node(self._node_root("JP24") + (
+            "const a = require('assert');\n"
+            "o.scSetCfxOverride('filter', 'filter'); o.scSetCfxOverride('echo', 'dub_echo');\n"
+            "o.scSetCfxOverride('wash', 'space'); o.scSetCfxOverride('noise', 'off');\n"
+            "o.scSetCfxOverride('reverb', 'jet_flanger');\n"
+            "a.deepStrictEqual(['filter','noise','echo','wash','reverb'].map(t => o.scCfxOverride(t)), ['filter','off','dub_echo','space','off']);\n"
+            "o.scSetCfxOverride('wash', 'global'); a.strictEqual(o.scPioneerFxWash, 'off');\n"
+            "o.scSetCfxOverride('noise', 'bogus'); a.strictEqual(o.scPioneerFxNoise, 'off');\n"
+            "o.scSetCfxOverride('none', 'spiral'); a.strictEqual(o.scCfxOverride('none'), 'off');\n"
+            "a.strictEqual(o.scCfxOverrideKey('reverb'), 'pioneerFxReverb');\n"
+            "a.strictEqual(o.scCfxStyleLabel('pitch_echo'), 'Pitch Echo'); a.strictEqual(o.scCfxStyleLabel('global'), 'Off');\n"
+            "console.log('OK');\n"))
+
+    # Sweep FX buttons per model, from the official manuals ("echo" is the stock Dub Echo): board code -> (model, types).
+    BOARD_TYPES = {
+        "JP21": ("SC LIVE 4", ["filter", "noise", "echo", "wash"]),
+        "JP20": ("SC LIVE 2", ["filter", "noise", "echo", "wash"]),
+        "JC11": ("PRIME 4", ["filter", "noise", "echo", "wash"]),
+        "JC11S": ("PRIME 4+", ["filter", "noise", "echo", "wash"]),
+        "JP24": ("PRIME 4 G2: no Echo", ["filter", "noise", "wash", "reverb"]),
+        "RMZ2": ("SYSTEM ONE: Dub Echo and Reverb", ["filter", "noise", "echo", "wash", "reverb"]),
+        "JP11": ("PRIME GO", ["filter", "wash"]),
+        "JP11S": ("PRIME GO+", ["filter", "wash"]),
+        "JC16": ("PRIME 2: Filter knob only", ["filter"]),
+        "NH08": ("unlisted board: the four buttons offered before", ["filter", "noise", "echo", "wash"]),
+        "": ("unknown board", ["filter", "noise", "echo", "wash"]),
+    }
+
+    @unittest.skipUnless(shutil.which("node"), "node required")
+    def test_only_the_sweep_fx_buttons_of_each_board_are_offered(self):
+        # Both the Playback rows and the popup take their buttons from these lists (checked below).
+        for board, (model, types) in self.BOARD_TYPES.items():
+            labels = [t.capitalize() for t in types]
+            with self.subTest(board=board, model=model):
+                self._node(self._node_root(board) + (
+                    "const a = require('assert');\n"
+                    f"a.deepStrictEqual(o.scCfxTypeIds, {json.dumps(types)});\n"
+                    f"a.deepStrictEqual(o.scCfxTypeLabels, {json.dumps(labels)});\n"
+                    f"a.deepStrictEqual(o.scCfxSlotIds, {json.dumps(['all', 'per_sweep'] + types)});\n"
+                    f"a.deepStrictEqual(o.scCfxSlotLabels, {json.dumps(['All', 'Per Sweep FX'] + labels)});\n"
+                    # a saved button the board lacks: no slot lit (readout hidden), nothing throws
+                    "o.scColorFxSlot = 'reverb'; a.strictEqual(o.scCfxSlotIds.indexOf(o.scColorFxSlot) >= 0, "
+                    f"{json.dumps('reverb' in types)});\n"
+                    "console.log('OK');\n"))
+        # The saved reverb of a board without it is still a valid value for the readers.
+        self.assertIn('scCfxSlotIdsAll: ["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"]', bp.SERVICES_MAIN)
+        self.assertNotIn("scHasSweepReverb", bp.SERVICES_MAIN + bp.PLAYBACK_ENTRIES + bp.COLOR_FX_TILE)
+        # the web console carries the same table (web board names)
+        page = (REPO / "pkg/webui/index.html").read_text(encoding="utf-8")
+        web = {"JP21": "SCLIVE4", "JP20": "SCLIVE2", "JC11": "PRIME4", "JC11S": "PRIME4PLUS", "JP24": "PRIME4G2",
+               "RMZ2": "SYSTEMONE", "JP11": "PRIMEGO", "JP11S": "PRIMEGOPLUS", "JC16": "PRIME2"}
+        table = re.search(r"CFX_BOARD_TYPES=\{(.*?)\};", page, re.S).group(1)
+        for code, name in web.items():
+            want = [t.capitalize() for t in self.BOARD_TYPES[code][1]]
+            m = re.search(name + r":(CFX_DEFAULT_TYPES|\[[^\]]*\])", table)
+            self.assertIsNotNone(m, name)
+            got = ["Filter", "Noise", "Echo", "Wash"] if m.group(1) == "CFX_DEFAULT_TYPES" else re.findall(r"'(\w+)'", m.group(1))
+            self.assertEqual(got, want, name)
+        pe, tile = bp.PLAYBACK_ENTRIES, bp.COLOR_FX_TILE
+        # Profile -> Playback: Color FX Button from the board's list, the Reverb row gated
+        button = pe.split('text: "Color FX Button"', 1)[1].split("EntryBase.ListEntry", 1)[0]
+        self.assertIn("readonly property var ids: root.scCfxSlotIds", button)
+        self.assertIn("values: root.scCfxSlotLabels", button)
+        self.assertNotIn("Reverb", button.split("//", 1)[0] + button.split("visible:", 1)[1])
+        for t, _label in self.TYPES:
+            self.assertIn(f'visible: root.scColorFxAvailable && root.scCfxTypeIds.indexOf("{t}") >= 0 && !root.scOff("dsp-guards")', pe)
+        # popup: the Color FX Button row and the Per Sweep FX button row use the same lists, nothing hard-coded
+        self.assertIn("readonly property var slotIds: root.scCfxSlotIds", tile)
+        self.assertIn("model: scColorFxTile.slotIds.length", tile)
+        self.assertIn("model: root.scCfxTypeIds.length", tile)
+        code = "\n".join(l.split("//", 1)[0] for l in tile.splitlines())
+        self.assertNotIn('"reverb"', code)
+        self.assertNotIn('"Reverb"', code)
+
+    def test_playback_rows_order_and_enabled_state(self):
+        pe = bp.PLAYBACK_ENTRIES
+        order = ['text: "Color FX Button"', 'text: "Global Color FX Style"'] + [f'text: "Color FX: {l}"' for _, l in self.TYPES] + ['text: "PX Delay Time Mode"']
+        at = [pe.index(x) for x in order]
+        self.assertEqual(at, sorted(at), "Color FX Button, Global Color FX Style, Filter, Noise, Echo, Wash, Reverb, PX Delay")
+        button = pe.split('text: "Color FX Button"', 1)[1].split("EntryBase.ListEntry", 1)[0]
+        # offered even with the global style Off (Per Sweep FX needs none); a saved value not offered lights nothing
+        self.assertIn('visible: root.scColorFxAvailable && !root.scOff("dsp-guards")', button)
+        self.assertNotIn("scPioneerFx", button)
+        self.assertIn('currentValue: ids.indexOf(root.scColorFxSlot) >= 0 ? values[ids.indexOf(root.scColorFxSlot)] : ""', button)
+        # the global row: greyed out and showing Off in per_sweep, its saved value untouched (no write from it)
+        glob = pe.split('text: "Global Color FX Style"', 1)[1].split("EntryBase.ListEntry", 1)[0]
+        self.assertIn("enabled: !root.scCfxPerSweep", glob)
+        self.assertIn('currentValue: root.scCfxPerSweep ? "Off" : values[Math.max(0, ids.indexOf(root.scPioneerFx))]', glob)
+        self.assertIn('onSelected: function(index) { if (!root.scCfxPerSweep) root.scCall("pioneerFx=" + ids[index]) }', glob)
+        for t, label in self.TYPES:
+            row = pe.split(f'text: "Color FX: {label}"', 1)[1].split("EntryBase.ListEntry", 1)[0]
+            self.assertIn("enabled: root.scCfxPerSweep", row)  # visible, greyed out with any other Color FX Button
+            self.assertIn('values: ["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter"]', row)
+            self.assertIn(f'ids.indexOf(root.scCfxOverride("{t}"))', row)
+            self.assertIn(f'if (root.scCfxPerSweep) root.scCall(root.scCfxOverrideKey("{t}") + "=" + ids[index])', row)
+        self.assertNotIn("Global\"", pe.replace('"Global Color FX Style"', ""))
+
+    @unittest.skipUnless(shutil.which("node"), "node required")
+    def test_global_row_in_per_sweep_keeps_pioneer_fx(self):
+        pe = bp.PLAYBACK_ENTRIES
+        glob = pe.split('text: "Global Color FX Style"', 1)[1].split("EntryBase.ListEntry", 1)[0]
+        cur = re.search(r"currentValue: (.*)", glob).group(1)
+        sel = re.search(r"onSelected: (function\(index\) \{.*\})", glob).group(1)
+        ids = re.search(r"readonly property var ids: (\[.*\])", glob).group(1)
+        values = re.search(r"values: (\[.*\])", glob).group(1)
+        script = (
+            "const a = require('assert'); const calls = [];\n"
+            "const root = {scPioneerFx: 'space', scColorFxSlot: 'per_sweep', scCall: q => calls.push(q)};\n"
+            "Object.defineProperty(root, 'scCfxPerSweep', {get() { return this.scColorFxSlot === 'per_sweep' }});\n"
+            f"const ids = {ids}, values = {values};\n"
+            f"const cur = () => {cur}; const sel = {sel};\n"
+            "a.strictEqual(cur(), 'Off'); sel(1); a.deepStrictEqual(calls, []); a.strictEqual(root.scPioneerFx, 'space');\n"
+            "root.scColorFxSlot = 'all'; a.strictEqual(cur(), 'Space');\n"
+            "sel(1); a.deepStrictEqual(calls, ['pioneerFx=spiral']);\n"
+            "console.log('OK');\n")
+        self._node(script)
+
+    def test_control_center_tile_and_popup(self):
+        tile = bp.COLOR_FX_TILE
+        # the tile keeps its size
+        self.assertIn("width: 256\n\t\t\theight: 104", tile)
+        # top-right label: Per Sweep FX, or the button the global style plays on (hidden for a slot not offered)
+        self.assertIn('visible: scColorFxTile.curSlotIdx >= 0 && (scColorFxTile.perSweep || scColorFxTile.activeOn)', tile)
+        self.assertIn('text: scColorFxTile.perSweep ? root.scT("Per Sweep FX") : root.scT("Sweep FX") + ": "', tile)
+        # < > and the style grid: the global style, or with Per Sweep FX the button selected in the popup
+        self.assertIn('if (perSweep) root.scCall(root.scCfxOverrideKey(selTypeId) + "=" + id)', tile)
+        self.assertIn('else root.scCall("pioneerFx=" + id)', tile)
+        self.assertIn("scSetStyle(styleIds[(curIdx + delta + n) % n])", tile)
+        self.assertIn("readonly property string shownStyle: perSweep ? root.scCfxOverride(selTypeId) : root.scPioneerFx", tile)
+        self.assertIn("onClicked: scColorFxTile.scSetStyle(scColorFxTile.styleIds[index])", tile)
+        # popup: Color FX Button first, then (Per Sweep FX only) the Sweep FX buttons, then the style grid
+        popup = tile[tile.index('objectName: "ControlCenter_ColorFx_Popup"'):]
+        order = ['root.scT("Color FX Button")', 'objectName: "ControlCenter_ColorFx_Slot_"', 'root.scT("Sweep FX Button")',
+                 'objectName: "ControlCenter_ColorFx_Types"', 'root.scT("Style for %1")', 'objectName: "ControlCenter_ColorFx_Style_"']
+        at = [popup.index(x) for x in order]
+        self.assertEqual(at, sorted(at))
+        self.assertIn('root.scT("Global Color FX Style")', popup)
+        types = popup.split('objectName: "ControlCenter_ColorFx_Types"', 1)[1].split("Grid {", 1)[0]
+        self.assertIn("visible: scColorFxTile.perSweep", types)
+        self.assertIn("onClicked: scColorFxTile.selType = typeId", types)  # a tap selects, no more cycling
+        self.assertNotIn("onPressAndHold", tile)
+        self.assertNotIn("scStepOverride", tile)
+        # the Color FX Button row is always there (Per Sweep FX needs no global style)
+        slots = popup.split('id: cfxSlotGrid', 1)[1].split("Repeater", 1)[0]
+        self.assertNotIn("visible:", slots)
+        # 800x480: smaller buttons
+        self.assertIn("readonly property int btnH: compact ? 40 : 48", popup)
+
+    def test_lit_popup_buttons_have_dark_text_with_contrast(self):
+        tile = bp.COLOR_FX_TILE
+
+        def lum(hexcolor):
+            ch = [int(hexcolor[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+            ch = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in ch]
+            return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2]
+
+        def ratio(a, b):
+            la, lb = sorted((lum(a), lum(b)), reverse=True)
+            return (la + 0.05) / (lb + 0.05)
+
+        sel = re.search(r'readonly property color selColor: "(#[0-9a-f]{6})"', tile).group(1)
+        pressed = re.search(r'readonly property color selPressedColor: "(#[0-9a-f]{6})"', tile).group(1)
+        ink = re.search(r'readonly property color selTextColor: "(#[0-9a-f]{6})"', tile).group(1)
+        self.assertGreaterEqual(ratio(sel, ink), 4.5)
+        self.assertGreaterEqual(ratio(pressed, ink), 4.5)
+        self.assertLess(ratio(sel, "#ffffff"), 4.5)  # why: white on the lit cyan was unreadable on the deck
+        # every lit background in the tile and popup comes from selColor/selPressedColor and its text from selTextColor
+        fills = [l.strip() for l in tile.splitlines() if l.strip().startswith("color:") and "?" in l]
+        self.assertTrue(fills)
+        for line in fills:
+            self.assertNotIn('"#00c3e3"', line)
+            self.assertNotIn('"#009bb5"', line)
+        self.assertEqual(tile.count("color: parent.chosen ? scColorFxTile.selTextColor : \"#ffffff\""), 2)  # slot, style
+        self.assertIn('readonly property color ink: chosen ? scColorFxTile.selTextColor : "#ffffff"', tile)    # Sweep FX buttons
+        self.assertIn('readonly property color ink: scColorFxTile.activeOn ? scColorFxTile.selTextColor : "#ffffff"', tile)  # picker
+
+    def test_i18n_rows(self):
+        rows = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines()
+                if l and not l.startswith("#")}
+        keys = ["Global Color FX Style", "Per Sweep FX", "Sweep FX Button", "Style for %1"] + [f"Color FX: {label}" for _, label in self.TYPES]
+        for k in keys:
+            self.assertIn(k, rows, f"missing translation in tools/ui-mod/i18n.tsv: {k!r}")
+            self.assertEqual(len(rows[k]), len(bp.LANGUAGES) - 1, k)
+            for lang, val in zip(bp.LANGUAGES[1:], rows[k]):
+                self.assertTrue(val.strip(), f"{k} ({lang}) is empty")
+            self.assertNotEqual(rows[k][0], k, f"{k} has no zh-Hans translation")
+        for lang, val in zip(bp.LANGUAGES[1:], rows["Style for %1"]):
+            self.assertIn("%1", val, lang)
+
+
+class Issue422MixstreamBeatJumpTest(unittest.TestCase):
+    """Fail-before regression test for #422 (Beat Jump icon + popover)."""
+
+    STOCK_540_BEATJUMP = """import QtQuick
+import QtQuick.Layouts
+
+import EngineOS.UI.Style
+import EngineOS.UI.Controls
+import UIKit.Icons
+
+import Planck
+
+RowLayout {
+    id: beatJump
+
+    required property BeatJumpViewInterface view
+
+    property alias textFont: beatJumpText.font
+    property alias iconWidth: beatJumpImage.implicitWidth
+    property alias iconHeight: beatJumpImage.implicitHeight
+    property alias textHorizontalAlignment: beatJumpText.horizontalAlignment
+
+    readonly property string beatJumpLabel: view ? view.beatJumpLabel : ""
+
+    spacing: 6
+
+    Connections {
+        enabled: view
+        target: view
+        function onBeatJumpActiveTriggered() {
+            beatJumpImageAnimation.running = true
+            beatJumpTextAnimation.running = true
+        }
+    }
+
+    BeatJumpSize {
+        id: beatJumpImage
+        objectName: "Deck_BeatJump_Icon"
+        implicitWidth: 48
+        implicitHeight: 25
+
+        color: Style.icon01Color
+
+        SequentialAnimation {
+            id: beatJumpImageAnimation
+
+            PropertyAnimation {
+                target: beatJumpImage
+                property: "color"
+                to: Style.active01Color
+                duration: Style.colorAnimationDuration
+            }
+
+            PropertyAnimation {
+                target: beatJumpImage
+                property: "color"
+                to: Style.icon01Color
+                duration: Style.colorAnimationDuration
+            }
+        }
+    }
+
+    Text {
+        id: beatJumpText
+        objectName: "Deck_BeatJump_Text"
+
+        horizontalAlignment: Text.AlignLeft
+        verticalAlignment: Text.AlignVCenter
+        textFormat: Text.StyledText
+
+        Layout.alignment: Qt.AlignHCenter | Qt.AlignLeft
+        Layout.preferredWidth: parent.Layout.preferredWidth
+            ? parent.Layout.preferredWidth - parent.spacing - beatJumpImage.width
+            : -1
+
+        font: Style.fontH0
+        color: Style.font01Color
+
+        text: beatJump.beatJumpLabel
+
+        SequentialAnimation {
+            id: beatJumpTextAnimation
+
+            PropertyAnimation {
+                target: beatJumpText
+                property: "color"
+                to: Style.active01Color
+                duration: Style.colorAnimationDuration
+            }
+
+            PropertyAnimation {
+                target: beatJumpText
+                property: "color"
+                to: Style.font01Color
+                duration: Style.colorAnimationDuration
+            }
+        }
+    }
+}
+"""
+
+    STOCK_540_PERF_DATA = """import QtQuick 2.12
+import QtQuick.Controls 2.12
+import QtQuick.Layouts 1.12
+
+import Embedded
+import EngineOS.UI.CompositeControls 1.0
+import EngineOS.UI.Style 1.0
+
+import Planck 1.0
+
+RowLayout {
+    id: deckPerformanceDataContent
+
+    spacing: 0
+
+    required property PerformanceViewDeckInterface deckView
+    readonly property PerformanceViewDeckDataInterface deckData: deckView.deckData
+    readonly property bool isRemoteDeck: PlanckGUI.views.performanceViewController.deckController.isRemoteDeck[
+        deckPerformanceDataContent.deckData.deckIndex - 1
+    ]
+
+    component Separator: Rectangle {
+        Layout.fillHeight: true
+        Layout.topMargin: 2
+        Layout.bottomMargin: 2
+        width: 1
+        color: Style.surface03Color
+    }
+
+    AutoLoop {
+        id: autoLoop
+
+        Layout.fillHeight: true
+        view: deckPerformanceDataContent.deckView.autoLoopView
+        spacing: 6
+    }
+
+    BeatJump {
+        id: beatJump
+
+        Layout.fillHeight: true
+        view: deckPerformanceDataContent.deckView.beatJumpView
+        spacing: 6
+        visible: Config.audio.deck.hasBeatJump
+    }
+
+    Separator {
+        visible: !spacer1.visible && syncIndicator.visible
+    }
+    Item {
+        id: spacer1
+        Layout.fillWidth: true
+        visible: deckPerformanceDataContent.isRemoteDeck
+    }
+
+    JP07SyncIndicator {
+        id: syncIndicator
+
+        Layout.fillWidth: true
+        Layout.preferredHeight: 24
+        Layout.maximumWidth: 200
+        Layout.leftMargin: 24
+        Layout.rightMargin: 24
+        Layout.alignment: Qt.AlignCenter
+
+        visible: !deckPerformanceDataContent.isRemoteDeck
+        deckIndex: deckPerformanceDataContent.deckData.deckIndex
+    }
+
+    Separator {
+        visible: !spacer2.visible && softTakeoverIndicators.visible
+    }
+    Item {
+        id: spacer2
+        Layout.fillWidth: true
+        visible: false
+    }
+
+    SoftTakeoverIndicators {
+        id: softTakeoverIndicators
+
+        Layout.alignment: Qt.AlignCenter
+        visible: !deckPerformanceDataContent.isRemoteDeck
+        speedOffsetIsUp: deckPerformanceDataContent.deckView.speedOffsetIsUp
+        speedOffsetIsDown: deckPerformanceDataContent.deckView.speedOffsetIsDown
+    }
+
+    Separator {
+        id: speedInfoSeparator
+        visible: speedInfo.visible
+    }
+
+    SpeedInfo {
+        id: speedInfo
+
+        Layout.fillHeight: true
+        speedState: deckPerformanceDataContent.deckData.speedState
+        speedRange: deckPerformanceDataContent.deckData.speedRange
+
+        speedRangeTextFont: Style.fontH1
+        speedRangeTextWidth: 80
+        speedRangeTextHorizontalAlignment: Text.AlignHCenter
+
+        speedStateTextFont: Style.fontH1
+        speedStateTextWidth: 80
+        speedStateTextHorizontalAlignment: Text.AlignRight
+
+        textLayoutAlignment: Qt.AlignCenter
+        columnSpacing: 0
+        flat: true
+    }
+
+    states: [
+        State {
+            name: "Grouped_Main"
+            when: deckPerformanceDataContent.visible &&
+                deckPerformanceDataContent.deckView.deckGroupMode === PerformanceViewDeckControllerInterface.Grouped &&
+                deckPerformanceDataContent.deckView.deckSizeMode === PerformanceViewDeckInterface.Main
+
+            PropertyChanges {
+                target: autoLoop
+                Layout.preferredWidth: 88
+                iconWidth: 20
+                iconHeight: 12
+                textFont: Style.fontH1
+            }
+            PropertyChanges {
+                target: beatJump
+                Layout.preferredWidth: 88
+                iconWidth: 20
+                iconHeight: 12
+                textFont: Style.fontH1
+            }
+            PropertyChanges {
+                target: softTakeoverIndicators
+                Layout.leftMargin: 24
+                Layout.rightMargin: 12
+                flow: Flow.LeftToRight
+                spacing: -4
+            }
+            PropertyChanges {
+                target: speedInfoSeparator
+                visible: false
+            }
+        },
+        State {
+            name: "Split_Main"
+            when: deckPerformanceDataContent.visible &&
+                deckPerformanceDataContent.deckView.deckGroupMode === PerformanceViewDeckControllerInterface.Split &&
+                deckPerformanceDataContent.deckView.deckSizeMode === PerformanceViewDeckInterface.Main
+
+            PropertyChanges {
+                target: autoLoop
+                Layout.preferredWidth: 116
+                textFont: Style.fontTitle
+                iconWidth: 26
+                iconHeight: 16
+            }
+            PropertyChanges {
+                target: beatJump
+                Layout.preferredWidth: 116
+                textFont: Style.fontTitle
+                iconWidth: 26
+                iconHeight: 16
+            }
+            PropertyChanges {
+                target: spacer1
+                visible: true
+            }
+            PropertyChanges {
+                target: syncIndicator
+                leadTextFont: Style.fontTitle
+            }
+            PropertyChanges {
+                target: spacer2
+                visible: true
+            }
+            PropertyChanges {
+                target: softTakeoverIndicators
+                Layout.rightMargin: 32
+                iconWidth: 24
+                iconHeight: 16
+                flow: Flow.LeftToRight
+                spacing: -4
+            }
+            PropertyChanges {
+                target: speedInfo
+                speedRangeTextFont: Style.fontTitle
+                speedRangeTextWidth: 144
+                speedRangeTextColor: Style.font02Color
+
+                speedStateTextFont: Style.fontTitle
+                speedStateTextWidth: 144
+                speedStateTextColor: Style.font02Color
+
+                separatorHeight: 32
+            }
+        }
+    ]
+}
+"""
+
+    def _patch_one(self, rel: str, stock: str) -> str:
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            edits = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+        out = stock
+        for old, new in edits[rel]:
+            out = bp.patch(out, old, new, rel)
+        return out
+
+    @unittest.skipUnless(shutil.which("node"), "node required")
+    def test_422_beat_jump_icon_opens_popover_only_and_aligns_to_overlay(self):
+        bj = self._patch_one(
+            "Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/BeatJump.qml",
+            self.STOCK_540_BEATJUMP,
+        )
+        self.assertIn("import QtQuick.Controls 2.12", bj)
+        self.assertIn("import QtQuick.Controls.Basic", bj)
+        icon_block = bj.split('objectName: "Deck_BeatJump_Icon"', 1)[1].split('objectName: "Deck_BeatJump_Text"', 1)[0]
+        self.assertNotIn("/Track/BeatJump/JumpBack", icon_block)
+        self.assertIn("onClicked: beatJump.scOpenBjPopup()", icon_block)
+        self.assertIn('parent: (typeof Overlay !== "undefined" && Overlay && Overlay.overlay) ? Overlay.overlay :', bj)
+
+        open_fn = PlayerBeatJumpPadModeTest.function(bj, "scOpenBjPopup")
+        script = f"""
+const assert = require('node:assert/strict');
+let opens = 0, closes = 0, restarts = 0, mapTargets = [];
+const Planck = {{ getProperty() {{ return null; }} }};
+const scBjPopup = {{
+    opened: false, implicitWidth: 136, implicitHeight: 58, x: 0, y: 0, scCaretX: 0,
+    parent: null,
+    open() {{ this.opened = true; opens++; }},
+    close() {{ this.opened = false; closes++; }},
+}};
+const scBjPopupTimer = {{ restart() {{ restarts++; }} }};
+const overlayItem = {{ width: 1422, height: 889 }};
+const Overlay = {{ overlay: overlayItem }};
+const beatJump = {{
+    deckIndex: 1, width: 64, height: 28,
+    mapToItem(target, x, y) {{
+        mapTargets.push({{ target, x, y }});
+        return {{ x: 92, y: 84 }};
+    }},
+}};
+const beatJumpText = {{
+    width: 44, height: 20,
+    mapToItem() {{ throw new Error('must center on beatJump, not beatJumpText'); }},
+}};
+scBjPopup.parent = overlayItem;
+const fn = new Function('root', 'Overlay', 'Planck', 'beatJump', 'beatJumpText', 'scBjPopup', 'scBjPopupTimer',
+    'return (' + {json.dumps(open_fn)}.replace(/^function\\s+\\w+/, 'function') + ')')({{ width: 1280, height: 800 }}, Overlay, Planck, beatJump, beatJumpText, scBjPopup, scBjPopupTimer);
+fn();
+assert.equal(opens, 1);
+assert.equal(restarts, 1);
+assert.equal(mapTargets[0].target, overlayItem);
+assert.equal(mapTargets[0].x, 32);
+assert.equal(mapTargets[0].y, 28);
+assert.equal(scBjPopup.x, 92 - 136 / 2);
+assert.equal(scBjPopup.y, 84 + 4);
+assert.equal(scBjPopup.scCaretX, 68);
+console.log('OK');
+"""
+        proc = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("OK", proc.stdout)
+
+
+class Issue425Nh10PitchClippingTest(unittest.TestCase):
+    """Fail-before regression test for #425 (NH10 pitch % clipping at 100% UI zoom)."""
+
+    def test_425_nh10_deck_bar_minimum_width_fits_at_100_percent_zoom(self):
+        perf = Issue422MixstreamBeatJumpTest._patch_one(
+            self,
+            "Skins/EngineOS/UI/CompositeControls/DeckPerformanceData/DeckPerformanceDataContent.qml",
+            Issue422MixstreamBeatJumpTest.STOCK_540_PERF_DATA,
+        )
+        # Sum the fixed/minimum horizontal footprint in Grouped_Main on Mixstream (hasNHFx) at 100% zoom:
+        # autoLoop (52 + 4) + beatJump (64) + sep (1) + JP07SyncIndicator (min + margins) + sep (1)
+        # + cue_capsule (min + 5) + DeckBarAction (beatjump max 80 + margins) + SoftTakeover (~34) + SpeedInfo (~123).
+        sync_min = int(re.search(r"id: syncIndicator[\s\S]*?Layout\.minimumWidth:\s*(\d+)", perf).group(1))
+        sync_margins = 12  # leftMargin: 6 + rightMargin: 6
+        cue_block = perf.split('objectName: "EngineX_CueCountdown"', 1)[0].rsplit("Item {", 1)[1]
+        self.assertIn("Layout.fillWidth: Config.audio.fx.hasNHFx", cue_block)
+        self.assertIn("Config.audio.fx.hasNHFx ? 0 : 112", cue_block)
+        cue_min_nh10 = 0
+        bar_loader = perf.split('objectName: "EngineX_DeckBarActionLoader_"', 1)[1].split("SoftTakeoverIndicators {", 1)[0]
+        bar_left = int(re.search(r"Layout\.leftMargin:\s*(\d+)", bar_loader).group(1))
+        bar_right = int(re.search(r"Layout\.rightMargin:\s*(\d+)", bar_loader).group(1))
+        bar_bj = int(re.search(r'scDeckBarAction === "beatjump" \? (\d+) :', bar_loader).group(1))
+        total_min_nh10 = (52 + 4) + 64 + 1 + (sync_min + sync_margins) + 1 + cue_min_nh10 + (bar_bj + bar_left + bar_right) + 34 + 123
+        self.assertLessEqual(total_min_nh10, 580, f"NH10 Grouped_Main min width {total_min_nh10}px overflows deck bar")
+
+
+class Issue432Az04StemsUiGatesTest(unittest.TestCase):
+    """#432: AZ04 keeps stock Stems UI on Official (Engine) and enables EngineX Stems UI on non-official backends."""
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to evaluate QML expressions")
+    def test_432_az04_stems_ui_gates_and_settings_conf_parse(self):
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            ed = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+
+        # Hardware-only RK3288 SD High Speed stays gated on !root.scIsAZ04 regardless of stemsTarget.
+        self.assertIn('objectName: "EngineX_SdHighSpeed"\n\t\t\tvisible: !root.scIsAZ04\n', bp.SD_HIGH_SPEED_ENTRIES)
+
+        # settings.conf fallback must restore stems_target cleanly.
+        parse_fn = re.search(r"\tfunction scParseSettingsConf\(text\) \{[\s\S]*?\n\t\}", bp.SERVICES_MAIN)
+        self.assertIsNotNone(parse_fn)
+        parse_script = (
+            "const assert = require('node:assert/strict');\n"
+            "const vm = require('vm');\n"
+            "const noop = new Proxy(function() {}, {get: () => noop, apply: () => noop});\n"
+            "const state = {scIsPlayerBoard: false, scHintSecondsOf: () => 15, scHintSizeOf: () => 1, scFxMsApply: () => {}, scPadModeSlotAll: ['Default'], scMixstreamFxAll: ['Echo']};\n"
+            "state.root = state;\n"
+            "const ctx = new Proxy(state, {has: () => true, get: (o, k) => k in o ? o[k] : noop, set: (o, k, v) => { o[k] = v; return true; }});\n"
+            "vm.createContext(ctx);\n"
+            f"vm.runInContext({json.dumps(parse_fn.group(0))}, ctx);\n"
+            "vm.runInContext(\"scParseSettingsConf('')\", ctx);\n"
+            "assert.equal(state.scStemsTarget, 'official');\n"
+            "for (const target of ['official', 'auto', 'lan', 'server', 'local']) {\n"
+            "  vm.runInContext(`scParseSettingsConf('stems_target=${target}\\\\n')`, ctx);\n"
+            "  assert.equal(state.scStemsTarget, target);\n"
+            "}\n"
+            "vm.runInContext(\"scParseSettingsConf('stems_target=bogus\\\\n')\", ctx);\n"
+            "assert.equal(state.scStemsTarget, 'official');\n"
+        )
+        res = subprocess.run(["node", "-e", parse_script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+        # Verify all non-swipe edits without requiring lab QRC.
+        prefs = "Skins/Embedded/Views/ControlCenter/Tabs/Preferences/"
+        for rel in (
+            prefs + "Entries/Version.qml",
+            prefs + "Entries/StemsList.qml",
+            prefs + "LibraryTabContent.qml",
+            "Skins/Embedded/Views/BrowseView/Components/Craylist.qml",
+            "Skins/Embedded/Views/BrowseView/Components/Components/StemsIcon.qml",
+        ):
+            self.assertIn(rel, ed)
+            self.assertIn("scStemsTarget", "".join(new for _, new in ed[rel]), rel)
+
+        qrc = LAB / "5.4.0/qrc"
+        if not qrc.is_dir():
+            return
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "packs"
+            built = subprocess.run(
+                ["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(built.returncode, 0, built.stderr)
+            for lang in bp.LANGUAGES:
+                with self.subTest(lang=lang):
+                    views = out / lang / "Skins/Embedded/Views"
+                    ver = (views / "ControlCenter/Tabs/Preferences/Entries/Version.qml").read_text()
+                    ver_m = re.search(r"\$\{([^}]+&&\s*root\.scLanStems)\s*\?", ver)
+                    self.assertIsNotNone(ver_m, "Version.qml LAN Stems gate missing")
+
+                    sl = (views / "ControlCenter/Tabs/Preferences/Entries/StemsList.qml").read_text()
+                    sl_m = re.search(r"active:\s*(.+)", sl)
+                    self.assertIsNotNone(sl_m, "StemsList.qml active binding missing")
+
+                    lib = (views / "ControlCenter/Tabs/Preferences/LibraryTabContent.qml").read_text()
+                    lib_m = re.search(r"StemsList \{\},\s*Text \{\s*visible:\s*([^\n]+)", lib)
+                    self.assertIsNotNone(lib_m, "LibraryTabContent.qml LAN Stems Text visible binding missing")
+                    self.assertIn("root.scLanStemsLine(root.scLanStemsInfo, root.scLang)", lib)
+
+                    icon = (views / "BrowseView/Components/Components/StemsIcon.qml").read_text()
+                    icon_m = re.search(r"visible:\s*(.+)", icon)
+                    self.assertIsNotNone(icon_m, "StemsIcon.qml visible binding missing")
+
+                    script = (
+                        "const assert = require('node:assert/strict');\n"
+                        f"const verExpr = {json.dumps(ver_m.group(1))};\n"
+                        f"const slExpr = {json.dumps(sl_m.group(1))};\n"
+                        f"const libExpr = {json.dumps(lib_m.group(1))};\n"
+                        f"const iconExpr = {json.dumps(icon_m.group(1))};\n"
+                        "function evalAll({az04, target, lanStems = 'High-quality stems: host (htdemucs)', preRendered = false, demo = false, demoPre = false, scStems = 3}) {\n"
+                        "  const root = {scIsAZ04: az04, scStemsTarget: target, scLanStems: lanStems};\n"
+                        "  const Planck = {hasStemsPreRenderedPlayback: () => preRendered};\n"
+                        "  const Config = {device: {hasDemoContentPreRenderedStems: demoPre}};\n"
+                        "  const row = {modelData: {isDemoTrack: demo, stems: scStems}};\n"
+                        "  return {\n"
+                        "    ver: !!eval(verExpr),\n"
+                        "    stemsList: !!eval(slExpr),\n"
+                        "    libText: !!eval(libExpr),\n"
+                        "    icon: !!eval(iconExpr),\n"
+                        "  };\n"
+                        "}\n"
+                        "// 32-bit armhf always exposes EngineX Stems UI regardless of scStemsTarget.\n"
+                        "for (const target of ['', 'official', 'auto', 'lan', 'server', 'local']) {\n"
+                        "  assert.deepEqual(evalAll({az04: false, target}), {ver: true, stemsList: true, libText: true, icon: true}, target);\n"
+                        "}\n"
+                        "// AZ04 preserves stock Official (Engine) gating when unset or 'official'.\n"
+                        "for (const target of ['', 'official']) {\n"
+                        "  assert.deepEqual(evalAll({az04: true, target, preRendered: false}), {ver: false, stemsList: false, libText: false, icon: false}, target);\n"
+                        "  assert.deepEqual(evalAll({az04: true, target, preRendered: true}), {ver: false, stemsList: true, libText: false, icon: true}, target);\n"
+                        "}\n"
+                        "// AZ04 with any EngineX Stems target enables About LAN status, StemsList switch, Library caption, and StemsIcon.\n"
+                        "for (const target of ['auto', 'lan', 'server', 'local']) {\n"
+                        "  assert.deepEqual(evalAll({az04: true, target, preRendered: false}), {ver: true, stemsList: true, libText: true, icon: true}, target);\n"
+                        "  assert.equal(evalAll({az04: true, target, scStems: 0}).icon, false, target);\n"
+                        "}\n"
+                    )
+                    ev = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+                    self.assertEqual(ev.returncode, 0, ev.stderr)
+
+
+class Issue358BeatGridOverdrawTest(unittest.TestCase):
+    """#358: Hide occluded background views/waveforms while BeatGridEditView is open."""
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to evaluate QML visibility bindings")
+    def test_358_beat_grid_edit_hides_occluded_views_on_main_and_side_screens(self):
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            ed = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+
+        side_rel = "Skins/JP22SideScreen/Views/JP22SideScreenView.qml"
+        emb_rel = "Skins/Embedded/Views/EmbeddedView.qml"
+        self.assertIn(side_rel, ed)
+        self.assertIn("visible: !beatGridEditView.visible", "".join(new for _, new in ed[side_rel]))
+        self.assertIn(emb_rel, ed)
+        emb_new = "\n".join(new for _, new in ed[emb_rel])
+        self.assertGreaterEqual(emb_new.count("!(beatGridEditView.item && beatGridEditView.item.visible)"), 4)
+
+        qrc = LAB / "5.4.0/qrc"
+        if not qrc.is_dir():
+            return
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "packs"
+            built = subprocess.run(
+                ["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(built.returncode, 0, built.stderr)
+            for lang in bp.LANGUAGES:
+                with self.subTest(lang=lang):
+                    side = (out / lang / side_rel).read_text()
+                    perf_block = side.split("MainViewResponsiveWaveforms {", 1)[1].split("BeatGridEditView {", 1)[0]
+                    self.assertEqual(len(re.findall(r"^\s*visible:", perf_block, re.MULTILINE)), 1)
+                    side_vis = re.search(r"^\s*visible:\s*(.+)$", perf_block, re.MULTILINE).group(1)
+                    self.assertEqual(side_vis, "!beatGridEditView.visible")
+                    # Side-screen properties referencing performanceView stay intact while hidden.
+                    self.assertIn("performanceView.padModeSelectVisible", side)
+                    self.assertIn("performanceView.gradientVisible", side)
+
+                    emb = (out / lang / emb_rel).read_text()
+                    exprs = {}
+                    for item_id in ("libraryViewLoader", "responsiveBrowseView", "fxView", "mainViewLayoutResponsiveWaveforms"):
+                        block = emb.split(f"id: {item_id}", 1)[1].split("\n    }", 1)[0]
+                        m = re.search(r"^\s*visible:\s*(.+)$", block, re.MULTILINE)
+                        self.assertIsNotNone(m, f"{item_id} visible binding missing in {lang}")
+                        exprs[item_id] = m.group(1)
+
+                    script = (
+                        "const assert = require('node:assert/strict');\n"
+                        f"const sideExpr = {json.dumps(side_vis)};\n"
+                        f"const exprs = {json.dumps(exprs)};\n"
+                        "for (const editorVisible of [false, true]) {\n"
+                        "  const beatGridEditView = {visible: editorVisible};\n"
+                        "  assert.equal(!!eval(sideExpr), !editorVisible);\n"
+                        "}\n"
+                        "function evalEmb(item, opts = {}) {\n"
+                        "  const parent = {playerViewVisible: opts.player ?? true};\n"
+                        "  const playerViewVisible = parent.playerViewVisible;\n"
+                        "  const canToggleBrowseView = opts.canToggle ?? true;\n"
+                        "  const showLibraryView = opts.showLib ?? false;\n"
+                        "  const active = opts.active ?? showLibraryView;\n"
+                        "  const fxView = {active: opts.fxActive ?? true, fxViewEnabled: opts.fxEnabled ?? true};\n"
+                        "  const PlanckGUI = {views: {controlCenter: {dragPosition: opts.drag ?? 0}}};\n"
+                        "  const beatGridEditView = {item};\n"
+                        "  return {\n"
+                        "    libraryViewLoader: !!eval(exprs.libraryViewLoader),\n"
+                        "    responsiveBrowseView: !!eval(exprs.responsiveBrowseView),\n"
+                        "    fxView: !!eval(exprs.fxView),\n"
+                        "    mainViewLayoutResponsiveWaveforms: !!eval(exprs.mainViewLayoutResponsiveWaveforms),\n"
+                        "  };\n"
+                        "}\n"
+                        "// Closed or unloaded BeatGridEditView preserves stock visibility.\n"
+                        "for (const item of [null, {visible: false}]) {\n"
+                        "  assert.deepEqual(evalEmb(item, {player: true}), {libraryViewLoader: false, responsiveBrowseView: false, fxView: true, mainViewLayoutResponsiveWaveforms: true});\n"
+                        "  assert.deepEqual(evalEmb(item, {player: false, showLib: false}), {libraryViewLoader: false, responsiveBrowseView: true, fxView: false, mainViewLayoutResponsiveWaveforms: false});\n"
+                        "  assert.deepEqual(evalEmb(item, {player: false, showLib: true}), {libraryViewLoader: true, responsiveBrowseView: false, fxView: false, mainViewLayoutResponsiveWaveforms: false});\n"
+                        "}\n"
+                        "// Visible BeatGridEditView hides every occluded view underneath it.\n"
+                        "for (const player of [false, true]) for (const showLib of [false, true]) {\n"
+                        "  assert.deepEqual(evalEmb({visible: true}, {player, showLib}), {libraryViewLoader: false, responsiveBrowseView: false, fxView: false, mainViewLayoutResponsiveWaveforms: false});\n"
+                        "}\n"
+                    )
+                    res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+                    self.assertEqual(res.returncode, 0, res.stderr)
+
+
+class Issue424MixstreamFxAmountTest(unittest.TestCase):
+    """Regression test for #424: Mixstream Beat FX Amount default/persistence and physical-knob isolation."""
+
+    STOCK_DJFX = """import QtQuick 2.15
+import QtQuick.Controls 2.12
+import QtQuick.Layouts 1.12
+
+import Planck 1.0
+import EngineOS.UI.Controls 1.0
+import EngineOS.UI.Style 1.0
+
+RowLayout {
+    id: djFx
+    property string indicator
+    required property EmbeddedDJFxViewInterface djFxView
+    required property bool suppressPopups
+    onSuppressPopupsChanged: djFxView && djFxView.onSuppressPopups(suppressPopups)
+    Button {
+        Layout.minimumWidth: 160
+        enabled: djFxView && djFxView.selectParameter && djFxView.selectParameter.isTouchable
+        contentItem: DJFxTextParameter {
+            parameter: djFxView ? djFxView.selectParameter : null
+            DJFxSelectCarousel {
+                model: djFxView ? djFxView.effectsNames : {}
+                index: djFxView ? djFxView.selectionIndex : 0
+                onAccepted: result => djFxView.selectEffect(result)
+                onRejected: djFxView.abortSelecting()
+                visible: (Config.device.hasSideScreens || playerViewVisible) &&
+                    djFxView &&
+                    djFxView.selectionPopoutVisible &&
+                    !djFx.suppressPopups
+                onVisibleChanged: {
+                    current = index
+                    djFxView.isSelecting = visible
+                }
+            }
+        }
+        onClicked: djFxView && djFxView.selecting()
+    }
+    FxParameters {
+        model: djFxView ? djFxView.variantParameters : 0
+    }
+}
+"""
+
+    @unittest.skipUnless(shutil.which("node"), "node required")
+    def test_424_mixstream_only_amount_default_persistence_and_knob_guard(self):
+        djfx = Issue422MixstreamBeatJumpTest._patch_one(
+            self,
+            "Skins/Embedded/Views/MainView/Fx/DJFx.qml",
+            self.STOCK_DJFX,
+        )
+        self.assertIn("scSyncMixFxAmount", djfx)
+        self.assertIn('["NH08", "NH08S", "NH10"].indexOf(scBoard) >= 0', djfx)
+        self.assertIn('["NH08", "NH08S", "NH10"].indexOf(scBoard) >= 0', bp.SERVICES_MAIN[bp.SERVICES_MAIN.index("scMixFxAmountEnabled"):][:450])
+        self.assertIn("Config.audio.fx.hasNHFx", djfx)
+        self.assertNotIn("DJFx/Mix", bp.SERVICES_MAIN[bp.SERVICES_MAIN.index("scMixFxAmount"):])
+
+        fn_register = PlayerBeatJumpPadModeTest.function(djfx, "scFxRegister")
+        fn_sync = PlayerBeatJumpPadModeTest.function(bp.SERVICES_MAIN, "scSyncMixFxAmount")
+        fn_on_param_val = extract_qml_js_block(
+            bp.SERVICES_MAIN,
+            "function onValueChanged()",
+            bp.SERVICES_MAIN.index("target: root.scMixFxAmountParam"),
+        )
+        enabled_expr = PlayerBeatJumpPadModeTest.binding(bp.SERVICES_MAIN, "scMixFxAmountEnabled")
+        is_ms_expr = PlayerBeatJumpPadModeTest.binding(bp.SERVICES_MAIN, "scIsMixstream")
+
+        script = f"""
+const assert = require('node:assert/strict');
+
+function makeParam(label, initial, touchable = true) {{
+    const listeners = [];
+    let val = initial;
+    let writes = 0;
+    return {{
+        label,
+        isTouchable: touchable,
+        get writes() {{ return writes; }},
+        get value() {{ return val; }},
+        set value(v) {{
+            writes++;
+            val = v;
+            for (const fn of listeners) fn();
+        }},
+        setUserValue(v) {{
+            val = v;
+            for (const fn of listeners) fn();
+        }},
+        connect(fn) {{ listeners.push(fn); }},
+    }};
+}}
+
+function makeHarness(board, cfg) {{
+    globalThis.Config = cfg;
+    const fx1 = {{ variantParameters: [] }};
+    globalThis.PlanckGUI = {{ views: {{ embeddedDJFx: {{ fx1 }} }} }};
+    let syncCalls = 0;
+    const root = {{
+        scBoard: board,
+        scUiLoaded: true,
+        scMixFxAmount: 0.5,
+        scMixFxAmountInit: false,
+        scMixFxUnit: null,
+        scMixFxAmountParam: null,
+        scMixFxAmountUpdating: false,
+    }};
+    Object.defineProperty(root, 'scIsMixstream', {{
+        get() {{ return Boolean(eval('with (root) {{ (' + {json.dumps(is_ms_expr)} + ') }}')); }},
+    }});
+    Object.defineProperty(root, 'scMixFxAmountEnabled', {{
+        get() {{ return Boolean(eval('with (root) {{ (' + {json.dumps(enabled_expr)} + ') }}')); }},
+    }});
+    const syncFn = new Function('root', 'PlanckGUI', 'Config',
+        'with (root) {{ return (' + {json.dumps(fn_sync)}.replace(/^function\\s+\\w+/, 'function') + '); }}');
+    root.scSyncMixFxAmount = () => {{ syncCalls++; return syncFn(root, PlanckGUI, Config)(); }};
+    const onValueChanged = new Function('root',
+        'return (function () ' + {json.dumps(fn_on_param_val)} + ')');
+    const regFn = new Function('Config', 'root', 'scFxController', 'djFxView',
+        'return (' + {json.dumps(fn_register)}.replace(/^function\\s+\\w+/, 'function') + ')');
+
+    function setEffect(params) {{
+        fx1.variantParameters = params;
+        if (root.scMixFxUnit) root.scSyncMixFxAmount();
+        if (root.scMixFxAmountParam && !root.scMixFxAmountParam._wired) {{
+            root.scMixFxAmountParam._wired = true;
+            root.scMixFxAmountParam.connect(() => onValueChanged(root)());
+        }}
+    }}
+    function register() {{
+        regFn(Config, root, null, null)();
+        if (root.scMixFxAmountParam && !root.scMixFxAmountParam._wired) {{
+            root.scMixFxAmountParam._wired = true;
+            root.scMixFxAmountParam.connect(() => onValueChanged(root)());
+        }}
+    }}
+    return {{ root, fx1, setEffect, register, get syncCalls() {{ return syncCalls; }} }};
+}}
+
+// 1. Physical-knob hardware and standalone players must never be touched (even if Amount is marked touchable).
+const physicalBoards = [
+    ['JP07', {{ device: {{ name: 'JP07', hasDJFxContinuousKnobs: false }}, audio: {{ fx: {{ hasNHFx: false, hasDJFx: false, sendEffectSlots: 0 }} }} }}],
+    ['JC11', {{ device: {{ name: 'JC11', hasDJFxContinuousKnobs: true }}, audio: {{ fx: {{ hasNHFx: false, hasDJFx: true, sendEffectSlots: 2 }} }} }}],
+    ['JC11S', {{ device: {{ name: 'JC11S', hasDJFxContinuousKnobs: true }}, audio: {{ fx: {{ hasNHFx: false, hasDJFx: true, sendEffectSlots: 2 }} }} }}],
+    ['JP24', {{ device: {{ name: 'JP24', hasDJFxContinuousKnobs: true }}, audio: {{ fx: {{ hasNHFx: false, hasDJFx: true, sendEffectSlots: 2 }} }} }}],
+    ['JC16', {{ device: {{ name: 'JC16', hasDJFxContinuousKnobs: false }}, audio: {{ fx: {{ hasNHFx: false, hasDJFx: true, sendEffectSlots: 1 }} }} }}],
+    ['JP11', {{ device: {{ name: 'JP11', hasDJFxContinuousKnobs: false }}, audio: {{ fx: {{ hasNHFx: false, hasDJFx: true, sendEffectSlots: 1 }} }} }}],
+    ['JP20', {{ device: {{ name: 'JP20', hasDJFxContinuousKnobs: false }}, audio: {{ fx: {{ hasNHFx: false, hasDJFx: true, sendEffectSlots: 1 }} }} }}],
+    ['JP21', {{ device: {{ name: 'JP21', hasDJFxContinuousKnobs: false }}, audio: {{ fx: {{ hasNHFx: false, hasDJFx: true, sendEffectSlots: 1 }} }} }}],
+    ['RMZ2', {{ device: {{ name: 'RMZ2', hasDJFxContinuousKnobs: false }}, audio: {{ fx: {{ hasNHFx: false, hasDJFx: true, sendEffectSlots: 2 }} }} }}],
+    // Defense in depth: even a contradictory config with both hasNHFx and hasDJFx/continuous knobs stays disabled.
+    ['MIX_GUARD', {{ device: {{ name: 'JC11', hasDJFxContinuousKnobs: true }}, audio: {{ fx: {{ hasNHFx: true, hasDJFx: true, sendEffectSlots: 2 }} }} }}],
+    // Explicit board allowlist: non-Mixstream board with anomalous hasNHFx=true and no DJFx flags must still NOT enable or write Amount.
+    ['JC11', {{ device: {{ name: 'JC11', hasDJFxContinuousKnobs: false }}, audio: {{ fx: {{ hasNHFx: true, hasDJFx: false, sendEffectSlots: 0 }} }} }}],
+    ['JP21', {{ device: {{ name: 'JP21', hasDJFxContinuousKnobs: false }}, audio: {{ fx: {{ hasNHFx: true, hasDJFx: false, sendEffectSlots: 0 }} }} }}],
+    ['JP07', {{ device: {{ name: 'JP07', hasDJFxContinuousKnobs: false }}, audio: {{ fx: {{ hasNHFx: true, hasDJFx: false, sendEffectSlots: 0 }} }} }}],
+    ['JC16', {{ device: {{ name: 'JC16', hasDJFxContinuousKnobs: false }}, audio: {{ fx: {{ hasNHFx: true, hasDJFx: false, sendEffectSlots: 0 }} }} }}],
+    ['JP24', {{ device: {{ name: 'JP24', hasDJFxContinuousKnobs: false }}, audio: {{ fx: {{ hasNHFx: true, hasDJFx: false, sendEffectSlots: 0 }} }} }}],
+    ['RMZ2', {{ device: {{ name: 'RMZ2', hasDJFxContinuousKnobs: false }}, audio: {{ fx: {{ hasNHFx: true, hasDJFx: false, sendEffectSlots: 0 }} }} }}],
+    // Capability guard: Mixstream board without hasNHFx or with DJFx flags stays disabled.
+    ['NH08', {{ device: {{ name: 'NH08', hasDJFxContinuousKnobs: false }}, audio: {{ fx: {{ hasNHFx: false, hasDJFx: false, sendEffectSlots: 0 }} }} }}],
+    ['NH08', {{ device: {{ name: 'NH08', hasDJFxContinuousKnobs: true }}, audio: {{ fx: {{ hasNHFx: true, hasDJFx: false, sendEffectSlots: 0 }} }} }}],
+];
+for (const [board, cfg] of physicalBoards) {{
+    const h = makeHarness(board, cfg);
+    const pZero = makeParam('Amount', 0.0, true);
+    const p1 = makeParam('Amount', 0.25, false);
+    const p2 = makeParam('Amount', 0.25, true);
+    h.fx1.variantParameters = [pZero, p1];
+    h.register();
+    assert.equal(h.syncCalls, 0, board + ' scFxRegister must not call scSyncMixFxAmount');
+    h.root.scSyncMixFxAmount();
+    h.setEffect([p2]);
+    assert.equal(h.root.scMixFxAmountEnabled, false, board + ' must stay disabled');
+    assert.equal(h.root.scMixFxUnit, null, board + ' must not bind scMixFxUnit');
+    assert.equal(h.root.scMixFxAmountParam, null, board + ' must not bind scMixFxAmountParam');
+    assert.equal(pZero.writes, 0, board + ' must not write 0.0 touchable Amount');
+    assert.equal(pZero.value, 0.0, board + ' 0.0 Amount must stay 0.0');
+    assert.equal(p1.writes, 0, board + ' must not write non-touchable Amount');
+    assert.equal(p2.writes, 0, board + ' must not write touchable Amount');
+}}
+
+// Mismatched root.scBoard vs Config.device.name in scFxRegister must not invoke scSyncMixFxAmount.
+const hMismatch = makeHarness('NH08', {{
+    device: {{ name: 'JC11', hasDJFxContinuousKnobs: false }},
+    audio: {{ fx: {{ hasNHFx: true, hasDJFx: false, sendEffectSlots: 0 }} }},
+}});
+const mismatchAmt = makeParam('Amount', 0.0, true);
+hMismatch.fx1.variantParameters = [mismatchAmt];
+hMismatch.register();
+assert.equal(hMismatch.syncCalls, 0, 'scFxRegister must ignore mismatched Config.device.name');
+assert.equal(mismatchAmt.writes, 0);
+
+// 2. Mixstream (NH08/NH08S/NH10): initializes 0.0 -> 0.5, persists user changes across effect switches,
+// survives effects without an Amount parameter without old teardown clobbering, and respects explicit 0.0.
+for (const board of ['NH08', 'NH08S', 'NH10']) {{
+    const h = makeHarness(board, {{
+        device: {{ name: board, hasDJFxContinuousKnobs: false }},
+        audio: {{ fx: {{ hasNHFx: true, hasDJFx: false, sendEffectSlots: 0 }} }},
+    }});
+    assert.equal(h.root.scMixFxAmountEnabled, true, board + ' must enable Mixstream Amount sync');
+    const echoAmt = makeParam('Amount', 0.0, true);
+    h.fx1.variantParameters = [makeParam('Time', 0.5, true), echoAmt];
+    h.register();
+    assert.equal(echoAmt.value, 0.5, board + ' initializes 0.0 to 0.5');
+
+    // User adjusts slider to 0.6; switch Echo -> Flanger -> Brake (no Amount) -> Delay preserves 0.6.
+    echoAmt.setUserValue(0.6);
+    assert.equal(h.root.scMixFxAmount, 0.6);
+    const flangerAmt = makeParam('Amount', 0.0, true);
+    h.setEffect([flangerAmt]);
+    assert.equal(flangerAmt.value, 0.6, board + ' preserves 0.6 on Flanger');
+
+    h.setEffect([makeParam('Rate', 0.5, true)]);
+    assert.equal(h.root.scMixFxAmountParam, null, board + ' clears param ref on effect without Amount');
+    flangerAmt.setUserValue(0.0); // stale teardown write on detached param must not clobber saved 0.6
+    assert.equal(h.root.scMixFxAmount, 0.6);
+
+    const delayAmt = makeParam('Amount', 0.0, true);
+    h.setEffect([delayAmt]);
+    assert.equal(delayAmt.value, 0.6, board + ' restores 0.6 after Amount-less effect');
+
+    // User explicitly sets 0.0 -> next effect keeps 0.0 (does not jump back to 0.5).
+    delayAmt.setUserValue(0.0);
+    const phaserAmt = makeParam('Amount', 0.0, true);
+    h.setEffect([phaserAmt]);
+    assert.equal(phaserAmt.value, 0.0, board + ' keeps explicit 0.0');
+    assert.equal(phaserAmt.writes, 0, board + ' avoids redundant write when already 0.0');
+
+    // 3. First attachment onto a pre-existing non-zero Amount adopts it rather than jumping back to 0.5.
+    const hPre = makeHarness(board, {{
+        device: {{ name: board, hasDJFxContinuousKnobs: false }},
+        audio: {{ fx: {{ hasNHFx: true, hasDJFx: false, sendEffectSlots: 0 }} }},
+    }});
+    const preAmt = makeParam('Amount', 0.75, true);
+    hPre.fx1.variantParameters = [preAmt];
+    hPre.register();
+    assert.equal(preAmt.value, 0.75);
+    assert.equal(preAmt.writes, 0);
+    assert.equal(hPre.root.scMixFxAmount, 0.75);
+
+    // 4. Empty or Amount-less variantParameters at startup leaves scMixFxAmountInit=false until Amount appears.
+    const hLate = makeHarness(board, {{
+        device: {{ name: board, hasDJFxContinuousKnobs: false }},
+        audio: {{ fx: {{ hasNHFx: true, hasDJFx: false, sendEffectSlots: 0 }} }},
+    }});
+    hLate.register();
+    assert.equal(hLate.root.scMixFxAmountInit, false);
+    assert.equal(hLate.root.scMixFxAmountParam, null);
+    hLate.setEffect([makeParam('Rate', 0.5, true)]);
+    assert.equal(hLate.root.scMixFxAmountInit, false);
+    const lateAmt = makeParam('Amount', 0.0, true);
+    hLate.setEffect([lateAmt]);
+    assert.equal(hLate.root.scMixFxAmountInit, true);
+    assert.equal(lateAmt.value, 0.5);
+    assert.equal(lateAmt.writes, 1);
+}}
+console.log('OK');
+"""
+        proc = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("OK", proc.stdout)
 
 
 if __name__ == "__main__":

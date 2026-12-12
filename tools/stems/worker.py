@@ -16,6 +16,7 @@ import ctypes
 import io
 import math
 import os
+import platform
 import queue
 import select
 import struct
@@ -301,21 +302,44 @@ class Separator:
         return out
 
 
-# Aligned to htdemucs's native 7.8 s segment so single-segment chunks avoid
-# apply_model(split=True) double-splitting (1.73x wasted compute on 10 s chunks).
-CHUNK, OVERLAP = 7.8, 0.75  # seconds: htdemucs window and crossfade
+# Leave headroom for the half-second random shift on a standard 7.8 s HTDemucs
+# model so the common case needs only one inference per overlap-add window.
+CHUNK, OVERLAP = 7.0, 0.75  # seconds: htdemucs window and crossfade
 
 
 def demucs_mlx_available():
-    return sys.platform == 'darwin' and all(importlib.util.find_spec(m) for m in ('demucs_mlx', 'mlx'))
+    return (sys.platform == 'darwin' and platform.machine().lower() in ('arm64', 'aarch64')
+            and all(_module_available(m) for m in ('demucs_mlx', 'mlx')))
 
 
 def torch_demucs_available():
-    return all(importlib.util.find_spec(m) for m in ('torch', 'demucs', 'julius'))
+    return all(_module_available(m) for m in ('torch', 'demucs', 'julius'))
 
 
-def demucs_available():
-    return demucs_mlx_available() or torch_demucs_available()
+def _module_available(name):
+    if name in sys.modules:
+        return sys.modules[name] is not None
+    return importlib.util.find_spec(name) is not None
+
+
+def preferred_engine():
+    name = os.environ.get('STEMS_DEMUCS_ENGINE', '').strip().lower() or 'auto'
+    if name in ('0', 'false', 'off', 'no'):
+        name = 'torch'
+    if name not in ('auto', 'mlx', 'torch'):
+        raise ValueError('STEMS_DEMUCS_ENGINE must be auto, torch or mlx')
+    return name
+
+
+def available_engine():
+    name = preferred_engine()
+    if name in ('auto', 'mlx') and demucs_mlx_available():
+        return 'mlx'
+    if name in ('auto', 'torch') and torch_demucs_available():
+        return 'torch'
+    if name != 'auto':
+        raise ValueError(f'requested HTDemucs engine {name} is not available')
+    return None
 
 
 def torch_cuda_indexes(compute_caps):
@@ -359,10 +383,12 @@ def cuda_check():
 
 def resolve_backend(name):
     """auto|hpss|demucs|htdemucs -> hpss or htdemucs."""
-    if name == 'hpss' or (name == 'auto' and not demucs_available()):
+    if name == 'hpss':
         return 'hpss'
-    if not demucs_available():
-        raise ValueError('the demucs backend needs: pip install demucs')
+    if not available_engine():
+        if name == 'auto':
+            return 'hpss'
+        raise ValueError('HTDemucs needs PyTorch + demucs, or demucs-mlx on Apple Silicon')
     return 'htdemucs'
 
 
@@ -483,6 +509,13 @@ def model_segment(model):
     return seg if seg > 0 else CHUNK
 
 
+def _demucs_needs_split(frames, segment_frames, model_rate, shifts):
+    # apply_model in demucs and demucs-mlx shifts BEFORE applying split.
+    # Each shifted invocation extends its own input by at most 0.5 seconds
+    # (not 0.5 seconds times the number of shifts).
+    return frames + (int(model_rate * 0.5) if shifts else 0) > segment_frames
+
+
 def _resample_np(x, src_rate, dst_rate):
     """Resample (..., n) float32 NumPy audio without requiring PyTorch."""
     src_rate, dst_rate = int(round(src_rate)), int(round(dst_rate))
@@ -504,7 +537,7 @@ def load_demucs_mlx():
                               overlap=demucs_overlap, split=False, progress=False)
     sep = _model
     load_demucs.device = 'mlx'
-    seg_samples = int(round(model_segment(sep.model) * sep.samplerate))
+    seg_samples = int(model_segment(sep.model) * sep.samplerate)
 
     def separate(x, rate):
         channels, n = x.shape
@@ -514,7 +547,7 @@ def load_demucs_mlx():
         rate = int(round(rate))
         if rate != sep.samplerate:
             mix = _resample_np(mix, rate, sep.samplerate)
-        use_split = mix.shape[-1] > seg_samples
+        use_split = _demucs_needs_split(mix.shape[-1], seg_samples, sep.samplerate, demucs_shifts)
         if sep.split != use_split:
             sep.update_parameter(split=use_split)
         _, stems = sep.separate_tensor(mix)
@@ -548,13 +581,13 @@ def _use_cuda_fp16(torch, device):
 def load_demucs():
     """Returns separate(x (channels, n) float32, rate) -> (4, channels, n)."""
     global _model
-    engine = os.environ.get('STEMS_DEMUCS_ENGINE', 'auto').strip().lower()
-    if engine in ('auto', 'mlx') and demucs_mlx_available():
+    if available_engine() == 'mlx':
         try:
             return load_demucs_mlx()
         except Exception as exc:
-            if engine == 'mlx' or not torch_demucs_available():
+            if preferred_engine() != 'auto' or not torch_demucs_available():
                 raise
+            _model = None
             print('demucs-mlx unavailable, falling back to PyTorch: %s' % exc, file=sys.stderr)
     os.environ.setdefault('PYTORCH_ENABLE_MPS_FALLBACK', '1')
     import torch
@@ -569,7 +602,7 @@ def load_demucs():
     load_demucs.device = 'cuda-fp16' if use_fp16 else device
     model = _model
     order = [model.sources.index(s) for s in ('vocals', 'bass', 'drums')]
-    seg_samples = int(round(model_segment(model) * model.samplerate))
+    seg_samples = int(model_segment(model) * model.samplerate)
     default_overlap = 0.1 if device == 'cpu' else 0.25
     demucs_overlap = _env_float('STEMS_DEMUCS_OVERLAP', default_overlap, 0.0, 0.5)
     demucs_shifts = _env_int('STEMS_DEMUCS_SHIFTS', 1, 1, 5)
@@ -583,7 +616,7 @@ def load_demucs():
         if rate != model.samplerate:
             mix = resample_frac(mix, rate, model.samplerate)
         mix_len = mix.shape[-1] if hasattr(mix, 'shape') else int(round(n * model.samplerate / rate))
-        use_split = mix_len > seg_samples
+        use_split = _demucs_needs_split(mix_len, seg_samples, model.samplerate, demucs_shifts)
         with torch.no_grad():
             if use_fp16:
                 with torch.amp.autocast('cuda', dtype=torch.float16):
@@ -971,12 +1004,17 @@ def main():
     parser.add_argument('-pv')
     parser.add_argument('--backend', default=os.environ.get('ENGINEX_STEMS_BACKEND', 'hpss'),
                         choices=('auto', 'hpss', 'demucs', 'htdemucs'))
+    parser.add_argument('--engine', choices=('auto', 'torch', 'mlx'),
+                        help='HTDemucs implementation; overrides STEMS_DEMUCS_ENGINE')
+    parser.add_argument('--print-engine', action='store_true', help='print the available HTDemucs engine and exit')
     parser.add_argument('--print-backend', action='store_true', help='print hpss or htdemucs and exit')
     parser.add_argument('--torch-index', metavar='CAPS',
                         help="print the PyTorch CUDA wheel indexes for nvidia-smi's compute_cap output and exit")
     parser.add_argument('--cuda-check', action='store_true',
                         help="print 'ok' or, in one line, why PyTorch cannot use CUDA; exit 0")
     args = parser.parse_args()
+    if args.engine is not None:
+        os.environ['STEMS_DEMUCS_ENGINE'] = args.engine
     if args.torch_index is not None:
         print(' '.join(torch_cuda_indexes(args.torch_index)))
         return 0
@@ -987,6 +1025,12 @@ def main():
             print('the CUDA check failed: %s' % (str(exc).splitlines() or [''])[0])
         return 0
     try:
+        if args.print_engine:
+            engine = available_engine()
+            if engine is None:
+                raise ValueError('no HTDemucs engine is available')
+            print(engine)
+            return 0
         backend = resolve_backend(args.backend)
         if args.print_backend:
             print(backend)

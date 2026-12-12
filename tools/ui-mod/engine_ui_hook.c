@@ -56,6 +56,7 @@
 #include "phono_output.h"
 #include "pioneer_ms.h"
 #include "live_tap.h"
+#include "tap4.h"
 #include "reverb_time.h"
 #include "flac_guard.h"
 #include "hook_features.h"
@@ -65,8 +66,13 @@
 #ifndef SC_TAP_PATH
 #define SC_TAP_PATH "/tmp/enginex-broadcast.pcm" // pkg/broadcast DefaultInputPath
 #endif
+#ifndef SC_TAP4_PATH
+#define SC_TAP4_PATH "/dev/shm/enginex-tap4.shm" // 4ch lock-free SHM tap (Layer A + Layer B)
+#endif
 static struct sc_tap live_tap; // #50, every Engine build; .bss (512 KiB ring), fd set by live_tap_drain
+static struct sc_tap4_shm *live_tap4; // 4ch master bus SHM ring; mapped by live_tap_drain
 #include "pioneer_fx.h"
+#include "color_fx_route.h"
 #if !defined(__aarch64__)
 #include "fx_selector.h"
 #include "stems_folder_row.h"
@@ -182,7 +188,8 @@ int setenv(const char *name, const char *value, int overwrite) {
 static void *alsa_sw_cache, *alsa_tstamp_set_cache, *alsa_tstamp_get_cache;
 static void *alsa_hw_cache, *alsa_hw_rate_cache, *alsa_stream_cache;
 static void *alsa_hw_fmt_cache, *alsa_hw_ch_cache, *alsa_hw_access_cache, *alsa_name_cache, *alsa_fmt_width_cache;
-static void *alsa_writei_cache, *alsa_state_cache, *alsa_prepare_cache, *alsa_close_cache;
+static void *alsa_writei_cache, *alsa_readi_cache, *alsa_mmap_begin_cache, *alsa_mmap_commit_cache;
+static void *alsa_state_cache, *alsa_prepare_cache, *alsa_close_cache;
 /* Rate after Engine's own pre-DAC render stage; Gen-1 renders at half its 96 kHz ALSA rate. */
 static unsigned master_rate = SC_DSP_DEFAULT_RATE;
 static int player_board(void);
@@ -217,8 +224,31 @@ struct alsa_pcm_info {
  * no -latomic and non-primary handles bypass wait-free in a single atomic load. */
 static uintptr_t phono_primary_pcm;
 static uint32_t phono_primary_meta;
+static uintptr_t alsa_capture_pcm;
+static uint32_t alsa_capture_meta;
+static uint32_t alsa_capture_epoch = 1u;
+static int capture_in_use;
 static int phono_dsp_in_use;
 static pthread_mutex_t alsa_dac_write_mu = PTHREAD_MUTEX_INITIALIZER;
+static int live_capture_active;
+static unsigned live_capture_silent_blocks;
+static unsigned live_capture_error_streak;
+static uint64_t live_capture_push_generation;
+static uint64_t live_capture_callback_generation;
+static uint64_t live_capture_last_push_generation;
+#define LIVE_CAPTURE_MAX_ERRORS 3u
+#define LIVE_CAPTURE_STALE_CALLBACKS 32u
+struct alsa_mmap_pending {
+    void *pcm;
+    const void *buffer;
+    unsigned long begin_offset;
+    unsigned long frames;
+    unsigned rate;
+    uint32_t epoch;
+    unsigned frame_bytes;
+    int format;
+};
+static _Thread_local struct alsa_mmap_pending alsa_mmap_pending;
 
 static inline unsigned alsa_meta_rate_encode(unsigned rate) {
     switch (rate) {
@@ -343,6 +373,21 @@ static int alsa_card_index_is_internal_dac(const char *card_num, const char *boa
     return strcmp(card_num, "0") == 0;
 }
 
+/* These product codes are the all-in-one boards whose verified internal
+ * hw:<card>,0 capture is the post-codec stereo Master bus. Keep this list
+ * explicit because product-code discovery must fail closed and JP21 carries
+ * packed AUX|MIC2 samples instead. */
+static int alsa_capture_board_allowed(void) {
+    char board_code[32] = "";
+    if (!alsa_read_trimmed_line(product_code_path, board_code, sizeof board_code)) return 0;
+    static const char *const allowed[] = {
+        "JC11", "JC16", "JP11", "JP20", "JC11S", "JP11S", "NH08", "NH08S", "NH10", "JP24", "RMZ2"
+    };
+    for (size_t i = 0; i < sizeof allowed / sizeof *allowed; i++)
+        if (alsa_ascii_eq_ci(board_code, allowed[i])) return 1;
+    return 0;
+}
+
 /* Accept strictly the primary internal AK4458 DAC playback device (dev 0, subdev 0).
  * On SC5000/SC5000M/SC6000/SC6000M, USB Wheel Display & USB Controller occupy cards 0 & 1
  * while the internal board codec (e.g. JP07) lands on card 2 (/sys/class/sound/card2/id=JP07).
@@ -394,7 +439,6 @@ static int alsa_pcm_is_dac_name(const char *name) {
 
     char board_code[32] = "";
     (void)alsa_read_trimmed_line(product_code_path, board_code, sizeof board_code);
-
     int all_digits = 1;
     for (size_t i = 0; card[i]; i++) {
         if (card[i] < '0' || card[i] > '9') {
@@ -409,6 +453,66 @@ static int alsa_pcm_is_dac_name(const char *name) {
         return alsa_card_index_is_internal_dac(card, board_code);
     }
     return board_code[0] != '\0' && alsa_ascii_eq_ci(card, board_code);
+}
+
+/* Internal capture is the post-codec stereo loopback used by all-in-ones for
+ * Master Recording. Standalone players have no such mix bus and stay on the
+ * master-output tap. */
+static int alsa_pcm_is_capture_name(const char *name) {
+    if (!name || !*name) return 0;
+    if (alsa_ascii_prefix_ci(name, "bt")) return 0;
+    static const char *const deny[] = {
+        "uac2gadget", "bluealsa", "bluetooth", "loopback", "null", "dummy", "dmix", "dsnoop",
+        "display", "controller", "usb"
+    };
+    for (size_t i = 0; i < sizeof deny / sizeof *deny; i++)
+        if (alsa_ascii_contains_ci(name, deny[i])) return 0;
+    const char *p = NULL;
+    if (alsa_ascii_prefix_ci(name, "hw:")) p = name + 3;
+    else if (alsa_ascii_prefix_ci(name, "plughw:")) p = name + 7;
+    else return 0;
+
+    char card[32];
+    if (alsa_ascii_prefix_ci(p, "card=")) {
+        p += 5;
+        size_t len = 0;
+        while (p[len] && p[len] != ',') len++;
+        if (len == 0u || len >= sizeof card) return 0;
+        memcpy(card, p, len);
+        card[len] = '\0';
+        p += len;
+        if (*p != '\0') {
+            if (*p != ',' || !(alsa_ascii_eq_ci(p + 1, "dev=0") ||
+                               alsa_ascii_eq_ci(p + 1, "device=0"))) return 0;
+        }
+    } else {
+        size_t len = 0;
+        while (p[len] && p[len] != ',') len++;
+        if (len == 0u || len >= sizeof card) return 0;
+        memcpy(card, p, len);
+        card[len] = '\0';
+        p += len;
+        if (*p != '\0') {
+            if (*p != ',' || !(alsa_ascii_eq_ci(p + 1, "0") || alsa_ascii_eq_ci(p + 1, "0,0"))) return 0;
+        }
+    }
+    int all_digits = 1;
+    for (size_t i = 0; card[i]; i++) {
+        if (card[i] < '0' || card[i] > '9') {
+            all_digits = 0;
+            break;
+        }
+    }
+    char board_code[32] = "";
+    (void)alsa_read_trimmed_line(product_code_path, board_code, sizeof board_code);
+    if (all_digits) {
+        if (card[0] == '0' && card[1] != '\0') return 0;
+        unsigned long idx = strtoul(card, NULL, 10);
+        if (idx > 31ul) return 0;
+    } else if (!board_code[0] || !alsa_ascii_eq_ci(card, board_code)) return 0;
+    if (!alsa_capture_board_allowed()) return 0;
+    if (!all_digits) return alsa_ascii_eq_ci(card, board_code);
+    return alsa_card_index_is_internal_dac(card, board_code);
 }
 
 static int alsa_meta_unpack(const void *pcm, uint32_t m, struct alsa_pcm_info *out) {
@@ -503,12 +607,160 @@ static int alsa_pcm_lookup_primary(const void *pcm, struct alsa_pcm_info *out) {
     return alsa_meta_unpack(pcm, __atomic_load_n(&phono_primary_meta, __ATOMIC_ACQUIRE), out);
 }
 
+static int alsa_pcm_lookup_capture(const void *pcm, struct alsa_pcm_info *out) {
+    if (!pcm || !out) return 0;
+    if (__atomic_load_n(&alsa_capture_pcm, __ATOMIC_ACQUIRE) != (uintptr_t)pcm) return 0;
+    if (!alsa_meta_unpack(pcm, __atomic_load_n(&alsa_capture_meta, __ATOMIC_ACQUIRE), out)) return 0;
+    return !out->is_playback && out->channels == 2u && out->frame_bytes >= 4u;
+}
+
+/* A capture callback holds this reference while it reads from the registered
+ * PCM buffer. Close/rebind clears the handle first, then waits for references
+ * to drain before allowing the old PCM storage to disappear. */
+static int alsa_pcm_enter_capture(const void *pcm, struct alsa_pcm_info *out) {
+    if (!pcm || !out) return 0;
+    __atomic_add_fetch(&capture_in_use, 1, __ATOMIC_ACQUIRE);
+    if (!alsa_pcm_lookup_capture(pcm, out)) {
+        __atomic_sub_fetch(&capture_in_use, 1, __ATOMIC_RELEASE);
+        return 0;
+    }
+    return 1;
+}
+
+static void alsa_pcm_leave_capture(void) {
+    __atomic_sub_fetch(&capture_in_use, 1, __ATOMIC_RELEASE);
+}
+
+static int alsa_pcm_wait_capture_idle(void) {
+    for (int i = 0; i < 64; i++) {
+        if (__atomic_load_n(&capture_in_use, __ATOMIC_ACQUIRE) == 0) return 1;
+        sched_yield();
+    }
+    for (int i = 0; i < 500; i++) {
+        if (__atomic_load_n(&capture_in_use, __ATOMIC_ACQUIRE) == 0) return 1;
+        usleep(100);
+    }
+    return __atomic_load_n(&capture_in_use, __ATOMIC_ACQUIRE) == 0;
+}
+
+static void alsa_pcm_record_capture(void *pcm, const char *name, unsigned rate, unsigned channels,
+                                    int format, unsigned phys_bits, int access, int is_playback) {
+    pthread_mutex_lock(&alsa_dac_write_mu);
+    uintptr_t cur = __atomic_load_n(&alsa_capture_pcm, __ATOMIC_RELAXED);
+    int eligible = pcm && !is_playback && alsa_pcm_is_capture_name(name) &&
+                   channels == 2u && sc_phono_rate_supported(rate) && sc_phono_format_supported(format) &&
+                   (access == 0 || access == 3 || access < 0);
+    if (!eligible) {
+        if (pcm && cur == (uintptr_t)pcm) {
+            __atomic_add_fetch(&alsa_capture_epoch, 1u, __ATOMIC_RELEASE);
+            __atomic_store_n(&alsa_capture_pcm, (uintptr_t)0, __ATOMIC_RELEASE);
+            __atomic_store_n(&alsa_capture_meta, UINT32_C(0), __ATOMIC_RELEASE);
+            (void)alsa_pcm_wait_capture_idle();
+            __atomic_store_n(&live_capture_active, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&live_capture_silent_blocks, 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&live_capture_error_streak, 0u, __ATOMIC_RELAXED);
+        }
+        pthread_mutex_unlock(&alsa_dac_write_mu);
+        return;
+    }
+    unsigned bpers = sc_phono_format_bytes(format);
+    if (!bpers && phys_bits >= 8u && (phys_bits % 8u) == 0u) bpers = phys_bits / 8u;
+    unsigned fbytes = bpers * channels;
+    if (fbytes == 0u || fbytes > 255u) {
+        pthread_mutex_unlock(&alsa_dac_write_mu);
+        return;
+    }
+    uint32_t meta = alsa_meta_rate_encode(rate) |
+                    (alsa_meta_fmt_encode(format) << 3) |
+                    (channels << 6) |
+                    ((fbytes & 0xffu) << 14) |
+                    (access == 3 ? ALSA_META_ACCESS_OK : UINT32_C(0)) |
+                    ALSA_META_VALID;
+    if (cur != (uintptr_t)0 && cur != (uintptr_t)pcm) {
+        pthread_mutex_unlock(&alsa_dac_write_mu);
+        return;
+    }
+    __atomic_add_fetch(&alsa_capture_epoch, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&alsa_capture_meta, meta, __ATOMIC_RELEASE);
+    __atomic_store_n(&alsa_capture_pcm, (uintptr_t)pcm, __ATOMIC_RELEASE);
+    __atomic_store_n(&live_capture_error_streak, 0u, __ATOMIC_RELAXED);
+    pthread_mutex_unlock(&alsa_dac_write_mu);
+}
+
+static void alsa_pcm_forget_capture(void *pcm) {
+    pthread_mutex_lock(&alsa_dac_write_mu);
+    uintptr_t cur = __atomic_load_n(&alsa_capture_pcm, __ATOMIC_RELAXED);
+    if (!pcm || cur == (uintptr_t)pcm) {
+        __atomic_add_fetch(&alsa_capture_epoch, 1u, __ATOMIC_RELEASE);
+        __atomic_store_n(&alsa_capture_pcm, (uintptr_t)0, __ATOMIC_RELEASE);
+        __atomic_store_n(&alsa_capture_meta, UINT32_C(0), __ATOMIC_RELEASE);
+        (void)alsa_pcm_wait_capture_idle();
+        __atomic_store_n(&live_capture_active, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&live_capture_silent_blocks, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&live_capture_error_streak, 0u, __ATOMIC_RELAXED);
+    }
+    pthread_mutex_unlock(&alsa_dac_write_mu);
+}
+
 __attribute__((destructor)) static void phono_on_exit(void) {
     __atomic_store_n(&phono_exit_mute, 1, __ATOMIC_RELEASE);
 }
 
 typedef long (*alsa_writei_fn)(void *, const void *, unsigned long);
+typedef long (*alsa_readi_fn)(void *, void *, unsigned long);
+typedef int (*alsa_mmap_begin_fn)(void *, const void *, unsigned long *, unsigned long *);
+typedef long (*alsa_mmap_commit_fn)(void *, unsigned long, unsigned long);
 typedef int (*alsa_pcm_int_fn)(void *);
+
+static void live_capture_push(const void *buffer, uint32_t frames, const struct alsa_pcm_info *info) {
+    if (!info || !buffer || !frames ||
+        __atomic_load_n(&alsa_capture_pcm, __ATOMIC_ACQUIRE) != (uintptr_t)info->pcm ||
+        !__atomic_load_n(&live_tap.on, __ATOMIC_RELAXED)) return;
+    int signal = sc_tap_capture_has_signal(buffer, frames, info->frame_bytes, info->format);
+    int active = __atomic_load_n(&live_capture_active, __ATOMIC_ACQUIRE);
+    if (!signal && active) {
+        unsigned silent = __atomic_add_fetch(&live_capture_silent_blocks, 1u, __ATOMIC_RELAXED);
+        if (silent >= 8u) {
+            __atomic_store_n(&live_capture_active, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&live_capture_silent_blocks, 0u, __ATOMIC_RELEASE);
+            return;
+        }
+    } else if (signal) {
+        __atomic_store_n(&live_capture_silent_blocks, 0u, __ATOMIC_RELAXED);
+    } else {
+        return;
+    }
+    int latched = 0;
+    if (!active) {
+        /* Close/rebind clears the registered handle before waiting for this
+         * reference. Do not latch the capture source after that clear. */
+        if (__atomic_load_n(&alsa_capture_pcm, __ATOMIC_ACQUIRE) != (uintptr_t)info->pcm) return;
+        int expected = 0;
+        if (!__atomic_compare_exchange_n(&live_capture_active, &expected, 1, 0,
+                                          __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            active = 1;
+        else
+            latched = 1;
+    }
+    if (!sc_tap_push_capture_rate(&live_tap, buffer, frames, info->frame_bytes, info->format, info->rate)) {
+        if (latched) __atomic_store_n(&live_capture_active, 0, __ATOMIC_RELEASE);
+        return;
+    }
+    __atomic_add_fetch(&live_capture_push_generation, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&live_capture_last_push_generation,
+                     __atomic_load_n(&live_capture_callback_generation, __ATOMIC_RELAXED),
+                     __ATOMIC_RELEASE);
+    __atomic_store_n(&live_capture_error_streak, 0u, __ATOMIC_RELAXED);
+}
+
+static void live_capture_note_error(void *pcm) {
+    if (__atomic_load_n(&alsa_capture_pcm, __ATOMIC_ACQUIRE) != (uintptr_t)pcm) return;
+    unsigned streak = __atomic_add_fetch(&live_capture_error_streak, 1u, __ATOMIC_RELAXED);
+    if (streak >= LIVE_CAPTURE_MAX_ERRORS) {
+        __atomic_store_n(&live_capture_active, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&live_capture_error_streak, 0u, __ATOMIC_RELAXED);
+    }
+}
 
 enum { ALSA_RECOV_SLOTS = 4, ALSA_RECOV_MAX_STREAK = 3 };
 static struct {
@@ -699,6 +951,9 @@ int snd_pcm_hw_params(void *pcm, void *params) {
         if (pcm) alsa_recov_reset(pcm);
         // Pre-resolve playback recovery & format query symbols off the RT audio write thread.
         (void)next_symbol(&alsa_writei_cache, "snd_pcm_writei");
+        (void)next_symbol(&alsa_readi_cache, "snd_pcm_readi");
+        (void)next_symbol(&alsa_mmap_begin_cache, "snd_pcm_mmap_begin");
+        (void)next_symbol(&alsa_mmap_commit_cache, "snd_pcm_mmap_commit");
         (void)next_symbol(&alsa_state_cache, "snd_pcm_state");
         (void)next_symbol(&alsa_prepare_cache, "snd_pcm_prepare");
         (void)next_symbol(&alsa_close_cache, "snd_pcm_close");
@@ -721,6 +976,7 @@ int snd_pcm_hw_params(void *pcm, void *params) {
         if (get_access && get_access(params, &access_mode) < 0) access_mode = -1;
         int w = (fmt >= 0 && fmt_width) ? fmt_width(fmt) : 0;
         alsa_pcm_record_dac(pcm, name, rate, ch, fmt, w > 0 ? (unsigned)w : 0u, access_mode, is_pb);
+        alsa_pcm_record_capture(pcm, name, rate, ch, fmt, w > 0 ? (unsigned)w : 0u, access_mode, is_pb);
     }
     return rc;
 }
@@ -729,8 +985,10 @@ HF_INTERPOSE(HF_DSP_GUARDS)
 int snd_pcm_close(void *pcm) {
     int (*real)(void *) = (int (*)(void *))__atomic_load_n(&alsa_close_cache, __ATOMIC_ACQUIRE);
     if (!real) real = next_symbol(&alsa_close_cache, "snd_pcm_close");
+    if (pcm == alsa_mmap_pending.pcm) memset(&alsa_mmap_pending, 0, sizeof alsa_mmap_pending);
     if (pcm && is_engine() && hf_on(HF_DSP_GUARDS)) {
         alsa_pcm_forget(pcm);
+        alsa_pcm_forget_capture(pcm);
         alsa_recov_reset(pcm);
     }
     return real ? real(pcm) : -ENOSYS;
@@ -745,6 +1003,133 @@ long snd_pcm_writei(void *pcm, const void *buffer, unsigned long size) {
     alsa_pcm_int_fn get_state = (alsa_pcm_int_fn)__atomic_load_n(&alsa_state_cache, __ATOMIC_ACQUIRE);
     alsa_pcm_int_fn do_prepare = (alsa_pcm_int_fn)__atomic_load_n(&alsa_prepare_cache, __ATOMIC_ACQUIRE);
     return phono_writei_dispatch(pcm, buffer, size, real, get_state, do_prepare);
+}
+
+HF_INTERPOSE(HF_DSP_GUARDS)
+long snd_pcm_readi(void *pcm, void *buffer, unsigned long size) {
+    alsa_readi_fn real = (alsa_readi_fn)__atomic_load_n(&alsa_readi_cache, __ATOMIC_ACQUIRE);
+    if (!real) real = (alsa_readi_fn)next_symbol(&alsa_readi_cache, "snd_pcm_readi");
+    if (!real) return -ENOSYS;
+    struct alsa_pcm_info info;
+    int capture_ref = is_engine() && hf_on(HF_DSP_GUARDS) && alsa_pcm_enter_capture(pcm, &info);
+    long rc = real(pcm, buffer, size);
+    if (rc <= 0) {
+        if (capture_ref) {
+            live_capture_note_error(pcm);
+            alsa_pcm_leave_capture();
+        }
+        return rc;
+    }
+    if (!capture_ref || !buffer) {
+        if (capture_ref) alsa_pcm_leave_capture();
+        return rc;
+    }
+    if ((unsigned long)(uint32_t)rc != (unsigned long)rc) {
+        alsa_pcm_leave_capture();
+        return rc;
+    }
+    live_capture_push(buffer, (uint32_t)rc, &info);
+    alsa_pcm_leave_capture();
+    return rc;
+}
+
+/* ALSA's mmap capture path hands Engine an interleaved stereo area. Capture it
+ * before commit advances the hardware pointer, with no work beyond the bounded
+ * sample conversion already used by snd_pcm_readi. */
+struct alsa_channel_area {
+    const void *addr;
+    unsigned first;
+    unsigned step;
+};
+
+HF_INTERPOSE(HF_DSP_GUARDS)
+int snd_pcm_mmap_begin(void *pcm, const void *areas, unsigned long *offset, unsigned long *frames) {
+    alsa_mmap_begin_fn real = (alsa_mmap_begin_fn)__atomic_load_n(&alsa_mmap_begin_cache, __ATOMIC_ACQUIRE);
+    if (!real) real = (alsa_mmap_begin_fn)next_symbol(&alsa_mmap_begin_cache, "snd_pcm_mmap_begin");
+    if (!real) return -ENOSYS;
+    int rc = real(pcm, areas, offset, frames);
+    if (alsa_mmap_pending.pcm == pcm) memset(&alsa_mmap_pending, 0, sizeof alsa_mmap_pending);
+    if (rc < 0 || !is_engine() || !hf_on(HF_DSP_GUARDS) || !areas || !offset || !frames || !*frames)
+        return rc;
+    struct alsa_pcm_info info;
+    if (!alsa_pcm_lookup_capture(pcm, &info)) return rc;
+    const struct alsa_channel_area *a = *(const struct alsa_channel_area *const *)areas;
+    if (!a) return rc;
+    if (!a[0].addr || !a[1].addr || a[0].addr != a[1].addr || a[0].step != a[1].step ||
+        (a[0].first & 7u) != 0u || (a[0].step & 7u) != 0u ||
+        a[0].step / 8u != info.frame_bytes ||
+        a[1].first != a[0].first + (info.frame_bytes / 2u) * 8u)
+        return rc;
+    const unsigned char *buffer = (const unsigned char *)a[0].addr + a[0].first / 8u +
+                                  (size_t)*offset * info.frame_bytes;
+    alsa_mmap_pending.pcm = pcm;
+    alsa_mmap_pending.buffer = buffer;
+    alsa_mmap_pending.begin_offset = *offset;
+    alsa_mmap_pending.frames = *frames;
+    alsa_mmap_pending.rate = info.rate;
+    alsa_mmap_pending.epoch = __atomic_load_n(&alsa_capture_epoch, __ATOMIC_ACQUIRE);
+    alsa_mmap_pending.frame_bytes = info.frame_bytes;
+    alsa_mmap_pending.format = info.format;
+    return rc;
+}
+
+HF_INTERPOSE(HF_DSP_GUARDS)
+long snd_pcm_mmap_commit(void *pcm, unsigned long offset, unsigned long frames) {
+    alsa_mmap_commit_fn real = (alsa_mmap_commit_fn)__atomic_load_n(&alsa_mmap_commit_cache, __ATOMIC_ACQUIRE);
+    if (!real) real = (alsa_mmap_commit_fn)next_symbol(&alsa_mmap_commit_cache, "snd_pcm_mmap_commit");
+    if (!real) return -ENOSYS;
+    long rc = real(pcm, offset, frames);
+    if (rc < 0) {
+        if (pcm == alsa_mmap_pending.pcm) memset(&alsa_mmap_pending, 0, sizeof alsa_mmap_pending);
+        return rc;
+    }
+    if (pcm != alsa_mmap_pending.pcm || !frames || !is_engine() || !hf_on(HF_DSP_GUARDS) ||
+        __atomic_load_n(&alsa_capture_epoch, __ATOMIC_ACQUIRE) != alsa_mmap_pending.epoch) {
+        if (pcm == alsa_mmap_pending.pcm &&
+            __atomic_load_n(&alsa_capture_epoch, __ATOMIC_ACQUIRE) != alsa_mmap_pending.epoch)
+            memset(&alsa_mmap_pending, 0, sizeof alsa_mmap_pending);
+        return rc;
+    }
+    if (offset < alsa_mmap_pending.begin_offset) {
+        memset(&alsa_mmap_pending, 0, sizeof alsa_mmap_pending);
+        return rc;
+    }
+    unsigned long delta = offset - alsa_mmap_pending.begin_offset;
+    if (delta > alsa_mmap_pending.frames) {
+        memset(&alsa_mmap_pending, 0, sizeof alsa_mmap_pending);
+        return rc;
+    }
+    unsigned long available = alsa_mmap_pending.frames - delta;
+    unsigned long committed = (unsigned long)rc;
+    if (committed > frames) committed = frames;
+    if (committed > available) committed = available;
+    if (committed && committed <= UINT32_MAX) {
+        struct alsa_pcm_info info = {
+            .pcm = pcm,
+            .rate = alsa_mmap_pending.rate,
+            .channels = 2,
+            .frame_bytes = alsa_mmap_pending.frame_bytes,
+            .format = alsa_mmap_pending.format,
+            .is_playback = 0,
+            .access_ok = 1
+        };
+        struct alsa_pcm_info registered;
+        if (alsa_pcm_enter_capture(pcm, &registered)) {
+            info.rate = registered.rate;
+            info.frame_bytes = registered.frame_bytes;
+            info.format = registered.format;
+            live_capture_push((const unsigned char *)alsa_mmap_pending.buffer +
+                              (size_t)delta * alsa_mmap_pending.frame_bytes,
+                              (uint32_t)committed, &info);
+            alsa_pcm_leave_capture();
+        }
+        alsa_mmap_pending.begin_offset = offset + committed;
+        alsa_mmap_pending.buffer = (const unsigned char *)alsa_mmap_pending.buffer +
+                                   (size_t)(delta + committed) * alsa_mmap_pending.frame_bytes;
+        alsa_mmap_pending.frames -= delta + committed;
+    }
+    if (!alsa_mmap_pending.frames) memset(&alsa_mmap_pending, 0, sizeof alsa_mmap_pending);
+    return rc;
 }
 
 HF_INTERPOSE(HF_ALSA_TIMESTAMP)
@@ -1055,6 +1440,9 @@ static int px_write_ready(const char *path) { return ready_write(path, "armhf-px
  * dropping a channel fader without touching the master bus). Inside the band, or style Off, stock runs
  * untouched, pre-copying input to output on claimed spare nodes when out != in so inactive stock
  * nodes and post-fader ring-down never inherit an unwritten output buffer.
+ * Which style: per channel, from the Sweep FX button it has active (color_fx_route.h). color_fx_slot=per_sweep:
+ * that button's pioneer_fx_<type>= style (off when unset), pioneer_fx= ignored; any other color_fx_slot=: pioneer_fx=
+ * on the button(s) it names, exactly as before per_sweep existed, the per-button styles ignored.
  *
  * How the knob reaches the hook: SweepFxStateMapAdaptor's Value observer and setType call setValue
  * through a guarded direct call (speculative devirtualization against vtable slot 4 of
@@ -1076,24 +1464,10 @@ static int px_write_ready(const char *path) { return ready_write(path, "armhf-px
 #define CFX_READY "/run/enginex-colorfx.ready"
 static const char *cfx_ready_path = CFX_READY;
 enum { CFX_CHANNELS = 4 };
-enum {
-    CFX_TYPE_UNKNOWN = 0, /* synthetic unit-test control with NULL/empty std::string */
-    CFX_TYPE_NONE    = 1, /* "None" (Sweep FX bypassed) */
-    CFX_TYPE_FILTER  = 2, /* "Filter" / "Filter Roll" */
-    CFX_TYPE_WASH    = 3, /* "Wash" */
-    CFX_TYPE_ECHO    = 4, /* "Dub Echo" */
-    CFX_TYPE_NOISE   = 5, /* "Noise" */
-    CFX_TYPE_REVERB  = 6, /* "Reverb" (PRIME 4 G2 physical Reverb button) */
-};
-enum {
-    CFX_SLOT_ALL    = 0, /* default: any active Sweep FX button (except None/Bypass) plays Color FX Style */
-    CFX_SLOT_ECHO   = 1,
-    CFX_SLOT_WASH   = 2,
-    CFX_SLOT_NOISE  = 3,
-    CFX_SLOT_FILTER = 4,
-    CFX_SLOT_REVERB = 5,
-};
 static int cfx_installed, cfx_style, cfx_slot; /* cfx_style: pioneer_fx=, cfx_slot: color_fx_slot= */
+/* pioneer_fx_<type>= styles, one nibble per CFX_TYPE_* (color_fx_route.h); 0 = every button off. Only read with
+ * cfx_slot == CFX_SLOT_PER_SWEEP. Written by the settings worker after it prepared the banks, read once per block. */
+static unsigned cfx_overrides;
 static void *cfx_value_original, *cfx_process_original;
 static struct cfx_channel {
     void *node, *spare;    /* ChannelSweepFx pair: armhf +0x38/+0x3c, az04 +0x60/+0x68 (pre/post fader) */
@@ -1117,18 +1491,6 @@ static float cfx_amount(float v) {
 }
 static int cfx_is_post(int style) { return style == SC_PFX_DUB_ECHO || style == SC_PFX_SPACE; }
 static int cfx_uses_knob_time(int style) { return style == SC_PFX_DUB_ECHO || style == SC_PFX_SPACE || style == SC_PFX_FILTER; }
-static int cfx_parse_slot(const char *s) {
-    if (!s) return CFX_SLOT_ALL;
-    while (*s == ' ' || *s == '\t') ++s;
-    size_t n = strcspn(s, " \t\r\n");
-    if (n == 4 && !memcmp(s, "echo", 4)) return CFX_SLOT_ECHO;
-    if (n == 4 && !memcmp(s, "wash", 4)) return CFX_SLOT_WASH;
-    if (n == 5 && !memcmp(s, "noise", 5)) return CFX_SLOT_NOISE;
-    if (n == 6 && !memcmp(s, "filter", 6)) return CFX_SLOT_FILTER;
-    if (n == 6 && !memcmp(s, "reverb", 6)) return CFX_SLOT_REVERB;
-    if (n == 3 && !memcmp(s, "all", 3)) return CFX_SLOT_ALL;
-    return CFX_SLOT_ALL;
-}
 /* SweepFxControl stores its active effect name as a libstdc++ std::string at +0x20/+0x24 (armhf)
  * or +0x40/+0x48 (aarch64), updated in SweepFxControl::setType before calling vtable slot 4
  * (setValue -> hook_cfx_value). Verified across 5.3.0, 5.3.0-sclive4, and 5.3.0-az04. */
@@ -1140,27 +1502,7 @@ static int cfx_parse_control_type(const void *control) {
     const char *p = *(const char *const *)((const char *)control + 0x20);
     size_t n = *(const uint32_t *)((const char *)control + 0x24);
 #endif
-    if (!p || n == 0 || n > 32) return CFX_TYPE_UNKNOWN;
-    if (n == 4 && !memcmp(p, "None", 4)) return CFX_TYPE_NONE;
-    if (n == 8 && !memcmp(p, "Dub Echo", 8)) return CFX_TYPE_ECHO;
-    if ((n == 6 && !memcmp(p, "Filter", 6)) || (n == 11 && !memcmp(p, "Filter Roll", 11))) return CFX_TYPE_FILTER;
-    if (n == 4 && !memcmp(p, "Wash", 4)) return CFX_TYPE_WASH;
-    if (n == 6 && !memcmp(p, "Reverb", 6)) return CFX_TYPE_REVERB;
-    if (n == 5 && !memcmp(p, "Noise", 5)) return CFX_TYPE_NOISE;
-    return CFX_TYPE_NONE;
-}
-static int cfx_slot_matches(int slot, int type) {
-    if (type == CFX_TYPE_NONE) return 0;
-    if (type == CFX_TYPE_UNKNOWN) return 1;
-    switch (slot) {
-        case CFX_SLOT_ECHO:   return type == CFX_TYPE_ECHO;
-        case CFX_SLOT_WASH:   return type == CFX_TYPE_WASH;
-        case CFX_SLOT_NOISE:  return type == CFX_TYPE_NOISE;
-        case CFX_SLOT_FILTER: return type == CFX_TYPE_FILTER;
-        case CFX_SLOT_REVERB: return type == CFX_TYPE_REVERB;
-        case CFX_SLOT_ALL:
-        default:              return 1;
-    }
+    return cfx_type_from_name(p, n);
 }
 static void hook_cfx_value(void *control, float v) {
 #if defined(__aarch64__)
@@ -1193,8 +1535,9 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
         if (__atomic_load_n(&cfx_channels[i].node, __ATOMIC_ACQUIRE) == node) c = &cfx_channels[i], ci = i, main = 1;
         else if (__atomic_load_n(&cfx_channels[i].spare, __ATOMIC_ACQUIRE) == node) c = &cfx_channels[i], ci = i;
     }
-    int style = __atomic_load_n(&cfx_style, __ATOMIC_RELAXED);
+    int global = __atomic_load_n(&cfx_style, __ATOMIC_RELAXED);
     int slot = __atomic_load_n(&cfx_slot, __ATOMIC_RELAXED);
+    unsigned overrides = __atomic_load_n(&cfx_overrides, __ATOMIC_RELAXED);
     int stereo = c && ins == 2 && outs == 2 && in && out && in[0] && in[1] && out[0] && out[1] && frames > 0;
     float v = 0.5f, amount = 0.0f;
     int type = CFX_TYPE_NONE;
@@ -1204,7 +1547,12 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
         memcpy(&v, &bits, sizeof v);
         amount = cfx_amount(v);
     }
-    if (!style || amount == 0.0f || !cfx_slot_matches(slot, type)) {
+    /* Per channel: the style its active Sweep FX button plays (per_sweep: pioneer_fx_<type>=; otherwise
+     * pioneer_fx= when color_fx_slot= covers it). Every channel has its own banks, so channel 1 on Filter and
+     * channel 2 on Dub Echo play two styles at once; a channel whose style changes mid-turn (another button,
+     * another setting) crossfades bank to bank in sc_pfx_process, the same path as a style change. */
+    int style = cfx_type_style(global, slot, overrides, type);
+    if (!style || amount == 0.0f) {
         if (stereo && !main) {
             for (unsigned ch = 0; ch < 2; ++ch)
                 if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
@@ -1215,7 +1563,7 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
         if (stereo && owner && c->dsp.current) {
             if (!post_owner) c->dsp_post = 0;
             // Let the style ring down over stock's own output, then hand the bank back.
-            int rmode = c->dsp.mode ? c->dsp.mode : style;
+            int rmode = c->dsp.mode ? c->dsp.mode : global;
             float rtime = cfx_uses_knob_time(rmode) ? c->dsp_time : 0.5f;
             (void)sc_pfx_process(&c->dsp, out[0], out[1], (unsigned)frames, rmode, rtime, 0.5f, 0.0f);
             if (c->dsp.wet == 0.0f && !c->dsp.fade) {
@@ -1266,10 +1614,15 @@ static int cfx_any_dirty(void) {
     return 0;
 }
 
+/* A channel knob can play a style: the global one, or with per_sweep a Sweep FX button's own. */
+static int cfx_any_style(void) {
+    return cfx_route_plays(__atomic_load_n(&cfx_style, __ATOMIC_ACQUIRE), __atomic_load_n(&cfx_slot, __ATOMIC_ACQUIRE),
+                           __atomic_load_n(&cfx_overrides, __ATOMIC_ACQUIRE));
+}
+
 static void cfx_poll(void) {
     if (!cfx_installed) return;
-    int style = __atomic_load_n(&cfx_style, __ATOMIC_ACQUIRE);
-    if (cfx_ever_armed || style != SC_PFX_OFF) {
+    if (cfx_ever_armed || cfx_any_style()) {
         cfx_ever_armed = 1;
         for (unsigned i = 0; i < CFX_CHANNELS; ++i) sc_pfx_instance_prepare(&cfx_channels[i].dsp);
     }
@@ -1480,6 +1833,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     had_settings = have_settings;
     if (have_settings) previous = st;
     int on = 0, gain = 0, led = 100, btout = 0, dprot = 1, style = 0, slot = CFX_SLOT_ALL;
+    unsigned overrides = 0;
     int phono_a = SC_PHONO_LINE, phono_b = SC_PHONO_LINE;
     struct sc_ms_config timing = {500, 0};
     FILE *f = fopen(spath, "r");
@@ -1503,13 +1857,16 @@ static void lim_poll_step(int fs_event, int inotify_active) {
             }
             else if (!strncmp(line, "pioneer_fx=", 11)) style = sc_pioneer_fx_parse(line + 11);
             else if (!strncmp(line, "color_fx_slot=", 14)) slot = cfx_parse_slot(line + 14);
+            else if (!strncmp(line, "pioneer_fx_", 11)) overrides = cfx_override_line(overrides, line);
         }
         free(line);
         fclose(f);
     }
     int player_bypass = player_board();
     int effective_cfx = player_bypass ? 0 : style;
-    if (cfx_installed && effective_cfx != SC_PFX_OFF) {
+    unsigned effective_overrides = player_bypass ? 0u : overrides; /* players: no channel knob, stock */
+    /* Banks are prepared before a style is published: the global one, or with per_sweep the buttons' own. */
+    if (cfx_installed && cfx_route_plays(effective_cfx, slot, effective_overrides)) {
         cfx_ever_armed = 1;
         for (unsigned i = 0; i < CFX_CHANNELS; ++i) sc_pfx_instance_prepare(&cfx_channels[i].dsp);
     }
@@ -1545,6 +1902,8 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     __atomic_store_n(&drive_protect_enabled, hf_on(HF_DRIVE_PROTECT) ? dprot : 0, __ATOMIC_RELEASE);
     __atomic_store_n(&bt_out_pair, btout, __ATOMIC_RELAXED);
     __atomic_store_n(&pfx_time_ms, timing.enabled ? timing.ms : 0, __ATOMIC_RELEASE);
+    /* per-button styles before the slot: entering per_sweep, the first block already sees this file's styles */
+    __atomic_store_n(&cfx_overrides, effective_overrides, __ATOMIC_RELEASE);
     __atomic_store_n(&cfx_slot, slot, __ATOMIC_RELEASE);
     __atomic_store_n(&cfx_style, effective_cfx, __ATOMIC_RELEASE); /* never the master output */
     if (led != __atomic_load_n(&led_pct, __ATOMIC_RELAXED)) led_replay(led);
@@ -1616,7 +1975,7 @@ static void *lim_poll(void *arg) {
         int timeout_ms;
         if (!inotify_ok) {
             timeout_ms = 250;
-        } else if (cfx_any_dirty() || (cfx_installed && __atomic_load_n(&cfx_style, __ATOMIC_RELAXED) != SC_PFX_OFF) ||
+        } else if (cfx_any_dirty() || (cfx_installed && cfx_any_style()) ||
                    px_any_active()) {
             timeout_ms = 80;
         } else if (cfx_installed || fx_selector_supported) {
@@ -1684,9 +2043,13 @@ static void *live_tap_drain(void *arg) {
     sigaddset(&pipe_set, SIGPIPE);
     pthread_sigmask(SIG_BLOCK, &pipe_set, NULL);
     live_tap.fd = -1; // zero-initialised in .bss; only this thread uses fd
+    struct sc_tap4_shm *tap4 = sc_tap4_init(SC_TAP4_PATH);
+    if (tap4) __atomic_store_n(&live_tap4, tap4, __ATOMIC_RELEASE);
+    struct sc_tap4_probe tap4_probe = {0, 0};
     for (;;) {
         sc_tap_drain_once(&live_tap, SC_TAP_PATH);
-        usleep(live_tap.fd < 0 ? 1000000 : 10000);
+        if (tap4) sc_tap4_housekeep(tap4, &tap4_probe);
+        usleep(live_tap.fd < 0 ? 500000 : 10000);
     }
     return NULL;
 }
@@ -1767,7 +2130,7 @@ struct engine_edit {
     int group; // all sites of a group are applied together or not at all
     int feature; // hook_features.h: HF_ALWAYS, or the switch that can leave this site stock
 };
-enum { EDIT_ONE, EDIT_STEMS, EDIT_GATEWAY, EDIT_AUX, EDIT_REC_STREAM, EDIT_REVERB, EDIT_MIXSTREAM_FX, EDIT_GROUP_COUNT };
+enum { EDIT_ONE, EDIT_STEMS, EDIT_GATEWAY, EDIT_AUX, EDIT_REC_STREAM, EDIT_REVERB, EDIT_MIXSTREAM_FX, EDIT_STAGELINQ_WLAN, EDIT_GROUP_COUNT };
 
 // Everything that differs between Engine builds. The hook only patches a build
 // listed here (exact GNU BuildID), and every site is checked byte for byte first.
@@ -2301,6 +2664,31 @@ static uint32_t config_jump[2];
 static uint32_t shadow_sync_play_jump[2];
 static uint32_t reverb_time_jump[2]; // #207, see reverb_time.h
 
+// stagelinq-timeout: "movw r1, #<ms>" for the StageLinQ peer expiry chosen as StageLinQ
+// Timeout on the deck or in the console (settings.conf stagelinq_timeout=10|15|20|30, in s).
+// All zero (5 s, Engine's own and the default; no file, no key or any other value) leaves
+// the site stock. Read once at start-up, so a new time applies when Engine restarts.
+static uint32_t stagelinq_timeout_movw[1];
+static const char *stagelinq_timeout_conf = UI_ROOT "/settings.conf";
+AZ04_EXEMPT("hardware N/A: JP21 SC LIVE 4 only, the AZ04 decks have a wired port")
+A32_ONLY static void prepare_stagelinq_timeout(void) {
+    stagelinq_timeout_movw[0] = 0;
+    FILE *f = fopen(stagelinq_timeout_conf, "re");
+    if (!f) return;
+    char line[64];
+    unsigned s = 0;
+    while (fgets(line, sizeof line, f)) {
+        if (strncmp(line, "stagelinq_timeout=", 18)) continue;
+        line[strcspn(line, "\r\n")] = 0;
+        const char *v = line + 18;
+        s = !strcmp(v, "10") ? 10 : !strcmp(v, "15") ? 15 : !strcmp(v, "20") ? 20 : !strcmp(v, "30") ? 30 : 0;
+    }
+    fclose(f);
+    if (!s) return;
+    uint32_t ms = s * 1000;
+    stagelinq_timeout_movw[0] = 0xe3001000u | (ms & 0xf000) << 4 | (ms & 0xfff);
+}
+
 static void *rx_code(const void *code, size_t size, size_t page) {
     void *stub = mmap(NULL, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (stub == MAP_FAILED) _exit(127);
@@ -2691,14 +3079,14 @@ static signed char four_deck_route[2] = {0, 1}; // deck (0-3) on RCA A and RCA B
 // sender is called before rendering; remember it and hand over the finished block before this callback returns.
 // The sender does not resample: the SBC stream has the rate BlueZ negotiated (44.1 kHz when the speaker offers both;
 // sbc_encode reports it) while the callback runs at its own rate (48 kHz on a Gen-1 player, measured on the wall clock).
-// A render of 88.2 kHz or more is halved by an 11-tap half-band, a 29-tap low-pass at 20.5 kHz keeps what a lower stream rate cannot carry from folding down, and a
-// Catmull-Rom interpolation brings the result to the stream rate. Every frame is saturated last: the sender converts
+// At 88.2/96 kHz a half-band first halves the rate (31 taps for low-rate SBC, otherwise 11). A rate-specific low-pass
+// and Catmull-Rom interpolation then convert to the stream rate. Every frame is saturated last: the sender converts
 // float to s16 without clipping, and the filters overshoot. A new source, render rate or stream rate restarts the
 // filters and fades in from the last frame handed over.
 #define BT_BLOCK 4096                    // longest render block carried
 #define BT_OUT (BT_BLOCK + BT_BLOCK / 8) // its frames at the stream rate; 44.1 -> 48 kHz adds 9%
-#define BT_HIST 10                       // half-band: taps +-5 around a sample
-#define BT_TAPS 29                       // low-pass
+#define BT_HIST 30                       // longest half-band history, taps +-15
+#define BT_TAPS 61                       // longest low-pass, including its center tap
 #define BT_FADE 128                      // frames a new source, rate or speaker takes to come in
 #define BT_IDLE 64                       // master callbacks without an encoder call: nobody listens
 static void (*bt_send_orig)(void *, const float *const *, int);
@@ -2714,7 +3102,7 @@ static int bt_phase;                           // 0 or 1: input samples to skip 
 static int bt_ip = -2;                         // position of the next stream frame in bt_y, relative to the block
 static unsigned bt_rem;                        // its fraction, in 1/stream-rate input samples
 static int bt_pair = -1;                       // the pair, input rate and stream rate that state belongs to
-static unsigned bt_in, bt_rate;
+static unsigned bt_input_key, bt_rate;
 static float bt_last[2], bt_from[2];           // the last frame produced; the one a fade-in starts from
 static int bt_fade;                            // fade-in frames left
 static unsigned bt_encodes, bt_seen;           // sbc_encode calls (encoder thread); the count at the last callback
@@ -2771,7 +3159,7 @@ static float bt_sat(float v) { return v > 1.0f ? 1.0f : v < -1.0f ? -1.0f : v ==
 
 // Another source, render rate or stream rate: the filters start as if the new block's first frame had always been
 // there, and the next frames come in from the last one produced.
-static void bt_reset(int pair, unsigned in, unsigned rate, int halve) {
+static void bt_reset(int pair, unsigned input_key, unsigned rate, int halve) {
     for (int c = 0; c < 2; c++) {
         float x0 = halve ? bt_x[c][BT_HIST] : bt_h[c][BT_TAPS - 1];
         for (int i = 0; i < BT_HIST; i++) bt_x[c][i] = x0;
@@ -2780,7 +3168,7 @@ static void bt_reset(int pair, unsigned in, unsigned rate, int halve) {
         bt_from[c] = bt_last[c];
     }
     bt_phase = 0; bt_ip = -2; bt_rem = 0; bt_fade = BT_FADE;
-    bt_pair = pair; bt_in = in; bt_rate = rate;
+    bt_pair = pair; bt_input_key = input_key; bt_rate = rate;
 }
 
 // Nobody listens: drop what waits, and start the next speaker from silence.
@@ -2789,39 +3177,88 @@ static void bt_off(void) {
     bt_last[0] = bt_last[1] = 0.0f;
 }
 
-// Halves bt_x (the previous block's last BT_HIST samples, then n new ones) into bt_h: y = x/2 centred on every
-// second sample, taps +-1, +-3, +-5. bt_phase carries an odd split across blocks. Returns the outputs.
-static int bt_halve(int n) {
-    static const float c1 = 0.2918f, c3 = -0.0441f, c5 = 0.0023f;
-    int count = 0, p = BT_HIST / 2 + bt_phase;
-    for (; p + BT_HIST / 2 < BT_HIST + n; p += 2, count++)
+// Halves bt_x (history plus n new frames) into bt_h. The SBC 44.1/48 kHz path keeps its old
+// 11-tap coefficients. At 16/32 kHz a tone folded by this first stage can reach the final
+// passband, so use a 31-tap Kaiser 6.75 half-band there. Only odd tap pairs are nonzero.
+static int bt_halve(int n, int narrow) {
+    static const float standard[] = {0.2918f, -0.0441f, 0.0023f};
+    static const float low[] = {0.3139114163f, -0.0935634526f, 0.0446249514f, -0.0222276888f,
+                                0.0103094263f, -0.0040889711f, 0.0012081569f, -0.0001585708f};
+    const float *h = narrow ? low : standard;
+    const float center = narrow ? 0.4999694649f : 0.5f;
+    const int half = narrow ? 15 : 5;
+    const int pos0 = BT_HIST - half;
+    int count = 0, p = pos0 + bt_phase;
+    for (; p + half < BT_HIST + n; p += 2, count++) {
         for (int c = 0; c < 2; c++) {
-            const float *x = bt_x[c];
-            bt_h[c][BT_TAPS - 1 + count] = 0.5f * x[p] + c1 * (x[p - 1] + x[p + 1]) + c3 * (x[p - 3] + x[p + 3]) + c5 * (x[p - 5] + x[p + 5]);
+            const float *x = bt_x[c] + p;
+            float a = center * x[0];
+            for (int j = 1; j <= half; j += 2) a += h[j / 2] * (x[-j] + x[j]);
+            bt_h[c][BT_TAPS - 1 + count] = a;
         }
-    bt_phase = p - n - BT_HIST / 2;
+    }
+    bt_phase = p - n - pos0;
     for (int c = 0; c < 2; c++)
-        for (int i = 0; i < BT_HIST; i++) bt_x[c][i] = bt_x[c][n + i];
+        for (int i = BT_HIST - 2 * half; i < BT_HIST; i++) bt_x[c][i] = bt_x[c][n + i];
     return count;
 }
 
-// The m frames in bt_h into bt_y: through the low-pass (a stream below the input rate), or as they are.
-static void bt_lowpass(int m, int lowpass) {
-    // Kaiser 4.0, cutoff 20.5 kHz at 48 kHz: flat to 18 kHz, -3.4 dB at 20 kHz, -23 dB at 22.05 kHz, -58 dB from 23 kHz.
-    static const float h[BT_TAPS / 2 + 1] = {-0.00026274f, -0.00113703f, 0.00394938f, -0.00782638f, 0.01161028f, -0.01338495f, 0.01083794f,
-                                              -0.00188502f, -0.01460163f, 0.03819024f, -0.06663593f, 0.09611627f, -0.12194986f, 0.13963411f, 0.85469065f};
+// After any halving, Engine runs at 44.1 or 48 kHz. The symmetric, unity-DC
+// Kaiser 5.65 FIRs below use cutoff 6.35 kHz (16 kHz SBC) or 14 kHz (32 kHz SBC).
+// Use sinc(2*fc*(k-M)) * (2*fc) * Kaiser(k) and normalize by the tap sum,
+// where M is the center index and fc is cutoff divided by effective input rate.
+// Coefficients are stored edge-to-center. All four profiles enter the stopband
+// by the output Nyquist; 44.1 kHz SBC intentionally keeps its legacy 29 taps.
+static void bt_lowpass(int m, unsigned in, unsigned rate) {
+    static const float legacy[] = {-0.00026274f, -0.00113703f, 0.00394938f, -0.00782638f, 0.01161028f, -0.01338495f, 0.01083794f,
+                                   -0.00188502f, -0.01460163f, 0.03819024f, -0.06663593f, 0.09611627f, -0.12194986f, 0.13963411f, 0.85469065f};
+    static const float h16_44100[] = {
+        0.0001964582f, 0.0003198406f, 0.0001071024f, -0.0004996693f, -0.0010554602f, -0.0008240472f,
+        0.0005004376f, 0.0021522133f, 0.0025362688f, 0.0005380476f, -0.0030277180f, -0.0053320988f,
+        -0.0035095119f, 0.0024705433f, 0.0085873235f, 0.0090662276f, 0.0012575579f, -0.0106731625f,
+        -0.0171646929f, -0.0102038329f, 0.0087627016f, 0.0267949784f, 0.0269820075f, 0.0019680826f,
+        -0.0360927987f, -0.0582069910f, -0.0349202009f, 0.0428654840f, 0.1528813670f, 0.2495429414f,
+        0.2879612025f,
+    };
+    static const float h16_48000[] = {
+        -0.0000423419f, -0.0003066953f, -0.0005184763f, -0.0003365325f, 0.0003915699f, 0.0013152156f,
+        0.0016264282f, 0.0006167657f, -0.0015570378f, -0.0035552730f, -0.0035061511f, -0.0004551228f,
+        0.0043686265f, 0.0076787968f, 0.0060939690f, -0.0010534932f, -0.0101241226f, -0.0145469766f,
+        -0.0090594830f, 0.0056354968f, 0.0213269071f, 0.0260383584f, 0.0118536288f, -0.0177017024f,
+        -0.0460610863f, -0.0503442401f, -0.0138585752f, 0.0624376406f, 0.1567449340f, 0.2345624390f,
+        0.2646730680f,
+    };
+    static const float h32_44100[] = {
+        0.0002502299f, -0.0001717997f, -0.0004755315f, 0.0009791299f, -0.0001450582f, -0.0017195221f,
+        0.0021393177f, 0.0006781339f, -0.0042583927f, 0.0033170956f, 0.0032642692f, -0.0083700259f,
+        0.0035005339f, 0.0088736428f, -0.0139029761f, 0.0008939179f, 0.0191325962f, -0.0201664759f,
+        -0.0076621600f, 0.0370747286f, -0.0260281304f, -0.0301677394f, 0.0742815074f, -0.0302188329f,
+        -0.1175179124f, 0.2890034770f, 0.6348319542f,
+    };
+    static const float h32_48000[] = {
+        -0.0001251600f, 0.0004272374f, 0.0f, -0.0009977694f, 0.0007284746f, 0.0014040523f,
+        -0.0022819399f, -0.0008858236f, 0.0043681179f, -0.0014219329f, -0.0059112478f, 0.0059353869f,
+        0.0051176874f, -0.0119738723f, 0.0f, 0.0173234043f, -0.0107507215f, -0.0182399234f,
+        0.0268926017f, 0.0097441487f, -0.0462071210f, 0.0149747576f, 0.0648359843f, -0.0724973953f,
+        -0.0783719541f, 0.3062728755f, 0.5832802649f,
+    };
+    const float *h = legacy;
+    int half = in > rate ? 14 : 0;
+    if (rate == 16000) { h = in == 44100 ? h16_44100 : h16_48000; half = 30; }
+    else if (rate == 32000) { h = in == 44100 ? h32_44100 : h32_48000; half = 26; }
     for (int c = 0; c < 2; c++) {
         float *s = bt_h[c], *y = bt_y[c] + 3;
-        for (int k = 0; k < m; k++) {
-            if (lowpass) {
-                float a = h[BT_TAPS / 2] * s[k + BT_TAPS / 2];
-                for (int j = 0; j < BT_TAPS / 2; j++) a += h[j] * (s[k + j] + s[k + BT_TAPS - 1 - j]);
+        if (half) {
+            const float *x = s + BT_TAPS - 1 - half;
+            for (int k = 0; k < m; k++, x++) {
+                float a = h[half] * x[0];
+                for (int j = 0; j < half; j++) a += h[j] * (x[j - half] + x[half - j]);
                 y[k] = a;
-            } else {
-                y[k] = s[k + BT_TAPS - 1];
             }
+        } else {
+            memcpy(y, s + BT_TAPS - 1, (size_t)m * sizeof(float));
         }
-        for (int i = 0; i < BT_TAPS - 1; i++) s[i] = s[m + i];
+        for (int i = BT_TAPS - 1 - 2 * half; i < BT_TAPS - 1; i++) s[i] = s[m + i];
     }
 }
 
@@ -2904,11 +3341,15 @@ static void bt_capture(int channels, float *const *out, int frames, unsigned ren
     for (int c = 0; c < 2; c++) {
         const float *src = out[pair * 2 + c];
         float *dst = halve ? bt_x[c] + BT_HIST : bt_h[c] + BT_TAPS - 1;
-        memcpy(dst, src, (size_t)frames * sizeof(float)); // FIR: a NaN or an overshoot leaves within 43 frames, bt_resample saturates
+        memcpy(dst, src, (size_t)frames * sizeof(float)); // FIR state is bounded; bt_resample sanitizes and saturates
     }
-    if (pair != bt_pair || in != bt_in || rate != bt_rate) bt_reset(pair, in, rate, halve);
-    int m = halve ? bt_halve(frames) : frames;
-    bt_lowpass(m, in > rate);
+    const int narrow = rate == 16000 || rate == 32000;
+    // Low-rate profiles use a separate half-band at 2x render. Preserve the
+    // existing reset/fade semantics for the normal 44.1/48 kHz profiles.
+    const unsigned key = narrow ? render : in;
+    if (pair != bt_pair || key != bt_input_key || rate != bt_rate) bt_reset(pair, key, rate, halve);
+    int m = halve ? bt_halve(frames, narrow) : frames;
+    bt_lowpass(m, in, rate);
     bt_resample(m, in, rate);
 }
 
@@ -2952,9 +3393,21 @@ static uint32_t hook_master_output(void *host, void *context, int in_channels, c
         }
     // Final master-bus finiteness barrier before live tap, BT capture, and DAC.
     if (out && frames > 0) sc_dsp_sanitize_master_planar(out, out_channels, frames);
+    uint64_t callback_generation = __atomic_add_fetch(&live_capture_callback_generation, 1u, __ATOMIC_RELAXED);
+    uint64_t last_capture = __atomic_load_n(&live_capture_last_push_generation, __ATOMIC_ACQUIRE);
+    if (__atomic_load_n(&live_capture_active, __ATOMIC_ACQUIRE) &&
+        callback_generation - last_capture > LIVE_CAPTURE_STALE_CALLBACKS) {
+        __atomic_store_n(&live_capture_active, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&live_capture_silent_blocks, 0u, __ATOMIC_RELAXED);
+    }
     // #50 Live Stream: the first pair as it goes to the DAC; one relaxed load when nobody listens.
-    if (out && frames > 0 && out_channels > 0)
-        sc_tap_push(&live_tap, out[0], out_channels > 1 ? out[1] : NULL, (uint32_t)frames);
+    if (out && frames > 0 && out_channels > 0) {
+        if (!__atomic_load_n(&live_capture_active, __ATOMIC_ACQUIRE))
+            sc_tap_push_rate(&live_tap, out[0], out_channels > 1 ? out[1] : NULL,
+                             (uint32_t)frames, rate);
+        struct sc_tap4_shm *t4 = __atomic_load_n(&live_tap4, __ATOMIC_ACQUIRE);
+        if (t4) sc_tap4_push(t4, out_channels, out, (uint32_t)frames);
+    }
     // The sender called during orig is still alive here: hand it the finished output now.
     // Calls without outputs (a player also makes those) add nothing and take nothing away.
     if (out && out_channels > 0 && bt_send_orig) {
@@ -3817,6 +4270,8 @@ static const int az04_exempt_features[] __attribute__((unused)) = {
     HF_STEMS_EQ, AZ04_EXEMPT("stock AZ04: Config.audio.hasStemsLevel is 1 natively")
     HF_SWEEP_FX, AZ04_EXEMPT("stock AZ04 already enables Sweep FX natively; Color FX knob hooks are active on AZ04")
     HF_AUX_INPUT, AZ04_EXEMPT("hardware N/A: JP21 SC LIVE 4 AUX input only")
+    HF_STAGELINQ_WLAN, AZ04_EXEMPT("hardware N/A: JP21 SC LIVE 4 only, the AZ04 decks have a wired port")
+    HF_STAGELINQ_TIMEOUT, AZ04_EXEMPT("hardware N/A: JP21 SC LIVE 4 only, its WLAN stalls; the AZ04 decks have a wired port")
     HF_FOUR_DECK, AZ04_EXEMPT("Batch 3: PRIME 4 G2 is 4-deck stock and SYSTEM ONE is 2-deck; shadow browse/regrid awaiting AZ04 RE")
     HF_REVERB_TAIL, AZ04_EXEMPT("Batch 2: Reverb tail hook awaiting AZ04 RE")
 };
@@ -3945,6 +4400,17 @@ static const struct engine_edit edits_540_sclive[] = {
     {0x8c8b8cu, "\xa3\xfe\xff\x0a", "\xa3\xfe\xff\xea", 4, EDIT_REC_STREAM, HF_REC_STREAMING},
     {0x8c9548u, "\x9b\xff\xff\x1a", "\x00\xf0\x20\xe3", 4, EDIT_REC_STREAM, HF_REC_STREAMING},
     {0xdb6da0u, "\x9f\x00\x00\x1a", "\x00\xf0\x20\xe3", 4, EDIT_REC_STREAM, HF_REC_STREAMING},
+    // This exact BuildID is 5.4.0-sclive4 (JP21), so the WLAN sites need no separate
+    // runtime board check. StageLinQ over WLAN: the SC LIVE 4 has no wired port, and Engine skips every "wl*"
+    // interface. airNetworkDiscoverer::Sender (beacons) and the twin address filter at
+    // 0x19e3714 then take "wl*" down loopback's accept path: bne <next> -> bne <accept>.
+    {0x1932e9cu, "\x03\x00\x00\x1a", "\x28\xff\xff\x1a", 4, EDIT_STAGELINQ_WLAN, HF_STAGELINQ_WLAN},
+    {0x19e3c08u, "\xb6\xff\xff\x1a", "\x1a\xff\xff\x1a", 4, EDIT_STAGELINQ_WLAN, HF_STAGELINQ_WLAN},
+    // StageLinQ peer expiry: HostAddressHelper::refresh restarts a 5000 ms timer per address on
+    // every announcement; on timeout all streams to that address close. A longer StageLinQ
+    // Timeout rides out the few-second receive stalls of the SC LIVE 4 on WLAN:
+    // movw r1, #5000 -> movw r1, #<chosen ms> (prepare_stagelinq_timeout).
+    {0x191173cu, "\x88\x13\x01\xe3", (const char *)stagelinq_timeout_movw, 4, EDIT_ONE, HF_STAGELINQ_TIMEOUT},
 };
 
 static const struct engine_build engine_builds[] = {
@@ -4410,6 +4876,7 @@ static void apply_engine_edits(uintptr_t base, size_t page) {
         if (e->replacement == (const char *)stems_feature_jump && !stems_feature_jump[1]) continue;
         if (e->replacement == (const char *)shadow_sync_play_jump && !shadow_sync_play_jump[1]) continue;
         if (e->replacement == (const char *)reverb_time_jump && !reverb_time_jump[1]) continue;
+        if (e->replacement == (const char *)stagelinq_timeout_movw && !stagelinq_timeout_movw[0]) continue;
         char *at = (char *)(base + e->offset);
         if (edit_state(base, e) != 1) continue;
         uintptr_t first = (uintptr_t)at - (uintptr_t)at % page;
@@ -4622,16 +5089,22 @@ __attribute__((constructor)) static void edit_engine(void) {
     if (off[0]) fprintf(stderr, "engine-ui-hook: features off: %s\n", off);
     if (!install_shadow_position_hooks(base, page)) hf_runtime_off(HF_SHADOW_PAUSED_FOLLOW);
     hf_publish();
+    /* Resolve RT ALSA entry points even when DSP guards are disabled. The
+     * interposed callbacks remain present in every feature mask, so a late
+     * fallback dlsym would still run on Engine's audio thread. */
+    (void)next_symbol(&alsa_readi_cache, "snd_pcm_readi");
+    (void)next_symbol(&alsa_mmap_begin_cache, "snd_pcm_mmap_begin");
+    (void)next_symbol(&alsa_mmap_commit_cache, "snd_pcm_mmap_commit");
     if (hf_on(HF_DSP_GUARDS)) {
         /* Pre-resolve ALSA writei recovery & format query symbols in ctor so RT write never calls dlsym. */
         (void)next_symbol(&alsa_writei_cache, "snd_pcm_writei");
         (void)next_symbol(&alsa_state_cache, "snd_pcm_state");
         (void)next_symbol(&alsa_prepare_cache, "snd_pcm_prepare");
         (void)next_symbol(&alsa_close_cache, "snd_pcm_close");
-        (void)next_symbol(&alsa_hw_rate_cache, "snd_pcm_hw_params_get_rate");
-        (void)next_symbol(&alsa_hw_fmt_cache, "snd_pcm_hw_params_get_format");
-        (void)next_symbol(&alsa_hw_ch_cache, "snd_pcm_hw_params_get_channels");
-        (void)next_symbol(&alsa_hw_access_cache, "snd_pcm_hw_params_get_access");
+        (void)next_symbol_ver(&alsa_hw_rate_cache, "snd_pcm_hw_params_get_rate", "ALSA_0.9.0rc4");
+        (void)next_symbol_ver(&alsa_hw_fmt_cache, "snd_pcm_hw_params_get_format", "ALSA_0.9.0rc4");
+        (void)next_symbol_ver(&alsa_hw_ch_cache, "snd_pcm_hw_params_get_channels", "ALSA_0.9.0rc4");
+        (void)next_symbol_ver(&alsa_hw_access_cache, "snd_pcm_hw_params_get_access", "ALSA_0.9.0rc4");
         (void)next_symbol(&alsa_stream_cache, "snd_pcm_stream");
         (void)next_symbol(&alsa_name_cache, "snd_pcm_name");
         (void)next_symbol(&alsa_fmt_width_cache, "snd_pcm_format_physical_width");
@@ -4652,6 +5125,8 @@ __attribute__((constructor)) static void edit_engine(void) {
     prepare_shadow_sync_play(base, page);
     AZ04_EXEMPT("Batch 2: Reverb tail hook awaiting AZ04 RE")
     prepare_reverb_time(base, page);
+    AZ04_EXEMPT("hardware N/A: JP21 SC LIVE 4 only, the AZ04 decks have a wired port")
+    prepare_stagelinq_timeout();
     uint32_t expected_feature[2] = {build->feature_displaced ? build->feature_displaced : 0xe51b3340, 0xe3540000};
     if (build->feature_true && hf_on(HF_STEMS) && !memcmp((const void *)(base + build->feature_site), expected_feature, 8))
         AZ04_EXEMPT("stock AZ04: onboard Stems Pro; Batch 2 covers rekordbox analysis") prepare_stems_feature(base, page);
@@ -8403,19 +8878,87 @@ static int raw_access(const char *path, int mode) {
 #define STEMS_BUNDLE_BIN_PROCESSOR LEGACY_BUNDLE_BIN_PROCESSOR
 #endif
 
-static const char *stems_processor_path(const char *path) {
-    // AZ04 looks in the official add-on mount and /usr/Engine; redirect only while the stock binary is absent.
-    if (path && (!strcmp(path, "/usr/local/bin/stems-processor") ||
-                 !strcmp(path, "/usr/Engine/stems-processor") ||
-                 !strcmp(path, "/secure-media/stems-processor/bin/stems-processor"))) {
-        if (raw_access(path, X_OK) != 0 && hf_on(HF_STEMS)) {
-            const char *const bundled[] = {STEMS_ENGINEX_PROCESSOR, STEMS_ENGINEX_BIN_PROCESSOR,
-                                           STEMS_BUNDLE_PROCESSOR, STEMS_BUNDLE_BIN_PROCESSOR};
-            for (size_t i = 0; i < sizeof bundled / sizeof *bundled; i++)
-                if (raw_access(bundled[i], X_OK) == 0) return bundled[i];
-        }
+#ifndef STEMS_SETTINGS_PATH
+#define STEMS_SETTINGS_PATH UI_ROOT "/settings.conf"
+#endif
+
+static int stems_processor_name(const char *path) {
+    static const char secure_prefix[] = "/secure-media/";
+    static const char suffix[] = "/stems-processor";
+    size_t n;
+    if (!path) return 0;
+    if (!strcmp(path, "/usr/local/bin/stems-processor") ||
+        !strcmp(path, "/usr/Engine/stems-processor")) return 1;
+    n = strlen(path);
+    return n > sizeof secure_prefix - 1 + sizeof suffix - 1 &&
+           !strncmp(path, secure_prefix, sizeof secure_prefix - 1) &&
+           !strcmp(path + n - (sizeof suffix - 1), suffix);
+}
+
+static int stems_target_valid(const char *value) {
+    return !strcmp(value, "official") || !strcmp(value, "auto") || !strcmp(value, "lan") ||
+           !strcmp(value, "server") || !strcmp(value, "local");
+}
+
+static int stems_custom_backend_requested(void) {
+    char buf[4096], target[16] = "official";
+    ssize_t n, used = 0;
+    int fd = (int)syscall(SYS_openat, AT_FDCWD, STEMS_SETTINGS_PATH, O_RDONLY | O_CLOEXEC, 0);
+    if (fd < 0) return 0;
+    while (used < (ssize_t)sizeof buf - 1) {
+        n = (ssize_t)syscall(SYS_read, fd, buf + used, sizeof buf - 1 - (size_t)used);
+        if (n <= 0) break;
+        used += n;
+        if (n < (ssize_t)(sizeof buf - 1 - (size_t)(used - n))) break;
     }
+    (void)syscall(SYS_close, fd);
+    buf[used] = 0;
+    for (char *line = buf; line < buf + used;) {
+        char *end = strchr(line, '\n');
+        if (!end) end = buf + used;
+        char *eq = memchr(line, '=', (size_t)(end - line));
+        if (eq) {
+            char *key = line;
+            char *key_end = eq;
+            while (key < key_end && (*key == ' ' || *key == '\t' || *key == '\r')) key++;
+            while (key_end > key && (key_end[-1] == ' ' || key_end[-1] == '\t' || key_end[-1] == '\r')) key_end--;
+            if (key_end - key == 12 && !memcmp(key, "stems_target", 12)) {
+                char *value = eq + 1;
+                while (value < end && (*value == ' ' || *value == '\t' || *value == '\r')) value++;
+                while (end > value && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r')) end--;
+                size_t len = (size_t)(end - value);
+                if (len < sizeof target) {
+                    memcpy(target, value, len);
+                    target[len] = 0;
+                    if (!stems_target_valid(target)) strcpy(target, "official");
+                } else {
+                    strcpy(target, "official");
+                }
+            }
+        }
+        line = end < buf + used ? end + 1 : buf + used;
+    }
+    return strcmp(target, "official") != 0;
+}
+
+static const char *find_bundled_stems_processor(void) {
+    const char *const bundled[] = {STEMS_ENGINEX_PROCESSOR, STEMS_ENGINEX_BIN_PROCESSOR,
+                                   STEMS_BUNDLE_PROCESSOR, STEMS_BUNDLE_BIN_PROCESSOR};
+    for (size_t i = 0; i < sizeof bundled / sizeof *bundled; i++)
+        if (raw_access(bundled[i], X_OK) == 0) return bundled[i];
+    return NULL;
+}
+
+static const char *stems_processor_path(const char *path) {
+    if (!hf_on(HF_STEMS) || !stems_processor_name(path)) return path;
+    if (stems_custom_backend_requested()) return find_bundled_stems_processor() ?: path;
+#if defined(__aarch64__)
     return path;
+#else
+    if (raw_access(path, X_OK) == 0) return path;
+    const char *bundled = find_bundled_stems_processor();
+    return bundled ?: path;
+#endif
 }
 
 // Engine's own file first; a cover the stick does not have is there to read when the table maps it.
@@ -8654,9 +9197,14 @@ int enginex_alsa_boot_hook(void *root, void *config, void **dst, void *private_d
     if (dst) *dst = NULL;
     if (g_hook_initialized) return 0;
     if (!is_engine()) return 0;
-    if (access("/run/enginex-alsa-reexec.once", F_OK) == 0) return 0;
+    const char *run_dir = getenv("ENGINEX_RUN_DIR");
+    if (!run_dir || !*run_dir) run_dir = "/run";
+    char once_path[PATH_MAX];
+    int once_n = snprintf(once_path, sizeof once_path, "%s/enginex-alsa-reexec.once", run_dir);
+    if (once_n < 0 || (size_t)once_n >= sizeof once_path) return 0;
+    if (access(once_path, F_OK) == 0) return 0;
 
-    int fd = open("/run/enginex-alsa-reexec.once", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    int fd = open(once_path, O_CREAT | O_WRONLY | O_TRUNC, 0644);
     if (fd >= 0) close(fd);
 
     fprintf(stderr, "engine-ui-hook: ALSA one-shot boot hook triggered; activating EngineX OS\n");
@@ -8672,11 +9220,28 @@ int enginex_alsa_boot_hook(void *root, void *config, void **dst, void *private_d
         }
         unsetenv("LD_PRELOAD");
         // An installed pre-5.3.0.5 ALSA configuration can enter the one-time
-        // activator before its real data directory has moved to the current path.
-        const char *activate = "/data/enginex/bundle/boot-activate.sh";
-        if (access(activate, R_OK) != 0) activate = LEGACY_BOOT_ACTIVATE;
-        char *const argv[] = {"/bin/sh", (char *)activate, NULL};
-        execv("/bin/sh", argv);
+        // activator before its real data directory has moved to the current path,
+        // and an interrupted bundle swap leaves the previous activator in .install-old.
+        const char *custom = getenv("ENGINEX_CUSTOM");
+        char live_activate[PATH_MAX];
+        char old_activate[PATH_MAX];
+        const char *activate = NULL;
+        if (custom && *custom) {
+            int n1 = snprintf(live_activate, sizeof live_activate, "%s/bundle/boot-activate.sh", custom);
+            int n2 = snprintf(old_activate, sizeof old_activate, "%s/.install-old/bundle/boot-activate.sh", custom);
+            if (n1 > 0 && (size_t)n1 < sizeof live_activate && access(live_activate, R_OK) == 0)
+                activate = live_activate;
+            else if (n2 > 0 && (size_t)n2 < sizeof old_activate && access(old_activate, R_OK) == 0)
+                activate = old_activate;
+        } else {
+            activate = "/data/enginex/bundle/boot-activate.sh";
+            if (access(activate, R_OK) != 0) activate = "/data/enginex/.install-old/bundle/boot-activate.sh";
+            if (access(activate, R_OK) != 0) activate = LEGACY_BOOT_ACTIVATE;
+        }
+        if (activate) {
+            char *const argv[] = {"/bin/sh", (char *)activate, NULL};
+            execv("/bin/sh", argv);
+        }
         _exit(1);
     }
     return 0;

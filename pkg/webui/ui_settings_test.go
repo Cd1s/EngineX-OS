@@ -902,7 +902,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			player:    true,
 			caps: uiCapabilities{
 				Mixer: false, FourDeck: true, AutoLoopKnob: true, BeatJumpPads: false,
-				TrackSkipKeys: true, StemsEq: false, LineInAux: false, Gen2: false, RemoteStems: true, JogWheel: false, SDHighSpeed: true,
+				TrackSkipKeys: true, ParameterButtons: true, StemsEq: false, LineInAux: false, Gen2: false, RemoteStems: true, JogWheel: false, SDHighSpeed: true,
 			},
 		},
 		{
@@ -912,7 +912,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			player:    false,
 			caps: uiCapabilities{
 				Mixer: true, FourDeck: true, AutoLoopKnob: true, BeatJumpPads: false,
-				TrackSkipKeys: true, StemsEq: true, LineInAux: false, Gen2: false, RemoteStems: true, JogWheel: true, SDHighSpeed: true,
+				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: false, Gen2: false, RemoteStems: true, JogWheel: true, SDHighSpeed: true,
 			},
 		},
 		{
@@ -942,7 +942,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			player:    false,
 			caps: uiCapabilities{
 				Mixer: true, FourDeck: true, AutoLoopKnob: true, BeatJumpPads: false,
-				TrackSkipKeys: true, StemsEq: true, LineInAux: true, Gen2: true, RemoteStems: true, JogWheel: true, SDHighSpeed: true,
+				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: true, StagelinqTimeout: true, Gen2: true, RemoteStems: true, JogWheel: true, SDHighSpeed: true,
 			},
 		},
 		{
@@ -952,7 +952,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			player:    false,
 			caps: uiCapabilities{
 				Mixer: true, FourDeck: true, AutoLoopKnob: true, BeatJumpPads: false,
-				TrackSkipKeys: true, StemsEq: true, LineInAux: false, Gen2: true, RemoteStems: false, JogWheel: true,
+				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: false, Gen2: true, RemoteStems: true, JogWheel: true,
 			},
 		},
 		{
@@ -962,7 +962,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			player:    true,
 			caps: uiCapabilities{
 				Mixer: false, FourDeck: true, AutoLoopKnob: true, BeatJumpPads: false,
-				TrackSkipKeys: true, StemsEq: false, LineInAux: false, Gen2: false, RemoteStems: true, JogWheel: false, SDHighSpeed: true,
+				TrackSkipKeys: true, ParameterButtons: true, StemsEq: false, LineInAux: false, Gen2: false, RemoteStems: true, JogWheel: false, SDHighSpeed: true,
 			},
 		},
 		{
@@ -972,7 +972,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			player:    false,
 			caps: uiCapabilities{
 				Mixer: true, FourDeck: false, AutoLoopKnob: true, BeatJumpPads: false,
-				TrackSkipKeys: true, StemsEq: true, LineInAux: false, Gen2: true, RemoteStems: false, JogWheel: false,
+				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: false, Gen2: true, RemoteStems: true, JogWheel: false,
 			},
 		},
 	}
@@ -1018,6 +1018,26 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 	}
 	if !strings.Contains(indexHTML, "v.buildTag") {
 		t.Fatal("web console missing buildTag display")
+	}
+}
+
+func TestHotCueParameterStemsBoardCapabilitiesAndSettingsCopy(t *testing.T) {
+	for board, want := range map[string]bool{
+		"JP07": true, "JP13": true, "JC11": true,
+		"JP11": false, "NH10": false,
+		"SC5000": true, "PRIME4": true, "PRIMEGO": false, "MIXSTREAMPROGO": false,
+	} {
+		if got := boardCapabilities(board).ParameterButtons; got != want {
+			t.Errorf("%s ParameterButtons=%v, want %v", board, got, want)
+		}
+		payload := map[string]json.RawMessage{"hotCueParameterStems": json.RawMessage("true")}
+		got, skipped, err := copyUIMerge(uiSettings{}, payload, board)
+		if err != nil {
+			t.Fatalf("%s copy: %v", board, err)
+		}
+		if got.HotCueParameterStems != want || (want && len(skipped) != 0) || (!want && len(skipped) != 1) {
+			t.Errorf("%s copy result=%v skipped=%v want=%v", board, got.HotCueParameterStems, skipped, want)
+		}
 	}
 }
 
@@ -1663,6 +1683,58 @@ func TestMixstreamPitchBendBeatJumpAndFxSlots(t *testing.T) {
 	}
 }
 
+func TestFineTempoModeAndRange(t *testing.T) {
+	dir := t.TempDir()
+	srv := httptest.NewServer(New(Config{UIDir: dir, StateDir: t.TempDir()}, nil))
+	defer srv.Close()
+
+	code, def := uiPost(t, srv.URL, "")
+	if code != 200 {
+		t.Fatalf("GET-like empty POST failed: %d", code)
+	}
+	if def.FineTempoMode {
+		t.Fatalf("expected FineTempoMode false by default, got true")
+	}
+	if def.FineTempoRange != 4 {
+		t.Fatalf("expected FineTempoRange 4 by default, got %d", def.FineTempoRange)
+	}
+
+	code, updated := uiPost(t, srv.URL, "fineTempoMode=1&fineTempoRange=2")
+	if code != 200 || !updated.FineTempoMode || updated.FineTempoRange != 2 {
+		t.Fatalf("update failed: code=%d %+v", code, updated)
+	}
+
+	srv2 := httptest.NewServer(New(Config{UIDir: dir, StateDir: t.TempDir()}, nil))
+	defer srv2.Close()
+	code, reloaded := uiPost(t, srv2.URL, "")
+	if code != 200 || !reloaded.FineTempoMode || reloaded.FineTempoRange != 2 {
+		t.Fatalf("reloaded mismatch: code=%d mode=%v range=%d", code, reloaded.FineTempoMode, reloaded.FineTempoRange)
+	}
+
+	for _, bad := range []string{"fineTempoMode=maybe", "fineTempoRange=3", "fineTempoRange=16"} {
+		code, _ = uiPost(t, srv.URL, bad)
+		if code != 400 {
+			t.Fatalf("expected 400 for %q, got %d", bad, code)
+		}
+	}
+
+	b, err := assets.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(b)
+	for _, want := range []string{"fineTempoMode", "fineTempoRange"} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("index.html missing %q", want)
+		}
+	}
+	for _, want := range []string{"tg('fineTempoMode').closest('.setting').hidden=!isMixstream", "$('fineTempoRange').closest('.setting').hidden=!isMixstream"} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("index.html missing Mixstream visibility guard %q", want)
+		}
+	}
+}
+
 func TestScopeRejectsDisabledOrUnloggedAndPreservesUnchangedConf(t *testing.T) {
 	dir := t.TempDir()
 	s := New(Config{AccessToken: "code", UIDir: dir, StateDir: t.TempDir()}, nil)
@@ -1807,7 +1879,7 @@ func TestStemsTargetSettingsPersistenceAndConsole(t *testing.T) {
 	s := New(cfg, nil)
 	defer s.Close()
 
-	// Default on both GET /v1/enginex/ui and GET /api/ui is "auto".
+	// Default on both GET /v1/enginex/ui and GET /api/ui is "official".
 	for _, path := range []string{"/v1/enginex/ui", "/api/ui"} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.RemoteAddr = "127.0.0.1:1234"
@@ -1823,13 +1895,13 @@ func TestStemsTargetSettingsPersistenceAndConsole(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 			t.Fatalf("GET %s decode: %v", path, err)
 		}
-		if got.StemsTarget != "auto" {
-			t.Fatalf("GET %s default stemsTarget = %q, want auto", path, got.StemsTarget)
+		if got.StemsTarget != "official" {
+			t.Fatalf("GET %s default stemsTarget = %q, want official", path, got.StemsTarget)
 		}
 	}
 
 	// All 4 valid targets persist through both /api/ui and /v1/enginex/ui and survive restart.
-	for _, target := range []string{"lan", "server", "local", "auto"} {
+	for _, target := range []string{"official", "auto", "lan", "server", "local"} {
 		t.Run(target, func(t *testing.T) {
 			for _, path := range []string{"/api/ui", "/v1/enginex/ui"} {
 				req := httptest.NewRequest(http.MethodPost, path+"?stemsTarget="+target, nil)
@@ -1888,15 +1960,15 @@ func TestStemsTargetSettingsPersistenceAndConsole(t *testing.T) {
 		t.Fatal("invalid stemsTarget modified settings.conf")
 	}
 
-	// Unknown saved value in settings.conf falls back to "auto".
+	// Unknown saved value in settings.conf falls back to "official".
 	if err := os.WriteFile(filepath.Join(dir, "settings.conf"), []byte("stems_target=bogus\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	s.uiMu.Lock()
 	fallback := s.loadUI().StemsTarget
 	s.uiMu.Unlock()
-	if fallback != "auto" {
-		t.Fatalf("invalid saved stems_target gave %q, want auto", fallback)
+	if fallback != "official" {
+		t.Fatalf("invalid saved stems_target gave %q, want official", fallback)
 	}
 
 	page, err := assets.ReadFile("index.html")
@@ -1907,6 +1979,7 @@ func TestStemsTargetSettingsPersistenceAndConsole(t *testing.T) {
 	for _, want := range []string{
 		`id="stemsTarget"`,
 		`data-i18n="stemsTarget"`,
+		`value="official"`,
 		`value="auto"`,
 		`value="lan"`,
 		`value="server"`,
@@ -2210,6 +2283,37 @@ func TestDeckBarActionDefaultPersistenceAndValidation(t *testing.T) {
 	defer bs.Close()
 	if got := bs.loadUI().DeckBarAction; got != "slip" {
 		t.Fatalf("corrupt value loaded %q", got)
+	}
+}
+
+// #383: the Parameter-arrow stem action is opt-in and persists through settings.conf.
+func TestHotCueParameterStemsDefaultPersistenceAndValidation(t *testing.T) {
+	dir := t.TempDir()
+	srv := httptest.NewServer(New(Config{UIDir: dir, StateDir: t.TempDir()}, nil))
+	defer srv.Close()
+	conf := func() string { b, _ := os.ReadFile(filepath.Join(dir, "settings.conf")); return string(b) }
+	if code, v := uiPost(t, srv.URL, ""); code != 200 || v.HotCueParameterStems || strings.Contains(conf(), "hot_cue_parameter_stems") {
+		t.Fatalf("default: code=%d on=%v conf=%q", code, v.HotCueParameterStems, conf())
+	}
+	if code, v := uiPost(t, srv.URL, "hotCueParameterStems=1"); code != 200 || !v.HotCueParameterStems || !strings.Contains(conf(), "hot_cue_parameter_stems=1\n") {
+		t.Fatalf("on: code=%d on=%v conf=%q", code, v.HotCueParameterStems, conf())
+	}
+	fresh := New(Config{UIDir: dir, StateDir: t.TempDir()}, nil)
+	if !fresh.loadUI().HotCueParameterStems {
+		t.Fatal("not restored from settings.conf")
+	}
+	fresh.Close()
+	if code, v := uiPost(t, srv.URL, "hotCueParameterStems=0"); code != 200 || v.HotCueParameterStems || strings.Contains(conf(), "hot_cue_parameter_stems") {
+		t.Fatalf("off: code=%d on=%v conf=%q", code, v.HotCueParameterStems, conf())
+	}
+	before := conf()
+	for _, bad := range []string{"hotCueParameterStems=maybe", "hotCueParameterStems=2", "hotCueParameterStems=yes", "hotCueParameterStems="} {
+		if code, _ := uiPost(t, srv.URL, bad); code != 400 {
+			t.Fatalf("%s accepted with code=%d", bad, code)
+		}
+	}
+	if conf() != before {
+		t.Fatalf("a rejected write changed settings.conf:\n%s", conf())
 	}
 }
 

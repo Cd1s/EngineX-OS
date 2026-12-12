@@ -64,7 +64,7 @@ def build_helpers(out, version, autostart, fallback_show=None):
     helpers = {}
     for arch, env in b.HELPERS.items():
         target = out / f"enginex-mod-helper-{arch}"
-        subprocess.run(["go", "build", "-trimpath", "-buildvcs=false", f"-ldflags={flags}",
+        subprocess.run(["go", "build", "-tags=maestrohelper", "-trimpath", "-buildvcs=false", f"-ldflags={flags}",
                         "-o", str(target), "./docs/mods/src/helper"], cwd=b.ROOT, check=True,
                        env=dict(os.environ, CGO_ENABLED="0", GOOS="linux", GOFLAGS="", **env))
         helpers[arch] = target.read_bytes()
@@ -76,19 +76,23 @@ def maestro_files(version, helpers, plans=(), homepage="https://github.com/syntr
     UI pack only opens the MaestroDMX tab for that id. A higher version upgrades it in place."""
     mod_id = SOURCE_ID if shared_id else MOD_ID
     source = next(m for m in b.MODS if m["id"] == SOURCE_ID)
-    files = b.package_files(source, helpers)
+    files = b.package_files(source, helpers, {})
+    files = {path: data for path, data in files.items() if not path.startswith("src/")}
+    files.update(b.go_sources(SOURCE_ID, maestro=True))
+    src = b.SRC / SOURCE_ID
+    files["Panel.qml"] = (src / "MaestroPanel.qml").read_bytes()
     manifest = json.loads(files["mod.json"])
+    for qml in sorted(src.glob("*.qml")):
+        if qml.name not in ("Panel.qml", "MaestroPanel.qml"):
+            files[qml.name] = qml.read_bytes()
+            manifest["qmlFiles"][qml.name] = qml.name
     manifest.update(id=mod_id, version=version, name=NAME, description=DESCRIPTION, official=False,
                     homepage=homepage, author="syntrociety / EngineX DMX Studio contributors",
                     qmlFiles={src: f"EngineXMods/{mod_id}/{src}" for src in manifest["qmlFiles"]})
     files["mod.json"] = b.json_bytes(manifest)
-    files["DMX-Studio-guide.md"] = files["README.md"]
+    files["DMX-Studio-guide.md"] = (src / "Maestro-guide.md").read_bytes()
     files["README.md"] = (b.SRC / SOURCE_ID / "Maestro-install.md").read_bytes()
     files["start.sh"] = (b.SRC / "start.sh").read_bytes().replace(b"@MOD_ID@", mod_id.encode())
-    # A screen file left out of the package makes the deck fall back to the earlier panel.
-    missing = sorted(q.name for q in (b.SRC / SOURCE_ID).glob("*.qml") if q.name not in manifest["qmlFiles"])
-    if missing:
-        raise SystemExit(f"QML files not packaged (add them to EXTRA_QML in build_official_mods.py): {missing}")
     # Every screen that talks to the helper (the native panel and the earlier one) uses this port.
     old, port = f"127.0.0.1:{OFFICIAL_PORT}/".encode(), f"127.0.0.1:{MAESTRO_PORT}/".encode()
     talking = [name for name in manifest["qmlFiles"] if old in files[name]]

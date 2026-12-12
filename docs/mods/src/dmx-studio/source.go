@@ -197,8 +197,10 @@ func (f *Feature) fetchDeckSnapshotsMode() ([]deckSnapshot, bool, error) {
 		err := f.fetchJSON("/v1/enginex/clock", &clockResp)
 		if err == nil && clockResp.ClockAPI {
 			// Only the helper itself can attest a dedicated-plan match.
-			for i := range clockResp.Decks {
-				clockResp.Decks[i].PlanTag = ""
+			if hasMaestro {
+				for i := range clockResp.Decks {
+					clockResp.Decks[i].PlanTag = ""
+				}
 			}
 			return clockResp.Decks, false, nil
 		}
@@ -299,8 +301,10 @@ func (f *Feature) pollClockOnce() time.Duration {
 	follow, _ := f.Config["followDeck"].(bool)
 	now := f.now()
 	if !follow {
-		f.stockPlan = stockPlanProbe{}
-		f.maestro.observe(nil, time.Now())
+		if hasMaestro {
+			f.stockPlan = stockPlanProbe{}
+			f.maestro.observe(nil, time.Now())
+		}
 		if f.clock.deck != 0 && f.pollerActive {
 			f.clock.toManual(now, f.Config["bpm"].(float64))
 			f.pollerActive = false
@@ -309,8 +313,10 @@ func (f *Feature) pollClockOnce() time.Duration {
 		return 250 * time.Millisecond
 	}
 	if now-f.lastExternalClock < clockStale {
-		f.stockPlan = stockPlanProbe{}
-		f.maestro.observe(nil, time.Now())
+		if hasMaestro {
+			f.stockPlan = stockPlanProbe{}
+			f.maestro.observe(nil, time.Now())
+		}
 		f.mu.Unlock()
 		return 150 * time.Millisecond
 	}
@@ -323,18 +329,22 @@ func (f *Feature) pollClockOnce() time.Duration {
 
 	decks, fallback, err := f.fetchDeckSnapshotsMode()
 	if err != nil {
-		if f.stockPlan.confirmed {
-			f.maestro.observe(nil, time.Now())
+		if hasMaestro {
+			if f.stockPlan.confirmed {
+				f.maestro.observe(nil, time.Now())
+			}
+			f.stockPlan = stockPlanProbe{}
 		}
-		f.stockPlan = stockPlanProbe{}
 		return 500 * time.Millisecond
 	}
 
 	delay := 100 * time.Millisecond
-	if fallback {
-		f.stockPlan = stockPlanProbe{}
-	} else if f.matchStockPlan(decks) {
-		delay = stockPlanPoll
+	if hasMaestro {
+		if fallback {
+			f.stockPlan = stockPlanProbe{}
+		} else if f.matchStockPlan(decks) {
+			delay = stockPlanPoll
+		}
 	}
 	picked := selectClockDeck(decks)
 	now = f.now()
@@ -345,10 +355,12 @@ func (f *Feature) pollClockOnce() time.Duration {
 	if follow, _ := f.Config["followDeck"].(bool); !follow || now-f.lastExternalClock < clockStale {
 		return 250 * time.Millisecond
 	}
-	if fallback {
-		f.maestro.observe(nil, time.Now())
-	} else {
-		f.maestro.observe(decks, time.Now())
+	if hasMaestro {
+		if fallback {
+			f.maestro.observe(nil, time.Now())
+		} else {
+			f.maestro.observe(decks, time.Now())
+		}
 	}
 	manual := f.Config["bpm"].(float64)
 	if picked == nil {

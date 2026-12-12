@@ -73,7 +73,7 @@
       <div class="h-stats">${H.stats.map(([n, l, d]) => `<div><b>${n}</b><span>${T(l)}</span><small>${T(d)}</small></div>`).join("")}</div>
       <section class="h-sec">${head(H.featT, H.featP)}<div class="h-grid">${cards(H.features)}</div></section>
       <section class="h-sec">${head(H.dlT, H.dlP)}<div class="h-grid">${cards(H.downloads)}</div></section>
-      <footer class="h-foot"><span>EngineX OS · MIT License</span><span><a href="${GH}" target="_blank" rel="noopener">GitHub</a><a href="#start">${u.tDocs}</a><a href="#mods">${u.tMods}</a><a href="${GH}/issues" target="_blank" rel="noopener">Issues</a></span></footer>
+      <footer class="h-foot"><span>EngineX OS · GPL-3.0-or-later</span><span><a href="${GH}" target="_blank" rel="noopener">GitHub</a><a href="#start">${u.tDocs}</a><a href="#mods">${u.tMods}</a><a href="${GH}/issues" target="_blank" rel="noopener">Issues</a></span></footer>
     </div>`;
   }
 

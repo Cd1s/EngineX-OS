@@ -589,7 +589,7 @@ make_room() {
             while IFS= read -r n; do case " $(echo $named) " in *" $n "*) ;; *) echo "$p/USBANLZ/$n" ;; esac; done | reap tree
     }
     # 5. the stream download cache: the names, the order and the regular files only that Trim in deemixclient uses
-    room || ls -tr $e/Stream 2>/dev/null | grep -E '^((netease-|soundcloud-|beatport-)?[0-9]+[.](flac|mp3|mp4)|spotify-[A-Za-z0-9]+[.](ogg|flac|mp3|mp4)|applemusic-(i[.])?[A-Za-z0-9]+[.]flac|nas-[0-9a-f]{64}[.][^/]*|subsonic-[A-Za-z0-9_-]*[.][^/]*)$' |
+    room || ls -tr $e/Stream 2>/dev/null | grep -E '^((netease-|soundcloud-|beatport-)?[0-9]+[.](flac|mp3|mp4)|spotify-[A-Za-z0-9]+[.](ogg|flac|mp3|mp4)|applemusic-(i[.])?[A-Za-z0-9]+[.]flac|cloud-[0-9a-f]{64}[.](flac|mp3|ogg|m4a|aac|wav|aif|aiff|alac)|nas-[0-9a-f]{64}[.][^/]*|subsonic-[A-Za-z0-9_-]*[.][^/]*)$' |
         while IFS= read -r n; do echo "$e/Stream/$n"; done | reap file
 }
 low=
@@ -699,11 +699,13 @@ install_ui() {
     # Only a new version or an explicit console reset leaves stock fallback.
     # Repacking the same release must not silently re-enable a broken hook.
     if [ "$(cat "$ui/.pack-version" 2>/dev/null)" != "$version" ]; then
+        rm -rf "$ui/mods-overlay"
         rm -f "$ui/safe-mode" "$ui/mods-quarantined" "$ui/boot-count" "$ui/boot-token" "$ui/boot-ready" \
             "$ui/last-crash" "$ui/boot-failures" "$ui/boot-window" "$ui/boot-progress" "$ui/boot-stage" "$ui/boot-report-latest"
     fi
-    # A .qmlc cached from the old packs must not be read against the new ones.
-    rm -rf "${ENGINEX_ENGINE_DATA_DIR:-/data/AppDataUser/AIR Music Technology/Engine}/.cache/qml"
+    # A .qmlc cached from the old packs must not be read against the new ones, and transient FX/bridge markers must re-validate.
+    rm -rf "${ENGINEX_ENGINE_DATA_DIR:-/data/AppDataUser/AIR Music Technology/Engine}/.cache/qml" "$ui/qml-cache"
+    rm -f "$ui/fx-selector.request" "$ui/fx-selector.ack" "$ui/.rgb-prune-fp" "$ui/.mp3-guard-fp"
     put "$ui/.pack-version" "$version" && put "$ui/.pack-id" "$id" &&
         put "${ENGINEX_VERSION_FILE:-/data/enginex/version.txt}" "$version"
 }

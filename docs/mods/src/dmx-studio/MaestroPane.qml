@@ -17,10 +17,8 @@ Rectangle {
     readonly property var decks: status.decks || []
     // Read-only feedback from Maestro's MCP endpoint (empty when off or unreachable).
     readonly property var catalog: status.catalog || ({})
-    // Brightness per fixture group (scaled on Maestro's Stage) and the global level sent over OSC.
     readonly property var dim: status.dim || ({})
     readonly property int masterLevel: available && typeof status.liveMaster === "number" ? status.liveMaster : -1
-    readonly property var dimGroups: dim.groups || []
     readonly property var follow: status.deckFollow || null
     readonly property var playingDeck: decks.filter(function(d) { return d.sourceId === status.source })[0] || null
     readonly property bool linked: !!catalog.reachable
@@ -130,9 +128,6 @@ Rectangle {
         formError.text = ""
         configure({shows:shows})
         editingTag = ""; tagInput.text = ""; setShowInput("")
-    }
-    function dimSet(zone, percent) {
-        command({action:"maestroDim", zone:zone, percent:Math.max(10, Math.min(100, Math.round(percent)))})
     }
     function globalSet(percent) {
         command({action:"maestroGlobal", percent:Math.max(10, Math.min(100, Math.round(percent)))})
@@ -282,7 +277,6 @@ Rectangle {
             TabBar {
                 id: views; visible: !desk.settingUp; Layout.fillWidth: true; spacing: 4
                 background: Item {}
-                onCurrentIndexChanged: if (currentIndex === 3 && desk.available) desk.command({action:"maestroDimRead"})
                 Repeater {
                     model: ["Show Control", "Deck Mix", "Tags & Shows", "Brightness", "Live"]
                     TabButton {
@@ -665,7 +659,7 @@ Rectangle {
                     spacing: 8
                     Label {
                         Layout.fillWidth: true; wrapMode: Text.Wrap; color: desk.soft
-                        text: "Applies to all shows. 100% restores the Stage's brightness."
+                        text: "Live OSC brightness for the whole rig. Use Live for a single zone."
                     }
                     // Global level over OSC: every light, the laser too.
                     Rectangle {
@@ -677,59 +671,14 @@ Rectangle {
                                 Label { Layout.fillWidth: true; text: "All Fixtures"; color: desk.foreground; font.pixelSize: 18; font.bold: true }
                                 Label { Layout.fillWidth: true; elide: Text.ElideRight; text: "Global brightness over OSC, including the laser"; color: desk.soft; font.pixelSize: 12 }
                             }
-                            DeckButton { text: "−"; font.pixelSize: 22; implicitWidth: 64; implicitHeight: desk.controlHeight; enabled: !!desk.cfg.host && desk.masterLevel > 10; onClicked: desk.globalSet(desk.masterLevel - 10) }
+                            DeckButton { text: "−"; font.pixelSize: 22; implicitWidth: 64; implicitHeight: desk.controlHeight; enabled: !!desk.status.armed && desk.masterLevel > 10; onClicked: desk.globalSet(desk.masterLevel - 10) }
                             Label { text: desk.masterLevel < 0 ? "—" : desk.masterLevel + " %"; color: desk.masterLevel < 100 ? desk.warn : desk.foreground; font.pixelSize: 26; font.bold: true; horizontalAlignment: Text.AlignHCenter; Layout.preferredWidth: 90 }
-                            DeckButton { text: "+"; font.pixelSize: 22; implicitWidth: 64; implicitHeight: desk.controlHeight; enabled: !!desk.cfg.host && desk.masterLevel >= 0 && desk.masterLevel < 100; onClicked: desk.globalSet(desk.masterLevel + 10) }
-                            DeckButton { text: "100 %"; implicitWidth: 96; implicitHeight: desk.controlHeight; enabled: desk.available && !!desk.cfg.host; onClicked: desk.globalSet(100) }
+                            DeckButton { text: "+"; font.pixelSize: 22; implicitWidth: 64; implicitHeight: desk.controlHeight; enabled: !!desk.status.armed && desk.masterLevel >= 0 && desk.masterLevel < 100; onClicked: desk.globalSet(desk.masterLevel + 10) }
+                            DeckButton { text: "100 %"; implicitWidth: 96; implicitHeight: desk.controlHeight; enabled: !!desk.status.armed; onClicked: desk.globalSet(100) }
                         }
                     }
-                    ListView {
-                        id: brightnessGroups
-                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-                        visible: count > 0
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        Layout.minimumHeight: 0
-                        clip: true
-                        spacing: 8
-                        model: desk.dimGroups
-                        delegate: Rectangle {
-                            readonly property bool dimmable: modelData.fixtures > 0
-                            width: brightnessGroups.width
-                            height: 72
-                            radius: 6
-                            color: desk.card
-                            RowLayout {
-                                anchors.fill: parent; anchors.leftMargin: 16; anchors.rightMargin: 12; spacing: 8
-                                ColumnLayout {
-                                    spacing: 2; Layout.fillWidth: true; Layout.preferredWidth: 1
-                                    Label { Layout.fillWidth: true; elide: Text.ElideRight; text: "Zone " + modelData.zone + " · " + modelData.name; color: desk.foreground; font.pixelSize: 18; font.bold: true }
-                                    Label {
-                                        Layout.fillWidth: true; elide: Text.ElideRight; color: desk.soft; font.pixelSize: 12
-                                        text: dimmable ? modelData.fixtures + (modelData.fixtures === 1 ? " fixture" : " fixtures") + (modelData.skipped ? " · " + modelData.skipped + " without a brightness channel" : "")
-                                                       : "No brightness channel. Use All Fixtures."
-                                    }
-                                    Rectangle {
-                                        visible: dimmable; Layout.preferredWidth: 220; Layout.maximumWidth: 220; Layout.fillWidth: true; implicitHeight: 6; radius: 3; color: desk.line
-                                        Rectangle { width: parent.width * Math.min(100, modelData.percent) / 100; height: parent.height; radius: 3; color: modelData.percent < 100 ? desk.warn : desk.accent }
-                                    }
-                                }
-                                DeckButton { visible: dimmable; text: "−"; font.pixelSize: 22; implicitWidth: 64; implicitHeight: desk.controlHeight; enabled: desk.available; onClicked: desk.dimSet(modelData.zone, modelData.percent - 10) }
-                                Label { visible: dimmable; text: modelData.percent + " %"; color: modelData.percent < 100 ? desk.warn : desk.foreground; font.pixelSize: 26; font.bold: true; horizontalAlignment: Text.AlignHCenter; Layout.preferredWidth: 90 }
-                                DeckButton { visible: dimmable; text: "+"; font.pixelSize: 22; implicitWidth: 64; implicitHeight: desk.controlHeight; enabled: desk.available; onClicked: desk.dimSet(modelData.zone, modelData.percent + 10) }
-                                DeckButton { visible: dimmable; text: "100 %"; implicitWidth: 96; implicitHeight: desk.controlHeight; enabled: desk.available; onClicked: desk.dimSet(modelData.zone, 100) }
-                            }
-                        }
-                    }
-                    Label {
-                        visible: !desk.dimGroups.length; Layout.fillWidth: true; wrapMode: Text.Wrap; color: desk.soft
-                        text: !desk.cfg.mcpPort ? "Enable MCP in Output & MIDI to adjust individual groups." : "No groups loaded."
-                    }
-                    Item { visible: !brightnessGroups.visible; Layout.fillHeight: true }
-                    RowLayout {
-                        DeckButton { text: "Refresh Groups"; enabled: desk.available && !!desk.cfg.host && !!desk.cfg.mcpPort; onClicked: desk.command({action:"maestroDimRead"}) }
-                        Label { Layout.fillWidth: true; wrapMode: Text.Wrap; color: desk.warn; text: desk.dim.error || "" }
-                    }
+                    Item { Layout.fillHeight: true }
+
                 }
 
                 Loader {

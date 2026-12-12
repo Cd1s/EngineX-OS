@@ -64,6 +64,8 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <h3><span data-i18n="streaming"></span></h3>
   <div class="providers">
    <button class="prov" data-provider="netease" style="--c:#e60026"><img src="/icons/netease" alt=""><span data-i18n="pNetease"></span></button>
+   <button class="prov" style="--c:#34a853;display:none" data-provider="googledrive"><img src="/icons/googledrive" alt=""><span data-i18n="cloudGoogle"></span></button>
+   <button class="prov" style="--c:#0078d4;display:none" data-provider="onedrive"><img src="/icons/onedrive" alt=""><span data-i18n="cloudOne"></span></button>
    <button class="prov" data-provider="spotify" style="--c:#1ed760"><img src="/icons/spotify" alt="">Spotify</button>
    <button class="prov" data-provider="applemusic" style="--c:#fa2d48"><img src="/icons/applemusic" alt="">Apple Music</button>
    <button class="prov" data-provider="soundcloud" style="--c:#ff5500"><img src="/icons/soundcloud" alt="">SoundCloud</button>
@@ -79,7 +81,7 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <div class="bar"><input id="user" data-i18n-ph="deezerUser" data-i18n-aria="deezerUser"></div>
   <div class="bar"><select id="sessions" data-i18n-aria="account"></select></div>
   <div class="bar"><button class="btn primary" id="browse" data-i18n="browse"></button><button class="btn" id="relogin" data-i18n="relogin"></button><button class="btn" id="logout" data-i18n="logout"></button></div>
-  <div id="login"><img id="qr" data-i18n-alt="loginQr"><p><a id="auth" target="_blank" rel="noreferrer" data-i18n="openOnPhone"></a></p><button class="btn" id="check" data-i18n="checkNetease"></button><small id="loginStatus"></small></div>
+  <div id="login"><strong id="cloudUserCode"></strong><img id="qr" data-i18n-alt="loginQr"><p><a id="auth" target="_blank" rel="noreferrer" data-i18n="openOnPhone"></a></p><button class="btn" id="check" data-i18n="checkNetease"></button><small id="loginStatus"></small></div>
  </section>
  <section class="card" id="nasCard">
   <h3 data-i18n="nasTitle"></h3><p class="sub" data-i18n="nasHint"></p>
@@ -142,6 +144,19 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <div class="bar"><button class="btn" onclick="action(showTracklists)" data-i18n="tlLoad"></button><select id="tracklistSet" data-i18n-aria="tlSet"></select></div>
   <div class="bar"><button class="btn" id="tracklistTxt" onclick="downloadTracklist('txt')" data-i18n="tlText" disabled></button><button class="btn" id="tracklistCsv" onclick="downloadTracklist('csv')" disabled>CSV</button></div>
  </section>
+ <section class="card">
+  <h3><span data-i18n="histTitle"></span></h3>
+  <small data-i18n="histHint"></small><small id="historyState" role="status"></small>
+  <div class="bar"><button class="btn" onclick="action(showHistory)" data-i18n="histLoad"></button><button class="btn" onclick="downloadHistory('txt')" data-i18n="histText"></button><button class="btn" onclick="downloadHistory('csv')" data-i18n="histCsv"></button><button class="btn" onclick="downloadHistory('m3u')" data-i18n="histM3u"></button><button class="btn" onclick="action(clearHistory)" data-i18n="histClear"></button></div>
+  <div id="historyRows" class="rows"></div>
+ </section>
+ <section class="card">
+  <h3><span data-i18n="prepareTitle"></span></h3>
+  <small data-i18n="prepareHint"></small><small id="prepareState" role="status"></small>
+  <div class="bar"><input id="preparePath" data-i18n-ph="preparePath" data-i18n-aria="preparePath" autocomplete="off"><input id="prepareDrive" data-i18n-ph="prepareDrive" data-i18n-aria="prepareDrive" autocomplete="off"><button class="btn primary" onclick="action(addPrepare)" data-i18n="prepareAdd"></button></div>
+  <div class="bar"><input id="prepareArtist" data-i18n-ph="prepareArtist" data-i18n-aria="prepareArtist" autocomplete="off"><input id="prepareTitle" data-i18n-ph="prepareTrackTitle" data-i18n-aria="prepareTrackTitle" autocomplete="off"><select id="prepareDeck" data-i18n-aria="prepareDeck"><option value="1">Deck 1</option><option value="2">Deck 2</option><option value="3">Deck 3</option><option value="4">Deck 4</option></select><button class="btn" onclick="action(clearPrepare)" data-i18n="prepareClear"></button></div>
+  <div id="prepareRows" class="rows"></div>
+ </section>
 </div>
 </section>
 <section class="sec" id="s-deck"><h2 class="sech" data-i18n="navDeck"></h2>
@@ -150,18 +165,28 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
  <section class="card">
   <h3><span data-i18n="deck"></span></h3>
   <div class="setting"><div class="txt"><b data-i18n="quality"></b><span class="sub" data-i18n="qualitySub"></span></div><div class="seg" data-seg="quality"><button data-v="flac">FLAC</button><button data-v="320k">320 kbps</button></div></div>
-  <div class="setting"><div class="txt"><b data-i18n="stemsTarget"></b><span class="sub" data-i18n="stemsTargetHint"></span></div><select id="stemsTarget" data-i18n-aria="stemsTarget"><option value="auto" data-i18n="stemsTargetAuto"></option><option value="lan" data-i18n="stemsTargetLan"></option><option value="server" data-i18n="stemsTargetServer"></option><option value="local" data-i18n="stemsTargetLocal"></option></select></div>
+  <div class="setting"><div class="txt"><b data-i18n="stemsTarget"></b><span class="sub" data-i18n="stemsTargetHint"></span></div><select id="stemsTarget" data-i18n-aria="stemsTarget"><option value="official" data-i18n="stemsTargetOfficial"></option><option value="auto" data-i18n="stemsTargetAuto"></option><option value="lan" data-i18n="stemsTargetLan"></option><option value="server" data-i18n="stemsTargetServer"></option><option value="local" data-i18n="stemsTargetLocal"></option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="deckLang"></b><span class="sub" data-i18n="deckLangSub"></span></div><div class="seg" data-seg="lang"><button data-v="en">English</button><button data-v="zh-Hans">简体中文</button><button data-v="zh-Hant">繁體中文</button><button data-v="es">Español</button></div></div>
   <div class="setting"><div class="txt"><b data-i18n="tEcho"></b><span class="sub" data-i18n="sEcho"></span></div><label class="sw"><input type="checkbox" data-toggle="upfaderEcho"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tLimiter"></b><span class="sub" data-i18n="sLimiter"></span></div><label class="sw"><input type="checkbox" data-toggle="masterLimiter"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tGain"></b><span class="sub" data-i18n="sGain"></span></div><label class="sw"><input type="checkbox" data-toggle="autoGain"><span></span></label></div>
+  <div class="setting"><div class="txt"><b data-i18n="tAIGrid"></b><span class="sub" data-i18n="sAIGrid"></span></div><label class="sw"><input type="checkbox" data-toggle="aiBeatgrid"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tPhonoA"></b><span class="sub" data-i18n="sPhono"></span></div><select id="phonoA" data-i18n-aria="tPhonoA"><option value="line" data-i18n="phonoLine"></option><option value="2mv">Phono 2 mV</option><option value="5mv">Phono 5 mV</option><option value="10mv">Phono 10 mV</option><option value="20mv">Phono 20 mV</option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tPhonoB"></b><span class="sub" data-i18n="sPhono"></span></div><select id="phonoB" data-i18n-aria="tPhonoB"><option value="line" data-i18n="phonoLine"></option><option value="2mv">Phono 2 mV</option><option value="5mv">Phono 5 mV</option><option value="10mv">Phono 10 mV</option><option value="20mv">Phono 20 mV</option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tRestoreBpm"></b><span class="sub" data-i18n="sRestoreBpm"></span></div><label class="sw"><input type="checkbox" data-toggle="restoreBpmOnUnsync"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tJogInvertLeft"></b><span class="sub" data-i18n="sJogInvert"></span></div><label class="sw"><input type="checkbox" data-toggle="jogInvertLeft"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tJogInvertRight"></b><span class="sub" data-i18n="sJogInvert"></span></div><label class="sw"><input type="checkbox" data-toggle="jogInvertRight"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tFxTimeMode"></b><span class="sub" data-i18n="sFxTimeMode"></span></div><div class="seg" data-seg="fxTimeMode"><button data-v="beats" data-i18n="fxBeats"></button><button data-v="ms">ms</button></div></div>
+  <div class="setting"><div class="txt"><b data-i18n="tColorFxSlot"></b><span class="sub" data-i18n="sColorFxSlot"></span></div><select id="colorFxSlot" data-i18n-aria="tColorFxSlot"></select></div>
+  <div class="setting"><div class="txt"><b data-i18n="tColorFx"></b><span class="sub" data-i18n="sColorFx"></span></div><select id="pioneerFx" data-i18n-aria="tColorFx"></select></div>
+  <div class="setting"><div class="txt"><b data-i18n="tColorFxFilter"></b><span class="sub" data-i18n="sColorFxSweep"></span></div><select id="pioneerFxFilter" data-i18n-aria="tColorFxFilter"></select></div>
+  <div class="setting"><div class="txt"><b data-i18n="tColorFxNoise"></b><span class="sub" data-i18n="sColorFxSweep"></span></div><select id="pioneerFxNoise" data-i18n-aria="tColorFxNoise"></select></div>
+  <div class="setting"><div class="txt"><b data-i18n="tColorFxEcho"></b><span class="sub" data-i18n="sColorFxSweep"></span></div><select id="pioneerFxEcho" data-i18n-aria="tColorFxEcho"></select></div>
+  <div class="setting"><div class="txt"><b data-i18n="tColorFxWash"></b><span class="sub" data-i18n="sColorFxSweep"></span></div><select id="pioneerFxWash" data-i18n-aria="tColorFxWash"></select></div>
+  <div class="setting"><div class="txt"><b data-i18n="tColorFxReverb"></b><span class="sub" data-i18n="sColorFxSweep"></span></div><select id="pioneerFxReverb" data-i18n-aria="tColorFxReverb"></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tPitchBendBeatJump"></b><span class="sub" data-i18n="sPitchBendBeatJump"></span></div><label class="sw"><input type="checkbox" data-toggle="pitchBendBeatJump"><span></span></label></div>
+  <div class="setting"><div class="txt"><b data-i18n="tFineTempoMode"></b><span class="sub" data-i18n="sFineTempoMode"></span></div><label class="sw"><input type="checkbox" data-toggle="fineTempoMode"><span></span></label></div>
+  <div class="setting"><div class="txt"><b data-i18n="tFineTempoRange"></b><span class="sub" data-i18n="sFineTempoRange"></span></div><select id="fineTempoRange" data-i18n-aria="tFineTempoRange"><option value="1">±1%</option><option value="2">±2%</option><option value="4">±4%</option><option value="6">±6%</option><option value="8">±8%</option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tMixstreamFx1"></b><span class="sub" data-i18n="sMixstreamFx"></span></div><select id="mixstreamFx1" aria-label="FX 1"></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tMixstreamFx2"></b><span class="sub" data-i18n="sMixstreamFx"></span></div><select id="mixstreamFx2" aria-label="FX 2"></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tMixstreamFx3"></b><span class="sub" data-i18n="sMixstreamFx"></span></div><select id="mixstreamFx3" aria-label="FX 3"></select></div>
@@ -186,6 +211,7 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <div class="setting"><div class="txt"><b data-i18n="tHttps"></b><span class="sub" data-i18n="sHttps"></span></div><label class="sw"><input type="checkbox" data-toggle="consoleHttps"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tSdHighSpeed"></b><span class="sub" data-i18n="sSdHighSpeed"></span></div><label class="sw"><input type="checkbox" data-toggle="sdHighSpeed"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tDriveProtect"></b><span class="sub" data-i18n="sDriveProtect"></span></div><label class="sw"><input type="checkbox" data-toggle="driveProtect"><span></span></label></div>
+   <div class="setting"><div class="txt"><b data-i18n="tStagelinqTimeout"></b><span class="sub" data-i18n="sStagelinqTimeout"></span></div><select id="stagelinqTimeout" data-i18n-aria="tStagelinqTimeout"><option value="5">5 s</option><option value="10">10 s</option><option value="15">15 s</option><option value="20">20 s</option><option value="30">30 s</option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="verboseLog"></b><span class="sub" data-i18n="verboseLogSub"></span></div><label class="sw"><input type="checkbox" data-toggle="verboseLog"><span></span></label><a class="btn" href="/api/logs" download="enginex-logs.txt" data-i18n="downloadLogs"></a></div>
   <div class="setting"><div class="txt"><b data-i18n="audioXruns"></b><span class="sub" data-i18n="audioXrunsSub"></span><span class="sub" id="audioXrunsVal"></span></div><button class="btn" id="refreshXruns" type="button" data-i18n="refreshXruns"></button></div>
   <div id="bootRetryActions" hidden><button class="btn" id="bootRetry" data-i18n="bootRetry"></button> <a class="btn" href="/api/boot-report" download data-i18n="bootReport"></a></div>
@@ -229,6 +255,7 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
 </div>
 <div id="notice" role="status"></div>
 <script>
+
 'use strict';
 const $=id=>document.getElementById(id);let current='',loginSession='',lastWave='',sessions=[],qrTimer=null,qrChecking=false,lastUI=null,lastDrives=[],redrawList=null,lastJobs=null;
 // Every visible string: [English, 简体中文, 繁體中文, Español].
@@ -237,7 +264,8 @@ spotifySource:['Spotify audio source','Spotify 音源','Spotify 音源','Fuente 
 spotifySourceHint:['Auto tries Deezer → NetEase → Beatport → Apple Music → SoundCloud. A selected service is used exclusively. Cached tracks are reused.','自动依次尝试 Deezer → 网易云 → Beatport → Apple Music → SoundCloud。指定音源时仅使用该服务；已有缓存会复用。','自動依序嘗試 Deezer → 網易雲 → Beatport → Apple Music → SoundCloud。指定音源時僅使用該服務；已有快取會重用。','Automático prueba Deezer → NetEase → Beatport → Apple Music → SoundCloud. Al elegir un servicio, se usa exclusivamente. Se reutilizan las pistas en caché.'],
 spotifyAuto:['Auto','自动','自動','Automático'],
 stemsTarget:['Stems processing','Stems 分轨方式','Stems 分軌方式','Procesamiento de Stems'],
-stemsTargetHint:['Auto tries Server → LAN Computer → On Deck. LAN Computer or Server falls back to On Deck if unavailable.','自动依次尝试服务器 → 局域网电脑 → 本机分轨；选择局域网电脑或服务器且不可用时自动回退到本机分轨。','自動依序嘗試伺服器 → 區域網路電腦 → 本機分軌；選擇區域網路電腦或伺服器且不可用時自動退回本機分軌。','Automático prueba Servidor → Ordenador LAN → En reproductor. Si el ordenador LAN o el servidor no están disponibles, vuelve a procesarse en el reproductor.'],
+stemsTargetHint:['Official (Engine) uses Engine’s signed processor on supported 64-bit models and falls back to Auto on 32-bit models. Auto tries Server → LAN Computer → On Deck. LAN Computer or Server falls back to On Deck if unavailable.','官方引擎在支持的 64 位机型上使用 Engine 签名处理器，在 32 位机型上回退到自动模式。自动依次尝试服务器 → 局域网电脑 → 本机分轨；局域网电脑或服务器不可用时回退到本机分轨。','官方引擎在支援的 64 位元機型上使用 Engine 簽名處理器，在 32 位元機型上退回自動模式。自動依序嘗試伺服器 → 區域網路電腦 → 本機分軌；區域網路電腦或伺服器不可用時退回本機分軌。','Oficial (Engine) usa el procesador firmado de Engine en modelos de 64 bits compatibles y cambia a Automático en modelos de 32 bits. Automático prueba Servidor → Ordenador LAN → En reproductor. Si no están disponibles, vuelve al procesamiento en el reproductor.'],
+stemsTargetOfficial:['Official (Engine)','官方引擎','官方引擎','Oficial (Engine)'],
 stemsTargetAuto:['Auto','自动','自動','Automático'],
 stemsTargetLan:['LAN Computer','局域网电脑','區域網路電腦','Ordenador LAN'],
 stemsTargetServer:['Server','服务器','伺服器','Servidor'],
@@ -269,6 +297,28 @@ tlLoad:['Refresh recorded sets','刷新已记录的演出','重新整理已記�
 tlSet:['Recorded set','已记录的演出','已記錄的演出','Sesión grabada'],
 tlEmpty:['No recorded sets','没有已记录的演出','沒有已記錄的演出','No hay sesiones grabadas'],
 tlText:['Download text','下载文本','下載文字','Descargar texto'],
+histTitle:['Remote play history','远程播放历史','遠端播放歷史','Historial de reproducción remota'],
+histHint:['Tracks played from Remote Library, StageLinQ, network and local decks are kept in a bounded on-device log.','Remote Library、StageLinQ、网络和本地碟机播放的曲目会保存在设备上的限量日志中。','Remote Library、StageLinQ、網路與本機碟機播放的曲目會保存在裝置上的限量記錄中。','Las pistas reproducidas desde Remote Library, StageLinQ, red y decks locales se guardan en un registro limitado del dispositivo.'],
+histLoad:['Refresh history','刷新历史','重新整理歷史','Actualizar historial'],
+histText:['Text','文本','文字','Texto'],
+histCsv:['CSV','CSV','CSV','CSV'],
+histM3u:['M3U','M3U','M3U','M3U'],
+histClear:['Clear history','清除历史','清除歷史','Borrar historial'],
+histEmpty:['No remote plays recorded','没有远程播放记录','沒有遠端播放記錄','No hay reproducciones remotas'],
+prepareTitle:['Prepare list','准备列表','準備清單','Lista de preparación'],
+prepareHint:['Keep removable-drive tracks ready for one-tap Remote Load.','保存可移动磁盘曲目以便一键 Remote Load。','保存可移動磁碟曲目以便一鍵 Remote Load。','Guarda pistas de unidades extraíbles para Remote Load con un toque.'],
+preparePath:['Track path or URI','曲目路径或 URI','曲目路徑或 URI','Ruta o URI de la pista'],
+prepareDrive:['Drive (optional)','磁盘（可选）','磁碟（選填）','Unidad (opcional)'],
+prepareArtist:['Artist (optional)','艺术家（可选）','演出者（選填）','Artista (opcional)'],
+prepareTrackTitle:['Title (optional)','标题（可选）','標題（選填）','Título (opcional)'],
+prepareDeck:['Load to deck','加载到碟机','載入至碟機','Cargar en deck'],
+prepareAdd:['Add','添加','加入','Añadir'],
+prepareClear:['Clear list','清除列表','清除清單','Borrar lista'],
+prepareLoad:['Load','加载','載入','Cargar'],
+prepareRemove:['Remove','移除','移除','Quitar'],
+prepareUp:['Up','上移','上移','Subir'],
+prepareDown:['Down','下移','下移','Bajar'],
+prepareLoaded:['Remote Load request sent','已发送 Remote Load 请求','已傳送 Remote Load 請求','Solicitud de Remote Load enviada'],
 verboseLog:['Verbose logging','详细日志','詳細日誌','Registro detallado'],
 verboseLogSub:['Off by default. Engine will restart; playback will stop.','默认关闭。Engine 会重启，播放会中断。','預設關閉。Engine 會重新啟動，播放會中斷。','Desactivado por defecto. Engine se reiniciará; la reproducción se detendrá.'],
 downloadLogs:['Download logs','下载日志','下載日誌','Descargar registros'],
@@ -342,11 +392,28 @@ sSdHighSpeed:['Experimental: faster SD card reading (about 2x). Turn off if the 
 sdHighSpeedPending:['Applies at next start or SD insert','将在下次启动或重新插入 SD 卡时生效','將在下次啟動或重新插入 SD 卡時生效','Se aplicará al próximo inicio o al insertar la tarjeta SD'],
 tDriveProtect:['Drive Removal Protection','设备拔出保护','儲存裝置拔除保護','Protección al extraer unidad'],
 sDriveProtect:['Keeps playing fully cached local tracks (up to 150 MiB, preserving /data headroom) on pull or Eject anyway; off restores factory behavior','在热拔或点击强行弹出后继续播放已完整缓存的本机曲目（上限 150 MiB 并保留 /data 空间余量）；关闭则恢复原厂行为','在熱拔或點選強制退出後繼續播放已完整快取的本機曲目（上限 150 MiB 並保留 /data 空間餘量）；關閉則恢復原廠行為','Mantiene en reproducción las pistas locales ya copiadas en caché (hasta 150 MiB conservando margen en /data) al desconectar o expulsar; desactivado vuelve al comportamiento de fábrica'],
+tColorFxSlot:['Color FX button','Color FX 触发按键','Color FX 觸發按鍵','Botón Color FX'],
+sColorFxSlot:['Which Sweep FX button plays Color FX: All or one button play the global style below; Per Sweep FX gives each button its own style; None stays stock','哪个滤波效果按键播放 Color FX：全部或单个按键播放下方的全局风格；按滤波效果按键 = 每个按键各用自己的风格；None 保持原厂直通','哪個濾波效果按鍵播放 Color FX：全部或單一按鍵播放下方的全域風格；依濾波效果按鍵 = 每個按鍵各用自己的風格；None 保持原廠直通','Qué botón Sweep FX toca Color FX: Todos o un botón tocan el estilo global de abajo; Por botón Sweep FX da a cada botón su propio estilo; None queda de fábrica'],
+tColorFx:['Global Color FX style','全局 Color FX 风格','全域 Color FX 風格','Estilo Color FX global'],
+sColorFx:['What each channel FILTER knob plays on the Color FX button above (all-in-ones); not used with Per Sweep FX, kept for later','各通道 FILTER 旋钮在上方触发按键上播放的效果（一体机）；按滤波效果按键时不使用，但会保留','各通道 FILTER 旋鈕在上方觸發按鍵上播放的效果（一體機）；依濾波效果按鍵時不使用，但會保留','Lo que toca el knob FILTER de cada canal en el botón Color FX de arriba (equipos todo en uno); sin uso con Por botón Sweep FX, se conserva'],
+tColorFxFilter:['Color FX: Filter button','Color FX：Filter 键','Color FX：Filter 鍵','Color FX: botón Filter'],
+tColorFxNoise:['Color FX: Noise button','Color FX：Noise 键','Color FX：Noise 鍵','Color FX: botón Noise'],
+tColorFxEcho:['Color FX: Echo button','Color FX：Echo 键','Color FX：Echo 鍵','Color FX: botón Echo'],
+tColorFxWash:['Color FX: Wash button','Color FX：Wash 键','Color FX：Wash 鍵','Color FX: botón Wash'],
+tColorFxReverb:['Color FX: Reverb button','Color FX：Reverb 键','Color FX：Reverb 鍵','Color FX: botón Reverb'],
+sColorFxSweep:['With Color FX button = Per Sweep FX: the style this button plays (Off keeps it stock)','Color FX 触发按键为“按滤波效果按键”时：此按键播放的风格（关 = 保持原厂）','Color FX 觸發按鍵為「依濾波效果按鍵」時：此按鍵播放的風格（關 = 保持原廠）','Con Botón Color FX = Por botón Sweep FX: el estilo que toca este botón (Desactivado lo deja de fábrica)'],
+cfxOff:['Off','关','關','Desactivado'],
+cfxAll:['All','全部','全部','Todos'],
+cfxPerSweep:['Per Sweep FX','按滤波效果按键','依濾波效果按鍵','Por botón Sweep FX'],
 tFxTimeMode:['PX delay time mode','先锋效果延时模式 (PX)','先鋒效果延遲模式 (PX)','Modo de tiempo de delay PX'],
 sFxTimeMode:['Spiral / Pitch Echo / Dub Echo only: default timing or 10–4000 ms; stock FX stay in beats','仅作用于 Spiral / Pitch Echo / Dub Echo（默认或 10–4000 ms）；原厂效果仍按节拍同步','僅作用於 Spiral / Pitch Echo / Dub Echo（預設或 10–4000 ms）；原廠效果仍依節拍同步','Solo Spiral / Pitch Echo / Dub Echo: tiempo predeterminado o 10–4000 ms; los FX originales siguen en beats'],
 fxBeats:['Default (Off)','默认（关闭）','預設（關閉）','Predeterminado (desactivado)'],
 tPitchBendBeatJump:['Pitch Bend → Beat Jump','Pitch Bend 按键改为 Beat Jump','Pitch Bend 按鍵改為 Beat Jump','Pitch Bend → Beat Jump'],
 sPitchBendBeatJump:['Mixstream: - / + pitch-bend buttons trigger Beat Jump back/forward (Shift keeps Speed Range)','Mixstream：- / + 推音按键改为前后 Beat Jump（按住 Shift 仍调速度范围）','Mixstream：- / + 推音按鍵改為前後 Beat Jump（按住 Shift 仍調速度範圍）','Mixstream: los botones - / + de pitch bend hacen Beat Jump atrás/adelante (Shift mantiene Speed Range)'],
+tFineTempoMode:['Fine Tempo Mode','精细速度模式','精細速度模式','Modo de tempo fino'],
+sFineTempoMode:['Press - and + pitch-bend buttons together to lock current tempo as base and scale the fader to Fine Tempo Range after returning to 0','同时按下 - 和 + 推音按键，将当前速度锁定为基准，推子归零后按精细速度范围微调','同時按下 - 和 + 推音按鍵，將目前速度鎖定為基準，推桿歸零後依精細速度範圍微調','Pulsa juntos los botones - y + de pitch bend para fijar el tempo actual como base y escalar el fader al rango fino tras volver a 0'],
+tFineTempoRange:['Fine Tempo Range','精细速度范围','精細速度範圍','Rango de tempo fino'],
+sFineTempoRange:['Pitch fader range used while Fine Tempo Mode is active','精细速度模式启用时速度推子的调节范围','精細速度模式啟用時速度推桿的調節範圍','Rango del fader de pitch mientras el modo de tempo fino está activo'],
 tRestoreBpm:['Restore BPM on Sync Off','关闭 Sync 时恢复原 BPM','關閉 Sync 時還原原 BPM','Restaurar BPM al apagar Sync'],
 sRestoreBpm:['Only with the pitch fader at the centre: when Sync is turned off and the pitch fader is at (or within 1 % of) its centre, the deck returns to the track\'s original BPM; a moved fader keeps the synced tempo. While synced, the centre (0 %) LED shows when the fader is there','仅在推子居中时生效：关闭 Sync 时，如果速度推子在中间（或离中间 1 % 以内），碟机回到曲目的原始 BPM；推子不在中间则保持同步后的速度。同步期间，推子在这个范围内时中间（0 %）指示灯亮','僅在推桿置中時生效：關閉 Sync 時，如果速度推桿在中間（或離中間 1 % 以內），碟機回到曲目的原始 BPM；推桿不在中間則維持同步後的速度。同步期間，推桿在這個範圍內時中間（0 %）指示燈亮','Solo con el fader de pitch en el centro: al apagar Sync con el fader de pitch en el centro (o a menos del 1 %), el deck vuelve al BPM original de la pista; con el fader movido mantiene el tempo sincronizado. Con Sync activo, el LED central (0 %) se enciende cuando el fader está ahí'],
 tMixstreamFx1:['FX slot 1 (Echo key)','FX 槽位 1（Echo 键）','FX 槽位 1（Echo 鍵）','Ranura FX 1 (tecla Echo)'],
@@ -478,6 +545,8 @@ noAccount:['No account yet: pick a service above','还没有账号：先点上�
 guestShort:['guest','访客','訪客','invitado'],
 needLogin:['needs login','待登录','待登入','requiere iniciar sesión'],
 chooseAccount:['Choose an account first','先选择账号','先選擇帳號','Elige primero una cuenta'],
+cloudGoogle:['Google Drive','Google 云端硬盘','Google 雲端硬碟','Google Drive'],
+cloudOne:['OneDrive','OneDrive','OneDrive','OneDrive'],
 scanPhone:['Scan with your phone. For Spotify, tap “Browse playlists” after logging in.','请用手机扫码；Spotify 登录后点“浏览歌单”。','請用手機掃碼；Spotify 登入後點「瀏覽歌單」。','Escanea con el teléfono. En Spotify, toca «Ver listas» después de iniciar sesión.'],
 deckQr:['Log in to {0} on the deck: Settings → Services → Streaming → {0}, then scan the QR code on its screen.','请在碟机上登录 {0}：设置 → 服务 → 流媒体 → {0}，用手机扫屏幕上的二维码。','請在碟機上登入 {0}：設定 → 服務 → 串流 → {0}，用手機掃螢幕上的 QR Code。','Inicia sesión en {0} desde el deck: Ajustes → Servicios → Streaming → {0} y escanea el código QR de su pantalla.'],
 tidalHint:['TIDAL logs in on the deck with Engine’s own TIDAL login.','TIDAL 在碟机上用 Engine 自带的 TIDAL 登录。','TIDAL 在碟機上用 Engine 內建的 TIDAL 登入。','TIDAL inicia sesión en el deck con el inicio de sesión de TIDAL propio de Engine.'],
@@ -639,6 +708,12 @@ bcEncFailed:['the AAC encoder stopped','AAC 编码器停止了','AAC 編碼器�
 bcScAuth:['the Shoutcast server refused the password (or stream ID)','Shoutcast 服务器拒绝了密码（或流 ID）','Shoutcast 伺服器拒絕了密碼（或串流 ID）','el servidor Shoutcast rechazó la contraseña (o el ID del stream)'],
 bcUrl:['Server, e.g. http://stream.example.com:8000','推流地址，如 http://stream.example.com:8000','推流位址，如 http://stream.example.com:8000','Servidor, p. ej. http://stream.example.com:8000'],
 rbWbNone:['All cues on this stick are already up to date ({0} checked).','该 U 盘上的 Cue 均已最新（已检查 {0} 首）。','該隨身碟上的 Cue 皆已是最新（已檢查 {0} 首）。','Todos los cues del USB ya están al día ({0} revisadas).'],
+hfd_stagelinq_wlan:['SC LIVE 4: StageLinQ (now playing for apps and lighting) also over WLAN; the deck has no wired port. Off: StageLinQ only through a USB network adapter.','SC LIVE 4：StageLinQ（供应用和灯光读取正在播放）也可经 WLAN 使用；本机没有有线网口。关闭后只能经 USB 网卡使用 StageLinQ。','SC LIVE 4：StageLinQ（供應用程式與燈光讀取正在播放）也可經 WLAN 使用；本機沒有有線網路孔。關閉後只能經 USB 網路卡使用 StageLinQ。','SC LIVE 4: StageLinQ (lo que suena para apps e iluminación) también por WLAN; el deck no tiene puerto de red. Desactivado: StageLinQ solo con un adaptador de red USB.'],
+tStagelinqTimeout:['StageLinQ timeout','StageLinQ 超时','StageLinQ 逾時','Tiempo de espera de StageLinQ'],
+sStagelinqTimeout:['SC LIVE 4 on WLAN: how long a StageLinQ app (now playing for apps and lighting) may stay silent before the deck drops it. 5 s is stock; longer rides out short WLAN stalls. Applies when Engine restarts.','SC LIVE 4 使用 WLAN 时：StageLinQ 应用（供应用和灯光读取正在播放）多久没有消息后会被碟机断开。5 秒为原厂设置；更长可避免 WLAN 短暂卡顿导致断开。Engine 重启后生效。','SC LIVE 4 使用 WLAN 時：StageLinQ 應用程式（供應用程式與燈光讀取正在播放）多久沒有訊息後會被碟機中斷。5 秒為原廠設定；更長可避免 WLAN 短暫停頓導致中斷。Engine 重新啟動後生效。','SC LIVE 4 por WLAN: cuánto tiempo puede una app de StageLinQ (lo que suena para apps e iluminación) estar en silencio antes de que el deck la desconecte. 5 s es el valor original; más tiempo evita cortes por pausas breves del WLAN. Se aplica al reiniciar Engine.'],
+hfd_stagelinq_timeout:['SC LIVE 4: StageLinQ apps stay connected for the StageLinQ timeout chosen under Library, network & system (10, 15, 20 or 30 s instead of 5 s), so short WLAN stalls on the deck no longer drop them. Off: always 5 s (stock).','SC LIVE 4：StageLinQ 应用按「曲库、网络与系统」中选择的 StageLinQ 超时保持连接（10、15、20 或 30 秒，而非 5 秒），碟机 WLAN 短暂卡顿时不再断开。关闭后始终为 5 秒（原厂）。','SC LIVE 4：StageLinQ 應用程式依「曲庫、網路與系統」中選擇的 StageLinQ 逾時保持連線（10、15、20 或 30 秒，而非 5 秒），碟機 WLAN 短暫停頓時不再中斷。關閉後始終為 5 秒（原廠）。','SC LIVE 4: las apps de StageLinQ siguen conectadas durante el tiempo de espera de StageLinQ elegido en Biblioteca, red y sistema (10, 15, 20 o 30 s en lugar de 5 s), así que las pausas breves del WLAN ya no las desconectan. Desactivado: siempre 5 s (original).'],
+tAIGrid:['AI Beatgrid','AI 节拍网格','AI 節拍網格','Beatgrid con IA'],
+sAIGrid:['Tracks EngineX downloads or streams get an AI-analysed BPM, a bar-aligned grid and, for live recordings, a fluid grid; locked grids are never changed','EngineX 下载或串流导入的曲目用 AI 分析 BPM、按小节对齐的节拍网格，现场录音用流动网格；已锁定的网格不会被改动','EngineX 下載或串流匯入的曲目用 AI 分析 BPM、按小節對齊的節拍網格，現場錄音用流動網格；已鎖定的網格不會被改動','Las pistas que EngineX descarga o transmite reciben BPM analizado con IA, una cuadrícula alineada al compás y, en grabaciones en vivo, una cuadrícula fluida; las cuadrículas bloqueadas nunca se cambian'],
 rbWbDjaySkipped:['Skipped: djay Pro OneLibrary cue write-back is disabled to protect existing djay cues (read-only playback is supported).','已跳过：为保护 djay 原有 Cue，已暂停对 djay Pro OneLibrary U 盘写回 Cue（仍可正常读取与播放）。','已略過：為保護 djay 原有 Cue，已暫停對 djay Pro OneLibrary 隨身碟寫回 Cue（仍可正常讀取與播放）。','Omitido: la escritura de cues en USB OneLibrary de djay Pro está desactivada para proteger los cues existentes de djay (la lectura y reproducción siguen funcionando).']
 };
 const LANGS=['en','zh-Hans','zh-Hant','es'];
@@ -693,17 +768,30 @@ let lastTracklists=[],lastTracklistUnavailable=[];
 function renderTracklists(){const sel=$('tracklistSet'),keep=sel.value;sel.replaceChildren();for(const set of lastTracklists){const o=document.createElement('option');o.value=new URLSearchParams({drive:set.drive,id:set.id}).toString();o.textContent=set.drive+' · '+(set.title||set.id)+(set.startTime?' · '+set.startTime:'');sel.append(o)}if(!lastTracklists.length){const o=document.createElement('option');o.value='';o.dataset.i18n='tlEmpty';o.textContent=t('tlEmpty');sel.append(o)}else if([...sel.options].some(o=>o.value===keep))sel.value=keep;sel.disabled=$('tracklistTxt').disabled=$('tracklistCsv').disabled=!lastTracklists.length;$('tracklistState').textContent=lastTracklistUnavailable.length?t('tlReadError',lastTracklistUnavailable.join(', ')):''}
 async function showTracklists(){const v=await api('tracklists');lastTracklists=v.sets;lastTracklistUnavailable=v.unavailable;renderTracklists()}
 function downloadTracklist(format){if(lastTracklists.length)location.href='/api/tracklists/export?'+$('tracklistSet').value+'&format='+format}
+let lastHistory=[],prepareItems=[];
+function renderHistory(){const box=$('historyRows');box.replaceChildren();if(!lastHistory.length){const e=document.createElement('small');e.dataset.i18n='histEmpty';e.textContent=t('histEmpty');box.append(e);return}for(const p of lastHistory.slice().reverse()){const e=document.createElement('div');e.className='row';e.textContent=(p.artist||'')+' - '+p.title+' · '+new Date(p.startedMs).toLocaleString();box.append(e)}}
+async function showHistory(){const v=await api('history');lastHistory=v.plays||[];renderHistory()}
+function downloadHistory(format){location.href='/api/history?format='+format}
+async function clearHistory(){await api('history',{method:'DELETE'});lastHistory=[];renderHistory()}
+function renderPrepare(){const box=$('prepareRows');box.replaceChildren();for(let i=0;i<prepareItems.length;i++){const p=prepareItems[i],row=document.createElement('div');row.className='row';const label=document.createElement('span');label.textContent=(p.artist?p.artist+' - ':'')+(p.title||p.path);row.append(label);for(const [key,fn] of [['prepareUp',()=>movePrepare(p.id,Math.max(0,i-1))],['prepareDown',()=>movePrepare(p.id,Math.min(prepareItems.length-1,i+1))],['prepareLoad',()=>loadPrepare(p.id)],['prepareRemove',()=>removePrepare(p.id)]]){const b=document.createElement('button');b.className='btn';b.dataset.i18n=key;b.textContent=t(key);b.onclick=()=>action(fn);row.append(b)}box.append(row)}}
+async function showPrepare(){const v=await api('prepare');prepareItems=v.items||[];renderPrepare()}
+async function addPrepare(){const path=$('preparePath').value.trim();if(!path)throw Error(t('preparePath'));const p=await post('prepare',{path,drive:$('prepareDrive').value.trim(),artist:$('prepareArtist').value.trim(),title:$('prepareTitle').value.trim()});prepareItems.push(p);for(const id of ['preparePath','prepareDrive','prepareArtist','prepareTitle'])$(id).value='';renderPrepare()}
+async function clearPrepare(){await api('prepare',{method:'DELETE'});prepareItems=[];renderPrepare()}
+async function removePrepare(id){await api('prepare/'+encodeURIComponent(id),{method:'DELETE'});await showPrepare()}
+async function movePrepare(id,index){await api('prepare/'+encodeURIComponent(id),{method:'PATCH',body:JSON.stringify({index})});await showPrepare()}
+async function loadPrepare(id){await post('prepare/'+encodeURIComponent(id)+'/load',{deck:Number($('prepareDeck').value)});$('prepareState').textContent=t('prepareLoaded')}
 function renderSessions(){const selected=current;$('sessions').replaceChildren();for(const s of sessions){const o=document.createElement('option');o.value=s.id;o.textContent=s.provider+' · '+(s.guest?t('guestShort'):t('owner'))+(s.ready?' ✓':' · '+t('needLogin'));$('sessions').append(o)}if(!sessions.length){const o=document.createElement('option');o.value='';o.textContent=t('noAccount');o.disabled=true;o.selected=true;$('sessions').append(o)}current=sessions.some(s=>s.id===selected)?selected:(sessions[0]?.id||'');if(current)$('sessions').value=current;for(const b of document.querySelectorAll('[data-provider]'))b.classList.toggle('ok',sessions.some(s=>s.provider===b.dataset.provider&&s.ready))}
 async function refreshSessions(){sessions=await api('sessions');renderSessions()}
 $('sessions').onchange=()=>{current=$('sessions').value;$('rows').replaceChildren();redrawList=null};
 async function beginLogin(id){
  const q=await post('sessions/'+id+'/login');loginSession=id;clearInterval(qrTimer);
  const session=sessions.find(s=>s.id===id);
- if(session?.provider==='netease')qrTimer=setInterval(()=>action(checkLogin),2500);
+ $('cloudUserCode').textContent=q.userCode||'';
+ if(['netease','googledrive','onedrive'].includes(session?.provider))qrTimer=setInterval(()=>action(checkLogin),2500);
  $('login').style.display='block';$('qr').src='/api/sessions/'+id+'/qr';$('auth').href=q.url;
  $('check').hidden=session?.provider!=='netease';$('loginStatus').textContent=t('scanPhone');
 }
-const consoleLogin=['netease','spotify'],names={soundcloud:'SoundCloud',beatport:'Beatport',applemusic:'Apple Music'};
+const consoleLogin=['netease','spotify','googledrive','onedrive'],names={soundcloud:'SoundCloud',beatport:'Beatport',applemusic:'Apple Music'};
 for(const b of document.querySelectorAll('[data-provider]'))b.onclick=()=>action(async()=>{
  const s=await post('sessions',{provider:b.dataset.provider,guest:$('guest').checked,userId:$('user').value.trim()});
  current=s.id;await refreshSessions();
@@ -764,9 +852,20 @@ for(let i=1;i<=4;i++){
  for(const n of MIXSTREAM_FX){const o=document.createElement('option');o.value=o.textContent=n;$('mixstreamFx'+i).append(o)}
  for(const [v,k] of PAD_MODES){const o=document.createElement('option');o.value=v;o.dataset.i18n=k;o.textContent=t(k);$('padModeSlot'+i).append(o)}
 }
-const toggleKeys=['upfaderEcho','masterLimiter','autoGain','jogInvertLeft','jogInvertRight','omniSource','prolinkShare','sdHighSpeed','driveProtect'];
+// Color FX: Color FX Button (color_fx_slot=: All, Per Sweep FX, one button), the global style (pioneer_fx=) and with
+// Per Sweep FX a style per Sweep FX button (pioneer_fx_<type>=), in the deck's order.
+const CFX_STYLES=[['spiral','Spiral'],['pitch_echo','Pitch Echo'],['slip_roll','Slip Roll'],['dub_echo','Dub Echo'],['space','Space'],['filter','Filter']];
+const CFX_TYPES=['Filter','Noise','Echo','Wash','Reverb'],CFX_IDS=['colorFxSlot','pioneerFx',...CFX_TYPES.map(n=>'pioneerFx'+n)];
+const CFX_DEFAULT_TYPES=['Filter','Noise','Echo','Wash'];
+// Sweep FX buttons per model (official manuals; Echo = stock Dub Echo): the PRIME 4 G2 has no Echo, SYSTEM ONE and G2 have Reverb, PRIME GO / GO+ Filter and Wash only, PRIME 2 the Filter knob only.
+const CFX_BOARD_TYPES={PRIME4:CFX_DEFAULT_TYPES,PRIME4PLUS:CFX_DEFAULT_TYPES,SCLIVE4:CFX_DEFAULT_TYPES,SCLIVE2:CFX_DEFAULT_TYPES,PRIME4G2:['Filter','Noise','Wash','Reverb'],SYSTEMONE:['Filter','Noise','Echo','Wash','Reverb'],PRIMEGO:['Filter','Wash'],PRIMEGOPLUS:['Filter','Wash'],PRIME2:['Filter']};
+function cfxOpt(sel,v,text,key){const o=document.createElement('option');o.value=v;if(key){o.dataset.i18n=key;o.textContent=t(key)}else o.textContent=text;sel.append(o)}
+cfxOpt($('colorFxSlot'),'all','','cfxAll');cfxOpt($('colorFxSlot'),'per_sweep','','cfxPerSweep');for(const n of CFX_TYPES)cfxOpt($('colorFxSlot'),n.toLowerCase(),n);
+for(const id of ['pioneerFx',...CFX_TYPES.map(n=>'pioneerFx'+n)]){cfxOpt($(id),'off','','cfxOff');for(const [v,l] of CFX_STYLES)cfxOpt($(id),v,l)}
+const toggleKeys=['upfaderEcho','masterLimiter','autoGain','aiBeatgrid','jogInvertLeft','jogInvertRight','omniSource','prolinkShare','sdHighSpeed','driveProtect'];
 let lastHttps=null;
 function showUI(v){lastUI=v;
+ for(const name of ['googledrive','onedrive'])document.querySelector('[data-provider="'+name+'"]').style.display=(v.cloudAvailable||[]).includes(name)?'':'none';
  const httpsOn=!!v.consoleHttps;
  const link=$('consoleHttpsLink');
  if(httpsOn){const h=location.hostname.includes(':')&&!location.hostname.startsWith('[')?'['+location.hostname+']':location.hostname;const u='https://'+h+':'+(v.httpsPort||8443);link.href=u;link.textContent=u;link.hidden=false}else{link.hidden=true;link.removeAttribute('href');link.textContent=''}
@@ -777,7 +876,7 @@ function showUI(v){lastUI=v;
  for(const e of document.querySelectorAll('[data-toggle]'))e.checked=!!v[e.dataset.toggle];
  const tg=k=>document.querySelector('[data-toggle="'+k+'"]');
  setVal('spotifySource',v.spotifySource||'auto');
- setVal('stemsTarget',v.stemsTarget||'auto');
+ setVal('stemsTarget',v.stemsTarget||'official');
  setVal('rbLibraryView',v.rbLibraryView||'folders');
  const caps=v.capabilities||{},off=Array.isArray(v.featuresOff)?v.featuresOff:[];
  $('stemsTarget').closest('.setting').hidden=caps.remoteStems===false;
@@ -796,15 +895,30 @@ function showUI(v){lastUI=v;
  jRight.closest('.setting').hidden=!hasDualJog;
  const isMixstream=!!caps.beatJumpPads;
  tg('pitchBendBeatJump').closest('.setting').hidden=!isMixstream;
+ tg('fineTempoMode').closest('.setting').hidden=!isMixstream;
+ $('fineTempoRange').closest('.setting').hidden=!isMixstream;
+ setVal('fineTempoRange',String(v.fineTempoRange||4));
  const fxList=Array.isArray(v.mixstreamFx)&&v.mixstreamFx.length===4?v.mixstreamFx:['Echo','Flanger','Delay','Phaser'];
  for(let i=1;i<=4;i++){const el=$('mixstreamFx'+i);el.closest('.setting').hidden=!isMixstream;el.value=fxList[i-1]||'Echo'}
  $('deckBarAction').closest('.setting').hidden=!isMixstream;setVal('deckBarAction',v.deckBarAction||'slip');
  const padSlots=Array.isArray(v.padModeSlots)&&v.padModeSlots.length===4?v.padModeSlots:['Default','Default','Default','Default'];
  for(let i=1;i<=4;i++)setVal('padModeSlot'+i,padSlots[i-1]||'Default');
+ // Color FX rows only where the hook installed the channel knobs (its ready marker), and only for the Sweep FX buttons this
+ // model has (CFX_BOARD_TYPES; a saved color_fx_slot of a missing button still shows). Per Sweep FX: the global style is
+ // disabled and shows Off (its saved value is kept), the per-button rows are enabled only then.
+ const cfxOn=!!v.colorFxAvailable&&!off.includes('dsp-guards'),cfxTypes=CFX_BOARD_TYPES[v.board]||CFX_DEFAULT_TYPES,perSweep=v.colorFxSlot==='per_sweep';
+ for(const id of CFX_IDS)$(id).closest('.setting').hidden=!cfxOn||(id.startsWith('pioneerFx')&&id.length>9&&!cfxTypes.includes(id.slice(9)));
+ for(const n of CFX_TYPES){const o=$('colorFxSlot').querySelector('option[value="'+n.toLowerCase()+'"]'),has=cfxTypes.includes(n);o.hidden=o.disabled=!has}
+ setVal('colorFxSlot',v.colorFxSlot||'all');
+ $('pioneerFx').disabled=perSweep;setVal('pioneerFx',perSweep?'off':(v.pioneerFx||'off'));
+ for(const n of CFX_TYPES){$('pioneerFx'+n).disabled=!perSweep;setVal('pioneerFx'+n,v['pioneerFx'+n]||'off')}
  const sdEl=tg('sdHighSpeed');
  sdEl.closest('.setting').hidden=caps.sdHighSpeed===false;
  tg('driveProtect').closest('.setting').hidden=off.includes('drive-protect');
  why(sdEl,v.sdHighSpeedPending?t('sdHighSpeedPending'):'');
+ const sltEl=$('stagelinqTimeout');
+ sltEl.closest('.setting').hidden=!caps.stagelinqTimeout||off.includes('stagelinq-timeout');
+ if(document.activeElement!==sltEl)sltEl.value=String(v.stagelinqTimeout||5);
  if(document.activeElement!==$('rbxShare'))$('rbxShare').value=v.rekordboxShare||'';
  why(tg('prolinkShare'),v.prolinkShare&&!v.prolinkExportActive?t('waitRbUsb'):'');
  const segs={quality:v.quality,lang:v.language,fxTimeMode:v.fxTimeMode||'beats'};
@@ -819,9 +933,12 @@ $('bootRetry').onclick=()=>action(async()=>{if(!confirm(t('restartAsk')))return;
 async function showBootStatus(){try{const r=await fetch('/boot-status',{cache:'no-store'});if(!r.ok)return;const v=await r.json();$('bootFallback').hidden=!v.fallback;$('bootFallback').textContent=t(v.driveAvailable?'bootFallbackSaved':v.reportSaved?'bootFallbackNoDrive':'bootFallbackNoReport')}catch{}}
 showBootStatus();setInterval(showBootStatus,5000);
 for(const e of document.querySelectorAll('[data-toggle]'))e.onchange=async()=>{const restart=e.dataset.toggle==='verboseLog';if(restart&&!confirm(t('restartAsk'))){e.checked=!e.checked;return}e.disabled=true;try{why(e);showUI(await post('ui?'+e.dataset.toggle+'='+(e.checked?1:0)+(restart?'&restart=1':'')))}catch(err){e.checked=!e.checked;why(e,err.message)}finally{e.disabled=false}};
+$('stagelinqTimeout').onchange=()=>action(async()=>{let q='stagelinqTimeout='+$('stagelinqTimeout').value;if(confirm(t('restartAsk')))q+='&restart=1';showUI(await post('ui?'+q))});
 for(let i=1;i<=4;i++){const el=$('mixstreamFx'+i);el.onchange=()=>action(async()=>showUI(await post('ui?mixstreamFx'+i+'='+encodeURIComponent(el.value))))}
 for(let i=1;i<=4;i++){const el=$('padModeSlot'+i);el.onchange=()=>action(async()=>showUI(await post('ui?padModeSlot'+i+'='+encodeURIComponent(el.value))))}
+for(const id of CFX_IDS)$(id).onchange=()=>action(async()=>showUI(await post('ui?'+id+'='+encodeURIComponent($(id).value))));
 $('deckBarAction').onchange=()=>action(async()=>showUI(await post('ui?deckBarAction='+encodeURIComponent($('deckBarAction').value))))
+$('fineTempoRange').onchange=()=>action(async()=>showUI(await post('ui?fineTempoRange='+encodeURIComponent($('fineTempoRange').value))))
 for(const key of ['phonoA','phonoB']){$(key).onchange=()=>{const el=$(key),prev=(lastUI&&lastUI[key])||'line',next=el.value;if(prev==='line'&&next!=='line'&&!confirm(t('phonoEnableAsk'))){el.value=prev;return}if(prev!=='line'&&next==='line'&&!confirm(t('phonoDisableAsk'))){el.value=prev;return}action(async()=>{try{showUI(await post('ui?'+key+'='+encodeURIComponent(next)))}catch(err){el.value=prev;throw err}})}}
 for(const g of document.querySelectorAll('[data-seg]'))for(const b of g.querySelectorAll('button'))b.onclick=()=>action(async()=>{let q=g.dataset.seg+'='+b.dataset.v;if(g.dataset.seg==='lang'){if(!confirm(t('restartAsk')))return;q+='&restart=1'}showUI(await post('ui?'+q))});
 const kinds={internal:'kInternal',hd:'kHd',sd:'kSd',usb:'kUsb',drive:'kDrive'},gb=n=>(n/2**30).toFixed(1),DROP_RESERVE=256*1024*1024,DROP_EXTS=['.mp3','.flac','.wav','.aiff','.aif','.m4a','.aac','.ogg','.opus'];
@@ -897,5 +1014,5 @@ function renderXruns(v){lastXruns=v;const el=$('audioXrunsVal');if(!el||!v)retur
 async function showXruns(){renderXruns(await api('audio-xruns'))}
 $('refreshXruns').onclick=()=>action(showXruns);
 applyLang();renderSessions();renderDrives();renderTracklists();
-action(async()=>{const v=await api('ui');if(!localStorage.getItem('enginex-console-lang')&&LANGS.includes(v.language))setLang(v.language,false,true);showUI(v);await showDrives();await showRelay();await showTunnel().catch(()=>{});await showSpotify();await showAppleMusic();await showBt().catch(()=>{});await showBpm();await showNAS();await showBroadcast();await showTailscale().catch(()=>{});await showSSH().catch(()=>{});await showHF().catch(()=>{});await showGen2().catch(()=>{});await showMods().catch(()=>{});await refreshSessions();await showXruns().catch(()=>{});await jobs()});setInterval(()=>{jobs().catch(()=>{})},2000);
+action(async()=>{const v=await api('ui');if(!localStorage.getItem('enginex-console-lang')&&LANGS.includes(v.language))setLang(v.language,false,true);showUI(v);await showDrives();await showRelay();await showTunnel().catch(()=>{});await showSpotify();await showAppleMusic();await showBt().catch(()=>{});await showBpm();await showNAS();await showBroadcast();await showTailscale().catch(()=>{});await showSSH().catch(()=>{});await showHF().catch(()=>{});await showGen2().catch(()=>{});await showMods().catch(()=>{});await refreshSessions();await showHistory().catch(()=>{});await showPrepare().catch(()=>{});await showXruns().catch(()=>{});await jobs()});setInterval(()=>{jobs().catch(()=>{})},2000);
 </script></html>

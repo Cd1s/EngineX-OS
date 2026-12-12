@@ -1,3 +1,5 @@
+//go:build !officialhelper
+
 // Read-only feedback from MaestroDMX over its MCP endpoint. OSC stays the only
 // way the helper changes anything on Maestro; this file only lists shows and
 // reports what is playing, so the panel can confirm a request and name shows.
@@ -178,6 +180,12 @@ func (c *mcpClient) close() {
 
 // call runs a read-only tool and decodes the JSON text it returns.
 func (c *mcpClient) call(ctx context.Context, name string, args map[string]any, out any) error {
+	// This controller connection provides feedback only.
+	switch name {
+	case "get_show_list", "get_fixture_groups", "get_show", "get_playback_state", "get_brightness", "triggers_get_state":
+	default:
+		return fmt.Errorf("unsupported Maestro feedback tool %q", name)
+	}
 	if args == nil {
 		args = map[string]any{}
 	}

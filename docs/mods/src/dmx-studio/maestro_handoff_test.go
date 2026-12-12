@@ -1,3 +1,5 @@
+//go:build !officialhelper
+
 package dmxstudio
 
 import (
@@ -24,6 +26,8 @@ func handoffSender(t *testing.T) (*maestro, *net.UDPConn, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(m.stop)
+	t.Cleanup(m.close)
+
 	m.catalog = maestroCatalog{Reachable: true, Selected: "previous", Shows: []catalogShow{{ID: handoffShow, Cues: 2, firstCueTimed: true}}}
 	return m, rx, dir
 }
@@ -62,6 +66,8 @@ func TestHandoffFastFirstCue(t *testing.T) {
 	m.catalog.Playing = &catalogPlaying{ShowID: handoffShow, Index: 2, Status: "playing"}
 	m.catalogAt = now.Add(time.Second)
 	m.tick(m.catalogAt)
+	waitMaestroState(t, m)
+
 	m.tick(now.Add(11 * time.Second))
 	if m.takeoverError != "" {
 		t.Fatal("correct show playing cue 2; reported:", m.takeoverError)
@@ -120,6 +126,7 @@ func TestHandoffOneUnavailableUnselectedShow(t *testing.T) {
 
 func TestFavoriteShowsAreLocalToController(t *testing.T) {
 	m, rx, dir := handoffSender(t)
+	t.Cleanup(m.close)
 	key := m.cfg.controllerKey()
 	req := map[string]any{"control": "favorite", "controller": key, "showId": handoffShow, "on": true}
 	for i := 0; i < 2; i++ {
@@ -134,6 +141,7 @@ func TestFavoriteShowsAreLocalToController(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(m.close)
 	if !slices.Equal(m.favorites[key], []string{handoffShow}) {
 		t.Fatal("favorite missing or duplicated after restart")
 	}
@@ -141,13 +149,13 @@ func TestFavoriteShowsAreLocalToController(t *testing.T) {
 		t.Fatal("favorites leaked to another controller")
 	}
 	m.catalog = maestroCatalog{Reachable: true, Shows: []catalogShow{{ID: handoffShow}}}
-	if err = m.liveAction(req); err == nil {
+	if err = m.action("maestroLive", req, dir); err == nil {
 		t.Fatal("stale controller accepted")
 	}
 	m.cfg.Host = "127.0.0.1"
 	m.cfg.Port = rx.LocalAddr().(*net.UDPAddr).Port
 	req["on"] = false
-	if err = m.liveAction(req); err != nil {
+	if err = m.action("maestroLive", req, dir); err != nil {
 		t.Fatal(err)
 	}
 	reopened, err := newMaestro(dir)

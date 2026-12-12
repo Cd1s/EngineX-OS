@@ -14,9 +14,7 @@ QtObject {
     readonly property var decks: status.decks || []
     // Read-only feedback from Maestro's MCP endpoint (empty when off or unreachable).
     readonly property var catalog: status.catalog || ({})
-    // Brightness per fixture group (scaled on Maestro's Stage) and the global level sent over OSC.
     readonly property var dim: status.dim || ({})
-    readonly property var dimGroups: dim.groups || []
     readonly property var follow: status.deckFollow || null
     readonly property var playingDeck: decks.filter(function(d) { return d.sourceId === status.source })[0] || null
     readonly property bool linked: !!catalog.reachable
@@ -120,13 +118,7 @@ QtObject {
         configure({shows: routes})
         return ""
     }
-    function dimSet(zone, percent) {
-        command({action: "maestroDim", zone: zone, percent: Math.max(10, Math.min(100, Math.round(percent)))})
-    }
     function globalSet(percent) {
         command({action: "maestroGlobal", percent: Math.max(10, Math.min(100, Math.round(percent)))})
-    }
-    function refreshGroups() {
-        command({action: "maestroDimRead"})
     }
 }

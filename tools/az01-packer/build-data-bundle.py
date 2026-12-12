@@ -116,7 +116,7 @@ reclaim_rebuildable() {
         reap_path tree "$rs_p"
     done
     if [ -d "$rs_d/Stream" ] && [ ! -L "$rs_d/Stream" ] && ! is_mounted "$rs_d/Stream"; then
-        ls -tr "$rs_d/Stream" 2>/dev/null | grep -E '^((netease-|soundcloud-|beatport-)?[0-9]+[.](flac|mp3|mp4)|spotify-[A-Za-z0-9]+[.](ogg|flac|mp3|mp4)|applemusic-(i[.])?[A-Za-z0-9]+[.]flac|nas-[0-9a-f]{64}[.][^/]*|subsonic-[A-Za-z0-9_-]*[.][^/]*)$' |
+        ls -tr "$rs_d/Stream" 2>/dev/null | grep -E '^((netease-|soundcloud-|beatport-)?[0-9]+[.](flac|mp3|mp4)|spotify-[A-Za-z0-9]+[.](ogg|flac|mp3|mp4)|applemusic-(i[.])?[A-Za-z0-9]+[.]flac|cloud-[0-9a-f]{64}[.](flac|mp3|ogg|m4a|aac|wav|aif|aiff|alac)|nas-[0-9a-f]{64}[.][^/]*|subsonic-[A-Za-z0-9_-]*[.][^/]*)$' |
             while IFS= read -r rs_n; do reap_path file "$rs_d/Stream/$rs_n"; done || :
     fi
     if [ -d "$rs_d/logs" ] && [ ! -L "$rs_d/logs" ]; then
@@ -172,7 +172,8 @@ swap_undo() {
         fi
         rm -rf "$su_old"
     fi
-    rm -rf "$dest/.install-done"
+    rm -rf "$dest/.install-done" "$dest/.boot-loader"
+    rm -f "$dest/.base-upgrade-pending" "$dest/.base-upgrade-pending.new"
 }"""
 
 BOOT_ACTIVATE = r'''#!/bin/sh
@@ -232,6 +233,22 @@ if [ "$#" = 0 ] && [ -d "$dest/.install-old" ] && [ ! -L "$dest/.install-old" ];
     swap_undo
     [ ! -f "$bundle_dir/boot-activate.sh" ] || exec sh "$bundle_dir/boot-activate.sh"
     exit 0
+fi
+# Keep the previous generation until the stock base upgrade is confirmed at boot. If the updater
+# failed, or power was lost before it ran, the new bundle must not stay committed on the old base.
+if [ "$#" = 0 ] && [ -f "$dest/.base-upgrade-pending" ] &&
+    [ -d "$dest/.install-done" ] && [ ! -L "$dest/.install-done" ]; then
+    bu_rc=0
+    bu_diag=$("$bin_dir/enginex-suite" base-upgrade --check 2>&1) || bu_rc=$?
+    if [ "$bu_rc" -eq 10 ]; then
+        rm -f "$dest/.base-upgrade-pending"
+        rm -rf "$dest/.install-done" "$dest/.boot-loader"
+    else
+        mv "$dest/.install-done" "$dest/.install-old"
+        swap_undo
+        [ ! -f "$bundle_dir/boot-activate.sh" ] || exec sh "$bundle_dir/boot-activate.sh"
+        exit 0
+    fi
 fi
 @MIGRATE_IF_DEFAULT@
 # The guard belongs to this invocation; daemons it starts must take their own lock later.
@@ -963,17 +980,24 @@ case " $boards" in *" inmusic,"*)
     base_upgrade_img=${ENGINEX_BASE_UPGRADE_IMG:-/data/az01-update.img}
     if [ -z "${ENGINEX_SKIP_BASE_UPGRADE:-}" ] && { [ "$dest" = /data/enginex ] || [ -n "${ENGINEX_BASE_UPGRADE_TEST:-}" ]; }; then
         bu_rc=0
-        "$src/bin/enginex-suite" base-upgrade --check >/dev/null 2>&1 || bu_rc=$?
-        if [ "$bu_rc" -eq 0 ]; then
+        bu_diag=$("$src/bin/enginex-suite" base-upgrade --check 2>&1) || bu_rc=$?
+        case "$bu_rc" in
+        0)
             need_base_upgrade=1
             if [ -d "$dest" ] && [ ! -L "$dest" ] && [ "$(avail_kib "$dest")" -lt 655360 ]; then
                 reclaim_rebuildable "$dest" "$src"
             fi
             "$src/bin/enginex-suite" base-upgrade --stage "$base_upgrade_img"
-        fi
+            ;;
+        10|11) : ;;
+        *)
+            echo "cannot identify the stock Engine OS base (base-upgrade --check exited $bu_rc): ${bu_diag:-no diagnostic}" >&2
+            exit 1
+            ;;
+        esac
     fi ;;
 esac
-for path in "$dest" "$dest/bundle" "$dest/ui" "$dest/ui/packs" "$dest/ui/icons" "$dest/.install-old" "$dest/.install-done"; do
+for path in "$dest" "$dest/bundle" "$dest/ui" "$dest/ui/packs" "$dest/ui/icons" "$dest/.install-old" "$dest/.install-done" "$dest/.boot-loader" "$dest/.base-upgrade-pending" "$dest/.base-upgrade-pending.new"; do
     [ ! -L "$path" ] || { echo "refusing symlink: $path" >&2; exit 1; }
 done
 mkdir -p "$dest/ui"
@@ -1009,20 +1033,38 @@ if [ -f "$alsa_file" ]; then
 else
     : > "$old/files/alsa.absent"
 fi
+# Mark the base upgrade before moving the old generation. A power cut at the commit-to-flash
+# boundary leaves this record and .install-done for the next boot to verify or undo.
+if [ -n "${need_base_upgrade:-}" ]; then
+    printf '5.4.0\n%s\n' "$base_upgrade_img" > "$dest/.base-upgrade-pending.new"
+    mv "$dest/.base-upgrade-pending.new" "$dest/.base-upgrade-pending"
+fi
+# Keep an independent ALSA boot loader reachable across the bundle swap (#397), so an
+# interruption between moving the old bundle out and moving the new one in can still roll back.
+loader="$dest/.boot-loader"
+mkdir -p "$loader" "$alsa_dest"
+cp lib/libengine-ui-hook.so "$loader/.libengine-ui-hook.so.new"
+mv "$loader/.libengine-ui-hook.so.new" "$loader/libengine-ui-hook.so"
+sed "s|lib \"[^\"]*/bundle/lib/libengine-ui-hook\\.so\"|lib \"$loader/libengine-ui-hook.so\"|" 99-enginex.conf > "$alsa_dest/.99-enginex.conf.new"
+mv "$alsa_dest/.99-enginex.conf.new" "$alsa_file"
 for part in bundle ui/packs ui/icons; do
     [ -d "$stage/$part" ] || continue
     if [ -e "$dest/$part" ]; then mv "$dest/$part" "$old/$part"; else : > "$old/$part.absent"; fi
     mv "$stage/$part" "$dest/$part"
 done
-mkdir -p "$alsa_dest"
 cp 99-enginex.conf "$alsa_dest/.99-enginex.conf.new"
 mv "$alsa_dest/.99-enginex.conf.new" "$alsa_file"
 # Same-version repairs preserve fallback. A newly installed version gets one try.
 if [ "$(cat "$dest/ui/.pack-version" 2>/dev/null)" != "$(cat version.txt)" ]; then
+    rm -rf "$dest/ui/mods-overlay"
     rm -f "$dest/ui/safe-mode" "$dest/ui/mods-quarantined" "$dest/ui/boot-count" "$dest/ui/boot-token" "$dest/ui/boot-ready" \
         "$dest/ui/last-crash" "$dest/ui/boot-failures" "$dest/ui/boot-window" "$dest/ui/boot-progress" "$dest/ui/boot-stage" "$dest/ui/boot-report-latest"
 fi
-if [ -z "${ENGINEX_CUSTOM:-}" ]; then
+rm -rf "$dest/ui/qml-cache"
+rm -f "$dest/ui/fx-selector.request" "$dest/ui/fx-selector.ack" "$dest/ui/.rgb-prune-fp" "$dest/ui/.mp3-guard-fp"
+if [ -n "${ENGINEX_ENGINE_DATA_DIR:-}" ]; then
+    rm -rf "$ENGINEX_ENGINE_DATA_DIR/.cache/qml"
+elif [ -z "${ENGINEX_CUSTOM:-}" ]; then
     rm -rf "/data/AppDataUser/AIR Music Technology/Engine/.cache/qml"
 fi
 cp version.txt "$dest/ui/.pack-version"
@@ -1032,7 +1074,9 @@ cp version.txt "$dest/version.txt"
 printf '1\n' > "$dest/gen2-unlocked"
 mv "$old" "$dest/.install-done"  # commit: from here the new generation stays
 trap 'rm -rf "$stage"' 0
-rm -rf "$dest/.install-done"
+if [ -z "${need_base_upgrade:-}" ]; then
+    rm -rf "$dest/.install-done" "$dest/.boot-loader"
+fi
 [ "$alsa_file" = "$alsa_dest/99-enginex.conf" ] || mv "$alsa_file" "$alsa_dest/99-enginex.conf"
 rm -f "$alsa_dest/$legacy_alsa"
 @MIGRATE_IF_DEFAULT@
@@ -1043,7 +1087,8 @@ if [ -n "${need_base_upgrade:-}" ]; then
     az_bin=${ENGINEX_AZ01_UPDATE:-/usr/sbin/az01-update}
     echo "EngineX OS $(cat version.txt): applying official Engine OS 5.4.0 base update..." >&2
     if ! env -u LD_PRELOAD "$az_bin" --file "$base_upgrade_img"; then
-        rm -f "$base_upgrade_img" "$base_upgrade_img.part"
+        mv "$dest/.install-done" "$dest/.install-old"
+        swap_undo
         echo "official Engine OS 5.4.0 base update failed; EngineX $(cat version.txt) will activate once official 5.4.0 is installed" >&2
         exit 1
     fi
@@ -1112,7 +1157,7 @@ if [ -z "${ENGINEX_CUSTOM:-}" ] && [ -e /run/enginex-engine-script ]; then
     ! mountpoint -q /usr/Engine/Scripts/engine || umount /usr/Engine/Scripts/engine || :
     rm -f /run/enginex-engine-script
 fi
-rm -rf "$dest/bundle"
+rm -rf "$dest/bundle" "$dest/.boot-loader"
 if [ -z "${ENGINEX_CUSTOM:-}" ]; then
     if command -v systemctl >/dev/null 2>&1 && systemctl is-active basic.target >/dev/null 2>&1; then
         # enginex-deemixd: the unit's name before 5.3.0.5 (#234), still loaded until a reboot after an update.

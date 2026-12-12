@@ -39,6 +39,7 @@ static void report(const char *path, unsigned frames, unsigned ms,
  * on common allocation, locking, I/O and waiting APIs, including unused paths.
  * This is a source check, not interposition on libc or vendor callees. */
 #include "live_tap.h"
+#include "tap4.h"
 #pragma GCC poison malloc calloc realloc free aligned_alloc posix_memalign
 #pragma GCC poison pthread_mutex_lock pthread_mutex_trylock pthread_rwlock_rdlock pthread_rwlock_wrlock
 #pragma GCC poison pthread_cond_wait pthread_cond_timedwait pthread_join sem_wait sem_timedwait
@@ -48,6 +49,7 @@ static void report(const char *path, unsigned frames, unsigned ms,
 #include "master_limiter.h"
 #include "phono_output.h"
 #include "pioneer_fx.h"
+#include "color_fx_route.h" /* cfx_type_style: once per channel-knob block in hook_cfx_process */
 
 /* Match the hook's maxima for master output and selector effects. Large buffers and
  * delay state live in BSS, never in an audio-thread stack frame. */
@@ -57,6 +59,8 @@ static struct sc_gain gain[PAIRS];
 static struct sc_lim limiter[PAIRS];
 static struct sc_pfx_instance selector;
 static struct sc_tap tap;
+static struct sc_tap4_shm tap4;
+static int32_t capture_samples[MAX_FRAMES * 2];
 static struct sc_phono_state phono_st;
 static int32_t phono_in[MAX_FRAMES * 4], phono_out[MAX_FRAMES * 4];
 static unsigned char gate[0x300];
@@ -96,16 +100,25 @@ static void master_block(unsigned frames)
         sc_lim_planar(&limiter[p], l, r, frames);
     }
     sc_tap_push(&tap, samples[0][0], samples[0][1], frames);
+    float *t4_out[4] = {samples[0][0], samples[0][1], samples[1][0], samples[1][1]};
+    sc_tap4_push(&tap4, 4, t4_out, frames);
+    /* Exercise the same interleaved capture conversion used by the ALSA hook,
+     * including source-rate publication for a capture/master handoff. */
+    if (sc_tap_capture_has_signal(capture_samples, frames, 8u, SC_PHONO_FMT_S32_LE))
+        sc_tap_push_capture_rate(&tap, capture_samples, frames, 8u, SC_PHONO_FMT_S32_LE, 48000u);
 }
 
 int main(void)
 {
     resident(limiter, sizeof limiter); resident(&selector, sizeof selector);
     resident(&tap, sizeof tap);
+    resident(&tap4, sizeof tap4);
     resident(&phono_st, sizeof phono_st);
     resident(phono_in, sizeof phono_in);
     resident(phono_out, sizeof phono_out);
     tap.on = 1;
+    tap4.armed = 1;
+    for (unsigned i = 0; i < MAX_FRAMES * 2u; i++) capture_samples[i] = (i & 1u) ? -100000000 : 100000000;
     for (unsigned i = 0; i < MAX_FRAMES * 4u; ++i)
         phono_in[i] = ((int32_t)(0.3 * sinf((float)i * 0.031f) * 2147483647.5)) | 1;
     const unsigned sizes[] = {64, 128, 256, 450, 512, 1024, 4096, MAX_FRAMES};

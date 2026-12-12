@@ -593,6 +593,40 @@ class DataBundleTest(unittest.TestCase):
         for path, data in keep.items():
             self.assertEqual(path.read_bytes(), data, str(path))
 
+    def test_install_upgrade_clears_stale_qml_cache_markers_and_version_upgrade_mods_overlay(self):
+        dest, engine, alsa = self.tmp / 'custom', self.tmp / 'engine', self.tmp / 'alsa'
+        src_old = self.extract(self.build(version='5.3.0.5', out='v530'))
+        env = {**self.env, 'ENGINEX_CUSTOM': str(dest), 'ENGINEX_ALSA_OVERLAY': str(alsa),
+               'ENGINEX_ENGINE_DATA_DIR': str(engine)}
+        subprocess.run(['sh', str(src_old / 'install.sh')], env=env, capture_output=True, text=True, check=True)
+
+        for p in (dest / 'ui/qml-cache/stale.qmlc', engine / '.cache/qml/old.qmlc',
+                  dest / 'ui/mods-overlay/OldMod.qml', dest / 'ui/fx-selector.request',
+                  dest / 'ui/fx-selector.ack', dest / 'ui/.rgb-prune-fp', dest / 'ui/.mp3-guard-fp',
+                  dest / 'ui/settings.conf', dest / 'ui-scale.env', dest / 'mods/m/mod.json',
+                  dest / 'authorized_keys'):
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b'seed-' + p.name.encode())
+
+        ui_new = self.ui_tar({'packs/a/Main.qml': b'Item { property int v: 2 }', 'icons/x.svg': b'<svg/>'}, name='packs540.tar.gz')
+        src_new = self.extract(self.build(version='5.4.0.1', out='v540', ui_packs=ui_new))
+        subprocess.run(['sh', str(src_new / 'install.sh')], env=env, capture_output=True, text=True, check=True)
+
+        for stale in (dest / 'ui/qml-cache', engine / '.cache/qml', dest / 'ui/mods-overlay',
+                      dest / 'ui/fx-selector.request', dest / 'ui/fx-selector.ack',
+                      dest / 'ui/.rgb-prune-fp', dest / 'ui/.mp3-guard-fp'):
+            self.assertFalse(stale.exists(), f'{stale} must be cleared on version upgrade (#421)')
+        for keep_path in (dest / 'ui/settings.conf', dest / 'ui-scale.env', dest / 'mods/m/mod.json', dest / 'authorized_keys'):
+            self.assertEqual(keep_path.read_bytes(), b'seed-' + keep_path.name.encode(), str(keep_path))
+
+        # Same-version reinstall clears qml-cache while preserving mods-overlay.
+        for p in (dest / 'ui/qml-cache/stale.qmlc', dest / 'ui/mods-overlay/Compat.qml'):
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b'compat')
+        subprocess.run(['sh', str(src_new / 'install.sh')], env=env, capture_output=True, text=True, check=True)
+        self.assertFalse((dest / 'ui/qml-cache').exists())
+        self.assertTrue((dest / 'ui/mods-overlay/Compat.qml').exists())
+
     def test_uninstall_keeps_packs_installed_by_someone_else(self):
         src = self.extract(self.build())
         dest = self.tmp / 'custom'
@@ -921,6 +955,116 @@ exec REAL "$@"
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assert_generation_a(dest, alsa)
         self.assertEqual(mark.read_text().strip(), str(dest / 'bundle/boot-activate.sh'))
+
+    def test_boot_undoes_an_install_cut_off_mid_bundle_swap(self):
+        """#397: a power cut after moving the old bundle to .install-old and before moving the new
+        bundle into place must still leave the ALSA boot loader able to roll back to generation A."""
+        import re
+        import time
+        if not shutil.which('gcc'):
+            self.skipTest('gcc not available')
+        alsa_stock = Path('/usr/share/alsa/alsa.conf')
+        if not alsa_stock.exists():
+            self.skipTest('alsa.conf not available')
+        real_hook = self.tmp / 'libengine-ui-hook.so'
+        ui_mod = Path(__file__).resolve().parents[2] / 'tools/ui-mod'
+        build_res = subprocess.run(
+            ['sh', 'build.sh'],
+            cwd=str(ui_mod),
+            env={**os.environ, 'CROSS': '', 'OUT': str(real_hook)},
+            capture_output=True, text=True,
+        )
+        self.assertEqual(build_res.returncode, 0, build_res.stderr)
+
+        engine_bin = self.tmp / 'Engine'
+        engine_c = self.tmp / 'engine_probe.c'
+        engine_c.write_text(
+            '#include <dlfcn.h>\n'
+            'int main(void) {\n'
+            '    void *h = dlopen("libasound.so.2", RTLD_NOW);\n'
+            '    if (!h) return 2;\n'
+            '    int (*pcm_open)(void **, const char *, int, int) = dlsym(h, "snd_pcm_open");\n'
+            '    int (*pcm_close)(void *) = dlsym(h, "snd_pcm_close");\n'
+            '    if (!pcm_open) return 3;\n'
+            '    void *pcm = 0;\n'
+            '    int rc = pcm_open(&pcm, "null", 0, 0);\n'
+            '    if (rc == 0 && pcm && pcm_close) pcm_close(pcm);\n'
+            '    return rc == 0 ? 0 : 4;\n'
+            '}\n'
+        )
+        cc_res = subprocess.run(['gcc', str(engine_c), '-ldl', '-o', str(engine_bin)], capture_output=True, text=True)
+        self.assertEqual(cc_res.returncode, 0, cc_res.stderr)
+
+        dest, alsa = self.tmp / 'gen397', self.tmp / 'gen397-alsa'
+
+        def unpack(result):
+            shutil.rmtree(self.tmp / 'x', ignore_errors=True)
+            self.extract(result)
+            return next((self.tmp / 'x').iterdir())
+
+        suite64 = self.tmp / 'suite64'
+        suite64.write_bytes(fake_elf(bdb.EM_AARCH64, b'suite'))
+        a = self.build('a397', prefix='PRIME4G2', suite=suite64, hook=real_hook)
+        self.sh(unpack(a) / 'install.sh', dest, alsa_dest=alsa)
+
+        b = self.build('b397', version='5.3.0.2', prefix='PRIME4G2', suite=suite64, hook=real_hook,
+                       ui_packs=self.ui_tar({'packs/a/Main.qml': b'Item { B }'}, 'b.tar.gz'))
+        shims = self.tmp / 'mv-shim-397'
+        shims.mkdir(exist_ok=True)
+        (shims / 'mv').write_text(
+            '#!/bin/sh\n'
+            'case "$1" in */.bundle.*/bundle) kill -9 $PPID; exit 1 ;; esac\n'
+            f'exec {shutil.which("mv")} "$@"\n'
+        )
+        (shims / 'mv').chmod(0o755)
+        env = {**self.env, 'ENGINEX_CUSTOM': str(dest), 'ENGINEX_ALSA_OVERLAY': str(alsa),
+               'PATH': f"{shims}:{self.env['PATH']}"}
+        res = subprocess.run(['sh', str(unpack(b) / 'install.sh')], env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, -9, res.stderr)
+        self.assertFalse((dest / 'bundle').exists())
+        self.assertTrue((dest / '.install-old/bundle').is_dir())
+
+        conf_text = (alsa / '99-enginex.conf').read_text()
+        m = re.search(r'lib\s+"([^"]+)"', conf_text)
+        self.assertIsNotNone(m, conf_text)
+        self.assertTrue(Path(m.group(1)).is_file(), f'ALSA hook library missing: {m.group(1)}')
+
+        run_dir = self.tmp / 'run397'
+        (run_dir / 'systemd/system').mkdir(parents=True)
+        done_mark = run_dir / 'boot-done'
+        old_activate = dest / '.install-old/bundle/boot-activate.sh'
+        old_activate.write_text(
+            old_activate.read_text().replace('/run/', f'{run_dir}/')
+            + f'\n: > "{done_mark}"\n'
+        )
+
+        alsa_cfg = self.tmp / 'alsa397.conf'
+        alsa_cfg.write_text(f'{alsa_stock.read_text()}\n<{alsa / "99-enginex.conf"}>\n')
+
+        boot_env = {
+            **self.env,
+            'HOST_COMMAND_LOG': str(self.tmp / 'boot-host-commands.log'),
+            'ALSA_CONFIG_PATH': str(alsa_cfg),
+            'ENGINEX_CUSTOM': str(dest),
+            'ENGINEX_ALSA_OVERLAY': str(alsa),
+            'ENGINEX_RUN_DIR': str(run_dir),
+            'ENGINEX_PID1_COMM': str(self.pid1_systemd()),
+            'ENGINEX_STREAMING_ACCOUNTS': str(self.tmp / 'StreamingAccounts.json'),
+            'ENGINEX_PRODUCT_CODE_FILE': str(self.tmp / 'product-code'),
+            'ENGINEX_TIMESYNC_LIB_DIR': str(self.tmp / 'no-lib'),
+        }
+        eng = subprocess.run([str(engine_bin)], env=boot_env, capture_output=True, text=True)
+        self.assertEqual(eng.returncode, 0, eng.stderr)
+
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if done_mark.exists() and not (dest / '.install-old').exists() and (dest / 'bundle/version.txt').exists():
+                break
+            time.sleep(0.05)
+
+        self.assertTrue(done_mark.exists(), 'background boot-activate.sh did not finish')
+        self.assert_generation_a(dest, alsa)
+        self.assertFalse((dest / '.boot-loader').exists())
 
     def migrate(self, legacy_files, new_files=None):
         """Run the bundle's install.sh with /data pointed at a scratch dir."""
@@ -1381,7 +1525,7 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         compat = self.tmp / 'compat-sclive4'
         compat.write_bytes(b'inmusic,jp21\0')
         engine = self.tmp / 'Engine-arm'
-        engine.write_bytes(b'\x7fELF' + b'\0' * 14 + bytes([40]) + b'\0' * 64)
+        engine.write_bytes(fake_elf(bdb.EM_ARM, b'engine'))
 
         # Seed a prior 5.3.0.5 installation.
         (dest / 'bundle').mkdir(parents=True)
@@ -1438,6 +1582,143 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         self.assertEqual((dest / 'version.txt').read_text().strip(), '5.3.0.1.1')
         self.assertTrue(az_log.exists())
         self.assertEqual(az_log.read_text().strip(), f'LD= ARGS=--file {staged_img}')
+
+    def test_gen2_base_check_error_fails_closed_before_swap(self):
+        """#398: an unreadable stock BuildID must stop before replacing the working bundle."""
+        root = self.tmp / 'base-check-error'
+        dest = root / 'deck'
+        (dest / 'bundle').mkdir(parents=True)
+        (dest / 'version.txt').write_text('5.3.0.5\n')
+        compat = self.tmp / 'compat-check-error'
+        compat.write_bytes(b'inmusic,jp21\0')
+        engine = self.tmp / 'Engine-check-error'
+        engine.write_bytes(fake_elf(bdb.EM_ARM, b'engine'))
+        calls = root / 'calls.log'
+        az_log = root / 'az.log'
+        az_fake = root / 'fake-az01-update'
+        az_fake.write_text('#!/bin/sh\nprintf "called\n" >> ' + str(az_log) + '\nexit 9\n')
+        az_fake.chmod(0o755)
+        src = self.extract(self.build(out='base-check-error-src', prefix='SCLIVE4'))
+        suite = src / 'bin/enginex-suite'
+        suite.write_text(
+            '#!/bin/sh\n'
+            '#abcdefg(\n'
+            'printf "%s\\n" "$*" >> ' + str(calls) + '\n'
+            'if [ "$1" = base-upgrade ] && [ "$2" = --check ]; then echo "cannot read Engine BuildID" >&2; exit 1; fi\n'
+            'exit 0\n'
+        )
+        suite.chmod(0o755)
+        digest = hashlib.sha256(suite.read_bytes()).hexdigest()
+        (src / 'SHA256SUMS').write_text('\n'.join(
+            digest + '  bin/enginex-suite' if line.endswith('  bin/enginex-suite') else line
+            for line in (src / 'SHA256SUMS').read_text().splitlines()
+        ) + '\n')
+        env = {
+            **self.env, 'ENGINEX_COMPATIBLE': str(compat), 'ENGINEX_SYSTEM_ELF': str(engine),
+            'ENGINEX_CUSTOM': str(dest), 'ENGINEX_ALSA_OVERLAY': str(root / 'alsa'),
+            'ENGINEX_BASE_UPGRADE_TEST': '1', 'ENGINEX_BASE_UPGRADE_IMG': str(root / 'az01-update.img'),
+            'ENGINEX_AZ01_UPDATE': str(az_fake),
+        }
+        res = subprocess.run(['sh', str(src / 'install.sh')], env=env, capture_output=True, text=True)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('cannot identify the stock Engine OS base', res.stderr)
+        self.assertIn('cannot read Engine BuildID', res.stderr)
+        self.assertEqual((dest / 'version.txt').read_text().strip(), '5.3.0.5')
+        self.assertFalse(az_log.exists())
+        self.assertFalse((root / 'az01-update.img').exists())
+
+    def test_gen2_base_flash_failure_rolls_back_and_keeps_staged_image(self):
+        """#396: a stock flash error restores the old generation and leaves the verified image for retry."""
+        root = self.tmp / 'base-flash-error'
+        dest = root / 'deck'
+        (dest / 'bundle').mkdir(parents=True)
+        (dest / 'version.txt').write_text('5.3.0.5\n')
+        compat = self.tmp / 'compat-flash-error'
+        compat.write_bytes(b'inmusic,jp21\0')
+        engine = self.tmp / 'Engine-flash-error'
+        engine.write_bytes(fake_elf(bdb.EM_ARM, b'engine'))
+        calls = root / 'calls.log'
+        az_log = root / 'az.log'
+        az_fake = root / 'fake-az01-update'
+        az_fake.write_text(
+            '#!/bin/sh\nprintf "LD=%s ARGS=%s\\n" "${LD_PRELOAD:-}" "$*" >> ' + str(az_log) + '\n'
+            'exit 9\n'
+        )
+        az_fake.chmod(0o755)
+        staged_img = root / 'az01-update.img'
+        src = self.extract(self.build(out='base-flash-error-src', prefix='SCLIVE4'))
+        suite = src / 'bin/enginex-suite'
+        suite.write_text(
+            '#!/bin/sh\n'
+            '#abcdefg(\n'
+            'printf "%s\\n" "$*" >> ' + str(calls) + '\n'
+            'if [ "$1" = base-upgrade ] && [ "$2" = --check ]; then exit 0; fi\n'
+            'if [ "$1" = base-upgrade ] && [ "$2" = --stage ]; then printf OFFICIAL540 > "$3"; exit 0; fi\n'
+            'exit 0\n'
+        )
+        suite.chmod(0o755)
+        digest = hashlib.sha256(suite.read_bytes()).hexdigest()
+        (src / 'SHA256SUMS').write_text('\n'.join(
+            digest + '  bin/enginex-suite' if line.endswith('  bin/enginex-suite') else line
+            for line in (src / 'SHA256SUMS').read_text().splitlines()
+        ) + '\n')
+        env = {
+            **self.env, 'ENGINEX_COMPATIBLE': str(compat), 'ENGINEX_SYSTEM_ELF': str(engine),
+            'ENGINEX_CUSTOM': str(dest), 'ENGINEX_ALSA_OVERLAY': str(root / 'alsa'),
+            'ENGINEX_BASE_UPGRADE_TEST': '1', 'ENGINEX_BASE_UPGRADE_IMG': str(staged_img),
+            'ENGINEX_AZ01_UPDATE': str(az_fake), 'LD_PRELOAD': '/fake/hook.so',
+        }
+        res = subprocess.run(['sh', str(src / 'install.sh')], env=env, capture_output=True, text=True)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertEqual((dest / 'version.txt').read_text().strip(), '5.3.0.5')
+        self.assertTrue((dest / 'bundle').is_dir())
+        self.assertTrue(staged_img.exists())
+        self.assertNotIn('.base-upgrade-pending', '\n'.join(p.name for p in dest.iterdir()))
+        self.assertIn('LD= ARGS=--file', az_log.read_text())
+
+    def test_gen2_base_flash_boundary_recovers_on_boot(self):
+        """#396: power loss after the bundle commit leaves a pending record that boot can undo."""
+        root = self.tmp / 'base-flash-cut'
+        dest = root / 'deck'
+        (dest / 'bundle').mkdir(parents=True)
+        (dest / 'version.txt').write_text('5.3.0.5\n')
+        compat = self.tmp / 'compat-flash-cut'
+        compat.write_bytes(b'inmusic,jp21\0')
+        engine = self.tmp / 'Engine-flash-cut'
+        engine.write_bytes(fake_elf(bdb.EM_ARM, b'engine'))
+        az_fake = root / 'fake-az01-update'
+        az_fake.write_text('#!/bin/sh\nkill -KILL "$PPID"\n')
+        az_fake.chmod(0o755)
+        staged_img = root / 'az01-update.img'
+        src = self.extract(self.build(out='base-flash-cut-src', prefix='SCLIVE4'))
+        suite = src / 'bin/enginex-suite'
+        suite.write_text(
+            '#!/bin/sh\n'
+            '#abcdefg(\n'
+            'if [ "$1" = base-upgrade ] && [ "$2" = --check ]; then exit 0; fi\n'
+            'if [ "$1" = base-upgrade ] && [ "$2" = --stage ]; then printf OFFICIAL540 > "$3"; exit 0; fi\n'
+            'exit 0\n'
+        )
+        suite.chmod(0o755)
+        digest = hashlib.sha256(suite.read_bytes()).hexdigest()
+        (src / 'SHA256SUMS').write_text('\n'.join(
+            digest + '  bin/enginex-suite' if line.endswith('  bin/enginex-suite') else line
+            for line in (src / 'SHA256SUMS').read_text().splitlines()
+        ) + '\n')
+        env = {
+            **self.env, 'ENGINEX_COMPATIBLE': str(compat), 'ENGINEX_SYSTEM_ELF': str(engine),
+            'ENGINEX_CUSTOM': str(dest), 'ENGINEX_ALSA_OVERLAY': str(root / 'alsa'),
+            'ENGINEX_BASE_UPGRADE_TEST': '1', 'ENGINEX_BASE_UPGRADE_IMG': str(staged_img),
+            'ENGINEX_AZ01_UPDATE': str(az_fake),
+        }
+        res = subprocess.run(['sh', str(src / 'install.sh')], env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, -9, res.stderr)
+        self.assertEqual((dest / 'version.txt').read_text().strip(), '5.3.0.1.1')
+        boot_env = {**env, 'ENGINEX_ENGINE_BIN': str(engine)}
+        res = subprocess.run(['sh', str(dest / 'bundle/boot-activate.sh')], env=boot_env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual((dest / 'version.txt').read_text().strip(), '5.3.0.5')
+        self.assertTrue(staged_img.exists())
 
     def pid1_systemd(self):
         comm = self.tmp / 'pid1-comm'

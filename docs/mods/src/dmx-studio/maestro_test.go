@@ -1,3 +1,5 @@
+//go:build !officialhelper
+
 package dmxstudio
 
 import (

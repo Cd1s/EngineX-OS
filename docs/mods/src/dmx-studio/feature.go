@@ -80,14 +80,18 @@ func New(env modkit.Env) (modkit.Feature, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = f.maestro.loadPlans(env.ModDir, env.State); err != nil {
-		f.maestro.planError = "Trackplannen konden niet worden geladen: " + err.Error()
+	if hasMaestro {
+		if err = f.maestro.loadPlans(env.ModDir, env.State); err != nil {
+			f.maestro.planError = "Trackplannen konden niet worden geladen: " + err.Error()
+		}
 	}
 	f.looping = true
 	go f.loop()
 	go f.clockLoop()
-	f.maestro.done = make(chan struct{})
-	go f.maestro.run(f.stop)
+	if hasMaestro {
+		f.maestro.done = make(chan struct{})
+		go f.maestro.run(f.stop)
+	}
 	f.syncMIDIClock(false)
 	return f, nil
 }
@@ -113,10 +117,12 @@ func NewFeature(state string) (*Feature, error) {
 		lastExternalClock: -1e9,
 		openMIDISink:      openALSAMIDISink,
 	}
-	var err error
-	f.maestro, err = newMaestro(state)
-	if err != nil {
-		return nil, err
+	if hasMaestro {
+		var err error
+		f.maestro, err = newMaestro(state)
+		if err != nil {
+			return nil, err
+		}
 	}
 	show := filepath.Join(state, "show.json")
 	if _, err := os.Stat(show); err == nil {
@@ -509,12 +515,16 @@ func (f *Feature) statusLocked() map[string]any {
 	for k, v := range f.Config {
 		config[k] = v
 	}
-	return map[string]any{"config": config, "profiles": Profiles, "running": f.Running, "error": f.Error, "frames": frames,
-		"maestro": f.maestro.status(), "clock": f.clockStatusLocked(f.now())}
+	status := map[string]any{"config": config, "profiles": Profiles, "running": f.Running, "error": f.Error, "frames": frames,
+		"clock": f.clockStatusLocked(f.now())}
+	if hasMaestro {
+		status["maestro"] = f.maestro.status()
+	}
+	return status
 }
 
 func (f *Feature) Action(req map[string]any) (any, error) {
-	if a, ok := req["action"].(string); ok && strings.HasPrefix(a, "maestro") {
+	if a, ok := req["action"].(string); hasMaestro && ok && strings.HasPrefix(a, "maestro") {
 		if err := f.maestro.action(a, req, f.state); err != nil {
 			return nil, err
 		}
@@ -530,7 +540,7 @@ func (f *Feature) Action(req map[string]any) (any, error) {
 		}
 		return f.Status()
 	}
-	if req["action"] == "stop" {
+	if hasMaestro && req["action"] == "stop" {
 		f.maestro.stop()
 	}
 	syncMIDI := false
@@ -656,10 +666,13 @@ func (f *Feature) Close() {
 		case <-time.After(2 * time.Second):
 		}
 	}
-	if f.maestro.done != nil {
-		<-f.maestro.done
-	} else {
-		f.maestro.stop()
+	if hasMaestro {
+		if f.maestro.done != nil {
+			<-f.maestro.done
+		} else {
+			f.maestro.stop()
+		}
+		f.maestro.close()
 	}
 	f.syncMIDIClock(true)
 	f.mu.Lock()

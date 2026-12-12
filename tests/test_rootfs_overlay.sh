@@ -763,6 +763,25 @@ sh "$GUARD" post; mkdir -p "$ENGINEX_ENGINE_DATA_DIR/.cache/qml" "$ENGINEX_UI_DI
 # #140: power cut after a healthy start (no stop hook, no boot-token) still drops the cache but is no crash.
 rm -f "$ENGINEX_UI_DIR"/*; sh "$GUARD" pre; mkdir -p "$ENGINEX_ENGINE_DATA_DIR/.cache/qml" "$ENGINEX_UI_DIR/qml-cache"; sh "$GUARD" pre
 [[ ! -e $ENGINEX_ENGINE_DATA_DIR/.cache/qml && ! -e $ENGINEX_UI_DIR/qml-cache && $(cat "$ENGINEX_UI_DIR/boot-count") == 1 ]] || fail 'a start without a stop hook must clear both QML caches without counting a crash'
+# #421: clean start with an active pack must drop stale/unsealed QML cache and orphaned fx-selector markers across upgrades.
+rm -rf "$ENGINEX_UI_DIR" "$ENGINEX_GUARD_PRE_MARK"
+mkdir -p "$ENGINEX_UI_DIR/qml-cache"
+printf 'pack-v540\n' > "$ENGINEX_UI_DIR/.pack-id"
+printf 'pack-v530\n' > "$ENGINEX_UI_DIR/qml-cache/.warm"
+printf 'stale' > "$ENGINEX_UI_DIR/qml-cache/stale.qmlc"
+printf '1 2 0\n' > "$ENGINEX_UI_DIR/fx-selector.request"
+printf '1 2 0\n' > "$ENGINEX_UI_DIR/fx-selector.ack"
+SERVICE_RESULT=success sh "$GUARD" stop; sh "$GUARD" pre
+[[ ! -e $ENGINEX_UI_DIR/qml-cache ]] || fail '#421: clean start with mismatched qml-cache .warm must purge stale QML cache'
+[[ ! -e $ENGINEX_UI_DIR/fx-selector.request && ! -e $ENGINEX_UI_DIR/fx-selector.ack ]] || fail '#421: clean start must clear orphaned fx-selector handshake files'
+SERVICE_RESULT=success sh "$GUARD" stop
+mkdir -p "$ENGINEX_UI_DIR/qml-cache"; printf 'unsealed' > "$ENGINEX_UI_DIR/qml-cache/unsealed.qmlc"
+sh "$GUARD" pre
+[[ ! -e $ENGINEX_UI_DIR/qml-cache ]] || fail '#421: clean start with .pack-id and no .warm must purge stale QML cache'
+SERVICE_RESULT=success sh "$GUARD" stop
+mkdir -p "$ENGINEX_UI_DIR/qml-cache"; printf 'pack-v540\n' > "$ENGINEX_UI_DIR/qml-cache/.warm"; printf 'warm' > "$ENGINEX_UI_DIR/qml-cache/warm.qmlc"
+sh "$GUARD" pre
+[[ -f $ENGINEX_UI_DIR/qml-cache/warm.qmlc ]] || fail '#421: clean start with matching .warm must preserve warm QML cache'
 # BH-F52-4: a second-generation boot starts the stock Engine, and boot-activate restarts it into the
 # hooked one. That clean stop of an instance that never ran `pre` this boot must leave the previous
 # boot's evidence (an unacknowledged start, a running-sentinel left by a power cut) for `pre`.

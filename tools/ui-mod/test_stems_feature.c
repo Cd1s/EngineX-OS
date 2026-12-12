@@ -6,6 +6,8 @@ int hook_test_engine;
 #define OA_SHADOW "/tmp/test-oa-replay/shadow-v3"
 #define OA_ENGINE_COPIES "/tmp/test-oa-replay/copies/"
 static char stems_bundle_file[4096], stems_bin_file[4096], stems_enginex_file[4096], stems_enginex_bin_file[4096];
+static char stems_settings_file[4096];
+#define STEMS_SETTINGS_PATH stems_settings_file
 static char test_stage_root[128]; // the rekordbox stage (rekordbox_stage.h) of the dispatch test
 #define SC_RBS_ROOT test_stage_root
 #define STEMS_BUNDLE_PROCESSOR stems_bundle_file
@@ -20,6 +22,13 @@ static char test_stage_root[128]; // the rekordbox stage (rekordbox_stage.h) of 
 #include <float.h>
 
 static unsigned dsp_calls, dsp_seen_generation, dsp_seen_sampler_generation;
+
+static void write_stems_target(const char *target) {
+    FILE *f = fopen(stems_settings_file, "w");
+    assert(f);
+    if (target) assert(fprintf(f, "stems_target=%s\n", target) > 0);
+    assert(!fclose(f));
+}
 
 // Frames left in the ramp of one common tail; -1 if it has no slot yet.
 static int32_t chain_ramp(const void *common) {
@@ -1171,7 +1180,7 @@ static void test_patch_files(const char *filename) {
         }
         assert(sampler_patched);
     }
-    if (!strcmp(build->name, "5.4.0-sclive4")) assert(build->edit_count == 35);
+    if (!strcmp(build->name, "5.4.0-sclive4")) assert(build->edit_count == 38);
     for (unsigned i = 0; i < DSP_HOOK_COUNT; i++) {
         size_t bytes;
         const void *expected = dsp_expected(i, &bytes);
@@ -1550,12 +1559,19 @@ static void test_stems_processor_prefers_enginex(void) {
     snprintf(stems_enginex_bin_file, sizeof stems_enginex_bin_file, "%s/enginex/bin/stems-processor", dir);
     snprintf(stems_bundle_file, sizeof stems_bundle_file, "%s/legacy/stems-processor", dir);
     snprintf(stems_bin_file, sizeof stems_bin_file, "%s/legacy/bin-stems-processor", dir);
+    snprintf(stems_settings_file, sizeof stems_settings_file, "%s/settings.conf", dir);
     const char *stock = "/usr/local/bin/stems-processor";
     assert(raw_access(stock, F_OK) != 0); // Run on the build host, never a deck.
     hook_test_engine = 1;
     FILE *f = fopen(stems_enginex_bin_file, "w");
     assert(f && fputs("#!/bin/sh\nexit 0\n", f) >= 0 && !fclose(f) && !chmod(stems_enginex_bin_file, 0755));
     assert(!strcmp(stems_processor_path(stock), stems_enginex_bin_file)); // no compat link needed
+    static const char *const targets[] = {"official", "auto", "lan", "server", "local"};
+    for (size_t i = 1; i < sizeof targets / sizeof *targets; i++) {
+        write_stems_target(targets[i]);
+        assert(!strcmp(stems_processor_path(stock), stems_enginex_bin_file));
+    }
+    write_stems_target("official");
     f = fopen(stems_bundle_file, "w");
     assert(f && fputs("#!/bin/sh\nexit 1\n", f) >= 0 && !fclose(f) && !chmod(stems_bundle_file, 0755));
     assert(!strcmp(stems_processor_path(stock), stems_enginex_bin_file)); // and it wins over a legacy copy
@@ -1563,7 +1579,8 @@ static void test_stems_processor_prefers_enginex(void) {
     assert(!strcmp(stems_processor_path(stock), stems_bundle_file)); // a deck not migrated yet
     assert(!unlink(stems_bundle_file));
     hook_test_engine = 0;
-    stems_enginex_file[0] = stems_enginex_bin_file[0] = stems_bundle_file[0] = stems_bin_file[0] = 0;
+    unlink(stems_settings_file);
+    stems_enginex_file[0] = stems_enginex_bin_file[0] = stems_bundle_file[0] = stems_bin_file[0] = stems_settings_file[0] = 0;
     assert(snprintf(p, sizeof p, "%s/enginex/bin", dir) > 0 && !rmdir(p));
     assert(snprintf(p, sizeof p, "%s/enginex", dir) > 0 && !rmdir(p));
     assert(snprintf(p, sizeof p, "%s/legacy", dir) > 0 && !rmdir(p) && !rmdir(dir));
@@ -1669,24 +1686,27 @@ static char *rec_stream_image(const char *filename, size_t *len) {
 static void test_rec_stream(const char *filename) {
     size_t len, page = (size_t)sysconf(_SC_PAGESIZE);
     char *image = rec_stream_image(filename, &len);
-    size_t first = build->edit_count, count = 0;
+    size_t sites[8], count = 0;
     for (size_t i = 0; i < build->edit_count; i++)
-        if (build->edits[i].group == EDIT_REC_STREAM) { if (first > i) first = i; count++; }
-    assert(count == 8 && first + 8 == build->edit_count);
+        if (build->edits[i].group == EDIT_REC_STREAM) {
+            assert(count < sizeof sites / sizeof *sites);
+            sites[count++] = i;
+        }
+    assert(count == 8);
     // Exact replacement instructions (A32): nop / mov rX, #0 / branch to the loop tail.
     const uint32_t want[8] = {0xe320f000, 0xe3a07000, 0xe3a07000, 0xe3a03000, 0xe3a03000, 0, 0xe320f000, 0xe320f000};
     for (size_t k = 0; k < 8; k++) {
-        const struct engine_edit *e = &build->edits[first + k];
+        const struct engine_edit *e = &build->edits[sites[k]];
         assert(edit_state((uintptr_t)image, e) == 1); // stock bytes on the real binary
         uint32_t ins; memcpy(&ins, e->replacement, 4);
         if (k != 5) assert(ins == want[k]);
     }
     // Recorder guard: the conditional branch becomes unconditional, same target.
     uint32_t cond, uncond;
-    memcpy(&cond, build->edits[first + 5].expected, 4); memcpy(&uncond, build->edits[first + 5].replacement, 4);
+    memcpy(&cond, build->edits[sites[5]].expected, 4); memcpy(&uncond, build->edits[sites[5]].replacement, 4);
     assert((cond & 0xf0000000) == 0x00000000 && (uncond & 0xf0000000) == 0xe0000000 && (cond & 0x0fffffff) == (uncond & 0x0fffffff));
     // The adjacent PlaylistDeck/PlayState read (+0xf2) stays stock.
-    uint32_t pdeck; memcpy(&pdeck, image + build->edits[first + 4].offset - 4, 4);
+    uint32_t pdeck; memcpy(&pdeck, image + build->edits[sites[4]].offset - 4, 4);
     assert(pdeck == 0xe5d720f2);
     munmap(image, len);
 
@@ -1701,7 +1721,7 @@ static void test_rec_stream(const char *filename) {
         FILE *f = fopen(code_path, "w");
         assert(f && fputs(cases[c].board, f) >= 0 && !fclose(f));
         image = rec_stream_image(filename, &len);
-        if (cases[c].corrupt) image[build->edits[first + 7].offset] ^= 0xff;
+        if (cases[c].corrupt) image[build->edits[sites[7]].offset] ^= 0xff;
         const char *board = cases[c].board;
         int gate = !cases[c].corrupt && !strcmp(build->name, "5.4.0") &&
             (!strcmp(board, "JP07") || !strcmp(board, "JP13") || !strcmp(board, "JC11") || !strcmp(board, "NH08"));
@@ -1723,12 +1743,12 @@ static void test_rec_stream(const char *filename) {
         }
         apply_engine_edits((uintptr_t)image, page); // idempotent
         for (size_t k = 0; k < 8; k++) {
-            int st = edit_state((uintptr_t)image, &build->edits[first + k]);
+            int st = edit_state((uintptr_t)image, &build->edits[sites[k]]);
             if (cases[c].corrupt && k == 7) assert(st == 0);
             else assert(st == (cases[c].patched ? 2 : 1));
         }
         // The rest of the table is unaffected by the board: the gateway edit still applies.
-        for (size_t i = 0; i < first; i++)
+        for (size_t i = 0; i < build->edit_count; i++)
             if (build->edits[i].group == EDIT_GATEWAY) assert(edit_state((uintptr_t)image, &build->edits[i]) == 2);
         munmap(image, len);
     }

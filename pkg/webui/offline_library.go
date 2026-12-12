@@ -1709,8 +1709,7 @@ func (s *Server) handleOfflineRemove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req offlineRemoveReq
-	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req); err != nil {
-		fail(w, http.StatusBadRequest, errors.New("invalid JSON request"))
+	if !inputBounded(w, r, &req, 16<<10) {
 		return
 	}
 	req.Service = strings.TrimSpace(req.Service)
@@ -1899,8 +1898,7 @@ func (s *Server) handleOfflinePrepare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req offlinePrepareReq
-	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req); err != nil {
-		fail(w, http.StatusBadRequest, errors.New("invalid JSON request"))
+	if !inputBounded(w, r, &req, 16<<10) {
 		return
 	}
 	req.Service = strings.TrimSpace(req.Service)
@@ -2257,8 +2255,7 @@ func (s *Server) handleOfflineDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req offlineDownloadReq
-	if err := json.NewDecoder(io.LimitReader(r.Body, 512<<10)).Decode(&req); err != nil {
-		fail(w, http.StatusBadRequest, errors.New("invalid JSON request"))
+	if !inputBounded(w, r, &req, 512<<10) {
 		return
 	}
 	req.Service = strings.TrimSpace(req.Service)

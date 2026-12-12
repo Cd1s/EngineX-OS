@@ -708,6 +708,102 @@ int main(void) {
     cfx_slot = CFX_SLOT_ECHO;
     cfx_style = 0;
 
+    // 5j. Color FX Button = Per Sweep FX (color_fx_slot=per_sweep, pioneer_fx_<type>=): each channel plays the style
+    //     of the Sweep FX button it has active. Channel 1 on Filter plays Filter (pre-fader node), channel 2 on
+    //     Dub Echo plays Dub Echo (post-fader spare) at the same time; the global style is ignored; a button with
+    //     no style of its own (unset) or off stays stock; a button change while the knob is turned crossfades.
+    {
+        cfx_process_original = (void *)stock_process;
+        cfx_style = 0;
+        cfx_slot = CFX_SLOT_PER_SWEEP;
+        unsigned w = 0;
+        w = cfx_override_line(w, "pioneer_fx_filter=filter\n");
+        w = cfx_override_line(w, "pioneer_fx_echo=dub_echo\n");
+        w = cfx_override_line(w, "pioneer_fx_wash=space\n");
+        w = cfx_override_line(w, "pioneer_fx_noise=off\n");
+        __atomic_store_n(&cfx_overrides, w, __ATOMIC_RELEASE);
+        set_ctrl_type(0, "Filter");
+        set_ctrl_type(1, "Dub Echo");
+        knob(0, 0.85f);
+        knob(1, 0.85f);
+        for (unsigned b = 0; b < 40; ++b) { /* interleaved, as Engine runs the channel strips */
+            struct result r0 = run(ctl[0].node, 1), r0s = run(ctl[0].spare, 1);
+            struct result r1 = run(ctl[1].node, 1), r1s = run(ctl[1].spare, 1);
+            assert(!r0.stock && !r0s.stock && r0s.off_dry < 1e-6); /* ch1: Filter on the node, spare passes dry */
+            assert(!r1.stock && r1.off_dry < 1e-6 && !r1s.stock);  /* ch2: node passes dry, Dub Echo on the spare */
+            prepare();
+        }
+        assert(cfx_channels[0].dsp.mode == SC_PFX_FILTER && !cfx_channels[0].dsp_post);
+        assert(cfx_channels[1].dsp.mode == SC_PFX_DUB_ECHO && cfx_channels[1].dsp_post == 1);
+        // No pioneer_fx_<type>= line at all (word 0): every button off, both channels stock again.
+        __atomic_store_n(&cfx_overrides, 0u, __ATOMIC_RELEASE);
+        settles(0); settles(1); prepare();
+        __atomic_store_n(&cfx_overrides, w, __ATOMIC_RELEASE);
+        // Noise = off, Reverb unset: stock with a global style on, the knob anywhere (per_sweep ignores pioneer_fx=).
+        cfx_style = SC_PFX_SPIRAL;
+        static const char *const stock_types[] = {"Noise", "Reverb", "None"};
+        for (unsigned k = 0; k < 3; ++k) {
+            set_ctrl_type(1, stock_types[k]);
+            for (unsigned i = 0; i < 5; ++i) {
+                knob(1, anywhere[i]);
+                assert(run(ctl[1].node, 8).stock && run(ctl[1].spare, 8).stock && !cfx_channels[1].dsp.current);
+            }
+        }
+        // Any other Color FX Button: the original routing, the per-button styles ignored. All: the global Spiral on
+        // Reverb and on Filter (whose own style is Filter); Echo: Filter stays stock.
+        cfx_slot = CFX_SLOT_ALL;
+        set_ctrl_type(1, "Reverb");
+        knob(1, 0.90f);
+        assert(!run(ctl[1].node, 30).stock && cfx_channels[1].dsp.mode == SC_PFX_SPIRAL);
+        set_ctrl_type(1, "Filter");
+        knob(1, 0.90f);
+        assert(!run(ctl[1].node, 30).stock && cfx_channels[1].dsp.mode == SC_PFX_SPIRAL);
+        cfx_slot = CFX_SLOT_ECHO;
+        settles(1); prepare();
+        assert(run(ctl[1].node, 8).stock && !cfx_channels[1].dsp.current);
+        set_ctrl_type(1, "None"); knob(1, 0.50f); settles(1); prepare();
+        cfx_style = 0;
+        cfx_slot = CFX_SLOT_PER_SWEEP;
+        // Button change mid-turn on one channel: Filter -> Dub Echo -> Wash -> Noise (off) -> Filter -> None.
+        cfx_process_original = (void *)copy_stock_process;
+        static const char *const seq[] = {"Filter", "Dub Echo", "Wash", "Noise", "Filter", "None"};
+        static const int want[] = {SC_PFX_FILTER, SC_PFX_DUB_ECHO, SC_PFX_SPACE, 0, SC_PFX_FILTER, 0};
+        float prev = 0.0f, max_peak = 0.0f, max_step = 0.0f;
+        unsigned t = 0;
+        for (unsigned seg = 0; seg < sizeof seq / sizeof *seq; ++seg) {
+            set_ctrl_type(0, seq[seg]);
+            knob(0, 0.85f); /* setType calls setValue: the hook sees the new button with the same knob */
+            for (unsigned b = 0; b < 60; ++b) {
+                float il[FRAMES], ir[FRAMES], ml[FRAMES], mr[FRAMES], ol[FRAMES], orr[FRAMES];
+                float *in[2] = {il, ir}, *mid[2] = {ml, mr}, *out[2] = {ol, orr};
+                for (unsigned i = 0; i < FRAMES; ++i, ++t) {
+                    float x = 0.45f * sinf((float)t * 0.04f);
+                    il[i] = x; ir[i] = -x; ml[i] = mr[i] = ol[i] = orr[i] = 7.0f;
+                }
+                hook_cfx_process(ctl[0].node, 2, in, 2, mid, FRAMES, NULL, NULL);
+                hook_cfx_process(ctl[0].spare, 2, mid, 2, out, FRAMES, NULL, NULL);
+                for (unsigned i = 0; i < FRAMES; ++i) {
+                    assert(isfinite(ol[i]) && isfinite(orr[i]));
+                    if (fabsf(ol[i]) > max_peak) max_peak = fabsf(ol[i]);
+                    if (t > FRAMES || i > 0) { float st = fabsf(ol[i] - prev); if (st > max_step) max_step = st; }
+                    prev = ol[i];
+                }
+                prepare();
+            }
+            if (want[seg]) assert(cfx_channels[0].dsp.mode == want[seg]);
+        }
+        printf("5j per-button styles: type switch max step %.4f, peak %.3f\n", max_step, max_peak);
+        assert(max_peak <= 1.0f && max_step < 0.08f && !cfx_channels[0].dsp.current && !cfx_channels[0].dsp_post);
+        cfx_process_original = (void *)stock_process;
+        knob(0, 0.50f); settles(0);
+        set_ctrl_type(0, NULL); set_ctrl_type(1, NULL);
+        knob(1, 0.50f); settles(1);
+        __atomic_store_n(&cfx_overrides, 0u, __ATOMIC_RELEASE);
+        prepare();
+    }
+    cfx_slot = CFX_SLOT_ECHO;
+    cfx_style = 0;
+
     // 6. settings.conf: pioneer_fx= drives the channel knobs only, never the master output; players keep it Off.
     char dir[] = "/tmp/cfx-hook-XXXXXX";
     assert(mkdtemp(dir));
@@ -744,6 +840,29 @@ int main(void) {
     usleep(250000);
     assert(__atomic_load_n(&cfx_style, __ATOMIC_RELAXED) == SC_PFX_FILTER);
     assert(__atomic_load_n(&cfx_slot, __ATOMIC_RELAXED) == CFX_SLOT_FILTER);
+    assert(__atomic_load_n(&cfx_overrides, __ATOMIC_RELAXED) == 0u); /* no pioneer_fx_<type>= line: every button off */
+    // color_fx_slot=per_sweep and pioneer_fx_<type>= reach the audio thread (one word for the styles); pioneer_fx= is
+    // still read and kept (the hook ignores it in per_sweep), the old "global" value is off
+    // (banks prepared before publishing: test_perf_optimizations.c).
+    f = fopen(conf, "w");
+    fputs("pioneer_fx=spiral\ncolor_fx_slot=per_sweep\npioneer_fx_filter=filter\npioneer_fx_echo=dub_echo\npioneer_fx_noise=off\n"
+          "pioneer_fx_wash=global\n", f);
+    fclose(f);
+    usleep(250000);
+    {
+        unsigned want = cfx_override_line(cfx_override_line(0u, "pioneer_fx_filter=filter"), "pioneer_fx_echo=dub_echo");
+        assert(__atomic_load_n(&cfx_overrides, __ATOMIC_RELAXED) == want);
+        assert(__atomic_load_n(&cfx_slot, __ATOMIC_RELAXED) == CFX_SLOT_PER_SWEEP);
+        assert(__atomic_load_n(&cfx_style, __ATOMIC_RELAXED) == SC_PFX_SPIRAL);
+        assert(cfx_type_style(cfx_style, cfx_slot, cfx_overrides, CFX_TYPE_WASH) == SC_PFX_OFF);
+        assert(cfx_type_style(cfx_style, cfx_slot, cfx_overrides, CFX_TYPE_ECHO) == SC_PFX_DUB_ECHO);
+    }
+    // Back to All: the same file's per-button lines stay, the global Spiral plays again on every button.
+    f = fopen(conf, "w"); fputs("pioneer_fx=spiral\npioneer_fx_filter=filter\npioneer_fx_echo=dub_echo\n", f); fclose(f);
+    usleep(250000);
+    assert(__atomic_load_n(&cfx_slot, __ATOMIC_RELAXED) == CFX_SLOT_ALL);
+    assert(cfx_type_style(cfx_style, cfx_slot, cfx_overrides, CFX_TYPE_ECHO) == SC_PFX_SPIRAL);
+    assert(cfx_type_style(cfx_style, cfx_slot, cfx_overrides, CFX_TYPE_FILTER) == SC_PFX_SPIRAL);
 #if defined(__aarch64__)
     f = fopen(board, "w"); fputs("RMZ2\n", f); fclose(f);
     f = fopen(conf, "w"); fputs("pioneer_fx=space\n", f); fclose(f);
@@ -751,9 +870,10 @@ int main(void) {
     assert(__atomic_load_n(&cfx_style, __ATOMIC_RELAXED) == SC_PFX_SPACE);
 #endif
     f = fopen(board, "w"); fputs("JP07\n", f); fclose(f);
-    f = fopen(conf, "w"); fputs("pioneer_fx=space\nlang=en\n", f); fclose(f);
+    f = fopen(conf, "w"); fputs("pioneer_fx=space\nlang=en\ncolor_fx_slot=per_sweep\npioneer_fx_filter=spiral\n", f); fclose(f);
     usleep(250000);
     assert(__atomic_load_n(&cfx_style, __ATOMIC_RELAXED) == 0);
+    assert(__atomic_load_n(&cfx_overrides, __ATOMIC_RELAXED) == 0u); /* players: no channel knob, overrides off too */
     unlink(board); unlink(conf); rmdir(dir);
 
     puts("test_color_fx_hook PASS");

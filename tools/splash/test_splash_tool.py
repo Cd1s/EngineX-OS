@@ -117,12 +117,21 @@ class Presets(unittest.TestCase):
         self.assertGreater(at(1249, 740), 100)              # 4: stem
         self.assertEqual(at(1238, 735), 10)                 # 4: open left of the diagonal
         self.assertLessEqual(max(c[(y * W + x) * 4] for x in range(1228, 1258) for y in range(720, 780)), 126)
-        for v in ("5.3.0.1", "5.3.0.7", "5.4.1.7"):
+        for v in ("5.3.0.1", "5.3.0.7", "5.4.1.7", "5.4.0.1", "5.4.0.2"):
             st.render_splash(fake_stock(10), v)
+
+        c2 = st.render_splash(fake_stock(10), "5.4.0.2")
+        at2 = lambda x, y: c2[(y * W + x) * 4]  # noqa: E731
+        self.assertGreater(at2(1243, 730), 100)              # 2: top arc
+        self.assertEqual(at2(1243, 742), 10)                 # 2: hollow bowl
+        self.assertGreater(at2(1243, 771), 100)              # 2: bottom bar
+        self.assertLessEqual(max(at2(x, y) for x in range(1228, 1258) for y in range(727, 775)), 126)
+        self.assertEqual(max(at2(x, y) for x in range(1228, 1258) for y in range(700, 726)), 10)
+        self.assertEqual(max(at2(x, y) for x in range(1228, 1258) for y in range(777, 799)), 10)
 
     def test_unknown_version_glyph(self):
         with self.assertRaises(ValueError):
-            st.render_splash(fake_stock(10), "5.3.2")
+            st.render_splash(fake_stock(10), "5.3.6")
         with self.assertRaises(SystemExit):  # no stale default version
             st.main(["render", "--preset", "enginex", "--stock", "x.bin", "--bin", "y.bin"])
 

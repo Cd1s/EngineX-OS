@@ -11,14 +11,10 @@ package webui
 //   - else the deck says the computer does not share its files.
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha1"
 	"errors"
 	"fmt"
-	"image"
-	"image/jpeg"
-	"image/png"
 	"io"
 	"log"
 	"net"
@@ -499,6 +495,12 @@ func (g *tidalGateway) rbxArt(ctx context.Context, address string) []byte {
 	}
 	ctx, cancel := context.WithTimeout(ctx, rbxArtTime)
 	defer cancel()
+	// Reserve before reading any payload, not after: slow decodes must not
+	// accumulate a separate full cover for every waiting HTTP request.
+	if !rekordboxCovers.take(ctx) {
+		return nil
+	}
+	defer rekordboxCovers.release()
 	for !rbxArtTake(cancel) {
 		select {
 		case <-ctx.Done():
@@ -515,29 +517,10 @@ func (g *tidalGateway) rbxArt(ctx context.Context, address string) []byte {
 		link.Close()
 	}
 	rbxArtRelease()
-	if err != nil || len(data) > maxArtBytes {
-		return nil
-	}
-	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.Width*cfg.Height > rbxArtPixels || format != "jpeg" && format != "png" {
-		return nil
-	}
-	img, err := png.Decode(bytes.NewReader(data))
-	if format == "jpeg" {
-		_, err = jpeg.Decode(bytes.NewReader(data)) // a truncated picture is no cover
-		img = nil
-	}
 	if err != nil {
 		return nil
 	}
-	if img != nil {
-		var b bytes.Buffer
-		if jpeg.Encode(&b, img, &jpeg.Options{Quality: 90}) != nil || b.Len() > maxArtBytes {
-			return nil
-		}
-		data = b.Bytes()
-	}
-	return data
+	return decodeLinkCover(ctx, data)
 }
 
 // rbxPath is a path of the computer as one slash-separated absolute path, whichever its system.

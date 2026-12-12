@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/bridge"
+	"github.com/Cd1s/EngineX-OS/pkg/history"
 	"github.com/Cd1s/EngineX-OS/pkg/prolink"
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
 	"github.com/skip2/go-qrcode"
@@ -39,14 +40,15 @@ import (
 var assets embed.FS
 
 type Session struct {
-	ID       string `json:"id"`
-	Provider string `json:"provider"`
-	Guest    bool   `json:"guest"`
-	Ready    bool   `json:"ready"`
-	p        providers.Provider
-	qr       providers.QRLogin
-	tracks   map[string]providers.Track
-	expires  time.Time
+	ID         string `json:"id"`
+	Provider   string `json:"provider"`
+	Guest      bool   `json:"guest"`
+	Ready      bool   `json:"ready"`
+	p          providers.Provider
+	cloudState string
+	qr         providers.QRLogin
+	tracks     map[string]providers.Track
+	expires    time.Time
 }
 type pending struct {
 	session, verifier, redirect string
@@ -230,6 +232,8 @@ type Server struct {
 	updateCache updateStatus
 
 	// Owner logins ended in the console; the deck must not restore them.
+	cloudExtras         atomic.Uint32   // immutable per-search enabled, unselected owner drives
+	cloudOwnerClosing   map[string]bool // protected by mu; disk credential is being deleted
 	spotifyOwnerClosing bool
 	ownerDeleted        map[string]bool
 	logins              map[string]*loginFlow
@@ -243,6 +247,19 @@ type Server struct {
 	shadow                       *shadowState // #49 shadow decks
 	remote                       *remoteLoader
 	offline                      *offlineLibrary
+	prepare                      *prepareStore
+	historyMu                    sync.Mutex
+	historyStore                 *history.Store
+	historyStores                map[string]*history.Store
+	historyDir                   string
+	historySessions              map[string]string
+	historyDecks                 map[string][5]historyDeckState
+	historyQueue                 chan historyObservation
+	historyWG                    sync.WaitGroup
+	historyStarted               bool
+	historyClosed                bool
+	historyQueueMu               sync.Mutex
+	historyQueueClosed           bool
 	// board is this deck's image prefix (SC5000, PRIME4, ...; "" off a deck), read once in New: the
 	// device tree never changes while running, and background loadUI calls must not read it again.
 	board string
@@ -254,9 +271,11 @@ type Server struct {
 	addUserRetryAt atomic.Int64
 	authMu         sync.Mutex
 	authFails      map[string]*authStrike // wrong access codes per client network
-	consoles       consoleSessions        // console sign-ins; the cookie carries one of these, not the code
-	relayRefresh   relayRefresher         // status probes, off the request path (BH-GC2-12)
-	relaySeen      lanStemsSeen           // their last answer, when stems-lan.json could not keep it
+	authSweepAfter time.Time
+	authOverflow   authStrike      // shared penalty for untracked networks at capacity
+	consoles       consoleSessions // console sign-ins; the cookie carries one of these, not the code
+	relayRefresh   relayRefresher  // status probes, off the request path (BH-GC2-12)
+	relaySeen      lanStemsSeen    // their last answer, when stems-lan.json could not keep it
 
 	httpsMu   sync.Mutex
 	httpsSrv  *http.Server
@@ -377,6 +396,8 @@ func New(cfg Config, jobs *Jobs) *Server {
 	if cfg.StateDir != "" {
 		os.MkdirAll(cfg.StateDir, 0o700)
 	}
+	s.prepare = newPrepareStore(cfg.StateDir)
+	s.openPlaybackHistory()
 	s.mux.HandleFunc("GET /", s.index)
 	s.mux.HandleFunc("POST /login", s.login)
 	s.mux.HandleFunc("GET /oauth/spotify/callback", s.callback)
@@ -390,6 +411,16 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("GET /v1/enginex/audio-xruns", s.audioXruns)
 	s.mux.HandleFunc("GET /api/tracklists", s.tracklists)
 	s.mux.HandleFunc("GET /api/tracklists/export", s.exportTracklist)
+	s.mux.HandleFunc("GET /api/history", s.handleHistory)
+	s.mux.HandleFunc("DELETE /api/history", s.handleHistory)
+	s.mux.HandleFunc("POST /api/history/clear", s.handleHistory)
+	s.mux.HandleFunc("GET /api/history/export", s.handleHistory)
+	s.mux.HandleFunc("GET /api/prepare", s.handlePrepare)
+	s.mux.HandleFunc("POST /api/prepare", s.handlePrepare)
+	s.mux.HandleFunc("DELETE /api/prepare", s.handlePrepare)
+	s.mux.HandleFunc("DELETE /api/prepare/{id}", s.handlePrepareItem)
+	s.mux.HandleFunc("PATCH /api/prepare/{id}", s.handlePrepareItem)
+	s.mux.HandleFunc("POST /api/prepare/{id}/load", s.handlePrepareItem)
 	s.mux.HandleFunc("GET /boot-status", s.bootStatus)
 	s.mux.HandleFunc("POST /api/boot-reset", s.bootReset)
 	s.mux.HandleFunc("GET /api/boot-reset", func(w http.ResponseWriter, r *http.Request) {
@@ -417,6 +448,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("POST /api/sessions", s.createSession)
 	s.mux.HandleFunc("DELETE /api/sessions/{id}", s.deleteSession)
 	s.mux.HandleFunc("POST /api/sessions/{id}/login", s.beginLogin)
+	s.mux.HandleFunc("GET /oauth/google/callback", s.cloudCallback)
 	s.mux.HandleFunc("POST /api/sessions/{id}/poll", s.pollLogin)
 	s.mux.HandleFunc("GET /api/sessions/{id}/qr", s.qr)
 	s.mux.HandleFunc("GET /api/sessions/{id}/playlists", s.playlists)
@@ -442,6 +474,8 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("GET /api/remote-load", s.remoteLoadStatus)
 	s.mux.HandleFunc("POST /api/remote-load", s.remoteLoadSubmit)
 	s.mux.HandleFunc("GET /api/remote-load/{id}", s.remoteLoadGet)
+	s.mux.HandleFunc("PATCH /api/remote-load/{id}", s.remoteLoadPatch)
+	s.mux.HandleFunc("PATCH /api/remote-load/deck/{n}", s.remoteLoadDeckPatch)
 	s.mux.HandleFunc("GET /peer/decks", s.peerDecksGet)
 	s.mux.HandleFunc("GET /peer/decks/{n}/audio", s.peerAudioGet)
 	s.mux.HandleFunc("GET /peer/decks/{n}/perf", s.peerPerfGet)
@@ -512,6 +546,8 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("POST /v1/enginex/sampler/loop-to-pad", s.handleSamplerLoopToPad)
 	s.mux.HandleFunc("POST /api/rekordbox/writeback", s.handleRekordboxWriteback)
 	s.mux.HandleFunc("POST /v1/enginex/rekordbox/writeback", s.handleRekordboxWriteback)
+	s.mux.HandleFunc("GET /v1/enginex/beatgrid/audit", s.handleBeatgridAudit)
+	s.mux.HandleFunc("POST /v1/enginex/beatgrid/repair", s.handleBeatgridRepair)
 	s.mux.HandleFunc("POST "+RekordboxOnDemandRoute, s.handleRekordboxOnDemand)
 	s.mux.HandleFunc("POST "+RekordboxOnDemandFilledRoute, s.handleRekordboxOnDemandFilled)
 	s.mux.HandleFunc("GET "+RekordboxPeerOnDemandRoute, s.handlePeerRekordboxOnDemand)
@@ -562,6 +598,9 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.tunnelResume()
 	if jobs != nil {
 		jobs.mu.Lock()
+		jobs.cloud = s.cloudFor
+		jobs.cloudActive = s.cloudActive
+		jobs.aiBeatgrid = func() bool { return s.loadUI().AIBeatgrid }
 		jobs.netease = s.neteaseFor
 		jobs.neteaseDirect = s.neteaseDirect
 		jobs.spotifySource = s.spotifySource
@@ -720,7 +759,6 @@ func (s *Server) ObserveProlinkDevice(d prolink.Device) {
 		return
 	}
 	prolinkMu.Lock()
-	defer prolinkMu.Unlock()
 	for key, old := range postedDevices[s] {
 		if time.Since(old.LastSeen) > postedDeviceTTL {
 			delete(postedDevices[s], key)
@@ -730,7 +768,13 @@ func (s *Server) ObserveProlinkDevice(d prolink.Device) {
 		postedDevices[s] = make(map[string]prolink.Device)
 	}
 	key := deviceKey(d)
-	postedDevices[s][key] = mergeDevice(postedDevices[s][key], d)
+	merged := mergeDevice(postedDevices[s][key], d)
+	postedDevices[s][key] = merged
+	prolinkMu.Unlock()
+	if merged.Number >= 1 && merged.Number <= 4 && !strings.HasPrefix(merged.Name, "EngineX") && strings.TrimSpace(merged.Title) != "" {
+		s.recordHistory([]deckState{{Deck: int(merged.Number), Net: fmt.Sprintf("%d:%d", merged.Number, merged.TrackID), Title: merged.Title, Artist: merged.Artist, Playing: merged.Playing}}, time.Now(), "prolink", false)
+	}
+	return
 }
 
 // SetEmbeddedProlinkManaged records whether in-process Pro DJ Link management
@@ -828,6 +872,25 @@ func (s *Server) tryExport() bool {
 // Close releases optional network exports, including active dbserver clients.
 func (s *Server) Close() {
 	s.closeOnce.Do(func() { close(s.closed) })
+	s.historyMu.Lock()
+	if !s.historyClosed {
+		s.historyClosed = true
+	}
+	s.historyMu.Unlock()
+	s.historyQueueMu.Lock()
+	if s.historyStarted && !s.historyQueueClosed {
+		s.historyQueueClosed = true
+		close(s.historyQueue)
+	}
+	s.historyQueueMu.Unlock()
+	s.historyWG.Wait()
+	s.historyMu.Lock()
+	for source, store := range s.historyStores {
+		_ = store.Close()
+		delete(s.historyStores, source)
+	}
+	s.historyStore = nil
+	s.historyMu.Unlock()
 	s.prolinkRetryWG.Wait()
 	s.spotifyMDNSMu.Lock()
 	if s.spotifyMDNSStop != nil {
@@ -1005,9 +1068,10 @@ func normalizeAccessCode(s string) string {
 }
 
 const (
-	authMaxFails = 5
-	authWindow   = time.Minute
-	authLockout  = time.Minute
+	authEntryBudget = 4096
+	authMaxFails    = 5
+	authWindow      = time.Minute
+	authLockout     = time.Minute
 )
 
 type authStrike struct {
@@ -1033,7 +1097,10 @@ func (s *Server) isAuthLocked(r *http.Request) bool {
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
 	f := s.authFails[key]
-	return f != nil && now.Before(f.until)
+	if f != nil {
+		return now.Before(f.until)
+	}
+	return now.Before(s.authOverflow.until)
 }
 
 // tryAuthCheck evaluates match under the shared auth rate limiter.
@@ -1042,23 +1109,31 @@ func (s *Server) tryAuthCheck(r *http.Request, match func() bool) (ok, locked bo
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
 	f := s.authFails[key]
-	if f != nil && now.Before(f.until) {
+	if f != nil && now.Before(f.until) || f == nil && now.Before(s.authOverflow.until) {
 		return false, true
 	}
 	if match() {
-		delete(s.authFails, key)
+		delete(s.authFails, key) // a success never clears the shared overflow bucket
 		return true, false
 	}
-	if f == nil || now.Sub(f.first) > authWindow {
-		if len(s.authFails) >= 4096 { // bound memory against address-spraying clients
+	if f == nil {
+		if len(s.authFails) >= authEntryBudget && !now.Before(s.authSweepAfter) {
+			s.authSweepAfter = now.Add(authWindow)
 			for k, v := range s.authFails {
-				if now.Sub(v.first) > authWindow && now.After(v.until) {
+				if now.Sub(v.first) > authWindow && !now.Before(v.until) {
 					delete(s.authFails, k)
 				}
 			}
 		}
-		f = &authStrike{first: now}
-		s.authFails[key] = f
+		if len(s.authFails) < authEntryBudget {
+			f = &authStrike{first: now}
+			s.authFails[key] = f
+		} else {
+			f = &s.authOverflow
+		}
+	}
+	if now.Sub(f.first) > authWindow {
+		*f = authStrike{first: now}
 	}
 	if f.n++; f.n >= authMaxFails {
 		f.until = now.Add(authLockout)
@@ -1127,9 +1202,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Phone pages carry a one-time token instead of a cookie, and iOS web
 		// views send "Origin: null". The console cookie is SameSite=Strict, so a
 		// null origin cannot ride on it either.
-		if origin := r.Header.Get("Origin"); origin != "" && origin != "null" && !strings.HasPrefix(r.URL.Path, "/m/") && r.URL.Path != "/spotify-connect" {
-			u, e := url.Parse(origin)
-			if e != nil || u.Host != r.Host {
+		if !strings.HasPrefix(r.URL.Path, "/m/") && r.URL.Path != "/spotify-connect" {
+			origins := r.Header.Values("Origin")
+			if len(origins) > 1 || len(origins) == 1 && origins[0] != "null" && !s.matchesBrowserOrigin(r, origins[0]) {
 				if isUIServicesRoute(r.URL.Path) {
 					s.failUI(w, 403, errors.New("same-origin request required"))
 				} else {
@@ -1160,6 +1235,67 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mux.ServeHTTP(w, r)
 }
+
+// effectiveAuthority compares the browser origin tuple, including the default port.
+// Host is always the request authority, never a client-supplied forwarding header.
+func effectiveAuthority(host, scheme string) string {
+	u := &url.URL{Host: host}
+	if u.Hostname() == "" || strings.HasSuffix(host, ":") {
+		return ""
+	}
+	port := u.Port()
+	if port == "" {
+		if scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return net.JoinHostPort(strings.ToLower(u.Hostname()), port)
+}
+
+func (s *Server) matchesBrowserOrigin(r *http.Request, origin string) bool {
+	u, err := url.Parse(origin)
+	if err != nil || u.User != nil || u.Path != "" || u.ForceQuery || u.RawQuery != "" || strings.Contains(origin, "#") || u.Opaque != "" {
+		return false
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	} else if peer, _, e := net.SplitHostPort(r.RemoteAddr); e == nil && net.ParseIP(peer).IsLoopback() {
+		// The deck runs a TLS-terminating Quick/Named Tunnel and a *plain TCP*
+		// Tailscale forward on the same local socket. A raw TCP client controls
+		// every request header. Use our published authority and listener instead.
+		trusted := func(raw string) bool {
+			public, e := url.Parse(raw)
+			return e == nil && public.Scheme == "https" && public.Host != "" &&
+				effectiveAuthority(public.Host, "https") == effectiveAuthority(r.Host, "https")
+		}
+		if trusted(s.cfg.PublicURL) {
+			scheme = "https"
+		} else if addr, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok && addr.String() == ForwardAddr {
+			if v, ok := tunnelManagers.Load(s); ok {
+				m := v.(*TunnelManager)
+				m.mu.Lock()
+				// Unlike Quick Tunnels, named tunnels do not advertise the public
+				// hostname here. Do not infer it from forwarding headers. Pin
+				// --public-url for browser mutations through such a terminator.
+				running := m.enabled && m.status == "running"
+				quick := running && trusted(m.publicURL)
+				named := running && m.token != ""
+				m.mu.Unlock()
+				if quick {
+					scheme = "https"
+				} else if named && (&url.URL{Host: r.Host}).Port() != strconv.Itoa(tailscaleWebPort) {
+					return false
+				}
+			}
+		}
+	}
+	want := effectiveAuthority(r.Host, scheme)
+	return u.Scheme == scheme && want != "" && effectiveAuthority(u.Host, scheme) == want
+}
+
 func respond(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(v)
@@ -1170,7 +1306,11 @@ func fail(w http.ResponseWriter, status int, err error) {
 	json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 }
 func input(w http.ResponseWriter, r *http.Request, v any) bool {
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384))
+	return inputBounded(w, r, v, 16<<10)
+}
+
+func inputBounded(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	d.DisallowUnknownFields()
 	err := d.Decode(v)
 	if err == nil {
@@ -1225,6 +1365,8 @@ func (s *Server) makeProvider(name string, guest bool, user string) (providers.P
 		return s.cfg.Factory(name, guest, user)
 	}
 	switch name {
+	case providers.GoogleDrive, providers.OneDrive:
+		return s.newCloud(name, guest)
 	case "deezer":
 		arl := ""
 		if user == "" && !guest {
@@ -1649,6 +1791,10 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		fail(w, 429, errors.New("too many sessions"))
 		return
 	}
+	if !v.Guest && s.cloudOwnerClosing[v.Provider] {
+		fail(w, 503, errors.New("cloud: logout in progress"))
+		return
+	}
 	if !v.Guest && v.Provider == "spotify" && s.spotifyOwnerClosing {
 		fail(w, 503, errors.New("spotify: logout in progress"))
 		return
@@ -1685,6 +1831,9 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		session := &Session{ID: providers.RandomID(), Provider: v.Provider, Guest: v.Guest, p: p, tracks: map[string]providers.Track{}, expires: time.Now().Add(8 * time.Hour), Ready: v.Provider == "deezer"}
+		if cp, ok := p.(*providers.Cloud); ok {
+			session.Ready = cp.Ready()
+		}
 		if sp, ok := p.(*providers.Spotify); ok {
 			session.Ready = ready(sp)
 		}
@@ -1711,6 +1860,9 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session := &Session{ID: providers.RandomID(), Provider: v.Provider, Guest: v.Guest, p: p, tracks: map[string]providers.Track{}, expires: time.Now().Add(8 * time.Hour), Ready: v.Provider == "deezer"}
+	if cp, ok := p.(*providers.Cloud); ok {
+		session.Ready = cp.Ready()
+	}
 	if sp, ok := p.(*providers.Spotify); ok {
 		session.Ready = ready(sp)
 	}
@@ -1734,6 +1886,13 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
 	if session != nil && !session.Guest {
 		endMut = s.beginUIMutation()
 		s.ownerDeleted[session.Provider] = true
+		if isCloud(session.Provider) {
+			if s.cloudOwnerClosing == nil {
+				s.cloudOwnerClosing = make(map[string]bool)
+			}
+			s.cloudOwnerClosing[session.Provider] = true
+			defer func() { s.mu.Lock(); delete(s.cloudOwnerClosing, session.Provider); s.mu.Unlock() }()
+		}
 		if session.Provider == "spotify" {
 			s.spotifyOwnerClosing = true
 		}
@@ -1781,6 +1940,8 @@ func (s *Server) beginLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch p := v.p.(type) {
+	case *providers.Cloud:
+		s.cloudLogin(w, r, v, p)
 	case *providers.Netease:
 		q, e := p.BeginQR(r.Context())
 		if e != nil {
@@ -1821,6 +1982,10 @@ func (s *Server) pollLogin(w http.ResponseWriter, r *http.Request) {
 	v, err := s.session(r)
 	if err != nil {
 		fail(w, 404, err)
+		return
+	}
+	if p, ok := v.p.(*providers.Cloud); ok {
+		s.cloudPoll(w, r, v, p)
 		return
 	}
 	p, ok := v.p.(*providers.Netease)

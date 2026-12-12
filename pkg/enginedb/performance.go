@@ -100,27 +100,41 @@ func label(b *bytes.Buffer, s string) { // Engine uses an 8-bit UTF-8 byte lengt
 	b.WriteString(s)
 }
 
+func sourceBeatMS(b rekordbox.Beat) float64 {
+	return float64(b.TimeMS) + float64(b.SubUS)/1000
+}
+
+// PQTZ alone rounds/truncates times to whole milliseconds. Keep the legacy
+// de-jittering for a genuinely straight grid but do not average out a hand
+// edit (even if every BPM label is identical).
 func beatPositionsWithOffset(beats []rekordbox.Beat, sampleRate, offsetSamples float64) []float64 {
+	if len(beats) < 2 || !(beats[0].BPM > 0) || !finiteFloat(beats[0].BPM) {
+		return exactBeatPositions(beats, sampleRate, offsetSamples)
+	}
+	first := float64(beats[0].TimeMS)
+	step := 60000 / beats[0].BPM
+	span := float64(len(beats) - 1)
+	last := float64(beats[len(beats)-1].TimeMS)
+	if math.Abs(first+step*span-last) > 1 {
+		step = (last - first) / span
+	}
+	for i, b := range beats {
+		if b.SubUS != 0 || b.BPM != beats[0].BPM ||
+			math.Abs(first+float64(i)*step-float64(b.TimeMS)) > 1 {
+			return exactBeatPositions(beats, sampleRate, offsetSamples)
+		}
+	}
 	positions := make([]float64, len(beats))
-	for start := 0; start < len(beats); {
-		end := start + 1
-		for end < len(beats) && beats[start].BPM > 0 && math.Abs(beats[end].BPM-beats[start].BPM) < 0.005 {
-			end++
-		}
-		first := float64(beats[start].TimeMS)
-		stepMS := 0.0
-		if beats[start].BPM > 0 && end-start > 1 {
-			stepMS = 60000 / beats[start].BPM
-			span := float64(end - start - 1)
-			last := float64(beats[end-1].TimeMS)
-			if math.Abs(first+span*stepMS-last) > 1 {
-				stepMS = (last - first) / span
-			}
-		}
-		for i := start; i < end; i++ {
-			positions[i] = (first+float64(i-start)*stepMS)*sampleRate/1000 - offsetSamples
-		}
-		start = end
+	for i := range positions {
+		positions[i] = (first+float64(i)*step)*sampleRate/1000 - offsetSamples
+	}
+	return positions
+}
+
+func exactBeatPositions(beats []rekordbox.Beat, sampleRate, offsetSamples float64) []float64 {
+	positions := make([]float64, len(beats))
+	for i, b := range beats {
+		positions[i] = sourceBeatMS(b)*sampleRate/1000 - offsetSamples
 	}
 	return positions
 }
@@ -226,7 +240,7 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly bool) 
 		// Short exports may omit duration/sample count but still contain analysis.
 		sampleCount = 1024
 		if len(a.Beats) > 0 {
-			if last := float64(a.Beats[len(a.Beats)-1].TimeMS)*float64(sr)/1000 - offset; last >= 0 {
+			if last := sourceBeatMS(a.Beats[len(a.Beats)-1])*float64(sr)/1000 - offset; last >= 0 {
 				sampleCount = max(sampleCount, uint64(last)+1)
 			}
 		}
@@ -239,22 +253,34 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly bool) 
 	samples := float64(sampleCount)
 	p := Performance{}
 	var e error
-	if len(a.Beats) > 0 {
+	if len(a.Beats) == 1 {
+		p.Beats, e = encodeSingleBeatGrid(a.Beats[0], t.BPM, sr, samples, offset)
+		if e != nil {
+			return p, e
+		}
+	} else if len(a.Beats) > 1 {
 		// Engine beatData natively supports negative pre-zero sample_position anchors
 		// (see stock samples and ParseDisplayPerformance), keeping bar-1 BPM exact.
-		positions := beatPositionsWithOffset(a.Beats, float64(sr), offset)
+		var positions []float64
+		if len(a.BeatSubUS) == len(a.Beats) {
+			// ParseAnalysis/Merge attached the matching PQT2 residuals to Beats.
+			// A residual of zero is just as authoritative as a nonzero one.
+			positions = exactBeatPositions(a.Beats, float64(sr), offset)
+		} else {
+			positions = beatPositionsWithOffset(a.Beats, float64(sr), offset)
+		}
+		for i, b := range a.Beats {
+			if b.SubUS > 999 || i > 0 && (sourceBeatMS(b) <= sourceBeatMS(a.Beats[i-1]) || positions[i] <= positions[i-1]) {
+				return p, fmt.Errorf("invalid or non-increasing beatgrid")
+			}
+		}
 		var b bytes.Buffer
 		put(&b, big, float64(sr))
 		put(&b, big, samples)
 		b.WriteByte(1)
 		for grid := 0; grid < 2; grid++ {
 			put(&b, big, uint64(len(a.Beats)))
-			var previous uint32
-			for i, beat := range a.Beats {
-				if i > 0 && beat.TimeMS <= previous {
-					return p, fmt.Errorf("non-increasing beatgrid")
-				}
-				previous = beat.TimeMS
+			for i := range a.Beats {
 				put(&b, little, positions[i])
 				put(&b, little, int64(i)+int64(a.Beats[0].Number)-1)
 				next := uint32(1)
@@ -430,8 +456,65 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly bool) 
 		}
 	}
 	p.Loops = loops.Bytes()
-	p.Complete = len(a.Beats) > 0 && wave != nil
+	p.Complete = len(p.Beats) > 0 && wave != nil
 	return p, nil
+}
+
+// encodeSingleBeatGrid expands a single beatgrid anchor into a constant-BPM 2-marker
+// Engine beatData blob anchored at b0 while preserving downbeat phase. When neither
+// b0.BPM nor trackBPM yields a valid tempo, it returns nil so the track remains
+// unanalyzed rather than emitting a 1-marker grid that breaks Quantize.
+func encodeSingleBeatGrid(b0 rekordbox.Beat, trackBPM float64, sr int, samples, offset float64) ([]byte, error) {
+	if b0.SubUS > 999 {
+		return nil, fmt.Errorf("invalid or non-increasing beatgrid")
+	}
+	bpm := b0.BPM
+	if !finiteFloat(bpm) || bpm < 1.0 || bpm >= 499.5 {
+		bpm = trackBPM
+	}
+	if !finiteFloat(bpm) || bpm < 1.0 || bpm >= 499.5 {
+		return nil, nil
+	}
+	spb := 60.0 / bpm * float64(sr)
+	anchor := sourceBeatMS(b0)*float64(sr)/1000 - offset
+	beatIdx := int64(0)
+	if b0.Number > 0 {
+		beatIdx = int64(b0.Number) - 1
+	}
+	var nBack int64
+	if anchor > 0 {
+		nBack = int64(math.Ceil(anchor / spb))
+	}
+	startPos := anchor - float64(nBack)*spb
+	startBeat := beatIdx - nBack
+	spanBeats := int64(math.Ceil(max(0, samples-startPos) / spb))
+	if spanBeats < 1 {
+		spanBeats = 1
+	}
+	endBeat := startBeat + spanBeats
+	endPos := startPos + float64(spanBeats)*spb
+	if spanBeats >= 65536 || spanBeats > math.MaxUint32 ||
+		startBeat < -1000000 || endBeat > 1000000 ||
+		math.Abs(startPos) > 1e12 || math.Abs(endPos) > 1e12 || !(endPos > startPos) {
+		return nil, nil
+	}
+	var b bytes.Buffer
+	put(&b, big, float64(sr))
+	put(&b, big, samples)
+	b.WriteByte(1)
+	for grid := 0; grid < 2; grid++ {
+		put(&b, big, uint64(2))
+		put(&b, little, startPos)
+		put(&b, little, startBeat)
+		put(&b, little, uint32(spanBeats))
+		put(&b, little, uint32(0))
+		put(&b, little, endPos)
+		put(&b, little, endBeat)
+		put(&b, little, uint32(0))
+		put(&b, little, uint32(0))
+	}
+	b.WriteByte(0)
+	return QCompress(b.Bytes())
 }
 
 // Older PCOB entries have implicit Pioneer pad colors, not transparent pads.

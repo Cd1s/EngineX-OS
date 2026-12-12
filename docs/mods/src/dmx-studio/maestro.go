@@ -1,22 +1,23 @@
+//go:build !officialhelper
+
 // Maestro is an optional control output. The controller continues to render DMX
 // and analyse audio. Only a change of selected show produces a network command.
 package dmxstudio
 
 import (
-	"encoding/json"
-	"fmt"
 	"math"
 	"net"
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/docs/mods/src/modkit"
 )
+
+const hasMaestro = true
 
 type maestroSettings struct {
 	FallbackShow string            `json:"fallbackShow"` // saved show UUID for tracks with no light tag
@@ -69,6 +70,9 @@ func (c maestroSettings) showForTag(tag string) maestroShow {
 }
 
 func (c maestroSettings) validate() error {
+	if len(c.Device) > 64 {
+		return modkit.Bad("Invalid MIDI input")
+	}
 	if c.FallbackShow != "" && !planUUID.MatchString(c.FallbackShow) {
 		return modkit.Bad("Choose a saved fallback show")
 	}
@@ -139,13 +143,13 @@ type maestro struct {
 	boundary             int
 	midi                 mixerInput
 	catalog              maestroCatalog
-	dimMu                sync.Mutex // serializes brightness writes to Maestro
 	plans                map[string]*trackPlan
 	follow               deckFollow
 	planError            string
 	catalogAt            time.Time
 	catalogWake          chan struct{}
-	dimmer               dimmer
+	state                string
+	storage              maestroStorage
 	dim                  dimState
 	done                 chan struct{}
 }
@@ -154,17 +158,25 @@ func newMaestro(state string) (*maestro, error) {
 	m := &maestro{cfg: maestroSettings{FallbackShow: defaultMaestroFallbackShow, Port: 7672, Phrase: 32, Channel: 16, PeerCC: 1, CrossCC: 5, MCPPort: 8888, LeadMS: 300, AutoStart: defaultMaestroAutoStart == "on", Shows: map[string]string{}}}
 	m.catalogWake = make(chan struct{}, 1)
 	m.midi.reset()
-	m.dimmer = dimmer{state: state}
-	m.dimmer.load()
-	if err := modkit.LoadJSON(filepath.Join(state, "manual-show.json"), &m.takeoverID); err != nil && !os.IsNotExist(err) {
-		return nil, fmt.Errorf("read manual show: %w", err)
+	m.state = state
+	if err := loadMaestroState(filepath.Join(state, "manual-show.json"), &m.takeoverID); err != nil && !os.IsNotExist(err) {
+		m.takeoverID = ""
+		m.fault = "Could not load manual show: " + err.Error()
 	}
-	if err := modkit.LoadJSON(filepath.Join(state, "favorite-shows.json"), &m.favorites); err != nil && !os.IsNotExist(err) {
+	if m.takeoverID != "" && !planUUID.MatchString(m.takeoverID) {
+		m.takeoverID = ""
+		m.fault = "Invalid saved manual show"
+	}
+	if err := loadMaestroState(filepath.Join(state, "favorite-shows.json"), &m.favorites); err != nil && !os.IsNotExist(err) {
 		m.fault = "Could not read favorite shows: " + err.Error()
+		m.favorites = nil
+	} else if err == nil && !validFavorites(m.favorites) {
+		m.favorites = nil
+		m.fault = "Invalid saved favorite shows"
 	}
 	saved := m.cfg
 	saved.Shows = map[string]string{}
-	err := modkit.LoadJSON(filepath.Join(state, "maestro.json"), &saved)
+	err := loadMaestroState(filepath.Join(state, "maestro.json"), &saved)
 	if err == nil {
 		err = saved.validate()
 	}
@@ -228,63 +240,35 @@ func (m *maestro) clearClock() {
 	m.next = maestroShow{}
 	m.beats = 0
 }
-func (m *maestro) action(action string, req map[string]any, state string) error {
+func (m *maestro) action(action string, req map[string]any, _ string) error {
 	if action == "maestroStop" {
 		m.stop()
 		return nil
 	}
-	if action == "maestroDim" || action == "maestroDimRead" || action == "maestroGlobal" {
-		return m.dimAction(action, req)
+	if action == "maestroDim" || action == "maestroDimRead" {
+		return modkit.Bad("Stage editing is unavailable; use live OSC brightness")
+	}
+	control, _ := req["control"].(string)
+	if action == "maestroConfigure" || (action == "maestroLive" && (control == "favorite" || control == "follow")) {
+		return m.persistAction(action, control, req)
 	}
 	m.sendMu.Lock()
 	defer m.sendMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	switch action {
+	case "maestroGlobal":
+		return m.liveAction(map[string]any{"control": "master", "percent": req["percent"]})
 	case "maestroLive":
 		return m.liveAction(req)
-	case "maestroConfigure":
-		if m.socket != nil {
-			return modkit.Bad("Stop OSC to change settings")
-		}
-		b, err := json.Marshal(req["config"])
-		if err != nil {
-			return err
-		}
-		c := maestroSettings{AutoStart: m.cfg.AutoStart, FallbackShow: m.cfg.FallbackShow}
-		if err = json.Unmarshal(b, &c); err != nil {
-			return modkit.Bad("Invalid Maestro settings")
-		}
-		if err = c.validate(); err != nil {
-			return err
-		}
-		if err = modkit.SaveJSON(filepath.Join(state, "maestro.json"), c); err != nil {
-			return err
-		}
-		if c.Device != m.cfg.Device || c.Channel != m.cfg.Channel || c.LocalCC != m.cfg.LocalCC || c.PeerCC != m.cfg.PeerCC || c.Cross != m.cfg.Cross || c.CrossCC != m.cfg.CrossCC || !slices.Equal(c.DeckCC, m.cfg.DeckCC) {
-			m.midi.close()
-		}
-		if c.Host != m.cfg.Host || c.Port != m.cfg.Port || c.MCPPort != m.cfg.MCPPort {
-			m.catalogGeneration++
-			m.catalog = maestroCatalog{}
-			m.catalogAt = time.Time{}
-			m.wakeCatalog()
-			m.master = liveFeedback[int]{}
-			m.dim.Global = 0
-			m.smoke = smokeState{revision: m.smoke.revision}
-		}
-		m.cfg = c
-		if !c.AutoStart || c.Host == "" {
-			m.autoStartRetry = time.Time{}
-		}
-		m.clearClock()
-		m.fault = ""
 	case "maestroStart":
+		if m.storage.pending == "maestro.json" {
+			return modkit.Bad("Wait for Maestro settings to save")
+		}
 		return m.startOSCLocked()
 	default:
 		return modkit.Bad("Unknown Maestro action")
 	}
-	return nil
 }
 
 func (d deckSnapshot) eligibleForMaestro() bool {
@@ -552,7 +536,7 @@ func (m *maestro) tick(now time.Time) {
 	m.sendMu.Lock()
 	defer m.sendMu.Unlock()
 	m.mu.Lock()
-	if !m.autoStartRetry.IsZero() && !now.Before(m.autoStartRetry) {
+	if m.storage.pending != "maestro.json" && !m.autoStartRetry.IsZero() && !now.Before(m.autoStartRetry) {
 		if err := m.startOSCLocked(); err != nil {
 			m.fault = "OSC auto-start: " + err.Error()
 			m.autoStartRetry = now.Add(maestroRetryDelay)
@@ -721,7 +705,11 @@ func (m *maestro) status() map[string]any {
 	}
 	smokeOn, smokeConfirmed := m.smoke.status(now)
 	master, masterConfirmed := m.master.status(now)
+	fault := m.fault
+	if m.storage.lastError != "" {
+		fault = m.storage.lastError
+	}
 	return map[string]any{"controller": m.cfg.controllerKey(), "favoriteShows": m.favorites[m.cfg.controllerKey()], "version": maestroModVersion, "smokeOn": smokeOn, "smokeConfirmed": smokeConfirmed, "smokeRevision": m.smoke.revision,
 		"liveMaster": master, "liveMasterConfirmed": masterConfirmed, "manual": m.manual != nil || m.takeoverID != "" || m.pendingShow != "", "manualShow": m.takeoverID, "showPending": !m.takeoverAt.IsZero(), "showError": m.takeoverError, "config": m.cfg, "armed": m.socket != nil, "starting": !m.autoStartRetry.IsZero(), "decks": decks, "source": source, "bpm": m.bpm,
-		"beat": int(math.Floor(math.Mod(beat, float64(m.cfg.Phrase)))) + 1, "valid": valid, "next": next, "sent": m.last.target, "error": m.fault, "midi": m.midi.status(m.cfg), "catalog": m.catalog, "deckFollow": m.followStatus(), "planError": m.planError, "dim": m.dim}
+		"beat": int(math.Floor(math.Mod(beat, float64(m.cfg.Phrase)))) + 1, "valid": valid, "next": next, "sent": m.last.target, "error": fault, "midi": m.midi.status(m.cfg), "catalog": m.catalog, "deckFollow": m.followStatus(), "planError": m.planError, "dim": m.dim}
 }
