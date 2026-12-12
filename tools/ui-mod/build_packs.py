@@ -2447,6 +2447,18 @@ SERVICES_MAIN = """
 	property bool scDeckClockWasActive: false
 	property bool scDeckClockDirty: false
 	onScDeckClockChanged: if (scDeckClock && scFourDeckRole === "") scDeckClockTick()
+	// Track identity binding updates on a load/eject. Keep string translator reads
+	// out of the high-frequency beat sampler.
+	property var scLightTracks: {
+		const paths = [""]
+		if (scDeckClock && scFourDeckRole === "") {
+			for (let d = 1; d <= 4; d++) {
+				const prop = root.scTr("/Engine/Deck" + d + "/Track/TrackNetworkPath")
+				paths[d] = prop ? prop.string : ""
+			}
+		}
+		return paths
+	}
 	property var scDeckClockRequest: null
 	property var scDeckClockProps: ({})
 	property var scDeckClockProbeAt: ({})
@@ -2573,6 +2585,7 @@ SERVICES_MAIN = """
 			const currentBpm = g.current.unnormalized || 0
 			const beat = g.beat.unnormalized || 0
 			const o = out[count] || (out[count] = {})
+			o.net = loaded && root.scLightTracks ? (root.scLightTracks[d] || "") : ""
 			o.deck = d; o.playing = playing; o.cue = cue; o.scratch = scratch; o.loading = loading; o.master = master; o.lead = master
 			o.bpm = bpm; o.currentBpm = currentBpm; o.beat = beat; o.positionMs = posMs; o.at = now
 			count++
@@ -12701,6 +12714,68 @@ OFFLINE_LIBRARY_OVERLAY = r"""
 """
 
 
+MAESTRO_CONTROL_CENTER = r'''    // Legacy Maestro builds used the shared dmx-studio ID and are unofficial.
+    readonly property var scMaestroModIds: ["maestro-dmx-studio", "dmx-studio"]
+
+    function scUpdateMaestroTab() {
+        const request = new XMLHttpRequest()
+        request.onreadystatechange = function() {
+            if (request.readyState !== XMLHttpRequest.DONE) return
+            let modId = ""
+            if (request.status === 200) {
+                try {
+                    const state = JSON.parse(request.responseText)
+                    if (!state.safeModeQuarantined) {
+                        modId = scMaestroModIds.find(id => state.mods.some(
+                            mod => mod.id === id && mod.enabled && mod.valid
+                                && (id !== "dmx-studio" || !mod.official))) || ""
+                    }
+                } catch (error) {
+                    console.warn("MaestroDMX: invalid mod status", error)
+                }
+            }
+            let index = controlCenter.tabIndex("MaestroDMX")
+            if (index >= 0 && controlCenter.views.get(index).modId !== modId) {
+                controlCenter.selectTab(ControlCenterTabNameControlCenter)
+                const page = controlCenter.views.get(index)
+                controlCenter.views.remove(index)
+                controlCenter.tabs.remove(index)
+                page.destroy()
+                index = -1
+            }
+            if (modId && index < 0) {
+                const page = scMaestroPage.createObject(controlCenter.views.contentItem, { modId: modId })
+                if (!page) return
+                controlCenter.tabs.append({ display: "MaestroDMX" })
+                controlCenter.views.append(page)
+            }
+        }
+        request.open("GET", "http://127.0.0.1:8080/v1/enginex/mods")
+        request.send()
+    }
+
+    Component {
+        id: scMaestroPage
+        Item {
+            property string modId: ""
+            Loader {
+                id: scMaestroPanel
+                anchors.fill: parent
+                active: parent.visible && drawer.opened && parent.modId !== ""
+                asynchronous: true
+                source: parent.modId ? "file:///data/enginex/ui/mods-overlay/EngineXMods/" + parent.modId + "/Panel.qml" : ""
+            }
+            Label {
+                anchors.centerIn: parent
+                visible: scMaestroPanel.status === Loader.Error
+                text: "MaestroDMX panel could not be loaded."
+            }
+        }
+    }
+
+'''
+
+
 class PatchDict(dict):
     def __setitem__(self, k, v):
         if k in self:
@@ -13943,6 +14018,14 @@ def edits(dev: bool):
         # Settings -> Device -> Pad LED Brightness also dims the on-screen pads.
         ROOT + "Items/Pads/Pads.qml": [("id: pads\n", "id: pads\n    opacity: typeof root !== \"undefined\" && root && root.scLedBrightness ? Math.max(0.2, Math.min(1, root.scLedBrightness / 100)) : 1\n")],
     })
+    scaled[v + "ControlCenter/ControlCenter.qml"].extend([
+        ("    // Only to reset the GUI state", MAESTRO_CONTROL_CENTER + "    // Only to reset the GUI state"),
+        ("    onOpenedChanged: {\n", "    onOpenedChanged: {\n        if (opened) scUpdateMaestroTab()\n"),
+    ])
+    scaled[v + "ControlCenter/ControlCenterTabView.qml"].append((
+        'icon.source: Qt.resolvedUrl(`Base/img/${modelData.toLowerCase()}.png`)',
+        'icon.source: Qt.resolvedUrl(`Base/img/${modelData === "MaestroDMX" ? "settings" : modelData.toLowerCase()}.png`)',
+    ))
     scaled[v + "MainView/Fx/DJFxSelectCarousel.qml"] = size
     # Keep the stock carousel, entries, controls and native popup selection.
     # A touch tap latches it open; the hardware Selecting property is a

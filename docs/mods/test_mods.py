@@ -27,6 +27,7 @@ class ModTests(unittest.TestCase):
             self.assertEqual(hashlib.sha256(blob).hexdigest(), mod["sha256"])
             with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tar:
                 members = tar.getmembers()
+                self.assertLessEqual(sum(member.size for member in members), 16 << 20, mod["id"])
                 self.assertTrue(all(m.isfile() and not Path(m.name).is_absolute() and ".." not in Path(m.name).parts for m in members))
                 manifest = json.load(tar.extractfile("mod.json"))
                 self.assertEqual(manifest["id"], mod["id"])
@@ -47,8 +48,9 @@ class ModTests(unittest.TestCase):
         for mod in registry["mods"]:
             with tarfile.open(BASE / "packages" / Path(mod["downloadUrl"]).name) as tar:
                 for member in tar.getmembers():
-                    if member.name.startswith("src/"):
-                        self.assertEqual(tar.extractfile(member).read(), (BASE / member.name).read_bytes(), member.name)
+                    if member.name.startswith(("src/", "pkg/")):
+                        source = (BASE if member.name.startswith("src/") else BASE.parent.parent) / member.name
+                        self.assertEqual(tar.extractfile(member).read(), source.read_bytes(), member.name)
 
     def test_no_package_ships_or_calls_python(self):
         # #208: Engine OS (gen-1, gen-2 and AZ04) has no Python; 1.0.0 helpers could never start.

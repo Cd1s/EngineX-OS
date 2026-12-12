@@ -258,6 +258,30 @@ func TestDeckClockEndpointAndLoopbackGuard(t *testing.T) {
 	}
 }
 
+func TestDeckClockWantedByEitherMaestroModID(t *testing.T) {
+	for _, id := range []string{"maestro-dmx-studio", "dmx-studio"} {
+		uiDir := t.TempDir()
+		s := New(Config{UIDir: uiDir, StateDir: t.TempDir()}, nil)
+		state := `{"mods":{"` + id + `":{"enabled":true}}}`
+		if err := os.WriteFile(filepath.Join(uiDir, "mods-state.json"), []byte(state), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if !s.deckClockWanted(time.Now()) {
+			t.Errorf("enabled %s should want the deck clock", id)
+		}
+		s.Close()
+	}
+	uiDir := t.TempDir()
+	s := New(Config{UIDir: uiDir, StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	if err := os.WriteFile(filepath.Join(uiDir, "mods-state.json"), []byte(`{"mods":{"jog-logo-studio":{"enabled":true}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if s.deckClockWanted(time.Now()) {
+		t.Error("another mod must not switch the deck clock on")
+	}
+}
+
 func TestDeckClockIncludesProlinkAndModEnabledFlag(t *testing.T) {
 	uiDir := t.TempDir()
 	s := New(Config{UIDir: uiDir, StateDir: t.TempDir()}, nil)

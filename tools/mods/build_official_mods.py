@@ -45,7 +45,7 @@ MODS = [
          description=tri("检测现有客户端并显示连接状态；使用系统远程访问页面按需下载、校验与登录。此包不内置二进制，也不自动开启远程访问。", "偵測既有用戶端並顯示連線狀態；使用系統遠端存取頁面按需下載、校驗與登入。此套件不內建二進位檔，也不自動開啟遠端存取。", "Detects the installed client and displays connectivity. Use the system Remote access page to download, verify and sign in. No binary is bundled and remote access is never enabled automatically."),
          upstreamReleaseUrl="https://github.com/Cd1s/EngineX-OS/releases/download/tailscale-v1.104.5/",
          initialComments=[comment("Cd1s", "The client is a trimmed Tailscale v1.104.5 build", 130, "#issuecomment-6707656533", "2026-11-07")]),
-    dict(id="dmx-studio", version="1.2.0", category="lighting", issueNumber=134,
+    dict(id="dmx-studio", version="1.2.1", category="lighting", issueNumber=134,
          issueNumbers=[134, 137, 209], author="EngineX Official & @TribalDE & @Djpd66",
          tags=["DMX512", "FTDI", "uDMX", "Art-Net", "sACN", "BPM", "EFX", "MIDI"],
          name=tri("DMX 独立灯光工作站", "DMX 獨立燈光工作站", "DMX Studio"),
@@ -139,7 +139,7 @@ def build_helpers(out):
     import os
     for arch, env in HELPERS.items():
         target = out / f"enginex-mod-helper-{arch}"
-        subprocess.run(["go", "build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w -buildid=",
+        subprocess.run(["go", "build", "-tags=officialhelper", "-trimpath", "-buildvcs=false", "-ldflags=-s -w -buildid=",
                         "-o", str(target), "./docs/mods/src/helper"], cwd=ROOT, check=True,
                        env=dict(os.environ, CGO_ENABLED="0", GOOS="linux", GOFLAGS="", **env))
     return {arch: (out / f"enginex-mod-helper-{arch}").read_bytes() for arch in HELPERS}
@@ -154,12 +154,22 @@ def build_standalone_go(out, mid, binary_name):
     return {arch: (out / f"{binary_name}-{arch}").read_bytes() for arch in HELPERS}
 
 
-def go_sources(mid):
+def go_sources(mid, *, maestro=False):
     files = {}
     for part in ("helper", "modkit", mid):
         for source in sorted((SRC / part).glob("*.go")):
-            if not source.name.endswith("_test.go"):
-                files[f"src/{part}/{source.name}"] = source.read_bytes()
+            if source.name.endswith("_test.go"):
+                continue
+            data = source.read_bytes()
+            if maestro:
+                if source.name in ("features.go", "features_maestro_dev.go", "maestro_official.go"):
+                    continue
+            elif data.startswith(b"//go:build !officialhelper") or source.name in ("features_maestro.go", "features_maestro_dev.go"):
+                continue
+            files[f"src/{part}/{source.name}"] = data
+    if mid == "dmx-studio":
+        marker = "pkg/lighting/marker.go"
+        files[marker] = (ROOT / marker).read_bytes()
     return files
 
 
@@ -232,6 +242,7 @@ def archive(files):
 
 
 def validate(files):
+    assert sum(map(len, files.values())) <= 16 * 1024 * 1024, "Mod exceeds the installer's expanded size limit"
     manifest = json.loads(files["mod.json"])
     assert re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}", manifest["id"])
     assert (manifest.get("qmlFiles") or manifest.get("script")) and ("script" not in manifest or manifest["script"] in files)
