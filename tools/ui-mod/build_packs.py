@@ -12714,8 +12714,8 @@ OFFLINE_LIBRARY_OVERLAY = r"""
 """
 
 
-MAESTRO_CONTROL_CENTER = r'''    // The official DMX Studio has its own UI and must not supply the Maestro tab.
-    readonly property var scMaestroModIds: ["maestro-dmx-studio"]
+MAESTRO_CONTROL_CENTER = r'''    // Legacy Maestro builds used the shared dmx-studio ID and are unofficial.
+    readonly property var scMaestroModIds: ["maestro-dmx-studio", "dmx-studio"]
 
     function scUpdateMaestroTab() {
         const request = new XMLHttpRequest()
@@ -12727,7 +12727,8 @@ MAESTRO_CONTROL_CENTER = r'''    // The official DMX Studio has its own UI and m
                     const state = JSON.parse(request.responseText)
                     if (!state.safeModeQuarantined) {
                         modId = scMaestroModIds.find(id => state.mods.some(
-                            mod => mod.id === id && mod.enabled && mod.valid)) || ""
+                            mod => mod.id === id && mod.enabled && mod.valid
+                                && (id !== "dmx-studio" || !mod.official))) || ""
                     }
                 } catch (error) {
                     console.warn("MaestroDMX: invalid mod status", error)

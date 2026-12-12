@@ -9900,6 +9900,10 @@ const scMaestroPage = { createObject(parent, props) { return { modId: props.modI
 const mod = (id, enabled = true, valid = true) => ({ id, enabled, valid });
 function show(mods, quarantined = false) { reply = { safeModeQuarantined: quarantined, mods }; scUpdateMaestroTab(); }
 
+const officialDMX = { ...mod("dmx-studio"), official: true };
+show([officialDMX]);
+assert.equal(tabs.length, 0, "official DMX Studio has its own UI");
+
 show([mod("dmx-studio")]);
 assert.equal(tabs.length, 1);
 assert.equal(views[0].modId, "dmx-studio");
@@ -9914,8 +9918,8 @@ show([mod("dmx-studio"), mod("maestro-dmx-studio")]);
 assert.equal(views[0].modId, "maestro-dmx-studio", "the Maestro build wins over the shared id");
 assert.equal(destroyed, 1, "an unchanged id keeps its page");
 
-show([mod("maestro-dmx-studio", true, false)]);
-assert.equal(tabs.length, 0, "an invalid mod has no tab");
+show([officialDMX, mod("maestro-dmx-studio", true, false)]);
+assert.equal(tabs.length, 0, "an invalid Maestro mod cannot fall back to official DMX Studio");
 
 show([mod("maestro-dmx-studio")], true);
 assert.equal(tabs.length, 0, "quarantined mods have no tab");
