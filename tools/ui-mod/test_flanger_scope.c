@@ -176,11 +176,28 @@ static void *ready_writer(void *path) {
 }
 
 static void test_px_product_scope(void) {
+    /* Gen-1 5.4.0 DJFx consoles (#195, #342). */
     assert(px_selector_capable("5.4.0", "JC11"));
+    assert(px_selector_capable("5.4.0", "JC16"));
+    assert(px_selector_capable("5.4.0", "JP11"));
+    /* Gen-2 5.4.0-sclive4 DJFx consoles (#342). */
+    assert(px_selector_capable("5.4.0-sclive4", "JC11S"));
+    assert(px_selector_capable("5.4.0-sclive4", "JP11S"));
+    assert(px_selector_capable("5.4.0-sclive4", "JP20"));
+    assert(px_selector_capable("5.4.0-sclive4", "JP21"));
+    /* Players, Mixstream (hasNHFx only), unknown builds, and mismatched build/board pairs stay excluded. */
     assert(!px_selector_capable("5.4.0", "JP07"));
     assert(!px_selector_capable("5.4.0", "JP08"));
+    assert(!px_selector_capable("5.4.0", "JP13"));
+    assert(!px_selector_capable("5.4.0", "JP14"));
+    assert(!px_selector_capable("5.4.0", "NH08"));
+    assert(!px_selector_capable("5.4.0-sclive4", "NH08S"));
+    assert(!px_selector_capable("5.4.0-sclive4", "NH10"));
     assert(!px_selector_capable("unknown", "JC11"));
     assert(!px_selector_capable("5.4.0-sclive4", "JC11"));
+    assert(!px_selector_capable("5.4.0-sclive4", "JP11"));
+    assert(!px_selector_capable("5.4.0", "JP11S"));
+    assert(!px_selector_capable("5.4.0", "JC11S"));
     char dir[] = "/tmp/px-ready-XXXXXX", path[128];
     assert(mkdtemp(dir));
     snprintf(path, sizeof path, "%s/ready", dir);
@@ -196,6 +213,15 @@ static void test_px_product_scope(void) {
         assert(!strcmp(text, "armhf-px-v2 JC11\n"));
     }
     assert(!pthread_join(writer, NULL));
+    assert(px_write_ready_product(path, "JP11"));
+    f = fopen(path, "r");
+    assert(f && fgets(text, sizeof text, f) && !fclose(f));
+    assert(!strcmp(text, "armhf-px-v2 JP11\n"));
+    assert(px_write_ready_product(path, "JP11S"));
+    f = fopen(path, "r");
+    assert(f && fgets(text, sizeof text, f) && !fclose(f));
+    assert(!strcmp(text, "armhf-px-v2 JP11S\n"));
+    assert(px_write_ready_product(path, "JC11"));
     assert(!unlink(path) && !rmdir(dir));
     assert(!px_write_ready(path)); /* unavailable /run: do not install/bypass */
     puts("test_px_product_scope PASS; test_px_ready_preflight PASS; test_atomic_ready PASS");

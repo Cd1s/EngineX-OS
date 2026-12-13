@@ -202,8 +202,11 @@ var (
 	uiStagelinqTimeouts = []int{5, 10, 15, 20, 30}
 	uiFineTempoRanges   = []int{1, 2, 4, 6, 8}
 	// UI Scale presets: the QML mod scales the loaded UI live (EmbeddedMain uiLoader).
-	uiUIScales            = []int{110, 105, 100, 95, 90, 85, 80, 75}
-	uiPioneerFxModes      = []string{"off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"}
+	uiUIScales = []int{110, 105, 100, 95, 90, 85, 80, 75}
+	// The classic seven first, then Jet (the selector's Jet Flanger, 6 in the hook) and the new engine's other eight; the new ones
+	// only play with color_fx_engine=new and are stored either way (the classic engine plays them as stock).
+	uiPioneerFxModes      = []string{"off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter", "jet", "crush", "echo", "noise", "pitch", "reverb", "sweep", "gate_comp", "auto_tune"}
+	uiColorFxEngines      = []string{"classic", "new"}
 	uiColorFxSlots        = []string{"all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"}
 	uiPioneerFxOverrides  = uiPioneerFxModes // a Sweep FX button's own style: off or one of the global styles
 	uiShadowModes         = []string{"auto", "engine", "cdj"}
@@ -378,10 +381,15 @@ type uiSettings struct {
 	// AutoGain raises quiet material toward 0 dBFS (at most +9 dB) ahead of the
 	// limiter, which then always runs (#64). Off by default.
 	AutoGain bool `json:"autoGain"`
-	// AIBeatgrid analyses tracks EngineX imports (downloads, streams) with the AI beatgrid engine
-	// (pkg/beatgrid): BPM, downbeat-aligned and, for live material, fluid grids. The current analyzer
-	// stays the fallback. Never touches locked grids or existing analyses. Off by default.
+	// AIBeatgrid analyses tracks EngineX imports (downloads, streams, Wi-Fi Drop) with BeatGridX
+	// (pkg/beatgrid): O(1)-RAM NEON streaming DiagSSM + Solver v1.3 + AudioTimeline offset alignment
+	// across all formats and multi-hour sets. Never hijacks direct USB/SD OfflineAnalyzer loads and
+	// never touches locked grids or existing analyses. Off by default: Engine is the default analyzer.
 	AIBeatgrid bool `json:"aiBeatgrid"`
+	// Analyzer is the same setting as AIBeatgrid under its user-facing name: "engine" (the
+	// default, also for a missing or unknown value) or "beatgridx". It is derived on every load and save, never stored on its own, so
+	// the deck and the Web Console cannot disagree.
+	Analyzer string `json:"analyzer"`
 	// PhonoA / PhonoB configure native inverse-RIAA PHONO output per layer on Gen-1
 	// standalone players ("line", "2mv", "5mv", "10mv", "20mv"). Default "line".
 	PhonoA string `json:"phonoA"`
@@ -481,6 +489,7 @@ type uiSettings struct {
 	JogInvertRight       bool     `json:"jogInvertRight"`
 	SdHighSpeed          bool     `json:"sdHighSpeed"`
 	SdHighSpeedPending   bool     `json:"sdHighSpeedPending,omitempty"`
+	ColorFxEngine        string   `json:"colorFxEngine"` // color_fx_engine=classic|new: the recreated processors; never written when classic
 	PioneerFx            string   `json:"pioneerFx"`
 	ColorFxSlot          string   `json:"colorFxSlot"`
 	PioneerFxFilter      string   `json:"pioneerFxFilter,omitempty"`
@@ -531,7 +540,7 @@ type uiSettings struct {
 
 // uiFourDeckRoles are the decks a player plays in the 4-deck layout (#49/#160), RCA A then B.
 // auto: 13 for an odd Engine player number, 24 for an even one (engine-ui-guard), or 12 on an all-in-one console.
-var uiFourDeckRoles = []string{"auto", "13", "24", "12", "34", "1", "2"}
+var uiFourDeckRoles = []string{"auto", "13", "24", "12", "34", "1", "2", "3", "4"}
 
 // fourDeckRolePath is where engine-ui-guard leaves the role it applied.
 var fourDeckRolePath = "/run/enginex-assignments/role"
@@ -604,8 +613,8 @@ func (s *Server) loadUI() uiSettings {
 	known, saved, shadowModeSet := uiServicesBeforeKnown, false, false
 	v := uiSettings{
 		Language: "en", Waveform: "denon", Sources: slices.Clone(uiServices), Scope: "deezer", Quality: qualityFLAC, NeteaseMode: neteaseOfficial, SpotifySource: "auto", StemsTarget: "official", GitHubRepo: defaultGitHubRepo, FourDeckWaveform: false, FourDeckRole: "auto", ShadowMode: "auto", ProlinkWaveform: true,
-		TracklistWaveform: true, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4,
-		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxSlot: "all", UIScale: 100,
+		AIBeatgrid: false, TracklistWaveform: true, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4,
+		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxEngine: "classic", ColorFxSlot: "all", UIScale: 100,
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
 		DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults),
 		PioneerFxFilter: "off", PioneerFxNoise: "off", PioneerFxEcho: "off", PioneerFxWash: "off", PioneerFxReverb: "off",
@@ -613,8 +622,10 @@ func (s *Server) loadUI() uiSettings {
 		// BeatJumpPads is off by default on every board, the four players' Shift + LOOP pad mode included (they have
 		// physical Beat Jump buttons): only beat_jump_pads=1 turns it on.
 	}
+	v.CloudAvailable = []string{}
+	cloudCfg := s.loadCloudAppConfig()
 	for _, k := range []string{providers.GoogleDrive, providers.OneDrive} {
-		if providers.CloudConfigured(k) {
+		if providers.CloudConfiguredWith(k, cloudCfg) {
 			v.CloudAvailable = append(v.CloudAvailable, k)
 		}
 	}
@@ -673,8 +684,13 @@ func (s *Server) loadUI() uiSettings {
 			v.MasterLimiter = val == "1"
 		case "auto_gain":
 			v.AutoGain = val == "1"
-		case "ai_beatgrid":
-			v.AIBeatgrid = val == "1"
+		case "analysis_engine":
+			// The only line that selects the analyzer, as in the hook and the deck. The old ai_beatgrid switch of
+			// 5.4.0.2 is ignored (#10): a file that carries only ai_beatgrid=1 means Engine everywhere, the
+			// hook's first-load analysis included, and the DJ picks BeatGridX once.
+			if slices.Contains(uiAnalyzers, val) {
+				v.AIBeatgrid = val == analyzerBeatGridX
+			}
 		case "phono_a":
 			mode := strings.ToLower(strings.TrimSpace(val))
 			if slices.Contains(uiPhonoModes, mode) {
@@ -746,12 +762,13 @@ func (s *Server) loadUI() uiSettings {
 		case "debug_telemetry":
 			v.DebugTelemetry = val == "1" || strings.EqualFold(val, "true")
 		case "stream_sort_role":
-			if slices.Contains(uiStreamSortRoles, val) {
-				v.StreamSortRole = val
+			if role, ok := canonicalStreamSortRole(val); ok {
+				v.StreamSortRole = role
 			}
 		case "stream_sort_order":
-			if slices.Contains(uiStreamSortOrders, val) {
-				v.StreamSortOrder = val
+			// uiUpdate saves it lower case; a file edited by hand or written by an older build may not.
+			if order := strings.ToLower(strings.TrimSpace(val)); slices.Contains(uiStreamSortOrders, order) {
+				v.StreamSortOrder = order
 			}
 		case "search_fields":
 			v.SearchFields = parseSearchFieldsFile(val)
@@ -845,6 +862,10 @@ func (s *Server) loadUI() uiSettings {
 			v.JogInvertRight = val == "1" || strings.EqualFold(val, "true")
 		case "sd_high_speed":
 			v.SdHighSpeed = val == "1" || strings.EqualFold(val, "true")
+		case "color_fx_engine":
+			if slices.Contains(uiColorFxEngines, val) {
+				v.ColorFxEngine = val
+			}
 		case "pioneer_fx":
 			if slices.Contains(uiPioneerFxModes, val) {
 				v.PioneerFx = val
@@ -918,7 +939,23 @@ func (s *Server) loadUI() uiSettings {
 	v.SafeMode = bootMarker(s.uiDir(), "safe-mode")
 	s.cloudExtras.Store(cloudExtraMask(v))
 	s.prolinkShareOn.Store(v.ProlinkShare)
+	v.Analyzer = analyzerName(v.AIBeatgrid)
 	return v
+}
+
+// Analyzer choices (#290 and every EngineX import): BeatGridX grid and BPM, or Engine's own analysis.
+const (
+	analyzerBeatGridX = "beatgridx"
+	analyzerEngine    = "engine"
+)
+
+var uiAnalyzers = []string{analyzerBeatGridX, analyzerEngine}
+
+func analyzerName(beatGridX bool) string {
+	if beatGridX {
+		return analyzerBeatGridX
+	}
+	return analyzerEngine
 }
 
 func parseUISources(val string) ([]string, error) {
@@ -1047,9 +1084,13 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	if v.AutoGain {
 		text += "auto_gain=1\n"
 	}
-	if v.AIBeatgrid {
-		text += "ai_beatgrid=1\n"
+	if !v.AIBeatgrid {
+		// Read only by 5.4.0.2 and older, which turn AI Beatgrid on only for ai_beatgrid=1; this build ignores
+		// the line. No ai_beatgrid=1 is written for BeatGridX either, so a downgrade never switches it on (#10).
+		text += "ai_beatgrid=0\n"
 	}
+	// Always explicit: the Engine hook takes over analysis only for the exact value beatgridx.
+	text += "analysis_engine=" + analyzerName(v.AIBeatgrid) + "\n"
 	if v.PhonoA != "" && v.PhonoA != "line" {
 		text += "phono_a=" + v.PhonoA + "\n"
 	}
@@ -1163,6 +1204,9 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if v.SdHighSpeed {
 		text += "sd_high_speed=1\n"
+	}
+	if (!s.fxSelectorAvailable() || s.colorFXAvailable()) && v.ColorFxEngine == "new" {
+		text += "color_fx_engine=new\n"
 	}
 	if (!s.fxSelectorAvailable() || s.colorFXAvailable()) && v.PioneerFx != "" && v.PioneerFx != "off" {
 		text += "pioneer_fx=" + v.PioneerFx + "\n"
@@ -1456,6 +1500,7 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 				log.Printf("FX selector settings migration: %v", err)
 			}
 			v.PioneerFx = "off"
+			v.ColorFxEngine = "classic"
 			if v.ColorFxSlot == "per_sweep" {
 				v.ColorFxSlot = "all"
 			}
@@ -1617,6 +1662,31 @@ func parseBoolParam(val string) (bool, bool) {
 	}
 }
 
+// streamSortRoleAliases are the other names a sort menu gives the roles of uiStreamSortRoles (lower case).
+// Engine's classic menu says song, bpm, artist, key, rating, length, dateImported and playOrder; the One
+// Library menu's SortViewModel names its fields itself. A name nobody knows is still refused.
+var streamSortRoleAliases = map[string]string{
+	"playorder": "default", "title": "song", "name": "song", "musicalkey": "key", "camelot": "key",
+	"duration": "length", "dateadded": "dateImported", "dateimported": "dateImported",
+}
+
+// canonicalStreamSortRole is the role of uiStreamSortRoles that a menu's field name stands for.
+func canonicalStreamSortRole(name string) (string, bool) {
+	name = strings.TrimSpace(name)
+	if slices.Contains(uiStreamSortRoles, name) {
+		return name, true
+	}
+	if role, ok := streamSortRoleAliases[strings.ToLower(name)]; ok {
+		return role, true
+	}
+	for _, role := range uiStreamSortRoles {
+		if strings.EqualFold(role, name) {
+			return role, true
+		}
+	}
+	return "", false
+}
+
 // uiUpdate changes the settings named in the query string. A language only
 // takes effect when Engine starts, so restart=1 restarts it and also leaves
 // safe mode: the user has asked for the UI to be tried again.
@@ -1636,6 +1706,15 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 				q.Set(k, fmt.Sprint(v))
 			}
 		}
+	}
+	// A sort menu names its fields its own way (canonicalStreamSortRole), and asc/desc in either case.
+	if q.Has("streamSortRole") {
+		if role, ok := canonicalStreamSortRole(q.Get("streamSortRole")); ok {
+			q.Set("streamSortRole", role)
+		}
+	}
+	if q.Has("streamSortOrder") {
+		q.Set("streamSortOrder", strings.ToLower(strings.TrimSpace(q.Get("streamSortOrder"))))
 	}
 	if q.Has("fxUnit") || q.Has("fxMode") {
 		s.fxSelectorUpdate(w, r, q)
@@ -1687,7 +1766,7 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	bad := func(field, val string, allowed []string) bool {
 		return q.Has(field) && !slices.Contains(allowed, val)
 	}
-	if bad("spotifySource", q.Get("spotifySource"), uiSpotifySources) || bad("stemsTarget", q.Get("stemsTarget"), uiStemsTargets) || bad("lang", q.Get("lang"), uiLanguages) || bad("waveform", q.Get("waveform"), uiWaveforms) || bad("quality", q.Get("quality"), uiQualities) || bad("neteaseMode", q.Get("neteaseMode"), uiNeteaseModes) || bad("fourDeckRole", q.Get("fourDeckRole"), uiFourDeckRoles) || bad("streamSortRole", q.Get("streamSortRole"), uiStreamSortRoles) || bad("streamSortOrder", q.Get("streamSortOrder"), uiStreamSortOrders) || bad("pioneerFx", q.Get("pioneerFx"), uiPioneerFxModes) || bad("colorFxSlot", q.Get("colorFxSlot"), uiColorFxSlots) || bad("pioneerFxFilter", q.Get("pioneerFxFilter"), uiPioneerFxOverrides) || bad("pioneerFxEcho", q.Get("pioneerFxEcho"), uiPioneerFxOverrides) || bad("pioneerFxWash", q.Get("pioneerFxWash"), uiPioneerFxOverrides) || bad("pioneerFxNoise", q.Get("pioneerFxNoise"), uiPioneerFxOverrides) || bad("pioneerFxReverb", q.Get("pioneerFxReverb"), uiPioneerFxOverrides) || bad("shadowMode", q.Get("shadowMode"), uiShadowModes) || bad("fxTimeMode", q.Get("fxTimeMode"), uiFxTimeModes) || bad("rbLibraryView", q.Get("rbLibraryView"), uiRbLibraryViews) || bad("deckBarAction", q.Get("deckBarAction"), uiDeckBarActions) {
+	if bad("spotifySource", q.Get("spotifySource"), uiSpotifySources) || bad("stemsTarget", q.Get("stemsTarget"), uiStemsTargets) || bad("lang", q.Get("lang"), uiLanguages) || bad("waveform", q.Get("waveform"), uiWaveforms) || bad("quality", q.Get("quality"), uiQualities) || bad("neteaseMode", q.Get("neteaseMode"), uiNeteaseModes) || bad("fourDeckRole", q.Get("fourDeckRole"), uiFourDeckRoles) || bad("streamSortRole", q.Get("streamSortRole"), uiStreamSortRoles) || bad("streamSortOrder", q.Get("streamSortOrder"), uiStreamSortOrders) || bad("pioneerFx", q.Get("pioneerFx"), uiPioneerFxModes) || bad("colorFxEngine", q.Get("colorFxEngine"), uiColorFxEngines) || bad("colorFxSlot", q.Get("colorFxSlot"), uiColorFxSlots) || bad("pioneerFxFilter", q.Get("pioneerFxFilter"), uiPioneerFxOverrides) || bad("pioneerFxEcho", q.Get("pioneerFxEcho"), uiPioneerFxOverrides) || bad("pioneerFxWash", q.Get("pioneerFxWash"), uiPioneerFxOverrides) || bad("pioneerFxNoise", q.Get("pioneerFxNoise"), uiPioneerFxOverrides) || bad("pioneerFxReverb", q.Get("pioneerFxReverb"), uiPioneerFxOverrides) || bad("shadowMode", q.Get("shadowMode"), uiShadowModes) || bad("fxTimeMode", q.Get("fxTimeMode"), uiFxTimeModes) || bad("rbLibraryView", q.Get("rbLibraryView"), uiRbLibraryViews) || bad("deckBarAction", q.Get("deckBarAction"), uiDeckBarActions) {
 		s.uiMu.Unlock()
 		s.failUI(w, 400, errors.New("invalid setting"))
 		return
@@ -2129,6 +2208,9 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		v.SearchFields = fields
 	}
+	if q.Has("colorFxEngine") {
+		v.ColorFxEngine = q.Get("colorFxEngine")
+	}
 	if q.Has("pioneerFx") {
 		v.PioneerFx = q.Get("pioneerFx")
 	}
@@ -2249,6 +2331,15 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.AIBeatgrid = on == "1"
+	}
+	if q.Has("analyzer") {
+		a := q.Get("analyzer")
+		if !slices.Contains(uiAnalyzers, a) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.AIBeatgrid = a == analyzerBeatGridX
 	}
 	if q.Has("phonoA") || q.Has("phono_a") {
 		raw := q.Get("phonoA")
@@ -2404,6 +2495,9 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.Scope = want
+		if s.tidal != nil { // choosing the source opens it at the top, not inside a folder
+			s.tidal.resetRbxNavigation()
+		}
 	}
 	if r.Context().Err() != nil {
 		s.uiMu.Unlock()
@@ -2438,6 +2532,7 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	if slices.Contains(allUIServices, v.Scope) && !slices.Contains(v.Sources, v.Scope) {
 		v.Scope = ""
 	}
+	v.Analyzer = analyzerName(v.AIBeatgrid)
 	err := s.saveUI(v, q.Has("prolinkShare"))
 	if err == nil && s.isPlayerOrUnmockedBoard() {
 		if pairedParamSet {

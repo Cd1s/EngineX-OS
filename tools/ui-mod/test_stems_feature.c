@@ -588,7 +588,7 @@ static void test_config(void) {
         // answer (none here: 13), anything unknown is 13.
         four_deck_resolved = "/nonexistent/role";
         const struct { const char *role; signed char a, b; } roles[] = {
-            {"24", 1, 3}, {"13", 0, 2}, {"34", 2, 3}, {"2", 1, -1}, {"1", 0, -1}, {"12", 0, 1}, {"auto", 0, 2}, {"9;rm", 0, 2}};
+            {"24", 1, 3}, {"13", 0, 2}, {"34", 2, 3}, {"2", 1, -1}, {"1", 0, -1}, {"3", 2, -1}, {"4", 3, -1}, {"12", 0, 1}, {"auto", 0, 2}, {"9;rm", 0, 2}};
         for (size_t i = 0; i < sizeof roles / sizeof *roles; i++) {
             FILE *f = fopen(path, "w");
             assert(f && fprintf(f, "four_deck_waveform=1\nfour_deck_role=%s\n", roles[i].role) > 0 && !fclose(f));
@@ -1155,7 +1155,7 @@ static void test_patch_files(const char *filename) {
         assert(!memcmp(image + build->bt_send + 0xa8, ring_loads, sizeof ring_loads));
     }
     if (!strcmp(build->name, "5.4.0")) {
-        assert(build->edit_count == 33);
+        assert(build->edit_count == 34); // + Filter Reverb site (NH08)
         // #49: consoles (isConsole +0x23e != 0) skip SamplerOutput fallback; players have
         // isConsole == 0, and when four_deck_waveform=1 clears isPlayer (+0x23d),
         // the branch must still target Layer A / Layer B unconditionally.
@@ -1180,7 +1180,7 @@ static void test_patch_files(const char *filename) {
         }
         assert(sampler_patched);
     }
-    if (!strcmp(build->name, "5.4.0-sclive4")) assert(build->edit_count == 38);
+    if (!strcmp(build->name, "5.4.0-sclive4")) assert(build->edit_count == 39); // + Filter Reverb site (NH08S / NH10)
     for (unsigned i = 0; i < DSP_HOOK_COUNT; i++) {
         size_t bytes;
         const void *expected = dsp_expected(i, &bytes);
@@ -1476,7 +1476,9 @@ static void test_shadow_replay(void) {
     assert(!oa_replay(oa_self, &cs, prefs) && oa_count == 0);
     f = fopen("/tmp/test-oa-replay/shadow-v3/peer-1/Contents/x_y.mp3", "wb"); assert(f); fputs("AUDIO", f); fclose(f);
     prefs[12] = 0;
-    assert(oa_replay(oa_self, &cs, prefs) && oa_count == 9 && oa_seen[2] == OA_BEATS);
+    static const int linked[] = {OA_STARTED, OA_TRACK, OA_BEATS, OA_OVERVIEW, OA_OVERVIEW_RGB,
+                                 OA_TRACK, OA_BEATS, OA_PROGRESS_SIG, OA_TRACK, OA_DONE, OA_FINISHED};
+    assert(oa_replay(oa_self, &cs, prefs) && oa_count == 11 && !memcmp(oa_seen, linked, sizeof linked));
     // RGB-only request on a shadow copy (Engine's copy or the copy itself): no replay.
     static const uint16_t direct[] = u"/tmp/test-oa-replay/shadow-v3/peer-1/Contents/x_y.mp3";
     const struct oa_string ds = {NULL, direct, sizeof direct / sizeof *direct - 1};
@@ -1485,7 +1487,7 @@ static void test_shadow_replay(void) {
     assert(!oa_replay(oa_self, &cs, prefs) && oa_count == 0);
     assert(!oa_replay(oa_self, &ds, prefs) && oa_count == 0);
     prefs[12] = 0;
-    assert(oa_replay(oa_self, &ds, prefs) && oa_count == 9 && oa_seen[2] == OA_BEATS);
+    assert(oa_replay(oa_self, &ds, prefs) && oa_count == 11 && !memcmp(oa_seen, linked, sizeof linked));
     // Shadow-copy choke point: corrupt or missing .perf on a shadow copy (direct
     // OA_SHADOW/peer-* or Engine's inMusicTempFiles copy of it) skips analysis
     // (STARTED -> STOPPED -> FINISHED) and NEVER falls through to OfflineAnalyzer.
@@ -1716,15 +1718,18 @@ static void test_rec_stream(const char *filename) {
     product_code_path = code_path;
     const struct { const char *board; int corrupt, patched; } cases[] = {
         {"JP07", 0, 0}, {"JP08", 0, 0}, {"JP13", 0, 0}, {"JP14", 0, 0},
-        {"JC11", 0, 1}, {"JC16", 0, 1}, {"NH08", 0, 1}, {"JP11", 0, 1}, {"JP21", 0, 1}, {"JC11", 1, 0}};
+        {"JC11", 0, 1}, {"JC16", 0, 1}, {"NH08", 0, 1}, {"NH08S", 0, 1}, {"NH10", 0, 1}, {"JP11", 0, 1}, {"JP21", 0, 1}, {"JC11", 1, 0}};
     for (size_t c = 0; c < sizeof cases / sizeof *cases; c++) {
         FILE *f = fopen(code_path, "w");
         assert(f && fputs(cases[c].board, f) >= 0 && !fclose(f));
         image = rec_stream_image(filename, &len);
         if (cases[c].corrupt) image[build->edits[sites[7]].offset] ^= 0xff;
         const char *board = cases[c].board;
-        int gate = !cases[c].corrupt && !strcmp(build->name, "5.4.0") &&
-            (!strcmp(board, "JP07") || !strcmp(board, "JP13") || !strcmp(board, "JC11") || !strcmp(board, "NH08"));
+        // First generation (5.4.0): the counts of release-gate.sh. SC LIVE 4 build (5.4.0-sclive4): the counts of
+        // release-gate-gen2.sh (JP21 has the 3 AUX sites; NH08S / NH10 have none but the 2 board-gated Mixstream sites).
+        int gate = !cases[c].corrupt && (!strcmp(build->name, "5.4.0") ?
+            (!strcmp(board, "JP07") || !strcmp(board, "JP13") || !strcmp(board, "JC11") || !strcmp(board, "NH08")) :
+            !strcmp(build->name, "5.4.0-sclive4") && (!strcmp(board, "JP21") || !strcmp(board, "NH08S") || !strcmp(board, "NH10")));
         if (gate) {
             prepare_aux((uintptr_t)image, page);
             prepare_config((uintptr_t)image, page);
@@ -1736,7 +1741,8 @@ static void test_rec_stream(const char *filename) {
             unsigned applied = 0;
             for (size_t i = 0; i < build->edit_count; i++)
                 applied += edit_state((uintptr_t)image, &build->edits[i]) == 2;
-            unsigned want = !strcmp(board, "NH08") ? 32 : (!strcmp(board, "JC11") ? 31 : 22);
+            unsigned want = !strcmp(build->name, "5.4.0-sclive4") ? (!strcmp(board, "JP21") ? 36 : 35) :
+                            (!strcmp(board, "NH08") ? 33 : (!strcmp(board, "JC11") ? 31 : 22));
             assert(applied == want);
             assert(DSP_HOOK_COUNT == 21);
             printf("Default gate compatibility (%s): %u edits, %u DSP sites: PASS\n", board, applied, (unsigned)DSP_HOOK_COUNT);

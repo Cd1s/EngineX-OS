@@ -241,11 +241,12 @@ type peerDeck struct {
 	// fraction: the peer's audio clock against our system clock (-165 ppm on two
 	// SC5000) and its pitch, which is rounded to 0.01 %. Measured from ref, the
 	// present line once it has settled, and kept across tracks and pitches.
-	skew   float64
-	refPos float64
-	refAt  time.Time
-	local  string // this deck's own copy of the track, see localPeerTrack
-	head   bool   // Engine mode: only the head of the display data (cover, key); the source computes no detail waveform for it
+	skew      float64
+	refPos    float64
+	refAt     time.Time
+	local     string // this deck's own copy of the track, see localPeerTrack
+	netHostIP string // receiver address for a third-host net:// display source
+	head      bool   // Engine mode: only the head of the display data (cover, key); the source computes no detail waveform for it
 }
 
 // speed is how fast the deck's position runs on this machine's clock.
@@ -264,6 +265,11 @@ func (p peerDeck) carried(d time.Duration) (pos, rate float64) {
 type peerLocalFile struct {
 	file, key string
 	at        time.Time
+}
+
+type peerLink struct {
+	ip string
+	at time.Time
 }
 
 // Tolerances of samePeerPicture: a playing deck's position may run this far off
@@ -432,6 +438,8 @@ type shadowState struct {
 	clockPolled    time.Time
 	peers          map[string]time.Time // EngineX players heard on the beacon
 	peerDecks      map[int]peerDeck
+	peerLinks      map[string]peerLink      // Engine Link UUID to freshest peer address
+	ownLink        string                   // this unit's Engine Link UUID, learned from QML posts
 	peerLocal      map[string]peerLocalFile // by TrackNetworkPath
 	peerSeq        map[string]int64         // newest Seq per peer (Engine Link id, else address)
 	ver            uint64                   // bumped on every new peer update
@@ -442,6 +450,7 @@ type shadowState struct {
 	copies         map[string]*shadowCopy // track key -> the copy on its way, or how it failed
 	copyRetry      time.Duration          // after a copy's first failure; doubles up to 15 times this
 	copyTimeout    time.Duration
+	copyWorkers    shadowCopyWorkers
 	used           map[string]time.Time // when a shadow deck last wanted a copy
 	polled         time.Time
 	running        bool
@@ -498,6 +507,9 @@ type shadowState struct {
 	consoleDecks    map[int]peerDeck
 	consoleLane     map[int]int // console deck -> the lane it holds on this player
 	consoleIP       string
+	consoleLink     string
+	consoleSeq      int64
+	consoleAt       time.Time
 
 	// The last analysis read for each streamed track (rememberStreamPerf).
 	streamPerfMu sync.Mutex
@@ -512,7 +524,7 @@ type shadowState struct {
 }
 
 func newShadowState() *shadowState {
-	return &shadowState{precise: map[byte]precisePos{}, cdj: map[byte]cdjSeen{}, peers: map[string]time.Time{}, peerDecks: map[int]peerDeck{}, peerSeq: map[string]int64{}, notify: make(chan struct{}), files: map[string]string{}, busy: map[string]bool{}, copies: map[string]*shadowCopy{}, copyRetry: time.Second, copyTimeout: 2 * time.Minute, used: map[string]time.Time{}, streamFiles: map[string]streamTrack{}, copyGens: map[string]string{}, copyGridGens: map[string]string{}, copyGridPending: map[string]string{}, copyGridNotifyRetry: map[string]time.Time{}, copyGridTries: map[string]int{}, copyGridBusy: map[string]bool{}, copyGridRetry: map[string]time.Time{}, copyTrackIDs: map[string]int64{}, copyTrackIDBusy: map[string]bool{}, regridSockPath: shadowRegridSockPath, gridGens: map[string]gridGenEntry{}, peerTaken: map[string]time.Time{}, peerClock: map[string]peerClock{}, boot: time.Now(), dataRoot: shadowDataRoot, mediaRoot: shadowMediaRoot, beacon: shadowBeaconOn, model: imagePrefix(deviceCompatible()), askers: map[string]time.Time{}, askNotify: make(chan struct{}), consoleDecks: map[int]peerDeck{}}
+	return &shadowState{precise: map[byte]precisePos{}, cdj: map[byte]cdjSeen{}, peers: map[string]time.Time{}, peerDecks: map[int]peerDeck{}, peerLinks: map[string]peerLink{}, peerSeq: map[string]int64{}, notify: make(chan struct{}), files: map[string]string{}, busy: map[string]bool{}, copies: map[string]*shadowCopy{}, copyRetry: time.Second, copyTimeout: 2 * time.Minute, used: map[string]time.Time{}, streamFiles: map[string]streamTrack{}, copyGens: map[string]string{}, copyGridGens: map[string]string{}, copyGridPending: map[string]string{}, copyGridNotifyRetry: map[string]time.Time{}, copyGridTries: map[string]int{}, copyGridBusy: map[string]bool{}, copyGridRetry: map[string]time.Time{}, copyTrackIDs: map[string]int64{}, copyTrackIDBusy: map[string]bool{}, regridSockPath: shadowRegridSockPath, gridGens: map[string]gridGenEntry{}, peerTaken: map[string]time.Time{}, peerClock: map[string]peerClock{}, boot: time.Now(), dataRoot: shadowDataRoot, mediaRoot: shadowMediaRoot, beacon: shadowBeaconOn, model: imagePrefix(deviceCompatible()), askers: map[string]time.Time{}, askNotify: make(chan struct{}), consoleDecks: map[int]peerDeck{}}
 }
 
 func (sh *shadowState) clearCDJ() {
@@ -602,11 +614,13 @@ func (s *Server) releaseShadowMemory() {
 	}
 	clear(sh.peerDecks)
 	clear(sh.consoleDecks)
+	sh.consoleIP, sh.consoleLink, sh.consoleSeq, sh.consoleAt = "", "", 0, time.Time{}
 	clear(sh.peers)
 	clear(sh.peerLocal)
 	clear(sh.peerSeq)
 	clear(sh.peerTaken)
 	clear(sh.peerClock)
+	clear(sh.peerLinks)
 	clear(sh.cdj)
 	clear(sh.precise)
 	sh.echoPeers.Store(nil)
@@ -670,6 +684,20 @@ func (s *Server) role() string {
 	v := s.loadUI()
 	s.uiMu.Unlock()
 	return s.activeRole(v)
+}
+
+func (s *Server) observeLinkHeader(r *http.Request) string {
+	if s == nil || s.shadow == nil || r == nil {
+		return ""
+	}
+	id := normalizeLinkUUID(r.Header.Get("X-EngineX-Link"))
+	if id == "" {
+		return ""
+	}
+	s.shadow.mu.Lock()
+	s.shadow.ownLink = id
+	s.shadow.mu.Unlock()
+	return id
 }
 
 // netPathFile maps Engine's TrackNetworkPath ("net://<uuid>/<volume>/<path>")
@@ -761,7 +789,7 @@ func resolveNetPathFile(np, dataRoot, mediaRoot string, engineCache bool) string
 // stableTrackKey removes the per-load session suffix from a source file key.
 func stableTrackKey(key string) string {
 	base, seq, ok := strings.Cut(key, "-")
-	if ok && base != "local" && len(seq) >= 8 {
+	if ok && base != "local" && base != "net" && len(seq) >= 8 {
 		return base
 	}
 	return key
@@ -830,6 +858,19 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err)
 		return
 	}
+	link := normalizeLinkUUID(r.Header.Get("X-EngineX-Link"))
+	if link == "" {
+		for _, d := range decks {
+			if link = normalizeLinkUUID(d.Link); link != "" {
+				break
+			}
+		}
+	}
+	if link != "" {
+		s.shadow.mu.Lock()
+		s.shadow.ownLink = link
+		s.shadow.mu.Unlock()
+	}
 	var prevByDeck [5]deckState
 	s.shadow.mu.Lock()
 	for _, prev := range s.shadow.own {
@@ -846,6 +887,9 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		d.Seq = seq
+		if link != "" && d.Link == "" {
+			d.Link = link
+		}
 		if d.At > nowMS || d.At < nowMS-2000 {
 			d.At = nowMS // missing or a clock we cannot trust
 		}
@@ -1155,6 +1199,7 @@ var (
 // Engine's GUI-thread heap). Its decks stay fresh for the peer, which extrapolates
 // them; 409 asks the QML for a full post (we restarted, or never had one).
 func (s *Server) decksAlive(w http.ResponseWriter, r *http.Request) {
+	s.observeLinkHeader(r)
 	now := time.Now()
 	sh := s.shadow
 	sh.mu.Lock()
@@ -1936,6 +1981,37 @@ func (sh *shadowState) peerLate(id string, sent int64, now time.Time) float64 {
 	return off - c.off
 }
 
+// rememberPeerLinkLocked records a peer's Link UUID -> IP mapping while
+// preferring wired 169.254.* link-local addresses until expiry. Called with sh.mu held.
+func (sh *shadowState) rememberPeerLinkLocked(id, ip string, now time.Time) string {
+	id = normalizeLinkUUID(id)
+	if len(id) < 8 || ip == "" {
+		return ip
+	}
+	if sh.peerLinks == nil {
+		sh.peerLinks = map[string]peerLink{}
+	}
+	old := sh.peerLinks[id]
+	if old.ip == "" || now.Sub(old.at) >= shadowPeerSeenTimeout || (strings.HasPrefix(ip, "169.254.") && !strings.HasPrefix(old.ip, "169.254.")) {
+		sh.peerLinks[id] = peerLink{ip: ip, at: now}
+	} else if old.ip == ip && old.at.Before(now) {
+		old.at = now
+		sh.peerLinks[id] = old
+	}
+	return sh.peerLinks[id].ip
+}
+
+func samePeerLink(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	na, nb := normalizeLinkUUID(a), normalizeLinkUUID(b)
+	return len(na) >= 8 && na == nb
+}
+
 // takePeer stores a peer's decks unless an update with a newer Seq came first,
 // and wakes the long polls. Called with sh.mu held.
 func (sh *shadowState) takePeer(ip string, decks []deckState, now time.Time) {
@@ -1948,6 +2024,15 @@ func (sh *shadowState) takePeer(ip string, decks []deckState, now time.Time) {
 	id := ip
 	if len(decks) > 0 && decks[0].Link != "" {
 		id = decks[0].Link
+		if normalized := normalizeLinkUUID(id); len(normalized) >= 8 {
+			id = normalized
+		}
+	}
+	if link := normalizeLinkUUID(id); len(link) >= 8 {
+		id = link
+		if preferred := sh.rememberPeerLinkLocked(id, ip, now); preferred != "" {
+			ip = preferred
+		}
 	}
 	// A peer silent for over 2 s may have restarted with a clock behind its old Seq.
 	if t, ok := sh.peerTaken[id]; !ok || now.Sub(t) > 2*time.Second {
@@ -1968,7 +2053,7 @@ func (sh *shadowState) takePeer(ip string, decks []deckState, now time.Time) {
 	sh.peerSeq[id] = seq
 	changed := false
 	for slot, v := range sh.peerDecks {
-		if (v.ip == ip || v.Link != "" && v.Link == id) && !slices.ContainsFunc(decks, func(d deckState) bool { return d.Deck == v.Deck }) {
+		if (v.ip == ip || samePeerLink(v.Link, id)) && !slices.ContainsFunc(decks, func(d deckState) bool { return d.Deck == v.Deck }) {
 			delete(sh.peerDecks, slot) // the peer ejected it, or restarted empty
 			changed = true
 		}
@@ -1981,15 +2066,15 @@ func (sh *shadowState) takePeer(ip string, decks []deckState, now time.Time) {
 		}
 		slot := d.Deck
 		for s, v := range sh.peerDecks {
-			if (v.ip == ip || v.Link != "" && v.Link == id) && v.Deck == d.Deck {
+			if (v.ip == ip || samePeerLink(v.Link, id)) && v.Deck == d.Deck {
 				slot = s
 				break
 			}
 		}
-		if cur, ok := sh.peerDecks[slot]; ok && !(cur.Deck == d.Deck && (cur.ip == ip || cur.Link != "" && cur.Link == id)) {
+		if cur, ok := sh.peerDecks[slot]; ok && !(cur.Deck == d.Deck && (cur.ip == ip || samePeerLink(cur.Link, id))) {
 			slot = 0
 			for s := 1; s <= 4; s++ {
-				if c, taken := sh.peerDecks[s]; !taken || c.Deck == d.Deck && (c.ip == ip || c.Link != "" && c.Link == id) {
+				if c, taken := sh.peerDecks[s]; !taken || c.Deck == d.Deck && (c.ip == ip || samePeerLink(c.Link, id)) {
 					slot = s
 					break
 				}
@@ -2011,7 +2096,7 @@ func (sh *shadowState) takePeer(ip string, decks []deckState, now time.Time) {
 		d.Sent, d.Rate, d.PhaseAgeMS = 0, 0, 0
 		p := peerDeck{deckState: d, ip: ip, at: now, anchorPos: d.PositionMS, anchorAt: now, phaseAt: phaseAt}
 		old, ok := sh.peerDecks[slot]
-		if ok = ok && (old.ip == ip || old.Link != "" && old.Link == d.Link); ok {
+		if ok = ok && (old.ip == ip || samePeerLink(old.Link, d.Link)); ok {
 			p.skew = old.skew
 		}
 		// A heartbeat must not restart the stability window. A new load,
@@ -2066,6 +2151,20 @@ func (sh *shadowState) bump() {
 	sh.ver++
 	close(sh.notify)
 	sh.notify = make(chan struct{})
+}
+
+func (sh *shadowState) peerIPForLink(id string, now time.Time) string {
+	id = normalizeLinkUUID(id)
+	if id == "" {
+		return ""
+	}
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	p := sh.peerLinks[id]
+	if p.ip == "" || now.Sub(p.at) >= shadowPeerSeenTimeout {
+		return ""
+	}
+	return p.ip
 }
 
 // shadowQuietPoll bounds a long poll whose answer cannot change by itself.
@@ -2137,6 +2236,9 @@ func (s *Server) peerDecksGet(w http.ResponseWriter, r *http.Request) {
 	}
 	sh.mu.Unlock()
 	w.Header().Set("X-EngineX-Peer", "1")
+	if id := s.ownLinkUUID(); id != "" {
+		w.Header().Set("X-EngineX-Link", id)
+	}
 	if s.board != "" {
 		w.Header().Set("X-EngineX-Board", s.board)
 	}
@@ -3570,6 +3672,7 @@ func parseLineChannels(s string) []int {
 // past N, else as soon as it does, at the latest after pollWait (120 ms while
 // CDJ decks refresh their positions, else up to a second).
 func (s *Server) shadowGet(w http.ResponseWriter, r *http.Request) {
+	s.observeLinkHeader(r)
 	s.uiMu.Lock()
 	v := s.loadUI()
 	s.uiMu.Unlock()
@@ -3613,7 +3716,7 @@ func (s *Server) shadowGet(w http.ResponseWriter, r *http.Request) {
 	// The peer version alone says nothing about copy readiness, retries, or
 	// extrapolation. Skip only empty Engine slots after the client applied one.
 	if role != "" && v.ShadowMode != "cdj" && !debug && !metaOnly && !slices.ContainsFunc(out, func(d deckState) bool {
-		return d.Console > 0 || d.Link == "" || d.Path != "" || d.ID != "" || d.Loading || d.Playing ||
+		return d.Console > 0 || d.DisplayOnly || d.Link == "" || d.Path != "" || d.ID != "" || d.Loading || d.Playing ||
 			d.ShadowMaster != 0 || d.Master != nil && *d.Master || d.LineIn
 	}) {
 		if seenErr == nil && seen > 0 && ver == seen && query.Get("idle") == "1" {
@@ -3679,6 +3782,20 @@ func (s *Server) shadowComposeMode(mode, role string, now time.Time, lines ...[]
 	return out
 }
 
+func (s *Server) appendNetDisplay(out []deckState, netDisplay map[int]peerDeck, now time.Time) []deckState {
+	if len(netDisplay) == 0 {
+		return out
+	}
+	for deck, p := range netDisplay {
+		d, _ := s.peerDisplayDeck(p, deck, now)
+		d.emptyPeer = p.emptyConsoleLane()
+		d.Player, d.Model = 0, ""
+		out = append(out, d)
+	}
+	slices.SortFunc(out, func(a, b deckState) int { return a.Deck - b.Deck })
+	return out
+}
+
 func (s *Server) shadowComposeModeBase(mode, role string, now time.Time, lines ...[]int) []deckState {
 	switch mode {
 	case "cdj":
@@ -3686,7 +3803,8 @@ func (s *Server) shadowComposeModeBase(mode, role string, now time.Time, lines .
 	case "engine":
 		return s.shadowComposeLegacy(role, now, lines...)
 	}
-	out, free, lineIn, display := s.shadowLegacy(role, now, false, lines...)
+	out, free, lineIn, display, netDisplay := s.shadowLegacy(role, now, false, lines...)
+	out = s.appendNetDisplay(out, netDisplay, now)
 	if len(display) > 0 {
 		out = append(out, s.shadowDisplayCDJs(free, lineIn, now, display)...)
 		slices.SortFunc(out, func(a, b deckState) int { return a.Deck - b.Deck })
@@ -3695,8 +3813,8 @@ func (s *Server) shadowComposeModeBase(mode, role string, now time.Time, lines .
 }
 
 func (s *Server) shadowComposeLegacy(role string, now time.Time, lines ...[]int) []deckState {
-	out, _, _, _ := s.shadowLegacy(role, now, true, lines...)
-	return out
+	out, _, _, _, netDisplay := s.shadowLegacy(role, now, true, lines...)
+	return s.appendNetDisplay(out, netDisplay, now)
 }
 
 // CDJ status packet, the slot a track was loaded from (Deep Symmetry's
@@ -3734,7 +3852,22 @@ func cdjFallback(dev prolink.Device, host net.IP, failed string) string {
 // and why (cdjFallback; no reason on a console's Line In channel, lineIn, where
 // only that renderer draws; its one reason, cdjProlinkOff, is set by consoleLineLanes),
 // out of the decks free for CDJs.
-func (s *Server) shadowLegacy(role string, now time.Time, all bool, lines ...[]int) (out []deckState, free []int, lineIn bool, display map[int]string) {
+func (sh *shadowState) ownLinkLocked(cfgLinkUUID string) string {
+	if id := normalizeLinkUUID(cfgLinkUUID); id != "" {
+		return id
+	}
+	if id := normalizeLinkUUID(sh.ownLink); id != "" {
+		return id
+	}
+	for _, d := range sh.own {
+		if id := normalizeLinkUUID(d.Link); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+func (s *Server) shadowLegacy(role string, now time.Time, all bool, lines ...[]int) (out []deckState, free []int, lineIn bool, display map[int]string, netDisplay map[int]peerDeck) {
 	devices := s.mergedDevices()
 	// The exporter's lock is taken before ours, never under it: closing the
 	// exporter waits for its observer, which takes ours.
@@ -3838,6 +3971,21 @@ func (s *Server) shadowLegacy(role string, now time.Time, all bool, lines ...[]i
 		// (the net path names the peer itself): the same path here is another
 		// library's track with its own analysis, whose waveform peaks drew the low
 		// band at half the source's height. That one is copied with the source's.
+		if p.Key == "" && p.Net != "" {
+			host := netTrackHost(p.Net)
+			ownID := sh.ownLinkLocked(s.cfg.LinkUUID)
+			if host != "" && host != ownID {
+				if link := sh.peerLinks[host]; link.ip != "" && now.Sub(link.at) < shadowPeerSeenTimeout {
+					p.netHostIP = link.ip
+					p.Key = fmt.Sprintf("net-%x", fnvSum(p.Net))
+					if netDisplay == nil {
+						netDisplay = map[int]peerDeck{}
+					}
+					netDisplay[deck] = p
+					continue
+				}
+			}
+		}
 		d.Path = ""
 		if host, _, _ := strings.Cut(strings.TrimPrefix(d.Net, "net://"), "/"); d.Link == "" || !strings.EqualFold(host, strings.Trim(d.Link, "{}")) {
 			d.Path = resolveNetPathFile(d.Net, sh.dataRoot, sh.mediaRoot, false)
@@ -3943,7 +4091,7 @@ func (s *Server) shadowLegacy(role string, now time.Time, all bool, lines ...[]i
 		out = append(out, d)
 	}
 	slices.SortFunc(out, func(a, b deckState) int { return a.Deck - b.Deck })
-	return out, free, lineIn, display
+	return out, free, lineIn, display, netDisplay
 }
 
 // liveCDJs are the CDJs that stand for a player now, by player number.
@@ -4352,12 +4500,10 @@ func sendShadowRegrid(sockPath string, trackID int64, localPath string) bool {
 // socket with "<trackId>\t<local>" (zero QML analyzer calls).
 // Called with sh.mu held.
 func (s *Server) shadowRefreshPeerGrid(key string, p peerDeck, local string) {
-	select {
-	case <-s.closed:
-		return
-	default:
-	}
 	sh := s.shadow
+	if sh.copyWorkers.closing {
+		return
+	}
 	if sh.copyGridBusy == nil {
 		sh.copyGridBusy = map[string]bool{}
 	}
@@ -4376,9 +4522,7 @@ func (s *Server) shadowRefreshPeerGrid(key string, p peerDeck, local string) {
 	sock := sh.regridSockPath
 	cachedID := sh.copyTrackIDs[local]
 	sh.copyGridBusy[key] = true
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
+	sh.runCopyWorker(10*time.Second, func(ctx context.Context) {
 		pair, err := fetchShadowAnalysisPair(ctx, perfURL)
 		if err != nil || !validPerf(pair.expf) {
 			sh.mu.Lock()
@@ -4463,7 +4607,7 @@ func (s *Server) shadowRefreshPeerGrid(key string, p peerDeck, local string) {
 			sh.bump()
 		}
 		sh.mu.Unlock()
-	}()
+	})
 }
 
 // shadowNotifyPendingRegrid retries resolving the copy's m.db Track.id and
@@ -4473,6 +4617,9 @@ func (s *Server) shadowRefreshPeerGrid(key string, p peerDeck, local string) {
 // Called with sh.mu held.
 func (s *Server) shadowNotifyPendingRegrid(key, local string) {
 	sh := s.shadow
+	if sh.copyWorkers.closing {
+		return
+	}
 	if sh.copyTrackIDBusy == nil {
 		sh.copyTrackIDBusy = map[string]bool{}
 	}
@@ -4495,9 +4642,7 @@ func (s *Server) shadowNotifyPendingRegrid(key, local string) {
 	cachedID := sh.copyTrackIDs[local]
 	sock := sh.regridSockPath
 	sh.copyTrackIDBusy[local] = true
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
+	sh.runCopyWorker(2*time.Second, func(ctx context.Context) {
 		if _, err := os.Stat(local + ".perf.regrid"); os.IsNotExist(err) {
 			sh.mu.Lock()
 			delete(sh.copyTrackIDBusy, local)
@@ -4533,7 +4678,7 @@ func (s *Server) shadowNotifyPendingRegrid(key, local string) {
 			}
 		}
 		sh.mu.Unlock()
-	}()
+	})
 }
 
 // Refresh a cached shadow audio path's analysis without downloading the audio
@@ -4718,6 +4863,45 @@ func (sh *shadowState) copyShown(key string) (float64, string) {
 	return min(1, max(0.01, math.Round(float64(done)/float64(total)*100)/100)), ""
 }
 
+// These workers own files (or their regrid notification) in the shadow cache.
+// Admission and closing are serialized by shadowState.mu. The wait is outside
+// that lock: workers take it to publish results and release their busy keys.
+type shadowCopyWorkers struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
+	closing bool
+}
+
+// Called with sh.mu held, after checking !sh.copyWorkers.closing.
+func (sh *shadowState) runCopyWorker(timeout time.Duration, work func(context.Context)) {
+	w := &sh.copyWorkers
+	if w.ctx == nil {
+		w.ctx, w.cancel = context.WithCancel(context.Background())
+	}
+	ctx, cancel := context.WithTimeout(w.ctx, timeout)
+	w.wg.Go(func() {
+		defer cancel()
+		work(ctx)
+	})
+}
+
+// beginCopyWorkersClose stops admission: once it returns, every admission check under sh.mu sees closing.
+func (sh *shadowState) beginCopyWorkersClose() {
+	sh.mu.Lock()
+	w := &sh.copyWorkers
+	w.closing = true
+	if w.cancel != nil {
+		w.cancel()
+	}
+	sh.mu.Unlock()
+}
+
+func (sh *shadowState) stopCopyWorkers() {
+	sh.beginCopyWorkersClose()
+	sh.copyWorkers.wg.Wait()
+}
+
 func (s *Server) shadowFetch(key string, fetch func(context.Context, *shadowCopy) (string, error)) {
 	s.shadowFetchFor(key, "", "", "", fetch)
 }
@@ -4766,6 +4950,9 @@ func (s *Server) shadowFetchFor(key, sourceKey, sourceGen, streamURI string, fet
 func (s *Server) shadowFetchForStreamed(key, sourceKey, sourceGen, streamURI string, streamed bool, fetch func(context.Context, *shadowCopy) (string, error)) {
 	s.shadow.fetchCalls.Add(1)
 	sh := s.shadow
+	if sh.copyWorkers.closing {
+		return
+	}
 	c := sh.copies[key]
 	if sh.busy[key] {
 		return
@@ -4819,9 +5006,7 @@ func (s *Server) shadowFetchForStreamed(key, sourceKey, sourceGen, streamURI str
 	c.total.Store(0)
 	sh.busy[key] = true
 	s.shadowCleanCopies(key)
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), sh.copyTimeout)
-		defer cancel()
+	sh.runCopyWorker(sh.copyTimeout, func(ctx context.Context) {
 		path, err := fetch(ctx, c)
 		sh.mu.Lock()
 		defer sh.mu.Unlock()
@@ -4875,7 +5060,7 @@ func (s *Server) shadowFetchForStreamed(key, sourceKey, sourceGen, streamURI str
 		delete(sh.copies, key)
 		sh.files[key] = path
 		s.shadowCleanCopies(key)
-	}()
+	})
 }
 
 // Called with sh.mu held, before a download too: ENOSPC must not prevent cleanup.
@@ -5146,7 +5331,7 @@ func (sh *shadowState) prunePeers(now time.Time) {
 		}
 	}
 	if len(sh.consoleDecks) == 0 {
-		sh.consoleIP = ""
+		sh.consoleIP, sh.consoleLink, sh.consoleSeq, sh.consoleAt = "", "", 0, time.Time{}
 	}
 	var dropped map[string]bool
 	for ip, seen := range sh.peers {
@@ -5166,6 +5351,11 @@ func (sh *shadowState) prunePeers(now time.Time) {
 			delete(sh.peerTaken, id)
 			delete(sh.peerSeq, id)
 			delete(sh.peerClock, id)
+		}
+	}
+	for id, link := range sh.peerLinks {
+		if now.Sub(link.at) >= shadowPeerSeenTimeout {
+			delete(sh.peerLinks, id)
 		}
 	}
 	sh.pruneEchoPeersLocked(now, dropped)
@@ -5206,6 +5396,7 @@ func (s *Server) shadowPollPeers() {
 		if err != nil {
 			continue
 		}
+		respLink := normalizeLinkUUID(resp.Header.Get("X-EngineX-Link"))
 		var body struct{ Decks []deckState }
 		err = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&body)
 		resp.Body.Close()
@@ -5216,6 +5407,9 @@ func (s *Server) shadowPollPeers() {
 		sh.mu.Lock()
 		sh.peers[ip] = now
 		sh.ensureEchoPeerLocked(ip)
+		if len(respLink) >= 8 {
+			sh.rememberPeerLinkLocked(respLink, ip, now)
+		}
 		if console, others := splitConsole(body.Decks); len(console) > 0 {
 			if ask {
 				sh.takeConsole(ip, console, now)

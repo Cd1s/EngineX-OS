@@ -23,6 +23,10 @@ type Options struct {
 	MinBPM, MaxBPM float64
 	// Ticker 可为 nil。
 	Ticker Ticker
+	// Force permits replacing an existing analysis during library updates.
+	Force bool
+	// PlaylistTrackID binds a batch member to its original row. Only folders may add new rows.
+	PlaylistTrackID int64
 }
 
 func (o *Options) defaults() {
@@ -249,7 +253,19 @@ func computeWaveforms(a *Audio, res *Result, tick func(int) error) error {
 	}
 	res.WaveformSamplesPerEntry = spe
 
-	// Overview：固定 1024 点；短音频采用最近的高分辨率点，避免空洞。
+	// Overview: Engine's own model (overview_model.go), so the progress-bar strip and the trackData band
+	// peaks match what Engine writes for the same audio. A signal shorter than the 1024 bins keeps the
+	// nearest-point rule below, which leaves no holes.
+	ov := newOverviewAccHint(sr, int64(len(a.Samples)))
+	for s := 0; s < len(a.Samples); s += tickEvery {
+		ov.process(a.Samples[s:min(s+tickEvery, len(a.Samples))])
+		if err := tick(s); err != nil {
+			return err
+		}
+	}
+	if ov.apply(res) {
+		return nil
+	}
 	res.OverviewSamplesPerEntry = float64(len(a.Samples)) / OverviewEntries
 	res.Overview = make([]WavePoint, OverviewEntries)
 	for i := range res.Overview {

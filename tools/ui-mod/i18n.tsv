@@ -2,6 +2,7 @@
 24 Hour Clock	24 小时制	24 小時制	Reloj de 24 horas
 4-Deck Waveform	四轨波形显示	四軌波形顯示	Forma de onda de 4 decks
 About / Update	关于 / 更新	關於 / 更新	Acerca de / Actualizar
+Calculating	计算中	計算中	Calculando
 Account	账号	帳號	Cuenta
 Added	添加日期	新增日期	Añadido
 Album	专辑	專輯	Álbum
@@ -352,6 +353,8 @@ Restore BPM on Sync Off	关闭 Sync 时恢复原 BPM	關閉 Sync 時還原原 BP
 Stems EQ	分轨 EQ	分軌 EQ	Stems EQ
 Stems EQ Mode	分轨 EQ 模式	分軌 EQ 模式	Modo Stems EQ
 Color FX Style	先锋风格效果 (Color FX)	先鋒風格效果 (Color FX)	Estilo Color FX
+Color FX Engine	Color FX 引擎	Color FX 引擎	Motor Color FX
+New	新引擎	新引擎	Nuevo
 Spiral	Spiral	Spiral	Spiral
 Pitch Echo	Pitch Echo	Pitch Echo	Pitch Echo
 Slip Roll	Slip Roll	Slip Roll	Slip Roll
@@ -817,6 +820,11 @@ Device Library	Device Library	Device Library	Device Library
 OneLibrary	OneLibrary	OneLibrary	OneLibrary
 Merged Library	合并曲库	合併曲庫	Biblioteca combinada
 Applies at next insert	将在下次插入时生效	將在下次插入時生效	Se aplicará al volver a insertar
+Analysis Engine	分析引擎	分析引擎	Motor de análisis
+BeatGridX	BeatGridX	BeatGridX	BeatGridX
+Applies to tracks without an analysis. Nothing is re-analyzed	适用于尚未分析的曲目，不会重新分析任何曲目	適用於尚未分析的曲目，不會重新分析任何曲目	Se aplica a pistas sin análisis. No se reanaliza nada
+skipped	已跳过	已略過	omitidas
+Analyze Playlist	分析歌单	分析歌單	Analizar lista
 WebDAV Servers	WebDAV 服务器	WebDAV 伺服器	Servidores WebDAV
 Edit	编辑	編輯	Editar
 Tap again to remove	再点一次移除	再點一次移除	Toca otra vez para quitar
@@ -850,7 +858,7 @@ Show Linked Player	显示联机碟机	顯示聯機碟機	Mostrar reproductor vin
 4 waveforms: all four decks	4 条波形：显示全部四个碟轨	4 條波形：顯示全部四個碟軌	4 ondas: los cuatro decks
 2 decks: your deck and the other player's deck	2 轨：本机当前层与另一台碟机的当前轨	2 軌：本機目前層與另一台碟機的目前軌	2 decks: tu deck y el deck del otro reproductor
 4 decks, 2 waveforms	4 轨、2 条波形	4 軌、2 條波形	4 decks, 2 ondas
-2 decks: needs Deck Role Auto, 1 or 2	2 轨需要碟轨角色为自动、1 或 2	2 軌需要碟軌角色為自動、1 或 2	2 decks necesita Rol de deck en Automático, 1 o 2
+2 decks: needs Deck Role Auto, 1, 2, 3 or 4	2 轨需要碟轨角色为自动、1、2、3 或 4	2 軌需要碟軌角色為自動、1、2、3 或 4	2 decks necesita Rol de deck en Automático, 1, 2, 3 o 4
 Drive Removal Protection	设备拔出保护	儲存裝置拔除保護	Protección al extraer unidad
 This player: Deck %1	本机：碟轨 %1	本機：碟軌 %1	Este reproductor: Deck %1
 Both players are on Deck %1 — change Deck Role on one player	两台碟机同为碟轨 %1 — 请在其中一台更换碟轨角色	兩台碟機同為碟軌 %1 — 請在其中一台更換碟軌角色	Ambos reproductores están en Deck %1 — cambia Rol de deck en uno
@@ -927,3 +935,53 @@ Hint Text Size	提示文字大小	提示文字大小	Tamaño del texto del aviso
 Small	小	小	Pequeño
 Medium	中	中	Mediano
 Extra Large	特大	特大	Extra grande
+Analyze	分析	分析	Analizar
+Queued	已排队	已排隊	En cola
+In queue	排队中	排隊中	En espera
+Checking…	检查中…	檢查中…	Revisando…
+Deck loading	载入曲目中	載入曲目中	Cargando pista
+Waiting to save	等待保存	等待儲存	Esperando guardar
+Library busy	曲库忙碌	曲庫忙碌	Biblioteca ocupada
+Busy: retry	忙碌，请重试	忙碌，請重試	Ocupada: reintenta
+No new tracks	无需分析	無需分析	Sin pistas nuevas
+No local tracks	无本地曲目	無本機曲目	Sin pistas locales
+No tracks	没有曲目	沒有曲目	Sin pistas
+On load	载入时分析	載入時分析	Al cargar
+Errors	出错	出錯	Errores
+done	首已完成	首已完成	listas
+Canceled	已取消	已取消	Cancelado
+Check drive	请检查存储设备	請檢查儲存裝置	Revisa la unidad
+Check folder	请检查文件夹	請檢查資料夾	Revisa la carpeta
+Check playlist	请检查歌单	請檢查歌單	Revisa la lista
+Queue full	队列已满	佇列已滿	Cola llena
+Status lost	状态不可用	狀態無法取得	Sin conexión
+Waiting	等待中	等待中	Esperando
+Analyzing	分析中	分析中	Analizando
+Failed	失败	失敗	Fallido
+Analyze Again?	再次分析？	再次分析？	¿Analizar de nuevo?
+Analyze Again	再次分析	再次分析	Analizar de nuevo
+Re-analyze	重新分析	重新分析	Volver a analizar
+This track is loaded on a deck. Eject it from every deck before changing its Stems.	这首曲目已载入。请先从所有播放台弹出曲目，再更改其分轨。	這首曲目已載入。請先從所有播放台退出曲目，再更改其分軌。	Esta pista está cargada. Expúlsala de todos los decks antes de modificar sus Stems.
+This track already has Stems. Delete them and analyze the track again?	此曲目已有 Stems。删除后重新分析该曲目？	此曲目已有 Stems。刪除後重新分析該曲目？	Esta pista ya tiene Stems. ¿Borrarlos y analizar la pista de nuevo?
+This track is loaded on a deck. Eject it from every deck before analyzing it again.	此曲目已载入碟轨。请先从所有碟轨弹出，再重新分析。	此曲目已載入碟軌。請先從所有碟軌彈出，再重新分析。	La pista está cargada en un deck. Expúlsala de todos los decks antes de analizarla de nuevo.
+A deck's state is unknown. Try again in a moment.	无法确认碟轨状态。请稍后再试。	無法確認碟軌狀態。請稍後再試。	No se conoce el estado de un deck. Inténtalo de nuevo en un momento.
+Analyze again is already running. Wait for it to finish.	正在重新分析，请等待其完成。	正在重新分析，請等待其完成。	Ya se está analizando de nuevo. Espera a que termine.
+Analyze again is not available.	无法使用重新分析。	無法使用重新分析。	Analizar de nuevo no está disponible.
+Analyze again did not finish. If the track shows no Stems, tap Stems to analyze it.	重新分析未完成。若曲目没有 Stems，请点按 Stems 进行分析。	重新分析未完成。若曲目沒有 Stems，請點按 Stems 進行分析。	El nuevo análisis no terminó. Si la pista no muestra Stems, toca Stems para analizarla.
+The Stems were removed but the new analysis could not start. Tap Stems to analyze the track.	Stems 已删除，但无法开始新的分析。请点按 Stems 分析该曲目。	Stems 已刪除，但無法開始新的分析。請點按 Stems 分析該曲目。	Se quitaron los Stems pero no se pudo iniciar el nuevo análisis. Toca Stems para analizar la pista.
+Delete Stems	删除 Stems	刪除 Stems	Borrar Stems
+Delete Stems?	删除 Stems？	刪除 Stems？	¿Borrar Stems?
+Delete the Stems of this track? They are not analyzed again.	删除此曲目的 Stems？删除后不会重新分析。	刪除此曲目的 Stems？刪除後不會重新分析。	¿Borrar los Stems de esta pista? No se analizarán de nuevo.
+The Stems were deleted.	Stems 已删除。	Stems 已刪除。	Se borraron los Stems.
+Deleting the Stems did not finish. Check the track in the Stems list.	删除 Stems 未完成。请在 Stems 分轨列表中检查该曲目。	刪除 Stems 未完成。請在 Stems 分軌列表中檢查該曲目。	No terminó el borrado de los Stems. Revisa la pista en la lista de Stems.
+This track is loaded on a deck. Eject it from every deck before deleting its Stems.	此曲目已载入碟轨。请先从所有碟轨弹出，再删除其 Stems。	此曲目已載入碟軌。請先從所有碟軌彈出，再刪除其 Stems。	La pista está cargada en un deck. Expúlsala de todos los decks antes de borrar sus Stems.
+Delete Stems is already running. Wait for it to finish.	正在删除 Stems，请等待其完成。	正在刪除 Stems，請等待其完成。	Ya se están borrando los Stems. Espera a que termine.
+Delete Stems is not available.	无法使用删除 Stems。	無法使用刪除 Stems。	Borrar Stems no está disponible.
+HTDemucs	HTDemucs	HTDemucs	HTDemucs
+HPSS	HPSS	HPSS	HPSS
+Deck	本机	本機	Deck
+Desktop	桌面版	桌面版	Desktop
+This track changed or could not be checked. Open it again from the list and try again.	此曲目已变化或无法确认。请从列表重新打开该曲目后再试。	此曲目已變化或無法確認。請從列表重新開啟該曲目後再試。	La pista cambió o no se pudo comprobar. Ábrela de nuevo desde la lista e inténtalo otra vez.
+This track changed after its Stems were removed. Open it again from the list and tap Stems to analyze it.	此曲目的 Stems 删除后曲目发生了变化。请从列表重新打开该曲目，再点按 Stems 进行分析。	此曲目的 Stems 刪除後曲目發生了變化。請從列表重新開啟該曲目，再點按 Stems 進行分析。	La pista cambió después de quitar sus Stems. Ábrela de nuevo desde la lista y toca Stems para analizarla.
+Pending	待写入	待寫入	Por guardar
+Playing	播放中	播放中	En reproducción

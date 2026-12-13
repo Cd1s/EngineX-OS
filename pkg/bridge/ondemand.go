@@ -51,6 +51,22 @@ var (
 
 var onDemandBuildHook func(ctx context.Context, stage, mount string) error
 
+// onDemandBuildHookMu guards onDemandBuildHook. Build goroutines outlive an abandoned caller (the last waiter leaving
+// cancels but does not join them), so a hook read can overlap a test restoring the hook. Production never sets it.
+var onDemandBuildHookMu sync.RWMutex
+
+func loadOnDemandBuildHook() func(ctx context.Context, stage, mount string) error {
+	onDemandBuildHookMu.RLock()
+	defer onDemandBuildHookMu.RUnlock()
+	return onDemandBuildHook
+}
+
+func storeOnDemandBuildHook(fn func(ctx context.Context, stage, mount string) error) {
+	onDemandBuildHookMu.Lock()
+	onDemandBuildHook = fn
+	onDemandBuildHookMu.Unlock()
+}
+
 // engineKeyToCamelot is the inverse of enginedb.EngineKey (0..23 -> Camelot).
 var engineKeyToCamelot = [24]string{
 	"8B", "8A", "9B", "9A", "10B", "10A", "11B", "11A",
@@ -517,7 +533,7 @@ func (b *OnDemandBuilder) Build(ctx context.Context, req OnDemandRequest) (*OnDe
 	if mount == "" || mount == "." || !filepath.IsAbs(mount) {
 		return nil, ErrOnDemandNotFound
 	}
-	if isVolumeEjecting(mount) {
+	if bridgeDisabled(mount) || isVolumeEjecting(mount) {
 		return nil, ErrOnDemandUnavailable
 	}
 	cleanRel, err := cleanEnginePath(req.EnginePath)
@@ -652,8 +668,8 @@ func (b *OnDemandBuilder) loadSnapshot(ctx context.Context, key pinnedMountKey, 
 	f.Close()
 
 	cached, err := runSharedMeta(ctx, &b.metaMu, b.snapFlight, key, func(mctx context.Context) (*cachedOnDemandSnapshot, error) {
-		if onDemandBuildHook != nil {
-			if herr := onDemandBuildHook(mctx, "snapshot", key.mount); herr != nil {
+		if hook := loadOnDemandBuildHook(); hook != nil {
+			if herr := hook(mctx, "snapshot", key.mount); herr != nil {
 				return nil, herr
 			}
 		}
@@ -1060,8 +1076,8 @@ func (b *OnDemandBuilder) buildOnce(ctx context.Context, req OnDemandRequest) (*
 		return nil, fmt.Errorf("%w: no analysis path for %s", ErrOnDemandDegraded, tr.Key)
 	}
 
-	if onDemandBuildHook != nil {
-		if herr := onDemandBuildHook(ctx, "anlz", req.Mount); herr != nil {
+	if hook := loadOnDemandBuildHook(); hook != nil {
+		if herr := hook(ctx, "anlz", req.Mount); herr != nil {
 			return nil, herr
 		}
 	}

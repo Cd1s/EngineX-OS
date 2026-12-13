@@ -227,6 +227,7 @@ func TestPort5NativeChildSurvivesLostBridgeState(t *testing.T) {
 	if err := os.Remove(filepath.Join(dbDir(mount), rbstate.SnapshotName)); err != nil {
 		t.Fatal(err)
 	}
+	allowMerge458(t, mount) // Loss of provenance requires consent to import again.
 	pdb := testfixture.PDBNamed([5]string{testfixture.UnicodeName, "two.flac", "three.wav", "four.wav", "five.wav"}, "New Set")
 	pdb = bytes.Replace(pdb, utf16le("Folder"), utf16le("RootXX"), 1)
 	p5Reexport(t, mount, pdb)

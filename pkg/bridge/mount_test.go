@@ -1441,6 +1441,7 @@ func TestLegacyAdoptEstimatorIgnoresBridgeAnalysisBlobSize(t *testing.T) {
 		if st.Size() < int64(blobMiB)<<20 {
 			t.Fatalf("bloated state DB size = %d, want >= %d", st.Size(), int64(blobMiB)<<20)
 		}
+		allowMerge458(t, mount) // This legacy fixture has no playlist ownership table.
 		return mount, st
 	}
 

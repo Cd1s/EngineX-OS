@@ -16,10 +16,11 @@ Official EngineX OS Mod for exporting dual-layer SC5000 audio (Layer A + Layer B
 - **Static helper binary** (`bin/enginex-mod-helper-armv7` + `bin/enginex-mod-helper-arm64`, `CGO_ENABLED=0`), serving the Mod Hub UI (`EngineXMods/usb-4ch-mixer/Panel.qml`) on `127.0.0.1:17844`.
 - **Direct Linux ALSA PCM ioctl engine**: streams 8-channel 48 kHz `S24_3LE` directly to `/dev/snd/pcmC<card>D0p` using the kernel's native `2b73:0013` implicit-feedback USB audio driver with no external binaries.
 - **4-channel lock-free Engine SHM tap**: reads post-limiter, pre-PHONO 48 kHz float32 Layer A + Layer B audio from `/dev/shm/enginex-tap4.shm` (provided by `libengine-ui-hook.so`).
-- **Right Deck Input Modes**:
-  - **USB Capture (`usb-capture`)**: strict zero-LAN-PCM mode; captures Right A + Right B from an external USB-A audio capture card (4ch or 2ch) plugged into the Left Host SC5000.
-  - **LAN Peer (`lan-peer`)**: zero-extra-hardware mode; Right SC5000 runs this same Mod in `right-sender` role and streams packed 24-bit 4ch 48 kHz UDP packets (~4.7 Mbps) to Left Host over the existing Ethernet link while Pro DJ Link sync/control stays active.
-  - **Off (`off`)**: single-deck mode (Left A → CH1, Left B → CH3, Right A/B silent).
+- **Auto dual-side detection (`role: "auto"`, default in `1.1.0`)**: plug DJM-450 rear USB-B into **either** the Left or Right SC5000 USB-A port; the plugged deck automatically reads its deck assignment (`13`/`left` vs `24`/`right`) and becomes the USB Host (`left-host` or `right-host`) while the peer becomes the LAN Sender (`right-sender` or `left-sender`), preserving exact `CH1 Left A / CH2 Right A / CH3 Left B / CH4 Right B` mapping. Explicit `left-host`, `right-host`, `left-sender`, and `right-sender` roles are also supported.
+- **Peer Deck Input Modes**:
+  - **LAN Peer (`lan-peer`)**: zero-extra-hardware mode; the peer SC5000 runs this same Mod and streams packed 24-bit 4ch 48 kHz UDP packets (~4.7 Mbps) to the USB Host over the existing Ethernet link while Pro DJ Link sync/control stays active.
+  - **USB Capture (`usb-capture`)**: strict zero-LAN-PCM mode; captures the peer deck from an external USB-A audio capture card (4ch or 2ch) plugged into the Host SC5000.
+  - **Off (`off`)**: single-deck mode (host's own Layer A/B only; peer channels silent).
 - **4-Tone Mapping Verification**: built-in `-12 dBFS` phase-continuous sine generator supporting **All 4**, **Cycle 1→4**, and **Solo CH1 / CH2 / CH3 / CH4** (plus Right-deck 2-tone test). Works standalone even before Engine audio is playing.
 
 ## DJM-450 Beat FX Quantization Metadata Contract (`EXQM` v1)

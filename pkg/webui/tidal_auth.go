@@ -1076,9 +1076,34 @@ func (g *tidalGateway) tokenResponse(resp *http.Response, grantType, refresh, cl
 
 func (g *tidalGateway) tidalTransport() http.RoundTripper {
 	if g.s != nil && g.s.cfg.HTTP != nil && g.s.cfg.HTTP.Transport != nil {
-		return g.s.cfg.HTTP.Transport
+		if _, ok := g.s.cfg.HTTP.Transport.(*http.Transport); !ok {
+			return g.s.cfg.HTTP.Transport
+		}
 	}
-	return http.DefaultTransport
+	// A plain *http.Transport (or none) gets a clone with a response-header
+	// timeout, so a stalled TIDAL upstream fails instead of holding Engine (S24).
+	headerTimeout := tidalProxyHeaderTimeout
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.proxyTransport != nil && g.proxyHeaderTimeout == headerTimeout {
+		return g.proxyTransport
+	}
+	if g.proxyTransport != nil {
+		g.proxyTransport.CloseIdleConnections()
+	}
+	var base *http.Transport
+	if g.s != nil && g.s.cfg.HTTP != nil {
+		if t, ok := g.s.cfg.HTTP.Transport.(*http.Transport); ok && t != nil {
+			base = t.Clone()
+		}
+	}
+	if base == nil {
+		base = http.DefaultTransport.(*http.Transport).Clone()
+	}
+	base.ResponseHeaderTimeout = headerTimeout
+	g.proxyTransport = base
+	g.proxyHeaderTimeout = headerTimeout
+	return base
 }
 
 func (g *tidalGateway) refreshRealAuth(ctx context.Context, failedAccessToken string) (tidalAuth, error) {

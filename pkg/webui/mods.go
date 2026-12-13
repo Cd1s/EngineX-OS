@@ -29,6 +29,7 @@ type modItemResponse struct {
 }
 
 type modsListResponse struct {
+	Community           []communityMod    `json:"community,omitempty"`
 	Mods                []modItemResponse `json:"mods"`
 	SafeModeQuarantined bool              `json:"safeModeQuarantined"`
 }
@@ -65,6 +66,7 @@ func (s *Server) handleMods(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		res := modsListResponse{
+			Community:           communityCatalog,
 			Mods:                make([]modItemResponse, 0, len(discovered)),
 			SafeModeQuarantined: mgr.IsSafeModeQuarantined(),
 		}

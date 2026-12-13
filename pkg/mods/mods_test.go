@@ -123,11 +123,12 @@ func TestScriptEnvironment(t *testing.T) {
 // Every shipped official package must install and validate; tailscale-remote is a built-in system Mod.
 func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 	paths, err := filepath.Glob("../../docs/mods/packages/*.tar.gz")
-	if err != nil || len(paths) != 12 {
+	if err != nil || len(paths) != 13 {
 		t.Fatalf("official packages: %v %v", paths, err)
 	}
-	mgr := NewManager("", filepath.Join(t.TempDir(), "ui"))
-	mgr.runScript = func(Mod, string) error { return nil }
+	deck := testCompatibilityDeck(t)
+	deck.host = modHost{"5.4.0", "jc11"}
+	mgr := deck.manager
 	for _, path := range paths {
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -152,12 +153,19 @@ func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 			}
 			continue
 		}
+		if strings.HasPrefix(name, "xdj-az-ui-theme-") {
+			player := testCompatibilityDeck(t)
+			player.host = modHost{"5.4.0", "jp07"}
+			_, err := player.manager.InstallArchive(bytes.NewReader(data))
+			requireCompatibilityErr(t, err)
+		}
 		mod, err := mgr.InstallArchive(bytes.NewReader(data))
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		// settings-polish (#219), prime4-steady-leds (#414), and splash-manager (#170) are community Mods: their manifests are not marked official.
+		// Community Mods, including the XDJ-AZ theme (#457), are never official.
 		isCommunity := strings.HasPrefix(name, "settings-polish-") ||
+			strings.HasPrefix(name, "xdj-az-ui-theme-") ||
 			strings.HasPrefix(name, "prime4-steady-leds-") ||
 			strings.HasPrefix(name, "splash-manager-")
 		isSplashManager := strings.HasPrefix(name, "splash-manager-")
@@ -171,7 +179,7 @@ func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 		}
 	}
 	list, err := mgr.Discover()
-	if err != nil || len(list) != 11 {
+	if err != nil || len(list) != 12 {
 		t.Fatalf("installed: %+v %v", list, err)
 	}
 	for _, m := range list {

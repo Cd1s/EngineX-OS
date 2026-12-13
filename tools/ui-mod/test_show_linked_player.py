@@ -102,17 +102,17 @@ class ShowLinkedPlayerTests(unittest.TestCase):
         self.assertIn('"4 waveforms: all four decks"', note)
         self.assertIn('"2 decks: your deck and the other player\'s deck"', note)
         self.assertIn('"4 decks, 2 waveforms"', note)
-        self.assertIn('"2 decks: needs Deck Role Auto, 1 or 2"', note)
+        self.assertIn('"2 decks: needs Deck Role Auto, 1, 2, 3 or 4"', note)
         self.assertIn("[root.scLinkedViewNoteIndex]", note)
         self.assertIn('"This player: Deck %1".arg(root.scOwnDeckLabel)', note)
 
-        # Deck Role follows Decks (Auto/1/2 in 2 Decks Paired Player, all 7 choices in 4 Decks),
+        # Deck Role follows Decks (Auto/1/2/3/4 in 2 Decks Paired Player, all 9 choices in 4 Decks),
         # saved 13/24 map to 1/2 in 2 Decks, and the conflict note warns plainly on both units.
         self.assertIn("id: scFourDeckRoleEntry", e)
         self.assertIn('objectName: "EngineX_FourDeckRole"', e)
         self.assertIn('text: "Deck Role"', e)
-        self.assertIn('root.scDecksTwo ? ["auto", "1", "2"] : ["auto", "13", "24", "12", "34", "1", "2"]', e)
-        self.assertIn('root.scDecksTwo ? ["Auto", "1", "2"] : ["Auto", "1+3", "2+4", "1+2", "3+4", "1", "2"]', e)
+        self.assertIn('root.scDecksTwo ? ["auto", "1", "2", "3", "4"] : ["auto", "13", "24", "12", "34", "1", "2", "3", "4"]', e)
+        self.assertIn('root.scDecksTwo ? ["Auto", "1", "2", "3", "4"] : ["Auto", "1+3", "2+4", "1+2", "3+4", "1", "2", "3", "4"]', e)
         self.assertIn('root.scFourDeckRoleSetting === "13" ? "1" : root.scFourDeckRoleSetting === "24" ? "2" : root.scFourDeckRoleSetting', e)
         self.assertIn("currentValue: roleIdx >= 0 ? values[roleIdx] : \"\"", e)
 
@@ -142,6 +142,7 @@ class ShowLinkedPlayerTests(unittest.TestCase):
         fn_bindings = _bind_fn(
             src,
             "scLayerPath",
+            "scSingleRoleLayer",
             "scSettingIsTwo",
             "scPairedLanes",
             "scSyncLinkedWaveforms",
@@ -411,7 +412,7 @@ console.log('JS_SHOW_LINKED_PLAYER_PASS');
             "4 waveforms: all four decks",
             "2 decks: your deck and the other player's deck",
             "4 decks, 2 waveforms",
-            "2 decks: needs Deck Role Auto, 1 or 2",
+            "2 decks: needs Deck Role Auto, 1, 2, 3 or 4",
             "This player: Deck %1",
             "Both players are on Deck %1 — change Deck Role on one player",
         )
@@ -476,6 +477,8 @@ function makeUnit(isPlayer, roleSetting, activeRole, twoDecks, twoWf) {{
     get scRoleConflictLabel() {{ with (this) {{ return ({conflict_label_expr}); }} }},
   }};
   root.scLayerPath = function(r) {{ with (root) {{ return ({_extract_fn(src, "scLayerPath").replace("function scLayerPath", "function")})(r); }} }};
+  root.scSingleRoleLayer = function(r) {{ with (root) {{ return ({_extract_fn(src, "scSingleRoleLayer").replace("function scSingleRoleLayer", "function")})(r); }} }};
+  root.scPinSingleRoleLayer = function() {{ with (root) {{ return ({_extract_fn(src, "scPinSingleRoleLayer").replace("function scPinSingleRoleLayer", "function")})(); }} }};
   root.scPairedLanes = function(r, l, d) {{ with (root) {{ return ({_extract_fn(src, "scPairedLanes").replace("function scPairedLanes", "function")})(r, l, d); }} }};
   root.scPairedFollow = function(d) {{ with (root) {{ return ({_extract_fn(src, "scPairedFollow").replace("function scPairedFollow", "function")})(d); }} }};
   root.scRoleConflictMask = function(r, c, d) {{ with (root) {{ return ({_extract_fn(src, "scRoleConflictMask").replace("function scRoleConflictMask", "function")})(r, c, d); }} }};
@@ -495,11 +498,11 @@ function makeUnit(isPlayer, roleSetting, activeRole, twoDecks, twoWf) {{
   return {{ root, layers, roleRow, restarts }};
 }}
 
-// 1. 2 Decks + 2 Waveforms (Paired Player): Auto / 1 / 2 only (never 1+3 or 2+4); note shows Deck 1 / Deck 2.
+// 1. 2 Decks + 2 Waveforms (Paired Player): Auto / 1 / 2 / 3 / 4 only (never 1+3 or 2+4); note shows Deck 1 / Deck 2.
 const pairedAutoL = makeUnit(true, 'auto', '13', true, true);
 const pairedAutoR = makeUnit(true, 'auto', '24', true, true);
-assert.deepEqual(pairedAutoL.roleRow().ids, ['auto', '1', '2']);
-assert.deepEqual(pairedAutoL.roleRow().values, ['Auto', '1', '2']);
+assert.deepEqual(pairedAutoL.roleRow().ids, ['auto', '1', '2', '3', '4']);
+assert.deepEqual(pairedAutoL.roleRow().values, ['Auto', '1', '2', '3', '4']);
 assert.equal(pairedAutoL.roleRow().currentValue, 'Auto');
 assert.equal(pairedAutoL.root.scOwnDeckLabel, '1');
 assert.equal(pairedAutoR.root.scOwnDeckLabel, '2');
@@ -523,11 +526,11 @@ assert.equal(saved24.restarts.length, 0);
 saved24.roleRow().select(1);
 assert.deepEqual(saved24.restarts, ['fourDeckRole=1']);
 
-// 2. 4 Decks + 2 Waveforms AND 4 Decks + 4 Waveforms: Deck Role follows Decks (keeps all 7 choices & full deck labels).
+// 2. 4 Decks + 2 Waveforms AND 4 Decks + 4 Waveforms: Deck Role follows Decks (keeps all 9 choices & full deck labels).
 for (const twoWf of [true, false]) {{
   const u13 = makeUnit(true, '13', '13', false, twoWf);
-  assert.deepEqual(u13.roleRow().ids, ['auto', '13', '24', '12', '34', '1', '2']);
-  assert.deepEqual(u13.roleRow().values, ['Auto', '1+3', '2+4', '1+2', '3+4', '1', '2']);
+  assert.deepEqual(u13.roleRow().ids, ['auto', '13', '24', '12', '34', '1', '2', '3', '4']);
+  assert.deepEqual(u13.roleRow().values, ['Auto', '1+3', '2+4', '1+2', '3+4', '1', '2', '3', '4']);
   assert.equal(u13.roleRow().currentValue, '1+3');
   assert.equal(u13.root.scOwnDeckLabel, '1+3');
 
@@ -538,19 +541,36 @@ for (const twoWf of [true, false]) {{
   const u12 = makeUnit(true, '12', '12', false, twoWf);
   assert.equal(u12.roleRow().currentValue, '1+2');
   assert.equal(u12.root.scOwnDeckLabel, '1+2');
+
+  const u3 = makeUnit(true, '3', '3', false, twoWf);
+  assert.equal(u3.roleRow().currentValue, '3');
+  assert.equal(u3.root.scOwnDeckLabel, '3');
+
+  const u4 = makeUnit(true, '4', '4', false, twoWf);
+  assert.equal(u4.roleRow().currentValue, '4');
+  assert.equal(u4.root.scOwnDeckLabel, '4');
 }}
 
-// Single roles 1 and 2 work cleanly and force Layer A on their own side.
-for (const [role, path, expSide, expDeck] of [
-  ['1', '/GUI/Decks/DeckLeft/Layer', '/GUI/Decks/DeckRight/Layer', 2],
-  ['2', '/GUI/Decks/DeckRight/Layer', '/GUI/Decks/DeckLeft/Layer', 1],
+// Single roles 1/2 pin Layer A (0) and 3/4 pin Layer B (1) on their own side.
+for (const [role, path, expLayer, expSide, expDeck] of [
+  ['1', '/GUI/Decks/DeckLeft/Layer', 0, '/GUI/Decks/DeckRight/Layer', 2],
+  ['2', '/GUI/Decks/DeckRight/Layer', 0, '/GUI/Decks/DeckLeft/Layer', 1],
+  ['3', '/GUI/Decks/DeckLeft/Layer', 1, '/GUI/Decks/DeckRight/Layer', 4],
+  ['4', '/GUI/Decks/DeckRight/Layer', 1, '/GUI/Decks/DeckLeft/Layer', 3],
 ]) {{
   const u = makeUnit(true, role, role, true, true);
-  u.layers[path].index = 1;
+  assert.equal(u.root.scLayerPath(role), path, role);
+  assert.equal(u.root.scSingleRoleLayer(role), expLayer, role);
+  u.layers[path].index = expLayer === 0 ? 1 : 0;
   u.root.scPairedFollow([{{ deck: expDeck, key: 'k', active: true }}]);
-  assert.equal(u.layers[path].index, 0, role);
+  assert.equal(u.layers[path].index, expLayer, role);
+  assert.equal(u.layers[expSide].index, expDeck > 2 ? 1 : 0, role);
   assert.equal(u.root.scOwnDeckLabel, role);
   assert.equal(u.roleRow().currentValue, role);
+  // Reactive re-pin after external layer flip.
+  u.layers[path].index = expLayer === 0 ? 1 : 0;
+  u.root.scPinSingleRoleLayer();
+  assert.equal(u.layers[path].index, expLayer, role + ' repin');
 }}
 
 // 3. Conflict note uses layout-matched deck numbers: "1"/"2" in 2 Decks Paired Player vs "1+3"/"2+4" in 4 Decks.
@@ -626,7 +646,7 @@ assert.equal(pairedAutoL.root.scRoleConflictMask('13', undefined, [{{ deck: 2, l
         role_ok_expr = _extract_prop(src, "scPairedRoleOk")
         paired_on_expr = _extract_prop(src, "scPairedOn")
         swap_expr = _extract_prop(src, "scPairedSwap")
-        fn_bindings = _bind_fn(src, "scLayerPath", "scPairedLanes")
+        fn_bindings = _bind_fn(src, "scLayerPath", "scSingleRoleLayer", "scPairedLanes")
         js = f"""
 const assert = require('node:assert/strict');
 function evalOrder(role, decksTwo, waveformsTwo, stockDecksSwapped) {{

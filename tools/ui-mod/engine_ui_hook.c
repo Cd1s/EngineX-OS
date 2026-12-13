@@ -16,6 +16,8 @@
 #include <limits.h>
 #include <link.h>
 #include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <pthread.h>
 #include <sched.h>
@@ -37,6 +39,8 @@
 #include <sys/syscall.h>
 #include <sys/sysmacros.h>
 #include <sys/un.h>
+#include <sys/statvfs.h>
+#include <sys/time.h>
 #include <sys/vfs.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -73,6 +77,7 @@ static struct sc_tap live_tap; // #50, every Engine build; .bss (512 KiB ring), 
 static struct sc_tap4_shm *live_tap4; // 4ch master bus SHM ring; mapped by live_tap_drain
 #include "pioneer_fx.h"
 #include "color_fx_route.h"
+#include "colorfx/cfx_all.h" /* the new Color FX engine: the portable processors, glued in below (hook_cfx_process) */
 #if !defined(__aarch64__)
 #include "fx_selector.h"
 #include "stems_folder_row.h"
@@ -136,6 +141,173 @@ static void *next_symbol_ver(void **cache, const char *name, const char *ver) {
     return fn;
 }
 
+// Engine Link uses TCP sockets owned by stock gRPC. A cable or address drop can
+// otherwise leave an established socket blackholed until gRPC's callback object
+// is gone, which is the late CallbackWithSuccessTag::Run UAF seen in #360.
+// Bound detection in the kernel, on both armhf and arm64, without running on
+// an audio callback or changing the gRPC object's lifetime.
+static int is_engine(void);
+static void *connect_cache;
+static void *accept_cache;
+static void *accept4_cache;
+
+static void sc_tcp_harden_fd(int fd) {
+    int saved = errno;
+    if (!is_engine() || !hf_on(HF_LINK_TCP)) {
+        errno = saved;
+        return;
+    }
+    int domain = 0;
+    socklen_t domain_len = sizeof domain;
+    if (getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &domain_len) ||
+        (domain != AF_INET && domain != AF_INET6)) {
+        errno = saved;
+        return;
+    }
+    int type = 0;
+    socklen_t type_len = sizeof type;
+    if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &type_len) || type != SOCK_STREAM) {
+        errno = saved;
+        return;
+    }
+#ifdef SO_PROTOCOL
+    int protocol = 0;
+    socklen_t protocol_len = sizeof protocol;
+    if (getsockopt(fd, SOL_SOCKET, SO_PROTOCOL, &protocol, &protocol_len) ||
+        (protocol != 0 && protocol != IPPROTO_TCP)) {
+        errno = saved;
+        return;
+    }
+#endif
+    int on = 1;
+    (void)setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof on);
+#ifdef TCP_KEEPIDLE
+    int idle = 15;
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof idle);
+#endif
+#ifdef TCP_KEEPINTVL
+    int interval = 5;
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &interval, sizeof interval);
+#endif
+#ifdef TCP_KEEPCNT
+    int count = 4;
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &count, sizeof count);
+#endif
+#ifdef TCP_USER_TIMEOUT
+    int timeout_ms = 30000;
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, &timeout_ms, sizeof timeout_ms);
+#endif
+    errno = saved;
+}
+
+HF_INTERPOSE(HF_LINK_TCP)
+int connect(int fd, const struct sockaddr *addr, socklen_t len) {
+    int saved = errno;
+    int (*real)(int, const struct sockaddr *, socklen_t) = __atomic_load_n(&connect_cache, __ATOMIC_ACQUIRE);
+    int rc = real ? real(fd, addr, len) : (int)syscall(SYS_connect, fd, addr, len);
+    int call_errno = errno;
+    if (rc == 0 || (rc < 0 && (call_errno == EINPROGRESS || call_errno == EALREADY))) {
+        sc_tcp_harden_fd(fd);
+        errno = call_errno;
+    }
+    if (rc < 0) errno = call_errno;
+    else errno = saved;
+    return rc;
+}
+
+HF_INTERPOSE(HF_LINK_TCP)
+int accept(int fd, struct sockaddr *addr, socklen_t *len) {
+    int saved = errno;
+    int (*real)(int, struct sockaddr *, socklen_t *) = __atomic_load_n(&accept_cache, __ATOMIC_ACQUIRE);
+    int out = real ? real(fd, addr, len) : (int)syscall(SYS_accept, fd, addr, len);
+    int call_errno = errno;
+    if (out >= 0) {
+        sc_tcp_harden_fd(out);
+        errno = call_errno;
+    }
+    errno = out >= 0 ? saved : call_errno;
+    return out;
+}
+
+#ifdef __linux__
+HF_INTERPOSE(HF_LINK_TCP)
+int accept4(int fd, struct sockaddr *addr, socklen_t *len, int flags) {
+    int saved = errno;
+    int (*real)(int, struct sockaddr *, socklen_t *, int) = __atomic_load_n(&accept4_cache, __ATOMIC_ACQUIRE);
+    int out = real ? real(fd, addr, len, flags) : (int)syscall(SYS_accept4, fd, addr, len, flags);
+    int call_errno = errno;
+    if (out >= 0) {
+        sc_tcp_harden_fd(out);
+        errno = call_errno;
+    }
+    errno = out >= 0 ? saved : call_errno;
+    return out;
+}
+#endif
+
+/* Stock Engine derives USBPort from readlink(/sys/class/sound/cardN/device).
+ * Keep this adapter on the non-audio MIDI enumeration path and preserve errno. */
+#ifndef ENGINE_UI_HOOK_TEST
+#include "lc6000_usb_hub.h"
+static void *lc6000_readlink_cache;
+static __thread char lc6000_readlink_buf[LC6000_USB_PATH_MAX];
+static __thread char lc6000_board_buf[32];
+static __thread int lc6000_board_loaded;
+static const char *lc6000_board_code(void) {
+    const char *override = getenv("ENGINEX_TEST_PRODUCT_CODE");
+    if (override && *override) return override;
+    if (lc6000_board_loaded) return lc6000_board_buf;
+    lc6000_board_loaded = 1;
+    int fd = open("/sys/firmware/devicetree/base/inmusic,product-code", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return "";
+    ssize_t n = read(fd, lc6000_board_buf, sizeof lc6000_board_buf - 1u);
+    close(fd);
+    if (n <= 0) { lc6000_board_buf[0] = 0; return ""; }
+    lc6000_board_buf[n] = 0;
+    while (n > 0 && (lc6000_board_buf[n - 1] == '\n' || lc6000_board_buf[n - 1] == '\r'))
+        lc6000_board_buf[--n] = 0;
+    return lc6000_board_buf;
+}
+static int lc6000_sound_device_path(const char *path) {
+    if (!path || strncmp(path, "/sys/class/sound/card", 21)) return 0;
+    const char *p = path + 21;
+    if (!*p) return 0;
+    while (*p >= '0' && *p <= '9') p++;
+    return !strcmp(p, "/device");
+}
+HF_INTERPOSE(HF_LC6000_USB_HUB)
+ssize_t readlink(const char *path, char *buf, size_t size) {
+    int saved = errno;
+    ssize_t (*real)(const char *, char *, size_t) =
+        (ssize_t (*)(const char *, char *, size_t))next_symbol(&lc6000_readlink_cache, "readlink");
+    if (!real) { errno = ENOSYS; return -1; }
+    errno = saved;
+    ssize_t n = real(path, buf, size);
+    if (n <= 0) return n;
+    if (!lc6000_sound_device_path(path) || !hf_on(HF_LC6000_USB_HUB)) {
+        errno = saved;
+        return n;
+    }
+    const char *test_root = getenv("ENGINEX_TEST_SYSFS_ROOT");
+    const char *root = (test_root && *test_root) ? test_root : "/sys";
+    char rewritten[LC6000_USB_PATH_MAX];
+    size_t len = (size_t)n < sizeof rewritten - 1u ? (size_t)n : sizeof rewritten - 1u;
+    memcpy(rewritten, buf, len);
+    rewritten[len] = 0;
+    if (lc6000_rewrite_link(lc6000_board_code(), root, rewritten, lc6000_readlink_buf, sizeof lc6000_readlink_buf)) {
+        size_t out_len = strlen(lc6000_readlink_buf);
+        if (out_len < size) {
+            memcpy(buf, lc6000_readlink_buf, out_len);
+            if ((size_t)n > out_len) memset(buf + out_len, 0, (size_t)n - out_len);
+            errno = saved;
+            return (ssize_t)out_len;
+        }
+    }
+    errno = saved;
+    return n;
+}
+#endif
+
 static uint32_t be32(const uchar *p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
 static uint16_t be16(const uchar *p) { return (uint16_t)(p[0] << 8 | p[1]); }
 static void put32(uchar *p, uint32_t v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
@@ -178,10 +350,41 @@ int setenv(const char *name, const char *value, int overwrite) {
     static void *cache;
     int (*real)(const char *, const char *, int) = next_symbol(&cache, "setenv");
     if (!real) { errno = ENOSYS; return -1; }
-    // Engine overwrites QML_DISK_CACHE_PATH at startup. Keep its compiled
-    // EngineX resources out of the cache a stock reflash will read.
-    if (name && !strcmp(name, "QML_DISK_CACHE_PATH") && is_engine() && hf_on(HF_UI_PACKS) && access(UI_ROOT "/safe-mode", F_OK))
-        value = UI_ROOT "/qml-cache";
+    // Engine overwrites QML_DISK_CACHE_PATH and MESA_SHADER_CACHE_DIR at startup
+    // into /data/AppDataUser/.../.cache/{qml,mesa}. Keep EngineX bytecode and Mesa
+    // shader caches in EngineX-managed cache directories so XDG_CACHE_HOME is honored,
+    // size caps/purges apply cleanly, and stock caches remain isolated.
+    char mesa_buf[PATH_MAX];
+    if (name && (!strcmp(name, "QML_DISK_CACHE_PATH") || !strcmp(name, "MESA_SHADER_CACHE_DIR")) &&
+        is_engine() && hf_on(HF_UI_PACKS) && access(UI_ROOT "/safe-mode", F_OK)) {
+        if (!strcmp(name, "QML_DISK_CACHE_PATH")) {
+            value = UI_ROOT "/qml-cache";
+        } else if (overwrite || !getenv(name)) {
+            const char *xdg = getenv("XDG_CACHE_HOME");
+            if (xdg && xdg[0] == '/') {
+                size_t len = strlen(xdg);
+                while (len > 1 && xdg[len - 1] == '/') len--;
+                if (len >= 5 && memcmp(xdg + len - 5, "/mesa", 5) == 0 && len < sizeof mesa_buf) {
+                    memcpy(mesa_buf, xdg, len);
+                    mesa_buf[len] = '\0';
+                    value = mesa_buf;
+                } else if (len + 6 <= sizeof mesa_buf) {
+                    memcpy(mesa_buf, xdg, len);
+                    memcpy(mesa_buf + len, "/mesa", 6);
+                    value = mesa_buf;
+                } else {
+                    value = "/data/enginex/cache/engine/mesa";
+                }
+            } else {
+                value = "/data/enginex/cache/engine/mesa";
+            }
+            if (value && value[0] == '/') {
+                int saved_errno = errno;
+                (void)mkdir(value, 0700);
+                errno = saved_errno;
+            }
+        }
+    }
     return real(name, value, overwrite);
 }
 
@@ -1421,12 +1624,30 @@ static int ready_touch(const char *path, const char *body, int *written, char *l
 }
 
 #if !defined(__aarch64__)
-/* Verified Config.audio.fx: JC11 hasDJFx=true; JP07 has neither selector flag.
- * Other products/builds require their own Config/ABI verification. */
+/* Verified armhf DJFx selector products (#195, #342):
+ *  - 5.4.0 (Gen-1): JC11 (PRIME 4), JC16 (PRIME 2), JP11 (PRIME GO)
+ *  - 5.4.0-sclive4 (Gen-2 armhf): JC11S (PRIME 4+), JP11S (PRIME GO+), JP20 (SC LIVE 2), JP21 (SC LIVE 4)
+ * Players (JP07/JP08/JP13/JP14) and Mixstream (NH08/NH08S/NH10, hasNHFx only) stay excluded. */
+static char px_ready_body[32] = "armhf-px-v2 JC11\n";
 static int px_selector_capable(const char *version, const char *product) {
-    return !strcmp(version, "5.4.0") && !strcmp(product, "JC11");
+    if (!version || !product) return 0;
+    if (!strcmp(version, "5.4.0"))
+        return !strcmp(product, "JC11") || !strcmp(product, "JC16") || !strcmp(product, "JP11");
+    if (!strcmp(version, "5.4.0-sclive4"))
+        return !strcmp(product, "JC11S") || !strcmp(product, "JP11S") ||
+               !strcmp(product, "JP20") || !strcmp(product, "JP21");
+    return 0;
 }
-static int px_write_ready(const char *path) { return ready_write(path, "armhf-px-v2 JC11\n"); }
+static int px_write_ready_product(const char *path, const char *product) {
+    if (!product || !product[0]) return 0;
+    char body[32];
+    int n = snprintf(body, sizeof body, "armhf-px-v2 %s\n", product);
+    if (n <= 0 || (size_t)n >= sizeof body) return 0;
+    if (!ready_write(path, body)) return 0;
+    memcpy(px_ready_body, body, (size_t)n + 1);
+    return 1;
+}
+static __attribute__((unused)) int px_write_ready(const char *path) { return ready_write(path, px_ready_body); }
 #endif
 
 /* Color FX on each channel's own filter knob (all-in-ones on 5.3.0, 5.3.0-sclive4, and 5.3.0-az04).
@@ -1468,6 +1689,8 @@ static int cfx_installed, cfx_style, cfx_slot; /* cfx_style: pioneer_fx=, cfx_sl
 /* pioneer_fx_<type>= styles, one nibble per CFX_TYPE_* (color_fx_route.h); 0 = every button off. Only read with
  * cfx_slot == CFX_SLOT_PER_SWEEP. Written by the settings worker after it prepared the banks, read once per block. */
 static unsigned cfx_overrides;
+/* color_fx_engine=new (players: never): the recreated processors play the styles below; 0 = classic, bit for bit as before. */
+static int cfx_engine_new;
 static void *cfx_value_original, *cfx_process_original;
 static struct cfx_channel {
     void *node, *spare;    /* ChannelSweepFx pair: armhf +0x38/+0x3c, az04 +0x60/+0x68 (pre/post fader) */
@@ -1481,6 +1704,10 @@ static struct cfx_channel {
  * initialiser there would move that whole array, delay banks included, from .bss into the file (+16 MB per .so). */
 static unsigned cfx_knobs[CFX_CHANNELS] = {[0 ... CFX_CHANNELS - 1] = 0x3f000000u};
 static unsigned cfx_types[CFX_CHANNELS]; /* per-channel active SweepFxControl type (CFX_TYPE_*) */
+/* The rate ChannelSweepFx::process runs at, measured on the wall clock by the master callback (bt_measure, snapped to
+ * 44.1 / 48 / 88.2 / 96 kHz): 0 until the first answer, and Color FX then keeps its 48 kHz tuning. The ALSA rate says
+ * nothing about it (a Gen-1 deck renders at 48 kHz into a 96 kHz device), so master_rate is not used here. */
+static unsigned cfx_render_rate;
 typedef void (*cfx_value_fn)(void *, float);
 typedef void (*cfx_process_fn)(void *, int, float **, int, float **, int, void *, void *);
 
@@ -1526,6 +1753,373 @@ static void hook_cfx_value(void *control, float v) {
     }
     ((cfx_value_fn)cfx_value_original)(control, v);
 }
+/* Audio thread: the channel's bank rings out over `l`/`r` (wet to 0, about 75 ms) and is handed back when it is silent. Used
+ * when the knob returns to centre or the style is switched off, and when the style moves to the other side of the fader. */
+static void cfx_ring_down(struct cfx_channel *c, float *l, float *r, int frames, int global) {
+    int rmode = c->dsp.mode ? c->dsp.mode : global;
+    float rtime = cfx_uses_knob_time(rmode) ? c->dsp_time : 0.5f;
+    c->dsp.rate = __atomic_load_n(&cfx_render_rate, __ATOMIC_RELAXED);
+    (void)sc_pfx_process(&c->dsp, l, r, (unsigned)frames, rmode, rtime, 0.5f, 0.0f);
+    if (c->dsp.wet == 0.0f && !c->dsp.fade) {
+        sc_pfx_instance_reset(&c->dsp);
+        c->dsp_post = 0;
+        c->dsp_time = 0.5f;
+    }
+}
+
+/* ---- The new Color FX engine (colorfx/): banks, worker, audio glue ----
+ * Everything the audio thread touches of the processors is fixed storage: two `union cfx_any` slots per channel in zero-
+ * initialised .bss (cfx_all.h sizes the union by its largest effect; nothing here hard-codes it) and three scratch planes.
+ * Worker: cfx_new_service() runs cfx_create + cfx_prepare on a DIRTY bank and publishes it READY (release). Audio: takes a
+ * READY bank to LIVE (acquire CAS), plays it, returns it to DIRTY (release) after its fade-out, and never clears it. */
+enum { CFXN_MAXF = 2048, CFXN_HIST_LEN = CFX_MAX_LATENCY_SAMPLES + 1u, CFXN_FADE_MS = 30, CFXN_RATE_FADE_MS = 10, CFXN_IDLE_MS = 250 };
+#define CFXN_IDLE_DIFF 3.1622777e-5f /* -90 dBFS */
+struct cfxn_chan {
+    /* state: (generation << 2) | SC_PFX_DIRTY.. (atomic; the generation counts READY publications, so a bank the worker prepared
+     * again is never mistaken for the one the audio thread looked at); effect, rate: set before READY */
+    struct { unsigned state; int effect; unsigned rate; } bank[2];
+    unsigned fail; /* atomic: ((effect + 1) << 20) | rate of the last bank the worker could not make, 0 = none */
+    /* audio thread only */
+    int live, xf, post; /* 1 + bank index of the processor carrying the wet path / the one fading out of a style change; side (1 = post) */
+    float g, xt;        /* wet gain (0 = stock) and style-crossfade position, 0..1 */
+    unsigned warm;      /* samples the bank just taken still has to play before its fade-in starts (its latency: until then its output is the empty delay line) */
+    float sk;           /* a post-fader style over stock's pre-fader effect: the weight of that effect still in the main node's output */
+    int base_dry;       /* the last block this channel put out skipped stock's effect (dry); 0 when stock ran */
+    int from_stock;     /* the live bank is fading in from stock's output (stock played just before it started) */
+    unsigned idle;      /* samples the processor's output has stayed within -90 dBFS of its input */
+    float hist[2][CFXN_HIST_LEN];
+    unsigned hist_pos, hist_valid;
+    float x[2][CFXN_MAXF], y[2][CFXN_MAXF], z[2][CFXN_MAXF];
+};
+static union cfx_any cfxn_mem[CFX_CHANNELS][2];
+static struct cfxn_chan cfxn[CFX_CHANNELS];
+static unsigned cfxn_failed_any; /* atomic: a new bank could not be made (the classic twins are prepared as fallback) */
+
+static int cfxn_effect_of(int style) {
+    switch (style) {
+    case SC_PFX_FILTER: return CFX_FILTER;
+    case SC_PFX_DUB_ECHO: return CFX_DUB_ECHO;
+    case SC_PFX_SPACE: return CFX_SPACE;
+    case SC_PFX_FLANGER: return CFX_JET;
+    case SC_PFX_CRUSH: return CFX_CRUSH;
+    case SC_PFX_ECHO: return CFX_ECHO;
+    case SC_PFX_NOISE: return CFX_NOISE;
+    case SC_PFX_PITCH: return CFX_PITCH;
+    case SC_PFX_REVERB: return CFX_REVERB;
+    case SC_PFX_SWEEP: return CFX_SWEEP;
+    case SC_PFX_GATE_COMP: return CFX_GATE_COMP;
+    case SC_PFX_AUTO_TUNE: return CFX_AUTO_TUNE;
+    default: return -1;
+    }
+}
+/* Post-fader (the spare node) so the tail rings out when the channel fader closes. */
+static int cfxn_is_post(int effect) {
+    return effect == CFX_ECHO || effect == CFX_DUB_ECHO || effect == CFX_REVERB || effect == CFX_SPACE;
+}
+static unsigned cfxn_rate_want(void) {
+    unsigned r = __atomic_load_n(&cfx_render_rate, __ATOMIC_RELAXED);
+    return r ? r : 48000u;
+}
+static int cfxn_rate_ok(unsigned r) { return r >= CFX_MIN_RATE && r <= CFX_MAX_RATE; }
+static unsigned cfxn_fail_word(int effect, unsigned rate) { return ((unsigned)(effect + 1) << 20) | (rate & 0xfffffu); }
+static struct cfx_processor *cfxn_proc(unsigned ci, int bank) { return (struct cfx_processor *)&cfxn_mem[ci][bank]; }
+#define CFXN_STATE(w) ((w) & 3u)
+#define CFXN_GEN(w) ((w) >> 2)
+#define CFXN_WORD(gen, st) ((((gen) << 2) | (st)))
+
+/* Ordinary polling worker only. Makes sure channel ci has a READY or LIVE bank of `effect` at `rate`. */
+static void cfxn_service_channel(unsigned ci, int effect, unsigned rate) {
+    struct cfxn_chan *n = &cfxn[ci];
+    if (effect < 0 || !cfxn_rate_ok(rate)) return;
+    if (__atomic_load_n(&n->fail, __ATOMIC_ACQUIRE) == cfxn_fail_word(effect, rate)) return;
+    for (unsigned b = 0; b < 2; ++b) {
+        unsigned st = CFXN_STATE(__atomic_load_n(&n->bank[b].state, __ATOMIC_ACQUIRE));
+        if ((st == SC_PFX_READY || st == SC_PFX_LIVE) && n->bank[b].effect == effect && n->bank[b].rate == rate) return;
+    }
+    int claimed = -1;
+    unsigned gen = 0;
+    for (unsigned pass = 0; pass < 2 && claimed < 0; ++pass)
+        for (unsigned b = 0; b < 2 && claimed < 0; ++b) {
+            unsigned expected = __atomic_load_n(&n->bank[b].state, __ATOMIC_ACQUIRE); /* a READY bank nobody wants is taken back */
+            if (CFXN_STATE(expected) != (pass ? SC_PFX_READY : SC_PFX_DIRTY)) continue;
+            gen = CFXN_GEN(expected);
+            if (__atomic_compare_exchange_n(&n->bank[b].state, &expected, CFXN_WORD(gen, SC_PFX_PREPARING), 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+                claimed = (int)b;
+        }
+    if (claimed < 0) return; /* both banks are playing: retry at the next poll */
+    struct cfx_processor *p = cfx_create(effect, &cfxn_mem[ci][claimed], sizeof cfxn_mem[ci][claimed]);
+    if (!p || cfx_prepare(p, rate, 225u, 2u) != 0) {
+        __atomic_store_n(&n->fail, cfxn_fail_word(effect, rate), __ATOMIC_RELEASE);
+        __atomic_store_n(&cfxn_failed_any, 1u, __ATOMIC_RELEASE);
+        __atomic_store_n(&n->bank[claimed].state, CFXN_WORD(gen, SC_PFX_DIRTY), __ATOMIC_RELEASE);
+        return;
+    }
+    __atomic_store_n(&n->bank[claimed].effect, effect, __ATOMIC_RELAXED);
+    __atomic_store_n(&n->bank[claimed].rate, rate, __ATOMIC_RELAXED);
+    __atomic_store_n(&n->fail, 0u, __ATOMIC_RELEASE);
+    /* A bank could be made again: the failure flag is stale once no channel still holds a failed (effect, rate). */
+    int still_failed = 0;
+    for (unsigned c = 0; c < CFX_CHANNELS; ++c) still_failed |= __atomic_load_n(&cfxn[c].fail, __ATOMIC_ACQUIRE) != 0u;
+    if (!still_failed) __atomic_store_n(&cfxn_failed_any, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&n->bank[claimed].state, CFXN_WORD(gen + 1u, SC_PFX_READY), __ATOMIC_RELEASE);
+}
+
+/* Ordinary polling worker only: for each claimed channel, the bank its current style needs. */
+static void cfx_new_service(int engine_new, int style, int slot, unsigned overrides) {
+    if (!engine_new) return;
+    unsigned rate = cfxn_rate_want();
+    for (unsigned ci = 0; ci < CFX_CHANNELS; ++ci) {
+        if (!__atomic_load_n(&cfx_channels[ci].node, __ATOMIC_ACQUIRE)) continue;
+        int type = (int)__atomic_load_n(&cfx_types[ci], __ATOMIC_ACQUIRE);
+        cfxn_service_channel(ci, cfxn_effect_of(cfx_type_style(style, slot, overrides, type)), rate);
+    }
+}
+
+/* Audio thread: a READY bank of `effect` at `rate`, or -1; *word is the exact state word it was seen with (effect and rate were
+ * read between that load and the take, and are valid only if the take succeeds on that very word). */
+#ifdef ENGINE_UI_HOOK_TEST
+static void (*cfxn_test_before_take)(struct cfxn_chan *, int); /* test only: the worker acts between find and take */
+static void (*cfxn_test_before_find)(const struct cfxn_chan *, int, unsigned); /* test only: the worker acts before the audio thread looks */
+#endif
+static int cfxn_find_ready(const struct cfxn_chan *n, int effect, unsigned rate, unsigned *word) {
+#ifdef ENGINE_UI_HOOK_TEST
+    if (cfxn_test_before_find) cfxn_test_before_find(n, effect, rate);
+#endif
+    for (unsigned b = 0; b < 2; ++b) {
+        unsigned w = __atomic_load_n(&n->bank[b].state, __ATOMIC_ACQUIRE);
+        if (CFXN_STATE(w) == SC_PFX_READY && __atomic_load_n(&n->bank[b].effect, __ATOMIC_RELAXED) == effect &&
+            __atomic_load_n(&n->bank[b].rate, __ATOMIC_RELAXED) == rate) {
+            if (word) *word = w;
+            return (int)b;
+        }
+    }
+    return -1;
+}
+/* READY to LIVE only if the word is still exactly the one find_ready saw: a bank the worker has prepared again meanwhile (even for
+ * the same style) has a newer generation and is left alone for whoever wants it. */
+static int cfxn_take(struct cfxn_chan *n, int b, unsigned word) {
+#ifdef ENGINE_UI_HOOK_TEST
+    if (cfxn_test_before_take) cfxn_test_before_take(n, b);
+#endif
+    return __atomic_compare_exchange_n(&n->bank[b].state, &word, CFXN_WORD(CFXN_GEN(word), SC_PFX_LIVE), 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+}
+static void cfxn_release(struct cfxn_chan *n, int live_plus_one) {
+    if (live_plus_one) {
+        unsigned *st = &n->bank[live_plus_one - 1].state; /* LIVE: the audio thread owns it, the generation is its own */
+        __atomic_store_n(st, CFXN_WORD(CFXN_GEN(__atomic_load_n(st, __ATOMIC_RELAXED)), SC_PFX_DIRTY), __ATOMIC_RELEASE);
+    }
+}
+static void cfxn_drop(struct cfxn_chan *n) {
+    cfxn_release(n, n->live);
+    cfxn_release(n, n->xf);
+    n->live = n->xf = 0;
+    n->g = n->xt = 0.0f;
+    n->warm = 0;
+    n->idle = 0;
+    n->from_stock = 0;
+    n->sk = 0.0f;
+    n->hist_pos = n->hist_valid = 0;
+}
+
+/* Audio thread, the node that owns the new engine's wet path (the processor is LIVE on this channel, or just taken).
+ * The processors run on a copy of the input and are mixed with the dry input (knob off centre) or stock's output (centre band,
+ * during a fade) by a sum-to-one gain: every signal here contains the dry input, so equal power would swell by 3 dB. */
+static void cfxn_owner(struct cfxn_chan *n, unsigned ci, int main, void *node, int ins, float **in, int outs, float **out,
+                       int frames, void *a, void *b, int effect, int to_stock, float v, float amount, unsigned rate) {
+    const int lb = n->live - 1;
+    struct cfx_processor *pl = cfxn_proc(ci, lb);
+    const unsigned live_rate = n->bank[lb].rate;
+    const int live_effect = n->bank[lb].effect;
+    const int post_ok = __atomic_load_n(&cfx_channels[ci].spare, __ATOMIC_ACQUIRE) != NULL;
+    float target = 1.0f;
+    unsigned fade_ms = CFXN_FADE_MS;
+    if (live_rate != rate) {
+        target = 0.0f; /* the render rate changed: wet out in about 10 ms, stock meanwhile, a bank at the new rate fades in */
+        fade_ms = (live_effect == CFX_PITCH || live_effect == CFX_AUTO_TUNE) ? CFXN_FADE_MS : CFXN_RATE_FADE_MS;
+    } else if (effect < 0) {
+        target = 0.0f;
+    } else if (effect != live_effect) {
+        if ((cfxn_is_post(effect) && post_ok) != n->post) {
+            /* the other side of the fader: out here, in there, once the worker has the new bank (until then this one plays on) */
+            if (cfxn_find_ready(n, effect, rate, NULL) >= 0) target = 0.0f;
+        } else if (!n->xf) {
+            unsigned word;
+            int j = cfxn_find_ready(n, effect, rate, &word);
+            if (j >= 0 && cfxn_take(n, j, word)) { n->xf = n->live; n->live = j + 1; n->xt = 0.0f; n->warm = cfx_get_latency_samples(cfxn_proc(ci, j)); }
+        }
+    }
+    if (n->post && !post_ok) target = 0.0f; /* the spare node is gone: out from the post-fader side, back in on the main node */
+    if (n->idle >= rate / 1000u * CFXN_IDLE_MS) target = 0.0f; /* the tail is over: hand the channel back to stock */
+    const int xfading = n->xf != 0;
+    pl = cfxn_proc(ci, n->live - 1);
+    struct cfx_processor *po = xfading ? cfxn_proc(ci, n->xf - 1) : NULL;
+    const float color = amount > 0.0f ? sc_pfx_unit(v) : 0.5f;
+    for (int ch = 0; ch < 2; ++ch) memcpy(n->x[ch], in[ch], (size_t)frames * sizeof(float));
+    const float *xin[2] = {n->x[0], n->x[1]};
+    float *yout[2] = {n->y[0], n->y[1]}, *zout[2] = {n->z[0], n->z[1]};
+    cfx_set_parameter(pl, CFX_P_COLOR, color);
+    cfx_process(pl, xin, yout, (unsigned)frames);
+    if (po) {
+        cfx_set_parameter(po, CFX_P_COLOR, color);
+        cfx_process(po, xin, zout, (unsigned)frames);
+        const float xs = 1.0f / (0.001f * (float)CFXN_FADE_MS * (float)rate);
+        for (int i = 0; i < frames; ++i) {
+            float t = n->xt + ((unsigned)i < n->warm ? 0.0f : xs); /* the new bank's empty delay line is not faded in */
+            n->xt = t > 1.0f ? 1.0f : t;
+            for (int ch = 0; ch < 2; ++ch) n->y[ch][i] = n->z[ch][i] + (n->y[ch][i] - n->z[ch][i]) * n->xt;
+        }
+        if (n->xt >= 1.0f) { cfxn_release(n, n->xf); n->xf = 0; }
+    }
+    const unsigned latency = cfx_get_latency_samples(pl) < CFXN_HIST_LEN ? cfx_get_latency_samples(pl) : CFXN_HIST_LEN - 1u;
+    /* Compare against the live processor's latency-aligned input while maintaining the history on every block.
+     * The ring advances sample-by-sample so stereo channels share one timeline. */
+    const int check_idle = amount == 0.0f && pl->param[CFX_P_HOLD] < 0.5f && !n->xf &&
+                           (latency == 0u || n->hist_valid >= latency);
+    float d = 0.0f;
+    for (int i = 0; i < frames; ++i) {
+        const unsigned pos = n->hist_pos;
+        for (int ch = 0; ch < 2; ++ch) {
+            if (check_idle) {
+                const float ref = latency == 0u ? n->x[ch][i] : n->hist[ch][(pos - latency) & (CFXN_HIST_LEN - 1u)];
+                float e = n->y[ch][i] - ref;
+                e = e < 0.0f ? -e : e;
+                if (!(e <= d)) d = e; /* NaN counts as a difference */
+            }
+            n->hist[ch][pos] = n->x[ch][i];
+        }
+        n->hist_pos = (pos + 1u) & (CFXN_HIST_LEN - 1u);
+        if (n->hist_valid < CFXN_HIST_LEN) ++n->hist_valid;
+    }
+    if (!check_idle) n->idle = 0;
+    else if (d < CFXN_IDLE_DIFF) n->idle = n->idle > 0x7fff0000u ? n->idle : n->idle + (unsigned)frames;
+    else n->idle = 0;
+    /* What the wet path is mixed with: the dry input while the knob is off centre (the audio was stock's centre band, which is
+     * transparent, until the engage; stock's own effect is skipped as in the classic path, so it must not come back in a fade
+     * into another style), stock's output in the centre band (a bit-exact stock hand-back) and when the style goes to Off or to a
+     * failed one (stock's own effect is what plays next, so the fade ends on it). */
+    const int stock = (amount == 0.0f || to_stock || n->from_stock) && (n->g < 1.0f || target < 1.0f);
+    if (stock) {
+        if (!main && frames <= CFXN_MAXF)
+            for (unsigned ch = 0; ch < 2; ++ch)
+                if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
+        ((cfx_process_fn)cfx_process_original)(node, ins, in, outs, out, frames, a, b);
+    }
+    const float gs = 1.0f / (0.001f * (float)fade_ms * (float)(live_rate ? live_rate : 48000u));
+    float g = n->g;
+    for (int i = 0; i < frames; ++i) {
+        if (g < target) { if ((unsigned)i >= n->warm) { g += gs; if (g > target) g = target; } }
+        else if (g > target) { g -= gs; if (g < target) g = target; }
+        for (int ch = 0; ch < 2; ++ch) {
+            /* A plain sum-to-one crossfade, never a slew limit: the dry or stock signal passes untouched. Any step left comes
+             * from the processor itself (a latency shift is carried by this crossfade, see COLORFX-NEW-ENGINE-ROLLBACK.md). */
+            float w = n->y[ch][i];
+            if (g < 1.0f) {
+                const float base = stock ? out[ch][i] : n->x[ch][i];
+                w = base + (w - base) * g;
+            }
+            out[ch][i] = sc_pfx_clamp_out(w);
+        }
+    }
+    n->g = g;
+    n->warm = n->warm > (unsigned)frames ? n->warm - (unsigned)frames : 0u;
+    if (g == 1.0f) n->from_stock = 0;
+    n->base_dry = amount > 0.0f && !stock;
+    if (g == 0.0f && target == 0.0f) {
+        cfxn_drop(n);
+        n->base_dry = amount > 0.0f && !to_stock; /* ended on the dry input, or on stock's own output */
+    }
+}
+
+/* Audio thread. 1: this node call is done (output written). 0: the classic path continues with *cstyle (the style the
+ * classic engine plays, 0 = stock). `style` is already filtered for the engine in use. */
+static int cfxn_run(struct cfx_channel *c, unsigned ci, int main, void *node, int ins, float **in, int outs, float **out,
+                    int frames, void *a, void *b, int style, int engine_new, float v, float amount, int *cstyle, int *defer) {
+    struct cfxn_chan *n = &cfxn[ci];
+    unsigned rate = cfxn_rate_want();
+    int effect = engine_new ? cfxn_effect_of(style) : -1; /* the engine was switched back to classic: a live bank fades out, nothing starts */
+    *cstyle = effect >= 0 ? 0 : style;
+    *defer = 0;
+    if (effect >= 0 && (!cfxn_rate_ok(rate) || frames > CFXN_MAXF ||
+                        __atomic_load_n(&n->fail, __ATOMIC_ACQUIRE) == cfxn_fail_word(effect, rate))) {
+        /* No new bank can play this: the classic twin of Filter, Dub Echo and Space, else stock. */
+        *cstyle = cfx_style_classic_twin(style) ? style : 0;
+        effect = -1;
+    }
+    const int to_stock = effect < 0 && *cstyle == 0; /* what plays next is stock itself */
+    if (!n->live) {
+        if (effect < 0) return 0;
+        if (amount == 0.0f) return 0; /* stock runs; a classic bank still ringing out does so in the classic path */
+        if (c->dsp.current) { *defer = 1; return 0; } /* the classic bank rings down first, over the dry input */
+        unsigned word = 0;
+        const int j = cfxn_find_ready(n, effect, rate, &word);
+        if (j < 0) {
+            /* The worker is one poll behind: what was playing goes on until the bank starts, stock if stock was playing (its own
+             * effect then eases out under our fade-in), the dry input if it was not (stock's effect would step in and out). */
+            if (!n->base_dry) return 0;
+            if (frames > CFXN_MAXF) return 0;
+            for (unsigned ch = 0; ch < 2; ++ch)
+                if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
+            return 1;
+        }
+        if (!cfxn_take(n, j, word)) return 0;
+        /* Started here by whichever node of the pair is called first; the owner's call then runs the processor. */
+        n->live = j + 1;
+        n->xf = 0;
+        n->post = cfxn_is_post(effect) && __atomic_load_n(&c->spare, __ATOMIC_ACQUIRE) != NULL;
+        n->g = 0.0f;
+        n->xt = 0.0f;
+        n->warm = cfx_get_latency_samples(cfxn_proc(ci, j));
+        n->idle = 0;
+        n->from_stock = !n->base_dry;
+        n->sk = n->post && n->from_stock ? 1.0f : 0.0f;
+    }
+    *cstyle = 0;
+    if (frames > CFXN_MAXF) { cfxn_drop(n); return 0; } /* never happens at 225 frames; stock, no fade, rather than a stale scratch */
+    const int owner_main = !(n->post && __atomic_load_n(&c->spare, __ATOMIC_ACQUIRE) != NULL);
+    if (owner_main == main) {
+        cfxn_owner(n, ci, main, node, ins, in, outs, out, frames, a, b, effect, to_stock, v, amount, rate);
+        return 1;
+    }
+    if (amount > 0.0f && !to_stock) {
+        if (main && n->sk > 0.0f) {
+            /* The post-fader style starts over what stock's pre-fader effect was playing: that effect eases out in the same 20 ms
+             * as the processor eases in (it cannot be cut: it is in the signal the processor takes in). */
+            float *x[2] = {n->z[0], n->z[1]};
+            for (int ch = 0; ch < 2; ++ch) memcpy(x[ch], in[ch], (size_t)frames * sizeof(float));
+            ((cfx_process_fn)cfx_process_original)(node, ins, in, outs, out, frames, a, b);
+            const float ks = 1.0f / (0.001f * (float)CFXN_FADE_MS * (float)rate);
+            float sk = n->sk;
+            for (int i = 0; i < frames; ++i) {
+                sk = sk > ks ? sk - ks : 0.0f;
+                for (int ch = 0; ch < 2; ++ch) out[ch][i] = sc_pfx_clamp_out(x[ch][i] + (out[ch][i] - x[ch][i]) * sk);
+            }
+            n->sk = sk;
+            return 1;
+        }
+        if (frames > CFXN_MAXF) return 0;
+        for (unsigned ch = 0; ch < 2; ++ch)
+            if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
+        return 1;
+    }
+    if (main && !owner_main && amount > 0.0f && to_stock) {
+        /* A post-fader style handed back to stock with the knob still off centre (Off, or a failed bank): the processor on the spare
+         * node takes in what this node puts out, so stock's pre-fader effect must ease in over the same 30 ms as the processor eases
+         * out. Playing it at once would step the processor's own input (the mirror of the engage above). */
+        float *x[2] = {n->z[0], n->z[1]};
+        for (int ch = 0; ch < 2; ++ch) memcpy(x[ch], in[ch], (size_t)frames * sizeof(float));
+        ((cfx_process_fn)cfx_process_original)(node, ins, in, outs, out, frames, a, b);
+        const float ks = 1.0f / (0.001f * (float)CFXN_FADE_MS * (float)rate);
+        float sk = n->sk > 1.0f - n->g ? n->sk : 1.0f - n->g; /* never less than what the wet fade has already given up */
+        for (int i = 0; i < frames; ++i) {
+            sk = sk + ks < 1.0f ? sk + ks : 1.0f;
+            for (int ch = 0; ch < 2; ++ch) out[ch][i] = sc_pfx_clamp_out(x[ch][i] + (out[ch][i] - x[ch][i]) * sk);
+        }
+        n->sk = sk;
+        return 1;
+    }
+    return 0; /* stock runs here: in the centre band, and on the way back to it (stock's own effect eases in under the fade) */
+}
+
 /* Audio thread. No lock, allocation or I/O; banks are cleared by the poll worker. */
 static void hook_cfx_process(void *node, int ins, float **in, int outs, float **out, int frames, void *a, void *b) {
     struct cfx_channel *c = NULL;
@@ -1551,9 +2145,25 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
      * pioneer_fx= when color_fx_slot= covers it). Every channel has its own banks, so channel 1 on Filter and
      * channel 2 on Dub Echo play two styles at once; a channel whose style changes mid-turn (another button,
      * another setting) crossfades bank to bank in sc_pfx_process, the same path as a style change. */
-    int style = cfx_type_style(global, slot, overrides, type);
+    int engine_new = __atomic_load_n(&cfx_engine_new, __ATOMIC_ACQUIRE);
+    int style = cfx_engine_style(engine_new, cfx_type_style(global, slot, overrides, type));
+    if (stereo && (engine_new || __atomic_load_n(&cfxn[ci].live, __ATOMIC_RELAXED))) {
+        int cstyle, defer;
+        if (cfxn_run(c, ci, main, node, ins, in, outs, out, frames, a, b, style, engine_new, v, amount, &cstyle, &defer)) return;
+        style = cstyle;
+        if (defer) {
+            /* A classic bank is still playing and a new style is wanted: the bank rings down over the dry input, then it starts. */
+            cfxn[ci].base_dry = 1;
+            if (frames <= CFXN_MAXF) for (unsigned ch = 0; ch < 2; ++ch)
+                if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
+            int post_owner = c->dsp_post && __atomic_load_n(&c->spare, __ATOMIC_ACQUIRE) != NULL;
+            if (post_owner ? !main : main) cfx_ring_down(c, out[0], out[1], frames, global);
+            return;
+        }
+    }
     if (!style || amount == 0.0f) {
-        if (stereo && !main) {
+        if (stereo && c) cfxn[ci].base_dry = 0; /* stock runs: what plays now includes its own effect */
+        if (stereo && !main && frames <= CFXN_MAXF) {
             for (unsigned ch = 0; ch < 2; ++ch)
                 if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
         }
@@ -1563,27 +2173,36 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
         if (stereo && owner && c->dsp.current) {
             if (!post_owner) c->dsp_post = 0;
             // Let the style ring down over stock's own output, then hand the bank back.
-            int rmode = c->dsp.mode ? c->dsp.mode : global;
-            float rtime = cfx_uses_knob_time(rmode) ? c->dsp_time : 0.5f;
-            (void)sc_pfx_process(&c->dsp, out[0], out[1], (unsigned)frames, rmode, rtime, 0.5f, 0.0f);
-            if (c->dsp.wet == 0.0f && !c->dsp.fade) {
-                sc_pfx_instance_reset(&c->dsp);
-                c->dsp_post = 0;
-                c->dsp_time = 0.5f;
-            }
+            cfx_ring_down(c, out[0], out[1], frames, global);
         }
         return;
     }
     int want_post = cfx_is_post(style) && __atomic_load_n(&c->spare, __ATOMIC_ACQUIRE) != NULL;
+    if (frames > CFXN_MAXF) {
+        ((cfx_process_fn)cfx_process_original)(node, ins, in, outs, out, frames, a, b);
+        return;
+    }
     for (unsigned ch = 0; ch < 2; ++ch)
         if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
+    /* The style moved to the other side of the fader (a pre-fader style to a post-fader one, or back) while a bank is still
+     * playing on the old side. That bank only has what its own side's audio gave it: it must not be crossfaded into the new
+     * side, where a closed fader (silent input) would carry its last samples and its recursion through. The old side's node
+     * fades it out, the new side stays dry, and the style starts on its own side from a clean bank once it is handed back. */
+    if (c->dsp.current && c->dsp_post != want_post) {
+        /* the same owner as the hand-back above: a post-fader bank whose node pointer is gone is rung out on the main node */
+        int post_owner = c->dsp_post && __atomic_load_n(&c->spare, __ATOMIC_ACQUIRE) != NULL;
+        if (post_owner ? !main : main) cfx_ring_down(c, out[0], out[1], frames, global);
+        return;
+    }
     if (want_post ? main : !main) return;
     c->dsp_post = want_post;
     float time = cfx_uses_knob_time(style) ? sc_pfx_unit(v) : 0.5f;
     float wet;
     float param = 0.5f;
     if (style == SC_PFX_FILTER) {
-        wet = amount < 0.08f ? amount * (1.0f / 0.08f) : 1.0f;
+        /* Always fully wet: the filter itself is open at centre (20 kHz / 20 Hz), so the sweep is continuous. The old
+         * 8 % dry/filtered crossfade phased the first part of the travel. */
+        wet = 1.0f;
     } else if (cfx_is_post(style)) {
         /* Dub Echo and Space already shape wet depth & dry ducking from bipolar knob `time`;
          * ramp outer wet to 1.0 over 0..35% travel so the knob isn't double-attenuated (amt^2). */
@@ -1596,6 +2215,7 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
         param = 0.72f + 0.24f * amount;
     }
     c->dsp_time = time;
+    c->dsp.rate = __atomic_load_n(&cfx_render_rate, __ATOMIC_RELAXED);
     (void)sc_pfx_process(&c->dsp, out[0], out[1], (unsigned)frames, style, time, param, wet);
 }
 
@@ -1603,10 +2223,19 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
  * pkg/webui check before they show Color FX Style. Delay banks in .bss stay unfaulted until
  * a Color FX style is actually enabled. */
 static int cfx_ever_armed;
+static int cfx_classic_armed; /* new engine: the classic banks are wanted too (set by the worker) */
 static struct { int written; uint64_t hb_ms; char path[PATH_MAX]; } cfx_ready_state;
+
+static void cfxn_reset_failures(void) {
+    __atomic_store_n(&cfxn_failed_any, 0u, __ATOMIC_RELEASE);
+    cfx_classic_armed = 0;
+    for (unsigned ci = 0; ci < CFX_CHANNELS; ++ci)
+        __atomic_store_n(&cfxn[ci].fail, 0u, __ATOMIC_RELEASE);
+}
 
 static int cfx_any_dirty(void) {
     if (!cfx_installed || !cfx_ever_armed) return 0;
+    if (__atomic_load_n(&cfx_engine_new, __ATOMIC_ACQUIRE) && !cfx_classic_armed) return 0; /* classic banks are not wanted */
     for (unsigned i = 0; i < CFX_CHANNELS; ++i)
         for (unsigned b = 0; b < 2; ++b)
             if (__atomic_load_n(&cfx_channels[i].dsp.bank_state[b], __ATOMIC_RELAXED) == SC_PFX_DIRTY)
@@ -1614,17 +2243,30 @@ static int cfx_any_dirty(void) {
     return 0;
 }
 
-/* A channel knob can play a style: the global one, or with per_sweep a Sweep FX button's own. */
+/* A channel knob can play a style: the global one, or with per_sweep a Sweep FX button's own (of the engine in use). */
 static int cfx_any_style(void) {
-    return cfx_route_plays(__atomic_load_n(&cfx_style, __ATOMIC_ACQUIRE), __atomic_load_n(&cfx_slot, __ATOMIC_ACQUIRE),
-                           __atomic_load_n(&cfx_overrides, __ATOMIC_ACQUIRE));
+    return cfx_route_plays_engine(__atomic_load_n(&cfx_engine_new, __ATOMIC_ACQUIRE), __atomic_load_n(&cfx_style, __ATOMIC_ACQUIRE),
+                                  __atomic_load_n(&cfx_slot, __ATOMIC_ACQUIRE), __atomic_load_n(&cfx_overrides, __ATOMIC_ACQUIRE));
+}
+
+/* The classic banks under the new engine: only for the styles it leaves to them (and the twins, once a new bank failed). */
+static int cfx_classic_wanted(int engine_new, int style, int slot, unsigned overrides) {
+    if (!engine_new) return 1;
+    int new_failed = __atomic_load_n(&cfxn_failed_any, __ATOMIC_ACQUIRE) || !cfxn_rate_ok(cfxn_rate_want());
+    if (cfx_route_needs_classic(1, new_failed, style, slot, overrides)) cfx_classic_armed = 1;
+    return cfx_classic_armed;
 }
 
 static void cfx_poll(void) {
     if (!cfx_installed) return;
+    int engine_new = __atomic_load_n(&cfx_engine_new, __ATOMIC_ACQUIRE);
+    int style = __atomic_load_n(&cfx_style, __ATOMIC_ACQUIRE), slot = __atomic_load_n(&cfx_slot, __ATOMIC_ACQUIRE);
+    unsigned overrides = __atomic_load_n(&cfx_overrides, __ATOMIC_ACQUIRE);
     if (cfx_ever_armed || cfx_any_style()) {
         cfx_ever_armed = 1;
-        for (unsigned i = 0; i < CFX_CHANNELS; ++i) sc_pfx_instance_prepare(&cfx_channels[i].dsp);
+        if (cfx_classic_wanted(engine_new, style, slot, overrides))
+            for (unsigned i = 0; i < CFX_CHANNELS; ++i) sc_pfx_instance_prepare(&cfx_channels[i].dsp);
+        cfx_new_service(engine_new, style, slot, overrides);
     }
     uint64_t now_ms = mono_ms_now();
     if (!cfx_ready_state.written || strcmp(cfx_ready_state.path, cfx_ready_path) != 0 ||
@@ -1671,7 +2313,7 @@ static void fx_selector_poll_mode(int check_req) {
     static unsigned last_bound[SC_PFX_UNITS];
     uint64_t now_ms = mono_ms_now();
     if (!px_ready_state.written || now_ms - px_ready_state.hb_ms >= 850ULL) {
-        if (ready_touch("/run/enginex-fx-selector.ready", "armhf-px-v2 JC11\n",
+        if (ready_touch("/run/enginex-fx-selector.ready", px_ready_body,
                         &px_ready_state.written, px_ready_state.path, sizeof px_ready_state.path)) {
             px_ready_state.hb_ms = now_ms;
         }
@@ -1832,7 +2474,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
         return;
     had_settings = have_settings;
     if (have_settings) previous = st;
-    int on = 0, gain = 0, led = 100, btout = 0, dprot = 1, style = 0, slot = CFX_SLOT_ALL;
+    int on = 0, gain = 0, led = 100, btout = 0, dprot = 1, style = 0, slot = CFX_SLOT_ALL, engine = 0;
     unsigned overrides = 0;
     int phono_a = SC_PHONO_LINE, phono_b = SC_PHONO_LINE;
     struct sc_ms_config timing = {500, 0};
@@ -1855,7 +2497,8 @@ static void lim_poll_step(int fs_event, int inotify_active) {
                 int n = atoi(line + 15);
                 if (n >= 10 && n <= 100) led = n;
             }
-            else if (!strncmp(line, "pioneer_fx=", 11)) style = sc_pioneer_fx_parse(line + 11);
+            else if (!strncmp(line, "pioneer_fx=", 11)) style = sc_cfx_style_parse(line + 11);
+            else if (!strncmp(line, "color_fx_engine=", 16)) engine = cfx_parse_engine(line + 16);
             else if (!strncmp(line, "color_fx_slot=", 14)) slot = cfx_parse_slot(line + 14);
             else if (!strncmp(line, "pioneer_fx_", 11)) overrides = cfx_override_line(overrides, line);
         }
@@ -1865,10 +2508,15 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     int player_bypass = player_board();
     int effective_cfx = player_bypass ? 0 : style;
     unsigned effective_overrides = player_bypass ? 0u : overrides; /* players: no channel knob, stock */
+    int effective_engine = player_bypass ? 0 : engine;
+    if (__atomic_load_n(&cfx_engine_new, __ATOMIC_ACQUIRE) != effective_engine)
+        cfxn_reset_failures();
     /* Banks are prepared before a style is published: the global one, or with per_sweep the buttons' own. */
-    if (cfx_installed && cfx_route_plays(effective_cfx, slot, effective_overrides)) {
+    if (cfx_installed && cfx_route_plays_engine(effective_engine, effective_cfx, slot, effective_overrides)) {
         cfx_ever_armed = 1;
-        for (unsigned i = 0; i < CFX_CHANNELS; ++i) sc_pfx_instance_prepare(&cfx_channels[i].dsp);
+        if (cfx_classic_wanted(effective_engine, effective_cfx, slot, effective_overrides))
+            for (unsigned i = 0; i < CFX_CHANNELS; ++i) sc_pfx_instance_prepare(&cfx_channels[i].dsp);
+        cfx_new_service(effective_engine, effective_cfx, slot, effective_overrides);
     }
     if (timing.enabled) {
 #if !defined(__aarch64__)
@@ -1903,6 +2551,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     __atomic_store_n(&bt_out_pair, btout, __ATOMIC_RELAXED);
     __atomic_store_n(&pfx_time_ms, timing.enabled ? timing.ms : 0, __ATOMIC_RELEASE);
     /* per-button styles before the slot: entering per_sweep, the first block already sees this file's styles */
+    __atomic_store_n(&cfx_engine_new, effective_engine, __ATOMIC_RELEASE);
     __atomic_store_n(&cfx_overrides, effective_overrides, __ATOMIC_RELEASE);
     __atomic_store_n(&cfx_slot, slot, __ATOMIC_RELEASE);
     __atomic_store_n(&cfx_style, effective_cfx, __ATOMIC_RELEASE); /* never the master output */
@@ -2182,6 +2831,11 @@ struct engine_build {
     uint16_t track_is_demo_slot, track_is_stemmed_slot;
     // #336 S12: RecorderDsp::RecorderDsp site that initializes m_bufferSeconds = 4.0f and m_sleepMs = 100.
     uint32_t recorder_buf_site;
+    // Recording slow-USB stop/overrun livelock guard (HF_DSP_GUARDS):
+    // RecorderDsp worker-run vtable slot + thunk, and wav_write entry + prologue bytes.
+    uint32_t recorder_writer_slot, recorder_writer_fn, recorder_wav_write_fn;
+    uint8_t recorder_wav_write_prefix_size;
+    uchar recorder_wav_write_prefix[16];
     // #336 S9 (t/71431): LoopRegion::isLengthMultipleOf broken zero-rem divide and
     // SyncModifier::onJump entry for integer-beat wrap delta snapping.
     uint32_t loop_mult_div_site, sync_on_jump_site;
@@ -2200,6 +2854,12 @@ struct engine_build {
     uint32_t load_track_to_deck_fn;
     // #381: Roll pad mode RollEntry[8] table VMA in .bss (for roll_hide_triplets=1).
     uint32_t roll_table;
+    // #350: PowerStatusControl ctor and ScreenBrightnessControl::setOnAcPower(bool).
+    // On battery-powered units (PRIME GO / PRIME GO+), PowerStatusControl initializes
+    // m_isOnAcPowerSource to false while ScreenBrightnessControl starts with m_onAcPower
+    // = true; if the initial sysfs poll sees battery power ("0"), no change signal is
+    // emitted and ScreenBrightnessControl stays stuck in AC mode until AC is toggled.
+    uint32_t power_status_ctor_fn, sbc_set_ac_brightness_fn, sbc_set_battery_brightness_fn, sbc_set_on_ac_power_fn;
 };
 static const struct engine_build *build;
 
@@ -3108,7 +3768,17 @@ static int bt_fade;                            // fade-in frames left
 static unsigned bt_encodes, bt_seen;           // sbc_encode calls (encoder thread); the count at the last callback
 static int bt_idle = BT_IDLE;                  // callbacks since the encoder last ran; BT_IDLE: nobody listens
 static unsigned bt_render, bt_cand;            // the callback's rate, measured on the wall clock (0: not yet), and the last window's
+static unsigned bt_cand_n;                     // how many windows in a row gave bt_cand
+static unsigned bt_stale_n;                    // windows in a row that did not agree with the published bt_render
+static unsigned bt_unknown;                    // 1: bt_render is no longer confirmed (Color FX is told 0); the Bluetooth path keeps using it
+static const void *bt_key;                     // the host whose callbacks are counted: a second host or device calling the same
+static unsigned bt_key_miss;                   // master callback is not another render period; calls since bt_key last called
 static unsigned long long bt_m_ns, bt_m_frames; // that window: its start, and the frames of the callbacks after the first
+static unsigned long long bt_last_ns;          // the time of the last accepted callback (the counted host's); 0: none since the last invalidation
+static unsigned bt_dirty_n;                    // windows in a row rejected as contaminated (bt_window_dirty)
+#define BT_HIST_BIN_HZ 500u                    // the intervals of a window, as the rate each one gives (its callback's frames over the
+#define BT_HIST_N 512u                         // time since the callback before), in bins of 500 Hz; the last bin is everything above
+static uint32_t bt_hist[BT_HIST_N], bt_hist_n;
 static unsigned stream_rate;                   // SBC rate of the A2DP stream: 0 until the first encode, then 16, 32, 44.1 or 48 kHz
 
 // libsbc reinitialises bitpool to 32; its A2DP parser sets the format but ignores the negotiated bitpool
@@ -3303,27 +3973,151 @@ static unsigned long long bt_now(void) {
 
 // The rate the master callback runs at, from its frames over the wall clock: Engine renders at 48 kHz while ALSA is at
 // 96 kHz on a Gen-1 player (225 frames, 213 times a second), so the device says nothing about it. A half-second window is
-// snapped to the rates Engine uses, and a new value has to come twice in a row, so a callback that stalled once changes
-// nothing. It runs whether or not a speaker listens, so the first one is heard from its first block; 0 until the first answer.
-static unsigned bt_measure(int frames) {
+// snapped to the rates Engine uses. The first answer needs the same value twice in a row; once one is published, a change
+// needs three windows in a row, so a stall that lands in two windows (35 to 58 ms of a callback that did not run reads as
+// 44.1 kHz) changes nothing, and a real 48 -> 96 kHz change still comes within two seconds. Only the host that called
+// first is counted: a callback that runs more than once per render period, for a second output host, would read twice the
+// rate. A host that stops calling (64 calls of another in between) hands the count over.
+// A published value is a measurement and goes stale: four windows in a row (two seconds) that do not agree with it (a
+// cadence that matches no rate, or rates that do not hold) make the rate unknown again, and so does a window that took
+// over 1.5 s to close, which is a render path that stopped and restarted. Unknown (bt_unknown) is what Color FX is told as 0:
+// nothing is claimed about the rate, and Color FX keeps its 48 kHz tuning until two windows in a row answer again. The
+// return value, and so the Bluetooth capture, keeps the last confirmed rate: a speaker is not cut off for a stalled
+// window, and the same rate coming back is not a rate change there. A single stalled window changes nothing.
+// Round-2 review fixes: a callback that has not run for over a second (BT_GAP_NS), and a host taking over, make the rate unknown
+// at the first call, before anything is published; and a window that its own callbacks show to be contaminated (a gap, a burst or
+// duplicate calls: bt_window_dirty) neither changes the published rate nor counts towards a change or towards stale.
+// It runs whether or not a speaker listens, so the first one is heard from its first block; 0 until the first answer.
+#define BT_WINDOW_NS 500000000ull
+#define BT_RESTART_NS 1500000000ull
+// A callback that has not run for over a second is a render path that stopped (the longest legitimate period is a 4096-frame
+// callback at 44.1 kHz, 93 ms: ten times less). What was measured before says nothing about what comes now, so it is dropped at
+// the first call after the pause, not at the end of the next window.
+#define BT_GAP_NS 1000000000ull
+#define BT_STALE_WINDOWS 4u
+#define BT_DIRTY_WINDOWS 6u // contaminated windows in a row (3 s) make the rate unknown: nothing can vouch for it
+
+// Forget what was measured: the published rate becomes unknown (Color FX is told 0; the return value, and so the Bluetooth
+// capture, keeps the last confirmed rate), the candidate history, the stale and contaminated counts and the window start over.
+static void bt_forget(void) {
+    bt_cand = 0;
+    bt_cand_n = bt_stale_n = bt_dirty_n = 0;
+    bt_unknown = 1;
+    bt_m_ns = 0;
+    bt_m_frames = 0;
+}
+
+// Is this window's estimate (frames over time) to be trusted? Each callback after the first gives an instantaneous rate, its
+// frames over the time since the callback before (bt_hist). A clean window is made of intervals that agree with each other
+// and with the estimate. This rejects: a callback that arrives with another one of the same host within a few microseconds
+// (more than 3 % of the intervals above 192 kHz: the same host called twice per render period, or a catch-up burst after a
+// stall), a gap (any interval under 0.4 of the median rate, that is, 2.5 times the period), fewer than 70 % of the intervals
+// within 15 % of the median, and an estimate more than 3 % away from the median (the stalls moved it). It does not recognise
+// every pattern. A second call of the same host that is evenly spaced, half a period after each call, gives intervals of half the
+// period and reads as a doubled rate: nothing in the callbacks themselves tells that from a real 2x render rate. (Same-key
+// duplicates were only simulated, not seen on a deck.) A window of fewer than 8 intervals (huge callbacks) is not judged.
+static int bt_window_dirty(unsigned long long hz) {
+    unsigned n = bt_hist_n;
+    if (n < 8) return 0;
+    unsigned half = (n + 1) / 2, cum = 0, med = 0;
+    for (unsigned k = 0; k < BT_HIST_N; k++) {
+        cum += bt_hist[k];
+        if (cum >= half) { med = k; break; }
+    }
+    unsigned long long mhz = (unsigned long long)med * BT_HIST_BIN_HZ + BT_HIST_BIN_HZ / 2;
+    unsigned fast = 0, slow = 0, agree = 0;
+    for (unsigned k = 0; k < BT_HIST_N; k++) {
+        unsigned long long c = (unsigned long long)k * BT_HIST_BIN_HZ + BT_HIST_BIN_HZ / 2;
+        if (c >= 192000) fast += bt_hist[k];
+        if (c * 5 < mhz * 2) slow += bt_hist[k];
+        if (c * 100 >= mhz * 85 && c * 100 <= mhz * 115) agree += bt_hist[k];
+    }
+    if (fast * 32 > n || slow > 0 || agree * 10 < n * 7) return 1;
+    return hz * 100 < mhz * 97 || hz * 100 > mhz * 103;
+}
+
+static unsigned bt_measure(const void *host, int frames) {
     if (frames <= 0) return bt_render;
     static const unsigned rates[] = {44100, 48000, 88200, 96000};
     unsigned long long now = bt_now();
+    if (bt_last_ns && now - bt_last_ns > BT_GAP_NS) {
+        // Any host's call after a long gap, before the host filter: the first block after the pause must not publish what was
+        // measured before it.
+        bt_forget();
+        bt_last_ns = 0;
+    }
+    if (!bt_key || host == bt_key) {
+        bt_key = host;
+        bt_key_miss = 0;
+    } else if (++bt_key_miss <= 64) {
+        return bt_render;
+    } else {
+        // The host that was counted stopped calling: a new one takes over, and its cadence is measured from scratch.
+        bt_key = host;
+        bt_key_miss = 0;
+        bt_forget();
+        bt_last_ns = 0;
+    }
+    unsigned long long prev = bt_last_ns;
+    bt_last_ns = now;
     if (!bt_m_ns) {
         bt_m_ns = now;
         bt_m_frames = 0;
+        memset(bt_hist, 0, sizeof bt_hist);
+        bt_hist_n = 0;
     } else {
         bt_m_frames += (unsigned long long)frames;
-        if (now - bt_m_ns >= 500000000ull) {
+        unsigned long long dt = now - prev, r = dt ? (unsigned long long)frames * 1000000000ull / dt : ~0ull;
+        unsigned long long bin = r / BT_HIST_BIN_HZ;
+        bt_hist[bin >= BT_HIST_N ? BT_HIST_N - 1 : bin]++;
+        bt_hist_n++;
+        if (now - bt_m_ns >= BT_WINDOW_NS) {
+            if (now - bt_m_ns > BT_RESTART_NS) {
+                bt_forget();
+                bt_m_ns = now;
+                return bt_render;
+            }
             unsigned long long hz = bt_m_frames * 1000000000ull / (now - bt_m_ns), snapped = 0;
             for (unsigned i = 0; i < sizeof rates / sizeof *rates; i++)
                 if (hz * 100 > (unsigned long long)rates[i] * 98 && hz * 100 < (unsigned long long)rates[i] * 102) snapped = rates[i];
-            if (snapped && snapped == bt_cand) bt_render = (unsigned)snapped;
-            bt_cand = (unsigned)snapped;
+            if (bt_window_dirty(hz)) {
+                // A contaminated window changes nothing and counts for nothing: not towards a new rate, not towards stale.
+                if (++bt_dirty_n >= BT_DIRTY_WINDOWS) bt_forget();
+            } else {
+                bt_dirty_n = 0;
+                if (snapped && snapped == bt_cand) {
+                    if (bt_cand_n < 3) bt_cand_n++;
+                } else {
+                    bt_cand_n = snapped ? 1 : 0;
+                }
+                bt_cand = (unsigned)snapped;
+                if (snapped && bt_cand_n >= (bt_render && !bt_unknown ? 3u : 2u)) {
+                    bt_render = (unsigned)snapped;
+                    bt_unknown = 0;
+                }
+                if (bt_render && !bt_unknown && snapped != bt_render) {
+                    if (++bt_stale_n >= BT_STALE_WINDOWS) {
+                        bt_unknown = 1;
+                        bt_stale_n = 0;
+                    }
+                } else {
+                    bt_stale_n = 0;
+                }
+            }
             bt_m_ns = 0;
         }
     }
     return bt_render;
+}
+
+// The master callback's render rate, handed to Color FX (ChannelSweepFx runs at it). Called once per master block. Zero is
+// published too: a rate that went unknown must not stay in cfx_render_rate as if it were fresh. Returns the last confirmed
+// rate (0 until the first answer) for the Bluetooth capture, which is not told about "unknown".
+static unsigned cfx_publish_rate(const void *host, int frames) {
+    unsigned render = bt_measure(host, frames);
+    unsigned known = bt_unknown ? 0 : render;
+    if (__atomic_load_n(&cfx_render_rate, __ATOMIC_RELAXED) != known) __atomic_store_n(&cfx_render_rate, known, __ATOMIC_RELAXED);
+    return render;
 }
 
 // After the master callback: the pair bt_out= picks, brought to the stream rate and appended to bt_buf.
@@ -3410,8 +4204,11 @@ static uint32_t hook_master_output(void *host, void *context, int in_channels, c
     }
     // The sender called during orig is still alive here: hand it the finished output now.
     // Calls without outputs (a player also makes those) add nothing and take nothing away.
+    unsigned render = 0;
+    if (out && out_channels > 0) {
+        render = cfx_publish_rate(host, frames); // one clock read per master block, also for Color FX (cfx_render_rate)
+    }
     if (out && out_channels > 0 && bt_send_orig) {
-        unsigned render = bt_measure(frames);
         if (render && bt_idle < BT_IDLE) {
             bt_capture(out_channels, out, frames, render);
             if (bt_send_seen) bt_flush(bt_send_self);
@@ -3565,13 +4362,22 @@ static const void *dsp_expected(unsigned slot, size_t *size) {
 #if !defined(__aarch64__)
 AZ04_EXEMPT("Batch 3 / hardware N/A: player PX selector; AZ04 consoles have no native PX selector")
 static int install_px_scope(uintptr_t base, size_t page, const char *version) {
-    if (strcmp(version, "5.4.0")) return 0;
-    const uintptr_t destroy_rva = 0xf56328, lit0_rva = 0xf56e00, lit1_rva = 0xf56e04;
-    const uintptr_t rate_rva = 0xf31670, vt_rva = 0x2c8cf74, fl_rva = 0xfec9d4;
-    char product[8] = {0};
+    uintptr_t destroy_rva, lit0_rva, lit1_rva, rate_rva, vt_rva, fl_rva;
+    if (!strcmp(version, "5.4.0")) {
+        destroy_rva = 0xf56328; lit0_rva = 0xf56e00; lit1_rva = 0xf56e04;
+        rate_rva = 0xf31670; vt_rva = 0x2c8cf74; fl_rva = 0xfec9d4;
+    } else if (!strcmp(version, "5.4.0-sclive4")) {
+        destroy_rva = 0xf69df8; lit0_rva = 0xf6a8d0; lit1_rva = 0xf6a8d4;
+        rate_rva = 0xf41178; vt_rva = 0x2d0e92c; fl_rva = 0xffe908;
+    } else {
+        return 0;
+    }
+    char product[16] = {0};
     FILE *f = fopen("/sys/firmware/devicetree/base/inmusic,product-code", "r");
     size_t n = f ? fread(product, 1, sizeof product - 1, f) : 0;
     if (f) fclose(f);
+    while (n > 0 && (product[n - 1] == '\0' || product[n - 1] == '\n' || product[n - 1] == '\r' || product[n - 1] == ' '))
+        product[--n] = '\0';
     if (n < 4 || !px_selector_capable(version, product)) return 0;
     static const uint32_t prefix[] = {0xe59f1ad0, 0xe59f2ad0};
     uintptr_t entry = base + destroy_rva;
@@ -3579,7 +4385,7 @@ static int install_px_scope(uintptr_t base, size_t page, const char *version) {
     uintptr_t rate = base + rate_rva;
     if (memcmp((void *)rate, dsp_event_prefix, 8)) return 0;
     /* Fail back to legacy master/menu if the device cannot publish readiness. */
-    if (!px_write_ready("/run/enginex-fx-selector.ready")) return 0;
+    if (!px_write_ready_product("/run/enginex-fx-selector.ready", product)) return 0;
     // Both displaced instructions are PC-relative loads. Preserve their values
     // in literal words, then resume at the original +8 (including original PC).
     uint32_t literals[2];
@@ -4006,14 +4812,20 @@ static int player_board(void) {
     }
     return !strncmp(code, "JP07", 4) || !strncmp(code, "JP08", 4) || !strncmp(code, "JP13", 4) || !strncmp(code, "JP14", 4);
 }
+// #381 / Filter Reverb: the Mixstream edits apply to exactly three models, each on its own Engine profile: NH08 (MIXSTREAM PRO) on the
+// 5.4.0 first-generation Engine, NH08S and NH10 (Pro+ / Go) on the 5.4.0-sclive4 Engine. The whole code is compared, never a prefix, so a
+// look-alike (NH08X, NH08SX, NH10X, nh08) applies nothing, and a swapped model and profile (NH08 on the sclive4 Engine, NH08S on the
+// 5.4.0 Engine) applies nothing either. The code is read as a trimmed line (the devicetree string ends in NUL, a file may end in a newline).
+static int mixstream_board_for(const char *code, const char *profile) {
+    if (!code || !profile) return 0;
+    if (!strcmp(profile, "5.4.0")) return !strcmp(code, "NH08");
+    if (!strcmp(profile, "5.4.0-sclive4")) return !strcmp(code, "NH08S") || !strcmp(code, "NH10");
+    return 0;
+}
 static int mixstream_board(void) {
-    char code[8] = "";
-    FILE *f = fopen(product_code_path, "r");
-    if (f) {
-        if (!fgets(code, sizeof code, f)) code[0] = 0;
-        fclose(f);
-    }
-    return !strncmp(code, "NH08", 4) || !strncmp(code, "NH10", 4);
+    char code[16] = "";
+    if (!build || !alsa_read_trimmed_line(product_code_path, code, sizeof code)) return 0;
+    return mixstream_board_for(code, build->name);
 }
 static int four_deck_layout(void) {
     int v = 0;
@@ -4028,7 +4840,7 @@ static int four_deck_layout(void) {
 }
 
 // four_deck_role: the decks this player plays on RCA A / RCA B: 13, 24, 12, or a
-// single deck 1 / 2 with RCA B silent. auto (default) is what engine-ui-guard resolved
+// single deck 1 / 2 / 3 / 4 with RCA B silent. auto (default) is what engine-ui-guard resolved
 // from the Engine player number before this start; it also maps the hardware.
 static const char *four_deck_resolved = "/run/enginex-assignments/role";
 static void read_role(const char *path, const char *key, char *role, size_t size) {
@@ -4052,7 +4864,7 @@ static void four_deck_role(void) {
         read_role(four_deck_resolved, "", role, sizeof role);
     }
     static const struct { const char *name; signed char a, b; } roles[] = {
-        {"12", 0, 1}, {"13", 0, 2}, {"24", 1, 3}, {"34", 2, 3}, {"1", 0, -1}, {"2", 1, -1}};
+        {"12", 0, 1}, {"13", 0, 2}, {"24", 1, 3}, {"34", 2, 3}, {"1", 0, -1}, {"2", 1, -1}, {"3", 2, -1}, {"4", 3, -1}};
     four_deck_route[0] = 0, four_deck_route[1] = 2;
     for (size_t i = 0; i < sizeof roles / sizeof *roles; i++)
         if (!strcmp(role, roles[i].name)) four_deck_route[0] = roles[i].a, four_deck_route[1] = roles[i].b;
@@ -4298,6 +5110,10 @@ static const struct engine_build engine_builds[] = {
      .hide_stemmed_site = 0xeec0b0, .hide_stems_feat_slot = 0x3059830,
      .track_is_demo_slot = 69, .track_is_stemmed_slot = 66,
      .recorder_buf_site = 0x1abf6b0,
+     .recorder_writer_slot = 0x2edd728, .recorder_writer_fn = 0xe29cc0, .recorder_wav_write_fn = 0xe45c20,
+     .recorder_wav_write_prefix_size = 16,
+     .recorder_wav_write_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xba, 0xa9,
+                                   0x0d, 0x04, 0x82, 0xd2, 0xfd, 0x03, 0x00, 0x91},
      .loop_mult_div_site = 0x1a25438, .sync_on_jump_site = 0x18d9aec,
      .wf_start_slot = 0x2eed158, .wf_start_fn = 0x100c000,
      .wf_start_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xff, 0xc3, 0x04, 0xd1},
@@ -4320,6 +5136,8 @@ static const struct engine_edit edits_540[] = {
     // #381: Mixstream Pro (NH08, hasDJFx==0) falls through to MainFxCollection (all 26 Beat FX).
     // Strictly board-gated via EDIT_MIXSTREAM_FX so non-Mixstream players/consoles stay untouched.
     {0xe658d8u, "\x52\x00\x00\x0a", "\x00\xf0\x20\xe3", 4, EDIT_MIXSTREAM_FX, HF_SWEEP_FX},
+    // Filter Reverb: stock skips ReverbSweepFx construction when its board flag is clear.
+    {0xdfe9f0u, "\x0d\x00\x00\x0a", "\x00\xf0\x20\xe3", 4, EDIT_MIXSTREAM_FX, HF_SWEEP_FX},
     {0xdfd434u, "\xbb\x03\x00\x0a", "\xbb\x03\x00\xea", 4, EDIT_STEMS, HF_SWEEP_FX},
     {0x2030618u, "aac", "mp3", 4, EDIT_ONE, HF_GATEWAY},
     {0x16588d0u, "\x24\x30\xc4\xe5", "\x00\xf0\x20\xe3", 4, EDIT_ONE, HF_LIMITER_MENU},
@@ -4372,6 +5190,8 @@ static const struct engine_edit edits_540_sclive[] = {
     // #381: Mixstream Pro+ / Pro Go (NH08S/NH10) falls through to MainFxCollection (all 26 Beat FX).
     // Strictly board-gated via EDIT_MIXSTREAM_FX so SC LIVE / PRIME 4+ stay untouched.
     {0xe76364u, "\x54\x00\x00\x0a", "\x00\xf0\x20\xe3", 4, EDIT_MIXSTREAM_FX, HF_SWEEP_FX},
+    // Filter Reverb: stock skips ReverbSweepFx construction when its board flag is clear.
+    {0xe0e194u, "\x0d\x00\x00\x0a", "\x00\xf0\x20\xe3", 4, EDIT_MIXSTREAM_FX, HF_SWEEP_FX},
     {0xe0cbf0u, "\xb3\x03\x00\x0a", "\xb3\x03\x00\xea", 4, EDIT_STEMS, HF_SWEEP_FX},
     {0x209efecu, "aac", "mp3", 4, EDIT_ONE, HF_GATEWAY},
     {0x16cbb28u, "\x24\x30\xc4\xe5", "\x00\xf0\x20\xe3", 4, EDIT_ONE, HF_LIMITER_MENU},
@@ -4433,6 +5253,9 @@ static const struct engine_build engine_builds[] = {
      .hide_stemmed_site = 0xe2f254, .hide_stems_feat_slot = 0x2e094fc,
      .track_is_demo_slot = 69, .track_is_stemmed_slot = 66,
      .recorder_buf_site = 0x1a9ab58,
+     .recorder_writer_slot = 0x2ce5420, .recorder_writer_fn = 0xd84a80, .recorder_wav_write_fn = 0xda21e8,
+     .recorder_wav_write_prefix_size = 8,
+     .recorder_wav_write_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1},
      .loop_mult_div_site = 0x19c5d4c, .sync_on_jump_site = 0x185ecd8,
      .wf_start_slot = 0x2cec5f0, .wf_start_fn = 0xf2fdd4,
      .wf_start_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1},
@@ -4441,7 +5264,11 @@ static const struct engine_build engine_builds[] = {
      .eject_deck_cb = 0x684d84, .eject_blocker = 0x63a124, .cached_file_map_mutex = 0x2e0943c, .cached_file_map_header = 0x2e09458,
      .cache_factory = 0x18d798c,
      .load_track_to_deck_fn = 0x6cdcac,
-     .roll_table = 0x2e15850},
+     .roll_table = 0x2e15850,
+     .power_status_ctor_fn = 0x1d50cdc,
+     .sbc_set_ac_brightness_fn = 0xe23428,
+     .sbc_set_battery_brightness_fn = 0xe23634,
+     .sbc_set_on_ac_power_fn = 0xe23768},
     {"5.4.0-sclive4", "\x1e\x67\x2e\x73\x5d\xea\xef\x5f\x96\xf6\x6a\x89\xbd\x0c\x22\xfc\x79\x42\xf4\x7a",
      {0xf410f4, 0xf41120, 0xf411d0, 0xf411fc, 0xf41228, 0xf4114c, 0xf411a4, 0x1883cbc, 0x18861c0,
       0x1886034, 0x18846b8, 0xeb14bc, 0xe1811c, 0xe18148, 0xe18174, 0xffed88, 0x1809d04, 0x10014a8, 0x1002518, 0xffe908, 0xd31b58},
@@ -4461,6 +5288,9 @@ static const struct engine_build engine_builds[] = {
      .hide_stemmed_site = 0xe3e7e4, .hide_stems_feat_slot = 0x2e8b9e4,
      .track_is_demo_slot = 69, .track_is_stemmed_slot = 66,
      .recorder_buf_site = 0x1b1f82c,
+     .recorder_writer_slot = 0x2d68644, .recorder_writer_fn = 0xdbcd48, .recorder_wav_write_fn = 0xdac744,
+     .recorder_wav_write_prefix_size = 8,
+     .recorder_wav_write_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1},
      .loop_mult_div_site = 0x1a1ca3c, .sync_on_jump_site = 0x18ad510,
      .wf_start_slot = 0x2d6e468, .wf_start_fn = 0xf3e8c8,
      .wf_start_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1},
@@ -4469,7 +5299,11 @@ static const struct engine_build engine_builds[] = {
      .eject_deck_cb = 0x69721c, .eject_blocker = 0x64aff8, .cached_file_map_mutex = 0x2e8b990, .cached_file_map_header = 0x2e8b9ac,
      .cache_factory = 0x192b734,
      .load_track_to_deck_fn = 0x6bac2c,
-     .roll_table = 0x2e95a20},
+     .roll_table = 0x2e95a20,
+     .power_status_ctor_fn = 0x1dbe52c,
+     .sbc_set_ac_brightness_fn = 0xe30164,
+     .sbc_set_battery_brightness_fn = 0xe30370,
+     .sbc_set_on_ac_power_fn = 0xe304a4},
 };
 #endif
 
@@ -4509,9 +5343,18 @@ static int edit_state(uintptr_t base, const struct engine_edit *e) {
     return 0;
 }
 
+static int edit_group_stock(uintptr_t base, int group) {
+    for (unsigned i = 0; i < build->edit_count; i++) {
+        const struct engine_edit *e = &build->edits[i];
+        if (e->group == group && !edit_state(base, e)) return 0;
+    }
+    return 1;
+}
+
 static void install_sqlite_hooks(uintptr_t base, size_t page);
 static void install_uuid_overview_hook(uintptr_t base, size_t page);
 static void install_drive_protect_hook(uintptr_t base, size_t page);
+static void install_recorder_stop_guard(uintptr_t base, size_t page);
 static void install_bt_send(uintptr_t base, size_t page);
 static void *dp_fdatasync_cache, *dp_statvfs_cache, *dp_statvfs64_cache;
 #if !defined(__aarch64__)
@@ -4849,6 +5692,141 @@ static void install_stems_import_only_hook(uintptr_t base, size_t page) {
 #endif
 }
 
+#if !defined(__aarch64__)
+/* #350: Battery-boot screen brightness stuck at AC max on PRIME GO / PRIME GO+ / Mixstream Pro Go.
+ *
+ * PowerStatusControl owns PowerStatusMonitorPrivate* at *(self + 24) with
+ * m_hasBattery at +12, m_isOnAcPowerSource at +13, and m_isCharging at +14
+ * (ctor arg r2 is hasSuperCap, which is 0 on battery-powered boards).
+ * PowerStatusControl initializes m_isOnAcPowerSource to false and polls
+ * az01-ac-power/online inside its constructor; if the unit boots on battery
+ * ("0"), no change signal is emitted. ScreenBrightnessControl later starts
+ * with m_onAcPower = true and never queries isOnAcPowerSource(), so AC
+ * brightness is applied and battery slider changes are ignored until AC is
+ * plugged and unplugged once. Sync m_onAcPower from PowerStatusMonitorPrivate's
+ * polled state (+12/+13) on the first ScreenBrightnessControl setter call (or
+ * upon ctor completion if setters ran earlier). */
+typedef void (*power_status_ctor_fn_t)(void *self, void *parent, uint32_t has_supercap, uintptr_t a3, uintptr_t a4);
+typedef void (*sbc_set_brightness_fn_t)(void *sbc_iface, uint32_t a1, uint32_t a2);
+typedef void (*sbc_set_on_ac_power_fn_t)(void *sbc_iface, uint32_t on_ac);
+
+static power_status_ctor_fn_t power_status_ctor_original;
+static sbc_set_brightness_fn_t sbc_set_ac_brightness_original;
+static sbc_set_brightness_fn_t sbc_set_battery_brightness_original;
+static sbc_set_on_ac_power_fn_t sbc_set_on_ac_power_original;
+static void *power_status_iface_ptr;
+static void *sbc_iface_ptr;
+static uint8_t power_status_has_battery;
+static uint8_t sbc_ac_power_synced;
+
+static int read_polled_ac_power(uint8_t *on_ac_out) {
+    if (!__atomic_load_n(&power_status_has_battery, __ATOMIC_ACQUIRE)) return 0;
+    void *iface = __atomic_load_n(&power_status_iface_ptr, __ATOMIC_ACQUIRE);
+    if (!iface) return 0;
+    *on_ac_out = *(const uint8_t *)((const char *)iface + 13) != 0;
+    return 1;
+}
+
+static void sync_sbc_ac_power(void *sbc_iface) {
+    if (__atomic_load_n(&sbc_ac_power_synced, __ATOMIC_ACQUIRE)) return;
+    if (sbc_iface) __atomic_store_n(&sbc_iface_ptr, sbc_iface, __ATOMIC_RELEASE);
+    uint8_t on_ac = 1;
+    if (!read_polled_ac_power(&on_ac)) return;
+    if (__atomic_exchange_n(&sbc_ac_power_synced, 1, __ATOMIC_ACQ_REL)) return;
+    sbc_set_on_ac_power_fn_t set_on_ac = __atomic_load_n(&sbc_set_on_ac_power_original, __ATOMIC_ACQUIRE);
+    if (set_on_ac && !on_ac) set_on_ac(sbc_iface, 0);
+}
+
+static void hook_power_status_ctor(void *self, void *parent, uint32_t has_supercap, uintptr_t a3, uintptr_t a4) {
+    power_status_ctor_fn_t orig = __atomic_load_n(&power_status_ctor_original, __ATOMIC_ACQUIRE);
+    if (orig) orig(self, parent, has_supercap, a3, a4);
+    void *iface = *(void **)((char *)self + 24);
+    if (iface && *(const uint8_t *)((const char *)iface + 12) != 0) {
+        __atomic_store_n(&power_status_iface_ptr, iface, __ATOMIC_RELEASE);
+        __atomic_store_n(&power_status_has_battery, 1, __ATOMIC_RELEASE);
+        void *sbc = __atomic_load_n(&sbc_iface_ptr, __ATOMIC_ACQUIRE);
+        if (sbc) sync_sbc_ac_power(sbc);
+    }
+}
+
+static void hook_sbc_set_on_ac_power(void *sbc_iface, uint32_t on_ac) {
+    if (!__atomic_load_n(&sbc_ac_power_synced, __ATOMIC_ACQUIRE)) {
+        if (sbc_iface) __atomic_store_n(&sbc_iface_ptr, sbc_iface, __ATOMIC_RELEASE);
+        uint8_t polled_on_ac = 1;
+        if (read_polled_ac_power(&polled_on_ac) && !__atomic_exchange_n(&sbc_ac_power_synced, 1, __ATOMIC_ACQ_REL)) {
+            on_ac = polled_on_ac;
+        }
+    }
+    sbc_set_on_ac_power_fn_t orig = __atomic_load_n(&sbc_set_on_ac_power_original, __ATOMIC_ACQUIRE);
+    if (orig) orig(sbc_iface, on_ac);
+}
+
+static void hook_sbc_set_ac_brightness(void *sbc_iface, uint32_t a1, uint32_t a2) {
+    sync_sbc_ac_power(sbc_iface);
+    sbc_set_brightness_fn_t orig = __atomic_load_n(&sbc_set_ac_brightness_original, __ATOMIC_ACQUIRE);
+    if (orig) orig(sbc_iface, a1, a2);
+}
+
+static void hook_sbc_set_battery_brightness(void *sbc_iface, uint32_t a1, uint32_t a2) {
+    sync_sbc_ac_power(sbc_iface);
+    sbc_set_brightness_fn_t orig = __atomic_load_n(&sbc_set_battery_brightness_original, __ATOMIC_ACQUIRE);
+    if (orig) orig(sbc_iface, a1, a2);
+}
+
+#endif
+
+AZ04_EXEMPT("Batch 3 / hardware N/A: AZ04 consoles have no battery")
+static void install_battery_brightness_fix(uintptr_t base, size_t page) {
+#if !defined(__aarch64__)
+    if (!build || !build->power_status_ctor_fn || !build->sbc_set_ac_brightness_fn ||
+        !build->sbc_set_battery_brightness_fn || !build->sbc_set_on_ac_power_fn)
+        return;
+    static const uint32_t stock_power_ctor[2] = {0xe16d42f4u, 0xe1cd60f8u};
+    static const uint32_t stock_sbc_setter[2] = {0xe16d41f0u, 0xe58db008u};
+    static const uint32_t stock_set_on_ac[2] = {0xe5d03011u, 0xe1530001u};
+    const struct {
+        uint32_t fn_off;
+        const uint32_t *expected;
+        void *hook_fn;
+        void **orig_out;
+    } hooks[4] = {
+        {build->power_status_ctor_fn, stock_power_ctor, (void *)hook_power_status_ctor, (void **)&power_status_ctor_original},
+        {build->sbc_set_on_ac_power_fn, stock_set_on_ac, (void *)hook_sbc_set_on_ac_power, (void **)&sbc_set_on_ac_power_original},
+        {build->sbc_set_ac_brightness_fn, stock_sbc_setter, (void *)hook_sbc_set_ac_brightness, (void **)&sbc_set_ac_brightness_original},
+        {build->sbc_set_battery_brightness_fn, stock_sbc_setter, (void *)hook_sbc_set_battery_brightness, (void **)&sbc_set_battery_brightness_original},
+    };
+    /* Pre-verify every site before patching any of them (all-or-nothing). */
+    for (size_t i = 0; i < sizeof hooks / sizeof hooks[0]; i++) {
+        const uint32_t *p = (const uint32_t *)(base + hooks[i].fn_off);
+        if (p[0] != hooks[i].expected[0] || p[1] != hooks[i].expected[1])
+            return;
+    }
+    int ok = 1;
+    for (size_t i = 0; i < sizeof hooks / sizeof hooks[0]; i++) {
+        uintptr_t at = base + hooks[i].fn_off;
+        const uint32_t *p = (const uint32_t *)at;
+        uint32_t tramp_code[4] = {p[0], p[1], 0xe51ff004u, (uint32_t)(at + 8)};
+        void *tramp = rx_code(tramp_code, sizeof tramp_code, page);
+        if (!tramp) {
+            ok = 0;
+            continue;
+        }
+        void *prev = __atomic_load_n(hooks[i].orig_out, __ATOMIC_RELAXED);
+        __atomic_store_n(hooks[i].orig_out, tramp, __ATOMIC_RELEASE);
+        uint32_t jump[2] = {0xe51ff004u, (uint32_t)(uintptr_t)hooks[i].hook_fn};
+        if (!try_patch_bytes(HF_ALWAYS, at, jump, sizeof jump, page)) {
+            __atomic_store_n(hooks[i].orig_out, prev, __ATOMIC_RELEASE);
+            munmap(tramp, page);
+            ok = 0;
+        }
+    }
+    if (ok) fprintf(stderr, "engine-ui-hook: battery-boot brightness sync installed\n");
+#else
+    (void)base;
+    (void)page;
+#endif
+}
+
 static void apply_engine_edits(uintptr_t base, size_t page) {
     install_tidal_profile_sso(base, page);
     install_hide_title_stems_fix(base, page);
@@ -4856,15 +5834,16 @@ static void apply_engine_edits(uintptr_t base, size_t page) {
     install_recorder_buffer_guard(base, page);
     install_autoloop_sync_fix(base, page);
     install_waveform_guards(base, page);
+    install_battery_brightness_fix(base, page);
     // A group is applied only if every site of it is stock or already patched.
     int ready[EDIT_GROUP_COUNT];
     for (unsigned i = 0; i < EDIT_GROUP_COUNT; i++) ready[i] = 1;
     ready[EDIT_AUX] = aux_ready;
     ready[EDIT_REC_STREAM] = !player_board();
     ready[EDIT_REVERB] = !player_board(); // a player has no FX units
-    ready[EDIT_MIXSTREAM_FX] = mixstream_board(); // #381: Mixstream Pro/Pro+/Go only
+    ready[EDIT_MIXSTREAM_FX] = mixstream_board(); // #381 / Filter Reverb: NH08 on 5.4.0, NH08S / NH10 on 5.4.0-sclive4, nothing else
     for (unsigned i = 0; i < build->edit_count; i++)
-        if (!edit_state(base, &build->edits[i])) ready[build->edits[i].group] = 0;
+        if (!edit_group_stock(base, build->edits[i].group)) ready[build->edits[i].group] = 0;
     for (unsigned i = 0; i < build->edit_count; i++) {
         const struct engine_edit *e = &build->edits[i];
         if (e->group != EDIT_ONE && !ready[e->group]) continue;
@@ -5075,6 +6054,12 @@ __attribute__((constructor)) static void edit_engine(void) {
 #endif
     if (!is_engine()) return;
     if (!g_hook_initialized) return;
+    /* Resolve libc entry points before any interposed hook can run. */
+    (void)next_symbol(&connect_cache, "connect");
+    (void)next_symbol(&accept_cache, "accept");
+#ifdef __linux__
+    (void)next_symbol(&accept4_cache, "accept4");
+#endif
     initialize_engine_cpus();
     uintptr_t base = 0;
     dl_iterate_phdr(engine_base, &base);
@@ -5151,6 +6136,7 @@ __attribute__((constructor)) static void edit_engine(void) {
 #endif
     install_uuid_overview_hook(base, page);
     install_drive_protect_hook(base, page);
+    install_recorder_stop_guard(base, page);
     int dsp_ready = hf_on(HF_DSP_GUARDS) && install_dsp_hooks(base, page);
     if (dsp_ready) {
         if (hf_on(HF_BLUETOOTH)) install_bt_send(base, page);
@@ -5180,6 +6166,565 @@ static void pack_dir(char *out, size_t size) {
     }
     snprintf(out, size, UI_ROOT "/packs/%s", lang);
 }
+
+/* Pre-indexed single-file binary pack cache (<pack_dir>/.pack.bin) for O(1)
+ * zero-copy QRC registration across all 12+ qRegisterResourceData calls.
+ * Built lazily off the critical path by walking <pack_dir> directly on disk
+ * (never retaining Qt/heap pointers, never affected by mods-overlay shadowing,
+ * and never publishing an incomplete index); invalidated whenever
+ * UI_ROOT/.pack-id changes or packs/ is replaced. */
+#define PACK_BIN_MAGIC 0x314B5058u /* "XPK1" */
+#define PACK_BIN_MAX_ENTRIES 8192u
+#define PACK_BIN_MAX_BYTES (32u * 1024u * 1024u)
+#define PACK_BIN_MAX_FILE_BYTES (16u * 1024u * 1024u)
+#define PACK_BIN_MIN_FREE_PAD (16ULL * 1024ULL * 1024ULL)
+#define PACK_BIN_MAX_DEPTH 32
+#define PACK_BIN_MAX_DIR_CAP (1u << 20)
+
+struct pack_bin_hdr {
+    uint32_t magic;
+    uint32_t count;
+    uint32_t strings_off;
+    uint32_t strings_len;
+    uint32_t data_off;
+    uint32_t reserved;
+    char pack_id[72];
+};
+
+struct pack_bin_entry {
+    uint32_t path_off;
+    uint32_t path_len;
+    uint32_t data_off;
+    uint32_t data_len;
+    uint64_t stamp;
+};
+
+_Static_assert(sizeof(struct pack_bin_hdr) % 8 == 0, "pack_bin_hdr must be 8-byte aligned");
+_Static_assert(sizeof(struct pack_bin_entry) % 8 == 0, "pack_bin_entry must be 8-byte aligned");
+
+struct pack_bin_view {
+    char pack_dir[128];
+    const uchar *map;
+    size_t map_len;
+    const struct pack_bin_entry *entries;
+    uint32_t count;
+    const char *strings;
+    uint32_t strings_len;
+    uint32_t *file_ht;
+    uint32_t file_cap;
+    uint64_t *dir_ht;
+    uint32_t dir_cap;
+    int tried;
+    int valid;
+};
+
+static struct pack_bin_view g_pack_bin;
+static pthread_mutex_t g_pack_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static uint64_t pack_bin_read_stamp(const struct pack_bin_entry *e) {
+    uint64_t s;
+    memcpy(&s, &e->stamp, sizeof s);
+    return s;
+}
+
+static void pack_bin_write_stamp(struct pack_bin_entry *e, uint64_t s) {
+    memcpy(&e->stamp, &s, sizeof s);
+}
+
+static uint64_t fnv1a_bytes(const void *data, size_t len) {
+    const uchar *p = (const uchar *)data;
+    uint64_t h = 0xcbf29ce484222325ULL;
+    while (len--) h = (h ^ *p++) * 0x100000001b3ULL;
+    return h;
+}
+
+static void read_pack_id(char *out, size_t sz) {
+    out[0] = 0;
+    int fd = open(UI_ROOT "/.pack-id", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    ssize_t n = read(fd, out, sz - 1);
+    close(fd);
+    if (n <= 0) { out[0] = 0; return; }
+    out[n] = 0;
+    out[strcspn(out, "\r\n")] = 0;
+}
+
+static int pack_bin_dir_insert(uint64_t *ht, uint32_t cap, const char *path, size_t len) {
+    if (!ht || cap == 0 || (cap & (cap - 1u)) != 0) return 0;
+    uint32_t mask = cap - 1u;
+    /* Insert every non-empty parent directory prefix (e.g. "/Skins", "/Skins/Embedded"). */
+    for (size_t i = 1; i < len; i++) {
+        if (path[i] != '/') continue;
+        uint64_t h = fnv1a_bytes(path, i);
+        if (h == 0) h = 1;
+        uint32_t slot = (uint32_t)h & mask;
+        int placed = 0;
+        for (uint32_t probes = 0; probes < cap; probes++) {
+            if (ht[slot] == 0 || ht[slot] == h) {
+                ht[slot] = h;
+                placed = 1;
+                break;
+            }
+            slot = (slot + 1u) & mask;
+        }
+        if (!placed) return 0;
+    }
+    return 1;
+}
+
+static int pack_bin_dir_has(const struct pack_bin_view *v, const char *path) {
+    size_t len = strlen(path);
+    if (!len) return 1;
+    if (!v->dir_ht || v->dir_cap == 0) return 0;
+    uint64_t h = fnv1a_bytes(path, len);
+    if (h == 0) h = 1;
+    uint32_t mask = v->dir_cap - 1u;
+    uint32_t slot = (uint32_t)h & mask;
+    for (uint32_t probes = 0; probes < v->dir_cap; probes++) {
+        uint64_t cur = v->dir_ht[slot];
+        if (cur == 0) return 0;
+        if (cur == h) return 1;
+        slot = (slot + 1u) & mask;
+    }
+    return 0;
+}
+
+static const struct pack_bin_entry *pack_bin_find(const struct pack_bin_view *v, const char *path) {
+    if (!v->file_ht || v->file_cap == 0) return NULL;
+    size_t len = strlen(path);
+    uint64_t h = fnv1a_bytes(path, len);
+    uint32_t mask = v->file_cap - 1u;
+    uint32_t slot = (uint32_t)h & mask;
+    for (uint32_t probes = 0; probes < v->file_cap; probes++) {
+        uint32_t ent_idx = v->file_ht[slot];
+        if (ent_idx == 0) return NULL;
+        const struct pack_bin_entry *e = &v->entries[ent_idx - 1u];
+        if (e->path_len == len && memcmp(v->strings + e->path_off, path, len) == 0)
+            return e;
+        slot = (slot + 1u) & mask;
+    }
+    return NULL;
+}
+
+static void pack_bin_unload(struct pack_bin_view *v) {
+    if (v->map && v->map != MAP_FAILED) munmap((void *)v->map, v->map_len);
+    free(v->file_ht);
+    free(v->dir_ht);
+    memset(v, 0, sizeof *v);
+}
+
+static int pack_bin_try_load(const char *pdir) {
+    pthread_mutex_lock(&g_pack_mu);
+    if (g_pack_bin.tried && strcmp(g_pack_bin.pack_dir, pdir) == 0) {
+        int ok = g_pack_bin.valid;
+        pthread_mutex_unlock(&g_pack_mu);
+        return ok;
+    }
+    pack_bin_unload(&g_pack_bin);
+    snprintf(g_pack_bin.pack_dir, sizeof g_pack_bin.pack_dir, "%s", pdir);
+    g_pack_bin.tried = 1;
+
+    char bin_path[256];
+    if (snprintf(bin_path, sizeof bin_path, "%s/.pack.bin", pdir) >= (int)sizeof bin_path) {
+        pthread_mutex_unlock(&g_pack_mu);
+        return 0;
+    }
+    int fd = open(bin_path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        pthread_mutex_unlock(&g_pack_mu);
+        return 0;
+    }
+    struct stat st, dir_st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < (off_t)sizeof(struct pack_bin_hdr) ||
+        st.st_size > (off_t)PACK_BIN_MAX_BYTES) {
+        close(fd);
+        pthread_mutex_unlock(&g_pack_mu);
+        return 0;
+    }
+    char cur_id[sizeof(((struct pack_bin_hdr *)0)->pack_id)];
+    read_pack_id(cur_id, sizeof cur_id);
+    if (!cur_id[0] && stat(pdir, &dir_st) == 0 && dir_st.st_mtime > st.st_mtime) {
+        close(fd);
+        pthread_mutex_unlock(&g_pack_mu);
+        return 0;
+    }
+    void *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (m == MAP_FAILED) {
+        pthread_mutex_unlock(&g_pack_mu);
+        return 0;
+    }
+    (void)madvise(m, (size_t)st.st_size, MADV_WILLNEED);
+    const uchar *base = (const uchar *)m;
+    const struct pack_bin_hdr *hdr = (const struct pack_bin_hdr *)base;
+    size_t flen = (size_t)st.st_size;
+    int ok = 0;
+    if (hdr->magic == PACK_BIN_MAGIC && hdr->count > 0 && hdr->count <= PACK_BIN_MAX_ENTRIES &&
+        hdr->pack_id[sizeof hdr->pack_id - 1] == 0 && strcmp(hdr->pack_id, cur_id) == 0) {
+        size_t ent_end = sizeof(struct pack_bin_hdr) + (size_t)hdr->count * sizeof(struct pack_bin_entry);
+        if (hdr->strings_off >= ent_end && hdr->strings_off <= flen &&
+            hdr->strings_len <= flen - hdr->strings_off &&
+            hdr->data_off >= hdr->strings_off + hdr->strings_len && hdr->data_off <= flen) {
+            const struct pack_bin_entry *ents = (const struct pack_bin_entry *)(base + sizeof(struct pack_bin_hdr));
+            const char *strs = (const char *)(base + hdr->strings_off);
+            uint64_t slash_count = 0;
+            ok = 1;
+            for (uint32_t i = 0; i < hdr->count; i++) {
+                if (ents[i].path_len == 0 || ents[i].path_off >= hdr->strings_len ||
+                    ents[i].path_len >= hdr->strings_len - ents[i].path_off ||
+                    strs[ents[i].path_off + ents[i].path_len] != 0 ||
+                    ents[i].data_off < hdr->data_off || ents[i].data_off > flen ||
+                    flen - ents[i].data_off < 4u ||
+                    ents[i].data_len == 0 ||
+                    ents[i].data_len > flen - ents[i].data_off - 4u ||
+                    be32(base + ents[i].data_off) != ents[i].data_len) {
+                    ok = 0;
+                    break;
+                }
+                const char *p = strs + ents[i].path_off;
+                for (uint32_t k = 1; k < ents[i].path_len; k++) {
+                    if (p[k] == '/') slash_count++;
+                }
+                if (slash_count > PACK_BIN_MAX_DIR_CAP / 2u) {
+                    ok = 0;
+                    break;
+                }
+            }
+            if (ok) {
+                uint32_t fcap = 16u;
+                while (fcap < hdr->count * 2u) fcap <<= 1;
+                uint32_t dcap = 256u;
+                uint64_t need_dirs = (slash_count + 1ULL) * 2ULL;
+                while ((uint64_t)dcap < need_dirs && dcap < PACK_BIN_MAX_DIR_CAP) dcap <<= 1;
+                if ((uint64_t)dcap < need_dirs) {
+                    ok = 0;
+                } else {
+                    uint32_t *fht = calloc(fcap, sizeof *fht);
+                    uint64_t *dht = calloc(dcap, sizeof *dht);
+                    if (fht && dht) {
+                        for (uint32_t i = 0; i < hdr->count; i++) {
+                            const char *p = strs + ents[i].path_off;
+                            uint32_t slot = (uint32_t)fnv1a_bytes(p, ents[i].path_len) & (fcap - 1u);
+                            uint32_t probes = 0;
+                            while (fht[slot] != 0 && probes < fcap) {
+                                slot = (slot + 1u) & (fcap - 1u);
+                                probes++;
+                            }
+                            if (probes >= fcap || !pack_bin_dir_insert(dht, dcap, p, ents[i].path_len)) {
+                                ok = 0;
+                                break;
+                            }
+                            fht[slot] = i + 1u;
+                        }
+                        if (ok) {
+                            g_pack_bin.map = base;
+                            g_pack_bin.map_len = flen;
+                            g_pack_bin.entries = ents;
+                            g_pack_bin.count = hdr->count;
+                            g_pack_bin.strings = strs;
+                            g_pack_bin.strings_len = hdr->strings_len;
+                            g_pack_bin.file_ht = fht;
+                            g_pack_bin.file_cap = fcap;
+                            g_pack_bin.dir_ht = dht;
+                            g_pack_bin.dir_cap = dcap;
+                            g_pack_bin.valid = 1;
+                        } else {
+                            free(fht);
+                            free(dht);
+                        }
+                    } else {
+                        free(fht);
+                        free(dht);
+                        ok = 0;
+                    }
+                }
+            }
+        }
+    }
+    if (!ok) munmap(m, flen);
+    pthread_mutex_unlock(&g_pack_mu);
+    return ok;
+}
+
+static uchar *load_blob(const char *path);
+static uint64_t content_stamp(const uchar *p, size_t n);
+
+static int pack_write_all(int fd, const void *buf, size_t len) {
+    const uchar *p = (const uchar *)buf;
+    while (len > 0) {
+        ssize_t w = write(fd, p, len);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            return 0;
+        }
+        if (w == 0) return 0;
+        p += w;
+        len -= (size_t)w;
+    }
+    return 1;
+}
+
+struct pack_walk_item {
+    char *rel_path;
+    uint32_t size;
+};
+
+struct pack_walk_list {
+    struct pack_walk_item *items;
+    uint32_t count;
+    uint32_t cap;
+    uint64_t strs_len;
+    uint64_t data_bytes;
+    int aborted;
+};
+
+static void pack_walk_cleanup_tmps(const char *pdir) {
+    DIR *d = opendir(pdir);
+    if (!d) return;
+    int dfd = dirfd(d);
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (strncmp(de->d_name, ".pack.bin.tmp.", 14) == 0) {
+            if (dfd >= 0) (void)unlinkat(dfd, de->d_name, 0);
+        }
+    }
+    closedir(d);
+}
+
+static void pack_walk_collect(const char *pdir, const char *rel_prefix, int depth, struct pack_walk_list *out) {
+    if (out->aborted) return;
+    if (depth > PACK_BIN_MAX_DEPTH) {
+        out->aborted = 1;
+        return;
+    }
+    char full_dir[700];
+    if (snprintf(full_dir, sizeof full_dir, "%s%s", pdir, rel_prefix) >= (int)sizeof full_dir) {
+        out->aborted = 1;
+        return;
+    }
+    DIR *d = opendir(full_dir);
+    if (!d) {
+        out->aborted = 1;
+        return;
+    }
+    struct dirent *de;
+    while (!out->aborted && (de = readdir(d)) != NULL) {
+        const char *name = de->d_name;
+        if (name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0)))
+            continue;
+        if (depth == 0 && (strcmp(name, ".pack.bin") == 0 || strncmp(name, ".pack.bin.tmp.", 14) == 0))
+            continue;
+        char rel[512], full[700];
+        if (snprintf(rel, sizeof rel, "%s/%s", rel_prefix, name) >= (int)sizeof rel ||
+            snprintf(full, sizeof full, "%s%s", pdir, rel) >= (int)sizeof full) {
+            out->aborted = 1;
+            break;
+        }
+        struct stat st;
+        if (lstat(full, &st) != 0) {
+            out->aborted = 1;
+            break;
+        }
+        if (S_ISDIR(st.st_mode)) {
+            pack_walk_collect(pdir, rel, depth + 1, out);
+        } else if (S_ISREG(st.st_mode)) {
+            if (st.st_size <= 0 || st.st_size >= (off_t)PACK_BIN_MAX_FILE_BYTES) {
+                out->aborted = 1;
+                break;
+            }
+            if (out->count >= PACK_BIN_MAX_ENTRIES) {
+                out->aborted = 1;
+                break;
+            }
+            if (out->count == out->cap) {
+                uint32_t ncap = out->cap ? out->cap * 2u : 512u;
+                if (ncap > PACK_BIN_MAX_ENTRIES) ncap = PACK_BIN_MAX_ENTRIES;
+                struct pack_walk_item *ni = realloc(out->items, (size_t)ncap * sizeof *ni);
+                if (!ni) {
+                    out->aborted = 1;
+                    break;
+                }
+                out->items = ni;
+                out->cap = ncap;
+            }
+            char *cp = strdup(rel);
+            if (!cp) {
+                out->aborted = 1;
+                break;
+            }
+            uint32_t fsz = (uint32_t)st.st_size;
+            out->items[out->count++] = (struct pack_walk_item){cp, fsz};
+            out->strs_len += strlen(cp) + 1ULL;
+            out->data_bytes += (4ULL + (uint64_t)fsz + 3ULL) & ~3ULL;
+        } else {
+            /* Refuse symlinks/special files rather than publishing a partial index. */
+            out->aborted = 1;
+            break;
+        }
+    }
+    closedir(d);
+}
+
+/* Walk <pdir> directly on disk and atomically publish <pdir>/.pack.bin.
+ * Guarantees 100% pack completeness (independent of mods-overlay and Qt registration
+ * order), zero Qt/heap pointer retention (safe on aarch64 near_data), bounded 32 MiB
+ * output size, and >= 2*est_size + 16 MiB free-space safety margin via statvfs. */
+static __attribute__((unused)) int pack_bin_build_dir(const char *pdir) {
+    if (!pdir || !pdir[0]) return 0;
+    pack_walk_cleanup_tmps(pdir);
+
+    struct pack_walk_list list;
+    memset(&list, 0, sizeof list);
+    pack_walk_collect(pdir, "", 0, &list);
+
+    int built = 0;
+    if (!list.aborted && list.count > 0 && list.count <= PACK_BIN_MAX_ENTRIES) {
+        uint64_t ent_end = (uint64_t)sizeof(struct pack_bin_hdr) + (uint64_t)list.count * sizeof(struct pack_bin_entry);
+        uint64_t data_off = (ent_end + list.strs_len + 3ULL) & ~3ULL;
+        uint64_t est_size = data_off + list.data_bytes;
+        struct statvfs sv;
+        int space_ok = 0;
+        if (est_size <= PACK_BIN_MAX_BYTES && statvfs(pdir, &sv) == 0) {
+            uint64_t bsz = sv.f_frsize ? (uint64_t)sv.f_frsize : (uint64_t)sv.f_bsize;
+            uint64_t need_bytes = 2ULL * est_size + PACK_BIN_MIN_FREE_PAD;
+            if (bsz > 0 && (uint64_t)sv.f_bavail >= (need_bytes + bsz - 1ULL) / bsz) {
+                space_ok = 1;
+            }
+        }
+        char tmp_path[256], dst_path[256];
+        if (space_ok &&
+            snprintf(tmp_path, sizeof tmp_path, "%s/.pack.bin.tmp.%ld", pdir, (long)getpid()) < (int)sizeof tmp_path &&
+            snprintf(dst_path, sizeof dst_path, "%s/.pack.bin", pdir) < (int)sizeof dst_path) {
+            int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+            if (fd >= 0) {
+                struct pack_bin_hdr hdr;
+                memset(&hdr, 0, sizeof hdr);
+                hdr.magic = PACK_BIN_MAGIC;
+                hdr.count = list.count;
+                hdr.strings_off = (uint32_t)ent_end;
+                hdr.strings_len = (uint32_t)list.strs_len;
+                hdr.data_off = (uint32_t)data_off;
+                read_pack_id(hdr.pack_id, sizeof hdr.pack_id);
+
+                struct pack_bin_entry *ents = calloc(list.count, sizeof *ents);
+                char *strbuf = malloc((size_t)list.strs_len);
+                int ok = (ents != NULL && strbuf != NULL && lseek(fd, (off_t)data_off, SEEK_SET) == (off_t)data_off);
+                static const uchar zeros[4] = {0, 0, 0, 0};
+                uint32_t soff = 0, doff = hdr.data_off;
+                for (uint32_t i = 0; ok && i < list.count; i++) {
+                    char full[700];
+                    if (snprintf(full, sizeof full, "%s%s", pdir, list.items[i].rel_path) >= (int)sizeof full) {
+                        ok = 0;
+                        break;
+                    }
+                    uchar *blob = load_blob(full);
+                    if (!blob || be32(blob) != list.items[i].size) {
+                        free(blob);
+                        ok = 0;
+                        break;
+                    }
+                    uint32_t plen = (uint32_t)strlen(list.items[i].rel_path);
+                    uint32_t flen = list.items[i].size;
+                    uint64_t stamp = content_stamp(blob + 4, flen);
+                    memcpy(strbuf + soff, list.items[i].rel_path, plen + 1u);
+                    ents[i].path_off = soff;
+                    ents[i].path_len = plen;
+                    ents[i].data_off = doff;
+                    ents[i].data_len = flen;
+                    pack_bin_write_stamp(&ents[i], stamp);
+
+                    size_t raw = 4u + (size_t)flen;
+                    size_t pad = ((raw + 3u) & ~3u) - raw;
+                    if (!pack_write_all(fd, blob, raw) ||
+                        (pad && !pack_write_all(fd, zeros, pad))) {
+                        ok = 0;
+                    }
+                    free(blob);
+                    soff += plen + 1u;
+                    doff += (uint32_t)(raw + pad);
+                }
+                if (ok) {
+                    size_t pad_after_str = (size_t)(hdr.data_off - (hdr.strings_off + hdr.strings_len));
+                    if (lseek(fd, 0, SEEK_SET) != 0 ||
+                        !pack_write_all(fd, &hdr, sizeof hdr) ||
+                        !pack_write_all(fd, ents, (size_t)list.count * sizeof *ents) ||
+                        !pack_write_all(fd, strbuf, (size_t)list.strs_len) ||
+                        (pad_after_str && !pack_write_all(fd, zeros, pad_after_str))) {
+                        ok = 0;
+                    }
+                }
+                free(ents);
+                free(strbuf);
+                if (ok && fsync(fd) != 0) ok = 0;
+                if (close(fd) != 0) ok = 0;
+                if (ok && rename(tmp_path, dst_path) == 0) {
+                    if (!hdr.pack_id[0]) (void)utimensat(AT_FDCWD, dst_path, NULL, 0);
+                    int dfd = open(pdir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+                    if (dfd >= 0) { (void)fsync(dfd); close(dfd); }
+                    fprintf(stderr, "engine-ui-hook: indexed %u pack files into %s\n", list.count, dst_path);
+                    built = 1;
+                } else {
+                    unlink(tmp_path);
+                }
+            }
+        }
+    }
+    for (uint32_t i = 0; i < list.count; i++) free(list.items[i].rel_path);
+    free(list.items);
+    return built;
+}
+
+#ifndef ENGINE_UI_HOOK_TEST
+static char g_pb_dir[128];
+static int g_pb_started;
+static pthread_mutex_t g_pb_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static void *pack_build_writer(void *arg) {
+    (void)arg;
+    prctl(PR_SET_NAME, "EngineXPackIdx", 0, 0, 0);
+    setpriority(PRIO_PROCESS, 0, 10);
+    if (sysconf(_SC_NPROCESSORS_ONLN) >= 4) {
+        cpu_set_t cp; CPU_ZERO(&cp); CPU_SET(3, &cp);
+        (void)sched_setaffinity(0, sizeof cp, &cp);
+    }
+    /* Wait 3 s so initial cold-boot QRC/QML I/O finishes uncontested. */
+    sleep(3);
+    char dir[128];
+    pthread_mutex_lock(&g_pb_mu);
+    snprintf(dir, sizeof dir, "%s", g_pb_dir);
+    pthread_mutex_unlock(&g_pb_mu);
+    if (dir[0]) (void)pack_bin_build_dir(dir);
+    return NULL;
+}
+
+static void pack_bin_schedule_build(const char *pdir) {
+    if (!pdir || !pdir[0]) return;
+    pthread_mutex_lock(&g_pb_mu);
+    if (!g_pb_started) {
+        snprintf(g_pb_dir, sizeof g_pb_dir, "%s", pdir);
+        g_pb_started = 1;
+        start_thread(pack_build_writer);
+    }
+    pthread_mutex_unlock(&g_pb_mu);
+}
+#endif
+
+#ifndef ENGINE_UI_HOOK_TEST
+static int dir_has_entries(const char *path) {
+    DIR *d = opendir(path);
+    if (!d) return 0;
+    struct dirent *de;
+    int found = 0;
+    while ((de = readdir(d)) != NULL) {
+        if (de->d_name[0] == '.' && (de->d_name[1] == 0 || (de->d_name[1] == '.' && de->d_name[2] == 0)))
+            continue;
+        found = 1;
+        break;
+    }
+    closedir(d);
+    return found;
+}
+#endif
 
 // Returns {be32 size, bytes} as rcc lays out an uncompressed file, or NULL.
 static uchar *load_blob(const char *path) {
@@ -5293,7 +6838,7 @@ static int dir_exists(const char *path) {
     return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
-static void apply_pruned(struct walk *w, uint32_t node, const char *prefix, int depth, int in_pack, int in_overlay) {
+static void apply_pruned(struct walk *w, uint32_t node, const char *prefix, int depth, int in_pack, int in_overlay, int use_bin) {
 #if defined(__aarch64__)
     if (w->failed) return; // no address left: the whole pack is dropped anyway
 #endif
@@ -5317,25 +6862,53 @@ static void apply_pruned(struct walk *w, uint32_t node, const char *prefix, int 
         int child_overlay = in_overlay;
         if (node != 0) {
             char dir[700];
-            child_pack = in_pack && snprintf(dir, sizeof dir, "%s%s", w->pack, path) < (int)sizeof dir && dir_exists(dir);
+            if (in_pack) {
+                if (use_bin) {
+                    child_pack = pack_bin_dir_has(&g_pack_bin, path);
+                } else {
+                    child_pack = snprintf(dir, sizeof dir, "%s%s", w->pack, path) < (int)sizeof dir && dir_exists(dir);
+                }
+            }
             child_overlay = in_overlay && snprintf(dir, sizeof dir, UI_ROOT "/mods-overlay%s", path) < (int)sizeof dir && dir_exists(dir);
             if (!child_pack && !child_overlay)
                 return;
         }
         uint32_t count = be32(e + 6), first = be32(e + 10);
         for (uint32_t i = 0; i < count; i++)
-            apply_pruned(w, first + i, path, depth + 1, child_pack, child_overlay);
+            apply_pruned(w, first + i, path, depth + 1, child_pack, child_overlay, use_bin);
         return;
     }
     char file[700];
     uchar *blob = NULL;
+    uint64_t stamp = 0;
+    int from_bin = 0;
     // A QML mod's file wins over the pack, which stays untouched (quarantine switches mods off).
-    if (in_overlay && snprintf(file, sizeof file, UI_ROOT "/mods-overlay%s", path) < (int)sizeof file)
+    if (in_overlay && snprintf(file, sizeof file, UI_ROOT "/mods-overlay%s", path) < (int)sizeof file) {
         blob = load_blob(file);
-    if (!blob && in_pack && snprintf(file, sizeof file, "%s%s", w->pack, path) < (int)sizeof file)
-        blob = load_blob(file);
+    }
+    if (!blob && in_pack) {
+        if (use_bin) {
+            const struct pack_bin_entry *be = pack_bin_find(&g_pack_bin, path);
+            if (be) {
+                stamp = pack_bin_read_stamp(be);
+#if defined(__aarch64__)
+                size_t raw = 4u + (size_t)be->data_len;
+                blob = malloc(raw);
+                if (blob) memcpy(blob, g_pack_bin.map + be->data_off, raw);
+#else
+                blob = (uchar *)(g_pack_bin.map + be->data_off);
+#endif
+                from_bin = (blob != NULL);
+            }
+        } else if (snprintf(file, sizeof file, "%s%s", w->pack, path) < (int)sizeof file) {
+            blob = load_blob(file);
+        }
+    }
     if (!blob)
         return;
+    if (!from_bin) {
+        stamp = content_stamp(blob + 4, be32(blob));
+    }
 #if defined(__aarch64__)
     if (!(blob = near_data(blob, w->data))) {
         w->failed = 1;
@@ -5348,7 +6921,6 @@ static void apply_pruned(struct walk *w, uint32_t node, const char *prefix, int 
     e[4] = (uchar)((flags & ~(FLAG_COMPRESSED | FLAG_ZSTD)) >> 8);
     e[5] = (uchar)(flags & ~(FLAG_COMPRESSED | FLAG_ZSTD));
     if (w->node_size >= 22) { // rcc v2+: be64 last-modified ms at +14
-        uint64_t stamp = content_stamp(blob + 4, be32(blob));
         put32(e + 14, (uint32_t)(stamp >> 32));
         put32(e + 18, (uint32_t)stamp);
     }
@@ -5357,7 +6929,7 @@ static void apply_pruned(struct walk *w, uint32_t node, const char *prefix, int 
 
 #ifdef ENGINE_UI_HOOK_TEST
 static __attribute__((unused)) void apply(struct walk *w, uint32_t node, const char *prefix, int depth) {
-    apply_pruned(w, node, prefix, depth, dir_exists(w->pack), w->has_overlay);
+    apply_pruned(w, node, prefix, depth, dir_exists(w->pack), w->has_overlay, 0);
 }
 #endif
 
@@ -5365,6 +6937,11 @@ HF_INTERPOSE(HF_ALWAYS)
 int _Z21qRegisterResourceDataiPKhS0_S0_(int version, const uchar *tree, const uchar *names, const uchar *data) {
     static void *cache;
     static int active = -1;
+#ifndef ENGINE_UI_HOOK_TEST
+    static char cached_pack[128];
+    static int cached_has_pack = -1;
+    static int cached_has_overlay = -1;
+#endif
     register_fn real = next_symbol(&cache, "_Z21qRegisterResourceDataiPKhS0_S0_");
     if (!real)
         return 0;
@@ -5373,19 +6950,35 @@ int _Z21qRegisterResourceDataiPKhS0_S0_(int version, const uchar *tree, const uc
     if (!active || version < 1 || version > 3)
         return real(version, tree, names, data);
 
-    struct walk w = {.tree = (uchar *)tree, .names = names, .data = data, .node_size = version >= 2 ? 22 : 14,
-                  .has_overlay = access(UI_ROOT "/mods-quarantined", F_OK) != 0 && access(UI_ROOT "/mods-overlay", F_OK) == 0};
+    struct walk w = {.tree = (uchar *)tree, .names = names, .data = data, .node_size = version >= 2 ? 22 : 14};
+#ifndef ENGINE_UI_HOOK_TEST
+    if (cached_has_pack < 0) {
+        pack_dir(cached_pack, sizeof cached_pack);
+        cached_has_pack = dir_exists(cached_pack);
+        cached_has_overlay = access(UI_ROOT "/mods-quarantined", F_OK) != 0 && dir_has_entries(UI_ROOT "/mods-overlay");
+    }
+    snprintf(w.pack, sizeof w.pack, "%s", cached_pack);
+    w.has_overlay = cached_has_overlay;
+    int has_pack = cached_has_pack;
+#else
+    w.has_overlay = access(UI_ROOT "/mods-quarantined", F_OK) != 0 && access(UI_ROOT "/mods-overlay", F_OK) == 0;
     pack_dir(w.pack, sizeof w.pack);
     int has_pack = dir_exists(w.pack);
+#endif
     if (!has_pack && !w.has_overlay)
         return real(version, tree, names, data);
+    int use_bin = has_pack ? pack_bin_try_load(w.pack) : 0;
+#ifndef ENGINE_UI_HOOK_TEST
+    if (has_pack && !use_bin)
+        pack_bin_schedule_build(w.pack);
+#endif
     size_t bytes = (size_t)(max_node(&w, 0) + 1) * w.node_size;
     uchar *copy = malloc(bytes);
     if (!copy)
         return real(version, tree, names, data);
     memcpy(copy, tree, bytes);
     w.tree = copy;
-    apply_pruned(&w, 0, "", 0, has_pack, w.has_overlay);
+    apply_pruned(&w, 0, "", 0, has_pack, w.has_overlay, use_bin);
 #if defined(__aarch64__)
     if (w.failed) {
         fprintf(stderr, "engine-ui-hook: %s: no address for a pack file, stock UI\n", w.pack);
@@ -5396,7 +6989,7 @@ int _Z21qRegisterResourceDataiPKhS0_S0_(int version, const uchar *tree, const uc
         free(copy);
         return real(version, tree, names, data);
     }
-    fprintf(stderr, "engine-ui-hook: %s: %d files\n", w.pack, w.replaced);
+    fprintf(stderr, "engine-ui-hook: %s: %d files%s\n", w.pack, w.replaced, use_bin ? " (pack-bin)" : "");
     return real(version, copy, names, data);
 }
 
@@ -5538,6 +7131,19 @@ static void (*oa_make_bytes)(struct oa_bytes *, const char *, ssize_t);
 // overviewWaveFormData uncompressed, each as u32 length + bytes (pkg/webui/shadow.go).
 struct oa_perf { double bpm; const char *part[3]; uint32_t len[3]; char *buf; };
 
+// v1.1 streaming responses are opted into by the takeover request.  The
+// response body is HTTP chunked and carries length-prefixed records; the
+// record parser runs on this analysis worker, never on an audio callback.
+static __thread void *oa_bgx_stream_obj;
+static __thread uint64_t oa_bgx_stream_bins;
+static __thread int oa_bgx_stream_started;
+static __thread int oa_bgx_stream_seen;
+static __thread int oa_bgx_stream_final;
+
+static void oa_emit(void *o, int signal, void *arg);
+static void oa_emit_bytes(void *o, int signal, const char *data, uint32_t len);
+static int oa_read_perf_buffer(char *b, size_t size, struct oa_perf *p);
+
 static int oa_read_perf(const char *path, struct oa_perf *p) {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return 0;
@@ -5569,6 +7175,478 @@ static int oa_read_perf(const char *path, struct oa_perf *p) {
 bad:
     free(b);
     return 0;
+}
+
+#ifndef OA_BGX_SOCKET
+#define OA_BGX_SOCKET "/run/enginex/analyzer.sock"
+#endif
+#define OA_BGX_MAX_BODY (16 << 20)
+#define OA_BGX_MAX_HEADER 8192
+#define OA_BGX_SETUP_MS 1000
+// One time budget with the service. The service derives its deadline from the track's length (max(20 s, 10 % of the
+// duration + 20 s): 380 s for an hour) and ends a stream that has spent it, so the deck does not set a ceiling of its
+// own over a streaming reply. It holds the stream to a stall watchdog instead: silence for OA_BGX_IDLE_MS ends the
+// request, however long the stream has run, and a stopped load ends it at once. OA_BGX_TIMEOUT_MS bounds what comes
+// before the stream starts (the reply's head) and a reply that does not stream, which cannot show progress.
+// OA_BGX_STREAM_CAP_MS is the backstop for a service that keeps a stream alive for ever.
+#ifndef OA_BGX_TIMEOUT_MS
+#define OA_BGX_TIMEOUT_MS 120000
+#endif
+#ifndef OA_BGX_IDLE_MS
+#define OA_BGX_IDLE_MS 120000
+#endif
+#ifndef OA_BGX_STREAM_CAP_MS
+#define OA_BGX_STREAM_CAP_MS (6 * 3600 * 1000LL)
+#endif
+#ifndef SC_UI_SETTINGS
+#define SC_UI_SETTINGS "/data/enginex/ui/settings.conf"
+#endif
+#ifdef ENGINE_UI_HOOK_TEST
+#define OA_BGX_DEBUG(...) fprintf(stderr, __VA_ARGS__)
+#else
+#define OA_BGX_DEBUG(...) ((void)0)
+#endif
+
+// What INTERFACE.md promises of a takeover reply: 68-byte trackData, a native beatData blob (the >ddB header and a first
+// grid's count at least) and an overview of 1024 bins in the stored format (>q bins, >q bins, >d, 3 bytes per bin, the
+// 3 band maxima). The rekordbox and shadow .perf files (oa_read_perf) have other producers and are not held to it.
+#define OA_BGX_TRACK_LEN 68
+#define OA_BGX_BEATS_MIN 25
+#define OA_BGX_BINS 1024
+
+static int oa_bgx_overview_bins(const char *ov, uint32_t len, uint64_t *bins) {
+    if (len < 27) return 0;
+    uint64_t n = 0, again = 0;
+    for (int i = 0; i < 8; i++) {
+        n = n << 8 | (uchar)ov[i];
+        again = again << 8 | (uchar)ov[8 + i];
+    }
+    // The length in the header's terms, without 24 + 3 * n + 3 in uint64: 3 is invertible modulo 2^64, so for every
+    // length some huge n makes that sum wrap to it.
+    if (!n || n != again || (len - 27) % 3 || n != (len - 27) / 3) return 0;
+    *bins = n;
+    return 1;
+}
+
+// Consume one v1.1 body record. Overview blocks are emitted as they arrive so
+// the deck's strip can start while decoding is still in progress. The final
+// record remains the complete EXPF v1 response and is parsed by the existing
+// strict validator.
+static int oa_bgx_stream_record(const char *record, uint32_t len, struct oa_perf *p) {
+    if (!record || len < 2 || !oa_bgx_stream_obj) return 0;
+    unsigned char kind = (unsigned char)record[0];
+    const char *payload = record + 1;
+    uint32_t payload_len = len - 1;
+    if (kind == 1) {
+        if (oa_bgx_stream_final || payload_len < 27) return 0;
+        uint64_t delta = 0, total = 0;
+        for (int i = 0; i < 8; i++) {
+            delta = delta << 8 | (uchar)payload[i];
+            total = total << 8 | (uchar)payload[8 + i];
+        }
+        if (total != OA_BGX_BINS || !delta || delta > total - oa_bgx_stream_bins ||
+            (payload_len - 27) % 3 || delta != (payload_len - 27) / 3) {
+            return 0;
+        }
+        oa_emit_bytes(oa_bgx_stream_obj, OA_OVERVIEW, payload, payload_len);
+        oa_emit_bytes(oa_bgx_stream_obj, OA_OVERVIEW_RGB, payload, payload_len);
+        oa_bgx_stream_bins += delta;
+        oa_bgx_stream_seen = 1;
+        return 1;
+    }
+    if (kind != 2 || oa_bgx_stream_final) return 0;
+    char *copy = malloc(payload_len);
+    if (!copy) {
+        return 0;
+    }
+    memcpy(copy, payload, payload_len);
+    if (!oa_read_perf_buffer(copy, payload_len, p)) {
+        free(copy);
+        return 0;
+    }
+    p->buf = copy;
+    oa_bgx_stream_final = 1;
+    return 1;
+}
+
+// The grid's >ddB header opens with the sample rate as a big-endian double.
+static int oa_bgx_beats_ok(const char *beats, uint32_t len) {
+    if (len < OA_BGX_BEATS_MIN) return 0;
+    uint64_t bits = 0;
+    for (int i = 0; i < 8; i++) bits = bits << 8 | (uchar)beats[i];
+    double rate;
+    memcpy(&rate, &bits, 8);
+    return rate > 0 && rate < 1e6;
+}
+
+static int oa_read_perf_buffer(char *b, size_t size, struct oa_perf *p) {
+    uint32_t v;
+    if (!b || !p || size < 28 || memcmp(b, "EXPF", 4)) return 0;
+    memcpy(&v, b + 4, 4);
+    if (v != 1) return 0;
+    memcpy(&p->bpm, b + 8, 8);
+    size_t off = 16;
+    for (int i = 0; i < 3; i++) {
+        if (size - off < 4) return 0;
+        memcpy(&p->len[i], b + off, 4);
+        off += 4;
+        if (p->len[i] > size - off) return 0;
+        p->part[i] = b + off;
+        off += p->len[i];
+    }
+    uint64_t bins = 0;
+    if (off != size || p->len[0] != OA_BGX_TRACK_LEN || !oa_bgx_beats_ok(p->part[1], p->len[1]) ||
+        !oa_bgx_overview_bins(p->part[2], p->len[2], &bins) || bins != OA_BGX_BINS || !(p->bpm > 0 && p->bpm < 1000))
+        return 0;
+    return 1;
+}
+
+static int oa_bgx_enabled(void) {
+    FILE *f = fopen(SC_UI_SETTINGS, "re");
+    if (!f) return 0; // Stock Engine is the default.
+    char line[128];
+    int enabled = 0;
+    while (fgets(line, sizeof line, f)) {
+        if (!strncmp(line, "analysis_engine=", 16)) {
+            line[strcspn(line, "\r\n")] = 0;
+            enabled = !strcmp(line + 16, "beatgridx");
+            break;
+        }
+    }
+    fclose(f);
+    return enabled;
+}
+
+static size_t oa_json_quote(char *out, size_t cap, const char *s) {
+    size_t n = 0;
+    if (cap < 3) return 0;
+    out[n++] = '"';
+    for (; s && *s; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c == '"' || c == '\\') {
+            if (n + 2 >= cap) return 0;
+            out[n++] = '\\';
+            out[n++] = (char)c;
+        } else if (c < 0x20) {
+            return 0;
+        } else {
+            if (n + 1 >= cap) return 0;
+            out[n++] = (char)c;
+        }
+    }
+    if (n + 2 > cap) return 0;
+    out[n++] = '"';
+    out[n] = 0;
+    return n;
+}
+
+#ifdef ENGINE_UI_HOOK_TEST
+// The replay's timing is tested on a fake clock: no wall-clock bounds to flake on a loaded host.
+static long long (*oa_test_now)(void);
+static void (*oa_test_pause)(useconds_t);
+#endif
+
+static long long oa_bgx_now_ms(void) {
+#ifdef ENGINE_UI_HOOK_TEST
+    if (oa_test_now) return oa_test_now();
+#endif
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void oa_pause_us(useconds_t us) {
+#ifdef ENGINE_UI_HOOK_TEST
+    if (oa_test_pause) {
+        oa_test_pause(us);
+        return;
+    }
+#endif
+    usleep(us);
+}
+
+#define OA_BGX_STOP_POLL_MS 50
+
+// Wait for fd until deadline_ms. With a stop byte (the runner's OA_STOP) it waits in slices and gives up at once
+// when stopBeatDetection() has set it, so a stopped load does not sit out a request of up to OA_BGX_TIMEOUT_MS.
+static int oa_bgx_wait(int fd, short events, long long deadline_ms, const uchar *stop) {
+    for (;;) {
+        if (stop && __atomic_load_n(stop, __ATOMIC_ACQUIRE)) return 0;
+        long long remaining = deadline_ms - oa_bgx_now_ms();
+        if (remaining <= 0) return 0;
+        long long slice = stop && remaining > OA_BGX_STOP_POLL_MS ? OA_BGX_STOP_POLL_MS : remaining;
+        struct pollfd pfd = {.fd = fd, .events = events};
+        int timeout = slice > INT_MAX ? INT_MAX : (int)slice;
+        int rc = poll(&pfd, 1, timeout);
+        if (rc > 0 && (pfd.revents & (events | POLLERR | POLLHUP))) return 1;
+        if (rc == 0 || (rc < 0 && errno == EINTR)) continue; // the slice is over or a signal came: look again
+        return 0;
+    }
+}
+
+static int oa_bgx_send(int fd, const char *buf, size_t len, long long deadline_ms, const uchar *stop) {
+    size_t off = 0;
+    while (off < len) {
+        if (!oa_bgx_wait(fd, POLLOUT, deadline_ms, stop)) return 0;
+        ssize_t n = send(fd, buf + off, len - off, MSG_NOSIGNAL);
+        if (n > 0) { off += (size_t)n; continue; }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+        return 0;
+    }
+    return 1;
+}
+
+static int oa_bgx_content_length(const char *head, size_t len, size_t *out) {
+    if (len < 17 || len > OA_BGX_MAX_HEADER || memcmp(head, "HTTP/1.1 200 ", 13)) return 0;
+    const char *end = head + len;
+    const char *status_end = memmem(head, len, "\r\n", 2);
+    if (!status_end || status_end < head + 13) return 0;
+    int found = 0;
+    for (const char *line = status_end + 2; line < end;) {
+        const char *line_end = memmem(line, (size_t)(end - line), "\r\n", 2);
+        if (!line_end) return 0;
+        size_t size = (size_t)(line_end - line);
+        if (!size) return found;
+        if (*line == ' ' || *line == '\t') return 0;
+        if (size >= 18 && !strncasecmp(line, "Transfer-Encoding:", 18)) return 0;
+        if (size >= 15 && !strncasecmp(line, "Content-Length:", 15)) {
+            if (found) return 0;
+            const char *value = line + 15;
+            while (value < line_end && (*value == ' ' || *value == '\t')) value++;
+            if (value == line_end || *value < '0' || *value > '9') return 0;
+            size_t length = 0;
+            while (value < line_end && *value >= '0' && *value <= '9') {
+                length = length * 10 + (size_t)(*value++ - '0');
+                if (length > OA_BGX_MAX_BODY) return 0;
+            }
+            while (value < line_end && (*value == ' ' || *value == '\t')) value++;
+            if (value != line_end || length < 28) return 0;
+            *out = length;
+            found = 1;
+        }
+        line = line_end + 2;
+    }
+    return 0;
+}
+
+static int oa_bgx_stream_response(const char *head, size_t len) {
+    static const char type[] = "Content-Type: application/x-enginex-expf-stream";
+    return len <= OA_BGX_MAX_HEADER && memmem(head, len, type, sizeof type - 1) != NULL;
+}
+
+// Parse complete v1.1 records from a decoded body buffer. The unconsumed tail
+// is retained because HTTP chunk boundaries do not coincide with body records.
+static int oa_bgx_feed_records(char *buf, size_t *used, size_t cap, struct oa_perf *p, int *final_seen) {
+    size_t off = 0;
+    while (*used - off >= 4) {
+        uint32_t len = 0;
+        memcpy(&len, buf + off, 4);
+        if (!len || len > OA_BGX_MAX_BODY) return 0;
+        if (*used - off < (size_t)len + 4) break;
+        if (*final_seen) return 0;
+        if (!oa_bgx_stream_record(buf + off + 4, len, p)) return 0;
+        if ((unsigned char)buf[off + 4] == 2) *final_seen = 1;
+        off += (size_t)len + 4;
+    }
+    if (off) {
+        *used -= off;
+        memmove(buf, buf + off, *used);
+    }
+    return *used < cap;
+}
+
+struct oa_chunk_reader {
+    int state; // 0=size line, 1=data, 2=data CR, 5=data LF, 3=trailers, 4=done
+    size_t left;
+    char line[32];
+    size_t line_len;
+    char *body;
+    size_t body_cap;
+    size_t body_len;
+};
+
+static int oa_bgx_chunk_feed(struct oa_chunk_reader *r, const char *src, size_t len, struct oa_perf *p,
+                             int *final_seen) {
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)src[i];
+        if (r->state == 4) continue;
+        if (r->state == 0 || r->state == 3) {
+            if (r->line_len >= sizeof r->line - 1) return 0;
+            r->line[r->line_len++] = (char)c;
+            if (c != '\n') continue;
+            if (r->line_len < 2 || r->line[r->line_len - 2] != '\r') return 0;
+            r->line[r->line_len - 2] = 0;
+            if (r->state == 3) {
+                if (!r->line[0]) r->state = 4;
+                r->line_len = 0;
+                continue;
+            }
+            char *end = NULL;
+            unsigned long long n = strtoull(r->line, &end, 16);
+            if (!r->line[0] || end == r->line || *end || n > OA_BGX_MAX_BODY) return 0;
+            r->left = (size_t)n;
+            r->line_len = 0;
+            r->state = r->left ? 1 : 3;
+            continue;
+        }
+        if (r->state == 1) {
+            size_t avail = len - i, take = avail < r->left ? avail : r->left;
+            if (r->body_len + take > r->body_cap) return 0;
+            memcpy(r->body + r->body_len, src + i, take);
+            r->body_len += take;
+            r->left -= take;
+            i += take - 1;
+            if (!r->left) r->state = 2;
+            if (!oa_bgx_feed_records(r->body, &r->body_len, r->body_cap, p, final_seen)) return 0;
+            continue;
+        }
+        // A chunk's closing CRLF can arrive in two reads: the stream is read as it comes, in whatever pieces the
+        // socket hands over, so the CR and the LF are separate states and neither needs the other in the same read.
+        if (r->state == 2) {
+            if (c != '\r') return 0;
+            r->state = 5;
+            continue;
+        }
+        if (r->state == 5) {
+            if (c != '\n') return 0;
+            r->state = 0;
+            continue;
+        }
+    }
+    return 1;
+}
+
+// stop: the runner's OA_STOP byte (or NULL); a set byte ends the request at once.
+static int oa_bgx_request_stop(const uchar *stop, const char *path, struct oa_perf *p) {
+    if (!path || !*path || !p) return 0;
+    // The caller owns a successful response buffer and may have freed it
+    // before reusing this result object for a negative request.
+    p->buf = NULL;
+    char library[PATH_MAX], qpath[PATH_MAX * 2], qlib[PATH_MAX * 2], body[PATH_MAX * 4 + 256];
+    const char *root = strstr(path, "/media/");
+    if (root == path) {
+        const char *slash = strchr(path + 7, '/');
+        if (!slash || (size_t)(slash - path) >= sizeof library - 16) return 0;
+        int n = snprintf(library, sizeof library, "%.*s/Engine Library", (int)(slash - path), path);
+        if (n <= 0 || (size_t)n >= sizeof library) return 0;
+    } else {
+        snprintf(library, sizeof library, "%s", "/data/AppDataUser/AIR Music Technology/Engine/Engine Library");
+    }
+    if (!oa_json_quote(qpath, sizeof qpath, path) || !oa_json_quote(qlib, sizeof qlib, library)) return 0;
+    int n = snprintf(body, sizeof body,
+                     "{\"library\":%s,\"track_id\":0,\"path\":%s,\"sample_rate\":0,\"format\":\"\",\"source\":\"engine-load\",\"timeout_ms\":0}",
+                     qlib, qpath);
+    if (n <= 0 || (size_t)n >= sizeof body) return 0;
+    size_t request_len = (size_t)n;
+
+    long long started_ms = oa_bgx_now_ms();
+    long long deadline_ms = started_ms + OA_BGX_TIMEOUT_MS;
+    long long setup_ms = started_ms + OA_BGX_SETUP_MS;
+    if (setup_ms > deadline_ms) setup_ms = deadline_ms;
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0) return 0;
+    struct sockaddr_un addr = {.sun_family = AF_UNIX};
+    if (strlen(OA_BGX_SOCKET) >= sizeof addr.sun_path) { close(fd); return 0; }
+    strcpy(addr.sun_path, OA_BGX_SOCKET);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof addr) < 0 && errno != EINPROGRESS) {
+        OA_BGX_DEBUG("bgx connect: %s\n", strerror(errno)); close(fd); return 0;
+    }
+    if (!oa_bgx_wait(fd, POLLOUT, setup_ms, stop)) { close(fd); return 0; }
+    int so_error = 0; socklen_t so_len = sizeof so_error;
+    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_error, &so_len) || so_error) {
+        OA_BGX_DEBUG("bgx connect completion: %s\n", strerror(so_error ? so_error : errno));
+        close(fd); return 0;
+    }
+    char head[512];
+    n = snprintf(head, sizeof head,
+                 "POST /v1/enginex/analyzer/track HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nX-EngineX-Analyzer: 1.1\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
+                 (int)request_len);
+    if (n <= 0 || (size_t)n >= sizeof head || !oa_bgx_send(fd, head, (size_t)n, setup_ms, stop) ||
+        !oa_bgx_send(fd, body, request_len, setup_ms, stop)) {
+        OA_BGX_DEBUG("bgx write failed errno=%s\n", strerror(errno));
+        close(fd);
+        return 0;
+    }
+    char raw_head[OA_BGX_MAX_HEADER];
+    char *raw = NULL;
+    size_t got = 0, response_length = 0;
+    int stream = 0, final_seen = 0;
+    struct oa_chunk_reader chunks = {0};
+    long long idle_until_ms = 0, cap_ms = started_ms + OA_BGX_STREAM_CAP_MS;
+    for (;;) {
+        // A stream lives as long as bytes keep coming; everything else is held to the request's own deadline.
+        if (!oa_bgx_wait(fd, POLLIN, stream ? (idle_until_ms < cap_ms ? idle_until_ms : cap_ms) : deadline_ms, stop)) break;
+        char input[8192];
+        char *dst = stream ? input : (raw ? raw : raw_head);
+        size_t capacity = stream ? sizeof input : (raw ? response_length : sizeof raw_head);
+        ssize_t nread = read(fd, dst + (stream ? 0 : got), capacity - (stream ? 0 : got));
+        if (nread < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+        if (nread <= 0) break;
+        if (stream) {
+            idle_until_ms = oa_bgx_now_ms() + OA_BGX_IDLE_MS;
+            if (!oa_bgx_chunk_feed(&chunks, input, (size_t)nread, p, &final_seen)) break;
+            if (final_seen && chunks.state == 4 && chunks.body_len == 0) {
+                close(fd);
+                free(chunks.body);
+                return 1;
+            }
+            continue;
+        }
+        got += (size_t)nread;
+        if (!raw) {
+            const char *separator = memmem(raw_head, got, "\r\n\r\n", 4);
+            if (!separator) {
+                if (got == sizeof raw_head) break;
+                continue;
+            }
+            size_t header = (size_t)(separator - raw_head) + 4;
+            if (oa_bgx_stream_response(raw_head, header)) {
+                stream = 1;
+                idle_until_ms = oa_bgx_now_ms() + OA_BGX_IDLE_MS;
+                chunks.body_cap = OA_BGX_MAX_BODY;
+                chunks.body = malloc(chunks.body_cap);
+                if (!chunks.body) break;
+                size_t body_bytes = got - header;
+                if (!oa_bgx_chunk_feed(&chunks, raw_head + header, body_bytes, p, &final_seen)) break;
+                got = 0;
+                if (final_seen && chunks.state == 4 && chunks.body_len == 0) {
+                    close(fd);
+                    free(chunks.body);
+                    return 1;
+                }
+                continue;
+            }
+            if (!oa_bgx_content_length(raw_head, header, &response_length) ||
+                got - header > response_length) break;
+            raw = malloc(response_length);
+            if (!raw) break;
+            got -= header;
+            memcpy(raw, raw_head + header, got);
+        }
+        if (got == response_length) {
+            struct oa_perf result = {0};
+            if (oa_bgx_now_ms() >= deadline_ms || !oa_read_perf_buffer(raw, response_length, &result)) break;
+            result.buf = raw;
+            *p = result;
+            close(fd);
+            return 1;
+        }
+    }
+    OA_BGX_DEBUG("bgx response rejected or incomplete\n");
+    close(fd);
+    free(raw);
+    free(chunks.body);
+    // A stream that dies after its final record was accepted leaves that payload with the caller's result: nothing
+    // reads it any more once the request failed, and stock Engine analyses the track instead.
+    free(p->buf);
+    p->buf = NULL;
+    return 0;
+}
+
+// Without a stop byte: the conformance harness and the tests call this one.
+__attribute__((unused)) static int oa_bgx_request(const char *path, struct oa_perf *p) {
+    return oa_bgx_request_stop(NULL, path, p);
 }
 
 static void oa_emit(void *o, int signal, void *arg) {
@@ -5683,10 +7761,15 @@ static int oa_shadow_perf(const char *path, char *out, size_t cap) {
 // chunk in the stored format; progress; trackData; detectionFinished(bpm as
 // float); finished. One block covering the whole track is the stored result.
 // Engine's deck loader decodes the whole file (3 s for 4 min on a JP07) and
-// then resets an unfinished analysis: grid, overview and peaks sent before it
-// were lost (BPM 120). The stock analysis always ended after the loader, so
-// the replay waits it out (idle, honouring stop) and then sends everything.
-static int oa_settle(void *o, const char *track, uint32_t len) {
+// then resets an unfinished analysis: a result that finished before the loader
+// did was lost (BPM 120). The stock analysis always ended after the loader, so
+// the replay finishes (trackData, detectionFinished) no earlier than the loader's end.
+// Data sent while the loader still runs is kept, as stock's own blocks are, which is what lets
+// the overview strip grow during the wait.
+// The wait is counted from started_ms, the moment the replay's work began, not from the moment its data
+// is ready: the loader runs beside the work, so a result that took longer than the wait has already
+// outlasted the loader and must not wait again.
+static long long oa_settle_deadline(const char *track, uint32_t len, long long started_ms) {
     double rate = 0, seconds = 0;
     uint64_t samples = 0;
     if (len >= 16) {
@@ -5696,13 +7779,152 @@ static int oa_settle(void *o, const char *track, uint32_t len) {
         for (int i = 8; i < 16; i++) samples = samples << 8 | (uchar)track[i];
         if (rate > 0) seconds = (double)samples / rate;
     }
-    long wait = OA_LOADER_MS + (long)(seconds * 1000 / 40);
+    // A damaged header can make this infinite or NaN, and converting a double outside the integer's range is
+    // undefined (it wrapped negative on armhf, where long is 32 bits). Clamp it as a double first.
+    double ms = seconds * 1000 / 40;
+    if (!(ms >= 0)) ms = 0;
+    if (ms > 90000) ms = 90000;
+    long long wait = OA_LOADER_MS + (long long)ms;
     if (wait > 90000) wait = 90000;
-    for (long t = 0; t < wait; t += 50) {
+    return started_ms + wait;
+}
+
+// Idle (honouring stop) until the clock reaches until_ms; 0 when stopBeatDetection() came first.
+static int oa_wait_until(void *o, long long until_ms) {
+    for (;;) {
         if (__atomic_load_n((uchar *)o + OA_STOP, __ATOMIC_ACQUIRE)) return 0;
-        usleep(50000);
+        long long left = until_ms - oa_bgx_now_ms();
+        if (left <= 0) break;
+        oa_pause_us(left < 50 ? (useconds_t)left * 1000 : 50000);
     }
     return !__atomic_load_n((uchar *)o + OA_STOP, __ATOMIC_ACQUIRE);
+}
+
+static int oa_settle_since(void *o, const char *track, uint32_t len, long long started_ms) {
+    return oa_wait_until(o, oa_settle_deadline(track, len, started_ms));
+}
+
+static int oa_settle(void *o, const char *track, uint32_t len) {
+    return oa_settle_since(o, track, len, oa_bgx_now_ms());
+}
+
+// The overview strip of a replayed result grows block by block like Engine's own: stock sends the overview in
+// about 500 blocks of two bins, each with the whole grid, the running band maxima as the 3-byte trailer and
+// the progress. A replay that sends the whole strip at once leaves a blank bar until the loader wait is over.
+// A reply that comes after the loader's wait (a slow service, a deck) gives no sign that the loader is over, and an
+// analysis that finishes before it is reset. So the run keeps a margin after the reply: it ends at
+// max(start + wait, reply + min(wait, OA_BGX_MARGIN_MS)), and the strip is built over the same time.
+#ifndef OA_BGX_MARGIN_MS
+#define OA_BGX_MARGIN_MS 1500
+#endif
+#define OA_BGX_BLOCKS 512
+
+// Emit the grid and the overview in stock-sized blocks, spread evenly over the time until until_ms. A stream that
+// ended with some bins still unsent leaves the rest to this: it starts after the bins the stream already carried, so
+// every bin goes to Engine exactly once. 0 when stopBeatDetection() came first; the caller ends the run.
+static int oa_bgx_emit_overview(void *o, const struct oa_perf *p, long long until_ms) {
+    uint64_t bins = 0;
+    if (!oa_bgx_overview_bins(p->part[2], p->len[2], &bins)) { // not in the stored format: one whole block
+        if (!oa_bgx_stream_seen && p->len[1]) oa_emit_bytes(o, OA_BEATS, p->part[1], p->len[1]);
+        oa_emit_bytes(o, OA_OVERVIEW, p->part[2], p->len[2]);
+        oa_emit_bytes(o, OA_OVERVIEW_RGB, p->part[2], p->len[2]);
+        double progress = 1.0;
+        *(float *)((char *)o + OA_PROGRESS) = 1.0f;
+        oa_emit(o, OA_PROGRESS_SIG, &progress);
+        return 1;
+    }
+    uint64_t sent = oa_bgx_stream_bins < bins ? oa_bgx_stream_bins : bins; // bins the stream already carried
+    uint64_t step = bins / OA_BGX_BLOCKS;
+    if (step < 2) step = 2;
+    uint64_t blocks = (bins - sent + step - 1) / step;
+    uchar *block = malloc(24 + 3 * step + 3);
+    if (!block) return 1; // out of memory: the whole result still follows
+    const uchar *ov = (const uchar *)p->part[2];
+    long long begin = oa_bgx_now_ms(), span = until_ms - begin;
+    if (span < 1) span = 1;
+    uchar maxima[3] = {0, 0, 0};
+    for (uint64_t i = 0; i < sent; i++) // the running maxima carry on from the bins already sent
+        for (int k = 0; k < 3; k++)
+            if (ov[24 + 3 * i + k] > maxima[k]) maxima[k] = ov[24 + 3 * i + k];
+    for (uint64_t b = 0; b < blocks; b++) {
+        if (!oa_wait_until(o, begin + span * (long long)b / (long long)blocks)) {
+            free(block);
+            return 0;
+        }
+        uint64_t first = sent + b * step, n = bins - first < step ? bins - first : step;
+        memcpy(block, ov, 24);
+        for (int i = 0; i < 8; i++) block[i] = (uchar)(n >> (56 - 8 * i)); // this block's bins; the total stays at [8..16)
+        memcpy(block + 24, ov + 24 + 3 * first, 3 * n);
+        for (uint64_t i = 0; i < n; i++)
+            for (int k = 0; k < 3; k++)
+                if (ov[24 + 3 * (first + i) + k] > maxima[k]) maxima[k] = ov[24 + 3 * (first + i) + k];
+        memcpy(block + 24 + 3 * n, b + 1 == blocks ? ov + 24 + 3 * bins : maxima, 3);
+        uint32_t len = (uint32_t)(24 + 3 * n + 3);
+        if (p->len[1]) oa_emit_bytes(o, OA_BEATS, p->part[1], p->len[1]);
+        oa_emit_bytes(o, OA_OVERVIEW, (const char *)block, len);
+        oa_emit_bytes(o, OA_OVERVIEW_RGB, (const char *)block, len);
+        double progress = (double)(first + n) / (double)bins;
+        *(float *)((char *)o + OA_PROGRESS) = (float)progress;
+        oa_emit(o, OA_PROGRESS_SIG, &progress);
+    }
+    free(block);
+    return 1;
+}
+
+// BeatGridX takeover for a never-analysed direct load. The service owns all
+// decoding and native blob construction. If it cannot answer, return 0 so the
+// caller immediately enters the unchanged stock OfflineAnalyzer path.
+static int oa_bgx_replay(void *o, const char *path, const uchar *prefs) {
+    if (!oa_bgx_enabled() || !path || !*path || (prefs && prefs[12])) return 0;
+    struct oa_perf p = {0};
+    oa_bgx_stream_obj = o;
+    oa_bgx_stream_bins = 0;
+    oa_bgx_stream_started = 0;
+    oa_bgx_stream_seen = 0;
+    oa_bgx_stream_final = 0;
+    long long started_ms = oa_bgx_now_ms(); // the loader starts with the analysis, so the wait runs beside the request
+    if (!oa_bgx_request_stop((const uchar *)o + OA_STOP, path, &p)) {
+        oa_bgx_stream_obj = NULL;
+        // A stopped load is not the service's fault: the log says so, and stock takes the load as before.
+        oa_log(__atomic_load_n((uchar *)o + OA_STOP, __ATOMIC_ACQUIRE) ? "bgx-stopped-stock" : "bgx-fallback-stock", path, 0);
+        return 0;
+    }
+    long long reply_ms = oa_bgx_now_ms();
+    long long deadline = oa_settle_deadline(p.part[0], p.len[0], started_ms);
+    long long margin = deadline - started_ms; // the wait, up to OA_BGX_MARGIN_MS
+    if (margin > OA_BGX_MARGIN_MS) margin = OA_BGX_MARGIN_MS;
+    long long finish = deadline > reply_ms + margin ? deadline : reply_ms + margin;
+    if (__atomic_load_n((uchar *)o + OA_STOP, __ATOMIC_ACQUIRE)) {
+        oa_bgx_stream_obj = NULL;
+        free(p.buf);
+        oa_log("bgx-stopped-stock", path, 0);
+        return 0;
+    }
+    if (!oa_bgx_stream_started) oa_emit(o, OA_STARTED, NULL);
+    // Progressive records carry only the overview. Keep the authoritative final
+    // grid and track data until the loader settle point, as stock does.
+    if (!oa_bgx_stream_seen) oa_emit_bytes(o, OA_TRACK, p.part[0], p.len[0]);
+    // The strip grows from now on; the run ends no earlier than the loader does, nor than the margin after the reply.
+    if ((oa_bgx_stream_bins != OA_BGX_BINS && !oa_bgx_emit_overview(o, &p, finish)) || !oa_wait_until(o, finish)) {
+        oa_emit(o, OA_STOPPED, NULL);
+        oa_emit(o, OA_FINISHED, NULL);
+        free(p.buf);
+        oa_bgx_stream_obj = NULL;
+        oa_log("bgx-stopped", path, 0);
+        return 1;
+    }
+    double bpm = (float)p.bpm;
+    if (oa_bgx_stream_seen && p.len[1]) {
+        oa_emit_bytes(o, OA_TRACK, p.part[0], p.len[0]);
+        oa_emit_bytes(o, OA_BEATS, p.part[1], p.len[1]);
+    }
+    oa_emit_bytes(o, OA_TRACK, p.part[0], p.len[0]);
+    oa_emit(o, OA_DONE, &bpm);
+    oa_emit(o, OA_FINISHED, NULL);
+    free(p.buf);
+    oa_bgx_stream_obj = NULL;
+    oa_log("bgx-replayed", path, 0);
+    return 1;
 }
 
 // An uncompressed overview of at most 1 MiB whose header's bin counts match its length.
@@ -5753,6 +7975,18 @@ static int oa_skip_shadow(void *o, const char *why, const char *path) {
     oa_emit(o, OA_FINISHED, NULL);
     oa_log(why, path, 0);
     return 1;
+}
+
+// Emit each overview once. Linked copies use the source's RGB sidecar when
+// present; deriving RGB from the three-band strip changes its colours.
+static void oa_replay_strip(void *o, const struct oa_perf *p, const char *perf, int rekordbox_stream) {
+    oa_emit_bytes(o, OA_OVERVIEW, p->part[2], p->len[2]);
+    char rgb_path[PATH_MAX + 16], *rgb = NULL;
+    uint32_t rgb_len = 0;
+    snprintf(rgb_path, sizeof rgb_path, "%s.rgb", perf);
+    if (!rekordbox_stream) rgb = oa_read_rgb(rgb_path, &rgb_len);
+    oa_emit_bytes(o, OA_OVERVIEW_RGB, rgb ? rgb : p->part[2], rgb ? rgb_len : p->len[2]);
+    free(rgb);
 }
 
 static int oa_replay(void *o, const struct oa_string *s, const uchar *prefs) {
@@ -5810,8 +8044,15 @@ static int oa_replay(void *o, const struct oa_string *s, const uchar *prefs) {
         return 0;
     }
     oa_emit(o, OA_STARTED, NULL);
-    // The streaming request is for Engine's completed download. The shadow
-    // copy has its own loader timing and keeps the existing settle check.
+    // A verified linked copy already has the source's grid and strip. Show
+    // them while the loader runs. It can still reset the tempo, so commit the
+    // grid and signal completion only at the original settle point.
+    int preview = is_shadow && !regrid && !__atomic_load_n((uchar *)o + OA_STOP, __ATOMIC_ACQUIRE);
+    if (preview) {
+        oa_emit_bytes(o, OA_TRACK, p.part[0], p.len[0]);
+        if (p.len[1]) oa_emit_bytes(o, OA_BEATS, p.part[1], p.len[1]);
+        oa_replay_strip(o, &p, perf, 0);
+    }
     int ready = (rekordbox_stream || regrid) ? !__atomic_load_n((uchar *)o + OA_STOP, __ATOMIC_ACQUIRE) : oa_settle(o, p.part[0], p.len[0]);
     if (!ready) {
         oa_emit(o, OA_STOPPED, NULL);
@@ -5823,19 +8064,8 @@ static int oa_replay(void *o, const struct oa_string *s, const uchar *prefs) {
     clock_gettime(CLOCK_MONOTONIC, &t1);
     long waited = (t1.tv_sec - t0.tv_sec) * 1000000L + (t1.tv_nsec - t0.tv_nsec) / 1000;
     oa_emit_bytes(o, OA_TRACK, p.part[0], p.len[0]);
-    if (!prefs[12]) {
-        if (p.len[1]) oa_emit_bytes(o, OA_BEATS, p.part[1], p.len[1]);
-        oa_emit_bytes(o, OA_OVERVIEW, p.part[2], p.len[2]);
-    }
-    // A shadow copy replays the RGB overview the source's Engine built (stream-sync's
-    // <copy>.perf.rgb), so both units draw one picture; the stored 3-band overview drew
-    // the RGB one in other colours (LEFT, 2026-11-20). Without it, as before.
-    char rgb_path[PATH_MAX + 16], *rgb = NULL;
-    uint32_t rgb_len = 0;
-    snprintf(rgb_path, sizeof rgb_path, "%s.rgb", perf);
-    if (!rekordbox_stream) rgb = oa_read_rgb(rgb_path, &rgb_len);
-    oa_emit_bytes(o, OA_OVERVIEW_RGB, rgb ? rgb : p.part[2], rgb ? rgb_len : p.len[2]);
-    free(rgb);
+    if (p.len[1]) oa_emit_bytes(o, OA_BEATS, p.part[1], p.len[1]);
+    if (!preview) oa_replay_strip(o, &p, perf, rekordbox_stream);
     double progress = 1.0, bpm = (float)p.bpm;
     *(float *)((char *)o + OA_PROGRESS) = 1.0f;
     oa_emit(o, OA_PROGRESS_SIG, &progress);
@@ -6055,6 +8285,9 @@ static void oa_process(void *o, const struct oa_string *path, const uchar *prefs
     if (hf_on(HF_GATEWAY) && oa_replay_stream_ov(o, path, prefs)) return;
 #endif
     if (hf_on(HF_RB_BRIDGE) && oa_replay(o, path, prefs)) return;
+    char bgx_path[PATH_MAX];
+    if (path && path->size > 0 && utf16_to_utf8(path->ptr, path->size, bgx_path, sizeof bgx_path) &&
+        !oa_is_shadow_path(bgx_path) && oa_bgx_replay(o, bgx_path, prefs)) return;
     int armed = 0;
     char utf8[PATH_MAX], rpath[PATH_MAX];
     int supported = 0;
@@ -8678,6 +10911,137 @@ static void install_drive_protect_hook(uintptr_t base, size_t page) {
     redirect_function(HF_DRIVE_PROTECT, cb, hook_eject_check_track_on_deck, page);
     __atomic_store_n(&drive_protect_installed, 1, __ATOMIC_RELEASE);
     fprintf(stderr, "engine-ui-hook: drive-protect hooks installed (copy space check, Eject anyway)\n");
+}
+
+/* Recording slow-USB stop/overrun livelock guard (HF_DSP_GUARDS):
+ * Stock RecorderDsp::stopRecording() signals worker->stop_flag and waits in
+ * std::thread::join() BEFORE setting m_state = 1 (Paused). Meanwhile the RT audio
+ * callback RecorderDsp::process() keeps refilling m_ringbuf while m_state == 2,
+ * and RecorderDsp::writeAllAvailable() loops while (m_ringbuf->used > 0) without
+ * checking stop_flag or m_overrun. On a slow FAT USB stick, stopRecording() livelocks
+ * holding RecorderDsp::m_mutex (blocking Stop, Force Eject, and Power Off), and an
+ * overrun after #336 S12's 24 s buffer forces minutes of backlog draining before
+ * emitting onRecorderError(0). Runs strictly on the non-RT writer thread. */
+struct sc_rec_ringbuf {
+    void *data;
+    size_t cap;
+    size_t used;
+    size_t write_pos;
+    size_t read_pos;
+};
+
+#if defined(__aarch64__)
+#define SC_REC_SUBOBJ_DELTA 0x38u
+#define SC_REC_OFF_WORKER   0x40u
+#define SC_REC_OFF_STATE    0x49u
+#define SC_REC_OFF_OVERRUN  0x2c0u
+#define SC_REC_OFF_RINGBUF  0x2c8u
+#else
+#define SC_REC_SUBOBJ_DELTA 0x24u
+#define SC_REC_OFF_WORKER   0x28u
+#define SC_REC_OFF_STATE    0x2du
+#define SC_REC_OFF_OVERRUN  0x18cu
+#define SC_REC_OFF_RINGBUF  0x190u
+#endif
+
+typedef void (*sc_rec_writer_fn_t)(void *subobj);
+typedef _Bool (*sc_rec_wav_write_fn_t)(void *wav, const void *samples, uint32_t count, uint32_t channels);
+
+static sc_rec_writer_fn_t sc_rec_writer_orig;
+static sc_rec_wav_write_fn_t sc_rec_wav_write_orig;
+static uint64_t sc_rec_stop_drain_budget_ns = 5000000000ULL;
+static __thread unsigned char *sc_rec_tls_dsp;
+static __thread uint64_t sc_rec_tls_stop_ns;
+static __thread uint8_t sc_rec_tls_drop_logged;
+
+static uint64_t sc_rec_now_ns(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+static void sc_rec_drop_ringbuf(unsigned char *dsp, const char *reason) {
+    struct sc_rec_ringbuf *rb = NULL;
+    memcpy(&rb, dsp + SC_REC_OFF_RINGBUF, sizeof rb);
+    if (!rb || !rb->cap) return;
+    size_t avail = __atomic_load_n(&rb->used, __ATOMIC_ACQUIRE);
+    if (!avail) return;
+    if (avail > rb->cap) avail = rb->cap;
+    rb->read_pos = (rb->read_pos + avail) % rb->cap;
+    __atomic_fetch_sub(&rb->used, avail, __ATOMIC_ACQ_REL);
+    if (!sc_rec_tls_drop_logged) {
+        sc_rec_tls_drop_logged = 1;
+        fprintf(stderr, "engine-ui-hook: recorder dropped %zu bytes of ring-buffer backlog (%s)\n",
+                avail, reason ? reason : "stall");
+    }
+}
+
+static int sc_rec_check_abort_drain(unsigned char *dsp) {
+    if (!dsp) return 0;
+    if (__atomic_load_n(dsp + SC_REC_OFF_OVERRUN, __ATOMIC_ACQUIRE) != 0) {
+        sc_rec_drop_ringbuf(dsp, "overrun");
+        return 1;
+    }
+    unsigned char *worker = NULL;
+    memcpy(&worker, dsp + SC_REC_OFF_WORKER, sizeof worker);
+    if (!worker || !__atomic_load_n(worker, __ATOMIC_ACQUIRE)) return 0;
+    uint8_t expected = 2;
+    int transitioned = __atomic_compare_exchange_n(dsp + SC_REC_OFF_STATE, &expected, 1, 0,
+                                                   __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    uint64_t now = sc_rec_now_ns();
+    if (!sc_rec_tls_stop_ns) {
+        sc_rec_tls_stop_ns = now ? now : 1;
+        return 0;
+    }
+    if (transitioned) return 0;
+    uint64_t budget = __atomic_load_n(&sc_rec_stop_drain_budget_ns, __ATOMIC_ACQUIRE);
+    if (now >= sc_rec_tls_stop_ns && (now - sc_rec_tls_stop_ns) >= budget) {
+        sc_rec_drop_ringbuf(dsp, "stop-timeout");
+        return 1;
+    }
+    return 0;
+}
+
+static void hook_recorder_writer_loop(void *subobj) {
+    unsigned char *prev_dsp = sc_rec_tls_dsp;
+    uint64_t prev_stop = sc_rec_tls_stop_ns;
+    uint8_t prev_logged = sc_rec_tls_drop_logged;
+    sc_rec_tls_dsp = subobj ? (unsigned char *)subobj - SC_REC_SUBOBJ_DELTA : NULL;
+    sc_rec_tls_stop_ns = 0;
+    sc_rec_tls_drop_logged = 0;
+    sc_rec_writer_orig(subobj);
+    sc_rec_tls_dsp = prev_dsp;
+    sc_rec_tls_stop_ns = prev_stop;
+    sc_rec_tls_drop_logged = prev_logged;
+}
+
+static _Bool hook_wav_write(void *wav, const void *samples, uint32_t count, uint32_t channels) {
+    unsigned char *dsp = sc_rec_tls_dsp;
+    if (dsp && sc_rec_check_abort_drain(dsp)) return 1;
+    _Bool ok = sc_rec_wav_write_orig(wav, samples, count, channels);
+    if (dsp && sc_rec_check_abort_drain(dsp)) return 1;
+    return ok;
+}
+
+static void install_recorder_stop_guard(uintptr_t base, size_t page) {
+    if (!build || !build->recorder_writer_slot || !build->recorder_writer_fn ||
+        !build->recorder_wav_write_fn || !build->recorder_wav_write_prefix_size ||
+        player_board() || !hf_on(HF_DSP_GUARDS))
+        return;
+    uintptr_t *slot = (uintptr_t *)(base + build->recorder_writer_slot);
+    uintptr_t writer_fn = base + build->recorder_writer_fn;
+    uintptr_t wav_fn = base + build->recorder_wav_write_fn;
+    if (*slot != writer_fn) return;
+    if (memcmp((const void *)wav_fn, build->recorder_wav_write_prefix,
+               build->recorder_wav_write_prefix_size) != 0)
+        return;
+    sc_rec_wav_write_fn_t orig_wav = (sc_rec_wav_write_fn_t)function_trampoline(wav_fn, page);
+    if (!orig_wav) return;
+    sc_rec_writer_orig = (sc_rec_writer_fn_t)writer_fn;
+    sc_rec_wav_write_orig = orig_wav;
+    patch_pointer(HF_DSP_GUARDS, slot, (uintptr_t)hook_recorder_writer_loop, page);
+    redirect_function(HF_DSP_GUARDS, wav_fn, hook_wav_write, page);
+    fprintf(stderr, "engine-ui-hook: recorder stop/overrun livelock guard installed\n");
 }
 
 static const char *volatile_path(int dirfd, const char *path, char out[PATH_MAX]) {

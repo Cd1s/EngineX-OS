@@ -100,6 +100,10 @@ type Config struct {
 	SDHighSpeedRunDir string
 	// RekordboxOnDemandSock overrides /run/enginex/rb-ondemand.sock for the hook's local Unix socket ("-" disables).
 	RekordboxOnDemandSock string
+	// AnalyzerSock overrides /run/enginex/analyzer.sock, the single-track analyzer socket of the Engine hook ("-" disables).
+	AnalyzerSock string
+	// AnalyzerRoots adds roots the analyzer socket may read audio from, besides the media root and /data (tests).
+	AnalyzerRoots []string
 	// RBStageRoot overrides /data/enginex/rb-stage for filled.jsonl writes in tests.
 	RBStageRoot string
 	// LinkUUID optionally overrides this unit's Engine Link UUID (/Network/NetworkId) in tests.
@@ -128,11 +132,15 @@ type Server struct {
 	cfg          Config
 	jobs         *Jobs
 	cueWatch     atomic.Pointer[bridge.CueWatcher] // #321: set by WatchCues
+	stemsSrc     stemsSourceCache                  // per-track stem source labels for the deck
 	rbPriorityMu sync.Mutex
 	rbPriority   *bridge.PriorityQueue
 	rbDeckLoaded [5]string // per deck: last prioritized file path
 	rbDeckCue    [5]bool   // per deck: last CUE preview state
 
+	analyzerMu            sync.Mutex
+	analyzer              *analyzerService
+	analyzerDeckLoads     atomic.Int32 // deck loads holding the analysis slot; folder and playlist Analyze pause meanwhile
 	rbOnDemandMu          sync.Mutex
 	rbOnDemand            *bridge.OnDemandBuilder
 	rbOnDemandSrv         *http.Server
@@ -180,7 +188,8 @@ type Server struct {
 	stemsMu       sync.Mutex // streaming-stems.json
 	stemsRoot     string     // under stemsMu: the NAS root whose NAS Stems entries are served (#335)
 	stemsImportMu sync.Mutex // one streamed row at a time is named, recorded and swept
-	serverState              // the WebDAV and NAS servers' connections
+	stemsMgr      stemsManagerState
+	serverState   // the WebDAV and NAS servers' connections
 	// slotUnknown: at start-up nas.json could not be read, or named no server in the
 	// NAS slot, so nothing says which root the slot's saved rows, downloads and Stems
 	// belong to. They are kept as saved and the slot is not served, until a save names
@@ -232,6 +241,8 @@ type Server struct {
 	updateCache updateStatus
 
 	// Owner logins ended in the console; the deck must not restore them.
+	cloudCfgMu          sync.Mutex      // leaf lock: serializes cloud-config.json read/modify/write only
+	cloudCfgGen         uint64          // protected by mu; incremented on cloud config eviction to block stale restores
 	cloudExtras         atomic.Uint32   // immutable per-search enabled, unselected owner drives
 	cloudOwnerClosing   map[string]bool // protected by mu; disk credential is being deleted
 	spotifyOwnerClosing bool
@@ -304,6 +315,7 @@ type Server struct {
 	peerServers          peerServersState
 	peerTrackSem         chan struct{}
 	scopeAtom            atomic.Value
+	libraryAnalysis      *libraryAnalysisManager
 }
 
 func New(cfg Config, jobs *Jobs) *Server {
@@ -332,6 +344,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 		onHookFeaturesChange: cfg.OnHookFeaturesChange,
 		onModsChange:         cfg.OnModsChange,
 	}
+	s.libraryAnalysis = newLibraryAnalysisManager()
 	s.uiEpoch = newUIEpoch()
 	s.initUIRev()
 	// A login copy cut off by a power loss is rolled back before anything reads
@@ -456,8 +469,14 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("POST /api/jobs", s.submit)
 	s.mux.HandleFunc("GET /api/jobs", s.listJobs)
 	s.mux.HandleFunc("GET /api/jobs/{id}/waveform", s.waveform)
+	s.mux.HandleFunc("POST /v1/enginex/library/analyze", s.handleLibraryAnalyze)
+	s.mux.HandleFunc("GET /v1/enginex/library/analyze/{id}", s.handleLibraryAnalyzeStatus)
+	s.mux.HandleFunc("POST /api/library/analyze", s.handleLibraryAnalyze)
+	s.mux.HandleFunc("GET /api/library/analyze/{id}", s.handleLibraryAnalyzeStatus)
 	s.mux.HandleFunc("GET /api/bpm", s.bpmConfigGet)
 	s.mux.HandleFunc("POST /api/bpm", s.bpmConfigPost)
+	s.mux.HandleFunc("GET /api/cloud/config", s.cloudConfigGet)
+	s.mux.HandleFunc("POST /api/cloud/config", s.cloudConfigPost)
 	s.mux.HandleFunc("GET /api/relay", s.relayConfigGet)
 	s.registerAppleMusicHelper(s.mux, "/api/applemusic")
 	s.mux.HandleFunc("GET /m/applemusic/helper-qr", s.appleMusicPhoneHelperQR)
@@ -481,8 +500,13 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("GET /peer/decks/{n}/perf", s.peerPerfGet)
 	s.mux.HandleFunc("GET /peer/decks/{n}/art", s.peerArtGet)
 	s.mux.HandleFunc("GET /peer/decks/{n}/display", s.peerDisplayGet)
+	s.mux.HandleFunc("GET /peer/net/display", s.peerNetDisplayGet)
+	s.mux.HandleFunc("POST /peer/analyzer/track", s.servePeerAnalyzerTrack)
 	s.mux.HandleFunc("POST /api/drop", s.drop)
 	s.mux.HandleFunc("POST /api/relocate", s.relocate)
+	s.mux.HandleFunc("GET /api/stems/files", s.stemsFilesGet)
+	s.mux.HandleFunc("GET /api/stems/requests", s.stemsRequestsGet)
+	s.mux.HandleFunc("POST /api/stems/requests", s.stemsRequestsPost)
 	s.mux.HandleFunc("GET /api/bluetooth", s.handleBluetooth)
 	s.mux.HandleFunc("POST /api/bluetooth", s.handleBluetooth)
 	s.mux.HandleFunc("GET /v1/enginex/bluetooth", s.handleBluetooth)
@@ -497,6 +521,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("GET /v1/enginex/servers/{kind}", s.handleServers)
 	s.mux.HandleFunc("POST /v1/enginex/servers/{kind}", s.handleServers)
 	s.mux.HandleFunc("GET /api/mods", s.handleMods)
+	s.mux.HandleFunc("GET /api/mods/download/{id}", s.downloadCommunityMod)
 	s.mux.HandleFunc("POST /api/mods", s.handleMods)
 	s.mux.HandleFunc("POST /api/mods/upload", s.handleModsUpload)
 	s.mux.HandleFunc("GET /v1/enginex/mods", s.handleMods)
@@ -592,6 +617,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.stemsMu.Unlock()
 	s.tidal = newTidalGateway(s)
 	s.startRekordboxOnDemand()
+	s.startAnalyzerService()
 	s.RegisterTunnelRoutes()
 	// Resume before accepting requests: a delayed resume could see a newly
 	// enabled tunnel and restart it underneath its first Configure call.
@@ -604,7 +630,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 		jobs.netease = s.neteaseFor
 		jobs.neteaseDirect = s.neteaseDirect
 		jobs.spotifySource = s.spotifySource
-		jobs.deezerReady = func() bool { return s.savedDeezerOwner().ARL != "" }
+		jobs.deezerReady = s.deezerARLReady
 		jobs.soundcloud = s.ownerSoundCloud
 		jobs.beatport = s.ownerBeatport
 		jobs.spotify = s.ownerSpotify
@@ -627,6 +653,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 		}
 		jobs.mu.Unlock()
 	}
+	s.startBatchReplay()
 	return s
 }
 
@@ -871,7 +898,12 @@ func (s *Server) tryExport() bool {
 
 // Close releases optional network exports, including active dbserver clients.
 func (s *Server) Close() {
-	s.closeOnce.Do(func() { close(s.closed) })
+	s.closeOnce.Do(func() {
+		// Admission closes first: anything that can see s.closed must also find the shadow gate shut.
+		s.shadow.beginCopyWorkersClose()
+		close(s.closed)
+		s.shadow.stopCopyWorkers()
+	})
 	s.historyMu.Lock()
 	if !s.historyClosed {
 		s.historyClosed = true
@@ -914,6 +946,7 @@ func (s *Server) Close() {
 	}
 	if s.tidal != nil {
 		s.tidal.saveTracks() // the IDs Engine still lists, for the next run (#73)
+		s.tidal.closeIdleConnections()
 	}
 	if s.prolinkExport != nil {
 		s.prolinkExport.Close()
@@ -928,7 +961,11 @@ func (s *Server) Close() {
 	s.stopHTTPS(true)
 	s.httpsWG.Wait()
 	s.stopRekordboxOnDemand()
+	s.stopAnalyzerService()
 	s.stopStreamOverview()
+	if s.libraryAnalysis != nil {
+		s.libraryAnalysis.close()
+	}
 	s.offline.wait()
 }
 

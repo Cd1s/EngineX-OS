@@ -21,8 +21,10 @@ type Audio struct {
 	SampleRate    int
 	Channels      int
 	BitsPerSample int
-	// Format is "wav", "flac", "mp3", or "ogg".
-	Format  string
+	// Format is "wav", "flac", "mp3", "ogg", or what a decoder helper reports ("aac", "alac", ...).
+	Format string
+	// Decoder is "avdec" or "ffmpeg" when libav decoded the file, and "" for the Go decoders.
+	Decoder string
 	Samples []float32
 }
 
@@ -67,6 +69,7 @@ const (
 	sniffMP4
 	sniffADTS
 	sniffMP3Sync
+	sniffAIFF
 )
 
 func sniffHead(head []byte) sniffKind {
@@ -77,6 +80,8 @@ func sniffHead(head []byte) sniffKind {
 		return sniffFLAC
 	case len(head) >= 4 && string(head[0:4]) == "OggS":
 		return sniffOgg
+	case len(head) >= 12 && string(head[0:4]) == "FORM" && (string(head[8:12]) == "AIFF" || string(head[8:12]) == "AIFC"):
+		return sniffAIFF
 	case len(head) >= 12 && string(head[4:8]) == "ftyp":
 		return sniffMP4
 	case len(head) >= 2 && head[0] == 0xFF && head[1]&0xF6 == 0xF0:
@@ -147,11 +152,16 @@ func decodeFile(path string, ticker Ticker) (audio *Audio, err error) {
 	case sniffFLAC:
 		return DecodeFLAC(br)
 	case sniffOgg:
+		if !oggIsVorbis(br) {
+			// Opus: only the helper reads it, as in DecodeLocalFile (#11: "no decoder here", not a read failure).
+			return nil, fmt.Errorf("%w: Ogg audio that is not Vorbis (Opus)", ErrUnsupportedAudio)
+		}
 		return decodeOggVorbis(br, ticker, MaxDecodedSamples)
 	case sniffMP3Sync:
 		return DecodeMP3(br)
 	}
-	return nil, fmt.Errorf("analyzer: unsupported audio format: %s", path)
+	// Same text as before; wrapped so callers can tell "no decoder here" from a read failure (#11).
+	return nil, fmt.Errorf("%w: %s", ErrUnsupportedAudio, path)
 }
 
 // WAVE 格式码。

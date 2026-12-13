@@ -21,6 +21,11 @@ type Options struct {
 	// MinSharpness is the folded-onset peak/mean ratio needed to apply fine alignment (default 2).
 	MinSharpness float64
 	Tick         func() error
+	// Ticker is the caller's worker ticker (normally a *resourceguard.Throttle). AnalyzeFile hands it
+	// to the decoder as is, so a ticker with a Context() lets helper reads stop at its deadline the
+	// same way as on the main analysis path; a bare Tick only reaches the decoder's polling
+	// fallback. When Tick is nil, AnalyzeFile uses Ticker.Tick for the analyzer as well.
+	Ticker analyzer.Ticker
 	// DSP is a grid from a DSP analyzer (Refine passes the current analyzer's). With it the engine works
 	// as AI + DSP: the DSP grid is kept unless the network's own grid is better supported by the network's
 	// beat activation by NetMargin; the network then sets the bar phase (downbeats), checks the tempo
@@ -30,6 +35,14 @@ type Options struct {
 	NetMargin float64
 	// BarMin: downbeat-activation margin needed to re-number the bars (default 0.05).
 	BarMin float64
+	// NoOnset skips the 200-fps spectral-flux onset stream (faster on low-spec CPUs; default false).
+	NoOnset bool
+	// AlignEngine applies verified AudioTimeline Engine 5.3/5.4 sample-origin offset in AnalyzeFile.
+	AlignEngine bool
+	// ChunkFrames / HaloFrames / Workers tune overlap-save streaming inference (0 = defaults 8192/512/1).
+	ChunkFrames int
+	HaloFrames  int
+	Workers     int
 }
 
 // Result is a full engine run.
@@ -43,10 +56,17 @@ type Result struct {
 	Rebarred bool
 	// OctaveFixed: the network's grid was at half tempo and the onset envelope showed attacks on every
 	// half beat, so the tempo was doubled.
-	OctaveFixed bool
-	Align       AlignResult
-	Frames      int
-	Timing      Timing
+	OctaveFixed     bool
+	Align           AlignResult
+	Frames          int
+	Duration        float64
+	SampleRate      int
+	Meter           int
+	BarAbstain      bool
+	Decoder         string
+	Timeline        TimelineInfo
+	TimelineApplied bool
+	Timing          Timing
 }
 
 // Timing records wall time per stage.
@@ -65,6 +85,25 @@ func Analyze(samples []float32, sr int, opt Options) (*Result, error) {
 		if m, err = DefaultModel(); err != nil {
 			return nil, err
 		}
+	}
+	// BeatGridX BGXW models use the O(1)-RAM NEON streaming pipeline + Solver v1.3 directly.
+	if m.bgxw != nil && m.bgxw.inner != nil {
+		opt.Model = m
+		sa, err := NewStreamAnalyzer(sr, opt)
+		if err != nil {
+			return nil, err
+		}
+		const step = 32768
+		for off := 0; off < len(samples); off += step {
+			end := off + step
+			if end > len(samples) {
+				end = len(samples)
+			}
+			if err := sa.Push(samples[off:end]); err != nil {
+				return nil, err
+			}
+		}
+		return sa.Finish()
 	}
 	tick := opt.Tick
 	if tick == nil {

@@ -6,7 +6,10 @@ After=local-fs.target enginex-prepare.service
 Type=oneshot
 ExecStart=/usr/local/bin/enginex-perf-tune
 CPUAffinity=3
-Nice=10
+# Background tuning: Engine gets the CPU and eMMC first while it starts (priority only; no ordering change).
+Nice=15
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
 
 [Install]
 WantedBy=multi-user.target

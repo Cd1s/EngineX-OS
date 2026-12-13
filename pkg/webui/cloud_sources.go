@@ -31,7 +31,194 @@ func (s *Server) newCloud(name string, guest bool) (providers.Provider, error) {
 	if !guest && s.cfg.StateDir != "" {
 		path = filepath.Join(s.cfg.StateDir, name+"-owner.json")
 	}
-	return providers.NewCloud(name, path, transport)
+	return providers.NewCloudWithConfig(name, path, s.loadCloudAppConfig(), transport)
+}
+
+func (s *Server) cloudConfigPath() string {
+	if s.cfg.StateDir == "" {
+		return ""
+	}
+	return filepath.Join(s.cfg.StateDir, "cloud-config.json")
+}
+
+func (s *Server) loadCloudAppConfig() providers.CloudAppConfig {
+	s.cloudCfgMu.Lock()
+	defer s.cloudCfgMu.Unlock()
+	cfg, err := providers.LoadCloudAppConfig(s.cloudConfigPath())
+	if err != nil {
+		return providers.CloudAppConfig{}
+	}
+	return cfg
+}
+
+// cloudConfigStatus reports effective OAuth readiness and non-secret values.
+// googleDriveClientSecret is write-only and is never echoed in responses.
+type cloudConfigStatus struct {
+	OneDriveConfigured     bool   `json:"onedriveConfigured"`
+	OneDriveClientID       string `json:"onedriveClientId"`
+	OneDriveFromEnv        bool   `json:"onedriveFromEnv,omitempty"`
+	GoogleDriveConfigured  bool   `json:"googleDriveConfigured"`
+	GoogleDriveClientID    string `json:"googleDriveClientId"`
+	GoogleDriveSecretSet   bool   `json:"googleDriveSecretSet"`
+	GoogleDriveRedirectURI string `json:"googleDriveRedirectUri"`
+	GoogleDriveFromEnv     bool   `json:"googleDriveFromEnv,omitempty"`
+}
+
+func (s *Server) cloudConfigView() cloudConfigStatus {
+	persisted := s.loadCloudAppConfig()
+	effective := providers.ResolvedCloudAppConfig(persisted)
+	return cloudConfigStatus{
+		OneDriveConfigured:     providers.CloudConfiguredWith(providers.OneDrive, persisted),
+		OneDriveClientID:       effective.OneDriveClientID,
+		OneDriveFromEnv:        strings.TrimSpace(os.Getenv("ENGINEX_ONEDRIVE_CLIENT_ID")) != "",
+		GoogleDriveConfigured:  providers.CloudConfiguredWith(providers.GoogleDrive, persisted),
+		GoogleDriveClientID:    effective.GoogleDriveClientID,
+		GoogleDriveSecretSet:   effective.GoogleDriveClientSecret != "",
+		GoogleDriveRedirectURI: effective.GoogleDriveRedirectURI,
+		GoogleDriveFromEnv:     strings.TrimSpace(os.Getenv("ENGINEX_GOOGLEDRIVE_CLIENT_ID")) != "" || strings.TrimSpace(os.Getenv("ENGINEX_GOOGLEDRIVE_CLIENT_SECRET")) != "" || strings.TrimSpace(os.Getenv("ENGINEX_GOOGLEDRIVE_REDIRECT_URI")) != "",
+	}
+}
+
+func (s *Server) cloudConfigGet(w http.ResponseWriter, r *http.Request) {
+	respond(w, s.cloudConfigView())
+}
+
+type cloudConfigInput struct {
+	OneDriveClientID        *string `json:"onedriveClientId,omitempty"`
+	GoogleDriveClientID     *string `json:"googleDriveClientId,omitempty"`
+	GoogleDriveClientSecret *string `json:"googleDriveClientSecret,omitempty"`
+	GoogleDriveRedirectURI  *string `json:"googleDriveRedirectUri,omitempty"`
+	ClearOneDrive           bool    `json:"clearOneDrive,omitempty"`
+	ClearGoogleDrive        bool    `json:"clearGoogleDrive,omitempty"`
+	ClearGoogleDriveSecret  bool    `json:"clearGoogleDriveSecret,omitempty"`
+}
+
+func (s *Server) cloudConfigPost(w http.ResponseWriter, r *http.Request) {
+	var in cloudConfigInput
+	if !input(w, r, &in) {
+		return
+	}
+	path := s.cloudConfigPath()
+	if path == "" {
+		fail(w, http.StatusServiceUnavailable, errors.New("cloud: state directory unavailable"))
+		return
+	}
+	var oneID, gID, gSecret, gRedirect string
+	if in.OneDriveClientID != nil {
+		oneID = strings.TrimSpace(*in.OneDriveClientID)
+		if !providers.ValidCloudField(oneID) {
+			fail(w, http.StatusBadRequest, errors.New("cloud: invalid OneDrive client ID"))
+			return
+		}
+	}
+	if in.GoogleDriveClientID != nil {
+		gID = strings.TrimSpace(*in.GoogleDriveClientID)
+		if !providers.ValidCloudField(gID) {
+			fail(w, http.StatusBadRequest, errors.New("cloud: invalid Google Drive client ID"))
+			return
+		}
+	}
+	if in.GoogleDriveClientSecret != nil {
+		gSecret = strings.TrimSpace(*in.GoogleDriveClientSecret)
+		if !providers.ValidCloudField(gSecret) {
+			fail(w, http.StatusBadRequest, errors.New("cloud: invalid Google Drive client secret"))
+			return
+		}
+	}
+	if in.GoogleDriveRedirectURI != nil {
+		gRedirect = strings.TrimSpace(*in.GoogleDriveRedirectURI)
+		if gRedirect != "" && !providers.ValidGoogleDriveRedirectURI(gRedirect) {
+			fail(w, http.StatusBadRequest, errors.New("cloud: googleDriveRedirectUri must be an exact https://<host>/oauth/google/callback URL"))
+			return
+		}
+	}
+
+	endMut := s.beginUIMutation()
+	committed := false
+	defer func() { endMut(committed) }()
+
+	s.cloudCfgMu.Lock()
+	prev, _ := providers.LoadCloudAppConfig(path)
+	prevEff := providers.ResolvedCloudAppConfig(prev)
+	next := prev
+
+	if in.ClearOneDrive {
+		next.OneDriveClientID = ""
+	} else if in.OneDriveClientID != nil {
+		next.OneDriveClientID = oneID
+	}
+
+	if in.ClearGoogleDrive {
+		next.GoogleDriveClientID = ""
+		next.GoogleDriveClientSecret = ""
+		next.GoogleDriveRedirectURI = ""
+	} else {
+		clientIDChanged := false
+		if in.GoogleDriveClientID != nil {
+			clientIDChanged = prev.GoogleDriveClientID != "" && gID != prev.GoogleDriveClientID
+			next.GoogleDriveClientID = gID
+		}
+		if in.GoogleDriveRedirectURI != nil {
+			next.GoogleDriveRedirectURI = gRedirect
+		}
+		switch {
+		case in.ClearGoogleDriveSecret:
+			next.GoogleDriveClientSecret = ""
+		case in.GoogleDriveClientSecret != nil && gSecret != "":
+			next.GoogleDriveClientSecret = gSecret
+		case in.GoogleDriveClientID != nil && gID == "":
+			next.GoogleDriveClientSecret = ""
+		case clientIDChanged:
+			next.GoogleDriveClientSecret = ""
+		}
+	}
+
+	var saveErr error
+	if next == (providers.CloudAppConfig{}) {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			saveErr = err
+		}
+	} else {
+		saveErr = providers.SaveCloudAppConfig(path, next)
+	}
+	nextEff := providers.ResolvedCloudAppConfig(next)
+	s.cloudCfgMu.Unlock()
+
+	if saveErr != nil {
+		fail(w, http.StatusInternalServerError, errors.New("cloud: could not save configuration"))
+		return
+	}
+
+	oneChanged := prevEff.OneDriveClientID != nextEff.OneDriveClientID
+	googleChanged := prevEff.GoogleDriveClientID != nextEff.GoogleDriveClientID ||
+		prevEff.GoogleDriveClientSecret != nextEff.GoogleDriveClientSecret ||
+		prevEff.GoogleDriveRedirectURI != nextEff.GoogleDriveRedirectURI
+	if oneChanged || googleChanged {
+		s.evictCloudSessions(oneChanged, googleChanged)
+	}
+	committed = true
+	endMut(true)
+	s.cloudConfigGet(w, r)
+}
+
+func (s *Server) evictCloudSessions(oneDrive, googleDrive bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cloudCfgGen++
+	drop := func(kind string) {
+		for id, v := range s.sessions {
+			if v.Provider == kind {
+				delete(s.sessions, id)
+			}
+		}
+		delete(s.logins, kind)
+	}
+	if oneDrive {
+		drop(providers.OneDrive)
+	}
+	if googleDrive {
+		drop(providers.GoogleDrive)
+	}
 }
 
 // A saved owner's token is never a fallback for a missing or expired guest.
@@ -314,8 +501,11 @@ func cloudLinkedPage(w http.ResponseWriter, r *http.Request) {
 // Existing provider cache keys are unchanged. A re-login to a different cloud
 // account cannot return playlist titles, searches, or IDs from the previous one.
 func cloudCacheSession(session string, p any) string {
-	if c, ok := p.(*providers.Cloud); ok {
-		return session + "@" + c.CacheNamespace()
+	switch v := p.(type) {
+	case *providers.Cloud:
+		return session + "@" + v.CacheNamespace()
+	case *providers.Deezer:
+		return session + "@" + v.CacheNamespace()
 	}
 	return session
 }

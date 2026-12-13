@@ -24,7 +24,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 DEST = ROOT / "docs/mods"
 SRC = DEST / "src"
-DATE = "2026-12-08"
+DATE = "2026-12-13"
 LEGACY_COMMENT_DATE = "2026-11-08"
 
 
@@ -93,15 +93,16 @@ MODS = [
          description=tri("通过状态栏 TimeIndicator.qml 叠加层与轻量级 loopback Go helper（读取 /proc/stat 与 /proc/meminfo），在顶部时间旁每 2 秒刷新显示 CPU 与内存占用百分比。未启用或 helper 未运行时自动隐藏，不影响原生时钟显示。", "透過狀態列 TimeIndicator.qml 疊加層與輕量級 loopback Go helper（讀取 /proc/stat 與 /proc/meminfo），於頂部時間旁每 2 秒重新整理顯示 CPU 與記憶體佔用百分比。未啟用或 helper 未執行時自動隱藏，不影響原生時鐘顯示。", "Overlays TimeIndicator.qml in the top status bar and pairs it with a lightweight loopback Go helper reading /proc/stat and /proc/meminfo to display live CPU and RAM usage next to the clock every 2 seconds. Automatically hides the load readout if the helper is not running."),
          initialComments=[comment("Djpd66", "display CPU and RAM load at the top, next to the time", 296, "", "2026-11-17")],
          ),
-    dict(id="usb-4ch-mixer", version="1.0.0", category="audio", issueNumber=381,
+    dict(id="usb-4ch-mixer", version="1.1.0", category="audio", issueNumber=381,
          author="EngineX Official", tags=["USB Audio", "DJM-450", "8ch", "24-bit", "Dual Layer"],
          name=tri("USB 四轨混音输出 (DJM-450)", "USB 四軌混音輸出 (DJM-450)", "USB 4-Channel Mixer (DJM-450)"),
-         summary=tri("导出 SC5000 双层独立立体声，经单 USB 主机向 DJM-450 背部 USB-B 输出 8 声道 48 kHz 24-bit PCM，并附独立 EXQM 节拍元数据通道。", "匯出 SC5000 雙層獨立立體聲，經單 USB 主機向 DJM-450 背部 USB-B 輸出 8 聲道 48 kHz 24-bit PCM，並附獨立 EXQM 節拍中繼資料通道。", "Export dual-layer SC5000 stereo pairs over a single USB host as one 8-channel 48 kHz S24_3LE stream to DJM-450 rear USB-B, with a separate EXQM beat metadata control path."),
-         description=tri("面向 MixerX-450（Pioneer DJM-450 USB 4-track 模式 102）的可选官方静态 Go helper（armhf + arm64，无需外部工具）：以 Left A (CH1)、Right A (CH2)、Left B (CH3/AUX)、Right B (CH4/MIC) 顺序直推 8 声道 48 kHz packed 24-bit（S24_3LE）流到 DJM-450 背部 USB-B。本机双层经无锁共享内存 4ch tap 低延迟采集，右机输入支持外接 USB 采集卡（零网线 PCM）、同款 Mod 局域网对端（零额外硬件）及单机模式；内置 4 组不同频率（440/554/659/880 Hz）测试音一键验证声道映射，并提供独立 EXQM v1 节拍元数据发布通道（250 ms 过期 / 500 ms 自动解除武装，不触碰 PCM 音频线程）。", "面向 MixerX-450（Pioneer DJM-450 USB 4-track 模式 102）的可選官方靜態 Go helper（armhf + arm64，無須外部工具）：依 Left A (CH1)、Right A (CH2)、Left B (CH3/AUX)、Right B (CH4/MIC) 順序直推 8 聲道 48 kHz packed 24-bit（S24_3LE）流至 DJM-450 背部 USB-B。本機雙層經無鎖共享記憶體 4ch tap 低延遲擷取，右機輸入支援外接 USB 擷取卡（零網線 PCM）、同款 Mod 區網對端（零額外硬體）及單機模式；內建 4 組不同頻率（440/554/659/880 Hz）測試音一鍵驗證聲道映射，並提供獨立 EXQM v1 節拍中繼資料發布通道（250 ms 過期 / 500 ms 自動解除武裝，不觸碰 PCM 音訊執行緒）。", "Optional official static Go helper (armhf + arm64, zero external binaries) for MixerX-450 (Pioneer DJM-450 USB 4-track mode 102): streams one 8-channel 48 kHz packed 24-bit (S24_3LE) PCM stream to DJM-450 rear USB-B in Left A (CH1), Right A (CH2), Left B (CH3/AUX), Right B (CH4/MIC) order. Captures local Layer A + Layer B via lock-free 4ch SHM tap, supports Right deck via USB capture (zero LAN PCM), LAN peer (zero extra hardware), or single-deck mode, includes 4 distinct test tones (440/554/659/880 Hz) for channel verification, and publishes beat metadata on a separate EXQM v1 control path (250 ms stale / 500 ms auto-disarm, fully isolated from the PCM audio thread)."),
+         summary=tri("自动识别 DJM-450 插在左机或右机，导出双 SC5000 四层独立立体声（8 声道 48 kHz 24-bit PCM）并附独立 EXQM 节拍元数据通道。", "自動辨識 DJM-450 插在左機或右機，匯出雙 SC5000 四層獨立立體聲（8 聲道 48 kHz 24-bit PCM）並附獨立 EXQM 節拍中繼資料通道。", "Auto-detects DJM-450 on either Left or Right SC5000 and exports dual-deck 4-layer audio as an 8-channel 48 kHz S24_3LE stream to DJM-450 rear USB-B, with a separate EXQM beat metadata control path."),
+         description=tri("面向 MixerX-450（Pioneer DJM-450 USB 4-track 模式 102）的可选官方静态 Go helper（armhf + arm64，无需外部工具）：默认 Auto 模式自动检测 DJM-450 插在左机还是右机并自动协商对端局域网音频，始终保持 Left A (CH1)、Right A (CH2)、Left B (CH3/AUX)、Right B (CH4/MIC) 固定 8 声道 48 kHz packed 24-bit（S24_3LE）顺序输出；也支持手动指定 Host/Sender、外接 USB 采集卡（零网线 PCM）及单机模式；内置 4 组不同频率（440/554/659/880 Hz）测试音与独立 EXQM v1 节拍元数据通道（250 ms 过期 / 500 ms 自动解除武装，不触碰 PCM 音频线程）。", "面向 MixerX-450（Pioneer DJM-450 USB 4-track 模式 102）的可選官方靜態 Go helper（armhf + arm64，無須外部工具）：預設 Auto 模式自動偵測 DJM-450 插在左機還是右機並自動協商對端區網音訊，始終維持 Left A (CH1)、Right A (CH2)、Left B (CH3/AUX)、Right B (CH4/MIC) 固定 8 聲道 48 kHz packed 24-bit（S24_3LE）順序輸出；亦支援手動指定 Host/Sender、外接 USB 擷取卡（零網線 PCM）及單機模式；內建 4 組不同頻率（440/554/659/880 Hz）測試音與獨立 EXQM v1 節拍中繼資料通道（250 ms 過期 / 500 ms 自動解除武裝，不觸碰 PCM 音訊執行緒）。", "Optional official static Go helper (armhf + arm64, zero external binaries) for MixerX-450 (Pioneer DJM-450 USB 4-track mode 102): Auto mode detects whether DJM-450 rear USB-B is plugged into the Left or Right SC5000 and negotiates the peer audio sender over LAN while preserving exact Left A (CH1), Right A (CH2), Left B (CH3/AUX), Right B (CH4/MIC) 8-channel 48 kHz packed 24-bit (S24_3LE) order. Also supports explicit Left/Right Host, external USB capture (zero LAN PCM), single-deck mode, 4 distinct test tones (440/554/659/880 Hz), and an isolated EXQM v1 beat metadata control path (250 ms stale / 500 ms auto-disarm)."),
          initialComments=[],
          ),
     # Community Mod: the author's mod.json and QML are packaged unchanged (no helper, no script).
     dict(id="settings-polish", version="1.0.0", category="ui", issueNumber=219, community=True,
+         compatibility="EngineX OS 5.3.0.4",
          author="JaviLabarumDJ", tags=["Settings", "Layout", "QML", "Style"],
          name=tri("设置界面美化", "設定介面美化", "Settings Polish"),
          summary=tri("更清爽的设置与布局页面：分段式选项、对齐的标题、圆角按钮。", "更清爽的設定與版面頁面：分段式選項、對齊的標題、圓角按鈕。", "Cleaner Settings and Layout screens: segmented options, aligned headlines, rounded buttons."),
@@ -109,6 +110,7 @@ MODS = [
          initialComments=[],
          ),
     dict(id="prime4-steady-leds", version="0.1.0", category="interface", issueNumber=414, community=True,
+         compatibility="Engine OS 5.3.0", supportedBoards=["jc11"],
          author="Sebluu", tags=["PRIME 4", "JC11", "LED", "QML", "Experimental"],
          name=tri("PRIME 4 常亮 LED", "PRIME 4 恆亮 LED", "PRIME 4 Steady LEDs"),
          summary=tri("实验性初代 PRIME 4 / JC11 Mod：DJ-FX/Sweep-FX LED 常亮，PLAY 仅播放时点亮。", "實驗性初代 PRIME 4 / JC11 Mod：DJ-FX/Sweep-FX LED 恆亮，PLAY 僅播放時點亮。", "Experimental original PRIME 4 / JC11 Mod: steady DJ-FX/Sweep-FX LEDs; PLAY on only while playing."),
@@ -116,6 +118,7 @@ MODS = [
          initialComments=[],
          ),
     dict(id="splash-manager", version="1.0.3", category="ui", issueNumber=170, community=True,
+         compatibility="EngineX OS 5.4.0.3",
          standalone_go="splash-server", license="MIT",
          author="DJ MR. BROWN (@Frequenzbetrieb)",
          tags=["Splash", "Boot Screen", "PNG", "Web UI", "16:9", "Portrait"],
@@ -125,6 +128,22 @@ MODS = [
          initialComments=[comment("Frequenzbetrieb", "Splash Manager for EngineX OS (#170)", 170, "", "2026-12-08")],
          ),
 ]
+
+# Preserve the reviewed upstream archive exactly, including the author's checksum.
+THEME = dict(
+    id="xdj-az-ui-theme", version="2.0.1", category="ui", issueNumber=457,
+    author="dinjay732-source", official=False, license="MIT", runtimeStatus="declarative-qml",
+    name=tri("XDJ-AZ 界面主题", "XDJ-AZ 介面主題", "XDJ-AZ UI theme"),
+    summary=tri("快速载入、歌单分层浏览与蓝色波形。", "快速載入、歌單分層瀏覽與藍色波形。",
+                "Quick load, nested playlist browsing and blue waveforms."),
+    description=tri("作者标明支持 EngineX OS 5.4.0.2。尚未验证 5.4.0.3。",
+                    "作者標明支援 EngineX OS 5.4.0.2。尚未驗證 5.4.0.3。",
+                    "The author lists EngineX OS 5.4.0.2. Compatibility with 5.4.0.3 is unverified."),
+    models="PRIME 4 G2 · PRIME 4 · PRIME 4+", supportedBoards=["jp24", "jc11", "jc11s"],
+    compatibility="EngineX OS 5.4.0.2", hardwareValidation="not-tested",
+    sourceUrl="https://github.com/dinjay732-source/PRIME4-G2-XDJ-AZ-UI/releases/tag/v2.0.1",
+    downloadUrl="mods/packages/xdj-az-ui-theme-2.0.1.tar.gz", size=139247,
+    sha256="9f4e887ebb272e6ac186e96c457a8776feae7b64c589778e2ef6df65b0c4fc76")
 
 
 def json_bytes(value):
@@ -296,13 +315,17 @@ def main():
         entry = dict({k: v for k, v in mod.items() if k not in ("community", "standalone_go", "license")},
                      official=not community, downloadUrl=f"mods/packages/{path.name}",
                      sha256=hashlib.sha256(blob).hexdigest(), size=len(blob),
-                     models="All 16 Models", hardwareValidation="not-tested", stars=0, downloads=0,
+                     models="PRIME 4 (JC11)" if mod["id"] == "prime4-steady-leds" else "All 16 Models",
+                     hardwareValidation="not-tested", stars=0, downloads=0,
                      license=mod.get("license", "GPL-3.0-or-later" if not community else "Community"),
                      sourceUrl="https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src" + (f"/{mod['id']}" if community else ""),
                      runtimeStatus=runtime_status,
                      **({} if (community and not has_standalone) or mod["id"] == "tailscale-remote" else dict(helperArch=["armv7", "arm64"], requiresPython=False)))
         registry["mods"].append(entry)
         print(f'{mod["id"]}: {len(files)} files, {len(blob)} bytes, sha256={entry["sha256"]}')
+    theme = (DEST.parent / THEME["downloadUrl"]).read_bytes()
+    assert hashlib.sha256(theme).hexdigest() == THEME["sha256"] and len(theme) == THEME["size"]
+    registry["mods"].append(THEME)
     data = json_bytes(registry)
     if args.check:
         assert (DEST / "registry.json").read_bytes() == data, "stale registry"

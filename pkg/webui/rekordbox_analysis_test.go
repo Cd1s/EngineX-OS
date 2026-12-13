@@ -557,16 +557,19 @@ func TestCDJMediaListsAndLoadsWithItsAnalysis(t *testing.T) {
 	if !strings.Contains(strings.Join(ui.Sources, ","), rekordboxScope) || ui.RekordboxName != "CDJ-3000" {
 		t.Fatalf("source for the CDJ's media: %+v", ui)
 	}
-	var lists tidalList
-	tidalGet(t, e.base, "/v1/users/1/playlists", 200, &lists)
-	var got []string
-	for _, raw := range lists.Items {
-		var p tidalPlaylist
-		json.Unmarshal(raw, &p)
-		got = append(got, p.Title)
-	}
-	if !strings.Contains(strings.Join(got, "|"), "CDJ-3000 #2 USB / Tracks|CDJ-3000 #2 USB / Folder / Nested / 同名") {
+	// The medium shows its top level next to its name, and its folders open one at a time.
+	if got := e.playlistTitles(t); !strings.Contains(strings.Join(got, "|"), "CDJ-3000 #2 USB / Tracks|▸ CDJ-3000 #2 USB / Folder") {
 		t.Fatalf("lists: %v", got)
+	}
+	e.open(t, "▸ CDJ-3000 #2 USB / Folder")
+	e.open(t, "▸ Nested")
+	if got := e.playlistTitles(t); strings.Join(got, "|") != "← Back|同名" {
+		t.Fatalf("inside the folders: %v", got)
+	}
+	e.open(t, "← Back")
+	e.open(t, "← Back")
+	if got := e.playlistTitles(t); !strings.Contains(strings.Join(got, "|"), "CDJ-3000 #2 USB / Tracks") {
+		t.Fatalf("back at the top: %v", got)
 	}
 	// The fixture's CDJ analysed only its WAV; its FLAC gets the same analysis files.
 	key := rbxMediaKey("127.63.0.7", 3)

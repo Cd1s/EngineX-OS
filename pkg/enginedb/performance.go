@@ -139,6 +139,216 @@ func exactBeatPositions(beats []rekordbox.Beat, sampleRate, offsetSamples float6
 	return positions
 }
 
+type beatRun struct {
+	a, z int
+	b, c float64
+}
+
+// chebLine returns the exact minimax (L_infinity) line c+(i-a)*b over y[a:z],
+// together with its maximum absolute residual, in O(z-a) time using the upper
+// and lower convex hulls of the x-sorted points (i-a, y[i]).
+func chebLine(y []float64, a, z int) (b, c, dev float64) {
+	return chebLineScratch(y, a, z, nil, nil)
+}
+
+func chebLineScratch(y []float64, a, z int, lower, upper []int) (b, c, dev float64) {
+	m := z - a
+	switch m {
+	case 0:
+		return 0, y[a], 0
+	case 1:
+		return y[a+1] - y[a], y[a], 0
+	case 2:
+		b = 0.5 * (y[a+2] - y[a])
+		v0 := 0.0
+		v1 := (y[a+1] - y[a]) - b
+		mn, mx := v0, v1
+		if mn > mx {
+			mn, mx = mx, mn
+		}
+		return b, y[a] + 0.5*(mn+mx), 0.5 * (mx - mn)
+	}
+	// Detrend by the endpoint chord y[a] + (i-a)*baseSlope so all hull coordinates
+	// stay O(jitter) and avoid float64 cancellation on long/high-sample-rate tracks.
+	y0 := y[a]
+	baseSlope := (y[z] - y0) / float64(m)
+	dy := func(i int) float64 {
+		return (y[i] - y0) - float64(i-a)*baseSlope
+	}
+	lower = lower[:0]
+	upper = upper[:0]
+	for i := a; i <= z; i++ {
+		yi := dy(i)
+		for len(lower) >= 2 {
+			p, q := lower[len(lower)-2], lower[len(lower)-1]
+			yp, yq := dy(p), dy(q)
+			if float64(q-p)*(yi-yp)-(yq-yp)*float64(i-p) <= 0 {
+				lower = lower[:len(lower)-1]
+			} else {
+				break
+			}
+		}
+		lower = append(lower, i)
+		for len(upper) >= 2 {
+			p, q := upper[len(upper)-2], upper[len(upper)-1]
+			yp, yq := dy(p), dy(q)
+			if float64(q-p)*(yi-yp)-(yq-yp)*float64(i-p) >= 0 {
+				upper = upper[:len(upper)-1]
+			} else {
+				break
+			}
+		}
+		upper = append(upper, i)
+	}
+	// Sweep candidate slope adjustments in ascending order: lower hull edges
+	// forward and upper hull edges backward both have monotonically increasing slopes.
+	iL, iU := 0, len(upper)-1
+	bestSpan := math.Inf(1)
+	bestDB := 0.0
+	for iL < len(lower)-1 || iU > 0 {
+		sL := math.Inf(1)
+		if iL < len(lower)-1 {
+			sL = (dy(lower[iL+1]) - dy(lower[iL])) / float64(lower[iL+1]-lower[iL])
+		}
+		sU := math.Inf(1)
+		if iU > 0 {
+			sU = (dy(upper[iU]) - dy(upper[iU-1])) / float64(upper[iU]-upper[iU-1])
+		}
+		slope := sL
+		if sU < slope {
+			slope = sU
+		}
+		ui, li := upper[iU], lower[iL]
+		sp := (dy(ui) - float64(ui-a)*slope) - (dy(li) - float64(li-a)*slope)
+		if sp < bestSpan {
+			bestSpan = sp
+			bestDB = slope
+		}
+		if sL <= sU {
+			iL++
+		}
+		if sU <= sL {
+			iU--
+		}
+	}
+	mn, mx := math.Inf(1), math.Inf(-1)
+	for i := a; i <= z; i++ {
+		v := dy(i) - float64(i-a)*bestDB
+		if v < mn {
+			mn = v
+		}
+		if v > mx {
+			mx = v
+		}
+	}
+	return baseSlope + bestDB, y0 + 0.5*(mn+mx), 0.5 * (mx - mn)
+}
+
+// pqt2StraightRuns greedily partitions a fine-resolution grid into the
+// longest Chebyshev straight runs accepted by tol samples. It uses a galloping
+// probe (step = 2, 4, 8, ...) from each run start so short jittered runs stay
+// near-linear instead of degrading to O(n^2) bisection from len(y)-1.
+func pqt2StraightRuns(y []float64, tol float64) []beatRun {
+	if len(y) < 2 {
+		return nil
+	}
+	last := len(y) - 1
+	runs := make([]beatRun, 0, len(y)/2)
+	lower := make([]int, 0, len(y))
+	upper := make([]int, 0, len(y))
+	for a := 0; a < last; {
+		z := a + 1
+		if z < last {
+			hi := last
+			for step := 2; ; step *= 2 {
+				p := a + step
+				if p > last {
+					p = last
+				}
+				_, _, dev := chebLineScratch(y, a, p, lower, upper)
+				if dev <= tol {
+					z = p
+					if p == last {
+						hi = last - 1
+						break
+					}
+				} else {
+					hi = p - 1
+					break
+				}
+			}
+			lo := z + 1
+			for lo <= hi {
+				mid := lo + (hi-lo)/2
+				_, _, dev := chebLineScratch(y, a, mid, lower, upper)
+				if dev <= tol {
+					z = mid
+					lo = mid + 1
+				} else {
+					hi = mid - 1
+				}
+			}
+		}
+		b, c, _ := chebLineScratch(y, a, z, lower, upper)
+		runs = append(runs, beatRun{a: a, z: z, b: b, c: c})
+		a = z
+	}
+	return runs
+}
+
+// pqt2InterpError returns the worst-case absolute deviation (in samples) between
+// positions and the piecewise-linear beat positions Engine reconstructs from
+// the emitted run boundary markers. Adjacent runs can differ in opposite
+// directions at their shared boundary by up to 2*tol, so a tighter pass at
+// tol/3 guarantees the shipped interpolated grid stays strictly within tol.
+func pqt2InterpError(positions []float64, runs []beatRun) float64 {
+	if len(runs) == 0 {
+		return 0
+	}
+	var maxErr float64
+	for k, r := range runs {
+		startPos := r.c
+		var endPos float64
+		if k+1 < len(runs) {
+			endPos = runs[k+1].c
+		} else {
+			endPos = r.c + float64(r.z-r.a)*r.b
+		}
+		span := float64(r.z - r.a)
+		for i := r.a; i < r.z; i++ {
+			interp := startPos + float64(i-r.a)*(endPos-startPos)/span
+			if d := math.Abs(interp - positions[i]); d > maxErr {
+				maxErr = d
+			}
+		}
+	}
+	last := runs[len(runs)-1]
+	lastPos := last.c + float64(last.z-last.a)*last.b
+	if d := math.Abs(lastPos - positions[last.z]); d > maxErr {
+		maxErr = d
+	}
+	return maxErr
+}
+
+func pqt2FourFour(beats []rekordbox.Beat) bool {
+	haveNumbers := false
+	for _, b := range beats {
+		if b.Number != 0 {
+			haveNumbers = true
+			break
+		}
+	}
+	if !haveNumbers {
+		return true
+	}
+	for i, b := range beats {
+		if b.Number < 1 || b.Number > 4 || i > 0 && b.Number != beats[i-1].Number%4+1 {
+			return false
+		}
+	}
+	return true
+}
+
 // Engine 5.3.0 trackData (68 bytes): sample rate, sample count, key, then the
 // low/mid/high waveform peaks (0..1) and the same three for stems. Engine reads
 // the peaks as floats and ignores an all-zero triple; its analyser sets them and
@@ -274,20 +484,52 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly bool) 
 				return p, fmt.Errorf("invalid or non-increasing beatgrid")
 			}
 		}
+		type marker struct {
+			position float64
+			beat     int64
+			next     uint32
+		}
+		markers := make([]marker, 0, len(positions))
+		if len(a.BeatSubUS) == len(a.Beats) && pqt2FourFour(a.Beats) {
+			tolSamples := 100e-6 * float64(sr)
+			runs := pqt2StraightRuns(positions, tolSamples)
+			if len(runs) > 1 && pqt2InterpError(positions, runs) > tolSamples {
+				runs = pqt2StraightRuns(positions, tolSamples/3)
+			}
+			firstBeat := int64(a.Beats[0].Number) - 1
+			for _, r := range runs {
+				markers = append(markers, marker{
+					position: r.c,
+					beat:     int64(r.a) + firstBeat,
+					next:     uint32(r.z - r.a),
+				})
+			}
+			last := runs[len(runs)-1]
+			markers = append(markers, marker{
+				position: last.c + float64(last.z-last.a)*last.b,
+				beat:     int64(last.z) + firstBeat,
+				next:     0,
+			})
+		} else {
+			markers = make([]marker, len(positions))
+			for i, position := range positions {
+				next := uint32(1)
+				if i == len(positions)-1 {
+					next = 0
+				}
+				markers[i] = marker{position: position, beat: int64(i) + int64(a.Beats[0].Number) - 1, next: next}
+			}
+		}
 		var b bytes.Buffer
 		put(&b, big, float64(sr))
 		put(&b, big, samples)
 		b.WriteByte(1)
 		for grid := 0; grid < 2; grid++ {
-			put(&b, big, uint64(len(a.Beats)))
-			for i := range a.Beats {
-				put(&b, little, positions[i])
-				put(&b, little, int64(i)+int64(a.Beats[0].Number)-1)
-				next := uint32(1)
-				if i == len(a.Beats)-1 {
-					next = 0
-				}
-				put(&b, little, next)
+			put(&b, big, uint64(len(markers)))
+			for _, m := range markers {
+				put(&b, little, m.position)
+				put(&b, little, m.beat)
+				put(&b, little, m.next)
 				put(&b, little, uint32(0))
 			}
 		}

@@ -260,6 +260,10 @@ static void test_stale_master_fallback(void) {
 int main(void) {
     static char product[] = "/tmp/enginex-test-product-390";
     hook_test_engine = 1;
+    /* The board gate reads /sys/class/sound/card<N>/id. Point it at a directory that does not exist, so the checks
+     * below take the "no sysfs card entry" path and do not depend on the build host's own sound cards (a host
+     * with snd-aloop has card 0 "Loopback", which the gate rightly rejects). */
+    alsa_sysfs_sound_root = "/tmp/enginex-test-no-sysfs-sound-390";
     reset_tap();
     set_product(product, "JC11\n");
     product_code_path = product;

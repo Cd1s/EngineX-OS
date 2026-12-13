@@ -642,11 +642,13 @@ inner() {
             0) pass "image: libraries of $f" ;;
             1) fail "image: libraries of $f"; cat "$W/ldd.txt" ;;
         esac
-    done < <(cd "$REPO/rootfs-overlay" && find . -type f | sed 's|^\.||'; echo /usr/sbin/fsck.hfsplus; echo /usr/local/lib/enginex/enginex-aacenc)
+    done < <(cd "$REPO/rootfs-overlay" && find . -type f | sed 's|^\.||'; echo /usr/sbin/fsck.hfsplus; echo /usr/local/lib/enginex/enginex-aacenc; echo /usr/local/lib/enginex/enginex-avdec)
     # The live stream's Shoutcast mode: build-release.sh adds the encoder front end; it must be there
     # and open the AAC encoder of this image's own libavcodec (review of the SHOUTcast mode, finding 2).
     check "image: enginex-aacenc opens the stock AAC encoder" chroot "$R" /usr/local/lib/enginex/enginex-aacenc --check
+    check "image: enginex-avdec opens stock libav 58/56/3" chroot "$R" /usr/local/lib/enginex/enginex-avdec --check
     gen2_aacenc_audit
+    gen2_avdec_audit
     check "image: engine script no longer forces 100 Mbps" bash -c "! grep -Eq 'az01-ethernet-speed[[:space:]]+100([^0-9]|\$)' '$R/usr/Engine/Scripts/engine'"
     for f in "$R"/usr/Engine/Scripts/*.sh "$R/usr/Engine/Scripts/engine" "$R/usr/Engine/Scripts/runengine"; do
         check "image: sh -n ${f#"$R"}" chroot "$R" /bin/sh -n "${f#"$R"}"
@@ -710,8 +712,8 @@ export BOOT2_SECONDS=${GATE_BOOT2_SECONDS:-30}
 # #206: all-in-ones also get the 8 recording-with-streaming sites; players (no recorder) do not.
 # #207: and the Reverb decay site (players have no FX units).
 # #336 S17: +2 InstantDouble remote TrackLength edits on all models.
-# #381: Mixstream Pro MainFxCollection (all 26 Beat FX) edit is strictly board-gated to NH08/NH08S/NH10.
-case $PRODUCT in JP07|JP08|JP13|JP14) applied=22 ;; NH08) applied=32 ;; *) applied=31 ;; esac
+# #381 / Filter Reverb: the two Mixstream edits are strictly board-gated to NH08/NH08S/NH10.
+case $PRODUCT in JP07|JP08|JP13|JP14) applied=22 ;; NH08) applied=33 ;; *) applied=31 ;; esac
 export UPDATE_TIMEOUT=${GATE_UPDATE_TIMEOUT:-900} EXPECT_APPLIED=${GATE_EXPECT_APPLIED:-$applied} EXPECT_DSP=${GATE_EXPECT_DSP:-21}
 mkdir -p "$W/bin" "$W/tls" "$W/mock/assets"
 : > "$W/results.txt"

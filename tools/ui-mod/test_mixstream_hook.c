@@ -15,6 +15,60 @@ static char stems_settings_file[4096];
 
 static uint32_t word(const void *p) { uint32_t v; memcpy(&v, p, sizeof v); return v; }
 
+static void test_mixstream_board_gate(void) {
+    // Exactly one model per Engine profile: NH08 on 5.4.0, NH08S and NH10 on 5.4.0-sclive4.
+    assert(mixstream_board_for("NH08", "5.4.0"));
+    assert(mixstream_board_for("NH08S", "5.4.0-sclive4"));
+    assert(mixstream_board_for("NH10", "5.4.0-sclive4"));
+    // A swapped model and profile applies nothing.
+    assert(!mixstream_board_for("NH08", "5.4.0-sclive4"));
+    assert(!mixstream_board_for("NH08S", "5.4.0"));
+    assert(!mixstream_board_for("NH10", "5.4.0"));
+    // Look-alikes (a prefix test accepted all of these), other cases, trailing text and empty codes.
+    static const char *const lookalike[] = {"NH08X", "NH08SX", "NH10X", "NH0", "NH08S1", "NH080", "nh08", "Nh08s", "nh10", "NH08 ", " NH08", "NH08\n", "NH08\r", ""};
+    for (size_t i = 0; i < sizeof lookalike / sizeof *lookalike; i++) {
+        assert(!mixstream_board_for(lookalike[i], "5.4.0"));
+        assert(!mixstream_board_for(lookalike[i], "5.4.0-sclive4"));
+    }
+    // Every other model, on either 32-bit profile.
+    static const char *const other[] = {"JP07", "JP08", "JP13", "JP14", "JP21", "JC11", "JC16", "JP11", "JP20", "JC11S", "JP11S", "JP24", "RMZ2"};
+    for (size_t i = 0; i < sizeof other / sizeof *other; i++) {
+        assert(!mixstream_board_for(other[i], "5.4.0"));
+        assert(!mixstream_board_for(other[i], "5.4.0-sclive4"));
+    }
+    // An unknown profile (the 64-bit AZ04 table, a typo) and missing arguments apply nothing.
+    assert(!mixstream_board_for("NH08", "5.4.0-az04") && !mixstream_board_for("NH08S", "5.4.0-az04") && !mixstream_board_for("NH10", ""));
+    assert(!mixstream_board_for(NULL, "5.4.0") && !mixstream_board_for("NH08", NULL));
+    puts("MIXSTREAM board gate: exact NH08 + 5.4.0, NH08S / NH10 + 5.4.0-sclive4, look-alikes and swapped profiles refused: PASS");
+}
+
+// The same gate through the real product-code reader: the code as a devicetree string (NUL), with a newline, with trailing blanks.
+static void test_mixstream_board_file(void) {
+    char path[64];
+    assert(snprintf(path, sizeof path, "/tmp/mixstream-product-code-%ld", (long)getpid()) > 0);
+    const char *saved = product_code_path;
+    product_code_path = path;
+    const int sclive = !strcmp(build->name, "5.4.0-sclive4");
+    // gen1: the 5.4.0 profile (NH08 only); gen2: the 5.4.0-sclive4 profile (NH08S and NH10 only).
+    static const struct { const char *text; size_t len; int gen1, gen2; } cases[] = {
+        {"NH08", 4, 1, 0}, {"NH08\0", 5, 1, 0}, {"NH08\n", 5, 1, 0}, {"NH08\r\n", 6, 1, 0}, {"NH08  \n", 7, 1, 0},
+        {"NH08S", 5, 0, 1}, {"NH08S\0", 6, 0, 1}, {"NH08S\n", 6, 0, 1},
+        {"NH10", 4, 0, 1}, {"NH10\0", 5, 0, 1}, {"NH10\n", 5, 0, 1},
+        {"NH08X", 5, 0, 0}, {"NH08SX\n", 7, 0, 0}, {"NH10X\0", 6, 0, 0}, {"nh08", 4, 0, 0}, {"NH08S1", 6, 0, 0},
+        {"NH08XXXXXXXXXXXXXXXXXXXX", 24, 0, 0},   // longer than the reader's buffer: still a different code
+        {"NH08\0X", 6, 1, 0},                     // the reader stops at the first NUL, as a C string does
+        {"JP07", 4, 0, 0}, {"JP21", 4, 0, 0}, {"", 0, 0, 0}};
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+        FILE *f = fopen(path, "wb");
+        assert(f && (!cases[i].len || fwrite(cases[i].text, 1, cases[i].len, f) == cases[i].len) && !fclose(f));
+        assert(mixstream_board() == (sclive ? cases[i].gen2 : cases[i].gen1));
+    }
+    assert(unlink(path) == 0);
+    assert(!mixstream_board()); // no product-code file: fail closed
+    product_code_path = saved;
+    printf("%s: product-code file read (NUL, newline, blanks, look-alikes, missing file) through the profile's gate: PASS\n", build->name);
+}
+
 static int stock_processor;
 static int fake_access(const char *path, int mode) {
     assert(mode == X_OK);
@@ -68,23 +122,40 @@ static void test_engine(const char *filename) {
     uchar *id = memmem(image, (size_t)size, build->id, 20); assert(id);
     *id ^= 1; found = 0; engine_base(&info, sizeof info, &found); assert(!found); *id ^= 1;
 
-    const struct engine_edit *sweep = NULL;
+    const struct engine_edit *sweep = NULL, *mfx = NULL, *rev = NULL;
+    const uint32_t want_mfx = !strcmp(build->name, "5.4.0-sclive4") ? 0xe76364u : 0xe658d8u;
+    const uint32_t want_rev = !strcmp(build->name, "5.4.0-sclive4") ? 0xe0e194u : 0xdfe9f0u;
     for (unsigned i = 0; i < build->edit_count; i++) {
         const struct engine_edit *e = &build->edits[i];
         assert(e->offset + e->size <= (size_t)size && edit_state((uintptr_t)image, e) == 1);
         if (e->feature == HF_SWEEP_FX) sweep = e;
+        if (e->feature == HF_SWEEP_FX && e->group == EDIT_MIXSTREAM_FX) {
+            if (e->offset == want_rev) rev = e;
+            else mfx = e;
+        }
     }
     assert(sweep && sweep->group == EDIT_STEMS && sweep->size == 4);
+    assert(mfx && mfx->offset == want_mfx && mfx->size == 4);
+    assert(rev && rev->offset == want_rev && rev->size == 4);
     assert(word(image + sweep->offset - 8) == 0xe5d0312e); // ldrb r3, [r0, #hasNHFx]
     assert(word(image + sweep->offset - 4) == 0xe3530000); // cmp r3, #0
     const uint32_t want_br = !strcmp(build->name, "5.4.0-sclive4") ? 0x0a0003b3u : 0x0a0003bbu;
     assert(word(sweep->expected) == want_br && word(sweep->replacement) == (want_br | 0xe0000000u));
+    assert(word(mfx->replacement) == 0xe320f000u);
+    assert(word(rev->expected) == 0x0a00000du && word(rev->replacement) == 0xe320f000u);
+    assert(word(image + rev->offset - 4) == 0xe3500000u); // cmp r0, #0
+    assert(word(image + rev->offset + 4) == 0xe3a00e86u); // mov r0, #2144 (ReverbSweepFx size)
     memcpy(image + sweep->offset, sweep->replacement, 4);
     assert(edit_state((uintptr_t)image, sweep) == 2);
     image[sweep->offset] ^= 1; assert(!edit_state((uintptr_t)image, sweep));
     memcpy(image + sweep->offset, sweep->expected, 4);
-    printf("%s: BuildID refusal, all %u stock edits, SweepFX 0x%x stock/patched/mismatch: PASS\n",
-           build->name, build->edit_count, sweep->offset);
+    assert(edit_group_stock((uintptr_t)image, EDIT_MIXSTREAM_FX));
+    image[rev->offset] ^= 1;
+    assert(!edit_group_stock((uintptr_t)image, EDIT_MIXSTREAM_FX));
+    image[rev->offset] ^= 1;
+    printf("%s: BuildID refusal, stock bytes, SweepFX 0x%x, MixstreamFX 0x%x, FilterReverb 0x%x, mismatch skip: PASS\n",
+           build->name, sweep->offset, mfx->offset, rev->offset);
+    test_mixstream_board_file();
 
     prepare_config((uintptr_t)image, page);
     // Return to the test caller after the displaced loads, rather than executing Engine.
@@ -119,6 +190,7 @@ static void test_engine(const char *filename) {
 
 int main(int argc, char **argv) {
     assert(argc >= 3);
+    test_mixstream_board_gate();
     test_processor_delivery();
     for (int i = 1; i < argc; i++) test_engine(argv[i]);
     return 0;

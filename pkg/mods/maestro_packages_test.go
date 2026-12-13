@@ -13,7 +13,7 @@ func TestOfficialDMXStudioPackageInstallsAndUpgrades120(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	usb, err := os.ReadFile(filepath.Join(dir, "usb-4ch-mixer-1.0.0.tar.gz"))
+	usb, err := os.ReadFile(filepath.Join(dir, "usb-4ch-mixer-1.1.0.tar.gz"))
 	if err != nil {
 		t.Fatal(err)
 	}

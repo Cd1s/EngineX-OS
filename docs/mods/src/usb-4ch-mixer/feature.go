@@ -24,8 +24,11 @@ import (
 type object = map[string]any
 
 const (
+	RoleAuto        = "auto"
 	RoleLeftHost    = "left-host"
+	RoleRightHost   = "right-host"
 	RoleRightSender = "right-sender"
+	RoleLeftSender  = "left-sender"
 
 	RightSourceLANPeer    = "lan-peer"
 	RightSourceUSBCapture = "usb-capture"
@@ -84,6 +87,9 @@ type mixerMod struct {
 	tap4Status        Tap4Status
 	activeToneChannel string
 	devices           []PCMDevice
+	activeRole        string
+	activeHost        bool
+	hostSide          string
 
 	framesWritten atomic.Uint64
 	mixerXruns    atomic.Uint64
@@ -107,14 +113,16 @@ type mixerMod struct {
 	done chan struct{}
 
 	// Hooks for unit testing without real ALSA/SHM/network hardware.
-	tap4Path         string
-	webUIURL         string
-	quantizeTarget   string
-	quantizeLANPort  int
-	clockPollFunc    func() *engineClockDeck
-	discoverDevices  func() []PCMDevice
-	openPlaybackFunc func(card, dev, channels, rate, format, wantPeriod, wantPeriods int) (*PCMStream, error)
-	openCaptureFunc  func(card, dev, channels, rate, format, wantPeriod, wantPeriods int) (*PCMStream, error)
+	tap4Path          string
+	webUIURL          string
+	quantizeTarget    string
+	quantizeLANPort   int
+	autoProbeInterval time.Duration
+	readDeckSide      func() string
+	clockPollFunc     func() *engineClockDeck
+	discoverDevices   func() []PCMDevice
+	openPlaybackFunc  func(card, dev, channels, rate, format, wantPeriod, wantPeriods int) (*PCMStream, error)
+	openCaptureFunc   func(card, dev, channels, rate, format, wantPeriod, wantPeriods int) (*PCMStream, error)
 }
 
 // New constructs the usb-4ch-mixer Mod feature and restores its saved enabled state.
@@ -140,7 +148,7 @@ func newMixerMod(env modkit.Env) (*mixerMod, error) {
 	}
 	f := &mixerMod{
 		env:               env,
-		role:              RoleLeftHost,
+		role:              RoleAuto,
 		rightSource:       RightSourceLANPeer,
 		linkMode:          LinkModeAuto,
 		mixerDevice:       "auto",
@@ -148,12 +156,15 @@ func newMixerMod(env modkit.Env) (*mixerMod, error) {
 		testTone:          "off",
 		mixerCard:         -1,
 		activeToneChannel: "off",
+		activeRole:        "standby",
 		leftQueue:         NewDriftQueue(driftTargetFill),
 		rightQueue:        NewDriftQueue(driftTargetFillEthernet),
 		tap4Path:          tap4DefaultPath,
 		webUIURL:          envEngineWebUIURL(),
 		quantizeTarget:    envQuantizeTarget(),
 		quantizeLANPort:   LANQuantizeMetaPort,
+		autoProbeInterval: 1 * time.Second,
+		readDeckSide:      detectDeckSide,
 		discoverDevices:   DiscoverUSBDevices,
 		openPlaybackFunc:  OpenPCMPlayback,
 		openCaptureFunc:   OpenPCMCapture,
@@ -194,12 +205,65 @@ func newMixerMod(env modkit.Env) (*mixerMod, error) {
 	return f, nil
 }
 
+func parseDeckSide(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "24", "42", "2", "4", "right", RoleRightHost, RoleRightSender:
+		return "right"
+	default:
+		return "left"
+	}
+}
+
+func detectDeckSide() string {
+	for _, p := range []string{"/run/enginex-assignments/role", "/run/sc5000-assignments/role"} {
+		if b, err := os.ReadFile(p); err == nil {
+			if s := strings.TrimSpace(string(b)); s != "" {
+				return parseDeckSide(s)
+			}
+		}
+	}
+	return "left"
+}
+
+func (f *mixerMod) localSide() string {
+	if f.readDeckSide != nil {
+		if s := f.readDeckSide(); s == "right" || s == "left" {
+			return s
+		}
+	}
+	return "left"
+}
+
+func (f *mixerMod) effectiveHostLocked() bool {
+	if f.role == RoleAuto {
+		return f.activeHost
+	}
+	return f.role == RoleLeftHost || f.role == RoleRightHost
+}
+
+func (f *mixerMod) effectiveQuantizeRoleLocked() string {
+	if f.effectiveHostLocked() {
+		return RoleLeftHost
+	}
+	return RoleRightSender
+}
+
+func (f *mixerMod) currentHostSide() string {
+	f.mu.Lock()
+	hs := f.hostSide
+	f.mu.Unlock()
+	if hs == "right" {
+		return "right"
+	}
+	return "left"
+}
+
 func (f *mixerMod) usbModeActiveLocked() bool {
-	return f.enabled && f.role == RoleLeftHost && f.mixerConnected
+	return f.enabled && f.effectiveHostLocked() && f.mixerConnected
 }
 
 func validRole(r string) bool {
-	return r == RoleLeftHost || r == RoleRightSender
+	return r == RoleAuto || r == RoleLeftHost || r == RoleRightHost || r == RoleRightSender || r == RoleLeftSender
 }
 
 func validRightSource(s string) bool {
@@ -248,24 +312,34 @@ func (f *mixerMod) Status() (any, error) {
 
 func (f *mixerMod) statusLocked() object {
 	nowNs := time.Now().UnixNano()
+	isHost := f.effectiveHostLocked()
 	rightLive := false
 	switch {
-	case f.role == RoleLeftHost && f.rightSource == RightSourceLANPeer:
+	case isHost && f.rightSource == RightSourceLANPeer:
 		last := f.rightLastRxNs.Load()
 		rightLive = last > 0 && nowNs-last < int64(2*time.Second)
-	case f.role == RoleLeftHost && f.rightSource == RightSourceUSBCapture:
+	case isHost && f.rightSource == RightSourceUSBCapture:
 		rightLive = f.rightConnected
-	case f.role == RoleRightSender:
+	case !isHost:
 		last := f.rightLastTxNs.Load()
 		rightLive = last > 0 && nowNs-last < int64(2*time.Second)
 	}
 
 	running := false
 	if f.enabled {
-		if f.role == RoleLeftHost {
+		if isHost {
 			running = f.mixerConnected
 		} else {
 			running = rightLive || f.tap4Status.Available
+		}
+	}
+
+	activeRole := f.activeRole
+	if !f.enabled || activeRole == "" {
+		if f.role == RoleAuto {
+			activeRole = "standby"
+		} else {
+			activeRole = f.role
 		}
 	}
 
@@ -287,7 +361,7 @@ func (f *mixerMod) statusLocked() object {
 	}
 
 	errText := f.mixerErr
-	if errText == "" && f.rightErr != "" && f.rightSource != RightSourceOff {
+	if errText == "" && f.rightErr != "" && (!isHost || f.rightSource != RightSourceOff) {
 		errText = f.rightErr
 	}
 
@@ -306,12 +380,15 @@ func (f *mixerMod) statusLocked() object {
 		}
 		rightLatencyMs = math.Round((((f.rightFill+alsaAvgFrames)/SampleRate)*1000+wireExtra)*10) / 10
 	}
-	f.quantize.SetControlContext(f.usbModeActiveLocked(), f.role, f.rightSource)
+	f.quantize.SetControlContext(f.usbModeActiveLocked(), f.effectiveQuantizeRoleLocked(), f.rightSource)
 	qSnap := f.quantize.Snapshot()
 	return object{
 		"enabled":           f.enabled,
 		"running":           running,
 		"role":              f.role,
+		"activeRole":        activeRole,
+		"deckSide":          f.localSide(),
+		"hostSide":          f.hostSide,
 		"rightSource":       f.rightSource,
 		"linkMode":          f.linkMode,
 		"mixerDevice":       f.mixerDevice,
@@ -400,7 +477,7 @@ func (f *mixerMod) Action(req map[string]any) (any, error) {
 		r, _ := req["role"].(string)
 		if !validRole(r) {
 			f.mu.Unlock()
-			return nil, modkit.Bad("role must be 'left-host' or 'right-sender'")
+			return nil, modkit.Bad("role must be 'auto', 'left-host', 'right-host', 'right-sender', or 'left-sender'")
 		}
 		if f.role != r {
 			f.role = r
@@ -433,7 +510,7 @@ func (f *mixerMod) Action(req map[string]any) (any, error) {
 		}
 		if f.peerHost != host {
 			f.peerHost = host
-			restartNeeded = f.enabled && f.role == RoleRightSender
+			restartNeeded = f.enabled && (f.role == RoleRightSender || f.role == RoleLeftSender || f.role == RoleAuto)
 		}
 	case "set_mixer_device":
 		dev, _ := req["device"].(string)
@@ -447,7 +524,7 @@ func (f *mixerMod) Action(req map[string]any) (any, error) {
 		}
 		if f.mixerDevice != dev {
 			f.mixerDevice = dev
-			restartNeeded = f.enabled && f.role == RoleLeftHost
+			restartNeeded = f.enabled && (f.role == RoleLeftHost || f.role == RoleRightHost || f.role == RoleAuto)
 		}
 	case "set_capture_device":
 		dev, _ := req["device"].(string)
@@ -461,7 +538,7 @@ func (f *mixerMod) Action(req map[string]any) (any, error) {
 		}
 		if f.captureDevice != dev {
 			f.captureDevice = dev
-			restartNeeded = f.enabled && f.role == RoleLeftHost && f.rightSource == RightSourceUSBCapture
+			restartNeeded = f.enabled && (f.role == RoleLeftHost || f.role == RoleRightHost || f.role == RoleAuto) && f.rightSource == RightSourceUSBCapture
 		}
 	case "set_test_tone":
 		mode, _ := req["mode"].(string)
@@ -488,7 +565,7 @@ func (f *mixerMod) Action(req map[string]any) (any, error) {
 			f.mu.Unlock()
 			return nil, modkit.Bad("enabled must be boolean")
 		}
-		f.quantize.SetControlContext(f.usbModeActiveLocked(), f.role, f.rightSource)
+		f.quantize.SetControlContext(f.usbModeActiveLocked(), f.effectiveQuantizeRoleLocked(), f.rightSource)
 		if err := f.quantize.SetEnabled(want); err != nil {
 			f.mu.Unlock()
 			return nil, err
@@ -502,7 +579,7 @@ func (f *mixerMod) Action(req map[string]any) (any, error) {
 		return nil, modkit.Bad("unknown action: %s", act)
 	}
 
-	f.quantize.SetControlContext(f.usbModeActiveLocked(), f.role, f.rightSource)
+	f.quantize.SetControlContext(f.usbModeActiveLocked(), f.effectiveQuantizeRoleLocked(), f.rightSource)
 	if err := f.saveConfigLocked(); err != nil {
 		f.mu.Unlock()
 		return nil, err
@@ -556,10 +633,17 @@ func (f *mixerMod) startLocked() {
 	rightSrc := f.rightSource
 	go func() {
 		defer close(done)
-		if role == RoleLeftHost {
-			f.runLeftHost(stop, rightSrc)
-		} else {
-			f.runRightSender(stop)
+		switch role {
+		case RoleAuto:
+			f.runAuto(stop, rightSrc)
+		case RoleLeftHost:
+			f.runHost(stop, rightSrc, "left", false)
+		case RoleRightHost:
+			f.runHost(stop, rightSrc, "right", false)
+		case RoleLeftSender:
+			f.runSender(stop, "left", false)
+		default:
+			f.runSender(stop, "right", false)
 		}
 	}()
 }
@@ -579,11 +663,14 @@ func (f *mixerMod) stopWorkers() {
 	f.mu.Lock()
 	f.mixerConnected = false
 	f.rightConnected = false
+	f.activeHost = false
+	f.hostSide = ""
+	f.activeRole = "standby"
 	f.activeToneChannel = "off"
 	for i := range f.meterBits {
 		f.meterBits[i].Store(0)
 	}
-	f.quantize.SetControlContext(false, f.role, f.rightSource)
+	f.quantize.SetControlContext(false, f.effectiveQuantizeRoleLocked(), f.rightSource)
 	f.mu.Unlock()
 }
 
@@ -882,7 +969,7 @@ func (f *mixerMod) updateMeters8(buf8 []float32, frames int) {
 	}
 }
 
-func (f *mixerMod) updateMetersRight4(buf4 []float32, frames int) {
+func (f *mixerMod) updateMetersSender4(buf4 []float32, frames int, senderSide string) {
 	var pA, pB float32
 	for i := 0; i < frames; i++ {
 		o := i * 4
@@ -903,13 +990,18 @@ func (f *mixerMod) updateMetersRight4(buf4 []float32, frames int) {
 			}
 		}
 	}
-	f.meterBits[0].Store(0)
-	f.meterBits[2].Store(0)
-	for idx, pk := range [2]struct {
+	slots := [2]int{1, 3}
+	zeroSlots := [2]int{0, 2}
+	if senderSide == "left" {
+		slots = [2]int{0, 2}
+		zeroSlots = [2]int{1, 3}
+	}
+	f.meterBits[zeroSlots[0]].Store(0)
+	f.meterBits[zeroSlots[1]].Store(0)
+	for _, pk := range [2]struct {
 		slot int
 		val  float32
-	}{{1, pA}, {3, pB}} {
-		_ = idx
+	}{{slots[0], pA}, {slots[1], pB}} {
 		prev := math.Float32frombits(f.meterBits[pk.slot].Load())
 		v := pk.val
 		if prev*0.85 > v {
@@ -917,6 +1009,14 @@ func (f *mixerMod) updateMetersRight4(buf4 []float32, frames int) {
 		}
 		f.meterBits[pk.slot].Store(math.Float32bits(v))
 	}
+}
+
+func mixHost8(hostSide string, local4, peer4, mix8 []float32, frames int) {
+	if hostSide == "right" {
+		Interleave8(peer4, local4, mix8, frames)
+		return
+	}
+	Interleave8(local4, peer4, mix8, frames)
 }
 
 func wiredTargetForPeriod(period int) float64 {
@@ -945,9 +1045,39 @@ func (f *mixerMod) currentWiredTarget() float64 {
 	return wiredRightTargetForPeriod(p)
 }
 
-func (f *mixerMod) runLeftHost(stop <-chan struct{}, rightSrc string) {
+func (f *mixerMod) runAuto(stop <-chan struct{}, rightSrc string) {
+	for {
+		select {
+		case <-stop:
+			return
+		default:
+		}
+		if _, ok := f.pickMixerDevice(); ok {
+			f.runHost(stop, rightSrc, f.localSide(), true)
+		} else {
+			f.runSender(stop, f.localSide(), true)
+		}
+	}
+}
+
+func (f *mixerMod) runHost(stop <-chan struct{}, rightSrc, hostSide string, exitOnDisconnect bool) {
 	boostProcessNice(-15)
 	debug.SetGCPercent(200)
+	if hostSide != "right" {
+		hostSide = "left"
+	}
+	f.rightLastRxNs.Store(0)
+	f.rightLastTxNs.Store(0)
+	f.mu.Lock()
+	f.activeHost = true
+	f.hostSide = hostSide
+	f.activeRole = hostSide + "-host"
+	f.rightPeerAddr = ""
+	f.rightTransport = ""
+	f.rightErr = ""
+	f.quantize.SetControlContext(false, RoleLeftHost, rightSrc)
+	f.mu.Unlock()
+
 	var subWG sync.WaitGroup
 	subStop := make(chan struct{})
 	defer func() {
@@ -996,6 +1126,9 @@ func (f *mixerMod) runLeftHost(stop <-chan struct{}, rightSrc string) {
 			f.probeTap4Locked()
 			f.quantize.SetUSBMode(false)
 			f.mu.Unlock()
+			if exitOnDisconnect {
+				return
+			}
 			select {
 			case <-stop:
 				return
@@ -1031,10 +1164,19 @@ func (f *mixerMod) runLeftHost(stop <-chan struct{}, rightSrc string) {
 			f.mixerErr = fmt.Sprintf("open %s (8ch 48kHz S24_3LE): %v", dev.Device, err)
 			f.quantize.SetUSBMode(false)
 			f.mu.Unlock()
+			retryWait := 1 * time.Second
+			if exitOnDisconnect {
+				if _, still := f.pickMixerDevice(); !still {
+					return
+				}
+				if f.autoProbeInterval > 0 && f.autoProbeInterval < retryWait {
+					retryWait = f.autoProbeInterval
+				}
+			}
 			select {
 			case <-stop:
 				return
-			case <-time.After(1 * time.Second):
+			case <-time.After(retryWait):
 				continue
 			}
 		}
@@ -1113,7 +1255,7 @@ func (f *mixerMod) runLeftHost(stop <-chan struct{}, rightSrc string) {
 						right4[i] = 0
 					}
 				}
-				Interleave8(left4, right4, mix8, period)
+				mixHost8(hostSide, left4, right4, mix8, period)
 			}
 
 			f.updateMeters8(mix8, period)
@@ -1146,6 +1288,17 @@ func (f *mixerMod) runLeftHost(stop <-chan struct{}, rightSrc string) {
 		}
 		f.mixerActive.Store(false)
 		pcm.Close()
+		if exitOnDisconnect {
+			select {
+			case <-stop:
+				return
+			case <-time.After(300 * time.Millisecond):
+			}
+			if _, ok := f.pickMixerDevice(); !ok {
+				return
+			}
+			continue
+		}
 		select {
 		case <-stop:
 			return
@@ -1154,14 +1307,81 @@ func (f *mixerMod) runLeftHost(stop <-chan struct{}, rightSrc string) {
 	}
 }
 
-// runRightSender captures Right SC5000 Layer A + Layer B from /dev/shm/enginex-tap4.shm
-// (or generates Right-deck 2-tone verification signals) and streams packed 24-bit 4ch UDP packets to Left Host.
+// runSender captures local SC5000 Layer A + Layer B from /dev/shm/enginex-tap4.shm
+// (or generates 2-tone verification signals) and streams packed 24-bit 4ch UDP packets to the peer USB Host.
 // Automatically prefers wired Ethernet/USB links over Wi-Fi and binds the sender socket to the matching interface.
-func (f *mixerMod) runRightSender(stop <-chan struct{}) {
+func (f *mixerMod) runSender(stop <-chan struct{}, senderSide string, exitOnMixerPlugged bool) {
 	boostProcessNice(-15)
 	debug.SetGCPercent(200)
+	if senderSide != "left" {
+		senderSide = "right"
+	}
+	f.rightLastRxNs.Store(0)
+	f.rightLastTxNs.Store(0)
+	f.mu.Lock()
+	f.activeHost = false
+	f.hostSide = ""
+	f.activeRole = senderSide + "-sender"
+	f.mixerConnected = false
+	f.mixerCard = -1
+	f.mixerName = ""
+	f.mixerUSBID = ""
+	f.mixerErr = ""
+	f.rightPeerAddr = ""
+	f.rightTransport = ""
+	f.rightErr = ""
+	f.quantize.SetControlContext(false, RoleRightSender, f.rightSource)
+	f.mu.Unlock()
+
+	localStop := make(chan struct{})
+	var closeOnce sync.Once
+	closeLocal := func() {
+		closeOnce.Do(func() { close(localStop) })
+	}
+	var watchWG sync.WaitGroup
+	watchWG.Add(1)
+	go func() {
+		defer watchWG.Done()
+		if !exitOnMixerPlugged {
+			select {
+			case <-stop:
+				closeLocal()
+			case <-localStop:
+			}
+			return
+		}
+		probeInterval := f.autoProbeInterval
+		if probeInterval <= 0 {
+			probeInterval = 1 * time.Second
+		}
+		t := time.NewTicker(probeInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-stop:
+				closeLocal()
+				return
+			case <-localStop:
+				return
+			case <-t.C:
+				if _, ok := f.pickMixerDevice(); ok {
+					closeLocal()
+					return
+				}
+			}
+		}
+	}()
+	defer func() {
+		closeLocal()
+		watchWG.Wait()
+	}()
+
 	var discoveredRoute atomic.Value
 	discoveredRoute.Store(peerRoute{})
+
+	f.mu.Lock()
+	manualPeer := f.peerHost
+	f.mu.Unlock()
 
 	discStop := make(chan struct{})
 	discDone := make(chan struct{})
@@ -1176,9 +1396,15 @@ func (f *mixerMod) runRightSender(stop <-chan struct{}) {
 			discoveredRoute.Store(r)
 		})
 	}()
+	quantDone := make(chan struct{})
+	go func() {
+		defer close(quantDone)
+		f.runQuantizeRightSender(discStop, &discoveredRoute, manualPeer)
+	}()
 	defer func() {
 		close(discStop)
 		<-discDone
+		<-quantDone
 	}()
 
 	openSenderConn := func(localIP string) (*net.UDPConn, error) {
@@ -1219,17 +1445,6 @@ func (f *mixerMod) runRightSender(stop <-chan struct{}) {
 		}
 	}()
 
-	f.mu.Lock()
-	manualPeer := f.peerHost
-	f.mu.Unlock()
-
-	quantDone := make(chan struct{})
-	go func() {
-		defer close(quantDone)
-		f.runQuantizeRightSender(discStop, &discoveredRoute, manualPeer)
-	}()
-	defer func() { <-quantDone }()
-
 	var toneGen ToneGen
 	var seq uint32
 	var acc []float32
@@ -1254,7 +1469,7 @@ func (f *mixerMod) runRightSender(stop <-chan struct{}) {
 
 	for {
 		select {
-		case <-stop:
+		case <-localStop:
 			return
 		case now := <-tick.C:
 			var route peerRoute
@@ -1303,10 +1518,14 @@ func (f *mixerMod) runRightSender(stop <-chan struct{}) {
 				dstAddrPort = netip.AddrPort{}
 				prevPeerIP = ""
 				prevTransport = "waiting"
+				waitMsg := "Waiting for Left Host SC5000 beacon on Ethernet/Wi-Fi (or set Peer IP)..."
+				if exitOnMixerPlugged {
+					waitMsg = "Waiting for DJM-450 USB or peer host on Ethernet/Wi-Fi..."
+				}
 				f.mu.Lock()
 				f.rightPeerAddr = ""
 				f.rightTransport = ""
-				f.rightErr = "Waiting for Left Host SC5000 beacon on Ethernet/Wi-Fi (or set Peer IP)..."
+				f.rightErr = waitMsg
 				f.mu.Unlock()
 			}
 
@@ -1320,7 +1539,7 @@ func (f *mixerMod) runRightSender(stop <-chan struct{}) {
 					f.mu.Lock()
 					f.tap4Status = Tap4Status{
 						Available: false,
-						Hint:      "4ch Engine SHM tap not found; update libengine-ui-hook.so (Right 2-Tone Test works standalone).",
+						Hint:      "4ch Engine SHM tap not found; update libengine-ui-hook.so (2-Tone Test works standalone).",
 					}
 					f.mu.Unlock()
 				}
@@ -1358,8 +1577,13 @@ func (f *mixerMod) runRightSender(stop <-chan struct{}) {
 				}
 				// Pace 96 frames every 2.0 ms (48,000 Hz).
 				for !now.Before(nextToneTick) {
-					active := toneGen.FillRight4(toneMode, toneBuf, lanChunkFrames)
-					f.updateMetersRight4(toneBuf, lanChunkFrames)
+					var active string
+					if senderSide == "left" {
+						active = toneGen.FillLeft4(toneMode, toneBuf, lanChunkFrames)
+					} else {
+						active = toneGen.FillRight4(toneMode, toneBuf, lanChunkFrames)
+					}
+					f.updateMetersSender4(toneBuf, lanChunkFrames, senderSide)
 					if dstAddrPort.IsValid() {
 						seq++
 						if n, err := EncodeLANPacketWithFlags(seq, pktFlags, toneBuf, pktBuf); err == nil {
@@ -1396,7 +1620,7 @@ func (f *mixerMod) runRightSender(stop <-chan struct{}) {
 			}
 			if route.Wired {
 				// Wired Ethernet/USB fast path: flush all available frames immediately in <=113-frame
-				// non-fragmented packets with zero accumulator remainder (<1 ms relative to Left deck).
+				// non-fragmented packets with zero accumulator remainder (<1 ms relative to Host deck).
 				for len(acc) >= 4 {
 					frames := len(acc) / 4
 					if frames > lanWiredMaxChunk {
@@ -1407,7 +1631,7 @@ func (f *mixerMod) runRightSender(stop <-chan struct{}) {
 						}
 					}
 					chunk := acc[:frames*4]
-					f.updateMetersRight4(chunk, frames)
+					f.updateMetersSender4(chunk, frames, senderSide)
 					if dstAddrPort.IsValid() {
 						seq++
 						if n, err := EncodeLANPacketWithFlags(seq, pktFlags, chunk, pktBuf); err == nil {
@@ -1424,7 +1648,7 @@ func (f *mixerMod) runRightSender(stop <-chan struct{}) {
 				// Wi-Fi path: pack fixed 96-frame (2.0 ms, 1168 B) packets to minimize airtime contention.
 				for len(acc) >= lanChunkFrames*4 {
 					chunk := acc[:lanChunkFrames*4]
-					f.updateMetersRight4(chunk, lanChunkFrames)
+					f.updateMetersSender4(chunk, lanChunkFrames, senderSide)
 					if dstAddrPort.IsValid() {
 						seq++
 						if n, err := EncodeLANPacketWithFlags(seq, pktFlags, chunk, pktBuf); err == nil {

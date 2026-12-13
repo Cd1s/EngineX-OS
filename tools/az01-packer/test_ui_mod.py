@@ -25,13 +25,18 @@ SRC = BUILD_PACKS.read_text()
 
 
 def extract_qml_js_block(text, marker, start=0):
-    """Return the balanced JavaScript block beginning at a QML handler marker."""
+    """Return the balanced JavaScript block beginning at a QML handler marker.
+
+    Braces inside strings and comments do not count. Comments are skipped on purpose: an apostrophe in a // comment
+    ("the controller's centre LED") is not the start of a string, and reading it as one made a block run on to
+    wherever the quotes happened to balance again."""
     marker_at = text.index(marker, start)
     brace_at = text.index("{", marker_at)
     depth = 0
     quote = None
     escaped = False
-    for index in range(brace_at, len(text)):
+    index = brace_at
+    while index < len(text):
         char = text[index]
         if quote:
             if escaped:
@@ -40,8 +45,15 @@ def extract_qml_js_block(text, marker, start=0):
                 escaped = True
             elif char == quote:
                 quote = None
+        elif text.startswith("//", index):
+            end = text.find("\n", index)
+            index = len(text) if end < 0 else end
             continue
-        if char in "'\"`":
+        elif text.startswith("/*", index):
+            end = text.find("*/", index + 2)
+            index = len(text) if end < 0 else end + 2
+            continue
+        elif char in "'\"`":
             quote = char
         elif char == "{":
             depth += 1
@@ -49,6 +61,7 @@ def extract_qml_js_block(text, marker, start=0):
             depth -= 1
             if depth == 0:
                 return text[brace_at:index + 1]
+        index += 1
     raise AssertionError(f"unclosed QML JavaScript block: {marker}")
 
 
@@ -836,7 +849,7 @@ class PrimeGoSwipeStemsTest(unittest.TestCase):
                     self.assertIn("trackList.isStemsList", replacements)
                     self.assertIn(f"!{side}Actions.some(", replacements)
                     self.assertIn(f"actionIndex >= {side}Actions.length", replacements)
-                    self.assertIn('.concat(scStem ? [root.scT("Stems")] : [])', replacements)
+                    self.assertIn('.concat(scStem ? [root.scT(scStemLabel)] : [])', replacements)
         finally:
             bp.ROOT = old_root
 
@@ -861,14 +874,14 @@ class PrimeGoSwipeStemsTest(unittest.TestCase):
                             self.assertIn("root.scIsAZ04", qml)
                             self.assertIn('!(typeof trackList !== "undefined" && trackList && trackList.isStemsList)', qml)
                             self.assertIn(f"!{side}Actions.some(", qml)
-                            self.assertIn('.concat(scStem ? [root.scT("Stems")] : [])', qml)
+                            self.assertIn('.concat(scStem ? [root.scT(scStemLabel)] : [])', qml)
                             self.assertIn(".concat(scStem ? [Style.systemBlue01Color] : [])", qml)
                             self.assertIn("root.scStemStream(row.modelData.trackId)", qml)
                             self.assertIn("startRenderTracks(String(row.modelData.trackId))", qml)
                             self.assertIn('textSwipeInvalid: scDeck > 0 ? "" :', qml)
                             expressions = {
                                 name: re.search(r"readonly property [^\n]+? " + name + r": (.*)", qml).group(1)
-                                for name in ("scStem", "actionLabels", "actionCommitMessages", "actionColors")
+                                for name in ("scStem", "scStemLabel", "actionLabels", "actionCommitMessages", "actionColors")
                             }
                             label_fn = re.search(r"function scLabel\(s\) \{[^\n]+", qml).group(0)
                             commit = qml.split("onCommit: (actionIndex, viaButton) => {", 1)[1]
@@ -901,6 +914,7 @@ function run(opts = {}) {
     const ACTIONS = actions;
     const scDeck = opts.deck || 0;
     let scStemBusy = false;
+    const scStemsRow = false;   // an ordinary list: the Stems list's own extra action is not in play
     LABEL_FUNCTION
     const Planck = {
         librarianController: {stemsQueueManager: {
@@ -910,7 +924,7 @@ function run(opts = {}) {
         getProperty: path => ({translator: new Proxy({}, {
             set: (o, key, value) => {writes[path] = value; return true;}})})
     };
-    const scStem = eval(expr.scStem);
+    const scStem = eval(expr.scStem), scStemLabel = eval(expr.scStemLabel);
     const labels = eval(expr.actionLabels);
     const messages = eval(expr.actionCommitMessages);
     const actionCommitMessages = messages;
@@ -1474,6 +1488,150 @@ class UiModSourceTest(unittest.TestCase):
     def test_prime4_lost_px_ack_preserves_queued_stock_402(self):
         self._run_prime4_fx_knob("watchdog")
 
+    def test_prime_go_jet_flanger_shared_channels_and_stepped_knob_342(self):
+        # #342: PRIME GO (JP11 / JP11S) has sendEffectSlots=0, hasDualFx=false, and a single
+        # stepped FX Select encoder driving Channel1 + Channel2. Selecting Jet Flanger (PX)
+        # (mode 6) must arm both unit 3 (Channel1) and unit 4 (Channel2) before selecting the
+        # Flanger carrier, run the Mix challenge handshake on both channels without clobbering
+        # saved Wet/Dry, and step 1 item per physical click without double-firing on Channel2.
+        qml = bp.FX_CONTROLLER
+        self.assertIn("scFxIsSharedSingle", bp.FX_KNOB)
+        self.assertIn("scFxIsPrimary", bp.FX_KNOB)
+        self.assertIn('indicator === "2" ? 4 : 3', bp.FX_SELECTOR)
+        self.assertNotIn("function scFxTargets()", bp.FX_SELECTOR)
+        self.assertIn(
+            'visible: root.scFxSelectorAvailable && !root.scOff("dsp-guards") && Config.device.hasDJFxContinuousKnobs',
+            bp.PLAYBACK_ENTRIES,
+        )
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            oled_code = "".join(rep for _, rep in bp.edits(False)["ControlSurfaceModules/ControlSurfaceModules/DJFxSelect.qml"])
+        finally:
+            bp.ROOT = old_root
+        self.assertIn("scFxIsSharedSingle", oled_code)
+        self.assertIn("scFxIsSharedSingle ? 3 :", oled_code)
+
+        def timer(marker):
+            start = qml.index("onTriggered: {", qml.index(marker)) + len("onTriggered: {")
+            end = qml.index("\n        }\n    }", start)
+            return qml[start:end]
+
+        start = qml.index("function scFxTurn(delta) {")
+        end = qml.index("property var scFxMix: null", start)
+        hand_end = qml.index("\n        }\n    }", qml.index("onTriggered: {", qml.index("id: scFxHandshake")))
+        finish_start = qml.index("    function ", hand_end)
+        finish_end = qml.index("ActionTranslatorStateChangeNotifier", finish_start)
+        fn_block = qml[start:end] + qml[finish_start:finish_end]
+        script = f"""
+const assert = require('assert');
+const Config = {{
+    device: {{ name: 'JP11', hasDJFxContinuousKnobs: false }},
+    audio: {{ fx: {{ hasDJFx: true, hasNHFx: false, sendEffectSlots: 0, hasDualFx: false }} }}
+}};
+const root = {{
+    scFxKnobStep: 3,
+    scFxSelectTimeoutMs: 3000,
+    calls: [],
+    scCall(arg, cb) {{ this.calls.push({{ arg, cb }}); }}
+}};
+let selectedCalls = [], abortCalls = 0, selectingCalls = 0;
+const djFxView = {{
+    selectionIndex: 25,
+    selectionPopoutVisible: false,
+    selecting() {{ selectingCalls++; this.selectionPopoutVisible = true; }},
+    selectEffect(idx) {{ selectedCalls.push(idx); this.selectionIndex = idx; this.selectionPopoutVisible = false; }},
+    abortSelecting() {{ abortCalls++; this.selectionPopoutVisible = false; }}
+}};
+let scFxEnabled = true;
+const scFxStock = Array.from({{ length: 26 }}, (_, i) => i === 4 ? "Flanger" : "FX" + i);
+const scFxNames = scFxStock.concat(["Spiral (PX)", "Pitch Echo (PX)", "Slip Roll (PX)", "Dub Echo (PX)", "Space (PX)", "Jet Flanger (PX)"]);
+const scFxUnit = 3;
+const scFxPath = "/Engine/Mixer/Channel1/DJFx/";
+let scFxIndex = -1, scFxSelected = -1, scFxRequest = 0, scFxBusy = false, scFxBrowsing = false;
+let scFxNeedsUnmap = false, scFxPopupOpen = false, scFxPendingCommit = -1, scFxQueued = -1, scFxQueuedKeepPopup = false;
+let scFxTurnAccum = 0, scFxTurnDir = 0, scFxHandshakePhase = 0, scFxSavedWet = 0, scFxChallengeB = 0, scFxMix = null;
+let scFxPeerHandshakes = [];
+let published = [];
+function scFxPublishIndex() {{ published.push(scFxIndex); }}
+const scFxAutoCommit = {{ running: false, restart() {{ this.running = true; }}, stop() {{ this.running = false; }} }};
+const scFxPxCommit = {{ running: false, restart() {{ this.running = true; }}, stop() {{ this.running = false; }} }};
+const scFxHandshake = {{ running: false, start() {{ this.running = true; }}, stop() {{ this.running = false; }} }};
+const mixLog = {{ ch1: [], ch2: [] }};
+let wet1 = 0.75, wet2 = 0.4;
+const props = {{
+    "/Engine/Mixer/Channel1/DJFx/Mix": {{ translator: {{ get value() {{ return wet1; }}, set value(v) {{ wet1 = v; mixLog.ch1.push(v); }} }} }},
+    "/Engine/Mixer/Channel2/DJFx/Mix": {{ translator: {{ get value() {{ return wet2; }}, set value(v) {{ wet2 = v; mixLog.ch2.push(v); }} }} }},
+}};
+const Planck = {{ getProperty(p) {{ return props[p] || null; }} }};
+const scCtrl = {{
+    get scFxPopupOpen() {{ return scFxPopupOpen; }}, set scFxPopupOpen(v) {{ scFxPopupOpen = v; }},
+    set scFxBrowsing(v) {{ scFxBrowsing = v; }},
+    set scFxTurnAccum(v) {{ scFxTurnAccum = v; }}, set scFxTurnDir(v) {{ scFxTurnDir = v; }},
+    get djFxView() {{ return djFxView; }},
+    get scFxPendingCommit() {{ return scFxPendingCommit; }}, set scFxPendingCommit(v) {{ scFxPendingCommit = v; }},
+    get scFxQueued() {{ return scFxQueued; }}, set scFxQueued(v) {{ scFxQueued = v; }},
+    set scFxQueuedKeepPopup(v) {{ scFxQueuedKeepPopup = v; }},
+    get scFxRequest() {{ return scFxRequest; }}, set scFxRequest(v) {{ scFxRequest = v; }},
+    get scFxSelected() {{ return scFxSelected; }}, set scFxIndex(v) {{ scFxIndex = v; }},
+    set scFxNeedsUnmap(v) {{ scFxNeedsUnmap = v; }}, set scFxBusy(v) {{ scFxBusy = v; }},
+    scFxPublishIndex, scFxCommit,
+    get scFxMix() {{ return scFxMix; }},
+    get scFxHandshakePhase() {{ return scFxHandshakePhase; }}, set scFxHandshakePhase(v) {{ scFxHandshakePhase = v; }},
+    get scFxChallengeB() {{ return scFxChallengeB; }}, get scFxSavedWet() {{ return scFxSavedWet; }},
+    get scFxPeerHandshakes() {{ return scFxPeerHandshakes; }}, set scFxPeerHandshakes(v) {{ scFxPeerHandshakes = v; }},
+    scFxFinish, scFxCancelHandshake() {{ scFxCancelHandshake(); }},
+}};
+{fn_block}
+function fireHandshake() {{ const stop = () => scFxHandshake.stop(); {timer("id: scFxHandshake")} }}
+
+// 1. Stepped knob moves 1 item per click even when scFxKnobStep=3 (continuous default).
+scFxTurn(1);
+assert.strictEqual(scFxIndex, 26, 'first click steps from last stock (25) to Spiral (26)');
+for (let k = 0; k < 5; ++k) scFxTurn(1);
+assert.strictEqual(scFxIndex, 31, 'five clicks reach Jet Flanger (PX) at index 31');
+assert.strictEqual(scFxNames[scFxIndex], 'Jet Flanger (PX)');
+
+// 2. Accept Jet Flanger (PX) (mode=6): must arm unit 3 (Channel1) then unit 4 (Channel2) before selectEffect.
+scFxAccept(31);
+assert.strictEqual(root.calls.length, 1);
+assert.strictEqual(root.calls[0].arg, 'fxUnit=3&fxMode=6');
+assert.deepStrictEqual(selectedCalls, [], 'must not select Flanger carrier before unit 4 ack');
+root.calls[0].cb({{ fxSelectorReady: true, fxBind: true, fxChallengeA: 1e-6, fxChallengeB: 2e-6 }});
+assert.strictEqual(root.calls.length, 2);
+assert.strictEqual(root.calls[1].arg, 'fxUnit=4&fxMode=6');
+assert.deepStrictEqual(selectedCalls, [], 'barrier holds until all shared channels ack');
+root.calls[1].cb({{ fxSelectorReady: true, fxBind: true, fxChallengeA: 3e-6, fxChallengeB: 4e-6 }});
+assert.deepStrictEqual(selectedCalls, [4], 'selectEffect(Flanger=4) runs once all channels armed');
+assert.deepStrictEqual(mixLog.ch1, [1e-6]);
+assert.deepStrictEqual(mixLog.ch2, [3e-6]);
+
+// 3. Complete 2-phase handshake and verify both channels restore their own saved Wet/Dry.
+fireHandshake();
+assert.deepStrictEqual(mixLog.ch1, [1e-6, 2e-6]);
+assert.deepStrictEqual(mixLog.ch2, [3e-6, 4e-6]);
+fireHandshake();
+assert.strictEqual(wet1, 0.75);
+assert.strictEqual(wet2, 0.4);
+assert.strictEqual(scFxBusy, false);
+assert.strictEqual(scFxSelected, 31);
+assert.deepStrictEqual(scFxPeerHandshakes, []);
+
+// 4. Returning to a stock effect unmaps both unit 3 and unit 4 before selectEffect(0).
+scFxAccept(0);
+assert.strictEqual(root.calls.length, 3);
+assert.strictEqual(root.calls[2].arg, 'fxUnit=3&fxMode=0');
+root.calls[2].cb({{ fxSelectorReady: true, fxBind: false }});
+assert.strictEqual(root.calls.length, 4);
+assert.strictEqual(root.calls[3].arg, 'fxUnit=4&fxMode=0');
+root.calls[3].cb({{ fxSelectorReady: true, fxBind: false }});
+assert.deepStrictEqual(selectedCalls, [4, 0]);
+assert.strictEqual(scFxSelected, -1);
+assert.strictEqual(scFxBusy, false);
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
     def _run_prime4_fx_knob(self, scenario):
         # Execute the real QML functions and the bodies of the four Qt timer
         # handlers; the fixture controls delivery order, not wall-clock time.
@@ -1791,9 +1949,38 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
         # #206: the gate proves streaming loads under an active recorder on all-in-ones.
         self.assertIn("SCPROBE recstream|", probe)
         self.assertIn("SCPROBE recstream|1|1|1|0|0|", gate)
-        # all-in-ones: + 8 #206 recording sites + the #207 Reverb decay site; all models: + 2 #336 S17 InstantDouble sites; NH08: + 1 #381 Mixstream 26 Beat FX site
-        self.assertIn("case $PRODUCT in JP07|JP08|JP13|JP14) applied=22 ;; NH08) applied=32 ;; *) applied=31 ;; esac", gate)
+        # all-in-ones: + 8 #206 recording sites + the #207 Reverb decay site; all models: + 2 #336 S17 InstantDouble sites; NH08: + 2 #381/Filter Reverb Mixstream sites
+        self.assertIn("case $PRODUCT in JP07|JP08|JP13|JP14) applied=22 ;; NH08) applied=33 ;; *) applied=31 ;; esac", gate)
         self.assertIn("powercut-truncated.qmlc", gate)
+
+    def test_gen2_release_gate_expected_edits_for_each_image(self):
+        # Exercise the gate's own filename validation, product mapping and exported counts, without mounting an image.
+        gate = (BUILD_PACKS.parent.parent / "az01-packer/release-gate-gen2.sh").read_text()
+        model = re.search(r"^model_setup\(\) \{.*?^\}", gate, re.M | re.S).group(0)
+        start = gate.index("[[ $NEW_NAME =~")
+        names = gate[start:gate.index("ELF_NAME=", start)]
+        counts = gate[gate.index("export BOOT2_SECONDS="):gate.index('mkdir -p "$W/bin"')]
+        script = '\n'.join(("set -eu", model, names, counts, 'echo "$PRODUCT $EXPECT_APPLIED $EXPECT_DSP"'))
+
+        cases = (
+            ("SCLIVE4", "JP21", 36), ("SCLIVE2", "JP20", 33),
+            ("PRIME4PLUS", "JC11S", 33), ("PRIMEGOPLUS", "JP11S", 33),
+            ("MIXSTREAMPROPLUS", "NH08S", 35), ("MIXSTREAMPROGO", "NH10", 35),
+            ("PRIME4G2", "JP24", 28), ("SYSTEMONE", "RMZ2", 28),
+            ("SCLIVE2", "JP21", None), ("SCLIVE4X", "JP21", None),
+        )
+        for prefix, product, expected in cases:
+            with self.subTest(prefix=prefix, product=product):
+                def image(version):
+                    return f"{prefix}-{version}-EngineX-OS-Gate-Test-{product}-Update.img"
+                env = dict(os.environ, NEW_NAME=image("5.4.0.3"), OLD_NAME=image("5.4.0.2"), NEWV="5.4.0.3",
+                           GATE_EXPECT_APPLIED="", GATE_EXPECT_DSP="")
+                result = subprocess.run(["bash", "-c", script], env=env, text=True, capture_output=True, timeout=5)
+                if expected is None:
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), f"{product} {expected} 21")
 
     def test_connected_source_disables_listview_sections_to_prevent_demo_polish_loop(self):
         old_root = bp.ROOT
@@ -1896,6 +2083,25 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
                      "!deckConfig.gridEditActive && deckConfig.playing"):
             self.assertNotIn(gone, SRC)
         self.assertIn("Planck.getProperty(\"/Engine/Master/WaveformZoom\")", bp.ZOOM_PROP)  # the shadow lane reads it
+
+    def test_performance_view_no_library_zoom_direction(self):
+        rel = bp.ROOT + "StateNodes/States/PerformanceViewNoLibraryState.qml"
+        patches = bp.edits(False).get(rel)
+        self.assertIsNotNone(patches, f"{rel} missing from edits()")
+        joined = "\n".join(new for _, new in patches)
+        self.assertIn('right: "/Engine/Master/DecrementWaveformZoom"', joined)
+        self.assertIn('left: "/Engine/Master/IncrementWaveformZoom"', joined)
+        self.assertNotIn('increment:', joined)
+        self.assertNotIn('decrement:', joined)
+        self.assertFalse(any('/Engine/Master/WaveformZoom' in old and 'return ""' in new for old, new in patches))
+
+        jog_patches = bp.edits(False).get("airAssignments/InputAssignment/JogOutput.qml")
+        self.assertIsNotNone(jog_patches, "airAssignments/InputAssignment/JogOutput.qml missing from edits()")
+        jog_joined = "\n".join(new for _, new in jog_patches)
+        self.assertIn("import Planck 1.0", jog_joined)
+        self.assertIn("waveformZoomProp", jog_joined)
+        self.assertIn("t === wz.translator", jog_joined)
+        self.assertIn("effInvert === result[0]", jog_joined)
 
     def test_swipe_left_has_one_stems(self):
         # One Swipe-left patch on 5.4.0 (the 5.0.4 SwipeLeftItem copy is gone).
@@ -2868,7 +3074,7 @@ class ShadowDisplayTest(unittest.TestCase):
                  "scBrowserVisible", "scShadowLoad", "scShadowWrong", "scShadowHolds", "scShadowEndGap", "scShadowEnd",
                  "scShadowSeek", "scShadowMirror", "scShadowMirrorOff", "scShadowLink", "scShadowLinkEdge", "scPress", "scGcCheck", "scShadowWake", "scShadowAnyPlaying",
                  "scShadowLine", "scShadowLandingSeek", "scShadowLandingTick", "scShadowBend", "scShadowBendEnd", "scShadowNudgeTick", "scShadowNudgeDrop", "scShadowNudgeEnd", "scShadowLoopTick", "scShadowMasterBack", "scPressWrite", "scMasterPresses",
-                 "scLayerPath", "scPairedLanes", "scPairedFollow", "scRoleConflictMask", "scRoleConflictText", "scShadowHeldBy", "scShadowEngineHeld")
+                 "scLayerPath", "scSingleRoleLayer", "scPinSingleRoleLayer", "scShadowReadLink", "scPairedLanes", "scPairedFollow", "scRoleConflictMask", "scRoleConflictText", "scShadowHeldBy", "scShadowEngineHeld")
         functions = []
         for name in names:
             start = re.search(r"(?m)^\tfunction " + name + r"\([^\n]*\) \{", bp.SERVICES_MAIN)
@@ -2921,7 +3127,7 @@ globalThis.XMLHttpRequest = class {
         timer = re.search(r'id: scShadowScratchTimer\n.*?onTriggered: \{(.*?)\n\t\t\}\n\t\}', bp.SERVICES_MAIN, re.S)
         if timer:
             setup += "\nscShadowScratchTimer.tick=function(){" + timer.group(1) + "};\n"
-        res = subprocess.run(["node", "-e", setup + "\n".join(functions) + "\n" + body], capture_output=True, text=True)
+        res = subprocess.run(["node", "-"], input=setup + "\n".join(functions) + "\n" + body, capture_output=True, text=True)  # stdin: near the 128 KiB argument limit (E2BIG)
         self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_same_track_line_state_changes_are_applied(self):
@@ -4344,7 +4550,7 @@ assert.equal(off.scPairedEmpty, 0); assert.equal(off.scShadowIdle, true); assert
         self.assertIn('text: "Single / Dual layer: Shift + Layer, or Layout > PERFORMANCE LAYOUT > Deck Layout"', hint)
         rows = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")}
         for en in ("Show Linked Player", "Deck Role", "4 waveforms: all four decks", "2 decks: your deck and the other player's deck",
-                   "4 decks, 2 waveforms", "2 decks: needs Deck Role Auto, 1 or 2",
+                   "4 decks, 2 waveforms", "2 decks: needs Deck Role Auto, 1, 2, 3 or 4",
                    "Single / Dual layer: Shift + Layer, or Layout > PERFORMANCE LAYOUT > Deck Layout"):
             self.assertEqual(len(rows.get(en, [])), 3, en)
         self.assertEqual(rows["Show Linked Player"], ["显示联机碟机", "顯示聯機碟機", "Mostrar reproductor vinculado"])
@@ -4368,13 +4574,13 @@ assert.equal(off.scPairedEmpty, 0); assert.equal(off.scShadowIdle, true); assert
             "4 waveforms: all four decks": "Z",
             "2 decks: your deck and the other player's deck": "Y",
             "4 decks, 2 waveforms": "W",
-            "2 decks: needs Deck Role Auto, 1 or 2": "X",
+            "2 decks: needs Deck Role Auto, 1, 2, 3 or 4": "X",
         }
         self.assertIn('["Z", "Y", "W", "X"]', bp.translate(hint, table, set()))
         rows = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")}
         for en in ("Show Linked Player", "Deck Role", "No paired player", "4 waveforms: all four decks",
                    "2 decks: your deck and the other player's deck",
-                   "4 decks, 2 waveforms", "2 decks: needs Deck Role Auto, 1 or 2"):
+                   "4 decks, 2 waveforms", "2 decks: needs Deck Role Auto, 1, 2, 3 or 4"):
             self.assertIn(en, rows)
             self.assertEqual(len(rows[en]), 3)
         old_root = bp.ROOT
@@ -5276,6 +5482,12 @@ console.log("PASS");
                 old_total = sum(len(json.loads(d)) for d in dictionaries.values())
                 self.assertEqual(entries * len(bp.LANGUAGES), old_total)
                 micro = (Path(tmp) / "packs" / lang / "Skins/EngineOS/UI/CompositeControls/Deck/MicroDeck.qml").read_text()
+                self.assertIn("readonly property bool scShadowLineIn:", micro)
+                self.assertIn("when: microDeck.lineIn && !microDeck.scShadowLineIn", micro)
+                media_loader = (Path(tmp) / "packs" / lang / "Skins/EngineOS/UI/CompositeControls/MediaDeck/MediaDeckLoader.qml").read_text()
+                self.assertIn("readonly property bool scShadowLineIn:", media_loader)
+                self.assertIn("active: isPlaylistDeck || isBluetoothDeck || (lineIn && !scShadowLineIn) || (computer && !computerConnected)", media_loader)
+                self.assertIn("if (lineIn && !scShadowLineIn) return lineInDeckInfo", media_loader)
                 states = re.findall(r"PropertyChanges \{\s+target: albumArt\s+visible: microDeck.albumArtVisible\s+(.*?)\n            \}", micro, re.S)
                 self.assertTrue(states)
                 for state in states:
@@ -5906,6 +6118,7 @@ assert.equal(value().toFixed(2),'130.18');
                 return (p >= 0 ? "+" : "") + p.toFixed(1) + "%";
             }
             function makeBpmInfo(isAnalyzed, currentBpm, pitchArg, metaBpmStr, bpmText, bpmFractionalText, opts = {}) {
+                const deckIndex = 2, root = {scShadowHeadOf: d => d === 2 ? opts.peer : null};
                 const isLoaded = opts.loaded !== undefined ? opts.loaded : !!(bpmText && bpmText !== "-");
                 const origBpm = opts.origBpm !== undefined ? opts.origBpm : 0;
                 const bpmInfoView = { bpmText: bpmText, bpmFractionalText: bpmFractionalText };
@@ -5923,6 +6136,11 @@ assert.equal(value().toFixed(2),'130.18');
             assert.strictEqual(makeBpmInfo(false, 128.0, 1.6, "128.0", "-", "", { loaded: false, origBpm: 128.0 }), null);
             // 2. Track loaded with no BPM anywhere and unanalyzed: returns null (preserves stock "-")
             assert.strictEqual(makeBpmInfo(false, 0, 1.6, "", "-", "", { loaded: true }), null);
+            assert.deepStrictEqual(makeBpmInfo(false, 120, 0, "", "120", ".0", {origBpm: 120}), []);
+            assert.deepStrictEqual(makeBpmInfo(true, 120, 0, "", "120", ".0", {origBpm: 120}), ["120", "00"]);
+            assert.deepStrictEqual(makeBpmInfo(false, 120, 0, "120", "120", ".0", {origBpm: 120}), ["120", "00"]);
+            assert.deepStrictEqual(makeBpmInfo(false, 120, 5, "", "120", ".0", {peer: {liveBpm: 143.25}}), ["143", "25"]);
+            assert.deepStrictEqual(makeBpmInfo(true, 120, 5, "", "120", ".0", {peer: {liveBpm: 141.2}}), ["141", "20"]);
             // 3. Track loaded at 125 BPM, waveform loading (isAnalyzed: false), pitch at 0% / +1.60% / +3.20% / -4.00%
             assert.deepStrictEqual(makeBpmInfo(false, 125.0, 0, "125.0", "125", ".0"), ["125", "00"]);
             assert.deepStrictEqual(makeBpmInfo(false, 125.0, 1.6, "125.0", "125", ".0"), ["127", "00"]);
@@ -5989,6 +6207,7 @@ assert.equal(value().toFixed(2),'130.18');
                 """ + m_pitch.group(1) + r"""
             }
             function makeBpm(songAnalyzed, bpmValue, pitchArg, metaDataBpm, opts = {}) {
+                const deckIndex = 2, root = {scShadowHeadOf: d => d === 2 ? opts.peer : null};
                 const decimalPlaces = opts.decimalPlaces !== undefined ? opts.decimalPlaces : 1;
                 const bpmPropertyName = opts.bpmPropertyName || "CurrentBPM";
                 const externalBpm = !!opts.externalBpm;
@@ -6001,6 +6220,10 @@ assert.equal(value().toFixed(2),'130.18');
             }
             // 1. Unanalyzed without metadata or base BPM: returns [] (currentBPMSplitValid is false, displays "-")
             assert.deepStrictEqual(makeBpm(false, 0, 0, ""), []);
+            assert.deepStrictEqual(makeBpm(false, 120, 0, "", {origBpm: 120}), []);
+            assert.deepStrictEqual(makeBpm(false, 120, 5, "130", {origBpm: 120}), ["136", "5"]);
+            assert.deepStrictEqual(makeBpm(false, 120, 5, "", {peer: {liveBpm: 123.4}}), ["123", "4"]);
+            assert.deepStrictEqual(makeBpm(true, 120, 5, "", {externalBpm: true, peer: {liveBpm: 123.4}}), ["120", "0"]);
             // 2. Exact scPitch from deckData.speedState (not 1-decimal SpeedState.translator.string "+1.6%" / "+1.7%")
             assert.strictEqual(evalPitch("CurrentBPM", 1.5625), 1.5625);
             assert.strictEqual(evalPitch("OriginalBPM", 1.5625), 0);
@@ -7696,7 +7919,7 @@ class MotorizedPlatterRoleTest(unittest.TestCase):
     REL = "ControlSurfaceModules/ControlSurfaceModules/Motorized.qml"
     # engine-ui-guard's scDecks per 4-deck role (tests/test_rootfs_overlay.sh checks the guard), with the decks LAYER walks through.
     ROLES = {"13": ([1, 3], [1, 3, 1]), "24": ([2, 4], [2, 4, 2]), "12": ([1, 2], [1, 2, 1]), "34": ([3, 4], [3, 4, 3]),
-             "1": ([1, 3], [1]), "2": ([2, 4], [2])}
+             "1": ([1, 3], [1]), "2": ([2, 4], [2]), "3": ([3, 1], [3]), "4": ([4, 2], [4])}
 
     def patched(self):
         qrc = LAB / "5.4.0/qrc"
@@ -8125,6 +8348,16 @@ scShadowApplyAll(decks, false);
 // Role 13: decks 1 and 3 are this player's own, their headers stay Engine's.
 const flags = () => Object.keys(scShadowHead).map(d => d + (scShadowHead[d].master ? 'M' : '') + (scShadowHead[d].sync ? 'S' : '')).join();
 assert.equal(flags(), '2S,4M');
+Object.assign(decks[0], {bpm: 130, currentBpm: 141.25, pitch: 5});
+scShadowApplyAll(decks, false);
+assert.equal(scShadowHead[2].liveBpm, 141.25);
+assert.equal(scShadowCovers(decks)[0].currentBpm, 141.25);
+decks[0].currentBpm = 0;
+scShadowApplyAll(decks, false);
+assert.equal(scShadowHead[2].liveBpm, 136.5);
+decks[0].stale = true;
+scShadowApplyAll(decks, false);
+assert.equal(scShadowHead[2].liveBpm, undefined);
 // `master` alone: the player holds the network master, no deck of it shows LEAD (R2 after a restart).
 decks[1] = deck(4, {master: true, lead: false}); scShadowApplyAll(decks, false); assert.equal(flags(), '2S,4');
 decks[1] = deck(4, {lead: true}); scShadowApplyAll(decks, false); assert.equal(flags(), '2S,4M'); // stream-sync clears `master` for the copy
@@ -8980,7 +9213,7 @@ for (const [lang, used, notUsed] of [
     assert.equal(scLanStemsLine(relayOnly, lang), notUsed);
 }}
 """
-        r = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        r = subprocess.run(["node", "-"], input=script, capture_output=True, text=True)  # stdin: the script is near the 128 KiB argument limit (E2BIG)
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_web_console_stems_status_matches_issue238_across_four_languages(self):
@@ -9052,7 +9285,7 @@ async function api() {{ return relayResp; }}
   assert.equal(els.relayState.textContent, t('pwUnset'));
 }})().catch(e => {{ console.error(e); process.exit(1); }});
 """
-        r = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        r = subprocess.run(["node"], input=script, capture_output=True, text=True)  # stdin: the embedded T table is over the 128 KiB argument limit
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_web_console_relay_card_live_refresh_and_preserves_unsaved_edits(self):
@@ -9207,7 +9440,7 @@ els.relayCard.ontoggle = syncRelayPoll;
   assert.equal(els.relayUrl.value, 'https://unsaved-draft.example');
 }})().catch(e => {{ console.error(e); process.exit(1); }});
 """
-        r = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        r = subprocess.run(["node"], input=script, capture_output=True, text=True)  # stdin: the embedded T table is over the 128 KiB argument limit
         self.assertEqual(r.returncode, 0, r.stderr)
 
     @unittest.skipUnless(
@@ -9572,7 +9805,7 @@ function type(id, val) {{
   assert.equal(peakGets, 1);
 }})().catch(e => {{ console.error(e); process.exit(1); }});
 """
-        r = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        r = subprocess.run(["node"], input=script, capture_output=True, text=True)  # stdin: the embedded T table is over the 128 KiB argument limit
         self.assertEqual(r.returncode, 0, r.stderr)
 
     @unittest.skipUnless(
@@ -9758,7 +9991,7 @@ setTimeout(()=>{
         ps_txt = (REPO / "tools/stems/run-home-worker.ps1").read_text(encoding="utf-8")
         self.assertIn("ENGINEX_STEMS_BACKEND:-demucs", sh_txt)
         self.assertIn("else { 'demucs' }", ps_txt)
-        self.assertIn("ValidateSet('auto', 'hpss', 'demucs', 'htdemucs')", ps_txt)
+        self.assertIn("ValidateSet('auto', 'hpss', 'demucs', 'htdemucs', 'engine', 'official')", ps_txt)
         with tempfile.TemporaryDirectory(prefix="home-worker-test-") as tmp:
             tdir = Path(tmp)
             stems_dir = tdir / "stems"
@@ -9833,7 +10066,7 @@ setTimeout(()=>{
             with tarfile.open(out_dir / "EngineX-Installer-5.3.0.4-linux-amd64.tar.gz", "r:gz") as tf:
                 names = {m.name.lstrip("./") for m in tf.getmembers()}
                 for req in ("enginex-installer", "install-enginex.sh", "stems/enginex-stemsd",
-                            "stems/worker.py", "stems/engine_aac.py", "stems/run-home-worker.sh", "stems/run-home-worker.ps1", "stems/README.md"):
+                            "stems/worker.py", "stems/engine_aac.py", "stems/official.py", "stems/run-home-worker.sh", "stems/run-home-worker.ps1", "stems/README.md"):
                     self.assertIn(req, names)
             for zname, stems_bin in (
                 ("EngineX-Installer-5.3.0.4-macos-arm64.zip", "stems/enginex-stemsd"),
@@ -9842,7 +10075,7 @@ setTimeout(()=>{
             ):
                 with zipfile.ZipFile(out_dir / zname) as zf:
                     znames = set(zf.namelist())
-                    for req in (stems_bin, "stems/worker.py", "stems/engine_aac.py", "stems/run-home-worker.sh", "stems/run-home-worker.ps1", "stems/README.md"):
+                    for req in (stems_bin, "stems/worker.py", "stems/engine_aac.py", "stems/official.py", "stems/run-home-worker.sh", "stems/run-home-worker.ps1", "stems/README.md"):
                         self.assertIn(req, znames)
                     sh_mode = (zf.getinfo("stems/run-home-worker.sh").external_attr >> 16) & 0o777
                     self.assertEqual(sh_mode & 0o111, 0o111)
@@ -10823,6 +11056,69 @@ scTidalLogoutPending=true; scOpen('spotify'); pending[14].finish('spotify');
 assert.equal(tp.loggedIn,true); assert.equal(scTidalLogoutPending,false);
 """)
 
+    def test_scopen_skips_double_invalidate_on_provider_switch_435(self):
+        timer_m = re.search(
+            r'id:\s*scEnterTimer\b.*?onTriggered:\s*\{(.*?)\n\t\t\}',
+            bp.SERVICES_MAIN,
+            re.S,
+        )
+        self.assertIsNotNone(timer_m)
+        timer_body = timer_m[1].replace("@TIDAL_PAIRING@", "")
+        self.run_js("""
+const calls = [];
+const tp = { loggedIn: true, loginToService() {} };
+const si = { selectedProviderName: 'Apple Music', logoutOfProvider() {} };
+globalThis.root = globalThis;
+globalThis.Planck = {
+    librarianController: {
+        streamingInterfaceController: si,
+        streamingPlaylistsController: { invalidateUI() { calls.push('invalidateUI'); } }
+    }
+};
+Object.assign(globalThis, {
+    scSources: ['beatport', 'tidal'], scLoggedIn: ['beatport'], scScope: '',
+    scUiLoaded: true, scTidalLoggedIn: false, scTidalSynthetic: true,
+    scScopePending: 0, scTidalLogoutPending: false, scTidalLoginPending: false,
+    scSelectPending: false, scEnterTries: 0, uiContainer: {},
+    scProviders: { count: 1, objectAt() { return { tidalProvider: tp }; } },
+    scEnsureTidal() {},
+    scCall(q, done) { done(); },
+    scSelectTidal() { calls.push('selectTidal'); si.selectedProviderName = 'TIDAL'; return true; },
+    scEnterTimer: { start() { calls.push('startTimer'); } },
+    scLoginBegin() { throw Error('unexpected login'); }
+});
+""" + bp.TIDAL_OPEN_530 + """
+// Switching from Apple Music to Beatport must not invalidateUI() before scSelectTidal()
+// triggers onCurrentStreamingProviderChanged -> invalidate().
+scOpen('beatport');
+assert.deepEqual(calls, ['selectTidal', 'startTimer']);
+
+// Re-opening while already on TIDAL/Tidal still invalidates after selectTidal().
+calls.length = 0;
+si.selectedProviderName = 'TIDAL';
+scOpen('beatport');
+assert.deepEqual(calls, ['selectTidal', 'invalidateUI', 'startTimer']);
+
+calls.length = 0;
+si.selectedProviderName = 'Tidal';
+scOpen('beatport');
+assert.deepEqual(calls, ['selectTidal', 'invalidateUI', 'startTimer']);
+
+// scEnterTimer must ignore disabled delegates while transitioning.
+let pushes = 0, stops = 0, mockRow = { enabled: false, push() { pushes++; } };
+globalThis.scFindMyPlaylists = () => mockRow;
+function stop() { stops++; }
+function enterTick() {
+""" + timer_body + """
+}
+scEnterTries = 3; scSelectPending = false;
+enterTick();
+assert.equal(pushes, 0); assert.equal(stops, 0); assert.equal(scEnterTries, 2);
+mockRow = { enabled: true, push() { pushes++; } };
+enterTick();
+assert.equal(pushes, 1); assert.equal(stops, 1);
+""")
+
     def test_scopen_refuses_unloaded_disabled_or_unlogged_service_and_opens_after_login(self):
         self.assertIn("property var scSources: []", bp.SERVICES_MAIN)
         old_root = bp.ROOT
@@ -10840,22 +11136,28 @@ assert.equal(tp.loggedIn,true); assert.equal(scTidalLogoutPending,false);
             bp.ROOT = old_root
         self.assertIn("property bool scSortReady: false", sort_qml)
         self.assertIn("Component.onCompleted: scSortReady = true", sort_qml)
-        post_sort = self.function(sort_qml, "scPostSortSettings")
+        # #438 (QA): the menu no longer makes a request of its own, it queues its choice on root (scQueueSortSave).
+        self.assertNotIn("XMLHttpRequest", sort_qml)
+        post_sort = self.function(sort_qml, "scPostSortSettings") + "\n" + self.function(sort_qml, "scQueueSortChoice")
         self.run_js("""
-let sortPosts = 0;
+let sortPosts = 0, xhrs = 0;
 const Qt = { DescendingOrder: 1 };
 let scSortReady = false, isStreamingProviderWithSort = true, sortRole = "bpm", sortOrder = 0;
+const collectionController = {};
 function XMLHttpRequest() {
+    xhrs++;
     this.open = () => {};
     this.setRequestHeader = () => {};
     this.send = () => { sortPosts++; };
 }
+const root = { scQueueSortSave() { sortPosts++; } };
 """ + post_sort + """
 scPostSortSettings();
-assert.equal(sortPosts, 0, 'SortMenu must not POST during QML startup before Component.onCompleted');
+assert.equal(sortPosts, 0, 'SortMenu must not save during QML startup before Component.onCompleted');
 scSortReady = true;
 scPostSortSettings();
-assert.equal(sortPosts, 1, 'SortMenu should POST once ready');
+assert.equal(sortPosts, 1, 'SortMenu should save once ready');
+assert.equal(xhrs, 0, 'and it makes no request of its own');
 """)
         for label, open_code in (("5.4.0", bp.TIDAL_OPEN_530),):
             with self.subTest(version=label):
@@ -11147,6 +11449,36 @@ class MixstreamPadsLayoutTest(unittest.TestCase):
     """#261 / #286: Mixstream Pro (NH08/NH08S/NH10) pads bar layout tests.
     The Pad bar holds the pads, the Beat Jump bank and one Sweep FX triangle; the EQ / Stems switch is a Control Center tile."""
 
+    def test_sweep_touch_selects_native_types_on_both_channels(self):
+        # #462: the carousel position is not the mixer type. Exercise the shipped
+        # handler, including the non-touch path for hardware buttons.
+        handler = extract_qml_js_block(SRC, "onAccepted: result => {\n            if (scSweepCarousel.scTouchOpen)")
+        js = """
+const assert = require('node:assert/strict');
+const channels = [{}, {}];
+const Planck = {getProperty(path) {
+    const match = path.match(/^\\/Engine\\/Mixer\\/Channel([12])\\/SweepFx\\/Type$/);
+    return {translator: channels[Number(match[1])-1]};
+}};
+const root = {}, scSweepCarousel = {scTouchOpen: true};
+let delegated = null;
+const view = {popup: {entries: ["Filter","Wash","Dub Echo","Noise","Reverb","Filter Roll"],
+                      select(i) { delegated = i; }}};
+const accept = result => """ + handler + """;
+for (const [index, type] of [1,2,3,5,6,4].entries()) {
+    root.scMixstreamSweepOpen = true;
+    accept(index);
+    assert.deepEqual(channels.map(c => c.unnormalized), [type,type], view.popup.entries[index]);
+    assert.equal(root.scMixstreamSweepOpen, false);
+}
+assert.equal(delegated, null);
+scSweepCarousel.scTouchOpen = false;
+accept(4);
+assert.equal(delegated, 4);
+assert.deepEqual(channels.map(c => c.unnormalized), [4,4]);
+"""
+        subprocess.run(["node", "-e", js], check=True)
+
     def test_pads_layout_patch_applies_and_maintains_coexistence(self):
         qrc = LAB / "5.4.0/qrc"
         if not qrc.is_dir():
@@ -11330,6 +11662,16 @@ channels[1].index=1; assert.deepEqual(page.current(),page.values);
             '                    }\n'
             '                }\n'
             '            }\n'
+            '            ValueNoteAssignment {\n'
+            '                output: IncDecValueOutput {\n'
+            '                    target: PropertyTarget {\n'
+            '                        path: deckConfig.activeDeckPath + "SpeedRange"\n'
+            '                    }\n'
+            '                    changeAmount: 1\n'
+            '                    increaseValue: model.sign === "+"\n'
+            '                    roundRobin: false\n'
+            '                }\n'
+            '            }\n'
             '            Loader {\n'
             '                sourceComponent: OutputAssignment {\n'
             '                    readonly property bool pitchButtonActive: Planck.getProperty(\n'
@@ -11367,7 +11709,7 @@ channels[1].index=1; assert.deepEqual(page.current(),page.values);
         self.assertIn("visible: root.scIsMixstream", bp.BEAT_JUMP_ENTRIES[range_pos - 100:range_pos])
         self.assertIn("scFineTempoSupported", gac)
         self.assertIn('FINE 0', si)
-        self.assertIn('scHandlePitchButton', pb)
+        self.assertIn('scHandleShiftPitchButton', pb)
         self.assertIn('scTransformFineTempo', ss)
 
         def extract_fn(src, name):
@@ -11387,7 +11729,7 @@ channels[1].index=1; assert.deepEqual(page.current(),page.values);
             "scFineTempoDeckNum", "scGetFineTempoEnabled", "scGetFineTempoRange",
             "scFineTempoPublish", "scEnterFineTempo", "scExitFineTempo",
             "scToggleFineTempo", "scTransformFineTempo",
-        )) + "\n" + extract_fn(pb, "scHandlePitchButton")
+        )) + "\n" + extract_fn(pb, "scStepSpeedRange") + "\n" + extract_fn(pb, "scHandleShiftPitchButton")
 
         script = f"""
 const assert = require("assert");
@@ -11419,7 +11761,7 @@ scGlobalConfig.scToggleFineTempo = scToggleFineTempo;
 scGlobalConfig.scTransformFineTempo = scTransformFineTempo;
 const globalConfig = scGlobalConfig;
 const scBeatJumpActive = false;
-let scMinusDown = false, scPlusDown = false, scFineChordConsumed = false;
+let scShiftMinusDown = false, scShiftPlusDown = false, scFineChordConsumed = false;
 
 const bpm = () => {{
     const s = props["/Engine/Deck1/Speed"].translator.value;
@@ -11428,11 +11770,19 @@ const bpm = () => {{
 }};
 assert.strictEqual(Math.round(bpm()), 120);
 
-// Press - and + together to enter Fine Tempo Mode at 120 BPM.
-scHandlePitchButton("-", "Backward", "JumpBack", 127);
-scHandlePitchButton("+", "Forward", "JumpForward", 127);
-scHandlePitchButton("+", "Forward", "JumpForward", 0);
-scHandlePitchButton("-", "Backward", "JumpBack", 0);
+// Single Shift + + / - still steps SpeedRange on release.
+scHandleShiftPitchButton("+", 127);
+scHandleShiftPitchButton("+", 0);
+assert.strictEqual(props["/Engine/Deck1/SpeedRange"].translator.string, "50%", "single Shift + + steps range up");
+scHandleShiftPitchButton("-", 127);
+scHandleShiftPitchButton("-", 0);
+assert.strictEqual(props["/Engine/Deck1/SpeedRange"].translator.string, "20%", "single Shift + - steps range down");
+
+// Hold Shift and press - and + together to enter Fine Tempo Mode at 120 BPM.
+scHandleShiftPitchButton("-", 127);
+scHandleShiftPitchButton("+", 127);
+scHandleShiftPitchButton("+", 0);
+scHandleShiftPitchButton("-", 0);
 
 assert.strictEqual(props["/GUI/Scripted/EngineXFineTempoDeck1"].translator.value, 0.25, "waiting for zero");
 assert.strictEqual(props["/Engine/Deck1/SpeedRange"].translator.string, "50%", "widened range");
@@ -11454,11 +11804,11 @@ assert.ok(Math.abs(bpm() - 120.0) < 1e-6, "still 120 at zero");
 props["/Engine/Deck1/Speed"].translator.value = scTransformFineTempo("/Engine/Deck1/", 1.0, true, false);
 assert.ok(Math.abs(bpm() - 124.0) < 1e-6, "full + deflection reaches 124 BPM");
 
-// Exiting with - and + together restores 120 BPM and +/-20% range.
-scHandlePitchButton("+", "Forward", "JumpForward", 127);
-scHandlePitchButton("-", "Backward", "JumpBack", 127);
-scHandlePitchButton("-", "Backward", "JumpBack", 0);
-scHandlePitchButton("+", "Forward", "JumpForward", 0);
+// Exiting with Shift + - and + together restores 120 BPM and +/-20% range.
+scHandleShiftPitchButton("+", 127);
+scHandleShiftPitchButton("-", 127);
+scHandleShiftPitchButton("-", 0);
+scHandleShiftPitchButton("+", 0);
 assert.strictEqual(props["/GUI/Scripted/EngineXFineTempoDeck1"].translator.value, 0.0, "exited");
 assert.strictEqual(props["/Engine/Deck1/SpeedRange"].translator.string, "20%", "restored range");
 assert.ok(Math.abs(bpm() - 120.0) < 1e-6, "restored 120 BPM");
@@ -11493,6 +11843,149 @@ assert.ok(Math.abs(bpm() - 120.0) < 1e-6, "restored 120 BPM");
         self.assertIn('scSlotFx', fx_patched)
         self.assertIn('pFxType.translator.string = scSlotFx', fx_patched)
         self.assertIn('fxType === scSlotFx', fx_patched)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for fine tempo logic")
+    def test_fine_tempo_shift_pitch_stale_release_and_chord(self):
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            edits = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+        pb = (
+            'Item {\n'
+            '    readonly property bool isShiftAction: globalConfig.pitchBendActionIsNormal === globalConfig.shift\n'
+            '    Repeater {\n'
+            '        model: ListModel {\n'
+            '            Component.onCompleted: {\n'
+            '                append({\n'
+            '                    note: module.minusNote,\n'
+            '                    sign: "-",\n'
+            '                    direction: "Backward",\n'
+            '                })\n'
+            '                append({\n'
+            '                    note: module.plusNote,\n'
+            '                    sign: "+",\n'
+            '                    direction: "Forward",\n'
+            '                })\n'
+            '            }\n'
+            '        }\n'
+            '        Item {\n'
+            '            ValueNoteAssignment {\n'
+            '                output: ActionOutput {\n'
+            '                    target: PropertyTarget {\n'
+            '                        path: deckConfig.activeDeckTrackPath + "Nudge%1".arg(model.direction)\n'
+            '                    }\n'
+            '                }\n'
+            '            }\n'
+            '            ValueNoteAssignment {\n'
+            '                output: IncDecValueOutput {\n'
+            '                    target: PropertyTarget {\n'
+            '                        path: deckConfig.activeDeckPath + "SpeedRange"\n'
+            '                    }\n'
+            '                    changeAmount: 1\n'
+            '                    increaseValue: model.sign === "+"\n'
+            '                    roundRobin: false\n'
+            '                }\n'
+            '            }\n'
+            '            Loader {\n'
+            '                sourceComponent: OutputAssignment {\n'
+            '                    readonly property bool pitchButtonActive: Planck.getProperty(\n'
+            '                        deckConfig.activeDeckTrackPath + "Nudge%1".arg(model.direction)\n'
+            '                    ).translator.state\n'
+            '                }\n'
+            '            }\n'
+            '        }\n'
+            '    }\n'
+            '}\n'
+        )
+        for old, new in edits["ControlSurfaceModules/ControlSurfaceModules/PitchBend.qml"]:
+            pb = bp.patch(pb, old, new, "PitchBend.qml")
+
+        def extract_fn(src, name):
+            start = src.index(f"function {name}(")
+            i = src.index("{", start)
+            depth = 0
+            for j in range(i, len(src)):
+                if src[j] == "{": depth += 1
+                elif src[j] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        return src[start:j + 1]
+            raise AssertionError(f"unclosed {name}")
+
+        js_fns = extract_fn(pb, "scStepSpeedRange") + "\n" + extract_fn(pb, "scHandleShiftPitchButton")
+        script = f"""
+const assert = require("assert");
+const rangeEntries = ["4%", "8%", "10%", "20%", "50%", "100%"];
+const rangeTranslator = {{
+    entries: rangeEntries,
+    index: 3,
+    get string() {{ return this.entries[this.index]; }},
+}};
+const props = {{
+    "/Engine/Deck1/SpeedRange": {{ translator: rangeTranslator }},
+}};
+const Planck = {{ getProperty: (p) => props[p] || null }};
+const deckConfig = {{ activeDeckPath: "/Engine/Deck1/" }};
+let fineEnabled = true;
+let toggleCalls = 0;
+const globalConfig = {{
+    scGetFineTempoEnabled: () => fineEnabled,
+    scToggleFineTempo: () => {{ toggleCalls++; }},
+}};
+let scShiftMinusDown = false, scShiftPlusDown = false, scFineChordConsumed = false;
+{js_fns}
+
+// 1. Stale release without a prior recorded press must NOT step SpeedRange.
+scHandleShiftPitchButton("-", 0);
+assert.strictEqual(rangeTranslator.index, 3, "stale - release must not step down");
+scHandleShiftPitchButton("+", 0);
+assert.strictEqual(rangeTranslator.index, 3, "stale + release must not step up");
+assert.strictEqual(toggleCalls, 0);
+
+// 2. Normal Shift + tap steps once on release; duplicate release does not step again.
+scHandleShiftPitchButton("+", 127);
+assert.strictEqual(rangeTranslator.index, 3, "press alone does not step while fine tempo enabled");
+scHandleShiftPitchButton("+", 0);
+assert.strictEqual(rangeTranslator.index, 4, "normal + tap steps up on release");
+scHandleShiftPitchButton("+", 0);
+assert.strictEqual(rangeTranslator.index, 4, "duplicate + release does not step again");
+scHandleShiftPitchButton("-", 127);
+scHandleShiftPitchButton("-", 0);
+assert.strictEqual(rangeTranslator.index, 3, "normal - tap steps down on release");
+scHandleShiftPitchButton("-", 0);
+assert.strictEqual(rangeTranslator.index, 3, "duplicate - release does not step again");
+
+// 3. Shift + (- & +) chord toggles Fine Tempo Mode without stepping SpeedRange.
+scHandleShiftPitchButton("-", 127);
+scHandleShiftPitchButton("+", 127);
+assert.strictEqual(toggleCalls, 1, "chord toggles fine tempo");
+scHandleShiftPitchButton("+", 0);
+scHandleShiftPitchButton("-", 0);
+assert.strictEqual(rangeTranslator.index, 3, "chord release does not step SpeedRange");
+assert.strictEqual(scFineChordConsumed, false, "chord state resets when both released");
+
+// 4. Reverse order chord (+ then -) also toggles cleanly and allows subsequent normal tap.
+scHandleShiftPitchButton("+", 127);
+scHandleShiftPitchButton("-", 127);
+assert.strictEqual(toggleCalls, 2, "reverse chord toggles fine tempo");
+scHandleShiftPitchButton("+", 0);
+scHandleShiftPitchButton("-", 0);
+assert.strictEqual(rangeTranslator.index, 3, "reverse chord release does not step SpeedRange");
+scHandleShiftPitchButton("+", 127);
+scHandleShiftPitchButton("+", 0);
+assert.strictEqual(rangeTranslator.index, 4, "normal tap works after chord");
+
+// 5. Fine Tempo disabled: steps on press immediately, ignores release.
+fineEnabled = false;
+scHandleShiftPitchButton("-", 127);
+assert.strictEqual(rangeTranslator.index, 3, "fineEnabled=false steps on press");
+scHandleShiftPitchButton("-", 0);
+assert.strictEqual(rangeTranslator.index, 3, "fineEnabled=false ignores release");
+"""
+        proc = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
 
 
 class ControlCenterFitTest(unittest.TestCase):
@@ -11596,6 +12089,1175 @@ const bottom = y + (rows * 104 + Math.max(0, rows - 1) * spacing) * f;
 assert.ok(bottom <= uber.y - spacing + 1e-9, `portrait grid ends at ${bottom}, uber starts at ${uber.y} (f=${f}, rows=${rows}, cols=${cols})`);
 """
         subprocess.run(["node", "-e", script], check=True)
+
+
+class LayoutViewRowFitTest(unittest.TestCase):
+    """#453: on the portrait SYSTEM ONE (RMZ2, 800x1280) the Layout page was wider than the screen and UI Scale could not be reached.
+
+    The page is one column; a column is as wide as its widest child. Stock's view row (three 120 px views and Reset Current View,
+    633 px wide) fits the 800 px screen, but our five 100 px views plus Save View are 948 px: the whole page was laid out 996 px
+    wide (every Layout row ran from x=24 to x=972) and each right-hand control sat past the screen's edge. The row now takes the page
+    width stock gives it and goes onto two lines when one will not fit. Ground truth is the real-Engine render
+    (`DOC_SHOT_OVERLAP=1 DOC_SHOT_SCREEN_WIDTH=800 DOC_SHOT_SCREEN_HEIGHT=1280 doc-shots.sh`); these tests keep the rule honest on its own."""
+
+    ROW = "Skins/Embedded/Views/ControlCenter/Tabs/Preferences/Entries/LayoutViewTab.qml"
+    TAB = "Skins/Embedded/Views/ControlCenter/Tabs/LayoutManagerTab.qml"
+    # Save View and Reset Current View (width in px at 100 %), measured in the real Engine per language: the OVERLAP-PROBE VIEWROW lines
+    # of `DOC_SHOT_OVERLAP=1 DOC_SHOT_BOARD=JC11 DOC_SHOT_SCREEN_WIDTH=800 DOC_SHOT_SCREEN_HEIGHT=1280 bash tools/az01-packer/doc-shots.sh`.
+    BUTTONS = {"en": (115, 193), "es": (143, 236), "zh-Hans": (104, 144), "zh-Hant": (104, 144)}
+    GEOMETRIES = {"landscape 1280": (1280, False), "portrait 800": (800, True), "small landscape 1024": (1024, False),
+                  "small landscape 1024, narrow": (1024, True)}
+    SCALES = (75, 80, 85, 90, 95, 100, 105, 110)
+
+    def patched(self, rel):
+        qrc = LAB / "5.4.0/qrc"
+        if not qrc.is_dir():
+            self.skipTest(f"{qrc} not found")
+        text = (qrc / rel).read_text(encoding="utf-8")
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            for old, new in bp.edits(False)[rel]:
+                text = bp.patch(text, old, new, rel)
+        finally:
+            bp.ROOT = old_root
+        return text
+
+    def test_the_row_wraps_instead_of_widening_the_page(self):
+        row = self.patched(self.ROW)
+        self.assertEqual(row.count("{"), row.count("}"), "the restructured row must keep its braces balanced")
+        for part in ("GridLayout {", "id: viewTab", "id: viewPills", "id: viewButtons", "readonly property bool scStacked:",
+                     "columns: scStacked ? 1 : 2", "Layout.preferredHeight: scStacked ? 160 : 80"):
+            self.assertIn(part, row)
+        # The page may give the row two lines (LayoutManagerTab: maximumHeight 160), but a layout fills up to its maximum unless told
+        # not to: without this the one-line row (landscape) was 160 px tall and every row below it sat 80 px lower than stock's.
+        self.assertIn("Layout.fillHeight: false", row)
+        # Stock's wording and the stock row's controls survive; nothing new is added besides the Save View we already had.
+        self.assertIn('text: "View %1".arg(index + 1)', row)
+        self.assertIn('text: "Reset Current View"', row)
+        self.assertEqual(row.count("FlatButton {"), 3)
+        tab = self.patched(self.TAB)
+        self.assertIn("Layout.maximumHeight: 160", tab)
+        self.assertNotIn("Layout.maximumHeight: 80", tab)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the width rule")
+    def test_every_geometry_and_ui_scale_fits_the_page(self):
+        row = self.patched(self.ROW)
+        # The row's own rule, taken from the patched QML, never retyped here: a build without a width rule has no `scStacked`.
+        width = re.search(r"readonly property real scPageWidth: (.*?)\n    readonly property bool", row, re.S)
+        stacked = re.search(r"readonly property bool scStacked: (.*?)\n", row)
+        self.assertIsNotNone(width, "the row has no page-width rule: it stays as wide as its buttons and widens the whole page")
+        self.assertIsNotNone(stacked, "the row has no way to go onto two lines")
+        pill = int(re.search(r"Layout\.preferredWidth: (\d+)", row).group(1))
+        views = int(re.search(r"model: (\d+)", row).group(1))
+        gap = int(re.search(r"id: viewPills.*?spacing: (\d+)", row, re.S).group(1))
+        spacing = int(re.search(r"columnSpacing: (\d+)", row).group(1))
+        script = r"""
+const assert = require('node:assert/strict');
+const [pill, views, gap, spacing, buttons, geometries, scales] = %s;
+const pills = views * pill + views * gap;               // the views, and stock's filler after them: one gap each
+const rule = (screen, scale, narrow, save, reset) => {
+    const root = {transformed: {width: screen * 100 / scale}};            // build_packs.py: defaultScreenSize * 100 / scale
+    const planckQuickView = {defaultScreenSize: {width: screen}};
+    const Layout = {leftMargin: narrow ? 24 : 88, rightMargin: narrow ? 24 : 88};   // stock's LayoutManagerTab
+    const viewPills = {implicitWidth: pills}, viewButtons = {implicitWidth: save + gap + reset}, columnSpacing = spacing;
+    const scPageWidth = %s;
+    const scStacked = %s;
+    return {page: scPageWidth, stacked: scStacked, one: pills + spacing + save + gap + reset, two: Math.max(pills, save + gap + reset)};
+};
+let checked = 0;
+for (const [name, [screen, narrow]] of Object.entries(geometries))
+    for (const [lang, [save, reset]] of Object.entries(buttons))
+        for (const scale of scales) {
+            const r = rule(screen, scale, narrow, save, reset);
+            const where = `${name}, ${lang}, ${scale} %%`;
+            // One line, or two lines that each fit: never wider than the page, so the page is never wider than the screen.
+            assert.ok((r.stacked ? r.two : r.one) <= r.page + 1e-9, `${where}: ${r.stacked ? 'two lines' : 'one line'} need ${r.stacked ? r.two : r.one} of ${r.page}`);
+            // Two lines only where one will not fit: the stock look stays wherever it can.
+            assert.equal(r.stacked, r.one > r.page, `${where}: stacked=${r.stacked}, one line ${r.one} of ${r.page}`);
+            checked++;
+        }
+// The SYSTEM ONE (800 px wide, narrow) needs two lines at 100 %% and above (the reported case: 948 px of buttons on a 752 px page); a
+// 1280 px landscape screen keeps stock's one line at 100 %% and below. At 75 %% the logical canvas is 1067 px wide and one line may fit.
+for (const [lang, [save, reset]] of Object.entries(buttons)) {
+    for (const scale of [100, 105, 110]) assert.equal(rule(800, scale, true, save, reset).stacked, true, `portrait ${lang} ${scale}`);
+    for (const scale of [75, 80, 85, 90, 95, 100]) assert.equal(rule(1280, scale, false, save, reset).stacked, false, `landscape ${lang} ${scale}`);
+}
+assert.equal(checked, Object.keys(geometries).length * Object.keys(buttons).length * scales.length);
+""" % (json.dumps([pill, views, gap, spacing, self.BUTTONS, self.GEOMETRIES, list(self.SCALES)]), width.group(1).strip(), stacked.group(1).strip())
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_the_overlap_probe_and_doc_shots_reach_the_portrait_screen(self):
+        probe = (REPO / "tools/az01-packer/settings-overlap-probe.qml").read_text(encoding="utf-8")
+        shots = (REPO / "tools/az01-packer/doc-shots.sh").read_text(encoding="utf-8")
+        # A page wider than the screen is a failure of the probe, in window pixels so it holds at every UI Scale.
+        self.assertIn('"outside the screen"', probe)
+        self.assertIn('"the view row is taller than its lines"', probe)
+        self.assertIn("function bounds(win, where)", probe)
+        self.assertIn("ViewPresetButton", probe)
+        self.assertIn("Entry_Switch", probe)
+        for knob in ("DOC_SHOT_SCREEN_WIDTH", "DOC_SHOT_SCREEN_HEIGHT", "DOC_SHOT_UI_SCALE", "DOC_SHOT_PACKS"):
+            self.assertIn(knob, shots)
+
+
+class DocShots5403FinalShotsTest(unittest.TestCase):
+    """5.4.0.3 final documentation shots: doc-shots.sh renders the Library page as 26, the Color FX page as 33 and a taller Web Console."""
+
+    SCRIPT = REPO / "tools/az01-packer/doc-shots.sh"
+
+    def setUp(self):
+        self.shots = self.SCRIPT.read_text(encoding="utf-8")
+
+    def test_the_library_page_is_written_as_the_profile_library_shot(self):
+        # One image of Profile -> Library: 26, not a second 13b of the same page.
+        self.assertIn("('library', '26-profile-library.png')", self.shots)
+        self.assertNotIn("13b-preferences-library", self.shots)
+
+    def test_the_analysis_engine_row_is_written_as_shot_30(self):
+        self.assertIn("('analysis', '30-profile-library-analysis-engine.png')", self.shots)
+        self.assertIn('elif [ "$page" = analysis ]; then', self.shots)
+
+    def test_the_color_fx_page_is_written_as_shot_33(self):
+        self.assertIn("('colorfx', '33-profile-playback-color-fx.png')", self.shots)
+        self.assertIn('elif [ "$page" = colorfx ]; then', self.shots)
+        self.assertIn("Global Color FX Style", self.shots)
+
+    def test_the_sandbox_can_show_the_color_fx_rows_and_start_on_the_new_engine(self):
+        # The Color FX rows show only while the hook's heartbeat is fresh: the sandbox writes the same marker the web server reads.
+        webui = (REPO / "pkg/webui/fx_selector.go").read_text(encoding="utf-8")
+        marker = re.search(r'== "(armhf-cfx-v1)"', webui)
+        self.assertIsNotNone(marker, "the Color FX ready marker moved")
+        self.assertIn("DOC_SHOT_COLOR_FX", self.shots)
+        self.assertIn("printf '%s\\n' > \"$R/run/enginex-colorfx.ready\"" % marker.group(1), self.shots)
+        self.assertIn("DOC_SHOT_SETTINGS_CONF", self.shots)
+        self.assertIn('>> "$R/data/enginex/ui/settings.conf"', self.shots)
+
+    def test_the_console_window_height_is_a_knob(self):
+        # The page is taller since the Stems Manager and the analysis cards: the default window cut it off.
+        self.assertIn("DOC_SHOT_CONSOLE_HEIGHT", self.shots)
+        self.assertIn("--window-size=1280,${DOC_SHOT_CONSOLE_HEIGHT:-6600}", self.shots)
+
+    def test_the_pages_probe_sets_ui_state_the_sandbox_ui_never_receives(self):
+        # The sandbox UI is not signed in to stream-sync, so settings.conf values such as color_fx_engine=new never reach it.
+        probe = (REPO / "tools/az01-packer/settings-pages-shot.qml").read_text(encoding="utf-8")
+        self.assertIn("const props = @SETPROPS@", probe)
+        self.assertIn("probe.setProps(win)", probe)
+        self.assertIn("DOC_SHOT_SET_PROPS", self.shots)
+        self.assertIn('.replace("@SETPROPS@", props)', self.shots)
+
+    def test_the_console_crops_cover_the_new_cards(self):
+        # 15 covers Deck display & audio (Analysis engine, Color FX engine), 36 is the opened Analyze library tracks card, 35 the Library section with manager rows.
+        self.assertIn("img.crop((0, 5520, 2560, 8480)).save(out/'15-webui-wifi-drop.png')", self.shots)
+        self.assertIn("img.crop((0, 3900, 2560, 6340)).save(out/'35-webui-stems-manager.png')", self.shots)
+        self.assertIn("36-webui-analyze-library.png", self.shots)
+        self.assertIn("35-webui-stems-manager.png", self.shots)
+        # the window must be tall enough for the lowest box (12700 px = 6350 CSS px)
+        height = int(re.search(r"DOC_SHOT_CONSOLE_HEIGHT:-(\d+)", self.shots).group(1))
+        self.assertGreaterEqual(height * 2, 12700)
+
+    def test_console_cards_can_be_rendered_opened(self):
+        # Analyze library tracks is a collapsed <details> card: the proxy opens the ids named in DOC_SHOT_CONSOLE_OPEN.
+        self.assertIn("DOC_SHOT_CONSOLE_OPEN", self.shots)
+        self.assertIn("d.open=true", self.shots)
+        # The page ends with </script></html>: an injection that looks for </body> finds nothing and the card stays closed.
+        html_page = (REPO / "pkg/webui/index.html").read_text(encoding="utf-8")
+        self.assertNotIn("</body>", html_page)
+        self.assertIn('body.replace(b"</html>"', self.shots)
+        html = (REPO / "pkg/webui/index.html").read_text(encoding="utf-8")
+        self.assertIn('<details class="card" id="libraryAnalyzeCard">', html)
+
+    def test_the_stems_fixture_gives_the_manager_rows_of_three_sources(self):
+        import sqlite3
+        fixture = REPO / "tools/az01-packer/doc-shots-stems-fixture.py"
+        self.assertIn("DOC_SHOT_STEMS_FIXTURE", self.shots)
+        self.assertIn("DOC_SHOT_CONSOLE_CLICK", self.shots)
+        self.assertIn("doc-shots-stems-fixture.py", self.shots)
+        with tempfile.TemporaryDirectory() as root:
+            result = subprocess.run([sys.executable, "-I", str(fixture), root], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            lib = Path(root) / "media/DJ-STICK/Engine Library"
+            files = sorted(p.name for p in (lib / "Stems").iterdir())
+            self.assertEqual(len(files), 6)
+            self.assertTrue(all(re.fullmatch(r"\d+ [0-9a-f-]{36}\.stems", n) for n in files), files)
+            db = sqlite3.connect(lib / "Database2/m.db")
+            own = db.execute("SELECT uuid FROM Information").fetchone()[0]
+            origins = {r[0] for r in db.execute("SELECT originDatabaseUuid FROM Track")}
+            db.close()
+            # one Stems file names another database: Engine DJ Desktop made it; the others are this stick's own
+            self.assertEqual(len(origins - {own}), 1)
+            receipts = json.loads((Path(root) / "data/enginex/state/stems-render-history.json").read_text(encoding="utf-8"))
+            self.assertEqual(sorted(r["engine"] for r in receipts), ["hpss", "htdemucs", "htdemucs"])
+
+    def test_the_script_still_parses(self):
+        result = subprocess.run(["bash", "-n", str(self.SCRIPT)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class ListEntryStackTest(unittest.TestCase):
+    """#453 follow-up: Profile > Playback > "Modo de tiempo de delay PX" (PX Delay Time Mode, Spanish) overlapped its spin box's buttons by 5 px
+    at UI Scale 110 % on the 800 px SYSTEM ONE screen.
+
+    Measured in the real Engine (JC11 image, 800x1280, 110 %): the row is 679 px wide, its label 254 px, its widest value
+    "Predeterminado (desactivado)" 269 px (a 296 px button). Beside the label there were 357 px, a spin box needs 404 (the widest value
+    between two 48 px buttons), so it was cut to 357 and the value ran under the buttons. Stock's way on a narrow screen, where two
+    things do not fit side by side, is to stack them (OverlayHeader, the tab bar): the label keeps its line and the control takes the
+    next, with the whole row's width, as a row of buttons again where one fits. No label or translation is shortened."""
+
+    PREFS = "Skins/Embedded/Views/ControlCenter/Tabs/Preferences/"
+
+    def patched(self, name):
+        qrc = LAB / "5.4.0/qrc"
+        if not qrc.is_dir():
+            self.skipTest(f"{qrc} not found")
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            table = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+        rel = self.PREFS + f"Entries/Base/{name}.qml"
+        text = (qrc / rel).read_text(encoding="utf-8")
+        for old, new in table[rel]:
+            text = bp.patch(text, old, new, rel)
+        return text
+
+    def test_a_row_without_room_beside_its_label_stacks(self):
+        entry = self.patched("ListEntry")
+        base = self.patched("PrefsEntry")
+        for part in ("import QtQuick.Layouts 1.12", "readonly property bool scStacked:", "readonly property real scSpinNeed:",
+                     "readonly property real scLineWidth:", "scLineShift: scStacked ?", "Layout.preferredHeight: scStacked ?",
+                     "verticalCenterOffset: entry.scLineShift", "height: entry.scStacked ? PrefsComponentSizes.Heights.Default : parent.height"):
+            self.assertIn(part, entry)
+        self.assertIn("property real scLineShift: 0", base)
+        self.assertIn("verticalCenterOffset: -entry.scLineShift", base)
+        # The label has the whole width on its own line.
+        self.assertIn("(entry.scLineShift > 0 ? 0 : entry.scRightReserve)", base)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the row rule")
+    def test_every_row_width_gives_its_control_the_room_it_needs(self):
+        entry = self.patched("ListEntry")
+        names = ["scAvailWidth", "scGaps", "scUniformWidth", "scFixedRowWidth", "scCompactRowWidth", "scSpinNeed", "scForcedSpin",
+                 "scSpinBeside", "scBesideControl", "scLabelCut", "scStacked", "scLineWidth", "scUseSpinBox", "scCompactRow", "scSpinWidth"]
+        exprs = {}
+        for name in names:
+            m = re.search(r"readonly property \w+ " + name + r": (.*)\n", entry)
+            self.assertIsNotNone(m, f"the row has no {name}: a control without room beside its label is still squeezed (scStacked is the rule)")
+            exprs[name] = m.group(1).strip()
+        script = r"""
+const assert = require('node:assert/strict');
+const exprs = %s;
+const names = %s;
+const rule = (width, label, need, narrow, entryWidth) => {
+    const entry = {width, rightMargin: 24, spacing: 0, entryWidth, scLabelWidth: label};
+    const scCount = need.length, scNeed = need, scMaxNeed = need.length ? Math.max.apply(null, need) : 0;
+    const out = {};
+    let code = '';
+    for (const n of names) code += `const ${n} = ${exprs[n]};\nout.${n} = ${n};\n`;
+    new Function('entry', 'narrow', 'scCount', 'scNeed', 'scMaxNeed', 'out', code)(entry, narrow, scCount, scNeed, scMaxNeed, out);
+    return out;
+};
+// The reported row: PX Delay Time Mode in Spanish at UI Scale 110 %% on the 800 px screen (real Engine: row 679, label 254, values 296 and 176).
+const px = rule(679, 254, [296, 176], true, 232);
+assert.equal(px.scStacked, true, 'the PX row has 357 px beside its label and needs 404: it stacks');
+assert.ok(!px.scUseSpinBox, 'on a line of its own its two buttons (592 px) fit the 631 px line: a row of buttons, as stock draws it');
+assert.ok(Math.max(px.scFixedRowWidth, px.scCompactRowWidth) <= 679 - 24 - 24 || px.scCompactRow);
+// A row of buttons beside its label stays exactly where it was (no stacking) at 100 %% on the same screen.
+assert.equal(rule(752, 254, [296, 176], true, 232).scStacked, false);
+let checked = 0;
+for (const narrow of [true, false])
+  for (const width of [480, 560, 640, 679, 727, 752, 800, 900, 988, 1067, 1104, 1164, 1280])
+    for (const label of [60, 130, 200, 254, 320, 420])
+      for (const need of [[60], [88, 70], [296, 176], [120, 120, 120], [90, 90, 90, 90], [60, 60, 60, 60, 60], [88, 100, 100, 100, 100, 100, 100, 100, 100, 100]])
+        for (const entryWidth of [104, 128, 136, 176, 232]) {
+            const r = rule(width, label, need, narrow, entryWidth);
+            const control = r.scUseSpinBox ? r.scSpinWidth : (r.scCompactRow ? r.scCompactRowWidth : r.scFixedRowWidth);
+            const line = Math.max(180, width - 24 - 24);
+            const where = `width ${width} label ${label} need ${need} narrow ${narrow} entryWidth ${entryWidth}`;
+            // The control fits where it is: beside the label, or on a line of its own.
+            assert.ok(control <= (r.scStacked ? r.scLineWidth : r.scAvailWidth) + 1e-9, `${where}: control ${control} of ${r.scStacked ? r.scLineWidth : r.scAvailWidth}`);
+            // A label keeps its whole text: beside its control there is room for it, else the row stacked and the label has the whole line
+            // (a label longer than that line is elided, as before). Engine's label room is the row less its 24 px margins and the control.
+            if (need.length > 1 && !r.scStacked)
+                assert.ok(label <= Math.max(80, width - 48 - (control + 16)) + 1e-9, `${where}: label ${label} cut beside a ${control} px control`);
+            if (r.scUseSpinBox && need.length > 1)
+                // A spin box shows its widest value between its buttons, whenever the row has the room on a line of its own (the bug: capped to
+                // the room beside the label, so the value ran under the buttons).
+                assert.ok(r.scSpinWidth >= Math.min(r.scSpinNeed, Math.floor(line)) - 1e-9, `${where}: spin ${r.scSpinWidth} of ${r.scSpinNeed}`);
+            checked++;
+        }
+assert.ok(checked > 3000);
+""" % (json.dumps(exprs), json.dumps(names))
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_the_overlap_probe_lets_a_stacked_row_sit_below_its_label(self):
+        probe = (REPO / "tools/az01-packer/settings-overlap-probe.qml").read_text(encoding="utf-8")
+        self.assertIn('" | stacked"', probe)
+        self.assertIn("if (!below && parts[0].x < labelRight + 2)", probe)
+
+
+class TextProbeTest(unittest.TestCase):
+    """#453 (UI Scale): the real-Engine probe (settings-overlap-probe.qml) finds text that is clipped, runs off the screen or sits under another
+    text or button, on every page of the Control Center and its sub-tabs, not only in list rows. The two defects it was written to catch:
+    the Spanish Profile sub-tab labels running into each other at UI Scale 110 % on the 800 px screen, and "Guardar en mi unidad" running
+    out of its own button. Its geometry is checked here on mock items; the real pages are in the doc-shots.sh runs."""
+
+    PROBE = REPO / "tools/az01-packer/settings-overlap-probe.qml"
+    FUNCS = ("walk", "walkVisible", "first", "scopeOf", "sx", "sy", "box", "isButton", "isSlider", "isText", "inside",
+             "painted", "opacityOf", "scrolls", "view", "nameOf", "clipTo", "label", "tfail", "twarn", "scanText", "scroller", "scrollEnd",
+             "nextScroll", "atEnd")
+
+    def source(self):
+        # Whole-line comments out first: an apostrophe in one would read as the start of a string.
+        text = re.sub(r"(?m)^\s*//.*\n", "", self.PROBE.read_text(encoding="utf-8"))
+        out = []
+        for name in self.FUNCS:
+            marker = f"function {name}("
+            self.assertIn(marker, text, f"the probe has no {name}(): it does not look at text, buttons and headers on every page")
+            start = text.index(marker)
+            out.append(text[start:text.index("{", start)] + extract_qml_js_block(text, marker))
+        return "\n".join(out)
+
+    HARNESS = r"""
+const assert = require('node:assert/strict');
+const Text = {AlignLeft: 1, AlignRight: 2, AlignHCenter: 4, AlignTop: 32, AlignBottom: 64, AlignVCenter: 128};
+const log = [];
+const console_ = {log: (m) => log.push(m)};
+class Item {
+    constructor(x, y, w, h, o) { Object.assign(this, {x, y, width: w, height: h, visible: true, opacity: 1, clip: false, objectName: '', children: [], parent: null}, o || {}); }
+    add(c) { c.parent = this; this.children.push(c); return c; }
+    mapToItem(win, px, py) { let X = px + this.x, Y = py * (this.scaleY || 1) + this.y; for (let p = this.parent; p && p !== win; p = p.parent) { X += p.x; Y = Y * (p.scaleY || 1) + p.y; } return {x: X, y: Y}; }
+}
+const txt = (x, y, w, t, cw, o) => new Item(x, y, w, 24, Object.assign({text: t, contentWidth: cw, contentHeight: 24, elide: 0, wrapMode: 0, horizontalAlignment: Text.AlignLeft, verticalAlignment: Text.AlignTop, truncated: false}, o || {}));
+const btn = (x, y, w, h, o) => new Item(x, y, w, h, Object.assign({down: false, checkable: false, clicked() {}}, o || {}));
+let probe;
+%(source)s
+const run = (build) => {
+    probe = {counted: {}, bad: 0, warn: 0, texts: 0, pageBad: 0, pageWarn: 0};
+    probe.tfail = tfail; probe.twarn = twarn;
+    log.length = 0;
+    const win = new Item(0, 0, 800, 1280);
+    build(win);
+    scanText(win, 'Page');
+    return {bad: probe.bad, warn: probe.warn, log: log.filter(l => l.includes('TEXT FAIL') || l.includes('TEXT WARN')).join('\n')};
+};
+%(cases)s
+"""
+
+    def run_cases(self, cases):
+        script = self.HARNESS % {"source": self.source().replace("console.log", "console_.log"), "cases": cases}
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the probe's geometry")
+    def test_it_finds_the_overlaps_and_clips_it_was_written_for(self):
+        self.run_cases(r"""
+// Spanish sub-tabs at UI Scale 110 %: five 125 px tabs whose 150 px labels run into each other and under the next tab.
+let r = run(win => {
+    const bar = win.add(new Item(26, 230, 750, 64));
+    for (let i = 0; i < 5; i++) { const b = bar.add(btn(i * 125, 0, 125, 64)); b.add(txt(0, 20, 125, 'LABEL' + i, 150, {horizontalAlignment: Text.AlignHCenter})); }
+});
+assert.ok(r.bad >= 4 && r.log.includes('text over text'), 'sub-tab labels over each other: ' + r.log);
+assert.ok(r.log.includes('text under a button'), 'a label under the next tab: ' + r.log);
+// "Guardar en mi unidad": 234 px of text in a 227 px button, 7 px out of it.
+r = run(win => { const b = win.add(btn(545, 180, 227, 40)); b.add(txt(0, 8, 227, 'Guardar en mi unidad', 234, {horizontalAlignment: Text.AlignHCenter})); });
+assert.ok(r.log.includes('text wider than its button'), 'text out of its button: ' + r.log);
+// Text off the right edge of the screen.
+r = run(win => { win.add(txt(790, 100, 100, 'Off', 100)); });
+assert.ok(r.log.includes('text off the screen'), r.log);
+// Text a clipping parent cuts off (a bar narrower than its label).
+r = run(win => { const bar = win.add(new Item(0, 100, 300, 64, {clip: true, objectName: 'Bar'})); bar.add(txt(0, 20, 400, 'Clipped by its bar', 350)); });
+assert.ok(r.log.includes('text clipped by its parent') && r.log.includes('by=Bar'), r.log);
+// A sub-tab that sticks out of its bar (the stacked bar's checked tab was taller than the line).
+r = run(win => {
+    const bar = win.add(new Item(26, 230, 750, 128, {objectName: 'ControlCenter_SubTabBar'}));
+    bar.add(btn(0, 0, 200, 64, {objectName: 'ControlCenter_SubTab', text: 'ONE'}));
+    bar.add(btn(200, 0, 200, 200, {objectName: 'ControlCenter_SubTab', text: 'TWO'}));
+});
+assert.ok(r.log.includes('tab outside its bar'), r.log);
+// A label under a slider: Spanish "Realimentacion de Fader Echo", 300 px of text starting at 26, under a slider that starts 220 px in.
+r = run(win => {
+    win.add(txt(26, 390, 600, 'Realimentacion de Fader Echo', 300));
+    win.add(new Item(220, 380, 250, 40, {objectName: 'ControlCenterSlider'}));
+});
+assert.ok(r.log.includes('text under a slider') && r.log.includes('slider ControlCenterSlider'), 'label under its slider: ' + r.log);
+// Two buttons over each other, and a label under a button.
+r = run(win => { win.add(btn(100, 100, 120, 50)); win.add(btn(200, 100, 120, 50)); });
+assert.ok(r.log.includes('buttons over buttons'), r.log);
+r = run(win => { win.add(btn(300, 100, 120, 50)); win.add(txt(250, 110, 100, 'Label', 100)); });
+assert.ok(r.log.includes('text under a button'), r.log);
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the probe's geometry")
+    def test_it_leaves_a_clean_page_and_scrolled_away_rows_alone(self):
+        self.run_cases(r"""
+// Neighbouring tabs that touch, labels inside their tabs, a label and its switch apart: nothing to report.
+let r = run(win => {
+    const bar = win.add(new Item(26, 230, 750, 64));
+    for (let i = 0; i < 5; i++) { const b = bar.add(btn(i * 150, 0, 150, 64)); b.add(txt(0, 20, 150, 'LABEL' + i, 100, {horizontalAlignment: Text.AlignHCenter})); }
+    win.add(txt(50, 400, 300, 'Row label', 120));
+    win.add(btn(600, 390, 100, 50));
+});
+assert.equal(r.bad, 0, r.log);
+assert.equal(r.warn, 0, r.log);
+// A label that stops short of its slider, and the slider's own value text beside it.
+r = run(win => {
+    win.add(txt(26, 390, 190, 'Resonancia del filtro', 190));
+    win.add(new Item(255, 380, 250, 40, {objectName: 'ControlCenterSlider'}));
+    win.add(txt(520, 390, 142, '9', 12));
+});
+assert.equal(r.bad, 0, r.log);
+// A row scrolled out of its Flickable is further down, not clipped or overlapping.
+r = run(win => {
+    const flick = win.add(new Item(0, 300, 800, 200, {clip: true, objectName: 'Flick', contentY: 0, contentHeight: 900, originY: 0}));
+    flick.add(txt(10, 20, 300, 'Visible row', 100));
+    flick.add(txt(10, 600, 900, 'Row far below, wider than the screen', 900));
+    flick.add(txt(10, 610, 900, 'Another far below', 900));
+});
+assert.equal(r.bad, 0, r.log);
+// Text Engine elided is a warning, not a failure: stock's own answer to a long label.
+r = run(win => { win.add(txt(50, 400, 200, 'Elided lab...', 200, {elide: 3, truncated: true})); });
+assert.equal(r.bad, 0, r.log);
+assert.equal(r.warn, 1, r.log);
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the probe's geometry")
+    def test_it_does_not_exempt_texts_by_where_they_sit_and_measures_the_painted_text(self):
+        # Task 159 review: the probe skipped every pair of texts sharing an origin, took the whole Text box for the painted height, ignored
+        # a parent's opacity and never scrolled. Each is a case here.
+        self.run_cases(r"""
+// Two different labels on one spot, and the same shifted by 5 px: both collide.
+let r = run(win => { win.add(txt(50, 400, 200, 'First label', 150)); win.add(txt(50, 400, 200, 'Second label', 150)); });
+assert.ok(r.log.includes('text over text'), 'same origin: ' + r.log);
+r = run(win => { win.add(txt(50, 400, 200, 'First label', 150)); win.add(txt(55, 400, 200, 'Second label', 150)); });
+assert.ok(r.log.includes('text over text'), 'shifted by 5: ' + r.log);
+// Boxes that share a tall row but glyphs that are far apart (top and bottom aligned, 8 px of text in 100 px boxes): nothing touches.
+r = run(win => {
+    win.add(txt(50, 400, 200, 'Top text', 150, {height: 100, contentHeight: 8, verticalAlignment: Text.AlignTop}));
+    win.add(txt(50, 400, 200, 'Bottom text', 150, {height: 100, contentHeight: 8, verticalAlignment: Text.AlignBottom}));
+});
+assert.equal(r.bad, 0, 'painted heights: ' + r.log);
+// And vertically centred text 8 px tall in a 100 px box against a top aligned one that overlaps its glyphs.
+r = run(win => {
+    win.add(txt(50, 400, 200, 'Top text', 150, {height: 100, contentHeight: 20, verticalAlignment: Text.AlignTop}));
+    win.add(txt(50, 400, 200, 'Middle text', 150, {height: 100, contentHeight: 20, verticalAlignment: Text.AlignVCenter, topPadding: 0}));
+});
+assert.equal(r.bad, 0, 'top and centre in 100 px: ' + r.log);
+r = run(win => {
+    win.add(txt(50, 400, 200, 'Top text', 150, {height: 40, contentHeight: 24, verticalAlignment: Text.AlignTop}));
+    win.add(txt(50, 410, 200, 'Low text', 150, {height: 40, contentHeight: 24, verticalAlignment: Text.AlignTop}));
+});
+assert.ok(r.log.includes('text over text'), 'glyphs that do overlap: ' + r.log);
+// A row scrolled half under the sub-tab bar is clipped by its Flickable: the part that is drawn does not touch the bar's buttons.
+r = run(win => {
+    win.add(btn(100, 240, 200, 60));
+    const flick = win.add(new Item(0, 300, 800, 400, {clip: true}));
+    flick.add(btn(100, -30, 120, 60));
+});
+assert.equal(r.bad, 0, 'clipped part of a scrolled button: ' + r.log);
+// The same button not clipped (no clipping ancestor) does sit over the other one.
+r = run(win => { win.add(btn(100, 240, 200, 60)); win.add(btn(100, 270, 120, 60)); });
+assert.ok(r.log.includes('buttons over buttons'), r.log);
+// A subtree at opacity 0 draws nothing: its text does not collide with what is shown.
+r = run(win => {
+    win.add(txt(50, 400, 200, 'Shown', 150));
+    const hidden = win.add(new Item(0, 0, 800, 1280, {opacity: 0}));
+    hidden.add(txt(50, 400, 200, 'Hidden', 150));
+});
+assert.equal(r.bad, 0, 'opacity 0 parent: ' + r.log);
+r = run(win => {
+    win.add(txt(50, 400, 200, 'Shown', 150));
+    const g = win.add(new Item(0, 0, 800, 1280, {opacity: 0.2}));
+    g.add(new Item(0, 0, 800, 1280, {opacity: 0.2})).add(txt(50, 400, 200, 'Faint', 150));
+});
+assert.equal(r.bad, 0, 'cumulative opacity 0.04: ' + r.log);
+r = run(win => {
+    win.add(txt(50, 400, 200, 'Shown', 150));
+    const half = win.add(new Item(0, 0, 800, 1280, {opacity: 0.6}));
+    half.add(txt(50, 400, 200, 'Half visible', 150));
+});
+assert.ok(r.log.includes('text over text'), 'opacity 0.6 parent still draws: ' + r.log);
+// When ControlCenterTabView is open, deck items behind its opaque background are out of scope.
+r = run(win => {
+    win.add(txt(50, 400, 200, 'Deck A', 150));
+    win.add(txt(50, 400, 200, 'Deck B', 150));
+    const cc = win.add(new Item(0, 0, 800, 1280, {objectName: 'ControlCenterTabView'}));
+    cc.add(txt(50, 400, 200, 'Panel', 150));
+});
+assert.equal(r.bad, 0, 'deck behind ControlCenterTabView: ' + r.log);
+// Vertical scaling (sy) scales painted height: 20 px at scaleY=2 spans 40 px and touches text 30 px below its top.
+r = run(win => {
+    const scaled = win.add(new Item(0, 0, 800, 640, {scaleY: 2}));
+    scaled.add(txt(50, 100, 200, 'Scaled text', 150, {height: 24, contentHeight: 20}));
+    win.add(txt(50, 230, 200, 'Below text', 150));
+});
+assert.ok(r.log.includes('text over text'), 'vertical scale in painted height: ' + r.log);
+// A self-clipping Text whose contentWidth exceeds its box is caught as clipped.
+r = run(win => { win.add(txt(50, 400, 100, 'Self clipped', 180, {clip: true, objectName: 'SelfText'})); });
+assert.ok(r.log.includes('text clipped by its parent') && r.log.includes('by=SelfText'), r.log);
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the probe's geometry")
+    def test_it_walks_a_long_page_to_its_end_and_finds_what_only_scrolling_shows(self):
+        self.run_cases(r"""
+// A Flickable 400 px high with 1500 px of content; two labels collide 1100 px down, out of sight at the top.
+const build = (win, contentY) => {
+    const flick = win.add(new Item(0, 300, 800, 400, {clip: true, objectName: 'ControlCenter_TabContent', contentY: contentY, contentHeight: 1500, originY: 0, interactive: true}));
+    const content = flick.add(new Item(0, -contentY, 800, 1500));
+    content.add(txt(10, 100, 300, 'Visible row', 100));
+    content.add(txt(10, 1100, 300, 'Far row A', 150));
+    content.add(txt(10, 1100, 300, 'Far row B', 150));
+    return flick;
+};
+let flick;
+let r = run(win => { flick = build(win, 0); });
+assert.equal(r.bad, 0, 'at the top the collision is out of sight: ' + r.log);
+// The scroller is the Flickable with content below its viewport, and it walks in 80 % steps to the end, then stops.
+const win0 = new Item(0, 0, 800, 1280);
+flick = build(win0, 0);
+assert.equal(scroller(win0), flick);
+const seen = [];
+for (let y = 0, guard = 0; y !== null && guard < 20; guard++) { seen.push(y); flick.contentY = y; y = nextScroll(flick); }
+// Looks before the last stay 12 px short of the end; the last look lands exactly on it (round 3: the bottom 12 px went unchecked).
+assert.deepEqual(seen, [0, 320, 640, 960, 1100], JSON.stringify(seen));
+assert.equal(nextScroll(flick), null);
+// Looks at the top and a third of the way down see nothing; the look that reaches the far rows sees the collision.
+const bad = seen.map(y => run(win => { build(win, y); }).bad);
+assert.deepEqual(bad.slice(0, 3), [0, 0, 0], 'out of sight: ' + JSON.stringify(bad));
+assert.ok(bad[3] > 0 && bad[4] > 0, 'only scrolling shows the collision: ' + JSON.stringify(bad));
+// A page that fits its viewport is not scrolled; other scrollables (the panel itself, a list that scrolls on its own, a hidden page) are never touched.
+const win1 = new Item(0, 0, 800, 1280);
+const fits = win1.add(new Item(0, 300, 800, 400, {objectName: 'ControlCenter_TabContent', contentY: 0, contentHeight: 300, originY: 0}));
+assert.equal(scroller(win1), fits);
+assert.equal(nextScroll(fits), null);
+const win2 = new Item(0, 0, 800, 1280);
+win2.add(new Item(0, 300, 800, 400, {objectName: 'ControlCenterPanel', contentY: 0, contentHeight: 900, originY: 0}));
+win2.add(new Item(0, 300, 800, 400, {objectName: 'ControlCenter_TabContent', contentY: 0, contentHeight: 900, originY: 0, visible: false}));
+win2.add(new Item(0, 300, 800, 400, {objectName: 'ControlCenter_TabContent', contentY: 0, contentHeight: 900, originY: 0, opacity: 0}));
+assert.equal(scroller(win2), null);
+""")
+
+    def test_it_walks_the_control_center_page_too_and_reports_warnings(self):
+        text = self.PROBE.read_text(encoding="utf-8")
+        self.assertIn("property var steps: [[1, -1], [0, -1]]", text)
+        for part in ("probe.scroller(win)", "probe.nextScroll(fl)", "OVERLAP-PROBE SCROLLED", "covered=", "pages=",
+                     "scrolled=\" + probe.scrolled", "function walkVisible(o, f, alpha)", "if (a < 0.05) return",
+                     "function scopeOf(win)", "if (probe.tick < 8)", "/GUI/CloseDialogs",
+                     "property bool closing", "property bool opening", "probe.selected = false", "if (cc.dragPosition < 0.99)",
+                     "scroll hit the viewport cap before the end", "no sub-tabs found",
+                     "probe.scanText(win, where)", '"text over text"', '"text off the screen"', '"text clipped by its parent"',
+                     '"text wider than its button"', '"text under a button"', '"buttons over buttons"', '"button clipped by its parent"', '"tab outside its bar"',
+                     "TEXT WARN", "OVERLAP-PROBE SUBTABS", "warn=\" + probe.warn"):
+            self.assertIn(part, text)
+
+    def test_a_person_can_look_at_every_page_the_probe_walks(self):
+        # The probe measures; a screenshot of each page lets a person see what it cannot (a bar that is legal but ugly). Off unless asked.
+        text = self.PROBE.read_text(encoding="utf-8")
+        self.assertIn("property bool pageShots: false", text)
+        self.assertIn('saveToFile(shotName)', text)
+        self.assertIn('"/tmp/probe-shots/"', text)
+        script = (REPO / "tools/az01-packer/doc-shots.sh").read_text(encoding="utf-8")
+        for part in ("DOC_SHOT_PAGE_SHOTS", "property bool pageShots: true", 'mkdir -p "$R/tmp/probe-shots"', "$LANG_PACK-pages", "$pack-pages"):
+            self.assertIn(part, script)
+
+
+class ProbeCoverageTest(unittest.TestCase):
+    """#453 round 3 (second reviewer, real offscreen Qt): the layout probe must look at the whole page, never pass a page whose drawer was
+    lost mid-scroll, fail a label that a fixed-size parent cuts off, and not see a collision inside a clip that draws nothing.
+
+    The scroll and drawer cases run the probe's own timer body and functions, taken from settings-overlap-probe.qml, against a mock
+    Control Center in node: a drawer that opens over two ticks, four tabs whose pages are Flickables, and a hook after every tick that can
+    pull the drawer shut or reset the scroll the way the headless Engine did. Whatever the probe version, the same mock is used."""
+
+    PROBE = REPO / "tools/az01-packer/settings-overlap-probe.qml"
+
+    def parts(self):
+        # Whole-line comments out first: an apostrophe in one would read as the start of a string.
+        text = re.sub(r"(?m)^\s*//.*\n", "", self.PROBE.read_text(encoding="utf-8"))
+        names = re.findall(r"(?m)^    function (\w+)\(", text)
+        funcs = []
+        for name in names:
+            marker = f"    function {name}("
+            start = text.index(marker)
+            funcs.append(text[start:text.index("{", start)] + extract_qml_js_block(text, marker))
+        props = []
+        lines = text.split("\n")
+        i = 0
+        while i < len(lines):
+            m = re.match(r"^    (?:readonly )?property \w+ (\w+)(?:: (.*))?$", lines[i])
+            i += 1
+            if not m:
+                continue
+            value = m.group(2) or "undefined"
+            while value.count("[") + value.count("(") + value.count("{") > value.count("]") + value.count(")") + value.count("}"):
+                value += "\n" + lines[i]
+                i += 1
+            props.append(f"{m.group(1)}: {value}")
+        tick = extract_qml_js_block(text, "onTriggered: {")
+        return names, "\n".join(funcs), ",\n".join(props), tick
+
+    HARNESS = r"""
+const assert = require('node:assert/strict');
+const Text = {AlignLeft: 1, AlignRight: 2, AlignHCenter: 4, AlignTop: 32, AlignBottom: 64, AlignVCenter: 128};
+const log = [];
+const console_ = {log: (m) => log.push(String(m))};
+class Item {
+    constructor(x, y, w, h, o) { Object.assign(this, {x, y, width: w, height: h, visible: true, opacity: 1, clip: false, objectName: '', children: [], parent: null}, o || {}); }
+    add(c) { c.parent = this; this.children.push(c); return c; }
+    mapToItem(win, px, py) { let X = px + this.x, Y = py * (this.scaleY || 1) + this.y; for (let p = this.parent; p && p !== win; p = p.parent) { X += p.x; Y = Y * (p.scaleY || 1) + p.y; } return {x: X, y: Y}; }
+}
+const txt = (x, y, w, t, cw, o) => new Item(x, y, w, 24, Object.assign({text: t, contentWidth: cw, contentHeight: 24, elide: 0, wrapMode: 0, horizontalAlignment: Text.AlignLeft, verticalAlignment: Text.AlignTop, truncated: false}, o || {}));
+const btn = (x, y, w, h, o) => new Item(x, y, w, h, Object.assign({down: false, checkable: false, clicked() {}}, o || {}));
+const ControlCenterTabNameControlCenter = 'Control Center', ControlCenterTabNameLayout = 'Layout', ControlCenterTabNameUserProfile = 'Profile', ControlCenterTabNameSettings = 'Settings';
+const TABS = [ControlCenterTabNameControlCenter, ControlCenterTabNameLayout, ControlCenterTabNameUserProfile, ControlCenterTabNameSettings];
+const Planck = {getProperty: () => ({translator: {}})};
+const Qt = {quit() {}};
+let PlanckGUI = null;
+var running = true;
+let probe;
+%(funcs)s
+const FUNCS = %(names)s;
+function makeProbe(win) {
+    const p = {
+%(props)s
+    };
+    for (const n of FUNCS) p[n] = eval(n);
+    p.Window = {window: {contentItem: win}};
+    return p;
+}
+function tickOnce() %(tick)s
+
+// A mock Control Center: a drawer (dragPosition moves half way per tick to its target), four tabs, Profile and Settings with one
+// sub-tab each. Every page is a Flickable of `viewport` px showing `content` px; fill(content, tab) puts the page's items in.
+function world(opts) {
+    const win = new Item(0, 0, 800, 1280);
+    const cc = {isOpen: false, dragPosition: 0, target: 0, narrow: true, current: -1,
+                openTab(name) { this.isOpen = true; this.target = 1; this.current = TABS.indexOf(name); pages[this.current].contentY = 0; },
+                close() { this.isOpen = false; this.target = 0; }};
+    PlanckGUI = {views: {controlCenter: cc, outOfBoxUpdateScreenShowing: false, onBoardingController: null, prompts: {drop() {}}}};
+    const view = win.add(new Item(0, 0, 800, 1280, {objectName: 'ControlCenterTabView'}));
+    Object.defineProperty(view, 'visible', {get: () => cc.dragPosition > 0});
+    const pages = [];
+    for (let i = 0; i < 4; i++) {
+        const subs = Array.from({length: opts.subTabs || 1}, (_, k) => 'Sub' + k);
+        const host = view.add(new Item(0, 0, 800, opts.hostH || 1280, Object.assign(i >= 2 ? {tabs: subs} : {}, opts.hostH ? {clip: true} : {})));
+        Object.defineProperty(host, 'visible', {get: () => cc.current === i});
+        if (i >= 2) host.add(new Item(0, 100, 800, 64, {objectName: 'ControlCenter_SubTabBar', currentIndex: 0}));
+        // A page in opts.plain does not scroll (stock Deck Colors): a plain item, no FlickableTabContent.
+        const plain = (opts.plain || []).includes(i);
+        const fl = host.add(new Item(0, 300, 800, opts.viewport, plain ? {colorSelectEntry: 'ConsoleColorSelect'} : {clip: true, objectName: 'ControlCenter_TabContent', contentY: 0, contentHeight: opts.content, originY: 0}));
+        const content = fl.add(new Item(0, 0, 800, opts.content));
+        if (plain) fl.item = content;
+        else Object.defineProperty(content, 'y', {get: () => -fl.contentY});
+        content.add(txt(10, 10, 300, 'Top row ' + i, 100));
+        if (opts.fill) opts.fill(content, i);
+        pages.push(fl);
+    }
+    win.grabToImage = (cb) => cb({saveToFile() {}});
+    return {win, cc, pages};
+}
+// Runs the probe to its end. looks: every scanText call with the drawer position and the page's contentY at that moment.
+function simulate(opts) {
+    const w = world(opts);
+    running = true;
+    log.length = 0;
+    probe = makeProbe(w.win);
+    const looks = [];
+    const scan = probe.scanText;
+    probe.scanText = (win, where) => {
+        const bar = w.cc.current >= 2 ? w.pages[w.cc.current].parent.children.find(c => c.objectName === 'ControlCenter_SubTabBar') : null;
+        looks.push({where, drag: w.cc.dragPosition, y: w.cc.current >= 0 ? w.pages[w.cc.current].contentY : null, tab: w.cc.current, sub: bar ? bar.currentIndex : -1,
+                    shown: w.cc.current >= 0 ? w.pages[w.cc.current].opacity : 0});
+        return scan(win, where);
+    };
+    let t = 0;
+    for (; t < 4000 && running; t++) {
+        const cc = w.cc;
+        if (cc.dragPosition < cc.target) cc.dragPosition = Math.min(cc.target, cc.dragPosition + 0.5);
+        else if (cc.dragPosition > cc.target) cc.dragPosition = Math.max(cc.target, cc.dragPosition - 0.5);
+        tickOnce();
+        if (opts.after) opts.after(w);
+    }
+    const done = log.filter(l => l.startsWith('OVERLAP-PROBE DONE'));
+    return {done: done.join('\n'), dones: done.length, finished: !running, ticks: t, looks, bad: probe.bad, uncovered: probe.uncovered,
+            log: log.filter(l => /FAIL|LOST|UNCOVERED|SCROLLED|DONE|NOSCROLL/.test(l)).join('\n'), all: log.join('\n')};
+}
+// Two labels on one spot in the last 20 px of a page: content y 378..398 of 400.
+const bottomCollision = (content, i) => {
+    if (i !== 3) return;
+    content.add(txt(10, 378, 300, 'Bottom label A', 150, {height: 20, contentHeight: 20}));
+    content.add(txt(10, 378, 300, 'Bottom label B', 150, {height: 20, contentHeight: 20}));
+};
+const pageAt = (w) => w.cc.current >= 0 ? w.pages[w.cc.current] : null;
+const atPageEnd = (fl) => fl && fl.contentY >= fl.contentHeight - fl.height - 0.5;
+%(cases)s
+"""
+
+    def run_cases(self, cases):
+        names, funcs, props, tick = self.parts()
+        script = self.HARNESS % {"funcs": funcs.replace("console.log", "console_.log"), "names": json.dumps(names), "props": props,
+                                 "tick": tick.replace("console.log", "console_.log"), "cases": cases}
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=300)
+        self.assertEqual(result.returncode, 0, result.stderr[-4000:])
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the probe")
+    def test_the_last_look_lands_on_the_content_end_and_a_small_viewport_is_scrolled(self):
+        # Finding 1: with a 180 px viewport and 400 px of content the last look stopped at y=208 (388 of 400 px) and the overlap at the
+        # bottom went unreported; a 150 px viewport was not scrolled at all.
+        self.run_cases(r"""
+let fl = new Item(0, 0, 800, 180, {objectName: 'ControlCenter_TabContent', contentY: 0, contentHeight: 400, originY: 0});
+const seen = [];
+for (let y = 0, guard = 0; y !== null && guard < 20; guard++) { seen.push(y); fl.contentY = y; y = nextScroll(fl); }
+assert.deepEqual(seen, [0, 144, 220], 'the last look is the content end: ' + JSON.stringify(seen));
+const win = new Item(0, 0, 800, 1280);
+const small = win.add(new Item(0, 300, 800, 150, {objectName: 'ControlCenter_TabContent', contentY: 0, contentHeight: 400, originY: 0}));
+assert.equal(scroller(win), small, 'a 150 px viewport is a page to scroll');
+// The whole probe on the mock: the overlap in the last 20 px is found, and every page is covered to 100 %.
+for (const viewport of [180, 150]) {
+    let r = simulate({viewport, content: 400, fill: bottomCollision});
+    assert.ok(r.finished && r.dones === 1, 'the run ends: ' + r.log);
+    assert.ok(r.log.includes('text over text') || r.bad > 0, viewport + ' px: the overlap at the bottom is found: ' + r.log);
+    assert.ok(!/DONE .*bad=0 /.test(r.done), viewport + ' px: no zero-failure summary: ' + r.done);
+    assert.ok(r.looks.some(l => l.tab === 3 && Math.abs(l.y - (400 - viewport)) < 0.5), viewport + ' px: a look at the content end: ' + JSON.stringify(r.looks.filter(l => l.tab === 3)));
+    r = simulate({viewport, content: 400});
+    assert.ok(/DONE .*bad=0 .*uncovered=0 /.test(r.done), viewport + ' px: a clean page passes: ' + r.log);
+    const scrolled = r.log.split('\n').filter(l => l.includes('SCROLLED'));
+    assert.equal(scrolled.length, 4, r.log);
+    for (const l of scrolled) assert.ok(l.includes('covered=400/400 (100%)'), viewport + ' px: full coverage: ' + l);
+}
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the probe")
+    def test_missing_page_does_not_count_as_deck_colors(self):
+        self.run_cases(r"""
+for (const tab of [3, 2]) {
+    const r = simulate({viewport: 180, content: 400, plain: [2], fill: bottomCollision, after: w => {
+        if (w.cc.current !== tab) return;
+        if (tab === 3) pageAt(w).opacity = 0;
+        else pageAt(w).item.visible = false;
+    }});
+    assert.ok(r.finished && r.bad > 0 && /uncovered=1 lost=3 /.test(r.done), r.log);
+    assert.ok(!r.looks.some(l => l.tab === tab), r.log);
+}
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the probe")
+    def test_first_look_must_cover_the_top(self):
+        self.run_cases(r"""
+for (const stuck of [false, true]) {
+    let moved = false;
+    const r = simulate({viewport: 180, content: 400, fill: (content, i) => {
+        if (i === 3) content.add(txt(10, 8, 300, 'Top collision', 110));
+    }, after: w => {
+        if (w.cc.current === 3 && probe.selected && probe.scrollN === 0 && (stuck || !moved)) {
+            moved = true;
+            pageAt(w).contentY = 144;
+        }
+    }});
+    assert.ok(moved && r.finished && r.bad > 0, r.log);
+    assert.deepEqual(r.looks.filter(l => l.tab === 3).map(l => l.y), stuck ? [] : [0, 144, 220], r.log);
+    if (stuck) assert.ok(/uncovered=1 lost=3 /.test(r.done) && !r.log.includes('SCROLLED Settings'), r.log);
+    else assert.ok(r.log.includes('text over text') && r.uncovered === 0, r.log);
+}
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the probe")
+    def test_every_sub_tab_look_needs_a_visible_bar_and_valid_model(self):
+        self.run_cases(r"""
+for (const fault of ['hidden', 'no model', 'empty label', 'truncated']) {
+    const r = simulate({viewport: 180, content: 400, subTabs: 3, after: w => {
+        if (w.cc.current !== 3 || pageAt(w).contentY <= 0) return;
+        const host = pageAt(w).parent;
+        if (fault === 'hidden') host.children[0].visible = false;
+        if (fault === 'no model') host.tabs = null;
+        if (fault === 'empty label') host.tabs = ['', '', ''];
+        if (fault === 'truncated') host.tabs = ['Sub0'];
+    }});
+    assert.ok(r.finished && r.bad > 0 && /uncovered=3 lost=9 /.test(r.done), fault + ': ' + r.log);
+    assert.deepEqual(r.looks.filter(l => l.tab === 3).map(l => l.where), ['Settings > Sub0'], r.log);
+}
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the probe")
+    def test_a_drawer_lost_mid_scroll_is_reopened_or_fails_the_page(self):
+        # Finding 2: the drawer was checked only before the first viewport of a page; a drawer pulled shut mid-scroll let the remaining looks
+        # measure nothing and the run still ended bad=0.
+        self.run_cases(r"""
+// Pulled shut once, the first time a page leaves its top (isOpen stays true, as in the headless Engine log): the look is repeated with
+// the drawer open, at the same position, and the bottom overlap is still found.
+let pulled = false;
+let r = simulate({viewport: 180, content: 400, fill: bottomCollision, after: (w) => {
+    const fl = pageAt(w);
+    if (!pulled && fl && fl.contentY > 0 && w.cc.dragPosition >= 0.99) { pulled = true; w.cc.dragPosition = 0; w.cc.target = 0; }
+}});
+assert.ok(pulled && r.finished, r.log);
+for (const l of r.looks) assert.ok(l.drag >= 0.99, 'a look measured with the drawer shut: ' + JSON.stringify(l) + '\n' + r.log);
+assert.ok(r.log.includes('OVERLAP-PROBE LOST'), 'the lost drawer is logged: ' + r.log);
+assert.ok(r.bad > 0 && /uncovered=0 /.test(r.done), 'reopened, the page is covered and its overlap found: ' + r.log);
+// Pulled shut whenever a page sits at its end: those pages cannot be checked to the end, and the run must fail.
+r = simulate({viewport: 180, content: 400, after: (w) => {
+    const fl = pageAt(w);
+    if (atPageEnd(fl) && w.cc.dragPosition >= 0.99) { w.cc.dragPosition = 0; w.cc.target = 0; }
+}});
+assert.ok(r.finished, r.log);
+for (const l of r.looks) assert.ok(l.drag >= 0.99, 'a look measured with the drawer shut: ' + JSON.stringify(l));
+assert.ok(!/DONE .*bad=0 /.test(r.done), 'a lost drawer never ends in a zero-failure summary: ' + r.log);
+assert.ok(/uncovered=[1-9]/.test(r.done) && r.log.includes('OVERLAP-PROBE UNCOVERED'), 'the pages are counted as not covered: ' + r.log);
+// The page scrolled back to its top behind the probe (openTab resets the scroll): the look is repeated where it belongs.
+let reset = false;
+r = simulate({viewport: 180, content: 400, fill: bottomCollision, after: (w) => {
+    const fl = pageAt(w);
+    if (!reset && fl && w.cc.current === 3 && fl.contentY > 0) { reset = true; fl.contentY = 0; }
+}});
+assert.ok(reset && r.finished, r.log);
+assert.ok(r.log.includes('not at its scroll position'), r.log);
+assert.ok(r.bad > 0 && /uncovered=0 /.test(r.done), r.log);
+// A clean run with no trouble needs no repeat.
+r = simulate({viewport: 180, content: 400});
+assert.ok(/DONE .*bad=0 .*uncovered=0 lost=0/.test(r.done), r.log);
+// Three sub-tabs on Profile and Settings, the drawer pulled shut at the first look of every Profile sub-tab once: each page is measured
+// at its top exactly once, with the drawer open and its own sub-tab shown, and every sub-tab is visited.
+const pulledAt = new Set();
+r = simulate({viewport: 180, content: 400, subTabs: 3, after: (w) => {
+    const fl = pageAt(w);
+    if (w.cc.current !== 2 || !fl || fl.contentY !== 0 || w.cc.dragPosition < 0.99) return;
+    const bar = fl.parent.children.find(c => c.objectName === 'ControlCenter_SubTabBar');
+    if (!pulledAt.has(bar.currentIndex) && probe.tick >= probe.openTick + 3) { pulledAt.add(bar.currentIndex); w.cc.dragPosition = 0; w.cc.target = 0; }
+}});
+assert.ok(r.finished && pulledAt.size === 3, 'pulled on each Profile sub-tab: ' + [...pulledAt] + '\n' + r.log);
+const tops = r.looks.filter(l => !l.where.includes(' @'));
+assert.deepEqual(tops.map(l => l.where), ['Layout', 'Control Center', 'Profile > Sub0', 'Profile > Sub1', 'Profile > Sub2', 'Settings > Sub0', 'Settings > Sub1', 'Settings > Sub2'], r.log);
+for (const l of r.looks) assert.ok(l.drag >= 0.99 && (l.tab < 2 || 'Sub' + l.sub === l.where.split(' > ')[1].split(' @')[0]), JSON.stringify(l));
+assert.ok(/DONE .*bad=0 uncovered=0 lost=3 /.test(r.done), r.log);
+// The sub-tab bar shows another sub-tab than this look is for (the selection did not take): the look is repeated, never logged under the
+// wrong name.
+let flipped = false;
+r = simulate({viewport: 180, content: 400, subTabs: 3, after: (w) => {
+    const fl = pageAt(w);
+    if (flipped || w.cc.current !== 3 || !fl || fl.contentY <= 0) return;
+    const bar = fl.parent.children.find(c => c.objectName === 'ControlCenter_SubTabBar');
+    if (bar.currentIndex === 2) { flipped = true; bar.currentIndex = 0; }
+}});
+assert.ok(flipped && r.log.includes('was shown, not 2'), r.log);
+for (const l of r.looks) assert.ok(l.tab < 2 || 'Sub' + l.sub === l.where.split(' > ')[1].split(' @')[0], 'measured under the wrong name: ' + JSON.stringify(l));
+assert.ok(/DONE .*bad=0 uncovered=0 /.test(r.done), r.log);
+// The page scroll view cannot be found for a moment (cross-fade, opacity 0): that look is repeated, not passed as a page with nothing on it.
+let hidden = null, hiddenOnce = false;
+r = simulate({viewport: 180, content: 400, after: (w) => {
+    const fl = pageAt(w);
+    if (!hiddenOnce && w.cc.current === 3 && fl && fl.contentY > 0) { hiddenOnce = true; hidden = fl; fl.opacity = 0; }
+    if (hidden && log.some(l => l.includes('scroll view was not found'))) { hidden.opacity = 1; hidden = null; }
+}});
+assert.ok(hiddenOnce && r.log.includes('scroll view was not found'), r.log);
+for (const l of r.looks) assert.ok(l.tab < 1 || l.shown >= 0.05, 'measured with the page hidden: ' + JSON.stringify(l));
+assert.ok(/DONE .*bad=0 uncovered=0 /.test(r.done), r.log);
+// A page that does not scroll (stock Profile > Deck Colors has no FlickableTabContent) is checked as it is and logged, not lost.
+r = simulate({viewport: 180, content: 400, plain: [2]});
+assert.ok(/DONE .*bad=0 uncovered=0 lost=0 /.test(r.done) && r.log.includes('NOSCROLL Profile'), r.log);
+assert.ok(r.looks.some(l => l.where === 'Profile > Sub0'), r.log);
+// A first look that comes while the page is still fading in (its scroll view at opacity 0 for a moment) waits for it and then walks
+// the page to its end: it is not taken for a page that does not scroll.
+let faded = false;
+r = simulate({viewport: 180, content: 400, after: (w) => {
+    const fl = pageAt(w);
+    if (w.cc.current !== 3 || !fl) return;
+    if (!faded && fl.contentY === 0 && probe.tick >= probe.openTick + 3) { faded = true; fl.opacity = 0; fl.fadeUntil = probe.tick + 3; }
+    if (fl.fadeUntil && probe.tick >= fl.fadeUntil) { fl.opacity = 1; fl.fadeUntil = 0; }
+}});
+assert.ok(faded && !r.log.includes('NOSCROLL') && /SCROLLED Settings > Sub0 .*\(100%\)/.test(r.log) && /DONE .*bad=0 uncovered=0 /.test(r.done), r.log);
+// The first look of Profile lost at every try: that page fails, but Settings is still visited.
+r = simulate({viewport: 180, content: 400, after: (w) => {
+    if (w.cc.current === 2 && w.cc.dragPosition >= 0.99 && probe.tick >= probe.openTick + 3) { w.cc.dragPosition = 0; w.cc.target = 0; }
+}});
+assert.ok(r.finished && /uncovered=[1-9]/.test(r.done) && !/bad=0 /.test(r.done), r.log);
+assert.ok(r.looks.some(l => l.where.startsWith('Settings')), 'Settings still visited: ' + r.log);
+// A page viewport that a fixed-size parent cuts off at the bottom (the page host is 400 px tall, the viewport ends at 480): its last rows
+// could never be seen, so the page fails.
+r = simulate({viewport: 180, content: 400, hostH: 400});
+assert.ok(r.all.includes('the page viewport is cut off by its parent') && !/bad=0 /.test(r.done), r.log);
+// The same page with a host tall enough for it passes.
+r = simulate({viewport: 180, content: 400, hostH: 480});
+assert.ok(/DONE .*bad=0 uncovered=0 /.test(r.done), r.all);
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the probe")
+    def test_a_label_cut_off_by_a_fixed_size_parent_fails_and_a_scroll_viewport_does_not(self):
+        # Finding 3: a fixed-height clipping parent could cut a label without a warning (only sideways clipping was checked, and a label cut by
+        # more than half was skipped as if scrolled away).
+        self.run_cases(r"""
+const scan = (build) => {
+    probe = makeProbe(null);
+    log.length = 0;
+    const win = new Item(0, 0, 800, 1280);
+    probe.Window.window.contentItem = win;
+    build(win);
+    scanText(win, 'Page');
+    return {bad: probe.bad, log: log.filter(l => l.includes('TEXT FAIL') || l.includes('TEXT WARN')).join('\n')};
+};
+// A two-line label (48 px) in a 30 px row that clips, and in a 20 px one (cut by more than half).
+for (const h of [30, 20]) {
+    const r = scan(win => { const row = win.add(new Item(26, 400, 600, h, {clip: true, objectName: 'FixedRow'})); row.add(txt(0, 0, 400, 'Two line label', 300, {height: 48, contentHeight: 48})); });
+    assert.ok(r.log.includes('text cut off by a fixed-size parent') && r.log.includes('by=FixedRow'), h + ' px row: ' + r.log);
+}
+// The same label half under the bottom edge of a page that scrolls: the row is further down, not cut off.
+let r = scan(win => {
+    const fl = win.add(new Item(0, 300, 800, 200, {clip: true, objectName: 'ControlCenter_TabContent', contentY: 0, contentHeight: 900, originY: 0}));
+    fl.add(txt(26, 170, 400, 'Row at the viewport edge', 300, {height: 48, contentHeight: 48}));
+});
+assert.equal(r.bad, 0, 'scroll viewport: ' + r.log);
+// A fixed-size row inside the scrolling page that holds its label whole, half scrolled out of the viewport: nothing to report.
+r = scan(win => {
+    const fl = win.add(new Item(0, 300, 800, 200, {clip: true, objectName: 'ControlCenter_TabContent', contentY: 0, contentHeight: 900, originY: 0}));
+    const row = fl.add(new Item(26, 170, 600, 60, {clip: true, objectName: 'FixedRow'}));
+    row.add(txt(0, 0, 400, 'Row label', 300, {height: 48, contentHeight: 48}));
+});
+assert.equal(r.bad, 0, 'fixed row holding its label inside a scroll viewport: ' + r.log);
+// The same fixed row too short for its label inside the scrolling page fails, wherever the page is scrolled.
+r = scan(win => {
+    const fl = win.add(new Item(0, 300, 800, 200, {clip: true, objectName: 'ControlCenter_TabContent', contentY: 0, contentHeight: 900, originY: 0}));
+    const row = fl.add(new Item(26, 20, 600, 30, {clip: true, objectName: 'FixedRow'}));
+    row.add(txt(0, 0, 400, 'Row label', 300, {height: 48, contentHeight: 48}));
+});
+assert.ok(r.log.includes('text cut off by a fixed-size parent'), 'fixed row inside a scroll viewport: ' + r.log);
+// A list that scrolls on its own (more content than it shows) counts as a scroll viewport too.
+r = scan(win => {
+    const list = win.add(new Item(26, 400, 600, 100, {clip: true, objectName: 'List', contentY: 0, contentHeight: 500, originY: 0}));
+    list.add(txt(0, 60, 400, 'Next list row', 300, {height: 48, contentHeight: 48}));
+});
+assert.equal(r.bad, 0, 'list viewport: ' + r.log);
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the probe")
+    def test_a_clip_with_no_width_or_height_draws_nothing(self):
+        # Finding 4: a zero-width clipping parent was skipped, so the text inside it, which Qt never draws, collided with what was drawn.
+        self.run_cases(r"""
+const scan = (build) => {
+    probe = makeProbe(null);
+    log.length = 0;
+    const win = new Item(0, 0, 800, 1280);
+    build(win);
+    scanText(win, 'Page');
+    return {bad: probe.bad, log: log.filter(l => l.includes('TEXT FAIL')).join('\n')};
+};
+for (const [w, h] of [[0, 64], [600, 0]]) {
+    let r = scan(win => {
+        win.add(txt(50, 400, 200, 'Shown label', 150));
+        const hidden = win.add(new Item(40, 390, w, h, {clip: true, objectName: 'Collapsed'}));
+        hidden.add(txt(10, 10, 200, 'Hidden label', 150));
+    });
+    assert.equal(r.bad, 0, w + 'x' + h + ' clip, text: ' + r.log);
+    r = scan(win => {
+        win.add(btn(100, 400, 120, 50));
+        const hidden = win.add(new Item(90, 390, w, h, {clip: true}));
+        hidden.add(btn(20, 10, 120, 50));
+    });
+    assert.equal(r.bad, 0, w + 'x' + h + ' clip, buttons: ' + r.log);
+}
+// A clip that does have a size still clips: the same two labels collide when the clip is wide and tall enough to show the second.
+const r = scan(win => {
+    win.add(txt(50, 400, 200, 'Shown label', 150));
+    const box = win.add(new Item(40, 390, 300, 64, {clip: true}));
+    box.add(txt(10, 10, 200, 'Second label', 150));
+});
+assert.ok(r.log.includes('text over text'), r.log);
+""")
+
+    def test_doc_shots_passes_only_with_every_page_covered(self):
+        probe = self.PROBE.read_text(encoding="utf-8")
+        self.assertIn('" uncovered=" + probe.uncovered', probe)
+        self.assertIn('"OVERLAP-PROBE UNCOVERED "', probe)
+        script = (REPO / "tools/az01-packer/doc-shots.sh").read_text(encoding="utf-8")
+        self.assertIn("! grep -aq 'OVERLAP-PROBE UNCOVERED'", script)
+        # The pass test itself, run on Engine log lines (the message padded to its column, then the time stamp).
+        m = re.search(r"grep -aEq '(OVERLAP-PROBE DONE[^']*)' \"\$W/engine-\$pack\.log\" \|\| status=1", script)
+        self.assertIsNotNone(m, "doc-shots.sh has no pass test on the DONE line")
+        pad = lambda s: "[ ] " + s.ljust(116) + " [2026-12-12T04:25:16.000Z] [EMain          ] [qml                     ]\n"
+        cases = {
+            "OVERLAP-PROBE DONE rows=59 bad=0 uncovered=0 lost=0 warn=0 texts=1033 scrolled=20 pages=34": True,
+            "OVERLAP-PROBE DONE rows=59 bad=0 uncovered=0 lost=2 warn=1 texts=1033 scrolled=20 pages=34": True,
+            "OVERLAP-PROBE DONE rows=59 bad=0 uncovered=1 lost=3 warn=0 texts=1033 scrolled=20 pages=34": False,
+            "OVERLAP-PROBE DONE rows=59 bad=0 uncovered=10 lost=3 warn=0 texts=1033 scrolled=20 pages=34": False,
+            "OVERLAP-PROBE DONE rows=59 bad=2 uncovered=0 lost=0 warn=0 texts=1033 scrolled=20 pages=34": False,
+            "OVERLAP-PROBE DONE rows=0 bad=0 uncovered=0 lost=0 warn=0 texts=0 scrolled=0 pages=0": False,
+            # The summary of a probe that does not count coverage at all.
+            "OVERLAP-PROBE DONE rows=59 bad=0 warn=0 texts=1033 scrolled=20 pages=34": False,
+            "OVERLAP-PROBE PAGE Layout rows=3": False,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            for line, want in cases.items():
+                log = Path(tmp) / "engine.log"
+                log.write_text("[ ] other line\n" + pad(line), encoding="utf-8")
+                got = subprocess.run(["grep", "-aEq", m.group(1), str(log)]).returncode == 0
+                self.assertEqual(got, want, line)
+
+
+class UiScaleTextFitTest(unittest.TestCase):
+    """#453 (UI Scale, long translations): what the real-Engine probe found clipped or overlapping on the Control Center pages, each fixed
+    the way stock handles that kind of control: the Profile / Settings sub-tab bar stacks onto more lines (stock's narrow answer to two
+    things that do not fit side by side), the Profile page's Save button is sized to the text it shows, and the About page's version line
+    wraps anywhere (stock's wrap for text with no break in it). No label is shortened and no control added."""
+
+    PREFS = "Skins/Embedded/Views/ControlCenter/Tabs/Preferences/"
+
+    def patched(self, rel):
+        qrc = LAB / "5.4.0/qrc"
+        if not qrc.is_dir():
+            self.skipTest(f"{qrc} not found")
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            table = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+        text = (qrc / rel).read_text(encoding="utf-8")
+        for old, new in table[rel]:
+            text = bp.patch(text, old, new, rel)
+        return text
+
+    def test_the_sub_tab_bar_can_stack_and_every_tab_keeps_a_minimum(self):
+        view = self.patched(self.PREFS + "PreferencesTabView.qml")
+        tab = self.patched(self.PREFS + "Base/PreferencesTab.qml")
+        for part in ("function scRowsFor(widths, avail)", "function scCapFor(widths, avail)", "readonly property int scRows:",
+                     "readonly property real scCap:", "readonly property bool scFill:",
+                     "height: 64 * tabView.scRows", "contentItem: GridLayout {", "Layout.fillWidth: tabView.scFill", "scCap: tabView.scCap",
+                     "visible: !tabView.scFill", "widths.push(tab ? tab.scMinWidth : 0)"):
+            self.assertIn(part, view)
+        # A tab insists on its label's width plus 16 px, capped by the bar where no number of lines fits (then it elides): the last column
+        # never leaves the bar.
+        self.assertIn("property real scCap: 100000", tab)
+        self.assertIn("Layout.minimumWidth: Math.min(scMinWidth, scCap)", tab)
+        # Every line of the bar is 64 px: the checked tab was taller than the rest and pushed the second line over the page below.
+        self.assertIn("Layout.preferredHeight: 64", tab)
+        self.assertIn("Layout.maximumHeight: 64", tab)
+        self.assertIn("readonly property real scMinWidth: tabTextItem.implicitWidth + 16", tab)
+        # A label that still does not fit is elided, never painted over its neighbour.
+        self.assertIn("elide: Text.ElideRight", tab)
+        self.assertIn("width: Math.min(implicitWidth, parent.width - 16)", tab)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the sub-tab rule")
+    def test_the_sub_tabs_take_the_fewest_lines_that_fit_the_bar(self):
+        view = self.patched(self.PREFS + "PreferencesTabView.qml")
+        fn = ""
+        for marker in ("function scColWidths(widths, rows)", "function scTotal(col)", "function scRowsFor(widths, avail)", "function scCapFor(widths, avail)"):
+            self.assertIn(marker, view, "the sub-tab bar has no way to stack: long labels run into each other")
+            start = view.index(marker)
+            fn += view[start:view.index("{", start)] + extract_qml_js_block(view, marker) + "\n"
+        # Implicit tab widths measured in the real Engine (OVERLAP-PROBE SUBTABS lines): label + 64 px each.
+        measured = {"en profile": [163, 184, 142, 136, 142, 194], "en settings": [131, 123, 88, 100, 154, 219],
+                    "zh profile": [104, 170, 104, 104, 104, 144], "zh settings": [104, 124, 104, 124, 104, 162],
+                    "es profile": [212, 193, 161, 185, 173, 235], "es settings": [181, 181, 88, 100, 162, 304]}
+        script = fn + r"""
+const assert = require('node:assert/strict');
+const measured = %s;
+const mins = (name) => measured[name].map(w => w - 64 + 16);              // scMinWidth: the label plus 16 px
+// The reported bars: Spanish at UI Scale 110 %% on the 800 px screen (a 679 px bar) stacks onto two lines (Profile at 100 %%, 752 px, too);
+// English and Chinese stay on one, as stock draws them; a 1280 px landscape screen keeps one line for every language.
+for (const bar of [679, 752]) assert.equal(scRowsFor(mins('es profile'), bar), 2, `es profile in ${bar}`);
+assert.equal(scRowsFor(mins('es settings'), 679), 2);
+assert.equal(scRowsFor(mins('es settings'), 752), 1);                      // 728 px of labels fit 752 px on one line
+for (const n of ['en profile', 'en settings', 'zh profile', 'zh settings']) assert.equal(scRowsFor(mins(n), 679), 1, n);
+for (const n of Object.keys(measured)) assert.equal(scRowsFor(mins(n), 1104), 1, n + ' landscape');
+let checked = 0;
+for (const n of Object.keys(measured)) {
+    let last = 4;
+    for (let avail = 300; avail <= 1300; avail += 10) {
+        const rows = scRowsFor(mins(n), avail);
+        const cols = Math.ceil(measured[n].length / rows), col = Array(cols).fill(0);
+        mins(n).forEach((w, i) => { col[i %% cols] = Math.max(col[i %% cols], w); });
+        // Each line's columns fit the bar, unless even three lines do not (then the labels elide).
+        assert.ok(rows === 3 || col.reduce((a, b) => a + b, 0) <= avail, `${n} ${avail}: ${rows} lines`);
+        assert.ok(rows <= last, `${n}: a wider bar never needs more lines (${avail})`);
+        last = rows; checked++;
+    }
+}
+assert.equal(checked, Object.keys(measured).length * 101);
+// The last resort: where three lines do not fit either (a 300 px bar and Spanish labels) the tabs' real widths, each at most the cap, still
+// add up to the bar: the right edge of the last column is the bar's, not 389 px in a 300 px bar. Where a line count fits, no cap bites.
+let capped = 0, uncapped = 0;
+for (const n of Object.keys(measured)) {
+    for (let avail = 120; avail <= 1300; avail += 5) {
+        const rows = scRowsFor(mins(n), avail), cap = scCapFor(mins(n), avail), cols = Math.ceil(measured[n].length / rows);
+        // Layout.minimumWidth of a tab is min(scMinWidth, scCap); a column is as wide as its widest tab.
+        const col = scColWidths(mins(n).map(w => Math.min(w, cap)), rows);
+        const edge = scTotal(col);
+        if (scTotal(scColWidths(mins(n), rows)) <= avail) { assert.equal(cap, 100000, `${n} ${avail}: a bar that fits needs no cap`); uncapped++; }
+        else { assert.ok(edge <= avail, `${n} ${avail}: the last column ends at ${edge}, outside the bar`); assert.ok(cap < 100000); capped++; }
+    }
+}
+assert.ok(capped > 30 && uncapped > 100, `${capped} ${uncapped}`);
+// The reported failure: Spanish Settings in a 300 px bar, three lines of two columns; every column elides to an equal share.
+assert.equal(scRowsFor(mins('es settings'), 300), 3);
+assert.equal(scCapFor(mins('es settings'), 300), 150);
+""" % json.dumps(measured)
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the slider rule")
+    def test_a_slider_row_takes_the_smaller_slider_then_stacks_instead_of_running_under_it(self):
+        text = self.patched(self.PREFS + "Entries/Base/PrefsSliderEntry.qml")
+        prop = {}
+        for name in ("scValueRoom", "scStacked", "scSliderWidth"):
+            m = re.search(r"readonly property \w+ " + name + r": (.*)\n", text)
+            self.assertIsNotNone(m, f"the slider row has no {name}: a long label still runs under its slider")
+            prop[name] = m.group(1)
+        fits = re.search(r"function scFits\(sliderWidth\) \{ return (.*) \}\n", text)
+        self.assertIsNotNone(fits, "the slider row cannot tell whether its label fits beside the slider")
+        self.assertIn("scLineShift: scStacked ? PrefsComponentSizes.Heights.Default / 2 : 0", text)
+        self.assertIn("Layout.preferredHeight: scStacked ? 2 * PrefsComponentSizes.Heights.Default : PrefsComponentSizes.Heights.Default", text)
+        self.assertIn("width: entry.scSliderWidth", text)
+        self.assertEqual(text.count("verticalCenterOffset: entry.scLineShift"), 2, "the slider and its value both follow the stacked line")
+        script = """
+const assert = require('node:assert/strict');
+const PrefsComponentSizes = {SliderWidths: {Default: 250, Smaller: 186}, Heights: {Default: 64}};
+const seen = {stacked: 0, smaller: 0, normal: 0};
+let checked = 0;
+for (const hasValue of [true, false])
+for (const width of [679, 727, 752, 800, 1000, 1104])
+for (let scLabelWidth = 40; scLabelWidth <= 700; scLabelWidth += 3) {
+    const sliderValueLoader = {item: hasValue ? {} : null, width: 142};
+    const scValueRoom = %(scValueRoom)s;
+    const scFits = (sliderWidth) => %(fits)s;
+    const scStacked = %(scStacked)s;
+    const scSliderWidth = %(scSliderWidth)s;
+    const where = `width ${width} label ${scLabelWidth} value ${hasValue}`;
+    checked++;
+    if (scStacked) {
+        seen.stacked++;
+        // Two lines: the label has the upper one, the slider and its value fit the lower one at the stock width.
+        assert.equal(scSliderWidth, 250, where);
+        assert.ok(250 + scValueRoom <= width - 24, where + ': the slider fits its own line');
+        assert.ok(!scFits(186), where + ': stacked only when even the smaller slider leaves no room');
+    } else {
+        // One line: the label ends before the slider starts, with a 16 px gap.
+        assert.ok(scLabelWidth <= width - 48 - 16 - scValueRoom - scSliderWidth + 1e-9, where + ': the label runs under the slider');
+        if (scSliderWidth === 186) { seen.smaller++; assert.ok(!scFits(250), where + ': narrowed without need'); }
+        else { seen.normal++; assert.equal(scSliderWidth, 250, where); assert.ok(scFits(250), where); }
+    }
+}
+// The rule must be exercised: all three outcomes happen, and a short label keeps stock's slider on every width.
+assert.ok(seen.stacked > 100 && seen.smaller > 20 && seen.normal > 100, JSON.stringify(seen));
+assert.ok(checked > 1500);
+""" % {"scValueRoom": prop["scValueRoom"], "fits": fits.group(1), "scStacked": prop["scStacked"], "scSliderWidth": prop["scSliderWidth"]}
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_the_save_button_is_sized_to_the_text_it_shows(self):
+        text = self.patched(self.PREFS + "Entries/PrefsSavePreferences.qml")
+        # Stock measured "Saved" and "Save to my drive" in English; "Guardar en mi unidad" ran 8 px out of the button.
+        self.assertIn('metrics.advanceWidth(root.scT("Saved"))', text)
+        self.assertIn('metrics.advanceWidth(root.scT("Save to my drive"))', text)
+
+    def test_a_section_headline_fills_the_width_so_a_long_one_wraps(self):
+        # The About version line (release page and console URL, 1079 px on one line) sat in a Loader that was a layout child without
+        # fillWidth: the Loader, the section and the page's column took the line's width and the rest of the page ran off the screen.
+        text = self.patched(self.PREFS + "Entries/Base/Section.qml")
+        self.assertIn("Layout.fillWidth: true\n        Layout.preferredHeight: Math.max(40, headlineLoader.item", text)
+
+    def test_the_about_version_line_wraps_anywhere(self):
+        text = self.patched(self.PREFS + "Entries/Version.qml")
+        self.assertIn("wrapMode: Text.WrapAtWordBoundaryOrAnywhere", text)
+        self.assertNotIn("wrapMode: Text.WordWrap", text)
 
 
 class StreamingSlotIconTest(unittest.TestCase):
@@ -13675,7 +15337,7 @@ const msgsExpr = {json.dumps(msgs_expr)};
 function commit(answer) {{
     const calls = [];
     let scStemBusy = false;
-    const scLabel = s => s, scStem = true;
+    const scLabel = s => s, scStem = true, scStemLabel = 'Stems', scStemsRow = false;
     const root = {{scT: s => 'T:' + s, scDeckList: () => [1, 2], scStemStream: id => {{ calls.push(['stream', id]); return answer; }}}};
     const Planck = {{librarianController: {{stemsQueueManager: {{startRenderTracks: id => calls.push(['render', id])}}}}}};
     const row = {{index: 3, modelData: {{trackId: 99}}}}, scDeck = 0, trackList = {{}};
@@ -13819,7 +15481,7 @@ const assert = require('assert');
 const msgsExpr = {json.dumps(msgs_expr)};
 function runFor(decks) {{
     let scStemBusy = false;
-    const scLabel = s => s;
+    const scLabel = s => s, scStemLabel = 'Stems', scStemsRow = false;
     const root = {{
         scT: s => 'T:' + s,
         scDeckList: () => decks,
@@ -13878,7 +15540,7 @@ const assert = require('assert');
 const msgsExpr = {json.dumps(msgs_expr)};
 function taps(decks, answers) {{
     let scStemBusy = false, textCommitValid, answer;
-    const scLabel = s => s, scStem = true;
+    const scLabel = s => s, scStem = true, scStemLabel = 'Stems', scStemsRow = false;
     const root = {{scT: s => 'T:' + s, scDeckList: () => decks, scStemStream: id => answer}};
     const Planck = {{librarianController: {{stemsQueueManager: {{startRenderTracks: () => {{}}}}}}}};
     const row = {{index: 3, modelData: {{trackId: 99}}}}, scDeck = 0, trackList = {{}};
@@ -17418,7 +19080,7 @@ assert.strictEqual(xhrs.length, 2);
 const assert = require('assert');
 const msgs = %s;
 function say(decks, busy) {
-    const scStemBusy = busy, scLabel = s => s, scStem = true, leftActions = [], rightActions = [];
+    const scStemBusy = busy, scLabel = s => s, scStem = true, scStemLabel = 'Stems', scStemsRow = false, leftActions = [], rightActions = [];
     const root = {scT: s => 'T:' + s, scDeckList: () => decks};
     return eval(msgs)[0];
 }
@@ -19521,7 +21183,8 @@ class ColorFxOptionAAndListEntryLayoutTest(unittest.TestCase):
         self.assertIn('objectName: "ControlCenter_ColorFx_Next"', bp.COLOR_FX_TILE)
         self.assertIn('visible: root.scColorFxAvailable && !root.scOff("dsp-guards")', bp.COLOR_FX_TILE)
         self.assertNotIn('\u25be', bp.COLOR_FX_TILE)
-        self.assertIn('readonly property var scCfxStyleIds: ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]', bp.SERVICES_MAIN)
+        self.assertIn('readonly property var scCfxStyleIdsClassic: ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]', bp.SERVICES_MAIN)
+        self.assertIn('readonly property var scCfxStyleIds: scColorFxEngine === "new" ?', bp.SERVICES_MAIN)
         self.assertIn("readonly property var styleIds: root.scCfxStyleIds", bp.COLOR_FX_TILE)
         self.assertIn("readonly property var slotIds: root.scCfxSlotIds", bp.COLOR_FX_TILE)
 
@@ -19637,7 +21300,8 @@ class ColorFxPerSweepTypeTest(unittest.TestCase):
             self.assertIn(f'property string scPioneerFx{label}: "off"', main)
         block = main[main.index("// Color FX Button = Per Sweep FX"):main.index('property string scFxTimeMode: "beats"')]
         self.assertNotIn('"global"', block)  # the per-button rows have no Global any more
-        self.assertIn("readonly property var scCfxStyleIds: " + self.STYLE_IDS, main)
+        self.assertIn("readonly property var scCfxStyleIdsClassic: " + self.STYLE_IDS, main)
+        self.assertIn('readonly property var scCfxStyleIds: scColorFxEngine === "new" ?', main)
         self.assertIn("readonly property var scCfxSlotIdsAll: " + self.SLOT_IDS, main)
         self.assertIn('readonly property bool scCfxPerSweep: scColorFxSlot === "per_sweep"', main)
         # per_sweep accepted by all three readers (query echo, /api/ui JSON in both spellings, settings.conf)
@@ -19656,11 +21320,11 @@ class ColorFxPerSweepTypeTest(unittest.TestCase):
         self.assertIn('property string scPioneerFx: "off"', main)
         self.assertIn('property string scColorFxSlot: "all"', main)
 
-    def _node_root(self, board):
+    def _node_root(self, board, engine="classic"):
         """EmbeddedMain's Color FX state and functions, evaluated by node for one board."""
         main = bp.SERVICES_MAIN
         props = {}
-        for name in ("scCfxSlotIdsAll", "scCfxStyleIds", "scCfxStyleLabels", "scCfxTypesByBoard"):
+        for name in ("scCfxSlotIdsAll", "scCfxStyleIdsClassic", "scCfxStyleLabelsClassic", "scCfxStyleIdsNew", "scCfxStyleLabelsNew", "scCfxStyleIds", "scCfxStyleLabels", "scCfxStyleIdsAll", "scCfxStyleLabelsAll", "scCfxTypesByBoard"):
             props[name] = re.search(r"readonly property var %s: (.*)" % name, main).group(1)
         derived = []
         for name in ("scCfxTypeIds", "scCfxTypeLabels", "scCfxSlotIds", "scCfxSlotLabels"):
@@ -19671,11 +21335,18 @@ class ColorFxPerSweepTypeTest(unittest.TestCase):
             body = extract_qml_js_block(main, sig)
             name, args = sig[len("function "):].split("(", 1)
             fns.append(f"o.{name} = function({args} {body};")
-        js = "const o = {scBoard: %s, scColorFxSlot: 'all', scPioneerFx: 'off'};\n" % json.dumps(board)
+        js = "const o = {scBoard: %s, scColorFxEngine: %s, scColorFxSlot: 'all', scPioneerFx: 'off'};\n" % (json.dumps(board), json.dumps(engine))
         js += "".join(f"o.{t} = 'off';\n" for t in ("scPioneerFxFilter", "scPioneerFxNoise", "scPioneerFxEcho", "scPioneerFxWash", "scPioneerFxReverb"))
-        js += "".join(f"o.{k} = {v};\n" for k, v in props.items())
-        js += "with (o) {\n" + "".join(f"o.{k} = {v};\n" for k, v in derived) + "\n".join(fns) + "\n}\n"
+        js += "with (o) {\n" + "".join(f"o.{k} = {v};\n" for k, v in props.items()) + "".join(f"o.{k} = {v};\n" for k, v in derived) + "\n".join(fns) + "\n}\n"
         return js
+
+    @unittest.skipUnless(shutil.which("node"), "node required")
+    def test_new_engine_adds_styles_and_classic_hides_them(self):
+        self._node(self._node_root("JP24", "classic") + (
+            "const a = require('assert'); a.deepStrictEqual(o.scCfxStyleIds, " + self.STYLE_IDS + "); console.log('OK');\n"))
+        self._node(self._node_root("JP24", "new") + (
+            "const a = require('assert'); a.deepStrictEqual(o.scCfxStyleIds, "
+            "['off','spiral','pitch_echo','slip_roll','dub_echo','space','filter','jet','crush','echo','noise','pitch','reverb','sweep','gate_comp','auto_tune']); console.log('OK');\n"))
 
     def _node(self, script):
         r = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
@@ -19776,7 +21447,7 @@ class ColorFxPerSweepTypeTest(unittest.TestCase):
         for t, label in self.TYPES:
             row = pe.split(f'text: "Color FX: {label}"', 1)[1].split("EntryBase.ListEntry", 1)[0]
             self.assertIn("enabled: root.scCfxPerSweep", row)  # visible, greyed out with any other Color FX Button
-            self.assertIn('values: ["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter"]', row)
+            self.assertIn('values: root.scCfxStyleLabels', row)
             self.assertIn(f'ids.indexOf(root.scCfxOverride("{t}"))', row)
             self.assertIn(f'if (root.scCfxPerSweep) root.scCall(root.scCfxOverrideKey("{t}") + "=" + ids[index])', row)
         self.assertNotIn("Global\"", pe.replace('"Global Color FX Style"', ""))
@@ -19787,8 +21458,8 @@ class ColorFxPerSweepTypeTest(unittest.TestCase):
         glob = pe.split('text: "Global Color FX Style"', 1)[1].split("EntryBase.ListEntry", 1)[0]
         cur = re.search(r"currentValue: (.*)", glob).group(1)
         sel = re.search(r"onSelected: (function\(index\) \{.*\})", glob).group(1)
-        ids = re.search(r"readonly property var ids: (\[.*\])", glob).group(1)
-        values = re.search(r"values: (\[.*\])", glob).group(1)
+        ids = self.STYLE_IDS
+        values = '["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter"]'
         script = (
             "const a = require('assert'); const calls = [];\n"
             "const root = {scPioneerFx: 'space', scColorFxSlot: 'per_sweep', scCall: q => calls.push(q)};\n"
@@ -20742,6 +22413,1618 @@ console.log('OK');
         proc = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("OK", proc.stdout)
+
+
+class Issue290FilesFolderAnalyzeTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "Node is required for QML handlers")
+    def test_analyze_job_outcomes(self):
+        for ui in [bp.FILES_ANALYZE_UI, bp.CRAYLIST_ANALYZE_UI]:
+            with self.subTest(playlist=ui == bp.CRAYLIST_ANALYZE_UI):
+                # Drive both real handlers, including a long queue, an open library,
+                # malformed status and all terminal cases. No simulated label table.
+                js = ui[ui.index('    function scAnalyzeT('):ui.index('    onVisibleChanged:')]
+                script = """
+const assert = require('node:assert/strict');
+const root = {scT:s=>s}, visible = true, scAnalyzeDevice = "/media/USB";
+let scAnalyzeReq=null, scAnalyzeBusy=false, scAnalyzeState="", scAnalyzePct=0, scAnalyzeJobId="";
+let scAnalyzeStallPolls=0, scAnalyzeTotalPolls=0, scAnalyzeLastSig="", scAnalyzeStatus={}, scAnalyzeSkipped=0;
+const scAnalyzeMaxStallPolls=3, scAnalyzeMaxTotalPolls=10;
+const scAnalyzeResetTimer={stop(){},restart(){}};
+function scAnalyzeIsEngineLib(p){return false}
+class XMLHttpRequest {
+    static DONE=4; open(){} setRequestHeader(k,v){if(k==="X-EngineX-Batch")this.decks=JSON.parse(decodeURIComponent(v))} send(){} abort(){}
+    reply(status, data){this.readyState=4;this.status=status;this.responseText=JSON.stringify(data);this.onreadystatechange()}
+}
+""" + js + """
+const label=()=>scAnalyzeTextFor(scAnalyzeState,scAnalyzePct);
+function start(){scStartAnalyze("/media/USB/Music");scAnalyzeReq.reply(202,{id:"one", state:"queued",reason:"queue"})}
+function poll(data){
+    scPollAnalyze(); scAnalyzeReq.reply(200,{id:"one",...data});return label()
+}
+start();
+assert.equal(poll({state:"done",analyzed:0,skipped:12}),"No new tracks");
+scClearAnalyzeResult();
+assert.equal(scAnalyzeState,"");
+assert.equal(scAnalyzeJobId,"");
+start();
+assert.equal(poll({state:"done",analyzed:0,total:0}),"No tracks");
+start();
+assert.equal(poll({state:"done",analyzed:0,unreachable:4}),"No local tracks");
+start();
+for(let i=0;i<1500;i++) assert.equal(poll({state:"queued",reason:"queue"}),"In queue");
+scClearAnalyzeResult();
+assert.equal(scAnalyzeJobId,"one");
+assert.equal(poll({state:"running",reason:"checking"}),"Checking…");
+assert.equal(poll({state:"running",completed:3,total:12005,progress:0.00025}),"Analyzing 4/12005");
+assert.equal(poll({state:"waiting",reason:"open"}),"Waiting to save");
+assert.equal(poll({state:"waiting",reason:"busy"}),"Library busy");
+assert.equal(poll({state:"done",analyzed:2,skipped:4}),"Done: 2");
+assert.equal(scAnalyzeBusy,false);
+start();
+assert.equal(poll({state:"error",reason:"playlist"}),"Check playlist");
+start();
+assert.equal(poll({state:"done-with-errors",analyzed:3}),"Errors · 3 done");
+start();
+assert.equal(poll({state:"done",analyzed:0,left_for_player:1}),"On load: 1");
+root.scShadowProperties=d=>({loaded:{state:d<=2},play:{state:d===1},loading:{state:d===3},touch:{},platterTouch:{},uri:{string:"file:///media/USB/"+d+" %.flac"},net:{}});
+scStartAnalyze("/media/USB/Music");
+assert.deepEqual(scAnalyzeReq.decks.map(d=>[d.playing,d.songLoading]),[[true,false],[false,false],[false,true]]);
+assert.equal(scAnalyzeReq.decks[0].path,"file:///media/USB/1 %.flac");
+scAnalyzeReq.reply(202,{id:"one",state:"queued"});
+assert.equal(poll({state:"running",completed:3,total:9,analyzed:0,pending:2,playing:1}),"Saved: 0 · Pending: 2\\n4/9 · Playing: 1");
+assert.equal(poll({state:"done",analyzed:0,pending:6,playing:1}),"Saved: 0 · Pending: 6\\nPlaying: 1");
+assert.equal(scAnalyzeBusy,false);
+start();
+assert.equal(poll({state:"canceled"}),"Canceled");
+start();
+assert.equal(poll({}),"Status lost");
+assert.equal(scAnalyzeBusy,false);
+scStartAnalyze("/media/USB/Music"); scAnalyzeReq.reply(429,{});
+assert.equal(label(),"Queue full");
+"""
+                if ui == bp.CRAYLIST_ANALYZE_UI:
+                    script = script.replace('scStartAnalyze("/media/USB/Music")', 'scStartAnalyze(JSON.stringify(["Music"]))')
+                res = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10)
+                self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_files_qml_analyze_patch_and_state_machine(self):
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            edits = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+        key = "Skins/Embedded/Views/BrowseView/Components/Files.qml"
+        self.assertIn(key, edits)
+        # Apply the patch against stock-shaped Files.qml to verify every anchor matches once.
+        sample = (
+            'import QtQuick 2.0\n'
+            'import Planck 1.0\n'
+            'import StateMap 1.0\n'
+            'import "BreadcrumbView"\n\n'
+            'BreadcrumbView {\n'
+            '    objectName: "Files"\n'
+            '    readonly property QObjProperty pCurrentDevice: Planck.getProperty(\n'
+            '        "/Client/Librarian/DevicesController/CurrentDevice"\n'
+            '    )\n'
+            '    readonly property string currentDevice: pCurrentDevice && pCurrentDevice.translator\n'
+            '        ? pCurrentDevice.translator.string\n'
+            '        : ""\n'
+            '    onCurrentModelIndexChanged: {\n'
+            '        if (enabled && !songEditMode) {\n'
+            '            if (currentModelIndex) {\n'
+            '                Planck.librarianController.fileBrowserController.selectedFolder = Planck.resolvePath(\n'
+            '                    currentModelIndex.model.data(currentModelIndex, FolderModel.FullPath)\n'
+            '                )\n'
+            '            } else {\n'
+            '                Planck.librarianController.fileBrowserController.selectedFolder = currentDevice\n'
+            '            }\n'
+            '        }\n'
+            '    }\n'
+            '}\n'
+        )
+        patched = sample
+        for old, new in edits[key]:
+            patched = bp.patch(patched, old, new, key)
+        self.assertIn('objectName: "EngineX_FilesAnalyzeBtn"', patched)
+        self.assertIn('http://127.0.0.1:8080/v1/enginex/library/analyze', patched)
+        self.assertIn('import EngineOS.UI.Style 1.0', patched)
+
+        # Execute the real QML JS helper functions in Node to verify POST/poll/terminal/error/path guards.
+        ui = bp.FILES_ANALYZE_UI
+        self.assertIn('running: visible && scAnalyzeBusy && scAnalyzeJobId !== ""', ui)
+        self.assertIn('if (!visible && scAnalyzeJobId !== "") scAnalyzeCancelReq()', ui)
+        self.assertNotIn("scAnalyzePollTimer.start()", ui)
+        self.assertNotIn("scAnalyzePollTimer.stop()", ui)
+        fn_norm = re.search(r'function scAnalyzeNorm\(p\)\s*\{[^}]+\}', ui).group(0)
+        fn_elib = re.search(r'function scAnalyzeIsEngineLib\(p\)\s*\{.*?\n    \}', ui, re.S).group(0)
+        fn_t = re.search(r'function scAnalyzeT\(s\)\s*\{[^}]+\}', ui).group(0)
+        fn_decks = re.search(r'function scBatchHeader\(x\)\s*\{.*?\n    \}', ui, re.S).group(0)
+        fn_text = re.search(r'function scAnalyzeTextFor\(state, pct\)\s*\{.*?\n    \}', ui, re.S).group(0)
+        fn_cancel = re.search(r'function scAnalyzeCancelReq\(\)\s*\{.*?\n    \}', ui, re.S).group(0)
+        fn_start = re.search(r'function scStartAnalyze\(targetPath\)\s*\{.*?\n    \}', ui, re.S).group(0)
+        fn_poll = re.search(r'function scPollAnalyze\(background\)\s*\{.*?\n    \}', ui, re.S).group(0)
+        on_vis_body = re.search(r'onVisibleChanged:\s*\{(.*?)\n    \}', ui, re.S).group(1)
+        script = f"""
+const assert = require('assert');
+const root = {{ scT: s => s }};
+let visible = true;
+let scAnalyzeBusy = false, scAnalyzeJobId = "", scAnalyzeState = "", scAnalyzePct = 0, scAnalyzeReq = null;
+let scAnalyzeStallPolls = 0, scAnalyzeTotalPolls = 0, scAnalyzeLastSig = "", scAnalyzeStatus = {{}};
+const scAnalyzeMaxStallPolls = 3, scAnalyzeMaxTotalPolls = 10;
+const pollRunning = () => visible && scAnalyzeBusy && scAnalyzeJobId !== "";
+const resetTimer = {{ running: false, restart() {{ this.running = true; }}, stop() {{ this.running = false; }} }};
+const scAnalyzeResetTimer = resetTimer;
+const requests = [];
+class XMLHttpRequest {{
+    static DONE = 4;
+    open(method, url) {{ this.method = method; this.url = url; this.headers = {{}}; }}
+    setRequestHeader(k, v) {{ this.headers[k] = v; }}
+    send(body) {{ this.body = body; requests.push(this); }}
+    abort() {{ this.aborted = true; }}
+    respond(status, obj) {{ this.status = status; this.responseText = JSON.stringify(obj); this.readyState = 4; this.onreadystatechange(); }}
+}}
+{fn_norm}
+{fn_elib}
+{fn_t}
+{fn_decks}
+{fn_text}
+{fn_cancel}
+{fn_start}
+{fn_poll}
+function setVisible(v) {{ visible = v; {on_vis_body} }}
+
+// 0. Case-insensitive Engine Library guard (FAT/exFAT) without false positives.
+assert.strictEqual(scAnalyzeIsEngineLib('/media/USB/Engine Library'), true);
+assert.strictEqual(scAnalyzeIsEngineLib('/media/USB/engine library/Database2'), true);
+assert.strictEqual(scAnalyzeIsEngineLib('/media/USB/ENGINE LIBRARY/'), true);
+assert.strictEqual(scAnalyzeIsEngineLib('/media/USB/Engine Library Backup'), false);
+scStartAnalyze('/media/USB/engine library');
+assert.strictEqual(requests.length, 0);
+
+// 1. Bare relative path ignored; valid folder starts POST to /v1/enginex/library/analyze.
+scStartAnalyze('relative/path');
+assert.strictEqual(requests.length, 0);
+scStartAnalyze('/media/USB/House');
+assert.strictEqual(requests.length, 1);
+assert.strictEqual(requests[0].method, 'POST');
+assert.strictEqual(requests[0].url, 'http://127.0.0.1:8080/v1/enginex/library/analyze');
+assert.deepStrictEqual(JSON.parse(requests[0].body), {{ path: '/media/USB/House', force: false }});
+assert.strictEqual(scAnalyzeBusy, true);
+assert.strictEqual(scAnalyzeTextFor(scAnalyzeState, scAnalyzePct), 'Queued');
+
+// Hiding while initial POST is in flight (scAnalyzeJobId === "") must NOT abort the POST.
+setVisible(false);
+assert.strictEqual(requests[0].aborted, undefined);
+assert.strictEqual(scAnalyzeReq, requests[0]);
+
+// Duplicate click while busy is ignored.
+scStartAnalyze('/media/USB/Techno');
+assert.strictEqual(requests.length, 1);
+
+// 2. Accepted reply while hidden records jobId without polling; showing refreshes immediately.
+requests[0].respond(202, {{ id: 'job-42', state: 'queued' }});
+assert.strictEqual(scAnalyzeJobId, 'job-42');
+assert.strictEqual(pollRunning(), false);
+scPollAnalyze();
+assert.strictEqual(requests.length, 1, 'no polls sent while hidden');
+setVisible(true);
+assert.strictEqual(pollRunning(), true);
+assert.strictEqual(requests.length, 2, 'returning visible triggers immediate refresh');
+assert.strictEqual(requests[1].url, 'http://127.0.0.1:8080/v1/enginex/library/analyze/job-42');
+requests[1].respond(200, {{ id: 'job-42', state: 'waiting', progress: 0 }});
+assert.strictEqual(scAnalyzeTextFor(scAnalyzeState, scAnalyzePct), 'Waiting');
+
+// 2b. Healthy long-running analysis resets poll caps even across >MaxTotalPolls identical running polls.
+for (let k = 0; k < 15; ++k) {{
+    scPollAnalyze();
+    const r = requests[requests.length - 1];
+    r.respond(200, {{ id: 'job-42', state: 'running', progress: 0.62, completed: 3 }});
+    assert.strictEqual(scAnalyzeBusy, true, 'running job must not trip stall or total cap');
+    assert.strictEqual(scAnalyzeState, 'running');
+    assert.strictEqual(scAnalyzeStallPolls, 0);
+    assert.strictEqual(scAnalyzeTotalPolls, 0);
+}}
+assert.strictEqual(scAnalyzeTextFor(scAnalyzeState, scAnalyzePct), 'Analyzing 62%');
+
+// Hiding while a poll GET is in flight aborts the GET cleanly.
+scPollAnalyze();
+const inFlightPoll = requests[requests.length - 1];
+setVisible(false);
+assert.strictEqual(inFlightPoll.aborted, true);
+assert.strictEqual(scAnalyzeReq, null);
+setVisible(true);
+requests[requests.length - 1].respond(200, {{ id: 'job-42', state: 'done', progress: 1.0, completed: 5 }});
+
+// 3. Done stops polling and schedules reset.
+assert.strictEqual(pollRunning(), false);
+assert.strictEqual(scAnalyzeBusy, false);
+assert.strictEqual(resetTimer.running, true);
+assert.strictEqual(scAnalyzeTextFor(scAnalyzeState, scAnalyzePct), 'Done');
+
+// 4. Stalled waiting job hits client-side poll cap instead of polling forever.
+scStartAnalyze('/media/USB/Stalled');
+requests[requests.length - 1].respond(202, {{ id: 'job-99', state: 'waiting' }});
+for (let k = 0; k < 4; ++k) {{
+    const before = requests.length;
+    scPollAnalyze();
+    if (requests.length > before) requests[requests.length - 1].respond(200, {{ id: 'job-99', state: 'waiting', progress: 0, completed: 0 }});
+}}
+assert.strictEqual(scAnalyzeBusy, false);
+assert.strictEqual(scAnalyzeState, 'error');
+assert.strictEqual(pollRunning(), false);
+console.log('OK');
+"""
+        proc = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("OK", proc.stdout)
+
+
+@unittest.skipUnless((LAB / "5.4.0/qrc").is_dir(), "the 5.4.0 stock QRC is not in the lab")
+@unittest.skipUnless(shutil.which("node"), "Node is required to run the QML handlers")
+class StreamingSortAndListCellsIssue438Test(unittest.TestCase):
+    """#438: choosing a sort in a streaming playlist changed nothing, and streamed rows showed no tempo or key.
+
+    Engine's TIDAL client asks a playlist for order=INDEX&orderDirection=ASC (its own paging order, found in
+    the 5.4.0 binary) and sorts the rows it already has, which carry neither tempo nor key, so the gateway
+    orders the list and the QML saves the choice, and only then loads the list again.
+    """
+
+    QRC = LAB / "5.4.0/qrc"
+    BROWSE = "Skins/Embedded/Views/BrowseView/Components/"
+    SORT_MENU = BROWSE + "SortMenu/SortMenu.qml"
+    SORT_DIALOG = BROWSE + "SortMenu/SortMenuDialog.qml"
+    UIKIT_DIALOG = "Skins/UIKit/Elements/StatusBar/SortMenuDialog.qml"
+    UIKIT_ORDER = "Skins/UIKit/Elements/StatusBar/SortOrderButton.qml"
+    BPM_CELL = BROWSE + "Components/BrowseViewBpm.qml"
+    KEY_CELL = BROWSE + "Components/Key.qml"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.edits = bp.edits(True)
+
+    def patched(self, rel):
+        stock = self.QRC / rel
+        self.assertTrue(stock.is_file(), f"{rel} is not in the 5.4.0 QRC")
+        text = stock.read_text()
+        for old, new in self.edits[rel]:
+            text = bp.patch(text, old, new, rel)
+        return text
+
+    @staticmethod
+    def function(qml, name):
+        start = qml.index("function " + name + "(")
+        brace = qml.index("{", start)
+        depth, end = 1, brace + 1
+        while depth:
+            depth += (qml[end] == "{") - (qml[end] == "}")
+            end += 1
+        return qml[start:end]
+
+    def run_js(self, script):
+        result = subprocess.run(["node", "-e", "const assert=require('node:assert/strict');\n" + script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    XHR = """
+const reqs = [];
+class XMLHttpRequest {
+    constructor() { this.h = {}; this.readyState = 0; this.status = 0; this.aborted = false; }
+    open(m, u, a) { this.m = m; this.u = u; this.async = a; }
+    setRequestHeader(k, v) { this.h[k] = v; }
+    send(b) { this.body = JSON.parse(b); reqs.push(this); }
+    // Qt reports an aborted request as a finished one first (readyState 4, status 0).
+    abort() { this.aborted = true; if (this.onreadystatechange) { this.readyState = 4; this.status = 0; this.onreadystatechange(); } this.readyState = 0; }
+    answer(status) { this.readyState = 4; this.status = status; this.onreadystatechange(); }
+}
+let refreshes = 0;
+const refresher = { refreshStreamingTracklist() { refreshes++; return true; } };
+"""
+
+    # root's saver (the services main) with a Qt.callLater that merges calls of the same function, like Qt's.
+    SAVER_HARNESS = """
+const later = new Set();
+const Qt = { AscendingOrder: 0, DescendingOrder: 1, callLater(f) { later.add(f); } };
+function turn() { const fs = [...later]; later.clear(); fs.forEach(f => f()); }
+let scSaveSeq = 0, scSortGen = 0, scSortTries = 0, scSortReload = false, scSortWant = {}, scSortXhr = null, scSortCollection = null;
+let scClientId = 'qml-test-1', scUiWriteSeq = 5;
+let playlist = { isCurrentCollectionStreamingPlaylist: true };
+const Planck = { librarianController: { currentCollectionController: playlist, streamingInterfaceController: refresher } };
+"""
+
+    def saver(self):
+        main = bp.SERVICES_MAIN
+        return "\n".join(self.function(main, f) for f in ("scQueueSortSave", "scFlushSortSave", "scReloadStreamList"))
+
+    def test_stock_5_4_0_sort_roles_are_the_ones_the_gateway_accepts(self):
+        """The roles the 5.4.0 sort menu emits are all roles the settings accept (a refusal is silent in the QML)."""
+        menu = (self.QRC / self.SORT_MENU).read_text()
+        roles = re.search(r"var result = \[(.*?)\]", menu, re.S).group(1)
+        stock = set(re.findall(r'"(\w+)"', roles))
+        self.assertEqual(stock, {"song", "bpm", "artist", "key", "rating", "length", "year", "dateImported", "genre", "comment"})
+        # What a streaming list's menu offers after the pack: all of them are accepted, "playOrder" as "default".
+        patched = self.patched(self.SORT_MENU)
+        offered = re.search(r'if \(isStreamingProviderWithSort\) return showPlayOrderRole \? \[(.*?)\] :', patched).group(1)
+        for role in re.findall(r'"(\w+)"', offered):
+            posted = "default" if role == "playOrder" else role
+            self.assertIn(posted, ("default", "song", "bpm", "artist", "key", "rating", "length", "dateImported"), role)
+        go = (REPO / "pkg/webui/ui_settings.go").read_text()
+        accepted = re.search(r"uiStreamSortRoles\s*=\s*\[\]string\{(.*?)\}", go).group(1)
+        for role in ("default", "bpm", "key", "rating", "song", "artist", "length", "dateImported"):
+            self.assertIn('"%s"' % role, accepted)
+
+    def test_no_sort_control_makes_a_request_of_its_own_root_alone_saves(self):
+        """A SlideDialog destroys itself 250 ms after it closes, and a request made in it dies with it (QA, #438)."""
+        for rel in (self.SORT_MENU, self.SORT_DIALOG, self.UIKIT_DIALOG, self.UIKIT_ORDER):
+            text = self.patched(rel)
+            self.assertNotIn("XMLHttpRequest", text, rel)
+            self.assertNotIn("onreadystatechange", text, rel)
+        main = bp.SERVICES_MAIN
+        saver = self.function(main, "scFlushSortSave")
+        self.assertIn('x.open("POST", "http://127.0.0.1:8080/v1/enginex/ui", true)', saver)
+        self.assertIn("abort()", saver)
+        self.assertIn("seq !== scSaveSeq", saver)
+        self.assertIn("X-UI-Client-Id", saver)
+        self.assertIn("X-UI-Write-Seq", saver)
+        self.assertIn("Qt.callLater(scFlushSortSave)", self.function(main, "scQueueSortSave"))
+
+    def test_the_classic_menu_only_queues_its_choice_on_root(self):
+        menu = self.patched(self.SORT_MENU)
+        # One saver: the settings mirror (Engine's own changes) and the click both end in the same queue.
+        self.assertEqual(menu.count("root.scQueueSortSave("), 1)
+        fns = "\n".join(self.function(menu, n) for n in ("scPostSortSettings", "scSaveStreamSort", "scQueueSortChoice"))
+        script = """
+const Qt = { AscendingOrder: 0, DescendingOrder: 1 };
+let scSortReady = false, isStreamingProviderWithSort = true, sortRole = 'bpm', sortOrder = 1;
+const collectionController = { id: 'cc' };
+const calls = [];
+const root = { scQueueSortSave(...a) { calls.push(a); } };
+""" + fns + """
+scPostSortSettings(); scSaveStreamSort();
+assert.equal(calls.length, 0, 'nothing is saved while the QML starts up');
+scSortReady = true; isStreamingProviderWithSort = false; scPostSortSettings(); scSaveStreamSort();
+assert.equal(calls.length, 0, 'a local list has no gateway to tell');
+isStreamingProviderWithSort = true;
+scPostSortSettings();
+assert.deepEqual(calls.pop(), ['bpm', 'desc', false, collectionController], 'Engine changing the sort saves, and loads nothing');
+scSaveStreamSort();
+assert.deepEqual(calls.pop(), ['bpm', 'desc', true, collectionController], 'the click saves and loads the list');
+sortRole = 'playOrder'; sortOrder = 0; scSaveStreamSort();
+assert.deepEqual(calls.pop(), ['playOrder', 'asc', true, collectionController], 'root turns Play Order into the gateway default');
+"""
+        self.run_js(script)
+        # A root without the saver (another pack) does not break the menu.
+        self.run_js("""
+const Qt = { AscendingOrder: 0, DescendingOrder: 1 };
+let scSortReady = true, isStreamingProviderWithSort = true, sortRole = 'bpm', sortOrder = 1;
+const collectionController = {};
+""" + fns + """
+scPostSortSettings(); scSaveStreamSort();
+var root = null; scSaveStreamSort();
+root = {}; scSaveStreamSort();
+""")
+
+    def test_root_sends_one_request_for_the_choices_of_one_turn_and_shows_the_write_sequence(self):
+        """Engine's handlers assign the role, then the order: (new role, old order) must never be a request of its own."""
+        self.run_js(self.XHR + self.SAVER_HARNESS + self.saver() + """
+// onSortRoleChanged, onSortOrderChanged, and the click's own save, in one turn of the event loop.
+scQueueSortSave('bpm', 'asc', false, playlist);
+scQueueSortSave('bpm', 'desc', false, playlist);
+scQueueSortSave('bpm', 'desc', true, playlist);
+assert.equal(reqs.length, 0, 'nothing is sent inside the turn');
+turn();
+assert.equal(reqs.length, 1, 'three queued choices, one request');
+const r = reqs[0];
+assert.equal(r.m, 'POST'); assert.equal(r.u, 'http://127.0.0.1:8080/v1/enginex/ui'); assert.equal(r.async, true);
+assert.equal(r.h['Content-Type'], 'application/json');
+assert.deepEqual(r.body, { streamSortRole: 'bpm', streamSortOrder: 'desc' }, 'the new role with the new order, never the old order');
+assert.equal(r.h['X-UI-Client-Id'], 'qml-test-1');
+assert.equal(r.h['X-UI-Write-Seq'], '6', 'the next number of the shared /v1/enginex/ui sequence');
+assert.equal(scUiWriteSeq, 6);
+turn(); assert.equal(reqs.length, 1, 'a turn with nothing queued sends nothing');
+assert.equal(refreshes, 0, 'the list must not be loaded again before the choice is saved');
+r.readyState = 3; r.status = 200; r.onreadystatechange(); assert.equal(refreshes, 0);
+r.answer(200); assert.equal(refreshes, 1, 'the saved choice loads the playlist again');
+// The next choice has the next number and only what it says.
+scQueueSortSave('', 'asc', true, null); turn();
+assert.deepEqual(reqs[1].body, { streamSortOrder: 'asc' });
+assert.equal(reqs[1].h['X-UI-Write-Seq'], '7');
+reqs[1].answer(200);
+// Play Order is the gateway's "default".
+scQueueSortSave('playOrder', '', false, null); turn();
+assert.deepEqual(reqs[2].body, { streamSortRole: 'default' });
+// Without a client id there are no sequence headers (the gateway then does not order writes).
+scClientId = ''; reqs[2].answer(200);
+scQueueSortSave('key', 'asc', false, null); turn();
+assert.equal(reqs[3].h['X-UI-Write-Seq'], undefined);
+""")
+
+    def test_a_newer_choice_aborts_the_older_request_and_only_the_newest_answer_reloads(self):
+        self.run_js(self.XHR + self.SAVER_HARNESS + self.saver() + """
+// A role is picked, and the order is flipped before the gateway answered.
+scQueueSortSave('bpm', '', true, playlist); turn();
+const first = reqs[0];
+scQueueSortSave('', 'desc', true, playlist); turn();
+assert.equal(first.aborted, true, 'the older request is aborted');
+assert.equal(reqs.length, 2);
+assert.deepEqual(reqs[1].body, { streamSortRole: 'bpm', streamSortOrder: 'desc' }, 'what the aborted request carried is not lost');
+assert.ok(Number(reqs[1].h['X-UI-Write-Seq']) > Number(first.h['X-UI-Write-Seq']));
+assert.equal(refreshes, 0, 'aborting the older request (reported as finished, status 0) loads nothing');
+first.answer(200); assert.equal(refreshes, 0, 'a late answer of a request that was replaced is ignored');
+reqs[1].answer(200); assert.equal(refreshes, 1, 'the newest answer loads the list, once');
+// A choice queued after the request left, before its answer: the answer waits for the choice that carries both.
+scQueueSortSave('key', 'asc', true, playlist); turn();
+const inFlight = reqs[2];
+scQueueSortSave('rating', '', true, playlist);
+inFlight.answer(200);
+assert.equal(refreshes, 1, 'a newer choice is queued: this answer does not load the list');
+turn();
+assert.deepEqual(reqs[3].body, { streamSortRole: 'rating', streamSortOrder: 'asc' });
+reqs[3].answer(200); assert.equal(refreshes, 2);
+""")
+
+    def test_root_clears_what_was_answered_and_reloads_only_a_streaming_playlist(self):
+        self.run_js(self.XHR + self.SAVER_HARNESS + self.saver() + """
+// A refused save (a role the gateway does not know) neither reloads nor rides along with the next choice.
+scQueueSortSave('genre', 'asc', true, playlist); turn();
+reqs[0].answer(400); assert.equal(refreshes, 0, 'a refused save does not reload');
+scQueueSortSave('bpm', '', true, playlist); turn();
+assert.deepEqual(reqs[1].body, { streamSortRole: 'bpm' }, 'the refused role and order are not sent again');
+reqs[1].answer(0); assert.equal(refreshes, 0, 'an unreachable gateway does not reload');
+scQueueSortSave('key', '', true, playlist); turn();
+assert.deepEqual(reqs[2].body, { streamSortRole: 'key' });
+reqs[2].answer(200); assert.equal(refreshes, 1);
+// Liked tracks and an album are not streaming playlists (no pull to refresh): the next open uses the choice.
+const album = { isCurrentCollectionStreamingPlaylist: false };
+scQueueSortSave('key', 'desc', true, album); turn(); reqs[3].answer(200); assert.equal(refreshes, 1);
+// With no collection given, root asks the library for the current one.
+playlist.isCurrentCollectionStreamingPlaylist = true;
+scQueueSortSave('key', 'asc', true, null); turn(); reqs[4].answer(200); assert.equal(refreshes, 2);
+// A change that Engine makes by itself saves and loads nothing.
+scQueueSortSave('key', 'desc', false, null); turn(); reqs[5].answer(200); assert.equal(refreshes, 2);
+// An Engine without the call, or without a library controller, does not break the menu.
+Planck.librarianController.streamingInterfaceController = {};
+scQueueSortSave('key', 'asc', true, null); turn(); reqs[6].answer(200); assert.equal(refreshes, 2);
+Planck.librarianController = null;
+scQueueSortSave('key', 'desc', true, null); turn(); reqs[7].answer(200); assert.equal(refreshes, 2);
+""")
+
+    def test_root_sends_a_write_the_gateway_called_stale_once_more_and_then_gives_up(self):
+        self.run_js(self.XHR + self.SAVER_HARNESS + self.saver() + """
+scQueueSortSave('bpm', 'desc', true, playlist); turn();
+reqs[0].answer(409);
+assert.equal(reqs.length, 1); turn();
+assert.equal(reqs.length, 2, 'a stale write is sent again');
+assert.deepEqual(reqs[1].body, { streamSortRole: 'bpm', streamSortOrder: 'desc' });
+assert.ok(Number(reqs[1].h['X-UI-Write-Seq']) > Number(reqs[0].h['X-UI-Write-Seq']), 'under a newer number');
+reqs[1].answer(409); turn();
+assert.equal(reqs.length, 2, 'but only once');
+assert.equal(refreshes, 0);
+// And the choice that follows starts afresh.
+scQueueSortSave('key', 'asc', true, playlist); turn(); reqs[2].answer(200);
+assert.deepEqual(reqs[2].body, { streamSortRole: 'key', streamSortOrder: 'asc' });
+assert.equal(refreshes, 1);
+""")
+
+    def test_toggling_the_order_and_picking_a_role_still_sort_in_engine_and_then_save(self):
+        menu = self.patched(self.SORT_MENU)
+        toggle = self.function(menu, "toggleDirection")
+        self.assertLess(toggle.index("collectionController.sortColumn("), toggle.index("scSaveStreamSort()"))
+        self.run_js("""
+const Qt = { AscendingOrder: 0, DescendingOrder: 1 };
+const log = [];
+let sortOrder = 1;
+const sortRow = { sortRole: 'key', get sortOrder() { return sortOrder; } };
+const collectionController = { sortColumn(r, o, a) { log.push(['sortColumn', r, o, a]); } };
+function scSaveStreamSort() { log.push('save'); }
+""" + toggle + """
+toggleDirection();
+assert.equal(sortOrder, 0);
+assert.deepEqual(log, [['sortColumn', 'key', 0, false], 'save'], 'Engine sorts its rows as before, then the choice is saved');
+""")
+        dialog = self.patched(self.SORT_DIALOG)
+        click = extract_qml_js_block(dialog, "onClicked:")
+        for streaming in ("true", "false"):
+            self.run_js("""
+const log = [];
+const Qt = { AscendingOrder: 0, DescendingOrder: 1 };
+let hybridMode = false, sortController = null, sortOrder = 1, onScreen = true;
+const cell = { role: 'bpm' };
+const sortRow = { isStreamingProviderWithSort: %s, sortRole: 'song', scSaveStreamSort() { log.push(['save', this.sortRole]); } };
+const collectionController = { sortColumn(r, o, a) { log.push(['sortColumn', r, o, a]); } };
+function click() """ % streaming + click + """
+click();
+assert.equal(onScreen, false);
+if (%s) assert.deepEqual(log, [['sortColumn', 'bpm', 1, false], ['save', 'bpm']], 'the role is set, Engine sorts, the choice is saved');
+else assert.deepEqual(log, [['sortColumn', 'bpm', 1, false]], 'a local list is sorted by Engine alone');
+""" % streaming)
+
+    def test_the_one_library_controls_queue_their_choice_on_root_and_guard_the_library_controller(self):
+        dialog = self.patched(self.UIKIT_DIALOG)
+        click = extract_qml_js_block(dialog, "onClicked:")
+        # The choice is queued before the menu selects the field and closes (and is destroyed 250 ms later).
+        self.assertLess(dialog.index("root.scQueueSortSave("), dialog.index("selectField"))
+        self.assertIn("Planck && Planck.librarianController", dialog)
+        for field, streaming in (("bpm", True), ("playOrder", True), ("key", False)):
+            self.run_js("""
+const log = [];
+const cc = { isCurrentCollectionStreaming: %s };
+const Planck = { librarianController: { currentCollectionController: cc } };
+const root = { scQueueSortSave(...a) { log.push(['queue', ...a]); } };
+const modelData = { field: '%s' };
+let onScreen = true;
+const sortMenuDialog = { sortViewModel: { selectField(f) { log.push(['select', f]); } } };
+function click() """ % ("true" if streaming else "false", field) + click + """
+click();
+assert.equal(onScreen, false);
+if (%s) assert.deepEqual(log, [['queue', '%s', '', true], ['select', '%s']], 'the choice is queued first, and the menu still selects the field');
+else assert.deepEqual(log, [['select', '%s']], 'a local list is sorted by Engine alone');
+""" % ("true" if streaming else "false", field, field, field))
+        # No library controller, no Planck, no saver on root (another pack): the menu still selects the field and closes.
+        throwing = "{ scQueueSortSave() { throw new Error('queued'); } }"
+        streaming_cc = "{ librarianController: { currentCollectionController: { isCurrentCollectionStreaming: true } } }"
+        for planck, root in (("{ librarianController: null }", throwing),
+                             ("{ librarianController: { currentCollectionController: null } }", throwing),
+                             ("null", throwing),
+                             (streaming_cc, "{}"),
+                             (streaming_cc, "null")):
+            self.run_js("""
+const log = [];
+const Planck = %s;
+const root = %s;
+const modelData = { field: 'bpm' };
+let onScreen = true;
+const sortMenuDialog = { sortViewModel: { selectField(f) { log.push(f); } } };
+function click() """ % (planck, root) + click + """
+click();
+assert.deepEqual(log, ['bpm']); assert.equal(onScreen, false);
+""")
+        # Without any root at all (the id is not there).
+        self.run_js("""
+const log = [];
+const Planck = { librarianController: { currentCollectionController: { isCurrentCollectionStreaming: true } } };
+const modelData = { field: 'bpm' };
+let onScreen = true;
+const sortMenuDialog = { sortViewModel: { selectField(f) { log.push(f); } } };
+function click() """ + click + """
+click();
+assert.deepEqual(log, ['bpm']); assert.equal(onScreen, false);
+""")
+
+        order = self.patched(self.UIKIT_ORDER)
+        toggle = extract_qml_js_block(order, "onClicked:")
+        self.assertLess(order.index("root.scQueueSortSave("), order.index("toggleOrder"))
+        self.assertIn("Planck && Planck.librarianController", order)
+        for ascending, posted in ((True, "desc"), (False, "asc")):
+            self.run_js("""
+const log = [];
+const cc = { isCurrentCollectionStreaming: true };
+const Planck = { librarianController: { currentCollectionController: cc } };
+const root = { scQueueSortSave(...a) { log.push(['queue', ...a]); } };
+const sortViewModel = { isAscending: %s, toggleOrder() { log.push(['toggle']); } };
+function click() """ % ("true" if ascending else "false") + toggle + """
+click();
+assert.deepEqual(log, [['queue', '', '%s', true], ['toggle']], 'the order that is about to be is queued, then the order is toggled');
+""" % posted)
+        # A local list, no library controller or no saver: only the toggle.
+        local_cc = "{ librarianController: { currentCollectionController: { isCurrentCollectionStreaming: false } } }"
+        for planck, root in ((local_cc, throwing),
+                             ("{ librarianController: null }", throwing),
+                             ("null", throwing),
+                             (streaming_cc, "{}")):
+            self.run_js("""
+const log = [];
+const Planck = %s;
+const root = %s;
+const sortViewModel = { isAscending: true, toggleOrder() { log.push('toggle'); } };
+function click() """ % (planck, root) + toggle + """
+click();
+assert.deepEqual(log, ['toggle']);
+""")
+
+    def test_the_save_outlives_the_dialog_that_asked_for_it(self):
+        """SlideDialog destroys itself 250 ms after onScreen = false; the request and the reload are root's, not its."""
+        dialog = self.patched(self.UIKIT_DIALOG)
+        click = extract_qml_js_block(dialog, "onClicked:")
+        self.run_js(self.XHR + self.SAVER_HARNESS + self.saver() + """
+const log = [];
+const cc = { isCurrentCollectionStreaming: true, isCurrentCollectionStreamingPlaylist: true };
+Planck.librarianController.currentCollectionController = cc;
+const root = { scQueueSortSave };
+(function () {
+    const modelData = { field: 'bpm' };
+    let onScreen = true;
+    const sortMenuDialog = { sortViewModel: { selectField(f) { log.push(f); } } };
+    function click() """ + click + """
+    click();
+})();
+// The delegate, its context and everything it created are gone now; root's timer and request are not.
+turn();
+assert.equal(reqs.length, 1);
+assert.deepEqual(reqs[0].body, { streamSortRole: 'bpm' });
+reqs[0].answer(200);
+assert.equal(refreshes, 1, 'the playlist is loaded again although the dialog is gone');
+""")
+
+    def test_streamed_rows_show_the_catalog_tempo_and_key_whatever_zero_looks_like(self):
+        main = bp.SERVICES_MAIN
+        self.run_js('const scPreviewEmpty = ["", "", ""];\n' + self.function(main, "scPreview") + "\n" + self.function(main, "scListCell") + """
+const label = 'Deezer [128 BPM 8A]';
+// Engine gives a streamed row no tempo and no key: empty, 0, "0", "0.0" and "--" are all "unknown".
+for (const empty of [undefined, null, '', 0, '0', '0.0', '0.00', ' 0 ', '-', '--']) {
+    assert.equal(scListCell(empty, label, 1), '128', 'tempo for ' + JSON.stringify(empty));
+    assert.equal(scListCell(empty, label, 2), '8A', 'key for ' + JSON.stringify(empty));
+}
+assert.equal(scListCell(0, 'Deezer [127.5 BPM]', 1), '127.5');
+assert.equal(scListCell('', 'Deezer [127.5 BPM]', 2), '', 'a catalog without a key leaves the cell empty');
+// A value Engine has (analysed, tagged, or a rekordbox track's) is never replaced.
+assert.equal(scListCell(124.5, label, 1), '124.5');
+assert.equal(scListCell('126', label, 1), '126');
+assert.equal(scListCell('9B', label, 2), '9B');
+// A row of no streaming service, or a title that merely ends in a bracket, stays blank.
+assert.equal(scListCell(0, 'Local', 1), '');
+assert.equal(scListCell('', 'Local [Tag]', 2), '');
+assert.equal(scListCell(undefined, undefined, 1), '');
+// Stock's own "-" and "--" mark a row that is not analysed yet: with no catalog value they stay, on every list.
+for (const label of ['Local', undefined, '', 'Local [Tag]', 'Remote Library']) {
+    assert.equal(scListCell('-', label, 1), '-', 'placeholder in ' + label);
+    assert.equal(scListCell('--', label, 2), '--', 'placeholder in ' + label);
+    assert.equal(scListCell(' -- ', label, 1), '--');
+}
+// Only numeric zeros are blanked when there is no catalog value.
+for (const zero of [0, '0', '0.0', '0.00', ' 0 ']) {
+    assert.equal(scListCell(zero, 'Local', 1), '', 'zero ' + JSON.stringify(zero));
+    assert.equal(scListCell(zero, 'Local [Tag]', 2), '');
+}
+// A catalog value is shown for what stock leaves empty, "-" and "--" included.
+assert.equal(scListCell('-', 'Deezer [128 BPM 8A]', 1), '128');
+assert.equal(scListCell('--', 'Deezer [128 BPM 8A]', 2), '8A');
+// A catalog without a key leaves the placeholder alone, and a zero empty.
+assert.equal(scListCell('--', 'Deezer [127.5 BPM]', 2), '--');
+assert.equal(scListCell('0', 'Deezer [127.5 BPM]', 2), '');
+// #438 review: a catalog row with a key and no tempo (Beatport without BPM) still shows its key.
+assert.equal(scListCell(0, 'Beatport [8A]', 2), '8A');
+assert.equal(scListCell('', 'Beatport [8A]', 1), '', 'no tempo cell for a key-only label');
+assert.equal(scListCell(0, 'Beatport', 2), '');
+assert.equal(scListCell(0, 'Beatport [128 BPM 8A]', 1), '128');
+assert.equal(scListCell(0, 'Beatport [128 BPM 8A]', 2), '8A');
+""")
+
+    def test_the_5_4_0_bpm_and_key_columns_use_the_cell_helper(self):
+        bpm = self.patched(self.BPM_CELL)
+        self.assertIn("text: root.scListCell(row.modelData.bpm, row.modelData.providerName, 1)", bpm)
+        self.assertNotIn('row.modelData.bpm || ""', bpm)
+        key = self.patched(self.KEY_CELL)
+        self.assertIn("text: root.scListCell(row.modelData.key, row.modelData.providerName, 2)", key)
+        self.assertNotIn('row.modelData.key || ""', key)
+        # The stock cells are what the pack expects (a changed one raises in patched()).
+        self.assertIn('text: row.modelData.bpm || ""', (self.QRC / self.BPM_CELL).read_text())
+
+
+class RekordboxFolderNavigationQmlTest(unittest.TestCase):
+    """#434: a rekordbox folder opens the next level of the gateway's browse, not a playlist."""
+
+    ROOT_FUNCTIONS = ("scRbxShowing", "scRbxNavRow", "scRbxNavigate")
+
+    @staticmethod
+    def breadcrumb(name):
+        return LAB / "5.4.0/qrc/Skins/Embedded/Views/BrowseView/Components/BreadcrumbView" / name
+
+    @staticmethod
+    def hooks():
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            return bp.edits(True)
+        finally:
+            bp.ROOT = old_root
+
+    def patched(self, name):
+        """The real 5.4.0 file with the UI mod's edits applied, or the test is skipped."""
+        path = self.breadcrumb(name)
+        if not path.is_file():
+            self.skipTest("the 5.4.0 QML of the firmware lab is not here")
+        qml = path.read_text()
+        for old, new in self.hooks()["Skins/Embedded/Views/BrowseView/Components/BreadcrumbView/" + name]:
+            qml = bp.patch(qml, old, new, name)
+        return qml
+
+    def root_functions(self):
+        fn = PrimeGoTidalQRTest.function
+        return "\n".join(fn(bp.TIDAL_OPEN_530, name) for name in self.ROOT_FUNCTIONS)
+
+    def run_js(self, script):
+        PrimeGoTidalQRTest.run_js(self, script)
+
+    # What the root of EmbeddedMain.qml does, run on its own source. The stubs stand for the
+    # parts of Engine it talks to.
+    PRELUDE = """
+const sent = [];
+const calls = [];
+let aborted = 0;
+globalThis.XMLHttpRequest = class {
+    open(method, url) { this.method = method; this.url = url; }
+    setRequestHeader(k, v) { this.type = v; }
+    send(body) { this.body = body; sent.push(this); }
+    abort() { aborted++; this.aborted = true; }
+};
+let provider = 'TIDAL';
+globalThis.Planck = {librarianController: {
+    streamingInterfaceController: {get selectedProviderName() { return provider; }},
+    streamingPlaylistsController: {invalidateUI() { calls.push('invalidate'); }},
+}};
+globalThis.scEnterTimer = {start() { calls.push('start'); }, restart() { calls.push('enter'); }};
+let scScope = 'rekordbox', scEnterTries = 0, scRbxNavSeq = 0, scRbxNavXhr = null, scRbxPage = 0;
+"""
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_folder_and_back_rows_post_the_row_and_enter_the_playlists_again(self):
+        self.assertTrue(self.root_functions().isascii(), "the QML must not depend on the file's encoding for the row marks")
+        script = self.PRELUDE + self.root_functions() + """
+// A playlist, a track or nothing is not a row that moves the browse: the stock push goes on.
+assert.equal(scRbxNavigate({index: 2, title: 'Warm up'}), false);
+assert.equal(scRbxNavigate({index: 2, title: ' \\u25b8 Mine'}), false, 'a playlist named like a folder has a space first');
+assert.equal(scRbxNavigate(null), false);
+assert.equal(sent.length, 0);
+// A folder, in any of the deck's languages, and the row that goes back up.
+for (const [index, title] of [[1, '\\u25b8 Clubs'], [0, '\\u2190 Back'], [0, '\\u2190 \\u8fd4\\u56de\\u4e0a\\u4e00\\u7ea7']]) {
+    assert.equal(scRbxNavigate({index, title}), true, title);
+    const req = sent[sent.length - 1];
+    assert.equal(req.method, 'POST');
+    assert.equal(req.url, 'http://127.0.0.1:8080/v1/enginex/rekordbox/nav');
+    assert.deepEqual(JSON.parse(req.body), {index, title, page: 0}, 'no page is known before the first answer');
+    assert.deepEqual(calls, [], 'the page is read again only after the gateway answered');
+    req.readyState = 3; req.onreadystatechange();
+    assert.deepEqual(calls, []);
+    req.readyState = 4; req.status = index ? 200 : 409; req.onreadystatechange(); // a refused row shows where the browse is, too
+    assert.deepEqual(calls, ['invalidate', 'enter']);
+    assert.equal(scEnterTries, 8);
+    calls.length = 0; scEnterTries = 0;
+}
+assert.equal(aborted, 0, 'a request that was answered is not aborted by the next');
+// Only while rekordbox is the source on show.
+scScope = 'deezer';
+assert.equal(scRbxNavigate({index: 1, title: '\\u25b8 Clubs'}), false);
+assert.equal(sent.length, 3);
+"""
+        self.run_js(script)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_the_page_of_an_answer_is_sent_with_the_next_request(self):
+        script = self.PRELUDE + self.root_functions() + """
+const clubs = {index: 1, title: '\\u25b8 Clubs'};
+assert.equal(scRbxNavigate(clubs), true);
+assert.equal(JSON.parse(sent[0].body).page, 0);
+sent[0].responseText = JSON.stringify({page: 7});
+sent[0].readyState = 4; sent[0].status = 200; sent[0].onreadystatechange();
+assert.equal(scRbxPage, 7);
+assert.equal(scRbxNavigate(clubs), true);
+assert.equal(JSON.parse(sent[1].body).page, 7, 'the next move says which page it was issued from');
+// A refusal forgets the number.
+sent[1].readyState = 4; sent[1].status = 409; sent[1].onreadystatechange();
+assert.equal(scRbxPage, 0);
+assert.equal(scRbxNavigate(clubs), true);
+assert.equal(JSON.parse(sent[2].body).page, 0);
+"""
+        self.run_js(script)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_other_streaming_sources_are_never_taken_for_rekordbox(self):
+        # root.scScope stays "rekordbox" while the DJ opens one of Engine's own sources; the
+        # provider the browser shows tells them apart.
+        script = self.PRELUDE + self.root_functions() + """
+for (provider of ['Dropbox', 'Apple Music', 'Amazon Music', 'Beatsource', 'SoundCloud', '', undefined, null]) {
+    assert.equal(scRbxShowing(), false, String(provider));
+    assert.equal(scRbxNavRow('\\u25b8 Clubs'), false, String(provider));
+    assert.equal(scRbxNavigate({index: 1, title: '\\u25b8 Clubs'}), false, String(provider));
+}
+assert.equal(sent.length, 0);
+for (provider of ['TIDAL', 'Tidal', 'tidal']) assert.equal(scRbxShowing(), true, provider);
+provider = 'TIDAL';
+globalThis.Planck.librarianController.streamingInterfaceController = null;
+assert.equal(scRbxShowing(), false, 'no interface controller yet');
+"""
+        self.run_js(script)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_double_tap_and_source_switch_never_read_a_page_that_is_not_ours(self):
+        script = self.PRELUDE + self.root_functions() + """
+const clubs = {index: 1, title: '\\u25b8 Clubs'}, back = {index: 0, title: '\\u2190 Back'};
+const answer = (x, status = 200) => { x.readyState = 4; x.status = status; x.onreadystatechange(); };
+// A double tap sends twice, aborts the first request and reads the page once, for the second.
+assert.equal(scRbxNavigate(clubs), true);
+assert.equal(scRbxNavigate(clubs), true);
+assert.equal(sent.length, 2);
+assert.equal(aborted, 1);
+assert.equal(sent[0].aborted, true);
+assert.equal(sent[1].aborted, undefined);
+answer(sent[0], 0); // the abort's own callback, or a late answer
+assert.deepEqual(calls, [], 'a request that is not the latest reads nothing');
+answer(sent[1]);
+assert.deepEqual(calls, ['invalidate', 'enter']);
+calls.length = 0;
+assert.equal(scRbxNavXhr, null);
+// A late answer of an older request cannot undo the newer: two rows, answered in the wrong order.
+sent.length = 0;
+scRbxNavigate(clubs); scRbxNavigate(back);
+answer(sent[1]); answer(sent[0]);
+assert.deepEqual(calls, ['invalidate', 'enter'], 'once, for the latest row only');
+calls.length = 0;
+// The source changes while the request is out: nothing is read, nothing re-entered.
+for (const leave of [() => { scScope = 'deezer'; }, () => { provider = 'Dropbox'; }]) {
+    scScope = 'rekordbox'; provider = 'TIDAL'; scEnterTries = 0; sent.length = 0;
+    assert.equal(scRbxNavigate(clubs), true);
+    leave();
+    answer(sent[0]);
+    assert.deepEqual(calls, []);
+    assert.equal(scEnterTries, 0);
+}
+"""
+        self.run_js(script)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_double_back_token_and_reopening_the_source(self):
+        open_source = PrimeGoTidalQRTest.function(bp.TIDAL_OPEN_530, "scOpen")
+        for order in ([0, 1], [1, 0]):
+            with self.subTest(response_order=order):
+                script = self.PRELUDE + self.root_functions() + "\n" + open_source + "\n" + """
+const clubs = {index: 1, title: '\\u25b8 Clubs'}, back = {index: 0, title: '\\u2190 Back'};
+const body = i => JSON.parse(sent[i].body);
+const answer = (i, page) => {
+    const xhr = sent[i];
+    xhr.status = 200; xhr.responseText = JSON.stringify({page});
+    xhr.readyState = 4; xhr.onreadystatechange();
+};
+const root = {}, scSources = ['rekordbox'], scLoggedIn = ['rekordbox'];
+const scUiLoaded = true, scScopePending = 0, scopes = [];
+let scAskedAt, scTidalLoginPending;
+function scEnsureTidal() {}
+function scCall(query) { scopes.push(query); }
+
+assert.equal(scRbxNavigate(clubs), true);
+assert.deepEqual(body(0), {...clubs, page: 0});
+answer(0, 10);
+assert.equal(scRbxNavigate(back), true);
+assert.equal(scRbxNavigate(back), true);
+assert.deepEqual(body(1), {...back, page: 10});
+assert.deepEqual(body(2), {...back, page: 10});
+assert.equal(sent[1].aborted, true);
+""" + "const order = " + json.dumps(order) + ";\n" + """
+// The Go test verifies both replies carry the destination token. Exercise both
+// callback orders against the actual QML and then tap the newly shown Back.
+calls.length = 0;
+for (const reply of order) answer(reply + 1, 11);
+assert.deepEqual(calls, ['invalidate', 'enter']);
+assert.equal(scRbxNavigate(back), true);
+assert.deepEqual(body(3), {...back, page: 11});
+
+// Re-select the SAME source, while its Back is in flight and the carrier is
+// still visible. The old callback must not re-enter or put its token back.
+calls.length = 0;
+scOpen('rekordbox');
+assert.deepEqual(scopes, ['scope=rekordbox']);
+assert.equal(scRbxPage, 0, 'reopen clears the token before the scope request returns');
+assert.equal(sent[3].aborted, true);
+answer(3, 12);
+assert.deepEqual(calls, []);
+assert.equal(scRbxPage, 0);
+assert.equal(scRbxNavigate(clubs), true);
+assert.deepEqual(body(4), {...clubs, page: 0});
+"""
+                self.run_js(script)
+
+    # The stock handlers the UI mod hooks, run on the real 5.4.0 source with the edits applied.
+    BIND = """
+// A QML function or handler as part of its object: a name is looked up on the object first.
+function bind(scope, src) { return new Function('scope', 'with (scope) { return ' + src + ' }')(scope); }
+function handler(scope, body) { return new Function('scope', 'with (scope) ' + body).bind(null, scope); }
+const rows = {};  // what the current row of the stack holds
+function view(over = {}) {
+    const v = Object.assign({
+        objectName: runtime.StreamingPlaylists, isStreamingContent: true, currentIndex: 1,
+        contentContainer: {stackView: {depth: 2, get currentItemTitle() { return rows.title; }, currentItem: {hasChildren: false}}},
+        root: globalThis.rootObject, pushed: 0,
+    }, over);
+    return v;
+}
+"""
+
+    STREAMING_VIEWS = ("StreamingPlaylists", "StreamingFiles", "StreamingFilter")
+
+    def runtime_names(self, version="5.4.0"):
+        """The objectName each streaming view has when Engine runs, read from the firmware.
+
+        BrowseView.qml is the only place that creates the three views, and it renames two of
+        them (StreamingPlaylists becomes Browser_Streaming_Playlists, StreamingFiles becomes
+        Streaming_Browser_Files); a view it does not rename keeps the name in its own file. The
+        hooks must gate on what the view is called at run time, not on the name in its file.
+        """
+        views = LAB / version / "qrc/Skins/Embedded/Views"
+        browse = views / "BrowseView/BrowseView.qml"
+        if not browse.is_file():
+            self.skipTest("the %s QML of the firmware lab is not here" % version)
+        qml = browse.read_text()
+        names = {}
+        for view in self.STREAMING_VIEWS:
+            self.assertEqual(len(re.findall(r"\b%s \{" % view, qml)), 1, "%s %s is created in more than one place" % (version, view))
+            own = re.search(r'objectName:\s*"([^"]+)"', (views / "Streaming" / (view + ".qml")).read_text())
+            renamed = re.search(r'\b%s \{\s*(?:id: \w+\s*)?objectName: "([^"]+)"' % view, qml)
+            names[view] = renamed.group(1) if renamed else own.group(1)
+        return names
+
+    def handler_script(self):
+        view_qml = self.patched("BreadcrumbView.qml")
+        fns = PrimeGoTidalQRTest.function
+        return (
+            self.PRELUDE + self.root_functions() + self.BIND
+            + "const runtime = " + json.dumps(self.runtime_names()) + ";  // what each view is called when Engine runs\n"
+            + "globalThis.rootObject = {scRbxNavRow, scRbxNavigate, get scScope() { return scScope; }};\n"
+            + "const isNavRow = " + json.dumps(fns(view_qml, "scRbxIsNavRow")) + ";\n"
+            + "const openCurrent = " + json.dumps(fns(view_qml, "scRbxOpenCurrent")) + ";\n"
+            + "const pushSource = " + json.dumps(fns(view_qml, "push")) + ";\n"
+        )
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_encoder_press_opens_a_folder_row_that_has_no_children(self):
+        view_qml = self.patched("BreadcrumbView.qml")
+        start = view_qml.index("onFolderDown:")
+        brace = view_qml.index("{", start)
+        depth, end = 1, brace + 1
+        while depth:
+            depth += (view_qml[end] == "{") - (view_qml[end] == "}")
+            end += 1
+        handler = view_qml[brace:end]
+        # FocusAreaItemActionHandler's folder-down: a row without children used to end in
+        # tryMoveFocusToTrackList(), which does nothing for a page whose rows hold no tracks.
+        self.assertLess(handler.index("scRbxOpenCurrent()"), handler.index("hasChildren"))
+        self.assertLess(handler.index("scRbxOpenCurrent()"), handler.index("tryMoveFocusToTrackList()"))
+        script = self.handler_script() + "const folderDown = " + json.dumps(handler) + ";\n" + """
+function press(over, childModel) {
+    const log = [];
+    const v = view(over);
+    v.scRbxIsNavRow = bind(v, isNavRow);
+    v.scRbxOpenCurrent = bind(v, openCurrent);
+    v.push = () => log.push('push');
+    handler({breadcrumbView: v, currentItemChildModel: childModel, contentContainer: v.contentContainer,
+        tryMoveFocusToTrackList: () => log.push('track list')}, folderDown)();
+    return log;
+}
+const noChildren = {hasChildren: false};
+// A folder row and the back row have no children in Engine's model: the press must still open them.
+for (const [index, title] of [[1, '\\u25b8 Clubs'], [0, '\\u2190 Back']]) {
+    rows.title = title; sent.length = 0;
+    assert.deepEqual(press({currentIndex: index}, noChildren), [], title + ': neither the track list nor a stock push');
+    assert.equal(sent.length, 1, title);
+    assert.deepEqual(JSON.parse(sent[0].body), {index, title, page: 0});
+}
+// A playlist keeps the stock behaviour.
+rows.title = 'Warm up'; sent.length = 0;
+assert.deepEqual(press({}, noChildren), ['track list']);
+assert.deepEqual(press({}, {hasChildren: true}), ['push']);
+assert.equal(sent.length, 0);
+// Not Engine's streaming playlists below the first level, not the TIDAL carrier of rekordbox: stock.
+rows.title = '\\u25b8 Clubs';
+assert.notEqual(runtime.StreamingPlaylists, runtime.StreamingFiles);
+for (const over of [{objectName: runtime.StreamingFiles}, {objectName: runtime.StreamingFilter},
+        {objectName: 'StreamingFiles'}, {objectName: 'Streaming_Browser_Files'}, {objectName: 'StreamingFilter'}, {objectName: ''},
+        {isStreamingContent: false},
+        {contentContainer: {stackView: {depth: 1, currentItemTitle: rows.title}}}, {currentIndex: -1}]) {
+    assert.deepEqual(press(over, noChildren), ['track list'], JSON.stringify(over));
+}
+// The view Engine really runs, and the name its own file gives it, are the playlists browse.
+for (const name of [runtime.StreamingPlaylists, 'Browser_Streaming_Playlists', 'StreamingPlaylists']) {
+    sent.length = 0;
+    assert.deepEqual(press({objectName: name}, noChildren), [], name);
+    assert.equal(sent.length, 1, name);
+}
+sent.length = 0; // what follows is about requests that must not be sent
+provider = 'Dropbox';
+assert.deepEqual(press({}, noChildren), ['track list'], 'another streaming source');
+provider = 'TIDAL'; scScope = 'deezer';
+assert.deepEqual(press({}, noChildren), ['track list'], 'another source of the carrier');
+assert.equal(sent.length, 0);
+"""
+        self.run_js(script)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_one_touch_opens_a_folder_row_when_browsing_selects_first(self):
+        stack_qml = self.patched("BreadcrumbStackView.qml")
+        marker = "                onClicked: {\n                    breadcrumbView.itemClicked("
+        start = stack_qml.index(marker)
+        brace = stack_qml.index("{", start)
+        depth, end = 1, brace + 1
+        while depth:
+            depth += (stack_qml[end] == "{") - (stack_qml[end] == "}")
+            end += 1
+        handler = stack_qml[brace:end]
+        self.assertIn('breadcrumbView.browseBehavior === "Open"', handler)
+        self.assertIn("clickedOnce || breadcrumbView.scRbxIsNavRow(title)", handler)
+        script = self.handler_script() + "const clicked = " + json.dumps(handler) + ";\n" + """
+function touch(title, behavior, over = {}) {
+    const log = [];
+    const v = view(over);
+    v.scRbxIsNavRow = bind(v, isNavRow);
+    v.browseBehavior = behavior;
+    v.itemClicked = () => log.push('clicked');
+    const scope = {breadcrumbView: v, breadcrumbViewListEntryDelegate: {}, title, shouldEnterCurrentItem: false, clickedOnce: false,
+        forceActiveFocus: () => log.push('focus'), push: () => log.push('push')};
+    handler(scope, clicked)();
+    return [log, scope.clickedOnce];
+}
+// "Select": the first touch of a playlist only selects it, as in stock.
+assert.deepEqual(touch('Warm up', 'Select'), [['clicked', 'focus'], true]);
+// ... but a folder row and the back row open on the first touch.
+for (const title of ['\\u25b8 Clubs', '\\u2190 Back']) {
+    assert.deepEqual(touch(title, 'Select'), [['clicked', 'focus', 'push'], false], title);
+}
+// "Open" is as it was.
+assert.deepEqual(touch('Warm up', 'Open'), [['clicked', 'focus', 'push'], false]);
+// Not the playlists of the TIDAL carrier: the first touch only selects.
+for (const over of [{objectName: runtime.StreamingFiles}, {objectName: runtime.StreamingFilter},
+        {objectName: 'StreamingFiles'}, {objectName: 'Streaming_Browser_Files'}, {objectName: 'StreamingFilter'},
+        {contentContainer: {stackView: {depth: 1}}}]) {
+    assert.deepEqual(touch('\\u25b8 Clubs', 'Select', over), [['clicked', 'focus'], true], JSON.stringify(over));
+}
+for (const name of [runtime.StreamingPlaylists, 'Browser_Streaming_Playlists', 'StreamingPlaylists']) {
+    assert.deepEqual(touch('\\u25b8 Clubs', 'Select', {objectName: name}), [['clicked', 'focus', 'push'], false], name);
+}
+provider = 'Dropbox';
+assert.deepEqual(touch('\\u25b8 Clubs', 'Select'), [['clicked', 'focus'], true], 'another streaming source');
+"""
+        self.run_js(script)
+
+    def test_push_is_where_a_touch_the_encoder_and_enter_all_end(self):
+        edits = self.hooks()["Skins/Embedded/Views/BrowseView/Components/BreadcrumbView/BreadcrumbView.qml"]
+        hooks = [new for old, new in edits if old == "    function push(shouldAnimate = true) {\n"]
+        self.assertEqual(len(hooks), 1)
+        # Only Engine's streaming playlists browse, below its first level, on the TIDAL carrier of rekordbox.
+        self.assertIn('objectName === "Browser_Streaming_Playlists"', hooks[0])
+        self.assertIn("contentContainer.stackView.depth > 1", hooks[0])
+        self.assertIn("root.scRbxNavRow(title)", hooks[0])
+        self.assertIn("root.scRbxNavigate({index: currentIndex, title: title})", hooks[0])
+        view, stack = self.breadcrumb("BreadcrumbView.qml"), self.breadcrumb("BreadcrumbStackView.qml")
+        if not (view.is_file() and stack.is_file()):
+            self.skipTest("the 5.4.0 QML of the firmware lab is not here")
+        qml = self.patched("BreadcrumbView.qml")
+        # The hook is the first thing push() does, before it queues for a transition in progress.
+        body = qml[qml.index("    function push(shouldAnimate = true) {"):]
+        self.assertLess(body.index("scRbxOpenCurrent()"), body.index("stackView.busy"))
+        # Every way into a row ends in that one function: a touch and the encoder's press
+        # (selectIndexInDelegate), the Enter and Right keys, a transition's queued push, and
+        # a row's own click.
+        stack_qml = stack.read_text()
+        self.assertGreaterEqual(stack_qml.count("breadcrumbView.push("), 3)
+        self.assertIn("breadcrumbView.push(shouldAnimate)", stack_qml)
+        self.assertIn("push(shouldAnimate)", qml[qml.index("function onBusyChanged()"):])
+        # The encoder's press (FocusAreaItemActionHandler's folder-down) calls breadcrumbView.push()
+        # only for a row with children, so the hook sits in front of that test too.
+        self.assertIn("breadcrumbView.push()", qml[qml.index("onFolderDown:"):])
+        self.assertIn("breadcrumbView.scRbxOpenCurrent()", qml[qml.index("onFolderDown:"):])
+        # The page is read again through the signal the streaming playlists view listens to.
+        playlists = LAB / "5.4.0/qrc/Skins/Embedded/Views/Streaming/StreamingPlaylists.qml"
+        self.assertIn("function onInvalidateUI()", playlists.read_text())
+
+    def test_the_gate_names_the_view_engine_runs_not_the_name_in_its_file(self):
+        """The first version gated on StreamingPlaylists.qml's own objectName, which BrowseView.qml
+        replaces: the gate was never true on a deck and every hook was dead."""
+        edits = self.hooks()["Skins/Embedded/Views/BrowseView/Components/BreadcrumbView/BreadcrumbView.qml"]
+        hook = next(new for old, new in edits if old == "    function push(shouldAnimate = true) {\n")
+        gate = hook[hook.index("function scRbxIsNavRow"):hook.index("function scRbxOpenCurrent")]
+        accepted = set(re.findall(r'objectName === \\"([^"\\]+)\\"|objectName === "([^"]+)"', hook.replace('\\"', '"')))
+        accepted = {a or b for a, b in accepted}
+        checked = 0
+        for version in ("5.3.0", "5.4.0"):
+            if not (LAB / version / "qrc/Skins/Embedded/Views/BrowseView/BrowseView.qml").is_file():
+                continue
+            checked += 1
+            names = self.runtime_names(version)
+            with self.subTest(version=version):
+                self.assertEqual(names["StreamingPlaylists"], "Browser_Streaming_Playlists")
+                self.assertEqual(names["StreamingFiles"], "Streaming_Browser_Files")
+                self.assertIn(names["StreamingPlaylists"], accepted, "the gate is false for the view Engine runs: " + gate)
+                self.assertNotIn(names["StreamingFiles"], accepted)
+                self.assertNotIn(names["StreamingFilter"], accepted)
+        if not checked:
+            self.skipTest("no firmware lab QML here")
+
+    def test_boot_speed_qml_optimizations(self):
+        # scPlayerColorsSynced must defer color writes via Qt.callLater without reading/mutating
+        # a QML property inside the binding expression (prevents 4x startup binding loops).
+        self.assertIn("readonly property bool scPlayerColorsSynced:", bp.SERVICES_MAIN)
+        self.assertIn("Qt.callLater(scApplyPlayerColors)", bp.SERVICES_MAIN)
+        self.assertNotIn("scPlayerColorsQueued", bp.SERVICES_MAIN)
+
+
+
+
+class Issue448RollHideTripletsRestartPromptTest(unittest.TestCase):
+    def test_hide_roll_triplets_prompts_restart_so_disabling_restores_triplets(self):
+        """#448: roll_hide_triplets is read once at Engine boot (__aeabi_atexit), so
+        toggling Hide Roll Triplets on or off must go through scRestartCall."""
+        m = re.search(
+            r"EntryBase\.SwitchEntry\s*\{[^{}]*Hide Roll Triplets \(1/4T, 1/2T\)[^{}]*\}",
+            bp.BEAT_JUMP_ENTRIES,
+        )
+        self.assertIsNotNone(m, "Hide Roll Triplets SwitchEntry missing from BEAT_JUMP_ENTRIES")
+        block = m.group(0)
+        self.assertIn("checkedExternally: !!root.scRollHideTriplets", block)
+        self.assertIn(
+            'onClicked: root.scRestartCall("rollHideTriplets=" + (root.scRollHideTriplets ? 0 : 1))',
+            block,
+        )
+        self.assertNotIn('root.scCall("rollHideTriplets="', block)
+
+
+
+
+
+class SyncGuardToleranceTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "node needed for Sync Guard JS behavior checks")
+    def test_sync_guard_blocks_only_large_bpm_diff_and_never_unsync(self):
+        qrc = LAB / "5.4.0/qrc"
+        if not qrc.is_dir():
+            self.skipTest(f"{qrc} not found")
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = subprocess.run(
+                [sys.executable, str(BUILD_PACKS),
+                 "--qrc", str(qrc), "--out", tmp],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            en = Path(tmp) / "en"
+            main_qml = (en / "Skins/Embedded/EmbeddedMain.qml").read_text()
+            root_main_qml = (en / "Skins/Embedded/main.qml").read_text()
+            gcfg = (en / "ControlSurfaceModules/ControlSurfaceModules/GlobalAssignmentConfig.qml").read_text()
+            sync_qml = (en / "ControlSurfaceModules/ControlSurfaceModules/Sync.qml").read_text()
+
+            self.assertIn('Planck.createProperty("EngineXSyncGuardPct", 0.0, 0)', main_qml)
+            self.assertIn("scSyncGuardBlocks", root_main_qml)
+            self.assertIn("scGlobalConfig.scSyncGuardPct = sg", gcfg)
+            self.assertIn("singleAction: function () {", sync_qml)
+            self.assertNotIn("singleTarget:", sync_qml)
+
+            fn_code = re.search(r"function scSyncGuardPctCode\(pct\)\s*\{[\s\S]*?\n\t\}", main_qml)
+            fn_upd = re.search(r"function scSyncGuardPctUpdate\(\)\s*\{[\s\S]*?\n\t\}", main_qml)
+            fn_parse = re.search(r"function scParseSettingsConf\(text\)\s*\{[\s\S]*?\n\t\}", main_qml)
+            fn_main_blk = re.search(r"function scSyncGuardBlocks\(deckPath\)\s*\{[\s\S]*?\n    \}", root_main_qml)
+            fn_get = re.search(r"function scGetSyncGuardPct\(\)\s*\{[\s\S]*?\n    \}", gcfg)
+            fn_gcfg_blk = re.search(r"function scSyncGuardBlocks\(deckPath\)\s*\{[\s\S]*?\n    \}", gcfg)
+            fn_single = re.search(r"singleAction: (function \(\) \{[\s\S]*?\n            \})", sync_qml)
+            for name, m in [
+                ("scSyncGuardPctCode", fn_code),
+                ("scSyncGuardPctUpdate", fn_upd),
+                ("scParseSettingsConf", fn_parse),
+                ("main scSyncGuardBlocks", fn_main_blk),
+                ("scGetSyncGuardPct", fn_get),
+                ("gcfg scSyncGuardBlocks", fn_gcfg_blk),
+                ("singleAction", fn_single),
+            ]:
+                self.assertIsNotNone(m, f"missing {name}")
+
+            js = f"""
+const assert = require('node:assert/strict');
+const props = {{
+    "/GUI/Scripted/EngineXSyncGuardPct": {{ value: 0.0 }},
+    "/Engine/Master/MasterTempo": {{ unnormalized: 120 }},
+    "/Engine/Sync/Network/EnableAbletonLink": {{ state: false }},
+    "/Engine/Sync/Network/AbletonLink/Tempo": {{ unnormalized: 0 }},
+    "/Engine/Deck1/Track/SongLoaded": {{ state: true }},
+    "/Engine/Deck1/DeckIsMaster": {{ state: false }},
+    "/Engine/Deck1/CurrentBPM": {{ unnormalized: 100 }},
+    "/Engine/Deck1/OriginalBPM": {{ unnormalized: 100 }},
+    "/Engine/Deck1/Sync": {{ state: false, writes: 0 }},
+    "/Engine/Deck1/UnSync": {{ state: false, writes: 0 }},
+}};
+globalThis.Planck = {{
+    getProperty: (p) => {{
+        const entry = props[p];
+        if (!entry) return null;
+        return {{
+            translator: {{
+                get value() {{ return entry.value; }},
+                set value(v) {{ entry.value = v; }},
+                get state() {{ return entry.state; }},
+                set state(v) {{ entry.state = v; entry.writes = (entry.writes || 0) + 1; }},
+                get unnormalized() {{ return entry.unnormalized; }},
+                get editable() {{ return entry.editable; }},
+            }}
+        }};
+    }}
+}};
+function scTr(path) {{
+    const p = Planck.getProperty(path);
+    return p && p.translator ? p.translator : null;
+}}
+const scSyncGuardPctProp = Planck.getProperty("/GUI/Scripted/EngineXSyncGuardPct");
+let scSyncGuardPct = 0, scSyncGuardPctSynced = false, scUiLoaded = true;
+let scCueCountdown = true, scTracklistWaveform = true, scDualColumn = false, scBpmDecimals = 2;
+let scSwapLoopOrder = false, scLedBrightness = 100, scUIScale = 100, scStemsEqMode = false;
+let scBeatJumpPads = false, scPitchBendBeatJump = false, scPioneerFx = "off";
+let scMixstreamFx = ["Echo", "Flanger", "Delay", "Phaser"], scReverseJogLeft = false, scReverseJogRight = false;
+function scFxMsInteger(v) {{ return parseInt(v) || 500; }}
+function scFxMsApply() {{}}
+function scSyncReverseJog() {{}}
+function scSyncBpmDecimals() {{}}
+globalThis.root = {{
+    get scSyncGuardPct() {{ return scSyncGuardPct; }},
+    set scSyncGuardPct(v) {{ scSyncGuardPct = v; scSyncGuardPctUpdate(); }},
+    get scBpmDecimals() {{ return scBpmDecimals; }}, set scBpmDecimals(v) {{ scBpmDecimals = v; }},
+    get scDualColumn() {{ return scDualColumn; }}, set scDualColumn(v) {{ scDualColumn = v; }},
+    get scTracklistWaveform() {{ return scTracklistWaveform; }}, set scTracklistWaveform(v) {{ scTracklistWaveform = v; }},
+    get scCueCountdown() {{ return scCueCountdown; }}, set scCueCountdown(v) {{ scCueCountdown = v; }},
+    get scSwapLoopOrder() {{ return scSwapLoopOrder; }}, set scSwapLoopOrder(v) {{ scSwapLoopOrder = v; }},
+    get scReverseJogLeft() {{ return scReverseJogLeft; }}, set scReverseJogLeft(v) {{ scReverseJogLeft = v; }},
+    get scReverseJogRight() {{ return scReverseJogRight; }}, set scReverseJogRight(v) {{ scReverseJogRight = v; }},
+    get scLedBrightness() {{ return scLedBrightness; }}, set scLedBrightness(v) {{ scLedBrightness = v; }},
+    get scUIScale() {{ return scUIScale; }}, set scUIScale(v) {{ scUIScale = v; }},
+    get scStemsEqMode() {{ return scStemsEqMode; }}, set scStemsEqMode(v) {{ scStemsEqMode = v; }},
+    get scBeatJumpPads() {{ return scBeatJumpPads; }}, set scBeatJumpPads(v) {{ scBeatJumpPads = v; }},
+    get scPitchBendBeatJump() {{ return scPitchBendBeatJump; }}, set scPitchBendBeatJump(v) {{ scPitchBendBeatJump = v; }},
+    get scMixstreamFx() {{ return scMixstreamFx; }}, set scMixstreamFx(v) {{ scMixstreamFx = v; }},
+    get scPioneerFx() {{ return scPioneerFx; }}, set scPioneerFx(v) {{ scPioneerFx = v; }},
+}};
+{fn_code.group(0)}
+{fn_upd.group(0)}
+{fn_parse.group(0)}
+{fn_main_blk.group(0)}
+const scMainSyncGuardBlocks = scSyncGuardBlocks;
+
+const scGlobalConfig = {{ scSyncGuardPct: 0, pSyncGuardPct: null }};
+{fn_get.group(0)}
+{fn_gcfg_blk.group(0)}
+scGlobalConfig.scGetSyncGuardPct = scGetSyncGuardPct;
+globalThis.globalConfig = {{ scGetSyncGuardPct, scSyncGuardBlocks }};
+const deckConfig = {{ activeDeckPath: "/Engine/Deck1/" }};
+const actionOutput = {{ propertyName: "Sync" }};
+const pressSync = ({fn_single.group(1)});
+
+// 1. Off (0%) never blocks even at 20% BPM diff
+assert.equal(scGetSyncGuardPct(), 0);
+assert.equal(scMainSyncGuardBlocks("/Engine/Deck1/"), false);
+assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), false);
+pressSync();
+assert.equal(props["/Engine/Deck1/Sync"].writes, 1);
+
+// 2. HTTP fallback before EngineXSyncGuardPct is populated (value=0)
+scGlobalConfig.scSyncGuardPct = 10;
+assert.equal(scGetSyncGuardPct(), 10);
+pressSync();
+assert.equal(props["/Engine/Deck1/Sync"].writes, 1, "20% diff must be blocked at 10% tolerance");
+
+// 3. Round-trip via scParseSettingsConf updates EngineXSyncGuardPct (10% -> 0.5)
+scGlobalConfig.scSyncGuardPct = 0;
+scParseSettingsConf("sync_guard_pct=10\\n");
+assert.equal(props["/GUI/Scripted/EngineXSyncGuardPct"].value, 0.5);
+assert.equal(scGetSyncGuardPct(), 10);
+assert.equal(scMainSyncGuardBlocks("/Engine/Deck1/"), true);
+pressSync();
+assert.equal(props["/Engine/Deck1/Sync"].writes, 1);
+
+// 4. Exact boundary (100 BPM vs 110 BPM = 10.0%) is allowed, 110.1 BPM is blocked
+props["/Engine/Master/MasterTempo"].unnormalized = 110;
+assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), false);
+pressSync();
+assert.equal(props["/Engine/Deck1/Sync"].writes, 2);
+
+props["/Engine/Master/MasterTempo"].unnormalized = 110.1;
+assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), true);
+pressSync();
+assert.equal(props["/Engine/Deck1/Sync"].writes, 2);
+
+// 5. UnSync is never blocked even when BPM diff exceeds tolerance
+actionOutput.propertyName = "UnSync";
+pressSync();
+assert.equal(props["/Engine/Deck1/UnSync"].writes, 1);
+actionOutput.propertyName = "Sync";
+
+// 6. DeckIsMaster, unloaded deck, and no master tempo never block
+props["/Engine/Master/MasterTempo"].unnormalized = 120;
+props["/Engine/Deck1/DeckIsMaster"].state = true;
+assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), false);
+props["/Engine/Deck1/DeckIsMaster"].state = false;
+
+props["/Engine/Deck1/Track/SongLoaded"].state = false;
+assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), false);
+props["/Engine/Deck1/Track/SongLoaded"].state = true;
+
+props["/Engine/Master/MasterTempo"].unnormalized = 0;
+assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), false);
+
+// 7. Ableton Link tempo fallback when MasterTempo is 0
+props["/Engine/Sync/Network/EnableAbletonLink"].state = true;
+props["/Engine/Sync/Network/AbletonLink/Tempo"].unnormalized = 125;
+assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), true);
+
+// 8. 15% and 20% tiers via scParseSettingsConf
+props["/Engine/Master/MasterTempo"].unnormalized = 118;
+scParseSettingsConf("sync_guard_pct=15\\n");
+assert.equal(scGetSyncGuardPct(), 15);
+assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), true);
+scParseSettingsConf("sync_guard_pct=20\\n");
+assert.equal(scGetSyncGuardPct(), 20);
+assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), false);
+
+// 9. Respects stock ComboActionOutput editable === false guard
+props["/Engine/Master/MasterTempo"].unnormalized = 100;
+props["/Engine/Deck1/Sync"].editable = false;
+const prevWrites = props["/Engine/Deck1/Sync"].writes;
+pressSync();
+assert.equal(props["/Engine/Deck1/Sync"].writes, prevWrites, "editable===false must not write");
+delete props["/Engine/Deck1/Sync"].editable;
+
+// 10. Track/CurrentBPM fallback and other-deck DeckIsMaster fallback when MasterTempo is 0
+props["/Engine/Master/MasterTempo"].unnormalized = 0;
+props["/Engine/Sync/Network/EnableAbletonLink"].state = false;
+props["/Engine/Deck1/CurrentBPM"].unnormalized = 0;
+props["/Engine/Deck1/OriginalBPM"].unnormalized = 0;
+props["/Engine/Deck1/Track/CurrentBPM"] = {{ unnormalized: 100 }};
+props["/Engine/Deck2/Track/SongLoaded"] = {{ state: true }};
+props["/Engine/Deck2/DeckIsMaster"] = {{ state: true }};
+props["/Engine/Deck2/CurrentBPM"] = {{ unnormalized: 130 }};
+scParseSettingsConf("sync_guard_pct=10\\n");
+assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), true);
+assert.equal(scMainSyncGuardBlocks("/Engine/Deck1/"), true);
+
+// 11. Half/double-tempo ratios [1, 0.5, 2, 0.25, 4] (Smart Sync parity)
+props["/Engine/Deck2/DeckIsMaster"].state = false;
+props["/Engine/Deck1/CurrentBPM"].unnormalized = 70;
+props["/Engine/Master/MasterTempo"].unnormalized = 140;
+scParseSettingsConf("sync_guard_pct=10\\n");
+assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), false, "70 vs 140 BPM (2x) must not be blocked at 10%");
+assert.equal(scMainSyncGuardBlocks("/Engine/Deck1/"), false, "main.qml: 70 vs 140 BPM (2x) must not be blocked");
+props["/Engine/Deck1/CurrentBPM"].unnormalized = 140;
+props["/Engine/Master/MasterTempo"].unnormalized = 70;
+assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), false, "140 vs 70 BPM (0.5x) must not be blocked at 10%");
+assert.equal(scMainSyncGuardBlocks("/Engine/Deck1/"), false, "main.qml: 140 vs 70 BPM (0.5x) must not be blocked");
+props["/Engine/Deck1/CurrentBPM"].unnormalized = 70;
+props["/Engine/Master/MasterTempo"].unnormalized = 120;
+assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), true, "70 vs 120 BPM (min 14.3%) must be blocked at 10%");
+assert.equal(scMainSyncGuardBlocks("/Engine/Deck1/"), true, "main.qml: 70 vs 120 BPM must be blocked at 10%");
+scParseSettingsConf("sync_guard_pct=15\\n");
+assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), false, "70 vs 120 BPM (min 14.3%) must be allowed at 15%");
+console.log("OK");
+"""
+            node_proc = subprocess.run(["node", "-e", js], capture_output=True, text=True)
+            self.assertEqual(node_proc.returncode, 0, node_proc.stdout + node_proc.stderr)
+            self.assertIn("OK", node_proc.stdout)
+
+
+
+
+
+class Issue451OfflineLibraryTimeoutWatchdogTest(unittest.TestCase):
+    def test_offline_library_overlay_has_load_timeout_watchdog(self):
+        """#451: Offline Library XHR must not leave scOfflineLoading stuck true forever."""
+        self.assertIn("id: scOfflineLoadTimer", bp.OFFLINE_LIBRARY_OVERLAY)
+        self.assertIn("scOfflineLoadTimer.restart()", bp.OFFLINE_LIBRARY_OVERLAY)
+        self.assertIn("scOfflineLoadTimer.stop()", bp.OFFLINE_LIBRARY_OVERLAY)
+
+
+class AnalyzerChoiceDeckTest(unittest.TestCase):
+    """Settings > Library > Analysis Engine and the playlist Analyze button (5.4.0.3)."""
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for QML handlers")
+    def test_selected_playlist_identity(self):
+        ui = bp.CRAYLIST_ANALYZE_UI
+        js = ui[ui.index('    function scAnalyzeT('):ui.index('    onVisibleChanged:')]
+        selector = re.search(r'function scPlaylistSelection\(.*?\n    \}', ui, re.S)
+        selector = selector.group(0) if selector else "function scPlaylistSelection(i){return i.model.data(i,0)}"
+        script = """
+const assert = require("node:assert/strict");
+const scAnalyzeDevice="/media/USB", scAnalyzeResetTimer={stop(){},restart(){}};
+let scAnalyzeBusy=false, scAnalyzeReq=null, scAnalyzeState="", scAnalyzeStatus={}, scAnalyzeJobId="";
+let scAnalyzePct=0,scAnalyzeStallPolls=0,scAnalyzeTotalPolls=0,scAnalyzeLastSig="";
+let sent, currentModelIndex;
+const Qt={DisplayRole:0};
+""" + selector + """
+class XMLHttpRequest { open(){} setRequestHeader(){} send(body){sent=JSON.parse(body)} abort(){} }
+function scAnalyzeIsEngineLib(p){return false}
+""" + js + """
+const top={valid:true};
+const ListsModel={Stemslist:5};
+const model={getRoles:i=>({id:i.name,display:i.name,typeRole:i.type,uniqueId:8,databaseIdRole:-1,devicePath:scAnalyzeDevice}),
+             data:i=>i.name};
+const index=(name,parent)=>({row:0,name,parent,valid:true,model});
+for (const parent of ["Device Library","Merged Library","OneLibrary"]) {
+    scAnalyzeBusy=false;
+    const branch=index(parent,top);
+    const pick=name=>scPlaylistSelection(index(name,branch),top,scAnalyzeDevice);
+    scStartAnalyze(pick("Shared / 128"));
+    assert.deepEqual(sent,{path:scAnalyzeDevice,playlist_path:[parent,"Shared / 128"]});
+    assert.deepEqual(JSON.parse(pick("128")),[parent,"128"]);
+    assert.deepEqual(JSON.parse(pick("Stems")),[parent,"Stems"]);
+    const shortcut={...index("Stems\u2060",branch),type:ListsModel.Stemslist};
+    assert.equal(scPlaylistSelection(shortcut,top,scAnalyzeDevice),"");
+    assert.equal(scPlaylistSelection(branch,top,"/media/Other"),"");
+    assert.equal(scPlaylistSelection(index("broken",null),top,scAnalyzeDevice),"");
+}
+assert.equal(scPlaylistSelection(top,top,scAnalyzeDevice),"");
+"""
+        p = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10)
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+    def test_analysis_engine_entry_shares_the_console_value(self):
+        entries = bp.LIBRARY_ENTRIES
+        self.assertIn('text: "Analysis Engine"', entries)
+        self.assertIn('values: ["BeatGridX", "Engine"]', entries)
+        self.assertIn('root.scCall("analyzer=" + ids[index])', entries)
+        src = Path(bp.__file__).read_text(encoding="utf-8")
+        self.assertIn('property string scAnalyzer: "engine"', src)
+        # Every path that learns a setting also learns the analyzer: server push, ui JSON, settings.conf.
+        self.assertIn('else if (key === "analyzer" && (val === "beatgridx" || val === "engine")) scAnalyzer = val', src)
+        self.assertIn('scAnalyzer = v.analyzer === "beatgridx"', src)
+        # #10 (maintainer's decision): the settings.conf reader takes only analysis_engine. The 5.4.0.2 switch
+        # ai_beatgrid no longer selects BeatGridX, so a file with only ai_beatgrid=1 reads Engine, as the hook does.
+        self.assertIn('else if (key === "analysis_engine" && (val === "beatgridx" || val === "engine")) root.scAnalyzer = val', src)
+        self.assertNotIn('else if (key === "ai_beatgrid") root.scAnalyzer', src)
+        # The old on/off wording is not on the deck, and the choice re-analyzes nothing.
+        self.assertNotIn("AI Beatgrid", entries)
+        self.assertIn("Nothing is re-analyzed", entries)
+
+    @unittest.skipUnless(shutil.which("node"), "node needed for the settings.conf reader")
+    def test_settings_conf_without_the_new_keys_reads_engine_and_classic(self):
+        # A 5.4.0.2 settings.conf has neither key, and Go never writes color_fx_engine=classic (switching back
+        # to Classic deletes the line), so the deck's reader must fall back to Engine and Classic on every read,
+        # not keep the last value it saw.
+        fn = re.search(r"function scParseSettingsConf\([^)]*\)\s*\{[\s\S]*?\n\t\}", bp.SERVICES_MAIN).group(0)
+        script = f"""
+const assert = require('node:assert/strict');
+const state = {{}};
+globalThis.root = new Proxy(state, {{ get: (t, k) => t[k], set: (t, k, v) => {{ t[k] = v; return true; }} }});
+function scFxMsInteger(v) {{ return parseInt(v) || 500; }}
+function scFxMsApply(m, v) {{}}
+{fn}
+const read = text => {{ scParseSettingsConf(text); return [state.scAnalyzer, state.scColorFxEngine]; }};
+assert.deepEqual(read(""), ["engine", "classic"], "empty file");
+assert.deepEqual(read("lang=en\\npioneer_fx=spiral\\nai_beatgrid=0\\n"), ["engine", "classic"], "5.4.0.2 file");
+assert.deepEqual(read("ai_beatgrid=0\\nanalysis_engine=beatgridx\\ncolor_fx_engine=new\\n"), ["beatgridx", "new"], "opt-in");
+assert.deepEqual(read("lang=en\\nai_beatgrid=0\\nanalysis_engine=engine\\n"), ["engine", "classic"], "back to Engine and Classic");
+read("analysis_engine=beatgridx\\ncolor_fx_engine=new\\n");
+assert.deepEqual(read("lang=en\\n"), ["engine", "classic"], "keys gone on a re-read");
+assert.deepEqual(read("analysis_engine=auto\\ncolor_fx_engine=modern\\n"), ["engine", "classic"], "unknown values");
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "node needed for the settings.conf reader")
+    def test_settings_conf_with_only_the_old_ai_beatgrid_switch_reads_engine(self):
+        # #10: a 5.4.0.2 settings.conf with AI Beatgrid on carries only ai_beatgrid=1. The hook's first-load
+        # analysis reads only analysis_engine= and uses Engine, so the deck's Analysis Engine row must say Engine
+        # too; only an explicit analysis_engine=beatgridx selects BeatGridX, wherever the old line sits.
+        fn = re.search(r"function scParseSettingsConf\([^)]*\)\s*\{[\s\S]*?\n\t\}", bp.SERVICES_MAIN).group(0)
+        script = f"""
+const assert = require('node:assert/strict');
+const state = {{}};
+globalThis.root = new Proxy(state, {{ get: (t, k) => t[k], set: (t, k, v) => {{ t[k] = v; return true; }} }});
+function scFxMsInteger(v) {{ return parseInt(v) || 500; }}
+function scFxMsApply(m, v) {{}}
+{fn}
+const read = text => {{ scParseSettingsConf(text); return state.scAnalyzer; }};
+assert.equal(read("lang=en\\nai_beatgrid=1\\n"), "engine", "5.4.0.2 file with AI Beatgrid on");
+assert.equal(read("ai_beatgrid=true\\n"), "engine", "true spelling");
+assert.equal(read("ai_beatgrid=1\\nanalysis_engine=bogus\\n"), "engine", "unknown analysis_engine");
+assert.equal(read("analysis_engine=beatgridx\\n"), "beatgridx", "explicit choice");
+assert.equal(read("analysis_engine=beatgridx\\nai_beatgrid=0\\n"), "beatgridx", "old line after the choice");
+assert.equal(read("ai_beatgrid=1\\nanalysis_engine=engine\\n"), "engine", "explicit Engine");
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    @unittest.skipUnless(shutil.which("gcc"), "gcc needed to run the hook's settings reader")
+    def test_first_load_decision_reads_only_analysis_engine(self):
+        # #10: the hook's first-load analysis (engine_ui_hook.c, read only here) decides from analysis_engine=
+        # alone, so a 5.4.0.2 file with only ai_beatgrid=1 keeps Engine, as the deck and the Web Console now say.
+        # The hook did not change for #10; this pins the third reader to the same rule.
+        src = (REPO / "tools/ui-mod/engine_ui_hook.c").read_text(encoding="utf-8")
+        fn = re.search(r"static int oa_bgx_enabled\(void\) \{[\s\S]*?\n\}", src).group(0)
+        self.assertNotIn("ai_beatgrid", fn)
+        harness = (
+            "#include <stdio.h>\n#include <string.h>\nstatic const char *settings;\n#define SC_UI_SETTINGS settings\n"
+            + fn
+            + "\nint main(int argc, char **argv) { settings = argv[1]; return oa_bgx_enabled() ? 10 : 20; }\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            c, exe, conf = Path(tmp, "h.c"), Path(tmp, "h"), Path(tmp, "settings.conf")
+            c.write_text(harness)
+            subprocess.run(["gcc", "-o", str(exe), str(c)], check=True)
+            for text, want in (
+                ("lang=en\nai_beatgrid=1\n", 20),
+                ("ai_beatgrid=true\n", 20),
+                ("ai_beatgrid=1\nanalysis_engine=bogus\n", 20),
+                ("ai_beatgrid=0\nanalysis_engine=beatgridx\n", 10),
+                ("analysis_engine=beatgridx\n", 10),
+                ("analysis_engine=engine\nai_beatgrid=1\n", 20),
+            ):
+                conf.write_text(text)
+                self.assertEqual(subprocess.run([str(exe), str(conf)]).returncode, want, text)
+            self.assertEqual(subprocess.run([str(exe), str(Path(tmp, "missing"))]).returncode, 20, "no file")
+
+    def test_four_language_strings(self):
+        rows = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")}
+        labels = set(re.findall(r'scAnalyzeT\("([^"]+)"\)', bp.CRAYLIST_ANALYZE_UI + bp.FILES_ANALYZE_UI))
+        for text in labels | {"Analysis Engine", "BeatGridX", "Applies to tracks without an analysis. Nothing is re-analyzed", "Analyze Playlist", "skipped"}:
+            self.assertIn(text, rows)
+            self.assertEqual(len(rows[text]), 3, text)
+            self.assertTrue(all(c.strip() for c in rows[text]), text)
+        self.assertEqual(rows["Analysis Engine"][0], "分析引擎")
+        self.assertEqual(rows["Analysis Engine"][2], "Motor de análisis")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for QML bindings")
+    def test_playlist_header_reserves_the_visible_analyze_button(self):
+        # SC5000, four decks: the stock back/title MouseArea spans all 403 units.
+        # "Device Library" starts at 66 and measures 218; the zh-Hant action starts at 279.
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            edits = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+        path = "Skins/Embedded/Views/BrowseView/Components/BreadcrumbView/BreadcrumbView.qml"
+        qml = "\n".join(new for _, new in edits[path])
+        ui = bp.CRAYLIST_ANALYZE_UI
+        button = ui.split("id: scCraylistAnalyzeBtn", 1)[1]
+        size = re.search(r"(?m)^ +width: (.+)$", button).group(1)
+        margin = re.search(r"(?m)^ +rightMargin: (.+)$", button).group(1)
+        inset = re.search(r"(?m)^ +scHeaderRightInset: (.+)$", ui)
+        # Without an inset the stock MouseArea runs to the right edge.
+        reserve = inset.group(1) if inset else "0"
+        self.assertIn("height: 48", button)
+        self.assertIn("anchors.fill: parent", ui)
+        self.assertIn("enabled: !scAnalyzeBusy && scAnalyzeCanStart", ui)
+        self.assertIn("scHeaderRightInset: scFilesAnalyzeBtn.visible", bp.FILES_ANALYZE_UI)
+        header_path = path.replace("BreadcrumbView.qml", "BreadcrumbViewHeader.qml")
+        changes = "".join(new for _, new in edits[header_path])
+        self.assertRegex(changes, r'BreadcrumbViewHeaderScrollable"\s+clip: true')
+        subprocess.run(["node", "-e", """
+const assert = require("node:assert/strict");
+for (const width of [403, 727, 1067]) {
+    for (const implicitWidth of [54, 72, 102.64, 128, 160.31, 240]) {
+        const parent = {width}, scAnalyzeLabel = {implicitWidth};
+        const size = """ + size + """;
+        const scCraylistAnalyzeBtn = {visible: true, x: width - (""" + margin + """) - size, width: size};
+        const headerRight = () => width - (""" + reserve + """);
+        assert.ok(size >= 112, "minimum touch width");
+        assert.ok(headerRight() >= 103 + 32 + 18 + 48, "bank tag, spinner, margin and title");
+        assert.ok(headerRight() <= scCraylistAnalyzeBtn.x - 4, "no overlapping hit areas");
+        scCraylistAnalyzeBtn.visible = false;
+        assert.equal(headerRight(), width, "edit mode or no selection");
+    }
+}
+"""], check=True, timeout=10)
+        self.assertIn("property real scHeaderRightInset: 0", qml)  # other browsers
+        self.assertRegex(qml, r"BreadcrumbViewHeader\s*\{\s*anchors.rightMargin: breadcrumbView\.scHeaderRightInset")
+
+    def test_craylist_analyze_playlist_patch(self):
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            edits = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+        key = "Skins/Embedded/Views/BrowseView/Components/Craylist.qml"
+        self.assertIn(key, edits)
+        sample = (
+            'import QtQuick 2.0\nimport Planck 1.0\nimport airQuick 1.0\nimport "../../../Items/CreateCollectionButton"\nimport "BreadcrumbView"\n\n'
+            'BreadcrumbView {\n    id: craylists\n    objectName: "Craylist"\n    property bool songEditMode: false\n'
+            '    footer: Item {\n        objectName: "Craylist_Footer"\n        height: 0\n    }\n}\n'
+        )
+        patched = sample
+        for old, new in edits[key]:
+            if "Craylist_Footer" in old or old.startswith('import "BreadcrumbView"'):
+                patched = bp.patch(patched, old, new, key)
+        self.assertIn('objectName: "EngineX_CraylistAnalyzeBtn"', patched)
+        self.assertIn("import EngineOS.UI.Style 1.0", patched)
+        self.assertEqual(patched.count('objectName: "Craylist_Footer"'), 1)
+        ui = bp.CRAYLIST_ANALYZE_UI
+        # Post the selected branch and drive, never a bare display name or a folder job.
+        self.assertIn("x.send(JSON.stringify({ path: scAnalyzeDevice, playlist_path: JSON.parse(path) }))", ui)
+        self.assertNotIn("force: true", ui)
+        self.assertIn('scPlaylistSelection(currentModelIndex, rootModelIndex, scAnalyzeDevice)', ui)
+        self.assertNotIn('Qt.DisplayRole', ui)
+        self.assertIn('scAnalyzeT("Analyze Playlist")', ui)
+        self.assertIn('st.unreachable + " " + scAnalyzeT("skipped")', ui)
+        self.assertNotIn("scAnalyzeSelectedPath", ui)
+        # The folder button is unchanged.
+        self.assertIn('x.send(JSON.stringify({ path: path, force: false }))', bp.FILES_ANALYZE_UI)
 
 
 if __name__ == "__main__":

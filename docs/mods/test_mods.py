@@ -19,8 +19,8 @@ ELF_MACHINE = {"enginex-mod-helper-armv7": (1, 40), "enginex-mod-helper-arm64": 
 class ModTests(unittest.TestCase):
     def test_registry_and_archive_members(self):
         registry = json.loads((BASE / "registry.json").read_text())
-        self.assertEqual(registry["updatedAt"], "2026-12-08")
-        self.assertEqual(len(registry["mods"]), 12)
+        self.assertEqual(registry["updatedAt"], "2026-12-13")
+        self.assertEqual(len(registry["mods"]), 13)
         for mod in registry["mods"]:
             blob = (BASE / "packages" / Path(mod["downloadUrl"]).name).read_bytes()
             self.assertEqual(len(blob), mod["size"])
@@ -32,6 +32,11 @@ class ModTests(unittest.TestCase):
                 manifest = json.load(tar.extractfile("mod.json"))
                 self.assertEqual(manifest["id"], mod["id"])
                 self.assertEqual(manifest["version"], mod["version"])
+                if not mod["official"]:
+                    self.assertTrue(mod["compatibility"])
+                if "supportedBoards" in manifest:
+                    self.assertEqual(mod["supportedBoards"], manifest["supportedBoards"])
+                    self.assertNotEqual(mod["models"], "All 16 Models")
                 if mod["official"] or mod["runtimeStatus"] == "background-helper":
                     self.assertIn(manifest["script"], tar.getnames())
                 else:  # community Mod: declarative QML only

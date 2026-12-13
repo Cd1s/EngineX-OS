@@ -413,3 +413,56 @@ printf 'returnFrames=0\n\n'
 	}
 	waitSlotFree(t, f.backend)
 }
+
+func TestRelayForwardsOfficialStemsHeaders(t *testing.T) {
+	var gotPacked, gotHV, gotPV string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPacked = r.Header.Get(stems.PackedStemsHeader)
+		gotHV = r.Header.Get(stems.HostVersionHeader)
+		gotPV = r.Header.Get(stems.ProtocolVersionHeader)
+		w.Header().Set("X-Stems-Protocol", stemsProtocol)
+		w.Header().Set(stems.PackedStemsHeader, "4")
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer upstream.Close()
+
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte(testStemsToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestServer(t)
+	target, err := parseStemsTarget(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.stems = newStemsProxy(target, tokenFile)
+	relay := httptest.NewServer(s.routes())
+	defer relay.Close()
+
+	req, err := http.NewRequest(http.MethodPost, relay.URL+"/v1/engine", strings.NewReader(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+defaultPassword)
+	req.Header.Set("X-Stems-Protocol", stemsProtocol)
+	req.Header.Set("X-Stems-Framing", "2")
+	req.Header.Set(stems.PackedStemsHeader, "4")
+	req.Header.Set(stems.HostVersionHeader, "1.0.0")
+	req.Header.Set(stems.ProtocolVersionHeader, "1.6.0")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	if gotPacked != "4" || gotHV != "1.0.0" || gotPV != "1.6.0" {
+		t.Fatalf("upstream headers = (packed=%q hv=%q pv=%q), want (4, 1.0.0, 1.6.0)", gotPacked, gotHV, gotPV)
+	}
+	if resp.Header.Get(stems.PackedStemsHeader) != "4" {
+		t.Fatalf("downstream %s = %q, want 4", stems.PackedStemsHeader, resp.Header.Get(stems.PackedStemsHeader))
+	}
+}

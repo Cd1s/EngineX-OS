@@ -114,6 +114,9 @@ if [ "$arm" != stock ]; then cp -a "$W/packs/en/." "$R/data/enginex/ui/packs/en/
 if [ "$arm" = drop ]; then (cd "$R/data/enginex/ui/packs/en" && shopt -s globstar nullglob && for g in $LSW_DROP; do rm -rfv -- "$g"; done) | wc -l; fi
 sed "s/@RUNS@/${LSW_RUNS:-12}/; s/@CENSUS@/${LSW_CENSUS:-false}/; s/@LOAD@/${LSW_LOAD:-true}/; s/@MODE@/${LSW_MODES:-default}/" "$REPO/tools/az01-packer/layer-switch-probe.qml" > "$R/data/enginex/ui/packs/en/Skins/Common/Items/QmlWarnings.qml"
 printf 'lang=en\n' > "$R/data/enginex/ui/settings.conf"
+if [ "$PRODUCT" = JP07 ] && [ "$MODES" = 4d ]; then
+    printf 'four_deck_waveform=1\nfour_deck_role=13\n' >> "$R/data/enginex/ui/settings.conf"
+fi
 chroot "$R" /usr/bin/dbus-daemon --system --fork --nopidfile > "$U/dbus.log" 2>&1 || true
 # The pack polls stream-sync for its settings, as on a deck (both arms run it).
 chroot "$R" /usr/bin/env -i PATH=/usr/bin:/bin HOME=/tmp/home /tmp/stream-sync --deemixd= --disable-guard --listen :8080 > "$U/sync.log" 2>&1 &

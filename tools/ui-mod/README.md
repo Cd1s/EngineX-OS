@@ -110,6 +110,7 @@ alive on 4-core decks are never switched off.
 | `alsa-timestamp` | ALSA keeps a GETTIMEOFDAY timestamp request |
 | `stagelinq-wlan` | SC LIVE 4 only: Engine's StageLinQ beacon sender and its address filter skip `wl*` interfaces again (stock: only Ethernet and loopback), so a deck without a USB network adapter announces no StageLinQ |
 | `stagelinq-timeout` | SC LIVE 4 only: Engine drops a StageLinQ peer 5 s after its last announcement again (stock) instead of the chosen `StageLinQ Timeout` (10, 15, 20 or 30 s; `stagelinq_timeout=` in `settings.conf`, read when Engine starts), so a few-second WLAN stall on the deck disconnects apps. At the default 5 s the site stays stock either way |
+| `link-tcp` | #360: Engine's `connect`/`accept`/`accept4` TCP sockets keep stock OS keepalive and timeout defaults instead of `SO_KEEPALIVE` (`15 s` / `5 s` × `4`) and `TCP_USER_TIMEOUT` (`30 s`) |
 | `ui-packs` | the QML packs: stock Engine UI (settings that only exist in the packs disappear) |
 | `shadow-paused-follow` | a shadow deck stays paused and Engine's waveform line follows the source deck's position feed on every verified generation; reported off on an Engine without a verified site; off: the shadow deck plays muted as before |
 | `mount-hook` | second-generation `/data`-bundle `*-Update.img` installs: no edisksd preload and no boot-time stick conversion. The Engine hook ignores the name |
@@ -117,6 +118,7 @@ alive on 4-core decks are never switched off.
 | `deemixd` | service, after a reboot: the Deezer download queue does not start (console Deezer jobs and Deezer tracks through the gateway) |
 | `internal-heal` | at the next Engine start: `engine-ui-guard` no longer rebuilds the internal library's `m.db` without reserved page bytes. Engine 5.4.0 cannot attach other libraries to an `m.db` that reserves them (a `.recover`ed copy). The Engine hook ignores the name |
 | `drive-protect` | Engine's own copy of a loaded local track (`Profile → Safety → Drive Removal Protection`): enforces `/data` headroom and keeps playing cached tracks on `Eject anyway` or surprise drive pulls |
+| `lc6000-usb-hub` | #436: allows up to two Denon LC6000 controllers through a powered USB hub on `JP21` (SC LIVE 4), `JP21X`, `JP22`, `JC11` (PRIME 4) and `JC11S` (PRIME 4+) by rewriting hub-downstream ALSA sysfs `readlink` paths to the stock rear-port topology; off restores stock direct-port rejection |
 
 Needs: `gateway` needs `sso`; `phono-out` needs `dsp-guards`. Switching a feature off in the
 console switches off what needs it as well (the file names both, so the hook and the boot

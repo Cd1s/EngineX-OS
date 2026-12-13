@@ -634,8 +634,8 @@ func TestOnDemandConcurrencyLastWaiterCancelSharedMetaFIFOAndLimits(t *testing.T
 	// 1. Last waiter leaving cancels active build context immediately.
 	enteredANLZ := make(chan struct{})
 	canceledANLZ := make(chan struct{})
-	oldHook := onDemandBuildHook
-	onDemandBuildHook = func(hctx context.Context, stage, _ string) error {
+	oldHook := loadOnDemandBuildHook()
+	storeOnDemandBuildHook(func(hctx context.Context, stage, _ string) error {
 		if stage == "anlz" {
 			close(enteredANLZ)
 			<-hctx.Done()
@@ -643,8 +643,8 @@ func TestOnDemandConcurrencyLastWaiterCancelSharedMetaFIFOAndLimits(t *testing.T
 			return hctx.Err()
 		}
 		return nil
-	}
-	t.Cleanup(func() { onDemandBuildHook = oldHook })
+	})
+	t.Cleanup(func() { storeOnDemandBuildHook(oldHook) })
 
 	b := NewOnDemandBuilder()
 	cctx, ccancel := context.WithCancel(ctx)
@@ -666,7 +666,7 @@ func TestOnDemandConcurrencyLastWaiterCancelSharedMetaFIFOAndLimits(t *testing.T
 	var snapLoads atomic.Int32
 	gate1 := make(chan struct{})
 	releaseGate := make(chan struct{})
-	onDemandBuildHook = func(hctx context.Context, stage, _ string) error {
+	storeOnDemandBuildHook(func(hctx context.Context, stage, _ string) error {
 		if stage == "snapshot" {
 			snapLoads.Add(1)
 			close(gate1)
@@ -677,7 +677,7 @@ func TestOnDemandConcurrencyLastWaiterCancelSharedMetaFIFOAndLimits(t *testing.T
 			}
 		}
 		return nil
-	}
+	})
 	bShared := NewOnDemandBuilder()
 	ctx1, cancel1 := context.WithCancel(ctx)
 	var err1, err2 error
@@ -710,7 +710,7 @@ func TestOnDemandConcurrencyLastWaiterCancelSharedMetaFIFOAndLimits(t *testing.T
 	cancel1()
 	close(releaseGate)
 	wg.Wait()
-	onDemandBuildHook = nil
+	storeOnDemandBuildHook(nil)
 	if !errors.Is(err1, context.Canceled) {
 		t.Fatalf("canceled caller1 err=%v, want context.Canceled", err1)
 	}

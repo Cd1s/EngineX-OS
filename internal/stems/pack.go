@@ -109,6 +109,7 @@ type packWriter struct {
 	aac        func([]byte) error
 	inAAC      bool
 	allowNoPCM bool
+	allStems   bool
 }
 
 func newPackWriter(w io.Writer) *packWriter {
@@ -119,10 +120,16 @@ func newPackWriter(w io.Writer) *packWriter {
 		if len(p.cur) == p.want && p.err == nil && p.inAAC {
 			p.err, p.inAAC = p.aac(p.cur), false
 		} else if len(p.cur) == p.want && p.err == nil {
-			// Stems are stem-major planes: the first 3/4 are vocals, bass, drums.
-			out := make([]byte, p.want*3/8)
-			packSamples(out, p.cur[:p.want*3/4])
-			_, p.err = p.w.Write(out)
+			if p.allStems {
+				out := make([]byte, p.want/2)
+				packSamples(out, p.cur)
+				_, p.err = p.w.Write(out)
+			} else {
+				// Stems are stem-major planes: the first 3/4 are vocals, bass, drums.
+				out := make([]byte, p.want*3/8)
+				packSamples(out, p.cur[:p.want*3/4])
+				_, p.err = p.w.Write(out)
+			}
 		}
 	}
 	return p

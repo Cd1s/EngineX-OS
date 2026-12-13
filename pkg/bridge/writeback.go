@@ -744,6 +744,9 @@ func noteDjayOneLibraryCtx(ctx context.Context, mount string) (savedSnapshot, er
 // WriteBackCues writes changed deck cues, loops, and editable metadata to the ANLZ files and
 // every source library named by the snapshot (design 1.6). It never uses pdbImportKey.
 func WriteBackCues(ctx context.Context, mountPath string, opts WriteBackOptions) (WriteBackResult, error) {
+	if bridgeDisabled(mountPath) {
+		return WriteBackResult{}, nil
+	}
 	start := time.Now()
 	p := &pass{opts: opts, phase: map[string]time.Duration{}}
 	if p.opts.Session == nil {

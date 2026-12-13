@@ -102,12 +102,15 @@ record() {
 state() { if [ -f "$run_ui/$1" ]; then cat "$run_ui/$1" 2>/dev/null; elif [ -f "$UI/$1" ]; then cat "$UI/$1" 2>/dev/null; fi; }   # a builtin test, no extra fork
 read_state_var() {
     if [ -f "$run_ui/$1" ]; then
-        IFS= read -r "$2" 2>/dev/null < "$run_ui/$1" || eval "$2="
+        _rs_f=$run_ui/$1
     elif [ -f "$UI/$1" ]; then
-        IFS= read -r "$2" 2>/dev/null < "$UI/$1" || eval "$2="
+        _rs_f=$UI/$1
     else
         eval "$2="
+        return 0
     fi
+    # A last line without a newline still counts (read returns 1 but has filled the variable), as cat gave it.
+    { IFS= read -r "$2" < "$_rs_f" || eval "[ -n \"\$$2\" ]"; } 2>/dev/null || eval "$2="
 }
 has_marker() { [ -e "$UI/$1" ] || [ -e "$run_ui/$1" ]; }
 clear_marker() {
@@ -153,16 +156,30 @@ rgb_overview_fp() {
     _rf_mfp=$(sqlite_fp "$_rf_d/m.db") || return 1
     _rf_vst=$(stat -c '%i:%s:%Y' "$_rf_d/.rb-bridge-rgb-verified" 2>/dev/null) || return 1
     _rf_raw=$(find "$_rf_d/OverviewData" -maxdepth 2 -type f -exec stat -c '%s %i %Y %n' {} + 2>/dev/null) || return 1
-    _rf_list=
+    # No sort: the walk order of an unchanged tree is stable, and any other order only makes the
+    # fingerprint differ, which runs the prune again (never a false match).
     if [ -n "$_rf_raw" ]; then
-        _rf_list=$(printf '%s\n' "$_rf_raw" | LC_ALL=C sort) || return 1
-        printf '%s\n' "$_rf_list" | awk 'NF > 0 && ($1 + 0) <= 8 && $0 ~ /\.rgb$/ { bad = 1; exit 1 } END { exit bad }' || return 1
+        printf '%s\n' "$_rf_raw" | awk 'NF > 0 && ($1 + 0) <= 8 && $0 ~ /\.rgb$/ { bad = 1; exit 1 } END { exit bad }' || return 1
     fi
-    _rf_ovh=$(printf '%s\n' "$_rf_list" | sha256sum 2>/dev/null) || return 1
+    _rf_ovh=$(printf '%s\n' "$_rf_raw" | sha256sum 2>/dev/null) || return 1
     _rf_ovh=${_rf_ovh%% *}
     [ "${#_rf_ovh}" -eq 64 ] || return 1
     printf '%s|%s|%s|%s\n' "$_rf_d" "$_rf_mfp" "$_rf_vst" "$_rf_ovh"
 }
+# db_reserve_zero FILE: SQLite header byte 20 (reserved bytes per page) is 0. One fork per file: hexdump when the
+# system has it (the deck's BusyBox does; its od rejects -j/-N), else od -j/-N, else the dd | od pair (same answer).
+db_reserve_zero() {
+    _dz_f=$1
+    if command -v hexdump >/dev/null 2>&1; then
+        _dz_b=$(hexdump -s 20 -n 1 -e '1/1 "%02x"' "$_dz_f" 2>/dev/null) || return 1
+        [ "$_dz_b" = 00 ]
+        return
+    fi
+    set -- $(od -b -j 20 -N 1 "$_dz_f" 2>/dev/null)
+    [ "$#" -gt 0 ] || set -- $(dd if="$_dz_f" bs=1 skip=20 count=1 2>/dev/null | od -b 2>/dev/null)
+    [ "${2:-}" = 000 ]
+}
+# mp3_guard_fp DIR [MDB_FP]: MDB_FP is the sqlite_fp of DIR/m.db when the caller just computed it and nothing has run since.
 mp3_guard_fp() {
     _mf_d=$1
     [ -f "$_mf_d/m.db" ] && [ -f "$_mf_d/.enginex-mp3-grid-stamp" ] &&
@@ -170,16 +187,20 @@ mp3_guard_fp() {
     _mf_stamp=
     { IFS= read -r _mf_stamp < "$_mf_d/.enginex-mp3-grid-stamp" || [ -n "$_mf_stamp" ]; } 2>/dev/null || _mf_stamp=
     case $_mf_stamp in v1|v1\ *) ;; *) return 1 ;; esac
-    _mf_mfp=$(sqlite_fp "$_mf_d/m.db") || return 1
+    _mf_mfp=${2:-}
+    [ -n "$_mf_mfp" ] || _mf_mfp=$(sqlite_fp "$_mf_d/m.db") || return 1
     _mf_sst=$(stat -c '%i:%s:%Y' "$_mf_d/.enginex-mp3-grid-stamp" 2>/dev/null) || return 1
-    _mf_raw=$(
-        for _db in "$_mf_d"/*.db; do
-            [ -f "$_db" ] || continue
-            set -- $(dd if="$_db" bs=1 skip=20 count=1 2>/dev/null | od -b 2>/dev/null)
-            [ "${2:-}" = 000 ] || exit 1
-            stat -c '%i:%s:%Y:%n' "$_db" 2>/dev/null || exit 1
-        done
-    ) || return 1
+    # Every *.db must have reserve byte 0; one stat call lists them all.
+    set --
+    _mf_n=0
+    for _db in "$_mf_d"/*.db; do
+        [ -f "$_db" ] || continue
+        db_reserve_zero "$_db" || return 1
+        set -- "$@" "$_db"
+        _mf_n=$((_mf_n + 1))
+    done
+    [ "$_mf_n" -gt 0 ] || return 1
+    _mf_raw=$(stat -c '%i:%s:%Y:%n' "$@" 2>/dev/null) || return 1
     [ -n "$_mf_raw" ] || return 1
     _mf_dblist=$(printf '%s\n' "$_mf_raw" | LC_ALL=C sort) || return 1
     _mf_dbh=$(printf '%s\n' "$_mf_dblist" | sha256sum 2>/dev/null) || return 1
@@ -188,10 +209,27 @@ mp3_guard_fp() {
     printf '%s|%s|%s|%s\n' "$_mf_d" "$_mf_mfp" "$_mf_sst" "$_mf_dbh"
 }
 uptime_seconds() { cut -d. -f1 "${ENGINEX_BOOT_UPTIME:-/proc/uptime}"; }
-# feature_off NAME: the console switched NAME off in hook-disable.conf.
+# feature_off NAME: the console switched NAME off in hook-disable.conf. Builtins after the first call (it used
+# to cost sed, tr and grep per call, three calls per start): words split at comma, blank, tab and CR; `#` starts a comment.
 feature_off() {
     conf="${ENGINEX_CUSTOM:-/data/enginex}/hook-disable.conf"
-    [ -f "$conf" ] && sed 's/#.*//' "$conf" | tr ',\t\r ' '\n\n\n\n' | grep -qx "$1"
+    [ -f "$conf" ] || return 1
+    [ -n "${_fo_ws:-}" ] || _fo_ws=$(printf ',\t\r ')
+    _fo_ifs=$IFS
+    case $- in *f*) _fo_f=1 ;; *) _fo_f=; set -f ;; esac
+    _fo_hit=1
+    while IFS= read -r _fo_l || [ -n "$_fo_l" ]; do
+        _fo_l=${_fo_l%%#*}
+        IFS=$_fo_ws
+        for _fo_w in $_fo_l; do
+            [ "$_fo_w" = "$1" ] && { _fo_hit=0; break; }
+        done
+        IFS=$_fo_ifs
+        [ "$_fo_hit" = 0 ] && break
+    done < "$conf"
+    IFS=$_fo_ifs
+    [ -n "$_fo_f" ] || set +f
+    return "$_fo_hit"
 }
 quarantine() {
     rm -rf "$UI/mods-overlay" 2>/dev/null || :
@@ -245,6 +283,18 @@ stick_path() {
             return 0
         done
     done
+}
+# engine_cache_dir: sets engine_cache to the persistent Qt/Mesa cache (XDG_CACHE_HOME of engine.service).
+engine_cache_dir() {
+    engine_cache=${ENGINEX_ENGINE_CACHE_DIR:-}
+    [ -z "$engine_cache" ] || return 0
+    if [ "${primary_ui##*/}" = ui ]; then
+        engine_cache="${primary_ui%/ui}/cache/engine"
+    elif [ -n "${ENGINEX_UI_DIR:-}" ]; then
+        engine_cache="${UI%/*}/cache/engine"
+    else
+        engine_cache=/data/enginex/cache/engine
+    fi
 }
 case ${1:-} in
 runtime)
@@ -377,6 +427,16 @@ watch)
                 read_state_var boot-stage stage
                 if [ "$stage" != ui-ready ]; then
                     record boot-stage ui-ready
+                    # Once per boot, off Engine's start path: a persistent Qt/Mesa cache above 48 MiB is
+                    # purged by the next `pre` (never while Engine has it open).
+                    engine_cache_dir
+                    if [ -n "$engine_cache" ] && [ -d "$engine_cache" ] && [ ! -L "$engine_cache" ]; then
+                        ec_kib=$(du -sk "$engine_cache" 2>/dev/null | awk '{print $1}')
+                        case $ec_kib in ''|*[!0-9]*) ec_kib=0 ;; esac
+                        if [ "$ec_kib" -gt 49152 ]; then
+                            { (umask 077; printf '' > "$UI/engine-cache-oversize"); } 2>/dev/null || :
+                        fi
+                    fi
                     if [ -d "$UI/qml-cache" ]; then
                         pack_id= warm_id= has_qmlc=
                         read_state_var .pack-id pack_id
@@ -388,7 +448,7 @@ watch)
                                 break
                             done
                             if [ -n "$has_qmlc" ]; then
-                                sync 2>/dev/null || :
+                                sync "$UI/qml-cache" 2>/dev/null || sync 2>/dev/null || :
                                 (umask 022 && printf '%s\n' "$pack_id" > "$UI/qml-cache/.warm.$$" && mv -f "$UI/qml-cache/.warm.$$" "$UI/qml-cache/.warm") 2>/dev/null ||
                                     rm -f "$UI/qml-cache/.warm.$$" 2>/dev/null || :
                             fi
@@ -447,24 +507,86 @@ watch)
     ;;
 pre|settings)
     if [ "$1" = settings ] && safe_mode; then exit 0; fi
+    # Single-pass settings.conf read (zero forks on every boot).
+    cfg_lighting=0 cfg_sources= cfg_has_sources= cfg_known= cfg_scope= cfg_four_deck=0 cfg_four_role=
+    if [ -r "$UI/settings.conf" ]; then
+        while IFS= read -r _sl || [ -n "$_sl" ]; do
+            case $_sl in
+                engine_lighting=1) cfg_lighting=1 ;;
+                engine_lighting=*) cfg_lighting=0 ;;
+                sources=*) cfg_has_sources=1; cfg_sources=${_sl#sources=} ;;
+                known=*) cfg_known=${_sl#known=} ;;
+                scope=*) cfg_scope=${_sl#scope=} ;;
+                four_deck_waveform=1) cfg_four_deck=1 ;;
+                four_deck_waveform=*) cfg_four_deck=0 ;;
+                four_deck_role=*) cfg_four_role=${_sl#four_deck_role=} ;;
+            esac
+        done < "$UI/settings.conf"
+    fi
+    # Reuse the suite binary already SHA-256-verified by enginex-suite-exec on this boot,
+    # avoiding repeated 8 MiB archive hashing inside engine-ui-guard pre. Only enginex-suite-exec
+    # writes the marker (so a /data-full RAM fallback is never shadowed by a stale /data binary).
+    if [ -n "${ENGINEX_SUITE_BIN_MARKER+x}" ]; then
+        suite_run_mark=$ENGINEX_SUITE_BIN_MARKER
+    elif [ -z "${ENGINEX_SUITE_DIR:-}" ] && [ -z "${ENGINEX_SUITE_RAM_DIR:-}" ]; then
+        suite_run_mark=/run/enginex/suite-bin
+    else
+        suite_run_mark=
+    fi
+    suite_marked_bin() {
+        _sb=
+        [ -n "$suite_run_mark" ] && [ -r "$suite_run_mark" ] || return 1
+        IFS= read -r _sb < "$suite_run_mark" 2>/dev/null || _sb=
+        case $_sb in
+            "${ENGINEX_SUITE_DIR:-/data/enginex/bin}/enginex-suite"|"${ENGINEX_SUITE_RAM_DIR:-/tmp/enginex-bin}/enginex-suite")
+                [ -x "$_sb" ] && return 0 ;;
+        esac
+        _sb=
+        return 1
+    }
+    run_rb_bridge() {
+        if [ -z "${ENGINEX_RB_BRIDGE:-}" ] && suite_marked_bin; then
+            "$_sb" rb-bridge "$@"
+            return $?
+        fi
+        "${ENGINEX_RB_BRIDGE:-/usr/local/bin/rb-bridge}" "$@"
+    }
+    run_guardian_tool() {
+        if [ -z "${ENGINEX_ENGINE_GUARDIAN:-}" ] && suite_marked_bin; then
+            $t "$_sb" engine-guardian "$@"
+            return $?
+        fi
+        $t "$guardian" "$@"
+    }
     if [ "$1" = pre ]; then
-    mkdir -p "$UI" 2>/dev/null || :
+    # Warm boot: builtins only here (no state-file cat, no date, no rm) until a crash window exists.
+    [ -d "$UI" ] || mkdir -p "$UI" 2>/dev/null || :
     { printf '' > "$pre_mark"; } 2>/dev/null || :
     # Only a start that follows a crash (the stop hook left last-crash) counts towards
     # safe-mode; a clean start resets the streak, never a persistent fallback.
     # A boot-token still here means the last start never reached its healthy timer and
     # no stop hook ran (hang or hard power-off, #140): count it as a crash too.
     crashed=
-    pending=$(state boot-token)
-    { has_marker last-crash || { [ -n "$pending" ] && [ "$(state boot-ready)" != "$pending" ]; }; } && crashed=1
-    now=$(date +%s)
-    started=$(state boot-window)
-    case $started in ''|*[!0-9]*) started=$now ;; esac
-    [ "${#started}" -le 12 ] || started=$now
-    count=$(state boot-failures)
+    read_state_var boot-token pending
+    if has_marker last-crash; then
+        crashed=1
+    elif [ -n "$pending" ]; then
+        read_state_var boot-ready pending_ready
+        [ "$pending_ready" = "$pending" ] || crashed=1
+    fi
+    read_state_var boot-window started
+    case $started in ''|*[!0-9]*) started= ;; esac
+    [ "${#started}" -le 12 ] || started=
+    read_state_var boot-failures count
     case $count in ''|*[!0-9]*) count=0 ;; esac
     [ "${#count}" -le 6 ] || count=0
-    if [ "$now" -lt "$started" ] || [ $((now - started)) -gt "$window" ]; then count=0; started=$now; fi
+    # The clock is read only when a window is recorded or a crash opens one; otherwise the window
+    # would start now and neither the reset test nor the later records need it.
+    if [ -n "$started" ] || [ -n "$crashed" ]; then
+        now=$(date +%s)
+        [ -n "$started" ] || started=$now
+        if [ "$now" -lt "$started" ] || [ $((now - started)) -gt "$window" ]; then count=0; started=$now; fi
+    fi
     if [ -n "$crashed" ]; then
         clear_marker last-crash
         count=$((count + 1))
@@ -482,15 +604,33 @@ pre|settings)
     { printf '%s\n' "$n" > "$UI/boot-count"; } 2>/dev/null || :
     # Drop the shared cache left by older EngineX releases before a stock reflash.
     # The hook redirects EngineX's bytecode to its own cache.
-    rm -rf "${ENGINEX_ENGINE_DATA_DIR:-/data/AppDataUser/AIR Music Technology/Engine}/.cache/qml"
+    stale_qml="${ENGINEX_ENGINE_DATA_DIR:-/data/AppDataUser/AIR Music Technology/Engine}/.cache/qml"
+    if [ -e "$stale_qml" ] || [ -L "$stale_qml" ]; then rm -rf "$stale_qml"; fi
     # Clear stale FX selector handshakes left by an interrupted session or upgrade.
-    rm -f "$UI/fx-selector.request" "$UI/fx-selector.ack" 2>/dev/null || :
+    if [ -e "$UI/fx-selector.request" ] || [ -L "$UI/fx-selector.request" ] || [ -e "$UI/fx-selector.ack" ] || [ -L "$UI/fx-selector.ack" ]; then
+        rm -f "$UI/fx-selector.request" "$UI/fx-selector.ack" 2>/dev/null || :
+    fi
     # #140 / #421: Qt rebuilds EngineX's cache after a crash, safe-mode, fallback,
     # or pack mismatch (even on a clean boot before watch can seal .warm with the new .pack-id).
     # A healthy power cut with a warm-sealed cache for the active pack keeps
     # existing valid .qmlc files and removes only newer, truncated or temp files.
+    engine_cache_dir
+    purge_engine_cache() {
+        [ -n "$engine_cache" ] || return 0
+        rm -rf "$engine_cache"
+        mkdir -p -m 0700 "$engine_cache" 2>/dev/null || :
+    }
+    # Always reap stale .pack.bin.tmp.* orphans left by an interrupted background index build.
+    for _orphan in "$UI"/packs/*/.pack.bin.tmp.*; do
+        if [ -e "$_orphan" ] || [ -L "$_orphan" ]; then
+            rm -f "$UI"/packs/*/.pack.bin.tmp.* 2>/dev/null || :
+        fi
+        break
+    done
     if [ -n "$crashed" ] || [ "$count" -ge "$failures" ] || safe_mode; then
         rm -rf "$UI/qml-cache"
+        rm -f "$UI"/packs/*/.pack.bin 2>/dev/null || :
+        purge_engine_cache
     elif [ -d "$UI/qml-cache" ]; then
         pack_id= warm_id=
         read_state_var .pack-id pack_id
@@ -509,10 +649,20 @@ pre|settings)
                 [ -n "$has_qmlc" ] || rm -rf "$UI/qml-cache"
             else
                 rm -rf "$UI/qml-cache"
+                purge_engine_cache
             fi
         elif [ -n "$pack_id" ] && { [ ! -f "$UI/qml-cache/.warm" ] || [ "$warm_id" != "$pack_id" ]; }; then
             rm -rf "$UI/qml-cache"
+            rm -f "$UI"/packs/*/.pack.bin 2>/dev/null || :
+            purge_engine_cache
         fi
+    fi
+    # Cap persistent Qt/Mesa XDG cache (48 MiB) so /data never fills up. The size walk (du | awk) no
+    # longer holds Engine's start: `watch` measures it once per boot after the UI is ready and leaves
+    # this marker; the purge itself stays here, before Engine opens the cache.
+    if [ -e "$UI/engine-cache-oversize" ] || [ -L "$UI/engine-cache-oversize" ]; then
+        rm -f "$UI/engine-cache-oversize" 2>/dev/null || :
+        if [ -n "$engine_cache" ] && [ -d "$engine_cache" ] && [ ! -L "$engine_cache" ]; then purge_engine_cache; fi
     fi
     if [ "$count" -ge "$failures" ]; then fallback crash-loop; fi
     if safe_mode; then
@@ -523,7 +673,7 @@ pre|settings)
         # Engine's RGB overview files that are not their track's own (an old replay's 3-band
         # bytes, empty ones, another track's) go before Engine reads them; it builds them again.
         db2="${ENGINEX_ENGINE_DATA_DIR:-/data/AppDataUser/AIR Music Technology/Engine}/Engine Library/Database2"
-        run_rgb=1
+        run_rgb=1 cur_rgb_fp=
         if [ -f "$db2/m.db" ]; then
             if [ ! -d "$db2/OverviewData" ]; then
                 run_rgb=
@@ -535,7 +685,7 @@ pre|settings)
             fi
         fi
         if [ -n "$run_rgb" ]; then
-            if "${ENGINEX_RB_BRIDGE:-/usr/local/bin/rb-bridge}" --prune-rgb-overviews "$db2" 2>&1; then
+            if run_rb_bridge --prune-rgb-overviews "$db2" 2>&1; then
                 if [ -f "$db2/m.db" ] && [ -d "$db2/OverviewData" ] && new_rgb_fp=$(rgb_overview_fp "$db2"); then
                     write_ui_fp .rgb-prune-fp "$new_rgb_fp" || :
                 else
@@ -569,16 +719,18 @@ pre|settings)
     # The stock GUI saves only on clean poweroff. Restore the independently
     # persisted stock Lighting choice before every start, including crash restarts.
     lighting_state=false
-    if grep -qx 'engine_lighting=1' "$UI/settings.conf" 2>/dev/null; then lighting_state=true; fi
+    [ "$cfg_lighting" = 1 ] && lighting_state=true
     state_dir=${ENGINEX_STATE_DIR:-/data/AppDataUser/AIR Music Technology/Engine/State}
     gui_state="$state_dir/PlanckGuiState.json"
-    mkdir -p "$state_dir" 2>/dev/null || :
+    [ -d "$state_dir" ] || mkdir -p "$state_dir" 2>/dev/null || :
     if [ ! -s "$gui_state" ]; then
         printf '{"data":{"GUI":{"childorder":["SoundSwitchViewEnabled"],"children":{"SoundSwitchViewEnabled":{"state":%s,"type":1}},"type":"Node"}}}\n' "$lighting_state" > "$gui_state.tmp" && mv "$gui_state.tmp" "$gui_state"
     elif grep -q '"GUI"[[:space:]]*:[[:space:]]*{' "$gui_state"; then
         # Token offsets preserve every unrelated byte and scope edits to GUI own
         # children/childorder (Decks has identically named nested containers).
-        awk -v state="$lighting_state" '
+        # awk creates the copy itself, and only when it has an edit to make: an unchanged file (every warm
+        # boot) leaves no temporary behind, so no rm is needed.
+        awk -v state="$lighting_state" -v out="$gui_state.tmp" '
         function skip(i,    closer) {
             if (tok[i] != "{" && tok[i] != "[") return i + 1
             closer = tok[i] == "{" ? "}" : "]"
@@ -667,9 +819,9 @@ pre|settings)
                 ln = eline[e]; col = ecol[e]; del = edel[e]; ins = eins[e]
                 a[ln] = substr(a[ln], 1, col-1) ins substr(a[ln], col+del)
             }
-            for (ln = 1; ln <= NR; ln++) print a[ln]
-        }' "$gui_state" > "$gui_state.tmp" && [ -s "$gui_state.tmp" ] && mv "$gui_state.tmp" "$gui_state"
-        rm -f "$gui_state.tmp"
+            for (ln = 1; ln <= NR; ln++) print a[ln] > out
+        }' "$gui_state" && [ -s "$gui_state.tmp" ] && mv "$gui_state.tmp" "$gui_state"
+        [ ! -e "$gui_state.tmp" ] || rm -f "$gui_state.tmp"
     fi
     if [ "$1" = pre ]; then
     # Engine 5.3.0 cannot ATTACH anything while its internal m.db reserves page bytes
@@ -681,16 +833,23 @@ pre|settings)
     # The console's internal-heal switch (hook-disable.conf) leaves the library alone.
     if feature_off internal-heal; then
         :
-    elif [ -x "$guardian" ]; then
+    elif [ -x "$guardian" ] || { [ -z "${ENGINEX_ENGINE_GUARDIAN:-}" ] && suite_marked_bin; }; then
         db2="${ENGINEX_ENGINE_DATA_DIR:-/data/AppDataUser/AIR Music Technology/Engine}/Engine Library/Database2"
         run_guard=1
-        if cur_mp3_fp=$(mp3_guard_fp "$db2") && [ -f "$UI/.mp3-guard-fp" ]; then
+        # The RGB check above just fingerprinted m.db and nothing has touched it since (no prune ran):
+        # reuse that value rather than stat + dd + sha256sum again. After a prune it is read afresh.
+        mdb_fp=
+        if [ -z "$run_rgb" ] && [ -n "${cur_rgb_fp:-}" ]; then
+            mdb_fp=${cur_rgb_fp#"$db2|"}
+            mdb_fp=${mdb_fp%%|*}
+        fi
+        if cur_mp3_fp=$(mp3_guard_fp "$db2" "$mdb_fp") && [ -f "$UI/.mp3-guard-fp" ]; then
             stored_mp3_fp=
             { IFS= read -r stored_mp3_fp < "$UI/.mp3-guard-fp" || [ -n "$stored_mp3_fp" ]; } 2>/dev/null || stored_mp3_fp=
             [ "$cur_mp3_fp" != "$stored_mp3_fp" ] || run_guard=
         fi
         if [ -n "$run_guard" ]; then
-            if $t "$guardian" --heal-mount "${ENGINEX_ENGINE_DATA_DIR:-/data/AppDataUser/AIR Music Technology/Engine}" --normalize-reserve --fix-mp3-grids --timeout 10s > /dev/null 2>&1; then
+            if run_guardian_tool --heal-mount "${ENGINEX_ENGINE_DATA_DIR:-/data/AppDataUser/AIR Music Technology/Engine}" --normalize-reserve --fix-mp3-grids --timeout 10s > /dev/null 2>&1; then
                 if new_mp3_fp=$(mp3_guard_fp "$db2"); then
                     write_ui_fp .mp3-guard-fp "$new_mp3_fp" || :
                 else
@@ -711,11 +870,11 @@ pre|settings)
     # #224: an old settings file may retain a switched-off service as scope.
     # Only rewrite settings.conf when scope actually names a disabled service,
     # so restarting Engine never touches settings.conf on every boot.
-    sources=$(sed -n 's/^sources=//p' "$UI/settings.conf" 2>/dev/null | tail -n 1)
-    known=$(sed -n 's/^known=//p' "$UI/settings.conf" 2>/dev/null | tail -n 1)
+    sources=$cfg_sources
+    known=$cfg_known
     [ -n "$known" ] || known="tidal,netease,spotify,deezer,soundcloud"
-    scope=$(sed -n 's/^scope=//p' "$UI/settings.conf" 2>/dev/null | tail -n 1)
-    if grep -q '^sources=' "$UI/settings.conf" 2>/dev/null; then
+    scope=$cfg_scope
+    if [ -n "$cfg_has_sources" ]; then
         case "$scope" in
             tidal|netease|spotify|deezer|soundcloud|beatport|applemusic)
                 case ",$known," in
@@ -724,12 +883,13 @@ pre|settings)
                             *",$scope,"*) ;;
                             *) sed 's/^scope=.*/scope=/' "$UI/settings.conf" > "$UI/settings.conf.tmp" &&
                                 mv "$UI/settings.conf.tmp" "$UI/settings.conf" ||
-                                rm -f "$UI/settings.conf.tmp" ;;
+                                rm -f "$UI/settings.conf.tmp"
+                                cfg_scope= ;;
                         esac ;;
                 esac ;;
         esac
     fi
-    if ! feature_off gateway && ! feature_off sso && ! grep -qx 'scope=tidal' "$UI/settings.conf" 2>/dev/null; then
+    if ! feature_off gateway && ! feature_off sso && [ "$cfg_scope" != tidal ]; then
         # The DJ's sign-ins are replaced only by a whole copy. The copy is written next to the file, and it counts as whole when it
         # is not empty and has exactly as many bytes as a second run of the same generator writes into a pipe: a write that stops
         # (no room) leaves a prefix of the output, which is always shorter, whatever the byte it stops at, and an awk that says 0
@@ -755,18 +915,25 @@ pre|settings)
                 printf '{\n    %s\n}\n' "$T"
             fi
         }
-        if grep -Eq '"TIDAL"[[:space:]]*:' "$accounts" 2>/dev/null && ! grep -E '"TIDAL"[[:space:]]*:' "$accounts" 2>/dev/null | grep -q 'accessToken'; then
-            accounts_swap accounts_retoken
-        elif ! grep -q '"TIDAL"' "$accounts" 2>/dev/null; then
-            accounts_swap accounts_add
+        # One awk read decides (it used to be up to four greps): 10 = a "TIDAL": entry without tokens, 11 = no
+        # "TIDAL" at all (or no readable file), 0 = nothing to do.
+        accounts_state=11
+        if [ -r "$accounts" ]; then
+            accounts_state=0
+            awk '/"TIDAL"[[:space:]]*:/ { a = 1; if (/accessToken/) b = 1 } /"TIDAL"/ { c = 1 }
+                END { exit (a && !b) ? 10 : (c ? 0 : 11) }' "$accounts" 2>/dev/null || accounts_state=$?
         fi
+        case $accounts_state in
+            10) accounts_swap accounts_retoken ;;
+            11) accounts_swap accounts_add ;;
+        esac
     fi
     fi
     # #49: the 4-deck layout (four_deck_waveform=1) makes Engine a non-player with a
     # "Left" (decks 1/3) and a "Right" (2/4) group, while the players' preset assignment
     # files drive the unnamed player group: PLAY, CUE and the wheel reached no deck. Each
     # start binds a copy for the deck's role (four_deck_role; the hook routes the audio):
-    # auto (13 or 24 by player number), 12 LAYER 1<->2, 13 1<->3, 24 2<->4, 1 or 2
+    # auto (13 or 24 by player number), 12 LAYER 1<->2, 13 1<->3, 24 2<->4, 1/2/3/4
     # locked to that deck. The assignment
     # loader parses bindings, not handlers. Off: the stock files.
     # #263: the motorized players (JP08, JP14) also get their decks named (scDecks): stock
@@ -774,13 +941,17 @@ pre|settings)
     # turned and its touch reached deck 1, and on 1+3 deck 3 had neither.
     assign=${ENGINEX_ASSIGNMENT_DIR:-/usr/Engine/AssignmentFiles/PresetAssignmentFiles}
     patched=${ENGINEX_ASSIGNMENT_PATCHED:-/run/enginex-assignments}
-    on=; ! grep -qx 'four_deck_waveform=1' "$UI/settings.conf" 2>/dev/null || on=1
+    on=; [ "$cfg_four_deck" != 1 ] || on=1
     if [ -n "$on" ]; then
         state_dir=${ENGINEX_STATE_DIR:-/data/AppDataUser/AIR Music Technology/Engine/State}
         for state_file in "$state_dir/PlanckGuiState.json" "$state_dir/PlanckClientState.json"; do
             [ -f "$state_file" ] || continue
-            cp -p "$state_file" "$state_file.tmp" || continue
             keep_colors=0; [ "$1" != settings ] || keep_colors=1
+            # Fast-skip copy + awk when neither ShowLayerB=false nor #ff000000 exists in this state file.
+            if ! grep -Eq '"state"[[:space:]]*:[[:space:]]*false|#ff000000' "$state_file" 2>/dev/null; then
+                continue
+            fi
+            cp -p "$state_file" "$state_file.tmp" || continue
             if awk -v keep_colors="$keep_colors" '
                 BEGIN { changed = 0 }
                 /"ShowLayerB"[[:space:]]*:[[:space:]]*\{/ { field="layer" }
@@ -801,16 +972,19 @@ pre|settings)
         done
     fi
     role=
+    pcode=
     player_board=1
     if [ -n "$on" ]; then
-        role=$(sed -n 's/^four_deck_role=//p' "$UI/settings.conf" 2>/dev/null | tail -n 1)
+        role=$cfg_four_role
         case $role in
-        12|13|24|34|1|2) ;;
+        12|13|24|34|1|2|3|4) ;;
         *) # FOOLPROOF INVARIANT (#49/#123): auto MUST map odd Player -> 13 and even Player -> 24 so linked SC5000 / Shadow Decks never cross-control each other. NEVER change auto to 12.
             state=${ENGINEX_PLANCK_STATE:-"/data/AppDataUser/AIR Music Technology/Engine/State/PlanckClientState.json"}
             n=$(grep -A1 '"Player": {' "$state" 2>/dev/null | sed -n 's/.*"string": "\([0-9]*\)".*/\1/p' | head -n 1)
             case $n in *[02468]) role=24 ;; *) role=13 ;; esac ;;
         esac
+        prev_role=
+        [ ! -r "$patched/role" ] || IFS= read -r prev_role < "$patched/role" 2>/dev/null || prev_role=
         mkdir -p "$patched" && echo "$role" > "$patched/role" # the UI hook reads it
         if [ -n "${ENGINEX_PRODUCT_CODE_FILE:-}" ] || [ -z "${ENGINEX_ASSIGNMENT_DIR:-}" ]; then
             pfile=${ENGINEX_PRODUCT_CODE_FILE:-/sys/firmware/devicetree/base/inmusic,product-code}
@@ -829,12 +1003,12 @@ pre|settings)
     if [ -n "$on" ] && [ -n "$player_board" ]; then
         cat > "$patched/role.awk" <<'AWK'
 BEGIN {
-    group = (role == "24" || role == "2") ? "\"Right\"" : "\"Left\""
+    group = (role == "24" || role == "2" || role == "4") ? "\"Right\"" : "\"Left\""
     if (role == "12" || role == "34") group = "Planck.getProperty(\"/GUI/Decks/DeckLeft/Layer\").translator.index === 0 ? \"Left\" : \"Right\""
-    own = role == "12" || role == "34" || role == "1" || role == "2" # these replace the stock LAYER
+    own = role == "12" || role == "34" || role == "1" || role == "2" || role == "3" || role == "4" # these replace the stock LAYER
     unit = "Config.device.isPlayer ? \"\" : "
     layer_group = (role == "12" || role == "34") ? "\"Left\"" : group
-    decks = "(Config.device.isPlayer ? [1, 2] : " ((role == "24" || role == "2") ? "[2, 4]" : role == "12" ? "[1, 2]" : role == "34" ? "[3, 4]" : "[1, 3]") ")"
+    decks = "(Config.device.isPlayer ? [1, 2] : " ((role == "24" || role == "2") ? "[2, 4]" : role == "12" ? "[1, 2]" : role == "34" ? "[3, 4]" : role == "3" ? "[3, 1]" : role == "4" ? "[4, 2]" : "[1, 3]") ")"
 }
 /"\/GUI\/Decks\/Deck\/ActiveDeck"/ {
     print "    // EngineX #49: 4-deck role " role ": the wheel display follows the deck this unit controls"
@@ -883,15 +1057,58 @@ layer {
 }
 { print }
 AWK
-        for f in "$assign"/JP07/JP07_Controller_Assignments.qml "$assign"/JP08/JP08_Controller_Assignments.qml \
-            "$assign"/JP13/JP13_Controller_Assignments.qml "$assign"/JP14/JP14_Controller_Assignments.qml \
-            "$assign"/JP07/JP07_Display_Assignments.qml "$assign"/JP13/JP13_Display_Assignments.qml; do
-            [ -f "$f" ] || continue
-            [ ! -f "$patched/${f##*/}" ] || ! mountpoint -q "$f" || umount "$f" || continue
-            p=$patched/${f##*/}
-            awk -v role="$role" -f "$patched/role.awk" "$f" > "$p"
-            if grep -q 'EngineX #49: 4-deck role' "$p"; then mount --bind "$p" "$f"; else rm -f "$p"; fi
-        done
+        # Scope to this hardware board's actual controller + display assignment files (2 files instead of 6 on
+        # JP07/JP08/JP13/JP14; JP08 shares JP07 display and JP14 shares JP13 display), falling back to all 6
+        # when running without a product code or against a partial test fixture that only populates JP07.
+        bind_assign_files() {
+            _bound=0
+            for f in "$@"; do
+                [ -f "$f" ] || continue
+                p=$patched/${f##*/}
+                if [ "$prev_role" = "$role" ] && [ -f "$p" ] && mountpoint -q "$f"; then
+                    _bound=1
+                    continue
+                fi
+                [ ! -f "$p" ] || ! mountpoint -q "$f" || umount "$f" || continue
+                awk -v role="$role" -f "$patched/role.awk" "$f" > "$p"
+                if grep -q 'EngineX #49: 4-deck role' "$p"; then
+                    # Pin mtime deterministically from stock source mtime + role so Qt 6.7.2
+                    # hits its .qmlc disk cache across reboots while still recompiling if
+                    # role, 4-deck toggle, or stock assignment file changes.
+                    case $role in
+                        12) role_off=60 ;;
+                        13) role_off=120 ;;
+                        24) role_off=180 ;;
+                        34) role_off=240 ;;
+                        1)  role_off=300 ;;
+                        2)  role_off=360 ;;
+                        3)  role_off=420 ;;
+                        4)  role_off=480 ;;
+                        *)  role_off=540 ;;
+                    esac
+                    src_mt=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null || echo 1700000000)
+                    case $src_mt in ""|*[!0-9]*) src_mt=1700000000 ;; esac
+                    assign_ts=$((src_mt > role_off ? src_mt - role_off : 1700000000 - role_off))
+                    touch -d "@$assign_ts" "$p" 2>/dev/null || :
+                    if mount --bind "$p" "$f"; then _bound=1; fi
+                else
+                    rm -f "$p"
+                fi
+            done
+        }
+        _bound=0
+        case $pcode in
+            JP07) bind_assign_files "$assign/JP07/JP07_Controller_Assignments.qml" "$assign/JP07/JP07_Display_Assignments.qml" ;;
+            JP08) bind_assign_files "$assign/JP08/JP08_Controller_Assignments.qml" "$assign/JP07/JP07_Display_Assignments.qml" ;;
+            JP13) bind_assign_files "$assign/JP13/JP13_Controller_Assignments.qml" "$assign/JP13/JP13_Display_Assignments.qml" ;;
+            JP14) bind_assign_files "$assign/JP14/JP14_Controller_Assignments.qml" "$assign/JP13/JP13_Display_Assignments.qml" ;;
+        esac
+        if [ "$_bound" = 0 ]; then
+            bind_assign_files \
+                "$assign"/JP07/JP07_Controller_Assignments.qml "$assign"/JP08/JP08_Controller_Assignments.qml \
+                "$assign"/JP13/JP13_Controller_Assignments.qml "$assign"/JP14/JP14_Controller_Assignments.qml \
+                "$assign"/JP07/JP07_Display_Assignments.qml "$assign"/JP13/JP13_Display_Assignments.qml
+        fi
     elif [ -d "$patched" ]; then
         for f in "$assign"/JP07/JP07_Controller_Assignments.qml "$assign"/JP08/JP08_Controller_Assignments.qml \
             "$assign"/JP13/JP13_Controller_Assignments.qml "$assign"/JP14/JP14_Controller_Assignments.qml \
@@ -931,6 +1148,24 @@ stop)
         # stop result is recorded. The stock Engine has already written the
         # quit reason, so use that existing handoff instead of a timer.
         if [ "${SERVICE_RESULT:-success}" = success ] || [ -n "$intentional_stop" ]; then
+            # Refresh .warm on clean shutdown after a healthy UI-ready session so lazy
+            # or post-boot .qmlc units compiled during the session survive future power cuts.
+            if [ -d "$UI/qml-cache" ] && [ -f "$UI/qml-cache/.warm" ]; then
+                stop_stage= stop_pack_id= stop_warm_id=
+                read_state_var boot-stage stop_stage
+                read_state_var .pack-id stop_pack_id
+                [ -n "$stop_pack_id" ] || stop_pack_id=1
+                IFS= read -r stop_warm_id 2>/dev/null < "$UI/qml-cache/.warm" || stop_warm_id=
+                if [ "$stop_stage" = ui-ready ] && [ "$stop_warm_id" = "$stop_pack_id" ]; then
+                    has_newer_qmlc=$(find "$UI/qml-cache" -maxdepth 1 -type f -name "*.qmlc" -size +127c -newer "$UI/qml-cache/.warm" 2>/dev/null | head -n 1)
+                    has_tmp_cache=$(find "$UI/qml-cache" -maxdepth 1 -type f ! -name ".warm" ! -name "*.qmlc" 2>/dev/null | head -n 1)
+                    if [ -n "$has_newer_qmlc" ] && [ -z "$has_tmp_cache" ]; then
+                        sync "$UI/qml-cache" 2>/dev/null || sync 2>/dev/null || :
+                        (umask 022 && printf "%s\n" "$stop_pack_id" > "$UI/qml-cache/.warm.$$" && mv -f "$UI/qml-cache/.warm.$$" "$UI/qml-cache/.warm") 2>/dev/null ||
+                            rm -f "$UI/qml-cache/.warm.$$" 2>/dev/null || :
+                    fi
+                fi
+            fi
             clear_marker boot-count boot-token boot-ready boot-progress last-crash boot-failures boot-window
         else
             mkdir -p "$UI" 2>/dev/null || :

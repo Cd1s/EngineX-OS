@@ -36,12 +36,13 @@ const (
 )
 
 type lanBeacon struct {
-	Mod   string `json:"mod"`
-	Role  string `json:"role"`
-	Port  int    `json:"port"`
-	Mixer string `json:"mixer,omitempty"`
-	Iface string `json:"iface,omitempty"`
-	Wired bool   `json:"wired,omitempty"`
+	Mod      string `json:"mod"`
+	Role     string `json:"role"`
+	HostSide string `json:"hostSide,omitempty"`
+	Port     int    `json:"port"`
+	Mixer    string `json:"mixer,omitempty"`
+	Iface    string `json:"iface,omitempty"`
+	Wired    bool   `json:"wired,omitempty"`
 }
 
 type ifaceIPv4 struct {
@@ -166,6 +167,15 @@ func matchLocalIfaceIn(ifaces []ifaceIPv4, peerIP net.IP, preferWired bool) (loc
 		return "", "ethernet", true
 	}
 	return "", "wifi", false
+}
+
+func ownIPv4Set() map[string]struct{} {
+	ifaces := listIPv4Interfaces()
+	set := make(map[string]struct{}, len(ifaces))
+	for _, ifc := range ifaces {
+		set[ifc.IP.String()] = struct{}{}
+	}
+	return set
 }
 
 func matchLocalIface(peerIP net.IP, preferWired bool) (localIP, transport string, wired bool) {
@@ -414,6 +424,7 @@ func (f *mixerMod) runLANBeaconSender(stop <-chan struct{}) {
 	tick := time.NewTicker(1 * time.Second)
 	defer tick.Stop()
 
+	hostSide := f.currentHostSide()
 	sendOnce := func() {
 		ifaces := listIPv4Interfaces()
 		sentAny := false
@@ -426,12 +437,13 @@ func (f *mixerMod) runLANBeaconSender(stop <-chan struct{}) {
 				continue
 			}
 			payload, _ := json.Marshal(lanBeacon{
-				Mod:   "usb-4ch-mixer",
-				Role:  "left-host",
-				Port:  LANAudioPort,
-				Mixer: "DJM-450",
-				Iface: ifc.Name,
-				Wired: ifc.Wired,
+				Mod:      "usb-4ch-mixer",
+				Role:     "left-host",
+				HostSide: hostSide,
+				Port:     LANAudioPort,
+				Mixer:    "DJM-450",
+				Iface:    ifc.Name,
+				Wired:    ifc.Wired,
 			})
 			_, _ = conn.WriteToUDP(payload, &net.UDPAddr{IP: ifc.Bcast, Port: LANDiscoveryPort})
 			_ = conn.Close()
@@ -440,10 +452,11 @@ func (f *mixerMod) runLANBeaconSender(stop <-chan struct{}) {
 		if !sentAny {
 			if conn, err := net.ListenUDP("udp4", &net.UDPAddr{Port: 0}); err == nil {
 				payload, _ := json.Marshal(lanBeacon{
-					Mod:   "usb-4ch-mixer",
-					Role:  "left-host",
-					Port:  LANAudioPort,
-					Mixer: "DJM-450",
+					Mod:      "usb-4ch-mixer",
+					Role:     "left-host",
+					HostSide: hostSide,
+					Port:     LANAudioPort,
+					Mixer:    "DJM-450",
 				})
 				_, _ = conn.WriteToUDP(payload, &net.UDPAddr{IP: net.IPv4bcast, Port: LANDiscoveryPort})
 				_ = conn.Close()
@@ -474,6 +487,8 @@ func discoverLeftHost(stop <-chan struct{}, getLinkMode func() string, onRoute f
 	buf := make([]byte, 512)
 	var lastPublished peerRoute
 	var lastCheck time.Time
+	ownIPs := ownIPv4Set()
+	lastOwnRefresh := time.Now()
 	for {
 		select {
 		case <-stop:
@@ -483,6 +498,10 @@ func discoverLeftHost(stop <-chan struct{}, getLinkMode func() string, onRoute f
 		_ = conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
 		n, addr, err := conn.ReadFromUDP(buf)
 		now := time.Now()
+		if now.Sub(lastOwnRefresh) >= 5*time.Second {
+			ownIPs = ownIPv4Set()
+			lastOwnRefresh = now
+		}
 		mode := LinkModeAuto
 		if getLinkMode != nil {
 			mode = getLinkMode()
@@ -500,7 +519,10 @@ func discoverLeftHost(stop <-chan struct{}, getLinkMode func() string, onRoute f
 			continue
 		}
 		var b lanBeacon
-		if json.Unmarshal(buf[:n], &b) != nil || b.Mod != "usb-4ch-mixer" || b.Role != "left-host" {
+		if json.Unmarshal(buf[:n], &b) != nil || b.Mod != "usb-4ch-mixer" {
+			continue
+		}
+		if b.Role != "left-host" && b.Role != "right-host" && b.Role != "host" {
 			continue
 		}
 		if addr == nil || addr.IP.IsLoopback() {
@@ -508,6 +530,9 @@ func discoverLeftHost(stop <-chan struct{}, getLinkMode func() string, onRoute f
 		}
 		ip := strings.TrimSpace(addr.IP.String())
 		if ip == "" {
+			continue
+		}
+		if _, self := ownIPs[ip]; self {
 			continue
 		}
 		localIP, localTrans, localWired := matchLocalIface(addr.IP, b.Wired)

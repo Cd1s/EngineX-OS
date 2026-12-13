@@ -803,5 +803,82 @@ assert.equal(xhrs[1].source, "focus");
         self.assertIn("if (dg && dg === scGlobalConfig.scPollDigest) return", joined)
 
 
+class BootPhase2AQmlTest(unittest.TestCase):
+    """Phase 2A QML boot speed regressions: lazy overlays, shadow dead-code trim, i18n passthrough, immediate boot-ready."""
+
+    def test_shadow_layer_strips_waveform_code_from_track_and_performance_and_defers_geometry_watch(self):
+        stub = "import QtQuick 2.15\nItem { id: rootItem }\n"
+        track = packs.shadow_layer(stub, "track", ring=False)
+        perf = packs.shadow_layer(stub, "performance", ring=False)
+        wave = packs.shadow_layer(stub, "waveform", ring=True)
+        over = packs.shadow_layer(stub, "overview", ring=False)
+        for name, out in (("track", track), ("performance", perf)):
+            self.assertIn("id: scHeaderLoader", out, name)
+            self.assertNotIn("id: scMoving", out, name)
+            self.assertNotIn("id: scMinutes", out, name)
+            self.assertNotIn("id: paletteUpdate", out, name)
+            self.assertNotIn("scroll.start()", out, name)
+        for name, out in (("waveform", wave), ("overview", over)):
+            self.assertIn("id: scMoving", out, name)
+            self.assertIn("id: paletteUpdate", out, name)
+            self.assertNotIn("id: scHeaderLoader", out, name)
+        self.assertIn("Component.onCompleted: { scReady = true; if (active) { watchGeometry();", wave)
+        self.assertIn("onActiveChanged: { if (active) { watchGeometry();", wave)
+
+    def test_heavy_hidden_overlays_and_login_popup_use_lazy_loaders(self):
+        self.assertIn("id: scOfflineOverlayLoader", packs.OFFLINE_LIBRARY_OVERLAY)
+        self.assertIn("active: browseView.scOfflineActive", packs.OFFLINE_LIBRARY_OVERLAY)
+        self.assertIn("id: scOfflineReturnButtonLoader", packs.OFFLINE_LIBRARY_OVERLAY)
+        self.assertNotIn("width: item ? item.width : 0", packs.OFFLINE_LIBRARY_OVERLAY)
+        self.assertNotIn("height: item ? item.height : 0", packs.OFFLINE_LIBRARY_OVERLAY)
+        self.assertIn("contentItem: Loader {", packs.LOGIN_POPUP_OPEN_530)
+        self.assertIn("active: scLoginPopup.visible", packs.LOGIN_POPUP_OPEN_530)
+        self.assertIn("triggeredOnStart: true", packs.BOOT_READY)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is needed to exercise QML JavaScript")
+    def test_i18n_passthrough_fast_path_and_live_language_switch(self):
+        rows = packs.load_dict()
+        dicts = packs.encoded_dicts(rows)
+        gen_en = packs.render_language(packs.SERVICES_MAIN, "en", dicts)
+        gen_zh = packs.render_language(packs.SERVICES_MAIN, "zh-Hant", dicts)
+        self.assertIn('readonly property bool passthrough: root.scLang === "en"', gen_en)
+        self.assertIn('readonly property bool passthrough: root.scLang === "zh-Hant"', gen_zh)
+        self.assertIn('readonly property var scDict: JSON.parse(scDicts[scLang] || scDicts.en)', gen_en)
+        self.assertNotIn('? ({})', gen_en)
+        script = r"""
+const assert = require("node:assert/strict");
+const dicts = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+const zhSettings = JSON.parse(dicts["zh-Hant"])["Settings"];
+for (const packLang of ["en", "zh-Hant"]) {
+    let scTCalls = 0;
+    let scLang = packLang;
+    let dictCache = null, dictLang = null;
+    function getDict() {
+        if (dictLang !== scLang) {
+            dictLang = scLang;
+            dictCache = JSON.parse(dicts[scLang] || dicts.en);
+        }
+        return dictCache;
+    }
+    const scT = s => { scTCalls++; return getDict()[s] || s; };
+    const t = s => (scLang === packLang) ? s : scT(s);
+    const baked = packLang === "en" ? "Settings" : zhSettings;
+    assert.equal(t(baked), baked);
+    assert.equal(scTCalls, 0, packLang + " boot passthrough must bypass scT()");
+    if (packLang === "en") {
+        // Dynamic mixed-language lookup via root.scT() must still translate to English.
+        assert.equal(scT(zhSettings), "Settings", "en scDict must preserve dynamic reverse translations");
+        scTCalls = 0;
+    }
+    scLang = packLang === "en" ? "zh-Hant" : "en";
+    const want = packLang === "en" ? zhSettings : "Settings";
+    assert.equal(t(baked), want, "live switch failed for " + packLang);
+    assert.equal(scTCalls, 1, "live switch routes through scT once");
+}
+"""
+        res = subprocess.run(["node", "-e", script], input=json.dumps(dicts), capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

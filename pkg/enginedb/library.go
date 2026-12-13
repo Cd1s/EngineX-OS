@@ -498,6 +498,37 @@ func (l *Library) ListIDs(ctx context.Context) (map[int64]bool, error) {
 	return out, rows.Err()
 }
 
+// NativeReferences returns tracks used outside the bridge, including Prepare.
+// The listId index keeps a large rekordbox export out of the scan. Engine's
+// delete triggers key on trackId, so even an ambiguous reference must count.
+func (l *Library) NativeReferences(ctx context.Context, lists map[int64]bool) (map[int64]bool, error) {
+	refs := make(map[int64]bool)
+	read := func(query string, args ...any) error {
+		rows, err := l.db.QueryContext(ctx, query, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			refs[id] = true
+		}
+		return rows.Err()
+	}
+	if err := read("SELECT trackId FROM PreparelistEntity WHERE trackId>0"); err != nil {
+		return nil, err
+	}
+	for id := range lists {
+		if err := read("SELECT trackId FROM PlaylistEntity WHERE listId=? AND trackId>0", id); err != nil {
+			return nil, err
+		}
+	}
+	return refs, nil
+}
+
 // Begin starts a transaction. In a bulk build it drops Engine's secondary indexes on Track and
 // PlaylistEntity and the two Track triggers that only fill derived data; Commit rebuilds them.
 func (l *Library) Begin(ctx context.Context) (*Batch, error) {

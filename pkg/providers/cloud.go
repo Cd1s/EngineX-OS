@@ -72,31 +72,17 @@ type Cloud struct {
 
 var cloudTransport = &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}).DialContext, TLSHandshakeTimeout: 8 * time.Second, ResponseHeaderTimeout: 15 * time.Second, IdleConnTimeout: 60 * time.Second, MaxIdleConns: 16, MaxIdleConnsPerHost: 4, ForceAttemptHTTP2: true}
 
-// CloudConfigured validates trusted deployment configuration, never browser input.
+// CloudConfigured validates trusted deployment configuration (runtime env vars
+// or persisted 0600 cloud-config.json), never untrusted callback request headers.
 func CloudConfigured(kind string) bool { _, e := cloudRegistration(kind); return e == nil }
 func cloudRegistration(kind string) (*cloudConfig, error) {
-	c := &cloudConfig{ClientID: strings.TrimSpace(os.Getenv("ENGINEX_" + strings.ToUpper(kind) + "_CLIENT_ID"))}
-	if c.ClientID == "" {
-		return nil, errors.New("cloud: configure a registered application")
-	}
-	switch kind {
-	case OneDrive:
-		c.TokenURL = msBase + "token"
-	case GoogleDrive:
-		c.ClientSecret = os.Getenv("ENGINEX_GOOGLEDRIVE_CLIENT_SECRET")
-		c.RedirectURL = os.Getenv("ENGINEX_GOOGLEDRIVE_REDIRECT_URI")
-		u, e := url.Parse(c.RedirectURL)
-		if c.ClientSecret == "" || e != nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" || u.Fragment != "" || u.RawQuery != "" || u.EscapedPath() != "/oauth/google/callback" {
-			return nil, errors.New("cloud: configure an exact registered HTTPS Google callback and private client secret")
-		}
-		c.TokenURL = "https://oauth2.googleapis.com/token"
-	default:
-		return nil, errors.New("cloud: unknown provider")
-	}
-	return c, nil
+	return cloudRegistrationWith(kind, loadDefaultCloudAppConfig())
 }
 func NewCloud(kind, path string, rt http.RoundTripper) (*Cloud, error) {
-	cfg, e := cloudRegistration(kind)
+	return NewCloudWithConfig(kind, path, loadDefaultCloudAppConfig(), rt)
+}
+func NewCloudWithConfig(kind, path string, persisted CloudAppConfig, rt http.RoundTripper) (*Cloud, error) {
+	cfg, e := cloudRegistrationWith(kind, persisted)
 	if e != nil {
 		return nil, e
 	}

@@ -48,3 +48,47 @@ The deck defaults to `Official (Engine)` after installation. On supported 64-bit
    - **Windows（PowerShell）**：`powershell -ExecutionPolicy Bypass -File .\stems\run-home-worker.ps1`
    - *（可選輕量頻譜模式，免裝 PyTorch）*：在指令末尾加上 `hpss`。它是基礎音質，不是神經網路。EngineX OS 5.3.0.5 及以後的播放機不會使用它：播放機自己的分離在我們的測試裡得分更高，所以改由播放機本機分軌，並在 Stems 狀態列寫明。
 3. `htdemucs` 建議使用顯示卡（NVIDIA CUDA 或 Apple Silicon）；沒有顯示卡時以 CPU 執行，耗時更長。`--engine mlx` 需要 Apple Silicon macOS 以及 `demucs-mlx`、`mlx` 套件。
+
+## Official Engine DJ Stems (bring your own)
+
+EngineX OS can relay your own official Engine DJ Desktop / Engine OS `stems-processor` in `engine` (alias `official`) mode. EngineX never bundles proprietary inMusic or zplane binaries, model weights, or hardcoded proprietary download URLs in this repository.
+
+When `engine` mode starts, it first auto-discovers locally installed official processors:
+- **macOS**: `~/Library/Application Support/AIR Music Technology/EnginePrime/bin/stems-processor` (plus `EnginePrime/stems-processor`, `AIR Music Technology/bin/stems-processor`, `/Library/...`, `/Applications/Engine DJ.app/...`, and `~/.enginex-stems/official/stems-processor`).
+- **Windows**: `%LOCALAPPDATA%\AIR Music Technology\EnginePrime\bin\stems-processor.exe` (plus `EnginePrime\stems-processor.exe`, `%APPDATA%\...`, `%ProgramFiles%\Engine DJ\...`, and `%USERPROFILE%\.enginex-stems\official\stems-processor.exe`).
+- **Linux**: `~/.enginex-stems/official/stems-processor`, `/opt/enginex-stems/engine-native/bin/stems-processor`, `/opt/enginex-stems/official/stems-processor`, `/usr/local/lib/enginex-stems/official/stems-processor`.
+
+If Engine DJ Desktop is not installed locally, you can extract a user-supplied official package, installer, firmware image, or runtime-supplied download URL into your machine-local runtime directory (`~/.enginex-stems/official/` on macOS/Linux, `%USERPROFILE%\.enginex-stems\official\` on Windows; always outside the repository):
+- **macOS / Linux**: `./run-home-worker.sh engine --engine-stems-package /path/or/url` (aliases: `--from-engine-installer`, `--from-engine-img`, `--engine-url`), or choose Official Engine DJ Stems in `./run-home-worker.sh --switch`.
+- **Windows (PowerShell)**: `powershell -ExecutionPolicy Bypass -File .\run-home-worker.ps1 -Backend engine -EngineStemsPackage C:\path\or\url` (aliases: `-FromEngineInstaller`, `-EngineUrl`), or use `-Switch`.
+- Supported user-supplied formats: `.tar.zst`/`.tar.zstd`, `.zip`, `.tar.*`, `.sqsh.signed` (`AZSI` + SquashFS at 1024-byte offset), `.sqsh`, macOS `.dmg`/`.pkg`, Windows `.msi`/`.exe` (with local unpacker), Engine OS `.img` (when bundled inside rootfs), or a directory/binary.
+
+`engine` skips PyTorch/Demucs installation, forwards the deck's unmodified `session` handshake and `-hv`/`-pv` protocol versions transparently, and preserves all 4 official stems intact (`X-Stems-Packed-Stems: 4`, plus optional local PyAV `aac2` encoding). Set `ENGINEX_ENGINE_STEMS_THREADS=0` to leave the official processor's thread setting untouched. Non-interactive invocation with no arguments remains `demucs` for compatibility.
+
+### LAN and remote switching
+
+On a LAN, the worker advertises `backend: engine` over UDP 17891 and mDNS. On a remote Linux server, use `sudo bash deploy/one-click-backend.sh --stems engine --engine-stems-bin /path/to/stems-processor` or `--engine-stems-package /path/or/url` (including `--engine-stems-sqsh /path/to/local.sqsh.signed`). Switch back with `--stems demucs`, `--stems hpss`, or `--stems none`; `/opt/enginex-stems/engine-native` stays installed for a later switch back.
+
+On the deck, choose `Settings → Services → Stems Processing` or use the `:8080` WebUI (`Official (Engine)`, `Auto`, `LAN Computer`, `Server`, `On Deck`).
+
+## 官方 Engine DJ Stems（自带文件 / 自动发现与本地提取）
+
+EngineX OS 支持在 `engine`（别名 `official`）模式透传用户自有官方 Engine DJ Desktop / Engine OS `stems-processor`。本仓库从不打包任何 inMusic / zplane 专有二进制、模型权重或硬编码专有下载链接。
+
+启动 `engine` 模式时会按平台自动查找本机已安装的官方 `stems-processor`（macOS / Windows 的 Engine DJ Desktop 默认目录，以及 `~/.enginex-stems/official/`、`/opt/enginex-stems/engine-native/bin/` 等）。若本机未安装 Engine DJ Desktop，也可通过用户运行时自行提供的官方安装包/压缩包/镜像路径或下载链接自动提取到本机运行目录（仓库外部的 `~/.enginex-stems/official/` 或 `%USERPROFILE%\.enginex-stems\official\`）：
+- **macOS / Linux**：`./run-home-worker.sh engine`（自动发现），或 `./run-home-worker.sh engine --engine-stems-package <本地文件或URL>`（别名 `--from-engine-installer`、`--from-engine-img`、`--engine-url`），或 `./run-home-worker.sh --switch` 进入交互菜单。
+- **Windows（PowerShell）**：`-Backend engine`（自动发现），或加 `-EngineStemsPackage <本地文件或URL>`（别名 `-FromEngineInstaller`、`-EngineUrl`）或 `-Switch`。
+- **远程 Linux 服务器**：`sudo bash deploy/one-click-backend.sh --stems engine --engine-stems-bin <路径>` 或 `--engine-stems-package <本地文件或URL>`（兼容 `--engine-stems-sqsh`），并可用 `--stems demucs|hpss|none` 随时切换。
+
+`engine` 模式免装 PyTorch / Demucs，原样透传碟机与官方处理器的 `session` 握手与 `-hv`/`-pv` 版本，并完整保留 4 轨官方输出（支持本机 PyAV `aac2` 编码）。碟机端可在 `设置 → 服务 → Stems Processing` 或 `:8080` 网页控制台切换。
+
+## 官方 Engine DJ Stems（自備檔案 / 自動探索與本機擷取）
+
+EngineX OS 支援在 `engine`（別名 `official`）模式透傳使用者自有的官方 Engine DJ Desktop / Engine OS `stems-processor`。本儲存庫絕不打包任何 inMusic / zplane 專有二進位檔、模型權重或硬編碼專有下載連結。
+
+啟動 `engine` 模式時會依平台自動探索本機已安裝的官方 `stems-processor`（macOS / Windows 的 Engine DJ Desktop 預設目錄，以及 `~/.enginex-stems/official/`、`/opt/enginex-stems/engine-native/bin/` 等）。若本機未安裝 Engine DJ Desktop，亦可透過使用者於執行期自行提供的官方安裝包/壓縮檔/映像路徑或下載連結自動擷取至本機執行目錄（儲存庫外部的 `~/.enginex-stems/official/` 或 `%USERPROFILE%\.enginex-stems\official\`）：
+- **macOS / Linux**：`./run-home-worker.sh engine`（自動探索），或 `./run-home-worker.sh engine --engine-stems-package <本機檔案或URL>`（別名 `--from-engine-installer`、`--from-engine-img`、`--engine-url`），或 `./run-home-worker.sh --switch` 進入切換選單。
+- **Windows（PowerShell）**：`-Backend engine`（自動探索），或加 `-EngineStemsPackage <本機檔案或URL>`（別名 `-FromEngineInstaller`、`-EngineUrl`）或 `-Switch`。
+- **遠端 Linux 伺服器**：`sudo bash deploy/one-click-backend.sh --stems engine --engine-stems-bin <路徑>` 或 `--engine-stems-package <本機檔案或URL>`（相容 `--engine-stems-sqsh`），並可用 `--stems demucs|hpss|none` 隨時切換。
+
+`engine` 模式免裝 PyTorch / Demucs，原樣透傳播放機與官方處理器的 `session` 握手與 `-hv`/`-pv` 版本，並完整保留 4 軌官方輸出（支援本機 PyAV `aac2` 編碼）。播放機端可在 `設定 → 服務 → Stems Processing` 或 `:8080` 網頁控制台切換。

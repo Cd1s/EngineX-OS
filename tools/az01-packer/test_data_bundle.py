@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import tarfile
@@ -133,6 +134,8 @@ class DataBundleTest(unittest.TestCase):
         self.assertIn('/run/systemd/timesyncd.conf.d/10-enginex-ntp.conf', (src / 'uninstall.sh').read_text())
         self.assertTrue((src / '99-enginex.conf').exists())
         self.assertTrue((src / 'host-install-userdata.py').exists())
+        self.assertTrue((src / 'legacy_names.py').exists())
+        self.assertEqual((src / 'legacy_names.py').stat().st_mode & 0o777, 0o644)
         self.assertTrue((src / 'host-install-fastboot.sh').exists())
         self.assertTrue((src / 'host-install-usbupdate.py').stat().st_mode & 0o100)
         code = [l for l in (src / 'boot-activate.sh').read_text().splitlines() if not l.lstrip().startswith('#')]
@@ -307,6 +310,69 @@ class DataBundleTest(unittest.TestCase):
                            env=bad_env, capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn('LKLFUSE', r.stderr)
+    def test_apfs_fuse_is_packaged_for_every_gen2_model(self):
+        """Read-only APFS: the edisksd hook runs bin/apfs-fuse on 32-bit Gen-2; AZ04 kernels have no FUSE."""
+        def elf(machine, cls, dynamic):
+            ehsize, phsize = (52, 32) if cls == 1 else (64, 56)
+            hdr = bytearray(ehsize + phsize)
+            hdr[0:4], hdr[4], hdr[5], hdr[6] = b'\x7fELF', cls, 1, 1
+            hdr[16:18] = (2).to_bytes(2, 'little')
+            hdr[18:20] = machine.to_bytes(2, 'little')
+            if cls == 1:
+                hdr[28:32] = ehsize.to_bytes(4, 'little'); hdr[42:44] = phsize.to_bytes(2, 'little'); hdr[44:46] = (1).to_bytes(2, 'little')
+            else:
+                hdr[32:40] = ehsize.to_bytes(8, 'little'); hdr[54:56] = phsize.to_bytes(2, 'little'); hdr[56:58] = (1).to_bytes(2, 'little')
+            hdr[ehsize:ehsize + 4] = (3 if dynamic else 1).to_bytes(4, 'little')  # PT_INTERP vs PT_LOAD
+            return bytes(hdr)
+
+        apfs32 = self.tmp / 'apfs-fuse'
+        apfs32.write_bytes(elf(bdb.EM_ARM, 1, False))
+        for prefix in ('SCLIVE4', 'SCLIVE2', 'PRIME4PLUS', 'PRIMEGOPLUS', 'MIXSTREAMPROPLUS', 'MIXSTREAMPROGO'):
+            with self.subTest(prefix=prefix):
+                src = self.extract(self.build(f'out-apfs-{prefix}', prefix=prefix))
+                self.assertEqual((src / 'bin/apfs-fuse').read_bytes(), apfs32.read_bytes())
+                self.assertTrue((src / 'bin/apfs-fuse').stat().st_mode & 0o100)
+                self.assertIn('bin/apfs-fuse', (src / 'SHA256SUMS').read_text())
+        # The hook looks for it at <bundle>/bin/apfs-fuse.
+        hook_c = (bdb.Path(__file__).resolve().parents[1] / 'edisksd-hook/edisksd_hook.c').read_text()
+        self.assertIn('"/data/enginex/bundle/bin/apfs-fuse"', hook_c)
+        self.assertIn('dest=${ENGINEX_CUSTOM:-/data/enginex}', bdb.INSTALL)
+        self.assertIn('cp -R bin lib ', bdb.INSTALL)  # bin/ lands in $dest/bundle
+
+        h64_dir = self.tmp / 'h64-apfs'
+        h64_dir.mkdir()
+        suite64, hook64 = h64_dir / 'suite64', h64_dir / 'libengine-ui-hook.so'
+        suite64.write_bytes(fake_elf(bdb.EM_AARCH64, b'suite'))
+        hook64.write_bytes(fake_elf(bdb.EM_AARCH64, b'hook'))
+        apfs64 = h64_dir / 'apfs-fuse'
+        apfs64.write_bytes(elf(bdb.EM_AARCH64, 2, False))
+        # AZ04 ignores one next to --hook and refuses an explicit one: its kernel has no FUSE.
+        for prefix in ('PRIME4G2', 'SYSTEMONE'):
+            with self.subTest(prefix=prefix):
+                src = self.extract(self.build(f'out-apfs64-{prefix}', prefix=prefix, suite=suite64, hook=hook64))
+                self.assertFalse((src / 'bin/apfs-fuse').exists())
+                with self.assertRaises(SystemExit):
+                    self.build(f'out-apfs64-explicit-{prefix}', prefix=prefix, suite=suite64, hook=hook64, apfs_fuse=apfs64)
+        # Wrong architecture, a dynamic binary, or no edisksd hook to run it are refused.
+        with self.assertRaises(SystemExit):
+            self.build('out-apfs-a64-on-sclive', prefix='SCLIVE4', apfs_fuse=apfs64)
+        dyn = self.tmp / 'apfs-dyn'
+        dyn.write_bytes(elf(bdb.EM_ARM, 1, True))
+        with self.assertRaises(SystemExit):
+            self.build('out-apfs-dyn', prefix='SCLIVE4', apfs_fuse=dyn)
+        with self.assertRaises(SystemExit):
+            self.build('out-apfs-nohook', prefix='SCLIVE4', apfs_fuse=apfs32, no_edisksd_hook=True)
+        # build-release.sh gives the Gen-1 armhf build to the 32-bit Gen-2 bundles; AZ04 kernels have no FUSE.
+        release_sh = (bdb.Path(__file__).resolve().parent / 'build-release.sh').read_text()
+        armhf_line = next(l for l in release_sh.splitlines() if '--require-lklfuse' in l)
+        self.assertIn('--apfs-fuse "$APFS_FUSE_PATH"', armhf_line)
+        az04_line = next(l for l in release_sh.splitlines() if 'hooks64/libengine-ui-hook.so' in l and '--ui-packs' in l)
+        self.assertNotIn('--apfs-fuse', az04_line)
+        # Without one next to --hook (or given), the bundle has none, as before.
+        apfs32.unlink()
+        src = self.extract(self.build('out-apfs-none', prefix='SCLIVE4'))
+        self.assertFalse((src / 'bin/apfs-fuse').exists())
+
     def test_aacenc_is_packaged_for_every_gen2_model(self):
         # The live stream's SHOUTcast mode runs bin/enginex-aacenc next to the suite (tools/aacenc).
         enc = self.tmp / 'enginex-aacenc'
@@ -336,6 +402,35 @@ class DataBundleTest(unittest.TestCase):
         self.assertIn('--aacenc "$WORK/hooks32/enginex-aacenc"', release_sh)
         self.assertIn('--aacenc "$WORK/hooks64/enginex-aacenc"', release_sh)
         self.assertIn('"$STAGE/usr/local/lib/enginex/enginex-aacenc"', release_sh)
+
+    def test_avdec_is_packaged_for_every_gen2_model(self):
+        # All-format streaming analysis runs bin/enginex-avdec next to the suite (tools/avdec).
+        dec = self.tmp / 'enginex-avdec'
+        dec.write_bytes(fake_elf(bdb.EM_ARM, b'avdec'))
+        for prefix in ('SCLIVE4', 'SCLIVE2', 'PRIME4PLUS', 'PRIMEGOPLUS', 'MIXSTREAMPROPLUS', 'MIXSTREAMPROGO'):
+            with self.subTest(prefix=prefix):
+                src = self.extract(self.build(f'out-avdec-{prefix}', prefix=prefix))
+                self.assertEqual((src / 'bin/enginex-avdec').read_bytes(), dec.read_bytes())
+                self.assertTrue((src / 'bin/enginex-avdec').stat().st_mode & 0o100)
+                self.assertIn('bin/enginex-avdec', (src / 'SHA256SUMS').read_text())
+        h64_dir = self.tmp / 'h64-avdec'
+        h64_dir.mkdir()
+        suite64, hook64 = h64_dir / 'suite64', h64_dir / 'libengine-ui-hook.so'
+        suite64.write_bytes(fake_elf(bdb.EM_AARCH64, b'suite'))
+        hook64.write_bytes(fake_elf(bdb.EM_AARCH64, b'hook'))
+        (h64_dir / 'enginex-avdec').write_bytes(fake_elf(bdb.EM_AARCH64, b'avdec64'))
+        for prefix in ('PRIME4G2', 'SYSTEMONE'):
+            with self.subTest(prefix=prefix):
+                src = self.extract(self.build(f'out-avdec-{prefix}', prefix=prefix, suite=suite64, hook=hook64))
+                self.assertEqual((src / 'bin/enginex-avdec').read_bytes(), (h64_dir / 'enginex-avdec').read_bytes())
+        with self.assertRaises(SystemExit):
+            self.build('out-avdec-wrong', prefix='PRIME4G2', suite=suite64, hook=hook64, avdec=dec)
+        with self.assertRaises(SystemExit):
+            self.build('out-avdec-missing', prefix='SCLIVE4', avdec=self.tmp / 'nonexistent')
+        release_sh = (bdb.Path(__file__).resolve().parent / 'build-release.sh').read_text()
+        self.assertIn('--avdec "$WORK/hooks32/enginex-avdec"', release_sh)
+        self.assertIn('--avdec "$WORK/hooks64/enginex-avdec"', release_sh)
+        self.assertIn('"$STAGE/usr/local/lib/enginex/enginex-avdec"', release_sh)
 
     def test_no_edisksd_hook_option_leaves_the_mount_hook_out(self):
         edisksd = self.tmp / 'libedisksd-hook.so'  # would be found next to --hook
@@ -1248,6 +1343,7 @@ exec REAL "$@"
         ss_text = (units / 'enginex-stream-sync.service').read_text()
         self.assertIn('Environment=GOMEMLIMIT=48MiB', ss_text)
         self.assertIn('Environment=GOGC=50', ss_text)
+        self.assertIn('EnvironmentFile=-/data/enginex/cloud.env', ss_text)
         self.assertNotIn('enginex-deemixd.service', ss_text)
         self.assertNotIn('ExecStart=old', ss_text)
         self.assertEqual([p.name for p in (units / 'engine.service.d').iterdir()], ['99-enginex.conf'])
@@ -2227,7 +2323,7 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
                              env=env, capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
         args = ['--uninstall', '--image', 'my deck.img']
-        retained = ('az01_packer.py', 'host-install-userdata.py', 'host-install-fastboot.sh',
+        retained = ('az01_packer.py', 'legacy_names.py', 'host-install-userdata.py', 'host-install-fastboot.sh',
                     'third_party/installer/GO-LICENSE',
                     'third_party/installer/xz/LICENSE', 'third_party/installer/purego/LICENSE')
         for t in ('linux-amd64', 'macos-arm64', 'macos-amd64'):
@@ -2236,10 +2332,14 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
                 if t.startswith('linux'):
                     d.mkdir()
                     with tarfile.open(out_dir / f'EngineX-Installer-5.3.0.4-{t}.tar.gz') as tf:
+                        self.assertEqual(tf.getmember('./legacy_names.py').mode & 0o777, 0o644)
+                        self.assertEqual(tf.getmember('./host-install-userdata.py').mode & 0o777, 0o755)
                         tf.extractall(d)
                     launcher = d / 'install-enginex.sh'
                 else:
                     with zipfile.ZipFile(out_dir / f'EngineX-Installer-5.3.0.4-{t}.zip') as z:
+                        self.assertEqual((z.getinfo('legacy_names.py').external_attr >> 16) & 0o777, 0o644)
+                        self.assertEqual((z.getinfo('host-install-userdata.py').external_attr >> 16) & 0o777, 0o755)
                         z.extractall(d)
                     for f in ('Install-EngineX.command', 'enginex-installer'):
                         (d / f).chmod(0o755)  # extractall drops the mode bits the zip keeps
@@ -2247,6 +2347,12 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
                 log = self.tmp / f'args-{t}'
                 for member in retained:
                     self.assertTrue((d / member).is_file(), member)
+                # The helpers import legacy_names at start: without that file in the archive
+                # each stops with ModuleNotFoundError before reading its arguments.
+                for helper in ('host-install-userdata.py', 'az01_packer.py'):
+                    res = subprocess.run([sys.executable, '-I', str(d / helper), '--help'],
+                                         cwd=d, capture_output=True, text=True)
+                    self.assertEqual(res.returncode, 0, f"{t} {helper}: {res.stderr}")
                 res = subprocess.run(['sh', str(launcher), *args], env={**env, 'ARGS_LOG': str(log)},
                                      input='\n', capture_output=True, text=True)
                 self.assertEqual(res.returncode, 0, res.stderr)
@@ -2263,8 +2369,41 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
             restore_bat = z.read('Restore-Official-Firmware.bat').decode()
             for member in retained:
                 self.assertIn(member, z.namelist())
+            self.assertEqual((z.getinfo('legacy_names.py').external_attr >> 16) & 0o777, 0o644)
+            self.assertEqual((z.getinfo('host-install-userdata.py').external_attr >> 16) & 0o777, 0o755)
+            wd = self.tmp / 'unpacked-windows-amd64'
+            z.extractall(wd)
+            for helper in ('host-install-userdata.py', 'az01_packer.py'):
+                res = subprocess.run([sys.executable, '-I', str(wd / helper), '--help'],
+                                     cwd=wd, capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, f"windows-amd64 {helper}: {res.stderr}")
         self.assertIn('\r\nenginex-installer.exe %*\r\n', bat)
         self.assertIn('\r\nenginex-installer.exe --restore-stock %*\r\n', restore_bat)
+
+    def test_pr439_data_bundle_ships_legacy_names_standalone_and_in_tarball(self):
+        """build-data-bundle.py emits host-install-userdata.py both inside the tarball and
+        as a standalone copy; both must ship legacy_names.py so running standalone works."""
+        result = self.build(out='standalone-helper-check')
+        bundle_path = Path(result['bundle'])
+        out_dir = bundle_path.parent
+        # 1. Standalone emitted files copied to a fresh isolated directory.
+        standalone_iso = self.tmp / 'isolated-standalone'
+        standalone_iso.mkdir()
+        self.assertTrue((out_dir / 'legacy_names.py').is_file())
+        self.assertEqual((out_dir / 'legacy_names.py').stat().st_mode & 0o777, 0o644)
+        self.assertEqual((out_dir / 'host-install-userdata.py').stat().st_mode & 0o777, 0o755)
+        for name in ('host-install-userdata.py', 'legacy_names.py'):
+            shutil.copy2(out_dir / name, standalone_iso / name)
+        res = subprocess.run([sys.executable, '-I', str(standalone_iso / 'host-install-userdata.py'), '--help'],
+                             cwd=standalone_iso, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        # 2. Tarball-extracted bundle in its own isolated directory.
+        tarball_src = self.extract(result)
+        self.assertTrue((tarball_src / 'legacy_names.py').is_file())
+        self.assertEqual((tarball_src / 'legacy_names.py').stat().st_mode & 0o777, 0o644)
+        res = subprocess.run([sys.executable, '-I', str(tarball_src / 'host-install-userdata.py'), '--help'],
+                             cwd=tarball_src, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_236_gen2_background_slice_affinity_and_uninstall(self):
         src = self.extract(self.build())
@@ -2540,6 +2679,129 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
                 want_state = 'skip' if is_az04 else 'off'
                 self.assertEqual((sd_run / 'sd-highspeed.state').read_text().strip(), want_state)
                 self.assertTrue((sd_run / 'sd-highspeed.boot-done').is_file())
+
+class MissingMigrationHelperTest(unittest.TestCase):
+    def test_build_fails_closed_without_enginex_migration(self):
+        """A damaged checkout must stop the build, not ship empty migration text."""
+        here = Path(__file__).resolve().parent
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / 'tools/az01-packer'
+            work.mkdir(parents=True)
+            for name in ('build-data-bundle.py', 'az01_packer.py', 'legacy_names.py'):
+                shutil.copy(here / name, work / name)
+            r = subprocess.run([sys.executable, '-I', str(work / 'build-data-bundle.py'), '--help'],
+                               capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn('missing migration helper:', r.stderr)
+            self.assertIn('enginex-migration', r.stderr)
+
+
+class UnusableMigrationHelperTest(unittest.TestCase):
+    """The helper text selected by the real archive-building path must be real code that defines migrate_data (#106)."""
+    FILES = ('tools/az01-packer/build-data-bundle.py', 'tools/az01-packer/az01_packer.py',
+             'tools/az01-packer/legacy_names.py', 'tools/az01-packer/host-install-userdata.py',
+             'tools/az01-packer/host-install-fastboot.sh', 'tools/az01-packer/host-install-usbupdate.py',
+             'rootfs-overlay/etc/enginex/engine-ui-guard', 'rootfs-overlay/usr/local/bin/enginex-sd-highspeed',
+             'rootfs-overlay/usr/local/bin/enginex-perf-tune',
+             'rootfs-overlay/etc/systemd/timesyncd.conf.d/10-enginex-ntp.conf')
+    HELPER = 'rootfs-overlay/usr/libexec/enginex-migration'
+
+    def build(self, helper_bytes, env=None):
+        repo = Path(__file__).resolve().parents[2]
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        for name in self.FILES:
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(repo / name, root / name)
+        (root / self.HELPER).parent.mkdir(parents=True, exist_ok=True)
+        (root / self.HELPER).write_bytes(helper_bytes)
+        (root / 'fake.elf').write_bytes(b'\x7fELF' + bytes(14) + b'\x28\x00' + b'fixture')
+        with tarfile.open(root / 'ui.tar', 'w') as t:
+            info = tarfile.TarInfo('packs/en/Main.qml')
+            body = b'Item {}'
+            info.size = len(body)
+            t.addfile(info, io.BytesIO(body))
+        r = subprocess.run([sys.executable, '-I', 'tools/az01-packer/build-data-bundle.py', '5.4.0.3', '--suite', 'fake.elf',
+                            '--hook', 'fake.elf', '--ui-packs', 'ui.tar', '--out', 'out'],
+                           cwd=root, capture_output=True, text=True, env={**os.environ, **(env or {})})
+        return r, root / 'out'
+
+    def assert_refused(self, data):
+        r, out = self.build(data)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn('missing migration helper:', r.stderr)
+        self.assertFalse(out.exists() and any(out.iterdir()), 'no artifact may be written')
+
+    def test_whitespace_only_helper_refused(self):
+        self.assert_refused(b'\n  \n')
+
+    def test_shebang_only_helper_refused(self):
+        self.assert_refused(b'#!/bin/sh\n')
+
+    def test_helper_without_migrate_data_refused(self):
+        self.assert_refused(b'#!/bin/sh\nother() { :; }\n')
+
+    def test_truncated_helper_refused(self):
+        real = (Path(__file__).resolve().parents[2] / self.HELPER).read_bytes()
+        cut = real.index(b'new=/data/enginex\n') + len(b'new=/data/enginex\nif [')
+        self.assert_refused(real[:cut])
+
+    def _reflowed(self, old, new):
+        real = (Path(__file__).resolve().parents[2] / self.HELPER).read_text()
+        self.assertIn(old, real)
+        return real.replace(old, new, 1).encode()
+
+    def assert_built(self, data, env=None):
+        r, out = self.build(data, env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(any(out.iterdir()))
+
+    def test_brace_on_next_line_helper_accepted(self):
+        self.assert_built(self._reflowed('migrate_data() {', 'migrate_data()\n{'))
+
+    def test_space_before_parens_helper_accepted(self):
+        self.assert_built(self._reflowed('migrate_data() {', 'migrate_data ()\n  {'))
+
+    # `function migrate_data {` is not POSIX. The deck's /bin/sh is BusyBox ash 1.36 (checked on the official 5.4.0 rootfs of
+    # SC5000, SC LIVE 4, SYSTEM ONE and PRIME 4 PLUS) and takes it; dash, the build hosts' sh, does not. So the validator must
+    # follow the shell it runs, and the deck-side claim is tested with a busybox ash.
+    FUNCTION_KEYWORD = ('migrate_data() {', 'function migrate_data {')
+
+    @staticmethod
+    def _accepts_function_keyword(*shell):
+        r = subprocess.run([*shell, '-n'], input=b'function f {\n :\n}\n', capture_output=True)
+        return r.returncode == 0
+
+    def test_function_keyword_helper_follows_the_validating_shell(self):
+        data = self._reflowed(*self.FUNCTION_KEYWORD)
+        if self._accepts_function_keyword(*shlex.split(os.environ.get('ENGINEX_MIGRATION_SHELL') or 'sh')):
+            self.assert_built(data)
+        else:
+            self.assert_refused(data)  # dash on the build hosts: refused loudly, never shipped unparsed
+
+    def test_function_keyword_helper_accepted_by_the_decks_busybox_ash(self):
+        busybox = os.environ.get('DECK_BUSYBOX') or shutil.which('busybox')
+        if not busybox or not self._accepts_function_keyword(busybox, 'ash'):
+            self.skipTest("needs a busybox ash that takes the function keyword (set DECK_BUSYBOX to the deck's busybox)")
+        self.assert_built(self._reflowed(*self.FUNCTION_KEYWORD), {'ENGINEX_MIGRATION_SHELL': f'{busybox} ash'})
+
+    def test_command_group_named_migrate_data_is_not_a_definition(self):
+        self.assert_refused(b'#!/bin/sh\nmigrate_data\n{ :; }\n')
+
+    def test_commented_out_definition_refused(self):
+        self.assert_refused(b'#!/bin/sh\n# migrate_data() {\n:\n')
+
+    def test_real_helper_is_the_positive_control(self):
+        real = (Path(__file__).resolve().parents[2] / self.HELPER).read_bytes()
+        r, out = self.build(real)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        paths = json.loads(r.stdout)
+        with tarfile.open(out.parent / paths['bundle']) as t:
+            for name in ('install.sh', 'boot-activate.sh', 'uninstall.sh'):
+                body = t.extractfile(next(m for m in t.getmembers() if m.name.endswith('/' + name))).read()
+                self.assertIn(b'migrate_data() {', body, name)
+
 
 if __name__ == '__main__':
     unittest.main()

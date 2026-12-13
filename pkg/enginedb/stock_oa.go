@@ -35,8 +35,10 @@ type StockOverwrittenRow struct {
 // stock Engine analysis (or an aborted empty-cue load stub) wrote over, with zero DJ-made
 // cues, loops, main-cue moves, beatgrid edits, or beatgrid lock.
 //
-// It fails closed (returns false) on any DJ edit, any EngineX rekordbox-converted beatgrid
-// (whose markers have beats_until_next == 1), or any unknown/corrupt blob.
+// It fails closed (returns false) on any DJ edit, any EngineX per-beat rekordbox-converted
+// beatgrid (whose markers have beats_until_next == 1), or any unknown/corrupt blob.
+// Constant-BPM PQT2 tracks compressed to 2 anchors by EncodePerformance share the 2-marker
+// shape, so production callers must gate with IsRepairableStockOverwritten (provenance check).
 func IsStockOverwrittenPerformance(row StockOverwrittenRow) bool {
 	if row.BeatGridLocked {
 		return false
@@ -110,7 +112,10 @@ func stockOABeat0Sample(beats []byte) (float64, bool) {
 	// Stock Engine OfflineAnalyzer always emits exactly 2 constant-BPM markers:
 	// marker 0 at beat <= 0 (typically -4, bounded to [-64, 0]) with beats_until_next == b1 - b0 > 1,
 	// and marker 1 at track end (beat > 0) with beats_until_next == 0.
-	// EngineX EncodePerformance always emits beat >= 0 and beats_until_next == 1 per marker.
+	// EngineX EncodePerformance emits beats_until_next == 1 per marker on PQTZ/dynamic grids,
+	// while constant-BPM PQT2 grids compress to 2 anchors (b0 >= 0, next0 == b1 - b0); those
+	// converted rows are excluded from repair by StockRepairProvenanceAllowed (PerfApplied /
+	// Written / HasBuiltANLZ / InFilledJournal).
 	if len(def) != 8+2*24 || big.Uint64(def[:8]) != 2 {
 		return 0, false
 	}

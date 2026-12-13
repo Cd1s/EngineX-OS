@@ -1628,6 +1628,9 @@ func TestNativeTransferSurvivesDisplayErrors(t *testing.T) {
 }
 
 func TestSigpipeStdoutSubprocess(t *testing.T) {
+	// buildBundle requires Python and root. A skip inside the child would
+	// print to its already broken stdout before run installs its SIGPIPE policy.
+	need(t, "python3")
 	if os.Getenv("TEST_SIGPIPE_CHILD") == "1" {
 		fb := newFastboot(t, "JC11S", true)
 		b := buildBundle(t, "PRIME4PLUS", "5.3.0.2")

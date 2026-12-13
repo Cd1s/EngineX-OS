@@ -95,7 +95,7 @@ setup_sys_fixture() {
     mkdir -p "$TMP/sys/devices/virtual/workqueue"
     printf '6\n' > "$TMP/sys/devices/virtual/workqueue/cpumask"
     mkdir -p "$TMP/proc/sys/vm" "$TMP/proc/sys/fs" "$TMP/proc/irq/42"
-    for knob in vm/swappiness vm/vfs_cache_pressure vm/dirty_background_ratio vm/dirty_ratio fs/file-max; do
+    for knob in vm/swappiness vm/vfs_cache_pressure vm/dirty_background_bytes vm/dirty_bytes vm/dirty_expire_centisecs fs/file-max; do
         printf '0\n' > "$TMP/proc/sys/$knob"
     done
     printf '1\n' > "$TMP/proc/irq/42/smp_affinity"

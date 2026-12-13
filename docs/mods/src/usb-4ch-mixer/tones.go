@@ -158,6 +158,62 @@ func (g *ToneGen) FillRight4(mode string, dst []float32, frames int) string {
 	return activeLabel
 }
 
+// FillLeft4 fills a 4-channel interleaved float32 buffer ([LeftA L/R, LeftB L/R])
+// with Left-deck test tones (440.00 Hz on Left A, 659.25 Hz on Left B).
+func (g *ToneGen) FillLeft4(mode string, dst []float32, frames int) string {
+	for i := 0; i < frames*4; i++ {
+		dst[i] = 0
+	}
+	if mode == "off" || frames <= 0 {
+		return "off"
+	}
+	var mask [2]bool
+	activeLabel := mode
+	switch mode {
+	case "all":
+		mask = [2]bool{true, true}
+	case "ch1", "ch2":
+		mask[0] = true
+		activeLabel = "ch1"
+	case "ch3", "ch4":
+		mask[1] = true
+		activeLabel = "ch3"
+	case "cycle":
+		idx := int((g.cycleFrame / (SampleRate * 2)) % 2)
+		mask[idx] = true
+		if idx == 0 {
+			activeLabel = "ch1"
+		} else {
+			activeLabel = "ch3"
+		}
+		g.cycleFrame += uint64(frames)
+	default:
+		return "off"
+	}
+	const twoPi = 2.0 * math.Pi
+	freqs := [2]float64{FreqLeftA, FreqLeftB}
+	for pair := 0; pair < 2; pair++ {
+		if !mask[pair] {
+			continue
+		}
+		inc := twoPi * freqs[pair] / SampleRate
+		ph := g.phase[pair*2]
+		baseCh := pair * 2
+		for f := 0; f < frames; f++ {
+			v := float32(math.Sin(ph) * ToneAmplitude)
+			idx := f*4 + baseCh
+			dst[idx] = v
+			dst[idx+1] = v
+			ph += inc
+			if ph >= twoPi {
+				ph -= twoPi
+			}
+		}
+		g.phase[pair*2] = ph
+	}
+	return activeLabel
+}
+
 // Float32ToS24_3LE packs float32 samples in [-1, 1] into packed 24-bit signed little-endian PCM (3 bytes/sample).
 func Float32ToS24_3LE(src []float32, dst []byte) {
 	n := len(src)

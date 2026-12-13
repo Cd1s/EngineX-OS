@@ -355,3 +355,148 @@ func TestBeatportPlaylistsFallsBackToChartsOnlyWhenEmpty(t *testing.T) {
 		t.Fatalf("lists = %+v, want [Chart] Top 10", lists)
 	}
 }
+
+// #451: an in-flight Beatport token refresh on slow/offline boot must never hold
+// b.mu and stall Ready(), Token(), SetToken(), or Forget(); nor may a stale
+// refresh overwrite a newer login saved via SetToken().
+func TestBeatportRefreshDoesNotBlockReadyTokenOrSetToken(t *testing.T) {
+	refreshStarted := make(chan struct{})
+	releaseRefresh := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth/o/token/":
+			close(refreshStarted)
+			<-releaseRefresh
+			json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "stale-refreshed",
+				"refresh_token": "stale-refresh-tok",
+				"expires_in":    3600,
+			})
+		case "/my/playlists/", "/catalog/my/playlists/", "/catalog/charts/":
+			json.NewEncoder(w).Encode(map[string]any{"results": []any{map[string]any{"id": 1, "name": "Warmup"}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	b := &Beatport{
+		BaseURL: srv.URL,
+		HTTP:    srv.Client(),
+		Path:    filepath.Join(t.TempDir(), "beatport.json"),
+	}
+	if err := b.SetToken(BeatportToken{
+		Access:  "expired-access",
+		Refresh: "old-refresh",
+		Expiry:  time.Now().Add(-time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := b.Playlists(context.Background())
+		done <- err
+	}()
+
+	select {
+	case <-refreshStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("refresh did not start")
+	}
+
+	// Ready(), Token(), and SetToken() must NOT block while refresh is in flight.
+	nonBlocking := make(chan struct{})
+	go func() {
+		defer close(nonBlocking)
+		if !b.Ready() {
+			t.Errorf("Ready() = false during in-flight refresh")
+		}
+		if got := b.Token().Access; got != "expired-access" {
+			t.Errorf("Token().Access = %q, want expired-access", got)
+		}
+		if err := b.SetToken(BeatportToken{
+			Access:  "fresh-login-token",
+			Refresh: "fresh-refresh",
+			Expiry:  time.Now().Add(time.Hour),
+		}); err != nil {
+			t.Errorf("SetToken failed: %v", err)
+		}
+	}()
+
+	select {
+	case <-nonBlocking:
+	case <-time.After(2 * time.Second):
+		close(releaseRefresh)
+		<-done
+		t.Fatal("Ready()/Token()/SetToken() blocked while Beatport token refresh was in flight (#451)")
+	}
+
+	close(releaseRefresh)
+	if err := <-done; err != nil {
+		t.Fatalf("Playlists returned unexpected error: %v", err)
+	}
+	// Stale refresh must NOT clobber the newer SetToken() login.
+	if got := b.Token().Access; got != "fresh-login-token" {
+		t.Fatalf("stale refresh overwrote newer SetToken login: got %q, want fresh-login-token", got)
+	}
+}
+
+// #451 P3: a 400/401 failure on an in-flight stale refresh must not mask a newer
+// token installed concurrently via SetToken().
+func TestBeatportRefresh401DoesNotMaskConcurrentSetToken(t *testing.T) {
+	refreshStarted := make(chan struct{})
+	releaseRefresh := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth/o/token/":
+			close(refreshStarted)
+			<-releaseRefresh
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/my/playlists/", "/catalog/my/playlists/", "/catalog/charts/":
+			if r.Header.Get("Authorization") != "Bearer fresh-after-401" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{"results": []any{map[string]any{"id": 1, "name": "Recovered"}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	b := &Beatport{
+		BaseURL: srv.URL,
+		HTTP:    srv.Client(),
+		Path:    filepath.Join(t.TempDir(), "beatport.json"),
+	}
+	if err := b.SetToken(BeatportToken{
+		Access:  "expired-access",
+		Refresh: "revoked-refresh",
+		Expiry:  time.Now().Add(-time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := b.Playlists(context.Background())
+		done <- err
+	}()
+	select {
+	case <-refreshStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("refresh did not start")
+	}
+	if err := b.SetToken(BeatportToken{
+		Access:  "fresh-after-401",
+		Refresh: "fresh-refresh",
+		Expiry:  time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	close(releaseRefresh)
+	if err := <-done; err != nil {
+		t.Fatalf("expected Playlists to use concurrent fresh SetToken instead of stale 401: %v", err)
+	}
+}

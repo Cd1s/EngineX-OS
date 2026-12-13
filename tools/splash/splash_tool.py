@@ -18,6 +18,7 @@ the engine icon, "engine" lettering, version digits and panel framebuffer
 orientation are derived directly from it rather than redrawn or listed by model.
 """
 import argparse
+import hashlib
 import math
 import os
 import struct
@@ -216,8 +217,38 @@ def blit(canvas, img, box, dx, dy=0):
         canvas[d:d + (x1 - x0) * 4] = px[s:s + (x1 - x0) * 4]
 
 
-# stock 5.3.0 splash, bottom-right "5.3.0": glyph column spans, rows 700-800, 8 px gaps
-VERSION_GLYPHS = {"5": (1122, 1151), ".": (1158, 1166), "3": (1174, 1204), "0": (1228, 1258)}
+# Stock splash, bottom-right version text (5.3.0 and 5.4.0 art), rows 700-800, 8 px gaps.
+# A stock slot may be copied only if its pixels are the expected glyph: each entry is
+# (first column, end column, digest of the slot's RGB pixels as shipped in the official art).
+# The 5, "." and 0 slots are pixel-identical in the 5.3.0 and 5.4.0 art (both panel
+# orientations); the third slot holds a 3 in 5.3.0 but a 4 in 5.4.0, so the digit there is
+# only reused when it really is the 3 (5.4.0.4 shipped "5.4.0.3" art that printed "5.4.0.4").
+STOCK_GLYPHS = {
+    "5": (1122, 1151, "7b2a282e74c29b80"),
+    ".": (1158, 1166, "05d94175a30a577e"),
+    "3": (1174, 1204, "00998baf7b35a4ca"),
+    "0": (1228, 1258, "923e055ddd2255bd"),
+}
+VERSION_GLYPHS = {c: (a, b) for c, (a, b, _) in STOCK_GLYPHS.items()}
+GLYPH_ROWS = (700, 800)
+
+
+def slot_digest(stock, a, b):
+    sw, _, px = stock
+    y0, y1 = GLYPH_ROWS
+    h = hashlib.sha256()
+    for y in range(y0, y1):
+        row = px[(y * sw + a) * 4:(y * sw + b) * 4]
+        h.update(bytes(v for i, v in enumerate(row) if i & 3 != 3))
+    return h.hexdigest()[:16]
+
+
+def stock_slot(stock, c, glyphs=None):
+    """(a, b) of the stock slot holding exactly the character c in this stock art, else None."""
+    a, b, want = (glyphs or STOCK_GLYPHS)[c]
+    return (a, b) if slot_digest(stock, a, b) == want else None
+
+
 # Straight-stroke digits the stock art lacks, drawn to the stock metrics: 30 px wide,
 # rows 727-774, ~6 px strokes, grey 126 (5.3.0.4 shipped "5.3.0.3" for want of a "4").
 DIGIT_W, DIGIT_TOP, DIGIT_BOT, DIGIT_GREY = 30, 727, 775, 126
@@ -241,8 +272,29 @@ def _digit_two():
     return polys
 
 
+def _arc(cx, cy, rx, ry, t, a0, a1, steps=10):
+    """Convex quads along an elliptical stroke of thickness t, angles in degrees (y down)."""
+    polys, a0, a1 = [], math.radians(a0), math.radians(a1)
+    for i in range(steps):
+        t0 = a0 + (a1 - a0) * i / steps
+        t1 = a0 + (a1 - a0) * (i + 1) / steps
+        polys.append([(cx + rx * math.cos(t0), cy - ry * math.sin(t0)),
+                      (cx + rx * math.cos(t1), cy - ry * math.sin(t1)),
+                      (cx + (rx - t) * math.cos(t1), cy - (ry - t) * math.sin(t1)),
+                      (cx + (rx - t) * math.cos(t0), cy - (ry - t) * math.sin(t0))])
+    return polys
+
+
+def _digit_three():
+    """Sans-serif '3' for DIGIT_W=30, rows 727-775, ~6 px stroke: two stacked bowls."""
+    return (_arc(14.5, 739.0, 14.5, 12.0, 6.0, 158, -90)
+            + _arc(14.5, 760.5, 15.5, 14.5, 6.0, 90, -158)
+            + [[(8.0, 748.0), (16.0, 748.0), (16.0, 754.0), (8.0, 754.0)]])
+
+
 DRAWN_GLYPHS = {
     "2": _digit_two(),
+    "3": _digit_three(),
     "4": [[(18, 727), (24, 727), (24, 775), (18, 775)],             # stem
           [(0, 759), (30, 759), (30, 765), (0, 765)],               # bar
           [(18, 727), (24, 727), (6.5, 759), (0, 759)]],            # diagonal
@@ -253,9 +305,9 @@ DRAWN_GLYPHS = {
 }
 
 
-def render_splash(stock, version):
+def render_splash(stock, version, glyphs=None):
     """Stock layout and pixels: headphone icon + "engine", then a flat white x in
-    place of "dj", centred; version drawn with the stock version digits."""
+    place of "dj", centred; version from verified stock digit slots or drawn glyphs."""
     canvas = bytearray([0x0a, 0x0a, 0x0a, 255] * (W * H))
     # stock geometry: icon 173-287, "engine" 354-914, x-height 366-426, stems 18.5 px,
     # word space 41 px before "dj" at 955.
@@ -272,17 +324,22 @@ def render_splash(stock, version):
     polygon(canvas, [(x0 + xw - th, top), (x0 + xw, top), (x0 + th, bot), (x0, bot)], 255)
 
     if version:
-        # shortcut: only the glyphs the stock "5.3.0" has; other digits need another stock source
-        bad = set(version) - set(VERSION_GLYPHS) - set(DRAWN_GLYPHS)
-        if bad:
-            raise ValueError(f"version glyphs not in stock art: {sorted(bad)}")
-        adv = lambda c: VERSION_GLYPHS[c][1] - VERSION_GLYPHS[c][0] if c in VERSION_GLYPHS else DIGIT_W
+        # Each character comes from a verified stock slot, else a drawn glyph, else an error.
+        glyphs, slots = glyphs or STOCK_GLYPHS, {}
+        for c in dict.fromkeys(version):
+            slots[c] = stock_slot(stock, c, glyphs) if c in glyphs else None
+            if slots[c] is None and c not in DRAWN_GLYPHS:
+                why = ("the stock art has no such glyph" if c not in glyphs else
+                       "the stock slot does not hold it (a different official splash?)")
+                raise ValueError(f"cannot render version character {c!r}: {why}; "
+                                 "draw it in DRAWN_GLYPHS or use matching stock art")
+        adv = lambda c: slots[c][1] - slots[c][0] if slots[c] else DIGIT_W
         width = sum(adv(c) for c in version) + 8 * (len(version) - 1)
         pen = 1258 - width
         for c in version:
-            if c in VERSION_GLYPHS:
-                a, b = VERSION_GLYPHS[c]
-                blit(canvas, stock, (a, 700, b, 800), pen - a)
+            if slots[c]:
+                a, b = slots[c]
+                blit(canvas, stock, (a, GLYPH_ROWS[0], b, GLYPH_ROWS[1]), pen - a)
             else:
                 for poly in DRAWN_GLYPHS[c]:
                     polygon(canvas, [(pen + x, y) for x, y in poly], DIGIT_GREY)
@@ -323,7 +380,10 @@ def main(argv=None):
         w, h, px, rot180 = load_stock(args.stock)
         if (w, h) != (W, H):
             ap.error(f"--stock must be {W}x{H}")
-        canvas = PRESETS[args.preset]((w, h, px), args.version)
+        try:
+            canvas = PRESETS[args.preset]((w, h, px), args.version)
+        except ValueError as e:
+            sys.exit(f"splash_tool: {e}")
         for p in args.png:
             write_png(p, W, H, canvas)
         if args.bin:

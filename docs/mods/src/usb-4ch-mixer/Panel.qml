@@ -6,7 +6,24 @@ Rectangle {
     id: root
     width: 1024; height: 640; color: "#0f1722"
     property var state: ({})
-    property string message: "Connect DJM-450 rear USB-B (Mode 102) to Left SC5000 USB-A, then enable."
+    property string message: "Auto mode: plug DJM-450 rear USB-B (Mode 102) into either SC5000 USB-A, then enable."
+
+    function effectiveRole() {
+        if (!root.state) return "auto"
+        var ar = root.state.activeRole || ""
+        if (ar && ar !== "standby") return ar
+        return root.state.role || "auto"
+    }
+
+    function isHosting() {
+        var r = effectiveRole()
+        return r === "left-host" || r === "right-host"
+    }
+
+    function isSending() {
+        var r = effectiveRole()
+        return r === "left-sender" || r === "right-sender"
+    }
 
     function request(body) {
         var xhr = new XMLHttpRequest()
@@ -20,16 +37,18 @@ Rectangle {
             }
             var val = JSON.parse(xhr.responseText)
             root.state = val
+            var ar = (val.activeRole && val.activeRole !== "standby") ? val.activeRole : (val.role || "auto")
             if (val.error) {
                 root.message = "NOTICE: " + val.error
             } else if (val.testTone && val.testTone !== "off") {
                 root.message = "TEST TONE ACTIVE (" + val.testTone.toUpperCase() + " → " + (val.activeToneChannel || val.testTone).toUpperCase() + ") · 8ch 48 kHz S24_3LE"
-            } else if (val.running && val.role === "left-host") {
-                root.message = "LIVE · " + ((val.mixer && val.mixer.name) ? val.mixer.name : "DJM-450") + " · 8ch 48 kHz S24_3LE · Left A/B + Right (" + (val.rightSource || "off") + ")"
-            } else if (val.running && val.role === "right-sender") {
-                root.message = "SENDING RIGHT A+B (4ch 48 kHz S24_3LE) → " + ((val.rightInput && val.rightInput.peerAddr) ? val.rightInput.peerAddr : "discovering Left Host...")
+            } else if (val.running && (ar === "left-host" || ar === "right-host")) {
+                root.message = "LIVE (" + ar.toUpperCase() + ") · " + ((val.mixer && val.mixer.name) ? val.mixer.name : "DJM-450") + " · 8ch 48 kHz S24_3LE · Peer (" + (val.rightSource || "off") + ")"
+            } else if (val.running && (ar === "left-sender" || ar === "right-sender")) {
+                var sideLabel = (ar === "left-sender") ? "LEFT A+B" : "RIGHT A+B"
+                root.message = "SENDING " + sideLabel + " (4ch 48 kHz S24_3LE) → " + ((val.rightInput && val.rightInput.peerAddr) ? val.rightInput.peerAddr : "discovering Host...")
             } else {
-                root.message = "Standby · DJM-450 Mode 102 (hold BEAT> + TAP + SEND/RETURN 1.5s) · Order: CH1 Left A · CH2 Right A · CH3 Left B (AUX) · CH4 Right B (MIC)"
+                root.message = "Standby (" + (val.deckSide || "left") + ") · DJM-450 Mode 102 (hold BEAT> + TAP + SEND/RETURN 1.5s) · Order: CH1 Left A · CH2 Right A · CH3 Left B (AUX) · CH4 Right B (MIC)"
             }
         }
         xhr.send(body ? JSON.stringify(body) : "")
@@ -131,18 +150,34 @@ Rectangle {
                 Layout.fillWidth: true; Layout.preferredHeight: 92; radius: 6; color: "#15202e"; border.color: "#243447"
                 ColumnLayout {
                     anchors.fill: parent; anchors.margins: 10; spacing: 6
-                    Label { text: "DECK ROLE"; color: "#8ba3be"; font.pixelSize: 11; font.bold: true }
+                    Label {
+                        text: "DECK ROLE" + ((root.state && root.state.deckSide) ? (" (THIS DECK: " + root.state.deckSide.toUpperCase() + " · ACTIVE: " + root.effectiveRole().toUpperCase() + ")") : "")
+                        color: "#8ba3be"; font.pixelSize: 11; font.bold: true
+                    }
                     RowLayout {
-                        spacing: 8
+                        spacing: 6
                         Button {
-                            text: "Left Host (→ DJM-450 USB-B)"
-                            highlighted: !root.state || root.state.role !== "right-sender"
+                            text: "Auto (Plug Either)"
+                            highlighted: !root.state || !root.state.role || root.state.role === "auto"
+                            onClicked: root.request({ action: "set_role", role: "auto" })
+                        }
+                        Button {
+                            text: "Left Host"
+                            highlighted: !!(root.state && root.state.role === "left-host")
                             onClicked: root.request({ action: "set_role", role: "left-host" })
                         }
                         Button {
-                            text: "Right Deck Sender (Layer A+B)"
-                            highlighted: !!(root.state && root.state.role === "right-sender")
-                            onClicked: root.request({ action: "set_role", role: "right-sender" })
+                            text: "Right Host"
+                            highlighted: !!(root.state && root.state.role === "right-host")
+                            onClicked: root.request({ action: "set_role", role: "right-host" })
+                        }
+                        Button {
+                            text: "Peer Sender"
+                            highlighted: !!(root.state && (root.state.role === "right-sender" || root.state.role === "left-sender"))
+                            onClicked: {
+                                var sr = (root.state && root.state.deckSide === "left") ? "left-sender" : "right-sender"
+                                root.request({ action: "set_role", role: sr })
+                            }
                         }
                     }
                 }
@@ -150,10 +185,13 @@ Rectangle {
 
             Rectangle {
                 Layout.fillWidth: true; Layout.preferredHeight: 92; radius: 6; color: "#15202e"; border.color: "#243447"
-                visible: !root.state || root.state.role !== "right-sender"
+                visible: !root.isSending()
                 ColumnLayout {
                     anchors.fill: parent; anchors.margins: 10; spacing: 6
-                    Label { text: "RIGHT DECK SOURCE (CH2 + CH4)"; color: "#8ba3be"; font.pixelSize: 11; font.bold: true }
+                    Label {
+                        text: (root.effectiveRole() === "right-host") ? "LEFT DECK SOURCE (CH1 + CH3)" : "PEER DECK SOURCE (CH2 + CH4 / CH1 + CH3)"
+                        color: "#8ba3be"; font.pixelSize: 11; font.bold: true
+                    }
                     RowLayout {
                         spacing: 8
                         Button {
@@ -177,7 +215,7 @@ Rectangle {
 
             Rectangle {
                 Layout.fillWidth: true; Layout.preferredHeight: 92; radius: 6; color: "#15202e"; border.color: "#243447"
-                visible: !!(root.state && root.state.role === "right-sender")
+                visible: root.isSending()
                 ColumnLayout {
                     anchors.fill: parent; anchors.margins: 10; spacing: 6
                     Label { text: "LINK TRANSPORT (ETHERNET <1ms vs WI-FI)"; color: "#8ba3be"; font.pixelSize: 11; font.bold: true }
@@ -360,7 +398,7 @@ Rectangle {
                 Label {
                     text: "USB Mixer: " + ((root.state && root.state.mixer && root.state.mixer.connected)
                         ? (root.state.mixer.name + " [" + root.state.mixer.usbId + "] · " + root.state.mixer.periodFrames + "/" + root.state.mixer.bufferFrames + "f · xruns=" + root.state.mixer.xruns)
-                        : "Not connected (plug DJM-450 rear USB-B into USB-A)")
+                        : "Not connected (plug DJM-450 rear USB-B into either deck USB-A)")
                     color: "#b8cae0"; font.pixelSize: 12; elide: Text.ElideRight; Layout.fillWidth: true
                 }
                 Label {
@@ -370,14 +408,14 @@ Rectangle {
                     color: "#b8cae0"; font.pixelSize: 12; elide: Text.ElideRight; Layout.fillWidth: true
                 }
                 Label {
-                    text: "Right Deck Link: " + ((root.state && root.state.rightInput && root.state.rightInput.connected)
+                    text: "Peer Link: " + ((root.state && root.state.rightInput && root.state.rightInput.connected)
                         ? (((root.state.rightInput.transport || root.state.rightInput.mode) + " · ") + (root.state.rightInput.captureName || root.state.rightInput.peerAddr || "active") + " · " + (root.state.rightInput.latencyMs ? (root.state.rightInput.latencyMs + " ms · ") : "") + "buf=" + root.state.rightInput.bufferFrames + "/" + (root.state.rightInput.targetFrames || 288) + "f · drift=" + root.state.rightInput.driftPpm + " ppm")
                         : "Idle / waiting")
                     color: "#b8cae0"; font.pixelSize: 12; elide: Text.ElideRight; Layout.fillWidth: true
                 }
                 Label {
                     text: "Frames Out: " + ((root.state && root.state.mixer) ? root.state.mixer.framesWritten : 0) +
-                          " · Right Pkts: " + ((root.state && root.state.rightInput) ? (root.state.rightInput.packetsRx || root.state.rightInput.packetsTx || 0) : 0) +
+                          " · Peer Pkts: " + ((root.state && root.state.rightInput) ? (root.state.rightInput.packetsRx || root.state.rightInput.packetsTx || 0) : 0) +
                           " · Lost: " + ((root.state && root.state.rightInput) ? root.state.rightInput.seqLost : 0)
                     color: "#b8cae0"; font.pixelSize: 12; elide: Text.ElideRight; Layout.fillWidth: true
                 }

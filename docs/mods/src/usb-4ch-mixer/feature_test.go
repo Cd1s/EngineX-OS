@@ -1,8 +1,10 @@
 package usb4ch
 
 import (
+	"errors"
 	"math"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -297,6 +299,20 @@ func TestFeatureActionsAndPersistence(t *testing.T) {
 	}
 
 	// Valid settings persist cleanly across reload.
+	for _, role := range []string{RoleAuto, RoleLeftHost, RoleRightHost, RoleLeftSender, RoleRightSender} {
+		if _, err := f.Action(map[string]any{"action": "set_role", "role": role}); err != nil {
+			t.Fatalf("set_role %s: %v", role, err)
+		}
+		fReload, err := newMixerMod(modkit.Env{State: dir, ModDir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fReload.role != role {
+			fReload.Close()
+			t.Fatalf("persisted role = %q, want %q", fReload.role, role)
+		}
+		fReload.Close()
+	}
 	if _, err := f.Action(map[string]any{"action": "set_role", "role": RoleRightSender}); err != nil {
 		t.Fatal(err)
 	}
@@ -318,4 +334,167 @@ func TestFeatureActionsAndPersistence(t *testing.T) {
 	if f2.role != RoleRightSender || f2.rightSource != RightSourceUSBCapture || f2.linkMode != LinkModeEthernet || f2.peerHost != "192.168.1.108" {
 		t.Fatalf("persisted config mismatch: role=%s right=%s link=%s peer=%s", f2.role, f2.rightSource, f2.linkMode, f2.peerHost)
 	}
+}
+
+func TestParseDeckSide(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"13", "left"},
+		{"31", "left"},
+		{"1", "left"},
+		{"3", "left"},
+		{"left", "left"},
+		{"", "left"},
+		{"24", "right"},
+		{"42", "right"},
+		{"2", "right"},
+		{"4", "right"},
+		{"right", "right"},
+		{"right-host", "right"},
+		{"right-sender", "right"},
+	}
+	for _, tc := range cases {
+		if got := parseDeckSide(tc.in); got != tc.want {
+			t.Fatalf("parseDeckSide(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestMixHost8PreservesPhysicalChannelOrder(t *testing.T) {
+	// Left audio: A=[0.1, 0.2], B=[0.5, 0.6]; Right audio: A=[0.3, 0.4], B=[0.7, 0.8].
+	// Regardless of which side hosts the DJM-450 over USB, CH1..CH4 must stay:
+	// [LeftA_L, LeftA_R, RightA_L, RightA_R, LeftB_L, LeftB_R, RightB_L, RightB_R].
+	leftAudio := []float32{0.1, 0.2, 0.5, 0.6}
+	rightAudio := []float32{0.3, 0.4, 0.7, 0.8}
+	want := []float32{0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8}
+
+	gotLeftHost := make([]float32, 8)
+	mixHost8("left", leftAudio, rightAudio, gotLeftHost, 1)
+	for i := range want {
+		if gotLeftHost[i] != want[i] {
+			t.Fatalf("left-host slot %d = %v, want %v", i, gotLeftHost[i], want[i])
+		}
+	}
+
+	gotRightHost := make([]float32, 8)
+	mixHost8("right", rightAudio, leftAudio, gotRightHost, 1)
+	for i := range want {
+		if gotRightHost[i] != want[i] {
+			t.Fatalf("right-host slot %d = %v, want %v", i, gotRightHost[i], want[i])
+		}
+	}
+}
+
+func TestFillLeft4VerificationTones(t *testing.T) {
+	var gen ToneGen
+	const frames = 4800
+	buf := make([]float32, frames*4)
+	label := gen.FillLeft4("all", buf, frames)
+	if label != "all" {
+		t.Fatalf("label = %q, want all", label)
+	}
+	freqs := [2]float64{FreqLeftA, FreqLeftB}
+	for pair := 0; pair < 2; pair++ {
+		bestIdx := -1
+		bestMag := 0.0
+		for fIdx, freq := range freqs {
+			var re, im float64
+			for n := 0; n < frames; n++ {
+				s := float64(buf[n*4+pair*2])
+				if buf[n*4+pair*2] != buf[n*4+pair*2+1] {
+					t.Fatalf("pair %d frame %d L/R mismatch", pair, n)
+				}
+				ang := 2.0 * math.Pi * freq * float64(n) / SampleRate
+				re += s * math.Cos(ang)
+				im -= s * math.Sin(ang)
+			}
+			mag := math.Hypot(re, im) / float64(frames)
+			if mag > bestMag {
+				bestMag = mag
+				bestIdx = fIdx
+			}
+		}
+		if bestIdx != pair {
+			t.Fatalf("pair %d dominant freq index = %d, want %d", pair, bestIdx, pair)
+		}
+	}
+}
+
+func TestAutoRoleDetectsPlugAndUnplugOnRightAndLeft(t *testing.T) {
+	dir := t.TempDir()
+	f, err := newMixerMod(modkit.Env{State: dir, ModDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	var plugged atomic.Bool
+	var side atomic.Value
+	side.Store("right")
+
+	f.autoProbeInterval = 15 * time.Millisecond
+	f.clockPollFunc = func() *engineClockDeck { return nil }
+	f.readDeckSide = func() string {
+		s, _ := side.Load().(string)
+		return s
+	}
+	f.discoverDevices = func() []PCMDevice {
+		if !plugged.Load() {
+			return nil
+		}
+		return []PCMDevice{{
+			Card: 3, ID: "DJM450", Name: "DJM-450", USBID: "2b73:0013",
+			Device: "hw:3,0", HasPlayback: true, PlayChans: 8, IsDJM450: true,
+		}}
+	}
+	f.openPlaybackFunc = func(card, dev, channels, rate, format, wantPeriod, wantPeriods int) (*PCMStream, error) {
+		return nil, errors.New("fake pcm unavailable")
+	}
+
+	// Avoid binding real UDP receiver ports during test by keeping rightSource = off.
+	if _, err := f.Action(map[string]any{"action": "set_right_source", "rightSource": RightSourceOff}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Action(map[string]any{"action": "set_role", "role": RoleAuto}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Action(map[string]any{"action": "enable"}); err != nil {
+		t.Fatal(err)
+	}
+
+	waitRole := func(want string) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			stAny, err := f.Status()
+			if err != nil {
+				t.Fatal(err)
+			}
+			st := stAny.(object)
+			if st["activeRole"] == want {
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		stAny, _ := f.Status()
+		t.Fatalf("timed out waiting for activeRole=%q; status=%+v", want, stAny)
+	}
+
+	// 1. Unplugged on right deck -> acts as right-sender.
+	waitRole(RoleRightSender)
+
+	// 2. DJM-450 plugged into right deck -> switches automatically to right-host.
+	plugged.Store(true)
+	waitRole(RoleRightHost)
+
+	// 3. DJM-450 unplugged -> switches back to right-sender.
+	plugged.Store(false)
+	waitRole(RoleRightSender)
+
+	// 4. On left deck when DJM-450 is plugged -> becomes left-host.
+	side.Store("left")
+	plugged.Store(true)
+	waitRole(RoleLeftHost)
 }

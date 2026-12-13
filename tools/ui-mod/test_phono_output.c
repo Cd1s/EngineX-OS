@@ -1341,6 +1341,10 @@ static void test_jp07_card2_dac_binding(void)
 
 int main(void)
 {
+    /* The DAC check reads /sys/class/sound/card<N>/id. Point it at a directory that does not exist, so "hw:0" takes
+     * the "no sysfs card entry" path and the tests do not depend on the build host's own sound cards (a host with
+     * snd-aloop has card 0 "Loopback", which the check rightly rejects). The sysfs test below sets its own root. */
+    alsa_sysfs_sound_root = "/tmp/enginex-test-no-sysfs-sound-phono";
     assert(sc_phono_parse_mode("line") == SC_PHONO_LINE);
     assert(sc_phono_parse_mode("2mv\n") == SC_PHONO_2MV);
     assert(sc_phono_parse_mode("5mV") == SC_PHONO_5MV);

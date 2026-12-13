@@ -26,7 +26,58 @@ decompress() {
 # Keyed on full archive SHA-256 (never mtime or partial byte slices), so rebuilt
 # or patched archives of any size are always verified; a hand-deployed binary keeps running
 # until the archive's own content changes.
-ID=$(sha256sum < "$ARCHIVE" | cut -d' ' -f1)
+#
+# Within one boot the full SHA-256 is computed once, not once per service: stream-sync, rb-bridge,
+# deemixd and engine-guardian all start here at the same moment, and each used to hash the whole
+# 8 MiB archive. The first caller hashes under a lock and leaves "<identity> <sha256>" in tmpfs
+# (/run/enginex, empty at every boot); the others wait for the lock and read it. The identity is
+# device:inode:size:mtime:ctime (nanoseconds) of the archive on the read-only rootfs, taken before and after the hash and
+# cached only when both agree, so a different archive can never be given the old digest. Nothing on /data
+# is trusted; without a writable tmpfs, or under any ENGINEX_SUITE_* test override (unless
+# ENGINEX_SUITE_VERIFY_DIR names one), every caller hashes as before.
+if [ -n "${ENGINEX_SUITE_VERIFY_DIR+x}" ]; then
+    VERIFY_DIR=$ENGINEX_SUITE_VERIFY_DIR
+elif [ -z "${ENGINEX_SUITE_SHARE:-}" ] && [ -z "${ENGINEX_SUITE_DIR:-}" ] && [ -z "${ENGINEX_SUITE_RAM_DIR:-}" ]; then
+    VERIFY_DIR=/run/enginex
+else
+    VERIFY_DIR=
+fi
+VERIFIED=$VERIFY_DIR/suite-verified
+archive_key=
+cached_id() { # set ID from the cache when it names this archive
+    _cv=
+    { IFS= read -r _cv < "$VERIFIED" || [ -n "$_cv" ]; } 2>/dev/null || return 1
+    case $_cv in "$archive_key "*) _cv=${_cv#"$archive_key "} ;; *) return 1 ;; esac
+    [ "${#_cv}" -eq 64 ] || return 1
+    case $_cv in *[!0-9a-f]*) return 1 ;; esac
+    ID=$_cv
+}
+ID=
+if [ -n "$VERIFY_DIR" ] && [ ! -L "$VERIFY_DIR" ] && { [ -d "$VERIFY_DIR" ] || mkdir -p "$VERIFY_DIR" 2>/dev/null; } && [ -w "$VERIFY_DIR" ]; then
+    archive_key=$(stat -L -c '%d:%i:%s:%y:%z' "$ARCHIVE" 2>/dev/null) || archive_key=
+fi
+if [ -n "$archive_key" ] && ! cached_id; then
+    ID=$(
+        { exec 8> "$VERIFY_DIR/suite-verified.lock"; } 2>/dev/null || exit 1
+        flock 8 || exit 1
+        if cached_id; then printf '%s' "$ID"; exit 0; fi
+        _h=$(sha256sum < "$ARCHIVE") || _h=
+        _h=${_h%% *}
+        _k=$(stat -L -c '%d:%i:%s:%y:%z' "$ARCHIVE" 2>/dev/null) || _k=
+        if [ "$_k" = "$archive_key" ] && [ "${#_h}" -eq 64 ]; then
+            case $_h in
+                *[!0-9a-f]*) ;;
+                *) _t="$VERIFIED.$$.tmp"
+                   if printf '%s %s\n' "$archive_key" "$_h" > "$_t" 2>/dev/null; then mv -f "$_t" "$VERIFIED" 2>/dev/null || rm -f "$_t"; else rm -f "$_t"; fi ;;
+            esac
+        fi
+        printf '%s' "$_h"
+    ) || ID=
+fi
+if [ -z "$ID" ]; then
+    ID=$(sha256sum < "$ARCHIVE") || ID=
+    ID=${ID%% *}
+fi
 stale() {
     cur_id=
     [ -x "$BIN" ] && [ -f "$BIN.id" ] && { IFS= read -r cur_id < "$BIN.id" || [ -n "$cur_id" ]; } 2>/dev/null && [ "$cur_id" = "$ID" ] && return 1
@@ -74,6 +125,26 @@ if stale; then
         TARGET_DIR=$RAM_DIR BIN="$RAM_DIR/enginex-suite"
         mkdir -p "$TARGET_DIR"
         unpack "$TARGET_DIR" say
+    fi
+fi
+# Record the verified suite binary path for this boot (including /data-full RAM fallback)
+# so engine-ui-guard pre can invoke it without re-hashing the archive or hitting a stale /data binary.
+if [ -n "${ENGINEX_SUITE_BIN_MARKER+x}" ]; then
+    MARKER=$ENGINEX_SUITE_BIN_MARKER
+elif [ -z "${ENGINEX_SUITE_SHARE:-}" ] && [ -z "${ENGINEX_SUITE_DIR:-}" ] && [ -z "${ENGINEX_SUITE_RAM_DIR:-}" ]; then
+    MARKER=/run/enginex/suite-bin
+else
+    MARKER=
+fi
+if [ -n "$MARKER" ]; then
+    _mdir=${MARKER%/*}
+    if mkdir -p "$_mdir" 2>/dev/null && [ -w "$_mdir" ]; then
+        _mtmp="$MARKER.$$.tmp"
+        if printf '%s\n' "$BIN" > "$_mtmp" 2>/dev/null; then
+            mv -f "$_mtmp" "$MARKER" 2>/dev/null || rm -f "$_mtmp" 2>/dev/null || :
+        else
+            rm -f "$_mtmp" 2>/dev/null || :
+        fi
     fi
 fi
 exec "$BIN" "$APPLET" "$@"

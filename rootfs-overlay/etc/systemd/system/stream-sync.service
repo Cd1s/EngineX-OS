@@ -11,6 +11,7 @@ Nice=19
 IOSchedulingClass=idle
 Environment=GOMEMLIMIT=48MiB
 Environment=GOGC=50
+EnvironmentFile=-/data/enginex/cloud.env
 ExecStart=/usr/local/bin/stream-sync --listen :8080 --cpu 3
 Restart=on-failure
 RestartSec=3

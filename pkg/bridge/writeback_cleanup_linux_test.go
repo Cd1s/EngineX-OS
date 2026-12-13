@@ -216,7 +216,16 @@ func TestIssue394ExclusiveJoinsCleanerOnReplacedStick(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("attach cleaner was left waiting on a writer after eviction")
 	}
-	if !w.mu.TryLock() {
+	// The cleaner's context is canceled while exclusive still holds w.mu, so cleaned can close a moment before
+	// exclusive unlocks and starts the join. The join itself blocks on the joined gate until this test closes it, so a
+	// mutex held across the join stays held for the whole window below; a brief hold before the unlock does not.
+	locked := false
+	for deadline := time.Now().Add(time.Second); !locked && time.Now().Before(deadline); {
+		if locked = w.mu.TryLock(); !locked {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	if !locked {
 		t.Fatal("watcher mutex held across cleaner join")
 	}
 	w.mu.Unlock()

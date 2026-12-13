@@ -874,7 +874,7 @@ func (g *tidalGateway) rbxRefresh(ctx context.Context, link rbxLink, ip string, 
 		return
 	}
 	changed := (gridChanged && !bytes.Equal(cached.Beats, p.Beats)) ||
-		(cuesChanged && !bytes.Equal(cached.QuickCues, p.QuickCues))
+		(cuesChanged && (!bytes.Equal(cached.QuickCues, p.QuickCues) || !bytes.Equal(cached.Loops, p.Loops)))
 	// Do not turn a cached playback request into a maintenance operation. If
 	// the publisher is busy or eviction is needed, keep the old fingerprint
 	// and retry on a subsequent browse/load.
@@ -904,7 +904,7 @@ func (g *tidalGateway) rbxRefresh(ctx context.Context, link rbxLink, ip string, 
 			cached.Beats = p.Beats
 		}
 		if cuesChanged {
-			cached.QuickCues = p.QuickCues
+			cached.QuickCues, cached.Loops = p.QuickCues, p.Loops
 		}
 		var bpm float64
 		if len(a.Beats) > 0 {
@@ -1262,7 +1262,10 @@ func rbxParsePrefix(file string, head []byte, size int64) (compat.AudioInfo, err
 // rbxAnalysis is the track's rekordbox analysis over dbserver. rekordbox 7 answers 0x2c04
 // with the tag's sections, each behind its little-endian length (padded; the section's own
 // length cuts it), read as one analysis file; it has no PQTZ there (status 50), so the grid
-// comes from 0x2204 (live probe, rbx-probe mac-run-4).
+// comes from 0x2204 (live probe, rbx-probe mac-run-4). Where 0x2c04 has no waveform the
+// scrolling waveform (0x2904) and the preview (0x2004) give one, and where 0x2b04 has no cue
+// the plain cue list (0x2104) does (#434): a deck given grid and cues without an overview
+// analyses the track itself, and the cues are the ones rekordbox did not hand over.
 func rbxAnalysis(link rbxLink, id uint32) *rekordbox.Analysis {
 	a, _ := rbxAnalysisWithSource(link, id)
 	return a
@@ -1281,14 +1284,14 @@ func rbxAnalysisWithSource(link rbxLink, id uint32) (*rekordbox.Analysis, rbxFin
 	if !ok {
 		return a, rbxFingerprint{}
 	}
-	for _, tf := range [][2]string{{"PQTZ", "DAT"}, {"PCO2", "EXT"}, {"PCOB", "DAT"}, {"PWV7", "2EX"}, {"PWV5", "EXT"}, {"PWAV", "DAT"}} {
-		b, err := l.Analysis(id, tf[0], tf[1])
+	read := func(tag, file string) {
+		b, err := l.Analysis(id, tag, file)
 		if err != nil {
-			continue
+			return
 		}
-		file := make([]byte, 28, 28+len(b))
-		copy(file, "PMAI")
-		binary.BigEndian.PutUint32(file[4:], 28)
+		out := make([]byte, 28, 28+len(b))
+		copy(out, "PMAI")
+		binary.BigEndian.PutUint32(out[4:], 28)
 		for len(b) >= 4+12 {
 			n := uint64(binary.LittleEndian.Uint32(b))
 			s := b[4:]
@@ -1296,16 +1299,36 @@ func rbxAnalysisWithSource(link rbxLink, id uint32) (*rekordbox.Analysis, rbxFin
 				break
 			}
 			if own := uint64(binary.BigEndian.Uint32(s[8:])); own <= n {
-				file = append(file, s[:own]...)
+				out = append(out, s[:own]...)
 			}
 			b = s[n:]
 		}
-		if len(file) == 28 {
-			continue
+		if len(out) == 28 {
+			return
 		}
-		binary.BigEndian.PutUint32(file[8:], uint32(len(file)))
-		if s, err := rekordbox.ParseAnalysis(file); err == nil {
+		binary.BigEndian.PutUint32(out[8:], uint32(len(out)))
+		if s, err := rekordbox.ParseAnalysis(out); err == nil {
+			// A waveform of zeros is how rekordbox answers a track it has not analysed: kept, it
+			// would end the questions and publish a flat overview as the complete one.
+			s.Waveforms = slices.DeleteFunc(s.Waveforms, func(w rekordbox.Waveform) bool { return !rbxWaveHasData(w) })
 			a.Merge(s)
+		}
+	}
+	for _, tf := range [][2]string{{"PQTZ", "DAT"}, {"PCO2", "EXT"}, {"PCOB", "DAT"}} {
+		read(tf[0], tf[1])
+	}
+	// Engine's overview takes the best waveform it is given, so the first tag that answers
+	// is enough: each tag asked after it would only add a round trip to the load's wait.
+	for _, tf := range rbxWaveTags {
+		if read(tf[0], tf[1]); rbxHasWave(a) {
+			break
+		}
+	}
+	// A rekordbox that answers status 50 to every tag (reported for 7.3, #434) still has the
+	// waveform for the requests a CDJ makes, and a deck given none analyses the track again.
+	if !rbxHasWave(a) {
+		if w, ok := rbxFallbackWaveform(link, id); ok {
+			a.Waveforms = append(a.Waveforms, w)
 		}
 	}
 	edits, source := rbxReadSourceEdits(link, id, rbxFingerprint{})
@@ -1334,14 +1357,9 @@ func rbxReadSourceEdits(link rbxLink, id uint32, source rbxFingerprint) (a rekor
 			}
 		}
 	}
-	if l, ok := link.(interface{ CuesExtended(uint32) ([]byte, error) }); ok {
-		if b, err := l.CuesExtended(id); err == nil {
-			if cues, valid := rbxParseCueList(b); valid {
-				a.Cues = cues
-				h := sha256.Sum256(b)
-				copy(next[sha256.Size:], h[:])
-			}
-		}
+	if cues, hash, ok := rbxReadCues(link, id); ok {
+		a.Cues = cues
+		copy(next[sha256.Size:], hash[:])
 	}
 	return a, next
 }
@@ -1364,11 +1382,11 @@ func rbxParseCueList(b []byte) ([]rekordbox.Cue, bool) {
 		}
 		e := b[:n]
 		b = b[n:]
-		if e[6] == 0 && e[4] == 0 {
+		if e[6] == 0 && e[4] == 0 || e[4] > 8 { // an empty slot; Engine has hot cues A to H
 			continue
 		}
 		c := rekordbox.Cue{HotCue: uint32(e[4]), Loop: e[6] == 2, TimeMS: binary.LittleEndian.Uint32(e[12:]), EndMS: binary.LittleEndian.Uint32(e[16:]), ColorID: e[0x22], Extended: true}
-		if c.TimeMS == 0xffffffff || c.Loop && c.EndMS == 0xffffffff {
+		if c.TimeMS == 0xffffffff || c.Loop && (c.EndMS == 0xffffffff || c.EndMS < c.TimeMS) {
 			continue
 		}
 		if n > 0x49 {
@@ -1387,7 +1405,8 @@ func rbxParseCueList(b []byte) ([]rekordbox.Cue, bool) {
 		}
 		cues = append(cues, c)
 	}
-	return cues, len(b) == 0
+	// Zero padding after the last entry is fine; any other bytes left mean a cut or foreign list.
+	return cues, rbxPadding(b)
 }
 
 // rbxBeatGrid reads 0x2204's grid: 20 bytes, then per beat 16 (little-endian beat in the

@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -987,5 +988,90 @@ func TestOfflineLibraryPrepareRejectsSymlinkedOfflineDir(t *testing.T) {
 	}
 	if ents, err := os.ReadDir(outside); err != nil || len(ents) != 0 {
 		t.Fatalf("prepare wrote into symlinked outside dir (safeDir): ents=%v err=%v", ents, err)
+	}
+}
+
+// #451: GET /v1/enginex/offline and GET /v1/enginex/ui must stay instantaneous
+// even while a Beatport token refresh is stalled on slow boot Wi-Fi.
+func TestOfflineOverviewAndUINotBlockedDuringBeatportRefresh(t *testing.T) {
+	refreshStarted := make(chan struct{})
+	releaseRefresh := make(chan struct{})
+	bpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth/o/token/":
+			select {
+			case <-refreshStarted:
+			default:
+				close(refreshStarted)
+			}
+			<-releaseRefresh
+			json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "refreshed-tok",
+				"refresh_token": "refreshed-ref",
+				"expires_in":    3600,
+			})
+		case "/my/playlists/", "/catalog/my/playlists/", "/catalog/charts/":
+			json.NewEncoder(w).Encode(map[string]any{"results": []any{map[string]any{"id": 1, "name": "Warmup"}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer bpSrv.Close()
+
+	stateDir := t.TempDir()
+	uiDir := t.TempDir()
+	s := New(Config{
+		UIDir:       uiDir,
+		StateDir:    stateDir,
+		BeatportURL: bpSrv.URL,
+		HTTP:        bpSrv.Client(),
+	}, nil)
+	defer s.Close()
+
+	if err := s.beatport.SetToken(providers.BeatportToken{
+		Access:  "expired-boot-tok",
+		Refresh: "boot-refresh",
+		Expiry:  time.Now().Add(-time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.beatport.Playlists(context.Background())
+		done <- err
+	}()
+	select {
+	case <-refreshStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("beatport refresh did not start")
+	}
+
+	httpDone := make(chan error, 1)
+	go func() {
+		for _, path := range []string{"/v1/enginex/offline", "/v1/enginex/ui"} {
+			req := httptest.NewRequest("GET", path, nil)
+			req.RemoteAddr = "127.0.0.1:42424"
+			rec := httptest.NewRecorder()
+			s.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				httpDone <- fmt.Errorf("%s returned %d: %s", path, rec.Code, rec.Body.String())
+				return
+			}
+		}
+		httpDone <- nil
+	}()
+
+	select {
+	case err := <-httpDone:
+		close(releaseRefresh)
+		<-done
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		close(releaseRefresh)
+		<-done
+		t.Fatal("GET /v1/enginex/offline or /v1/enginex/ui blocked during Beatport token refresh (#451)")
 	}
 }

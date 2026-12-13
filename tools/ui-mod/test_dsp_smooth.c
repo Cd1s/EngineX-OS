@@ -1094,7 +1094,30 @@ static void test_color_fx_route(void)
     /* the last line for a key wins; the old global clears it */
     CHECK(cfx_override_line(w, "pioneer_fx_filter=global\n") == cfx_override_set(w, CFX_TYPE_FILTER, 0u));
     CHECK(cfx_override_set(w, CFX_TYPE_NONE, 3u) == w && cfx_override_set(w, CFX_TYPE_FILTER, 99u) == w);
-    CHECK(cfx_override_set(w, CFX_TYPE_FILTER, SC_PFX_FLANGER) == w);
+    /* the new engine's styles fit the per-button nibble: Jet (6, the selector's Jet Flanger) and 8..15 are accepted now,
+     * anything past the last one is not; the selector and the master output keep rejecting 6 (sc_pioneer_fx_parse). */
+    CHECK(cfx_override_get(cfx_override_set(w, CFX_TYPE_FILTER, SC_PFX_FLANGER), CFX_TYPE_FILTER) == SC_PFX_FLANGER);
+    CHECK(cfx_override_get(cfx_override_set(w, CFX_TYPE_ECHO, SC_PFX_AUTO_TUNE), CFX_TYPE_ECHO) == SC_PFX_AUTO_TUNE);
+    CHECK(cfx_override_set(w, CFX_TYPE_FILTER, SC_PFX_AUTO_TUNE + 1) == w && cfx_override_set(w, CFX_TYPE_FILTER, 16u) == w);
+    CHECK(sc_pioneer_fx_parse("jet") == SC_PFX_OFF && sc_pioneer_fx_parse("reverb") == SC_PFX_OFF);
+    CHECK(sc_cfx_style_parse("jet") == SC_PFX_FLANGER && sc_cfx_style_parse("crush") == SC_PFX_CRUSH &&
+          sc_cfx_style_parse("echo\n") == SC_PFX_ECHO && sc_cfx_style_parse("noise") == SC_PFX_NOISE &&
+          sc_cfx_style_parse("pitch") == SC_PFX_PITCH && sc_cfx_style_parse("reverb") == SC_PFX_REVERB &&
+          sc_cfx_style_parse("sweep") == SC_PFX_SWEEP && sc_cfx_style_parse("gate_comp") == SC_PFX_GATE_COMP &&
+          sc_cfx_style_parse("auto_tune") == SC_PFX_AUTO_TUNE && sc_cfx_style_parse("filter") == SC_PFX_FILTER &&
+          sc_cfx_style_parse("6") == SC_PFX_OFF && sc_cfx_style_parse("bogus") == SC_PFX_OFF && sc_cfx_style_parse(NULL) == SC_PFX_OFF);
+    CHECK(cfx_parse_engine("new\n") == 1 && cfx_parse_engine(" new") == 1 && cfx_parse_engine("classic") == 0 &&
+          cfx_parse_engine("News") == 0 && cfx_parse_engine("") == 0 && cfx_parse_engine(NULL) == 0);
+    /* the classic engine never plays a new-only style, and a stored one prepares nothing */
+    CHECK(cfx_engine_style(0, SC_PFX_REVERB) == SC_PFX_OFF && cfx_engine_style(0, SC_PFX_FLANGER) == SC_PFX_OFF &&
+          cfx_engine_style(0, SC_PFX_FILTER) == SC_PFX_FILTER && cfx_engine_style(1, SC_PFX_REVERB) == SC_PFX_REVERB &&
+          cfx_engine_style(1, 16) == SC_PFX_OFF && cfx_engine_style(1, -1) == SC_PFX_OFF);
+    CHECK(!cfx_route_plays_engine(0, SC_PFX_REVERB, CFX_SLOT_ALL, 0u) && cfx_route_plays_engine(1, SC_PFX_REVERB, CFX_SLOT_ALL, 0u));
+    CHECK(!cfx_route_plays_engine(0, 0, CFX_SLOT_PER_SWEEP, cfx_override_set(0u, CFX_TYPE_ECHO, SC_PFX_CRUSH)) &&
+          cfx_route_plays_engine(1, 0, CFX_SLOT_PER_SWEEP, cfx_override_set(0u, CFX_TYPE_ECHO, SC_PFX_CRUSH)));
+    CHECK(!cfx_route_needs_classic(1, 0, SC_PFX_REVERB, CFX_SLOT_ALL, 0u) && !cfx_route_needs_classic(1, 0, SC_PFX_FILTER, CFX_SLOT_ALL, 0u) &&
+          cfx_route_needs_classic(1, 1, SC_PFX_FILTER, CFX_SLOT_ALL, 0u) && cfx_route_needs_classic(1, 0, SC_PFX_SPIRAL, CFX_SLOT_ALL, 0u) &&
+          cfx_route_needs_classic(0, 0, SC_PFX_FILTER, CFX_SLOT_ALL, 0u) && !cfx_route_needs_classic(0, 0, 0, CFX_SLOT_ALL, 0u));
 
     /* 3. per_sweep: each button its own style, the global style ignored, unset = off, None and unknown stock */
     for (int style = SC_PFX_OFF; style <= SC_PFX_FILTER; style++) {

@@ -3,19 +3,48 @@
 The deck lists folders and audio files, searches, and downloads on demand into the
 existing streaming cache. It does not mount a filesystem or need rclone. Neither
 source appears until the running Web Console service has its registration configured;
-both visibility switches default to off. No credentials ship in the image.
+both visibility switches default to off. No credentials or shared OAuth secrets ship
+in the image.
+
+## Quick setup in the Web Console (no SSH required)
+
+1. Open the deck Web Console (`http://<deck-ip>:8080`, or `:8443` over HTTPS) and sign
+   in with the 8-character access code shown on the deck under `Settings → About / Update`.
+2. In the **Music** section, expand **Cloud Storage (OneDrive / Google Drive)**.
+3. Paste your own OAuth application registration:
+   - **OneDrive**: paste your Microsoft Entra public-client **Application (Client) ID**
+     and click **Save** (no client secret needed; Device Code sign-in works behind NAT
+     immediately).
+   - **Google Drive**: paste your Google OAuth **Client ID**, **Client Secret**
+     (write-only — never echoed back in GET responses or exported in deck-share backups),
+     and exact `https://<host>/oauth/google/callback` **Redirect URI**, then click **Save**.
+4. Settings are written atomically (`0600`) to `/data/enginex/state/cloud-config.json`.
+   Saving or clicking **Clear** updates `cloudAvailable` live with no service restart:
+   the OneDrive / Google Drive buttons appear immediately in the Web Console and under
+   `Settings → Services → Cloud` on the deck.
+
+### Optional: environment file (`/data/enginex/cloud.env`)
+
+Both Gen-1 (`stream-sync.service`) and Gen-2 (`enginex-stream-sync.service`) also load
+`EnvironmentFile=-/data/enginex/cloud.env`. Non-empty runtime environment variables
+(`ENGINEX_ONEDRIVE_CLIENT_ID`, `ENGINEX_GOOGLEDRIVE_CLIENT_ID`,
+`ENGINEX_GOOGLEDRIVE_CLIENT_SECRET`, `ENGINEX_GOOGLEDRIVE_REDIRECT_URI`) take
+precedence over persisted `cloud-config.json` values (restart `stream-sync` after
+editing `cloud.env`).
 
 ## OneDrive
 
 Register an EngineX public client in Microsoft Entra; enable public client flows
 and delegated Microsoft Graph `Files.Read`. Select supported account types
 appropriate for the installation (the service uses the Microsoft public-cloud
-`common` authority). Set **ENGINEX_ONEDRIVE_CLIENT_ID** in the service's environment
-and restart it. No client secret belongs on the deck. In Settings > Services >
-Cloud enable OneDrive, open its account button, then scan the QR and enter the
-displayed code on Microsoft's sign-in page. Web Console Sign-in/Relogin works
-the same way. Only files readable by the consenting account are listed; not
-SharePoint site discovery, national clouds or externally shared shortcuts.
+`common` authority). Paste the Application (Client) ID into Web Console → **Music →
+Cloud Storage (OneDrive / Google Drive)** (or set **ENGINEX_ONEDRIVE_CLIENT_ID** in
+`/data/enginex/cloud.env` and restart the service). No client secret belongs on the
+deck. In `Settings → Services → Cloud` enable OneDrive, open its account button,
+then scan the QR and enter the displayed code on Microsoft's sign-in page. Web
+Console Sign-in/Relogin works the same way. Only files readable by the consenting
+account are listed; not SharePoint site discovery, national clouds or externally
+shared shortcuts.
 
 ## Google Drive
 
@@ -25,9 +54,11 @@ authorization-code flow, S256 PKCE, a one-use state and offline access.
 
 For a **privately administered installation**, register a Google web application,
 enable the Drive v3 API and configure OAuth consent for the *restricted*
-`https://www.googleapis.com/auth/drive.readonly` scope. Configure
-**ENGINEX_GOOGLEDRIVE_CLIENT_ID**, **ENGINEX_GOOGLEDRIVE_CLIENT_SECRET** and
-**ENGINEX_GOOGLEDRIVE_REDIRECT_URI** in the Web Console service environment.
+`https://www.googleapis.com/auth/drive.readonly` scope. Enter the Client ID, Client
+Secret and Redirect URI in Web Console → **Music → Cloud Storage (OneDrive / Google
+Drive)** (or set **ENGINEX_GOOGLEDRIVE_CLIENT_ID**,
+**ENGINEX_GOOGLEDRIVE_CLIENT_SECRET** and **ENGINEX_GOOGLEDRIVE_REDIRECT_URI** in
+`/data/enginex/cloud.env`).
 The registered redirect must exactly match a stable HTTPS address ending in
 `/oauth/google/callback` that reaches this installation's HTTPS listener from
 the phone. The callback is not served through EngineX's generic forwarding
@@ -45,9 +76,12 @@ an out-of-the-box public Google login for all decks.
 
 ## Operations and validation
 
-- Owner credentials are replaced atomically (0600 in the configured state
-  directory); guest credentials remain in memory. Logout removes the owner's
-  local credentials; users can separately revoke provider-side consent.
+- OAuth app settings (`cloud-config.json`) and owner tokens (`<provider>-owner.json`)
+  are replaced atomically (`0600` in the configured state directory); guest
+  credentials remain in memory. `GET /api/cloud/config` never returns
+  `googleDriveClientSecret`, and deck-share backups never export cloud OAuth secrets.
+  Logout removes the owner's local credentials while preserving the deck's OAuth app
+  configuration; users can separately revoke provider-side consent.
 - Folder/list refresh, OmniSource and playback use read-only APIs. Google
   personal Drive and Microsoft default personal/business drive are the initial
   targets, not cross-drive or enterprise site enumeration. Listing is bounded;

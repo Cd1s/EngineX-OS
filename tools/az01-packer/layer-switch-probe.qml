@@ -68,6 +68,24 @@ Item {
         for (const [k, t] of after) if (!before.has(k)) n[t] = (n[t] || 0) + 1
         return Object.entries(n).sort((a, b) => b[1] - a[1]).map(e => e[0] + "=" + e[1]).join(",")
     }
+    // Verify the visible deck identities after relayout. Timing alone cannot
+    // detect a fast switch that put the left layer in the right column.
+    function checkPair() {
+        const items = [probe.Window.window.contentItem], pair = []
+        while (items.length) {
+            const o = items.pop()
+            if (!o || !o.visible || !o.opacity) continue
+            if (o.objectName === "Deck" && o.deckData)
+                pair.push({d: o.deckIndex, x: o.mapToItem(probe.Window.window.contentItem, 0, 0).x, enabled: o.enabled})
+            for (let i = 0; o.children && i < o.children.length; i++) items.push(o.children[i])
+        }
+        pair.sort((a, b) => a.x - b.x)
+        const left = layerTr().state ? 3 : 1
+        if (pair.length !== 2 || pair[0].d !== left || pair[1].d !== 2 ||
+                !pair[0].enabled || !pair[1].enabled || pair[0].x >= pair[1].x)
+            throw new Error("incorrect JP07 deck columns: " + JSON.stringify(pair))
+        log("PAIR|" + left + "|2")
+    }
     function dismiss(o) {
         if (!o) return
         if ((o.objectName === "DismissButton" || o.objectName === "NextButton") && typeof o.clicked === "function") o.clicked()
@@ -172,6 +190,7 @@ Item {
             const idx = mode === "default" ? run : globalRun
             log("GUI|" + idx + "|extra=" + Math.round(post - cpuPre * span / tPre) + "|post=" + Math.round(post) + "|pre=" + Math.round(cpuPre * span / tPre))
             if (census) { const after = snapshot(); log("NEW|" + idx + "|" + created(seen, after)); log("GONE|" + idx + "|" + created(after, seen)) }
+            if (mode === "4d" && Config.device.name === "JP07" && activeModes()[modeIdx].name === "twodeck_4d_proxy") checkPair()
             run++; globalRun++; stage = 3; waitUntil = now + 1000
         }
     }

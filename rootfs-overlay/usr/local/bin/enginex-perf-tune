@@ -170,8 +170,12 @@ done
 
 write_knob "$PROC/sys/vm/swappiness" 10
 write_knob "$PROC/sys/vm/vfs_cache_pressure" 50
-write_knob "$PROC/sys/vm/dirty_background_ratio" 5
-write_knob "$PROC/sys/vm/dirty_ratio" 15
+# Preserve stock /etc/sysctl.d/sysctl-vm-writeback.conf (50 KiB background start,
+# 5 s expire) and cap total dirty pages to 16 MiB so slow removable USB drives
+# cannot accumulate 150-300 MiB of unflushed recording writeback in RAM.
+write_knob "$PROC/sys/vm/dirty_background_bytes" 51200
+write_knob "$PROC/sys/vm/dirty_bytes" 16777216
+write_knob "$PROC/sys/vm/dirty_expire_centisecs" 500
 write_knob "$PROC/sys/fs/file-max" 1048576
 write_knob "$PROC/sys/net/core/rmem_max" 8388608 quiet
 write_knob "$PROC/sys/net/core/wmem_max" 8388608 quiet
@@ -194,6 +198,21 @@ for dev_dir in "$SYS"/block/sd* "$SYS"/block/mmcblk*; do
         fi
     fi
     write_knob "$ra" "$ra_val" quiet
+    # Bound dirty writeback per removable USB/SD drive (strict_limit=1, max_ratio=15 -> ~2.4 MiB
+    # of the 16 MiB global dirty cap) so recording to a slow FAT USB never builds a multi-minute
+    # writeback wall that starves track loads, playlist m.db reads, or Stop Recording.
+    bdi_cap=
+    case ${dev_dir##*/} in
+        sd*) bdi_cap=1 ;;
+        mmcblk*)
+            mmc_type=
+            read_val "$dev_dir/device/type" mmc_type && [ "$mmc_type" = SD ] && bdi_cap=1
+            ;;
+    esac
+    if [ -n "$bdi_cap" ] && [ -d "$dev_dir/bdi" ]; then
+        write_knob "$dev_dir/bdi/strict_limit" 1 quiet
+        write_knob "$dev_dir/bdi/max_ratio" 15 quiet
+    fi
 done
 for scheduler in "$SYS"/block/*/queue/scheduler; do
     _sched=

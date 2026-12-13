@@ -401,7 +401,7 @@ func (n *nextBuild) mirror(live, next, liveUUID, uuid string, commit int64) erro
 		// No snapshot on the stick: an earlier build's library (adopted from the copy, once) or Engine's own.
 		if base, err = rbstate.Load(filepath.Join(sdir, "base")); err != nil {
 			base = rbstate.New(liveUUID)
-			if _, e := os.Stat(filepath.Join(n.dir, oldStateName)); e == nil {
+			if legacyOwned(n.ctx, next, n.dir) {
 				if base, err = adopt(n.ctx, next, n.dir, liveUUID); err != nil {
 					return err
 				}
@@ -939,7 +939,7 @@ func TakeDeckRowsChecked(ctx context.Context, mount string) (bool, error) {
 	if _, err = os.Stat(filepath.Join(dir, nextDB)); err != nil {
 		return false, err
 	}
-	pace := newPacer(ctx)
+	pace := newPacer(ctx, filepath.Dir(filepath.Dir(dir)))
 	looked, _, err := carryOverChecked(ctx, dir, &h, newSteps(MountOptions{Full: true}), func(took time.Duration) error { return pace.afterStat(pace.active(), took) })
 	if err != nil {
 		log.Printf("rb-bridge: taking deck rows failed: %v", err)

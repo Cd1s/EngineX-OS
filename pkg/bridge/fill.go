@@ -104,11 +104,11 @@ func readJobViewPaced(ctx context.Context, r *compat.Resolver, mount, layout, la
 // FillInBackground is `rb-bridge --import-path`: the priority queue first, then the view's
 // tracks by path. Each is stat'ed and built into the stage unless the snapshot or the stage has
 // its signature; once the stage verified the stamp, built and staged tracks are not stat'ed
-// again. All compared: MarkVerified. It yields to a playing or loading deck (pace.go).
+// again. All compared: MarkVerified. It yields to a playing, loading, or recording deck (pace.go).
 func FillInBackground(ctx context.Context, mount string, o FillOptions) (FillResult, error) {
 	var res FillResult
 	start := time.Now()
-	pace := newPacer(ctx)
+	pace := newPacer(ctx, mount)
 	if err := pace.waitNotLoading(); err != nil {
 		return res, err
 	}
@@ -122,6 +122,18 @@ func FillInBackground(ctx context.Context, mount string, o FillOptions) (FillRes
 	unlock, err := rbstate.LockVolume(mount, fillLockWait)
 	if err != nil {
 		return res, fmt.Errorf("volume lock: %w", err)
+	}
+	// An explicit stage is a snapshot-only job: it must not even open m.db.
+	allowed := !bridgeDisabled(mount)
+	if allowed && o.Stage == nil {
+		allowed, err = allowBridgeImport(ctx, mount, dbDir, false)
+	}
+	if err != nil || !allowed {
+		unlock()
+		if err == nil {
+			err = rbstate.ErrNoSnapshot
+		}
+		return res, err
 	}
 	if _, rerr := reconcileOrphanSwap(ctx, dbDir); rerr != nil {
 		log.Printf("rb-bridge: orphan swap check deferred: %v", rerr)

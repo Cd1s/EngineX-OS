@@ -9,8 +9,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha1"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -193,6 +195,8 @@ type tidalGateway struct {
 	webdavGridFix int
 
 	rbxBrowse rbxPrefetchQueue
+	// rbxNav is where the rekordbox browse is, one folder level at a time (#434).
+	rbxNav rbxNavState
 
 	// pause is nil except in tests that pause a load at a point.
 	pause func(point string)
@@ -222,6 +226,9 @@ type tidalGateway struct {
 
 	saving bool       // a save of the track IDs is scheduled
 	saveMu sync.Mutex // keeps saves in order
+
+	proxyTransport     *http.Transport
+	proxyHeaderTimeout time.Duration
 }
 
 // savedRef is a trackRef on disk. Engine keeps a listing's IDs while stream-sync
@@ -595,6 +602,8 @@ func newTidalGateway(s *Server) *tidalGateway {
 	s.registerAppleMusicHelper(g.mux, "/v1/enginex/applemusic")
 	g.mux.HandleFunc("GET /v1/enginex/ui", s.uiStatus)
 	g.mux.HandleFunc("GET /v1/enginex/audio-xruns", s.audioXruns)
+	g.mux.HandleFunc("POST /v1/enginex/library/analyze", s.handleLibraryAnalyze)
+	g.mux.HandleFunc("GET /v1/enginex/library/analyze/{id}", s.handleLibraryAnalyzeStatus)
 	g.mux.HandleFunc("GET /v1/enginex/settings-copy", s.settingsCopyStatus)
 	g.mux.HandleFunc("POST /v1/enginex/settings-copy", s.settingsCopyControl)
 	g.mux.HandleFunc("POST /v1/enginex/settings-copy/prestart", s.settingsCopyPrestart)
@@ -605,6 +614,7 @@ func newTidalGateway(s *Server) *tidalGateway {
 	g.mux.HandleFunc("POST /v1/enginex/remote-load", s.remoteLoadPoll)
 	g.mux.HandleFunc("GET /v1/enginex/views", s.viewsGet)
 	g.mux.HandleFunc("POST /v1/enginex/views", s.viewsPost)
+	g.mux.HandleFunc("POST /v1/enginex/rekordbox/nav", g.rbxNavigate) // a folder row of the rekordbox browse (#434)
 	g.mux.HandleFunc("POST /v1/enginex/relocate", s.relocate)
 	g.mux.HandleFunc("GET /v1/enginex/bpm", s.bpmConfigGet)
 	g.mux.HandleFunc("POST /v1/enginex/bpm", s.bpmConfigPost)
@@ -650,6 +660,11 @@ func newTidalGateway(s *Server) *tidalGateway {
 	g.mux.HandleFunc("GET /v1/enginex/stems/source", g.stemsSource)
 	g.mux.HandleFunc("GET /v1/enginex/stems/local", g.stemsLocal)
 	g.mux.HandleFunc("GET /v1/enginex/stems/track-id", g.stemsTrackID)
+	g.mux.HandleFunc("GET /v1/enginex/stems/requests/next", s.stemsDeckNext)
+	g.mux.HandleFunc("POST /v1/enginex/stems/requests/result", s.stemsDeckResult)
+	g.mux.HandleFunc("POST /v1/enginex/stems/requests/verify", s.stemsDeckVerify)
+	g.mux.HandleFunc("POST /v1/enginex/stems/requests/player", s.stemsDeckPlayer)
+	g.mux.HandleFunc("GET /v1/enginex/stems/sources", s.stemsSources)
 	g.mux.HandleFunc("GET /v1/enginex/offline", s.handleOfflineOverview)
 	g.mux.HandleFunc("GET /v1/enginex/offline/tracks", s.handleOfflineTracks)
 	g.mux.HandleFunc("POST /v1/enginex/offline/remove", s.handleOfflineRemove)
@@ -678,6 +693,8 @@ func newTidalGateway(s *Server) *tidalGateway {
 	g.mux.HandleFunc("GET /v1/ping", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("OK")) })
 	g.mux.HandleFunc("GET /v1/sessions", g.session)
 	g.mux.HandleFunc("GET /v1/users/{id}/subscription", g.subscription)
+	g.mux.HandleFunc("POST /v1/users/{id}/clients/offline", g.authorizeOffline)
+	g.mux.HandleFunc("DELETE /v1/users/{id}/clients/offline", g.authorizeOffline)
 	g.mux.HandleFunc("GET /v1/users/{id}/playlists", g.playlists)
 	g.mux.HandleFunc("GET /v1/users/{id}/favorites/playlists", g.playlists)
 	g.mux.HandleFunc("GET /v1/users/{id}/favorites/tracks", g.favoriteTracks)
@@ -690,7 +707,9 @@ func newTidalGateway(s *Server) *tidalGateway {
 	g.mux.HandleFunc("GET /v1/search", g.search)
 	g.mux.HandleFunc("GET /v1/tracks/{id}", g.trackInfo)
 	g.mux.HandleFunc("GET /v1/tracks/{id}/playbackinfopostpaywall", g.playbackInfo)
+	g.mux.HandleFunc("GET /v1/tracks/{id}/playbackinfopostpaywall/v4", g.playbackInfo)
 	g.mux.HandleFunc("GET /v1/tracks/{id}/streamurl", g.streamURL)
+	g.mux.HandleFunc("POST /v1/report/offlineplays", g.reportOfflinePlays)
 	g.mux.HandleFunc("GET /v1/stream/{file}", g.stream)
 	// Engine reads a category list as a JSON array and fails on anything else.
 	for _, category := range []string{"featured", "genres", "moods", "rising"} {
@@ -707,6 +726,26 @@ func newTidalGateway(s *Server) *tidalGateway {
 func (g *tidalGateway) emptyPage(w http.ResponseWriter, r *http.Request) {
 	log.Printf("stream-sync: gateway has no content for %s %s", r.Method, r.URL.Path)
 	respond(w, page(r, 100, []any{}))
+}
+
+var (
+	// Real TIDAL API/auth requests are small JSON payloads (never audio files).
+	// Bound headers and total duration so a stalled upstream returns 502 instead
+	// of leaving Engine stuck waiting on track info.
+	tidalProxyTimeout       = 45 * time.Second
+	tidalProxyHeaderTimeout = 20 * time.Second
+	// Keep manifest-phase cold downloads under Engine 5.3.0's 60 s curl timeout
+	// so the deck receives a clean 502 instead of hanging on PreparingDownload.
+	manifestFetchTimeout = 50 * time.Second
+)
+
+func (g *tidalGateway) closeIdleConnections() {
+	g.mu.Lock()
+	tr := g.proxyTransport
+	g.mu.Unlock()
+	if tr != nil {
+		tr.CloseIdleConnections()
+	}
 }
 
 type tidalRetryTransport struct {
@@ -791,6 +830,9 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 		fail(w, 500, errors.New("invalid upstream"))
 		return
 	}
+	ctx, cancel := context.WithTimeout(r.Context(), tidalProxyTimeout)
+	defer cancel()
+	r = r.WithContext(ctx)
 	isDeviceAuth := r.Method == http.MethodPost && clean == "/au/oauth2/device_authorization"
 	if isDeviceAuth {
 		// Media streaming disables the downstream write deadline. Unlike media,
@@ -951,7 +993,6 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 			fail(w, 502, errors.New("could not reach TIDAL"))
 		},
 	}
-	http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	proxy.ServeHTTP(w, r)
 }
 
@@ -963,6 +1004,9 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 func labelWithBPM(t providers.Track) string {
 	label := providerLabels[gatewayProvider(t.Provider)]
 	if t.BPM <= 0 {
+		if t.Key != "" {
+			return label + " [" + t.Key + "]"
+		}
 		return label
 	}
 	bpm := strconv.Itoa(int(math.Round(t.BPM)))
@@ -1020,7 +1064,7 @@ func (g *tidalGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	localTrack := false
 	if rest, ok := strings.CutPrefix(clean, "/v1/tracks/"); ok && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 		raw, endpoint, _ := strings.Cut(rest, "/")
-		if id, err := strconv.ParseInt(raw, 10, 64); err == nil && (endpoint == "" || endpoint == "playbackinfopostpaywall" || endpoint == "streamurl") {
+		if id, err := strconv.ParseInt(raw, 10, 64); err == nil && (endpoint == "" || endpoint == "playbackinfopostpaywall" || endpoint == "playbackinfopostpaywall/v4" || endpoint == "streamurl") {
 			g.mu.Lock()
 			ref, exists := g.tracks[id]
 			localTrack = exists
@@ -1078,7 +1122,21 @@ func (g *tidalGateway) token(w http.ResponseWriter, r *http.Request) {
 	respond(w, map[string]any{"access_token": "enginex", "refresh_token": "enginex", "token_type": "Bearer", "expires_in": 86400, "user": map[string]any{"userId": 1, "countryCode": "US"}})
 }
 func (g *tidalGateway) session(w http.ResponseWriter, r *http.Request) {
-	respond(w, map[string]any{"sessionId": "enginex-session", "userId": 1, "countryCode": "US"})
+	respond(w, map[string]any{
+		"sessionId":   "enginex-session",
+		"userId":      1,
+		"countryCode": "US",
+		"client": map[string]any{
+			"id":                   1,
+			"authorizedForOffline": true,
+		},
+	})
+}
+func (g *tidalGateway) authorizeOffline(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNoContent)
+}
+func (g *tidalGateway) reportOfflinePlays(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNoContent)
 }
 func (g *tidalGateway) subscription(w http.ResponseWriter, r *http.Request) {
 	respond(w, map[string]any{"status": "ACTIVE", "subscription": map[string]any{"type": "PREMIUM_PLUS"}, "highestSoundQuality": "LOSSLESS"})
@@ -1090,6 +1148,10 @@ func (g *tidalGateway) sources() []*Session {
 	return g.sourcesFor("")
 }
 
+// Tests may run a concurrent cloud-config mutation between provider restoration
+// (outside s.mu) and session insertion (under s.mu).
+var testSourcesForBeforeInsertHook func()
+
 // A search only needs the selected service. Do not restore unrelated accounts
 // (or their credentials) on its critical path.
 func (g *tidalGateway) sourcesFor(scope string) []*Session {
@@ -1098,6 +1160,7 @@ func (g *tidalGateway) sourcesFor(scope string) []*Session {
 	// outside s.mu; only the session map is touched under the lock.
 	s.prune()
 	s.mu.Lock()
+	cloudGen := s.cloudCfgGen
 	var restore []string
 	var pendingAM []*Session
 	for _, name := range loginServices {
@@ -1113,7 +1176,7 @@ func (g *tidalGateway) sourcesFor(scope string) []*Session {
 				}
 			}
 		}
-		if !(owned || s.ownerDeleted[name]) {
+		if !(owned || s.ownerDeleted[name] || s.cloudOwnerClosing[name]) {
 			restore = append(restore, name)
 		}
 	}
@@ -1149,10 +1212,16 @@ func (g *tidalGateway) sourcesFor(scope string) []*Session {
 			}
 		}
 	}
+	if testSourcesForBeforeInsertHook != nil {
+		testSourcesForBeforeInsertHook()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, f := range found {
-		owned := s.ownerDeleted[f.name]
+		if isCloud(f.name) && s.cloudCfgGen != cloudGen {
+			continue
+		}
+		owned := s.ownerDeleted[f.name] || s.cloudOwnerClosing[f.name]
 		for _, v := range s.sessions {
 			owned = owned || (!v.Guest && v.Provider == f.name)
 		}
@@ -1189,7 +1258,7 @@ func ready(p providers.Provider) bool {
 	case *providers.Netease:
 		return v.LoggedIn()
 	case *providers.Deezer:
-		return v.UserID != ""
+		return v.Ready()
 	case *providers.SoundCloud:
 		// Searching needs no account, so only a bound profile or a user's token is a
 		// login: until then the deck still offers the QR code.
@@ -1966,10 +2035,81 @@ func camelotRank(k string) (int, bool) {
 	return (n-1)*2 + offset, true
 }
 
+// streamSortRoleKnown names what a list can be sorted by (lower case): the sort menu's roles, with
+// the aliases some callers use.
+var streamSortRoleKnown = map[string]bool{
+	"default": true, "playorder": true, "dateimported": true,
+	"bpm": true, "key": true, "rating": true, "song": true, "title": true, "artist": true, "length": true, "duration": true,
+}
+
+// streamSortRequest says how a list is to be ordered: the sort a request names, else the one chosen in
+// the deck's sort menu (uiRole, uiOrder, from the settings).
+//
+// Engine's TIDAL client puts order=INDEX (playlist items) or order=NAME / DATE (liked tracks) and
+// orderDirection=ASC on every list request. They are TIDAL's own paging order, fixed in Engine 5.0.4, 5.3.0
+// and 5.4.0 alike (found in the code that builds the request's query), and say nothing about the
+// sort menu. Reading "INDEX" as a sort role made every list unsorted and skipped the menu's choice (#438).
+// Only sort=<role>, or order=<role> as older callers wrote it, is a request.
+func streamSortRequest(q url.Values, uiRole, uiOrder string) (role, order string) {
+	role = strings.ToLower(strings.TrimSpace(q.Get("sort")))
+	switch o := strings.ToLower(strings.TrimSpace(q.Get("order"))); {
+	case o == "asc" || o == "desc":
+		order = o
+	case role == "" && streamSortRoleKnown[o]:
+		role = o
+	}
+	fromMenu := role == ""
+	if fromMenu {
+		role = strings.ToLower(strings.TrimSpace(uiRole))
+		if role == "" {
+			role = "default"
+		}
+	}
+	if order == "" && (fromMenu || role == "default") {
+		order = strings.ToLower(strings.TrimSpace(uiOrder))
+	}
+	if order != "desc" {
+		order = "asc"
+	}
+	return role, order
+}
+
+// streamSort is streamSortRequest for a request on the gateway, with the menu's choice from the settings.
+func (g *tidalGateway) streamSort(r *http.Request) (role, order string) {
+	g.s.uiMu.Lock()
+	ui := g.s.loadUI()
+	g.s.uiMu.Unlock()
+	return streamSortRequest(r.URL.Query(), ui.StreamSortRole, ui.StreamSortOrder)
+}
+
+// sortProviderTracks sorts a list of tracks the way sortStreamingTracks sorts refs.
+func sortProviderTracks(tracks []providers.Track, role, order string) {
+	refs := make([]trackRef, len(tracks))
+	for i := range tracks {
+		refs[i] = trackRef{track: tracks[i]}
+	}
+	sortStreamingTracks(refs, role, order)
+	for i := range refs {
+		tracks[i] = refs[i].track
+	}
+}
+
+// sortListTracks orders a list the sort menu offers (liked tracks, an album) as the menu was set. A rating
+// is only read from the library when the list is sorted by it.
+func (g *tidalGateway) sortListTracks(r *http.Request, tracks []providers.Track) {
+	role, order := g.streamSort(r)
+	if role == "rating" {
+		g.enrichRatingsFromDB(r.Context(), tracks)
+	}
+	sortProviderTracks(tracks, role, order)
+}
+
 func sortStreamingTracks(refs []trackRef, role, order string) {
 	role = strings.ToLower(strings.TrimSpace(role))
 	order = strings.ToLower(strings.TrimSpace(order))
 	desc := order == "desc"
+	// "default" and "playOrder" are the list's own order, which has no direction, and a service gives no
+	// date for "dateImported": none of the three reorders anything.
 	switch role {
 	case "bpm":
 		sort.SliceStable(refs, func(i, j int) bool {
@@ -2193,29 +2333,7 @@ func (g *tidalGateway) playlistTracks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	q := r.URL.Query()
-	sortParam := strings.ToLower(q.Get("sort"))
-	orderParam := strings.ToLower(q.Get("order"))
-	role := sortParam
-	order := orderParam
-	if role == "" && orderParam != "" && orderParam != "asc" && orderParam != "desc" {
-		role = orderParam
-		order = ""
-	}
-	if role == "" || role == "default" {
-		g.s.uiMu.Lock()
-		ui := g.s.loadUI()
-		g.s.uiMu.Unlock()
-		if role == "" {
-			role = strings.ToLower(ui.StreamSortRole)
-		}
-		if order == "" {
-			order = strings.ToLower(ui.StreamSortOrder)
-		}
-	}
-	if order == "" {
-		order = "asc"
-	}
+	role, order := g.streamSort(r)
 
 	if ref.provider == nasScope {
 		g.nasTracks(w, r, id, ref, role, order)
@@ -2244,9 +2362,7 @@ func (g *tidalGateway) playlistTracks(w http.ResponseWriter, r *http.Request) {
 		for i := range refs {
 			refs[i].track.Rating = localTracks[i].Rating
 		}
-		if role != "" && role != "default" {
-			sortStreamingTracks(refs, role, order)
-		}
+		sortStreamingTracks(refs, role, order)
 		respond(w, page(r, 500, g.refItems(refs)))
 		return
 	}
@@ -2301,9 +2417,7 @@ func (g *tidalGateway) playlistTracks(w http.ResponseWriter, r *http.Request) {
 	for _, t := range tracks {
 		refs = append(refs, trackRef{track: t, session: session, guest: guest})
 	}
-	if role != "" && role != "default" {
-		sortStreamingTracks(refs, role, order)
-	}
+	sortStreamingTracks(refs, role, order)
 	items := g.refItems(refs)
 	if err != nil {
 		items = append(items, g.incompleteTrack(ref.provider, browseKey(ref.provider, session, "tracks", ref.list.ID), err))
@@ -2349,6 +2463,7 @@ func (g *tidalGateway) favoriteTracks(w http.ResponseWriter, r *http.Request) {
 		}
 		if len(tracks) > 0 {
 			g.s.cfg.BPM.Enrich(r.Context(), tracks)
+			g.sortListTracks(r, tracks)
 			items = g.trackItems(v.ID, false, tracks)
 			if err != nil {
 				items = append(items, g.incompleteTrack(scope, browseKey(scope, v.ID, "favorites", ""), err))
@@ -2461,6 +2576,7 @@ func (g *tidalGateway) albumTracks(w http.ResponseWriter, r *http.Request) {
 			}
 			g.s.cfg.BPM.Enrich(r.Context(), tracks)
 			g.enrichRatingsFromDB(r.Context(), tracks)
+			g.sortListTracks(r, tracks)
 			items := g.trackItems(v.ID, v.Guest, tracks)
 			if err != nil {
 				items = append(items, g.incompleteTrack(ref.provider, browseKey(ref.provider, v.ID, "tracks", ref.listID), err))
@@ -2480,6 +2596,7 @@ func (g *tidalGateway) albumTracks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g.s.cfg.BPM.Enrich(r.Context(), tracks)
+	g.sortListTracks(r, tracks)
 	items := g.trackItems(session.ID, false, tracks)
 	if err != nil {
 		items = append(items, g.incompleteTrack("netease", browseKey("netease", session.ID, "tracks", "album:"+idStr), err))
@@ -2927,8 +3044,11 @@ func (g *tidalGateway) knownCodecAt(w http.ResponseWriter, r *http.Request, id i
 			return true
 		}
 	}
-	http.NewResponseController(w).SetWriteDeadline(time.Time{})
-	local, err := j.FetchAt(r.Context(), ref.session, ref.track, ref.guest, ref.gen)
+	timeout := manifestFetchTimeout
+	fetchCtx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout + 5*time.Second))
+	local, err := j.FetchAt(fetchCtx, ref.session, ref.track, ref.guest, ref.gen)
 	if err != nil {
 		fail(w, fetchFailStatus(err), err)
 		return false
@@ -3012,7 +3132,29 @@ func (g *tidalGateway) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		g.stageAlbumArtSync(r.Context(), id, ref.track, stageAlbumArtBudget)
 	}
 	log.Printf("stream-sync: load track=%d provider=%s step=manifest codec=%s mime=%s", id, ref.track.Provider, codec, mime)
-	respond(w, map[string]any{"trackId": id, "assetPresentation": "FULL", "audioMode": "STEREO", "audioQuality": "LOSSLESS", "manifestMimeType": "application/vnd.tidal.bts", "manifestHash": "", "manifest": base64.StdEncoding.EncodeToString(manifest), "albumReplayGain": 0, "albumPeakAmplitude": 1, "trackReplayGain": 0, "trackPeakAmplitude": 1})
+	sum := sha256.Sum256(manifest)
+	payload := map[string]any{
+		"trackId":            id,
+		"assetPresentation":  "FULL",
+		"audioMode":          "STEREO",
+		"audioQuality":       "LOSSLESS",
+		"manifestMimeType":   "application/vnd.tidal.bts",
+		"manifestHash":       hex.EncodeToString(sum[:]),
+		"manifest":           base64.StdEncoding.EncodeToString(manifest),
+		"albumReplayGain":    0,
+		"albumPeakAmplitude": 1,
+		"trackReplayGain":    0,
+		"trackPeakAmplitude": 1,
+	}
+	if strings.HasSuffix(r.URL.Path, "/v4") || strings.EqualFold(r.URL.Query().Get("playbackmode"), "OFFLINE") {
+		now := time.Now().UTC()
+		// Unix seconds, as the gateway test and the checklist gap 30 pin; Engine 5.4.0 treats them as epoch seconds
+		// (still to be confirmed on a real deck, gap 30).
+		payload["offlineValidUntil"] = now.Add(365 * 24 * time.Hour).Unix()
+		payload["offlineRevalidateAt"] = now.Add(30 * 24 * time.Hour).Unix()
+		payload["licenseSecurityToken"] = ""
+	}
+	respond(w, payload)
 }
 func (g *tidalGateway) streamURL(w http.ResponseWriter, r *http.Request) {
 	if id, ref, ok := g.playable(w, r, r.PathValue("id")); ok && g.knownCodecAt(w, r, id, ref) {
@@ -3292,7 +3434,7 @@ func (g *tidalGateway) stream(w http.ResponseWriter, r *http.Request) {
 	}
 	// A first play waits for Deemix; lift the server's 2-minute write limit.
 	http.NewResponseController(w).SetWriteDeadline(time.Time{})
-	if ref.track.Provider == "applemusic" && r.Header.Get("Range") == "" {
+	if ref.track.Provider == "applemusic" && r.Method == http.MethodGet && r.Header.Get("Range") == "" {
 		w.Header().Set("Content-Type", "audio/flac")
 		wrote := false
 		flush := func() {

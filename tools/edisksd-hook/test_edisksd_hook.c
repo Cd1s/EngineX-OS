@@ -14,6 +14,8 @@ static char test_prepare_state[PATH_MAX];
 #define RUN_ROOT test_runtime
 #define EJECT_MARK_DIR test_runtime
 #define UTAB_DIR test_utab
+static char test_sys_block[PATH_MAX];
+#define SYS_BLOCK_DIR test_sys_block
 // after_mount seams: a bind mount is neither HFS+ nor a block device.
 static char test_hfs_target[PATH_MAX],test_rb_bridge[PATH_MAX];
 static int test_hfs_readonly(const char *target){return *test_hfs_target&&!strcmp(target,test_hfs_target);}
@@ -4005,6 +4007,45 @@ static void test_issue_373_dstate_premount_and_carry_release_view_lock(const cha
     test_kill_reap_ms=1000;test_post_reserve=saved_reserve;unlink(notes);
     puts("#373 mount: D-state worker in premount() and carry_premount() abandons waitpid, releases view_lock for second mount, and reaps later: PASS");
 }
+static void test_removable_bdi_tuning(const char *root) {
+    char p[PATH_MAX];
+    join(test_sys_block,root,"sys-block");
+    join(p,test_sys_block,"sda/bdi");assert(!make_dirs(p));
+    join(p,test_sys_block,"sda/bdi/strict_limit");write_file(p,"0\n");
+    join(p,test_sys_block,"sda/bdi/max_ratio");write_file(p,"100\n");
+    join(p,test_sys_block,"sdb/bdi");assert(!make_dirs(p));
+    join(p,test_sys_block,"sdb/bdi/strict_limit");write_file(p,"0\n");
+    join(p,test_sys_block,"sdb/bdi/max_ratio");write_file(p,"100\n");
+    join(p,test_sys_block,"mmcblk1/bdi");assert(!make_dirs(p));
+    join(p,test_sys_block,"mmcblk1/device");assert(!make_dirs(p));
+    join(p,test_sys_block,"mmcblk1/device/type");write_file(p,"SD\n");
+    join(p,test_sys_block,"mmcblk1/bdi/strict_limit");write_file(p,"0\n");
+    join(p,test_sys_block,"mmcblk1/bdi/max_ratio");write_file(p,"100\n");
+    join(p,test_sys_block,"mmcblk0/bdi");assert(!make_dirs(p));
+    join(p,test_sys_block,"mmcblk0/device");assert(!make_dirs(p));
+    join(p,test_sys_block,"mmcblk0/device/type");write_file(p,"MMC\n");
+    join(p,test_sys_block,"mmcblk0/bdi/strict_limit");write_file(p,"0\n");
+    join(p,test_sys_block,"mmcblk0/bdi/max_ratio");write_file(p,"100\n");
+
+    tune_removable_bdi("/dev/sda1");
+    tune_removable_bdi("/dev/sdb");
+    tune_removable_bdi("/dev/mmcblk1p1");
+    tune_removable_bdi("/dev/mmcblk0p1");
+    tune_removable_bdi("/dev/../sda1");
+    tune_removable_bdi("/dev/loop0");
+    tune_removable_bdi(NULL);
+
+    join(p,test_sys_block,"sda/bdi/strict_limit");expect_file(p,"1\n");
+    join(p,test_sys_block,"sda/bdi/max_ratio");expect_file(p,"15\n");
+    join(p,test_sys_block,"sdb/bdi/strict_limit");expect_file(p,"1\n");
+    join(p,test_sys_block,"sdb/bdi/max_ratio");expect_file(p,"15\n");
+    join(p,test_sys_block,"mmcblk1/bdi/strict_limit");expect_file(p,"1\n");
+    join(p,test_sys_block,"mmcblk1/bdi/max_ratio");expect_file(p,"15\n");
+    /* Internal eMMC must remain untouched. */
+    join(p,test_sys_block,"mmcblk0/bdi/strict_limit");expect_file(p,"0\n");
+    join(p,test_sys_block,"mmcblk0/bdi/max_ratio");expect_file(p,"100\n");
+    puts("edisksd-hook: removable USB/SD per-BDI writeback cap (strict_limit=1, max_ratio=15, eMMC untouched): PASS");
+}
 int main(int argc,char **argv) {
     if(argc>1&&!strcmp(argv[1],"--mock-lklfuse"))return run_mock_lklfuse(argc,argv);
     if(argc>1&&!strcmp(argv[1],"--mock-apfs"))return run_mock_apfs(argc,argv);
@@ -4013,7 +4054,7 @@ int main(int argc,char **argv) {
     join(test_media,root,"media");join(test_library,root,"libraries");join(test_runtime,root,"runtime");
     join(test_legacy_library,root,"legacy-libraries");join(test_utab,root,"utab");assert(!make_dirs(test_utab));
     join(test_transient_dir,root,"transient");assert(!make_dirs(test_transient_dir));
-    assert(!make_dirs(test_media));test_guardian_window_floor();test_paths_and_copy(root);test_premount_shallow_walk_large_assets(root);test_eject_stops_the_background_import(root);test_eject_stops_the_remount_helper(root);test_eject_runs_cue_writeback(root);test_eject_writeback_overrun(root);test_eject_in_sync_runs_nothing(root);test_eject_pending_cues_through_the_gateway(root);test_only_an_eject_marks_the_stick(root);test_leftover_mount_folder(root);test_compat_symlink_root(root);test_time();test_slow_marker_follows_every_export_file(root);test_only_an_export_makes_a_rekordbox_stick(root);test_monitor_sees_plain_device_mount(root);test_monitor_hides_new_and_old_view_names(root);test_hfs_rw_unit(root);test_hfs_gen2_unit(root);test_review_r2_proofs(root);test_apfs_unit(root);test_issue_372_post_mount_no_root_scan(root);test_issue_373_bounded_reap_unit(root);
+    assert(!make_dirs(test_media));test_guardian_window_floor();test_paths_and_copy(root);test_premount_shallow_walk_large_assets(root);test_eject_stops_the_background_import(root);test_eject_stops_the_remount_helper(root);test_eject_runs_cue_writeback(root);test_eject_writeback_overrun(root);test_eject_in_sync_runs_nothing(root);test_eject_pending_cues_through_the_gateway(root);test_only_an_eject_marks_the_stick(root);test_leftover_mount_folder(root);test_compat_symlink_root(root);test_time();test_slow_marker_follows_every_export_file(root);test_only_an_export_makes_a_rekordbox_stick(root);test_monitor_sees_plain_device_mount(root);test_monitor_hides_new_and_old_view_names(root);test_hfs_rw_unit(root);test_hfs_gen2_unit(root);test_review_r2_proofs(root);test_apfs_unit(root);test_issue_372_post_mount_no_root_scan(root);test_issue_373_bounded_reap_unit(root);test_removable_bdi_tuning(root);
     if(argc>1&&(!strcmp(argv[1],"--instant")||!strcmp(argv[1],"--mounts")))test_hfs_instant_check(root);
     if(argc>1&&(!strcmp(argv[1],"--pull-folder")||!strcmp(argv[1],"--mounts")))test_hotpull_removes_mount_folder(root);
     if(argc>1&&!strcmp(argv[1],"--mounts")){test_prepare_state_lifecycle(root);test_hfs_rw_policy(root);test_overlapped_eject_beats_engines_reopen(root);test_single_stick_eject_is_immediate(root);test_pending_cues_written_then_ejected(root);test_hfs_gen2_lkl_policy(root,argv[0]);test_apfs_policy(root,argv[0]);test_mounts(root);test_foreign_owned_root(root);test_hfs_mount_runs_bridge(root);test_first_insert_converted_before_visible(root);test_timeout_starts_import_and_pending_swap_overrides_slow_marker(root);test_readonly_hfs_pending_remount(root);test_stock_engine_stick_unaffected(root);test_library_is_walked_once(root);test_two_sticks_at_once(root);test_hfs_visible_mount_reuses_the_converted_library(root);test_private_mount_leaves_nothing_behind(root);test_hfs_view_copies_only_metadata(root);test_heal_before_visible(root);test_eject_while_another_stick_converts(root);test_eject_of_a_pulled_stick(root);test_removal_detaches_a_view_in_use(root);test_heal_marker_survives_another_port(root);test_hfs_view_with_a_long_entry_name(root);test_hfs_view_artwork_is_writable(root);test_seed_keeps_its_own_previous_generation(root);test_view_binds_stay_out_of_a_shared_data(root);test_guardian_from_the_data_bundle(root);test_slow_marker_survives_another_port(root);test_hfs_view_scale_and_47879b10_253(root);test_issue_372_visible_mount_no_root_rescan(root);test_issue_373_dstate_premount_and_carry_release_view_lock(root);}

@@ -50,6 +50,100 @@ def fake_stock(bg):
     return W, H, px
 
 
+_REAL_GLYPHS = dict(getattr(st, "STOCK_GLYPHS", {}))
+
+
+def setUpModule():
+    # The official digest table cannot match synthetic art: reference the fake stock's own slots.
+    px = fake_stock(10)
+    st.STOCK_GLYPHS = {c: (a, b, st.slot_digest(px, a, b)) for c, (a, b, _) in _REAL_GLYPHS.items()}
+
+
+def tearDownModule():
+    st.STOCK_GLYPHS = _REAL_GLYPHS
+
+
+SHADE = {"5": 200, ".": 210, "3": 220, "0": 230, "4": 171}
+
+
+def layout_stock(slots):
+    """Synthetic splash whose bottom-right text slots hold distinct flat shades.
+    slots: [(char, first col, end col)]; the shade says which glyph the slot holds."""
+    px = bytearray([10, 10, 10, 255] * (W * H))
+    for c, a, b in slots:
+        for y in range(727, 775):
+            px[(y * W + a) * 4:(y * W + b) * 4] = bytes((SHADE[c],) * 3 + (255,)) * (b - a)
+    return W, H, px
+
+
+# 5.3.0 art reads "5.3.0"; 5.4.0 art reads "5.4.0" and its third glyph (a 4) is wider.
+ART_530 = [("5", 1122, 1151), (".", 1158, 1166), ("3", 1174, 1204), (".", 1212, 1220), ("0", 1228, 1258)]
+ART_540 = [("5", 1122, 1151), (".", 1158, 1166), ("4", 1173, 1206), (".", 1212, 1220), ("0", 1228, 1258)]
+
+
+class StockSlotsNeverReusedForAnotherDigit(unittest.TestCase):
+    def setUp(self):
+        ref = layout_stock(ART_530)
+        self.saved = st.STOCK_GLYPHS
+        st.STOCK_GLYPHS = {c: (a, b, st.slot_digest(ref, a, b))
+                           for c, a, b in ART_530 if c != "." or a == 1158}
+
+    def tearDown(self):
+        st.STOCK_GLYPHS = self.saved
+
+    @staticmethod
+    def shades(c, x0, x1):
+        return {c[(y * W + x) * 4] for y in range(727, 775) for x in range(x0, x1)}
+
+    def test_540_art_does_not_print_its_4_as_a_3(self):
+        c = st.render_splash(layout_stock(ART_540), "5.4.0.3")
+        # right-aligned: 5 . 4 . 0 . 3 ; the last glyph (the 3) is the one that was 4 before
+        self.assertNotIn(SHADE["4"], self.shades(c, 1000, 1280))
+        last = self.shades(c, 1228, 1258)
+        self.assertLessEqual(max(last), 126)                      # drawn glyph, not stock art
+        self.assertEqual(c[(751 * W + 1243) * 4], 126)            # the 3's middle bar
+
+    def test_540_art_still_uses_stock_5_dot_0(self):
+        c = st.render_splash(layout_stock(ART_540), "5.4.0.3")
+        seen = self.shades(c, 1000, 1280)
+        self.assertTrue({SHADE["5"], SHADE["."], SHADE["0"]} <= seen)
+        self.assertNotIn(SHADE["3"], seen)
+
+    def test_530_art_still_reuses_its_real_3(self):
+        c = st.render_splash(layout_stock(ART_530), "5.4.0.3")
+        self.assertIn(SHADE["3"], self.shades(c, 1228, 1258))     # last glyph is the stock 3
+        c = st.render_splash(layout_stock(ART_530), "5.3.0")
+        self.assertEqual({SHADE[x] for x in "53.0"}, self.shades(c, 1000, 1280) - {10})
+
+    def test_wrong_slot_content_fails_loudly(self):
+        bad = [("4" if t == "5" else t, a, b) for t, a, b in ART_540]  # a 4 where the 5 belongs
+        with self.assertRaises(ValueError) as cm:
+            st.render_splash(layout_stock(bad), "5.4.0.3")
+        self.assertIn("'5'", str(cm.exception))
+
+    def test_cli_exits_non_zero_with_message(self):
+        with tempfile.TemporaryDirectory() as d:
+            stock = os.path.join(d, "stock.bin")
+            st._write(stock, st.encode_bin(W, H, layout_stock(ART_540)[2]))
+            with self.assertRaises(SystemExit) as cm:
+                st.main(["render", "--preset", "enginex", "--stock", stock, "--version", "5.4.0.6",
+                         "--bin", os.path.join(d, "o.bin")])
+            self.assertIn("'6'", str(cm.exception.code))
+            self.assertFalse(os.path.exists(os.path.join(d, "o.bin")))
+
+    def test_drawn_3_is_a_3(self):
+        c = st.render_splash(layout_stock(ART_540), "3")
+        at = lambda x, y: c[(y * W + x) * 4]  # noqa: E731
+        x0 = 1258 - 30
+        self.assertGreater(at(x0 + 15, 730), 100)       # top arc
+        self.assertGreater(at(x0 + 12, 751), 100)       # middle bar
+        self.assertGreater(at(x0 + 15, 772), 100)       # bottom arc
+        self.assertEqual(at(x0 + 4, 741), 10)           # open on the left, upper
+        self.assertEqual(at(x0 + 4, 762), 10)           # open on the left, lower
+        self.assertGreater(at(x0 + 27, 740), 100)       # right side, upper
+        self.assertGreater(at(x0 + 27, 763), 100)       # right side, lower
+
+
 class Codec(unittest.TestCase):
     def test_bin_layout(self):
         px = pattern()

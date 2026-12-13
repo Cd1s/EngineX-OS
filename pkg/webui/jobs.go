@@ -29,17 +29,15 @@ import (
 const maxJobResults = 10
 
 const (
-	maxAnalysedMS    = 15 * 60 * 1000
-	maxAnalysedBytes = 50 << 20
-	maxJobFiles      = 500
+	// Streaming BeatGridX + waveform analysis runs in O(1) PCM memory (~15-35 MB RSS),
+	// so multi-hour DJ sets and all containers (.mp4/.m4a/.aac/.alac/.flac/.mp3/.wav/.aiff/.ogg)
+	// are analyzed directly; only pathological >6-hour streams are skipped.
+	maxAnalysedMS = 6 * 60 * 60 * 1000
+	maxJobFiles   = 500
 )
 
-func tooLongToAnalyse(t providers.Track, path string) bool {
-	if t.DurationMS > maxAnalysedMS || strings.HasSuffix(path, ".mp4") {
-		return true
-	}
-	st, err := os.Stat(path)
-	return err == nil && st.Size() > maxAnalysedBytes && strings.HasSuffix(path, ".mp3")
+func tooLongToAnalyse(t providers.Track, _ string) bool {
+	return t.DurationMS > maxAnalysedMS
 }
 
 // Stores' editions of one recording differ by their fades.
@@ -86,6 +84,8 @@ type Jobs struct {
 	resultOrder []string
 	files       map[string]fetched
 	fetches     map[string]*downloadFlight
+	fetchWG     sync.WaitGroup // background fetchAt downloads; Close waits for them
+	closed      bool
 	// sources maps trackKey to the file name it was saved as, kept on disk so a
 	// restart finds a Spotify/TIDAL track's Deezer file without asking Deezer.
 	sources map[string]string
@@ -112,7 +112,7 @@ type Jobs struct {
 	// netease returns the NetEase login a session may fetch audio with, or nil.
 	cloud       func(session, kind string, guest bool) *providers.Cloud
 	cloudActive func(providers.Track) bool
-	// aiBeatgrid reports the ai_beatgrid setting (pkg/beatgrid replaces the analyzer's grid).
+	// aiBeatgrid reports the analyzer choice, analysis_engine=beatgridx (pkg/beatgrid replaces the analyzer's grid).
 	aiBeatgrid func() bool
 	netease    func(session string, guest bool) *providers.Netease
 	// neteaseDirect reports whether NetEase tracks skip Deemix; nil tries Deemix first.
@@ -142,6 +142,8 @@ type downloadFlight struct {
 	err  error
 }
 
+var coverEmbedTimeout = 8 * time.Second
+
 func NewJobs(p Pipeline) *Jobs {
 	if p.Guard == nil {
 		p.Guard = resourceguard.New(resourceguard.DefaultConfig())
@@ -151,7 +153,14 @@ func NewJobs(p Pipeline) *Jobs {
 	go j.worker()
 	return j
 }
-func (j *Jobs) Close() { j.cancel(); <-j.done }
+func (j *Jobs) Close() {
+	j.mu.Lock()
+	j.closed = true
+	j.mu.Unlock()
+	j.cancel()
+	<-j.done
+	j.fetchWG.Wait()
+}
 func (j *Jobs) timeout() time.Duration {
 	if j.p.Timeout > 0 {
 		return j.p.Timeout
@@ -783,8 +792,17 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 		f, done := j.files[key]
 		busy, ok := j.fetches[key]
 		if !ok && !done && !moved {
+			if err := wait.Err(); err != nil {
+				j.mu.Unlock()
+				return "", err
+			}
+			if j.closed {
+				j.mu.Unlock()
+				return "", context.Canceled
+			}
 			busy = &downloadFlight{done: make(chan struct{})}
 			j.fetches[key] = busy
+			j.fetchWG.Add(1)
 		}
 		j.mu.Unlock()
 		if moved {
@@ -823,15 +841,34 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 			return "", wait.Err()
 		}
 	}
-	defer func() {
+	// The download runs on its own goroutine under j.ctx, so the caller that
+	// started it still returns when its wait context ends, and the file lands in
+	// the cache for the next load (S24).
+	go func() {
+		defer j.fetchWG.Done()
+		path, err := j.fetchOwned(key, session, t, guest, gen, skipImport)
+		if path == "" && err == nil {
+			err = errors.New("fetch aborted")
+		}
 		j.mu.Lock()
-		ownerFlight.path, ownerFlight.err = result, resultErr
+		ownerFlight.path, ownerFlight.err = path, err
 		if j.fetches[key] == ownerFlight {
-			close(ownerFlight.done)
 			delete(j.fetches, key)
 		}
 		j.mu.Unlock()
+		close(ownerFlight.done)
 	}()
+	select {
+	case <-ownerFlight.done:
+		return ownerFlight.path, ownerFlight.err
+	case <-wait.Done():
+		return "", wait.Err()
+	}
+}
+
+// fetchOwned is the download a fetchAt flight owner runs: acquire, tag, file,
+// queue the import.
+func (j *Jobs) fetchOwned(key, session string, t providers.Track, guest bool, gen uint64, skipImport bool) (string, error) {
 	ctx, cancel := context.WithTimeout(j.ctx, j.timeout())
 	defer cancel()
 	matched, dl, err := j.acquire(ctx, session, t, guest, nil)
@@ -1279,8 +1316,6 @@ func soundCloudSearch(t providers.Track) string {
 	return strings.TrimSpace(strings.Split(primary, ",")[0] + " " + deemixclient.SearchTitle(t.Title))
 }
 
-// addCover embeds the artwork, which Engine reads from the file for its screens. A
-// missing cover is not worth failing a track over.
 func lookupNAS(f func() *providers.SelfHostedProvider) *providers.SelfHostedProvider {
 	if f == nil {
 		return nil
@@ -1288,10 +1323,15 @@ func lookupNAS(f func() *providers.SelfHostedProvider) *providers.SelfHostedProv
 	return f()
 }
 
+// addCover embeds the artwork, which Engine reads from the file for its screens. A
+// missing or stalled cover is not worth failing or delaying a track load over.
 func (j *Jobs) addCover(ctx context.Context, t providers.Track, dl *deemixclient.Download) {
 	if t.CoverURL == "" {
 		return
 	}
+	coverCtx, cancel := context.WithTimeout(ctx, coverEmbedTimeout)
+	defer cancel()
+	ctx = coverCtx
 	address := t.CoverURL
 	if isNASProvider(t.Provider) { // a saved row's cover holds no credentials: the NAS's are added back (#335)
 		if sh := j.selfHostedFor(t); sh != nil {
@@ -1622,7 +1662,7 @@ func (j *Jobs) queueImport(session string, t providers.Track, guest bool, f fetc
 }
 
 // Lossy reports whether Deemix may deliver MP3 instead of FLAC.
-func (j *Jobs) Lossy() bool { return j.p.Deemix != nil && j.p.Deemix.AllowLossy }
+func (j *Jobs) Lossy() bool { return j.p.Deemix != nil && j.p.Deemix.LossyAllowed() }
 func (j *Jobs) Submit(session string, t providers.Track, guest bool) (Job, error) {
 	return j.submit(session, t, guest, providers.Track{}, nil)
 }
@@ -1651,7 +1691,31 @@ func (j *Jobs) SubmitFile(path, playlist string) (job Job, ok bool, err error) {
 	}
 	q, err := deemixclient.Inspect(path)
 	if err != nil {
-		return Job{}, false, nil
+		ti, terr := analyzer.ProbeTimeline(path)
+		if terr != nil || ti.Format == "" || ti.Format == "unknown" {
+			return Job{}, false, nil
+		}
+		if ti.Format == "wav" {
+			if ws, werr := analyzer.OpenWAVStream(path, nil); werr == nil {
+				meta := ws.Meta()
+				_ = ws.Close()
+				if meta.TotalFramesHint > 0 && meta.SampleRate > 0 && float64(meta.TotalFramesHint)/float64(meta.SampleRate) < 4 {
+					return Job{}, false, nil
+				}
+			}
+		}
+		fmtName := ti.Format
+		if ti.Codec == "alac" {
+			fmtName = "alac"
+		} else if ti.Codec == "aac" {
+			fmtName = "aac"
+		}
+		q = deemixclient.Quality{
+			Format:     fmtName,
+			Label:      "[" + strings.ToUpper(fmtName) + "]",
+			SampleRate: ti.SampleRate,
+			Lossless:   fmtName == "wav" || fmtName == "flac" || fmtName == "aiff" || fmtName == "alac",
+		}
 	}
 	t := providers.Track{ID: "drop:" + path, Title: strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)), Provider: localProvider}
 	job, err = j.submitTo("wifi-drop", t, playlist, providers.Track{}, &deemixclient.Download{Path: path, Quality: q})
@@ -1770,29 +1834,28 @@ func (j *Jobs) run(ctx context.Context, v Job, t *resourceguard.Throttle) error 
 		j.update(v.ID, func(v *Job) { v.State = "done"; v.Quality = dl.Quality.Label; v.Progress = 1 })
 		return nil
 	}
-	if isCloud(v.Track.Provider) {
-		switch filepath.Ext(dl.Path) {
-		case ".m4a", ".aac", ".alac", ".aif", ".aiff":
-			return j.cloudMetadataImport(ctx, v, dl)
-		}
-	}
 	j.update(v.ID, func(v *Job) { v.State = "analyzing"; v.Quality = dl.Quality.Label; v.Progress = .65 })
 	before, err := os.Stat(dl.Path)
 	if err != nil {
 		return err
 	}
-	audio, res, err := analyzer.AnalyzeFile(dl.Path, analyzer.Options{Ticker: t})
+	meta, res, err := j.analyzeImportFile(dl.Path, t)
 	if err != nil {
+		if isCloud(v.Track.Provider) {
+			switch strings.ToLower(filepath.Ext(dl.Path)) {
+			case ".m4a", ".aac", ".alac", ".aif", ".aiff":
+				return j.cloudMetadataImport(ctx, v, dl)
+			}
+		}
 		return err
 	}
-	if audio.Format != dl.Quality.Format || audio.SampleRate != dl.Quality.SampleRate || (dl.Quality.Lossless && audio.BitsPerSample != dl.Quality.Bits) {
+	if !formatsCompatible(meta.Format, dl.Quality.Format) ||
+		(dl.Quality.SampleRate > 0 && meta.SampleRate != dl.Quality.SampleRate) ||
+		(dl.Quality.Lossless && dl.Quality.Bits > 0 && meta.BitsPerSample != dl.Quality.Bits) {
 		return errors.New("download format changed after quality inspection")
 	}
 	if matched.DurationMS > 0 && math.Abs(res.Duration*1000-float64(matched.DurationMS)) > maxDurationGapMS {
 		return errors.New("download duration differs from matched recording by more than 15 seconds")
-	}
-	if err := j.refineBeatgrid(audio, res, t); err != nil {
-		return err
 	}
 	// What the deck measured replaces the preview shown in lists.
 	if j.bpm != nil {
@@ -1828,10 +1891,10 @@ func (j *Jobs) run(ctx context.Context, v Job, t *resourceguard.Throttle) error 
 		ctx = held
 	}
 	comment := dl.Quality.Comment()
-	if isCloud(v.Track.Provider) && audio.Format == "wav" {
+	if isCloud(v.Track.Provider) && meta.Format == "wav" {
 		comment = dl.Quality.Label
 	}
-	id, err := j.p.Library.Import(ctx, analyzer.Import{Path: dl.Path, Title: v.Track.Title, Artist: v.Track.Artist, Album: v.Track.Album, Comment: comment, Format: audio.Format, Playlist: v.Playlist, Result: res})
+	id, err := j.p.Library.Import(ctx, analyzer.Import{Path: dl.Path, Title: v.Track.Title, Artist: v.Track.Artist, Album: v.Track.Album, Comment: comment, Format: meta.Format, Playlist: v.Playlist, Result: res})
 	if err != nil {
 		return err
 	}
@@ -1848,7 +1911,231 @@ func (j *Jobs) run(ctx context.Context, v Job, t *resourceguard.Throttle) error 
 	return nil
 }
 
-// refineBeatgrid runs the AI beatgrid engine when ai_beatgrid is on. Its grid replaces the
+// The whole-track DSP analyzers, and the longest track (in samples) the BeatGridX fallback hands
+// them: their own PCM limit. Variables only so tests can count the calls and shrink the limit.
+var (
+	analyzeFileDSP              = analyzer.AnalyzeFile
+	analyzeLocalFileDSP         = analyzer.AnalyzeLocalFile
+	dspFallbackMaxSamples int64 = analyzer.MaxDecodedSamples
+)
+
+func formatsCompatible(decoded, inspected string) bool {
+	a, b := strings.ToLower(strings.TrimSpace(decoded)), strings.ToLower(strings.TrimSpace(inspected))
+	if a == b || b == "" {
+		return true
+	}
+	norm := func(f string) string {
+		switch f {
+		case "wave":
+			return "wav"
+		case "aif", "aifc":
+			return "aiff"
+		case "m4a", "mp4", "aac", "alac":
+			return "mp4"
+		}
+		return f
+	}
+	return norm(a) == norm(b)
+}
+
+// analyzeImportFile performs single-pass O(1)-memory streaming analysis of any supported audio
+// format (WAV, FLAC, MP3, OGG, Opus, M4A/MP4/AAC, ALAC, AIFF, WMA) for EngineX imports and
+// streaming tracks. When BeatGridX is selected (opt-in), BeatGridX replaces DSP tempo detection in
+// the same streaming pass and applies verified AudioTimeline Engine 5.3/5.4 sample alignment;
+// legacy DSP tempo stays as fallback when BeatGridX is not selected or finds no beat structure.
+func (j *Jobs) analyzeImportFile(path string, t *resourceguard.Throttle) (analyzer.StreamMeta, *analyzer.Result, error) {
+	return j.analyzeFile(path, t, j.beatGridXSelected())
+}
+
+// beatGridXSelected reports the analyzer choice (Settings > Analysis Engine): true for BeatGridX,
+// false for Engine, the default. The deck, the Web Console and every job read this one value.
+func (j *Jobs) beatGridXSelected() bool {
+	j.mu.Lock()
+	onFn := j.aiBeatgrid
+	j.mu.Unlock()
+	return onFn != nil && onFn()
+}
+
+// analyzeFile is the single-pass analysis behind imports of downloads; folder and playlist Analyze
+// and the single-track service use the same pass through analyzeLocalFile and analyzeTrackFile.
+// useBGX takes the grid and BPM from BeatGridX; the key, the RGB/overview waveform and the band
+// peaks always come from pkg/analyzer in Engine's own blob format.
+func (j *Jobs) analyzeFile(path string, t *resourceguard.Throttle, useBGX bool) (analyzer.StreamMeta, *analyzer.Result, error) {
+	return j.analyzeFileFormats(path, t, useBGX, false, true, nil)
+}
+
+// analyzeLocalFile is analyzeFile for a file already on a drive (folder and playlist Analyze): every
+// format of analyzer.AudioExtensions decodes in both analyzer modes, AAC/M4A/ALAC/Opus through the libav
+// helper. Imports of downloads keep analyzeFile's decoders. A track in which neither BeatGridX nor the
+// DSP analyzer finds a grid is errNoGrid, never the neutral grid: the job leaves it unanalyzed, so the
+// player analyzes it itself the first time it loads.
+func (j *Jobs) analyzeLocalFile(path string, t *resourceguard.Throttle, useBGX bool) (analyzer.StreamMeta, *analyzer.Result, error) {
+	return j.analyzeFileFormats(path, t, useBGX, true, false, nil)
+}
+
+// analyzeTrackFile is analyzeLocalFile for the single-track service: a track with no grid is an error
+// (errNoGrid), never the neutral grid, so the deck analyzes it itself.
+func (j *Jobs) analyzeTrackFile(path string, t *resourceguard.Throttle, useBGX bool) (analyzer.StreamMeta, *analyzer.Result, error) {
+	return j.analyzeFileFormats(path, t, useBGX, true, false, nil)
+}
+
+func (j *Jobs) analyzeLocalFileProgress(path string, t *resourceguard.Throttle, onOverview func([]byte) error) (analyzer.StreamMeta, *analyzer.Result, error) {
+	return j.analyzeFileFormats(path, t, true, true, false, onOverview)
+}
+
+// errNoGrid is the answer of the single-track service and of folder and playlist Analyze for a track in which
+// neither BeatGridX nor the DSP analyzer finds a beat grid: nothing is written, and the deck falls back to its own
+// analysis instead of storing an invented 120 BPM grid.
+var errNoGrid = errors.New("analyzer: no beat grid found")
+
+// dspFoundNoGrid reports whether an error of the DSP fallback means the track has no grid to find, rather than a
+// failure: no onset energy at all (analyzer.ErrNoOnsets), an onset envelope too short or too flat for a tempo
+// (analyzer.ErrTooShort), or a container the whole-track decoder does not read (analyzer.ErrUnsupportedAudio: the
+// stream pass decoded it through the helper, so there is simply no DSP fallback for it, like the size skip).
+// Anything else (cancellation, a deadline, a read or decoder error) is a failure.
+func dspFoundNoGrid(err error) bool {
+	return errors.Is(err, analyzer.ErrNoOnsets) || errors.Is(err, analyzer.ErrTooShort) || errors.Is(err, analyzer.ErrUnsupportedAudio)
+}
+
+// analyzeFileFormats analyzes one file. neutralGrid keeps the behaviour of imports of downloads for a track with no
+// grid: a neutral 120 BPM grid with the measured waveforms and key. Without it such a track is errNoGrid.
+func (j *Jobs) analyzeFileFormats(path string, t *resourceguard.Throttle, useBGX, anyFormat, neutralGrid bool, onOverview func([]byte) error) (analyzer.StreamMeta, *analyzer.Result, error) {
+	var tick func() error
+	if t != nil {
+		tick = t.Tick
+	}
+	dsp := analyzeFileDSP
+	if anyFormat {
+		dsp = analyzeLocalFileDSP
+	}
+
+	if !useBGX {
+		audio, res, err := dsp(path, analyzer.Options{Ticker: t})
+		if err != nil {
+			return analyzer.StreamMeta{}, nil, err
+		}
+		return analyzer.StreamMeta{
+			SampleRate:    audio.SampleRate,
+			Channels:      audio.Channels,
+			BitsPerSample: audio.BitsPerSample,
+			Format:        audio.Format,
+			Decoder:       audio.Format,
+		}, res, nil
+	}
+
+	tl, _ := analyzer.ProbeTimeline(path)
+	stream, err := analyzer.OpenStream(path, t)
+	if err != nil {
+		return analyzer.StreamMeta{}, nil, err
+	}
+	defer func() {
+		if stream != nil {
+			_ = stream.Close()
+		}
+	}()
+
+	sa, saErr := beatgrid.NewStreamAnalyzer(stream.SampleRate(), beatgrid.Options{
+		Tick:        tick,
+		AlignEngine: true,
+	})
+	var onChunk func([]float32) error
+	if saErr == nil {
+		defer sa.Close()
+		onChunk = sa.Push
+	} else {
+		log.Printf("ai-beatgrid: model unavailable, falling back to DSP analyzer: %v", saErr)
+	}
+
+	res, meta, err := analyzer.AnalyzeStream(stream, analyzer.StreamAnalyzeOptions{
+		Ticker:     t,
+		OnChunk:    onChunk,
+		OnOverview: onOverview,
+	})
+	if err != nil {
+		return meta, nil, err
+	}
+	cerr := stream.Close()
+	stream = nil
+	if cerr != nil {
+		return meta, nil, cerr
+	}
+
+	if sa != nil {
+		bgRes, bgErr := sa.Finish()
+		if bgErr == nil && bgRes != nil {
+			// Apply verified AudioTimeline Engine 5.3/5.4 offset only when Exact is verified
+			// for libav/ffmpeg streams (native go-mp3 fallback already trims Engine 5.3 start offset).
+			if tl.Exact && tl.FFmpegToEngineSec != 0 && meta.Decoder != "mp3" {
+				beatgrid.ApplyTimelineShift(&bgRes.Grid, tl.FFmpegToEngineSec, res.Duration)
+				bgRes.TimelineApplied = true
+			}
+			ms := bgRes.Grid.BeatMarkers(meta.SampleRate)
+			if len(ms) >= 2 && bgRes.Grid.BPM > 0 && !math.IsInf(bgRes.Grid.BPM, 0) {
+				res.BPM = math.Round(bgRes.Grid.BPM*100) / 100
+				if len(bgRes.Grid.Downbeats) > 0 {
+					res.FirstBeat = bgRes.Grid.Downbeats[0]
+				} else if len(bgRes.Grid.Beats) > 0 {
+					res.FirstBeat = bgRes.Grid.Beats[0]
+				}
+				res.Beatgrid = ms
+				log.Printf("ai-beatgrid: stream mode=%s bpm=%.2f decoder=%s timeline=%s(%.1fms) frontend=%s model=%s fit=%s onset=%s",
+					bgRes.Grid.Mode, bgRes.Grid.BPM, meta.Decoder, tl.Rule, tl.FFmpegToEngineSec*1000,
+					bgRes.Timing.Frontend, bgRes.Timing.Model, bgRes.Timing.Fit, bgRes.Timing.Align)
+				return meta, res, nil
+			}
+		} else if bgErr != nil {
+			if t != nil {
+				if terr := t.Tick(); terr != nil {
+					return meta, nil, terr
+				}
+			}
+			log.Printf("ai-beatgrid: stream fallback to DSP (%v)", bgErr)
+		}
+	}
+
+	// Fallback when BeatGridX returned ErrNoGrid (e.g. beatless/ambient/corrupt override):
+	// try legacy DSP analyzer if within RAM budget. Without a grid from either, imports of downloads
+	// attach a neutral 120 BPM grid while preserving the already-computed streaming waveforms and key;
+	// every other caller gets errNoGrid and writes nothing. The DSP analyzer decodes
+	// the whole track into memory and gives up at analyzer.MaxDecodedSamples, so a track the stream
+	// pass measured as longer than that is not decoded a second time: on a long mix that decode
+	// used to fill about 128 MB (more while the buffer grows) only to fail.
+	//
+	// Only a genuine "no grid" from the DSP analyzer (see dspFoundNoGrid) or that size skip counts as a track with
+	// no grid. A cancellation, a read or decoder failure is returned as it is, so the job reports it as a failure
+	// instead of counting the track as beatless (left_for_player) or giving an import the neutral grid (#11).
+	if res.TotalSamples > dspFallbackMaxSamples {
+		log.Printf("ai-beatgrid: %d samples exceed the DSP fallback's PCM budget; no DSP fallback", res.TotalSamples)
+	} else {
+		_, dspRes, derr := dsp(path, analyzer.Options{Ticker: t})
+		if derr == nil && dspRes != nil && len(dspRes.Beatgrid) >= 2 {
+			res.BPM = dspRes.BPM
+			res.FirstBeat = dspRes.FirstBeat
+			res.Beatgrid = dspRes.Beatgrid
+			return meta, res, nil
+		}
+		if derr != nil && !dspFoundNoGrid(derr) {
+			return meta, nil, derr
+		}
+	}
+	if !neutralGrid {
+		return meta, nil, errNoGrid
+	}
+	spb := 60 * float64(meta.SampleRate) / 120.0
+	nBeats := int64(math.Ceil(float64(res.TotalSamples)/spb)) + 1
+	if nBeats < 1 {
+		nBeats = 1
+	}
+	res.BPM = 120.0
+	res.FirstBeat = 0
+	res.Beatgrid = []analyzer.BeatMarker{
+		{SampleOffset: -4 * spb, BeatNumber: -4, NumBeats: int32(nBeats + 4)},
+		{SampleOffset: float64(nBeats) * spb, BeatNumber: nBeats, NumBeats: 0},
+	}
+	return meta, res, nil
+}
+
+// refineBeatgrid runs the AI beatgrid engine when BeatGridX is the chosen analyzer. Its grid replaces the
 // analyzer's only when it is valid; otherwise (no beat structure, model unavailable) the analyzer's
 // result stays. Only a throttle error (cancel, shutdown) is returned.
 func (j *Jobs) refineBeatgrid(audio *analyzer.Audio, res *analyzer.Result, t *resourceguard.Throttle) error {

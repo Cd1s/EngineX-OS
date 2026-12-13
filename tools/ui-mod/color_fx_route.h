@@ -5,7 +5,9 @@
  *
  * Settings (/data/enginex/ui/settings.conf), all optional:
  *   color_fx_slot=<slot>          Color FX Button: all (default), per_sweep, filter, noise, echo, wash, reverb
- *   pioneer_fx=<style>            Global Color FX Style (off, spiral, pitch_echo, slip_roll, dub_echo, space, filter)
+ *   color_fx_engine=<engine>      classic (default; anything but "new") or new (the recreated processors, colorfx/)
+ *   pioneer_fx=<style>            Global Color FX Style (off, spiral, pitch_echo, slip_roll, dub_echo, space, filter; with
+ *                                 the new engine also jet, crush, echo, noise, pitch, reverb, sweep, gate_comp, auto_tune)
  *   pioneer_fx_<type>=<style>     per Sweep FX button, <type> = filter, noise, echo, wash, reverb; <style> = off or one
  *                                 of the styles above. Absent, unknown text, or the old "global" value: off.
  *
@@ -108,8 +110,8 @@ static inline int cfx_override_key(const char *s, const char **value) {
 /* Value of pioneer_fx_<type>= -> nibble (= SC_PFX_* style). Anything but one of the pioneer_fx= styles is off:
  * "off", empty, a typo, and "global" (the value earlier test builds wrote). Jet Flanger is selector-only. */
 static inline unsigned cfx_parse_override(const char *s) {
-    int style = sc_pioneer_fx_parse(s);
-    return style > SC_PFX_OFF && style <= SC_PFX_FILTER && style != SC_PFX_FLANGER ? (unsigned)style : 0u;
+    int style = sc_cfx_style_parse(s);
+    return style > SC_PFX_OFF && style <= SC_PFX_AUTO_TUNE ? (unsigned)style : 0u;
 }
 
 static inline unsigned cfx_override_get(unsigned word, int type) {
@@ -117,7 +119,7 @@ static inline unsigned cfx_override_get(unsigned word, int type) {
 }
 
 static inline unsigned cfx_override_set(unsigned word, int type, unsigned style) {
-    if (!cfx_type_overridable(type) || style > SC_PFX_FILTER || style == SC_PFX_FLANGER) return word;
+    if (!cfx_type_overridable(type) || style > SC_PFX_AUTO_TUNE) return word;
     unsigned shift = 4u * (unsigned)type;
     return (word & ~(15u << shift)) | (style << shift);
 }
@@ -147,6 +149,54 @@ static inline int cfx_route_plays(int style, int slot, unsigned overrides) {
 static inline int cfx_type_style(int style, int slot, unsigned overrides, int type) {
     if (slot == CFX_SLOT_PER_SWEEP) return (int)cfx_override_get(overrides, type); /* None, unknown: 0 = stock */
     return style && cfx_slot_matches(slot, type) ? style : SC_PFX_OFF;
+}
+
+/* ---- the engine switch ---- */
+/* color_fx_engine= value: 1 = new, anything else (including empty and unknown text) = classic. */
+static inline int cfx_parse_engine(const char *s) {
+    if (!s) return 0;
+    while (*s == ' ' || *s == '\t') ++s;
+    size_t n = strcspn(s, " \t\r\n");
+    return cfx_word_is(s, n, "new") ? 1 : 0;
+}
+
+/* The style the engine can play: the classic engine plays only the classic styles (new-only ones and jet are stock). */
+static inline int cfx_engine_style(int engine_new, int style) {
+    if (style < SC_PFX_OFF || style > SC_PFX_AUTO_TUNE) return SC_PFX_OFF;
+    return engine_new || sc_cfx_style_is_classic(style) ? style : SC_PFX_OFF;
+}
+
+/* cfx_route_plays() for an engine: a stored new-only style does not make the classic engine prepare banks or poll fast. */
+static inline int cfx_route_plays_engine(int engine_new, int style, int slot, unsigned overrides) {
+    if (slot == CFX_SLOT_PER_SWEEP) {
+        for (int t = CFX_TYPE_FILTER; t <= CFX_TYPE_REVERB; ++t)
+            if (cfx_engine_style(engine_new, (int)cfx_override_get(overrides, t)) != SC_PFX_OFF) return 1;
+        return 0;
+    }
+    return cfx_engine_style(engine_new, style) != SC_PFX_OFF;
+}
+
+/* The new engine plays Filter, Dub Echo and Space itself; Spiral, Pitch Echo and Slip Roll stay on the classic banks, which
+ * are also the fallback of the three when a new bank cannot be made. */
+static inline int cfx_style_classic_only(int style) {
+    return style == SC_PFX_SPIRAL || style == SC_PFX_PITCH_ECHO || style == SC_PFX_SLIP_ROLL;
+}
+static inline int cfx_style_classic_twin(int style) {
+    return style == SC_PFX_FILTER || style == SC_PFX_DUB_ECHO || style == SC_PFX_SPACE;
+}
+
+/* Some style of these settings is played by the classic banks (so the worker prepares them). new_failed: a new bank could
+ * not be made, so the classic twin of Filter, Dub Echo and Space is needed too. */
+static inline int cfx_route_needs_classic(int engine_new, int new_failed, int style, int slot, unsigned overrides) {
+    if (!engine_new) return cfx_route_plays_engine(0, style, slot, overrides);
+    if (slot == CFX_SLOT_PER_SWEEP) {
+        for (int t = CFX_TYPE_FILTER; t <= CFX_TYPE_REVERB; ++t) {
+            int st = (int)cfx_override_get(overrides, t);
+            if (cfx_style_classic_only(st) || (new_failed && cfx_style_classic_twin(st))) return 1;
+        }
+        return 0;
+    }
+    return cfx_style_classic_only(style) || (new_failed && cfx_style_classic_twin(style));
 }
 
 #endif

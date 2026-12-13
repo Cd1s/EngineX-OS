@@ -1237,6 +1237,9 @@ static const char *apfs_fuse_path(void) {
 #ifndef SYS_DEV_BLOCK_DIR
 #define SYS_DEV_BLOCK_DIR "/sys/dev/block"
 #endif
+#ifndef SYS_BLOCK_DIR
+#define SYS_BLOCK_DIR "/sys/block"
+#endif
 #ifndef HOOK_UNAME
 #define HOOK_UNAME uname
 #endif
@@ -3263,6 +3266,57 @@ static int hfs_gen2_unmount(struct libmnt_context *ctx,const struct hfs_gen2_mou
     hfs_gen2_remove_record(rec->target);
     return 0;
 }
+// Bound per-device dirty writeback on hot-plugged removable USB/SD drives (strict_limit=1,
+// max_ratio=15 -> ~2.4 MiB of the 16 MiB global vm.dirty_bytes cap) so slow FAT USB sticks
+// cannot accumulate tens/hundreds of MiB of recording writeback that starves track reads and
+// stalls Stop Recording. Best-effort and never alters mount return status.
+static void write_sysfs_str(const char *path,const char *val) {
+    int fd=open(path,O_WRONLY|O_TRUNC|O_CLOEXEC|O_NOFOLLOW);
+    if(fd<0)return;
+    size_t n=strlen(val);
+    ssize_t w=write(fd,val,n);
+    (void)w;
+    close(fd);
+}
+static void tune_removable_bdi(const char *source) {
+    if(!source||strncmp(source,"/dev/",5))return;
+    const char *dev=source+5;
+    if(!*dev||strchr(dev,'/')||strstr(dev,".."))return;
+    char disk[64];
+    int is_sd_mmc=0;
+    if(dev[0]=='s'&&dev[1]=='d'&&dev[2]>='a'&&dev[2]<='z') {
+        size_t i=2;
+        while(dev[i]>='a'&&dev[i]<='z'&&i<sizeof(disk)-1)i++;
+        for(size_t j=i;dev[j];j++)if(dev[j]<'0'||dev[j]>'9')return;
+        memcpy(disk,dev,i);disk[i]=0;
+    } else if(!strncmp(dev,"mmcblk",6)&&dev[6]>='0'&&dev[6]<='9') {
+        size_t i=6;
+        while(dev[i]>='0'&&dev[i]<='9'&&i<sizeof(disk)-1)i++;
+        if(dev[i]&&dev[i]!='p')return;
+        if(dev[i]=='p'){
+            if(!dev[i+1])return;
+            for(size_t j=i+1;dev[j];j++)if(dev[j]<'0'||dev[j]>'9')return;
+        }
+        memcpy(disk,dev,i);disk[i]=0;
+        is_sd_mmc=1;
+    } else {
+        return;
+    }
+    if(is_sd_mmc) {
+        char tp[PATH_MAX],buf[16];
+        if(snprintf(tp,sizeof tp,"%s/%s/device/type",SYS_BLOCK_DIR,disk)>=(int)sizeof tp)return;
+        int fd=open(tp,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+        if(fd<0)return;
+        ssize_t n=read(fd,buf,sizeof(buf)-1);
+        close(fd);
+        if(n<2||strncmp(buf,"SD",2)||(n>2&&buf[2]!='\n'&&buf[2]!='\r'&&buf[2]!=0))return;
+    }
+    char p[PATH_MAX];
+    if(snprintf(p,sizeof p,"%s/%s/bdi/strict_limit",SYS_BLOCK_DIR,disk)<(int)sizeof p)
+        write_sysfs_str(p,"1\n");
+    if(snprintf(p,sizeof p,"%s/%s/bdi/max_ratio",SYS_BLOCK_DIR,disk)<(int)sizeof p)
+        write_sysfs_str(p,"15\n");
+}
 static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_context *)) {
     int64_t start=now_ms(),deadline=deadline_from(start);
     pthread_mutex_lock(&view_lock);
@@ -3272,6 +3326,7 @@ static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_con
     struct hfs_ctx_backup hfs_bk={0};
     int whole_window=now_ms()-start<LOCK_WAIT_SLACK_MS;
     const char *vt=mnt_context_get_target(ctx);
+    if(vt&&volume(vt))tune_removable_bdi(mnt_context_get_source(ctx));
     if(vt&&volume(vt)&&APFS_FUSE_PATH()&&apfs_requested(ctx,mnt_context_get_source(ctx))) {
         if(!apfs_mount_flow(ctx,deadline,whole_window)) {
             release_post();clear_preparing();in_hook=0;

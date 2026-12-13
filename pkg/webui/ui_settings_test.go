@@ -572,7 +572,12 @@ func TestFourDeckRole(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(dir, "settings.conf")); !strings.Contains(string(b), "four_deck_role=34\n") {
 		t.Fatalf("not saved: %s", b)
 	}
-	if code, _ := uiPost(t, srv.URL, "fourDeckRole=3"); code != 400 {
+	for _, role := range []string{"3", "4"} {
+		if code, v := uiPost(t, srv.URL, "fourDeckRole="+role); code != 200 || v.FourDeckRole != role {
+			t.Fatalf("role %s: %d %q", role, code, v.FourDeckRole)
+		}
+	}
+	if code, _ := uiPost(t, srv.URL, "fourDeckRole=5"); code != 400 {
 		t.Fatalf("bad role accepted: %d", code)
 	}
 	// The UI locks loading by the role the guard applied (auto resolved), with 4 decks on.
@@ -2509,5 +2514,71 @@ func TestUIIndexOffersDeckBarRollAndPadModeSlots(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// #438: uiUpdate saves stream_sort_order in lower case, but a settings.conf edited by hand (or written
+// by another build) may hold "DESC" or " Desc "; loadUI used to drop those and fall back to "asc", so
+// the list ordered the wrong way round. The role already accepted any case.
+func TestLoadUINormalizesTheStreamSortOrderOfAHandEditedFile(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{" DESC ", "desc"}, {"Desc", "desc"}, {"\tdesc", "desc"}, {"desc", "desc"},
+		{"ASC", "asc"}, {" Asc", "asc"}, {"asc", "asc"},
+		// What is not an order still leaves the default, and the role beside it is read as before.
+		{"sideways", "asc"}, {"", "asc"}, {"descending", "asc"},
+	} {
+		t.Run(strings.TrimSpace(tc.raw+"|"+tc.want), func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "settings.conf"), []byte("stream_sort_role= BPM \nstream_sort_order="+tc.raw+"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			s := New(Config{UIDir: dir, StateDir: t.TempDir()}, nil)
+			t.Cleanup(s.Close)
+			s.uiMu.Lock()
+			v := s.loadUI()
+			s.uiMu.Unlock()
+			if v.StreamSortOrder != tc.want {
+				t.Fatalf("stream_sort_order=%q loaded as %q, want %q", tc.raw, v.StreamSortOrder, tc.want)
+			}
+			if v.StreamSortRole != "bpm" {
+				t.Fatalf("the role beside it was read as %q", v.StreamSortRole)
+			}
+		})
+	}
+}
+
+// #448: toggling rollHideTriplets off must prompt for and trigger an Engine restart so
+// the static RollEntry table reverts from straight-only back to stock triplets.
+func TestRollHideTripletsRestartPromptAndEndpoint(t *testing.T) {
+	b, err := assets.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(b)
+	if !strings.Contains(html, "e.dataset.toggle==='rollHideTriplets'") {
+		t.Fatalf("index.html data-toggle handler must include rollHideTriplets in restart prompt")
+	}
+
+	dir := t.TempDir()
+	restarts := 0
+	srv := httptest.NewServer(New(Config{
+		UIDir:         dir,
+		StateDir:      t.TempDir(),
+		RestartEngine: func() error { restarts++; return nil },
+	}, nil))
+	defer srv.Close()
+	conf := func() string { b, _ := os.ReadFile(filepath.Join(dir, "settings.conf")); return string(b) }
+
+	if code, v := uiPost(t, srv.URL, "rollHideTriplets=1&restart=1"); code != 200 || !v.RollHideTriplets || restarts != 1 {
+		t.Fatalf("enable+restart: code=%d on=%v restarts=%d", code, v.RollHideTriplets, restarts)
+	}
+	if !strings.Contains(conf(), "roll_hide_triplets=1") {
+		t.Fatalf("expected roll_hide_triplets=1 in settings.conf, got %q", conf())
+	}
+	if code, v := uiPost(t, srv.URL, "rollHideTriplets=0&restart=1"); code != 200 || v.RollHideTriplets || restarts != 2 {
+		t.Fatalf("disable+restart: code=%d on=%v restarts=%d", code, v.RollHideTriplets, restarts)
+	}
+	if strings.Contains(conf(), "roll_hide_triplets") {
+		t.Fatalf("expected roll_hide_triplets cleared from settings.conf, got %q", conf())
 	}
 }
