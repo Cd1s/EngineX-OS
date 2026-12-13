@@ -59,7 +59,12 @@ jobs:
         run: go test ./pkg/webui -run 'Test(LightingTag|DeckClock|OwnForPeer)'
       - name: Verify clock producer and Maestro Control Center entry
         working-directory: tools/az01-packer
-        run: python3 -m unittest -k test_deck_clock_feed_for_dmx_without_panel -k test_maestro_tab test_ui_mod
+        env:
+          # Other UI tests probe the optional firmware lab during module import.
+          ENGINEX_LAB: ${{ runner.temp }}/enginex-lab
+        run: |
+          node --version
+          python3 -m unittest -v -k test_deck_clock_feed_for_dmx_without_panel -k test_maestro_tab test_ui_mod
       - name: Build the SC6000 clock gateway
         run: CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags="-s -w -X github.com/Cd1s/EngineX-OS/pkg/webui.ReleaseBuild=1" -o enginex-suite ./cmd/enginex-suite
       - uses: actions/upload-artifact@v4
