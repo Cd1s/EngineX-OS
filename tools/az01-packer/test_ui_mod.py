@@ -11385,6 +11385,24 @@ class MixstreamPadsLayoutTest(unittest.TestCase):
         self.assertIn('model: pads.scBeatJumpBank ? [', pads_content)
         self.assertIn('] : []', pads_content)
 
+    def test_sweep_fx_carousel_maps_reverb(self):
+        qrc = LAB / "5.4.0/qrc"
+        if not qrc.is_dir():
+            self.skipTest(f"{LAB} 5.4.0 QRC not found")
+        carousel_path = qrc / "Skins/Embedded/Views/MainView/Fx/SweepFxSelectCarousel.qml"
+        content = carousel_path.read_text(encoding="utf-8")
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            patches = bp.edits(False)[bp.ROOT + "Views/MainView/Fx/SweepFxSelectCarousel.qml"]
+            for old, new in patches:
+                content = bp.patch(content, old, new, "Views/MainView/Fx/SweepFxSelectCarousel.qml")
+        finally:
+            bp.ROOT = old_root
+
+        for name, wire in (("Filter", 1), ("Wash", 2), ("Dub Echo", 3), ("Filter Roll", 4), ("Noise", 5), ("Reverb", 6)):
+            self.assertIn(f'"{name}": {wire}', content)
+
     def test_stems_eq_switch_is_a_settings_playback_row_on_mixstream_only(self):
         rows = bp.load_dict()
         for key in ("Stems EQ", "Deck 1", "Deck 2"):

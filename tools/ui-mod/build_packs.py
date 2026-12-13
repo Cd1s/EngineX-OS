@@ -15783,7 +15783,7 @@ def edits(dev: bool):
                 // Native model order differs from SweepEffect's wire values.
                 // The hold-button adapter has no active selection on a touch
                 // tap; write the same native Type property as SweepFxSelect.
-                const types = {"Filter": 1, "Wash": 2, "Dub Echo": 3, "Noise": 5, "Filter Roll": 4}
+                const types = {"Filter": 1, "Wash": 2, "Dub Echo": 3, "Noise": 5, "Filter Roll": 4, "Reverb": 6}
                 const type = types[view.popup.entries[result]]
                 if (type !== undefined) for (let ch = 1; ch <= 2; ch++) {
                     const p = Planck.getProperty("/Engine/Mixer/Channel" + ch + "/SweepFx/Type")
