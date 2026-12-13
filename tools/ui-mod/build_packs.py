@@ -1181,7 +1181,7 @@ TIDAL_OPEN_530 = """	function scTidalProvider() {
 			scSelectPending = !scTidalLoginPending && !scSelectTidal()
 			if (wasTidal && Planck.librarianController.streamingPlaylistsController) Planck.librarianController.streamingPlaylistsController.invalidateUI()
 			scEnterTries = 8
-			scEnterTimer.start()
+			if (scEnterTimer.restart) scEnterTimer.restart(); else scEnterTimer.start()
 		})
 	}
 	// #434: a rekordbox folder row (its title starts with the folder mark, a black right
@@ -7750,7 +7750,9 @@ SERVICES_MAIN = """
 		onTriggered: {
 @TIDAL_PAIRING@
 			if (scSelectPending) scSelectPending = !scSelectTidal()
-			const row = scFindMyPlaylists(uiContainer)
+			const si = Planck && Planck.librarianController && Planck.librarianController.streamingInterfaceController
+			const isTidal = !!(si && String(si.selectedProviderName || "").toLowerCase() === "tidal")
+			const row = isTidal ? scFindMyPlaylists(uiContainer) : null
 			if (row && row.enabled !== false) row.push()
 			if ((row && row.enabled !== false) || --scEnterTries <= 0) stop()
 		}

@@ -11001,7 +11001,7 @@ Object.assign(globalThis, {
     scEnsureTidal() {},
     scCall(q, done) { done(); },
     scSelectTidal() { calls.push('selectTidal'); si.selectedProviderName = 'TIDAL'; return true; },
-    scEnterTimer: { start() { calls.push('startTimer'); } },
+    scEnterTimer: { start() { calls.push('startTimer'); }, restart() { calls.push('startTimer'); } },
     scLoginBegin() { throw Error('unexpected login'); }
 });
 """ + bp.TIDAL_OPEN_530 + """
@@ -11021,14 +11021,20 @@ si.selectedProviderName = 'Tidal';
 scOpen('beatport');
 assert.deepEqual(calls, ['selectTidal', 'invalidateUI', 'startTimer']);
 
-// scEnterTimer must ignore disabled delegates while transitioning.
-let pushes = 0, stops = 0, mockRow = { enabled: false, push() { pushes++; } };
+// scEnterTimer must ignore delegates while still on another provider (e.g. Apple Music),
+// and ignore disabled delegates while transitioning.
+let pushes = 0, stops = 0, mockRow = { enabled: true, push() { pushes++; } };
 globalThis.scFindMyPlaylists = () => mockRow;
 function stop() { stops++; }
 function enterTick() {
 """ + timer_body + """
 }
-scEnterTries = 3; scSelectPending = false;
+si.selectedProviderName = 'AppleMusic';
+scEnterTries = 4; scSelectPending = false;
+enterTick();
+assert.equal(pushes, 0); assert.equal(stops, 0); assert.equal(scEnterTries, 3);
+si.selectedProviderName = 'TIDAL';
+mockRow = { enabled: false, push() { pushes++; } };
 enterTick();
 assert.equal(pushes, 0); assert.equal(stops, 0); assert.equal(scEnterTries, 2);
 mockRow = { enabled: true, push() { pushes++; } };
