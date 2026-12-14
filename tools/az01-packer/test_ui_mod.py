@@ -23704,6 +23704,160 @@ console.log("OK");
             self.assertEqual(node_proc.returncode, 0, node_proc.stdout + node_proc.stderr)
             self.assertIn("OK", node_proc.stdout)
 
+    @unittest.skipUnless(shutil.which("node"), "node needed for Sync Guard load-time JS checks")
+    def test_sync_guard_unsyncs_and_restores_bpm_on_out_of_tolerance_track_load(self):
+        """#447: loading an out-of-tolerance track while Sync is active must UnSync and restore original/fader BPM."""
+        qrc = LAB / "5.4.0/qrc"
+        if not qrc.is_dir():
+            self.skipTest(f"{qrc} not found")
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = subprocess.run(
+                [sys.executable, str(BUILD_PACKS),
+                 "--qrc", str(qrc), "--out", tmp],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            main_qml = (Path(tmp) / "en/Skins/Embedded/EmbeddedMain.qml").read_text()
+
+            fn_harm = re.search(r"function scHarmonicSyncNeed\(masterBpm, origBpm\)\s*\{[\s\S]*?\n\t\}", main_qml)
+            fn_exc = re.search(r"function scSyncGuardExceeds\(deckIdx, deckBpm\)\s*\{[\s\S]*?\n\t\}", main_qml)
+            fn_rest = re.search(r"function scUnsyncRestoreBpm\(d\)\s*\{[\s\S]*?\n\t\}", main_qml)
+            fn_chk = re.search(r"function checkSyncGuardOnLoad\(\)\s*\{[\s\S]*?\n\t\t\t\}", main_qml)
+            for name, m in [
+                ("scHarmonicSyncNeed", fn_harm),
+                ("scSyncGuardExceeds", fn_exc),
+                ("scUnsyncRestoreBpm", fn_rest),
+                ("checkSyncGuardOnLoad", fn_chk),
+            ]:
+                self.assertIsNotNone(m, f"missing {name}")
+            self.assertIn("scSyncGuardRestorePending", main_qml)
+            self.assertIn("onSongLoadedChanged:", main_qml)
+            self.assertIn("onSongLoadingChanged:", main_qml)
+            self.assertIn("onTrackIdChanged:", main_qml)
+            self.assertIn("onTrackOrigBpmChanged:", main_qml)
+
+            js = f"""
+const assert = require('node:assert/strict');
+const props = {{
+    "/Engine/Master/MasterTempo": {{ unnormalized: 100 }},
+    "/Engine/Sync/Network/EnableAbletonLink": {{ state: false }},
+    "/Engine/Sync/Network/AbletonLink/Tempo": {{ unnormalized: 0 }},
+    "/Engine/Deck1/Track/SongLoaded": {{ state: true }},
+    "/Engine/Deck1/DeckIsMaster": {{ state: false }},
+    "/Engine/Deck1/SyncMode": {{ string: "Tempo" }},
+    "/Engine/Deck1/Speed": {{ value: 0.65, softValue: 0.5 }},
+    "/Engine/Deck1/UnSync": {{ writes: 0 }},
+    "/Engine/Deck1/OriginalBPM": {{ unnormalized: 105 }},
+}};
+const scTr = (p) => props[p] || null;
+let unsyncCalls = 0;
+let scSyncGuardPct = 10;
+let scFourDeckRole = "";
+let scRestoreBpmOnUnsync = false;
+const scBpmRestoreZone = 0.005;
+const root = {{
+    get scSyncGuardPct() {{ return scSyncGuardPct; }},
+    get scFourDeckRole() {{ return scFourDeckRole; }},
+    scSyncGuardRestorePending: {{}},
+    scTr,
+    scPress(path) {{
+        if (path === "/Engine/Deck1/UnSync") {{
+            unsyncCalls += 1;
+            props["/Engine/Deck1/SyncMode"].string = "Off";
+        }}
+    }},
+}};
+{fn_harm.group(0)}
+root.scHarmonicSyncNeed = scHarmonicSyncNeed;
+{fn_exc.group(0)}
+root.scSyncGuardExceeds = scSyncGuardExceeds;
+{fn_rest.group(0)}
+root.scUnsyncRestoreBpm = scUnsyncRestoreBpm;
+
+let deckIdx = 1;
+let syncGuardPending = true;
+let songLoaded = true;
+let trackOrigBpm = 105;
+const pSync = {{ get translator() {{ return props["/Engine/Deck1/SyncMode"]; }} }};
+{fn_chk.group(0)}
+
+// 1. Within tolerance (105 vs 100 at 10%) -> stays synced
+checkSyncGuardOnLoad();
+assert.equal(unsyncCalls, 0);
+assert.equal(!!root.scSyncGuardRestorePending[1], false);
+assert.equal(props["/Engine/Deck1/SyncMode"].string, "Tempo");
+
+// 2. Load out-of-tolerance track (130 vs 100 at 10%) while Sync is active -> UnSync + restore Speed to 0.5
+syncGuardPending = true;
+trackOrigBpm = 130;
+checkSyncGuardOnLoad();
+assert.equal(unsyncCalls, 1);
+assert.equal(root.scSyncGuardRestorePending[1], true);
+assert.equal(props["/Engine/Deck1/SyncMode"].string, "Off");
+scUnsyncRestoreBpm(1);
+assert.equal(!!root.scSyncGuardRestorePending[1], false);
+assert.equal(props["/Engine/Deck1/Speed"].value, 0.5);
+
+// 3. Fader off-center (softValue = 0.62) -> restores to physical fader softValue
+props["/Engine/Deck1/SyncMode"].string = "Tempo";
+props["/Engine/Deck1/Speed"].value = 0.72;
+props["/Engine/Deck1/Speed"].softValue = 0.62;
+syncGuardPending = true;
+checkSyncGuardOnLoad();
+assert.equal(unsyncCalls, 2);
+scUnsyncRestoreBpm(1);
+assert.equal(props["/Engine/Deck1/Speed"].value, 0.62);
+
+// 4. NaN softValue falls back to 0.5
+props["/Engine/Deck1/SyncMode"].string = "Off";
+props["/Engine/Deck1/Speed"].value = 0.72;
+props["/Engine/Deck1/Speed"].softValue = Number.NaN;
+root.scSyncGuardRestorePending[1] = true;
+scUnsyncRestoreBpm(1);
+assert.equal(props["/Engine/Deck1/Speed"].value, 0.5);
+
+// 5. Delayed OriginalBPM: trackOrigBpm=0 keeps syncGuardPending=true, then triggers when BPM arrives
+props["/Engine/Deck1/SyncMode"].string = "Tempo";
+syncGuardPending = true;
+delete root.scSyncGuardRestorePending[1];
+trackOrigBpm = 0;
+checkSyncGuardOnLoad();
+assert.equal(unsyncCalls, 2);
+assert.equal(syncGuardPending, true);
+trackOrigBpm = 130;
+checkSyncGuardOnLoad();
+assert.equal(unsyncCalls, 3);
+assert.equal(root.scSyncGuardRestorePending[1], true);
+
+// 6. Harmonic 2x (70 vs 140) and DeckIsMaster are never UnSynced on load
+props["/Engine/Master/MasterTempo"].unnormalized = 70;
+props["/Engine/Deck1/SyncMode"].string = "Tempo";
+syncGuardPending = true;
+delete root.scSyncGuardRestorePending[1];
+trackOrigBpm = 140;
+checkSyncGuardOnLoad();
+assert.equal(unsyncCalls, 3);
+
+props["/Engine/Master/MasterTempo"].unnormalized = 100;
+props["/Engine/Deck1/DeckIsMaster"].state = true;
+syncGuardPending = true;
+trackOrigBpm = 130;
+checkSyncGuardOnLoad();
+assert.equal(unsyncCalls, 3);
+
+// 7. Four-deck role mismatch ignores deck 1
+props["/Engine/Deck1/DeckIsMaster"].state = false;
+scFourDeckRole = "3,4";
+syncGuardPending = true;
+checkSyncGuardOnLoad();
+assert.equal(unsyncCalls, 3);
+
+console.log("OK");
+"""
+            node_proc = subprocess.run(["node", "-e", js], capture_output=True, text=True)
+            self.assertEqual(node_proc.returncode, 0, node_proc.stdout + node_proc.stderr)
+            self.assertIn("OK", node_proc.stdout)
+
 
 
 
