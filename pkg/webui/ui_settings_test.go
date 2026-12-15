@@ -2029,6 +2029,8 @@ func TestPhonoOutputSettingAndBoardGate(t *testing.T) {
 	}{
 		{"phonoA=2mv&phonoB=5mv", "2mv", "5mv"},
 		{"phono_a=10MV&phono_b=20Mv", "10mv", "20mv"},
+		{"phonoA=1.228v&phonoB=0.316v", "1.228v", "0.316v"},
+		{"phono_a=0.316V&phono_b=1.228V", "0.316v", "1.228v"},
 		{"phonoA=line&phonoB=line", "line", "line"},
 	} {
 		code, v := uiPost(t, srv.URL, tc.query)

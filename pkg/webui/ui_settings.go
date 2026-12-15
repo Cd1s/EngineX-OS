@@ -214,7 +214,7 @@ var (
 	uiFxTimeModes         = []string{"beats", "ms"}
 	uiFxSelectTimeouts    = []int{0, 1500, 3000, 5000, 8000}
 	uiFxKnobSteps         = []int{1, 2, 3, 4, 6}
-	uiPhonoModes          = []string{"line", "2mv", "5mv", "10mv", "20mv"}
+	uiPhonoModes          = []string{"line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"}
 	uiMixstreamFxDefaults = []string{"Echo", "Flanger", "Delay", "Phaser"}
 	// All 26 Engine Beat FX, spelled exactly as Engine's MainFxCollection names them (case-sensitive).
 	uiMixstreamFxChoices = []string{
@@ -390,8 +390,8 @@ type uiSettings struct {
 	// default, also for a missing or unknown value) or "beatgridx". It is derived on every load and save, never stored on its own, so
 	// the deck and the Web Console cannot disagree.
 	Analyzer string `json:"analyzer"`
-	// PhonoA / PhonoB configure native inverse-RIAA PHONO output per layer on Gen-1
-	// standalone players ("line", "2mv", "5mv", "10mv", "20mv"). Default "line".
+	// PhonoA / PhonoB configure output level per layer on Gen-1 standalone
+	// players ("line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"). Default "line".
 	PhonoA string `json:"phonoA"`
 	PhonoB string `json:"phonoB"`
 	// OmniSource adds every mounted drive's playlists and tracks, and the other

@@ -16386,6 +16386,27 @@ postImpl = () => ({{
 scConfirmPhono('A', '2mv');
 assert.deepEqual(calls, ['phonoA=2mv']);
 assert.equal(scPhonoA, '2mv');
+
+// 5. Switching between line levels (line, 1.228v, 0.316v) commits immediately without PHONO prompt.
+calls.length = 0;
+scPhonoA = 'line';
+postImpl = () => {{ throw new Error('must not prompt for line level change'); }};
+scConfirmPhono('A', '1.228v');
+scConfirmPhono('A', '0.316v');
+scConfirmPhono('A', 'line');
+assert.deepEqual(calls, ['phonoA=1.228v', 'phonoA=0.316v', 'phonoA=line']);
+assert.equal(scPhonoA, 'line');
+
+// 6. Switching from attenuated line (0.316v) to PHONO (5mv) requires PHONO confirmation prompt.
+calls.length = 0;
+scPhonoA = '0.316v';
+postImpl = () => ({{
+    message: '',
+    finished: {{ connect: cb => cb(Prompt.RejectRole) }}
+}});
+scConfirmPhono('A', '5mv');
+assert.equal(calls.length, 0);
+assert.equal(scPhonoA, '0.316v');
 """
         res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)

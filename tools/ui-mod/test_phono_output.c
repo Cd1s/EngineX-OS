@@ -1339,6 +1339,82 @@ static void test_jp07_card2_dac_binding(void)
     printf("SC5000 card2 (JP07) internal DAC binding & 5mV attenuation (%.2f dB): PASS\n", db);
 }
 
+static void test_attenuated_line_levels(void)
+{
+    struct sc_phono_state st;
+    memset(&st, 0, sizeof st);
+    const unsigned rate = 96000u;
+    const unsigned settle = rate / 10u; /* 100 ms */
+    const unsigned meas = rate / 4u;    /* 250 ms */
+    const unsigned total = settle + meas;
+    int32_t *in = calloc(total * 4u, sizeof(int32_t));
+    int32_t *out = calloc(total * 4u, sizeof(int32_t));
+    assert(in && out);
+
+    /* Multi-tone input (100 Hz, 1 kHz, 10 kHz) on Layer A and 1 kHz on Layer B. */
+    for (unsigned n = 0; n < total; n++) {
+        double t = (double)n / (double)rate;
+        double a = 0.25 * (sin(2.0 * M_PI * 100.0 * t) +
+                           sin(2.0 * M_PI * 1000.0 * t) +
+                           sin(2.0 * M_PI * 10000.0 * t));
+        double b = 0.5 * sin(2.0 * M_PI * 1000.0 * t);
+        in[n * 4u + 0] = (int32_t)(a * 2147483647.0);
+        in[n * 4u + 1] = in[n * 4u + 0];
+        in[n * 4u + 2] = (int32_t)(b * 2147483647.0);
+        in[n * 4u + 3] = in[n * 4u + 2];
+    }
+
+    /* Layer A = 1.228 V (-4.24 dB), Layer B = 0.316 V (-16.03 dB). */
+    sc_phono_arm_startup(&st, 0, SC_PHONO_1_228V);
+    sc_phono_arm_startup(&st, 1, SC_PHONO_0_316V);
+    assert(sc_phono_process_interleaved(&st, in, out, total, 4u, SC_PHONO_FMT_S32_LE, rate,
+                                        SC_PHONO_1_228V, SC_PHONO_0_316V, 0) == 0);
+    assert(st.layer[0].phase == SC_PHONO_ST_LINE_ATTEN);
+    assert(st.layer[1].phase == SC_PHONO_ST_LINE_ATTEN);
+
+    double sum_in_a = 0.0, sum_out_a = 0.0, sum_in_b = 0.0, sum_out_b = 0.0;
+    for (unsigned n = settle; n < total; n++) {
+        double ia = (double)in[n * 4u + 0] / 2147483648.0;
+        double oa = (double)out[n * 4u + 0] / 2147483648.0;
+        double ib = (double)in[n * 4u + 2] / 2147483648.0;
+        double ob = (double)out[n * 4u + 2] / 2147483648.0;
+        sum_in_a += ia * ia;
+        sum_out_a += oa * oa;
+        sum_in_b += ib * ib;
+        sum_out_b += ob * ob;
+    }
+    double db_a = 10.0 * log10(sum_out_a / sum_in_a);
+    double db_b = 10.0 * log10(sum_out_b / sum_in_b);
+    /* Flat gain (no RIAA tilt even with 100 Hz + 10 kHz present): -4.24 dB and -16.03 dB. */
+    assert(fabs(db_a - 20.0 * log10(0.614)) < 0.02);
+    assert(fabs(db_b - 20.0 * log10(0.158)) < 0.02);
+
+    /* Switching back to full LINE settles to SC_PHONO_ST_LINE and bit-exact passthrough. */
+    assert(sc_phono_process_interleaved(&st, in, out, settle, 4u, SC_PHONO_FMT_S32_LE, rate,
+                                        SC_PHONO_LINE, SC_PHONO_LINE, 0) == 0);
+    assert(st.layer[0].phase == SC_PHONO_ST_LINE);
+    assert(st.layer[1].phase == SC_PHONO_ST_LINE);
+
+    /* PHONO (5mV) -> attenuated LINE (0.316V) must enforce the 100 ms safety mute before ramping. */
+    sc_phono_arm_startup(&st, 0, SC_PHONO_5MV);
+    assert(sc_phono_process_interleaved(&st, in, out, settle, 4u, SC_PHONO_FMT_S32_LE, rate,
+                                        SC_PHONO_5MV, SC_PHONO_LINE, 0) == 0);
+    assert(st.layer[0].phase == SC_PHONO_ST_PHONO);
+    /* Process 50 ms after switching to 0.316V: must still be in safety mute, not attenuated line yet. */
+    unsigned half_mute = rate / 20u;
+    assert(sc_phono_process_interleaved(&st, in, out, half_mute, 4u, SC_PHONO_FMT_S32_LE, rate,
+                                        SC_PHONO_0_316V, SC_PHONO_LINE, 0) == 0);
+    assert(st.layer[0].phase == SC_PHONO_ST_PHONO_TO_LINE_MUTE);
+    /* Finish the remaining mute + ramp to reach SC_PHONO_ST_LINE_ATTEN. */
+    assert(sc_phono_process_interleaved(&st, in, out, settle + meas, 4u, SC_PHONO_FMT_S32_LE, rate,
+                                        SC_PHONO_0_316V, SC_PHONO_LINE, 0) == 0);
+    assert(st.layer[0].phase == SC_PHONO_ST_LINE_ATTEN);
+
+    free(in);
+    free(out);
+    printf("Attenuated line levels (1.228V=%.2f dB, 0.316V=%.2f dB): PASS\n", db_a, db_b);
+}
+
 int main(void)
 {
     /* The DAC check reads /sys/class/sound/card<N>/id. Point it at a directory that does not exist, so "hw:0" takes
@@ -1346,6 +1422,10 @@ int main(void)
      * snd-aloop has card 0 "Loopback", which the check rightly rejects). The sysfs test below sets its own root. */
     alsa_sysfs_sound_root = "/tmp/enginex-test-no-sysfs-sound-phono";
     assert(sc_phono_parse_mode("line") == SC_PHONO_LINE);
+    assert(sc_phono_parse_mode("1.228v") == SC_PHONO_1_228V);
+    assert(sc_phono_parse_mode("1.228V\n") == SC_PHONO_1_228V);
+    assert(sc_phono_parse_mode("0.316v") == SC_PHONO_0_316V);
+    assert(sc_phono_parse_mode("0.316V") == SC_PHONO_0_316V);
     assert(sc_phono_parse_mode("2mv\n") == SC_PHONO_2MV);
     assert(sc_phono_parse_mode("5mV") == SC_PHONO_5MV);
     assert(sc_phono_parse_mode("10MV") == SC_PHONO_10MV);
@@ -1364,6 +1444,7 @@ int main(void)
     test_close_rebind_during_active_write_tsan();
     test_non_primary_waitfree_under_churn_tsan();
     test_jp07_card2_dac_binding();
+    test_attenuated_line_levels();
     puts("test_phono_output ALL PASS");
     return 0;
 }

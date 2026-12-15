@@ -20,12 +20,14 @@
 #include <string.h>
 
 enum {
-    SC_PHONO_LINE = 0,
-    SC_PHONO_2MV  = 1,
-    SC_PHONO_5MV  = 2,
-    SC_PHONO_10MV = 3,
-    SC_PHONO_20MV = 4,
-    SC_PHONO_MODE_COUNT = 5
+    SC_PHONO_LINE   = 0,
+    SC_PHONO_2MV    = 1,
+    SC_PHONO_5MV    = 2,
+    SC_PHONO_10MV   = 3,
+    SC_PHONO_20MV   = 4,
+    SC_PHONO_0_316V = 5,
+    SC_PHONO_1_228V = 6,
+    SC_PHONO_MODE_COUNT = 7
 };
 
 enum {
@@ -34,7 +36,8 @@ enum {
     SC_PHONO_ST_PHONO              = 2,
     SC_PHONO_ST_LINE_TO_PHONO      = 3,
     SC_PHONO_ST_PHONO_TO_LINE_MUTE = 4,
-    SC_PHONO_ST_PHONO_TO_LINE_RAMP = 5
+    SC_PHONO_ST_PHONO_TO_LINE_RAMP = 5,
+    SC_PHONO_ST_LINE_ATTEN         = 6
 };
 
 /* ALSA snd_pcm_format_t numeric values on Linux/ARM & x86_64. */
@@ -77,15 +80,22 @@ struct sc_phono_state {
     struct sc_phono_layer layer[2];
 };
 
+static inline int sc_phono_mode_is_phono(int mode)
+{
+    return mode >= SC_PHONO_2MV && mode <= SC_PHONO_20MV;
+}
+
 static inline double sc_phono_mode_gain(int mode)
 {
     /* Calibrated 1 kHz gain relative to 2.0 Vrms full-scale LINE output. */
     static const double gains[SC_PHONO_MODE_COUNT] = {
-        [SC_PHONO_LINE] = 1.0,
-        [SC_PHONO_2MV]  = 0.001000, /* -60.00 dB */
-        [SC_PHONO_5MV]  = 0.002500, /* -52.04 dB (safe default) */
-        [SC_PHONO_10MV] = 0.005000, /* -46.02 dB */
-        [SC_PHONO_20MV] = 0.010000  /* -40.00 dB */
+        [SC_PHONO_LINE]   = 1.0,
+        [SC_PHONO_2MV]    = 0.001000, /* -60.00 dB */
+        [SC_PHONO_5MV]    = 0.002500, /* -52.04 dB (safe default) */
+        [SC_PHONO_10MV]   = 0.005000, /* -46.02 dB */
+        [SC_PHONO_20MV]   = 0.010000, /* -40.00 dB */
+        [SC_PHONO_0_316V] = 0.158000, /* 0.316 Vrms (-10 dBV) = -16.03 dB */
+        [SC_PHONO_1_228V] = 0.614000  /* 1.228 Vrms (+4 dBu)  = -4.24 dB */
     };
     if (mode < 0 || mode >= SC_PHONO_MODE_COUNT)
         return 1.0;
@@ -109,6 +119,10 @@ static inline int sc_phono_parse_mode(const char *s)
         return SC_PHONO_10MV;
     if (len == 4 && s[0] == '2' && s[1] == '0' && (s[2] == 'm' || s[2] == 'M') && (s[3] == 'v' || s[3] == 'V'))
         return SC_PHONO_20MV;
+    if (len == 6 && s[0] == '0' && s[1] == '.' && s[2] == '3' && s[3] == '1' && s[4] == '6' && (s[5] == 'v' || s[5] == 'V'))
+        return SC_PHONO_0_316V;
+    if (len == 6 && s[0] == '1' && s[1] == '.' && s[2] == '2' && s[3] == '2' && s[4] == '8' && (s[5] == 'v' || s[5] == 'V'))
+        return SC_PHONO_1_228V;
     return SC_PHONO_LINE;
 }
 
@@ -225,11 +239,16 @@ static inline void sc_phono_arm_startup(struct sc_phono_state *st, unsigned laye
         return;
     struct sc_phono_layer *l = &st->layer[layer];
     sc_phono_clear_layer_filter(l);
-    if (mode > SC_PHONO_LINE && mode < SC_PHONO_MODE_COUNT) {
+    if (sc_phono_mode_is_phono(mode)) {
         l->cur_gain = 0.0;
         l->line_gain = 0.0;
         l->mute_rem = 0;
         l->phase = SC_PHONO_ST_PHONO_ARMING;
+    } else if (mode == SC_PHONO_0_316V || mode == SC_PHONO_1_228V) {
+        l->cur_gain = 0.0;
+        l->line_gain = sc_phono_mode_gain(mode);
+        l->mute_rem = 0;
+        l->phase = SC_PHONO_ST_LINE_ATTEN;
     } else {
         l->cur_gain = 0.0;
         l->line_gain = 1.0;
@@ -411,14 +430,17 @@ static inline int sc_phono_process_interleaved(
             continue;
         }
 
-        double target_gain = (target == SC_PHONO_LINE) ? 0.0 : sc_phono_mode_gain(target);
+        int target_is_phono = sc_phono_mode_is_phono(target);
+        double target_gain = target_is_phono ? sc_phono_mode_gain(target) : 0.0;
+        double target_line_gain = target_is_phono ? 0.0 : sc_phono_mode_gain(target);
 
         /* Handle mode transitions into the state machine before sample loop. */
-        if (target != SC_PHONO_LINE) {
-            if (l->phase == SC_PHONO_ST_LINE) {
+        if (target_is_phono) {
+            if (l->phase == SC_PHONO_ST_LINE || l->phase == SC_PHONO_ST_LINE_ATTEN) {
                 sc_phono_clear_layer_filter(l);
                 l->cur_gain = 0.0;
-                l->line_gain = 1.0;
+                if (l->phase == SC_PHONO_ST_LINE)
+                    l->line_gain = 1.0;
                 l->mute_rem = 0;
                 l->phase = SC_PHONO_ST_LINE_TO_PHONO;
             } else if (l->phase == SC_PHONO_ST_PHONO_TO_LINE_MUTE) {
@@ -438,6 +460,9 @@ static inline int sc_phono_process_interleaved(
                 l->line_gain = 0.0;
                 l->mute_rem = mute100;
                 l->phase = SC_PHONO_ST_PHONO_TO_LINE_MUTE;
+            } else if (l->phase == SC_PHONO_ST_LINE && target != SC_PHONO_LINE) {
+                l->line_gain = 1.0;
+                l->phase = SC_PHONO_ST_LINE_ATTEN;
             }
         }
 
@@ -449,8 +474,12 @@ static inline int sc_phono_process_interleaved(
             size_t off = i * stride + (size_t)lay * 2u * fbytes;
             double xl = sc_phono_read_sample(sbase + off, format);
             double xr = sc_phono_read_sample(sbase + off + fbytes, format);
-            double yl = sc_phono_filter_sample(&l->ch[0], k, xl);
-            double yr = sc_phono_filter_sample(&l->ch[1], k, xr);
+            double yl = 0.0, yr = 0.0;
+            if (l->phase != SC_PHONO_ST_LINE && l->phase != SC_PHONO_ST_LINE_ATTEN &&
+                l->phase != SC_PHONO_ST_PHONO_TO_LINE_RAMP) {
+                yl = sc_phono_filter_sample(&l->ch[0], k, xl);
+                yr = sc_phono_filter_sample(&l->ch[1], k, xr);
+            }
             double out_l = 0.0, out_r = 0.0;
             int exact_mute = 0;
 
@@ -520,7 +549,27 @@ static inline int sc_phono_process_interleaved(
 
             case SC_PHONO_ST_PHONO_TO_LINE_RAMP:
                 l->line_gain += step_phono;
-                if (l->line_gain >= 1.0) {
+                if (l->line_gain >= target_line_gain) {
+                    l->line_gain = target_line_gain;
+                    l->cur_gain = 0.0;
+                    sc_phono_clear_layer_filter(l);
+                    l->phase = (target == SC_PHONO_LINE) ? SC_PHONO_ST_LINE : SC_PHONO_ST_LINE_ATTEN;
+                }
+                out_l = sc_phono_sanitize(xl) * l->line_gain;
+                out_r = sc_phono_sanitize(xr) * l->line_gain;
+                break;
+
+            case SC_PHONO_ST_LINE_ATTEN:
+                if (l->line_gain < target_line_gain) {
+                    l->line_gain += step_phono;
+                    if (l->line_gain > target_line_gain)
+                        l->line_gain = target_line_gain;
+                } else if (l->line_gain > target_line_gain) {
+                    l->line_gain -= step_phono;
+                    if (l->line_gain < target_line_gain)
+                        l->line_gain = target_line_gain;
+                }
+                if (target == SC_PHONO_LINE && l->line_gain >= 1.0) {
                     l->line_gain = 1.0;
                     l->cur_gain = 0.0;
                     sc_phono_clear_layer_filter(l);

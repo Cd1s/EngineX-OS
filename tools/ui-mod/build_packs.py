@@ -5238,13 +5238,14 @@ SERVICES_MAIN = """
 		const prev = layer === "A" ? scPhonoA : scPhonoB
 		const key = layer === "A" ? "phonoA" : "phonoB"
 		if (nextVal === prev) return
-		if (prev !== "line" && nextVal !== "line") {
+		const isPhono = v => v === "2mv" || v === "5mv" || v === "10mv" || v === "20mv"
+		if (isPhono(prev) === isPhono(nextVal)) {
 			if (layer === "A") scPhonoA = nextVal
 			else scPhonoB = nextVal
 			root.scCall(key + "=" + nextVal)
 			return
 		}
-		const toPhono = nextVal !== "line"
+		const toPhono = isPhono(nextVal)
 		const title = scT(toPhono ? "Enable PHONO Output" : "Switch to LINE Output")
 		const message = scT(toPhono
 			? "Connect RCA to mixer PHONO input with amplifier muted first; Safe Mode or stock firmware restores full 2 Vrms Line level!"
@@ -7325,8 +7326,8 @@ SERVICES_MAIN = """
 			else if (key === "sd_high_speed") root.scSdHighSpeed = val === "1" || val === "true"
 			else if (key === "stems_target") root.scStemsTarget = ["official", "auto", "lan", "server", "local"].indexOf(val) >= 0 ? val : "official"
 			else if (key === "color_fx_engine") root.scColorFxEngine = val === "new" ? "new" : "classic"
-			else if (key === "phono_a") root.scPhonoA = root.scIsPlayerBoard && ["line", "2mv", "5mv", "10mv", "20mv"].indexOf(val) >= 0 ? val : "line"
-			else if (key === "phono_b") root.scPhonoB = root.scIsPlayerBoard && ["line", "2mv", "5mv", "10mv", "20mv"].indexOf(val) >= 0 ? val : "line"
+			else if (key === "phono_a") root.scPhonoA = root.scIsPlayerBoard && ["line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"].indexOf(val) >= 0 ? val : "line"
+			else if (key === "phono_b") root.scPhonoB = root.scIsPlayerBoard && ["line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"].indexOf(val) >= 0 ? val : "line"
 			else if (key === "led_brightness") { const brt = parseInt(val) || 100; root.scLedBrightness = brt; if (typeof root.scLedBrightnessSaved !== "undefined") root.scLedBrightnessSaved = brt }
 			else if (key === "ui_scale") root.scUIScale = parseInt(val) || 100
 			else if (key === "stems_eq_mode") root.scStemsEqMode = val === "1"
@@ -10197,16 +10198,16 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 		EntryBase.ListEntry {
 			text: "Layer A Output"
 			visible: root.scIsPlayerBoard && !root.scOff("dsp-guards") && !root.scOff("phono-out")
-			readonly property var ids: ["line", "2mv", "5mv", "10mv", "20mv"]
-			values: ["Line", "Phono 2 mV", "Phono 5 mV", "Phono 10 mV", "Phono 20 mV"]
+			readonly property var ids: ["line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"]
+			values: ["Line", "Line 1.228 V", "Line 0.316 V", "Phono 2 mV", "Phono 5 mV", "Phono 10 mV", "Phono 20 mV"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scPhonoA))]
 			onSelected: function(index) { root.scConfirmPhono("A", ids[index]) }
 		},
 		EntryBase.ListEntry {
 			text: "Layer B Output"
 			visible: root.scIsPlayerBoard && !root.scOff("dsp-guards") && !root.scOff("phono-out")
-			readonly property var ids: ["line", "2mv", "5mv", "10mv", "20mv"]
-			values: ["Line", "Phono 2 mV", "Phono 5 mV", "Phono 10 mV", "Phono 20 mV"]
+			readonly property var ids: ["line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"]
+			values: ["Line", "Line 1.228 V", "Line 0.316 V", "Phono 2 mV", "Phono 5 mV", "Phono 10 mV", "Phono 20 mV"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scPhonoB))]
 			onSelected: function(index) { root.scConfirmPhono("B", ids[index]) }
 		},
@@ -10215,7 +10216,7 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			Layout.fillWidth: true
 			leftPadding: 24; rightPadding: 24
 			wrapMode: Text.WordWrap
-			color: (root.scPhonoA !== "line" || root.scPhonoB !== "line") ? "#f0a030" : "#9a9a9a"
+			color: (["2mv", "5mv", "10mv", "20mv"].indexOf(root.scPhonoA) >= 0 || ["2mv", "5mv", "10mv", "20mv"].indexOf(root.scPhonoB) >= 0) ? "#f0a030" : "#9a9a9a"
 			font.pixelSize: 16
 			text: "Connect RCA to mixer PHONO input with amplifier muted first; Safe Mode or stock firmware restores full 2 Vrms Line level!"
 		},
