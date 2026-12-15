@@ -1155,7 +1155,7 @@ static void test_patch_files(const char *filename) {
         assert(!memcmp(image + build->bt_send + 0xa8, ring_loads, sizeof ring_loads));
     }
     if (!strcmp(build->name, "5.4.0")) {
-        assert(build->edit_count == 34); // + Filter Reverb site (NH08)
+        assert(build->edit_count == 32); // + Filter Reverb site (NH08)
         // #49: consoles (isConsole +0x23e != 0) skip SamplerOutput fallback; players have
         // isConsole == 0, and when four_deck_waveform=1 clears isPlayer (+0x23d),
         // the branch must still target Layer A / Layer B unconditionally.
@@ -1180,7 +1180,7 @@ static void test_patch_files(const char *filename) {
         }
         assert(sampler_patched);
     }
-    if (!strcmp(build->name, "5.4.0-sclive4")) assert(build->edit_count == 39); // + Filter Reverb site (NH08S / NH10)
+    if (!strcmp(build->name, "5.4.0-sclive4")) assert(build->edit_count == 37); // + Filter Reverb site (NH08S / NH10)
     for (unsigned i = 0; i < DSP_HOOK_COUNT; i++) {
         size_t bytes;
         const void *expected = dsp_expected(i, &bytes);
@@ -1741,8 +1741,8 @@ static void test_rec_stream(const char *filename) {
             unsigned applied = 0;
             for (size_t i = 0; i < build->edit_count; i++)
                 applied += edit_state((uintptr_t)image, &build->edits[i]) == 2;
-            unsigned want = !strcmp(build->name, "5.4.0-sclive4") ? (!strcmp(board, "JP21") ? 36 : 35) :
-                            (!strcmp(board, "NH08") ? 33 : (!strcmp(board, "JC11") ? 31 : 22));
+            unsigned want = !strcmp(build->name, "5.4.0-sclive4") ? (!strcmp(board, "JP21") ? 34 : 33) :
+                            (!strcmp(board, "NH08") ? 31 : (!strcmp(board, "JC11") ? 29 : 20));
             assert(applied == want);
             assert(DSP_HOOK_COUNT == 21);
             printf("Default gate compatibility (%s): %u edits, %u DSP sites: PASS\n", board, applied, (unsigned)DSP_HOOK_COUNT);
@@ -2906,6 +2906,67 @@ static void test_oa_is_shadow_path_edge_cases(void) {
     printf("Shadow path choke-point edge cases (.., symlink, alt-root, cross-mount): PASS\n");
 }
 
+static int fake_ro_ret;
+static int fake_is_readonly_orig(void *self, const struct oa_string *path) {
+    (void)self;
+    (void)path;
+    return fake_ro_ret;
+}
+
+static void test_is_readonly_policy(void) {
+    is_readonly_fn_t saved_orig = is_readonly_orig;
+    is_readonly_orig = fake_is_readonly_orig;
+
+    char dir[] = "/tmp/enginex-ro477-XXXXXX";
+    assert(mkdtemp(dir) != NULL);
+    uint16_t u16[PATH_MAX];
+    size_t n = strlen(dir);
+    for (size_t i = 0; i < n; i++) u16[i] = (unsigned char)dir[i];
+    struct oa_string qpath = {NULL, u16, (ssize_t)n};
+
+    // 1. Stock reports writable -> stays writable regardless of Engine Library.
+    fake_ro_ret = 0;
+    assert(is_readonly_hook(NULL, &qpath) == 0);
+
+    // 2. Stock reports read-only and there is no writable Engine Library view -> stays read-only (#477).
+    fake_ro_ret = 1;
+    assert(is_readonly_hook(NULL, &qpath) == 1);
+
+    // 3. Stock reports read-only, but <path>/Engine Library is backed by a writable view -> writable.
+    char el[PATH_MAX];
+    snprintf(el, sizeof el, "%s/Engine Library", dir);
+    assert(mkdir(el, 0755) == 0);
+    assert(is_readonly_hook(NULL, &qpath) == 0);
+
+    rmdir(el);
+    rmdir(dir);
+    is_readonly_orig = saved_orig;
+    printf("#477 DeviceManager::isReadOnly policy: writable=0, ro-without-view=1, ro-with-view=0: PASS\n");
+}
+
+static void test_is_readonly(const char *filename) {
+    size_t len, page = (size_t)sysconf(_SC_PAGESIZE);
+    char *image = rec_stream_image(filename, &len);
+    if (!build->is_readonly_fn) {
+        munmap(image, len);
+        return;
+    }
+    uintptr_t entry = (uintptr_t)image + build->is_readonly_fn;
+    is_readonly_fn_t saved_orig = is_readonly_orig;
+    is_readonly_orig = NULL;
+    install_is_readonly_hook((uintptr_t)image, page);
+    assert(is_readonly_orig != NULL);
+    const uint32_t *p = (const uint32_t *)entry;
+    assert(p[0] == 0xe51ff004u && p[1] == (uint32_t)(uintptr_t)is_readonly_hook);
+    const uint32_t *tr = (const uint32_t *)is_readonly_orig;
+    assert((tr[0] & 0xfffff000u) == 0xe59f2000u && (tr[1] & 0xfffff000u) == 0xe59f3000u);
+    assert(tr[2] == 0xe51ff004u && tr[3] == (uint32_t)(entry + 8));
+    is_readonly_orig = saved_orig;
+    munmap(image, len);
+    printf("#477 DeviceManager::isReadOnly hook (%s): trampoline and redirect at 0x%x: PASS\n",
+           build->name, build->is_readonly_fn);
+}
+
 int main(int argc, char **argv) {
     for (size_t b = 0; b < sizeof engine_builds / sizeof *engine_builds; b++) {
         // Hooks and counters are process-global; each build starts pristine.
@@ -2935,7 +2996,8 @@ int main(int argc, char **argv) {
     test_stems_processor_fallback();
     test_stems_processor_prefers_enginex();
     test_alsa_boot_hook();
-    for (int i = 1; i < argc; i++) { test_patch_files(argv[i]); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); }
+    test_is_readonly_policy();
+    for (int i = 1; i < argc; i++) { test_patch_files(argv[i]); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_is_readonly(argv[i]); }
     // rb-bridge also owns the bind site (the stage fill for a drive's rows): with all three off
     // it is left as Engine has it.
     static const struct { const char *off; int gateway, shadow, stage; } cases[] = {

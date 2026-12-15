@@ -651,7 +651,7 @@ static void test_rec_stream(const char *filename) {
     size_t first = build->edit_count, count = 0;
     for (size_t i = 0; i < build->edit_count; i++)
         if (build->edits[i].group == EDIT_REC_STREAM) { if (first > i) first = i; count++; }
-    assert(count == 8 && first + 8 == build->edit_count && build->edit_count == 28);
+    assert(count == 8 && first + 8 == build->edit_count && build->edit_count == 26);
     // nop / mov w22,#0 x2 / mov w0,#0 / mov w27,#0 / b <loop tail> / b <menu> / nop
     const uint32_t want[8] = {0xd503201f, 0x52800016, 0x52800016, 0x52800000, 0x5280001b, 0, 0, 0xd503201f};
     const uint32_t target[8] = {0, 0, 0, 0, 0, 0x9db420u, 0x9eabe4u, 0};
@@ -1041,6 +1041,52 @@ static void test_cfx(const char *filename) {
     printf("#359 AZ04 Color FX hook (%s): RTTI/offsets/devirt/slot4, trampolines, redirects, mismatch guards, ready marker: PASS\n", build->name);
 }
 
+static int fake_az04_ro_ret;
+static int fake_az04_is_readonly_orig(void *self, const struct oa_string *path) {
+    (void)self;
+    (void)path;
+    return fake_az04_ro_ret;
+}
+
+static void test_is_readonly_az04(const char *filename) {
+    size_t len = 0, page = (size_t)sysconf(_SC_PAGESIZE);
+    char *img = map_image(filename, &len);
+    assert(build && build->is_readonly_fn);
+    uintptr_t entry = (uintptr_t)img + build->is_readonly_fn;
+
+    is_readonly_fn_t saved_orig = is_readonly_orig;
+    is_readonly_orig = NULL;
+    install_is_readonly_hook((uintptr_t)img, page);
+    assert(is_readonly_orig != NULL);
+    const uint32_t *p = (const uint32_t *)entry;
+    assert(p[0] == 0x58000050u && p[1] == 0xd61f0200u);
+    uint64_t dst = 0;
+    memcpy(&dst, &p[2], 8);
+    assert(dst == (uintptr_t)is_readonly_hook);
+
+    is_readonly_orig = fake_az04_is_readonly_orig;
+    char dir[] = "/tmp/enginex-ro477-XXXXXX";
+    assert(mkdtemp(dir) != NULL);
+    uint16_t u16[PATH_MAX];
+    size_t n = strlen(dir);
+    for (size_t i = 0; i < n; i++) u16[i] = (unsigned char)dir[i];
+    struct oa_string qpath = {NULL, u16, (ssize_t)n};
+    fake_az04_ro_ret = 0;
+    assert(is_readonly_hook(NULL, &qpath) == 0);
+    fake_az04_ro_ret = 1;
+    assert(is_readonly_hook(NULL, &qpath) == 1);
+    char el[PATH_MAX];
+    snprintf(el, sizeof el, "%s/Engine Library", dir);
+    assert(mkdir(el, 0755) == 0);
+    assert(is_readonly_hook(NULL, &qpath) == 0);
+    rmdir(el);
+    rmdir(dir);
+
+    is_readonly_orig = saved_orig;
+    munmap(img, len);
+    printf("#477 DeviceManager::isReadOnly hook (%s): trampoline, redirect, and policy: PASS\n", build->name);
+}
+
 int main(int argc, char **argv) {
     // 5.4.0.1 targets the official 5.4.0 base only: the one AZ04 build is 5.4.0-az04.
     assert(sizeof engine_builds / sizeof *engine_builds == 1 && !strcmp(engine_builds[0].name, "5.4.0-az04"));
@@ -1051,7 +1097,7 @@ int main(int argc, char **argv) {
     test_led_replay_on_engine_thread();
     test_stems_processor_fallback();
     test_dsp_event_guards();
-    for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); test_cfx(argv[i]); }
+    for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); test_cfx(argv[i]); test_is_readonly_az04(argv[i]); }
     const char *oa = getenv("AZ04_OFFLINE_ANALYZER");
     if (oa) test_offline_analyzer(oa);
     return 0;

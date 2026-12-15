@@ -2860,6 +2860,9 @@ struct engine_build {
     // = true; if the initial sysfs poll sees battery power ("0"), no change signal is
     // emitted and ScreenBrightnessControl stays stuck in AC mode until AC is toggled.
     uint32_t power_status_ctor_fn, sbc_set_ac_brightness_fn, sbc_set_battery_brightness_fn, sbc_set_on_ac_power_fn;
+    // #477: DeviceManager::isReadOnly(const QString &path) entry so read-only sticks
+    // report true unless <path>/Engine Library is backed by a writable view.
+    uint32_t is_readonly_fn;
 };
 static const struct engine_build *build;
 
@@ -5049,12 +5052,9 @@ static const struct engine_edit edits_az04[] = {
     {0x1b2385cu, "\xf3\x07\x9f\x1a", "\x33\x00\x80\x52", 4, EDIT_ONE, HF_FILESYSTEMS},
     // hfsplus not rewritten to ufsd
     {0x180d80cu, "\x00\x36\x00\x54", "\x1f\x20\x03\xd5", 4, EDIT_ONE, HF_FILESYSTEMS},
-    // read-only volume not auto-ejected
+    // read-only volume not auto-ejected (allowReadOnlyMount); DeviceManager::isReadOnly
+    // is handled conditionally by install_is_readonly_hook (#477).
     {0x7c63b4u, "\x02\xa0\x4b\x39", "\x02\x00\x80\x52", 4, EDIT_ONE, HF_READONLY_STICKS},
-    // DeviceManager::isReadOnly cache -> false
-    {0x180a138u, "\x60\xe2\x40\x39", "\x00\x00\x80\x52", 4, EDIT_ONE, HF_READONLY_STICKS},
-    // DeviceManager::isReadOnly QFileInfo -> false
-    {0x180a0d8u, "\x60\x02\x00\x52", "\x00\x00\x80\x52", 4, EDIT_ONE, HF_READONLY_STICKS},
     // Config.audio.hasLimiter (strb w2, [x19, #48])
     {0x16f4f68u, "\x62\xc2\x00\x39", "\x1f\x20\x03\xd5", 4, EDIT_ONE, HF_LIMITER_MENU},
     // ShowStemsList gate: tbz -> b
@@ -5122,7 +5122,8 @@ static const struct engine_build engine_builds[] = {
      .eject_deck_cb = 0x8129b0, .eject_blocker = 0x7d2388, .cached_file_map_mutex = 0x30597b8, .cached_file_map_header = 0x30597f0,
      .cache_factory = 0x1942f44,
      .load_track_to_deck_fn = 0x85074c,
-     .roll_table = 0x3070c30},
+     .roll_table = 0x3070c30,
+     .is_readonly_fn = 0x180a000},
 };
 #else
 // 5.4.0 (BuildID cc223c87...): Gen-1 armhf Engine.
@@ -5152,10 +5153,9 @@ static const struct engine_edit edits_540[] = {
     {0x345390u, "\x21\x3e\x3f\x3c\x3e\x74\x60\x7f\x30\x27\x27\x3c\x7b\x22\x3e\x3c\x38\x36\x75\x3f\x32\x33\x70\x16", "\x21\x3e\x3f\x3c\x77\x61\x60\x61\x63\x65\x7d\x64\x7b\x66\x79\x69\x63\x62\x6b\x64\x6d\x71\x3e\x15", 24, EDIT_GATEWAY, HF_GATEWAY},
     // TidalAPI auth URL suffix 1/ -> //
     {0x345150u, "\x50\x3d\x04\xe3", "\x4e\x3d\x04\xe3", 4, EDIT_GATEWAY, HF_GATEWAY},
-    // allowReadOnlyMount shifted +4 to +0x23c
+    // allowReadOnlyMount shifted +4 to +0x23c; DeviceManager::isReadOnly is handled
+    // conditionally by install_is_readonly_hook (#477).
     {0x62c7c4u, "\x3c\x32\xd0\xe5", "\x00\x30\xa0\xe3", 4, EDIT_ONE, HF_READONLY_STICKS},
-    {0x17981c8u, "\x1c\x00\xd4\xe5", "\x00\x00\xa0\xe3", 4, EDIT_ONE, HF_READONLY_STICKS},
-    {0x179812cu, "\x01\x00\x24\xe2", "\x00\x00\xa0\xe3", 4, EDIT_ONE, HF_READONLY_STICKS},
     // #159 StreamingProviderInterface::connectedSSO() -> true, isDisconnectedFromProfile() -> false
     {0xca39e4u, "\xda\x05\xd0\xe5", "\x01\x00\xa0\xe3", 4, EDIT_ONE, HF_SSO},
     {0xca3a40u, "\x01\x00\x20\xe2", "\x00\x00\xa0\xe3", 4, EDIT_ONE, HF_SSO},
@@ -5204,8 +5204,6 @@ static const struct engine_edit edits_540_sclive[] = {
     {0x349708u, "\x21\x3e\x3f\x3c\x3e\x74\x60\x7f\x30\x27\x27\x3c\x7b\x22\x3e\x3c\x38\x36\x75\x3f\x32\x33\x70\x16", "\x21\x3e\x3f\x3c\x77\x61\x60\x61\x63\x65\x7d\x64\x7b\x66\x79\x69\x63\x62\x6b\x64\x6d\x71\x3e\x15", 24, EDIT_GATEWAY, HF_GATEWAY},
     {0x3494c8u, "\x50\x3d\x04\xe3", "\x4e\x3d\x04\xe3", 4, EDIT_GATEWAY, HF_GATEWAY},
     {0x63ded8u, "\x3c\x32\xd0\xe5", "\x00\x30\xa0\xe3", 4, EDIT_ONE, HF_READONLY_STICKS},
-    {0x17ee604u, "\x1c\x00\xd4\xe5", "\x00\x00\xa0\xe3", 4, EDIT_ONE, HF_READONLY_STICKS},
-    {0x17ee568u, "\x01\x00\x24\xe2", "\x00\x00\xa0\xe3", 4, EDIT_ONE, HF_READONLY_STICKS},
     {0x872350u, "\x87\x00\x00\x0a", "\x00\xf0\x20\xe3", 4, EDIT_ONE, HF_APPLE_MUSIC},
     {0xcab194u, "\xda\x05\xd0\xe5", "\x01\x00\xa0\xe3", 4, EDIT_ONE, HF_SSO},
     {0xcab1f0u, "\x01\x00\x20\xe2", "\x00\x00\xa0\xe3", 4, EDIT_ONE, HF_SSO},
@@ -5268,7 +5266,8 @@ static const struct engine_build engine_builds[] = {
      .power_status_ctor_fn = 0x1d50cdc,
      .sbc_set_ac_brightness_fn = 0xe23428,
      .sbc_set_battery_brightness_fn = 0xe23634,
-     .sbc_set_on_ac_power_fn = 0xe23768},
+     .sbc_set_on_ac_power_fn = 0xe23768,
+     .is_readonly_fn = 0x1798050},
     {"5.4.0-sclive4", "\x1e\x67\x2e\x73\x5d\xea\xef\x5f\x96\xf6\x6a\x89\xbd\x0c\x22\xfc\x79\x42\xf4\x7a",
      {0xf410f4, 0xf41120, 0xf411d0, 0xf411fc, 0xf41228, 0xf4114c, 0xf411a4, 0x1883cbc, 0x18861c0,
       0x1886034, 0x18846b8, 0xeb14bc, 0xe1811c, 0xe18148, 0xe18174, 0xffed88, 0x1809d04, 0x10014a8, 0x1002518, 0xffe908, 0xd31b58},
@@ -5303,7 +5302,8 @@ static const struct engine_build engine_builds[] = {
      .power_status_ctor_fn = 0x1dbe52c,
      .sbc_set_ac_brightness_fn = 0xe30164,
      .sbc_set_battery_brightness_fn = 0xe30370,
-     .sbc_set_on_ac_power_fn = 0xe304a4},
+     .sbc_set_on_ac_power_fn = 0xe304a4,
+     .is_readonly_fn = 0x17ee48c},
 };
 #endif
 
@@ -5355,6 +5355,7 @@ static void install_sqlite_hooks(uintptr_t base, size_t page);
 static void install_uuid_overview_hook(uintptr_t base, size_t page);
 static void install_drive_protect_hook(uintptr_t base, size_t page);
 static void install_recorder_stop_guard(uintptr_t base, size_t page);
+static void install_is_readonly_hook(uintptr_t base, size_t page);
 static void install_bt_send(uintptr_t base, size_t page);
 static void *dp_fdatasync_cache, *dp_statvfs_cache, *dp_statvfs64_cache;
 #if !defined(__aarch64__)
@@ -6137,6 +6138,7 @@ __attribute__((constructor)) static void edit_engine(void) {
     install_uuid_overview_hook(base, page);
     install_drive_protect_hook(base, page);
     install_recorder_stop_guard(base, page);
+    install_is_readonly_hook(base, page);
     int dsp_ready = hf_on(HF_DSP_GUARDS) && install_dsp_hooks(base, page);
     if (dsp_ready) {
         if (hf_on(HF_BLUETOOTH)) install_bt_send(base, page);
@@ -11042,6 +11044,63 @@ static void install_recorder_stop_guard(uintptr_t base, size_t page) {
     patch_pointer(HF_DSP_GUARDS, slot, (uintptr_t)hook_recorder_writer_loop, page);
     redirect_function(HF_DSP_GUARDS, wav_fn, hook_wav_write, page);
     fprintf(stderr, "engine-ui-hook: recorder stop/overrun livelock guard installed\n");
+}
+
+// #477: DeviceManager::isReadOnly(const QString &path) wrapper.
+// Only report writable (false) for a read-only mount when <path>/Engine Library
+// is backed by a writable view (e.g. edisksd_hook's HFS+/APFS overlay); truly
+// read-only sticks (write-protected FAT32/exFAT or un-overlaid volumes) stay
+// read-only so Engine does not fail trying to upgrade/create Engine Library.
+typedef int (*is_readonly_fn_t)(void *self, const struct oa_string *path);
+static is_readonly_fn_t is_readonly_orig;
+
+static int is_readonly_path_has_writable_view(const struct oa_string *path) {
+    if (!path || !path->ptr || path->size <= 0) return 0;
+    char root[PATH_MAX];
+    if (!utf16_to_utf8(path->ptr, (int)path->size, root, sizeof root)) return 0;
+    size_t len = strlen(root);
+    while (len > 1 && root[len - 1] == '/') root[--len] = 0;
+    char el[PATH_MAX];
+    if (snprintf(el, sizeof el, "%s/Engine Library", root) >= (int)sizeof el) return 0;
+    struct statvfs sv;
+    return statvfs(el, &sv) == 0 && !(sv.f_flag & ST_RDONLY);
+}
+
+static int is_readonly_hook(void *self, const struct oa_string *path) {
+    if (!is_readonly_orig) return 1;
+    int ro = is_readonly_orig(self, path);
+    if (!ro) return 0;
+    return is_readonly_path_has_writable_view(path) ? 0 : 1;
+}
+
+#if !defined(__aarch64__)
+// "ldr r2, [pc, #imm]; ldr r3, [pc, #imm]": relocate both literal-pool loads.
+static void *is_readonly_a32_trampoline(uintptr_t entry, size_t page) {
+    const uint32_t *p = (const uint32_t *)entry;
+    if ((p[0] & 0xfffff000u) != 0xe59f2000u || (p[1] & 0xfffff000u) != 0xe59f3000u) return NULL;
+    uint32_t code[6] = {
+        0xe59f2008u, /* ldr r2, [pc, #8]: word 4 */
+        0xe59f3008u, /* ldr r3, [pc, #8]: word 5 */
+        0xe51ff004u, /* ldr pc, [pc, #-4]: word 3 */
+        (uint32_t)(entry + 8),
+        *(const uint32_t *)(entry + 8 + (p[0] & 0xfffu)),
+        *(const uint32_t *)(entry + 12 + (p[1] & 0xfffu)),
+    };
+    return rx_code(code, sizeof code, page);
+}
+#endif
+
+static void install_is_readonly_hook(uintptr_t base, size_t page) {
+    if (!build || !build->is_readonly_fn || !hf_on(HF_READONLY_STICKS)) return;
+    uintptr_t entry = base + build->is_readonly_fn;
+#if defined(__aarch64__)
+    is_readonly_orig = (is_readonly_fn_t)dp_a64_trampoline(entry, 0xd10143ffu, 2, page);
+#else
+    is_readonly_orig = (is_readonly_fn_t)is_readonly_a32_trampoline(entry, page);
+#endif
+    if (!is_readonly_orig) return;
+    redirect_function(HF_READONLY_STICKS, entry, is_readonly_hook, page);
+    fprintf(stderr, "engine-ui-hook: DeviceManager::isReadOnly guard installed\n");
 }
 
 static const char *volatile_path(int dirfd, const char *path, char out[PATH_MAX]) {

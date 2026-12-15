@@ -143,14 +143,14 @@ prolink_udp_closed_and_clean() { [ -z "$(prolink_udp_ports "$1")" ] && [ ! -e "$
 # plus three AUX sites on JP21 or two Mixstream sites on NH08S/NH10. AZ04 has a separate 28-edit table.
 model_setup() {
     case $PREFIX in
-        SCLIVE4)          BOARD=jp21;  applied=36 ;;
-        SCLIVE2)          BOARD=jp20;  applied=33 ;;
-        PRIME4PLUS)       BOARD=jc11s; applied=33 ;;
-        PRIMEGOPLUS)      BOARD=jp11s; applied=33 ;;
-        MIXSTREAMPROPLUS) BOARD=nh08s; applied=35 ;;
-        MIXSTREAMPROGO)   BOARD=nh10;  applied=35 ;;
-        PRIME4G2)         BOARD=jp24;  applied=28 ;;
-        SYSTEMONE)        BOARD=rmz2;  applied=28 ;;
+        SCLIVE4)          BOARD=jp21;  applied=34 ;;
+        SCLIVE2)          BOARD=jp20;  applied=31 ;;
+        PRIME4PLUS)       BOARD=jc11s; applied=31 ;;
+        PRIMEGOPLUS)      BOARD=jp11s; applied=31 ;;
+        MIXSTREAMPROPLUS) BOARD=nh08s; applied=33 ;;
+        MIXSTREAMPROGO)   BOARD=nh10;  applied=33 ;;
+        PRIME4G2)         BOARD=jp24;  applied=26 ;;
+        SYSTEMONE)        BOARD=rmz2;  applied=26 ;;
         *) echo "$PREFIX is not a second-generation model" >&2; exit 2 ;;
     esac
     case $PREFIX in
