@@ -527,6 +527,97 @@ static void test_led_replay_on_engine_thread(void) {
     puts("pad LED brightness: a change is replayed on Engine's thread with its next event, never from the poll thread (BH-O55-4): PASS");
 }
 
+static void test_led_jp21(void) {
+    unsetenv("ENGINEX_TEST_PRODUCT_CODE");
+    assert(!led_is_jp21());
+    setenv("ENGINEX_TEST_PRODUCT_CODE", "JC11S", 1);
+    assert(!led_is_jp21());
+    setenv("ENGINEX_TEST_PRODUCT_CODE", "JP21", 1);
+    assert(led_is_jp21());
+
+    int ch = -1, pad = -1;
+    uchar ev_ok[SEQ_EV_SIZE] = {SEQ_NOTEON};
+    ev_ok[16] = 4; ev_ok[17] = 15;
+    assert(led_jp21_pad(ev_ok, &ch, &pad) && ch == 0 && pad == 0);
+    ev_ok[0] = SEQ_NOTEOFF; ev_ok[16] = 5; ev_ok[17] = 22;
+    assert(led_jp21_pad(ev_ok, &ch, &pad) && ch == 1 && pad == 7);
+    ev_ok[17] = 14; assert(!led_jp21_pad(ev_ok, &ch, &pad));
+    ev_ok[17] = 23; assert(!led_jp21_pad(ev_ok, &ch, &pad));
+    ev_ok[16] = 3; ev_ok[17] = 15; assert(!led_jp21_pad(ev_ok, &ch, &pad));
+    ev_ok[0] = SEQ_SYSEX; ev_ok[16] = 4; assert(!led_jp21_pad(ev_ok, &ch, &pad));
+
+    assert(led_scaled_jp21(0, 20) == 0);
+    assert(led_scaled_jp21(0x3F, 100) == 0x3F);
+    assert(led_scaled_jp21(0x10, 20) == 0x10); // dimmest non-zero stays 1
+    assert(led_scaled_jp21(0x30, 80) == 0x20 && led_scaled_jp21(0x30, 60) == 0x20);
+    assert(led_scaled_jp21(0x30, 40) == 0x10 && led_scaled_jp21(0x30, 20) == 0x10);
+    assert(led_scaled_jp21(0x34, 80) == 0x24 && led_scaled_jp21(0x34, 20) == 0x14);
+    assert(led_scaled_jp21(0x2A, 80) == 0x15 && led_scaled_jp21(0x2A, 20) == 0x15);
+    for (unsigned v = 1; v <= 63; v++) {
+        unsigned prev_max = 3;
+        for (int p = 100; p >= 20; p -= 20) {
+            uchar s = led_scaled_jp21((uchar)v, p);
+            for (int shift = 0; shift <= 4; shift += 2) {
+                if ((v >> shift) & 3u) assert(((s >> shift) & 3u) >= 1u);
+                else assert(((s >> shift) & 3u) == 0u);
+            }
+            unsigned m = (s >> 4) & 3u;
+            if (((s >> 2) & 3u) > m) m = (s >> 2) & 3u;
+            if ((s & 3u) > m) m = s & 3u;
+            assert(m <= prev_max);
+            prev_max = m;
+        }
+    }
+
+    seq_direct_cache = fake_direct;
+    hook_test_engine = 1;
+    led_pct = 40;
+    nsent = 0;
+    uchar pad1[SEQ_EV_SIZE] = {SEQ_NOTEON}; pad1[16] = 4; pad1[17] = 15; pad1[18] = 0x30;
+    uchar pad2[SEQ_EV_SIZE] = {SEQ_NOTEON}; pad2[16] = 5; pad2[17] = 22; pad2[18] = 0x34;
+    uchar pad_off[SEQ_EV_SIZE] = {SEQ_NOTEOFF}; pad_off[16] = 4; pad_off[17] = 16; pad_off[18] = 0;
+    uchar non_pad[SEQ_EV_SIZE] = {SEQ_NOTEON}; non_pad[16] = 0; non_pad[17] = 15; non_pad[18] = 127;
+    snd_seq_event_output_direct((void *)3, pad1);
+    snd_seq_event_output_direct((void *)3, pad2);
+    snd_seq_event_output_direct((void *)3, pad_off);
+    snd_seq_event_output_direct((void *)3, non_pad);
+    assert(nsent == 4);
+    assert(sent[0][18] == 0x10 && sent[1][18] == 0x14 && sent[2][0] == SEQ_NOTEOFF && sent[3][18] == 127);
+
+    int pct = 80;
+    pthread_t poll;
+    assert(!pthread_create(&poll, NULL, change_brightness, &pct) && !pthread_join(poll, NULL));
+    assert(nsent == 4); // nothing sent from poll thread
+    snd_seq_event_output_direct((void *)3, non_pad);
+    // Replays the 3 cached JP21 slots at 80% before Engine's event
+    int seen_p1 = 0, seen_p2 = 0, seen_off = 0;
+    for (int i = 4; i < nsent - 1; i++) {
+        if (sent[i][16] == 4 && sent[i][17] == 15) { assert(sent[i][18] == 0x20); seen_p1++; }
+        if (sent[i][16] == 5 && sent[i][17] == 22) { assert(sent[i][18] == 0x24); seen_p2++; }
+        if (sent[i][16] == 4 && sent[i][17] == 16) { assert(sent[i][0] == SEQ_NOTEOFF); seen_off++; }
+        assert(pthread_equal(sent_by[i], pthread_self()));
+    }
+    assert(seen_p1 == 1 && seen_p2 == 1 && seen_off == 1);
+    assert(sent[nsent - 1][16] == 0 && sent[nsent - 1][18] == 127);
+
+    pct = 100;
+    assert(!pthread_create(&poll, NULL, change_brightness, &pct) && !pthread_join(poll, NULL));
+    int before = nsent;
+    snd_seq_event_output_direct((void *)3, non_pad);
+    seen_p1 = 0; seen_p2 = 0;
+    for (int i = before; i < nsent - 1; i++) {
+        if (sent[i][16] == 4 && sent[i][17] == 15) { assert(sent[i][18] == 0x30); seen_p1++; }
+        if (sent[i][16] == 5 && sent[i][17] == 22) { assert(sent[i][18] == 0x34); seen_p2++; }
+    }
+    assert(seen_p1 == 1 && seen_p2 == 1);
+
+    unsetenv("ENGINEX_TEST_PRODUCT_CODE");
+    hook_test_engine = 0;
+    seq_direct_cache = NULL;
+    led_pct = 100;
+    puts("JP21 pad LED brightness: 2-bit RGB velocity scaling and replay: PASS");
+}
+
 static int stock_processor;
 static int fake_access(const char *path, int mode) {
     if (mode != X_OK) return -1;
@@ -1049,6 +1140,7 @@ int main(int argc, char **argv) {
     test_collision();
     test_led();
     test_led_replay_on_engine_thread();
+    test_led_jp21();
     test_stems_processor_fallback();
     test_dsp_event_guards();
     for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); test_cfx(argv[i]); }

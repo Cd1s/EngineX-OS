@@ -1452,12 +1452,70 @@ static void phono_read_initial_settings(void) {
 // stock path to keep Off (0), Dim (1) and On (127) distinguishable.
 #define SEQ_EV_SIZE 28 // sizeof(snd_seq_event_t) on armhf and aarch64 (ext is packed)
 #define SEQ_SYSEX 130
+#define SEQ_NOTEON 6
+#define SEQ_NOTEOFF 7
 struct sc_seq_ext { uint32_t len; void *ptr; } __attribute__((packed)); // ALSA's snd_seq_ev_ext_t, at event+16
 
 static int led_pct = 100;
 static pthread_mutex_t led_mu = PTHREAD_MUTEX_INITIALIZER;
 static struct led_slot { uchar len; uchar raw[15]; uchar ev[SEQ_EV_SIZE]; void *handle; } led_slots[16][128];
+// SC LIVE 4 (JP21) packs 2-bit-per-channel RGB ((r<<4)|(g<<2)|b, 1..63) into NoteOn velocity
+// on channels 4 (Left) and 5 (Right), notes 15..22, and sends NoteOff for off.
+static struct jp21_pad_slot { uchar active, raw_vel; uchar ev[SEQ_EV_SIZE]; void *handle; } jp21_pad_slots[2][8];
 static void *seq_direct_cache;
+
+static int led_is_jp21(void) {
+    const char *override = getenv("ENGINEX_TEST_PRODUCT_CODE");
+    if (override && *override) return strcmp(override, "JP21") == 0;
+#ifdef ENGINE_UI_HOOK_TEST
+    return 0;
+#else
+    static int cached = -1;
+    int value = __atomic_load_n(&cached, __ATOMIC_RELAXED);
+    if (value >= 0) return value;
+    char buf[32];
+    int fd = open("/sys/firmware/devicetree/base/inmusic,product-code", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        __atomic_store_n(&cached, 0, __ATOMIC_RELAXED);
+        return 0;
+    }
+    ssize_t n = read(fd, buf, sizeof buf - 1u);
+    close(fd);
+    if (n <= 0) {
+        __atomic_store_n(&cached, 0, __ATOMIC_RELAXED);
+        return 0;
+    }
+    buf[n] = 0;
+    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) buf[--n] = 0;
+    value = strcmp(buf, "JP21") == 0;
+    __atomic_store_n(&cached, value, __ATOMIC_RELAXED);
+    return value;
+#endif
+}
+
+static int led_jp21_pad(const uchar *e, int *ch_idx, int *pad_idx) {
+    if (e[0] != SEQ_NOTEON && e[0] != SEQ_NOTEOFF) return 0;
+    uchar ch = e[16], note = e[17];
+    if ((ch != 4 && ch != 5) || note < 15 || note > 22) return 0;
+    *ch_idx = ch - 4;
+    *pad_idx = note - 15;
+    return 1;
+}
+
+static uchar led_scaled_jp21(uchar vel, int pct) {
+    if (vel == 0 || pct >= 100) return vel;
+    unsigned r = (vel >> 4) & 3u, g = (vel >> 2) & 3u, b = vel & 3u;
+    unsigned m = r > g ? r : g;
+    if (b > m) m = b;
+    if (m <= 1) return vel; // 0 stays off, dimmest non-zero (1) stays 1
+    unsigned target = (m == 3 && pct >= 55) ? 2u : 1u;
+    unsigned c[3] = {r, g, b}, out[3];
+    for (int i = 0; i < 3; i++) {
+        unsigned s = (c[i] * target + m / 2u) / m;
+        out[i] = (c[i] && !s) ? 1u : (s > 3u ? 3u : s);
+    }
+    return (uchar)((out[0] << 4) | (out[1] << 2) | out[2]);
+}
 // A snd_seq_t is not thread-safe and Engine's own sends do not take led_mu, so the cached LEDs are
 // resent on Engine's thread, inside its next snd_seq_event_output_direct on the same handle, never
 // from the poll thread (BH-O55-4). led_gen counts brightness changes; each handle remembers the last
@@ -1524,6 +1582,18 @@ static void led_replay_locked(int (*real)(void *, void *), void *handle, int pct
             memcpy(copy + 16, &ext, sizeof ext);
             real(handle, copy);
         }
+    if (led_is_jp21()) {
+        for (int c = 0; c < 2; c++)
+            for (int i = 0; i < 8; i++) {
+                struct jp21_pad_slot *p = &jp21_pad_slots[c][i];
+                if (!p->active || p->handle != handle) continue;
+                uchar copy[SEQ_EV_SIZE] __attribute__((aligned(8)));
+                memcpy(copy, p->ev, SEQ_EV_SIZE);
+                if (copy[0] == SEQ_NOTEON && p->raw_vel)
+                    copy[18] = led_scaled_jp21(p->raw_vel, pct);
+                real(handle, copy);
+            }
+    }
 }
 
 // A brightness change this handle has not replayed yet: replay it now, before Engine's own event.
@@ -1571,6 +1641,24 @@ int snd_seq_event_output_direct(void *handle, void *ev) {
             pthread_mutex_unlock(&led_mu);
             return rc;
         }
+    }
+    int jp_ch, jp_pad;
+    if (led_is_jp21() && led_jp21_pad(e, &jp_ch, &jp_pad)) {
+        struct jp21_pad_slot *slot = &jp21_pad_slots[jp_ch][jp_pad];
+        uchar copy[SEQ_EV_SIZE] __attribute__((aligned(8)));
+        pthread_mutex_lock(&led_mu);
+        slot->active = 1;
+        slot->raw_vel = (e[0] == SEQ_NOTEON) ? e[18] : 0;
+        memcpy(slot->ev, e, SEQ_EV_SIZE);
+        slot->handle = handle;
+        memcpy(copy, e, SEQ_EV_SIZE);
+        if (copy[0] == SEQ_NOTEON && slot->raw_vel) {
+            int pct = __atomic_load_n(&led_pct, __ATOMIC_RELAXED);
+            copy[18] = led_scaled_jp21(slot->raw_vel, pct);
+        }
+        int rc = real(handle, copy);
+        pthread_mutex_unlock(&led_mu);
+        return rc;
     }
     return real(handle, ev);
 }
