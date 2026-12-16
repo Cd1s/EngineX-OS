@@ -198,6 +198,7 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <h3><span data-i18n="deck"></span></h3>
   <div class="setting"><div class="txt"><b data-i18n="quality"></b><span class="sub" data-i18n="qualitySub"></span></div><div class="seg" data-seg="quality"><button data-v="flac">FLAC</button><button data-v="320k">320 kbps</button></div></div>
   <div class="setting"><div class="txt"><b data-i18n="stemsTarget"></b><span class="sub" data-i18n="stemsTargetHint"></span></div><select id="stemsTarget" data-i18n-aria="stemsTarget"><option value="official" data-i18n="stemsTargetOfficial"></option><option value="auto" data-i18n="stemsTargetAuto"></option><option value="lan" data-i18n="stemsTargetLan"></option><option value="server" data-i18n="stemsTargetServer"></option><option value="local" data-i18n="stemsTargetLocal"></option></select></div>
+  <div class="setting" id="instantStemsRow"><div class="txt"><b data-i18n="tInstantStems"></b><span class="sub" data-i18n="sInstantStems"></span><span class="sub" id="instantStemsHint" data-i18n="sInstantStemsNeedExt" hidden></span></div><label class="sw"><input type="checkbox" id="instantStems"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="deckLang"></b><span class="sub" data-i18n="deckLangSub"></span></div><div class="seg" data-seg="lang"><button data-v="en">English</button><button data-v="zh-Hans">简体中文</button><button data-v="zh-Hant">繁體中文</button><button data-v="es">Español</button></div></div>
   <div class="setting"><div class="txt"><b data-i18n="tEcho"></b><span class="sub" data-i18n="sEcho"></span></div><label class="sw"><input type="checkbox" data-toggle="upfaderEcho"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tLimiter"></b><span class="sub" data-i18n="sLimiter"></span></div><label class="sw"><input type="checkbox" data-toggle="masterLimiter"><span></span></label></div>
@@ -308,6 +309,9 @@ stemsTargetAuto:['Auto','自动','自動','Automático'],
 stemsTargetLan:['LAN Computer','局域网电脑','區域網路電腦','Ordenador LAN'],
 stemsTargetServer:['Server','服务器','伺服器','Servidor'],
 stemsTargetLocal:['On Deck','本机分轨','本機分軌','En reproductor'],
+tInstantStems:['Instant Stems','即时 Stems','即時 Stems','Stems instantáneos'],
+sInstantStems:['Stems start by themselves when a track is loaded, computed by the LAN computer or server. Nothing is saved.','载入曲目时自动开始分轨，由局域网电脑或服务器计算，不保存结果。','載入曲目時自動開始分軌，由區域網路電腦或伺服器計算，不儲存結果。','Los Stems empiezan solos al cargar una pista, calculados por el ordenador LAN o el servidor. No se guarda nada.'],
+sInstantStemsNeedExt:['Needs a LAN computer or server that is online, with Stems processing set to LAN Computer or Server.','需要在线的局域网电脑或服务器，并把 Stems 分轨方式设为局域网电脑或服务器。','需要在線的區域網路電腦或伺服器，並把 Stems 分軌方式設為區域網路電腦或伺服器。','Necesita un ordenador LAN o servidor en línea, con el procesamiento de Stems en Ordenador LAN o Servidor.'],
 stemsMgrTitle:['Stems Manager','Stems 管理','Stems 管理','Gestor de Stems'],
 stemsMgrHint:['Stems on the drives and the deck: made by EngineX, by the deck itself or by Engine DJ Desktop. Recalculate deletes a track\'s Stems and renders them again; Delete only deletes them. The deck does the work, and not for a track that is loaded on a deck.','驱动器和碟机上的 Stems：由 EngineX、碟机自身或 Engine DJ Desktop 生成。重新分析会删除曲目的 Stems 并重新生成；删除只删除。由碟机执行，已载入碟轨的曲目不会处理。','隨身碟和碟機上的 Stems：由 EngineX、碟機本身或 Engine DJ Desktop 產生。重新分析會刪除曲目的 Stems 並重新產生；刪除只刪除。由碟機執行，已載入碟軌的曲目不會處理。','Stems en las unidades y el deck: creados por EngineX, por el propio deck o por Engine DJ Desktop. Recalcular borra los Stems de una pista y los genera de nuevo; Eliminar solo los borra. Lo hace el deck, y no con una pista cargada en un deck.'],
 stemsMgrRefresh:['Scan / Refresh','扫描 / 刷新','掃描 / 重新整理','Escanear / Actualizar'],
@@ -926,6 +930,9 @@ $('amHelperQRBox').ontoggle=()=>{if($('amHelperQRBox').open){clearTimeout(amPoll
 async function saveAppleMusic(){await api('applemusic',{method:'POST',body:JSON.stringify({helperUrl:$('amUrl').value.trim(),helperLoginUrl:$('amLoginUrl').value.trim(),helperToken:$('amToken').value,clearToken:$('amClearToken').checked})});$('amToken').value='';$('amClearToken').checked=false;$('amHelperQR').removeAttribute('src');await showAppleMusic()}
 $('spotifySource').onchange=()=>action(async()=>{showUI(await api('ui?'+new URLSearchParams({spotifySource:$('spotifySource').value}),{method:'POST'}))});
 $('stemsTarget').onchange=()=>action(async()=>{showUI(await api('ui?'+new URLSearchParams({stemsTarget:$('stemsTarget').value}),{method:'POST'}))});
+async function showInstantStems(){try{const v=await api('stems/live/status');$('instantStems').checked=!!v.enabled;$('instantStemsHint').hidden=!!v.externalComputeOnline}catch(e){}}
+async function setInstantStems(on){try{await api('stems/live/config',{method:'POST',body:JSON.stringify({enabled:on})})}catch(e){$('instantStems').checked=!on;if(e.message==='external_compute_required'){$('instantStemsHint').hidden=false;return}throw e}await showInstantStems()}
+$('instantStems').onchange=()=>action(()=>setInstantStems($('instantStems').checked));
 $('analyzer').onchange=()=>action(async()=>{showUI(await api('ui?'+new URLSearchParams({analyzer:$('analyzer').value}),{method:'POST'}))});
 $('rbLibraryView').onchange=()=>action(async()=>{showUI(await api('ui?'+new URLSearchParams({rbLibraryView:$('rbLibraryView').value}),{method:'POST'}))});
 $('amLoginForm').onsubmit=e=>{e.preventDefault();action(async()=>{try{await api('applemusic/login',{method:'POST',body:JSON.stringify({username:$('amUsername').value.trim(),password:$('amPassword').value})})}finally{$('amPassword').value=''}await showAppleMusic()})};
@@ -1058,6 +1065,7 @@ function showUI(v){lastUI=v;
  setVal('analyzer',v.analyzer==='beatgridx'?'beatgridx':'engine');
  const caps=v.capabilities||{},off=Array.isArray(v.featuresOff)?v.featuresOff:[];
  $('stemsTarget').closest('.setting').hidden=caps.remoteStems===false;
+ $('instantStemsRow').hidden=caps.remoteStems===false;if(caps.remoteStems!==false)showInstantStems();
  tg('fxOffOnLoad').closest('.setting').hidden=caps.mixer===false||!!v.player;
  tg('upfaderEcho').closest('.setting').hidden=caps.mixer!==undefined?!caps.mixer:!!v.player; // #52: players have no channel faders
  const phonoPlayers=['SC5000','SC5000M','SC6000','SC6000M'];
