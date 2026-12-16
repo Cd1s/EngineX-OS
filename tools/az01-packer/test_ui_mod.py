@@ -5463,6 +5463,70 @@ console.log("PASS");
                 self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
                 self.assertIn("PASS", run.stdout)
 
+    def test_sampler_and_bluetooth_volume_steppers(self):
+        # #483: Sampler Volume and Bluetooth Device Volume use 5% (- / +) steppers matching the Color FX tile style.
+        qrc = LAB / "5.4.0" / "qrc"
+        if not qrc.is_dir():
+            self.skipTest(f"{qrc} not found (run on the build host)")
+        with tempfile.TemporaryDirectory(prefix="ui-vol-step-test-") as tmp:
+            res = subprocess.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(Path(tmp) / "packs")],
+                                 capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            for lang, sampler_t, bt_t in (
+                ("en", "Sampler Volume", "Bluetooth Device Volume"),
+                ("zh-Hans", "采样器音量", "蓝牙设备音量"),
+                ("zh-Hant", "取樣器音量", "藍牙裝置音量"),
+            ):
+                base = Path(tmp) / "packs" / lang / "Skins/Embedded/Views"
+                bt_panel = (base / "Bluetooth/BluetoothSelect.qml").read_text(encoding="utf-8")
+                self.assertIn("stepSize: 0.05", bt_panel)
+                self.assertNotIn("stepSize: 0.1", bt_panel)
+                for obj in ("Bluetooth_Volume_Dec", "Bluetooth_Volume_Value", "Bluetooth_Volume_Text", "Bluetooth_Volume_Inc"):
+                    self.assertIn(f'objectName: "{obj}"', bt_panel)
+                self.assertIn("scStepVolume(-0.05)", bt_panel)
+                self.assertIn("scStepVolume(0.05)", bt_panel)
+
+                sampler_tile = (base / "ControlCenter/Tabs/ControlCenter/Entries/SamplerVolumeLevel.qml").read_text(encoding="utf-8")
+                self.assertIn('import StateMap 1.0', sampler_tile)
+                self.assertIn('objectName: "ControlCenter_SamplerVolume"', sampler_tile)
+                self.assertRegex(sampler_tile, r'text: .*"%s"' % sampler_t)
+                for obj in ("ControlCenter_SamplerVolume_Dec", "ControlCenter_SamplerVolume_Value", "ControlCenter_SamplerVolume_Text", "ControlCenter_SamplerVolume_Inc"):
+                    self.assertIn(f'objectName: "{obj}"', sampler_tile)
+                self.assertIn("scStepVolume(-0.05)", sampler_tile)
+                self.assertIn("scStepVolume(0.05)", sampler_tile)
+
+                bt_tile = (base / "ControlCenter/Tabs/ControlCenter/Entries/BluetoothVolume.qml").read_text(encoding="utf-8")
+                self.assertIn('import EngineOS.UI.Style 1.0', bt_tile)
+                self.assertIn('objectName: "ControlCenter_BluetoothVolume"', bt_tile)
+                self.assertRegex(bt_tile, r'text: .*"%s"' % bt_t)
+                for obj in ("ControlCenter_BluetoothVolume_Dec", "ControlCenter_BluetoothVolume_Value", "ControlCenter_BluetoothVolume_Text", "ControlCenter_BluetoothVolume_Inc"):
+                    self.assertIn(f'objectName: "{obj}"', bt_tile)
+                self.assertIn("scStepVolume(-0.05)", bt_tile)
+                self.assertIn("scStepVolume(0.05)", bt_tile)
+
+            node = shutil.which("node")
+            if not node:
+                self.skipTest("node not found")
+            js = """
+            function step(vol, delta) {
+                return Math.max(0, Math.min(1, Math.round((vol + delta) * 20) / 20));
+            }
+            let v = 0.75;
+            const down = [];
+            for (let i = 0; i < 3; i++) { v = step(v, -0.05); down.push(Math.round(v * 100)); }
+            if (JSON.stringify(down) !== "[70,65,60]") throw new Error("down=" + JSON.stringify(down));
+            const up = [];
+            for (let i = 0; i < 3; i++) { v = step(v, 0.05); up.push(Math.round(v * 100)); }
+            if (JSON.stringify(up) !== "[65,70,75]") throw new Error("up=" + JSON.stringify(up));
+            if (step(0.02, -0.05) !== 0) throw new Error("clamp low");
+            if (step(0.98, 0.05) !== 1) throw new Error("clamp high");
+            if (Math.round(step(0.73, -0.05) * 100) !== 70) throw new Error("snap off-grid");
+            console.log("PASS");
+            """
+            run = subprocess.run([node, "-e", js], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
+            self.assertIn("PASS", run.stdout)
+
     def test_build_530(self):
         qrc = LAB / "5.4.0" / "qrc"
         if not qrc.is_dir():

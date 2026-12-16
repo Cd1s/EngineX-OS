@@ -10069,6 +10069,82 @@ BLUETOOTH_OUT_ENTRY = """            PrefsConditionalEntry {
                 }
             }
 """
+BLUETOOTH_VOLUME_STEPPER = """\
+            PrefsSliderEntry {
+                text: "Bluetooth Device Volume"
+                objectName: "Bluetooth_Volume"
+                textColor: Style.font02Color
+                value: pressed ? visualPosition : (Planck.bluetooth ? Planck.bluetooth.volume : 0)
+                onSliderMoved: if (Planck.bluetooth) Planck.bluetooth.volume = Math.max(0, Math.min(1, Math.round(value * 20) / 20))
+                stepSize: 0.05
+                snapMode: Slider.SnapAlways
+                sliderWidth: narrow ? PrefsComponentSizes.SliderWidths.Smaller : PrefsComponentSizes.SliderWidths.Default
+                sliderValueItem: Row {
+                    id: btVolRow
+                    spacing: -1
+                    readonly property real vol: Planck.bluetooth ? Planck.bluetooth.volume : 0
+                    readonly property bool canDec: vol > 0.001
+                    readonly property bool canInc: vol < 0.999
+                    function scStepVolume(delta) {
+                        if (!Planck.bluetooth) return
+                        Planck.bluetooth.volume = Math.max(0, Math.min(1, Math.round((vol + delta) * 20) / 20))
+                    }
+                    Rectangle {
+                        objectName: "Bluetooth_Volume_Dec"
+                        width: 34
+                        height: 40
+                        color: btVolDecTap.pressed && btVolRow.canDec ? "#6a6a6a" : "#4a4a4a"
+                        border { width: 1; color: "#a8a8a8" }
+                        Text {
+                            anchors.centerIn: parent
+                            text: "-"
+                            font: Style.fontH3
+                            color: btVolRow.canDec ? "#ffffff" : "#707070"
+                        }
+                        MouseArea {
+                            id: btVolDecTap
+                            anchors.fill: parent
+                            enabled: btVolRow.canDec
+                            onClicked: btVolRow.scStepVolume(-0.05)
+                        }
+                    }
+                    Rectangle {
+                        objectName: "Bluetooth_Volume_Value"
+                        width: 54
+                        height: 40
+                        z: 1
+                        color: "#353a42"
+                        border { width: 1; color: "#a8a8a8" }
+                        Text {
+                            objectName: "Bluetooth_Volume_Text"
+                            anchors.centerIn: parent
+                            text: Math.round(btVolRow.vol * 100) + "%"
+                            font: Style.fontH4
+                            color: "#ffffff"
+                        }
+                    }
+                    Rectangle {
+                        objectName: "Bluetooth_Volume_Inc"
+                        width: 34
+                        height: 40
+                        color: btVolIncTap.pressed && btVolRow.canInc ? "#6a6a6a" : "#4a4a4a"
+                        border { width: 1; color: "#a8a8a8" }
+                        Text {
+                            anchors.centerIn: parent
+                            text: "+"
+                            font: Style.fontH3
+                            color: btVolRow.canInc ? "#ffffff" : "#707070"
+                        }
+                        MouseArea {
+                            id: btVolIncTap
+                            anchors.fill: parent
+                            enabled: btVolRow.canInc
+                            onClicked: btVolRow.scStepVolume(0.05)
+                        }
+                    }
+                }
+            }"""
+
 BLUETOOTH_SELECT = [
     ("    navigation: controller.navigation\n",
      "    navigation: controller.navigation\n"
@@ -10077,9 +10153,128 @@ BLUETOOTH_SELECT = [
      "        function onVisibleChanged() { if (dialog.controller.visible) root.scBtLoad() }\n"
      "    }\n"
      "    Component.onCompleted: root.scBtLoad()\n"),
-    ('            PrefsSliderEntry {\n                text: "Bluetooth Device Volume"\n',
-     BLUETOOTH_OUT_ENTRY + '            PrefsSliderEntry {\n                text: "Bluetooth Device Volume"\n'),
+    ('            PrefsSliderEntry {\n'
+     '                text: "Bluetooth Device Volume"\n'
+     '                objectName: "Bluetooth_Volume"\n'
+     '                textColor: Style.font02Color\n'
+     '                value: pressed ? visualPosition : Planck.bluetooth.volume\n'
+     '                onSliderMoved: Planck.bluetooth.volume = value\n'
+     '                stepSize: 0.1\n'
+     '                snapMode: Slider.SnapAlways\n'
+     '                sliderValueItem: null\n'
+     '            }',
+     BLUETOOTH_OUT_ENTRY + BLUETOOTH_VOLUME_STEPPER),
 ]
+
+
+def _cc_volume_stepper_tile(tile_id, obj_prefix, title, extra_props, vol_expr, guard_expr, assign_expr):
+    return f"""    sourceComponent: Tile {{
+        id: {tile_id}
+        objectName: "{obj_prefix}"
+        width: 256
+        height: 104
+{extra_props}        readonly property real vol: {vol_expr}
+        readonly property bool canDec: vol > 0.001
+        readonly property bool canInc: vol < 0.999
+        function scStepVolume(delta) {{
+            if (!({guard_expr})) return
+            {assign_expr} = Math.max(0, Math.min(1, Math.round((vol + delta) * 20) / 20))
+        }}
+        Item {{
+            x: 14
+            y: 8
+            width: {tile_id}.width - 28
+            height: 22
+            Text {{
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                elide: Text.ElideRight
+                text: "{title}"
+                font: Style.fontH4
+                color: Style.font01Color
+            }}
+        }}
+        Row {{
+            x: 12
+            y: 36
+            spacing: -1
+            Rectangle {{
+                objectName: "{obj_prefix}_Dec"
+                width: 44
+                height: 56
+                color: {tile_id}DecTap.pressed && {tile_id}.canDec ? "#6a6a6a" : "#4a4a4a"
+                border {{ width: 1; color: "#a8a8a8" }}
+                Text {{
+                    anchors.centerIn: parent
+                    text: "-"
+                    font: Style.fontH3
+                    color: {tile_id}.canDec ? "#ffffff" : "#707070"
+                }}
+                MouseArea {{
+                    id: {tile_id}DecTap
+                    anchors.fill: parent
+                    enabled: {tile_id}.canDec
+                    onClicked: {tile_id}.scStepVolume(-0.05)
+                }}
+            }}
+            Rectangle {{
+                objectName: "{obj_prefix}_Value"
+                width: {tile_id}.width - 24 - 88 + 2
+                height: 56
+                z: 1
+                color: "#353a42"
+                border {{ width: 1; color: "#a8a8a8" }}
+                Text {{
+                    objectName: "{obj_prefix}_Text"
+                    anchors.centerIn: parent
+                    text: Math.round({tile_id}.vol * 100) + "%"
+                    font: Style.fontH3
+                    color: "#ffffff"
+                }}
+            }}
+            Rectangle {{
+                objectName: "{obj_prefix}_Inc"
+                width: 44
+                height: 56
+                color: {tile_id}IncTap.pressed && {tile_id}.canInc ? "#6a6a6a" : "#4a4a4a"
+                border {{ width: 1; color: "#a8a8a8" }}
+                Text {{
+                    anchors.centerIn: parent
+                    text: "+"
+                    font: Style.fontH3
+                    color: {tile_id}.canInc ? "#ffffff" : "#707070"
+                }}
+                MouseArea {{
+                    id: {tile_id}IncTap
+                    anchors.fill: parent
+                    enabled: {tile_id}.canInc
+                    onClicked: {tile_id}.scStepVolume(0.05)
+                }}
+            }}
+        }}
+    }}"""
+
+
+SAMPLER_VOLUME_TILE = _cc_volume_stepper_tile(
+    "scSamplerVolTile",
+    "ControlCenter_SamplerVolume",
+    "Sampler Volume",
+    '        property QObjProperty prop: Planck.getProperty("/Engine/Sampler/VolumeLevel")\n',
+    "prop && prop.translator ? prop.translator.value : 0",
+    "prop && prop.translator",
+    "prop.translator.value",
+)
+
+BLUETOOTH_VOLUME_TILE = _cc_volume_stepper_tile(
+    "scBtVolTile",
+    "ControlCenter_BluetoothVolume",
+    "Bluetooth Device Volume",
+    "",
+    "Planck.bluetooth ? Planck.bluetooth.volume : 0",
+    "Planck.bluetooth",
+    "Planck.bluetooth.volume",
+)
 
 
 STREAM_SWITCHES = """
@@ -15174,6 +15369,29 @@ def edits(dev: bool):
 \t\t\t""" + "CrossfaderCalibration {}"),
         ],
         **({v + "Bluetooth/BluetoothSelect.qml": BLUETOOTH_SELECT}),
+        v + "ControlCenter/Tabs/ControlCenter/Entries/SamplerVolumeLevel.qml": [
+            ('import EngineOS.UI.Style 1.0\n', 'import EngineOS.UI.Style 1.0\nimport StateMap 1.0\n'),
+            ('    sourceComponent: QObjPropertySliderEntry {\n'
+             '        text: "Sampler Volume"\n'
+             '        prop: Planck.getProperty("/Engine/Sampler/VolumeLevel")\n'
+             '        leftHintComponent: Item {}\n'
+             '        rightHintComponent: Item {}\n'
+             '    }',
+             SAMPLER_VOLUME_TILE),
+        ],
+        v + "ControlCenter/Tabs/ControlCenter/Entries/BluetoothVolume.qml": [
+            ('import EngineOS.UI.Controls 1.0\n', 'import EngineOS.UI.Controls 1.0\nimport EngineOS.UI.Style 1.0\n'),
+            ('    sourceComponent: CCSliderEntry {\n'
+             '        text: "Bluetooth Device Volume"\n'
+             '        value: pressed ? visualPosition : Planck.bluetooth.volume\n'
+             '        onMoved: Planck.bluetooth.volume = value\n'
+             '        stepSize: 0.1\n'
+             '        snapMode: Slider.SnapAlways\n'
+             '        leftHintComponent: Item {}\n'
+             '        rightHintComponent: Item {}\n'
+             '    }',
+             BLUETOOTH_VOLUME_TILE),
+        ],
         prefs + "Entries/CloudServices.qml": [
             ('	label: "Cloud"\n', '	label: "Cloud"\n' + CLOUD_ENTRIES),
         ],
