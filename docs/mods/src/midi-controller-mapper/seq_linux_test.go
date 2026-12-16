@@ -132,27 +132,155 @@ func TestDecodeALSAEvents(t *testing.T) {
 	}
 }
 
+// encodeKernelEvent encodes one event exactly as snd_seq_read writes it:
+// a 28-byte header, then for VARIABLE events the payload zero-padded to a
+// multiple of 28 (snd_seq_expand_var_event with size_aligned=28).
+func encodeKernelEvent(e inputEvent) []byte {
+	size := len(e.Payload)
+	padded := (size + 27) / 28 * 28
+	raw := make([]byte, 28+padded)
+	event := e.Event
+	if event.Flags&0x0c == 0x04 {
+		event.Data[0] = uint32(size)
+	}
+	raw[0], raw[1], raw[2], raw[3] = event.Type, event.Flags, event.Tag, event.Queue
+	raw[12], raw[13], raw[14], raw[15] = event.Source.Client, event.Source.Port, event.Dest.Client, event.Dest.Port
+	for i, v := range event.Data {
+		binary.NativeEndian.PutUint32(raw[16+i*4:], v)
+	}
+	copy(raw[28:], e.Payload)
+	return raw
+}
+
 func TestSequencerReadFraming(t *testing.T) {
-	first := makeNote(6, 0, 0, 127)
-	first.Event.Source = seqAddr{20, 1}
-	variable := inputEvent{Event: seqEvent{Type: 130, Flags: 4, Data: [3]uint32{5}}, Payload: []byte{0xf0, 1, 2, 3, 0xf7}}
-	last := makeInput(10, 0, 29, 64)
-	buffer := append(append(encodeEvent(first), encodeEvent(variable)...), encodeEvent(last)...)
-	events, err := parseSeqEvents(buffer)
-	if err != nil || len(events) != 3 {
-		t.Fatalf("%v %v", events, err)
+	note := makeNote(6, 0, 60, 100)
+	note.Event.Source = seqAddr{20, 0}
+
+	// 1. Single fixed event.
+	events, consumed := parseSeqEvents(encodeKernelEvent(note))
+	if len(events) != 1 || consumed != 28 || events[0].Event.Source != (seqAddr{20, 0}) {
+		t.Fatalf("single fixed: %d events, consumed %d", len(events), consumed)
 	}
-	if events[0].Event.Source != (seqAddr{20, 1}) || !reflect.DeepEqual(events[1].Payload, variable.Payload) || events[2].Event.Data != last.Event.Data {
-		t.Fatal(events)
+
+	// 2. Several consecutive fixed events.
+	buf := append(encodeKernelEvent(note), encodeKernelEvent(makeNote(7, 0, 60, 0))...)
+	buf = append(buf, encodeKernelEvent(makeInput(10, 0, 29, 64))...)
+	events, consumed = parseSeqEvents(buf)
+	if len(events) != 3 || consumed != len(buf) {
+		t.Fatalf("three fixed: %d events, consumed %d of %d", len(events), consumed, len(buf))
 	}
-	for _, raw := range [][]byte{{1}, buffer[:29], encodeEvent(variable)[:30]} {
-		if _, err := parseSeqEvents(raw); err == nil {
-			t.Fatal("accepted truncated read")
-		}
+
+	// 3. Variable event with payload: the kernel pads 5 bytes to 28.
+	sysex := inputEvent{Event: seqEvent{Type: 130, Flags: 4}, Payload: []byte{0xf0, 1, 2, 3, 0xf7}}
+	enc := encodeKernelEvent(sysex)
+	if len(enc) != 56 {
+		t.Fatalf("sysex encoding: %d bytes, want 56", len(enc))
 	}
-	if cString([]byte(" Port \x00garbage")) != "Port" || cString([]byte{'a', 0xff}) != "a�" {
+	events, consumed = parseSeqEvents(enc)
+	if len(events) != 1 || consumed != 56 || !reflect.DeepEqual(events[0].Payload, sysex.Payload) {
+		t.Fatalf("sysex: %d events, consumed %d, payload %v", len(events), consumed, events[0].Payload)
+	}
+
+	// 4. VARUSR event: bare 28-byte header, no payload in the stream.
+	varusr := inputEvent{Event: seqEvent{Type: 135, Flags: 8, Data: [3]uint32{99}}}
+	events, consumed = parseSeqEvents(encodeKernelEvent(varusr))
+	if len(events) != 1 || consumed != 28 || len(events[0].Payload) != 0 {
+		t.Fatalf("varusr: %d events, consumed %d, payload %v", len(events), consumed, events[0].Payload)
+	}
+
+	// 5. Numark regression: a 6-byte variable payload leaves exactly 22
+	// padding bytes. The old parser consumed 28+6 and died with "short ALSA
+	// sequencer event (22 bytes)"; the kernel-aware parser consumes 56.
+	tail := inputEvent{Event: seqEvent{Type: 130, Flags: 4}, Payload: []byte{0xf0, 1, 2, 3, 4, 5}}
+	buf = append(encodeKernelEvent(tail), encodeKernelEvent(note)...)
+	events, consumed = parseSeqEvents(buf)
+	if len(events) != 2 || consumed != len(buf) {
+		t.Fatalf("22-byte padding regression: %d events, consumed %d of %d", len(events), consumed, len(buf))
+	}
+
+	// 6. Incomplete trailing header is buffered, not an error.
+	buf = append(encodeKernelEvent(note), 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+	events, consumed = parseSeqEvents(buf)
+	if len(events) != 1 || consumed != 28 {
+		t.Fatalf("incomplete header: %d events, consumed %d", len(events), consumed)
+	}
+
+	// 7. Incomplete variable payload is buffered, not an error.
+	big := inputEvent{Event: seqEvent{Type: 130, Flags: 4}, Payload: make([]byte, 100)}
+	events, consumed = parseSeqEvents(encodeKernelEvent(big)[:100])
+	if len(events) != 0 || consumed != 0 {
+		t.Fatalf("incomplete payload: %d events, consumed %d", len(events), consumed)
+	}
+
+	// 8. Several events with payloads, then a fixed one.
+	s1 := inputEvent{Event: seqEvent{Type: 130, Flags: 4}, Payload: []byte{0xf0, 0xf7}}
+	s2 := inputEvent{Event: seqEvent{Type: 130, Flags: 4}, Payload: []byte{0xf0, 1, 2, 0xf7}}
+	buf = append(append(encodeKernelEvent(s1), encodeKernelEvent(s2)...), encodeKernelEvent(note)...)
+	events, consumed = parseSeqEvents(buf)
+	if len(events) != 3 || consumed != len(buf) {
+		t.Fatalf("multi payload: %d events, consumed %d of %d", len(events), consumed, len(buf))
+	}
+
+	// 9. Other flag bits (timestamped) do not affect framing.
+	timestamped := makeNote(6, 0, 60, 100)
+	timestamped.Event.Flags = 0x02
+	events, consumed = parseSeqEvents(encodeKernelEvent(timestamped))
+	if len(events) != 1 || consumed != 28 {
+		t.Fatalf("timestamped: %d events, consumed %d", len(events), consumed)
+	}
+
+	// 10. Empty buffer and boundary sizes.
+	if events, consumed := parseSeqEvents(nil); len(events) != 0 || consumed != 0 {
+		t.Fatal("empty buffer")
+	}
+	if events, consumed := parseSeqEvents(make([]byte, 27)); len(events) != 0 || consumed != 0 {
+		t.Fatalf("27 bytes: %d events, consumed %d", len(events), consumed)
+	}
+	if events, consumed := parseSeqEvents(encodeKernelEvent(note)); len(events) != 1 || consumed != 28 {
+		t.Fatalf("28 bytes: %d events, consumed %d", len(events), consumed)
+	}
+
+	// 11. A payload size that can never fit is buffered, never a panic.
+	// Built by hand: encodeKernelEvent would overwrite Data[0] with the real
+	// payload length.
+	corrupt := make([]byte, 28+4)
+	corrupt[0] = 130    // SNDRV_SEQ_EVENT_SYSEX
+	corrupt[1] = 0x04   // SNDRV_SEQ_EVENT_LENGTH_VARIABLE
+	binary.NativeEndian.PutUint32(corrupt[16:], 0xFFFFFFFF)
+	copy(corrupt[28:], []byte{1, 2, 3, 4})
+	if events, consumed := parseSeqEvents(corrupt); len(events) != 0 || consumed != 0 {
+		t.Fatalf("corrupt size: %d events, consumed %d", len(events), consumed)
+	}
+
+	if cString([]byte(" Port \x00garbage")) != "Port" || cString([]byte{'a', 0xff}) != "a\ufffd" {
 		t.Fatal("C name decoding")
 	}
+}
+
+func FuzzParseSeqEvents(f *testing.F) {
+	note := makeNote(6, 0, 60, 100)
+	f.Add(encodeKernelEvent(note))
+	sysex := inputEvent{Event: seqEvent{Type: 130, Flags: 4}, Payload: []byte{0xf0, 1, 2, 3, 0xf7}}
+	f.Add(encodeKernelEvent(sysex))
+	f.Add([]byte{})
+	f.Add(make([]byte, 27))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		events, consumed := parseSeqEvents(data)
+		if consumed > len(data) || consumed < 0 {
+			t.Fatalf("consumed %d out of %d", consumed, len(data))
+		}
+		// The consumed prefix must re-parse to the same events and consume
+		// everything it was given.
+		events2, consumed2 := parseSeqEvents(data[:consumed])
+		if consumed2 != consumed || len(events2) != len(events) {
+			t.Fatalf("prefix re-parse mismatch: %d/%d vs %d/%d", consumed2, consumed, len(events2), len(events))
+		}
+		for _, e := range events {
+			if e.Event.Flags&0x0c == 0x04 && uint64(len(e.Payload)) > uint64(e.Event.Data[0]) {
+				t.Fatal("payload larger than declared size")
+			}
+		}
+	})
 }
 
 func TestDeviceSelection(t *testing.T) {

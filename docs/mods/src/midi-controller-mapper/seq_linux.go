@@ -106,7 +106,14 @@ type sequencer interface {
 	Read() ([]inputEvent, error)
 	Close() error
 }
-type kernelSequencer struct{ fd, client, port int }
+type kernelSequencer struct {
+	fd, client, port int
+	// carry holds the trailing bytes of an incomplete event from a previous
+	// read. The kernel never splits an event across reads, so a carry that
+	// keeps growing means the stream is out of sync, not that a read was
+	// partial; maxSeqCarry bounds it.
+	carry []byte
+}
 
 func openKernelSequencer() (sequencer, error) {
 	var fd int
@@ -236,6 +243,9 @@ func (s *kernelSequencer) Wait(timeoutMS int) error {
 		return nil
 	}
 }
+// maxSeqCarry bounds the buffered trailing bytes of an incomplete event.
+const maxSeqCarry = 64 * 1024
+
 func (s *kernelSequencer) Read() ([]inputEvent, error) {
 	var buffer [8192]byte
 	for {
@@ -252,30 +262,67 @@ func (s *kernelSequencer) Read() ([]inputEvent, error) {
 		if n == 0 {
 			return nil, io.EOF
 		}
-		return parseSeqEvents(buffer[:n])
+		raw := buffer[:n]
+		if len(s.carry) > 0 {
+			combined := make([]byte, 0, len(s.carry)+n)
+			combined = append(combined, s.carry...)
+			combined = append(combined, raw...)
+			s.carry = nil
+			raw = combined
+		}
+		events, consumed := parseSeqEvents(raw)
+		if consumed < len(raw) {
+			s.carry = append([]byte{}, raw[consumed:]...)
+			if len(s.carry) > maxSeqCarry {
+				stuck := len(s.carry)
+				s.carry = nil
+				return nil, fmt.Errorf("ALSA sequencer stream out of sync: %d bytes buffered without a complete event", stuck)
+			}
+		}
+		return events, nil
 	}
 }
-func parseSeqEvents(raw []byte) ([]inputEvent, error) {
+
+// parseSeqEvents decodes the raw bytes of one read() on /dev/snd/seq.
+//
+// The kernel writes every event as a 28-byte snd_seq_event header. For
+// SNDRV_SEQ_EVENT_LENGTH_VARIABLE events it appends the payload zero-padded
+// to a multiple of 28 bytes and accounts for the padded size (snd_seq_read ->
+// snd_seq_expand_var_event with size_aligned=28 in
+// sound/core/seq/seq_clientmgr.c). SNDRV_SEQ_EVENT_LENGTH_VARUSR events
+// arrive as a bare header: their payload stays in the sender's address space
+// and snd_seq_ev_is_variable() does not match them, so no payload follows in
+// the stream.
+//
+// It returns the decoded events and how many bytes were consumed. Bytes of an
+// incomplete trailing event are neither consumed nor an error; the caller
+// buffers them for the next read.
+func parseSeqEvents(raw []byte) ([]inputEvent, int) {
 	events := make([]inputEvent, 0, len(raw)/seqEventSize)
-	for len(raw) > 0 {
-		if len(raw) < seqEventSize {
-			return nil, fmt.Errorf("short ALSA sequencer event (%d bytes)", len(raw))
-		}
-		b := raw[:seqEventSize]
+	consumed := 0
+loop:
+	for len(raw)-consumed >= seqEventSize {
+		b := raw[consumed : consumed+seqEventSize]
 		e := seqEvent{Type: b[0], Flags: b[1], Tag: b[2], Queue: b[3], Time: [2]uint32{binary.NativeEndian.Uint32(b[4:]), binary.NativeEndian.Uint32(b[8:])}, Source: seqAddr{b[12], b[13]}, Dest: seqAddr{b[14], b[15]}, Data: [3]uint32{binary.NativeEndian.Uint32(b[16:]), binary.NativeEndian.Uint32(b[20:]), binary.NativeEndian.Uint32(b[24:])}}
-		raw = raw[seqEventSize:]
 		event := inputEvent{Event: e}
-		if e.Flags&12 != 0 {
+		total := seqEventSize
+		switch e.Flags & 0x0c { // SNDRV_SEQ_EVENT_LENGTH_MASK
+		case 0x04: // SNDRV_SEQ_EVENT_LENGTH_VARIABLE: payload follows, padded to 28
 			size := uint64(e.Data[0])
-			if size > uint64(len(raw)) {
-				return nil, fmt.Errorf("short ALSA variable event payload")
+			padded := (size + seqEventSize - 1) / seqEventSize * seqEventSize
+			if uint64(consumed)+uint64(seqEventSize)+padded > uint64(len(raw)) {
+				break loop // payload has not fully arrived; buffer the tail
 			}
-			event.Payload = append([]byte{}, raw[:int(size)]...)
-			raw = raw[int(size):]
+			if size > 0 {
+				event.Payload = append([]byte{}, raw[consumed+seqEventSize:consumed+seqEventSize+int(size)]...)
+			}
+			total = seqEventSize + int(padded)
+		case 0x08: // SNDRV_SEQ_EVENT_LENGTH_VARUSR: bare header, payload stays in user space
 		}
 		events = append(events, event)
+		consumed += total
 	}
-	return events, nil
+	return events, consumed
 }
 func (s *kernelSequencer) Close() error { return unix.Close(s.fd) }
 
