@@ -135,8 +135,12 @@ func trackExists(ctx context.Context, dbPath string, trackID int64) bool {
 }
 
 func (s *Server) resolveTrackMetadataDrive(req trackMetadataPostReq) (string, string, error) {
-	if req.Drive != "" {
-		dir, err := validateDrive(s.mediaRoot(), req.Drive)
+	return s.resolveTrackDrive(req.Drive, req.TrackID, req.TrackURI, req.NetworkPath)
+}
+
+func (s *Server) resolveTrackDrive(drive string, trackID int64, trackURI, networkPath string) (string, string, error) {
+	if drive != "" {
+		dir, err := validateDrive(s.mediaRoot(), drive)
 		if err != nil {
 			return "", "", err
 		}
@@ -144,9 +148,9 @@ func (s *Server) resolveTrackMetadataDrive(req trackMetadataPostReq) (string, st
 		if err != nil || !st.IsDir() {
 			return "", "", errors.New("drive not found")
 		}
-		return dir, req.Drive, nil
+		return dir, drive, nil
 	}
-	if req.TrackID > 0 && strings.TrimSpace(req.TrackURI) == "" && strings.TrimSpace(req.NetworkPath) == "" {
+	if trackID > 0 && strings.TrimSpace(trackURI) == "" && strings.TrimSpace(networkPath) == "" {
 		var matchDir, matchName string
 		for _, entry := range s.mediaEntries() {
 			dir, err := validateDrive(s.mediaRoot(), entry)
@@ -159,7 +163,7 @@ func (s *Server) resolveTrackMetadataDrive(req trackMetadataPostReq) (string, st
 				continue
 			}
 			var found int
-			_ = db.QueryRow(`SELECT 1 FROM Track WHERE id=? LIMIT 1`, req.TrackID).Scan(&found)
+			_ = db.QueryRow(`SELECT 1 FROM Track WHERE id=? LIMIT 1`, trackID).Scan(&found)
 			_ = db.Close()
 			if found != 1 {
 				continue
@@ -178,7 +182,7 @@ func (s *Server) resolveTrackMetadataDrive(req trackMetadataPostReq) (string, st
 		if err != nil {
 			continue
 		}
-		if _, err := findTrackID(context.Background(), dir, req.TrackURI, req.NetworkPath); err == nil {
+		if _, err := findTrackID(context.Background(), dir, trackURI, networkPath); err == nil {
 			return dir, entry, nil
 		}
 	}

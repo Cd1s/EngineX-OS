@@ -19526,6 +19526,10 @@ def edits(dev: bool):
     property string scLabel: String(trackData.label || "")
     property string scEditField: ""
     property string scMetadataStatus: ""
+    property var scHotCueNames: ["", "", "", "", "", "", "", ""]
+    property var scHotCueExists: [false, false, false, false, false, false, false, false]
+    property int scEditHotCueIndex: -1
+    property string scHotCueStatus: ""
     readonly property QObjProperty scDeckTrackUri: trackData.infoFromDeck && trackData.deckIndex > 0
         ? Planck.getProperty("/Engine/Deck%1/Track/TrackUri".arg(trackData.deckIndex)) : null
     readonly property QObjProperty scDeckTrackNetworkPath: trackData.infoFromDeck && trackData.deckIndex > 0
@@ -19618,6 +19622,95 @@ def edits(dev: bool):
         field.cancelButtonTitle: root.scT("Cancel")
         onDone: text => trackInfo.scCommitMetadata(trackInfo.scEditField, text)
     }
+
+    function scRefreshHotCues() {
+        const names = ["", "", "", "", "", "", "", ""]
+        const exists = [false, false, false, false, false, false, false, false]
+        if (scMetadataEditable) {
+            for (let i = 0; i < 8; i++) {
+                try {
+                    const exProp = Planck.getProperty("/Engine/Deck%1/Track/QuickCue%2Exists".arg(trackData.deckIndex).arg(i + 1))
+                    const nmProp = Planck.getProperty("/Engine/Deck%1/Track/QuickCue%2Name".arg(trackData.deckIndex).arg(i + 1))
+                    exists[i] = !!(exProp && exProp.translator && exProp.translator.value)
+                    names[i] = scTranslatorString(nmProp)
+                } catch (e) {}
+            }
+        }
+        scHotCueExists = exists
+        scHotCueNames = names
+        scHotCueStatus = ""
+    }
+
+    function scOpenHotCue(index) {
+        if (!scMetadataEditable || index < 0 || index > 7) return
+        scEditHotCueIndex = index
+        const current = String((scHotCueNames && scHotCueNames[index]) || "")
+        const title = root.scT("Hot Cue %1").arg(index + 1)
+        scHotCueDialog.field.title = root.scT("Edit %1").arg(title)
+        scHotCueDialog.field.label = title
+        scHotCueDialog.field.text = current
+        scHotCueDialog.field.placeholder = current
+        root.openDialogComponent(scHotCueDialog)
+    }
+
+    function scWriteStockHotCueName(index, value) {
+        if (!scMetadataEditable || index < 0 || index > 7) return false
+        try {
+            const prop = Planck.getProperty("/Engine/Deck%1/Track/QuickCue%2Name".arg(trackData.deckIndex).arg(index + 1))
+            if (!prop || !prop.translator) return false
+            prop.translator.string = String(value)
+            return true
+        } catch (e) {
+            return false
+        }
+    }
+
+    function scCommitHotCue(index, value) {
+        if (index < 0 || index > 7) return
+        const previous = scHotCueNames ? scHotCueNames.slice() : ["", "", "", "", "", "", "", ""]
+        const next = previous.slice()
+        next[index] = String(value)
+        const stockWrite = scWriteStockHotCueName(index, value)
+        scHotCueNames = next
+        const req = new XMLHttpRequest()
+        req.onreadystatechange = function() {
+            if (req.readyState !== 4) return
+            if (req.status !== 200) {
+                if (!stockWrite) scHotCueNames = previous
+                scHotCueStatus = stockWrite ? root.scT("Queued until the drive is inserted") : root.scT("Hot cue comment was not saved")
+                return
+            }
+            try {
+                const reply = JSON.parse(req.responseText)
+                if (reply && reply.cues && reply.cues[index]) {
+                    const updated = scHotCueNames.slice()
+                    updated[index] = String(reply.cues[index].label || "")
+                    scHotCueNames = updated
+                }
+                scHotCueStatus = reply.pending ? root.scT("Queued until the drive is inserted") : ""
+            } catch (e) {
+                scHotCueStatus = ""
+            }
+        }
+        req.open("POST", "http://127.0.0.1:8080/v1/enginex/hotcues")
+        req.setRequestHeader("Content-Type", "application/json")
+        req.send(JSON.stringify({
+            drive: scMetadataDrive(),
+            trackId: scTranslatorNumber(scDeckTrackId),
+            trackUri: scTranslatorString(scDeckTrackUri),
+            trackNetworkPath: scTranslatorString(scDeckTrackNetworkPath),
+            stockEdit: stockWrite,
+            index: index,
+            label: String(value)
+        }))
+    }
+
+    readonly property Component scHotCueDialog: TextInputDialog {
+        id: scHotCueDialog
+        field.doneButtonTitle: root.scT("Done")
+        field.cancelButtonTitle: root.scT("Cancel")
+        onDone: text => trackInfo.scCommitHotCue(trackInfo.scEditHotCueIndex, text)
+    }
 '''),
         ('        if (showTrackInfoFromDeck) {\n            trackData.currentRating = trackData.rawRating\n',
          '        if (showTrackInfoFromDeck) {\n'
@@ -19625,6 +19718,7 @@ def edits(dev: bool):
          '            scComment = String(trackData.comment || "")\n'
          '            scLabel = String(trackData.label || "")\n'
          '            scMetadataStatus = ""\n'
+         '            scRefreshHotCues()\n'
          '            trackData.currentRating = trackData.rawRating\n'),
         ('            Qt.callLater(() => {\n                trackData.updateRating()\n            })\n',
          '            Qt.callLater(() => {\n'
@@ -19632,6 +19726,7 @@ def edits(dev: bool):
          '                scComment = String(trackData.comment || "")\n'
          '                scLabel = String(trackData.label || "")\n'
          '                scMetadataStatus = ""\n'
+         '                scRefreshHotCues()\n'
          '                trackData.updateRating()\n'
          '            })\n'),
         ('text: trackData.streamingSource || "Local Drive"\n',
@@ -19651,6 +19746,88 @@ def edits(dev: bool):
         ('                        text: trackData.comment || " -"\n',
          '                        text: trackInfo.scComment || " -"\n'
          '                        MouseArea { objectName: "TrackInfo_EditComment"; anchors.fill: parent; enabled: trackInfo.scMetadataEditable; onClicked: trackInfo.scOpenMetadata("Comment", trackInfo.scComment) }\n',
+        ),
+        ('                Item {\n                    Layout.fillWidth: true\n                    Layout.preferredHeight: trackInfo.isPortrait ? 380 : 248\n                }\n',
+         '''                Item {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: trackInfo.isPortrait ? 380 : 248
+
+                    Column {
+                        visible: trackInfo.scMetadataEditable
+                        anchors {
+                            left: parent.left
+                            right: parent.right
+                            top: parent.top
+                            leftMargin: 16
+                            rightMargin: 16
+                            topMargin: 8
+                        }
+                        spacing: 8
+
+                        Text {
+                            objectName: "TrackInfo_HotCueCommentsTitle"
+                            text: trackInfo.scHotCueStatus || root.scT("Hot Cue Comments")
+                            font: Style.fontH4
+                            color: Style.icon01Color
+                            width: parent.width
+                            elide: Text.ElideRight
+                        }
+
+                        Grid {
+                            columns: trackInfo.isPortrait ? 2 : 4
+                            columnSpacing: 12
+                            rowSpacing: 8
+                            width: parent.width
+
+                            Repeater {
+                                model: 8
+                                delegate: Rectangle {
+                                    objectName: "TrackInfo_HotCue" + index
+                                    readonly property bool cueExists: !!(trackInfo.scHotCueExists && trackInfo.scHotCueExists[index])
+                                    readonly property string cueLabel: String((trackInfo.scHotCueNames && trackInfo.scHotCueNames[index]) || "")
+                                    width: Math.floor((parent.width - parent.columnSpacing * (parent.columns - 1)) / parent.columns)
+                                    height: trackInfo.isPortrait ? 64 : 46
+                                    radius: 4
+                                    color: Style.surface02Color
+                                    border.width: 1
+                                    border.color: cueExists ? Style.surface03Color : Style.surface01Color
+                                    opacity: cueExists ? 1.0 : 0.45
+
+                                    Column {
+                                        anchors.fill: parent
+                                        anchors.margins: 6
+                                        spacing: 2
+
+                                        Text {
+                                            text: root.scT("Hot Cue %1").arg(index + 1)
+                                            font: Style.fontH4
+                                            color: Style.icon01Color
+                                            elide: Text.ElideRight
+                                            width: parent.width
+                                        }
+
+                                        Text {
+                                            objectName: "TrackInfo_HotCueLabel" + index
+                                            text: cueLabel || (cueExists ? " -" : root.scT("Empty"))
+                                            font: Style.fontH0
+                                            color: Style.icon02Color
+                                            elide: Text.ElideRight
+                                            width: parent.width
+                                        }
+                                    }
+
+                                    MouseArea {
+                                        objectName: "TrackInfo_EditHotCue" + index
+                                        anchors.fill: parent
+                                        enabled: trackInfo.scMetadataEditable
+                                        onClicked: trackInfo.scOpenHotCue(index)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+''',
         )])
     # Stock's pulsing Stems icon in the browse status bar says a render is
     # running whatever list is open. Stock shows it on units with side

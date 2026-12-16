@@ -298,12 +298,18 @@ func SetQuickCue(ctx context.Context, q sqlExecQuerier, trackID int64, index int
 	if posMS != nil && (math.IsNaN(*posMS) || math.IsInf(*posMS, 0) || *posMS < 0) {
 		return errors.New("hot cue position must be a finite, non-negative time")
 	}
-	if len(color) != 7 || color[0] != '#' {
-		return errors.New("invalid colour")
-	}
-	rgb, err := strconv.ParseUint(color[1:], 16, 32)
-	if err != nil {
-		return errors.New("invalid colour")
+	var hasColor bool
+	var rgb uint64
+	if color != "" {
+		if len(color) != 7 || color[0] != '#' {
+			return errors.New("invalid colour")
+		}
+		var err error
+		rgb, err = strconv.ParseUint(color[1:], 16, 32)
+		if err != nil {
+			return errors.New("invalid colour")
+		}
+		hasColor = true
 	}
 	var blob []byte
 	if err := q.QueryRowContext(ctx, `SELECT quickCues FROM PerformanceData WHERE trackId=?`, trackID).Scan(&blob); err != nil {
@@ -338,7 +344,11 @@ func SetQuickCue(ctx context.Context, q sqlExecQuerier, trackID int64, index int
 			pos = b[:]
 		}
 		out = append(out, pos...)
-		out = append(out, 255, byte(rgb>>16), byte(rgb>>8), byte(rgb))
+		if hasColor {
+			out = append(out, 255, byte(rgb>>16), byte(rgb>>8), byte(rgb))
+		} else {
+			out = append(out, raw[end-4:end]...)
+		}
 		off = end
 	}
 	out = append(out, raw[off:]...)

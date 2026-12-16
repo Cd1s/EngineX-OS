@@ -63,12 +63,15 @@ type hotCuesResponse struct {
 }
 
 type hotCuePostReq struct {
-	Drive      string          `json:"drive"`
-	TrackIDRaw json.RawMessage `json:"trackId"`
-	Index      int             `json:"index"`
-	Label      string          `json:"label"`
-	Color      string          `json:"color"`
-	PositionMS *float64        `json:"positionMs,omitempty"`
+	Drive       string          `json:"drive"`
+	TrackIDRaw  json.RawMessage `json:"trackId"`
+	TrackURI    string          `json:"trackUri,omitempty"`
+	NetworkPath string          `json:"trackNetworkPath,omitempty"`
+	StockEdit   bool            `json:"stockEdit,omitempty"`
+	Index       int             `json:"index"`
+	Label       string          `json:"label"`
+	Color       string          `json:"color"`
+	PositionMS  *float64        `json:"positionMs,omitempty"`
 }
 
 func isValidHexColor(s string) bool {
@@ -281,16 +284,6 @@ func (s *Server) handleHotCuesPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	driveDir, err := validateDrive(s.mediaRoot(), req.Drive)
-	if err != nil {
-		fail(w, 400, err)
-		return
-	}
-	if st, err := os.Stat(driveDir); err != nil || !st.IsDir() {
-		fail(w, 400, errors.New("drive not found"))
-		return
-	}
-
 	var trackID int64
 	if len(req.TrackIDRaw) > 0 && req.TrackIDRaw[0] == '"' {
 		var sID string
@@ -300,7 +293,7 @@ func (s *Server) handleHotCuesPost(w http.ResponseWriter, r *http.Request) {
 	} else {
 		_ = json.Unmarshal(req.TrackIDRaw, &trackID)
 	}
-	if trackID <= 0 {
+	if trackID <= 0 && strings.TrimSpace(req.TrackURI) == "" && strings.TrimSpace(req.NetworkPath) == "" {
 		fail(w, 400, errors.New("invalid trackId"))
 		return
 	}
@@ -309,10 +302,59 @@ func (s *Server) handleHotCuesPost(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, errors.New("index must be between 0 and 7"))
 		return
 	}
+	if len(req.Label) > 255 {
+		fail(w, 400, errors.New("label is too long"))
+		return
+	}
 
-	if !isValidHexColor(req.Color) {
+	if req.Color != "" && !isValidHexColor(req.Color) {
 		fail(w, 400, errors.New("invalid color: must be #RRGGBB"))
 		return
+	}
+
+	driveDir, drive, err := s.resolveTrackDrive(req.Drive, trackID, req.TrackURI, req.NetworkPath)
+	if err != nil {
+		if req.StockEdit && (req.Drive == "" || (req.Drive != "." && req.Drive != ".." && !strings.ContainsAny(req.Drive, `/\`))) {
+			slots := defaultHotCueSlots()
+			slots[req.Index].Label = req.Label
+			if req.Color != "" {
+				slots[req.Index].Color = strings.ToUpper(req.Color)
+			}
+			respond(w, hotCuesResponse{
+				Drive:   req.Drive,
+				TrackID: trackID,
+				Cues:    slots,
+				Slots:   slots,
+				Palette: HotCuePalette,
+				Pending: true,
+			})
+			return
+		}
+		fail(w, 400, err)
+		return
+	}
+	if trackID <= 0 {
+		trackID, err = findTrackID(r.Context(), driveDir, req.TrackURI, req.NetworkPath)
+		if err != nil {
+			if req.StockEdit {
+				slots := defaultHotCueSlots()
+				slots[req.Index].Label = req.Label
+				if req.Color != "" {
+					slots[req.Index].Color = strings.ToUpper(req.Color)
+				}
+				respond(w, hotCuesResponse{
+					Drive:   drive,
+					TrackID: trackID,
+					Cues:    slots,
+					Slots:   slots,
+					Palette: HotCuePalette,
+					Pending: true,
+				})
+				return
+			}
+			fail(w, http.StatusConflict, err)
+			return
+		}
 	}
 
 	// The cue file and the library are written under the volume's lock. Busy: nothing is
@@ -349,9 +391,13 @@ func (s *Server) handleHotCuesPost(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	color := strings.ToUpper(req.Color)
+	if color == "" {
+		color = slots[req.Index].Color
+	}
 	slots[req.Index].Index = req.Index
 	slots[req.Index].Label = req.Label
-	slots[req.Index].Color = strings.ToUpper(req.Color)
+	slots[req.Index].Color = color
 	if req.PositionMS != nil {
 		slots[req.Index].PositionMS = *req.PositionMS
 	}
@@ -387,10 +433,10 @@ func (s *Server) handleHotCuesPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pending := s.syncHotCueToDB(ctx, driveDir, trackID, req.Index, req.Label, req.Color, req.PositionMS)
+	pending := s.syncHotCueToDB(ctx, driveDir, trackID, req.Index, req.Label, color, req.PositionMS)
 
 	respond(w, hotCuesResponse{
-		Drive:   req.Drive,
+		Drive:   drive,
 		TrackID: trackID,
 		Cues:    slots,
 		Slots:   slots,

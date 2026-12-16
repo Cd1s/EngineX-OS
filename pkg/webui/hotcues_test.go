@@ -323,6 +323,31 @@ func TestHotCuesSyncWithMDB(t *testing.T) {
 	if slots[1].Label != "Chorus" || slots[1].Color != "#FB8C00" {
 		t.Fatalf("synced slot 1 mismatch in m.db: %+v", slots[1])
 	}
+
+	// Update slot 1 label only (empty color) via trackUri without drive/trackId:
+	// must resolve the track and preserve the existing #FB8C00 color.
+	_, err = db.Exec(`CREATE TABLE Track (id INTEGER PRIMARY KEY, path TEXT, filename TEXT); INSERT INTO Track VALUES (10, 'Music/Test.mp3', 'Test.mp3')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	labelOnlyBody, _ := json.Marshal(map[string]any{
+		"trackUri":  "file:///media/SYNC_DRIVE/Music/Test.mp3",
+		"stockEdit": true,
+		"index":     1,
+		"label":     "Vocal Drop",
+	})
+	lResp, err := client.Post(srv.URL+"/v1/enginex/hotcues", "application/json", bytes.NewReader(labelOnlyBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lResp.Body.Close()
+	if lResp.StatusCode != 200 {
+		t.Fatalf("expected 200 for label-only update, got %d", lResp.StatusCode)
+	}
+	slots, ok = readHotCuesFromDB(dbPath, 10)
+	if !ok || slots[1].Label != "Vocal Drop" || slots[1].Color != "#FB8C00" {
+		t.Fatalf("label-only update did not preserve color or update label: %+v", slots[1])
+	}
 }
 
 func binaryWriteBigEndian(buf *bytes.Buffer, v any) error {
