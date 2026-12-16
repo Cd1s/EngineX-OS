@@ -7,11 +7,13 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -551,6 +553,66 @@ func TestLiveSchedulerSupersededOpenHandsOffBudget(t *testing.T) {
 			s.mu.Unlock()
 			if remaining != 0 {
 				t.Fatalf("stale reservation: %d", remaining)
+			}
+		})
+	}
+}
+
+// The 48 MiB budget is shared by all decks, and the default of sixteen slots takes
+// nearly all of it for one stereo track: a second deck stayed in passthrough.
+// LiveSlotsForDecks sizes the ring so that every deck of the model gets one.
+func TestLiveSlotsForDecksAdmitThatManyDecks(t *testing.T) {
+	admitted := func(t *testing.T, rate, slots int) (active int) {
+		total := int64(rate * 60)
+		o := schedulerOpts(t, total, func(_ context.Context, q LiveSegmentRequest) (*http.Response, error) { return schedulerResponse(q) })
+		o.NumSlots = slots
+		o.OpenSliceReader = func(context.Context, string) (AudioSliceReader, int64, int, int, error) {
+			return schedulerPCM{rate, 2}, total, rate, 2, nil
+		}
+		s := NewLiveScheduler(o)
+		defer s.Close()
+		for deck := 1; deck <= liveDeckCount; deck++ {
+			err := s.OnTrackLoad(deck, TrackLoadSpec{TrackPath: fmt.Sprintf("/music/%d.wav", deck), TotalFrames: total, SampleRate: rate})
+			until := time.Now().Add(10 * time.Second)
+			for err == nil {
+				c := s.Coverage(deck)
+				if c.Active {
+					active++
+					break
+				}
+				if c.LastError != "" {
+					err = errors.New(c.LastError)
+					break
+				}
+				if time.Now().After(until) {
+					t.Fatalf("deck %d: neither active nor failed: %+v", deck, c)
+				}
+				time.Sleep(time.Millisecond)
+			}
+			if err != nil && !strings.Contains(err.Error(), "live shared memory budget exhausted") {
+				t.Fatalf("deck %d: %v", deck, err)
+			}
+		}
+		return active
+	}
+	for decks, want := range map[int]int{1: 16, 2: 8, 3: 5, 4: 4} {
+		if got := LiveSlotsForDecks(decks); got != want {
+			t.Errorf("LiveSlotsForDecks(%d) = %d, want %d", decks, got, want)
+		}
+	}
+	for _, rate := range []int{44100, 48000, 96000} {
+		t.Run(fmt.Sprint(rate), func(t *testing.T) {
+			if got := admitted(t, rate, 0); got != 1 {
+				t.Errorf("the default ring admitted %d decks, want 1", got)
+			}
+			for _, decks := range []int{2, 4} {
+				if got := admitted(t, rate, LiveSlotsForDecks(decks)); got < decks {
+					t.Errorf("%d decks: %d slots admitted %d", decks, LiveSlotsForDecks(decks), got)
+				}
+			}
+			// One slot more per deck no longer fits four decks.
+			if got := admitted(t, rate, LiveSlotsForDecks(4)+1); got >= 4 {
+				t.Errorf("%d slots admitted %d decks, want fewer than 4", LiveSlotsForDecks(4)+1, got)
 			}
 		})
 	}

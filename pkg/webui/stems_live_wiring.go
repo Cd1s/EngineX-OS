@@ -76,6 +76,16 @@ func (s *Server) handleLiveStems(w http.ResponseWriter, r *http.Request) {
 	mux.ServeHTTP(w, r)
 }
 
+// liveStemsDecks is how many decks of this board may hold a track at once: the live
+// scheduler sizes each deck's ring so that all of them fit its shared memory budget.
+// An unknown board counts as four, which fits everywhere.
+func liveStemsDecks(board string) int {
+	if board == "" || fourDeckBoards[board] {
+		return 4
+	}
+	return 2
+}
+
 func (s *Server) ensureLiveStems() *http.ServeMux {
 	svc := s.liveStems
 	if svc == nil {
@@ -91,6 +101,7 @@ func (s *Server) ensureLiveStems() *http.ServeMux {
 	}
 	sched := stems.NewLiveScheduler(stems.LiveSchedulerOptions{
 		OpenSliceReader: stems.NewMultiFormatSliceOpener(analyzer.FindAVDecBinary()),
+		NumSlots:        stems.LiveSlotsForDecks(liveStemsDecks(imagePrefix(deviceCompatible()))),
 		IndexPath:       s.cfg.LiveStemsIndexPath,
 	})
 	ctrl := NewLiveStemsController(LiveStemsControllerOptions{
