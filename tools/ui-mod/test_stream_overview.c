@@ -233,6 +233,16 @@ static void fake_oa_orig(void *o, const struct oa_string *path, const uchar *pre
         oa_activate_stream_ov(o, oa_meta, OA_DONE, dargs);
         return;
     }
+    if (oa_orig_mode == 6 || oa_orig_mode == 7) {
+        struct oa_bytes qb = {NULL, (char *)oa_orig_raw, SC_STREAM_OV_RAW_LEN};
+        void *args[2] = {NULL, &qb};
+        if (oa_orig_mode == 7) oa_activate_stream_ov(o, oa_meta, OA_OVERVIEW, args);
+        oa_activate_stream_ov(o, oa_meta, OA_OVERVIEW_RGB, args);
+        double bpm = 155.0;
+        void *dargs[2] = {NULL, &bpm};
+        oa_activate_stream_ov(o, oa_meta, OA_DONE, dargs);
+        return;
+    }
     size_t emit_chunks = (oa_orig_mode == 0) ? 4 : 2;
     size_t step_bins = SC_STREAM_OV_BINS / 4;
     uchar chunk[SC_STREAM_OV_RAW_LEN];
@@ -1314,6 +1324,46 @@ int main(int argc, char **argv) {
 #endif
         free(expf);
         puts("case stream_ov_live_replay: PASS");
+    }
+
+    // 8. RGB waveform analysis fallback (#480): when prefs[12] is set and stock OfflineAnalyzer
+    //    emits only OA_OVERVIEW_RGB, synthesize OA_OVERVIEW so 3-Band overviewWaveFormData is saved.
+    {
+        oa_orig = fake_oa_orig;
+        oa_orig_raw = stock_raw;
+        oa_stream_ov_slot = (uintptr_t *)&oa_activate;
+        uint16_t u16_local[64];
+        struct oa_string s_local = {NULL, u16_local, (ssize_t)ascii_to_u16("/media/usb/track.mp3", u16_local, 64)};
+        uchar prefs_main[32] = {0}, prefs_rgb[32] = {0};
+        prefs_rgb[12] = 1;
+
+        // 8a. RGB mode, stock emits only OA_OVERVIEW_RGB -> OA_OVERVIEW synthesized once
+        oa_orig_mode = 6;
+        emit_calls = 0;
+        emit_ov_calls = 0;
+        emit_ov_bins_total = 0;
+        memset(emit_buf, 0, sizeof emit_buf);
+        oa_process(fake_runner, &s_local, prefs_rgb, SC_STREAM_OV_BINS);
+        assert(emit_calls == 3 && emit_ov_calls == 1 && emit_ov_bins_total == SC_STREAM_OV_BINS);
+        assert(!memcmp(emit_buf, stock_raw, SC_STREAM_OV_RAW_LEN));
+        assert(!oa_rgb_ov_ctx.active);
+
+        // 8b. RGB mode, stock already emits OA_OVERVIEW before OA_OVERVIEW_RGB -> no duplicate OA_OVERVIEW
+        oa_orig_mode = 7;
+        emit_calls = 0;
+        emit_ov_calls = 0;
+        oa_process(fake_runner, &s_local, prefs_rgb, SC_STREAM_OV_BINS);
+        assert(emit_calls == 3 && emit_ov_calls == 1);
+        assert(!oa_rgb_ov_ctx.active);
+
+        // 8c. 3-Band mode (prefs[12] == 0), OA_OVERVIEW_RGB -> OA_OVERVIEW is NOT synthesized
+        oa_orig_mode = 6;
+        emit_calls = 0;
+        emit_ov_calls = 0;
+        oa_process(fake_runner, &s_local, prefs_main, SC_STREAM_OV_BINS);
+        assert(emit_calls == 2 && emit_ov_calls == 0);
+        assert(!oa_rgb_ov_ctx.active);
+        puts("case rgb_overview_fallback: PASS");
     }
 
     puts("test_stream_overview PASS");

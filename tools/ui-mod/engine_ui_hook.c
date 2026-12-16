@@ -8639,6 +8639,12 @@ static __thread struct {
     char path[PATH_MAX];
 } oa_stream_ov_ctx;
 
+static __thread struct {
+    int active;
+    int saw_ov;
+    void *obj;
+} oa_rgb_ov_ctx;
+
 static uintptr_t oa_dyn_ptr(uintptr_t val, uintptr_t base, uintptr_t map_start, uintptr_t map_end) {
     if (val >= map_start && val < map_end) return val;
     if (base + val >= map_start && base + val < map_end) return base + val;
@@ -8731,6 +8737,13 @@ static int oa_emit_raw_ov(void *sender, const void *meta, const uchar *data, siz
 }
 
 static void oa_activate_stream_ov(void *sender, const void *meta, int signal, void **args) {
+    if (oa_rgb_ov_ctx.active && sender == oa_rgb_ov_ctx.obj && meta == oa_meta && oa_activate) {
+        if (signal == OA_OVERVIEW) {
+            oa_rgb_ov_ctx.saw_ov = 1;
+        } else if (signal == OA_OVERVIEW_RGB && !oa_rgb_ov_ctx.saw_ov) {
+            oa_activate(sender, meta, OA_OVERVIEW, args);
+        }
+    }
     if (oa_stream_ov_ctx.active && sender == oa_stream_ov_ctx.obj && meta == oa_meta &&
         oa_activate && oa_make_bytes) {
         if (signal == OA_OVERVIEW && !oa_stream_ov_ctx.passthrough && !oa_stream_ov_ctx.finalized &&
@@ -8861,7 +8874,15 @@ static void oa_process(void *o, const struct oa_string *path, const uchar *prefs
             armed = 1;
         }
     }
+    int rgb_armed = 0;
+    if (oa_stream_ov_slot && prefs && prefs[12]) {
+        oa_rgb_ov_ctx.obj = o;
+        oa_rgb_ov_ctx.saw_ov = 0;
+        oa_rgb_ov_ctx.active = 1;
+        rgb_armed = 1;
+    }
     oa_orig(o, path, prefs, overview_size);
+    if (rgb_armed) oa_rgb_ov_ctx.active = 0;
     if (armed) {
         oa_stream_ov_ctx.active = 0;
         if (!oa_stream_ov_ctx.finalized && !oa_stream_ov_ctx.passthrough) {
