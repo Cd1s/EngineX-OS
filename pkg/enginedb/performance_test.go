@@ -273,12 +273,17 @@ func TestEncodePerformanceMP3StartOffsetAndClamping(t *testing.T) {
 			wantB0 := float64(firstBeatMS)*float64(sr)/1000 - float64(tc.offset)
 			wantStep := 0.5 * float64(sr)
 			for g := 0; g < 2; g++ {
-				base := 17 + g*(8+3*24) + 8
-				b0 := math.Float64frombits(binary.LittleEndian.Uint64(beats[base:]))
-				b1 := math.Float64frombits(binary.LittleEndian.Uint64(beats[base+24:]))
-				b2 := math.Float64frombits(binary.LittleEndian.Uint64(beats[base+48:]))
-				if math.Abs(b0-wantB0) > 1e-6 || math.Abs((b1-b0)-wantStep) > 1e-6 || math.Abs((b2-b1)-wantStep) > 1e-6 {
-					t.Fatalf("sr=%d %s grid %d: got (%v, %v, %v), want b0=%v step=%v", sr, tc.name, g, b0, b1, b2, wantB0, wantStep)
+				base := 17 + g*(8+2*24)
+				nMarkers := binary.BigEndian.Uint64(beats[base:])
+				if nMarkers != 2 {
+					t.Fatalf("sr=%d %s grid %d: marker count = %d, want 2", sr, tc.name, g, nMarkers)
+				}
+				b0 := math.Float64frombits(binary.LittleEndian.Uint64(beats[base+8:]))
+				next0 := binary.LittleEndian.Uint32(beats[base+8+16:])
+				bLast := math.Float64frombits(binary.LittleEndian.Uint64(beats[base+8+24:]))
+				next1 := binary.LittleEndian.Uint32(beats[base+8+24+16:])
+				if next0 != 2 || next1 != 0 || math.Abs(b0-wantB0) > 1e-6 || math.Abs((bLast-b0)-2*wantStep) > 1e-6 {
+					t.Fatalf("sr=%d %s grid %d: got (%v next=%d, %v next=%d), want b0=%v step=%v", sr, tc.name, g, b0, next0, bLast, next1, wantB0, wantStep)
 				}
 			}
 			// Negative first anchor (e.g. 50ms*44.1 - 2257 = -52 samples) must pass Engine display validation.

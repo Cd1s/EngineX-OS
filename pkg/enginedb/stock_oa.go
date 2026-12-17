@@ -37,7 +37,7 @@ type StockOverwrittenRow struct {
 //
 // It fails closed (returns false) on any DJ edit, any EngineX per-beat rekordbox-converted
 // beatgrid (whose markers have beats_until_next == 1), or any unknown/corrupt blob.
-// Constant-BPM PQT2 tracks compressed to 2 anchors by EncodePerformance share the 2-marker
+// Constant-BPM tracks compressed to 2 anchors by EncodePerformance share the 2-marker
 // shape, so production callers must gate with IsRepairableStockOverwritten (provenance check).
 func IsStockOverwrittenPerformance(row StockOverwrittenRow) bool {
 	if row.BeatGridLocked {

@@ -108,8 +108,13 @@ func sourceBeatMS(b rekordbox.Beat) float64 {
 // de-jittering for a genuinely straight grid but do not average out a hand
 // edit (even if every BPM label is identical).
 func beatPositionsWithOffset(beats []rekordbox.Beat, sampleRate, offsetSamples float64) []float64 {
+	positions, _ := beatPositionsWithOffsetFit(beats, sampleRate, offsetSamples)
+	return positions
+}
+
+func beatPositionsWithOffsetFit(beats []rekordbox.Beat, sampleRate, offsetSamples float64) ([]float64, bool) {
 	if len(beats) < 2 || !(beats[0].BPM > 0) || !finiteFloat(beats[0].BPM) {
-		return exactBeatPositions(beats, sampleRate, offsetSamples)
+		return exactBeatPositions(beats, sampleRate, offsetSamples), false
 	}
 	first := float64(beats[0].TimeMS)
 	step := 60000 / beats[0].BPM
@@ -121,14 +126,14 @@ func beatPositionsWithOffset(beats []rekordbox.Beat, sampleRate, offsetSamples f
 	for i, b := range beats {
 		if b.SubUS != 0 || b.BPM != beats[0].BPM ||
 			math.Abs(first+float64(i)*step-float64(b.TimeMS)) > 1 {
-			return exactBeatPositions(beats, sampleRate, offsetSamples)
+			return exactBeatPositions(beats, sampleRate, offsetSamples), false
 		}
 	}
 	positions := make([]float64, len(beats))
 	for i := range positions {
 		positions[i] = (first+float64(i)*step)*sampleRate/1000 - offsetSamples
 	}
-	return positions
+	return positions, true
 }
 
 func exactBeatPositions(beats []rekordbox.Beat, sampleRate, offsetSamples float64) []float64 {
@@ -472,12 +477,13 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly bool) 
 		// Engine beatData natively supports negative pre-zero sample_position anchors
 		// (see stock samples and ParseDisplayPerformance), keeping bar-1 BPM exact.
 		var positions []float64
+		straightFit := false
 		if len(a.BeatSubUS) == len(a.Beats) {
 			// ParseAnalysis/Merge attached the matching PQT2 residuals to Beats.
 			// A residual of zero is just as authoritative as a nonzero one.
 			positions = exactBeatPositions(a.Beats, float64(sr), offset)
 		} else {
-			positions = beatPositionsWithOffset(a.Beats, float64(sr), offset)
+			positions, straightFit = beatPositionsWithOffsetFit(a.Beats, float64(sr), offset)
 		}
 		for i, b := range a.Beats {
 			if b.SubUS > 999 || i > 0 && (sourceBeatMS(b) <= sourceBeatMS(a.Beats[i-1]) || positions[i] <= positions[i-1]) {
@@ -510,6 +516,21 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly bool) 
 				beat:     int64(last.z) + firstBeat,
 				next:     0,
 			})
+		} else if straightFit && pqt2FourFour(a.Beats) {
+			firstBeat := int64(a.Beats[0].Number) - 1
+			lastIdx := len(positions) - 1
+			markers = append(markers,
+				marker{
+					position: positions[0],
+					beat:     firstBeat,
+					next:     uint32(lastIdx),
+				},
+				marker{
+					position: positions[lastIdx],
+					beat:     int64(lastIdx) + firstBeat,
+					next:     0,
+				},
+			)
 		} else {
 			markers = make([]marker, len(positions))
 			for i, position := range positions {

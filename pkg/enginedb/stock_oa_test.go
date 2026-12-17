@@ -122,11 +122,24 @@ func TestIsStockOverwrittenPerformanceSignatures(t *testing.T) {
 		t.Fatal("all-NULL untouched row should not match stock-overwritten signature")
 	}
 
-	// 5. Row filled by EngineX EncodePerformance (both normal multi-beat AND tiny 2-beat track) -> NEVER touch.
-	for _, nBeats := range []int{2, 40} {
-		beats := make([]rekordbox.Beat, nBeats)
+	// 5. Row filled by EngineX EncodePerformance:
+	//    - 2-beat or dynamic-BPM PQTZ rows do not match stock-OA's 2-marker (>1 beat) shape.
+	//    - 40-beat constant-BPM 4/4 PQTZ rows compress to 2 anchors (like PQT2) and are blocked
+	//      by IsRepairableStockOverwritten provenance checks.
+	for _, tc := range []struct {
+		nBeats  int
+		dynamic bool
+	}{
+		{nBeats: 2},
+		{nBeats: 40, dynamic: true},
+	} {
+		beats := make([]rekordbox.Beat, tc.nBeats)
 		for i := range beats {
-			beats[i] = rekordbox.Beat{Number: uint16(i%4) + 1, BPM: 128, TimeMS: uint32(250 + i*469)}
+			bpm := 128.0
+			if tc.dynamic && i >= tc.nBeats/2 {
+				bpm = 130.0
+			}
+			beats[i] = rekordbox.Beat{Number: uint16(i%4) + 1, BPM: bpm, TimeMS: uint32(250 + i*469)}
 		}
 		perf, err := EncodePerformance(
 			rekordbox.Track{SampleRate: 44100, Duration: 20, BPM: 128},
@@ -138,10 +151,10 @@ func TestIsStockOverwrittenPerformanceSignatures(t *testing.T) {
 		if IsStockOverwrittenPerformance(StockOverwrittenRow{
 			TrackData: perf.TrackData, Overview: perf.Overview, Beats: perf.Beats, QuickCues: perf.QuickCues, Loops: perf.Loops,
 		}) {
-			t.Fatalf("EngineX-filled %d-beat PQTZ row matched stock-OA signature", nBeats)
+			t.Fatalf("EngineX-filled %d-beat (dynamic=%v) PQTZ row matched stock-OA signature", tc.nBeats, tc.dynamic)
 		}
 		if got := BeatDataFirstBPM(perf.Beats); math.Abs(got-128.0) > 0.3 {
-			t.Fatalf("BeatDataFirstBPM(%d beats) = %.3f, want ~128.0", nBeats, got)
+			t.Fatalf("BeatDataFirstBPM(%d beats) = %.3f, want ~128.0", tc.nBeats, got)
 		}
 	}
 

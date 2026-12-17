@@ -1,6 +1,7 @@
 package enginedb
 
 import (
+	"bytes"
 	"encoding/binary"
 	"math"
 	"testing"
@@ -551,5 +552,99 @@ func TestChebLineHullMatchesTernaryReference(t *testing.T) {
 			t.Fatalf("[%d:%d] hull=(%.9f, %.9f, %.9f) vs ternary=(%.9f, %.9f, %.9f)",
 				span.a, span.z, b1, c1, d1, b2, c2, d2)
 		}
+	}
+}
+
+// #492: constant-BPM 4/4 PQTZ grids without PQT2 must collapse to 2 anchors so
+// the deck's beatgrid editor can shift the whole grid at once.
+func TestPQTZConstantBPMCollapsesToTwoAnchors(t *testing.T) {
+	const sr = 44100.0
+	const nBeats = 242 // 80 BPM, 750 ms per beat
+	beats := make([]rekordbox.Beat, nBeats)
+	for i := range beats {
+		beats[i] = rekordbox.Beat{
+			Number: uint16(i%4) + 1,
+			BPM:    80.0,
+			TimeMS: uint32(100 + i*750),
+		}
+	}
+	wave := []rekordbox.Waveform{{Tag: "PWV7", EntryBytes: 3, Data: bytes.Repeat([]byte{10, 20, 30}, 100)}}
+	p, err := EncodePerformance(rekordbox.Track{SampleRate: int(sr), Duration: 190}, &rekordbox.Analysis{Beats: beats, Waveforms: wave})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseDisplayPerformance(p.TrackData, p.Overview, p.Beats, p.QuickCues, p.Loops); err != nil {
+		t.Fatalf("ParseDisplayPerformance: %v", err)
+	}
+	grids := testMarkers(t, p.Beats)
+	if len(grids) != 2 {
+		t.Fatalf("grid count = %d, want 2", len(grids))
+	}
+	for g, markers := range grids {
+		if len(markers) != 2 {
+			t.Fatalf("grid %d: marker count = %d, want 2", g, len(markers))
+		}
+		if markers[0].beat != 0 || markers[0].next != nBeats-1 || markers[1].beat != nBeats-1 || markers[1].next != 0 {
+			t.Fatalf("grid %d: unexpected markers %+v", g, markers)
+		}
+		interp := interpolatedMarkers(markers, nBeats)
+		for i, pos := range interp {
+			want := (100.0 + float64(i)*750.0) * sr / 1000.0
+			if math.Abs(pos-want) > 1e-6 {
+				t.Fatalf("grid %d beat %d: got %.6f, want %.6f", g, i, pos, want)
+			}
+		}
+	}
+	if got := BeatDataFirstBPM(p.Beats); math.Abs(got-80.0) > 1e-4 {
+		t.Fatalf("BeatDataFirstBPM = %.6f, want 80.0", got)
+	}
+	row := StockOverwrittenRow{
+		TrackData: p.TrackData, Overview: p.Overview, Beats: p.Beats, QuickCues: p.QuickCues, Loops: p.Loops,
+	}
+	if IsRepairableStockOverwritten(row, StockRepairProvenance{PerfState: rbstate.PerfApplied}) {
+		t.Fatalf("PerfApplied provenance must block stock-OA repair of compressed PQTZ row")
+	}
+
+	// Beat numbers all 0 (unnumbered 4/4) must also compress to 2 anchors.
+	unnumbered := make([]rekordbox.Beat, 32)
+	for i := range unnumbered {
+		unnumbered[i] = rekordbox.Beat{BPM: 120.0, TimeMS: uint32(50 + i*500)}
+	}
+	pu, err := EncodePerformance(rekordbox.Track{SampleRate: int(sr), Duration: 20}, &rekordbox.Analysis{Beats: unnumbered})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(testMarkers(t, pu.Beats)[0]); got != 2 {
+		t.Fatalf("unnumbered constant PQTZ marker count = %d, want 2", got)
+	}
+}
+
+func TestPQTZNonFourFourAndEditedPreservesMarkers(t *testing.T) {
+	const sr = 44100.0
+	// 3/4 time signature must keep per-beat markers.
+	waltz := make([]rekordbox.Beat, 24)
+	for i := range waltz {
+		waltz[i] = rekordbox.Beat{Number: uint16(i%3) + 1, BPM: 120.0, TimeMS: uint32(100 + i*500)}
+	}
+	pw, err := EncodePerformance(rekordbox.Track{SampleRate: int(sr), Duration: 20}, &rekordbox.Analysis{Beats: waltz})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(testMarkers(t, pw.Beats)[0]); got != len(waltz) {
+		t.Fatalf("3/4 PQTZ marker count = %d, want %d", got, len(waltz))
+	}
+
+	// Hand-edited beat (>1 ms off the straight line) even with identical BPM labels must keep per-beat markers.
+	edited := make([]rekordbox.Beat, 16)
+	for i := range edited {
+		edited[i] = rekordbox.Beat{Number: uint16(i%4) + 1, BPM: 120.0, TimeMS: uint32(100 + i*500)}
+	}
+	edited[8].TimeMS += 10
+	pe, err := EncodePerformance(rekordbox.Track{SampleRate: int(sr), Duration: 20}, &rekordbox.Analysis{Beats: edited})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(testMarkers(t, pe.Beats)[0]); got != len(edited) {
+		t.Fatalf("hand-edited PQTZ marker count = %d, want %d", got, len(edited))
 	}
 }
