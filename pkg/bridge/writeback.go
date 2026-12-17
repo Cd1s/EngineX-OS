@@ -2098,6 +2098,11 @@ func planChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbstat
 						gridChanged = !beatsEquivalentAdjusted(origBeats, deckBeats, hasSubUS)
 					} else {
 						gridChanged = !beatsEquivalent(origBeats, deckBeats, 2.5, 0.05)
+						if gridChanged {
+							if smoothedOrig, ok := enginedb.SmoothDynamicBeats(origBeats); ok && beatsEquivalent(smoothedOrig, deckBeats, 2.5, 0.05) {
+								gridChanged = false
+							}
+						}
 					}
 					if takeOver && gridChanged && !adjDiff {
 						if deckZero, _, zerr := decodeEngineBeatGrid(row.beatData, 0); zerr == nil && beatsEquivalent(origBeats, deckZero, 2.5, 0.05) {

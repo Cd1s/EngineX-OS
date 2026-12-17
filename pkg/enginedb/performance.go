@@ -471,16 +471,29 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly bool) 
 	} else if len(a.Beats) > 1 {
 		// Engine beatData natively supports negative pre-zero sample_position anchors
 		// (see stock samples and ParseDisplayPerformance), keeping bar-1 BPM exact.
+		for i, b := range a.Beats {
+			if b.SubUS > 999 || i > 0 && sourceBeatMS(b) <= sourceBeatMS(a.Beats[i-1]) {
+				return p, fmt.Errorf("invalid or non-increasing beatgrid")
+			}
+		}
+		beats := a.Beats
+		smoothedDynamic := false
+		if !cuesOnly {
+			if smoothed, ok := SmoothDynamicBeats(beats); ok {
+				beats = smoothed
+				smoothedDynamic = true
+			}
+		}
 		var positions []float64
-		if len(a.BeatSubUS) == len(a.Beats) {
+		if len(a.BeatSubUS) == len(a.Beats) || smoothedDynamic {
 			// ParseAnalysis/Merge attached the matching PQT2 residuals to Beats.
 			// A residual of zero is just as authoritative as a nonzero one.
-			positions = exactBeatPositions(a.Beats, float64(sr), offset)
+			positions = exactBeatPositions(beats, float64(sr), offset)
 		} else {
-			positions = beatPositionsWithOffset(a.Beats, float64(sr), offset)
+			positions = beatPositionsWithOffset(beats, float64(sr), offset)
 		}
-		for i, b := range a.Beats {
-			if b.SubUS > 999 || i > 0 && (sourceBeatMS(b) <= sourceBeatMS(a.Beats[i-1]) || positions[i] <= positions[i-1]) {
+		for i := 1; i < len(positions); i++ {
+			if positions[i] <= positions[i-1] {
 				return p, fmt.Errorf("invalid or non-increasing beatgrid")
 			}
 		}
@@ -490,13 +503,13 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly bool) 
 			next     uint32
 		}
 		markers := make([]marker, 0, len(positions))
-		if len(a.BeatSubUS) == len(a.Beats) && pqt2FourFour(a.Beats) {
+		if (len(a.BeatSubUS) == len(a.Beats) || smoothedDynamic) && pqt2FourFour(beats) {
 			tolSamples := 100e-6 * float64(sr)
 			runs := pqt2StraightRuns(positions, tolSamples)
 			if len(runs) > 1 && pqt2InterpError(positions, runs) > tolSamples {
 				runs = pqt2StraightRuns(positions, tolSamples/3)
 			}
-			firstBeat := int64(a.Beats[0].Number) - 1
+			firstBeat := int64(beats[0].Number) - 1
 			for _, r := range runs {
 				markers = append(markers, marker{
 					position: r.c,
@@ -517,7 +530,7 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly bool) 
 				if i == len(positions)-1 {
 					next = 0
 				}
-				markers[i] = marker{position: position, beat: int64(i) + int64(a.Beats[0].Number) - 1, next: next}
+				markers[i] = marker{position: position, beat: int64(i) + int64(beats[0].Number) - 1, next: next}
 			}
 		}
 		var b bytes.Buffer
