@@ -139,11 +139,11 @@ THEME = dict(
     description=tri("作者标明支持 EngineX OS 5.4.0.3+。尚未在真机验证。",
                     "作者標明支援 EngineX OS 5.4.0.3+。尚未在真機驗證。",
                     "The author lists EngineX OS 5.4.0.3+. Hardware validation is pending."),
-    models="PRIME 4 G2 · PRIME 4 · PRIME 4+", supportedBoards=["jp24", "jc11s", "jc11"],
+    models="PRIME 4 G2 · PRIME 4 · PRIME 4+", supportedBoards=["jp24", "jc11", "jc11s"],
     compatibility="EngineX OS 5.4.0.3+", hardwareValidation="not-tested",
-    sourceUrl="https://github.com/Cd1s/EngineX-OS/issues/457",
-    downloadUrl="mods/packages/xdj-az-ui-theme-3.0.0.tar.gz", size=142835,
-    sha256="daeb3d70ac73252640cddc634d69dbe22e9f27e0d6803a37d54641ded5f7c53f")
+    sourceUrl="https://github.com/dinjay732-source/PRIME4-G2-XDJ-AZ-UI/releases/tag/v3.0.0",
+    downloadUrl="mods/packages/xdj-az-ui-theme-3.0.0.tar.gz", size=149570,
+    sha256="f70f75264c7e4f4c88d60655b4baff08b07ff73b1b6c5fd8b4a970f42a55322d")
 
 
 def json_bytes(value):

@@ -20,7 +20,7 @@ func TestCommunityModDownload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	upstream := "https://enginexdj.com/mods/packages/" + filename
+	upstream := "https://github.com/dinjay732-source/PRIME4-G2-XDJ-AZ-UI/releases/download/v3.0.0/" + filename
 	var requests int
 	body := archive
 	redirect := ""
@@ -74,22 +74,6 @@ func TestCommunityModDownload(t *testing.T) {
 	if requests != 0 {
 		t.Fatal("unexpected download")
 	}
-	// #457 v3 was submitted as an attachment. No tagged release is needed.
-	hosted := get(path, true, 200)
-	if requests != 1 || !bytes.Equal(hosted.Body.Bytes(), archive) {
-		t.Fatal("expected exact catalog archive from Pages")
-	}
-	// Keep coverage of the separate GitHub release redirect path.
-	original := communityCatalog
-	defer func() { communityCatalog = original }()
-	communityCatalog = append([]communityMod(nil), original...)
-	for i := range communityCatalog {
-		if communityCatalog[i].ID == id {
-			communityCatalog[i].SourceURL = "https://github.com/example/theme/releases/tag/v3.0.0"
-		}
-	}
-	upstream = "https://github.com/example/theme/releases/download/v3.0.0/" + filename
-	requests = 0
 	redirect = "https://release-assets.githubusercontent.com/package"
 	w := get(path+"?url=https://invalid.example/", true, 200)
 	if requests != 2 || !bytes.Equal(w.Body.Bytes(), archive) || !strings.Contains(w.Header().Get("Content-Disposition"), filename) {
