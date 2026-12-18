@@ -20876,6 +20876,7 @@ def edits(dev: bool):
         rows_inserted = (f"{i*5}contentView.childModels = []\n", clear_body)
         return [
             (f"{i}function deepSelectRememberedLocation(",
+             f"{i}Component.onDestruction: scDetachAll()\n\n"
              f"{i}property var scChildModelsSeq: ({{ n: 0 }})\n\n"
              f"{i}function scNotifyChildModels(cv) {{\n"
              f"{i*2}if (!cv) return\n"
@@ -20883,7 +20884,7 @@ def edits(dev: bool):
              f"{i*2}cv.scChildModelsRev = scChildModelsSeq.n\n"
              f"{i}}}\n\n"
              f"{i}function scReleaseChildModel(m) {{\n"
-             f"{i*2}if (!m || typeof m.destroy !== \"function\") return\n"
+             f"{i*2}if (!m || m.scDestroyed || typeof m.destroy !== \"function\") return\n"
              f"{i*2}for (let i = 0; i < stackView.depth; i++) {{\n"
              f"{i*3}const it = stackView.get(i, StackView.DontLoad)\n"
              f"{i*3}if (it && it.model === m) {{\n"
@@ -20891,6 +20892,7 @@ def edits(dev: bool):
              f"{i*4}return\n"
              f"{i*3}}}\n"
              f"{i*2}}}\n"
+             f"{i*2}m.scDestroyed = true\n"
              f"{i*2}m.destroy()\n"
              f"{i}}}\n\n"
              f"{i}function scDetachItem(it) {{\n"
@@ -20904,7 +20906,10 @@ def edits(dev: bool):
              f"{i*3}scNotifyChildModels(it)\n"
              f"{i*3}for (let i = 0; i < prevModels.length; i++) scReleaseChildModel(prevModels[i])\n"
              f"{i*2}}}\n"
-             f"{i*2}if (owned && typeof owned.destroy === \"function\") owned.destroy()\n"
+             f"{i*2}if (owned && !owned.scDestroyed && typeof owned.destroy === \"function\") {{\n"
+             f"{i*3}owned.scDestroyed = true\n"
+             f"{i*3}owned.destroy()\n"
+             f"{i*2}}}\n"
              f"{i}}}\n\n"
              f"{i}function scDetachAll() {{\n"
              f"{i*2}for (let i = stackView.depth - 1; i >= 0; i--) {{\n"
@@ -20930,8 +20935,9 @@ def edits(dev: bool):
              f"{i*4}target: model ? model.sourceModel : null\n"),
             (f"{i*4}breadcrumbView.stackviewContentDestroyed()\n{i*3}}}\n",
              f"{i*4}breadcrumbView.stackviewContentDestroyed()\n"
-             f"{i*4}if (scOwnsModel && model && typeof model.destroy === \"function\") {{\n"
+             f"{i*4}if (scOwnsModel && model && !model.scDestroyed && typeof model.destroy === \"function\") {{\n"
              f"{i*5}const scOwned = model\n"
+             f"{i*5}scOwned.scDestroyed = true\n"
              f"{i*5}if (typeof contentView !== \"undefined\") {{\n"
              f"{i*6}contentView.scOwnsModel = false\n"
              f"{i*6}contentView.model = null\n"
@@ -20961,11 +20967,18 @@ def edits(dev: bool):
         ]
 
     out.setdefault(bsv_rel, []).extend(_breadcrumb_lifecycle_edits(ind))
-    out.setdefault(bv_rel, []).extend([(
-        f"{ind*3}contentContainer.stackView.currentItem.childModels[currentIndex]\n",
-        f"{ind*3}contentContainer.stackView.currentItem && contentContainer.stackView.currentItem.scChildModelsRev !== -1\n"
-        f"{ind*4}? contentContainer.stackView.currentItem.childModels[currentIndex] : null\n",
-    )])
+    out.setdefault(bv_rel, []).extend([
+        (
+            f"{ind*3}readonly property bool isFetching: false\n",
+            f"{ind*3}readonly property bool isFetching: false\n"
+            f"{ind*3}property bool scDestroyed: false\n",
+        ),
+        (
+            f"{ind*3}contentContainer.stackView.currentItem.childModels[currentIndex]\n",
+            f"{ind*3}contentContainer.stackView.currentItem && contentContainer.stackView.currentItem.scChildModelsRev !== -1\n"
+            f"{ind*4}? contentContainer.stackView.currentItem.childModels[currentIndex] : null\n",
+        ),
+    ])
     # 2) Bounded async album art on non-BrowseView slots: set explicit
     # sourceSize + asynchronous: true to request smaller decoded textures off
     # the main UI thread instead of unscaled full-resolution textures.

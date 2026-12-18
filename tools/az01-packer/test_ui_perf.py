@@ -353,11 +353,12 @@ class SessionLongevityTest(unittest.TestCase):
                 self.assertIn("function scReleaseChildModel(", bsv_new)
                 self.assertIn("property bool scOwnsModel: false", bsv_new)
                 self.assertIn("property int scChildModelsRev: 0", bsv_new)
-                self.assertIn("if (scOwnsModel && model && typeof model.destroy === \"function\")", bsv_new)
+                self.assertIn("if (scOwnsModel && model && !model.scDestroyed && typeof model.destroy === \"function\")", bsv_new)
                 self.assertGreaterEqual(bsv_new.count("scOwnsModel: true"), 2)
                 self.assertGreaterEqual(bsv_new.count("stackView.scReleaseChildModel("), 3)
                 self.assertGreaterEqual(bsv_new.count("stackView.scNotifyChildModels("), 3)
                 self.assertIn("scChildModelsRev", bv_new)
+                self.assertIn("property bool scDestroyed: false", bv_new)
 
     @unittest.skipUnless(shutil.which("node"), "Node is needed to exercise QML JavaScript")
     def test_breadcrumb_release_and_handoff_state_machine_under_node(self):
@@ -713,6 +714,7 @@ class SessionLongevityTest(unittest.TestCase):
             svh_new.index("scDetachAll()"),
             svh_new.index("stackView.pop(null, StackView.Immediate)"),
         )
+        self.assertIn("Component.onDestruction: scDetachAll()", bsv_new)
         self.assertIn("StackView.onRemoved: stackView.scDetachItem(contentView)", bsv_new)
         self.assertIn("function scDetachItem(it)", bsv_new)
         self.assertIn("function scDetachAll()", bsv_new)
@@ -818,6 +820,21 @@ class SessionLongevityTest(unittest.TestCase):
             "}\n"
             "assert.equal(vBorrowed.model, null);\n"
             "assert.equal(mBorrowed.alive, true, 'borrowed model stays alive for owner');\n"
+            "assert.equal(doubleDestroyed, 0);\n"
+            "// 4. scDestroyed prevents double-destroy across scDetachAll, scReleaseChildModel, and Component.onDestruction.\n"
+            "const mDup = makeModel('dup');\n"
+            "const vDup = makeView('vDup', mDup, true);\n"
+            "stack.length = 0;\n"
+            "stack.push(vDup);\n"
+            "stackView.scDetachAll();\n"
+            "assert.equal(mDup.scDestroyed, true);\n"
+            "stackView.scReleaseChildModel(mDup);\n"
+            "{\n"
+            "    const contentView = vDup, scOwnsModel = true, model = mDup;\n"
+            "    (function() {" + destructor_body + "})();\n"
+            "}\n"
+            "stackView.scDetachItem(vDup);\n"
+            "assert.equal(mDup.alive, false);\n"
             "assert.equal(doubleDestroyed, 0);\n"
         )
         result = subprocess.run(["node"], input=script, text=True, capture_output=True)
