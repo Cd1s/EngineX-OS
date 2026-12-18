@@ -5445,6 +5445,34 @@ SERVICES_MAIN = """
 	}
 	function scClearLoadedFx(deck) {
 		if (!root.scFxOffOnLoad || !root.scUiLoaded || !root.scHasMixer) return
+		// #481: JP11/JP11S/JP20/JP21 share one global FX Enable button + LED whose
+		// DJFxActivate.qml reads channelNames[0] (Channel3 on JP21). When the loaded
+		// deck is assigned to the global FX group, clear every channel in that group
+		// so channelNames[0] also turns off and the hardware FX LED stops flashing.
+		const globalFxBoards = {
+			"JP11": ["Channel1", "Channel2"],
+			"JP11S": ["Channel1", "Channel2"],
+			"JP20": ["Channel1", "Channel2", "Main"],
+			"JP21": ["Channel1", "Channel2", "Channel3", "Channel4", "Main"]
+		}
+		const channels = globalFxBoards[String(root.scBoard || "")]
+		if (channels) {
+			const assigned = root.scTr("/Engine/Mixer/Channel" + deck + "/DJFx/Assigned")
+			if (assigned && !assigned.state) return
+			let cleared = false
+			for (let i = 0; i < channels.length; i++) {
+				const chActive = root.scTr("/Engine/Mixer/" + channels[i] + "/DJFx/Active")
+				if (chActive && chActive.state) {
+					chActive.state = false
+					cleared = true
+				}
+			}
+			if (cleared) {
+				if (typeof Qt !== "undefined" && Qt.callLater) Qt.callLater(root.scRequestFxLedReplay)
+				else root.scRequestFxLedReplay()
+			}
+			return
+		}
 		// #468: never touch a shared send unit, assignment or Main FX.
 		const active = root.scTr("/Engine/Mixer/Channel" + deck + "/DJFx/Active")
 		if (active && active.state) {

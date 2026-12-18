@@ -3203,6 +3203,88 @@ console.log('FX481 real-sequence replay PASS loads=120 brightness=100,50 pulses=
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("FX481 real-sequence replay PASS", res.stdout)
 
+    def test_jp21_global_fx_clear_on_non_first_deck_clears_channel3_and_led_issue481(self):
+        # #481: JP21's FxAssignmentConfig puts Channel3 at channelNames[0], which
+        # DJFxActivate.qml reads for the single global FX Enable LED. Clearing only
+        # Channel2/DJFx/Active on Deck 2 load turned off Channel 2's effect while
+        # leaving Channel3/DJFx/Active true, keeping the blue LED flashing.
+        main = bp.SERVICES_MAIN
+        clear = extract_qml_js_block(main, "function scClearLoadedFx(")
+        request = extract_qml_js_block(main, "function scRequestFxLedReplay(")
+        script = f"""
+const assert = require('assert');
+function runBoard(board, channelNames, assignedName, loadDeck) {{
+  const tr = {{}};
+  for (const ch of ['Channel1', 'Channel2', 'Channel3', 'Channel4', 'Main']) {{
+    tr['/Engine/Mixer/' + ch + '/DJFx/Active'] = {{ state: true }};
+    tr['/Engine/Mixer/' + ch + '/DJFx/Assigned'] = {{ state: ch === assignedName }};
+  }}
+  let sent = 0;
+  const led = {{
+    ledValue: 127,
+    send() {{
+      sent++;
+      const first = channelNames[0];
+      this.ledValue = tr['/Engine/Mixer/' + first + '/DJFx/Active'].state ? 127 : 1;
+    }},
+  }};
+  let bridgeState = false;
+  const replay = {{
+    translator: {{
+      get state() {{ return bridgeState; }},
+      set state(v) {{ bridgeState = !!v; if (bridgeState) led.send(); }},
+    }},
+  }};
+  const root = {{
+    scBoard: board,
+    scUiLoaded: true,
+    scHasMixer: true,
+    scFxOffOnLoad: true,
+    scFxLedReplayProp: replay,
+    scTr(path) {{ return tr[path] || null; }},
+    scRequestFxLedReplay() {{ {request} }},
+  }};
+  function scClearLoadedFx(deck) {{ {clear} }}
+  scClearLoadedFx(loadDeck);
+  return {{ tr, led, sent }};
+}}
+
+// JP21: Channel 2 assigned, load on Deck 2 -> all global channels including Channel3 clear, LED becomes 1.
+const jp21 = runBoard('JP21', ['Channel3', 'Channel1', 'Channel2', 'Channel4', 'Main'], 'Channel2', 2);
+assert.strictEqual(jp21.tr['/Engine/Mixer/Channel2/DJFx/Active'].state, false);
+assert.strictEqual(jp21.tr['/Engine/Mixer/Channel3/DJFx/Active'].state, false, 'JP21 channelNames[0] (Channel3) must clear');
+assert.strictEqual(jp21.tr['/Engine/Mixer/Main/DJFx/Active'].state, false);
+assert.strictEqual(jp21.led.ledValue, 1, 'JP21 FX LED must turn dim/off after Deck 2 load');
+assert.strictEqual(jp21.sent, 1);
+
+// JP21: Channel 1 assigned, load on unassigned Deck 2 -> nothing clears.
+const jp21Unassigned = runBoard('JP21', ['Channel3', 'Channel1', 'Channel2', 'Channel4', 'Main'], 'Channel1', 2);
+assert.strictEqual(jp21Unassigned.tr['/Engine/Mixer/Channel1/DJFx/Active'].state, true);
+assert.strictEqual(jp21Unassigned.tr['/Engine/Mixer/Channel3/DJFx/Active'].state, true);
+assert.strictEqual(jp21Unassigned.led.ledValue, 127);
+assert.strictEqual(jp21Unassigned.sent, 0);
+
+// JP11, JP11S, JP20: Channel 2 assigned, load on Deck 2 -> Channel1 (channelNames[0]) clears and LED becomes 1.
+for (const [b, chs] of [
+  ['JP11', ['Channel1', 'Channel2']],
+  ['JP11S', ['Channel1', 'Channel2']],
+  ['JP20', ['Channel1', 'Channel2', 'Main']],
+]) {{
+  const res = runBoard(b, chs, 'Channel2', 2);
+  assert.strictEqual(res.tr['/Engine/Mixer/Channel1/DJFx/Active'].state, false, b + ' Channel1 must clear');
+  assert.strictEqual(res.tr['/Engine/Mixer/Channel2/DJFx/Active'].state, false, b + ' Channel2 must clear');
+  assert.strictEqual(res.led.ledValue, 1, b + ' FX LED must turn dim/off');
+}}
+
+// Per-channel board (JC11): only loaded deck clears.
+const jc11 = runBoard('JC11', ['Channel1'], 'Channel1', 2);
+assert.strictEqual(jc11.tr['/Engine/Mixer/Channel2/DJFx/Active'].state, false);
+assert.strictEqual(jc11.tr['/Engine/Mixer/Channel1/DJFx/Active'].state, true);
+assert.strictEqual(jc11.sent, 1);
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
     def test_profile_load_mode_row_and_stock_usb_paths_issue487(self):
         self.assertIn('text: "Load Profile Prompt"', bp.PROFILE_LOAD_ENTRY)
         self.assertIn('readonly property var ids: ["ask", "always_yes", "always_no"]', bp.PROFILE_LOAD_ENTRY)
