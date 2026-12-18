@@ -14513,6 +14513,12 @@ def shadow_layer(text: str, kind: str, ring: bool = False) -> str:
         f'        id: scDisplayLoader\n'
         f'        objectName: "EngineX_ShadowLoader_{kind}"\n'
         f'        active: typeof root !== "undefined" && !!root && !root.scMinimalVisuals && (root.scFourDeckRole !== "" || (!!root.scConsoleLine && root.scLineMask !== 0) || root.scPairedEmpty > 0)\n'
+        # The Loader is the last child of the stock root, which is a RowLayout in the
+        # DeckTrackData/DeckPerformanceData headers. A layout skips invisible children
+        # only: a visible inactive Loader (anchors.fill inside a layout is undefined
+        # behaviour) took the row's spare width, and ArtistSong, the only fillWidth
+        # item, shrank to nothing, so the deck header lost its title and artist.
+        f'        visible: active\n'
         f'        anchors.fill: parent\n'
         f'        sourceComponent: Component {{\n'
         f'            Item {{\n'

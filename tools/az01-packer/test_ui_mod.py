@@ -2635,6 +2635,20 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
             self.assertNotIn("@OWNER@", layer)
             self.assertEqual(layer.count("{"), layer.count("}"))
 
+    def test_inactive_shadow_loader_stays_out_of_header_layouts(self):
+        # r5 lazy-loads the shadow layer through a Loader appended to the stock root. In the
+        # deck headers that root is a RowLayout, and a visible Loader takes part in it even
+        # while inactive: ArtistSong lost its width and the title and artist disappeared
+        # on every 2-deck view with a plain local deck (SC LIVE 4, 5.4.0.3 r5).
+        for kind in ("track", "performance", "waveform", "overview"):
+            with self.subTest(kind=kind):
+                layer = bp.shadow_layer("import QtQuick 2.0\nRowLayout {\n    id: deckInfo\n    ArtistSong {\n        Layout.fillWidth: true\n    }\n}\n", kind)
+                loader = layer[layer.index("    Loader {\n        id: scDisplayLoader\n"):]
+                loader = loader[:loader.index("        sourceComponent:")]
+                self.assertRegex(loader, r"(?m)^        active: .+$")
+                self.assertIn("\n        visible: active\n", loader)
+                self.assertNotRegex(loader, r"(?m)^        visible: (?!active$)", "only active may set the Loader's visibility")
+
     def test_translator_cache_replaces_shadow_lookups(self):
         self.assertIn("function scTr(path)", bp.SERVICES_MAIN)
         a = bp.SERVICES_MAIN.index("function scPress(")
