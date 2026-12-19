@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -62,6 +63,19 @@ func writeBarredWAVBPM(t *testing.T, path string, bpm, seconds float64) {
 	}
 }
 
+// harnessDB opens the fixture library the way the analyzer opens it (pkg/analyzer/library.go,
+// busy_timeout(1500)), so a test's own query waits out a write of the job under test instead of
+// failing with SQLITE_BUSY under load (TestPendingBatchRestartAndFirstLoad, 5.4.0.4 r2).
+func harnessDB(t *testing.T, mdb string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: mdb}).String()+"?_pragma=busy_timeout(1500)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
 type analyzerHarness struct {
 	t    *testing.T
 	srv  *httptest.Server
@@ -73,7 +87,8 @@ type analyzerHarness struct {
 
 func newAnalyzerHarness(t *testing.T) *analyzerHarness {
 	t.Helper()
-	mdb, root, db := testlibrary.Create(t)
+	mdb, root, _ := testlibrary.Create(t)
+	db := harnessDB(t, mdb)
 	lib, err := analyzer.OpenLibrary(mdb)
 	if err != nil {
 		t.Fatal(err)
@@ -560,7 +575,8 @@ type analyzerSocketHarness struct {
 
 func newAnalyzerSocketHarness(t *testing.T, extraRoots ...string) *analyzerSocketHarness {
 	t.Helper()
-	mdb, root, db := testlibrary.Create(t)
+	mdb, root, _ := testlibrary.Create(t)
+	db := harnessDB(t, mdb)
 	lib, err := analyzer.OpenLibrary(mdb)
 	if err != nil {
 		t.Fatal(err)
