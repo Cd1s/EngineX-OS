@@ -151,7 +151,7 @@ MODS = [
 
 # Preserve the reviewed upstream archive exactly, including the author's checksum.
 THEME = dict(
-    id="xdj-az-ui-theme", version="3.0.0", category="ui", issueNumber=457,
+    id="xdj-az-ui-theme", version="3.1.0", category="ui", issueNumber=457,
     author="dinjay732-source", official=False, license="MIT", runtimeStatus="declarative-qml",
     name=tri("XDJ-AZ 界面主题", "XDJ-AZ 介面主題", "XDJ-AZ UI theme"),
     summary=tri("快速载入、歌单分层浏览与蓝色波形。", "快速載入、歌單分層瀏覽與藍色波形。",
@@ -162,8 +162,8 @@ THEME = dict(
     models="PRIME 4 G2 · PRIME 4 · PRIME 4+", supportedBoards=["jp24", "jc11s", "jc11"],
     compatibility="EngineX OS 5.4.0.3+", hardwareValidation="not-tested",
     sourceUrl="https://github.com/Cd1s/EngineX-OS/issues/457",
-    downloadUrl="mods/packages/xdj-az-ui-theme-3.0.0.tar.gz", size=142835,
-    sha256="daeb3d70ac73252640cddc634d69dbe22e9f27e0d6803a37d54641ded5f7c53f")
+    downloadUrl="mods/packages/xdj-az-ui-theme-3.1.0.tar.gz", size=155835,
+    sha256="1a2fc4e359ddd764d816b5db97790798cf379d038bd2e420c2fe2e6823fa245e")
 
 
 def json_bytes(value):

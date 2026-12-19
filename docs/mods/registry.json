@@ -635,7 +635,7 @@
     },
     {
       "id": "xdj-az-ui-theme",
-      "version": "3.0.0",
+      "version": "3.1.0",
       "category": "ui",
       "issueNumber": 457,
       "author": "dinjay732-source",
@@ -666,9 +666,9 @@
       "compatibility": "EngineX OS 5.4.0.3+",
       "hardwareValidation": "not-tested",
       "sourceUrl": "https://github.com/Cd1s/EngineX-OS/issues/457",
-      "downloadUrl": "mods/packages/xdj-az-ui-theme-3.0.0.tar.gz",
-      "size": 142835,
-      "sha256": "daeb3d70ac73252640cddc634d69dbe22e9f27e0d6803a37d54641ded5f7c53f"
+      "downloadUrl": "mods/packages/xdj-az-ui-theme-3.1.0.tar.gz",
+      "size": 155835,
+      "sha256": "1a2fc4e359ddd764d816b5db97790798cf379d038bd2e420c2fe2e6823fa245e"
     },
     {
       "id": "keyboard-russian",
