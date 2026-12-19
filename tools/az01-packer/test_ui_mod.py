@@ -3130,9 +3130,10 @@ assert.strictEqual(vfx.enabled, false);
                 label = str(qrc)
                 self.assertIn("} else if (scWaveformTapToPreview(mouse.x, mouse.y)) {", qml, label)
                 self.assertIn("function scWaveformTapToPreview(px, py) {\n                    if (typeof root === \"undefined\" || !root.scTapWaveformToPreview || previewItem.isListening) return false", qml, label)
-                # OFF keeps the r5 branch byte for byte: the new branch only adds an earlier else-if that is a no-op with the flag off.
-                self.assertIn("                        if (point && inAlbumArt) {\n                            previewItem.scPendingSeek = -1\n                            previewItem.pressed()\n                        }\n\n                        if (!inAlbumArt) {\n", qml, label)
+                # OFF keeps the stock branch: cover art toggles preview, listening row seeks, idle waveform tap does nothing.
+                self.assertIn("                        if (point && inAlbumArt) {\n                            previewItem.scPendingSeek = -1\n                            previewItem.pressed()\n                        }\n\n                        if (previewItem.isListening && !inAlbumArt) {\n", qml, label)
                 self.assertIn("} else if (previewItem.visible) {\n                        const point = mapToItem(albumArtImageItem", qml, label)
+                self.assertNotIn("const inPreviewWaveform", qml, label)
                 self.assertIn("overviewItem.mapFromItem(row, px, py)", qml, label)
                 self.assertNotIn("scTapCover", qml, label)
 
@@ -16613,10 +16614,10 @@ assert.deepEqual(
                 self.assertIn("property real scPendingSeek: -1", tl)
                 self.assertIn("onIsListeningChanged:", tl)
                 self.assertIn("onVisibleChanged: if (!visible) scPendingSeek = -1", tl)
-                self.assertIn("previewItem.scPendingSeek = positionToSet", tl)
+                self.assertIn("previewItem.scPendingSeek = Math.max(0, Math.min(1, tapPoint.x / overviewItem.width))", tl)
                 self.assertIn("Math.max(0, Math.min(1, (mouse.x - albumArtImageItem.width) / barLength))", tl)
-                self.assertIn("overviewItem.mapFromItem(row, mouse.x, mouse.y)", tl)
-                self.assertIn("const inPreviewWaveform = overviewItem.visible", tl)
+                self.assertIn("overviewItem.mapFromItem(row, px, py)", tl)
+                self.assertIn("overviewItem.contains(Qt.point(tapPoint.x, tapPoint.y))", tl)
 
         # Verify the actual JS logic for first tap (start+seek), second tap (seek), album-art tap, and hide.
         js = """
@@ -16811,37 +16812,43 @@ function reset() {{
     albumArtImageItem.visible = true;
     root.scTapWaveformToPreview = false;
 }}
-// Title/metadata area stays selection-only while idle.
+// #503: When Tap waveform to preview is OFF (or undefined), tapping the waveform on a selected OR unselected row
+// must NOT start preview; cover art and listening-row seek stay stock.
+for (const flag of [false, undefined]) {{
+    for (const selected of [true, false]) {{
+        for (const point of [{{ x: 200, y: 20 }}, {{ x: 300, y: 50 }}, {{ x: 150, y: 50 }}]) {{
+            reset();
+            isCurrentRow = selected;
+            previewItem.visible = selected;
+            root.scTapWaveformToPreview = flag;
+            rowClicked(point);
+            assert.equal(pressedCount, 0, "off sel=" + selected + " " + JSON.stringify(point));
+            assert.equal(previewItem.scPendingSeek, -1);
+            assert.deepEqual(positions, []);
+        }}
+    }}
+}}
+// When ON, title/metadata area stays selection-only while idle.
 reset();
+root.scTapWaveformToPreview = true;
 rowClicked({{ x: 150, y: 50 }});
 assert.equal(pressedCount, 0);
 assert.equal(previewItem.scPendingSeek, -1);
-// The left/top waveform edges are inside. The local x maps to the pending seek.
+// ON: the left/top waveform edges are inside. The local x maps to the pending seek.
 reset();
+root.scTapWaveformToPreview = true;
 rowClicked({{ x: 200, y: 20 }});
 assert.equal(pressedCount, 1);
 assert.equal(previewItem.scPendingSeek, 0);
-// A scrolled row still maps through the real row-to-overview transform.
+// ON: a scrolled row still maps through the real row-to-overview transform.
 reset();
+root.scTapWaveformToPreview = true;
 row.offsetX = 17;
 row.offsetY = 9;
 rowClicked({{ x: 317, y: 59 }});
 assert.equal(pressedCount, 1);
 assert.equal(previewItem.scPendingSeek, 0.5);
-// An unselected row keeps today's behavior with the toggle off, and previews directly when enabled.
-// (The stock Preview item is hidden on an unselected row, so previewItem.visible is false there.)
-for (const flag of [false, undefined]) {{
-    for (const point of [{{ x: 300, y: 50 }}, {{ x: 50, y: 50 }}, {{ x: 150, y: 50 }}]) {{
-        reset();
-        isCurrentRow = false;
-        previewItem.visible = false;
-        root.scTapWaveformToPreview = flag;
-        rowClicked(point);
-        assert.equal(pressedCount, 0, "off " + JSON.stringify(point));
-        assert.equal(previewItem.scPendingSeek, -1);
-        assert.deepEqual(positions, []);
-    }}
-}}
+// ON: an unselected row previews directly when tapped on its waveform.
 reset();
 isCurrentRow = false;
 previewItem.visible = false;
@@ -16920,6 +16927,7 @@ rowClicked({{ x: 900, y: 50 }});
 assert.deepEqual(positions, [0.1, 1]);
 // Pending seek is applied by the generated Preview handler when listening begins.
 reset();
+root.scTapWaveformToPreview = true;
 rowClicked({{ x: 300, y: 50 }});
 assert.equal(previewItem.scPendingSeek, 0.5);
 previewItem.isListening = true;
