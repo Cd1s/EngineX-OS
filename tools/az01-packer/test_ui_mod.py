@@ -7180,6 +7180,48 @@ class DeckHeaderLayoutTest(unittest.TestCase):
         self.assertIn("artistTextFont: Style.fontH3", patched_main)
         self.assertNotIn("makeFont", patched_main)
 
+    def test_grouped_mini_header_reclaims_padding_for_metadata_501(self):
+        # #501 (SC LIVE 4 4-deck metadata readability): Console_Mini spent 52 px on Deck padding/spacing
+        # (20 + 16 + 16) while Grouped_Mini DeckTrackData was capped at 64 px, leaving ArtistSong 33 px
+        # (14 px title / 11 px artist). Reclaiming padding/spacing in Console_Mini lets Grouped_Mini
+        # DeckTrackData grow to 80 px without exceeding the stock 180 px Deck height, while keeping
+        # AlbumArt capped at 64 px so it does not steal horizontal width from ArtistSong.
+        qrc = LAB / "5.4.0" / "qrc"
+        if not qrc.is_dir():
+            self.skipTest(f"{qrc} not found (run on the build host)")
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            edits = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+
+        deck_rel = "Skins/EngineOS/UI/CompositeControls/Deck/Deck.qml"
+        deck_text = (qrc / deck_rel).read_text()
+        for old, new in edits.get(deck_rel, []):
+            deck_text = bp.patch(deck_text, old, new, deck_rel)
+        console_mini = re.search(r'name: "Console_Mini".*?^\s*\},', deck_text, re.S | re.M).group()
+        self.assertIn("topPadding: 10", console_mini)
+        self.assertIn("bottomPadding: 8", console_mini)
+        self.assertIn("spacing: 8", console_mini)
+
+        td_rel = "Skins/EngineOS/UI/CompositeControls/DeckTrackData/DeckTrackData.qml"
+        td_text = (qrc / td_rel).read_text()
+        for old, new in edits.get(td_rel, []):
+            td_text = bp.patch(td_text, old, new, td_rel)
+        grouped_mini = re.search(r'name: "Grouped_Mini".*?^\s*\},', td_text, re.S | re.M).group()
+        self.assertIn("Layout.minimumHeight: 80", grouped_mini)
+        self.assertIn("Layout.maximumHeight: 80", grouped_mini)
+        split_mini = re.search(r'name: "Split_Mini".*?^\s*\}', td_text, re.S | re.M).group()
+        self.assertIn("Layout.minimumHeight: 64", split_mini)
+
+        mini_rel = "Skins/EngineOS/UI/CompositeControls/DeckTrackData/GroupedMiniDeckTrackDataContent.qml"
+        mini_text = (qrc / mini_rel).read_text()
+        for old, new in edits.get(mini_rel, []):
+            mini_text = bp.patch(mini_text, old, new, mini_rel)
+        album_art = re.search(r'(?m)^ +AlbumArt \{.*?^ +\}', mini_text, re.S).group()
+        self.assertIn("Layout.maximumHeight: 64", album_art)
+
     def test_grouped_mini_header_keeps_artist_line_288(self):
         qrc = LAB / "5.4.0" / "qrc"
         if not qrc.is_dir():
@@ -13376,10 +13418,11 @@ class LayerSwitchDeckSceneGraphTest(unittest.TestCase):
 
     def test_proxy_deck_dimming_does_not_toggle_an_offscreen_layer(self):
         patches = bp.edits(False)["Skins/EngineOS/UI/CompositeControls/Deck/Deck.qml"]
-        self.assertEqual(len(patches), 1)
-        old, new = patches[0]
-        self.assertEqual(old, "            layer.enabled: deck.contentOpacity < 1\n")
-        self.assertEqual(new, "            layer.enabled: false\n")
+        self.assertIn(
+            ("            layer.enabled: deck.contentOpacity < 1\n",
+             "            layer.enabled: false\n"),
+            patches,
+        )
 
 
 class MixstreamPadsLayoutTest(unittest.TestCase):

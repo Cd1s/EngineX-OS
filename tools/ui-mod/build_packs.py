@@ -19560,7 +19560,18 @@ def edits(dev: bool):
         # H0/H1/H2/H3 = 26/22/20/18 px, line heights 31/26/24/22). No stock pair fits two lines in it: the #288 artist line was drawn
         # over the title, and a long (scrolling, clipped) title lost its descenders. Both lines now take the stock fonts while they
         # fit (H1 + H3: unloaded deck, taller layouts) and shrink with the column otherwise (33 px: 14 + 11 px, lines 17 + 13).
+        # #501: raising Grouped_Mini to 80 px (with AlbumArt capped at 64 px) gives ArtistSong 49 px (21 px title / 16 px artist).
         # A title without an artist line keeps the stock fontH0 (one 31 px line fits).
+        ("        AlbumArt {\n"
+         "            Layout.fillHeight: true\n"
+         "            Layout.minimumWidth: height\n"
+         "            Layout.maximumWidth: height\n",
+         "        AlbumArt {\n"
+         "            Layout.fillHeight: true\n"
+         "            Layout.maximumHeight: 64\n"
+         "            Layout.alignment: Qt.AlignVCenter\n"
+         "            Layout.minimumWidth: height\n"
+         "            Layout.maximumWidth: height\n"),
         ("                    artistVisible: !deckTrackDataContent.songLoaded\n",
          "                    readonly property bool scTwoLines: !onlyFileName && artistName.length > 0\n"
          "                    songTextFont: scTwoLines ? Style.makeFont(Style.fontH1.family, Math.min(Style.fontH1.pixelSize, Math.max(10, Math.floor(height * 0.43))), Style.fontH1.weight) : Style.fontH0\n"
@@ -20471,6 +20482,32 @@ def edits(dev: bool):
     scaled["Skins/EngineOS/UI/CompositeControls/Deck/Deck.qml"] = [(
         "            layer.enabled: deck.contentOpacity < 1\n",
         "            layer.enabled: false\n",
+    ), (
+        "                State {\n"
+        "                    name: \"Console_Mini\"\n"
+        "                    when: deck.visible &&\n"
+        "                        !deck.isPortrait &&\n"
+        "                        deck.deckView.deckGroupMode === PerformanceViewDeckControllerInterface.Grouped &&\n"
+        "                        deck.deckView.deckSizeMode === PerformanceViewDeckInterface.Mini\n\n"
+        "                    PropertyChanges {\n"
+        "                        target: deckLayout\n"
+        "                        spacing: 16\n"
+        "                    }\n",
+        "                State {\n"
+        "                    name: \"Console_Mini\"\n"
+        "                    when: deck.visible &&\n"
+        "                        !deck.isPortrait &&\n"
+        "                        deck.deckView.deckGroupMode === PerformanceViewDeckControllerInterface.Grouped &&\n"
+        "                        deck.deckView.deckSizeMode === PerformanceViewDeckInterface.Mini\n\n"
+        "                    PropertyChanges {\n"
+        "                        target: deck\n"
+        "                        topPadding: 10\n"
+        "                        bottomPadding: 8\n"
+        "                    }\n"
+        "                    PropertyChanges {\n"
+        "                        target: deckLayout\n"
+        "                        spacing: 8\n"
+        "                    }\n",
     )]
     scaled["Skins/EngineOS/UI/CompositeControls/Waveform/Waveform.qml"] = [(
         "                visible: lockedDeckHint.active\n",
@@ -20789,6 +20826,28 @@ def edits(dev: bool):
         ("            PropertyChanges {\n                target: contentLoader\n                sourceComponent: groupedMiniDeckComp\n            }\n", ""),
         ("            PropertyChanges {\n                target: contentLoader\n                sourceComponent: splitMainDeckComp\n            }\n", ""),
         ("            PropertyChanges {\n                target: contentLoader\n                sourceComponent: splitMiniDeckComp\n            }\n", ""),
+        ("        State {\n"
+         "            name: \"Grouped_Mini\"\n"
+         "            when: control.visible &&\n"
+         "                !control.isPortrait &&\n"
+         "                control.deckView.deckGroupMode === PerformanceViewDeckControllerInterface.Grouped &&\n"
+         "                control.deckView.deckSizeMode === PerformanceViewDeckInterface.Mini\n\n"
+         "            PropertyChanges {\n"
+         "                target: control\n"
+         "                Layout.minimumHeight: 64\n"
+         "                Layout.maximumHeight: 64\n"
+         "            }\n",
+         "        State {\n"
+         "            name: \"Grouped_Mini\"\n"
+         "            when: control.visible &&\n"
+         "                !control.isPortrait &&\n"
+         "                control.deckView.deckGroupMode === PerformanceViewDeckControllerInterface.Grouped &&\n"
+         "                control.deckView.deckSizeMode === PerformanceViewDeckInterface.Mini\n\n"
+         "            PropertyChanges {\n"
+         "                target: control\n"
+         "                Layout.minimumHeight: 80\n"
+         "                Layout.maximumHeight: 80\n"
+         "            }\n"),
     ]
     scaled[bj + "DeckOverview/DeckOverview.qml"].extend([
         ("            active: false\n            visible: active && control.deckData.songLoaded\n",
