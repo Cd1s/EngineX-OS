@@ -1200,6 +1200,61 @@ static void test_patch_files(const char *filename) {
         assert(dsp_hooks[i].offset + bytes <= (size_t)size);
         assert(!memcmp(image + dsp_hooks[i].offset, expected, bytes));
     }
+    // #502: verify ChannelDJFxEvents thunk RTTI names so shifted dsp_hooks/rate_rva slots fail immediately.
+    // ARM Itanium ABI vtable layout: [offset_to_top (0), rtti_ptr, dtor1, dtor2, handleEvent_fn].
+    {
+        const struct { uintptr_t rva; const char *rtti; } checks[] = {
+            {dsp_hooks[DSP_TURN_OFF].offset, "21MemberFunctionHandlerI11ChannelDJFxN17ChannelDJFxEvents7TurnOffEE"},
+            {dsp_hooks[DSP_TURN_ON].offset, "21MemberFunctionHandlerI11ChannelDJFxN17ChannelDJFxEvents6TurnOnEE"},
+            {dsp_hooks[DSP_SWITCH].offset, "21MemberFunctionHandlerI11ChannelDJFxN17ChannelDJFxEvents12EffectSwitchEE"},
+            {dsp_hooks[DSP_CHANGE].offset, "21MemberFunctionHandlerI11ChannelDJFxN17ChannelDJFxEvents12EffectChangeEE"},
+            {dsp_hooks[DSP_ENABLE].offset, "21MemberFunctionHandlerI11ChannelDJFxN17ChannelDJFxEvents14EnabledChangedEE"},
+            {dsp_hooks[DSP_MIX].offset, "21MemberFunctionHandlerI11ChannelDJFxN17ChannelDJFxEvents9MixChangeEE"},
+            {dsp_hooks[DSP_PARAMETER].offset, "21MemberFunctionHandlerI11ChannelDJFxN17ChannelDJFxEvents15ParameterChangeEE"},
+            {px_rate_rva_for(build->name), "21MemberFunctionHandlerI11ChannelDJFxN17ChannelDJFxEvents10RateChangeEE"},
+        };
+        for (size_t c = 0; c < sizeof checks / sizeof *checks; c++) {
+            assert(checks[c].rva != 0);
+            int matched = 0;
+            for (unsigned p = 0; p < info.dlpi_phnum && !matched; p++) {
+                const ElfW(Phdr) *ph = &info.dlpi_phdr[p];
+                if (ph->p_type != PT_LOAD || !(ph->p_flags & PF_W)) continue;
+                for (size_t off = ph->p_offset; off + 20 <= ph->p_offset + ph->p_filesz && off + 20 <= (size_t)size; off += 4) {
+                    uint32_t top, rtti_va, fn_va;
+                    memcpy(&top, image + off, 4);
+                    memcpy(&rtti_va, image + off + 4, 4);
+                    memcpy(&fn_va, image + off + 16, 4);
+                    if (top != 0 || fn_va != (uint32_t)checks[c].rva) continue;
+                    size_t rtti_off = 0;
+                    for (unsigned q = 0; q < info.dlpi_phnum; q++) {
+                        const ElfW(Phdr) *qh = &info.dlpi_phdr[q];
+                        if (qh->p_type == PT_LOAD && rtti_va >= qh->p_vaddr && rtti_va + 8 <= qh->p_vaddr + qh->p_filesz) {
+                            rtti_off = qh->p_offset + rtti_va - qh->p_vaddr;
+                            break;
+                        }
+                    }
+                    if (!rtti_off || rtti_off + 8 > (size_t)size) continue;
+                    uint32_t name_va;
+                    memcpy(&name_va, image + rtti_off + 4, 4);
+                    size_t name_off = 0;
+                    for (unsigned q = 0; q < info.dlpi_phnum; q++) {
+                        const ElfW(Phdr) *qh = &info.dlpi_phdr[q];
+                        if (qh->p_type == PT_LOAD && name_va >= qh->p_vaddr && name_va < qh->p_vaddr + qh->p_filesz) {
+                            name_off = qh->p_offset + name_va - qh->p_vaddr;
+                            break;
+                        }
+                    }
+                    if (name_off && name_off + strlen(checks[c].rtti) < (size_t)size &&
+                        !strcmp(image + name_off, checks[c].rtti)) {
+                        matched = 1;
+                        break;
+                    }
+                }
+            }
+            assert(matched);
+        }
+        printf("#502 ChannelDJFxEvents RTTI verification (%s): PASS\n", build->name);
+    }
     // #77: a model constructor stores the all-in-ones' 10 s zoom-out limit at config_zoom
     // (mov rX, #10 ... str rX, [r4, #config_zoom]).
     int zoom10 = 0;

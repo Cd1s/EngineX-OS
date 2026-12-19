@@ -5152,17 +5152,24 @@ static const void *dsp_expected(unsigned slot, size_t *size) {
 }
 
 
+static uintptr_t px_rate_rva_for(const char *version) {
+    if (!strcmp(version, "5.4.0")) return 0xf31670;
+    if (!strcmp(version, "5.4.0-sclive4")) return 0xf41178;
+    return 0;
+}
+
 #if !defined(__aarch64__)
 AZ04_EXEMPT("Batch 3 / hardware N/A: player PX selector; AZ04 consoles have no native PX selector")
 static int install_px_scope(uintptr_t base, size_t page, const char *version) {
     uintptr_t destroy_rva, lit0_rva, lit1_rva, rate_rva, cut1_rva, cut2_rva, setp_rva, vt_rva, fl_rva;
+    rate_rva = px_rate_rva_for(version);
     if (!strcmp(version, "5.4.0")) {
         destroy_rva = 0xf56328; lit0_rva = 0xf56e00; lit1_rva = 0xf56e04;
-        rate_rva = 0xf31670; cut1_rva = 0xf4de44; cut2_rva = 0xf4deb8; setp_rva = 0x1824250;
+        cut1_rva = 0xf4de44; cut2_rva = 0xf4deb8; setp_rva = 0x1824250;
         vt_rva = 0x2c8cf74; fl_rva = 0xfec9d4;
     } else if (!strcmp(version, "5.4.0-sclive4")) {
         destroy_rva = 0xf69df8; lit0_rva = 0xf6a8d0; lit1_rva = 0xf6a8d4;
-        rate_rva = 0xf41178; cut1_rva = 0xf62c84; cut2_rva = 0xf62cf8; setp_rva = 0x1869c68;
+        cut1_rva = 0xf62c84; cut2_rva = 0xf62cf8; setp_rva = 0x1869c68;
         vt_rva = 0x2d0e92c; fl_rva = 0xffe908;
     } else {
         return 0;

@@ -76,8 +76,25 @@ static inline int sc_pfx_challenge(void *owner, float value) {
         if (bits == __atomic_load_n(&r->challenge_b, __ATOMIC_RELAXED)) {
             void *first = __atomic_load_n(&r->challenge_owner, __ATOMIC_ACQUIRE);
             if (first == owner) {
-                __atomic_store_n(&r->owner, owner, __ATOMIC_RELEASE);
+                /* #502: shared-single FX decks (e.g. SC LIVE 4) alias multiple
+                 * QML unit paths onto one ChannelDJFx owner. Keep the already
+                 * bound active unit so sc_pfx_enter_input never sees duplicates. */
+                int already_bound = 0;
+                for (unsigned j = 0; j < SC_PFX_UNITS; ++j) {
+                    if (j == i) continue;
+                    struct sc_pfx_route *o = &sc_pfx_routes[j];
+                    unsigned o_route = __atomic_load_n(&o->route, __ATOMIC_ACQUIRE);
+                    unsigned o_bound = __atomic_load_n(&o->bound, __ATOMIC_ACQUIRE);
+                    if ((o_route & 7) && o_bound && !((o_bound ^ o_route) & ~7u) &&
+                        __atomic_load_n(&o->owner, __ATOMIC_ACQUIRE) == owner) {
+                        already_bound = 1;
+                        break;
+                    }
+                }
+                if (!already_bound)
+                    __atomic_store_n(&r->owner, owner, __ATOMIC_RELEASE);
                 __atomic_store_n(&r->challenge_route, 0, __ATOMIC_RELEASE);
+                __atomic_store_n(&r->challenge_owner, NULL, __ATOMIC_RELEASE);
             }
             return 1; /* An out-of-order challenge also must not touch stock Mix. */
         }

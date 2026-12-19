@@ -413,9 +413,63 @@ static void test_dub_echo_ms_preserves_dry(void) {
     puts("test_dub_echo_ms_preserves_dry PASS");
 }
 
+static void test_shared_single_no_duplicate_bind(void) {
+    /* #502: shared-single FX decks (SC LIVE 4) arm multiple units against one
+     * ChannelDJFx owner/effect; never leave duplicate bound routes that cause
+     * sc_pfx_enter_input to return NULL and fall back to stock Flanger. */
+    int owner = 0, effect = 0;
+    unsigned mode = 0;
+    const unsigned units[5] = {2, 3, 4, 5, 0};
+    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
+
+    for (unsigned k = 0; k < 5; ++k) {
+        unsigned u = units[k];
+        CHECK(sc_pfx_arm(u, SC_PFX_SPIRAL, 0x35800000u | u, 0x36000000u | u) == 0);
+    }
+    for (unsigned k = 0; k < 5; ++k) {
+        unsigned u = units[k];
+        CHECK(sc_pfx_challenge(&owner, sc_pfx_float(0x35800000u | u)));
+    }
+    for (unsigned k = 0; k < 5; ++k) {
+        unsigned u = units[k];
+        CHECK(sc_pfx_challenge(&owner, sc_pfx_float(0x36000000u | u)));
+    }
+    CHECK(sc_pfx_bind_context(&owner, &effect));
+    struct sc_pfx_route *r = sc_pfx_enter(&effect, &mode);
+    CHECK(r != NULL && mode == SC_PFX_SPIRAL);
+    if (r) sc_pfx_leave(r);
+
+    /* Second PX selection: unbound sibling units must not bind a second route. */
+    int need_bind[5] = {0};
+    for (unsigned k = 0; k < 5; ++k) {
+        unsigned u = units[k];
+        need_bind[k] = !sc_pfx_arm(u, SC_PFX_PITCH_ECHO, 0x35800100u | u, 0x36000100u | u);
+    }
+    for (unsigned k = 0; k < 5; ++k) {
+        unsigned u = units[k];
+        if (need_bind[k]) CHECK(sc_pfx_challenge(&owner, sc_pfx_float(0x35800100u | u)));
+    }
+    for (unsigned k = 0; k < 5; ++k) {
+        unsigned u = units[k];
+        if (need_bind[k]) CHECK(sc_pfx_challenge(&owner, sc_pfx_float(0x36000100u | u)));
+    }
+    sc_pfx_bind_context(&owner, &effect);
+    unsigned bound_count = 0;
+    for (unsigned i = 0; i < SC_PFX_UNITS; ++i)
+        if (__atomic_load_n(&sc_pfx_routes[i].bound, __ATOMIC_ACQUIRE)) bound_count++;
+    CHECK(bound_count == 1);
+    r = sc_pfx_enter(&effect, &mode);
+    CHECK(r != NULL && mode == SC_PFX_PITCH_ECHO);
+    if (r) sc_pfx_leave(r);
+
+    sc_pfx_forget_owner(&owner);
+    for (unsigned k = 0; k < 5; ++k) sc_pfx_select(units[k], 0);
+}
+
 int main(void) {
     test_wet_zero_fade(); test_worker_banks(); test_double_reset_no_prepare(); test_smoother_denormals(); test_arm_arm();
     test_modes(); test_switch(); test_roll_time_increase(); test_routes(); test_null_owner(); test_concurrent_routes();
+    test_shared_single_no_duplicate_bind();
     test_dub_echo_ms_preserves_dry();
     pthread_t a, b;
     CHECK(!pthread_create(&a, NULL, independent, &fx[1]));
