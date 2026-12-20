@@ -27451,5 +27451,26 @@ assert.equal(move1.incs + move1.decs, 0);
             self.assertIn(path, PrimeGoTidalQRTest.function(main, "scDvsDeckProps"))
 
 
+class ScreensaverScaleTest(unittest.TestCase):
+    """#510: Screensaver dims the whole screen when UI Scale != 100 %."""
+
+    REL = "Skins/Embedded/Views/Screensaver/Screensaver.qml"
+
+    def test_screensaver_uses_transformed_size_510(self):
+        edits = bp.edits(True)
+        self.assertIn(self.REL, edits)
+        qrc = LAB / "5.4.0/qrc"
+        stock = qrc / self.REL
+        if not stock.is_file():
+            self.skipTest(f"{stock} not found")
+        text = stock.read_text()
+        for old, new in edits[self.REL]:
+            text = bp.patch(text, old, new, self.REL)
+        self.assertIn("root.transformed.width", text)
+        self.assertIn("root.transformed.height", text)
+        self.assertNotIn("width: planckQuickView.defaultScreenSize.width\n", text)
+        self.assertNotIn("height: planckQuickView.defaultScreenSize.height\n", text)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -17867,6 +17867,8 @@ def edits(dev: bool):
         v + "StatusBar/AbstractStatusBar.qml": [(f"dragPosition * {H}", f"dragPosition * {UH}")],
         v + "EmbeddedBase.qml": [(f"implicitWidth: {W}\n", f"implicitWidth: {UW}\n"), (f"implicitHeight: {H}\n", f"implicitHeight: {UH}\n")],
         v + "StorageMode/StorageModeOverlay.qml": size,
+        # #510: Screensaver is a Popup inside the scaled Overlay.overlay; size it to root.transformed so it dims the whole screen at every UI Scale.
+        v + "Screensaver/Screensaver.qml": size,
         ROOT + "Items/Pads/PadModeSelectDialogue.qml": size,
         prefs + "Entries/private/ColorWheelDialog.qml": size,
         # Settings -> Device -> Pad LED Brightness also dims the on-screen pads.
