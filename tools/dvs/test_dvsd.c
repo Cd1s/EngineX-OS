@@ -12,18 +12,20 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 
 #include "timecoder.h"
 #include "../ui-mod/dvs_rt.h"
 
 #include <errno.h>
 #include <math.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -253,6 +255,14 @@ int main(int argc, char **argv) {
         if (max_fd < 0) max_fd = 1024;
         if (max_fd > 65536) max_fd = 65536;
         for (int fd = 3; fd < max_fd; fd++) close(fd);
+#ifdef SCHED_IDLE
+        {
+            struct sched_param sp;
+            memset(&sp, 0, sizeof sp);
+            (void)sched_setscheduler(0, SCHED_IDLE, &sp);
+        }
+#endif
+        (void)setpriority(PRIO_PROCESS, 0, 19);
         execl(bin, bin, "--sock", sock, "--status", status, (char *)NULL);
         _exit(127);
     }
@@ -273,6 +283,21 @@ int main(int argc, char **argv) {
         return test_finish(1);
     }
     test_fd = fd;
+#ifdef SCHED_OTHER
+    if (geteuid() == 0) {
+        int pol = sched_getscheduler(pid);
+        if (pol != SCHED_OTHER) {
+            fprintf(stderr, "FAIL: enginex-dvsd policy=%d expected SCHED_OTHER (%d)\n", pol, SCHED_OTHER);
+            return test_finish(1);
+        }
+    }
+#endif
+    errno = 0;
+    int prio = getpriority(PRIO_PROCESS, pid);
+    if (geteuid() == 0 && (errno != 0 || prio > 0)) {
+        fprintf(stderr, "FAIL: enginex-dvsd nice=%d errno=%d expected <= 0\n", prio, errno);
+        return test_finish(1);
+    }
 
     unsigned sr = 44100;
     size_t nframes = sr * 2; /* 2 seconds */

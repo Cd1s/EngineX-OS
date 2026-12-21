@@ -12,7 +12,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 
 #include "dvs_decoder.h"
 #include "../ui-mod/dvs_rt.h"
@@ -21,14 +21,17 @@
 #include <fcntl.h>
 #include <math.h>
 #include <poll.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
@@ -329,6 +332,35 @@ static void ctx_handle_packet(struct dvsd_ctx *ctx,
     }
 }
 
+/*
+ * enginex-dvsd is spawned by stream-sync, which runs under resourceguard
+ * (SCHED_IDLE, nice 19, CPU 3 only, IOPRIO_CLASS_IDLE). Reset those background
+ * constraints at startup so UI/analyzer load cannot starve timecode decoding (#506).
+ */
+static void dvsd_reset_scheduling(void) {
+#ifdef SCHED_OTHER
+    struct sched_param sp;
+    memset(&sp, 0, sizeof sp);
+    (void)sched_setscheduler(0, SCHED_OTHER, &sp);
+#endif
+    if (setpriority(PRIO_PROCESS, 0, -5) != 0) {
+        (void)setpriority(PRIO_PROCESS, 0, 0);
+    }
+    long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+    if (ncpu > 1) {
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        for (long i = 0; i < ncpu && i < CPU_SETSIZE; i++) {
+            CPU_SET((int)i, &set);
+        }
+        (void)sched_setaffinity(0, sizeof set, &set);
+    }
+#ifdef SYS_ioprio_set
+    /* IOPRIO_WHO_PROCESS = 1, IOPRIO_CLASS_BE = 2, level 4 */
+    (void)syscall(SYS_ioprio_set, 1, 0, (2 << 13) | 4);
+#endif
+}
+
 int main(int argc, char **argv) {
     const char *sock_path = getenv("ENGINEX_DVS_SOCK");
     if (!sock_path || !*sock_path) sock_path = DVS_IPC_SOCK_PATH;
@@ -345,6 +377,8 @@ int main(int argc, char **argv) {
             return 0;
         }
     }
+
+    dvsd_reset_scheduling();
 
     signal(SIGPIPE, SIG_IGN);
     struct sigaction sa;
