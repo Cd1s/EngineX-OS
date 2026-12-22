@@ -83,9 +83,9 @@ Item {
         root.state = v
         root.helperOnline = true
         if (v.install && v.install.installing) {
-            root.tileDetail = "Installing engine " + Math.round((v.install.downloaded / Math.max(1, v.install.totalBytes)) * 100) + "%"
+            root.tileDetail = "Installing NetGlide " + Math.round((v.install.downloaded / Math.max(1, v.install.totalBytes)) * 100) + "%"
         } else if (v.running) {
-            var eng = v.engine === "chromium" ? "Chromium" : "Reader"
+            var eng = v.engine === "chromium" ? "NetGlide" : "Reader"
             root.tileDetail = (v.minimized ? "Minimized" : "Running") + " · " + eng
         } else if (v.minimized) {
             root.tileDetail = "Minimized · tap to restore"
@@ -802,7 +802,7 @@ Item {
                             width: parent.width - 12
                             horizontalAlignment: Text.AlignHCenter
                             elide: Text.ElideRight
-                            text: (root.state && root.state.runtimeInstalled) ? "Chromium" : "Chromium (install)"
+                            text: (root.state && root.state.runtimeInstalled) ? "NetGlide" : "NetGlide (install)"
                             color: "#0b1118"
                             font.pixelSize: 14
                             font.bold: true
@@ -1137,7 +1137,7 @@ Item {
                             elide: Text.ElideRight
                             width: parent.width - 10
                             horizontalAlignment: Text.AlignHCenter
-                            text: (root.state && root.state.install && root.state.install.installing) ? ("Installing " + root.state.install.done + "/" + root.state.install.total) : "Install Chromium engine"
+                            text: (root.state && root.state.install && root.state.install.installing) ? ("Installing NetGlide " + root.state.install.done + "/" + root.state.install.total) : "Install NetGlide engine"
                             color: "#c9f5cb"
                             font.pixelSize: 12
                         }
@@ -1159,7 +1159,7 @@ Item {
                             width: parent.width - 8
                             horizontalAlignment: Text.AlignHCenter
                             elide: Text.ElideRight
-                            text: (root.state && root.state.engine === "chromium") ? "Use Reader" : "Use Chromium"
+                            text: (root.state && root.state.engine === "chromium") ? "Use Reader" : "Use NetGlide"
                             color: "#ffffff"
                             font.pixelSize: 11
                         }
@@ -1588,6 +1588,20 @@ Item {
                         color: "#8fa6bf"
                         font.pixelSize: 11
                     }
+                    Text {
+                        width: parent.width
+                        text: "About"
+                        color: "#a9bdd4"
+                        font.pixelSize: 13
+                        font.bold: true
+                    }
+                    Text {
+                        width: parent.width
+                        wrapMode: Text.Wrap
+                        text: "Web Browser 1.0.0\nAuthor: DJPD66 - Piotr D.\nLicense: GPL-3.0-or-later.\nThe NetGlide engine is based on Chromium (Chromium headless shell) and is distributed under its BSD-style licenses."
+                        color: "#8fa6bf"
+                        font.pixelSize: 11
+                    }
 
                     Text {
                         width: parent.width
@@ -1630,7 +1644,7 @@ Item {
                     Text {
                         width: parent.width
                         wrapMode: Text.Wrap
-                        text: "Cookies & site data clears the Chromium profile (logins, cookies, site storage, cache). Cache alone clears cached files. Tabs/session closes open tabs and removes the saved session."
+                        text: "Cookies & site data clears the NetGlide profile (logins, cookies, site storage, cache). Cache alone clears cached files. Tabs/session closes open tabs and removes the saved session."
                         color: "#8fa6bf"
                         font.pixelSize: 11
                     }

@@ -12,9 +12,9 @@ Sampler Volume stepper intact and adding the Browser tile beside it. It does **n
 
 - Opens a full-screen browser overlay without stopping Engine or its audio threads.
 - Tap the **Browser** tile when stopped to choose the engine: **Reader** (instant, no download) or
-  **Chromium** (downloads the engine on first use, then opens full modern web pages). Inside the
-  browser's tab bar a **Use Chromium / Use Reader** button switches engines at any time; switching is
-  a safe hibernation (tabs are kept in the session).
+  **NetGlide** (the Chromium-based engine; downloads on first use, then opens full modern web pages).
+  Inside the browser's tab bar a **Use NetGlide / Use Reader** button switches engines at any time;
+  switching is a safe hibernation (tabs are kept in the session).
 - Supports **1 to 2 tabs** (hard limit 2; a third tab is refused by the helper and the `+` button hides).
 - Address bar, Back, Forward, Reload, bookmarks, persistent session across reboots and power loss
   (`/data/enginex/mods-state/web-browser/session.json` and `bookmarks.json`).
@@ -122,7 +122,9 @@ PRIME 4 Gen1 there is also no aux-input stage to repurpose — the existing aux 
 - **Home** button (`⌂`) opens the start page **https://www.google.com/**; the address bar also uses
   Google search. HTTPS is supported by Chromium; the helper passes `SSL_CERT_FILE` /
   `SSL_CERT_DIR` pointing at the deck's `/etc/ssl/certs` so HTTPS sites verify normally.
-- **⋮ Settings** includes:
+- **⋮ Settings** includes an **About** section (English): Web Browser 1.0.0, author DJPD66 - Piotr D.,
+  license GPL-3.0-or-later, and a note that NetGlide is based on Chromium (Chromium headless shell,
+  BSD-style licenses). It also includes:
   - **Zoom 50–200%** (`−` / `+` in steps of 10); applies `document.documentElement.style.zoom` to
     open Chromium tabs and scales the Reader text. The value is stored in `settings.json`.
   - **Site mode**: **Portable** (default — Android mobile User-Agent and mobile viewport, like Chrome

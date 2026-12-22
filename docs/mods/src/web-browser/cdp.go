@@ -397,7 +397,7 @@ func (b *browser) StartEngine(force bool, want string) error {
 	}
 	installed, _ := runtimeInstalled(b.app.dir)
 	if want == "chromium" && !installed {
-		return errors.New("Chromium engine is not installed yet")
+		return errors.New("NetGlide engine is not installed yet")
 	}
 	engine := "reader"
 	if want == "chromium" || (want == "" && installed) {
@@ -1106,7 +1106,7 @@ func (b *browser) launchChromium() error {
 			b.engine = "stopped"
 			b.tabs = nil
 			b.activeID = ""
-			b.lastError = "Chromium exited unexpectedly"
+			b.lastError = "NetGlide exited unexpectedly"
 		}
 		b.mu.Unlock()
 	}()
@@ -1561,7 +1561,7 @@ func (b *browser) activeChromiumTab() (*tab, error) {
 	}
 	b.mu.Unlock()
 	if engine != "chromium" {
-		return nil, errors.New("Chromium engine is not active")
+		return nil, errors.New("NetGlide engine is not active")
 	}
 	if t == nil {
 		return nil, errors.New("no active tab")
@@ -1908,7 +1908,7 @@ func (b *browser) watchChromiumMemory(cmd *exec.Cmd) {
 			if rss > chromiumHardRSS {
 				b.mu.Lock()
 				if b.cmd == cmd {
-					b.lastError = fmt.Sprintf("Chromium stopped: memory %d MiB exceeded limit %d MiB", rss>>20, chromiumHardRSS>>20)
+					b.lastError = fmt.Sprintf("NetGlide stopped: memory %d MiB exceeded limit %d MiB", rss>>20, chromiumHardRSS>>20)
 				}
 				b.mu.Unlock()
 				b.Kill()
