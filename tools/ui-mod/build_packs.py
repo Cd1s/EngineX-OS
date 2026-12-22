@@ -13352,6 +13352,7 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 		EntryBase.ListEntry {
 			text: "Glide Rate (BPM per bar)"
 			visible: root.scGlideToOriginal
+			readonly property bool scStopAtEnds: true
 			readonly property var ids: [0.5, 1, 2, 5]
 			values: ["0.5", "1", "2", "5"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scGlideRate))]
@@ -14652,6 +14653,7 @@ SMART_SYNC_MAIN = """
 	readonly property real scBpmRestoreZone: 0.005
 	function scUnsyncRestoreBpm(d) {
 		if (!scRestoreBpmOnUnsync || (scFourDeckRole !== "" && scFourDeckRole.indexOf(String(d)) < 0)) return
+		if (scGlideOn[d]) return // Glide to Original Tempo pressed this UnSync: it glides, no snap
 		const pLoaded = root.scTr("/Engine/Deck" + d + "/Track/SongLoaded"), pSync = root.scTr("/Engine/Deck" + d + "/SyncMode")
 		const pMaster = root.scTr("/Engine/Deck" + d + "/DeckIsMaster"), pSpeed = root.scTr("/Engine/Deck" + d + "/Speed")
 		if (!pLoaded || !pSync || !pMaster || !pSpeed || !pLoaded.state || pSync.string !== "Off" || pMaster.state) return
@@ -14670,9 +14672,13 @@ SMART_SYNC_MAIN = """
 	property real scGlideRate: 1
 	readonly property var scGlideRates: [0.5, 1, 2, 5]
 	readonly property real scGlideFaderMove: 0.001 // about 16 of the fader's 16384 codes: more than jitter
-	property var scGlideOn: ({}) // deck -> {soft, file, t0, last}; reassigned on start/stop so bindings follow
+	property var scGlideOn: ({}) // deck -> {soft, file, t0, last, off}; reassigned on start/stop so bindings follow
+	// Turned Off mid-glide: forget it, so turning it On again never resumes with a jump.
+	function scGlideSwitched() { if (!scGlideToOriginal && Object.keys(scGlideOn).length > 0) scGlideOn = ({}) }
+	onScGlideToOriginalChanged: scGlideSwitched()
+	readonly property real scGlideFallbackMs: 8000 // a track with no BPM (not analyzed) glides for a fixed time
 	function scGlideRemainingMs(curBpm, origBpm, rate) {
-		if (!(curBpm > 0) || !(origBpm > 0) || !(rate > 0)) return 8000
+		if (!(curBpm > 0) || !(origBpm > 0) || !(rate > 0)) return -1
 		return Math.abs(curBpm - origBpm) / rate * 240000 / curBpm
 	}
 	function scGlideStep(speed, remainingMs, dtMs) {
@@ -14684,15 +14690,17 @@ SMART_SYNC_MAIN = """
 		if (!scGlideToOriginal || !(d >= 1 && d <= 4) || (scFourDeckRole !== "" && scFourDeckRole.indexOf(String(d)) < 0)) return false
 		if (((scShadowEngineMask >> d) & 1) === 0 && root.scShadowVisible(d)) return false
 		const pLoaded = root.scTr("/Engine/Deck" + d + "/Track/SongLoaded"), pSpeed = root.scTr("/Engine/Deck" + d + "/Speed")
+		return !!pLoaded && !!pLoaded.state && !!pSpeed && !scGlideLeadsFollowers(d)
+	}
+	// Deck d is LEAD and another loaded deck is synced to it: its tempo would move them too.
+	function scGlideLeadsFollowers(d) {
 		const pMaster = root.scTr("/Engine/Deck" + d + "/DeckIsMaster")
-		if (!pLoaded || !pLoaded.state || !pSpeed) return false
-		if (pMaster && pMaster.state) {
-			for (let o = 1; o <= 4; o++) {
-				const pSync = o === d ? null : root.scTr("/Engine/Deck" + o + "/SyncMode"), pL = o === d ? null : root.scTr("/Engine/Deck" + o + "/Track/SongLoaded")
-				if (pSync && pSync.string !== "Off" && pL && pL.state) return false
-			}
+		if (!pMaster || !pMaster.state) return false
+		for (let o = 1; o <= 4; o++) {
+			const pSync = o === d ? null : root.scTr("/Engine/Deck" + o + "/SyncMode"), pL = o === d ? null : root.scTr("/Engine/Deck" + o + "/Track/SongLoaded")
+			if (pSync && pSync.string !== "Off" && pL && pL.state) return true
 		}
-		return true
+		return false
 	}
 	function scGlideStart(d, now) {
 		if (!scGlideCanStart(d)) return false
@@ -14700,7 +14708,7 @@ SMART_SYNC_MAIN = """
 		const pFile = root.scTr("/Engine/Deck" + d + "/Track/FileName")
 		if (pSync && pSync.string !== "Off") root.scPress("/Engine/Deck" + d + "/UnSync")
 		const on = Object.assign({}, scGlideOn)
-		on[d] = {soft: pSpeed.softValue, file: pFile && pFile.string ? pFile.string : "", t0: now, last: now}
+		on[d] = {soft: pSpeed.softValue, file: pFile && pFile.string ? pFile.string : "", t0: now, last: now, off: !(pSync && pSync.string !== "Off"), fb: -1}
 		scGlideOn = on
 		return true
 	}
@@ -14716,17 +14724,29 @@ SMART_SYNC_MAIN = """
 		if (!g) return false
 		const pLoaded = root.scTr("/Engine/Deck" + d + "/Track/SongLoaded"), pSpeed = root.scTr("/Engine/Deck" + d + "/Speed")
 		const pSync = root.scTr("/Engine/Deck" + d + "/SyncMode"), pFile = root.scTr("/Engine/Deck" + d + "/Track/FileName")
+		const pLoading = root.scTr("/Engine/Deck" + d + "/Track/SongLoading")
 		const synced = !!pSync && pSync.string !== "Off"
-		if (!scGlideToOriginal || !pLoaded || !pLoaded.state || !pSpeed || (pFile && pFile.string ? pFile.string : "") !== g.file
-				|| Math.abs(pSpeed.softValue - g.soft) > scGlideFaderMove || (synced && now - g.t0 >= 500)) {
+		// Sync on again once it went off is the DJ's; one that never went off (the UnSync press is queued,
+		// scPressTimer) is waited for up to 2 s.
+		if (!scGlideToOriginal || !pLoaded || !pLoaded.state || !pSpeed || (pLoading && pLoading.state)
+				|| (pFile && pFile.string ? pFile.string : "") !== g.file
+				|| Math.abs(pSpeed.softValue - g.soft) > scGlideFaderMove || (synced && (g.off || now - g.t0 >= 2000))
+				|| scGlideLeadsFollowers(d)) {
 			scGlideCancel(d)
 			return false
 		}
-		const dt = Math.max(0, now - g.last)
+		const dt = Math.min(250, Math.max(0, now - g.last)) // a stalled Timer never turns into a jump
 		g.last = now
-		if (synced) return true // the UnSync press is still on its way: never fight Sync
+		if (synced) return true
+		g.off = true
 		const pCur = root.scTr("/Engine/Deck" + d + "/CurrentBPM"), pOrig = root.scTr("/Engine/Deck" + d + "/OriginalBPM")
-		const next = scGlideStep(pSpeed.value, scGlideRemainingMs(pCur ? pCur.unnormalized : 0, pOrig ? pOrig.unnormalized : 0, scGlideRate), dt)
+		let remaining = scGlideRemainingMs(pCur ? pCur.unnormalized : 0, pOrig ? pOrig.unnormalized : 0, scGlideRate)
+		if (remaining < 0) { // no BPM: one fixed total from the first step, so it still ends
+			if (g.fb < 0) g.fb = scGlideFallbackMs
+			remaining = g.fb
+			g.fb = Math.max(0, g.fb - dt)
+		}
+		const next = scGlideStep(pSpeed.value, remaining, dt)
 		pSpeed.value = next
 		if (next !== 0.5) return true
 		scGlideCancel(d)

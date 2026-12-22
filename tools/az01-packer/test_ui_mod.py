@@ -20411,6 +20411,7 @@ class RestoreBpmOnUnsyncTest(unittest.TestCase):
         return "var scBpmRestoreZone = " + (zone.group(1) if zone else "undefined") + ";\n" + r"""
 const assert = require('node:assert/strict');
 var scRestoreBpmOnUnsync = true, scShadowEngineMask = 0, scFourDeckRole = '', scBpmRestorePending = {}, armed = 0, writes = [];
+var scGlideOn = {}; // root property of Glide to Original Tempo: no glide running
 const decks = {};
 // speed: Engine's effective rate (rewritten by Sync); fader: the physical control (the translator's softValue).
 function deck(d, o) { decks[d] = Object.assign({loaded: true, sync: 'Off', master: false, speed: 0.5, fader: 0.5, range: '8'}, o); }
@@ -21007,7 +21008,8 @@ class GlideToOriginalTest(unittest.TestCase):
     engaging again stops it where it is."""
 
     FUNCS = ("function scGlideRemainingMs(", "function scGlideStep(", "function scGlideActive(", "function scGlideCanStart(",
-             "function scGlideStart(", "function scGlideCancel(", "function scGlideTick(")
+             "function scGlideStart(", "function scGlideCancel(", "function scGlideTick(", "function scGlideLeadsFollowers(",
+             "function scGlideSwitched(", "function scUnsyncRestoreBpm(")
 
     def _harness(self):
         src = bp.SMART_SYNC_MAIN
@@ -21016,11 +21018,14 @@ class GlideToOriginalTest(unittest.TestCase):
         funcs = "\n".join(RestoreBpmOnUnsyncTest._block(src, f)[0] for f in self.FUNCS)
         move = re.search(r"readonly property real scGlideFaderMove: ([0-9.e-]+)", src)
         self.assertIsNotNone(move)
-        return "var scGlideFaderMove = " + move.group(1) + ";\n" + r"""
+        zone = re.search(r"readonly property real scBpmRestoreZone: ([0-9.]+)", src).group(1)
+        fallback = re.search(r"readonly property real scGlideFallbackMs: ([0-9.]+)", src)
+        return ("var scGlideFaderMove = " + move.group(1) + ", scBpmRestoreZone = " + zone + ", scRestoreBpmOnUnsync = false, scGlideFallbackMs = "
+                + (fallback.group(1) if fallback else "undefined") + ";\n") + r"""
 const assert = require('node:assert/strict');
 var scGlideToOriginal = true, scGlideRate = 1, scGlideOn = {}, scFourDeckRole = '', scShadowEngineMask = 0, shadowVisible = {}, presses = [], writes = [];
 const decks = {};
-function deck(d, o) { decks[d] = Object.assign({loaded: true, sync: 'Off', master: false, speed: 0.5, fader: 0.5, file: 'a.mp3', cur: 128, orig: 124}, o); }
+function deck(d, o) { decks[d] = Object.assign({loaded: true, loading: false, sync: 'Off', master: false, speed: 0.5, fader: 0.5, file: 'a.mp3', cur: 128, orig: 124}, o); }
 const root = {
   scShadowVisible(d) { return !!shadowVisible[d]; },
   scPress(path) { presses.push(path); },
@@ -21029,6 +21034,7 @@ const root = {
     if (!s) return null;
     if (k === 'Track/SongLoaded') return {get state() { return s.loaded; }};
     if (k === 'Track/FileName') return {get string() { return s.file; }};
+    if (k === 'Track/SongLoading') return {get state() { return s.loading; }};
     if (k === 'SyncMode') return {get string() { return s.sync; }};
     if (k === 'DeckIsMaster') return {get state() { return s.master; }};
     if (k === 'CurrentBPM') return {get unnormalized() { return s.cur; }};
@@ -21084,8 +21090,8 @@ const root = {
 assert.equal(scGlideRemainingMs(128, 124, 1), 7500);     // 4 bars at 128 BPM
 assert.equal(scGlideRemainingMs(128, 124, 0.5), 15000);  // 8 bars
 assert.equal(scGlideRemainingMs(120, 132, 2), 12000);    // 6 bars at 120 BPM, below the original
-assert.equal(scGlideRemainingMs(0, 124, 1), 8000);       // not analyzed: a fixed fallback, never NaN
-assert.equal(scGlideRemainingMs(128, 0, 1), 8000);
+assert.equal(scGlideRemainingMs(0, 124, 1), -1);         // not analyzed: unknown, never NaN
+assert.equal(scGlideRemainingMs(128, 0, 1), -1);
 let s = 0.56, last = s;
 for (let i = 0; i < 19; i++) { s = scGlideStep(s, 1000 - i * 50, 50); assert.ok(s < last && s > 0.5); last = s; }
 assert.equal(scGlideStep(s, 50, 50), 0.5);               // the last step lands exactly on 0 %
@@ -21135,10 +21141,55 @@ go(); decks[1].file = 'b.mp3'; const w = writes.length; assert.equal(scGlideTick
 go(); decks[1].loaded = false; assert.equal(scGlideTick(1, 100), false, 'unloaded');
 go(); decks[1].sync = 'TempoSync'; assert.equal(scGlideTick(1, 600), false, 'Sync engaged again after 500 ms');
 go(); scGlideToOriginal = false; assert.equal(scGlideTick(1, 100), false, 'switch turned Off'); scGlideToOriginal = true;
+go(); decks[1].loading = true; assert.equal(scGlideTick(1, 100), false, 'same file loaded again');
+go(); decks[1].master = true; deck(2, {sync: 'TempoSync'}); assert.equal(scGlideTick(1, 100), false, 'a deck synced to it mid-glide'); deck(2, {});
 """)
 
 
     SPEED = "Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/SpeedInfo.qml"
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for the glide logic")
+    def test_unanalyzed_track_still_ends_in_a_fixed_time(self):
+        self.run_node(r"""
+deck(1, {speed: 0.6, cur: 0, orig: 0}); scGlideStart(1, 0);
+let now = 50, ticks = 0;
+while (scGlideTick(1, now)) { now += 50; ticks++; assert.ok(ticks < 400, 'never ends'); }
+assert.equal(decks[1].speed, 0.5); assert.ok(now <= 8100, 'ends after about 8 s: ' + now);
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for the glide logic")
+    def test_switch_off_forgets_the_glide_and_a_late_tick_never_jumps(self):
+        self.assertIn("onScGlideToOriginalChanged: scGlideSwitched()", bp.SMART_SYNC_MAIN)
+        self.run_node(r"""
+deck(1, {speed: 0.6}); scGlideStart(1, 0); scGlideToOriginal = false; scGlideSwitched();
+assert.equal(scGlideActive(1), false); scGlideToOriginal = true;
+deck(1, {speed: 0.6}); scGlideStart(1, 0); scGlideTick(1, 50); const a = decks[1].speed;
+scGlideTick(1, 600000); assert.ok(decks[1].speed > 0.5 && a - decks[1].speed < 0.02, 'a stalled Timer does not jump: ' + decks[1].speed);
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for the glide logic")
+    def test_restore_bpm_on_sync_off_leaves_a_gliding_deck_alone(self):
+        self.run_node(r"""
+scRestoreBpmOnUnsync = true; deck(1, {speed: 0.6, sync: 'TempoSync'}); scGlideStart(1, 0);
+decks[1].sync = 'Off'; scUnsyncRestoreBpm(1); assert.deepEqual(writes, [], 'no #289 snap while gliding');
+scGlideCancel(1); scUnsyncRestoreBpm(1); assert.deepEqual(writes, ['1:0.5'], '#289 unchanged otherwise');
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for the glide logic")
+    def test_a_slow_unsync_is_waited_for_and_sync_again_stops_it(self):
+        self.run_node(r"""
+deck(1, {speed: 0.6, sync: 'TempoSync'}); scGlideStart(1, 0);
+assert.equal(scGlideTick(1, 900), true, 'UnSync still on its way after 900 ms');
+assert.equal(scGlideTick(1, 2100), false, 'Sync never went off: give up'); assert.deepEqual(writes, []);
+deck(1, {speed: 0.6, sync: 'TempoSync'}); scGlideStart(1, 0); decks[1].sync = 'Off';
+assert.equal(scGlideTick(1, 100), true); decks[1].sync = 'TempoSync';
+assert.equal(scGlideTick(1, 150), false, 'Sync pressed again after it went off');
+""")
+
+    def test_glide_rate_row_stops_at_its_ends(self):
+        entries = bp.PLAYBACK_ENTRIES
+        row = entries[entries.index('text: "Glide Rate (BPM per bar)"'):]
+        self.assertIn("scStopAtEnds: true", row[:row.index("onSelected")])
 
     def _speed_new(self):
         old_root = bp.ROOT
@@ -30764,6 +30815,7 @@ for (const [width, narrow] of [[679, true], [752, true], [1003, true], [976, fal
         "FX Select Popup": ["Manual", 1.5, 3, 5, 8],
         "FX Knob Sensitivity": ["Slowest", "Slow", "Normal", "Fast", "Fastest"],
         "Fine Tempo Range": [1, 2, 4, 6, 8],
+        "Glide Rate (BPM per bar)": [0.5, 1, 2, 5],
         "Track Gain on Load": ["Off", -6, -3, 0],
         "Sync Guard Tolerance": ["Off", 10, 15, 20],
         "Jog Max Bend": [100, 150, 200],
