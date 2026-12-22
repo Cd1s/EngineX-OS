@@ -106,6 +106,7 @@ type ActionRequest struct {
 	ClearOnExit   bool    `json:"clearOnExit,omitempty"`
 	SavePasswords bool    `json:"savePasswords,omitempty"`
 	SearchEngine  string  `json:"searchEngine,omitempty"`
+	Engine        string  `json:"engine,omitempty"`
 	X             float64 `json:"x,omitempty"`
 	Y             float64 `json:"y,omitempty"`
 }

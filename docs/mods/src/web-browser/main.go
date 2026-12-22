@@ -219,7 +219,7 @@ func (a *app) handleAction(w http.ResponseWriter, r *http.Request) {
 func (a *app) action(req *ActionRequest) error {
 	switch req.Action {
 	case "start":
-		return a.browser.Start(false)
+		return a.browser.StartEngine(false, req.Engine)
 	case "kill", "stop":
 		a.browser.Kill()
 		if a.clearOnExitEnabled() {

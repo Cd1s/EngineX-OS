@@ -1047,3 +1047,24 @@ func TestSelectionActionsSmoke(t *testing.T) {
 		t.Fatalf("paste without chromium should fail: %d", code)
 	}
 }
+
+func TestStartEngineChoices(t *testing.T) {
+	dir := t.TempDir()
+	a, err := newApp(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.browser.StartEngine(false, "bogus"); err == nil {
+		t.Fatal("unknown engine accepted")
+	}
+	if err := a.browser.StartEngine(false, "chromium"); err == nil {
+		t.Fatal("chromium started without runtime")
+	}
+	if err := a.browser.StartEngine(false, "reader"); err != nil {
+		t.Fatalf("reader start failed: %v", err)
+	}
+	if got := a.browser.EngineName(); got != "reader" {
+		t.Fatalf("engine=%q", got)
+	}
+	a.browser.Kill()
+}

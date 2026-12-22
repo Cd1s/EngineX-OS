@@ -11,6 +11,10 @@ Sampler Volume stepper intact and adding the Browser tile beside it. It does **n
 ## What it does
 
 - Opens a full-screen browser overlay without stopping Engine or its audio threads.
+- Tap the **Browser** tile when stopped to choose the engine: **Reader** (instant, no download) or
+  **Chromium** (downloads the engine on first use, then opens full modern web pages). Inside the
+  browser's tab bar a **Use Chromium / Use Reader** button switches engines at any time; switching is
+  a safe hibernation (tabs are kept in the session).
 - Supports **1 to 2 tabs** (hard limit 2; a third tab is refused by the helper and the `+` button hides).
 - Address bar, Back, Forward, Reload, bookmarks, persistent session across reboots and power loss
   (`/data/enginex/mods-state/web-browser/session.json` and `bookmarks.json`).

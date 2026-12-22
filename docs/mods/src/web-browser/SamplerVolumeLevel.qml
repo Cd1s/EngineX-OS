@@ -27,6 +27,8 @@ Item {
     property string errorMessage: ""
     property string homePage: "https://www.google.com/"
     property bool downloadsOpen: false
+    property bool engineMenuOpen: false
+    property bool pendingChromium: false
     property var downloadItems: []
     property string downloadCurrent: ""
     property string downloadParent: ""
@@ -115,7 +117,32 @@ Item {
         } else if (root.selectionMenuOpen) {
             root.closeSelectionMenu()
         }
+        if (root.pendingChromium) {
+            var installing = !!(v.install && v.install.installing)
+            if (v.runtimeInstalled && !installing) {
+                root.pendingChromium = false
+                root.startEngine("chromium")
+            } else if (!installing && v.install && v.install.error) {
+                root.pendingChromium = false
+            }
+        }
         syncActiveTab(v)
+    }
+
+    function syncActiveTab(v) {
+        if (!v || !v.tabs || v.tabs.length === 0) return
+        var active = null
+        for (var i = 0; i < v.tabs.length; i++) {
+            if (v.tabs[i].id === v.activeTab) active = v.tabs[i]
+        }
+        if (!active) active = v.tabs[0]
+        if (active && addressBar && !addressBar.activeFocus) {
+            var u = active.url || ""
+            if (u.length > 0 && root.addressText !== u) {
+                root.addressText = u
+                if (addressBar.text !== u) addressBar.text = u
+            }
+        }
     }
 
     function pollStatus() {
@@ -147,13 +174,40 @@ Item {
             return
         }
         var running = !!(root.state && root.state.running)
-        var minimized = !!(root.state && root.state.minimized)
-        var act = (running && minimized) ? "show" : (running ? "show" : "start")
-        busy = true
-        sendAction(act, null, function(v, err) {
-            busy = false
+        if (running) {
+            busy = true
+            sendAction("show", null, function(v, err) {
+                busy = false
+                browserPopup.open()
+                refreshActive()
+            })
+            return
+        }
+        root.engineMenuOpen = !root.engineMenuOpen
+        root.pollStatus()
+    }
+
+    function chooseEngine(name) {
+        root.engineMenuOpen = false
+        if (name === "chromium" && root.state && root.state.runtimeInstalled === false) {
+            root.pendingChromium = true
+            root.sendAction("install_runtime", null, function(v, err) {
+                if (err) root.pendingChromium = false
+            })
+            return
+        }
+        root.startEngine(name)
+    }
+
+    function startEngine(name) {
+        root.busy = true
+        root.engineMenuOpen = false
+        root.sendAction("start", { engine: name }, function(v, err) {
+            root.busy = false
+            if (err) return
+            root.pendingChromium = false
             browserPopup.open()
-            refreshActive()
+            root.refreshActive()
         })
     }
 
@@ -689,6 +743,7 @@ Item {
                 anchors.centerIn: parent
                 spacing: 6
                 width: parent.width - 20
+                visible: !root.engineMenuOpen
 
                 Text {
                     width: parent.width
@@ -713,7 +768,48 @@ Item {
             MouseArea {
                 id: browserTap
                 anchors.fill: parent
+                visible: !root.engineMenuOpen
                 onClicked: root.openBrowser()
+            }
+
+            Rectangle {
+                objectName: "ControlCenter_BrowserEngineMenu"
+                anchors.fill: parent
+                visible: root.engineMenuOpen
+                radius: 14
+                color: "#0b1118"
+                border.color: "#00c3e3"
+                border.width: 2
+                Column {
+                    anchors.fill: parent
+                    anchors.margins: 6
+                    spacing: 4
+                    Rectangle {
+                        width: parent.width
+                        height: 34
+                        radius: 6
+                        color: engineReaderTap.pressed ? "#334155" : "#1e293b"
+                        Text { anchors.centerIn: parent; text: "Reader"; color: "#ffffff"; font.pixelSize: 14; font.bold: true }
+                        MouseArea { id: engineReaderTap; anchors.fill: parent; onClicked: root.chooseEngine("reader") }
+                    }
+                    Rectangle {
+                        width: parent.width
+                        height: 34
+                        radius: 6
+                        color: engineChromiumTap.pressed ? "#007a94" : "#00a6c7"
+                        Text {
+                            anchors.centerIn: parent
+                            width: parent.width - 12
+                            horizontalAlignment: Text.AlignHCenter
+                            elide: Text.ElideRight
+                            text: (root.state && root.state.runtimeInstalled) ? "Chromium" : "Chromium (install)"
+                            color: "#0b1118"
+                            font.pixelSize: 14
+                            font.bold: true
+                        }
+                        MouseArea { id: engineChromiumTap; anchors.fill: parent; onClicked: root.chooseEngine("chromium") }
+                    }
+                }
             }
         }
     }
@@ -1050,6 +1146,30 @@ Item {
                             anchors.fill: parent
                             enabled: !(root.state && root.state.install && root.state.install.installing)
                             onClicked: root.sendAction("install_runtime")
+                        }
+                    }
+
+                    Rectangle {
+                        visible: !!(root.state && root.state.running)
+                        width: 126; height: 32; anchors.verticalCenter: parent.verticalCenter; radius: 6
+                        color: switchEngArea.pressed ? "#22506a" : "#122133"
+                        border.color: "#22364a"
+                        Text {
+                            anchors.centerIn: parent
+                            width: parent.width - 8
+                            horizontalAlignment: Text.AlignHCenter
+                            elide: Text.ElideRight
+                            text: (root.state && root.state.engine === "chromium") ? "Use Reader" : "Use Chromium"
+                            color: "#ffffff"
+                            font.pixelSize: 11
+                        }
+                        MouseArea {
+                            id: switchEngArea
+                            anchors.fill: parent
+                            onClicked: {
+                                if (root.state && root.state.engine === "chromium") root.startEngine("reader")
+                                else root.chooseEngine("chromium")
+                            }
                         }
                     }
 

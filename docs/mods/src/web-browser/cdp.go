@@ -334,6 +334,12 @@ func newBrowser(a *app) *browser {
 	return &browser{app: a, engine: "stopped", cdpPort: cdpPortDefault}
 }
 
+func (b *browser) EngineName() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.engine
+}
+
 func (b *browser) tabsInfoLocked() []TabInfo {
 	out := make([]TabInfo, 0, len(b.tabs))
 	for _, t := range b.tabs {
@@ -382,20 +388,33 @@ func (a *app) setSession(tabs []StoredTab, active int) {
 }
 
 func (b *browser) Start(force bool) error {
+	return b.StartEngine(force, "")
+}
+
+func (b *browser) StartEngine(force bool, want string) error {
+	if want != "" && want != "reader" && want != "chromium" {
+		return fmt.Errorf("unknown engine %q", want)
+	}
+	installed, _ := runtimeInstalled(b.app.dir)
+	if want == "chromium" && !installed {
+		return errors.New("Chromium engine is not installed yet")
+	}
+	engine := "reader"
+	if want == "chromium" || (want == "" && installed) {
+		engine = "chromium"
+	}
 	b.mu.Lock()
 	if b.running && !force {
-		b.mu.Unlock()
-		return nil
+		if want == "" || want == b.engine {
+			b.mu.Unlock()
+			return nil
+		}
+		force = true
 	}
 	wasMinimized := b.minimized
 	b.mu.Unlock()
 	if force || wasMinimized {
 		b.Kill()
-	}
-	installed, _ := runtimeInstalled(b.app.dir)
-	engine := "reader"
-	if installed {
-		engine = "chromium"
 	}
 	b.mu.Lock()
 	b.engine = engine
