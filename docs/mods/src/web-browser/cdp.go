@@ -26,6 +26,9 @@ const (
 	cdpPortDefault = 17851
 	viewportWidth  = 1024
 	viewportHeight = 640
+	captureWidth   = 854
+	captureHeight  = 480
+	captureQuality = 55
 )
 
 // Injected before every page load: on YouTube request 480p ("medium") and
@@ -36,6 +39,7 @@ const pageGuardScript = `(() => {
   try {
     const host = (location.hostname || "").toLowerCase();
     if (host.indexOf("youtube.com") < 0 && host.indexOf("youtu.be") < 0) return;
+    const isYT = true;
     const cap = () => {
       try {
         const p = document.getElementById("movie_player");
@@ -45,10 +49,34 @@ const pageGuardScript = `(() => {
         if (v && typeof v.setPlaybackQuality === "function") v.setPlaybackQuality("medium");
       } catch (e) {}
     };
+    const preferH264 = () => {
+      try {
+        const ms = window.MediaSource;
+        if (ms && typeof ms.isTypeSupported === "function") {
+          const orig = ms.isTypeSupported.bind(ms);
+          const h264 = orig('video/mp4; codecs="avc1.42E01E"');
+          if (h264) {
+            ms.isTypeSupported = function(t) {
+              if (/vp0?8|vp0?9|vp9|av01|av1/i.test(String(t || ""))) return false;
+              return orig(t);
+            };
+            const proto = window.HTMLMediaElement && HTMLMediaElement.prototype;
+            if (proto && proto.canPlayType) {
+              const origCan = proto.canPlayType;
+              proto.canPlayType = function(t) {
+                if (/vp0?8|vp0?9|vp9|av01|av1/i.test(String(t || ""))) return "";
+                return origCan.call(this, t);
+              };
+            }
+          }
+        }
+      } catch (e) {}
+    };
+    preferH264();
     cap();
     const iv = setInterval(cap, 2500);
-    setTimeout(() => clearInterval(iv), 120000);
     document.addEventListener("yt-navigate-finish", cap);
+    document.addEventListener("yt-page-data-updated", cap);
     window.addEventListener("load", cap);
   } catch (e) {}
 })();`
@@ -331,7 +359,7 @@ func (b *browser) SetMinimized(v bool) {
 		_ = active.sendNoWait("Page.stopScreencast", nil)
 	} else if b.isChromium() {
 		_ = active.sendNoWait("Page.startScreencast", map[string]any{
-			"format": "jpeg", "quality": 65, "maxWidth": viewportWidth, "maxHeight": viewportHeight, "everyNthFrame": 1,
+			"format": "jpeg", "quality": captureQuality, "maxWidth": captureWidth, "maxHeight": captureHeight, "everyNthFrame": 1,
 		})
 	}
 }
@@ -402,20 +430,23 @@ func (b *browser) nextTabID() string {
 }
 
 func (b *browser) newChromiumTab(rawURL string, activate bool) error {
-	target, err := b.createTarget(rawURL)
+	target, err := b.createTarget("about:blank")
 	if err != nil {
 		return err
 	}
-	t := &tab{id: b.nextTabID(), targetID: target.ID, url: target.URL, title: rawURL, pending: map[int]chan cdpReply{}}
-	if t.url == "" {
-		t.url = rawURL
-	}
+	t := &tab{id: b.nextTabID(), targetID: target.ID, url: rawURL, title: rawURL, pending: map[int]chan cdpReply{}}
 	if err := t.connect(target.WebSocketDebuggerURL); err != nil {
 		return err
 	}
 	if err := t.enablePage(); err != nil {
 		t.close()
 		return err
+	}
+	if rawURL != "" && rawURL != "about:blank" {
+		if err := t.navigate(rawURL); err != nil {
+			t.close()
+			return err
+		}
 	}
 	b.mu.Lock()
 	b.tabs = append(b.tabs, t)
@@ -514,7 +545,7 @@ func (b *browser) activateChromiumActive() {
 	if !minimized {
 		_ = t.sendNoWait("Page.bringToFront", nil)
 		_ = t.sendNoWait("Page.startScreencast", map[string]any{
-			"format": "jpeg", "quality": 65, "maxWidth": viewportWidth, "maxHeight": viewportHeight, "everyNthFrame": 1,
+			"format": "jpeg", "quality": captureQuality, "maxWidth": captureWidth, "maxHeight": captureHeight, "everyNthFrame": 1,
 		})
 	}
 }
@@ -555,7 +586,7 @@ func (b *browser) Navigate(rawURL string) error {
 	t.mu.Unlock()
 	if !minimized {
 		_ = t.sendNoWait("Page.startScreencast", map[string]any{
-			"format": "jpeg", "quality": 65, "maxWidth": viewportWidth, "maxHeight": viewportHeight, "everyNthFrame": 1,
+			"format": "jpeg", "quality": captureQuality, "maxWidth": captureWidth, "maxHeight": captureHeight, "everyNthFrame": 1,
 		})
 	}
 	b.mu.Lock()

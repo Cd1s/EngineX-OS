@@ -274,7 +274,7 @@ Item {
 
     Timer {
         id: frameTimer
-        interval: 140
+        interval: 50
         repeat: true
         running: browserPopup.opened && root.state && root.state.engine === "chromium" && !root.state.minimized
         onTriggered: frameTick++

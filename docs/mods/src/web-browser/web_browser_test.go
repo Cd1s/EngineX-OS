@@ -513,8 +513,10 @@ func TestChromiumMemoryLimits(t *testing.T) {
 	}
 }
 
-func TestPageGuardRequestsYouTube480p(t *testing.T) {
-	if !strings.Contains(pageGuardScript, "youtube.com") || !strings.Contains(pageGuardScript, `"medium"`) {
-		t.Fatalf("page guard missing YouTube 480p cap: %s", pageGuardScript)
+func TestPageGuardRequestsYouTube480pAndH264(t *testing.T) {
+	for _, want := range []string{"youtube.com", `"medium"`, "MediaSource", "avc1", "vp9", "av01"} {
+		if !strings.Contains(pageGuardScript, want) {
+			t.Fatalf("page guard missing %q", want)
+		}
 	}
 }

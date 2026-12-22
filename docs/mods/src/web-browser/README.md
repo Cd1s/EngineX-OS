@@ -92,14 +92,18 @@ PRIME 4 Gen1 there is also no aux-input stage to repurpose — the existing aux 
 
 - **Reader mode cannot play video** (it renders a readable HTML subset only).
 - Chromium mode disables autoplay (`--autoplay-policy=document-user-activation-required`) so a
-  video never starts by itself, and injects a best-effort guard that asks YouTube to stay at
-  **480p (`medium`)**. Other portals have no portable quality API; the guard cannot force their
-  resolution.
-- Realistically, **480p video is not a good experience on PRIME 4 Gen1**: the offscreen headless
-  shell decodes in software (no hardware video path), frames are streamed as JPEG at a low refresh
-  rate, audio is muted, and the RK3288 is 32-bit with 2 GB shared with Engine. Use video only
-  occasionally; for reliable video watching use a phone/computer. The CPU3 pinning and memory
-  watchdog (420/548 MiB) keep a video page from starving the DJ mix or pushing the deck into OOM.
+  video never starts by itself, and injects a guard before page load that:
+  - asks YouTube to stay at **480p (`medium`)** (best effort; re-applied on navigation);
+  - prefers **H.264** like h264ify/enhanced-h264ify: when H.264 MSE is available it rejects
+    VP8/VP9/AV1 in `MediaSource.isTypeSupported` / `canPlayType`, so YouTube falls back to AVC
+    instead of software VP9/AV1.
+- Other portals have no portable quality API; the guard cannot force their resolution.
+- Captured frames are 854×480 JPEG quality 55 and polled at 20 fps (50 ms) instead of the earlier
+  1024×640/7 fps, which is much lighter for 480p/360p/240p/144p video and for the 2 GB RK3288.
+- Still, this is software decoding on a 32-bit Cortex-A17 with audio muted (the core audio hook is
+  not present). 240p/144p are the realistic smooth modes; 480p depends on the codec (H.264 much
+  better than VP9/AV1) and page load. CPU3 pinning and the RSS watchdog (420/548 MiB) keep a video
+  page from starving the DJ mix or pushing the deck into OOM.
 
 ## Install
 
