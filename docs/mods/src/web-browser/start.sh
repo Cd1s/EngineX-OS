@@ -31,11 +31,20 @@ case "${1:-serve}" in
             nohup "$bin" serve >"$state/helper.log" 2>&1 &
             echo "$!" >"$state/helper.pid"
         fi
-        "$bin" health || {
-            "$bin" stop || true
-            echo "ERROR: web-browser helper failed to start. Check $state/helper.log" >&2
-            exit 1
-        }
+        # The helper is launched in the background; on an ARMv7 deck binding
+        # the HTTP port can take a moment. Poll health instead of racing it.
+        i=0
+        while [ "$i" -lt 15 ]; do
+            if "$bin" health >/dev/null 2>&1; then
+                exit 0
+            fi
+            sleep 1
+            i=$((i + 1))
+        done
+        "$bin" stop || true
+        echo "ERROR: web-browser helper failed to start (15s timeout). Check $state/helper.log" >&2
+        cat "$state/helper.log" >&2 2>/dev/null || true
+        exit 1
         ;;
     stop|disable|uninstall)
         "$bin" stop
