@@ -3088,6 +3088,20 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
         self.assertNotIn('text: "Pro DJ Link Library"', bp.SERVICES_ENTRIES)
         self.assertNotIn('text: "Pro DJ Link Export to CDJ (Beta)"', bp.SERVICES_ENTRIES)
         self.assertIn('visible: !root.scOff("rb-bridge")', library)
+
+    def test_prime4_output_eq_opt_in_uses_stock_controller_and_switch(self):
+        # #511: JC11 uses Engine's existing Output EQ controller/view. The pack only
+        # supplies the missing capability at startup and keeps both stock entry points
+        # hideable through the normal hook feature switch.
+        self.assertIn('Config.device.name === "JC11"', bp.SERVICES_MAIN)
+        self.assertIn('Config.audio.hasOutputEQ = true', bp.SERVICES_MAIN)
+        self.assertIn('root.scOff("output-eq")', bp.SERVICES_MAIN)
+        patch_table = bp.edits(False)
+        prefs = dict(patch_table["Skins/Embedded/Views/ControlCenter/Tabs/Preferences/Entries/OutputEQ.qml"])
+        mixer = dict(patch_table["Skins/Embedded/Views/MixerMenu/Pages/OutputPage/Items/MixerMenuOutputEQEntry.qml"])
+        self.assertIn('active: view && !PlanckGUI.views.mixerMenu && !root.scOff("output-eq")', "\n".join(prefs.values()))
+        self.assertIn('active: view && !root.scOff("output-eq")', "\n".join(mixer.values()))
+
     def test_board_capabilities_jp07_vs_jc11_and_build_tag(self):
         # Task B: board-level capability gating must NOT depend on Config.device.isPlayer
         for expr in (

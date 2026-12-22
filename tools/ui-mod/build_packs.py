@@ -1639,6 +1639,15 @@ SERVICES_MAIN = """
                 const ssEn = Planck.getProperty("/GUI/SoundSwitchViewEnabled")
                 if (ssEn && ssEn.translator) ssEn.translator.state = true
             }
+
+            // #511: Engine 5.4.0 already contains the PRIME 4 Output EQ controller and
+            // view, but JC11's compiled capability gate leaves both stock entry points
+            // hidden. Keep this as a QML opt-in so hook-disable.conf can turn it back
+            // off without touching the audio hook or replacing Engine's DSP.
+            if (typeof Config !== "undefined" && Config && Config.device && Config.device.name === "JC11" &&
+                Config.audio && (!root.scOff || !root.scOff("output-eq"))) {
+                try { Config.audio.hasOutputEQ = true } catch (e) {}
+            }
         }
     }
 
@@ -18717,9 +18726,11 @@ def edits(dev: bool):
         ],
         prefs + "Entries/OutputEQ.qml": [
             ('        buttonText: "Open"\n', '        buttonText: root.scT("Open")\n'),
+            ("    active: view && !PlanckGUI.views.mixerMenu\n", '    active: view && !PlanckGUI.views.mixerMenu && !root.scOff("output-eq")\n'),
         ],
         v + "MixerMenu/Pages/OutputPage/Items/MixerMenuOutputEQEntry.qml": [
             ('        buttonText: "Open"\n', '        buttonText: root.scT("Open")\n'),
+            ("    active: view\n", '    active: view && !root.scOff("output-eq")\n'),
         ],
         v + "ControlCenter/Tabs/ControlCenter/Entries/Range/StringListTranslatorRangeSelector.qml": [
             ("    text: `Deck ${deckIndex}`\n", '    text: root.scT("Deck " + deckIndex)\n'),
