@@ -516,7 +516,23 @@ func copyFileForLink(src, dst string) error {
 // fixRuntimePermissions makes the extracted runtime traversable and readable by
 // the unprivileged Chromium user even when the helper ran with a restrictive
 // umask (e.g. 077 left directories at 0700 owned by root).
+func ensureTraversable(path string) {
+	for p := filepath.Clean(path); ; p = filepath.Dir(p) {
+		if st, err := os.Stat(p); err == nil && st.IsDir() {
+			mode := st.Mode().Perm()
+			if mode&0o011 != 0o011 {
+				_ = os.Chmod(p, mode|0o011)
+			}
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			break
+		}
+	}
+}
+
 func fixRuntimePermissions(dir string) {
+	ensureTraversable(dir)
 	_ = os.Chmod(dir, 0o711)
 	for _, d := range []string{runtimeDir(dir), runtimeRoot(dir)} {
 		_ = os.Chmod(d, 0o755)

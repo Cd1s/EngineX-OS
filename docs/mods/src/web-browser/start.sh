@@ -21,16 +21,19 @@ esac
 chmod 755 "$bin" 2>/dev/null || true
 [ -x "$bin" ] || { echo "Missing or non-executable helper: $PWD/$bin" >&2; exit 1; }
 bin=$PWD/$bin
-mkdir -p "$state"
+mkdir -p "$state" 2>/dev/null || true
+chmod 711 "$state" 2>/dev/null || true
+chmod a+x "$(dirname "$state")" 2>/dev/null || true
 case "${1:-serve}" in
     serve)
         exec "$bin" serve
         ;;
     start|enable|install)
-        if ! "$bin" health-once >/dev/null 2>&1; then
-            nohup "$bin" serve >"$state/helper.log" 2>&1 &
-            echo "$!" >"$state/helper.pid"
-        fi
+        # Always replace a previous helper so a Mod update runs the new binary
+        # (health-once alone would keep an older process alive).
+        "$bin" stop >/dev/null 2>&1 || true
+        nohup "$bin" serve >"$state/helper.log" 2>&1 &
+        echo "$!" >"$state/helper.pid"
         # The helper is launched in the background; on an ARMv7 deck binding
         # the HTTP port can take a moment. Poll health instead of racing it.
         i=0

@@ -1106,3 +1106,25 @@ func TestFixRuntimePermissionsAndBinaryPath(t *testing.T) {
 		t.Fatal("wrapper script accepted as Chromium binary")
 	}
 }
+
+func TestEnsureTraversableParents(t *testing.T) {
+	base := t.TempDir()
+	parent := filepath.Join(base, "mods-state")
+	dir := filepath.Join(parent, "web-browser")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fixRuntimePermissions(dir)
+	if st, err := os.Stat(parent); err != nil || st.Mode().Perm()&0o011 != 0o011 {
+		t.Fatalf("parent not traversable: %v %v", st.Mode().Perm(), err)
+	}
+	if st, err := os.Stat(dir); err != nil || st.Mode().Perm() != 0o711 {
+		t.Fatalf("dir mode=%v err=%v", st.Mode().Perm(), err)
+	}
+}
