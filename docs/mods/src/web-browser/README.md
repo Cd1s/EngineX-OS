@@ -98,10 +98,12 @@ PRIME 4 Gen1 there is also no aux-input stage to repurpose — the existing aux 
     VP8/VP9/AV1 in `MediaSource.isTypeSupported` / `canPlayType`, so YouTube falls back to AVC
     instead of software VP9/AV1.
 - Other portals have no portable quality API; the guard cannot force their resolution.
-- Captured frames are 854×480 JPEG quality 50. The QML frame timer is **adaptive**: it starts at
+- Chromium renders at 854×480 (matching a 480p viewport and capture), JPEG quality 45; QML scales
+  the image with `smooth: false` to cut scaling cost. The frame timer is **adaptive**: it starts at
   40 ms (~25 fps), speeds up to 33 ms (~30 fps) while fetch+decode stays fast, and slows down to as
   much as 120 ms when the image load is slow or errors — this keeps the UI cores (CPU1–2) from being
-  overloaded during a video while still giving smooth playback when the deck can afford it.
+  overloaded during a video while still giving smooth playback when the deck can afford it. On a
+  static page the helper simply returns the same last frame (no Chromium re-encode).
 - Still, this is software decoding on a 32-bit Cortex-A17 with audio muted (the core audio hook is
   not present). **240p is the default and the realistic smooth mode**, with 144p as an even lighter
   fallback; 480p/360p are not forced and depend on the site/codec. CPU3 pinning and the RSS watchdog

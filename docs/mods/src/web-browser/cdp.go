@@ -24,11 +24,11 @@ import (
 
 const (
 	cdpPortDefault = 17851
-	viewportWidth  = 1024
-	viewportHeight = 640
+	viewportWidth  = 854
+	viewportHeight = 480
 	captureWidth   = 854
 	captureHeight  = 480
-	captureQuality = 50
+	captureQuality = 45
 )
 
 // Injected before every page load: on YouTube request 240p ("small") and

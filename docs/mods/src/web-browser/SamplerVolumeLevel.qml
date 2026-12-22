@@ -789,6 +789,7 @@ Item {
                     anchors.fill: parent
                     visible: root.helperOnline && root.state && root.state.running && root.state.engine === "chromium"
                     fillMode: Image.Stretch
+                    smooth: false
                     asynchronous: true
                     cache: false
                     source: root.frameUrl
