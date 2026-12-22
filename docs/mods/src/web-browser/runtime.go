@@ -340,6 +340,7 @@ func findLoader(root string) string {
 
 func libraryPath(root string) string {
 	parts := []string{
+		filepath.Join(root, "usr/lib/chromium"),
 		filepath.Join(root, "usr/lib/arm-linux-gnueabihf"),
 		filepath.Join(root, "usr/lib/arm-linux-gnueabihf/pulseaudio"),
 		filepath.Join(root, "usr/lib/pulseaudio"),
@@ -365,8 +366,13 @@ func writeFontsConf(dir string) {
 	if err := os.MkdirAll(confDir, 0o755); err != nil {
 		return
 	}
+	for _, d := range []string{filepath.Join(runtimeDir(dir), "etc"), confDir} {
+		_ = os.Chmod(d, 0o755)
+	}
 	cacheDir := filepath.Join(dir, "cache", "fontconfig")
 	_ = os.MkdirAll(cacheDir, 0o755)
+	_ = os.Chmod(filepath.Join(dir, "cache"), 0o755)
+	_ = os.Chmod(cacheDir, 0o755)
 	conf := fmt.Sprintf(`<?xml version="1.0"?>
 <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
 <fontconfig>
@@ -374,7 +380,10 @@ func writeFontsConf(dir string) {
   <cachedir>%s</cachedir>
 </fontconfig>
 `, fontDir, cacheDir)
-	_ = os.WriteFile(filepath.Join(confDir, "fonts.conf"), []byte(conf), 0o644)
+	confPath := filepath.Join(confDir, "fonts.conf")
+	if err := os.WriteFile(confPath, []byte(conf), 0o644); err == nil {
+		_ = os.Chmod(confPath, 0o644)
+	}
 }
 
 func extractDeb(debPath, root string) error {

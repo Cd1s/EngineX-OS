@@ -726,6 +726,9 @@ func runServe() error {
 }
 
 func main() {
+	// Keep files/dirs created by the helper readable by the unprivileged
+	// Chromium user even when the Mod loader starts us with a tight umask.
+	syscall.Umask(0o022)
 	cmd := "serve"
 	if len(os.Args) > 1 {
 		cmd = os.Args[1]

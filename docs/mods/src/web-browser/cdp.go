@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -1047,10 +1048,14 @@ func (b *browser) launchChromium() error {
 	}
 	lp := libraryPath(root)
 	writeFontsConf(b.app.dir)
+	port := freeLocalPort()
+	b.mu.Lock()
+	b.cdpPort = port
+	b.mu.Unlock()
 	args := []string{
 		"--no-sandbox", "--disable-gpu", "--in-process-gpu", "--disable-dev-shm-usage",
 		"--remote-debugging-address=127.0.0.1",
-		"--remote-debugging-port=" + strconv.Itoa(b.cdpPort),
+		"--remote-debugging-port=" + strconv.Itoa(port),
 		"--remote-allow-origins=*",
 		"--user-data-dir=" + profile,
 		"--window-size=" + strconv.Itoa(viewportWidth) + "," + strconv.Itoa(viewportHeight),
@@ -1181,6 +1186,18 @@ func (b *browser) launchChromium() error {
 		return fmt.Errorf("NetGlide DevTools not ready: %w", lastErr)
 	}
 	return errors.New("NetGlide DevTools not ready")
+}
+
+func freeLocalPort() int {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return cdpPortDefault
+	}
+	defer ln.Close()
+	if addr, ok := ln.Addr().(*net.TCPAddr); ok && addr.Port > 0 {
+		return addr.Port
+	}
+	return cdpPortDefault
 }
 
 func preflightChildExec(dir string) error {
