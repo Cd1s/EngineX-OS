@@ -857,18 +857,21 @@ func (b *browser) Input(req *InputRequest) (bool, error) {
 	}
 	switch req.Kind {
 	case "tap":
-		_, _ = t.call("Input.dispatchMouseEvent", map[string]any{"type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1})
-		_, _ = t.call("Input.dispatchMouseEvent", map[string]any{"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1})
+		touch := map[string]any{"x": x, "y": y, "id": 1, "radiusX": 2.0, "radiusY": 2.0, "force": 1.0}
+		_, _ = t.call("Input.dispatchTouchEvent", map[string]any{"type": "touchStart", "touchPoints": []any{touch}})
+		_, _ = t.call("Input.dispatchTouchEvent", map[string]any{"type": "touchEnd", "touchPoints": []any{}})
 		time.Sleep(30 * time.Millisecond)
 		return t.focusedEditable(), nil
 	case "down":
-		_, _ = t.call("Input.dispatchMouseEvent", map[string]any{"type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1})
+		touch := map[string]any{"x": x, "y": y, "id": 1, "radiusX": 2.0, "radiusY": 2.0, "force": 1.0}
+		_, _ = t.call("Input.dispatchTouchEvent", map[string]any{"type": "touchStart", "touchPoints": []any{touch}})
 	case "up":
-		_, _ = t.call("Input.dispatchMouseEvent", map[string]any{"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1})
+		_, _ = t.call("Input.dispatchTouchEvent", map[string]any{"type": "touchEnd", "touchPoints": []any{}})
 		time.Sleep(30 * time.Millisecond)
 		return t.focusedEditable(), nil
 	case "move":
-		_, _ = t.call("Input.dispatchMouseEvent", map[string]any{"type": "mouseMoved", "x": x, "y": y, "button": "left", "buttons": 1})
+		touch := map[string]any{"x": x, "y": y, "id": 1, "radiusX": 2.0, "radiusY": 2.0, "force": 1.0}
+		_, _ = t.call("Input.dispatchTouchEvent", map[string]any{"type": "touchMove", "touchPoints": []any{touch}})
 	case "scroll":
 		_, _ = t.call("Input.dispatchMouseEvent", map[string]any{"type": "mouseWheel", "x": viewportWidth / 2, "y": viewportHeight / 2, "deltaX": 0, "deltaY": req.Dy})
 	case "text":
@@ -1078,6 +1081,9 @@ func (t *tab) enablePage() error {
 	_, _ = t.call("Runtime.enable", nil)
 	_, _ = t.call("Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": pageGuardScript})
 	_, _ = t.call("Runtime.evaluate", map[string]any{"expression": pageGuardScript})
+	// Real touch input (touchStart/touchMove/touchEnd) so dragging scrolls the
+	// page natively like Chrome on Android instead of selecting text.
+	_, _ = t.call("Emulation.setTouchEmulationEnabled", map[string]any{"enabled": true, "maxTouchPoints": 1})
 	if t.app != nil {
 		t.app.mu.Lock()
 		savePwd := t.app.settings.SavePasswords

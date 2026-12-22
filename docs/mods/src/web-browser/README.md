@@ -71,6 +71,10 @@ shell is the lightest current Chromium build suitable for an off-screen QML over
   `<input>`, `<textarea>`, `<select>` or contenteditable field in Chromium; the ⌨ button still toggles
   it manually and Hide closes it. Reader mode has no web form fields, so only the address field
   triggers auto-open there.
+- Touch input: the page area forwards the deck's touchscreen to Chromium as real CDP touch events
+  (`Input.dispatchTouchEvent`: touchStart/touchMove/touchEnd, touch emulation enabled), so a tap is a
+  click, dragging/swiping scrolls the page natively like Chrome on Android, and a focused form field
+  opens the on-screen keyboard. A mouse wheel also scrolls.
 
 ## Audio
 
