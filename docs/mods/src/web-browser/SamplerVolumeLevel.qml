@@ -25,6 +25,7 @@ Item {
     property bool keyboardVisible: false
     property string keyboardLayout: "lower"
     property string errorMessage: ""
+    property string homePage: "https://www.google.com/"
     property bool downloadsOpen: false
     property var downloadItems: []
     property string downloadCurrent: ""
@@ -324,6 +325,20 @@ Item {
         root.sendAction("clear_history", null, function() { root.loadHistory() })
     }
 
+    function goHome() {
+        root.settingsOpen = false
+        root.navigate(root.homePage)
+    }
+
+    function setZoom(z) {
+        var v = Math.max(50, Math.min(200, z))
+        root.sendAction("set_zoom", { zoom: v })
+    }
+
+    function setSiteMode(mode) {
+        root.sendAction("set_site_mode", { siteMode: mode })
+    }
+
     function runClearData() {
         root.sendAction("clear_browsing_data", {
             history: root.clearHistorySel,
@@ -573,6 +588,13 @@ Item {
 
                     Rectangle {
                         width: 38; height: 38; anchors.verticalCenter: parent.verticalCenter; radius: 6
+                        color: homeArea.pressed ? "#22506a" : "#1b2d42"
+                        Text { anchors.centerIn: parent; text: "⌂"; font.pixelSize: 22; color: "#ffffff" }
+                        MouseArea { id: homeArea; anchors.fill: parent; onClicked: root.goHome() }
+                    }
+
+                    Rectangle {
+                        width: 38; height: 38; anchors.verticalCenter: parent.verticalCenter; radius: 6
                         color: backArea.pressed ? "#22506a" : "#1b2d42"
                         Text { anchors.centerIn: parent; text: "‹"; font.pixelSize: 28; color: "#ffffff" }
                         MouseArea { id: backArea; anchors.fill: parent; onClicked: root.sendAction("back", null, function() { readerHtml = ""; root.refreshActive() }) }
@@ -724,7 +746,7 @@ Item {
                                         root.readerHtml = ""
                                         root.sendAction("close_tab", { tab: modelData.id }, function(v) {
                                             root.refreshActive()
-                                            if (v && (!v.tabs || v.tabs.length === 0)) root.sendAction("new_tab", { url: "https://duckduckgo.com/" }, function() { root.refreshActive() })
+                                            if (v && (!v.tabs || v.tabs.length === 0)) root.sendAction("new_tab", { url: root.homePage }, function() { root.refreshActive() })
                                         })
                                     }
                                 }
@@ -743,7 +765,7 @@ Item {
                             onClicked: {
                                 root.lastTabKey = ""
                                 root.readerHtml = ""
-                                root.sendAction("new_tab", { url: "https://duckduckgo.com/" }, function() { root.refreshActive() })
+                                root.sendAction("new_tab", { url: root.homePage }, function() { root.refreshActive() })
                             }
                         }
                     }
@@ -885,7 +907,7 @@ Item {
                         textFormat: Text.RichText
                         wrapMode: Text.Wrap
                         color: "#dfe9f5"
-                        font.pixelSize: 17
+                        font.pixelSize: Math.max(11, Math.round(17 * ((root.state && root.state.settings && root.state.settings.zoom) ? root.state.settings.zoom : 100) / 100))
                         lineHeight: 1.25
                         onLinkActivated: function(link) { root.navigate(link) }
                     }
@@ -977,6 +999,46 @@ Item {
                         }
                     }
 
+                    Row {
+                        spacing: 8
+                        Text { anchors.verticalCenter: parent.verticalCenter; text: "Zoom"; color: "#a9bdd4"; font.pixelSize: 13 }
+                        Rectangle {
+                            width: 34; height: 30; radius: 6
+                            color: zoomOutArea.pressed ? "#22506a" : "#1b2d42"
+                            Text { anchors.centerIn: parent; text: "−"; color: "#ffffff"; font.pixelSize: 18 }
+                            MouseArea { id: zoomOutArea; anchors.fill: parent; onClicked: root.setZoom(((root.state && root.state.settings && root.state.settings.zoom) ? root.state.settings.zoom : 100) - 10) }
+                        }
+                        Text { anchors.verticalCenter: parent.verticalCenter; width: 56; horizontalAlignment: Text.AlignHCenter; text: ((root.state && root.state.settings && root.state.settings.zoom) ? root.state.settings.zoom : 100) + "%"; color: "#ffffff"; font.pixelSize: 13 }
+                        Rectangle {
+                            width: 34; height: 30; radius: 6
+                            color: zoomInArea.pressed ? "#22506a" : "#1b2d42"
+                            Text { anchors.centerIn: parent; text: "+"; color: "#ffffff"; font.pixelSize: 18 }
+                            MouseArea { id: zoomInArea; anchors.fill: parent; onClicked: root.setZoom(((root.state && root.state.settings && root.state.settings.zoom) ? root.state.settings.zoom : 100) + 10) }
+                        }
+                        Text { anchors.verticalCenter: parent.verticalCenter; text: "Site:"; color: "#a9bdd4"; font.pixelSize: 13 }
+                        Rectangle {
+                            width: 92; height: 30; radius: 6
+                            color: (root.state && root.state.settings && root.state.settings.siteMode !== "desktop") ? "#0d5a78" : "#1b2d42"
+                            border.color: (root.state && root.state.settings && root.state.settings.siteMode !== "desktop") ? "#00c3e3" : "#22364a"
+                            Text { anchors.centerIn: parent; text: "Portable"; color: "#ffffff"; font.pixelSize: 12 }
+                            MouseArea { anchors.fill: parent; onClicked: root.setSiteMode("mobile") }
+                        }
+                        Rectangle {
+                            width: 86; height: 30; radius: 6
+                            color: (root.state && root.state.settings && root.state.settings.siteMode === "desktop") ? "#0d5a78" : "#1b2d42"
+                            border.color: (root.state && root.state.settings && root.state.settings.siteMode === "desktop") ? "#00c3e3" : "#22364a"
+                            Text { anchors.centerIn: parent; text: "PC"; color: "#ffffff"; font.pixelSize: 12 }
+                            MouseArea { anchors.fill: parent; onClicked: root.setSiteMode("desktop") }
+                        }
+                    }
+                    Text {
+                        width: parent.width
+                        elide: Text.ElideRight
+                        text: "Home page: " + root.homePage
+                        color: "#8fa6bf"
+                        font.pixelSize: 11
+                    }
+
                     Text {
                         width: parent.width
                         text: "Clear browsing data"
@@ -1055,7 +1117,7 @@ Item {
                     }
                     Flickable {
                         width: parent.width
-                        height: parent.height - 240
+                        height: parent.height - 330
                         contentWidth: width
                         contentHeight: histList.height
                         clip: true

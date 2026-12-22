@@ -21,9 +21,9 @@ const (
 	modID        = "web-browser"
 	defaultPort  = 17849
 	maxTabsLimit = 2
-	homeURL      = "https://duckduckgo.com/"
+	homeURL      = "https://www.google.com/"
 	readerHome   = "https://html.duckduckgo.com/html/?q="
-	searchURL    = "https://duckduckgo.com/?q="
+	searchURL    = "https://www.google.com/search?q="
 )
 
 func stateDir() string {
@@ -68,7 +68,7 @@ func newApp(dir string) (*app, error) {
 }
 
 func defaultSettings() Settings {
-	return Settings{Channel: 1, Volume: 70, Muted: false, MaxTabs: maxTabsLimit}
+	return Settings{Channel: 1, Volume: 70, Muted: false, MaxTabs: maxTabsLimit, SiteMode: "mobile", Zoom: 100}
 }
 
 func (a *app) settingsPath() string  { return filepath.Join(a.dir, "settings.json") }
@@ -86,6 +86,12 @@ func (a *app) load() {
 	}
 	if a.settings.MaxTabs < 1 || a.settings.MaxTabs > maxTabsLimit {
 		a.settings.MaxTabs = maxTabsLimit
+	}
+	if a.settings.SiteMode != "desktop" && a.settings.SiteMode != "mobile" {
+		a.settings.SiteMode = "mobile"
+	}
+	if a.settings.Zoom < 50 || a.settings.Zoom > 200 {
+		a.settings.Zoom = 100
 	}
 	if err := readJSON(a.bookmarksPath(), &a.bookmarks); err != nil {
 		a.bookmarks = nil
@@ -276,6 +282,26 @@ func (a *app) action(req *ActionRequest) error {
 		a.settings.MaxTabs = req.MaxTabs
 		a.mu.Unlock()
 		a.saveSettings()
+		return nil
+	case "set_site_mode":
+		if req.SiteMode != "mobile" && req.SiteMode != "desktop" {
+			return errors.New("siteMode must be mobile or desktop")
+		}
+		a.mu.Lock()
+		a.settings.SiteMode = req.SiteMode
+		a.mu.Unlock()
+		a.saveSettings()
+		a.browser.applySettingsToTabs()
+		return nil
+	case "set_zoom":
+		if req.Zoom < 50 || req.Zoom > 200 {
+			return errors.New("zoom must be 50..200")
+		}
+		a.mu.Lock()
+		a.settings.Zoom = req.Zoom
+		a.mu.Unlock()
+		a.saveSettings()
+		a.browser.applySettingsToTabs()
 		return nil
 	case "clear_history":
 		a.clearHistory()

@@ -10,6 +10,8 @@ type Settings struct {
 	Muted       bool   `json:"muted"`
 	MaxTabs     int    `json:"maxTabs"`
 	DownloadDir string `json:"downloadDir,omitempty"`
+	SiteMode    string `json:"siteMode"`
+	Zoom        int    `json:"zoom"`
 }
 
 type Bookmark struct {
@@ -66,20 +68,22 @@ type Status struct {
 }
 
 type ActionRequest struct {
-	Action  string `json:"action"`
-	URL     string `json:"url,omitempty"`
-	Title   string `json:"title,omitempty"`
-	TabID   string `json:"tab,omitempty"`
-	Channel int    `json:"channel,omitempty"`
-	Volume  int    `json:"volume,omitempty"`
-	Muted   bool   `json:"muted,omitempty"`
-	MaxTabs int    `json:"maxTabs,omitempty"`
-	Path    string `json:"path,omitempty"`
-	History bool   `json:"history,omitempty"`
-	Cookies bool   `json:"cookies,omitempty"`
-	Cache   bool   `json:"cache,omitempty"`
-	Session bool   `json:"session,omitempty"`
-	All     bool   `json:"all,omitempty"`
+	Action   string `json:"action"`
+	URL      string `json:"url,omitempty"`
+	Title    string `json:"title,omitempty"`
+	TabID    string `json:"tab,omitempty"`
+	Channel  int    `json:"channel,omitempty"`
+	Volume   int    `json:"volume,omitempty"`
+	Muted    bool   `json:"muted,omitempty"`
+	MaxTabs  int    `json:"maxTabs,omitempty"`
+	Path     string `json:"path,omitempty"`
+	SiteMode string `json:"siteMode,omitempty"`
+	Zoom     int    `json:"zoom,omitempty"`
+	History  bool   `json:"history,omitempty"`
+	Cookies  bool   `json:"cookies,omitempty"`
+	Cache    bool   `json:"cache,omitempty"`
+	Session  bool   `json:"session,omitempty"`
+	All      bool   `json:"all,omitempty"`
 }
 
 type HistoryEntry struct {

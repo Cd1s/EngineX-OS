@@ -24,7 +24,7 @@ func TestNormalizeInput(t *testing.T) {
 		{"example.com", "chromium", "https://example.com"},
 		{"http://127.0.0.1:9/x", "reader", "http://127.0.0.1:9/x"},
 		{"http://localhost:8080", "reader", "http://localhost:8080"},
-		{"cat videos", "chromium", "https://duckduckgo.com/?q=cat+videos"},
+		{"cat videos", "chromium", searchURL + "cat+videos"},
 		{"cat videos", "reader", "https://html.duckduckgo.com/html/?q=cat+videos"},
 	}
 	for _, c := range cases {
@@ -513,11 +513,14 @@ func TestChromiumMemoryLimits(t *testing.T) {
 	}
 }
 
-func TestPageGuardRequestsYouTube240pAndH264(t *testing.T) {
-	for _, want := range []string{"youtube.com", `"small"`, "MediaSource", "avc1", "vp9", "av01"} {
+func TestPageGuardLimitsYouTubeVimeoTwitchAndH264(t *testing.T) {
+	for _, want := range []string{"youtube.com", `"small"`, "vimeo.com", "240p", "dailymotion.com", "twitch.tv", "MediaSource", "avc1", "vp9", "av01"} {
 		if !strings.Contains(pageGuardScript, want) {
 			t.Fatalf("page guard missing %q", want)
 		}
+	}
+	if homeURL != "https://www.google.com/" {
+		t.Fatalf("homeURL=%q", homeURL)
 	}
 }
 
@@ -689,5 +692,50 @@ func TestClearBrowsingDataOptions(t *testing.T) {
 	}
 	if err := a.clearBrowsingData(&ActionRequest{}); err == nil {
 		t.Fatal("empty clear accepted")
+	}
+}
+
+func TestSiteModeAndZoomSettings(t *testing.T) {
+	dir := t.TempDir()
+	a, err := newApp(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(newServer(a).Handler)
+	defer srv.Close()
+	post := func(body string) (int, Status) {
+		resp, err := http.Post(srv.URL+"/action", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var st Status
+		_ = json.NewDecoder(resp.Body).Decode(&st)
+		return resp.StatusCode, st
+	}
+	if code, st := post(`{"action":"set_site_mode","siteMode":"desktop"}`); code != 200 || st.Settings.SiteMode != "desktop" {
+		t.Fatalf("set desktop: %d %+v", code, st.Settings)
+	}
+	if code, st := post(`{"action":"set_site_mode","siteMode":"mobile"}`); code != 200 || st.Settings.SiteMode != "mobile" {
+		t.Fatalf("set mobile: %d %+v", code, st.Settings)
+	}
+	if code, _ := post(`{"action":"set_site_mode","siteMode":"tablet"}`); code != http.StatusBadRequest {
+		t.Fatalf("invalid site mode accepted: %d", code)
+	}
+	if code, st := post(`{"action":"set_zoom","zoom":120}`); code != 200 || st.Settings.Zoom != 120 {
+		t.Fatalf("set zoom: %d %+v", code, st.Settings)
+	}
+	if code, _ := post(`{"action":"set_zoom","zoom":40}`); code != http.StatusBadRequest {
+		t.Fatalf("zoom 40 accepted: %d", code)
+	}
+	if code, _ := post(`{"action":"set_zoom","zoom":210}`); code != http.StatusBadRequest {
+		t.Fatalf("zoom 210 accepted: %d", code)
+	}
+	a2, err := newApp(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a2.settings.SiteMode != "mobile" || a2.settings.Zoom != 120 {
+		t.Fatalf("settings not persisted: %+v", a2.settings)
 	}
 }

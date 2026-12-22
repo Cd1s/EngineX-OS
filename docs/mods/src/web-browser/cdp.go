@@ -31,24 +31,17 @@ const (
 	captureQuality = 45
 )
 
-// Injected before every page load: on YouTube request 240p ("small") and
-// keep re-applying it when the player changes quality. Other sites have no
-// portable quality API; autoplay is disabled separately so video never starts
-// on its own.
+const mobileUA = "Mozilla/5.0 (Linux; Android 14; EngineX) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Mobile Safari/537.36"
+const desktopUA = "Mozilla/5.0 (X11; Linux armv7l) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36"
+
+// Injected before every page load: prefer H.264 on known video hosts, cap
+// YouTube at 240p ("small") and Vimeo/Dailymotion embeds at their low quality
+// (best effort; each site has a different API). Autoplay is disabled separately.
 const pageGuardScript = `(() => {
   try {
     const host = (location.hostname || "").toLowerCase();
-    if (host.indexOf("youtube.com") < 0 && host.indexOf("youtu.be") < 0) return;
-    const isYT = true;
-    const cap = () => {
-      try {
-        const p = document.getElementById("movie_player");
-        if (p && typeof p.setPlaybackQualityRange === "function") p.setPlaybackQualityRange("small", "small");
-        if (p && typeof p.setPlaybackQuality === "function") p.setPlaybackQuality("small");
-        const v = document.querySelector("video");
-        if (v && typeof v.setPlaybackQuality === "function") v.setPlaybackQuality("small");
-      } catch (e) {}
-    };
+    const videoHost = /(youtube\.com|youtu\.be|vimeo\.com|dailymotion\.com|twitch\.tv|facebook\.com|fb\.watch|instagram\.com|tiktok\.com|reddit\.com|twitter\.com|x\.com|wistia\.com)/;
+    if (!videoHost.test(host)) return;
     const preferH264 = () => {
       try {
         const ms = window.MediaSource;
@@ -72,9 +65,52 @@ const pageGuardScript = `(() => {
         }
       } catch (e) {}
     };
+    const cap = () => {
+      try {
+        if (host.indexOf("youtube.com") >= 0 || host.indexOf("youtu.be") >= 0) {
+          const p = document.getElementById("movie_player");
+          if (p && typeof p.setPlaybackQualityRange === "function") p.setPlaybackQualityRange("small", "small");
+          if (p && typeof p.setPlaybackQuality === "function") p.setPlaybackQuality("small");
+          const v = document.querySelector("video");
+          if (v && typeof v.setPlaybackQuality === "function") v.setPlaybackQuality("small");
+        } else if (host.indexOf("vimeo.com") >= 0) {
+          document.querySelectorAll('iframe[src*="player.vimeo.com"]').forEach((f) => {
+            try {
+              const u = new URL(f.src, location.href);
+              if (u.searchParams.get("quality") !== "240p") {
+                u.searchParams.set("quality", "240p");
+                f.src = u.toString();
+              }
+            } catch (e) {}
+          });
+          try { if (window.player && typeof window.player.setQuality === "function") window.player.setQuality("240p"); } catch (e) {}
+        } else if (host.indexOf("dailymotion.com") >= 0) {
+          document.querySelectorAll('iframe[src*="dailymotion.com/embed/video"]').forEach((f) => {
+            try {
+              const u = new URL(f.src, location.href);
+              if (u.searchParams.get("quality") !== "240") {
+                u.searchParams.set("quality", "240");
+                f.src = u.toString();
+              }
+            } catch (e) {}
+          });
+          try { if (window.player && typeof window.player.setQuality === "function") window.player.setQuality("240"); } catch (e) {}
+        } else if (host.indexOf("twitch.tv") >= 0) {
+          try { if (window.__twitchPlayer && typeof window.__twitchPlayer.setQuality === "function") window.__twitchPlayer.setQuality("360p30"); } catch (e) {}
+        } else if (host.indexOf("jwplayer") >= 0 || window.jwplayer) {
+          try {
+            if (window.jwplayer) {
+              const p = window.jwplayer();
+              const levels = p && typeof p.getQualityLevels === "function" ? p.getQualityLevels() : null;
+              if (levels && levels.length && typeof p.setCurrentQuality === "function") p.setCurrentQuality(0);
+            }
+          } catch (e) {}
+        }
+      } catch (e) {}
+    };
     preferH264();
     cap();
-    const iv = setInterval(cap, 2500);
+    setInterval(cap, 2500);
     document.addEventListener("yt-navigate-finish", cap);
     document.addEventListener("yt-page-data-updated", cap);
     window.addEventListener("load", cap);
@@ -858,6 +894,8 @@ func (b *browser) launchChromium() error {
 		"XDG_CONFIG_HOME=" + filepath.Join(profile, "config"),
 		"XDG_CACHE_HOME=" + cacheDir,
 		"TMPDIR=/tmp",
+		"SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt",
+		"SSL_CERT_DIR=/etc/ssl/certs",
 		"LD_LIBRARY_PATH=" + lp,
 		"FONTCONFIG_FILE=" + filepath.Join(runtimeDir(b.app.dir), "etc", "fonts", "fonts.conf"),
 	}
@@ -992,7 +1030,51 @@ func (t *tab) enablePage() error {
 	_, _ = t.call("Runtime.enable", nil)
 	_, _ = t.call("Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": pageGuardScript})
 	_, _ = t.call("Runtime.evaluate", map[string]any{"expression": pageGuardScript})
+	t.applySiteMode()
+	t.applyZoom()
 	return nil
+}
+
+func (t *tab) applySiteMode() {
+	if t.app == nil {
+		return
+	}
+	t.app.mu.Lock()
+	mode := t.app.settings.SiteMode
+	t.app.mu.Unlock()
+	mobile := mode != "desktop"
+	_, _ = t.call("Emulation.setDeviceMetricsOverride", map[string]any{
+		"width": viewportWidth, "height": viewportHeight, "deviceScaleFactor": 1, "mobile": mobile,
+	})
+	ua := desktopUA
+	if mobile {
+		ua = mobileUA
+	}
+	_, _ = t.call("Emulation.setUserAgentOverride", map[string]any{"userAgent": ua, "acceptLanguage": "en-US,en;q=0.9"})
+}
+
+func (t *tab) applyZoom() {
+	if t.app == nil {
+		return
+	}
+	t.app.mu.Lock()
+	zoom := t.app.settings.Zoom
+	t.app.mu.Unlock()
+	if zoom <= 0 {
+		zoom = 100
+	}
+	expr := fmt.Sprintf("(() => { try { document.documentElement.style.zoom = '%d%%'; } catch (e) {} })()", zoom)
+	_, _ = t.call("Runtime.evaluate", map[string]any{"expression": expr})
+}
+
+func (b *browser) applySettingsToTabs() {
+	b.mu.Lock()
+	tabs := append([]*tab(nil), b.tabs...)
+	b.mu.Unlock()
+	for _, t := range tabs {
+		t.applySiteMode()
+		t.applyZoom()
+	}
 }
 
 func (t *tab) call(method string, params any) (json.RawMessage, error) {
@@ -1136,9 +1218,11 @@ func (t *tab) readLoop() {
 					t.app.recordHistory(ev.Frame.URL, "")
 				}
 				go t.refreshTitle()
+				go t.applyZoom()
 			}
 		} else if msg.Method == "Page.loadEventFired" {
 			go t.refreshTitle()
+			go t.applyZoom()
 		}
 	}
 }

@@ -109,6 +109,30 @@ PRIME 4 Gen1 there is also no aux-input stage to repurpose — the existing aux 
   fallback; 480p/360p are not forced and depend on the site/codec. CPU3 pinning and the RSS watchdog
   (420/548 MiB) keep a video page from starving the DJ mix or pushing the deck into OOM.
 
+## Chrome-like controls, site mode and zoom
+
+- **Home** button (`⌂`) opens the start page **https://www.google.com/**; the address bar also uses
+  Google search. HTTPS is supported by Chromium; the helper passes `SSL_CERT_FILE` /
+  `SSL_CERT_DIR` pointing at the deck's `/etc/ssl/certs` so HTTPS sites verify normally.
+- **⋮ Settings** includes:
+  - **Zoom 50–200%** (`−` / `+` in steps of 10); applies `document.documentElement.style.zoom` to
+    open Chromium tabs and scales the Reader text. The value is stored in `settings.json`.
+  - **Site mode**: **Portable** (default — Android mobile User-Agent and mobile viewport, like Chrome
+    on Android) or **PC** (desktop User-Agent/layout). Switching applies immediately to open tabs via
+    CDP `Emulation.setDeviceMetricsOverride` + `setUserAgentOverride`.
+  - History, clear browsing data, current download folder (see below).
+- **Video quality limits (best effort; every site has its own API):**
+  - YouTube: forced toward **240p (`small`)** and H.264 over VP9/AV1.
+  - Vimeo: embedded players get `quality=240p` (URL parameter) and `player.setQuality('240p')` if present.
+  - Dailymotion: embedded players get `quality=240` and `player.setQuality('240')` if present.
+  - Twitch / JW Player: tries the low-quality API (`__twitchPlayer.setQuality('360p30')`,
+    `jwplayer().setCurrentQuality(0)`) when the site exposes it.
+  - Known video hosts (YouTube, Vimeo, Dailymotion, Twitch, Facebook, Instagram, TikTok, Reddit,
+    X/Twitter, Wistia) get an h264ify-style preference: VP8/VP9/AV1 are hidden when H.264 MSE is
+    available.
+  - Other sites have no portable quality API; autoplay is off, capture is 854×480 JPEG q45 and the
+    adaptive 25–30 fps timer plus CPU3/RAM watchdog keep a heavy page from hurting Engine.
+
 ## Browser settings: history and clearing data
 
 Tap **⋮** in the Browser header to open the Chrome-style settings panel:
