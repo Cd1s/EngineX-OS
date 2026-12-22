@@ -46,6 +46,9 @@ shell is the lightest current Chromium build suitable for an off-screen QML over
 - The Mod QML overlays the stock `SamplerVolumeLevel` entry (not `DayModeEnable`), so it is independent
   of `dual-os-switch`; both Mods can be enabled at the same time.
 - One tab is recommended on a 2 GB DDR3 PRIME 4 while Engine is playing; up to 4 tabs are allowed.
+- CPU isolation: `start.sh` pins the helper and its Chromium child to **CPU3** (background
+  core, `enginex-background.slice`); CPU0 is ALSA real-time audio and CPU1-2 are Engine UI/waveform,
+  so the browser is kept off the audio core. QML frame decoding still runs in the Engine UI process.
 - The helper listens only on `127.0.0.1:17849` and rejects non-loopback Host/Origin requests.
 - The Chromium runtime is extracted into Mod state and runs without root privileged sandbox flags;
   only open pages you trust. Audio from the page is muted by default until the core audio hook is

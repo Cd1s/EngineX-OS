@@ -1,6 +1,11 @@
 #!/bin/sh
 set -eu
 cd -- "$(dirname -- "$0")"
+# Keep the browser off the audio/UI cores: CPU0 is ALSA real-time audio,
+# CPU1-2 are Engine UI/waveform, CPU3 is the background core
+# (enginex-background.slice). The Mod loader resets the mask to 0-3 for
+# scripts, so narrow it here; the helper and Chromium inherit CPU3.
+taskset -pc 3 $$ >/dev/null 2>&1 || true
 state=${ENGINEX_MOD_STATE:-/data/enginex/mods-state}/web-browser
 machine=$(uname -m)
 case "$machine" in
