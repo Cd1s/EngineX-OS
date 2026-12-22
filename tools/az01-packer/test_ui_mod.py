@@ -30336,5 +30336,76 @@ console.log(JSON.stringify([flick.scBuilt, calls, built.children[0].scBuilt]));
         main = (REPO / "tools/ui-mod/build_packs.py").read_text()
         self.assertIn("base[rel] = lazy_engine_rows(base[rel], (a.qrc / rel).read_text(encoding=\"utf-8\"), page_id, rel)", main)
 
+
+class BroadcastMetadataTests(unittest.TestCase):
+    """#531: mixer audibility reads normalized .value (0..1), not .unnormalized."""
+
+    def _run_js(self, body):
+        functions = []
+        for name in ("scPlainTitle", "scDeckAudibleOnMaster", "scSyncBroadcastMeta"):
+            start = re.search(r"(?m)^\tfunction " + name + r"\([^\n]*\) \{", bp.SERVICES_MAIN)
+            self.assertIsNotNone(start, name)
+            line_end = bp.SERVICES_MAIN.index("\n", start.start())
+            if bp.SERVICES_MAIN[start.start():line_end].rstrip().endswith("}"):
+                end = line_end
+            else:
+                end = bp.SERVICES_MAIN.index("\n\t}", start.end()) + 3
+            functions.append(bp.SERVICES_MAIN[start.start():end])
+        setup = r"""
+const assert = require('assert');
+let now = 10000;
+Date.now = () => now;
+globalThis.root = globalThis;
+const engine = {};
+const posts = [];
+Object.assign(globalThis, {
+    scHasMixer: true,
+    scBroadcastOn: true,
+    scAutoTracklist: false,
+    scAudibleSince: {},
+    scReportedTracks: {},
+    scLastBroadcastTrack: '',
+    scDeckLocked() { return false; },
+    scShadowHeldBy() { return false; },
+    scTr(path) { return engine[path] || null; },
+});
+globalThis.XMLHttpRequest = class {
+    open(method, url) { this.method = method; this.url = url; }
+    send() { posts.push({ method: this.method, url: this.url }); }
+};
+"""
+        res = subprocess.run(["node", "-e", setup + "\n".join(functions) + "\n" + body], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_fader_up_posts_metadata_using_normalized_value(self):
+        self._run_js(r"""
+engine['/Engine/Deck1/PlayState'] = { state: true };
+engine['/Engine/Deck1/Track/SongName'] = { string: 'Brother New Love (Original Mix)' };
+engine['/Engine/Deck1/Track/ArtistName'] = { string: 'J03l' };
+engine['/Engine/Deck1/CurrentBPM'] = { unnormalized: 124.0 };
+engine['/Engine/Deck1/Track/CurrentKey'] = { string: '8A' };
+engine['/Engine/Deck1/Track/TrackUri'] = { string: '/tmp/track.mp3' };
+// On Engine QML translators (e.g. PRIME GO+ JP11S), .value is normalized 0..1 while .unnormalized is 0 (0 dB).
+engine['/Engine/Mixer/Channel1/Volume/Level'] = { value: 0.85, unnormalized: 0 };
+engine['/Engine/Mixer/Channel1/Crossfader/PostCrossfadeLevel'] = { value: 0.85, unnormalized: 0 };
+
+assert.equal(scDeckAudibleOnMaster(1), true, 'fader up on JP11S must be audible');
+scSyncBroadcastMeta();
+assert.equal(posts.length, 0, 'must debounce before 1500 ms');
+now += 1600;
+scSyncBroadcastMeta();
+assert.equal(posts.length, 1, 'must POST metadata after 1500 ms audible');
+assert.ok(posts[0].url.includes('/v1/enginex/broadcast/metadata?'), posts[0].url);
+assert.ok(posts[0].url.includes('artist=J03l'), posts[0].url);
+assert.ok(posts[0].url.includes('title=Brother%20New%20Love%20(Original%20Mix)'), posts[0].url);
+
+// Fader down or crossfader cut must suppress audibility.
+engine['/Engine/Mixer/Channel1/Volume/Level'] = { value: 0.02, unnormalized: 0 };
+assert.equal(scDeckAudibleOnMaster(1), false);
+engine['/Engine/Mixer/Channel1/Volume/Level'] = { value: 0.85, unnormalized: 0 };
+engine['/Engine/Mixer/Channel1/Crossfader/PostCrossfadeLevel'] = { value: 0.02, unnormalized: 0 };
+assert.equal(scDeckAudibleOnMaster(1), false);
+""")
+
 if __name__ == "__main__":
     unittest.main()

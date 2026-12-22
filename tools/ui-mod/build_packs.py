@@ -8940,9 +8940,9 @@ SERVICES_MAIN = """
 		if (!(play && play.state)) return false
 		if (!root.scHasMixer) return true
 		const vol = root.scTr("/Engine/Mixer/Channel" + d + "/Volume/Level")
-		if (vol && typeof vol.unnormalized === "number" && vol.unnormalized <= 0.05) return false
+		if (vol && typeof vol.value === "number" && vol.value <= 0.05) return false
 		const postXf = root.scTr("/Engine/Mixer/Channel" + d + "/Crossfader/PostCrossfadeLevel")
-		if (postXf && typeof postXf.unnormalized === "number" && postXf.unnormalized <= 0.05) return false
+		if (postXf && typeof postXf.value === "number" && postXf.value <= 0.05) return false
 		return true
 	}
 	function scSyncBroadcastMeta() {
