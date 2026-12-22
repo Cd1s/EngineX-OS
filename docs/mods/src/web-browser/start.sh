@@ -1,0 +1,37 @@
+#!/bin/sh
+set -eu
+cd -- "$(dirname -- "$0")"
+state=${ENGINEX_MOD_STATE:-/data/enginex/mods-state}/web-browser
+machine=$(uname -m)
+case "$machine" in
+    aarch64|arm64) bin=bin/enginex-mod-helper-arm64 ;;
+    armv7*|armv8l|armhf) bin=bin/enginex-mod-helper-armv7 ;;
+    *) echo "Unsupported CPU architecture ($machine)" >&2; exit 1 ;;
+esac
+chmod 755 "$bin" 2>/dev/null || true
+[ -x "$bin" ] || { echo "Missing or non-executable helper: $PWD/$bin" >&2; exit 1; }
+bin=$PWD/$bin
+mkdir -p "$state"
+case "${1:-serve}" in
+    serve)
+        exec "$bin" serve
+        ;;
+    start|enable|install)
+        if ! "$bin" health-once >/dev/null 2>&1; then
+            nohup "$bin" serve >"$state/helper.log" 2>&1 &
+            echo "$!" >"$state/helper.pid"
+        fi
+        "$bin" health || {
+            "$bin" stop || true
+            echo "ERROR: web-browser helper failed to start. Check $state/helper.log" >&2
+            exit 1
+        }
+        ;;
+    stop|disable|uninstall)
+        "$bin" stop
+        ;;
+    *)
+        echo 'Usage: start.sh [start|stop|serve]' >&2
+        exit 2
+        ;;
+esac

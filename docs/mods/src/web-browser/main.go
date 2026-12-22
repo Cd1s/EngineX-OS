@@ -1,0 +1,534 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+const (
+	modID       = "web-browser"
+	defaultPort = 17849
+	homeURL     = "https://duckduckgo.com/"
+	readerHome  = "https://html.duckduckgo.com/html/?q="
+	searchURL   = "https://duckduckgo.com/?q="
+)
+
+func stateDir() string {
+	if root := strings.TrimSpace(os.Getenv("ENGINEX_MOD_STATE")); root != "" {
+		return filepath.Join(root, modID)
+	}
+	return filepath.Join("/data/enginex/mods-state", modID)
+}
+
+func listenAddr() string {
+	if p := strings.TrimSpace(os.Getenv("ENGINEX_BROWSER_PORT")); p != "" {
+		if n, err := strconv.Atoi(p); err == nil && n > 0 && n < 65536 {
+			return "127.0.0.1:" + p
+		}
+	}
+	return fmt.Sprintf("127.0.0.1:%d", defaultPort)
+}
+
+type app struct {
+	mu        sync.Mutex
+	dir       string
+	settings  Settings
+	bookmarks []Bookmark
+	session   Session
+	browser   *browser
+}
+
+func newApp(dir string) (*app, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	a := &app{dir: dir}
+	a.settings = defaultSettings()
+	a.load()
+	a.browser = newBrowser(a)
+	return a, nil
+}
+
+func defaultSettings() Settings {
+	return Settings{Channel: 1, Volume: 70, Muted: false, MaxTabs: 4}
+}
+
+func (a *app) settingsPath() string  { return filepath.Join(a.dir, "settings.json") }
+func (a *app) bookmarksPath() string { return filepath.Join(a.dir, "bookmarks.json") }
+func (a *app) sessionPath() string   { return filepath.Join(a.dir, "session.json") }
+
+func (a *app) load() {
+	_ = readJSON(a.settingsPath(), &a.settings)
+	if a.settings.Channel < 1 || a.settings.Channel > 4 {
+		a.settings.Channel = 1
+	}
+	if a.settings.Volume < 0 || a.settings.Volume > 100 {
+		a.settings.Volume = 70
+	}
+	if a.settings.MaxTabs < 1 || a.settings.MaxTabs > 4 {
+		a.settings.MaxTabs = 4
+	}
+	if err := readJSON(a.bookmarksPath(), &a.bookmarks); err != nil {
+		a.bookmarks = nil
+	}
+	if err := readJSON(a.sessionPath(), &a.session); err != nil {
+		a.session = Session{}
+	}
+	if len(a.session.Tabs) > 4 {
+		a.session.Tabs = a.session.Tabs[:4]
+	}
+}
+
+func (a *app) saveSettings()  { _ = writeJSONFile(a.settingsPath(), a.settings) }
+func (a *app) saveBookmarks() { _ = writeJSONFile(a.bookmarksPath(), a.bookmarks) }
+func (a *app) saveSession() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_ = writeJSONFile(a.sessionPath(), a.session)
+}
+
+func readJSON(path string, v any) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, v)
+}
+
+func writeJSONFile(path string, v any) error {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func (a *app) status() Status {
+	a.mu.Lock()
+	st := Status{
+		Settings:  a.settings,
+		Bookmarks: append([]Bookmark(nil), a.bookmarks...),
+		StateDir:  a.dir,
+	}
+	a.mu.Unlock()
+	st.RuntimeInstalled, st.RuntimeVersion = runtimeInstalled(a.dir)
+	st.Install = currentInstallState(a.dir)
+	b := a.browser
+	b.mu.Lock()
+	st.Running = b.running
+	st.Engine = b.engine
+	st.Minimized = b.minimized
+	st.Error = b.lastError
+	st.Tabs = append([]TabInfo(nil), b.tabsInfoLocked()...)
+	st.ActiveTab = b.activeID
+	b.mu.Unlock()
+	if st.Engine == "" {
+		if st.Running {
+			st.Engine = "reader"
+		} else {
+			st.Engine = "stopped"
+		}
+	}
+	return st
+}
+
+func (a *app) handleAction(w http.ResponseWriter, r *http.Request) {
+	var req ActionRequest
+	if err := decodeJSON(r.Body, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := a.action(&req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, a.status())
+}
+
+func (a *app) action(req *ActionRequest) error {
+	switch req.Action {
+	case "start":
+		return a.browser.Start(false)
+	case "kill", "stop":
+		a.browser.Kill()
+		a.saveSession()
+		return nil
+	case "restart":
+		a.browser.Kill()
+		return a.browser.Start(true)
+	case "minimize":
+		a.browser.SetMinimized(true)
+		return nil
+	case "show":
+		a.browser.SetMinimized(false)
+		return nil
+	case "new_tab":
+		return a.browser.NewTab(normalizeInput(req.URL, a.browser.engine))
+	case "close_tab":
+		return a.browser.CloseTab(req.TabID)
+	case "activate_tab":
+		return a.browser.ActivateTab(req.TabID)
+	case "navigate":
+		return a.browser.Navigate(normalizeInput(req.URL, a.browser.engine))
+	case "back":
+		return a.browser.History(-1)
+	case "forward":
+		return a.browser.History(1)
+	case "reload":
+		return a.browser.Reload()
+	case "add_bookmark":
+		u := strings.TrimSpace(req.URL)
+		if u == "" {
+			return errors.New("url is required")
+		}
+		a.mu.Lock()
+		for i := range a.bookmarks {
+			if a.bookmarks[i].URL == u {
+				a.bookmarks[i].Title = firstNonEmpty(req.Title, a.bookmarks[i].Title)
+				a.mu.Unlock()
+				a.saveBookmarks()
+				return nil
+			}
+		}
+		a.bookmarks = append(a.bookmarks, Bookmark{Title: firstNonEmpty(req.Title, u), URL: u})
+		if len(a.bookmarks) > 64 {
+			a.bookmarks = a.bookmarks[len(a.bookmarks)-64:]
+		}
+		a.mu.Unlock()
+		a.saveBookmarks()
+		return nil
+	case "remove_bookmark":
+		u := strings.TrimSpace(req.URL)
+		a.mu.Lock()
+		out := a.bookmarks[:0]
+		for _, b := range a.bookmarks {
+			if b.URL != u {
+				out = append(out, b)
+			}
+		}
+		a.bookmarks = out
+		a.mu.Unlock()
+		a.saveBookmarks()
+		return nil
+	case "set_channel":
+		if req.Channel < 1 || req.Channel > 4 {
+			return errors.New("channel must be 1..4")
+		}
+		a.mu.Lock()
+		a.settings.Channel = req.Channel
+		a.mu.Unlock()
+		a.saveSettings()
+		return nil
+	case "set_volume":
+		if req.Volume < 0 || req.Volume > 100 {
+			return errors.New("volume must be 0..100")
+		}
+		a.mu.Lock()
+		a.settings.Volume = req.Volume
+		a.mu.Unlock()
+		a.saveSettings()
+		return nil
+	case "set_muted":
+		a.mu.Lock()
+		a.settings.Muted = req.Muted
+		a.mu.Unlock()
+		a.saveSettings()
+		return nil
+	case "set_max_tabs":
+		if req.MaxTabs < 1 || req.MaxTabs > 4 {
+			return errors.New("maxTabs must be 1..4")
+		}
+		a.mu.Lock()
+		a.settings.MaxTabs = req.MaxTabs
+		a.mu.Unlock()
+		a.saveSettings()
+		return nil
+	case "install_runtime":
+		startInstallRuntime(a)
+		return nil
+	default:
+		return fmt.Errorf("unknown action %q", req.Action)
+	}
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func normalizeInput(raw string, engine string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		if engine == "reader" {
+			return homeURL
+		}
+		return homeURL
+	}
+	if strings.HasPrefix(raw, "about:") {
+		return raw
+	}
+	if strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") {
+		return raw
+	}
+	if strings.Contains(raw, " ") || !strings.Contains(raw, ".") {
+		q := urlQueryEscape(raw)
+		if engine == "reader" {
+			return readerHome + q
+		}
+		return searchURL + q
+	}
+	if strings.HasPrefix(raw, "localhost") || strings.HasPrefix(raw, "127.") {
+		return "http://" + raw
+	}
+	return "https://" + raw
+}
+
+func (a *app) handleReader(w http.ResponseWriter, r *http.Request) {
+	tabID := r.URL.Query().Get("tab")
+	page, err := a.browser.Reader(tabID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
+}
+
+func (a *app) handleFrame(w http.ResponseWriter, r *http.Request) {
+	tabID := r.URL.Query().Get("tab")
+	frame := a.browser.Frame(tabID)
+	if len(frame) == 0 {
+		http.Error(w, "no frame", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "no-store, max-age=0")
+	w.Header().Set("Content-Length", strconv.Itoa(len(frame)))
+	_, _ = w.Write(frame)
+}
+
+func (a *app) handleInput(w http.ResponseWriter, r *http.Request) {
+	var req InputRequest
+	if err := decodeJSON(r.Body, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := a.browser.Input(&req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func decodeJSON(r io.Reader, v any) error {
+	data, err := io.ReadAll(io.LimitReader(r, 4<<20))
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, v)
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, code int, err error) {
+	writeJSON(w, code, map[string]string{"error": err.Error()})
+}
+
+func isLoopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func allowedRequest(r *http.Request) bool {
+	if !isLoopback(r.RemoteAddr) {
+		return false
+	}
+	if h := r.Host; h != "" {
+		host := h
+		if strings.HasPrefix(host, "[") {
+			if i := strings.Index(host, "]"); i > 0 {
+				host = host[1:i]
+			}
+		} else if i := strings.LastIndex(host, ":"); i > 0 {
+			host = host[:i]
+		}
+		if host != "127.0.0.1" && host != "localhost" && host != "::1" {
+			return false
+		}
+	}
+	if o := r.Header.Get("Origin"); o != "" {
+		if !strings.HasPrefix(o, "http://127.0.0.1") && !strings.HasPrefix(o, "http://localhost") {
+			return false
+		}
+	}
+	return true
+}
+
+func newServer(a *app) *http.Server {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method", http.StatusMethodNotAllowed)
+			return
+		}
+		_, _ = io.WriteString(w, "ok\n")
+	})
+	mux.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method", http.StatusMethodNotAllowed)
+			return
+		}
+		writeJSON(w, http.StatusOK, a.status())
+	})
+	mux.HandleFunc("/action", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method", http.StatusMethodNotAllowed)
+			return
+		}
+		a.handleAction(w, r)
+	})
+	mux.HandleFunc("/reader", a.handleReader)
+	mux.HandleFunc("/frame", a.handleFrame)
+	mux.HandleFunc("/input", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method", http.StatusMethodNotAllowed)
+			return
+		}
+		a.handleInput(w, r)
+	})
+	return &http.Server{
+		Addr: listenAddr(),
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !allowedRequest(r) {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			mux.ServeHTTP(w, r)
+		}),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+}
+
+func healthCheck() bool {
+	addr := listenAddr()
+	client := &http.Client{Timeout: 1500 * time.Millisecond}
+	req, err := http.NewRequest(http.MethodGet, "http://"+addr+"/health", nil)
+	if err != nil {
+		return false
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
+
+func pidPath(dir string) string { return filepath.Join(dir, "helper.pid") }
+
+func stopHelper(dir string) error {
+	data, err := os.ReadFile(pidPath(dir))
+	if err != nil {
+		return nil
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 1 {
+		_ = os.Remove(pidPath(dir))
+		return nil
+	}
+	_ = syscall.Kill(pid, syscall.SIGTERM)
+	for i := 0; i < 20; i++ {
+		if syscall.Kill(pid, 0) != nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+	_ = os.Remove(pidPath(dir))
+	return nil
+}
+
+func runServe() error {
+	dir := stateDir()
+	a, err := newApp(dir)
+	if err != nil {
+		return err
+	}
+	srv := newServer(a)
+	ln, err := net.Listen("tcp", srv.Addr)
+	if err != nil {
+		return err
+	}
+	_ = os.WriteFile(pidPath(dir), []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600)
+	defer os.Remove(pidPath(dir))
+	ch := make(chan os.Signal, 2)
+	signal.Notify(ch, syscall.SIGTERM, syscall.SIGINT)
+	go func() {
+		<-ch
+		a.browser.Kill()
+		a.saveSession()
+		_ = srv.Close()
+	}()
+	err = srv.Serve(ln)
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+func main() {
+	cmd := "serve"
+	if len(os.Args) > 1 {
+		cmd = os.Args[1]
+	}
+	switch cmd {
+	case "serve":
+		if err := runServe(); err != nil {
+			fmt.Fprintln(os.Stderr, "web-browser-helper:", err)
+			os.Exit(1)
+		}
+	case "health":
+		if !healthCheck() {
+			os.Exit(1)
+		}
+	case "health-once":
+		if !healthCheck() {
+			os.Exit(1)
+		}
+	case "stop":
+		_ = stopHelper(stateDir())
+	case "version":
+		fmt.Println("web-browser-helper 1.0.0")
+	default:
+		fmt.Fprintln(os.Stderr, "usage: web-browser-helper [serve|health|health-once|stop|version]")
+		os.Exit(2)
+	}
+}

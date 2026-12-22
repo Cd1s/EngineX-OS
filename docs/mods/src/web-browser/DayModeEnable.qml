@@ -1,0 +1,854 @@
+import QtQuick
+import QtQuick.Controls 2.5
+import QtQuick.Window 2.15
+import Planck 1.0
+import UIKit.Style
+import "Base"
+
+Item {
+    id: root
+    width: 256 * 2 + 24
+    height: 104
+
+    property var state: ({})
+    property bool helperOnline: false
+    property string tileDetail: "Tap to open"
+    property bool busy: false
+    property string readerHtml: ""
+    property string readerUrl: ""
+    property string addressText: ""
+    property string lastTabKey: ""
+    property string frameUrl: ""
+    property bool keyboardVisible: false
+    property string keyboardLayout: "lower"
+    property string errorMessage: ""
+
+    function request(method, path, body, cb) {
+        var xhr = new XMLHttpRequest()
+        xhr.open(method, "http://127.0.0.1:17849" + path)
+        if (body !== null && body !== undefined) xhr.setRequestHeader("Content-Type", "application/json")
+        xhr.onreadystatechange = function() {
+            if (xhr.readyState !== XMLHttpRequest.DONE) return
+            var data = null
+            try { data = JSON.parse(xhr.responseText) } catch (e) { data = null }
+            if (xhr.status !== 200) {
+                root.helperOnline = (xhr.status !== 0)
+                if (cb) cb(null, (data && data.error) ? data.error : ("HTTP " + xhr.status))
+                return
+            }
+            root.helperOnline = true
+            if (cb) cb(data, null)
+        }
+        xhr.send((body !== null && body !== undefined) ? JSON.stringify(body) : "")
+    }
+
+    function applyStatus(v) {
+        if (!v) return
+        root.state = v
+        root.helperOnline = true
+        if (v.install && v.install.installing) {
+            root.tileDetail = "Installing engine " + Math.round((v.install.downloaded / Math.max(1, v.install.totalBytes)) * 100) + "%"
+        } else if (v.running) {
+            var eng = v.engine === "chromium" ? "Chromium" : "Reader"
+            root.tileDetail = (v.minimized ? "Minimized" : "Running") + " · " + eng
+        } else {
+            root.tileDetail = v.runtimeInstalled ? "Tap to open" : "Tap to open · reader"
+        }
+        syncActiveTab(v)
+    }
+
+    function pollStatus() {
+        request("GET", "/status", null, function(v, err) {
+            if (v) applyStatus(v)
+            else {
+                root.helperOnline = false
+                root.tileDetail = "Helper offline"
+            }
+        })
+    }
+
+    function sendAction(action, extra, cb) {
+        var body = { action: action }
+        if (extra) {
+            for (var k in extra) body[k] = extra[k]
+        }
+        request("POST", "/action", body, function(v, err) {
+            if (v) applyStatus(v)
+            if (err) root.errorMessage = err
+            else root.errorMessage = ""
+            if (cb) cb(v, err)
+        })
+    }
+
+    function openBrowser() {
+        if (!root.helperOnline) {
+            pollStatus()
+            return
+        }
+        var running = !!(root.state && root.state.running)
+        var minimized = !!(root.state && root.state.minimized)
+        var act = (running && minimized) ? "show" : (running ? "show" : "start")
+        busy = true
+        sendAction(act, null, function(v, err) {
+            busy = false
+            browserPopup.open()
+            refreshActive()
+        })
+    }
+
+    function refreshActive() {
+        var st = root.state
+        if (!st) return
+        var tabs = st.tabs || []
+        var active = null
+        for (var i = 0; i < tabs.length; i++) {
+            if (tabs[i].id === st.activeTab) active = tabs[i]
+        }
+        if (!active && tabs.length > 0) active = tabs[0]
+        if (!active) {
+            readerHtml = ""
+            addressText = ""
+            frameUrl = ""
+            lastTabKey = ""
+            return
+        }
+        var key = active.id + "|" + active.url
+        if (addressBar && !addressBar.activeFocus) {
+            addressText = active.url || ""
+            if (addressBar.text !== addressText) addressBar.text = addressText
+        }
+        if (st.engine === "reader") {
+            if (key !== lastTabKey || readerHtml === "" || readerUrl !== active.url) {
+                lastTabKey = key
+                readerUrl = active.url || ""
+                request("GET", "/reader?tab=" + encodeURIComponent(active.id), null, function(page, err) {
+                    if (page) {
+                        readerHtml = page.html || ""
+                        if (page.url) {
+                            readerUrl = page.url
+                            if (addressBar && !addressBar.activeFocus) {
+                                addressText = page.url
+                                if (addressBar.text !== page.url) addressBar.text = page.url
+                            }
+                        }
+                        if (page.title) {
+                            var st2 = root.state
+                            if (st2 && st2.tabs) {
+                                for (var j = 0; j < st2.tabs.length; j++) {
+                                    if (st2.tabs[j].id === active.id) st2.tabs[j].title = page.title
+                                }
+                            }
+                        }
+                    }
+                })
+            }
+        } else if (st.engine === "chromium") {
+            lastTabKey = key
+            frameUrl = "http://127.0.0.1:17849/frame?tab=" + encodeURIComponent(active.id) + "&t=" + frameTick
+        }
+    }
+
+    function navigate(text) {
+        var value = String(text || "").trim()
+        if (value.length === 0) return
+        readerHtml = ""
+        sendAction("navigate", { url: value }, function() {
+            refreshActive()
+            if (!root.state || root.state.engine === "reader") readerRefresh.restart()
+        })
+    }
+
+    function sendInput(obj) {
+        var st = root.state
+        if (!st || st.engine !== "chromium") return
+        obj.tab = st.activeTab || ""
+        request("POST", "/input", obj, null)
+    }
+
+    function sendTap(x, y) {
+        sendInput({ kind: "tap", x: x, y: y })
+    }
+
+    function addressBackspace() {
+        if (addressBar.activeFocus) {
+            addressText = addressText.slice(0, Math.max(0, addressText.length - 1))
+        } else {
+            sendInput({ kind: "key", key: "Backspace" })
+        }
+    }
+
+    function addressEnter() {
+        if (addressBar.activeFocus) {
+            addressBar.focus = false
+            navigate(addressText)
+        } else {
+            sendInput({ kind: "key", key: "Enter" })
+        }
+    }
+
+    function keyText(ch) {
+        if (addressBar.activeFocus) {
+            addressText += ch
+        } else {
+            sendInput({ kind: "text", text: ch })
+        }
+    }
+
+    function keySpecial(k) {
+        if (addressBar.activeFocus) {
+            if (k === "Backspace") addressBackspace()
+            else if (k === "Enter") addressEnter()
+            else if (k === "Escape") addressBar.focus = false
+            return
+        }
+        sendInput({ kind: "key", key: k })
+    }
+
+    function toggleBookmark() {
+        var st = root.state
+        if (!st) return
+        var tabs = st.tabs || []
+        var active = null
+        for (var i = 0; i < tabs.length; i++) {
+            if (tabs[i].id === st.activeTab) active = tabs[i]
+        }
+        if (!active || !active.url) return
+        var found = false
+        var bms = st.bookmarks || []
+        for (var j = 0; j < bms.length; j++) {
+            if (bms[j].url === active.url) { found = true; break }
+        }
+        if (found) sendAction("remove_bookmark", { url: active.url })
+        else sendAction("add_bookmark", { url: active.url, title: active.title || active.url })
+    }
+
+    function isBookmarked() {
+        var st = root.state
+        if (!st) return false
+        var tabs = st.tabs || []
+        var active = null
+        for (var i = 0; i < tabs.length; i++) {
+            if (tabs[i].id === st.activeTab) active = tabs[i]
+        }
+        if (!active) return false
+        var bms = st.bookmarks || []
+        for (var j = 0; j < bms.length; j++) {
+            if (bms[j].url === active.url) return true
+        }
+        return false
+    }
+
+    function currentError() { return root.errorMessage.length > 0 ? root.errorMessage : ((root.state && root.state.error) ? root.state.error : "") }
+
+    Component.onCompleted: pollStatus()
+    onVisibleChanged: if (visible) pollStatus()
+
+    Timer {
+        id: tileTimer
+        interval: 5000
+        repeat: true
+        running: root.visible && !browserPopup.opened
+        onTriggered: root.pollStatus()
+    }
+
+    Timer {
+        id: popupTimer
+        interval: 900
+        repeat: true
+        running: browserPopup.opened
+        onTriggered: {
+            root.pollStatus()
+            if (root.state && root.state.engine === "reader") root.refreshActive()
+        }
+    }
+
+    Timer {
+        id: readerRefresh
+        interval: 700
+        repeat: false
+        onTriggered: root.refreshActive()
+    }
+
+    Timer {
+        id: frameTimer
+        interval: 140
+        repeat: true
+        running: browserPopup.opened && root.state && root.state.engine === "chromium" && !root.state.minimized
+        onTriggered: frameTick++
+    }
+
+    property int frameTick: 0
+    onFrameTickChanged: {
+        var st = root.state
+        if (st && st.engine === "chromium" && st.activeTab) {
+            frameUrl = "http://127.0.0.1:17849/frame?tab=" + encodeURIComponent(st.activeTab) + "&t=" + frameTick
+        }
+    }
+
+    Row {
+        id: dayAndBrowserRow
+        width: parent.width
+        height: parent.height
+        spacing: 24
+
+        CCButtonEntry {
+            id: dayModeTile
+            text: (Math.scI18n ? Math.scI18n.t("Day Mode") : "Day Mode")
+            icon.source: "qrc:/Skins/UIKit/Icons/DayMode.png"
+            checked: Style.theme === Style.Theme.Light
+            onClicked: Style.toggleTheme()
+        }
+
+        Rectangle {
+            id: browserTile
+            objectName: "ControlCenter_Browser"
+            width: 256
+            height: 104
+            radius: 16
+            color: browserTap.pressed ? "#0f5f78" : (root.state && root.state.running ? "#153243" : "#222933")
+            border {
+                width: 2
+                color: root.state && root.state.running ? "#00c3e3" : "#4b5563"
+            }
+
+            Column {
+                anchors.centerIn: parent
+                spacing: 6
+                width: parent.width - 20
+
+                Text {
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    elide: Text.ElideRight
+                    text: "Browser"
+                    font: Style.fontH3
+                    color: "#ffffff"
+                }
+
+                Text {
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    elide: Text.ElideRight
+                    text: root.tileDetail
+                    font.pixelSize: 15
+                    font.bold: true
+                    color: root.state && root.state.running ? "#7ef0ff" : "#9ca3af"
+                }
+            }
+
+            MouseArea {
+                id: browserTap
+                anchors.fill: parent
+                onClicked: root.openBrowser()
+            }
+        }
+    }
+
+    Popup {
+        id: browserPopup
+        objectName: "EngineX_BrowserPopup"
+        readonly property real screenW: root.Window.width > 0 ? root.Window.width : 1280
+        readonly property real screenH: root.Window.height > 0 ? root.Window.height : 800
+        width: screenW
+        height: screenH
+        x: 0
+        y: 0
+        padding: 0
+        modal: true
+        closePolicy: Popup.NoAutoClose
+        background: Rectangle { color: "#08111c" }
+
+        onOpened: {
+            keyboardVisible = false
+            pollStatus()
+            refreshActive()
+        }
+        onClosed: {
+            keyboardVisible = false
+            if (root.state && root.state.running) sendAction("minimize")
+        }
+
+        contentItem: Item {
+            anchors.fill: parent
+
+            Rectangle {
+                id: header
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                height: 54
+                color: "#101c2b"
+
+                Row {
+                    anchors.fill: parent
+                    anchors.leftMargin: 8
+                    anchors.rightMargin: 8
+                    spacing: 6
+
+                    Rectangle {
+                        width: 38; height: 38; anchors.verticalCenter: parent.verticalCenter; radius: 6
+                        color: backArea.pressed ? "#22506a" : "#1b2d42"
+                        Text { anchors.centerIn: parent; text: "‹"; font.pixelSize: 28; color: "#ffffff" }
+                        MouseArea { id: backArea; anchors.fill: parent; onClicked: root.sendAction("back", null, function() { readerHtml = ""; root.refreshActive() }) }
+                    }
+                    Rectangle {
+                        width: 38; height: 38; anchors.verticalCenter: parent.verticalCenter; radius: 6
+                        color: fwdArea.pressed ? "#22506a" : "#1b2d42"
+                        Text { anchors.centerIn: parent; text: "›"; font.pixelSize: 28; color: "#ffffff" }
+                        MouseArea { id: fwdArea; anchors.fill: parent; onClicked: root.sendAction("forward", null, function() { readerHtml = ""; root.refreshActive() }) }
+                    }
+                    Rectangle {
+                        width: 38; height: 38; anchors.verticalCenter: parent.verticalCenter; radius: 6
+                        color: reloadArea.pressed ? "#22506a" : "#1b2d42"
+                        Text { anchors.centerIn: parent; text: "⟳"; font.pixelSize: 22; color: "#ffffff" }
+                        MouseArea { id: reloadArea; anchors.fill: parent; onClicked: root.sendAction("reload", null, function() { readerHtml = ""; root.refreshActive() }) }
+                    }
+
+                    Rectangle {
+                        width: Math.max(220, parent.width - 900)
+                        height: 38
+                        anchors.verticalCenter: parent.verticalCenter
+                        radius: 8
+                        color: "#0a1420"
+                        border.color: addressBar.activeFocus ? "#00c3e3" : "#24364b"
+                        border.width: 1
+
+                        TextInput {
+                            id: addressBar
+                            objectName: "EngineX_BrowserAddress"
+                            anchors.fill: parent
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 10
+                            verticalAlignment: TextInput.AlignVCenter
+                            color: "#ffffff"
+                            font.pixelSize: 17
+                            selectByMouse: true
+                            clip: true
+                            text: root.addressText
+                            onTextChanged: if (text !== root.addressText) root.addressText = text
+                            onAccepted: root.navigate(text)
+                        }
+                    }
+
+                    Rectangle {
+                        width: 48; height: 38; anchors.verticalCenter: parent.verticalCenter; radius: 6
+                        color: goArea.pressed ? "#008ba3" : "#00a5c2"
+                        Text { anchors.centerIn: parent; text: "Go"; color: "#ffffff"; font.bold: true; font.pixelSize: 15 }
+                        MouseArea { id: goArea; anchors.fill: parent; onClicked: root.navigate(root.addressText) }
+                    }
+
+                    Rectangle {
+                        width: 44; height: 38; anchors.verticalCenter: parent.verticalCenter; radius: 6
+                        color: bmArea.pressed ? "#22506a" : (root.isBookmarked() ? "#0d5a78" : "#1b2d42")
+                        Text { anchors.centerIn: parent; text: root.isBookmarked() ? "★" : "☆"; font.pixelSize: 22; color: "#ffd166" }
+                        MouseArea { id: bmArea; anchors.fill: parent; onClicked: root.toggleBookmark() }
+                    }
+
+                    Rectangle {
+                        width: 52; height: 38; anchors.verticalCenter: parent.verticalCenter; radius: 6
+                        color: kbArea.pressed ? "#22506a" : (root.keyboardVisible ? "#0d5a78" : "#1b2d42")
+                        Text { anchors.centerIn: parent; text: "⌨"; font.pixelSize: 20; color: "#ffffff" }
+                        MouseArea { id: kbArea; anchors.fill: parent; onClicked: root.keyboardVisible = !root.keyboardVisible }
+                    }
+
+                    Rectangle {
+                        width: 38; height: 38; anchors.verticalCenter: parent.verticalCenter; radius: 6
+                        color: minArea.pressed ? "#22506a" : "#1b2d42"
+                        Text { anchors.centerIn: parent; text: "—"; font.pixelSize: 20; color: "#ffffff" }
+                        MouseArea { id: minArea; anchors.fill: parent; onClicked: browserPopup.close() }
+                    }
+
+                    Rectangle {
+                        width: 44; height: 38; anchors.verticalCenter: parent.verticalCenter; radius: 6
+                        color: killArea.pressed ? "#6b1a26" : "#3a1a22"
+                        Text { anchors.centerIn: parent; text: "✕"; font.pixelSize: 18; color: "#ffb3bd" }
+                        MouseArea { id: killArea; anchors.fill: parent; onClicked: root.sendAction("kill", null, function() { root.readerHtml = ""; root.frameUrl = ""; root.refreshActive() }) }
+                    }
+                }
+            }
+
+            Rectangle {
+                id: tabBar
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: header.bottom
+                height: 40
+                color: "#0b1624"
+
+                Row {
+                    anchors.fill: parent
+                    anchors.leftMargin: 8
+                    anchors.rightMargin: 8
+                    spacing: 6
+
+                    Repeater {
+                        model: (root.state && root.state.tabs) ? root.state.tabs : []
+                        delegate: Rectangle {
+                            readonly property bool active: modelData.id === (root.state ? root.state.activeTab : "")
+                            width: 190
+                            height: 32
+                            anchors.verticalCenter: parent.verticalCenter
+                            radius: 6
+                            color: active ? "#1a3d58" : "#122133"
+                            border.color: active ? "#00a5c2" : "#22364a"
+                            border.width: 1
+                            Text {
+                                anchors.left: parent.left
+                                anchors.leftMargin: 8
+                                anchors.right: parent.right
+                                anchors.rightMargin: 24
+                                anchors.verticalCenter: parent.verticalCenter
+                                elide: Text.ElideRight
+                                text: (modelData.title && modelData.title.length > 0) ? modelData.title : (modelData.url || "New tab")
+                                color: active ? "#ffffff" : "#a9bdd4"
+                                font.pixelSize: 13
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: {
+                                    root.lastTabKey = ""
+                                    root.readerHtml = ""
+                                    root.sendAction("activate_tab", { tab: modelData.id }, function() { root.refreshActive() })
+                                }
+                            }
+                            Rectangle {
+                                x: parent.width - 24; y: 4; width: 20; height: 24; radius: 4
+                                color: closeArea.pressed ? "#5a2430" : "transparent"
+                                Text { anchors.centerIn: parent; text: "×"; color: "#c8d7e8"; font.pixelSize: 16 }
+                                MouseArea {
+                                    id: closeArea
+                                    anchors.fill: parent
+                                    onClicked: {
+                                        root.lastTabKey = ""
+                                        root.readerHtml = ""
+                                        root.sendAction("close_tab", { tab: modelData.id }, function(v) {
+                                            root.refreshActive()
+                                            if (v && (!v.tabs || v.tabs.length === 0)) root.sendAction("new_tab", { url: "https://duckduckgo.com/" }, function() { root.refreshActive() })
+                                        })
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        visible: !(root.state && root.state.tabs && root.state.settings && (root.state.tabs.length >= root.state.settings.maxTabs))
+                        width: 34; height: 32; anchors.verticalCenter: parent.verticalCenter; radius: 6
+                        color: newTabArea.pressed ? "#22506a" : "#122133"
+                        Text { anchors.centerIn: parent; text: "+"; color: "#ffffff"; font.pixelSize: 22 }
+                        MouseArea {
+                            id: newTabArea
+                            anchors.fill: parent
+                            onClicked: {
+                                root.lastTabKey = ""
+                                root.readerHtml = ""
+                                root.sendAction("new_tab", { url: "https://duckduckgo.com/" }, function() { root.refreshActive() })
+                            }
+                        }
+                    }
+
+                    Item { width: 8; height: 1 }
+
+                    Rectangle {
+                        visible: root.state && root.state.runtimeInstalled === false
+                        width: 190; height: 32; anchors.verticalCenter: parent.verticalCenter; radius: 6
+                        color: installArea.pressed ? "#22506a" : "#2b3f2a"
+                        Text {
+                            anchors.centerIn: parent
+                            elide: Text.ElideRight
+                            width: parent.width - 10
+                            horizontalAlignment: Text.AlignHCenter
+                            text: (root.state && root.state.install && root.state.install.installing) ? ("Installing " + root.state.install.done + "/" + root.state.install.total) : "Install Chromium engine"
+                            color: "#c9f5cb"
+                            font.pixelSize: 12
+                        }
+                        MouseArea {
+                            id: installArea
+                            anchors.fill: parent
+                            enabled: !(root.state && root.state.install && root.state.install.installing)
+                            onClicked: root.sendAction("install_runtime")
+                        }
+                    }
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "Ch"
+                        color: "#8fa6bf"
+                        font.pixelSize: 12
+                    }
+                    Repeater {
+                        model: [1, 2, 3, 4]
+                        delegate: Rectangle {
+                            readonly property bool selected: root.state && root.state.settings && root.state.settings.channel === modelData
+                            width: 30; height: 30; anchors.verticalCenter: parent.verticalCenter; radius: 5
+                            color: selected ? "#0d5a78" : "#122133"
+                            border.color: selected ? "#00c3e3" : "#22364a"
+                            Text { anchors.centerIn: parent; text: String(modelData); color: "#ffffff"; font.pixelSize: 13 }
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: root.sendAction("set_channel", { channel: modelData })
+                            }
+                        }
+                    }
+                    Item { width: 4; height: 1 }
+                    Rectangle {
+                        width: 34; height: 30; anchors.verticalCenter: parent.verticalCenter; radius: 5
+                        color: muteArea.pressed ? "#22506a" : (root.state && root.state.settings && root.state.settings.muted ? "#5a2a2a" : "#122133")
+                        Text { anchors.centerIn: parent; text: root.state && root.state.settings && root.state.settings.muted ? "🔇" : "🔊"; font.pixelSize: 14 }
+                        MouseArea { id: muteArea; anchors.fill: parent; onClicked: root.sendAction("set_muted", { muted: !(root.state && root.state.settings && root.state.settings.muted) }) }
+                    }
+                }
+            }
+
+            Rectangle {
+                id: notice
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: tabBar.bottom
+                height: visible ? 30 : 0
+                visible: root.helperOnline && currentError().length > 0
+                color: "#4a151d"
+                Text {
+                    anchors.fill: parent
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                    text: root.currentError()
+                    color: "#ffb3bd"
+                    font.pixelSize: 13
+                }
+            }
+
+            Item {
+                id: pageArea
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: notice.bottom
+                anchors.bottom: keyboardVisible ? keyboardPanel.top : parent.bottom
+                clip: true
+
+                Rectangle {
+                    anchors.fill: parent
+                    color: "#0b1220"
+                }
+
+                Text {
+                    id: offlineNotice
+                    anchors.centerIn: parent
+                    width: parent.width - 80
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    visible: !root.helperOnline
+                    text: "Web Browser helper is offline. Enable the mod in the Web Console and open this tile again."
+                    color: "#ffb3bd"
+                    font.pixelSize: 20
+                }
+
+                Rectangle {
+                    id: stoppedPane
+                    anchors.centerIn: parent
+                    width: Math.min(640, parent.width - 80)
+                    height: 190
+                    radius: 12
+                    color: "#101c2b"
+                    border.color: "#24364b"
+                    visible: root.helperOnline && root.state && !root.state.running
+                    Column {
+                        anchors.centerIn: parent
+                        spacing: 14
+                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: "Browser is stopped"; color: "#ffffff"; font.pixelSize: 22; font.bold: true }
+                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: "Tabs and bookmarks are kept in the session."; color: "#a9bdd4"; font.pixelSize: 14 }
+                        Rectangle {
+                            width: 170; height: 44; radius: 8; color: startArea.pressed ? "#008ba3" : "#00a5c2"
+                            Text { anchors.centerIn: parent; text: "Start browser"; color: "#ffffff"; font.pixelSize: 16; font.bold: true }
+                            MouseArea { id: startArea; anchors.fill: parent; onClicked: root.openBrowser() }
+                        }
+                    }
+                }
+
+                Flickable {
+                    id: readerFlick
+                    anchors.fill: parent
+                    anchors.margins: 12
+                    visible: root.helperOnline && root.state && root.state.running && root.state.engine === "reader"
+                    contentWidth: width
+                    contentHeight: readerText.paintedHeight + 20
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+
+                    Text {
+                        id: readerText
+                        width: readerFlick.width
+                        text: root.readerHtml.length > 0 ? root.readerHtml : "<p>Loading…</p>"
+                        textFormat: Text.RichText
+                        wrapMode: Text.Wrap
+                        color: "#dfe9f5"
+                        font.pixelSize: 17
+                        lineHeight: 1.25
+                        onLinkActivated: function(link) { root.navigate(link) }
+                    }
+                }
+
+                Image {
+                    id: browserFrame
+                    anchors.fill: parent
+                    visible: root.helperOnline && root.state && root.state.running && root.state.engine === "chromium"
+                    fillMode: Image.Stretch
+                    asynchronous: true
+                    cache: false
+                    source: root.frameUrl
+                    onStatusChanged: if (status === Image.Error) root.frameUrl = root.frameUrl
+                }
+
+                MouseArea {
+                    id: pageMouse
+                    anchors.fill: parent
+                    visible: browserFrame.visible
+                    preventStealing: true
+                    property bool down: false
+                    onPressed: function(m) {
+                        down = true
+                        root.sendInput({ kind: "down", x: m.x / Math.max(1, pageMouse.width), y: m.y / Math.max(1, pageMouse.height) })
+                    }
+                    onPositionChanged: function(m) {
+                        if (!down) return
+                        root.sendInput({ kind: "move", x: m.x / Math.max(1, pageMouse.width), y: m.y / Math.max(1, pageMouse.height) })
+                    }
+                    onReleased: function(m) {
+                        down = false
+                        root.sendInput({ kind: "up", x: m.x / Math.max(1, pageMouse.width), y: m.y / Math.max(1, pageMouse.height) })
+                    }
+                    onWheel: function(wheel) {
+                        if (wheel.angleDelta.y !== 0) root.sendInput({ kind: "scroll", dy: wheel.angleDelta.y * -0.6 })
+                        wheel.accepted = true
+                    }
+                }
+            }
+
+            Rectangle {
+                id: keyboardPanel
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: root.keyboardVisible ? 318 : 0
+                visible: root.keyboardVisible
+                color: "#0e1926"
+                border.color: "#22364a"
+                border.width: 1
+
+                Column {
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    spacing: 5
+
+                    Row {
+                        spacing: 4
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        Repeater {
+                            model: root.keyboardLayout === "upper" ? ["Q","W","E","R","T","Y","U","I","O","P"] : ["q","w","e","r","t","y","u","i","o","p"]
+                            delegate: Rectangle {
+                                width: 116; height: 48; radius: 6
+                                color: keyArea1.pressed ? "#22506a" : "#1b2d42"
+                                Text { anchors.centerIn: parent; text: modelData; color: "#ffffff"; font.pixelSize: 20 }
+                                MouseArea { id: keyArea1; anchors.fill: parent; onClicked: root.keyText(modelData) }
+                            }
+                        }
+                    }
+                    Row {
+                        spacing: 4
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        Repeater {
+                            model: root.keyboardLayout === "upper" ? ["A","S","D","F","G","H","J","K","L"] : ["a","s","d","f","g","h","j","k","l"]
+                            delegate: Rectangle {
+                                width: 116; height: 48; radius: 6
+                                color: keyArea2.pressed ? "#22506a" : "#1b2d42"
+                                Text { anchors.centerIn: parent; text: modelData; color: "#ffffff"; font.pixelSize: 20 }
+                                MouseArea { id: keyArea2; anchors.fill: parent; onClicked: root.keyText(modelData) }
+                            }
+                        }
+                    }
+                    Row {
+                        spacing: 4
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        Rectangle {
+                            width: 124; height: 48; radius: 6
+                            color: shiftArea.pressed ? "#22506a" : (root.keyboardLayout === "upper" ? "#0d5a78" : "#1b2d42")
+                            Text { anchors.centerIn: parent; text: "⇧"; color: "#ffffff"; font.pixelSize: 20 }
+                            MouseArea { id: shiftArea; anchors.fill: parent; onClicked: root.keyboardLayout = root.keyboardLayout === "upper" ? "lower" : "upper" }
+                        }
+                        Repeater {
+                            model: root.keyboardLayout === "upper" ? ["Z","X","C","V","B","N","M"] : ["z","x","c","v","b","n","m"]
+                            delegate: Rectangle {
+                                width: 104; height: 48; radius: 6
+                                color: keyArea3.pressed ? "#22506a" : "#1b2d42"
+                                Text { anchors.centerIn: parent; text: modelData; color: "#ffffff"; font.pixelSize: 20 }
+                                MouseArea { id: keyArea3; anchors.fill: parent; onClicked: root.keyText(modelData) }
+                            }
+                        }
+                        Rectangle {
+                            width: 130; height: 48; radius: 6
+                            color: bsArea.pressed ? "#5a2430" : "#3a1a22"
+                            Text { anchors.centerIn: parent; text: "⌫"; color: "#ffffff"; font.pixelSize: 22 }
+                            MouseArea { id: bsArea; anchors.fill: parent; onClicked: root.keySpecial("Backspace") }
+                        }
+                    }
+                    Row {
+                        spacing: 4
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        Repeater {
+                            model: ["ą","ć","ę","ł","ń","ó","ś","ź","ż","1","2","3","4","5","6","7","8","9","0"]
+                            delegate: Rectangle {
+                                width: 58; height: 44; radius: 6
+                                color: keyArea4.pressed ? "#22506a" : "#1b2d42"
+                                Text { anchors.centerIn: parent; text: modelData; color: "#ffffff"; font.pixelSize: 18 }
+                                MouseArea { id: keyArea4; anchors.fill: parent; onClicked: root.keyText(modelData) }
+                            }
+                        }
+                    }
+                    Row {
+                        spacing: 4
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        Repeater {
+                            model: ["-", "_", ".", "/", ":", "?", "&", "=", "%", "@"]
+                            delegate: Rectangle {
+                                width: 116; height: 44; radius: 6
+                                color: keyArea5.pressed ? "#22506a" : "#1b2d42"
+                                Text { anchors.centerIn: parent; text: modelData; color: "#ffffff"; font.pixelSize: 18 }
+                                MouseArea { id: keyArea5; anchors.fill: parent; onClicked: root.keyText(modelData) }
+                            }
+                        }
+                    }
+                    Row {
+                        spacing: 5
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        Rectangle {
+                            width: 92; height: 44; radius: 6
+                            color: tabKeyArea.pressed ? "#22506a" : "#1b2d42"
+                            Text { anchors.centerIn: parent; text: "Tab"; color: "#ffffff"; font.pixelSize: 16 }
+                            MouseArea { id: tabKeyArea; anchors.fill: parent; onClicked: root.keySpecial("Tab") }
+                        }
+                        Rectangle {
+                            width: 420; height: 44; radius: 6
+                            color: spaceArea.pressed ? "#22506a" : "#1b2d42"
+                            Text { anchors.centerIn: parent; text: "space"; color: "#ffffff"; font.pixelSize: 16 }
+                            MouseArea { id: spaceArea; anchors.fill: parent; onClicked: root.keyText(" ") }
+                        }
+                        Rectangle {
+                            width: 104; height: 44; radius: 6
+                            color: enterArea.pressed ? "#008ba3" : "#00a5c2"
+                            Text { anchors.centerIn: parent; text: "Enter"; color: "#ffffff"; font.pixelSize: 16; font.bold: true }
+                            MouseArea { id: enterArea; anchors.fill: parent; onClicked: root.keySpecial("Enter") }
+                        }
+                        Rectangle {
+                            width: 84; height: 44; radius: 6
+                            color: hideArea.pressed ? "#22506a" : "#1b2d42"
+                            Text { anchors.centerIn: parent; text: "Hide"; color: "#ffffff"; font.pixelSize: 15 }
+                            MouseArea { id: hideArea; anchors.fill: parent; onClicked: root.keyboardVisible = false }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

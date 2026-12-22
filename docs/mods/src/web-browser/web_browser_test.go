@@ -1,0 +1,324 @@
+package main
+
+import (
+	"archive/tar"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ulikunitz/xz"
+)
+
+func TestNormalizeInput(t *testing.T) {
+	cases := []struct{ in, engine, want string }{
+		{"", "chromium", homeURL},
+		{"example.com", "chromium", "https://example.com"},
+		{"http://127.0.0.1:9/x", "reader", "http://127.0.0.1:9/x"},
+		{"http://localhost:8080", "reader", "http://localhost:8080"},
+		{"cat videos", "chromium", "https://duckduckgo.com/?q=cat+videos"},
+		{"cat videos", "reader", "https://html.duckduckgo.com/html/?q=cat+videos"},
+	}
+	for _, c := range cases {
+		if got := normalizeInput(c.in, c.engine); got != c.want {
+			t.Errorf("normalizeInput(%q,%q)=%q want %q", c.in, c.engine, got, c.want)
+		}
+	}
+}
+
+func TestReaderFetchAndRewrite(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		io.WriteString(w, `<!doctype html><html><head><title> Test &amp; Page </title><style>.x{}</style><script>alert(1)</script></head><body><h1>Hello</h1><p>Read <a href="/next?a=1&amp;b=2">next</a>.</p><ul><li>One</li><li>Two</li></ul><img alt="pic"><iframe src="x"></iframe></body></html>`)
+	}))
+	defer srv.Close()
+	page := fetchReaderPage(srv.URL + "/start")
+	if page.Error != "" {
+		t.Fatalf("error: %s", page.Error)
+	}
+	if page.Title != "Test & Page" {
+		t.Fatalf("title %q", page.Title)
+	}
+	if !strings.Contains(page.HTML, `href="`+srv.URL+`/next?a=1&amp;b=2"`) {
+		t.Fatalf("relative link not rewritten: %s", page.HTML)
+	}
+	if strings.Contains(page.HTML, "alert(1)") || strings.Contains(page.HTML, "iframe") {
+		t.Fatalf("unsafe tags kept: %s", page.HTML)
+	}
+	if !strings.Contains(page.HTML, "One") || !strings.Contains(page.HTML, "[image: pic]") {
+		t.Fatalf("content missing: %s", page.HTML)
+	}
+}
+
+func TestLoopbackGuard(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:17849/status", nil)
+	req.RemoteAddr = "192.168.1.50:12345"
+	if allowedRequest(req) {
+		t.Fatal("LAN request allowed")
+	}
+	req.RemoteAddr = "127.0.0.1:12345"
+	req.Host = "evil.example"
+	if allowedRequest(req) {
+		t.Fatal("evil Host allowed")
+	}
+	req.Host = "127.0.0.1:17849"
+	if !allowedRequest(req) {
+		t.Fatal("loopback request rejected")
+	}
+	req.Header.Set("Origin", "https://evil.example")
+	if allowedRequest(req) {
+		t.Fatal("cross-origin request allowed")
+	}
+}
+
+func TestReaderAPISessionBookmarksAndTabs(t *testing.T) {
+	dir := t.TempDir()
+	a, err := newApp(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "<html><head><title>Path %s</title></head><body><p>%s</p></body></html>", r.URL.Path, r.URL.Path)
+	}))
+	defer page.Close()
+	srv := httptest.NewServer(newServer(a).Handler)
+	defer srv.Close()
+
+	post := func(action string, fields map[string]any) Status {
+		body := map[string]any{"action": action}
+		for k, v := range fields {
+			body[k] = v
+		}
+		data, _ := json.Marshal(body)
+		resp, err := http.Post(srv.URL+"/action", "application/json", bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			b, _ := io.ReadAll(resp.Body)
+			t.Fatalf("%s: HTTP %d: %s", action, resp.StatusCode, b)
+		}
+		var st Status
+		if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	getStatus := func() Status {
+		resp, err := http.Get(srv.URL + "/status")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var st Status
+		if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	st := post("start", nil)
+	if !st.Running || st.Engine != "reader" || len(st.Tabs) != 1 {
+		t.Fatalf("start status: %+v", st)
+	}
+	url1 := page.URL + "/one"
+	st = post("navigate", map[string]any{"url": url1})
+	if st.Tabs[0].URL != url1 {
+		t.Fatalf("navigate url: %+v", st.Tabs)
+	}
+	time.Sleep(50 * time.Millisecond)
+	resp, err := http.Get(srv.URL + "/reader?tab=" + st.ActiveTab)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rp ReaderPage
+	if err := json.NewDecoder(resp.Body).Decode(&rp); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if rp.Title != "Path /one" || !strings.Contains(rp.HTML, "/one") {
+		t.Fatalf("reader page: %+v", rp)
+	}
+	st = post("new_tab", map[string]any{"url": page.URL + "/two"})
+	if len(st.Tabs) != 2 {
+		t.Fatalf("tabs=%d", len(st.Tabs))
+	}
+	st = post("add_bookmark", map[string]any{"url": url1, "title": "One"})
+	if len(st.Bookmarks) != 1 || st.Bookmarks[0].URL != url1 {
+		t.Fatalf("bookmarks=%+v", st.Bookmarks)
+	}
+	st = post("set_channel", map[string]any{"channel": 3})
+	if st.Settings.Channel != 3 {
+		t.Fatalf("channel=%d", st.Settings.Channel)
+	}
+	st = post("set_max_tabs", map[string]any{"maxTabs": 1})
+	if st.Settings.MaxTabs != 1 {
+		t.Fatalf("maxTabs=%d", st.Settings.MaxTabs)
+	}
+	resp2, _ := http.Post(srv.URL+"/action", "application/json", strings.NewReader(`{"action":"new_tab","url":"https://example.com"}`))
+	if resp2.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected tab limit refusal, got %d", resp2.StatusCode)
+	}
+	resp2.Body.Close()
+	st = post("set_max_tabs", map[string]any{"maxTabs": 4})
+	id := st.Tabs[0].ID
+	st = post("close_tab", map[string]any{"tab": id})
+	if len(st.Tabs) != 1 {
+		t.Fatalf("tabs after close=%d", len(st.Tabs))
+	}
+	st = post("kill", nil)
+	if st.Running || len(st.Tabs) != 0 {
+		t.Fatalf("kill status: %+v", st)
+	}
+	if got := getStatus(); got.Running {
+		t.Fatal("still running after kill")
+	}
+	a2, err := newApp(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a2.bookmarks) != 1 || a2.bookmarks[0].URL != url1 {
+		t.Fatalf("bookmark not persisted: %+v", a2.bookmarks)
+	}
+	if a2.settings.Channel != 3 {
+		t.Fatalf("settings not persisted: %+v", a2.settings)
+	}
+	if len(a2.session.Tabs) != 1 || a2.session.Tabs[0].URL != page.URL+"/two" {
+		t.Fatalf("session not persisted: %+v", a2.session)
+	}
+	srv2 := httptest.NewServer(newServer(a2).Handler)
+	defer srv2.Close()
+	resp3, err := http.Post(srv2.URL+"/action", "application/json", strings.NewReader(`{"action":"start"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp3.Body.Close()
+	var st3 Status
+	json.NewDecoder(resp3.Body).Decode(&st3)
+	if !st3.Running || len(st3.Tabs) != 1 || st3.Tabs[0].URL != page.URL+"/two" {
+		t.Fatalf("restored session: %+v", st3)
+	}
+}
+
+func TestRuntimeManifest(t *testing.T) {
+	if len(runtimePackages) < 50 {
+		t.Fatalf("manifest too small: %d", len(runtimePackages))
+	}
+	seen := map[string]bool{}
+	var total int64
+	for _, p := range runtimePackages {
+		if p.Name == "" || p.Filename == "" || p.SHA256 == "" || p.Size <= 0 {
+			t.Fatalf("invalid manifest entry: %+v", p)
+		}
+		if !strings.HasPrefix(p.URL, "https://deb.debian.org/debian/") {
+			t.Fatalf("unexpected URL: %s", p.URL)
+		}
+		if len(p.SHA256) != 64 {
+			t.Fatalf("bad sha: %s", p.SHA256)
+		}
+		if seen[p.Filename] {
+			t.Fatalf("duplicate package %s", p.Filename)
+		}
+		seen[p.Filename] = true
+		total += p.Size
+	}
+	if total < 80<<20 || total > 120<<20 {
+		t.Fatalf("unexpected runtime download size: %d", total)
+	}
+	if !strings.Contains(runtimeManifestJSON, "chromium-headless-shell") {
+		t.Fatal("chromium-headless-shell missing")
+	}
+}
+
+func makeDeb(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var tarBuf bytes.Buffer
+	tw := tar.NewWriter(&tarBuf)
+	for name, body := range files {
+		h := &tar.Header{Name: name, Mode: 0o644, Size: int64(len(body))}
+		if err := tw.WriteHeader(h); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var xzBuf bytes.Buffer
+	xw, err := xz.NewWriter(&xzBuf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := xw.Write(tarBuf.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if err := xw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	out.WriteString("!<arch>\n")
+	add := func(name string, data []byte) {
+		hdr := fmt.Sprintf("%-16s%-12d%-6d%-6d%-8o%-10d`\n", name, 0, 0, 0, 0o100644, len(data))
+		out.WriteString(hdr)
+		out.Write(data)
+		if len(data)%2 == 1 {
+			out.WriteByte('\n')
+		}
+	}
+	add("debian-binary", []byte("2.0\n"))
+	add("control.tar.xz", []byte("x"))
+	add("data.tar.xz", xzBuf.Bytes())
+	return out.Bytes()
+}
+
+func TestExtractDeb(t *testing.T) {
+	deb := makeDeb(t, map[string]string{
+		"./usr/lib/chromium/chromium-headless-shell": "binary",
+		"./usr/share/doc/readme.txt":                 "hello",
+	})
+	path := filepath.Join(t.TempDir(), "test.deb")
+	if err := os.WriteFile(path, deb, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	if err := extractDeb(path, root); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(root, "usr/lib/chromium/chromium-headless-shell"))
+	if err != nil || string(data) != "binary" {
+		t.Fatalf("extracted binary: %q err=%v", data, err)
+	}
+	data, err = os.ReadFile(filepath.Join(root, "usr/share/doc/readme.txt"))
+	if err != nil || string(data) != "hello" {
+		t.Fatalf("extracted doc: %q err=%v", data, err)
+	}
+}
+
+func TestRuntimeInstalledMarker(t *testing.T) {
+	dir := t.TempDir()
+	if ok, _ := runtimeInstalled(dir); ok {
+		t.Fatal("empty dir reported installed")
+	}
+	bin := filepath.Join(runtimeRoot(dir), "usr/lib/chromium/chromium-headless-shell")
+	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSONFile(runtimeMarker(dir), runtimeMarkerFile{Version: "test", ChromiumBinary: bin}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, v := runtimeInstalled(dir); !ok || v != "test" {
+		t.Fatalf("marker: ok=%v v=%q", ok, v)
+	}
+}

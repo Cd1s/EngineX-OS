@@ -1,0 +1,1079 @@
+package main
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+const (
+	cdpPortDefault = 17851
+	viewportWidth  = 1024
+	viewportHeight = 640
+)
+
+type tab struct {
+	id         string
+	mu         sync.RWMutex
+	url        string
+	title      string
+	readerHTML string
+	readerErr  string
+	history    []string
+	histIdx    int
+	frame      []byte
+	targetID   string
+	ws         *websocket.Conn
+	writeMu    sync.Mutex
+	pendingMu  sync.Mutex
+	pending    map[int]chan cdpReply
+	nextID     int
+	closed     bool
+}
+
+type cdpReply struct {
+	ID     int             `json:"id"`
+	Result json.RawMessage `json:"result"`
+	Error  *struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+type cdpMessage struct {
+	ID     int             `json:"id,omitempty"`
+	Method string          `json:"method,omitempty"`
+	Params json.RawMessage `json:"params,omitempty"`
+	Result json.RawMessage `json:"result,omitempty"`
+	Error  *struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	} `json:"error,omitempty"`
+}
+
+type browser struct {
+	app       *app
+	mu        sync.Mutex
+	running   bool
+	engine    string
+	minimized bool
+	lastError string
+	activeID  string
+	seq       int
+	tabs      []*tab
+	cmd       *exec.Cmd
+	cdpPort   int
+}
+
+func newBrowser(a *app) *browser {
+	return &browser{app: a, engine: "stopped", cdpPort: cdpPortDefault}
+}
+
+func (b *browser) tabsInfoLocked() []TabInfo {
+	out := make([]TabInfo, 0, len(b.tabs))
+	for _, t := range b.tabs {
+		t.mu.RLock()
+		info := TabInfo{ID: t.id, Title: t.title, URL: t.url, Active: t.id == b.activeID}
+		t.mu.RUnlock()
+		if info.Title == "" {
+			info.Title = info.URL
+		}
+		if info.Title == "" {
+			info.Title = "New tab"
+		}
+		out = append(out, info)
+	}
+	return out
+}
+
+func (b *browser) snapshotSessionLocked() ([]StoredTab, int) {
+	tabs := make([]StoredTab, 0, len(b.tabs))
+	active := 0
+	for i, t := range b.tabs {
+		t.mu.RLock()
+		u, title := t.url, t.title
+		t.mu.RUnlock()
+		if u == "" {
+			u = "about:blank"
+		}
+		tabs = append(tabs, StoredTab{URL: u, Title: title})
+		if t.id == b.activeID {
+			active = i
+		}
+	}
+	return tabs, active
+}
+
+func (b *browser) persistSessionLocked() {
+	tabs, active := b.snapshotSessionLocked()
+	b.app.setSession(tabs, active)
+}
+
+func (a *app) setSession(tabs []StoredTab, active int) {
+	a.mu.Lock()
+	a.session = Session{Tabs: append([]StoredTab(nil), tabs...), Active: active}
+	a.mu.Unlock()
+	a.saveSession()
+}
+
+func (b *browser) Start(force bool) error {
+	b.mu.Lock()
+	if b.running && !force {
+		b.mu.Unlock()
+		return nil
+	}
+	wasMinimized := b.minimized
+	b.mu.Unlock()
+	if force || wasMinimized {
+		b.Kill()
+	}
+	installed, _ := runtimeInstalled(b.app.dir)
+	engine := "reader"
+	if installed {
+		engine = "chromium"
+	}
+	b.mu.Lock()
+	b.engine = engine
+	b.running = true
+	b.minimized = false
+	b.lastError = ""
+	b.tabs = nil
+	b.activeID = ""
+	b.mu.Unlock()
+	if engine == "chromium" {
+		if err := b.launchChromium(); err != nil {
+			b.mu.Lock()
+			b.running = false
+			b.engine = "stopped"
+			b.lastError = err.Error()
+			b.mu.Unlock()
+			return err
+		}
+	}
+	stored := b.app.session.Tabs
+	activeIdx := b.app.session.Active
+	if len(stored) == 0 {
+		stored = []StoredTab{{URL: homeURL}}
+		activeIdx = 0
+	}
+	for i, st := range stored {
+		if i >= 4 {
+			break
+		}
+		u := strings.TrimSpace(st.URL)
+		if u == "" {
+			u = homeURL
+		}
+		var err error
+		if engine == "chromium" {
+			err = b.newChromiumTab(u, false)
+		} else {
+			err = b.newReaderTab(u, false)
+		}
+		if err != nil {
+			b.mu.Lock()
+			b.lastError = err.Error()
+			b.mu.Unlock()
+			continue
+		}
+		_ = activeIdx
+	}
+	b.mu.Lock()
+	if len(b.tabs) > 0 {
+		idx := activeIdx
+		if idx < 0 || idx >= len(b.tabs) {
+			idx = 0
+		}
+		b.activeID = b.tabs[idx].id
+	}
+	b.mu.Unlock()
+	if b.engine == "chromium" {
+		b.activateChromiumActive()
+	}
+	return nil
+}
+
+func (b *browser) Kill() {
+	b.mu.Lock()
+	tabs := append([]*tab(nil), b.tabs...)
+	cmd := b.cmd
+	wasRunning := b.running
+	b.running = false
+	b.engine = "stopped"
+	b.cmd = nil
+	b.tabs = nil
+	b.activeID = ""
+	b.minimized = false
+	b.mu.Unlock()
+	if wasRunning {
+		b.persistSessionLockedFrom(tabs)
+	}
+	for _, t := range tabs {
+		t.close()
+	}
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		done := make(chan struct{})
+		go func() {
+			_ = cmd.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			_ = cmd.Process.Kill()
+			<-done
+		}
+	}
+}
+
+func (b *browser) persistSessionLockedFrom(tabs []*tab) {
+	stored := make([]StoredTab, 0, len(tabs))
+	for _, t := range tabs {
+		t.mu.RLock()
+		u, title := t.url, t.title
+		t.mu.RUnlock()
+		if u == "" {
+			u = "about:blank"
+		}
+		stored = append(stored, StoredTab{URL: u, Title: title})
+	}
+	b.app.setSession(stored, 0)
+}
+
+func (b *browser) SetMinimized(v bool) {
+	b.mu.Lock()
+	b.minimized = v
+	active := b.findActiveLocked()
+	b.mu.Unlock()
+	if active == nil {
+		return
+	}
+	if v {
+		_ = active.sendNoWait("Page.stopScreencast", nil)
+	} else if b.isChromium() {
+		_ = active.sendNoWait("Page.startScreencast", map[string]any{
+			"format": "jpeg", "quality": 65, "maxWidth": viewportWidth, "maxHeight": viewportHeight, "everyNthFrame": 1,
+		})
+	}
+}
+
+func (b *browser) isChromium() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.engine == "chromium"
+}
+
+func (b *browser) findActiveLocked() *tab {
+	for _, t := range b.tabs {
+		if t.id == b.activeID {
+			return t
+		}
+	}
+	if len(b.tabs) > 0 {
+		b.activeID = b.tabs[0].id
+		return b.tabs[0]
+	}
+	return nil
+}
+
+func (b *browser) NewTab(rawURL string) error {
+	b.mu.Lock()
+	if !b.running {
+		b.mu.Unlock()
+		if err := b.Start(false); err != nil {
+			return err
+		}
+		b.mu.Lock()
+	}
+	maxTabs := b.app.settings.MaxTabs
+	if maxTabs < 1 || maxTabs > 4 {
+		maxTabs = 4
+	}
+	if len(b.tabs) >= maxTabs {
+		b.mu.Unlock()
+		return fmt.Errorf("tab limit reached (%d)", maxTabs)
+	}
+	engine := b.engine
+	b.mu.Unlock()
+	if engine == "chromium" {
+		return b.newChromiumTab(rawURL, true)
+	}
+	return b.newReaderTab(rawURL, true)
+}
+
+func (b *browser) newReaderTab(rawURL string, activate bool) error {
+	t := &tab{id: b.nextTabID(), url: rawURL, title: rawURL}
+	t.history = []string{t.url}
+	t.histIdx = 0
+	b.mu.Lock()
+	b.tabs = append(b.tabs, t)
+	if activate || b.activeID == "" {
+		b.activeID = t.id
+	}
+	b.persistSessionLocked()
+	b.mu.Unlock()
+	return nil
+}
+
+func (b *browser) nextTabID() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.seq++
+	return "t" + strconv.Itoa(b.seq)
+}
+
+func (b *browser) newChromiumTab(rawURL string, activate bool) error {
+	target, err := b.createTarget(rawURL)
+	if err != nil {
+		return err
+	}
+	t := &tab{id: b.nextTabID(), targetID: target.ID, url: target.URL, title: rawURL, pending: map[int]chan cdpReply{}}
+	if t.url == "" {
+		t.url = rawURL
+	}
+	if err := t.connect(target.WebSocketDebuggerURL); err != nil {
+		return err
+	}
+	if err := t.enablePage(); err != nil {
+		t.close()
+		return err
+	}
+	b.mu.Lock()
+	b.tabs = append(b.tabs, t)
+	activateNow := activate || b.activeID == ""
+	if activateNow {
+		b.activeID = t.id
+	}
+	b.persistSessionLocked()
+	b.mu.Unlock()
+	if activateNow {
+		b.activateChromiumActive()
+	}
+	return nil
+}
+
+func (b *browser) CloseTab(id string) error {
+	b.mu.Lock()
+	var t *tab
+	idx := -1
+	for i, cand := range b.tabs {
+		if cand.id == id {
+			t = cand
+			idx = i
+			break
+		}
+	}
+	if t == nil {
+		b.mu.Unlock()
+		return errors.New("tab not found")
+	}
+	b.tabs = append(b.tabs[:idx], b.tabs[idx+1:]...)
+	if b.activeID == id {
+		if len(b.tabs) > 0 {
+			next := idx
+			if next >= len(b.tabs) {
+				next = len(b.tabs) - 1
+			}
+			b.activeID = b.tabs[next].id
+		} else {
+			b.activeID = ""
+		}
+	}
+	engine := b.engine
+	b.persistSessionLocked()
+	b.mu.Unlock()
+	if engine == "chromium" && t.targetID != "" {
+		_ = httpGet(fmt.Sprintf("http://127.0.0.1:%d/json/close/%s", b.cdpPort, url.PathEscape(t.targetID)))
+	}
+	t.close()
+	if engine == "chromium" {
+		b.activateChromiumActive()
+	}
+	return nil
+}
+
+func (b *browser) ActivateTab(id string) error {
+	b.mu.Lock()
+	found := false
+	for _, t := range b.tabs {
+		if t.id == id {
+			found = true
+			break
+		}
+	}
+	if !found {
+		b.mu.Unlock()
+		return errors.New("tab not found")
+	}
+	b.activeID = id
+	engine := b.engine
+	b.persistSessionLocked()
+	b.mu.Unlock()
+	if engine == "chromium" {
+		b.activateChromiumActive()
+	}
+	return nil
+}
+
+func (b *browser) activateChromiumActive() {
+	b.mu.Lock()
+	t := b.findActiveLocked()
+	others := append([]*tab(nil), b.tabs...)
+	minimized := b.minimized
+	b.mu.Unlock()
+	if t == nil {
+		return
+	}
+	for _, o := range others {
+		if o != t {
+			_ = o.sendNoWait("Page.stopScreencast", nil)
+		}
+	}
+	if t.targetID != "" {
+		_ = httpGet(fmt.Sprintf("http://127.0.0.1:%d/json/activate/%s", b.cdpPort, url.PathEscape(t.targetID)))
+	}
+	if !minimized {
+		_ = t.sendNoWait("Page.bringToFront", nil)
+		_ = t.sendNoWait("Page.startScreencast", map[string]any{
+			"format": "jpeg", "quality": 65, "maxWidth": viewportWidth, "maxHeight": viewportHeight, "everyNthFrame": 1,
+		})
+	}
+}
+
+func (b *browser) Navigate(rawURL string) error {
+	b.mu.Lock()
+	t := b.findActiveLocked()
+	engine := b.engine
+	minimized := b.minimized
+	b.mu.Unlock()
+	if t == nil {
+		return errors.New("no active tab")
+	}
+	if engine == "reader" {
+		t.mu.Lock()
+		t.url = rawURL
+		t.title = rawURL
+		t.readerHTML = ""
+		t.readerErr = ""
+		if t.histIdx < len(t.history)-1 {
+			t.history = t.history[:t.histIdx+1]
+		}
+		t.history = append(t.history, rawURL)
+		t.histIdx = len(t.history) - 1
+		t.mu.Unlock()
+		b.mu.Lock()
+		b.persistSessionLocked()
+		b.mu.Unlock()
+		return nil
+	}
+	if err := t.navigate(rawURL); err != nil {
+		return err
+	}
+	t.mu.Lock()
+	t.url = rawURL
+	t.history = append(t.history, rawURL)
+	t.histIdx = len(t.history) - 1
+	t.mu.Unlock()
+	if !minimized {
+		_ = t.sendNoWait("Page.startScreencast", map[string]any{
+			"format": "jpeg", "quality": 65, "maxWidth": viewportWidth, "maxHeight": viewportHeight, "everyNthFrame": 1,
+		})
+	}
+	b.mu.Lock()
+	b.persistSessionLocked()
+	b.mu.Unlock()
+	return nil
+}
+
+func (b *browser) History(delta int) error {
+	b.mu.Lock()
+	t := b.findActiveLocked()
+	engine := b.engine
+	b.mu.Unlock()
+	if t == nil {
+		return errors.New("no active tab")
+	}
+	if engine == "reader" {
+		t.mu.Lock()
+		newIdx := t.histIdx + delta
+		if newIdx < 0 || newIdx >= len(t.history) {
+			t.mu.Unlock()
+			return nil
+		}
+		u := t.history[newIdx]
+		t.histIdx = newIdx
+		t.url = u
+		t.title = u
+		t.readerHTML = ""
+		t.readerErr = ""
+		t.mu.Unlock()
+		b.mu.Lock()
+		b.persistSessionLocked()
+		b.mu.Unlock()
+		return nil
+	}
+	var hist struct {
+		CurrentIndex int `json:"currentIndex"`
+		Entries      []struct {
+			ID  int    `json:"id"`
+			URL string `json:"url"`
+		} `json:"entries"`
+	}
+	res, err := t.call("Page.getNavigationHistory", nil)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(res, &hist); err != nil {
+		return err
+	}
+	idx := hist.CurrentIndex + delta
+	if idx < 0 || idx >= len(hist.Entries) {
+		return nil
+	}
+	_, err = t.call("Page.navigateToHistoryEntry", map[string]any{"entryId": hist.Entries[idx].ID})
+	if err == nil {
+		t.mu.Lock()
+		t.url = hist.Entries[idx].URL
+		t.mu.Unlock()
+	}
+	return err
+}
+
+func (b *browser) Reload() error {
+	b.mu.Lock()
+	t := b.findActiveLocked()
+	engine := b.engine
+	b.mu.Unlock()
+	if t == nil {
+		return errors.New("no active tab")
+	}
+	if engine == "reader" {
+		t.mu.Lock()
+		t.readerHTML = ""
+		t.readerErr = ""
+		t.mu.Unlock()
+		return nil
+	}
+	_, err := t.call("Page.reload", map[string]any{"ignoreCache": false})
+	return err
+}
+
+func (b *browser) Reader(tabID string) (ReaderPage, error) {
+	b.mu.Lock()
+	var t *tab
+	for _, cand := range b.tabs {
+		if cand.id == tabID || (tabID == "" && cand.id == b.activeID) {
+			t = cand
+			break
+		}
+	}
+	engine := b.engine
+	b.mu.Unlock()
+	if t == nil {
+		return ReaderPage{}, errors.New("tab not found")
+	}
+	if engine != "reader" {
+		return ReaderPage{}, errors.New("reader mode is not active")
+	}
+	t.mu.RLock()
+	page := ReaderPage{Title: t.title, URL: t.url, HTML: t.readerHTML, Error: t.readerErr}
+	t.mu.RUnlock()
+	if page.HTML == "" {
+		page = fetchReaderPage(page.URL)
+		if page.URL == "" {
+			page.URL = t.url
+		}
+		t.mu.Lock()
+		t.url = page.URL
+		t.title = page.Title
+		t.readerHTML = page.HTML
+		t.readerErr = page.Error
+		t.mu.Unlock()
+	}
+	return page, nil
+}
+
+func (b *browser) Frame(tabID string) []byte {
+	b.mu.Lock()
+	var t *tab
+	for _, cand := range b.tabs {
+		if cand.id == tabID || (tabID == "" && cand.id == b.activeID) {
+			t = cand
+			break
+		}
+	}
+	b.mu.Unlock()
+	if t == nil {
+		return nil
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if len(t.frame) == 0 {
+		return nil
+	}
+	out := make([]byte, len(t.frame))
+	copy(out, t.frame)
+	return out
+}
+
+func (b *browser) Input(req *InputRequest) error {
+	b.mu.Lock()
+	var t *tab
+	for _, cand := range b.tabs {
+		if cand.id == req.Tab || (req.Tab == "" && cand.id == b.activeID) {
+			t = cand
+			break
+		}
+	}
+	engine := b.engine
+	b.mu.Unlock()
+	if t == nil {
+		return errors.New("tab not found")
+	}
+	if engine != "chromium" {
+		return nil
+	}
+	x := req.X * viewportWidth
+	y := req.Y * viewportHeight
+	if x < 0 {
+		x = 0
+	}
+	if x > viewportWidth {
+		x = viewportWidth
+	}
+	if y < 0 {
+		y = 0
+	}
+	if y > viewportHeight {
+		y = viewportHeight
+	}
+	switch req.Kind {
+	case "tap":
+		_, _ = t.call("Input.dispatchMouseEvent", map[string]any{"type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1})
+		_, _ = t.call("Input.dispatchMouseEvent", map[string]any{"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1})
+	case "down":
+		_, _ = t.call("Input.dispatchMouseEvent", map[string]any{"type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1})
+	case "up":
+		_, _ = t.call("Input.dispatchMouseEvent", map[string]any{"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1})
+	case "move":
+		_, _ = t.call("Input.dispatchMouseEvent", map[string]any{"type": "mouseMoved", "x": x, "y": y, "button": "left", "buttons": 1})
+	case "scroll":
+		_, _ = t.call("Input.dispatchMouseEvent", map[string]any{"type": "mouseWheel", "x": viewportWidth / 2, "y": viewportHeight / 2, "deltaX": 0, "deltaY": req.Dy})
+	case "text":
+		if req.Text != "" {
+			_, _ = t.call("Input.insertText", map[string]any{"text": req.Text})
+		}
+	case "key":
+		return t.keyEvent(req.Key)
+	default:
+		return fmt.Errorf("unknown input kind %q", req.Kind)
+	}
+	return nil
+}
+
+func (b *browser) launchChromium() error {
+	root := runtimeRoot(b.app.dir)
+	bin, err := findChromiumBinary(root)
+	if err != nil {
+		return err
+	}
+	profile := runtimeProfile(b.app.dir)
+	if err := os.MkdirAll(profile, 0o755); err != nil {
+		return err
+	}
+	lp := libraryPath(root)
+	writeFontsConf(b.app.dir)
+	args := []string{
+		"--no-sandbox", "--disable-gpu", "--in-process-gpu", "--disable-dev-shm-usage",
+		"--remote-debugging-address=127.0.0.1",
+		"--remote-debugging-port=" + strconv.Itoa(b.cdpPort),
+		"--remote-allow-origins=*",
+		"--user-data-dir=" + profile,
+		"--window-size=" + strconv.Itoa(viewportWidth) + "," + strconv.Itoa(viewportHeight),
+		"--hide-scrollbars", "--mute-audio", "--no-first-run", "--no-default-browser-check",
+		"--disable-background-networking", "--disable-component-update", "--disable-sync",
+		"--disable-extensions", "--disable-default-apps", "--disable-popup-blocking",
+		"--autoplay-policy=no-user-gesture-required",
+	}
+	cmd := exec.Command(bin, args...)
+	cmd.Dir = profile
+	cacheDir := filepath.Join(b.app.dir, "cache", "chromium")
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		return err
+	}
+	env := []string{
+		"PATH=/usr/bin:/bin",
+		"HOME=" + profile,
+		"XDG_CONFIG_HOME=" + filepath.Join(profile, "config"),
+		"XDG_CACHE_HOME=" + cacheDir,
+		"TMPDIR=/tmp",
+		"LD_LIBRARY_PATH=" + lp,
+		"FONTCONFIG_FILE=" + filepath.Join(runtimeDir(b.app.dir), "etc", "fonts", "fonts.conf"),
+	}
+	cmd.Env = env
+	if os.Geteuid() == 0 {
+		for _, d := range []string{profile, cacheDir, filepath.Join(b.app.dir, "cache")} {
+			_ = os.Chown(d, 65534, 65534)
+			_ = filepath.Walk(d, func(path string, info os.FileInfo, err error) error {
+				if err == nil {
+					_ = os.Chown(path, 65534, 65534)
+				}
+				return nil
+			})
+		}
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	b.cmd = cmd
+	b.mu.Unlock()
+	go func() {
+		_ = cmd.Wait()
+	}()
+	deadline := time.Now().Add(25 * time.Second)
+	var lastErr error
+	for time.Now().Before(deadline) {
+		if _, err := httpGetJSON(fmt.Sprintf("http://127.0.0.1:%d/json/version", b.cdpPort)); err == nil {
+			return nil
+		} else {
+			lastErr = err
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	_ = cmd.Process.Kill()
+	if lastErr != nil {
+		return fmt.Errorf("chromium DevTools not ready: %w", lastErr)
+	}
+	return errors.New("chromium DevTools not ready")
+}
+
+type cdpTarget struct {
+	ID                   string `json:"id"`
+	URL                  string `json:"url"`
+	WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
+}
+
+func (b *browser) createTarget(rawURL string) (cdpTarget, error) {
+	if rawURL == "" {
+		rawURL = "about:blank"
+	}
+	req, err := http.NewRequest(http.MethodPut, fmt.Sprintf("http://127.0.0.1:%d/json/new?%s", b.cdpPort, url.QueryEscape(rawURL)), nil)
+	if err != nil {
+		return cdpTarget{}, err
+	}
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return cdpTarget{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return cdpTarget{}, fmt.Errorf("new tab HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var target cdpTarget
+	if err := json.NewDecoder(resp.Body).Decode(&target); err != nil {
+		return cdpTarget{}, err
+	}
+	if target.WebSocketDebuggerURL == "" {
+		return cdpTarget{}, errors.New("no webSocketDebuggerUrl in target")
+	}
+	if target.URL == "" {
+		target.URL = rawURL
+	}
+	return target, nil
+}
+
+func (t *tab) connect(wsURL string) error {
+	dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second}
+	ws, _, err := dialer.Dial(wsURL, nil)
+	if err != nil {
+		return err
+	}
+	t.ws = ws
+	go t.readLoop()
+	return nil
+}
+
+func (t *tab) close() {
+	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return
+	}
+	t.closed = true
+	ws := t.ws
+	t.ws = nil
+	t.mu.Unlock()
+	if ws != nil {
+		_ = ws.Close()
+	}
+	t.pendingMu.Lock()
+	pending := t.pending
+	t.pending = nil
+	t.pendingMu.Unlock()
+	for _, ch := range pending {
+		close(ch)
+	}
+}
+
+func (t *tab) enablePage() error {
+	if _, err := t.call("Page.enable", nil); err != nil {
+		return err
+	}
+	_, _ = t.call("Runtime.enable", nil)
+	return nil
+}
+
+func (t *tab) call(method string, params any) (json.RawMessage, error) {
+	id, ch, err := t.registerCall()
+	if err != nil {
+		return nil, err
+	}
+	msg := map[string]any{"id": id, "method": method}
+	if params != nil {
+		msg["params"] = params
+	}
+	if err := t.writeMessage(msg); err != nil {
+		t.dropCall(id)
+		return nil, err
+	}
+	select {
+	case reply, ok := <-ch:
+		if !ok {
+			return nil, errors.New("connection closed")
+		}
+		if reply.Error != nil {
+			return nil, fmt.Errorf("%s: %s", method, reply.Error.Message)
+		}
+		return reply.Result, nil
+	case <-time.After(15 * time.Second):
+		t.dropCall(id)
+		return nil, fmt.Errorf("%s: timeout", method)
+	}
+}
+
+func (t *tab) sendNoWait(method string, params any) error {
+	id, _, err := t.registerCall()
+	if err != nil {
+		return err
+	}
+	go func() {
+		time.Sleep(5 * time.Second)
+		t.dropCall(id)
+	}()
+	msg := map[string]any{"id": id, "method": method}
+	if params != nil {
+		msg["params"] = params
+	}
+	return t.writeMessage(msg)
+}
+
+func (t *tab) registerCall() (int, chan cdpReply, error) {
+	t.mu.Lock()
+	if t.closed || t.ws == nil {
+		t.mu.Unlock()
+		return 0, nil, errors.New("tab connection closed")
+	}
+	t.mu.Unlock()
+	t.pendingMu.Lock()
+	if t.pending == nil {
+		t.pending = map[int]chan cdpReply{}
+	}
+	t.nextID++
+	id := t.nextID
+	ch := make(chan cdpReply, 1)
+	t.pending[id] = ch
+	t.pendingMu.Unlock()
+	return id, ch, nil
+}
+
+func (t *tab) dropCall(id int) {
+	t.pendingMu.Lock()
+	if ch, ok := t.pending[id]; ok {
+		delete(t.pending, id)
+		_ = ch
+	}
+	t.pendingMu.Unlock()
+}
+
+func (t *tab) writeMessage(v any) error {
+	t.mu.RLock()
+	ws := t.ws
+	t.mu.RUnlock()
+	if ws == nil {
+		return errors.New("not connected")
+	}
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
+	_ = ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	return ws.WriteJSON(v)
+}
+
+func (t *tab) readLoop() {
+	t.mu.RLock()
+	ws := t.ws
+	t.mu.RUnlock()
+	if ws == nil {
+		return
+	}
+	for {
+		_, data, err := ws.ReadMessage()
+		if err != nil {
+			return
+		}
+		var msg cdpMessage
+		if err := json.Unmarshal(data, &msg); err != nil {
+			continue
+		}
+		if msg.ID > 0 {
+			t.pendingMu.Lock()
+			ch := t.pending[msg.ID]
+			delete(t.pending, msg.ID)
+			t.pendingMu.Unlock()
+			if ch != nil {
+				select {
+				case ch <- cdpReply{ID: msg.ID, Result: msg.Result, Error: msg.Error}:
+				default:
+				}
+			}
+			continue
+		}
+		if msg.Method == "Page.screencastFrame" {
+			var f struct {
+				Data      string `json:"data"`
+				SessionID int    `json:"sessionId"`
+			}
+			if json.Unmarshal(msg.Params, &f) == nil && f.Data != "" {
+				if jpg, err := base64.StdEncoding.DecodeString(f.Data); err == nil && len(jpg) > 0 {
+					t.mu.Lock()
+					t.frame = jpg
+					t.mu.Unlock()
+				}
+				_ = t.sendNoWait("Page.screencastFrameAck", map[string]any{"sessionId": f.SessionID})
+			}
+		} else if msg.Method == "Page.frameNavigated" {
+			var ev struct {
+				Frame struct {
+					URL string `json:"url"`
+				} `json:"frame"`
+			}
+			if json.Unmarshal(msg.Params, &ev) == nil && ev.Frame.URL != "" && ev.Frame.URL != "about:blank" {
+				t.mu.Lock()
+				t.url = ev.Frame.URL
+				t.mu.Unlock()
+				go t.refreshTitle()
+			}
+		} else if msg.Method == "Page.loadEventFired" {
+			go t.refreshTitle()
+		}
+	}
+}
+
+func (t *tab) refreshTitle() {
+	res, err := t.call("Runtime.evaluate", map[string]any{"expression": "document.title", "returnByValue": true})
+	if err != nil {
+		return
+	}
+	var out struct {
+		Result struct {
+			Value string `json:"value"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(res, &out) == nil && strings.TrimSpace(out.Result.Value) != "" {
+		t.mu.Lock()
+		t.title = strings.TrimSpace(out.Result.Value)
+		t.mu.Unlock()
+	}
+}
+
+func (t *tab) navigate(rawURL string) error {
+	_, err := t.call("Page.navigate", map[string]any{"url": rawURL})
+	return err
+}
+
+func (t *tab) keyEvent(key string) error {
+	type keyDef struct {
+		key, code string
+		vk        int
+	}
+	defs := map[string]keyDef{
+		"Enter":      {"Enter", "Enter", 13},
+		"Backspace":  {"Backspace", "Backspace", 8},
+		"Tab":        {"Tab", "Tab", 9},
+		"Escape":     {"Escape", "Escape", 27},
+		"Delete":     {"Delete", "Delete", 46},
+		"ArrowLeft":  {"ArrowLeft", "ArrowLeft", 37},
+		"ArrowUp":    {"ArrowUp", "ArrowUp", 38},
+		"ArrowRight": {"ArrowRight", "ArrowRight", 39},
+		"ArrowDown":  {"ArrowDown", "ArrowDown", 40},
+		"Home":       {"Home", "Home", 36},
+		"End":        {"End", "End", 35},
+	}
+	d, ok := defs[key]
+	if !ok {
+		if len(key) == 1 {
+			_, err := t.call("Input.insertText", map[string]any{"text": key})
+			return err
+		}
+		return fmt.Errorf("unknown key %q", key)
+	}
+	_, err := t.call("Input.dispatchKeyEvent", map[string]any{
+		"type": "keyDown", "key": d.key, "code": d.code, "windowsVirtualKeyCode": d.vk, "nativeVirtualKeyCode": d.vk,
+	})
+	if err != nil {
+		return err
+	}
+	_, err = t.call("Input.dispatchKeyEvent", map[string]any{
+		"type": "keyUp", "key": d.key, "code": d.code, "windowsVirtualKeyCode": d.vk, "nativeVirtualKeyCode": d.vk,
+	})
+	return err
+}
+
+func httpGet(raw string) error {
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Get(raw)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	return nil
+}
+
+func httpGetJSON(raw string) ([]byte, error) {
+	req, err := http.NewRequest(http.MethodGet, raw, nil)
+	if err != nil {
+		return nil, err
+	}
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+}
+
+var _ = bytes.MinRead

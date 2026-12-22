@@ -1,0 +1,15 @@
+{
+  "id": "web-browser",
+  "name": "Web Browser",
+  "version": "1.0.0",
+  "author": "EngineX Official",
+  "category": "browser",
+  "description": "Control Center web browser with one to four tabs, bookmarks, persistent session, hideable on-screen keyboard and minimize/restart controls. Uses a built-in lightweight reader and an optional Chromium headless runtime (installed on demand) for modern December 2026 web pages.",
+  "official": true,
+  "homepage": "https://enginexdj.com/#mods",
+  "license": "GPL-3.0-or-later",
+  "qmlFiles": {
+    "DayModeEnable.qml": "Skins/Embedded/Views/ControlCenter/Tabs/ControlCenter/Entries/DayModeEnable.qml"
+  },
+  "script": "start.sh"
+}
