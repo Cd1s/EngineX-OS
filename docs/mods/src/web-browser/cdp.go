@@ -117,6 +117,54 @@ const pageGuardScript = `(() => {
   } catch (e) {}
 })();`
 
+// pwGuardScript runs in the top frame of secure pages only. It captures
+// submitted password forms (so the helper can offer to save them) and exposes
+// __enginexFill for password autofill. It never sends a password unless the
+// origin matches exactly and the context is secure.
+const pwGuardScript = `(() => {
+  try {
+    if (window.top !== window) return;                      // no cross-origin iframes
+    const secure = location.protocol === "https:" ||
+      ["localhost","127.0.0.1","[::1]"].includes(location.hostname);
+    if (!secure || typeof window.__enginexPwd !== "function") return;
+    const call = (o) => { try { window.__enginexPwd(JSON.stringify(o)); } catch (e) {} };
+    const pwField = () => document.querySelector('input[type="password"]');
+    const userFor = (pw) => {
+      const all = [...document.querySelectorAll('input')];
+      const i = all.indexOf(pw);
+      for (let j = i - 1; j >= 0; j--) {
+        const t = (all[j].type || "").toLowerCase();
+        if (t === "text" || t === "email" || t === "tel") return all[j].value || "";
+      }
+      return "";
+    };
+    const capture = () => {
+      const pw = pwField();
+      if (pw && pw.value) call({ type: "capture", origin: location.origin,
+        username: userFor(pw), password: pw.value });
+    };
+    document.addEventListener("submit", capture, true);
+    document.addEventListener("click", (e) => {
+      const t = e.target;
+      if (t && /submit|button/i.test(t.type || t.tagName)) setTimeout(capture, 0);
+    }, true);
+    window.__enginexFill = (creds) => {
+      try {
+        if (!creds || !creds.length) return;
+        const c = creds[0];
+        const pw = pwField();
+        if (pw && !pw.value) pw.value = c.password;
+        if (c.username) {
+          const u = document.querySelector('input[type="email"],input[type="text"]');
+          if (u && !u.value) u.value = c.username;
+        }
+      } catch (e) {}
+    };
+    window.addEventListener("DOMContentLoaded",
+      () => call({ type: "request", origin: location.origin }));
+  } catch (e) {}
+})();`
+
 type tab struct {
 	app        *app
 	id         string
@@ -1030,6 +1078,25 @@ func (t *tab) enablePage() error {
 	_, _ = t.call("Runtime.enable", nil)
 	_, _ = t.call("Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": pageGuardScript})
 	_, _ = t.call("Runtime.evaluate", map[string]any{"expression": pageGuardScript})
+	if t.app != nil {
+		t.app.mu.Lock()
+		savePwd := t.app.settings.SavePasswords
+		t.app.mu.Unlock()
+		if savePwd {
+			_, _ = t.call("Runtime.addBinding", map[string]any{"name": "__enginexPwd"})
+			_, _ = t.call("Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": pwGuardScript})
+			_, _ = t.call("Runtime.evaluate", map[string]any{"expression": pwGuardScript})
+		}
+		// Block sensitive permissions by default: no camera, mic, geolocation or
+		// notifications unless the site explicitly asks (and even then the engine
+		// denies them), keeping CPU off and avoiding surprise prompts during a set.
+		_, _ = t.call("Browser.setPermission", map[string]any{
+			"permission": map[string]any{"name": "geolocation"}, "setting": "block",
+		})
+		_, _ = t.call("Browser.setPermission", map[string]any{
+			"permission": map[string]any{"name": "notifications"}, "setting": "block",
+		})
+	}
 	t.applySiteMode()
 	t.applyZoom()
 	return nil
@@ -1223,6 +1290,38 @@ func (t *tab) readLoop() {
 		} else if msg.Method == "Page.loadEventFired" {
 			go t.refreshTitle()
 			go t.applyZoom()
+		} else if msg.Method == "Runtime.bindingCalled" {
+			var ev struct {
+				Name    string `json:"name"`
+				Payload string `json:"payload"`
+			}
+			if json.Unmarshal(msg.Params, &ev) == nil && ev.Name == "__enginexPwd" && t.app != nil {
+				t.app.mu.Lock()
+				savePwd := t.app.settings.SavePasswords
+				t.app.mu.Unlock()
+				if !savePwd {
+					continue
+				}
+				var payload struct {
+					Type     string `json:"type"`
+					Origin   string `json:"origin"`
+					Username string `json:"username"`
+					Password string `json:"password"`
+				}
+				if json.Unmarshal([]byte(ev.Payload), &payload) == nil {
+					switch payload.Type {
+					case "request":
+						creds, _ := t.app.passwords.Fill(payload.Origin)
+						args, _ := json.Marshal(creds)
+						_, _ = t.call("Runtime.evaluate", map[string]any{
+							"expression": "__enginexFill(" + string(args) + ")",
+						})
+					case "capture":
+						t.app.setPendingSave(payload.Origin, payload.Username, payload.Password)
+						go t.refreshTitle()
+					}
+				}
+			}
 		}
 	}
 }
@@ -1252,6 +1351,32 @@ func (t *tab) refreshTitle() {
 func (t *tab) navigate(rawURL string) error {
 	_, err := t.call("Page.navigate", map[string]any{"url": rawURL})
 	return err
+}
+
+func (t *tab) FindInPage(find string) error {
+	if find == "" {
+		_, _ = t.call("Runtime.evaluate", map[string]any{"expression": "window.find('')"})
+		return nil
+	}
+	expr := fmt.Sprintf("(() => { try { return window.find(%q, false, false, false, false, false, false); } catch (e) { return false; } })()", find)
+	_, _ = t.call("Runtime.evaluate", map[string]any{"expression": expr})
+	return nil
+}
+
+func (b *browser) FindInPage(find string) error {
+	b.mu.Lock()
+	var t *tab
+	for _, cand := range b.tabs {
+		if cand.id == b.activeID {
+			t = cand
+			break
+		}
+	}
+	b.mu.Unlock()
+	if t == nil {
+		return errors.New("no active tab")
+	}
+	return t.FindInPage(find)
 }
 
 func (t *tab) keyEvent(key string) error {

@@ -43,13 +43,15 @@ func listenAddr() string {
 }
 
 type app struct {
-	mu        sync.Mutex
-	dir       string
-	settings  Settings
-	bookmarks []Bookmark
-	history   []HistoryEntry
-	session   Session
-	browser   *browser
+	mu          sync.Mutex
+	dir         string
+	settings    Settings
+	bookmarks   []Bookmark
+	history     []HistoryEntry
+	session     Session
+	passwords   *passwordStore
+	pendingSave *pendingSave
+	browser     *browser
 }
 
 func newApp(dir string) (*app, error) {
@@ -63,12 +65,17 @@ func newApp(dir string) (*app, error) {
 	cleanupIncompleteRuntime(dir)
 	a.settings = defaultSettings()
 	a.load()
+	ps, err := newPasswordStore(dir)
+	if err != nil {
+		return nil, err
+	}
+	a.passwords = ps
 	a.browser = newBrowser(a)
 	return a, nil
 }
 
 func defaultSettings() Settings {
-	return Settings{Channel: 1, Volume: 70, Muted: false, MaxTabs: maxTabsLimit, SiteMode: "mobile", Zoom: 100}
+	return Settings{Channel: 1, Volume: 70, Muted: false, MaxTabs: maxTabsLimit, SiteMode: "mobile", Zoom: 100, SavePasswords: true}
 }
 
 func (a *app) settingsPath() string  { return filepath.Join(a.dir, "settings.json") }
@@ -117,6 +124,16 @@ func (a *app) saveSession() {
 	defer a.mu.Unlock()
 	_ = writeJSONFile(a.sessionPath(), a.session)
 }
+func (a *app) setPendingSave(origin, username, password string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if origin == "" && username == "" {
+		a.pendingSave = nil
+		return
+	}
+	a.pendingSave = &pendingSave{Origin: origin, Username: username, Password: password}
+}
+func (a *app) dismissPendingSave() { a.setPendingSave("", "", "") }
 
 func readJSON(path string, v any) error {
 	data, err := os.ReadFile(path)
@@ -146,6 +163,10 @@ func (a *app) status() Status {
 		Bookmarks:   append([]Bookmark(nil), a.bookmarks...),
 		StateDir:    a.dir,
 		DownloadDir: a.settings.DownloadDir,
+		Passwords:   a.passwords.List(),
+	}
+	if a.pendingSave != nil {
+		st.PendingSave = a.pendingSave
 	}
 	a.mu.Unlock()
 	st.DownloadRoots = allowedDownloadRoots()
@@ -303,6 +324,48 @@ func (a *app) action(req *ActionRequest) error {
 		a.saveSettings()
 		a.browser.applySettingsToTabs()
 		return nil
+	case "set_save_passwords":
+		a.mu.Lock()
+		a.settings.SavePasswords = req.SavePasswords
+		a.mu.Unlock()
+		a.saveSettings()
+		a.browser.applySettingsToTabs()
+		return nil
+	case "set_clear_on_exit":
+		a.mu.Lock()
+		a.settings.ClearOnExit = req.ClearOnExit
+		a.mu.Unlock()
+		a.saveSettings()
+		return nil
+	case "save_password":
+		if req.Password == "" && a.pendingSave != nil {
+			req.Password = a.pendingSave.Password
+			req.Origin = a.pendingSave.Origin
+			req.Username = a.pendingSave.Username
+		}
+		if err := a.passwords.Save(req.Origin, req.Username, req.Password); err != nil {
+			return err
+		}
+		a.dismissPendingSave()
+		return nil
+	case "delete_password":
+		if req.ID == "" {
+			return errors.New("id is required")
+		}
+		if err := a.passwords.Delete(req.ID); err != nil {
+			return err
+		}
+		return nil
+	case "clear_passwords":
+		if err := a.passwords.Clear(); err != nil {
+			return err
+		}
+		return nil
+	case "dismiss_save":
+		a.dismissPendingSave()
+		return nil
+	case "find_in_page":
+		return a.browser.FindInPage(req.Find)
 	case "clear_history":
 		a.clearHistory()
 		return nil

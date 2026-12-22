@@ -37,6 +37,14 @@ Item {
     property bool clearCookiesSel: false
     property bool clearCacheSel: true
     property bool clearSessionSel: false
+    property bool passwordSaveVisible: false
+    property string saveOrigin: ""
+    property string saveUsername: ""
+    property string savePassword: ""
+    property var passwords: []
+    property bool findVisible: false
+    property string findText: ""
+    property string findCount: ""
 
     function request(method, path, body, cb) {
         var xhr = new XMLHttpRequest()
@@ -76,6 +84,18 @@ Item {
         } else if (root.errorMessage.indexOf("Download waiting:") === 0) {
             root.errorMessage = ""
         }
+        if (v.pendingSave) {
+            root.passwordSaveVisible = true
+            root.saveOrigin = v.pendingSave.origin || ""
+            root.saveUsername = v.pendingSave.username || ""
+            root.savePassword = ""
+        } else if (root.passwordSaveVisible) {
+            root.passwordSaveVisible = false
+            root.saveOrigin = ""
+            root.saveUsername = ""
+            root.savePassword = ""
+        }
+        if (v.passwords) root.passwords = v.passwords
         syncActiveTab(v)
     }
 
@@ -328,6 +348,56 @@ Item {
     function goHome() {
         root.settingsOpen = false
         root.navigate(root.homePage)
+    }
+
+    function savePassword() {
+        var st = root.state
+        if (!st || !st.pendingSave) return
+        root.sendAction("save_password", {
+            origin: st.pendingSave.origin,
+            username: st.pendingSave.username,
+            password: root.savePassword
+        }, function() {
+            root.passwordSaveVisible = false
+            root.saveOrigin = ""
+            root.saveUsername = ""
+            root.savePassword = ""
+        })
+    }
+
+    function dismissSave() {
+        root.passwordSaveVisible = false
+        root.saveOrigin = ""
+        root.saveUsername = ""
+        root.savePassword = ""
+        root.sendAction("dismiss_save")
+    }
+
+    function loadPasswords() {
+        root.sendAction("dummy_passwords_list", null, function() {})
+    }
+
+    function deletePassword(id) {
+        root.sendAction("delete_password", { id: id }, function() { root.pollStatus() })
+    }
+
+    function clearAllPasswords() {
+        root.sendAction("clear_passwords", null, function() { root.pollStatus() })
+    }
+
+    function toggleFind() {
+        root.findVisible = !root.findVisible
+        if (root.findVisible) {
+            addressBar.focus = false
+        } else {
+            root.findText = ""
+            root.findCount = ""
+            root.findInPage("")
+        }
+    }
+
+    function findInPage(text) {
+        root.sendAction("find_in_page", { find: text })
     }
 
     function setZoom(z) {
@@ -691,10 +761,57 @@ Item {
             }
 
             Rectangle {
-                id: tabBar
+                id: findBar
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: header.bottom
+                height: root.findVisible ? 36 : 0
+                visible: root.findVisible
+                color: "#101c2b"
+                Row {
+                    anchors.fill: parent
+                    anchors.leftMargin: 8
+                    anchors.rightMargin: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 6
+                    Text { text: "Find"; color: "#a9bdd4"; font.pixelSize: 13 }
+                    Rectangle {
+                        width: parent.width - 180; height: 28; radius: 4
+                        color: "#0a1420"
+                        TextInput {
+                            id: findInput
+                            anchors.fill: parent
+                            anchors.leftMargin: 8
+                            anchors.rightMargin: 6
+                            verticalAlignment: TextInput.AlignVCenter
+                            color: "#ffffff"
+                            font.pixelSize: 13
+                            text: root.findText
+                            onTextChanged: { root.findText = text; root.findInPage(text) }
+                            onAccepted: addressBar.focus = false
+                        }
+                    }
+                    Text {
+                        id: findCountText
+                        text: root.findCount
+                        color: "#8fa6bf"
+                        font.pixelSize: 12
+                        width: 60
+                    }
+                    Rectangle {
+                        width: 30; height: 28; radius: 4
+                        color: findCloseArea.pressed ? "#22506a" : "#1b2d42"
+                        Text { anchors.centerIn: parent; text: "✕"; color: "#ffffff"; font.pixelSize: 14 }
+                        MouseArea { id: findCloseArea; anchors.fill: parent; onClicked: root.toggleFind() }
+                    }
+                }
+            }
+
+            Rectangle {
+                id: tabBar
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: findBar.bottom
                 height: 40
                 color: "#0b1624"
 
@@ -840,6 +957,54 @@ Item {
                     text: root.currentError()
                     color: "#ffb3bd"
                     font.pixelSize: 13
+                }
+            }
+
+            Rectangle {
+                id: savePwdBanner
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: notice.bottom
+                height: root.passwordSaveVisible ? 56 : 0
+                visible: root.passwordSaveVisible
+                color: "#3a2a15"
+                border.color: "#7a5a2a"
+                border.width: 1
+                Column {
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    spacing: 4
+                    Text {
+                        width: parent.width - 160
+                        wrapMode: Text.Wrap
+                        text: "Save password for " + root.saveOrigin + (root.saveUsername ? " (" + root.saveUsername + ")" : "")
+                        color: "#ffffff"
+                        font.pixelSize: 13
+                    }
+                    Row {
+                        spacing: 6
+                        TextInput {
+                            width: 180
+                            echoMode: root.savePassword ? TextInput.Password : TextInput.Normal
+                            placeholderText: "Password"
+                            text: root.savePassword
+                            onTextChanged: if (text !== root.savePassword) root.savePassword = text
+                            font.pixelSize: 13
+                            color: "#ffffff"
+                        }
+                        Rectangle {
+                            width: 80; height: 34; radius: 6
+                            color: savePwdOkArea.pressed ? "#0d5a78" : "#00a5c2"
+                            Text { anchors.centerIn: parent; text: "Save"; color: "#ffffff"; font.pixelSize: 13; font.bold: true }
+                            MouseArea { id: savePwdOkArea; anchors.fill: parent; onClicked: root.savePassword() }
+                        }
+                        Rectangle {
+                            width: 70; height: 34; radius: 6
+                            color: savePwdNoArea.pressed ? "#5a2430" : "#3a1a22"
+                            Text { anchors.centerIn: parent; text: "Not now"; color: "#ffffff"; font.pixelSize: 13 }
+                            MouseArea { id: savePwdNoArea; anchors.fill: parent; onClicked: root.dismissSave() }
+                        }
+                    }
                 }
             }
 
@@ -1105,6 +1270,71 @@ Item {
                             font.pixelSize: 11
                             elide: Text.ElideRight
                             width: 250
+                        }
+                    }
+
+                    Row {
+                        spacing: 8
+                        Text { anchors.verticalCenter: parent.verticalCenter; text: "Save passwords"; color: "#a9bdd4"; font.pixelSize: 13 }
+                        Rectangle {
+                            width: 44; height: 28; radius: 14
+                            color: (root.state && root.state.settings && root.state.settings.savePasswords) ? "#0d5a78" : "#1b2d42"
+                            Text { anchors.centerIn: parent; text: (root.state && root.state.settings && root.state.settings.savePasswords) ? "✓" : ""; color: "#ffffff"; font.pixelSize: 12 }
+                            MouseArea { anchors.fill: parent; onClicked: root.sendAction("set_save_passwords", { savePasswords: !(root.state && root.state.settings && root.state.settings.savePasswords) }, function() { root.pollStatus() }) }
+                        }
+                        Text { anchors.verticalCenter: parent.verticalCenter; text: "Saved: " + root.passwords.length; color: "#8fa6bf"; font.pixelSize: 11 }
+                    }
+                    Flickable {
+                        width: parent.width
+                        height: Math.min(140, Math.max(40, root.passwords.length * 34 + 8))
+                        contentWidth: width
+                        contentHeight: pwdList.height
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        visible: root.passwords.length > 0
+                        Column {
+                            id: pwdList
+                            width: parent.width
+                            spacing: 2
+                            Repeater {
+                                model: root.passwords
+                                delegate: Rectangle {
+                                    width: pwdList.width
+                                    height: 32; radius: 4
+                                    color: pwdRowArea.pressed ? "#22506a" : "#152536"
+                                    border.color: "#22364a"
+                                    Text {
+                                        anchors.left: parent.left
+                                        anchors.leftMargin: 8
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        elide: Text.ElideRight
+                                        width: parent.width - 70
+                                        text: modelData.origin + (modelData.username ? " · " + modelData.username : "")
+                                        color: "#ffffff"
+                                        font.pixelSize: 12
+                                    }
+                                    Rectangle {
+                                        width: 26; height: 26; radius: 4
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: 4
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        color: pwdDelArea.pressed ? "#5a2430" : "#2a1a22"
+                                        Text { anchors.centerIn: parent; text: "×"; color: "#ffb3bd"; font.pixelSize: 14 }
+                                        MouseArea { id: pwdDelArea; anchors.fill: parent; onClicked: root.deletePassword(modelData.id) }
+                                    }
+                                    MouseArea { id: pwdRowArea; anchors.fill: parent; onClicked: {} }
+                                }
+                            }
+                        }
+                    }
+                    Row {
+                        visible: root.passwords.length > 0
+                        spacing: 8
+                        Rectangle {
+                            width: 110; height: 32; radius: 6
+                            color: clearPwdArea.pressed ? "#6b1a26" : "#8a2a35"
+                            Text { anchors.centerIn: parent; text: "Clear all passwords"; color: "#ffffff"; font.pixelSize: 12; font.bold: true }
+                            MouseArea { id: clearPwdArea; anchors.fill: parent; onClicked: root.clearAllPasswords() }
                         }
                     }
 

@@ -133,6 +133,30 @@ PRIME 4 Gen1 there is also no aux-input stage to repurpose — the existing aux 
   - Other sites have no portable quality API; autoplay is off, capture is 854×480 JPEG q45 and the
     adaptive 25–30 fps timer plus CPU3/RAM watchdog keep a heavy page from hurting Engine.
 
+## Password manager, find in page and permissions
+
+- **Password manager** (device-bound key, no Google account):
+  - When you submit a login form on a secure page (HTTPS, or http only for localhost), a banner asks
+    whether to save the password for that origin. Approving stores it encrypted with AES-256-GCM in
+    `passwords.json` (file mode 0600); the 32-bit key is generated once per device (`passwords.key`).
+    Each ciphertext is bound to `origin\0username` via AAD, so a saved password cannot be replayed on a
+    different site.
+  - On later visits to the same origin, the saved username/password are offered for autofill (only in
+    the top frame, never in cross-origin iframes). You can view, delete individual entries, or clear
+    all saved passwords from **⋮ Settings → Saved passwords**.
+  - No master PIN is required by default; the key is tied to the device file. If you share the deck,
+    clear passwords before handing it over.
+  - Passwords are **not** cleared by "Cookies & site data" alone — use **Clear all passwords** or
+    "Clear everything" to remove them.
+
+- **Find in page**: tap the magnifying-glass button in the header (between address bar and ⋮) to open
+  a find bar; type to highlight matches on the current Chromium page.
+
+- **Permissions blocked by default**: geolocation and notifications are denied to every site
+  (CDP `Browser.setPermission` set to `block`). Camera and microphone are already unusable because page
+  audio is muted and no media-input hook exists. This keeps CPU off and avoids surprise prompts during a
+  DJ set.
+
 ## Browser settings: history and clearing data
 
 Tap **⋮** in the Browser header to open the Chrome-style settings panel:
@@ -145,7 +169,8 @@ Tap **⋮** in the Browser header to open the Chrome-style settings panel:
   - **Cookies & site data** — stops Chromium if running and deletes its profile (cookies, logins,
     localStorage, IndexedDB, service-worker/site data, cache); history/bookmarks/downloads stay;
   - **Cache** — removes only Chromium cache directories (Cache, Code Cache, GPUCache, shader cache);
-  - **Tabs / session** — closes open tabs and removes `session.json`.
+  - **Tabs / session** — closes open tabs and removes `session.json`;
+  - **"Clear everything"** (All) — all of the above **plus all saved passwords**.
   Chromium is always hibernated first, so a clear cannot race the running browser or corrupt its
   profile; if tabs/session were not cleared and the browser was open, it is started again and the
   saved tabs are restored.

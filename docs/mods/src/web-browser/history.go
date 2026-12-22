@@ -131,6 +131,11 @@ func (a *app) clearBrowsingData(req *ActionRequest) error {
 			return err
 		}
 	}
+	if req.All {
+		if err := a.passwords.Clear(); err != nil {
+			return err
+		}
+	}
 	if req.All || req.Session {
 		a.clearSession()
 	}

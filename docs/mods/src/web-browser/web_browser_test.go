@@ -739,3 +739,155 @@ func TestSiteModeAndZoomSettings(t *testing.T) {
 		t.Fatalf("settings not persisted: %+v", a2.settings)
 	}
 }
+
+func TestPasswordStoreSaveAndFill(t *testing.T) {
+	dir := t.TempDir()
+	s, err := newPasswordStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save("https://example.com", "alice", "secret1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save("https://example.com", "bob", "secret2"); err != nil {
+		t.Fatal(err)
+	}
+	creds, err := s.Fill("https://example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(creds) != 2 {
+		t.Fatalf("expected 2 credentials, got %d", len(creds))
+	}
+	byUser := map[string]string{}
+	for _, c := range creds {
+		byUser[c.Username] = c.Password
+	}
+	if byUser["alice"] != "secret1" || byUser["bob"] != "secret2" {
+		t.Fatalf("wrong credentials: %+v", creds)
+	}
+	// Different origin must not return credentials.
+	if creds, err := s.Fill("https://other.com"); err != nil || len(creds) != 0 {
+		t.Fatalf("cross-origin fill should be empty: %d %v", len(creds), err)
+	}
+	// Persistence: new store must read the same data.
+	s2, err := newPasswordStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	creds, err = s2.Fill("https://example.com")
+	if err != nil || len(creds) != 2 {
+		t.Fatalf("persistence failed: %d %v", len(creds), err)
+	}
+}
+
+func TestPasswordStoreAADMismatch(t *testing.T) {
+	dir := t.TempDir()
+	s, err := newPasswordStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save("https://example.com", "alice", "secret1"); err != nil {
+		t.Fatal(err)
+	}
+	// Tamper with the username: decryption must fail because AAD covers origin+username.
+	s.mu.Lock()
+	s.data.Entries[0].Username = "notalice"
+	s.mu.Unlock()
+	creds, err := s.Fill("https://example.com")
+	if err != nil || len(creds) != 0 {
+		t.Fatalf("tampered username should fail to decrypt: %d %v", len(creds), err)
+	}
+}
+
+func TestNormalizeOriginRejectsInsecure(t *testing.T) {
+	cases := []string{
+		"http://example.com",
+		"http://192.168.1.1/x",
+		"ftp://example.com",
+		"file:///etc/passwd",
+		"",
+	}
+	for _, c := range cases {
+		if _, err := normalizeOrigin(c); err == nil {
+			t.Fatalf("normalizeOrigin(%q) should reject insecure origin", c)
+		}
+	}
+	// Loopback http is allowed.
+	if _, err := normalizeOrigin("http://127.0.0.1:8080/"); err != nil {
+		t.Fatalf("loopback http should be allowed: %v", err)
+	}
+	if _, err := normalizeOrigin("http://localhost/"); err != nil {
+		t.Fatalf("localhost http should be allowed: %v", err)
+	}
+	if _, err := normalizeOrigin("https://example.com/path?x=1"); err != nil {
+		t.Fatalf("https should be allowed: %v", err)
+	}
+}
+
+func TestPasswordStoreLimit(t *testing.T) {
+	dir := t.TempDir()
+	s, err := newPasswordStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < maxPasswordEntries; i++ {
+		if err := s.Save("https://example.com", fmt.Sprintf("user%d", i), "pw"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Save("https://example.com", "extra", "pw"); err == nil {
+		t.Fatal("store should be full")
+	}
+}
+
+func TestPasswordActionsHTTP(t *testing.T) {
+	dir := t.TempDir()
+	a, err := newApp(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(newServer(a).Handler)
+	defer srv.Close()
+	post := func(body string) (int, Status) {
+		resp, err := http.Post(srv.URL+"/action", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var st Status
+		_ = json.NewDecoder(resp.Body).Decode(&st)
+		return resp.StatusCode, st
+	}
+	// Save via pending save flow: first set pending, then save with empty password (falls back to pending).
+	a.setPendingSave("https://example.com", "alice", "pendingpw")
+	if code, st := post(`{"action":"save_password","origin":"https://example.com","username":"alice","password":""}`); code != 200 || st.Settings.SavePasswords != true {
+		t.Fatalf("save_password: %d %+v", code, st.Settings)
+	}
+	// Password should be stored and retrievable via status list.
+	if len(a.passwords.List()) != 1 {
+		t.Fatalf("expected 1 stored password, got %d", len(a.passwords.List()))
+	}
+	// Delete.
+	id := a.passwords.List()[0].ID
+	if code, _ := post(`{"action":"delete_password","id":"` + id + `"}`); code != 200 {
+		t.Fatalf("delete_password: %d", code)
+	}
+	if len(a.passwords.List()) != 0 {
+		t.Fatalf("expected 0 after delete, got %d", len(a.passwords.List()))
+	}
+	// Clear all.
+	if err := a.passwords.Save("https://example.com", "alice", "pw"); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := post(`{"action":"clear_passwords"}`); code != 200 {
+		t.Fatalf("clear_passwords: %d", code)
+	}
+	if len(a.passwords.List()) != 0 {
+		t.Fatalf("expected 0 after clear, got %d", len(a.passwords.List()))
+	}
+	// Insecure origin rejected.
+	if code, _ := post(`{"action":"save_password","origin":"http://evil.com","username":"x","password":"p"}`); code != http.StatusBadRequest {
+		t.Fatalf("insecure origin should be rejected: %d", code)
+	}
+}
