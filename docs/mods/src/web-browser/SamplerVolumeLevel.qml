@@ -45,6 +45,17 @@ Item {
     property bool findVisible: false
     property string findText: ""
     property string findCount: ""
+    property real pullStartY: 0
+    property bool pulling: false
+    property bool selectionMenuOpen: false
+    property string selectionText: ""
+    property string selectionLink: ""
+    property bool selectionEditable: false
+    property real pressScreenX: 0
+    property real pressScreenY: 0
+    property real pressNormX: 0
+    property real pressNormY: 0
+    property bool longPressed: false
 
     function request(method, path, body, cb) {
         var xhr = new XMLHttpRequest()
@@ -96,6 +107,14 @@ Item {
             root.savePassword = ""
         }
         if (v.passwords) root.passwords = v.passwords
+        if (v.selection) {
+            root.selectionText = v.selection.text || ""
+            root.selectionLink = v.selection.link || ""
+            root.selectionEditable = !!v.selection.editable
+            root.selectionMenuOpen = true
+        } else if (root.selectionMenuOpen) {
+            root.closeSelectionMenu()
+        }
         syncActiveTab(v)
     }
 
@@ -193,6 +212,7 @@ Item {
     function navigate(text) {
         var value = String(text || "").trim()
         if (value.length === 0) return
+        if (root.selectionMenuOpen) root.closeSelectionMenu()
         readerHtml = ""
         sendAction("navigate", { url: value }, function() {
             refreshActive()
@@ -400,6 +420,86 @@ Item {
         root.sendAction("find_in_page", { find: text })
     }
 
+    function closeSelectionMenu() {
+        root.selectionMenuOpen = false
+        root.selectionText = ""
+        root.selectionLink = ""
+        root.selectionEditable = false
+    }
+
+    function beginTextSelection() {
+        root.longPressed = true
+        root.pulling = false
+        root.sendInput({ kind: "cancel" })
+        root.sendAction("select_at", { x: root.pressNormX, y: root.pressNormY }, function(v, err) {
+            if (v && v.selection) {
+                root.selectionMenuOpen = true
+                root.keyboardVisible = false
+            }
+        })
+    }
+
+    function copySelectionText() {
+        root.sendAction("selection_copy", null, function(v, err) {
+            if (!err) root.closeSelectionMenu()
+        })
+    }
+
+    function copySelectionLink() {
+        root.sendAction("selection_copy_link", null, function(v, err) {
+            if (!err) root.closeSelectionMenu()
+        })
+    }
+
+    function selectAllText() {
+        root.sendAction("selection_select_all", null, function(v, err) {
+            if (v && v.selection) root.selectionMenuOpen = true
+        })
+    }
+
+    function dismissSelection() {
+        root.closeSelectionMenu()
+        root.sendAction("selection_dismiss")
+    }
+
+    function pasteClipboard() {
+        var clip = (root.state && root.state.clipboard) ? root.state.clipboard : ""
+        if (addressBar.activeFocus) {
+            root.addressText = root.addressText + clip
+            if (addressBar.text !== root.addressText) addressBar.text = root.addressText
+            return
+        }
+        if (clip.length === 0) {
+            root.errorMessage = "Clipboard is empty"
+            return
+        }
+        root.sendAction("selection_paste", null, function(v, err) {
+            if (!err) root.closeSelectionMenu()
+        })
+    }
+
+    function openBookmark(url) {
+        root.settingsOpen = false
+        root.navigate(url)
+    }
+
+    function removeBookmark(url) {
+        root.sendAction("remove_bookmark", { url: url }, function() { root.pollStatus() })
+    }
+
+    function clearAllBookmarks() {
+        root.sendAction("clear_bookmarks", null, function() { root.pollStatus() })
+    }
+
+    function setSearchEngine(name) {
+        root.sendAction("set_search_engine", { searchEngine: name }, function() { root.pollStatus() })
+    }
+
+    function toggleClearOnExit() {
+        var on = !(root.state && root.state.settings && root.state.settings.clearOnExit)
+        root.sendAction("set_clear_on_exit", { clearOnExit: on }, function() { root.pollStatus() })
+    }
+
     function setZoom(z) {
         var v = Math.max(50, Math.min(200, z))
         root.sendAction("set_zoom", { zoom: v })
@@ -448,6 +548,13 @@ Item {
         interval: 700
         repeat: false
         onTriggered: root.refreshActive()
+    }
+
+    Timer {
+        id: longPressTimer
+        interval: 550
+        repeat: false
+        onTriggered: root.beginTextSelection()
     }
 
     function requestFrame() {
@@ -636,6 +743,9 @@ Item {
             keyboardVisible = false
             downloadsOpen = false
             settingsOpen = false
+            longPressTimer.stop()
+            longPressed = false
+            if (root.selectionMenuOpen) root.dismissSelection()
             if (root.state && root.state.running) sendAction("minimize")
         }
 
@@ -678,7 +788,30 @@ Item {
                     Rectangle {
                         width: 38; height: 38; anchors.verticalCenter: parent.verticalCenter; radius: 6
                         color: reloadArea.pressed ? "#22506a" : "#1b2d42"
-                        Text { anchors.centerIn: parent; text: "⟳"; font.pixelSize: 22; color: "#ffffff" }
+                        Canvas {
+                            id: reloadIcon
+                            width: 24; height: 24
+                            anchors.centerIn: parent
+                            onPaint: {
+                                var ctx = getContext("2d")
+                                ctx.clearRect(0, 0, 24, 24)
+                                ctx.strokeStyle = "#ffffff"
+                                ctx.fillStyle = "#ffffff"
+                                ctx.lineWidth = 2.6
+                                ctx.lineCap = "round"
+                                ctx.beginPath()
+                                ctx.arc(12, 12, 7, Math.PI * 0.35, Math.PI * 1.7, false)
+                                ctx.stroke()
+                                var ax = 12 + 7 * Math.cos(Math.PI * 0.35)
+                                var ay = 12 + 7 * Math.sin(Math.PI * 0.35)
+                                ctx.beginPath()
+                                ctx.moveTo(ax - 5, ay - 1)
+                                ctx.lineTo(ax + 1, ay - 2)
+                                ctx.lineTo(ax - 1, ay + 4)
+                                ctx.closePath()
+                                ctx.fill()
+                            }
+                        }
                         MouseArea { id: reloadArea; anchors.fill: parent; onClicked: root.sendAction("reload", null, function() { readerHtml = ""; root.refreshActive() }) }
                     }
 
@@ -691,11 +824,21 @@ Item {
                         border.color: addressBar.activeFocus ? "#00c3e3" : "#24364b"
                         border.width: 1
 
+                        Text {
+                            id: addrLock
+                            anchors.left: parent.left
+                            anchors.leftMargin: 8
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: root.addressText.indexOf("https://") === 0 ? "🔒" : (root.addressText.indexOf("http://") === 0 ? "⚠" : "🔍")
+                            color: root.addressText.indexOf("https://") === 0 ? "#7ef0ff" : (root.addressText.indexOf("http://") === 0 ? "#ffd166" : "#8fa6bf")
+                            font.pixelSize: 13
+                        }
+
                         TextInput {
                             id: addressBar
                             objectName: "EngineX_BrowserAddress"
                             anchors.fill: parent
-                            anchors.leftMargin: 10
+                            anchors.leftMargin: 30
                             anchors.rightMargin: 10
                             verticalAlignment: TextInput.AlignVCenter
                             color: "#ffffff"
@@ -1109,19 +1252,119 @@ Item {
                     property bool down: false
                     onPressed: function(m) {
                         down = true
+                        root.longPressed = false
+                        root.pulling = false
+                        root.pullStartY = m.y
+                        root.pressScreenX = m.x
+                        root.pressScreenY = m.y
+                        root.pressNormX = m.x / Math.max(1, pageMouse.width)
+                        root.pressNormY = m.y / Math.max(1, pageMouse.height)
+                        longPressTimer.restart()
                         root.sendInput({ kind: "down", x: m.x / Math.max(1, pageMouse.width), y: m.y / Math.max(1, pageMouse.height) })
                     }
                     onPositionChanged: function(m) {
                         if (!down) return
+                        if (root.longPressed) return
+                        var ddx = m.x - root.pressScreenX
+                        var ddy = m.y - root.pressScreenY
+                        if (ddx * ddx + ddy * ddy > 225) longPressTimer.stop()
                         root.sendInput({ kind: "move", x: m.x / Math.max(1, pageMouse.width), y: m.y / Math.max(1, pageMouse.height) })
+                        var dy = m.y - root.pullStartY
+                        if (dy > 90 && dy > 0) root.pulling = true
+                        if (dy < 20) root.pulling = false
                     }
                     onReleased: function(m) {
                         down = false
+                        longPressTimer.stop()
+                        if (root.longPressed) {
+                            root.longPressed = false
+                            return
+                        }
                         root.sendInput({ kind: "up", x: m.x / Math.max(1, pageMouse.width), y: m.y / Math.max(1, pageMouse.height) })
+                        if (root.pulling) {
+                            root.pulling = false
+                            root.sendAction("pull_refresh", null, function() { root.readerHtml = ""; root.refreshActive() })
+                        }
+                    }
+                    onCanceled: {
+                        down = false
+                        longPressTimer.stop()
+                        root.longPressed = false
                     }
                     onWheel: function(wheel) {
                         if (wheel.angleDelta.y !== 0) root.sendInput({ kind: "scroll", dy: wheel.angleDelta.y * -0.6 })
                         wheel.accepted = true
+                    }
+                }
+            }
+
+            MouseArea {
+                id: selectionBackdrop
+                anchors.fill: parent
+                visible: root.selectionMenuOpen
+                z: 44
+                onClicked: root.dismissSelection()
+            }
+
+            Rectangle {
+                id: selectionMenu
+                visible: root.selectionMenuOpen
+                z: 45
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: root.keyboardVisible ? keyboardPanel.top : parent.bottom
+                anchors.bottomMargin: 14
+                width: Math.min(760, parent.width - 40)
+                height: 104
+                radius: 10
+                color: "#101c2b"
+                border.color: "#00a5c2"
+                border.width: 1
+                Column {
+                    anchors.fill: parent
+                    anchors.margins: 10
+                    spacing: 8
+                    Text {
+                        width: parent.width
+                        elide: Text.ElideRight
+                        text: root.selectionText.length > 0 ? ("\"" + root.selectionText.substring(0, 160) + "\"") : (root.selectionLink.length > 0 ? root.selectionLink : (root.selectionEditable ? "Form field — paste or select all" : "Selected"))
+                        color: "#ffffff"
+                        font.pixelSize: 13
+                    }
+                    Row {
+                        spacing: 8
+                        Rectangle {
+                            visible: root.selectionText.length > 0
+                            width: 96; height: 38; radius: 6
+                            color: copyTxtArea.pressed ? "#008ba3" : "#00a5c2"
+                            Text { anchors.centerIn: parent; text: "Copy"; color: "#ffffff"; font.pixelSize: 13; font.bold: true }
+                            MouseArea { id: copyTxtArea; anchors.fill: parent; onClicked: root.copySelectionText() }
+                        }
+                        Rectangle {
+                            visible: root.selectionLink.length > 0
+                            width: 110; height: 38; radius: 6
+                            color: copyLinkArea.pressed ? "#008ba3" : "#00a5c2"
+                            Text { anchors.centerIn: parent; text: "Copy link"; color: "#ffffff"; font.pixelSize: 13; font.bold: true }
+                            MouseArea { id: copyLinkArea; anchors.fill: parent; onClicked: root.copySelectionLink() }
+                        }
+                        Rectangle {
+                            width: 120; height: 38; radius: 6
+                            color: selAllArea.pressed ? "#22506a" : "#1b2d42"
+                            Text { anchors.centerIn: parent; text: "Select all"; color: "#ffffff"; font.pixelSize: 13 }
+                            MouseArea { id: selAllArea; anchors.fill: parent; onClicked: root.selectAllText() }
+                        }
+                        Rectangle {
+                            visible: root.state && root.state.clipboard && root.state.clipboard.length > 0
+                            width: 96; height: 38; radius: 6
+                            color: pasteArea.pressed ? "#22506a" : "#1b2d42"
+                            Text { anchors.centerIn: parent; text: "Paste"; color: "#ffffff"; font.pixelSize: 13 }
+                            MouseArea { id: pasteArea; anchors.fill: parent; onClicked: root.pasteClipboard() }
+                        }
+                        Rectangle {
+                            width: 96; height: 38; radius: 6
+                            color: selCancelArea.pressed ? "#5a2430" : "#3a1a22"
+                            Text { anchors.centerIn: parent; text: "Cancel"; color: "#ffffff"; font.pixelSize: 13 }
+                            MouseArea { id: selCancelArea; anchors.fill: parent; onClicked: root.dismissSelection() }
+                        }
                     }
                 }
             }
@@ -1141,28 +1384,36 @@ Item {
                 border.color: "#24364b"
                 border.width: 1
 
-                Column {
+                Flickable {
                     anchors.fill: parent
                     anchors.margins: 12
-                    spacing: 8
+                    contentWidth: width
+                    contentHeight: settingsCol.height
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
 
-                    Row {
+                    Column {
+                        id: settingsCol
                         width: parent.width
                         spacing: 8
-                        Text {
-                            width: parent.width - 80
-                            text: "Browser settings"
-                            color: "#ffffff"
-                            font.pixelSize: 17
-                            font.bold: true
+
+                        Row {
+                            width: parent.width
+                            spacing: 8
+                            Text {
+                                width: parent.width - 80
+                                text: "Browser settings"
+                                color: "#ffffff"
+                                font.pixelSize: 17
+                                font.bold: true
+                            }
+                            Rectangle {
+                                width: 70; height: 30; radius: 6
+                                color: setCloseArea.pressed ? "#22506a" : "#1b2d42"
+                                Text { anchors.centerIn: parent; text: "Close"; color: "#ffffff"; font.pixelSize: 13 }
+                                MouseArea { id: setCloseArea; anchors.fill: parent; onClicked: root.settingsOpen = false }
+                            }
                         }
-                        Rectangle {
-                            width: 70; height: 30; radius: 6
-                            color: setCloseArea.pressed ? "#22506a" : "#1b2d42"
-                            Text { anchors.centerIn: parent; text: "Close"; color: "#ffffff"; font.pixelSize: 13 }
-                            MouseArea { id: setCloseArea; anchors.fill: parent; onClicked: root.settingsOpen = false }
-                        }
-                    }
 
                     Row {
                         spacing: 8
@@ -1194,6 +1445,21 @@ Item {
                             border.color: (root.state && root.state.settings && root.state.settings.siteMode === "desktop") ? "#00c3e3" : "#22364a"
                             Text { anchors.centerIn: parent; text: "PC"; color: "#ffffff"; font.pixelSize: 12 }
                             MouseArea { anchors.fill: parent; onClicked: root.setSiteMode("desktop") }
+                        }
+                    }
+                    Row {
+                        spacing: 8
+                        Text { anchors.verticalCenter: parent.verticalCenter; text: "Search"; color: "#a9bdd4"; font.pixelSize: 13 }
+                        Repeater {
+                            model: [{ id: "google", label: "Google" }, { id: "duckduckgo", label: "DuckDuckGo" }, { id: "bing", label: "Bing" }]
+                            delegate: Rectangle {
+                                readonly property bool active: root.state && root.state.settings && root.state.settings.searchEngine === modelData.id
+                                width: 104; height: 30; radius: 6
+                                color: active ? "#0d5a78" : "#1b2d42"
+                                border.color: active ? "#00c3e3" : "#22364a"
+                                Text { anchors.centerIn: parent; text: modelData.label; color: "#ffffff"; font.pixelSize: 12 }
+                                MouseArea { anchors.fill: parent; onClicked: root.setSearchEngine(modelData.id) }
+                            }
                         }
                     }
                     Text {
@@ -1284,32 +1550,90 @@ Item {
                         }
                         Text { anchors.verticalCenter: parent.verticalCenter; text: "Saved: " + root.passwords.length; color: "#8fa6bf"; font.pixelSize: 11 }
                     }
-                    Flickable {
+                    Row {
+                        spacing: 8
+                        Text { anchors.verticalCenter: parent.verticalCenter; text: "Clear data on exit"; color: "#a9bdd4"; font.pixelSize: 13 }
+                        Rectangle {
+                            width: 44; height: 28; radius: 14
+                            color: (root.state && root.state.settings && root.state.settings.clearOnExit) ? "#0d5a78" : "#1b2d42"
+                            Text { anchors.centerIn: parent; text: (root.state && root.state.settings && root.state.settings.clearOnExit) ? "✓" : ""; color: "#ffffff"; font.pixelSize: 12 }
+                            MouseArea { anchors.fill: parent; onClicked: root.toggleClearOnExit() }
+                        }
+                        Text { anchors.verticalCenter: parent.verticalCenter; text: "history, cookies, cache, tabs on Kill (passwords/bookmarks kept)"; color: "#8fa6bf"; font.pixelSize: 11 }
+                    }
+                    Column {
+                        id: pwdList
                         width: parent.width
-                        height: Math.min(140, Math.max(40, root.passwords.length * 34 + 8))
-                        contentWidth: width
-                        contentHeight: pwdList.height
-                        clip: true
-                        boundsBehavior: Flickable.StopAtBounds
+                        spacing: 2
                         visible: root.passwords.length > 0
+                        Repeater {
+                            model: root.passwords
+                            delegate: Rectangle {
+                                width: pwdList.width
+                                height: 32; radius: 4
+                                color: pwdRowArea.pressed ? "#22506a" : "#152536"
+                                border.color: "#22364a"
+                                Text {
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: 8
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    elide: Text.ElideRight
+                                    width: parent.width - 70
+                                    text: modelData.origin + (modelData.username ? " · " + modelData.username : "")
+                                    color: "#ffffff"
+                                    font.pixelSize: 12
+                                }
+                                Rectangle {
+                                    width: 26; height: 26; radius: 4
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: 4
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: pwdDelArea.pressed ? "#5a2430" : "#2a1a22"
+                                    Text { anchors.centerIn: parent; text: "×"; color: "#ffb3bd"; font.pixelSize: 14 }
+                                    MouseArea { id: pwdDelArea; anchors.fill: parent; onClicked: root.deletePassword(modelData.id) }
+                                }
+                                MouseArea { id: pwdRowArea; anchors.fill: parent; onClicked: {} }
+                            }
+                        }
+                    }
+                        Row {
+                            visible: root.passwords.length > 0
+                            spacing: 8
+                            Rectangle {
+                                width: 110; height: 32; radius: 6
+                                color: clearPwdArea.pressed ? "#6b1a26" : "#8a2a35"
+                                Text { anchors.centerIn: parent; text: "Clear all passwords"; color: "#ffffff"; font.pixelSize: 12; font.bold: true }
+                                MouseArea { id: clearPwdArea; anchors.fill: parent; onClicked: root.clearAllPasswords() }
+                            }
+                        }
+
+                        Text {
+                            width: parent.width
+                            text: "Bookmarks (" + (((root.state && root.state.bookmarks) ? root.state.bookmarks.length : 0)) + ")"
+                            color: "#a9bdd4"
+                            font.pixelSize: 13
+                            font.bold: true
+                        }
                         Column {
-                            id: pwdList
+                            id: bmList
                             width: parent.width
                             spacing: 2
+                            visible: root.state && root.state.bookmarks && root.state.bookmarks.length > 0
                             Repeater {
-                                model: root.passwords
+                                model: (root.state && root.state.bookmarks) ? root.state.bookmarks : []
                                 delegate: Rectangle {
-                                    width: pwdList.width
-                                    height: 32; radius: 4
-                                    color: pwdRowArea.pressed ? "#22506a" : "#152536"
+                                    width: bmList.width
+                                    height: 34; radius: 4
+                                    color: bmRowArea.pressed ? "#22506a" : "#152536"
                                     border.color: "#22364a"
                                     Text {
                                         anchors.left: parent.left
                                         anchors.leftMargin: 8
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: 34
                                         anchors.verticalCenter: parent.verticalCenter
                                         elide: Text.ElideRight
-                                        width: parent.width - 70
-                                        text: modelData.origin + (modelData.username ? " · " + modelData.username : "")
+                                        text: (modelData.title || modelData.url) + "  ·  " + modelData.url
                                         color: "#ffffff"
                                         font.pixelSize: 12
                                     }
@@ -1318,45 +1642,36 @@ Item {
                                         anchors.right: parent.right
                                         anchors.rightMargin: 4
                                         anchors.verticalCenter: parent.verticalCenter
-                                        color: pwdDelArea.pressed ? "#5a2430" : "#2a1a22"
+                                        color: bmDelArea.pressed ? "#5a2430" : "#2a1a22"
                                         Text { anchors.centerIn: parent; text: "×"; color: "#ffb3bd"; font.pixelSize: 14 }
-                                        MouseArea { id: pwdDelArea; anchors.fill: parent; onClicked: root.deletePassword(modelData.id) }
+                                        MouseArea { id: bmDelArea; anchors.fill: parent; onClicked: root.removeBookmark(modelData.url) }
                                     }
-                                    MouseArea { id: pwdRowArea; anchors.fill: parent; onClicked: {} }
+                                    MouseArea { id: bmRowArea; anchors.fill: parent; onClicked: root.openBookmark(modelData.url) }
                                 }
                             }
                         }
-                    }
-                    Row {
-                        visible: root.passwords.length > 0
-                        spacing: 8
-                        Rectangle {
-                            width: 110; height: 32; radius: 6
-                            color: clearPwdArea.pressed ? "#6b1a26" : "#8a2a35"
-                            Text { anchors.centerIn: parent; text: "Clear all passwords"; color: "#ffffff"; font.pixelSize: 12; font.bold: true }
-                            MouseArea { id: clearPwdArea; anchors.fill: parent; onClicked: root.clearAllPasswords() }
+                        Row {
+                            visible: root.state && root.state.bookmarks && root.state.bookmarks.length > 0
+                            spacing: 8
+                            Rectangle {
+                                width: 110; height: 32; radius: 6
+                                color: clearBmArea.pressed ? "#6b1a26" : "#8a2a35"
+                                Text { anchors.centerIn: parent; text: "Clear all bookmarks"; color: "#ffffff"; font.pixelSize: 12; font.bold: true }
+                                MouseArea { id: clearBmArea; anchors.fill: parent; onClicked: root.clearAllBookmarks() }
+                            }
                         }
-                    }
 
-                    Text {
+                        Text {
                         width: parent.width
                         text: "History (" + root.historyItems.length + ")"
                         color: "#a9bdd4"
                         font.pixelSize: 13
                         font.bold: true
                     }
-                    Flickable {
+                    Column {
+                        id: histList
                         width: parent.width
-                        height: parent.height - 330
-                        contentWidth: width
-                        contentHeight: histList.height
-                        clip: true
-                        boundsBehavior: Flickable.StopAtBounds
-
-                        Column {
-                            id: histList
-                            width: parent.width
-                            spacing: 4
+                        spacing: 4
                             Text {
                                 visible: root.historyItems.length === 0
                                 text: "No history yet"
@@ -1644,10 +1959,16 @@ Item {
                             MouseArea { id: tabKeyArea; anchors.fill: parent; onClicked: root.keySpecial("Tab") }
                         }
                         Rectangle {
-                            width: 420; height: 44; radius: 6
+                            width: 320; height: 44; radius: 6
                             color: spaceArea.pressed ? "#22506a" : "#1b2d42"
                             Text { anchors.centerIn: parent; text: "space"; color: "#ffffff"; font.pixelSize: 16 }
                             MouseArea { id: spaceArea; anchors.fill: parent; onClicked: root.keyText(" ") }
+                        }
+                        Rectangle {
+                            width: 100; height: 44; radius: 6
+                            color: pasteKeyArea.pressed ? "#22506a" : "#1b2d42"
+                            Text { anchors.centerIn: parent; text: "Paste"; color: "#ffffff"; font.pixelSize: 15 }
+                            MouseArea { id: pasteKeyArea; anchors.fill: parent; onClicked: root.pasteClipboard() }
                         }
                         Rectangle {
                             width: 104; height: 44; radius: 6

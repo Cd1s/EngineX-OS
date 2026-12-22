@@ -165,6 +165,109 @@ const pwGuardScript = `(() => {
   } catch (e) {}
 })();`
 
+// selectionGuardScript powers long-press text selection (word under the finger),
+// select-all and paste into focused form fields. It runs in every page.
+const selectionGuardScript = `(() => {
+  window.__enginexSelectAt = (x, y) => {
+    try {
+      const el = document.elementFromPoint(x, y);
+      if (!el) return { ok: false, text: "", link: "", editable: false };
+      const linkEl = el.closest ? el.closest('a[href]') : null;
+      const link = linkEl ? linkEl.href : "";
+      const tag = (el.tagName || "").toLowerCase();
+      if (tag === "input" || tag === "textarea") {
+        el.focus();
+        const start = typeof el.selectionStart === "number" ? el.selectionStart : 0;
+        const end = typeof el.selectionEnd === "number" ? el.selectionEnd : 0;
+        return { ok: true, text: (el.value || "").substring(start, end), link: link, editable: true };
+      }
+      if (el.isContentEditable) return { ok: true, text: "", link: link, editable: true };
+      let range = null;
+      if (document.caretRangeFromPoint) {
+        range = document.caretRangeFromPoint(x, y);
+      } else if (document.caretPositionFromPoint) {
+        const pos = document.caretPositionFromPoint(x, y);
+        if (pos && pos.offsetNode) {
+          range = document.createRange();
+          range.setStart(pos.offsetNode, pos.offset);
+          range.collapse(true);
+        }
+      }
+      if (!range) return { ok: true, text: "", link: link, editable: false };
+      let node = range.startContainer;
+      let off = range.startOffset;
+      if (node && node.nodeType === 1 && node.childNodes && node.childNodes.length) {
+        const i = Math.min(off, node.childNodes.length - 1);
+        node = node.childNodes[i];
+        off = 0;
+      }
+      let text = "";
+      if (node && node.nodeType === 3) {
+        const s = node.textContent || "";
+        let a = Math.min(off, s.length);
+        let b = a;
+        while (a > 0 && !/\s/.test(s[a - 1])) a--;
+        while (b < s.length && !/\s/.test(s[b])) b++;
+        if (a === b && b < s.length) b++;
+        const r = document.createRange();
+        r.setStart(node, a);
+        r.setEnd(node, b);
+        const sel = window.getSelection();
+        if (sel) {
+          sel.removeAllRanges();
+          sel.addRange(r);
+          text = sel.toString();
+        }
+      }
+      return { ok: true, text: text, link: link, editable: false };
+    } catch (e) {
+      return { ok: false, text: "", link: "", editable: false };
+    }
+  };
+  window.__enginexSelectAll = () => {
+    try {
+      const el = document.activeElement;
+      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA") && typeof el.select === "function") {
+        el.select();
+        return String(el.value || "");
+      }
+      const sel = window.getSelection();
+      if (!sel) return "";
+      sel.removeAllRanges();
+      const r = document.createRange();
+      r.selectNodeContents(document.body);
+      sel.addRange(r);
+      return sel.toString();
+    } catch (e) {
+      return "";
+    }
+  };
+  window.__enginexPaste = (text) => {
+    try {
+      const el = document.activeElement;
+      if (!el) return false;
+      const tag = (el.tagName || "").toLowerCase();
+      if (tag === "input" || tag === "textarea") {
+        const proto = tag === "input" ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+        const desc = Object.getOwnPropertyDescriptor(proto, "value");
+        const start = typeof el.selectionStart === "number" ? el.selectionStart : el.value.length;
+        const end = typeof el.selectionEnd === "number" ? el.selectionEnd : start;
+        const v = el.value.slice(0, start) + text + el.value.slice(end);
+        if (desc && desc.set) desc.set.call(el, v); else el.value = v;
+        const pos = start + text.length;
+        try { el.setSelectionRange(pos, pos); } catch (e) {}
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+        return true;
+      }
+      if (el.isContentEditable) return document.execCommand("insertText", false, text);
+      return false;
+    } catch (e) {
+      return false;
+    }
+  };
+})();`
+
 type tab struct {
 	app        *app
 	id         string
@@ -869,6 +972,8 @@ func (b *browser) Input(req *InputRequest) (bool, error) {
 		_, _ = t.call("Input.dispatchTouchEvent", map[string]any{"type": "touchEnd", "touchPoints": []any{}})
 		time.Sleep(30 * time.Millisecond)
 		return t.focusedEditable(), nil
+	case "cancel":
+		_, _ = t.call("Input.dispatchTouchEvent", map[string]any{"type": "touchCancel", "touchPoints": []any{}})
 	case "move":
 		touch := map[string]any{"x": x, "y": y, "id": 1, "radiusX": 2.0, "radiusY": 2.0, "force": 1.0}
 		_, _ = t.call("Input.dispatchTouchEvent", map[string]any{"type": "touchMove", "touchPoints": []any{touch}})
@@ -1081,6 +1186,8 @@ func (t *tab) enablePage() error {
 	_, _ = t.call("Runtime.enable", nil)
 	_, _ = t.call("Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": pageGuardScript})
 	_, _ = t.call("Runtime.evaluate", map[string]any{"expression": pageGuardScript})
+	_, _ = t.call("Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": selectionGuardScript})
+	_, _ = t.call("Runtime.evaluate", map[string]any{"expression": selectionGuardScript})
 	// Real touch input (touchStart/touchMove/touchEnd) so dragging scrolls the
 	// page natively like Chrome on Android instead of selecting text.
 	_, _ = t.call("Emulation.setTouchEmulationEnabled", map[string]any{"enabled": true, "maxTouchPoints": 1})
@@ -1383,6 +1490,240 @@ func (b *browser) FindInPage(find string) error {
 		return errors.New("no active tab")
 	}
 	return t.FindInPage(find)
+}
+
+// PullRefresh reloads the active Chromium tab only when the page is scrolled to
+// the top, mirroring Chrome for Android's pull-to-refresh gesture.
+func (b *browser) PullRefresh() error {
+	b.mu.Lock()
+	engine := b.engine
+	var t *tab
+	for _, cand := range b.tabs {
+		if cand.id == b.activeID {
+			t = cand
+			break
+		}
+	}
+	b.mu.Unlock()
+	if engine != "chromium" {
+		return b.Reload()
+	}
+	if t == nil {
+		return errors.New("no active tab")
+	}
+	res, err := t.call("Runtime.evaluate", map[string]any{
+		"expression":    "(() => { const d = document.documentElement; const y = window.scrollY || d.scrollTop || (document.body ? document.body.scrollTop : 0) || 0; return y <= 4; })()",
+		"returnByValue": true,
+	})
+	if err != nil {
+		return err
+	}
+	var out struct {
+		Result struct {
+			Value bool `json:"value"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(res, &out) != nil || !out.Result.Value {
+		return nil
+	}
+	_, err = t.call("Page.reload", nil)
+	return err
+}
+
+func (b *browser) activeChromiumTab() (*tab, error) {
+	b.mu.Lock()
+	engine := b.engine
+	var t *tab
+	for _, cand := range b.tabs {
+		if cand.id == b.activeID {
+			t = cand
+			break
+		}
+	}
+	b.mu.Unlock()
+	if engine != "chromium" {
+		return nil, errors.New("Chromium engine is not active")
+	}
+	if t == nil {
+		return nil, errors.New("no active tab")
+	}
+	return t, nil
+}
+
+func (b *browser) SelectAt(nx, ny float64) error {
+	t, err := b.activeChromiumTab()
+	if err != nil {
+		return err
+	}
+	px := int(nx * viewportWidth)
+	py := int(ny * viewportHeight)
+	if px < 0 {
+		px = 0
+	}
+	if px > viewportWidth {
+		px = viewportWidth
+	}
+	if py < 0 {
+		py = 0
+	}
+	if py > viewportHeight {
+		py = viewportHeight
+	}
+	res, err := t.call("Runtime.evaluate", map[string]any{
+		"expression":    fmt.Sprintf("(() => { try { return window.__enginexSelectAt(%d, %d); } catch (e) { return { ok: false, text: '', link: '', editable: false }; } })()", px, py),
+		"returnByValue": true,
+	})
+	if err != nil {
+		return err
+	}
+	var out struct {
+		Result struct {
+			Value struct {
+				Ok       bool   `json:"ok"`
+				Text     string `json:"text"`
+				Link     string `json:"link"`
+				Editable bool   `json:"editable"`
+			} `json:"value"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(res, &out) != nil || !out.Result.Value.Ok || (out.Result.Value.Text == "" && out.Result.Value.Link == "" && !out.Result.Value.Editable) {
+		if t.app != nil {
+			t.app.clearSelection()
+		}
+		return nil
+	}
+	sel := &SelectionInfo{Text: out.Result.Value.Text, Link: out.Result.Value.Link, Editable: out.Result.Value.Editable}
+	if t.app != nil {
+		t.app.mu.Lock()
+		t.app.selection = sel
+		t.app.mu.Unlock()
+	}
+	return nil
+}
+
+func (b *browser) SelectAll() error {
+	t, err := b.activeChromiumTab()
+	if err != nil {
+		return err
+	}
+	res, err := t.call("Runtime.evaluate", map[string]any{
+		"expression":    "(() => { try { return window.__enginexSelectAll(); } catch (e) { return ''; } })()",
+		"returnByValue": true,
+	})
+	if err != nil {
+		return err
+	}
+	var out struct {
+		Result struct {
+			Value string `json:"value"`
+		} `json:"result"`
+	}
+	text := ""
+	if json.Unmarshal(res, &out) == nil {
+		text = out.Result.Value
+	}
+	if t.app != nil {
+		t.app.mu.Lock()
+		t.app.selection = &SelectionInfo{Text: text}
+		t.app.mu.Unlock()
+	}
+	return nil
+}
+
+func (b *browser) CopySelection(linkOnly bool) error {
+	t, err := b.activeChromiumTab()
+	if err != nil {
+		return err
+	}
+	if linkOnly {
+		if t.app == nil {
+			return errors.New("no app")
+		}
+		t.app.mu.Lock()
+		link := ""
+		if t.app.selection != nil {
+			link = t.app.selection.Link
+		}
+		t.app.mu.Unlock()
+		if link == "" {
+			return errors.New("no link selected")
+		}
+		t.app.mu.Lock()
+		t.app.clipboard = link
+		t.app.selection = nil
+		t.app.mu.Unlock()
+		return nil
+	}
+	res, err := t.call("Runtime.evaluate", map[string]any{
+		"expression":    "(() => { try { return window.getSelection ? window.getSelection().toString() : ''; } catch (e) { return ''; } })()",
+		"returnByValue": true,
+	})
+	if err != nil {
+		return err
+	}
+	var out struct {
+		Result struct {
+			Value string `json:"value"`
+		} `json:"result"`
+	}
+	text := ""
+	if json.Unmarshal(res, &out) == nil {
+		text = out.Result.Value
+	}
+	if text == "" && t.app != nil {
+		t.app.mu.Lock()
+		if t.app.selection != nil {
+			text = t.app.selection.Text
+		}
+		t.app.mu.Unlock()
+	}
+	if text == "" {
+		return errors.New("nothing selected")
+	}
+	if t.app == nil {
+		return errors.New("no app")
+	}
+	t.app.mu.Lock()
+	t.app.clipboard = text
+	t.app.selection = nil
+	t.app.mu.Unlock()
+	return nil
+}
+
+func (b *browser) PasteSelection() error {
+	t, err := b.activeChromiumTab()
+	if err != nil {
+		return err
+	}
+	if t.app == nil {
+		return errors.New("no app")
+	}
+	t.app.mu.Lock()
+	clip := t.app.clipboard
+	t.app.mu.Unlock()
+	if clip == "" {
+		return errors.New("clipboard is empty")
+	}
+	arg, _ := json.Marshal(clip)
+	res, err := t.call("Runtime.evaluate", map[string]any{
+		"expression":    fmt.Sprintf("(() => { try { return window.__enginexPaste(%s); } catch (e) { return false; } })()", string(arg)),
+		"returnByValue": true,
+	})
+	if err != nil {
+		return err
+	}
+	var out struct {
+		Result struct {
+			Value bool `json:"value"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(res, &out) != nil || !out.Result.Value {
+		return errors.New("tap a form field first")
+	}
+	t.app.mu.Lock()
+	t.app.selection = nil
+	t.app.mu.Unlock()
+	return nil
 }
 
 func (t *tab) keyEvent(key string) error {

@@ -14,6 +14,7 @@ type Settings struct {
 	Zoom          int    `json:"zoom"`
 	SavePasswords bool   `json:"savePasswords"`
 	ClearOnExit   bool   `json:"clearOnExit"`
+	SearchEngine  string `json:"searchEngine"`
 }
 
 type Bookmark struct {
@@ -69,33 +70,44 @@ type Status struct {
 	LastDownload     string         `json:"lastDownload,omitempty"`
 	Passwords        []PasswordMeta `json:"passwords"`
 	PendingSave      *pendingSave   `json:"pendingSave,omitempty"`
+	Clipboard        string         `json:"clipboard,omitempty"`
+	Selection        *SelectionInfo `json:"selection,omitempty"`
+}
+
+type SelectionInfo struct {
+	Text     string `json:"text,omitempty"`
+	Link     string `json:"link,omitempty"`
+	Editable bool   `json:"editable,omitempty"`
 }
 
 type ActionRequest struct {
-	Action        string `json:"action"`
-	URL           string `json:"url,omitempty"`
-	Title         string `json:"title,omitempty"`
-	TabID         string `json:"tab,omitempty"`
-	Channel       int    `json:"channel,omitempty"`
-	Volume        int    `json:"volume,omitempty"`
-	Muted         bool   `json:"muted,omitempty"`
-	MaxTabs       int    `json:"maxTabs,omitempty"`
-	Path          string `json:"path,omitempty"`
-	SiteMode      string `json:"siteMode,omitempty"`
-	Zoom          int    `json:"zoom,omitempty"`
-	History       bool   `json:"history,omitempty"`
-	Cookies       bool   `json:"cookies,omitempty"`
-	Cache         bool   `json:"cache,omitempty"`
-	Session       bool   `json:"session,omitempty"`
-	All           bool   `json:"all,omitempty"`
-	Origin        string `json:"origin,omitempty"`
-	Username      string `json:"username,omitempty"`
-	Password      string `json:"password,omitempty"`
-	ID            string `json:"id,omitempty"`
-	Find          string `json:"find,omitempty"`
-	Pins          bool   `json:"pins,omitempty"`
-	ClearOnExit   bool   `json:"clearOnExit,omitempty"`
-	SavePasswords bool   `json:"savePasswords,omitempty"`
+	Action        string  `json:"action"`
+	URL           string  `json:"url,omitempty"`
+	Title         string  `json:"title,omitempty"`
+	TabID         string  `json:"tab,omitempty"`
+	Channel       int     `json:"channel,omitempty"`
+	Volume        int     `json:"volume,omitempty"`
+	Muted         bool    `json:"muted,omitempty"`
+	MaxTabs       int     `json:"maxTabs,omitempty"`
+	Path          string  `json:"path,omitempty"`
+	SiteMode      string  `json:"siteMode,omitempty"`
+	Zoom          int     `json:"zoom,omitempty"`
+	History       bool    `json:"history,omitempty"`
+	Cookies       bool    `json:"cookies,omitempty"`
+	Cache         bool    `json:"cache,omitempty"`
+	Session       bool    `json:"session,omitempty"`
+	All           bool    `json:"all,omitempty"`
+	Origin        string  `json:"origin,omitempty"`
+	Username      string  `json:"username,omitempty"`
+	Password      string  `json:"password,omitempty"`
+	ID            string  `json:"id,omitempty"`
+	Find          string  `json:"find,omitempty"`
+	Pins          bool    `json:"pins,omitempty"`
+	ClearOnExit   bool    `json:"clearOnExit,omitempty"`
+	SavePasswords bool    `json:"savePasswords,omitempty"`
+	SearchEngine  string  `json:"searchEngine,omitempty"`
+	X             float64 `json:"x,omitempty"`
+	Y             float64 `json:"y,omitempty"`
 }
 
 type HistoryEntry struct {

@@ -891,3 +891,159 @@ func TestPasswordActionsHTTP(t *testing.T) {
 		t.Fatalf("insecure origin should be rejected: %d", code)
 	}
 }
+
+func TestSearchEngineNormalizeAndAction(t *testing.T) {
+	if got := normalizeInputWith("cat videos", "chromium", "bing"); got != "https://www.bing.com/search?q=cat+videos" {
+		t.Fatalf("bing search=%q", got)
+	}
+	if got := normalizeInputWith("cat videos", "chromium", "duckduckgo"); got != "https://duckduckgo.com/?q=cat+videos" {
+		t.Fatalf("ddg search=%q", got)
+	}
+	if got := normalizeInputWith("cat videos", "reader", "bing"); got != "https://html.duckduckgo.com/html/?q=cat+videos" {
+		t.Fatalf("reader search=%q", got)
+	}
+	dir := t.TempDir()
+	a, err := newApp(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(newServer(a).Handler)
+	defer srv.Close()
+	post := func(body string) (int, Status) {
+		resp, err := http.Post(srv.URL+"/action", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var st Status
+		_ = json.NewDecoder(resp.Body).Decode(&st)
+		return resp.StatusCode, st
+	}
+	if code, st := post(`{"action":"set_search_engine","searchEngine":"bing"}`); code != 200 || st.Settings.SearchEngine != "bing" {
+		t.Fatalf("set engine: %d %+v", code, st.Settings)
+	}
+	if got := a.normalizeInput("cat videos", "chromium"); got != "https://www.bing.com/search?q=cat+videos" {
+		t.Fatalf("app normalize=%q", got)
+	}
+	if code, _ := post(`{"action":"set_search_engine","searchEngine":"ask"}`); code != http.StatusBadRequest {
+		t.Fatalf("invalid engine accepted: %d", code)
+	}
+	a2, err := newApp(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a2.settings.SearchEngine != "bing" {
+		t.Fatalf("engine not persisted: %q", a2.settings.SearchEngine)
+	}
+}
+
+func TestClearBookmarksAndPullRefreshActions(t *testing.T) {
+	dir := t.TempDir()
+	a, err := newApp(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(newServer(a).Handler)
+	defer srv.Close()
+	post := func(body string) (int, Status) {
+		resp, err := http.Post(srv.URL+"/action", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var st Status
+		_ = json.NewDecoder(resp.Body).Decode(&st)
+		return resp.StatusCode, st
+	}
+	if code, _ := post(`{"action":"add_bookmark","url":"https://example.com","title":"Example"}`); code != 200 {
+		t.Fatalf("add bookmark: %d", code)
+	}
+	if code, st := post(`{"action":"clear_bookmarks"}`); code != 200 || len(st.Bookmarks) != 0 {
+		t.Fatalf("clear bookmarks: %d %+v", code, st.Bookmarks)
+	}
+	if code, _ := post(`{"action":"pull_refresh"}`); code != http.StatusBadRequest {
+		t.Fatalf("pull_refresh without tab should fail: %d", code)
+	}
+}
+
+func TestClearOnExitAction(t *testing.T) {
+	dir := t.TempDir()
+	a, err := newApp(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.recordHistory("https://example.com/a", "A")
+	if err := a.passwords.Save("https://example.com", "alice", "pw"); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(newServer(a).Handler)
+	defer srv.Close()
+	post := func(body string) (int, Status) {
+		resp, err := http.Post(srv.URL+"/action", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var st Status
+		_ = json.NewDecoder(resp.Body).Decode(&st)
+		return resp.StatusCode, st
+	}
+	if code, _ := post(`{"action":"add_bookmark","url":"https://example.com","title":"Example"}`); code != 200 {
+		t.Fatalf("add bookmark: %d", code)
+	}
+	counts := func() (int, int, int) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return len(a.history), len(a.session.Tabs), len(a.bookmarks)
+	}
+	// ClearOnExit off: kill keeps history and saved session.
+	if code, _ := post(`{"action":"kill"}`); code != 200 {
+		t.Fatalf("kill: %d", code)
+	}
+	if h, _, _ := counts(); h != 1 {
+		t.Fatalf("history cleared with clearOnExit off: %d", h)
+	}
+	// ClearOnExit on: kill clears history and session but keeps bookmarks/passwords.
+	if code, _ := post(`{"action":"set_clear_on_exit","clearOnExit":true}`); code != 200 {
+		t.Fatalf("set clearOnExit: %d", code)
+	}
+	if code, _ := post(`{"action":"kill"}`); code != 200 {
+		t.Fatalf("kill 2: %d", code)
+	}
+	if h, s, b := counts(); h != 0 || s != 0 || b != 1 {
+		t.Fatalf("clear on exit wrong: history=%d session=%d bookmarks=%d", h, s, b)
+	}
+	if _, err := os.Stat(a.sessionPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("session.json still present: %v", err)
+	}
+	if len(a.passwords.List()) != 1 {
+		t.Fatalf("passwords should be kept on clear on exit")
+	}
+}
+
+func TestSelectionActionsSmoke(t *testing.T) {
+	dir := t.TempDir()
+	a, err := newApp(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(newServer(a).Handler)
+	defer srv.Close()
+	post := func(body string) int {
+		resp, err := http.Post(srv.URL+"/action", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code := post(`{"action":"selection_dismiss"}`); code != 200 {
+		t.Fatalf("selection_dismiss: %d", code)
+	}
+	if code := post(`{"action":"select_at","x":0.5,"y":0.5}`); code != http.StatusBadRequest {
+		t.Fatalf("select_at without chromium should fail: %d", code)
+	}
+	if code := post(`{"action":"selection_paste"}`); code != http.StatusBadRequest {
+		t.Fatalf("paste without chromium should fail: %d", code)
+	}
+}

@@ -137,6 +137,24 @@ PRIME 4 Gen1 there is also no aux-input stage to repurpose — the existing aux 
   - Other sites have no portable quality API; autoplay is off, capture is 854×480 JPEG q45 and the
     adaptive 25–30 fps timer plus CPU3/RAM watchdog keep a heavy page from hurting Engine.
 
+## More Chrome for Android features
+
+- **Search engine**: Google (default), DuckDuckGo or Bing in ⋮ Settings; used for address-bar search
+  (the Home button still opens https://www.google.com/).
+- **Bookmark manager**: ⋮ Settings lists saved bookmarks — tap to open, × to remove, or clear all.
+- **Pull to refresh**: swipe down on a page that is at the top to reload it (Chrome gesture). The
+  reload button in the header now uses a drawn Canvas icon so it never depends on a font glyph.
+- **Clear on exit**: optional toggle in ⋮ Settings — explicit Kill clears history, cookies, cache and
+  the saved tab session (passwords and bookmarks are kept). Minimize/hibernate never clears anything.
+- **HTTPS indicator**: the address bar shows a lock for https://, a warning for http:// and a
+  magnifier for search/plain input.
+- **Text selection and clipboard**: long-press (~0.5 s) on page text selects the word under the finger
+  and opens a small menu: **Copy**, **Copy link** (when the touch is on a link), **Select all**,
+  **Paste** (into the focused form field) and **Cancel**. A **Paste** key on the on-screen keyboard
+  inserts the internal clipboard into the address bar (when it has focus) or into the focused form
+  field. Selection is done in the top page via injected JS (`caretRangeFromPoint`), no extra
+  background CPU; clipboard lives in helper RAM while the helper is running.
+
 ## Password manager, find in page and permissions
 
 - **Password manager** (device-bound key, no Google account):

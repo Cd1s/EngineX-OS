@@ -51,6 +51,8 @@ type app struct {
 	session     Session
 	passwords   *passwordStore
 	pendingSave *pendingSave
+	clipboard   string
+	selection   *SelectionInfo
 	browser     *browser
 }
 
@@ -75,7 +77,7 @@ func newApp(dir string) (*app, error) {
 }
 
 func defaultSettings() Settings {
-	return Settings{Channel: 1, Volume: 70, Muted: false, MaxTabs: maxTabsLimit, SiteMode: "mobile", Zoom: 100, SavePasswords: true}
+	return Settings{Channel: 1, Volume: 70, Muted: false, MaxTabs: maxTabsLimit, SiteMode: "mobile", Zoom: 100, SavePasswords: true, SearchEngine: "google"}
 }
 
 func (a *app) settingsPath() string  { return filepath.Join(a.dir, "settings.json") }
@@ -99,6 +101,9 @@ func (a *app) load() {
 	}
 	if a.settings.Zoom < 50 || a.settings.Zoom > 200 {
 		a.settings.Zoom = 100
+	}
+	if !validSearchEngine(a.settings.SearchEngine) {
+		a.settings.SearchEngine = "google"
 	}
 	if err := readJSON(a.bookmarksPath(), &a.bookmarks); err != nil {
 		a.bookmarks = nil
@@ -164,9 +169,14 @@ func (a *app) status() Status {
 		StateDir:    a.dir,
 		DownloadDir: a.settings.DownloadDir,
 		Passwords:   a.passwords.List(),
+		Clipboard:   a.clipboard,
 	}
 	if a.pendingSave != nil {
 		st.PendingSave = a.pendingSave
+	}
+	if a.selection != nil {
+		sel := *a.selection
+		st.Selection = &sel
 	}
 	a.mu.Unlock()
 	st.DownloadRoots = allowedDownloadRoots()
@@ -212,7 +222,13 @@ func (a *app) action(req *ActionRequest) error {
 		return a.browser.Start(false)
 	case "kill", "stop":
 		a.browser.Kill()
-		a.saveSession()
+		if a.clearOnExitEnabled() {
+			a.clearHistory()
+			_ = clearChromiumProfile(a.dir, false)
+			a.clearSession()
+		} else {
+			a.saveSession()
+		}
 		return nil
 	case "restart":
 		a.browser.Kill()
@@ -224,13 +240,32 @@ func (a *app) action(req *ActionRequest) error {
 	case "show":
 		return a.browser.Wake()
 	case "new_tab":
-		return a.browser.NewTab(normalizeInput(req.URL, a.browser.engine))
+		a.clearSelection()
+		return a.browser.NewTab(a.normalizeInput(req.URL, a.browser.engine))
 	case "close_tab":
+		a.clearSelection()
 		return a.browser.CloseTab(req.TabID)
 	case "activate_tab":
+		a.clearSelection()
 		return a.browser.ActivateTab(req.TabID)
 	case "navigate":
-		return a.browser.Navigate(normalizeInput(req.URL, a.browser.engine))
+		a.clearSelection()
+		return a.browser.Navigate(a.normalizeInput(req.URL, a.browser.engine))
+	case "pull_refresh":
+		return a.browser.PullRefresh()
+	case "select_at":
+		return a.browser.SelectAt(req.X, req.Y)
+	case "selection_select_all":
+		return a.browser.SelectAll()
+	case "selection_copy":
+		return a.browser.CopySelection(false)
+	case "selection_copy_link":
+		return a.browser.CopySelection(true)
+	case "selection_paste":
+		return a.browser.PasteSelection()
+	case "selection_dismiss":
+		a.clearSelection()
+		return nil
 	case "back":
 		return a.browser.History(-1)
 	case "forward":
@@ -268,6 +303,12 @@ func (a *app) action(req *ActionRequest) error {
 			}
 		}
 		a.bookmarks = out
+		a.mu.Unlock()
+		a.saveBookmarks()
+		return nil
+	case "clear_bookmarks":
+		a.mu.Lock()
+		a.bookmarks = nil
 		a.mu.Unlock()
 		a.saveBookmarks()
 		return nil
@@ -337,6 +378,15 @@ func (a *app) action(req *ActionRequest) error {
 		a.mu.Unlock()
 		a.saveSettings()
 		return nil
+	case "set_search_engine":
+		if !validSearchEngine(req.SearchEngine) {
+			return errors.New("searchEngine must be google, duckduckgo or bing")
+		}
+		a.mu.Lock()
+		a.settings.SearchEngine = req.SearchEngine
+		a.mu.Unlock()
+		a.saveSettings()
+		return nil
 	case "save_password":
 		if req.Password == "" && a.pendingSave != nil {
 			req.Password = a.pendingSave.Password
@@ -402,12 +452,24 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
-func normalizeInput(raw string, engine string) string {
+func validSearchEngine(name string) bool {
+	return name == "google" || name == "duckduckgo" || name == "bing"
+}
+
+func searchURLFor(name string) string {
+	switch name {
+	case "duckduckgo":
+		return "https://duckduckgo.com/?q="
+	case "bing":
+		return "https://www.bing.com/search?q="
+	default:
+		return searchURL
+	}
+}
+
+func normalizeInputWith(raw string, engine string, searchEngine string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		if engine == "reader" {
-			return homeURL
-		}
 		return homeURL
 	}
 	if raw == "about:blank" {
@@ -418,7 +480,7 @@ func normalizeInput(raw string, engine string) string {
 		if engine == "reader" {
 			return readerHome + q
 		}
-		return searchURL + q
+		return searchURLFor(searchEngine) + q
 	}
 	if strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") {
 		return raw
@@ -428,12 +490,35 @@ func normalizeInput(raw string, engine string) string {
 		if engine == "reader" {
 			return readerHome + q
 		}
-		return searchURL + q
+		return searchURLFor(searchEngine) + q
 	}
 	if strings.HasPrefix(raw, "localhost") || strings.HasPrefix(raw, "127.") {
 		return "http://" + raw
 	}
 	return "https://" + raw
+}
+
+func normalizeInput(raw string, engine string) string {
+	return normalizeInputWith(raw, engine, "google")
+}
+
+func (a *app) normalizeInput(raw string, engine string) string {
+	a.mu.Lock()
+	se := a.settings.SearchEngine
+	a.mu.Unlock()
+	return normalizeInputWith(raw, engine, se)
+}
+
+func (a *app) clearOnExitEnabled() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.settings.ClearOnExit
+}
+
+func (a *app) clearSelection() {
+	a.mu.Lock()
+	a.selection = nil
+	a.mu.Unlock()
 }
 
 func (a *app) handleReader(w http.ResponseWriter, r *http.Request) {
