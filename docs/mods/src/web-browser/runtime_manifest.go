@@ -17,11 +17,32 @@ const runtimeManifestJSON = `[
   "size": 55634876
  },
  {
+  "name": "fontconfig-config",
+  "filename": "fontconfig-config_2.15.0-2.3_armhf.deb",
+  "url": "https://deb.debian.org/debian/pool/main/f/fontconfig/fontconfig-config_2.15.0-2.3_armhf.deb",
+  "sha256": "7bddbe10c203be96b3d4c901ee91c1a2460ce2a0b09be2f9ee42b6b14559bd72",
+  "size": 318320
+ },
+ {
+  "name": "fonts-dejavu-core",
+  "filename": "fonts-dejavu-core_2.37-8_all.deb",
+  "url": "https://deb.debian.org/debian/pool/main/f/fonts-dejavu/fonts-dejavu-core_2.37-8_all.deb",
+  "sha256": "86635b3d25b3655fc11cb3ecc3af59f0bf19643b02b94f2de48bd10253cdba12",
+  "size": 840460
+ },
+ {
   "name": "libasound2t64",
   "filename": "libasound2t64_1.2.14-1+deb13u1_armhf.deb",
   "url": "https://deb.debian.org/debian/pool/main/a/alsa-lib/libasound2t64_1.2.14-1+deb13u1_armhf.deb",
   "sha256": "7216334fad7b64dc619a3aba8910c3ae36ffe0737c9bf94a558caffcaaa7ef80",
   "size": 322844
+ },
+ {
+  "name": "libasyncns0",
+  "filename": "libasyncns0_0.8-6+b5_armhf.deb",
+  "url": "https://deb.debian.org/debian/pool/main/liba/libasyncns/libasyncns0_0.8-6+b5_armhf.deb",
+  "sha256": "ed522a2a22933f9ea9b130036c16846f3b19e9daa8c8c18dae1d054a76f94651",
+  "size": 10924
  },
  {
   "name": "libatk1.0-0t64",
@@ -57,6 +78,13 @@ const runtimeManifestJSON = `[
   "url": "https://deb.debian.org/debian/pool/main/b/brotli/libbrotli1_1.1.0-2+deb13u1_armhf.deb",
   "sha256": "5fab89ce2678c4d9513694cf63ea9abb73f792090a7da9686916525e759011ed",
   "size": 282652
+ },
+ {
+  "name": "libbz2-1.0",
+  "filename": "libbz2-1.0_1.0.8-6_armhf.deb",
+  "url": "https://deb.debian.org/debian/pool/main/b/bzip2/libbz2-1.0_1.0.8-6_armhf.deb",
+  "sha256": "26f1ff3f79069f1f9bbbf2f6fb6d61694560500d9eb803cf31669a678d3b5212",
+  "size": 34952
  },
  {
   "name": "libcap2",
@@ -192,6 +220,20 @@ const runtimeManifestJSON = `[
   "size": 190668
  },
  {
+  "name": "libmp3lame0",
+  "filename": "libmp3lame0_3.100-6+b3_armhf.deb",
+  "url": "https://deb.debian.org/debian/pool/main/l/lame/libmp3lame0_3.100-6+b3_armhf.deb",
+  "sha256": "02ed502f7d6dc79276be6d204f6ea2ff32078bb963f1eef2d0234d606c53b460",
+  "size": 344264
+ },
+ {
+  "name": "libmpg123-0t64",
+  "filename": "libmpg123-0t64_1.32.10-1+deb13u1_armhf.deb",
+  "url": "https://deb.debian.org/debian/pool/main/m/mpg123/libmpg123-0t64_1.32.10-1+deb13u1_armhf.deb",
+  "sha256": "61ce46da20a4ecf3e5c70b43560c96b5a08c00f6315b7df5962c390734190bdf",
+  "size": 134968
+ },
+ {
   "name": "libnspr4",
   "filename": "libnspr4_4.36-1_armhf.deb",
   "url": "https://deb.debian.org/debian/pool/main/n/nspr/libnspr4_4.36-1_armhf.deb",
@@ -211,6 +253,13 @@ const runtimeManifestJSON = `[
   "url": "https://deb.debian.org/debian/pool/main/libo/libogg/libogg0_1.3.5-3+b2_armhf.deb",
   "sha256": "2c74bc6d76ea135e436cb340e8b6f168f4ad9cdb26db7a3e3de4f4bb18daaaa7",
   "size": 21856
+ },
+ {
+  "name": "libopenh264-8",
+  "filename": "libopenh264-8_2.6.0+dfsg-2_armhf.deb",
+  "url": "https://deb.debian.org/debian/pool/main/o/openh264/libopenh264-8_2.6.0+dfsg-2_armhf.deb",
+  "sha256": "624a6b40ac3c756c5bf54389035d98fd263ee72a5441e69cec22509b893173f0",
+  "size": 318316
  },
  {
   "name": "libopus0",
@@ -248,6 +297,13 @@ const runtimeManifestJSON = `[
   "size": 74792
  },
  {
+  "name": "libsndfile1",
+  "filename": "libsndfile1_1.2.2-2+deb13u1_armhf.deb",
+  "url": "https://deb.debian.org/debian/pool/main/libs/libsndfile/libsndfile1_1.2.2-2+deb13u1_armhf.deb",
+  "sha256": "7f40a3ad9a6d58c818076ac2db6da1b1601fa9eb02071e49548b60a22b515e72",
+  "size": 181768
+ },
+ {
   "name": "libstdc++6",
   "filename": "libstdc++6_14.2.0-19_armhf.deb",
   "url": "https://deb.debian.org/debian/pool/main/g/gcc-14/libstdc++6_14.2.0-19_armhf.deb",
@@ -269,11 +325,32 @@ const runtimeManifestJSON = `[
   "size": 142380
  },
  {
+  "name": "libvorbis0a",
+  "filename": "libvorbis0a_1.3.7-3_armhf.deb",
+  "url": "https://deb.debian.org/debian/pool/main/libv/libvorbis/libvorbis0a_1.3.7-3_armhf.deb",
+  "sha256": "b4bf67f3a196e37e1fcc4ae98780ae6bdb152acc1901a704d75e0d01b264f73d",
+  "size": 79076
+ },
+ {
+  "name": "libvorbisenc2",
+  "filename": "libvorbisenc2_1.3.7-3_armhf.deb",
+  "url": "https://deb.debian.org/debian/pool/main/libv/libvorbis/libvorbisenc2_1.3.7-3_armhf.deb",
+  "sha256": "63b574c8fa7bfd3a4d8b943c269701896f17e82c322a750d9f5849e0c8ade42b",
+  "size": 69024
+ },
+ {
   "name": "libx11-6",
   "filename": "libx11-6_1.8.12-1_armhf.deb",
   "url": "https://deb.debian.org/debian/pool/main/libx/libx11/libx11-6_1.8.12-1_armhf.deb",
   "sha256": "089be6f36bc43a1d37c3f9f02a16e71bfb874269cb1928cb4febb396c4917170",
   "size": 755500
+ },
+ {
+  "name": "libx11-xcb1",
+  "filename": "libx11-xcb1_1.8.12-1_armhf.deb",
+  "url": "https://deb.debian.org/debian/pool/main/libx/libx11/libx11-xcb1_1.8.12-1_armhf.deb",
+  "sha256": "30a53e8d2502d91592143650ce19877c96c1065e5a995072c501e7fcc0b5509c",
+  "size": 247200
  },
  {
   "name": "libxau6",
@@ -372,33 +449,5 @@ const runtimeManifestJSON = `[
   "url": "https://deb.debian.org/debian/pool/main/z/zlib/zlib1g_1.3.dfsg+really1.3.1-1+deb13u1_armhf.deb",
   "sha256": "b16974b6df584157f5d2bb0f3a75e6688ee6d39f7b7f7e9261b445933e7c12ad",
   "size": 75164
- },
- {
-  "name": "libbz2-1.0",
-  "filename": "libbz2-1.0_1.0.8-6_armhf.deb",
-  "url": "https://deb.debian.org/debian/pool/main/b/bzip2/libbz2-1.0_1.0.8-6_armhf.deb",
-  "sha256": "26f1ff3f79069f1f9bbbf2f6fb6d61694560500d9eb803cf31669a678d3b5212",
-  "size": 34952
- },
- {
-  "name": "libopenh264-8",
-  "filename": "libopenh264-8_2.6.0+dfsg-2_armhf.deb",
-  "url": "https://deb.debian.org/debian/pool/main/o/openh264/libopenh264-8_2.6.0+dfsg-2_armhf.deb",
-  "sha256": "624a6b40ac3c756c5bf54389035d98fd263ee72a5441e69cec22509b893173f0",
-  "size": 318316
- },
- {
-  "name": "fonts-dejavu-core",
-  "filename": "fonts-dejavu-core_2.37-8_all.deb",
-  "url": "https://deb.debian.org/debian/pool/main/f/fonts-dejavu/fonts-dejavu-core_2.37-8_all.deb",
-  "sha256": "86635b3d25b3655fc11cb3ecc3af59f0bf19643b02b94f2de48bd10253cdba12",
-  "size": 840460
- },
- {
-  "name": "fontconfig-config",
-  "filename": "fontconfig-config_2.15.0-2.3_armhf.deb",
-  "url": "https://deb.debian.org/debian/pool/main/f/fontconfig/fontconfig-config_2.15.0-2.3_armhf.deb",
-  "sha256": "7bddbe10c203be96b3d4c901ee91c1a2460ce2a0b09be2f9ee42b6b14559bd72",
-  "size": 318320
  }
 ]`

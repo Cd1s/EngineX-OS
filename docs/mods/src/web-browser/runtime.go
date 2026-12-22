@@ -64,6 +64,9 @@ func runtimeInstalled(dir string) (bool, string) {
 	if m.ChromiumBinary == "" {
 		return false, ""
 	}
+	if m.Packages < len(runtimePackages) {
+		return false, ""
+	}
 	if _, err := os.Stat(m.ChromiumBinary); err != nil {
 		return false, ""
 	}
@@ -340,6 +343,8 @@ func findLoader(root string) string {
 func libraryPath(root string) string {
 	parts := []string{
 		filepath.Join(root, "usr/lib/arm-linux-gnueabihf"),
+		filepath.Join(root, "usr/lib/arm-linux-gnueabihf/pulseaudio"),
+		filepath.Join(root, "usr/lib/pulseaudio"),
 		filepath.Join(root, "usr/lib"),
 		filepath.Join(root, "lib/arm-linux-gnueabihf"),
 		filepath.Join(root, "lib"),

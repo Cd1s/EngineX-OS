@@ -332,7 +332,7 @@ func TestRuntimeInstalledMarker(t *testing.T) {
 	if err := os.WriteFile(bin, []byte("x"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeJSONFile(runtimeMarker(dir), runtimeMarkerFile{Version: "test", ChromiumBinary: bin}); err != nil {
+	if err := writeJSONFile(runtimeMarker(dir), runtimeMarkerFile{Version: "test", Packages: len(runtimePackages), ChromiumBinary: bin}); err != nil {
 		t.Fatal(err)
 	}
 	if ok, v := runtimeInstalled(dir); !ok || v != "test" {
@@ -399,7 +399,7 @@ func TestCleanupIncompleteRuntimeRemovesPartialTree(t *testing.T) {
 	if err := os.WriteFile(bin, []byte("x"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeJSONFile(runtimeMarker(dir), runtimeMarkerFile{Version: "t", ChromiumBinary: bin}); err != nil {
+	if err := writeJSONFile(runtimeMarker(dir), runtimeMarkerFile{Version: "t", Packages: len(runtimePackages), ChromiumBinary: bin}); err != nil {
 		t.Fatal(err)
 	}
 	cleanupIncompleteRuntime(dir)

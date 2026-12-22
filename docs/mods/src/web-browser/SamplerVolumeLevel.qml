@@ -89,6 +89,8 @@ Item {
             root.tileDetail = (v.minimized ? "Minimized" : "Running") + " · " + eng
         } else if (v.minimized) {
             root.tileDetail = "Minimized · tap to restore"
+        } else if (v.error && v.error.length > 0) {
+            root.tileDetail = "Error · tap to open"
         } else {
             root.tileDetail = v.runtimeInstalled ? "Tap to open" : "Tap to open · reader"
         }
@@ -204,7 +206,11 @@ Item {
         root.engineMenuOpen = false
         root.sendAction("start", { engine: name }, function(v, err) {
             root.busy = false
-            if (err) return
+            if (err) {
+                root.errorMessage = err
+                browserPopup.open()
+                return
+            }
             root.pendingChromium = false
             browserPopup.open()
             root.refreshActive()
@@ -761,7 +767,7 @@ Item {
                     text: root.tileDetail
                     font.pixelSize: 15
                     font.bold: true
-                    color: root.state && root.state.running ? "#7ef0ff" : "#9ca3af"
+                    color: root.state && root.state.running ? "#7ef0ff" : ((root.state && root.state.error) ? "#ffb3bd" : "#9ca3af")
                 }
             }
 

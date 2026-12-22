@@ -1057,10 +1057,19 @@ func (b *browser) launchChromium() error {
 		"--autoplay-policy=document-user-activation-required",
 		"--renderer-process-limit=1", "--js-flags=--max-old-space-size=320",
 	}
+	logPath := filepath.Join(b.app.dir, "chromium.log")
+	logFile, _ := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	cmd := exec.Command(bin, args...)
+	if logFile != nil {
+		cmd.Stdout = logFile
+		cmd.Stderr = logFile
+	}
 	cmd.Dir = profile
 	cacheDir := filepath.Join(b.app.dir, "cache", "chromium")
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		if logFile != nil {
+			logFile.Close()
+		}
 		return err
 	}
 	env := []string{
@@ -1088,7 +1097,16 @@ func (b *browser) launchChromium() error {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
 	}
 	if err := cmd.Start(); err != nil {
-		return err
+		if logFile != nil {
+			logFile.Close()
+		}
+		if tail := logTail(logPath, 700); tail != "" {
+			return fmt.Errorf("NetGlide failed to start: %v: %s", err, tail)
+		}
+		return fmt.Errorf("NetGlide failed to start: %w", err)
+	}
+	if logFile != nil {
+		logFile.Close()
 	}
 	done := make(chan struct{})
 	b.mu.Lock()
@@ -1114,6 +1132,14 @@ func (b *browser) launchChromium() error {
 	deadline := time.Now().Add(25 * time.Second)
 	var lastErr error
 	for time.Now().Before(deadline) {
+		select {
+		case <-done:
+			if tail := logTail(logPath, 700); tail != "" {
+				return fmt.Errorf("NetGlide failed to start: %s", tail)
+			}
+			return errors.New("NetGlide failed to start")
+		default:
+		}
 		if _, err := httpGetJSON(fmt.Sprintf("http://127.0.0.1:%d/json/version", b.cdpPort)); err == nil {
 			return nil
 		} else {
@@ -1122,10 +1148,31 @@ func (b *browser) launchChromium() error {
 		time.Sleep(250 * time.Millisecond)
 	}
 	_ = cmd.Process.Kill()
-	if lastErr != nil {
-		return fmt.Errorf("chromium DevTools not ready: %w", lastErr)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
 	}
-	return errors.New("chromium DevTools not ready")
+	if tail := logTail(logPath, 700); tail != "" {
+		return fmt.Errorf("NetGlide DevTools not ready: %s", tail)
+	}
+	if lastErr != nil {
+		return fmt.Errorf("NetGlide DevTools not ready: %w", lastErr)
+	}
+	return errors.New("NetGlide DevTools not ready")
+}
+
+func logTail(path string, max int) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	s := strings.TrimSpace(string(data))
+	if len(s) > max {
+		s = s[len(s)-max:]
+	}
+	s = strings.ReplaceAll(s, "\n", " | ")
+	s = strings.ReplaceAll(s, "\r", " ")
+	return strings.TrimSpace(s)
 }
 
 type cdpTarget struct {
