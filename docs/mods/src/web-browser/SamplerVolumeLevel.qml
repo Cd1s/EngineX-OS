@@ -25,6 +25,11 @@ Item {
     property bool keyboardVisible: false
     property string keyboardLayout: "lower"
     property string errorMessage: ""
+    property bool downloadsOpen: false
+    property var downloadItems: []
+    property string downloadCurrent: ""
+    property string downloadParent: ""
+    property bool downloadAtRoot: true
 
     function request(method, path, body, cb) {
         var xhr = new XMLHttpRequest()
@@ -58,6 +63,11 @@ Item {
             root.tileDetail = "Minimized · tap to restore"
         } else {
             root.tileDetail = v.runtimeInstalled ? "Tap to open" : "Tap to open · reader"
+        }
+        if (v.pendingDownloads && v.pendingDownloads.length > 0 && !v.downloadDir) {
+            root.errorMessage = "Download waiting: open DL and choose a folder on a USB/SD drive"
+        } else if (root.errorMessage.indexOf("Download waiting:") === 0) {
+            root.errorMessage = ""
         }
         syncActiveTab(v)
     }
@@ -246,6 +256,39 @@ Item {
     }
 
     function currentError() { return root.errorMessage.length > 0 ? root.errorMessage : ((root.state && root.state.error) ? root.state.error : "") }
+
+    function loadPaths(path) {
+        request("GET", "/paths" + (path ? "?path=" + encodeURIComponent(path) : ""), null, function(v, err) {
+            if (!v) {
+                root.errorMessage = err || "Downloads unavailable"
+                return
+            }
+            if (v.roots) {
+                root.downloadAtRoot = true
+                root.downloadCurrent = ""
+                root.downloadParent = ""
+                root.downloadItems = (v.roots || []).map(function(r) { return { name: r.name, path: r.path } })
+            } else {
+                root.downloadAtRoot = !!v.atRoot
+                root.downloadCurrent = v.path || ""
+                root.downloadParent = v.parent || ""
+                root.downloadItems = v.dirs || []
+            }
+        })
+    }
+
+    function openDownloads() {
+        root.downloadsOpen = true
+        root.keyboardVisible = false
+        root.loadPaths("")
+    }
+
+    function chooseDownloadFolder() {
+        if (!root.downloadCurrent) return
+        root.sendAction("set_download_dir", { path: root.downloadCurrent }, function(v, err) {
+            if (!err) root.downloadsOpen = false
+        })
+    }
 
     Component.onCompleted: pollStatus()
     onVisibleChanged: if (visible) pollStatus()
@@ -453,11 +496,13 @@ Item {
 
         onOpened: {
             keyboardVisible = false
+            downloadsOpen = false
             pollStatus()
             refreshActive()
         }
         onClosed: {
             keyboardVisible = false
+            downloadsOpen = false
             if (root.state && root.state.running) sendAction("minimize")
         }
 
@@ -536,6 +581,13 @@ Item {
                         color: bmArea.pressed ? "#22506a" : (root.isBookmarked() ? "#0d5a78" : "#1b2d42")
                         Text { anchors.centerIn: parent; text: root.isBookmarked() ? "★" : "☆"; font.pixelSize: 22; color: "#ffd166" }
                         MouseArea { id: bmArea; anchors.fill: parent; onClicked: root.toggleBookmark() }
+                    }
+
+                    Rectangle {
+                        width: 46; height: 38; anchors.verticalCenter: parent.verticalCenter; radius: 6
+                        color: dlArea.pressed ? "#22506a" : ((root.state && root.state.pendingDownloads && root.state.pendingDownloads.length > 0) ? "#5a2a2a" : "#1b2d42")
+                        Text { anchors.centerIn: parent; text: "DL"; font.pixelSize: 13; font.bold: true; color: "#ffffff" }
+                        MouseArea { id: dlArea; anchors.fill: parent; onClicked: root.openDownloads() }
                     }
 
                     Rectangle {
@@ -828,6 +880,130 @@ Item {
                     onWheel: function(wheel) {
                         if (wheel.angleDelta.y !== 0) root.sendInput({ kind: "scroll", dy: wheel.angleDelta.y * -0.6 })
                         wheel.accepted = true
+                    }
+                }
+            }
+
+            Rectangle {
+                id: downloadsPanel
+                visible: root.downloadsOpen
+                z: 30
+                anchors.top: header.bottom
+                anchors.right: parent.right
+                anchors.topMargin: 8
+                anchors.rightMargin: 8
+                width: Math.min(620, parent.width - 16)
+                height: Math.min(540, parent.height - 100)
+                radius: 10
+                color: "#101c2b"
+                border.color: "#24364b"
+                border.width: 1
+
+                Column {
+                    anchors.fill: parent
+                    anchors.margins: 12
+                    spacing: 8
+
+                    Row {
+                        width: parent.width
+                        spacing: 8
+                        Text {
+                            width: parent.width - 90
+                            text: "Downloads — choose a folder on a USB/SD drive"
+                            color: "#ffffff"
+                            font.pixelSize: 16
+                            font.bold: true
+                            elide: Text.ElideRight
+                        }
+                        Rectangle {
+                            width: 70; height: 30; radius: 6
+                            color: dlCloseArea.pressed ? "#22506a" : "#1b2d42"
+                            Text { anchors.centerIn: parent; text: "Close"; color: "#ffffff"; font.pixelSize: 13 }
+                            MouseArea { id: dlCloseArea; anchors.fill: parent; onClicked: root.downloadsOpen = false }
+                        }
+                    }
+
+                    Text {
+                        width: parent.width
+                        elide: Text.ElideRight
+                        text: "Current: " + ((root.state && root.state.downloadDir) ? root.state.downloadDir : "not selected")
+                        color: "#a9bdd4"
+                        font.pixelSize: 13
+                    }
+                    Text {
+                        width: parent.width
+                        elide: Text.ElideRight
+                        visible: root.state && root.state.pendingDownloads && root.state.pendingDownloads.length > 0
+                        text: "Waiting: " + ((root.state && root.state.pendingDownloads) ? root.state.pendingDownloads.length : 0) + " file(s)"
+                        color: "#ffd166"
+                        font.pixelSize: 13
+                    }
+                    Text {
+                        width: parent.width
+                        elide: Text.ElideRight
+                        text: root.downloadCurrent.length > 0 ? root.downloadCurrent : "Select a drive:"
+                        color: "#ffffff"
+                        font.pixelSize: 14
+                    }
+
+                    Row {
+                        spacing: 8
+                        visible: root.downloadCurrent.length > 0
+                        Rectangle {
+                            width: 70; height: 34; radius: 6
+                            color: dlUpArea.pressed ? "#22506a" : "#1b2d42"
+                            visible: root.downloadParent.length > 0
+                            Text { anchors.centerIn: parent; text: "Up"; color: "#ffffff"; font.pixelSize: 14 }
+                            MouseArea { id: dlUpArea; anchors.fill: parent; onClicked: root.loadPaths(root.downloadParent) }
+                        }
+                        Rectangle {
+                            width: 160; height: 34; radius: 6
+                            color: dlPickArea.pressed ? "#008ba3" : "#00a5c2"
+                            Text { anchors.centerIn: parent; text: "Select this folder"; color: "#ffffff"; font.pixelSize: 14; font.bold: true }
+                            MouseArea { id: dlPickArea; anchors.fill: parent; onClicked: root.chooseDownloadFolder() }
+                        }
+                    }
+
+                    Flickable {
+                        width: parent.width
+                        height: parent.height - 190
+                        contentWidth: width
+                        contentHeight: dlList.height
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+
+                        Column {
+                            id: dlList
+                            width: parent.width
+                            spacing: 4
+                            Repeater {
+                                model: root.downloadItems
+                                delegate: Rectangle {
+                                    width: dlList.width
+                                    height: 40
+                                    radius: 6
+                                    color: dlRowArea.pressed ? "#22506a" : "#152536"
+                                    border.color: "#22364a"
+                                    border.width: 1
+                                    Text {
+                                        anchors.left: parent.left
+                                        anchors.leftMargin: 10
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: 10
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        elide: Text.ElideRight
+                                        text: modelData.name
+                                        color: "#ffffff"
+                                        font.pixelSize: 14
+                                    }
+                                    MouseArea {
+                                        id: dlRowArea
+                                        anchors.fill: parent
+                                        onClicked: root.loadPaths(modelData.path)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

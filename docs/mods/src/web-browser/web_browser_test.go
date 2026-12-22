@@ -520,3 +520,86 @@ func TestPageGuardRequestsYouTube240pAndH264(t *testing.T) {
 		}
 	}
 }
+
+func TestParseMountInfoFiltersSystemAndInternal(t *testing.T) {
+	sample := "10 1 0:1 / / rw - rootfs rootfs rw\n" +
+		"20 10 8:1 / /media/USB rw - vfat /dev/sda1 rw\n" +
+		"21 10 8:2 / /media/az01-internal rw - ext4 /dev/mmcblk0p7 rw\n" +
+		"22 10 8:3 / /media/tmp rw - tmpfs tmpfs rw\n" +
+		"23 10 8:4 / /mnt/SD rw - exfat /dev/mmcblk1p1 rw\n" +
+		"24 10 8:5 / /data rw - ext4 /dev/mmcblk0p8 rw\n"
+	roots := parseMountInfo(sample)
+	if len(roots) != 2 {
+		t.Fatalf("roots=%+v, want USB and SD", roots)
+	}
+	if roots[0].Path != "/media/USB" || roots[1].Path != "/mnt/SD" {
+		t.Fatalf("roots=%+v", roots)
+	}
+}
+
+func TestDownloadPathValidationAndListing(t *testing.T) {
+	root := t.TempDir()
+	sub := filepath.Join(root, "Music")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(root, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	old := downloadRootsFunc
+	downloadRootsFunc = func() []DownloadRoot { return []DownloadRoot{{Name: "USB", Path: root}} }
+	defer func() { downloadRootsFunc = old }()
+
+	if got, err := validateDownloadDir(sub); err != nil || got != sub {
+		t.Fatalf("valid folder rejected: %q %v", got, err)
+	}
+	if _, err := validateDownloadDir(filepath.Join(root, "escape")); err == nil {
+		t.Fatal("symlink escape accepted")
+	}
+	if _, err := validateDownloadDir("/data"); err == nil {
+		t.Fatal("system path accepted")
+	}
+	list, err := listDirsAt(root)
+	if err != nil || len(list.Dirs) != 1 || list.Dirs[0].Name != "Music" {
+		t.Fatalf("list root: %+v %v", list, err)
+	}
+	if _, err := listDirsAt("/usr"); err == nil {
+		t.Fatal("system path listed")
+	}
+}
+
+func TestMovePendingDownloadIntoChosenFolder(t *testing.T) {
+	root := t.TempDir()
+	dest := filepath.Join(root, "Downloads")
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := downloadRootsFunc
+	downloadRootsFunc = func() []DownloadRoot { return []DownloadRoot{{Name: "USB", Path: root}} }
+	defer func() { downloadRootsFunc = old }()
+
+	dir := t.TempDir()
+	a, err := newApp(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	incoming := downloadIncoming(dir)
+	if err := os.MkdirAll(incoming, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(incoming, "song.mp3")
+	if err := os.WriteFile(src, []byte("audio"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-5 * time.Second)
+	_ = os.Chtimes(src, oldTime, oldTime)
+	a.settings.DownloadDir = dest
+	movePendingDownloads(a)
+	if _, err := os.Stat(filepath.Join(dest, "song.mp3")); err != nil {
+		t.Fatalf("file not moved: %v", err)
+	}
+	if _, err := os.Stat(src); !os.IsNotExist(err) {
+		t.Fatalf("source still present: %v", err)
+	}
+}

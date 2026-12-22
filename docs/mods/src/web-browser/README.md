@@ -109,6 +109,20 @@ PRIME 4 Gen1 there is also no aux-input stage to repurpose — the existing aux 
   fallback; 480p/360p are not forced and depend on the site/codec. CPU3 pinning and the RSS watchdog
   (420/548 MiB) keep a video page from starving the DJ mix or pushing the deck into OOM.
 
+## Downloads and path picker
+
+- Chromium downloads are first written to a private staging folder under Mod state
+  (`/data/enginex/mods-state/web-browser/downloads/incoming`), owned by uid 65534. The helper then moves
+  each finished file into the folder you select.
+- Tap **DL** in the browser header to choose a folder. The picker lists only mounted user volumes from
+  `/proc/self/mountinfo` under `/media/` or `/mnt/` and lets you navigate their subfolders; it excludes
+  `/media/az01-internal` and all system paths, and rejects symlinks escaping the volume. A download that
+  arrives before a folder is selected stays in staging and the header shows a notice until you choose.
+- Selected folder is stored in `settings.json` (`downloadDir`); if the drive is unplugged the file stays
+  pending until a valid folder is chosen. Existing files are never overwritten — a ` (1)` suffix is added.
+- Navigation to `file:`, `chrome:` and `javascript:` URLs is refused by the address helper (treated as a
+  search), so the deck's local files cannot be opened from the address bar.
+
 ## Install
 
 Web Console → **Mod Hub** → upload `web-browser-1.0.0.tar.gz` → enable → open **Control Center →

@@ -442,6 +442,7 @@ func (b *browser) newChromiumTab(rawURL string, activate bool) error {
 		t.close()
 		return err
 	}
+	_, _ = t.call("Page.setDownloadBehavior", map[string]any{"behavior": "allow", "downloadPath": downloadIncoming(b.app.dir)})
 	if rawURL != "" && rawURL != "about:blank" {
 		if err := t.navigate(rawURL); err != nil {
 			t.close()
@@ -811,6 +812,12 @@ func (b *browser) launchChromium() error {
 	if err := os.MkdirAll(profile, 0o755); err != nil {
 		return err
 	}
+	incoming := downloadIncoming(b.app.dir)
+	for _, d := range []string{incoming, profileDownloads(b.app.dir)} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return err
+		}
+	}
 	lp := libraryPath(root)
 	writeFontsConf(b.app.dir)
 	args := []string{
@@ -843,7 +850,7 @@ func (b *browser) launchChromium() error {
 	}
 	cmd.Env = env
 	if os.Geteuid() == 0 {
-		for _, d := range []string{profile, cacheDir, filepath.Join(b.app.dir, "cache")} {
+		for _, d := range []string{profile, cacheDir, filepath.Join(b.app.dir, "cache"), filepath.Join(b.app.dir, "downloads")} {
 			_ = os.Chown(d, 65534, 65534)
 			_ = filepath.Walk(d, func(path string, info os.FileInfo, err error) error {
 				if err == nil {

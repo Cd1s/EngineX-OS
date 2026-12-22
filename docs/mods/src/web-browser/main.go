@@ -128,11 +128,15 @@ func writeJSONFile(path string, v any) error {
 func (a *app) status() Status {
 	a.mu.Lock()
 	st := Status{
-		Settings:  a.settings,
-		Bookmarks: append([]Bookmark(nil), a.bookmarks...),
-		StateDir:  a.dir,
+		Settings:    a.settings,
+		Bookmarks:   append([]Bookmark(nil), a.bookmarks...),
+		StateDir:    a.dir,
+		DownloadDir: a.settings.DownloadDir,
 	}
 	a.mu.Unlock()
+	st.DownloadRoots = allowedDownloadRoots()
+	st.PendingDownloads = pendingDownloads(a.dir)
+	st.LastDownload = lastDownload(a.dir)
 	st.RuntimeInstalled, st.RuntimeVersion = runtimeInstalled(a.dir)
 	st.Install = currentInstallState(a.dir)
 	b := a.browser
@@ -265,6 +269,17 @@ func (a *app) action(req *ActionRequest) error {
 		a.mu.Unlock()
 		a.saveSettings()
 		return nil
+	case "set_download_dir":
+		dir, err := validateDownloadDir(req.Path)
+		if err != nil {
+			return err
+		}
+		a.mu.Lock()
+		a.settings.DownloadDir = dir
+		a.mu.Unlock()
+		a.saveSettings()
+		movePendingDownloads(a)
+		return nil
 	case "install_runtime":
 		startInstallRuntime(a)
 		return nil
@@ -290,8 +305,15 @@ func normalizeInput(raw string, engine string) string {
 		}
 		return homeURL
 	}
-	if strings.HasPrefix(raw, "about:") {
+	if raw == "about:blank" {
 		return raw
+	}
+	if strings.HasPrefix(raw, "about:") || strings.HasPrefix(raw, "file:") || strings.HasPrefix(raw, "chrome:") || strings.HasPrefix(raw, "javascript:") {
+		q := urlQueryEscape(raw)
+		if engine == "reader" {
+			return readerHome + q
+		}
+		return searchURL + q
 	}
 	if strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") {
 		return raw
@@ -430,6 +452,7 @@ func newServer(a *app) *http.Server {
 		}
 		a.handleInput(w, r)
 	})
+	mux.HandleFunc("/paths", a.handlePaths)
 	return &http.Server{
 		Addr: listenAddr(),
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -489,6 +512,7 @@ func runServe() error {
 		return err
 	}
 	srv := newServer(a)
+	go a.downloadLoop()
 	ln, err := net.Listen("tcp", srv.Addr)
 	if err != nil {
 		return err

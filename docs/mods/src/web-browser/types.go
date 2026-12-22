@@ -5,10 +5,11 @@ import (
 )
 
 type Settings struct {
-	Channel int  `json:"channel"`
-	Volume  int  `json:"volume"`
-	Muted   bool `json:"muted"`
-	MaxTabs int  `json:"maxTabs"`
+	Channel     int    `json:"channel"`
+	Volume      int    `json:"volume"`
+	Muted       bool   `json:"muted"`
+	MaxTabs     int    `json:"maxTabs"`
+	DownloadDir string `json:"downloadDir,omitempty"`
 }
 
 type Bookmark struct {
@@ -46,18 +47,22 @@ type InstallState struct {
 }
 
 type Status struct {
-	Running          bool         `json:"running"`
-	Engine           string       `json:"engine"`
-	RuntimeInstalled bool         `json:"runtimeInstalled"`
-	RuntimeVersion   string       `json:"runtimeVersion,omitempty"`
-	Install          InstallState `json:"install"`
-	Tabs             []TabInfo    `json:"tabs"`
-	ActiveTab        string       `json:"activeTab"`
-	Bookmarks        []Bookmark   `json:"bookmarks"`
-	Settings         Settings     `json:"settings"`
-	Minimized        bool         `json:"minimized"`
-	Error            string       `json:"error,omitempty"`
-	StateDir         string       `json:"stateDir"`
+	Running          bool           `json:"running"`
+	Engine           string         `json:"engine"`
+	RuntimeInstalled bool           `json:"runtimeInstalled"`
+	RuntimeVersion   string         `json:"runtimeVersion,omitempty"`
+	Install          InstallState   `json:"install"`
+	Tabs             []TabInfo      `json:"tabs"`
+	ActiveTab        string         `json:"activeTab"`
+	Bookmarks        []Bookmark     `json:"bookmarks"`
+	Settings         Settings       `json:"settings"`
+	Minimized        bool           `json:"minimized"`
+	Error            string         `json:"error,omitempty"`
+	StateDir         string         `json:"stateDir"`
+	DownloadDir      string         `json:"downloadDir,omitempty"`
+	DownloadRoots    []DownloadRoot `json:"downloadRoots"`
+	PendingDownloads []DownloadItem `json:"pendingDownloads"`
+	LastDownload     string         `json:"lastDownload,omitempty"`
 }
 
 type ActionRequest struct {
@@ -69,6 +74,7 @@ type ActionRequest struct {
 	Volume  int    `json:"volume,omitempty"`
 	Muted   bool   `json:"muted,omitempty"`
 	MaxTabs int    `json:"maxTabs,omitempty"`
+	Path    string `json:"path,omitempty"`
 }
 
 type InputRequest struct {
@@ -89,3 +95,27 @@ type ReaderPage struct {
 }
 
 func urlQueryEscape(s string) string { return url.QueryEscape(s) }
+
+type DownloadRoot struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+type DownloadItem struct {
+	Name string `json:"name"`
+	Size int64  `json:"size"`
+}
+
+type PathEntry struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+type PathList struct {
+	Path    string         `json:"path"`
+	Parent  string         `json:"parent,omitempty"`
+	DirName string         `json:"dirName,omitempty"`
+	AtRoot  bool           `json:"atRoot"`
+	Dirs    []PathEntry    `json:"dirs"`
+	Roots   []DownloadRoot `json:"roots,omitempty"`
+}
