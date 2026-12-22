@@ -2,7 +2,7 @@
   "id": "web-browser",
   "name": "Web Browser",
   "version": "1.0.0",
-  "author": "EngineX Official",
+  "author": "DJPD66 - Piotr D.",
   "category": "browser",
   "description": "Control Center web browser with one to two tabs (hard limit 2), bookmarks, persistent session, hideable on-screen keyboard and minimize/restart controls. Adds a separate Browser tile beside Sampler Volume without touching Dual OS Switch. Uses a built-in lightweight reader and an optional Chromium headless runtime (installed on demand) for modern December 2026 web pages.",
   "official": true,

@@ -1,5 +1,7 @@
 # Web Browser 1.0.0
 
+**Author:** DJPD66 - Piotr D.
+
 Official EngineX OS Mod adding a **separate Browser tile** to **Control Center**.
 
 It overlays the stock **Sampler Volume** tile entry (`SamplerVolumeLevel.qml`), keeping the original
