@@ -6304,6 +6304,18 @@ static int mixstream_board(void) {
     if (!build || !alsa_read_trimmed_line(product_code_path, code, sizeof code)) return 0;
     return mixstream_board_for(code, build->name);
 }
+
+/* Stock 5.4.0-sclive4 already contains MicFxControl and the Mic FX view.  The
+ * board-specific Config flag is the only value this lane is allowed to touch:
+ * JP20 and JP21 use the same armhf Engine, while every other board keeps the
+ * vendor byte unchanged. */
+static int sclive_mic_fx_board(void) {
+    char code[16] = "";
+    if (!build || strcmp(build->name, "5.4.0-sclive4") ||
+        !alsa_read_trimmed_line(product_code_path, code, sizeof code)) return 0;
+    return !strcmp(code, "JP20") || !strcmp(code, "JP21");
+}
+
 static int four_deck_layout(void) {
     int v = 0;
     FILE *f = fopen(four_deck_settings, "r");
@@ -6521,6 +6533,8 @@ A32_ONLY static void prepare_config(uintptr_t base, size_t page) {
         HF_CONFIG(HF_SWEEP_FX, 0xe320f000),
         HF_CONFIG(HF_SWEEP_FX, 0xe320f000),
         HF_CONFIG(HF_SWEEP_FX, 0xe320f000),
+        HF_CONFIG(HF_ALWAYS, 0xe320f000), // Mic FX flag: nop unless this is JP20/JP21
+        HF_CONFIG(HF_ALWAYS, 0xe320f000), // Mic FX flag: nop unless this is JP20/JP21
         HF_CONFIG(HF_ALWAYS, 0xe59f2004), // replay the two displaced literal loads
         HF_CONFIG(HF_ALWAYS, 0xe59f3004),
         HF_CONFIG(HF_ALWAYS, 0xe59ff004),
@@ -6536,6 +6550,14 @@ A32_ONLY static void prepare_config(uintptr_t base, size_t page) {
     if (!hf_on(HF_BLUETOOTH)) { code[2] = HF_CONFIG(HF_BLUETOOTH, nop); code[3] = HF_CONFIG(HF_BLUETOOTH, nop); }
     if (!hf_on(HF_FILESYSTEMS)) code[8] = HF_CONFIG(HF_FILESYSTEMS, nop);
     if (!build->bt_send || !hf_on(HF_BLUETOOTH)) { code[24] = HF_CONFIG(HF_BLUETOOTH, nop); code[25] = HF_CONFIG(HF_BLUETOOTH, nop); }
+    if (sclive_mic_fx_board()) {
+        // Config.audio.fx.hasMicFx is the byte at +0x12d in the 5.4.0-sclive4
+        // config object (the neighbouring +0x12e is hasNHFx).  This is the
+        // capability bit; no DSP or assignment code is added here. Runtime
+        // construction still has to be proven separately.
+        code[30] = HF_CONFIG(HF_ALWAYS, 0xe3a02001); // mov r2, #1
+        code[31] = HF_CONFIG(HF_ALWAYS, 0xe5c0212d); // strb r2, [r0, #0x12d]
+    }
     if (!strcmp(build->name, "5.4.0"))
         code[5] = HF_CONFIG(HF_STEMS, 0xe5c022b8u);
     if (build->config_zoom >= 0x52c && hf_on(HF_STEMS_EQ)) {

@@ -245,7 +245,8 @@ quarantine() {
     # A fallback during this boot must also undo our earlier assignment binds.
     assign=${ENGINEX_ASSIGNMENT_DIR:-/usr/Engine/AssignmentFiles/PresetAssignmentFiles}
     patched=${ENGINEX_ASSIGNMENT_PATCHED:-/run/enginex-assignments}
-    for f in "$assign"/JP0[78]/*Assignments.qml "$assign"/JP1[34]/*Assignments.qml; do
+    for f in "$assign"/JP0[78]/*Assignments.qml "$assign"/JP1[34]/*Assignments.qml \
+        "$assign"/JP20/JP20_Controller_Assignments.qml "$assign"/JP21/JP21_Controller_Assignments.qml; do
         [ -f "$patched/${f##*/}" ] || continue
         ! mountpoint -q "$f" || umount "$f" || :
     done
@@ -1163,6 +1164,53 @@ pre|settings)
             fi
         fi
     fi
+    # #493: the armhf Engine contains the stock MicFx controller, but JP20/JP21
+    # omit its stock MicFx object from their controller assignment.  Add only
+    # that vendor object through the same temporary bind mechanism used by the
+    # existing assignment rewrites.  The A32 hook supplies Config.audio.fx.
+    # hasMicFx; no custom DSP or audio-path code is introduced here.
+    micfx_pcode=$pcode
+    if [ -z "$micfx_pcode" ]; then
+        micfx_source_file=${ENGINEX_PRODUCT_CODE_FILE:-/sys/firmware/devicetree/base/inmusic,product-code}
+        if [ -r "$micfx_source_file" ]; then
+            micfx_pcode=$(tr -d '\000\r\n ' < "$micfx_source_file" 2>/dev/null | tr '[:lower:]' '[:upper:]')
+        fi
+    fi
+    case $micfx_pcode in
+        JP20|JP21)
+            mkdir -p "$patched"
+            micfx_assign="$assign/$micfx_pcode/${micfx_pcode}_Controller_Assignments.qml"
+            micfx_patch="$patched/${micfx_pcode}_Controller_Assignments.qml"
+            micfx_board_file="$patched/micfx-board"
+            if [ -f "$micfx_assign" ]; then
+                old_micfx_board=
+                [ ! -r "$micfx_board_file" ] || IFS= read -r old_micfx_board < "$micfx_board_file" 2>/dev/null || old_micfx_board=
+                if [ "$old_micfx_board" != "$micfx_pcode" ] || [ ! -f "$micfx_patch" ] || ! mountpoint -q "$micfx_assign"; then
+                    [ ! -f "$micfx_assign" ] || ! mountpoint -q "$micfx_assign" || umount "$micfx_assign" || :
+                    awk '
+                        BEGIN { depth = 0; inserted = 0; has_micfx = 0 }
+                        {
+                            opens = gsub(/{/, "{", $0)
+                            closes = gsub(/}/, "}", $0)
+                            if ($0 ~ /^[[:space:]]*MicFx[[:space:]]*\{/) has_micfx = 1
+                            if (!inserted && !has_micfx && depth == 1 && $0 ~ /^}[[:space:]]*$/) {
+                                print "    MicFx { // EngineX #493: stock microphone FX controller"
+                                print "    }"
+                                inserted = 1
+                            }
+                            print
+                            depth += opens - closes
+                        }
+                    ' "$micfx_assign" > "$micfx_patch" || rm -f "$micfx_patch"
+                    if [ -s "$micfx_patch" ] && mount --bind "$micfx_patch" "$micfx_assign"; then
+                        printf '%s\n' "$micfx_pcode" > "$micfx_board_file"
+                    else
+                        rm -f "$micfx_patch"
+                    fi
+                fi
+            fi
+            ;;
+    esac
     # The wheel display (jog screen: cover, platter ring, logo) followed the unnamed
     # group's ActiveDeck, which stays at an empty deck 1, so it showed the logo while
     # the deck it controls played. It also has only cover slots and ring positions

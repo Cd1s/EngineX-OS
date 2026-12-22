@@ -547,6 +547,44 @@ static void test_config(void) {
         assert(!memcmp(config, expected, sizeof config));
         assert(out[0] == (uintptr_t)config && out[1] == 123 && out[2] == 456);
     }
+    // #493: stock 5.4.0-sclive4 has MicFxControl, but its Config gate is
+    // vendor-disabled on JP20/JP21. Enable only that flag on those boards;
+    // every other board keeps the byte exactly as Engine returned it.
+    char mic_code_path[] = "/tmp/micfx-product-code-XXXXXX";
+    int mic_fd = mkstemp(mic_code_path);
+    assert(mic_fd >= 0);
+    close(mic_fd);
+    const char *saved_product_code = product_code_path;
+    product_code_path = mic_code_path;
+    const char *mic_boards[] = {"JP20", "JP21", "JP11S", "JC11S", "NH08S", "NH10"};
+    for (size_t i = 0; i < sizeof mic_boards / sizeof *mic_boards; i++) {
+        FILE *f = fopen(mic_code_path, "w");
+        assert(f && fputs(mic_boards[i], f) >= 0 && !fclose(f));
+        uchar config[0x600], expected[0x600];
+        memset(config, 0x5a, sizeof config);
+        config[0x12d] = 0;
+        memcpy(expected, config, sizeof expected);
+        for (size_t field = 0; field < 5; field++)
+            expected[build->config_field[field]] = field == 4 ? 0 : 1;
+        if (!strcmp(build->name, "5.4.0"))
+            expected[0x2b8] = 1;
+        expected[0x54] = 1;
+        expected[3] = 1;
+        if (config[0x12e])
+            expected[0xe1] = expected[0x19c] = expected[0x19d] = expected[0x4fd] = 1;
+        *(uint32_t *)(expected + build->config_zoom) = 30;
+        if (!strcmp(build->name, "5.4.0-sclive4") &&
+            (!strcmp(mic_boards[i], "JP20") || !strcmp(mic_boards[i], "JP21")))
+            expected[0x12d] = 1;
+        prepare_config((uintptr_t)image, page);
+        uint32_t out[3];
+        invoke_config(config, (void *)(uintptr_t)config_jump[1], out);
+        assert(!memcmp(config, expected, sizeof config));
+        assert(out[0] == (uintptr_t)config && out[1] == 123 && out[2] == 456);
+    }
+    product_code_path = saved_product_code;
+    unlink(mic_code_path);
+    puts("#493 Mic FX Config gate: JP20/JP21 only: PASS");
     // #49: four_deck_waveform=1 turns a 5.4.0 player into a 4-deck non-player and
     // leaves an all-in-one (already not a player) alone.
     if (!strcmp(build->name, "5.4.0")) {

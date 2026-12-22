@@ -80,7 +80,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.4`. Row numbers
 
 ## 1b. Deferred to the next update
 
-- **#493 microphone reverb on SC LIVE 2 / SC LIVE 4**: the armhf Engine has the Mic FX classes but does not construct the processor on JP20 / JP21; an injected stock assignment does not create it. No change shipped (`docs/issue493-micreverb.md` on `lane/5404-micreverb`).
+- **#493 microphone reverb on SC LIVE 2 / SC LIVE 4**: the stock-only port enables the 5.4.0-sclive4 `Config.audio.fx.hasMicFx` capability and adds the vendor `MicFx {}` controller assignment only for JP20 / JP21. Engine retains its ENMX0 `SoftwareMicFx` license gate; no license bypass or custom audio DSP is shipped. The physical mic path and dry/wet acceptance remain open (`docs/issue493-micreverb.md`).
 - **#494 SSH password login**: waiting for the maintainer's decision at release; shipped in r2 (section 7).
 - Every other wave-2 lane is in the build (film, Color FX, SC LIVE 4 LEDs, UI-scale header with #496, AZ04 space, #451, MIXSTREAM PRO DVS jog/meters, rekordbox re-export playlists).
 
