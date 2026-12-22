@@ -50,6 +50,11 @@ shell is the lightest current Chromium build suitable for an off-screen QML over
 - The Chromium runtime is extracted into Mod state and runs without root privileged sandbox flags;
   only open pages you trust. Audio from the page is muted by default until the core audio hook is
   available, so it cannot disturb the DJ mix.
+- Disk use stays low: each `.deb` is unpacked in-process and deleted right after extraction, so peak
+  usage is the extracted runtime plus one archive, not all ~92 MiB of packages at once. An install cut
+  short (power loss, a killed process, a corrupted run) leaves no completion marker; the Mod removes the
+  partial runtime automatically at the next install attempt and at helper startup, so no space is
+  stranded. Tradeoff: an interrupted install does not resume, the next attempt re-downloads everything.
 
 ## Audio
 

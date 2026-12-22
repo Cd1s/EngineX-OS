@@ -55,6 +55,10 @@ func newApp(dir string) (*app, error) {
 		return nil, err
 	}
 	a := &app{dir: dir}
+	// Reclaim space from an install cut short by power loss, a kill or a
+	// corrupted run: a runtime tree with no completion marker is a leftover,
+	// so it is removed here at startup even without a fresh install attempt.
+	cleanupIncompleteRuntime(dir)
 	a.settings = defaultSettings()
 	a.load()
 	a.browser = newBrowser(a)

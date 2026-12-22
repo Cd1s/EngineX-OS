@@ -70,6 +70,17 @@ func runtimeInstalled(dir string) (bool, string) {
 	return true, m.Version
 }
 
+// cleanupIncompleteRuntime reclaims space after an install that was cut short.
+// The marker (installed.json) is written only at the very end, so if it is
+// absent the runtime tree is a leftover from a power loss, a killed process or
+// a corrupted run; remove the whole runtime dir (tree, cache and any .part files).
+func cleanupIncompleteRuntime(dir string) {
+	if ok, _ := runtimeInstalled(dir); ok {
+		return
+	}
+	_ = os.RemoveAll(runtimeDir(dir))
+}
+
 func currentInstallState(dir string) InstallState {
 	installMu.Lock()
 	defer installMu.Unlock()
@@ -128,6 +139,9 @@ func installRuntime(dir string) error {
 	if err := checkInternet(runtimePackages[0].URL); err != nil {
 		return err
 	}
+	// Remove leftovers from a previous install that was cut short (power loss,
+	// kill, corruption) before starting a fresh one.
+	cleanupIncompleteRuntime(dir)
 	if err := os.MkdirAll(runtimeCache(dir), 0o755); err != nil {
 		return err
 	}
@@ -163,6 +177,10 @@ func installRuntime(dir string) error {
 		if err := extractDeb(deb, runtimeRoot(dir)); err != nil {
 			return fmt.Errorf("extract %s: %w", p.Name, err)
 		}
+		// Oszczędność miejsca: .deb jest potrzebny tylko do rozpakowania, więc
+		// kasujemy go od razu. Szczyt zużycia to rozpakowane drzewo + jedno
+		// archiwum, a nie + wszystkie ~92 MiB .deb naraz.
+		_ = os.Remove(deb)
 		installMu.Lock()
 		installState.Done = i + 1
 		installState.LastPackage = p.Name
@@ -182,6 +200,9 @@ func installRuntime(dir string) error {
 	if err := writeJSONFile(runtimeMarker(dir), m); err != nil {
 		return err
 	}
+	// The .deb files were deleted as they were extracted; drop the now-empty
+	// cache directory too.
+	_ = os.RemoveAll(runtimeCache(dir))
 	return nil
 }
 

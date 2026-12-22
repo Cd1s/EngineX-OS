@@ -357,3 +357,37 @@ func TestInstallRuntimeOfflineLeavesStateUntouched(t *testing.T) {
 		t.Fatal("offline install created the runtime cache dir")
 	}
 }
+
+func TestCleanupIncompleteRuntimeRemovesPartialTree(t *testing.T) {
+	dir := t.TempDir()
+	// A half-finished install: a runtime tree with no marker.
+	stray := filepath.Join(runtimeRoot(dir), "usr/lib/chromium")
+	if err := os.MkdirAll(stray, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(runtimeCache(dir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runtimeCache(dir), "x.deb.part"), []byte("partial"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cleanupIncompleteRuntime(dir)
+	if _, err := os.Stat(runtimeDir(dir)); !os.IsNotExist(err) {
+		t.Fatalf("partial runtime not removed: %v", err)
+	}
+	// A complete install (with marker) must survive.
+	bin := filepath.Join(runtimeRoot(dir), "usr/lib/chromium/chromium-headless-shell")
+	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSONFile(runtimeMarker(dir), runtimeMarkerFile{Version: "t", ChromiumBinary: bin}); err != nil {
+		t.Fatal(err)
+	}
+	cleanupIncompleteRuntime(dir)
+	if _, err := os.Stat(bin); err != nil {
+		t.Fatalf("complete runtime wrongly removed: %v", err)
+	}
+}
