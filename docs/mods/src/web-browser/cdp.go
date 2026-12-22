@@ -82,6 +82,7 @@ const pageGuardScript = `(() => {
 })();`
 
 type tab struct {
+	app        *app
 	id         string
 	mu         sync.RWMutex
 	url        string
@@ -402,14 +403,20 @@ func (b *browser) NewTab(rawURL string) error {
 	}
 	engine := b.engine
 	b.mu.Unlock()
+	var err error
 	if engine == "chromium" {
-		return b.newChromiumTab(rawURL, true)
+		err = b.newChromiumTab(rawURL, true)
+	} else {
+		err = b.newReaderTab(rawURL, true)
 	}
-	return b.newReaderTab(rawURL, true)
+	if err == nil && b.app != nil {
+		b.app.recordHistory(rawURL, "")
+	}
+	return err
 }
 
 func (b *browser) newReaderTab(rawURL string, activate bool) error {
-	t := &tab{id: b.nextTabID(), url: rawURL, title: rawURL}
+	t := &tab{app: b.app, id: b.nextTabID(), url: rawURL, title: rawURL}
 	t.history = []string{t.url}
 	t.histIdx = 0
 	b.mu.Lock()
@@ -434,7 +441,7 @@ func (b *browser) newChromiumTab(rawURL string, activate bool) error {
 	if err != nil {
 		return err
 	}
-	t := &tab{id: b.nextTabID(), targetID: target.ID, url: rawURL, title: rawURL, pending: map[int]chan cdpReply{}}
+	t := &tab{app: b.app, id: b.nextTabID(), targetID: target.ID, url: rawURL, title: rawURL, pending: map[int]chan cdpReply{}}
 	if err := t.connect(target.WebSocketDebuggerURL); err != nil {
 		return err
 	}
@@ -575,6 +582,9 @@ func (b *browser) Navigate(rawURL string) error {
 		b.mu.Lock()
 		b.persistSessionLocked()
 		b.mu.Unlock()
+		if b.app != nil {
+			b.app.recordHistory(rawURL, "")
+		}
 		return nil
 	}
 	if err := t.navigate(rawURL); err != nil {
@@ -593,6 +603,9 @@ func (b *browser) Navigate(rawURL string) error {
 	b.mu.Lock()
 	b.persistSessionLocked()
 	b.mu.Unlock()
+	if b.app != nil {
+		b.app.recordHistory(rawURL, "")
+	}
 	return nil
 }
 
@@ -1119,6 +1132,9 @@ func (t *tab) readLoop() {
 				t.mu.Lock()
 				t.url = ev.Frame.URL
 				t.mu.Unlock()
+				if t.app != nil {
+					t.app.recordHistory(ev.Frame.URL, "")
+				}
 				go t.refreshTitle()
 			}
 		} else if msg.Method == "Page.loadEventFired" {
@@ -1138,9 +1154,14 @@ func (t *tab) refreshTitle() {
 		} `json:"result"`
 	}
 	if json.Unmarshal(res, &out) == nil && strings.TrimSpace(out.Result.Value) != "" {
+		title := strings.TrimSpace(out.Result.Value)
 		t.mu.Lock()
-		t.title = strings.TrimSpace(out.Result.Value)
+		t.title = title
+		u := t.url
 		t.mu.Unlock()
+		if t.app != nil {
+			t.app.recordHistory(u, title)
+		}
 	}
 }
 

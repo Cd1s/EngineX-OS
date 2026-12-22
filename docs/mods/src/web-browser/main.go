@@ -47,6 +47,7 @@ type app struct {
 	dir       string
 	settings  Settings
 	bookmarks []Bookmark
+	history   []HistoryEntry
 	session   Session
 	browser   *browser
 }
@@ -72,6 +73,7 @@ func defaultSettings() Settings {
 
 func (a *app) settingsPath() string  { return filepath.Join(a.dir, "settings.json") }
 func (a *app) bookmarksPath() string { return filepath.Join(a.dir, "bookmarks.json") }
+func (a *app) historyPath() string   { return filepath.Join(a.dir, "history.json") }
 func (a *app) sessionPath() string   { return filepath.Join(a.dir, "session.json") }
 
 func (a *app) load() {
@@ -87,6 +89,12 @@ func (a *app) load() {
 	}
 	if err := readJSON(a.bookmarksPath(), &a.bookmarks); err != nil {
 		a.bookmarks = nil
+	}
+	if err := readJSON(a.historyPath(), &a.history); err != nil {
+		a.history = nil
+	}
+	if len(a.history) > 250 {
+		a.history = a.history[:250]
 	}
 	if err := readJSON(a.sessionPath(), &a.session); err != nil {
 		a.session = Session{}
@@ -269,6 +277,14 @@ func (a *app) action(req *ActionRequest) error {
 		a.mu.Unlock()
 		a.saveSettings()
 		return nil
+	case "clear_history":
+		a.clearHistory()
+		return nil
+	case "remove_history":
+		a.removeHistory(req.URL)
+		return nil
+	case "clear_browsing_data":
+		return a.clearBrowsingData(req)
 	case "set_download_dir":
 		dir, err := validateDownloadDir(req.Path)
 		if err != nil {
@@ -453,6 +469,7 @@ func newServer(a *app) *http.Server {
 		a.handleInput(w, r)
 	})
 	mux.HandleFunc("/paths", a.handlePaths)
+	mux.HandleFunc("/history", a.handleHistory)
 	return &http.Server{
 		Addr: listenAddr(),
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

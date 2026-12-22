@@ -75,6 +75,17 @@ type ActionRequest struct {
 	Muted   bool   `json:"muted,omitempty"`
 	MaxTabs int    `json:"maxTabs,omitempty"`
 	Path    string `json:"path,omitempty"`
+	History bool   `json:"history,omitempty"`
+	Cookies bool   `json:"cookies,omitempty"`
+	Cache   bool   `json:"cache,omitempty"`
+	Session bool   `json:"session,omitempty"`
+	All     bool   `json:"all,omitempty"`
+}
+
+type HistoryEntry struct {
+	Title   string `json:"title"`
+	URL     string `json:"url"`
+	Visited string `json:"visited"`
 }
 
 type InputRequest struct {

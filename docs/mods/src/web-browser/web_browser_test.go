@@ -603,3 +603,91 @@ func TestMovePendingDownloadIntoChosenFolder(t *testing.T) {
 		t.Fatalf("source still present: %v", err)
 	}
 }
+
+func TestHistoryRecordRemoveAndClear(t *testing.T) {
+	dir := t.TempDir()
+	a, err := newApp(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.recordHistory("https://example.com/a", "A")
+	a.recordHistory("https://example.com/a", "A updated")
+	if len(a.history) != 1 || a.history[0].Title != "A updated" {
+		t.Fatalf("dedupe history: %+v", a.history)
+	}
+	a.recordHistory("https://example.com/b", "B")
+	if len(a.history) != 2 || a.history[0].URL != "https://example.com/b" {
+		t.Fatalf("history order: %+v", a.history)
+	}
+	a.removeHistory("https://example.com/a")
+	if len(a.history) != 1 || a.history[0].URL != "https://example.com/b" {
+		t.Fatalf("remove history: %+v", a.history)
+	}
+	a.clearHistory()
+	if len(a.history) != 0 {
+		t.Fatalf("clear history: %+v", a.history)
+	}
+	a2, err := newApp(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a2.history) != 0 {
+		t.Fatalf("history persisted after clear: %+v", a2.history)
+	}
+}
+
+func TestClearBrowsingDataOptions(t *testing.T) {
+	dir := t.TempDir()
+	a, err := newApp(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.recordHistory("https://example.com/a", "A")
+	a.session = Session{Tabs: []StoredTab{{URL: "https://example.com/a"}}}
+	cacheFile := filepath.Join(runtimeProfile(dir), "Default", "Cache", "data_0")
+	cookieFile := filepath.Join(runtimeProfile(dir), "Default", "Cookies")
+	for _, f := range []string{cacheFile, cookieFile} {
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Cache only: cache goes, cookies and history stay.
+	if err := a.clearBrowsingData(&ActionRequest{Cache: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(cacheFile); !os.IsNotExist(err) {
+		t.Fatalf("cache file still present: %v", err)
+	}
+	if _, err := os.Stat(cookieFile); err != nil {
+		t.Fatalf("cookies removed by cache clear: %v", err)
+	}
+	if len(a.history) != 1 {
+		t.Fatalf("history cleared by cache clear: %+v", a.history)
+	}
+	// Cookies+session: profile and session go, history stays.
+	if err := a.clearBrowsingData(&ActionRequest{Cookies: true, Session: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(cookieFile); !os.IsNotExist(err) {
+		t.Fatalf("cookies still present: %v", err)
+	}
+	if len(a.session.Tabs) != 0 {
+		t.Fatalf("session not cleared: %+v", a.session)
+	}
+	if len(a.history) != 1 {
+		t.Fatalf("history cleared by cookie clear: %+v", a.history)
+	}
+	// History only.
+	if err := a.clearBrowsingData(&ActionRequest{History: true}); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.history) != 0 {
+		t.Fatalf("history not cleared: %+v", a.history)
+	}
+	if err := a.clearBrowsingData(&ActionRequest{}); err == nil {
+		t.Fatal("empty clear accepted")
+	}
+}

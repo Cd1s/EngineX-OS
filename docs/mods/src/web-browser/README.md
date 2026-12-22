@@ -109,6 +109,24 @@ PRIME 4 Gen1 there is also no aux-input stage to repurpose — the existing aux 
   fallback; 480p/360p are not forced and depend on the site/codec. CPU3 pinning and the RSS watchdog
   (420/548 MiB) keep a video page from starving the DJ mix or pushing the deck into OOM.
 
+## Browser settings: history and clearing data
+
+Tap **⋮** in the Browser header to open the Chrome-style settings panel:
+
+- **History**: every normal navigation is stored in `history.json` (last 250 entries, newest first).
+  Tap an entry to reopen it, tap **×** to remove it, or use **Clear history only**. Chromium page
+  navigations (links clicked inside pages) are recorded too; `about:blank`/`data:` are ignored.
+- **Clear browsing data**: choose any combination of:
+  - **History** — clears the helper history (and removes `history.json`);
+  - **Cookies & site data** — stops Chromium if running and deletes its profile (cookies, logins,
+    localStorage, IndexedDB, service-worker/site data, cache); history/bookmarks/downloads stay;
+  - **Cache** — removes only Chromium cache directories (Cache, Code Cache, GPUCache, shader cache);
+  - **Tabs / session** — closes open tabs and removes `session.json`.
+  Chromium is always hibernated first, so a clear cannot race the running browser or corrupt its
+  profile; if tabs/session were not cleared and the browser was open, it is started again and the
+  saved tabs are restored.
+- Bookmarks remain managed by the ★ button; the current download folder is shown in the panel.
+
 ## Downloads and path picker
 
 - Chromium downloads are first written to a private staging folder under Mod state

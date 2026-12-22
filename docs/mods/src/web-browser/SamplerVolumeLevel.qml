@@ -30,6 +30,12 @@ Item {
     property string downloadCurrent: ""
     property string downloadParent: ""
     property bool downloadAtRoot: true
+    property bool settingsOpen: false
+    property var historyItems: []
+    property bool clearHistorySel: true
+    property bool clearCookiesSel: false
+    property bool clearCacheSel: true
+    property bool clearSessionSel: false
 
     function request(method, path, body, cb) {
         var xhr = new XMLHttpRequest()
@@ -290,6 +296,46 @@ Item {
         })
     }
 
+    function loadHistory() {
+        request("GET", "/history", null, function(v, err) {
+            if (v) root.historyItems = v.items || []
+            else root.historyItems = []
+        })
+    }
+
+    function openSettings() {
+        root.settingsOpen = true
+        root.downloadsOpen = false
+        root.keyboardVisible = false
+        root.loadHistory()
+        root.pollStatus()
+    }
+
+    function openHistoryItem(url) {
+        root.settingsOpen = false
+        root.navigate(url)
+    }
+
+    function removeHistoryItem(url) {
+        root.sendAction("remove_history", { url: url }, function() { root.loadHistory() })
+    }
+
+    function clearHistoryOnly() {
+        root.sendAction("clear_history", null, function() { root.loadHistory() })
+    }
+
+    function runClearData() {
+        root.sendAction("clear_browsing_data", {
+            history: root.clearHistorySel,
+            cookies: root.clearCookiesSel,
+            cache: root.clearCacheSel,
+            session: root.clearSessionSel
+        }, function(v, err) {
+            if (err) root.errorMessage = err
+            root.loadHistory()
+        })
+    }
+
     Component.onCompleted: pollStatus()
     onVisibleChanged: if (visible) pollStatus()
 
@@ -497,12 +543,14 @@ Item {
         onOpened: {
             keyboardVisible = false
             downloadsOpen = false
+            settingsOpen = false
             pollStatus()
             refreshActive()
         }
         onClosed: {
             keyboardVisible = false
             downloadsOpen = false
+            settingsOpen = false
             if (root.state && root.state.running) sendAction("minimize")
         }
 
@@ -581,6 +629,13 @@ Item {
                         color: bmArea.pressed ? "#22506a" : (root.isBookmarked() ? "#0d5a78" : "#1b2d42")
                         Text { anchors.centerIn: parent; text: root.isBookmarked() ? "★" : "☆"; font.pixelSize: 22; color: "#ffd166" }
                         MouseArea { id: bmArea; anchors.fill: parent; onClicked: root.toggleBookmark() }
+                    }
+
+                    Rectangle {
+                        width: 38; height: 38; anchors.verticalCenter: parent.verticalCenter; radius: 6
+                        color: setArea.pressed ? "#22506a" : "#1b2d42"
+                        Text { anchors.centerIn: parent; text: "⋮"; font.pixelSize: 22; color: "#ffffff" }
+                        MouseArea { id: setArea; anchors.fill: parent; onClicked: root.openSettings() }
                     }
 
                     Rectangle {
@@ -880,6 +935,192 @@ Item {
                     onWheel: function(wheel) {
                         if (wheel.angleDelta.y !== 0) root.sendInput({ kind: "scroll", dy: wheel.angleDelta.y * -0.6 })
                         wheel.accepted = true
+                    }
+                }
+            }
+
+            Rectangle {
+                id: settingsPanel
+                visible: root.settingsOpen
+                z: 31
+                anchors.top: header.bottom
+                anchors.right: parent.right
+                anchors.topMargin: 8
+                anchors.rightMargin: 8
+                width: Math.min(680, parent.width - 16)
+                height: Math.min(600, parent.height - 100)
+                radius: 10
+                color: "#101c2b"
+                border.color: "#24364b"
+                border.width: 1
+
+                Column {
+                    anchors.fill: parent
+                    anchors.margins: 12
+                    spacing: 8
+
+                    Row {
+                        width: parent.width
+                        spacing: 8
+                        Text {
+                            width: parent.width - 80
+                            text: "Browser settings"
+                            color: "#ffffff"
+                            font.pixelSize: 17
+                            font.bold: true
+                        }
+                        Rectangle {
+                            width: 70; height: 30; radius: 6
+                            color: setCloseArea.pressed ? "#22506a" : "#1b2d42"
+                            Text { anchors.centerIn: parent; text: "Close"; color: "#ffffff"; font.pixelSize: 13 }
+                            MouseArea { id: setCloseArea; anchors.fill: parent; onClicked: root.settingsOpen = false }
+                        }
+                    }
+
+                    Text {
+                        width: parent.width
+                        text: "Clear browsing data"
+                        color: "#a9bdd4"
+                        font.pixelSize: 13
+                        font.bold: true
+                    }
+                    Row {
+                        spacing: 10
+                        Rectangle {
+                            width: 120; height: 32; radius: 6
+                            color: root.clearHistorySel ? "#0d5a78" : "#1b2d42"
+                            border.color: root.clearHistorySel ? "#00c3e3" : "#22364a"
+                            Text { anchors.centerIn: parent; text: (root.clearHistorySel ? "✓ " : "") + "History"; color: "#ffffff"; font.pixelSize: 12 }
+                            MouseArea { anchors.fill: parent; onClicked: root.clearHistorySel = !root.clearHistorySel }
+                        }
+                        Rectangle {
+                            width: 160; height: 32; radius: 6
+                            color: root.clearCookiesSel ? "#0d5a78" : "#1b2d42"
+                            border.color: root.clearCookiesSel ? "#00c3e3" : "#22364a"
+                            Text { anchors.centerIn: parent; text: (root.clearCookiesSel ? "✓ " : "") + "Cookies & site data"; color: "#ffffff"; font.pixelSize: 12 }
+                            MouseArea { anchors.fill: parent; onClicked: root.clearCookiesSel = !root.clearCookiesSel }
+                        }
+                        Rectangle {
+                            width: 120; height: 32; radius: 6
+                            color: root.clearCacheSel ? "#0d5a78" : "#1b2d42"
+                            border.color: root.clearCacheSel ? "#00c3e3" : "#22364a"
+                            Text { anchors.centerIn: parent; text: (root.clearCacheSel ? "✓ " : "") + "Cache"; color: "#ffffff"; font.pixelSize: 12 }
+                            MouseArea { anchors.fill: parent; onClicked: root.clearCacheSel = !root.clearCacheSel }
+                        }
+                        Rectangle {
+                            width: 140; height: 32; radius: 6
+                            color: root.clearSessionSel ? "#0d5a78" : "#1b2d42"
+                            border.color: root.clearSessionSel ? "#00c3e3" : "#22364a"
+                            Text { anchors.centerIn: parent; text: (root.clearSessionSel ? "✓ " : "") + "Tabs / session"; color: "#ffffff"; font.pixelSize: 12 }
+                            MouseArea { anchors.fill: parent; onClicked: root.clearSessionSel = !root.clearSessionSel }
+                        }
+                    }
+                    Text {
+                        width: parent.width
+                        wrapMode: Text.Wrap
+                        text: "Cookies & site data clears the Chromium profile (logins, cookies, site storage, cache). Cache alone clears cached files. Tabs/session closes open tabs and removes the saved session."
+                        color: "#8fa6bf"
+                        font.pixelSize: 11
+                    }
+                    Row {
+                        spacing: 8
+                        Rectangle {
+                            width: 150; height: 36; radius: 6
+                            color: clearNowArea.pressed ? "#6b1a26" : "#8a2a35"
+                            Text { anchors.centerIn: parent; text: "Clear selected"; color: "#ffffff"; font.pixelSize: 14; font.bold: true }
+                            MouseArea { id: clearNowArea; anchors.fill: parent; onClicked: root.runClearData() }
+                        }
+                        Rectangle {
+                            width: 130; height: 36; radius: 6
+                            color: clearHistArea.pressed ? "#22506a" : "#1b2d42"
+                            Text { anchors.centerIn: parent; text: "Clear history only"; color: "#ffffff"; font.pixelSize: 13 }
+                            MouseArea { id: clearHistArea; anchors.fill: parent; onClicked: root.clearHistoryOnly() }
+                        }
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "Downloads: " + ((root.state && root.state.downloadDir) ? root.state.downloadDir : "not set")
+                            color: "#a9bdd4"
+                            font.pixelSize: 11
+                            elide: Text.ElideRight
+                            width: 250
+                        }
+                    }
+
+                    Text {
+                        width: parent.width
+                        text: "History (" + root.historyItems.length + ")"
+                        color: "#a9bdd4"
+                        font.pixelSize: 13
+                        font.bold: true
+                    }
+                    Flickable {
+                        width: parent.width
+                        height: parent.height - 240
+                        contentWidth: width
+                        contentHeight: histList.height
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+
+                        Column {
+                            id: histList
+                            width: parent.width
+                            spacing: 4
+                            Text {
+                                visible: root.historyItems.length === 0
+                                text: "No history yet"
+                                color: "#8fa6bf"
+                                font.pixelSize: 13
+                            }
+                            Repeater {
+                                model: root.historyItems
+                                delegate: Rectangle {
+                                    width: histList.width
+                                    height: 46
+                                    radius: 6
+                                    color: histRowArea.pressed ? "#22506a" : "#152536"
+                                    border.color: "#22364a"
+                                    border.width: 1
+                                    Text {
+                                        anchors.left: parent.left
+                                        anchors.leftMargin: 10
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: 46
+                                        anchors.top: parent.top
+                                        anchors.topMargin: 5
+                                        elide: Text.ElideRight
+                                        text: modelData.title || modelData.url
+                                        color: "#ffffff"
+                                        font.pixelSize: 13
+                                    }
+                                    Text {
+                                        anchors.left: parent.left
+                                        anchors.leftMargin: 10
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: 46
+                                        anchors.bottom: parent.bottom
+                                        anchors.bottomMargin: 5
+                                        elide: Text.ElideRight
+                                        text: modelData.url
+                                        color: "#8fa6bf"
+                                        font.pixelSize: 11
+                                    }
+                                    MouseArea {
+                                        id: histRowArea
+                                        anchors.fill: parent
+                                        onClicked: root.openHistoryItem(modelData.url)
+                                    }
+                                    Rectangle {
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: 6
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 30; height: 30; radius: 6
+                                        color: histDelArea.pressed ? "#5a2430" : "#2a1a22"
+                                        Text { anchors.centerIn: parent; text: "×"; color: "#ffb3bd"; font.pixelSize: 18 }
+                                        MouseArea { id: histDelArea; anchors.fill: parent; onClicked: root.removeHistoryItem(modelData.url) }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
