@@ -47,6 +47,8 @@ static void report(const char *path, unsigned frames, unsigned ms,
 #pragma GCC poison mmap munmap poll select sleep usleep nanosleep clock_nanosleep clock_gettime
 #include "dsp_smooth.h"
 #include "master_limiter.h"
+#include "output_eq.h"
+#include "mic_fx.h"
 #include "phono_output.h"
 #include "jog_nudge.h"
 #include "src_mode.h"

@@ -319,6 +319,8 @@ int main(int argc, char **argv) {
     bt_send_orig = fake_sender;
     stream_rate = 44100;
     gain_enabled = lim_enabled = 1;
+    oeq_pairs = 2; /* #511 Output EQ on Main and Booth, every band turned */
+    for (int b = 0; b < SC_OEQ_BANDS; b++) { float g = sc_oeq_db(b == 1 ? -6 : 9); memcpy(&oeq_gain_bits[b], &g, sizeof g); }
     live_tap.on = 1;
     static struct sc_tap4_shm rt_tap4;
     rt_tap4.armed = 1;

@@ -57,6 +57,8 @@
 #endif
 #include "dsp_smooth.h"
 #include "master_limiter.h"
+#include "mic_fx.h"
+#include "output_eq.h"
 #include "phono_output.h"
 #include "dvs_rt.h"
 #include "trackgain.h"
@@ -1936,6 +1938,17 @@ void avcodec_free_context(void **avctx) {
 // #58: the toggle is master_limiter=1 in settings.conf, polled once a second
 // off the audio thread; the limiter itself runs in hook_master_output.
 static int lim_enabled, gain_enabled; // gain_enabled: #64 auto_gain=1
+// #511 Output EQ: EngineX's own three-band tone control of Main (and Booth), output_eq*= in settings.conf. The settings thread stores
+// the gains, hook_master_output runs it before the limiter. Never on a player: it has no Main output, its mixer has the EQ.
+static uint32_t oeq_gain_bits[SC_OEQ_BANDS] = {0x3f800000u, 0x3f800000u, 0x3f800000u}; // 1.0
+static int oeq_pairs, oeq_boost; // output pairs it plays on (0 = off, 1 = Main, 2 = Main and Booth); a band above 0 dB
+static struct sc_oeq master_oeq[2];
+// #493 Mic FX (SC LIVE 2 / 4): mic_fx*= in settings.conf, see mic_fx_process.
+static int mfx_type;
+static uint32_t mfx_amount_bits, mfx_seconds_bits;
+static float *mfx_memory; // both microphones' delay memory, from the settings thread when the effect is first switched on
+static void mic_fx_settings(int type, int amount, float beats);
+static void mic_fx_tempo_poll(void);
 static int bt_out_pair;               // bt_out=: output pair sent to Bluetooth (default 0, the first)
 static unsigned pfx_time_ms;          // #162: zero OFF, otherwise 10..4000
 static const char *four_deck_settings = UI_ROOT "/settings.conf";
@@ -3336,6 +3349,8 @@ static int lim_poll_timeout(int inotify_ok) {
     { /* a load must reach the fader before the DJ presses play */
         int wake = track_gain_wake_ms();
         if (wake && timeout_ms > wake) timeout_ms = wake;
+        /* the Mic FX Echo follows the lead deck's tempo */
+        if (__atomic_load_n(&mfx_type, __ATOMIC_RELAXED) == SC_MFX_ECHO && timeout_ms > 250) timeout_ms = 250;
     }
     return timeout_ms;
 }
@@ -3343,6 +3358,7 @@ static int lim_poll_timeout(int inotify_ok) {
 static void lim_poll_step(int fs_event, int inotify_active) {
     fx_selector_poll_mode(fs_event || !inotify_active);
     cfx_poll();
+    mic_fx_tempo_poll();
     track_gain_poll();
     xrun_publish_once();
     static struct stat previous;
@@ -3374,6 +3390,8 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     int on = 0, gain = 0, led = 100, btout = 0, dprot = 1, style = 0, slot = CFX_SLOT_ALL;
     unsigned overrides = 0;
     int phono_a = SC_PHONO_LINE, phono_b = SC_PHONO_LINE;
+    int eq_on = 0, eq_booth = 0, eq_db[SC_OEQ_BANDS] = {0}, mic_type = SC_MFX_OFF, mic_amount = 50;
+    float mic_beats = 0.5f;
 #if !defined(__aarch64__)
     uint32_t rev_off_tail = SC_REVERB_OFF_STOCK;
     uint32_t j_curve = SC_JOG_CURVE_STOCK, j_max = SC_JOG_MAX_100;
@@ -3388,6 +3406,14 @@ static void lim_poll_step(int fs_event, int inotify_active) {
             if (sc_ms_setting(&timing, line)) continue;
             if (!strncmp(line, "master_limiter=1", 16)) on = 1;
             else if (!strncmp(line, "auto_gain=1", 11)) gain = 1;
+            else if (!strncmp(line, "output_eq=1", 11)) eq_on = 1;
+            else if (!strncmp(line, "output_eq_booth=1", 17)) eq_booth = 1;
+            else if (!strncmp(line, "output_eq_low=", 14)) eq_db[0] = atoi(line + 14);
+            else if (!strncmp(line, "output_eq_mid=", 14)) eq_db[1] = atoi(line + 14);
+            else if (!strncmp(line, "output_eq_high=", 15)) eq_db[2] = atoi(line + 15);
+            else if (!strncmp(line, "mic_fx=", 7)) mic_type = !strncmp(line + 7, "reverb", 6) ? SC_MFX_REVERB : !strncmp(line + 7, "echo", 4) ? SC_MFX_ECHO : SC_MFX_OFF;
+            else if (!strncmp(line, "mic_fx_amount=", 14)) mic_amount = atoi(line + 14);
+            else if (!strncmp(line, "mic_fx_beats=", 13)) mic_beats = (float)atof(line + 13);
             else if (sc_tg_setting_line(line, &track_gain)) { /* parsed in place */ }
             else if (!strncmp(line, "phono_a=", 8)) phono_a = sc_phono_parse_mode(line + 8);
             else if (!strncmp(line, "phono_b=", 8)) phono_b = sc_phono_parse_mode(line + 8);
@@ -3443,6 +3469,21 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     int eff_phono_b = phono_ok ? phono_b : SC_PHONO_LINE;
     __atomic_store_n(&lim_enabled, on, __ATOMIC_RELAXED);
     __atomic_store_n(&gain_enabled, gain, __ATOMIC_RELAXED);
+    {
+        int boost = 0;
+        if (player_bypass || !hf_on(HF_DSP_GUARDS)) eq_on = 0;
+        for (int b = 0; b < SC_OEQ_BANDS; b++) {
+            int d = eq_on ? eq_db[b] : 0;
+            float g = sc_oeq_db(d);
+            uint32_t bits;
+            memcpy(&bits, &g, sizeof bits);
+            if (d > 0) boost = 1;
+            __atomic_store_n(&oeq_gain_bits[b], bits, __ATOMIC_RELAXED);
+        }
+        __atomic_store_n(&oeq_boost, boost, __ATOMIC_RELAXED);
+        __atomic_store_n(&oeq_pairs, eq_on ? 1 + (eq_booth != 0) : 0, __ATOMIC_RELEASE);
+        mic_fx_settings(mic_type, mic_amount, mic_beats);
+    }
     __atomic_store_n(&tg_level, hf_on(HF_TRACK_GAIN) ? track_gain : SC_TG_OFF, __ATOMIC_RELAXED);
     __atomic_store_n(&phono_is_player, player_bypass, __ATOMIC_RELEASE);
     __atomic_store_n(&phono_mode[0], eff_phono_a, __ATOMIC_RELEASE);
@@ -5356,11 +5397,28 @@ static uint32_t hook_master_output(void *host, void *context, int in_channels, c
                                       (unsigned)frames, target, rate);
         }
     }
+    // #511 Output EQ, ahead of the limiter. A pair that is off (or flat) and has settled is not touched. The rate is the measured one:
+    // a first-generation deck renders at half the sound card's.
+    int eq_pairs = __atomic_load_n(&oeq_pairs, __ATOMIC_ACQUIRE);
+    if (out && frames > 0) {
+        const unsigned eq_rate = __atomic_load_n(&cfx_render_rate, __ATOMIC_RELAXED);
+        for (int p = 0; p < 2 && p * 2 < out_channels; p++) {
+            float eq[SC_OEQ_BANDS] = {1.0f, 1.0f, 1.0f};
+            if (p < eq_pairs) for (int b = 0; b < SC_OEQ_BANDS; b++) {
+                uint32_t bits = __atomic_load_n(&oeq_gain_bits[b], __ATOMIC_RELAXED);
+                memcpy(&eq[b], &bits, sizeof bits);
+            }
+            sc_oeq_planar(&master_oeq[p], out[p * 2], p * 2 + 1 < out_channels ? out[p * 2 + 1] : NULL, (unsigned)frames, eq, eq_rate ? eq_rate : rate);
+        }
+    }
+    if (!__atomic_load_n(&oeq_boost, __ATOMIC_RELAXED)) eq_pairs = 0;
     int tg_active = tg_inst && __atomic_load_n(&tg_level, __ATOMIC_RELAXED) != SC_TG_OFF;
     int gain = !tg_active && __atomic_load_n(&gain_enabled, __ATOMIC_RELAXED);
     // Auto-Gain (#64) always runs into the limiter, so a boost never clips.
-    if ((gain || __atomic_load_n(&lim_enabled, __ATOMIC_RELAXED)) && out && frames > 0)
-        for (int ch = 0; ch < out_channels && ch < 16; ch += 2) {
+    // So does a boosted Output EQ band, on the pairs it plays on.
+    int lim_all = gain || __atomic_load_n(&lim_enabled, __ATOMIC_RELAXED);
+    if ((lim_all || eq_pairs) && out && frames > 0)
+        for (int ch = 0; ch < out_channels && ch < (lim_all ? 16 : eq_pairs * 2); ch += 2) {
             float *r = ch + 1 < out_channels ? out[ch + 1] : NULL;
             if (gain) {
                 sc_gain_set_rate(&master_gain[ch / 2], rate);
@@ -6326,6 +6384,87 @@ static void sclive_aux_changed(void *control, void *property, uintptr_t a, uintp
     }
 }
 
+// #493 Mic FX: EngineX's own Reverb and beat Echo (mic_fx.h) on SC LIVE 2 / SC LIVE 4. Mixer::process of this Engine reads every
+// input from MixerBuffers: Mic 1 at +0xb0, Mic 2 at +0xb8 (left and right float *), +0x140 frames. The effect is written into our own
+// buffers and those two pairs point at them for this one call, so Engine's microphone level, EQ, talkover, on/off and routing follow
+// as always, nothing else is touched, and the capture buffers stay as they were. Mic 2 is left alone while its input is switched to
+// AUX. Engine's own licensed Mic FX is neither used nor changed.
+#define MFX_FRAMES 1024
+static float mfx_out[2][2][MFX_FRAMES];
+static int try_patch_bytes(int feature, uintptr_t entry, const void *bytes, size_t size, size_t page);
+static struct sc_mfx mfx[2];
+static size_t mfx_clear[2];
+static void (*micfx_next)(void *, void *);
+
+static void mic_fx_process(void *mixer, void *buffers) {
+    float **io = buffers, *saved[4];
+    const unsigned frames = *(const unsigned *)((const char *)buffers + 0x140);
+    float *mem = __atomic_load_n(&mfx_memory, __ATOMIC_ACQUIRE);
+    struct sc_mfx_params p = {__atomic_load_n(&mfx_type, __ATOMIC_RELAXED), 0.0f, 0.0f};
+    const unsigned rate = __atomic_load_n(&cfx_render_rate, __ATOMIC_RELAXED); // measured; 0 until known: the microphones pass
+    if (!mem || !rate || !frames || frames > MFX_FRAMES) {
+        micfx_next(mixer, buffers);
+        return;
+    }
+    uint32_t bits = __atomic_load_n(&mfx_amount_bits, __ATOMIC_RELAXED);
+    memcpy(&p.amount, &bits, sizeof bits);
+    bits = __atomic_load_n(&mfx_seconds_bits, __ATOMIC_RELAXED);
+    memcpy(&p.seconds, &bits, sizeof bits);
+    for (unsigned i = 0; i < 4; i++) saved[i] = io[0x2c + i];
+    for (unsigned m = 0; m < 2; m++) {
+        if (m && __atomic_load_n(&aux_input_select, __ATOMIC_ACQUIRE) != 0) continue;
+        mfx[m].mem = mem + m * (sc_mfx_bytes() / sizeof(float));
+        if (sc_mfx_block(&mfx[m], &p, saved[m * 2], saved[m * 2 + 1], mfx_out[m][0], mfx_out[m][1], frames, rate, &mfx_clear[m])) {
+            io[0x2c + m * 2] = mfx_out[m][0];
+            io[0x2d + m * 2] = mfx_out[m][1];
+        }
+    }
+    micfx_next(mixer, buffers);
+    for (unsigned i = 0; i < 4; i++) io[0x2c + i] = saved[i];
+}
+
+static int sclive_board(void) {
+    char code[16] = "";
+    return alsa_read_trimmed_line(product_code_path, code, sizeof code) && (!strcmp(code, "JP20") || !strcmp(code, "JP21"));
+}
+
+// The lead deck's tempo for the Echo, written by stream-sync to a RAM file whenever it changes (POST /v1/enginex/mic-fx/tempo).
+static const char *mic_fx_tempo_path = "/run/enginex/mic-fx-bpm";
+static float mic_fx_bpm(void) {
+    char text[32] = "";
+    float bpm = 120.0f;
+    if (alsa_read_trimmed_line(mic_fx_tempo_path, text, sizeof text)) {
+        float v = (float)atof(text);
+        if (v >= 30.0f && v <= 300.0f) bpm = v;
+    }
+    return bpm;
+}
+
+static float mfx_beats = 0.5f; // settings thread only
+static void mic_fx_tempo_poll(void) {
+    if (__atomic_load_n(&mfx_type, __ATOMIC_RELAXED) != SC_MFX_ECHO) return;
+    float seconds = mfx_beats * 60.0f / mic_fx_bpm();
+    uint32_t bits;
+    memcpy(&bits, &seconds, sizeof bits);
+    __atomic_store_n(&mfx_seconds_bits, bits, __ATOMIC_RELAXED);
+}
+
+static void mic_fx_settings(int type, int amount, float beats) {
+    if (!micfx_next) type = SC_MFX_OFF; // not this board, or the mixer site is not the one we know
+    float a = amount < 0 ? 0.0f : amount > 100 ? 1.0f : (float)amount / 100.0f;
+    uint32_t bits;
+    memcpy(&bits, &a, sizeof bits);
+    __atomic_store_n(&mfx_amount_bits, bits, __ATOMIC_RELAXED);
+    mfx_beats = beats >= 0.125f && beats <= 4.0f ? beats : 0.5f;
+    if (type != SC_MFX_OFF && !mfx_memory) {
+        float *mem = calloc(2, sc_mfx_bytes());
+        if (!mem) type = SC_MFX_OFF;
+        else __atomic_store_n(&mfx_memory, mem, __ATOMIC_RELEASE); // kept: the audio thread may read it for good
+    }
+    __atomic_store_n(&mfx_type, type, __ATOMIC_RELAXED);
+    mic_fx_tempo_poll();
+}
+
 AZ04_EXEMPT("hardware N/A: JP21 SC LIVE 4 AUX input only")
 A32_ONLY static void prepare_aux(uintptr_t base, size_t page) {
     aux_ready = 0;
@@ -6354,6 +6493,28 @@ A32_ONLY static void prepare_aux(uintptr_t base, size_t page) {
     aux_control_jump[1] = (uint32_t)(uintptr_t)sclive_aux_changed;
     aux_init_jump[1] = (uint32_t)(uintptr_t)sclive_aux_construct;
     aux_ready = 1;
+}
+
+// After prepare_aux: on SC LIVE 4 the Mic FX sits in front of the AUX routing on the same site, on SC LIVE 2 (and with the AUX
+// input feature switched off) it has the site to itself.
+AZ04_EXEMPT("hardware N/A: SC LIVE 2 / SC LIVE 4 microphones only")
+A32_ONLY static void prepare_mic_fx(uintptr_t base, size_t page) {
+    static const uint32_t stock[2] = {0xe16d42f4, 0xe1cd60f8}; // strd r4,[sp,#-36]!; strd r6,[sp,#8]
+    const uint32_t site = 0xd7334cu;
+    micfx_next = NULL;
+    if (strcmp(build->name, "5.4.0-sclive4") || !sclive_board() || !hf_on(HF_DSP_GUARDS)) return;
+    if (aux_ready) {
+        micfx_next = sclive_aux_process;
+        aux_process_jump[1] = (uint32_t)(uintptr_t)mic_fx_process;
+        return;
+    }
+    if (memcmp((void *)(base + site), stock, sizeof stock)) return;
+    uint32_t process[] = {stock[0], stock[1], 0xe51ff004, (uint32_t)(base + site + 8)};
+    void (*next)(void *, void *) = (void (*)(void *, void *))rx_code(process, sizeof process, page);
+    const uint32_t jump[2] = {0xe51ff004, (uint32_t)(uintptr_t)mic_fx_process};
+    if (!try_patch_bytes(HF_DSP_GUARDS, base + site, jump, sizeof jump, page)) return;
+    micfx_next = next; // the AUX group stays out of this site: aux_ready is 0 here
+    fprintf(stderr, "engine-ui-hook: Mic FX installed on the microphone inputs\n");
 }
 
 // The standalone players (SC5000, SC5000M, SC6000, SC6000M).
@@ -8020,6 +8181,8 @@ __attribute__((constructor)) static void edit_engine(void) {
 #if !defined(__aarch64__)
     AZ04_EXEMPT("hardware N/A: JP21 SC LIVE 4 AUX input only")
     prepare_aux(base, page);
+    AZ04_EXEMPT("hardware N/A: SC LIVE 2 / SC LIVE 4 microphones only")
+    prepare_mic_fx(base, page);
     AZ04_EXEMPT("stock AZ04: getConfig already provides Stems/SweepFX/StemsEQ (and 4-deck on JP24); Limiter/Zoom30 are in edits_az04")
     prepare_config(base, page);
     AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don't run player-only shadow sync either")

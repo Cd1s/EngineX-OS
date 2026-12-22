@@ -1672,6 +1672,56 @@ SERVICES_MAIN = """
 	readonly property bool scPerfBlocksOptional: scPerformanceMode !== "standard"
 	property bool scMasterLimiter: false // #58, applied by engine_ui_hook.c
 	property bool scAutoGain: false // #64, applied by engine_ui_hook.c
+	// #511 Output EQ and #493 Mic FX: EngineX's own effects, applied by engine_ui_hook.c. Where Engine shows its own of the same name
+	// (a licensed feature: getOutputEQ() / micFx is there), ours stay out of the way.
+	property bool scOutputEq: false
+	property bool scOutputEqBooth: false
+	property int scOutputEqLow: 0
+	property int scOutputEqMid: 0
+	property int scOutputEqHigh: 0
+	readonly property bool scHasOutputEq: !scIsPlayerBoard && !scIsAZ04 && scBoard !== "" && !scOff("dsp-guards") && !PlanckGUI.views.getOutputEQ()
+	property string scMicFx: "off" // off | reverb | echo
+	property int scMicFxAmount: 50
+	property string scMicFxBeats: "0.5"
+	readonly property bool scHasMicFx: ["JP20", "JP21"].indexOf(scBoard) >= 0 && !scOff("dsp-guards") && !PlanckGUI.views.micFx
+	function scDb(n) { return (n > 0 ? "+" : "") + n + " dB" }
+	// A dragged slider moves its value at once and saves it when it rests (every save writes settings.conf).
+	property var scSlidePending: ({})
+	function scSlide(key, value) {
+		if (root.scSlideValue(key) === value) return
+		if (key === "outputEqLow") scOutputEqLow = value
+		else if (key === "outputEqMid") scOutputEqMid = value
+		else if (key === "outputEqHigh") scOutputEqHigh = value
+		else if (key === "micFxAmount") scMicFxAmount = value
+		else return
+		scSlidePending[key] = value
+		scSlideSave.restart()
+	}
+	function scSlideValue(key) { return key === "outputEqLow" ? scOutputEqLow : key === "outputEqMid" ? scOutputEqMid : key === "outputEqHigh" ? scOutputEqHigh : key === "micFxAmount" ? scMicFxAmount : undefined }
+	function scSlideFlush() {
+		const query = Object.keys(scSlidePending).map(k => k + "=" + scSlidePending[k]).join("&")
+		scSlidePending = ({})
+		if (query) root.scCall(query)
+	}
+	Timer {
+		id: scSlideSave
+		interval: 300
+		onTriggered: root.scSlideFlush()
+	}
+	// The Mic FX Echo follows the lead deck: its tempo goes to a RAM file the audio hook reads, once it has settled.
+	readonly property var scMicTempoTr: scHasMicFx && scMicFx === "echo" ? root.scTr("/Engine/Master/MasterTempo") : null
+	readonly property real scMicTempo: scMicTempoTr && scMicTempoTr.unnormalized > 0 ? scMicTempoTr.unnormalized : 0
+	onScMicTempoChanged: if (scMicTempo > 0) scMicTempoSend.restart()
+	Timer {
+		id: scMicTempoSend
+		interval: 300
+		onTriggered: {
+			if (!(root.scMicTempo > 0)) return
+			const x = new XMLHttpRequest()
+			x.open("POST", "http://127.0.0.1:8080/v1/enginex/mic-fx/tempo?bpm=" + root.scMicTempo.toFixed(2))
+			x.send()
+		}
+	}
 	property string scTrackGain: "off" // off | 0 | -3 | -6: Track Gain on Load, applied by engine_ui_hook.c (HF_TRACK_GAIN)
 	// All 16 EngineX models with Track Gain on Load (tools/ui-mod/trackgain.h; TestTrackGainBoardsMatchTheHook and test_ui_mod.py keep them equal):
 	// Gen-2 armhf mixers, Gen-1 armhf mixers, Gen-2 AZ04 64-bit mixers, and Gen-1 standalone players.
@@ -7913,6 +7963,14 @@ SERVICES_MAIN = """
 			else if (key === "restoreBpmOnUnsync") scRestoreBpmOnUnsync = on
 			else if (key === "masterLimiter") scMasterLimiter = on
 			else if (key === "autoGain") scAutoGain = on
+			else if (key === "outputEq") scOutputEq = on
+			else if (key === "outputEqBooth") scOutputEqBooth = on
+			else if (key === "outputEqLow") scOutputEqLow = parseInt(val) || 0
+			else if (key === "outputEqMid") scOutputEqMid = parseInt(val) || 0
+			else if (key === "outputEqHigh") scOutputEqHigh = parseInt(val) || 0
+			else if (key === "micFx") scMicFx = ["reverb", "echo"].indexOf(val) >= 0 ? val : "off"
+			else if (key === "micFxAmount") scMicFxAmount = parseInt(val) || 0
+			else if (key === "micFxBeats" && val) scMicFxBeats = val
 			else if (key === "trackGain") scTrackGain = ["off", "0", "-3", "-6"].indexOf(val) >= 0 ? val : "off"
 			else if (key === "phonoA" || key === "phono_a") scPhonoA = scIsPlayerBoard ? (val || "line") : "line"
 			else if (key === "phonoB" || key === "phono_b") scPhonoB = scIsPlayerBoard ? (val || "line") : "line"
@@ -8491,6 +8549,16 @@ SERVICES_MAIN = """
 		scLanStems = root.scLanStemsLine ? root.scLanStemsLine(root.scLanStemsInfo, scLang) : ""
 		scMasterLimiter = !!v.masterLimiter
 		scAutoGain = !!v.autoGain
+		scOutputEq = !!v.outputEq
+		scOutputEqBooth = !!v.outputEqBooth
+		if (!Object.keys(scSlidePending).length) { // not under the DJ's finger
+			scOutputEqLow = v.outputEqLow || 0
+			scOutputEqMid = v.outputEqMid || 0
+			scOutputEqHigh = v.outputEqHigh || 0
+			scMicFxAmount = v.micFxAmount === undefined ? 50 : v.micFxAmount
+		}
+		scMicFx = ["reverb", "echo"].indexOf(String(v.micFx)) >= 0 ? String(v.micFx) : "off"
+		scMicFxBeats = String(v.micFxBeats || "0.5")
 		scTrackGain = ["off", "0", "-3", "-6"].indexOf(String(v.trackGain)) >= 0 ? String(v.trackGain) : "off"
 		scTrackGainLive = v.trackGainLive !== false
 		scTrackGainWatch = !!v.trackGainWatch
@@ -9786,12 +9854,18 @@ SERVICES_MAIN = """
 	// A track list row's state, by Engine's id for the row.
 	// Engine serializes getTrackUrisFromUniversalIds lines as QUrl("<file>?databaseUuid=...&trackId=...&uri=<uri>#<encoded(uri)>").
 	function scStemState(uid) {
-		if (!uid || (typeof root !== "undefined" && root && root.scScope === "tidal" && root.scTidalLoggedIn)) return ""
+		const official = typeof scStemOfficialIds !== "undefined" ? scStemOfficialIds : null // #513: official rows on their way
+		if (!uid || (typeof root !== "undefined" && root && root.scScope === "tidal" && root.scTidalLoggedIn && !(official && official.any))) return ""
 		const rows = scStemRows
 		let any = false
 		for (const k in rows) { any = true; break }
 		if (!any) return ""
 		const total = scStemTotal, done = scStemDone
+		if (official && official.any) {
+			const gid = official[scOfficialUri(uid)]
+			if (gid) return scStemPlace(rows[gid], total, done)
+			if (root.scScope === "tidal" && root.scTidalLoggedIn) return ""
+		}
 		const m = /(?:^|[?&\\r\\n])uri=streaming:\\/\\/TIDAL\\/Track\\/(\\d+)(?:#streaming%3A%2F%2FTIDAL%2FTrack%2F\\1)?(?:$|[\\r\\n])/.exec(Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([uid]) || "")
 		return m ? scStemPlace(rows[m[1]], total, done) : ""
 	}
@@ -9837,12 +9911,49 @@ SERVICES_MAIN = """
 			root.scStemSend()
 		}
 	}
+	// #513: a track of Engine's own streaming services (TIDAL with the DJ's account, Apple Music, SoundCloud, Amazon Music). Engine makes no
+	// Stems of a streamed track and hands out no file, so stream-sync finds the same recording on a service the DJ is signed in to, as for
+	// Spotify, and that file is rendered by the selected Stems target (this deck, a LAN Computer, a Server). Loading the official track then
+	// loads the stemmed copy (scSwapOfficial). The row's own uri is the key; the marks and the queue use the gateway id it gets.
+	property var scStemOfficialIds: ({}) // uri -> gateway id, plus `any` once there is one
+	function scOfficialUri(uid) {
+		const c = Planck.librarianController && Planck.librarianController.collectionController
+		const m = c && c.getTrackUrisFromUniversalIds ? /(?:^|[?&\\r\\n])uri=(streaming:\\/\\/[^#&\\r\\n]*)/i.exec(String(c.getTrackUrisFromUniversalIds([uid]) || "")) : null
+		try { return m ? decodeURIComponent(m[1]) : "" } catch (e) { return m[1] }
+	}
+	// Rows dropped on the Stems list: an official one goes the same way as its swipe; every other row keeps its path.
+	function scStemDropped(info) {
+		const uri = scOfficialUri(info.uniqueID)
+		if (!uri || (/^streaming:\\/\\/tidal\\//i.test(uri) && !(root.scScope === "tidal" && root.scTidalLoggedIn && !root.scTidalSynthetic))) return false
+		return !!root.scStemOfficial(uri, info.trackName, info.artist, info.trackLength)
+	}
+	// Returns true when the tap is taken, "busy" when too many are on their way, false for a row that is no official streaming track.
+	function scStemOfficial(uri, title, artist, length) {
+		try { uri = decodeURIComponent(String(uri || "")) } catch (e) {}
+		if (!/^streaming:\\/\\/(?!dropbox\\/|eaas\\/)[^\\/]+\\/Track\\/./i.test(uri) || !title) return false
+		if (root.scPerfBlocksOptional) { root.scReNotice(root.scPausedText(), false); return true }
+		if (Object.keys(root.scStemPending()).length >= root.scStemMax) { console.warn("EngineX stems step=queue-full"); return "busy" }
+		const x = new XMLHttpRequest()
+		x.open("GET", "http://127.0.0.1:8080/v1/enginex/stems/official?uri=" + encodeURIComponent(uri) + "&title=" + encodeURIComponent(title)
+			+ "&artist=" + encodeURIComponent(artist || "") + "&length=" + encodeURIComponent(length || ""))
+		x.onreadystatechange = function() {
+			if (x.readyState !== 4) return
+			let id = 0
+			try { id = x.status === 200 ? JSON.parse(x.responseText).id : 0 } catch (e) {}
+			console.warn("EngineX stems step=official status=" + x.status + " id=" + id)
+			if (!(id > 0)) { root.scReNotice(root.scT("Download failed"), false); return }
+			root.scStemOfficialIds = Object.assign({}, root.scStemOfficialIds, { any: true, [uri]: String(id) })
+			root.scStemStream("gid:" + id)
+		}
+		x.send()
+		return true
+	}
 	function scStemStream(uid) {
 		const lib = Planck.librarianController.collectionController
-		const m = /(?:^|[?&\\r\\n])uri=streaming:\\/\\/TIDAL\\/Track\\/(\\d+)(?:#streaming%3A%2F%2FTIDAL%2FTrack%2F\\1)?(?:$|[\\r\\n])/.exec(lib.getTrackUrisFromUniversalIds([uid]) || "")
+		const m = /^gid:(\\d+)$/.exec(String(uid)) || /(?:^|[?&\\r\\n])uri=streaming:\\/\\/TIDAL\\/Track\\/(\\d+)(?:#streaming%3A%2F%2FTIDAL%2FTrack%2F\\1)?(?:$|[\\r\\n])/.exec(lib.getTrackUrisFromUniversalIds([uid]) || "")
 		if (!m) return false
 		if (root.scPerfBlocksOptional) { root.scReNotice(root.scPausedText(), false); return true }
-		if (typeof root !== "undefined" && root && root.scScope === "tidal" && root.scTidalLoggedIn) return true
+		if (typeof root !== "undefined" && root && root.scScope === "tidal" && root.scTidalLoggedIn && !/^gid:/.test(String(uid))) return true
 		// The service's track id from the row's uri: every row of one track, in any list, has it (the rows' own ids are per list),
 		// so it is the one key of the row marks, the download and the queue.
 		const gid = m[1]
@@ -10891,6 +11002,7 @@ SERVICES_MAIN = """
 		const real = root.scScope === "tidal" && root.scTidalLoggedIn
 		root.scNoteService(deck, m ? slot : "") // the last track's service must not outlive it
 		if (m && typeof root !== "undefined" && root && root.scStemRows && root.scStemRows[m[1]] === "fail") { if (root.scStemMark) root.scStemMark([m[1]], ""); if (root.scStemFailSweep) root.scStemFailSweep() }
+		if (root.scSwapOfficial && (real || (!m && /^streaming:/i.test(uri)))) root.scSwapOfficial(deck, uri, load)
 		if (!m) {
 			if (uri && root.scFourDeckRole === "") {
 				const np = Planck.getProperty("/Engine/Deck%1/Track/TrackNetworkPath".arg(deck))
@@ -10905,9 +11017,27 @@ SERVICES_MAIN = """
 			const cur = Planck.getProperty("/Engine/Deck%1/Track/TrackUri".arg(deck)) // the deck may have no listener (four-deck roles) while its track changes
 			if (!cur || !cur.translator || cur.translator.string !== uri) return
 			if (!real) root.scNoteService(deck, root.scServiceOf(x) || slot) // 404 (no stemmed copy) names the service too
+			// No row of ours: a track of TIDAL's own offline library, loaded while another service is open (#513).
+			if (!real && x.status === 404 && !root.scServiceOf(x) && root.scSwapOfficial) root.scSwapOfficial(deck, uri, load)
 			if (x.status !== 200 || real || Planck.getProperty("/Engine/Deck%1/PlayState".arg(deck)).translator.state) return
 			const info = JSON.parse(x.responseText)
 			if (info.ready === false) return
+			Planck.getProperty("/Client/Librarian/AddToDatabaseAndLoadToDeck%1".arg(deck)).translator.url = "file://" + encodeURI(info.path).replace(/#/g, "%23").replace(/\\?/g, "%3F")
+		}
+		x.send()
+	}
+	// #513: the stemmed copy of an official streaming track, asked for by the uri Engine loads. Same rules as above: only this load, only once
+	// the Stems are ready, never on a playing deck.
+	function scSwapOfficial(deck, uri, load) {
+		const x = new XMLHttpRequest()
+		x.open("GET", "http://127.0.0.1:8080/v1/enginex/stems/local?uri=" + encodeURIComponent(uri))
+		x.onreadystatechange = function() {
+			if (x.readyState !== 4 || x.status !== 200 || root.scLoadSeq[deck] !== load) return
+			const cur = Planck.getProperty("/Engine/Deck%1/Track/TrackUri".arg(deck))
+			if (!cur || !cur.translator || cur.translator.string !== uri || Planck.getProperty("/Engine/Deck%1/PlayState".arg(deck)).translator.state) return
+			const info = JSON.parse(x.responseText)
+			if (info.ready !== true || !info.path) return
+			console.warn("EngineX stems step=official-swap deck=" + deck)
 			Planck.getProperty("/Client/Librarian/AddToDatabaseAndLoadToDeck%1".arg(deck)).translator.url = "file://" + encodeURI(info.path).replace(/#/g, "%23").replace(/\\?/g, "%3F")
 		}
 		x.send()
@@ -12030,6 +12160,44 @@ def switch_entry(text, flag, key, extra="", call="scCall"):
             f'\t\t\tcheckedExternally: !!root.{flag}\n'
             f'\t\t\tonClicked: root.{call}("{key}=" + (root.{flag} ? 0 : 1))\n\t\t}},\n')
 
+
+def slider_entry(text, prop, key, lo, hi, shown, value_text):
+    """A setting on Engine's own slider row; it plays while it moves and is saved when it rests (scSlide)."""
+    return (f'\n\t\tEntryBase.PrefsSliderEntry {{\n\t\t\ttext: "{text}"\n\t\t\tvisible: {shown}\n'
+            f'\t\t\tfrom: {lo}\n\t\t\tto: {hi}\n\t\t\tstepSize: 1\n\t\t\tsnapMode: 1 // Slider.SnapAlways\n'
+            f'\t\t\tsliderValue: root.{prop}\n\t\t\tsliderValueText: {value_text}\n'
+            f'\t\t\tonSliderMoved: root.scSlide("{key}", Math.round(value))\n\t\t}},\n')
+
+
+# #511: Settings -> Mixer, where Engine shows its own Output Equalizer on the models that have it.
+_EQ_ON = "root.scHasOutputEq && root.scOutputEq"
+OUTPUT_EQ_ENTRIES = (switch_entry("Output EQ", "scOutputEq", "outputEq", "\t\t\tvisible: root.scHasOutputEq\n")
+    + slider_entry("Output EQ Low", "scOutputEqLow", "outputEqLow", -12, 12, _EQ_ON, "root.scDb(root.scOutputEqLow)")
+    + slider_entry("Output EQ Mid", "scOutputEqMid", "outputEqMid", -12, 12, _EQ_ON, "root.scDb(root.scOutputEqMid)")
+    + slider_entry("Output EQ High", "scOutputEqHigh", "outputEqHigh", -12, 12, _EQ_ON, "root.scDb(root.scOutputEqHigh)")
+    # Only the PRIME 4's second output pair is measured to be Booth (bluetoothLayers in pkg/webui/bluetooth.go).
+    + switch_entry("Output EQ on Booth", "scOutputEqBooth", "outputEqBooth", f'\t\t\tvisible: {_EQ_ON} && root.scBoard === "JC11"\n'))
+
+# #493: Settings -> Mic, where Engine shows its own Mic FX on the models that have it.
+MIC_FX_ENTRIES = """
+		EntryBase.ListEntry {
+			text: "Mic FX"
+			visible: root.scHasMicFx
+			readonly property var ids: ["off", "reverb", "echo"]
+			values: ["Off", "Reverb", "Echo"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scMicFx))]
+			onSelected: function(index) { root.scCall("micFx=" + ids[index]) }
+		},
+""" + slider_entry("Mic FX Amount", "scMicFxAmount", "micFxAmount", 0, 100, 'root.scHasMicFx && root.scMicFx !== "off"', 'root.scMicFxAmount + "%"') + """
+		EntryBase.ListEntry {
+			text: "Mic Echo Beats"
+			visible: root.scHasMicFx && root.scMicFx === "echo"
+			readonly property var ids: ["0.25", "0.5", "0.75", "1"]
+			values: ["1/4", "1/2", "3/4", "1"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scMicFxBeats))]
+			onSelected: function(index) { root.scCall("micFxBeats=" + ids[index]) }
+		},
+"""
 
 # SC LIVE 4 on WLAN: how long a StageLinQ app may stay silent before Engine drops it
 # (stagelinq-timeout). The UI hook reads stagelinq_timeout= when Engine starts, so a
@@ -17412,7 +17580,7 @@ def edits(dev: bool):
              f'({az04_official_stems} ? (' + "Config.device.hasStemsProEmbeddedRendering && !isCurrentDeviceNetworkDrive" + ') : ' + "!isCurrentDeviceNetworkDrive" + ')'),
             (
                 "				var trackInfo = info.payload[key]\n				tracks.push(trackInfo.uniqueID)\n			}\n			Planck.librarianController.stemsQueueManager.startRenderTracks(",
-                "				var trackInfo = info.payload[key]\n				if (!root.scStemStream(trackInfo.uniqueID)) tracks.push(trackInfo.uniqueID)\n			}\n			if (tracks.length) Planck.librarianController.stemsQueueManager.startRenderTracks(")],
+                "				var trackInfo = info.payload[key]\n				if (!root.scStemDropped(trackInfo) && !root.scStemStream(trackInfo.uniqueID)) tracks.push(trackInfo.uniqueID)\n			}\n			if (tracks.length) Planck.librarianController.stemsQueueManager.startRenderTracks(")],
         v + "Common/WaveformOverview/WaveformOverview.qml": deck_overview,
         v + "Common/WaveformOverview/WaveformOverviewLibrary.qml": overview,
         # Bindings, not aliases. WaveformOverviewRotatable aliases these two
@@ -17620,9 +17788,14 @@ def edits(dev: bool):
             # #453: the view buttons take two lines where one will not fit the screen (LayoutViewTab).
             ("        Layout.maximumHeight: 80\n", "        Layout.maximumHeight: 160\n"),
         ],
+        prefs + "MicTabContent.qml": [
+            ('import "Entries/Base"\n', 'import "Entries/Base"\nimport "Entries/Base" as EntryBase\n'),
+            ("MicFxSection {},", "MicFxSection {}," + MIC_FX_ENTRIES.rstrip()),
+        ],
         prefs + "MixerTabContent.qml": [
             ('import "Entries"\n',
              'import "Entries"\nimport "Entries/Base" as EntryBase\nimport Planck 1.0\n'),
+            ("OutputEQ {},", "OutputEQ {}," + OUTPUT_EQ_ENTRIES.rstrip()),
             *([("XFaderCutInLeft {},", """EntryBase.SwitchEntry {
             text: "Crossfader Reverse"
             readonly property var reverse: root.scCrossfaderReverse
@@ -18557,6 +18730,17 @@ def edits(dev: bool):
         scs_render = "true" if side == "left" else "false"
         # #224: share the left-action template with Deck 2, including Stems-list exclusion.
         swipe_edits = [
+            # #513: stock offers its Stems action only on a row that is not streamed (5.4.0 DefaultActionGroup: on-deck rendering, not
+            # isStreamingTrack, no Stems yet), but it asks while a streamed row's data is still on its way, when the row does not count as
+            # streamed yet: the button showed and went. Decide from the list and the row's own data, so it never shows there.
+            (f"    property list<SwipeActionInterface> {a}: actionProvider.{a}(row)\n",
+             f"    property list<SwipeActionInterface> {a}: scRowActions(actionProvider.{a}(row))\n"
+             '    function scRowActions(list) {\n'
+             '        const m = row.modelData\n'
+             '        const streamed = (typeof trackList !== "undefined" && trackList && trackList.isStreamingCollection) || !!(m && (m.providerName || m.streamingFlags || /^streaming:\\/\\//i.test(String(m.uri || ""))))\n'
+             '        return streamed ? Array.prototype.filter.call(list, action => !/stem/i.test(String(action.display && action.display.label || ""))) : list\n'
+             '    }\n'),
+            (f"            {a} = actionProvider.{a}(row)\n", f"            {a} = scRowActions(actionProvider.{a}(row))\n"),
             (f"    readonly property list<string> actionLabels: {a}.map(action => action.display.label)\n",
              '    property bool scStemBusy: false\n'
              # #451: a stock streaming row (Engine's own SoundCloud, Apple Music, Amazon Music...: a streamed row that is not a gateway row)
@@ -18591,7 +18775,20 @@ def edits(dev: bool):
              '        if (/^tidal/i.test(provider) || /^streaming:\\/\\/tidal\\//i.test(uri)) return scRealTidalRow()\n'
              '        return !!provider || /^streaming:\\/\\//i.test(uri)\n'
              '    }\n'
-             '    readonly property bool scStem: !(typeof trackList !== "undefined" && trackList && trackList.isStemsList) && !Planck.librarianController.devicesController.isCurrentDeviceNetworkDrive && ((row.isStreamingTrack || row.streamingProviderName || /^streaming:\\/\\//i.test(String(row.modelData && row.modelData.uri || ""))) ? !(typeof root !== "undefined" && root && root.scScope === "tidal" && root.scTidalLoggedIn) && (row.modelData && row.modelData.uri ? /^streaming:\\/\\/TIDAL\\/Track\\/\\d+$/.test(String(row.modelData.uri)) : !!(row.modelData && row.modelData.trackId > 0 && Planck.librarianController && Planck.librarianController.collectionController && Planck.librarianController.collectionController.getTrackUrisFromUniversalIds && /(?:^|[?&\\r\\n])uri=streaming:\\/\\/TIDAL\\/Track\\/(\\d+)(?:#streaming%3A%2F%2FTIDAL%2FTrack%2F\\1)?(?:$|[\\r\\n])/.test(String(Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([row.modelData.trackId]) || "")))) : !(' + az04_official_stems + ') && !!(row.modelData && row.modelData.trackId > 0)) && !leftActions.some(action => /stem/i.test(String(action.display && action.display.label || "")))\n'
+             # #513 (maintainer, 2026-12-22): Stems on official streaming rows too, with every Stems target. A row of one of Engine's own services,
+             # or a real TIDAL row (the settled TIDAL scope, or TIDAL's own Offline Library whatever service is open).
+             '    function scOfficialRow() {\n'
+             '        const m = row.modelData\n'
+             '        if (!(m && m.song) || typeof root === "undefined" || !root || !root.scStemOfficial || root.scUiLoaded === false) return false\n'
+             '        const provider = String(row.streamingProviderName || m.providerName || ""), uri = String(m.uri || "")\n'
+             '        if (/^(dropbox|eaas)/i.test(provider) || /^streaming:\\/\\/(dropbox|eaas)\\//i.test(uri)) return false\n' # the DJ's own files, no catalogue
+             '        if (/^tidal/i.test(provider) || /^streaming:\\/\\/tidal\\//i.test(uri))\n'
+             '            return typeof CollectionCategoryOfflineLibrary !== "undefined" && typeof trackList !== "undefined" && !!trackList && trackList.currentCollectionCategory === CollectionCategoryOfflineLibrary || scRealTidalRow()\n'
+             '        return !!provider || /^streaming:\\/\\//i.test(uri)\n'
+             '    }\n'
+             # Engine's own TIDAL Offline Library: its rows are real TIDAL tracks whatever EngineX service was open last, and there is no
+             # audio file to render from (#332, #513). The EngineX offline list is a view of its own.
+             '    readonly property bool scStem: !(typeof trackList !== "undefined" && trackList && trackList.isStemsList) && !Planck.librarianController.devicesController.isCurrentDeviceNetworkDrive && ((row.isStreamingTrack || row.streamingProviderName || /^streaming:\\/\\//i.test(String(row.modelData && row.modelData.uri || ""))) ? typeof scOfficialRow === "function" && scOfficialRow() || !(typeof CollectionCategoryOfflineLibrary !== "undefined" && typeof trackList !== "undefined" && trackList && trackList.currentCollectionCategory === CollectionCategoryOfflineLibrary) && !(typeof root !== "undefined" && root && (root.scUiLoaded === false || root.scScope === "tidal" && root.scTidalLoggedIn)) && (row.modelData && row.modelData.uri ? /^streaming:\\/\\/TIDAL\\/Track\\/\\d+$/.test(String(row.modelData.uri)) : !!(row.modelData && row.modelData.trackId > 0 && Planck.librarianController && Planck.librarianController.collectionController && Planck.librarianController.collectionController.getTrackUrisFromUniversalIds && /(?:^|[?&\\r\\n])uri=streaming:\\/\\/TIDAL\\/Track\\/(\\d+)(?:#streaming%3A%2F%2FTIDAL%2FTrack%2F\\1)?(?:$|[\\r\\n])/.test(String(Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([row.modelData.trackId]) || "")))) : !(' + az04_official_stems + ') && !!(row.modelData && row.modelData.trackId > 0)) && !leftActions.some(action => /stem/i.test(String(action.display && action.display.label || "")))\n'
              # The Stems list (Engine's own list of tracks that have Stems) has no "Stems" action; its stemmed local rows get one of
              # ours instead: left Analyze Again, right Delete Stems. Both ask first (scReRoute -> scReAsk) and then use Engine's own removal.
              '    readonly property bool scStemsRow: typeof trackList !== "undefined" && trackList && trackList.isStemsList && !Planck.librarianController.devicesController.isCurrentDeviceNetworkDrive && !!(row.modelData && row.modelData.trackId > 0 && row.modelData.stems === 3) && !row.isStreamingTrack && !row.streamingProviderName && !/^streaming:\\/\\//i.test(String(row.modelData && row.modelData.uri || "")) && leftActions.every(action => !/stem/i.test(String(action.display && action.display.label || "")))\n'
@@ -18614,7 +18811,9 @@ def edits(dev: bool):
              # question or render start below runs for it.
              "            const scStemsAction = scStemsRow && actionIndex >= leftActions.length\n"
              f"            if (scStemsAction && root.scReRoute) root.scReRoute(row, false, {scs_render})\n"
-             "            const scStemmed = scStemsAction ? true : root.scStemStream(row.modelData.trackId)\n"
+             "            const scOfficial = !scStemsAction && typeof scOfficialRow === \"function\" && scOfficialRow()\n"
+             "            const scStemmed = scStemsAction ? true : scOfficial ? root.scStemOfficial(scRowStreamUri(), row.modelData.song, row.modelData.artist, row.modelData.length) : root.scStemStream(row.modelData.trackId)\n"
+             "            if (scOfficial && !scStemmed) root.scReNotice(root.scT(\"Download failed\"), false)\n"
              "            const scReAsked = !scStemmed && !!root.scReRoute && !!root.scReRoute(row, false)\n"
              "            scStemBusy = scStemmed === \"busy\"\n"
              # Stock read the message before the trigger, when the answer was not known yet.

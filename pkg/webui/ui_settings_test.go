@@ -940,7 +940,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			caps: uiCapabilities{
 				TrackGain: true,
 				Mixer:     true, FourDeck: true, AutoLoopKnob: true, BeatJumpPads: false,
-				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: false, Gen2: false, RemoteStems: true, JogWheel: true, SDHighSpeed: true, DVS: true,
+				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: false, Gen2: false, RemoteStems: true, JogWheel: true, SDHighSpeed: true, DVS: true, OutputEQ: true, OutputEQBooth: true,
 			},
 		},
 		{
@@ -951,7 +951,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			caps: uiCapabilities{
 				TrackGain: true,
 				Mixer:     true, FourDeck: false, AutoLoopKnob: true, BeatJumpPads: false,
-				TrackSkipKeys: false, StemsEq: true, LineInAux: false, Gen2: false, RemoteStems: true, JogWheel: true, SDHighSpeed: true, DVS: true,
+				TrackSkipKeys: false, StemsEq: true, LineInAux: false, Gen2: false, RemoteStems: true, JogWheel: true, SDHighSpeed: true, DVS: true, OutputEQ: true,
 			},
 		},
 		{
@@ -962,7 +962,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			caps: uiCapabilities{
 				TrackGain: true,
 				Mixer:     true, FourDeck: false, AutoLoopKnob: false, BeatJumpPads: true,
-				TrackSkipKeys: false, StemsEq: true, LineInAux: false, Gen2: false, RemoteStems: true, JogWheel: true, SDHighSpeed: true, DVS: true,
+				TrackSkipKeys: false, StemsEq: true, LineInAux: false, Gen2: false, RemoteStems: true, JogWheel: true, SDHighSpeed: true, DVS: true, OutputEQ: true,
 			},
 		},
 		{
@@ -973,7 +973,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			caps: uiCapabilities{
 				TrackGain: true,
 				Mixer:     true, FourDeck: true, AutoLoopKnob: true, BeatJumpPads: false,
-				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: true, StagelinqTimeout: true, Gen2: true, RemoteStems: true, JogWheel: true, SDHighSpeed: true, DVS: true,
+				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: true, StagelinqTimeout: true, Gen2: true, RemoteStems: true, JogWheel: true, SDHighSpeed: true, DVS: true, OutputEQ: true, MicFX: true,
 			},
 		},
 		{

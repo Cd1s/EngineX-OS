@@ -140,6 +140,11 @@ On Air Mode	On Air 模式	On Air 模式	Modo On Air
 Open	打开	開啟	Abrir
 Other	其他	其他	Otros
 Output Equalizer	输出均衡器	輸出等化器	Ecualizador de salida
+Output EQ	输出 EQ	輸出 EQ	EQ de salida
+Output EQ Low	输出 EQ 低频	輸出 EQ 低頻	EQ de salida: graves
+Output EQ Mid	输出 EQ 中频	輸出 EQ 中頻	EQ de salida: medios
+Output EQ High	输出 EQ 高频	輸出 EQ 高頻	EQ de salida: agudos
+Output EQ on Booth	输出 EQ 用于监听音箱	輸出 EQ 用於監聽喇叭	EQ de salida en Cabina
 Pad Lock	打击垫锁定	打擊墊鎖定	Bloqueo de pads
 Pairing Failed	配对失败	配對失敗	Error de emparejamiento
 Password	密码	密碼	Contraseña
@@ -625,6 +630,7 @@ EQ	均衡器 (EQ)	等化器 (EQ)	EQ
 Mic Effects	麦克风效果组	麥克風效果組	Efectos de micrófono
 Mic FX	麦克风效果	麥克風效果	FX de micrófono
 Mic FX Amount	麦克风效果量	麥克風效果量	Cantidad de FX de micrófono
+Mic Echo Beats	麦克风回声拍数	麥克風回聲拍數	Beats del eco de micrófono
 Mic FX Select	麦克风效果选择	麥克風效果選擇	Selección de FX de micrófono
 Echo Feedback	Echo 反馈	Echo 回授	Realimentación del eco
 Echo Speed	Echo 速度	Echo 速度	Velocidad del eco

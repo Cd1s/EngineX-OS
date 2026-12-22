@@ -1166,6 +1166,7 @@ class OnOffSwitchCompatibilityTest(unittest.TestCase):
         expected = {
             "scBroadcastOn": "broadcast", "scAutoTracklist": "autoTracklist", "scInstantStems": "instantStems", "scSoundSwitchQuickAccess": "soundSwitchQuickAccess", "scProlinkShare": "prolinkShare",
             "scMasterLimiter": "masterLimiter",
+            "scOutputEq": "outputEq", "scOutputEqBooth": "outputEqBooth",  # #511
             "scAutoGain": "autoGain", "scUpfaderEcho": "upfaderEcho",
             "scFxOffOnLoad": "fxOffOnLoad",
             "scStemsEqMode": "stemsEqMode", "scEqModeBadges": "eqModeBadges", "scHotCueParameterStems": "hotCueParameterStems", "scBeatJumpPads": "beatJumpPads",

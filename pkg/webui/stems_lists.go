@@ -499,8 +499,20 @@ func (g *tidalGateway) stemsNotice(t providers.Track) providers.Track {
 // The spelling is the one Go puts on the wire, so the UI reads it back the same whatever its HTTP client does with case.
 const providerHeader = "X-Enginex-Provider"
 
-// stemsLocal answers whether a streamed row has a stemmed local copy.
+// stemsLocal answers whether a streamed row has a stemmed local copy: a gateway row by id, a track of Engine's own services by uri (#513).
 func (g *tidalGateway) stemsLocal(w http.ResponseWriter, r *http.Request) {
+	if uri := r.URL.Query().Get("uri"); uri != "" {
+		p := ""
+		if id, ok := officialTrackID(uri); ok && g.s.jobs != nil {
+			p = g.s.stemmedPath(providers.Track{Provider: officialProvider, ID: id})
+		}
+		if p == "" {
+			http.NotFound(w, r)
+			return
+		}
+		respond(w, map[string]any{"path": p, "ready": stemsReady(r.Context(), p)})
+		return
+	}
 	if _, ref, ok := g.lookup(w, r.URL.Query().Get("id")); ok {
 		w.Header().Set(providerHeader, gatewayProvider(ref.track.Provider))
 		if g.pause != nil {

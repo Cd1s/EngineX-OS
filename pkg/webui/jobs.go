@@ -237,7 +237,7 @@ func (j *Jobs) FileAt(t providers.Track, gen uint64) string {
 			if id, err := strconv.ParseUint(t.ID, 10, 64); err == nil && id > 0 {
 				name = t.ID
 			}
-		case "spotify", "beatport", "netease", "applemusic":
+		case "spotify", "beatport", "netease", "applemusic", officialProvider:
 			name = t.Provider + "-" + t.ID
 		}
 		if name == "" || t.ID == "" || filepath.Base(name) != name || strings.ContainsAny(name, `/\\`) {
@@ -283,7 +283,7 @@ func (j *Jobs) reusable(t providers.Track, path string) bool {
 	switch t.Provider {
 	case "spotify":
 		return strings.HasPrefix(base, "spotify-")
-	case "beatport", "soundcloud", "applemusic":
+	case "beatport", "soundcloud", "applemusic", officialProvider:
 		return strings.HasPrefix(base, t.Provider+"-")
 	case "netease":
 		j.mu.Lock()
@@ -952,6 +952,9 @@ func (j *Jobs) acquire(ctx context.Context, session string, t providers.Track, g
 	case "spotify":
 		dl, err := j.acquireSpotify(ctx, session, t, guest, progress)
 		return t, dl, err
+	case officialProvider:
+		dl, err := j.acquireOfficial(ctx, session, t, guest, progress)
+		return t, dl, err
 	case "applemusic":
 		dl, err := j.fromAppleMusic(ctx, t)
 		return t, dl, err
@@ -1191,7 +1194,7 @@ func (j *Jobs) matchAudioSource(ctx context.Context, session string, t providers
 		if netease != nil {
 			if n := netease(session, guest); n != nil {
 				matched := t
-				if t.Provider == "spotify" {
+				if t.Provider == "spotify" || t.Provider == officialProvider {
 					var err error
 					matched, err = spotifySearchRecording(ctx, n.Search, t)
 					if err != nil {
@@ -1210,7 +1213,7 @@ func (j *Jobs) matchAudioSource(ctx context.Context, session string, t providers
 			if b := beatport(); b != nil {
 				var matched providers.Track
 				var err error
-				if t.Provider == "spotify" {
+				if t.Provider == "spotify" || t.Provider == officialProvider {
 					matched, err = spotifySearchRecording(ctx, b.Search, t)
 				} else {
 					var found []providers.Track
@@ -1248,7 +1251,7 @@ func (j *Jobs) matchAudioSource(ctx context.Context, session string, t providers
 			if sc := soundcloud(); sc != nil && (sc.UserID != 0 || sc.Username != "" || sc.Token != "" || sc.Auth != nil && sc.Auth.HasUser()) {
 				var matched providers.Track
 				var err error
-				if t.Provider == "spotify" {
+				if t.Provider == "spotify" || t.Provider == officialProvider {
 					matched, err = spotifySearchRecording(ctx, sc.Search, t)
 				} else {
 					var found []providers.Track

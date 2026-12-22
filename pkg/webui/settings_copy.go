@@ -13,7 +13,7 @@ import (
 )
 
 var copyUIBools = []string{
-	"engineLighting", "soundSwitchQuickAccess", "autoAnalyze", "masterLimiter", "autoGain", "aiBeatgrid",
+	"engineLighting", "soundSwitchQuickAccess", "autoAnalyze", "masterLimiter", "autoGain", "aiBeatgrid", "outputEq", "outputEqBooth",
 	"fourDeckWaveform", "pairedView", "prolinkWaveform", "upfaderEcho",
 	"browserDualColumn", "tracklistWaveform", "tapWaveformToPreview", "cueCountdown", "swapLoopOrder",
 	"stemsEqMode", "eqModeBadges", "hotCueParameterStems", "beatJumpPads", "fineTempoMode", "sdHighSpeed", "rollHideTriplets",
@@ -30,7 +30,7 @@ var copyUIEnums = map[string][]string{
 	"jogNudgeCurve": uiJogNudgeCurves, "jogNudgeMax": uiJogNudgeMaxes, "srcMode": uiSrcModes,
 	"pioneerFxFilter": uiPioneerFxOverrides, "pioneerFxEcho": uiPioneerFxOverrides, "pioneerFxWash": uiPioneerFxOverrides,
 	"pioneerFxNoise": uiPioneerFxOverrides, "pioneerFxReverb": uiPioneerFxOverrides,
-	"deckBarAction": uiDeckBarActions, "trackGain": uiTrackGains,
+	"deckBarAction": uiDeckBarActions, "trackGain": uiTrackGains, "micFx": uiMicFXTypes, "micFxBeats": uiMicFXBeats,
 }
 
 // copyUILists are the fixed-length string lists: exactly count entries, each one of choices.
@@ -48,6 +48,10 @@ var copyUINumbers = map[string]func(float64) bool{
 	"syncGuardPct":   func(n float64) bool { return n == float64(int(n)) && slices.Contains(uiSyncGuardPcts, int(n)) },
 	"ledBrightness":  func(n float64) bool { return n == float64(int(n)) && n >= 20 && n <= 100 },
 	"uiScale":        func(n float64) bool { return n == float64(int(n)) && slices.Contains(uiUIScales, int(n)) },
+	"outputEqLow":    func(n float64) bool { return n == float64(int(n)) && validOutputEQ(int(n)) },
+	"outputEqMid":    func(n float64) bool { return n == float64(int(n)) && validOutputEQ(int(n)) },
+	"outputEqHigh":   func(n float64) bool { return n == float64(int(n)) && validOutputEQ(int(n)) },
+	"micFxAmount":    func(n float64) bool { return n == float64(int(n)) && n >= 0 && n <= 100 },
 	"fxTimeMs":       func(n float64) bool { return n == float64(int(n)) && n >= 10 && n <= 4000 },
 	"fineTempoRange": func(n float64) bool { return n == float64(int(n)) && slices.Contains(uiFineTempoRanges, int(n)) },
 }
@@ -106,6 +110,12 @@ func copyUISupported(key, board string) bool {
 		return c.FourDeck
 	case "sdHighSpeed":
 		return c.SDHighSpeed
+	case "outputEq", "outputEqLow", "outputEqMid", "outputEqHigh":
+		return c.OutputEQ
+	case "outputEqBooth":
+		return c.OutputEQBooth
+	case "micFx", "micFxAmount", "micFxBeats":
+		return c.MicFX
 	case "trackGain":
 		if board == "" {
 			return deviceCapabilities(deviceCompatible()).TrackGain

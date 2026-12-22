@@ -98,6 +98,11 @@ type uiCapabilities struct {
 	TrackGain  bool `json:"trackGain"`
 	APFSShadow bool `json:"apfsShadow"`
 	DVS        bool `json:"dvs"`
+	// OutputEQ: EngineX's own Output EQ (#511) on a mixer's Main output; the 64-bit models have Engine's. OutputEQBooth: the models
+	// whose second output pair is measured to be Booth (bluetoothLayers). MicFX: EngineX's own Mic FX (#493), SC LIVE 2 / SC LIVE 4.
+	OutputEQ      bool `json:"outputEq"`
+	OutputEQBooth bool `json:"outputEqBooth"`
+	MicFX         bool `json:"micFx"`
 }
 
 func boardCapabilities(board string) uiCapabilities {
@@ -114,6 +119,7 @@ func boardCapabilities(board string) uiCapabilities {
 			SDHighSpeed:      true,
 			TrackGain:        true,
 			DVS:              true,
+			OutputEQ:         true,
 		}
 	}
 	isPlayer := playerBoards[board]
@@ -136,6 +142,9 @@ func boardCapabilities(board string) uiCapabilities {
 		TrackGain:        trackGainBoardOn(board),
 		APFSShadow:       isAZ04,
 		DVS:              !isPlayer,
+		OutputEQ:         !isPlayer && !isAZ04,
+		OutputEQBooth:    slices.Index(bluetoothLayers(board), "Booth") == 1,
+		MicFX:            board == "SCLIVE4" || board == "SCLIVE2",
 	}
 }
 
@@ -488,6 +497,18 @@ type uiSettings struct {
 	// AutoGain raises quiet material toward 0 dBFS (at most +9 dB) ahead of the
 	// limiter, which then always runs (#64). Off by default.
 	AutoGain bool `json:"autoGain"`
+	// Output EQ (#511): EngineX's own Low / Mid / High tone control of the Main output, in dB, and of Booth with OutputEQBooth
+	// (output_eq*=, engine_ui_hook.c). Off by default.
+	OutputEQ      bool `json:"outputEq"`
+	OutputEQBooth bool `json:"outputEqBooth"`
+	OutputEQLow   int  `json:"outputEqLow"`
+	OutputEQMid   int  `json:"outputEqMid"`
+	OutputEQHigh  int  `json:"outputEqHigh"`
+	// Mic FX (#493): EngineX's own reverb or beat echo on the microphone, amount in percent, echo time in beats of the lead deck
+	// (mic_fx*=, engine_ui_hook.c). Off by default.
+	MicFX       string `json:"micFx"`
+	MicFXAmount int    `json:"micFxAmount"`
+	MicFXBeats  string `json:"micFxBeats"`
 	// AIBeatgrid analyses tracks EngineX imports (downloads, streams, Wi-Fi Drop) with BeatGridX
 	// (pkg/beatgrid): O(1)-RAM NEON streaming DiagSSM + Solver v1.3 + AudioTimeline offset alignment
 	// across all formats and multi-hour sets. Never hijacks direct USB/SD OfflineAnalyzer loads and
@@ -782,6 +803,7 @@ func (s *Server) loadUI() uiSettings {
 		AIBeatgrid: false, TracklistWaveform: true, TapWaveformToPreview: false, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, LoudnessOnDrive: true, PauseHiddenWaveforms: uiPauseHiddenWaveformsDefault, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxEngine: "new", ColorFxSlot: "all", UIScale: 100,
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, ReverbOffTail: "off", JogNudgeCurve: "stock", JogNudgeMax: "100", SrcMode: "sinc", PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
+		MicFX: "off", MicFXAmount: 50, MicFXBeats: "0.5",
 		TrackGain: uiTrackGainDefault, DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults), ReadOnlyMedia: uiReadOnlyMediaDefault, ProfileLoadMode: uiProfileLoadDefault,
 		DVSDeck1: uiDVSDefault, DVSDeck2: uiDVSDefault, DVSDeck3: uiDVSDefault, DVSDeck4: uiDVSDefault,
 		PioneerFxFilter: "off", PioneerFxNoise: "off", PioneerFxEcho: "off", PioneerFxWash: "off", PioneerFxReverb: "off",
@@ -866,6 +888,26 @@ func (s *Server) loadUI() uiSettings {
 			v.MasterLimiter = val == "1"
 		case "auto_gain":
 			v.AutoGain = val == "1"
+		case "output_eq":
+			v.OutputEQ = val == "1"
+		case "output_eq_booth":
+			v.OutputEQBooth = val == "1"
+		case "output_eq_low", "output_eq_mid", "output_eq_high":
+			if n, err := strconv.Atoi(val); err == nil && validOutputEQ(n) {
+				*v.outputEQBand(key) = n
+			}
+		case "mic_fx":
+			if slices.Contains(uiMicFXTypes, val) {
+				v.MicFX = val
+			}
+		case "mic_fx_amount":
+			if n, err := strconv.Atoi(val); err == nil && n >= 0 && n <= 100 {
+				v.MicFXAmount = n
+			}
+		case "mic_fx_beats":
+			if slices.Contains(uiMicFXBeats, val) {
+				v.MicFXBeats = val
+			}
 		case "analysis_engine":
 			// The only line that selects the analyzer, as in the hook and the deck. The old ai_beatgrid switch of
 			// 5.4.0.2 is ignored (#10): a file that carries only ai_beatgrid=1 means Engine everywhere, the
@@ -1346,6 +1388,7 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	if v.AutoGain {
 		text += "auto_gain=1\n"
 	}
+	text += v.soundText()
 	if !v.AIBeatgrid {
 		// Read only by 5.4.0.2 and older, which turn AI Beatgrid on only for ai_beatgrid=1; this build ignores
 		// the line. No ai_beatgrid=1 is written for BeatGridX either, so a downgrade never switches it on (#10).
@@ -2922,6 +2965,11 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.AutoGain = on == "1"
+	}
+	if err := v.updateSound(q); err != nil {
+		s.uiMu.Unlock()
+		s.failUI(w, 400, err)
+		return
 	}
 	if q.Has("aiBeatgrid") {
 		on := q.Get("aiBeatgrid")
