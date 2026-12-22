@@ -28,6 +28,31 @@ const (
 	viewportHeight = 640
 )
 
+// Injected before every page load: on YouTube request 480p ("medium") and
+// keep re-applying it when the player changes quality. Other sites have no
+// portable quality API; autoplay is disabled separately so video never starts
+// on its own.
+const pageGuardScript = `(() => {
+  try {
+    const host = (location.hostname || "").toLowerCase();
+    if (host.indexOf("youtube.com") < 0 && host.indexOf("youtu.be") < 0) return;
+    const cap = () => {
+      try {
+        const p = document.getElementById("movie_player");
+        if (p && typeof p.setPlaybackQualityRange === "function") p.setPlaybackQualityRange("medium", "medium");
+        if (p && typeof p.setPlaybackQuality === "function") p.setPlaybackQuality("medium");
+        const v = document.querySelector("video");
+        if (v && typeof v.setPlaybackQuality === "function") v.setPlaybackQuality("medium");
+      } catch (e) {}
+    };
+    cap();
+    const iv = setInterval(cap, 2500);
+    setTimeout(() => clearInterval(iv), 120000);
+    document.addEventListener("yt-navigate-finish", cap);
+    window.addEventListener("load", cap);
+  } catch (e) {}
+})();`
+
 type tab struct {
 	id         string
 	mu         sync.RWMutex
@@ -767,7 +792,7 @@ func (b *browser) launchChromium() error {
 		"--hide-scrollbars", "--mute-audio", "--no-first-run", "--no-default-browser-check",
 		"--disable-background-networking", "--disable-component-update", "--disable-sync",
 		"--disable-extensions", "--disable-default-apps", "--disable-popup-blocking",
-		"--autoplay-policy=no-user-gesture-required",
+		"--autoplay-policy=document-user-activation-required",
 		"--renderer-process-limit=1", "--js-flags=--max-old-space-size=320",
 	}
 	cmd := exec.Command(bin, args...)
@@ -914,6 +939,8 @@ func (t *tab) enablePage() error {
 		return err
 	}
 	_, _ = t.call("Runtime.enable", nil)
+	_, _ = t.call("Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": pageGuardScript})
+	_, _ = t.call("Runtime.evaluate", map[string]any{"expression": pageGuardScript})
 	return nil
 }
 

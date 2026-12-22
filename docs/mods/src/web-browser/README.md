@@ -88,6 +88,19 @@ plus an ALSA routing change under `/etc` (not writable by the unprivileged helpe
 PRIME 4 Gen1 there is also no aux-input stage to repurpose — the existing aux hook (`HF_AUX_INPUT` in
 `engine_ui_hook.c`) is SC LIVE 4 only.
 
+## Video / YouTube
+
+- **Reader mode cannot play video** (it renders a readable HTML subset only).
+- Chromium mode disables autoplay (`--autoplay-policy=document-user-activation-required`) so a
+  video never starts by itself, and injects a best-effort guard that asks YouTube to stay at
+  **480p (`medium`)**. Other portals have no portable quality API; the guard cannot force their
+  resolution.
+- Realistically, **480p video is not a good experience on PRIME 4 Gen1**: the offscreen headless
+  shell decodes in software (no hardware video path), frames are streamed as JPEG at a low refresh
+  rate, audio is muted, and the RK3288 is 32-bit with 2 GB shared with Engine. Use video only
+  occasionally; for reliable video watching use a phone/computer. The CPU3 pinning and memory
+  watchdog (420/548 MiB) keep a video page from starving the DJ mix or pushing the deck into OOM.
+
 ## Install
 
 Web Console → **Mod Hub** → upload `web-browser-1.0.0.tar.gz` → enable → open **Control Center →

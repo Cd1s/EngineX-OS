@@ -512,3 +512,9 @@ func TestChromiumMemoryLimits(t *testing.T) {
 		t.Fatalf("limits soft=%d hard=%d", chromiumSoftRSS, chromiumHardRSS)
 	}
 }
+
+func TestPageGuardRequestsYouTube480p(t *testing.T) {
+	if !strings.Contains(pageGuardScript, "youtube.com") || !strings.Contains(pageGuardScript, `"medium"`) {
+		t.Fatalf("page guard missing YouTube 480p cap: %s", pageGuardScript)
+	}
+}
