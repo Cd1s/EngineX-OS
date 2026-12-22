@@ -67,7 +67,7 @@ func runtimeInstalled(dir string) (bool, string) {
 	if m.Packages < len(runtimePackages) {
 		return false, ""
 	}
-	if _, err := os.Stat(m.ChromiumBinary); err != nil {
+	if _, err := findChromiumBinary(runtimeRoot(dir)); err != nil {
 		return false, ""
 	}
 	return true, m.Version

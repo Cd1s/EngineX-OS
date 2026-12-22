@@ -1067,7 +1067,10 @@ func (b *browser) launchChromium() error {
 		cmd.Stdout = logFile
 		cmd.Stderr = logFile
 	}
-	cmd.Dir = profile
+	// Work from /tmp: chdir into the profile is unnecessary (Chromium gets an
+	// absolute --user-data-dir) and a profile chdir failure as uid 65534 would
+	// surface as the misleading "fork/exec <binary>: permission denied".
+	cmd.Dir = "/tmp"
 	cacheDir := filepath.Join(b.app.dir, "cache", "chromium")
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
 		if logFile != nil {
@@ -1102,15 +1105,27 @@ func (b *browser) launchChromium() error {
 			})
 		}
 		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
+		if err := preflightChildExec("/tmp"); err != nil {
+			if logFile != nil {
+				logFile.Close()
+			}
+			return fmt.Errorf("NetGlide child setup failed: %v (%s)", err, runtimeExecDiag(bin, profile))
+		}
+	}
+	if err := checkRuntimeExecutable(bin); err != nil {
+		if logFile != nil {
+			logFile.Close()
+		}
+		return fmt.Errorf("NetGlide failed to start: %v (%s)", err, runtimeExecDiag(bin, profile))
 	}
 	if err := cmd.Start(); err != nil {
 		if logFile != nil {
 			logFile.Close()
 		}
 		if tail := logTail(logPath, 700); tail != "" {
-			return fmt.Errorf("NetGlide failed to start: %v: %s", err, tail)
+			return fmt.Errorf("NetGlide failed to start: %v: %s (%s)", err, tail, runtimeExecDiag(bin, profile))
 		}
-		return fmt.Errorf("NetGlide failed to start: %w", err)
+		return fmt.Errorf("NetGlide failed to start: %v (%s)", err, runtimeExecDiag(bin, profile))
 	}
 	if logFile != nil {
 		logFile.Close()
@@ -1166,6 +1181,68 @@ func (b *browser) launchChromium() error {
 		return fmt.Errorf("NetGlide DevTools not ready: %w", lastErr)
 	}
 	return errors.New("NetGlide DevTools not ready")
+}
+
+func preflightChildExec(dir string) error {
+	if _, err := os.Stat("/bin/true"); err != nil {
+		return nil
+	}
+	cmd := exec.Command("/bin/true")
+	cmd.Dir = dir
+	cmd.Env = []string{"PATH=/usr/bin:/bin"}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
+	return cmd.Run()
+}
+
+func checkRuntimeExecutable(bin string) error {
+	f, err := os.Open(bin)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", bin, err)
+	}
+	var magic [4]byte
+	_, _ = io.ReadFull(f, magic[:])
+	f.Close()
+	if string(magic[:]) != "\x7fELF" {
+		return fmt.Errorf("%s is not an ELF binary (magic %q)", bin, string(magic[:]))
+	}
+	st, err := os.Stat(bin)
+	if err != nil {
+		return err
+	}
+	if st.Mode().Perm()&0o111 == 0 {
+		return fmt.Errorf("%s is not executable (mode %04o)", bin, st.Mode().Perm())
+	}
+	return nil
+}
+
+func runtimeExecDiag(bin, profile string) string {
+	parts := []string{fmt.Sprintf("euid=%d", os.Geteuid())}
+	if st, err := os.Stat(bin); err != nil {
+		parts = append(parts, "bin err="+err.Error())
+	} else {
+		parts = append(parts, fmt.Sprintf("bin=%04o", st.Mode().Perm()))
+	}
+	if st, err := os.Stat(profile); err != nil {
+		parts = append(parts, "profile err="+err.Error())
+	} else {
+		parts = append(parts, fmt.Sprintf("profile=%04o", st.Mode().Perm()))
+	}
+	for p := filepath.Dir(bin); ; p = filepath.Dir(p) {
+		if st, err := os.Stat(p); err == nil && st.IsDir() {
+			if st.Mode().Perm()&0o011 != 0o011 {
+				parts = append(parts, fmt.Sprintf("dir %s=%04o", p, st.Mode().Perm()))
+			}
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			break
+		}
+	}
+	var sfs syscall.Statfs_t
+	if err := syscall.Statfs(filepath.Dir(bin), &sfs); err == nil && int64(sfs.Flags)&0x8 != 0 {
+		parts = append(parts, "runtime filesystem is mounted noexec")
+	}
+	return strings.Join(parts, "; ")
 }
 
 func logTail(path string, max int) string {

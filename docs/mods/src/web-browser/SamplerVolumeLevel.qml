@@ -1214,7 +1214,7 @@ Item {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: tabBar.bottom
-                height: visible ? 30 : 0
+                height: visible ? Math.min(130, 30 + Math.floor(Math.max(0, currentError().length - 100) / 90) * 16) : 0
                 visible: root.helperOnline && currentError().length > 0
                 color: "#4a151d"
                 Text {
@@ -1222,10 +1222,10 @@ Item {
                     anchors.leftMargin: 10
                     anchors.rightMargin: 10
                     verticalAlignment: Text.AlignVCenter
-                    elide: Text.ElideRight
+                    wrapMode: Text.Wrap
                     text: root.currentError()
                     color: "#ffb3bd"
-                    font.pixelSize: 13
+                    font.pixelSize: 12
                 }
             }
 
