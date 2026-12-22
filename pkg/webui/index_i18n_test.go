@@ -128,7 +128,7 @@ func TestConsoleSettingsUseShortDescriptionsAndCompactLanguagePicker(t *testing.
 		"spotifySourceHint", "spHow", "guestSub", "cloudOneHint", "cloudGoogleHint", "qualitySub", "trackGainHint", "tgBackfillHint",
 		"stemsTargetHint", "deckLangSub", "sEcho", "sLimiter", "sGain", "sAnalysisEngine", "sPhono",
 		"sRestoreBpm", "sJogInvert", "sFxTimeMode", "sColorFxSlot", "sColorFx", "sColorFxSweep",
-		"sPitchBendBeatJump", "sFxOffOnLoad", "sReadOnlyMedia", "sFineTempoMode", "sFineTempoRange",
+		"sPitchBendBeatJump", "sFxOffOnLoad", "sReadOnlyMedia", "sFineTempoMode", "sFineTempoRange", "sGlide", "sGlideRate",
 		"sMixstreamFx", "sDeckBarAction", "sRollHideTriplets", "sPadModeSlot", "sBtOut", "sOmni",
 		"sRbLibraryView", "sShare", "sRbxShare", "sHttps", "sSdHighSpeed", "sDriveProtect", "sBootFilm",
 		"sStagelinqTimeout", "verboseLogSub", "audioXrunsSub",
