@@ -1068,3 +1068,41 @@ func TestStartEngineChoices(t *testing.T) {
 	}
 	a.browser.Kill()
 }
+
+func TestFixRuntimePermissionsAndBinaryPath(t *testing.T) {
+	dir := t.TempDir()
+	root := runtimeRoot(dir)
+	bin := filepath.Join(root, "usr/lib/chromium/chromium-headless-shell")
+	if err := os.MkdirAll(filepath.Dir(bin), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin, []byte("#!/bin/true\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	wrapperDir := filepath.Join(root, "usr/bin")
+	if err := os.MkdirAll(wrapperDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wrapperDir, "chromium-headless-shell"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Dir(bin), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fixRuntimePermissions(dir)
+	if st, err := os.Stat(filepath.Dir(bin)); err != nil || st.Mode().Perm() != 0o755 {
+		t.Fatalf("runtime dir mode=%v err=%v", st.Mode().Perm(), err)
+	}
+	if st, err := os.Stat(bin); err != nil || st.Mode().Perm() != 0o755 {
+		t.Fatalf("binary mode=%v err=%v", st.Mode().Perm(), err)
+	}
+	got, err := findChromiumBinary(root)
+	if err != nil || got != bin {
+		t.Fatalf("findChromiumBinary=%q err=%v", got, err)
+	}
+	// Without the real binary the /usr/bin wrapper script must not be used.
+	_ = os.Remove(bin)
+	if _, err := findChromiumBinary(root); err == nil {
+		t.Fatal("wrapper script accepted as Chromium binary")
+	}
+}

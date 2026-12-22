@@ -189,6 +189,7 @@ func installRuntime(dir string) error {
 		installState.LastPackage = p.Name
 		installMu.Unlock()
 	}
+	fixRuntimePermissions(dir)
 	bin, err := findChromiumBinary(runtimeRoot(dir))
 	if err != nil {
 		return err
@@ -314,14 +315,11 @@ func verifySHA256(path, want string) error {
 }
 
 func findChromiumBinary(root string) (string, error) {
-	for _, rel := range []string{
-		"usr/lib/chromium/chromium-headless-shell",
-		"usr/bin/chromium-headless-shell",
-	} {
-		p := filepath.Join(root, rel)
-		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
-			return p, nil
-		}
+	// Use only the real ELF binary: the Debian /usr/bin wrapper is a shell
+	// script pointing at the host's /usr/lib/chromium, not our runtime tree.
+	p := filepath.Join(root, "usr/lib/chromium/chromium-headless-shell")
+	if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+		return p, nil
 	}
 	return "", errors.New("chromium-headless-shell not found in runtime")
 }
@@ -451,10 +449,12 @@ func extractTar(r io.Reader, root string) error {
 			if err := os.MkdirAll(dest, 0o755); err != nil {
 				return err
 			}
+			_ = os.Chmod(dest, 0o755)
 		case tar.TypeReg, tar.TypeRegA:
 			if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 				return err
 			}
+			_ = os.Chmod(filepath.Dir(dest), 0o755)
 			_ = os.Remove(dest)
 			out, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode|0o600)
 			if err != nil {
@@ -507,5 +507,36 @@ func copyFileForLink(src, dst string) error {
 	if cpErr != nil {
 		return cpErr
 	}
-	return closeErr
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Chmod(dst, 0o644)
+}
+
+// fixRuntimePermissions makes the extracted runtime traversable and readable by
+// the unprivileged Chromium user even when the helper ran with a restrictive
+// umask (e.g. 077 left directories at 0700 owned by root).
+func fixRuntimePermissions(dir string) {
+	_ = os.Chmod(dir, 0o711)
+	for _, d := range []string{runtimeDir(dir), runtimeRoot(dir)} {
+		_ = os.Chmod(d, 0o755)
+	}
+	root := runtimeRoot(dir)
+	_ = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info == nil {
+			return nil
+		}
+		if info.IsDir() {
+			_ = os.Chmod(path, 0o755)
+			return nil
+		}
+		if info.Mode().IsRegular() {
+			m := os.FileMode(0o644)
+			if info.Mode()&0o111 != 0 {
+				m = 0o755
+			}
+			_ = os.Chmod(path, m)
+		}
+		return nil
+	})
 }

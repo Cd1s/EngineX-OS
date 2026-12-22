@@ -1027,6 +1027,7 @@ func (t *tab) focusedEditable() bool {
 }
 
 func (b *browser) launchChromium() error {
+	fixRuntimePermissions(b.app.dir)
 	root := runtimeRoot(b.app.dir)
 	bin, err := findChromiumBinary(root)
 	if err != nil {
@@ -1036,11 +1037,13 @@ func (b *browser) launchChromium() error {
 	if err := os.MkdirAll(profile, 0o755); err != nil {
 		return err
 	}
+	_ = os.Chmod(profile, 0o755)
 	incoming := downloadIncoming(b.app.dir)
-	for _, d := range []string{incoming, profileDownloads(b.app.dir)} {
+	for _, d := range []string{incoming, profileDownloads(b.app.dir), filepath.Join(b.app.dir, "cache")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return err
 		}
+		_ = os.Chmod(d, 0o755)
 	}
 	lp := libraryPath(root)
 	writeFontsConf(b.app.dir)
@@ -1072,6 +1075,7 @@ func (b *browser) launchChromium() error {
 		}
 		return err
 	}
+	_ = os.Chmod(cacheDir, 0o755)
 	env := []string{
 		"PATH=/usr/bin:/bin",
 		"HOME=" + profile,
@@ -1090,6 +1094,9 @@ func (b *browser) launchChromium() error {
 			_ = filepath.Walk(d, func(path string, info os.FileInfo, err error) error {
 				if err == nil {
 					_ = os.Chown(path, 65534, 65534)
+					if info.IsDir() {
+						_ = os.Chmod(path, 0o755)
+					}
 				}
 				return nil
 			})
