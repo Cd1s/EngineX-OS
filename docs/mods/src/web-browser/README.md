@@ -60,6 +60,16 @@ shell is the lightest current Chromium build suitable for an off-screen QML over
   short (power loss, a killed process, a corrupted run) leaves no completion marker; the Mod removes the
   partial runtime automatically at the next install attempt and at helper startup, so no space is
   stranded. Tradeoff: an interrupted install does not resume, the next attempt re-downloads everything.
+- CPU and RAM limits: the helper and Chromium are pinned to **CPU3** (one background core, not CPU0
+  audio or CPU1-2 UI), run at `nice 10` / best-effort I/O, and the helper has Go `GOMEMLIMIT=96MiB`
+  (reader mode). Chromium gets `--renderer-process-limit=1` and a 256 MiB V8 heap limit; a watchdog
+  checks its process-tree RSS every 3 s. Above **320 MiB** it sends CDP memory-pressure (GC) to
+  renderers; above **448 MiB** it retries pressure and, if still over, stops Chromium (Engine keeps
+  playing). A crashed Chromium is reported as stopped and can be restarted from the tile.
+- On-screen keyboard: it auto-opens when the address bar gets focus and when a tap focuses an
+  `<input>`, `<textarea>`, `<select>` or contenteditable field in Chromium; the ⌨ button still toggles
+  it manually and Hide closes it. Reader mode has no web form fields, so only the address field
+  triggers auto-open there.
 
 ## Audio
 

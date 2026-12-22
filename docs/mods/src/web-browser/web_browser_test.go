@@ -407,3 +407,42 @@ func TestCleanupIncompleteRuntimeRemovesPartialTree(t *testing.T) {
 		t.Fatalf("complete runtime wrongly removed: %v", err)
 	}
 }
+
+func TestProcTreeRSSIncludesCurrentProcess(t *testing.T) {
+	if rss := procTreeRSS(os.Getpid()); rss <= 0 {
+		t.Fatalf("procTreeRSS(self) = %d, want > 0", rss)
+	}
+	if rss := procTreeRSS(99999999); rss != 0 {
+		t.Fatalf("procTreeRSS(missing) = %d, want 0", rss)
+	}
+}
+
+func TestInputReaderReportsNoKeyboard(t *testing.T) {
+	dir := t.TempDir()
+	a, err := newApp(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(newServer(a).Handler)
+	defer srv.Close()
+	resp, err := http.Post(srv.URL+"/action", "application/json", strings.NewReader(`{"action":"start"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	resp, err = http.Post(srv.URL+"/input", "application/json", strings.NewReader(`{"kind":"tap","x":0.5,"y":0.5}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out struct {
+		OK       bool `json:"ok"`
+		Keyboard bool `json:"keyboard"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if !out.OK || out.Keyboard {
+		t.Fatalf("reader input response: %+v", out)
+	}
+}

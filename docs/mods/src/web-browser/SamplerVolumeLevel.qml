@@ -161,7 +161,9 @@ Item {
         var st = root.state
         if (!st || st.engine !== "chromium") return
         obj.tab = st.activeTab || ""
-        request("POST", "/input", obj, null)
+        request("POST", "/input", obj, function(v, err) {
+            if (v && v.keyboard) root.keyboardVisible = true
+        })
     }
 
     function sendTap(x, y) {
@@ -501,6 +503,7 @@ Item {
                             clip: true
                             text: root.addressText
                             onTextChanged: if (text !== root.addressText) root.addressText = text
+                            onActiveFocusChanged: if (activeFocus) root.keyboardVisible = true
                             onAccepted: root.navigate(text)
                         }
                     }

@@ -338,11 +338,12 @@ func (a *app) handleInput(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	if err := a.browser.Input(&req); err != nil {
+	keyboard, err := a.browser.Input(&req)
+	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true, "keyboard": keyboard})
 }
 
 func decodeJSON(r io.Reader, v any) error {

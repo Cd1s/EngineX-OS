@@ -77,8 +77,16 @@ type browser struct {
 	seq       int
 	tabs      []*tab
 	cmd       *exec.Cmd
+	done      chan struct{}
 	cdpPort   int
 }
+
+// Chromium memory bounds for a 2 GB deck that must keep Engine and background
+// services alive. Soft: ask renderers to release memory; Hard: stop Chromium.
+const (
+	chromiumSoftRSS = int64(320) << 20
+	chromiumHardRSS = int64(448) << 20
+)
 
 func newBrowser(a *app) *browser {
 	return &browser{app: a, engine: "stopped", cdpPort: cdpPortDefault}
@@ -212,10 +220,12 @@ func (b *browser) Kill() {
 	b.mu.Lock()
 	tabs := append([]*tab(nil), b.tabs...)
 	cmd := b.cmd
+	done := b.done
 	wasRunning := b.running
 	b.running = false
 	b.engine = "stopped"
 	b.cmd = nil
+	b.done = nil
 	b.tabs = nil
 	b.activeID = ""
 	b.minimized = false
@@ -228,11 +238,10 @@ func (b *browser) Kill() {
 	}
 	if cmd != nil && cmd.Process != nil {
 		_ = cmd.Process.Signal(syscall.SIGTERM)
-		done := make(chan struct{})
-		go func() {
-			_ = cmd.Wait()
+		if done == nil {
+			done = make(chan struct{})
 			close(done)
-		}()
+		}
 		select {
 		case <-done:
 		case <-time.After(2 * time.Second):
@@ -632,7 +641,7 @@ func (b *browser) Frame(tabID string) []byte {
 	return out
 }
 
-func (b *browser) Input(req *InputRequest) error {
+func (b *browser) Input(req *InputRequest) (bool, error) {
 	b.mu.Lock()
 	var t *tab
 	for _, cand := range b.tabs {
@@ -644,10 +653,10 @@ func (b *browser) Input(req *InputRequest) error {
 	engine := b.engine
 	b.mu.Unlock()
 	if t == nil {
-		return errors.New("tab not found")
+		return false, errors.New("tab not found")
 	}
 	if engine != "chromium" {
-		return nil
+		return false, nil
 	}
 	x := req.X * viewportWidth
 	y := req.Y * viewportHeight
@@ -667,10 +676,14 @@ func (b *browser) Input(req *InputRequest) error {
 	case "tap":
 		_, _ = t.call("Input.dispatchMouseEvent", map[string]any{"type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1})
 		_, _ = t.call("Input.dispatchMouseEvent", map[string]any{"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1})
+		time.Sleep(30 * time.Millisecond)
+		return t.focusedEditable(), nil
 	case "down":
 		_, _ = t.call("Input.dispatchMouseEvent", map[string]any{"type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1})
 	case "up":
 		_, _ = t.call("Input.dispatchMouseEvent", map[string]any{"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1})
+		time.Sleep(30 * time.Millisecond)
+		return t.focusedEditable(), nil
 	case "move":
 		_, _ = t.call("Input.dispatchMouseEvent", map[string]any{"type": "mouseMoved", "x": x, "y": y, "button": "left", "buttons": 1})
 	case "scroll":
@@ -680,11 +693,27 @@ func (b *browser) Input(req *InputRequest) error {
 			_, _ = t.call("Input.insertText", map[string]any{"text": req.Text})
 		}
 	case "key":
-		return t.keyEvent(req.Key)
+		return false, t.keyEvent(req.Key)
 	default:
-		return fmt.Errorf("unknown input kind %q", req.Kind)
+		return false, fmt.Errorf("unknown input kind %q", req.Kind)
 	}
-	return nil
+	return false, nil
+}
+
+func (t *tab) focusedEditable() bool {
+	res, err := t.call("Runtime.evaluate", map[string]any{
+		"expression":    "(() => { const e = document.activeElement; if (!e) return false; const t = (e.tagName || '').toLowerCase(); return t === 'input' || t === 'textarea' || t === 'select' || e.isContentEditable === true; })()",
+		"returnByValue": true,
+	})
+	if err != nil {
+		return false
+	}
+	var out struct {
+		Result struct {
+			Value bool `json:"value"`
+		} `json:"result"`
+	}
+	return json.Unmarshal(res, &out) == nil && out.Result.Value
 }
 
 func (b *browser) launchChromium() error {
@@ -710,6 +739,7 @@ func (b *browser) launchChromium() error {
 		"--disable-background-networking", "--disable-component-update", "--disable-sync",
 		"--disable-extensions", "--disable-default-apps", "--disable-popup-blocking",
 		"--autoplay-policy=no-user-gesture-required",
+		"--renderer-process-limit=1", "--js-flags=--max-old-space-size=256",
 	}
 	cmd := exec.Command(bin, args...)
 	cmd.Dir = profile
@@ -742,12 +772,27 @@ func (b *browser) launchChromium() error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
+	done := make(chan struct{})
 	b.mu.Lock()
 	b.cmd = cmd
+	b.done = done
 	b.mu.Unlock()
 	go func() {
 		_ = cmd.Wait()
+		close(done)
+		b.mu.Lock()
+		if b.cmd == cmd {
+			b.cmd = nil
+			b.done = nil
+			b.running = false
+			b.engine = "stopped"
+			b.tabs = nil
+			b.activeID = ""
+			b.lastError = "Chromium exited unexpectedly"
+		}
+		b.mu.Unlock()
 	}()
+	go b.watchChromiumMemory(cmd)
 	deadline := time.Now().Add(25 * time.Second)
 	var lastErr error
 	for time.Now().Before(deadline) {
@@ -1077,3 +1122,108 @@ func httpGetJSON(raw string) ([]byte, error) {
 }
 
 var _ = bytes.MinRead
+
+// procTreeRSS sums the resident memory of pid and all of its descendants from /proc.
+func procTreeRSS(root int) int64 {
+	children := map[int][]int{}
+	rss := map[int]int64{}
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return 0
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid <= 0 {
+			continue
+		}
+		stat, err := os.ReadFile(filepath.Join("/proc", e.Name(), "stat"))
+		if err != nil {
+			continue
+		}
+		s := string(stat)
+		i := strings.LastIndex(s, ")")
+		if i < 0 || i+2 >= len(s) {
+			continue
+		}
+		fields := strings.Fields(s[i+1:])
+		if len(fields) < 2 {
+			continue
+		}
+		ppid, err := strconv.Atoi(fields[1])
+		if err != nil {
+			continue
+		}
+		children[ppid] = append(children[ppid], pid)
+		if statm, err := os.ReadFile(filepath.Join("/proc", e.Name(), "statm")); err == nil {
+			parts := strings.Fields(string(statm))
+			if len(parts) >= 2 {
+				if pages, err := strconv.ParseInt(parts[1], 10, 64); err == nil {
+					rss[pid] = pages * int64(os.Getpagesize())
+				}
+			}
+		}
+	}
+	var total int64
+	queue := []int{root}
+	seen := map[int]bool{}
+	for len(queue) > 0 {
+		pid := queue[0]
+		queue = queue[1:]
+		if seen[pid] {
+			continue
+		}
+		seen[pid] = true
+		total += rss[pid]
+		queue = append(queue, children[pid]...)
+	}
+	return total
+}
+
+// watchChromiumMemory asks Chromium to release memory above the soft bound and
+// stops it above the hard bound, so a heavy page cannot push a 2 GB deck into
+// OOM or starve Engine.
+func (b *browser) watchChromiumMemory(cmd *exec.Cmd) {
+	ticker := time.NewTicker(3 * time.Second)
+	defer ticker.Stop()
+	for range ticker.C {
+		b.mu.Lock()
+		if b.cmd != cmd || !b.running || b.engine != "chromium" {
+			b.mu.Unlock()
+			return
+		}
+		pid := 0
+		if cmd.Process != nil {
+			pid = cmd.Process.Pid
+		}
+		tabs := append([]*tab(nil), b.tabs...)
+		b.mu.Unlock()
+		if pid <= 0 {
+			continue
+		}
+		rss := procTreeRSS(pid)
+		if rss <= 0 {
+			continue
+		}
+		if rss > chromiumSoftRSS {
+			for _, t := range tabs {
+				_ = t.sendNoWait("Memory.simulatePressureNotification", map[string]any{"level": "critical"})
+			}
+		}
+		if rss > chromiumHardRSS {
+			time.Sleep(1500 * time.Millisecond)
+			rss = procTreeRSS(pid)
+			if rss > chromiumHardRSS {
+				b.mu.Lock()
+				if b.cmd == cmd {
+					b.lastError = fmt.Sprintf("Chromium stopped: memory %d MiB exceeded limit %d MiB", rss>>20, chromiumHardRSS>>20)
+				}
+				b.mu.Unlock()
+				b.Kill()
+				return
+			}
+		}
+	}
+}

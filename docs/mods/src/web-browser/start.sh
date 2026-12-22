@@ -6,6 +6,11 @@ cd -- "$(dirname -- "$0")"
 # (enginex-background.slice). The Mod loader resets the mask to 0-3 for
 # scripts, so narrow it here; the helper and Chromium inherit CPU3.
 taskset -pc 3 $$ >/dev/null 2>&1 || true
+renice -n 10 -p $$ >/dev/null 2>&1 || true
+ionice -c 2 -n 7 -p $$ >/dev/null 2>&1 || true
+# Bound the Go helper (reader mode + HTTP/QML bridge) so it cannot grow into
+# Engine or the rest of the 2 GB deck.
+export GOMEMLIMIT=96MiB GOGC=50 GOMAXPROCS=1
 state=${ENGINEX_MOD_STATE:-/data/enginex/mods-state}/web-browser
 machine=$(uname -m)
 case "$machine" in
