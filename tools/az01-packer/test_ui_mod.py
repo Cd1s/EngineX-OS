@@ -1198,6 +1198,7 @@ class OnOffSwitchCompatibilityTest(unittest.TestCase):
             "scTransitionHints": "transitionHints",
             "scSdHighSpeed": "sdHighSpeed", "scRemoteAccess": "remoteAccess",
             "scRestoreBpmOnUnsync": "restoreBpmOnUnsync",
+            "scGlideToOriginal": "glideToOriginal",
             "scShowConsole": "consoleDecks",
             "scShareDecks": "shareDecks", "scDriveProtect": "driveProtect",
             "scApfsShadow": "apfsShadow",  # #444 AZ04 opt-in read-only APFS
@@ -20998,6 +20999,189 @@ scPerformanceMode = 'standard'; assert.equal(scPausedText(), '');
             self.assertIn(key, d, key)
             for lang in ("zh-Hans", "zh-Hant", "es"):
                 self.assertTrue(d[key].get(lang), (key, lang))
+
+
+class GlideToOriginalTest(unittest.TestCase):
+    """Glide to Original Tempo, opt-in: holding the deck header's pitch value turns Sync off and moves the deck
+    back to its original BPM at a fixed rate in BPM per bar. A tap, a pitch fader move, a track change or Sync
+    engaging again stops it where it is."""
+
+    FUNCS = ("function scGlideRemainingMs(", "function scGlideStep(", "function scGlideActive(", "function scGlideCanStart(",
+             "function scGlideStart(", "function scGlideCancel(", "function scGlideTick(")
+
+    def _harness(self):
+        src = bp.SMART_SYNC_MAIN
+        missing = [f for f in self.FUNCS if f not in src]
+        self.assertEqual(missing, [], "glide engine functions missing from SMART_SYNC_MAIN")
+        funcs = "\n".join(RestoreBpmOnUnsyncTest._block(src, f)[0] for f in self.FUNCS)
+        move = re.search(r"readonly property real scGlideFaderMove: ([0-9.e-]+)", src)
+        self.assertIsNotNone(move)
+        return "var scGlideFaderMove = " + move.group(1) + ";\n" + r"""
+const assert = require('node:assert/strict');
+var scGlideToOriginal = true, scGlideRate = 1, scGlideOn = {}, scFourDeckRole = '', scShadowEngineMask = 0, shadowVisible = {}, presses = [], writes = [];
+const decks = {};
+function deck(d, o) { decks[d] = Object.assign({loaded: true, sync: 'Off', master: false, speed: 0.5, fader: 0.5, file: 'a.mp3', cur: 128, orig: 124}, o); }
+const root = {
+  scShadowVisible(d) { return !!shadowVisible[d]; },
+  scPress(path) { presses.push(path); },
+  scTr(path) {
+    const m = /Deck(\d)\/(.*)$/.exec(path), s = decks[m[1]], k = m[2];
+    if (!s) return null;
+    if (k === 'Track/SongLoaded') return {get state() { return s.loaded; }};
+    if (k === 'Track/FileName') return {get string() { return s.file; }};
+    if (k === 'SyncMode') return {get string() { return s.sync; }};
+    if (k === 'DeckIsMaster') return {get state() { return s.master; }};
+    if (k === 'CurrentBPM') return {get unnormalized() { return s.cur; }};
+    if (k === 'OriginalBPM') return {get unnormalized() { return s.orig; }};
+    if (k === 'Speed') return {get value() { return s.speed; }, set value(v) { s.speed = v; writes.push(m[1] + ':' + v); }, get softValue() { return s.fader; }};
+    return null;
+  },
+};
+""" + funcs + "\n"
+
+    def run_node(self, body):
+        out = subprocess.run(["node", "-e", self._harness() + body], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+
+    def test_settings_rows_parse_sites_and_i18n(self):
+        entries = bp.PLAYBACK_ENTRIES
+        self.assertIn('text: "Glide to Original Tempo"', entries)
+        self.assertIn('root.scCall("glideToOriginal=" + (root.scGlideToOriginal ? 0 : 1))', entries)
+        rate = entries[entries.index('text: "Glide Rate (BPM per bar)"') - 200:]
+        rate = rate[rate.index("EntryBase.ListEntry {"):]
+        rate = rate[:rate.index("\n\t\t},") if "\n\t\t}," in rate else len(rate)]
+        self.assertIn("visible: root.scGlideToOriginal", rate)
+        self.assertIn("readonly property var ids: [0.5, 1, 2, 5]", rate)
+        self.assertIn('root.scCall("glideRate=" + ids[index])', rate)
+        main = bp.SERVICES_MAIN + bp.SMART_SYNC_MAIN
+        self.assertIn("property bool scGlideToOriginal: false", main)
+        self.assertIn("property real scGlideRate: 1\n", main)
+        self.assertIn('key === "glideToOriginal") scGlideToOriginal = on', main)            # scCall reply (key form)
+        self.assertIn("v.glideToOriginal !== undefined", main)                              # JSON form
+        self.assertIn("v.glideRate !== undefined", main)
+        self.assertIn('key === "glide_to_original") glide = val === "1" || val === "true"', main)  # settings.conf at boot
+        self.assertIn("root.scGlideToOriginal = glide\n", main)                             # a removed key means Off
+        self.assertIn("root.scGlideRate = glideRate\n", main)                               # a removed key means 1
+        rows = {}
+        for line in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines():
+            cols = line.split("\t")
+            rows[cols[0]] = cols
+        for text in ("Glide to Original Tempo", "Glide Rate (BPM per bar)"):
+            with self.subTest(text=text):
+                self.assertIn(text, rows)
+                self.assertEqual(len(rows[text]), 4)
+                self.assertTrue(all(c.strip() for c in rows[text]))
+
+    def test_timer_runs_only_while_a_glide_is_active(self):
+        src = bp.SMART_SYNC_MAIN
+        timer = src[src.index("id: scGlideTimer"):]
+        timer = timer[:timer.index("onTriggered")]
+        self.assertIn("running: root.scGlideToOriginal && Object.keys(root.scGlideOn).length > 0", timer)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for the glide logic")
+    def test_remaining_time_follows_the_rate_in_bpm_per_bar(self):
+        self.run_node(r"""
+assert.equal(scGlideRemainingMs(128, 124, 1), 7500);     // 4 bars at 128 BPM
+assert.equal(scGlideRemainingMs(128, 124, 0.5), 15000);  // 8 bars
+assert.equal(scGlideRemainingMs(120, 132, 2), 12000);    // 6 bars at 120 BPM, below the original
+assert.equal(scGlideRemainingMs(0, 124, 1), 8000);       // not analyzed: a fixed fallback, never NaN
+assert.equal(scGlideRemainingMs(128, 0, 1), 8000);
+let s = 0.56, last = s;
+for (let i = 0; i < 19; i++) { s = scGlideStep(s, 1000 - i * 50, 50); assert.ok(s < last && s > 0.5); last = s; }
+assert.equal(scGlideStep(s, 50, 50), 0.5);               // the last step lands exactly on 0 %
+let r = 0.44; r = scGlideStep(r, 1000, 50); assert.ok(r > 0.44 && r < 0.5);
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for the glide logic")
+    def test_can_start_rules(self):
+        self.run_node(r"""
+deck(1, {speed: 0.7}); assert.equal(scGlideCanStart(1), true);
+scGlideToOriginal = false; assert.equal(scGlideCanStart(1), false, 'switch Off'); scGlideToOriginal = true;
+deck(1, {loaded: false}); assert.equal(scGlideCanStart(1), false, 'no track');
+deck(1, {master: true}); deck(2, {sync: 'TempoSync'}); assert.equal(scGlideCanStart(1), false, 'LEAD with a synced follower');
+deck(2, {sync: 'Off'}); assert.equal(scGlideCanStart(1), true, 'LEAD alone');
+deck(2, {sync: 'TempoSync', loaded: false}); assert.equal(scGlideCanStart(1), true, 'synced slot without a track does not follow');
+deck(1, {}); scFourDeckRole = '34'; assert.equal(scGlideCanStart(1), false, 'four-deck slot of the other unit'); scFourDeckRole = '';
+shadowVisible[1] = true; assert.equal(scGlideCanStart(1), false, 'shadow deck shown'); shadowVisible[1] = false;
+assert.equal(scGlideCanStart(0), false); assert.equal(scGlideCanStart(5), false);
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for the glide logic")
+    def test_start_unsyncs_and_glides_to_zero(self):
+        self.run_node(r"""
+deck(1, {speed: 0.6, sync: 'TempoSync', cur: 128, orig: 124});
+assert.equal(scGlideStart(1, 1000), true);
+assert.deepEqual(presses, ['/Engine/Deck1/UnSync']);
+assert.equal(scGlideActive(1), true);
+assert.equal(scGlideTick(1, 1050), true); assert.deepEqual(writes, [], 'no write while Sync is still on');
+decks[1].sync = 'Off';
+let now = 1100, ticks = 0;
+while (scGlideTick(1, now)) { now += 50; ticks++; assert.ok(ticks < 1000); decks[1].cur = 124 + (decks[1].speed - 0.5) * 40; }
+assert.equal(decks[1].speed, 0.5); assert.equal(scGlideActive(1), false);
+assert.ok(ticks > 100 && ticks < 200, 'about 4 bars at 1 BPM per bar: ' + ticks);
+const before = writes.length; assert.equal(scGlideTick(1, now + 50), false); assert.equal(writes.length, before);
+presses.length = 0; deck(2, {speed: 0.6}); scGlideStart(2, 0); assert.deepEqual(presses, [], 'not synced: no UnSync');
+deck(3, {loaded: false}); assert.equal(scGlideStart(3, 0), false); assert.equal(scGlideActive(3), false);
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for the glide logic")
+    def test_tap_fader_track_change_and_sync_stop_it(self):
+        self.run_node(r"""
+const go = (o) => { scGlideOn = {}; writes.length = 0; deck(1, Object.assign({speed: 0.6}, o || {})); scGlideStart(1, 0); assert.equal(scGlideTick(1, 50), true); };
+go(); scGlideCancel(1); assert.equal(scGlideActive(1), false); const n = writes.length; assert.equal(scGlideTick(1, 100), false); assert.equal(writes.length, n, 'tap');
+go(); decks[1].fader = 0.5 + 5e-4; assert.equal(scGlideTick(1, 100), true, 'fader jitter keeps going');
+go(); decks[1].fader = 0.5 + 2e-3; assert.equal(scGlideTick(1, 100), false, 'fader moved'); assert.equal(scGlideActive(1), false);
+go(); decks[1].file = 'b.mp3'; const w = writes.length; assert.equal(scGlideTick(1, 100), false, 'new track'); assert.equal(writes.length, w);
+go(); decks[1].loaded = false; assert.equal(scGlideTick(1, 100), false, 'unloaded');
+go(); decks[1].sync = 'TempoSync'; assert.equal(scGlideTick(1, 600), false, 'Sync engaged again after 500 ms');
+go(); scGlideToOriginal = false; assert.equal(scGlideTick(1, 100), false, 'switch turned Off'); scGlideToOriginal = true;
+""")
+
+
+    SPEED = "Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/SpeedInfo.qml"
+
+    def _speed_new(self):
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            edits = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+        return "\n".join(new for _, new in edits[self.SPEED])
+
+    def test_speedinfo_hold_starts_and_tap_cancels(self):
+        new = self._speed_new()
+        self.assertEqual(new.count('objectName: "EngineX_GlideTap"'), 1)
+        tap = new[new.index("TapHandler {"):]
+        tap = tap[:tap.index("\n    }\n")]
+        self.assertIn("enabled: scGlideOk", tap)
+        self.assertIn("longPressThreshold: 1.0", tap)                     # a brief accidental tap never starts a glide
+        on_long = re.search(r"onLongPressed: (.+)", tap).group(1)
+        self.assertIn("root.scGlideStart(scDeckIdx, Date.now())", on_long)
+        on_tap = re.search(r"onTapped: (.+)", tap).group(1)
+        self.assertIn("root.scGlideCancel(scDeckIdx)", on_tap)
+        self.assertNotIn("scGlideStart", on_tap)
+        blink = new[new.index("SequentialAnimation {"):]
+        self.assertIn("running: scGlideBlink", blink[:blink.index("\n    }\n")])
+        self.assertIn("target: speedStateText", blink)
+        self.assertIn("speedStateText.opacity = 1", blink)              # back to full when it stops
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for the gate")
+    def test_speedinfo_gate_off_by_default_and_on_shadow_headers(self):
+        new = self._speed_new()
+        gate = re.search(r"readonly property bool scGlideOk: (.+)\n", new).group(1)
+        blink = re.search(r"readonly property bool scGlideBlink: (.+)\n", new).group(1)
+        js = "const out = [];\n"
+        for name, setup in (("off", "var root = {scGlideToOriginal: false, scGlideOn: {}}; var scDisplay; var scDeckIdx = 1;"),
+                            ("on", "var root = {scGlideToOriginal: true, scGlideOn: {1: {}}}; var scDeckIdx = 1;"),
+                            ("noroot", "var scDeckIdx = 1;"),
+                            ("nodeck", "var root = {scGlideToOriginal: true, scGlideOn: {}}; var scDeckIdx = 0;"),
+                            ("shadow", "var root = {scGlideToOriginal: true, scGlideOn: {1: {}}}; var scDisplay = {deck: 1}; var scDeckIdx = 1;")):
+            js += "out.push((() => { %s const scGlideOk = %s; const scGlideBlink = %s; return '%s:' + scGlideOk + ':' + scGlideBlink })());\n" % (setup, gate, blink, name)
+        js += "process.stdout.write(out.join(' '))"
+        r = subprocess.run(["node", "-e", js], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout, "off:false:false on:true:true noroot:false:false nodeck:false:false shadow:false:false")
 
 
 class PadModeSelectStemsPageTest(unittest.TestCase):
