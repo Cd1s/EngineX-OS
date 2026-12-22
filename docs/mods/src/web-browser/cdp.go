@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -84,8 +85,8 @@ type browser struct {
 // Chromium memory bounds for a 2 GB deck that must keep Engine and background
 // services alive. Soft: ask renderers to release memory; Hard: stop Chromium.
 const (
-	chromiumSoftRSS = int64(320) << 20
-	chromiumHardRSS = int64(448) << 20
+	chromiumSoftRSS = int64(420) << 20
+	chromiumHardRSS = int64(548) << 20
 )
 
 func newBrowser(a *app) *browser {
@@ -219,6 +220,7 @@ func (b *browser) Start(force bool) error {
 func (b *browser) Kill() {
 	b.mu.Lock()
 	tabs := append([]*tab(nil), b.tabs...)
+	activeID := b.activeID
 	cmd := b.cmd
 	done := b.done
 	wasRunning := b.running
@@ -231,7 +233,7 @@ func (b *browser) Kill() {
 	b.minimized = false
 	b.mu.Unlock()
 	if wasRunning {
-		b.persistSessionLockedFrom(tabs)
+		b.persistSessionLockedFrom(tabs, activeID)
 	}
 	for _, t := range tabs {
 		t.close()
@@ -251,9 +253,10 @@ func (b *browser) Kill() {
 	}
 }
 
-func (b *browser) persistSessionLockedFrom(tabs []*tab) {
+func (b *browser) persistSessionLockedFrom(tabs []*tab, activeID string) {
 	stored := make([]StoredTab, 0, len(tabs))
-	for _, t := range tabs {
+	active := 0
+	for i, t := range tabs {
 		t.mu.RLock()
 		u, title := t.url, t.title
 		t.mu.RUnlock()
@@ -261,8 +264,34 @@ func (b *browser) persistSessionLockedFrom(tabs []*tab) {
 			u = "about:blank"
 		}
 		stored = append(stored, StoredTab{URL: u, Title: title})
+		if t.id == activeID {
+			active = i
+		}
 	}
-	b.app.setSession(stored, 0)
+	b.app.setSession(stored, active)
+}
+
+// Hibernate closes Chromium and clears its tabs to free RAM (and CPU) while
+// saving the session; the next Start restores the tabs. The reader helper stays
+// alive (small Go process) but releases its page HTML.
+func (b *browser) Hibernate() {
+	b.Kill()
+	b.mu.Lock()
+	b.minimized = true
+	b.lastError = ""
+	b.mu.Unlock()
+	debug.FreeOSMemory()
+}
+
+func (b *browser) Wake() error {
+	b.mu.Lock()
+	running := b.running
+	b.mu.Unlock()
+	if !running {
+		return b.Start(false)
+	}
+	b.SetMinimized(false)
+	return nil
 }
 
 func (b *browser) SetMinimized(v bool) {
@@ -739,7 +768,7 @@ func (b *browser) launchChromium() error {
 		"--disable-background-networking", "--disable-component-update", "--disable-sync",
 		"--disable-extensions", "--disable-default-apps", "--disable-popup-blocking",
 		"--autoplay-policy=no-user-gesture-required",
-		"--renderer-process-limit=1", "--js-flags=--max-old-space-size=256",
+		"--renderer-process-limit=1", "--js-flags=--max-old-space-size=320",
 	}
 	cmd := exec.Command(bin, args...)
 	cmd.Dir = profile

@@ -16,8 +16,9 @@ Sampler Volume stepper intact and adding the Browser tile beside it. It does **n
   (`/data/enginex/mods-state/web-browser/session.json` and `bookmarks.json`).
 - Hideable on-screen QWERTY keyboard with Polish letters, digits and URL symbols; types into the
   address bar or forwards text and special keys to the active web page.
-- Minimize hides the overlay and pauses frame streaming; Close/Kill stops the browser process and
-  frees its memory; Start launches it again from the saved session.
+- Minimize or close **hibernates**: Chromium is fully stopped (RAM freed), the tabs are saved in the
+  session; reopening restores them. Kill does the same. Reader mode also clears its tabs and frees Go
+  memory; the small helper stays for the tile/status.
 - Channel selector **1–4** (default 1) and volume/mute state stored in `settings.json`. Routing the
   browser audio into the Engine mixer requires the EngineX `browser-in` core hook feature; this Mod
   stores the selection and exposes it to that hook/API (a pure Mod cannot replace the preloaded
@@ -62,9 +63,9 @@ shell is the lightest current Chromium build suitable for an off-screen QML over
   stranded. Tradeoff: an interrupted install does not resume, the next attempt re-downloads everything.
 - CPU and RAM limits: the helper and Chromium are pinned to **CPU3** (one background core, not CPU0
   audio or CPU1-2 UI), run at `nice 10` / best-effort I/O, and the helper has Go `GOMEMLIMIT=96MiB`
-  (reader mode). Chromium gets `--renderer-process-limit=1` and a 256 MiB V8 heap limit; a watchdog
-  checks its process-tree RSS every 3 s. Above **320 MiB** it sends CDP memory-pressure (GC) to
-  renderers; above **448 MiB** it retries pressure and, if still over, stops Chromium (Engine keeps
+  (reader mode). Chromium gets `--renderer-process-limit=1` and a 320 MiB V8 heap limit; a watchdog
+  checks its process-tree RSS every 3 s. Above **420 MiB** it sends CDP memory-pressure (GC) to
+  renderers; above **548 MiB** it retries pressure and, if still over, stops Chromium (Engine keeps
   playing). A crashed Chromium is reported as stopped and can be restarted from the tile.
 - On-screen keyboard: it auto-opens when the address bar gets focus and when a tap focuses an
   `<input>`, `<textarea>`, `<select>` or contenteditable field in Chromium; the ⌨ button still toggles

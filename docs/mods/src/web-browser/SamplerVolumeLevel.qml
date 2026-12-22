@@ -50,6 +50,8 @@ Item {
         } else if (v.running) {
             var eng = v.engine === "chromium" ? "Chromium" : "Reader"
             root.tileDetail = (v.minimized ? "Minimized" : "Running") + " · " + eng
+        } else if (v.minimized) {
+            root.tileDetail = "Minimized · tap to restore"
         } else {
             root.tileDetail = v.runtimeInstalled ? "Tap to open" : "Tap to open · reader"
         }

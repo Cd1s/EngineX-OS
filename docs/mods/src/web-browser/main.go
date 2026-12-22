@@ -179,11 +179,11 @@ func (a *app) action(req *ActionRequest) error {
 		a.browser.Kill()
 		return a.browser.Start(true)
 	case "minimize":
-		a.browser.SetMinimized(true)
+		a.browser.Hibernate()
+		a.saveSession()
 		return nil
 	case "show":
-		a.browser.SetMinimized(false)
-		return nil
+		return a.browser.Wake()
 	case "new_tab":
 		return a.browser.NewTab(normalizeInput(req.URL, a.browser.engine))
 	case "close_tab":

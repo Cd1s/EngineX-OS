@@ -446,3 +446,69 @@ func TestInputReaderReportsNoKeyboard(t *testing.T) {
 		t.Fatalf("reader input response: %+v", out)
 	}
 }
+
+func TestMinimizeHibernatesAndRestoresTabs(t *testing.T) {
+	dir := t.TempDir()
+	a, err := newApp(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(newServer(a).Handler)
+	defer srv.Close()
+	post := func(action string, fields map[string]any) Status {
+		body := map[string]any{"action": action}
+		for k, v := range fields {
+			body[k] = v
+		}
+		data, _ := json.Marshal(body)
+		resp, err := http.Post(srv.URL+"/action", "application/json", bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			b, _ := io.ReadAll(resp.Body)
+			t.Fatalf("%s: HTTP %d: %s", action, resp.StatusCode, b)
+		}
+		var st Status
+		if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	st := post("start", nil)
+	st = post("navigate", map[string]any{"url": "https://example.com/a"})
+	st = post("new_tab", map[string]any{"url": "https://example.com/b"})
+	if len(st.Tabs) != 2 {
+		t.Fatalf("tabs=%d", len(st.Tabs))
+	}
+	activeURL := ""
+	for _, tab := range st.Tabs {
+		if tab.ID == st.ActiveTab {
+			activeURL = tab.URL
+		}
+	}
+	st = post("minimize", nil)
+	if st.Running || !st.Minimized || len(st.Tabs) != 0 {
+		t.Fatalf("minimize should hibernate: %+v", st)
+	}
+	st = post("show", nil)
+	if !st.Running || st.Minimized || len(st.Tabs) != 2 {
+		t.Fatalf("show should restore tabs: %+v", st)
+	}
+	restoredActive := ""
+	for _, tab := range st.Tabs {
+		if tab.ID == st.ActiveTab {
+			restoredActive = tab.URL
+		}
+	}
+	if restoredActive != activeURL {
+		t.Fatalf("active tab %q, want %q", restoredActive, activeURL)
+	}
+}
+
+func TestChromiumMemoryLimits(t *testing.T) {
+	if chromiumSoftRSS != int64(420)<<20 || chromiumHardRSS != int64(548)<<20 {
+		t.Fatalf("limits soft=%d hard=%d", chromiumSoftRSS, chromiumHardRSS)
+	}
+}
