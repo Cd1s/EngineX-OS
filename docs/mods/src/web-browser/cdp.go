@@ -28,10 +28,10 @@ const (
 	viewportHeight = 640
 	captureWidth   = 854
 	captureHeight  = 480
-	captureQuality = 55
+	captureQuality = 50
 )
 
-// Injected before every page load: on YouTube request 480p ("medium") and
+// Injected before every page load: on YouTube request 240p ("small") and
 // keep re-applying it when the player changes quality. Other sites have no
 // portable quality API; autoplay is disabled separately so video never starts
 // on its own.
@@ -43,10 +43,10 @@ const pageGuardScript = `(() => {
     const cap = () => {
       try {
         const p = document.getElementById("movie_player");
-        if (p && typeof p.setPlaybackQualityRange === "function") p.setPlaybackQualityRange("medium", "medium");
-        if (p && typeof p.setPlaybackQuality === "function") p.setPlaybackQuality("medium");
+        if (p && typeof p.setPlaybackQualityRange === "function") p.setPlaybackQualityRange("small", "small");
+        if (p && typeof p.setPlaybackQuality === "function") p.setPlaybackQuality("small");
         const v = document.querySelector("video");
-        if (v && typeof v.setPlaybackQuality === "function") v.setPlaybackQuality("medium");
+        if (v && typeof v.setPlaybackQuality === "function") v.setPlaybackQuality("small");
       } catch (e) {}
     };
     const preferH264 = () => {

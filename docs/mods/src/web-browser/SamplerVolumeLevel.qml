@@ -18,6 +18,10 @@ Item {
     property string addressText: ""
     property string lastTabKey: ""
     property string frameUrl: ""
+    property int frameTick: 0
+    property int frameInterval: 40
+    property double frameRequestAt: 0
+    property bool framePending: false
     property bool keyboardVisible: false
     property string keyboardLayout: "lower"
     property string errorMessage: ""
@@ -145,7 +149,7 @@ Item {
             }
         } else if (st.engine === "chromium") {
             lastTabKey = key
-            frameUrl = "http://127.0.0.1:17849/frame?tab=" + encodeURIComponent(active.id) + "&t=" + frameTick
+            requestFrame()
         }
     }
 
@@ -272,15 +276,25 @@ Item {
         onTriggered: root.refreshActive()
     }
 
-    Timer {
-        id: frameTimer
-        interval: 50
-        repeat: true
-        running: browserPopup.opened && root.state && root.state.engine === "chromium" && !root.state.minimized
-        onTriggered: frameTick++
+    function requestFrame() {
+        var st = root.state
+        if (!st || st.engine !== "chromium" || !st.activeTab || !browserPopup.opened || st.minimized) return
+        framePending = true
+        frameRequestAt = Date.now()
+        frameTick++
     }
 
-    property int frameTick: 0
+    Timer {
+        id: frameTimer
+        interval: root.frameInterval
+        repeat: true
+        running: browserPopup.opened && root.state && root.state.engine === "chromium" && !root.state.minimized
+        onTriggered: {
+            if (root.framePending && (Date.now() - root.frameRequestAt) < 250) return
+            root.requestFrame()
+        }
+    }
+
     onFrameTickChanged: {
         var st = root.state
         if (st && st.engine === "chromium" && st.activeTab) {
@@ -778,7 +792,18 @@ Item {
                     asynchronous: true
                     cache: false
                     source: root.frameUrl
-                    onStatusChanged: if (status === Image.Error) root.frameUrl = root.frameUrl
+                    onStatusChanged: {
+                        if (status === Image.Ready) {
+                            var latency = Date.now() - root.frameRequestAt
+                            root.framePending = false
+                            if (latency > root.frameInterval * 2) root.frameInterval = Math.min(120, root.frameInterval + 8)
+                            else if (latency < root.frameInterval * 1.1 && root.frameInterval > 33) root.frameInterval = Math.max(33, root.frameInterval - 3)
+                        } else if (status === Image.Error) {
+                            root.framePending = false
+                            root.frameInterval = Math.min(120, root.frameInterval + 10)
+                            root.frameUrl = ""
+                        }
+                    }
                 }
 
                 MouseArea {

@@ -93,17 +93,19 @@ PRIME 4 Gen1 there is also no aux-input stage to repurpose — the existing aux 
 - **Reader mode cannot play video** (it renders a readable HTML subset only).
 - Chromium mode disables autoplay (`--autoplay-policy=document-user-activation-required`) so a
   video never starts by itself, and injects a guard before page load that:
-  - asks YouTube to stay at **480p (`medium`)** (best effort; re-applied on navigation);
+  - asks YouTube to stay at **240p (`small`)** by default (best effort; re-applied every few seconds and on navigation);
   - prefers **H.264** like h264ify/enhanced-h264ify: when H.264 MSE is available it rejects
     VP8/VP9/AV1 in `MediaSource.isTypeSupported` / `canPlayType`, so YouTube falls back to AVC
     instead of software VP9/AV1.
 - Other portals have no portable quality API; the guard cannot force their resolution.
-- Captured frames are 854×480 JPEG quality 55 and polled at 20 fps (50 ms) instead of the earlier
-  1024×640/7 fps, which is much lighter for 480p/360p/240p/144p video and for the 2 GB RK3288.
+- Captured frames are 854×480 JPEG quality 50. The QML frame timer is **adaptive**: it starts at
+  40 ms (~25 fps), speeds up to 33 ms (~30 fps) while fetch+decode stays fast, and slows down to as
+  much as 120 ms when the image load is slow or errors — this keeps the UI cores (CPU1–2) from being
+  overloaded during a video while still giving smooth playback when the deck can afford it.
 - Still, this is software decoding on a 32-bit Cortex-A17 with audio muted (the core audio hook is
-  not present). 240p/144p are the realistic smooth modes; 480p depends on the codec (H.264 much
-  better than VP9/AV1) and page load. CPU3 pinning and the RSS watchdog (420/548 MiB) keep a video
-  page from starving the DJ mix or pushing the deck into OOM.
+  not present). **240p is the default and the realistic smooth mode**, with 144p as an even lighter
+  fallback; 480p/360p are not forced and depend on the site/codec. CPU3 pinning and the RSS watchdog
+  (420/548 MiB) keep a video page from starving the DJ mix or pushing the deck into OOM.
 
 ## Install
 
