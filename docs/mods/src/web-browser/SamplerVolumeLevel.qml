@@ -25,6 +25,8 @@ Item {
     property string loadingTarget: ""
     property int lastFrameSeq: 0
     property bool frameLoading: false
+    property bool seqPollActive: false
+    property int framePollGen: 0
     property string frameUrlA: ""
     property string frameUrlB: ""
     property bool frameUsingB: false
@@ -669,6 +671,8 @@ Item {
     }
 
     function resetFrames() {
+        root.framePollGen++
+        root.seqPollActive = false
         root.lastFrameSeq = 0
         root.frameLoading = false
         root.loadingTarget = ""
@@ -685,20 +689,28 @@ Item {
     function pollFrameSeq() {
         var st = root.state
         if (!st || st.engine !== "chromium" || !st.activeTab || !browserPopup.opened || st.minimized) return
-        if (root.frameLoading || !root.visible) return
+        if (root.seqPollActive || root.frameLoading || !root.visible) return
         var tab = encodeURIComponent(st.activeTab)
-        request("GET", "/frameseq?tab=" + tab, null, function(v, err) {
-            if (!v || err) return
-            var seq = v.seq || 0
-            if (seq <= 0 || seq === root.lastFrameSeq || root.frameLoading) return
-            root.lastFrameSeq = seq
-            root.frameLoading = true
-            var useA = root.frameUsingB
-            root.frameUsingB = !root.frameUsingB
-            root.loadingTarget = useA ? "A" : "B"
-            var url = "http://127.0.0.1:17849/frame?tab=" + tab + "&seq=" + seq + "&t=" + Date.now()
-            if (useA) root.frameUrlA = url
-            else root.frameUrlB = url
+        var gen = root.framePollGen
+        root.seqPollActive = true
+        request("GET", "/frameseq?tab=" + tab + "&since=" + root.lastFrameSeq + "&wait=350", null, function(v, err) {
+            if (gen !== root.framePollGen) return
+            root.seqPollActive = false
+            var st2 = root.state
+            if (!st2 || st2.engine !== "chromium" || !browserPopup.opened || st2.minimized) return
+            if (tab !== encodeURIComponent(st2.activeTab || "")) return
+            if (!err && v && v.seq && v.seq !== root.lastFrameSeq && !root.frameLoading) {
+                root.lastFrameSeq = v.seq
+                root.frameLoading = true
+                var useA = root.frameUsingB
+                root.frameUsingB = !root.frameUsingB
+                root.loadingTarget = useA ? "A" : "B"
+                var url = "http://127.0.0.1:17849/frame?tab=" + tab + "&seq=" + v.seq + "&t=" + Date.now()
+                if (useA) root.frameUrlA = url
+                else root.frameUrlB = url
+            } else if (!err) {
+                root.pollFrameSeq()
+            }
         })
     }
 
@@ -724,7 +736,7 @@ Item {
 
     Timer {
         id: frameTimer
-        interval: 40
+        interval: 25
         repeat: true
         running: browserPopup.opened && root.state && root.state.engine === "chromium" && !root.state.minimized
         onTriggered: root.pollFrameSeq()

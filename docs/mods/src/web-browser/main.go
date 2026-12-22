@@ -536,7 +536,14 @@ func (a *app) handleFrameSeq(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method", http.StatusMethodNotAllowed)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"seq": a.browser.FrameSeq(r.URL.Query().Get("tab"))})
+	q := r.URL.Query()
+	since, _ := strconv.ParseUint(q.Get("since"), 10, 64)
+	waitMS, _ := strconv.Atoi(q.Get("wait"))
+	if waitMS <= 0 || waitMS > 1000 {
+		waitMS = 350
+	}
+	seq := a.browser.FrameSeqWait(q.Get("tab"), since, time.Duration(waitMS)*time.Millisecond)
+	writeJSON(w, http.StatusOK, map[string]any{"seq": seq})
 }
 
 func (a *app) handleFrame(w http.ResponseWriter, r *http.Request) {

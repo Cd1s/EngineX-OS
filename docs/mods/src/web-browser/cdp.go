@@ -281,6 +281,7 @@ type tab struct {
 	histIdx    int
 	frame      []byte
 	frameSeq   uint64
+	frameCh    chan struct{}
 	targetID   string
 	ws         *websocket.Conn
 	writeMu    sync.Mutex
@@ -649,7 +650,7 @@ func (b *browser) newChromiumTab(rawURL string, activate bool) error {
 	if err != nil {
 		return err
 	}
-	t := &tab{app: b.app, id: b.nextTabID(), targetID: target.ID, url: rawURL, title: rawURL, pending: map[int]chan cdpReply{}}
+	t := &tab{app: b.app, id: b.nextTabID(), targetID: target.ID, url: rawURL, title: rawURL, pending: map[int]chan cdpReply{}, frameCh: make(chan struct{})}
 	if err := t.connect(target.WebSocketDebuggerURL); err != nil {
 		return err
 	}
@@ -923,6 +924,44 @@ func (b *browser) Reader(tabID string) (ReaderPage, error) {
 		t.mu.Unlock()
 	}
 	return page, nil
+}
+
+func (b *browser) FrameSeqWait(tabID string, since uint64, wait time.Duration) uint64 {
+	b.mu.Lock()
+	var t *tab
+	for _, cand := range b.tabs {
+		if cand.id == tabID || (tabID == "" && cand.id == b.activeID) {
+			t = cand
+			break
+		}
+	}
+	b.mu.Unlock()
+	if t == nil {
+		return 0
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	for {
+		t.mu.Lock()
+		seq := t.frameSeq
+		ch := t.frameCh
+		if ch == nil {
+			ch = make(chan struct{})
+			t.frameCh = ch
+		}
+		t.mu.Unlock()
+		if seq != since {
+			return seq
+		}
+		select {
+		case <-ch:
+		case <-timer.C:
+			t.mu.RLock()
+			seq = t.frameSeq
+			t.mu.RUnlock()
+			return seq
+		}
+	}
 }
 
 func (b *browser) FrameSeq(tabID string) uint64 {
@@ -1601,9 +1640,19 @@ func (t *tab) readLoop() {
 					t.mu.Lock()
 					t.frame = jpg
 					t.frameSeq++
+					if t.frameCh != nil {
+						close(t.frameCh)
+						t.frameCh = make(chan struct{})
+					}
 					t.mu.Unlock()
 				}
-				_ = t.sendNoWait("Page.screencastFrameAck", map[string]any{"sessionId": f.SessionID})
+				// Delay the ACK to cap the screencast at ~25 fps: Chromium waits
+				// for the previous frame's ACK before encoding/sending the next,
+				// which leaves the single background core free for input/UI.
+				sid := f.SessionID
+				time.AfterFunc(40*time.Millisecond, func() {
+					_ = t.sendNoWait("Page.screencastFrameAck", map[string]any{"sessionId": sid})
+				})
 			}
 		} else if msg.Method == "Page.frameNavigated" {
 			var ev struct {
