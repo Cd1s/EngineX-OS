@@ -1,6 +1,10 @@
 # Web Browser 1.0.0
 
-Official EngineX OS Mod adding a **Browser** tile to **Control Center**.
+Official EngineX OS Mod adding a **separate Browser tile** to **Control Center**.
+
+It overlays the stock **Sampler Volume** tile entry (`SamplerVolumeLevel.qml`), keeping the original
+Sampler Volume stepper intact and adding the Browser tile beside it. It does **not** touch
+`DayModeEnable.qml`, so it is fully independent of `dual-os-switch` and both Mods can run together.
 
 ## What it does
 
@@ -29,6 +33,8 @@ Two modes are built in:
    **Install Chromium engine** once (about 92 MiB / 97 MB download from `deb.debian.org`, SHA-256 verified,
    extracted under `/data/enginex/mods-state/web-browser/runtime`). Afterwards modern sites and
    JavaScript applications work normally, one tab recommended on 2 GB PRIME 4 units.
+   The install first checks for connectivity; with no internet it stops before downloading anything
+   and the tile shows **No internet — install unavailable** instead of a progress bar.
 
 Midori was removed from Debian and current WebKitGTK on ARMv7 drops JIT/WASM tiers, so it is not a
 normal-page engine for 2026. Full Chromium is heavier than `chromium-headless-shell`; the headless
@@ -37,13 +43,29 @@ shell is the lightest current Chromium build suitable for an off-screen QML over
 ## Requirements and limits
 
 - EngineX OS 5.4.0+, `Standard` Performance Mode (Mods are paused in Club/Minimal/Ultra).
-- The Mod QML overlays the stock `DayModeEnable` entry, so it conflicts with `dual-os-switch` if both
-  are enabled: the browser Mod takes precedence while enabled; disable it to get Dual OS back.
+- The Mod QML overlays the stock `SamplerVolumeLevel` entry (not `DayModeEnable`), so it is independent
+  of `dual-os-switch`; both Mods can be enabled at the same time.
 - One tab is recommended on a 2 GB DDR3 PRIME 4 while Engine is playing; up to 4 tabs are allowed.
 - The helper listens only on `127.0.0.1:17849` and rejects non-loopback Host/Origin requests.
 - The Chromium runtime is extracted into Mod state and runs without root privileged sandbox flags;
   only open pages you trust. Audio from the page is muted by default until the core audio hook is
   available, so it cannot disturb the DJ mix.
+
+## Audio
+
+This is a pure Mod: it cannot replace the preloaded `libengine-ui-hook.so`, so it cannot inject page
+audio into an Engine mixer channel on its own.
+
+- Page audio is **muted by default** (`--mute-audio`) so it can never disturb the DJ mix.
+- The **channel 1–4 selection is stored** and published, ready for a core `browser-in` capability.
+  No mixer routing happens without that core feature.
+- **If the `browser-in` core hook is present**, the Mod detects it at startup and routes the browser
+  into the selected channel automatically, with no change to your saved settings.
+
+Why a Mod alone cannot route audio: it would need a kernel loopback (`snd-aloop`, root-only to load)
+plus an ALSA routing change under `/etc` (not writable by the unprivileged helper, uid 65534). On
+PRIME 4 Gen1 there is also no aux-input stage to repurpose — the existing aux hook (`HF_AUX_INPUT` in
+`engine_ui_hook.c`) is SC LIVE 4 only.
 
 ## Install
 

@@ -39,6 +39,10 @@ var runtimePackages = func() []runtimePackage {
 var installMu sync.Mutex
 var installState InstallState
 
+// errOffline marks a failed connectivity preflight so the UI can tell "no
+// internet" apart from a real download/extract error.
+var errOffline = errors.New("no internet connection")
+
 func runtimeDir(dir string) string     { return filepath.Join(dir, "runtime") }
 func runtimeRoot(dir string) string    { return filepath.Join(dir, "runtime", "root") }
 func runtimeCache(dir string) string   { return filepath.Join(dir, "runtime", "cache") }
@@ -94,7 +98,11 @@ func startInstallRuntime(a *app) {
 		installState.Installing = false
 		if err != nil {
 			installState.Error = err.Error()
-			installState.Phase = "error"
+			if errors.Is(err, errOffline) {
+				installState.Phase = "offline"
+			} else {
+				installState.Phase = "error"
+			}
 		} else {
 			installState.Phase = "done"
 			installState.Error = ""
@@ -113,6 +121,13 @@ func startInstallRuntime(a *app) {
 }
 
 func installRuntime(dir string) error {
+	if len(runtimePackages) == 0 {
+		return errors.New("empty runtime manifest")
+	}
+	// Preflight: never start downloading when the device is offline.
+	if err := checkInternet(runtimePackages[0].URL); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(runtimeCache(dir), 0o755); err != nil {
 		return err
 	}
@@ -166,6 +181,27 @@ func installRuntime(dir string) error {
 	}
 	if err := writeJSONFile(runtimeMarker(dir), m); err != nil {
 		return err
+	}
+	return nil
+}
+
+// checkInternet does a short HEAD request so an install attempt fails fast and
+// cleanly when the unit has no connectivity, instead of stalling on the first
+// package download. Any transport error (DNS, no route, timeout) reads as errOffline.
+func checkInternet(probeURL string) error {
+	client := &http.Client{Timeout: 6 * time.Second}
+	req, err := http.NewRequest(http.MethodHead, probeURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "EngineX-WebBrowser/1.0")
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("%w: %v", errOffline, err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode >= 500 {
+		return fmt.Errorf("%w: mirror returned HTTP %d", errOffline, resp.StatusCode)
 	}
 	return nil
 }

@@ -1,9 +1,8 @@
 import QtQuick
 import QtQuick.Controls 2.5
 import QtQuick.Window 2.15
+import EngineOS.UI.Style 1.0
 import Planck 1.0
-import UIKit.Style
-import "Base"
 
 Item {
     id: root
@@ -286,17 +285,93 @@ Item {
     }
 
     Row {
-        id: dayAndBrowserRow
+        id: samplerAndBrowserRow
         width: parent.width
         height: parent.height
         spacing: 24
 
-        CCButtonEntry {
-            id: dayModeTile
-            text: (Math.scI18n ? Math.scI18n.t("Day Mode") : "Day Mode")
-            icon.source: "qrc:/Skins/UIKit/Icons/DayMode.png"
-            checked: Style.theme === Style.Theme.Light
-            onClicked: Style.toggleTheme()
+        Rectangle {
+            id: scSamplerVolTile
+            objectName: "ControlCenter_SamplerVolume"
+            width: 256
+            height: 104
+            radius: 16
+            color: Style.surface03Color
+            property var prop: Planck.getProperty("/Engine/Sampler/VolumeLevel")
+            readonly property real vol: prop && prop.translator ? prop.translator.value : 0
+            readonly property bool canDec: vol > 0.001
+            readonly property bool canInc: vol < 0.999
+            function scStepVolume(delta) {
+                if (!(prop && prop.translator)) return
+                prop.translator.value = Math.max(0, Math.min(1, Math.round((vol + delta) * 20) / 20))
+            }
+            Text {
+                x: 14
+                y: 8
+                width: scSamplerVolTile.width - 28
+                elide: Text.ElideRight
+                text: (Math.scI18n ? Math.scI18n.t("Sampler Volume") : "Sampler Volume")
+                font: Style.fontH4
+                color: Style.font01Color
+            }
+            Row {
+                x: 12
+                y: 36
+                spacing: -1
+                Rectangle {
+                    objectName: "ControlCenter_SamplerVolume_Dec"
+                    width: 44
+                    height: 56
+                    color: samplerDecTap.pressed && scSamplerVolTile.canDec ? "#6a6a6a" : "#4a4a4a"
+                    border { width: 1; color: "#a8a8a8" }
+                    Text {
+                        anchors.centerIn: parent
+                        text: "-"
+                        font: Style.fontH3
+                        color: scSamplerVolTile.canDec ? "#ffffff" : "#707070"
+                    }
+                    MouseArea {
+                        id: samplerDecTap
+                        anchors.fill: parent
+                        enabled: scSamplerVolTile.canDec
+                        onClicked: scSamplerVolTile.scStepVolume(-0.05)
+                    }
+                }
+                Rectangle {
+                    objectName: "ControlCenter_SamplerVolume_Value"
+                    width: scSamplerVolTile.width - 24 - 88 + 2
+                    height: 56
+                    z: 1
+                    color: "#353a42"
+                    border { width: 1; color: "#a8a8a8" }
+                    Text {
+                        objectName: "ControlCenter_SamplerVolume_Text"
+                        anchors.centerIn: parent
+                        text: Math.round(scSamplerVolTile.vol * 100) + "%"
+                        font: Style.fontH3
+                        color: "#ffffff"
+                    }
+                }
+                Rectangle {
+                    objectName: "ControlCenter_SamplerVolume_Inc"
+                    width: 44
+                    height: 56
+                    color: samplerIncTap.pressed && scSamplerVolTile.canInc ? "#6a6a6a" : "#4a4a4a"
+                    border { width: 1; color: "#a8a8a8" }
+                    Text {
+                        anchors.centerIn: parent
+                        text: "+"
+                        font: Style.fontH3
+                        color: scSamplerVolTile.canInc ? "#ffffff" : "#707070"
+                    }
+                    MouseArea {
+                        id: samplerIncTap
+                        anchors.fill: parent
+                        enabled: scSamplerVolTile.canInc
+                        onClicked: scSamplerVolTile.scStepVolume(0.05)
+                    }
+                }
+            }
         }
 
         Rectangle {

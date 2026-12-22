@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -320,5 +321,39 @@ func TestRuntimeInstalledMarker(t *testing.T) {
 	}
 	if ok, v := runtimeInstalled(dir); !ok || v != "test" {
 		t.Fatalf("marker: ok=%v v=%q", ok, v)
+	}
+}
+
+func TestCheckInternetOnlineAndOffline(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	if err := checkInternet(srv.URL); err != nil {
+		t.Fatalf("online probe failed: %v", err)
+	}
+	srv.Close() // nothing is listening now: the connect error must read as offline
+	err := checkInternet(srv.URL)
+	if err == nil {
+		t.Fatal("offline probe reported success")
+	}
+	if !errors.Is(err, errOffline) {
+		t.Fatalf("offline probe not tagged errOffline: %v", err)
+	}
+}
+
+func TestInstallRuntimeOfflineLeavesStateUntouched(t *testing.T) {
+	dir := t.TempDir()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	closed := srv.URL
+	srv.Close()
+	saved := runtimePackages
+	runtimePackages = []runtimePackage{{Name: "probe", Filename: "probe.deb", URL: closed, SHA256: strings.Repeat("0", 64), Size: 1}}
+	defer func() { runtimePackages = saved }()
+
+	if err := installRuntime(dir); err == nil || !errors.Is(err, errOffline) {
+		t.Fatalf("offline install should fail as offline, got %v", err)
+	}
+	if _, statErr := os.Stat(runtimeCache(dir)); statErr == nil {
+		t.Fatal("offline install created the runtime cache dir")
 	}
 }
