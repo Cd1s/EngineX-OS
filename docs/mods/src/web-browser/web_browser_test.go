@@ -129,6 +129,9 @@ func TestReaderAPISessionBookmarksAndTabs(t *testing.T) {
 	if !st.Running || st.Engine != "reader" || len(st.Tabs) != 1 {
 		t.Fatalf("start status: %+v", st)
 	}
+	if st.Settings.MaxTabs != 2 {
+		t.Fatalf("default maxTabs=%d, want 2", st.Settings.MaxTabs)
+	}
 	url1 := page.URL + "/one"
 	st = post("navigate", map[string]any{"url": url1})
 	if st.Tabs[0].URL != url1 {
@@ -151,6 +154,11 @@ func TestReaderAPISessionBookmarksAndTabs(t *testing.T) {
 	if len(st.Tabs) != 2 {
 		t.Fatalf("tabs=%d", len(st.Tabs))
 	}
+	respThird, _ := http.Post(srv.URL+"/action", "application/json", strings.NewReader(`{"action":"new_tab","url":"https://example.com"}`))
+	if respThird.StatusCode != http.StatusBadRequest {
+		t.Fatalf("third tab should be refused, got %d", respThird.StatusCode)
+	}
+	respThird.Body.Close()
 	st = post("add_bookmark", map[string]any{"url": url1, "title": "One"})
 	if len(st.Bookmarks) != 1 || st.Bookmarks[0].URL != url1 {
 		t.Fatalf("bookmarks=%+v", st.Bookmarks)
@@ -168,7 +176,15 @@ func TestReaderAPISessionBookmarksAndTabs(t *testing.T) {
 		t.Fatalf("expected tab limit refusal, got %d", resp2.StatusCode)
 	}
 	resp2.Body.Close()
-	st = post("set_max_tabs", map[string]any{"maxTabs": 4})
+	respLimit, _ := http.Post(srv.URL+"/action", "application/json", strings.NewReader(`{"action":"set_max_tabs","maxTabs":4}`))
+	if respLimit.StatusCode != http.StatusBadRequest {
+		t.Fatalf("maxTabs 4 should be refused, got %d", respLimit.StatusCode)
+	}
+	respLimit.Body.Close()
+	st = post("set_max_tabs", map[string]any{"maxTabs": 2})
+	if st.Settings.MaxTabs != 2 {
+		t.Fatalf("maxTabs=%d", st.Settings.MaxTabs)
+	}
 	id := st.Tabs[0].ID
 	st = post("close_tab", map[string]any{"tab": id})
 	if len(st.Tabs) != 1 {

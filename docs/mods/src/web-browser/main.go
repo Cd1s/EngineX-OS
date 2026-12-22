@@ -18,11 +18,12 @@ import (
 )
 
 const (
-	modID       = "web-browser"
-	defaultPort = 17849
-	homeURL     = "https://duckduckgo.com/"
-	readerHome  = "https://html.duckduckgo.com/html/?q="
-	searchURL   = "https://duckduckgo.com/?q="
+	modID        = "web-browser"
+	defaultPort  = 17849
+	maxTabsLimit = 2
+	homeURL      = "https://duckduckgo.com/"
+	readerHome   = "https://html.duckduckgo.com/html/?q="
+	searchURL    = "https://duckduckgo.com/?q="
 )
 
 func stateDir() string {
@@ -66,7 +67,7 @@ func newApp(dir string) (*app, error) {
 }
 
 func defaultSettings() Settings {
-	return Settings{Channel: 1, Volume: 70, Muted: false, MaxTabs: 4}
+	return Settings{Channel: 1, Volume: 70, Muted: false, MaxTabs: maxTabsLimit}
 }
 
 func (a *app) settingsPath() string  { return filepath.Join(a.dir, "settings.json") }
@@ -81,8 +82,8 @@ func (a *app) load() {
 	if a.settings.Volume < 0 || a.settings.Volume > 100 {
 		a.settings.Volume = 70
 	}
-	if a.settings.MaxTabs < 1 || a.settings.MaxTabs > 4 {
-		a.settings.MaxTabs = 4
+	if a.settings.MaxTabs < 1 || a.settings.MaxTabs > maxTabsLimit {
+		a.settings.MaxTabs = maxTabsLimit
 	}
 	if err := readJSON(a.bookmarksPath(), &a.bookmarks); err != nil {
 		a.bookmarks = nil
@@ -90,8 +91,8 @@ func (a *app) load() {
 	if err := readJSON(a.sessionPath(), &a.session); err != nil {
 		a.session = Session{}
 	}
-	if len(a.session.Tabs) > 4 {
-		a.session.Tabs = a.session.Tabs[:4]
+	if len(a.session.Tabs) > maxTabsLimit {
+		a.session.Tabs = a.session.Tabs[:maxTabsLimit]
 	}
 }
 
@@ -256,8 +257,8 @@ func (a *app) action(req *ActionRequest) error {
 		a.saveSettings()
 		return nil
 	case "set_max_tabs":
-		if req.MaxTabs < 1 || req.MaxTabs > 4 {
-			return errors.New("maxTabs must be 1..4")
+		if req.MaxTabs < 1 || req.MaxTabs > maxTabsLimit {
+			return errors.New("maxTabs must be 1..2")
 		}
 		a.mu.Lock()
 		a.settings.MaxTabs = req.MaxTabs

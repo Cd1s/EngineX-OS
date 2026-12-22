@@ -607,7 +607,7 @@ Item {
                     }
 
                     Rectangle {
-                        visible: !(root.state && root.state.tabs && root.state.settings && (root.state.tabs.length >= root.state.settings.maxTabs))
+                        visible: !(root.state && root.state.tabs && root.state.settings && (root.state.tabs.length >= Math.min(2, root.state.settings.maxTabs || 2)))
                         width: 34; height: 32; anchors.verticalCenter: parent.verticalCenter; radius: 6
                         color: newTabArea.pressed ? "#22506a" : "#122133"
                         Text { anchors.centerIn: parent; text: "+"; color: "#ffffff"; font.pixelSize: 22 }

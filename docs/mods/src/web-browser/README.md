@@ -9,7 +9,7 @@ Sampler Volume stepper intact and adding the Browser tile beside it. It does **n
 ## What it does
 
 - Opens a full-screen browser overlay without stopping Engine or its audio threads.
-- Supports **1 to 4 tabs** (tab limit configurable from the UI through the helper API; default 4).
+- Supports **1 to 2 tabs** (hard limit 2; a third tab is refused by the helper and the `+` button hides).
 - Address bar, Back, Forward, Reload, bookmarks, persistent session across reboots and power loss
   (`/data/enginex/mods-state/web-browser/session.json` and `bookmarks.json`).
 - Hideable on-screen QWERTY keyboard with Polish letters, digits and URL symbols; types into the
@@ -45,7 +45,7 @@ shell is the lightest current Chromium build suitable for an off-screen QML over
 - EngineX OS 5.4.0+, `Standard` Performance Mode (Mods are paused in Club/Minimal/Ultra).
 - The Mod QML overlays the stock `SamplerVolumeLevel` entry (not `DayModeEnable`), so it is independent
   of `dual-os-switch`; both Mods can be enabled at the same time.
-- One tab is recommended on a 2 GB DDR3 PRIME 4 while Engine is playing; up to 4 tabs are allowed.
+- One tab is recommended on a 2 GB DDR3 PRIME 4 while Engine is playing; **at most 2 tabs** are allowed.
 - CPU isolation: `start.sh` pins the helper and its Chromium child to **CPU3** (background
   core, `enginex-background.slice`); CPU0 is ALSA real-time audio and CPU1-2 are Engine UI/waveform,
   so the browser is kept off the audio core. QML frame decoding still runs in the Engine UI process.

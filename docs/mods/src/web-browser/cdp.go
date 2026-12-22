@@ -172,7 +172,7 @@ func (b *browser) Start(force bool) error {
 		activeIdx = 0
 	}
 	for i, st := range stored {
-		if i >= 4 {
+		if i >= maxTabsLimit {
 			break
 		}
 		u := strings.TrimSpace(st.URL)
@@ -302,8 +302,8 @@ func (b *browser) NewTab(rawURL string) error {
 		b.mu.Lock()
 	}
 	maxTabs := b.app.settings.MaxTabs
-	if maxTabs < 1 || maxTabs > 4 {
-		maxTabs = 4
+	if maxTabs < 1 || maxTabs > maxTabsLimit {
+		maxTabs = maxTabsLimit
 	}
 	if len(b.tabs) >= maxTabs {
 		b.mu.Unlock()
