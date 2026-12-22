@@ -40,7 +40,7 @@ Item {
     property bool passwordSaveVisible: false
     property string saveOrigin: ""
     property string saveUsername: ""
-    property string savePassword: ""
+    property string savePasswordText: ""
     property var passwords: []
     property bool findVisible: false
     property string findText: ""
@@ -99,12 +99,12 @@ Item {
             root.passwordSaveVisible = true
             root.saveOrigin = v.pendingSave.origin || ""
             root.saveUsername = v.pendingSave.username || ""
-            root.savePassword = ""
+            root.savePasswordText = ""
         } else if (root.passwordSaveVisible) {
             root.passwordSaveVisible = false
             root.saveOrigin = ""
             root.saveUsername = ""
-            root.savePassword = ""
+            root.savePasswordText = ""
         }
         if (v.passwords) root.passwords = v.passwords
         if (v.selection) {
@@ -376,12 +376,12 @@ Item {
         root.sendAction("save_password", {
             origin: st.pendingSave.origin,
             username: st.pendingSave.username,
-            password: root.savePassword
+            password: root.savePasswordText
         }, function() {
             root.passwordSaveVisible = false
             root.saveOrigin = ""
             root.saveUsername = ""
-            root.savePassword = ""
+            root.savePasswordText = ""
         })
     }
 
@@ -389,7 +389,7 @@ Item {
         root.passwordSaveVisible = false
         root.saveOrigin = ""
         root.saveUsername = ""
-        root.savePassword = ""
+        root.savePasswordText = ""
         root.sendAction("dismiss_save")
     }
 
@@ -1062,7 +1062,7 @@ Item {
                     Repeater {
                         model: [1, 2, 3, 4]
                         delegate: Rectangle {
-                            readonly property bool selected: root.state && root.state.settings && root.state.settings.channel === modelData
+                            readonly property bool selected: !!(root.state && root.state.settings && root.state.settings.channel === modelData)
                             width: 30; height: 30; anchors.verticalCenter: parent.verticalCenter; radius: 5
                             color: selected ? "#0d5a78" : "#122133"
                             border.color: selected ? "#00c3e3" : "#22364a"
@@ -1128,10 +1128,9 @@ Item {
                         spacing: 6
                         TextInput {
                             width: 180
-                            echoMode: root.savePassword ? TextInput.Password : TextInput.Normal
-                            placeholderText: "Password"
-                            text: root.savePassword
-                            onTextChanged: if (text !== root.savePassword) root.savePassword = text
+                            echoMode: root.savePasswordText ? TextInput.Password : TextInput.Normal
+                            text: root.savePasswordText
+                            onTextChanged: if (text !== root.savePasswordText) root.savePasswordText = text
                             font.pixelSize: 13
                             color: "#ffffff"
                         }
@@ -1353,7 +1352,7 @@ Item {
                             MouseArea { id: selAllArea; anchors.fill: parent; onClicked: root.selectAllText() }
                         }
                         Rectangle {
-                            visible: root.state && root.state.clipboard && root.state.clipboard.length > 0
+                            visible: !!(root.state && root.state.clipboard && root.state.clipboard.length > 0)
                             width: 96; height: 38; radius: 6
                             color: pasteArea.pressed ? "#22506a" : "#1b2d42"
                             Text { anchors.centerIn: parent; text: "Paste"; color: "#ffffff"; font.pixelSize: 13 }
@@ -1453,7 +1452,7 @@ Item {
                         Repeater {
                             model: [{ id: "google", label: "Google" }, { id: "duckduckgo", label: "DuckDuckGo" }, { id: "bing", label: "Bing" }]
                             delegate: Rectangle {
-                                readonly property bool active: root.state && root.state.settings && root.state.settings.searchEngine === modelData.id
+                                readonly property bool active: !!(root.state && root.state.settings && root.state.settings.searchEngine === modelData.id)
                                 width: 104; height: 30; radius: 6
                                 color: active ? "#0d5a78" : "#1b2d42"
                                 border.color: active ? "#00c3e3" : "#22364a"
@@ -1618,7 +1617,7 @@ Item {
                             id: bmList
                             width: parent.width
                             spacing: 2
-                            visible: root.state && root.state.bookmarks && root.state.bookmarks.length > 0
+                            visible: !!(root.state && root.state.bookmarks && root.state.bookmarks.length > 0)
                             Repeater {
                                 model: (root.state && root.state.bookmarks) ? root.state.bookmarks : []
                                 delegate: Rectangle {
@@ -1651,7 +1650,7 @@ Item {
                             }
                         }
                         Row {
-                            visible: root.state && root.state.bookmarks && root.state.bookmarks.length > 0
+                            visible: !!(root.state && root.state.bookmarks && root.state.bookmarks.length > 0)
                             spacing: 8
                             Rectangle {
                                 width: 110; height: 32; radius: 6
@@ -1781,7 +1780,7 @@ Item {
                     Text {
                         width: parent.width
                         elide: Text.ElideRight
-                        visible: root.state && root.state.pendingDownloads && root.state.pendingDownloads.length > 0
+                        visible: !!(root.state && root.state.pendingDownloads && root.state.pendingDownloads.length > 0)
                         text: "Waiting: " + ((root.state && root.state.pendingDownloads) ? root.state.pendingDownloads.length : 0) + " file(s)"
                         color: "#ffd166"
                         font.pixelSize: 13
