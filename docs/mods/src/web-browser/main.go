@@ -531,6 +531,14 @@ func (a *app) handleReader(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, page)
 }
 
+func (a *app) handleFrameSeq(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method", http.StatusMethodNotAllowed)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"seq": a.browser.FrameSeq(r.URL.Query().Get("tab"))})
+}
+
 func (a *app) handleFrame(w http.ResponseWriter, r *http.Request) {
 	tabID := r.URL.Query().Get("tab")
 	frame := a.browser.Frame(tabID)
@@ -644,6 +652,7 @@ func newServer(a *app) *http.Server {
 	})
 	mux.HandleFunc("/paths", a.handlePaths)
 	mux.HandleFunc("/history", a.handleHistory)
+	mux.HandleFunc("/frameseq", a.handleFrameSeq)
 	return &http.Server{
 		Addr: listenAddr(),
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

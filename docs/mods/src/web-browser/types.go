@@ -118,13 +118,14 @@ type HistoryEntry struct {
 }
 
 type InputRequest struct {
-	Tab  string  `json:"tab,omitempty"`
-	Kind string  `json:"kind"`
-	X    float64 `json:"x,omitempty"`
-	Y    float64 `json:"y,omitempty"`
-	Text string  `json:"text,omitempty"`
-	Key  string  `json:"key,omitempty"`
-	Dy   float64 `json:"dy,omitempty"`
+	Tab   string  `json:"tab,omitempty"`
+	Kind  string  `json:"kind"`
+	X     float64 `json:"x,omitempty"`
+	Y     float64 `json:"y,omitempty"`
+	Text  string  `json:"text,omitempty"`
+	Key   string  `json:"key,omitempty"`
+	Dy    float64 `json:"dy,omitempty"`
+	Focus bool    `json:"focus,omitempty"`
 }
 
 type ReaderPage struct {

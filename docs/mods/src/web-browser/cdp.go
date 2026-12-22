@@ -25,11 +25,11 @@ import (
 
 const (
 	cdpPortDefault = 17851
-	viewportWidth  = 854
-	viewportHeight = 480
-	captureWidth   = 854
-	captureHeight  = 480
-	captureQuality = 45
+	viewportWidth  = 1280
+	viewportHeight = 706
+	captureWidth   = 1280
+	captureHeight  = 706
+	captureQuality = 50
 )
 
 const mobileUA = "Mozilla/5.0 (Linux; Android 14; EngineX) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Mobile Safari/537.36"
@@ -280,6 +280,7 @@ type tab struct {
 	history    []string
 	histIdx    int
 	frame      []byte
+	frameSeq   uint64
 	targetID   string
 	ws         *websocket.Conn
 	writeMu    sync.Mutex
@@ -924,6 +925,24 @@ func (b *browser) Reader(tabID string) (ReaderPage, error) {
 	return page, nil
 }
 
+func (b *browser) FrameSeq(tabID string) uint64 {
+	b.mu.Lock()
+	var t *tab
+	for _, cand := range b.tabs {
+		if cand.id == tabID || (tabID == "" && cand.id == b.activeID) {
+			t = cand
+			break
+		}
+	}
+	b.mu.Unlock()
+	if t == nil {
+		return 0
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.frameSeq
+}
+
 func (b *browser) Frame(tabID string) []byte {
 	b.mu.Lock()
 	var t *tab
@@ -983,15 +1002,16 @@ func (b *browser) Input(req *InputRequest) (bool, error) {
 		touch := map[string]any{"x": x, "y": y, "id": 1, "radiusX": 2.0, "radiusY": 2.0, "force": 1.0}
 		_, _ = t.call("Input.dispatchTouchEvent", map[string]any{"type": "touchStart", "touchPoints": []any{touch}})
 		_, _ = t.call("Input.dispatchTouchEvent", map[string]any{"type": "touchEnd", "touchPoints": []any{}})
-		time.Sleep(30 * time.Millisecond)
-		return t.focusedEditable(), nil
+		return t.focusEditableAt(x, y), nil
 	case "down":
 		touch := map[string]any{"x": x, "y": y, "id": 1, "radiusX": 2.0, "radiusY": 2.0, "force": 1.0}
 		_, _ = t.call("Input.dispatchTouchEvent", map[string]any{"type": "touchStart", "touchPoints": []any{touch}})
 	case "up":
 		_, _ = t.call("Input.dispatchTouchEvent", map[string]any{"type": "touchEnd", "touchPoints": []any{}})
-		time.Sleep(30 * time.Millisecond)
-		return t.focusedEditable(), nil
+		if req.Focus {
+			return t.focusEditableAt(x, y), nil
+		}
+		return false, nil
 	case "cancel":
 		_, _ = t.call("Input.dispatchTouchEvent", map[string]any{"type": "touchCancel", "touchPoints": []any{}})
 	case "move":
@@ -1009,6 +1029,39 @@ func (b *browser) Input(req *InputRequest) (bool, error) {
 		return false, fmt.Errorf("unknown input kind %q", req.Kind)
 	}
 	return false, nil
+}
+
+func (t *tab) focusEditableAt(x, y float64) bool {
+	expr := fmt.Sprintf(`(() => { try {
+  const el = document.elementFromPoint(%f, %f);
+  if (!el) return false;
+  const tag = (el.tagName || "").toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select") { el.focus(); return true; }
+  if (el.isContentEditable) { const h = el.closest("[contenteditable]") || el; h.focus(); return true; }
+  return false;
+} catch (e) { return false; } })()`, x, y)
+	res, err := t.call("Runtime.evaluate", map[string]any{"expression": expr, "returnByValue": true})
+	if err != nil {
+		return false
+	}
+	var out struct {
+		Result struct {
+			Value bool `json:"value"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(res, &out) != nil || !out.Result.Value {
+		return false
+	}
+	deadline := time.Now().Add(250 * time.Millisecond)
+	for {
+		if t.focusedEditable() {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
 }
 
 func (t *tab) focusedEditable() bool {
@@ -1547,6 +1600,7 @@ func (t *tab) readLoop() {
 				if jpg, err := base64.StdEncoding.DecodeString(f.Data); err == nil && len(jpg) > 0 {
 					t.mu.Lock()
 					t.frame = jpg
+					t.frameSeq++
 					t.mu.Unlock()
 				}
 				_ = t.sendNoWait("Page.screencastFrameAck", map[string]any{"sessionId": f.SessionID})
