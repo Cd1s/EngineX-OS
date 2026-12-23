@@ -6561,6 +6561,12 @@ SERVICES_MAIN = """
 	}
 	property bool scPadModeSlotsSynced: false
 	readonly property var scPadModeSlotPropRefs: [0, 1, 2, 3].map(i => Planck.createProperty("EngineXPadModeSlot" + i, 0.0, 0))
+	readonly property var scCustomBeatJumpDecksPropRef: Planck.createProperty("EngineXCustomBeatJumpDecks", 0.0, 0)
+	readonly property int scCustomBeatJumpDecks: {
+		const p = Planck.getProperty("/GUI/Scripted/EngineXCustomBeatJumpDecks")
+		const v = p && p.translator ? p.translator.value : 0
+		return v > 0 ? (Math.round(v * 16.0) & 15) : 0
+	}
 	function scSyncPadModeSlots() {
 		if (!scUiLoaded) { scPadModeSlotsSynced = false; return }
 		const cur = Array.isArray(scPadModeSlots) && scPadModeSlots.length === 4 ? scPadModeSlots : ["Default", "Default", "Default", "Default"]
@@ -19681,7 +19687,7 @@ def edits(dev: bool):
         v + "StatusBar/AbstractStatusBar.qml": [(f"dragPosition * {H}", f"dragPosition * {UH}")],
         v + "EmbeddedBase.qml": [(f"implicitWidth: {W}\n", f"implicitWidth: {UW}\n"), (f"implicitHeight: {H}\n", f"implicitHeight: {UH}\n")],
         v + "StorageMode/StorageModeOverlay.qml": size,
-        ROOT + "Items/Pads/PadModeSelectDialogue.qml": size,
+        ROOT + "Items/Pads/PadModeSelectDialogue.qml": list(size),
         prefs + "Entries/private/ColorWheelDialog.qml": size,
         # #510: the stock screen saver is a Popup in the same Overlay, centred on the screen; at a defaultScreenSize size its
         # dim covered only the middle 90 % at UI Scale 90 %, a bright band round the edges. EmbeddedMain's `root` has the alias.
@@ -19812,6 +19818,7 @@ def edits(dev: bool):
             GridLayout {
                 id: padsLayout
                 objectName: "Deck_Pads_Layout"
+                visible: !pads.scCustomBeatJump
 
                 columns: isWideLayout ? 8 : 4
                 columnSpacing: 4
@@ -19841,9 +19848,48 @@ def edits(dev: bool):
                 }
             }
 
+            GridLayout {
+                id: scCustomBeatJumpGrid
+                objectName: "CustomBeatJumpPads" + pads.deckIndex
+                visible: pads.scCustomBeatJump
+                columns: isWideLayout ? 8 : 4
+                columnSpacing: 4
+                rowSpacing: 4
+                Layout.fillWidth: true
+
+                Repeater {
+                    model: pads.scCustomBeatJump ? (pads.padViewDeckModeSelect.padViews.length > 4 ? 8 : 4) : 0
+                    delegate: Button {
+                        required property int index
+                        readonly property var scSpec: index < 4 ? [
+                            {label: "Jump −", action: "JumpBack"},
+                            {label: "Jump +", action: "JumpForward"},
+                            {label: "½", action: "BeatJumpHalve"},
+                            {label: "×2", action: "BeatJumpDouble"}
+                        ][index] : null
+                        objectName: scSpec ? ("CustomBeatJump" + scSpec.action + pads.deckIndex) : ("CustomBeatJumpEmpty" + index + "_" + pads.deckIndex)
+                        Layout.fillWidth: true
+                        implicitHeight: 32
+                        enabled: !!scSpec
+                        opacity: scSpec ? 1.0 : 0.3
+                        leftPadding: 4; rightPadding: 4; topPadding: 0; bottomPadding: 0
+                        font.pixelSize: 13
+                        font.bold: true
+                        background: Rectangle {
+                            color: parent.down ? Style.surface03Color : Style.surface02Color
+                            radius: 4
+                            border.width: 1
+                            border.color: Style.surface03Color
+                        }
+                        text: scSpec ? (typeof root !== "undefined" && root.scT ? root.scT(scSpec.label) : scSpec.label) : ""
+                        onClicked: if (scSpec) pads.scJump(scSpec.action)
+                    }
+                }
+            }
+
             RowLayout {
                 objectName: "MixstreamBeatJumpBank" + pads.deckIndex
-                visible: pads.scBeatJumpBank
+                visible: pads.scBeatJumpBank && !pads.scCustomBeatJump
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 spacing: 4
@@ -19876,10 +19922,27 @@ def edits(dev: bool):
         }
     }
 }'''
+    scaled[ROOT + "Items/Pads/PadModeSelectDialogue.qml"].append((
+        "                                onClicked: {\n"
+        "                                    padModeSelect.padViewDeckModeSelect.padViewMode = model.identifier\n"
+        "                                    padModeSelect.padViewDeckModeSelect.hide()\n"
+        "                                }\n",
+        "                                onClicked: {\n"
+        "                                    const pBj = Planck.getProperty(\"/GUI/Scripted/EngineXCustomBeatJumpDecks\")\n"
+        "                                    if (pBj && pBj.translator) {\n"
+        "                                        const cur = pBj.translator.value > 0 ? (Math.round(pBj.translator.value * 16.0) & 15) : 0\n"
+        "                                        const next = cur & ~(1 << (padModeSelect.deckIndex - 1))\n"
+        "                                        if (next !== cur) pBj.translator.value = next / 16.0\n"
+        "                                    }\n"
+        "                                    padModeSelect.padViewDeckModeSelect.padViewMode = model.identifier\n"
+        "                                    padModeSelect.padViewDeckModeSelect.hide()\n"
+        "                                }\n",
+    ))
     scaled[ROOT + "Items/Pads/Pads.qml"].extend([
         ('    required property int deckIndex\n', '''    required property int deckIndex
     readonly property bool scMixstream: Config.audio.fx.hasNHFx
     readonly property bool scBeatJumpBank: scMixstream && Config.audio.deck.hasBeatJump && typeof root !== "undefined" && !!root.scBeatJumpPads
+    readonly property bool scCustomBeatJump: typeof root !== "undefined" && !!root.scCustomBeatJumpDecks && (root.scCustomBeatJumpDecks & (1 << (deckIndex - 1))) !== 0
     function scJump(action) {
         const p = Planck.getProperty("/Engine/Deck" + deckIndex + "/Track/BeatJump/" + action)
         if (p && p.translator) p.translator.state = true
@@ -20114,6 +20177,23 @@ def edits(dev: bool):
         '    property var scPadModeSlots: ["Default", "Default", "Default", "Default"]\n'
         '    property var pPadModeSlots: [0, 1, 2, 3].map(i => Planck.getProperty("/GUI/Scripted/EngineXPadModeSlot" + i))\n'
         '    property int scCustomBeatJumpDecks: 0\n'
+        '    property var pCustomBeatJumpDecks: Planck.getProperty("/GUI/Scripted/EngineXCustomBeatJumpDecks")\n'
+        '    function scSyncCustomBeatJumpDecks() {\n'
+        '        if (!scGlobalConfig.pCustomBeatJumpDecks || !scGlobalConfig.pCustomBeatJumpDecks.translator)\n'
+        '            scGlobalConfig.pCustomBeatJumpDecks = Planck.getProperty("/GUI/Scripted/EngineXCustomBeatJumpDecks")\n'
+        '        const t = scGlobalConfig.pCustomBeatJumpDecks && scGlobalConfig.pCustomBeatJumpDecks.translator\n'
+        '        if (t) t.value = ((scGlobalConfig.scCustomBeatJumpDecks >> 1) & 15) / 16.0\n'
+        '    }\n'
+        '    onScCustomBeatJumpDecksChanged: scGlobalConfig.scSyncCustomBeatJumpDecks()\n'
+        '    Connections {\n'
+        '        target: scGlobalConfig.pCustomBeatJumpDecks && scGlobalConfig.pCustomBeatJumpDecks.translator ? scGlobalConfig.pCustomBeatJumpDecks.translator : null\n'
+        '        ignoreUnknownSignals: true\n'
+        '        function onValueChanged() {\n'
+        '            const v = scGlobalConfig.pCustomBeatJumpDecks.translator.value\n'
+        '            const next = v > 0 ? ((Math.round(v * 16.0) & 15) << 1) : 0\n'
+        '            if (scGlobalConfig.scCustomBeatJumpDecks !== next) scGlobalConfig.scCustomBeatJumpDecks = next\n'
+        '        }\n'
+        '    }\n'
         '    readonly property bool scHasCustomPadModes: {\n'
         '        if (!scPadModeSlots || scPadModeSlots.length < 4) return false\n'
         '        for (let i = 0; i < 4; i++) if (scPadModeSlots[i] && scPadModeSlots[i] !== "Default") return true\n'

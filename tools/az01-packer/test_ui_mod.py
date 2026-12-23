@@ -25610,6 +25610,78 @@ assert.deepEqual(runParameterRelease(true), {{cleanup: 1, stems: 1}});
                     offenders.append(f"{path.relative_to(self.out / 'en')}:{lineno}: {line.strip()}")
         self.assertEqual(offenders, [], "QObjProperty used without StateMap/airAssignments import:\n" + "\n".join(offenders))
 
+    @unittest.skipUnless(shutil.which("node"), "Node runs the custom Beat Jump bitmask round-trip")
+    def test_custom_beat_jump_pad_mode_syncs_screen_pads(self):
+        # #533: selecting BEAT_JUMP via a custom Pad Mode slot must sync
+        # scCustomBeatJumpDecks to the main UI and replace the pad grid on screen.
+        main = self.read_en("Skins/Embedded/EmbeddedMain.qml")
+        gcfg = self.read_en(self.CS + "GlobalAssignmentConfig.qml")
+        pads = self.read_en("Skins/Embedded/Items/Pads/Pads.qml")
+        dlg = self.read_en("Skins/Embedded/Items/Pads/PadModeSelectDialogue.qml")
+
+        self.assertIn('Planck.createProperty("EngineXCustomBeatJumpDecks", 0.0, 0)', main)
+        self.assertIn('readonly property int scCustomBeatJumpDecks:', main)
+        self.assertIn('Planck.getProperty("/GUI/Scripted/EngineXCustomBeatJumpDecks")', gcfg)
+        self.assertIn('onScCustomBeatJumpDecksChanged: scGlobalConfig.scSyncCustomBeatJumpDecks()', gcfg)
+        self.assertIn('readonly property bool scCustomBeatJump:', pads)
+        self.assertIn('visible: !pads.scCustomBeatJump', pads)
+        self.assertIn('objectName: "CustomBeatJumpPads" + pads.deckIndex', pads)
+        self.assertIn('visible: pads.scCustomBeatJump', pads)
+        self.assertIn('visible: pads.scBeatJumpBank && !pads.scCustomBeatJump', pads)
+        self.assertIn('EngineXCustomBeatJumpDecks', dlg)
+        for action in ("JumpBack", "JumpForward", "BeatJumpHalve", "BeatJumpDouble"):
+            self.assertIn(f'action: "{action}"', pads)
+
+        bit_fn = self.function(gcfg, "scBeatJumpBit")
+        set_fn = self.function(gcfg, "scSetCustomBeatJump")
+        sync_fn = self.function(gcfg, "scSyncCustomBeatJumpDecks")
+        is_fn = self.function(gcfg, "scIsCustomBeatJump")
+        main_expr = main.split("readonly property int scCustomBeatJumpDecks: {")[1].split("\n\t}")[0]
+        pads_expr = [line.split("readonly property bool scCustomBeatJump:", 1)[1].strip()
+                     for line in pads.splitlines() if "readonly property bool scCustomBeatJump:" in line][0]
+
+        script = f"""
+const assert = require('node:assert/strict');
+const prop = {{ translator: {{ value: 0 }} }};
+const Planck = {{ getProperty: () => prop }};
+const scGlobalConfig = {{
+    scCustomBeatJumpDecks: 0,
+    pCustomBeatJumpDecks: prop,
+}};
+const scBeatJumpBit = eval('(' + {bit_fn!r} + ')');
+scGlobalConfig.scSyncCustomBeatJumpDecks = eval('(' + {sync_fn!r} + ')');
+function setDeck(deckPath, on) {{
+    let scCustomBeatJumpDecks = scGlobalConfig.scCustomBeatJumpDecks;
+    const fn = eval('(' + {set_fn!r} + ')');
+    fn(deckPath, on);
+    scGlobalConfig.scCustomBeatJumpDecks = scCustomBeatJumpDecks;
+    scGlobalConfig.scSyncCustomBeatJumpDecks();
+}}
+function isDeck(deckPath) {{
+    const scCustomBeatJumpDecks = scGlobalConfig.scCustomBeatJumpDecks;
+    return eval('(' + {is_fn!r} + ')')(deckPath);
+}}
+function mainMask() {{
+    {main_expr}
+}}
+function padsOn(deckIndex) {{
+    const root = {{ scCustomBeatJumpDecks: mainMask() }};
+    return ({pads_expr});
+}}
+for (const d of [1, 2, 3, 4]) {{
+    setDeck(`/Engine/Deck${{d}}/`, true);
+    for (const other of [1, 2, 3, 4]) {{
+        assert.equal(isDeck(`/Engine/Deck${{other}}/`), other === d, `controller deck ${{other}} for ${{d}}`);
+        assert.equal(padsOn(other), other === d, `screen deck ${{other}} for ${{d}}`);
+    }}
+    setDeck(`/Engine/Deck${{d}}/`, false);
+    assert.equal(padsOn(d), false, `cleared deck ${{d}}`);
+}}
+console.log("OK");
+"""
+        self.assertIn("OK", self._node(script))
+
+
 
 class ColorFxOptionAAndListEntryLayoutTest(unittest.TestCase):
     """Color FX Option A (default color_fx_slot=all + Reverb), ListEntry overlap fix, and Control Center quick switcher."""
