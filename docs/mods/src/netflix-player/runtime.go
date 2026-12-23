@@ -56,21 +56,42 @@ type runtimeMarkerFile struct {
 	ChromiumBinary string `json:"chromiumBinary"`
 }
 
+func sharedRuntimeRoot(dir string) string {
+	sbase := filepath.Join(filepath.Dir(dir), "web-browser", "runtime")
+	var m runtimeMarkerFile
+	if err := readJSON(filepath.Join(sbase, "installed.json"), &m); err != nil || m.Packages < len(runtimePackages) {
+		return ""
+	}
+	root := filepath.Join(sbase, "root")
+	if _, err := findChromiumBinary(root); err != nil {
+		return ""
+	}
+	return root
+}
+
+func chromiumRoot(dir string) string {
+	if _, err := findChromiumBinary(runtimeRoot(dir)); err == nil {
+		return runtimeRoot(dir)
+	}
+	if r := sharedRuntimeRoot(dir); r != "" {
+		return r
+	}
+	return runtimeRoot(dir)
+}
+
 func runtimeInstalled(dir string) (bool, string) {
 	var m runtimeMarkerFile
-	if err := readJSON(runtimeMarker(dir), &m); err != nil {
-		return false, ""
+	if err := readJSON(runtimeMarker(dir), &m); err == nil {
+		if m.Packages >= len(runtimePackages) {
+			if _, err := findChromiumBinary(runtimeRoot(dir)); err == nil {
+				return true, m.Version
+			}
+		}
 	}
-	if m.ChromiumBinary == "" {
-		return false, ""
+	if sharedRuntimeRoot(dir) != "" {
+		return true, "NetGlide shared runtime"
 	}
-	if m.Packages < len(runtimePackages) {
-		return false, ""
-	}
-	if _, err := findChromiumBinary(runtimeRoot(dir)); err != nil {
-		return false, ""
-	}
-	return true, m.Version
+	return false, ""
 }
 
 // cleanupIncompleteRuntime reclaims space after an install that was cut short.
@@ -358,7 +379,7 @@ func libraryPath(root string) string {
 }
 
 func writeFontsConf(dir string) {
-	fontDir := filepath.Join(runtimeRoot(dir), "usr/share/fonts")
+	fontDir := filepath.Join(chromiumRoot(dir), "usr/share/fonts")
 	if _, err := os.Stat(fontDir); err != nil {
 		return
 	}

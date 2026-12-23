@@ -47,6 +47,10 @@ Midori was removed from Debian and current WebKitGTK on ARMv7 drops JIT/WASM tie
 normal-page engine for 2026. Full Chromium is heavier than `chromium-headless-shell`; the headless
 shell is the lightest current Chromium build suitable for an off-screen QML overlay.
 
+## Runtime reuse
+
+If NetGlide (`web-browser`) is installed with its Chromium runtime, this Mod uses that runtime automatically and does not ask to download/install another copy. Only when no NetGlide runtime is present does it download the Chromium headless packages into its own state directory.
+
 ## Requirements and limits
 
 - EngineX OS 5.4.0+, `Standard` Performance Mode (Mods are paused in Club/Minimal/Ultra).

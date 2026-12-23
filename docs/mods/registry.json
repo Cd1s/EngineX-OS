@@ -835,8 +835,8 @@
       "initialComments": [],
       "official": true,
       "downloadUrl": "mods/packages/web-browser-1.0.0.tar.gz",
-      "sha256": "6ae3dfa351eaf0a7512b730ba4256fb8c2e408e5c29108c434be76f64f98368f",
-      "size": 6527956,
+      "sha256": "454fa3809ccd2eb924cccc36f6b0bf93f453d2ed58585fbbf07fb8e6f7790767",
+      "size": 6532095,
       "models": "All 16 Models",
       "hardwareValidation": "not-tested",
       "stars": 0,
@@ -873,15 +873,15 @@
         "e": "Separate YouTube player: 144p/240p/360p quality cap, search, playlists/favorites/history, movable window and audio routing settings."
       },
       "description": {
-        "s": "官方 YouTube 模块：在控制中心新增独立磁贴（覆盖蓝牙音量条目），使用 Chromium headless 引擎并限制视频质量到 144p/240p/360p，支持搜索、播放列表、收藏、最近记录、窗口最小化/最大化/移动/缩放/关闭，以及与其它媒体模块共用的音频路由设置（耳机/分裂/混音器通道 1–4）。播放期间固定在 CPU3、nice/ionice 并受内存看门狗保护，页面音频默认静音，不能拖垮演出。",
-        "t": "官方 YouTube 模組：在控制中心新增獨立磁貼（覆蓋藍牙音量項目），使用 Chromium headless 引擎並限制影片品質到 144p/240p/360p，支援搜尋、播放清單、收藏、最近記錄、視窗最小化/最大化/移動/縮放/關閉，以及與其他媒體模組共用的音訊路由設定（耳機/分裂/混音器通道 1–4）。播放期間固定在 CPU3、nice/ionice 並受記憶體看門狗保護，頁面音訊預設靜音，不能拖垮演出。",
-        "e": "Official YouTube Mod: adds a separate Control Center tile (overlays the Bluetooth volume entry) using the Chromium headless engine with video capped at 144p/240p/360p, search, playlists, favorites, recent history, window minimize/maximize/move/resize/close, and shared audio routing settings (headphones/slip/mixer channels 1–4). Runs pinned to CPU3, nice/ionice with a RAM watchdog; page audio is muted by default so it cannot disturb a DJ set."
+        "s": "官方 YouTube 模块：在控制中心新增独立磁贴（保留原蓝牙音量磁贴），使用 Chromium headless 引擎并限制视频质量到 144p/240p/360p，支持搜索、播放列表、收藏、最近记录、窗口最小化/最大化/移动/缩放/关闭，以及与其它媒体模块共用的音频路由设置（耳机/分裂/混音器通道 1–4）。播放期间固定在 CPU3、nice/ionice 并受内存看门狗保护，页面音频默认静音，不能拖垮演出。",
+        "t": "官方 YouTube 模組：在控制中心新增獨立磁貼（保留原藍牙音量磁貼），使用 Chromium headless 引擎並限制影片品質到 144p/240p/360p，支援搜尋、播放清單、收藏、最近記錄、視窗最小化/最大化/移動/縮放/關閉，以及與其他媒體模組共用的音訊路由設定（耳機/分裂/混音器通道 1–4）。播放期間固定在 CPU3、nice/ionice 並受記憶體看門狗保護，頁面音訊預設靜音，不能拖垮演出。",
+        "e": "Official YouTube Mod: adds a separate Control Center tile alongside the preserved Bluetooth Device Volume tile using the Chromium headless engine with video capped at 144p/240p/360p, search, playlists, favorites, recent history, window minimize/maximize/move/resize/close, and shared audio routing settings (headphones/slip/mixer channels 1–4). Runs pinned to CPU3, nice/ionice with a RAM watchdog; page audio is muted by default so it cannot disturb a DJ set."
       },
       "initialComments": [],
       "official": true,
       "downloadUrl": "mods/packages/youtube-player-1.0.0.tar.gz",
-      "sha256": "bc569e7bc6dff3273c48292d257c2d2eb293f6456cf3c11676756fd407333964",
-      "size": 6527824,
+      "sha256": "496f8f945ebd2a6daedf491d364c577602cb7e22eb7588c73ce9378c2f52ad6e",
+      "size": 6532738,
       "models": "All 16 Models",
       "hardwareValidation": "not-tested",
       "stars": 0,
@@ -919,15 +919,15 @@
         "e": "Separate Netflix secure window shell: window controls and audio routing settings; Netflix playback requires Widevine DRM."
       },
       "description": {
-        "s": "官方 Netflix 模块：在控制中心新增独立磁贴（覆盖过门效果条目），提供安全的嵌入窗口、最小化/最大化/移动/缩放/关闭以及共用的音频路由设置（耳机/分裂/混音器通道 1–4）。Netflix 播放需要专有 Widevine DRM，本开源模块不包含该组件；在没有 Widevine 运行时的情况下会显示说明而不会解密内容。",
-        "t": "官方 Netflix 模組：在控制中心新增獨立磁貼（覆蓋過門效果項目），提供安全的嵌入視窗、最小化/最大化/移動/縮放/關閉以及共用的音訊路由設定（耳機/分裂/混音器通道 1–4）。Netflix 播放需要專有 Widevine DRM，本開源模組不包含該元件；在沒有 Widevine 執行時的情況下會顯示說明而不會解密內容。",
-        "e": "Official Netflix Mod: adds a separate Control Center tile (overlays the transition FX entry) with a secure embedded window, minimize/maximize/move/resize/close and shared audio routing settings (headphones/slip/mixer channels 1–4). Netflix playback requires proprietary Widevine DRM which this open-source Mod does not include; without a Widevine runtime it explains the requirement instead of decrypting content."
+        "s": "官方 Netflix 模块：在控制中心新增独立磁贴（保留原 Fader Echo 磁贴），提供安全的嵌入窗口、最小化/最大化/移动/缩放/关闭以及共用的音频路由设置（耳机/分裂/混音器通道 1–4）。Netflix 播放需要专有 Widevine DRM，本开源模块不包含该组件；在没有 Widevine 运行时的情况下会显示说明而不会解密内容。",
+        "t": "官方 Netflix 模組：在控制中心新增獨立磁貼（保留原 Fader Echo 磁貼），提供安全的嵌入視窗、最小化/最大化/移動/縮放/關閉以及共用的音訊路由設定（耳機/分裂/混音器通道 1–4）。Netflix 播放需要專有 Widevine DRM，本開源模組不包含該元件；在沒有 Widevine 執行時的情況下會顯示說明而不會解密內容。",
+        "e": "Official Netflix Mod: adds a separate Control Center tile alongside the preserved Fader Echo tile with a secure embedded window, minimize/maximize/move/resize/close and shared audio routing settings (headphones/slip/mixer channels 1–4). Netflix playback requires proprietary Widevine DRM which this open-source Mod does not include; without a Widevine runtime it explains the requirement instead of decrypting content."
       },
       "initialComments": [],
       "official": true,
       "downloadUrl": "mods/packages/netflix-player-1.0.0.tar.gz",
-      "sha256": "f645b0cdbe651eae133141385cdfea0b5d4a3910cc1529e2398a12402e51bd0c",
-      "size": 6528056,
+      "sha256": "f85d260b18fa03b7e7dedbb8543bba0dd9653de62b1212f0d967402877790d64",
+      "size": 6532982,
       "models": "All 16 Models",
       "hardwareValidation": "not-tested",
       "stars": 0,

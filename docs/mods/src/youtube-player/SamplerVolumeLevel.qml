@@ -193,6 +193,7 @@ Item {
             busy = true
             sendAction("show", null, function(v, err) {
                 busy = false
+                if (err) { root.errorMessage = err; return }
                 browserPopup.open()
                 refreshActive()
             })
@@ -202,6 +203,7 @@ Item {
             busy = true
             sendAction("show", null, function(v, err) {
                 busy = false
+                if (err) { root.errorMessage = err; return }
                 browserPopup.open()
                 refreshActive()
             })
@@ -767,91 +769,55 @@ Item {
     }
 
     Row {
-        id: samplerAndBrowserRow
+        id: mediaTilesRow
         width: parent.width
         height: parent.height
         spacing: 24
 
         Rectangle {
-            id: scSamplerVolTile
-            objectName: "ControlCenter_SamplerVolume"
+            id: scBtVolTile
+            objectName: "ControlCenter_BluetoothVolume"
             width: 256
             height: 104
             radius: 16
             color: Style.surface03Color
-            property var prop: Planck.getProperty("/Engine/Sampler/VolumeLevel")
-            readonly property real vol: prop && prop.translator ? prop.translator.value : 0
+            readonly property real vol: Planck.bluetooth ? Planck.bluetooth.volume : 0
             readonly property bool canDec: vol > 0.001
             readonly property bool canInc: vol < 0.999
             function scStepVolume(delta) {
-                if (!(prop && prop.translator)) return
-                prop.translator.value = Math.max(0, Math.min(1, Math.round((vol + delta) * 20) / 20))
+                if (!Planck.bluetooth) return
+                Planck.bluetooth.volume = Math.max(0, Math.min(1, Math.round((vol + delta) * 20) / 20))
             }
             Text {
-                x: 14
-                y: 8
-                width: scSamplerVolTile.width - 28
+                x: 14; y: 8; width: scBtVolTile.width - 28
                 elide: Text.ElideRight
-                text: (Math.scI18n ? Math.scI18n.t("Sampler Volume") : "Sampler Volume")
+                text: (Math.scI18n ? Math.scI18n.t("Bluetooth Device Volume") : "Bluetooth Device Volume")
                 font: Style.fontH4
                 color: Style.font01Color
             }
             Row {
-                x: 12
-                y: 36
-                spacing: -1
+                x: 12; y: 36; spacing: -1
                 Rectangle {
-                    objectName: "ControlCenter_SamplerVolume_Dec"
-                    width: 44
-                    height: 56
-                    color: samplerDecTap.pressed && scSamplerVolTile.canDec ? "#6a6a6a" : "#4a4a4a"
+                    objectName: "ControlCenter_BluetoothVolume_Dec"
+                    width: 44; height: 56
+                    color: btDecTap.pressed && scBtVolTile.canDec ? "#6a6a6a" : "#4a4a4a"
                     border { width: 1; color: "#a8a8a8" }
-                    Text {
-                        anchors.centerIn: parent
-                        text: "-"
-                        font: Style.fontH3
-                        color: scSamplerVolTile.canDec ? "#ffffff" : "#707070"
-                    }
-                    MouseArea {
-                        id: samplerDecTap
-                        anchors.fill: parent
-                        enabled: scSamplerVolTile.canDec
-                        onClicked: scSamplerVolTile.scStepVolume(-0.05)
-                    }
+                    Text { anchors.centerIn: parent; text: "-"; font: Style.fontH3; color: scBtVolTile.canDec ? "#ffffff" : "#707070" }
+                    MouseArea { id: btDecTap; anchors.fill: parent; enabled: scBtVolTile.canDec; onClicked: scBtVolTile.scStepVolume(-0.05) }
                 }
                 Rectangle {
-                    objectName: "ControlCenter_SamplerVolume_Value"
-                    width: scSamplerVolTile.width - 24 - 88 + 2
-                    height: 56
-                    z: 1
-                    color: "#353a42"
-                    border { width: 1; color: "#a8a8a8" }
-                    Text {
-                        objectName: "ControlCenter_SamplerVolume_Text"
-                        anchors.centerIn: parent
-                        text: Math.round(scSamplerVolTile.vol * 100) + "%"
-                        font: Style.fontH3
-                        color: "#ffffff"
-                    }
+                    objectName: "ControlCenter_BluetoothVolume_Value"
+                    width: scBtVolTile.width - 24 - 88 + 2
+                    height: 56; z: 1; color: "#353a42"; border { width: 1; color: "#a8a8a8" }
+                    Text { objectName: "ControlCenter_BluetoothVolume_Text"; anchors.centerIn: parent; text: Math.round(scBtVolTile.vol * 100) + "%"; font: Style.fontH3; color: "#ffffff" }
                 }
                 Rectangle {
-                    objectName: "ControlCenter_SamplerVolume_Inc"
-                    width: 44
-                    height: 56
-                    color: samplerIncTap.pressed && scSamplerVolTile.canInc ? "#6a6a6a" : "#4a4a4a"
+                    objectName: "ControlCenter_BluetoothVolume_Inc"
+                    width: 44; height: 56
+                    color: btIncTap.pressed && scBtVolTile.canInc ? "#6a6a6a" : "#4a4a4a"
                     border { width: 1; color: "#a8a8a8" }
-                    Text {
-                        anchors.centerIn: parent
-                        text: "+"
-                        font: Style.fontH3
-                        color: scSamplerVolTile.canInc ? "#ffffff" : "#707070"
-                    }
-                    MouseArea {
-                        id: samplerIncTap
-                        anchors.fill: parent
-                        enabled: scSamplerVolTile.canInc
-                        onClicked: scSamplerVolTile.scStepVolume(0.05)
-                    }
+                    Text { anchors.centerIn: parent; text: "+"; font: Style.fontH3; color: scBtVolTile.canInc ? "#ffffff" : "#707070" }
+                    MouseArea { id: btIncTap; anchors.fill: parent; enabled: scBtVolTile.canInc; onClicked: scBtVolTile.scStepVolume(0.05) }
                 }
             }
         }

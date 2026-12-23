@@ -53,6 +53,7 @@ type app struct {
 	pendingSave *pendingSave
 	clipboard   string
 	selection   *SelectionInfo
+	lockFile    *os.File
 	browser     *browser
 }
 
@@ -532,6 +533,59 @@ func (a *app) normalizeInput(raw string, engine string) string {
 	se := a.settings.SearchEngine
 	a.mu.Unlock()
 	return normalizeInputWith(raw, engine, se)
+}
+
+var mediaAppNames = map[string]string{
+	"web-browser":    "NetGlide",
+	"youtube-player": "YouTube Player",
+	"netflix-player": "Netflix Player",
+}
+
+func (a *app) mediaLockPath() string {
+	return filepath.Join(filepath.Dir(a.dir), ".media-app.lock")
+}
+
+func (a *app) acquireMediaLock() error {
+	a.mu.Lock()
+	if a.lockFile != nil {
+		a.mu.Unlock()
+		return nil
+	}
+	path := a.mediaLockPath()
+	a.mu.Unlock()
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		data, _ := io.ReadAll(f)
+		owner := strings.TrimSpace(strings.Split(string(data), "\n")[0])
+		id := strings.Split(owner, "|")[0]
+		name := mediaAppNames[id]
+		if name == "" {
+			name = "another media app"
+		}
+		f.Close()
+		return fmt.Errorf("%s is already running (%s). Close it first (X) before starting %s.", name, id, "NetGlide")
+	}
+	_ = f.Truncate(0)
+	_, _ = f.Seek(0, 0)
+	_, _ = f.WriteString("web-browser|NetGlide")
+	a.mu.Lock()
+	a.lockFile = f
+	a.mu.Unlock()
+	return nil
+}
+
+func (a *app) releaseMediaLock() {
+	a.mu.Lock()
+	f := a.lockFile
+	a.lockFile = nil
+	a.mu.Unlock()
+	if f != nil {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
+	}
 }
 
 func (a *app) clearOnExitEnabled() bool {

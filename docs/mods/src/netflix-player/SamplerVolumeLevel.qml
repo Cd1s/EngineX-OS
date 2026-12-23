@@ -193,6 +193,7 @@ Item {
             busy = true
             sendAction("show", null, function(v, err) {
                 busy = false
+                if (err) { root.errorMessage = err; return }
                 browserPopup.open()
                 refreshActive()
             })
@@ -202,6 +203,7 @@ Item {
             busy = true
             sendAction("show", null, function(v, err) {
                 busy = false
+                if (err) { root.errorMessage = err; return }
                 browserPopup.open()
                 refreshActive()
             })
@@ -767,91 +769,44 @@ Item {
     }
 
     Row {
-        id: samplerAndBrowserRow
+        id: mediaTilesRow
         width: parent.width
         height: parent.height
         spacing: 24
 
         Rectangle {
-            id: scSamplerVolTile
-            objectName: "ControlCenter_SamplerVolume"
+            id: scFaderEchoTile
+            objectName: "ControlCenter_StockFaderEcho"
             width: 256
             height: 104
             radius: 16
-            color: Style.surface03Color
-            property var prop: Planck.getProperty("/Engine/Sampler/VolumeLevel")
-            readonly property real vol: prop && prop.translator ? prop.translator.value : 0
-            readonly property bool canDec: vol > 0.001
-            readonly property bool canInc: vol < 0.999
-            function scStepVolume(delta) {
-                if (!(prop && prop.translator)) return
-                prop.translator.value = Math.max(0, Math.min(1, Math.round((vol + delta) * 20) / 20))
+            readonly property bool hasFx: (typeof Config !== "undefined" && Config && Config.audio && Config.audio.fx && Config.audio.fx.hasTransitionFx && !(Config.device && Config.device.hasHardwareFaderFxButtons))
+            readonly property var vfx: (typeof PlanckGUI !== "undefined" && PlanckGUI && PlanckGUI.views) ? (PlanckGUI.views.transitionFx || null) : null
+            readonly property bool faderOn: !!(vfx && vfx.enabled)
+            visible: hasFx
+            color: faderTap.pressed ? "#0f5f78" : (faderOn ? "#153243" : "#222933")
+            border { width: 2; color: faderOn ? "#00c3e3" : "#4b5563" }
+            Column {
+                anchors.centerIn: parent
+                spacing: 6
+                width: parent.width - 20
+                Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight; text: "Fader Echo"; font: Style.fontH3; color: "#ffffff" }
+                Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight; text: scFaderEchoTile.faderOn ? "On" : "Off"; font.pixelSize: 15; font.bold: true; color: scFaderEchoTile.faderOn ? "#7ef0ff" : "#9ca3af" }
             }
-            Text {
-                x: 14
-                y: 8
-                width: scSamplerVolTile.width - 28
-                elide: Text.ElideRight
-                text: (Math.scI18n ? Math.scI18n.t("Sampler Volume") : "Sampler Volume")
-                font: Style.fontH4
-                color: Style.font01Color
-            }
-            Row {
-                x: 12
-                y: 36
-                spacing: -1
-                Rectangle {
-                    objectName: "ControlCenter_SamplerVolume_Dec"
-                    width: 44
-                    height: 56
-                    color: samplerDecTap.pressed && scSamplerVolTile.canDec ? "#6a6a6a" : "#4a4a4a"
-                    border { width: 1; color: "#a8a8a8" }
-                    Text {
-                        anchors.centerIn: parent
-                        text: "-"
-                        font: Style.fontH3
-                        color: scSamplerVolTile.canDec ? "#ffffff" : "#707070"
+            MouseArea {
+                id: faderTap
+                anchors.fill: parent
+                onClicked: {
+                    var v = scFaderEchoTile.vfx
+                    if (!v) return
+                    var on = !v.enabled
+                    try {
+                        if (typeof root !== "undefined" && root && typeof root.scSetTransitionFx === "function") root.scSetTransitionFx(v, on, false)
+                        else v.enabled = on
+                    } catch (e) {
+                        try { v.enabled = on } catch (e2) {}
                     }
-                    MouseArea {
-                        id: samplerDecTap
-                        anchors.fill: parent
-                        enabled: scSamplerVolTile.canDec
-                        onClicked: scSamplerVolTile.scStepVolume(-0.05)
-                    }
-                }
-                Rectangle {
-                    objectName: "ControlCenter_SamplerVolume_Value"
-                    width: scSamplerVolTile.width - 24 - 88 + 2
-                    height: 56
-                    z: 1
-                    color: "#353a42"
-                    border { width: 1; color: "#a8a8a8" }
-                    Text {
-                        objectName: "ControlCenter_SamplerVolume_Text"
-                        anchors.centerIn: parent
-                        text: Math.round(scSamplerVolTile.vol * 100) + "%"
-                        font: Style.fontH3
-                        color: "#ffffff"
-                    }
-                }
-                Rectangle {
-                    objectName: "ControlCenter_SamplerVolume_Inc"
-                    width: 44
-                    height: 56
-                    color: samplerIncTap.pressed && scSamplerVolTile.canInc ? "#6a6a6a" : "#4a4a4a"
-                    border { width: 1; color: "#a8a8a8" }
-                    Text {
-                        anchors.centerIn: parent
-                        text: "+"
-                        font: Style.fontH3
-                        color: scSamplerVolTile.canInc ? "#ffffff" : "#707070"
-                    }
-                    MouseArea {
-                        id: samplerIncTap
-                        anchors.fill: parent
-                        enabled: scSamplerVolTile.canInc
-                        onClicked: scSamplerVolTile.scStepVolume(0.05)
-                    }
+                    try { if (typeof root !== "undefined" && root && typeof root.scCall === "function") root.scCall("upfaderEcho=" + (on ? "1" : "0")) } catch (e3) {}
                 }
             }
         }

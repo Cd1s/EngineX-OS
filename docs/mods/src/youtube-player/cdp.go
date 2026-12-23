@@ -409,6 +409,11 @@ func (b *browser) StartEngine(force bool, want string) error {
 	if want == "chromium" || (want == "" && installed) {
 		engine = "chromium"
 	}
+	if b.app != nil {
+		if err := b.app.acquireMediaLock(); err != nil {
+			return err
+		}
+	}
 	b.mu.Lock()
 	if b.running && !force {
 		if want == "" || want == b.engine {
@@ -437,6 +442,9 @@ func (b *browser) StartEngine(force bool, want string) error {
 			b.engine = "stopped"
 			b.lastError = err.Error()
 			b.mu.Unlock()
+			if b.app != nil {
+				b.app.releaseMediaLock()
+			}
 			return err
 		}
 	}
@@ -498,6 +506,9 @@ func (b *browser) Kill() {
 	b.activeID = ""
 	b.minimized = false
 	b.mu.Unlock()
+	if b.app != nil {
+		b.app.releaseMediaLock()
+	}
 	if wasRunning {
 		b.persistSessionLockedFrom(tabs, activeID)
 	}
@@ -1124,7 +1135,7 @@ func (t *tab) focusedEditable() bool {
 
 func (b *browser) launchChromium() error {
 	fixRuntimePermissions(b.app.dir)
-	root := runtimeRoot(b.app.dir)
+	root := chromiumRoot(b.app.dir)
 	bin, err := findChromiumBinary(root)
 	if err != nil {
 		return err

@@ -193,6 +193,7 @@ Item {
             busy = true
             sendAction("show", null, function(v, err) {
                 busy = false
+                if (err) { root.errorMessage = err; return }
                 browserPopup.open()
                 refreshActive()
             })
@@ -202,6 +203,7 @@ Item {
             busy = true
             sendAction("show", null, function(v, err) {
                 busy = false
+                if (err) { root.errorMessage = err; return }
                 browserPopup.open()
                 refreshActive()
             })
