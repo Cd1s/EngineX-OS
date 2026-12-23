@@ -1764,7 +1764,7 @@ Item {
                     }
                     Row {
                         spacing: 6
-                        Text { anchors.verticalCenter: parent.verticalCenter; text: "Quality"; color: "#a9bdd4"; font.pixelSize: 11 }
+                        Text { anchors.verticalCenter: parent.verticalCenter; text: "Quality (max 360p)"; color: "#a9bdd4"; font.pixelSize: 11 }
                         Repeater {
                             model: [144, 240, 360]
                             delegate: Rectangle {

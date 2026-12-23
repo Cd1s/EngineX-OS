@@ -78,7 +78,7 @@ func newApp(dir string) (*app, error) {
 }
 
 func defaultSettings() Settings {
-	return Settings{Channel: 1, Volume: 70, Muted: false, MaxTabs: maxTabsLimit, SiteMode: "mobile", Zoom: 100, SavePasswords: true, SearchEngine: "google", AudioMode: "muted", Quality: 240}
+	return Settings{Channel: 1, Volume: 70, Muted: false, MaxTabs: maxTabsLimit, SiteMode: "mobile", Zoom: 100, SavePasswords: true, SearchEngine: "google", AudioMode: "muted", Quality: 360}
 }
 
 func (a *app) settingsPath() string  { return filepath.Join(a.dir, "settings.json") }
@@ -110,7 +110,7 @@ func (a *app) load() {
 		a.settings.AudioMode = "muted"
 	}
 	if a.settings.Quality != 144 && a.settings.Quality != 240 && a.settings.Quality != 360 {
-		a.settings.Quality = 240
+		a.settings.Quality = 360
 	}
 	if err := readJSON(a.bookmarksPath(), &a.bookmarks); err != nil {
 		a.bookmarks = nil

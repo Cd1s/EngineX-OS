@@ -66,13 +66,13 @@ const pageGuardScript = `(() => {
         }
       } catch (e) {}
     };
-    let ytQ = "small";
+    let ytQ = "medium";
     const ytNames = { 144: "tiny", 240: "small", 360: "medium" };
-    window.__ngSetQuality = (h) => { try { ytQ = ytNames[String(h)] || "small"; cap(); } catch (e) {} };
+    window.__ngSetQuality = (h) => { try { ytQ = ytNames[String(h)] || "medium"; cap(); } catch (e) {} };
     const cap = () => {
       try {
         if (host.indexOf("youtube.com") >= 0 || host.indexOf("youtu.be") >= 0) {
-          const p = document.getElementById("movie_player");
+          const p = document.getElementById("movie_player") || document.querySelector("ytm-player") || document.querySelector(".html5-video-player");
           if (p && typeof p.setPlaybackQualityRange === "function") p.setPlaybackQualityRange(ytQ, ytQ);
           if (p && typeof p.setPlaybackQuality === "function") p.setPlaybackQuality(ytQ);
           const v = document.querySelector("video");
@@ -114,9 +114,11 @@ const pageGuardScript = `(() => {
     };
     preferH264();
     cap();
-    setInterval(cap, 2500);
+    setInterval(cap, 1000);
     document.addEventListener("yt-navigate-finish", cap);
     document.addEventListener("yt-page-data-updated", cap);
+    document.addEventListener("yt-player-quality-change", cap, true);
+    document.addEventListener("play", cap, true);
     window.addEventListener("load", cap);
   } catch (e) {}
 })();`
@@ -1529,7 +1531,7 @@ func (t *tab) applyQuality() {
 	q := t.app.settings.Quality
 	t.app.mu.Unlock()
 	if q != 144 && q != 240 && q != 360 {
-		q = 240
+		q = 360
 	}
 	expr := fmt.Sprintf("(() => { try { if (window.__ngSetQuality) window.__ngSetQuality(%d); } catch (e) {} })()", q)
 	_, _ = t.call("Runtime.evaluate", map[string]any{"expression": expr})
