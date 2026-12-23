@@ -109,14 +109,6 @@ MODS = [
          description=tri("面向 MixerX-450（Pioneer DJM-450 USB 4-track 模式 102）的可选官方静态 Go helper（armhf + arm64，无需外部工具）：默认 Auto 模式自动检测 DJM-450 插在左机还是右机并自动协商对端局域网音频，始终保持 Left A (CH1)、Right A (CH2)、Left B (CH3/AUX)、Right B (CH4/MIC) 固定 8 声道 48 kHz packed 24-bit（S24_3LE）顺序输出；也支持手动指定 Host/Sender、外接 USB 采集卡（零网线 PCM）及单机模式；内置 4 组不同频率（440/554/659/880 Hz）测试音与独立 EXQM v1 节拍元数据通道（250 ms 过期 / 500 ms 自动解除武装，不触碰 PCM 音频线程）。", "面向 MixerX-450（Pioneer DJM-450 USB 4-track 模式 102）的可選官方靜態 Go helper（armhf + arm64，無須外部工具）：預設 Auto 模式自動偵測 DJM-450 插在左機還是右機並自動協商對端區網音訊，始終維持 Left A (CH1)、Right A (CH2)、Left B (CH3/AUX)、Right B (CH4/MIC) 固定 8 聲道 48 kHz packed 24-bit（S24_3LE）順序輸出；亦支援手動指定 Host/Sender、外接 USB 擷取卡（零網線 PCM）及單機模式；內建 4 組不同頻率（440/554/659/880 Hz）測試音與獨立 EXQM v1 節拍中繼資料通道（250 ms 過期 / 500 ms 自動解除武裝，不觸碰 PCM 音訊執行緒）。", "Optional official static Go helper (armhf + arm64, zero external binaries) for MixerX-450 (Pioneer DJM-450 USB 4-track mode 102): Auto mode detects whether DJM-450 rear USB-B is plugged into the Left or Right SC5000 and negotiates the peer audio sender over LAN while preserving exact Left A (CH1), Right A (CH2), Left B (CH3/AUX), Right B (CH4/MIC) 8-channel 48 kHz packed 24-bit (S24_3LE) order. Also supports explicit Left/Right Host, external USB capture (zero LAN PCM), single-deck mode, 4 distinct test tones (440/554/659/880 Hz), and an isolated EXQM v1 beat metadata control path (250 ms stale / 500 ms auto-disarm)."),
          initialComments=[],
          ),
-    dict(id="dual-os-switch", version="1.0.0", category="system", issueNumber=482,
-         standalone_go="dual-os-helper",
-         author="EngineX Official & @Djpd66", tags=["Dual OS", "Switch", "Control Center", "Boot Choice"],
-         name=tri("双系统切换", "雙系統切換", "Dual OS Switch"),
-         summary=tri("在 Engine OS 与用户自行安装于 /data/enginex/rkb 的第三方运行时之间一键切换并安全返回。", "於 Engine OS 與使用者自行安裝於 /data/enginex/rkb 的第三方執行時期之間一鍵切換並安全返回。", "Switch between Engine OS and a user-installed alternate runtime under /data/enginex/rkb with guaranteed return."),
-         description=tri("官方独立静态 Go helper（armhf + arm64，无需 Python）与 QML 叠加层：在控制中心和 Web Console 中一键切换到用户自行安装于 /data/enginex/rkb/ 的兼容运行时，并支持可选开机选择（默认直接进入 Engine OS、开机询问 10 秒自动继续或仅本次启动自动切换）。严格校验 root 属主、非符号链接与权限，由 systemd 托管启动并在退出或崩溃时自动恢复 Engine OS。本 Mod 不包含任何第三方固件、二进制、密钥或解密代码。", "官方獨立靜態 Go helper（armhf + arm64，無須 Python）與 QML 疊加層：於控制中心與 Web Console 中一鍵切換至使用者自行安裝於 /data/enginex/rkb/ 的相容執行時期，並支援選用開機選擇（預設直接進入 Engine OS、開機詢問 10 秒自動繼續或僅本次啟動自動切換）。嚴格校驗 root 屬主、非符號連結與權限，由 systemd 託管啟動並於退出或當機時自動恢復 Engine OS。本 Mod 不包含任何第三方韌體、二進位檔、金鑰或解密程式碼。", "Official standalone static Go helper (armhf + arm64, zero Python) and QML overlay to switch from Control Center or the Web Console to a user-installed alternate runtime under /data/enginex/rkb/, with optional boot choice (Engine OS default, once-per-boot 10 s prompt, or crash-loop-guarded auto-switch). Validates root ownership, non-symlink paths, and permissions before handing off to systemd with automatic return to Engine OS on exit or crash. Ships no third-party firmware, binaries, keys, or decryption code."),
-         initialComments=[comment("Djpd66", "Switch between Engine OS and an alternate runtime without reflashing", 482, "", "2026-12-16")],
-         ),
     dict(id="keyboard-russian", version="1.0.0", category="keyboard", issueNumber=331,
          keyboard_locale="ru_RU", author="EngineX Official", tags=["Keyboard", "Russian", "On-screen"],
          name=tri("俄语键盘", "俄語鍵盤", "Russian Keyboard"),
@@ -212,9 +204,6 @@ HELPERS = {"armv7": dict(GOARCH="arm", GOARM="7"), "arm64": dict(GOARCH="arm64")
 # other than the Go programs in bin/ equals what the committed sources build today. Any other archive for
 # them fails. Drop an entry when the hosts' Go is at least the version named, and rebuild.
 PINNED_ARCHIVES = {
-    "dual-os-switch-1.0.0.tar.gz": (
-        "b57df81a412f2a74561868870ac2005e1ac21db930dbc136ed8f7bff40f1f70b",
-        "dual-os-helper built with go1.27.3 (2026-12-16), newer than the build hosts' Go 1.27.1"),
     "splash-manager-1.0.3.tar.gz": (
         "9924c0ba0744b028c277d6bd94d93135bf0ed9e3c784c7ce0c4e0579d2450060",
         "splash-server built with go1.27.3 (2026-12-08), newer than the build hosts' Go 1.27.1"),

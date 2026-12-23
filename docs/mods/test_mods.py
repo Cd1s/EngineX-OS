@@ -36,7 +36,7 @@ class ModTests(unittest.TestCase):
     def test_registry_and_archive_members(self):
         registry = json.loads((BASE / "registry.json").read_text())
         self.assertEqual(registry["updatedAt"], "2026-12-16")
-        self.assertEqual(len(registry["mods"]), 18)
+        self.assertEqual(len(registry["mods"]), 17)
         for mod in registry["mods"]:
             blob = (BASE / "packages" / Path(mod["downloadUrl"]).name).read_bytes()
             self.assertEqual(len(blob), mod["size"])
@@ -85,11 +85,11 @@ class ModTests(unittest.TestCase):
         self.assertEqual(merged["tags"], ["b"])
 
     def test_pinned_archives_are_accepted_only_as_committed(self):
-        # dual-os-switch and splash-manager were built with go1.27.3, newer than the build hosts' Go 1.27.1:
-        # the builder keeps exactly those bytes (no Go downgrade) and refuses any other archive for them.
+        # splash-manager was built with go1.27.3, newer than the build hosts' Go 1.27.1:
+        # the builder keeps exactly those bytes (no Go downgrade) and refuses any other archive for it.
         builder = load_builder()
         registry = {m["downloadUrl"].rsplit("/", 1)[1]: m for m in json.loads((BASE / "registry.json").read_text())["mods"]}
-        self.assertEqual(set(builder.PINNED_ARCHIVES), {"dual-os-switch-1.0.0.tar.gz", "splash-manager-1.0.3.tar.gz"})
+        self.assertEqual(set(builder.PINNED_ARCHIVES), {"splash-manager-1.0.3.tar.gz"})
         for name, (sha, reason) in builder.PINNED_ARCHIVES.items():
             path = BASE / "packages" / name
             blob = path.read_bytes()
@@ -152,8 +152,7 @@ class ModTests(unittest.TestCase):
                 self.assertEqual(manifest["script"], "start.sh")
                 self.assertFalse(mod["requiresPython"])
                 bin_prefix = (
-                    "dual-os-helper" if mod["id"] == "dual-os-switch"
-                    else "splash-server" if mod["id"] == "splash-manager"
+                    "splash-server" if mod["id"] == "splash-manager"
                     else "enginex-mod-helper"
                 )
                 for arch_key, (ei_class, machine) in (("armv7", (1, 40)), ("arm64", (2, 183))):

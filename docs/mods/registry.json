@@ -492,59 +492,6 @@
       "requiresPython": false
     },
     {
-      "id": "dual-os-switch",
-      "version": "1.0.0",
-      "category": "system",
-      "issueNumber": 482,
-      "author": "EngineX Official & @Djpd66",
-      "tags": [
-        "Dual OS",
-        "Switch",
-        "Control Center",
-        "Boot Choice"
-      ],
-      "name": {
-        "s": "双系统切换",
-        "t": "雙系統切換",
-        "e": "Dual OS Switch"
-      },
-      "summary": {
-        "s": "在 Engine OS 与用户自行安装于 /data/enginex/rkb 的第三方运行时之间一键切换并安全返回。",
-        "t": "於 Engine OS 與使用者自行安裝於 /data/enginex/rkb 的第三方執行時期之間一鍵切換並安全返回。",
-        "e": "Switch between Engine OS and a user-installed alternate runtime under /data/enginex/rkb with guaranteed return."
-      },
-      "description": {
-        "s": "官方独立静态 Go helper（armhf + arm64，无需 Python）与 QML 叠加层：在控制中心和 Web Console 中一键切换到用户自行安装于 /data/enginex/rkb/ 的兼容运行时，并支持可选开机选择（默认直接进入 Engine OS、开机询问 10 秒自动继续或仅本次启动自动切换）。严格校验 root 属主、非符号链接与权限，由 systemd 托管启动并在退出或崩溃时自动恢复 Engine OS。本 Mod 不包含任何第三方固件、二进制、密钥或解密代码。",
-        "t": "官方獨立靜態 Go helper（armhf + arm64，無須 Python）與 QML 疊加層：於控制中心與 Web Console 中一鍵切換至使用者自行安裝於 /data/enginex/rkb/ 的相容執行時期，並支援選用開機選擇（預設直接進入 Engine OS、開機詢問 10 秒自動繼續或僅本次啟動自動切換）。嚴格校驗 root 屬主、非符號連結與權限，由 systemd 託管啟動並於退出或當機時自動恢復 Engine OS。本 Mod 不包含任何第三方韌體、二進位檔、金鑰或解密程式碼。",
-        "e": "Official standalone static Go helper (armhf + arm64, zero Python) and QML overlay to switch from Control Center or the Web Console to a user-installed alternate runtime under /data/enginex/rkb/, with optional boot choice (Engine OS default, once-per-boot 10 s prompt, or crash-loop-guarded auto-switch). Validates root ownership, non-symlink paths, and permissions before handing off to systemd with automatic return to Engine OS on exit or crash. Ships no third-party firmware, binaries, keys, or decryption code."
-      },
-      "initialComments": [
-        {
-          "author": "Djpd66",
-          "body": "Switch between Engine OS and an alternate runtime without reflashing",
-          "date": "2026-12-16",
-          "issueNumber": 482,
-          "url": "https://github.com/Cd1s/EngineX-OS/issues/482"
-        }
-      ],
-      "official": true,
-      "downloadUrl": "mods/packages/dual-os-switch-1.0.0.tar.gz",
-      "sha256": "b57df81a412f2a74561868870ac2005e1ac21db930dbc136ed8f7bff40f1f70b",
-      "size": 2802485,
-      "models": "All 16 Models",
-      "hardwareValidation": "not-tested",
-      "stars": 0,
-      "downloads": 0,
-      "license": "GPL-3.0-or-later",
-      "sourceUrl": "https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src/dual-os-switch",
-      "runtimeStatus": "background-helper",
-      "helperArch": [
-        "armv7",
-        "arm64"
-      ],
-      "requiresPython": false
-    },
-    {
       "id": "keyboard-russian",
       "version": "1.0.0",
       "category": "keyboard",
