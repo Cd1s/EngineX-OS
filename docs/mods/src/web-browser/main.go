@@ -77,7 +77,7 @@ func newApp(dir string) (*app, error) {
 }
 
 func defaultSettings() Settings {
-	return Settings{Channel: 1, Volume: 70, Muted: false, MaxTabs: maxTabsLimit, SiteMode: "mobile", Zoom: 100, SavePasswords: true, SearchEngine: "google"}
+	return Settings{Channel: 1, Volume: 70, Muted: false, MaxTabs: maxTabsLimit, SiteMode: "mobile", Zoom: 100, SavePasswords: true, SearchEngine: "google", AudioMode: "muted", Quality: 240}
 }
 
 func (a *app) settingsPath() string  { return filepath.Join(a.dir, "settings.json") }
@@ -104,6 +104,12 @@ func (a *app) load() {
 	}
 	if !validSearchEngine(a.settings.SearchEngine) {
 		a.settings.SearchEngine = "google"
+	}
+	if a.settings.AudioMode != "headphones" && a.settings.AudioMode != "slip" && a.settings.AudioMode != "mixer" {
+		a.settings.AudioMode = "muted"
+	}
+	if a.settings.Quality != 144 && a.settings.Quality != 240 && a.settings.Quality != 360 {
+		a.settings.Quality = 240
 	}
 	if err := readJSON(a.bookmarksPath(), &a.bookmarks); err != nil {
 		a.bookmarks = nil
@@ -377,6 +383,25 @@ func (a *app) action(req *ActionRequest) error {
 		a.settings.ClearOnExit = req.ClearOnExit
 		a.mu.Unlock()
 		a.saveSettings()
+		return nil
+	case "set_audio_mode":
+		if req.AudioMode != "muted" && req.AudioMode != "headphones" && req.AudioMode != "slip" && req.AudioMode != "mixer" {
+			return errors.New("audioMode must be muted, headphones, slip or mixer")
+		}
+		a.mu.Lock()
+		a.settings.AudioMode = req.AudioMode
+		a.mu.Unlock()
+		a.saveSettings()
+		return nil
+	case "set_quality":
+		if req.Quality != 144 && req.Quality != 240 && req.Quality != 360 {
+			return errors.New("quality must be 144, 240 or 360")
+		}
+		a.mu.Lock()
+		a.settings.Quality = req.Quality
+		a.mu.Unlock()
+		a.saveSettings()
+		a.browser.applySettingsToTabs()
 		return nil
 	case "set_search_engine":
 		if !validSearchEngine(req.SearchEngine) {

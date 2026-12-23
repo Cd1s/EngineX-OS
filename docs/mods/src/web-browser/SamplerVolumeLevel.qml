@@ -101,7 +101,7 @@ Item {
             var eng = v.engine === "chromium" ? "NetGlide" : "Reader"
             root.tileDetail = (v.minimized ? "Minimized" : "Running") + " · " + eng
         } else if (v.minimized) {
-            root.tileDetail = "Minimized · tap to restore"
+            root.tileDetail = "▣ Minimized · tap to restore"
         } else if (v.error && v.error.length > 0) {
             root.tileDetail = "Error · tap to open"
         } else {
@@ -189,6 +189,15 @@ Item {
             return
         }
         var running = !!(root.state && root.state.running)
+        if (root.state && root.state.minimized) {
+            busy = true
+            sendAction("show", null, function(v, err) {
+                busy = false
+                browserPopup.open()
+                refreshActive()
+            })
+            return
+        }
         if (running) {
             busy = true
             sendAction("show", null, function(v, err) {
@@ -620,6 +629,14 @@ Item {
 
     function setSiteMode(mode) {
         root.sendAction("set_site_mode", { siteMode: mode })
+    }
+
+    function setAudioMode(mode) {
+        root.sendAction("set_audio_mode", { audioMode: mode }, function() { root.pollStatus() })
+    }
+
+    function setQuality(q) {
+        root.sendAction("set_quality", { quality: q }, function() { root.pollStatus() })
     }
 
     function runClearData() {
@@ -1763,6 +1780,36 @@ Item {
                         text: "Home page: " + root.homePage
                         color: "#8fa6bf"
                         font.pixelSize: 11
+                    }
+                    Row {
+                        spacing: 6
+                        Text { anchors.verticalCenter: parent.verticalCenter; text: "Audio"; color: "#a9bdd4"; font.pixelSize: 13 }
+                        Repeater {
+                            model: [{ id: "muted", label: "Mute" }, { id: "headphones", label: "Headphones" }, { id: "slip", label: "Slip" }, { id: "mixer", label: "Mixer" }]
+                            delegate: Rectangle {
+                                readonly property bool active: root.state && root.state.settings && root.state.settings.audioMode === modelData.id
+                                width: 96; height: 28; radius: 6
+                                color: active ? "#0d5a78" : "#1b2d42"
+                                border.color: active ? "#00c3e3" : "#22364a"
+                                Text { anchors.centerIn: parent; text: modelData.label; color: "#ffffff"; font.pixelSize: 11 }
+                                MouseArea { anchors.fill: parent; onClicked: root.setAudioMode(modelData.id) }
+                            }
+                        }
+                    }
+                    Row {
+                        spacing: 6
+                        Text { anchors.verticalCenter: parent.verticalCenter; text: "Quality"; color: "#a9bdd4"; font.pixelSize: 11 }
+                        Repeater {
+                            model: [144, 240, 360]
+                            delegate: Rectangle {
+                                readonly property bool active: root.state && root.state.settings && root.state.settings.quality === modelData
+                                width: 64; height: 26; radius: 5
+                                color: active ? "#0d5a78" : "#1b2d42"
+                                border.color: active ? "#00c3e3" : "#22364a"
+                                Text { anchors.centerIn: parent; text: String(modelData) + "p"; color: "#ffffff"; font.pixelSize: 11 }
+                                MouseArea { anchors.fill: parent; onClicked: root.setQuality(modelData) }
+                            }
+                        }
                     }
                     Text {
                         width: parent.width

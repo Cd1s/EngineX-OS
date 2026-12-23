@@ -123,7 +123,7 @@ func TestScriptEnvironment(t *testing.T) {
 // Every shipped official package must install and validate; tailscale-remote is a built-in system Mod.
 func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 	paths, err := filepath.Glob("../../docs/mods/packages/*.tar.gz")
-	if err != nil || len(paths) != 17 {
+	if err != nil || len(paths) != 19 {
 		t.Fatalf("official packages: %v %v", paths, err)
 	}
 	deck := testCompatibilityDeck(t)
@@ -195,7 +195,7 @@ func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 		}
 	}
 	list, err := mgr.Discover()
-	if err != nil || len(list) != 16 {
+	if err != nil || len(list) != 18 {
 		t.Fatalf("installed: %+v %v", list, err)
 	}
 	for _, m := range list {

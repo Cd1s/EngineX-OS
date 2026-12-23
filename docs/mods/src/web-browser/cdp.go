@@ -66,14 +66,17 @@ const pageGuardScript = `(() => {
         }
       } catch (e) {}
     };
+    let ytQ = "small";
+    const ytNames = { 144: "tiny", 240: "small", 360: "medium" };
+    window.__ngSetQuality = (h) => { try { ytQ = ytNames[String(h)] || "small"; cap(); } catch (e) {} };
     const cap = () => {
       try {
         if (host.indexOf("youtube.com") >= 0 || host.indexOf("youtu.be") >= 0) {
           const p = document.getElementById("movie_player");
-          if (p && typeof p.setPlaybackQualityRange === "function") p.setPlaybackQualityRange("small", "small");
-          if (p && typeof p.setPlaybackQuality === "function") p.setPlaybackQuality("small");
+          if (p && typeof p.setPlaybackQualityRange === "function") p.setPlaybackQualityRange(ytQ, ytQ);
+          if (p && typeof p.setPlaybackQuality === "function") p.setPlaybackQuality(ytQ);
           const v = document.querySelector("video");
-          if (v && typeof v.setPlaybackQuality === "function") v.setPlaybackQuality("small");
+          if (v && typeof v.setPlaybackQuality === "function") v.setPlaybackQuality(ytQ);
         } else if (host.indexOf("vimeo.com") >= 0) {
           document.querySelectorAll('iframe[src*="player.vimeo.com"]').forEach((f) => {
             try {
@@ -1471,6 +1474,7 @@ func (t *tab) enablePage() error {
 	}
 	t.applySiteMode()
 	t.applyZoom()
+	t.applyQuality()
 	return nil
 }
 
@@ -1506,6 +1510,20 @@ func (t *tab) applyZoom() {
 	_, _ = t.call("Runtime.evaluate", map[string]any{"expression": expr})
 }
 
+func (t *tab) applyQuality() {
+	if t.app == nil {
+		return
+	}
+	t.app.mu.Lock()
+	q := t.app.settings.Quality
+	t.app.mu.Unlock()
+	if q != 144 && q != 240 && q != 360 {
+		q = 240
+	}
+	expr := fmt.Sprintf("(() => { try { if (window.__ngSetQuality) window.__ngSetQuality(%d); } catch (e) {} })()", q)
+	_, _ = t.call("Runtime.evaluate", map[string]any{"expression": expr})
+}
+
 func (b *browser) applySettingsToTabs() {
 	b.mu.Lock()
 	tabs := append([]*tab(nil), b.tabs...)
@@ -1513,6 +1531,7 @@ func (b *browser) applySettingsToTabs() {
 	for _, t := range tabs {
 		t.applySiteMode()
 		t.applyZoom()
+		t.applyQuality()
 	}
 }
 
@@ -1669,10 +1688,12 @@ func (t *tab) readLoop() {
 				}
 				go t.refreshTitle()
 				go t.applyZoom()
+				go t.applyQuality()
 			}
 		} else if msg.Method == "Page.loadEventFired" {
 			go t.refreshTitle()
 			go t.applyZoom()
+			go t.applyQuality()
 		} else if msg.Method == "Runtime.bindingCalled" {
 			var ev struct {
 				Name    string `json:"name"`

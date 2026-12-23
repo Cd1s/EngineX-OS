@@ -227,3 +227,39 @@ Browser** → tap **Install Chromium engine** once for full December 2026 compat
 
 Disable/remove in **Mod Hub**. State and the downloaded runtime can be removed by deleting
 `/data/enginex/mods-state/web-browser`.
+
+## Shared audio routing settings (headphones / slip / mixer) and what the EngineX core author must add
+
+All three media Mods (`web-browser`/NetGlide, `youtube-player`, `netflix-player`) store the same audio
+routing fields in their own `settings.json` and expose them in `/status`:
+
+- `settings.audioMode`: `muted` (default), `headphones`, `slip`, `mixer`
+- `settings.channel`: `1..4` (mixer input channel when `audioMode = mixer`)
+
+Today the Mods keep page audio muted so a browser/player can never disturb the DJ mix. To make the
+audio actually audible, the **EngineX core author** should add one shared `media-in` feature (do not
+patch per-Mod binaries and do not touch the real-time audio thread):
+
+1. Create a per-app PCM sink owned by the core, e.g. a FIFO/socket
+   `/run/enginex/media-in/<mod-id>.pcm` for `web-browser`, `youtube-player`, `netflix-player`
+   (48 kHz, stereo, s16le interleaved). The core creates the FIFO/socket before the Mod starts and
+   reads/discards when nobody is routed.
+2. Mods detect the sink; when present and `audioMode != muted` they write decoded page/video audio
+   to it (or the core captures the Chromium/app audio through a PulseAudio/PipeWire null sink and
+   maps it to the same virtual source). Keep capture off the ALSA real-time core (CPU0).
+3. Add routing modes in the core mixer:
+   - `headphones`: both headphone channels get the app audio (normal listening);
+   - `slip`: one headphone channel gets the app audio (e.g. Netflix/YouTube) and the other keeps
+     the club/cue mix — the left/right assignment must be configurable, default app on left,
+     club/cue on right, without changing the master/booth mix;
+   - `mixer`: inject the app audio into Engine mixer channel 1–4 selected by `settings.channel`,
+     following the existing mixer gain/EQ/fader path.
+4. Expose one core API/HTTP endpoint (`GET /api/media-in`, `POST /api/media-in`) that reports the
+   detected sinks and active mods and accepts `{modId, mode, channel}` so the core UI can also change
+   routing; verify the Mod's `/status` still wins when changed in the Mod settings.
+5. Safety contract: the core must never block the audio thread waiting for a Mod sink; if a Mod
+   stalls, drop/silence its source and keep Engine playing. Limit each source to one reader, mix at
+   most the three media sources, and meter/clip them independently.
+
+The Mods do not modify `libengine-ui-hook.so`; this is left for the core author as requested above.
+

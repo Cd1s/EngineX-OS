@@ -15,6 +15,8 @@ type Settings struct {
 	SavePasswords bool   `json:"savePasswords"`
 	ClearOnExit   bool   `json:"clearOnExit"`
 	SearchEngine  string `json:"searchEngine"`
+	AudioMode     string `json:"audioMode"`
+	Quality       int    `json:"quality"`
 }
 
 type Bookmark struct {
@@ -107,6 +109,8 @@ type ActionRequest struct {
 	SavePasswords bool    `json:"savePasswords,omitempty"`
 	SearchEngine  string  `json:"searchEngine,omitempty"`
 	Engine        string  `json:"engine,omitempty"`
+	AudioMode     string  `json:"audioMode,omitempty"`
+	Quality       int     `json:"quality,omitempty"`
 	X             float64 `json:"x,omitempty"`
 	Y             float64 `json:"y,omitempty"`
 }
