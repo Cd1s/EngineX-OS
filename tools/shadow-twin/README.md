@@ -163,7 +163,7 @@ SHADOW_TWIN_WORK=/var/tmp/<fresh> SHADOW_TWIN_BOARD=JP13 enginex-run sandbox -- 
 
 ## 5b. The playing song stays on its deck (`check_locked_deck.py`)
 
-Presses the buttons of the page Offline Library on a playing deck, with "Lock Playing Deck" on and off (#536). It can also keep one unit of any board up and put questions to its running screen; see the head of the file.
+Presses the buttons of the page Offline Library on a playing deck, with "Lock Playing Deck" on and off (#536), and then PLAY 20 to 1000 ms after our load command, while Engine still imports the song (`ONLY_LAST=1`: that part alone; `slow_import_fixture.c` makes the import slow): the song that was started stays. It can also keep one unit of any board up and put questions to its running screen; see the head of the file.
 
 ```bash
 SHADOW_TWIN_WORK=/var/tmp/<fresh> SHADOW_TWIN_BOARD=JP24 enginex-run sandbox -- python3 tools/shadow-twin/check_locked_deck.py

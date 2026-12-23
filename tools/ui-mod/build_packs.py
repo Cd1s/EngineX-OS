@@ -4422,7 +4422,7 @@ SERVICES_MAIN = """
 		else if (e.phase === "seek") scLineKeepRelease(d, e, Date.now())
 	}
 	// A load the keeper did not start came while its own was out. Engine cannot tell the keeper whose track lands, so the
-	// keeper lets go: no seek, no restore line (its own load may still land, at the track's start).
+	// keeper lets go: no seek, no restore line, and its own load, if that comes later, is stopped at the deck (scLoadMark).
 	function scLineKeepDjLoad(d) {
 		scLineKeepDrop(d, "not restored: a track was loaded on the deck while the restore was on its way")
 	}
@@ -4448,7 +4448,7 @@ SERVICES_MAIN = """
 		const t = root.scTr("/Client/Librarian/AddToDatabaseAndLoadToDeck" + d)
 		if (!t) { scLineKeepDrop(d, "not restored: no load action"); return }
 		e.load = {asked: now, seen: false}
-		t.url = scLineKeepUrl(e.path)
+		t.url = scLineKeepUrl(e.path) + (root.scLoadMark ? root.scLoadMark(d, () => root.scLineKeepDeck[d] === e && !root.scLoadPlays(d), () => {}) : "")
 	}
 	// Engine puts a loaded track at its start or cue, and again at its cue when the track's analysis finishes later
 	// (PRIME 4 G2 sandbox): move it to the kept position until it stays there with the analysis done. Paused once, at
@@ -10931,6 +10931,11 @@ SERVICES_MAIN = """
 		const req = reply.request
 		if (req && req.id) root.scRemoteExecute(req)
 	}
+	function scRemoteKept(id) { // the deck was started while Engine imported the file: it plays on, nothing was loaded
+		if (!scRemoteActive || scRemoteActive.id !== id) return
+		scRemoteActive = null
+		root.scRemoteReport(id, "rejected", "deck playing")
+	}
 	function scRemoteExecute(req) {
 		const deck = parseInt(req.deck)
 		if (scRemoteActive) { root.scRemoteReport(req.id, "rejected", "busy"); return }
@@ -10940,13 +10945,15 @@ SERVICES_MAIN = """
 		const load = root.scTr("/Client/Librarian/AddToDatabaseAndLoadToDeck" + deck)
 		if (!ps || !load) { root.scRemoteReport(req.id, "failed", "deck unavailable"); return }
 		if (ps.state || root.scRemoteBusy(deck)) { root.scRemoteReport(req.id, "rejected", "deck playing"); return }
-		// Without Engine's lock, play pressed while Engine loads would swap the playing track.
+		// Without Engine's lock, play pressed while Engine loads would swap the playing track. (Up to the moment Engine gives the deck the track,
+		// scLoadMark sees to that.)
 		// Unknown counts as off: the load goes ahead only while the deck reads On.
 		const lock = root.scRemoteLock()
 		if (lock !== true) { root.scRemoteReport(req.id, "rejected", lock === false ? "lock playing deck is off" : "lock playing deck unknown"); return }
 		const before = root.scRemoteHeld(deck)
 		// encodeURI keeps "#" and "?": in a file name they would start a fragment or query.
 		load.url = "file://" + encodeURI(req.file).replace(/#/g, "%23").replace(/[?]/g, "%3F")
+			+ (root.scLoadMark ? root.scLoadMark(deck, () => !root.scRemoteBusy(deck), () => root.scRemoteKept(req.id)) : "")
 		let path = String(req.path)
 		if (path.normalize) path = path.normalize("NFC")
 		scRemoteActive = {id: req.id, deck: deck, file: String(req.file), path: path, until: Date.now() + 5000, before: before, fresh: false, hint: req.hint || null}
@@ -12381,9 +12388,63 @@ SERVICES_MAIN = """
 		scPriorityXhr.setRequestHeader("Content-Type", "application/json")
 		scPriorityXhr.send(JSON.stringify({ path: hasPath ? path : "", net: hasNet ? net : "", source: source, deck: deck || 0 }))
 	}
+	// #536: every load of ours goes through Engine's import, and only Engine's own LoadToDeck asks "Lock Playing Deck". The import takes a moment,
+	// from a slow stick seconds, and a song the DJ started meanwhile was thrown out. So each command carries a number (scLoadMark), and the hook
+	// stops the load at the deck, before anything there has changed, and asks here (deck_keeps_its_song in engine_ui_hook.c): it writes the number
+	// into the name of Engine's collection controller, the handler below runs within that call, and "enginex-kept" in its place means the
+	// deck keeps its song. may(): may the load go on. kept(): what is to be done when not. Loads of the DJ's own carry no number.
+	property var scLoadsOut: ({}) // number -> {deck, may, kept, at}
+	property int scLoadCount: 0
+	function scLoadMark(deck, may, kept) {
+		if (root.scOff("gateway")) return "" // the hook's part is switched off with it
+		const now = Date.now(), n = ++scLoadCount
+		for (const k in scLoadsOut) if (now - scLoadsOut[k].at > 600000) delete scLoadsOut[k] // never landed: no such file
+		scLoadsOut[n] = {deck: deck, may: may, kept: kept, at: now}
+		return "#enginex-load=" + n
+	}
+	function scLoadPlays(deck) { const t = root.scTr("/Engine/Deck" + deck + "/PlayState"); return !!(t && t.state) }
+	// A button that names a deck. A deck that played when it was pressed, with the lock off, is loaded as LOAD does it; one that was started since
+	// keeps its song, and shows the hint of the official software where that shows it. told(): the page's own words, if it is still there.
+	function scLoadMarkTap(deck, played, told) {
+		return scLoadMark(deck, () => !scLoadPlays(deck) || (played && root.scRemoteLock() !== true), () => {
+			root.scLoadHint(deck)
+			try { told() } catch (err) {}
+		})
+	}
+	function scLoadHint(deck) {
+		const t = root.scTr("/Engine/Deck" + deck + "/NeedleDropSafetyHint") // "Pause playback to enable" on the deck, as at the needle strip
+		if (!t) return
+		t.state = true
+		scLoadHintTimer.restart()
+	}
+	Timer {
+		id: scLoadHintTimer
+		interval: 1500
+		onTriggered: {
+			for (let d = 1; d <= 4; d++) {
+				const t = root.scTr("/Engine/Deck" + d + "/NeedleDropSafetyHint")
+				if (t && t.state) t.state = false
+			}
+		}
+	}
+	Connections {
+		target: Planck.librarianController ? Planck.librarianController.collectionController : null
+		ignoreUnknownSignals: true
+		function onObjectNameChanged() { root.scLoadAsked(target) }
+	}
+	function scLoadAsked(controller) {
+		const m = /^enginex-load=(\\d+)$/.exec(String(controller.objectName)), e = m ? scLoadsOut[m[1]] : null
+		if (!e) return
+		delete scLoadsOut[m[1]]
+		if (e.may()) return
+		controller.objectName = "enginex-kept=" + m[1]
+		console.warn("EngineX load step=kept deck=" + e.deck)
+		Qt.callLater(e.kept)
+	}
 	// A streamed row with a stemmed local copy (the services' own Stems lists)
 	// is swapped for that copy as it loads, so the deck has its Stems. Engine's
-	// own import finds the track it already imported; a playing deck is left alone.
+	// own import finds the track it already imported; a playing deck is left alone, also one the DJ starts before the copy is there (it plays on
+	// from the stream, without Stems until its next load).
 	function scSwapStemmed(deck, uri) {
 		// Every call (another URI, or the same track loaded again) is a new load of the deck: an answer to an older one is dropped (#305).
 		const load = root.scLoadSeq[deck] = (root.scLoadSeq[deck] || 0) + 1
@@ -12417,6 +12478,7 @@ SERVICES_MAIN = """
 			const info = JSON.parse(x.responseText)
 			if (info.ready === false) return
 			Planck.getProperty("/Client/Librarian/AddToDatabaseAndLoadToDeck%1".arg(deck)).translator.url = "file://" + encodeURI(info.path).replace(/#/g, "%23").replace(/\\?/g, "%3F")
+				+ (root.scLoadMark ? root.scLoadMark(deck, () => !root.scLoadPlays(deck), () => {}) : "")
 		}
 		x.send()
 	}
@@ -12433,6 +12495,7 @@ SERVICES_MAIN = """
 			if (info.ready !== true || !info.path) return
 			console.warn("EngineX stems step=official-swap deck=" + deck)
 			Planck.getProperty("/Client/Librarian/AddToDatabaseAndLoadToDeck%1".arg(deck)).translator.url = "file://" + encodeURI(info.path).replace(/#/g, "%23").replace(/\\?/g, "%3F")
+				+ (root.scLoadMark ? root.scLoadMark(deck, () => !root.scLoadPlays(deck), () => {}) : "")
 		}
 		x.send()
 	}
@@ -18531,11 +18594,12 @@ OFFLINE_LIBRARY_OVERLAY = r"""
         scOfflineToastTimer.restart()
     }
 
-    function scOfflineDispatchDeckLoad(deck, trackPath) {
+    function scOfflineDispatchDeckLoad(deck, trackPath, wasPlaying) {
         if (!trackPath || !deck) return
         const prop = Planck.getProperty("/Client/Librarian/AddToDatabaseAndLoadToDeck%1".arg(deck))
         if (!prop || !prop.translator) return
-        prop.translator.url = "file://" + String(trackPath).split("/").map(encodeURIComponent).join("/")
+        const mark = typeof root !== "undefined" && root && root.scLoadMarkTap ? root.scLoadMarkTap(deck, wasPlaying, scOfflineShowHint) : ""
+        prop.translator.url = "file://" + String(trackPath).split("/").map(encodeURIComponent).join("/") + mark
         const msg = (typeof root !== "undefined" && root && root.scT)
             ? root.scT("Loaded to Deck %1").arg(deck)
             : ("Loaded to Deck " + deck)
@@ -18553,14 +18617,19 @@ OFFLINE_LIBRARY_OVERLAY = r"""
         return 0
     }
 
+    function scOfflineShowHint() {
+        const hint = "Pause playback to enable"
+        scOfflineShowToast(typeof root !== "undefined" && root && root.scT ? root.scT(hint) : hint)
+    }
+
     // Engine's "Lock Playing Deck" guards LoadToDeck, not the import this page loads with, so it is asked here, with the stock hint
-    // (#536). The song is made ready between the tap and the load: a deck started meanwhile keeps the one it plays.
+    // (#536). The song is made ready between the tap and the load, and imported after it: a deck started meanwhile keeps the one it
+    // plays (here, and in scLoadMarkTap).
     function scOfflineMayLoad(deck, wasPlaying) {
         const p = Planck.getProperty("/Client/Preferences/Profile/Application/LockPlayingDeck")
         const locked = !!(p && p.translator) && p.translator.string === "On"
         if (deck && (!scOfflinePlaying(deck) || (wasPlaying && !locked))) return true
-        const hint = "Pause playback to enable"
-        scOfflineShowToast(typeof root !== "undefined" && root && root.scT ? root.scT(hint) : hint)
+        scOfflineShowHint()
         return false
     }
 
@@ -18591,13 +18660,13 @@ OFFLINE_LIBRARY_OVERLAY = r"""
                     if (data && data.path) loadPath = String(data.path)
                 } catch (e) {}
             }
-            if (scOfflineMayLoad(deck, wasPlaying)) scOfflineDispatchDeckLoad(deck, loadPath)
+            if (scOfflineMayLoad(deck, wasPlaying)) scOfflineDispatchDeckLoad(deck, loadPath, wasPlaying)
         }
         try {
             x.send(JSON.stringify({ service: serviceId, id: trackId, path: trackPath }))
         } catch (e) {
             if (scOfflinePrepareXhr === x) scOfflinePrepareXhr = null
-            scOfflineDispatchDeckLoad(deck, trackPath)
+            scOfflineDispatchDeckLoad(deck, trackPath, wasPlaying)
         }
     }
 
