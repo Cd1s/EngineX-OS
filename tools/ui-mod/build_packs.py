@@ -16897,8 +16897,38 @@ OFFLINE_LIBRARY_OVERLAY = r"""
         scOfflineToastTimer.restart()
     }
 
+    function scOfflineDeckBlockedReason(deck) {
+        if (!deck) return ""
+        if (typeof root !== "undefined" && root && root.scDeckLocked && root.scDeckLocked(deck)) {
+            return (typeof root !== "undefined" && root && root.scT)
+                ? root.scT("Pause playback to enable")
+                : "Pause playback to enable"
+        }
+        const lockProp = Planck.getProperty("/Client/Preferences/Profile/Application/LockPlayingDeck")
+        const lockOn = !!(lockProp && lockProp.translator && lockProp.translator.string === "On")
+        const playProp = Planck.getProperty("/Engine/Deck%1/PlayState".arg(deck))
+        const playing = !!(playProp && playProp.translator && playProp.translator.state)
+        if (lockOn && playing) {
+            return (typeof root !== "undefined" && root && root.scT)
+                ? root.scT("Pause playback to enable")
+                : "Pause playback to enable"
+        }
+        const loadProp = Planck.getProperty("/Engine/Deck%1/Track/SongLoading".arg(deck))
+        if (loadProp && loadProp.translator && loadProp.translator.state) {
+            return (typeof root !== "undefined" && root && root.scT)
+                ? root.scT("Pause playback to enable")
+                : "Pause playback to enable"
+        }
+        return ""
+    }
+
     function scOfflineDispatchDeckLoad(deck, trackPath) {
         if (!trackPath || !deck) return
+        const blocked = scOfflineDeckBlockedReason(deck)
+        if (blocked) {
+            scOfflineShowToast(blocked)
+            return
+        }
         const prop = Planck.getProperty("/Client/Librarian/AddToDatabaseAndLoadToDeck%1".arg(deck))
         if (!prop || !prop.translator) return
         prop.translator.url = "file://" + String(trackPath).split("/").map(encodeURIComponent).join("/")
@@ -16911,6 +16941,11 @@ OFFLINE_LIBRARY_OVERLAY = r"""
     function scOfflineLoadToDeck(deck, track) {
         const trackPath = (track && typeof track === "object") ? (track.path || "") : String(track || "")
         if (!trackPath || !deck || !scOfflineActive) return
+        const blocked = scOfflineDeckBlockedReason(deck)
+        if (blocked) {
+            scOfflineShowToast(blocked)
+            return
+        }
         const serviceId = (track && typeof track === "object")
             ? (track.service || scOfflineSelectedService || "")
             : (scOfflineSelectedService || "")

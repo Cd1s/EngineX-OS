@@ -24714,6 +24714,84 @@ class OfflineLibraryBrowserTest(unittest.TestCase):
             for col_idx, val in enumerate(rows[key]):
                 self.assertTrue(val.strip(), f"empty locale column {col_idx} for {key!r}")
 
+    def test_offline_library_load_respects_lock_playing_deck_536(self):
+        """#536: D1-D4 offline load buttons must respect LockPlayingDeck and SongLoading."""
+        src = bp.OFFLINE_LIBRARY_OVERLAY
+        start = src.index("    function scOfflineDeckBlockedReason(deck) {")
+        end = src.index("    function scOfflineFetchTracks(")
+        fn_block = src[start:end].replace("    function ", "function ")
+        js = f"""
+const assert = require('assert');
+String.prototype.arg = function(v) {{ return this.replace('%1', String(v)); }};
+let props = {{}};
+const Planck = {{ getProperty(p) {{ return props[p] || null; }} }};
+const root = {{ scT(s) {{ return s; }}, scDeckLocked() {{ return false; }} }};
+let scOfflineActive = true;
+let scOfflineSelectedService = 'deezer';
+let scOfflinePrepareXhr = null;
+let toasts = [];
+let xhrCalls = [];
+function scOfflineShowToast(msg) {{ toasts.push(msg); }}
+class XMLHttpRequest {{
+  open(m, u) {{ this.method = m; this.url = u; xhrCalls.push(u); }}
+  setRequestHeader() {{}}
+  send(body) {{ this.body = body; XMLHttpRequest.last = this; }}
+}}
+{fn_block}
+function reset(lockOn, play1, play2, loading1) {{
+  toasts = []; xhrCalls = []; scOfflinePrepareXhr = null; XMLHttpRequest.last = null;
+  props = {{
+    '/Client/Preferences/Profile/Application/LockPlayingDeck': {{ translator: {{ string: lockOn ? 'On' : 'Off' }} }},
+    '/Engine/Deck1/PlayState': {{ translator: {{ state: play1 }} }},
+    '/Engine/Deck2/PlayState': {{ translator: {{ state: play2 }} }},
+    '/Engine/Deck1/Track/SongLoading': {{ translator: {{ state: loading1 }} }},
+    '/Engine/Deck2/Track/SongLoading': {{ translator: {{ state: false }} }},
+    '/Client/Librarian/AddToDatabaseAndLoadToDeck1': {{ translator: {{ url: '' }} }},
+    '/Client/Librarian/AddToDatabaseAndLoadToDeck2': {{ translator: {{ url: '' }} }},
+  }};
+}}
+const track = {{ service: 'deezer', id: '1', path: '/data/enginex/cache/track.flac' }};
+// 1. LockPlayingDeck On + Deck 1 playing -> blocked before XHR
+reset(true, true, false, false);
+scOfflineLoadToDeck(1, track);
+assert.strictEqual(xhrCalls.length, 0);
+assert.strictEqual(props['/Client/Librarian/AddToDatabaseAndLoadToDeck1'].translator.url, '');
+assert.deepStrictEqual(toasts, ['Pause playback to enable']);
+// 2. Deck 2 paused while Deck 1 playing -> Deck 2 allowed
+scOfflineLoadToDeck(2, track);
+assert.strictEqual(xhrCalls.length, 1);
+XMLHttpRequest.last.readyState = 4; XMLHttpRequest.last.status = 200;
+XMLHttpRequest.last.responseText = JSON.stringify({{ path: '/data/enginex/cache/track.flac' }});
+XMLHttpRequest.last.onreadystatechange();
+assert.strictEqual(props['/Client/Librarian/AddToDatabaseAndLoadToDeck2'].translator.url, 'file:///data/enginex/cache/track.flac');
+// 3. LockPlayingDeck Off + Deck 1 playing -> allowed
+reset(false, true, false, false);
+scOfflineLoadToDeck(1, track);
+assert.strictEqual(xhrCalls.length, 1);
+XMLHttpRequest.last.readyState = 4; XMLHttpRequest.last.status = 200;
+XMLHttpRequest.last.responseText = JSON.stringify({{ path: '/data/enginex/cache/track.flac' }});
+XMLHttpRequest.last.onreadystatechange();
+assert.strictEqual(props['/Client/Librarian/AddToDatabaseAndLoadToDeck1'].translator.url, 'file:///data/enginex/cache/track.flac');
+// 4. SongLoading true on Deck 1 -> blocked
+reset(false, false, false, true);
+scOfflineLoadToDeck(1, track);
+assert.strictEqual(xhrCalls.length, 0);
+assert.strictEqual(props['/Client/Librarian/AddToDatabaseAndLoadToDeck1'].translator.url, '');
+// 5. Async race: Deck 1 starts playing while prepare XHR is in flight -> dispatch blocked
+reset(true, false, false, false);
+scOfflineLoadToDeck(1, track);
+assert.strictEqual(xhrCalls.length, 1);
+props['/Engine/Deck1/PlayState'].translator.state = true;
+XMLHttpRequest.last.readyState = 4; XMLHttpRequest.last.status = 200;
+XMLHttpRequest.last.responseText = JSON.stringify({{ path: '/data/enginex/cache/track.flac' }});
+XMLHttpRequest.last.onreadystatechange();
+assert.strictEqual(props['/Client/Librarian/AddToDatabaseAndLoadToDeck1'].translator.url, '');
+assert.deepStrictEqual(toasts, ['Pause playback to enable']);
+"""
+        node = shutil.which("node") or "/opt/node22/bin/node"
+        proc = subprocess.run([node, "-e", js], capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
 
 class CueShiftDeleteRoutingTest(unittest.TestCase):
     """Exercise the emitted JS without firmware QRCs. Stock consumes both pad edges;
