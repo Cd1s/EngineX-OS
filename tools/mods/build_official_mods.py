@@ -24,7 +24,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 DEST = ROOT / "docs/mods"
 SRC = DEST / "src"
-DATE = "2026-12-22"
+DATE = "2026-12-23"
 LEGACY_COMMENT_DATE = "2026-11-08"
 
 
@@ -166,6 +166,18 @@ MODS = [
          description=tri("需要局域网内的 MaestroDMX 控制器。启用后在 控制中心 → MaestroDMX 中设置：按曲目备注中的灯光标记（如 [licht:warmup]）请求灯光秀，命名热切点可选择 cue，并提供收藏、亮度、烟雾、频闪与全黑控制。仅向所设的控制器地址发送 OSC；OSC 默认关闭。面板为英文。作者已在 SC6000 上实测较早版本。",
                          "需要區域網路內的 MaestroDMX 控制器。啟用後在 控制中心 → MaestroDMX 中設定：依曲目備註中的燈光標記（如 [licht:warmup]）請求燈光秀，命名熱提示點可選擇 cue，並提供收藏、亮度、煙霧、頻閃與全黑控制。僅向所設的控制器位址傳送 OSC；OSC 預設關閉。面板為英文。作者已在 SC6000 上實測較早版本。",
                          "Needs a MaestroDMX controller on the local network. Enable it, then set it up under Control Center → MaestroDMX: light tags in track comments (such as [licht:warmup]) request shows, named hot cues can select cues, and the panel has favorites, brightness, smoke, strobe and blackout. It sends OSC only to the controller address you set, and OSC is off by default. The panel is in English. The author tested earlier versions on an SC6000."),
+         initialComments=[],
+         ),
+    dict(id="practice-mode", version="1.0.1", category="ui", issueNumber=530, community=True,
+         compatibility="EngineX OS 5.4.0.4 r3", license="GPL-3.0-or-later",
+         author="Francisco Matus", tags=["Practice", "Ear Training", "Waveform", "BPM", "QML"],
+         name=tri("练习模式", "練習模式", "Practice Mode"),
+         summary=tri("三段式盲听练习模式：隐藏 BPM、音调、相位与波形，支持点击偷看节拍网格。",
+                     "三段式盲聽練習模式：隱藏 BPM、音調、相位與波形，支援點擊偷看節拍網格。",
+                     "3-stage ear-training mode: hides BPM, key, phase meter, and waveforms with quick-peek beatgrid check."),
+         description=tri("纯 QML 社区 Mod（#530，原作者 Francisco Matus，GPL-3.0-or-later 协议）：长按碟机 BPM 进入练习模式，随后点击 EAR 徽章循环切换 EAR 1（蓝色：隐藏 BPM、Pitch %、调性、相位表与主滚动波形，保留总览波形）、EAR 2（琥珀色：同时隐藏总览波形并拦截误触拉针）与 Normal（恢复原厂显示）。Normal 模式下短按 BPM 仍保持原厂切换 LEAD 功能；练习时点击滚动波形区域可单机临时偷看/隐藏波形，打开 Beat Grid Edit 时自动显示 BPM 与波形。",
+                         "純 QML 社群 Mod（#530，原作者 Francisco Matus，GPL-3.0-or-later 授權）：長按播放機 BPM 進入練習模式，隨後點擊 EAR 徽章循環切換 EAR 1（藍色：隱藏 BPM、Pitch %、調性、相位表與主滾動波形，保留總覽波形）、EAR 2（琥珀色：同時隱藏總覽波形並攔截誤觸拉針）與 Normal（恢復原廠顯示）。Normal 模式下短按 BPM 仍保持原廠切換 LEAD 功能；練習時點擊滾動波形區域可單機臨時偷看/隱藏波形，開啟 Beat Grid Edit 時自動顯示 BPM 與波形。",
+                         "Declarative-QML community Mod (#530, by Francisco Matus, GPL-3.0-or-later): hold the deck BPM to start practising, then tap the EAR badge to cycle EAR 1 (blue: hides BPM, Pitch %, key, phase meter, and moving waveform while keeping the overview), EAR 2 (amber: also hides the overview and blocks accidental needle drop), and Normal (stock visibility). Short-tapping BPM in Normal keeps stock LEAD selection; tapping the moving waveform area peeks/hides it per deck, and Beat Grid Edit keeps BPM and waveforms visible."),
          initialComments=[],
          ),
 ]

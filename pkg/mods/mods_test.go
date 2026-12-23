@@ -123,7 +123,7 @@ func TestScriptEnvironment(t *testing.T) {
 // Every shipped official package must install and validate; tailscale-remote is a built-in system Mod.
 func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 	paths, err := filepath.Glob("../../docs/mods/packages/*.tar.gz")
-	if err != nil || len(paths) != 17 {
+	if err != nil || len(paths) != 18 {
 		t.Fatalf("official packages: %v %v", paths, err)
 	}
 	deck := testCompatibilityDeck(t)
@@ -159,7 +159,7 @@ func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 			_, err := player.manager.InstallArchive(bytes.NewReader(data))
 			requireCompatibilityErr(t, err)
 		}
-		if strings.HasPrefix(name, "settings-polish-") {
+		if strings.HasPrefix(name, "settings-polish-") || strings.HasPrefix(name, "practice-mode-") {
 			oldDeck := testCompatibilityDeck(t)
 			oldDeck.host = modHost{"5.3.0", "jp20"}
 			_, err := oldDeck.manager.InstallArchive(bytes.NewReader(data))
@@ -184,7 +184,8 @@ func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 			strings.HasPrefix(name, "settings-polish-") ||
 			strings.HasPrefix(name, "xdj-az-ui-theme-") ||
 			strings.HasPrefix(name, "prime4-steady-leds-") ||
-			strings.HasPrefix(name, "splash-manager-")
+			strings.HasPrefix(name, "splash-manager-") ||
+			strings.HasPrefix(name, "practice-mode-")
 		isSplashManager := strings.HasPrefix(name, "splash-manager-")
 		if !mod.Valid || mod.Official == isCommunity || mod.Enabled || mod.Drive != "internal" || mod.Category == "" ||
 			name != mod.ID+"-"+mod.Version+".tar.gz" ||
@@ -196,7 +197,7 @@ func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 		}
 	}
 	list, err := mgr.Discover()
-	if err != nil || len(list) != 16 {
+	if err != nil || len(list) != 17 {
 		t.Fatalf("installed: %+v %v", list, err)
 	}
 	for _, m := range list {

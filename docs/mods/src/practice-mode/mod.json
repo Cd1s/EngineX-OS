@@ -1,0 +1,21 @@
+{
+  "id": "practice-mode",
+  "name": "Practice Mode",
+  "version": "1.0.1",
+  "author": "Francisco Matus",
+  "category": "ui",
+  "license": "GPL-3.0-or-later",
+  "description": "3-stage ear-training UI mod for EngineX OS 5.4.0.4 (EN/ES). Hold the BPM to start, then tap the EAR badge to cycle: EAR 1 (hides BPM, Pitch %, Key, Phase Meter & moving waveform; keeps overview visible), EAR 2 (also hides overview and blocks accidental needle drop), and Normal (stock visibility). Tap the moving waveform area anytime for a quick beatgrid check.",
+  "official": false,
+  "minEngineVersion": "5.4.0",
+  "maxEngineVersion": "5.4.0",
+  "qmlFiles": {
+    "BpmInfo.qml": "Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/BpmInfo.qml",
+    "SpeedInfo.qml": "Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/SpeedInfo.qml",
+    "KeyInfo.qml": "Skins/EngineOS/UI/CompositeControls/KeyEditor/KeyInfo.qml",
+    "PhaseMeter.qml": "Skins/Embedded/Views/MainView/PhaseMeter.qml",
+    "Bpm.qml": "Skins/Embedded/Items/Bpm.qml",
+    "Waveform.qml": "Skins/EngineOS/UI/CompositeControls/Waveform/Waveform.qml",
+    "WaveformOverviewWithNeedleLock.qml": "Skins/Embedded/Views/Common/WaveformOverview/WaveformOverviewWithNeedleLock.qml"
+  }
+}
