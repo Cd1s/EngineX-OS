@@ -45,6 +45,7 @@ type stemsSourceCache struct {
 	ready     bool
 	libs      map[string]map[string]string // lower-case library UUID -> track id -> tag
 	origins   map[string]map[string]string // lower-case library UUID -> track id -> "<origin track id> <origin library uuid>" (Desktop exports only)
+	streamed  map[string]string            // streaming key ("<gatewayId>" or "<service>-<id>") -> tag or "1"
 	builtSig  string                       // signature the cache was built from
 	hasSig    bool
 	scanning  bool
@@ -146,6 +147,10 @@ func (s *Server) stemsSourcesSignature() string {
 		b.WriteString("rendered|")
 		stat(filepath.Join(dir, stems.RenderedLogName))
 	}
+	if p := s.stemsFile(); p != "" {
+		b.WriteString("streamed|")
+		stat(p)
+	}
 	return b.String()
 }
 
@@ -216,6 +221,10 @@ func (c *stemsSourceCache) maybeScan(sig string, now time.Time, run func(sig str
 // An incomplete scan replaces the labels of the libraries it did read, keeps those of the others and is not
 // recorded as final, so the rest is read as soon as the gap allows.
 func (c *stemsSourceCache) finish(sig string, files []stems.StemFileInfo, err error, took time.Duration) {
+	c.finishWithStreamed(sig, files, nil, err, took)
+}
+
+func (c *stemsSourceCache) finishWithStreamed(sig string, files []stems.StemFileInfo, streamed map[string]string, err error, took time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.scanning = false
@@ -235,15 +244,19 @@ func (c *stemsSourceCache) finish(sig string, files []stems.StemFileInfo, err er
 	case len(next) == 0 && len(c.libs) > 0:
 		c.builtSig, c.hasSig = sig, true
 		c.fails = 0
+		if !maps.Equal(c.streamed, streamed) {
+			c.version++
+			c.streamed = streamed
+		}
 		return
 	default:
 		c.builtSig, c.hasSig = sig, true
 		c.fails = 0
 	}
-	if !c.ready || !equalSourceMaps(c.libs, next) || !equalSourceMaps(c.origins, nextOrigins) {
+	if !c.ready || !equalSourceMaps(c.libs, next) || !equalSourceMaps(c.origins, nextOrigins) || !maps.Equal(c.streamed, streamed) {
 		c.version++
 	}
-	c.libs, c.origins, c.ready = next, nextOrigins, true
+	c.libs, c.origins, c.streamed, c.ready = next, nextOrigins, streamed, true
 }
 
 // mergeSourceMaps overlays a partial scan's maps on the old ones: a library the scan read (any row names its UUID, even one
@@ -316,11 +329,15 @@ func (s *Server) stemsSources(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		began := time.Now() // real time, not the test clock: the clock decides when to scan, this says what a scan costs
 		files, err := scanFn(ctx)
+		var streamed map[string]string
+		if c.scan == nil {
+			streamed = s.stemsStreamedFromFiles(files)
+		}
 		took := time.Since(began)
 		if c.took != nil {
 			took = c.took()
 		}
-		c.finish(sig, files, err, took)
+		c.finishWithStreamed(sig, files, streamed, err, took)
 	})
 
 	c.mu.Lock()
@@ -328,7 +345,7 @@ func (s *Server) stemsSources(w http.ResponseWriter, r *http.Request) {
 		c.epoch = newStemsSourcesEpoch()
 	}
 	version, epoch, ready := c.version, c.epoch, c.ready
-	libs, origins := c.libs, c.origins
+	libs, origins, streamed := c.libs, c.origins, c.streamed
 	c.mu.Unlock() // the map is replaced, never mutated, so sharing it is safe
 	q := r.URL.Query()
 	if since, err := strconv.Atoi(q.Get("since")); err == nil && ready && since == version && (!q.Has("epoch") || q.Get("epoch") == epoch) {
@@ -341,6 +358,90 @@ func (s *Server) stemsSources(w http.ResponseWriter, r *http.Request) {
 	if origins == nil {
 		origins = map[string]map[string]string{}
 	}
+	if streamed == nil {
+		streamed = map[string]string{}
+	}
 	w.Header().Set("Cache-Control", "no-store")
-	respond(w, map[string]any{"version": version, "epoch": epoch, "ready": ready, "libraries": libs, "origins": origins})
+	respond(w, map[string]any{"version": version, "epoch": epoch, "ready": ready, "libraries": libs, "origins": origins, "streamed": streamed})
+}
+
+// stemsStreamedFromFiles maps each stemmed streaming track (an EngineX gateway
+// row's integer id or an official track's "<service>-<id>") to its stem
+// source tag ("1" when the file's engine is unknown).
+func (s *Server) stemsStreamedFromFiles(files []stems.StemFileInfo) map[string]string {
+	if s == nil {
+		return nil
+	}
+	s.stemsMu.Lock()
+	listMap := s.loadStemmed()
+	s.stemsMu.Unlock()
+	if len(listMap) == 0 {
+		return nil
+	}
+
+	type fileTag struct {
+		tag   string
+		mtime int64
+		name  string
+	}
+	byPath := map[string]fileTag{}
+	for _, f := range files {
+		if f.BlockedReason != "" || f.TrackPath == "" {
+			continue
+		}
+		driveRoot := ""
+		if f.DriveKind == "internal" {
+			driveRoot = s.stemsInternalRoot()
+		} else if f.LibraryRoot != "" {
+			driveRoot = filepath.Dir(f.LibraryRoot)
+		}
+		abs := stemTrackAbsPath(driveRoot, f.TrackPath)
+		if abs == "" {
+			continue
+		}
+		tag := stems.SourceTag(f)
+		if tag == "" {
+			tag = "1"
+		}
+		if cur, ok := byPath[abs]; ok && (cur.mtime > f.MTimeUnix || (cur.mtime == f.MTimeUnix && cur.name <= f.Filename)) {
+			continue
+		}
+		byPath[abs] = fileTag{tag: tag, mtime: f.MTimeUnix, name: f.Filename}
+	}
+	if len(byPath) == 0 {
+		return nil
+	}
+
+	out := map[string]string{}
+	for _, list := range listMap {
+		for _, e := range list {
+			if e.Path == "" {
+				continue
+			}
+			ft, ok := byPath[filepath.Clean(e.Path)]
+			if !ok {
+				continue
+			}
+			if e.Track.Provider == officialProvider {
+				if e.Track.ID != "" {
+					out[e.Track.ID] = ft.tag
+				}
+				continue
+			}
+			if s.tidal == nil {
+				continue
+			}
+			key := refKey(trackRef{track: e.Track, session: e.Session, guest: e.Guest})
+			s.tidal.mu.Lock()
+			gid := s.tidal.ids[key]
+			s.tidal.mu.Unlock()
+			if gid > 0 {
+				out[strconv.FormatInt(gid, 10)] = ft.tag
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }

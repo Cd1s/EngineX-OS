@@ -11080,6 +11080,8 @@ SERVICES_MAIN = """
 	// so this poll costs one tiny local request every 15 s. A row only reads the in-memory result: no database or file access while scrolling.
 	// The only native call is one getTrackUrisFromUniversalIds per library (not per row), to learn which library a universal id belongs to.
 	property var scStemSrc: ({}) // library uuid -> {track id: tag}
+	property var scStemStreamedSrc: ({}) // streamed track key (gateway id or "<service>-<id>") -> tag or "1"
+	property bool scStemStreamedSrcAny: false
 	property int scStemSrcVer: 0 // the server's version of that map; a row's label binding depends on it
 	property string scStemSrcEpoch: "" // names the server process that made it: a restarted server counts versions from 1 again
 	property var scStemSlots: ({}) // universal-id library slot -> {uuid, base, at}
@@ -11099,6 +11101,11 @@ SERVICES_MAIN = """
 				if (!d || d.ready !== true || !(d.version > 0) || !d.libraries || typeof d.libraries !== "object") return
 				root.scStemSrcEpoch = typeof d.epoch === "string" ? d.epoch : ""
 				root.scStemOrigin = d.origins && typeof d.origins === "object" ? d.origins : {}
+				const streamed = d.streamed && typeof d.streamed === "object" ? d.streamed : {}
+				let anyStreamed = false
+				for (const k in streamed) { anyStreamed = true; break }
+				root.scStemStreamedSrc = streamed
+				root.scStemStreamedSrcAny = anyStreamed
 				root.scStemSrc = d.libraries
 				root.scStemSrcVer = d.version
 			}
@@ -11115,25 +11122,42 @@ SERVICES_MAIN = """
 		running: !!root.scStemQueue
 		onTriggered: root.scStemSrcPoll()
 	}
-	// Engine's universal track id is (library slot << 48) | the library's own track id. The first row of a library asks Engine once which
-	// database that is; every other row of it is plain arithmetic. A failed lookup is retried after 30 s. A found one is checked again
-	// after 10 s (one call per library, only while rows are being drawn): the slot of a stick that was pulled can go to the next stick.
+	// Engine's universal track id is (library slot << 48) | the library's own track id. For external drives (slot > 0), the first
+	// row of a library asks Engine once which database that is; every other row of it is plain arithmetic (cached 10 s / 30 s).
+	// Slot 0 is shared by the internal library (/data/...) and streaming tracks (streaming://...), so it is never cached across rows.
 	function scStemSlot(id) {
 		const slot = Math.floor(id / 281474976710656)
-		const known = scStemSlots[slot]
-		if (known && Date.now() - known.at < (known.uuid ? 10000 : 30000)) return known
+		if (slot > 0) {
+			const known = scStemSlots[slot]
+			if (known && Date.now() - known.at < (known.uuid ? 10000 : 30000)) return known
+		}
 		const p = scReParse(String(id))
-		const uuid = p ? p.uuid : "", base = p ? id - p.tid : 0
-		return scStemSlots[slot] = {uuid: uuid, base: base, at: Date.now()}
+		const res = {uuid: p ? p.uuid : "", base: p ? id - p.tid : 0, at: Date.now()}
+		if (slot > 0) scStemSlots[slot] = res
+		return res
 	}
-	// "" when the source of this track's Stems is not known (also for streamed rows, which have no library of their own).
+	// "" when the source of this track's Stems is not known.
 	function scStemSrcTag(uid) {
 		const ver = scStemSrcVer
 		const id = Number(uid)
 		if (!(ver > 0) || !(id > 0)) return ""
 		const s = scStemSlot(id)
-		const lib = s.uuid ? scStemSrc[s.uuid] : null
-		return lib ? String(lib[String(id - s.base)] || "") : ""
+		if (s.uuid) {
+			const lib = scStemSrc[s.uuid]
+			return lib ? String(lib[String(id - s.base)] || "") : ""
+		}
+		if (!scStemStreamedSrcAny) return ""
+		const uri = scOfficialUri(uid)
+		if (!uri) return ""
+		const om = /^streaming:\\/\\/([A-Za-z0-9 ]{1,32})\\/Track\\/([A-Za-z0-9._]{1,128})$/i.exec(uri)
+		if (!om) return ""
+		const svc = om[1].replace(/ /g, "").toLowerCase()
+		const officialTag = scStemStreamedSrc[svc + "-" + om[2]]
+		if (officialTag) return String(officialTag)
+		if (!(svc === "tidal" && root.scScope === "tidal" && root.scTidalLoggedIn && !root.scTidalSynthetic)) {
+			return String(scStemStreamedSrc[om[2]] || "")
+		}
+		return ""
 	}
 	// The label: a model or backend name. A model after the tag's colon (htdemucs:ft) is shown after the name.
 	// Engine DJ Desktop Stems keep the stock icon with no extra word (#462 item 2); on-deck EngineX renders stay labelled (#478).
@@ -23024,7 +23048,7 @@ def edits(dev: bool):
         "\t\t\t\treadonly property int stemState: modelData.stems || 0\n"
         "\t\t\t\treadonly property real stemsRenderProgress: modelData.stemsRenderProgress || 0.0\n",
         '\t\t\t\treadonly property string scStem: (typeof root !== "undefined" && root && (root.scStemTotal === undefined || root.scStemTotal > 0 || root.scStemMarked) && root.scStemState) ? root.scStemState(modelData.trackId) : ""\n'
-        '\t\t\t\treadonly property int stemState: scStem === "render" ? 2 : scStem === "wait" ? 1 : (modelData.stems || 0)\n'
+        '\t\t\t\treadonly property int stemState: scStem === "render" ? 2 : scStem === "wait" ? 1 : (modelData.stems || ((typeof root !== "undefined" && root && root.scStemSrcTag && root.scStemSrcTag(modelData.trackId)) ? 3 : 0))\n'
         '\t\t\t\treadonly property real stemsRenderProgress: scStem === "render" ? Math.max(root.scStemOwn, 0.001) : (modelData.stemsRenderProgress || 0.0)\n',
     )])
     out.setdefault(row_parts + "PreviewProgress.qml", []).extend([

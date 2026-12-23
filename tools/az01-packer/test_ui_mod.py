@@ -19026,7 +19026,7 @@ assert.deepStrictEqual(commit('busy'), ['T:Please wait...', [['stream', 99]]]);
             parts = bp.ROOT + self.ROW + "Components/"
             track_list = "".join(new for _, new in edits[bp.ROOT + self.ROW + "TrackList.qml"])
             self.assertIn("root.scStemState(modelData.trackId)", track_list)
-            self.assertIn('readonly property int stemState: scStem === "render" ? 2 : scStem === "wait" ? 1 : (modelData.stems || 0)', track_list)
+            self.assertIn('readonly property int stemState: scStem === "render" ? 2 : scStem === "wait" ? 1 : (modelData.stems || ((typeof root !== "undefined" && root && root.scStemSrcTag && root.scStemSrcTag(modelData.trackId)) ? 3 : 0))', track_list)
             self.assertIn("row.stemState === 2", "".join(new for _, new in edits[parts + "PreviewProgress.qml"]))
             self.assertIn("scStems === 2", "".join(new for _, new in edits[parts + "StemsIcon.qml"]))
             self.assertIn("root.scStemText(row.scStem, row.stemsRenderProgress, root.scStemLeft)", "".join(new for _, new in edits[parts + "Length.qml"]))
@@ -19111,6 +19111,78 @@ assert.equal(shown(true, true, false), true);
 """
                             res = subprocess.run(["node", "-e", indicator], capture_output=True, text=True)
                             self.assertEqual(res.returncode, 0, res.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_streamed_row_shows_stems_icon_when_stemmed(self):
+        """#513: stemmed streaming rows (official and gateway) get stemState 3 and a source label from /v1/enginex/stems/sources."""
+        script = f"""
+const assert = require('assert');
+const bp = require('fs').readFileSync({json.dumps(str(BUILD_PACKS))}, 'utf8');
+// Extract scStemSrcTag, scStemSrcLabel, scOfficialUri from SERVICES_MAIN.
+function sliceFn(name) {{
+    const idx = bp.indexOf('function ' + name + '(');
+    assert(idx >= 0, 'missing ' + name);
+    let depth = 0, start = bp.indexOf('{{', idx);
+    for (let i = start; i < bp.length; i++) {{
+        if (bp[i] === '{{') depth++;
+        else if (bp[i] === '}}') {{
+            depth--;
+            if (depth === 0) return bp.slice(idx, i + 1);
+        }}
+    }}
+    throw new Error('unterminated ' + name);
+}}
+const uris = {{
+    '1001': 'file:///media/USB/Engine%20Library/Music/a.mp3?databaseUuid=11111111-1111-1111-1111-111111111111&trackId=5%2011111111-1111-1111-1111-111111111111&uri=#',
+    '2001': 'file://?databaseUuid=0000&trackId=1&uri=streaming://TIDAL/Track/77640617#',
+    '2002': 'file://?databaseUuid=0000&trackId=2&uri=streaming://TIDAL/Track/42#',
+    '2003': 'file://?databaseUuid=0000&trackId=3&uri=streaming://TIDAL/Track/999#',
+}};
+let scStemSrcVer = 1;
+let scStemSrc = {{}};
+let scStemStreamedSrc = {{'tidal-77640617': 'htdemucs:htdemucs_ft', '42': '1'}};
+let scStemStreamedSrcAny = true;
+let root = {{ scScope: 'tidal', scTidalLoggedIn: true, scTidalSynthetic: false }};
+const Planck = {{ librarianController: {{ collectionController: {{ getTrackUrisFromUniversalIds: (ids) => uris[String(ids[0])] || '' }} }} }};
+const scT = (s) => s;
+function scStemSlot(id) {{
+    if (id === 1001) return {{ uuid: '11111111-1111-1111-1111-111111111111', base: 996 }};
+    return {{ uuid: '', base: 0 }};
+}}
+eval(sliceFn('scOfficialUri').replace(/\\\\\\\\/g, '\\\\'));
+eval(sliceFn('scStemSrcTag').replace(/\\\\\\\\/g, '\\\\'));
+eval(sliceFn('scStemSrcLabel').replace(/\\\\\\\\/g, '\\\\'));
+
+// Official TIDAL row that was stemmed: gets its tag and label, and stemState becomes 3.
+assert.equal(scStemSrcTag(2001), 'htdemucs:htdemucs_ft');
+assert.equal(scStemSrcLabel(2001), 'HTDemucs ft');
+
+// Official TIDAL row with id 42 must NOT match an unrelated gateway track 42.
+assert.equal(scStemSrcTag(2002), '');
+
+// Gateway/synthetic streaming row with id 42 gets tag '1' (icon visible, no extra label).
+root.scTidalSynthetic = true;
+assert.equal(scStemSrcTag(2002), '1');
+assert.equal(scStemSrcLabel(2002), '');
+
+// Unstemmed streaming row stays empty (stemState 0).
+assert.equal(scStemSrcTag(2003), '');
+
+// Local track with no stems stays empty without calling scOfficialUri.
+assert.equal(scStemSrcTag(1001), '');
+
+// Slot 0 is shared by streaming tracks and the internal library: scStemSlot must not cache slot 0 across rows.
+const scStemSlots = {{}};
+const scReParse = (uid) => uid === '1001' ? {{ uuid: '11111111-1111-1111-1111-111111111111', tid: 5 }} : null;
+eval(sliceFn('scStemSlot'));
+scStemSrc = {{ '11111111-1111-1111-1111-111111111111': {{ '5': '1' }} }};
+assert.equal(scStemSrcTag(2001), 'htdemucs:htdemucs_ft');
+assert.equal(scStemSrcTag(1001), '1');
+assert.equal(scStemSrcTag(2001), 'htdemucs:htdemucs_ft');
+assert.equal(scStemSlots[0], undefined);
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
     def test_stems_busy_4deck_and_preserves_textCommitValid_binding(self):

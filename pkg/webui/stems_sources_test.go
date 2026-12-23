@@ -5,12 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/internal/stems"
+	"github.com/Cd1s/EngineX-OS/pkg/providers"
 )
 
 type ssRig struct {
@@ -288,5 +292,89 @@ func TestStemsSourcesRefusesCrossOriginAndNonLoopback(t *testing.T) {
 	}
 	if n := g.calls.Load(); n != 0 {
 		t.Fatalf("refused requests started %d scans", n)
+	}
+}
+
+func TestStemsSourcesStreamedTracks(t *testing.T) {
+	mediaRoot := t.TempDir()
+	stateDir := t.TempDir()
+	s := New(Config{AccessToken: smToken, MediaRoot: mediaRoot, DataRoot: mediaRoot, StateDir: stateDir, UIDir: t.TempDir()}, nil)
+	t.Cleanup(func() { s.Close() })
+
+	gw := newTidalGateway(s)
+	s.tidal = gw
+	spTrack := providers.Track{Provider: "spotify", ID: "sp-1", Title: "One", Artist: "Artist"}
+	gid := gw.addTrack(trackRef{track: spTrack})
+
+	offTrack := providers.Track{Provider: officialProvider, ID: "tidal-77640617", Title: "Two", Artist: "Artist"}
+	delTrack := providers.Track{Provider: officialProvider, ID: "tidal-999", Title: "Deleted", Artist: "Artist"}
+
+	spPath := filepath.Join(mediaRoot, "Engine Library", "Music", "sp.flac")
+	offPath := filepath.Join(mediaRoot, "Engine Library", "Music", "off.flac")
+	delPath := filepath.Join(mediaRoot, "Engine Library", "Music", "del.flac")
+	for _, p := range []string{spPath, offPath, delPath} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	raw, err := json.Marshal(map[string][]stemmedTrack{
+		"1": {
+			{Track: spTrack, Path: spPath},
+			{Track: offTrack, Path: offPath},
+			{Track: delTrack, Path: delPath},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.stemsFile(), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	files := []stems.StemFileInfo{
+		{
+			DriveKind: "internal",
+			TrackPath: "Engine Library/Music/off.flac",
+			Engine:    stems.EngineHTDemucs,
+			Model:     "htdemucs_ft",
+		},
+		{
+			DriveKind: "internal",
+			TrackPath: "Engine Library/Music/sp.flac",
+		},
+	}
+
+	got := s.stemsStreamedFromFiles(files)
+	if got["tidal-77640617"] != "htdemucs:htdemucs_ft" {
+		t.Fatalf("official streamed tag = %q, want htdemucs:htdemucs_ft (map=%v)", got["tidal-77640617"], got)
+	}
+	if got[strconv.FormatInt(gid, 10)] != "1" {
+		t.Fatalf("gateway streamed tag = %q, want 1 (map=%v)", got[strconv.FormatInt(gid, 10)], got)
+	}
+	if _, exists := got["tidal-999"]; exists {
+		t.Fatalf("deleted stem file should not appear in streamed map: %v", got)
+	}
+
+	// Changing streamed bumps version even when libraries are empty/unchanged, and HTTP response includes "streamed".
+	s.stemsSrc.finishWithStreamed("s1", nil, got, nil, 5*time.Millisecond)
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, smReq("GET", "/v1/enginex/stems/sources", "", ""))
+	if w.Code != 200 {
+		t.Fatalf("GET sources = %d", w.Code)
+	}
+	var body struct {
+		Version  int               `json:"version"`
+		Ready    bool              `json:"ready"`
+		Streamed map[string]string `json:"streamed"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if !body.Ready || body.Version != 1 || body.Streamed["tidal-77640617"] != "htdemucs:htdemucs_ft" {
+		t.Fatalf("unexpected response = %+v", body)
 	}
 }
