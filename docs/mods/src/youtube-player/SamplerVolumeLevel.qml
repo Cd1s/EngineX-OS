@@ -105,7 +105,7 @@ Item {
         } else if (v.error && v.error.length > 0) {
             root.tileDetail = "Error · tap to open"
         } else {
-            root.tileDetail = v.runtimeInstalled ? "Tap to open" : "Tap to open · reader"
+            root.tileDetail = v.runtimeInstalled ? "Tap to open" : "Tap to install NetGlide"
         }
         if (v.pendingDownloads && v.pendingDownloads.length > 0 && !v.downloadDir) {
             root.errorMessage = "Download waiting: open DL and choose a folder on a USB/SD drive"
@@ -209,26 +209,25 @@ Item {
             })
             return
         }
-        root.engineMenuOpen = !root.engineMenuOpen
-        root.pollStatus()
+        root.chooseEngine("chromium")
     }
 
     function chooseEngine(name) {
         root.engineMenuOpen = false
-        if (name === "chromium" && root.state && root.state.runtimeInstalled === false) {
+        if (root.state && root.state.runtimeInstalled === false) {
             root.pendingChromium = true
             root.sendAction("install_runtime", null, function(v, err) {
                 if (err) root.pendingChromium = false
             })
             return
         }
-        root.startEngine(name)
+        root.startEngine("chromium")
     }
 
     function startEngine(name) {
         root.busy = true
         root.engineMenuOpen = false
-        root.sendAction("start", { engine: name }, function(v, err) {
+        root.sendAction("start", { engine: "chromium" }, function(v, err) {
             root.busy = false
             if (err) {
                 root.errorMessage = err
@@ -775,49 +774,38 @@ Item {
         spacing: 24
 
         Rectangle {
-            id: scBtVolTile
-            objectName: "ControlCenter_BluetoothVolume"
+            id: scFaderEchoTile
+            objectName: "ControlCenter_StockFaderEcho"
             width: 256
             height: 104
             radius: 16
-            color: Style.surface03Color
-            readonly property real vol: Planck.bluetooth ? Planck.bluetooth.volume : 0
-            readonly property bool canDec: vol > 0.001
-            readonly property bool canInc: vol < 0.999
-            function scStepVolume(delta) {
-                if (!Planck.bluetooth) return
-                Planck.bluetooth.volume = Math.max(0, Math.min(1, Math.round((vol + delta) * 20) / 20))
+            readonly property bool hasFx: (typeof Config !== "undefined" && Config && Config.audio && Config.audio.fx && Config.audio.fx.hasTransitionFx && !(Config.device && Config.device.hasHardwareFaderFxButtons))
+            readonly property var vfx: (typeof PlanckGUI !== "undefined" && PlanckGUI && PlanckGUI.views) ? (PlanckGUI.views.transitionFx || null) : null
+            readonly property bool faderOn: !!(vfx && vfx.enabled)
+            visible: hasFx
+            color: faderTap.pressed ? "#0f5f78" : (faderOn ? "#153243" : "#222933")
+            border { width: 2; color: faderOn ? "#00c3e3" : "#4b5563" }
+            Column {
+                anchors.centerIn: parent
+                spacing: 6
+                width: parent.width - 20
+                Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight; text: "Fader Echo"; font: Style.fontH3; color: "#ffffff" }
+                Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight; text: scFaderEchoTile.faderOn ? "On" : "Off"; font.pixelSize: 15; font.bold: true; color: scFaderEchoTile.faderOn ? "#7ef0ff" : "#9ca3af" }
             }
-            Text {
-                x: 14; y: 8; width: scBtVolTile.width - 28
-                elide: Text.ElideRight
-                text: (Math.scI18n ? Math.scI18n.t("Bluetooth Device Volume") : "Bluetooth Device Volume")
-                font: Style.fontH4
-                color: Style.font01Color
-            }
-            Row {
-                x: 12; y: 36; spacing: -1
-                Rectangle {
-                    objectName: "ControlCenter_BluetoothVolume_Dec"
-                    width: 44; height: 56
-                    color: btDecTap.pressed && scBtVolTile.canDec ? "#6a6a6a" : "#4a4a4a"
-                    border { width: 1; color: "#a8a8a8" }
-                    Text { anchors.centerIn: parent; text: "-"; font: Style.fontH3; color: scBtVolTile.canDec ? "#ffffff" : "#707070" }
-                    MouseArea { id: btDecTap; anchors.fill: parent; enabled: scBtVolTile.canDec; onClicked: scBtVolTile.scStepVolume(-0.05) }
-                }
-                Rectangle {
-                    objectName: "ControlCenter_BluetoothVolume_Value"
-                    width: scBtVolTile.width - 24 - 88 + 2
-                    height: 56; z: 1; color: "#353a42"; border { width: 1; color: "#a8a8a8" }
-                    Text { objectName: "ControlCenter_BluetoothVolume_Text"; anchors.centerIn: parent; text: Math.round(scBtVolTile.vol * 100) + "%"; font: Style.fontH3; color: "#ffffff" }
-                }
-                Rectangle {
-                    objectName: "ControlCenter_BluetoothVolume_Inc"
-                    width: 44; height: 56
-                    color: btIncTap.pressed && scBtVolTile.canInc ? "#6a6a6a" : "#4a4a4a"
-                    border { width: 1; color: "#a8a8a8" }
-                    Text { anchors.centerIn: parent; text: "+"; font: Style.fontH3; color: scBtVolTile.canInc ? "#ffffff" : "#707070" }
-                    MouseArea { id: btIncTap; anchors.fill: parent; enabled: scBtVolTile.canInc; onClicked: scBtVolTile.scStepVolume(0.05) }
+            MouseArea {
+                id: faderTap
+                anchors.fill: parent
+                onClicked: {
+                    var v = scFaderEchoTile.vfx
+                    if (!v) return
+                    var on = !v.enabled
+                    try {
+                        if (typeof root !== "undefined" && root && typeof root.scSetTransitionFx === "function") root.scSetTransitionFx(v, on, false)
+                        else v.enabled = on
+                    } catch (e) {
+                        try { v.enabled = on } catch (e2) {}
+                    }
+                    try { if (typeof root !== "undefined" && root && typeof root.scCall === "function") root.scCall("upfaderEcho=" + (on ? "1" : "0")) } catch (e3) {}
                 }
             }
         }
@@ -870,7 +858,7 @@ Item {
             Rectangle {
                 objectName: "ControlCenter_YouTubePlayerEngineMenu"
                 anchors.fill: parent
-                visible: root.engineMenuOpen
+                visible: false
                 radius: 14
                 color: "#0b1118"
                 border.color: "#00c3e3"
@@ -1285,7 +1273,7 @@ Item {
                     }
 
                     Rectangle {
-                        visible: !!(root.state && root.state.running)
+                        visible: false
                         width: 126; height: 32; anchors.verticalCenter: parent.verticalCenter; radius: 6
                         color: switchEngArea.pressed ? "#22506a" : "#122133"
                         border.color: "#22364a"

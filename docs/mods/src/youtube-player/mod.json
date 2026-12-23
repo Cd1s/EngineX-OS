@@ -5,11 +5,10 @@
   "author": "DJPD66 - Piotr D.",
   "category": "video",
   "description": "Community Mod by DJPD66 - Piotr D. YouTube player with hard 360p maximum (144p/240p/360p, default 360p), search, playlists/favorites/history, movable window and shared audio routing settings. Uses the NetGlide runtime when installed.",
-  "official": true,
-  "homepage": "https://enginexdj.com/#mods",
+  "homepage": "https://github.com/Djpd66/EngineX-OS",
   "license": "GPL-3.0-or-later",
   "qmlFiles": {
-    "SamplerVolumeLevel.qml": "Skins/Embedded/Views/ControlCenter/Tabs/ControlCenter/Entries/BluetoothVolume.qml"
+    "SamplerVolumeLevel.qml": "Skins/Embedded/Views/ControlCenter/Tabs/ControlCenter/Entries/TransitionFxEnable.qml"
   },
   "script": "start.sh"
 }

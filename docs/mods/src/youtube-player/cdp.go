@@ -400,7 +400,10 @@ func (b *browser) Start(force bool) error {
 }
 
 func (b *browser) StartEngine(force bool, want string) error {
-	if want != "" && want != "reader" && want != "chromium" {
+	if want == "reader" {
+		return errors.New("Reader mode has been removed; only NetGlide engine is available")
+	}
+	if want != "" && want != "chromium" {
 		return fmt.Errorf("unknown engine %q", want)
 	}
 	installed, _ := runtimeInstalled(b.app.dir)

@@ -98,14 +98,14 @@ Item {
         if (v.install && v.install.installing) {
             root.tileDetail = "Installing NetGlide " + Math.round((v.install.downloaded / Math.max(1, v.install.totalBytes)) * 100) + "%"
         } else if (v.running) {
-            var eng = v.engine === "chromium" ? "NetGlide" : "Reader"
+            var eng = "NetGlide"
             root.tileDetail = (v.minimized ? "Minimized" : "Running") + " · " + eng
         } else if (v.minimized) {
             root.tileDetail = "▣ Minimized · tap to restore"
         } else if (v.error && v.error.length > 0) {
             root.tileDetail = "Error · tap to open"
         } else {
-            root.tileDetail = v.runtimeInstalled ? "Tap to open" : "Tap to open · reader"
+            root.tileDetail = v.runtimeInstalled ? "Tap to open" : "Tap to install NetGlide"
         }
         if (v.pendingDownloads && v.pendingDownloads.length > 0 && !v.downloadDir) {
             root.errorMessage = "Download waiting: open DL and choose a folder on a USB/SD drive"
@@ -209,26 +209,25 @@ Item {
             })
             return
         }
-        root.engineMenuOpen = !root.engineMenuOpen
-        root.pollStatus()
+        root.chooseEngine("chromium")
     }
 
     function chooseEngine(name) {
         root.engineMenuOpen = false
-        if (name === "chromium" && root.state && root.state.runtimeInstalled === false) {
+        if (root.state && root.state.runtimeInstalled === false) {
             root.pendingChromium = true
             root.sendAction("install_runtime", null, function(v, err) {
                 if (err) root.pendingChromium = false
             })
             return
         }
-        root.startEngine(name)
+        root.startEngine("chromium")
     }
 
     function startEngine(name) {
         root.busy = true
         root.engineMenuOpen = false
-        root.sendAction("start", { engine: name }, function(v, err) {
+        root.sendAction("start", { engine: "chromium" }, function(v, err) {
             root.busy = false
             if (err) {
                 root.errorMessage = err
@@ -906,7 +905,7 @@ Item {
             Rectangle {
                 objectName: "ControlCenter_BrowserEngineMenu"
                 anchors.fill: parent
-                visible: root.engineMenuOpen
+                visible: false
                 radius: 14
                 color: "#0b1118"
                 border.color: "#00c3e3"
@@ -1321,7 +1320,7 @@ Item {
                     }
 
                     Rectangle {
-                        visible: !!(root.state && root.state.running)
+                        visible: false
                         width: 126; height: 32; anchors.verticalCenter: parent.verticalCenter; radius: 6
                         color: switchEngArea.pressed ? "#22506a" : "#122133"
                         border.color: "#22364a"

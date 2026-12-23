@@ -1060,13 +1060,12 @@ func TestStartEngineChoices(t *testing.T) {
 	if err := a.browser.StartEngine(false, "chromium"); err == nil {
 		t.Fatal("chromium started without runtime")
 	}
-	if err := a.browser.StartEngine(false, "reader"); err != nil {
-		t.Fatalf("reader start failed: %v", err)
+	if err := a.browser.StartEngine(false, "reader"); err == nil {
+		t.Fatal("reader engine should be removed")
 	}
-	if got := a.browser.EngineName(); got != "reader" {
+	if got := a.browser.EngineName(); got != "stopped" {
 		t.Fatalf("engine=%q", got)
 	}
-	a.browser.Kill()
 }
 
 func TestFixRuntimePermissionsAndBinaryPath(t *testing.T) {

@@ -184,7 +184,8 @@ func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 			strings.HasPrefix(name, "xdj-az-ui-theme-") ||
 			strings.HasPrefix(name, "prime4-steady-leds-") ||
 			strings.HasPrefix(name, "splash-manager-") ||
-			strings.HasPrefix(name, "dualboot-engine-prime4-")
+			strings.HasPrefix(name, "dualboot-engine-prime4-") ||
+			strings.HasPrefix(name, "youtube-player-")
 		isSplashManager := strings.HasPrefix(name, "splash-manager-")
 		if !mod.Valid || mod.Official == isCommunity || mod.Enabled || mod.Drive != "internal" || mod.Category == "" ||
 			name != mod.ID+"-"+mod.Version+".tar.gz" ||

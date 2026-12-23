@@ -782,8 +782,8 @@
       "initialComments": [],
       "official": true,
       "downloadUrl": "mods/packages/web-browser-1.0.0.tar.gz",
-      "sha256": "fc2b31f9df643d7732ee688a207b84662a24433414b709a5ffd31a89f13c8e43",
-      "size": 6531905,
+      "sha256": "c76e2c9f0a078f3743324c7a399b51c3395b46d457c164809dfed56618d07627",
+      "size": 6532040,
       "models": "All 16 Models",
       "hardwareValidation": "not-tested",
       "stars": 0,
@@ -801,6 +801,7 @@
       "id": "youtube-player",
       "version": "1.0.0",
       "category": "video",
+      "compatibility": "EngineX OS 5.4.0+",
       "author": "DJPD66 - Piotr D.",
       "tags": [
         "YouTube",
@@ -820,15 +821,15 @@
         "e": "Separate YouTube player: 144p/240p/360p quality cap, search, playlists/favorites/history, movable window and audio routing settings."
       },
       "description": {
-        "s": "官方 YouTube 模块：在控制中心新增独立磁贴（保留原蓝牙音量磁贴），使用 Chromium headless 引擎并限制视频质量到 144p/240p/360p，支持搜索、播放列表、收藏、最近记录、窗口最小化/最大化/移动/缩放/关闭，以及与其它媒体模块共用的音频路由设置（耳机/分裂/混音器通道 1–4）。播放期间固定在 CPU3、nice/ionice 并受内存看门狗保护，页面音频默认静音，不能拖垮演出。",
-        "t": "官方 YouTube 模組：在控制中心新增獨立磁貼（保留原藍牙音量磁貼），使用 Chromium headless 引擎並限制影片品質到 144p/240p/360p，支援搜尋、播放清單、收藏、最近記錄、視窗最小化/最大化/移動/縮放/關閉，以及與其他媒體模組共用的音訊路由設定（耳機/分裂/混音器通道 1–4）。播放期間固定在 CPU3、nice/ionice 並受記憶體看門狗保護，頁面音訊預設靜音，不能拖垮演出。",
-        "e": "Official YouTube Mod: adds a separate Control Center tile alongside the preserved Bluetooth Device Volume tile using the Chromium headless engine with video capped at 144p/240p/360p, search, playlists, favorites, recent history, window minimize/maximize/move/resize/close, and shared audio routing settings (headphones/slip/mixer channels 1–4). Runs pinned to CPU3, nice/ionice with a RAM watchdog; page audio is muted by default so it cannot disturb a DJ set."
+        "s": "官方 YouTube 模块：在控制中心新增独立磁贴（保留原 Fader Echo 磁贴），使用 Chromium headless 引擎并限制视频质量到 144p/240p/360p，支持搜索、播放列表、收藏、最近记录、窗口最小化/最大化/移动/缩放/关闭，以及与其它媒体模块共用的音频路由设置（耳机/分裂/混音器通道 1–4）。播放期间固定在 CPU3、nice/ionice 并受内存看门狗保护，页面音频默认静音，不能拖垮演出。",
+        "t": "官方 YouTube 模組：在控制中心新增獨立磁貼（保留原 Fader Echo 磁貼），使用 Chromium headless 引擎並限制影片品質到 144p/240p/360p，支援搜尋、播放清單、收藏、最近記錄、視窗最小化/最大化/移動/縮放/關閉，以及與其他媒體模組共用的音訊路由設定（耳機/分裂/混音器通道 1–4）。播放期間固定在 CPU3、nice/ionice 並受記憶體看門狗保護，頁面音訊預設靜音，不能拖垮演出。",
+        "e": "Official YouTube Mod: adds a separate Control Center tile alongside the preserved Fader Echo tile using the Chromium headless engine with video capped at 144p/240p/360p, search, playlists, favorites, recent history, window minimize/maximize/move/resize/close, and shared audio routing settings (headphones/slip/mixer channels 1–4). Runs pinned to CPU3, nice/ionice with a RAM watchdog; page audio is muted by default so it cannot disturb a DJ set."
       },
       "initialComments": [],
-      "official": true,
+      "official": false,
       "downloadUrl": "mods/packages/youtube-player-1.0.0.tar.gz",
-      "sha256": "07421aa65ce9053372bda11e97ba07aeac6b51d1a5b4ffbb210b3920253ca096",
-      "size": 6533116,
+      "sha256": "007fff7d22f02ccc02955464d804060553f205fb89a57e7e5fb8fee35f4b6b32",
+      "size": 6532985,
       "models": "All 16 Models",
       "hardwareValidation": "not-tested",
       "stars": 0,
