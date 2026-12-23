@@ -234,7 +234,7 @@ Disable/remove in **Mod Hub**. State and the downloaded runtime can be removed b
 
 ## Shared audio routing settings (headphones / slip / mixer) and what the EngineX core author must add
 
-All three media Mods (`web-browser`/NetGlide, `youtube-player`, `netflix-player`) store the same audio
+Both media Mods (`web-browser`/NetGlide and `youtube-player`) store the same audio
 routing fields in their own `settings.json` and expose them in `/status`:
 
 - `settings.audioMode`: `muted` (default), `headphones`, `slip`, `mixer`
@@ -245,7 +245,7 @@ audio actually audible, the **EngineX core author** should add one shared `media
 patch per-Mod binaries and do not touch the real-time audio thread):
 
 1. Create a per-app PCM sink owned by the core, e.g. a FIFO/socket
-   `/run/enginex/media-in/<mod-id>.pcm` for `web-browser`, `youtube-player`, `netflix-player`
+   `/run/enginex/media-in/<mod-id>.pcm` for `web-browser`, `youtube-player`
    (48 kHz, stereo, s16le interleaved). The core creates the FIFO/socket before the Mod starts and
    reads/discards when nobody is routed.
 2. Mods detect the sink; when present and `audioMode != muted` they write decoded page/video audio
@@ -253,7 +253,7 @@ patch per-Mod binaries and do not touch the real-time audio thread):
    maps it to the same virtual source). Keep capture off the ALSA real-time core (CPU0).
 3. Add routing modes in the core mixer:
    - `headphones`: both headphone channels get the app audio (normal listening);
-   - `slip`: one headphone channel gets the app audio (e.g. Netflix/YouTube) and the other keeps
+   - `slip`: one headphone channel gets the app audio (e.g. YouTube) and the other keeps
      the club/cue mix — the left/right assignment must be configurable, default app on left,
      club/cue on right, without changing the master/booth mix;
    - `mixer`: inject the app audio into Engine mixer channel 1–4 selected by `settings.channel`,

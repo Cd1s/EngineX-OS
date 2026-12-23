@@ -538,7 +538,6 @@ func (a *app) normalizeInput(raw string, engine string) string {
 var mediaAppNames = map[string]string{
 	"web-browser":    "NetGlide",
 	"youtube-player": "YouTube Player",
-	"netflix-player": "Netflix Player",
 }
 
 func (a *app) mediaLockPath() string {

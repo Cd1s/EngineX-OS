@@ -835,8 +835,8 @@
       "initialComments": [],
       "official": true,
       "downloadUrl": "mods/packages/web-browser-1.0.0.tar.gz",
-      "sha256": "454fa3809ccd2eb924cccc36f6b0bf93f453d2ed58585fbbf07fb8e6f7790767",
-      "size": 6532095,
+      "sha256": "fc2b31f9df643d7732ee688a207b84662a24433414b709a5ffd31a89f13c8e43",
+      "size": 6531905,
       "models": "All 16 Models",
       "hardwareValidation": "not-tested",
       "stars": 0,
@@ -880,60 +880,14 @@
       "initialComments": [],
       "official": true,
       "downloadUrl": "mods/packages/youtube-player-1.0.0.tar.gz",
-      "sha256": "496f8f945ebd2a6daedf491d364c577602cb7e22eb7588c73ce9378c2f52ad6e",
-      "size": 6532738,
+      "sha256": "1e04e1328b2a1f3f3798183bd658301eb14465805fa41bf84da0fe1f1d07a978",
+      "size": 6532902,
       "models": "All 16 Models",
       "hardwareValidation": "not-tested",
       "stars": 0,
       "downloads": 0,
       "license": "GPL-3.0-or-later",
       "sourceUrl": "https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src/youtube-player",
-      "runtimeStatus": "background-helper",
-      "helperArch": [
-        "armv7",
-        "arm64"
-      ],
-      "requiresPython": false
-    },
-    {
-      "id": "netflix-player",
-      "version": "1.0.0",
-      "category": "video",
-      "author": "DJPD66 - Piotr D.",
-      "tags": [
-        "Netflix",
-        "Video",
-        "Player",
-        "Control Center",
-        "Audio",
-        "DRM"
-      ],
-      "name": {
-        "s": "Netflix 播放器",
-        "t": "Netflix 播放器",
-        "e": "Netflix Player"
-      },
-      "summary": {
-        "s": "独立的 Netflix 安全窗口外壳：窗口控制与音频路由设置；Netflix 播放需要 Widevine DRM。",
-        "t": "獨立的 Netflix 安全視窗外殼：視窗控制與音訊路由設定；Netflix 播放需要 Widevine DRM。",
-        "e": "Separate Netflix secure window shell: window controls and audio routing settings; Netflix playback requires Widevine DRM."
-      },
-      "description": {
-        "s": "官方 Netflix 模块：在控制中心新增独立磁贴（保留原 Fader Echo 磁贴），提供安全的嵌入窗口、最小化/最大化/移动/缩放/关闭以及共用的音频路由设置（耳机/分裂/混音器通道 1–4）。Netflix 播放需要专有 Widevine DRM，本开源模块不包含该组件；在没有 Widevine 运行时的情况下会显示说明而不会解密内容。",
-        "t": "官方 Netflix 模組：在控制中心新增獨立磁貼（保留原 Fader Echo 磁貼），提供安全的嵌入視窗、最小化/最大化/移動/縮放/關閉以及共用的音訊路由設定（耳機/分裂/混音器通道 1–4）。Netflix 播放需要專有 Widevine DRM，本開源模組不包含該元件；在沒有 Widevine 執行時的情況下會顯示說明而不會解密內容。",
-        "e": "Official Netflix Mod: adds a separate Control Center tile alongside the preserved Fader Echo tile with a secure embedded window, minimize/maximize/move/resize/close and shared audio routing settings (headphones/slip/mixer channels 1–4). Netflix playback requires proprietary Widevine DRM which this open-source Mod does not include; without a Widevine runtime it explains the requirement instead of decrypting content."
-      },
-      "initialComments": [],
-      "official": true,
-      "downloadUrl": "mods/packages/netflix-player-1.0.0.tar.gz",
-      "sha256": "f85d260b18fa03b7e7dedbb8543bba0dd9653de62b1212f0d967402877790d64",
-      "size": 6532982,
-      "models": "All 16 Models",
-      "hardwareValidation": "not-tested",
-      "stars": 0,
-      "downloads": 0,
-      "license": "GPL-3.0-or-later",
-      "sourceUrl": "https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src/netflix-player",
       "runtimeStatus": "background-helper",
       "helperArch": [
         "armv7",
