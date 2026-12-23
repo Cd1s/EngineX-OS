@@ -25,11 +25,11 @@ import (
 
 const (
 	cdpPortDefault = 17851
-	viewportWidth  = 1280
-	viewportHeight = 706
-	captureWidth   = 1280
-	captureHeight  = 706
-	captureQuality = 50
+	viewportWidth  = 1024
+	viewportHeight = 565
+	captureWidth   = 1024
+	captureHeight  = 565
+	captureQuality = 45
 )
 
 const mobileUA = "Mozilla/5.0 (Linux; Android 14; EngineX) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Mobile Safari/537.36"
@@ -1056,25 +1056,25 @@ func (b *browser) Input(req *InputRequest) (bool, error) {
 	switch req.Kind {
 	case "tap":
 		touch := map[string]any{"x": x, "y": y, "id": 1, "radiusX": 2.0, "radiusY": 2.0, "force": 1.0}
-		_, _ = t.call("Input.dispatchTouchEvent", map[string]any{"type": "touchStart", "touchPoints": []any{touch}})
-		_, _ = t.call("Input.dispatchTouchEvent", map[string]any{"type": "touchEnd", "touchPoints": []any{}})
+		_ = t.sendNoReply("Input.dispatchTouchEvent", map[string]any{"type": "touchStart", "touchPoints": []any{touch}})
+		_ = t.sendNoReply("Input.dispatchTouchEvent", map[string]any{"type": "touchEnd", "touchPoints": []any{}})
 		return t.focusEditableAt(x, y), nil
 	case "down":
 		touch := map[string]any{"x": x, "y": y, "id": 1, "radiusX": 2.0, "radiusY": 2.0, "force": 1.0}
-		_, _ = t.call("Input.dispatchTouchEvent", map[string]any{"type": "touchStart", "touchPoints": []any{touch}})
+		_ = t.sendNoReply("Input.dispatchTouchEvent", map[string]any{"type": "touchStart", "touchPoints": []any{touch}})
 	case "up":
-		_, _ = t.call("Input.dispatchTouchEvent", map[string]any{"type": "touchEnd", "touchPoints": []any{}})
+		_ = t.sendNoReply("Input.dispatchTouchEvent", map[string]any{"type": "touchEnd", "touchPoints": []any{}})
 		if req.Focus {
 			return t.focusEditableAt(x, y), nil
 		}
 		return false, nil
 	case "cancel":
-		_, _ = t.call("Input.dispatchTouchEvent", map[string]any{"type": "touchCancel", "touchPoints": []any{}})
+		_ = t.sendNoReply("Input.dispatchTouchEvent", map[string]any{"type": "touchCancel", "touchPoints": []any{}})
 	case "move":
 		touch := map[string]any{"x": x, "y": y, "id": 1, "radiusX": 2.0, "radiusY": 2.0, "force": 1.0}
-		_, _ = t.call("Input.dispatchTouchEvent", map[string]any{"type": "touchMove", "touchPoints": []any{touch}})
+		_ = t.sendNoReply("Input.dispatchTouchEvent", map[string]any{"type": "touchMove", "touchPoints": []any{touch}})
 	case "scroll":
-		_, _ = t.call("Input.dispatchMouseEvent", map[string]any{"type": "mouseWheel", "x": viewportWidth / 2, "y": viewportHeight / 2, "deltaX": 0, "deltaY": req.Dy})
+		_ = t.sendNoReply("Input.dispatchMouseEvent", map[string]any{"type": "mouseWheel", "x": viewportWidth / 2, "y": viewportHeight / 2, "deltaX": 0, "deltaY": req.Dy})
 	case "text":
 		if req.Text != "" {
 			_, _ = t.call("Input.insertText", map[string]any{"text": req.Text})
@@ -1105,19 +1105,7 @@ func (t *tab) focusEditableAt(x, y float64) bool {
 			Value bool `json:"value"`
 		} `json:"result"`
 	}
-	if json.Unmarshal(res, &out) != nil || !out.Result.Value {
-		return false
-	}
-	deadline := time.Now().Add(250 * time.Millisecond)
-	for {
-		if t.focusedEditable() {
-			return true
-		}
-		if time.Now().After(deadline) {
-			return false
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
+	return json.Unmarshal(res, &out) == nil && out.Result.Value
 }
 
 func (t *tab) focusedEditable() bool {
@@ -1577,6 +1565,30 @@ func (t *tab) call(method string, params any) (json.RawMessage, error) {
 	}
 }
 
+// sendNoReply sends a CDP command without waiting for its reply (no goroutine,
+// no pending entry). Used for high-rate pointer/touch events.
+func (t *tab) sendNoReply(method string, params any) error {
+	t.mu.Lock()
+	ws := t.ws
+	if t.closed || ws == nil {
+		t.mu.Unlock()
+		return errors.New("tab connection closed")
+	}
+	t.mu.Unlock()
+	t.pendingMu.Lock()
+	if t.pending == nil {
+		t.pending = map[int]chan cdpReply{}
+	}
+	t.nextID++
+	id := t.nextID
+	t.pendingMu.Unlock()
+	msg := map[string]any{"id": id, "method": method}
+	if params != nil {
+		msg["params"] = params
+	}
+	return t.writeMessage(msg)
+}
+
 func (t *tab) sendNoWait(method string, params any) error {
 	id, _, err := t.registerCall()
 	if err != nil {
@@ -1683,7 +1695,7 @@ func (t *tab) readLoop() {
 				// for the previous frame's ACK before encoding/sending the next,
 				// which leaves the single background core free for input/UI.
 				sid := f.SessionID
-				time.AfterFunc(40*time.Millisecond, func() {
+				time.AfterFunc(33*time.Millisecond, func() {
 					_ = t.sendNoWait("Page.screencastFrameAck", map[string]any{"sessionId": sid})
 				})
 			}
