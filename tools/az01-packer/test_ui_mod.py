@@ -29543,6 +29543,71 @@ assert.equal(mode(4).index, 0);
         self.assertEqual(res.returncode, 0, res.stderr[-1500:])
         self.assertIn("onTriggered: if (!root.scStemsEqLookAgain()) stop()", m)
 
+    def test_stems_eq_resets_standard_eq_on_stemmed_load(self):
+        """#550: loading a stemmed track while Stems EQ Mode is active resets EqHigh/EqMid/EqLow to 0.5; non-stemmed loads keep them."""
+        m = bp.SERVICES_MAIN
+        names = ["scSyncStemsEqChannel", "scStemsEqLookAgain", "scStemsEqLoaded", "scWatchStemsEq"]
+        found = [n for n in names if "\tfunction %s(" % n in m]
+        body = "".join("\tfunction %s(" % n + m.split("\tfunction %s(" % n, 1)[1].split("\n\t}\n", 1)[0] + "\n\t}\n" for n in found)
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not available")
+        script = """
+const assert = require('node:assert/strict');
+const root = globalThis;
+const signal = () => { const f = []; return { connect: g => f.push(g), send: () => f.forEach(g => g()) } };
+const props = {};
+for (let n = 1; n <= 4; n++) {
+    props["/Engine/Deck" + n + "/Track/Stemmed"] = { state: false, stateChanged: signal() };
+    props["/Engine/Deck" + n + "/Track/SongLoaded"] = { state: false, stateChanged: signal() };
+    props["/Engine/Mixer/Channel" + n + "/ChannelStrip/Mode"] = { index: 0 };
+    for (const b of ["EqHigh", "EqMid", "EqLow"]) {
+        props["/Engine/Mixer/Channel" + n + "/Equalizer/" + b] = { value: 0.5 };
+    }
+}
+function scTr(p) { return props[p] || null }
+var scHasStemsEq = true, scStemsEqMode = true, scStemsEqWatched = false, scLiveStemsMask = 0, scStemsEqLooks = [0, 0, 0, 0];
+var scStemsEqTimer = { restart() {}, stop() {} };
+""" + body + """
+const mode = n => props["/Engine/Mixer/Channel" + n + "/ChannelStrip/Mode"];
+const eq = (n, b) => props["/Engine/Mixer/Channel" + n + "/Equalizer/" + b];
+const load = (n, stems) => {
+    const st = props["/Engine/Deck" + n + "/Track/Stemmed"], ld = props["/Engine/Deck" + n + "/Track/SongLoaded"];
+    ld.state = false; ld.stateChanged.send();
+    if (!stems) mode(n).index = 0; // Engine puts non-stemmed tracks back to EQ mode
+    st.state = stems; st.stateChanged.send();
+    ld.state = true; ld.stateChanged.send();
+};
+scWatchStemsEq();
+load(1, false);
+eq(1, "EqHigh").value = 0.0;
+eq(1, "EqMid").value = 0.25;
+eq(1, "EqLow").value = 0.8;
+// Loading another non-stemmed track leaves standard EQ untouched (physical knobs control it)
+load(1, false);
+assert.equal(mode(1).index, 0);
+assert.equal(eq(1, "EqHigh").value, 0.0);
+// Loading a stemmed track switches to Stems mode and resets standard EQ to 0.5
+load(1, true);
+assert.equal(mode(1).index, 1);
+assert.equal(eq(1, "EqHigh").value, 0.5);
+assert.equal(eq(1, "EqMid").value, 0.5);
+assert.equal(eq(1, "EqLow").value, 0.5);
+// Already in Stems mode, loading another stemmed track also resets any non-center standard EQ
+eq(1, "EqHigh").value = 0.1;
+load(1, true);
+assert.equal(mode(1).index, 1);
+assert.equal(eq(1, "EqHigh").value, 0.5);
+// With Stems EQ Mode off, loading a stemmed track does not touch standard EQ
+scStemsEqMode = false;
+eq(2, "EqHigh").value = 0.0;
+load(2, true);
+assert.equal(mode(2).index, 0);
+assert.equal(eq(2, "EqHigh").value, 0.0);
+"""
+        res = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(res.returncode, 0, res.stderr[-1500:])
+
     def test_live_stems_mask_sync_and_control_surface_patches(self):
         m = bp.SERVICES_MAIN
         self.assertIn('Planck.createProperty("EngineXLiveStemsMask", 0.0, 0)', m)

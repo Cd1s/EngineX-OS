@@ -6513,6 +6513,10 @@ SERVICES_MAIN = """
 		if (!live && (!st || !st.state)) return
 		const m = root.scTr("/Engine/Mixer/Channel" + ch + "/ChannelStrip/Mode")
 		if (m && m.index !== 1) m.index = 1
+		for (const eq of ["EqHigh", "EqMid", "EqLow"]) {
+			const p = root.scTr("/Engine/Mixer/Channel" + ch + "/Equalizer/" + eq)
+			if (p && p.value !== 0.5) p.value = 0.5
+		}
 	}
 	function scWatchStemsEq() {
 		if (scStemsEqWatched) return
