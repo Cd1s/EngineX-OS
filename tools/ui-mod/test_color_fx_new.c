@@ -19,6 +19,9 @@ static int cfx_audio_copy_over;
 static void *cfx_audio_copy_ra;
 static int cfx_bound_enabled;
 #include "engine_ui_hook.c"
+#ifndef BASE_API
+#include "test_fx_memory.h"
+#endif
 #include <assert.h>
 #include <math.h>
 #include <sys/stat.h>
@@ -211,8 +214,9 @@ __attribute__((unused)) static int dry_blocks(int k, unsigned blocks) {
 static const char *ready_file = "/tmp/cfxn-test.ready";
 static void world_reset(void) {
 #ifndef BASE_API
-    memset(cfxn, 0, sizeof cfxn);
-    cfx_engine_new = 0; cfx_classic_armed = 0; cfxn_failed_any = 0;
+    fresh_cfxn();
+    cfx_engine_new = 0; cfx_classic_armed = 0; cfxn_failed_any = 0; cfx_classic_off = 0;
+    for (unsigned i = 0; i < CFX_CHANNELS; ++i) fresh_instance(&cfx_channels[i].dsp);
 #endif
     memset(cfx_channels, 0, sizeof cfx_channels);
     for (unsigned i = 0; i < CFX_CHANNELS; ++i) { cfx_knobs[i] = 0x3f000000u; cfx_types[i] = 0; }
@@ -400,15 +404,15 @@ static void bound_steps(const char *what, const struct meter *trans, float stead
 }
 
 static void test_sizes_and_map(void) {
-    assert(sizeof cfxn_mem[0][0] == sizeof(union cfx_any));
+    assert(sizeof((struct cfxn_memory *)0)->bank[0] == sizeof(union cfx_any));
     for (int e = 0; e < CFX_EFFECT_COUNT; ++e) assert(cfx_effect_size(e) <= sizeof(union cfx_any) && cfx_effect_size(e) > 0);
     int seen = 0;
     for (unsigned i = 0; i < CFX_EFFECT_COUNT; ++i) { assert(cfxn_effect_of(STY[i].style) == STY[i].effect); seen |= 1 << STY[i].effect; assert(cfxn_is_post(STY[i].effect) == STY[i].post); }
     assert(seen == (1 << CFX_EFFECT_COUNT) - 1);
     assert(cfxn_effect_of(SC_PFX_OFF) < 0 && cfxn_effect_of(SC_PFX_SPIRAL) < 0 && cfxn_effect_of(SC_PFX_PITCH_ECHO) < 0 && cfxn_effect_of(SC_PFX_SLIP_ROLL) < 0 && cfxn_effect_of(18) < 0);
     assert(SC_PFX_AUTO_TUNE == 15 && SC_PFX_LOW_CUT_ECHO == 16 && SC_PFX_MOBIUS_SAW == 17);
-    printf("sizes: union cfx_any %zu bytes, new-engine .bss %zu bytes (%u channels x 2 banks + scratch), classic sc_pfx_instance %zu bytes x %u\n",
-           sizeof(union cfx_any), sizeof cfxn_mem + sizeof cfxn, CFX_CHANNELS, sizeof(struct sc_pfx_instance), CFX_CHANNELS);
+    printf("sizes: union cfx_any %zu bytes, new-engine memory %zu bytes a channel in use (2 banks + scratch), .bss %zu bytes for %u channels, classic banks %zu bytes a channel in use\n",
+           sizeof(union cfx_any), sizeof(struct cfxn_memory), sizeof cfxn, CFX_CHANNELS, 2 * sizeof(struct sc_pioneer_fx));
 }
 
 /* ---- 3. knob centre = stock, bit for bit; classic engine plays no new-only style ---- */

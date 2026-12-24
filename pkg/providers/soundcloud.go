@@ -242,7 +242,7 @@ func scJSON(ctx context.Context, c *http.Client, endpoint string, headers http.H
 	if req.Header == nil {
 		req.Header = make(http.Header)
 	}
-	resp, err := client(c).Do(req)
+	resp, err := patientDo(client(c), req)
 	if err != nil {
 		var ue *url.Error
 		if errors.As(err, &ue) {
@@ -297,9 +297,10 @@ type SoundCloudAuth struct {
 	Path     string
 	HTTP     *http.Client
 
-	mu     sync.Mutex
-	loaded bool
-	saved  soundCloudToken
+	mu      sync.Mutex
+	loaded  bool
+	saved   soundCloudToken
+	renewal *soundCloudRenewal // of the account login, nil when none is on its way
 }
 
 type soundCloudToken struct {
@@ -312,6 +313,8 @@ type soundCloudToken struct {
 	UserAccess  string    `json:"user_access_token,omitempty"`
 	UserRefresh string    `json:"user_refresh_token,omitempty"`
 	UserExpiry  time.Time `json:"user_expiry,omitzero"`
+	// UserLogin stays with one account login through its renewals and is never sent to SoundCloud.
+	UserLogin string `json:"user_login_id,omitempty"`
 }
 
 // Token returns a valid access token for the app.
@@ -355,7 +358,21 @@ func (a *SoundCloudAuth) load() {
 	a.loaded = true
 	if b, err := os.ReadFile(a.Path); err == nil {
 		json.Unmarshal(b, &a.saved)
+		if a.saved.UserAccess != "" && a.saved.UserLogin == "" { // saved by an earlier version
+			a.saved.UserLogin = RandomID()
+			SaveJSON(a.Path, a.saved) // best effort: without it the next start names it anew
+		}
 	}
+}
+
+// userLogin names the account login, "" when there is none.
+func (a *SoundCloudAuth) userLogin() string {
+	if !a.HasUser() {
+		return ""
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.saved.UserLogin
 }
 
 // Reload refreshes cached credentials from disk.
@@ -421,7 +438,10 @@ func (a *SoundCloudAuth) SetUser(access, refresh string, expiry time.Time) error
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.load()
-	a.saved.UserAccess, a.saved.UserRefresh, a.saved.UserExpiry = access, refresh, expiry
+	a.saved.UserAccess, a.saved.UserRefresh, a.saved.UserExpiry, a.saved.UserLogin = access, refresh, expiry, ""
+	if access != "" {
+		a.saved.UserLogin = RandomID() // another login, perhaps another account
+	}
 	return SaveJSON(a.Path, a.saved)
 }
 
@@ -436,44 +456,84 @@ func (a *SoundCloudAuth) HasUser() bool {
 	return a.saved.UserAccess != ""
 }
 
-// UserToken returns the owner's token, renewing it when it is about to expire. The
-// lock also keeps two callers from spending the same rotating refresh token.
+// UserToken returns the owner's token, renewing it when it is about to expire. One
+// renewal serves every caller, so the rotating refresh token is spent once, and
+// a.mu is free meanwhile: the status every screen reads asks HasUser.
 func (a *SoundCloudAuth) UserToken(ctx context.Context, id, secret string) (string, error) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	a.load()
 	if time.Now().Add(soundCloudTokenMargin).Before(a.saved.UserExpiry) {
+		defer a.mu.Unlock()
 		return a.saved.UserAccess, nil
 	}
 	if a.saved.UserRefresh == "" {
+		defer a.mu.Unlock()
 		a.dropUser()
 		return "", fmt.Errorf("soundcloud: login expired: %w", StatusError(401))
 	}
-	var r soundCloudTokenResponse
-	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {a.saved.UserRefresh}}
-	if err := a.post(ctx, form, id, secret, &r); err != nil {
+	r := a.renewal
+	if r == nil {
+		r = &soundCloudRenewal{done: make(chan struct{})}
+		a.renewal = r
+		go a.renewUser(ctx, r, a.saved.UserAccess, a.saved.UserRefresh, id, secret)
+	}
+	a.mu.Unlock()
+	select {
+	case <-r.done:
+		return r.access, r.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+// soundCloudRenewal is a renewal on its way; access and err are set before done closes.
+type soundCloudRenewal struct {
+	done   chan struct{}
+	access string
+	err    error
+}
+
+func (a *SoundCloudAuth) renewUser(ctx context.Context, r *soundCloudRenewal, access, refresh, id, secret string) {
+	defer close(r.done)
+	ctx, cancel := renewalContext(ctx)
+	defer cancel()
+	var t soundCloudTokenResponse
+	err := a.post(ctx, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}}, id, secret, &t)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.renewal = nil
+	if a.saved.UserAccess != access || a.saved.UserRefresh != refresh { // signed out or in anew meanwhile
+		if r.access = a.saved.UserAccess; r.access == "" {
+			r.err = fmt.Errorf("soundcloud: login expired: %w", StatusError(401))
+		}
+		return
+	}
+	if err != nil {
 		// A refresh token is single-use: once refused it never works again, and
 		// keeping it would make HasUser() true and every request fail with it.
 		var st StatusError
 		if errors.As(err, &st) && (st == 400 || st == 401) {
 			a.dropUser()
-			return "", fmt.Errorf("soundcloud: login expired: %w", StatusError(401))
+			err = fmt.Errorf("soundcloud: login expired: %w", StatusError(401))
+		} else if time.Now().Before(a.saved.UserExpiry) {
+			r.access = access // still good; the next request tries again
+			return
 		}
-		return "", err
+		r.err = err
+		return
 	}
-	a.saved.UserAccess, a.saved.UserExpiry = r.Access, r.expiry()
-	if r.Refresh != "" {
-		a.saved.UserRefresh = r.Refresh
+	a.saved.UserAccess, a.saved.UserExpiry = t.Access, t.expiry()
+	if t.Refresh != "" {
+		a.saved.UserRefresh = t.Refresh
 	}
-	if err := SaveJSON(a.Path, a.saved); err != nil {
-		return "", err
+	if r.err = SaveJSON(a.Path, a.saved); r.err == nil {
+		r.access = t.Access
 	}
-	return r.Access, nil
 }
 
 // dropUser forgets a login that can no longer be renewed. Called with a.mu held.
 func (a *SoundCloudAuth) dropUser() {
-	a.saved.UserAccess, a.saved.UserRefresh, a.saved.UserExpiry = "", "", time.Time{}
+	a.saved.UserAccess, a.saved.UserRefresh, a.saved.UserExpiry, a.saved.UserLogin = "", "", time.Time{}, ""
 	SaveJSON(a.Path, a.saved) // best effort: the in-memory state is already cleared
 }
 
@@ -819,6 +879,21 @@ func (s *SoundCloud) get(ctx context.Context, address string, out any) error {
 	return err
 }
 
+// CacheNamespace names whose lists these are, "" when it is not known: the login's or the
+// pasted token's own, with its private ones, or a public profile's. A user ID alone would
+// not do: anyone can give the profile of the DJ who is signed in, and a login may stand
+// beside the profile of somebody else.
+func (s *SoundCloud) CacheNamespace() string {
+	switch root, err := s.library(); {
+	case err != nil:
+		return ""
+	case root == "/me":
+		return accountName("login", NormalizeSoundCloudToken(s.Token), s.Auth.userLogin())
+	default:
+		return "public:" + root
+	}
+}
+
 func (s *SoundCloud) list(path string, q url.Values) string {
 	q.Set("linked_partitioning", "true")
 	return s.base() + path + "?" + q.Encode()
@@ -989,7 +1064,7 @@ func (s *SoundCloud) Playlists(ctx context.Context) ([]Playlist, error) {
 		return nil, nil // search still works with only the app's credentials
 	}
 	q := func() url.Values { return url.Values{"limit": {"100"}, "show_tracks": {"false"}} }
-	out := []Playlist{{ID: soundCloudLikesID, Title: "Liked Tracks & Sets（我点赞的音乐）"}}
+	out := []Playlist{{ID: soundCloudLikesID, Title: "Liked Tracks & Sets"}}
 	out, err = s.playlistPages(ctx, s.list(root+"/playlists", q()), "", out)
 	var st StatusError
 	if len(out) == 1 && errors.As(err, &st) && st == 404 && s.web() && root == "/me" && s.UserID != 0 {
@@ -1002,9 +1077,9 @@ func (s *SoundCloud) Playlists(ctx context.Context) ([]Playlist, error) {
 	likesPath := s.path("/likes/playlists", "/playlist_likes")
 	beforeLikes := len(out)
 	var likeErr error
-	out, likeErr = s.playlistPages(ctx, s.list(root+likesPath, q()), "【收藏】", out)
+	out, likeErr = s.playlistPages(ctx, s.list(root+likesPath, q()), LikedListMark, out)
 	if len(out) == beforeLikes && errors.As(likeErr, &st) && st == 404 && s.web() && root == "/me" && s.UserID != 0 {
-		out, likeErr = s.playlistPages(ctx, s.list("/users/"+strconv.FormatInt(s.UserID, 10)+likesPath, q()), "【收藏】", out)
+		out, likeErr = s.playlistPages(ctx, s.list("/users/"+strconv.FormatInt(s.UserID, 10)+likesPath, q()), LikedListMark, out)
 	}
 	if likeErr != nil {
 		var lst StatusError
@@ -1518,7 +1593,7 @@ func (s *SoundCloud) signedAddress(ctx context.Context, address string) (string,
 	req.Header = h
 	c := *client(s.HTTP)
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := c.Do(req)
+	resp, err := patientDo(&c, req)
 	if err != nil {
 		return "", errors.New("soundcloud: stream transfer failed")
 	}
@@ -1542,7 +1617,7 @@ func (s *SoundCloud) segments(ctx context.Context, playlist string) ([]string, e
 	if err != nil {
 		return nil, errors.New("soundcloud: invalid playlist address")
 	}
-	resp, err := client(s.HTTP).Do(req)
+	resp, err := patientDo(client(s.HTTP), req)
 	if err != nil {
 		return nil, errors.New("soundcloud: playlist transfer failed")
 	}

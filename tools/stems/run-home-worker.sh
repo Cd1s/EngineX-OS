@@ -8,6 +8,8 @@
 #   tools/stems/run-home-worker.sh --engine auto|torch|mlx # select the neural implementation
 #   tools/stems/run-home-worker.sh hpss                   # fast spectral split, numpy + scipy only
 #   tools/stems/run-home-worker.sh --with-tunnel [hpss]   # also launch domain-free Cloudflare Quick Tunnel
+#   tools/stems/run-home-worker.sh --high-quality          # also fetch htdemucs_ft (Demucs' four-model bag) so
+#                                                          # decks set to Stems quality High can use it
 #
 # Needs python3 and the enginex-stemsd binary (in PATH, next to this script, or
 # ENGINEX_STEMSD=/path).
@@ -21,6 +23,7 @@ backend=""
 engine_stems_bin=${ENGINEX_ENGINE_STEMS_BIN:-${ENGINEX_STEMS_OFFICIAL_BIN:-${ENGINEX_NATIVE_STEMS_BIN:-}}}
 engine_stems_pkg=${ENGINEX_ENGINE_STEMS_PACKAGE:-${ENGINEX_OFFICIAL_STEMS_PACKAGE:-}}
 switch_mode=0
+high_quality=${ENGINEX_STEMS_HIGH_QUALITY:-0}
 
 engine=${ENGINEX_STEMS_ENGINE:-${STEMS_DEMUCS_ENGINE:-auto}}
 while [ "$#" -gt 0 ]; do
@@ -29,6 +32,7 @@ while [ "$#" -gt 0 ]; do
   case "$arg" in
     --with-tunnel|--tunnel) with_tunnel=1 ;;
     --switch) switch_mode=1 ;;
+    --high-quality) high_quality=1 ;;
     --backend) [ "$#" -gt 0 ] || { echo "missing value for --backend" >&2; exit 2; }; backend=$1; shift ;;
     --backend=*) backend=${arg#*=} ;;
     --engine-stems-bin|--official-bin) [ "$#" -gt 0 ] || { echo "missing value for $arg" >&2; exit 2; }; engine_stems_bin=$1; shift ;;
@@ -83,6 +87,23 @@ if [ ! -x "$bin" ]; then
 fi
 [ -x "$venv/bin/python3" ] || python3 -m venv "$venv"
 py=$venv/bin/python3
+# #507: python.org's Python for macOS knows no certificate authority until its "Install Certificates.command" was run once, and until then
+# every download of a model fails (CERTIFICATE_VERIFY_FAILED). pip always brings a list of them; a list that Python or the user has is kept.
+if [ -z "${SSL_CERT_FILE:-}${SSL_CERT_DIR:-}" ]; then
+  ca=$("$py" -c '
+import os, ssl
+paths = ssl.get_default_verify_paths()
+if not paths.cafile and not (paths.capath and os.listdir(paths.capath)):
+    try:
+        import certifi
+    except ImportError:
+        from pip._vendor import certifi
+    print(certifi.where())' 2>/dev/null) || ca=
+  if [ -f "$ca" ]; then
+    SSL_CERT_FILE=$ca
+    export SSL_CERT_FILE
+  fi
+fi
 if [ "$backend" = engine ]; then
   "$py" -c 'import numpy' 2>/dev/null || "$py" -m pip install -q numpy
 else
@@ -140,13 +161,32 @@ prepare_torch() {
   "$py" -c 'import demucs, torch, julius' 2>/dev/null || "$py" -m pip install -q demucs || return 1
   "$py" -c 'from demucs.pretrained import get_model; get_model("htdemucs")'
 }
+# #507: High Stems quality is htdemucs_ft. Its weights (about 320 MB, 670 MB for demucs-mlx) come from the Demucs project's own download, as
+# htdemucs' do, and carry the same terms: the Demucs authors provide the pretrained weights for scientific use, not
+# under the code's MIT licence. EngineX never bundles them. They are fetched only when asked for, here, never by a
+# deck or during a render; enginex-stemsd offers High once they load offline.
+prepare_high() {
+  if [ "$1" = mlx ]; then
+    # demucs-mlx fetches its ready-made weights (checked against digests in the package) and converts the original
+    # checkpoints only when it cannot. A version without that download could only convert, which failed on an M1.
+    "$py" -c 'import demucs_mlx.hub' 2>/dev/null || "$py" -m pip install -q --upgrade demucs-mlx || return 1
+    "$py" -c 'from demucs_mlx.api import Separator; Separator(model="htdemucs_ft")'
+  else
+    "$py" -c 'from demucs.pretrained import get_model; get_model("htdemucs_ft")'
+  fi
+}
 prepared=
 if [ "$backend" != hpss ] && [ "$backend" != engine ]; then
   if [ "$is_apple_silicon" = 1 ] && [ "$engine" != torch ] && prepare_mlx; then
     # Leave auto as auto: a later MLX init failure may use installed Torch.
     prepared=mlx
   elif [ "$engine" = mlx ]; then
-    echo "requested MLX HTDemucs could not initialize (requires native Apple Silicon macOS)" >&2; exit 1
+    if [ "$is_apple_silicon" = 1 ]; then
+      echo "requested MLX HTDemucs could not initialize; the lines above say why. A download that failed can be repeated: start this again" >&2
+    else
+      echo "requested MLX HTDemucs could not initialize (requires native Apple Silicon macOS)" >&2
+    fi
+    exit 1
   elif prepare_torch; then
     # If an installed-but-broken MLX just failed, do not reselect it in the child.
     prepared=torch; export STEMS_DEMUCS_ENGINE=torch
@@ -233,6 +273,14 @@ else
   echo "EngineX OS: LAN Stems worker starting (tip: pass --with-tunnel to also launch a domain-free Cloudflare Quick Tunnel)" >&2
 fi
 
+if [ "$high_quality" = 1 ] && [ -n "$prepared" ]; then
+  if prepare_high "$prepared"; then
+    echo "EngineX OS: High Stems quality (htdemucs_ft) is ready" >&2
+  else
+    echo "EngineX OS: High Stems quality (htdemucs_ft) could not be prepared on $prepared; decks get Standard" >&2
+    [ "$prepared" != mlx ] || echo "EngineX OS: to fetch the ready-made model on its own (about 670 MB), run: \"$py\" -m demucs_mlx.hub download htdemucs_ft --output-dir \"${DEMUCS_MLX_CACHE_DIR:-$HOME/.cache/demucs-mlx}\" and start this script again" >&2
+  fi
+fi
 # One render at a time on a computer with 8 GB or less: two htdemucs sessions next to other work made an 8 GB Mac
 # mini swap and stall a render (#197 round 3). ENGINEX_STEMS_SESSIONS overrides; unknown memory keeps two.
 sessions=${ENGINEX_STEMS_SESSIONS:-}

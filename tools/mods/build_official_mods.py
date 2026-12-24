@@ -24,7 +24,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 DEST = ROOT / "docs/mods"
 SRC = DEST / "src"
-DATE = "2026-12-16"
+DATE = "2026-12-23"
 LEGACY_COMMENT_DATE = "2026-11-08"
 
 
@@ -45,7 +45,7 @@ MODS = [
          description=tri("检测现有客户端并显示连接状态；使用系统远程访问页面按需下载、校验与登录。此包不内置二进制，也不自动开启远程访问。", "偵測既有用戶端並顯示連線狀態；使用系統遠端存取頁面按需下載、校驗與登入。此套件不內建二進位檔，也不自動開啟遠端存取。", "Detects the installed client and displays connectivity. Use the system Remote access page to download, verify and sign in. No binary is bundled and remote access is never enabled automatically."),
          upstreamReleaseUrl="https://github.com/Cd1s/EngineX-OS/releases/download/tailscale-v1.104.5/",
          initialComments=[comment("Cd1s", "The client is a trimmed Tailscale v1.104.5 build", 130, "#issuecomment-6707656533", "2026-11-07")]),
-    dict(id="dmx-studio", version="1.2.0", category="lighting", issueNumber=134,
+    dict(id="dmx-studio", version="1.2.1", category="lighting", issueNumber=134,
          issueNumbers=[134, 137, 209], author="EngineX Official & @TribalDE & @Djpd66",
          tags=["DMX512", "FTDI", "uDMX", "Art-Net", "sACN", "BPM", "EFX", "MIDI"],
          name=tri("DMX 独立灯光工作站", "DMX 獨立燈光工作站", "DMX Studio"),
@@ -163,23 +163,52 @@ MODS = [
          description=tri("独立静态 Go 社区 Mod（#170，原作者 DJ MR. BROWN，MIT 协议；armhf + arm64，无需 Python）：在 :8081 提供暗色拖拽网页界面上传自定义 PNG（限 4 MiB / 4096×4096，逐块校验 CRC），动态发现所有语言包并覆盖 16:10、16:9 与竖屏三种 SplashScreen 变体；记录原厂文件是否存在以便停用/卸载时彻底还原与清理，固件更新后自动备份新版原厂图并重新应用；正常关机/重启（SIGTERM）保留自定义画面，仅在显式停用/卸载或点击恢复默认时还原。", "獨立靜態 Go 社群 Mod（#170，原作者 DJ MR. BROWN，MIT 授權；armhf + arm64，無須 Python）：於 :8081 提供暗色拖曳網頁介面上傳自訂 PNG（限 4 MiB / 4096×4096，逐塊校驗 CRC），動態探索所有語言包並覆蓋 16:10、16:9 與直螢幕三種 SplashScreen 變體；記錄原廠檔案是否存在以便停用/卸載時徹底還原與清理，韌體更新後自動備份新版原廠圖並重新套用；正常關機/重啟（SIGTERM）保留自訂畫面，僅於明確停用/卸載或點擊恢復預設時還原。", "Standalone static Go community Mod (#170, originally by DJ MR. BROWN, MIT license; armhf + arm64, no Python needed): serves a dark drag-and-drop Web UI on :8081 to upload a custom PNG (4 MiB / 4096×4096 limit with per-chunk CRC validation), dynamically discovers all language packs and updates 16:10, 16:9, and portrait SplashScreen variants; tracks whether stock variants existed so disable/uninstall restores or removes them cleanly, survives EngineX OS firmware updates by backing up updated stock files and re-applying custom.png, and preserves the custom splash across normal deck reboots (SIGTERM), restoring only on explicit stop/disable/uninstall or Restore Default."),
          initialComments=[comment("Frequenzbetrieb", "Splash Manager for EngineX OS (#170)", 170, "", "2026-12-08")],
          ),
+    # The Maestro build of DMX Studio (PR #357): its own id, helper, port and settings, packaged by
+    # build_maestro_mod.py from the shared sources in docs/mods/src/dmx-studio.
+    dict(id="maestro-dmx-studio", version="2.6.0", category="lighting", issueNumber=361, community=True, maestro=True,
+         compatibility="EngineX OS newer than 5.4.0.4 r3", license="GPL-3.0-or-later",
+         author="syntrociety", tags=["MaestroDMX", "OSC", "Lighting", "Deck Follow", "Xone:96", "MIDI"],
+         name=tri("Maestro DMX Studio", "Maestro DMX Studio", "Maestro DMX Studio"),
+         summary=tri("按曲目标记从碟机选择并跟随 MaestroDMX 灯光秀。", "依曲目標記從碟機選擇並跟隨 MaestroDMX 燈光秀。", "Selects and follows MaestroDMX light shows from the decks, by track tag."),
+         description=tri("需要局域网内的 MaestroDMX 控制器。启用后在 控制中心 → MaestroDMX 中设置：按曲目备注中的灯光标记（如 [licht:warmup]）请求灯光秀，命名热切点可选择 cue，并提供收藏、亮度、烟雾、频闪与全黑控制。仅向所设的控制器地址发送 OSC；OSC 默认关闭。面板为英文。作者已在 SC6000 上实测较早版本。",
+                         "需要區域網路內的 MaestroDMX 控制器。啟用後在 控制中心 → MaestroDMX 中設定：依曲目備註中的燈光標記（如 [licht:warmup]）請求燈光秀，命名熱提示點可選擇 cue，並提供收藏、亮度、煙霧、頻閃與全黑控制。僅向所設的控制器位址傳送 OSC；OSC 預設關閉。面板為英文。作者已在 SC6000 上實測較早版本。",
+                         "Needs a MaestroDMX controller on the local network. Enable it, then set it up under Control Center → MaestroDMX: light tags in track comments (such as [licht:warmup]) request shows, named hot cues can select cues, and the panel has favorites, brightness, smoke, strobe and blackout. It sends OSC only to the controller address you set, and OSC is off by default. The panel is in English. The author tested earlier versions on an SC6000."),
+         initialComments=[],
+         ),
 ]
 
-# Preserve the reviewed upstream archive exactly, including the author's checksum.
+# Community archives kept exactly as their author made them, with the checksum the author posted.
+PRACTICE = dict(
+    id="practice-mode", version="1.0.1", category="ui", issueNumber=530,
+    author="Francisco Matus", official=False, license="GPL-3.0-or-later", runtimeStatus="declarative-qml",
+    tags=["Practice", "Ear training", "Waveform", "BPM", "QML"],
+    name=tri("练耳模式", "練耳模式", "Practice Mode"),
+    summary=tri("练习用耳朵对拍：隐藏 BPM、调性、相位表与波形，点一下波形即可核对。",
+                "練習用耳朵對拍：隱藏 BPM、調性、相位表與波形，點一下波形即可核對。",
+                "Learn to mix by ear: hides BPM, key, phase meter and waveforms; tap the waveform to check yourself."),
+    description=tri("社区 Mod，作者 Francisco Matus（#530）。启用后每次开机都从 EAR 1 开始。EAR 1（蓝色）隐藏 BPM、变速百分比、调性、相位表与滚动波形，保留总览；点 `EAR` 徽章进入 EAR 2（琥珀色），总览也会隐藏，并防止误触跳转；再点一次恢复正常显示。正常显示时长按 BPM 重新开始练习，短按仍是设置 LEAD。点滚动波形的位置可单独偷看该碟轨；Beat Grid Edit 中始终显示 BPM 与波形。作者已在 SC5000 真机测试；我们在 SC5000、PRIME 4 与 PRIME 4 G2 的软件沙箱中测试过。",
+                    "社群 Mod，作者 Francisco Matus（#530）。啟用後每次開機都從 EAR 1 開始。EAR 1（藍色）隱藏 BPM、變速百分比、調性、相位表與捲動波形，保留總覽；點 `EAR` 徽章進入 EAR 2（琥珀色），總覽也會隱藏，並防止誤觸跳轉；再點一次恢復正常顯示。正常顯示時長按 BPM 重新開始練習，短按仍是設定 LEAD。點捲動波形的位置可單獨偷看該碟軌；Beat Grid Edit 中始終顯示 BPM 與波形。作者已在 SC5000 實機測試；我們在 SC5000、PRIME 4 與 PRIME 4 G2 的軟體沙箱中測試過。",
+                    "Community Mod by Francisco Matus (#530). While it is on, the deck starts in EAR 1: BPM, pitch percentage, key, phase meter and the moving waveform are hidden, the overview stays. Tap the `EAR` badge for EAR 2 (amber), which hides the overview too and blocks an accidental needle drop; tap again for the normal view. There, hold the BPM to start practising again; a short tap still sets LEAD. Tap where the moving waveform is to peek at that deck. Beat Grid Edit always shows the BPM and the waveforms. The author tested it on an SC5000, we in the software sandboxes of SC5000, PRIME 4 and PRIME 4 G2."),
+    models="All 16 Models", compatibility="EngineX OS 5.4.0.4 r3 and later",
+    hardwareValidation=tri("作者在 SC5000 上测试", "作者在 SC5000 上測試", "Tested by its author on an SC5000"),
+    sourceUrl="https://github.com/Cd1s/EngineX-OS/issues/530",
+    downloadUrl="mods/packages/practice-mode-1.0.1.tar.gz", size=12216,
+    sha256="d90dc1d4e3ac52b093d05a48ebdfcf66956ae4315ab1d7f572384abcfb571c34")
 THEME = dict(
-    id="xdj-az-ui-theme", version="3.0.0", category="ui", issueNumber=457,
+    id="xdj-az-ui-theme", version="3.1.3", category="ui", issueNumber=457,
     author="dinjay732-source", official=False, license="MIT", runtimeStatus="declarative-qml",
     name=tri("XDJ-AZ 界面主题", "XDJ-AZ 介面主題", "XDJ-AZ UI theme"),
-    summary=tri("快速载入、歌单分层浏览与蓝色波形。", "快速載入、歌單分層瀏覽與藍色波形。",
-                "Quick load, nested playlist browsing and blue waveforms."),
-    description=tri("作者标明支持 EngineX OS 5.4.0.3+。尚未在真机验证。",
-                    "作者標明支援 EngineX OS 5.4.0.3+。尚未在真機驗證。",
-                    "The author lists EngineX OS 5.4.0.3+. Hardware validation is pending."),
+    summary=tri("快速载入、歌单全屏浏览、(AZ) 节拍效果与蓝色波形。", "快速載入、歌單全螢幕瀏覽、(AZ) 節拍效果與藍色波形。",
+                "Quick load, full-screen playlists, (AZ) Beat FX and blue waveforms."),
+    description=tri("作者标明支持 EngineX OS 5.4.0.4+。我们在 5.4.0.5 的 PRIME 4 与 PRIME 4 G2 软件上测试过，尚未在真机验证。",
+                    "作者標明支援 EngineX OS 5.4.0.4+。我們在 5.4.0.5 的 PRIME 4 與 PRIME 4 G2 軟體上測試過，尚未在真機驗證。",
+                    "The author lists EngineX OS 5.4.0.4+. We tested it with the PRIME 4 and PRIME 4 G2 software of 5.4.0.5; hardware validation is pending."),
     models="PRIME 4 G2 · PRIME 4 · PRIME 4+", supportedBoards=["jp24", "jc11s", "jc11"],
-    compatibility="EngineX OS 5.4.0.3+", hardwareValidation="not-tested",
+    compatibility="EngineX OS 5.4.0.4+", hardwareValidation="not-tested",
     sourceUrl="https://github.com/Cd1s/EngineX-OS/issues/457",
-    downloadUrl="mods/packages/xdj-az-ui-theme-3.0.0.tar.gz", size=142835,
-    sha256="daeb3d70ac73252640cddc634d69dbe22e9f27e0d6803a37d54641ded5f7c53f")
+    downloadUrl="mods/packages/xdj-az-ui-theme-3.1.3.tar.gz", size=156243,
+    sha256="dec6105c2a92d257e8074dc85d680e12f1266283783e27c2de00833aff0d4a37")
+UPSTREAM = [PRACTICE, THEME]
 
 
 def json_bytes(value):
@@ -198,6 +227,11 @@ def with_registry_override(entry, override):
 
 
 HELPERS = {"armv7": dict(GOARCH="arm", GOARM="7"), "arm64": dict(GOARCH="arm64")}
+
+# The Go that builds the helpers, whatever the host has installed (the go command fetches it when needed).
+# The archives are compared byte for byte, and another Go release writes other bytes: DMX Studio 1.2.1 of
+# PR #357, built with 1.27.3, failed --check on a 1.27.1 host. Raise it together with a full rebuild.
+GO_TOOLCHAIN = "go1.27.1"
 
 # Archives whose Go programs were built with a newer Go than the build hosts' pinned toolchain (Go 1.27.1).
 # Rebuilding them here would downgrade their Go runtime, so the builder keeps exactly these committed bytes:
@@ -233,9 +267,9 @@ def build_helpers(out):
     import os
     for arch, env in HELPERS.items():
         target = out / f"enginex-mod-helper-{arch}"
-        subprocess.run(["go", "build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w -buildid=",
+        subprocess.run(["go", "build", "-tags=officialhelper", "-trimpath", "-buildvcs=false", "-ldflags=-s -w -buildid=",
                         "-o", str(target), "./docs/mods/src/helper"], cwd=ROOT, check=True,
-                       env=dict(os.environ, CGO_ENABLED="0", GOOS="linux", GOFLAGS="", **env))
+                       env=dict(os.environ, CGO_ENABLED="0", GOOS="linux", GOFLAGS="", GOTOOLCHAIN=GO_TOOLCHAIN, **env))
     return {arch: (out / f"enginex-mod-helper-{arch}").read_bytes() for arch in HELPERS}
 
 
@@ -244,16 +278,26 @@ def build_standalone_go(out, mid, binary_name):
         target = out / f"{binary_name}-{arch}"
         subprocess.run(["go", "build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w -buildid=",
                         "-o", str(target), f"./docs/mods/src/{mid}"], cwd=ROOT, check=True,
-                       env=dict(os.environ, CGO_ENABLED="0", GOOS="linux", GOFLAGS="", **env))
+                       env=dict(os.environ, CGO_ENABLED="0", GOOS="linux", GOFLAGS="", GOTOOLCHAIN=GO_TOOLCHAIN, **env))
     return {arch: (out / f"{binary_name}-{arch}").read_bytes() for arch in HELPERS}
 
 
-def go_sources(mid):
+def go_sources(mid, *, maestro=False):
     files = {}
     for part in ("helper", "modkit", mid):
         for source in sorted((SRC / part).glob("*.go")):
-            if not source.name.endswith("_test.go"):
-                files[f"src/{part}/{source.name}"] = source.read_bytes()
+            if source.name.endswith("_test.go"):
+                continue
+            data = source.read_bytes()
+            if maestro:
+                if source.name in ("features.go", "features_maestro_dev.go", "maestro_official.go"):
+                    continue
+            elif data.startswith(b"//go:build !officialhelper") or source.name in ("features_maestro.go", "features_maestro_dev.go"):
+                continue
+            files[f"src/{part}/{source.name}"] = data
+    if mid == "dmx-studio":
+        marker = "pkg/lighting/marker.go"
+        files[marker] = (ROOT / marker).read_bytes()
     return files
 
 
@@ -345,6 +389,7 @@ def archive(files):
 
 
 def validate(files):
+    assert sum(map(len, files.values())) <= 16 * 1024 * 1024, "Mod exceeds the installer's expanded size limit"
     manifest = json.loads(files["mod.json"])
     assert re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}", manifest["id"])
     assert (manifest.get("qmlFiles") or manifest.get("script")) and ("script" not in manifest or manifest["script"] in files)
@@ -384,6 +429,7 @@ def main():
         and not mod.get("keyboard_locale") and mod["id"] != "tailscale-remote"
         for mod in selected
     )
+    maestro = next((mod for mod in selected if mod.get("maestro")), None)
     registry = (
         json.loads((DEST / "registry.json").read_text()) if args.only
         else dict(version=1, updatedAt=DATE, mods=[])
@@ -393,8 +439,14 @@ def main():
         helpers = build_helpers(Path(temp)) if need_shared_helper else {}
         standalone_bins = {mod["id"]: build_standalone_go(Path(temp), mod["id"], mod["standalone_go"])
                            for mod in selected if mod.get("standalone_go")}
+        if maestro:
+            import sys
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import build_maestro_mod
+            maestro_bins = build_maestro_mod.build_helpers(Path(temp), maestro["version"], autostart=False)
     for mod in selected:
-        files = package_files(mod, helpers, standalone_bins)
+        files = (build_maestro_mod.maestro_files(mod["version"], maestro_bins) if mod is maestro
+                 else package_files(mod, helpers, standalone_bins))
         validate(files)
         blob = archive(files)
         assert blob == archive(files), "archive must be deterministic"
@@ -411,20 +463,20 @@ def main():
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(blob)
         community = mod.get("community", False)
-        has_standalone = bool(mod.get("standalone_go"))
+        has_standalone = bool(mod.get("standalone_go") or mod.get("maestro"))
         runtime_status = (
             "system-api-required" if mod["id"] == "tailscale-remote"
             else "declarative-qml" if mod.get("keyboard_locale")
             else "background-helper" if (not community or has_standalone)
             else "declarative-qml"
         )
-        entry = dict({k: v for k, v in mod.items() if k not in ("community", "standalone_go", "license", "registry_override")},
+        entry = dict({k: v for k, v in mod.items() if k not in ("community", "standalone_go", "maestro", "license", "registry_override")},
                      official=not community, downloadUrl=f"mods/packages/{path.name}",
                      sha256=hashlib.sha256(blob).hexdigest(), size=len(blob),
                      models="PRIME 4 (JC11)" if mod["id"] == "prime4-steady-leds" else "All 16 Models",
                      hardwareValidation="not-tested", stars=0, downloads=0,
                      license=mod.get("license", "GPL-3.0-or-later" if not community else "Community"),
-                     sourceUrl="https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src" + (f"/{mod['id']}" if (community or has_standalone) else ""),
+                     sourceUrl="https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src" + ("/dmx-studio" if mod.get("maestro") else f"/{mod['id']}" if (community or has_standalone) else ""),
                      runtimeStatus=runtime_status,
                      **({} if (community and not has_standalone) or mod["id"] == "tailscale-remote" or mod.get("keyboard_locale") else dict(helperArch=["armv7", "arm64"], requiresPython=False)))
         if mod.get("registry_override"):
@@ -442,9 +494,10 @@ def main():
             registry["mods"].append(entry)
         print(f'{mod["id"]}: {len(files)} files, {len(blob)} bytes, sha256={entry["sha256"]}')
     if not args.only:
-        theme = (DEST.parent / THEME["downloadUrl"]).read_bytes()
-        assert hashlib.sha256(theme).hexdigest() == THEME["sha256"] and len(theme) == THEME["size"]
-        registry["mods"].append(THEME)
+        for entry in UPSTREAM:
+            blob = (DEST.parent / entry["downloadUrl"]).read_bytes()
+            assert hashlib.sha256(blob).hexdigest() == entry["sha256"] and len(blob) == entry["size"], entry["id"]
+            registry["mods"].append(entry)
     data = json_bytes(registry)
     if args.check:
         assert (DEST / "registry.json").read_bytes() == data, "stale registry"

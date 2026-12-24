@@ -218,6 +218,7 @@ func (s *Server) linkSoundCloud(ctx context.Context, session *Session, user, cli
 	if err := providers.SaveJSON(s.soundCloudOwnerPath(), soundCloudOwner{check.UserID, check.Username, check.ClientID, check.Secret, check.Token}); err != nil {
 		return err
 	}
+	s.signOuts.Add(1) // as in forgetOwner: this ends an account login too
 	if err := s.soundCloudAuth.SetUser("", "", time.Time{}); err != nil {
 		return err
 	}

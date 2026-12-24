@@ -105,7 +105,7 @@ int main(void) {
     assert(sc_tap_drain_once(&tap, path) == 0);
     struct stat st;
     assert(!lstat(path, &st) && S_ISFIFO(st.st_mode));
-    assert(tap.fd < 0 && !tap.on);
+    assert(tap.fd < 0 && !tap.on && !tap.l); /* and costs no memory */
     float block[256] = {0.25f};
     sc_tap_push(&tap, block, block, 256);
     assert(tap.head == 0);
@@ -214,6 +214,7 @@ int main(void) {
     printf("whole-frame writes: %zu bytes read, %zu misaligned frames\n", seen_n, bad);
     assert(seen_n % 4 == 0 && seen_n >= 4 * 30000 && bad == 0);
     sc_tap_off(&t7);
+    free(t7.l);
     close(r7);
 
     unlink(path);

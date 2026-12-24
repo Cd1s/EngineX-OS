@@ -139,8 +139,11 @@ stream-sync 不做音频解密，解密只发生在 `enginex-deemixd` 里。
 
 没有 SD 库时落在内部存储 `/data/enginex/Stream`（`/media/enginex-sd-cache` 自 8856176
 起不再挂载；前置 SD 由 edisksd 按卷标挂在 `/media/SD`，Engine 开着它的库，不往上写）。
-总量上限 3 GiB，`/data` 剩余不足 1 GiB 时也继续淘汰，按最近使用时间（命中会刷新 mtime）
-先删最久未用的（只动 `<id>.*`、`netease-<id>.*`、`soundcloud-<id>.*`）。
+The limit is an eighth of the `/data` file system, never under 512 MiB or over 3 GiB, and
+eviction also goes on while `/data` has under 1 GiB free: after each save, at start and every
+minute. The least recently used cache file goes first. A file any process holds open, a file
+saved or loaded in the last 10 minutes (timer only) and a file that `Offline/` or `Stems/` also
+names (a hard link: removing it frees nothing) stay.
 
 Engine 每次加载流媒体曲目（以及 U 盘曲目、`.stems`）都会在 `/data/inMusicTempFiles`
 写一份 `<随机hex>_<名字>` 副本且从不删除。stream-sync 启动时和之后每 5 分钟清理：任何进程

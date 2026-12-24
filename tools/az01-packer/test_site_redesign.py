@@ -55,6 +55,11 @@ def load_site_data():
     return json.loads(res.stdout)
 
 
+def load_intro():
+    text = (REPO_ROOT / "docs/site/intro.js").read_text(encoding="utf-8")
+    return json.loads(text[text.index("window.ENGINEX_INTRO") :].split("=", 1)[1].strip().rstrip(";"))
+
+
 def iter_strings(obj):
     if isinstance(obj, str):
         yield obj
@@ -83,6 +88,7 @@ class SiteRedesignTest(unittest.TestCase):
         )
         targets = {name: (REPO_ROOT / name).read_text(encoding="utf-8") for name in READMES}
         targets["docs/site/content.js"] = (REPO_ROOT / "docs/site/content.js").read_text(encoding="utf-8")
+        targets["docs/site/intro.js"] = (REPO_ROOT / "docs/site/intro.js").read_text(encoding="utf-8")
         targets["docs/index.html"] = (REPO_ROOT / "docs/index.html").read_text(encoding="utf-8")
 
         for name, text in targets.items():
@@ -132,29 +138,26 @@ class SiteRedesignTest(unittest.TestCase):
     def test_home_cards_readonly_page_and_all_screenshots_exist(self):
         docs = load_site_data()
         section_ids = {s["id"] for s in docs["sections"]}
-        home = docs["home"]
+        # The home page draws itself from docs/site/intro.js (test_site_intro_sync.py checks its texts and languages).
+        intro = load_intro()
 
-        hero_name = home["shot"]["name"]
-        for d in LANG_DIRS:
-            self.assertTrue((REPO_ROOT / "docs/assets/screenshots" / d / hero_name).is_file(), f"missing {d}/{hero_name}")
-
-        self.assertGreaterEqual(len(home["features"]), 6)
+        self.assertGreaterEqual(len(intro["features"]), 6)
         hrefs = set()
-        for card in home["features"]:
-            self.assertTrue(card.get("shot") or card.get("icon"), f"card missing picture/icon: {card}")
-            if card.get("shot"):
-                for d in LANG_DIRS:
-                    p = REPO_ROOT / "docs/assets/screenshots" / d / card["shot"]
-                    self.assertTrue(p.is_file(), f"missing card shot {d}/{card['shot']}")
+        for card in [intro["hero"]] + intro["features"]:
+            for d in LANG_DIRS:
+                p = REPO_ROOT / "docs/assets/screenshots" / d / card["shot"]
+                self.assertTrue(p.is_file(), f"missing home page shot {d}/{card['shot']}")
+        for card in intro["features"]:
             for lang in ("s", "t", "e"):
                 self.assertTrue(card["t"][lang].strip())
                 self.assertTrue(card["d"][lang].strip())
             en_words = len(card["t"]["e"].split())
-            self.assertLessEqual(en_words, 7, f"card title too long: {card['t']['e']!r}")
+            self.assertLessEqual(en_words, 8, f"card title too long: {card['t']['e']!r}")
             target = card["href"].lstrip("#").split("-")[0]
             self.assertIn(target, section_ids, f"card href {card['href']} targets missing section")
             hrefs.add(card["href"])
-        self.assertIn("#readonly", hrefs, "Home page must include a Read-only USB card")
+        self.assertIn("#readonly", hrefs, "Home page must show the read-only USB protection")
+        self.assertEqual(intro["features"][0]["href"], "#dvs", "Turntables (DVS) come first")
 
         ro = next(s for s in docs["sections"] if s["id"] == "readonly")
         ro_text = "\n".join(iter_strings(ro))

@@ -58,6 +58,7 @@ type queueRequest struct {
 	Bitrate    int    `json:"bitrate"`
 	Quality    string `json:"quality"`
 	AllowLossy bool   `json:"allowLossy"`
+	First      bool   `json:"first"` // a deck waits for it: see run
 }
 
 type job struct {
@@ -75,7 +76,9 @@ type daemon struct {
 	hc                    *http.Client
 	download              downloadFunc
 	ctx                   context.Context
-	sem                   chan struct{}
+	sem                   chan struct{}            // the row: one download at a time, in the order they were asked for
+	front                 chan struct{}            // one place beside it, for what a deck waits for
+	raised                map[string]chan struct{} // by job: closed when a deck waits for it
 	mu                    sync.Mutex
 	jobs                  map[string]job
 	order                 []string
@@ -99,7 +102,7 @@ func (d *daemon) httpClient() *http.Client {
 // ensureActiveLocked allocates worker/queue state only when the first download is enqueued.
 func (d *daemon) ensureActiveLocked() {
 	if d.sem == nil {
-		d.sem = make(chan struct{}, 1)
+		d.sem, d.front, d.raised = make(chan struct{}, 1), make(chan struct{}, 1), make(map[string]chan struct{})
 	}
 	if d.jobs == nil {
 		d.jobs = make(map[string]job)
@@ -112,7 +115,7 @@ func (d *daemon) reset() {
 		d.hc.CloseIdleConnections()
 		d.hc = nil
 	}
-	d.sem = nil
+	d.sem, d.front, d.raised = nil, nil, nil
 	d.jobs = nil
 	d.order = nil
 	d.cleaned = false
@@ -292,6 +295,7 @@ func (d *daemon) routes() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { respond(w, 200, map[string]bool{"ok": true}) })
 	mux.HandleFunc("POST /api/queue", d.enqueue)
 	mux.HandleFunc("GET /api/queue/{id}", d.poll)
+	mux.HandleFunc("POST /api/queue/{id}/first", d.raise)
 	return mux
 }
 
@@ -372,14 +376,19 @@ func (d *daemon) enqueue(w http.ResponseWriter, r *http.Request) {
 	d.ensureActiveLocked()
 	cleanNeeded := !d.cleaned
 	d.cleaned = true
-	sem := d.sem
+	sem, front, raised := d.sem, d.front, make(chan struct{})
+	most := maxPending
+	if req.First {
+		close(raised)
+		most += 4 // a full row does not turn a deck away
+	}
 	pending := 0
 	for _, x := range d.jobs {
 		if x.State == "downloading" {
 			pending++
 		}
 	}
-	if pending >= maxPending {
+	if pending >= most {
 		d.mu.Unlock()
 		respond(w, 429, map[string]string{"error": "download queue full"})
 		return
@@ -389,19 +398,20 @@ func (d *daemon) enqueue(w http.ResponseWriter, r *http.Request) {
 		for i, id := range d.order {
 			if d.jobs[id].State != "downloading" {
 				delete(d.jobs, id)
+				delete(d.raised, id)
 				d.order = append(d.order[:i], d.order[i+1:]...)
 				break
 			}
 		}
 	}
-	d.jobs[j.ID] = j
+	d.jobs[j.ID], d.raised[j.ID] = j, raised
 	d.order = append(d.order, j.ID)
 	d.mu.Unlock()
 	if cleanNeeded {
 		_ = cleanupPartials(d.downloadDir)
 	}
 	d.wg.Add(1)
-	go func() { defer d.wg.Done(); d.run(j.ID, trackID, opts, sem) }()
+	go func() { defer d.wg.Done(); d.run(j.ID, trackID, opts, sem, front, raised) }()
 	respond(w, http.StatusAccepted, j)
 }
 
@@ -420,17 +430,48 @@ func (d *daemon) poll(w http.ResponseWriter, r *http.Request) {
 	respond(w, 200, j)
 }
 
-func (d *daemon) run(id, trackID string, opts deezer.DownloadOptions, sem chan struct{}) {
+// raise is told when a deck waits for a job that is in the row already (a Stems tap, then LOAD on the same track).
+func (d *daemon) raise(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	raised, ok := d.raised[id]
+	if !ok {
+		respond(w, 404, map[string]string{"error": "unknown job"})
+		return
+	}
+	select {
+	case <-raised:
+	default:
+		close(raised)
+	}
+	respond(w, 200, d.jobs[id])
+}
+
+// run waits for the job's turn and downloads it. Jobs go one at a time, in the order they were asked for. A job a deck waits for has one more
+// place: a LOAD used to stand behind every Stems tap and offline download before it, longer than Engine waits for a track.
+func (d *daemon) run(id, trackID string, opts deezer.DownloadOptions, sem, front, raised chan struct{}) {
 	ctx, cancel := context.WithTimeout(d.ctx, 10*time.Minute)
 	defer cancel()
 	var path string
 	var err error
+	turn := sem
 	select {
 	case sem <- struct{}{}:
-		defer func() { <-sem }()
-		path, err = d.fetch(ctx, trackID, opts)
+	case <-raised:
+		select {
+		case sem <- struct{}{}:
+		case front <- struct{}{}:
+			turn = front
+		case <-ctx.Done():
+			turn, err = nil, ctx.Err()
+		}
 	case <-ctx.Done():
-		err = ctx.Err()
+		turn, err = nil, ctx.Err()
+	}
+	if turn != nil {
+		defer func() { <-turn }()
+		path, err = d.fetch(ctx, trackID, opts)
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()

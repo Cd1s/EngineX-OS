@@ -1,0 +1,378 @@
+/* #333, #506: which input a PRIME 4 DVS deck reads, Engine's scratch buffer, and the mmap single tap, through the hook's
+ * own ALSA wrappers (snd_pcm_mmap_begin / snd_pcm_mmap_commit), dvs_refresh_deck_bindings and hook_scratch_fill, with a
+ * fake ALSA and a fake scratch control underneath. No Engine or device.
+ *
+ *   gcc -std=gnu11 -O2 -Wall -Wextra -Itools/ui-mod tools/ui-mod/test_dvs_route.c \
+ *       -ldl -lpthread -lm -o test-dvs-route && ./test-dvs-route
+ *   Also armhf: arm-linux-gnueabihf-gcc -mthumb -march=armv7-a -mfpu=neon -mfloat-abi=hard.
+ *
+ * Proves:
+ *  1. Every capture channel reports its own peak, and exactly the pair a deck reads is muted.
+ *  2. Deck 4 reads CH4 (capture channels 5/6, #506) at once; a deck that hears no record goes to the pair that carries
+ *     one, keeps it while its record is scratched or held, and never takes the unit's own mix or another deck's input.
+ *  2b. hook_scratch_fill writes the record's speed into the platter buffer of the held deck, and only then: not in
+ *     another jog mode, not for another deck, not before enginex-dvsd knows the record.
+ *  3. Engine's mmap capture offering the same frames to two snd_pcm_mmap_begin
+ *     calls (commit of fewer frames than begin offered) reaches the decoder once:
+ *     no repeated timeline and no muted zeros (fails on the r2 hook, which fed
+ *     1024 frames with 256 zeros for 768 captured).
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later WITH EngineX-exception (see LICENSE-EXCEPTION)
+ */
+#define _GNU_SOURCE
+#define ENGINE_UI_HOOK_TEST
+int hook_test_engine = 1;
+#include "engine_ui_hook.c"
+
+#include <assert.h>
+
+enum { CH = 8, RING_FRAMES = 1024 };
+static int32_t fake_hw[RING_FRAMES * CH];
+static struct alsa_channel_area fake_areas[CH];
+static unsigned long fake_appl;  /* frames Engine committed so far */
+static unsigned long fake_offer; /* frames the next begin offers */
+static int fake_pcm;
+
+static int fake_mmap_begin(void *pcm, const void *areas, unsigned long *offset, unsigned long *frames) {
+    (void)pcm;
+    for (unsigned c = 0; c < CH; c++) {
+        fake_areas[c].addr = fake_hw;
+        fake_areas[c].first = c * 32u;
+        fake_areas[c].step = CH * 32u;
+    }
+    *(const struct alsa_channel_area **)(uintptr_t)areas = fake_areas;
+    *offset = fake_appl % RING_FRAMES;
+    unsigned long room = RING_FRAMES - *offset;
+    *frames = fake_offer < room ? fake_offer : room;
+    return 0;
+}
+
+static long fake_mmap_commit(void *pcm, unsigned long offset, unsigned long frames) {
+    (void)pcm;
+    assert(offset == fake_appl % RING_FRAMES);
+    fake_appl += frames;
+    return (long)frames;
+}
+
+static void write_file(const char *path, const char *text) {
+    FILE *f = fopen(path, "w");
+    assert(f && fputs(text, f) >= 0 && fclose(f) == 0);
+}
+
+/* Channel c of frame i carries (c + 1) * 0x800 + i in its upper 16 bits. */
+static int32_t marker(unsigned frame, unsigned channel) {
+    return (int32_t)((uint32_t)(((channel + 1u) * 0x0800u + frame) & 0x7fffu) << 16);
+}
+
+static void fill_hw(void) {
+    for (unsigned i = 0; i < RING_FRAMES; i++)
+        for (unsigned c = 0; c < CH; c++) fake_hw[i * CH + c] = marker(i, c);
+}
+
+static void drain(void) {
+    static int16_t s[4][DVS_RT_MAX_FRAMES * 2u];
+    uint32_t nf, r;
+    while (dvs_rt_pop_with_streams(&dvs_ring, s, &nf, &r, NULL)) {}
+}
+
+static void bind_jc11(const char *dir, int deck4_mode) {
+    char product[256];
+    snprintf(product, sizeof product, "%s/product-code", dir);
+    write_file(product, "JC11\n");
+    product_code_path = strdup(product);
+    memset(dvs_requested_modes, 0, sizeof dvs_requested_modes);
+    dvs_requested_modes[3] = deck4_mode;
+    dvs_refresh_deck_bindings("JC11", 4u);
+    dvs_pcm_record_capture(&fake_pcm, "hw:0", 48000u, CH, DVS_ALSA_FMT_S32_LE, 32u, 3, 0);
+    assert(__atomic_load_n(&dvs_capture_pcm, __ATOMIC_ACQUIRE) == (uintptr_t)&fake_pcm);
+}
+
+static void test_channel_peaks_and_mute(const char *dir) {
+    bind_jc11(dir, 3);
+    assert(dvs_rt_deck_pair(&dvs_ring, 3) == 2u); /* CH4 is on capture channels 5/6 */
+    assert(dvs_ring.active_mask == 0x8u);
+    assert(dvs_required_capture_channels() == 6u);
+
+    drain();
+    fill_hw();
+    int32_t block[64 * CH];
+    for (unsigned i = 0; i < 64; i++)
+        for (unsigned c = 0; c < CH; c++) block[i * CH + c] = marker(i, c);
+    assert(dvs_rt_capture_tap_and_mute(&dvs_ring, block, 64, DVS_ALSA_FMT_S32_LE, CH, CH * 4u, 48000u) == 1);
+    static int16_t s[4][DVS_RT_MAX_FRAMES * 2u];
+    uint32_t nf = 0, rate = 0;
+    uint16_t pairs[4], chans[DVS_RT_MAX_CHANNELS];
+    assert(dvs_rt_pop_with_channels(&dvs_ring, s, &nf, &rate, pairs, chans) == 1 && nf == 64u);
+    for (unsigned i = 0; i < 64; i++) {
+        for (unsigned c = 0; c < CH; c++) {
+            assert(s[c / 2u][i * 2 + (c & 1u)] == (int16_t)(marker(i, c) >> 16)); /* the worker hears every pair */
+            if (c == 4u || c == 5u) assert(block[i * CH + c] == 0);
+            else assert(block[i * CH + c] == marker(i, c)); /* only the deck's input is muted */
+        }
+    }
+    for (unsigned c = 0; c < CH; c++) assert(chans[c] == (uint16_t)((c + 1u) * 0x0800u + 63u));
+    for (unsigned p = 0; p < 4; p++) assert(pairs[p] == chans[p * 2u + 1u]);
+
+    /* Fewer channels than the inputs need: no pair to read, and nothing out of range. */
+    memset(dvs_requested_modes, 0, sizeof dvs_requested_modes);
+    dvs_requested_modes[3] = 2;
+    dvs_refresh_deck_bindings("JC11", 2u);
+    assert(dvs_rt_deck_pair(&dvs_ring, 3) == DVS_RT_PAIR_INVALID);
+    dvs_refresh_deck_bindings("JC11", 4u);
+    assert(dvs_deck_modes[3] == 2 && !dvs_deck_refusal[3][0] && dvs_rt_deck_pair(&dvs_ring, 3) == 2u);
+
+    /* SYSTEM ONE, one line input: Deck 1 on it (AUX, behind the microphones' pair), others refused as before. */
+    dvs_requested_modes[0] = 2;
+    dvs_refresh_deck_bindings("RMZ2", 3u);
+    assert(dvs_ring.active_mask == 1u && dvs_rt_deck_pair(&dvs_ring, 0) == 1u && dvs_deck_refusal[3][0]);
+
+    /* A board that captures its own mix (PRIME 2, PRIME GO): no deck gets it, so nothing is muted, and the page says why. */
+    static const char *const mix[] = {"JC16", "JP11", "JP11S"};
+    for (unsigned b = 0; b < 3u; b++) {
+        dvs_refresh_deck_bindings(mix[b], 1u);
+        assert(dvs_ring.active_mask == 0u && dvs_deck_modes[0] == 0 && dvs_deck_refusal[0][0] && dvs_deck_refusal[3][0]);
+        int32_t mixed[2] = {0x12340000, 0x56780000};
+        assert(dvs_rt_capture_tap_and_mute(&dvs_ring, mixed, 1, DVS_ALSA_FMT_S32_LE, 2, 8, 44100u) == 0);
+        assert(mixed[0] == 0x12340000 && mixed[1] == 0x56780000);
+    }
+
+    /* PRIME 4 G2 has two turntable inputs, CH3 and CH4: every pair of decks gets one each, and pair 1 (the microphones) nobody. */
+    for (uint32_t on = 1u; on < 16u; on++) {
+        for (unsigned d = 0; d < 4u; d++) dvs_requested_modes[d] = on >> d & 1u ? 2 : 0;
+        dvs_refresh_deck_bindings("JP24", 3u);
+        assert(dvs_ring.active_mask == on);
+        unsigned readers[2] = {0, 0}, decks = 0;
+        for (unsigned d = 0; d < 4u; d++) {
+            if (!(on >> d & 1u)) continue;
+            const unsigned p = dvs_rt_deck_pair(&dvs_ring, d);
+            assert(p != 0u && p != 3u && !dvs_deck_refusal[d][0]);
+            decks++;
+            if (p < 3u) readers[p - 1u]++;
+        }
+        assert(readers[0] <= 1u && readers[1] <= 1u && readers[0] + readers[1] == (decks < 2u ? decks : 2u));
+        if (on >> 2 & 1u) assert(dvs_rt_deck_pair(&dvs_ring, 2) == 1u); /* Deck 3 on CH3 */
+        if (on >> 3 & 1u) assert(dvs_rt_deck_pair(&dvs_ring, 3) == 2u); /* Deck 4 on CH4 */
+    }
+}
+
+/* A carrier of `hz` on `pair`, `speed` times as fast; everything else silent (or the unit's mix on pair 1). */
+static double tone_at;
+static void capture_block(unsigned pair, double hz, double speed, int mix) {
+    static int32_t block[256 * CH];
+    static double mt;
+    for (unsigned i = 0; i < 256; i++) {
+        double ph = 6.283185307179586 * hz * tone_at;
+        for (unsigned c = 0; c < CH; c++) block[i * CH + c] = 0;
+        if (mix) block[i * CH] = block[i * CH + 1] = (int32_t)(3e8 * __builtin_sin(6.283185307179586 * 220.0 * (mt += 1.0 / 44100.0)));
+        block[i * CH + pair * 2u] = (int32_t)(2.6e8 * __builtin_sin(ph) * (speed != 0.0));
+        block[i * CH + pair * 2u + 1u] = (int32_t)(2.6e8 * __builtin_cos(ph) * (speed != 0.0));
+        tone_at += speed / 44100.0;
+    }
+    int placed = 0; /* a deck that is still looking for its input has none to mute */
+    for (unsigned d = 0; d < 4; d++) placed |= (dvs_ring.active_mask >> d & 1u) && dvs_rt_deck_pair(&dvs_ring, d) < 4u;
+    assert(dvs_rt_capture_tap_and_mute(&dvs_ring, block, 256, DVS_ALSA_FMT_S32_LE, CH, CH * 4u, 44100u) == placed);
+}
+
+static struct dvs_inputs inputs;
+static uint64_t fake_ms = 1000u;
+static void worker_turn(int32_t carrier) {
+    static int16_t s[4][DVS_RT_MAX_FRAMES * 2u];
+    uint32_t nf, r;
+    while (dvs_rt_pop_with_streams(&dvs_ring, s, &nf, &r, NULL)) dvs_inputs_listen(&inputs, s, nf, 44100u, fake_ms);
+    for (unsigned d = 0; d < 4; d++) { /* enginex-dvsd's answer about whatever pair the deck reads now */
+        unsigned p = dvs_rt_deck_pair(&dvs_ring, d);
+        inputs.reply[d] = carrier;
+        inputs.reply_pair[d] = p < 4u ? (uint8_t)(p + 1u) : 0u;
+    }
+    dvs_inputs_publish(&inputs, fake_ms);
+    fake_ms += 6u;
+}
+
+static void test_deck_finds_its_record(const char *dir) {
+    bind_jc11(dir, 0);
+    memset(&inputs, 0, sizeof inputs);
+    dvs_requested_modes[0] = 2; /* Deck 1, turntable on CH4 */
+    dvs_refresh_deck_bindings("JC11", 4u);
+    drain();
+    assert(dvs_rt_deck_pair(&dvs_ring, 0) != 2u);
+    int blocks = 0;
+    while (dvs_rt_deck_pair(&dvs_ring, 0) != 2u && blocks < 100) { capture_block(2, 1000.0, 1.0, 1); worker_turn(1000); blocks++; }
+    assert(blocks < 25); /* 0.15 s */
+    /* Scratching, then a 5 s stop, while another record starts on CH3: the deck keeps its own. */
+    for (int i = 0; i < 400; i++) { capture_block(2, 1000.0, i / 10 % 2 ? -3.0 : 3.0, 1); worker_turn(1000); }
+    assert(dvs_ring.carrier[0] == 1000);
+    /* 4 s of the fastest scratch on a Traktor MK2 record (12.5 kHz), then of the slowest drag: still its record. */
+    for (int i = 0; i < 690; i++) { capture_block(2, 2500.0, i / 17 % 2 ? -5.0 : 5.0, 1); worker_turn(2500); assert(i < 20 || dvs_ring.carrier[0] == 2500); }
+    for (int i = 0; i < 690; i++) { capture_block(2, 1000.0, i / 100 % 2 ? -0.04 : 0.04, 1); worker_turn(1000); assert(i < 20 || dvs_ring.carrier[0] == 1000); }
+    for (int i = 0; i < 860; i++) { capture_block(1, 1000.0, 1.0, 1); worker_turn(1000); assert(dvs_rt_deck_pair(&dvs_ring, 0) == 2u); }
+    assert(dvs_ring.carrier[0] == 0); /* nothing heard for 2 s: the jog has the deck again */
+    /* Deck 4 comes on: CH4 is its input, Deck 1 lets go. */
+    dvs_requested_modes[3] = 2;
+    dvs_refresh_deck_bindings("JC11", 4u);
+    assert(dvs_rt_deck_pair(&dvs_ring, 3) == 2u && dvs_rt_deck_pair(&dvs_ring, 0) != 2u);
+}
+
+/* JogWheelScratchControl as hook_scratch_fill sees it. */
+static unsigned char control[0x4200] __attribute__((aligned(16))), owner[0x100] __attribute__((aligned(16))), deck_object[0x100] __attribute__((aligned(16)));
+static void stock_fill(void *self, uint32_t frames) {
+    double *v = (double *)(void *)((unsigned char *)self + DVS_SC_SPEED);
+    for (uint32_t i = 0; i < frames; i++) v[i] = 7.0;
+}
+static double fill(int mode, uint32_t deck, uint32_t frames, double *first) {
+    *(unsigned char **)(void *)(control + DVS_SC_OWNER) = owner;
+    *(unsigned char **)(void *)(owner + DVS_SC_DECK) = deck_object;
+    *(uint32_t *)(void *)(deck_object + DVS_SC_INDEX) = deck;
+    *(float *)(void *)(control + DVS_SC_RATE) = 44100.0f;
+    *(int *)(void *)(control + DVS_SC_MODE) = mode;
+    *(double *)(void *)(control + DVS_SC_ANGLE) = 100.0;
+    *(double *)(void *)(control + DVS_SC_ANGLE_BEFORE) = 100.0;
+    hook_scratch_fill(control, frames);
+    double sum = 0.0, *v = (double *)(void *)(control + DVS_SC_SPEED);
+    for (uint32_t i = 0; i < frames; i++) sum += v[i];
+    *first = v[0];
+    return sum;
+}
+
+static void test_scratch_buffer(const char *dir) {
+    double first;
+    bind_jc11(dir, 3); /* Deck 4 */
+    memset(&inputs, 0, sizeof inputs);
+    __atomic_store_n(&dvs_scratch_fill_orig, stock_fill, __ATOMIC_RELEASE);
+    for (int i = 0; i < 60; i++) { capture_block(2, 1000.0, 1.0, 0); worker_turn(0); } /* record not recognised yet */
+    assert(fill(6, 3, 256, &first) == 7.0 * 256);
+    for (int i = 0; i < 60; i++) { capture_block(2, 1000.0, 1.0, 0); worker_turn(1000); fill(0, 3, 256, &first); }
+    assert(first == 7.0);                            /* the DJ's jog, not held by the record */
+    assert(fill(6, 0, 256, &first) == 7.0 * 256);    /* another deck */
+    double one = 200.0 / 44100.0, sum;               /* 33 1/3 rpm */
+    for (int i = 0; i < 40; i++) {
+        capture_block(2, 1000.0, 1.0, 0); worker_turn(1000);
+        sum = fill(6, 3, 256, &first);
+        assert(__builtin_fabs(sum - 256 * one) < 1e-3 && __builtin_fabs(first - one) < one * 0.002);
+        /* the rpm Engine reads from these: the record's own */
+        double rpm = (*(double *)(void *)(control + DVS_SC_ANGLE) - *(double *)(void *)(control + DVS_SC_ANGLE_BEFORE)) / 256 * 44100.0 * 60 / 360;
+        assert(__builtin_fabs(rpm - 100.0 / 3.0) < 0.1);
+    }
+    for (int i = 0; i < 40; i++) { capture_block(2, 1000.0, -0.5, 0); worker_turn(1000); sum = fill(6, 3, 256, &first); }
+    assert(__builtin_fabs(first + 0.5 * one) < one * 0.002);
+    for (int i = 0; i < 40; i++) { capture_block(2, 1000.0, 1.0, 0); worker_turn(-1000); sum = fill(6, 3, 256, &first); }
+    assert(first < -0.99 * one);                     /* exchanged channels: the daemon knows */
+    capture_block(2, 1000.0, 0.0, 0); worker_turn(1000);
+    capture_block(2, 1000.0, 0.0, 0); worker_turn(1000);
+    fill(6, 3, 256, &first); assert(fill(6, 3, 256, &first) == 0.0); /* the record stops, the deck stops */
+    assert(dvs_scratch_decks == 0x8u);
+    __atomic_store_n(&dvs_scratch_fill_orig, (dvs_scratch_fill_fn)0, __ATOMIC_RELEASE);
+}
+
+static void test_mmap_single_tap(const char *dir) {
+    bind_jc11(dir, 3); /* Deck 4 on channels 5,6 */
+    alsa_mmap_begin_cache = (void *)fake_mmap_begin;
+    alsa_mmap_commit_cache = (void *)fake_mmap_commit;
+    fill_hw();
+    drain();
+    uint32_t dup_before = __atomic_load_n(&dvs_ring.dup_frames, __ATOMIC_RELAXED);
+    fake_appl = 0;
+
+    /* Engine pattern: begin offers 512, commits 256, begins again at 256. */
+    const void *areas = NULL;
+    unsigned long off = 0, frames = 0;
+    fake_offer = 512;
+    assert(snd_pcm_mmap_begin(&fake_pcm, &areas, &off, &frames) == 0 && off == 0 && frames == 512);
+    assert(snd_pcm_mmap_commit(&fake_pcm, off, 256) == 256);
+    assert(snd_pcm_mmap_begin(&fake_pcm, &areas, &off, &frames) == 0 && off == 256 && frames == 512);
+    assert(snd_pcm_mmap_commit(&fake_pcm, off, 512) == 512);
+    /* A begin that re-offers a window nothing has committed yet taps nothing new. */
+    assert(snd_pcm_mmap_begin(&fake_pcm, &areas, &off, &frames) == 0 && off == 768 && frames == 256);
+    assert(snd_pcm_mmap_begin(&fake_pcm, &areas, &off, &frames) == 0 && off == 768 && frames == 256);
+    assert(snd_pcm_mmap_commit(&fake_pcm, off, 256) == 256);
+
+    static int16_t s[4][DVS_RT_MAX_FRAMES * 2u];
+    uint32_t nf = 0, rate = 0;
+    unsigned got = 0;
+    while (dvs_rt_pop_with_streams(&dvs_ring, s, &nf, &rate, NULL)) {
+        for (uint32_t i = 0; i < nf; i++, got++) {
+            assert(got < RING_FRAMES);
+            /* The decoder sees every captured frame once, in order, never a muted zero. */
+            assert(s[2][i * 2] == (int16_t)(marker(got, 4) >> 16));
+            assert(s[2][i * 2 + 1] == (int16_t)(marker(got, 5) >> 16));
+        }
+    }
+    assert(got == RING_FRAMES);
+    assert(__atomic_load_n(&dvs_ring.dup_frames, __ATOMIC_RELAXED) - dup_before == 256u + 256u);
+    for (unsigned i = 0; i < RING_FRAMES; i++) {
+        assert(fake_hw[i * CH + 4] == 0 && fake_hw[i * CH + 5] == 0);  /* Deck 4 timecode muted */
+        assert(fake_hw[i * CH + 6] == marker(i, 6) && fake_hw[i * CH] == marker(i, 0)); /* the rest untouched */
+    }
+
+    /* A new capture epoch (Engine reopened the device) forgets the cursor. */
+    fill_hw();
+    fake_appl = 0;
+    fake_offer = 128;
+    assert(snd_pcm_mmap_begin(&fake_pcm, &areas, &off, &frames) == 0 && off == 0);
+    __atomic_add_fetch(&dvs_capture_epoch, 1u, __ATOMIC_RELEASE);
+    drain();
+    uint32_t dup_reset = __atomic_load_n(&dvs_ring.dup_frames, __ATOMIC_RELAXED);
+    assert(snd_pcm_mmap_begin(&fake_pcm, &areas, &off, &frames) == 0 && off == 0 && frames == 128);
+    assert(dvs_rt_pop_with_streams(&dvs_ring, s, &nf, &rate, NULL) == 1 && nf == 128u);
+    assert(__atomic_load_n(&dvs_ring.dup_frames, __ATOMIC_RELAXED) == dup_reset);
+}
+
+/* enginex-dvsd stops reading for a while (it builds a table): the worker is never held up, and nothing is torn. */
+static void test_a_busy_daemon_holds_nobody_up(void) {
+    static int16_t pcm[4][DVS_RT_MAX_FRAMES * 2u];
+    struct dvs_ipc_hdr h, got;
+    int fd[2], buf = 262144;
+    memset(&h, 0, sizeof h);
+    h.magic = DVS_IPC_MAGIC;
+    h.frames = 256;
+    h.pair[3] = 3;
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, fd) == 0);
+    assert(setsockopt(fd[0], SOL_SOCKET, SO_SNDBUF, &buf, sizeof buf) == 0);
+    uint64_t t0 = mono_ms_now();
+    for (int i = 0; i < 1000; i++) assert(dvs_ipc_send_packet(fd[0], &h, pcm) == 0); /* 5.8 s of audio */
+    assert(mono_ms_now() - t0 < 1000u);
+    size_t whole = 0, need = 256u * 4u * 4u;
+    static char skip[256 * 16];
+    while (recv(fd[1], &got, sizeof got, MSG_DONTWAIT) == (ssize_t)sizeof got) {
+        assert(got.magic == DVS_IPC_MAGIC && got.pair[3] == 3);
+        assert(recv(fd[1], skip, need, MSG_WAITALL) == (ssize_t)need);
+        whole++;
+    }
+    assert(whole > 5 && whole < 1000);
+    assert(dvs_ipc_send_packet(fd[0], &h, pcm) == 0);
+    close(fd[1]);
+    assert(dvs_ipc_send_packet(fd[0], &h, pcm) == -1); /* gone: reconnect */
+    close(fd[0]);
+}
+
+static void test_cursor_unit(void) {
+    struct dvs_rt_mmap_cursor c = {0};
+    assert(dvs_rt_mmap_begin_skip(&c, 1, 0, 512) == 0);
+    dvs_rt_mmap_commit(&c, 1, 0, 512);
+    assert(c.frames == 0);
+    assert(dvs_rt_mmap_begin_skip(&c, 1, 512, 300) == 0);
+    dvs_rt_mmap_commit(&c, 1, 512, 100);
+    assert(dvs_rt_mmap_begin_skip(&c, 1, 612, 400) == 200);
+    dvs_rt_mmap_commit(&c, 1, 999, 10); /* commit at an unexpected offset: start over */
+    assert(dvs_rt_mmap_begin_skip(&c, 1, 612, 400) == 0);
+    assert(dvs_rt_mmap_begin_skip(&c, 2, 612, 400) == 0); /* another device never skips */
+}
+
+int main(void) {
+    char dir[] = "/tmp/test-dvs-route-XXXXXX";
+    assert(mkdtemp(dir));
+    char hf[300];
+    snprintf(hf, sizeof hf, "%s/hook-disable.conf", dir);
+    hf_path = strdup(hf);
+    hf_reload();
+    test_cursor_unit();
+    test_a_busy_daemon_holds_nobody_up();
+    test_channel_peaks_and_mute(dir);
+    test_deck_finds_its_record(dir);
+    test_scratch_buffer(dir);
+    test_mmap_single_tap(dir);
+    char cmd[400];
+    snprintf(cmd, sizeof cmd, "rm -rf -- '%s'", dir);
+    assert(system(cmd) == 0);
+    printf("PASS: test_dvs_route (per-channel peaks, JC11 inputs, scratch buffer, mmap single tap)\n");
+    return 0;
+}

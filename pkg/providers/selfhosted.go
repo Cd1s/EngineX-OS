@@ -46,6 +46,7 @@ type SelfHostedProvider struct {
 	maxCache         int                        // max entries for webdavCache and plexPartMap (<=0 uses defaultMaxCache)
 	maxDownloadBytes int64                      // max bytes for DownloadTrack (<=0: no limit, the default)
 	smbWalk          smbWalkCache
+	davWalk          davWalk
 }
 
 // ErrNotWebDAV reports that an HTTP server returned HTML or non-DAV markup instead of a WebDAV multistatus response.
@@ -659,7 +660,7 @@ func (p *SelfHostedProvider) subsonicDownloadTrack(ctx context.Context, trackID,
 	if err != nil {
 		return "", redactURLError(err)
 	}
-	resp, err := p.httpClient().Do(req)
+	resp, err := mediaDo(p.httpClient(), req)
 	var dlErr error
 	if err == nil && resp != nil && resp.StatusCode == http.StatusOK {
 		dlErr = checkNASMediaError(resp, "subsonic")
@@ -677,7 +678,7 @@ func (p *SelfHostedProvider) subsonicDownloadTrack(ctx context.Context, trackID,
 		if err != nil {
 			return "", redactURLError(err)
 		}
-		resp, err = p.httpClient().Do(req)
+		resp, err = mediaDo(p.httpClient(), req)
 		if err != nil {
 			return "", fmt.Errorf("subsonic: stream failed: %w", redactURLError(err))
 		}
@@ -835,7 +836,7 @@ func (p *SelfHostedProvider) webdavPropfind(ctx context.Context, targetURL strin
 		return nil, fmt.Errorf("%w (HTTP %d)", ErrNotWebDAV, resp.StatusCode)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("webdav: propfind HTTP %d", resp.StatusCode)
+		return nil, davStatusError(resp.StatusCode)
 	}
 	responses, _, err := parseDavMultistatus(resp.StatusCode, resp.Header.Get("Content-Type"), resp.Body)
 	if err != nil {
@@ -936,25 +937,12 @@ func (p *SelfHostedProvider) webdavPlaylists(ctx context.Context) ([]Playlist, e
 			hrefPath = "/"
 		}
 		// Skip self
-		if hrefPath == baseCleanPath {
+		if hrefPath == baseCleanPath || smbSkipped(path.Base(parsedHref.Path), isDavCollection(resp)) {
 			continue
 		}
 
-		prop := getDavProp(resp)
 		if isDavCollection(resp) {
-			folderName := strings.Trim(parsedHref.Path, "/")
-			if idx := strings.LastIndex(folderName, "/"); idx >= 0 {
-				folderName = folderName[idx+1:]
-			}
-			folderName, _ = url.PathUnescape(folderName)
-			if prop.DisplayName != "" {
-				folderName = prop.DisplayName
-			}
-			dirPlaylists = append(dirPlaylists, Playlist{
-				ID:    resp.Href,
-				Title: folderName,
-				Count: 0,
-			})
+			dirPlaylists = append(dirPlaylists, Playlist{ID: resp.Href, Title: davFolderName(resp, parsedHref)})
 		} else {
 			ext := strings.ToLower(filepath.Ext(parsedHref.Path))
 			if webdavAudioExts[ext] {
@@ -970,14 +958,16 @@ func (p *SelfHostedProvider) webdavPlaylists(ctx context.Context) ([]Playlist, e
 		Title: "Root",
 		Count: rootTrackCount,
 	}
-	return append([]Playlist{rootPlaylist}, dirPlaylists...), nil
+	return append([]Playlist{rootPlaylist}, p.webdavWalk(ctx, dirPlaylists)...), nil
 }
 
 func (p *SelfHostedProvider) davResponseToTrack(resp davResponse, playlistID string) Track {
 	prop := getDavProp(resp)
-	parsedHref, _ := url.Parse(resp.Href)
-	unescapedPath, _ := url.PathUnescape(parsedHref.Path)
-	filename := path.Base(unescapedPath)
+	filename := resp.Href
+	if u, err := url.Parse(resp.Href); err == nil {
+		filename = u.Path // decoded: once more would spoil "100% Pure.mp3"
+	}
+	filename = path.Base(filename)
 	ext := filepath.Ext(filename)
 	title := strings.TrimSuffix(filename, ext)
 	if prop.DisplayName != "" {
@@ -1160,7 +1150,7 @@ func (p *SelfHostedProvider) webdavListTracks(ctx context.Context, playlistID st
 		if hrefPath == targetCleanPath {
 			continue
 		}
-		if isDavCollection(resp) {
+		if isDavCollection(resp) || smbSkipped(path.Base(parsedHref.Path), false) {
 			continue
 		}
 		ext := strings.ToLower(filepath.Ext(parsedHref.Path))
@@ -1177,6 +1167,7 @@ func (p *SelfHostedProvider) webdavListTracks(ctx context.Context, playlistID st
 }
 
 func (p *SelfHostedProvider) webdavPlaylistTracks(ctx context.Context, playlistID string) ([]Track, error) {
+	defer p.davWalk.load()()
 	tracks, sizes, err := p.webdavListTracks(ctx, playlistID)
 	if err != nil {
 		return nil, err
@@ -1189,29 +1180,22 @@ func (p *SelfHostedProvider) webdavSearch(ctx context.Context, query string) ([]
 	if _, err := validateBaseURL("webdav", p.cfg.URL); err != nil {
 		return nil, err
 	}
-	p.mu.RLock()
-	cachedCount := len(p.webdavCache)
-	p.mu.RUnlock()
-
-	// If cache is empty, prime it with root tracks (no extra range probes during search).
-	if cachedCount == 0 {
-		_, _, _ = p.webdavListTracks(ctx, "root")
+	// The songs of every folder, as far as the walk has come; without a connection those known from before.
+	var err error
+	if p.davWalk.known() {
+		p.davWalk.wait(ctx)
+	} else {
+		_, err = p.webdavPlaylists(ctx)
 	}
-
-	return p.filenameSearch(query), nil
-}
-
-func (p *SelfHostedProvider) filenameSearch(query string) []Track {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	q := strings.ToLower(query)
-	var out []Track
-	for _, t := range p.webdavCache {
-		if strings.Contains(strings.ToLower(t.Title), q) || strings.Contains(strings.ToLower(t.ID), q) {
-			out = append(out, t)
-		}
+	reading := p.davWalk.reading() // before the look: a walk that ends now has more than was found
+	found := p.filenameSearch(query)
+	switch {
+	case reading && err == nil:
+		return found, errWebDAVReading // what is known, and asked again soon
+	case len(found) > 0:
+		return found, nil
 	}
-	return out
+	return nil, err
 }
 
 // webdavSignedDownload fetches the target of a download redirect to another origin with
@@ -1233,7 +1217,7 @@ func (p *SelfHostedProvider) webdavSignedDownload(ctx context.Context, redirect 
 	}
 	c := *p.httpClient()
 	c.Jar = nil
-	resp, err := c.Do(req)
+	resp, err := mediaDo(&c, req)
 	if err != nil {
 		return nil, redactURLError(err)
 	}
@@ -1256,7 +1240,8 @@ func (p *SelfHostedProvider) webdavDownloadTrack(ctx context.Context, trackID, d
 	}
 	p.setWebDAVAuth(req)
 
-	resp, err := p.webdavHTTPClient(baseU).Do(req)
+	defer p.davWalk.load()()
+	resp, err := mediaDo(p.webdavHTTPClient(baseU), req)
 	if errors.Is(err, ErrRedirectOffOrigin) && resp != nil {
 		resp, err = p.webdavSignedDownload(ctx, resp)
 	}
@@ -1572,7 +1557,7 @@ func (p *SelfHostedProvider) plexDownloadTrack(ctx context.Context, trackID, des
 	}
 	p.setPlexHeaders(req)
 
-	resp, err := p.httpClient().Do(req)
+	resp, err := mediaDo(p.httpClient(), req)
 	if err != nil {
 		return "", fmt.Errorf("plex: download %w", redactURLError(err))
 	}

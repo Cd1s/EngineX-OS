@@ -43,6 +43,14 @@
 #endif
 
 static struct dvs_rt_ring g_ring;
+/* The hook takes a ring's blocks when DVS is switched on (dvs_ring_memory); here every ring has its own from the start. */
+static void fresh_ring(struct dvs_rt_ring *r) {
+    static struct dvs_rt_slot slots[2][DVS_RT_SLOTS];
+    struct dvs_rt_slot *own = slots[r == &g_ring];
+    memset(own, 0, sizeof slots[0]);
+    memset(r, 0, sizeof *r);
+    r->slots = own;
+}
 
 static void test_board_matrix(void) {
     /* Standalone players have no line/phono input -> disabled. */
@@ -56,13 +64,18 @@ static void test_board_matrix(void) {
     /* JP21 SC LIVE 4 carries packed AUX<<16 | MIC. */
     assert(dvs_rt_board_mode("JP21") == DVS_BOARD_PACKED_AUX_MIC);
 
-    /* All other all-in-one boards carry standard stereo capture. */
-    const char *stereo[] = {
-        "JC11", "JC11S", "JC16", "JP11", "JP11S", "JP20",
-        "NH08", "NH08S", "NH10", "JP24", "RMZ2"
-    };
+    /* The boards whose software hears a turntable input by itself. */
+    const char *stereo[] = {"JC11", "JC11S", "JP24", "RMZ2"};
     for (size_t i = 0; i < sizeof stereo / sizeof *stereo; i++) {
         assert(dvs_rt_board_mode(stereo[i]) == DVS_BOARD_STEREO);
+    }
+    /* Until 5.4.0.5 these counted as boards with a stereo input. PRIME GO, PRIME GO+ and PRIME 2 capture their finished mix
+     * (muting it silenced their own recordings, and the record was in the speakers all the same), SC LIVE 2 its microphone,
+     * and the Mixstreams have no input for a turntable. */
+    const char *without[] = {"JP11", "JP11S", "JC16", "JP20", "NH08", "NH08S", "NH10"};
+    for (size_t i = 0; i < sizeof without / sizeof *without; i++) {
+        assert(dvs_rt_board_mode(without[i]) == DVS_BOARD_NONE);
+        for (unsigned d = 1u; d <= 4u; d++) assert(dvs_rt_capture_pair_for_board(without[i], d) == DVS_RT_PAIR_INVALID);
     }
     assert(dvs_rt_parse_mode("off") == 0);
     assert(dvs_rt_parse_mode("auto\n") == 1);
@@ -74,13 +87,28 @@ static void test_board_matrix(void) {
     assert(dvs_rt_capture_pair_for_deck(2) == 1u);
     assert(dvs_rt_capture_pair_for_deck(3) == 2u);
     assert(dvs_rt_capture_pair_for_deck(4) == 3u);
-    assert(dvs_rt_capture_pair_for_board("JC11", 4) == 3u);
-    assert(dvs_rt_capture_pair_for_board("JC11S", 3) == 2u);
-    const char *single_pair_boards[] = {"JC16", "JP11", "JP11S", "NH08", "NH08S", "NH10", "JP20", "JP24", "RMZ2"};
+    /* PRIME 4 / 4+ (#506): CH4 is capture channels 5/6, and channels 1/2 carry the unit's own mix. The contiguous
+     * order asserted here until 5.4.0.4 was a reading of Engine's code that the field logs disproved. */
+    assert(dvs_rt_capture_pair_for_board("JC11", 4) == 2u);
+    assert(dvs_rt_capture_pair_for_board("JC11S", 4) == 2u);
+    assert(dvs_rt_capture_pair_for_board("JC11", 3) == 1u);
+    for (unsigned d = 1u; d <= 4u; d++) {
+        assert(dvs_rt_capture_pair_for_board("JC11", d) != 0u);
+        assert(dvs_rt_capture_pair_for_board("JC11S", d) == dvs_rt_capture_pair_for_board("JC11", d));
+        for (unsigned o = 1u; o < d; o++)
+            assert(dvs_rt_capture_pair_for_board("JC11", o) != dvs_rt_capture_pair_for_board("JC11", d) ||
+                   dvs_rt_capture_pair_for_board("JC11", d) == DVS_RT_PAIR_INVALID);
+    }
+    const char *single_pair_boards[] = {"JP21", "RMZ2"};
     for (size_t i = 0; i < sizeof single_pair_boards / sizeof *single_pair_boards; i++) {
-        assert(dvs_rt_capture_pair_for_board(single_pair_boards[i], 1) == 0u);
+        assert(dvs_rt_capture_pair_for_board(single_pair_boards[i], 1) == i); /* SYSTEM ONE's first pair is its microphones */
         assert(dvs_rt_capture_pair_for_board(single_pair_boards[i], 2) == DVS_RT_PAIR_INVALID);
     }
+    /* PRIME 4 G2: CH3 is Deck 3's, CH4 Deck 4's, and Deck 1 and Deck 2 may use them; never the microphones on pair 1. */
+    assert(dvs_rt_capture_pair_for_board("JP24", 3) == 1u && dvs_rt_capture_pair_for_board("JP24", 4) == 2u);
+    uint8_t home[4], order[4];
+    dvs_rt_pairs_for_board("JP24", 3u, home, order);
+    assert(home[2] == 1u && home[3] == 2u && order[0] == 1u && order[1] == 2u && order[2] == DVS_RT_PAIR_INVALID && order[3] == DVS_RT_PAIR_INVALID);
     assert(dvs_rt_is_prime4_capture_name("JC11", "hw:PRIME 4 Audio") == 1);
     assert(dvs_rt_is_prime4_capture_name("JC11S", "plughw:PRIME 4 Audio") == 1);
     assert(dvs_rt_is_prime4_capture_name("JC11", "hw:0") == 1);
@@ -93,7 +121,7 @@ static void test_unavailable_pair_is_not_reported_muted(void) {
     int32_t buf[2] = {(int32_t)(UINT32_C(0x1234) << 16), (int32_t)(UINT32_C(0x5678) << 16)};
     const uint32_t masks[] = {2u, 4u, 8u};
     for (unsigned i = 0u; i < sizeof masks / sizeof *masks; i++) {
-        memset(&ring, 0, sizeof ring);
+        fresh_ring(&ring);
         ring.active_mask = masks[i];
         int32_t before[2] = {buf[0], buf[1]};
         assert(dvs_rt_capture_tap_and_mute(&ring, buf, 1, DVS_ALSA_FMT_S32_LE, 2, 8, 44100) == 0);
@@ -101,7 +129,7 @@ static void test_unavailable_pair_is_not_reported_muted(void) {
     }
 
     /* Settings transition while the already-bound stereo capture remains open. */
-    memset(&ring, 0, sizeof ring);
+    fresh_ring(&ring);
     ring.active_mask = 1u;
     buf[0] = (int32_t)(UINT32_C(0x1234) << 16);
     buf[1] = (int32_t)(UINT32_C(0x5678) << 16);
@@ -117,7 +145,7 @@ static void test_unavailable_pair_is_not_reported_muted(void) {
 
 static void test_zero_leakage_jc11_and_jp21(void) {
     /* 1. Off mode leaves buffer untouched. */
-    memset(&g_ring, 0, sizeof g_ring);
+    fresh_ring(&g_ring);
     int32_t buf[256 * 2];
     for (int i = 0; i < 256 * 2; i++) buf[i] = (int32_t)((uint32_t)(0x4000 + i) << 16);
     int muted = dvs_rt_capture_tap_and_mute(&g_ring, buf, 256, DVS_ALSA_FMT_S32_LE, 2, 8, 44100);
@@ -147,7 +175,7 @@ static void test_zero_leakage_jc11_and_jp21(void) {
 
     /* 2b. An eight-channel PRIME 4 capture carries four independent pairs.
      * Decks 3 and 4 are tapped and muted together; pairs 0 and 1 stay exact. */
-    memset(&g_ring, 0, sizeof g_ring);
+    fresh_ring(&g_ring);
     g_ring.active_mask = (1u << 2) | (1u << 3);
     int32_t multi[64 * 8];
     for (int i = 0; i < 64; i++) {
@@ -196,7 +224,7 @@ static void test_zero_leakage_jc11_and_jp21(void) {
      * channels while every inactive pair remains bit-exact. */
     const uint32_t masks[] = {1u, 3u, 15u};
     for (unsigned mi = 0u; mi < sizeof masks / sizeof *masks; mi++) {
-        memset(&g_ring, 0, sizeof g_ring);
+        fresh_ring(&g_ring);
         g_ring.active_mask = masks[mi];
         for (int i = 0; i < 64; i++) {
             for (unsigned p = 0u; p < 4u; p++) {
@@ -223,7 +251,7 @@ static void test_zero_leakage_jc11_and_jp21(void) {
     }
 
     /* 3. JP21 packed AUX<<16 | MIC: upper 16b 100% zeroed, lower 16b MIC bit-exact! */
-    memset(&g_ring, 0, sizeof g_ring);
+    fresh_ring(&g_ring);
     g_ring.active_mask = 1u;
     g_ring.packed_aux_mic = 1;
     uint32_t jp21_buf[256 * 2];
@@ -280,7 +308,7 @@ static void *consumer_fn(void *arg) {
 }
 
 static void test_concurrent_spsc_decode(void) {
-    memset(&g_ring, 0, sizeof g_ring);
+    fresh_ring(&g_ring);
     g_ring.active_mask = 1u;
     g_ring.packed_aux_mic = 0;
     __atomic_store_n(&g_prod_done, 0, __ATOMIC_RELEASE);

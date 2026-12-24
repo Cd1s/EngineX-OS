@@ -223,6 +223,12 @@ func (s *NFSServer) handle(b []byte, port uint32) []byte {
 		return out.Bytes()
 	case prog == rpcMount && vers == 1 && proc == 3: // UMNT
 		return accept(0)
+	case prog == rpcMount && vers == 1 && proc == 5: // EXPORT
+		out.u32(0) // SUCCESS
+		if s.Available == nil || s.Available() {
+			out.u32(1).opaque(pioneerName("/C/")).u32(1).opaque([]byte("*")).u32(0)
+		}
+		return out.u32(0).Bytes()
 	case prog == rpcNFS && vers == 2:
 		out.u32(0)
 		if s.Available != nil && !s.Available() {

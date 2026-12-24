@@ -980,11 +980,92 @@ static void test_stream_overview_neg_cache(const char *root_in) {
     puts("stream_overview negative dir cache invalidation (per-drive, open-reset, <=1s TTL): PASS");
 }
 
+/* #508: Engine deletes the list of opened folders at every start, so its transactions are not written out to the memory one by one. Every
+ * other database is, also one of that name on a drive, and the list too with the feature off. SQLite must still ask for it at every
+ * transaction (never synchronous=OFF): Engine's own file layer hands the end of a write over only then. */
+static int written_out;
+static int count_written_out(int fd) {
+    (void)fd;
+    written_out++;
+    return 0;
+}
+
+static void test_folder_list_is_not_written_out(const char *root_in) {
+#define ENGINE_DATA "/data/AppDataUser/AIR Music Technology/Engine/Engine Library/Database2/"
+    static const struct { const char *path; int at_once; } want[] = {
+        {ENGINE_DATA "fsm.db", 0},
+        {ENGINE_DATA "m.db", 1},
+        {ENGINE_DATA "hm.db", 1},
+        {ENGINE_DATA "stm.db", 1},
+        {ENGINE_DATA "rbm.db", 1},
+        {ENGINE_DATA "fsm.db-journal", 1},
+        {"/data/fsm.db.backup", 1},
+        {"/media/SDCARD/Engine Library/Database2/m.db", 1},
+        {"/media/SDCARD/Engine Library/Database2/fsm.db", 1},
+    };
+    char root[200], conf[260];
+    snprintf(root, sizeof root, "%.180s/folders", root_in);
+    snprintf(conf, sizeof conf, "%s/hook-disable.conf", root);
+    mkdir_p_test(root);
+    sqlite_exec_original = (sqlite_exec_fn)exec_bridge;
+    sqlite_internal_root_override = root;
+    void *real = dp_fdatasync_cache;
+    const struct engine_build *build_before = build;
+    const char *path_before = hf_path;
+    hf_path = conf;
+    dp_fdatasync_cache = (void *)count_written_out;
+    for (int on = 1; on >= 0; on--) {
+        write_file_text(conf, on ? "" : "sqlite-tuning\n");
+        hf_reload();
+        assert(hf_on(HF_SQLITE_TUNING) == on);
+        for (size_t i = 0; i < sizeof want / sizeof *want; i++) {
+            char path[512];
+            snprintf(path, sizeof path, "%s%s", root, want[i].path);
+            char *name = strrchr(path, '/');
+            *name = 0;
+            mkdir_p_test(path);
+            *name = '/';
+            sqlite3 *db = NULL;
+            assert(sqlite3_open(path, &db) == SQLITE_OK);
+            void *dbp = db;
+            hook_test_engine = 0; /* no warming of the files here */
+            tune_database(SQLITE_OK, path, &dbp);
+            hook_test_engine = 1;
+            assert(query_i64(db, "PRAGMA synchronous") >= 1);
+            sqlite3_close(db);
+            int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+            assert(fd >= 0);
+            for (int who = 0; who < 3; who++) { /* the hook is in every program Engine starts, too */
+                static const char *const names[] = {"Engine", "an Engine nobody checked", "another program"};
+                build = who == 1 ? NULL : &engine_builds[0];
+                hook_test_engine = who != 2;
+                written_out = 0;
+                assert(fdatasync(fd) == 0);
+                const int at_once = want[i].at_once || !on || who;
+                if (written_out != at_once) {
+                    fprintf(stderr, "%s, feature %s, %s: written out %d times, want %d\n", want[i].path, on ? "on" : "off", names[who], written_out, at_once);
+                    abort();
+                }
+            }
+            hook_test_engine = 1;
+            close(fd);
+        }
+    }
+    unlink(conf);
+    hf_path = path_before;
+    hf_reload();
+    dp_fdatasync_cache = real;
+    build = build_before;
+    sqlite_internal_root_override = NULL;
+    puts("The folder list is not written out at every transaction, every other database is: PASS");
+}
+
 int main(void) {
     char root[] = "/tmp/perf-opt-test-XXXXXX";
     assert(mkdtemp(root) != NULL);
 
     test_sqlite_adaptive_and_attach_isolation(root);
+    test_folder_list_is_not_written_out(root);
     test_prewarm_crash_proof(root);
     test_sql_prefix_and_hooks(root);
     test_stream_overview_neg_cache(root);

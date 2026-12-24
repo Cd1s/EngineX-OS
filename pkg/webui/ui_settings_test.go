@@ -2,6 +2,7 @@ package webui
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"io"
@@ -929,7 +930,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			caps: uiCapabilities{
 				TrackGain: true,
 				Mixer:     false, FourDeck: true, AutoLoopKnob: true, BeatJumpPads: false,
-				TrackSkipKeys: true, ParameterButtons: true, StemsEq: false, LineInAux: false, Gen2: false, RemoteStems: true, JogWheel: false, SDHighSpeed: true,
+				TrackSkipKeys: true, ParameterButtons: true, StemsEq: false, LineInAux: false, Gen2: false, RemoteStems: true, JogWheel: false, SDHighSpeed: true, StemsFX: true,
 			},
 		},
 		{
@@ -940,7 +941,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			caps: uiCapabilities{
 				TrackGain: true,
 				Mixer:     true, FourDeck: true, AutoLoopKnob: true, BeatJumpPads: false,
-				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: false, Gen2: false, RemoteStems: true, JogWheel: true, SDHighSpeed: true, DVS: true,
+				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: false, Gen2: false, RemoteStems: true, JogWheel: true, SDHighSpeed: true, DVS: true, DVSDecks: 4, OutputEQ: true, OutputEQBooth: true, StemsFX: true,
 			},
 		},
 		{
@@ -951,7 +952,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			caps: uiCapabilities{
 				TrackGain: true,
 				Mixer:     true, FourDeck: false, AutoLoopKnob: true, BeatJumpPads: false,
-				TrackSkipKeys: false, StemsEq: true, LineInAux: false, Gen2: false, RemoteStems: true, JogWheel: true, SDHighSpeed: true, DVS: true,
+				TrackSkipKeys: false, StemsEq: true, LineInAux: false, Gen2: false, RemoteStems: true, JogWheel: true, SDHighSpeed: true, DVS: false, OutputEQ: true, HeadphoneGain: true, StemsFX: true, ChannelFX: true,
 			},
 		},
 		{
@@ -962,7 +963,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			caps: uiCapabilities{
 				TrackGain: true,
 				Mixer:     true, FourDeck: false, AutoLoopKnob: false, BeatJumpPads: true,
-				TrackSkipKeys: false, StemsEq: true, LineInAux: false, Gen2: false, RemoteStems: true, JogWheel: true, SDHighSpeed: true, DVS: true,
+				TrackSkipKeys: false, StemsEq: true, LineInAux: false, Gen2: false, RemoteStems: true, JogWheel: true, SDHighSpeed: true, DVS: false, OutputEQ: true, HeadphoneGain: true, StemsFX: true, ChannelFX: true,
 			},
 		},
 		{
@@ -973,7 +974,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			caps: uiCapabilities{
 				TrackGain: true,
 				Mixer:     true, FourDeck: true, AutoLoopKnob: true, BeatJumpPads: false,
-				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: true, StagelinqTimeout: true, Gen2: true, RemoteStems: true, JogWheel: true, SDHighSpeed: true, DVS: true,
+				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: true, StagelinqTimeout: true, Gen2: true, RemoteStems: true, JogWheel: true, SDHighSpeed: true, DVS: true, DVSDecks: 1, OutputEQ: true, HeadphoneGain: true, MicFX: true, MicFX2: true, StemsFX: true, ChannelFX: true,
 			},
 		},
 		{
@@ -984,7 +985,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			caps: uiCapabilities{
 				TrackGain: true,
 				Mixer:     true, FourDeck: true, AutoLoopKnob: true, BeatJumpPads: false,
-				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: false, Gen2: true, RemoteStems: true, JogWheel: true, APFSShadow: true, DVS: true,
+				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: false, Gen2: true, RemoteStems: true, JogWheel: true, APFSShadow: true, DVS: true, DVSDecks: 4, OutputEQ: true, HeadphoneGain: true, FaderFXKeys: true,
 			},
 		},
 		{
@@ -995,7 +996,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			caps: uiCapabilities{
 				TrackGain: true,
 				Mixer:     false, FourDeck: true, AutoLoopKnob: true, BeatJumpPads: false,
-				TrackSkipKeys: true, ParameterButtons: true, StemsEq: false, LineInAux: false, Gen2: false, RemoteStems: true, JogWheel: false, SDHighSpeed: true,
+				TrackSkipKeys: true, ParameterButtons: true, StemsEq: false, LineInAux: false, Gen2: false, RemoteStems: true, JogWheel: false, SDHighSpeed: true, StemsFX: true,
 			},
 		},
 		{
@@ -1006,7 +1007,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			caps: uiCapabilities{
 				TrackGain: true,
 				Mixer:     true, FourDeck: false, AutoLoopKnob: true, BeatJumpPads: false,
-				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: false, Gen2: true, RemoteStems: true, JogWheel: false, APFSShadow: true, DVS: true,
+				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: false, Gen2: true, RemoteStems: true, JogWheel: false, APFSShadow: true, DVS: true, DVSDecks: 1, OutputEQ: true, HeadphoneGain: true, FaderFXKeys: true, ChannelFX: true,
 			},
 		},
 	}
@@ -1055,6 +1056,39 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 	}
 }
 
+// PRIME 4 G2 and SYSTEM ONE have Fader FX buttons of their own: no Fader Echo switch in the web console.
+func TestFaderEchoSwitchOnlyWithoutFaderFXButtons(t *testing.T) {
+	for board, want := range map[string]bool{"PRIME4G2": true, "SYSTEMONE": true, "PRIME4": false, "PRIME4PLUS": false, "SCLIVE4": false, "SC6000": false, "": false} {
+		if got := boardCapabilities(board).FaderFXKeys; got != want {
+			t.Errorf("%q FaderFXKeys=%v, want %v", board, got, want)
+		}
+	}
+	b, err := assets.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "tg('upfaderEcho').closest('.setting').hidden=!!caps.faderFxKeys||(") {
+		t.Fatal("the web console offers Fader Echo on a unit that has Fader FX buttons")
+	}
+}
+
+// FX Off on Track Load switches off a channel's own effect: PRIME 4, PRIME 4+ and PRIME 4 G2 have two shared units and nothing it could switch.
+func TestFXOffOnLoadOnlyWithChannelFX(t *testing.T) {
+	for board, want := range map[string]bool{"PRIME4": false, "PRIME4PLUS": false, "PRIME4G2": false, "SC6000": false,
+		"SYSTEMONE": true, "SCLIVE4": true, "SCLIVE2": true, "PRIMEGO": true, "MIXSTREAMPRO": true, "": true} {
+		if got := boardCapabilities(board).ChannelFX; got != want {
+			t.Errorf("%q ChannelFX=%v, want %v", board, got, want)
+		}
+	}
+	b, err := assets.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "tg('fxOffOnLoad').closest('.setting').hidden=caps.mixer===false||caps.channelFx===false||!!v.player;") {
+		t.Fatal("the web console offers FX Off on Track Load on a unit without channel FX")
+	}
+}
+
 func TestHotCueParameterStemsBoardCapabilitiesAndSettingsCopy(t *testing.T) {
 	for board, want := range map[string]bool{
 		"JP07": true, "JP13": true, "JC11": true,
@@ -1071,6 +1105,29 @@ func TestHotCueParameterStemsBoardCapabilitiesAndSettingsCopy(t *testing.T) {
 		}
 		if got.HotCueParameterStems != want || (want && len(skipped) != 0) || (!want && len(skipped) != 1) {
 			t.Errorf("%s copy result=%v skipped=%v want=%v", board, got.HotCueParameterStems, skipped, want)
+		}
+	}
+}
+
+// A re-release (v5.4.0.5-r3) keeps the version number: About and the Web Console say which one it is.
+func TestReReleaseIsShown(t *testing.T) {
+	dir := t.TempDir()
+	put := func(name, text string) {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("version.txt", "5.4.0.5\n")
+	srv := httptest.NewServer(New(Config{UIDir: t.TempDir(), StateDir: t.TempDir(), VersionFile: filepath.Join(dir, "version.txt")}, nil))
+	defer srv.Close()
+	for tag, want := range map[string]string{"v5.4.0.5-r3": "r3", "v5.4.0.5-r12": "r12", "v5.4.0.5": "", "v5.4.0.4-r5": "", "v5.4.0.5-beta1": "", "test-475-2": "", "": ""} {
+		put("bundle/release-tag", tag+"\n")
+		if _, v := uiPost(t, srv.URL, ""); v.Version != "5.4.0.5" || v.Release != want {
+			t.Errorf("%q: version %q release %q, want %q", tag, v.Version, v.Release, want)
 		}
 	}
 }
@@ -2748,7 +2805,7 @@ func TestPlayerLoadPolicies(t *testing.T) {
 	dir := t.TempDir()
 	srv := httptest.NewServer(New(Config{UIDir: dir, StateDir: t.TempDir()}, nil))
 	defer srv.Close()
-	if code, v := uiPost(t, srv.URL, ""); code != 200 || v.FxOffOnLoad || v.ReadOnlyMedia != "ask" {
+	if code, v := uiPost(t, srv.URL, ""); code != 200 || v.FxOffOnLoad || v.ReadOnlyMedia != "normal" {
 		t.Fatalf("unexpected defaults: code=%d fx=%v ro=%q", code, v.FxOffOnLoad, v.ReadOnlyMedia)
 	}
 	for _, q := range []string{"fxOffOnLoad=invalid", "readOnlyMedia=invalid"} {
@@ -2770,11 +2827,11 @@ func TestPlayerLoadPolicies(t *testing.T) {
 	if code, v := uiPost(t, srv.URL, "readOnlyMedia=ask"); code != 200 || v.ReadOnlyMedia != "ask" || !v.FxOffOnLoad {
 		t.Fatalf("ask failed or clobbered fx: code=%d ro=%q fx=%v", code, v.ReadOnlyMedia, v.FxOffOnLoad)
 	}
-	// Legacy boolean API values still map cleanly (1 -> always, 0 -> ask).
+	// Legacy boolean API values still map cleanly (1 -> always, 0 -> normal).
 	if code, v := uiPost(t, srv.URL, "readOnlyMedia=1"); code != 200 || v.ReadOnlyMedia != "always" {
 		t.Fatalf("legacy 1 failed: code=%d ro=%q", code, v.ReadOnlyMedia)
 	}
-	if code, v := uiPost(t, srv.URL, "readOnlyMedia=0"); code != 200 || v.ReadOnlyMedia != "ask" || !v.FxOffOnLoad {
+	if code, v := uiPost(t, srv.URL, "readOnlyMedia=0"); code != 200 || v.ReadOnlyMedia != "normal" || !v.FxOffOnLoad {
 		t.Fatalf("legacy 0 failed: code=%d ro=%q fx=%v", code, v.ReadOnlyMedia, v.FxOffOnLoad)
 	}
 }
@@ -2911,6 +2968,16 @@ func TestSrcModeSetting(t *testing.T) {
 	if loaded.SrcMode != "cubic" {
 		t.Fatalf("lost srcMode on reload: %q", loaded.SrcMode)
 	}
+	// Going back to a version that does not know the value: Sinc, and the rest of the file is read.
+	back := t.TempDir()
+	if err := os.WriteFile(filepath.Join(back, "settings.conf"), []byte("src_mode=from-a-later-version\nwaveform=rgb\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	older := New(Config{AccessToken: "c", UIDir: back, StateDir: t.TempDir()}, nil)
+	defer older.Close()
+	if v := older.loadUI(); v.SrcMode != "sinc" || v.Waveform != "rgb" {
+		t.Fatalf("unknown srcMode in the file: %q, waveform %q", v.SrcMode, v.Waveform)
+	}
 	exported := copyUIExport(loaded)
 	if string(exported["srcMode"]) != `"cubic"` {
 		t.Fatalf("expected srcMode in copyUIExport, got %s", exported["srcMode"])
@@ -2920,6 +2987,14 @@ func TestSrcModeSetting(t *testing.T) {
 	}
 	if copyUISupported("srcMode", "PRIME4") || copyUISupported("srcMode", "SCLIVE4") {
 		t.Fatal("srcMode must be skipped on non-player boards")
+	}
+	// 48 kHz without a resampler (#464) is the third choice.
+	if code, v := uiPost(t, srv.URL, "srcMode=direct"); code != 200 || v.SrcMode != "direct" {
+		t.Fatalf("set direct failed: code=%d mode=%q", code, v.SrcMode)
+	}
+	conf, err = os.ReadFile(filepath.Join(dir, "settings.conf"))
+	if err != nil || !slices.Contains(splitLines(conf), "src_mode=direct") {
+		t.Fatalf("settings.conf missing src_mode=direct: %q %v", string(conf), err)
 	}
 	// Switching back to stock sinc omits src_mode= from settings.conf.
 	if code, v := uiPost(t, srv.URL, "srcMode=sinc"); code != 200 || v.SrcMode != "sinc" {
@@ -2945,14 +3020,35 @@ func TestSrcModeSetting(t *testing.T) {
 	if code, v := uiPost(t, srv2.URL, ""); code != 200 || v.SrcMode != "sinc" {
 		t.Fatalf("console must clamp srcMode to sinc: code=%d mode=%q", code, v.SrcMode)
 	}
-	if code, _ := uiPost(t, srv2.URL, "srcMode=cubic"); code != 400 {
-		t.Fatalf("console must reject srcMode=cubic with 400, got %d", code)
+	for _, mode := range []string{"cubic", "direct"} {
+		if code, _ := uiPost(t, srv2.URL, "srcMode="+mode); code != 400 {
+			t.Fatalf("console must reject srcMode=%s with 400, got %d", mode, code)
+		}
 	}
+}
+
+// newModsSettledServer is New after its startup Mod resume has finished. That runs in the background and
+// rebuilds the overlays from the enabled Mods (none in a test), so a folder a test makes by hand before it
+// ran would be removed under the test. Its removal of the stale folder planted here says it is done.
+func newModsSettledServer(t *testing.T, cfg Config) *Server {
+	t.Helper()
+	overlay := filepath.Join(cfg.UIDir, "mods-keyboard-overlay")
+	if err := os.MkdirAll(overlay, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := New(cfg, nil)
+	waitFor(t, "the startup Mod resume", func() bool {
+		_, err := os.Stat(overlay)
+		return errors.Is(err, os.ErrNotExist)
+	})
+	return s
 }
 
 func TestKeyboardLayoutSetting(t *testing.T) {
 	dir := t.TempDir()
-	srv := httptest.NewServer(New(Config{UIDir: dir, StateDir: t.TempDir()}, nil))
+	s := newModsSettledServer(t, Config{UIDir: dir, StateDir: t.TempDir()})
+	defer s.Close()
+	srv := httptest.NewServer(s)
 	defer srv.Close()
 	conf := func() string {
 		b, err := os.ReadFile(filepath.Join(dir, "settings.conf"))
@@ -2982,7 +3078,7 @@ func TestKeyboardLayoutSetting(t *testing.T) {
 		if !strings.Contains(conf(), "keyboard_layout="+layout+"\n") {
 			t.Fatalf("expected keyboard_layout=%s in settings.conf, got %q", layout, conf())
 		}
-		fresh := New(Config{UIDir: dir, StateDir: t.TempDir()}, nil)
+		fresh := newModsSettledServer(t, Config{UIDir: dir, StateDir: t.TempDir()})
 		for _, locale := range []string{"ru_RU", "he_IL"} {
 			if err := os.MkdirAll(filepath.Join(dir, "mods-keyboard-overlay", locale), 0755); err != nil {
 				fresh.Close()
@@ -3016,5 +3112,40 @@ func TestKeyboardLayoutSetting(t *testing.T) {
 	}
 	if strings.Contains(conf(), "keyboard_layout=") {
 		t.Fatalf("expected keyboard_layout omitted for en_US, got %q", conf())
+	}
+}
+
+// The analyze button of the player's playlist browser is off unless it was switched on: for a new player, and for
+// one that updates with a settings file from before the key.
+func TestAnalyzePlaylistIsOffByDefault(t *testing.T) {
+	dir := t.TempDir()
+	conf := filepath.Join(dir, "settings.conf")
+	load := func() uiSettings {
+		return New(Config{AccessToken: "c", UIDir: dir, StateDir: t.TempDir()}, nil).loadUI()
+	}
+	if load().AnalyzePlaylist {
+		t.Fatal("on without a settings file")
+	}
+	for _, old := range []string{"lang=en\nanalysis_engine=engine\n", "lang=en\nanalysis_engine=beatgridx\nauto_analyze=1\n", "analyze_playlist=\n", "analyze_playlist=0\n"} {
+		if err := os.WriteFile(conf, []byte(old), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if load().AnalyzePlaylist {
+			t.Fatalf("on with %q", old)
+		}
+	}
+	srv := httptest.NewServer(New(Config{AccessToken: "c", UIDir: dir, StateDir: t.TempDir()}, nil))
+	defer srv.Close()
+	if code, v := uiPost(t, srv.URL, "analyzePlaylist=1"); code != 200 || !v.AnalyzePlaylist || !load().AnalyzePlaylist {
+		t.Fatalf("switch on: %d %+v", code, v)
+	}
+	if b, _ := os.ReadFile(conf); !strings.Contains(string(b), "\nanalyze_playlist=1\n") {
+		t.Fatalf("not saved as the player reads it: %q", b)
+	}
+	if code, v := uiPost(t, srv.URL, "analyzePlaylist=0"); code != 200 || v.AnalyzePlaylist || load().AnalyzePlaylist {
+		t.Fatalf("switch off: %d %+v", code, v)
+	}
+	if code, _ := uiPost(t, srv.URL, "analyzePlaylist=yes"); code != 400 {
+		t.Fatalf("bad value: %d", code)
 	}
 }

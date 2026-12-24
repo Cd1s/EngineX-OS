@@ -165,7 +165,7 @@ func TestDirectoryAdapterWatchesOnlyRequestedID(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "123.flac"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond) // a busy machine needs more than 10 ms for the submission alone
 	defer cancel()
 	if _, err := c.Download(ctx, providers.Track{ID: "123", Provider: "deezer"}, nil); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("picked unrelated audio: %v", err)

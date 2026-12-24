@@ -144,6 +144,57 @@ static void trace_block(const int32_t *data, unsigned long frames) {
 }
 #endif
 
+/* SBX_TRACE=<file>: what is really played. One record per written block: when, and for each stereo pair of outputs the peak and the
+ * number of upward zero crossings of its left channel, so a test tone tells which track is heard. The file is a ring; its first
+ * record holds the number of blocks written so far, the block length and the rate. */
+#include <sys/mman.h>
+#define TRACE_PAIRS 4
+#define TRACE_BLOCKS 131072
+struct sound_block { uint64_t us; uint32_t peak[TRACE_PAIRS], up[TRACE_PAIRS]; };
+static struct sound_block *sound;
+static snd_pcm_t *sound_pcm;
+static snd_pcm_t *usb_pcm[2]; /* the 64-bit models' USB audio towards a computer: not what the DJ hears */
+static unsigned sound_channels;
+static int32_t sound_last[TRACE_PAIRS];
+
+static void sound_open(snd_pcm_t *pcm, unsigned channels) {
+    const char *name = getenv("SBX_TRACE");
+    if (!name || !*name) return;
+    if (!sound) {
+        size_t len = (TRACE_BLOCKS + 1) * sizeof(*sound);
+        int fd = open(name, O_CREAT | O_RDWR | O_TRUNC | O_CLOEXEC, 0644);
+        if (fd >= 0 && !ftruncate(fd, (off_t)len)) {
+            void *m = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+            if (m != MAP_FAILED) sound = m;
+        }
+        if (fd >= 0) close(fd);
+    }
+    sound_channels = channels;
+    sound_pcm = sound ? pcm : NULL;
+}
+
+static void sound_block(const int32_t *data, unsigned long frames, unsigned rate) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    struct sound_block b = { .us = (uint64_t)ts.tv_sec * 1000000 + (uint64_t)ts.tv_nsec / 1000 };
+    unsigned pairs = sound_channels / 2 < TRACE_PAIRS ? sound_channels / 2 : TRACE_PAIRS;
+    for (unsigned p = 0; p < pairs; p++) {
+        const int32_t *s = data + p * 2;
+        for (unsigned long i = 0; i < frames; i++, s += sound_channels) {
+            uint32_t l = s[0] < 0 ? 0u - (uint32_t)s[0] : (uint32_t)s[0], r = s[1] < 0 ? 0u - (uint32_t)s[1] : (uint32_t)s[1];
+            if (l > b.peak[p]) b.peak[p] = l;
+            if (r > b.peak[p]) b.peak[p] = r;
+            if (sound_last[p] < 0 && s[0] >= 0) b.up[p]++;
+            sound_last[p] = s[0];
+        }
+    }
+    uint64_t n = sound[0].us;
+    sound[1 + n % TRACE_BLOCKS] = b;
+    sound[0].peak[0] = (uint32_t)frames;
+    sound[0].peak[1] = rate;
+    __atomic_store_n(&sound[0].us, n + 1, __ATOMIC_RELEASE);
+}
+
 static unsigned hw_rate_hz = 96000;
 static unsigned clock_hz = 48000;
 
@@ -154,11 +205,13 @@ int snd_pcm_hw_params(snd_pcm_t *pcm, void *params) {
     int (*get_ch)(const void *, unsigned *) = dlsym(RTLD_NEXT, "snd_pcm_hw_params_get_channels");
     int rc = real_hw(pcm, params), dir = 0;
     unsigned r = 0, ch = 0;
-    if (rc >= 0 && get_rate && get_rate(params, &r, &dir) >= 0 && r) {
+    int usb = pcm == usb_pcm[0] || pcm == usb_pcm[1];
+    if (rc >= 0 && !usb && get_rate && get_rate(params, &r, &dir) >= 0 && r) {
         hw_rate_hz = r;
     }
     clock_hz = env_uint("SBX_CLOCK_HZ", 48000);
     if (get_ch) get_ch(params, &ch);
+    if (rc >= 0 && !usb && ch >= 2 && get_stream && get_stream(pcm) == 0) sound_open(pcm, ch);
 #ifdef LSW_PLAY
     int (*format)(const void *, int *) = dlsym(RTLD_NEXT, "snd_pcm_hw_params_get_format");
     int fmt = -1;
@@ -187,6 +240,7 @@ int snd_pcm_hw_params(snd_pcm_t *pcm, void *params) {
 int snd_pcm_open(snd_pcm_t **pcm, const char *name, int stream, int mode) {
     int (*real_open)(snd_pcm_t **, const char *, int, int) = dlsym(RTLD_NEXT, "snd_pcm_open");
     int rc = denied(name) ? -19 : real_open(pcm, "null", stream, mode);
+    if (rc >= 0 && strstr(name, "UAC2") && stream >= 0 && stream < 2) usb_pcm[stream] = *pcm;
     fprintf(stderr, "SBXA OPEN|name=%s|stream=%d|rc=%d|\n", name, stream, rc);
     fflush(stderr);
     return rc;
@@ -277,7 +331,40 @@ snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t *pcm, void *buf, snd_pcm_uframes_t fra
         fprintf(stderr, "SBXA READI|pcm=%p|frames=%lu|clock_hz=%u|\n", (void *)pcm, (unsigned long)frames, clock_hz);
         fflush(stderr);
     }
-    return real_readi(pcm, buf, frames);
+    const snd_pcm_sframes_t got = real_readi(pcm, buf, frames);
+    /* The null device leaves the buffer as it was. The Mixstreams record and play with one buffer, so their microphone heard the block that was played
+     * last, headphones included, and Engine put it on Main (2026-12-24: the cue seemed to reach the audience). Nobody speaks here: silence. */
+    static snd_pcm_sframes_t (*to_bytes)(snd_pcm_t *, snd_pcm_sframes_t);
+    if (!to_bytes) to_bytes = dlsym(RTLD_NEXT, "snd_pcm_frames_to_bytes");
+    if (got > 0 && buf && to_bytes) memset(buf, 0, (size_t)to_bytes(pcm, got));
+    return got;
+}
+
+/* SBX_PCM=<file>: everything the outputs play is appended to it as it is written (interleaved S32_LE, all channels).
+ * <file>.t gets one record per block, three 64-bit numbers: the block's first frame, its length, and the CLOCK_MONOTONIC ns at
+ * which its last frame has left the card. Two units on one host have that clock in common: check_link_phase.py. */
+static void record_time(snd_pcm_uframes_t frames) {
+    static int fd = -2;
+    static uint64_t first;
+    if (fd == -2) {
+        const char *path = getenv("SBX_PCM");
+        char name[512];
+        fd = path && *path && snprintf(name, sizeof name, "%s.t", path) < (int)sizeof name ? open(name, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644) : -1;
+    }
+    const uint64_t rec[3] = {first, frames, stream_next_ns[0]};
+    if (fd >= 0) (void)!write(fd, rec, sizeof rec);
+    first += frames;
+}
+
+static void record_pcm(snd_pcm_t *pcm, const void *buf, snd_pcm_uframes_t frames) {
+    static int fd = -2;
+    static snd_pcm_sframes_t (*to_bytes)(snd_pcm_t *, snd_pcm_sframes_t);
+    if (fd == -2) {
+        const char *path = getenv("SBX_PCM");
+        fd = path && *path ? open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644) : -1;
+        to_bytes = dlsym(RTLD_NEXT, "snd_pcm_frames_to_bytes");
+    }
+    if (fd >= 0 && to_bytes) (void)!write(fd, buf, (size_t)to_bytes(pcm, (snd_pcm_sframes_t)frames));
 }
 
 snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buf, snd_pcm_uframes_t frames) {
@@ -287,7 +374,10 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buf, snd_pcm_uframe
 #ifdef LSW_PLAY
     if (pcm == play_pcm) trace_block(buf, frames);
 #endif
+    record_pcm(pcm, buf, frames);
+    if (pcm == sound_pcm) sound_block(buf, frames, hw_rate_hz < clock_hz ? hw_rate_hz : clock_hz); /* 44.1 kHz on the all-in-ones */
     pace_stream(0, frames);
+    record_time(frames);
     if (++n == 1) {
         fprintf(stderr, "SBXA WRITEI|pcm=%p|frames=%lu|clock_hz=%u|\n", (void *)pcm, (unsigned long)frames, clock_hz);
         fflush(stderr);
@@ -321,6 +411,44 @@ int _ZN19QEGLPlatformContext11swapBuffersEP16QPlatformSurface(void *ctx, void *s
         sleep_until_ns(vsync_next_ns);
     }
     return rc;
+}
+
+/* SBX_NO_DRAW=1: nothing is painted. The software renderer spends 100 to 250 ms on a frame with four waveforms; a deck's
+ * GPU does it within 16. Without the draw calls Engine still lays out, updates and submits every frame, at a deck's
+ * rate, so what depends on its frames and timers can be measured. The screen stays black: not for screenshots. */
+static int no_draw(void) {
+    static int off = -1;
+    if (off < 0) {
+        const char *v = getenv("SBX_NO_DRAW");
+        off = v && !strcmp(v, "1");
+    }
+    return off;
+}
+static void skip_arrays(unsigned mode, int first, int count) { (void)mode, (void)first, (void)count; }
+static void skip_elements(unsigned mode, int count, unsigned type, const void *at) { (void)mode, (void)count, (void)type, (void)at; }
+
+void glDrawArrays(unsigned mode, int first, int count) {
+    static void (*real)(unsigned, int, int);
+    if (no_draw()) return;
+    if (!real) real = dlsym(RTLD_NEXT, "glDrawArrays");
+    if (real) real(mode, first, count);
+}
+
+void glDrawElements(unsigned mode, int count, unsigned type, const void *at) {
+    static void (*real)(unsigned, int, unsigned, const void *);
+    if (no_draw()) return;
+    if (!real) real = dlsym(RTLD_NEXT, "glDrawElements");
+    if (real) real(mode, count, type, at);
+}
+
+void *eglGetProcAddress(const char *name) {
+    static void *(*real)(const char *);
+    if (no_draw() && name) {
+        if (!strcmp(name, "glDrawArrays")) return (void *)skip_arrays;
+        if (!strcmp(name, "glDrawElements")) return (void *)skip_elements;
+    }
+    if (!real) real = dlsym(RTLD_NEXT, "eglGetProcAddress");
+    return real ? real(name) : NULL;
 }
 
 /* Engine pins both EMain and SceneGraph (plus llvmpipe software GL) to CPU 1,

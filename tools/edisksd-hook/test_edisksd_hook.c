@@ -3,6 +3,8 @@
 #define _GNU_SOURCE
 #include <limits.h>
 #include <stdio.h>
+#include <errno.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 static char test_media[PATH_MAX],test_library[PATH_MAX],test_legacy_library[PATH_MAX],test_runtime[PATH_MAX],test_utab[PATH_MAX];
@@ -18,6 +20,8 @@ static char test_sys_block[PATH_MAX];
 #define SYS_BLOCK_DIR test_sys_block
 static char media_settings[PATH_MAX];
 #define MEDIA_SETTINGS media_settings
+static char test_media_ro_dir[PATH_MAX]; // empty: no answer is kept (#466)
+#define MEDIA_RO_DIR test_media_ro_dir
 // after_mount seams: a bind mount is neither HFS+ nor a block device.
 static char test_hfs_target[PATH_MAX],test_rb_bridge[PATH_MAX];
 // test_shadow_probe: also ask the hook's own check whether the mount is an apfs-shadow one.
@@ -28,7 +32,19 @@ static int test_hfs_readonly(const char *target){
     return *test_hfs_target&&!strcmp(target,test_hfs_target);
 }
 static void observe_prepare_view(void);
-static int test_volume_identity(const char *source,char out[80]){(void)source;observe_prepare_view();snprintf(out,80,"uuid-hfs-stick");return 0;}
+// A real FAT32 or exFAT image on a loop device: its volume serial, as blkid reads it.
+static char test_fat_device[PATH_MAX];
+static int test_fat_serial(const char *device,char out[80]);
+static int test_view_too_slow; // the library did not get to /data in time
+static char test_identity[80]; // what the drive is taken for, when a test says so
+static int test_volume_identity(const char *source,char out[80]){
+    observe_prepare_view();
+    if(*test_identity){snprintf(out,80,"%s",test_identity);return 0;}
+    if(test_view_too_slow){errno=ETIMEDOUT;return -1;}
+    if(source&&!strncmp(source,"/dev/loop",9))return test_fat_serial(source,out);
+    if(*test_fat_device)return test_fat_serial(test_fat_device,out);
+    snprintf(out,80,"uuid-hfs-stick");return 0;
+}
 static int test_bridge_hangs;
 static const char *test_rb_bridge_path(void);
 #define HFS_READONLY test_hfs_readonly
@@ -74,6 +90,10 @@ static int64_t test_media_prompt_timeout_ms=12000;
 #define CUES_IN_SYNC_DIR test_runtime
 #include <errno.h>
 #include <sys/stat.h>
+#include <unistd.h>
+static unsigned test_fsyncs;
+static int counted_fsync(int fd){test_fsyncs++;return fsync(fd);}
+#define fsync counted_fsync
 static char test_eio_path[PATH_MAX];
 static int test_eio_err=EIO;
 static int test_lstat(const char *path,struct stat *st){if(*test_eio_path&&!strcmp(path,test_eio_path)){errno=test_eio_err;return -1;}return lstat(path,st);}
@@ -277,7 +297,12 @@ static int test_enable_lazy(struct libmnt_context *c,int enable){c->lazy=enable;
 static int test_get_mflags(struct libmnt_context *c,unsigned long *flags){*flags=c->mflags;return 0;}
 static int test_set_mflags(struct libmnt_context *c,unsigned long flags){c->mflags=flags;return 0;}
 static void test_free_context(struct libmnt_context *c){(void)c;}
-static const char *test_rb_bridge_path(void){while(test_bridge_hangs)pause();return test_rb_bridge;}
+static int fsync_report=-1; // the pre-mount child tells here how many times it had synced a file when rb-bridge's turn came
+static const char *test_rb_bridge_path(void){
+    while(test_bridge_hangs)pause();
+    if(fsync_report>=0)dprintf(fsync_report,"%u\n",test_fsyncs);
+    return test_rb_bridge;
+}
 static char test_disk[PATH_MAX];static int test_disk_ro;
 // Set around a plain empty stick's mount: the flag must stay unpublished while it runs.
 static int observing_not_preparing;
@@ -659,6 +684,13 @@ static void test_eject_runs_cue_writeback(const char *root) {
 // so stream-sync's watcher writes the stick again, the ejecting mark stays for Pro DJ Link, and a
 // second Eject works.
 static int unmount_busy(struct libmnt_context *c){c->status=0;real_calls++;errno=EBUSY;return -EBUSY;}
+// As the decks' libmount 2.39.3 does for a mount with a line in utab: it reads the mount's record into the context anew, so the
+// string mnt_context_get_target gave before is freed, also when the unmount is then refused.
+static int unmount_busy_new_strings(struct libmnt_context *c) {
+    char *given=(char *)c->target;
+    assert((c->target=strdup(given)));memset(given,'x',strlen(given));free(given);
+    return unmount_busy(c);
+}
 static void test_eject_writeback_overrun(const char *root) {
     char vol[PATH_MAX],p[PATH_MAX],script[PATH_MAX*3],done[PATH_MAX],ejected[PATH_MAX],ejecting[PATH_MAX];
     join(vol,MEDIA_ROOT,"WB-SLOW");
@@ -685,9 +717,9 @@ static void test_eject_writeback_overrun(const char *root) {
     // 2. The same overrun with the stick still held: the unmount is refused, rb-ejected goes,
     // ejecting stays.
     unlink(wb_log);calls=real_calls;t0=now_ms();
-    struct libmnt_context busy={.target=vol};
-    assert(unmount_dispatch(&busy,unmount_busy)==-EBUSY&&real_calls==calls+1);
-    took=now_ms()-t0;assert(took>=450&&took<1900);
+    struct libmnt_context busy={.target=strdup(vol)};
+    assert(unmount_dispatch(&busy,unmount_busy_new_strings)==-EBUSY&&real_calls==calls+1);
+    free((char *)busy.target);took=now_ms()-t0;assert(took>=450&&took<1900);
     assert(access(ejected,F_OK)==-1&&errno==ENOENT);assert(!access(ejecting,F_OK));
 
     // 3. The second Eject, the pass over: write-back then unmount, the stick marked again.
@@ -3863,21 +3895,62 @@ static void test_apfs_policy(const char *root,const char *self_exe) {
     assert(count_runtime("apfs-")==0&&hfs_gen2_find_record(target,&rec));
     assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
     unsetenv("TEST_APFS_FAIL");
-    // 5d. Pure read-only media mode (read_only_media=always) with apfs-shadow enabled: still mounts
-    //     through apfs-shadow (not stock mount), skips rekordbox conversion and writable /data overlay.
+    // 5d. "Always read-only" decides for APFS what it decides for a read-only HFS+ drive: a
+    //     rekordbox drive has its tracks and the deck's cues, from a library on /data; Engine DJ's
+    //     own drive stays read-only and nothing is healed on it; the drive is never written. Both
+    //     drivers. (The setting once meant no library on /data for any drive; 934 ended that.)
     write_file(media_settings,"read_only_media=always\n");
-    snprintf(test_hfs_target,sizeof test_hfs_target,"%s",target);
-    unlink(logf);unlink(pidf);unlink(exf);unlink(blog);views0=count_views();assert(!make_dirs(target));
-    memset(&c,0,sizeof c);c.target=target;c.source="/dev/sda1";mnt_context_set_fstype_pattern(&c,"apfs");
-    assert(!mnt_context_mount(&c)&&c.status==1&&c.mount_calls==0);
-    assert(access(blog,F_OK)==-1&&errno==ENOENT);
-    assert(count_views()==views0);
-    join(p,target,"Music/a.mp3");expect_file(p,"audio");
-    join(p,target,"Music/new");assert(open(p,O_WRONLY|O_CREAT|O_CLOEXEC,0600)<0&&errno==EROFS);
-    dpid=read_pidfile(pidf);assert(!hfs_gen2_find_record(target,&rec)&&rec.pid==dpid);
-    assert(!unmount_dispatch(&c,real_unmount));
-    assert(count_mounts(target)==0&&count_views()==views0&&kill(dpid,0)==-1&&errno==ESRCH&&hfs_gen2_find_record(target,&rec));
-    mnt_free_context(&c);unlink(media_settings);assert(!make_dirs(target));
+    char ro_libs[PATH_MAX],saved_libs[PATH_MAX];snprintf(saved_libs,sizeof saved_libs,"%s",test_library);
+    snprintf(bsh,sizeof bsh,"#!/bin/sh\nif grep -q \" $2 \" /proc/$EDISKSD_TEST_PID/mountinfo; then v=visible; else v=private; fi\n"
+             "echo \"$v $1\" >> '%s'\nd=\"$2/Engine Library/Database2\"\nmkdir -p \"$d\" || exit 0\n[ -s \"$d/m.db\" ] || cat \"$2/PIONEER/rekordbox/export.pdb\" > \"$d/m.db\"\n",blog);
+    write_file(test_rb_bridge,bsh);assert(!chmod(test_rb_bridge,0700));
+    // Engine DJ's own, with a rekordbox export beside a library that has tracks.
+    char own_disk[PATH_MAX];join(own_disk,root,"apfs-own-disk");join(p,own_disk,"PIONEER/rekordbox");assert(!make_dirs(p));
+    join(p,own_disk,"PIONEER/rekordbox/export.pdb");write_file(p,"pdb\n");join(p,own_disk,"Engine Library/Database2");assert(!make_dirs(p));
+    join(p,own_disk,"Engine Library/Database2/m.db");write_bytes(p,ENGINE_EMPTY_DB_MAX+4096);
+    join(p,own_disk,"Music");assert(!make_dirs(p));join(p,own_disk,"Music/a.mp3");write_file(p,"audio");
+    for(int sh=0;sh<2;sh++) {
+        snprintf(test_apfs_bin,sizeof test_apfs_bin,"%s",sh?"":drv);snprintf(test_apfs_shadow_bin,sizeof test_apfs_shadow_bin,"%s",sh?drv:"");
+        snprintf(ro_libs,sizeof ro_libs,"%s/apfs-ro-libraries-%d",root,sh);snprintf(test_library,sizeof test_library,"%s",ro_libs);
+        setenv("TEST_APFS_DISK",disk,1);snprintf(test_disk,sizeof test_disk,"%s",disk);snprintf(test_hfs_target,sizeof test_hfs_target,"%s",target);
+        views0=count_views();
+        for(int insert=0;insert<3;insert++) {
+            unlink(logf);unlink(pidf);unlink(exf);unlink(blog);assert(!make_dirs(target));
+            memset(&c,0,sizeof c);c.target=target;c.source="/dev/sda1";mnt_context_set_fstype_pattern(&c,"apfs");
+            assert(!mnt_context_mount(&c)&&c.status==1&&c.mount_calls==0);
+            expect_file(blog,"private --mount-path\n"); // converted before Engine sees the drive
+            assert(count_views()==views0+1);
+            join(p,target,"Engine Library/Database2/m.db");expect_file(p,"pdb\n");
+            join(p,target,"Music/a.mp3");expect_file(p,"audio");
+            join(p,target,"Music/new");assert(open(p,O_WRONLY|O_CREAT|O_CLOEXEC,0600)<0&&errno==EROFS);
+            join(p,target,"PIONEER/rekordbox/export.pdb");assert(open(p,O_WRONLY|O_CLOEXEC)<0&&errno==EROFS);
+            join(p,target,"Engine Library/Database2/cues");
+            if(insert)expect_file(p,"set on the deck");else write_file(p,"set on the deck");
+            dpid=read_pidfile(pidf);assert(!hfs_gen2_find_record(target,&rec)&&rec.pid==dpid);
+            join(p,target,"Music/a.mp3");held=open(p,O_RDONLY|O_CLOEXEC);assert(held>=0);
+            if(insert<2) { // Eject: refused with a track open, then done
+                assert(unmount_dispatch(&c,real_unmount)!=0&&count_views()==views0+1&&kill(dpid,0)==0);
+                close(held);assert(!unmount_dispatch(&c,real_unmount));
+            } else {       // pulled with a track open
+                assert(!mnt_context_enable_lazy(&c,1));assert(!unmount_dispatch(&c,real_unmount));close(held);
+            }
+            assert(count_mounts(target)==0&&count_views()==views0&&kill(dpid,0)==-1&&errno==ESRCH&&hfs_gen2_find_record(target,&rec));
+            mnt_free_context(&c);
+        }
+        join(p,disk,"Engine Library");assert(access(p,F_OK)==-1&&errno==ENOENT); // the drive is never written
+        // Engine DJ's own drive: as before, its own library, read-only, no view, no tool run on it.
+        setenv("TEST_APFS_DISK",own_disk,1);snprintf(test_disk,sizeof test_disk,"%s",own_disk);
+        unlink(logf);unlink(pidf);unlink(exf);unlink(blog);assert(!make_dirs(target));
+        memset(&c,0,sizeof c);c.target=target;c.source="/dev/sda1";mnt_context_set_fstype_pattern(&c,"apfs");
+        assert(!mnt_context_mount(&c)&&c.status==1&&c.mount_calls==0);
+        assert(access(blog,F_OK)==-1&&errno==ENOENT&&count_views()==views0);
+        join(p,target,"Engine Library/Database2/m.db");assert(open(p,O_WRONLY|O_CLOEXEC)<0&&errno==EROFS);
+        dpid=read_pidfile(pidf);assert(!unmount_dispatch(&c,real_unmount));
+        assert(count_mounts(target)==0&&kill(dpid,0)==-1&&errno==ESRCH&&hfs_gen2_find_record(target,&rec));
+        mnt_free_context(&c);assert(!make_dirs(target));
+    }
+    unlink(media_settings);snprintf(test_library,sizeof test_library,"%s",saved_libs);
+    setenv("TEST_APFS_DISK",disk,1);snprintf(test_disk,sizeof test_disk,"%s",disk);
     test_apfs_shadow_bin[0]=0;
     snprintf(test_apfs_bin,sizeof test_apfs_bin,"%s",drv);
 
@@ -4206,6 +4279,7 @@ static int media_tmpfs(struct libmnt_context *c) {
 struct ro_prompt_mock {
     int lfd;
     const char *choice; // "ro", "normal", or NULL to stall past timeout
+    const char *reason; // NULL: "reply", the DJ
     int hits;
     char last_req[512];
 };
@@ -4223,7 +4297,7 @@ static void *ro_prompt_server_fn(void *arg) {
             char resp[256];
             int rn=snprintf(resp,sizeof resp,
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
-                "{\"choice\":\"%s\",\"reason\":\"reply\"}\n",m->choice);
+                "{\"choice\":\"%s\",\"reason\":\"%s\"}\n",m->choice,m->reason?m->reason:"reply");
             (void)send(cfd,resp,(size_t)rn,MSG_NOSIGNAL);
         }
         close(cfd);
@@ -4277,11 +4351,21 @@ static void test_read_only_mount(void) {
         assert(!umount(target));
     }
 
-    // 3. read_only_media=ask (and absent default) + UI answers "ro": prompts drive name, mounts MS_RDONLY, write fails EROFS.
+    // 2b. Nothing chosen (no line, no file, or the old "off"): the drive goes in at once, writable, and nobody is asked.
     mock.choice="ro";
-    for(int pass=0;pass<2;pass++) {
-        if(pass==0)write_file(media_settings,"read_only_media=ask\n");
+    for(int pass=0;pass<4;pass++) {
+        static const char *const conf[]={"lang=en\n","read_only_media=0\n","read_only_media=false\n"};
+        if(pass<3)write_file(media_settings,conf[pass]);
         else assert(!unlink(media_settings));
+        struct libmnt_context c={.target=target,.source="/dev/sda1",.mflags=MS_NODEV|MS_NOSUID};
+        assert(!hooked_mount(&c,media_tmpfs));
+        assert(mock.hits==0&&c.status==1&&c.mount_calls==1&&!(c.mflags&MS_RDONLY));
+        assert(!umount(target));
+    }
+
+    // 3. read_only_media=ask + UI answers "ro": prompts drive name, mounts MS_RDONLY, write fails EROFS.
+    for(int pass=0;pass<2;pass++) {
+        write_file(media_settings,pass==0?"read_only_media=ask\n":"lang=en\nread_only_media=Ask\n");
         int before=mock.hits;
         struct libmnt_context c={.target=target,.source="/dev/sda1",.mflags=MS_NODEV|MS_NOSUID};
         assert(!hooked_mount(&c,media_tmpfs));
@@ -4319,6 +4403,91 @@ static void test_read_only_mount(void) {
     test_media_prompt_timeout_ms=12000;
     puts("#466: always/normal/ask (ro, normal, timeout), library write refused with EROFS: PASS");
 }
+// #466: Engine asks for the mount of a drive that is in at power-on before the deck's page is up, so nobody can be asked: the DJ's last answer for
+// that drive stands, and it stands when he does not touch the question. Only he changes it.
+static int media_ro_insert(const char *target) { // 1: read-only, 0: writable
+    struct libmnt_context c={.target=target,.source="/dev/sda1",.mflags=MS_NODEV|MS_NOSUID};
+    assert(!hooked_mount(&c,media_tmpfs)&&c.status==1&&c.mount_calls==1);
+    char file[PATH_MAX];join(file,target,"m.db");
+    int fd=open(file,O_CREAT|O_WRONLY,0600),ro=fd<0;
+    assert(ro==!!(c.mflags&MS_RDONLY)&&(!ro||errno==EROFS));
+    if(fd>=0)close(fd);
+    assert(!umount(target));
+    return ro;
+}
+static void test_read_only_answer_is_kept(void) {
+    char target[PATH_MAX],kept[PATH_MAX],a[PATH_MAX],b[PATH_MAX],other[PATH_MAX];
+    join(target,test_media,"KEPT");assert(!make_dirs(target));
+    join(test_media_ro_dir,test_runtime,"media-ro");
+    write_file(media_settings,"read_only_media=ask\n");
+    struct ro_prompt_mock mock={.choice="ro"};pthread_t tid;int port=start_ro_prompt_mock(&mock,&tid);
+    test_media_prompt_timeout_ms=120;
+    assert(!media_ro_file("/dev/sda1",kept));
+    test_gateway_port=0;assert(!media_ro_insert(target)&&access(kept,F_OK)); // never asked about: as before
+    test_gateway_port=port;assert(media_ro_insert(target)&&!access(kept,F_OK)&&!strstr(mock.last_req,"last="));
+    test_gateway_port=0;assert(media_ro_insert(target)); // in at power-on: nobody to ask
+    test_gateway_port=port;mock.choice=NULL;assert(media_ro_insert(target)); // he does not answer
+    assert(strstr(mock.last_req,"POST /v1/enginex/media/prompt?drive=KEPT&last=ro HTTP/1.1")); // the question says so
+    usleep(300000); // the mock is free again
+    mock.choice="normal";mock.reason="setting";assert(!media_ro_insert(target)&&!access(kept,F_OK)); // not his answer for this drive
+    write_file(media_settings,"read_only_media=normal\n");assert(!media_ro_insert(target)&&!access(kept,F_OK));
+    write_file(media_settings,"read_only_media=ask\n");
+    mock.reason=NULL;assert(!media_ro_insert(target)&&access(kept,F_OK)); // "Normal"
+    test_gateway_port=0;assert(!media_ro_insert(target));
+    test_gateway_port=port;mock.choice="ro";mock.reason="setting";assert(media_ro_insert(target)&&access(kept,F_OK));
+    // Cards come from the factory with one number: the size tells them apart. No room for the note: the answer is good for this insert.
+    join(a,test_runtime,"card-a");write_file(a,"64 GB");join(b,test_runtime,"card-b");write_file(b,"128 GB");
+    media_ro_keep(a,1);assert(media_ro_answered(a)&&!media_ro_answered(b));media_ro_keep(a,0);assert(!media_ro_answered(a));
+    join(other,test_runtime,"media-ro-file");write_file(other,"in the way");join(test_media_ro_dir,other,"x");
+    mock.reason=NULL;assert(media_ro_insert(target)&&!media_ro_answered("/dev/sda1"));
+    join(test_media_ro_dir,test_runtime,"media-ro");assert(media_ro_insert(target)&&!access(kept,F_OK));
+    // A card formatted without a number: what stands in for one changes with every song that is put on it at home, and the answer was gone.
+    strcpy(test_identity,"signature-0123456789abcdef");media_ro_keep(a,1);
+    strcpy(test_identity,"signature-fedcba9876543210");assert(media_ro_answered(a)&&!media_ro_answered(b));
+    media_ro_keep(a,0);assert(!media_ro_answered(a));test_identity[0]=0;
+    stop_ro_prompt_mock(&mock,tid);assert(media_ro_insert(target)); // the service is not there yet: refused
+    test_gateway_port=0;test_media_prompt_timeout_ms=12000;test_media_ro_dir[0]=0;assert(!unlink(kept));
+    assert(!unlink(a)&&!unlink(b)&&!unlink(other)&&!unlink(media_settings));
+    puts("#466: the DJ's last answer for a drive stands at power-on and when he does not answer: PASS");
+}
+static int media_broken(struct libmnt_context *c) { c->mount_calls++;errno=EIO;return -EIO; }
+static void disk_number_is(const char *text) { char p[PATH_MAX];join(p,test_sys_block,"sda/diskseq");write_file(p,text); }
+// #466: a large rekordbox library is made in the background, and rb-bridge then takes the drive out and puts it in again itself. That is not the DJ
+// putting a drive in: he was asked once more, in the middle of the set, and the drive was away until he answered.
+static void test_read_only_one_question_for_one_plug(void) {
+    char target[PATH_MAX],kept[PATH_MAX],p[PATH_MAX];
+    join(target,test_media,"ONCE");assert(!make_dirs(target));
+    join(test_media_ro_dir,test_runtime,"media-ro");write_file(media_settings,"read_only_media=ask\n");
+    struct ro_prompt_mock mock={.choice="ro"};pthread_t tid;int port=start_ro_prompt_mock(&mock,&tid);
+    test_media_prompt_timeout_ms=2000;test_gateway_port=port;
+    assert(!media_ro_file("/dev/sda1",kept));
+    disk_number_is("41\n");assert(media_ro_insert(target)&&mock.hits==1);
+    mock.choice="normal"; // what he would answer now, if he were asked
+    assert(media_ro_insert(target)&&mock.hits==1&&!access(kept,F_OK)); // put in again by ourselves
+    test_gateway_port=0;assert(media_ro_insert(target));test_gateway_port=port;
+    disk_number_is("42\n");assert(!media_ro_insert(target)&&mock.hits==2); // he pulled it and put it in again
+    mock.choice="ro";assert(!media_ro_insert(target)&&mock.hits==2&&access(kept,F_OK));
+    // A mount that fails is asked for again: his answer stands.
+    disk_number_is("43\n");
+    struct libmnt_context broken={.target=target,.source="/dev/sda1",.mflags=MS_NODEV|MS_NOSUID};
+    assert(hooked_mount(&broken,media_broken)&&mock.hits==3&&media_ro_insert(target)&&mock.hits==3);
+    // In at power-on with nobody to ask: as the last time, and no question comes up later for a drive that is in use.
+    disk_number_is("44\n");test_gateway_port=0;assert(media_ro_insert(target));
+    test_gateway_port=port;mock.choice="normal";assert(media_ro_insert(target)&&mock.hits==3);
+    // The setting goes before what he answered.
+    write_file(media_settings,"read_only_media=normal\n");assert(!media_ro_insert(target));
+    write_file(media_settings,"read_only_media=always\n");disk_number_is("45\n");assert(media_ro_insert(target)&&mock.hits==3);
+    // Another partition of the same disk is another drive; more disks than places: the oldest is asked about again, nothing worse.
+    write_file(media_settings,"read_only_media=ask\n");
+    assert(ask_media_ro(target,"/dev/sda2")==0&&mock.hits==4&&ask_media_ro(target,"/dev/sda1")==0&&mock.hits==5);
+    for(int i=3;i<30;i++){char source[32];snprintf(source,sizeof source,"/dev/sda%d",i);assert(!ask_media_ro(target,source)&&!ask_media_ro(target,source)&&mock.hits==3+i);}
+    // No number to go by: asked each time, as before.
+    join(p,test_sys_block,"sda/diskseq");assert(!unlink(p));
+    int before=mock.hits;assert(!media_ro_insert(target)&&!media_ro_insert(target)&&mock.hits==before+2);
+    stop_ro_prompt_mock(&mock,tid);
+    test_gateway_port=0;test_media_prompt_timeout_ms=12000;test_media_ro_dir[0]=0;unlink(kept);assert(!unlink(media_settings));
+    puts("#466: one question for one plug, whoever puts the drive in again: PASS");
+}
 static void test_removable_bdi_tuning(const char *root) {
     char p[PATH_MAX];
     join(test_sys_block,root,"sys-block");
@@ -4341,9 +4510,9 @@ static void test_removable_bdi_tuning(const char *root) {
 
     join(media_settings,root,"settings.conf");
     write_file(media_settings,"read_only_media=0\n");
-    assert(media_ro_policy("/dev/sda1")==MEDIA_RO_ASK&&!media_read_only("/dev/sda1"));
+    assert(media_ro_policy("/dev/sda1")==MEDIA_RO_NORMAL&&!media_read_only("/dev/sda1"));
     write_file(media_settings,"read_only_media=false\n");
-    assert(media_ro_policy("/dev/sda1")==MEDIA_RO_ASK);
+    assert(media_ro_policy("/dev/sda1")==MEDIA_RO_NORMAL);
     write_file(media_settings,"read_only_media=ask\n");
     assert(media_ro_policy("/dev/sda1")==MEDIA_RO_ASK);
     write_file(media_settings,"read_only_media=normal\n");
@@ -4362,8 +4531,8 @@ static void test_removable_bdi_tuning(const char *root) {
     assert(!force_media_ro(&c));
     assert(c.mflags==(MS_NODEV|MS_NOSUID|MS_RDONLY));
     assert(!unlink(media_settings));
-    // Absent settings.conf defaults to ask (never forces always-ro when no UI is reachable).
-    assert(media_ro_policy("/dev/sda1")==MEDIA_RO_ASK&&!media_read_only("/dev/sda1"));
+    // Absent settings.conf: as the official software (never forces always-ro).
+    assert(media_ro_policy("/dev/sda1")==MEDIA_RO_NORMAL&&!media_read_only("/dev/sda1"));
 
     tune_removable_bdi("/dev/sda1");
     tune_removable_bdi("/dev/sdb");
@@ -4384,6 +4553,163 @@ static void test_removable_bdi_tuning(const char *root) {
     join(p,test_sys_block,"mmcblk0/bdi/max_ratio");expect_file(p,"100\n");
     puts("edisksd-hook: removable USB/SD per-BDI writeback cap (strict_limit=1, max_ratio=15, eMMC untouched): PASS");
 }
+// Write-protected rekordbox drives on FAT32 and exFAT (an SD card with its lock on, a stick with a switch,
+// "Read-only media"): real file systems on read-only loop devices. The view of a read-only HFS+ drive is
+// theirs too: rb-bridge converts into /data, the deck's cues stay there, and the drive is not changed.
+static int test_fat_serial(const char *device,char out[80]) {
+    unsigned char b[512];int fd=open(device,O_RDONLY|O_CLOEXEC);if(fd<0)return -1;
+    ssize_t n=pread(fd,b,sizeof b,0);close(fd);if(n!=(ssize_t)sizeof b)return -1;
+    const unsigned char *id=memcmp(b+3,"EXFAT   ",8)?b+67:b+100;
+    snprintf(out,80,"uuid-%02x%02x%02x%02x",id[3],id[2],id[1],id[0]);return 0;
+}
+// As libmount mounts for edisksd: read-write first, read-only when the device refuses that.
+static int fat_mount(struct libmnt_context *c) {
+    c->mount_calls++;
+    const char *dev=c->disk?c->disk:c->source;
+    int rc=mount(dev,c->target,c->fstype,c->mflags,"");
+    if(rc&&(errno==EACCES||errno==EROFS)&&!(c->mflags&MS_RDONLY))rc=mount(dev,c->target,c->fstype,c->mflags|MS_RDONLY,"");
+    c->status=!rc;return rc?-errno:0;
+}
+static void fat_sh(char *out,size_t size,const char *fmt,...) {
+    char cmd[PATH_MAX*3];va_list ap;va_start(ap,fmt);assert(vsnprintf(cmd,sizeof cmd,fmt,ap)<(int)sizeof cmd);va_end(ap);
+    FILE *f=popen(cmd,"r");assert(f);size_t n=out?fread(out,1,size-1,f):0;
+    if(out){out[n]=0;out[strcspn(out,"\n")]=0;}
+    int rc=pclose(f);if(rc)fprintf(stderr,"failed: %s\n",cmd);
+    assert(!rc);
+}
+struct fat_drive{char img[PATH_MAX],dev[64],sum[80],target[PATH_MAX];const char *fs;struct libmnt_context c;};
+enum { FAT_EXPORT=1, FAT_SEEN=2, FAT_ENGINE=4 };
+static void fat_drive(struct fat_drive *d,const char *root,const char *fs,const char *name,int what,int locked,const char *twin) {
+    char mnt[PATH_MAX],p[PATH_MAX];memset(d,0,sizeof *d);d->fs=fs;
+    snprintf(d->img,sizeof d->img,"%s/%s-%s.img",root,name,fs);join(d->target,MEDIA_ROOT,name);assert(!make_dirs(d->target));
+    if(twin)fat_sh(NULL,0,"cp '%s' '%s'",twin,d->img);
+    else fat_sh(NULL,0,"truncate -s 40M '%s' && mkfs.%s '%s' >/dev/null",d->img,fs,d->img);
+    if(what) {
+        join(mnt,root,"fat-fill");assert(!make_dirs(mnt));fat_sh(NULL,0,"mount -o loop '%s' '%s'",d->img,mnt);
+        join(p,mnt,"Contents");assert(!make_dirs(p));join(p,mnt,"Contents/song.mp3");write_file(p,"audio");
+        if(what&FAT_EXPORT){usleep(20000);join(p,mnt,"PIONEER/rekordbox");assert(!make_dirs(p));join(p,mnt,"PIONEER/rekordbox/export.pdb");write_file(p,name);}
+        if(what&(FAT_SEEN|FAT_ENGINE)) {
+            join(p,mnt,"Engine Library/Database2");assert(!make_dirs(p));join(p,mnt,"Engine Library/Artwork");assert(!make_dirs(p));
+            join(p,mnt,"Engine Library/Artwork/cover.jpg");write_file(p,"cover");
+            join(p,mnt,"Engine Library/Music");assert(!make_dirs(p));join(p,mnt,"Engine Library/Music/own.mp3");write_file(p,"own");
+            join(p,mnt,"Engine Library/Database2/m.db");
+            char many[PATH_MAX];join(many,mnt,"Engine Library/Database2/OverviewData");assert(!make_dirs(many));
+            for(int i=0;what&FAT_SEEN&&i<200;i++){char f[PATH_MAX+16];snprintf(f,sizeof f,"%s/%d.rgb",many,i);write_file(f,"wave");}
+            if(what&FAT_SEEN){write_file(p,"rows of the unlocked insert");join(p,mnt,"Engine Library/Database2/.rb-bridge-snapshot");write_file(p,"RBS2");}
+            else write_bytes(p,ENGINE_EMPTY_DB_MAX+4096); // Engine DJ's own
+        }
+        fat_sh(NULL,0,"umount '%s'",mnt);
+    }
+    fat_sh(d->dev,sizeof d->dev,"losetup %s -f --show '%s'",locked?"-r":"",d->img);
+    fat_sh(d->sum,sizeof d->sum,"sha256sum < '%s'",d->img);
+    d->c=(struct libmnt_context){.target=d->target,.source=d->dev};snprintf(d->c.fstype,sizeof d->c.fstype,"%s",fs);
+}
+static void fat_insert(struct fat_drive *d){mnt_free_context(&d->c);d->c.status=0;d->c.lazy=0;d->c.mflags=MS_NODEV|MS_NOSUID;assert(!make_dirs(d->target));assert(!hooked_mount(&d->c,fat_mount)&&d->c.status==1);}
+static void fat_eject(struct fat_drive *d){assert(!unmount_dispatch(&d->c,real_unmount)&&!count_mounts(d->target));}
+static void fat_end(struct fat_drive *d) {
+    char sum[80];fat_sh(NULL,0,"sync; blockdev --flushbufs %s",d->dev);
+    fat_sh(sum,sizeof sum,"sha256sum < '%s'",d->img);assert(!strcmp(sum,d->sum)); // not one byte of the drive changed
+    fat_sh(NULL,0,"losetup -d %s",d->dev);unlink(d->img);
+}
+static int fat_view(const struct fat_drive *d){struct owned_view *v=load_view(d->target);free(v);return v!=NULL;}
+static void fat_expect(const struct fat_drive *d,const char *name,const char *text){char p[PATH_MAX];join(p,d->target,name);expect_file(p,text);}
+static int fat_refused(const struct fat_drive *d,const char *name){char p[PATH_MAX];join(p,d->target,name);int fd=open(p,O_WRONLY|O_CREAT|O_CLOEXEC,0600);if(fd<0)return errno==EROFS;close(fd);return 0;}
+static void fat_deck_cue(const struct fat_drive *d,const char *text){char p[PATH_MAX];join(p,d->target,"Engine Library/Database2/cues");write_file(p,text);}
+static void test_locked_fat_drives(const char *root) {
+    if(system("command -v mkfs.vfat mkfs.exfat losetup blockdev >/dev/null")){puts("SKIP locked FAT32/exFAT drives: mkfs.vfat, mkfs.exfat or losetup missing");return;}
+    assert(!mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL));
+    char data[PATH_MAX],blog[PATH_MAX],script[PATH_MAX*2+512],p[PATH_MAX],cache[PATH_MAX],pid[32];
+    join(data,root,"fat-data");join(p,data,"enginex");assert(!make_dirs(p));join(cache,p,"hfs-libraries");
+    snprintf(test_library,sizeof test_library,"%s",cache);test_legacy_library[0]=0;
+    join(blog,root,"fat-bridge.log");snprintf(pid,sizeof pid,"%d",(int)getpid());assert(!setenv("EDISKSD_TEST_PID",pid,1));
+    join(test_rb_bridge,root,"fat-bridge"); // like rb-bridge, it leaves a library alone that it cannot write
+    snprintf(script,sizeof script,"#!/bin/sh\nif grep -q \" $2 \" /proc/$EDISKSD_TEST_PID/mountinfo; then v=visible; else v=private; fi\n"
+             "echo \"$v $1\" >> '%s'\nd=\"$2/Engine Library/Database2\"\nmkdir -p \"$d\" 2>/dev/null && : 2>/dev/null > \"$d/.probe\" || exit 0\n"
+             "rm \"$d/.probe\"\n[ -s \"$d/m.db\" ] || cat \"$2/PIONEER/rekordbox/export.pdb\" > \"$d/m.db\"\necho RBS2 > \"$d/.rb-bridge-snapshot\"\n",blog);
+    write_file(test_rb_bridge,script);assert(!chmod(test_rb_bridge,0700));
+    int64_t saved_reserve=test_post_reserve;test_post_reserve=5000;test_hfs_target[0]=0;test_disk[0]=0;test_disk_ro=0;
+    char saved_sys[PATH_MAX],saved_settings[PATH_MAX];snprintf(saved_sys,sizeof saved_sys,"%s",test_sys_dev_block);
+    snprintf(saved_settings,sizeof saved_settings,"%s",media_settings);media_settings[0]=0;
+    snprintf(test_sys_dev_block,sizeof test_sys_dev_block,"/sys/dev/block"); // these are real devices: without it each looks pulled
+    unsigned views=count_views();
+    const char *types[]={"vfat","exfat"};
+    for(unsigned t=0;t<2;t++) {
+        const char *fs=types[t];struct fat_drive a,b;
+        // The lock on since before the first insert: rekordbox's tracks are there, converted before Engine sees the drive.
+        unlink(blog);fat_drive(&a,root,fs,"LOCKED",FAT_EXPORT,1,NULL);fat_insert(&a);
+        assert(fat_view(&a)&&count_views()==views+1);expect_file(blog,"private --mount-path\n");
+        fat_expect(&a,"Engine Library/Database2/m.db","LOCKED");fat_expect(&a,"Contents/song.mp3","audio");fat_expect(&a,"PIONEER/rekordbox/export.pdb","LOCKED");
+        assert(fat_refused(&a,"new")&&fat_refused(&a,"Contents/new")&&fat_refused(&a,"PIONEER/rekordbox/export.pdb"));
+        fat_deck_cue(&a,"set on the deck");
+        // Eject: refused with a track of the drive open and all still there, done with Engine's database open.
+        join(p,a.target,"Contents/song.mp3");int held=open(p,O_RDONLY|O_CLOEXEC);assert(held>=0);
+        assert(unmount_dispatch(&a.c,real_unmount)&&fat_view(&a));fat_expect(&a,"Engine Library/Database2/cues","set on the deck");close(held);
+        join(p,a.target,"Engine Library/Database2/m.db");held=open(p,O_RDWR|O_CLOEXEC);assert(held>=0);
+        fat_eject(&a);close(held);assert(count_views()==views);
+        // Again: the deck's cues are there. A pull with a track open leaves nothing behind.
+        fat_insert(&a);fat_expect(&a,"Engine Library/Database2/cues","set on the deck");
+        join(p,a.target,"Contents/song.mp3");held=open(p,O_RDONLY|O_CLOEXEC);assert(held>=0);
+        assert(!mnt_context_enable_lazy(&a.c,1));fat_eject(&a);close(held);assert(count_views()==views&&access(a.target,F_OK));
+        // Two at once, formatted alike: cards leave the factory with one serial. Each has its own library.
+        char blank[PATH_MAX];snprintf(blank,sizeof blank,"%s/blank-%s.img",root,fs);fat_sh(NULL,0,"truncate -s 40M '%s' && mkfs.%s '%s' >/dev/null",blank,fs,blank);
+        struct fat_drive x,y;fat_drive(&x,root,fs,"TWINX",FAT_EXPORT,1,blank);fat_drive(&y,root,fs,"TWINY",FAT_EXPORT,1,blank);unlink(blank);
+        char ix[80],iy[80];assert(!test_fat_serial(x.dev,ix)&&!test_fat_serial(y.dev,iy)&&!strcmp(ix,iy));
+        fat_insert(&x);fat_insert(&y);assert(fat_view(&x)&&fat_view(&y)&&count_views()==views+2);
+        fat_expect(&x,"Engine Library/Database2/m.db","TWINX");fat_expect(&y,"Engine Library/Database2/m.db","TWINY");
+        fat_deck_cue(&x,"x");join(p,y.target,"Engine Library/Database2/cues");assert(access(p,F_OK));
+        fat_eject(&x);assert(fat_view(&y));fat_eject(&y);fat_end(&x);fat_end(&y);
+        // In the deck unlocked before: its library is the start, and the rest of its Engine Library is shown from the drive.
+        unlink(blog);fat_drive(&b,root,fs,"SEEN",FAT_EXPORT|FAT_SEEN,1,NULL);
+        // Copied with one sync, not one per file: those alone took longer than the mount has.
+        char report[32]="";int up[2];assert(!pipe(up));test_fsyncs=0;fsync_report=up[1];fat_insert(&b);fsync_report=-1;close(up[1]);
+        assert(read(up[0],report,sizeof report-1)>0);close(up[0]);assert(atoi(report)>0&&atoi(report)<20);
+        assert(fat_view(&b));fat_expect(&b,"Engine Library/Database2/OverviewData/199.rgb","wave");expect_file(blog,"private --mount-path\n");
+        fat_expect(&b,"Engine Library/Database2/m.db","rows of the unlocked insert");fat_expect(&b,"Engine Library/Music/own.mp3","own");
+        fat_expect(&b,"Engine Library/Artwork/cover.jpg","cover");assert(fat_refused(&b,"Engine Library/Music/new")&&!fat_refused(&b,"Engine Library/Artwork/new.jpg"));
+        fat_deck_cue(&b,"seen");fat_eject(&b);fat_insert(&b);fat_expect(&b,"Engine Library/Database2/cues","seen");fat_eject(&b);
+        // A library that is not on /data in time: the drive is there with its own, read-only, and until reboot no insert waits for it again.
+        test_view_too_slow=1;fat_insert(&b);test_view_too_slow=0;assert(!fat_view(&b));fat_expect(&b,"Engine Library/Database2/m.db","rows of the unlocked insert");fat_eject(&b);
+        fat_insert(&b);assert(!fat_view(&b)&&fat_refused(&b,"Engine Library/Database2/m.db"));fat_eject(&b);
+        fat_sh(NULL,0,"rm '%s'/slow-*-view",test_runtime);fat_insert(&b);assert(fat_view(&b));fat_eject(&b);
+        // No room on /data: a drive with a library plays from it as it always did, one without shows no tracks, and both eject.
+        test_cache_reserve=UINT64_MAX/4;fat_sh(NULL,0,"rm -rf '%s'",cache);
+        fat_insert(&b);assert(!fat_view(&b)&&fat_refused(&b,"Engine Library/Database2/m.db"));fat_expect(&b,"Engine Library/Database2/m.db","rows of the unlocked insert");fat_eject(&b);
+        fat_insert(&a);assert(!fat_view(&a));join(p,a.target,"Engine Library");assert(access(p,F_OK));fat_eject(&a);test_cache_reserve=0;
+        fat_end(&a);fat_end(&b);
+        // Engine DJ's own drive, locked: as before, read-only from the drive, with an export beside its library too.
+        for(int export=0;export<2;export++) {
+            unlink(blog);fat_drive(&a,root,fs,"ENGINE",FAT_ENGINE|(export?FAT_EXPORT:0),1,NULL);fat_insert(&a);
+            assert(!fat_view(&a)&&fat_refused(&a,"Engine Library/Database2/m.db"));fat_eject(&a);fat_end(&a);
+        }
+        // Writable: as before. The library is the drive's own and nothing is kept on /data.
+        fat_sh(NULL,0,"rm -rf '%s'",cache);unlink(blog);fat_drive(&a,root,fs,"WRITABLE",FAT_EXPORT,0,NULL);fat_insert(&a);
+        assert(!fat_view(&a)&&!fat_refused(&a,"new"));expect_file(blog,"private --mount-path\n");fat_expect(&a,"Engine Library/Database2/m.db","WRITABLE");
+        assert(access(cache,F_OK));fat_eject(&a);fat_sh(NULL,0,"losetup -d %s",a.dev);unlink(a.img);
+        // The DJ's "Always read-only" on a drive that could be written: the same view, and the drive is not changed.
+        join(media_settings,root,"fat-settings.conf");write_file(media_settings,"read_only_media=always\n");
+        unlink(blog);fat_drive(&a,root,fs,"CHOSEN",FAT_EXPORT,0,NULL);a.c.disk=a.dev;a.c.source="/dev/sda1";snprintf(test_fat_device,sizeof test_fat_device,"%s",a.dev);
+        fat_insert(&a);assert(fat_view(&a)&&fat_refused(&a,"new"));expect_file(blog,"private --mount-path\n");fat_expect(&a,"Engine Library/Database2/m.db","CHOSEN");
+        fat_deck_cue(&a,"mine");fat_eject(&a);fat_insert(&a);fat_expect(&a,"Engine Library/Database2/cues","mine");fat_eject(&a);fat_end(&a);
+        unlink(blog);fat_drive(&a,root,fs,"CHOSENENG",FAT_ENGINE,0,NULL);a.c.disk=a.dev;a.c.source="/dev/sda1";snprintf(test_fat_device,sizeof test_fat_device,"%s",a.dev);
+        fat_insert(&a);assert(!fat_view(&a)&&fat_refused(&a,"Engine Library/Database2/m.db")&&access(blog,F_OK));fat_eject(&a);fat_end(&a);
+        test_fat_device[0]=0;unlink(media_settings);media_settings[0]=0;assert(count_views()==views);
+        printf("locked %s: first insert, again, two of one serial, seen before, full /data, Engine DJ's own, writable, the setting; drives unchanged: PASS\n",fs);
+    }
+    // A Mac's HFS+ drive under the setting: a rekordbox drive has its tracks too, an Engine DJ drive stays read-only.
+    join(media_settings,root,"fat-settings.conf");write_file(media_settings,"read_only_media=always\n");test_disk_ro=1;
+    for(int export=0;export<2;export++) {
+        char disk[PATH_MAX],target[PATH_MAX];join(disk,root,export?"set-hfs-rb":"set-hfs-engine");join(p,disk,"Engine Library/Database2");assert(!make_dirs(p));
+        join(p,disk,"Engine Library/Database2/m.db");write_file(p,"mac");if(export){join(p,disk,"PIONEER/rekordbox");assert(!make_dirs(p));join(p,disk,"PIONEER/rekordbox/export.pdb");write_file(p,"pdb");}
+        join(target,MEDIA_ROOT,export?"SETRB":"SETENG");assert(!make_dirs(target));
+        snprintf(test_disk,sizeof test_disk,"%s",disk);snprintf(test_hfs_target,sizeof test_hfs_target,"%s",target);unlink(blog);
+        struct libmnt_context c={.target=target,.source="/dev/sda1"};
+        assert(!mnt_context_mount(&c)&&c.status==1);assert(count_views()==views+(unsigned)export&&(access(blog,F_OK)==0)==(export==1));
+        assert(!unmount_dispatch(&c,real_unmount)&&count_views()==views);
+    }
+    unlink(media_settings);media_settings[0]=0;test_disk_ro=0;test_hfs_target[0]=0;test_disk[0]=0;test_rb_bridge[0]=0;test_post_reserve=saved_reserve;unsetenv("EDISKSD_TEST_PID");
+    snprintf(test_sys_dev_block,sizeof test_sys_dev_block,"%s",saved_sys);snprintf(media_settings,sizeof media_settings,"%s",saved_settings);
+    puts("a write-protected FAT32 or exFAT rekordbox drive has its tracks and cues, from a library on /data: PASS");
+}
 int main(int argc,char **argv) {
     if(argc>1&&!strcmp(argv[1],"--mock-lklfuse"))return run_mock_lklfuse(argc,argv);
     if(argc>1&&!strcmp(argv[1],"--mock-apfs"))return run_mock_apfs(argc,argv);
@@ -4393,10 +4719,11 @@ int main(int argc,char **argv) {
     join(test_legacy_library,root,"legacy-libraries");join(test_utab,root,"utab");assert(!make_dirs(test_utab));
     join(test_transient_dir,root,"transient");assert(!make_dirs(test_transient_dir));
     assert(!make_dirs(test_media));test_guardian_window_floor();test_paths_and_copy(root);test_premount_shallow_walk_large_assets(root);test_eject_stops_the_background_import(root);test_eject_stops_the_remount_helper(root);test_eject_runs_cue_writeback(root);test_eject_writeback_overrun(root);test_fat_flush_error_on_eject();test_eject_in_sync_runs_nothing(root);test_eject_pending_cues_through_the_gateway(root);test_only_an_eject_marks_the_stick(root);test_leftover_mount_folder(root);test_compat_symlink_root(root);test_time();test_slow_marker_follows_every_export_file(root);test_only_an_export_makes_a_rekordbox_stick(root);test_monitor_sees_plain_device_mount(root);test_monitor_hides_new_and_old_view_names(root);test_hfs_rw_unit(root);test_hfs_gen2_unit(root);test_review_r2_proofs(root);test_apfs_unit(root);test_issue_372_post_mount_no_root_scan(root);test_issue_373_bounded_reap_unit(root);test_removable_bdi_tuning(root);
-    if(argc>1&&!strcmp(argv[1],"--media-ro"))test_read_only_mount();
+    if(argc>1&&!strcmp(argv[1],"--media-ro")){test_read_only_mount();test_read_only_answer_is_kept();test_read_only_one_question_for_one_plug();}
     if(argc>1&&(!strcmp(argv[1],"--instant")||!strcmp(argv[1],"--mounts")))test_hfs_instant_check(root);
     if(argc>1&&(!strcmp(argv[1],"--pull-folder")||!strcmp(argv[1],"--mounts")))test_hotpull_removes_mount_folder(root);
     if(argc>1&&!strcmp(argv[1],"--mounts")){test_prepare_state_lifecycle(root);test_hfs_rw_policy(root);test_overlapped_eject_beats_engines_reopen(root);test_single_stick_eject_is_immediate(root);test_pending_cues_written_then_ejected(root);test_hfs_gen2_lkl_policy(root,argv[0]);test_apfs_policy(root,argv[0]);test_apfs_shadow_real(root);test_mounts(root);test_foreign_owned_root(root);test_hfs_mount_runs_bridge(root);test_first_insert_converted_before_visible(root);test_timeout_starts_import_and_pending_swap_overrides_slow_marker(root);test_readonly_hfs_pending_remount(root);test_stock_engine_stick_unaffected(root);test_library_is_walked_once(root);test_two_sticks_at_once(root);test_hfs_visible_mount_reuses_the_converted_library(root);test_private_mount_leaves_nothing_behind(root);test_hfs_view_copies_only_metadata(root);test_heal_before_visible(root);test_eject_while_another_stick_converts(root);test_eject_of_a_pulled_stick(root);test_removal_detaches_a_view_in_use(root);test_heal_marker_survives_another_port(root);test_hfs_view_with_a_long_entry_name(root);test_hfs_view_artwork_is_writable(root);test_seed_keeps_its_own_previous_generation(root);test_view_binds_stay_out_of_a_shared_data(root);test_guardian_from_the_data_bundle(root);test_slow_marker_survives_another_port(root);test_hfs_view_scale_and_47879b10_253(root);test_issue_372_visible_mount_no_root_rescan(root);test_issue_373_dstate_premount_and_carry_release_view_lock(root);}
+    if(argc>1&&(!strcmp(argv[1],"--locked-fat")||!strcmp(argv[1],"--mounts")))test_locked_fat_drives(root);
     // Mount tests have removed all namespace mounts before deleting fixtures.
     int tmp=open("/tmp",O_RDONLY|O_DIRECTORY);assert(tmp>=0);remove_tree(tmp,strrchr(root,'/')+1);close(tmp);
     puts("edisksd-hook: all requested tests passed");return 0;

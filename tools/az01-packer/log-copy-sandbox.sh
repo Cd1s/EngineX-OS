@@ -248,7 +248,7 @@ state=$B/data/enginex/state
 mkdir -p "$state"
 python3 -I "$REPO/tools/az01-packer/log-copy-monitor.py" "$R" "$state" "$T" &
 event "boot $boot"
-in_unit "$unit" "${env_base[@]}" systemd-cat -t stream-sync /tmp/enginex/enginex-suite stream-sync --listen 127.0.0.1:8080 \
+in_unit "$unit" "${env_base[@]}" systemd-cat -t stream-sync /tmp/enginex/enginex-suite stream-sync --listen :8080 \
     --https-listen "" --access-token "$TOKEN" --state-dir /data/enginex/state --downloads /data/enginex/Stream \
     --deemixd "" --disable-guard &
 ready=0

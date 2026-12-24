@@ -9,6 +9,8 @@ own FX-off press) at the same brightness, and sends that value at most once, as 
 
   python3 -I fx_led_trace.py trace.log --ch 15 --note 26 [--compare --ref press-off]
   python3 -I fx_led_trace.py trace.log --pads --ch 4 --note 15 --count 8      (pad velocities per window)
+  python3 -I fx_led_trace.py trace.log --line-meter      (line-meter-probe.qml: every channel's level meter is sent
+                                                          again after its switch went from LINE back to USB)
 """
 import argparse
 import re
@@ -56,7 +58,25 @@ def settle(window, vals, last_before, settle_ms):
     return str(vals[-1][1]) if vals else ("unchanged " + str(last_before))
 
 
+def line_meter(windows, cc=10):
+    """The channel meters (CC 10 on MIDI channel 1-4) in the windows usb-<n>: how often sent, and the last value."""
+    checked = bad = 0
+    for w in windows:
+        m = re.match(r"(line|usb)-(\d)$", w["label"])
+        if not m:
+            continue
+        sent = [(t - w["t"], d[2]) for t, d in w["out"] if len(d) == 3 and d[0] == 0xB0 | (int(m.group(2)) - 1) and d[1] == cc]
+        print("%-8s meter sent %d times%s" % (w["label"], len(sent), "".join(" %d@%dms" % (v, t) for t, v in sent[:8])))
+        if m.group(1) == "usb":
+            checked += 1
+            bad += len(sent) < 2 or sent[-1][0] < 1500 or sent[-1][1] != 0
+    print("LINE METER %s|channels=%d|not sent=%d|" % ("PASS" if checked and not bad else "FAIL", checked, bad))
+    return 0 if checked and not bad else 1
+
+
 def main():
+    if "--line-meter" in sys.argv[2:]:
+        return line_meter(parse(sys.argv[1]))
     ap = argparse.ArgumentParser()
     ap.add_argument("trace")
     ap.add_argument("--ch", type=int, required=True)

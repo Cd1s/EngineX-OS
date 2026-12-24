@@ -11,6 +11,8 @@ Before=engine.service
 
 [Service]
 Type=simple
+# The Web Console switch "Start-up film" (#475) stops this early player too.
+ExecCondition=/bin/sh -c '! grep -qsx boot_film=0 /data/enginex/ui/settings.conf'
 # Writes ONLY to /dev/fb0 (never opens /dev/dri) so Engine never hits a DRM-master freeze.
 # Exits automatically on /run/enginex/bootvid.stop (touched by libengine-ui-hook.so on Engine's
 # first eglSwapBuffers), on SIGTERM, on clip EOF, or after --max-sec 20.

@@ -35,10 +35,10 @@ func TestEngineTempClockStepKeepsCuedCopies(t *testing.T) {
 			}
 			write(filepath.Join(pid, "cmdline"), "/usr/Engine/Engine\x00")
 			write(filepath.Join(pid, "stat"), "123 (EMain) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 9 0 6000 0 0")
-			source := filepath.Join(t.TempDir(), "Cued.wav")
-			write(source, "audio")
+			// A drive's file by name, never one in TMPDIR: a runner with its scratch in /dev/shm
+			// would make it no source at all (isEngineSourceFD leaves out /dev/).
 			sourceFD := filepath.Join(pid, "fd", "4")
-			if err := os.Symlink(source, sourceFD); err != nil {
+			if err := os.Symlink("/media/STICK/Music/Cued.wav", sourceFD); err != nil {
 				t.Fatal(err)
 			}
 			cued := filepath.Join(dir, "abc_Cued.wav")

@@ -2,6 +2,7 @@ package analyzer
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"math"
 )
@@ -178,6 +179,58 @@ func (k *streamKeyState) finish() (Key, float64) {
 		k.ring = nil
 	}
 	return k.acc.result()
+}
+
+// MeasureFile decodes a whole file without analyzing it: length, format and loudness, so a file that is damaged, cut
+// off or another recording than expected is noticed. No tempo, grid, key or waveform.
+func MeasureFile(path string, ticker Ticker) (meta StreamMeta, res *Result, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			res, err = nil, fmt.Errorf("analyzer: malformed audio: %v", p)
+		}
+	}()
+	s, err := OpenStream(path, ticker)
+	if err != nil {
+		return StreamMeta{}, nil, err
+	}
+	open := true
+	defer func() {
+		if open {
+			_ = s.Close()
+		}
+	}()
+	meta = s.Meta()
+	if meta.SampleRate < 8000 || meta.SampleRate > 384000 {
+		return meta, nil, errors.New("analyzer: invalid sample rate (8000..384000)")
+	}
+	lm := NewLoudnessMeter(meta.SampleRate, true)
+	buf := make([]float32, loudnessChunk)
+	res = &Result{SampleRate: meta.SampleRate}
+	for {
+		if ticker != nil {
+			if err := ticker.Tick(); err != nil {
+				return meta, nil, err
+			}
+		}
+		n, rerr := s.ReadMono(buf)
+		lm.Write(buf[:n])
+		res.TotalSamples += int64(n)
+		if errors.Is(rerr, io.EOF) {
+			break
+		}
+		if rerr != nil {
+			return meta, nil, rerr
+		}
+	}
+	open = false
+	if err := s.Close(); err != nil { // a decoder that failed in the middle says so only here
+		return meta, nil, err
+	}
+	if res.Duration = float64(res.TotalSamples) / float64(meta.SampleRate); res.Duration < 4 {
+		return meta, nil, ErrTooShort
+	}
+	res.setLoudness(lm.Result())
+	return meta, res, nil
 }
 
 // AnalyzeStream computes RGB Waveform, 1024-bin Overview, Loudness, BandPeaks, and Key

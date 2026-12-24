@@ -47,10 +47,17 @@ static void report(const char *path, unsigned frames, unsigned ms,
 #pragma GCC poison mmap munmap poll select sleep usleep nanosleep clock_nanosleep clock_gettime
 #include "dsp_smooth.h"
 #include "master_limiter.h"
+#include "output_eq.h"
+#include "mic_fx.h"
+#include "stem_fx.h"
 #include "phono_output.h"
 #include "jog_nudge.h"
 #include "src_mode.h"
+#include "song_reader.h"
+#include "song_guard.h"
+#include "keylock_curve.h"
 #include "dvs_rt.h"
+#include "mixer_inputs.h"
 #include "pioneer_fx.h"
 #include "color_fx_route.h" /* cfx_type_style: once per channel-knob block in hook_cfx_process */
 
@@ -116,6 +123,113 @@ static void master_block(unsigned frames)
                (float)sc_src_float_to_s32(sc_src_hermitian_clipped(0.1f, 0.2f, 0.3f, 0.4f, 0.5f)) * 1e-9f;
 }
 
+static unsigned stems_stand_in(void *from, int64_t at, uint32_t n, float *const to[2 * SC_SFX_PARTS])
+{
+    (void)from;
+    for (unsigned c = 0; c < 2 * SC_SFX_PARTS; ++c)
+        for (uint32_t i = 0; to[c] && i < n; ++i) to[c][i] = dry[c & 1][((uint32_t)at + i) % MAX_FRAMES];
+    return 15;
+}
+
+/* #464: what a block costs with four decks without key lock, by the long filter, each with its Stems (eight channels) as well. */
+static int song_stand_in(void *from, int64_t at, uint32_t n, uint32_t channels, float *const to[])
+{
+    (void)from;
+    for (uint32_t c = 0; c < channels; ++c)
+        for (uint32_t i = 0; i < n; ++i) to[c][i] = dry[c & 1][((uint32_t)at + i) % MAX_FRAMES];
+    return 1;
+}
+static unsigned song_blocks(void)
+{
+    static struct sr_reader songs[4][2];
+    static _Alignas(16) unsigned char room[1 << 20];
+    struct sr_tables *t = (struct sr_tables *)room;
+    static const double speeds[] = {0.92, 1.06, 2.2, 7.5};
+    unsigned missed = 0;
+    assert(sr_tables_bytes(64) <= sizeof room);
+    sr_tables_make(t, 64);
+    resident(songs, sizeof songs);
+    for (unsigned i = 0; i < MAX_FRAMES; ++i) dry[0][i] = dry[1][i] = 0.1f * sinf((float)i * 0.065f);
+    for (unsigned s = 0; s < 4; ++s) {
+        const unsigned frames = s & 1 ? 512 : 225;
+        const uint64_t budget = (uint64_t)frames * 1000000000u / 96000u;
+        uint64_t best[BLOCKS], maximum = 0;
+        unsigned misses = 0;
+        for (unsigned block = 0; block < BLOCKS; ++block) best[block] = UINT64_MAX;
+        for (unsigned pass = 0; pass < PASSES; ++pass)
+            for (unsigned block = 0; block < BLOCKS; ++block) {
+                uint64_t start = now_ns();
+                for (unsigned d = 0; d < 4; ++d)
+                    for (unsigned i = 0; i < frames; ++i) {
+                        float two[2], eight[8];
+                        const double at = 10000 + d * 100000 + (block * (double)frames + i) * speeds[s];
+                        const int ok = sr_frame(&songs[d][0], t, at, 2, song_stand_in, NULL, two) & sr_frame(&songs[d][1], t, at, 8, song_stand_in, NULL, eight);
+                        observed = ok ? two[0] + eight[7] : 0.0f;
+                    }
+                uint64_t elapsed = now_ns() - start;
+                if (elapsed < best[block]) best[block] = elapsed;
+            }
+        for (unsigned block = 0; block < BLOCKS; ++block) {
+            if (best[block] > maximum) maximum = best[block];
+            misses += best[block] > budget;
+        }
+        report("songs-4-decks-stems", frames, (unsigned)(speeds[s] * 100), budget, maximum, misses);
+        missed += misses;
+    }
+    return missed;
+}
+
+/* #544: the end of the time stretcher of four decks with key lock in the same block. Each has 512 samples of its song at a time, so this comes once in
+ * two to five blocks, and not for all four at once; and as many again with a key that is shifted up. */
+static unsigned keylock_blocks(void)
+{
+    static struct sc_curve curves[4];
+    static struct sc_curve_room rooms[4];
+    static _Alignas(16) unsigned char room[1 << 20];
+    static float out[2][4096];
+    struct sr_tables *t = (struct sr_tables *)room;
+    static const float steps[] = {0.998086f, 1.059463f};
+    unsigned missed = 0;
+    sr_tables_make(t, 64);
+    resident(curves, sizeof curves);
+    resident(rooms, sizeof rooms);
+    resident(out, sizeof out);
+    for (unsigned s = 0; s < 2; ++s) {
+        const uint64_t budget = (uint64_t)225 * 1000000000u / 96000u;
+        uint64_t best[BLOCKS], maximum = 0;
+        unsigned misses = 0;
+        for (unsigned block = 0; block < BLOCKS; ++block) best[block] = UINT64_MAX;
+        for (unsigned pass = 0; pass < PASSES; ++pass) {
+            double at[4] = {0, 0, 0, 0};
+            for (unsigned d = 0; d < 4; ++d) {
+                curves[d].room = &rooms[d];
+                sc_curve_start(&curves[d]);
+            }
+            for (unsigned block = 0; block < BLOCKS; ++block) {
+                uint64_t start = now_ns();
+                for (unsigned d = 0; d < 4; ++d) {
+                    int theirs = 0;
+                    for (; (int)at[d] < 501; at[d] += (double)steps[s]) theirs++;
+                    at[d] -= 501;
+                    sc_curve_take_in(&curves[d], (const float *const[2]){dry[0], dry[1]}, 501);
+                    const int given = sc_curve_run(&curves[d], steps[s], 501, (float *const[2]){out[0], out[1]}, theirs, t, 0);
+                    observed = out[0][given / 2];
+                    assert(curves[d].known);
+                }
+                uint64_t elapsed = now_ns() - start;
+                if (elapsed < best[block]) best[block] = elapsed;
+            }
+        }
+        for (unsigned block = 0; block < BLOCKS; ++block) {
+            if (best[block] > maximum) maximum = best[block];
+            misses += best[block] > budget;
+        }
+        report("key-lock-4-decks", 225, (unsigned)(steps[s] * 100), budget, maximum, misses);
+        missed += misses;
+    }
+    return missed;
+}
+
 int main(void)
 {
     resident(limiter, sizeof limiter); resident(&selector, sizeof selector);
@@ -124,6 +238,7 @@ int main(void)
     resident(&phono_st, sizeof phono_st);
     resident(phono_in, sizeof phono_in);
     resident(phono_out, sizeof phono_out);
+    if (!sc_tap_memory(&tap)) return 1; /* the drain thread takes the ring before it switches the tap on */
     tap.on = 1;
     tap4.armed = 1;
     for (unsigned i = 0; i < MAX_FRAMES * 2u; i++) capture_samples[i] = (i & 1u) ? -100000000 : 100000000;
@@ -135,8 +250,9 @@ int main(void)
         unsigned frames = sizes[n];
         uint64_t budget = (uint64_t)frames * 1000000000u / 96000u;
         for (unsigned path = 0; path < 4; ++path) {
-            for (unsigned ms_case = 0; ms_case < (path == 2 ? 3u : 1u); ++ms_case) {
-                unsigned ms = ms_case == 0 ? 0 : (ms_case == 1 ? 10 : 4000);
+            for (unsigned ms_case = 0; ms_case < (path == 2 ? 5u : 1u); ++ms_case) {
+                unsigned beat = ms_case < 3 ? 0 : (ms_case == 3 ? 10 : 4000); /* #342: the deck's beats as a time, on a 44.1 kHz unit */
+                unsigned ms = beat ? beat : (ms_case == 0 ? 0 : (ms_case == 1 ? 10 : 4000));
                 uint64_t maximum = 0, best[BLOCKS];
                 unsigned misses = 0;
                 for (unsigned block = 0; block < BLOCKS; ++block) best[block] = UINT64_MAX;
@@ -161,7 +277,9 @@ int main(void)
                     }
                     int mode = (int)((block / 8) % 7); /* OFF, all selector modes (#195), transitions */
                     if (path == 2) {
-                        selector.time_ms = ms;
+                        selector.time_ms = beat ? 0 : ms;
+                        selector.beat_ms = (float)beat; selector.unit_rate = beat ? 44100.0f : 0.0f;
+                        selector.beat_fx = beat != 0;
                         sc_pfx_instance_prepare(&selector);
                         sc_ms_prepare(&selector.ms);
                     }
@@ -190,15 +308,71 @@ int main(void)
                     if (best[block] > maximum) maximum = best[block];
                     if (best[block] > budget) ++misses;
                 }
-                report(path == 0 ? "guards" : (path == 1 ? "master-4-pairs" : (path == 2 ? "selector-1-pair" : "phono-4ch-96k")),
+                report(path == 0 ? "guards" : (path == 1 ? "master-4-pairs" : (path == 2 ? (beat ? "selector-beats" : "selector-1-pair") : "phono-4ch-96k")),
                        frames, ms, budget, maximum, misses);
                 failures += misses;
             }
         }
     }
+    {
+        /* #511 Stems FX: four decks put their parts on tape, then every part of each goes out at once and rings into the later repeats (whose seam
+         * falls into the timed blocks). The stand-in for Engine's Stems is a plain copy. */
+        static struct sc_sfx_part parts[4][SC_SFX_PARTS];
+        static struct sc_sfx_tape tape[4];
+        static float rings[4][2 * SC_SFX_PARTS][SC_SFX_RING];
+        const unsigned frames = 512;
+        const uint64_t budget = (uint64_t)frames * 1000000000u / 96000u;
+        uint64_t best[BLOCKS], maximum = 0;
+        unsigned misses = 0;
+        resident(rings, sizeof rings);
+        for (unsigned i = 0; i < MAX_FRAMES; ++i) dry[0][i] = dry[1][i] = 0.1f * sinf((float)i * 0.065f);
+        for (unsigned block = 0; block < BLOCKS; ++block) best[block] = UINT64_MAX;
+        for (unsigned pass = 0; pass < PASSES; ++pass) {
+            for (unsigned d = 0; d < 4; ++d) {
+                for (unsigned c = 0; c < 2 * SC_SFX_PARTS; ++c) tape[d].side[c] = rings[d][c];
+                for (unsigned k = 0; k < SC_SFX_PARTS; ++k) sc_sfx_drop(&parts[d][k]);
+                sc_sfx_hear(&tape[d], parts[d], 1000000 * (int64_t)d - 52000, 52000, stems_stand_in, NULL);
+            }
+            for (unsigned block = 0; block < BLOCKS; ++block) {
+                for (unsigned d = 0; d < 4; ++d) for (unsigned i = 0; i < frames; ++i) samples[d][0][i] = samples[d][1][i] = 0.0f;
+                uint64_t start = now_ns();
+                for (unsigned d = 0; d < 4; ++d) {
+                    sc_sfx_hear(&tape[d], parts[d], 1000000 * (int64_t)d + block * frames, frames, stems_stand_in, NULL);
+                    for (unsigned k = 0; k < SC_SFX_PARTS; ++k) {
+                        if (block == 8) sc_sfx_start(&parts[d][k], sc_sfx_beat(120.0 + d * 4 + k, 48000.0), 1.0f, tape[d].total - frames);
+                        sc_sfx_add(&parts[d][k], &tape[d], k, tape[d].total - frames, samples[d][0], samples[d][1], frames);
+                    }
+                }
+                uint64_t elapsed = now_ns() - start;
+                if (elapsed < best[block]) best[block] = elapsed;
+                for (unsigned i = 0; i < frames; ++i) assert(sc_dsp_finite_f32(samples[3][1][i]));
+                observed = samples[3][0][frames - 1];
+            }
+            assert(parts[0][3].beat && parts[0][3].next > 2 * (int64_t)parts[0][3].beat); /* still ringing, past the first repeat */
+        }
+        for (unsigned block = 0; block < BLOCKS; ++block) {
+            if (best[block] > maximum) maximum = best[block];
+            misses += best[block] > budget;
+        }
+        report("stem-fx-4-decks", frames, 0, budget, maximum, misses);
+        failures += misses;
+    }
+    failures += song_blocks();
+    failures += keylock_blocks();
     dvs_budget_ring.active_mask = 1u;
     dvs_budget_ring.packed_aux_mic = 0;
     {
+        static struct dvs_rt_slot dvs_budget_slots[DVS_RT_SLOTS]; /* the hook takes them when DVS is switched on */
+        dvs_budget_ring.slots = dvs_budget_slots;
+        /* Every pair carries a turning record (1 kHz at 48 kHz): the motion tracker does its full work on each sample. */
+        static uint32_t tone[48][2];
+        static double speeds[4][512];
+        for (int i = 0; i < 48; i++) {
+            tone[i][0] = (uint32_t)(int32_t)(2.5e8 * sin(6.283185307179586 * i / 48.0)) & 0xffffff00u;
+            tone[i][1] = (uint32_t)(int32_t)(2.5e8 * cos(6.283185307179586 * i / 48.0)) & 0xffffff00u;
+        }
+        unsigned at = 0u;
+        for (unsigned d = 0u; d < 4u; d++) dvs_budget_ring.carrier[d] = 1000;
         const uint32_t masks[] = {UINT32_C(0x1), UINT32_C(0x3), UINT32_C(0xf)};
         for (unsigned mi = 0u; mi < sizeof masks / sizeof *masks; mi++) {
             uint64_t best_dvs = UINT64_MAX;
@@ -209,20 +383,30 @@ int main(void)
                 uint64_t peak = 0;
                 for (int b = 0; b < BLOCKS; b++) {
                     dvs_budget_ring.tail = dvs_budget_ring.head;
-                    for (unsigned i = 0; i < 512 * 8; i++) dvs_budget_buf[i] = 0x12340000u;
+                    for (unsigned i = 0; i < 512 * 8; i++) dvs_budget_buf[i] = tone[(at + i / 8u) % 48u][i & 1u];
                     uint64_t t0 = now_ns();
                     int muted = dvs_rt_capture_tap_and_mute(&dvs_budget_ring, dvs_budget_buf, 512,
                                                             DVS_ALSA_FMT_S32_LE, 8, 32, 48000);
+                    int late = b & 1; /* every other block all decks catch up from as far back as they ever do */
+                    for (unsigned d = 0u; d < 4u; d++) { /* and what the decks' scratch code takes from it */
+                        struct dvs_motion_queue *q = &dvs_budget_ring.queue[d];
+                        if ((masks[mi] & (UINT32_C(1) << d)) == 0u) continue;
+                        q->r = q->w - (late ? DVS_MOTION_LATE : 512u);
+                        q->late = late;
+                        (void)dvs_motion_take(q, speeds[d], 512, 0.2f, 48000, 48000);
+                    }
                     uint64_t dt = now_ns() - t0;
                     assert(muted == 1);
+                    if (b > 24) assert(fabs(speeds[0][511] / (0.2 / 48.0 * (late ? DVS_MOTION_CATCH_UP : 1.0)) - 1.0) < 0.01);
                     for (unsigned f = 0u; f < 512u; f++) {
                         for (unsigned p = 0u; p < 4u; p++) {
                             uint32_t v0 = dvs_budget_buf[f * 8u + p * 2u];
                             uint32_t v1 = dvs_budget_buf[f * 8u + p * 2u + 1u];
                             if (masks[mi] & (UINT32_C(1) << p)) assert(v0 == 0u && v1 == 0u);
-                            else assert(v0 == 0x12340000u && v1 == 0x12340000u);
+                            else assert(v0 == tone[(at + f) % 48u][0] && v1 == tone[(at + f) % 48u][1]);
                         }
                     }
+                    at += 512u;
                     if (dt > peak) peak = dt;
                 }
                 if (peak < best_dvs) best_dvs = peak;
@@ -232,6 +416,47 @@ int main(void)
                    512, 5, budget, best_dvs, misses);
             failures += misses;
         }
+    }
+    { /* PRIME 4 / PRIME 4+ with CH3 and CH4 for DVS: what the tap above gets on top, Engine's block limited and sorted, a captured one sorted back */
+        static struct mixer_inputs m;
+        static int32_t made[512 * MI_CH], sent[512 * MI_CH], heard[512 * MI_CH];
+        uint64_t best = UINT64_MAX;
+        const uint64_t budget = 5333333ULL; /* 512 frames @ 96 kHz */
+        for (int i = 0; i < 512 * MI_CH; i++) made[i] = (int32_t)(0.5 * sin((double)i * 0.031) * 2147483647.0); /* loud: the limiters work all the time */
+        m.armed = m.want = m.now = m.sound = 1;
+        for (int pass = 0; pass < PASSES; pass++) {
+            uint64_t peak = 0;
+            for (int b = 0; b < BLOCKS; b++) {
+                memcpy(heard, made, sizeof heard);
+                uint64_t t0 = now_ns();
+                assert(mi_hear(&m, heard, 512));
+                mi_place(heard, 512);
+                mi_sort(heard, 512);
+                mi_play(&m, made, sent, 512, 48000);
+                uint64_t dt = now_ns() - t0;
+                assert(!heard[2] && !sent[4]);
+                if (dt > peak) peak = dt;
+            }
+            if (peak < best) best = peak;
+        }
+        report("mixer-inputs-8ch", 512, 5, budget, best, best > budget);
+        failures += best > budget;
+        best = UINT64_MAX;
+        for (int pass = 0; pass < PASSES; pass++) { /* and Engine's way again, coming up slowly on all eight channels */
+            uint64_t peak = 0;
+            m.want = m.now = 0;
+            for (int b = 0; b < BLOCKS; b++) {
+                m.rise = MI_LOW; m.rising = 1;
+                uint64_t t0 = now_ns();
+                mi_play(&m, made, sent, 512, 48000);
+                uint64_t dt = now_ns() - t0;
+                assert(m.rising && m.rise > MI_LOW);
+                if (dt > peak) peak = dt;
+            }
+            if (peak < best) best = peak;
+        }
+        report("mixer-inputs-rise", 512, 5, budget, best, best > budget);
+        failures += best > budget;
     }
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }

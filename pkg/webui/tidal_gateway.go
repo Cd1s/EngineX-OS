@@ -7,6 +7,7 @@ package webui
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha1"
 	"crypto/sha256"
@@ -48,8 +49,15 @@ const hintPlaylist = "00000000-0000-5000-8000-000000005000"
 const listNoticeProvider = "enginex-list-status"
 
 func (g *tidalGateway) incompleteMessage(provider string, err error) (string, string) {
+	return g.failedMessage(provider, err, false)
+}
+
+func (g *tidalGateway) failedMessage(provider string, err error, search bool) (string, string) {
 	title, hint := "List incomplete", "Wait a few seconds, then go back and reopen to retry."
 	action, login := "go back and reopen to retry", "sign in again"
+	if search {
+		title, hint, action = "Search failed", "The service did not answer. Wait a few seconds, then search again.", "search again"
+	}
 	g.s.uiMu.Lock()
 	lang := g.s.loadUI().Language
 	g.s.uiMu.Unlock()
@@ -57,26 +65,27 @@ func (g *tidalGateway) incompleteMessage(provider string, err error) (string, st
 	case "zh-Hans":
 		title, hint = "列表未完成", "请稍等几秒，然后返回并重新打开列表。"
 		action, login = "返回后重新打开重试", "请重新登录"
+		if search {
+			title, hint, action = "搜索失败", "服务没有响应。请稍等几秒，然后重新搜索。", "请重新搜索"
+		}
 	case "zh-Hant":
 		title, hint = "清單未完成", "請稍等幾秒，然後返回並重新開啟清單。"
 		action, login = "返回後重新開啟重試", "請重新登入"
+		if search {
+			title, hint, action = "搜尋失敗", "服務沒有回應。請稍等幾秒，然後重新搜尋。", "請重新搜尋"
+		}
+	case "es":
+		title, hint = "Lista incompleta", "Espera unos segundos, vuelve atrás y abre la lista de nuevo."
+		action, login = "vuelve atrás y ábrela de nuevo", "inicia sesión de nuevo"
+		if search {
+			title, hint, action = "La búsqueda falló", "El servicio no respondió. Espera unos segundos y busca de nuevo.", "busca de nuevo"
+		}
 	}
 	var status providers.StatusError
 	if errors.As(err, &status) && (status == 401 || status == 403) {
 		title += fmt.Sprintf(" (%d)", status)
 		action = login
-		hint = sourceFailedTitle(provider, err) + ": http://" + lanHost() + ":8080"
-		if lang == "zh-Hant" {
-			label := providerLabels[provider]
-			if provider == "netease" {
-				label = "網易雲音樂"
-			}
-			reason := "請重新登入"
-			if status == 403 {
-				reason = "帳號未獲授權"
-			}
-			hint = fmt.Sprintf("%s: %s (%d): http://%s:8080", label, reason, status, lanHost())
-		}
+		hint = sourceFailedTitle(lang, provider, err) + ": http://" + lanHost() + ":8080"
 	}
 	return title + " — " + action, hint
 }
@@ -88,44 +97,61 @@ func (g *tidalGateway) incompleteTrack(provider, key string, err error) any {
 	return g.trackItems("", false, []providers.Track{{Provider: listNoticeProvider, ID: key, Title: title, Artist: hint}})[0]
 }
 
+// failedSearch is the row a search shows when the service did not answer: an empty
+// result would say that the song does not exist.
+func (g *tidalGateway) failedSearch(provider string, err error) any {
+	title, hint := g.failedMessage(provider, err, true)
+	return g.trackItems("", false, []providers.Track{{Provider: listNoticeProvider, ID: "search", Title: title, Artist: hint}})[0]
+}
+
 // The deck shows NetEase, Spotify and Deezer as separate sources. They share
 // Engine's single TIDAL client, so the source the user last opened (the UI
 // "scope") decides what this gateway answers. Loaded tracks keep working after
 // a switch because track IDs are global.
 // The deck shows these hints; they name its LAN address, which phones can reach (#218).
-func hintTitle(scope string) string { return "请登录：" + lanHost() + ":8080" }
+func hintTitle(lang string) string {
+	return inLanguage(lang, "Sign in at ", "请登录：", "請登入：", "Inicia sesión en ") + lanHost() + ":8080"
+}
+
+func hintText(lang string) string {
+	return fmt.Sprintf(inLanguage(lang, "Open http://%s:8080 on your phone and sign in: the playlists appear here", "手机打开 http://%s:8080 登录后，歌单会出现在这里",
+		"用手機開啟 http://%s:8080 登入後，歌單會出現在這裡", "Abre http://%s:8080 en el teléfono e inicia sesión: las listas aparecerán aquí"), lanHost())
+}
 
 // sourceFailedTitle stands in for a logged-in source whose playlists failed,
 // so the menu says why instead of being empty. #70: Spotify answers 403 for an
-// account the app is not allowed to serve. Data, not UI text, so in both
-// languages.
-func sourceFailedTitle(provider string, err error) string {
+// account the app is not allowed to serve. In the deck's language, lang.
+func sourceFailedTitle(lang, provider string, err error) string {
 	label := providerLabels[provider]
 	if label == "" {
 		label = provider
 	}
+	if provider == "netease" && lang == "zh-Hant" {
+		label = "網易雲音樂"
+	}
+	say := func(en, hans, hant, es string) string { return label + ": " + inLanguage(lang, en, hans, hant, es) }
 	if errors.Is(err, providers.ErrNotWebDAV) {
-		return label + ": not a WebDAV address (try /dav/) / 不是 WebDAV 地址（试试 /dav/）"
+		return say("not a WebDAV address (try /dav/)", "不是 WebDAV 地址（试试 /dav/）", "不是 WebDAV 位址（試試 /dav/）", "no es una dirección WebDAV (prueba /dav/)")
 	}
 	var st providers.StatusError
 	if !errors.As(err, &st) {
-		return label + ": failed to load / 加载失败"
+		return say("failed to load", "加载失败", "載入失敗", "no se pudo cargar")
 	}
 	switch st {
 	case 401:
-		return label + ": log in again (401) / 请重新登录"
+		return say("log in again (401)", "请重新登录 (401)", "請重新登入 (401)", "inicia sesión de nuevo (401)")
 	case 403:
-		return label + ": account not allowed (403) / 账号未获授权"
+		return say("account not allowed (403)", "账号未获授权 (403)", "帳號未獲授權 (403)", "cuenta no autorizada (403)")
 	case 429:
 		// A limit the provider already waited on and that still holds (#227).
 		var limited *providers.RateLimited
 		if errors.As(err, &limited) && limited.RetryAfter > time.Minute {
 			m := int(math.Ceil(limited.RetryAfter.Minutes()))
-			return fmt.Sprintf("%s: busy, try again in %d min / 繁忙，请 %d 分钟后再试", label, m, m)
+			return fmt.Sprintf(say("busy, try again in %d min", "繁忙，请 %d 分钟后再试", "繁忙，請 %d 分鐘後再試", "ocupado, inténtalo en %d min"), m)
 		}
-		return label + ": busy, try again in a minute / 繁忙，请一分钟后再试"
+		return say("busy, try again in a minute", "繁忙，请一分钟后再试", "繁忙，請一分鐘後再試", "ocupado, inténtalo en un minuto")
 	}
-	return fmt.Sprintf("%s: failed to load (HTTP %d) / 加载失败", label, int(st))
+	return fmt.Sprintf(say("failed to load (HTTP %d)", "加载失败 (HTTP %d)", "載入失敗 (HTTP %d)", "no se pudo cargar (HTTP %d)"), int(st))
 }
 
 var (
@@ -169,9 +195,14 @@ type tidalGateway struct {
 	authCache        tidalAuth
 	authInfo         os.FileInfo
 	uncertainGrant   string
+	asked            map[string]grantAsked                // by grant digest, under authMu: when it was last sent in this run
 	persistUncertain func(path, digest string) error      // nil except in tests injecting marker write failures
 	persistAuth      func(path string, data []byte) error // optional writer for the login and spent history
 	refreshMu        sync.Mutex                           // serializes rotating-token grants, including Engine requests
+	takeover         tidalTakeover                        // the grant of a newer login Engine is renewing now, under refreshMu
+	loginSeen        []string                             // seenPath in memory, under authMu
+	loginSeenLoaded  bool
+	refusedLogin     string // the access token of the last login without a refresh grant that TIDAL refused, under authMu
 	browse           *browseCache
 	searches         *searchCache
 	s                *Server
@@ -180,13 +211,19 @@ type tidalGateway struct {
 	mu               sync.Mutex
 	ids              map[string]int64
 	tracks           map[int64]trackRef
+	tidalRows        map[int64]int64 // numbers in tracks that TIDAL listed last (tidal_slot.go), under mu with the two below
+	slotLoads        map[int64]bool  // whose track a load got: true for TIDAL's
+	slotLoadSeen     map[int64]int64
+	listedNow        map[int64]struct{} // numbers below idFirst the gateway listed in this run
+	loadRows         loadRows           // which row a load is of (old_numbers.go)
 	lists            map[string]playlistRef
 	albums           map[int64]albumRef
 	albumIDs         map[string]int64
 	next             int64
 	// ceiling is the highest track ID both copies of the ceiling reserve, under mu: no
 	// ID above it is handed out before they say so (gateway_ids.go, #335).
-	ceiling int64
+	ceiling   int64
+	idReserve int64 // how many IDs the last reservation covered
 	// idsUnknown: the IDs still in use cannot be read yet; no new ID is handed out until
 	// they can (retryBound, #335).
 	idsUnknown bool
@@ -213,6 +250,7 @@ type tidalGateway struct {
 	artGen        atomic.Int64
 	artMu         sync.Mutex
 	artCache      map[string][]byte
+	artUnderWay   map[string]*artFetch // covers on their way to a row, by address (artSoon)
 	artAge        []string
 	artCacheBytes int
 	warming       atomic.Bool // a prewarmArt run is going
@@ -225,12 +263,15 @@ type tidalGateway struct {
 	listSeen  map[string]int64
 	albumSeen map[int64]int64
 
-	saveTimer   *time.Timer // guarded by mu
-	savesClosed bool        // guarded by mu
-	saveMu      sync.Mutex  // keeps saves in order
+	saveTimer   *time.Timer    // guarded by mu
+	savesClosed bool           // guarded by mu
+	saveMu      sync.Mutex     // keeps saves in order
+	journal     gatewayJournal // the changes since the last whole write (gateway_journal.go)
 
 	proxyTransport     *http.Transport
 	proxyHeaderTimeout time.Duration
+
+	tidalPlay url.Values // guarded by mu: the query of Engine's last TIDAL stream request (notePlay)
 }
 
 // savedRef is a trackRef on disk. Engine keeps a listing's IDs while stream-sync
@@ -266,6 +307,8 @@ type savedTracks struct {
 	Root string `json:"nasRoot,omitempty"`
 	// WebDAVGridFix records that pre-grid-fix WebDAV gateway IDs were retired.
 	WebDAVGridFix int `json:"webdavGridFix,omitempty"`
+	// Journal names the journal that belongs to this file (gateway_journal.go).
+	Journal int64 `json:"journal,omitempty"`
 }
 
 const trackSaveDelay = 3 * time.Second
@@ -305,11 +348,23 @@ func (g *tidalGateway) loadTracks(root string, known bool) {
 	if err == nil {
 		err = json.Unmarshal(b, &v)
 	}
+	journal := readGatewayJournal(gatewayJournalPath(path))
+	belongs := err == nil && v.Journal != 0 && journal.gen == v.Journal
+	if belongs {
+		mergeGatewayJournal(&v, journal.lines)
+	}
 	tableMax := int64(0)
+	for _, l := range journal.lines { // its numbers bound the counter also when it is not laid over the file
+		if l.Track != nil && !anotherPlayers(l.Track.Track) {
+			tableMax = countID(tableMax, l.Track.ID)
+		}
+	}
 	if err == nil {
-		tableMax = countID(0, v.Next)
+		tableMax = countID(tableMax, v.Next)
 		for _, r := range v.Tracks {
-			tableMax = countID(tableMax, r.ID)
+			if !anotherPlayers(r.Track) {
+				tableMax = countID(tableMax, r.ID)
+			}
 		}
 		if v.Next < 0 || v.Next > maxTrackID || slices.ContainsFunc(v.Tracks, func(r savedRef) bool { return r.ID <= 0 || r.ID > maxTrackID }) {
 			log.Printf("stream-sync: the gateway file holds a track ID or counter out of range: ignored") // it bounds nothing (#335)
@@ -325,6 +380,15 @@ func (g *tidalGateway) loadTracks(root string, known bool) {
 		return
 	}
 	g.webdavGridFix = v.WebDAVGridFix
+	// What the file on disk says, before anything below changes it: the journal goes on only while it still holds.
+	g.journal.gen, g.journal.root, g.journal.gridFix, g.journal.fileSize = v.Journal, v.Root, v.WebDAVGridFix, int64(len(b))
+	switch {
+	case belongs && journal.size > 0:
+		g.journal.size = journal.size
+		g.journal.idle = time.AfterFunc(gatewayJournalIdle, g.tidyJournal)
+	case journal.gen == v.Journal: // torn: written whole before anything is appended
+		g.journal.gen = 0
+	}
 	// NAS rows of another root, or of a file from before the root was recorded, are
 	// not used (#335; maintainer, 2026-11-27: browse the NAS again once).
 	stale := v.Root == "" || v.Root != root
@@ -357,7 +421,10 @@ func (g *tidalGateway) loadTracks(root string, known bool) {
 			retiredWebDAV = true
 			continue
 		}
-		g.tracks[r.ID], g.ids[refKey(ref)] = ref, r.ID
+		g.tracks[r.ID] = ref
+		if r.ID >= idFirst || g.ids[refKey(ref)] < idFirst { // a song that has a new number keeps it (newNumber)
+			g.ids[refKey(ref)] = r.ID
+		}
 		g.seq++
 		g.trackSeen[r.ID] = g.seq
 	}
@@ -416,7 +483,14 @@ func (g *tidalGateway) scrubTracks(path string, raw []byte, secrets []string) {
 // scheduleSave must be called with g.mu held.
 func (g *tidalGateway) scheduleSave() {
 	if g.saveTimer == nil && !g.savesClosed && g.tracksPath() != "" {
-		g.saveTimer = time.AfterFunc(trackSaveDelay, g.saveTracks)
+		g.saveTimer = time.AfterFunc(trackSaveDelay, g.saveChanged)
+	}
+}
+
+// changed is scheduleSave when a row changed, or when the file cannot take a journal yet. Caller holds g.mu.
+func (g *tidalGateway) changed(row bool) {
+	if row || !g.inStep() {
+		g.scheduleSave()
 	}
 }
 
@@ -451,24 +525,34 @@ func (g *tidalGateway) flushTracks(final bool) error {
 		g.saveTimer.Stop()
 		g.saveTimer = nil
 	}
-	v := savedTracks{Next: g.next, Root: g.nasRoot, WebDAVGridFix: g.webdavGridFix, Tracks: make([]savedRef, 0, len(g.tracks))}
-	for id, ref := range g.tracks {
-		v.Tracks = append(v.Tracks, savedRef{id, stripTrackAuth(ref.track), ref.session, ref.guest, ref.file, ref.drive})
+	j := &g.journal
+	if j.idle != nil {
+		j.idle.Stop()
+		j.idle = nil
 	}
-	sort.Slice(v.Tracks, func(a, b int) bool { return g.trackSeen[v.Tracks[a].ID] < g.trackSeen[v.Tracks[b].ID] })
-	for id, ref := range g.lists {
-		v.Lists = append(v.Lists, savedList{id, ref.session, ref.provider, ref.list, ref.guest})
-	}
-	sort.Slice(v.Lists, func(a, b int) bool { return g.listSeen[v.Lists[a].ID] < g.listSeen[v.Lists[b].ID] })
-	for id, ref := range g.albums {
-		v.Albums = append(v.Albums, savedAlbum{id, ref.session, ref.provider, ref.listID, ref.guest})
-	}
-	sort.Slice(v.Albums, func(a, b int) bool { return g.albumSeen[v.Albums[a].ID] < g.albumSeen[v.Albums[b].ID] })
+	snapshot := g.snapshotLocked()
+	// The snapshot holds every change up to here. Until it is on disk there is no file for a journal to belong to.
+	clear(j.tracks)
+	clear(j.lists)
+	clear(j.albums)
+	j.gen, j.compact = 0, false
 	g.mu.Unlock()
 	if _, err := os.Stat(filepath.Dir(path)); err != nil {
 		return nil // the state dir is gone (a test that ended)
 	}
-	return saveState(path, v)
+	slices.SortFunc(snapshot.tracks, func(a, b seenRow) int { return cmp.Compare(a.seen, b.seen) })
+	size, err := writeTable(path, snapshot)
+	if err != nil {
+		return err
+	}
+	// The file names another journal than the one there is, so a cut before this removal changes nothing.
+	if err := os.Remove(gatewayJournalPath(path)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		log.Printf("stream-sync: the old gateway journal stays (%T)", err)
+	}
+	g.mu.Lock()
+	j.gen, j.root, j.gridFix, j.size, j.fileSize = snapshot.gen, snapshot.root, snapshot.gridFix, 0, size
+	g.mu.Unlock()
+	return nil
 }
 
 // resetNAS forgets the NAS rows (standalone NAS and OmniSource's [NAS] lists)
@@ -617,9 +701,12 @@ func newTidalGateway(s *Server) *tidalGateway {
 	s.registerAppleMusicHelper(g.mux, "/v1/enginex/applemusic")
 	g.mux.HandleFunc("GET /v1/enginex/ui", s.uiStatus)
 	g.mux.HandleFunc("POST /v1/enginex/ui-busy", s.handleUIBusy)
+	g.mux.HandleFunc("POST /v1/enginex/load-row", g.handleLoadRow)
+	g.mux.HandleFunc("POST /v1/enginex/mic-fx/tempo", s.micFXTempo)
 	g.mux.HandleFunc("GET /v1/enginex/audio-xruns", s.audioXruns)
 	g.mux.HandleFunc("POST /v1/enginex/library/analyze", s.handleLibraryAnalyze)
 	g.mux.HandleFunc("GET /v1/enginex/library/analyze/{id}", s.handleLibraryAnalyzeStatus)
+	g.mux.HandleFunc("GET /v1/enginex/library/analyze", s.handleLibraryAnalyzeCount)
 	g.mux.HandleFunc("POST /v1/enginex/analyzer/deck-state", s.serveAnalyzerDeckState)
 	g.mux.HandleFunc("GET /v1/enginex/settings-copy", s.settingsCopyStatus)
 	g.mux.HandleFunc("POST /v1/enginex/settings-copy", s.settingsCopyControl)
@@ -665,17 +752,23 @@ func newTidalGateway(s *Server) *tidalGateway {
 	g.mux.HandleFunc("DELETE /v1/enginex/mounts/{id}", s.handleMounts)
 	g.mux.HandleFunc("POST /v1/enginex/sampler/loop-to-pad", s.handleSamplerLoopToPad)
 	g.mux.HandleFunc("POST /v1/enginex/rekordbox/writeback", s.handleRekordboxWriteback)
+	g.mux.HandleFunc("GET /v1/enginex/traktor", s.handleTraktorSettings)
+	g.mux.HandleFunc("POST /v1/enginex/traktor", s.handleTraktorSettings)
+	g.mux.HandleFunc("POST /v1/enginex/traktor/import", s.handleTraktorImport)
 	g.mux.HandleFunc("POST /v1/enginex/media/prompt", s.handleMediaPrompt)
 	g.mux.HandleFunc("GET /v1/enginex/media/prompt/wait", s.handleMediaPromptWait)
 	g.mux.HandleFunc("POST /v1/enginex/media/prompt/reply", s.handleMediaPromptReply)
+	g.mux.HandleFunc("GET /v1/enginex/media/read-only", s.handleMediaReadOnly)
 	g.mux.HandleFunc("GET /v1/enginex/beatgrid/audit", s.handleBeatgridAudit)
 	g.mux.HandleFunc("POST /v1/enginex/beatgrid/repair", s.handleBeatgridRepair)
 	g.mux.HandleFunc("POST /v1/enginex/rekordbox/priority", s.handleRekordboxPriority)
+	g.mux.HandleFunc("POST /v1/enginex/preview/read", s.handlePreviewRead)
 	g.mux.HandleFunc("POST "+RekordboxOnDemandRoute, s.handleRekordboxOnDemand)
 	g.mux.HandleFunc("POST "+RekordboxOnDemandFilledRoute, s.handleRekordboxOnDemandFilled)
 	g.mux.HandleFunc("GET /v1/enginex/usb-audio", s.handleUSBAudio)
 	g.mux.HandleFunc("POST /v1/enginex/usb-audio", s.handleUSBAudio)
 	g.mux.HandleFunc("GET /v1/enginex/stems/source", g.stemsSource)
+	g.mux.HandleFunc("GET /v1/enginex/stems/official", g.stemsOfficial)
 	g.mux.HandleFunc("GET /v1/enginex/stems/local", g.stemsLocal)
 	g.mux.HandleFunc("GET /v1/enginex/stems/track-id", g.stemsTrackID)
 	g.mux.HandleFunc("GET /v1/enginex/stems/requests/next", s.stemsDeckNext)
@@ -853,7 +946,8 @@ func (t *tidalRetryTransport) RoundTrip(req *http.Request) (*http.Response, erro
 
 // proxyToTidal passes a request on untouched when the deck is showing TIDAL itself,
 // so Engine talks to TIDAL's own servers with its own login and playback.
-func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clean string) {
+// With elsewhere another service is open, and one TIDAL track loads (tidal_slot.go).
+func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clean string, elsewhere bool) {
 	target := g.s.cfg.TidalAPIURL
 	if target == "" {
 		target = "https://api.tidal.com"
@@ -889,8 +983,8 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 	refreshTok := r.Form.Get("refresh_token")
 	var refreshResponseReceived atomic.Bool
 	if isRefreshGrant {
-		if g.isRefreshUncertain(refreshTok) {
-			tidalTemporarilyUnavailable(w)
+		if !g.mayAskWith(refreshTok) {
+			tidalTemporarilyUnavailable(w, "never-send")
 			return
 		}
 		// Durably persist the in-flight/uncertain marker BEFORE transmitting the
@@ -898,11 +992,13 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 		// grant on restart. Fail closed if persistence fails.
 		if err := g.markRefreshUncertain(refreshTok); err != nil {
 			log.Print("stream-sync: could not persist TIDAL refresh marker")
-			tidalTemporarilyUnavailable(w)
+			tidalTemporarilyUnavailable(w, "temporary")
 			return
 		}
 	}
 	transport := &tidalRetryTransport{base: g.tidalTransport(), backoff: tidalRetryBackoff}
+	listing := tidalListRequest(r.Method, clean)
+	number, loading := trackRequest(r.Method, clean)
 	proxy := &httputil.ReverseProxy{
 		Transport: transport,
 		Rewrite: func(out *httputil.ProxyRequest) {
@@ -911,6 +1007,8 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 			out.Out.Host = base.Host
 			if isDeviceAuth {
 				out.Out.Header.Set("Accept-Encoding", "identity")
+			} else if (listing || loading) && strings.Contains(out.Out.Header.Get("Accept-Encoding"), "gzip") {
+				out.Out.Header.Set("Accept-Encoding", "gzip") // what readAlong reads
 			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
@@ -950,6 +1048,7 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 					// pre-request marker, and returns non-logout 503.
 					if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized {
 						if oauthErr == "invalid_grant" {
+							logTidalSignOut("revoked")
 							resp.StatusCode = http.StatusUnauthorized
 							resp.Status = fmt.Sprintf("%d %s", http.StatusUnauthorized, http.StatusText(http.StatusUnauthorized))
 							return nil
@@ -965,6 +1064,10 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 			// failures as 401: Engine's TidalAPI::handleErrors turns 401 + failed
 			// refresh into StreamingLogoutEvent -> onLoggedOut -> unloadFromProvider,
 			// ejecting all loaded TIDAL decks mid-playback (Forum #336 S10).
+			sent := strings.TrimSpace(strings.TrimPrefix(resp.Request.Header.Get("Authorization"), "Bearer "))
+			if resp.StatusCode < 300 {
+				g.takeEngineLogin(sent)
+			}
 			if resp.StatusCode == http.StatusUnauthorized {
 				b, readErr := io.ReadAll(io.LimitReader(resp.Body, 65537))
 				resp.Body.Close()
@@ -978,15 +1081,20 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 						return errTidalTransient
 					}
 					if state == authStoreLoaded && (!isSyntheticTidalToken(cur.RefreshToken) || !isSyntheticTidalToken(cur.AccessToken)) {
-						failedToken := strings.TrimSpace(strings.TrimPrefix(resp.Request.Header.Get("Authorization"), "Bearer "))
-						a, err := g.refreshRealAuth(r.Context(), failedToken)
+						// Engine's own token was sent, not the stored one: it displaces nothing and is not tried again.
+						own := !isSyntheticTidalToken(cur.AccessToken) && sent != cur.AccessToken
+						if own {
+							g.noteEngineToken(sent)
+						}
+						a, err := g.refreshRealAuth(r.Context(), sent)
 						if err != nil {
 							if errors.Is(err, errTidalAuthInvalid) {
+								logTidalSignOut(tidalReason(err))
 								return nil // genuine invalid_grant / confirmed missing refresh -> let Engine see 401
 							}
-							return errTidalTransient
+							return err
 						}
-						if r.Method == http.MethodGet || r.Method == http.MethodHead {
+						for r.Method == http.MethodGet || r.Method == http.MethodHead {
 							retry := resp.Request.Clone(r.Context())
 							retry.Header.Set("Authorization", "Bearer "+a.AccessToken)
 							next, err := transport.RoundTrip(retry)
@@ -1001,6 +1109,17 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 								}
 								next.Body = io.NopCloser(bytes.NewReader(nb))
 								if isTidalSessionLogout401(nb) {
+									if own { // the stored token has expired too: renew it once
+										own = false
+										if a, err = g.refreshRealAuth(r.Context(), a.AccessToken); err == nil {
+											continue
+										}
+										if errors.Is(err, errTidalAuthInvalid) {
+											logTidalSignOut(tidalReason(err))
+											return nil
+										}
+										return err
+									}
 									// Replay after a fresh rotation still returned a session
 									// 401 (or a bodyless HEAD 401 per RFC 9110 §9.3.2 where
 									// track subStatus is unobservable): return non-logout 503
@@ -1015,6 +1134,7 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 						// fresh token; return 503 so Engine stays logged in and keeps decks.
 						return errTidalTransient
 					}
+					logTidalSignOut("no-grant") // no login is stored: TIDAL's own 401 goes to Engine
 				}
 			}
 			return nil
@@ -1030,12 +1150,39 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 				g.clearUncertainIfGrant(refreshTok)
 			}
 			if errors.Is(err, errTidalTransient) || isRefreshGrant {
-				tidalTemporarilyUnavailable(w)
+				tidalTemporarilyUnavailable(w, tidalReason(err))
+				return
+			}
+			if errors.Is(err, errTidalSignIn) {
+				g.tidalSignInNotice(w)
 				return
 			}
 			log.Print("stream-sync: TIDAL upstream request failed")
 			fail(w, 502, errors.New("could not reach TIDAL"))
 		},
+	}
+	answer := proxy.ModifyResponse
+	proxy.ModifyResponse = func(resp *http.Response) error {
+		if elsewhere && isSyntheticTidalToken(g.realAuth().RefreshToken) {
+			// The Engine DJ profile's login: only Engine renews it, with TIDAL open. A refresh here would throw it away.
+			if out, err := signedOut(resp); out || err != nil {
+				return cmp.Or(err, errTidalSignIn)
+			}
+		}
+		if err := answer(resp); err != nil {
+			return err
+		}
+		if elsewhere {
+			if out, err := signedOut(resp); out || err != nil {
+				return cmp.Or(err, errTidalSignIn)
+			}
+		} else if listing {
+			g.noteTidalList(resp)
+		}
+		if loading {
+			g.noteTidalLevel(number, resp)
+		}
+		return nil
 	}
 	proxy.ServeHTTP(w, r)
 }
@@ -1103,23 +1250,6 @@ func (g *tidalGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	// An unpaired TIDAL browser must not turn a known gateway row into an
-	// authentication failure. Paired TIDAL keeps its own numeric ID namespace.
-	localTrack := false
-	if rest, ok := strings.CutPrefix(clean, "/v1/tracks/"); ok && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
-		raw, endpoint, _ := strings.Cut(rest, "/")
-		if id, err := strconv.ParseInt(raw, 10, 64); err == nil && (endpoint == "" || endpoint == "playbackinfopostpaywall" || endpoint == "playbackinfopostpaywall/v4" || endpoint == "streamurl") {
-			g.mu.Lock()
-			ref, exists := g.tracks[id]
-			localTrack = exists
-			g.mu.Unlock()
-			if ref.track.Provider == listNoticeProvider {
-				fail(w, 404, errors.New("list notice is not audio"))
-				return
-			}
-			log.Printf("stream-sync: load track=%d scope=%s step=request local=%t", id, g.s.scope(), localTrack)
-		}
-	}
 	if !strings.HasPrefix(clean, "/v1/enginex/") && !strings.HasPrefix(clean, "/v1/stream/") {
 		// Clone before changing headers or form bodies used by Engine.
 		r = r.Clone(r.Context())
@@ -1131,7 +1261,39 @@ func (g *tidalGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.s.uiMu.Lock()
 		v := g.s.loadUI()
 		g.s.uiMu.Unlock()
-		if v.Scope == "tidal" && slices.Contains(v.Sources, "tidal") && (!localTrack || g.hasRealAuth()) {
+		tidalOpen := v.Scope == "tidal" && slices.Contains(v.Sources, "tidal")
+		// A load goes by whose track it is, not by the open service (ownRow). A gateway row must not become an authentication failure in an
+		// unpaired TIDAL browser (#269), and a paired one plays TIDAL's track under a number both have when TIDAL listed it.
+		toTidal := tidalOpen
+		if id, load := trackRequest(r.Method, clean); load {
+			start := clean == "/v1/tracks/"+strconv.FormatInt(id, 10)
+			if start {
+				w = &trackInfoWriter{ResponseWriter: w, row: func() any { return g.libraryTrack(r.Context(), id) }}
+			}
+			ref, own := g.ownRow(id)
+			if own && ref.track.Provider == listNoticeProvider {
+				fail(w, 404, errors.New("list notice is not audio"))
+				return
+			}
+			number, own, err := g.settleRow(r.Context(), id, tidalOpen, start)
+			log.Printf("stream-sync: load track=%d scope=%s step=request local=%t", id, v.Scope, own)
+			toTidal = !own && (tidalOpen || g.hasRealAuth())
+			if a := g.realAuth(); err == nil && toTidal && !tidalOpen && isSyntheticTidalToken(a.AccessToken) {
+				_, err = g.stemsLogin(r.Context(), a.AccessToken) // renewed here: prepareRealAuth would answer a failure with a 401
+			}
+			if err != nil {
+				log.Printf("stream-sync: load track=%d scope=%s step=owner: %v", id, v.Scope, err)
+				g.failTidalLoad(w, err)
+				return
+			}
+			if own || toTidal {
+				g.noteLoad(id, toTidal)
+			}
+			if start {
+				clean = "/v1/tracks/" + strconv.FormatInt(number, 10)
+			}
+		}
+		if toTidal {
 			// Only real TIDAL grants rotate tokens. Keep synthetic logins independent.
 			if r.Method == http.MethodPost && strings.HasSuffix(clean, "/oauth2/token") {
 				g.refreshMu.Lock()
@@ -1149,7 +1311,8 @@ func (g *tidalGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			r.Form = form
-			g.proxyToTidal(w, r, clean)
+			g.notePlay(r, clean)
+			g.proxyToTidal(w, r, clean, !tidalOpen)
 			return
 		}
 	}
@@ -1358,11 +1521,15 @@ func (g *tidalGateway) addPlaylistAt(ref playlistRef, listing uint64) string {
 	if listing != 0 && g.s != nil && listing-1 != g.s.jobs.NASGen() {
 		return ""
 	}
-	g.scheduleSave()
+	old, had := g.lists[id]
 	g.lists[id] = ref
+	if !had || old != ref {
+		g.journal.list(id)
+	}
+	g.changed(!had || old != ref)
 	g.seq++
 	g.listSeen[id] = g.seq
-	evict(g.listSeen, maxLists, func(id string) { delete(g.lists, id) })
+	evict(g.listSeen, maxLists, func(id string) { delete(g.lists, id); g.journal.compact = true })
 	return id
 }
 func (g *tidalGateway) list(id string) (playlistRef, bool) {
@@ -1402,14 +1569,19 @@ func (g *tidalGateway) addAlbum(ref albumRef) int64 {
 		}
 		g.albumIDs[key] = id
 	}
-	g.scheduleSave()
+	old, had := g.albums[id]
 	g.albums[id] = ref
+	if !had || old != ref {
+		g.journal.album(id)
+	}
+	g.changed(!had || old != ref)
 	g.seq++
 	g.albumSeen[id] = g.seq
 	evict(g.albumSeen, maxLists, func(id int64) {
 		r := g.albums[id]
 		delete(g.albumIDs, albumKey(r))
 		delete(g.albums, id)
+		g.journal.compact = true
 	})
 	return id
 }
@@ -1429,8 +1601,10 @@ func (g *tidalGateway) dropAppleMusicBrowse(sessionID string) {
 	if g == nil || g.browse == nil || sessionID == "" {
 		return
 	}
-	g.browse.drop(browseKey("applemusic", sessionID, "lists", ""))
-	g.browse.drop(browseKey("applemusic", sessionID, "tracks", providers.AppleMusicLikedID))
+	for _, whose := range []string{sessionID, cloudCacheSession(sessionID, g.s.appleMusic)} {
+		g.browse.drop(browseKey("applemusic", whose, "lists", ""))
+		g.browse.drop(browseKey("applemusic", whose, "tracks", providers.AppleMusicLikedID))
+	}
 }
 
 // addTrack assigns stable positive IDs per source track, kept across restarts.
@@ -1464,8 +1638,13 @@ func (g *tidalGateway) addTrack(ref trackRef) int64 {
 			ref.track.DurationMS = prev.track.DurationMS
 		}
 	}
-	g.scheduleSave()
+	old, had := g.tracks[id]
 	g.tracks[id] = ref
+	row := !had || !sameSavedRow(old, ref)
+	if row {
+		g.journal.track(id)
+	}
+	g.changed(row)
 	if address := thumbURL(ref.track); address != "" {
 		if len(g.artURLs) > maxTracks {
 			g.artURLs = map[string]string{}
@@ -1483,9 +1662,11 @@ func (g *tidalGateway) addTrack(ref trackRef) int64 {
 	g.seq++
 	g.trackSeen[id] = g.seq
 	evict(g.trackSeen, maxTracks, func(id int64) {
-		r := g.tracks[id]
-		delete(g.ids, refKey(r))
+		if k := refKey(g.tracks[id]); g.ids[k] == id {
+			delete(g.ids, k)
+		}
 		delete(g.tracks, id)
+		g.journal.compact = true
 	})
 	return id
 }
@@ -1528,7 +1709,11 @@ func (g *tidalGateway) art(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	g.mu.Unlock()
-	data := g.artBytes(r.Context(), address)
+	wait := artLate
+	if q.Get("wait") != "" {
+		wait = artFetchMost
+	}
+	data := g.artSoon(r.Context(), address, wait)
 	if data == nil {
 		http.NotFound(w, r)
 		return
@@ -1555,6 +1740,67 @@ var artClient = func() *http.Client {
 	t.MaxIdleConnsPerHost = 8
 	return &http.Client{Timeout: 6 * time.Second, Transport: t, CheckRedirect: providers.CheckRedirect(false, nil)}
 }()
+
+// artLate is how long a row waits for its cover. The screen loads eight pictures at a time, those of the shadow decks among them, and a slow
+// cover server held all eight places, six seconds each. A deck whose cover was not there in that time asks once more with wait=1 (scDeckArtUrl):
+// nothing makes a deck ask again as a list's rows do, and a track stays for minutes, so it gets the cover whenever the fetch ends.
+var artLate = 1500 * time.Millisecond
+
+const artFetchMost = 10 * time.Second // the longest a fetch goes on
+
+type artFetch struct {
+	done chan struct{}
+	data []byte
+	late bool // a row was told there is none (404)
+}
+
+// artSoon is artBytes for a picture on screen: a cover that takes longer than wait goes on being fetched, once however many rows ask, and
+// moves artGen when it has come, so the rows that were told there is none ask again.
+func (g *tidalGateway) artSoon(ctx context.Context, address string, wait time.Duration) []byte {
+	if address == "" {
+		return nil
+	}
+	g.artMu.Lock()
+	data, f := g.artCache[address], g.artUnderWay[address]
+	if data == nil && f == nil {
+		f = &artFetch{done: make(chan struct{})}
+		if g.artUnderWay == nil {
+			g.artUnderWay = map[string]*artFetch{}
+		}
+		g.artUnderWay[address] = f
+		go func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), artFetchMost)
+			defer cancel()
+			data := g.artBytes(ctx, address)
+			g.artMu.Lock()
+			f.data = data
+			delete(g.artUnderWay, address)
+			late := f.late && data != nil
+			g.artMu.Unlock()
+			close(f.done)
+			if late {
+				g.artGen.Add(1)
+			}
+		}()
+	}
+	g.artMu.Unlock()
+	if data != nil {
+		return data
+	}
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case <-f.done:
+		return f.data
+	case <-ctx.Done():
+		return nil
+	case <-t.C:
+	}
+	g.artMu.Lock()
+	defer g.artMu.Unlock()
+	f.late = true
+	return f.data // it may have come in this moment
+}
 
 // artBytes is the cover at address (https, the configured NAS's own origin, or a
 // rekordbox computer's), from memory or fetched; nil on any failure.
@@ -1872,15 +2118,16 @@ func (g *tidalGateway) playlists(w http.ResponseWriter, r *http.Request) {
 	if n := len(g.s.stemmed(scope)); n > 0 {
 		add(playlistJSON(stemsListID(scope), "Stems", "", n))
 	}
+	lang := sync.OnceValue(g.uiLang)
 	for i, v := range sessions {
 		if err := failed[v]; err != nil && len(lists[i]) == 0 {
-			add(playlistJSON(hintPlaylist, sourceFailedTitle(v.Provider, err), err.Error(), 0))
+			add(playlistJSON(hintPlaylist, sourceFailedTitle(g.uiLang(), v.Provider, err), err.Error(), 0))
 		} else {
 			markPartial(v.Provider, err)
 		}
 		for _, p := range lists[i] {
 			ref := playlistRef{v.ID, v.Provider, p, v.Guest}
-			add(g.refJSON(g.addPlaylist(ref), ref))
+			add(g.namedJSON(g.addPlaylist(ref), ref, lang))
 		}
 	}
 	// Deezer's public charts need no login; the others explain how to log in.
@@ -1907,7 +2154,7 @@ func (g *tidalGateway) playlists(w http.ResponseWriter, r *http.Request) {
 		markPartial(provider, err)
 	}
 	if scope != "deezer" && len(sessions) == 0 {
-		add(playlistJSON(hintPlaylist, hintTitle(scope), "手机打开 http://"+lanHost()+":8080 登录后，歌单会出现在这里", 0))
+		add(playlistJSON(hintPlaylist, hintTitle(lang()), hintText(lang()), 0))
 	}
 	if scope == "beatport" && len(sessions) > 0 && len(items) == 0 && partialErr == nil {
 		title, desc := g.beatportEmptyNotice(r.Context(), sessions)
@@ -1928,7 +2175,7 @@ func (g *tidalGateway) playlists(w http.ResponseWriter, r *http.Request) {
 func (g *tidalGateway) playlist(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("uuid")
 	if id == hintPlaylist {
-		respond(w, playlistJSON(hintPlaylist, hintTitle(g.s.scope()), "", 0))
+		respond(w, playlistJSON(hintPlaylist, hintTitle(g.uiLang()), "", 0))
 		return
 	}
 	if scope := g.s.scope(); isStemsListID(id, scope) {
@@ -1942,7 +2189,7 @@ func (g *tidalGateway) playlist(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, err)
 		return
 	}
-	respond(w, g.refJSON(id, ref))
+	respond(w, g.namedJSON(id, ref, g.uiLang))
 }
 
 func playlistOpenSession(ref *playlistRef) string {
@@ -2018,6 +2265,21 @@ func (g *tidalGateway) logPlaylistOpenFailure(r *http.Request, status int, id st
 	errText := sanitizeLogErr(err)
 	log.Printf("stream-sync: playlist open failed route=%s status=%d scope=%s playlist=%s provider=%s session=%s source_id=%s error=%s", r.URL.Path, status, g.s.scope(), id, provider, playlistOpenSession(ref), playlistOpenSourceID(ref), errText)
 }
+
+// rowJSON is trackJSON for a row of a list: Engine shows the number as the gateway's from here on (ownRow, settleRow).
+func (g *tidalGateway) rowJSON(id int64, t providers.Track) map[string]any {
+	g.mu.Lock()
+	delete(g.tidalRows, id)
+	if id < idFirst {
+		if g.listedNow == nil {
+			g.listedNow = map[int64]struct{}{}
+		}
+		g.listedNow[id] = struct{}{}
+	}
+	g.mu.Unlock()
+	return g.trackJSON(id, t)
+}
+
 func (g *tidalGateway) trackJSON(id int64, t providers.Track) map[string]any {
 	// Engine shows the BPM it is given for the track and builds its grid on it. A service's
 	// tempo is metadata, often another than the audio's (Supermanera: 84 here, 140 analysed),
@@ -2064,7 +2326,7 @@ func (g *tidalGateway) refItems(refs []trackRef) []any {
 		if id == 0 {
 			continue
 		}
-		v := g.trackJSON(id, ref.track)
+		v := g.rowJSON(id, ref.track)
 		flat := map[string]any{"item": v, "type": "track"}
 		for k, f := range v {
 			flat[k] = f
@@ -2560,14 +2822,11 @@ func (g *tidalGateway) uiLang() string {
 }
 
 func (g *tidalGateway) beatportSubscriptionMessage() string {
-	switch g.uiLang() {
-	case "zh-Hans":
-		return "播放 Beatport 曲目需要 Beatport Streaming 订阅（Essential、Advanced 或 Professional）。"
-	case "zh-Hant":
-		return "播放 Beatport 曲目需要 Beatport Streaming 訂閱（Essential、Advanced 或 Professional）。"
-	default:
-		return "Beatport Streaming subscription required to play tracks (Essential, Advanced, or Professional)."
-	}
+	return inLanguage(g.uiLang(),
+		"Beatport Streaming subscription required to play tracks (Essential, Advanced, or Professional).",
+		"播放 Beatport 曲目需要 Beatport Streaming 订阅（Essential、Advanced 或 Professional）。",
+		"播放 Beatport 曲目需要 Beatport Streaming 訂閱（Essential、Advanced 或 Professional）。",
+		"Para reproducir pistas de Beatport hace falta una suscripción a Beatport Streaming (Essential, Advanced o Professional).")
 }
 
 func (g *tidalGateway) soundCloudPlaybackMessage(err error) string {
@@ -2638,23 +2897,15 @@ func (g *tidalGateway) beatportEmptyNotice(ctx context.Context, sessions []*Sess
 	}
 	lang := g.uiLang()
 	if known && !canStream {
-		switch lang {
-		case "zh-Hans":
-			return "需要 Beatport Streaming 订阅才能播放曲目", "请开通 Essential、Advanced 或 Professional 订阅"
-		case "zh-Hant":
-			return "需要 Beatport Streaming 訂閱才能播放曲目", "請開通 Essential、Advanced 或 Professional 訂閱"
-		default:
-			return "Beatport Streaming subscription required to play tracks", "Essential, Advanced, or Professional plan required"
-		}
+		return inLanguage(lang, "Beatport Streaming subscription required to play tracks", "需要 Beatport Streaming 订阅才能播放曲目",
+				"需要 Beatport Streaming 訂閱才能播放曲目", "Hace falta una suscripción a Beatport Streaming para reproducir pistas"),
+			inLanguage(lang, "Essential, Advanced, or Professional plan required", "请开通 Essential、Advanced 或 Professional 订阅",
+				"請開通 Essential、Advanced 或 Professional 訂閱", "Se necesita el plan Essential, Advanced o Professional")
 	}
-	switch lang {
-	case "zh-Hans":
-		return "暂无个人歌单 — 请浏览 Featured 或 Genres", "可在 Featured（榜单/精选/Top 100）或 Genres 中浏览曲库"
-	case "zh-Hant":
-		return "暫無個人清單 — 請瀏覽 Featured 或 Genres", "可在 Featured（榜單/精選/Top 100）或 Genres 中瀏覽曲庫"
-	default:
-		return "No Beatport playlists yet — browse Featured or Genres", "Browse Charts, Curated Playlists, and Top 100 under Featured or Genres"
-	}
+	return inLanguage(lang, "No Beatport playlists yet — browse Featured or Genres", "暂无个人歌单 — 请浏览 Featured 或 Genres",
+			"暫無個人清單 — 請瀏覽 Featured 或 Genres", "Todavía no tienes listas de Beatport — explora Featured o Genres"),
+		inLanguage(lang, "Browse Charts, Curated Playlists, and Top 100 under Featured or Genres", "可在 Featured（榜单/精选/Top 100）或 Genres 中浏览曲库",
+			"可在 Featured（榜單/精選/Top 100）或 Genres 中瀏覽曲庫", "Listas, selecciones y Top 100 en Featured o Genres")
 }
 
 func tidalCategoryEntry(name, path string, hasPlaylists, hasTracks bool) map[string]any {
@@ -2683,7 +2934,7 @@ func (g *tidalGateway) categoryList(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	data, err := g.browse.get(r.Context(), browseKey("beatport", v.ID, "genres", ""), func(ctx context.Context) (browseData, error) {
+	data, err := g.browse.get(r.Context(), browseKey("beatport", cloudCacheSession(v.ID, v.p), "genres", ""), func(ctx context.Context) (browseData, error) {
 		genres, err := b.Genres(ctx)
 		lists := make([]providers.Playlist, 0, len(genres))
 		for _, genre := range genres {
@@ -2740,17 +2991,17 @@ func (g *tidalGateway) categoryPlaylists(w http.ResponseWriter, r *http.Request)
 	)
 	switch {
 	case isFeatured && catPath == "charts":
-		data, err = g.browse.get(r.Context(), browseKey("beatport", v.ID, "charts", ""), func(ctx context.Context) (browseData, error) {
+		data, err = g.browse.get(r.Context(), browseKey("beatport", cloudCacheSession(v.ID, v.p), "charts", ""), func(ctx context.Context) (browseData, error) {
 			lists, err := b.Charts(ctx, "")
 			return browseData{Lists: lists}, err
 		})
 	case isFeatured && catPath == "curated":
-		data, err = g.browse.get(r.Context(), browseKey("beatport", v.ID, "curated", ""), func(ctx context.Context) (browseData, error) {
+		data, err = g.browse.get(r.Context(), browseKey("beatport", cloudCacheSession(v.ID, v.p), "curated", ""), func(ctx context.Context) (browseData, error) {
 			lists, err := b.CuratedPlaylists(ctx)
 			return browseData{Lists: lists}, err
 		})
 	case !isFeatured:
-		data, err = g.browse.get(r.Context(), browseKey("beatport", v.ID, "genre-charts", catPath), func(ctx context.Context) (browseData, error) {
+		data, err = g.browse.get(r.Context(), browseKey("beatport", cloudCacheSession(v.ID, v.p), "genre-charts", catPath), func(ctx context.Context) (browseData, error) {
 			lists, err := b.Charts(ctx, catPath)
 			return browseData{Lists: lists}, err
 		})
@@ -2788,7 +3039,7 @@ func (g *tidalGateway) categoryTracks(w http.ResponseWriter, r *http.Request) {
 		genreID = catPath
 		op = "genre-top100"
 	}
-	data, err := g.browse.get(r.Context(), browseKey("beatport", v.ID, op, genreID), func(ctx context.Context) (browseData, error) {
+	data, err := g.browse.get(r.Context(), browseKey("beatport", cloudCacheSession(v.ID, v.p), op, genreID), func(ctx context.Context) (browseData, error) {
 		tracks, err := b.TopTracks(ctx, genreID)
 		if len(tracks) > maxPlaylistTracks {
 			return browseData{}, errBrowseTooLarge
@@ -2818,7 +3069,7 @@ func (g *tidalGateway) categoryTracks(w http.ResponseWriter, r *http.Request) {
 	sortStreamingTracks(refs, role, order)
 	items := g.refItems(refs)
 	if err != nil {
-		items = append(items, g.incompleteTrack("beatport", browseKey("beatport", v.ID, op, genreID), err))
+		items = append(items, g.incompleteTrack("beatport", browseKey("beatport", cloudCacheSession(v.ID, v.p), op, genreID), err))
 	}
 	respond(w, page(r, 500, items))
 }
@@ -3018,12 +3269,20 @@ func (g *tidalGateway) selectedSearch(ctx context.Context, query, scope string) 
 		return v.session
 	}
 	var searches sync.WaitGroup
+	failed := make([]error, len(sources)) // of the track searches
+	order := make([]int, len(sources))
+	for i := range order {
+		order[i] = i
+	}
 	searches.Add(2)
 	go func() {
 		defer searches.Done()
-		tracks = each(ctx, sources, func(ctx context.Context, v source) ([]providers.Track, error) {
+		tracks = each(ctx, order, func(ctx context.Context, i int) ([]providers.Track, error) {
+			v := sources[i]
 			if p, ok := v.p.(trackSearcher); ok {
-				return g.searchTracks(ctx, v.provider, cacheSession(v), p, query)
+				found, err := g.searchTracks(ctx, v.provider, cacheSession(v), p, query)
+				failed[i] = err
+				return found, err
 			}
 			return nil, nil
 		})
@@ -3046,7 +3305,7 @@ func (g *tidalGateway) selectedSearch(ctx context.Context, query, scope string) 
 		g.s.cfg.BPM.Enrich(ctx, tracks[i])
 		for _, t := range tracks[i] {
 			if id := g.addTrack(trackRef{track: t, session: v.session, guest: v.guest, listing: listing}); id != 0 {
-				trackItems = append(trackItems, g.trackJSON(id, t))
+				trackItems = append(trackItems, g.rowJSON(id, t))
 			}
 		}
 		for _, p := range lists[i] {
@@ -3056,23 +3315,29 @@ func (g *tidalGateway) selectedSearch(ctx context.Context, query, scope string) 
 			}
 		}
 	}
-	if _, _, ok := serverScopeOf(scope); ok { // that server, in the NAS search's time budget
+	if i := slices.IndexFunc(failed, func(err error) bool { return err != nil }); i >= 0 && len(trackItems)+len(listItems) == 0 && ctx.Err() == nil {
+		trackItems = append(trackItems, g.failedSearch(sources[i].provider, failed[i]))
+	}
+	if k, _, ok := serverScopeOf(scope); ok { // that server, in the NAS search's time budget
 		var own []trackRef // one server: its rows are given once, before serverSearch returns
-		g.serverSearch(ctx, query, scope, "", func(_, _ int, refs []trackRef, live func() bool) {
+		err := g.serverSearch(ctx, query, scope, "", func(_, _ int, refs []trackRef, live func() bool) {
 			if live() {
 				own = refs
 			}
 		})
 		for _, ref := range own {
 			if id := g.addTrack(ref); id != 0 {
-				trackItems = append(trackItems, g.trackJSON(id, ref.track))
+				trackItems = append(trackItems, g.rowJSON(id, ref.track))
 			}
+		}
+		if err != nil && len(trackItems) == 0 && ctx.Err() == nil {
+			trackItems = append(trackItems, g.failedSearch(k.scope, err))
 		}
 	}
 	if k, peerKey, serverID, ok := parsePeerServerScope(scope); ok {
 		for _, ref := range g.peerServerSearchOne(ctx, query, k, peerKey, serverID) {
 			if id := g.addTrack(ref); id != 0 {
-				trackItems = append(trackItems, g.trackJSON(id, ref.track))
+				trackItems = append(trackItems, g.rowJSON(id, ref.track))
 			}
 		}
 	}
@@ -3120,13 +3385,7 @@ func gatewayTrackID(net string) (int64, bool) {
 // (streaming://TIDAL/Track/<id>): the drive file of an OmniSource row, or the
 // finished download. "" when there is none yet.
 func (g *tidalGateway) streamedFile(net string) string {
-	id, ok := gatewayTrackID(net)
-	if !ok {
-		return ""
-	}
-	g.mu.Lock()
-	ref, ok := g.tracks[id]
-	g.mu.Unlock()
+	_, ref, ok := g.loadedRow(net)
 	switch {
 	case !ok:
 		return ""
@@ -3143,41 +3402,21 @@ func (g *tidalGateway) streamedFile(net string) string {
 // Engine stores it in the track's row, and IDs are per player, so it tells this player's row from another player's
 // under the same ID.
 func (g *tidalGateway) streamedTitle(net string) string {
-	id, ok := gatewayTrackID(net)
-	if !ok {
-		return ""
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.tracks[id].track.Title
+	_, ref, _ := g.loadedRow(net)
+	return ref.track.Title
 }
 
 // streamedMeta returns the gateway ID, provider, and whether the track is a local drive file
 // for a streaming:// URI registered on this gateway.
 func (g *tidalGateway) streamedMeta(net string) (id int64, provider string, isLocal bool, ok bool) {
-	tid, found := gatewayTrackID(net)
-	if !found {
-		return 0, "", false, false
-	}
-	g.mu.Lock()
-	ref, found := g.tracks[tid]
-	g.mu.Unlock()
-	if !found {
-		return 0, "", false, false
-	}
-	return tid, ref.track.Provider, ref.file != "", true
+	id, ref, ok := g.loadedRow(net)
+	return id, ref.track.Provider, ref.file != "", ok
 }
 
 // rekordboxLoaded is the computer's address and rekordbox track id behind a deck's
 // streaming uri when that row came from the rekordbox source.
 func (g *tidalGateway) rekordboxLoaded(net string) (ip string, id uint32, ok bool) {
-	gid, found := gatewayTrackID(net)
-	if !found {
-		return "", 0, false
-	}
-	g.mu.Lock()
-	ref, found := g.tracks[gid]
-	g.mu.Unlock()
+	_, ref, found := g.loadedRow(net)
 	parts := strings.Split(ref.track.ID, "\x00")
 	if !found || ref.track.Provider != rekordboxScope || len(parts) != 3 {
 		return "", 0, false
@@ -3217,6 +3456,7 @@ func (g *tidalGateway) setWebDAVDuration(id int64, ref trackRef, durMS, fileSize
 	if cur, ok := g.tracks[id]; ok && refKey(cur) == key {
 		cur.track.DurationMS = durMS
 		g.tracks[id] = cur
+		g.journal.track(id)
 		g.scheduleSave()
 	}
 	g.mu.Unlock()
@@ -3405,19 +3645,23 @@ func (g *tidalGateway) knownCodecAt(w http.ResponseWriter, r *http.Request, id i
 	}
 	// These providers can deliver different codecs regardless of the quality setting.
 	switch ref.track.Provider {
-	case providers.GoogleDrive, providers.OneDrive, "soundcloud", "beatport", "webdav", "subsonic", "plex", "smb", peerWebDAVProvider, peerSMBProvider:
+	case providers.GoogleDrive, providers.OneDrive, officialProvider, "soundcloud", "beatport", "webdav", "subsonic", "plex", "smb", peerWebDAVProvider, peerSMBProvider:
 	default:
 		if !j.Lossy() {
 			return true
 		}
 	}
 	timeout := manifestFetchTimeout
-	fetchCtx, cancel := context.WithTimeout(r.Context(), timeout)
+	fetchCtx, cancel := context.WithTimeout(forDeck(r.Context()), timeout)
 	defer cancel()
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout + 5*time.Second))
 	local, err := j.FetchAt(fetchCtx, ref.session, ref.track, ref.guest, ref.gen)
 	if err != nil {
 		g.logManifestError(id, ref.track, err)
+		if anotherPlayers(ref.track) { // no service signed in here has it
+			g.failTidalLoad(w, errAnotherPlayer)
+			return false
+		}
 		g.failFetch(w, err)
 		return false
 	}
@@ -3546,6 +3790,12 @@ func (g *tidalGateway) streamURL(w http.ResponseWriter, r *http.Request) {
 // so the deck can stem it as a local track. Only a Stems request calls this;
 // playback keeps using stream.
 func (g *tidalGateway) stemsSource(w http.ResponseWriter, r *http.Request) {
+	if id, err := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64); err == nil && !g.tidalSignedIn() { // with a TIDAL login the row was told apart by its title (rowOfTidalSlot)
+		if _, _, err := g.settleRow(r.Context(), id, false, false); errors.Is(err, errAnotherPlayer) {
+			g.failTidalLoad(w, err)
+			return
+		}
+	}
 	_, ref, ok := g.playable(w, r, r.URL.Query().Get("id"))
 	if !ok {
 		return
@@ -3599,8 +3849,8 @@ func (g *tidalGateway) stemsSource(w http.ResponseWriter, r *http.Request) {
 	if v := g.sessionByID(ref.session); v != nil && v.Provider != "" {
 		stemsScope = v.Provider
 	}
-	if stemsScope == "" {
-		stemsScope = g.s.scope()
+	if stemsScope == "" || stemsScope == officialProvider {
+		stemsScope = g.s.scope() // an official track (#513) has no list of its own: the list the DJ sees
 	}
 	if err = g.s.addStemmedAt(stemsScope, stemmedTrack{Track: ref.track, Session: ref.session, Guest: ref.guest, Path: p}, ref.gen); err != nil {
 		status := http.StatusInternalServerError
@@ -3840,7 +4090,9 @@ func (g *tidalGateway) stream(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			log.Printf("stream-sync: load track=%d provider=%s step=stream result=failed elapsed=%s canceled=%t error_type=%T", id, ref.track.Provider, time.Since(started).Round(time.Millisecond), r.Context().Err() != nil, err)
 			if wrote {
-				return
+				// The answer is chunked: ending it normally would hand the deck a cut-off track as a
+				// whole one. Break the connection so Engine sees the transfer fail.
+				panic(http.ErrAbortHandler)
 			}
 			fail(w, fetchFailStatus(err), err)
 			return
@@ -3859,7 +4111,7 @@ func (g *tidalGateway) stream(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	p, err := g.s.jobs.FetchAt(r.Context(), ref.session, ref.track, ref.guest, ref.gen)
+	p, err := g.s.jobs.FetchAt(forDeck(r.Context()), ref.session, ref.track, ref.guest, ref.gen)
 	if err != nil {
 		log.Printf("stream-sync: load track=%d provider=%s step=stream result=failed elapsed=%s canceled=%t error_type=%T", id, ref.track.Provider, time.Since(started).Round(time.Millisecond), r.Context().Err() != nil, err)
 		g.failFetch(w, err)

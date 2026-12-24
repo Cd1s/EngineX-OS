@@ -15,6 +15,7 @@ Run on the build host after build-release.sh's suite and UI-pack steps:
 import argparse
 import gzip
 import hashlib
+import importlib.util
 import io
 import json
 import re
@@ -189,7 +190,7 @@ reclaim_rebuildable() {
         reap_path tree "$rs_p"
     done
     if [ -d "$rs_d/Stream" ] && [ ! -L "$rs_d/Stream" ] && ! is_mounted "$rs_d/Stream"; then
-        ls -tr "$rs_d/Stream" 2>/dev/null | grep -E '^((netease-|soundcloud-|beatport-)?[0-9]+[.](flac|mp3|mp4)|spotify-[A-Za-z0-9]+[.](ogg|flac|mp3|mp4)|applemusic-(i[.])?[A-Za-z0-9]+[.]flac|cloud-[0-9a-f]{64}[.](flac|mp3|ogg|m4a|aac|wav|aif|aiff|alac)|nas-[0-9a-f]{64}[.][^/]*|subsonic-[A-Za-z0-9_-]*[.][^/]*)$' |
+        ls -tr "$rs_d/Stream" 2>/dev/null | grep -E '^((netease-|soundcloud-|beatport-)?[0-9]+[.](flac|mp3|mp4)|spotify-[A-Za-z0-9]+[.](ogg|flac|mp3|mp4)|applemusic-(i[.])?[A-Za-z0-9]+[.]flac|official-[a-z0-9]+-[A-Za-z0-9._]+[.](ogg|flac|mp3|mp4)|cloud-[0-9a-f]{64}[.](flac|mp3|ogg|m4a|aac|wav|aif|aiff|alac)|nas-[0-9a-f]{64}[.][^/]*|subsonic-[A-Za-z0-9_-]*[.][^/]*)$' |
             while IFS= read -r rs_n; do reap_path file "$rs_d/Stream/$rs_n"; done || :
     fi
     if [ -d "$rs_d/logs" ] && [ ! -L "$rs_d/logs" ]; then
@@ -413,6 +414,17 @@ safe_mode() {
     [ -e "$dest/ui/safe-mode" ] || [ -e "${ENGINEX_GUARD_RUN_DIR:-/run/enginex/guard}/safe-mode" ]
 }
 
+# The official Engine waits for the boot run of this script (start_wait in engine_ui_hook.c): "restart" makes it end at once, right before systemd is
+# asked for ours, so that nobody waits the 2 to 4 s it takes to stop; "stay" lets it go on. Said as early as it is known.
+start_answer() {
+    [ "$start_run" = 1 ] || return 0
+    start_file=${ENGINEX_RUN_DIR:-/run}/enginex-start-answer
+    { echo "$1" > "$start_file.new" && mv -f "$start_file.new" "$start_file"; } 2>/dev/null || :
+}
+start_run=0
+[ "$#" != 0 ] || start_run=1
+! safe_mode || start_answer stay
+
 # stream-sync hosts embedded deemixd and feature-gated Pro DJ Link in-process (3-in-1);
 # both honor hook-disable.conf live without standalone systemd daemons.
 services="enginex-stream-sync.service engine-guardian.service"
@@ -564,6 +576,8 @@ restore_gen2_timezone() {
                     }
                 }
             ' "$conf" > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 0; }
+            # BusyBox awk says 0 for output it could not write: every line of the original, or the copy is not used
+            [ "$(wc -l < "$tmp")" -ge "$(wc -l < "$conf")" ] || { rm -f "$tmp"; return 0; }
         else
             printf '[TimeDateSettings]\nTZEnvVar=%s\n' "$tz" > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 0; }
         fi
@@ -754,6 +768,7 @@ case $build_id in
     *)
         msg="boot-activate: stock Engine build ID (${build_id:-unknown}) is not 5.4.0; skipping EngineX OS activation so 5.4.0 QML is not injected into older Engine"
         echo "$msg" >&2
+        start_answer stay
         ! command -v logger >/dev/null 2>&1 || logger -p user.warning -t enginex-boot-activate "$msg" 2>/dev/null || :
         if [ -f /run/systemd/system/enginex-data-grow.service ] &&
             [ "$(cat "${ENGINEX_PID1_COMM:-/proc/1/comm}" 2>/dev/null)" = systemd ] && systemctl daemon-reload >/dev/null 2>&1; then
@@ -778,6 +793,9 @@ cat <<EOF > /run/systemd/system/engine.service.d/99-enginex.conf
 [Unit]
 Wants=enginex-stream-sync.service engine-guardian.service
 After=enginex-stream-sync.service
+# engine-ui-guard ends a crash loop: three crashes take the Mods out, three more end in safe mode, with the official Engine of every start
+# before them 8 starts. systemd gives up at the 6th within 10 s, and the unit stayed dark until its plug was pulled.
+StartLimitBurst=12
 
 [Service]
 UnsetEnvironment=LD_PRELOAD
@@ -1076,8 +1094,10 @@ if [ "$(cat "${ENGINEX_PID1_COMM:-/proc/1/comm}" 2>/dev/null)" = systemd ] && sy
         : > "${ENGINEX_TZ_NEWER_MARKER:-/run/enginex-tz-newer}" 2>/dev/null || :
     fi
     if ! safe_mode; then
+        start_answer restart
         systemctl restart --no-block engine.service || systemctl restart engine.service || :
     else
+        start_answer stay
         "$bin_dir/engine-ui-guard" pre
     fi
 else
@@ -1608,12 +1628,29 @@ def default_boot_clip(prefix):
     return SPLASH_CLIPS_DIR / 'gen2-960x600.mp4'
 
 
+def start_film_files(src, members, upright):
+    """The start film (#475), which tools/bootvid/start_film.h shows before Engine does: the clip and the version for it. SYSTEM ONE's start picture stands
+    upright, so it has its own."""
+    clip = SPLASH_CLIPS_DIR / ('az04-systemone-start.mp4' if upright else 'gen2-start.mp4')
+    pictures = {m.name.lstrip('./'): m for m in members}
+    new, badge = (pictures.get(f'icons/splash/{n}') for n in ('800x1280/version_grey.png' if upright else '1280x800/version_new.png', 'version.png'))
+    if not (clip.is_file() and new and badge):
+        return {}
+    spec = importlib.util.spec_from_file_location('start_overlay', Path(__file__).resolve().parents[2] / 'tools/bootvid/start_overlay.py')
+    overlay = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(overlay)
+    where = 'icons/splash/800x1280' if upright else 'icons/splash/1280x800'
+    return {f'{where}/start.mp4': clip.read_bytes(),
+            f'{where}/start.ovl': overlay.build(src.extractfile(new).read(), src.extractfile(badge).read(), upright)}
+
+
 def ui_packs_tar(path, prefix=None, boot_clip=None):
     """The UI packs as a plain tar (BusyBox tar on the device), checked for packs/.
 
     When prefix is set and the pack includes icons/splash/, drops opposite-orientation
     splash assets and installs the model-matched boot film clip (gen2-960x600.mp4,
-    az04-prime4g2.mp4, or az04-systemone.mp4) at icons/splash/<orient>/intro.mp4.
+    az04-prime4g2.mp4, or az04-systemone.mp4) at icons/splash/<orient>/intro.mp4,
+    and the start film beside it (start_film_files).
     """
     with tarfile.open(path) as src:
         members = src.getmembers()
@@ -1664,6 +1701,10 @@ def ui_packs_tar(path, prefix=None, boot_clip=None):
                 info = tarfile.TarInfo(clip_arc)
                 info.size, info.mode = len(clip_bytes), 0o644
                 dst.addfile(info, io.BytesIO(clip_bytes))
+            for name, data in (start_film_files(src, members, prefix == 'SYSTEMONE') if prefix and has_splash else {}).items():
+                info = tarfile.TarInfo(name)
+                info.size, info.mode = len(data), 0o644
+                dst.addfile(info, io.BytesIO(data))
     return out.getvalue()
 
 

@@ -566,17 +566,30 @@ func (g *tidalGateway) rbxWriteAnalysis(id int64, ip string, tid uint32, rbPath,
 	// load then gets the grid the owner's row holds now (rekordbox_owner_grid.go).
 	ownerFitted := func() bool { return overNFS && rbxSnapshotFitted(rbxOwnerSnapshot(ctx, ip), ip, rbPath) }
 	replace := false
-	if rbxAnalysisReady(id) {
-		stamp, _ := os.ReadFile(rbxAnalysisPath(id) + ".source")
-		if _, cachedFitted := rbxReadSourceStamp(stamp); ownerFitted() == cachedFitted {
+	for {
+		replace = false
+		if rbxAnalysisReady(id) {
+			stamp, _ := os.ReadFile(rbxAnalysisPath(id) + ".source")
+			if _, cachedFitted := rbxReadSourceStamp(stamp); ownerFitted() == cachedFitted {
+				return
+			}
+			replace = true
+		}
+		done, busy := rbxAnalysisClaim(id)
+		if done != nil {
+			defer done()
+			break
+		}
+		if busy == nil || rbxRunning(file) != nil {
+			return // no waiting while the copy is still arriving: the loads that share it answer at once
+		}
+		// Another job is reading this track: the load's answer waits for it, then looks again.
+		select {
+		case <-busy:
+		case <-ctx.Done():
 			return
 		}
-		replace = true
 	}
-	if _, running := rbxAnalysing.LoadOrStore(id, true); running {
-		return
-	}
-	defer rbxAnalysing.Delete(id)
 	defer rbxClaim()()
 	rbxSession.Lock()
 	link, err := g.s.rbxDial(ctx, ip)
@@ -585,8 +598,16 @@ func (g *tidalGateway) rbxWriteAnalysis(id int64, ip string, tid uint32, rbPath,
 		log.Printf("stream-sync: load track=%d provider=rekordbox step=analysis result=failed error=%v", id, err)
 		return
 	}
-	t, a, source := rbxReadAnalysis(link, tid, rbPath)
+	t, a, source, cut := rbxReadAnalysis(link, tid, rbPath)
 	link.Close()
+	if cut { // a dropped request is not the track's answer: once more, on a new session
+		if again, err := g.s.rbxDial(ctx, ip); err == nil {
+			if t2, a2, source2, cut2 := rbxReadAnalysis(again, tid, rbPath); !cut2 {
+				t, a, source = t2, a2, source2
+			}
+			again.Close()
+		}
+	}
 	rbxSession.Unlock()
 	rbxHeader(file, &t)
 	_, slot := rbxMedia(ip)
@@ -595,6 +616,20 @@ func (g *tidalGateway) rbxWriteAnalysis(id int64, ip string, tid uint32, rbPath,
 
 func rbxAnalysisPath(id int64) string {
 	return filepath.Join(rbxAnalysisDir, strconv.FormatInt(id, 10)+".bin")
+}
+
+// rbxAnalysisClaim marks track id as being read, until done is called. While another job reads it,
+// done is nil and busy closes when that job ends.
+func rbxAnalysisClaim(id int64) (done func(), busy <-chan struct{}) {
+	mine := make(chan struct{})
+	if other, running := rbxAnalysing.LoadOrStore(id, mine); running {
+		theirs, _ := other.(chan struct{})
+		return nil, theirs
+	}
+	return func() {
+		rbxAnalysing.Delete(id)
+		close(mine)
+	}, nil
 }
 
 func rbxAnalysisReady(id int64) bool {
@@ -634,15 +669,16 @@ func rbxIndexReplay(id int64, rbPath, file string) {
 	rbxWriteCache(key, []byte(entry))
 }
 
-func rbxReadAnalysis(link rbxLink, tid uint32, rbPath string) (rekordbox.Track, *rekordbox.Analysis, rbxFingerprint) {
+// cut: a waveform request failed and none answered, so the missing waveform says nothing about the track.
+func rbxReadAnalysis(link rbxLink, tid uint32, rbPath string) (rekordbox.Track, *rekordbox.Analysis, rbxFingerprint, bool) {
 	var meta []prolink.RekordboxItem
 	if m, ok := link.(interface {
 		Metadata(uint32) ([]prolink.RekordboxItem, error)
 	}); ok {
 		meta, _ = m.Metadata(tid)
 	}
-	a, source := rbxAnalysisWithSource(link, tid)
-	return rbxTrackFacts(meta, tid, rbPath), a, source
+	a, source, cut := rbxAnalysisWithSource(link, tid)
+	return rbxTrackFacts(meta, tid, rbPath), a, source, cut
 }
 
 func rbxEncodeAnalysis(p enginedb.Performance) []byte {
@@ -859,10 +895,11 @@ func (g *tidalGateway) rbxRefresh(ctx context.Context, link rbxLink, ip string, 
 	if ctx.Err() != nil {
 		return
 	}
-	if _, running := rbxAnalysing.LoadOrStore(id, true); running {
+	done, _ := rbxAnalysisClaim(id)
+	if done == nil {
 		return
 	}
-	defer rbxAnalysing.Delete(id)
+	defer done()
 	out := rbxAnalysisPath(id)
 	stamp, _ := os.ReadFile(out + ".source")
 	previous, cachedFitted := rbxReadSourceStamp(stamp)
@@ -1044,12 +1081,14 @@ func (g *tidalGateway) rbxPrefetchTrack(ctx context.Context, link rbxLink, ip st
 	if err != nil || info.SampleRate <= 0 || info.Samples == 0 {
 		return
 	}
-	t, a, source := rbxReadAnalysis(link, tid, rbPath)
+	t, a, source, cut := rbxReadAnalysis(link, tid, rbPath)
 	rbxApplyHeader(&t, info)
-	if ctx.Err() == nil {
-		if _, running := rbxAnalysing.LoadOrStore(id, true); !running {
+	// Engine fills a row once, from what is here when it reads it. A read that lost the waveform
+	// is left out, so the load reads it again instead of filling the row without one (#434).
+	if ctx.Err() == nil && !cut {
+		if done, _ := rbxAnalysisClaim(id); done != nil {
 			rbxStoreAnalysis(id, t, a, source, true, g.rbxOwnerFitted(ctx, ip, rbPath))
-			rbxAnalysing.Delete(id)
+			done()
 		}
 	}
 }
@@ -1315,26 +1354,28 @@ func rbxParsePrefix(file string, head []byte, size int64) (compat.AudioInfo, err
 // the plain cue list (0x2104) does (#434): a deck given grid and cues without an overview
 // analyses the track itself, and the cues are the ones rekordbox did not hand over.
 func rbxAnalysis(link rbxLink, id uint32) *rekordbox.Analysis {
-	a, _ := rbxAnalysisWithSource(link, id)
+	a, _, _ := rbxAnalysisWithSource(link, id)
 	return a
 }
 
-func rbxAnalysisWithSource(link rbxLink, id uint32) (*rekordbox.Analysis, rbxFingerprint) {
+func rbxAnalysisWithSource(link rbxLink, id uint32) (*rekordbox.Analysis, rbxFingerprint, bool) {
 	if m, ok := link.(interface {
 		AnalysisOf(uint32) *rekordbox.Analysis
 	}); ok {
-		return m.AnalysisOf(id), rbxFingerprint{} // a player's medium: its ANLZ files
+		return m.AnalysisOf(id), rbxFingerprint{}, false // a player's medium: its ANLZ files
 	}
 	a := &rekordbox.Analysis{}
 	l, ok := link.(interface {
 		Analysis(uint32, string, string) ([]byte, error)
 	})
 	if !ok {
-		return a, rbxFingerprint{}
+		return a, rbxFingerprint{}, false
 	}
+	failed := false
 	read := func(tag, file string) {
 		b, err := l.Analysis(id, tag, file)
 		if err != nil {
+			failed = failed || tag[:2] == "PW"
 			return
 		}
 		out := make([]byte, 28, 28+len(b))
@@ -1375,9 +1416,11 @@ func rbxAnalysisWithSource(link rbxLink, id uint32) (*rekordbox.Analysis, rbxFin
 	// A rekordbox that answers status 50 to every tag (reported for 7.3, #434) still has the
 	// waveform for the requests a CDJ makes, and a deck given none analyses the track again.
 	if !rbxHasWave(a) {
-		if w, ok := rbxFallbackWaveform(link, id); ok {
+		w, ok, err := rbxFallbackWaveform(link, id)
+		if ok {
 			a.Waveforms = append(a.Waveforms, w)
 		}
+		failed = failed || err != nil
 	}
 	edits, source := rbxReadSourceEdits(link, id, rbxFingerprint{})
 	if len(a.Beats) == 0 {
@@ -1387,7 +1430,7 @@ func rbxAnalysisWithSource(link rbxLink, id uint32) (*rekordbox.Analysis, rbxFin
 	if len(a.Cues) == 0 {
 		a.Merge(&rekordbox.Analysis{Cues: edits.Cues})
 	}
-	return a, source
+	return a, source, failed && !rbxHasWave(a)
 }
 
 type rbxFingerprint [2 * sha256.Size]byte

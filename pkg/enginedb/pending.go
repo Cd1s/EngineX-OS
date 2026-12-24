@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"os"
 	"path/filepath"
@@ -46,6 +47,8 @@ type Pending struct {
 	TrackMetadata []PendingTrackMetadata `json:"trackMetadata,omitempty"`
 	// BeatGrids are AI beatgrid repairs (beatgrid_repair.go): only the adjusted grid changes.
 	BeatGrids []PendingBeatgrid `json:"beatGrids,omitempty"`
+	// Traktor imports (traktor_import.go, #505): merged with the row as it is when applied.
+	Traktor []PendingTraktor `json:"traktor,omitempty"`
 }
 
 var pendingMu sync.Mutex
@@ -202,7 +205,9 @@ func ApplyPending(ctx context.Context, root string) (int, error) {
 			if _, err := os.Stat(filepath.Join(root, "Engine Library", filepath.FromSlash(m.NewPath))); err != nil {
 				continue
 			}
-			r, err := tx.ExecContext(ctx, `UPDATE Track SET path=?, filename=? WHERE id=? AND path=?`, m.NewPath, filepath.Base(m.NewPath), m.ID, m.OldPath)
+			// OR IGNORE: Engine may have added a row for the new path meanwhile (Track's path is
+			// unique). That move is dropped; an error would hold back the whole queue for good.
+			r, err := tx.ExecContext(ctx, `UPDATE OR IGNORE Track SET path=?, filename=? WHERE id=? AND path=?`, m.NewPath, filepath.Base(m.NewPath), m.ID, m.OldPath)
 			if err != nil {
 				return 0, err
 			}
@@ -211,7 +216,18 @@ func ApplyPending(ctx context.Context, root string) (int, error) {
 			}
 		}
 	}
+	// A library without PerformanceData keeps its cues in the sidecar file alone: a queued
+	// edit for it has nothing to write here, and an error would hold back the whole queue.
+	var cueTable bool
+	if len(p.HotCues) > 0 {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='PerformanceData' COLLATE NOCASE)`).Scan(&cueTable); err != nil {
+			return 0, err
+		}
+	}
 	for _, c := range p.HotCues {
+		if !cueTable {
+			break
+		}
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
@@ -230,7 +246,7 @@ func ApplyPending(ctx context.Context, root string) (int, error) {
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
-		r, err := tx.ExecContext(ctx, `UPDATE Track SET genre=?, comment=?, label=? WHERE id=?`, m.Genre, m.Comment, m.Label, m.TrackID)
+		r, err := SetTrackMetadata(ctx, tx, m.TrackID, m.Genre, m.Comment, m.Label)
 		if err != nil {
 			return 0, err
 		}
@@ -248,6 +264,10 @@ func ApplyPending(ctx context.Context, root string) (int, error) {
 				return 0, err
 			}
 			sha := g.AuditedSHA256
+			var current []byte
+			if err := tx.QueryRowContext(ctx, `SELECT beatData FROM PerformanceData WHERE trackId=?`, g.TrackID).Scan(&current); err == nil && TraktorGridImported(root, g.TrackID, current) {
+				continue // a grid the Traktor import wrote is the DJ's, like a rekordbox one
+			}
 			// A stale, locked, edited or imported row drops its repair; only a database error aborts.
 			_, err := repairBeatgridTx(ctx, tx, g.TrackID, func(b []byte) bool { return BeatDataSHA256(b) == sha }, g.Anchors)
 			switch {
@@ -260,16 +280,60 @@ func ApplyPending(ctx context.Context, root string) (int, error) {
 			}
 		}
 	}
+	var libTraktor, stmTraktor []PendingTraktor
+	for _, e := range p.Traktor {
+		if e.DB == STMFile {
+			stmTraktor = append(stmTraktor, e)
+		} else {
+			libTraktor = append(libTraktor, e)
+		}
+	}
+	traktorDone := map[string]TraktorRecord{}
+	if len(libTraktor) > 0 {
+		k, done, err := applyPendingTraktor(ctx, tx, libTraktor, time.Now())
+		if err != nil {
+			return 0, err // roll back the batch and leave the queue for a retry
+		}
+		n += k
+		traktorDone = done
+	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
-	if len(remaining.Relocate) == 0 && len(remaining.HotCues) == 0 && len(remaining.TrackMetadata) == 0 && len(remaining.BeatGrids) == 0 {
+	if err := updateTraktorRecord(root, traktorDone); err != nil {
+		log.Printf("enginedb: Traktor import record: %v", err)
+	}
+	if len(stmTraktor) > 0 {
+		// Streamed rows (traktor_streamed.go): Engine's stm.db, only when nothing has it open.
+		k, keep, err := applyPendingTraktorSTM(ctx, root, stmTraktor)
+		if err != nil {
+			log.Printf("enginedb: Traktor import of streamed rows kept for a retry: %v", err)
+		}
+		n += k
+		remaining.Traktor = append(remaining.Traktor, keep...)
+	}
+	if len(remaining.Relocate) == 0 && len(remaining.HotCues) == 0 && len(remaining.TrackMetadata) == 0 && len(remaining.BeatGrids) == 0 && len(remaining.Traktor) == 0 {
 		return n, os.Remove(path)
 	}
 	if err := writePending(path, remaining); err != nil {
 		return n, err
 	}
 	return n, nil
+}
+
+// SetTrackMetadata writes a deck's genre, comment and label. Sync Manager in Engine DJ Desktop
+// skips a track whose flag is not set (#521). A library without that column takes the three
+// fields alone: failing there refused the edit and held back every other queued one.
+func SetTrackMetadata(ctx context.Context, q sqlExecQuerier, trackID int64, genre, comment, label string) (sql.Result, error) {
+	var flagged bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_table_info('Track') WHERE name='isMetadataOfPackedTrackChanged' COLLATE NOCASE)`).Scan(&flagged); err != nil {
+		return nil, err
+	}
+	set := `genre=?, comment=?, label=?`
+	if flagged {
+		set += `, isMetadataOfPackedTrackChanged=1`
+	}
+	return q.ExecContext(ctx, `UPDATE Track SET `+set+` WHERE id=?`, genre, comment, label, trackID)
 }
 
 type sqlExecQuerier interface {

@@ -487,6 +487,97 @@ static void write_setting(const char *value) {
     assert(!fclose(f));
 }
 
+// --- how fast an analysis has to be: the song a deck holds as on the official software (nice -5), a whole drive in the background (nice 10)
+#ifndef OA_ENTRY
+#define OA_ENTRY oa_process_song /* what the analyzer's own process() is led to */
+#endif
+static struct { pid_t helper; int at_once, helpers, later, after_ms; const char *write_later; } nice_seen;
+
+static void *nice_helper(void *stop) { // the analyzer's main thread, which hands the results to Engine
+    __atomic_store_n(&nice_seen.helper, (pid_t)syscall(SYS_gettid), __ATOMIC_RELEASE);
+    while (!__atomic_load_n((int *)stop, __ATOMIC_ACQUIRE)) usleep(2000);
+    return NULL;
+}
+
+static void nice_job(void *o, const struct oa_string *path, const uchar *prefs, int overview_size) {
+    (void)o, (void)path, (void)prefs, (void)overview_size;
+    nice_seen.at_once = getpriority(PRIO_PROCESS, 0);
+    nice_seen.helpers = getpriority(PRIO_PROCESS, (id_t)nice_seen.helper);
+    if (nice_seen.write_later) write_ds(nice_seen.write_later);
+    nice_seen.later = nice_seen.at_once;
+    for (nice_seen.after_ms = 0; nice_seen.after_ms < 1200; nice_seen.after_ms += 10) {
+        nice_seen.later = getpriority(PRIO_PROCESS, 0);
+        if (nice_seen.later != nice_seen.at_once) break;
+        usleep(10000);
+    }
+}
+
+static void nice_song(const char *file, const char *state, const char *later) {
+    uint16_t text[512];
+    size_t n = strlen(file);
+    for (size_t i = 0; i <= n; i++) text[i] = (uchar)file[i];
+    struct oa_string path = {NULL, text, (ssize_t)n};
+    static uchar runner[512], prefs[16];
+    if (state) write_ds(state); else unlink(deck_state_file);
+    nice_seen.write_later = later;
+    OA_ENTRY(runner, &path, prefs, 1024);
+}
+
+static int tasks_now(void) {
+    DIR *d = opendir("/proc/self/task");
+    int n = 0;
+    for (struct dirent *e; (e = readdir(d));) n += e->d_name[0] != '.';
+    closedir(d);
+    return n;
+}
+
+static void test_analysis_priority(void) {
+    int stop = 0;
+    pthread_t helper;
+    if (geteuid()) { puts("analysis priority: skipped, only root may raise one"); return; }
+    write_setting("engine");
+    snprintf(deck_state_file, sizeof deck_state_file, "/tmp/test-deck-state-nice-%d", (int)getpid());
+    assert(!pthread_create(&helper, NULL, nice_helper, &stop));
+    while (!__atomic_load_n(&nice_seen.helper, __ATOMIC_ACQUIRE)) usleep(1000);
+    int threads = tasks_now();
+    oa_process_fn was = oa_orig;
+    oa_orig = nice_job;
+    assert(!setpriority(PRIO_PROCESS, 0, 10) && !setpriority(PRIO_PROCESS, (id_t)nice_seen.helper, 10)); // as the constructor leaves them
+
+    // The song a deck is loading, and the one it has loaded: Engine's own priority from the start, on every thread, to the end.
+    nice_song("/media/USB/Music/New One.mp3", "ts=5\n1 loading 5 New One.mp3\n2 loaded 3 Other.mp3\n", NULL);
+    assert(nice_seen.at_once == -5 && nice_seen.helpers == -5 && nice_seen.later == -5);
+    nice_song("/media/USB/Music/New One.mp3", "ts=5\n3 loaded 5 New One.mp3\n", NULL);
+    assert(nice_seen.at_once == -5 && nice_seen.later == -5);
+    // A song that no deck holds, right after one that had to be fast: in the background, whatever the decks do besides.
+    nice_song("/media/USB/Music/Whole Drive.mp3", "ts=5\n1 loading 5 New One.mp3\n2 loading 5 \n", NULL);
+    assert(nice_seen.at_once == 10 && nice_seen.helpers == 10 && nice_seen.later == 10);
+    // The screen's file comes after the analysis has begun; and a DJ loads a song that the background works on just then.
+    nice_song("/media/USB/Music/Late.mp3", "ts=5\n1 loaded 5 New One.mp3\n", "ts=6\n1 loading 6 Late.mp3\n");
+    assert(nice_seen.at_once == 10 && nice_seen.later == -5 && nice_seen.after_ms < 900);
+    // Something else goes on that deck: no hurry any more.
+    nice_song("/media/USB/Music/Late.mp3", "ts=6\n1 loading 6 Late.mp3\n", "ts=7\n1 loading 7 Next.mp3\n");
+    assert(nice_seen.at_once == -5 && nice_seen.later == 10);
+    // Nobody writes what the decks do (the service is not there), or it is no such file: as Engine does it.
+    nice_song("/media/USB/Music/New One.mp3", NULL, NULL);
+    assert(nice_seen.at_once == -5 && nice_seen.later == -5);
+    nice_song("/media/USB/Music/New One.mp3", "garbage\n", NULL);
+    assert(nice_seen.at_once == -5);
+    // Between two songs nothing is watched and nothing changed; one watch serves them all.
+    write_ds("ts=8\n1 loading 8 Next.mp3\n");
+    usleep(3 * OA_PRIORITY_MS * 1000);
+    assert(getpriority(PRIO_PROCESS, 0) == -5);
+    assert(tasks_now() == threads + 1);
+
+    oa_orig = was;
+    __atomic_store_n(&stop, 1, __ATOMIC_RELEASE);
+    pthread_join(helper, NULL);
+    unlink(deck_state_file);
+    deck_state_file[0] = 0;
+    setpriority(PRIO_PROCESS, 0, 0);
+    puts("analysis priority: the song on a deck at Engine's own nice -5, everything else in the background: PASS");
+}
+
 int main(void) {
     char setting_template[] = "/tmp/enginex-analysis-setting-XXXXXX";
     int setting_fd = mkstemp(setting_template);
@@ -1221,6 +1312,7 @@ int main(void) {
         unlink(deck_state_file);
         deck_state_file[0] = '\0';
     }
+    test_analysis_priority();
     puts("analysis takeover contract: PASS");
     return 0;
 }

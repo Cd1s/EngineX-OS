@@ -216,11 +216,19 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 	// 107 P2: HTTP 200 is not the worker's greeting (the backend flushes the status before it reads the worker's
 	// stdout), and the stall watchdog only runs while frames are owed. The startup bound therefore runs on until
 	// the worker's first bytes of the Stems stream, counted from the request.
-	go watchGreeting(ctx, pipe, startupTimeout-time.Since(reqStart), &startupFired, cancel)
+	// #507: the renderer names its model. A High render (htdemucs_ft, four models) takes about four times as long per
+	// window, so both bounds grow with it; they still run only while the renderer owes stems, and a dead renderer
+	// (closed connection, nothing for the paced bound) is still given up. An older renderer sends no model: standard.
+	model := cleanModel(resp.Header.Get(ModelHeader))
+	if q := qualityFrom(ctx); q != nil {
+		q.Model = model
+	}
+	greeting := paced(startupTimeout, model)
+	go watchGreeting(ctx, pipe, greeting-time.Since(reqStart), &startupFired, cancel)
 	// #197 round 4: a renderer that fails or stalls mid-way no longer loses the render (with Fallback set, as on a
 	// deck): the deck's own separator takes the session over from the first frame the renderer had not returned.
 	var stalled atomic.Bool
-	stall := stallTimeout
+	stall := paced(stallTimeout, model)
 	if Fallback != nil {
 		go watchStall(ctx, pipe, stall, &stalled, cancel)
 	}
@@ -229,7 +237,7 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 		if stalled.Load() {
 			why = fmt.Errorf("no stems from the renderer for %v", stall)
 		} else if startupFired.Load() && !pipe.workerHeard() {
-			why = fmt.Errorf("%w: no greeting from the renderer's worker within %v", ErrUnavailable, startupTimeout)
+			why = fmt.Errorf("%w: no greeting from the renderer's worker within %v", ErrUnavailable, greeting)
 		}
 		if Fallback == nil || callerCtx.Err() != nil {
 			return why
@@ -364,6 +372,9 @@ func newEngineRequest(ctx context.Context, endpoint, secret string, up *uploader
 	}
 	if encode != "" {
 		req.Header.Set(EncodeHeader, encode)
+	}
+	if q := qualityFrom(ctx); q != nil && NormalizeQuality(q.Want) == QualityHigh {
+		req.Header.Set(QualityHeader, QualityHigh) // #507: only sent to a renderer that listed high
 	}
 	req.Close = true
 	return req, nil
@@ -734,6 +745,7 @@ type idleBody struct {
 	uploadDone bool
 	stopped    bool
 	inited     bool    // the init header has arrived
+	pace       int     // #507: the session model's pace (4 for htdemucs_ft): its progress floor is divided by it
 	audio      float64 // seconds of audio received
 	mark       float64 // audio at the last progress check
 }
@@ -788,7 +800,7 @@ func (b *idleBody) touchDrain() {
 func (b *idleBody) expire(cancel func()) {
 	b.mu.Lock()
 	keep := b.uploadDone || b.stopped // it fired as the upload ended
-	if !keep && b.inited && b.audio-b.mark >= uploadProgressFloor*uploadProgressRead.Seconds() {
+	if !keep && b.inited && b.audio-b.mark >= uploadProgressFloor/float64(max(1, b.pace))*uploadProgressRead.Seconds() {
 		b.mark, keep = b.audio, true
 		b.timer.Reset(uploadProgressRead)
 	}
@@ -819,6 +831,9 @@ type Backend struct {
 	Slot   chan struct{}
 	Log    io.Writer
 	Name   string // separator reported by /healthz: hpss (default) or htdemucs
+	// Qualities: the Stems qualities an htdemucs renderer can render now (#507): nil or [standard], or
+	// [standard high] when the htdemucs_ft weights are installed. Listed on /healthz; High is rendered only then.
+	Qualities []string
 	// MinFree: a session starts only with this much memory available (#197 round 3: an 8 GB Mac mini swapped and
 	// stalled a render). Short of it the deck hears "busy" before any stems and renders elsewhere, complete. 0: off.
 	MinFree uint64
@@ -842,12 +857,23 @@ func (f *flushWriter) Write(p []byte) (int, error) {
 	}
 	return n, e
 }
-func (b *Backend) renderMemoryOK(w http.ResponseWriter) bool {
-	if b.MinFree > 0 {
-		if free, known := availableMemory(); known && free < b.MinFree {
+func (b *Backend) qualities() []string {
+	if len(b.Qualities) == 0 {
+		return []string{QualityStandard}
+	}
+	return b.Qualities
+}
+
+func (b *Backend) renderMemoryOK(w http.ResponseWriter, model string) bool {
+	need := b.MinFree
+	if model == ModelHigh {
+		need += need / 2 // #507: htdemucs_ft peaked near 3 GB where htdemucs takes 1.9 GB
+	}
+	if need > 0 {
+		if free, known := availableMemory(); known && free < need {
 			if b.Log != nil {
 				fmt.Fprintf(b.Log, "renderer busy: %.2f GB of memory free, a render needs %.2f GB\n", float64(free)/(1<<30),
-					float64(b.MinFree)/(1<<30))
+					float64(need)/(1<<30))
 			}
 			http.Error(w, "renderer busy: low memory", http.StatusServiceUnavailable)
 			return false
@@ -879,10 +905,14 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		device, _ := os.Hostname()
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"ok": true, "protocol": Protocol, "separator": separator,
+		h := map[string]any{"ok": true, "protocol": Protocol, "separator": separator,
 			"backend": name, "device": device, "sessions": cap(b.Slot), "busy": len(b.Slot) >= cap(b.Slot),
 			"aac2": true, "encode": []string{EncodeAAC2, EncodeAAC},
-			"realtime": b.Name != "" && b.Name != "hpss", "realtime_protocol": liveProtocol})
+			"realtime": b.Name != "" && b.Name != "hpss", "realtime_protocol": liveProtocol}
+		if b.Name == Neural {
+			h["quality"], h["quality_protocol"] = b.qualities(), QualityProtocol
+		}
+		json.NewEncoder(w).Encode(h)
 		return
 	}
 	if r.Method == "POST" && r.URL.Path == "/v1/stems/segment" {
@@ -904,7 +934,11 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "renderer busy", http.StatusServiceUnavailable)
 		return
 	}
-	if !b.renderMemoryOK(w) {
+	model := ""
+	if b.Name == Neural {
+		model = sessionModel(r.Header.Get(QualityHeader), b.qualities())
+	}
+	if !b.renderMemoryOK(w, model) {
 		return
 	}
 	if err := http.NewResponseController(w).EnableFullDuplex(); err != nil {
@@ -937,6 +971,7 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// #197: the deck asked for Engine's encode too; the worker sends it when it can (engine_aac.py).
 	var extraEnv []string
+	pace := 1
 	enc := r.Header.Get(EncodeHeader)
 	aac := framing == "2" && (enc == EncodeAAC || enc == EncodeAAC2)
 	if aac {
@@ -958,6 +993,13 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if pv := cleanVersion(r.Header.Get(ProtocolVersionHeader)); pv != "" {
 		extraEnv = append(extraEnv, "ENGINEX_STEMS_PV="+pv)
 	}
+	if b.Name == Neural {
+		// #507: every htdemucs session names its model, so a worker-wide STEMS_DEMUCS_MODEL never overrides what the
+		// deck asked for (exec keeps the last value of a repeated variable).
+		extraEnv = append(extraEnv, "STEMS_DEMUCS_MODEL="+model)
+		w.Header().Set(ModelHeader, model)
+		pace = modelPace(model)
+	}
 	if len(extraEnv) > 0 {
 		cmd.Env = append(os.Environ(), extraEnv...)
 	}
@@ -970,7 +1012,7 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	http.NewResponseController(w).Flush()
 	// A body error must terminate the worker; a normal EOF is how Engine ends a session.
 	done := make(chan error, 1)
-	body := &idleBody{r: r.Body, c: http.NewResponseController(w), tracker: UploadTracker{Packed: framing == "2"}}
+	body := &idleBody{r: r.Body, c: http.NewResponseController(w), tracker: UploadTracker{Packed: framing == "2"}, pace: pace}
 	body.timer = time.AfterFunc(uploadHeaderRead, func() { body.expire(cancel) })
 	defer body.timer.Stop()
 	go func() {

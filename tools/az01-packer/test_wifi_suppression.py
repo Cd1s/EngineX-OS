@@ -2,6 +2,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools/az01-packer'))
 import legacy_names as legacy
+import packs_once
 import subprocess
 import tempfile
 import unittest
@@ -26,7 +27,7 @@ class WifiSuppressionTest(unittest.TestCase):
             self.skipTest(f"{qrc} not found")
 
         out = self.tmp / "packs_540"
-        res = subprocess.run(
+        res = packs_once.run(
             ["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)],
             capture_output=True,
             text=True,

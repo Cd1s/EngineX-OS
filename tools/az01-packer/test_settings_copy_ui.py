@@ -29,6 +29,12 @@ def js_function(name):
     return text[start:end]
 
 
+def with_extras(name):
+    """The function with what it uses since the prompt offers saved views and MIDI mappings (#205)."""
+    return ("let scCopyViews = false, scCopyMidi = false, scCopyViewsFound = 0, scCopyMidiFound = 0; const scCopyExtrasChecks = {};\n"
+            + js_function("scCopyOfferExtras") + "\n" + js_function(name))
+
+
 class SettingsCopyUI(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "Node is required")
     def test_restart_requires_accept_and_refuses_playback(self):
@@ -57,7 +63,7 @@ assert.equal(quits,1); assert.equal(requests.at(-1).action,'apply');
 assert.equal(requests.at(-1).body.confirmed,true); assert.equal(requests.at(-1).body.playing,false);
 playing = false; scCopyConfirm(null,true,false); playing = true; finished(Prompt.AcceptRole);
 assert.equal(quits,1);
-'''.replace("FUNCTION", js_function("scCopyConfirm"))
+'''.replace("FUNCTION", with_extras("scCopyConfirm"))
         subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
@@ -94,7 +100,44 @@ assert.deepEqual(reqs, ['usb-preview', 'usb-prepare']);
 cb(null, 'drive profile changed'); assert.deepEqual(notices, ['drive profile changed']);
 // The deck's own staged load is not a user selection and asks nothing.
 drive({phase: 'load'}); assert.deepEqual(reqs, []); assert.equal(state.show.translator.state, false);
-'''.replace("FUNCTION", js_function("scCopyUSBPrompt"))
+'''.replace("FUNCTION", with_extras("scCopyUSBPrompt"))
+        subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_a_drive_changed_while_its_profile_is_asked_about_is_not_loaded(self):
+        """Engine loads the profile of the drive that is current at that moment. The preview and the DJ's answer take time: with another
+        drive selected meanwhile, Yes to stick A loaded stick B's profile."""
+        script = r'''
+const assert = require('assert');
+const Prompt = {No: 1, Yes: 2, AcceptRole: 3};
+let posts = [], reqs = [], cbs = [], answers = [], loads = 0, current = '/media/A';
+const scCopyEscape = s => s, scCopySummary = () => '', scCopyCapture = () => ({native: {}}), scCopyNotice = m => { throw Error(m); };
+const scCopyCurrentDrive = () => current;
+const scCopyRequest = (action, body, callback) => { reqs.push(action + ' ' + body.drive); cbs.push(callback); };
+const PlanckGUI = {views: {prompts: {post: p => { posts.push(p); return {finished: {connect: f => answers.push(f)}}; }}}};
+console.warn = () => {};
+let scCopyState = {operation: {}}, scCopyReturning = false, scCopyReturnUntil = 0, scCopyUSBLoading = false, scCopyAutoUSB = false;
+FUNCTION
+function start() {
+    posts = []; reqs = []; cbs = []; answers = []; loads = 0; current = '/media/A';
+    const show = {translator: {state: true}}, done = {translator: {state: false}};
+    scCopyUSBPrompt({messageText: 'Load?'}, show, done, () => loads++, null);
+    return show;
+}
+const preview = {includeEngineXAvailable: false, profileHash: 'h'};
+// Another drive before the preview is there: the question is about that one, never about A.
+let show = start(); current = '/media/B'; cbs[0](preview);
+assert.deepEqual([posts.length, reqs], [0, ['usb-preview /media/A', 'usb-preview /media/B']]);
+cbs[1](preview); answers[0](Prompt.AcceptRole);
+assert.equal(reqs.at(-1), 'usb-prepare /media/B'); cbs[2]({ok: true}); assert.equal(loads, 1);
+// Another drive while the question is open: Yes loads nothing, B is asked about; it has no profile, so all is over.
+show = start(); cbs[0](preview); current = '/media/B'; answers[0](Prompt.AcceptRole);
+assert.deepEqual(reqs, ['usb-preview /media/A', 'usb-preview /media/B']); assert.equal(loads, 0);
+cbs[1](null, 'no profile'); assert.deepEqual([posts.length, loads, show.translator.state], [1, 0, false]);
+// The drive was pulled and none is left: the same end.
+show = start(); current = ''; cbs[0](preview); cbs[1](null, 'no drive');
+assert.deepEqual([posts.length, loads, show.translator.state], [0, 0, false]);
+'''.replace("FUNCTION", with_extras("scCopyUSBPrompt"))
         subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
@@ -132,7 +175,7 @@ assert.equal(posts.length, 0); assert.deepEqual(reqs, ['usb-preview', 'usb-prepa
 assert.equal(yes.loads, 1); assert.equal(yes.show.translator.state, false); assert.equal(scCopyAutoUSB, true);
 let ask = drive('ask');
 assert.equal(posts.length, 1); assert.equal(posts[0].options, Prompt.No | Prompt.Yes); assert.equal(ask.loads, 0);
-'''.replace("FUNCTION", js_function("scCopyUSBPrompt"))
+'''.replace("FUNCTION", with_extras("scCopyUSBPrompt"))
         subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
@@ -224,7 +267,7 @@ assert.deepEqual(reqs, [''], 'Ultra mode must poll active USB load');
 assert.equal(sharePolls, 0, 'Ultra mode must not poll deck share');
 cb({operation: {id: 'op-ultra', phase: 'usb-load', operation: 'usb'}}, null, '{"id":"5"}');
 assert.equal(scCopyLoadStage, 2);
-'''.replace("PROMPT_FN", js_function("scCopyUSBPrompt")).replace("POLL_FN", js_function("scCopyPoll"))
+'''.replace("PROMPT_FN", with_extras("scCopyUSBPrompt")).replace("POLL_FN", js_function("scCopyPoll"))
         subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")

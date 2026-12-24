@@ -99,7 +99,7 @@ record() {
         return 0
     fi
     rm -f "$UI/.$1.$$" 2>/dev/null || :
-    case $1 in boot-failures|boot-window|safe-mode|boot-token|boot-ready|boot-started|boot-stage|boot-progress) ;; *) return 1 ;; esac
+    case $1 in boot-failures|boot-window|safe-mode|boot-token|boot-ready|boot-started|boot-stage|boot-progress|.qml-cache-id) ;; *) return 1 ;; esac
     rm -f "$UI/$1" 2>/dev/null || :
     mkdir -p "$run_ui" && [ ! -d "$run_ui/$1" ] && (umask 077; printf '%s\n' "$2" > "$run_ui/.$1.$$" && mv -f "$run_ui/.$1.$$" "$run_ui/$1")
 }
@@ -250,8 +250,29 @@ quarantine() {
         ! mountpoint -q "$f" || umount "$f" || :
     done
 }
+# mods_in_ui: Mods had their files in the interface of this start (the hook reads them in the Standard mode only).
+mods_in_ui() {
+    [ ! -e "$UI/mods-quarantined" ] && [ ! -e "$primary_ui/mods-quarantined" ] || return 1
+    ! grep -Eqx 'performance_mode=(club|minimal|ultra)' "$UI/settings.conf" 2>/dev/null || return 1
+    for _mu in "$UI" "$primary_ui"; do
+        [ -z "$(find "$_mu/mods-overlay" -type f -name '*.qml' 2>/dev/null | head -n 1)" ] || return 0
+    done
+    return 1
+}
 fallback() {
     case $1 in ui-ready-timeout|crash-loop|previous-fallback) ;; *) return 2 ;; esac
+    # #514: a Mod's interface files are not ours, and one that hangs or crashes Engine took the whole of EngineX with it.
+    # The Mods go first, once: EngineX starts again without them, and a start that fails without Mods ends in the stock
+    # Engine as before. Without the quarantine marker the console would bring the Mods back and this would never end.
+    if ! safe_mode && [ "$1" != previous-fallback ] && mods_in_ui; then
+        quarantine
+        if [ -e "$UI/mods-quarantined" ]; then
+            clear_marker last-crash boot-failures boot-window boot-token boot-ready boot-progress
+            record boot-stage mods-off || :
+            echo "engine-ui-guard: $1 with Mods in the interface: Mods are switched off, EngineX starts without them" >&2
+            return 0
+        fi
+    fi
     if ! safe_mode; then
         record boot-stage "$1"
         record safe-mode "$1" || return 1
@@ -298,6 +319,58 @@ engine_cache_dir() {
         engine_cache="${UI%/*}/cache/engine"
     else
         engine_cache=/data/enginex/cache/engine
+    fi
+}
+purge_engine_cache() {
+    [ -n "$engine_cache" ] || return 0
+    rm -rf "$engine_cache"
+    mkdir -p -m 0700 "$engine_cache" 2>/dev/null || :
+}
+# qml_want: names the interface files this start uses, in qml_want: the installed pack (.pack-id), the language when it is not
+# the English default (a pack of its own, as the hook picks it) and the content of the Mods' files. Only builtins without Mods.
+qml_want() {
+    qml_want= _qw_lang= _qw_mods=
+    read_state_var .pack-id qml_want
+    if [ -r "$UI/settings.conf" ]; then
+        while IFS= read -r _qw_l || [ -n "$_qw_l" ]; do
+            case $_qw_l in lang=zh-Hans|lang=zh-Hant|lang=es) _qw_lang=+${_qw_l#lang=} ;; esac
+        done < "$UI/settings.conf"
+    fi
+    if [ ! -e "$UI/mods-quarantined" ] && [ ! -e "$primary_ui/mods-quarantined" ]; then
+        for _qw_d in "$UI/mods-overlay" "$UI/mods-keyboard-overlay" "$primary_ui/mods-overlay" "$primary_ui/mods-keyboard-overlay"; do
+            [ -d "$_qw_d" ] || continue
+            case $_qw_mods in *"$_qw_d:"*) continue ;; esac # both names are the same folder on a deck
+            # manifest.json carries the time it was written; the console writes it for Mods without interface files too.
+            _qw_f=$(cd "$_qw_d" 2>/dev/null && find . -type f -exec sha256sum {} + 2>/dev/null | grep -v ' \./manifest\.json$' | LC_ALL=C sort)
+            [ -z "$_qw_f" ] || _qw_mods=$_qw_mods$_qw_d:$_qw_f
+        done
+    fi
+    if [ -n "$_qw_mods" ]; then
+        _qw_f=$(printf '%s\n' "$_qw_mods" | sha256sum 2>/dev/null)
+        _qw_f=${_qw_f%% *}
+        _qw_mods=+mods-${_qw_f:-unknown-$$}
+    fi
+    [ -z "$_qw_lang$_qw_mods" ] || qml_want=${qml_want:-1}$_qw_lang$_qw_mods
+}
+# qml_cache_fit: Qt's bytecode cache goes when it was made with other interface files. Over a cache of other files Qt's loader can
+# run for ever while a changed theme loads, and the deck stays on the boot picture (#514). `watch` seals the cache (.warm) with
+# the name kept here, that of the files Engine started with, not of what the console installs later.
+qml_cache_fit() {
+    qml_want
+    qml_had=
+    read_state_var .qml-cache-id qml_had
+    [ "$qml_had" = "${qml_want:-1}" ] || record .qml-cache-id "${qml_want:-1}" || :
+    [ -d "$UI/qml-cache" ] || return 0
+    warm_id=
+    [ ! -f "$UI/qml-cache/.warm" ] || IFS= read -r warm_id 2>/dev/null < "$UI/qml-cache/.warm" || warm_id=
+    [ "$warm_id" != "$qml_want" ] || return 0
+    [ -n "$qml_want" ] || [ "${warm_id#*+}" != "$warm_id" ] || return 0
+    rm -rf "$UI/qml-cache"
+    # Another pack, or a cache nobody sealed: its index and the shader cache go too. They do not depend on Mods or language.
+    if [ -z "$warm_id" ] || [ "${warm_id%%+*}" != "${qml_want%%+*}" ]; then
+        rm -f "$UI"/packs/*/.pack.bin 2>/dev/null || :
+        engine_cache_dir
+        purge_engine_cache
     fi
 }
 # Engine's saved streaming sign-ins. The EngineX services all run on Engine's TIDAL client, which logs in to
@@ -421,15 +494,29 @@ launch)
         quarantine
         exec "$@"
     fi
+    # The vendor loop starts Engine again after USB mode without `pre`; the console may have changed the Mods meanwhile.
+    qml_cache_fit
     # Stock folder drives can hold streaming metadata without removable media.
     # Engine creates its own library; never copy a user's library into this one.
     stream_dir=${primary_ui%/*}/stream-save
+    extra_drive=
     if (umask 077; mkdir -p "$stream_dir") && [ -w "$stream_dir" ]; then
         set -- "$@" "-extraDriveDir=$stream_dir"
-        # The extra drive replaces Engine's implicit Demo source.
-        if [ -d /usr/Engine/Content/DemoDevice ]; then
-            set -- "$@" "-demoDriveDir=/usr/Engine/Content/DemoDevice"
-        fi
+        extra_drive=1
+    fi
+    # #311: Wi-Fi Drop uploads to internal storage. A deck with no /media/az01-internal
+    # (PRIME 4 G2, SYSTEM ONE) lists no source for /data, so the folder is a drive of its own.
+    data_dir=${primary_ui%/*}
+    data_dir=${data_dir%/*}
+    drop_dir="$data_dir/Wi-Fi Drop"
+    if [ -d "$drop_dir" ] && [ ! -L "$drop_dir" ] && [ -w "$drop_dir" ] &&
+        ! [ "${ENGINEX_INTERNAL_MOUNT:-/media/az01-internal}" -ef "$data_dir" ]; then
+        set -- "$@" "-extraDriveDir=$drop_dir"
+        extra_drive=1
+    fi
+    # An extra drive replaces Engine's implicit Demo source.
+    if [ -n "$extra_drive" ] && [ -d /usr/Engine/Content/DemoDevice ]; then
+        set -- "$@" "-demoDriveDir=/usr/Engine/Content/DemoDevice"
     fi
     begin_attempt
     LD_PRELOAD=${ENGINEX_UI_HOOK:-/etc/enginex/libengine-ui-hook.so} "$@" &
@@ -526,7 +613,8 @@ watch)
                     fi
                     if [ -d "$UI/qml-cache" ]; then
                         pack_id= warm_id= has_qmlc=
-                        read_state_var .pack-id pack_id
+                        read_state_var .qml-cache-id pack_id
+                        [ -n "$pack_id" ] || read_state_var .pack-id pack_id
                         [ -n "$pack_id" ] || pack_id=1
                         [ ! -f "$UI/qml-cache/.warm" ] || IFS= read -r warm_id 2>/dev/null < "$UI/qml-cache/.warm" || warm_id=
                         if [ "$warm_id" != "$pack_id" ]; then
@@ -583,7 +671,8 @@ watch)
                             if [ "$(systemctl is-system-running 2>/dev/null)" != stopping ]; then
                                 # #451: stream-sync keeps the log of an Engine stop nobody asked for; this
                                 # restart looks like a service stop without the line.
-                                echo "engine-ui-guard: no main view $limit s after the start: Engine restarts in safe mode" >&2
+                                how='in safe mode'; safe_mode || how='without Mods'
+                                echo "engine-ui-guard: no main view $limit s after the start: Engine restarts $how" >&2
                                 systemctl reset-failed engine.service >/dev/null 2>&1 || :
                                 systemctl restart --no-block engine.service >/dev/null 2>&1 || :
                             fi
@@ -721,11 +810,6 @@ pre|settings)
     # A healthy power cut with a warm-sealed cache for the active pack keeps
     # existing valid .qmlc files and removes only newer, truncated or temp files.
     engine_cache_dir
-    purge_engine_cache() {
-        [ -n "$engine_cache" ] || return 0
-        rm -rf "$engine_cache"
-        mkdir -p -m 0700 "$engine_cache" 2>/dev/null || :
-    }
     # Always reap stale .pack.bin.tmp.* orphans left by an interrupted background index build.
     for _orphan in "$UI"/packs/*/.pack.bin.tmp.*; do
         if [ -e "$_orphan" ] || [ -L "$_orphan" ]; then
@@ -763,32 +847,26 @@ pre|settings)
         rm -rf "$UI/qml-cache"
         rm -f "$UI"/packs/*/.pack.bin 2>/dev/null || :
         purge_engine_cache
-    elif [ -d "$UI/qml-cache" ]; then
-        pack_id= warm_id=
-        read_state_var .pack-id pack_id
+    elif [ -n "$dirty" ] && [ -d "$UI/qml-cache" ]; then
+        qml_want
+        warm_id=
         [ ! -f "$UI/qml-cache/.warm" ] || IFS= read -r warm_id 2>/dev/null < "$UI/qml-cache/.warm" || warm_id=
-        if [ -n "$dirty" ]; then
-            [ -n "$pack_id" ] || pack_id=1
-            if [ -f "$UI/qml-cache/.warm" ] && [ "$warm_id" = "$pack_id" ]; then
-                find "$UI/qml-cache" -maxdepth 1 -type f ! -name '.warm' \
-                    \( -newer "$UI/qml-cache/.warm" -o -size -128c -o ! -name '*.qmlc' \) \
-                    -exec rm -f {} + 2>/dev/null || :
-                has_qmlc=
-                for _q in "$UI/qml-cache"/*.qmlc; do
-                    [ -f "$_q" ] && has_qmlc=1
-                    break
-                done
-                [ -n "$has_qmlc" ] || rm -rf "$UI/qml-cache"
-            else
-                rm -rf "$UI/qml-cache"
-                purge_engine_cache
-            fi
-        elif [ -n "$pack_id" ] && { [ ! -f "$UI/qml-cache/.warm" ] || [ "$warm_id" != "$pack_id" ]; }; then
+        if [ -f "$UI/qml-cache/.warm" ] && [ "$warm_id" = "${qml_want:-1}" ]; then
+            find "$UI/qml-cache" -maxdepth 1 -type f ! -name '.warm' \
+                \( -newer "$UI/qml-cache/.warm" -o -size -128c -o ! -name '*.qmlc' \) \
+                -exec rm -f {} + 2>/dev/null || :
+            has_qmlc=
+            for _q in "$UI/qml-cache"/*.qmlc; do
+                [ -f "$_q" ] && has_qmlc=1
+                break
+            done
+            [ -n "$has_qmlc" ] || rm -rf "$UI/qml-cache"
+        else
             rm -rf "$UI/qml-cache"
-            rm -f "$UI"/packs/*/.pack.bin 2>/dev/null || :
             purge_engine_cache
         fi
     fi
+    qml_cache_fit
     # Cap persistent Qt/Mesa XDG cache (48 MiB) so /data never fills up. The size walk (du | awk) no
     # longer holds Engine's start: `watch` measures it once per boot after the UI is ready and leaves
     # this marker; the purge itself stays here, before Engine opens the cache.
@@ -1029,6 +1107,10 @@ pre|settings)
             { IFS= read -r stored_mp3_fp < "$UI/.mp3-guard-fp" || [ -n "$stored_mp3_fp" ]; } 2>/dev/null || stored_mp3_fp=
             [ "$cur_mp3_fp" != "$stored_mp3_fp" ] || run_guard=
         fi
+        # Edits the Web Console queued while Engine had this library open (enginex-pending.json:
+        # Hot Cues, the Traktor import of streamed NAS rows, #505) are applied by this heal, so a
+        # queue always runs it even when m.db has not changed since the last start.
+        [ ! -e "$db2/enginex-pending.json" ] || run_guard=1
         if [ -n "$run_guard" ]; then
             if run_guardian_tool --heal-mount "${ENGINEX_ENGINE_DATA_DIR:-/data/AppDataUser/AIR Music Technology/Engine}" --normalize-reserve --fix-mp3-grids --timeout 10s > /dev/null 2>&1; then
                 if new_mp3_fp=$(mp3_guard_fp "$db2"); then
@@ -1316,7 +1398,8 @@ stop)
             if [ -d "$UI/qml-cache" ] && [ -f "$UI/qml-cache/.warm" ]; then
                 stop_stage= stop_pack_id= stop_warm_id=
                 read_state_var boot-stage stop_stage
-                read_state_var .pack-id stop_pack_id
+                read_state_var .qml-cache-id stop_pack_id
+                [ -n "$stop_pack_id" ] || read_state_var .pack-id stop_pack_id
                 [ -n "$stop_pack_id" ] || stop_pack_id=1
                 IFS= read -r stop_warm_id 2>/dev/null < "$UI/qml-cache/.warm" || stop_warm_id=
                 if [ "$stop_stage" = ui-ready ] && [ "$stop_warm_id" = "$stop_pack_id" ]; then

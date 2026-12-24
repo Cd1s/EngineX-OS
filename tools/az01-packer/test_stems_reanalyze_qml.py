@@ -298,7 +298,7 @@ scReRoute(row(3), false); asks()[0].cb(Prompt.AcceptRole);
 renderThrows = true;
 scReRemoved([42]);
 assert.equal(scReFlow, null); assert.equal(timerArmed, false);
-assert.match(notices().pop(), /could not start\. Tap Stems to analyze/);
+assert.match(notices().pop(), /could not start\. The track keeps its old Stems/);
 // Engine's own state is now "no Stems": the next tap is the stock path.
 assert.equal(scReRoute(row(0), false), false);
 // The track was loaded on a deck between removal and render: no render, same message.
@@ -376,7 +376,7 @@ Planck.librarianController.collectionController.getTrackUrisFromUniversalIds = (
 scReRemoved([42]);                                      // must not throw out of the signal handler
 assert.deepEqual(log, [['remove', '42']]);              // nothing rendered
 assert.equal(scReFlow, null); assert.equal(timerArmed, false); assert.equal(renderTimerArmed, false);
-assert.match(notices().pop(), /could not start\. Tap Stems to analyze/);
+assert.match(notices().pop(), /could not start\. The track keeps its old Stems/);
 """)
 
     def test_S2b_render_the_engine_refuses_without_naming_a_track_ends_with_a_message(self):
@@ -394,7 +394,7 @@ assert.equal(renderTimerArmed, true);
 scReRenderLate();                                       // 10 s without Engine naming the track (the timer fired)
 assert.equal(scReRender, null);
 assert.equal(notices().length, 1);
-assert.match(notices()[0], /could not start\. Tap Stems to analyze/);
+assert.match(notices()[0], /could not start\. The track keeps its old Stems/);
 scReRenderLate(); scReQueued('lib/42 u');               // late repeats change nothing
 assert.equal(notices().length, 1);
 """)

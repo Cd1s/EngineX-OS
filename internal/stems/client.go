@@ -39,6 +39,10 @@ type Offer struct {
 	AAC2             bool
 	Realtime         bool `json:"realtime,omitempty"`
 	RealtimeProtocol int  `json:"realtime_protocol,omitempty"`
+	// #507: the renderer offers the High Stems quality (htdemucs_ft). Older renderers say nothing: Standard only.
+	// A bool, not the list, so Offer stays comparable (LiveScheduler.SetRenderer compares snapshots).
+	HighQuality     bool `json:"high_quality,omitempty"`
+	QualityProtocol int  `json:"quality_protocol,omitempty"`
 }
 
 // Offers asks the renderer which separator it has free: Neural or "hpss"
@@ -66,12 +70,14 @@ func (c Client) Probe(ctx context.Context) (Offer, error) {
 			return Offer{}, err
 		}
 		var h struct {
-			OK               bool   `json:"ok"`
-			Backend          string `json:"backend"`
-			Busy             bool   `json:"busy"`
-			AAC2             bool   `json:"aac2"`
-			Realtime         bool   `json:"realtime,omitempty"`
-			RealtimeProtocol int    `json:"realtime_protocol,omitempty"`
+			OK               bool     `json:"ok"`
+			Backend          string   `json:"backend"`
+			Busy             bool     `json:"busy"`
+			AAC2             bool     `json:"aac2"`
+			Realtime         bool     `json:"realtime,omitempty"`
+			RealtimeProtocol int      `json:"realtime_protocol,omitempty"`
+			Quality          []string `json:"quality,omitempty"`
+			QualityProtocol  int      `json:"quality_protocol,omitempty"`
 		}
 		err = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&h)
 		resp.Body.Close()
@@ -86,7 +92,8 @@ func (c Client) Probe(ctx context.Context) (Offer, error) {
 			return Offer{}, errors.New("renderer busy")
 		}
 		return Offer{Backend: cmp.Or(h.Backend, "hpss"), AAC2: h.AAC2,
-			Realtime: h.Realtime, RealtimeProtocol: h.RealtimeProtocol}, nil
+			Realtime: h.Realtime, RealtimeProtocol: h.RealtimeProtocol,
+			HighQuality: OffersQuality(offeredQualities(h.Quality, h.QualityProtocol), QualityHigh), QualityProtocol: h.QualityProtocol}, nil
 	}
 }
 

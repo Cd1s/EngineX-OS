@@ -47,6 +47,7 @@
     X(REVERB_TAIL, "reverb-tail") \
     X(JOG_NUDGE, "jog-nudge") \
     X(SRC_MODE, "src-mode") \
+    X(SONG_SOUND, "song-sound") \
     X(SQLITE_TUNING, "sqlite-tuning") \
     X(TELEMETRY_BLOCK, "telemetry-block") \
     X(VENDOR_UPDATE_BLOCK, "vendor-update-block") \
@@ -64,7 +65,9 @@
     X(DRIVE_PROTECT, "drive-protect") \
     X(LC6000_USB_HUB, "lc6000-usb-hub") \
     X(TRACK_GAIN, "track-gain") \
-    X(DVS, "dvs")
+    X(DVS, "dvs") \
+    X(INPUT_WAIT, "input-wait") \
+    X(SYNC_PHASE, "sync-phase")
 
 enum {
     HF_ALWAYS = 0,

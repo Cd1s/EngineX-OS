@@ -93,6 +93,13 @@ func IsStockOverwrittenPerformance(row StockOverwrittenRow) bool {
 	return cuesAndLoopsMatchFastBase(row.QuickCues, row.Loops, row.FastCues, row.FastLoops, beat0Sample, true)
 }
 
+// StockShapedGrid reports that beats can be a grid Engine's own analysis made: two markers, not edited. A steady grid of
+// rekordbox's has that shape too.
+func StockShapedGrid(beats []byte) bool {
+	_, ok := stockOABeat0Sample(beats)
+	return ok
+}
+
 // stockOABeat0Sample returns (beat0Sample, true) iff beats is an unedited stock Engine
 // OfflineAnalyzer 2-marker constant-BPM beatData blob.
 func stockOABeat0Sample(beats []byte) (float64, bool) {
@@ -443,7 +450,7 @@ func IsRepairableStockOverwritten(row StockOverwrittenRow, prov StockRepairProve
 }
 
 // StockOACandidate is one candidate row returned by the read-only SQLite prefilter scan
-// for stock-Engine-overwritten rekordbox tracks on non-on-demand (Gen-2 64-bit) mounts.
+// for stock-Engine-overwritten rekordbox tracks on mounts that are not read on demand.
 type StockOACandidate struct {
 	ID           int64
 	Path         string

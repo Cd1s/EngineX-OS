@@ -21,6 +21,8 @@ type copyUSBProfile struct {
 	Version int                        `json:"version"`
 	Hash    string                     `json:"profileSha256"`
 	UI      map[string]json.RawMessage `json:"ui"`
+	Views   copyViews                  `json:"views,omitempty"` // an older EngineX ignores both
+	Midi    *copyMidi                  `json:"midi,omitempty"`
 }
 
 func (s *Server) copyUSBRoot(drive string) (*os.Root, error) {
@@ -78,6 +80,9 @@ func (s *Server) readCopyUSB(in copyControl) (copyBundle, string, bool, error) {
 	manifest, readErr := readCopyUSBFile(root, copyUSBCompanion)
 	available := readErr == nil && json.Unmarshal(manifest, &companion) == nil && companion.Version == 1 && companion.Hash == hash
 	if available {
+		bundle.Views, bundle.Midi = companion.Views, companion.Midi
+	}
+	if available {
 		s.uiMu.Lock()
 		_, _, err = copyUIMerge(s.loadUI(), companion.UI, imagePrefix(deviceCompatible()))
 		s.uiMu.Unlock()
@@ -116,6 +121,7 @@ func (s *Server) prepareCopyUSB(in copyControl) error {
 	if !in.IncludeUI {
 		bundle.UI = nil
 	}
+	views, midi := s.chosenCopyExtras(bundle, in)
 	if hash != in.ProfileHash {
 		return errors.New("drive profile changed; review and confirm it again")
 	}
@@ -133,6 +139,18 @@ func (s *Server) prepareCopyUSB(in copyControl) error {
 	}
 	s.uiMu.Lock()
 	snap, err := s.copySnapshot(before, false)
+	if err == nil {
+		// What the selected view keeps of the copied settings changes too (the running Engine autosaves it), so
+		// Undo needs views.json even when no view is copied.
+		var planned []byte
+		var next uiSettings
+		if next, _, err = copyUIMerge(s.loadUI(), bundle.UI, imagePrefix(deviceCompatible())); err == nil {
+			planned, err = s.planCopyViewsLocked(next, bundle.UI, views)
+		}
+		if err == nil {
+			err = s.snapshotCopyExtras(&snap, planned, midi)
+		}
+	}
 	s.uiMu.Unlock()
 	if err != nil {
 		return err
@@ -145,7 +163,7 @@ func (s *Server) prepareCopyUSB(in copyControl) error {
 	if err = restoreCopyFile(filepath.Join(s.copyDir(), "usb.profile"), copyFileSnapshot{Present: true, Mode: 0o600, Bytes: after}); err != nil {
 		return err
 	}
-	op := copyRecord{Identity: in.Identity, ID: id, Phase: "usb-load", Operation: "usb", Expires: time.Now().Add(2 * time.Minute), Before: before, After: after, UI: bundle.UI, Expected: expected}
+	op := copyRecord{Identity: in.Identity, ID: id, Phase: "usb-load", Operation: "usb", Expires: time.Now().Add(2 * time.Minute), Before: before, After: after, UI: bundle.UI, Expected: expected, Views: views, Midi: midi}
 	if err = s.writeCopyJSON("operation.json", op); err != nil {
 		return err
 	}
@@ -174,9 +192,9 @@ func (s *Server) exportCopyUSB(drive string) error {
 		return err
 	}
 	s.uiMu.Lock()
-	ui := copyUIExport(s.loadUI())
+	ui := copyUIForOthers(s.loadUI())
 	s.uiMu.Unlock()
-	b, err := json.MarshalIndent(copyUSBProfile{Version: 1, Hash: copyUSBHash(native), UI: ui}, "", "    ")
+	b, err := json.MarshalIndent(copyUSBProfile{Version: 1, Hash: copyUSBHash(native), UI: ui, Views: s.exportCopyViews(), Midi: s.exportCopyMidi()}, "", "    ")
 	if err != nil {
 		return err
 	}

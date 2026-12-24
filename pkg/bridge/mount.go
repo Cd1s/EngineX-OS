@@ -90,8 +90,12 @@ func (s *steps) done(name, format string, args ...any) {
 	s.last = now
 }
 
+// windowNow is the clock the window's plans are made with. Tests set it forward to have a window with little time left
+// by the plan, while the work it does start still has all the time a busy test machine needs.
+var windowNow = time.Now
+
 func before(limit time.Time, d time.Duration) bool {
-	return limit.IsZero() || !time.Now().Add(d).After(limit)
+	return limit.IsZero() || !windowNow().Add(d).After(limit)
 }
 
 func (s *steps) must(d time.Duration) bool { return before(s.owed, d) }
@@ -136,7 +140,7 @@ func (w work) cost() time.Duration {
 
 // fits reports that the work ends spare before the kill. A run by hand has no kill.
 func (s *steps) fits(w work) bool {
-	return s.kill.IsZero() || !time.Now().Add(w.cost()).After(s.kill.Add(-spare))
+	return s.kill.IsZero() || !windowNow().Add(w.cost()).After(s.kill.Add(-spare))
 }
 
 // exportWork is the reading of these export files, the view of their tracks and the reading of a
@@ -403,6 +407,19 @@ func ConvertAtMount(ctx context.Context, mount string, o MountOptions) (res Moun
 	}
 	unchanged := headErr == nil && head.Stamp == stamp && head.Rules == rbstate.Rules && errors.Is(nextErr, os.ErrNotExist) &&
 		!o.Full && o.SmartMatch == 0 && libraryUUID(dir) == head.LibraryUUID
+	if unchanged && (head.CuesOwed || len(cuesOwedOn(dir, head.LibraryUUID)) > 0) {
+		unchanged = false
+		if head.Pending.None() && !swapped && st.fits(work{load: head.Tracks, commits: 1, tracks: head.Tracks}) {
+			if err = settleOwedAtMount(ctx, mount, dir, o, st, &res); err != nil {
+				if errors.Is(err, errWindowDeadline) || deadlineReached() {
+					return stopAtDeadline()
+				}
+				return res, err
+			}
+			head, headErr = rbstate.ReadHeader(dir)
+			unchanged = headErr == nil
+		}
+	}
 	st.done("stat", "%d export files, snapshot %v, unchanged %v", len(files), headErr == nil, unchanged)
 	onDemandPendingRepairOnly := o.OnDemand && !head.Pending.None() && head.Pending.Rows == 0 && !head.Pending.Lists && !head.Pending.Verify
 	if unchanged && (head.Pending.None() || onDemandPendingRepairOnly) {
@@ -426,7 +443,7 @@ func ConvertAtMount(ctx context.Context, mount string, o MountOptions) (res Moun
 		if unchanged && o.OnDemand && head.Pending.Perf > 0 && !deadlineReached() {
 			// Rows filled under other rules that a window had no time for (#318): the stock
 			// repair below would count them settled; a window gives them their stub back.
-			if snap, lerr := rbstate.Load(dir); lerr == nil && snap.LibraryUUID == head.LibraryUUID && staleRulesWork(snap) > 0 {
+			if snap, lerr := rbstate.Load(dir); lerr == nil && snap.LibraryUUID == head.LibraryUUID && (staleRulesWork(snap) > 0 || snapshotOwesCues(snap)) {
 				unchanged = false
 			}
 		}

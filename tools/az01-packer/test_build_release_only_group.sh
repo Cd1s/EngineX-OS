@@ -62,6 +62,7 @@ if [[ ${1:-} == tools/bootvid/build.sh ]]; then : > "$OUT"; exit 0; fi  # the st
 exec /bin/sh "$@"
 MOCK
 chmod +x "$TMP/bin"/*
+none() { [[ -z $(find "$1" -maxdepth 1 -type f -name "$2") ]] || { echo "unexpected $2 in ${1##*/}" >&2; exit 1; }; }
 OUT="$TMP/out"
 (
     cd "$ROOT"
@@ -71,9 +72,9 @@ OUT="$TMP/out"
 mapfile -t images < <(find "$OUT" -maxdepth 1 -type f -name '*-Update.img' -printf '%f\n' | sort)
 [[ ${#images[@]} -eq 3 ]] || { printf 'expected three SC5000 images, found %s\n' "${#images[@]}" >&2; exit 1; }
 for image in "${images[@]}"; do [[ $image == SC5000-* || $image == Denon-SC5000-* || $image == SC5000M-* || $image == Denon-SC5000M-* || $image == PRIMEGO-* || $image == Denon-PRIME-GO-* ]] || { echo "unexpected image: $image" >&2; exit 1; }; done
-! find "$OUT" -maxdepth 1 -type f -name '*SC6000*' | grep -q .
-! find "$OUT" -maxdepth 1 -type f -name '*PRIME4*' | grep -q .
-! find "$OUT" -maxdepth 1 -type f -name '*Data-Bundle.tar.gz' | grep -q .
+none "$OUT" '*SC6000*'
+none "$OUT" '*PRIME4*'
+none "$OUT" '*Data-Bundle.tar.gz'
 printf 'ONLY_GROUP=SC5000 emits only the SC5000 group images\n'
 
 OUT_P4="$TMP/out-prime4"
@@ -85,10 +86,10 @@ OUT_P4="$TMP/out-prime4"
 mapfile -t p4_images < <(find "$OUT_P4" -maxdepth 1 -type f -name '*-Update.img' -printf '%f\n' | sort)
 [[ ${#p4_images[@]} -eq 3 ]] || { printf 'expected three PRIME4 images, found %s\n' "${#p4_images[@]}" >&2; exit 1; }
 for image in "${p4_images[@]}"; do [[ $image == PRIME4-* || $image == PRIME2-* || $image == MIXSTREAMPRO-* ]] || { echo "unexpected PRIME4 image: $image" >&2; exit 1; }; done
-! find "$OUT_P4" -maxdepth 1 -type f -name '*SC5000*' | grep -q .
-! find "$OUT_P4" -maxdepth 1 -type f -name '*SC6000*' | grep -q .
-! find "$OUT_P4" -maxdepth 1 -type f -name '*PRIMEGO*' | grep -q .
-! find "$OUT_P4" -maxdepth 1 -type f -name '*Data-Bundle.tar.gz' | grep -q .
+none "$OUT_P4" '*SC5000*'
+none "$OUT_P4" '*SC6000*'
+none "$OUT_P4" '*PRIMEGO*'
+none "$OUT_P4" '*Data-Bundle.tar.gz'
 printf 'ONLY_GROUP=PRIME4 emits only the PRIME4 group images\n'
 
 set +e

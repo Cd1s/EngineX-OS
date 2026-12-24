@@ -418,6 +418,21 @@ static void test_hook_side(void) {
     assert(rd_applied(2, &ap2) && fabsf(ap2.applied_db - 6.1f) < 1e-4f);
     mapped[2].seq++;
 
+    /* Engine quits and its mixer is deleted: channel 3's fader is another object's memory now. Nothing is written there. */
+    {
+        unsigned char before[sizeof fake_fader[2].b];
+        *(uintptr_t *)fake_fader[2].b = 0xdead;
+        memcpy(before, fake_fader[2].b, sizeof before);
+        const int calls = smoother_log[2].calls;
+        publish(2, SC_TG_VALID | SC_TG_PEAK_KNOWN, -12, -9);
+        track_gain_poll();
+        assert(!memcmp(before, fake_fader[2].b, sizeof before) && smoother_log[2].calls == calls && !tg_fader[2]);
+        *(uintptr_t *)fake_fader[2].b = tg.fader_vtable;            /* a new channel registers its own */
+        track_gain_register(trim, mcc);
+        track_gain_poll();
+        assert(tg_fader[2] == fake_fader[2].b && smoother_log[2].calls == calls + 1);
+    }
+
     /* Off puts every channel back to 1.0, at once. */
     settings("auto_gain=1\n");
     assert(tg_level == SC_TG_OFF && fextra(0) == 1.0f && fextra(1) == 1.0f && track_gain_wake_ms() == 0);

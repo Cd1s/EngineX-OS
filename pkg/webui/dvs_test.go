@@ -2,18 +2,20 @@ package webui
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
 func TestBoardCapabilitiesDVS(t *testing.T) {
-	for _, b := range []string{"PRIME4", "PRIME4PLUS", "SCLIVE4", "SCLIVE2", "PRIME2", "PRIMEGO", "MIXSTREAMPRO", "PRIME4G2", "SYSTEMONE"} {
+	for _, b := range []string{"PRIME4", "PRIME4PLUS", "SCLIVE4", "PRIME4G2", "SYSTEMONE"} {
 		if !boardCapabilities(b).DVS {
 			t.Errorf("board %s should advertise DVS capability", b)
 		}
@@ -22,6 +24,181 @@ func TestBoardCapabilitiesDVS(t *testing.T) {
 		if boardCapabilities(b).DVS {
 			t.Errorf("standalone player %s must not advertise DVS capability", b)
 		}
+	}
+	// Offered until 5.4.0.5. The first three capture their own finished mix, and DVS muted it in their recordings; the
+	// others have no input for a turntable.
+	for _, b := range []string{"PRIMEGO", "PRIMEGOPLUS", "PRIME2", "SCLIVE2", "MIXSTREAMPRO", "MIXSTREAMPROPLUS", "MIXSTREAMPROGO"} {
+		if boardCapabilities(b).DVS {
+			t.Errorf("board %s has no turntable input the software hears by itself", b)
+		}
+	}
+}
+
+// SC LIVE 4 and SYSTEM ONE have one input for a turntable, for Deck 1. The other decks' rows took a record type and nothing followed.
+func TestDVSDecksOfAUnitWithOneTurntableInput(t *testing.T) {
+	for board, want := range map[string]int{"PRIME4": 4, "PRIME4PLUS": 4, "PRIME4G2": 4, "SCLIVE4": 1, "SYSTEMONE": 1, "PRIMEGO": 0, "SC5000": 0} {
+		if got := boardCapabilities(board).DVSDecks; got != want {
+			t.Errorf("%s offers DVS on %d decks, want %d", board, got, want)
+		}
+	}
+	oldCompat := deviceCompatiblePath
+	defer func() { deviceCompatiblePath = oldCompat }()
+	for _, code := range []string{"jp21", "rmz2"} {
+		dir := t.TempDir()
+		deviceCompatiblePath = filepath.Join(dir, "compatible")
+		if err := os.WriteFile(deviceCompatiblePath, []byte("inmusic,"+code+"\x00"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "settings.conf"), []byte("dvs_deck1=serato\ndvs_deck2=auto\ndvs_deck4=traktor\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		s := New(Config{AccessToken: "t", UIDir: dir, StateDir: t.TempDir()}, nil)
+		defer s.Close()
+		if v := s.loadUI(); v.DVSDeck1 != "serato" || v.DVSDeck2 != "off" || v.DVSDeck3 != "off" || v.DVSDeck4 != "off" {
+			t.Errorf("%s: a saved choice reads as %q %q %q %q", code, v.DVSDeck1, v.DVSDeck2, v.DVSDeck3, v.DVSDeck4)
+		}
+		for query, want := range map[string]int{"dvsDeck1=traktor": 200, "dvsDeck2=serato": 400, "dvsDeck3=auto": 400, "dvsDeck4=pioneer": 400, "dvsDeck2=off": 200} {
+			req := httptest.NewRequest(http.MethodPost, "/v1/enginex/ui?"+query, nil)
+			req.RemoteAddr = "127.0.0.1:9999"
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, req)
+			if w.Code != want {
+				t.Errorf("%s: %s gives %d, want %d: %s", code, query, w.Code, want, w.Body.String())
+			}
+		}
+	}
+}
+
+// "Track start" (#333, #506): whole seconds, 0 to 30, a deck each, 10 when nobody chose or the value is wrong; kept over a restart.
+func TestDVSTrackStart(t *testing.T) {
+	oldCompat := deviceCompatiblePath
+	defer func() { deviceCompatiblePath = oldCompat }()
+	unit := func(code, conf string) (*Server, string) {
+		dir := t.TempDir()
+		deviceCompatiblePath = filepath.Join(dir, "compatible")
+		file := filepath.Join(dir, "settings.conf")
+		for name, text := range map[string]string{deviceCompatiblePath: "inmusic," + code + "\x00", file: conf} {
+			if err := os.WriteFile(name, []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s := New(Config{AccessToken: "t", UIDir: dir, StateDir: t.TempDir()}, nil)
+		t.Cleanup(func() { s.Close() })
+		return s, file
+	}
+	starts := func(s *Server) (out [4]int) {
+		v := s.loadUI()
+		for i, n := range v.dvsStarts() {
+			out[i] = *n
+		}
+		return out
+	}
+	set := func(s *Server, query string) (int, string) {
+		req := httptest.NewRequest(http.MethodPost, "/v1/enginex/ui?"+query, nil)
+		req.RemoteAddr = "127.0.0.1:9999"
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		return w.Code, w.Body.String()
+	}
+
+	for conf, want := range map[string][4]int{
+		"":                              {10, 10, 10, 10},
+		"dvs_start1=0\ndvs_start4=30\n": {0, 10, 10, 30},
+		"dvs_start1=31\ndvs_start2=-1\ndvs_start3=5.5\ndvs_start4=ten\n": {10, 10, 10, 10},
+		"dvs_start2=\ndvs_start3= 7\n":                                   {10, 10, 7, 10},
+	} {
+		if s, _ := unit("jc11", conf); starts(s) != want {
+			t.Errorf("%q reads as %v, want %v", conf, starts(s), want)
+		}
+	}
+
+	s, file := unit("jc11", "dvs_deck1=auto\n")
+	if code, body := set(s, "dvsStart1=0&dvsStart2=17&dvs_start3=30"); code != http.StatusOK || !strings.Contains(body, `"dvsStart1":0`) || !strings.Contains(body, `"dvsStart2":17`) || !strings.Contains(body, `"dvsStart4":10`) {
+		t.Fatalf("setting them: %d %s", code, body)
+	}
+	raw, _ := os.ReadFile(file)
+	for _, line := range []string{"dvs_deck1=auto\n", "dvs_start1=0\n", "dvs_start2=17\n", "dvs_start3=30\n"} {
+		if !strings.Contains(string(raw), line) {
+			t.Errorf("settings.conf has no %q:\n%s", line, raw)
+		}
+	}
+	if strings.Contains(string(raw), "dvs_start4") {
+		t.Errorf("the usual 10 s is not written:\n%s", raw)
+	}
+	again := New(Config{AccessToken: "t", UIDir: filepath.Dir(file), StateDir: t.TempDir()}, nil)
+	defer again.Close()
+	if got := starts(again); got != [4]int{0, 17, 30, 10} {
+		t.Errorf("after a restart: %v", got)
+	}
+	if code, _ := set(s, "dvsDeck1=off"); code != http.StatusOK || starts(s) != [4]int{0, 17, 30, 10} {
+		t.Errorf("DVS off for the deck: %d, %v: the choice stays for the next time", code, starts(s))
+	}
+	if code, _ := set(s, "dvsStart1=10&dvsStart2=10&dvsStart3=10"); code != http.StatusOK {
+		t.Errorf("back to the usual: %d", code)
+	}
+	if raw, _ := os.ReadFile(file); strings.Contains(string(raw), "dvs_start") {
+		t.Errorf("back to the usual, nothing is left:\n%s", raw)
+	}
+	for _, bad := range []string{"31", "-1", "5.5", "ten", ""} {
+		if code, _ := set(s, "dvsStart1="+bad); code != http.StatusBadRequest {
+			t.Errorf("dvsStart1=%s gives %d", bad, code)
+		}
+	}
+
+	aux, _ := unit("jp21", "dvs_start1=5\ndvs_start2=20\n") // one input for a turntable, Deck 1's
+	if got := starts(aux); got != [4]int{5, 10, 10, 10} {
+		t.Errorf("SC LIVE 4: %v", got)
+	}
+	if code, _ := set(aux, "dvsStart2=5"); code != http.StatusBadRequest {
+		t.Errorf("SC LIVE 4, Deck 2: %d", code)
+	}
+	player, _ := unit("jp07", "dvs_start1=5\n")
+	if got := starts(player); got != [4]int{10, 10, 10, 10} {
+		t.Errorf("a player: %v", got)
+	}
+
+	// Settings Copy leaves the decks' DVS modes behind, so their track start as well.
+	v := s.loadUI()
+	for key := range copyUIExport(v) {
+		if strings.HasPrefix(key, "dvs") {
+			t.Errorf("Settings Copy takes %s", key)
+		}
+	}
+}
+
+// A DVS setting left from an earlier version on a unit without such an input: shown as off, no decoder, and refused anew.
+func TestDVSSettingOnAUnitWithoutATurntableInput(t *testing.T) {
+	oldCompat := deviceCompatiblePath
+	compatFile := filepath.Join(t.TempDir(), "compatible")
+	if err := os.WriteFile(compatFile, []byte("inmusic,jp11\x00"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	deviceCompatiblePath = compatFile
+	defer func() { deviceCompatiblePath = oldCompat }()
+	uiDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(uiDir, "settings.conf"), []byte("dvs_deck1=auto\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := New(Config{AccessToken: "t", UIDir: uiDir, StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	if v := s.loadUI(); v.DVSDeck1 != "off" || v.Capabilities.DVS || dvsAnyActive(v) {
+		t.Fatalf("PRIME GO still has DVS: %q %v", v.DVSDeck1, v.Capabilities.DVS)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v1/enginex/ui?dvsDeck1=serato", nil)
+	req.RemoteAddr = "127.0.0.1:9999"
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on PRIME GO, got %d %s", w.Code, w.Body.String())
+	}
+	// Any change the DJ makes takes the old line out of the file.
+	req = httptest.NewRequest(http.MethodPost, "/v1/enginex/ui?dvsDeck2=off", nil)
+	req.RemoteAddr = "127.0.0.1:9999"
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+	conf, err := os.ReadFile(filepath.Join(uiDir, "settings.conf"))
+	if w.Code != http.StatusOK || err != nil || strings.Contains(string(conf), "dvs_deck") {
+		t.Fatalf("after a change: %d %v\n%s", w.Code, err, conf)
 	}
 }
 
@@ -141,6 +318,89 @@ func TestDVSStatusEndpointAndHookFeature(t *testing.T) {
 	s.ServeHTTP(w2, req)
 	if w2.Code != http.StatusOK || strings.TrimSpace(w2.Body.String()) != snap {
 		t.Fatalf("status mismatch: code=%d body=%s", w2.Code, w2.Body.String())
+	}
+}
+
+// #506: the deck's page asked for the status up to sixty times a second and threw every answer away; Engine clears that memory with every waveform
+// standing still. It is answered when something has changed that it goes by.
+func TestDVSStatusWaitsForAChange(t *testing.T) {
+	old := dvsStatusPath
+	dvsStatusPath = filepath.Join(t.TempDir(), "dvs.json")
+	t.Cleanup(func() { dvsStatusPath = old })
+	s := New(Config{AccessToken: "t", UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	var mu sync.Mutex
+	deck := map[string]any{"deck": 3, "active": true, "drive": true, "heard": true, "locked": true, "carrierHz": 1000, "speed": 1.04, "needleSeq": 1, "needleMs": 40000.0, "positionMs": 41000.0}
+	write := func(change map[string]any) {
+		mu.Lock()
+		defer mu.Unlock()
+		for k, v := range change {
+			deck[k] = v
+		}
+		b, _ := json.Marshal(map[string]any{"decks": []any{map[string]any{"deck": 1, "active": false}, deck}})
+		if err := os.WriteFile(dvsStatusPath+".new", b, 0o600); err != nil {
+			t.Error(err)
+		}
+		if err := os.Rename(dvsStatusPath+".new", dvsStatusPath); err != nil {
+			t.Error(err)
+		}
+	}
+	ask := func(last string) (string, string, time.Duration) {
+		t.Helper()
+		target := "/v1/enginex/dvs/status"
+		if last != "" {
+			target += "?last=" + last
+		}
+		from, rec := time.Now(), httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.RemoteAddr = "127.0.0.1:9999"
+		s.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status %d", rec.Code)
+		}
+		return rec.Body.String(), rec.Header().Get("X-DVS-Last"), time.Since(from)
+	}
+	write(nil)
+	_, last, took := ask("")
+	if last == "" || took > 200*time.Millisecond {
+		t.Fatalf("the first question is answered at once: %v, %q", took, last)
+	}
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() { // the record goes on
+		defer close(done)
+		for pos := 41000.0; ; pos += 16 {
+			select {
+			case <-stop:
+				return
+			case <-time.After(16 * time.Millisecond):
+				write(map[string]any{"positionMs": pos, "pitch": 1.04 + math.Mod(pos, 3)/1000})
+			}
+		}
+	}()
+	if _, again, took := ask(last); again != last || took < 2*time.Second { // 0.4 s was still half of all the interface threw away
+		t.Errorf("nothing but the position has changed: answered after %v, %q", took, again)
+	}
+	for name, change := range map[string]map[string]any{"a needle drop": {"needleSeq": 2, "needleMs": 70000.0}, "the record stops": {"heard": false}, "its speed": {"speed": 1.02}} {
+		_, last, _ = ask("")
+		go func() { time.Sleep(60 * time.Millisecond); write(change) }()
+		body, now, took := ask(last)
+		if now == last || took > dvsStatusHold*3/4 {
+			t.Errorf("%s: answered after %v, %q", name, took, now)
+		}
+		if name == "a needle drop" && !strings.Contains(body, `"needleSeq":2`) {
+			t.Errorf("%s: %s", name, body)
+		}
+	}
+	write(map[string]any{"drive": false})
+	if _, last, _ = ask(""); last != "" {
+		t.Errorf("the page moves the deck itself and needs every answer: %q", last)
+	}
+	close(stop)
+	<-done
+	if err := os.Remove(dvsStatusPath); err != nil {
+		t.Fatal(err)
+	}
+	if body, last, _ := ask(""); last != "none" || !strings.Contains(body, `"decks":[]`) {
+		t.Errorf("no decoder: %q %s", last, body)
 	}
 }
 

@@ -56,8 +56,11 @@ type trackGainQueueSeams struct {
 	jobFailed func(job *trackGainJob, err error)
 	// prune drops the readings of a library's tracks that left it (#504). Run once per library and process, after
 	// the first reading written for it, on the worker while the decks leave it alone.
-	prune    func(ctx context.Context, uuid string)
-	holdPoll time.Duration
+	prune func(ctx context.Context, uuid string)
+	// driveImport takes the readings of a library's drive copy that the deck lacks (track_gain_drive.go) and returns
+	// how many it took. Asked before a track is measured: a reading another deck made is not measured again.
+	driveImport func(ctx context.Context, uuid string) int
+	holdPoll    time.Duration
 }
 
 type trackGainBackfillError struct {
@@ -136,10 +139,11 @@ func (s *Server) trackGainQueue() *trackGainQueue {
 				}
 				return resourceguard.New(resourceguard.DefaultConfig())
 			},
-			busy:      s.trackGainBusy,
-			done:      s.trackGainJobDone,
-			jobFailed: s.trackGainJobFailed,
-			prune:     s.trackGainPruneLibrary,
+			busy:        s.trackGainBusy,
+			done:        s.trackGainJobDone,
+			jobFailed:   s.trackGainJobFailed,
+			prune:       s.trackGainPruneLibrary,
+			driveImport: s.loudnessDriveImportUUID,
 		})
 	}
 	return s.trackGainQ
@@ -386,6 +390,16 @@ func (q *trackGainQueue) process(t *resourceguard.Throttle, job *trackGainJob) b
 		}
 		finish(&q.bf.skipped, nil)
 		return true
+	}
+	if q.driveImport != nil && q.driveImport(q.ctx, job.key.uuid) > 0 {
+		if e, ok := analyzer.LookupLoudnessEntry(job.key.uuid, job.key.id); ok && e.ValidFor(fi) {
+			log.Printf("track-gain: loudness %s/%d %s: %.2f LUFS from the drive copy", job.key.uuid, job.key.id, name, e.LUFS)
+			if q.done != nil {
+				q.done(job, &e.TrackLoudness) // measured on another deck: its reading came with the drive
+			}
+			finish(&q.bf.skipped, nil)
+			return true
+		}
 	}
 	q.mu.Lock()
 	known := q.failed[trackGainFailKey{job.key, stamp}]

@@ -3,6 +3,7 @@
 #define ENGINE_UI_HOOK_TEST
 int hook_test_engine;
 #include "engine_ui_hook.c"
+#include "test_fx_memory.h"
 #include <assert.h>
 
 static float *const *expected_output;
@@ -32,7 +33,7 @@ static void test_px_rate_events(void) {
     memcpy(event + 8, &name, 4); memcpy(event + 12, &length, 4);
     memcpy(event + 36, &index, 4);
     memset(px_rates, 0, sizeof px_rates);
-    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
+    fresh_routes();
     px_rate_original = (void *)rate_original;
     rate_handler = handler; rate_event = event; rate_calls = 0;
     fx_selector_supported = 1;
@@ -80,7 +81,7 @@ static double render_px_rate(unsigned index) {
     memcpy(event + 8, &name, 4); memcpy(event + 12, &length, 4);
     memcpy(event + 36, &index, 4);
     memset(px_rates, 0, sizeof px_rates);
-    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
+    fresh_routes();
     sc_pfx_select(0, SC_PFX_SPIRAL); assert(sc_pfx_bind(0, &owner, &effect));
     sc_pfx_control(&owner, 0, 0.7f); sc_pfx_control(&owner, 1, 0.4f);
     rate_handler = handler; rate_event = event;
@@ -126,7 +127,7 @@ static void test_px_off_on_reset(void) {
     unsigned char handler[24] = {0}, event[64] = {0};
     uint32_t address = (uint32_t)(uintptr_t)&owner;
     memcpy(handler + 12, &address, 4);
-    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
+    fresh_routes();
     sc_pfx_select(0, 1); assert(sc_pfx_bind(0, &owner, &effect));
     fx_selector_supported = 1;
     dsp_originals[DSP_TURN_OFF] = dsp_originals[DSP_TURN_ON] = dsp_originals[DSP_ENABLE] = (void *)transition_original;
@@ -140,7 +141,7 @@ static void test_double_reset_dry(void) {
     int owner, effect;
     float l[128], right[128], dry_l[128], dry_r[128];
     float *in[] = {l, right};
-    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
+    fresh_routes();
     struct sc_pfx_route *r = &sc_pfx_routes[0];
     sc_pfx_select(0, 1); assert(sc_pfx_bind(0, &owner, &effect));
     r->input_a = in; r->mix = sc_pfx_bits(0.8f); r->parameter = sc_pfx_bits(0.5f);
@@ -227,49 +228,36 @@ static void test_px_product_scope(void) {
     puts("test_px_product_scope PASS; test_px_ready_preflight PASS; test_atomic_ready PASS");
 }
 
-static unsigned cut1_calls, cut2_calls, setp_calls;
-static void cut1_original(void *self, double value) { assert(self); (void)value; ++cut1_calls; }
-static void cut2_original(void *self, double value) { assert(self); (void)value; ++cut2_calls; }
+static unsigned setp_calls;
 static void setp_original(void *obj, int id, float value) { (void)id; (void)value; assert(obj); ++setp_calls; }
 static void test_px_bands_and_set_param(void) {
     struct { unsigned char pad[0x20]; } owner[2];
     int effect[2];
-    memset(px_bands, 0, sizeof px_bands);
-    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
-    px_cut1_original = (void *)cut1_original;
-    px_cut2_original = (void *)cut2_original;
+    fresh_routes();
     px_set_param_original = (void *)setp_original;
     px_destructor_original = (void *)rate_destroy;
-    cut1_calls = cut2_calls = setp_calls = 0;
+    setp_calls = 0;
     fx_selector_supported = 1;
 
-    /* Pre-bind FilterCutoff arrives via cut1 (owner) and cut2 (owner + 0x1c). */
-    hook_px_cut1(&owner[0], 0.25);
-    assert(px_bands_value(&owner[0]) == 0.25f);
-    hook_px_cut2((char *)&owner[0] + 0x1c, 0.75);
-    assert(px_bands_value(&owner[0]) == 0.75f);
-    hook_px_cut1(&owner[0], -0.1);
-    hook_px_cut2((char *)&owner[0] + 0x1c, 1.5);
-    hook_px_cut1(&owner[0], 0.0 / 0.0);
-    assert(px_bands_value(&owner[0]) == 0.75f);
-
-    /* Binding picks up remembered bands for owner[0] and neutral 0.5 for owner[1]. */
+    /* #502: no native input is FX Bands on these builds (stock's FilterCutoff is a DJFxUnit property on JC11/JC11S
+     * only, never an Effect parameter): a claim takes stock's default, ALL BANDS, for every owner. */
+    assert(px_bands_value(&owner[0]) == 0.5f && px_bands_value(&owner[1]) == 0.5f && px_bands_value(NULL) == 0.5f);
     for (unsigned u = 0; u < 2; ++u) {
         sc_pfx_select(u, SC_PFX_SPIRAL);
         assert(sc_pfx_bind(u, &owner[u], &effect[u]));
     }
-    sc_pfx_routes[0].bands = sc_pfx_bits(px_bands_value(&owner[0]));
-    sc_pfx_routes[0].bands_set = 1;
-    assert(sc_pfx_float(sc_pfx_routes[0].bands) == 0.75f);
+    assert(sc_pfx_float(sc_pfx_routes[0].bands) == 0.5f);
     assert(sc_pfx_float(sc_pfx_routes[1].bands) == 0.5f);
 
-    /* Direct Effect::setParameter path (obj = effect + 4): id 1=param, 3=time/10, 5=bands. */
+    /* Direct Effect::setParameter path (obj = effect + 4): id 1=param, 3=time/10; id 5 is the beat phase
+     * (PhaseHandler::setPhase), so its ramp, the 0.998458 the JP21 left in r2 included, never reaches bands. */
     hook_px_set_param((char *)&effect[0] + 4, 1, 0.35f);
     hook_px_set_param((char *)&effect[0] + 4, 3, 7.0f);
     hook_px_set_param((char *)&effect[0] + 4, 5, 0.2f);
+    hook_px_set_param((char *)&effect[0] + 4, 5, 0.998458f);
     assert(sc_pfx_float(sc_pfx_routes[0].parameter) == 0.35f);
     assert(sc_pfx_float(sc_pfx_routes[0].time) == 0.7f);
-    assert(sc_pfx_float(sc_pfx_routes[0].bands) == 0.2f);
+    assert(sc_pfx_float(sc_pfx_routes[0].bands) == 0.5f);
     assert(sc_pfx_float(sc_pfx_routes[1].bands) == 0.5f);
 
     /* Out-of-range, NaN, unknown ID, and unbound effect writes are ignored. */
@@ -282,19 +270,18 @@ static void test_px_bands_and_set_param(void) {
     hook_px_set_param((char *)&other_effect[0] + 4, 5, 0.9f);
     assert(sc_pfx_float(sc_pfx_routes[0].parameter) == 0.35f);
     assert(sc_pfx_float(sc_pfx_routes[0].time) == 0.7f);
-    assert(sc_pfx_float(sc_pfx_routes[0].bands) == 0.2f);
+    assert(sc_pfx_float(sc_pfx_routes[0].bands) == 0.5f);
 
-    /* Destroy resets remembered bands and route bands_set. */
+    /* Destroy resets the route's bands_set. */
     hook_px_destroy(&owner[0]);
     assert(px_bands_value(&owner[0]) == 0.5f && !sc_pfx_routes[0].bands_set);
-    assert(cut1_calls == 3 && cut2_calls == 2 && setp_calls == 9);
+    assert(setp_calls == 10);
     fx_selector_supported = 0;
     puts("test_px_bands_and_set_param PASS");
 }
 static double render_px_bands(float bands, double freq_hz) {
     int owner, effect;
-    memset(px_bands, 0, sizeof px_bands);
-    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
+    fresh_routes();
     sc_pfx_select(0, SC_PFX_SPIRAL);
     assert(sc_pfx_bind(0, &owner, &effect));
     sc_pfx_control(&owner, 0, 1.0f);
@@ -392,8 +379,8 @@ static void test_px_route_hook_e2e(void) {
     float **buffers = (float **)(void *)(owner + 0x30 + 0xf8);
     buffers[0] = l; buffers[1] = r;
     assert(px_carrier(owner) == effect && px_is_carrier(owner));
-    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
-    memset(px_rates, 0, sizeof px_rates); memset(px_bands, 0, sizeof px_bands);
+    fresh_routes();
+    memset(px_rates, 0, sizeof px_rates);
     dsp_originals[DSP_MIX] = (void *)e2e_mix_original;
     dsp_originals[DSP_FLANGER] = (void *)e2e_flanger_original;
     dsp_originals[DSP_CHANGE] = (void *)transition_original;
@@ -444,7 +431,7 @@ static void test_px_route_hook_e2e(void) {
     fx_selector_supported = 0;
     dsp_originals[DSP_FLANGER] = saved_flanger;
     px_engine_base = base; px_vtable_rva = vt_rva; px_flanger_rva = fl_rva;
-    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
+    fresh_routes();
     puts("test_px_route_hook_e2e PASS (same-unit stock->PX, PX->stock restore, shared alias, type change)");
 }
 

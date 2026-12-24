@@ -52,6 +52,42 @@ scOpenHotCue(0); scDeckTrackId.translator.value++; scCommitHotCue(0, 'wrong');
 assert.equal(request, null, 'track changed before Done');
 """, text=True)
 
+    def test_the_read_only_setting_alone_does_not_refuse_the_editor(self):
+        # "Always read-only" mounts a rekordbox drive read-only and keeps its library on the deck,
+        # which Engine takes for writable. The console refuses (403) what would reach a drive.
+        rel = "Skins/Embedded/Items/TrackInfo.qml"
+        code = next(new for _, new in bp.edits(False)[rel] if "function scCommitHotCue(" in new)
+        helpers = code[code.index("    function scTranslatorString"):code.index("    function scCommitMetadata")]
+        editor = code[code.index("    function scHotCueReadOnly"):code.index("    readonly property Component scHotCueDialog")]
+        subprocess.run(["node", "-"], check=True, input=helpers + editor + r"""
+const assert = require('node:assert/strict');
+String.prototype.arg = function(v) { return this.replace(/%\d/, v); };
+let opened = 0;
+const root = {scT: x => x, openDialogComponent() { opened++; }, scReadOnlyMedia: 'always'}, scHotCueDialog = {};
+const trackData = {infoFromDeck:true, deckIndex:1}, scMetadataEditable = true;
+const scDeckTrackId = {translator:{value:42}}, scDeckTrackUri = {translator:{string:'file:///media/A/first.wav'}};
+const scDeckTrackNetworkPath = {translator:{string:''}}, cue = {translator:{string:'first'}};
+let writable = true;
+const Planck = {getProperty: () => cue, librarianController: {
+    isDeviceRegistered: () => true, isStreamingStorageCandidate: () => writable, devicesController: {}}};
+let scHotCueNames = ['first'], scHotCueStatus = '', request = null;
+class XMLHttpRequest {
+    open() {} setRequestHeader() {} send(data) { this.body = JSON.parse(data); request = this; }
+    finish(status) { this.status = status; this.responseText = '{}'; this.readyState = 4; this.onreadystatechange(); }
+}
+scOpenHotCue(0);
+assert.equal(opened, 1, 'the editor did not open for a drive Engine can write');
+scCommitHotCue(0, 'drop'); request.finish(200);
+assert.equal(cue.translator.string, 'drop');
+scOpenHotCue(0); scCommitHotCue(0, 'refused'); request.finish(403);
+assert.equal(cue.translator.string, 'drop');
+assert.equal(scHotCueStatus, 'Read-only media: hot cue comments cannot be saved');
+writable = false; opened = 0; request = null; // Engine DJ's own drive, read-only
+scOpenHotCue(0);
+assert.equal(opened, 0);
+assert.equal(request, null);
+""", text=True)
+
     def test_track_info_patch_adds_on_deck_hot_cue_comment_editor(self):
         rel = "Skins/Embedded/Items/TrackInfo.qml"
         bases = [(name, LAB / sub / "qrc") for name, sub in (

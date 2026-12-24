@@ -70,7 +70,7 @@ scReRoute(row(3), false);                               // the swipe's old call:
 const q = asks()[0];
 assert.equal(q.msg.title, 'Analyze Again?');
 assert.deepEqual(q.msg.options.map(o => o.text), ['Cancel', 'Analyze Again']);
-assert.equal(q.message, 'This track already has Stems. Delete them and analyze the track again?');
+assert.equal(q.message, 'This track already has Stems. Analyze it again? The old ones are replaced when the new ones are ready.');
 q.cb(Prompt.AcceptRole);
 assert.deepEqual(scReFlow, {uid: '42', warned: false});  // the deck flow object is unchanged
 scReRemoved([42]);
@@ -328,6 +328,7 @@ function run(opts = {}) {
   let scStemBusy = false;
   const scStem = !!opts.scStem;
   function scLabel(s) { return s; }
+  function scStockStreamRow() { return !!opts.stockStream; }
   const actions = (opts.labels || STOCK).map((label, i) => ({display: {label, commitMessage: label, color: 'stock' + i}, trigger: index => calls.push(['stock', i, index])}));
   const SIDEActions = actions;
   const scStemsRow = eval(EXPR.scStemsRow), scStemLabel = eval(EXPR.scStemLabel);
@@ -345,7 +346,7 @@ function run(opts = {}) {
     def script(self, side, body):
         qml = self.qml[side]
         # The edit that replaces the stock trigger line is the whole commit body this lane and the stock-Stems patch share.
-        commit = qml[qml.index(f"        if (actionIndex >= {side}Actions.length || /stem/i.test("):].split("    textSwipeInvalid:", 1)[0]
+        commit = qml[qml.index(f"        if (actionIndex < {side}Actions.length && /stem/i.test("):].split("    textSwipeInvalid:", 1)[0]
         names = ("scStemsRow", "scStemLabel", "actionLabels", "actionCommitMessages", "actionColors")
         exprs = "{" + ", ".join(f"{n}: {self.expr(side, n)!r}" for n in names) + "}"
         h = self.HARNESS.replace("EXPRESSIONS", exprs).replace("SIDEActions", f"{side}Actions").replace("COMMIT", commit)
@@ -533,7 +534,7 @@ class StemsProcessingRowInLibraryTest(unittest.TestCase):
 class StemsSourceLabelTest(unittest.TestCase):
     """The label of each stemmed row reads memory only: one cached map, one Engine lookup per library."""
 
-    FUNCS = ["scStemSrcPoll", "scReNorm", "scReParse", "scStemSlot", "scStemSrcTag", "scStemSrcLabel"]
+    FUNCS = ["scStemSrcPoll", "scReNorm", "scReParse", "scStemSlot", "scStemSrcTag", "scStemSrcLabel", "scStemSrcName"]
     EXTRA = r"""
 // QML functions read and write these as root properties, plain or as root.x: the same storage here.
 root.scStemSrc = {}; root.scStemSrcVer = 0; root.scStemSrcEpoch = ''; root.scStemSlots = {}; root.scStemSrcBusy = false;
@@ -571,7 +572,8 @@ const scStemSrcPoll_ = () => scStemSrcPoll();
     def test_tags_become_short_names_with_the_model_after_them(self):
         self.js(r"""
 apply({'aaaa-internal': {'42': 'htdemucs', '43': 'engine', '44': 'hpss', '45': 'stock', '46': 'desktop', '47': 'htdemucs:ft',
-                         '48': 'mystery', '49': 'constructor', '50': '__proto__', '51': 'htdemucs:averyverylongmodelname'}}, 1);
+                         '48': 'mystery', '49': 'constructor', '50': '__proto__', '51': 'htdemucs:averyverylongmodelname',
+                         '52': 'htdemucs:htdemucs_ft'}}, 1);
 assert.equal(scStemSrcLabel('42'), 'HTDemucs');
 assert.equal(scStemSrcLabel('43'), 'Engine');
 assert.equal(scStemSrcLabel('44'), 'HPSS');
@@ -579,6 +581,7 @@ assert.equal(scStemSrcLabel('45'), 'Deck');
 assert.equal(scStemSrcLabel('46'), '');                     // #462 item 2: Desktop Stems keep the stock icon with no extra word
 assert.equal(scStemSrcLabel('47'), 'HTDemucs ft');
 assert.equal(scStemSrcLabel('51'), 'HTDemucs averyveryl');   // a model name is cut to 10 characters
+assert.equal(scStemSrcLabel('52'), 'HTDemucs ft');           // #507: the High quality's model, not "HTDemucs htdemucs_f"
 for (const id of ['48', '49', '50', '999', '0', '-1', 'abc', '', undefined, null]) assert.equal(scStemSrcLabel(id), '', String(id));
 """)
 

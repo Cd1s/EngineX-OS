@@ -419,16 +419,38 @@ func (c *browseCache) pruneDisk() {
 	}
 }
 
+// loadFor is load for the cache entry of account whose. The login can change while a load
+// is on its way (it may take a minute): a DJ signs in beside the public profile he had
+// typed, and the load goes on with his login. What it brings then belongs to nobody's
+// entry: his private lists would be saved under the name of a profile anyone can type.
+//
+// After a sign-out the name is again the one the load began with, so those are counted.
+func (g *tidalGateway) loadFor(session, whose string, p any, load func(context.Context) (browseData, error)) func(context.Context) (browseData, error) {
+	signOuts := g.s.signOuts.Load()
+	return func(ctx context.Context) (browseData, error) {
+		data, err := load(ctx)
+		if cloudCacheSession(session, p) == whose && g.s.signOuts.Load() == signOuts {
+			return data, err
+		}
+		if err == nil {
+			err = errBrowseBusy // the next request asks for the new login
+		}
+		return browseData{}, err
+	}
+}
+
 func (g *tidalGateway) browseLists(ctx context.Context, v *Session) ([]providers.Playlist, error) {
-	data, err := g.browse.get(ctx, browseKey(v.Provider, cloudCacheSession(v.ID, v.p), "lists", ""), func(ctx context.Context) (browseData, error) {
+	whose := cloudCacheSession(v.ID, v.p)
+	data, err := g.browse.get(ctx, browseKey(v.Provider, whose, "lists", ""), g.loadFor(v.ID, whose, v.p, func(ctx context.Context) (browseData, error) {
 		lists, err := v.p.Playlists(ctx)
 		return browseData{Lists: lists}, err
-	})
+	}))
 	return data.Lists, err
 }
 
 func (g *tidalGateway) browseTracks(ctx context.Context, provider, session string, p providers.Provider, id string) ([]providers.Track, error) {
-	data, err := g.browse.get(ctx, browseKey(provider, cloudCacheSession(session, p), "tracks", id), func(ctx context.Context) (browseData, error) {
+	whose := cloudCacheSession(session, p)
+	data, err := g.browse.get(ctx, browseKey(provider, whose, "tracks", id), g.loadFor(session, whose, p, func(ctx context.Context) (browseData, error) {
 		tracks, err := p.Tracks(ctx, id)
 		if len(tracks) > maxPlaylistTracks {
 			return browseData{}, errBrowseTooLarge
@@ -438,7 +460,7 @@ func (g *tidalGateway) browseTracks(ctx context.Context, provider, session strin
 			out[i] = browseTrack{t, t.ThumbURL, t.Preview}
 		}
 		return browseData{Tracks: out}, err
-	})
+	}))
 	tracks := make([]providers.Track, len(data.Tracks))
 	for i, t := range data.Tracks {
 		tracks[i] = t.Track

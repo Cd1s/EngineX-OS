@@ -74,8 +74,10 @@ type streamOverviewQueue struct {
 	guard   *resourceguard.Guard
 	dir     string
 	onReady func(ctx context.Context, job streamOverviewJob, fp string, ov *analyzer.OverviewPeaks) string
-	// onLoudness writes the pass's loudness reading for the library rows of the track (Track Gain's sidecar).
+	// onLoudness writes the pass's loudness reading for the library rows of the track (Track Gain's sidecar) and tells
+	// the decks that hold the track; onEnd follows when the job is over, with or without a reading.
 	onLoudness  func(ctx context.Context, job streamOverviewJob, fp, audioPath string, fl analyzer.FileLoudness) string
+	onEnd       func(ctx context.Context, job streamOverviewJob)
 	resolvePath func(ctx context.Context, job streamOverviewJob) string
 	mu          sync.Mutex
 	closed      bool
@@ -232,6 +234,9 @@ func (q *streamOverviewQueue) drain() {
 		q.hasActive = false
 		q.cancel = nil
 		q.mu.Unlock()
+		if !again && q.onEnd != nil {
+			q.onEnd(context.Background(), job)
+		}
 
 		if droppedShutdown != nil {
 			log.Printf("stream-sync: stream-overview track=%d provider=%s step=%s result=dropped reason=shutdown",
@@ -942,10 +947,8 @@ func (s *Server) streamOverviewRows(ctx context.Context, uri, audioPath, fp stri
 // Gain's own sidecar (library uuid, track id, stamp of the file Track Gain checks): Track Gain then takes it like
 // its own measurement and never estimates from the overview, which may be scaled for drawing.
 func (s *Server) recordStreamOverviewLoudness(ctx context.Context, job streamOverviewJob, fp, audioPath string, fl analyzer.FileLoudness) string {
-	uri := job.uri
-	if uri == "" && job.id > 0 {
-		uri = fmt.Sprintf("streaming://TIDAL/Track/%d", job.id)
-	}
+	uri := job.streamURI()
+	s.streamedGainMeasured(uri, audioPath, fl)
 	n := 0
 	for _, r := range s.streamOverviewRows(ctx, uri, audioPath, fp) {
 		if s.recordStreamRowLoudness(r, fl) == nil {
@@ -964,7 +967,9 @@ func (s *Server) recordStreamRowLoudness(r streamOverviewLibraryRow, fl analyzer
 	if err != nil {
 		return err
 	}
-	return analyzer.RecordFileLoudness(r.uuid, r.id, fl, analyzer.StampOf(fi))
+	// Streamed rows live in the internal library and the stamp is that of a file in /data: the reading stays on this
+	// deck and is never copied to a drive (track_gain_drive.go).
+	return analyzer.RecordOwnFileLoudness(r.uuid, r.id, fl, analyzer.StampOf(fi))
 }
 
 // streamOverviewLoudnessFor is Track Gain's look at a row it has no reading for: when the row's download is the
@@ -1044,12 +1049,14 @@ func (s *Server) enqueueStreamOverviewStep(id int64, provider, audioPath, uri, s
 		q := newStreamOverviewQueue(guard, streamOverviewDir, &s.streamOvWG)
 		q.onReady = s.triggerStreamOverviewReplay
 		q.onLoudness = s.recordStreamOverviewLoudness
+		q.onEnd = s.streamedGainEnded
 		q.resolvePath = s.resolveStreamOverviewPath
 		s.streamOv = q
 	}
 	q := s.streamOv
 	s.streamOvMu.Unlock()
 	q.enqueue(job)
+	s.streamedGainQueued(job)
 }
 
 // enqueueStreamOverviewDeck catches streamed tracks loaded onto a deck without

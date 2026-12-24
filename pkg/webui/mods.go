@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/Cd1s/EngineX-OS/pkg/mods"
 )
@@ -51,6 +52,22 @@ func (s *Server) modsManager() *mods.Manager {
 
 // modsResume re-runs the start script of every enabled mod after a reboot.
 func (s *Server) modsResume() { s.modsManager().StartEnabled() }
+
+// modsSwitchedOff reports whether engine-ui-guard switched the DJ's Mods off and EngineX is up without them (#514). It waits
+// for the main view of this start (boot-ready), so the notice never lands behind the boot picture, and it is silent in safe
+// mode, where the stock interface runs, and when no Mod was on.
+func (s *Server) modsSwitchedOff() bool {
+	dir := s.uiDir()
+	if _, err := os.Stat(filepath.Join(dir, "mods-quarantined")); err != nil || bootMarker(dir, "safe-mode") {
+		return false
+	}
+	token, err := currentBootToken(dir)
+	if err != nil {
+		return false
+	}
+	ready, err := readBootState(dir, "boot-ready", 129)
+	return err == nil && strings.TrimSuffix(string(ready), "\n") == token && s.modsManager().AnyModEnabled()
+}
 
 func (s *Server) activePackDir() string {
 	active := filepath.Join(s.uiDir(), "active")

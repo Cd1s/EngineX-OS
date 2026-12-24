@@ -46,6 +46,9 @@ type BeatportToken struct {
 	Access  string    `json:"access_token"`
 	Refresh string    `json:"refresh_token,omitempty"`
 	Expiry  time.Time `json:"expiry,omitzero"`
+	// LoginID stays with one login through its renewals and is never sent to Beatport,
+	// whose token names no account.
+	LoginID string `json:"login_id,omitempty"`
 }
 
 // ParseBeatportToken reads a pasted token: the JSON Beatport's token endpoint
@@ -116,6 +119,10 @@ func (b *Beatport) load() {
 	b.loaded = true
 	if data, err := os.ReadFile(b.Path); b.Path != "" && err == nil {
 		json.Unmarshal(data, &b.tok)
+		if b.tok.Access != "" && b.tok.LoginID == "" { // saved by an earlier version
+			b.tok.LoginID = RandomID()
+			SaveJSON(b.Path, b.tok) // best effort: without it the next start names it anew
+		}
 	}
 }
 
@@ -145,9 +152,13 @@ func (b *Beatport) SetToken(t BeatportToken) error {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	t.LoginID = RandomID() // another login, perhaps another account
 	b.loaded, b.tok = true, t
 	return SaveJSON(b.Path, t)
 }
+
+// CacheNamespace names the login whose lists these are, "" when it is not known.
+func (b *Beatport) CacheNamespace() string { return b.Token().LoginID }
 
 // Forget drops the login, in memory and on disk.
 func (b *Beatport) Forget() error {
@@ -306,7 +317,9 @@ func (b *Beatport) access(ctx context.Context, stale string) (string, error) {
 		return tok.Access, nil
 	}
 
-	t, err := b.requestToken(ctx, url.Values{"client_id": {BeatportClientID}, "grant_type": {"refresh_token"}, "refresh_token": {tok.Refresh}})
+	renewCtx, cancel := renewalContext(ctx)
+	defer cancel()
+	t, err := b.requestToken(renewCtx, url.Values{"client_id": {BeatportClientID}, "grant_type": {"refresh_token"}, "refresh_token": {tok.Refresh}})
 	if err != nil {
 		// If a concurrent SetToken() installed a newer login while refresh was in flight,
 		// use it instead of failing with a stale refresh error or 400/401 login-expired.
@@ -331,6 +344,7 @@ func (b *Beatport) access(ctx context.Context, stale string) (string, error) {
 	if t.Refresh == "" {
 		t.Refresh = tok.Refresh
 	}
+	t.LoginID = tok.LoginID
 
 	b.mu.Lock()
 	defer b.mu.Unlock()

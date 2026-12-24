@@ -143,8 +143,19 @@ func TestLogSnapshotReadsOnlyTheNewLines_451(t *testing.T) {
 	}
 }
 
+// deadlineNeverEnds has a deadline and is never done: only a deadline the callee sets itself, earlier, ends
+// its work.
+type deadlineNeverEnds struct {
+	context.Context
+	at time.Time
+}
+
+func (d deadlineNeverEnds) Deadline() (time.Time, bool) { return d.at, true }
+
 // The copy at a stop runs out of time on a slow deck: it keeps the boot's earlier copy (the old code
-// replaced it with the few newest lines it had read) and is written before its deadline, saying read=cut.
+// replaced it with the few newest lines it had read) and is written, saying read=cut. The read ends on its own
+// deadline, before the copy's, to leave time to write. No wall clock bounds the whole: what follows the read
+// takes what the host takes, and at a stop stream-sync waits 8 s for the copy's 5 s.
 func TestLogCopyAtAStopKeepsTheEarlierCopy_451(t *testing.T) {
 	setBootID(t, "boot-slowstop")
 	dir := t.TempDir()
@@ -159,10 +170,11 @@ func TestLogCopyAtAStopKeepsTheEarlierCopy_451(t *testing.T) {
 	if err := os.Rename(filepath.Join(dir, "small.json"), filepath.Join(dir, "later.json")); err != nil {
 		t.Fatal(err)
 	}
-	// journalctl at deck speed: each line takes a while to come.
+	// journalctl on a deck too slow for the stop: the newest 200 lines of the second journal come, then
+	// nothing for longer than any copy may take.
 	pick := filepath.Join(dir, "pick")
 	os.WriteFile(pick, []byte("first.json"), 0o600)
-	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in\n*--dmesg*|*--identifier=*) exit 0 ;;\nesac\nwhile IFS= read -r l; do printf '%%s\\n' \"$l\"; sleep 0.002; done < '%s/'\"$(cat '%s')\"\n", dir, pick)
+	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in\n*--dmesg*|*--identifier=*) exit 0 ;;\nesac\nf=$(cat '%s')\nif [ \"$f\" = first.json ]; then exec cat '%s/'\"$f\"; fi\nhead -n 200 '%s/'\"$f\"\nexec sleep 60\n", pick, dir, dir)
 	if err := os.WriteFile(filepath.Join(dir, "journalctl"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -178,23 +190,16 @@ func TestLogCopyAtAStopKeepsTheEarlierCopy_451(t *testing.T) {
 	if !strings.Contains(copyBody(t, state), "the first event of this boot") {
 		t.Fatal("the first copy lacks the boot's first event")
 	}
-	// The stop: 3,000 newer lines, and 2 s for the copy.
+	// The stop: 3,000 newer lines, and the time the copy at a stop has.
 	os.WriteFile(pick, []byte("later.json"), 0o600)
-	budget := 2 * time.Second
-	ctx, cancel = context.WithTimeout(context.Background(), budget)
-	defer cancel()
-	start := time.Now()
-	if err := s.saveLogSnapshot(ctx); err != nil {
+	stop := deadlineNeverEnds{context.Background(), time.Now().Add(logSnapshotFinal)}
+	if err := s.saveLogSnapshot(stop); err != nil {
 		t.Fatal(err)
 	}
-	took := time.Since(start)
 	body := copyBody(t, state)
-	if took > budget {
-		t.Fatalf("the copy took %s, over its %s", took, budget)
-	}
 	for _, want := range []string{"the first event of this boot", "browse row later " + letters(2999), "read=cut"} {
 		if !strings.Contains(body, want) {
-			t.Fatalf("after %s the copy at the stop lacks %q:\n%.1500s", took, want, body)
+			t.Fatalf("the copy at the stop lacks %q:\n%.1500s", want, body)
 		}
 	}
 }

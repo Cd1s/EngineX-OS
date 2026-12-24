@@ -29,6 +29,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -163,7 +164,7 @@ int snd_pcm_hw_params(snd_pcm_t *pcm, void *params) {
     }
     int rc = real_hw(pcm, params), dir = 0;
     unsigned r = 0, ch = 0;
-    if (rc >= 0 && get_rate && get_rate(params, &r, &dir) >= 0 && r) hw_rate_hz = r;
+    if (rc >= 0 && get_rate && get_rate(params, &r, &dir) >= 0 && r >= 8000u) hw_rate_hz = r; /* the USB gadget opens at 1 */
     clock_hz = env_uint("SBX_CLOCK_HZ", hw_rate_hz);
     if (get_ch) get_ch(params, &ch);
     if (st == 0 && ch > 0 && ch <= 8) out_channels = ch;
@@ -222,10 +223,20 @@ static uint64_t cap_blocks_fed;
 static uint64_t cap_frames_fed;
 static int32_t cap_peak_in;
 
+static int records_late(void);
 static int load_wav(const char *path, int16_t **out_pcm, size_t *out_frames) {
     if (!path || !*path || !out_pcm || !out_frames) return 0;
     FILE *fp = fopen(path, "rb");
     if (!fp) return 0;
+    struct stat st;
+    if (records_late() && fstat(fileno(fp), &st) == 0 && st.st_size > 44) { /* 44 bytes of header; what is written into the file later is heard */
+        char *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_SHARED, fileno(fp), 0);
+        fclose(fp);
+        if (m == MAP_FAILED) return 0;
+        *out_pcm = (int16_t *)(m + 44);
+        *out_frames = ((size_t)st.st_size - 44u) / 4u;
+        return 1;
+    }
     uint8_t hdr[12];
     if (fread(hdr, 1, 12, fp) != 12 || memcmp(hdr, "RIFF", 4) != 0) { fclose(fp); return 0; }
     while (!feof(fp)) {
@@ -248,8 +259,16 @@ static int load_wav(const char *path, int16_t **out_pcm, size_t *out_frames) {
     return 0;
 }
 
+/* SBX_RECORDS_LATE=1 (clip-recorder.sh): the records are read when the trigger file appears and are put back when it goes, so one Engine
+ * can play several takes. */
+static int records_late(void) {
+    static int on = -1;
+    if (on < 0) on = env_uint("SBX_RECORDS_LATE", 0u) != 0u;
+    return on;
+}
+
 static void load_scenario_once(void) {
-    if (scen_loaded) return;
+    if (scen_loaded || (records_late() && !__atomic_load_n(&trigger_active, __ATOMIC_ACQUIRE))) return;
     scen_loaded = 1;
     const char *path = getenv("SBX_SCENARIO_WAV");
     if (!path || !*path) path = "/tmp/dvs-scenario.wav";
@@ -262,9 +281,10 @@ static void load_scenario_once(void) {
 }
 
 static int check_trigger(void) {
-    if (__atomic_load_n(&trigger_active, __ATOMIC_ACQUIRE)) return 1;
+    const int active = __atomic_load_n(&trigger_active, __ATOMIC_ACQUIRE);
+    if (active && !records_late()) return 1;
     static unsigned poll_div;
-    if ((++poll_div & 3u) != 0u) return 0;
+    if ((++poll_div & 3u) != 0u) return active;
     const char *tf = getenv("SBX_TRIGGER_FILE");
     if (!tf || !*tf) tf = "/tmp/dvs-play-trigger";
     struct stat st;
@@ -272,7 +292,206 @@ static int check_trigger(void) {
         __atomic_store_n(&trigger_active, 1, __ATOMIC_RELEASE);
         return 1;
     }
+    if (active) { /* only this thread, the capture's, uses them */
+        __atomic_store_n(&trigger_active, 0, __ATOMIC_RELEASE);
+        if (scen_pcm) munmap((char *)scen_pcm - 44, scen_frames * 4u + 44u);
+        if (scen_pair3_pcm) munmap((char *)scen_pair3_pcm - 44, scen_pair3_frames * 4u + 44u);
+        scen_pcm = scen_pair3_pcm = NULL;
+        scen_frames = scen_pair3_frames = scen_pos = scen_pair3_pos = 0;
+        scen_loaded = 0;
+    }
     return 0;
+}
+
+/* With SBX_RECORDS_LATE: how many frames of the record have been heard, for whoever looks at the unit (dvs_ask.py). A busy host plays slower than its clock. */
+static void say_heard(void) {
+    static int fd = -2;
+    if (!records_late()) return;
+    if (fd == -2) fd = open("/tmp/records-at", O_CREAT | O_RDWR | O_CLOEXEC, 0644);
+    const uint64_t at = scen_pos;
+    if (fd >= 0 && pwrite(fd, &at, sizeof at, 0) < 0) fd = -1;
+}
+
+static void loop_read(int32_t *out, snd_pcm_sframes_t frames);
+/* SBX_TONES=1: capture channel c (0-based) carries its own steady tone, 311 + 137 * c Hz at -12 dBFS, so the output
+ * shows which capture channels Engine really uses. */
+static int tones_on(void) {
+    static int on = -1;
+    if (on < 0) on = env_uint("SBX_TONES", 0u) != 0u;
+    return on;
+}
+
+static void fill_tones(int32_t *out, unsigned long frames) {
+    static uint64_t n;
+    for (unsigned long i = 0; i < frames; i++, n++)
+        for (unsigned c = 0u; c < in_channels; c++)
+            out[i * in_channels + c] = (int32_t)(536870912.0 * sin(2.0 * M_PI * (311.0 + 137.0 * c) * (double)n / (double)hw_rate_hz));
+}
+
+/* SBX_REC=<file>: what one output pair (SBX_REC_CH, default 0) plays while the scenario runs, kept in memory and written
+ * once it is over: int32 L, R per frame. SBX_REC.idx gets one "capture frame, output frame" pair of uint64 per period,
+ * so an output frame can be placed on the capture clock. Off-line analysis: dvs-feel.py. */
+static int32_t *rec_pcm;
+static uint64_t *rec_idx, rec_frames, rec_blocks, rec_cap;
+static int rec_done;
+
+static void record_playback(const int32_t *data, unsigned long frames) {
+    const char *path = getenv("SBX_REC");
+    if (!path || !*path || rec_done || !__atomic_load_n(&trigger_active, __ATOMIC_ACQUIRE)) return;
+    unsigned c0 = env_uint("SBX_REC_CH", 0u);
+    if (c0 + 1u >= out_channels) return;
+    if (!rec_pcm) {
+        rec_cap = (uint64_t)hw_rate_hz * 60u;
+        rec_pcm = malloc(rec_cap * 8u);
+        rec_idx = malloc(rec_cap); /* room for periods down to 16 frames */
+        if (!rec_pcm || !rec_idx) { rec_done = 1; return; }
+    }
+    if (rec_frames + frames <= rec_cap && scen_pos < scen_frames) {
+        rec_idx[rec_blocks * 2u] = scen_pos;
+        rec_idx[rec_blocks * 2u + 1u] = rec_frames + frames;
+        rec_blocks++;
+        for (unsigned long i = 0; i < frames; i++, rec_frames++) {
+            rec_pcm[rec_frames * 2u] = data[i * out_channels + c0];
+            rec_pcm[rec_frames * 2u + 1u] = data[i * out_channels + c0 + 1u];
+        }
+        return;
+    }
+    rec_done = 1;
+    char idx[256];
+    snprintf(idx, sizeof idx, "%s.idx", path);
+    FILE *fp = fopen(idx, "wb");
+    if (fp) { fwrite(rec_idx, 16, rec_blocks, fp); fclose(fp); }
+    fp = fopen(path, "wb");
+    if (fp) { fwrite(rec_pcm, 8, rec_frames, fp); fclose(fp); }
+    fprintf(stderr, "DVSSBX REC|frames=%llu|blocks=%llu|rate=%u|\n", (unsigned long long)rec_frames, (unsigned long long)rec_blocks, hw_rate_hz);
+    fflush(stderr);
+}
+
+/* SBX_TONES: the level of every capture tone on every output pair, once a second, on stderr. */
+static double goertzel_db(const float *x, unsigned n, double freq_hz, double sr);
+static void audit_tones(const int32_t *data, unsigned long frames) {
+    static float win[4][4096];
+    static unsigned fill, windows;
+    if (!tones_on()) return;
+    for (unsigned long i = 0; i < frames; i++) {
+        for (unsigned p = 0u; p < 4u && p * 2u + 1u < out_channels; p++)
+            win[p][fill] = (float)data[i * out_channels + p * 2u] / 2147483648.0f;
+        if (++fill < 4096u) continue;
+        fill = 0u;
+        if (++windows % 10u) continue;
+        for (unsigned p = 0u; p < 4u && p * 2u + 1u < out_channels; p++) {
+            fprintf(stderr, "DVSSBX TONES|t=%llu|out=%u/%u|", (unsigned long long)(mono_ns() / 1000000ull), p * 2u + 1u, p * 2u + 2u);
+            for (unsigned c = 0u; c < in_channels; c++)
+                fprintf(stderr, " C%u=%.0f", c + 1u, goertzel_db(win[p], 4096u, 311.0 + 137.0 * c, (double)hw_rate_hz));
+            fprintf(stderr, "|\n");
+        }
+        fflush(stderr);
+    }
+}
+
+/* SBX_RECMIX=1: capture pair 1 carries what output pair 1 played last, as the field logs of a PRIME 4 show (#506): the
+ * unit sends its own mix back on USB channels 1/2. */
+static int32_t recmix[4096][2];
+static uint64_t recmix_w, recmix_r;
+static int recmix_on(void) {
+    static int on = -1;
+    if (on < 0) on = env_uint("SBX_RECMIX", 0u) != 0u;
+    return on;
+}
+static void recmix_push(const int32_t *data, unsigned long frames) {
+    uint64_t w = __atomic_load_n(&recmix_w, __ATOMIC_RELAXED);
+    for (unsigned long i = 0; i < frames; i++, w++)
+        for (unsigned c = 0u; c < 2u; c++) recmix[w & 4095u][c] = data[i * out_channels + c];
+    __atomic_store_n(&recmix_w, w, __ATOMIC_RELEASE);
+}
+static void recmix_fill(int32_t *out, unsigned long frames) {
+    uint64_t w = __atomic_load_n(&recmix_w, __ATOMIC_ACQUIRE);
+    if (w - recmix_r > 2048u) recmix_r = w - (w < 512u ? w : 512u);
+    for (unsigned long i = 0; i < frames && recmix_r < w; i++, recmix_r++)
+        for (unsigned c = 0u; c < 2u; c++) out[i * in_channels + c] = recmix[recmix_r & 4095u][c];
+}
+
+/* SBX_MIXER=1: the mixer hardware of a PRIME 4 / PRIME 4+ between Engine's sound card and the sockets, working as the stand-in panel was told
+ * (controller-seq-fixture.c). Way 2, Engine's: Engine's 1/2 is the master, 3/4 the booth, 5/6 the headphones; the capture carries the unit's mix on 1/2, CH4
+ * on 5/6 and digital silence elsewhere. Way 1, a computer's: Engine's 1/2 is master and booth, 3/4 the headphones, all 20 dB lower; CH3 comes on 1/2, CH4 on
+ * 3/4, the mix on 5/6. (Way 2 as in the logs of #333 and #506, both by the hardware's own program.) What is played takes the two periods the stream holds
+ * to get there, and a captured period was under way when it changed.
+ * SBX_LINE=3 or 4: the socket the record is on; with a second record (SBX_SCENARIO_PAIR3_WAV) the first is on CH3 and that one on CH4. An open input is never
+ * quite silent. SBX_HW=<file>: what the sockets give, five int16 a frame: master, booth, headphones, zone (left), and the way. */
+enum { HW_RING = 4096, HW_QUEUE = 512 };
+static int32_t hw_mix[HW_RING][2], hw_late[HW_RING][5];
+static uint64_t hw_mix_w, hw_mix_r, hw_late_w;
+static int mixer_on(void) {
+    static int on = -1;
+    if (on < 0) on = env_uint("SBX_MIXER", 0u) != 0u;
+    return on;
+}
+static int mixer_way(void) {
+    static int (*way)(void);
+    static int asked;
+    if (!asked) { asked = 1; way = (int (*)(void))dlsym(RTLD_DEFAULT, "enginex_sbx_mixer_way"); }
+    return way ? way() : 2;
+}
+static void mixer_play(const int32_t *data, unsigned long frames) {
+    static FILE *fp;
+    static int asked;
+    if (out_channels != 8u) return;
+    if (!asked) { const char *path = getenv("SBX_HW"); asked = 1; if (path && *path) fp = fopen(path, "wb"); }
+    const int way = mixer_way();
+    const double gain = way == 1 ? .1 : 1.0;
+    uint64_t w = __atomic_load_n(&hw_mix_w, __ATOMIC_RELAXED);
+    for (unsigned long i = 0; i < frames; i++, hw_late_w++, w++) {
+        int32_t *now = hw_late[hw_late_w % HW_RING];
+        const int32_t *f = data + i * 8u, *was = hw_late[(hw_late_w - HW_QUEUE) % HW_RING];
+        now[0] = f[0]; now[1] = f[1]; now[2] = f[2]; now[3] = f[4]; now[4] = f[6];
+        for (unsigned c = 0u; c < 2u; c++) hw_mix[w % HW_RING][c] = (int32_t)(gain * .61 * was[c]);
+        if (!fp) continue;
+        const int16_t row[5] = {(int16_t)lrint(gain * was[0] / 65536.0), (int16_t)lrint(gain * was[way == 1 ? 0 : 2] / 65536.0),
+                                (int16_t)lrint(gain * was[way == 1 ? 2 : 3] / 65536.0),
+                                (int16_t)lrint(gain * was[way == 1 ? 0 : 4] / 65536.0), (int16_t)way};
+        fwrite(row, sizeof row, 1, fp);
+    }
+    __atomic_store_n(&hw_mix_w, w, __ATOMIC_RELEASE);
+}
+static void mixer_capture(int32_t *out, unsigned long frames) {
+    static unsigned seed = 1u;
+    static int before;
+    const int way = before;
+    before = mixer_way();
+    const int turning = check_trigger();
+    struct { const int16_t *pcm; size_t frames, *pos; } record[2] = {{NULL, 0u, NULL}, {NULL, 0u, NULL}};
+    const unsigned first = scen_pair3_pcm || env_uint("SBX_LINE", 4u) == 3u ? 0u : 1u;
+    record[first].pcm = scen_pcm; record[first].frames = scen_frames; record[first].pos = &scen_pos;
+    if (scen_pair3_pcm) { record[1].pcm = scen_pair3_pcm; record[1].frames = scen_pair3_frames; record[1].pos = &scen_pair3_pos; }
+    const uint64_t w = __atomic_load_n(&hw_mix_w, __ATOMIC_ACQUIRE);
+    if (w - hw_mix_r > 2048u) hw_mix_r = w - (w < 512u ? w : 512u);
+    if (turning) cap_blocks_fed++;
+    for (unsigned long i = 0; i < frames; i++, out += in_channels) {
+        int32_t line[2][2], mix[2] = {0, 0};
+        for (unsigned s = 0u; s < 2u; s++) {
+            for (unsigned c = 0u; c < 2u; c++) {
+                seed = seed * 1103515245u + 12345u;
+                line[s][c] = ((int32_t)(seed >> 16 & 15u) - 7) * 65536;
+            }
+            if (!turning || !record[s].pcm || *record[s].pos >= record[s].frames) continue;
+            const int16_t *f = record[s].pcm + *record[s].pos * 2u;
+            for (unsigned c = 0u; c < 2u; c++) {
+                const int32_t a = f[c] < 0 ? -(int32_t)f[c] : f[c];
+                if (a > cap_peak_in) cap_peak_in = a;
+                const int32_t v = f[c] + line[s][c] / 65536; /* a needle at rest is as noisy as an open input */
+                line[s][c] = (v > 32767 ? 32767 : v < -32768 ? -32768 : v) * 65536;
+            }
+            ++*record[s].pos;
+            if (s == first) cap_frames_fed++;
+        }
+        if (hw_mix_r < w) { mix[0] = hw_mix[hw_mix_r % HW_RING][0]; mix[1] = hw_mix[hw_mix_r % HW_RING][1]; hw_mix_r++; }
+        for (unsigned c = 0u; c < in_channels; c++) out[c] = 0;
+        if (in_channels != 8u) continue;
+        for (unsigned c = 0u; c < 2u; c++) {
+            if (way == 1) { out[c] = line[0][c]; out[2u + c] = line[1][c]; out[4u + c] = mix[c]; }
+            else { out[c] = mix[c]; out[4u + c] = line[1][c]; }
+        }
+    }
 }
 
 snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t *pcm, void *buf, snd_pcm_uframes_t frames) {
@@ -284,6 +503,9 @@ snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t *pcm, void *buf, snd_pcm_uframes_t fra
     if (rc <= 0 || !buf) return rc;
 
     int32_t *out = (int32_t *)buf;
+    say_heard();
+    if (tones_on()) { fill_tones(out, (unsigned long)rc); return rc; }
+    if (mixer_on()) { mixer_capture(out, (unsigned long)rc); return rc; }
     unsigned pair = env_uint("SBX_DVS_PAIR", 0u);
     if (in_channels < 2u) in_channels = 2u;
     if (pair * 2u + 1u >= in_channels) pair = 0u;
@@ -296,13 +518,13 @@ snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t *pcm, void *buf, snd_pcm_uframes_t fra
             for (unsigned p = 0u; p < 4u && p * 2u + 1u < in_channels; p++) {
                 int16_t *src = NULL;
                 size_t *pos = NULL, limit = 0;
-                if (multi && p == 2u) { src = scen_pcm; pos = &scen_pos; limit = scen_frames; }
-                else if (multi && p == 3u) { src = scen_pair3_pcm; pos = &scen_pair3_pos; limit = scen_pair3_frames; }
+                if (multi && p == 1u) { src = scen_pcm; pos = &scen_pos; limit = scen_frames; }
+                else if (multi && p == 2u) { src = scen_pair3_pcm; pos = &scen_pair3_pos; limit = scen_pair3_frames; }
                 else if (!multi && p == pair) { src = scen_pcm; pos = &scen_pos; limit = scen_frames; }
                 if (!src || !pos || *pos >= limit) continue;
                 int16_t l = src[*pos * 2 + 0], r = src[*pos * 2 + 1];
                 (*pos)++;
-                if (p == 2u || (!multi && p == pair)) cap_frames_fed++;
+                if (p == 1u || (!multi && p == pair)) cap_frames_fed++;
                 int32_t al = l < 0 ? -(int32_t)l : (int32_t)l;
                 int32_t ar = r < 0 ? -(int32_t)r : (int32_t)r;
                 if (al > cap_peak_in) cap_peak_in = al;
@@ -313,8 +535,40 @@ snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t *pcm, void *buf, snd_pcm_uframes_t fra
         }
     } else {
         memset(out, 0, (size_t)rc * in_channels * sizeof(int32_t));
+        loop_read(out, rc);
     }
+    if (recmix_on()) recmix_fill(out, (unsigned long)rc);
     return rc;
+}
+
+/* SBX_LOOPBACK=1: every capture input hears the master (playback 1/2). PRIME 4's recorder takes its sound from the capture side,
+ * where the real unit hears its own analog master; without this a recording made here is silent. */
+enum { LOOP_FRAMES = 1 << 15 };
+static int32_t loop_pcm[LOOP_FRAMES][2];
+static unsigned loop_in, loop_out;
+
+static int loop_on(void) {
+    static int on = -1;
+    if (on < 0) on = env_uint("SBX_LOOPBACK", 0u) != 0u;
+    return on;
+}
+
+static void loop_write(const int32_t *data, unsigned long frames) {
+    if (!loop_on() || out_channels < 2u) return;
+    unsigned at = __atomic_load_n(&loop_in, __ATOMIC_RELAXED);
+    for (unsigned long i = 0; i < frames; i++, at++) {
+        loop_pcm[at % LOOP_FRAMES][0] = data[i * out_channels];
+        loop_pcm[at % LOOP_FRAMES][1] = data[i * out_channels + 1u];
+    }
+    __atomic_store_n(&loop_in, at, __ATOMIC_RELEASE);
+}
+
+static void loop_read(int32_t *out, snd_pcm_sframes_t frames) {
+    if (!loop_on()) return;
+    unsigned end = __atomic_load_n(&loop_in, __ATOMIC_ACQUIRE);
+    if (end - loop_out > LOOP_FRAMES / 2) loop_out = end - (unsigned)frames;
+    for (snd_pcm_sframes_t i = 0; i < frames && loop_out != end; i++, loop_out++)
+        for (unsigned c = 0u; c < in_channels; c++) out[i * in_channels + c] = loop_pcm[loop_out % LOOP_FRAMES][c & 1u];
 }
 
 /* 8-channel output leakage auditor (Goertzel at 440, 1000, 2000 Hz over 1024-sample blocks). */
@@ -435,6 +689,10 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buf, snd_pcm_uframe
     static snd_pcm_sframes_t (*real_writei)(snd_pcm_t *, const void *, snd_pcm_uframes_t);
     if (!real_writei) real_writei = dlsym(RTLD_NEXT, "snd_pcm_writei");
     if (buf && frames) audit_playback((const int32_t *)buf, frames);
+    if (buf && frames) loop_write((const int32_t *)buf, frames);
+    if (buf && frames && recmix_on()) recmix_push((const int32_t *)buf, frames);
+    if (buf && frames && mixer_on()) mixer_play((const int32_t *)buf, frames);
+    if (buf && frames) { record_playback((const int32_t *)buf, frames); audit_tones((const int32_t *)buf, frames); }
     snapshot_dvs_status();
     pace_stream(0, frames);
     return real_writei(pcm, buf, frames);

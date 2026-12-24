@@ -46,6 +46,7 @@ int main(void) {
     CHECK(sc_src_parse_mode("") == SC_SRC_SINC, "empty -> sinc");
     CHECK(sc_src_parse_mode("sinc") == SC_SRC_SINC, "sinc -> sinc");
     CHECK(sc_src_parse_mode("cubic") == SC_SRC_CUBIC, "cubic -> cubic");
+    CHECK(sc_src_parse_mode("direct") == SC_SRC_DIRECT, "direct -> direct");
     CHECK(sc_src_parse_mode("unknown") == SC_SRC_SINC, "unknown -> sinc");
 
     /* 2. Exact float32 literal & S32_LE scale verification */

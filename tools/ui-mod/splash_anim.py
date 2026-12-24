@@ -29,6 +29,11 @@ DEFAULT_SPLASH_DIR = HERE / "icons" / "splash"
 DEFAULT_LANDSCAPE_SPEC = DEFAULT_SPLASH_DIR / "1280x800" / "spec.json"
 DEFAULT_PORTRAIT_SPEC = DEFAULT_SPLASH_DIR / "800x1280" / "spec.json"
 DEFAULT_VIDEO_SENTINEL_URL = "file:///tmp/enginex-bootvid-surface.png"
+# Web Console switch "Start-up film" (#475): libengine-ui-hook.so writes this picture at every Engine start, before the UI
+# pack's QML is loaded (bootvid_hook.h BV_FILM_SWITCH_PATH): 1x1 plays the film, 2x1 leaves the still start picture, 1x2: the film
+# has been running on the screen since the unit's start (tools/bootvid/start_film.h) and goes on here, 2x2: a first-generation deck, whose film
+# can only begin here (scBootAnimFirst).
+FILM_SWITCH_URL = "file:///tmp/enginex-boot-film.png"
 # Which finale timeline the title, badge and prologue follow: scBootView.finalePath, chosen once (1 film as soon as
 # the video texture is ready, 2 no film only when it definitely failed to load, nothing while it is still loading)
 # and changed at most once more, to 3, when Engine is ready before the film ended.
@@ -51,18 +56,13 @@ FINALE_PATH_QML = [
     "property int finalePath: 0",
     "function scPickFinalePath() { if (!animActive) return; if (vidUnlocked && !vidEndedNormally) { finalePath = 3; return } if (finalePath !== 0) return; if (vidReady) finalePath = 1; else if (vidFailed) finalePath = 2 }",
     "property bool scLockedAtStart: false",
-    # Set when the chosen path's finale is in (title and version), or by scHandOverClock: the stock hand-over waits for it.
-    "property bool finaleShown: false",
     "onAnimActiveChanged: scPickFinalePath()",
     "onVidUnlockedChanged: scPickFinalePath()",
     "onVidReadyChanged: scPickFinalePath()",
     "onVidFailedChanged: scPickFinalePath()",
     "Component.onCompleted: { " + LOCKED_AT_START + "; scPickFinalePath() }",
 ]
-# The stock hand-over (SequentialAnimation on isUnlocked: 0.5 s pause, 2 s fade, splash loader inactive) waits until the
-# boot view has shown its finale. Render-timeline cap: the film path's version badge is in at 18.7 s.
-HANDOVER_CLOCK_MS = 24000
-FINALE_SHOWN = "scBootView.finaleShown = true"
+# Nothing here keeps the DJ waiting: how the splash goes, whatever plays in it, is in build_packs.py (SPLASH_GOES).
 DEFAULT_VIDEO_START_DELAY_MS = 5000
 DEFAULT_VIDEO_DURATION_MS = 12517
 DEFAULT_VIDEO_EOS_FADE_MS = 220
@@ -961,17 +961,15 @@ def _emit_v3_scene_component(
     t_start = _num(tcfg["start_s"], "title.start_s")
     t_dur = _num(tcfg["duration_s"], "title.duration_s")
     t_ease = tcfg.get("easing", "OutCubic")
-    # The finale is in when the version badge is (the title, without a badge): the stock hand-over waits for it.
-    title_done = None if version_url else FINALE_SHOWN
     anims.extend(_emit_delayed_fade_in(
         "scBootTitle", t_start, t_start + t_dur, 1.0, t_ease, preupload=True, indent=ind,
         running_expr=NORMAL_PATH,
-        anim_id="scTitleNormalIn", on_finished=title_done,
+        anim_id="scTitleNormalIn",
     ))
     anims.extend(_emit_delayed_fade_in(
         "scBootTitle", delay_s + 0.10, delay_s + 0.10 + t_dur, 1.0, t_ease, preupload=True, indent=ind,
         running_expr=FALLBACK_PATH,
-        anim_id="scTitleFallbackIn", on_finished=title_done,
+        anim_id="scTitleFallbackIn",
     ))
     # Unlock path (an unlock-to-boot deck unlocked during the film): title and badge fade in 0.18-0.42 s after the
     # unlock, starting from their current opacity, so an unlock after they are already shown leaves them in place.
@@ -980,16 +978,8 @@ def _emit_v3_scene_component(
     anims.extend(_emit_delayed_fade_in(
         "scBootTitle", early_in_delay_s, early_in_end_s, 1.0, "OutCubic", preupload=True, indent=ind,
         running_expr=UNLOCK_PATH,
-        anim_id="scTitleEarlyIn", from_current=True, on_finished=title_done,
+        anim_id="scTitleEarlyIn", from_current=True,
     ))
-    # Render-timeline cap of the hand-over hold, for a path that never reaches its finale (no running path animator).
-    anims.extend([
-        f"{ind}OpacityAnimator {{",
-        f"{ind}\tid: scHandOverClock",
-        f"{ind}\ttarget: scHandOverClockItem; from: 0; to: 1; duration: {HANDOVER_CLOCK_MS}; running: scBootView.animActive",
-        f"{ind}\tonFinished: {FINALE_SHOWN}",
-        f"{ind}}}",
-    ])
 
     v_nodes: list[str] = []
     if version_url:
@@ -999,17 +989,17 @@ def _emit_v3_scene_component(
         anims.extend(_emit_delayed_fade_in(
             "scBootVersion", v_start, v_start + v_dur, 1.0, "OutQuad", preupload=True, indent=ind,
             running_expr=NORMAL_PATH,
-            anim_id="scVersionNormalIn", on_finished=FINALE_SHOWN,
+            anim_id="scVersionNormalIn",
         ))
         anims.extend(_emit_delayed_fade_in(
             "scBootVersion", delay_s + 0.70, delay_s + 0.70 + v_dur, 1.0, "OutQuad", preupload=True, indent=ind,
             running_expr=FALLBACK_PATH,
-            anim_id="scVersionFallbackIn", on_finished=FINALE_SHOWN,
+            anim_id="scVersionFallbackIn",
         ))
         anims.extend(_emit_delayed_fade_in(
             "scBootVersion", early_in_delay_s, early_in_end_s, 1.0, "OutQuad", preupload=True, indent=ind,
             running_expr=UNLOCK_PATH,
-            anim_id="scVersionEarlyIn", from_current=True, on_finished=FINALE_SHOWN,
+            anim_id="scVersionEarlyIn", from_current=True,
         ))
         v_nodes = [
             f"{ind}Image {{",
@@ -1055,7 +1045,6 @@ def _emit_v3_scene_component(
         "\t\t\t\t\treadonly property bool vidActive: animActive && vidReady && !vidDone",
         *("\t\t\t\t\t" + ln for ln in FINALE_PATH_QML),
         f"\t\t\t\t\tRectangle {{ anchors.fill: parent; color: {backdrop} }}",
-        "\t\t\t\t\tItem { id: scHandOverClockItem; width: 1; height: 1; opacity: 0 }",
         *tex_node,
         "\t\t\t\t\tItem {",
         "\t\t\t\t\t\tid: scBootStage",
@@ -1234,9 +1223,8 @@ def _emit_scene_component(
         "\t\t\t\t\treadonly property bool bgReady: scBootBg.status === Image.Ready",
         "\t\t\t\t\treadonly property bool bgFailed: scBootBg.status === Image.Error",
         "\t\t\t\t\treadonly property bool animActive: scBootAnim.visible && splashscreenLoader.active && bgReady",
-        # Same unlock rule as spec_version 3 (FINALE_PATH_QML); no finale to wait for, so the hand-over is not held.
+        # Same unlock rule as spec_version 3 (FINALE_PATH_QML).
         "\t\t\t\t\tproperty bool scLockedAtStart: false",
-        "\t\t\t\t\treadonly property bool finaleShown: true",
         "\t\t\t\t\tComponent.onCompleted: " + LOCKED_AT_START,
         "\t\t\t\t\treadonly property bool vidUnlocked: " + UNLOCKED_SINCE_START,
         "\t\t\t\t\treadonly property bool vidReady: " + ("scBootVidTex.status === Image.Ready" if include_video else "false"),
@@ -1397,6 +1385,76 @@ def _emit_scene_component(
     return lines
 
 
+def _emit_running_component(comp_id: str, shader_url: str, sentinel_url: str = DEFAULT_VIDEO_SENTINEL_URL) -> list[str]:
+    """The film that runs already: prologue, finale, title and version are in its pictures, so there is only the video here."""
+    return [
+        "\t\t\tComponent {",
+        f"\t\t\t\tid: {comp_id}",
+        "\t\t\t\tItem {",
+        "\t\t\t\t\tanchors.fill: parent",
+        "\t\t\t\t\treadonly property bool bgReady: scBootRunTex.status === Image.Ready",
+        "\t\t\t\t\treadonly property bool bgFailed: scBootRunTex.status === Image.Error",
+        "\t\t\t\t\treadonly property bool animActive: bgReady",
+        "\t\t\t\t\tRectangle { anchors.fill: parent; color: \"#0a0a0a\" }",
+        f"\t\t\t\t\tImage {{ id: scBootRunTex; objectName: \"EngineX_BootVideoTex\"; source: {_qstr(sentinel_url)}; x: 0; y: 0; width: 2; height: 2; z: -10; opacity: 0.001; cache: false; asynchronous: false; smooth: true }}",
+        "\t\t\t\t\tShaderEffect {",
+        "\t\t\t\t\t\tid: scBootRunVid",
+        "\t\t\t\t\t\tobjectName: \"EngineX_BootVideo\"",
+        "\t\t\t\t\t\twidth: 1280; height: 800; anchors.centerIn: parent",
+        # SYSTEM ONE's upright film lies on its right side in the clip (render_start_clip.py --upright).
+        "\t\t\t\t\t\treadonly property bool upright: parent.height > parent.width",
+        "\t\t\t\t\t\trotation: upright ? 270 : 0",
+        "\t\t\t\t\t\tscale: upright ? Math.max(parent.width / 800, parent.height / 1280) : Math.max(parent.width / 1280, parent.height / 800)",
+        "\t\t\t\t\t\tproperty variant source: scBootRunTex",
+        f"\t\t\t\t\t\tfragmentShader: {_qstr(shader_url)}",
+        # Keeps the render thread drawing, and the hook with it uploading, while Engine's own thread builds the decks.
+        "\t\t\t\t\t\tOpacityAnimator { target: scBootRunVid; from: 1; to: 0.999; duration: 1000; loops: Animation.Infinite; running: splashscreenLoader.active }",
+        "\t\t\t\t\t}",
+        "\t\t\t\t}",
+        "\t\t\t}",
+    ]
+
+
+FIRST_FROM_S = 7.0  # bootvid_hook.h BV_FIRST_FROM_MS + the 5 s before the clip
+
+
+def _emit_first_component(comp_id: str, spec: dict[str, Any], base_dir: str, shader_url: str, version_url: str | None) -> list[str]:
+    """A first-generation deck: its film begins with Engine's first picture and has a few seconds, so it begins at the main scene, without the logo the
+    boot loader has shown for twenty seconds. An Engine that takes longer than the film (the first start after an update) gets its title and version."""
+    fin = spec["finale"]
+    title, badge = fin["title"], fin["version"]
+    fades = _emit_delayed_fade_in("scBootFirstTitle", title["start_s"] - FIRST_FROM_S, title["start_s"] + title["duration_s"] - FIRST_FROM_S, 1.0,
+                                  title["easing"], indent="\t\t\t\t\t", running_expr="splashscreenLoader.active")
+    nodes = [f"\t\t\t\t\t\tImage {{ id: scBootFirstTitle; source: {_qstr(_resolve_url(base_dir, title['image']))}; x: {_fmt(title['x'])}; y: {_fmt(title['y'])};"
+             f" width: {_fmt(title['w'])}; height: {_fmt(title['h'])}; opacity: 0.001; cache: false; asynchronous: false }}"]
+    if version_url:
+        fades += _emit_delayed_fade_in("scBootFirstVersion", badge["start_s"] - FIRST_FROM_S, badge["start_s"] + badge["duration_s"] - FIRST_FROM_S, 1.0,
+                                       "OutQuad", indent="\t\t\t\t\t", running_expr="splashscreenLoader.active")
+        nodes.append(f"\t\t\t\t\t\tImage {{ id: scBootFirstVersion; source: {_qstr(version_url)}; anchors.right: parent.right; anchors.bottom: parent.bottom; opacity: 0.001;"
+                     " cache: false; asynchronous: false }")
+    return [
+        "\t\t\tComponent {",
+        f"\t\t\t\tid: {comp_id}",
+        "\t\t\t\tItem {",
+        "\t\t\t\t\tanchors.fill: parent",
+        "\t\t\t\t\treadonly property bool bgReady: scBootFirstTex.status === Image.Ready",
+        "\t\t\t\t\treadonly property bool bgFailed: scBootFirstTex.status === Image.Error",
+        "\t\t\t\t\tRectangle { anchors.fill: parent; color: \"#0a0a0a\" }",
+        f"\t\t\t\t\tImage {{ id: scBootFirstTex; objectName: \"EngineX_BootVideoTex\"; source: {_qstr(DEFAULT_VIDEO_SENTINEL_URL)}; x: 0; y: 0; width: 2; height: 2; z: -10; opacity: 0.001; cache: false; asynchronous: false; smooth: true }}",
+        "\t\t\t\t\tItem {",
+        "\t\t\t\t\t\twidth: 1280; height: 800; anchors.centerIn: parent",
+        "\t\t\t\t\t\tscale: Math.max(parent.width / 1280, parent.height / 800)",
+        f"\t\t\t\t\t\tShaderEffect {{ id: scBootFirstVid; objectName: \"EngineX_BootVideo\"; anchors.fill: parent; property variant source: scBootFirstTex; fragmentShader: {_qstr(shader_url)} }}",
+        *nodes,
+        "\t\t\t\t\t}",
+        # Keeps the render thread drawing, and the hook with it uploading, while Engine's own thread is busy.
+        "\t\t\t\t\tOpacityAnimator { target: scBootFirstVid; from: 1; to: 0.999; duration: 1000; loops: Animation.Infinite; running: splashscreenLoader.active }",
+        *fades,
+        "\t\t\t\t}",
+        "\t\t\t}",
+    ]
+
+
 def build_splash_qml_snippet(
     landscape_spec_path: Path | None = None,
     portrait_spec_path: Path | None = None,
@@ -1418,22 +1476,30 @@ def build_splash_qml_snippet(
         "\t\t\tobjectName: \"EngineX_BootAnimation\"",
         "\t\t\tanchors.fill: parent",
         "\t\t\tclip: true",
-        "\t\t\tvisible: !(splashscreen.hasConfirmation && splashscreen.isReady)",
+        # Off (#475): invisible, so the stock start picture shows and the scene is never loaded.
+        "\t\t\treadonly property bool filmOff: scBootFilmSwitch.status === Image.Ready && scBootFilmSwitch.implicitWidth > scBootFilmSwitch.implicitHeight",
+        *(["\t\t\treadonly property bool filmRuns: scBootFilmSwitch.status === Image.Ready && scBootFilmSwitch.implicitHeight > scBootFilmSwitch.implicitWidth",
+           "\t\t\treadonly property bool filmFirst: scBootFilmSwitch.status === Image.Ready && scBootFilmSwitch.implicitHeight > 1 && scBootFilmSwitch.implicitWidth > 1"] if include_video else []),
+        "\t\t\tvisible: !(splashscreen.hasConfirmation && splashscreen.isReady) && !filmOff",
         "\t\t\treadonly property bool bgFailed: scBootAnimLoader.status === Loader.Error || (scBootAnimLoader.item !== null && scBootAnimLoader.item.bgFailed)",
         "\t\t\topacity: scBootAnimLoader.item !== null && scBootAnimLoader.item.bgReady ? 1 : 0",
-        # The stock hand-over (build_packs.py) runs only once this is true: no animation (stock acknowledgement screen,
-        # failed or inactive scene), or the boot view's finale is in (FINALE_PATH_QML finaleShown).
-        "\t\t\treadonly property bool handOverReady: !scBootAnimLoader.active || scBootAnimLoader.status === Loader.Error"
-        " || (scBootAnimLoader.item !== null && (scBootAnimLoader.item.bgFailed || !scBootAnimLoader.item.animActive"
-        " || scBootAnimLoader.item.finaleShown))",
+        # Only there the picture may stay a moment after Engine is ready, no longer than stock's own (build_packs.py SPLASH_STAYS), or until the DJ
+        # touches it. That touch goes nowhere: nobody saw what was under the finger.
+        "\t\t\tproperty bool filmDone: false",
+        "\t\t\treadonly property bool stays: " + ("filmFirst && visible && !bgFailed && !filmDone" if include_video else "false"),
+        "\t\t\tMouseArea { objectName: \"EngineX_BootSkip\"; anchors.fill: parent; z: 100; enabled: scBootAnim.stays; onPressed: scBootAnim.filmDone = true }",
         "\t\t\tLoader {",
         "\t\t\t\tid: scBootAnimLoader",
         "\t\t\t\tanchors.fill: parent",
         "\t\t\t\tactive: scBootAnim.visible && splashscreenLoader.active",
-        "\t\t\t\tsourceComponent: (PlanckGUI.views.isPortrait || parent.height > parent.width) ? scBootAnimPortrait : scBootAnimLandscape",
+        "\t\t\t\tsourceComponent: " + ("scBootAnim.filmRuns ? scBootAnimRunning : scBootAnim.filmFirst ? scBootAnimFirst : " if include_video else "") + "(PlanckGUI.views.isPortrait || parent.height > parent.width) ? scBootAnimPortrait : scBootAnimLandscape",
         "\t\t\t}",
         *_emit_scene_component("scBootAnimLandscape", l_spec, base_url + "1280x800/", version_url=ver_url, shader_url=sh_url),
         *_emit_scene_component("scBootAnimPortrait", p_spec, base_url + "800x1280/", version_url=ver_url, shader_url=sh_url),
+        *(_emit_running_component("scBootAnimRunning", sh_url) if include_video else []),
+        *(_emit_first_component("scBootAnimFirst", l_spec, base_url + "1280x800/", sh_url, ver_url) if include_video else []),
+        # After the Loader: Qt completes the later object first, so the switch is read before the Loader would load a scene.
+        "\t\t\tImage { id: scBootFilmSwitch; source: " + _qstr(FILM_SWITCH_URL) + "; asynchronous: false; cache: false; visible: false }",
         "\t\t}",
     ]
     return "\n".join(lines) + "\n"

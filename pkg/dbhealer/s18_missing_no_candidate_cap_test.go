@@ -75,6 +75,32 @@ func seedMissingNoCandidateMount(t *testing.T, totalTracks, dirs int, isMissing 
 	return root, libUUID
 }
 
+// On a slow stick the work before the first row can use up the whole cap. The first 64 rows are looked at all the same, so every
+// insert gets further than the one before. The sweep used to stop at row 0 at every insert: no moved track was ever found again.
+func TestIdleCapLeavesTheFirstRowsOfEveryInsert(t *testing.T) {
+	cleanPathProbeCap = time.Nanosecond
+	t.Cleanup(func() { cleanPathProbeCap = 500 * time.Millisecond })
+	root, libUUID := seedMissingNoCandidateMount(t, 300, 3, func(int) bool { return false })
+	last := int64(0)
+	for insert := 1; insert <= 8; insert++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		r, err := HealMountDataOnlyContext(ctx, root, 0)
+		cancel()
+		if err != nil || !r.Healthy {
+			t.Fatalf("insert %d: healthy=%v err=%v", insert, r.Healthy, err)
+		}
+		if r.ReanalysisPending > 0 {
+			return // through all rows, and the rest of the heal ran
+		}
+		row := readCleanProbeCursor(root, libUUID).lastID
+		if row <= last {
+			t.Fatalf("insert %d got no further than row %d", insert, last)
+		}
+		last = row
+	}
+	t.Fatal("300 rows took more than 8 inserts")
+}
+
 func TestS18MissingRowsWithoutCandidateHonorIdleProbeCap(t *testing.T) {
 	t.Run("missing-prefix-caps-inside-prefix", func(t *testing.T) {
 		total := 50000
@@ -82,12 +108,14 @@ func TestS18MissingRowsWithoutCandidateHonorIdleProbeCap(t *testing.T) {
 		budget := 15 * time.Second
 		maxLoop := 96
 		if s18RaceDetector {
-			// Under -race, pure-Go SQLite + filesystem checks run ~10x slower;
-			// 3,000 missing rows + 1,000 clean rows takes >500 ms inside the prefix
-			// (causing f87dc371 to sweep all 4,000 rows on Mount 1 without a cursor)
-			// while finishing cleanly in ~6-10 inserts (~6-8 s total) after the fix.
+			// A smaller library under -race, and a cap smaller by as much: how far
+			// SQLite gets in 500 ms there depends on whether it is instrumented too
+			// (with the cap ignored, f87dc371 swept all 4,000 rows on mount 1).
+			cleanPathProbeCap = 50 * time.Millisecond
+			t.Cleanup(func() { cleanPathProbeCap = 500 * time.Millisecond })
 			total = 4000
 			missingPrefix = 3000
+			maxLoop = 960 // a tenth of the time each, so ten times as many
 			budget = 60 * time.Second
 		}
 		root, libUUID := seedMissingNoCandidateMount(t, total, 50, func(id int) bool {

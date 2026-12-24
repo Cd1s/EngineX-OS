@@ -110,6 +110,14 @@ count=0
 fail() { printf 'FAIL: %s\n' "$*" >&2; tail -n 8 "$MOCK_ROOT/log" >&2; exit 1; }
 ok() { count=$((count + 1)); printf 'ok %02d - %s\n' "$count" "$*"; }
 has() { grep -Fq -- "$1" "$2" || fail "missing $1 in $2"; }
+# engine-ui-guard watch in the background until the condition holds: a busy machine needs longer than any fixed time. Ten seconds at most.
+watch_until() { # condition [NAME=value...]
+    local condition=$1 watch i
+    shift
+    env "$@" sh "$GUARD" watch > /dev/null 2>&1 & watch=$!
+    for ((i = 0; i < 100; i++)); do ! eval "$condition" || break; /bin/sleep .1; done
+    kill "$watch" 2>/dev/null || :; wait "$watch" 2>/dev/null || :
+}
 lacks() { if grep -Fq -- "$1" "$2"; then fail "unexpected $1 in $2"; fi; }
 expect_fail() { if "$@" > "$MOCK_ROOT/output" 2>&1; then fail "unexpected success: $*"; fi; }
 run_storage() { sh "$STORAGE" "$@" > "$MOCK_ROOT/output" 2>&1; }
@@ -1016,9 +1024,7 @@ sh "$GUARD" post; sleep 1.5
 [[ -e $ENGINEX_UI_DIR/boot-count ]] || fail 'uptime alone must not clear a boot without UI readiness'
 token=$(cat "$ENGINEX_UI_DIR/boot-token")
 sh "$GUARD" ready "$token"
-ENGINEX_BOOT_POLL_INTERVAL=.1 sh "$GUARD" watch > "$TMP/ui-watch.log" 2>&1 & ui_watch=$!
-sleep .3
-kill "$ui_watch"; wait "$ui_watch" || :
+watch_until '[[ ! -e $ENGINEX_UI_DIR/boot-count ]]' ENGINEX_BOOT_POLL_INTERVAL=.1
 [[ ! -e $ENGINEX_UI_DIR/boot-count ]] || fail 'only the current UI-ready attempt may clear boot-count'
 # #140 (b82197b): a power cut after a UI-ready start leaves running-sentinel; the second boot
 # purges the possibly truncated QML cache and is no crash.
@@ -1051,8 +1057,7 @@ unset ENGINEX_UI_HEALTHY_AFTER ENGINEX_UI_ALIVE_CMD
     printf '%0200d' 0 > "$warm_root/ui/qml-cache/good.qmlc"
     tok=$(cat "$warm_root/ui/boot-token")
     sh "$GUARD" ready "$tok"
-    sh "$GUARD" watch >/dev/null 2>&1 &
-    wpid=$!; sleep .25; kill "$wpid" 2>/dev/null || :; wait "$wpid" 2>/dev/null || :
+    watch_until '[[ -s $warm_root/ui/qml-cache/.warm ]]'
     [[ -f $warm_root/ui/qml-cache/.warm && $(cat "$warm_root/ui/qml-cache/.warm") == pack-a ]] ||
         fail 'watch did not seal warm qml-cache on ui-ready'
     # Healthy power cut: stop hook never ran, running-sentinel remains, no boot-token.
@@ -1132,6 +1137,16 @@ ok 'warm-sealed qml-cache survives healthy power cuts while purging untrusted fi
     rm -f "$skip_root/rb.log" "$skip_root/gd.log"
     sh "$GUARD" pre
     [[ ! -s $skip_root/rb.log && ! -s $skip_root/gd.log ]] || fail 'second clean run after re-seal did not skip'
+    # #505: edits queued while Engine had the internal library open (enginex-pending.json, e.g. the
+    # Traktor import of streamed NAS rows) are applied by engine-guardian's heal: a queue must run it
+    # even though m.db has not changed; once the queue is gone the run is skipped again.
+    printf '{"traktor":[]}\n' > "$db2/enginex-pending.json"
+    sh "$GUARD" pre
+    [[ -s $skip_root/gd.log ]] || fail 'a queued edit for the internal library did not run engine-guardian'
+    rm -f "$skip_root/gd.log" "$skip_root/rb.log" "$db2/enginex-pending.json"
+    sh "$GUARD" pre
+    [[ ! -s $skip_root/gd.log ]] || fail 'engine-guardian ran again after the queue was applied'
+    rm -f "$skip_root/gd.log" "$skip_root/rb.log"
     # P1 #1: Replacing .rgb file with older mtime must invoke rb-bridge.
     rm -f "$db2/OverviewData/u1/1.rgb"
     printf 'replacement-rgb-v2' > "$db2/OverviewData/u1/1.rgb"
@@ -1205,6 +1220,30 @@ for content in present missing blocked; do
     fi
 done
 ok 'the streaming save drive retains stock Demo content when present and preserves the launch without it'
+# #311: uploads to internal storage get a drive of their own where the deck lists none for /data.
+drop_case() { # <name> <internal mount, "" = none>: launches with <name>/enginex/ui as the UI folder
+    local root=$TMP/drop-$1
+    mkdir -p "$root/enginex/ui"
+    DEMO_ARGS=$root/args ENGINEX_PRIMARY_UI_DIR=$root/enginex/ui ENGINEX_UI_DIR=$root/enginex/ui \
+        ENGINEX_INTERNAL_MOUNT=${2:-$TMP/no-such-mount} sh "$TMP/demo-guard" launch "$TMP/demo-engine" -d0 2> "$root/launch.err"
+    has "-extraDriveDir=$root/enginex/stream-save" "$root/args"
+}
+rm -rf "$TMP/stock-demo"; mkdir "$TMP/stock-demo"
+drop_case none ''
+lacks 'Wi-Fi Drop' "$TMP/drop-none/args"
+mkdir -p "$TMP/drop-uploaded/Wi-Fi Drop"
+drop_case uploaded ''
+has "-extraDriveDir=$TMP/drop-uploaded/Wi-Fi Drop" "$TMP/drop-uploaded/args"
+[[ $(grep -c '^-demoDriveDir=' "$TMP/drop-uploaded/args") == 1 ]] || fail 'stock Demo content once beside two extra drives'
+# /data already mounted as the internal drive (-ef: the same folder): Engine lists it, so no second drive.
+mkdir -p "$TMP/drop-bound/Wi-Fi Drop"
+drop_case bound "$TMP/drop-bound"
+lacks 'Wi-Fi Drop' "$TMP/drop-bound/args"
+mkdir -p "$TMP/drop-link" "$TMP/elsewhere"
+ln -s "$TMP/elsewhere" "$TMP/drop-link/Wi-Fi Drop"
+drop_case link ''
+lacks 'Wi-Fi Drop' "$TMP/drop-link/args"
+ok 'an internal-storage upload folder is a drive only where the deck lists no internal source (#311)'
 # #49: in the 4-deck layout the guard binds, per start, a player's assignment file for
 # its role (bindings only: the assignment loader rejects handlers); off, the stock file.
 assign=$TMP/assign; mkdir -p "$assign/JP07" "$assign/JP13" "$TMP/ui-roles"
@@ -1361,6 +1400,10 @@ has 'ExecStopPost=-/etc/enginex/engine-ui-guard stop' "$debloat_root/etc/systemd
 for conf in "$ROOT/rootfs-overlay/etc/systemd/system/engine.service.d/override.conf" "$debloat_root/etc/systemd/system/engine.service.d/override.conf"; do
     has 'Environment=HOME=/tmp/enginex-engine-home' "$conf"
     has "command -v connmanctl >/dev/null || exit 0" "$conf"
+    # systemd must not give up before the guard has ended a crash loop: its limit twice (with the Mods, without them) and the start in safe mode.
+    limit=$(sed -n 's/^failures=${ENGINEX_BOOT_CRASH_LIMIT:-\([0-9]*\)}$/\1/p' "$GUARD")
+    burst=$(sed -n '/^\[Unit\]/,/^\[Service\]/s/^StartLimitBurst=//p' "$conf")
+    [[ $burst -ge $((2 * limit + 1)) ]] || fail "systemd gives up after ${burst:-5} starts of Engine, the guard needs $((2 * limit + 1)): $conf"
 done
 has 'ENGINEX_BOOT_TIMEOUT:-180' "$GUARD"
 has 'ENGINEX_BOOT_CRASH_LIMIT:-3' "$GUARD"
@@ -2280,7 +2323,7 @@ ok 'enginex-suite-exec hashes the read-only archive once per boot for concurrent
     SERVICE_RESULT=success sh "$GUARD" stop
     sh "$GUARD" pre; sh "$GUARD" post; token=$(cat "$wb/ui/boot-token"); sh "$GUARD" ready "$token"
     printf '#!/bin/sh\nprintf "60000\\t%%s\\n" "$2"\n' > "$wb/shim/du"
-    PATH=$wb/shim:$PATH sh "$GUARD" watch > /dev/null 2>&1 & w=$!; sleep .6; kill "$w" 2>/dev/null || :; wait "$w" 2>/dev/null || :
+    watch_until '[[ -e $wb/ui/engine-cache-oversize ]]' PATH="$wb/shim:$PATH"
     [[ -e $wb/ui/engine-cache-oversize && -f $wb/cache/s.bin ]] || fail 'watch must mark an oversize cache and leave the live cache in place'
     SERVICE_RESULT=success sh "$GUARD" stop; rm -f "$wb/forks.log"
     PATH=$wb/shim:$PATH sh "$GUARD" pre
@@ -2297,9 +2340,9 @@ ok 'engine-ui-guard pre: a warm boot forks no du/date/rm/cat/sed/tr, keeps its f
     fo=$TMP/feature-off.sh fc=$TMP/feature-off-custom
     mkdir -p "$fc"
     sed -n '/^feature_off() {/,/^}/p' "$GUARD" > "$fo"
-    old_feature_off() { # the pipeline it replaced
+    old_feature_off() { # the pipeline it replaced, without pipefail as in the guard: grep -q leaves at the first match, which can break tr's pipe
         local conf=$fc/hook-disable.conf
-        [[ -f $conf ]] && sed 's/#.*//' "$conf" | tr ',\t\r ' '\n\n\n\n' | grep -qx "$1"
+        [[ -f $conf ]] && ( set +o pipefail; sed 's/#.*//' "$conf" | tr ',\t\r ' '\n\n\n\n' | grep -qx "$1" )
     }
     new_feature_off() { ENGINEX_CUSTOM=$fc sh -c '. "$1"; feature_off "$2"; rc=$?; case $- in *f*) echo "noglob left on" >&2; exit 99 ;; esac; exit $rc' sh "$fo" "$1"; }
     rm -f "$fc/hook-disable.conf"

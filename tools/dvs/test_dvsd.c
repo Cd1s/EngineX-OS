@@ -7,7 +7,13 @@
  *   1. JSON reports locked=true, profile="serato_cd", pitch ~ +1.000;
  *   2. Pitch reversal reports pitch ~ -1.000;
  *   3. Turning all decks off frees decoders and reports active=false;
- *   4. SIGTERM shuts enginex-dvsd down cleanly and removes the socket.
+ *   4. SIGTERM shuts enginex-dvsd down cleanly and removes the socket;
+ *   5. the daemon answers on the same connection which record each deck reads (carrier, direction, input pair), and
+ *      decodes from scratch when a deck changes its input;
+ *   6. the status file is written about every 16 ms, not once per packet;
+ *   7. blocks lost on the way are not taken for a needle drop, a real jump is;
+ *   8. the speed for the screen and the record's lead-in are in the file (#537, #506);
+ *   9. a Traktor MK2 table is built once, also across a reconnect of the hook.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -16,6 +22,7 @@
 
 #include "timecoder.h"
 #include "../ui-mod/dvs_rt.h"
+#include "tc_synth.h"
 
 #include <errno.h>
 #include <math.h>
@@ -24,6 +31,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/inotify.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -37,6 +45,7 @@ static int test_fd = -1;
 static char test_dir[96];
 static char test_sock[96];
 static char test_status[96];
+static char test_log[96];
 
 static void sleep_us(long us);
 
@@ -68,6 +77,7 @@ static int test_finish(int rc) {
     }
     if (test_sock[0]) (void)unlink(test_sock);
     if (test_status[0]) (void)unlink(test_status);
+    if (test_log[0]) (void)unlink(test_log);
     if (test_dir[0]) (void)rmdir(test_dir);
     return rc;
 }
@@ -166,6 +176,29 @@ static void gen_profile(const char *prof, int16_t *pcm, size_t nframes, unsigned
     free(bits);
 }
 
+static uint8_t test_pair = 1; /* the input deck 1 reads */
+static uint32_t test_at;      /* frames "captured" so far */
+
+/* The daemon's latest answer; 0 = nothing new. */
+static int read_reply(int fd, struct dvs_ipc_reply *out) {
+    struct dvs_ipc_reply r;
+    int got = 0;
+    while (recv(fd, &r, sizeof r, MSG_DONTWAIT) == (ssize_t)sizeof r) {
+        if (r.magic != DVS_IPC_REPLY_MAGIC) return -1;
+        *out = r;
+        got = 1;
+    }
+    return got;
+}
+
+static int count_in_file(const char *path, const char *what) {
+    static char text[65536];
+    int n = 0;
+    if (read_file(path, text, sizeof text) <= 0) return 0;
+    for (const char *p = text; (p = strstr(p, what)); p += strlen(what)) n++;
+    return n;
+}
+
 static int send_pcm(int fd, const int16_t *pcm, size_t nframes, unsigned sr, uint8_t m1) {
     size_t pos = 0;
     while (pos < nframes) {
@@ -177,11 +210,25 @@ static int send_pcm(int fd, const int16_t *pcm, size_t nframes, unsigned sr, uin
         hdr.rate = sr;
         hdr.frames = (uint16_t)chunk;
         hdr.flags = DVS_IPC_FLAG_CAPTURE_BOUND;
+        hdr.at = test_at;
+        test_at += (uint32_t)chunk;
         hdr.modes[0] = m1;
         hdr.pair_peak[0] = 111u;
         hdr.pair_peak[1] = 222u;
         hdr.pair_peak[2] = 333u;
         hdr.pair_peak[3] = 444u;
+        /* Per-channel peaks, the pair each deck reads and ring counters. */
+        for (unsigned c = 0u; c < DVS_RT_MAX_CHANNELS; c++) hdr.chan_peak[c] = (uint16_t)(10u + c);
+        hdr.chan_peak[6] = (uint16_t)(1000u + pos / 256u); /* a level that changes with every packet */
+        hdr.pair_peak[3] = hdr.chan_peak[6];
+        hdr.pair[0] = test_pair;
+        hdr.pair[1] = 2u;
+        hdr.pair[3] = 3u; /* Deck 4 on capture channels 5,6; Deck 3 on none */
+        hdr.drive = 1u;
+        hdr.ch3 = DVS_CH3_ZONE;
+        hdr.heard = 1u;
+        hdr.dropped = 7u;
+        hdr.dup_frames = 256u;
         if (write_all(fd, &hdr, sizeof hdr) != 0) return -1;
         if (write_all(fd, pcm + pos * 2, chunk * 2 * sizeof(int16_t)) != 0) return -1;
         int16_t zero[512] = {0};
@@ -206,6 +253,9 @@ static int send_pcm_two(int fd, const int16_t *pcm_a, const int16_t *pcm_b,
         hdr.rate = sr;
         hdr.frames = (uint16_t)chunk;
         hdr.flags = DVS_IPC_FLAG_CAPTURE_BOUND;
+        for (unsigned d = 0u; d < 4u; d++) hdr.pair[d] = (uint8_t)(d + 1u);
+        hdr.at = test_at;
+        test_at += (uint32_t)chunk;
         hdr.modes[2] = mode_a;
         hdr.modes[3] = mode_b;
         hdr.pair_peak[0] = 111u;
@@ -238,6 +288,7 @@ int main(int argc, char **argv) {
     snprintf(status, sizeof status, "%s/dvs.json", dir);
     snprintf(test_sock, sizeof test_sock, "%s", sock);
     snprintf(test_status, sizeof test_status, "%s", status);
+    snprintf(test_log, sizeof test_log, "%s/log", dir);
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = test_signal_handler;
@@ -253,6 +304,7 @@ int main(int argc, char **argv) {
         if (max_fd < 0) max_fd = 1024;
         if (max_fd > 65536) max_fd = 65536;
         for (int fd = 3; fd < max_fd; fd++) close(fd);
+        if (!freopen(test_log, "w", stderr)) _exit(126);
         execl(bin, bin, "--sock", sock, "--status", status, (char *)NULL);
         _exit(127);
     }
@@ -318,9 +370,21 @@ int main(int argc, char **argv) {
     }
 
     /* 1. Forward playback in serato mode (2) */
+    struct dvs_ipc_reply said;
+    memset(&said, 0, sizeof said);
+    if (read_reply(fd, &said) != 1 || said.carrier[3] != 1000 || said.carrier[2] != 0 || said.pair[3] != 4) {
+        fprintf(stderr, "FAIL: answer for decks 3 and 4: %d %d\n", said.carrier[2], said.carrier[3]);
+        return test_finish(1);
+    }
     if (send_pcm(fd, pcm, nframes, sr, 2) != 0) {
         fprintf(stderr, "FAIL: send_pcm forward\n");
         return test_finish(1);
+    }
+    {
+        if (read_reply(fd, &said) != 1 || said.carrier[0] != 1000 || said.pair[0] != 1) {
+            fprintf(stderr, "FAIL: answer for serato_cd: carrier %d on pair %d\n", said.carrier[0], said.pair[0]);
+            return test_finish(1);
+        }
     }
     sleep_us(50000);
     if (read_file(status, json, sizeof json) <= 0) {
@@ -328,10 +392,58 @@ int main(int argc, char **argv) {
         return test_finish(1);
     }
     if (!strstr(json, "\"locked\":true") || !strstr(json, "\"profile\":\"serato_cd\"") ||
-        !strstr(json, "\"capturePairs\":[111,222,333,444]") ||
-        fabs(parse_pitch(json) - 1.0) > 0.02) {
+        !strstr(json, "\"capturePairs\":[111,222,333,1344]") ||
+        !strstr(json, "\"captureChannels\":[10,11,12,13,14,15,1344,17]") ||
+        !strstr(json, "\"ringDropped\":7,\"mmapDupFrames\":256") ||
+        !strstr(json, ",\"ch3\":\"zone\"") ||
+        !strstr(json, "\"deck\":1,") ||
+        !strstr(json, "\"pair\":1,\"pairPeak\":111,\"drive\":true,\"heard\":true,\"carrierHz\":1000") ||
+        !strstr(json, "\"pair\":0,\"pairPeak\":0,\"drive\":false") ||
+        !strstr(json, "\"pair\":3,\"pairPeak\":333,\"drive\":false,\"heard\":false,\"carrierHz\":0") ||
+        fabs(parse_pitch(json) - 1.0) > 0.02 ||
+        !strstr(json, "\"speed\":") || fabs(strtod(strstr(json, "\"speed\":") + 8, NULL) - 1.0) > 0.005 ||
+        !strstr(json, "\"leadMs\":0}")) { /* a control CD has none */
         fprintf(stderr, "FAIL: forward status unexpected: %s\n", json);
         return test_finish(1);
+    }
+
+    /* Blocks lost while the daemon was busy (0.4 s): the record is further on, but nobody lifted the needle. The same
+     * jump without a gap in the capture is a needle drop. */
+    if (!strstr(json, "\"needleSeq\":0")) { fprintf(stderr, "FAIL: a needle drop at the first lock: %s\n", json); return test_finish(1); }
+    for (int real = 0; real < 2; real++) {
+        if (send_pcm(fd, pcm, 256 * 100, sr, 2) != 0) return test_finish(1);
+        sleep_us(50000);
+        read_file(status, json, sizeof json);
+        unsigned before = (unsigned)strtoul(strstr(json, "\"needleSeq\":") + 12, NULL, 10);
+        if (!real) test_at += 256u * 70u;
+        if (send_pcm(fd, pcm + 256 * 170 * 2, 256 * 100, sr, 2) != 0) return test_finish(1);
+        sleep_us(50000);
+        read_file(status, json, sizeof json);
+        unsigned after = (unsigned)strtoul(strstr(json, "\"needleSeq\":") + 12, NULL, 10);
+        if (after - before != (unsigned)real || !strstr(json, "\"locked\":true")) {
+            fprintf(stderr, "FAIL: %s: %u needle drops\n", real ? "a real needle drop" : "lost blocks", after - before);
+            return test_finish(1);
+        }
+        const char *skip = strstr(json, "\"needleSkipMs\":"); /* 70 blocks further on, without a moment in the air: it skipped */
+        if (real && (!skip || fabs(strtod(skip + 15, NULL) - 70.0 * 256.0 / sr * 1000.0) > 10.0)) {
+            fprintf(stderr, "FAIL: how far the needle skipped: %s\n", skip ? skip : json);
+            return test_finish(1);
+        }
+    }
+
+    /* The journal says so, and does not fill up: 40 lines, then one more every 15 s. */
+    for (int i = 0; i < 60; i++)
+        if (send_pcm(fd, pcm + (i % 2) * 256 * 170 * 2, 256 * 60, sr, 2) != 0) return test_finish(1);
+    sleep_us(50000);
+    {
+        static char said_so[65536];
+        read_file(test_log, said_so, sizeof said_so);
+        int lines = 0;
+        for (const char *at = said_so; (at = strstr(at, ": the needle skipped by ")) != NULL; at++) lines++;
+        if (!strstr(said_so, "Deck 1: reads serato_cd\n") || !strstr(said_so, "Deck 1: the needle skipped by +0.4 s, to ") || lines < 30 || lines > 40) {
+            fprintf(stderr, "FAIL: the journal has %d needle drops:\n%s\n", lines, said_so);
+            return test_finish(1);
+        }
     }
 
     /* 2. Reverse playback */
@@ -341,9 +453,31 @@ int main(int argc, char **argv) {
         rev[i * 2 + 0] = pcm[(nframes - 1 - i) * 2 + 0];
         rev[i * 2 + 1] = pcm[(nframes - 1 - i) * 2 + 1];
     }
+    /* Both sides of each rename: the kernel merges equal events in a row, so one side alone always counts 1. */
+    int watch = inotify_init1(IN_NONBLOCK);
+    if (watch < 0 || inotify_add_watch(watch, dir, IN_MOVED_FROM | IN_MOVED_TO) < 0) return test_finish(1);
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
     if (send_pcm(fd, rev, nframes, sr, 2) != 0) {
         fprintf(stderr, "FAIL: send_pcm reverse\n");
         return test_finish(1);
+    }
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    {
+        static _Alignas(struct inotify_event) char ev[65536];
+        double ms = (double)(t1.tv_sec - t0.tv_sec) * 1e3 + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6;
+        ssize_t n = read(watch, ev, sizeof ev);
+        int writes = 0;
+        for (ssize_t at = 0; at < n;) {
+            const struct inotify_event *one = (const struct inotify_event *)(const void *)(ev + at);
+            writes += (one->mask & IN_MOVED_TO) != 0;
+            at += (ssize_t)sizeof *one + (ssize_t)one->len;
+        }
+        close(watch);
+        if (writes < (int)(ms / 100.0) || writes > (int)(ms / 16.0) + 12) {
+            fprintf(stderr, "FAIL: %d status writes for %zu packets in %.0f ms\n", writes, nframes / 256, ms);
+            return test_finish(1);
+        }
     }
     sleep_us(50000);
     read_file(status, json, sizeof json);
@@ -384,9 +518,84 @@ int main(int argc, char **argv) {
         return test_finish(1);
     }
 
+    /* Another input for the deck: the old record is forgotten, the new one recognised with exchanged channels. */
+    if (read_reply(fd, &said) != 1 || said.carrier[0] != 2000) {
+        fprintf(stderr, "FAIL: answer for traktor_a: carrier %d\n", said.carrier[0]);
+        return test_finish(1);
+    }
+    gen_profile("pioneer_a", pcm, nframes, sr);
+    for (size_t i = 0; i < nframes; i++) {
+        int16_t l = pcm[i * 2];
+        pcm[i * 2] = pcm[i * 2 + 1];
+        pcm[i * 2 + 1] = l;
+    }
+    test_pair = 4;
+    struct dvs_ipc_hdr moved; /* the news may come without audio */
+    memset(&moved, 0, sizeof moved);
+    moved.magic = DVS_IPC_MAGIC;
+    moved.rate = sr;
+    moved.flags = DVS_IPC_FLAG_CAPTURE_BOUND;
+    moved.modes[0] = 3;
+    moved.pair[0] = test_pair;
+    if (write_all(fd, &moved, sizeof moved) != 0) return test_finish(1);
+    sleep_us(50000);
+    if (read_reply(fd, &said) != 1 || said.carrier[0] != 0 || said.pair[0] != 4) {
+        fprintf(stderr, "FAIL: input change without audio: %d on pair %d\n", said.carrier[0], said.pair[0]);
+        return test_finish(1);
+    }
+    if (send_pcm(fd, pcm, 2560, sr, 1) != 0) return test_finish(1);
+    sleep_us(50000);
+    (void)read_reply(fd, &said);
+    if (said.carrier[0] != 0 || said.pair[0] != 4) {
+        fprintf(stderr, "FAIL: after an input change the daemon still says %d on pair %d\n", said.carrier[0], said.pair[0]);
+        return test_finish(1);
+    }
+    if (send_pcm(fd, pcm + 2560 * 2, nframes - 2560, sr, 1) != 0) return test_finish(1);
+    sleep_us(50000);
+    if (read_reply(fd, &said) != 1 || said.carrier[0] != -1000) {
+        fprintf(stderr, "FAIL: answer for an exchanged pioneer_a: carrier %d\n", said.carrier[0]);
+        return test_finish(1);
+    }
+
+    /* Traktor MK2: one table, also when the hook reconnects. */
+    {
+        struct tc_synth mk2;
+        if (!tc_synth_open(&mk2, "traktor_mk2_a", 10.0)) return test_finish(1);
+        for (size_t i = 0; i < nframes; i++) {
+            double l, r;
+            tc_synth_sample(&mk2, 2500.0 + (double)i / sr * 2500.0, &l, &r);
+            pcm[i * 2] = (int16_t)lrint(16000.0 * l);
+            pcm[i * 2 + 1] = (int16_t)lrint(16000.0 * r);
+        }
+        tc_synth_close(&mk2);
+        for (int round = 0; round < 2; round++) {
+            if (send_pcm(fd, pcm, nframes, sr, 3) != 0) return test_finish(1);
+            sleep_us(100000);
+            if (read_reply(fd, &said) != 1 || said.carrier[0] != 2500) {
+                fprintf(stderr, "FAIL: traktor_mk2_a round %d: carrier %d\n", round, said.carrier[0]);
+                return test_finish(1);
+            }
+            if (round) break;
+            close(fd);
+            test_fd = -1;
+            sleep_us(20000);
+            fd = socket(AF_UNIX, SOCK_STREAM, 0);
+            if (fd < 0 || connect(fd, (struct sockaddr *)&addr, sizeof addr) != 0) return test_finish(1);
+            test_fd = fd;
+        }
+        int built = count_in_file(test_log, "Building LUT for 110 bit");
+        if (built != 1) {
+            fprintf(stderr, "FAIL: the MK2 table was built %d times\n", built);
+            return test_finish(1);
+        }
+    }
+
     /* 4. Turn deck off -> active:false */
-    struct dvs_ipc_hdr off = { DVS_IPC_MAGIC, sr, 0, DVS_IPC_FLAG_CAPTURE_BOUND,
-                               {0, 0, 0, 0}, {0, 0, 0, 0} };
+    struct dvs_ipc_hdr off;
+    memset(&off, 0, sizeof off);
+    off.magic = DVS_IPC_MAGIC;
+    off.rate = sr;
+    off.flags = DVS_IPC_FLAG_CAPTURE_BOUND;
     if (write_all(fd, &off, sizeof off) != 0) return test_finish(1);
     sleep_us(50000);
     read_file(status, json, sizeof json);
@@ -417,6 +626,6 @@ int main(int argc, char **argv) {
     free(rev);
     if (test_stop_signal) return test_finish(128 + test_stop_signal);
     (void)test_finish(0);
-    printf("PASS: test_dvsd IPC (forward lock, reverse, off reset, clean SIGTERM)\n");
+    printf("PASS: test_dvsd IPC (forward lock, reverse, answers, status rate, one MK2 table, off reset, clean SIGTERM)\n");
     return 0;
 }

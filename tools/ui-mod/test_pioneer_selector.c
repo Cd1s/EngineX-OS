@@ -38,6 +38,7 @@ static unsigned long tm_slow_logs; /* a destruction reported waiting for a stall
 
 static int failures;
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "%d: %s\n", __LINE__, #x); ++failures; } } while (0)
+#include "test_fx_memory.h"
 static struct sc_pfx_instance fx[3];
 static float fixture(unsigned n) { return 0.2f * sinf((float)n * 0.027f); }
 
@@ -49,7 +50,7 @@ static int prepared_process(struct sc_pfx_instance *s, float *l, float *r, unsig
 }
 
 static double render(int mode, float time, float param, float wet) {
-    memset(&fx[0], 0, sizeof fx[0]);
+    fresh_instance(&fx[0]);
     double signature = 0;
     for (unsigned n = 0; n < 96000; n += 128) {
         float l[128], r[128], dl[128], dr[128];
@@ -86,15 +87,57 @@ static void test_modes(void) {
         else CHECK(a == c);
     }
     /* Literal bypass includes signed zeros and invalid source samples. */
-    memset(&fx[0], 0, sizeof fx[0]);
+    fresh_instance(&fx[0]);
     float l[] = {-0.0f, NAN, INFINITY, -INFINITY}, r[4], original[4];
     memcpy(r, l, sizeof l); memcpy(original, l, sizeof l);
     prepared_process(&fx[0], l, r, 4, 3, NAN, INFINITY, 0);
     CHECK(!memcmp(l, original, sizeof l) && !memcmp(r, original, sizeof r));
 }
 
+/* #518: on a Beat FX unit (beat_fx) Space plays its wash alone; every other mode, and Space on a Color FX knob, keeps
+ * its samples. Switching between modes stays free of steps with the flag on, and Wet 0 stays a literal bypass. */
+static void test_space_beat_fx(void) {
+    for (int mode = 1; mode <= SC_PFX_FLANGER; ++mode) {
+        double track = 0, dry2 = 0;
+        int same = 1;
+        fresh_instance(&fx[0]); fresh_instance(&fx[1]);
+        fx[1].beat_fx = 1;
+        for (unsigned n = 0; n < 96000; n += 128) {
+            float l[2][128], r[2][128];
+            for (unsigned i = 0; i < 128; ++i) { l[0][i] = l[1][i] = fixture(n + i); r[0][i] = r[1][i] = fixture(n + i + 12); }
+            for (unsigned k = 0; k < 2; ++k) prepared_process(&fx[k], l[k], r[k], 128, mode, 0.5f, 0.5f, 1);
+            same &= !memcmp(l[0], l[1], sizeof l[0]) && !memcmp(r[0], r[1], sizeof r[0]);
+            /* before the first tap (2160 samples) only the dry can be in the output */
+            if (n >= 512 && n < 2048)
+                for (unsigned i = 0; i < 128; ++i) { track += fabs(l[1][i]); dry2 += fabs(fixture(n + i)); }
+            for (unsigned i = 0; i < 128; ++i) CHECK(isfinite(l[1][i]) && fabsf(l[1][i]) <= 1.5f);
+        }
+        CHECK(same == (mode != SC_PFX_SPACE));
+        if (mode == SC_PFX_SPACE) CHECK(track < 0.12 * dry2); /* what is left is Wet's own 5 ms rise */
+        sc_pfx_instance_reset(&fx[1]);
+        CHECK(fx[1].beat_fx == 1);
+    }
+    fresh_instance(&fx[0]);
+    fx[0].beat_fx = 1;
+    float previous = 0;
+    for (unsigned block = 0; block < 1500; ++block) { /* into, out of and through Space, one switch every 60 blocks */
+        float l[128], r[128];
+        for (unsigned i = 0; i < 128; ++i) l[i] = r[i] = 0.1f;
+        prepared_process(&fx[0], l, r, 128, (block / 60) & 1 ? SC_PFX_SPACE : 1 + (int)((block / 120) % 4), 0.5f, 0.5f, 0.7f);
+        if (block > 10) CHECK(fabsf(l[0] - previous) < 0.02f);
+        for (unsigned i = 1; i < 128; ++i) if (block > 10) CHECK(fabsf(l[i] - l[i - 1]) < 0.02f);
+        previous = l[127];
+    }
+    float l[128], r[128], keep[128];
+    for (unsigned n = 0; n < 48000; n += 128) {
+        for (unsigned i = 0; i < 128; ++i) keep[i] = l[i] = r[i] = fixture(n + i);
+        prepared_process(&fx[0], l, r, 128, SC_PFX_SPACE, 0.5f, 0.5f, 0);
+    }
+    CHECK(!memcmp(l, keep, sizeof l) && !memcmp(r, keep, sizeof r));
+}
+
 static void test_switch(void) {
-    memset(&fx[0], 0, sizeof fx[0]);
+    fresh_instance(&fx[0]);
     float previous = 0;
     for (unsigned block = 0; block < 500; ++block) {
         float l[128], r[128];
@@ -107,7 +150,7 @@ static void test_switch(void) {
 }
 
 static void test_roll_time_increase(void) {
-    memset(&fx[0], 0, sizeof fx[0]);
+    fresh_instance(&fx[0]);
     for (unsigned block = 0; block < 1000; ++block) {
         float l[128], r[128];
         for (unsigned i = 0; i < 128; ++i) l[i] = r[i] = 0.1f;
@@ -133,7 +176,7 @@ static void *independent(void *arg) {
 
 static void test_wet_zero_fade(void) {
     for (int mode = 1; mode <= SC_PFX_FLANGER; ++mode) {
-        memset(&fx[0], 0, sizeof fx[0]);
+        fresh_instance(&fx[0]);
         float previous = 0;
         for (unsigned n = 0; n < 120000; n += 128) {
             float l[128], r[128], dry[128];
@@ -154,7 +197,7 @@ static void test_wet_zero_fade(void) {
 }
 
 static void test_worker_banks(void) {
-    memset(&fx[0], 0, sizeof fx[0]);
+    fresh_instance(&fx[0]);
     float l[512] = {0}, r[512] = {0};
     CHECK(!sc_pfx_process(&fx[0], l, r, 512, 1, 0.5f, 0.5f, 1));
     sc_pfx_instance_prepare(&fx[0]);
@@ -180,7 +223,7 @@ static void test_worker_banks(void) {
 }
 
 static void test_double_reset_no_prepare(void) {
-    memset(&fx[0], 0, sizeof fx[0]);
+    fresh_instance(&fx[0]);
     sc_pfx_instance_prepare(&fx[0]);
     float l[128], r[128], dry[128];
     for (unsigned i = 0; i < 128; ++i) l[i] = r[i] = dry[i] = fixture(i);
@@ -196,7 +239,7 @@ static void test_double_reset_no_prepare(void) {
 }
 
 static void test_smoother_denormals(void) {
-    memset(&fx[0], 0, sizeof fx[0]);
+    fresh_instance(&fx[0]);
     sc_pfx_instance_prepare(&fx[0]);
     fx[0].time = fx[0].parameter = fx[0].wet = 1.0e-25f;
     float l = 0, r = 0;
@@ -208,7 +251,7 @@ static void test_smoother_denormals(void) {
 static void test_arm_arm(void) {
     int owner, effect;
     struct sc_pfx_route *r = &sc_pfx_routes[0];
-    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
+    fresh_routes();
     sc_pfx_arm(0, 1, 0x35800000, 0x36000000);
     CHECK(sc_pfx_bind(0, &owner, &effect)); sc_pfx_activate(r);
     sc_pfx_arm(0, 0, 0, 0); /* FX off: no process/restore between selections */
@@ -326,7 +369,7 @@ static void test_shared_carrier_aliases(void) {
     const unsigned *orders[] = {increasing, decreasing, reselect};
     const unsigned lengths[] = {6, 6, 7};
     for (unsigned pass = 0; pass < 3; ++pass) {
-        memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
+        fresh_routes();
         for (unsigned n = 0; n < lengths[pass]; ++n) {
             unsigned unit = orders[pass][n], mode = (n % SC_PFX_FLANGER) + 1;
             if (n) {
@@ -345,7 +388,7 @@ static void test_shared_carrier_aliases(void) {
     /* A stock transition leaves native_owner/effect until the callback can
      * restore Mix.  A later alias on the same carrier must retire that stale
      * restoration before the MIX loop binds the new route. */
-    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
+    fresh_routes();
     mix_challenge_loop(0, 1, &owner, &effect, &buffers[0], &buffers[1]);
     __atomic_store_n(&sc_pfx_routes[0].native_owner, &owner, __ATOMIC_RELEASE);
     __atomic_store_n(&sc_pfx_routes[0].native_override, 1, __ATOMIC_RELEASE);
@@ -1044,7 +1087,7 @@ static void test_null_owner(void) {
     int owner, effect;
     unsigned mode = 0;
     unsigned a = 0x35812340, b = 0x36045670;
-    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
+    fresh_routes();
     CHECK(!sc_pfx_arm(0, 1, a, b));
     CHECK(!sc_pfx_challenge(NULL, sc_pfx_float(a)));
     CHECK(!sc_pfx_challenge(NULL, sc_pfx_float(b)));
@@ -1111,7 +1154,7 @@ static void test_concurrent_routes(void) {
 static void test_dub_echo_ms_preserves_dry(void) {
     static const float wets[] = {0.0f, 0.5f, 1.0f};
     for (unsigned wi = 0; wi < 3; ++wi) {
-        memset(&fx[0], 0, sizeof fx[0]);
+        fresh_instance(&fx[0]);
         fx[0].time_ms = 500;
         sc_ms_prepare(&fx[0].ms);
         unsigned rng = 0x12345678u;
@@ -1136,7 +1179,7 @@ static void test_dub_echo_ms_preserves_dry(void) {
     double tail_e[2] = {0.0, 0.0};
     static const float params[2] = {0.2f, 0.8f};
     for (unsigned pi = 0; pi < 2; ++pi) {
-        memset(&fx[0], 0, sizeof fx[0]);
+        fresh_instance(&fx[0]);
         fx[0].time_ms = 500;
         sc_ms_prepare(&fx[0].ms);
         unsigned rng = 0x9e3779b9u;
@@ -1160,7 +1203,7 @@ static void test_dub_echo_ms_preserves_dry(void) {
     }
     CHECK(tail_e[1] > tail_e[0] + 0.001);
 
-    memset(&fx[0], 0, sizeof fx[0]);
+    fresh_instance(&fx[0]);
     fx[0].time_ms = 0;
     sc_ms_prepare(&fx[0].ms);
     unsigned rng = 0x55aa33ccu;
@@ -1797,7 +1840,7 @@ static void test_route_interleavings(void) { puts("test_route_interleavings SKIP
 
 int main(void) {
     test_wet_zero_fade(); test_worker_banks(); test_double_reset_no_prepare(); test_smoother_denormals(); test_arm_arm();
-    test_modes(); test_switch(); test_roll_time_increase(); test_routes(); test_shared_carrier_aliases(); test_route_state_matrix(); test_route_interleavings(); test_route_handoff_stress(); test_px_interleave(); test_busy_type_one_stock_call(); test_want_slots_bound(); test_null_owner(); test_concurrent_routes();
+    test_modes(); test_space_beat_fx(); test_switch(); test_roll_time_increase(); test_routes(); test_shared_carrier_aliases(); test_route_state_matrix(); test_route_interleavings(); test_route_handoff_stress(); test_px_interleave(); test_busy_type_one_stock_call(); test_want_slots_bound(); test_null_owner(); test_concurrent_routes();
     test_dub_echo_ms_preserves_dry();
     pthread_t a, b;
     CHECK(!pthread_create(&a, NULL, independent, &fx[1]));

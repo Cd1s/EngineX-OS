@@ -129,6 +129,7 @@ var trackGainState struct {
 	held    [4]*analyzer.TrackLoudness
 	feedAt  [4]time.Time
 	loadAt  [4]time.Time // when the deck's track was loaded (the measurement's wait is counted from it)
+	loads   [4]uint64    // counts the loads as they come in: one whose answer took longer than the next one's is over
 }
 
 // trackGainMeasure is the state of the measurement of the track on a deck.
@@ -284,10 +285,11 @@ func trackGainLibraryFor(ctx context.Context, libs []string, uuid string) (*sql.
 
 // trackGainFound is what the load of a track resolved to.
 type trackGainFound struct {
-	loud *analyzer.TrackLoudness // sidecar reading, else the overview estimate, else nil
-	key  trackGainKey            // the library row, when there is one
-	file string                  // the row's local file, when the loudness-only analysis may read it
-	need bool                    // loud is not a valid sidecar reading: measure file
+	loud  *analyzer.TrackLoudness // sidecar reading, else the overview estimate, else nil
+	key   trackGainKey            // the library row, when there is one
+	file  string                  // the row's local file, when the loudness-only analysis may read it
+	need  bool                    // loud is not a valid sidecar reading: measure file
+	waits bool                    // a streamed track whose stream-overview pass will bring the reading (track_gain_stream.go)
 }
 
 // trackGainRowFile is the local file of a Track row of the library at lib (its m.db), or "" when the row has
@@ -500,11 +502,12 @@ func (s *Server) trackGainByPath(ctx context.Context, net, uri, tid string) (fou
 		return trackGainFound{}, "no file"
 	}
 	want := map[string]bool{}
-	base := map[string]bool{}
+	paths, base := map[string]bool{}, map[string]bool{}
 	for _, f := range files {
 		want[trackGainPathKey(f)] = true
-		b := filepath.Base(f)
-		base[b], base[norm.NFC.String(b)], base[norm.NFD.String(b)] = true, true, true
+		for _, v := range []string{f, norm.NFC.String(f), norm.NFD.String(f)} {
+			paths[v], base[filepath.Base(v)] = true, true
+		}
 	}
 	var tidNum int64
 	if m := strings.TrimLeft(tid, " "); m != "" {
@@ -526,13 +529,18 @@ func (s *Server) trackGainByPath(ctx context.Context, net, uri, tid string) (fou
 		db.SetMaxOpenConns(1)
 		var hits []int64
 		hitFile := map[int64]string{}
-		for b := range base {
-			esc := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(b)
-			rows, err := db.QueryContext(ctx, `SELECT id, coalesce(path,'') FROM Track WHERE path LIKE ? ESCAPE '\' LIMIT 200`, "%"+esc)
-			for err == nil && rows.Next() {
+		// Both columns have an index in Engine's libraries. A search inside the paths went through every path of a big library
+		// at each load, and a reader keeps Engine's writes to that drive waiting.
+		look := func(column, value string) {
+			rows, err := db.QueryContext(ctx, "SELECT id, coalesce(path,'') FROM Track WHERE "+column+" = ? LIMIT 200", value)
+			if err != nil {
+				return
+			}
+			defer rows.Close()
+			for rows.Next() {
 				var id int64
 				var p string
-				if rows.Scan(&id, &p) != nil || p == "" {
+				if rows.Scan(&id, &p) != nil || p == "" || hitFile[id] != "" {
 					continue
 				}
 				full := p
@@ -544,9 +552,15 @@ func (s *Server) trackGainByPath(ctx context.Context, net, uri, tid string) (fou
 					hitFile[id] = filepath.Clean(full)
 				}
 			}
-			if rows != nil {
-				rows.Close()
+		}
+		for p := range paths {
+			look("path", p)
+			if rel, err := filepath.Rel(libDir, p); err == nil {
+				look("path", filepath.ToSlash(rel))
 			}
+		}
+		for b := range base {
+			look("filename", b)
 		}
 		if len(hits) == 0 {
 			db.Close()
@@ -629,13 +643,29 @@ func (s *Server) trackGainPost(w http.ResponseWriter, r *http.Request) {
 	// The tick's own repeat of a deck's play state: nothing else changed, so the feed is not written.
 	if play >= 0 && !q.Has("line") && !q.Has("trackId") && !q.Has("net") && !q.Has("uri") && q.Get("clear") != "1" {
 		st.Lock()
+		again := st.play[ch] == trackGainLoading && play == trackGainStopped && st.held[ch] != nil
 		trackGainSetPlayLocked(ch, play)
+		if again {
+			// The deck has loaded the track it held: its uri is the same, so the tick names no track. This is the next load that the
+			// reading which came while the deck played was kept for.
+			st.loud[ch], st.held[ch], st.measure[ch] = st.held[ch], nil, trackGainMeasureNone
+			if err := trackGainFeedWriteLocked(ch, st.loud[ch], st.line[ch]); err != nil {
+				log.Printf("track-gain: deck=%d feed: %v", deck, err)
+			}
+		}
 		reply := trackGainReplyLocked(ch, deck)
 		st.Unlock()
 		respond(w, reply)
 		return
 	}
 
+	var load uint64
+	if q.Get("clear") == "1" || q.Has("trackId") || q.Has("net") || q.Has("uri") {
+		st.Lock()
+		st.loads[ch]++
+		load = st.loads[ch]
+		st.Unlock()
+	}
 	var found trackGainFound
 	fresh := false
 	src := ""
@@ -661,19 +691,36 @@ func (s *Server) trackGainPost(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusBadRequest, errors.New("name too long"))
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
-		found, src = s.trackGainByPath(ctx, q.Get("net"), q.Get("uri"), q.Get("tid"))
-		cancel()
+		if key, ok := streamedGainKey(q.Get("uri")); ok {
+			found, src = s.trackGainByStream(key), fmt.Sprintf("stream %s/%d", key.uuid, key.id)
+		} else {
+			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+			found, src = s.trackGainByPath(ctx, q.Get("net"), q.Get("uri"), q.Get("tid"))
+			cancel()
+		}
 	}
 
 	st.Lock()
+	if fresh && st.loads[ch] != load { // the search took so long that the deck holds the next track by now
+		reply := trackGainReplyLocked(ch, deck)
+		st.Unlock()
+		respond(w, reply)
+		return
+	}
 	if play >= 0 {
 		trackGainSetPlayLocked(ch, play)
 	}
 	if fresh {
 		st.loud[ch], st.key[ch] = found.loud, found.key
 		st.held[ch], st.measure[ch], st.loadAt[ch] = nil, trackGainMeasureNone, trackGainNow()
-		if found.need {
+		if found.waits {
+			// The pass may have ended since the look at its queue. It stores the reading before it tells the decks, so a
+			// look now, with this deck's entry in place, misses nothing.
+			if l, ok := trackGainReading(found.key, ""); ok {
+				st.loud[ch], found.waits = l, false
+			}
+		}
+		if found.need || found.waits {
 			st.measure[ch] = trackGainMeasureQueued
 		}
 	}

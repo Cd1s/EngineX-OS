@@ -43,6 +43,7 @@ class ModTests(unittest.TestCase):
             self.assertEqual(hashlib.sha256(blob).hexdigest(), mod["sha256"])
             with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tar:
                 members = tar.getmembers()
+                self.assertLessEqual(sum(member.size for member in members), 16 << 20, mod["id"])
                 self.assertTrue(all(m.isfile() and not Path(m.name).is_absolute() and ".." not in Path(m.name).parts for m in members))
                 manifest = json.load(tar.extractfile("mod.json"))
                 self.assertEqual(manifest["id"], mod["id"])
@@ -110,6 +111,40 @@ class ModTests(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     builder.pinned_archive(other, dict(files))
 
+    def test_private_maestro_build_opens_its_own_tab(self):
+        # A private build for older firmware carries its own Control Center: that firmware's settings poll does not
+        # name the Mod, so the file names itself. The file is only on the deck while the Mod is on.
+        import sys
+        for folder in ("mods", "ui-mod"):
+            sys.path.insert(0, str(BASE.parents[1] / "tools" / folder))
+        import build_maestro_mod
+        from build_packs import MAESTRO_CONTROL_CENTER
+        text = build_maestro_mod.own_tab(MAESTRO_CONTROL_CENTER, "maestro-dmx-studio")
+        self.assertIn('readonly property string scMaestroMod: "maestro-dmx-studio"\n', text)
+        self.assertNotIn("root.scMaestroMod :", text)
+        self.assertIn("const modId = scMaestroMod\n", text)
+        with self.assertRaises(SystemExit):
+            build_maestro_mod.own_tab(text.replace("scMaestroMod:", "other:"), "maestro-dmx-studio")
+
+    # A unit carries the list of community Mods it was built with (pkg/webui/community_mods.go) and fetches the file that list
+    # names from the website. A file that a published version names is joined by a newer one, never taken away: the unit's
+    # "Install" would end in "not found" until its owner updates.
+    KEPT = {"xdj-az-ui-theme-3.0.0.tar.gz": "daeb3d70ac73252640cddc634d69dbe22e9f27e0d6803a37d54641ded5f7c53f"}  # v5.4.0.4 to v5.4.0.5
+
+    def test_a_file_that_published_units_fetch_stays_online(self):
+        for name, sha in self.KEPT.items():
+            self.assertEqual(hashlib.sha256((BASE / "packages" / name).read_bytes()).hexdigest(), sha, name)
+        listed = {Path(m["downloadUrl"]).name for m in json.loads((BASE / "registry.json").read_text(encoding="utf-8"))["mods"]}
+        there = {p.name for p in (BASE / "packages").glob("*.tar.gz")}
+        self.assertEqual(there, listed | set(self.KEPT), "a file no list names, or a kept one that is listed again")
+        for tag in ("v5.4.0.4", "v5.4.0.4-r5", "v5.4.0.5"):  # where the tags are at hand
+            old = subprocess.run(["git", "show", f"{tag}:docs/mods/registry.json"], cwd=BASE, capture_output=True, text=True, encoding="utf-8")
+            for mod in json.loads(old.stdout)["mods"] if old.returncode == 0 else ():
+                if not mod.get("official"):
+                    path = BASE / "packages" / Path(mod["downloadUrl"]).name
+                    self.assertTrue(path.is_file(), f"units with {tag} fetch {path.name} from the website")
+                    self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), mod["sha256"], f"{tag}: {path.name}")
+
     def test_no_package_ships_macos_metadata(self):
         # keyboard-russian / keyboard-hebrew 1.0.0 once shipped ._main.qml, ._numbers.qml and ._symbols.qml.
         for path in sorted((BASE / "packages").glob("*.tar.gz")):
@@ -133,8 +168,9 @@ class ModTests(unittest.TestCase):
         for mod in registry["mods"]:
             with tarfile.open(BASE / "packages" / Path(mod["downloadUrl"]).name) as tar:
                 for member in tar.getmembers():
-                    if member.name.startswith("src/"):
-                        self.assertEqual(tar.extractfile(member).read(), (BASE / member.name).read_bytes(), member.name)
+                    if member.name.startswith(("src/", "pkg/")):
+                        source = (BASE if member.name.startswith("src/") else BASE.parent.parent) / member.name
+                        self.assertEqual(tar.extractfile(member).read(), source.read_bytes(), member.name)
 
     def test_no_package_ships_or_calls_python(self):
         # #208: Engine OS (gen-1, gen-2 and AZ04) has no Python; 1.0.0 helpers could never start.

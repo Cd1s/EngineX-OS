@@ -26,6 +26,9 @@ func bridgeDisabled(mount string) bool {
 	return !errors.Is(err, os.ErrNotExist)
 }
 
+// Off reports that the DJ switched the rekordbox import off for the drive: its analysis is not taken either.
+func Off(mount string) bool { return bridgeDisabled(mount) }
+
 // Check before opening m.db for editing (even library initialization can
 // change Information), adopting old state, or publishing a pending swap.
 // The caller holds the volume lock. A worker may stage; only a mount can

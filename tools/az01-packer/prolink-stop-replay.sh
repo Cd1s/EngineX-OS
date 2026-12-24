@@ -56,7 +56,7 @@ if [ "${REPLAY_HOGS:-0}" -gt 0 ]; then
     echo "PROLINK INFO|stream-sync shares core ${REPLAY_CORE:-1} with $REPLAY_HOGS busy loops|"
 fi
 "${pin[@]}" chroot "$R" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp \
-    /tmp/enginex/enginex-suite stream-sync --listen 127.0.0.1:8080 --https-listen "" --access-token sandbox-prolink-51 \
+    /tmp/enginex/enginex-suite stream-sync --listen :8080 --https-listen "" --access-token sandbox-prolink-51 \
     --state-dir /data/enginex/state --downloads /data/enginex/Stream --deemixd "" --disable-guard > "$W/stream-sync.log" 2>&1 &
 python3 -I - "$R" "$ROUNDS" "$W/rounds.txt" <<'PY'
 import json, os, socket, sys, time, urllib.request

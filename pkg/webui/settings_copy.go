@@ -13,10 +13,10 @@ import (
 )
 
 var copyUIBools = []string{
-	"engineLighting", "soundSwitchQuickAccess", "autoAnalyze", "masterLimiter", "autoGain", "aiBeatgrid",
+	"engineLighting", "soundSwitchQuickAccess", "autoAnalyze", "masterLimiter", "autoGain", "aiBeatgrid", "analyzePlaylist", "outputEq", "outputEqBooth",
 	"fourDeckWaveform", "pairedView", "prolinkWaveform", "upfaderEcho",
 	"browserDualColumn", "tracklistWaveform", "tapWaveformToPreview", "cueCountdown", "swapLoopOrder",
-	"stemsEqMode", "eqModeBadges", "hotCueParameterStems", "beatJumpPads", "fineTempoMode", "sdHighSpeed", "rollHideTriplets",
+	"stemsEqMode", "eqModeBadges", "hotCueParameterStems", "stemsFx", "beatJumpPads", "fineTempoMode", "sdHighSpeed", "rollHideTriplets",
 }
 
 var copyUIEnums = map[string][]string{
@@ -24,12 +24,14 @@ var copyUIEnums = map[string][]string{
 	"quality":        uiQualities,
 	"spotifySource":  uiSpotifySources,
 	"stemsTarget":    uiStemsTargets,
+	"stemsQuality":   uiStemsQualities,
 	"streamSortRole": uiStreamSortRoles, "streamSortOrder": uiStreamSortOrders,
 	"pioneerFx": uiPioneerFxModes, "colorFxEngine": uiColorFxEngines, "colorFxSlot": uiColorFxSlots, "fxTimeMode": uiFxTimeModes, "reverbOffTail": uiReverbOffTails,
-	"jogNudgeCurve": uiJogNudgeCurves, "jogNudgeMax": uiJogNudgeMaxes, "srcMode": uiSrcModes,
+	"jogNudgeCurve": uiJogNudgeCurves, "jogNudgeMax": uiJogNudgeMaxes, "srcMode": uiSrcModes, "trackSound": uiTrackSounds,
 	"pioneerFxFilter": uiPioneerFxOverrides, "pioneerFxEcho": uiPioneerFxOverrides, "pioneerFxWash": uiPioneerFxOverrides,
 	"pioneerFxNoise": uiPioneerFxOverrides, "pioneerFxReverb": uiPioneerFxOverrides,
-	"deckBarAction": uiDeckBarActions, "trackGain": uiTrackGains,
+	"deckBarAction": uiDeckBarActions, "trackGain": uiTrackGains, "micFx": uiMicFXTypes, "micFxBeats": uiMicFXBeats, "micFx2": uiMicFX2Types,
+	"stemsEqPast": uiStemsEqPasts, "stemsHome": uiStemsHomes,
 }
 
 // copyUILists are the fixed-length string lists: exactly count entries, each one of choices.
@@ -47,6 +49,11 @@ var copyUINumbers = map[string]func(float64) bool{
 	"syncGuardPct":   func(n float64) bool { return n == float64(int(n)) && slices.Contains(uiSyncGuardPcts, int(n)) },
 	"ledBrightness":  func(n float64) bool { return n == float64(int(n)) && n >= 20 && n <= 100 },
 	"uiScale":        func(n float64) bool { return n == float64(int(n)) && slices.Contains(uiUIScales, int(n)) },
+	"outputEqLow":    func(n float64) bool { return n == float64(int(n)) && validOutputEQ(int(n)) },
+	"outputEqMid":    func(n float64) bool { return n == float64(int(n)) && validOutputEQ(int(n)) },
+	"outputEqHigh":   func(n float64) bool { return n == float64(int(n)) && validOutputEQ(int(n)) },
+	"micFxAmount":    func(n float64) bool { return n == float64(int(n)) && n >= 0 && n <= 100 },
+	"micFx2Amount":   func(n float64) bool { return n == float64(int(n)) && n >= 0 && n <= 100 },
 	"fxTimeMs":       func(n float64) bool { return n == float64(int(n)) && n >= 10 && n <= 4000 },
 	"fineTempoRange": func(n float64) bool { return n == float64(int(n)) && slices.Contains(uiFineTempoRanges, int(n)) },
 }
@@ -85,16 +92,55 @@ func copyUIExport(v uiSettings) map[string]json.RawMessage {
 	return all
 }
 
+// copyUIForOthers is copyUIExport for another player or a stick. What this model has no use for stays behind: the DJ never
+// sees it here, and on another model it would take effect (an old upfader_echo=1 of a PRIME 4 G2 armed Fader Echo on a
+// PRIME 4). So does 48 kHz Direct (#464): 5.4.0.4 refuses the whole copy over a value it does not know, and nobody should
+// get an output mode that no real unit has run without choosing it. The deck's own undo keeps using copyUIExport.
+func copyUIForOthers(v uiSettings) map[string]json.RawMessage {
+	all := copyUIExport(v)
+	board := imagePrefix(deviceCompatible())
+	for key := range all {
+		if board != "" && !copyUISupported(key, board) { // a model that cannot be told sends all
+			delete(all, key)
+		}
+	}
+	if v.SrcMode == "direct" {
+		delete(all, "srcMode")
+	}
+	// Older versions refuse a whole copy over a key they do not know, so Mic 2's keys travel only where they say something:
+	// "Same as Mic 1" is what a copy without them means (copyUIMerge), and an amount counts only with an effect of its own.
+	if v.MicFX2 != "reverb" && v.MicFX2 != "echo" {
+		delete(all, "micFx2Amount")
+		if v.MicFX2 != "off" {
+			delete(all, "micFx2")
+		}
+	}
+	if v.StemsEqPast != "only" { // the same for #541
+		delete(all, "stemsEqPast")
+	}
+	if v.TrackSound != "stock" { // and for Track Sound (#464)
+		delete(all, "trackSound")
+	}
+	if v.StemsHome != "enginex" { // and for #545
+		delete(all, "stemsHome")
+	}
+	return all
+}
+
 func copyUISupported(key, board string) bool {
 	c := boardCapabilities(board)
 	switch key {
-	case "upfaderEcho", "pioneerFx", "colorFxEngine", "colorFxSlot", "fxTimeMode", "fxTimeMs", "reverbOffTail",
+	case "upfaderEcho":
+		return c.Mixer && !c.FaderFXKeys
+	case "pioneerFx", "colorFxEngine", "colorFxSlot", "fxTimeMode", "fxTimeMs", "reverbOffTail",
 		"pioneerFxFilter", "pioneerFxEcho", "pioneerFxWash", "pioneerFxNoise", "pioneerFxReverb":
 		return c.Mixer
-	case "stemsEqMode", "eqModeBadges":
+	case "stemsEqMode", "stemsEqPast", "eqModeBadges":
 		return c.StemsEq
 	case "hotCueParameterStems":
 		return c.ParameterButtons
+	case "stemsFx":
+		return c.StemsFX
 	case "beatJumpPads":
 		return true // Mixstream's on-screen bank; every other board's Shift + LOOP pad mode
 	case "fineTempoMode", "fineTempoRange":
@@ -105,12 +151,20 @@ func copyUISupported(key, board string) bool {
 		return c.FourDeck
 	case "sdHighSpeed":
 		return c.SDHighSpeed
+	case "outputEq", "outputEqLow", "outputEqMid", "outputEqHigh":
+		return c.OutputEQ
+	case "outputEqBooth":
+		return c.OutputEQBooth
+	case "micFx", "micFxAmount", "micFxBeats":
+		return c.MicFX
+	case "micFx2", "micFx2Amount":
+		return c.MicFX2
 	case "trackGain":
 		if board == "" {
 			return deviceCapabilities(deviceCompatible()).TrackGain
 		}
 		return c.TrackGain
-	case "stemsTarget":
+	case "stemsTarget", "stemsQuality":
 		return c.RemoteStems
 	}
 	return true
@@ -165,6 +219,22 @@ func copyUIMerge(current uiSettings, values map[string]json.RawMessage, board st
 			continue
 		}
 		merged[key] = raw
+	}
+	// A copy with Mic FX and no setting for Mic 2 comes from a deck whose Mic 2 goes along with Mic 1: one that says nothing
+	// because that is the default, or one older than the setting.
+	if _, ok := values["micFx2"]; !ok && values["micFx"] != nil && copyUISupported("micFx2", board) {
+		merged["micFx2"] = json.RawMessage(`"same"`)
+	}
+	// Every version that has Stems EQ Mode sends it, so without this key the other deck's knobs make their part louder.
+	if _, ok := values["stemsEqPast"]; !ok && values["stemsEqMode"] != nil && copyUISupported("stemsEqPast", board) {
+		merged["stemsEqPast"] = json.RawMessage(`"louder"`)
+	}
+	// Every version sends Auto-Gain.
+	if _, ok := values["trackSound"]; !ok && values["autoGain"] != nil {
+		merged["trackSound"] = json.RawMessage(`"clean"`)
+	}
+	if _, ok := values["stemsHome"]; !ok && values["stemsTarget"] != nil { // #545: every deck that makes Stems its own way sends stemsTarget
+		merged["stemsHome"] = json.RawMessage(`"library"`)
 	}
 	b, _ = json.Marshal(merged)
 	var result uiSettings

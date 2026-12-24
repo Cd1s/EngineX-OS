@@ -608,7 +608,7 @@ def fetch_first_playable(side: str, scope: str) -> tuple[bytes, str]:
     for pl in playlists:
         title = pl.get("title", "")
         uuid = pl.get("uuid", "")
-        if title in ("SP Linked Set", "Liked Tracks & Sets（我点赞的音乐）") or uuid == "enginex-hint":
+        if title in ("SP Linked Set", "Liked Tracks & Sets", "我点赞的音乐") or uuid == "enginex-hint":
             continue
         st, raw_tr = ns_http(side, "GET", f"/v1/playlists/{urllib.parse.quote(uuid, safe='')}/tracks?limit=50&offset=0")
         assert st == 200, f"tracks {scope} {uuid}: HTTP {st} {raw_tr}"

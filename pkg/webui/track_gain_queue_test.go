@@ -113,6 +113,7 @@ func tgResetState() {
 
 func newTgFix(t *testing.T, measure func(string, analyzer.Ticker) (analyzer.FileLoudness, error)) *tgFix {
 	t.Helper()
+	noOtherTestsDecks(t)
 	f := &tgFix{media: t.TempDir(), doneCh: make(chan trackGainKey, 64), failCh: make(chan trackGainKey, 64), clock: &tgClock{t: time.Unix(1_800_000_000, 0)}}
 	f.vol = filepath.Join(f.media, "SC LIVE 4")
 	dbDir := filepath.Join(f.vol, "Engine Library", "Database2")
@@ -423,7 +424,8 @@ func TestTrackGainOnlyMeasuresFilesInsideTheRoots(t *testing.T) {
 	for _, id := range []int64{3, 4, 5, 6, 7} {
 		f.post(t, "deck=1&play=0&"+tgByID(id))
 	}
-	time.Sleep(200 * time.Millisecond)
+	waitFor(t, "the broken file to be tried", func() bool { return f.calls.Load() > 0 })
+	time.Sleep(200 * time.Millisecond) // and nothing else is
 	// Only the broken file (inside the drive, so tried) reaches the measurement.
 	if n := f.calls.Load(); n != 1 {
 		t.Errorf("measure ran %d times, want 1 (track 3 only)", n)
@@ -857,7 +859,11 @@ func TestTrackGainBackfillWaitsForTheDecksAndCanBeStopped(t *testing.T) {
 	}
 	f.playing.Store(true) // the DJ presses play; the read starts after that
 	release()
-	time.Sleep(200 * time.Millisecond)
+	waitFor(t, "the job to give way to the playing deck", func() bool {
+		_, now := tgBackfill(t, f.srv.URL, "GET")
+		return now.Paused == "deck playing" || now.Done > 0 || now.Failed > 0
+	})
+	time.Sleep(200 * time.Millisecond) // and it stays held
 	st = tgWaitBackfill(t, f.srv.URL, "running")
 	if st.Done != 0 || st.Failed != 0 || st.Paused != "deck playing" || st.Current != "anti.wav" {
 		t.Fatalf("a bulk job went on under a playing deck: %+v", st)

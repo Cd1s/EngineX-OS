@@ -152,10 +152,8 @@ func TestUIBusyYieldsWorkersAndInputBoostsSafely(t *testing.T) {
 	if got := readTrimmedSys(minPath); got != "1608000" {
 		t.Fatalf("boosted scaling_min_freq = %q, want 1608000", got)
 	}
-	time.Sleep(150 * time.Millisecond)
-	if got := readTrimmedSys(minPath); got != "1200000" {
-		t.Fatalf("restored scaling_min_freq = %q, want 1200000", got)
-	}
+	// A timer ends the boost.
+	waitFor(t, "scaling_min_freq to be restored to 1200000", func() bool { return readTrimmedSys(minPath) == "1200000" })
 
 	// Thermal guard: >= 80 C must refuse boost.
 	_ = os.WriteFile(filepath.Join(tz, "temp"), []byte("82000\n"), 0o644)

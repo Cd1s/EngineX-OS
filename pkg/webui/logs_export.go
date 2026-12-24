@@ -52,6 +52,8 @@ const (
 	// A message (digits ignored) seen this often in the recent log is counted, not printed.
 	logRepeatKeep = 12
 	logRepeatList = 12
+	// Names of Mods in the header, at most.
+	logAboutMods = 20
 	// Saved copies of the current boot, for the next boot's download.
 	logSnapshotFile      = "log-snapshot.txt.gz"
 	logSnapshotPrevious  = "log-snapshot-previous.txt.gz"
@@ -525,7 +527,18 @@ func (x *logExport) collectPlan(ctx context.Context, plan logReadPlan) error {
 	return err
 }
 
-// summary is the export's own header: what the file covers and what was left out.
+// logAbout names what wrote the log. The version is the same in every -rN of a release, so the release tag goes with it; and
+// a Mod's screens stand in for EngineX's own, which no other line of the log would show.
+func (s *Server) logAbout() string {
+	mods := s.modsManager().EnabledIDs()
+	if len(mods) > logAboutMods {
+		mods = append(mods[:logAboutMods:logAboutMods], fmt.Sprintf("and-%d-more", len(mods)-logAboutMods))
+	}
+	return fmt.Sprintf("%s release=%s model=%s mode=%s mods=%s", s.installedVersion(), s.installedRelease(), orNone(s.modelPrefix()),
+		s.PerformanceMode(), orNone(strings.Join(mods, ",")))
+}
+
+// summary is the export's own header: what the file covers and what was left out. version is logAbout().
 func (x *logExport) summary(version, boot string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# enginex-logs: version=%s boot=%s read=%d lines (%s .. %s)", version, boot, x.read, orNone(x.oldest), orNone(x.newest))
@@ -702,7 +715,7 @@ func (s *Server) saveLogSnapshot(ctx context.Context) error {
 	}
 	var text bytes.Buffer
 	fmt.Fprintf(&text, "# enginex-log-snapshot boot=%s saved=%s version=%s%s\n", boot, time.Now().UTC().Format(time.RFC3339), s.installedVersion(), x.posFields())
-	text.WriteString(x.summary(s.installedVersion(), boot))
+	text.WriteString(x.summary(s.logAbout(), boot))
 	// "--" headers: the download puts this whole copy under its own "==" section.
 	text.WriteString("-- Events (newest first) --\n")
 	text.Write(x.events.bytes())

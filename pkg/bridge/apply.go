@@ -48,6 +48,8 @@ type window struct {
 	built          bool                    // library was built fresh from exports; holds no legacy artwork
 	missingCovers  int                     // tracks with artwork missing AlbumArt linkage left for next/window
 	pendingRepairs int                     // stock-OA rows left over on an OnDemand mount that hit its deadline
+	owedLeft       int                     // rows whose cues are owed the window did not look at (cues_owed.go)
+	owedOnly       bool                    // the exports are unchanged and were not read: the window is for those rows alone
 	rulesLeft      int                     // OnDemand rows filled under other rules the window did not look at (#318, rules_reset.go)
 	exportChanged  bool                    // source export stamp differed from snapshot on this mount (#381-2)
 	took           laps                    // where the time of the commits and of the staged step went
@@ -197,6 +199,10 @@ func (w *window) run() (err error) {
 	} else {
 		w.leaveExtra(first, firstListExtra, "the first library")
 		return nil
+	}
+	// Before staged data and before the rules: both take a row by what it holds.
+	if err == nil && !w.built && !w.next && w.lib != nil {
+		err = w.settleOwedCues()
 	}
 	// Staged data is applied in place by the window the job asked for, and by a run without a
 	// kill: an insert gives the DJ the stick. In OnDemand mode, tracks are read directly at load.
@@ -541,6 +547,10 @@ func (w *window) saveIfChanged() error {
 // count fills the snapshot's header (what it was made from, what is pending) and its tracks' refs.
 func (w *window) count() {
 	s := w.snap
+	if w.owedOnly {
+		s.Header.CuesOwed, s.Header.AllSettled = snapshotOwesCues(s), rbstate.ComputeAllSettled(s)
+		return
+	}
 	wantMode := rbstate.ModeFull
 	if w.o.OnDemand {
 		wantMode = rbstate.ModeOnDemand
@@ -605,6 +615,7 @@ func (w *window) count() {
 		p.Perf += max(w.rulesLeft, exportPending)
 	}
 	s.Pending = p
+	s.Header.CuesOwed = snapshotOwesCues(s)
 	s.Header.BrowseAt, s.Header.BrowseStamp = 0, ""
 	s.Header.AllSettled = rbstate.ComputeAllSettled(s)
 }
@@ -1383,6 +1394,8 @@ func (w *window) applyStaged() error {
 					t.Synced = nil
 				}
 				kept++
+			} else {
+				t.CuesOwed, t.CuesKept = false, false
 			}
 			t.FastCues, t.FastLoops, t.FastActive, t.FastKnown = nil, nil, 0, false
 			// A list waveform only for a row the stick's library has, and not when the job staged the

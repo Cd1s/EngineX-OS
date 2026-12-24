@@ -617,6 +617,30 @@ int main(void) {
     sc_rbb_note_path(mdb_path);
     puts("late browse index: same query sees absent, loaded, absent");
 
+    /* Engine reads a blob as "length, then that many bytes from the pointer the next call gives", unchecked (5.4.0
+     * 0x13f7b6c). The stick's table goes between the two calls: pulled (the last one too, so the hooks rest) or written
+     * anew by the bridge. The bytes the length promised must still be there, and only once. */
+    for (int written_anew = 0; written_anew < 2; written_anew++) {
+        assert(sc_rbb_cached_drive(stick) >= 0);
+        const int n = sc_rbb_column_bytes_hook(&browse_stmt, 2);
+        assert(n == SC_RBB_BLOB_LEN);
+        assert(unlink(idx_path) == 0);
+        if (written_anew) write_file_all(idx_path, idx_body, strlen(idx_body) - 1);
+        sc_rbb_note_path(mdb_path);
+        assert(__atomic_load_n(&sc_rbb_active, __ATOMIC_RELAXED) == written_anew);
+        const void *p = sc_rbb_column_blob_hook(&browse_stmt, 2);
+        if (!p) {
+            fprintf(stderr, "PULLED BETWEEN FAIL: %d bytes promised, no data given: Engine copies them from address 0\n", n);
+            return 1;
+        }
+        verify_qcompress_blob(p, (size_t)n, raw);
+        assert(raw[24] == 10 && raw[25] == 120 && raw[26] == 240);
+        if (!written_anew) assert(sc_rbb_column_blob_hook(&browse_stmt, 2) == NULL && sc_rbb_column_bytes_hook(&browse_stmt, 2) == 0);
+        write_file_all(idx_path, idx_body, strlen(idx_body));
+        sc_rbb_note_path(mdb_path);
+    }
+    puts("a stick pulled between a waveform's length and its bytes: the bytes are there: PASS");
+
     /* 5. Reused stmt pointer aliasing + drive_gen refresh + 8-drive eviction on single TLS worker */
     {
         struct tls_alias_arg ta = {mdb_path, root};

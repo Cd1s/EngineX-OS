@@ -121,3 +121,62 @@ func TestObserveBackdatedTimestampsDedupAndExports(t *testing.T) {
 		}
 	}
 }
+
+// #199 r2: Stop saves {"session": {...}, "mixcloud...": ...}; a restarted manager must
+// still find that set by its ID with its entries, and keep reading bare Session files.
+func TestSavedSetFoundAfterRestart(t *testing.T) {
+	dir := t.TempDir()
+	t0 := time.Date(2026, 12, 21, 22, 0, 0, 0, time.UTC)
+	mgr := NewManager(Config{StateDir: dir})
+	started := mgr.Start(t0, "Recorder Set", "recorder", "")
+	if _, ok := mgr.RecordDirectTrack(t0.Add(30*time.Second), Entry{StartedAt: t0.Add(30 * time.Second), Deck: 1, Artist: "Overmono", Title: "So U Kno"}); !ok {
+		t.Fatal("entry not recorded")
+	}
+	done, ok := mgr.Stop(t0.Add(10 * time.Minute))
+	if !ok || done.ID != started.ID {
+		t.Fatalf("stop: ok=%v done=%+v", ok, done)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "tracklists", done.ID+".json")); err != nil {
+		t.Fatalf("saved set missing: %v", err)
+	}
+
+	again := NewManager(Config{StateDir: dir})
+	got, ok := again.SessionByID(done.ID)
+	if !ok {
+		t.Fatalf("set %s not found after restart", done.ID)
+	}
+	if got.Active || got.Title != "Recorder Set" || got.Mode != "recorder" || len(got.Entries) != 1 || got.Entries[0].Title != "So U Kno" {
+		t.Fatalf("set read back wrong after restart: %+v", got)
+	}
+	if latest, ok := again.Latest(); !ok || latest.ID != done.ID {
+		t.Fatalf("Latest after restart = %+v, %v", latest, ok)
+	}
+	if list := again.Sessions(); len(list) != 1 || list[0].ID != done.ID {
+		t.Fatalf("Sessions after restart = %+v", list)
+	}
+
+	// The recording a set belongs to is kept across a restart too.
+	if _, ok := again.SetAudioFile(done.ID, "/media/USB1/Sessions/Recording 1.wav"); !ok {
+		t.Fatal("SetAudioFile did not find the saved set")
+	}
+	third := NewManager(Config{StateDir: dir})
+	if got, ok := third.SessionByID(done.ID); !ok || got.AudioFile != "Recording 1.wav" {
+		t.Fatalf("audio file after restart = %+v, %v", got, ok)
+	}
+	if cue := FormatCUE(func() Session { s, _ := third.SessionByID(done.ID); return s }(), ""); !strings.Contains(cue, `FILE "Recording 1.wav" WAVE`) {
+		t.Fatalf("CUE after restart:\n%s", cue)
+	}
+
+	// A bare Session object (older layout) is still read.
+	bare := `{"id":"set-legacy","title":"Old","mode":"tracklist_only","active":true,"startedAt":"2026-12-01T20:00:00Z","entries":[]}`
+	if err := os.WriteFile(filepath.Join(dir, "tracklists", "set-legacy.json"), []byte(bare), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fourth := NewManager(Config{StateDir: dir})
+	if got, ok := fourth.SessionByID("set-legacy"); !ok || got.Active {
+		t.Fatalf("legacy set = %+v, %v", got, ok)
+	}
+	if _, ok := fourth.SessionByID(done.ID); !ok {
+		t.Fatal("wrapped set lost when a legacy file is present")
+	}
+}

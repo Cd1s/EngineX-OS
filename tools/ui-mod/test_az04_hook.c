@@ -11,6 +11,11 @@ static char stems_no_enginex[1];
 #define STEMS_ENGINEX_BIN_PROCESSOR stems_no_enginex
 static char stems_settings_file[4096];
 #define STEMS_SETTINGS_PATH stems_settings_file
+#define OA_LOADER_MS 0
+#define OA_LOG "/tmp/test-az04-oa.log"
+// QtCore as far as the sidebar's Stems rows need it (test_stems_row_az04).
+static void *fake_qt_symbol(const char *name);
+#define SFR_SYMBOL(name) fake_qt_symbol(name)
 #include "engine_ui_hook.c"
 #include <assert.h>
 
@@ -223,6 +228,63 @@ static uchar *map_image(const char *filename, size_t *len_out) {
 }
 
 static uint64_t quad(const void *p) { uint64_t v; memcpy(&v, p, 8); return v; }
+static uint32_t get32(const void *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+
+// function_trampoline: every prologue the hook moves, and none it cannot move.
+static void test_a64_trampoline(void) {
+    static const uint32_t shipped[][4] = {
+        {0xd503233f, 0xd10243ff, 0xa9037bfd, 0x9100c3fd}, // SQLite opendb
+        {0xd503245f, 0xa9418805, 0xf9401403, 0x9341fc64}, // DSP event
+        {0xd503233f, 0xa9ba7bfd, 0x910003fd, 0xa90153f3}, // DSP common, sqlite3LockAndPrepare
+        {0xd503233f, 0xa9b87bfd, 0x910003fd, 0xa90153f3}, // DSP flanger
+        {0xd503233f, 0xa9bd7bfd, 0x910003fd, 0xa90153f3}, // Color FX value, sqlite3_bind_int64
+        {0xd503233f, 0xa9bc7bfd, 0x910003fd, 0xa90153f3}, // Color FX process
+        {0xd503233f, 0xa9be7bfd, 0xaa0003e1, 0x910003fd}, // Stems canUse
+        {0xd503233f, 0xd10343ff, 0xa9067bfd, 0x910183fd}, // Track Gain
+        {0xd503233f, 0xd10203ff, 0xa9037bfd, 0x9100c3fd}, // Bluetooth
+        {0xd503233f, 0xa9ba7bfd, 0x52800003, 0x910003fd}, // reset UUID
+        {0xd503233f, 0xa9ba7bfd, 0xd282040d, 0x910003fd}, // recorder
+        {0xd503233f, 0xa9be7bfd, 0x910003fd, 0xa90153f3}, // the sqlite3_column functions
+        {0xd503233f, 0xd10303ff, 0xa9077bfd, 0x9101c3fd}, // ListsModel::setData
+        {0xd503233f, 0xa9ba7bfd, 0xf000e002, 0xf9438842}, // the TIDAL row decoder: adrp x2
+        {0xd503233f, 0xd105c3ff, 0xd0011204, 0xf9438884}, // DatabaseModelItem: adrp x4
+    };
+    const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    for (size_t i = 0; i < sizeof shipped / sizeof *shipped; i++) {
+        const uint32_t *t = function_trampoline((uintptr_t)shipped[i], page);
+        assert(t && t[0] == shipped[i][0] && t[1] == shipped[i][1]);
+        if (i < 13) assert(!memcmp(t, shipped[i], 16) && t[4] == 0x58000050 && t[5] == 0xd61f0200 && quad(t + 6) == (uintptr_t)shipped[i] + 16);
+    }
+    static const uint32_t refused[] = {
+        0x14000008, 0x94000008, 0x54000800, 0x34000800, 0xb5000800, 0x36000800, 0x37000800, // b, bl, b.eq, cbz, cbnz, tbz, tbnz
+        0x10000400, 0x58000800, 0x98000800, 0x1c000800,                                     // adr, ldr, ldrsw and ldr s0 from a literal
+        0x90000010, 0xb0000011, 0x91000210, 0xf9400211, 0xaa1003e0, 0xa9bf43f0, 0xd2800011, // x16 and x17
+        0xd61f0200, 0xd63f0000, 0xd65f03c0, 0x00000000};                                    // br, blr, ret, not an instruction
+    for (size_t i = 0; i < sizeof refused / sizeof *refused; i++)
+        for (int at = 0; at < 4; at++) {
+            uint32_t code[4] = {0xd503201f, 0xd503201f, 0xd503201f, 0xd503201f};
+            code[at] = refused[i];
+            assert(!function_trampoline((uintptr_t)code, page));
+        }
+    // Run: the page an adrp names is the original's, forwards and backwards, from any of the four places.
+    uint32_t *fn = mmap(NULL, 3 * page, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(fn != MAP_FAILED);
+    fn += page / 4 + 5;
+    static const uint32_t adrp[] = {0xb0000000, 0xf0ffffe0, 0x90000000}; // x0 = this page + 4096, - 4096, + 0
+    static const long offset[] = {4096, -4096, 0};
+    for (int k = 0; k < 3; k++)
+        for (int at = 0; at < 4; at++) {
+            for (int i = 0; i < 4; i++) fn[i] = i == at ? adrp[k] : 0xd503201f;
+            fn[4] = 0x91008c00, fn[5] = 0xd65f03c0; // add x0, x0, #0x23; ret
+            __builtin___clear_cache((char *)fn, (char *)(fn + 6));
+            uintptr_t (*moved)(void) = (uintptr_t (*)(void))function_trampoline((uintptr_t)fn, page);
+            const uintptr_t want = ((uintptr_t)fn & ~(uintptr_t)4095) + (uintptr_t)offset[k] + 0x23;
+            assert(moved && ((uintptr_t (*)(void))fn)() == want && moved() == want);
+        }
+    munmap(fn - page / 4 - 5, 3 * page);
+    puts("AZ04 trampoline: the shipped prologues move, an adrp keeps its page, branches, literal loads and x16/x17 are refused: PASS");
+}
+
 
 static void select_elf_build(uchar *image) {
     ElfW(Ehdr) *header = (void *)image;
@@ -684,7 +746,7 @@ static void test_rec_stream(const char *filename) {
     size_t first = build->edit_count, count = 0;
     for (size_t i = 0; i < build->edit_count; i++)
         if (build->edits[i].group == EDIT_REC_STREAM) { if (first > i) first = i; count++; }
-    assert(count == 8 && first + 8 == build->edit_count && build->edit_count == 27);
+    assert(count == 8 && first + 8 == build->edit_count && build->edit_count == 28);
     // nop / mov w22,#0 x2 / mov w0,#0 / mov w27,#0 / b <loop tail> / b <menu> / nop
     const uint32_t want[8] = {0xd503201f, 0x52800016, 0x52800016, 0x52800000, 0x5280001b, 0, 0, 0xd503201f};
     const uint32_t target[8] = {0, 0, 0, 0, 0, 0x9db420u, 0x9eabe4u, 0};
@@ -1176,7 +1238,8 @@ static volatile int az04_goc_orig_calls;
 static int az04_ro_statvfs(const char *path, struct statvfs *sv) {
     memset(sv, 0, sizeof *sv);
     if (!strcmp(path, "/media/RO_V34") || !strcmp(path, "/media/RO_V34/Engine Library") ||
-        !strcmp(path, "/media/RO_NOEL") || !strcmp(path, "/media/HFS_VIEW")) {
+        !strcmp(path, "/media/RO_NOEL") || !strcmp(path, "/media/HFS_VIEW") ||
+        !strcmp(path, "/")) { // "/" is mounted read-only on every deck (stock fstab)
         sv->f_flag = ST_RDONLY;
         return 0;
     }
@@ -1295,10 +1358,17 @@ static void test_readonly_media_az04(const char *filename) {
            out_sp[0] == (void *)(uintptr_t)0x1111222233334444ULL &&
            out_sp[1] == (void *)(uintptr_t)0x5555666677778888ULL);
 
+    // #451: "/" is the root of the deck's own library, which is kept under /data. It is no drive: Engine finds that library itself, or an
+    // import of a file under /data (a streamed track's Stems) adds nothing.
+    const char *p_root = "/";
+    out_sp[0] = out_sp[1] = NULL;
+    call_a64_sret_stub(stub, out_sp, sentinel_self, &p_root);
+    assert(az04_goc_orig_calls == 2 && az04_goc_seen_x1 == &p_root && out_sp[0] == (void *)(uintptr_t)0x1111222233334444ULL);
+
     ro_statvfs_override = NULL;
     is_readonly_orig = NULL;
     db_is_readonly_orig = NULL;
-    printf("#477 AZ04 read-only media hooks (%s): trampolines, +0x88 root path, live x8 sret stub: PASS\n", build->name);
+    printf("#477 AZ04 read-only media hooks (%s): trampolines, +0x88 root path, live x8 sret stub, #451 the deck's own library: PASS\n", build->name);
 }
 
 static int mock_jp24_ctor_calls, mock_jp24_assign_calls, mock_jp24_dtor_calls;
@@ -1624,18 +1694,454 @@ static void test_lane_c_az04_decisions(void) {
     puts("Lane C AZ04 parity decisions: player-only shadow features fail closed; stock A64 Reverb mapping recorded, measurement pending: PASS");
 }
 
+/* #511 on the 64-bit mixers: the settings reach the master hook, the EQ runs on the first pair (Main) only, whatever the file
+ * says about Booth, and a switched-off EQ leaves the block bit-exact. */
+static uint32_t az04_fake_master(void *h, void *c, int ni, const float *const *in, int no, float *const *out, int frames) {
+    (void)h; (void)c; (void)ni; (void)in;
+    for (int ch = 0; ch < no; ch++) for (int i = 0; i < frames; i++) out[ch][i] = 0.25f;
+    return (uint32_t)no;
+}
+static void test_output_eq_az04(void) {
+    char board_path[] = "/tmp/az04-eq-board-XXXXXX", conf_path[] = "/tmp/az04-eq-conf-XXXXXX";
+    int board_fd = mkstemp(board_path), conf_fd = mkstemp(conf_path);
+    assert(board_fd >= 0 && conf_fd >= 0);
+    const char *saved_board = product_code_path, *saved_conf = four_deck_settings;
+    void *saved_master = dsp_originals[DSP_MASTER];
+    product_code_path = board_path;
+    four_deck_settings = conf_path;
+    dsp_originals[DSP_MASTER] = (void *)az04_fake_master;
+    static float buf[8][512];
+    float *out[8];
+    for (int i = 0; i < 8; i++) out[i] = buf[i];
+    static const char *const boards[] = {"JP24\n", "RMZ2\n"};
+    for (unsigned b = 0; b < 2; b++) {
+        assert(!ftruncate(board_fd, 0) && pwrite(board_fd, boards[b], 5, 0) == 5);
+        static const char on[] = "output_eq=1\noutput_eq_low=6\noutput_eq_booth=1\n", off[] = "lang=en\n";
+        assert(!ftruncate(conf_fd, 0) && pwrite(conf_fd, on, sizeof on - 1, 0) == (ssize_t)sizeof on - 1);
+        lim_poll_once();
+        for (int n = 0; n < 400; n++) hook_master_output(NULL, NULL, 0, NULL, 8, out, 512);
+        assert(buf[0][511] > 0.49f && buf[0][511] < 0.51f && buf[1][511] == buf[0][511]); /* +6 dB on a constant: all Low band */
+        for (int ch = 2; ch < 8; ch++) assert(buf[ch][511] == 0.25f);
+        assert(!ftruncate(conf_fd, 0) && pwrite(conf_fd, off, sizeof off - 1, 0) == (ssize_t)sizeof off - 1);
+        lim_poll_once();
+        for (int n = 0; n < 400; n++) hook_master_output(NULL, NULL, 0, NULL, 8, out, 512);
+        for (int ch = 0; ch < 8; ch++) assert(buf[ch][511] == 0.25f);
+    }
+    dsp_originals[DSP_MASTER] = saved_master;
+    product_code_path = saved_board;
+    four_deck_settings = saved_conf;
+    close(board_fd); close(conf_fd); unlink(board_path); unlink(conf_path);
+    puts("AZ04 Output EQ: Main pair only on JP24 and RMZ2, Booth never, off = bit-exact: PASS");
+}
+
+static int redirected(const uchar *image, uint32_t at, const void *to) {
+    return get32(image + at) == 0x58000050u && get32(image + at + 4) == 0xd61f0200u && quad(image + at + 8) == (uintptr_t)to;
+}
+
+static void rb_reset(void) {
+    tidal_track_decode = NULL;
+    rbx_prepare_original = NULL, rbx_bind_original = NULL, rbx_bind_text_original = NULL;
+    rbx_bind_installed = sc_rbs_enabled = 0;
+    memset(&stream_ov_sqlite, 0, sizeof stream_ov_sqlite);
+    memset(&rbx_sqlite, 0, sizeof rbx_sqlite);
+    sfr_ctor_original = NULL, sfr_set_data_original = NULL;
+    memset(&sc_rbb_sq, 0, sizeof sc_rbb_sq);
+    memset(&sfr_qt, 0, sizeof sfr_qt);
+}
+
+
+// The row fill of a rekordbox stick's load (install_rekordbox_analysis) on the real image: SQLite's bind functions are
+// found in Engine's own API table and redirected, only Engine's two track reads ask for the drive, and the original call
+// still gets every argument. A changed entry, or rb-bridge switched off, patches nothing.
+static const char *rbs_test_sql, *rbs_test_main;
+static int rbs_test_drives, rbs_test_binds;
+static void *rbs_test_args[4];
+static const char *rbs_test_statement(void *stmt) { return assert(stmt), rbs_test_sql; }
+static void *rbs_test_db(void *stmt) { return stmt; }
+static const char *rbs_test_file(void *db, const char *name) { return assert(db && !strcmp(name, "main")), rbs_test_drives++, rbs_test_main; }
+static int rbs_test_bind(void *stmt, int i, long long value) { return assert(stmt && i && value), rbs_test_binds++, 0; }
+static int rbs_test_text(void *stmt, int i, const char *text, int64_t n, void (*dtor)(void *), unsigned char enc) {
+    assert(enc == 1 && i == 1 && n == -1);
+    rbs_test_args[0] = stmt, rbs_test_args[1] = (void *)text, rbs_test_args[2] = (void *)dtor;
+    return 7;
+}
+
+static void test_rekordbox_analysis_az04(const char *filename) {
+    size_t len, page = (size_t)sysconf(_SC_PAGESIZE);
+    uchar *image = map_image(filename, &len);
+    select_elf_build(image);
+    const uintptr_t base = (uintptr_t)image;
+    uint64_t *api = (uint64_t *)(image + build->sqlite_api);
+    // What the loader does to the table: its RELATIVE relocations.
+    const ElfW(Ehdr) *eh = (const void *)image;
+    const ElfW(Shdr) *sh = (const void *)(image + eh->e_shoff);
+    int slots = 0;
+    for (int i = 0; i < eh->e_shnum; i++) {
+        if (sh[i].sh_type != SHT_RELA) continue;
+        const ElfW(Rela) *r = (const void *)(image + sh[i].sh_offset);
+        for (size_t k = 0; k < sh[i].sh_size / sizeof *r; k++)
+            if (ELF64_R_TYPE(r[k].r_info) == R_AARCH64_RELATIVE && r[k].r_offset >= build->sqlite_api && r[k].r_offset < build->sqlite_api + 8 * 200)
+                api[(r[k].r_offset - build->sqlite_api) / 8] = base + (uint64_t)r[k].r_addend, slots++;
+    }
+    assert(slots > 150 && api[55] == base + build->sqlite_exec);
+    const uint64_t bind = api[5], text = api[10];
+    uchar was[2][16];
+    memcpy(was[0], (void *)bind, 16), memcpy(was[1], (void *)text, 16);
+
+    // Any of the four functions with other instructions: nothing is patched.
+    const uint64_t at[] = {bind, text, api[49], api[153], text + 12};
+    for (int k = 0; k < 5; k++) {
+        ((uchar *)at[k])[k == 4 ? 3 : 0] ^= k == 4 ? 0x80 : 1; // the last one: no branch to the common function
+        install_rekordbox_analysis(base, page);
+        assert(!sc_rbs_enabled && !rbx_bind_original);
+        ((uchar *)at[k])[k == 4 ? 3 : 0] ^= k == 4 ? 0x80 : 1;
+        assert(!memcmp(was[0], (void *)bind, 16) && !memcmp(was[1], (void *)text, 16));
+    }
+    char off[] = "/tmp/rbs-off-XXXXXX";
+    int fd = mkstemp(off);
+    assert(fd >= 0 && write(fd, "rb-bridge\ngateway\n", 18) == 18 && !close(fd));
+    const char *saved_hf = hf_path;
+    hf_path = off, hf_reload();
+    install_rekordbox_analysis(base, page);
+    assert(!sc_rbs_enabled && !memcmp(was[0], (void *)bind, 16) && !memcmp(was[1], (void *)text, 16));
+    hf_path = saved_hf, hf_reload();
+    unlink(off);
+
+    install_rekordbox_analysis(base, page);
+    assert(sc_rbs_enabled && rbx_bind_original && rbx_bind_text_original == rbs_bind_text_stock);
+    const uint32_t *b = (const void *)bind, *t = (const void *)text, *tramp = (const void *)rbx_bind_original;
+    assert(b[0] == 0x58000050 && b[1] == 0xd61f0200 && quad(&b[2]) == (uintptr_t)rbx_bind);
+    assert(t[0] == 0x58000050 && t[1] == 0xd61f0200 && quad(&t[2]) == (uintptr_t)rbx_bind_text);
+    assert(!memcmp(tramp, was[0], 16) && quad(&tramp[6]) == bind + 16);
+    assert((uintptr_t)rbx_statement_db == api[49] && (uintptr_t)rbx_statement_sql == api[153]);
+    assert((uintptr_t)rbx_sqlite.filename == api[180] && (uintptr_t)rbx_sqlite.db_readonly == api[181]);
+
+    // Which statements look for a rekordbox drive (the drive half alone).
+    rbx_prepare_original = NULL;
+    rbx_bind_original = rbs_test_bind, rbs_bind_text_common = rbs_test_text;
+    rbx_statement_sql = rbs_test_statement, rbx_statement_db = rbs_test_db, rbx_sqlite.filename = rbs_test_file;
+    rbs_test_main = "/data/internal/m.db"; // not a drive: the row is left alone
+    static const struct { const char *sql; int asks; } reads[] = {
+        {SC_SHADOW_TRACK_READ "t.isAnalyzed FROM Track AS t WHERE t.id = ?", 1},
+        {SC_RBX_ANALYSIS_SELECT "?", 1},
+        {"SELECT t.id FROM Track AS t WHERE t.id = ?", 0},
+        {"UPDATE Track SET isAnalyzed = 1 WHERE id = ?", 0},
+        {SC_RBX_ANALYSIS_SELECT "? AND 1", 0},
+    };
+    for (size_t k = 0; k < sizeof reads / sizeof *reads; k++) {
+        rbs_test_sql = reads[k].sql, rbs_test_drives = rbs_test_binds = 0;
+        assert(!rbx_bind(image, 1, 42) && rbs_test_binds == 1 && rbs_test_drives == reads[k].asks);
+        assert(!rbx_bind(image, 2, 42) && rbs_test_drives == reads[k].asks); // another parameter
+    }
+    rbs_test_sql = reads[0].sql, rbs_test_drives = 0, analysis_filling = 1; // the fill's own statements
+    assert(!rbx_bind(image, 1, 42) && !rbs_test_drives);
+    analysis_filling = 0;
+    assert(rbx_bind_text(image, 1, "../Contents/a.mp3", -1, free) == 7);
+    assert(rbs_test_args[0] == image && !strcmp(rbs_test_args[1], "../Contents/a.mp3") && rbs_test_args[2] == (void *)free);
+    rb_reset();
+    munmap(image, len);
+    puts("AZ04 rekordbox row fill: bind hooks installed on the real Engine, changed code or rb-bridge off refused: PASS");
+}
+
+// --- a rekordbox stick on the 64-bit models ------------------------------------------------------------------------
+
+// What the loader puts into a pointer of the image: the addend of its RELATIVE relocation.
+static uint64_t image_pointer(const uchar *image, uint64_t at) {
+    const ElfW(Ehdr) *eh = (const void *)image;
+    const ElfW(Shdr) *sh = (const void *)(image + eh->e_shoff);
+    for (int i = 0; i < eh->e_shnum; i++) {
+        if (sh[i].sh_type != SHT_RELA) continue;
+        const ElfW(Rela) *r = (const void *)(image + sh[i].sh_offset);
+        for (size_t n = sh[i].sh_size / sizeof *r, k = 0; k < n; k++)
+            if (r[k].r_offset == at && ELF64_R_TYPE(r[k].r_info) == R_AARCH64_RELATIVE) return (uint64_t)r[k].r_addend;
+    }
+    return 0;
+}
+
+static const int rb_slots[] = {4, 5, 10, 19, 20, 22, 28, 29, 30, 38, 49, 55, 116, 131, 133, 153, 163, 164, 179, 180, 181};
+enum { RB_LOCK = 0x1cac424, RB_BIND64 = 0x1c4112c, RB_DECODE = 0x1325470, RB_CTOR = 0xce6d60, RB_SET_DATA = 0xc24050,
+       RB_ROLE_DATA = 0x8cd280, RB_ROLES_AT = 0x6643e4 };
+static const uint32_t rb_columns[] = {0x1c45900, 0x1c453f0, 0x1c103e0, 0x1c102c0, 0x1c0fe48}; // blob, bytes, int, int64, type
+
+// The image with sqlite3_api_routines as the loader would fill it.
+static uchar *map_rb_image(const char *filename, size_t *len) {
+    static uint64_t value[sizeof rb_slots / sizeof *rb_slots];
+    uchar *image = map_image(filename, len);
+    select_elf_build(image);
+    uint64_t *api = (uint64_t *)(image + build->sqlite_api);
+    for (size_t i = 0; i < sizeof rb_slots / sizeof *rb_slots; i++) {
+        if (!value[i]) value[i] = image_pointer(image, build->sqlite_api + 8u * (unsigned)rb_slots[i]);
+        assert(value[i]);
+        api[rb_slots[i]] = (uint64_t)(uintptr_t)image + value[i];
+    }
+    return image;
+}
+
+static void rb_install(uchar *image) {
+    const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    install_rekordbox_rows((uintptr_t)image, page);
+    install_rekordbox_analysis((uintptr_t)image, page);
+    install_rekordbox_browse((uintptr_t)image, page);
+    install_stems_folder_row((uintptr_t)image, page);
+}
+
+// All of it goes into the shipped Engine; one changed instruction leaves the part it belongs to untouched, and only that.
+static void test_rekordbox_sites_az04(const char *filename) {
+    size_t len;
+    uchar *image = map_rb_image(filename, &len);
+    rb_reset();
+    rb_install(image);
+    assert(redirected(image, RB_DECODE, rekordbox_track_decode) && redirected(image, RB_LOCK, rbx_prepare) && redirected(image, RB_BIND64, rbx_bind));
+    const void *columns[] = {sc_rbb_column_blob_hook, sc_rbb_column_bytes_hook, sc_rbb_column_int_hook, sc_rbb_column_int64_hook, sc_rbb_column_type_hook};
+    for (int i = 0; i < 5; i++) assert(redirected(image, rb_columns[i], columns[i]));
+    assert(redirected(image, RB_CTOR, sfr_ctor_hook64) && redirected(image, RB_SET_DATA, sfr_set_data_hook));
+    assert((uintptr_t)stream_ov_sqlite.db_config == (uintptr_t)image + 0x1c0b344 && (uintptr_t)stream_ov_sqlite.db_mutex == (uintptr_t)image + 0x1c01a40);
+    assert((uintptr_t)stream_ov_sqlite.mutex_enter == (uintptr_t)image + 0x1bfdf68 && (uintptr_t)stream_ov_sqlite.mutex_leave == (uintptr_t)image + 0x1bfdf84);
+    // The decoder's and the constructor's adrp still load their page, each into its own register.
+    const uint32_t *moved = (const uint32_t *)(uintptr_t)tidal_track_decode;
+    assert(moved[2] == (0x58000040u | 2u) && quad(moved + 4) == (uintptr_t)image + 0x2f28000u && moved[6] == 0xf9438842u && quad(moved + 9) == (uintptr_t)image + RB_DECODE + 16);
+    moved = (const uint32_t *)(uintptr_t)sfr_ctor_original;
+    assert(moved[2] == (0x58000040u | 4u) && quad(moved + 4) == (uintptr_t)image + 0x2f28000u && moved[6] == 0xf9438884u && quad(moved + 9) == (uintptr_t)image + RB_CTOR + 16);
+    munmap(image, len);
+
+    enum { ROWS, STREAMED, BROWSE, STEMS };
+    static const uint32_t entries[4][5] = {{RB_DECODE}, {RB_LOCK}, {0x1c45900, 0x1c453f0, 0x1c103e0, 0x1c102c0, 0x1c0fe48}, {RB_CTOR, RB_SET_DATA}};
+    static const struct { uint32_t at; int part; } sites[] = {
+        {RB_DECODE + 8, ROWS}, {RB_LOCK, STREAMED}, {RB_LOCK + 12, STREAMED}, {0x1cac810, STREAMED}, {0x1c45904, BROWSE}, {0x1c453f8, BROWSE}, {0x1c103ec, BROWSE},
+        {0x1c102c4, BROWSE}, {0x1c0fe4c, BROWSE}, {0x1c000d8, BROWSE}, {0x1c4830c, BROWSE}, {RB_CTOR + 8, STEMS}, {RB_SET_DATA + 4, STEMS}, {RB_ROLE_DATA + 12, STEMS}, {RB_ROLES_AT + 4, STEMS}};
+    for (size_t i = 0; i < sizeof sites / sizeof *sites; i++) {
+        image = map_rb_image(filename, &len);
+        *(uint32_t *)(image + sites[i].at) ^= 0x400;
+        uint32_t was[4][5] = {{0}};
+        for (int p = 0; p < 4; p++)
+            for (int k = 0; k < 5 && entries[p][k]; k++) was[p][k] = get32(image + entries[p][k]);
+        rb_reset();
+        rb_install(image);
+        for (int p = 0; p < 4; p++)
+            for (int k = 0; k < 5 && entries[p][k]; k++) assert((get32(image + entries[p][k]) == was[p][k]) == (p == sites[i].part));
+        assert(redirected(image, RB_BIND64, rbx_bind) && sc_rbs_enabled); // the drive's fill does not hang on any of them
+        munmap(image, len);
+    }
+    // The way a stored overview is swapped in is left out when it is not as known.
+    image = map_rb_image(filename, &len);
+    *(uint32_t *)(image + 0x1c01a44) ^= 0x400;
+    rb_reset();
+    rb_install(image);
+    assert(!stream_ov_sqlite.db_config && redirected(image, RB_LOCK, rbx_prepare));
+    munmap(image, len);
+    rb_reset();
+    puts("AZ04 rekordbox: row decoder, streamed rows, browse columns and Stems rows installed; one changed instruction leaves its part stock: PASS");
+}
+
+static void rb_no_decode(void *json, void *track, uintptr_t r2, uintptr_t r3) { (void)json; (void)track; (void)r2; (void)r3; }
+
+// The BPM and key of a Pro DJ Link row land where Engine's own Beatport decoder puts them.
+static void test_rekordbox_row_az04(const char *filename) {
+    size_t len;
+    uchar *image = map_image(filename, &len);
+    assert(get32(image + 0x1325764) == (0x91000000u | TRACK_COPYRIGHT << 10 | 21u << 5 | 2u)); // TIDAL "copyright": add x2, x21 (track), #0x410
+    assert(get32(image + 0x128ad6c) == (0x91000000u | TRACK_BPM << 10 | 20u << 5 | 2u));       // Beatport "bpm": add x2, x20 (track), #0x4c0
+    assert(get32(image + 0x128b644) == (0x91000000u | TRACK_KEY << 10 | 20u << 5 | 0u));       // Beatport "key": add x0, x20, #0x4c8
+    assert(get32(image + 0x128b648) == (0x39000000u | (0xb0 + KEY_SET) << 10 | 31u << 5 | 2u)); // its "set" byte, in the key on the stack at sp+0xb0
+    munmap(image, len);
+    assert(TRACK_BPM % sizeof(double) == 0 && (TRACK_KEY + KEY_LETTER) % sizeof(void *) == 0);
+
+    struct { _Alignas(16) unsigned char b[0x600]; } track, stock;
+    memset(&track, 0x5a, sizeof track);
+    char *t = (char *)track.b, *letter = t + TRACK_KEY + KEY_LETTER;
+    const char *label = "rekordbox [126.5 BPM 6A]";
+    char *inside = letter + 16;
+    memcpy(t + TRACK_COPYRIGHT, &label, sizeof label);
+    memcpy(letter, &inside, sizeof inside);
+    stock = track;
+    tidal_track_decode = rb_no_decode;
+    rekordbox_track_decode(NULL, track.b, 0, 0);
+    double bpm;
+    memcpy(&bpm, t + TRACK_BPM, sizeof bpm);
+    assert(bpm == 126.5 && get32((uchar *)t + TRACK_KEY + KEY_KIND) == 5 && t[TRACK_KEY + KEY_SET] == 1 && get32((uchar *)t + TRACK_KEY + KEY_NUMBER) == 6);
+    assert(quad(letter + 8) == 1 && !memcmp(inside, "A", 2));
+    // Nothing else is written.
+    memcpy(track.b + TRACK_BPM, stock.b + TRACK_BPM, 8);
+    memcpy(track.b + TRACK_KEY + KEY_KIND, stock.b + TRACK_KEY + KEY_KIND, 5);
+    memcpy(track.b + TRACK_KEY + KEY_NUMBER, stock.b + TRACK_KEY + KEY_NUMBER, 4);
+    memcpy(letter + 8, stock.b + TRACK_KEY + KEY_LETTER + 8, 10);
+    assert(!memcmp(&track, &stock, sizeof track));
+    // Any other streamed track keeps its fields.
+    const char *plain = "(P) 2024 A Label";
+    memcpy(stock.b + TRACK_COPYRIGHT, &plain, sizeof plain);
+    track = stock;
+    rekordbox_track_decode(NULL, track.b, 0, 0);
+    assert(!memcmp(&track, &stock, sizeof track));
+    tidal_track_decode = NULL;
+    puts("AZ04 rekordbox: a Pro DJ Link row's BPM and key are where Engine's Beatport decoder keeps them: PASS");
+}
+
+static int rb_execs, rb_prepares;
+static int rb_exec(void *db, const char *sql, int (*cb)(void *, int, char **, char **), void *arg, char **err) {
+    (void)db; (void)sql; (void)cb; (void)arg; (void)err;
+    rb_execs++;
+    return 0;
+}
+static const char *rb_filename(void *db, const char *name) { (void)db; (void)name; return "/data/stm.db"; }
+static int rb_prepare(void *db, const char *sql, int n, unsigned flags, void *old, void **stmt, const char **tail) {
+    (void)db; (void)sql; (void)n; (void)old; (void)stmt; (void)tail;
+    assert(flags == 128);
+    rb_prepares++;
+    return 7;
+}
+static void *rb_prepare_on(void *name) {
+    assert(!pthread_setname_np(pthread_self(), name));
+    assert(rbx_prepare((void *)1, SC_RBX_ANALYSIS_SELECT "1", -1, 128, NULL, NULL, NULL) == 7);
+    return NULL;
+}
+
+// A read on the screen's threads goes on as stock, without file or database work of ours; on a loader thread it is filled.
+static void test_rekordbox_threads_az04(void) {
+    rbx_prepare_original = rb_prepare;
+    rbx_sqlite.exec = rb_exec, rbx_sqlite.filename = rb_filename;
+    char dir[] = "/tmp/rb64-rbx-XXXXXX", loading[64];
+    const char *saved = sc_rbx_dir;
+    assert(mkdtemp(dir));
+    snprintf(loading, sizeof loading, "%s/.loading", dir);
+    oa_test_touch_file(loading, "1", 1); // stream-sync is bringing a Pro DJ Link track's analysis
+    sc_rbx_dir = dir;
+    static char names[][16] = {"SceneGraph", "EMain", "QSGRenderThread", "TrackLoad1"};
+    for (unsigned i = 0; i < sizeof names / sizeof *names; i++) {
+        pthread_t t;
+        rb_execs = rb_prepares = 0;
+        assert(!pthread_create(&t, NULL, rb_prepare_on, names[i]) && !pthread_join(t, NULL));
+        assert(rb_prepares == 1 && !rb_execs == (i < 3));
+    }
+    rb_reset();
+    sc_rbx_dir = saved;
+    unlink(loading), rmdir(dir);
+    puts("AZ04 rekordbox: no fill on the screen's threads, the loader's read is filled: PASS");
+}
+
+// QtCore 6.7 on 64-bit: 24 bytes of value or a pointer, then the shared and null bits and the type.
+enum { FQ_INT, FQ_STRING, FQ_ULONG };
+static const int fq_types[3];
+static void fq_make(sfr_variant *v, int type, const void *value, size_t n) {
+    memset(v, 0, sizeof *v);
+    memcpy(v->b, value, n);
+    const uintptr_t word = (uintptr_t)&fq_types[type];
+    memcpy(v->b + 24, &word, 8);
+}
+static void fq_int(sfr_variant *v, int x) { fq_make(v, FQ_INT, &x, sizeof x); }
+static void fq_string(sfr_variant *v, const struct sfr_qstring *s) { fq_make(v, FQ_STRING, s, sizeof *s); }
+static void fq_meta(sfr_variant *v, const void *type, const void *value) { assert(type == &fq_types[FQ_ULONG]); fq_make(v, FQ_ULONG, value, 8); }
+static void fq_free(sfr_variant *v) { memset(v, 0xa5, sizeof *v); }
+static const void *fq_type(const sfr_variant *v) { return (const void *)(quad(v->b + 24) & ~(uint64_t)3); }
+static void *fq_assign(void *to, const sfr_variant *from) { return memcpy(to, from, sizeof *from); }
+static size_t fq_hash(intptr_t n, const uint16_t *s, size_t seed) {
+    size_t h = 14695981039346656037u ^ seed;
+    while (n--) h = (h ^ *s++) * 1099511628211u;
+    return h;
+}
+static void *fake_qt_symbol(const char *name) {
+    static const struct { const char *name; void *at; } all[] = {
+        {"_ZN8QVariantC1Ei", fq_int}, {"_ZN8QVariantC1ERK7QString", fq_string}, {"_ZN8QVariantD1Ev", fq_free}, {"_ZNK8QVariant8metaTypeEv", fq_type},
+        {"_ZN9QtPrivate25QMetaTypeInterfaceWrapperI7QStringE8metaTypeE", (void *)&fq_types[FQ_STRING]}, {"_ZN8QVariantC1E9QMetaTypePKv", fq_meta},
+        {"_ZN9QtPrivate25QMetaTypeInterfaceWrapperImE8metaTypeE", (void *)&fq_types[FQ_ULONG]}, {"_ZN8QVariantaSERKS_", fq_assign}, {"_Z5qHash11QStringViewm", fq_hash}};
+    for (size_t i = 0; i < sizeof all / sizeof *all; i++)
+        if (!strcmp(all[i].name, name)) return all[i].at;
+    return NULL;
+}
+
+// An item of Engine's list model: its roles map is at +0x40.
+struct fq_item { uchar before[0x40]; sfr_variant role[16]; uint32_t have; };
+static sfr_variant fq_role_data(const void *item, int role) {
+    const struct fq_item *it = item;
+    sfr_variant v = {{0}};
+    v.b[24] = 2; // a null variant
+    return it->have >> role & 1 ? it->role[role] : v;
+}
+static void *fq_roles_at(void *roles, const int *role) {
+    struct fq_item *it = (struct fq_item *)((char *)roles - 0x40);
+    it->have |= 1u << *role;
+    return &it->role[*role];
+}
+static struct fq_item *fq_made;
+static void fq_ctor(void *item, void *roles, void *parent) { (void)parent; memcpy(item, roles, sizeof(struct fq_item)); fq_made = item; }
+struct fq_model { uchar before[0x10]; void *root; }; // Engine's list model keeps its root item at +0x10
+static int fq_set_data(void *model, const void *index, const sfr_variant *value, int role) {
+    if (!((const struct fq_model *)model)->root) return 0; // as itemFromIndex: an emptied list has no items
+    struct fq_item *it = *(struct fq_item *const *)((const char *)index + 8);
+    if (!it) return 0;
+    *(sfr_variant *)fq_roles_at((char *)it + 0x40, &role) = *value;
+    return 1;
+}
+
+static void test_stems_row_az04(const char *filename) {
+    // Engine's own getter, run: it takes the roles from +0x40 and returns its QVariant through x8. Without roles: a null one.
+    size_t len;
+    uchar *image = map_image(filename, &len);
+    uchar item[0x80] = {0};
+    sfr_variant v;
+    memset(&v, 0xee, sizeof v);
+    assert(!mprotect(image, len, PROT_READ | PROT_EXEC));
+    sfr_role_data = (sfr_variant (*)(const void *, int))(uintptr_t)(image + RB_ROLE_DATA);
+    sfr_get64(&v, item, 0);
+    assert(!quad(v.b) && !quad(v.b + 8) && !quad(v.b + 16) && quad(v.b + 24) == 2);
+    munmap(image, len);
+
+    sfr_role_data = fq_role_data, sfr_roles_at = fq_roles_at;
+    sfr_qt.get = sfr_get64, sfr_qt.set = sfr_set64;
+    sfr_ctor_original = fq_ctor, sfr_set_data_original = fq_set_data;
+    assert(sfr_qt_ready());
+    struct fq_item from = {.have = 0}, made;
+    const struct sfr_qstring marker = {NULL, sfr_marker, SFR_MARKER_LEN}, other = {NULL, (const uint16_t[]){'S', 'e', 't'}, 3};
+    fq_string(&from.role[SFR_NAME_ROLE], &marker), fq_string(&from.role[SFR_TITLE_ROLE], &marker), fq_int(&from.role[SFR_TYPE_ROLE], 3), fq_int(&from.role[10], 13);
+    from.have = 1u << SFR_NAME_ROLE | 1u << SFR_TITLE_ROLE | 1u << SFR_TYPE_ROLE | 1u << 10;
+    // The bridge's marker becomes Engine's Stems list as it is made, and stays it when Engine writes the row back.
+    sfr_ctor_hook64(&made, &from, NULL);
+    struct fq_model list = {.root = &made};
+    const struct { int row, column; void *item; const void *model; } index = {0, 0, &made, &list}, nowhere = {-1, -1, NULL, NULL};
+    for (int pass = 0; pass < 2; pass++) {
+        const struct sfr_qstring *s = (const void *)made.role[SFR_TITLE_ROLE].b;
+        assert(get32(made.role[SFR_TYPE_ROLE].b) == SFR_STEMS_TYPE && s->size == SFR_TITLE_LEN && !memcmp(s->ptr, sfr_title, 2 * SFR_TITLE_LEN));
+        assert(quad(made.role[SFR_TITLE_HASH_ROLE].b) == fq_hash(SFR_TITLE_LEN, sfr_title, 0) && fq_type(&made.role[SFR_TITLE_HASH_ROLE]) == &fq_types[FQ_ULONG]);
+        assert(get32(made.role[10].b) == 13 && ((const struct sfr_qstring *)(const void *)made.role[SFR_NAME_ROLE].b)->size == SFR_MARKER_LEN);
+        assert(sfr_set_data_hook(&list, &index, &from.role[SFR_TITLE_ROLE], SFR_TITLE_ROLE) == 1 && sfr_set_data_hook(&list, &index, &from.role[SFR_TYPE_ROLE], SFR_TYPE_ROLE) == 1);
+        assert(sfr_set_data_hook(&list, &index, &from.role[10], 10) == 1 && !sfr_set_data_hook(&list, &nowhere, &from.role[10], 10));
+    }
+    // A DJ's own list keeps its name and type.
+    fq_string(&from.role[SFR_NAME_ROLE], &other), fq_string(&from.role[SFR_TITLE_ROLE], &other);
+    sfr_ctor_hook64(&made, &from, NULL);
+    assert(get32(made.role[SFR_TYPE_ROLE].b) == 3 && !(made.have >> SFR_TITLE_HASH_ROLE & 1));
+    assert(sfr_set_data_hook(&list, &index, &from.role[SFR_TYPE_ROLE], SFR_TYPE_ROLE) == 1 && get32(made.role[SFR_TYPE_ROLE].b) == 3);
+    // The drive is pulled while a row of it is being edited: the list is emptied, the index still holds the freed item.
+    void *freed = mmap(NULL, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    const struct { int row, column; void *item; const void *model; } old = {0, 0, freed, &list};
+    list.root = NULL;
+    assert(freed != MAP_FAILED && !sfr_set_data_hook(&list, &old, &from.role[SFR_TITLE_ROLE], SFR_TITLE_ROLE));
+    munmap(freed, 4096);
+    puts("AZ04 rekordbox: an index of an emptied list is not followed: PASS");
+    rb_reset();
+    puts("AZ04 rekordbox: the folders' marker row is Engine's Stems list, any other list is left alone: PASS");
+}
+
+#include "test_rekordbox_file.h"
+#include "test_rekordbox_wave.h"
+
 int main(int argc, char **argv) {
     // 5.4.0.1 targets the official 5.4.0 base only: the one AZ04 build is 5.4.0-az04.
     assert(sizeof engine_builds / sizeof *engine_builds == 1 && !strcmp(engine_builds[0].name, "5.4.0-az04"));
     test_thread_policy();
     test_resources();
+    test_a64_trampoline();
+    test_rekordbox_threads_az04();
     test_collision();
     test_led();
     test_led_replay_on_engine_thread();
     test_stems_processor_fallback();
     test_vendor_update_dns_az04();
     test_dsp_event_guards();
-    for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_lane_c_az04_decisions(); test_px_az04_stock(argv[i]); test_reverb_az04_stock(argv[i]); test_az04_stream_replay_a64(); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); test_cfx(argv[i]); test_track_gain_az04(argv[i]); test_readonly_media_az04(argv[i]); test_jp24_lc6000_az04(argv[i]); test_overview_rgb_3band_az04(argv[i]); }
+    test_output_eq_az04();
+    rbw_setup();
+    test_rekordbox_guard();
+    test_rekordbox_wave();
+    for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_lane_c_az04_decisions(); test_px_az04_stock(argv[i]); test_reverb_az04_stock(argv[i]); test_az04_stream_replay_a64(); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_rekordbox_analysis_az04(argv[i]); test_rekordbox_sites_az04(argv[i]); test_rekordbox_row_az04(argv[i]); test_stems_row_az04(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); test_cfx(argv[i]); test_track_gain_az04(argv[i]); test_readonly_media_az04(argv[i]); test_jp24_lc6000_az04(argv[i]); test_overview_rgb_3band_az04(argv[i]); }
     const char *oa = getenv("AZ04_OFFLINE_ANALYZER");
     if (oa) test_offline_analyzer(oa);
     return 0;

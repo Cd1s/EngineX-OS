@@ -206,6 +206,8 @@ func (s *Server) trackGainScan(ctx context.Context, t *resourceguard.Throttle, q
 		q.bf.libs++
 		q.bf.rows += len(rows)
 		q.mu.Unlock()
+		// A drive library first hands over the readings its drive copy has (made on another deck, or before a reset).
+		s.loudnessDriveSync(ctx, mdb, loudnessDriveImport)
 		idx, e := analyzer.LoadLoudnessIndex(uuid)
 		if e != nil {
 			scanErr("%s: sidecar: %v", uuid, e)
@@ -410,9 +412,11 @@ func (s *Server) trackGainPruneVerified(ctx context.Context, first trackGainSnap
 		n, err := analyzer.PruneLoudness(uuid, live)
 		if err != nil {
 			log.Printf("track-gain: loudness sidecar %s: %v", uuid, err)
+			continue // the drive copies follow the deck's: a failed prune drops nothing from them either
 		} else if n > 0 {
 			log.Printf("track-gain: dropped the readings of %d tracks no longer in library %s", n, uuid)
 		}
+		s.loudnessDrivePrune(ctx, second, uuid, live)
 	}
 }
 

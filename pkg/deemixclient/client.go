@@ -66,6 +66,7 @@ type Client struct {
 	lastUsed map[string]time.Time
 	// One LinkAs at a time: two callers for one name share the temporary name.
 	linkMu sync.Mutex
+	trimMu sync.Mutex
 }
 type QueueStatus struct {
 	ID       string  `json:"id"`
@@ -152,6 +153,13 @@ func (c *Client) SafePath(path string) (string, error) {
 	return p, nil
 }
 
+type firstKey struct{}
+
+// WithFirst marks a download that a deck may come to wait for: from the moment first is closed it goes before the row of the others.
+func WithFirst(ctx context.Context, first <-chan struct{}) context.Context {
+	return context.WithValue(ctx, firstKey{}, first)
+}
+
 // Download enqueues FLAC and polls the local REST/IPC bridge described in
 // docs/stream-sync.md. Native Deemix Socket.IO is intentionally not guessed.
 func (c *Client) Download(ctx context.Context, t providers.Track, progress func(QueueStatus)) (*Download, error) {
@@ -183,7 +191,14 @@ func (c *Client) Download(ctx context.Context, t providers.Track, progress func(
 		return nil, errors.New("deemix: unsupported adapter mode")
 	}
 	bitrate, name := c.request()
-	data, _ := json.Marshal(map[string]any{"url": "https://www.deezer.com/track/" + url.PathEscape(t.ID), "bitrate": bitrate, "quality": name, "allowLossy": c.lossyAllowed()})
+	first, _ := ctx.Value(firstKey{}).(<-chan struct{})
+	atOnce := false
+	select {
+	case <-first: // never, when there is none
+		first, atOnce = nil, true
+	default:
+	}
+	data, _ := json.Marshal(map[string]any{"url": "https://www.deezer.com/track/" + url.PathEscape(t.ID), "bitrate": bitrate, "quality": name, "allowLossy": c.lossyAllowed(), "first": atOnce})
 	var q QueueStatus
 	if err := providers.JSON(ctx, c.HTTP, "POST", c.base()+c.queue(), strings.NewReader(string(data)), http.Header{"Content-Type": {"application/json"}}, &q); err != nil {
 		return nil, err
@@ -232,6 +247,10 @@ func (c *Client) Download(ctx context.Context, t providers.Track, progress func(
 		case <-ctx.Done():
 			timer.Stop()
 			return nil, ctx.Err()
+		case <-first: // a deck waits for it now. A queue that knows no order answers 404 and goes on as it was.
+			timer.Stop()
+			first = nil
+			_ = providers.JSON(ctx, c.HTTP, "POST", c.base()+c.queue()+"/"+url.PathEscape(jobID)+"/first", nil, nil, new(QueueStatus))
 		case <-timer.C:
 		}
 		if err := providers.JSON(ctx, c.HTTP, "GET", c.base()+c.queue()+"/"+url.PathEscape(jobID), nil, nil, &q); err != nil {

@@ -141,6 +141,34 @@ static void test_reverb_tail_switch(void) {
     puts("the longer Reverb tail (#207) has its own switch on every build: PASS");
 }
 
+// #360: the start order of Engine Link's clock stream belongs to link-tcp, one site on every build.
+static void test_link_clock_switch(void) {
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    const struct engine_build *saved = build;
+    for (unsigned b = 0; b < sizeof engine_builds / sizeof *engine_builds; b++) {
+        const struct engine_edit *site = NULL;
+        for (unsigned i = 0; i < engine_builds[b].edit_count; i++)
+            if (engine_builds[b].edits[i].feature == HF_LINK_TCP) { assert(!site); site = &engine_builds[b].edits[i]; }
+        assert(site && site->group == EDIT_ONE && site->size == 40);
+        struct engine_edit one = *site;
+        one.offset = 0x40;
+        const struct engine_build only = {.name = "test", .edits = &one, .edit_count = 1};
+        build = &only;
+        for (int off = 0; off < 2; off++) {
+            use_conf(off ? "link-tcp" : NULL);
+            uchar *m = mmap(NULL, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            assert(m != MAP_FAILED);
+            memcpy(m + one.offset, one.expected, one.size);
+            apply_engine_edits((uintptr_t)m, page);
+            assert(!memcmp(m + one.offset, off ? one.expected : one.replacement, one.size));
+            munmap(m, page);
+        }
+    }
+    build = saved;
+    use_conf(NULL);
+    puts("the Engine Link clock stream order (#360) follows link-tcp on every build: PASS");
+}
+
 static void test_instant_double_switch(void) {
     unsigned sites = 0;
     for (unsigned b = 0; b < sizeof engine_builds / sizeof *engine_builds; b++)
@@ -252,13 +280,15 @@ static void test_config_lines(void) {
     assert(code[8] != nop);                         // disableHfsPlus = 0
     assert(code[15] == nop && code[16] == nop);     // zoom30 off in this build
     assert(code[17] == 0xe5d0212e);                 // #166 sweep-fx
+    assert(code[26] == 0xe5d0212e && code[29] == 0x15c0212d); // NH Touch FX board limit clear
     use_conf("stems bluetooth filesystems stems-eq sweep-fx");
     code = config_code(page);
     for (unsigned i = 1; i <= 8; i++) if (i != 7) assert(code[i] == nop);
     assert(code[7] == 0xe3a02000);                  // mov r2,#0 stays, nothing stores it
     for (unsigned i = 9; i <= 23; i++) assert(code[i] == nop);
     assert(code[24] == nop && code[25] == nop);    // no Bluetooth output site on this build
-    assert(code[26] == 0xe59f2004 && code[28] == 0xe59ff004); // the displaced loads and return remain
+    for (unsigned i = 26; i <= 29; i++) assert(code[i] == nop); // Touch FX remains stock when sweep-fx is off
+    assert(code[30] == 0xe59f2004 && code[32] == 0xe59ff004); // displaced loads and return remain
     use_conf(NULL);
     build = saved;
     puts("getConfig keeps Engine's values for switched-off features, the return path stays: PASS");
@@ -411,6 +441,7 @@ int main(void) {
     test_config_lines();
     test_reverb_tail_switch();
     test_instant_double_switch();
+    test_link_clock_switch();
     test_legacy_hifi_setting_ignored();
     test_phono_out_switch();
     test_runtime_hooks();

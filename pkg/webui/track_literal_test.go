@@ -21,11 +21,11 @@ func TestTrackMetadataLiteralFileName(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec(`CREATE TABLE Track (id INTEGER PRIMARY KEY, path TEXT, filename TEXT, genre TEXT, comment TEXT, label TEXT);
+	if _, err := db.Exec(`CREATE TABLE Track (id INTEGER PRIMARY KEY, path TEXT, filename TEXT, genre TEXT, comment TEXT, label TEXT, isMetadataOfPackedTrackChanged BOOLEAN DEFAULT 0);
  INSERT INTO Track VALUES
- (1,'../Music/set_100%.mp3','set_100%.mp3','','',''),
- (2,'../Music/setX100b.mp3','setX100b.mp3','','',''),
- (3,'../Music/other-set_100%.mp3','other-set_100%.mp3','','','')`); err != nil {
+ (1,'../Music/set_100%.mp3','set_100%.mp3','','','',0),
+ (2,'../Music/setX100b.mp3','setX100b.mp3','','','',0),
+ (3,'../Music/other-set_100%.mp3','other-set_100%.mp3','','','',0)`); err != nil {
 		t.Fatal(err)
 	}
 	ui := New(Config{MediaRoot: media, StateDir: t.TempDir(), UIDir: t.TempDir()}, nil)

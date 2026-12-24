@@ -2,6 +2,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools/az01-packer'))
 import legacy_names as legacy
+import packs_once
 import importlib.util
 import re
 from pathlib import Path
@@ -85,7 +86,7 @@ assert.equal(rows(),6); assert.equal(hidden(),false);
         script = """
 const assert=require('node:assert/strict');
 let pushed=0, stopped=0, scSelectPending=false, scEnterTries=8;
-const uiContainer={};
+const uiContainer={}, scStreamingLists={}, scStreamingChosen=()=>true; let scEnterSeen=false;
 const carrier={selectedProviderName:'TIDAL'};
 const Planck={librarianController:{streamingInterfaceController:carrier}};
 let row={push(){pushed++;},clicked(mouse){throw Error('native click requires mouse.x/y');}};
@@ -249,10 +250,10 @@ assert.deepStrictEqual(opened, ["spotify"]);
         for ver in ("5.4.0",):
             qrc = LAB / ver / "qrc"
             if not qrc.is_dir():
-                continue
+                self.skipTest(f"{qrc} not found")
             with tempfile.TemporaryDirectory(prefix=f"ui-bh2-{ver}-") as tmp:
                 out = Path(tmp) / "packs"
-                res = subprocess.run(
+                res = packs_once.run(
                     ["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)],
                     capture_output=True,
                     text=True,

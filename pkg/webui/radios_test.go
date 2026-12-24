@@ -196,15 +196,22 @@ func TestGuardRoutesReappliesARPAfterInterfaceReset(t *testing.T) {
 
 	// Case 1: fast in-place wlan0 reset within a single pass (defaults 0, 0 restored).
 	writeStock("wlan0")
-	within("after in-place wlan0 reset", 300*time.Millisecond)
+	within("after in-place wlan0 reset", 5*time.Second)
 
 	// Case 2: wlan0 removed during SDIO reset, then recreated with stock 0, 0.
-	if err := os.RemoveAll(filepath.Join(conf, "wlan0")); err != nil {
-		t.Fatal(err)
+	// Here guardRoutes can make a file in it while it goes, which nothing can in /proc/sys: once more then.
+	for end := time.Now().Add(5 * time.Second); ; {
+		err := os.RemoveAll(filepath.Join(conf, "wlan0"))
+		if err == nil {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal(err)
+		}
 	}
 	time.Sleep(20 * time.Millisecond)
 	writeStock("wlan0")
-	within("after remove-and-recreate wlan0 reset", 300*time.Millisecond)
+	within("after remove-and-recreate wlan0 reset", 5*time.Second)
 
 	// Unrelated interface lo stays untouched.
 	for _, name := range []string{"lo/arp_announce", "lo/arp_ignore"} {

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -159,7 +160,7 @@ func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 			_, err := player.manager.InstallArchive(bytes.NewReader(data))
 			requireCompatibilityErr(t, err)
 		}
-		if strings.HasPrefix(name, "settings-polish-") {
+		if strings.HasPrefix(name, "settings-polish-") || strings.HasPrefix(name, "practice-mode-") {
 			oldDeck := testCompatibilityDeck(t)
 			oldDeck.host = modHost{"5.3.0", "jp20"}
 			_, err := oldDeck.manager.InstallArchive(bytes.NewReader(data))
@@ -180,7 +181,8 @@ func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		// Community Mods, including the XDJ-AZ theme (#457), are never official.
-		isCommunity := strings.HasPrefix(name, "settings-polish-") ||
+		isCommunity := strings.HasPrefix(name, "maestro-dmx-studio-") ||
+			strings.HasPrefix(name, "settings-polish-") ||
 			strings.HasPrefix(name, "xdj-az-ui-theme-") ||
 			strings.HasPrefix(name, "prime4-steady-leds-") ||
 			strings.HasPrefix(name, "splash-manager-") ||

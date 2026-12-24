@@ -7,6 +7,8 @@ import importlib.util
 import io
 import json
 import os
+import platform
+import re
 import shlex
 import shutil
 import subprocess
@@ -64,6 +66,13 @@ class DataBundleTest(unittest.TestCase):
             shim = shim_bin / name
             shim.write_text('#!/bin/sh\nprintf "%s\\n" "$0 $*" >> "$HOST_COMMAND_LOG"\nexit 0\n')
             shim.chmod(0o755)
+        # The activator stops the suite processes that pgrep finds with the shell's own kill, which no shim sees:
+        # with the machine's pgrep it stopped stream-sync in every other sandbox running there. Find nothing.
+        for name in ('pgrep', 'pidof'):
+            shim = shim_bin / name
+            shim.write_text('#!/bin/sh\nexit 1\n')
+            shim.chmod(0o755)
+        self.shim_bin = shim_bin
         # boot-activate.sh fails closed without a readable 5.4.0 Engine; hand every test a fake SC LIVE 4 one.
         self.engine_540 = self.tmp / 'Engine-540'
         self.engine_540.write_bytes(fake_engine_build_id('1e672e735deaef5f96f66a89bd0c22fc7942f47a'))
@@ -88,6 +97,16 @@ class DataBundleTest(unittest.TestCase):
             self.assertEqual(self.host_commands.read_text(), '', 'test called a host command')
         finally:
             shutil.rmtree(self.tmp)
+
+    def test_generated_scripts_cannot_reach_processes_of_the_machine(self):
+        """A run of this file stopped stream-sync in other sandboxes of the build host (12-22)."""
+        for name in ('pgrep', 'pidof', 'pkill', 'killall', 'systemctl'):
+            found = subprocess.run(['sh', '-c', 'command -v ' + name], env=self.env, capture_output=True, text=True)
+            self.assertEqual(found.stdout.strip(), str(self.shim_bin / name))
+        src = self.extract(self.build())
+        for script, kills in (('boot-activate.sh', 1), ('install.sh', 0), ('uninstall.sh', 0)):
+            # The one kill stops what pgrep found. Another one here needs a look at how it finds its process.
+            self.assertEqual(len(re.findall(r'\bkill (?!-0 )["$-]', (src / script).read_text())), kills, script)
 
     def ui_tar(self, files, name='packs.tar.gz'):
         path = self.tmp / name
@@ -1625,6 +1644,7 @@ exec REAL "$@"
         self.assert_generation_a(dest, alsa)
         self.assertEqual(mark.read_text().strip(), str(dest / 'bundle/boot-activate.sh'))
 
+    @unittest.skipUnless(platform.machine() in ("aarch64", "armv7l"), "the UI hook has ARM assembly: an ARM machine builds it")
     def test_boot_undoes_an_install_cut_off_mid_bundle_swap(self):
         """#397: a power cut after moving the old bundle to .install-old and before moving the new
         bundle into place must still leave the ALSA boot loader able to roll back to generation A."""
@@ -1723,7 +1743,9 @@ exec REAL "$@"
             'ENGINEX_TIMESYNC_LIB_DIR': str(self.tmp / 'no-lib'),
         }
         eng = subprocess.run([str(engine_bin)], env=boot_env, capture_output=True, text=True)
-        self.assertEqual(eng.returncode, 0, eng.stderr)
+        # #475: it waited for the activation and made room, with the one code that neither powers the unit off (0) nor means something else.
+        self.assertEqual(eng.returncode, 75, eng.stderr)
+        self.assertIn('the official Engine makes room', eng.stderr)
 
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
@@ -1871,6 +1893,42 @@ exec REAL "$@"
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(conf.read_text(), '[TimeDateSettings]\nTZEnvVar=UTC\n')
         self.assertFalse(marker.exists())
+
+    def test_restore_tz_keeps_engine_conf_when_the_copy_is_cut_short(self):
+        # On a full /data BusyBox awk says 0 although its output was cut: the Gen-1 writer counts the lines of
+        # the copy, the Gen-2 one published whatever was there and Engine lost the rest of its settings.
+        src = self.extract(self.build())
+        root = self.tmp / 'gen2-full'
+        dest = root / 'enginex'
+        (dest / 'bundle').mkdir(parents=True)
+        shutil.copy2(src / 'boot-activate.sh', dest / 'bundle/boot-activate.sh')
+        (dest / 'state').mkdir()
+        (dest / 'state/timezone').write_text('Europe/Berlin\n')
+        conf = root / '.config/jp21.user.settings/AIR Music Technology/Engine.conf'
+        conf.parent.mkdir(parents=True)
+        text = '[General]\n' + ''.join(f'Setting{i}=value\n' for i in range(300)) + '[TimeDateSettings]\nTZEnvVar=UTC\n'
+        conf.write_text(text)
+        os.utime(conf, (1000, 1000))
+        zdir = self.tmp / 'zoneinfo-full'
+        (zdir / 'Europe').mkdir(parents=True)
+        (zdir / 'Europe/Berlin').write_bytes(b'TZif2')
+        shim = self.tmp / 'short-awk'
+        shim.mkdir()
+        real = shutil.which('awk')
+        (shim / 'awk').write_text(f'#!/bin/sh\ncase "$*" in *tz=*) "{real}" "$@" | head -c 100; exit 0 ;; esac\n'
+                                  f'exec "{real}" "$@"\n')
+        (shim / 'awk').chmod(0o755)
+        env = dict(self.env, ENGINEX_CUSTOM=str(dest), ENGINEX_CONFIG_DIR=str(root / '.config'),
+                   ENGINEX_ZONEINFO_DIR=str(zdir), ENGINEX_TZ_NEWER_MARKER=str(root / 'tz-newer'),
+                   PATH=f'{shim}:{self.env.get("PATH", os.environ["PATH"])}')
+        res = subprocess.run(['sh', str(dest / 'bundle/boot-activate.sh'), '--restore-tz'], env=env, capture_output=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(conf.read_text(), text)
+        self.assertEqual(sorted(x.name for x in conf.parent.iterdir()), ['Engine.conf'])
+        # with a whole copy the zone is restored as before
+        (shim / 'awk').unlink()
+        subprocess.run(['sh', str(dest / 'bundle/boot-activate.sh'), '--restore-tz'], env=env, check=True, capture_output=True)
+        self.assertEqual(conf.read_text(), text.replace('TZEnvVar=UTC', 'TZEnvVar=Europe/Berlin'))
 
     def test_234_boot_activate_over_an_older_releases_run(self):
         """#234: an update in place from a release before 5.3.0.5 (its updater ends its daemons by name
@@ -2600,6 +2658,67 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         self.assertEqual(gcalls.read_text().splitlines(),
                          [f'--heal-mount {media}/ENGINE_STICK --fix-mp3-grids --timeout 5s'])
 
+    def boot_run(self, name, *args, safe=None, engine=None):
+        """One run of boot-activate.sh under a stand-in systemd: what the waiting official Engine is told, and what systemctl was asked, each with the
+        answer that was there at that moment."""
+        src = self.extract(self.build(out='out-' + name))
+        root = self.tmp / name
+        dest, run_dir = root / 'enginex', root / 'run'
+        (dest / 'ui').mkdir(parents=True)
+        run_dir.mkdir()
+        answer = run_dir / 'enginex-start-answer'
+        if safe:
+            (root / safe).parent.mkdir(parents=True, exist_ok=True)
+            (root / safe).touch()
+        shims = root / 'shims'
+        shims.mkdir()
+        (shims / 'systemctl').write_text(f'#!/bin/sh\nprintf "%s|%s\\n" "$*" "$(cat "{answer}" 2>/dev/null)" >> "{root}/asked"\n')
+        (shims / 'systemctl').chmod(0o755)
+        guard = dest / 'bundle/bin/engine-ui-guard'
+        guard.parent.mkdir(parents=True)
+        guard.write_text('#!/bin/sh\n')
+        guard.chmod(0o755)
+        ba = root / 'boot-activate.sh'
+        ba.write_text((src / 'boot-activate.sh').read_text().replace('/run/', str(run_dir) + '/')
+                      .replace('/usr/Engine/Scripts/engine', str(root / 'no-engine-script')))
+        env = dict(self.env, PATH=f"{shims}:{self.env['PATH']}", ENGINEX_CUSTOM=str(dest), ENGINEX_RUN_DIR=str(run_dir), ENGINEX_PID1_COMM=str(self.pid1_systemd()),
+                   ENGINEX_GUARD_RUN_DIR=str(root / 'guard'), ENGINEX_ROOT_SSH_DIR=str(root / 'root-ssh'), ENGINEX_CONFIG_DIR=str(root / '.config'),
+                   ENGINEX_STREAMING_ACCOUNTS=str(root / 'StreamingAccounts.json'), ENGINEX_TIMESTAMP_FILE=str(root / 'no-ts'),
+                   ENGINEX_TIMESYNC_LIB_DIR=str(root / 'timesync'), ENGINEX_PRODUCT_CODE_FILE=str(root / 'no-product-code'), ENGINEX_TZ_NEWER_MARKER=str(root / 'tz'))
+        if engine:
+            env['ENGINEX_ENGINE_BIN'] = str(engine)
+        res = subprocess.run(['sh', str(ba), *args], env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        asked = (root / 'asked').read_text().splitlines() if (root / 'asked').exists() else []
+        return answer.read_text().strip() if answer.exists() else None, asked, run_dir
+
+    def test_the_waiting_official_engine_is_told_what_to_do_475(self):
+        """At every start the official Engine waits in our ALSA hook (start_wait in engine_ui_hook.c). Without a word from here it stands still until this
+        script has ended, or 10 s; a wrong "restart" would end it with nothing that starts it again."""
+        said, asked, run_dir = self.boot_run('plain')
+        self.assertEqual(said, 'restart')
+        self.assertEqual([a for a in asked if 'engine.service' in a.split('|')[0].split()], ['restart --no-block engine.service|restart'], 'said before systemd is asked')
+        self.assertTrue(all(a.endswith('|') for a in asked[:asked.index('restart --no-block engine.service|restart')]), asked)
+        # Safe mode, in /data or (with a full /data) in /run: known at once, so nothing is waited for.
+        for name, marker in (('safe', 'enginex/ui/safe-mode'), ('volatile', 'guard/safe-mode')):
+            said, asked, _ = self.boot_run(name, safe=marker)
+            self.assertEqual(said, 'stay', name)
+            self.assertTrue(asked and all(a.endswith('|stay') for a in asked), asked)
+            self.assertFalse([a for a in asked if 'engine.service' in a.split('|')[0].split()], name)
+        other = self.tmp / 'Engine-other'
+        other.write_bytes(fake_engine_build_id('00' * 20))
+        said, asked, _ = self.boot_run('other-engine', engine=other)
+        self.assertEqual(said, 'stay')
+        self.assertFalse([a for a in asked if 'engine.service' in a.split('|')[0].split()])
+        # The helper runs beside our own Engine say nothing, in safe mode neither.
+        for args in (('--restore-tz',), ('--convert-mounted',)):
+            self.assertEqual(self.boot_run('helper' + args[0], *args, safe='enginex/ui/safe-mode')[:2], (None, []))
+        # Until engine-ui-guard has ended a crash loop, systemd must not give up: the official Engine's start, three crashes, three more without the
+        # Mods, and the start in safe mode. At systemd's own 5 starts within 10 s a unit stayed dark.
+        limit = int(re.search(r'failures=\$\{ENGINEX_BOOT_CRASH_LIMIT:-(\d+)\}', (HERE.parents[1] / 'rootfs-overlay/etc/enginex/engine-ui-guard').read_text())[1])
+        unit = (run_dir / 'systemd/system/engine.service.d/99-enginex.conf').read_text().split('[Service]')[0]
+        self.assertGreaterEqual(int(re.search(r'(?m)^StartLimitBurst=(\d+)$', unit)[1]), 1 + 2 * limit + 1)
+
     def test_boot_volatile_safe_mode_blocks_mount_conversion(self):
         # /data full: only /run/enginex/guard/safe-mode exists. Use the real
         # generated ExecStartPre and check both the bridge and guardian paths.
@@ -3124,13 +3243,17 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertFalse(activated)
         self.assertIn('(unknown) is not 5.4.0; skipping', res.stderr)
-        if os.geteuid() != 0:  # root reads mode-000 files, so the unreadable case only holds for non-root
-            locked = self.tmp / 'Engine-locked'
+        # A file that is there and cannot be read. Root reads mode-000 files, so for root it is one whose
+        # read fails: offset 0 of a process's own memory.
+        locked = self.tmp / 'Engine-locked'
+        if os.geteuid() != 0:
             locked.write_bytes(self.engine_540.read_bytes())
             locked.chmod(0)
-            res, activated = self.boot_activate_gate(locked)
-            self.assertFalse(activated)
-            self.assertIn('skipping EngineX OS activation', res.stderr)
+        else:
+            locked.symlink_to('/proc/self/mem')
+        res, activated = self.boot_activate_gate(locked)
+        self.assertFalse(activated)
+        self.assertIn('skipping EngineX OS activation', res.stderr)
 
     def test_boot_activate_reads_build_id_without_od_A(self):
         """P0: BusyBox 1.36.1 od rejects -A, so every Gen-2 deck skipped activation. hexdump must be used,

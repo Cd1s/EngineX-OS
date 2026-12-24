@@ -131,7 +131,7 @@ cat > "$E/stream-sync.service.d/zz-pid1-sandbox.conf" <<'EOF'
 DefaultDependencies=no
 [Service]
 ExecStart=
-ExecStart=/usr/local/lib/enginex-test/enginex-suite stream-sync --listen 127.0.0.1:8080 --https-listen "" --access-token sandbox-pid1-451 --state-dir /data/enginex/state --downloads /data/enginex/Stream --deemixd "" --disable-guard
+ExecStart=/usr/local/lib/enginex-test/enginex-suite stream-sync --listen :8080 --https-listen "" --access-token sandbox-pid1-451 --state-dir /data/enginex/state --downloads /data/enginex/Stream --deemixd "" --disable-guard
 CPUQuota=18%
 CPUAffinity=
 EOF

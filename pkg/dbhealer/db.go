@@ -39,6 +39,8 @@ type Report struct {
 	PlaylistsPersisted       int       `json:"playlists_persisted,omitempty"`
 	Waveforms                int       `json:"waveforms_replaced"`
 	Loops                    int       `json:"loops_aligned"`
+	OwnAnalyses              int       `json:"own_analyses_given_back"` // giveBackOwnAnalysis
+	history                  bool      // the history database: its tracks are not loaded from there
 	Artwork                  int       `json:"artwork_resized"`
 	ArtworkReconciled        int       `json:"artwork_reconciled,omitempty"`
 	OrphanArtwork            int       `json:"orphan_artwork_references"`
@@ -530,6 +532,7 @@ func healWithHooksAndResizedContextPreChecked(
 				return err
 			}
 		}
+		txReport.history = isHistory
 		if err = healPerformance(ctx, tx, &txReport); err != nil {
 			return err
 		}
@@ -1694,7 +1697,7 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 					return recoverMarkerFailed(r, mount, rmErr)
 				}
 			}
-			st.end(HealDone, libraryChanges(r), "", libraryDetail, r.Playlists, r.PlaylistEntities, r.Waveforms, r.Loops, r.Artwork, r.ReanalysisPending)
+			st.end(HealDone, libraryChanges(r), "", libraryDetail, r.Playlists, r.PlaylistEntities, r.Waveforms, r.Loops, r.OwnAnalyses, r.Artwork, r.ReanalysisPending)
 			st.record(HealStepPaths, HealDone, r.PathsNormalized+r.DropboxLocalized, "ran inside the library step's transaction", pathsDetail,
 				r.PathsNormalized, passRes.nfdRemaining, r.DropboxLocalized, passRes.dropboxRemaining)
 			if hadCursor {
@@ -1866,7 +1869,7 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 			hr.DropboxLocalized = dropboxFixed
 			_ = db.Close()
 			if healErr == nil {
-				st.end(HealDone, libraryChanges(hr), "ran because the path pass failed", libraryDetail, hr.Playlists, hr.PlaylistEntities, hr.Waveforms, hr.Loops, hr.Artwork, hr.ReanalysisPending)
+				st.end(HealDone, libraryChanges(hr), "ran because the path pass failed", libraryDetail, hr.Playlists, hr.PlaylistEntities, hr.Waveforms, hr.Loops, hr.OwnAnalyses, hr.Artwork, hr.ReanalysisPending)
 			}
 			if attempt == 0 && !restored && ((healErr != nil && isStructuralCorruption(healErr)) || isStructuralCorruption(err)) {
 				reason := err.Error()
@@ -1973,7 +1976,7 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 				return recoverMarkerFailed(r, mount, rmErr)
 			}
 		}
-		st.end(HealDone, libraryChanges(r), "", libraryDetail, r.Playlists, r.PlaylistEntities, r.Waveforms, r.Loops, r.Artwork, r.ReanalysisPending)
+		st.end(HealDone, libraryChanges(r), "", libraryDetail, r.Playlists, r.PlaylistEntities, r.Waveforms, r.Loops, r.OwnAnalyses, r.Artwork, r.ReanalysisPending)
 		artCache = newArtworkDirCache()
 		extractEmbedded = resolveEmbeddedArtworkExtractor(opts)
 		if ctx.Err() == nil {
@@ -2044,7 +2047,7 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 const (
 	pathsDetail        = "normalized=%d remaining=%d dropbox=%d dropbox-remaining=%d"
 	pathsDetailUnknown = "normalized=%d remaining=unknown dropbox=%d dropbox-remaining=%d"
-	libraryDetail      = "playlists=%d entities=%d waveforms=%d loops=%d artwork-resized=%d reanalysis-pending=%d"
+	libraryDetail      = "playlists=%d entities=%d waveforms=%d loops=%d given-back=%d artwork-resized=%d reanalysis-pending=%d"
 	artworkDetail      = "reconciled=%d resized=%d orphans=%d"
 	stepBudgetEnded    = "the mount budget ended"
 	historyDetail      = "cleaned=%d compacted=%v pruned=%v playlists=%d entities=%d waveforms=%d loops=%d artwork-resized=%d artwork-reconciled=%d"
@@ -2052,7 +2055,7 @@ const (
 
 // libraryChanges is the number of rows the base heal of a library changed.
 func libraryChanges(r Report) int {
-	return r.Playlists + r.PlaylistEntities + r.Waveforms + r.Loops + r.Artwork
+	return r.Playlists + r.PlaylistEntities + r.Waveforms + r.Loops + r.OwnAnalyses + r.Artwork
 }
 
 func finishHistoryHeal(

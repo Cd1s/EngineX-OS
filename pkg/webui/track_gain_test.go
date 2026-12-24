@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/analyzer"
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
@@ -352,5 +353,49 @@ func TestTrackGainFeedPostedTime(t *testing.T) {
 	// A post that is only the tick's play state does not write the feed: the time stays that of the last real post.
 	if code, _ := tgPost(t, srv.URL, "deck=2&play=0"); code != 200 || posted(1) != got {
 		t.Fatalf("play-only post changed the feed time: %d -> %d", got, posted(1))
+	}
+}
+
+// A load must not go through every path of a big library: a reader keeps Engine's writes to that drive waiting. The time is compared with
+// what such a read takes on the same library, so a slow host does not matter.
+func TestTrackGainByPathDoesNotReadTheWholeLibrary(t *testing.T) {
+	srv, _, media := tgPathServer(t)
+	db, err := sql.Open("sqlite", filepath.Join(media, "SC LIVE 4", "Engine Library", "Database2", "m.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, q := range []string{ // the two indexes Engine's schema has, and 150,000 more tracks
+		`CREATE UNIQUE INDEX path_ ON Track(path)`, `CREATE INDEX filename_ ON Track(filename)`,
+		`INSERT INTO Track WITH RECURSIVE n(i) AS (SELECT 100 UNION ALL SELECT i+1 FROM n WHERE i < 150000) SELECT i, '../Music/A long folder name '||(i%900)||'/'||i||' - A long title of a song (Extended Club Remix).mp3', i||' - A long title of a song (Extended Club Remix).mp3' FROM n`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	best := func(f func()) time.Duration {
+		b := time.Hour
+		for i := 0; i < 3; i++ {
+			at := time.Now()
+			f()
+			b = min(b, time.Since(at))
+		}
+		return b
+	}
+	whole := best(func() {
+		var n int
+		if err := db.QueryRow(`SELECT count(*) FROM Track WHERE path LIKE '%nothing.mp3'`).Scan(&n); err != nil || n != 0 {
+			t.Fatal(n, err)
+		}
+	})
+	for _, name := range []string{"SC LIVE 4/Music/Artist/Caf\u00e9.mp3", "SC LIVE 4/Music/Other/Caf\u00e9.mp3"} {
+		took := best(func() {
+			if code, r := tgPost(t, srv.URL, "deck=1&net="+url.QueryEscape("net://7a3f/"+name)); code != 200 || !r.Known {
+				t.Fatalf("%s: %d %+v", name, code, r)
+			}
+		})
+		if took > whole/3 {
+			t.Errorf("%s: the load took %v; reading all paths once takes %v", name, took, whole)
+		}
 	}
 }

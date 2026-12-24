@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -32,7 +33,14 @@ const (
 var (
 	errLibraryAnalysisClosed    = errors.New("server is stopping")
 	errLibraryAnalysisQueueFull = errors.New("library analysis queue is full")
+	// Our own analyzer's grid is not Engine's, and Engine never analyzes a track again that has one. So with
+	// Engine selected this job must not exist.
+	errEngineSelected = errors.New("the Analysis Engine is Engine: the player analyzes each track itself when it is loaded")
 )
+
+// libraryJobNeedsBeatGridX is false only in the tests of the job's mechanics, which run it with the quick DSP
+// analyzer. Tests of the rule itself set it.
+var libraryJobNeedsBeatGridX = true
 
 type existingLibraryAnalyzer interface {
 	Root() string
@@ -66,6 +74,10 @@ type libraryAnalyzeRequest struct {
 	Playlist     string   `json:"playlist,omitempty"`
 	PlaylistID   *int64   `json:"playlist_id,omitempty"`
 	PlaylistPath []string `json:"playlist_path,omitempty"` // Exact deck breadcrumb, without the drive.
+	// TrackID is Engine's id of any row of that playlist as the player's track list shows it. With it,
+	// Engine analyzes the tracks (library_engine_analysis.go) and nothing here writes a library.
+	TrackID string `json:"track_id,omitempty"`
+	trackID int64
 }
 
 func (r libraryAnalyzeRequest) isPlaylist() bool {
@@ -127,6 +139,8 @@ type libraryAnalysisManager struct {
 	replayStarted bool
 	queue         batchQueue
 	activity      batchActivity
+	engineSock    string        // the hook's socket; "": libraryAnalyzeSockPath
+	enginePoll    time.Duration // how often a queued track is looked up; 0: a second
 }
 
 func newLibraryAnalysisManager() *libraryAnalysisManager {
@@ -300,6 +314,25 @@ func (s *Server) handleLibraryAnalyze(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Force = false
+	if req.TrackID != "" {
+		id, err := strconv.ParseInt(req.TrackID, 10, 64)
+		if err != nil || id&(1<<engineIDBits-1) == 0 || id < 0 || req.PlaylistPath == nil {
+			fail(w, http.StatusBadRequest, errors.New("track_id needs playlist_path and Engine's id of one of its tracks"))
+			return
+		}
+		if !s.analyzePlaylistOn() {
+			fail(w, http.StatusConflict, errEngineAnalyzeHidden)
+			return
+		}
+		if !s.engineAnalyzeAvailable() {
+			fail(w, http.StatusConflict, errEngineAnalyzeOff)
+			return
+		}
+		req.trackID = id
+	} else if s.jobs != nil && libraryJobNeedsBeatGridX && !s.jobs.beatGridXSelected() {
+		fail(w, http.StatusConflict, errEngineSelected)
+		return
+	}
 	if req.Path == "" {
 		fail(w, http.StatusBadRequest, errors.New("path is required"))
 		return
@@ -309,7 +342,9 @@ func (s *Server) handleLibraryAnalyze(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.observeBatchDecks(r)
-	s.startBatchReplay()
+	if req.trackID == 0 {
+		s.startBatchReplay()
+	}
 	j, st, startErr := s.libraryAnalysis.start(filepath.Clean(req.Path))
 	if startErr != nil {
 		code := http.StatusTooManyRequests
@@ -331,6 +366,10 @@ func (s *Server) handleLibraryAnalyze(w http.ResponseWriter, r *http.Request) {
 			defer func() { <-s.libraryAnalysis.sem }()
 		case <-jobCtx.Done():
 			s.libraryAnalysis.update(j, func(st *libraryAnalyzeStatus) { st.State, st.Error = "canceled", "server is stopping" })
+			return
+		}
+		if req.trackID != 0 {
+			s.runEngineAnalysis(j, req)
 			return
 		}
 		run := func(t *resourceguard.Throttle) error {

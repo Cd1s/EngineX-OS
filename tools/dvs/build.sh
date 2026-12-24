@@ -13,7 +13,10 @@ mkdir -p "$(dirname "$out")"
 
 xwax_srcs="../../third_party/xwax/filters.c ../../third_party/xwax/fmatrix.c ../../third_party/xwax/lut.c ../../third_party/xwax/lut_mk2.c ../../third_party/xwax/pitch_kalman.c ../../third_party/xwax/ringbuffer.c ../../third_party/xwax/timecoder.c ../../third_party/xwax/timecoder_mk2.c"
 
-"${cross}gcc" -std=c11 -O2 -Wall -Wextra -Werror \
+# NDEBUG: xwax checks its lookup tables while building them (one uncached search per entry). For Traktor MK2 that is 6.6 s
+# instead of 0.3 s on the build host and over half a minute on a busy deck, longer than the hook waits for the daemon: the
+# table was thrown away and started again (#333). The test programs keep the checks.
+"${cross}gcc" -std=c11 -O2 -DNDEBUG -Wall -Wextra -Werror \
     -I../../third_party/xwax -I. -I../ui-mod \
     -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-z,now -Wl,-z,defs -Wl,-z,max-page-size=4096 \
     -o "$out" dvsd.c dvs_decoder.c $xwax_srcs -lm

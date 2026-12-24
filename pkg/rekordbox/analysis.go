@@ -130,6 +130,9 @@ func (a *Analysis) section(tag string, s []byte, h int) error {
 			return bad()
 		}
 		listType := be.Uint32(s[12:])
+		if listType > 1 {
+			break // neither memory nor hot cues: RewriteANLZCues keeps the list
+		}
 		n := int(be.Uint16(s[countAt:]))
 		if n > (len(s)-off)/12 {
 			return bad()
@@ -145,6 +148,9 @@ func (a *Analysis) section(tag string, s []byte, h int) error {
 			}
 			p = p[:size]
 			off += size
+			if magic := string(p[:4]); magic != "PCPT" && magic != "PCP2" {
+				continue // not a cue: RewriteANLZCues keeps it
+			}
 			c := Cue{}
 			var cueType byte
 			if tag == "PCOB" {
@@ -162,7 +168,9 @@ func (a *Analysis) section(tag string, s []byte, h int) error {
 					return bad()
 				}
 				c.Extended = true
-				cueType = p[16]
+				if cueType = p[16]; cueType != 1 && cueType != 2 {
+					continue
+				}
 				c.HotCue = be.Uint32(p[12:])
 				c.Loop = cueType == 2
 				c.TimeMS = be.Uint32(p[20:])

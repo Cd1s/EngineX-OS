@@ -3,6 +3,8 @@
 package webui
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -141,6 +143,7 @@ type Config struct {
 }
 type Server struct {
 	cfg          Config
+	beatFx       beatFxState // #509: the board's Beat FX list the deck's UI pack reports
 	jobs         *Jobs
 	cueWatch     atomic.Pointer[bridge.CueWatcher] // #321: set by WatchCues
 	stemsSrc     stemsSourceCache                  // per-track stem source labels for the deck
@@ -148,6 +151,8 @@ type Server struct {
 	rbPriority   *bridge.PriorityQueue
 	rbDeckLoaded [5]string // per deck: last prioritized file path
 	rbDeckCue    [5]bool   // per deck: last CUE preview state
+
+	previewNewest atomic.Uint64 // counts preview reads: only the newest one goes on
 
 	analyzerMu            sync.Mutex
 	analyzer              *analyzerService
@@ -181,6 +186,8 @@ type Server struct {
 	rbLinkJournalCap     int                            // test override; 0 uses rbLinkMaxDedupPerStick
 	rbLinkLANQueued      atomic.Int32                   // bounded queued+active LAN /peer/rekordbox/* admission
 	rbLinkLANSem         chan struct{}                  // bounded concurrent active LAN /peer/rekordbox/* slots
+	rbLinkFileQueued     atomic.Int32                   // as rbLinkLANQueued, for RekordboxPeerFileRoute
+	rbLinkFileSem        chan struct{}                  // as rbLinkLANSem, for RekordboxPeerFileRoute
 	rbLinkPeerHTTPCount  atomic.Int64                   // outbound LAN HTTP probes/fetches made by Link relay
 	rbLinkFilledCount    atomic.Int64                   // new remote filled.jsonl entries recorded on stick owner
 
@@ -241,6 +248,10 @@ type Server struct {
 	prolinkRetryWG  sync.WaitGroup
 	closed          chan struct{}
 	closeOnce       sync.Once
+	dropStop        chan struct{} // closed when a server with an upload starts to shut down
+	dropStopOnce    sync.Once
+	dropServers     sync.Map // *http.Server -> true once its shutdown hook is registered
+	dropSwept       sync.Map // drive -> when sweepDropParts looked through it
 	lanProbeWG      sync.WaitGroup
 	spotifyMDNSMu   sync.Mutex
 	spotifyMDNSStop chan struct{}
@@ -275,6 +286,7 @@ type Server struct {
 	cloudOwnerClosing   map[string]bool // protected by mu; disk credential is being deleted
 	spotifyOwnerClosing bool
 	ownerDeleted        map[string]bool
+	signOuts            atomic.Uint64 // counted before a login goes; see loadFor
 	logins              map[string]*loginFlow
 
 	soundCloudAuth *providers.SoundCloudAuth
@@ -343,8 +355,9 @@ type Server struct {
 	libraryAnalysis      *libraryAnalysisManager
 	liveStems            *liveStemsService
 	trackGainQMu         sync.Mutex
-	trackGainQ           *trackGainQueue // Track Gain on Load: the loudness-only measurements (track_gain_queue.go)
-	instantStemsOn       atomic.Bool     // the saved Instant Stems switch, for the settings view (no lock)
+	trackGainQ           *trackGainQueue    // Track Gain on Load: the loudness-only measurements (track_gain_queue.go)
+	loudDrive            loudnessDriveState // Track Gain readings on the library drive (track_gain_drive.go, #504)
+	instantStemsOn       atomic.Bool        // the saved Instant Stems switch, for the settings view (no lock)
 }
 
 func New(cfg Config, jobs *Jobs) *Server {
@@ -369,6 +382,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 		authFails:            map[string]*authStrike{},
 		prolinkWake:          make(chan struct{}, 1),
 		closed:               make(chan struct{}),
+		dropStop:             make(chan struct{}),
 		onProlinkChange:      cfg.OnProlinkChange,
 		onHookFeaturesChange: cfg.OnHookFeaturesChange,
 		onModsChange:         cfg.OnModsChange,
@@ -500,6 +514,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("GET /api/jobs/{id}/waveform", s.waveform)
 	s.mux.HandleFunc("POST /v1/enginex/library/analyze", s.handleLibraryAnalyze)
 	s.mux.HandleFunc("GET /v1/enginex/library/analyze/{id}", s.handleLibraryAnalyzeStatus)
+	s.mux.HandleFunc("GET /v1/enginex/library/analyze", s.handleLibraryAnalyzeCount)
 	s.mux.HandleFunc("POST /v1/enginex/analyzer/deck-state", s.serveAnalyzerDeckState)
 	s.mux.HandleFunc("POST /api/library/analyze", s.handleLibraryAnalyze)
 	s.mux.HandleFunc("GET /api/library/analyze/{id}", s.handleLibraryAnalyzeStatus)
@@ -528,6 +543,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("GET /peer/decks/{n}/audio", s.peerAudioGet)
 	s.mux.HandleFunc("GET /peer/decks/{n}/perf", s.peerPerfGet)
 	s.mux.HandleFunc("GET /peer/decks/{n}/display", s.peerDisplayGet)
+	s.mux.HandleFunc("GET /peer/decks/{n}/wave", s.peerWaveGet)
 	s.mux.HandleFunc("GET /peer/tracklist", s.peerTracklistHandler)
 	s.mux.HandleFunc("POST /peer/tracklist", s.peerTracklistHandler)
 	s.mux.HandleFunc("GET /api/tracklist", s.handleTracklist)
@@ -561,8 +577,10 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("GET /peer/net/display", s.peerNetDisplayGet)
 	s.mux.HandleFunc("POST /peer/analyzer/track", s.servePeerAnalyzerTrack)
 	s.mux.HandleFunc("GET /api/stems/files", s.stemsFilesGet)
+	s.mux.HandleFunc("GET /api/stems/missing", s.stemsMissingGet)
 	s.mux.HandleFunc("GET /api/stems/requests", s.stemsRequestsGet)
 	s.mux.HandleFunc("POST /api/stems/requests", s.stemsRequestsPost)
+	s.mux.HandleFunc("POST /api/stems/leftovers", s.stemsLeftoversPost)
 	s.mux.HandleFunc("GET /v1/enginex/bluetooth", s.handleBluetooth)
 	s.mux.HandleFunc("POST /v1/enginex/bluetooth", s.handleBluetooth)
 	s.mux.HandleFunc("DELETE /api/nas", s.handleNASConfig)
@@ -598,6 +616,9 @@ func New(cfg Config, jobs *Jobs) *Server {
 	if !PerfModeBlocksOptionalServices(initUI.PerformanceMode) {
 		go s.modsResume() // enabled mods' daemons do not survive a reboot on their own
 	}
+	if isDeckStateDir(cfg.StateDir) { // on the deck, not in tests
+		s.startLoudnessDrive()
+	}
 	s.syncDVSProcess(initUI)
 	s.mux.HandleFunc("GET /api/mounts", s.handleMounts)
 	s.mux.HandleFunc("POST /api/mounts", s.handleMounts)
@@ -611,15 +632,24 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("POST /v1/enginex/sampler/loop-to-pad", s.handleSamplerLoopToPad)
 	s.mux.HandleFunc("POST /api/rekordbox/writeback", s.handleRekordboxWriteback)
 	s.mux.HandleFunc("POST /v1/enginex/rekordbox/writeback", s.handleRekordboxWriteback)
+	s.mux.HandleFunc("GET /api/traktor", s.handleTraktorSettings)
+	s.mux.HandleFunc("POST /api/traktor", s.handleTraktorSettings)
+	s.mux.HandleFunc("GET /v1/enginex/traktor", s.handleTraktorSettings)
+	s.mux.HandleFunc("POST /v1/enginex/traktor", s.handleTraktorSettings)
+	s.mux.HandleFunc("POST /api/traktor/import", s.handleTraktorImport)
+	s.mux.HandleFunc("POST /v1/enginex/traktor/import", s.handleTraktorImport)
 	s.mux.HandleFunc("POST /v1/enginex/media/prompt", s.handleMediaPrompt)
 	s.mux.HandleFunc("GET /v1/enginex/media/prompt/wait", s.handleMediaPromptWait)
 	s.mux.HandleFunc("POST /v1/enginex/media/prompt/reply", s.handleMediaPromptReply)
+	s.mux.HandleFunc("GET /v1/enginex/media/read-only", s.handleMediaReadOnly)
 	s.mux.HandleFunc("GET /v1/enginex/beatgrid/audit", s.handleBeatgridAudit)
 	s.mux.HandleFunc("POST /v1/enginex/beatgrid/repair", s.handleBeatgridRepair)
 	s.mux.HandleFunc("POST "+RekordboxOnDemandRoute, s.handleRekordboxOnDemand)
 	s.mux.HandleFunc("POST "+RekordboxOnDemandFilledRoute, s.handleRekordboxOnDemandFilled)
 	s.mux.HandleFunc("GET "+RekordboxPeerOnDemandRoute, s.handlePeerRekordboxOnDemand)
 	s.mux.HandleFunc("POST "+RekordboxPeerOnDemandRoute, s.handlePeerRekordboxOnDemand)
+	s.mux.HandleFunc("GET "+RekordboxPeerFileRoute, s.handlePeerRekordboxFile)
+	s.mux.HandleFunc("POST "+RekordboxPeerFileRoute, s.handlePeerRekordboxFile)
 	s.mux.HandleFunc("POST "+RekordboxPeerFilledRoute, s.handlePeerRekordboxFilled)
 	s.soundCloudAuth = &providers.SoundCloudAuth{TokenURL: cfg.SoundCloudTokenURL, Path: filepath.Join(cfg.StateDir, "soundcloud-token.json"), HTTP: cfg.HTTP}
 	if cfg.BPM != nil {
@@ -679,6 +709,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 		jobs.beatport = s.ownerBeatport
 		jobs.spotify = s.ownerSpotify
 		jobs.applemusic = func() *providers.AppleMusic { return s.appleMusic }
+		jobs.tidal = s.tidal
 		jobs.selfHosted = s.ownerSelfHosted
 		jobs.server = s.serverLookup
 		jobs.peerServer = s.downloadPeerServerTrack
@@ -1019,6 +1050,7 @@ func (s *Server) Close() {
 	if tgq != nil {
 		tgq.close()
 	}
+	s.stopLoudnessDrive()
 	s.offline.wait()
 }
 
@@ -1416,7 +1448,38 @@ func inputBounded(w http.ResponseWriter, r *http.Request, v any, limit int64) bo
 	return true
 }
 
-const consoleLoginPage = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Stream Sync</title><style>body{background:#111;color:#eee;font:16px/1.5 system-ui,sans-serif;margin:0;padding:24px}main{max-width:460px;margin:12vh auto}h1{font-size:28px}label{display:block;font-weight:600}input,button{box-sizing:border-box;width:100%;padding:14px;margin-top:10px;border-radius:6px;font:inherit}input{background:#222;color:#fff;border:1px solid #555}button{background:#287e60;color:white;border:0;font-weight:600;cursor:pointer}p{color:#bbb}#loginError{color:#ff8f80}</style><main><h1>Stream Sync</h1><form id="login" method="post" action="/login"><label for="token" id="label">Console Access Code</label><input id="token" name="token" type="text" placeholder="XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" required><button id="submit">Sign in</button></form><p id="loginError" role="alert" hidden></p><p id="bootFallback" hidden></p><p id="hint">The Console Access Code is shown on the deck screen under Settings → About.</p></main><script>const l=(navigator.language||'en').toLowerCase();const t=l.startsWith('zh')?(l.includes('hant')||/-(tw|hk|mo)/.test(l)?['控制台存取碼','登入','控制台存取碼顯示在碟機螢幕的「設定 → 關於」中。']:['控制台访问码','登录','控制台访问码显示在碟机屏幕的「设置 → 关于」中。']):l.startsWith('es')?['Código de acceso a la consola','Iniciar sesión','El código de acceso a la consola se muestra en la pantalla del deck en Ajustes → Acerca de.']:null;if(t){document.documentElement.lang=l;document.getElementById('label').textContent=t[0];document.getElementById('submit').textContent=t[1];document.getElementById('hint').textContent=t[2]}` + consoleLoginScript + bootLoginNoticeScript + `</script></html>`
+// consoleLoginPage is the console's first sight: the logo under its five stripes, and the code. fontFace stands where
+// index puts the console's own @font-face line.
+const consoleLoginPage = `<!doctype html><html lang="en" data-light="night"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b1519"><title>EngineX OS</title><link rel="icon" href="/icons/enginex">
+<script id="early">try{var m=localStorage.getItem('enginex-console-light');if(m)document.documentElement.setAttribute('data-light',m)}catch(e){}</script>
+<style>
+/*fontFace*/
+:root{color-scheme:dark;--g:#0b1519;--tx:#fbf0cd;--dim:#b9c6bd;--f:#071013;--e:#6f8d92;--c0:#e2a42e;--c1:#efd58a;--c2:#ee8727;--c3:#e25c2c;--c4:#36a89d}
+[data-light=day]{color-scheme:light;--g:#f6e9c3;--tx:#0f1a1e;--dim:#4c5b58;--f:#fff;--e:#7d8570;--c0:#e09c1f;--c1:#f7cd58;--c2:#ee8224;--c3:#e0582b;--c4:#2f9f95}
+@media(prefers-color-scheme:light){[data-light=auto]{color-scheme:light;--g:#f6e9c3;--tx:#0f1a1e;--dim:#4c5b58;--f:#fff;--e:#7d8570;--c0:#e09c1f;--c1:#f7cd58;--c2:#ee8224;--c3:#e0582b;--c4:#2f9f95}}
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:var(--g);color:var(--tx);font:16px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text",Roboto,"Segoe UI","PingFang SC","PingFang TC","Noto Sans CJK SC","Microsoft YaHei",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+main{max-width:440px;margin:auto;padding:0 0 32px;overflow:hidden}h1,label,button,#token{font-family:Unbounded,system-ui,sans-serif}
+.arch{position:relative;width:390px;max-width:100%;max-width:min(100%,50vh);margin:0 auto 18px}.arch svg{display:block;width:100%;height:auto;overflow:visible;fill:none;stroke-width:20.6}
+.arch img{position:absolute;left:31.3%;top:42%;width:37.4%;height:auto;border-radius:23%}h1{position:absolute;left:0;right:0;top:80.5%;margin:0;text-align:center;font-size:19px;font-size:min(19px,3.4vh);font-weight:720;letter-spacing:-.03em}
+form,main>p{margin:0 20px 14px}label{display:block;font-size:21px;font-weight:720;line-height:1.2;letter-spacing:-.035em;margin:0 0 10px}
+#token{display:block;width:100%;height:62px;padding:0 16px;border:2px solid var(--e);border-radius:14px;background:var(--f);color:var(--tx);font-size:23px;font-weight:720;letter-spacing:.02em}#token::placeholder{color:var(--dim);opacity:.75}#token:focus{outline:0;border-color:var(--c0);box-shadow:0 0 0 2px var(--c0)}
+button{width:100%;min-height:54px;margin:12px 0 0;border:0;border-radius:16px 16px 34px 16px;background:var(--c0);color:#0f1a1e;font-size:16px;font-weight:720;letter-spacing:-.02em;cursor:pointer}button:focus-visible{outline:3px solid var(--tx);outline-offset:3px}button:disabled{opacity:.5}
+#loginError,#bootFallback{background:var(--c2);color:#0f1a1e;font-weight:600;border-radius:16px 16px 38px 16px;padding:14px 18px}#loginError{margin:12px 0 0}#hint{color:var(--dim);font-size:15px}
+</style>
+<main><div class="arch"><svg viewBox="0 0 390 432" aria-hidden="true"><path style="stroke:var(--c0)" d="M-13 432V230a208 208 0 0 1 416 0v202"/><path style="stroke:var(--c1)" d="M11.6 432V230a183.4 183.4 0 0 1 366.8 0v202"/><path style="stroke:var(--c2)" d="M36.2 432V230a158.8 158.8 0 0 1 317.6 0v202"/><path style="stroke:var(--c3)" d="M60.8 432V230a134.2 134.2 0 0 1 268.4 0v202"/><path style="stroke:var(--c4)" d="M85.4 432V230a109.6 109.6 0 0 1 219.2 0v202"/></svg><img src="/icons/enginex" width="146" height="146" alt=""><h1>EngineX OS</h1></div>
+<p id="bootFallback" role="status" hidden></p><form id="login" method="post" action="/login"><label for="token" id="label">Console Access Code</label><input id="token" name="token" type="text" placeholder="XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" required><p id="loginError" role="alert" hidden></p><button id="submit">Sign in</button></form><p id="hint">The Console Access Code is shown on the deck screen under Settings → About.</p></main><script>const l=(navigator.language||'en').toLowerCase();const t=l.startsWith('zh')?(l.includes('hant')||/-(tw|hk|mo)/.test(l)?['控制台存取碼','登入','控制台存取碼顯示在碟機螢幕的「設定 → 關於」中。']:['控制台访问码','登录','控制台访问码显示在碟机屏幕的「设置 → 关于」中。']):l.startsWith('es')?['Código de acceso a la consola','Iniciar sesión','El código de acceso a la consola se muestra en la pantalla del deck en Ajustes → Acerca de.']:null;if(t){document.documentElement.lang=l;document.getElementById('label').textContent=t[0];document.getElementById('submit').textContent=t[1];document.getElementById('hint').textContent=t[2]}` + consoleLoginScript + bootLoginNoticeScript + `</script></html>`
+
+// consoleFont is the @font-face line of the console page, so that the sign-in page shows the same letters without a
+// second copy of them.
+var consoleFont = func() string {
+	b, _ := assets.ReadFile("index.html")
+	_, rest, found := strings.Cut(string(b), "@font-face{")
+	line, _, _ := strings.Cut(rest, "\n")
+	if !found {
+		return ""
+	}
+	return "@font-face{" + line
+}()
 
 func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
@@ -1425,12 +1488,29 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if ok, _ := s.authorized(w, r); !ok {
-		io.WriteString(w, consoleLoginPage)
+		io.WriteString(w, strings.Replace(consoleLoginPage, "/*fontFace*/", consoleFont, 1))
+		return
+	}
+	w.Header().Set("Vary", "Accept-Encoding")
+	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Write(consolePacked())
 		return
 	}
 	b, _ := assets.ReadFile("index.html")
 	w.Write(b)
 }
+
+// consolePacked is the console page packed, made when the first phone asks: a quarter of the bytes over a booth's Wi-Fi or the relay.
+var consolePacked = sync.OnceValue(func() []byte {
+	b, _ := assets.ReadFile("index.html")
+	var out bytes.Buffer
+	z := gzip.NewWriter(&out)
+	z.Write(b)
+	z.Close()
+	return out.Bytes()
+})
+
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	if err := r.ParseForm(); err != nil {
@@ -2165,6 +2245,13 @@ func (s *Server) playlists(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		fail(w, 502, err)
 		return
+	}
+	lang := sync.OnceValue(s.tidal.uiLang)
+	if own := r.URL.Query().Get("lang"); slices.Contains(uiLanguages, own) { // the page's
+		lang = func() string { return own }
+	}
+	for i := range p {
+		p[i].Title = listName(lang, v.Provider, p[i])
 	}
 	respond(w, p)
 }

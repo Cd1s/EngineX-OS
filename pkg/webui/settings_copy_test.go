@@ -112,6 +112,21 @@ func TestSettingsCopyStemsTargetModes(t *testing.T) {
 	}
 }
 
+// The output resampler (#464). 48 kHz Direct is not sent to anybody, and the deck's own undo still brings it back.
+func TestSettingsCopySrcMode(t *testing.T) {
+	for _, mode := range []string{"sinc", "cubic", "direct"} {
+		v := uiSettings{SrcMode: mode}
+		if sent, own := string(copyUIForOthers(v)["srcMode"]), string(copyUIExport(v)["srcMode"]); own != `"`+mode+`"` || (sent != own) != (mode == "direct") {
+			t.Errorf("%s: sent %s, kept for undo %s", mode, sent, own)
+		}
+	}
+	before := map[string]json.RawMessage{"srcMode": copyUIExport(uiSettings{SrcMode: "direct"})["srcMode"]}
+	got, _, err := copyUIMerge(uiSettings{SrcMode: "cubic"}, before, "SC5000")
+	if err != nil || got.SrcMode != "direct" {
+		t.Errorf("undo: %q %v", got.SrcMode, err)
+	}
+}
+
 func TestSettingsCopySnapshotRestoresBytesModeAndAbsence(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.conf")
 	original := []byte("# preserve comments and ordering\r\nfour_deck_role=24\r\nwaveform=denon\nunknown_local_key=keep\n\n")

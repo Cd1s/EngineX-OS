@@ -400,6 +400,16 @@ func (s *Server) installedRelease() string {
 	return releasesig.InstalledRelease(s.installedVersion(), tags)
 }
 
+var reReleaseSuffix = regexp.MustCompile(`^r[1-9]\d?$`)
+
+// installedReRelease is the "r3" of an installed v5.4.0.5-r3, "" for the version's first release.
+func (s *Server) installedReRelease(version string) string {
+	if tail, ok := strings.CutPrefix(strings.TrimPrefix(s.installedRelease(), "v"), version+"-"); ok && reReleaseSuffix.MatchString(tail) {
+		return tail
+	}
+	return ""
+}
+
 func (s *Server) checkRelease(ctx context.Context, repo string) updateStatus {
 	current := s.installedVersion()
 	v := updateStatus{Repo: repo, Current: current, checked: time.Now()}
@@ -545,8 +555,28 @@ var noTrackSkipKeyBoards = map[string]bool{
 	"MIXSTREAMPRO": true, "MIXSTREAMPROPLUS": true, "MIXSTREAMPROGO": true,
 }
 
+// sharedFXBoards have two effect units for all channels (Engine's sendEffectSlots) and no effect of a channel's own.
+var sharedFXBoards = map[string]bool{"PRIME4": true, "PRIME4PLUS": true, "PRIME4G2": true}
+
 // az04Boards run the 64-bit AZ04 Engine (Stems stays stock).
 var az04Boards = map[string]bool{"PRIME4G2": true, "SYSTEMONE": true}
+
+// dvsBoards have an input for a turntable that the software hears by itself (tools/ui-mod/dvs_rt.h has the same list).
+// PRIME GO, PRIME GO+ and PRIME 2 mix AUX in after Engine and capture only the finished mix; SC LIVE 2 and the Mixstreams
+// have no such input; the players have none at all.
+var dvsBoards = map[string]bool{"PRIME4": true, "PRIME4PLUS": true, "PRIME4G2": true, "SCLIVE4": true, "SYSTEMONE": true}
+
+// dvsDecks is how many decks, from Deck 1 on, a turntable can play on a board: SC LIVE 4 and SYSTEM ONE have one input for it (AUX),
+// and that is Deck 1's (dvs_rt_capture_pair_for_board).
+func dvsDecks(board string) int {
+	switch {
+	case !dvsBoards[board]:
+		return 0
+	case board == "SCLIVE4" || board == "SYSTEMONE":
+		return 1
+	}
+	return 4
+}
 
 // motorizedBoards use motorized platters (HighSpeedMotorAssignment / timecode) rather
 // than capacitive jog wheels with HighSpeedJogWheelAssignment.invert (#213).

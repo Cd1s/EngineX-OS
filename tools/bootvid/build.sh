@@ -22,27 +22,29 @@ cc="${cross}gcc"
 strip_bin="${cross}strip"
 readelf_bin="${cross}readelf"
 machine=$("$cc" -dumpmachine)
+own=
 case "$machine" in
     arm*gnueabihf*|arm*linux*)
         ff_arch=arm
         ff_cpu=cortex-a17
-        ff_extra_cflags="-Os -ffunction-sections -fdata-sections -mfpu=neon -mfloat-abi=hard"
+        ff_extra_cflags="-O2 -ffunction-sections -fdata-sections -mfpu=neon -mfloat-abi=hard"
+        own="-mcpu=cortex-a17 -mfpu=neon -mfloat-abi=hard"
         ;;
     aarch64*)
         ff_arch=aarch64
         ff_cpu=generic
-        ff_extra_cflags="-Os -ffunction-sections -fdata-sections"
+        ff_extra_cflags="-O2 -ffunction-sections -fdata-sections"
         ;;
     *)
         ff_arch=$(uname -m)
         ff_cpu=generic
-        ff_extra_cflags="-Os -ffunction-sections -fdata-sections"
+        ff_extra_cflags="-O2 -ffunction-sections -fdata-sections"
         ;;
 esac
 
 hdr_cache=${FFMPEG_HEADERS_CACHE:-$HOME/.cache/enginex-ffmpeg-headers}
 lib_cache=${FFMPEG_BOOTVID_CACHE:-$HOME/.cache/enginex-bootvid-ffmpeg}
-prefix="$lib_cache/ffmpeg-$VER-h264-$ff_arch"
+prefix="$lib_cache/ffmpeg-$VER-h264-speed-$ff_arch"
 
 if [ ! -f "$prefix/lib/libavcodec.a" ] || [ ! -f "$prefix/lib/libavformat.a" ] || [ ! -f "$prefix/lib/libavutil.a" ]; then
     mkdir -p "$hdr_cache" "$lib_cache"
@@ -73,7 +75,8 @@ if [ ! -f "$prefix/lib/libavcodec.a" ] || [ ! -f "$prefix/lib/libavformat.a" ] |
     (
         cd "$bld"
         # Single video codec (H.264), single container family (MP4/MOV + raw Annex-B H.264),
-        # file protocol only, zero audio/network/filters/encoders/swscale/zlib.
+        # file protocol only, zero audio/network/filters/encoders/swscale/zlib. Built for speed (600 KB more than for size): the start film
+        # is decoded while Engine loads beside it.
         # shellcheck disable=SC2086
         "$src/configure" \
             --prefix="$stage" \
@@ -102,7 +105,6 @@ if [ ! -f "$prefix/lib/libavcodec.a" ] || [ ! -f "$prefix/lib/libavformat.a" ] |
             --disable-vdpau \
             --disable-v4l2-m2m \
             --disable-debug \
-            --enable-small \
             --enable-neon \
             --enable-pthreads \
             --enable-protocol=file \
@@ -122,7 +124,8 @@ if [ ! -f "$prefix/lib/libavcodec.a" ] || [ ! -f "$prefix/lib/libavformat.a" ] |
 fi
 
 mkdir -p "$(dirname "$out")"
-"$cc" -Os -Wall -Wextra -Werror -std=gnu11 \
+# shellcheck disable=SC2086
+"$cc" $own -O2 -Wall -Wextra -Werror -std=gnu11 \
     -ffunction-sections -fdata-sections \
     -isystem "$prefix/include" \
     -static -Wl,--gc-sections -Wl,-z,max-page-size=4096 \

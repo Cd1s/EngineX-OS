@@ -1083,6 +1083,9 @@ func firstLoadRow(ctx context.Context, db *sql.DB, lib, asked, file string) (int
 			break
 		}
 		if err := rows.Scan(&analyzed, &rekordbox, &locked, &thirdParty, &stored); err != nil {
+			if ctx.Err() != nil { // the deadline closed the rows under this read
+				return http.StatusRequestTimeout, "analysis deadline exceeded"
+			}
 			return http.StatusInternalServerError, "library unreadable"
 		}
 	}

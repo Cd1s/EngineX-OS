@@ -198,7 +198,8 @@ class FilesystemTests(unittest.TestCase):
         self.disk = self.root/'test.ext2'
         with self.disk.open('wb') as f:
             f.truncate(16*1024**2)
-        subprocess.run(['mke2fs', '-q', '-t', 'ext2', '-F', str(self.disk)], check=True,
+        # 1 KiB blocks, as in the real rootfs: what mke2fs takes by itself for a small image depends on its version.
+        subprocess.run(['mke2fs', '-q', '-t', 'ext2', '-b', '1024', '-F', str(self.disk)], check=True,
                        capture_output=True)
         self.fs = az.ExtFS(self.disk)
         self.fs.write('/etc/shadow', b'root:!:1:0:99999:7:::\n')
@@ -593,6 +594,70 @@ class FilesystemTests(unittest.TestCase):
             b'/usr/share/enginex', str(seed).encode()).replace(b'/etc/enginex/version.txt', str(version).encode())
         return seed, data, script
 
+    def _ui_archive(self, seed, body):
+        import io, lzma, tarfile
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode='w') as t:
+            info = tarfile.TarInfo('packs/en/Main.qml')
+            info.size = len(body)
+            t.addfile(info, io.BytesIO(body))
+        (seed/'ui-packs.tar.xz').write_bytes(lzma.compress(buf.getvalue(), check=lzma.CHECK_CRC32))
+
+    def test_prepare_syncs_the_unpacked_ui_before_it_records_it_as_installed(self):
+        # ext4 commits a replaced marker at once but a new file's data only on writeback: a deck switched off in the
+        # first half minute after an update came back with empty pack files and a .pack-id that said "installed".
+        seed, data, script = self._prepare_lab('durable')
+        e = data/'enginex'
+        self._ui_archive(seed, b'first\n')
+        subprocess.run(['sh', '-s'], input=script, check=True, capture_output=True)
+        first_id = (e/'ui/.pack-id').read_text()
+        self._ui_archive(seed, b'second\n')
+        shim, log = self.root/'sync-shim', self.root/'sync.log'
+        shim.mkdir()
+        (shim/'sync').write_text(
+            '#!/bin/sh\n'
+            f'new=$(grep -lx second "{e}"/ui/.install.*/packs/en/Main.qml "{e}"/ui/packs/en/Main.qml 2>/dev/null | head -n 1)\n'
+            f'echo "unpacked=${{new:+yes}} id=$(cat "{e}/ui/.pack-id")" >> "{log}"\n')
+        (shim/'sync').chmod(0o755)
+        p = subprocess.run(['sh', '-s'], input=script, capture_output=True,
+                           env=dict(os.environ, PATH=f'{shim}:{os.environ["PATH"]}'))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual((e/'ui/packs/en/Main.qml').read_bytes(), b'second\n')
+        self.assertNotEqual((e/'ui/.pack-id').read_text(), first_id)
+        calls = log.read_text().splitlines() if log.exists() else []
+        self.assertIn(f'unpacked=yes id={first_id.strip()}', calls,
+                      'no sync between unpacking the UI packs and recording them as installed')
+
+    def test_prepare_makes_a_new_host_key_in_place_of_an_empty_one(self):
+        # The same power cut leaves the key that was generated a moment before with no data. host_key saw a file
+        # and kept it, so prepare failed on every start from then on and never installed another UI pack.
+        seed, data, script = self._prepare_lab('emptykey')
+        e = data/'enginex'
+        e.mkdir(parents=True)
+        (e/'ssh_host_ed25519_key').write_bytes(b'')
+        (e/'ssh_host_ed25519_key.pub').write_bytes(b'')
+        (e/'ssh_host_ed25519_key').chmod(0o600)
+        self._ui_archive(seed, b'new\n')
+        p = subprocess.run(['sh', '-s'], input=script, capture_output=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(subprocess.run(['ssh-keygen', '-y', '-P', '', '-f', str(e/'ssh_host_ed25519_key')],
+                                        capture_output=True).returncode, 0)
+        self.assertEqual((e/'ui/packs/en/Main.qml').read_bytes(), b'new\n')
+
+    def test_prepare_installs_the_ui_packs_beside_a_broken_host_key(self):
+        # A damaged key still fails the unit (and keeps SSH off), but must not leave the old release's UI packs
+        # on the new firmware.
+        seed, data, script = self._prepare_lab('badkey')
+        e = data/'enginex'
+        e.mkdir(parents=True)
+        (e/'ssh_host_ed25519_key').write_text('not a key\n')
+        (e/'ssh_host_ed25519_key').chmod(0o600)
+        self._ui_archive(seed, b'new\n')
+        p = subprocess.run(['sh', '-s'], input=script, capture_output=True)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertEqual((e/'ssh_host_ed25519_key').read_text(), 'not a key\n')
+        self.assertEqual((e/'ui/packs/en/Main.qml').read_bytes(), b'new\n')
+
     def _fake_stat(self, data, capacity_kib, log=None):
         """PATH entry with a `stat -f` of a disk of capacity_kib KiB that holds exactly what is under `data`."""
         shim = self.root/'shim'
@@ -944,6 +1009,8 @@ class FilesystemTests(unittest.TestCase):
         fetch = (Path(__file__).resolve().parents[2]/'pkg/deemixclient/fetch.go').read_text()
         go = re.search(r'var evictable = regexp\.MustCompile\(`([^`]+)`\)', fetch).group(1)
         self.assertIn(go.replace(r'\d', '[0-9]').replace(r'\.', '[.]'), az.PREPARE.decode())
+        # The second generation frees the same names (its own script): #513 added official-* to the Go list alone.
+        self.assertIn(go.replace(r'\d', '[0-9]').replace(r'\.', '[.]'), (Path(__file__).parent / 'build-data-bundle.py').read_text())
         report = (Path(__file__).resolve().parents[2]/'pkg/webui/boot_report.go').read_text()
         go = re.search(r'var bootReportName = regexp\.MustCompile\(`([^`]+)`\)', report).group(1)
         self.assertIn(go.replace('(?:', '(').replace(r'\.', '[.]'), az.PREPARE.decode())

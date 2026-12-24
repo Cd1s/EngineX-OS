@@ -67,19 +67,25 @@ func hlsGet(ctx context.Context, c *http.Client, address string, limit int64) ([
 		return nil, errors.New("beatport: invalid stream address")
 	}
 	req.Header.Set("User-Agent", beatportUserAgent)
-	resp, err := client(c).Do(req)
-	if err != nil {
-		return nil, errors.New("beatport: stream transfer failed")
+	for attempt := 0; ; attempt++ {
+		resp, err := client(c).Do(req)
+		if err == nil {
+			LineBack(ctx)
+			if resp.StatusCode != http.StatusOK {
+				resp.Body.Close()
+				return nil, errors.New("beatport: stream refused: HTTP " + strconv.Itoa(resp.StatusCode))
+			}
+			var data []byte
+			data, err = io.ReadAll(io.LimitReader(resp.Body, limit+1))
+			resp.Body.Close()
+			if err == nil && int64(len(data)) <= limit {
+				return data, nil
+			}
+		}
+		if err == nil || !lineGone(ctx, err) || !LinePause(ctx, attempt) {
+			return nil, errors.New("beatport: stream transfer failed")
+		}
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, errors.New("beatport: stream refused: HTTP " + strconv.Itoa(resp.StatusCode))
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil || int64(len(data)) > limit {
-		return nil, errors.New("beatport: stream transfer failed")
-	}
-	return data, nil
 }
 
 // hlsAttrs reads an attribute list such as METHOD=AES-128,URI="k",IV=0x01.

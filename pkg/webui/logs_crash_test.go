@@ -625,6 +625,18 @@ func TestCrashLogOnlyForUnexpectedStops_451(t *testing.T) {
 			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "engine.service: Deactivated successfully."},
 			{sec: crashBootT0 + 59, unit: "systemd:engine.service", message: "Stopping Engine..."},
 		}, false, ""},
+		// #475: seen with a systemd that was busy for a moment: every start of such a unit left a "Last crash".
+		{"official Engine that made room before systemd came to stop it", []journalLine{
+			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "engine.service: Scheduled restart job, restart counter is at 1."},
+			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "engine.service: Failed with result 'exit-code'."},
+			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "engine.service: Main process exited, code=exited, status=75/TEMPFAIL"},
+			{sec: crashBootT0 + 59, unit: "engine.service", message: "Unknown exit code: (75)"},
+			{sec: crashBootT0 + 57, unit: "engine.service", message: "engine-ui-hook: start: EngineX is ready, the official Engine makes room (2081 ms after our ALSA file was read)"},
+		}, false, ""},
+		{"status 75 out of nowhere", []journalLine{
+			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "engine.service: Failed with result 'exit-code'."},
+			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "engine.service: Main process exited, code=exited, status=75/TEMPFAIL"},
+		}, true, "status=75/TEMPFAIL"},
 		{"power-off from the deck", []journalLine{
 			{sec: crashBootT0 + 60, unit: "engine.service", message: "engine-ui-guard: Engine exited with status 0, quit reason Poweroff"},
 		}, false, ""},

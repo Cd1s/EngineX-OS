@@ -16,6 +16,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,6 +45,8 @@ type Manifest struct {
 	QMLFiles    map[string]string `json:"qmlFiles,omitempty"` // mod relative path -> qrc target relative path
 	Assets      map[string]string `json:"assets,omitempty"`   // mod relative path -> safe data target relative path
 	Script      string            `json:"script,omitempty"`   // optional user script relative path
+	Tiles       []TileEntry       `json:"controlCenterTiles,omitempty"`
+	tilesErr    error             // why the entry cannot be read
 }
 
 // Mod represents a discovered mod along with its runtime and validation status.
@@ -66,6 +69,7 @@ type Mod struct {
 	QMLFiles    map[string]string `json:"qmlFiles,omitempty"`
 	Assets      map[string]string `json:"assets,omitempty"`
 	Script      string            `json:"script,omitempty"`
+	Tiles       []TileEntry       `json:"controlCenterTiles,omitempty"`
 	Dir         string            `json:"-"`
 	Quarantined bool              `json:"quarantined,omitempty"`
 }
@@ -93,6 +97,7 @@ type OverlayManifest struct {
 	Mods      []string          `json:"mods"`
 	Files     []string          `json:"files"`
 	Sources   map[string]string `json:"sources,omitempty"` // target file -> mod ID
+	Tiles     []Tile            `json:"tiles,omitempty"`   // for the Control Center, in its order
 }
 
 // Manager coordinates discovery, validation, state, and overlay generation.
@@ -414,6 +419,50 @@ func NewManager(mediaRoot, uiDir string) *Manager {
 	}
 }
 
+// Reading a Mod means reading every QML file it names, for every Mod on every drive, with the manager's lock held and before
+// anybody switched one on. So its size is looked at first. The largest Mod in docs/mods/packages names 22 files, 0.7 MiB.
+const (
+	maxModFiles      = 512
+	maxModQMLBytes   = 8 << 20
+	maxModAssetBytes = 16 << 20
+	// Of all Mods on one removable drive; each file also counts for modFileCost, because opening one takes time too.
+	maxDriveModBytes = 32 << 20
+	modFileCost      = 16 << 10
+)
+
+func (m *Manifest) fileCount() int { return len(m.QMLFiles) + len(m.Assets) }
+
+// checkModSize refuses a Mod that names too much, by the sizes alone. A file that is named twice is read twice. What is wrong
+// with a single file is left to the checks after it.
+func checkModSize(modDir string, m *Manifest) error {
+	if m.fileCount() > maxModFiles {
+		return fmt.Errorf("names too many files: %d, at most %d", m.fileCount(), maxModFiles)
+	}
+	qml, assets := mappedBytes(modDir, m)
+	if qml > maxModQMLBytes {
+		return fmt.Errorf("QML files exceed %d MiB in all", maxModQMLBytes>>20)
+	}
+	if assets > maxModAssetBytes {
+		return fmt.Errorf("assets exceed %d MiB in all", maxModAssetBytes>>20)
+	}
+	return nil
+}
+
+func mappedBytes(modDir string, m *Manifest) (qml, assets int64) {
+	sum := func(files map[string]string) (n int64) {
+		for src := range files {
+			if !isSafeRelPath(src) {
+				continue
+			}
+			if st, err := os.Stat(filepath.Join(modDir, src)); err == nil && st.Mode().IsRegular() {
+				n += st.Size()
+			}
+		}
+		return n
+	}
+	return sum(m.QMLFiles), sum(m.Assets)
+}
+
 var idPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
 
 // ValidateMod performs strict security validation on the mod manifest and files.
@@ -437,10 +486,16 @@ func ValidateMod(modDir string, m *Manifest) error {
 		return errors.New("mod must define at least one QML file or script")
 	}
 
+	if err := checkModSize(modDir, m); err != nil {
+		return err
+	}
 	for src, dst := range m.QMLFiles {
 		if err := validateQMLMapping(modDir, evalModDir, src, dst); err != nil {
 			return err
 		}
+	}
+	if err := validateTiles(modDir, m); err != nil {
+		return err
 	}
 	for src, dst := range m.Assets {
 		if err := validateAssetMapping(modDir, evalModDir, src, dst); err != nil {
@@ -714,6 +769,7 @@ func (m *Manager) discoverLocked() ([]Mod, error) {
 	}
 
 	for _, source := range sources {
+		left := int64(maxDriveModBytes)
 		for _, candidate := range source.paths {
 			if st, err := os.Lstat(candidate); err != nil || !st.IsDir() {
 				continue // also a mods folder that is a link
@@ -785,11 +841,19 @@ func (m *Manager) discoverLocked() ([]Mod, error) {
 					QMLFiles:    manifest.QMLFiles,
 					Assets:      manifest.Assets,
 					Script:      manifest.Script,
+					Tiles:       manifest.Tiles,
 					Dir:         modDir,
 					QMLCount:    len(manifest.QMLFiles),
 				}
 
-				if valErr := ValidateMod(modDir, &manifest); valErr != nil {
+				valErr := error(nil)
+				if source.drive != "internal" { // those were installed one by one
+					valErr = chargeDrive(&left, modDir, len(data), &manifest)
+				}
+				if valErr == nil {
+					valErr = ValidateMod(modDir, &manifest)
+				}
+				if valErr != nil {
 					mod.Valid = false
 					mod.Error = valErr.Error()
 					if errors.As(valErr, &mod.compatErr) {
@@ -817,6 +881,25 @@ func (m *Manager) discoverLocked() ([]Mod, error) {
 		result = make([]Mod, 0)
 	}
 	return result, nil
+}
+
+// chargeDrive takes what reading this Mod costs from what is left for its drive, or says why it is not read. A Mod that is too
+// large by itself costs nothing: ValidateMod refuses it by its sizes.
+func chargeDrive(left *int64, modDir string, manifestBytes int, m *Manifest) error {
+	if m.fileCount() > maxModFiles {
+		return nil
+	}
+	cost := int64(manifestBytes) + int64(m.fileCount())*modFileCost
+	if cost <= *left {
+		if qml, _ := mappedBytes(modDir, m); qml <= maxModQMLBytes {
+			cost += qml // assets are not read here
+		}
+	}
+	if cost > *left {
+		return fmt.Errorf("not read: the Mods on this drive exceed %d MiB in all", maxDriveModBytes>>20)
+	}
+	*left -= cost
+	return nil
 }
 
 // InstallArchive validates and installs a gzip-compressed tar archive.
@@ -1128,6 +1211,36 @@ func (m *Manager) IsSafeModeQuarantined() bool {
 	return m.isSafeModeQuarantinedLocked(state)
 }
 
+// AnyModEnabled reports whether the DJ has a mod switched on, also one that is not loaded now. Safe for
+// concurrent reads from /v1/enginex/ui, as IsModEnabled is.
+func (m *Manager) AnyModEnabled() bool {
+	for _, ms := range m.loadStateFile().Mods {
+		if ms.Enabled {
+			return true
+		}
+	}
+	return false
+}
+
+// EnabledIDs names the mods the DJ has switched on, in order; "(quarantined)" is behind one that a crash or safe mode has set
+// aside. It looks at no drive and is safe for concurrent reads, as IsModEnabled is.
+func (m *Manager) EnabledIDs() []string {
+	state := m.loadStateFile()
+	all := m.isSafeModeQuarantinedState(state)
+	var ids []string
+	for id, ms := range state.Mods {
+		if !ms.Enabled || !idPattern.MatchString(id) {
+			continue
+		}
+		if all || ms.Quarantined {
+			id += "(quarantined)"
+		}
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
 // IsModEnabled reports whether id is enabled and not quarantined without taking
 // managerMu or scanning media drives. Safe for concurrent reads from /v1/enginex/ui
 // because saveStateLocked writes mods-state.json atomically via temp file + rename.
@@ -1398,6 +1511,12 @@ func (m *Manager) ApplyActiveOverlay(activePackDir string) error {
 
 func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 	overlayDir := filepath.Join(m.uiDir, "mods-overlay")
+	// A power cut while a theme was being copied leaves the unfinished copy behind; nothing else ever removed it (#499).
+	if stale, err := filepath.Glob(filepath.Join(m.uiDir, overlayStagePrefix+"*")); err == nil {
+		for _, dir := range stale {
+			_ = os.RemoveAll(dir)
+		}
+	}
 	if activePackDir != "" {
 		if err := cleanStalePackBackupTemps(activePackDir, time.Now()); err != nil {
 			log.Printf("mods: cleaning old backup staging files: %v", err)
@@ -1438,7 +1557,16 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 	if err := os.MkdirAll(m.uiDir, 0755); err != nil {
 		return err
 	}
-	stagingDir, err := os.MkdirTemp(m.uiDir, ".mods-overlay-stage-*")
+	slices.SortFunc(activeMods, func(a, b Mod) int {
+		return strings.Compare(a.ID, b.ID)
+	})
+	// Engine reads the overlay once, while it starts, and on a deck this service starts at the same
+	// moment (and pinned to the background CPU). An overlay that is already right stays untouched, so
+	// Engine never meets it half removed and an ordinary boot writes nothing (#514).
+	if activePackDir == "" && overlayCurrent(overlayDir, filepath.Join(m.uiDir, "mods-keyboard-overlay"), activeMods) {
+		return nil
+	}
+	stagingDir, err := os.MkdirTemp(m.uiDir, overlayStagePrefix+"*")
 	if err != nil {
 		return err
 	}
@@ -1446,11 +1574,8 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 
 	var appliedFiles []string
 	var appliedMods []string
+	var applied []Mod
 	sources := make(map[string]string)
-
-	slices.SortFunc(activeMods, func(a, b Mod) int {
-		return strings.Compare(a.ID, b.ID)
-	})
 
 	stateDirty := false
 	for _, mod := range activeMods {
@@ -1506,6 +1631,7 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 			sources[dst] = mod.ID
 		}
 		appliedMods = append(appliedMods, mod.ID)
+		applied = append(applied, mod)
 	}
 	if stateDirty {
 		if err := m.saveStateLocked(state); err != nil {
@@ -1522,10 +1648,11 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 	}
 
 	manifest := OverlayManifest{
-		Generated: time.Now().UTC().Format(time.RFC3339),
+		Generated: time.Now().UTC().Format(time.RFC3339Nano), // part of a tile's address: two overlays never have the same
 		Mods:      appliedMods,
 		Files:     appliedFiles,
 		Sources:   sources,
+		Tiles:     overlayTiles(applied, sources),
 	}
 	manifestData, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
@@ -1535,11 +1662,8 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 		return err
 	}
 
-	_ = os.RemoveAll(overlayDir)
-	if err := os.Rename(stagingDir, overlayDir); err != nil {
-		if err := copyDir(stagingDir, overlayDir); err != nil {
-			return err
-		}
+	if err := swapOverlay(stagingDir, overlayDir); err != nil {
+		return err
 	}
 	if err := m.syncKeyboardOverlay(overlayDir, appliedFiles); err != nil {
 		return err
@@ -1552,6 +1676,95 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 	}
 
 	return nil
+}
+
+const overlayStagePrefix = ".mods-overlay-stage-"
+
+// swapOverlay puts the staged overlay in place in one step: a reader finds the old set or the new
+// one, never a missing or half-deleted directory. After an exchange the old set is under staged,
+// which the caller removes. The fallback is for a file system without the exchange.
+func swapOverlay(staged, live string) error {
+	if exchangeDirs(staged, live) == nil {
+		return nil
+	}
+	_ = os.RemoveAll(live)
+	if err := os.Rename(staged, live); err != nil {
+		return copyDir(staged, live)
+	}
+	return nil
+}
+
+// overlayCurrent reports whether the overlays on disk already hold exactly the files of these mods
+// (sorted by ID, a later mod wins), byte for byte, and nothing else. Any doubt counts as no.
+func overlayCurrent(overlayDir, keyboardDir string, active []Mod) bool {
+	want := map[string]string{} // overlay file -> the mod's file
+	owner := map[string]string{}
+	var ids, keyboard []string
+	for _, mod := range active {
+		ids = append(ids, mod.ID)
+		for _, files := range []map[string]string{mod.QMLFiles, mod.Assets} {
+			for src, dst := range files {
+				want[filepath.Clean(dst)] = filepath.Join(mod.Dir, src)
+				owner[dst] = mod.ID
+			}
+		}
+	}
+	var have OverlayManifest
+	data, err := os.ReadFile(filepath.Join(overlayDir, "manifest.json"))
+	if err != nil || json.Unmarshal(data, &have) != nil || !slices.Equal(have.Mods, ids) || !maps.Equal(have.Sources, owner) ||
+		!slices.Equal(have.Tiles, overlayTiles(active, owner)) {
+		return false
+	}
+	for dst := range want {
+		if f := filepath.ToSlash(dst); strings.HasPrefix(f, "keyboard_layouts/") {
+			keyboard = append(keyboard, f)
+		}
+	}
+	slices.Sort(keyboard)
+	list, err := os.ReadFile(filepath.Join(keyboardDir, "manifest"))
+	if len(keyboard) == 0 {
+		if fileExists(keyboardDir) {
+			return false
+		}
+	} else if err != nil || string(list) != strings.Join(keyboard, "\n")+"\n" {
+		return false
+	}
+	for _, f := range keyboard {
+		if !sameContent(want[filepath.FromSlash(f)], filepath.Join(keyboardDir, strings.TrimPrefix(f, "keyboard_layouts/"))) {
+			return false
+		}
+	}
+	found := 0
+	err = filepath.WalkDir(overlayDir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(overlayDir, path)
+		if err != nil {
+			return err
+		}
+		if rel == "manifest.json" {
+			return nil
+		}
+		src, ok := want[rel]
+		if !ok || !entry.Type().IsRegular() || !sameContent(src, path) {
+			return errOverlayStale
+		}
+		found++
+		return nil
+	})
+	return err == nil && found == len(want)
+}
+
+var errOverlayStale = errors.New("overlay differs from the enabled mods")
+
+func sameContent(a, b string) bool {
+	x, err := os.ReadFile(a)
+	if err != nil {
+		return false
+	}
+	y, err := os.ReadFile(b)
+	return err == nil && bytes.Equal(x, y)
 }
 
 // syncKeyboardOverlay keeps only validated Mod keyboard files in a small data

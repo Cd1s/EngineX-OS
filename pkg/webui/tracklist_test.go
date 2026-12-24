@@ -101,13 +101,17 @@ func TestAllInOneStreamRecordAndAutoTracklist(t *testing.T) {
 		t.Fatalf("start broadcast: %d", resp.StatusCode)
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&st)
+	// The capture loop opens the recording and writes its first frames a moment after the answer.
+	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if fi, err := os.Stat(st.RecordPath); st.RecordPath != "" && err == nil && fi.Size() > 44 {
+			break
+		}
+		_ = json.NewDecoder(authed("GET", "/api/broadcast", nil).Body).Decode(&st)
+	}
 	if !st.Enabled || !st.RecordMix || st.RecordPath == "" {
 		t.Fatalf("expected active broadcast with RecordPath, got %+v", st)
 	}
 	recWAV := st.RecordPath
-
-	// Give the PCM capture loop a moment to write frames to the local WAV file.
-	time.Sleep(80 * time.Millisecond)
 
 	// 3. Post audible deck metadata (including a streaming track) and verify OBS nowplaying.txt.
 	sess, ok := s.TracklistManager().Active()
@@ -167,7 +171,8 @@ func TestAllInOneStreamRecordAndAutoTracklist(t *testing.T) {
 		t.Fatalf("unexpected recording CUE sidecar:\n%s", string(cueRaw))
 	}
 
-	// 5. Stock Engine recorder auto-tracklist trigger writes sidecars to <MediaRoot>/USB1/Sessions/.
+	// 5. Stock Engine recorder auto-tracklist trigger writes sidecars to <MediaRoot>/USB1/Sessions/,
+	// next to the WAV the stock recorder reported for the set, and nowhere else.
 	authed("POST", "/api/ui?autoTracklist=1", nil)
 	authed("POST", "/api/tracklist?recorderActive=1", map[string]any{"title": "Recorder Set"})
 	authed("POST", "/api/broadcast/metadata", map[string]any{
@@ -175,10 +180,22 @@ func TestAllInOneStreamRecordAndAutoTracklist(t *testing.T) {
 		"title":  "So U Kno",
 		"deck":   1,
 	})
-	authed("POST", "/api/tracklist?recorderActive=0", nil)
+	stockWAV := filepath.Join(usbSessions, "Recording 2026-12-21 22-00.wav")
+	if err := os.WriteFile(stockWAV, append([]byte("RIFF"), make([]byte, 96)...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	authed("POST", "/api/tracklist?recorderActive=0", map[string]any{"audioFile": stockWAV})
 	matches, _ := filepath.Glob(filepath.Join(usbSessions, "*.cue"))
 	if len(matches) == 0 {
 		t.Fatalf("expected stock recorder sidecars written under %s", usbSessions)
+	}
+	stockBase := strings.TrimSuffix(stockWAV, ".wav")
+	stockCue, err := os.ReadFile(stockBase + ".cue")
+	if err != nil {
+		t.Fatalf("expected sidecars named after the stock WAV: %v (have %v)", err, matches)
+	}
+	if !strings.Contains(string(stockCue), `FILE "`+filepath.Base(stockWAV)+`" WAVE`) {
+		t.Fatalf("stock recorder CUE must point at the recorded WAV:\n%s", stockCue)
 	}
 }
 

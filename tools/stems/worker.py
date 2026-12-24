@@ -412,6 +412,34 @@ def resolve_backend(name):
 
 
 _model = None
+_model_name = None
+
+# #507: the separator model. Standard is htdemucs; High is htdemucs_ft, Demucs' fine-tuned bag of four models (cleaner
+# stems, about four times the work per window). enginex-stemsd sets STEMS_DEMUCS_MODEL for each render from what the deck
+# asked for; a worker run on its own may set it too. Anything else is Standard.
+DEMUCS_MODELS = ('htdemucs', 'htdemucs_ft')
+QUALITY_MODELS = {'standard': 'htdemucs', 'high': 'htdemucs_ft'}
+
+
+def demucs_model():
+    name = os.environ.get('STEMS_DEMUCS_MODEL', '').strip()
+    if not name:
+        return 'htdemucs'
+    if name not in DEMUCS_MODELS:
+        print('STEMS_DEMUCS_MODEL=%s is not one of %s; using htdemucs' % (name, ', '.join(DEMUCS_MODELS)), file=sys.stderr)
+        return 'htdemucs'
+    return name
+
+
+def demucs_shifts_for(model_name):
+    """Random-shift passes. 0 is allowed (#507): one shift has nothing to average with, so it adds time and
+    randomness but no quality. htdemucs keeps its default of 1; the four-model bag defaults to 0 (repeatable,
+    about half the time on demucs-mlx)."""
+    return _env_int('STEMS_DEMUCS_SHIFTS', 0 if model_name == 'htdemucs_ft' else 1, 0, 5)
+
+
+def is_model_bag(model):
+    return bool(getattr(model, 'models', None))
 
 
 def _env_float(name, default, minimum, maximum):
@@ -495,23 +523,65 @@ def peak_memory():
     return ', peak memory %.1f GB%s' % (rss / 2**30, ', mps %.1f GB' % (mps / 2**30) if mps else '')
 
 
-def cached_htdemucs(get_model):
+def cached_htdemucs(get_model, name='htdemucs'):
     """#197 round 3: htdemucs from the local Hugging Face cache without asking the hub (demucs 4.1 fetches its
     weights there; every render used to ask online and log an unauthenticated-request warning). A missing or
-    partial cache, or an older demucs without the hub, loads as before."""
+    partial cache, or an older demucs without the hub, loads as before. `name` is htdemucs or htdemucs_ft (#507)."""
     try:
         from huggingface_hub import constants
     except ImportError:
-        return get_model('htdemucs')
+        return get_model(name)
     online = constants.HF_HUB_OFFLINE
     constants.HF_HUB_OFFLINE = True
     try:
-        return get_model('htdemucs')
+        return get_model(name)
     except Exception:
         pass
     finally:
         constants.HF_HUB_OFFLINE = online
-    return get_model('htdemucs')
+    return get_model(name)
+
+
+def offline_model_available(name):
+    """#507: True when `name`'s weights load from this computer's caches alone, with every download refused
+    (Hugging Face offline, torch.hub's downloader replaced). enginex-stemsd offers High only then, so a render
+    never starts by fetching four checkpoints. Runs in a probe process of its own."""
+    os.environ['HF_HUB_OFFLINE'] = '1'
+    refused = []
+
+    def refuse(*_args, **_kwargs):
+        refused.append(name)
+        raise OSError('download refused: %s is not installed' % name)
+    try:
+        try:  # demucs and a demucs-mlx conversion both fetch through torch.hub
+            import torch.hub
+            torch.hub.download_url_to_file = refuse
+        except ImportError:
+            pass
+        if available_engine() == 'mlx':
+            from demucs_mlx.api import Separator as MLXSeparator
+            MLXSeparator(model=name, shifts=0, overlap=0.1, split=True, progress=False)
+            return True
+        from demucs.pretrained import get_model
+        cached_htdemucs(get_model, name)
+        return True
+    except Exception as exc:
+        # demucs-mlx words our own refusal as "Restricted Demucs checkpoint load failed", which reads like a conversion that
+        # broke (#507): say what is missing and how to get it.
+        if refused or 'downloading is disabled' in str(exc):
+            print('%s is not installed on this computer (download refused by this check), so decks get Standard Stems quality. To add High, start the worker '
+                  'once with --high-quality (-HighQuality on Windows): it downloads the model.' % name, file=sys.stderr)
+        else:
+            cause = exc.__cause__ or exc
+            print('%s is not available offline: %s' % (name, (str(cause).splitlines() or [''])[0]), file=sys.stderr)
+        return False
+
+
+def available_qualities():
+    """Stems qualities this worker can render now: always standard; high when htdemucs_ft is installed."""
+    if available_engine() is None:
+        return ['standard']
+    return ['standard', 'high'] if offline_model_available(QUALITY_MODELS['high']) else ['standard']
 
 
 def model_segment(model):
@@ -563,12 +633,13 @@ def _mlx_stem_array(value, channels):
 
 def load_demucs_mlx(allow_torch_fallback=None):
     """Pure open-source Apple Silicon MLX htdemucs separator (demucs-mlx)."""
-    global _model
+    global _model, _model_name
     from demucs_mlx.api import Separator as MLXSeparator
+    name = demucs_model()
     demucs_overlap = _env_float('STEMS_DEMUCS_OVERLAP', 0.25, 0.0, 0.5)
-    demucs_shifts = _env_int('STEMS_DEMUCS_SHIFTS', 1, 1, 5)
-    if _model is None or not isinstance(_model, MLXSeparator):
-        kwargs = dict(model='htdemucs', shifts=demucs_shifts,
+    shifts = demucs_shifts_for(name)
+    if _model is None or not isinstance(_model, MLXSeparator) or _model_name != name:
+        kwargs = dict(model=name, shifts=shifts,
                       overlap=demucs_overlap, split=False, progress=False)
         attn = _mlx_attention_precision()
         if attn is not None:
@@ -578,9 +649,14 @@ def load_demucs_mlx(allow_torch_fallback=None):
             except (TypeError, ValueError):
                 pass
         _model = MLXSeparator(**kwargs)
+        _model_name = name
     sep = _model
     load_demucs.device = 'mlx'
+    load_demucs.model = name
     seg_samples = int(model_segment(sep.model) * sep.samplerate)
+    # #507: a model bag always splits. Unsplit, each 7 s window became one long Metal job per model; on an 8 GB M1
+    # macOS stopped it with a GPU timeout, and it was far slower (44 s against 3.2 s per window, measured by the reporter).
+    always_split = is_model_bag(sep.model)
     if allow_torch_fallback is None:
         allow_torch_fallback = preferred_engine() == 'auto' and torch_demucs_available()
     fallback = {'torch': None}
@@ -597,7 +673,7 @@ def load_demucs_mlx(allow_torch_fallback=None):
             rate_i = int(round(rate))
             if rate_i != sep.samplerate:
                 mix = _resample_np(mix, rate_i, sep.samplerate)
-            use_split = _demucs_needs_split(mix.shape[-1], seg_samples, sep.samplerate, demucs_shifts)
+            use_split = always_split or _demucs_needs_split(mix.shape[-1], seg_samples, sep.samplerate, shifts)
             if sep.split != use_split:
                 sep.update_parameter(split=use_split)
             _, stems = sep.separate_tensor(mix)
@@ -636,7 +712,7 @@ def _use_cuda_fp16(torch, device):
 
 
 def _load_demucs_torch():
-    global _model
+    global _model, _model_name
     os.environ.setdefault('PYTORCH_ENABLE_MPS_FALLBACK', '1')
     import torch
     from demucs.apply import apply_model
@@ -644,16 +720,19 @@ def _load_demucs_torch():
     from julius import resample_frac
     device = pick_device(torch)
     configure_torch_threads(torch)
-    if _model is None or not hasattr(_model, 'sources'):
-        _model = cached_htdemucs(get_model).to(device).eval()
+    name = demucs_model()
+    if _model is None or not hasattr(_model, 'sources') or _model_name != name:
+        _model = cached_htdemucs(get_model, name).to(device).eval()
+        _model_name = name
     use_fp16 = _use_cuda_fp16(torch, device)
     load_demucs.device = 'cuda-fp16' if use_fp16 else device
+    load_demucs.model = name
     model = _model
     order = [model.sources.index(s) for s in ('vocals', 'bass', 'drums')]
     seg_samples = int(model_segment(model) * model.samplerate)
     default_overlap = 0.1 if device == 'cpu' else 0.25
     demucs_overlap = _env_float('STEMS_DEMUCS_OVERLAP', default_overlap, 0.0, 0.5)
-    demucs_shifts = _env_int('STEMS_DEMUCS_SHIFTS', 1, 1, 5)
+    demucs_shifts = demucs_shifts_for(name)
 
     def separate(x, rate):
         channels, n = x.shape
@@ -1449,6 +1528,8 @@ def serve(src, dst, backend='hpss'):
     if backend == 'htdemucs':
         separator = timed('model', DemucsSeparator, channels, sample_rate)
         device = getattr(load_demucs, 'device', '?')
+        # #507: the model goes into the timing line, so a receipt and a log say which quality made the Stems.
+        device = '%s, model %s' % (device, getattr(load_demucs, 'model', 'htdemucs'))
     else:
         separator, device = Separator(channels, sample_rate), 'hpss'
     queued = np.empty((4, channels, 0), np.float32)
@@ -1847,6 +1928,8 @@ def _segment_main(args):
             else:
                 if args.backend == 'hpss' or resolve_backend(args.backend) != 'htdemucs':
                     raise ValueError('segment server requires external neural or official compute, not hpss')
+                # #507: live seeks stay real time: always the standard model, whatever a render was asked for.
+                os.environ['STEMS_DEMUCS_MODEL'] = 'htdemucs'
                 separate = load_demucs()  # Includes MLX selection and PyTorch fallback.
                 packed = 3
             serve_segments(sys.stdin.buffer, dst, separate, packed)
@@ -1880,6 +1963,8 @@ def main():
                         help='HTDemucs implementation; overrides STEMS_DEMUCS_ENGINE')
     parser.add_argument('--print-engine', action='store_true', help='print the available HTDemucs engine and exit')
     parser.add_argument('--print-backend', action='store_true', help='print hpss or htdemucs and exit')
+    parser.add_argument('--print-qualities', action='store_true',
+                        help='print the Stems qualities this computer can render now (standard[,high]) and exit; never downloads')
     parser.add_argument('--torch-index', metavar='CAPS',
                         help="print the PyTorch CUDA wheel indexes for nvidia-smi's compute_cap output and exit")
     parser.add_argument('--cuda-check', action='store_true',
@@ -1924,6 +2009,9 @@ def main():
         backend = resolve_backend(args.backend)
         if args.print_backend:
             print(backend)
+            return 0
+        if args.print_qualities:
+            print(','.join(available_qualities() if backend == 'htdemucs' else ['standard']))
             return 0
         serve(ReadAhead(sys.stdin.buffer), sys.stdout.buffer, backend)
     except (ValueError, KeyError, BrokenPipeError, OSError) as exc:

@@ -295,7 +295,7 @@ func (s *Server) downloadLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]byte, 0, logDownloadLimit)
 	out = append(out, header...)
-	out = append(out, x.summary(s.installedVersion(), currentBootID())...)
+	out = append(out, x.summary(s.logAbout(), currentBootID())...)
 	out = append(out, "== Events this boot (Engine starts and exits, errors, sign-in, Stems, analysis; newest first) ==\n"...)
 	out = append(out, x.events.bytes()...)
 	out = append(out, crash...)

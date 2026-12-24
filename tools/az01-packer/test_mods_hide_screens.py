@@ -1,0 +1,127 @@
+"""Which EngineX lines does each Mod of the registry hide?
+
+A Mod replaces a whole screen file, so a line we add to that file later is gone while the Mod is on, and nothing says so: the Mod's
+manifest names the stock Engine it needs, not the EngineX screens it was made from. This compares every file a listed Mod replaces
+with the stock file and with the file of the English pack built from this tree. It fails when a Mod hides a line of ours, or brings
+back a stock line we took out, that is not in KNOWN. Then tell the Mod's author and put the case into KNOWN with the reason, or make the
+change in a file the Mod does not replace. Mods belong to their authors: nothing here changes one.
+"""
+import collections
+import json
+import legacy_names as legacy
+import packs_once
+from pathlib import Path
+import re
+import tarfile
+import tempfile
+import unittest
+
+REPO = Path(__file__).resolve().parents[2]
+QRC = Path(legacy.LAB) / "5.4.0/qrc"
+MODS = REPO / "docs/mods"
+
+# "<id> <version>" -> (why it is known, {file: how many lines it hides or brings back}, None for a Mod that draws every screen its own
+# way). A new version of a Mod is looked at anew, and a number is raised only after a look at the lines the failure prints.
+KNOWN = {
+    "settings-polish 1.1.0": (
+        "its list row is from 5.4.0.3: the - and + steppers run round at their ends again (#475, #519)",
+        {"Skins/Embedded/Views/ControlCenter/Tabs/Preferences/Entries/Base/ListEntry.qml": 12}),
+    "prime4-steady-leds 0.1.0": (
+        "its LED file is the stock one of 5.3.0: no LED update after FX Off on Track Load (#481)",
+        {"ControlSurfaceModules/ControlSurfaceModules/DJFxActivate.qml": 36}),
+    "xdj-az-ui-theme 3.1.3": (
+        "a theme that draws its screens anew: no Track Gain badge, no Tap waveform to preview, hidden Beat FX are listed (#457)", None),
+    "practice-mode 1.0.1": (
+        "hides nothing a DJ sees: one line in each file does the same in other words (#530), and three are ours from before 5.4.0.5, "
+        "which work a phase or a tempo out of sight out as well; its waveform is the one that is built for both directions, as stock does, "
+        "so with the Mod on a start takes a little longer. Its three files with the tempo are from before the header followed a control record (5.4.0.5 r2, #537): "
+        "with the Mod on, a deck under DVS shows its own tempo and speed, as in 5.4.0.5; said in the release notes",
+        {"Skins/Embedded/Items/Bpm.qml": 3, "Skins/Embedded/Views/MainView/PhaseMeter.qml": 2,
+         "Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/BpmInfo.qml": 6,
+         "Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/SpeedInfo.qml": 7,
+         "Skins/EngineOS/UI/CompositeControls/Waveform/Waveform.qml": 5}),
+}
+
+
+def words(line):
+    return " ".join(line.split())
+
+
+def counted(text):
+    """The lines that say something: no comments, no lone brackets, no bare `Item {`."""
+    lines = (words(line) for line in text.splitlines())
+    return collections.Counter(x for x in lines if re.search(r"\w", x) and not re.match(r"(//|/\*|\*)", x)
+                               and not re.fullmatch(r"[\w.]+ \{", x))
+
+
+def hidden(stock, ours, mod):
+    """(lines of ours the Mod's file lacks, stock lines we took out that it brings back)"""
+    stock, ours, mod = counted(stock), counted(ours), counted(mod)
+    return sorted((ours - stock - (mod - stock)).elements()), sorted(((stock - ours) & (mod - ours)).elements())
+
+
+def replaced(package):
+    """(manifest, {path in the interface: the Mod's text}) of a Mod package, read in memory only."""
+    with tarfile.open(package) as tar:
+        files = {m.name.removeprefix("./"): m for m in tar.getmembers() if m.isfile()}
+
+        def read(name):
+            return tar.extractfile(files[name]).read().decode("utf-8")
+
+        name = min((n for n in files if n.split("/")[-1] == "mod.json"), key=len)
+        manifest = json.loads(read(name))
+        top = name[:-len("mod.json")]
+        return manifest, {to: read(top + src) for src, to in (manifest.get("qmlFiles") or {}).items()
+                          if not to.startswith("EngineXMods/")}
+
+
+class CompareTest(unittest.TestCase):
+    STOCK = "Item {\n    wrap: true\n    x: 1\n}\n"
+    OURS = "Item {\n    wrap: !stopAtEnds\n    x: 1\n    // why\n    property bool stopAtEnds: false\n}\n"
+
+    def test_a_file_from_before_our_change_is_found(self):
+        self.assertEqual(hidden(self.STOCK, self.OURS, self.STOCK + "\n    y: 2\n"),
+                         (["property bool stopAtEnds: false", "wrap: !stopAtEnds"], ["wrap: true"]))
+
+    def test_a_file_with_our_lines_is_fine_however_it_is_indented(self):
+        self.assertEqual(hidden(self.STOCK, self.OURS, "Rectangle {\n  Item {\n\twrap: !stopAtEnds\n  }\n property bool stopAtEnds: false\n}"), ([], []))
+
+    def test_a_line_we_use_twice_must_be_there_twice(self):
+        self.assertEqual(hidden("a: 1\n", "a: 1\na: 1\nb: 2\nb: 2\n", "a: 1\nb: 2\n"), (["a: 1", "b: 2"], []))
+
+
+@unittest.skipUnless(QRC.is_dir(), "needs the stock 5.4.0 QML of the firmware lab")
+class RegistryTest(unittest.TestCase):
+    def test_no_mod_hides_a_line_of_ours_that_is_not_known(self):
+        registry = json.loads((MODS / "registry.json").read_text(encoding="utf-8"))["mods"]
+        self.assertGreater(len(registry), 10)
+        problems, seen = [], set()
+        with tempfile.TemporaryDirectory() as tmp:
+            packs = Path(tmp) / "packs"
+            built = packs_once.run(["python3", str(REPO / "tools/ui-mod/build_packs.py"), "--qrc", str(QRC), "--out", str(packs)],
+                                   capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, built.stderr)
+            for entry in registry:
+                manifest, files = replaced(MODS.parent / entry["downloadUrl"])
+                name = f"{manifest['id']} {manifest['version']}"
+                self.assertEqual(name, f"{entry['id']} {entry['version']}")
+                for path, text in sorted(files.items()):
+                    stock, ours = QRC / path, packs / "en" / path
+                    if not ours.is_file():   # a file of the Mod's own, or a stock file we do not touch
+                        continue
+                    lost, back = hidden(stock.read_text(encoding="utf-8") if stock.is_file() else "", ours.read_text(encoding="utf-8"), text)
+                    if not lost and not back:
+                        continue
+                    known = KNOWN.get(name, ("", {}))[1]
+                    seen.add((name, None if known is None else path))
+                    if known is None or len(lost) + len(back) <= known.get(path, 0):
+                        continue
+                    problems.append(f"{name} replaces {path}: {len(lost)} lines of ours hidden, {len(back)} stock lines back (known: {known.get(path, 0)})\n"
+                                    + "".join(f"    - {x[:150]}\n" for x in lost[:60]) + "".join(f"    + {x[:150]}\n" for x in back[:60]))
+        self.assertFalse(problems, "\n" + "\n".join(problems))
+        stale = {(name, path) for name, (_, files) in KNOWN.items() for path in files or [None]} - seen
+        self.assertFalse(stale, "these hide nothing any more: take them out of KNOWN")
+
+
+if __name__ == "__main__":
+    unittest.main()

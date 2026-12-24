@@ -93,6 +93,49 @@ printf 'daemon %s %s\\n' "$STEMS_DEMUCS_ENGINE" "$*" >> "$TRACE"
                     else:
                         self.assertFalse(any(s.startswith('daemon ') for s in lines), lines)
 
+    def test_high_quality_on_apple_silicon_uses_the_ready_made_model(self):
+        # #507: demucs-mlx downloads its ready-made htdemucs_ft; a version without that download could only convert, and a
+        # failure left the user with "could not be prepared" and no next step.
+        script = Path(__file__).with_name('run-home-worker.sh')
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bin_dir = root / 'venv' / 'bin'
+            bin_dir.mkdir(parents=True)
+            for name, code in {
+                'uname': '#!/bin/sh\ncase "$1" in -s) echo Darwin;; -m) echo arm64;; esac\n',
+                'python3': """#!/bin/sh
+case "$*" in
+ *'htdemucs_ft'*) echo high >> "$TRACE"; exit "$HIGH_RC" ;;
+ *'from demucs_mlx.api'*) echo standard >> "$TRACE" ;;
+ *'import demucs_mlx.hub'*) exit "$HUB_RC" ;;
+ *'pip install -q --upgrade demucs-mlx'*) echo upgrade >> "$TRACE" ;;
+ *'--print-backend'*) echo htdemucs ;;
+esac
+""",
+                'stemsd': '#!/bin/sh\necho daemon >> "$TRACE"\n'}.items():
+                (bin_dir / name).write_text(code)
+                (bin_dir / name).chmod(0o755)
+            log = root / 'trace'
+            env = dict(os.environ, PATH=f'{bin_dir}:/usr/bin:/bin', HOME=td, TRACE=str(log), ENGINEX_STEMS_HOME=td,
+                       ENGINEX_STEMSD=str(bin_dir / 'stemsd'), ENGINEX_STEMS_SESSIONS='1')
+            env.pop('DEMUCS_MLX_CACHE_DIR', None)
+            for hub_rc, high_rc, expected in (('0', '0', ['standard', 'high', 'daemon']),
+                                              ('1', '0', ['standard', 'upgrade', 'high', 'daemon']),
+                                              ('0', '1', ['standard', 'high', 'daemon'])):
+                with self.subTest(hub=hub_rc, high=high_rc):
+                    log.write_text('')
+                    res = subprocess.run(['sh', str(script), 'auto', '--high-quality'],
+                                         env=dict(env, HUB_RC=hub_rc, HIGH_RC=high_rc), capture_output=True, text=True, timeout=10)
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    self.assertEqual(log.read_text().split(), expected)
+                    command = f'-m demucs_mlx.hub download htdemucs_ft --output-dir "{td}/.cache/demucs-mlx"'
+                    if high_rc == '0':
+                        self.assertIn('High Stems quality (htdemucs_ft) is ready', res.stderr)
+                        self.assertNotIn(command, res.stderr)
+                    else:
+                        self.assertIn('decks get Standard', res.stderr)
+                        self.assertIn(command, res.stderr)
+
     def test_stems_mlx_legacy_env_alias(self):
         with mock.patch.dict(os.environ, {'STEMS_MLX': '0'}, clear=True):
             self.assertEqual(worker.preferred_engine(), 'torch')

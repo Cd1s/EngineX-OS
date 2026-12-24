@@ -38,6 +38,7 @@ static void seen(const char *name);
 #define ENGINE_UI_HOOK_TEST
 int hook_test_engine;
 #include "engine_ui_hook.c"
+#include "test_fx_memory.h"
 #include <assert.h>
 #include <math.h>
 #include <poll.h>
@@ -110,6 +111,29 @@ static unsigned char sender_self[128], owner[0x400], handler[64], event[64];
 static unsigned long long clock_ns = 1;
 static unsigned phase;
 static int trip; /* selftest: make one banned call inside an audio block */
+/* BH-O55-6: a ChannelDJFx whose effects the FX event hooks can name (their mapping walks them). */
+static _Alignas(16) unsigned char fx_channel[0x400], fx_lane[0x40], fx_effect[3][0x400], fx_handler[64], fx_event[64];
+static struct { void *vtable; void **begin, **end; } fx_collection;
+static void *fx_list[3];
+static void fx_channel_init(void) {
+    static const char *const names[3] = {"Phaser", "Flanger", "Echo"};
+    for (int i = 0; i < 3; i++) {
+        const struct fx_name name = {names[i], strlen(names[i])};
+        memcpy(fx_effect[i] + FX_EFFECT_NAME, &name, sizeof name);
+        fx_list[i] = fx_effect[i];
+    }
+    fx_collection.begin = fx_list;
+    fx_collection.end = fx_list + 3;
+    const void *p = &fx_collection;
+    memcpy(fx_lane + FX_LANE_EFFECTS, &p, sizeof p);
+    p = fx_lane;
+    memcpy(fx_channel + FX_LANE, &p, sizeof p);
+    const struct fx_name selected = {"Echo", 4}, next = {"Flanger", 7};
+    memcpy(fx_channel + FX_CUR_NAME, &selected, sizeof selected);
+    memcpy(fx_event + FX_EVENT_NAME, &next, sizeof next);
+    p = fx_channel;
+    memcpy(fx_handler + (sizeof(void *) == 8 ? 24 : 0x0c), &p, sizeof p);
+}
 #if !defined(__aarch64__)
 static int px_owner, px_effect; /* #195: an FX unit whose selector plays the Jet Flanger */
 static int px_effect2;          /* #502: the carrier of `owner`, the event hooks' bound object */
@@ -117,7 +141,7 @@ static int px_effect2;          /* #502: the carrier of `owner`, the event hooks
 static struct { char head[sizeof(void *) == 8 ? 0x60 : 0x38]; void *node, *spare; } cfx_control; /* a SweepFxControl and its two nodes */
 static char cfx_nodes[2];
 static float cfx_peak;
-static unsigned char ls_rt_sas[512];
+static unsigned char ls_rt_sas[0x400];
 static uint32_t ls_rt_pb[16];
 enum { LS_RT_MAX_FRAMES = 2048, LS_RT_STRIDE = (40 + 2 * 2 * 4 * LS_RT_MAX_FRAMES + 7) & ~7 };
 static unsigned char ls_rt_shm_bytes[64 + 4 * LS_RT_STRIDE] __attribute__((aligned(8)));
@@ -151,6 +175,7 @@ static int32_t rt_dvs_pcm[MAX_FRAMES * 8];
 static unsigned rt_dvs_blocks;
 static long rt_alsa_writei_ok(void *p, const void *b, unsigned long n) { (void)p; (void)b; return (long)n; }
 static long rt_alsa_writei_epipe(void *p, const void *b, unsigned long n) { (void)p; (void)b; (void)n; return -EPIPE; }
+static int rt_alsa_state(void *p) { (void)p; return 3; }
 static unsigned long long fake_clock(void) { return clock_ns; }
 static void fake_sender(void *self, const float *const *in, int frames) { (void)self; (void)in; (void)frames; }
 static void fake_event(void *h, const void *e) { (void)h; (void)e; event_calls++; }
@@ -158,26 +183,100 @@ static void fake_process(void *self, float *const *in, float *const *o, uint32_t
     (void)self; (void)in; (void)o; (void)frames;
 }
 
+/* JogWheelScratchControl of each deck, held by its record: hook_scratch_fill runs in the audio callback. */
+static int32_t rt_dvs_tone[48][2];
+static unsigned rt_dvs_at;
+static unsigned char rt_control[4][0x4200] __attribute__((aligned(16))), rt_owner[4][0x100] __attribute__((aligned(16))),
+    rt_deck[4][0x100] __attribute__((aligned(16)));
+static void rt_scratch_stock(void *self, uint32_t frames) { (void)self; (void)frames; }
+static void rt_control_event(void *deck, const void *event) { (void)deck; (void)event; }
+static void rt_scratch_decks(int frames) {
+    for (uint32_t d = 0u; d < 4u; d++) {
+        *(unsigned char **)(void *)(rt_control[d] + DVS_SC_OWNER) = rt_owner[d];
+        *(unsigned char **)(void *)(rt_owner[d] + DVS_SC_DECK) = rt_deck[d];
+        *(uint32_t *)(void *)(rt_deck[d] + DVS_SC_INDEX) = d;
+        *(float *)(void *)(rt_control[d] + DVS_SC_RATE) = 48000.0f;
+        *(int *)(void *)(rt_control[d] + DVS_SC_MODE) = DVS_SCRATCH_HELD;
+        dvs_ring.carrier[d] = 1000;
+        hook_scratch_fill(rt_control[d], (uint32_t)frames);
+    }
+}
+
+/* The synced decks' beat clock (sync_phase.h): two decks ask for a reset, the clock is told both, one of them waits for the next step. */
+static _Alignas(16) char rt_sync_deck[2][256], rt_sync_stack[2][1024], rt_sync_source[2][256], rt_sync_clock[160], rt_sync_record[64];
+static void rt_sync_step(void *clock, void *record) { (void)record; ((char *)clock)[sp_at.clock_waits] = 0; }
+static void rt_sync_told(void *clock, const double *beats) { memcpy((char *)clock + sp_at.clock_place, beats, sizeof *beats); ((char *)clock)[sp_at.clock_waits] = 1; }
+static void rt_sync_phase(int frames) {
+    static double beat = 100;
+    const double tempo = 128, rate = 48000, length = frames;
+    const char *record = rt_sync_record;
+    memcpy(rt_sync_clock + sp_at.clock_record, &record, sizeof record);
+    memcpy(rt_sync_record + sp_at.record_tempo, &tempo, 8);
+    memcpy(rt_sync_clock + sp_at.clock_rate, &rate, 8);
+    memcpy(rt_sync_clock + sp_at.clock_frames, &length, 8);
+    sync_step_original = rt_sync_step; sync_reset_original = rt_sync_told; sync_ask_original = sync_ask_own_original = rt_control_event;
+    hook_sync_step(rt_sync_clock, NULL);
+    for (int d = 0; d < 2; d++) {
+        const char *stack = rt_sync_stack[d], *source = rt_sync_source[d];
+        memcpy(rt_sync_deck[d] + sp_at.deck_stack, &stack, sizeof stack);
+        memcpy(rt_sync_deck[d] + sp_at.deck_source, &source, sizeof source);
+        const double named = beat + d * 31;
+        memcpy(rt_sync_source[d] + sp_at.source_place, &named, 8);
+        memcpy(rt_sync_stack[d] + sp_at.stack_beats, &named, 8);
+        if (d) hook_sync_ask_own(rt_sync_deck[d], NULL); else hook_sync_ask(rt_sync_deck[d], NULL);
+        hook_sync_reset(rt_sync_clock, (const double *)(const void *)(rt_sync_source[d] + sp_at.source_place));
+    }
+    beat += tempo * length / (rate * 60);
+}
+
+/* PRIME 4 / PRIME 4+ (mixer_inputs.h): a captured block through the hook's snd_pcm_readi and Engine's through its snd_pcm_writei, in every state of the
+ * hardware's change to CH3 + CH4 and back, and with a device that takes a block in two parts. */
+static int rt_mi_out, rt_mi_in;
+static int32_t rt_mi_play[MAX_FRAMES * MI_CH], rt_mi_take[MAX_FRAMES * MI_CH];
+static long rt_mi_readi(void *p, void *b, unsigned long n) { (void)p; (void)b; return (long)n; } /* rt_mi_take, filled before the block */
+static unsigned rt_mi_parts;
+static long rt_mi_writei(void *p, const void *b, unsigned long n) { (void)p; (void)b; return rt_mi_parts++ & 1u && n > 1u ? (long)(n / 2u) : (long)n; }
+static void rt_mixer_inputs(int frames) {
+    static unsigned at;
+    const unsigned k = at++ % 8u;
+    MI_SET(mi.want, k >= 2u && k < 7u);
+    MI_SET(mi.sound, k != 1u && k != 6u);
+    MI_SET(mi.anew, k == 4u);
+    if (at == 1u || k == 0u) { mi.rise = MI_LOW; MI_SET(mi.rising, 1); } /* and on the slow way up after it */
+    assert(snd_pcm_readi(&rt_mi_in, rt_mi_take, (unsigned long)frames) == frames);
+    for (long done = 0; done < frames;) {
+        const long n = snd_pcm_writei(&rt_mi_out, rt_mi_play + done * MI_CH, (unsigned long)(frames - done));
+        assert(n > 0);
+        done += n;
+    }
+}
+
 static void test_dvs_pair_gate(const char *product_path) {
     FILE *product = fopen(product_path, "w");
-    assert(product && fputs("JC16\n", product) >= 0 && !fclose(product));
+    assert(product && fputs("RMZ2\n", product) >= 0 && !fclose(product));
     memset(dvs_requested_modes, 0, sizeof dvs_requested_modes);
     for (unsigned d = 1u; d < 4u; d++) {
         dvs_requested_modes[d] = 3;
-        dvs_refresh_deck_bindings("JC16", 1u);
+        dvs_refresh_deck_bindings("RMZ2", 3u);
         assert(__atomic_load_n(&dvs_ring.active_mask, __ATOMIC_ACQUIRE) == 0u);
         assert(dvs_deck_modes[d] == 0 && dvs_deck_refusal[d][0]);
         dvs_requested_modes[d] = 0;
     }
     dvs_requested_modes[0] = 3;
-    dvs_refresh_deck_bindings("JC16", 1u);
+    dvs_refresh_deck_bindings("RMZ2", 3u);
     assert(__atomic_load_n(&dvs_ring.active_mask, __ATOMIC_ACQUIRE) == 1u);
     dvs_requested_modes[0] = 0;
-    dvs_refresh_deck_bindings("JC16", 1u);
+    dvs_refresh_deck_bindings("RMZ2", 3u);
     product = fopen(product_path, "w");
     assert(product && fputs("JC11\n", product) >= 0 && !fclose(product));
     memset(dvs_requested_modes, 0, sizeof dvs_requested_modes);
     dvs_refresh_deck_bindings("JC11", 4u);
+    memset(dvs_ring.pair, 0, sizeof dvs_ring.pair); /* the tap below: deck N on pair N, all four at once */
+    for (int i = 0; i < 48; i++) {
+        rt_dvs_tone[i][0] = (int32_t)(2.5e8 * sin(6.283185307179586 * i / 48.0));
+        rt_dvs_tone[i][1] = (int32_t)(2.5e8 * cos(6.283185307179586 * i / 48.0));
+    }
+    dvs_scratch_fill_orig = rt_scratch_stock;
 }
 /* Engine fills every output and calls its Bluetooth sender inside the callback. */
 static uint32_t fake_master(void *host, void *context, int ic, const float *const *in, int oc, float *const *o, int frames) {
@@ -189,10 +288,306 @@ static uint32_t fake_master(void *host, void *context, int ic, const float *cons
 }
 
 /* Everything the hook runs on Engine's audio and render threads for one block. */
+/* #493 Mic FX: the Mixer::process wrapper, with a stand-in mixer that counts the blocks it got our effect buffers for. */
+static float rt_mic[4][MAX_FRAMES];
+static float *rt_mic_io[0x60];
+static unsigned rt_mic_wet;
+static void rt_mixer(void *mixer, void *buffers) {
+    float **io = buffers;
+    (void)mixer;
+    for (int i = 0; i < 4; i++) rt_mic_wet += io[0x2c + i] != rt_mic[i];
+}
+static void rt_mic_block(int frames) {
+    *(unsigned *)((char *)rt_mic_io + 0x140) = (unsigned)frames;
+    mic_fx_process(NULL, rt_mic_io);
+}
+
+static uint32_t rt_one_read(double at, void *self, uint32_t channels, float *o) {
+    (void)self; (void)channels;
+    o[0] = o[1] = 0.1f * wave[(uint32_t)at & (WAVE - 1)];
+    return 1;
+}
+/* Deck 1 plays Live Stems with a part out: one block with key lock, the next one frame at a time, faster, as Engine reads without key lock.
+ * Not in the blocks of MAX_FRAMES, which are longer than any Engine asks for: deck 4 is read that way too, and the clears of both decks' echo
+ * pieces, 9 KB each there, would not fit under the 64 KB for everything together. */
+static void rt_live_deck(int frames) {
+    static unsigned blocks;
+    static double at;
+    if (blocks++ & 1 || frames == MAX_FRAMES) {
+#if defined(__aarch64__)
+        assert(hook_ls_stem_read(ls_rt_sas, pair, 2u, 0, (uint32_t)frames) == 1);
+#else
+        assert(hook_sfx_read(ls_rt_sas, pair, 2u, 0, (uint32_t)frames) == 1); /* and the echo of their parts */
+#endif
+        return;
+    }
+    for (int i = 0; i < frames; i++) {
+        float two[2];
+        assert(hook_ls_single(at, ls_rt_sas, 2, two) == 1);
+        at = at > LS_RT_MAX_FRAMES - 8 ? 0 : at + 1.0884;
+    }
+}
+
+/* #541: the four gains of a deck whose EQ knobs are on its Stems, one past 12 o'clock, on their way to its render thread. */
+static unsigned rt_solo_events;
+static void rt_solo_engine(void *h, void *e) { (void)h; (void)e; rt_solo_events++; }
+static void rt_solo_init(void) {
+    solo_base = (uintptr_t)rt_solo_engine - build->solo_update_fn; /* where Engine's own handler is, for this build */
+    solo_on = 1;
+}
+static void rt_solo_block(void) {
+    static float turn;
+    static _Alignas(8) unsigned char solo_handler[0x40], solo_event[0x40];
+    const float db[SC_SOLO_PARTS] = {turn, -3.0f, 0.0f, 0.0f}, one = 1.0f;
+    const void *owner = ls_rt_sas;
+    float left[SC_SOLO_PARTS];
+    turn = turn >= SC_SOLO_TOP ? 0.0f : turn + 0.25f;
+    memcpy(ls_rt_sas + SFX_LEVELS, db, sizeof db);
+    memcpy(solo_handler + SOLO_OWNER, &owner, sizeof owner);
+    for (unsigned k = 0; k < SC_SOLO_PARTS; k++) memcpy(solo_event + SOLO_AMOUNTS + 4 * k, &one, sizeof one);
+    hook_solo_update(solo_handler, solo_event);
+    memcpy(left, solo_event + SOLO_AMOUNTS, sizeof left);
+    assert(left[0] == 1.0f && left[2] == sc_solo_rest(db[0]) && left[3] == left[2]);
+}
+
+#if !defined(__aarch64__)
+/* #511 Stems FX: four decks, every part of each taken out in the same block again and again, so 16 echoes start, ring and end; one deck
+ * reads its Stems in short stretches (a tiny loop). The stand-in for Engine's Stems reader hands over eight channels, as the real one does. */
+static _Alignas(8) unsigned char rt_sfx_sas[4][0x400], rt_sfx_deck[4][0x2000];
+static float rt_sfx_out[2][MAX_FRAMES];
+static unsigned rt_sfx_blocks, rt_sfx_reads, rt_sfx_rang;
+static int rt_sfx_read(void *self, float *const *ch, uint32_t channels, int64_t at, uint32_t n) {
+    (void)self;
+    rt_sfx_reads++;
+    for (uint32_t c = 0; c < channels; c++) for (uint32_t i = 0; i < n; i++) ch[c][i] = 0.1f * wave[((uint32_t)at + i * (c + 1)) & (WAVE - 1)];
+    return 1;
+}
+static int rt_sfx_blocks_read(void *self, float *const *ch, uint32_t channels, int64_t at, uint32_t n) { /* Engine's own block and one-frame reads */
+    (void)self; (void)channels;
+    for (uint32_t i = 0; i < n; i++) ch[0][i] = ch[1][i] = 0.1f * wave[((uint32_t)at + i) & (WAVE - 1)];
+    return 1;
+}
+static void rt_sfx_init(void) {
+    static _Alignas(4096) void *vtable[1024] = {[2] = (void *)rt_sfx_read};
+    static void *cache[2] = {NULL, cache}, *stream[0x98 / sizeof(void *)];
+    static _Alignas(8) void *stems[4][8];
+    sfx_reader_vtable = (uintptr_t)vtable;
+    stream[0x94 / sizeof(void *)] = cache; /* as DirectAccessSource: its stream, the cache in that, and in it the loaded source */
+    for (unsigned d = 0; d < 4; d++) {
+        const void *source = stems[d], *playback = ls_rt_pb;
+        stems[d][0] = vtable;
+        stems[d][4] = stream;
+        const double bpm = 118.0 + d, rate = 48000.0;
+        memcpy(rt_sfx_sas[d] + build->ls_sas_playback_state_off, &playback, sizeof playback);
+        memcpy(rt_sfx_sas[d] + build->ls_sas_active_src_off + 12, &source, sizeof source);
+        memcpy(&stems[d][6], &rate, sizeof rate); /* its source's sample rate */
+        memcpy((d ? rt_sfx_sas[d] : ls_rt_sas) + build->ls_sas_active_src_off + 8, &source, sizeof source); /* the reader of the track itself */
+        static _Alignas(8) unsigned char tempo[4][0x100];
+        const void *tempo_at = tempo[d], *tempo_vtable = tempo;
+        sfx_tempo_vtable = (uintptr_t)tempo_vtable;
+        memcpy(tempo[d], &tempo_vtable, sizeof tempo_vtable);
+        memcpy(tempo[d] + 0xe0, &bpm, sizeof bpm);
+        memcpy(rt_sfx_deck[d] + 0x48, &tempo_at, sizeof tempo_at);
+        ls_hook_decks[d].deck = rt_sfx_deck[d];
+        if (d) ls_hook_decks[d].sas = rt_sfx_sas[d]; /* deck 1's belongs to the Live Stems below: its echoes come from shared memory */
+    }
+    static _Alignas(4096) uintptr_t table[4096 / sizeof(uintptr_t)];
+    const uint32_t playing_parts = 1;
+    for (unsigned d = 0; d < 4; d++) memcpy(rt_sfx_sas[d] + build->ls_sas_active_src_off, &playing_parts, sizeof playing_parts);
+    ls_single_slot = table + 4;
+    sfx_sas_slots = table;
+    sfx_page = 4096;
+    stem_fx_settings(1);
+    assert(sfx_ready);
+}
+static void rt_sfx_press(void) { /* the pad thread's part, outside the callback */
+    if (rt_sfx_blocks % 48 == 0)
+        for (unsigned d = 0; d < 4; d++) {
+            __atomic_store_n(&sfx_decks[d].want_tick, sfx_ticks, __ATOMIC_RELAXED);
+            __atomic_store_n(&sfx_decks[d].want, rt_sfx_blocks % 96 ? 15u : 0xffu, __ATOMIC_RELEASE); /* by the pads, by the EQ knobs */
+        }
+    if (rt_sfx_blocks % 48 == 40) for (unsigned d = 0; d < 4; d++) __atomic_fetch_add(&sfx_decks[d].cuts, 1, __ATOMIC_ACQ_REL);
+}
+static void rt_sfx_block(int frames) { /* decks 2 and 3 with key lock (deck 2 in a tiny loop), deck 4 without, and faster */
+    static int64_t at[4];
+    static double single;
+    float *o[2] = {rt_sfx_out[0], rt_sfx_out[1]};
+    rt_sfx_blocks++;
+    ls_stem_read_fn engine = ls_stem_read_original;
+    ls_stem_read_original = rt_sfx_blocks_read;
+    for (unsigned d = 1; d < 3; d++) {
+        assert(hook_sfx_read(rt_sfx_sas[d], o, 2, at[d], (uint32_t)frames) == 1);
+        at[d] = d == 1 ? at[d] % 4096 + 7 : at[d] + frames;
+    }
+    ls_stem_read_original = engine;
+    for (int i = 0; i < frames; i++) {
+        float two[2];
+        assert(hook_ls_single(single, rt_sfx_sas[3], 2, two) == 1);
+        single += 1.0884;
+    }
+    for (unsigned d = 0; d < 4; d++) for (unsigned k = 0; k < 4; k++) rt_sfx_rang += sfx_decks[d].part[k].beat != 0;
+}
+#endif
+
+/* #464: four decks without key lock, each with its song and its Stems, through song_reader.h: at a tempo, scratched, in reverse, over a load and with
+ * a source that is busy now and then. */
+static float rt_song[1 << 14][SR_CHANNELS];
+static _Alignas(16) unsigned char rt_song_reader[8][64], rt_song_source[256], rt_song_spots[2][64];
+static unsigned rt_song_missed, rt_song_own;
+static double rt_song_place(const void *spot, double at) { return spot == rt_song_spots[1] ? 5e6 - at : at; }
+static uint32_t rt_song_ask(double at, void *self, uint32_t channels, float *out) { /* one frame, as Engine gives it at a whole place */
+    static unsigned tries;
+    if (++tries % 1900 == 0) return 0;
+    const double place = rt_song_place(SONG_FIELD(self, SONG_SPOT, const void *), at);
+    for (uint32_t c = 0; c < channels; c++) out[c] = rt_song[(unsigned)place & ((1 << 14) - 1)][c];
+    return 1;
+}
+static uint32_t rt_song_frame(double at, void *self, uint32_t channels, float *out) {
+    (void)self;
+    rt_song_own++;
+    for (uint32_t c = 0; c < channels; c++) out[c] = rt_song[(unsigned)at & ((1 << 14) - 1)][c];
+    return 1;
+}
+static void rt_song_init(void) {
+    for (unsigned i = 0; i < 1 << 14; i++) for (unsigned c = 0; c < SR_CHANNELS; c++) rt_song[i][c] = 0.3f * sinf((float)(i % 8192) * 0.1f + (float)c);
+    song_ask = rt_song_ask;
+    song_frame_original = rt_song_frame;
+    for (unsigned k = 0; k < 8; k++) {
+        const void *spot = rt_song_spots[k / 2 == 3], *source = rt_song_source;
+        const int64_t length = 10000000;
+        memcpy(rt_song_reader[k] + SONG_SPOT, &spot, sizeof spot);
+        memcpy(rt_song_reader[k] + SONG_SOURCE, &source, sizeof source);
+        memcpy(rt_song_reader[k] + SONG_FRAMES, &length, sizeof length);
+    }
+    for (unsigned b = 0; b < 2; b++) {
+        const uintptr_t place = (uintptr_t)rt_song_place;
+        memcpy(rt_song_spots[b] + SPOT_FN, &place, sizeof place);
+    }
+    static uintptr_t slots[16];
+    slots[4] = (uintptr_t)hook_song_frame; /* as after the patch */
+    song_slots = slots;
+    song_sound_settings(1);
+    song_asked = 1;
+    song_sound_poll();
+    assert(song_plays);
+}
+static void rt_song_decks(int frames) {
+    static double at[4] = {1000.3, 2000.7, 3e6, 4e6};
+    static unsigned blocks;
+    blocks++;
+    if (blocks % 50 == 0) __atomic_fetch_add(&song_loads, 1, __ATOMIC_ACQ_REL);
+    song_step = blocks / 100 % 4 == 3 ? 1 : 0; /* the short filter as well, and the way there */
+    for (unsigned d = 0; d < 4; d++) {
+        const double speed = d == 0 ? 1.0088 : d == 1 ? 5.0 * ((int)(blocks % 16) - 8) / 8.0 : d == 2 ? 2.1768 : 0.92;
+        for (int i = 0; i < frames; i++) {
+            float two[2], eight[8];
+            assert(hook_song_frame(at[d], rt_song_reader[2 * d], 2, two) == 1 && hook_song_frame(at[d], rt_song_reader[2 * d + 1], 8, eight) == 1);
+            if (!(fabsf(two[0]) < 1.0f && fabsf(eight[7]) < 1.0f)) rt_song_missed++;
+            at[d] += speed;
+            if (at[d] > 4.9e6 || at[d] < 100) at[d] = 1e6;
+        }
+    }
+    assert(!rt_song_missed);
+}
+
+/* Four decks with key lock (keylock_curve.h, keylock_grid.h): a reader and a stretcher each that calls its curve as the library does, while the tempo moves,
+ * the song jumps, the key is shifted, the choice is changed, and with one that is made and deleted all the time. */
+static float rt_kl_block[2][2 * 1200], rt_kl_song[2][3000];
+static struct rt_reader { _Alignas(16) char is[512], sound[256]; const uintptr_t *source; } rt_readers[5];
+static uintptr_t rt_kl_source[6];
+static struct rt_stretcher { const void *vtable, *inner; int64_t in; struct { const void *vtable; int channels; const void *core; } within; struct { const void *vtable; double at; } core; } rt_stretchers[5];
+static uintptr_t rt_kl_table[17];
+static unsigned rt_keylock_blocks;
+static int rt_kl_start(void *self) { ((struct rt_stretcher *)self)->core.at = 0; return 0; }
+static int rt_kl_front(void *self, float *const *in, int n, float *const *out, int how) {
+    (void)in, (void)n, (void)how;
+    return hook_keylock_curve_efficient(0.998f, &((struct rt_stretcher *)self)->core, out, 256, out);
+}
+static int rt_kl_first(void *self) { (void)self; return 2048; }
+static int rt_kl_give(void *self, float *const *in, int n) { (void)self, (void)in, (void)n; return 0; }
+static double rt_kl_rate(void *source) { (void)source; return 44100; }
+#define RT_READER(r, off, type) (*(type *)((r)->is + (off)))
+static void rt_kl_begin(void *reader) {
+    struct rt_reader *r = reader;
+    struct rt_stretcher *t = RT_READER(r, READER_STRETCHER, struct rt_stretcher *);
+    float pitch = 1.0f, *const in[2] = {rt_kl_song[0], rt_kl_song[1]}, *const to[2] = {rt_kl_block[0], rt_kl_block[1]};
+    hook_keylock_start(t);
+    hook_keylock_stretch((float)RT_READER(r, READER_STRETCH, double), t, &pitch, 1);
+    const int n = hook_keylock_first(t), given = hook_keylock_front(t, in, n, to, 0);
+    assert(n >= 2048 && n < 2048 + 512 + 161 && given > 200 && given < 1200);
+    for (int i = 0; i < given; i++) assert(rt_kl_block[0][i] > 0.2f && rt_kl_block[0][i] < 0.3f);
+    *(double *)(r->sound + SOUND_LABEL) = RT_READER(r, READER_START, double) * RT_READER(r, READER_STRETCH, double);
+    *(int *)(r->sound + SOUND_COUNT) = given;
+}
+static int rt_kl_stretch(float stretch, void *self, float *pitch, int sync) { (void)stretch, (void)self, (void)pitch, (void)sync; return 0; }
+static int64_t rt_kl_place(void *self) { return ((struct rt_stretcher *)self)->in; }
+static void rt_kl_gone(void *self) { (void)self; }
+static int rt_kl_curve(float step, void *core, float *const *in, int n, float *const *out) {
+    double *at = &((struct { const void *vtable; double at; } *)core)->at;
+    int given = 0;
+    (void)in;
+    for (; (int)*at < n; *at += (double)step) out[0][given] = out[1][given] = 0.25f, given++;
+    *at -= n;
+    return given;
+}
+static void rt_keylock_init(void) {
+    keylock_start = rt_kl_start, keylock_front = rt_kl_front, keylock_stretch = rt_kl_stretch, keylock_place = rt_kl_place, keylock_gone = rt_kl_gone;
+    keylock_curve[0] = keylock_curve[1] = rt_kl_curve;
+    keylock_cores[0] = (uintptr_t)rt_kl_table;
+    keylock_first = rt_kl_first, keylock_give = rt_kl_give, keylock_begin = rt_kl_begin;
+    rt_kl_source[5] = (uintptr_t)rt_kl_rate;
+    for (unsigned c = 0; c < 2; c++) for (int i = 0; i < 3000; i++) rt_kl_song[c][i] = 0.25f;
+    for (unsigned d = 0; d < 5; d++) {
+        struct rt_reader *r = &rt_readers[d];
+        r->source = rt_kl_source;
+        RT_READER(r, READER_STRETCHER, void *) = &rt_stretchers[d];
+        RT_READER(r, READER_SOURCE, void *) = &r->source;
+        RT_READER(r, READER_NOW, void *) = r->sound;
+        RT_READER(r, READER_ROOM, int) = 50000;
+        RT_READER(r, READER_RATE, double) = d & 1 ? 48000 : 44100;
+        RT_READER(r, READER_BEFORE, int) = 40;
+        RT_READER(r, READER_RESAMPLER, void *) = d & 1 ? r : NULL;
+        rt_stretchers[d].inner = &rt_stretchers[d].within;
+        rt_stretchers[d].within.channels = 2;
+        rt_stretchers[d].within.core = &rt_stretchers[d].core;
+        rt_stretchers[d].core.vtable = rt_kl_table;
+    }
+}
+static void rt_keylock_decks(void) {
+    const unsigned now = rt_keylock_blocks++;
+    const int was = song_on;
+    float pitch = 1.0f, *const out[2] = {rt_kl_block[0], rt_kl_block[1]};
+    song_on = now % 97 < 80;
+    for (unsigned d = 0; d < 5; d++) {
+        struct rt_stretcher *t = &rt_stretchers[d];
+        const float stretch = 1.0f / (0.92f + 0.05f * (float)d + 0.0001f * (float)(now / 8 % 100));
+        const int whole = (int)(stretch * 512);
+        for (unsigned c = 0; c < 2; c++) for (int i = 0; i < whole; i++) rt_kl_block[c][i] = 0.25f;
+        if (d == 4 && now % 40 == 39) hook_keylock_gone(t);
+        if (now % (300 + d) == 0 || (d == 4 && now % 40 == 0)) {
+            RT_READER(&rt_readers[d], READER_STRETCH, double) = RT_READER(&rt_readers[d], READER_STRETCH + 8, double) = (double)stretch;
+            RT_READER(&rt_readers[d], READER_START, double) = 777.7 * now - 2;
+            hook_keylock_begin(&rt_readers[d]);
+            for (unsigned c = 0; c < 2; c++) for (int i = 0; i < whole; i++) rt_kl_block[c][i] = 0.25f;
+        }
+        assert(hook_keylock_place(t) <= t->in);
+        hook_keylock_stretch(stretch, t, &pitch, 1);
+        RT_READER(&rt_readers[d], READER_STRETCH, double) = (double)stretch;
+        hook_keylock_give(t, NULL, 512);
+        const float step = (d == 3 && now % 64 < 16 ? 1.059463f : 1.0f) * (float)whole / (stretch * 512);
+        const int given = hook_keylock_curve_efficient(step, &t->core, out, whole, out);
+        assert(given > 0 && given < 600);
+        for (int i = 0; i < given; i++) assert(rt_kl_block[0][i] > -0.1f && rt_kl_block[0][i] < 0.4f);
+        t->in += 512;
+    }
+    song_on = was;
+}
+
 static void audio_block(int channels, int frames) {
     rt_copy_bytes = 0;
     rt_copy_max = 0;
     in_audio = 1;
+    rt_mic_block(frames);
     assert(hook_master_output(NULL, NULL, 0, NULL, channels, out, frames) == (uint32_t)(four_deck_pad_on && channels == 4 ? 8 : channels));
     hook_autogate_process(owner, pair, pair, (uint32_t)frames);
     hook_dub_echo(owner, pair, pair, (uint32_t)frames);
@@ -203,16 +598,24 @@ static void audio_block(int channels, int frames) {
 #endif
     hook_cfx_process(cfx_nodes, 2, pair, 2, pair, frames, NULL, NULL);
     hook_cfx_process(cfx_nodes + 1, 2, pair, 2, pair, frames, NULL, NULL);
-    assert(hook_ls_stem_read(ls_rt_sas, pair, 2u, 0, (uint32_t)frames) == 1);
+    rt_live_deck(frames);
+#if !defined(__aarch64__)
+    rt_sfx_block(frames);
+#endif
     hook_fx_common_chain(owner, pair, pair, (uint32_t)frames);
     hook_fx_turn_off(handler, event); hook_fx_turn_on(handler, event); hook_fx_switch(handler, event);
     hook_fx_change(handler, event); hook_fx_enable(handler, event);
+    dsp_fx_mapped = 1; /* BH-O55-6: an event that names its chains, then one of them renders */
+    hook_fx_switch(fx_handler, fx_event); hook_fx_turn_on(fx_handler, fx_event);
+    hook_fx_common_chain(fx_effect[1] + FX_COMMON, pair, pair, (uint32_t)frames);
+    dsp_fx_mapped = 0;
     hook_fx_mix(handler, event); hook_fx_parameter(handler, event);
     hook_playback_nudge(handler, event); hook_playback_tempo(handler, event); hook_time_stretch_jump(handler, event);
 #if !defined(__aarch64__)
     assert(sc_jog_wheel_eval_hook(180.0, 1.0) > 1.0);
     assert(sc_jog_motor_off_eval_hook(1.10) > 1.0);
 #endif
+    rt_solo_block();
     hook_ramp_time(handler, event); hook_motor_ramp_time(handler, event);
     hook_sampler_immediate(handler, event); hook_sampler_stop(handler, event); hook_sampler_play(handler, event);
     assert(alsa_writei_recover(&rt_alsa_pcm, out[0], (unsigned long)frames, rt_alsa_writei_ok, NULL, NULL) == frames);
@@ -224,7 +627,8 @@ static void audio_block(int channels, int frames) {
     dvs_ring.tail = dvs_ring.head;
     dvs_ring.active_mask = (rt_dvs_blocks++ & 1u) ? UINT32_C(0xf) : UINT32_C(0x3);
     dvs_ring.packed_aux_mic = 0;
-    for (int i = 0; i < frames * 8; i++) rt_dvs_pcm[i] = (int32_t)(0x12340000u + (unsigned)i);
+    for (int i = 0; i < frames * 8; i++) rt_dvs_pcm[i] = rt_dvs_tone[(rt_dvs_at + (unsigned)i / 8u) % 48u][i & 1];
+    rt_dvs_at += (unsigned)frames;
     assert(dvs_rt_capture_tap_and_mute(&dvs_ring, rt_dvs_pcm, (uint32_t)frames,
                                        DVS_ALSA_FMT_S32_LE, 8u, 32u, 48000u) == 1);
     for (int i = 0; i < frames; i++) {
@@ -234,6 +638,15 @@ static void audio_block(int channels, int frames) {
             }
         }
     }
+    rt_mixer_inputs(frames);
+    rt_scratch_decks(frames);
+    rt_song_decks(frames);
+    const size_t others = rt_copy_bytes; /* the key lock part has a limit of its own, so that the one for all the rest stays as it was */
+    rt_copy_bytes = 0;
+    rt_keylock_decks();
+    assert(rt_copy_bytes <= 57344u); /* five stretchers at once: 6 KB for a block of each, and all of them just started */
+    rt_copy_bytes = others;
+    rt_sync_phase(frames);
     if (rt_capture_enabled) live_capture_push(rt_capture_pcm, (uint32_t)frames, &rt_capture_info);
     if (trip) usleep(0);
     in_audio = 0;
@@ -294,6 +707,8 @@ static void *rt_contended_controls(void *unused) {
 #endif
 
 int main(int argc, char **argv) {
+    rt_keylock_init();
+    rt_song_init();
     trip = argc > 1 && !strcmp(argv[1], "selftest");
     for (int i = 0; i < WAVE; i++) wave[i] = sinf((float)i * 6.2831853f / WAVE);
     for (unsigned i = 0; i < MAX_FRAMES * 8u; i++) rt_capture_pcm[i] = (i & 1u) ? -100000000 : 100000000;
@@ -302,6 +717,7 @@ int main(int argc, char **argv) {
     dsp_originals[DSP_AUTOGATE] = dsp_originals[DSP_COMMON] = dsp_originals[DSP_DUB_ECHO] = (void *)fake_process;
     dsp_originals[DSP_WASH] = dsp_originals[DSP_FLANGER] = (void *)fake_process;
     dsp_originals[DSP_MASTER] = (void *)fake_master;
+    fx_channel_init();
     /* A MemberFunctionHandler bound to `owner` (dsp_bound_owner), and a finite event for every hook. */
     void *bound = owner;
     memcpy(handler + (sizeof(void *) == 8 ? 24 : 0x0c), &bound, sizeof bound);
@@ -319,6 +735,18 @@ int main(int argc, char **argv) {
     bt_send_orig = fake_sender;
     stream_rate = 44100;
     gain_enabled = lim_enabled = 1;
+    oeq_pairs = 2; /* #511 Output EQ on Main and Booth, every band turned */
+    for (int b = 0; b < SC_OEQ_BANDS; b++) { float g = sc_oeq_db(b == 1 ? -6 : 9); memcpy(&oeq_gain_bits[b], &g, sizeof g); }
+    hp_pair = 2; /* #540 Headphone Gain on the third pair, +10 dB */
+    { const float loud = sc_oeq_db(10); memcpy(&hp_gain_bits, &loud, sizeof loud); }
+    micfx_next = rt_mixer;
+    mfx_memory = calloc(2, sc_mfx_bytes());
+    assert(mfx_memory);
+    for (int c = 0; c < 4; c++) {
+        for (int i = 0; i < MAX_FRAMES; i++) rt_mic[c][i] = 0.3f * wave[(unsigned)(i + c) & (WAVE - 1)];
+        rt_mic_io[0x2c + c] = rt_mic[c];
+    }
+    assert(sc_tap_memory(&live_tap));
     live_tap.on = 1;
     static struct sc_tap4_shm rt_tap4;
     rt_tap4.armed = 1;
@@ -336,6 +764,15 @@ int main(int argc, char **argv) {
         .frame_bytes = 32u, .format = SC_PHONO_FMT_S32_LE, .is_playback = 0, .access_ok = 1
     };
     rt_capture_enabled = __atomic_load_n(&alsa_capture_pcm, __ATOMIC_ACQUIRE) == (uintptr_t)&rt_capture_handle;
+    assert(hf_on(HF_DSP_GUARDS)); /* reads hook-disable.conf once, in snd_pcm_hw_params, before there is any audio */
+    alsa_readi_cache = (void *)rt_mi_readi; alsa_writei_cache = (void *)rt_mi_writei;
+    alsa_state_cache = (void *)rt_alsa_state; alsa_prepare_cache = (void *)rt_alsa_state;
+    dvs_pcm_record_capture(&rt_mi_in, "hw:0", 48000u, MI_CH, DVS_ALSA_FMT_S32_LE, 32u, 3, 0);
+    mi_note_output(&rt_mi_out, "hw:0", 48000u, MI_CH, DVS_ALSA_FMT_S32_LE, 3, 1);
+    assert(mi_out == (uintptr_t)&rt_mi_out && dvs_capture_pcm == (uintptr_t)&rt_mi_in);
+    memset(dvs_ring.pair, 0, sizeof dvs_ring.pair); /* deck N on pair N again, see test_dvs_pair_gate */
+    for (int i = 0; i < MAX_FRAMES * MI_CH; i++) rt_mi_play[i] = (int32_t)(0.4f * wave[(unsigned)(i * 3) & (WAVE - 1)] * 2147483647.5);
+    mi.armed = 1;
     phono_is_player = 1;
     jog_nudge_curve_mode = SC_JOG_CURVE_CDJ;
     jog_nudge_max_mode = SC_JOG_MAX_150;
@@ -372,6 +809,7 @@ int main(int argc, char **argv) {
             build = &engine_builds[i];
     assert(build && build->ls_stem_read_fn);
     ls_stem_read_original = fake_ls_stem_read;
+    ls_single_original = rt_one_read;
     memset(ls_rt_pb, 0, sizeof ls_rt_pb);
     memset(ls_rt_sas, 0, sizeof ls_rt_sas);
     void *pb_ptr = ls_rt_pb;
@@ -397,7 +835,12 @@ int main(int argc, char **argv) {
     ls_hook_decks[0].sas = ls_rt_sas;
     ls_hook_decks[0].slots[0].shm = (const struct ls_shm_region *)ls_rt_shm_bytes;
     ls_hook_decks[0].slots[0].bytes = sizeof ls_rt_shm_bytes;
+    assert(ls_deck_memory(&ls_hook_decks[0]));
     ls_hook_decks[0].published_slot = 1;
+    rt_solo_init();
+#if !defined(__aarch64__)
+    rt_sfx_init();
+#endif
 
     static const int sizes[] = {64, 225, 256, MAX_FRAMES};
     enum { SIZES = sizeof sizes / sizeof *sizes, LAYOUTS = 3, BLOCKS = 700, PASSES = 4 };
@@ -446,6 +889,24 @@ int main(int argc, char **argv) {
                     __atomic_store_n(&cfx_render_rate, cfx_rates[block / 64 % (sizeof cfx_rates / sizeof *cfx_rates)], __ATOMIC_RELAXED);
                     sc_pfx_instance_prepare(&cfx_channels[0].dsp);
                     cfx_new_service(1, __atomic_load_n(&cfx_style, __ATOMIC_RELAXED), CFX_SLOT_ALL, 0);
+                    { /* Mic FX: Reverb, Echo and off in turn on each microphone, in every pairing; Mic 2 over to AUX now and then */
+                        static const int types[] = {SC_MFX_REVERB, SC_MFX_ECHO, SC_MFX_OFF};
+                        const float amount = block / 32 % 2 ? 1.0f : 0.4f, seconds = block / 64 % 2 ? 0.5f : 0.25f;
+                        uint32_t bits;
+                        memcpy(&bits, &amount, sizeof bits);
+                        __atomic_store_n(&mfx_amount_bits[0], bits, __ATOMIC_RELAXED);
+                        const float amount2 = block / 48 % 2 ? 0.7f : 0.2f;
+                        memcpy(&bits, &amount2, sizeof bits);
+                        __atomic_store_n(&mfx_amount_bits[1], bits, __ATOMIC_RELAXED);
+                        memcpy(&bits, &seconds, sizeof bits);
+                        __atomic_store_n(&mfx_seconds_bits, bits, __ATOMIC_RELAXED);
+                        __atomic_store_n(&mfx_type[0], types[block / 160 % 3], __ATOMIC_RELAXED);
+                        __atomic_store_n(&mfx_type[1], types[block / 96 % 3], __ATOMIC_RELAXED);
+                        __atomic_store_n(&aux_input_select, block / 256 % 2, __ATOMIC_RELEASE);
+                    }
+#if !defined(__aarch64__)
+                    rt_sfx_press();
+#endif
                     unsigned long long start = now_ns();
                     audio_block(channels, frames);
                     unsigned long long elapsed = now_ns() - start, *least = &best[n][layout][block];
@@ -460,7 +921,13 @@ int main(int argc, char **argv) {
                 }
             }
     assert(bt_render == 48000 && bt_idle < BT_IDLE && bt_rates_seen == 7); /* all three Bluetooth paths ran */
-    assert(event_calls == (unsigned)(PASSES * SIZES * LAYOUTS * BLOCKS * 15));
+    assert(rt_mic_wet); /* and so did the Mic FX */
+#if !defined(__aarch64__)
+    assert(rt_sfx_reads && rt_sfx_rang > rt_sfx_blocks); /* and the Stems FX */
+    stem_fx_settings(0);
+#endif
+    assert(event_calls == (unsigned)(PASSES * SIZES * LAYOUTS * BLOCKS * 17));
+    assert(rt_solo_events == (unsigned)(PASSES * SIZES * LAYOUTS * BLOCKS));
 #if !defined(__aarch64__)
     assert(sc_pfx_routes[0].dsp.mode == SC_PFX_FLANGER && sc_pfx_routes[0].dsp.wet > 0.99f); /* and so did the Jet Flanger */
     {
@@ -501,8 +968,8 @@ int main(int argc, char **argv) {
          * engine above, so this stage must keep its original classic-bank assertions. */
         __atomic_store_n(&cfx_engine_new, 0, __ATOMIC_RELEASE);
         for (int pass = 0; pass < RC_PASSES; pass++) {
-            memset(cfxn, 0, sizeof cfxn);
-            memset(&cfx_channels[0].dsp, 0, sizeof cfx_channels[0].dsp);
+            fresh_cfxn();
+            fresh_instance(&cfx_channels[0].dsp);
             __atomic_store_n(&cfx_style, SC_PFX_SPACE, __ATOMIC_RELAXED);
             __atomic_store_n(&cfx_overrides, 0u, __ATOMIC_RELAXED);
             __atomic_store_n(&cfx_slot, CFX_SLOT_ALL, __ATOMIC_RELAXED);
@@ -543,16 +1010,16 @@ int main(int argc, char **argv) {
         __atomic_store_n(&cfx_engine_new, 1, __ATOMIC_RELEASE);
         rc_misses = 0;
         rc_worst = 0;
-        memset(cfxn, 0, sizeof cfxn);
-        memset(&cfx_channels[0].dsp, 0, sizeof cfx_channels[0].dsp);
+        fresh_cfxn();
+        fresh_instance(&cfx_channels[0].dsp);
         __atomic_store_n(&cfx_style, SC_PFX_SPACE, __ATOMIC_RELAXED);
         __atomic_store_n(&cfx_overrides, 0u, __ATOMIC_RELAXED);
         __atomic_store_n(&cfx_slot, CFX_SLOT_ALL, __ATOMIC_RELAXED);
         cfx_control_type("Filter");
         hook_cfx_value(&cfx_control, 0.95f);
         for (int pass = 0; pass < RC_PASSES; pass++) {
-            memset(cfxn, 0, sizeof cfxn);
-            memset(&cfx_channels[0].dsp, 0, sizeof cfx_channels[0].dsp);
+            fresh_cfxn();
+            fresh_instance(&cfx_channels[0].dsp);
             hook_cfx_value(&cfx_control, 0.95f);
             for (unsigned block = 0; block < RC_BLOCKS; block++) {
                 const unsigned rate = block < 360 ? 0u : (block < 720 ? 48000u : (block < 1080 ? 96000u : 44100u));

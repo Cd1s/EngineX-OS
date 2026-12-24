@@ -68,23 +68,59 @@ func normalizeStemsTarget(val string) string {
 }
 
 func readStemsTarget(getenv func(string) string) string {
+	val, ok := readUISetting(getenv, "stems_target")
+	if !ok {
+		return stemsTargetOfficial
+	}
+	return normalizeStemsTarget(val)
+}
+
+// readStemsQuality is the Web Console's Stems quality (#507): high, or standard when absent or anything else.
+func readStemsQuality(getenv func(string) string) string {
+	val, _ := readUISetting(getenv, "stems_quality")
+	return stems.NormalizeQuality(val)
+}
+
+// readUISetting returns the last value of key in the deck's UI settings file.
+func readUISetting(getenv func(string) string, key string) (string, bool) {
 	path := defaultUISettingsPath
 	if getenv != nil {
 		path = cmp.Or(strings.TrimSpace(getenv("ENGINEX_UI_SETTINGS")), defaultUISettingsPath)
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return stemsTargetOfficial
+		return "", false
 	}
-	target := stemsTargetOfficial
+	val, found := "", false
 	for _, line := range strings.Split(string(b), "\n") {
-		key, val, ok := strings.Cut(strings.TrimSpace(line), "=")
-		if !ok || strings.TrimSpace(key) != "stems_target" {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok || strings.TrimSpace(k) != key {
 			continue
 		}
-		target = normalizeStemsTarget(val)
+		val, found = v, true
 	}
-	return target
+	return val, found
+}
+
+type wantedQualityKey struct{}
+
+// withWantedQuality carries the Web Console's Stems quality to every renderer this session tries.
+func withWantedQuality(ctx context.Context, q string) context.Context {
+	return context.WithValue(ctx, wantedQualityKey{}, stems.NormalizeQuality(q))
+}
+
+// qualityFor asks a renderer for High only when the DJ chose High and the renderer offers it (#507). The deck's own
+// separator has one quality; a renderer that does not list High renders Standard, as it always did.
+func qualityFor(ctx context.Context, offersHigh bool, who string) *stems.QualityChoice {
+	want, _ := ctx.Value(wantedQualityKey{}).(string)
+	if want != stems.QualityHigh {
+		return &stems.QualityChoice{}
+	}
+	if !offersHigh {
+		fmt.Fprintf(os.Stderr, "%s does not offer the High Stems quality; it renders Standard\n", who)
+		return &stems.QualityChoice{}
+	}
+	return &stems.QualityChoice{Want: stems.QualityHigh}
 }
 
 func parseChildVersions(args []string) (hv, pv string) {
@@ -124,6 +160,7 @@ func Main(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	ctx = stems.WithVersions(ctx, hv, pv)
+	ctx = withWantedQuality(ctx, readStemsQuality(os.Getenv))
 	local := func(in io.Reader, out io.Writer) error {
 		// Only the deck's own separator is CPU-heavy: split it off on the deck, never at the audio's expense.
 		// The relay and LAN paths run unguarded on purpose, as in v5.3.0.5-r1. They only forward Engine's
@@ -275,12 +312,13 @@ func runTargetWithReceipt(ctx context.Context, target string, client stems.Clien
 		if err == nil {
 			v := src.view()
 			var fellBack bool
-			fellBack, err = proxyStemsTracked(ctx, client.Endpoint, client.Secret, offer.AAC2, v, out)
+			choice := qualityFor(ctx, offer.HighQuality, "remote stems ("+client.Source+")")
+			fellBack, err = proxyStemsTracked(stems.WithQuality(ctx, choice), client.Endpoint, client.Secret, offer.AAC2, v, out)
 			if !next(err, v) {
 				if err != nil {
 					return fmt.Errorf("remote stems (%s): %w", client.Source, err)
 				}
-				emit(offer.Backend, offer.Backend, offer.Backend, stemsTargetServer, client.Endpoint, fellBack)
+				emit(offer.Backend, offer.Backend, cmp.Or(choice.Model, offer.Backend), stemsTargetServer, client.Endpoint, fellBack)
 				return nil
 			}
 		}
@@ -296,12 +334,13 @@ func runTargetWithReceipt(ctx context.Context, target string, client stems.Clien
 			if err == nil {
 				v := src.view()
 				var fellBack bool
-				fellBack, err = proxyStemsTracked(ctx, st.Endpoint, "", st.AAC2, v, out)
+				choice := qualityFor(ctx, stems.OffersQuality(st.Qualities, stems.QualityHigh), "LAN stems ("+st.Endpoint+")")
+				fellBack, err = proxyStemsTracked(stems.WithQuality(ctx, choice), st.Endpoint, "", st.AAC2, v, out)
 				if !next(err, v) {
 					if err != nil {
 						return fmt.Errorf("LAN stems (%s): %w", st.Endpoint, err)
 					}
-					emit(st.Backend, st.Backend, st.Backend, stemsTargetLAN, cmp.Or(st.Hostname, st.Endpoint), fellBack)
+					emit(st.Backend, st.Backend, cmp.Or(choice.Model, st.Backend), stemsTargetLAN, cmp.Or(st.Hostname, st.Endpoint), fellBack)
 					return nil
 				}
 			}

@@ -342,7 +342,6 @@ func (s *Server) applyTracklistToggle(on bool, title, mode, audioFile string) {
 			base := strings.TrimSuffix(filepath.Base(audioFile), filepath.Ext(audioFile))
 			_ = tracklist.WriteSidecars(done, filepath.Dir(audioFile), base, filepath.Base(audioFile))
 		}
-		s.writeMediaSessionSidecars(done)
 		go s.pushTracklistToPeers(tracklist.PeerSyncMessage{Action: "stop", Session: done})
 	}
 }
@@ -398,7 +397,6 @@ func (s *Server) broadcastMetadataPost(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	_ = b.UpdateMetadata(artist, title)
 	var onset time.Time
 	if onsetMS > 0 {
 		onset = time.UnixMilli(onsetMS).UTC()
@@ -407,7 +405,7 @@ func (s *Server) broadcastMetadataPost(w http.ResponseWriter, r *http.Request) {
 	if deck > 0 {
 		label = fmt.Sprintf("Deck %d", deck)
 	}
-	if _, added := s.TracklistManager().RecordDirectTrack(time.Now(), tracklist.Entry{
+	entry := tracklist.Entry{
 		StartedAt:   onset,
 		Deck:        deck,
 		Channel:     deck,
@@ -417,7 +415,18 @@ func (s *Server) broadcastMetadataPost(w http.ResponseWriter, r *http.Request) {
 		BPM:         bpm,
 		Key:         keyName,
 		Streaming:   streaming,
-	}); added {
+	}
+	// #199: recPos is where this track came in, in seconds of the running stock recording. recOnly: the stream has it already.
+	if recording := q.Get("recording"); recording != "" {
+		pos, _ := strconv.ParseFloat(q.Get("recPos"), 64)
+		s.recordRecordingTrack(recording, pos, entry)
+		if q.Get("recOnly") == "1" {
+			respond(w, s.broadcastStatus())
+			return
+		}
+	}
+	_ = b.UpdateMetadata(artist, title)
+	if _, added := s.TracklistManager().RecordDirectTrack(time.Now(), entry); added {
 		if sess, ok := s.TracklistManager().Active(); ok {
 			go s.pushTracklistToPeers(tracklist.PeerSyncMessage{Action: "sync", Session: sess})
 		}

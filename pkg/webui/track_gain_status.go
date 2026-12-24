@@ -31,7 +31,7 @@ import (
 //	           for the track (lost, never queued) it ends after trackGainMeasureWait. A failed measurement is "estimate".
 //	measured   the BS.1770 reading of the file is applied (the sidecar's, or the measurement just finished)
 //	kept       the measurement arrived while the deck played: the estimate stays, the next load uses the reading
-//	estimate   no measurement can come (a streamed track, a file that gave no reading): the estimate is applied
+//	estimate   no measurement can come (a file that gave no reading): the estimate is applied
 //	hidden     nothing to show; reason says why ("none": no track or nothing known of it, "line": channel on Line/Phono,
 //	           "inactive": the hook applies no gain, "hook": the hook did not answer within trackGainAppliedWait)
 //
@@ -204,13 +204,11 @@ func (s *Server) trackGainStatusGet(w http.ResponseWriter, r *http.Request) {
 	s.trackGainQMu.Lock()
 	q := s.trackGainQ
 	s.trackGainQMu.Unlock()
-	if q != nil {
-		st.Lock()
-		keys := st.key
-		st.Unlock()
-		for ch := range active {
-			active[ch] = q.has(keys[ch])
-		}
+	st.Lock()
+	keys := st.key
+	st.Unlock()
+	for ch := range active {
+		active[ch] = q != nil && q.has(keys[ch]) || s.streamedGainPending(keys[ch])
 	}
 	st.Lock()
 	decks := make([]trackGainDeckStatus, 0, 4)

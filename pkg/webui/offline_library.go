@@ -1530,6 +1530,11 @@ func (s *Server) scanOfflineLibrary() offlineSnapshot {
 	}
 
 	// Build playlist summaries per service.
+	lang := sync.OnceValue(func() string {
+		s.uiMu.Lock()
+		defer s.uiMu.Unlock()
+		return s.loadUI().Language
+	})
 	for _, pl := range store.Playlists {
 		if !isOfflineService(pl.Service) || !isSafeOfflineID(pl.ID) {
 			continue
@@ -1543,7 +1548,7 @@ func (s *Server) scanOfflineLibrary() offlineSnapshot {
 		downloading := activeCopy[offlinePlaylistKey(pl.Service, pl.ID)]
 		snap.Playlists[pl.Service] = append(snap.Playlists[pl.Service], offlinePlaylistView{
 			ID:          pl.ID,
-			Name:        pl.Name,
+			Name:        listName(lang, pl.Service, providers.Playlist{ID: pl.ID, Title: pl.Name}),
 			TrackCount:  len(pl.TrackIDs),
 			CachedCount: cachedCount,
 			Downloading: downloading,

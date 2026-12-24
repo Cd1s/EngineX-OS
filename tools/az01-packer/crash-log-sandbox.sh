@@ -193,7 +193,7 @@ in_unit systemd-journald.service "$journald" > "$B/journald-$boot.log" 2>&1 &
 for _ in $(seq 100); do [ -S "$R/run/systemd/journal/stdout" ] && break; sleep 0.1; done
 [ -S "$R/run/systemd/journal/stdout" ] || { echo "CRASHLOG FAIL|$board|boot $boot: journald did not start|"; cat "$B/journald-$boot.log"; exit 1; }
 chroot "$R" /usr/bin/dbus-daemon --system --fork --nopidfile > "$B/dbus-$boot.log" 2>&1 || :
-in_unit "$unit" "${env_base[@]}" systemd-cat -t stream-sync /tmp/enginex/enginex-suite stream-sync --listen 127.0.0.1:8080 \
+in_unit "$unit" "${env_base[@]}" systemd-cat -t stream-sync /tmp/enginex/enginex-suite stream-sync --listen :8080 \
     --https-listen "" --access-token "$TOKEN" --state-dir /data/enginex/state --downloads /data/enginex/Stream \
     --deemixd "" --disable-guard &
 ss=$!

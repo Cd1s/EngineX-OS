@@ -130,7 +130,7 @@ func TestConsoleSettingsUseShortDescriptionsAndCompactLanguagePicker(t *testing.
 		"sRestoreBpm", "sJogInvert", "sFxTimeMode", "sColorFxSlot", "sColorFx", "sColorFxSweep",
 		"sPitchBendBeatJump", "sFxOffOnLoad", "sReadOnlyMedia", "sFineTempoMode", "sFineTempoRange",
 		"sMixstreamFx", "sDeckBarAction", "sRollHideTriplets", "sPadModeSlot", "sBtOut", "sOmni",
-		"sRbLibraryView", "sShare", "sRbxShare", "sHttps", "sSdHighSpeed", "sDriveProtect",
+		"sRbLibraryView", "sShare", "sRbxShare", "sHttps", "sSdHighSpeed", "sDriveProtect", "sBootFilm",
 		"sStagelinqTimeout", "verboseLogSub", "audioXrunsSub",
 	}
 	start, end := strings.Index(page, "const T={"), strings.Index(page, "\n};\n")

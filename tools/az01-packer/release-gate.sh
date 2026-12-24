@@ -30,6 +30,8 @@
 #     and refuses (in boot2, the phase that runs the new image's online update) an unsigned one, one signed by another key, one whose list was edited
 #     after signing, one whose image differs from the signed SHA-256, and a genuine signed
 #     list of one revision shown under the tag of another (the list names its release tag);
+#     Engine runs on a read-only root, as on a deck (deck-root.sh), and a streamed track's
+#     file under /data must get its row in the deck's own library (#451);
 #  4. second boot after power cut on the same /data and internal Engine library
 #     (boot 2, #140): verifies running-sentinel dirty QML cache purge without false
 #     safe-mode, persisted settings/SSH key/library, full boot splash dismissal +
@@ -46,6 +48,8 @@ SELF=$(realpath "$0")
 REPO=$(cd "$(dirname "$SELF")/../.." && pwd)
 . "$REPO/rootfs-overlay/usr/libexec/enginex-migration"
 . "$REPO/tools/az01-packer/elf-loader-audit.sh"
+. "$REPO/tools/az01-packer/deck-root.sh"
+. "$REPO/tools/az01-packer/gate-own-import.sh"
 PATH_DECK=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 pass() { echo "PASS $*" | tee -a "$W/results.txt"; }
@@ -158,10 +162,24 @@ old_verifies_signatures() {
     xz -dc "$R$N_SHARE/$N_UNIT-suite.xz" 2>/dev/null | grep -ac 'SHA256SUMS.txt.sig' > /dev/null
 }
 
+# Which mock repository the deck asks: the named one, or without a name its own again. The deck saves its settings by itself while we write the
+# same file (Engine's screen sends the playhead about a minute after the start), and a save that had read the file before us takes our line away
+# or brings it back. So look again until it stays as we want it.
+ask_repo() { # <settings.conf> [suffix of the mock repository]
+    local want=${2:+github_repo=Cd1s/EngineX-OS-$2} n
+    for n in 1 2 3 4 5 6; do
+        sed -i '\#^github_repo=Cd1s/EngineX-OS-#d' "$1"
+        [ -z "$want" ] || echo "$want" >> "$1"
+        sleep 0.5
+        [ "$(grep '^github_repo=Cd1s/EngineX-OS-' "$1" || :)" != "$want" ] || return 0
+    done
+    return 1
+}
+
 # A deck refuses an update that does not verify: say why, install nothing (#239).
 refusal() { # <suffix of the mock repo / release> <message the deck shows>
     local sfx=$1 msg=$2 ui=$(data_dir)/ui/settings.conf
-    echo "github_repo=Cd1s/EngineX-OS-$sfx" >> "$ui"
+    ask_repo "$ui" "$sfx" || :
     : > "$R/tmp/gate-shim.log"
     curl -sf http://127.0.0.1:8080$N_API/update > "$W/boot2-$sfx-offer.json" || :
     check "boot2: the $sfx release is offered, so the refusal is the signature's" json "$W/boot2-$sfx-offer.json" \
@@ -172,7 +190,7 @@ refusal() { # <suffix of the mock repo / release> <message the deck shows>
     check "boot2: the $sfx release is refused: $msg" json "$W/boot2-$sfx-result.json" "j.get('error') == '$msg' and not j.get('updating')"
     check "boot2: the $sfx release: az01-update never ran, no image kept" \
         bash -c "! grep -q 'az01-update' '$R/tmp/gate-shim.log' && test ! -e '$W/data/az01-update.img' && test ! -e '$W/data/az01-update.img.part'"
-    sed -i "\#^github_repo=Cd1s/EngineX-OS-$sfx\$#d" "$ui"
+    ask_repo "$ui" || :
 }
 
 # The deck's data directory after prepare ran: /data/enginex since 5.3.0.3 (#103), the real
@@ -184,11 +202,14 @@ data_dir() {
 
 # --- phase: one boot of one rootfs, PID 1 of its own pid + mount namespace ---
 phase() {
-    local name=$1 R=$W/$1 v
-    [ "$name" != boot2 ] || R=$W/new
+    local name=$1 image=$W/$1 R=$W/root v
+    [ "$name" != boot2 ] || image=$W/new
     local legacy_ota=0
-    names "$R"
     mount --make-rprivate /
+    # Engine runs on a bind of the image that deck_root_readonly makes read-only, as a deck's root is.
+    mkdir -p "$R"
+    mount --bind "$image" "$R"
+    names "$R"
     for d in tmp run dev sys media; do mount -t tmpfs tmpfs "$R/$d"; done
     if [ -d "$R/var/volatile" ]; then
         mount -t tmpfs tmpfs "$R/var/volatile"
@@ -251,6 +272,7 @@ SH
         echo 0 > "$R/proc/sys/$k"
     done
     printf '           CPU0\n' > "$R/proc/interrupts"
+    check "$name: the root file system is read-only, as on a deck" deck_root_readonly "$R"
     in_root $N_LIBEXEC-etc-reset > "$W/$name-boot.log" 2>&1 || fail "$name: etc-reset"
     if in_root $N_LIBEXEC-prepare >> "$W/$name-boot.log" 2>&1; then pass "$name: prepare"
     else fail "$name: prepare"; fi
@@ -347,6 +369,7 @@ SH
         want=$(find "$ui/packs/$LANG_PACK" -type f ! -name QmlWarnings.qml | wc -l)
         mkdir -p "$ui/packs/$LANG_PACK/Skins/Common/Items"
         cp "$REPO/tools/az01-packer/gate-ui-probe.qml" "$ui/packs/$LANG_PACK/Skins/Common/Items/QmlWarnings.qml"
+        own_import_file "$W/data"
     elif [ "$name" = boot2 ]; then
         want=$(find "$ui/packs/$LANG_PACK" -type f ! -name QmlWarnings.qml | wc -l)
     fi
@@ -428,6 +451,7 @@ SH
         JP07|JP08|JP13|JP14) check "new: player $PRODUCT has no Color FX channel knobs (no Sweep FX)" bash -c "! grep -aqF 'engine-ui-hook: Color FX channel knobs installed' '$log'" ;;
         *) check "new: Color FX channel knobs installed on console $PRODUCT (SweepFxControl slot patch)" grep -aqF 'engine-ui-hook: Color FX channel knobs installed' "$log" ;;
         esac
+        own_library_import "$log" "$W/data"
         note "new: render probe: $(grep -ao 'SCPROBE [a-z]*|.*|' "$log" | grep -v 'SCPROBE done' | tr '\n' ' ')"
         check "new: Engine build matched (Engine $BASE)" grep -aq "engine-ui-hook: Engine $BASE" "$log"
         check "new: $EXPECT_APPLIED Engine patches applied (TidalAPI gateway, Stems, getConfig...)" \
@@ -527,9 +551,9 @@ SH
         # This image must not be offered the release it was built for (a same-version
         # re-release has the tag v<version>-rN, which is newer than <version> alone).
         # Another repository name is another cache entry; the mock answers it with that release.
-        echo 'github_repo=Cd1s/EngineX-OS-installed' >> "$W/data/enginex/ui/settings.conf"
+        ask_repo "$W/data/enginex/ui/settings.conf" installed || :
         curl -sf http://127.0.0.1:8080$N_API/update > "$W/$name-update-installed.json" || :
-        sed -i '/^github_repo=Cd1s\/EngineX-OS-installed$/d' "$W/data/enginex/ui/settings.conf"
+        ask_repo "$W/data/enginex/ui/settings.conf" || :
         check "$name: the installed release $RELTAG is not offered again" json "$W/$name-update-installed.json" \
             "j.get('currentVersion') == '$NEWV' and j.get('latestVersion') == '$RELTAG' and j.get('updateAvailable') is False"
     fi
@@ -724,7 +748,9 @@ export BOOT2_SECONDS=${GATE_BOOT2_SECONDS:-30}
 # #381 / Filter Reverb: the two Mixstream edits are strictly board-gated to NH08/NH08S/NH10.
 # #477: replaced 2 static isReadOnly->false edits with 1 onDevicesAdded RO branch edit (-1 net).
 # #391: +2 outer-ring/motor-off jog nudge sites strictly board-gated to players (JP07/JP08/JP13/JP14).
-case $PRODUCT in JP07|JP08|JP13|JP14) applied=23 ;; NH08) applied=32 ;; *) applied=30 ;; esac
+# #360: +1 Engine Link clock stream start order on all models.
+# NH08: + 2 Mixstream sites; PRIME 4, PRIME 2, PRIME GO: + 3 sites of the start that does not wait for the sound input.
+case $PRODUCT in JP07|JP08|JP13|JP14) applied=24 ;; NH08) applied=33 ;; *) applied=34 ;; esac
 export UPDATE_TIMEOUT=${GATE_UPDATE_TIMEOUT:-900} EXPECT_APPLIED=${GATE_EXPECT_APPLIED:-$applied} EXPECT_DSP=${GATE_EXPECT_DSP:-21}
 mkdir -p "$W/bin" "$W/tls" "$W/mock/assets"
 : > "$W/results.txt"

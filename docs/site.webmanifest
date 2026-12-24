@@ -1,11 +1,11 @@
 {
   "name": "EngineX OS",
   "short_name": "EngineX OS",
-  "description": "Custom OS & User Guide for 16 Denon DJ, Numark & Rane Standalone Units",
+  "description": "System and guide for 16 standalone DJ units from Denon DJ, Numark and Rane",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0b1014",
-  "theme_color": "#00e5a3",
+  "background_color": "#000000",
+  "theme_color": "#0b0d11",
   "icons": [
     {
       "src": "/site/icon-192.png",

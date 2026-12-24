@@ -2,7 +2,8 @@
 // qrc:/Skins/Common/Items/QmlWarnings.qml (EmbeddedMain always creates it) in its
 // sandbox /data, so Engine's own item tree reports what the shipped pack rendered:
 // boot splash unlock/dismissal (#140), Settings -> Services -> Streaming rows,
-// the About version line, the Upfader Echo tile, and Control Center's size at UI Scale 75 %.
+// the About version line, the Upfader Echo tile, and Control Center's size at UI Scale 75 %; and asks Engine to import a streamed track's
+// file (#451).
 // Lines are short "SCPROBE kind|field|...|" records: Engine splits long log lines.
 import QtQuick 2.12
 import QtQuick.Window 2.2
@@ -13,6 +14,11 @@ Item {
     id: probe
     visible: false
     property bool screenshotTaken: false
+    // The grab is served by a later frame. Each step of this probe walks the whole item tree (about 23 s on the build
+    // host), so the next step waits until the grab has been saved: on a still screen (5.4.0.4 r3: hidden spinners and the
+    // hidden BusyIndicator no longer animate) the next step otherwise ran first and the file came one walk late.
+    property bool grabPending: false
+    property int grabWait: 0
 
     function kids(o) {
         const k = []
@@ -107,8 +113,9 @@ Item {
         })
         if (!probe.screenshotTaken && main && main.grabToImage) {
             probe.screenshotTaken = true
-            main.grabToImage(function(result) {
+            probe.grabPending = main.grabToImage(function(result) {
                 console.warn("SCPROBE screenshot|" + result.saveToFile("/run/gate/frames/enginex-gate-ui.png") + "|")
+                probe.grabPending = false
             })
         }
         const spActive = splashLoader ? (splashLoader.active ? 1 : 0) : 1
@@ -154,6 +161,15 @@ Item {
         } else {
             console.warn("SCPROBE recstream|none|" + (hasRec ? 1 : 0) + "|" + (arb ? 1 : 0) + "|")
         }
+    }
+
+    // #451: what a Stems tap on a streamed row asks of Engine (scStemStream): import the file the gateway saved under /data into the deck's
+    // own library, without loading a deck. The gate puts the file there (own_import_file) and looks for its row (own_import_row).
+    function importStreamedFile() {
+        const load = Planck.getProperty("/Client/Librarian/AddToDatabaseAndLoadToDeck1")
+        const ok = !!(load && load.translator)
+        if (ok) load.translator.url = "file:///data/enginex/Stream/Stems/gate-451/Gate%20Artist%20-%20Gate%20Import.wav#enginex-import-only=1"
+        console.warn("SCPROBE ownimport|" + (ok ? 1 : 0) + "|")
     }
 
     // A whole-tree walk takes 20-35 s under qemu: find the section once, then only poll it.
@@ -205,6 +221,11 @@ Item {
         running: true
         onTriggered: {
             try {
+                // Hold the next step while the screenshot grab is pending (up to 10 ticks), asking for a frame each tick.
+                if (probe.grabPending && ++probe.grabWait <= 10) {
+                    if (probe.Window.window) probe.Window.window.update()
+                    return
+                }
                 if (probe.phase === 1) {
                     let stockFaderEcho = 0
                     walk(probe.Window.window.contentItem, new Set(), function (o) {
@@ -297,6 +318,7 @@ Item {
                     if (PlanckGUI.views.sourceScreenView.visible)
                         PlanckGUI.views.sourceScreenView.close()
                     console.warn("SCPROBE demosource|" + (probe.demoConnected ? 1 : 0) + "|" + (probe.samplerConnected ? 1 : 0) + "|")
+                    importStreamedFile()
                     console.warn("SCPROBE done|")
                     running = false
                     return
@@ -305,8 +327,7 @@ Item {
                 // #140: wait for the boot splash controller to unlock before opening
                 // Control Center, without walking the item tree on every early tick.
                 if (!splashUnlocked() && step <= 40) return
-                // The startup film holds the stock hand-over until its finale is in (checklist row 755):
-                // report the splash once it has gone, as a DJ waits for it, not while the film still plays.
+                // Report the splash once it has gone, not while it still fades (its film or picture goes when Engine is ready).
                 if (splashActive() && step <= 40) return
                 if (!probe.section) {
                     PlanckGUI.views.controlCenter.openTab(ControlCenterTabNameSettings)

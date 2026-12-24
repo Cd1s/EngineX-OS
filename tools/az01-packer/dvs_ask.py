@@ -1,0 +1,299 @@
+#!/usr/bin/env python3
+"""Asks a running PRIME 4 or SC LIVE 4 Engine with DVS (SBX_ASK=<script> dvs-sandbox.sh, #333, #506, #537).
+
+    dvs_ask.py <script.py> <sandbox root> <work dir> <board> <deck>
+
+The script has run(ask). `ask` puts songs on decks, turns records under a hand, writes settings and asks the interface in JavaScript
+(dvs-ask-probe.qml). SBX_HOLD=1: the unit stays up afterwards; put JavaScript into <work dir>/ask.js and read <work dir>/ask.out.
+"""
+import http.server
+import importlib.util
+import json
+import os
+import queue
+import re
+import subprocess
+import sys
+import threading
+import time
+import wave
+
+import numpy as np
+
+RATE = 44100
+
+
+def beats(path, bpm, seconds, tone=55.0):
+    """A song with a kick on every beat (the first of four is louder), so Engine finds its tempo."""
+    n = int(seconds * RATE)
+    out = np.zeros(n)
+    t = np.arange(int(0.12 * RATE)) / RATE
+    kick = np.sin(2 * np.pi * (tone * t + 6.0 * (1 - np.exp(-t * 40)))) * np.exp(-t * 28)
+    hat = np.random.default_rng(1).normal(size=int(0.03 * RATE)) * np.exp(-np.arange(int(0.03 * RATE)) / RATE * 180)
+    step = 60.0 / bpm * RATE
+    for k in range(int(n / step)):
+        a = int(round(k * step))
+        out[a:a + len(kick)] += (0.9 if k % 4 == 0 else 0.7) * kick[:n - a]
+        b = int(round((k + 0.5) * step))
+        if b < n:
+            out[b:b + len(hat)] += 0.12 * hat[:n - b]
+    pcm = (np.clip(out, -1, 1) * 20000).astype("<i2")
+    with wave.open(path, "wb") as w:
+        w.setnchannels(2); w.setsampwidth(2); w.setframerate(RATE); w.writeframes(np.repeat(pcm, 2).tobytes())
+
+
+def ramp(a, b, seconds):
+    x = np.arange(int(seconds * RATE)) / (seconds * RATE)
+    return a + (b - a) * (0.5 - 0.5 * np.cos(np.pi * x))
+
+
+def steady(speed, seconds):
+    return np.full(int(seconds * RATE), float(speed))
+
+
+def turning(speed, seconds, wow=0.0010, flutter=0.0006):
+    """A real turntable: wow once a turn, some flutter."""
+    t = np.arange(int(seconds * RATE)) / RATE
+    return speed * (1 + wow * np.sin(2 * np.pi * t / 1.8 * speed) + flutter * np.sin(2 * np.pi * 6.3 * t) + flutter / 2 * np.sin(2 * np.pi * 22 * t))
+
+
+UP = None  # the needle is up
+
+
+class Ask:
+    def __init__(self, root, work, board, deck):
+        self.root, self.work, self.board, self.deck = root, work, board, deck
+        self.conf, self.trigger = root + "/data/enginex/ui/settings.conf", root + "/tmp/dvs-play-trigger"
+        self.status_file = root + "/run/enginex-dvs.json"
+        self.waiting, self.answers, self.number = queue.Queue(), {}, 0
+        self.turn = 0.0
+        self.lock, self.failed, self.rate_in = threading.Lock(), [], RATE
+        self.log = open(work + "/ask.log", "a")
+        me = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def reply(self, b):
+                try:
+                    self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+                except OSError:
+                    pass
+
+            def do_GET(self):
+                if self.path == "/turn":  # sixty of them a second (dvs-freeze-check.py)
+                    time.sleep(max(0.0, me.turn - time.time())); me.turn = max(me.turn, time.time() - 0.05) + 1 / 60
+                    return self.reply(b"")
+                try:
+                    self.reply(json.dumps(me.waiting.get(timeout=0.5)).encode())
+                except queue.Empty:
+                    self.reply(b"")
+
+            def do_POST(self):
+                v = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+                box = me.answers.get(int(self.path.split("id=")[1]))
+                if box:
+                    box.put(json.loads(v))
+                self.reply(b"{}")
+
+        http.server.ThreadingHTTPServer.allow_reuse_address = True
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 18999), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def say(self, *what):
+        line = time.strftime("%H:%M:%S ") + " ".join(str(w) for w in what)
+        self.log.write(line + "\n"); self.log.flush()
+
+    def check(self, ok, what):
+        self.say("ok  " if ok else "FAIL", what)
+        if not ok:
+            self.failed.append(what)
+        return ok
+
+    def js(self, code, seconds=20):
+        with self.lock:
+            self.number += 1
+            i, box = self.number, queue.Queue()
+        self.answers[i] = box
+        self.waiting.put({"id": i, "js": code})
+        try:
+            v = box.get(timeout=seconds)
+        finally:
+            self.answers.pop(i, None)
+        if "error" in v:
+            raise RuntimeError(code[:120] + ": " + v["error"])
+        return v["ok"]
+
+    def until(self, code, seconds=60, every=0.25):
+        end = time.time() + seconds
+        while time.time() < end:
+            try:
+                v = self.js(code)
+                if v:
+                    return v
+            except (RuntimeError, queue.Empty):
+                pass
+            time.sleep(every)
+        raise RuntimeError("never true: " + code)
+
+    def state(self, d=None):
+        return self.js("look(%d)" % (d or self.deck))
+
+    def dvs(self):
+        try:
+            return json.load(open(self.status_file))["decks"][self.deck - 1]
+        except (OSError, ValueError, KeyError):
+            return {}
+
+    def settings(self, **kv):
+        with open(self.conf + ".new", "w") as f:
+            f.write("lang=en\n" + "".join("%s=%s\n" % p for p in kv.items()))
+        os.rename(self.conf + ".new", self.conf)
+        want = kv.get("dvs_deck%d" % self.deck, "off")
+        self.until('pack()["scDvsDeck%d"] === "%s"' % (self.deck, want), 20)  # the interface asks for the settings every few seconds
+        for d in range(1, 5):
+            if "dvs_start%d" % d in kv:
+                self.until('pack()["scDvsStart%d"] === %d' % (d, kv["dvs_start%d" % d]), 20)
+        end = time.time() + 10
+        while bool(self.dvs().get("active")) != (want != "off") and time.time() < end:
+            time.sleep(0.1)
+        time.sleep(1.0)  # and the mixer hardware changes over
+
+    def song(self, d, bpm, seconds=180):
+        name = "/data/music/song-%d-%s.wav" % (d, bpm)
+        beats(self.root + name, bpm, seconds)
+        self.js('tr("/Client/Librarian/AddToDatabaseAndLoadToDeck%d").url = "file://%s"' % (d, name))
+        self.until('opt("/Engine/Deck%d/Track/SongLoaded").state && opt("/Engine/Deck%d/Track/SongAnalyzed").state && ms(%d, "TrackLength") > 1000' % (d, d, d), 90)
+
+    def seek(self, d, seconds):
+        self.js('tr("/Engine/Deck%d/Track/SetSongPosition").value = %f / ms(%d, "TrackLength")' % (d, seconds * 1000, d))
+
+    def rate(self, d=None, seconds=3.0):
+        """How fast the deck really goes through its song."""
+        a = self.state(d); time.sleep(seconds); b = self.state(d)
+        return (b["pos"] - a["pos"]) / (b["at"] - a["at"])
+
+    def record(self, profile, moves, name="/tmp/dvs-scenario.wav"):
+        """moves: [(seconds into the record where the needle goes down, speeds at every sample) or (UP, seconds)], one after the other."""
+        pcm = []
+        self.rate_in = self.input_rate()
+        for start, what in moves:
+            raw, wav = self.work + "/moves.f32", self.work + "/moves.wav"
+            speeds = np.full(int(what * RATE), np.nan) if start is UP else what
+            if self.rate_in != RATE:  # as many samples as the unit takes in that time, each of them a smaller step
+                speeds = speeds[np.minimum((np.arange(int(len(speeds) * self.rate_in / RATE)) * RATE / self.rate_in).astype(int), len(speeds) - 1)] * RATE / self.rate_in
+            speeds.astype("<f4").tofile(raw)
+            subprocess.run([self.work + "/gen_record", profile, str(start or 0), raw, wav], check=True)
+            pcm.append(np.fromfile(wav, "<i2")[22:])
+        pcm = np.concatenate(pcm)
+        with wave.open(self.root + name + ".new", "wb") as w:
+            w.setnchannels(2); w.setsampwidth(2); w.setframerate(RATE); w.writeframes(pcm.tobytes())
+        os.rename(self.root + name + ".new", self.root + name)
+        return len(pcm) / 2 / RATE
+
+    def input_rate(self):
+        """The unit's own capture rate; the records are written for it (gen_record cuts them for 44.1 kHz)."""
+        try:
+            found = re.findall(r"DVSSBX HW\|.*stream=1\|hw_rate=(\d+)", open(self.work + "/engine.log", errors="replace").read())
+            return next((int(r) for r in reversed(found) if int(r) in (44100, 48000)), RATE)
+        except OSError:
+            return RATE
+
+    def heard(self):
+        """Seconds of the record the unit has heard."""
+        try:
+            with open(self.root + "/tmp/records-at", "rb") as f:
+                return int.from_bytes(f.read(8), "little") / self.rate_in
+        except OSError:
+            return 0.0
+
+    def start(self):
+        open(self.trigger, "w").close()
+        self.at(0.01)
+
+    def at(self, t, seconds=90):
+        """Until the unit has heard t seconds of the record: a busy host plays its stand-in sound card slower than the clock on the wall."""
+        end = time.time() + seconds
+        while self.heard() < t:
+            if time.time() > end:
+                raise RuntimeError("the record stands at %.2f s, waited for %.2f" % (self.heard(), t))
+            time.sleep(0.005)
+
+    def engine(self):
+        """[pid, seconds since it started, seconds of work of its interface thread]"""
+        for pid in (p for p in os.listdir("/proc") if p.isdigit()):
+            try:
+                if os.readlink("/proc/%s/exe" % pid).endswith("/usr/Engine/Engine"):
+                    f = open("/proc/%s/task/%s/stat" % (pid, pid)).read().rsplit(")", 1)[1].split()
+                    tick = os.sysconf("SC_CLK_TCK")
+                    return int(pid), float(open("/proc/uptime").read().split()[0]) - int(f[19]) / tick, (int(f[11]) + int(f[12])) / tick
+            except OSError:
+                pass
+        return 0, 0.0, 0.0
+
+    def calm(self, seconds):
+        """Before something is timed for so long: Engine's interface waits once for a second or more, 170 to 180 s after it has started, with DVS or without, for a
+        thread of its own. Not over that moment."""
+        age = self.engine()[1]
+        if age < 200 < age + seconds + 40:
+            time.sleep(200 - age)
+
+    def stop(self, wait=2.6):
+        """Nothing on the input any more, for long enough that the deck is the DJ's again."""
+        if os.path.exists(self.trigger):
+            os.unlink(self.trigger)
+        time.sleep(wait)
+
+    def serve(self):
+        """Questions from outside, for as long as somebody asks."""
+        q, a, last = self.work + "/ask.js", self.work + "/ask.out", time.time()
+        while time.time() - last < 900:
+            if not os.path.exists(q):
+                time.sleep(0.1); continue
+            code, last = open(q).read(), time.time()
+            os.unlink(q)
+            if code.strip() == "quit":
+                return
+            try:
+                if code.startswith("#py"):
+                    v = {"ask": self, "np": np, "time": time, "steady": steady, "turning": turning, "ramp": ramp, "UP": UP, "out": None}
+                    exec(code, v)
+                    out = v["out"]
+                else:
+                    out = self.js(code)
+            except Exception as e:  # the one who asks reads it
+                out = "ERROR " + repr(e)
+            with open(a + ".new", "w") as f:
+                f.write(json.dumps(out, indent=1) + "\n")
+            os.rename(a + ".new", a)
+
+
+def main():
+    script, root, work, board, deck = sys.argv[1:]
+    ask, rc = Ask(root, work, board, int(deck)), 1
+    try:
+        ask.until("!!pack()", 100)
+        time.sleep(3)
+        ask.js('(function () { const d = opt("/Client/AlertDialog/Dismiss"); if (d) d.state = true })()')
+        spec = importlib.util.spec_from_file_location("dvs_check", script)
+        check = importlib.util.module_from_spec(spec)
+        sys.modules["dvs_ask"] = sys.modules["__main__"]
+        spec.loader.exec_module(check)
+        check.run(ask)
+        ask.say("FAILED: %d" % len(ask.failed) if ask.failed else "PASS")
+        rc = 1 if ask.failed else 0
+    except Exception as e:  # said, and the sandbox ends
+        ask.say("ERROR", repr(e))
+    with open(work + "/ask.rc", "w") as f:
+        f.write("%d\n" % rc)
+    if os.environ.get("SBX_HOLD") == "1":
+        ask.serve()
+    try:
+        ask.js("Planck.quit(QuitReasons.AnalyticsChange, true)", 5)
+    except Exception:
+        pass
+
+
+if __name__ == "__main__":
+    main()

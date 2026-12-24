@@ -49,9 +49,8 @@ const (
 // no export spells a list so by accident, and it reads "Stems" where the hook does not run.
 const StemsRowTitle = "Stems\u2060"
 
-// FolderStemsRow: write that row. The hook knows the armhf Engines (5.3.0 and 5.3.0-sclive4); on
-// arm64 (AZ04) the folders stay without it until the hook follows there.
-var FolderStemsRow = runtime.GOARCH == "arm"
+// FolderStemsRow: write that row. The hook knows every Engine we ship for, 32-bit and 64-bit.
+var FolderStemsRow = runtime.GOARCH == "arm" || runtime.GOARCH == "arm64"
 
 // LibraryKind names where a track's row comes from.
 type LibraryKind uint8
@@ -127,6 +126,9 @@ type Header struct {
 	// DjayOneLibrary reports that exportLibrary.db contains Algoriddim djay vendor tables
 	// (djay_content / djay_migrations), so cue write-back stays read-only until verified (#112).
 	DjayOneLibrary bool `json:"djayOneLibrary,omitempty"`
+	// CuesOwed: a row waits for the next insert to put its cues right (Track.CuesOwed). Not Pending: the stick's library is
+	// complete, and write-back goes on for every other track.
+	CuesOwed bool `json:"cuesOwed,omitempty"`
 }
 
 // ComputeAllSettled reports whether every non-native track in s has a recorded Synced digest
@@ -201,6 +203,10 @@ type Track struct {
 	SyncedHotColors  []byte `json:"shc,omitempty"`
 	SyncedLoopColors []byte `json:"slc,omitempty"`
 	ExportRefresh    bool   `json:"er,omitempty"`
+	// CuesOwed: Engine stored the row without rekordbox's cues, which it never had (pkg/bridge/cues_owed.go). CuesKept:
+	// a window has looked at the row and left it, since the DJ worked on it.
+	CuesOwed bool `json:"co,omitempty"`
+	CuesKept bool `json:"ck,omitempty"`
 
 	ANLZDeckOwned    bool  `json:"anlzDeckOwned,omitempty"` // Sticky: a local write-back is not an original import baseline.
 	WriteBackPending uint8 `json:"wbp,omitempty"`           // bit per outstanding Device/OneLibrary source kind

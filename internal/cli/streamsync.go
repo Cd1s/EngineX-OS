@@ -27,12 +27,50 @@ import (
 const (
 	defaultDownloads  = "/media/enginex-sd-cache/Music/Stream"
 	fallbackDownloads = "/data/enginex/Stream"
-	// Internal storage is shared with Engine; the SD card has room to spare.
+	// Internal storage is shared with Engine and TIDAL's Offline Library; the SD card
+	// has room to spare. The cache limit is an eighth of the disk, within these two.
+	minInternalCache = 512 << 20
 	maxInternalCache = 3 << 30
 	// Engine needs room on /data for its databases and its own temp copies.
 	internalMinFree = 1 << 30
-	defaultDeemixd  = "/usr/local/bin/enginex-deemixd"
+	// Others fill the disk too, so room is given back on a timer. What was saved or
+	// loaded within the grace time stays.
+	internalCacheEvery = time.Minute
+	internalCacheGrace = 10 * time.Minute
+	defaultDeemixd     = "/usr/local/bin/enginex-deemixd"
 )
+
+// internalCacheLimit is the stream cache's limit on internal storage of the given
+// size; 0 means the size is not known.
+func internalCacheLimit(disk int64) int64 {
+	if disk <= 0 {
+		return maxInternalCache
+	}
+	return min(max(disk/8, minInternalCache), maxInternalCache)
+}
+
+func diskSize(dir string) int64 {
+	var st syscall.Statfs_t
+	if syscall.Statfs(dir, &st) != nil {
+		return 0
+	}
+	return int64(st.Blocks) * int64(st.Bsize)
+}
+
+// keepCacheTrimmed gives room back while nothing of ours is being saved: stock
+// TIDAL downloads can fill the disk without EngineX noticing.
+func keepCacheTrimmed(ctx context.Context, dl *deemixclient.Client, every, grace time.Duration) {
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			dl.TrimIdle(grace)
+		}
+	}
+}
 
 // StreamSync runs the on-device playlist/download/analyze console.
 func StreamSync(args []string) error {
@@ -139,12 +177,12 @@ func StreamSync(args []string) error {
 	// The TIDAL gateway and console must run without a front SD card; only
 	// importing into an Engine library needs one.
 	var importer webui.Importer
-	var internalCache int64
+	var internal bool
 	if library, err := analyzer.OpenLibrary(*dbPath); err != nil {
 		log.Printf("stream-sync: library import disabled: %v", err)
 		if *downloads == defaultDownloads {
 			*downloads = fallbackDownloads
-			internalCache = maxInternalCache
+			internal = true
 		}
 	} else {
 		defer library.Close()
@@ -152,6 +190,10 @@ func StreamSync(args []string) error {
 	}
 	if err = os.MkdirAll(*downloads, 0755); err != nil {
 		return err
+	}
+	var internalCache int64
+	if internal {
+		internalCache = internalCacheLimit(diskSize(*downloads))
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -237,6 +279,9 @@ func StreamSync(args []string) error {
 	go webui.GuardRoutes(ctx)
 	dl.RemoveStaleParts()
 	dl.Trim("")
+	if dl.MaxCache > 0 {
+		go keepCacheTrimmed(ctx, dl, internalCacheEvery, internalCacheGrace)
+	}
 	// A conversion job that was killed left its status behind: a service start clears it.
 	_ = bridge.ConversionInProgress(usbLoadingStatusPath())
 	// The file itself, not enginex-suite-exec's .id: a binary deployed over it keeps that.

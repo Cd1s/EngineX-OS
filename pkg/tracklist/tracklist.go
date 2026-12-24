@@ -55,6 +55,7 @@ type Session struct {
 	StartedAt       time.Time `json:"startedAt"`
 	EndedAt         time.Time `json:"endedAt,omitempty"`
 	AudioFile       string    `json:"audioFile,omitempty"`
+	Recording       string    `json:"recording,omitempty"` // the deck's name for one stock recording (its start, in ms)
 	StreamingNotice bool      `json:"streamingNotice,omitempty"`
 	Entries         []Entry   `json:"entries"`
 	Revision        int64     `json:"revision"`
@@ -102,6 +103,7 @@ type Manager struct {
 	audibleHold  time.Duration
 	fallbackHold time.Duration
 	current      *Session
+	recorder     *Session // the stock recorder's own set: it can run while current is a Live Stream
 	history      []Session
 	watches      map[string]*deckWatch
 }
@@ -158,9 +160,7 @@ func (m *Manager) loadHistoryLocked() {
 		if err != nil {
 			continue
 		}
-		var s Session
-		if json.Unmarshal(raw, &s) == nil && s.ID != "" {
-			s.Active = false
+		if s, ok := decodeSavedSession(raw); ok {
 			loaded = append(loaded, s)
 		}
 	}
@@ -171,6 +171,26 @@ func (m *Manager) loadHistoryLocked() {
 		loaded = loaded[:maxSavedSessions]
 	}
 	m.history = loaded
+}
+
+// decodeSavedSession reads a tracklist JSON file written by WriteSidecars, which nests
+// the set under "session" next to the Mixcloud fields, and also accepts a bare Session
+// object, so a set saved before a restart can still be looked up by its ID (#199).
+func decodeSavedSession(raw []byte) (Session, bool) {
+	var wrapped struct {
+		Session *Session `json:"session"`
+	}
+	if json.Unmarshal(raw, &wrapped) == nil && wrapped.Session != nil && wrapped.Session.ID != "" {
+		s := *wrapped.Session
+		s.Active = false
+		return s, true
+	}
+	var s Session
+	if json.Unmarshal(raw, &s) == nil && s.ID != "" {
+		s.Active = false
+		return s, true
+	}
+	return Session{}, false
 }
 
 func cleanField(s string) string {
@@ -194,6 +214,13 @@ func (m *Manager) Start(now time.Time, title, mode, audioFile string) Session {
 	if m.current != nil && m.current.Active {
 		return cloneSession(*m.current)
 	}
+	s := newSession(now, title, mode, audioFile)
+	m.current = &s
+	clear(m.watches)
+	return cloneSession(s)
+}
+
+func newSession(now time.Time, title, mode, audioFile string) Session {
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -201,22 +228,93 @@ func (m *Manager) Start(now time.Time, title, mode, audioFile string) Session {
 	if title == "" {
 		title = "EngineX Live Set " + now.UTC().Format("2006-01-02 15:04")
 	}
-	if mode == "" {
-		mode = "tracklist_only"
-	}
-	id := fmt.Sprintf("set-%s-%04d", now.UTC().Format("20060102-150405"), now.Nanosecond()/1e6)
-	m.current = &Session{
-		ID:        id,
+	return Session{
+		ID:        fmt.Sprintf("set-%s-%04d", now.UTC().Format("20060102-150405"), now.Nanosecond()/1e6),
 		Title:     title,
-		Mode:      mode,
+		Mode:      cmp.Or(mode, "tracklist_only"),
 		Active:    true,
 		StartedAt: now,
 		AudioFile: cleanField(audioFile),
 		Entries:   []Entry{},
 		Revision:  1,
 	}
-	clear(m.watches)
-	return cloneSession(*m.current)
+}
+
+// StartRecording opens the set of one stock recording and returns it. recording is the deck's name for that recording:
+// the same name continues the set, also one saved before a stream-sync restart; another name first closes the set whose
+// end never arrived. started is where 00:00 of the WAV was.
+func (m *Manager) StartRecording(started time.Time, recording, title, audioFile string) Session {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.recorder != nil {
+		if m.recorder.Recording == recording {
+			m.recorder.AudioFile = cmp.Or(m.recorder.AudioFile, cleanField(audioFile))
+			return cloneSession(*m.recorder)
+		}
+		m.closeRecorderLocked(time.Now())
+	}
+	if s, ok := m.savedRecordingLocked(recording); ok && s.EndedAt.IsZero() {
+		m.history = slices.DeleteFunc(m.history, func(h Session) bool { return h.ID == s.ID })
+		s.Active = true
+		m.recorder = &s
+		return cloneSession(s)
+	}
+	s := newSession(started, title, "recorder", audioFile)
+	s.Recording = recording
+	m.recorder = &s
+	m.persistSessionLocked(s)
+	return cloneSession(s)
+}
+
+// StopRecording closes the stock recorder's set. An empty recording means whichever one is open. A set that is already
+// closed or was saved before a restart is found by its recording, so a repeated stop can still name the WAV.
+func (m *Manager) StopRecording(now time.Time, recording string) (Session, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.recorder != nil && (recording == "" || m.recorder.Recording == recording) {
+		return m.closeRecorderLocked(now), true
+	}
+	s, ok := m.savedRecordingLocked(recording)
+	if ok && s.EndedAt.IsZero() {
+		s.EndedAt = now
+		m.prependHistoryLocked(s)
+		m.persistSessionLocked(s)
+	}
+	return s, ok
+}
+
+func (m *Manager) closeRecorderLocked(now time.Time) Session {
+	done := cloneSession(*m.recorder)
+	done.Active = false
+	done.EndedAt = now
+	done.Revision++
+	m.recorder = nil
+	m.prependHistoryLocked(done)
+	m.persistSessionLocked(done)
+	return done
+}
+
+func (m *Manager) savedRecordingLocked(recording string) (Session, bool) {
+	if recording != "" {
+		for _, s := range m.history {
+			if s.Recording == recording {
+				return cloneSession(s), true
+			}
+		}
+	}
+	return Session{}, false
+}
+
+// RecordRecordingTrack adds a track to the open stock recording's set at offsetSec of its WAV. A paused recording does
+// not grow, so its own position counts and not the clock.
+func (m *Manager) RecordRecordingTrack(offsetSec float64, e Entry) (Entry, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.recorder == nil {
+		return Entry{}, false
+	}
+	e.StartedAt = m.recorder.StartedAt.Add(time.Duration(max(0, offsetSec) * float64(time.Second))).UTC()
+	return m.recordTrackLocked(m.recorder, e)
 }
 
 // Stop closes the active session, writes its JSON + sidecars to stateDir/tracklists,
@@ -265,18 +363,26 @@ func (m *Manager) persistSessionLocked(s Session) {
 func (m *Manager) Active() (Session, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.current != nil && m.current.Active {
-		return cloneSession(*m.current), true
+	if s := m.openLocked(); s != nil {
+		return cloneSession(*s), true
 	}
 	return Session{}, false
+}
+
+// openLocked is the running session: the Live Stream or tracklist one, else the stock recorder's.
+func (m *Manager) openLocked() *Session {
+	if m.current != nil && m.current.Active {
+		return m.current
+	}
+	return m.recorder
 }
 
 // Latest returns the active session if one is running, else the most recent completed session.
 func (m *Manager) Latest() (Session, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.current != nil && m.current.Active {
-		return cloneSession(*m.current), true
+	if s := m.openLocked(); s != nil {
+		return cloneSession(*s), true
 	}
 	if len(m.history) > 0 {
 		return cloneSession(m.history[0]), true
@@ -291,8 +397,10 @@ func (m *Manager) SessionByID(id string) (Session, bool) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.current != nil && m.current.ID == id {
-		return cloneSession(*m.current), true
+	for _, s := range []*Session{m.current, m.recorder} {
+		if s != nil && s.ID == id {
+			return cloneSession(*s), true
+		}
 	}
 	for _, s := range m.history {
 		if s.ID == id {
@@ -310,10 +418,36 @@ func (m *Manager) Sessions() []Session {
 	if m.current != nil && m.current.Active {
 		out = append(out, cloneSession(*m.current))
 	}
+	if m.recorder != nil {
+		out = append(out, cloneSession(*m.recorder))
+	}
 	for _, s := range m.history {
 		out = append(out, cloneSession(s))
 	}
 	return out
+}
+
+// SetAudioFile records the recording a completed saved set belongs to (for example the
+// stock Engine WAV found after Record stopped), re-saves the set, and returns it.
+func (m *Manager) SetAudioFile(id, audioFile string) (Session, bool) {
+	audioFile = filepath.Base(cleanField(audioFile))
+	if id == "" || audioFile == "" || audioFile == "." {
+		return Session{}, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.history {
+		if m.history[i].ID != id {
+			continue
+		}
+		if m.history[i].AudioFile != audioFile {
+			m.history[i].AudioFile = audioFile
+			m.history[i].Revision++
+			m.persistSessionLocked(m.history[i])
+		}
+		return cloneSession(m.history[i]), true
+	}
+	return Session{}, false
 }
 
 // ObserveCandidates evaluates all physical decks at timestamp now and appends any
@@ -405,12 +539,20 @@ func (m *Manager) ObserveCandidates(now time.Time, cands []DeckCandidate) ([]Ent
 func (m *Manager) RecordDirectTrack(now time.Time, e Entry) (Entry, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.current == nil || !m.current.Active {
+	s := m.openLocked()
+	if s == nil || s.Recording != "" { // a named recording takes tracks at a position of its WAV (RecordRecordingTrack)
 		return Entry{}, false
 	}
 	if now.IsZero() {
 		now = time.Now()
 	}
+	if e.StartedAt.IsZero() {
+		e.StartedAt = now.UTC()
+	}
+	return m.recordTrackLocked(s, e)
+}
+
+func (m *Manager) recordTrackLocked(s *Session, e Entry) (Entry, bool) {
 	e.Artist = cleanField(e.Artist)
 	e.Title = cleanField(e.Title)
 	e.SourceLabel = cleanField(e.SourceLabel)
@@ -418,56 +560,54 @@ func (m *Manager) RecordDirectTrack(now time.Time, e Entry) (Entry, bool) {
 	if e.Artist == "" && e.Title == "" {
 		return Entry{}, false
 	}
-	if e.StartedAt.IsZero() {
-		e.StartedAt = now.UTC()
-	}
-	off := e.StartedAt.Sub(m.current.StartedAt).Seconds()
+	off := e.StartedAt.Sub(s.StartedAt).Seconds()
 	if off < 0 {
 		off = 0
-		e.StartedAt = m.current.StartedAt
+		e.StartedAt = s.StartedAt
 	}
 	e.OffsetSec = math.Round(off*10) / 10
-	if !m.addEntryLocked(e) {
+	if !addEntry(s, e) {
 		return Entry{}, false
 	}
-	m.persistSessionLocked(*m.current)
+	m.persistSessionLocked(*s)
 	return e, true
 }
 
 func (m *Manager) addEntryLocked(e Entry) bool {
-	if m.current == nil {
-		return false
-	}
+	return m.current != nil && addEntry(m.current, e)
+}
+
+func addEntry(s *Session, e Entry) bool {
 	key := normSongKey(e.Artist, e.Title)
 	// Suppress duplicate if the immediately preceding track is identical or if the
 	// same song was logged within dedupWindowSec (e.g. both players reporting or quick fader cut).
-	n := len(m.current.Entries)
-	if n > 0 && normSongKey(m.current.Entries[n-1].Artist, m.current.Entries[n-1].Title) == key {
+	n := len(s.Entries)
+	if n > 0 && normSongKey(s.Entries[n-1].Artist, s.Entries[n-1].Title) == key {
 		return false
 	}
 	for i := n - 1; i >= 0; i-- {
-		prev := m.current.Entries[i]
+		prev := s.Entries[i]
 		if math.Abs(prev.OffsetSec-e.OffsetSec) <= dedupWindowSec && normSongKey(prev.Artist, prev.Title) == key {
 			if e.OffsetSec < prev.OffsetSec {
-				m.current.Entries[i].OffsetSec = e.OffsetSec
-				m.current.Entries[i].StartedAt = e.StartedAt
-				m.sortEntriesLocked()
-				m.current.Revision++
+				s.Entries[i].OffsetSec = e.OffsetSec
+				s.Entries[i].StartedAt = e.StartedAt
+				sortEntries(s)
+				s.Revision++
 			}
 			return false
 		}
 	}
 	if e.Streaming {
-		m.current.StreamingNotice = true
+		s.StreamingNotice = true
 	}
-	m.current.Entries = append(m.current.Entries, e)
-	m.sortEntriesLocked()
-	m.current.Revision++
+	s.Entries = append(s.Entries, e)
+	sortEntries(s)
+	s.Revision++
 	return true
 }
 
-func (m *Manager) sortEntriesLocked() {
-	slices.SortStableFunc(m.current.Entries, func(a, b Entry) int {
+func sortEntries(s *Session) {
+	slices.SortStableFunc(s.Entries, func(a, b Entry) int {
 		if c := cmp.Compare(a.OffsetSec, b.OffsetSec); c != 0 {
 			return c
 		}
@@ -542,6 +682,26 @@ func (m *Manager) ApplyPeerSync(msg PeerSyncMessage) Session {
 
 func cloneSession(s Session) Session {
 	s.Entries = slices.Clone(s.Entries)
+	return s
+}
+
+// Part is the list of one file of a recording split into several, from..to in seconds: times count from that file's own
+// 00:00, and the track already playing there comes first.
+func (s Session) Part(from, to float64) Session {
+	var playing, inside []Entry
+	for _, e := range s.Entries {
+		at := math.Round((e.OffsetSec-from)*10) / 10
+		switch {
+		case e.OffsetSec >= to:
+		case at < 0:
+			e.OffsetSec = 0
+			playing = []Entry{e}
+		default:
+			e.OffsetSec = at
+			inside = append(inside, e)
+		}
+	}
+	s.Entries = append(playing, inside...)
 	return s
 }
 

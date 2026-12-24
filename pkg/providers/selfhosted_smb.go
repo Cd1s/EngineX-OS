@@ -68,7 +68,7 @@ type smbWalkCache struct {
 	at    time.Time
 }
 
-// smbSkipped hides NAS housekeeping: Synology's @eaDir thumbnails and #recycle, Windows' recycle
+// smbSkipped hides, over SMB and WebDAV, NAS housekeeping: Synology's @eaDir thumbnails and #recycle, Windows' recycle
 // bin, and the ._ AppleDouble files macOS leaves next to every song it copies to a share.
 func smbSkipped(name string, dir bool) bool {
 	if strings.HasPrefix(name, ".") {

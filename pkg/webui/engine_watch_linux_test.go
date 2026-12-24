@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -16,11 +17,13 @@ import (
 // standInEngine runs a copy of sleep under a program path of its own (a build host runs other
 // sandboxes' real Engines) and makes the watcher follow that program, and a guard record of its
 // own. It renames itself the way Engine renames its main thread, so only the program can find it.
+// The copy keeps the name sleep: where all commands are one program (Ubuntu 26.04), that program
+// goes by the name it is started with, and one it does not know ends at once.
 // No core file: the shell sets the limit to 0 before it becomes the stand-in, as engine.service's
 // LimitCORE=0 does for Engine.
 func standInEngine(t *testing.T) func() *exec.Cmd {
 	t.Helper()
-	bin := copySleep(t, t.TempDir(), fmt.Sprintf("enxw%d", os.Getpid()%1000000))
+	bin := copySleep(t, t.TempDir())
 	oldPrograms, oldMarkers := enginePrograms, engineCrashMarkers
 	enginePrograms = []string{bin}
 	engineCrashMarkers = []string{filepath.Join(t.TempDir(), "last-crash")}
@@ -28,7 +31,7 @@ func standInEngine(t *testing.T) func() *exec.Cmd {
 	return func() *exec.Cmd { return startProgram(t, bin) }
 }
 
-func copySleep(t *testing.T, dir, name string) string {
+func copySleep(t *testing.T, dir string) string {
 	t.Helper()
 	sleep, err := exec.LookPath("sleep")
 	if err != nil {
@@ -38,7 +41,7 @@ func copySleep(t *testing.T, dir, name string) string {
 	if err != nil {
 		t.Skip(err)
 	}
-	bin := filepath.Join(dir, name)
+	bin := filepath.Join(dir, "sleep")
 	if err := os.WriteFile(bin, data, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -54,9 +57,12 @@ func startProgram(t *testing.T, bin string) *exec.Cmd {
 	}
 	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
 	// What Engine does to its main thread (its process name), once the program runs.
-	for i := 0; i < 100; i++ {
+	for i := 0; ; i++ {
 		if exe, _ := os.Readlink(fmt.Sprintf("/proc/%d/exe", cmd.Process.Pid)); exe == bin {
 			break
+		}
+		if i == 500 {
+			t.Fatalf("the stand-in %s does not run", bin)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -193,7 +199,21 @@ func TestEngineWatchFollowsTheNextEngine_451(t *testing.T) {
 }
 
 // While Engine runs the watcher costs nothing: one look through /proc found it, and then no more.
+//
+// It measures the CPU time of a whole process, so that process must hold nothing but the watcher: the test runs itself
+// once more as a program of its own (in the package's process, earlier tests and their garbage counted as well).
 func TestEngineWatchIsQuietWhileEngineRuns_451(t *testing.T) {
+	const alone = "ENGINEX_TEST_WATCH_ALONE"
+	if os.Getenv(alone) == "" {
+		cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v", "-test.count=1")
+		cmd.Env = append(os.Environ(), alone+"=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "3 s of watching a running Engine") && !strings.Contains(string(out), "--- SKIP") {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		t.Logf("%s", out)
+		return
+	}
 	start := standInEngine(t)
 	cmd := start()
 	time.Sleep(100 * time.Millisecond)
@@ -253,7 +273,7 @@ func TestEngineWatchPicksTheParentEngine_451(t *testing.T) {
 // process while the real Engine crashed.
 func TestEngineWatchFollowsOnlyEnginesPath_451(t *testing.T) {
 	start := standInEngine(t)
-	impostor := copySleep(t, t.TempDir(), filepath.Base(enginePrograms[0]))
+	impostor := copySleep(t, t.TempDir())
 	ctx, cancel := context.WithCancel(context.Background())
 	stops := watchEngineStops(ctx)
 	defer endWatch(cancel, stops)

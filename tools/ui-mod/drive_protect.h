@@ -18,7 +18,8 @@
  *      pull after the copy keeps it playing, as on a stock unit.
  *   2. Sooner (sc_dp_is_temp_copy_fd): FileCachingThread calls fdatasync every 2 MiB on the copy.
  *      The copy is a throw-away file Engine makes again after a restart, so with the setting on
- *      that fdatasync returns 0 at once; every other fd (databases, settings, sticks) is synced.
+ *      that fdatasync returns 0 at once; every other fd (databases, settings, sticks) is none of
+ *      its business (fdatasync() in engine_ui_hook.c has one more throw-away file, #508).
  *   3. "Eject anyway" (sc_dp_release_if_fully_cached): EjectDriveJob::forceStop asks a callback
  *      per deck (and per sampler slot, index 4 and up) whether to unload it. With the setting on,
  *      a deck whose track is at most 150 MiB, whose every cachedFileMap entry reached state 4 and

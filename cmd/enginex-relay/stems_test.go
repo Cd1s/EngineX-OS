@@ -468,6 +468,52 @@ func TestRelayForwardsOfficialStemsHeaders(t *testing.T) {
 	}
 }
 
+// #507: a server renderer behind the relay gets the deck's Stems quality, and the deck hears the model it rendered
+// with; /healthz/stems already passes the renderer's own answer (with its quality list) through.
+func TestRelayForwardsStemsQualityAndModel(t *testing.T) {
+	var gotQuality string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			w.Write([]byte(`{"ok":true,"backend":"htdemucs","quality":["standard","high"],"quality_protocol":1}`))
+			return
+		}
+		gotQuality = r.Header.Get(stems.QualityHeader)
+		w.Header().Set("X-Stems-Protocol", stemsProtocol)
+		w.Header().Set(stems.ModelHeader, stems.ModelHigh)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer upstream.Close()
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte(testStemsToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestServer(t)
+	target, err := parseStemsTarget(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.stems = newStemsProxy(target, tokenFile)
+	relay := httptest.NewServer(s.routes())
+	defer relay.Close()
+	offer, err := stems.Client{Endpoint: relay.URL, Secret: defaultPassword}.Probe(context.Background())
+	if err != nil || !offer.HighQuality {
+		t.Fatalf("probe through the relay: %+v %v", offer, err)
+	}
+	req, _ := http.NewRequest(http.MethodPost, relay.URL+"/v1/engine", strings.NewReader(""))
+	req.Header.Set("Authorization", "Bearer "+defaultPassword)
+	req.Header.Set("X-Stems-Protocol", stemsProtocol)
+	req.Header.Set(stems.QualityHeader, stems.QualityHigh)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || gotQuality != stems.QualityHigh || resp.Header.Get(stems.ModelHeader) != stems.ModelHigh {
+		t.Fatalf("status %d, upstream quality %q, downstream model %q", resp.StatusCode, gotQuality, resp.Header.Get(stems.ModelHeader))
+	}
+}
+
 // Stub only the renderer: exercise the relay's real routes and HTTP transport.
 func segmentRelay(t *testing.T, render http.HandlerFunc) *server {
 	t.Helper()

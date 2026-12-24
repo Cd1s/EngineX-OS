@@ -89,7 +89,9 @@ type exitSign struct {
 // line; on their own (someone else's SIGTERM) they stay unexpected, and so does every other status and
 // result: a crash while stopping, and above all a stop that ended in SIGKILL ('signal' with 9/KILL,
 // 'timeout' after the 30 s stop timeout): Engine hung while stopping, which is a copy worth keeping.
-var logStopResult = regexp.MustCompile(`code=exited, status=(143|130|129)/|code=killed, status=(15/TERM|2/INT|1/HUP)\b|Failed with result 'exit-code'`)
+// 75: at the start of every second-generation unit the official Engine ends itself with it to make room
+// for ours (start_wait in engine_ui_hook.c, #475); mostly systemd's SIGTERM is faster, on a busy unit not.
+var logStopResult = regexp.MustCompile(`code=exited, status=(143|130|129|75)/|code=killed, status=(15/TERM|2/INT|1/HUP)\b|Failed with result 'exit-code'`)
 
 // A requested-stop line and PID 1's result line belong to one stop when they are at most this far apart,
 // either way round: the main process dies at systemd's SIGTERM, the guard says so once Engine has ended,
@@ -116,6 +118,8 @@ func engineExitSign(label, unit, msg string) (exitSign, bool) {
 		return exitSign{unexpected: true, rank: 4, reason: how, stop: true}, true
 	case strings.HasPrefix(msg, "engine-ui-guard: Engine stopped by its service"):
 		return exitSign{requested: true, stop: true}, true
+	case strings.HasPrefix(msg, "engine-ui-hook: start: EngineX is ready, the official Engine makes room"):
+		return exitSign{requested: true}, true
 	case strings.HasPrefix(msg, "engine-ui-guard: no main view"):
 		return exitSign{unexpected: true, rank: 3, reason: strings.TrimPrefix(msg, "engine-ui-guard: "), stop: true}, true
 	case label == "systemd" && unit == "engine.service":
@@ -304,7 +308,7 @@ func (s *Server) saveCrashCopyAt(ctx context.Context, stop engineStop, deferred 
 	boot := currentBootID()
 	var block bytes.Buffer
 	fmt.Fprintf(&block, "%sat %s: %s --\n", logCrashStopHead, logTime(stop.At.UnixMicro()), oneLine(redactLog(reason, s.cfg.AccessToken)))
-	block.WriteString(x.summary(s.installedVersion(), boot))
+	block.WriteString(x.summary(s.logAbout(), boot))
 	block.WriteString("-- Events (newest first) --\n")
 	block.Write(x.events.bytes())
 	block.WriteString("-- Log (newest first) --\n")

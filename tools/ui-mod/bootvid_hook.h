@@ -20,8 +20,11 @@
  *   5. On glDeleteTextures(bootvid_tex) or process exit, we set stop_req=1, SIGTERM/reap
  *      enginex-bootvid, unmap/unlink SHM & sentinel PNG, and flip g_bootvid_active=0 so post-boot
  *      GL calls pay a single predicted branch.
- *   6. On Engine's first eglSwapBuffers(), we touch /run/enginex/bootvid.stop so any optional
- *      Gen-1 early-boot /dev/fb0 player exits cleanly before Engine takes the display.
+ *   6. On Engine's first eglSwapBuffers(), we touch /run/enginex/bootvid.stop so any
+ *      early /dev/fb0 player exits cleanly before Engine takes the display.
+ *   7. 32-bit second-generation units: the ALSA hook has started the film long before our Engine (bv_film_start), on the screen
+ *      itself (tools/bootvid/start_film.h). It has a shared memory and a sentinel of the same kind, so our Engine's splash
+ *      goes on with it where it is (bv_film_goes_on) in place of a film of its own.
  */
 #ifndef ENGINEX_BOOTVID_HOOK_H
 #define ENGINEX_BOOTVID_HOOK_H
@@ -36,6 +39,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -327,8 +331,85 @@ static void bootvid_clear_stale_sentinel(void) {
     if (sp && sp[0]) unlink(sp);
 }
 
+/* Web Console switch "Start-up film" (#475): on unless settings.conf says boot_film=0 (stream-sync writes only the off state). */
+static int bv_film_on(const char *ui_root) {
+    char path[256], line[128];
+    int on = 1;
+    if (snprintf(path, sizeof(path), "%s/settings.conf", ui_root) >= (int)sizeof(path)) return 1;
+    FILE *f = fopen(path, "re");
+    if (!f) return 1;
+    while (fgets(line, sizeof(line), f)) {
+        if (!strncmp(line, "boot_film=", 10)) on = line[10] != '0' && strncmp(line + 10, "false", 5);
+    }
+    fclose(f);
+    return on;
+}
+
+/* SplashScreen.qml (splash_anim.py) learns the choice from this picture: 1x1 plays the film, 2x1 leaves the still start
+ * picture. It is written at every Engine start, before any QML of the UI pack is loaded; without it the film plays. */
+#define BV_FILM_SWITCH_PATH "/tmp/enginex-boot-film.png"
+static const unsigned char bv_film_play_png[] = {
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01,
+    0x00, 0x00, 0x00, 0x01, 0x08, 0x00, 0x00, 0x00, 0x00, 0x3a, 0x7e, 0x9b, 0x55, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
+    0x54, 0x78, 0xda, 0x63, 0x60, 0x00, 0x00, 0x00, 0x02, 0x00, 0x01, 0xe5, 0x27, 0xde, 0xfc, 0x00, 0x00, 0x00, 0x00, 0x49,
+    0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82};
+static const unsigned char bv_film_off_png[] = {
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x02,
+    0x00, 0x00, 0x00, 0x01, 0x08, 0x00, 0x00, 0x00, 0x00, 0xd1, 0x49, 0x20, 0x56, 0x00, 0x00, 0x00, 0x0b, 0x49, 0x44, 0x41,
+    0x54, 0x78, 0xda, 0x63, 0x60, 0x60, 0x00, 0x00, 0x00, 0x03, 0x00, 0x01, 0x2b, 0x09, 0x4d, 0x84, 0x00, 0x00, 0x00, 0x00,
+    0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82};
+
+/* 1x2: the film runs already, the splash shows it from where it is (splash_anim.py scBootAnimRunning). */
+static const unsigned char bv_film_runs_png[] = {
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01,
+    0x00, 0x00, 0x00, 0x02, 0x08, 0x00, 0x00, 0x00, 0x00, 0xbc, 0xea, 0xe9, 0xfb, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41,
+    0x54, 0x78, 0xda, 0x63, 0x60, 0x60, 0x60, 0x00, 0x00, 0x00, 0x04, 0x00, 0x01, 0xc8, 0xea, 0xeb, 0xf9, 0x00, 0x00, 0x00,
+    0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82};
+
+/* 2x2: a first-generation deck, the film from its main scene, for a moment (splash_anim.py scBootAnimFirst). */
+static const unsigned char bv_film_first_png[] = {
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x02,
+    0x00, 0x00, 0x00, 0x02, 0x08, 0x00, 0x00, 0x00, 0x00, 0x57, 0xdd, 0x52, 0xf8, 0x00, 0x00, 0x00, 0x0b, 0x49, 0x44, 0x41,
+    0x54, 0x78, 0xda, 0x63, 0x60, 0x00, 0x01, 0x00, 0x00, 0x06, 0x00, 0x01, 0x6d, 0x28, 0x10, 0x2f, 0x00, 0x00, 0x00, 0x00,
+    0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82};
+
+static const char *bv_film_switch_path(void) {
+    const char *env = getenv("ENGINEX_BOOTFILM_SWITCH");
+    return (env && env[0]) ? env : BV_FILM_SWITCH_PATH;
+}
+
+enum { BV_FILM_OFF, BV_FILM_PLAY, BV_FILM_RUNS, BV_FILM_FIRST };
+static void bv_write_film_switch(int what) {
+    static const struct { const unsigned char *png; size_t len; } say[] = {{bv_film_off_png, sizeof(bv_film_off_png)}, {bv_film_play_png, sizeof(bv_film_play_png)},
+        {bv_film_runs_png, sizeof(bv_film_runs_png)}, {bv_film_first_png, sizeof(bv_film_first_png)}};
+    const char *path = bv_film_switch_path();
+    const unsigned char *png = say[what].png;
+    const size_t len = say[what].len;
+    unlink(path);
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (fd < 0) return;
+    if (write(fd, png, len) != (ssize_t)len) unlink(path);
+    close(fd);
+}
+
+/* First generation: our Engine is the only one that starts, there is no second-generation bundle beside the UI pack. */
+static int bv_first_generation(const char *ui_root) {
+    const char *force = getenv("ENGINEX_BOOTVID_FIRST"); /* tests */
+    if (force && force[0]) return force[0] == '1';
+#if defined(__arm__)
+    char path[256];
+    return snprintf(path, sizeof(path), "%s/../bundle", ui_root) < (int)sizeof(path) && access(path, F_OK) != 0;
+#else
+    (void)ui_root;
+    return 0;
+#endif
+}
+/* There the boot loader has shown the logo for twenty seconds, and from Engine's first picture to "ready" are two or three more. So the film begins
+ * where the car comes: the road at 7.0 s, 2 s into the clip, a quarter of a second before the bonnet. */
+#define BV_FIRST_FROM_MS "2000"
+
 /* Spawn enginex-bootvid asynchronously (<1 ms). Safe to call multiple times; runs once. */
-static __attribute__((unused)) int bootvid_start(const char *ui_root, int enabled) {
+static __attribute__((unused)) int bootvid_start(const char *ui_root, int enabled, int first) {
     pthread_mutex_lock(&g_bv_mu);
     if (g_bv.init_done != 0) {
         int ok = (g_bv.init_done > 0);
@@ -367,12 +448,12 @@ static __attribute__((unused)) int bootvid_start(const char *ui_root, int enable
     if (!max_sec_arg || !max_sec_arg[0]) max_sec_arg = "30";
 
     const char *delay_arg = getenv("ENGINEX_BOOTVID_START_DELAY_MS");
-    if (!delay_arg || !delay_arg[0]) delay_arg = "5000";
+    if (!delay_arg || !delay_arg[0]) delay_arg = first ? "0" : "5000"; /* else Engine's splash draws the first 5 s itself */
 
     const char *no_wait_env = getenv("ENGINEX_BOOTVID_NO_WAIT");
     int no_wait = (no_wait_env && no_wait_env[0] == '1');
 
-    char *argv_spawn[16];
+    char *argv_spawn[20];
     int argc_spawn = 0;
     argv_spawn[argc_spawn++] = bin;
     argv_spawn[argc_spawn++] = (char *)"shm";
@@ -386,6 +467,10 @@ static __attribute__((unused)) int bootvid_start(const char *ui_root, int enable
     argv_spawn[argc_spawn++] = (char *)max_sec_arg;
     argv_spawn[argc_spawn++] = (char *)"--start-delay-ms";
     argv_spawn[argc_spawn++] = (char *)delay_arg;
+    if (first) {
+        argv_spawn[argc_spawn++] = (char *)"--from-ms";
+        argv_spawn[argc_spawn++] = (char *)BV_FIRST_FROM_MS;
+    }
     if (no_wait) argv_spawn[argc_spawn++] = (char *)"--no-wait-start";
     argv_spawn[argc_spawn] = NULL;
 
@@ -414,6 +499,173 @@ static __attribute__((unused)) int bootvid_start(const char *ui_root, int enable
             (long)pid, clip, threads_arg, delay_arg);
     pthread_mutex_unlock(&g_bv_mu);
     return 1;
+}
+
+static const char *bv_start_shm(void) {
+    const char *env = getenv("ENGINEX_START_FILM_SHM");
+    return env && env[0] ? env : "/dev/shm/enginex-bootvid.start";
+}
+
+static int bv_ensure_shm_mapped_locked(void);
+
+/* Is the start film on? Then this Engine shows it on from where it is: its player is alive, its picture memory and its sentinel are there. */
+static int bv_film_goes_on(void) {
+    int ok = 0;
+    pthread_mutex_lock(&g_bv_mu);
+    snprintf(g_bv.shm_path, sizeof(g_bv.shm_path), "%s", bv_start_shm());
+    if (access(bv_sentinel_path(), R_OK) == 0 && bv_ensure_shm_mapped_locked()) {
+        const pid_t player = (pid_t)g_bv.hdr->reserved[0];
+        if (player > 1 && (kill(player, 0) == 0 || errno == EPERM)) {
+            snprintf(g_bv.sentinel_path, sizeof(g_bv.sentinel_path), "%s", bv_sentinel_path());
+            g_bv.init_done = 1; /* child_pid stays 0: it is not ours to wait for, stop_req ends it */
+            __atomic_store_n(&g_bv_active, 1, __ATOMIC_RELEASE);
+            fprintf(stderr, "engine-ui-hook: start: the film goes on in Engine's splash, it is at %.2f s now\n", g_bv.hdr->pts_ms / 1000.0);
+            ok = 1;
+        }
+    }
+    if (!ok) {
+        if (g_bv.hdr) munmap(g_bv.hdr, g_bv.map_len);
+        g_bv.hdr = NULL;
+        g_bv.map_len = 0;
+        g_bv.shm_path[0] = '\0';
+    }
+    pthread_mutex_unlock(&g_bv_mu);
+    return ok;
+}
+
+/* At pack load: read the switch, tell the splash, and start the video player only when the film is on. Once per Engine
+ * start: the hook comes here for every resource tree it replaces. */
+static __attribute__((unused)) int bootvid_boot(const char *ui_root, int enabled) {
+    if (g_bv.init_done) return g_bv.init_done > 0;
+    const int on = bv_film_on(ui_root);
+    if (on && bv_film_goes_on()) {
+        bv_write_film_switch(BV_FILM_RUNS);
+        return 1;
+    }
+    const int first = on && enabled && bv_first_generation(ui_root);
+    bv_write_film_switch(!on ? BV_FILM_OFF : first ? BV_FILM_FIRST : BV_FILM_PLAY);
+    if (!on) fprintf(stderr, "engine-ui-hook: start-up film off (settings)\n");
+    return bootvid_start(ui_root, on && enabled, first);
+}
+
+/* The display's device as the official Engine has it open, and the buffer that is on the screen (64-bit models: the start picture's, see
+ * start_film.h). Only questions are asked and a descriptor for the buffer is made; nothing about the screen changes. -1: not to be had. */
+struct bv_drm_res { uint64_t fbs, crtcs, connectors, encoders; uint32_t n_fbs, n_crtcs, n_connectors, n_encoders, min_w, max_w, min_h, max_h; };
+struct bv_drm_mode { uint32_t clock; uint16_t t[10]; uint32_t vrefresh, flags, type; char name[32]; };
+struct bv_drm_crtc { uint64_t connectors; uint32_t n_connectors, crtc, fb, x, y, gamma, mode_valid; struct bv_drm_mode mode; };
+struct bv_drm_fb { uint32_t fb, w, h, format, flags, handles[4], pitches[4], offsets[4]; uint64_t modifier[4]; };
+struct bv_drm_prime { uint32_t handle, flags; int32_t fd; };
+struct bv_drm_gem { uint32_t handle, pad; };
+#define BV_DRM_RES _IOWR('d', 0xA0, struct bv_drm_res)
+#define BV_DRM_CRTC _IOWR('d', 0xA1, struct bv_drm_crtc)
+#define BV_DRM_FB2 _IOWR('d', 0xCE, struct bv_drm_fb)
+#define BV_DRM_PRIME _IOWR('d', 0x2D, struct bv_drm_prime)
+#define BV_DRM_CLOSE _IOW('d', 0x09, struct bv_drm_gem)
+_Static_assert(sizeof(struct bv_drm_res) == 64 && sizeof(struct bv_drm_crtc) == 104 && sizeof(struct bv_drm_fb) == 104, "the kernel's layouts");
+struct bv_screen { uint32_t w, h, stride; };
+static __attribute__((unused)) int bv_screen_buffer(struct bv_screen *s) {
+    int dev = -1, out = -1;
+    for (int fd = 3; fd < 1024 && dev < 0; fd++) {
+        char link[40], to[64];
+        snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+        const ssize_t n = readlink(link, to, sizeof(to) - 1);
+        if (n > 0) { to[n] = 0; if (strstr(to, "/dev/dri/card")) dev = fd; }
+    }
+    if (dev < 0) return -1;
+    uint32_t ids[8] = {0};
+    struct bv_drm_res r = {.crtcs = (uintptr_t)ids, .n_crtcs = 8};
+    if (ioctl(dev, BV_DRM_RES, &r) < 0) return -1;
+    for (uint32_t i = 0; i < r.n_crtcs && i < 8 && out < 0; i++) {
+        struct bv_drm_crtc c = {.crtc = ids[i]};
+        if (ioctl(dev, BV_DRM_CRTC, &c) < 0 || !c.mode_valid || !c.fb || c.x || c.y) continue;
+        struct bv_drm_fb f = {.fb = c.fb};
+        if (ioctl(dev, BV_DRM_FB2, &f) < 0) continue;
+        /* One plane of plain XRGB8888: what the service paints. */
+        if (f.handles[0] && !f.offsets[0] && (f.format == 0x34325258u || f.format == 0x34325241u) && (!(f.flags & 2) || !f.modifier[0])) {
+            struct bv_drm_prime p = {f.handles[0], O_RDWR | O_CLOEXEC, -1};
+            if (ioctl(dev, BV_DRM_PRIME, &p) == 0) { out = p.fd; *s = (struct bv_screen){f.w, f.h, f.pitches[0]}; }
+        }
+        for (int k = 0; k < 4; k++) {
+            int seen = 0;
+            for (int j = 0; j < k; j++) seen |= f.handles[j] == f.handles[k];
+            if (f.handles[k] && !seen) { struct bv_drm_gem g = {f.handles[k], 0}; ioctl(dev, BV_DRM_CLOSE, &g); }
+        }
+    }
+    return out;
+}
+
+/* Which units: the 32-bit second generation, whose /dev/fb0 is the memory of the start picture, and the 64-bit ones, whose start picture's
+ * buffer can be asked for (see start_film.h). SYSTEM ONE's start picture stands upright and has a film of its own. */
+static int bv_start_way(void) { /* 0: none, 1: /dev/fb0, 2: the buffer on the screen, 3: that, upright */
+    const char *force = getenv("ENGINEX_START_FILM");
+    if (force && force[0] >= '0' && force[0] <= '3' && !force[1]) return force[0] - '0';
+#if defined(__arm__)
+    return 1;
+#else
+    char b[16] = "";
+    const int fd = open("/sys/firmware/devicetree/base/inmusic,product-code", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    if (read(fd, b, sizeof(b) - 1) < 4) b[0] = 0;
+    close(fd);
+    return !strncmp(b, "JP24", 4) ? 2 : !strncmp(b, "RMZ2", 4) ? 3 : 0;
+#endif
+}
+
+/* In the official Engine, at our first moment of control (enginex_alsa_boot_hook): the start film on the screen, or our still start picture when
+ * the film is off. Returns the player, 0: none, the official picture stays. */
+static __attribute__((unused)) pid_t bv_film_start(const char *custom) {
+    const char *fb = getenv("ENGINEX_START_FILM_FB");
+    const int way = bv_start_way();
+    char ui[200], path[256], clip[256], over[256], bin[256], size[24], stride[16];
+    if (!way || snprintf(ui, sizeof(ui), "%s/ui", custom) >= (int)sizeof(ui)) return 0;
+    if (!fb || !fb[0]) fb = "/dev/fb0";
+    snprintf(path, sizeof(path), "%s/safe-mode", ui);
+    if (access(path, F_OK) == 0) return 0; /* the official software is what starts */
+    snprintf(path, sizeof(path), "%s/.base-upgrade-pending", custom);
+    if (access(path, F_OK) == 0) return 0;
+    snprintf(clip, sizeof(clip), "%s/icons/splash/%s/start.mp4", ui, way == 3 ? "800x1280" : "1280x800");
+    snprintf(over, sizeof(over), "%s/icons/splash/%s/start.ovl", ui, way == 3 ? "800x1280" : "1280x800");
+    const char *missing = access(clip, R_OK) ? "no clip" : !bv_find_player_bin(bin, sizeof(bin)) ? "no player" : way == 1 && access(fb, R_OK | W_OK) ? "no frame buffer" : NULL;
+    struct bv_screen s = {0, 0, 0};
+    const int buffer = way >= 2 && !missing ? bv_screen_buffer(&s) : -1;
+    if (way >= 2 && !missing && buffer < 0) missing = "the start picture's buffer is not to be had";
+    if (missing) {
+        fprintf(stderr, "engine-ui-hook: start: no start film (%s)\n", missing);
+        return 0;
+    }
+    const int film = bv_film_on(ui);
+    char *argv[24] = {bin, (char *)"start", clip, (char *)"--overlay", over, (char *)"--shm", (char *)bv_start_shm(), (char *)"--sentinel", (char *)bv_sentinel_path()};
+    int n = 9;
+    if (way >= 2) {
+        snprintf(size, sizeof(size), "%ux%u", s.w, s.h);
+        snprintf(stride, sizeof(stride), "%u", s.stride);
+        char *const more[] = {(char *)"--dmabuf", (char *)"3", (char *)"--fb-size", size, (char *)"--stride", stride};
+        for (int i = 0; i < 6; i++) argv[n++] = more[i];
+    } else {
+        argv[n++] = (char *)"--fb";
+        argv[n++] = (char *)fb;
+    }
+    if (!film) argv[n++] = (char *)"--still";
+    const char *stop = getenv("ENGINEX_BOOTVID_STOP_FILE");
+    unlink(stop && stop[0] ? stop : BOOTVID_DEFAULT_STOP_FILE);
+    unlink(bv_sentinel_path());
+    unlink(bv_start_shm());
+    const pid_t pid = fork();
+    if (pid == 0) {
+        setsid();
+        unsetenv("LD_PRELOAD");
+        const int null = open("/dev/null", O_RDWR);
+        if (null >= 0) { dup2(null, 0); dup2(null, 1); if (null > 2) close(null); } /* stderr stays: what it says belongs to the journal */
+        if (buffer > 3) dup2(buffer, 3);
+        else if (buffer == 3) fcntl(3, F_SETFD, 0);
+        for (int fd = buffer >= 0 ? 4 : 3; fd < 1024; fd++) close(fd); /* above all the screen's device, which the official Engine has open */
+        execv(bin, argv);
+        _exit(127);
+    }
+    if (buffer >= 0) close(buffer);
+    fprintf(stderr, pid > 0 ? "engine-ui-hook: start: our %s, player %ld\n" : "engine-ui-hook: start: our %s could not be started (%ld)\n",
+            film ? "start film" : "still start picture", (long)pid);
+    return pid > 0 ? pid : 0;
 }
 
 static int bv_ensure_shm_mapped_locked(void) {
@@ -448,6 +700,12 @@ static int bv_ensure_shm_mapped_locked(void) {
     return 1;
 }
 
+static uint64_t bv_now_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u;
+}
+
 static int bv_try_hijack_sentinel_upload(bv_glenum_t target, bv_glint_t level,
                                          bv_glsizei_t width, bv_glsizei_t height,
                                          const void *pixels) {
@@ -463,6 +721,14 @@ static int bv_try_hijack_sentinel_upload(bv_glenum_t target, bv_glint_t level,
         return 0;
     }
     struct bootvid_shm_hdr *hdr = g_bv.hdr;
+    if (hdr->reserved[0]) { /* the start film's player copies pictures for Engine only from now on (start_film.h): the first one takes it a moment */
+        __atomic_store_n(&hdr->reserved[BOOTVID_ASKS], 1u, __ATOMIC_RELEASE);
+        /* 150 ms by the clock: a nap of 2 ms takes far longer while a unit loads Engine. A player that is gone gives nothing: what lies there is taken at once. */
+        const pid_t player = (pid_t)hdr->reserved[0];
+        const uint64_t until = bv_now_ms() + 150;
+        while (!__atomic_load_n(&hdr->reserved[BOOTVID_FRESH], __ATOMIC_ACQUIRE) && bv_now_ms() < until && (kill(player, 0) == 0 || errno == EPERM))
+            nanosleep(&(struct timespec){0, 2000000L}, NULL);
+    }
     uint32_t seq = __atomic_load_n(&hdr->seq, __ATOMIC_ACQUIRE);
     if (seq == 0) {
         pthread_mutex_unlock(&g_bv_mu);

@@ -3,10 +3,14 @@ package stagelinq
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net"
+	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestDiscoveryEncodeDecodeAndMixerFilter(t *testing.T) {
@@ -176,5 +180,81 @@ func TestStageLinQMonitorEndToEndX1850StateMap(t *testing.T) {
 	})
 	if _, known := mon.ChannelOnAir(1, time.Now()); known {
 		t.Fatal("expected mixer state unknown after DISCOVERER_EXIT_")
+	}
+}
+
+// #360: Engine finds the other linked units on the same UDP port. Whichever of the two starts first, both get the port
+// and both hear a broadcast.
+func TestMonitorSharesDiscoveryPortWithEngine(t *testing.T) {
+	for _, opt := range []struct {
+		name string
+		opt  int
+	}{{"SO_REUSEADDR", unix.SO_REUSEADDR}, {"SO_REUSEPORT", unix.SO_REUSEPORT}} {
+		for _, engineFirst := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s engineFirst=%v", opt.name, engineFirst), func(t *testing.T) {
+				engine := func(addr string) net.PacketConn {
+					t.Helper()
+					lc := net.ListenConfig{Control: func(_, _ string, c syscall.RawConn) error {
+						var serr error
+						if err := c.Control(func(fd uintptr) { serr = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, opt.opt, 1) }); err != nil {
+							return err
+						}
+						return serr
+					}}
+					pc, err := lc.ListenPacket(t.Context(), "udp4", addr)
+					if err != nil {
+						t.Fatalf("Engine's receiver cannot bind %s: %v", addr, err)
+					}
+					t.Cleanup(func() { _ = pc.Close() })
+					return pc
+				}
+				probe := engine(":0") // a free port
+				port := probe.LocalAddr().(*net.UDPAddr).Port
+				addr := fmt.Sprintf(":%d", port)
+				if !engineFirst {
+					_ = probe.Close()
+				}
+				m := NewMonitor()
+				ctx, cancel := context.WithCancel(t.Context())
+				done := make(chan error, 1)
+				go func() { done <- m.ListenAndServe(ctx, addr) }()
+				defer func() {
+					cancel()
+					if err := <-done; err != nil {
+						t.Errorf("the monitor's listener: %v", err)
+					}
+				}()
+				rx := probe
+				if !engineFirst {
+					time.Sleep(100 * time.Millisecond)
+					rx = engine(addr)
+				}
+				raw, err := EncodeDiscovery(DiscoveryPacket{Token: [16]byte{9}, Source: "X1850 PRIME", Action: ActionHowdy,
+					SoftwareName: "X1850", SoftwareVersion: "1.6.0", Port: 9})
+				if err != nil {
+					t.Fatal(err)
+				}
+				tx := engine(":0")
+				raw2, err := tx.(*net.UDPConn).SyscallConn()
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = raw2.Control(func(fd uintptr) { _ = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_BROADCAST, 1) })
+				heard := func() bool { return m.Snapshot().DeviceName == "X1850 PRIME" }
+				buf, got := make([]byte, 2048), 0
+				for end := time.Now().Add(5 * time.Second); time.Now().Before(end) && (got == 0 || !heard()); {
+					if _, err := tx.WriteTo(raw, &net.UDPAddr{IP: net.IPv4(127, 255, 255, 255), Port: port}); err != nil {
+						t.Fatal(err)
+					}
+					_ = rx.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+					if n, _, err := rx.ReadFrom(buf); err == nil {
+						got = n
+					}
+				}
+				if got != len(raw) || !heard() {
+					t.Fatalf("one broadcast for both: Engine got %d of %d bytes, the monitor heard it: %v", got, len(raw), heard())
+				}
+			})
+		}
 	}
 }

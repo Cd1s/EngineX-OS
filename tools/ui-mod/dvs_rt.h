@@ -12,10 +12,15 @@
  *    upper-16b AUX L/R and lower-16b MIC1/MIC2. Extract upper 16 bits for DVS
  *    and mask (sample & 0x0000FFFFu) to mute AUX while preserving MIC1/MIC2.
  *  - PRIME 4 / PRIME 4+ (JC11 / JC11S): the internal "PRIME 4 Audio" PCM is
- *    eight-channel S32_LE; CH1..CH4 are contiguous stereo pairs 0..3. Other
- *    all-in-ones use their internal hw:<card>,0 stereo capture
- *    (S32_LE / S16_LE / S24_3LE). Extract every active pair and mute each one
- *    in place so timecode never reaches Engine's mixer or any output.
+ *    eight-channel S32_LE. Which stereo pair a deck reads is decided off the audio
+ *    thread (dvs_pairs_choose) and published in ring->pair.
+ *  - PRIME 4 G2 / SYSTEM ONE (JP24 / RMZ2): six channels, the unit's own inputs one by one (device tree:
+ *    inmusic,capture-channels = 6), the two microphones on pair 1. Every active pair is extracted and muted in place,
+ *    so timecode never reaches Engine's mixer or any output.
+ *  - The others have no turntable input the software could hear apart: DVS_BOARD_NONE. PRIME GO, PRIME GO+ and PRIME 2 mix
+ *    AUX and the microphones in after Engine, and what they capture is the finished mix, for the recorder
+ *    (Config.audio.canRecordInput, without hasInputProcessing). A record on AUX is in the speakers before Engine sees it,
+ *    and muting that stream silences the unit's own recordings. SC LIVE 2 captures its one microphone.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -26,6 +31,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "dvs_motion.h"
+
 enum {
     DVS_BOARD_NONE = 0,
     DVS_BOARD_STEREO = 1,
@@ -35,7 +42,8 @@ enum {
 enum {
     DVS_RT_SLOTS = 32u,
     DVS_RT_MAX_FRAMES = 512u,
-    DVS_RT_PAIR_INVALID = 0xffu
+    DVS_RT_PAIR_INVALID = 0xffu,
+    DVS_RT_MAX_CHANNELS = 8u
 };
 
 /* Mirror of ALSA snd_pcm_format_t values used in phono_output.h. */
@@ -48,20 +56,31 @@ enum {
 };
 
 struct dvs_rt_slot {
+    uint32_t at;           /* captured frames before this block, lost ones included: shows a gap */
     uint32_t frames;
     uint32_t rate;
-    int16_t pcm[4][DVS_RT_MAX_FRAMES * 2u];
+    int16_t pcm[4][DVS_RT_MAX_FRAMES * 2u]; /* by physical stereo pair */
     uint16_t pair_peak[4]; /* max absolute sample per physical stereo pair in this block */
+    uint16_t chan_peak[DVS_RT_MAX_CHANNELS]; /* max absolute sample per physical capture channel */
 };
 
 struct dvs_rt_ring {
-    struct dvs_rt_slot slots[DVS_RT_SLOTS];
+    struct dvs_rt_slot *slots; /* DVS_RT_SLOTS, the owner sets it before active_mask names a deck */
     uint32_t head;         /* producer advances (release) */
     uint32_t tail;         /* consumer advances (release) */
     uint32_t dropped;      /* overrun count (relaxed) */
+    uint32_t captured;     /* producer: frames tapped so far */
+    uint32_t popped_at;    /* consumer: `at` of the block popped last */
     uint32_t active_mask;  /* bit i = deck i+1 active (0..3); published by poller */
     uint32_t sample_rate;  /* most recent capture sample rate */
     int packed_aux_mic;    /* 1 on JP21 (upper 16b AUX | lower 16b MIC), else 0 */
+    uint32_t pair[4];      /* deck i+1 reads this physical pair, counted from 1; 0 = pair i+1. Published off-RT. */
+    int32_t carrier[4];    /* deck i+1's record: carrier Hz, negative when it turns backwards; 0 = not known. Off-RT. */
+    uint32_t dup_frames;   /* mmap frames already tapped by an earlier begin (relaxed) */
+    /* Audio-thread motion (dvs_motion.h): the tap writes, the deck's scratch code reads queue[]. */
+    struct dvs_motion motion[4];
+    struct dvs_motion_coef coef[4];
+    struct dvs_motion_queue queue[4];
 };
 
 static inline int dvs_rt_ascii_eq_ci(const char *a, const char *b) {
@@ -81,10 +100,7 @@ static inline int dvs_rt_ascii_eq_ci(const char *a, const char *b) {
 static inline int dvs_rt_board_mode(const char *board_code) {
     if (!board_code || !board_code[0]) return DVS_BOARD_NONE;
     if (dvs_rt_ascii_eq_ci(board_code, "JP21")) return DVS_BOARD_PACKED_AUX_MIC;
-    static const char *const stereo_boards[] = {
-        "JC11", "JC11S", "JC16", "JP11", "JP11S", "JP20",
-        "NH08", "NH08S", "NH10", "JP24", "RMZ2"
-    };
+    static const char *const stereo_boards[] = {"JC11", "JC11S", "JP24", "RMZ2"};
     for (size_t i = 0; i < sizeof stereo_boards / sizeof *stereo_boards; i++) {
         if (dvs_rt_ascii_eq_ci(board_code, stereo_boards[i]))
             return DVS_BOARD_STEREO;
@@ -109,27 +125,67 @@ static inline int dvs_rt_parse_mode(const char *val) {
     return 0;
 }
 
-/* Engine's JC11/JC11S internal capture is four contiguous stereo inputs in the
- * eight-channel interleaved stream: channel N uses pair N-1. */
+/* The pair a ring without a published choice (dvs_rt_ring.pair 0) uses for a deck. */
 static inline unsigned dvs_rt_capture_pair_for_deck(unsigned deck) {
     return deck >= 1u && deck <= 4u ? deck - 1u : 0u;
 }
 
-/* Engine routing from the read-only 5.4 RE library: JC11/JC11S expose four
- * contiguous logical stereo inputs (Deck N -> pair N-1). The other listed
- * all-in-one profiles construct one stereo input path; Engine presents it to
- * the first logical mixer channel, so only Deck 1 can bind pair 0 there.
- * Relevant constructors: FUN_01667084 (JC11), FUN_016694c0 (JP11/Prime Go),
- * FUN_016707f8/FUN_01670d58 (NH08/NH08S), and FUN_01806f6c (JP24/RMZ2).
- * ALSACombinedDevice::start/allocateBuffers FUN_0178457c is the shared
- * deinterleave path; its 0x01785728 four-input branch is only the PRIME 4 path. */
+/* The physical pair a deck starts on. JC11 / JC11S (PRIME 4 / 4+) capture eight channels that the mixer hardware fills;
+ * Engine itself plays none of them (SBX_TONES=1 dvs-sandbox.sh: a tone on every channel, no output has one, whichever
+ * strip is on LINE). A PRIME 4 owner's logs (#506) and a PRIME 4+ owner's (#333) show the unit's own mix on pair 1, silent
+ * whenever no deck moves, CH4 on pair 3 (channels 5/6), and digital silence on the pairs 2 and 4 with a record on CH3. That
+ * is all the mixer hardware sends the way Engine sets it up. As a computer's sound card it sends LINE 3, LINE 4 and the mix
+ * (VirtualDJ's manual, and its own program), so while a deck other than Deck 4 uses DVS it is set to that: mixer_inputs.h, and
+ * dvs_rt_pairs_for_card below. Pair 2 is Deck 3's place, silent until then. Reading or
+ * muting pair 1 would take the mix away from whoever records it. The contiguous Deck N -> pair N of the first releases sent CH4
+ * to Deck 3 and gave Deck 4 nothing.
+ * PRIME 4 G2 and SYSTEM ONE play their inputs themselves (SBX_BOARD=JP24|RMZ2 SBX_TONES=1 dvs-sandbox.sh). Channel 1 is MIC 1
+ * and channel 2 MIC 2 on both: pair 1, which the first releases took for Deck 1, was the microphones. On the G2 Line In of CH3 is
+ * pair 2 (channels 3/4) and Line In of CH4 pair 3 (5/6), as on the PRIME 4s; on SYSTEM ONE pair 2 is AUX, for Deck 1.
+ * ALSACombinedDevice::start/allocateBuffers FUN_0178457c is the shared deinterleave path. */
 static inline unsigned dvs_rt_capture_pair_for_board(const char *board_code, unsigned deck) {
     if (!board_code || deck < 1u || deck > 4u) return DVS_RT_PAIR_INVALID;
     if (dvs_rt_ascii_eq_ci(board_code, "JC11") || dvs_rt_ascii_eq_ci(board_code, "JC11S"))
-        return deck - 1u;
+        return deck == 4u ? 2u : deck == 3u ? 1u : DVS_RT_PAIR_INVALID; /* Deck 1 and 2 look for a turntable */
+    if (dvs_rt_ascii_eq_ci(board_code, "JP24"))
+        return deck >= 3u ? deck - 2u : DVS_RT_PAIR_INVALID; /* the same: CH3 is Deck 3's, CH4 Deck 4's */
+    if (dvs_rt_ascii_eq_ci(board_code, "RMZ2"))
+        return deck == 1u ? 1u : DVS_RT_PAIR_INVALID;
     if (dvs_rt_board_mode(board_code) != DVS_BOARD_NONE && deck == 1u)
         return 0u;
     return DVS_RT_PAIR_INVALID;
+}
+
+/* Where a deck starts (home) and where it may move when it hears no record there (order, best first; none on units with
+ * one stereo input). Never pair 1 of the PRIME 4s: see dvs_rt_capture_pair_for_board. */
+static inline void dvs_rt_pairs_for_board(const char *board_code, unsigned capacity, uint8_t home[4], uint8_t order[4]) {
+    for (unsigned d = 0u; d < 4u; d++) {
+        home[d] = (uint8_t)dvs_rt_capture_pair_for_board(board_code, d + 1u);
+        order[d] = DVS_RT_PAIR_INVALID;
+    }
+    if (board_code && (dvs_rt_ascii_eq_ci(board_code, "JC11") || dvs_rt_ascii_eq_ci(board_code, "JC11S"))) {
+        static const uint8_t prime4_order[4] = {2u, 1u, 3u, DVS_RT_PAIR_INVALID};
+        for (unsigned k = 0u; k < 4u; k++) order[k] = prime4_order[k] < capacity ? prime4_order[k] : (uint8_t)DVS_RT_PAIR_INVALID;
+    }
+    if (board_code && dvs_rt_ascii_eq_ci(board_code, "JP24") && capacity >= 3u) { order[0] = 1u; order[1] = 2u; }
+    for (unsigned d = 0u; d < 4u; d++) if (home[d] >= capacity) home[d] = DVS_RT_PAIR_INVALID;
+}
+
+static inline int dvs_rt_is_prime4(const char *board_code) {
+    return dvs_rt_ascii_eq_ci(board_code, "JC11") || dvs_rt_ascii_eq_ci(board_code, "JC11S");
+}
+
+/* The same while the PRIME 4s' mixer hardware works as a computer's sound card (mixer_inputs.h, which gives the inputs the places
+ * they have otherwise), and always on PRIME 4 G2: pair 2 is CH3 and pair 3 is CH4. They are Deck 3's and Deck 4's; Deck 1 starts
+ * on the left one and Deck 2 on the right one, or on what the other decks leave. active: the decks with DVS on, bit 0 = Deck 1. */
+static inline void dvs_rt_pairs_for_card(uint32_t active, uint8_t home[4], uint8_t order[4]) {
+    const uint32_t own = active >> 2 & 3u;
+    for (unsigned d = 0u; d < 4u; d++) {
+        home[d] = (uint8_t)(1u + (d & 1u));
+        order[d] = d < 2u ? (uint8_t)(1u + d) : (uint8_t)DVS_RT_PAIR_INVALID;
+    }
+    for (unsigned d = 0u; d < 2u; d++) /* Deck 3 has the input of Deck 1, or Deck 4 the one of Deck 2 */
+        if (own & (UINT32_C(1) << d)) home[d] = own == 3u || (active & (UINT32_C(2) >> d)) ? (uint8_t)DVS_RT_PAIR_INVALID : (uint8_t)(2u - d);
 }
 
 static inline int dvs_rt_is_prime4_capture_name(const char *board_code, const char *name) {
@@ -139,6 +195,57 @@ static inline int dvs_rt_is_prime4_capture_name(const char *board_code, const ch
            dvs_rt_ascii_eq_ci(name, "hw:0,0") || dvs_rt_ascii_eq_ci(name, "plughw:0,0") ||
            dvs_rt_ascii_eq_ci(name, "hw:PRIME 4 Audio") ||
            dvs_rt_ascii_eq_ci(name, "plughw:PRIME 4 Audio");
+}
+
+/* The physical pair (0..3) deck index 0..3 reads now. */
+static inline unsigned dvs_rt_deck_pair(const struct dvs_rt_ring *ring, unsigned deck_index) {
+    uint32_t p = __atomic_load_n(&ring->pair[deck_index], __ATOMIC_ACQUIRE);
+    return p >= 1u && p <= 4u ? p - 1u : p == 0u ? deck_index : DVS_RT_PAIR_INVALID;
+}
+
+/* Engine's mmap capture can hand the same frames to snd_pcm_mmap_begin twice:
+ * when it commits fewer frames than begin offered, or calls begin again before
+ * committing. The tap runs at begin (it must mute before Engine reads), so
+ * without this cursor the decoder received those frames a second time, already
+ * muted to zero, and the timeline repeated (#333 lock loss hypothesis). The
+ * cursor remembers the begin window that was tapped and not yet committed.
+ * Audio-thread only; plain fields, no atomics needed. */
+struct dvs_rt_mmap_cursor {
+    uintptr_t pcm;
+    unsigned long offset;   /* ring offset of the first tapped, uncommitted frame */
+    unsigned long frames;   /* tapped frames not yet committed */
+};
+
+/* Returns how many leading frames of the begin window were already tapped. */
+static inline unsigned long dvs_rt_mmap_begin_skip(struct dvs_rt_mmap_cursor *c, uintptr_t pcm,
+                                                   unsigned long offset, unsigned long frames) {
+    if (!c) return 0u;
+    unsigned long skip = 0u;
+    if (c->pcm == pcm && c->frames && c->offset == offset)
+        skip = c->frames < frames ? c->frames : frames;
+    c->pcm = pcm;
+    c->offset = offset;
+    c->frames = frames > skip ? frames : skip;
+    return skip;
+}
+
+static inline void dvs_rt_mmap_commit(struct dvs_rt_mmap_cursor *c, uintptr_t pcm,
+                                      unsigned long offset, unsigned long committed) {
+    if (!c || c->pcm != pcm) return;
+    if (offset != c->offset || committed >= c->frames) {
+        c->frames = 0u;
+        c->offset = 0u;
+        return;
+    }
+    c->offset = offset + committed;
+    c->frames -= committed;
+}
+
+static inline void dvs_rt_mmap_forget(struct dvs_rt_mmap_cursor *c) {
+    if (!c) return;
+    c->pcm = 0u;
+    c->offset = 0u;
+    c->frames = 0u;
 }
 
 static inline int16_t dvs_rt_extract_sample(const uint8_t *p, int format, int packed_aux_mic) {
@@ -191,8 +298,8 @@ static inline uint16_t dvs_rt_abs_sample(int16_t v) {
     return (uint16_t)(x > 65535 ? 65535 : x);
 }
 
-/* Push stereo frames into the SPSC ring and mute the timecode input in place.
- * Returns 1 if DVS is active (and muted the capture buffer), 0 if DVS is off.
+/* Push every stereo pair into the SPSC ring, follow the active decks' records (dvs_motion.h) and mute their input in
+ * place. Returns 1 if the input of every active deck that has one was muted, 0 if DVS is off or nothing was.
  * STRICT RT: no allocations, locks, waits, I/O, or libc calls. */
 static inline int dvs_rt_capture_tap_and_mute(struct dvs_rt_ring *ring,
                                               void *buffer,
@@ -207,9 +314,28 @@ static inline int dvs_rt_capture_tap_and_mute(struct dvs_rt_ring *ring,
 
     unsigned bps = dvs_rt_sample_bytes(format);
     int packed = __atomic_load_n(&ring->packed_aux_mic, __ATOMIC_RELAXED);
+    unsigned ch_l[4], ch_r[4];
+    uint32_t placed = 0u; /* decks that have an input: the others have nothing to mute */
+    for (unsigned d = 0u; d < 4u; d++) {
+        unsigned p = dvs_rt_deck_pair(ring, d);
+        ch_l[d] = p * 2u;
+        ch_r[d] = ch_l[d] + 1u;
+        if (p < 4u) placed |= active & (UINT32_C(1) << d);
+    }
+    unsigned nch = channels < DVS_RT_MAX_CHANNELS ? channels : DVS_RT_MAX_CHANNELS;
 
-    if (bps > 0u && channels >= 2u && frame_bytes >= bps * 2u) {
+    if (bps > 0u && channels >= 2u && frame_bytes >= bps * channels) {
         if (rate) __atomic_store_n(&ring->sample_rate, rate, __ATOMIC_RELAXED);
+        uint32_t turn[4];
+        for (unsigned d = 0u; d < 4u; d++) {
+            turn[d] = __atomic_load_n(&ring->queue[d].w, __ATOMIC_RELAXED);
+            int carrier = (int)__atomic_load_n(&ring->carrier[d], __ATOMIC_RELAXED);
+            /* 0: the record rests, or is not known yet. The tracker runs on, so its start is whole when the deck comes back. */
+            if (ring->coef[d].box == 0u || (carrier && ring->coef[d].carrier != carrier) || (rate && ring->coef[d].rate != rate)) {
+                dvs_motion_coef_set(&ring->coef[d], rate, carrier);
+                dvs_motion_stand(&ring->motion[d]);
+            }
+        }
         const uint8_t *src = (const uint8_t *)buffer;
         uint32_t done = 0u;
         while (done < frames) {
@@ -218,31 +344,45 @@ static inline int dvs_rt_capture_tap_and_mute(struct dvs_rt_ring *ring,
 
             uint32_t head = __atomic_load_n(&ring->head, __ATOMIC_RELAXED);
             uint32_t tail = __atomic_load_n(&ring->tail, __ATOMIC_ACQUIRE);
-            if ((uint32_t)(head - tail) < DVS_RT_SLOTS) {
-                struct dvs_rt_slot *slot = &ring->slots[head & (DVS_RT_SLOTS - 1u)];
+            struct dvs_rt_slot *slot = NULL;
+            if (ring->slots && (uint32_t)(head - tail) < DVS_RT_SLOTS) {
+                slot = &ring->slots[head & (DVS_RT_SLOTS - 1u)];
+                slot->at = ring->captured;
                 slot->frames = chunk;
                 slot->rate = rate;
                 for (unsigned p = 0u; p < 4u; p++) slot->pair_peak[p] = 0u;
-                unsigned pair_count = channels / 2u;
-                if (pair_count > 4u) pair_count = 4u;
-                for (uint32_t i = 0u; i < chunk; i++) {
-                    const uint8_t *fp = src + (size_t)(done + i) * frame_bytes;
-                    for (unsigned p = 0u; p < pair_count; p++) {
-                        int16_t l = dvs_rt_extract_sample(fp + (size_t)(p * 2u) * bps, format, packed);
-                        int16_t r = dvs_rt_extract_sample(fp + (size_t)(p * 2u + 1u) * bps, format, packed);
-                        uint16_t lp = dvs_rt_abs_sample(l), rp = dvs_rt_abs_sample(r);
-                        if (lp > slot->pair_peak[p]) slot->pair_peak[p] = lp;
-                        if (rp > slot->pair_peak[p]) slot->pair_peak[p] = rp;
-                        slot->pcm[p][i * 2u + 0u] = l;
-                        slot->pcm[p][i * 2u + 1u] = r;
-                    }
-                }
-                __atomic_store_n(&ring->head, head + 1u, __ATOMIC_RELEASE);
+                for (unsigned c = 0u; c < DVS_RT_MAX_CHANNELS; c++) slot->chan_peak[c] = 0u;
             } else {
                 __atomic_fetch_add(&ring->dropped, 1u, __ATOMIC_RELAXED);
             }
+            for (uint32_t i = 0u; i < chunk; i++) {
+                const uint8_t *fp = src + (size_t)(done + i) * frame_bytes;
+                int16_t v[DVS_RT_MAX_CHANNELS];
+                for (unsigned c = 0u; c < DVS_RT_MAX_CHANNELS; c++) {
+                    v[c] = c < nch ? dvs_rt_extract_sample(fp + (size_t)c * bps, format, packed) : (int16_t)0;
+                    if (!slot) continue;
+                    slot->pcm[c / 2u][i * 2u + (c & 1u)] = v[c];
+                    uint16_t pk = dvs_rt_abs_sample(v[c]);
+                    if (pk > slot->chan_peak[c]) slot->chan_peak[c] = pk;
+                }
+                /* A full ring only costs the decoder a block; the platter's motion never skips. */
+                for (unsigned d = 0u; d < 4u; d++) {
+                    if ((active & (UINT32_C(1) << d)) == 0u || ch_r[d] >= nch) continue;
+                    dvs_motion_push(&ring->queue[d], &turn[d],
+                                    dvs_motion_sample(&ring->motion[d], &ring->coef[d], (float)v[ch_l[d]], (float)v[ch_r[d]]));
+                }
+            }
+            if (slot) {
+                for (unsigned p = 0u; p < 4u; p++) {
+                    uint16_t a = slot->chan_peak[p * 2u], b = slot->chan_peak[p * 2u + 1u];
+                    slot->pair_peak[p] = a > b ? a : b;
+                }
+                __atomic_store_n(&ring->head, head + 1u, __ATOMIC_RELEASE);
+            }
+            ring->captured += chunk;
             done += chunk;
         }
+        for (unsigned d = 0u; d < 4u; d++) __atomic_store_n(&ring->queue[d].w, turn[d], __ATOMIC_RELEASE);
     }
 
     /* Mute timecode in place before Engine reads the buffer (explicit volatile
@@ -255,35 +395,34 @@ static inline int dvs_rt_capture_tap_and_mute(struct dvs_rt_ring *ring,
         for (uint32_t i = 0u; i < total_words; i++) {
             w[i] = w[i] & 0x0000FFFFu; /* silence upper-16b AUX, preserve lower-16b MIC */
         }
-        zeroed = active & 1u;
-    } else if (frame_bytes > 0u) {
+        zeroed = placed & 1u;
+    } else if (frame_bytes > 0u && bps > 0u && frame_bytes >= bps * channels) {
         volatile uint8_t *b = (volatile uint8_t *)buffer;
-        unsigned pair_count = channels / 2u;
-        if (pair_count > 4u) pair_count = 4u;
         for (uint32_t i = 0u; i < frames; i++) {
             volatile uint8_t *fp = b + (size_t)i * frame_bytes;
-            for (unsigned p = 0u; p < pair_count; p++) {
-                if ((active & (UINT32_C(1) << p)) == 0u)
-                    continue;
-                volatile uint8_t *ch = fp + (size_t)(p * 2u) * bps;
+            for (unsigned d = 0u; d < 4u; d++) {
+                if ((active & (UINT32_C(1) << d)) == 0u) continue;
+                if (ch_l[d] >= channels || ch_r[d] >= channels) continue;
+                volatile uint8_t *ch = fp + (size_t)ch_l[d] * bps;
                 for (unsigned j = 0u; j < bps; j++) ch[j] = 0u;
-                ch += bps;
+                ch = fp + (size_t)ch_r[d] * bps;
                 for (unsigned j = 0u; j < bps; j++) ch[j] = 0u;
-                zeroed |= UINT32_C(1) << p;
+                zeroed |= UINT32_C(1) << d;
             }
         }
     }
 
-    return zeroed == active;
+    return placed != 0u && zeroed == placed;
 }
 
 /* Consumer pop for the off-RT DVS decoder worker thread.
  * Returns 1 if a block was popped, 0 if the ring is empty. */
-static inline int dvs_rt_pop_with_streams(struct dvs_rt_ring *ring,
-                                        int16_t out_pcm[4][DVS_RT_MAX_FRAMES * 2u],
-                                        uint32_t *out_frames,
-                                        uint32_t *out_rate,
-                                        uint16_t out_peaks[4]) {
+static inline int dvs_rt_pop_with_channels(struct dvs_rt_ring *ring,
+                                           int16_t out_pcm[4][DVS_RT_MAX_FRAMES * 2u],
+                                           uint32_t *out_frames,
+                                           uint32_t *out_rate,
+                                           uint16_t out_peaks[4],
+                                           uint16_t out_chan_peaks[DVS_RT_MAX_CHANNELS]) {
     if (!ring || !out_pcm || !out_frames) return 0;
     uint32_t tail = __atomic_load_n(&ring->tail, __ATOMIC_RELAXED);
     uint32_t head = __atomic_load_n(&ring->head, __ATOMIC_ACQUIRE);
@@ -297,13 +436,25 @@ static inline int dvs_rt_pop_with_streams(struct dvs_rt_ring *ring,
             out_pcm[p][i] = slot->pcm[p][i];
         }
     }
+    ring->popped_at = slot->at;
     *out_frames = nf;
     if (out_rate) *out_rate = slot->rate;
     if (out_peaks) {
         for (unsigned p = 0u; p < 4u; p++) out_peaks[p] = slot->pair_peak[p];
     }
+    if (out_chan_peaks) {
+        for (unsigned c = 0u; c < DVS_RT_MAX_CHANNELS; c++) out_chan_peaks[c] = slot->chan_peak[c];
+    }
     __atomic_store_n(&ring->tail, tail + 1u, __ATOMIC_RELEASE);
     return 1;
+}
+
+static inline int dvs_rt_pop_with_streams(struct dvs_rt_ring *ring,
+                                        int16_t out_pcm[4][DVS_RT_MAX_FRAMES * 2u],
+                                        uint32_t *out_frames,
+                                        uint32_t *out_rate,
+                                        uint16_t out_peaks[4]) {
+    return dvs_rt_pop_with_channels(ring, out_pcm, out_frames, out_rate, out_peaks, NULL);
 }
 
 static inline int dvs_rt_pop(struct dvs_rt_ring *ring,
@@ -319,12 +470,112 @@ static inline int dvs_rt_pop(struct dvs_rt_ring *ring,
 }
 
 
+/* Which stereo pair each deck reads on the eight-channel units (#333, #506), decided off the audio thread.
+ *
+ * A timecode record is a tone whose left and right are a quarter turn apart, always turning the same way while it plays;
+ * no music does that. dvs_pair_listen() keeps a score of it per pair: about 0.1 s of a playing record makes `tone`. */
+struct dvs_pair_ear {
+    float sl, sr;        /* sum of the samples of the current point */
+    float l[2], r[2];    /* the last two points */
+    float dl, dr;        /* last difference */
+    unsigned n;
+    int score, way;
+    int tone;            /* a timecode record is playing on this pair */
+};
+
+static inline int dvs_pair_listen(struct dvs_pair_ear *e, const int16_t *pcm, uint32_t frames, unsigned rate) {
+    /* Points of 0.09 ms (4 samples at 44.1 kHz, averaged: needle noise), compared over two of them: far enough
+     * apart for a 1 kHz carrier to turn visibly, close enough for a 3 kHz one at playing speed. */
+    unsigned per = rate >= 80000u ? 8u : 4u;
+    float turn = 0.0f, all = 0.0f, pl = 0.0f, pr = 0.0f, points = 0.0f;
+    if (!frames) return e->tone;
+    for (uint32_t i = 0u; i < frames; i++) {
+        e->sl += (float)pcm[i * 2u];
+        e->sr += (float)pcm[i * 2u + 1u];
+        if (++e->n < per) continue;
+        float l = e->sl / (float)per, r = e->sr / (float)per, dl = l - e->l[1], dr = r - e->r[1];
+        float c = dl * e->dr - dr * e->dl;
+        turn += c;
+        all += c < 0.0f ? -c : c;
+        pl += dl * dl;
+        pr += dr * dr;
+        points += 1.0f;
+        e->l[1] = e->l[0]; e->r[1] = e->r[0];
+        e->l[0] = l; e->r[0] = r;
+        e->dl = dl; e->dr = dr;
+        e->sl = e->sr = 0.0f;
+        e->n = 0u;
+    }
+    /* Loud enough (a 1 kHz carrier of about 130 of 32768 steps), both channels alive, one steady turning direction. */
+    float mag = turn < 0.0f ? -turn : turn;
+    int good = pl + pr > 20000.0f * points && pl > 0.03f * pr && pr > 0.03f * pl && mag > 0.7f * all;
+    int way = turn < 0.0f ? -1 : 1, step = (int)frames;
+    if (good && way == e->way) e->score += step;
+    else if (good) { e->way = way; e->score = step; }
+    else e->score -= 2 * step;
+    if (e->score > 8820) e->score = 8820;
+    if (e->score < 0) e->score = 0;
+    if (e->score >= 4410) e->tone = 1;
+    else if (e->score == 0) e->tone = 0;
+    return e->tone;
+}
+
+/* home[d]: the pair deck d+1 has by default. order[]: the pairs a deck may move to, best first (255 = none). tone: pairs
+ * that carry a record now. keep: decks whose record was heard on their pair not long ago; they never move. Only a deck
+ * that hears nothing goes to a pair that carries a record and belongs to no other deck with DVS on. `start` puts every
+ * deck back on its own pair (the set of DVS decks changed). Returns 1 when something changed. */
+static inline int dvs_pairs_choose(const uint8_t home[4], const uint8_t order[4], uint32_t active, uint32_t tone,
+                                   uint32_t keep, int start, uint32_t pair[4]) {
+    int changed = 0;
+    if (start) {
+        for (unsigned d = 0u; d < 4u; d++) {
+            uint32_t want = home[d] == DVS_RT_PAIR_INVALID ? DVS_RT_PAIR_INVALID : home[d] + 1u;
+            if (pair[d] != want) { pair[d] = want; changed = 1; }
+        }
+    }
+    for (unsigned d = 0u; d < 4u; d++) {
+        if ((active & (UINT32_C(1) << d)) == 0u || (keep & (UINT32_C(1) << d))) continue;
+        uint32_t own = pair[d];
+        if (own >= 1u && own <= 4u && (tone & (UINT32_C(1) << (own - 1u)))) continue;
+        for (unsigned k = 0u; k < 4u; k++) {
+            unsigned p = order[k];
+            if (p > 3u || (tone & (UINT32_C(1) << p)) == 0u) continue;
+            int taken = 0;
+            for (unsigned o = 0u; o < 4u; o++)
+                if (o != d && (active & (UINT32_C(1) << o)) && pair[o] == p + 1u) taken = 1;
+            if (taken) continue;
+            pair[d] = p + 1u;
+            changed = 1;
+            break;
+        }
+    }
+    return changed;
+}
+
+/* The inputs come or go while the same decks have DVS on: a deck stays on the input it has, except on one that is another deck's own. */
+static inline void dvs_pairs_keep(const uint8_t home[4], uint32_t active, uint32_t pair[4]) {
+    uint32_t next[4];
+    for (unsigned d = 0u; d < 4u; d++) {
+        const uint32_t own = home[d] == DVS_RT_PAIR_INVALID ? (uint32_t)DVS_RT_PAIR_INVALID : home[d] + 1u;
+        int keep = (active & (UINT32_C(1) << d)) != 0u && pair[d] >= 1u && pair[d] <= 4u;
+        for (unsigned o = 0u; o < 4u; o++) if (o != d && (active & (UINT32_C(1) << o)) && home[o] + 1u == pair[d]) keep = 0;
+        next[d] = keep ? pair[d] : own;
+    }
+    for (unsigned d = 0u; d < 4u; d++) pair[d] = next[d];
+}
+
 /* Wire header for streaming captured stereo frames from libengine-ui-hook.so's
  * off-RT feeder thread to the standalone GPL-3.0 enginex-dvsd process (#333). */
-#define DVS_IPC_MAGIC              UINT32_C(0x44565331) /* "DVS1" */
+/* "DVS3": per-channel peaks, the pair each deck reads, ring counters, and an answer from the daemon (#333, #506). The
+ * hook and enginex-dvsd ship in the same image; a reader drops other magics. */
+#define DVS_IPC_MAGIC              UINT32_C(0x44565333) /* "DVS3" */
+#define DVS_IPC_REPLY_MAGIC        UINT32_C(0x44565233) /* "DVR3" */
 #define DVS_IPC_FLAG_CAPTURE_BOUND UINT16_C(1)
 #define DVS_IPC_SOCK_PATH          "/run/enginex-dvs.sock"
 #define DVS_IPC_MAX_FRAMES         512u
+
+enum { DVS_CH3_USED = 0 /* or nobody needs it */, DVS_CH3_ZONE, DVS_CH3_REFUSED,
+       DVS_CH3_SETUP /* Engine has not set the mixer hardware up, or its sound streams are not open */, DVS_CH3_FORMAT /* they are, in a form nobody knows here */ };
 
 struct dvs_ipc_hdr {
     uint32_t magic;
@@ -333,6 +584,22 @@ struct dvs_ipc_hdr {
     uint16_t flags;
     uint8_t  modes[4];
     uint16_t pair_peak[4];
+    uint16_t chan_peak[DVS_RT_MAX_CHANNELS];
+    uint8_t  pair[4];         /* physical pair per deck, 1..4; 0 = none */
+    uint8_t  drive;           /* bit i: the hook has moved deck i+1 itself, the UI need not send it ticks */
+    uint8_t  heard;           /* bit i: deck i+1's record turned within the last 0.15 s */
+    uint8_t  ch3;             /* PRIME 4 / PRIME 4+: why the turntable on CH3 is not used although a deck needs it, DVS_CH3_* */
+    uint8_t  pad[1];
+    uint32_t at;              /* frames captured before this packet's; a jump means blocks were lost, not a needle drop */
+    uint32_t dropped;         /* ring overruns since the hook loaded */
+    uint32_t dup_frames;      /* mmap frames skipped as already tapped */
+};
+
+/* From enginex-dvsd, on the same connection, whenever it changes: which record each deck reads. */
+struct dvs_ipc_reply {
+    uint32_t magic;
+    int32_t  carrier[4];      /* Hz at 33 1/3 rpm, negative when the record turns the other way; 0 = not recognised */
+    uint8_t  pair[4];         /* the pair this was heard on (dvs_ipc_hdr.pair): an answer about another pair is stale */
 };
 
 #endif /* ENGINEX_DVS_RT_H */

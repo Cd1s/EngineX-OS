@@ -72,8 +72,12 @@ struct bootvid_shm_hdr {
     uint32_t slot0_off;       /* page-aligned offset of slot 0 */
     uint32_t slot1_off;       /* page-aligned offset of slot 1 */
     uint32_t total_bytes;     /* total SHM mapping size */
-    uint32_t reserved[12];
+    uint32_t reserved[12];    /* [0]: the start film's player, its pid; and the two below */
 };
+/* Only of the start film: written by the hook, Engine's splash is about to show the film and wants every picture from now on; written by the player,
+ * active_slot holds the picture of pts_ms. */
+#define BOOTVID_ASKS 1
+#define BOOTVID_FRESH 2
 
 _Static_assert(sizeof(struct bootvid_shm_hdr) == 128, "bootvid_shm_hdr must be 128 bytes");
 

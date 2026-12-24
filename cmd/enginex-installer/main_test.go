@@ -1965,6 +1965,45 @@ func TestFirstInstallStopsOnAStockBaseBelow540(t *testing.T) {
 	}
 }
 
+func TestConfirmStockBaseRepromptsBlankAndSeparatesErrors(t *testing.T) {
+	// #516: accidental blank line(s) after "yes" must re-prompt and accept 5.4.0.
+	out := &bytes.Buffer{}
+	o := &options{In: strings.NewReader("\n\n5.4.0\n"), Out: out}
+	if err := confirmStockBase(o); err != nil {
+		t.Fatalf("blank lines before 5.4.0 failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "No version entered") {
+		t.Errorf("expected re-prompt message, got %q", out.String())
+	}
+
+	// EOF / empty stdin must stop cleanly without claiming firmware is older than 5.4.0.
+	out = &bytes.Buffer{}
+	o = &options{In: strings.NewReader(""), Out: out}
+	err := confirmStockBase(o)
+	if err == nil || !strings.Contains(err.Error(), "no version entered") || !strings.HasSuffix(err.Error(), "nothing flashed") {
+		t.Fatalf("empty stdin err = %v, want no version entered ... nothing flashed", err)
+	}
+	if strings.Contains(err.Error(), "older than 5.4.0") {
+		t.Errorf("empty stdin falsely claimed firmware is older than 5.4.0: %v", err)
+	}
+
+	// Repeated blank lines also fail with no version entered (not older than 5.4.0).
+	out = &bytes.Buffer{}
+	o = &options{In: strings.NewReader("\n\n\n\n"), Out: out}
+	err = confirmStockBase(o)
+	if err == nil || !strings.Contains(err.Error(), "no version entered") || strings.Contains(err.Error(), "older than 5.4.0") {
+		t.Fatalf("blank lines err = %v, want no version entered without older than 5.4.0", err)
+	}
+
+	// Unrecognised non-version text gets its own error without claiming older than 5.4.0.
+	out = &bytes.Buffer{}
+	o = &options{In: strings.NewReader("latest\n"), Out: out}
+	err = confirmStockBase(o)
+	if err == nil || !strings.Contains(err.Error(), "was not recognised") || strings.Contains(err.Error(), "older than 5.4.0") || !strings.HasSuffix(err.Error(), "nothing flashed") {
+		t.Fatalf("unrecognised text err = %v, want was not recognised ... nothing flashed", err)
+	}
+}
+
 // #164: an installed deck asks for its access code (403 on the legacy UI endpoint) and must still be recognised;
 // a bare 403 from some other web server must not be.
 func TestIsDeckUIRecognisesTheLoginPage(t *testing.T) {

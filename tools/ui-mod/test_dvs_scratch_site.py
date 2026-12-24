@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""The scratch buffer slot the DVS hook replaces (#333, #506) is the right one in every supported Engine.
+
+    ENGINEX_ENGINES=<dir with engine-5.4.0-gen1, engine-5.4.0-sclive4, engine-5.4.0-az04> python3 test_dvs_scratch_site.py
+
+Reads dvs_scratch_slot / dvs_scratch_fn from engine_ui_hook.c and checks, in the stock Engine file itself, that the slot
+belongs to the vtable of JogWheelScratchControl (by its typeinfo name) and holds that function. Engines that are not in
+the directory are skipped; without any the test is skipped.
+"""
+import os
+import re
+import struct
+import unittest
+from pathlib import Path
+
+HOOK = Path(__file__).with_name("engine_ui_hook.c")
+ENGINES = {"5.4.0": "engine-5.4.0-gen1", "5.4.0-sclive4": "engine-5.4.0-sclive4", "5.4.0-az04": "engine-5.4.0-az04"}
+CLASS = b"22JogWheelScratchControl\0"
+
+
+def rows():
+    text = HOOK.read_text(encoding="utf-8")
+    out = {}
+    for m in re.finditer(r"\.dvs_scratch_slot = (0x[0-9a-f]+) \+ (0x[0-9a-f]+), \.dvs_scratch_fn = (0x[0-9a-f]+)", text):
+        name = re.findall(r'\{(?:\.name = )?"(5\.\d\.\d[\w.-]*)"', text[:m.start()])[-1]
+        out[name] = tuple(int(x, 16) for x in m.groups())
+    return out
+
+
+class Engine:
+    def __init__(self, path):
+        self.d = Path(path).read_bytes()
+        self.wide = self.d[4] == 2
+        if self.wide:
+            ph, sh = struct.unpack_from("<QQ", self.d, 32)
+            size, count, ssize, scount = struct.unpack_from("<HHHH", self.d, 54)
+            heads = [struct.unpack_from("<IIQQQQ", self.d, ph + i * size) for i in range(count)]
+            self.load = [(v, o, n) for t, _, o, v, _, n in heads if t == 1]
+        else:
+            ph, sh = struct.unpack_from("<II", self.d, 28)
+            size, count, ssize, scount = struct.unpack_from("<HHHH", self.d, 42)
+            heads = [struct.unpack_from("<IIIII", self.d, ph + i * size) for i in range(count)]
+            self.load = [(v, o, n) for t, o, v, _, n in heads if t == 1]
+        self.rela = {}
+        if self.wide:  # pointers live in the relocations, not in the file image
+            for i in range(scount):
+                h = struct.unpack_from("<IIQQQQIIQQ", self.d, sh + i * ssize)
+                if h[1] == 4:
+                    for off, info, add in struct.iter_unpack("<QQq", self.d[h[4]:h[4] + h[5]]):
+                        if info & 0xffffffff == 1027:  # R_AARCH64_RELATIVE
+                            self.rela[off] = add
+
+    def off(self, v):
+        return next(o + v - a for a, o, n in self.load if a <= v < a + n)
+
+    def pointer(self, v):
+        return self.rela.get(v, 0) if self.wide else struct.unpack_from("<I", self.d, self.off(v))[0]
+
+
+class DvsScratchSiteTest(unittest.TestCase):
+    def test_every_engine_has_its_row(self):
+        self.assertEqual(set(rows()), set(ENGINES))
+
+    def test_slot_is_the_scratch_controls(self):
+        base = os.environ.get("ENGINEX_ENGINES", "")
+        found = {n: Path(base, f) for n, f in ENGINES.items() if base and Path(base, f).exists()}
+        if not found:
+            self.skipTest("no stock Engine files (ENGINEX_ENGINES)")
+        for name, path in found.items():
+            with self.subTest(engine=name):
+                e, (vtable, slot, fn) = Engine(path), rows()[name]
+                word = 8 if e.wide else 4
+                typeinfo = e.pointer(vtable - word)
+                label = e.off(e.pointer(typeinfo + word))
+                self.assertEqual(e.d[label:label + len(CLASS)], CLASS)
+                self.assertEqual(slot, 25 * word)
+                self.assertEqual(e.pointer(vtable + slot), fn)
+
+
+if __name__ == "__main__":
+    unittest.main()

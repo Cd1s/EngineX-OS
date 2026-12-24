@@ -317,7 +317,7 @@ func (m *liveSegmentManager) dispatch(ctx context.Context, b *Backend, w http.Re
 			return nil
 		}
 	}
-	if !b.renderMemoryOK(w) {
+	if !b.renderMemoryOK(w, ModelStandard) { // live segments always use the standard model (#507)
 		return nil
 	}
 	reply, err := m.exchange(ctx, b, q, body)

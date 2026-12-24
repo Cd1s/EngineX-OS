@@ -81,8 +81,10 @@ static void set_product(const char *path, const char *code) {
 }
 
 static void reset_tap(void) {
+    free(live_tap.l);
     memset(&live_tap, 0, sizeof live_tap);
     live_tap.fd = -1;
+    assert(sc_tap_memory(&live_tap));
     live_tap.on = 1;
     __atomic_store_n(&live_capture_active, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&live_capture_silent_blocks, 0u, __ATOMIC_RELEASE);
@@ -140,7 +142,7 @@ static void test_hw_params_and_board_gate(const char *product) {
     product_code_path = product;
     set_product(product, "JC11\n");
     static const char *const allowed[] = {
-        "JC11", "JC16", "JP11", "JP20", "JC11S", "JP11S", "NH08", "NH08S", "NH10", "JP24", "RMZ2"
+        "JC11", "JC16", "JP11", "JC11S", "JP11S"
     };
     for (size_t i = 0; i < sizeof allowed / sizeof *allowed; i++) {
         char code[16];
@@ -148,7 +150,8 @@ static void test_hw_params_and_board_gate(const char *product) {
         set_product(product, code);
         assert(alsa_pcm_is_capture_name("hw:0"));
     }
-    static const char *const rejected[] = {"JP07", "JP08", "JP13", "JP14", "JP21", "UNKNOWN", ""};
+    /* From JP20 on, Engine mixes the inputs itself: the stream is a microphone or a line input, never the mix (#390). */
+    static const char *const rejected[] = {"JP07", "JP08", "JP13", "JP14", "JP20", "JP21", "NH08", "NH08S", "NH10", "JP24", "RMZ2", "UNKNOWN", ""};
     for (size_t i = 0; i < sizeof rejected / sizeof *rejected; i++) {
         char code[16];
         snprintf(code, sizeof code, "%s\n", rejected[i]);

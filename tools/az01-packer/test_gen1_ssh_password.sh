@@ -59,7 +59,7 @@ if [ "${1:-}" = --inside ]; then
 
     console() {
         chroot "$R" /usr/bin/env -i PATH=/run/shim:/usr/sbin:/usr/bin:/sbin:/bin HOME=/data/enginex \
-            /data/enginex/bin/stream-sync --listen 127.0.0.1:8080 --https-listen '' --state-dir /data/enginex/state \
+            /data/enginex/bin/stream-sync --listen :8080 --https-listen '' --state-dir /data/enginex/state \
             --relay-url '' --embed-prolink=false --disable-guard >> "$W/console.log" 2>&1 &
         console_pid=$!
         for _ in $(seq 1 300); do

@@ -17,8 +17,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf16"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -240,7 +243,19 @@ func (m *Monitor) ListenAndServe(ctx context.Context, udpAddr string) error {
 	if udpAddr == "" {
 		udpAddr = fmt.Sprintf(":%d", DiscoveryPort)
 	}
-	pc, err := net.ListenPacket("udp4", udpAddr)
+	// Engine listens on the same port: Engine Link finds the other units there. Without the reuse options the first of
+	// the two to start keeps the port and the other hears nothing (#360). A broadcast reaches every socket on the port.
+	lc := net.ListenConfig{Control: func(_, _ string, c syscall.RawConn) error {
+		var serr error
+		if err := c.Control(func(fd uintptr) {
+			serr = errors.Join(unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_REUSEADDR, 1),
+				unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_REUSEPORT, 1))
+		}); err != nil {
+			return err
+		}
+		return serr
+	}}
+	pc, err := lc.ListenPacket(ctx, "udp4", udpAddr)
 	if err != nil {
 		return err
 	}

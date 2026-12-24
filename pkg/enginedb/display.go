@@ -206,6 +206,9 @@ func ParseDeckCuesAndLoops(track, cues, loops []byte, activeOnLoadLoops int64) (
 	}
 	out.SampleRate = rate
 	out.SampleCount = float64(samples)
+	// The DJ's cues may lie a little past the last sample: rekordbox keeps milliseconds and counts an MP3's padding.
+	// A row refused for that kept every later cue edit of its track from being written back.
+	limit := out.SampleCount + rate/10
 	out.QuickCuesUnknown = len(cues) == 0
 	out.LoopsUnknown = len(loops) == 0
 
@@ -225,7 +228,7 @@ func ParseDeckCuesAndLoops(track, cues, loops []byte, activeOnLoadLoops int64) (
 				return out, err
 			}
 			p := displayFloat(qraw[off:], big)
-			if !displayFinite(p) || p > out.SampleCount {
+			if !displayFinite(p) || p > limit {
 				return out, fmt.Errorf("display: invalid cue position")
 			}
 			// Treat any negative position (-1 unset, or negative pre-roll/sentinel values
@@ -252,7 +255,7 @@ func ParseDeckCuesAndLoops(track, cues, loops []byte, activeOnLoadLoops int64) (
 			return out, fmt.Errorf("display: missing main cue")
 		}
 		p := displayFloat(qraw[off:], big)
-		if !displayFinite(p) || p > out.SampleCount {
+		if !displayFinite(p) || p > limit {
 			return out, fmt.Errorf("display: invalid main cue")
 		}
 		if p >= 0 {
@@ -281,7 +284,8 @@ func ParseDeckCuesAndLoops(track, cues, loops []byte, activeOnLoadLoops int64) (
 				return out, fmt.Errorf("display: invalid loop flags/position")
 			}
 			if loops[off+16] == 1 && loops[off+17] == 1 {
-				if b <= a || b > out.SampleCount {
+				// A loop set near the end runs past it: it is one as long as it starts on the track.
+				if b <= a || b > limit && (a >= out.SampleCount || b-a > rate*3600) {
 					return out, fmt.Errorf("display: invalid loop range")
 				}
 				if b > 0 {

@@ -1323,13 +1323,19 @@ func confirm(o *options, zh, en string) error {
 
 // readLine reads one answer line through one shared reader, so a second question gets the next line.
 func readLine(o *options) string {
+	line, _ := readLineEOF(o)
+	return line
+}
+
+func readLineEOF(o *options) (string, bool) {
 	br, ok := o.In.(*bufio.Reader)
 	if !ok {
 		br = bufio.NewReader(o.In)
 		o.In = br
 	}
-	line, _ := br.ReadString('\n')
-	return strings.TrimSpace(line)
+	line, err := br.ReadString('\n')
+	trimmed := strings.TrimSpace(line)
+	return trimmed, trimmed == "" && err != nil
 }
 
 var stockVersionRE = regexp.MustCompile(`\d+(?:\.\d+){1,3}`)
@@ -1340,18 +1346,39 @@ func stockBaseOK(answer string) bool {
 	return v != "" && !releasesig.NewerVersion("5.4.0", v)
 }
 
-// confirmStockBase (#311): a 2nd-gen first install writes EngineX's data over official Engine OS 5.4.0 or newer,
+// confirmStockBase (#311, #516): a 2nd-gen first install writes EngineX's data over official Engine OS 5.4.0 or newer,
 // and a deck in update mode cannot report its version. A deck still on older stock firmware did not boot after the
 // install, so a first install asks for the version Settings → About / Update shows and stops below 5.4.0.
+// Blank lines (such as an accidental extra Enter after "yes") re-prompt instead of reporting the deck as older than 5.4.0.
 func confirmStockBase(o *options) error {
 	if o.Yes {
 		return nil
 	}
 	o.say("首次安装前，碟机必须已在运行官方 Engine OS 5.4.0 或更新版本；更早的原厂系统（例如 5.3.0 或 5.0.x）写入 EngineX 后无法开机。请输入碟机正常开机时「设置 → 关于 / 更新」显示的版本号（例如 5.4.0）：",
 		"Before a first install the deck must already run official Engine OS 5.4.0 or newer; on older stock firmware (for example 5.3.0 or 5.0.x) it does not boot once EngineX is written. Type the version Settings → About / Update shows on the running deck (for example 5.4.0):")
-	if !stockBaseOK(readLine(o)) {
-		return errors.New("碟机原厂系统低于 5.4.0 或版本号无法识别：请先用 Denon DJ 官方更新工具把碟机升级到 Engine OS 5.4.0 或更新版本，再运行本安装器；没有刷写任何东西 / " +
-			"the deck's stock firmware is older than 5.4.0 or the version was not recognised: update it to official Engine OS 5.4.0 or newer with Denon DJ's updater first, then run this installer again; nothing flashed")
+	var answer string
+	for tries := 0; tries < 3; tries++ {
+		var eof bool
+		answer, eof = readLineEOF(o)
+		if answer != "" || eof {
+			break
+		}
+		if tries < 2 {
+			o.say("未检测到输入：请直接输入版本号（例如 5.4.0）并按回车，不要留空：",
+				"No version entered — type the version number (for example 5.4.0) and press Enter:")
+		}
+	}
+	if answer == "" {
+		return errors.New("未输入版本号：安装器无法从引导模式自动读取碟机版本，请手动输入「设置 → 关于 / 更新」显示的版本号（例如 5.4.0），或确认已在 5.4.0+ 后加 --yes 运行；没有刷写任何东西 / " +
+			"no version entered: the installer cannot read the deck's version in update mode, so type the version Settings → About / Update shows (for example 5.4.0), or run with --yes if already on 5.4.0+; nothing flashed")
+	}
+	if stockVersionRE.FindString(answer) == "" {
+		return fmt.Errorf("无法识别版本号 %q：请输入类似 5.4.0 的版本号；没有刷写任何东西 / "+
+			"version %q was not recognised: type a version like 5.4.0; nothing flashed", answer, answer)
+	}
+	if !stockBaseOK(answer) {
+		return errors.New("碟机原厂系统低于 5.4.0：请先用 Denon DJ 官方更新工具把碟机升级到 Engine OS 5.4.0 或更新版本，再运行本安装器；没有刷写任何东西 / " +
+			"the deck's stock firmware is older than 5.4.0: update it to official Engine OS 5.4.0 or newer with Denon DJ's updater first, then run this installer again; nothing flashed")
 	}
 	return nil
 }

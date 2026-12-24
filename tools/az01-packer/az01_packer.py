@@ -630,7 +630,7 @@ make_room() {
             while IFS= read -r n; do case " $(echo $named) " in *" $n "*) ;; *) echo "$p/USBANLZ/$n" ;; esac; done | reap tree
     }
     # 5. the stream download cache: the names, the order and the regular files only that Trim in deemixclient uses
-    room || ls -tr $e/Stream 2>/dev/null | grep -E '^((netease-|soundcloud-|beatport-)?[0-9]+[.](flac|mp3|mp4)|spotify-[A-Za-z0-9]+[.](ogg|flac|mp3|mp4)|applemusic-(i[.])?[A-Za-z0-9]+[.]flac|cloud-[0-9a-f]{64}[.](flac|mp3|ogg|m4a|aac|wav|aif|aiff|alac)|nas-[0-9a-f]{64}[.][^/]*|subsonic-[A-Za-z0-9_-]*[.][^/]*)$' |
+    room || ls -tr $e/Stream 2>/dev/null | grep -E '^((netease-|soundcloud-|beatport-)?[0-9]+[.](flac|mp3|mp4)|spotify-[A-Za-z0-9]+[.](ogg|flac|mp3|mp4)|applemusic-(i[.])?[A-Za-z0-9]+[.]flac|official-[a-z0-9]+-[A-Za-z0-9._]+[.](ogg|flac|mp3|mp4)|cloud-[0-9a-f]{64}[.](flac|mp3|ogg|m4a|aac|wav|aif|aiff|alac)|nas-[0-9a-f]{64}[.][^/]*|subsonic-[A-Za-z0-9_-]*[.][^/]*)$' |
         while IFS= read -r n; do echo "$e/Stream/$n"; done | reap file
 }
 low=
@@ -681,10 +681,14 @@ retire_key() {
     # grep says 1 when nothing is left to write, 2 when it could not read or write
     [ $? -le 1 ] && chmod 600 "$work/authorized_keys" && mv "$work/authorized_keys" /data/enginex/authorized_keys
 }
+# ext4 commits a new name within seconds but a new file's data only on writeback: what a later start trusts on sight
+# (the host key, the UI packs) is synced first, or a deck switched off right after comes back with empty files.
+durable() { sync -f "$1" 2>/dev/null || sync; }
+# An empty key is such a cut-short write and is made again.
 host_key() {
-    [ ! -e /data/enginex/ssh_host_ed25519_key ] || return 0
+    [ ! -s /data/enginex/ssh_host_ed25519_key ] || return 0
     ! hold 'SSH host key' || return 0
-    ensure_work && /usr/bin/ssh-keygen -q -t ed25519 -N '' -f "$work/ssh_host_ed25519_key" &&
+    ensure_work && /usr/bin/ssh-keygen -q -t ed25519 -N '' -f "$work/ssh_host_ed25519_key" && durable "$work" &&
         mv "$work/ssh_host_ed25519_key" /data/enginex/ssh_host_ed25519_key &&
         mv "$work/ssh_host_ed25519_key.pub" /data/enginex/ssh_host_ed25519_key.pub
 }
@@ -693,7 +697,9 @@ settle 'SSH keys' retire_key
 [ ! -f /data/enginex/authorized_keys ] || chmod 600 /data/enginex/authorized_keys
 settle 'SSH host key' host_key
 host_key_ok() { [ -f /data/enginex/ssh_host_ed25519_key ] && /usr/bin/ssh-keygen -y -P '' -f /data/enginex/ssh_host_ed25519_key >/dev/null; }
-settle 'SSH host key' host_key_ok
+# A damaged key fails this unit (SSH stays off), but only after the UI packs below are installed.
+bad_key=
+settle 'SSH host key' host_key_ok || bad_key=1
 @SETTINGS_SCHEMA@
 # A settings.conf an older release wrote with an older default (settings schema, above): once, before Engine.
 hold 'settings' || migrate_settings_schema "${ENGINEX_UI_DIR:-/data/enginex/ui}" || :
@@ -729,6 +735,8 @@ install_ui() {
         rm -rf "$stage"
         return 1
     fi
+    # Before .pack-id below says these are installed.
+    durable "$stage"
     for name in packs icons keyboard_layouts; do
         [ -d "$stage/$name" ] || continue
         rm -rf "$ui/$name.replaced"
@@ -887,6 +895,7 @@ install_ui || { echo "enginex-prepare: UI packs not installed" >&2; room || unwr
 restore_timezone || { echo "enginex-prepare: timezone not restored" >&2; room || unwritten_add 'time zone'; }
 # The one line for the journal and the start-up report (its journal section carries this unit's lines).
 [ -z "$low" ] || echo "enginex-prepare: internal storage is full ($low KiB free); not written: ${unwritten:-nothing}" >&2
+[ -z "$bad_key" ] || { echo "enginex-prepare: the SSH host key is damaged" >&2; exit 1; }
 '''
 # Public half of the key public images up to 5.0.4.1 shipped (#46). Not a secret.
 RETIRED_RELEASE_KEY = b'AAAAC3NzaC1lZDI1NTE5AAAAIC6p0NjBPb0vPCGB3XloshlMtXoYgVc6ig+JQAYnVUSz'

@@ -25,7 +25,8 @@ static inline unsigned sc_dsp_rate_from_output(unsigned output_rate, int gen1_pl
 {
     if (!output_rate)
         return SC_DSP_DEFAULT_RATE;
-    return gen1_player && output_rate >= 2 ? output_rate / 2 : output_rate;
+    /* A player doubles Engine's rate on the way out; with Output Resampler on 48 kHz Direct (#464) it does not. */
+    return gen1_player && output_rate > 48000u ? output_rate / 2 : output_rate;
 }
 
 struct sc_lim {

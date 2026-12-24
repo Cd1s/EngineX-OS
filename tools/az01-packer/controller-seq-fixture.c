@@ -14,7 +14,11 @@
  * CTLSEQ_DEBUG=1
  * (log every sequencer call to stderr), CTLSEQ_IDENTITY (hex reply to a MIDI Identity Request; default JP21's with panel firmware 1.3.0.2:
  * Engine reads the version from bytes 11-14 and quits to update the panel when it differs from the image's).
- * HTTP (GET, one request per connection): /note?ch=&note=&vel=  /cc?ch=&cc=&val=  /press?ch=&note=&ms=
+ * CTLSEQ_MIXER_IDENTITY: the hex reply of the PRIME 4s' mixer hardware (panel_identity.py <root> JC11 Mixer). With it the client has a second port that
+ * works as that hardware does, by its own program: it is told how to work by SysEx 63 (0 = by itself, 1 = as a computer's sound card, 2 = Engine mixes),
+ * answers 0 and 1, sends its lights again when that changes, and says how a CUE button stands (SysEx 4D, and note 13 when one is pressed, except for a
+ * computer's channels). What it does then with the sound is dvs-sandbox-fixture.c's part, which asks enginex_sbx_mixer_way().
+ * HTTP (GET, one request per connection): /note?ch=&note=&vel=  /cc?ch=&cc=&val=  /press?ch=&note=&ms=  /way (how the mixer works now)
  * /mark?l=<label>  /count (number of output events so far).
  *   arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -Werror -shared -fPIC -o controller-seq-fixture.so \
  *       controller-seq-fixture.c -ldl -lpthread */
@@ -156,6 +160,7 @@ static int client_ports(int c, port_info *out, int max) {
         p.caps = CAP_READ | CAP_WRITE | CAP_SUBS_READ | CAP_SUBS_WRITE | CAP_DUPLEX;
         p.type = TYPE_MIDI_GENERIC | TYPE_HARDWARE | TYPE_PORT;
         if (n < max) out[n++] = p;
+        if (getenv("CTLSEQ_MIXER_IDENTITY") && n < max) { p.port = 1; snprintf(p.name, sizeof p.name, "Mixer MIDI 2"); out[n++] = p; }
     } else {
         for (int i = 0; i < MAX_PORTS && n < max; i++)
             if (uports[i].used && uports[i].addr.client == c) {
@@ -385,6 +390,28 @@ void snd_seq_port_subscribe_set_dest(port_sub *p, const seq_addr *a) { p->dest =
 void snd_seq_port_subscribe_set_time_real(port_sub *p, int v) { p->real = v; }
 void snd_seq_port_subscribe_set_time_update(port_sub *p, int v) { p->update = v; }
 int snd_seq_subscribe_port(void *seq, port_sub *p) { (void)seq; return add_sub(p->sender, p->dest); }
+typedef struct { seq_addr root, addr; int type, index; } sub_query; // who reads from a port (type 0), who writes to it (1)
+int snd_seq_query_subscribe_malloc(sub_query **q) { *q = calloc(1, sizeof **q); return *q ? 0 : -ENOMEM; }
+void snd_seq_query_subscribe_free(sub_query *q) { free(q); }
+void snd_seq_query_subscribe_set_root(sub_query *q, const seq_addr *a) { q->root = *a; }
+void snd_seq_query_subscribe_set_type(sub_query *q, int t) { q->type = t; }
+void snd_seq_query_subscribe_set_index(sub_query *q, int i) { q->index = i; }
+const seq_addr *snd_seq_query_subscribe_get_addr(const sub_query *q) { return &q->addr; }
+int snd_seq_query_port_subscribers(void *seq, sub_query *q) {
+    if (!H(seq)) return -EINVAL;
+    pthread_mutex_lock(&mu);
+    int rc = -ENOENT;
+    for (int i = 0, k = 0; i < MAX_SUBS && rc; i++) {
+        if (!subs[i].used) continue;
+        const seq_addr *root = q->type ? &subs[i].to : &subs[i].from;
+        if (root->client != q->root.client || root->port != q->root.port || k++ != q->index) continue;
+        q->addr = q->type ? subs[i].from : subs[i].to;
+        rc = 0;
+    }
+    pthread_mutex_unlock(&mu);
+    dlog("query_port_subscribers %d:%d type %d index %d -> %d %d:%d", q->root.client, q->root.port, q->type, q->index, rc, q->addr.client, q->addr.port);
+    return rc;
+}
 int snd_seq_unsubscribe_port(void *seq, port_sub *p) { (void)seq; return del_sub(p->sender, p->dest); }
 
 // ---- queues (Engine timestamps input with one; nothing here schedules)
@@ -437,8 +464,8 @@ int snd_seq_event_input(void *seq, seq_event **ev) {
 int snd_seq_free_event(seq_event *ev) { (void)ev; return 0; }
 int snd_seq_drain_output(void *seq) { (void)seq; return 0; }
 
-// Caller holds mu: queue an event from the panel port to every Engine port that reads it.
-static int inject(const unsigned char *b, unsigned n) {
+// Caller holds mu: queue an event from the panel port (0) or the mixer's (1) to every Engine port that reads it.
+static int inject_from(uint8_t port, const unsigned char *b, unsigned n) {
     seq_event e;
     memset(&e, 0, sizeof e);
     unsigned st = b[0] & 0xf0;
@@ -454,10 +481,10 @@ static int inject(const unsigned char *b, unsigned n) {
         e.type = EV_CONTROLLER;
         e.data.control.channel = b[0] & 0x0f; e.data.control.param = b[1]; e.data.control.value = b[2];
     } else return -EINVAL;
-    e.source.client = (uint8_t)ctl_client; e.source.port = 0;
+    e.source.client = (uint8_t)ctl_client; e.source.port = port;
     int delivered = 0;
     for (int i = 0; i < MAX_SUBS; i++) {
-        if (!subs[i].used || subs[i].from.client != ctl_client || subs[i].from.port != 0) continue;
+        if (!subs[i].used || subs[i].from.client != ctl_client || subs[i].from.port != port) continue;
         for (int k = 0; k < MAX_HANDLES; k++) {
             struct handle *h = &handles[k];
             if (!h->used || h->client != subs[i].to.client || h->tail - h->head >= QLEN) continue;
@@ -469,18 +496,71 @@ static int inject(const unsigned char *b, unsigned n) {
             delivered++;
         }
     }
-    trace_line("IN", b, n, delivered ? NULL : "(no reader)");
+    trace_line(port ? "MIXIN" : "IN", b, n, delivered ? NULL : "(no reader)");
     return delivered;
+}
+static int inject(const unsigned char *b, unsigned n) { return inject_from(0, b, n); }
+
+static unsigned from_hex(const char *hex, unsigned char *out, unsigned max) {
+    unsigned k = 0;
+    for (char *end; *hex && k < max; hex = end) {
+        unsigned long v = strtoul(hex, &end, 16);
+        if (end == hex) break;
+        out[k++] = (unsigned char)v;
+    }
+    return k;
+}
+
+// ---- the mixer hardware of the PRIME 4s
+static int mixer_way, mixer_cue, mixer_line; // cue, line: bit 0 = CH1
+int enginex_sbx_mixer_way(void) { return __atomic_load_n(&mixer_way, __ATOMIC_ACQUIRE); }
+// Caller holds mu. The lights it sends itself: SPLIT, CUE and the microphones' (note 13 of CH1-CH4 tells Engine how CUE stands, too).
+static void mixer_lights(int way) {
+    for (unsigned char n = 12; n < 16; n++) inject_from(1, (const unsigned char[]){0x9f, n, 1}, 3);
+    if (way != 1) return;
+    inject_from(1, (const unsigned char[]){0x9f, 11, 1}, 3);
+    for (unsigned char c = 0; c < 4; c++) inject_from(1, (const unsigned char[]){(unsigned char)(0x90 | c), 13, mixer_cue >> c & 1 ? 127 : 1}, 3);
+    for (unsigned char n = 35; n < 40; n++) inject_from(1, (const unsigned char[]){0x9f, n, 1}, 3);
+}
+// Caller holds mu: a button of the panel, which the mixer hears as well as Engine.
+static void mixer_hears_panel(const unsigned char *b) {
+    if (!getenv("CTLSEQ_MIXER_IDENTITY") || (b[0] & 0xf0) != 0x90) return;
+    const int ch = b[0] & 15;
+    static const int line_of[4] = {21, 22, 23, 24}, channel_of[4] = {2, 0, 1, 3}; // LINE switches of CH3, CH1, CH2, CH4
+    for (int k = 0; k < 4 && ch == 15; k++) if (b[1] == line_of[k]) mixer_line = (mixer_line & ~(1 << channel_of[k])) | (b[2] ? 1 << channel_of[k] : 0);
+    if (ch > 3 || b[1] != 13 || !b[2]) return;
+    if (mixer_way == 1 && !(mixer_line >> ch & 1)) return; // the channel is a computer's, and so is its CUE button
+    mixer_cue ^= 1 << ch;
+    inject_from(1, (const unsigned char[]){b[0], 13, mixer_cue >> ch & 1 ? 127 : 1}, 3);
+}
+// Caller holds mu.
+static void mixer_message(const unsigned char *b, unsigned n) {
+    unsigned char r[64];
+    if (n == 6 && b[0] == 0xf0 && b[1] == 0x7e && b[3] == 0x06 && b[4] == 0x01) {
+        unsigned k = from_hex(env("CTLSEQ_MIXER_IDENTITY", ""), r, sizeof r);
+        if (k >= 6) inject_from(1, r, k);
+        return;
+    }
+    if (n < 10 || b[0] != 0xf0 || b[1] || b[2] != 0x02 || b[3] != 0x0b || b[5] != 0x08) return;
+    if (b[6] == 0x63 && n == 11 && b[9] <= 2) {
+        const int was = mixer_way, way = b[9];
+        __atomic_store_n(&mixer_way, way, __ATOMIC_RELEASE);
+        if (way != 2) inject_from(1, b, n); // the answer is the message itself; "Engine mixes" gets none
+        if (way != was) mixer_lights(way);
+        fprintf(stderr, "DVSSBX WAY|t=%llu|way=%d|\n", (unsigned long long)(now_us() / 1000u), way);
+    } else if (b[6] == 0x4d) {
+        inject_from(1, (const unsigned char[]){0xf0, 0x00, 0x02, 0x0b, 0x00, 0x08, 0x4d, 0x00, 0x01, (unsigned char)mixer_cue, 0xf7}, 11);
+    }
 }
 
 // ---- output: what reaches the panel (after the UI hook, which forwards here)
 // The kernel stamps the sender's client into an event; Engine leaves source.client 0 and sets only the port.
-static int reaches_panel(const struct handle *h, const seq_event *e) {
-    if (e->dest.client == ctl_client) return 1;
+static int reaches(const struct handle *h, const seq_event *e, int port) {
+    if (e->dest.client == ctl_client) return e->dest.port == port;
     if (e->dest.client != ADDR_SUBSCRIBERS && e->dest.client != ADDR_BROADCAST) return 0;
     for (int i = 0; i < MAX_SUBS; i++)
         if (subs[i].used && subs[i].from.client == h->client && subs[i].from.port == e->source.port &&
-            subs[i].to.client == ctl_client) return 1;
+            subs[i].to.client == ctl_client && subs[i].to.port == port) return 1;
     return 0;
 }
 int snd_seq_event_output_direct(void *seq, seq_event *e) {
@@ -498,24 +578,19 @@ int snd_seq_event_output_direct(void *seq, seq_event *e) {
     }
     pthread_mutex_lock(&mu);
     out_count++;
-    int panel = reaches_panel(h, e);
+    int panel = reaches(h, e, 0), mixer = getenv("CTLSEQ_MIXER_IDENTITY") && reaches(h, e, 1);
     char extra[48];
-    snprintf(extra, sizeof extra, "%s%d:%d>%d:%d", panel ? "" : "(not panel) ", h->client, e->source.port, e->dest.client, e->dest.port);
+    snprintf(extra, sizeof extra, "%s%d:%d>%d:%d", panel ? "" : mixer ? "(mixer) " : "(not panel) ", h->client, e->source.port, e->dest.client, e->dest.port);
     if (n) trace_line("OUT", bytes, n, extra);
     else { char t[24]; snprintf(t, sizeof t, "type=%u", e->type); trace_line("OUT", NULL, 0, t); }
     // MIDI Identity Request (F0 7E <id> 06 01 F7): answer as the panel MCU, which is how Engine's KnownDevices.xml
     // names the internal surface ("7E ?? 06 02 00 02 0B 12" is "JP21 Controller").
     if (panel && n == 6 && bytes[0] == 0xf0 && bytes[1] == 0x7e && bytes[3] == 0x06 && bytes[4] == 0x01) {
         unsigned char reply[64];
-        unsigned k = 0;
-        const char *hex = env("CTLSEQ_IDENTITY", "F0 7E 00 06 02 00 02 0B 12 00 00 01 03 00 02 00 F7");
-        for (char *end; *hex && k < sizeof reply; hex = end) {
-            unsigned long v = strtoul(hex, &end, 16);
-            if (end == hex) break;
-            reply[k++] = (unsigned char)v;
-        }
+        unsigned k = from_hex(env("CTLSEQ_IDENTITY", "F0 7E 00 06 02 00 02 0B 12 00 00 01 03 00 02 00 F7"), reply, sizeof reply);
         if (k >= 6) inject(reply, k);
     }
+    if (mixer && n) mixer_message(bytes, n);
     pthread_mutex_unlock(&mu);
     return (int)sizeof *e;
 }
@@ -548,13 +623,13 @@ static void *server(void *unused) {
             unsigned char m[3];
             if (!strncmp(path, "/note", 5)) {
                 m[0] = 0x90 | ch; m[1] = qint(path, "note", 0) & 127; m[2] = qint(path, "vel", 127) & 127;
-                pthread_mutex_lock(&mu); snprintf(body, sizeof body, "%d", inject(m, 3)); pthread_mutex_unlock(&mu);
+                pthread_mutex_lock(&mu); snprintf(body, sizeof body, "%d", inject(m, 3)); mixer_hears_panel(m); pthread_mutex_unlock(&mu);
             } else if (!strncmp(path, "/cc", 3)) {
                 m[0] = 0xb0 | ch; m[1] = qint(path, "cc", 0) & 127; m[2] = qint(path, "val", 0) & 127;
                 pthread_mutex_lock(&mu); snprintf(body, sizeof body, "%d", inject(m, 3)); pthread_mutex_unlock(&mu);
             } else if (!strncmp(path, "/press", 6)) {
                 m[0] = 0x90 | ch; m[1] = qint(path, "note", 0) & 127; m[2] = 127;
-                pthread_mutex_lock(&mu); int d = inject(m, 3); pthread_mutex_unlock(&mu);
+                pthread_mutex_lock(&mu); int d = inject(m, 3); mixer_hears_panel(m); pthread_mutex_unlock(&mu);
                 usleep((useconds_t)qint(path, "ms", 80) * 1000u);
                 m[2] = 0;
                 pthread_mutex_lock(&mu); inject(m, 3); pthread_mutex_unlock(&mu);
@@ -564,6 +639,8 @@ static void *server(void *unused) {
                 char label[96];
                 snprintf(label, sizeof label, "%s", l ? l + 2 : "");
                 pthread_mutex_lock(&mu); trace_line("MARK", NULL, 0, label); pthread_mutex_unlock(&mu);
+            } else if (!strncmp(path, "/way", 4)) {
+                snprintf(body, sizeof body, "%d", enginex_sbx_mixer_way());
             } else if (!strncmp(path, "/count", 6)) {
                 pthread_mutex_lock(&mu); snprintf(body, sizeof body, "%llu", (unsigned long long)out_count); pthread_mutex_unlock(&mu);
             }

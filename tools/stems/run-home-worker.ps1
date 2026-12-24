@@ -16,7 +16,9 @@ param(
     [Alias('OfficialBin')][string]$EngineStemsBin = $(if ($env:ENGINEX_ENGINE_STEMS_BIN) { $env:ENGINEX_ENGINE_STEMS_BIN } elseif ($env:ENGINEX_STEMS_OFFICIAL_BIN) { $env:ENGINEX_STEMS_OFFICIAL_BIN } elseif ($env:ENGINEX_NATIVE_STEMS_BIN) { $env:ENGINEX_NATIVE_STEMS_BIN } else { '' }),
     [Alias('FromEngineInstaller', 'FromEngineImg', 'EngineUrl')][string]$EngineStemsPackage = $(if ($env:ENGINEX_ENGINE_STEMS_PACKAGE) { $env:ENGINEX_ENGINE_STEMS_PACKAGE } elseif ($env:ENGINEX_OFFICIAL_STEMS_PACKAGE) { $env:ENGINEX_OFFICIAL_STEMS_PACKAGE } else { '' }),
     [switch]$Switch,
-    [switch]$AllowPublicFirewall
+    [switch]$AllowPublicFirewall,
+    # #507: also fetch htdemucs_ft (Demucs' four-model bag; same terms as the htdemucs weights) for decks set to High.
+    [switch]$HighQuality = ($env:ENGINEX_STEMS_HIGH_QUALITY -eq '1')
 )
 # Not 'Stop': Windows PowerShell 5.1 would turn a probe's stderr (2>$null) into an error. Failures throw.
 $ErrorActionPreference = 'Continue'
@@ -130,6 +132,11 @@ $resolvedBackend = (& $py $worker --backend $Backend --engine $Engine --print-ba
 if ($resolvedBackend -eq 'htdemucs') {
     # Fetch the model weights now, not during a deck's first session.
     Invoke-Checked $py -c "from demucs.pretrained import get_model; get_model('htdemucs')"
+    if ($HighQuality) {
+        & $py -c "from demucs.pretrained import get_model; get_model('htdemucs_ft')"
+        if ($LASTEXITCODE -eq 0) { Write-Host 'EngineX OS: High Stems quality (htdemucs_ft) is ready' }
+        else { Write-Host 'EngineX OS: High Stems quality (htdemucs_ft) could not be prepared; decks get Standard' -ForegroundColor Yellow }
+    }
     $resolvedEngine = (& $py $worker --backend $Backend --engine $Engine --print-engine)
     Write-Host "EngineX OS: HTDemucs engine: $resolvedEngine"
     # An NVIDIA GPU that PyTorch cannot use means rendering on the CPU: say so.

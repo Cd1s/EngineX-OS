@@ -6,13 +6,15 @@
 #
 # Modes:
 #   DOC_SHOT_ALL=1             Render all documentation screenshots (Console, Settings pages, Copy, About)
-#   DOC_SHOT_CONSOLE=1         Render Web Console screenshots (14, 15; 35 with DOC_SHOT_STEMS_FIXTURE=1; 36 with DOC_SHOT_CONSOLE_OPEN) in 3 languages
+#   DOC_SHOT_CONSOLE=1         Take the Web Console pictures (clip-console.sh --pictures all), phone and laptop, in 3 languages
+#   DOC_SHOT_SONGS=<dir>       Songs of clip_music.py --pack for the Web Console pictures (needed with DOC_SHOT_CONSOLE / DOC_SHOT_ALL)
 #   DOC_SHOT_SETTINGS_PAGES=1  Render Settings -> Device (06b) and Services (13) in 3 languages
 #                              (DOC_SHOT_PAGES="library" renders only Profile -> Library, written as 26-profile-library.png;
 #                               DOC_SHOT_PAGES="analysis" renders the Analysis Engine row of Profile -> Library, written as
 #                               30-profile-library-analysis-engine.png (use it with DOC_SHOT_SET_PROPS='{"scAnalyzer":"beatgridx"}');
 #                               DOC_SHOT_PAGES="colorfx" renders Profile -> Playback on an all-in-one with the Color FX rows,
-#                               written as 33-profile-playback-color-fx.png; use it with DOC_SHOT_BOARD=JC11)
+#                               written as 33-profile-playback-color-fx.png; use it with DOC_SHOT_BOARD=JC11;
+#                               playback (16), layout (11), mixer (38), mic (39), stemsfx (40) and tracksound (43): see the page list below)
 #   DOC_SHOT_SETTINGS_COPY=1   Render Settings -> Copy (21b) in 3 languages
 #   DOC_SHOT_PROFILES=1        Render Profile -> Playback (16) and Display (17) in 3 languages
 #   DOC_SHOT_USB_PROFILE=1     Render the Load drive profile prompt (21a) in 3 languages
@@ -54,6 +56,7 @@
 #                              (the Web Console) reads them; the on-screen UI does not, see DOC_SHOT_SET_PROPS
 #   DOC_SHOT_SET_PROPS         With DOC_SHOT_SETTINGS_PAGES: JSON object of UI state properties set just before the shot, for example
 #                              '{"scColorFxAvailable":true,"scPioneerFx":"low_cut_echo"}' or '{"scAnalyzer":"beatgridx"}' (the sandbox UI is not signed in to stream-sync)
+#   DOC_SHOT_MODS=dir          Mods as on the internal storage: its folders go to /data/enginex/mods, its mods-state.json says which are on
 #   DOC_SHOT_UI_SCALE=110      Start with Layout -> UI Scale set to this percent (75-110)
 #   DOC_SHOT_KEYBOARD=1        Render stock English, Russian Mod and Hebrew Mod keyboards
 #   DOC_SHOT_PACKS="en es"     Languages the overlap check walks (default: en zh-Hans zh-Hant es)
@@ -226,6 +229,10 @@ PY
         fi
     fi
     [ -z "${DOC_SHOT_UI_SCALE:-}" ] || printf 'ui_scale=%s\n' "$DOC_SHOT_UI_SCALE" >> "$R/data/enginex/ui/settings.conf"
+    if [ -n "${DOC_SHOT_MODS:-}" ]; then
+        cp -r "$DOC_SHOT_MODS" "$R/data/enginex/mods"
+        mv "$R/data/enginex/mods/mods-state.json" "$R/data/enginex/ui/mods-state.json"
+    fi
     [ -z "${DOC_SHOT_SETTINGS_CONF:-}" ] || printf '%b\n' "$DOC_SHOT_SETTINGS_CONF" >> "$R/data/enginex/ui/settings.conf"
     if [ "${DOC_SHOT_COLOR_FX:-0}" = 1 ]; then
         # The hook of an all-in-one rewrites this file once a second while the channel knobs can play Color FX; stream-sync reads it.
@@ -341,9 +348,8 @@ PY
         exit 0
     fi
 
-    # The startup film holds Engine's splash until its finale (checklist row 755); under llvmpipe the film's timeline runs slow, so the
-    # splash would cover shots and probes for about 20 s more. Render without it (stock -noSplashScreen, no film player) unless
-    # DOC_SHOT_SPLASH=1.
+    # Shots and probes want the decks, not the start picture or its film: render without them (stock -noSplashScreen, no film player)
+    # unless DOC_SHOT_SPLASH=1.
     SPLASH_ARGS=-noSplashScreen SPLASH_ENV=ENGINEX_BOOTVID=0
     [ "${DOC_SHOT_SPLASH:-0}" != 1 ] || SPLASH_ARGS= SPLASH_ENV=
     # Run Engine (in overlap mode stop promptly once the probe writes /tmp/shot.png, since Qt.quit() has no receiver in Engine 5.4.0)
@@ -529,7 +535,10 @@ if [ -n "${DOC_SHOT_CUSTOM_PROBE:-}" ]; then
     cp "$DOC_SHOT_CUSTOM_PROBE" "$W/probe.qml"
     pack=${DOC_SHOT_CUSTOM_PACK:-en}
     language=${DOC_SHOT_CUSTOM_LANG:-$pack}
-    unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" "$pack" "$pack" "v$CURR_VERSION" "$W/raw/$language-custom.png"
+    status=0
+    unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" "$pack" "$pack" "v$CURR_VERSION" "$W/raw/$language-custom.png" || status=$?
+    [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W/engine-$pack.log" "$W/stream-sync.log" "$DOC_SHOT_RAW_DIR"/ || true; [ ! -d "$W/raw/$pack-pages" ] || cp -r "$W/raw/$pack-pages" "$DOC_SHOT_RAW_DIR"/; }
+    [ "$status" = 0 ] || exit "$status"
     mkdir -p "$(dirname "$DOC_SHOT_CUSTOM_OUT")"
     cp "$W/raw/$language-custom.png" "$DOC_SHOT_CUSTOM_OUT"
     echo "Updated: $DOC_SHOT_CUSTOM_OUT"
@@ -804,43 +813,16 @@ if [ "${DOC_SHOT_KEYBOARD:-0}" = 1 ]; then
     exit "$status"
 fi
 
-# Web console (14, 15) in the three languages. DOC_SHOT_SUITE is the enginex-suite built from this
-# checkout (GOARCH=arm), so the page is the one this release ships.
+# Web Console (14, 15, 24b, 35, 36, 37, 42) in the three languages, phone and laptop: clip-console.sh takes them from the real page and the real
+# service, with our own songs. DOC_SHOT_SUITE is the enginex-suite built from this checkout, so the page is the one this release ships.
 if [ "${DOC_SHOT_ALL:-0}" = 1 ] || [ "${DOC_SHOT_CONSOLE:-0}" = 1 ]; then
     : "${DOC_SHOT_SUITE:?set DOC_SHOT_SUITE to the enginex-suite binary built from this checkout}"
+    : "${DOC_SHOT_SONGS:?set DOC_SHOT_SONGS to the songs folder that clip_music.py --pack made}"
     export DOC_SHOT_SUITE
-    echo "==> Rendering Web Console screenshots (14, 15)..."
-    for spec in ${DOC_SHOT_PACKS_SPECS:-en:en zh-Hans:zh-CN zh-Hant:zh-TW}; do
-        pack=${spec%%:*}; language=${spec#*:}
-        DOC_SHOT_CONSOLE_LANG=$pack unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" "$pack" "$pack" "v$CURR_VERSION" "$W/raw/$language-console.png"
-    done
-    [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W"/raw/*-console.png "$DOC_SHOT_RAW_DIR"/; }
-    # The window is DOC_SHOT_CONSOLE_HEIGHT (6600) CSS pixels tall, twice that in pixels. The boxes are for this page:
-    #   14 the Music section; 15 Deck display & audio down to the Color FX rows (Analysis engine, Color FX styles; JC11 with DOC_SHOT_COLOR_FX=1);
-    #   36 the Extras section with Analyze library tracks opened (DOC_SHOT_CONSOLE_OPEN=libraryAnalyzeCard);
-    #   35 the Library section with the Stems Manager listing a fixture stick (DOC_SHOT_STEMS_FIXTURE=1 DOC_SHOT_CONSOLE_CLICK=stemsRefreshBtn): only this one is written.
-    python3 - "$W/raw" "$OUT_REPO" "${DOC_SHOT_STEMS_FIXTURE:-0}" "${DOC_SHOT_CONSOLE_OPEN:-}" <<'PY'
-from pathlib import Path
-from PIL import Image
-import sys
-raw, repo = map(Path, sys.argv[1:3])
-fixture, opened = sys.argv[3] == '1', sys.argv[4].split(',')
-languages = sorted(p.name[:-len('-console.png')] for p in raw.glob('*-console.png'))
-for language in languages:
-    img = Image.open(raw/f'{language}-console.png').convert('RGB')
-    out = repo/'docs/assets/screenshots'/language
-    out.mkdir(parents=True, exist_ok=True)
-    if fixture:
-        img.crop((0, 3900, 2560, 6340)).save(out/'35-webui-stems-manager.png')
-        print(f"Updated: {out}/35-webui-stems-manager.png")
-        continue
-    img.crop((0, 0, 2560, 2700)).save(out/'14-webui-console.png')
-    img.crop((0, 5520, 2560, 8480)).save(out/'15-webui-wifi-drop.png')
-    print(f"Updated: {out}/14-webui-console.png and 15-webui-wifi-drop.png")
-    if 'libraryAnalyzeCard' in opened:
-        img.crop((0, 11420, 2560, 12700)).save(out/'36-webui-analyze-library.png')
-        print(f"Updated: {out}/36-webui-analyze-library.png")
-PY
+    echo "==> Rendering Web Console screenshots..."
+    bash "$(dirname "$0")/clip-console.sh" "$DOC_SHOT_SUITE" "$DOC_SHOT_SONGS" "$W/console-pictures" --pictures all
+    [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp -r "$W/console-pictures"/{en,zh-CN,zh-TW} "$DOC_SHOT_RAW_DIR"/; }
+    python3 "$(dirname "$0")/../site/console_pictures.py" "$W/console-pictures" "$OUT_REPO"
     [ "${DOC_SHOT_ALL:-0}" = 1 ] || exit 0
 fi
 
@@ -866,6 +848,28 @@ if [ "${DOC_SHOT_ALL:-0}" = 1 ] || [ "${DOC_SHOT_SETTINGS_PAGES:-0}" = 1 ]; then
                 # centre the Global Color FX Style row, which lists the new styles after the classic ones.
                 cctab=ControlCenterTabNameUserProfile
                 tabs='["Playback", "播放", "Reproducción"]'; rows='["Global Color FX Style", "全局 Color FX 风格", "全域 Color FX 風格", "Estilo Color FX global"]'
+            elif [ "$page" = playback ]; then
+                # Profile -> Playback around the Track Gain on Load row (16)
+                cctab=ControlCenterTabNameUserProfile
+                tabs='["Playback", "播放", "Reproducción"]'; rows='["Track Gain on Load", "载入曲目增益", "載入曲目增益"]'
+            elif [ "$page" = tracksound ]; then
+                # Profile -> Playback, the Track Sound row (43)
+                cctab=ControlCenterTabNameUserProfile
+                tabs='["Playback", "播放", "Reproducción"]'; rows='["Track Sound", "曲目声音", "曲目聲音", "Sonido del track"]'
+            elif [ "$page" = stemsfx ]; then
+                # Profile -> Playback, the Stems FX Pads row and its note (DOC_SHOT_BOARD=JC11, DOC_SHOT_SET_PROPS='{"scStemsFx":true}')
+                cctab=ControlCenterTabNameUserProfile
+                tabs='["Playback", "播放", "Reproducción"]'; rows='["Stems FX Pads", "分轨效果打击垫", "分軌效果打擊墊"]'
+            elif [ "$page" = mixer ]; then
+                # Settings -> Mixer with the own Output EQ (DOC_SHOT_BOARD=JC11, DOC_SHOT_SET_PROPS='{"scOutputEq":true}')
+                tabs='["Mixer", "混音台", "混音器"]'; rows='["Output EQ High", "输出 EQ 高频", "輸出 EQ 高頻"]'
+            elif [ "$page" = mic ]; then
+                # Settings -> Mic with the own Mic FX (an SC LIVE image, DOC_SHOT_BOARD=JP21, DOC_SHOT_SET_PROPS='{"scMicFx":"echo"}')
+                tabs='["Mic", "Mic / Aux", "麦克风", "麦克风 / Aux", "麥克風", "麥克風 / Aux"]'; rows='["Mic Echo Beats", "麦克风回声拍数", "麥克風回聲拍數"]'
+            elif [ "$page" = layout ]; then
+                # Layout -> ENGINEX VIEW PRESET (11); that page has no sub-tabs
+                cctab=ControlCenterTabNameLayout
+                tabs='[]'; rows='["UI Scale", "界面缩放", "介面縮放"]'
             elif [ "$page" = layer ]; then
                 # Profile -> Playback on a player: the Layer A / B Output stepper rows
                 cctab=ControlCenterTabNameUserProfile
@@ -893,11 +897,14 @@ from pathlib import Path
 from PIL import Image
 import sys
 raw, repo = map(Path, sys.argv[1:])
-languages = sorted(p.name[:-len('-device.png')] for p in raw.glob('*-device.png'))
+languages = [n for n in ('en', 'zh-CN', 'zh-TW') if any(raw.glob(n + '-*.png'))]
 for language in languages:
     for page, name in (('device', '06b-preferences-device.png'), ('services', '13-preferences-services.png'),
                        ('library', '26-profile-library.png'), ('analysis', '30-profile-library-analysis-engine.png'),
-                       ('colorfx', '33-profile-playback-color-fx.png')):
+                       ('colorfx', '33-profile-playback-color-fx.png'), ('playback', '16-profile-playback.png'),
+                       ('layout', '11-layout-manager.png'), ('mixer', '38-settings-mixer-output-eq.png'),
+                       ('mic', '39-settings-mic-fx.png'), ('stemsfx', '40-profile-playback-stems-fx.png'),
+                       ('tracksound', '43-profile-playback-track-sound.png')):
         if not (raw/f'{language}-{page}.png').exists():
             continue    # DOC_SHOT_PAGES asked for fewer pages
         out = repo/'docs/assets/screenshots'/language/name

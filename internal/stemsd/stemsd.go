@@ -54,6 +54,7 @@ func Main() {
 	engineBin := flag.String("engine-stems-bin", cmp.Or(os.Getenv("ENGINEX_ENGINE_STEMS_BIN"), os.Getenv("ENGINEX_STEMS_OFFICIAL_BIN"), os.Getenv("ENGINEX_NATIVE_STEMS_BIN")), "official stems-processor binary or directory")
 	sessions := flag.Int("sessions", 1, "concurrent Stems sessions")
 	announce := flag.Bool("lan-announce", true, "answer LAN discovery probes on UDP 17891 (never when listening on loopback)")
+	highQuality := flag.Bool("high-quality", true, "offer the High Stems quality (htdemucs_ft) when its weights are installed on this computer")
 	minFree := flag.Int("min-free-mb", -1, "free memory a render needs to start, in MB (default off on macOS; 2048 for htdemucs and 512 for hpss on other OSes; 0: off)")
 	flag.Parse()
 	set := map[string]bool{}
@@ -78,6 +79,15 @@ func Main() {
 	}
 	b := &stems.Backend{Secret: secret, Worker: args, Slot: make(chan struct{}, max(1, *sessions)), Log: os.Stderr, Name: name,
 		MinFree: minFreeBytes(*minFree, name, runtime.GOOS)}
+	if name == stems.Neural {
+		b.Qualities = []string{stems.QualityStandard}
+		if *highQuality {
+			probe, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+			b.Qualities = probeQualities(probe, args[0], *worker)
+			cancel()
+		}
+		fmt.Fprintln(os.Stderr, "Stems quality offered:", strings.Join(b.Qualities, ", "))
+	}
 	server := &http.Server{Addr: *listen, Handler: b, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -210,6 +220,31 @@ func probeBackendWithBin(ctx context.Context, python, worker, backend, engineBin
 	cmd.Stderr = &errBuf
 	err := cmd.Run()
 	return strings.TrimSpace(outBuf.String()), strings.TrimSpace(errBuf.String()), err
+}
+
+// probeQualities asks worker.py which Stems qualities it can render now (#507): "standard" or "standard,high", high
+// only when the htdemucs_ft weights load from this computer alone (the probe never downloads). An older worker.py has
+// no --print-qualities and fails, and so does a probe that runs out of time: Standard only.
+func probeQualities(ctx context.Context, python, worker string) []string {
+	cmd := exec.CommandContext(ctx, python, worker, "--backend", stems.Neural, "--print-qualities")
+	var out, errBuf bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errBuf
+	qs := []string{stems.QualityStandard}
+	if err := cmd.Run(); err != nil {
+		return qs
+	}
+	for _, q := range strings.Split(lastLine(out.String()), ",") {
+		if strings.TrimSpace(q) == stems.QualityHigh {
+			qs = append(qs, stems.QualityHigh)
+			break
+		}
+	}
+	if len(qs) == 1 {
+		if why := lastLine(errBuf.String()); why != "" {
+			fmt.Fprintln(os.Stderr, "High Stems quality not offered:", why)
+		}
+	}
+	return qs
 }
 
 func lastLine(s string) string {

@@ -16,9 +16,12 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from urllib.parse import unquote
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = (HERE / 'release-gate-gen2.sh').read_text()
+SCRIPT_GEN1 = (HERE / 'release-gate.sh').read_text()
+OWN_IMPORT = (HERE / 'gate-own-import.sh').read_text()
 FIXTURE = HERE / 'cc-fit-identity.c'
 
 
@@ -313,6 +316,127 @@ grep -q 'PASS new: AZ04 hardware has no software Fader Echo tile (#52)' "$RES"
             self.assertEqual(r.returncode, 0, r.stderr + '\n' + Path(out, 'results.txt').read_text())
 
 
+# --- a streamed track's file gets its row in the deck's own library (#451), both gates ----------------------------------
+IMPORT_SCENARIOS = r'''
+deck_root_is_readonly() { [ "$ROOT_RO" = 1 ]; }
+library() { # <track path or - for none>: the m.db of a deck
+    local dir="$DATA/AppDataUser/AIR Music Technology/Engine/Engine Library/Database2"
+    mkdir -p "$dir"
+    python3 -I - "$dir/m.db" "$1" <<'PY'
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1]); db.execute('create table Track (id integer primary key, path text, filename text)')
+db.execute('insert into Track (path) values (null)')
+if sys.argv[2] != '-': db.execute('insert into Track (path, filename) values (?, ?)', (sys.argv[2], sys.argv[2].split('/')[-1]))
+db.commit()
+PY
+}
+scenario() { # name root-read-only probe-line track-path(none: no library)
+    DATA=$OUT/$1; mkdir -p "$DATA"; ROOT_RO=$2 R=$OUT/R; : > "$RES"
+    printf '%b' "$3" > "$OUT/engine.log"; [ "$4" = none ] || library "$4"
+    own_library_import "$OUT/engine.log" "$DATA"
+    echo "== $1"; sed 's/^/ /' "$RES"
+}
+ASKED='SCPROBE demosource|1|1|\nSCPROBE ownimport|1|\nSCPROBE done|\n'
+scenario imported 1 "$ASKED" "../../../../$IMPORT_FILE"
+scenario dropped 1 "$ASKED" -
+scenario other-folder 1 "$ASKED" "../../../../enginex/Stream/${IMPORT_FILE##*/}"
+scenario no-library 1 "$ASKED" none
+scenario probe-silent 1 'SCPROBE done|\n' "../../../../$IMPORT_FILE"
+scenario no-load-action 1 'SCPROBE ownimport|0|\n' "../../../../$IMPORT_FILE"
+scenario writable-root 0 "$ASKED" "../../../../$IMPORT_FILE"
+own_import_file "$OUT/file" && echo "== file bytes=$(wc -c < "$OUT/file/$IMPORT_FILE" | tr -d ' ') path=$(printf %s "$IMPORT_FILE" | tr ' ' '+')"
+'''
+
+
+def import_problems(script):
+    """What gate-own-import.sh must say in every situation; the list of what this text gets wrong."""
+    with tempfile.TemporaryDirectory() as out:
+        r = subprocess.run(['bash', '-c', 'OUT=%s\n%s\n%s\n%s\n' % (out, PRELUDE, script, IMPORT_SCENARIOS)], capture_output=True, text=True, timeout=120)
+    res, cur = {}, None
+    for line in r.stdout.splitlines():
+        if line.startswith('== '):
+            parts = line[3:].split()
+            cur = res.setdefault(parts[0], {'kv': dict(p.split('=') for p in parts[1:]), 'lines': []})
+        elif cur is not None:
+            cur['lines'].append(line.strip())
+    root, asked, row = 'read-only while Engine ran', 'probe asked Engine to import', "row in the deck's own library (#451)"
+    bad = []
+    for name, failing in (('imported', ()), ('dropped', (row,)), ('other-folder', (row,)), ('no-library', (row,)),
+                          ('probe-silent', (asked,)), ('no-load-action', (asked,)), ('writable-root', (root,))):
+        sc = res.get(name) or {'lines': []}
+        for text in (root, asked, row):
+            want = 'FAIL' if text in failing else 'PASS'
+            if not has(sc, want, text):
+                bad.append('%s: want %s for "%s"' % (name, want, text))
+    asked_for = re.search(r'url = "file://(/data/[^"#]+)#enginex-import-only=', (HERE / 'gate-ui-probe.qml').read_text())
+    made = (res.get('file') or {'kv': {}})['kv']
+    if int(made.get('bytes', 0)) < 100000 or not asked_for or unquote(asked_for.group(1)) != '/data/' + made.get('path', '').replace('+', ' '):
+        bad.append('the gate makes the file the probe asks Engine to import')
+    return bad
+
+
+def import_wiring_problems(script):
+    """phase() makes the root read-only before the deck's first program, puts the file there before Engine starts, and looks for the row."""
+    code = phase_code(script)
+    bad = []
+
+    def at(*alternatives):
+        return next((i for i, l in enumerate(code) if any(a in l for a in alternatives)), None)
+
+    readonly = at('check "$name: the root file system is read-only, as on a deck" deck_root_readonly "$R"')
+    program = next((i for i, l in enumerate(code) if re.search(r'(^|[ (])in_root ', l)), None)
+    made, engine, looked = at('own_import_file "$W/data'), at('service /usr/Engine/Scripts/engine "$PRODUCT"'), at('own_library_import "$log" "$W/data')
+    if readonly is None or program is None or readonly > program:
+        bad.append("the root is made read-only before the deck's first program runs")
+    if made is None or engine is None or made > engine:
+        bad.append('the file to import is there before Engine starts')
+    if looked is None or engine is None or looked < engine:
+        bad.append('the row is looked for after Engine ran')
+    for name in ('deck-root.sh', 'gate-own-import.sh'):
+        if '. "$REPO/tools/az01-packer/%s"' % name not in code_lines(script):
+            bad.append('%s is sourced' % name)
+    return bad
+
+
+class OwnImportGuardTests(unittest.TestCase):
+    GATES = (('release-gate.sh', SCRIPT_GEN1), ('release-gate-gen2.sh', SCRIPT))
+    MUTANTS = (
+        ('row check deleted', '    check "new: Engine gave the streamed track\'s file its row in the deck\'s own library (#451)" wait_for 60 own_import_row "$2"\n', ''),
+        ('row check always true', 'wait_for 60 own_import_row "$2"', 'true'),
+        ('any track of that name counts', "path.endswith('/' + sys.argv[2])", "path.endswith(sys.argv[2].split('/')[-1])"),
+        ('any track counts', "path.endswith('/' + sys.argv[2])", 'path'),
+        ('probe check deleted', "wait_for 60 grep -aqF 'SCPROBE ownimport|1|' \"$1\"", 'true'),
+        ('an unasked import counts as asked', "'SCPROBE ownimport|1|'", "'SCPROBE ownimport|'"),
+        ('root check deleted', 'deck_root_is_readonly "$R"', 'true'),
+        ('another file than the probe asks for', 'Gate Import.wav', 'Gate Other.wav'),
+    )
+    WIRING_MUTANTS = (
+        ('read-only root commented out', '    check "$name: the root file system is read-only, as on a deck" deck_root_readonly "$R"\n',
+         '    # check "$name: the root file system is read-only, as on a deck" deck_root_readonly "$R"\n'),
+        ('helper not sourced', '. "$REPO/tools/az01-packer/deck-root.sh"\n', '\n'),
+        ('row never looked for', 'own_library_import "$log" "$W/data', ': "$log" "$W/data'),
+        ('file never made', 'own_import_file "$W/data', ': "$W/data'),
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        if not shutil.which('bash'):
+            raise unittest.SkipTest('needs bash')
+
+    def test_an_import_that_adds_no_row_fails_the_gate(self):
+        self.assertEqual(import_problems(OWN_IMPORT), [])
+
+    def test_a_mutant_of_every_import_check_fails_a_scenario(self):
+        survivors = [name for name, old, new in self.MUTANTS if not import_problems(mutate(OWN_IMPORT, old, new))]
+        self.assertEqual(survivors, [], 'mutants that no scenario notices')
+
+    def test_both_gates_run_engine_on_a_read_only_root_and_look_for_the_row(self):
+        for name, script in self.GATES:
+            self.assertEqual(import_wiring_problems(script), [], name)
+            for mutant, old, new in self.WIRING_MUTANTS:
+                self.assertTrue(import_wiring_problems(mutate(script, old, new)), '%s: %s' % (name, mutant))
+
+
 # --- the sandbox identity fixture, run for real -------------------------------------------------------------------------
 ID_530 = 'b946c3b8d99d32998c8197d5dc905a6bddaa5d2f'
 ID_540 = '1e672e735deaef5f96f66a89bd0c22fc7942f47a'
@@ -474,6 +598,42 @@ class IdentityFixtureBehaviourTests(unittest.TestCase):
             if outcomes == [tuple(g) for g in good] and other[:2] == good_other:
                 survivors.append(name)
         self.assertEqual(survivors, [], 'mutants the fixture tests do not notice')
+
+
+@unittest.skipUnless(platform.system() == 'Linux', 'GNU sed, as on the build host')
+class AskRepoTests(unittest.TestCase):
+    """2026-12-24, JP07: Engine's screen saved the playhead in the same twentieth of a second in which the gate took its mock repository out of
+    settings.conf again. The save had read the file before, so the line came back and the next checks asked the wrong repository."""
+
+    # stream-sync saves like this: it reads the file, changes something, and puts a new one in its place
+    SAVE = 'late_save() { local old; old=$(cat "$1"); sleep 0.2; printf \'%s\\nplayhead=0.33\\n\' "$old" > "$1.new"; mv "$1.new" "$1"; }\n'
+    START = 'printf \'lang=en\\nquality=flac\\n\' > conf\n'
+    BACK = START + 'echo github_repo=Cd1s/EngineX-OS-installed >> conf\nlate_save conf & sleep 0.05\nask_repo conf; echo "rc=$?" > rc; wait\n'
+    AWAY = START + 'late_save conf & sleep 0.05\nask_repo conf unsigned; echo "rc=$?" > rc; wait\n'
+
+    def outcome(self, function, steps):
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run(['bash', '-c', 'set -u\n' + self.SAVE + function + '\n' + steps], cwd=d, check=True, timeout=30)
+            return Path(d, 'rc').read_text().strip(), Path(d, 'conf').read_text().split()
+
+    def test_a_save_in_between_neither_brings_the_line_back_nor_takes_it_away(self):
+        for script in (SCRIPT_GEN1, SCRIPT):
+            function = shell_function(script, 'ask_repo')
+            self.assertEqual(self.outcome(function, self.BACK), ('rc=0', ['lang=en', 'quality=flac', 'playhead=0.33']))
+            rc, conf = self.outcome(function, self.AWAY)
+            self.assertEqual((rc, sorted(conf)), ('rc=0', ['github_repo=Cd1s/EngineX-OS-unsigned', 'lang=en', 'playhead=0.33', 'quality=flac']))
+
+    def test_looking_once_is_not_enough(self):
+        once = mutate(shell_function(SCRIPT_GEN1, 'ask_repo'), 'for n in 1 2 3 4 5 6; do', 'for n in 1; do')
+        self.assertIn('github_repo=Cd1s/EngineX-OS-installed', self.outcome(once, self.BACK)[1])
+        self.assertNotIn('github_repo=Cd1s/EngineX-OS-unsigned', self.outcome(once, self.AWAY)[1])
+
+    def test_both_gates_change_the_repository_in_no_other_way(self):
+        self.assertEqual(shell_function(SCRIPT_GEN1, 'ask_repo'), shell_function(SCRIPT, 'ask_repo'))
+        for script in (SCRIPT_GEN1, SCRIPT):
+            rest = [l for l in code_lines(script.replace(shell_function(script, 'ask_repo'), '')) if 'github_repo=' in l]
+            self.assertEqual(rest, [])
+            self.assertEqual(len(re.findall(r'^ +ask_repo ', script, re.M)), 4)
 
 
 if __name__ == '__main__':

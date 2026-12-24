@@ -156,7 +156,12 @@ class Docs5403LabelsTest(unittest.TestCase):
             "audio_missing": "audio file is missing",
             "shared_origin": "two tracks of one library",
         }
-        self.assertEqual(codes, set(phrases), "a new blocked-row code needs its phrase here and in the release notes")
+        # Why a Stems file without a song is kept (#538) came after 5.4.0.3: the notes of the version that ships it explain
+        # these, not 5.4.0.3's.
+        later = {"leftover_name", "leftover_claimed", "leftover_unreadable", "leftover_preparing", "leftover_empty",
+                 "leftover_in_use", "leftover_failed"}
+        self.assertLessEqual(later, codes, "a code listed as later is not in the catalog")
+        self.assertEqual(codes - later, set(phrases), "a new blocked-row code needs its phrase here and in the release notes")
         notes = (REPO_ROOT / "docs/release-notes-5.4.0.3.md").read_text(encoding="utf-8")
         bullet = next(line for line in notes.splitlines() if line.startswith("- **Stems Manager in the Web Console**"))
         for code, phrase in sorted(phrases.items()):
@@ -179,7 +184,7 @@ class Docs5403LabelsTest(unittest.TestCase):
                 cells = [c.strip() for c in line.split("|")]
                 if len(cells) < 4 or not cells[1].startswith("**"):
                     continue
-                for a, b in re.findall(r"(\d{3})(?:\s*[–-]\s*(\d{3}))?", cells[3]):
+                for a, b in re.findall(r"(\d{3,})(?:\s*[–-]\s*(\d{3,}))?", cells[3]):
                     cited.update(range(int(a), int(b or a) + 1))
         self.assertEqual([n for n in new_rows if n not in cited], [], "checklist rows no change in section 1 cites")
 

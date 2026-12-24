@@ -312,6 +312,19 @@ func healPerformance(ctx context.Context, tx *sql.Tx, r *Report) error {
 				return err
 			}
 			last = p.id
+			if !r.history && p.analyzed {
+				back, err := giveBackOwnAnalysis(ctx, tx, p.id, p.track, p.beat, p.cues, p.loops)
+				if err != nil {
+					return err
+				}
+				if back {
+					r.OwnAnalyses++
+					if _, err := tx.ExecContext(ctx, "DELETE FROM GuardianReanalysis WHERE trackId=?", p.id); err != nil {
+						return err
+					}
+					continue
+				}
+			}
 			mark := func(field string, e error) error {
 				_, err := tx.ExecContext(ctx, "INSERT INTO GuardianReanalysis VALUES(?,?,?) ON CONFLICT(trackId,field) DO UPDATE SET reason=excluded.reason", p.id, field, e.Error())
 				return err

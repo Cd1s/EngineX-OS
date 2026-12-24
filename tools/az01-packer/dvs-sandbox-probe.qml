@@ -2,7 +2,7 @@ import QtQuick 2.9
 import Planck 1.0
 
 // Real-Engine JC11 DVS sandbox probe (#333): loads a 440 Hz musical track onto
-// Deck 1, arms DVS timecode capture via the trigger helper, logs Deck 1
+// the deck under test, arms DVS timecode capture via the trigger helper, logs its
 // TrackPosition and decoded DVS state at 10 Hz across forward (+1.0x), +8%,
 // reverse (-1.0x), stop (0.0x), and needle-drop (+30 s) phases, then quits cleanly.
 Item {
@@ -29,19 +29,19 @@ Item {
         }
     }
     function deckPosMs() {
-        const sr = opt("/Engine/Deck1/Track/SampleRate")
-        const pos = opt("/Engine/Deck1/Track/TrackPosition")
+        const sr = opt("/Engine/Deck@DECK@/Track/SampleRate")
+        const pos = opt("/Engine/Deck@DECK@/Track/TrackPosition")
         if (!sr || !pos || !(sr.value > 0)) return -1
         return pos.unnormalized / sr.value * 1000
     }
     function deckLenMs() {
-        const sr = opt("/Engine/Deck1/Track/SampleRate")
-        const len = opt("/Engine/Deck1/Track/TrackLength")
+        const sr = opt("/Engine/Deck@DECK@/Track/SampleRate")
+        const len = opt("/Engine/Deck@DECK@/Track/TrackLength")
         if (!sr || !len || !(sr.value > 0)) return 0
         return len.unnormalized / sr.value * 1000
     }
     function loaded() {
-        const l = opt("/Engine/Deck1/Track/SongLoaded")
+        const l = opt("/Engine/Deck@DECK@/Track/SongLoaded")
         const len = deckLenMs()
         if (++probe.polls % 20 === 1) say("LOAD_POLL loaded=" + (l ? l.state : "absent") + " lenMs=" + Math.round(len))
         return !!l && l.state && len > 50000
@@ -49,10 +49,10 @@ Item {
     function findDvsRoot(item) {
         let top = item
         while (top && top.parent) top = top.parent
-        if (top && top.scDvsDeck1 !== undefined) return top
+        if (top && top.scDvsDeck@DECK@ !== undefined) return top
         if (top && top.children) {
             for (let i = 0; i < top.children.length; i++) {
-                if (top.children[i] && top.children[i].scDvsDeck1 !== undefined) return top.children[i]
+                if (top.children[i] && top.children[i].scDvsDeck@DECK@ !== undefined) return top.children[i]
             }
         }
         return top
@@ -60,9 +60,9 @@ Item {
     function logFrame() {
         const elapsed = Math.round(Date.now() - probe.t0)
         const posMs = deckPosMs()
-        const tc = opt("/Engine/Deck1/ExternalScratchWheelTouch")
+        const tc = opt("/Engine/Deck@DECK@/ExternalScratchWheelTouch")
         const r = findDvsRoot(probe)
-        const ds = (r && r.scDvsSnap && r.scDvsSnap[1]) ? r.scDvsSnap[1] : null
+        const ds = (r && r.scDvsSnap && r.scDvsSnap[@DECK@]) ? r.scDvsSnap[@DECK@] : null
         say("F t=" + elapsed
             + " p=" + posMs.toFixed(1)
             + " tc=" + (tc && tc.state ? 1 : 0)
@@ -75,20 +75,20 @@ Item {
     readonly property var steps: [
         [5000, function() { dismiss(); say("BOOTED") }],
         [500, function() {
-            const p = opt("/Engine/Deck1/Play")
+            const p = opt("/Engine/Deck@DECK@/Play")
             if (p) p.state = false
-            tr("/Client/Librarian/AddToDatabaseAndLoadToDeck1").url = "file:///data/music/dvs-track.wav"
+            tr("/Client/Librarian/AddToDatabaseAndLoadToDeck@DECK@").url = "file:///data/music/dvs-track.wav"
             say("LOAD_REQUESTED")
         }],
         [500, function() { return loaded() }],
         [700, function() {
             const lenMs = deckLenMs()
-            tr("/Engine/Deck1/Track/SetSongPosition").value = 5000.0 / lenMs
+            tr("/Engine/Deck@DECK@/Track/SetSongPosition").value = 5000.0 / lenMs
         }],
         [500, function() {
             const r = findDvsRoot(probe)
-            say("READY pos=" + deckPosMs().toFixed(1) + " dvs1=" + (r ? r.scDvsDeck1 : "?"))
-            return r && r.scDvsDeck1 && r.scDvsDeck1 !== "off"
+            say("READY pos=" + deckPosMs().toFixed(1) + " dvs1=" + (r ? r.scDvsDeck@DECK@ : "?"))
+            return r && r.scDvsDeck@DECK@ && r.scDvsDeck@DECK@ !== "off"
         }],
         [0, function() {
             probe.t0 = Date.now()
@@ -100,9 +100,9 @@ Item {
         [500, function() {
             frameTimer.stop()
             ping("/done")
-            const p = opt("/Engine/Deck1/Play")
+            const p = opt("/Engine/Deck@DECK@/Play")
             if (p) p.state = false
-            const tc = opt("/Engine/Deck1/ExternalScratchWheelTouch")
+            const tc = opt("/Engine/Deck@DECK@/ExternalScratchWheelTouch")
             if (tc) tc.state = false
             say("DONE posMs=" + deckPosMs().toFixed(1))
         }],

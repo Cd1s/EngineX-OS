@@ -33,6 +33,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "sql_match.h"
+#include "hook_mem.h"
 
 #ifndef MFD_CLOEXEC
 #define MFD_CLOEXEC 0x0001U
@@ -118,7 +119,7 @@ static pthread_mutex_t sc_rbb_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t sc_rbb_gen_seq;
 static uint64_t sc_rbb_lru_seq;
 static struct sc_rbb_drive sc_rbb_tbl[SC_RBB_MAX_DRIVES];
-static struct sc_rbb_cache_entry sc_rbb_cache[SC_RBB_CACHE_CAP];
+static struct sc_rbb_cache_entry *sc_rbb_cache; /* SC_RBB_CACHE_CAP (0.8 MB), taken for the first overview; under sc_rbb_mu */
 static __thread int sc_rbb_in_hook;
 
 __attribute__((unused)) static inline void sc_rbb_bump_thr_epoch(void) {
@@ -1041,7 +1042,7 @@ static int sc_rbb_fetch_overview(int slot, uint64_t expected_gen, int64_t track_
     uint64_t gen = d->gen;
     time_t now = sc_rbb_mono_sec();
     if (!now) now = 1;
-    for (int i = 0; i < SC_RBB_CACHE_CAP; i++) {
+    for (int i = 0; sc_rbb_cache && i < SC_RBB_CACHE_CAP; i++) {
         if (sc_rbb_cache[i].state != 0 && sc_rbb_cache[i].drive_gen == gen &&
             sc_rbb_cache[i].track_id == track_id) {
             if (sc_rbb_cache[i].state == 2 && now >= sc_rbb_cache[i].neg_until) {
@@ -1083,7 +1084,15 @@ static int sc_rbb_fetch_overview(int slot, uint64_t expected_gen, int64_t track_
 
     time_t ins_now = sc_rbb_mono_sec();
     if (!ins_now) ins_now = 1;
+    static int said;
     pthread_mutex_lock(&sc_rbb_mu);
+    if (!sc_rbb_cache) sc_rbb_cache = (struct sc_rbb_cache_entry *)sc_mem_take(SC_RBB_CACHE_CAP * sizeof *sc_rbb_cache, "the rekordbox overview cache", &said);
+    if (!sc_rbb_cache) { /* the row is drawn all the same, and built again the next time */
+        pthread_mutex_unlock(&sc_rbb_mu);
+        if (ok) memcpy(dst, built, SC_RBB_BLOB_LEN);
+        free(scratch);
+        return ok;
+    }
     int victim = 0, empty = -1, existing = -1;
     uint64_t min_tick = UINT64_MAX;
     for (int i = 0; i < SC_RBB_CACHE_CAP; i++) {
@@ -1598,6 +1607,15 @@ static __thread struct {
     int valid;
 } sc_rbb_tls_cur;
 
+// Engine asks for a blob's length first and, when that is above 0, copies that many bytes from what the next call hands
+// it, without looking at the pointer (5.4.0 0x13f7b6c). Between the two calls another thread can drop or renew the
+// drive's table (a stick pulled, its table written anew), so the length keeps the bytes it promised for that next call.
+static __thread struct {
+    const void *stmt;
+    int col;
+    const uint8_t *blob;
+} sc_rbb_tls_promise;
+
 static int sc_rbb_is_browse_thread(void) {
     if (!__atomic_load_n(&sc_rbb_active, __ATOMIC_RELAXED)) return 0;
     if (sc_rbb_in_hook) return 0;
@@ -1896,7 +1914,13 @@ __attribute__((unused)) static int sc_rbb_column_bytes_hook(void *stmt, int col)
     const struct sc_rbb_stmt_meta *m = sc_rbb_inspect_stmt(stmt);
     if (m && col == m->col_overview) {
         int64_t tid = sc_rbb_stmt_track_id(stmt, m);
-        if (tid > 0 && sc_rbb_get_tls_overview(stmt, m, tid) != NULL) n = SC_RBB_BLOB_LEN;
+        const uint8_t *blob = tid > 0 ? sc_rbb_get_tls_overview(stmt, m, tid) : NULL;
+        if (blob) {
+            sc_rbb_tls_promise.stmt = stmt;
+            sc_rbb_tls_promise.col = col;
+            sc_rbb_tls_promise.blob = blob;
+            n = SC_RBB_BLOB_LEN;
+        }
     }
     sc_rbb_in_hook--;
     return n;
@@ -1904,7 +1928,12 @@ __attribute__((unused)) static int sc_rbb_column_bytes_hook(void *stmt, int col)
 
 __attribute__((unused)) static const void *sc_rbb_column_blob_hook(void *stmt, int col) {
     const void *p = sc_rbb_sq.col_blob(stmt, col);
-    if (p != NULL || !sc_rbb_is_browse_thread()) return p;
+    if (p != NULL) return p;
+    if (stmt && sc_rbb_tls_promise.stmt == stmt && sc_rbb_tls_promise.col == col) {
+        sc_rbb_tls_promise.stmt = NULL;
+        return sc_rbb_tls_promise.blob;
+    }
+    if (!sc_rbb_is_browse_thread()) return p;
     sc_rbb_in_hook++;
     const struct sc_rbb_stmt_meta *m = sc_rbb_inspect_stmt(stmt);
     if (m && col == m->col_overview) {

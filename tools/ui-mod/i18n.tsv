@@ -2,6 +2,7 @@
 24 Hour Clock	24 小时制	24 小時制	Reloj de 24 horas
 4-Deck Waveform	四轨波形显示	四軌波形顯示	Forma de onda de 4 decks
 About / Update	关于 / 更新	關於 / 更新	Acerca de / Actualizar
+MaestroDMX panel could not be loaded.	无法加载 MaestroDMX 面板。	無法載入 MaestroDMX 面板。	No se pudo cargar el panel de MaestroDMX.
 Calculating	计算中	計算中	Calculando
 Account	账号	帳號	Cuenta
 Added	添加日期	新增日期	Añadido
@@ -76,7 +77,7 @@ Features	功能	功能	Funciones
 Fetching more content..	正在加载更多内容…	正在載入更多內容…	Cargando más contenido…
 Fetching more tracks...	正在加载更多曲目…	正在載入更多曲目…	Cargando más pistas…
 Fetching...	正在加载…	正在載入…	Cargando…
-File Type	文件类型	檔案類型	Tipo de archivo
+File Type	文件类型	檔案類型	Formato
 File unavailable.	文件不可用。	檔案無法使用。	Archivo no disponible.
 Files	文件	檔案	Archivos
 Filters	筛选	篩選	Filtros
@@ -140,6 +141,11 @@ On Air Mode	On Air 模式	On Air 模式	Modo On Air
 Open	打开	開啟	Abrir
 Other	其他	其他	Otros
 Output Equalizer	输出均衡器	輸出等化器	Ecualizador de salida
+Output EQ	输出 EQ	輸出 EQ	EQ de salida
+Output EQ Low	输出 EQ 低频	輸出 EQ 低頻	EQ de salida: graves
+Output EQ Mid	输出 EQ 中频	輸出 EQ 中頻	EQ de salida: medios
+Output EQ High	输出 EQ 高频	輸出 EQ 高頻	EQ de salida: agudos
+Output EQ on Booth	输出 EQ 用于监听音箱	輸出 EQ 用於監聽喇叭	EQ de salida en Cabina
 Pad Lock	打击垫锁定	打擊墊鎖定	Bloqueo de pads
 Pairing Failed	配对失败	配對失敗	Error de emparejamiento
 Password	密码	密碼	Contraseña
@@ -349,6 +355,7 @@ Dual-Column Browser	双栏浏览	雙欄瀏覽	Navegador de dos columnas
 Track lists show Genre for every sort, or Year, Date Added or Comment when sorted by it	曲目列表在任何排序下都显示流派；按年份、添加日期或备注排序时显示该项	曲目列表在任何排序下都顯示曲風；依年份、新增日期或備註排序時顯示該項	Las listas de pistas muestran el género con cualquier orden, o el año, la fecha de adición o el comentario al ordenar por ellos
 Beat Jump Pad Bank	节拍跳跃打击垫	節拍跳躍打擊墊	Banco de pads Beat Jump
 Shift + LOOP: Pad 1 jumps back, Pad 2 jumps forward	Shift + LOOP：打击垫 1 向后跳拍，打击垫 2 向前跳拍	Shift + LOOP：打擊墊 1 向後跳拍，打擊墊 2 向前跳拍	Shift + LOOP: el pad 1 salta hacia atrás, el pad 2 hacia delante
+Shift + ROLL: Pad 1 jumps back, Pad 2 jumps forward	Shift + ROLL：打击垫 1 向后跳拍，打击垫 2 向前跳拍	Shift + ROLL：打擊墊 1 向後跳拍，打擊墊 2 向前跳拍	Shift + ROLL: el pad 1 salta hacia atrás, el pad 2 hacia delante
 On-screen pads: Jump −, Jump +, ½ and ×2	屏幕打击垫：跳拍 −、跳拍 +、½ 和 ×2	螢幕打擊墊：跳拍 −、跳拍 +、½ 和 ×2	Pads en pantalla: Salto −, Salto +, ½ y ×2
 Swap Loop / Beat Jump	互换循环 / 节拍跳跃	互換循環 / 節拍跳躍	Intercambiar Loop / Beat Jump
 Reverse Jog Wheel	反转转盘方向	反轉轉盤方向	Invertir rueda jog
@@ -358,6 +365,9 @@ Sync Guard Tolerance	同步保护容差	同步保護容差	Tolerancia de Sync Gu
 Restore BPM on Sync Off	关闭 Sync 时恢复原 BPM	關閉 Sync 時還原原 BPM	Restaurar BPM al apagar Sync
 Stems EQ	分轨 EQ	分軌 EQ	Stems EQ
 Stems EQ Mode	分轨 EQ 模式	分軌 EQ 模式	Modo Stems EQ
+Stems FX Pads	分轨效果打击垫	分軌效果打擊墊	Pads de Stems FX
+In Stems mode, pads 5-8 take out one part and leave its echo	分轨模式下，打击垫 5-8 去掉一个分轨并留下它的回声	分軌模式下，打擊墊 5-8 拿掉一個分軌並留下它的回聲	En el modo Stems, los pads 5-8 quitan una parte y dejan su eco
+In Stems mode, Shift + pad takes out one part and leaves its echo	分轨模式下，Shift + 打击垫去掉一个分轨并留下它的回声	分軌模式下，Shift + 打擊墊拿掉一個分軌並留下它的回聲	En el modo Stems, Shift + pad quita una parte y deja su eco
 Show EQ/Stems Mode Badges	显示 EQ/分轨模式标识	顯示 EQ/分軌模式標識	Mostrar indicadores de modo EQ/Stems
 Color FX Style	先锋风格效果 (Color FX)	先鋒風格效果 (Color FX)	Estilo Color FX
 Color FX Engine	Color FX 引擎	Color FX 引擎	Motor Color FX
@@ -377,6 +387,10 @@ For high-quality stems, that computer needs the htdemucs model.	如需高音质�
 ~%1 min	约 %1 分钟	約 %1 分鐘	~%1 min
 <1 min	不到 1 分钟	不到 1 分鐘	<1 min
 Download failed	下载失败	下載失敗	Descarga fallida
+No signed-in service could get this track. Check the network and Settings > Services.	已登录的服务都没能取得这首曲目。请检查网络和“设置 > 服务”。	已登入的服務都沒能取得這首曲目。請檢查網路和「設定 > 服務」。	Ningún servicio con sesión iniciada pudo obtener esta pista. Comprueba la red y Ajustes > Servicios.
+TIDAL sends this track encrypted, so EngineX cannot make its Stems.	TIDAL 对这首曲目加密传输，EngineX 无法为它制作 Stems。	TIDAL 對這首曲目加密傳輸，EngineX 無法為它製作 Stems。	TIDAL envía esta pista cifrada, así que EngineX no puede crear sus Stems.
+TIDAL needs you to sign in again. Open TIDAL on this deck, then try again.	TIDAL 需要重新登录。请在本机打开 TIDAL，然后重试。	TIDAL 需要重新登入。請在本機開啟 TIDAL，然後重試。	TIDAL necesita que vuelvas a iniciar sesión. Abre TIDAL en este equipo e inténtalo de nuevo.
+Too many tracks at once. Add the rest again when these are done.	一次添加的曲目太多。请等这些完成后再添加其余曲目。	一次加入的曲目太多。請等這些完成後再加入其餘曲目。	Demasiadas pistas a la vez. Añade el resto cuando terminen estas.
 Stem	分轨 Stems	分軌 Stems	Separar
 Cue Countdown	热标拍数倒数	熱標拍數倒數	Cuenta atrás de Cue
 Mixer Menu	混音台菜单	混音器選單	Menú del mezclador
@@ -625,7 +639,12 @@ EQ	均衡器 (EQ)	等化器 (EQ)	EQ
 Mic Effects	麦克风效果组	麥克風效果組	Efectos de micrófono
 Mic FX	麦克风效果	麥克風效果	FX de micrófono
 Mic FX Amount	麦克风效果量	麥克風效果量	Cantidad de FX de micrófono
+Mic Echo Beats	麦克风回声拍数	麥克風回聲拍數	Beats del eco de micrófono
 Mic FX Select	麦克风效果选择	麥克風效果選擇	Selección de FX de micrófono
+Mic 2 FX	麦克风 2 效果	麥克風 2 效果	FX del mic 2
+Mic 2 FX Amount	麦克风 2 效果量	麥克風 2 效果量	Cantidad de FX del mic 2
+Same as Mic 1	与麦克风 1 相同	與麥克風 1 相同	Igual que el mic 1
+For both microphones, unless Mic 2 has its own	两支麦克风共用，麦克风 2 单独设置时除外	兩支麥克風共用，麥克風 2 單獨設定時除外	Para los dos micrófonos, salvo que el mic 2 tenga el suyo
 Echo Feedback	Echo 反馈	Echo 回授	Realimentación del eco
 Echo Speed	Echo 速度	Echo 速度	Velocidad del eco
 Speakers	主音箱	主喇叭	Altavoces
@@ -678,10 +697,14 @@ Settings copy	复制设置	複製設定	Copia de ajustes
 Copy settings from another deck	从另一台设备复制设置	從另一台裝置複製設定	Copiar ajustes de otro deck
 Select a deck	选择设备	選擇裝置	Selecciona un deck
 Copy settings	复制设置	複製設定	Copiar ajustes
+Undo	撤销	復原	Deshacer
 Undo last copy	撤销上次复制	復原上次複製	Deshacer última copia
 Stock preferences	原厂偏好设置	原廠偏好設定	Preferencias de fábrica
 EngineX settings	EngineX 设置	EngineX 設定	Ajustes de EngineX
 Skipped settings	已跳过的设置	已略過的設定	Ajustes omitidos
+Saved views	已保存的视图	已儲存的視圖	Vistas guardadas
+MIDI mappings	MIDI 映射	MIDI 對應	Asignaciones MIDI
+MIDI Controller Mapper is not installed	未安装 MIDI Controller Mapper	未安裝 MIDI Controller Mapper	MIDI Controller Mapper no está instalado
 Engine will restart and playback will stop.	Engine 将重启，播放会停止。	Engine 將重新啟動，播放會停止。	Engine se reiniciará y la reproducción se detendrá.
 Player number, role, colours and identity stay on this deck.	保留本机的碟机编号、角色、颜色和身份信息。	保留本機的碟機編號、角色、顏色與身分資訊。	El número de reproductor, rol, colores e identidad se mantienen en este deck.
 Allow settings copy?	允许复制设置？	允許複製設定？	¿Permitir copia de ajustes?
@@ -774,7 +797,7 @@ Please ensure your internal drive has been formatted to exFAT	请确认内置硬
 Please reboot to activate.	请重启以启用。	請重新啟動以啟用。	Reinicia para activarlo.
 Please shutdown device	请关闭设备	請關閉裝置	Apaga el dispositivo
 Recording error	录音出错	錄音錯誤	Error de grabación
-Release	发行	發行	Lanzamiento
+Release	发行	發行	Edición
 Remove All Tracks	移除全部曲目	移除全部曲目	Quitar todas las pistas
 Remove Offline Tracks	移除离线曲目	移除離線曲目	Quitar pistas sin conexión
 Retry	重试	重試	Reintentar
@@ -833,7 +856,9 @@ Analysis Engine	分析引擎	分析引擎	Motor de análisis
 BeatGridX	BeatGridX	BeatGridX	BeatGridX
 Applies to tracks without an analysis. Nothing is re-analyzed	适用于尚未分析的曲目，不会重新分析任何曲目	適用於尚未分析的曲目，不會重新分析任何曲目	Se aplica a pistas sin análisis. No se reanaliza nada
 skipped	已跳过	已略過	omitidas
+Waiting for the deck to stop	等待碟机停止播放	等待碟機停止播放	Esperando a que pare el deck
 Analyze Playlist	分析歌单	分析歌單	Analizar lista
+Adds an analyze button to playlists. Tracks are analyzed when loaded either way	在歌单上显示分析按钮。无论开关，曲目加载时都会自动分析	在歌單上顯示分析按鈕。無論開關，曲目載入時都會自動分析	Añade un botón de análisis a las listas. Las pistas se analizan al cargarlas en cualquier caso
 WebDAV Servers	WebDAV 服务器	WebDAV 伺服器	Servidores WebDAV
 Edit	编辑	編輯	Editar
 Tap again to remove	再点一次移除	再點一次移除	Toca otra vez para quitar
@@ -982,13 +1007,13 @@ Analyze Again?	再次分析？	再次分析？	¿Analizar de nuevo?
 Analyze Again	再次分析	再次分析	Analizar de nuevo
 Re-analyze	重新分析	重新分析	Volver a analizar
 This track is loaded on a deck. Eject it from every deck before changing its Stems.	这首曲目已载入。请先从所有播放台弹出曲目，再更改其分轨。	這首曲目已載入。請先從所有播放台退出曲目，再更改其分軌。	Esta pista está cargada. Expúlsala de todos los decks antes de modificar sus Stems.
-This track already has Stems. Delete them and analyze the track again?	此曲目已有 Stems。删除后重新分析该曲目？	此曲目已有 Stems。刪除後重新分析該曲目？	Esta pista ya tiene Stems. ¿Borrarlos y analizar la pista de nuevo?
+This track already has Stems. Analyze it again? The old ones are replaced when the new ones are ready.	此曲目已有 Stems。重新分析？新的 Stems 完成后才会替换旧的。	此曲目已有 Stems。重新分析？新的 Stems 完成後才會取代舊的。	Esta pista ya tiene Stems. ¿Analizarla de nuevo? Los antiguos se sustituyen cuando los nuevos están listos.
 This track is loaded on a deck. Eject it from every deck before analyzing it again.	此曲目已载入碟轨。请先从所有碟轨弹出，再重新分析。	此曲目已載入碟軌。請先從所有碟軌彈出，再重新分析。	La pista está cargada en un deck. Expúlsala de todos los decks antes de analizarla de nuevo.
 A deck's state is unknown. Try again in a moment.	无法确认碟轨状态。请稍后再试。	無法確認碟軌狀態。請稍後再試。	No se conoce el estado de un deck. Inténtalo de nuevo en un momento.
 Analyze again is already running. Wait for it to finish.	正在重新分析，请等待其完成。	正在重新分析，請等待其完成。	Ya se está analizando de nuevo. Espera a que termine.
 Analyze again is not available.	无法使用重新分析。	無法使用重新分析。	Analizar de nuevo no está disponible.
 Analyze again did not finish. If the track shows no Stems, tap Stems to analyze it.	重新分析未完成。若曲目没有 Stems，请点按 Stems 进行分析。	重新分析未完成。若曲目沒有 Stems，請點按 Stems 進行分析。	El nuevo análisis no terminó. Si la pista no muestra Stems, toca Stems para analizarla.
-The Stems were removed but the new analysis could not start. Tap Stems to analyze the track.	Stems 已删除，但无法开始新的分析。请点按 Stems 分析该曲目。	Stems 已刪除，但無法開始新的分析。請點按 Stems 分析該曲目。	Se quitaron los Stems pero no se pudo iniciar el nuevo análisis. Toca Stems para analizar la pista.
+The new analysis could not start. The track keeps its old Stems.	无法开始新的分析。曲目保留原来的 Stems。	無法開始新的分析。曲目保留原來的 Stems。	El nuevo análisis no pudo empezar. La pista conserva sus Stems antiguos.
 Delete Stems	删除 Stems	刪除 Stems	Borrar Stems
 Delete Stems?	删除 Stems？	刪除 Stems？	¿Borrar Stems?
 Delete the Stems of this track? They are not analyzed again.	删除此曲目的 Stems？删除后不会重新分析。	刪除此曲目的 Stems？刪除後不會重新分析。	¿Borrar los Stems de esta pista? No se analizarán de nuevo.
@@ -1016,9 +1041,13 @@ APFS drives (read-only, experimental)	APFS 驱动器（只读，实验性）	APF
 Jog Nudge Curve	转盘微调曲线	轉盤微調曲線	Curva de nudge del jog
 Jog Max Bend	转盘最大弯音	轉盤最大彎音	Bend máximo del jog
 CDJ	CDJ	CDJ	CDJ
+Track Sound	曲目声音	曲目聲音	Sonido del track
+Clean	纯净	純淨	Limpio
 Output Resampler	输出重采样器	輸出重取樣器	Remuestreador de salida
 5.4 Sinc	5.4 Sinc	5.4 Sinc	5.4 Sinc
 5.3 Cubic	5.3 Cubic	5.3 Cubic	5.3 Cúbico
+48 kHz Direct	48 kHz 直出	48 kHz 直出	48 kHz directo
+48 kHz Direct is for mixers that take 48 kHz on their digital input. If the sound is missing, slow or noisy, choose 5.4 Sinc.	48 kHz 直出适合数字输入支持 48 kHz 的混音台。如果没有声音、变慢或有杂音，请改选 5.4 Sinc。	48 kHz 直出適合數位輸入支援 48 kHz 的混音器。如果沒有聲音、變慢或有雜音，請改選 5.4 Sinc。	48 kHz directo es para mezcladores que aceptan 48 kHz en su entrada digital. Si no hay sonido, va lento o hay ruido, elige 5.4 Sinc.
 Performance Mode	性能模式	效能模式	Modo de rendimiento
 Club	俱乐部	俱樂部	Club
 Minimal	精简	精簡	Mínimo
@@ -1027,6 +1056,8 @@ DVS Deck 1	DVS 碟轨 1	DVS 碟軌 1	DVS Deck 1
 DVS Deck 2	DVS 碟轨 2	DVS 碟軌 2	DVS Deck 2
 DVS Deck 3	DVS 碟轨 3	DVS 碟軌 3	DVS Deck 3
 DVS Deck 4	DVS 碟轨 4	DVS 碟軌 4	DVS Deck 4
+Track start	曲目起点	曲目起點	Inicio de la pista
+Track start: the first seconds of a control vinyl are the start of the track, so there is a safe place for the needle. Choose more if your record's outer edge is hard to hit. A control CD has no such part.	曲目起点：时间码黑胶最前面的几秒就是曲目的开头，唱针有一个安全的落点。唱片外沿不好落针时，请选大一点。时间码 CD 没有这一段。	曲目起點：時間碼黑膠最前面的幾秒就是曲目的開頭，唱針有一個安全的落點。唱片外緣不好落針時，請選大一點。時間碼 CD 沒有這一段。	Inicio de la pista: los primeros segundos de un vinilo de control son el inicio de la pista, así la aguja tiene un lugar seguro. Elige más si te cuesta acertar en el borde exterior del disco. Un CD de control no tiene esa parte.
 Serato	Serato	Serato	Serato
 Traktor	Traktor	Traktor	Traktor
 Pioneer	Pioneer	Pioneer	Pioneer
@@ -1050,3 +1081,4 @@ Switch	切换	切換	Cambiar
 Paused by Performance Mode (Club)	已被性能模式（俱乐部）暂停	已被效能模式（俱樂部）暫停	Pausado por el Modo de rendimiento (Club)
 Paused by Performance Mode (Minimal)	已被性能模式（精简）暂停	已被效能模式（精簡）暫停	Pausado por el Modo de rendimiento (Mínimo)
 Paused by Performance Mode (Ultra)	已被性能模式（极速）暂停	已被效能模式（極速）暫停	Pausado por el Modo de rendimiento (Ultra)
+EngineX started without your Mods because the screen did not start with them. See Mod Hub in the Web Console.	EngineX 启动时停用了 Mod，因为启用 Mod 时界面无法启动。请在网页控制台的 Mod 插件中心查看。	EngineX 啟動時停用了 Mod，因為啟用 Mod 時介面無法啟動。請在網頁控制台的 Mod 外掛中心查看。	EngineX arrancó sin tus Mods porque la pantalla no se iniciaba con ellos. Consulta Mod Hub en la Consola web.

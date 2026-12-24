@@ -22,8 +22,10 @@
 #     image, checks the signed SHA-256 and installs the bundle itself (no stock updater is involved on Gen-2);
 #  2. new: the same /data, rebooted: activation, version, UI pack and user data kept, a stock Engine run that
 #     leaves a stale QML cache, then Engine + UI hook (patch / DSP counts, QML probe on AZ0x models that
-#     reach their UI), daemons and WebUI endpoints, the next online update offered, and the five refusals of #239
-#     plus a tampered image (the installer is never run), then an abrupt hard power cut;
+#     reach their UI), a file from the streamed-Stems folder under /data gets its row in the deck's own library
+#     (#451; "/" is read-only in every phase, as on a deck), daemons and WebUI endpoints, the next online update
+#     offered, and the five refusals of #239 plus a tampered image (the installer is never run), then an abrupt
+#     hard power cut;
 #  3. boot2: second boot after the power cut on the same /data (running-sentinel, dirty QML cache purge,
 #     settings and library persist, hooks, daemons, clean stop).
 # Exit 0 only when every check passed. Evidence: <work dir>/results.txt and the logs next to it.
@@ -36,6 +38,8 @@ REPO=$(cd "$(dirname "$SELF")/../.." && pwd)
 TOOL=$REPO/tools/az01-packer/gen2_gate_tool.py
 . "$REPO/rootfs-overlay/usr/libexec/enginex-migration"
 . "$REPO/tools/az01-packer/elf-loader-audit.sh"
+. "$REPO/tools/az01-packer/deck-root.sh"
+. "$REPO/tools/az01-packer/gate-own-import.sh"
 PATH_DECK=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 pass() { echo "PASS $*" | tee -a "$W/results.txt"; }
@@ -125,18 +129,19 @@ prolink_udp_50000_50002() { local p; p=$(prolink_udp_ports "$1"); grep -qw C350 
 prolink_udp_closed_and_clean() { [ -z "$(prolink_udp_ports "$1")" ] && [ ! -e "$1/tmp/enginex-prolink.json" ]; }
 
 # --- the model: what differs between the armhf family and AZ04 ---
-# BOARD is the device-tree board name; PRODUCT is its uppercase code. The armhf default is 32 edits,
-# plus three AUX sites on JP21 or two Mixstream sites on NH08S/NH10. AZ04 has a separate 27-edit table.
+# BOARD is the device-tree board name; PRODUCT is its uppercase code. The armhf default is 33 edits,
+# plus three AUX sites on JP21 or two Mixstream sites on NH08S/NH10. AZ04 has a separate 28-edit table: what the hook does
+# for a rekordbox stick there (2026-12-22) wraps functions as on armhf, adds no edit and is checked by name.
 model_setup() {
     case $PREFIX in
-        SCLIVE4)          BOARD=jp21;  applied=35 ;;
-        SCLIVE2)          BOARD=jp20;  applied=32 ;;
-        PRIME4PLUS)       BOARD=jc11s; applied=32 ;;
-        PRIMEGOPLUS)      BOARD=jp11s; applied=32 ;;
-        MIXSTREAMPROPLUS) BOARD=nh08s; applied=34 ;;
-        MIXSTREAMPROGO)   BOARD=nh10;  applied=34 ;;
-        PRIME4G2)         BOARD=jp24;  applied=27 ;;
-        SYSTEMONE)        BOARD=rmz2;  applied=27 ;;
+        SCLIVE4)          BOARD=jp21;  applied=36 ;;
+        SCLIVE2)          BOARD=jp20;  applied=33 ;;
+        PRIME4PLUS)       BOARD=jc11s; applied=36 ;;
+        PRIMEGOPLUS)      BOARD=jp11s; applied=36 ;;
+        MIXSTREAMPROPLUS) BOARD=nh08s; applied=35 ;;
+        MIXSTREAMPROGO)   BOARD=nh10;  applied=35 ;;
+        PRIME4G2)         BOARD=jp24;  applied=28 ;;
+        SYSTEMONE)        BOARD=rmz2;  applied=28 ;;
         *) echo "$PREFIX is not a second-generation model" >&2; exit 2 ;;
     esac
     case $PREFIX in
@@ -181,13 +186,27 @@ PY
     chmod 755 "$suite.swap" && mv -f "$suite.swap" "$suite"
 }
 
+# Which mock repository the deck asks: the named one, or without a name its own again. The deck saves its settings by itself while we write the
+# same file (Engine's screen sends the playhead about a minute after the start), and a save that had read the file before us takes our line away
+# or brings it back. So look again until it stays as we want it.
+ask_repo() { # <settings.conf> [suffix of the mock repository]
+    local want=${2:+github_repo=Cd1s/EngineX-OS-$2} n
+    for n in 1 2 3 4 5 6; do
+        sed -i '\#^github_repo=Cd1s/EngineX-OS-#d' "$1"
+        [ -z "$want" ] || echo "$want" >> "$1"
+        sleep 0.5
+        [ "$(grep '^github_repo=Cd1s/EngineX-OS-' "$1" || :)" != "$want" ] || return 0
+    done
+    return 1
+}
+
 # A deck refuses an update that does not verify: say why, install nothing (#239). Gen-2 installs the bundle
 # itself, so "the installer never ran" is: no systemd-run / az01-update / reboot recorded, the bundle on /data
 # unchanged, and no staged image or scratch directory left.
 refusal() { # <suffix of the mock repo / release> <message the deck shows>
     local sfx=$1 msg=$2 ui=$W/datamnt/enginex/ui/settings.conf before after
     before=$(sha256sum < "$W/datamnt/enginex/bundle/SHA256SUMS")
-    echo "github_repo=Cd1s/EngineX-OS-$sfx" >> "$ui"
+    ask_repo "$ui" "$sfx" || :
     : > "$R/tmp/gate-shim.log"
     curl -sf http://127.0.0.1:8080/v1/enginex/update > "$W/$PHASE-$sfx-offer.json" || :
     check "$PHASE: the $sfx release is offered, so the refusal is the signature's" json "$W/$PHASE-$sfx-offer.json" \
@@ -201,7 +220,7 @@ refusal() { # <suffix of the mock repo / release> <message the deck shows>
         bash -c "! grep -qE 'systemd-run|az01-update|reboot|systemctl' '$R/tmp/gate-shim.log' && [ '$before' = '$after' ] &&
                  test ! -e '$W/datamnt/az01-update.img' && test ! -e '$W/datamnt/az01-update.img.part' &&
                  test -z \"\$(find '$W/datamnt/enginex' -maxdepth 1 \\( -name '.ota-bundle-*' -o -name '.install-*' \\) | head -1)\""
-    sed -i "\#^github_repo=Cd1s/EngineX-OS-$sfx\$#d" "$ui"
+    ask_repo "$ui" || :
 }
 
 # One unit of the generated set (and its drop-ins), as systemd would run it.
@@ -334,6 +353,7 @@ SH
     printf '0-3\n' > "$R/proc/irq/43/smp_affinity_list"
     mkdir -p "$R/run/dbus" "$R/tmp"
     local B=/data/enginex/bundle
+    check "$name: the root file system is read-only, as on a deck" deck_root_readonly "$R"
 
     case $name in
     old)
@@ -433,6 +453,7 @@ SH
         want=$(find "$ui/packs/$LANG_PACK" -type f ! -name QmlWarnings.qml | wc -l)
         mkdir -p "$ui/packs/$LANG_PACK/Skins/Common/Items"
         cp "$REPO/tools/az01-packer/gate-ui-probe.qml" "$ui/packs/$LANG_PACK/Skins/Common/Items/QmlWarnings.qml"
+        own_import_file "$W/datamnt"
     elif [ "$name" = boot2 ]; then
         want=$(find "$ui/packs/$LANG_PACK" -type f ! -name QmlWarnings.qml | wc -l)
     fi
@@ -469,6 +490,8 @@ SH
     local run_seconds=$ENGINE_SECONDS
     [ "$name" != boot2 ] || run_seconds=$BOOT2_SECONDS
     sleep "$run_seconds"
+    # The probe's picture is there when Engine has drawn its next frame; on a busy host that can be later than run_seconds.
+    [ "$name" = old ] || wait_for 60 grep -aq 'SCPROBE screenshot|' "$log" || :
     if [ "$name" != old ] && [ -s "$W/frame/enginex-gate-ui.png" ]; then
         cp "$W/frame/enginex-gate-ui.png" "$W/$name-engine.png"
     fi
@@ -490,14 +513,15 @@ SH
     if [ "$name" != old ]; then
         engine_checks "$name" "$log" "$want"
     fi
+    if [ "$name" = new ]; then own_library_import "$log" "$W/datamnt"; fi
     if [ "$name" = new ]; then new_function_checks "$log"; fi
 
     if [ "$name" != old ]; then
         # This image must not be offered the release it was built for (a same-version re-release has the tag
         # v<version>-rN, newer than <version> alone).
-        echo 'github_repo=Cd1s/EngineX-OS-installed' >> "$D/ui/settings.conf"
+        ask_repo "$D/ui/settings.conf" installed || :
         curl -sf http://127.0.0.1:8080/v1/enginex/update > "$W/$name-update-installed.json" || :
-        sed -i '/^github_repo=Cd1s\/EngineX-OS-installed$/d' "$D/ui/settings.conf"
+        ask_repo "$D/ui/settings.conf" || :
         check "$name: the installed release $RELTAG is not offered again" json "$W/$name-update-installed.json" \
             "j.get('currentVersion') == '$NEWV' and j.get('latestVersion') == '$RELTAG' and j.get('updateAvailable') is False"
     fi
@@ -556,6 +580,13 @@ engine_checks() { # <phase> <engine log> <want pack files>
     check "$name: $EXPECT_APPLIED Engine patches applied" test "$(grep -ac 'engine-ui-hook: applied 0x' "$log")" -eq "$EXPECT_APPLIED"
     check "$name: $EXPECT_DSP DSP guards installed" grep -aq "engine-ui-hook: $EXPECT_DSP DSP guards/transitions installed" "$log"
     check "$name: SQLite hooks installed" grep -aq 'engine-ui-hook: SQLite open/open_v2 hooks installed' "$log"
+    # The rekordbox half of the hook redirects functions, so its parts are not among the edits counted above.
+    local part
+    for part in 'rekordbox analysis for streamed tracks enabled' 'rekordbox stage fill for drive tracks enabled' \
+                'rekordbox browse SQLite hooks installed' 'rekordbox native row metadata enabled' \
+                'Stems rows in the rekordbox folders enabled'; do
+        check "$name: $part" grep -aqF "engine-ui-hook: $part" "$log"
+    done
     check "$name: Color FX channel knobs installed (SweepFxControl slot patch)" grep -aqF 'engine-ui-hook: Color FX channel knobs installed' "$log"
     check "$name: no Engine crash" bash -c "! grep -aE 'Crash with|Unknown exit code' '$log'"
     check "$name: real Engine screenshot captured" test -s "$W/$name-engine.png"

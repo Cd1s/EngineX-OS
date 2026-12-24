@@ -16,6 +16,61 @@
     property string scCopySaveDrive: ""
     property string scCopyClearedUSBID: ""
     property double scCopyLoadStarted: 0
+    // #205: saved views and MIDI mappings, ticked in the summary before the copy; off until the DJ ticks them.
+    property bool scCopyViews: false
+    property bool scCopyMidi: false
+    property int scCopyViewsFound: 0
+    property int scCopyMidiFound: 0
+    readonly property Component scCopyExtrasBox: scCopyExtrasChecks
+    Component {
+        id: scCopyExtrasChecks
+        Row { // side by side: the summary above already takes most of the screen
+            spacing: 48
+            visible: root.scCopyViewsFound > 0 || root.scCopyMidiFound > 0
+            CheckBox {
+                objectName: "EngineX_CopyViews"
+                visible: root.scCopyViewsFound > 0
+                height: 56
+                indicator.width: 32
+                indicator.height: 32
+                text: root.scT("Saved views")
+                font: Style.fontH2
+                checked: root.scCopyViews
+                onToggled: root.scCopyViews = checked
+                contentItem: Text {
+                    text: parent.text
+                    font: parent.font
+                    color: Style.font01Color
+                    verticalAlignment: Text.AlignVCenter
+                    leftPadding: parent.indicator.width + parent.spacing
+                }
+            }
+            CheckBox {
+                objectName: "EngineX_CopyMidi"
+                visible: root.scCopyMidiFound > 0
+                height: 56
+                indicator.width: 32
+                indicator.height: 32
+                text: root.scT("MIDI mappings")
+                font: Style.fontH2
+                checked: root.scCopyMidi
+                onToggled: root.scCopyMidi = checked
+                contentItem: Text {
+                    text: parent.text
+                    font: parent.font
+                    color: Style.font01Color
+                    verticalAlignment: Text.AlignVCenter
+                    leftPadding: parent.indicator.width + parent.spacing
+                }
+            }
+        }
+    }
+    function scCopyOfferExtras(preview) {
+        scCopyViews = false
+        scCopyMidi = false
+        scCopyViewsFound = preview && preview.views ? preview.views : 0
+        scCopyMidiFound = preview && preview.midi ? preview.midi : 0
+    }
     property var scShareState: ({peers: [], undo: false, lastCopy: null})
     property bool scShareStatusBusy: false
     property bool scShareBusy: false
@@ -29,7 +84,7 @@
         scShareBusy ||
         (scCopyState && (scCopyState.incoming || scCopyState.outgoing || scCopyState.received ||
             (scCopyState.operation && scCopyState.operation.phase && scCopyState.operation.phase !== "idle" && scCopyState.operation.phase !== "done" && scCopyState.operation.phase !== "failed"))) ||
-        (typeof PlanckGUI !== "undefined" && PlanckGUI.views && PlanckGUI.views.controlCenterView && PlanckGUI.views.controlCenterView.visible)
+        (typeof PlanckGUI !== "undefined" && PlanckGUI.views && PlanckGUI.views.controlCenter && PlanckGUI.views.controlCenter.isOpen)
     )
     onScCopyPollActiveChanged: if (scCopyPollActive && (typeof root === "undefined" || !root || root.scPerformanceMode !== "ultra" || scCopyUSBLoading || scCopyLoadStage > 0)) scCopyPoll()
     Repeater {
@@ -41,7 +96,7 @@
         return String(text || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br>")
     }
     function scCopyNotice(message) {
-        PlanckGUI.views.prompts.post({title: scT("Settings copy"), message: scCopyEscape(scT(message)), options: Prompt.Ok})
+        PlanckGUI.views.prompts.post({title: scT("Settings copy"), message: scCopyEscape(scT(message)), options: [{text: scT("OK"), role: Prompt.AcceptRole}]})
     }
     function scCopyRequest(action, fields, done) {
         const x = new XMLHttpRequest()
@@ -108,9 +163,12 @@
         scCopyRequest("begin", {peer: peer}, function(ok, error) { if (!ok) scCopyNotice(error); else scCopyNotice(scT("Approve the request on the source deck")) })
     }
     function scCopySummary(value) {
-        const skipped = (value.skippedNative || []).concat(value.skippedUI || [])
+        const skipped = (value.skippedNative || []).concat(value.skippedUI || [], value.skippedViews || [], value.skippedMidi || [])
         return scT("Stock preferences") + ": " + (value.native || []).length + "\n" +
                scT("EngineX settings") + ": " + (value.ui || []).length +
+               (value.views ? "\n" + scT("Saved views") + ": " + value.views : "") +
+               (value.midi ? "\n" + scT("MIDI mappings") + ": " + value.midi : "") +
+               (value.noMidiMapper ? "\n" + scT("MIDI mappings") + ": " + scT("MIDI Controller Mapper is not installed") : "") +
                (skipped.length ? "\n" + scT("Skipped settings") + ": " + skipped.join(", ") : "")
     }
     function scCopyConfirm(preview, undo, failedImport) {
@@ -118,7 +176,9 @@
         const text = (preview ? scCopySummary(preview) + "\n\n" : "") +
                      scT("Engine will restart and playback will stop.") + "\n" +
                      scT("Player number, role, colours and identity stay on this deck.")
-        const prompt = PlanckGUI.views.prompts.post({title: scT(undo ? "Undo last copy" : "Copy settings"), message: scCopyEscape(text), options: Prompt.Cancel | Prompt.Ok})
+        scCopyOfferExtras(preview)
+        const prompt = PlanckGUI.views.prompts.post({title: scT(undo ? "Undo last copy" : "Copy settings"), message: scCopyEscape(text), options: [{text: scT("Cancel"), role: Prompt.RejectRole}, {text: scT("OK"), role: Prompt.AcceptRole}]})
+        if (scCopyViewsFound || scCopyMidiFound) prompt.extras = scCopyExtrasChecks
         prompt.finished.connect(function(role) {
             if (role !== Prompt.AcceptRole) {
                 if (!undo) scCopyRequest("cancel", {}, function() {})
@@ -128,6 +188,7 @@
             const body = scCopyCapture()
             body.bundleHash = preview ? preview.bundleHash : ""
             body.confirmed = true; body.playing = false; body.previousDrive = scCopyCurrentDrive()
+            body.includeViews = scCopyViews; body.includeMidi = scCopyMidi
             scCopyRequest(undo ? (failedImport ? "rollback" : "undo") : "apply", body, function(ok, error) {
                 if (!ok) { scCopyRequest("cancel", {}, function() {}); scCopyNotice(error); return }
                 if (scCopyPlaying()) {
@@ -142,7 +203,7 @@
     function scCopySourcePrompt(incoming) {
         scCopySeenIncoming = incoming.token
         const prompt = PlanckGUI.views.prompts.post({title: scT("Allow settings copy?"),
-            message: scCopyEscape(scT("Allow this deck to read your preferences once?") + "\n" + incoming.peer), options: Prompt.No | Prompt.Yes})
+            message: scCopyEscape(scT("Allow this deck to read your preferences once?") + "\n" + incoming.peer), options: [{text: scT("No"), role: Prompt.RejectRole}, {text: scT("Yes"), role: Prompt.AcceptRole}]})
         prompt.finished.connect(function(role) {
             const body = role === Prompt.AcceptRole ? scCopyCapture() : {}
             body.token = incoming.token
@@ -181,10 +242,14 @@
             if (load.state || Date.now() - scCopyLoadStarted < 500) return
             scCopyLoadStage = 3
             const capture = scCopyCapture(); capture.id = scCopyNativeID
+            // A stick copy writes views.json while this Engine runs: hold the autosave, then read the views again.
+            const views = op.operation === "usb" && scCopyViews
+            if (views) root.scViewQuiet = Date.now() + 15000
             scCopyRequest("finish", capture, function(ok, error) {
                 if (scCopyLoadStage !== 3) return
                 if (!ok) { scCopyFailure(error); return }
                 root.scCall()
+                if (views) { scCopyViews = false; root.scViewReady = false; root.scViewsRead = false }
                 scCopyReturning = op.operation !== "usb"
                 scCopyReturnUntil = Date.now() + 3000
                 if (scCopyReturning && op.previousDrive) scCopySelect(op.previousDrive.split("/").pop())
@@ -300,7 +365,7 @@
         scShareRequest({action: "pull", peer: String(peer || ""), code: String(code || "")}, function(res, error) {
             scShareBusy = false
             if (!res) {
-                PlanckGUI.views.prompts.post({title: scT("Copy logins failed"), message: scCopyEscape(scT(error)), options: Prompt.Ok})
+                PlanckGUI.views.prompts.post({title: scT("Copy logins failed"), message: scCopyEscape(scT(error)), options: [{text: scT("OK"), role: Prompt.AcceptRole}]})
                 return
             }
             scShareState = Object.assign({}, scShareState, {undo: !!res.undo, lastCopy: res.summary || null})
@@ -309,18 +374,18 @@
             // Logins and servers this deck already had are listed as skipped, not copied.
             const sum = res.summary || {}
             const copied = (sum.copied || []).length + (sum.webdav || []).length + (sum.nas || []).length
-            PlanckGUI.views.prompts.post({title: scT(copied ? "Logins copied" : "Nothing copied"), message: scCopyEscape(scShareSummaryText(res.summary)), options: Prompt.Ok})
+            PlanckGUI.views.prompts.post({title: scT(copied ? "Logins copied" : "Nothing copied"), message: scCopyEscape(scShareSummaryText(res.summary)), options: [{text: scT("OK"), role: Prompt.AcceptRole}]})
         })
     }
     function scShareUndo() {
         const sum = scShareState.lastCopy ? scShareSummaryText(scShareState.lastCopy) : ""
-        const prompt = PlanckGUI.views.prompts.post({title: scT("Undo copied logins"), message: scCopyEscape(sum || scT("Undo copied logins")), options: Prompt.Cancel | Prompt.Ok})
+        const prompt = PlanckGUI.views.prompts.post({title: scT("Undo copied logins"), message: scCopyEscape(sum || scT("Undo copied logins")), options: [{text: scT("Cancel"), role: Prompt.RejectRole}, {text: scT("OK"), role: Prompt.AcceptRole}]})
         prompt.finished.connect(function(role) {
             if (role !== Prompt.AcceptRole) return
             scShareRequest({action: "undo"}, function(res, error) {
                 if (!res) {
                     scSharePoll()
-                    PlanckGUI.views.prompts.post({title: scT("Copy logins failed"), message: scCopyEscape(scT(error)), options: Prompt.Ok})
+                    PlanckGUI.views.prompts.post({title: scT("Copy logins failed"), message: scCopyEscape(scT(error)), options: [{text: scT("OK"), role: Prompt.AcceptRole}]})
                     return
                 }
                 scShareState = Object.assign({}, scShareState, {undo: !!res.undo, lastCopy: null})
@@ -330,7 +395,7 @@
                 // account, a changed server) and were left as they are.
                 const kept = res.kept && res.kept.length ? scT("Skipped") + ": " + res.kept.join(", ") : ""
                 const done = res.restored || !kept ? scT("Previous logins restored") : ""
-                PlanckGUI.views.prompts.post({title: scT("Undo copied logins"), message: scCopyEscape(done + (done && kept ? "\n" : "") + kept), options: Prompt.Ok})
+                PlanckGUI.views.prompts.post({title: scT("Undo copied logins"), message: scCopyEscape(done + (done && kept ? "\n" : "") + kept), options: [{text: scT("OK"), role: Prompt.AcceptRole}]})
             })
         })
     }
@@ -347,13 +412,19 @@
         const body = scCopyCapture(); body.drive = drive
         scCopyRequest("usb-preview", body, function(preview, error) {
             // Engine raised this because a drive was selected, not because the user asked for a copy: say nothing.
+            // The answer (and the DJ's Yes below) takes a moment, and Engine loads from the drive that is current then: with another
+            // one selected or this one pulled, the question starts over for the drive that is there now.
+            if (scCopyCurrentDrive() !== drive) { scCopyUSBPrompt(dialog, show, finished, loadPreferences, extras); return }
             if (!preview) { console.warn("settings-copy: drive profile preview failed: " + error); finish(); return }
             dialog.scCopyIncludeAvailable = !!preview.includeEngineXAvailable
             dialog.scCopyInclude = dialog.scCopyIncludeAvailable
+            scCopyOfferExtras(preview)
             const apply = function(autoMode) {
+                if (scCopyCurrentDrive() !== drive) { scCopyUSBPrompt(dialog, show, finished, loadPreferences, extras); return }
                 const next = scCopyCapture()
                 next.drive = drive; next.includeEngineX = autoMode ? false : dialog.scCopyInclude
                 next.profileHash = preview.profileHash; next.confirmed = true
+                next.includeViews = autoMode ? false : scCopyViews; next.includeMidi = autoMode ? false : scCopyMidi
                 scCopyRequest("usb-prepare", next, function(ok, failure) {
                     if (!ok) { finish(); scCopyNotice(failure); return }
                     scCopyAutoUSB = !!autoMode

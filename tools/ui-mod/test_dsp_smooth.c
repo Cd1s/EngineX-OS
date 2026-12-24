@@ -10,6 +10,7 @@
 #include "dsp_smooth.h"
 #include "master_limiter.h"
 #include "pioneer_fx.h"
+#include "test_fx_memory.h"
 #include "color_fx_route.h"
 
 static int failures;
@@ -431,8 +432,11 @@ static void *render_thread(void *arg)
 static void *event_thread(void *arg)
 {
     (void)arg;
+    unsigned n = 0;
     while (!__atomic_load_n(&stop_events, __ATOMIC_ACQUIRE)) {
         sc_dsp_fx_mark_transition(NULL, SC_DSP_FX_TRANSITION_CHANGE);
+        void *effect = &thread_commons[n++ % COMMONS]; /* a mark that names its chain, beside it */
+        sc_dsp_fx_mark_effects(&effect, 1, 0, SC_DSP_FX_TRANSITION_SWITCH);
         sched_yield();
     }
     return NULL;
@@ -754,6 +758,8 @@ static unsigned lim_release_frames(unsigned rate)
 static void test_master_limiter_rate(void)
 {
     CHECK(sc_dsp_rate_from_output(96000, 1) == 48000); /* Gen-1 ALSACombinedDevice is 2x DSP_MASTER */
+    CHECK(sc_dsp_rate_from_output(88200, 1) == 44100);
+    CHECK(sc_dsp_rate_from_output(48000, 1) == 48000); /* #464: a player with its outputs at 48 kHz renders at 48 kHz, not 24 */
     CHECK(sc_dsp_rate_from_output(44100, 0) == 44100); /* all-in-one */
     CHECK(sc_dsp_rate_from_output(48000, 0) == 48000); /* AZ04 / native-rate path */
     const unsigned rates[] = {44100, 48000, 96000};
@@ -1189,7 +1195,7 @@ static void test_color_fx_two_channels(void)
     int s1 = cfx_type_style(SC_PFX_SPIRAL, CFX_SLOT_PER_SWEEP, w, CFX_TYPE_FILTER);
     int s2 = cfx_type_style(SC_PFX_SPIRAL, CFX_SLOT_PER_SWEEP, w, CFX_TYPE_ECHO);
     CHECK(s1 == SC_PFX_FILTER && s2 == SC_PFX_DUB_ECHO);
-    for (unsigned k = 0; k < 3; k++) { memset(&cfx_ch[k], 0, sizeof cfx_ch[k]); sc_pfx_instance_prepare(&cfx_ch[k].dsp); }
+    for (unsigned k = 0; k < 3; k++) { fresh_instance(&cfx_ch[k].dsp); sc_pfx_instance_prepare(&cfx_ch[k].dsp); }
     enum { N = 64, BLOCKS = 600 };
     double diff12 = 0, energy2 = 0;
     int same_as_alone = 1;
@@ -1226,7 +1232,7 @@ static void test_color_fx_type_switch(void)
     w = cfx_override_line(w, "pioneer_fx_noise=off\n");
     static const int seq[] = {CFX_TYPE_FILTER, CFX_TYPE_ECHO, CFX_TYPE_WASH, CFX_TYPE_NOISE, CFX_TYPE_FILTER, CFX_TYPE_NONE};
     struct cfx_sim *c = &cfx_ch[0];
-    memset(c, 0, sizeof *c);
+    fresh_instance(&c->dsp);
     sc_pfx_instance_prepare(&c->dsp);
     enum { N = 64 };
     float prev = 0.0f, max_step = 0.0f, max_peak = 0.0f;
