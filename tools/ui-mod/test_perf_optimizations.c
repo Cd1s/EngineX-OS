@@ -998,7 +998,7 @@ static void test_folder_list_is_not_written_out(const char *root_in) {
         {ENGINE_DATA "hm.db", 1},
         {ENGINE_DATA "stm.db", 1},
         {ENGINE_DATA "rbm.db", 1},
-        {ENGINE_DATA "fsm.db-journal", 1},
+        {ENGINE_DATA "fsm.db-journal", 0},
         {"/data/fsm.db.backup", 1},
         {"/media/SDCARD/Engine Library/Database2/m.db", 1},
         {"/media/SDCARD/Engine Library/Database2/fsm.db", 1},
@@ -1010,10 +1010,12 @@ static void test_folder_list_is_not_written_out(const char *root_in) {
     sqlite_exec_original = (sqlite_exec_fn)exec_bridge;
     sqlite_internal_root_override = root;
     void *real = dp_fdatasync_cache;
+    void *real_fsync = dp_fsync_cache;
     const struct engine_build *build_before = build;
     const char *path_before = hf_path;
     hf_path = conf;
     dp_fdatasync_cache = (void *)count_written_out;
+    dp_fsync_cache = (void *)count_written_out;
     for (int on = 1; on >= 0; on--) {
         write_file_text(conf, on ? "" : "sqlite-tuning\n");
         hf_reload();
@@ -1051,10 +1053,69 @@ static void test_folder_list_is_not_written_out(const char *root_in) {
             close(fd);
         }
     }
+    /* #508: 50 transactions on internal fsm.db must use journal_mode=MEMORY and trigger 0 underlying fdatasyncs
+     * (neither fsm.db, fsm.db-journal, nor the parent directory), while a second connection sees all rows. */
+    {
+        char fsm_path[512], j_path[528], sd_fsm_path[512];
+        snprintf(fsm_path, sizeof fsm_path, "%s%sfsm.db", root, ENGINE_DATA);
+        snprintf(j_path, sizeof j_path, "%s-journal", fsm_path);
+        snprintf(sd_fsm_path, sizeof sd_fsm_path, "%s/media/SDCARD/Engine Library/Database2/fsm.db", root);
+        unlink(fsm_path);
+        unlink(j_path);
+        write_file_text(conf, "");
+        hf_reload();
+        build = &engine_builds[0];
+        hook_test_engine = 1;
+
+        sqlite3 *db = NULL;
+        assert(sqlite3_open(fsm_path, &db) == SQLITE_OK);
+        void *dbp = db;
+        tune_database(SQLITE_OK, fsm_path, &dbp);
+
+        sqlite3_stmt *jm = NULL;
+        assert(sqlite3_prepare_v2(db, "PRAGMA journal_mode", -1, &jm, NULL) == SQLITE_OK);
+        assert(sqlite3_step(jm) == SQLITE_ROW);
+        assert(!strcasecmp((const char *)sqlite3_column_text(jm, 0), "memory"));
+        sqlite3_finalize(jm);
+        assert(query_i64(db, "PRAGMA synchronous") >= 1);
+
+        written_out = 0;
+        assert(sqlite3_exec(db, "CREATE TABLE t(id INTEGER PRIMARY KEY, p TEXT);", NULL, NULL, NULL) == SQLITE_OK);
+        for (int i = 0; i < 50; i++) {
+            char sql[128];
+            snprintf(sql, sizeof sql, "INSERT INTO t(p) VALUES('track_%d.mp3');", i);
+            assert(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
+        }
+        assert(written_out == 0);
+
+        sqlite3 *db2 = NULL;
+        assert(sqlite3_open(fsm_path, &db2) == SQLITE_OK);
+        void *dbp2 = db2;
+        tune_database(SQLITE_OK, fsm_path, &dbp2);
+        assert(query_i64(db2, "SELECT COUNT(*) FROM t") == 50);
+        sqlite3_close(db2);
+        sqlite3_close(db);
+
+        /* Non-internal fsm.db keeps DELETE journal mode and still calls fdatasync. */
+        sqlite3 *sddb = NULL;
+        assert(sqlite3_open(sd_fsm_path, &sddb) == SQLITE_OK);
+        void *sddbp = sddb;
+        tune_database(SQLITE_OK, sd_fsm_path, &sddbp);
+        assert(sqlite3_prepare_v2(sddb, "PRAGMA journal_mode", -1, &jm, NULL) == SQLITE_OK);
+        assert(sqlite3_step(jm) == SQLITE_ROW);
+        assert(!strcasecmp((const char *)sqlite3_column_text(jm, 0), "delete"));
+        sqlite3_finalize(jm);
+        written_out = 0;
+        assert(sqlite3_exec(sddb, "CREATE TABLE IF NOT EXISTS t(id INTEGER PRIMARY KEY);", NULL, NULL, NULL) == SQLITE_OK);
+        assert(sqlite3_exec(sddb, "INSERT INTO t DEFAULT VALUES;", NULL, NULL, NULL) == SQLITE_OK);
+        assert(written_out > 0);
+        sqlite3_close(sddb);
+    }
     unlink(conf);
     hf_path = path_before;
     hf_reload();
     dp_fdatasync_cache = real;
+    dp_fsync_cache = real_fsync;
     build = build_before;
     sqlite_internal_root_override = NULL;
     puts("The folder list is not written out at every transaction, every other database is: PASS");

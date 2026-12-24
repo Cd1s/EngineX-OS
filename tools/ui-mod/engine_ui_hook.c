@@ -9729,7 +9729,7 @@ static void install_readonly_media_hooks(uintptr_t base, size_t page);
 static int install_library_analyze(uintptr_t base, size_t page, const char *path);
 static void *la_listener(void *arg);
 static void install_bt_send(uintptr_t base, size_t page);
-static void *dp_fdatasync_cache, *dp_statvfs_cache, *dp_statvfs64_cache;
+static void *dp_fdatasync_cache, *dp_fsync_cache, *dp_statvfs_cache, *dp_statvfs64_cache;
 static void install_rekordbox_rows(uintptr_t base, size_t page);
 static void install_rekordbox_browse(uintptr_t base, size_t page);
 static void install_stems_folder_row(uintptr_t base, size_t page);
@@ -11051,6 +11051,7 @@ __attribute__((constructor)) static void edit_engine(void) {
     phono_read_initial_settings();
     dp_read_initial_setting();
     (void)next_symbol(&dp_fdatasync_cache, "fdatasync");
+    (void)next_symbol(&dp_fsync_cache, "fsync");
     if (hf_on(HF_DRIVE_PROTECT)) {
         (void)next_symbol(&dp_statvfs_cache, "statvfs");
         (void)next_symbol(&dp_statvfs64_cache, "statvfs64");
@@ -14638,17 +14639,23 @@ static int sqlite_path_has_internal_prefix(const char *resolved) {
     return 0;
 }
 
-// fsm.db, the folders of the Files view opened so far, in the internal memory. The known Engines delete it at every start (before a new one
-// goes into engine_builds: strace -e trace=unlink,unlinkat must still show it) and fill it again, two transactions a track: nothing in it
-// has to survive a power cut. Written out to the memory every time, a folder of 600 tracks stood empty for a minute at its first
-// opening (#508).
+// fsm.db (and its rollback journal fsm.db-journal), the folders of the Files view opened so far, in the internal memory. The known Engines
+// delete it at every start (before a new one goes into engine_builds: strace -e trace=unlink,unlinkat must still show it) and fill it
+// again, two transactions a track: nothing in it has to survive a power cut. Written out to the memory every time, a folder of 600 tracks
+// stood empty for a minute at its first opening (#508).
+static int sqlite_is_internal_folder_db(const char *path) {
+    return path && !strcmp(sqlite_basename_ptr(path), "fsm.db") && sqlite_path_has_internal_prefix(path);
+}
+
 static int folder_list_fd(int fd) {
     char link[32], path[PATH_MAX];
     snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
     const ssize_t n = readlink(link, path, sizeof path - 1);
     if (n <= 0) return 0;
     path[n] = 0;
-    return !strcmp(sqlite_basename_ptr(path), "fsm.db") && sqlite_path_has_internal_prefix(path);
+    if (!sqlite_path_has_internal_prefix(path)) return 0;
+    const char *base = sqlite_basename_ptr(path);
+    return !strcmp(base, "fsm.db") || !strcmp(base, "fsm.db-journal");
 }
 
 static int sqlite_sysfs_leaf_is_fixed_internal(const char *disk_dir) {
@@ -14987,8 +14994,10 @@ static void tune_database(int rc, const char *filename, void **db) {
                  cache_kb, mmap_bytes);
         sqlite_exec_original(*db, sql, NULL, NULL, NULL);
     } else {
-        sqlite_exec_original(*db, "PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -8000; PRAGMA main.mmap_size = 0;",
-                             NULL, NULL, NULL);
+        const char *sql = (!is_net && local_ok && sqlite_is_internal_folder_db(local_path))
+            ? "PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA journal_mode = MEMORY; PRAGMA cache_size = -8000; PRAGMA main.mmap_size = 0;"
+            : "PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -8000; PRAGMA main.mmap_size = 0;";
+        sqlite_exec_original(*db, sql, NULL, NULL, NULL);
     }
     if (!is_net && local_ok && is_engine() && sqlite_is_prewarm_db(local_path))
         db_prewarm_enqueue(local_path);
@@ -18191,13 +18200,26 @@ OPENAT_WRAPPER(hook_openat64, O_LARGEFILE)
 // any other process: the real call, untouched. synchronous=OFF is no way to do this for a database: Engine's own file layer hands the
 // end of a write to the system only when SQLite asks for a sync, and Engine's other connection to the file then reads half a
 // transaction ("database disk image is malformed", and no folder lists until a restart).
+static int sync_skip_fd(int fd) {
+    if (dp_active() && sc_dp_is_temp_copy_fd(fd)) return 1;
+    if (build && is_engine() && hf_on(HF_SQLITE_TUNING) && folder_list_fd(fd)) return 1;
+    return 0;
+}
+
 HF_INTERPOSE(HF_DRIVE_PROTECT)
 HF_INTERPOSE(HF_SQLITE_TUNING)
 int fdatasync(int fd) {
-    if (dp_active() && sc_dp_is_temp_copy_fd(fd)) return 0;
-    if (build && is_engine() && hf_on(HF_SQLITE_TUNING) && folder_list_fd(fd)) return 0;
+    if (sync_skip_fd(fd)) return 0;
     int (*real)(int) = next_symbol(&dp_fdatasync_cache, "fdatasync");
     return real ? real(fd) : (int)syscall(SYS_fdatasync, fd);
+}
+
+HF_INTERPOSE(HF_DRIVE_PROTECT)
+HF_INTERPOSE(HF_SQLITE_TUNING)
+int fsync(int fd) {
+    if (sync_skip_fd(fd)) return 0;
+    int (*real)(int) = next_symbol(&dp_fsync_cache, "fsync");
+    return real ? real(fd) : (int)syscall(SYS_fsync, fd);
 }
 
 // The cache factory's space check on SC_DP_TEMP_DIR, in a call that makes a copy (the factory's note),
