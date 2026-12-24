@@ -39,7 +39,8 @@ different programs: first generation, SC LIVE 4 and its family, and the 64-bit o
 6. **Set recording and auto loops**: `s12-recorder-buffer`, `recording-usb-guard` and `s9-autoloop-sync` with the new program (their lines are in `tools/dev/c-tests.txt`).
    These tests, and the next, know a program by its row in the table: fill that in first, step 1 gives the addresses.
 7. **Two linked units, one drops from the network**: `link-clock-start` with the new program.
-8. **Stems pads on a slow drive**: `SFX_STOCK=1 SFX_CASES=slow SFX_SLOW=250 bash tools/az01-packer/stem-fx-sandbox.sh <work-dir> JP21 NH08`.
+8. **Stems pads on a slow drive**: row 1013 of the code check. There is no run with the official software alone: the switch `stems` that turns our repair off also turns off what gives the
+   bench its Stems (tried on 2026-12-24).
 9. **A drive pulled in the middle of something, a power cut, a damaged file**: the "without a check" list at the end, by hand. That is where units restart.
 
 ## 1. Synced decks land one sound block late (#543)
@@ -131,7 +132,7 @@ Nothing in the last column yet means: never seen repaired up to 5.4.0.
 | A set recording to USB stops with "drive speed is too slow" after the drive paused for four seconds | reported; run 5.0.4, 5.3.0, 5.4.0 | 434, #336 | `dsp-guards` | `install_recorder_buffer_guard()`: 24 seconds instead of 4 | code check; `s12-recorder-buffer` | - |
 | Stop, Eject and Power Off hang while a set is recorded to a slow stick | met on a unit with EngineX, 5.4.0; read 5.0.4, 5.3.0, 5.4.0 (same code): the job that writes waits for itself | 609 | `dsp-guards`; UI `RecordingQuitHandler.qml` | `install_recorder_stop_guard()` | code check; `recording-usb-guard` | - |
 | Some FLAC files lose pieces, or go silent for good after a seek | reported; run with the decoder of 5.3.0, 5.4.0 has the same release of it | 438, #336 | `dsp-guards` | `tools/ui-mod/flac_guard.h` | `s8-flac-guard` | - |
-| A Stems pad's light goes out, but its part is heard on for up to three seconds when the drive is slow | measured 5.4.0 (16 of 60 presses); read 5.3.0 (same code) | 1013, 1026, #513 | `stems` | `stems_ahead()`, `stems_look()` | code check; step 8 above | - |
+| A Stems pad's light goes out, but its part is heard on for up to three seconds when the drive is slow | measured 5.4.0 (16 of 60 presses); read 5.3.0 (same code) | 1013, 1026, #513 | `stems` | `stems_ahead()`, `stems_look()` | code check | - |
 | Flanger makes the deck clearly quieter | read 5.0.4, 5.3.0 | -, #54 | `dsp-guards` | the Flanger gain in `tools/ui-mod/dsp_smooth.h` | no check yet | - |
 | "Sync Time" in the settings makes a noise in the master or slows the music down | reported 4.0 to 5.0.4, *not proven* | -, RA002 | `alsa-timestamp` | `snd_pcm_sw_params()` | no check yet | - |
 | Effects click when they are switched on, off or over, and Auto Gate keeps its old place | reported for 4.x, *not proven* | - | `dsp-guards` | the guards in `tools/ui-mod/dsp_smooth.h` | no check yet | - |
@@ -257,7 +258,8 @@ Our debt: for these a new official version cannot be asked quickly whether it st
    not what the official program does with it.
 7. **Refused songs and logins of TIDAL** (923, 477, 625, 601): needs the official program against a stand-in for TIDAL, without our service.
 8. **Wi-Fi and cable** (192, 193, 425, 258), **the touch screen of the SC6000** (582), **the sleeping drive of the PRIME 4**: need the real unit.
-9. **Flanger, clicks of the effects, Sync Time**: small, could be measured in the sound.
-10. **The slow unit after hours** (EOS-05): needs a bench that runs for hours with the official software.
+9. **Stems pads on a slow drive** (1013, 1026): only the code check. The sound needs a switch of its own for this repair, or a drive whose Stems the official software takes.
+10. **Flanger, clicks of the effects, Sync Time**: small, could be measured in the sound.
+11. **The slow unit after hours** (EOS-05): needs a bench that runs for hours with the official software.
 
 A repair that is missing here belongs here: add it with the next change that touches it.
