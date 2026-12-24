@@ -1607,9 +1607,16 @@ def solo_wants(levels, stay=()):
     """What the rule makes of Engine's levels (stem_solo.h), as gains."""
     if NEVER:  # Engine's own way
         return {p: 0.0 if v <= -40 else 10 ** (v / 20) for p, v in levels.items()}
-    top = max(list(levels.values()) + [0.0]) / 10.0
+    most = max(list(levels.values()) + [0.0])
+    top = most / 10.0
     rest = 0.0 if top >= 1 else 0.01 + 0.99 * (1 - top) ** 1.163 if top > 0 else 1.0
-    return {p: 0.0 if v <= -40 else 10 ** (min(v, 0.0) / 20) * (1.0 if v > 0 or p in stay else rest) for p, v in levels.items()}
+    def scale(p, v):
+        if p in stay or (v > 0 and v >= most):
+            return 1.0
+        if v > 0:
+            return rest + (1.0 - rest) * (v / most)
+        return rest
+    return {p: 0.0 if v <= -40 else 10 ** (min(v, 0.0) / 20) * scale(p, v) for p, v in levels.items()}
 
 
 def second_song():
@@ -1738,7 +1745,7 @@ def case_solo():
     is_heard("back at 12: everything is there again", whole)
     strip_turn(HIGH, 64, 127)
     strip_turn(LOW, 64, 90)
-    rule("high at 127 and low at 90: vocal and drums stay")
+    rule("high at 127 and low at 90: vocal stays, drums fade up by knob")
     strip_turn(LOW, 90, 127)
     rule("high and low at 127")
     strip_turn(HIGH, 127, 64)

@@ -36,8 +36,21 @@ static void test_rule(void) {
     /* nothing past 12: nothing changes, whatever is below */
     CHECK(!sc_solo_rule((const float[4]){0, -40, -12, 0}, 0, left) && left[0] == 1 && left[1] == 1 && left[2] == 1 && left[3] == 1, "changed below 12");
     CHECK(sc_solo_rule((const float[4]){TOP, 0, -12, 0}, 0, left) == 1 && left[0] == 1 && !left[1] && !left[2] && !left[3], "the far right alone");
-    /* two past 12: both stay, the rest goes by the one that is turned further */
-    CHECK(sc_solo_rule((const float[4]){TOP / 4, 0, TOP / 2, 0}, 0, left) == 5 && left[0] == 1 && left[2] == 1 && left[1] == sc_solo_rest(TOP / 2) && left[3] == left[1], "two past 12");
+    /* two past 12: the furthest stays at 0 dB, the other fades up from rest toward 0 dB, the rest goes by the furthest */
+    const float half_rest = sc_solo_rest(TOP / 2);
+    CHECK(sc_solo_rule((const float[4]){TOP / 4, 0, TOP / 2, 0}, 0, left) == 5 &&
+              fabsf(left[0] - (half_rest + (1.0f - half_rest) * 0.5f)) < 1e-6f && left[2] == 1 &&
+              left[1] == half_rest && left[3] == left[1],
+          "two past 12");
+    CHECK(sc_solo_rule((const float[4]){TOP, 0, 0, TOP * 0.1f}, 0, left) == 9 &&
+              left[0] == 1 && !left[1] && !left[2] && fabsf(left[3] - 0.1f) < 1e-6f,
+          "second past 12 near 12");
+    CHECK(sc_solo_rule((const float[4]){TOP, 0, 0, TOP * 0.5f}, 0, left) == 9 &&
+              left[0] == 1 && !left[1] && !left[2] && fabsf(left[3] - 0.5f) < 1e-6f,
+          "second past 12 halfway");
+    CHECK(sc_solo_rule((const float[4]){TOP, 0, 0, TOP}, 0, left) == 9 &&
+              left[0] == 1 && !left[1] && !left[2] && left[3] == 1,
+          "two at the far right");
     CHECK(sc_solo_rule((const float[4]){1, 1, 1, 1}, 0, left) == 15 && left[0] == 1 && left[1] == 1 && left[2] == 1 && left[3] == 1, "all past 12");
     CHECK(sc_solo_rule((const float[4]){TOP, 0, 0, 0}, 1u << BASS, left) == 1 && left[1] == 1 && !left[2] && !left[3], "a part a pad brought back");
 }
@@ -310,8 +323,8 @@ static void test_knobs(void) {
     knob(1, VOCAL, TOP);
     CHECK(plays(1, 1, 0, 0, 0) && lights[1] == LIT(VOCAL), "far right: only the vocal, lights %x", lights[1]);
     CHECK(switched(1) == 15 && GET(sas[1], SFX_LEVELS + 4 * DRUMS, float) == 0.0f && GET(sas[1], SFX_LEVELS, float) == TOP, "Engine's own levels are not the knobs' any more");
-    knob(1, DRUMS, TOP / 4); /* the second one: at its level at once, the rest stays out by the further one */
-    CHECK(plays(1, 1, 0, 1, 0) && lights[1] == LIT(VOCAL, DRUMS), "two past 12, lights %x", lights[1]);
+    knob(1, DRUMS, TOP / 4); /* the second one: fades up from rest toward 0 dB, the rest stays out by the further one */
+    CHECK(plays(1, 1, 0, 0.25f, 0) && lights[1] == LIT(VOCAL, DRUMS), "two past 12, lights %x", lights[1]);
     knob(1, VOCAL, 0.0f);
     const float quarter = sc_solo_rest(TOP / 4);
     CHECK(plays(1, quarter, quarter, 1, quarter), "the first one back at 12");

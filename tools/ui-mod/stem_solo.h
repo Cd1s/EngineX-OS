@@ -1,8 +1,8 @@
-/* Stems on the EQ knobs, "only this part" past 12 o'clock (#541, stems_eq_past=only in settings.conf): the rule on a deck's four levels.
+/* Stems on the EQ knobs, "only this part" past 12 o'clock (#541, #551, stems_eq_past=only in settings.conf): the rule on a deck's four levels.
  *
- * Engine plays a part louder when its knob is turned past 12. Here the part stays at its own level, and the parts whose knob is not past 12 fade
- * out the further that knob is turned: the way a knob takes its own part out below 12 (scTransformStemKnob), mirrored. Halfway they are 7 dB down,
- * at the end they are silent. With two knobs past 12 both parts stay, and the rest goes by the one that is turned further. Below 12 nothing changes.
+ * Engine plays a part louder when its knob is turned past 12. Here the part turned furthest stays at its own level, the parts whose knob is not
+ * past 12 fade out the further that knob is turned (scTransformStemKnob, mirrored: 7 dB down halfway, silent at the end), and another part turned
+ * past 12 comes up smoothly from that background level to 0 dB as its knob approaches the furthest one. Below 12 nothing changes.
  *
  * No libm, no memory, no state: the hook runs it on a deck's render thread (stem_solo_amounts in engine_ui_hook.c). */
 #ifndef ENGINEX_STEM_SOLO_H
@@ -23,7 +23,8 @@ static float sc_solo_rest(float db) {
 }
 
 /* db: the four levels as their knobs have them. stay: the parts (bits) a pad brought back while they were silent. left: what to play each part's
- * own level with; a part whose knob is past 12 plays at 0 dB. Returns the parts whose knob is past 12; 0 leaves every part as it is. */
+ * own level with; the furthest part past 12 plays at 0 dB, and another part past 12 fades up from the background level toward 0 dB. Returns the
+ * parts whose knob is past 12; 0 leaves every part as it is. */
 static unsigned sc_solo_rule(const float db[SC_SOLO_PARTS], unsigned stay, float left[SC_SOLO_PARTS]) {
     unsigned past = 0;
     float most = 0.0f;
@@ -33,7 +34,11 @@ static unsigned sc_solo_rule(const float db[SC_SOLO_PARTS], unsigned stay, float
             if (db[k] > most) most = db[k];
         }
     const float rest = sc_solo_rest(most);
-    for (unsigned k = 0; k < SC_SOLO_PARTS; k++) left[k] = (past | stay) >> k & 1u ? 1.0f : rest;
+    for (unsigned k = 0; k < SC_SOLO_PARTS; k++) {
+        if (stay >> k & 1u || (past >> k & 1u && db[k] >= most)) left[k] = 1.0f;
+        else if (past >> k & 1u) left[k] = rest + (1.0f - rest) * (db[k] / most);
+        else left[k] = rest;
+    }
     return past;
 }
 #endif
