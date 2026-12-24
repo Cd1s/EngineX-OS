@@ -1077,7 +1077,7 @@ func (b *browser) Input(req *InputRequest) (bool, error) {
 		_ = t.sendNoReply("Input.dispatchMouseEvent", map[string]any{"type": "mouseWheel", "x": viewportWidth / 2, "y": viewportHeight / 2, "deltaX": 0, "deltaY": req.Dy})
 	case "text":
 		if req.Text != "" {
-			_, _ = t.call("Input.insertText", map[string]any{"text": req.Text})
+			_ = t.sendNoReply("Input.insertText", map[string]any{"text": req.Text})
 		}
 	case "key":
 		return false, t.keyEvent(req.Key)
@@ -2064,21 +2064,19 @@ func (t *tab) keyEvent(key string) error {
 	d, ok := defs[key]
 	if !ok {
 		if len(key) == 1 {
-			_, err := t.call("Input.insertText", map[string]any{"text": key})
-			return err
+			return t.sendNoReply("Input.insertText", map[string]any{"text": key})
 		}
 		return fmt.Errorf("unknown key %q", key)
 	}
-	_, err := t.call("Input.dispatchKeyEvent", map[string]any{
+	if err := t.sendNoReply("Input.dispatchKeyEvent", map[string]any{
 		"type": "keyDown", "key": d.key, "code": d.code, "windowsVirtualKeyCode": d.vk, "nativeVirtualKeyCode": d.vk,
-	})
-	if err != nil {
+	}); err != nil {
 		return err
 	}
-	_, err = t.call("Input.dispatchKeyEvent", map[string]any{
+	_ = t.sendNoReply("Input.dispatchKeyEvent", map[string]any{
 		"type": "keyUp", "key": d.key, "code": d.code, "windowsVirtualKeyCode": d.vk, "nativeVirtualKeyCode": d.vk,
 	})
-	return err
+	return nil
 }
 
 func httpGet(raw string) error {

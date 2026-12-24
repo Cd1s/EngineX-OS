@@ -34,6 +34,9 @@ Item {
     property bool hasPendingMove: false
     property real pendingMoveX: 0
     property real pendingMoveY: 0
+    property var inputQueue: []
+    property bool inputBusy: false
+    property bool pendingMove: false
     property bool pointerMoved: false
     property bool keyboardVisible: false
     property string keyboardLayout: "lower"
@@ -309,9 +312,40 @@ Item {
     function sendInput(obj) {
         var st = root.state
         if (!st || st.engine !== "chromium") return
+        if (obj.kind === "move") {
+            root.pendingMoveX = obj.x
+            root.pendingMoveY = obj.y
+            root.pendingMove = true
+            root.pumpInput()
+            return
+        }
+        root.inputQueue.push(obj)
+        root.pumpInput()
+    }
+
+    function pumpInput() {
+        if (root.inputBusy) return
+        var st = root.state
+        if (!st || st.engine !== "chromium") {
+            root.inputQueue = []
+            root.pendingMove = false
+            return
+        }
+        var obj = null
+        if (root.inputQueue.length > 0) {
+            obj = root.inputQueue.shift()
+        } else if (root.pendingMove) {
+            root.pendingMove = false
+            obj = { kind: "move", x: root.pendingMoveX, y: root.pendingMoveY }
+        } else {
+            return
+        }
         obj.tab = st.activeTab || ""
+        root.inputBusy = true
         request("POST", "/input", obj, function(v, err) {
+            root.inputBusy = false
             if (v && v.keyboard) root.keyboardVisible = true
+            root.pumpInput()
         })
     }
 
@@ -320,20 +354,10 @@ Item {
     }
 
     function queueTouchMove(x, y) {
-        root.pendingMoveX = x
-        root.pendingMoveY = y
-        root.hasPendingMove = true
-        var now = Date.now()
-        if (now - root.lastMoveSentAt >= 20) root.flushTouchMove()
-        else if (!moveFlushTimer.running) moveFlushTimer.restart()
+        root.sendInput({ kind: "move", x: x, y: y })
     }
 
-    function flushTouchMove() {
-        if (!root.hasPendingMove) return
-        root.hasPendingMove = false
-        root.lastMoveSentAt = Date.now()
-        root.sendInput({ kind: "move", x: root.pendingMoveX, y: root.pendingMoveY })
-    }
+    function flushTouchMove() {}
 
     function addressBackspace() {
         if (addressBar.activeFocus) {
@@ -1643,6 +1667,7 @@ Item {
                             longPressTimer.stop()
                             moveFlushTimer.stop()
                             root.hasPendingMove = false
+                            root.pendingMove = false
                             if (root.longPressed) {
                                 root.longPressed = false
                                 return
@@ -1660,6 +1685,7 @@ Item {
                             longPressTimer.stop()
                             moveFlushTimer.stop()
                             root.hasPendingMove = false
+                            root.pendingMove = false
                             root.longPressed = false
                         }
                         onWheel: function(wheel) {
