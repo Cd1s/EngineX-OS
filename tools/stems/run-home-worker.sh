@@ -10,6 +10,10 @@
 #   tools/stems/run-home-worker.sh --with-tunnel [hpss]   # also launch domain-free Cloudflare Quick Tunnel
 #   tools/stems/run-home-worker.sh --high-quality          # also fetch htdemucs_ft (Demucs' four-model bag) so
 #                                                          # decks set to Stems quality High can use it
+#   tools/stems/run-home-worker.sh --drive /Volumes/STICK  # #576: the Stems of the songs on a drive that is plugged into this
+#                                                          # computer, without a deck (drive_stems.py says what else it takes:
+#                                                          # --better, --quality, --part 1/2, --join, --list)
+# Started by hand with such a drive plugged in and no argument, it asks which of the two it shall do.
 #
 # Needs python3 and the enginex-stemsd binary (in PATH, next to this script, or
 # ENGINEX_STEMSD=/path).
@@ -24,6 +28,13 @@ engine_stems_bin=${ENGINEX_ENGINE_STEMS_BIN:-${ENGINEX_STEMS_OFFICIAL_BIN:-${ENG
 engine_stems_pkg=${ENGINEX_ENGINE_STEMS_PACKAGE:-${ENGINEX_OFFICIAL_STEMS_PACKAGE:-}}
 switch_mode=0
 high_quality=${ENGINEX_STEMS_HIGH_QUALITY:-0}
+drive=
+drive_better=
+drive_quality=
+drive_part=
+drive_join=
+drive_list=
+given=$#
 
 engine=${ENGINEX_STEMS_ENGINE:-${STEMS_DEMUCS_ENGINE:-auto}}
 while [ "$#" -gt 0 ]; do
@@ -33,6 +44,12 @@ while [ "$#" -gt 0 ]; do
     --with-tunnel|--tunnel) with_tunnel=1 ;;
     --switch) switch_mode=1 ;;
     --high-quality) high_quality=1 ;;
+    --drive|--quality|--part|--join)
+      [ "$#" -gt 0 ] || { echo "missing value for $arg" >&2; exit 2; }
+      case "$arg" in --drive) drive=$1 ;; --quality) drive_quality=$1 ;; --part) drive_part=$1 ;; --join) drive_join=$1 ;; esac
+      shift ;;
+    --better) drive_better=1 ;;
+    --list) drive_list=1 ;;
     --backend) [ "$#" -gt 0 ] || { echo "missing value for --backend" >&2; exit 2; }; backend=$1; shift ;;
     --backend=*) backend=${arg#*=} ;;
     --engine-stems-bin|--official-bin) [ "$#" -gt 0 ] || { echo "missing value for $arg" >&2; exit 2; }; engine_stems_bin=$1; shift ;;
@@ -50,6 +67,26 @@ while [ "$#" -gt 0 ]; do
     *) echo "unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
+if [ -z "$drive" ] && [ -t 0 ] && [ -t 2 ] && { [ "$given" = 0 ] || { [ "$given" = 1 ] && [ "$switch_mode" = 1 ]; }; }; then
+  # #576: somebody sits here. A drive with an Engine library is plugged in: its Stems now, or the decks as always? Two lines or three: --drive, its
+  # path, --better. Nothing without such a drive, or when nobody answers.
+  asked=$(python3 "$here/drive_stems.py" --offer) || asked=
+  case $asked in
+    --drive*)
+      drive=$(printf '%s\n' "$asked" | sed -n 2p)
+      case $asked in *--better) drive_better=1 ;; esac
+      switch_mode=0 ;;
+  esac
+fi
+if [ -n "$drive" ]; then
+  case ${backend:-demucs} in
+    demucs|htdemucs|auto) backend=demucs ;;
+    *) echo "Stems for a drive are made with demucs, not with $backend" >&2; exit 2 ;;
+  esac
+  with_tunnel=0
+elif [ -n "$drive_better$drive_quality$drive_part$drive_join$drive_list" ]; then
+  echo "--better, --quality, --part, --join and --list need --drive" >&2; exit 2
+fi
 backend=${backend:-${ENGINEX_STEMS_BACKEND:-demucs}}
 [ "$backend" = official ] && backend=engine
 case "$backend" in demucs|htdemucs|engine|auto|hpss) ;; *) echo "invalid Stems backend" >&2; exit 2 ;; esac
@@ -81,7 +118,7 @@ bin=${ENGINEX_STEMSD:-$(command -v enginex-stemsd || echo "$here/enginex-stemsd"
 if [ ! -x "$bin" ] && [ -x "$here/enginex-stemsd" ]; then
   bin="$here/enginex-stemsd"
 fi
-if [ ! -x "$bin" ]; then
+if [ -z "$drive" ] && [ ! -x "$bin" ]; then
   echo "EngineX OS: enginex-stemsd not found: put the release binary next to this script or build it with 'go build ./cmd/enginex-stemsd'" >&2
   exit 1
 fi
@@ -269,7 +306,7 @@ if [ "$with_tunnel" = "1" ]; then
   trap 'exit 130' INT
   trap 'exit 143' TERM
   trap 'exit 129' HUP
-else
+elif [ -z "$drive" ]; then
   echo "EngineX OS: LAN Stems worker starting (tip: pass --with-tunnel to also launch a domain-free Cloudflare Quick Tunnel)" >&2
 fi
 
@@ -280,6 +317,15 @@ if [ "$high_quality" = 1 ] && [ -n "$prepared" ]; then
     echo "EngineX OS: High Stems quality (htdemucs_ft) could not be prepared on $prepared; decks get Standard" >&2
     [ "$prepared" != mlx ] || echo "EngineX OS: to fetch the ready-made model on its own (about 670 MB), run: \"$py\" -m demucs_mlx.hub download htdemucs_ft --output-dir \"${DEMUCS_MLX_CACHE_DIR:-$HOME/.cache/demucs-mlx}\" and start this script again" >&2
   fi
+fi
+if [ -n "$drive" ]; then # #576: this computer alone, for the drive; the decks are not asked
+  set -- "$py" "$here/drive_stems.py" --drive "$drive"
+  [ -z "$drive_better" ] || set -- "$@" --better
+  [ -z "$drive_quality" ] || set -- "$@" --quality "$drive_quality"
+  [ -z "$drive_part" ] || set -- "$@" --part "$drive_part"
+  [ -z "$drive_join" ] || set -- "$@" --join "$drive_join"
+  [ -z "$drive_list" ] || set -- "$@" --list
+  exec "$@"
 fi
 # One render at a time on a computer with 8 GB or less: two htdemucs sessions next to other work made an 8 GB Mac
 # mini swap and stall a render (#197 round 3). ENGINEX_STEMS_SESSIONS overrides; unknown memory keeps two.

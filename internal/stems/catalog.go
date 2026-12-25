@@ -646,6 +646,7 @@ func ScanLibrary(ctx context.Context, opts ScanOptions) ([]StemFileInfo, error) 
 	}
 	var onDisk []diskStem
 	listed, found := map[string]bool{}, false
+	var computer map[string]RenderReceipt // #576: made on a computer the drive was plugged into
 	for _, ours := range []bool{false, true} {
 		stemsDir := Dir(opts.LibraryRoot, ours)
 		err := VerifyStemsDir(opts.LibraryRoot, stemsDir)
@@ -659,6 +660,9 @@ func ScanLibrary(ctx context.Context, opts ScanOptions) ([]StemFileInfo, error) 
 			return nil, err
 		}
 		found = true
+		if ours {
+			computer = computerReceipts(stemsDir, dirEntries)
+		}
 		for i, de := range dirEntries {
 			if opts.Progress != nil && i&63 == 0 {
 				opts.Progress(i, len(dirEntries))
@@ -742,7 +746,12 @@ func ScanLibrary(ctx context.Context, opts ScanOptions) ([]StemFileInfo, error) 
 		// no track id, so it must not relabel a file that provably came from
 		// another database (Engine DJ Desktop).
 		foreign := parsed && info.LibraryUUID != "" && !strings.EqualFold(originUUID, info.LibraryUUID)
-		if rec, ok := matchReceipt(opts.Receipts, opts.LibraryRoot, d.name, d.sizeBytes, d.mtimeUnix); ok && !(foreign && rec.Identifier == "") {
+		// A computer's receipt lies beside the file and names it with its size; the time is no help, a FAT drive's clock is the computer's.
+		rec, ok := computer[strings.ToLower(d.name)]
+		if ok = ok && d.ours && rec.FileSize == d.sizeBytes; !ok {
+			rec, ok = matchReceipt(opts.Receipts, opts.LibraryRoot, d.name, d.sizeBytes, d.mtimeUnix)
+		}
+		if ok && !(foreign && rec.Identifier == "") {
 			rec = normalizeReceipt(rec)
 			info.Engine = rec.Engine
 			info.Backend = rec.Backend

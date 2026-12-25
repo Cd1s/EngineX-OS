@@ -112,6 +112,7 @@ static struct sc_tap4_shm *live_tap4; // 4ch master bus SHM ring; mapped by live
 #include "stem_solo.h"
 #include "keylock_curve.h"
 #include "stems_home.h"
+#include "stems_plain.h"
 #include "track_turns.h"
 #include "bootvid_hook.h"
 
@@ -18251,9 +18252,9 @@ int closedir(DIR *dir) {
 
 /* The names Engine has had from the first folder, kept as numbers: to ask the drive for each of ours reads the whole FAT folder every time (1000 files in
  * each: 0.3 s on a computer, once for every drive that comes in). */
-static uint64_t stems_name(const char *name) { // 0: no Stems file
+static uint64_t stems_name(const char *name) { // 0: no Stems file ("._<name>.stems" is what macOS lays beside a file on a FAT drive)
     const size_t n = strlen(name);
-    if (n <= 6 || strcmp(name + n - 6, ".stems")) return 0;
+    if (n <= 6 || name[0] == '.' || strcmp(name + n - 6, ".stems")) return 0;
     uint64_t h = 0xcbf29ce484222325u;
     for (; *name; name++) h = (h ^ (unsigned char)*name) * 0x100000001b3u;
     return h ? h : 1;
@@ -18771,6 +18772,19 @@ int avcodec_receive_packet(void *ctx, void *pkt) {
     static void *cache;
     void *real = next_symbol(&cache, "avcodec_receive_packet");
     return real ? se_receive_packet(ctx, pkt, real) : -ENOSYS;
+}
+
+/* #576, stems_plain.h: a packet of a Stems file that a computer made is not encrypted, and says so. Everything else is FFmpeg's, untouched. */
+HF_INTERPOSE(HF_STEMS)
+void av_aes_crypt(void *aes, uint8_t *dst, const uint8_t *src, int blocks, uint8_t *iv, int decrypt) {
+    static int said;
+    if (decrypt && !iv && is_engine() && hf_on(HF_STEMS) && sc_stems_plain(dst, src, blocks)) {
+        if (!__atomic_exchange_n(&said, 1, __ATOMIC_RELAXED)) fprintf(stderr, "engine-ui-hook: stems: reads Stems that a computer made for the drive\n");
+        return;
+    }
+    static void *cache;
+    void (*real)(void *, uint8_t *, const uint8_t *, int, uint8_t *, int) = next_symbol(&cache, "av_aes_crypt");
+    if (real) real(aes, dst, src, blocks, iv, decrypt);
 }
 
 /* The start of a second-generation unit (#475). Its root file system is read only, so the official Engine always starts first; our ALSA file gets

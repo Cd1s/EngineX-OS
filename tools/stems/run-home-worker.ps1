@@ -6,6 +6,10 @@
 #
 #   powershell -ExecutionPolicy Bypass -File tools\stems\run-home-worker.ps1          # default: install demucs (htdemucs, NVIDIA CUDA or CPU)
 #   powershell -ExecutionPolicy Bypass -File tools\stems\run-home-worker.ps1 hpss     # fast spectral split, numpy + scipy only
+#   powershell -ExecutionPolicy Bypass -File tools\stems\run-home-worker.ps1 -Drive E:\   # #576: the Stems of the songs on a drive that is
+#                                                          # plugged into this PC, without a deck (-Better, -Quality high|standard,
+#                                                          # -Part 1/2, -Join F:\, -List: see drive_stems.py)
+# Started by hand with such a drive plugged in and no argument, it asks which of the two it shall do.
 #
 # Needs Python 3 (python.org or the py launcher) and enginex-stemsd.exe (in
 # PATH, next to this script, or $env:ENGINEX_STEMSD). Packages go into
@@ -18,7 +22,13 @@ param(
     [switch]$Switch,
     [switch]$AllowPublicFirewall,
     # #507: also fetch htdemucs_ft (Demucs' four-model bag; same terms as the htdemucs weights) for decks set to High.
-    [switch]$HighQuality = ($env:ENGINEX_STEMS_HIGH_QUALITY -eq '1')
+    [switch]$HighQuality = ($env:ENGINEX_STEMS_HIGH_QUALITY -eq '1'),
+    [string]$Drive = '',
+    [switch]$Better,
+    [ValidateSet('', 'high', 'standard')][string]$Quality = '',
+    [string]$Part = '',
+    [string]$Join = '',
+    [switch]$List
 )
 # Not 'Stop': Windows PowerShell 5.1 would turn a probe's stderr (2>$null) into an error. Failures throw.
 $ErrorActionPreference = 'Continue'
@@ -26,6 +36,20 @@ $here = $PSScriptRoot
 $home_ = if ($env:ENGINEX_STEMS_HOME) { $env:ENGINEX_STEMS_HOME } else { Join-Path $env:USERPROFILE '.enginex-stems' }
 $venv = Join-Path $home_ 'venv'
 $py = Join-Path $venv 'Scripts\python.exe'
+if (-not $Drive -and ($PSBoundParameters.Count -eq 0 -or ($PSBoundParameters.Count -eq 1 -and $Switch)) -and -not [Console]::IsInputRedirected) {
+    # #576: somebody sits here. A drive with an Engine library is plugged in: its Stems now, or the decks as always?
+    $offer = Join-Path $here 'drive_stems.py'
+    $asked = if (Get-Command py.exe -ErrorAction SilentlyContinue) { @(& py.exe -3 $offer --offer) } else { @(& python.exe $offer --offer) }
+    if ($asked.Count -ge 2 -and $asked[0] -eq '--drive') {
+        $Drive = $asked[1]
+        if ($asked -contains '--better') { $Better = [switch]$true }
+        $Switch = [switch]$false
+        $Backend = 'demucs'
+    }
+}
+if ($Drive -and $Backend -notin 'auto', 'demucs', 'htdemucs') { throw "Stems for a drive are made with demucs, not with $Backend" }
+if (-not $Drive -and ($Better -or $Quality -or $Part -or $Join -or $List)) { throw '-Better, -Quality, -Part, -Join and -List need -Drive' }
+if ($Drive) { $Backend = 'demucs' }
 if ($Switch) {
     $modeFile = Join-Path $home_ 'mode.conf'
     $saved = if (Test-Path $modeFile) { (Get-Content $modeFile -Raw).Trim() } else { 'demucs' }
@@ -52,10 +76,12 @@ if ($Backend -eq 'official') { $Backend = 'engine' }
 $bin = $env:ENGINEX_STEMSD
 if (-not $bin) { $bin = (Get-Command enginex-stemsd.exe -ErrorAction SilentlyContinue).Source }
 if (-not $bin) { $bin = Join-Path $here 'enginex-stemsd.exe' }
-if (-not (Test-Path $bin)) {
-    throw "enginex-stemsd.exe not found: put the release binary next to this script or build it with 'go build ./cmd/enginex-stemsd'"
+if (-not $Drive) {
+    if (-not (Test-Path $bin)) {
+        throw "enginex-stemsd.exe not found: put the release binary next to this script or build it with 'go build ./cmd/enginex-stemsd'"
+    }
+    $bin = (Resolve-Path $bin).Path
 }
-$bin = (Resolve-Path $bin).Path
 
 function Invoke-Checked { & $args[0] $args[1..($args.Count - 1)]; if ($LASTEXITCODE) { throw "failed: $args" } }
 
@@ -148,6 +174,17 @@ if ($resolvedBackend -eq 'htdemucs') {
             Write-Host "EngineX OS: Stems will not use the GPU: they render on the CPU, many times slower, or fail. Fix: delete $venv and run this script again, or install torch torchaudio from https://download.pytorch.org/whl/$($torchIndexes[0]) into it." -ForegroundColor Red
         }
     }
+}
+
+if ($Drive) { # #576: this PC alone, for the drive; the decks are not asked, and no port is opened
+    $driveArgs = @((Join-Path $here 'drive_stems.py'), '--drive', $Drive)
+    if ($Better) { $driveArgs += '--better' }
+    if ($Quality) { $driveArgs += @('--quality', $Quality) }
+    if ($Part) { $driveArgs += @('--part', $Part) }
+    if ($Join) { $driveArgs += @('--join', $Join) }
+    if ($List) { $driveArgs += '--list' }
+    & $py @driveArgs
+    exit $LASTEXITCODE
 }
 
 # Ensure Windows Defender Firewall allows UDP 17891 / TCP 17890 on Domain,Private LocalSubnet (Public requires -AllowPublicFirewall).
