@@ -12,6 +12,8 @@
  *     one, keeps it while its record is scratched or held, and never takes the unit's own mix or another deck's input.
  *  2b. hook_scratch_fill writes the record's speed into the platter buffer of the held deck, and only then: not in
  *     another jog mode, not for another deck, not before enginex-dvsd knows the record.
+ *  2c. With Key Lock on, Engine's time stretcher is told that the record runs, nobody else is told anything, and the sound of that deck alone is
+ *     read by dvs_read.h.
  *  3. Engine's mmap capture offering the same frames to two snd_pcm_mmap_begin
  *     calls (commit of fewer frames than begin offered) reaches the decoder once:
  *     no repeated timeline and no muted zeros (fails on the r2 hook, which fed
@@ -213,7 +215,7 @@ static void test_deck_finds_its_record(const char *dir) {
 }
 
 /* JogWheelScratchControl as hook_scratch_fill sees it. */
-static unsigned char control[0x4200] __attribute__((aligned(16))), owner[0x100] __attribute__((aligned(16))), deck_object[0x100] __attribute__((aligned(16)));
+static unsigned char control[0x4400] __attribute__((aligned(16))), owner[0x100] __attribute__((aligned(16))), deck_object[0x100] __attribute__((aligned(16)));
 static void stock_fill(void *self, uint32_t frames) {
     double *v = (double *)(void *)((unsigned char *)self + DVS_SC_SPEED);
     for (uint32_t i = 0; i < frames; i++) v[i] = 7.0;
@@ -260,6 +262,204 @@ static void test_scratch_buffer(const char *dir) {
     capture_block(2, 1000.0, 0.0, 0); worker_turn(1000);
     fill(6, 3, 256, &first); assert(fill(6, 3, 256, &first) == 0.0); /* the record stops, the deck stops */
     assert(dvs_scratch_decks == 0x8u);
+    __atomic_store_n(&dvs_scratch_fill_orig, (dvs_scratch_fill_fn)0, __ATOMIC_RELEASE);
+}
+
+/* Key Lock on a deck that follows its record (#333): only the time stretcher is told, by its own handlers, and it has to be told right. The player around it is
+ * filled with a pattern: not a byte of it may change, for that is what PLAY, CUE, the hot cues and LOAD go by. */
+static unsigned char player[0x1000] __attribute__((aligned(16))), player_was[0x1000], owner_deck[0x100] __attribute__((aligned(16))), deck_plays[0x100] __attribute__((aligned(16)));
+static char told[64];
+static double told_speed;
+static void note(char c) { size_t n = strlen(told); if (n + 1 < sizeof told) { told[n] = c; told[n + 1] = 0; } }
+static unsigned char *const TS = player + DVS_IN_TS;
+static void ts_start(void *ts, const void *event) { (void)event; assert(ts == TS); note('s'); TS[DVS_TS_HELD] = 1; }
+static void ts_stop(void *ts, const void *event) { (void)event; assert(ts == TS && TS[DVS_TS_PLAYS] == 1); note('e'); TS[DVS_TS_HELD] = 0; } /* it only begins on a deck that plays */
+static void ts_nudge(void *ts, const void *event) {
+    assert(ts == TS);
+    told_speed = ((const double *)event)[DVS_EV_RATIO] * *(double *)(void *)(TS + DVS_TS_TEMPO) * *(double *)(void *)(TS + DVS_TS_TRIM);
+}
+
+/* One block with the record at this speed; the position is moved by the record, to the last bit as without Key Lock. */
+static void key_block(double speed, int lock) {
+    static double plain[256];
+    capture_block(2, 1000.0, speed, 0); worker_turn(1000);
+    struct dvs_motion_queue before = dvs_ring.queue[3];
+    memcpy(player_was, player, sizeof player);
+    TS[DVS_TS_LOCK] = player_was[DVS_IN_TS + DVS_TS_LOCK] = (unsigned char)lock;
+    hook_scratch_fill(control, 256);
+    memcpy(plain, control + DVS_SC_SPEED, sizeof plain);
+    dvs_ring.queue[3] = before; /* the same block once more, without a stretcher */
+    void (*stop)(void *, const void *) = dvs_ts_stop;
+    dvs_ts_stop = NULL; hook_scratch_fill(control, 256); dvs_ts_stop = stop;
+    assert(!memcmp(plain, control + DVS_SC_SPEED, sizeof plain) && *(int *)(void *)(control + DVS_SC_MODE) == DVS_SCRATCH_HELD);
+    for (size_t i = 0; i < sizeof player; i++) if (i != DVS_IN_TS + DVS_TS_HELD && i != DVS_IN_TS + DVS_TS_PLAYS) assert(player[i] == player_was[i]);
+}
+
+/* The reader of the stretcher's sound: found for the deck that keeps its key, for as long as it does; every other one gives Engine's own answer. */
+static struct { _Alignas(16) char is[512], sound[2][256]; } readers[2];
+static float slope[2][1024];
+static const void *way[2][8];
+#define AT(p, off, type) (*(type *)(void *)((char *)(p) + (off)))
+static void engine_read(double at, void *reader, int channels, float *out) {
+    AT(reader, READER_LAST, double) = at * AT(reader, READER_STRETCH, double);
+    for (int c = 0; c < channels; c++) out[c] = -7.0f;
+}
+static void engine_tempo(double speed, void *reader) {
+    const double last = AT(reader, READER_LAST, double), to = last / speed / AT(reader, READER_STRETCH, double);
+    AT(reader, READER_STRETCH, double) = AT(reader, READER_STRETCH + 8, double) = 1 / speed;
+    AT(reader, READER_LAST, double) = to;
+    for (int b = 0; b < 2; b++) {
+        double *label = &AT(readers[0].sound[b], SOUND_LABEL, double);
+        *label = (double)(int)(*label + to - last) + to - (double)(int)to;
+    }
+}
+static void engine_begin(void *reader) { (void)reader; }
+static void test_key_reader(void) {
+    static struct sr_tables *t;
+    static struct song_tables tables;
+    t = aligned_alloc(16, (sr_tables_bytes(64) + 15) & ~(size_t)15);
+    sr_tables_make(t, 64);
+    tables = (struct song_tables){t, t, t};
+    song_plays = &tables; song_on = 1; song_step = 0;
+    keylock_read = engine_read; keylock_tempo = engine_tempo;
+    dvs_reader_class = (uintptr_t)&slope;
+    for (int i = 0; i < 1024; i++) { slope[0][i] = (float)i; slope[1][i] = (float)(1024 + i); }
+    for (int r = 0; r < 2; r++) {
+        AT(&readers[r], 0, uintptr_t) = dvs_reader_class;
+        AT(&readers[r], READER_STRETCH, double) = AT(&readers[r], READER_STRETCH + 8, double) = 1;
+        for (int b = 0; b < 2; b++) {
+            AT(&readers[r], b ? READER_OTHER : READER_NOW, char *) = readers[r].sound[b];
+            AT(readers[r].sound[b], SOUND_LABEL, double) = 5000 + 1024 * b;
+            AT(readers[r].sound[b], SOUND_COUNT, int) = 1024;
+            for (int c = 0; c < 8; c++) AT(readers[r].sound[b], SOUND_DATA + 3 * (int)sizeof(void *) * c, const float *) = slope[b];
+        }
+    }
+    AT(TS, DVS_TS_STRETCHER, const void *) = way[0];
+    way[0][4] = way[1]; way[1][1] = &readers[0];
+
+    float out[8] = {0};
+    hook_keylock_read(5100.25, &readers[0], 2, out);
+    assert(out[0] == -7.0f);                         /* the deck keeps no key yet */
+    dvs_key_hold(3, TS, 1.03);
+    assert(dvs_read_of(&readers[0]) == &dvs_reads[3] && !dvs_read_of(&readers[1]));
+    hook_keylock_read(5100.25, &readers[1], 2, out);
+    assert(out[0] == -7.0f);                         /* another deck's */
+    hook_keylock_read(5100.25, &readers[0], 8, out);
+    for (int c = 0; c < 8; c++) assert(__builtin_fabsf(out[c] - 100.25f) < 0.01f); /* between two samples of the first block */
+    hook_keylock_read(6023.5, &readers[0], 2, out);
+    assert(__builtin_fabsf(out[1] - 1023.5f) < 0.01f); /* between the two blocks */
+    hook_keylock_read(5100.25, &readers[0], 2, out);
+    for (int i = 1; i < 8; i++) {                    /* another speed: the next sample is the next one, and not the next whole one */
+        const double before = AT(&readers[0], READER_LAST, double) - (double)(int)AT(readers[0].sound[0], SOUND_LABEL, double), speed = 1 + 0.0037 * i;
+        hook_keylock_tempo(speed, &readers[0]);
+        hook_keylock_read((AT(&readers[0], READER_LAST, double) + 1) * speed, &readers[0], 2, out);
+        assert(__builtin_fabsf(out[0] - (100.25f + (float)i)) < 0.02f && before < 1024);
+    }
+    /* A new song comes onto the reader that is there: what was made good for the last one is forgotten, and the deck keeps its reader. */
+    static const void *core[2], *inner[3] = {NULL, NULL, core}, *stretcher[2] = {NULL, inner};
+    AT(&readers[0], READER_STRETCHER, const void *) = AT(&readers[1], READER_STRETCHER, const void *) = stretcher;
+    keylock_begin = engine_begin; dvs_reads[3].shift = 0.4;
+    hook_keylock_begin(&readers[0]);
+    assert(dvs_reads[3].shift == 0.0 && dvs_read_of(&readers[0]) == &dvs_reads[3]);
+    dvs_reads[3].shift = 0.4; hook_keylock_begin(&readers[1]); assert(dvs_reads[3].shift == 0.4); dvs_reads[3].shift = 0.0; /* another deck's */
+    /* Places beyond 13 hours of sound: Engine's own answer, and nothing is read beside a block. */
+    hook_keylock_read(3e9, &readers[0], 2, out); assert(out[0] == -7.0f);
+    song_step = SONG_GUARD_LAST; hook_keylock_read(5000, &readers[0], 2, out); assert(out[0] == -7.0f); song_step = 0; /* the unit has too much to do */
+    song_on = 0; hook_keylock_read(5000, &readers[0], 2, out); assert(out[0] == -7.0f); song_on = 1; /* the official sound is chosen */
+
+    way[1][1] = &readers[1]; dvs_reads[3].shift = 0.5; /* another song: another reader */
+    dvs_key_hold(3, TS, 1.03);
+    assert(!dvs_read_of(&readers[0]) && dvs_read_of(&readers[1]) == &dvs_reads[3] && dvs_reads[3].shift == 0.0);
+    AT(&readers[1], 0, uintptr_t) = 1;               /* it is no such reader: left alone */
+    dvs_key_hold(3, TS, 1.03);
+    assert(!dvs_read_of(&readers[1]));
+    way[1][1] = NULL; dvs_key_hold(3, TS, 1.03); way[0][4] = NULL; dvs_key_hold(3, TS, 1.03); AT(TS, DVS_TS_STRETCHER, const void *) = NULL; dvs_key_hold(3, TS, 1.03);
+    AT(TS, DVS_TS_STRETCHER, const void *) = way[0]; way[0][4] = way[1]; way[1][1] = &readers[0];
+    dvs_key_hold(3, TS, 1.03);
+    assert(dvs_read_of(&readers[0]));
+    dvs_key_rest(8u, player, 1);
+    assert(!dvs_read_of(&readers[0]));
+    AT(TS, DVS_TS_STRETCHER, const void *) = NULL;
+    dvs_reader_class = 0; song_plays = NULL; song_on = 0; keylock_read = NULL; keylock_tempo = NULL; keylock_begin = NULL;
+    free(t);
+}
+
+static void test_key_lock(const char *dir) {
+    bind_jc11(dir, 3); /* Deck 4 */
+    memset(&inputs, 0, sizeof inputs);
+    memset(control, 0, sizeof control);
+    memset(dvs_runs, 0, sizeof dvs_runs);
+    for (size_t i = 0; i < sizeof player; i++) player[i] = (unsigned char)(i * 37 + 11);
+    *(double *)(void *)(TS + DVS_TS_TEMPO) = 1.06; /* the deck's fader stands at +6 % */
+    *(double *)(void *)(TS + DVS_TS_TRIM) = 1.0;
+    TS[DVS_TS_LOCK] = 0; TS[DVS_TS_HELD] = 1; TS[DVS_TS_PLAYS] = 0; player[DVS_IN_PLAYS] = 0;
+    *(unsigned char **)(void *)(control + DVS_SC_OWNER) = owner;
+    *(unsigned char **)(void *)(owner + DVS_SC_DECK) = deck_object;
+    *(unsigned char **)(void *)(owner + DVS_OW_DECK) = owner_deck;
+    *(unsigned char **)(void *)(owner_deck + DVS_DE_PLAYS) = deck_plays;
+    *(unsigned char **)(void *)(deck_plays + DVS_DE_PLAYER) = player;
+    *(uint32_t *)(void *)(deck_object + DVS_SC_INDEX) = 3u;
+    *(float *)(void *)(control + DVS_SC_RATE) = 44100.0f;
+    *(int *)(void *)(control + DVS_SC_MODE) = DVS_SCRATCH_HELD;
+    __atomic_store_n(&dvs_scratch_fill_orig, stock_fill, __ATOMIC_RELEASE);
+    dvs_ts_start = ts_start; dvs_ts_stop = ts_stop; dvs_ts_nudge = ts_nudge;
+    AT(TS, DVS_TS_STRETCHER, const void *) = NULL;
+    test_key_reader();
+    told[0] = 0; TS[DVS_TS_HELD] = 1; TS[DVS_TS_PLAYS] = 0;
+
+    for (int i = 0; i < 300; i++) key_block(1.03, 0);
+    assert(!told[0] && !dvs_keys && !TS[DVS_TS_PLAYS]); /* Key Lock off: nobody is told anything */
+    key_block(1.03, 1);
+    assert(!strcmp(told, "e") && dvs_keys == 8u && !TS[DVS_TS_HELD]);
+    for (int i = 0; i < 400; i++) { key_block(1.03, 1); assert(__builtin_fabs(told_speed - 1.03) < 0.001); }
+    *(double *)(void *)(TS + DVS_TS_TEMPO) = 0.94; /* the fader moves: the record counts */
+    for (int i = 0; i < 40; i++) { key_block(1.03, 1); assert(__builtin_fabs(told_speed - 1.03) < 0.001); }
+    assert(!strcmp(told, "e"));
+    player[DVS_IN_PLAYS] = 1; /* PLAY, and off again: the DJ's, and nothing to it */
+    for (int i = 0; i < 40; i++) key_block(1.03, 1);
+    player[DVS_IN_PLAYS] = 0; TS[DVS_TS_PLAYS] = 0;
+    for (int i = 0; i < 40; i++) key_block(1.03, 1);
+    assert(!strcmp(told, "e") && TS[DVS_TS_PLAYS] == 1 && player[DVS_IN_PLAYS] == 0);
+
+    told[0] = 0;
+    int late = 0;
+    while (!told[0]) { key_block(0.0, 1); assert(++late < 4); } /* a hand stops it: at once */
+    assert(!strcmp(told, "s") && !dvs_keys && TS[DVS_TS_HELD] && !TS[DVS_TS_PLAYS] && __builtin_fabs(told_speed - 0.94) < 1e-9); /* as if nothing had been */
+    told[0] = 0;
+    for (int i = 0; i < 300; i++) key_block(1.03, 1);
+    assert(!strcmp(told, "e"));
+
+    /* Engine tells it itself that a scratch starts anew (the page touches the platter again): once more from the beginning of the block. */
+    TS[DVS_TS_HELD] = 1; told[0] = 0;
+    key_block(1.03, 1);
+    assert(!strcmp(told, "e") && !TS[DVS_TS_HELD]);
+    /* Key Lock goes off while the record runs. */
+    told[0] = 0;
+    key_block(1.03, 0);
+    assert(!strcmp(told, "s") && !dvs_keys);
+    for (int i = 0; i < 300; i++) key_block(1.03, 1);
+    /* The deck is let go of by Engine itself (the record has gone, the platter is the DJ's): it has told the stretcher; the rest is put back. */
+    told[0] = 0;
+    *(int *)(void *)(control + DVS_SC_MODE) = 0;
+    hook_scratch_fill(control, 256);
+    assert(!told[0] && !dvs_keys && !TS[DVS_TS_PLAYS] && __builtin_fabs(told_speed - 0.94) < 1e-9);
+    *(int *)(void *)(control + DVS_SC_MODE) = DVS_SCRATCH_HELD; TS[DVS_TS_HELD] = 1;
+    for (int i = 0; i < 300; i++) key_block(1.03, 1);
+    /* DVS is switched off while the record runs. */
+    told[0] = 0;
+    __atomic_store_n(&dvs_ring.active_mask, 0u, __ATOMIC_RELEASE);
+    hook_scratch_fill(control, 256);
+    assert(!strcmp(told, "s") && !dvs_keys && !TS[DVS_TS_PLAYS]);
+    told[0] = 0;
+    hook_scratch_fill(control, 256);
+    assert(!told[0]);
+    /* A deck without a player: nothing to tell, and it follows its record. */
+    bind_jc11(dir, 3);
+    *(unsigned char **)(void *)(deck_plays + DVS_DE_PLAYER) = NULL;
+    for (int i = 0; i < 300; i++) { capture_block(2, 1000.0, 1.03, 0); worker_turn(1000); hook_scratch_fill(control, 256); }
+    assert(!told[0] && !dvs_keys);
+    dvs_ts_start = dvs_ts_stop = dvs_ts_nudge = NULL;
+    memset(control, 0, sizeof control);
     __atomic_store_n(&dvs_scratch_fill_orig, (dvs_scratch_fill_fn)0, __ATOMIC_RELEASE);
 }
 
@@ -369,6 +569,7 @@ int main(void) {
     test_channel_peaks_and_mute(dir);
     test_deck_finds_its_record(dir);
     test_scratch_buffer(dir);
+    test_key_lock(dir);
     test_mmap_single_tap(dir);
     char cmd[400];
     snprintf(cmd, sizeof cmd, "rm -rf -- '%s'", dir);

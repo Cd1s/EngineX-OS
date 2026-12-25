@@ -650,6 +650,7 @@ engine_rc=0
 PRELOAD=/tmp/libengine-ui-hook.so:/tmp/dvs-sandbox-fixture.so
 # The Gen-2 Engine stops before its UI on a board that is not its own; the gate's sandbox-only identity fixture answers for it.
 [ "$BOARD" != JC11 ] && { cp "$W/identity.so" "$R/tmp/identity.so"; PRELOAD=/tmp/identity.so:$PRELOAD; }
+[ -z "${SBX_PRELOAD:-}" ] || { cp "$SBX_PRELOAD" "$R/tmp/first.so"; PRELOAD=/tmp/first.so:$PRELOAD; } # heap-guard.c: what it says is in <work dir>/heap-guard.txt
 PANEL=()
 if [ "$MIXER" = 1 ]; then
     cp "$W/ctlseq.so" "$R/tmp/ctlseq.so"
@@ -669,7 +670,7 @@ timeout --kill-after=5s "${LIMIT}s" chroot "$R" /usr/bin/env -i \
     LD_PRELOAD=$PRELOAD \
     SBX_CARD="${SBX_CARD:-$CARD}" SBX_OUT=8 SBX_IN="${SBX_IN:-$INS}" SBX_DVS_PAIR="${SBX_DVS_PAIR:-$PAIR}" SBX_CLOCK_HZ=$CLOCK SBX_HEADLESS_VSYNC=1 \
     SBX_SCENARIO_WAV=/tmp/dvs-scenario.wav SBX_SCENARIO_PAIR3_WAV="$([ -n "${SBX_MULTI:-}$ASK" ] && echo /tmp/dvs-pair3.wav)" SBX_TRIGGER_FILE=/tmp/dvs-play-trigger SBX_RECORDS_LATE="${ASK:+1}" SBX_LEAK_LOG=/tmp/dvs-leakage.txt \
-    SBX_TONES="$TONES" SBX_REC="$([ "$FEEL" = 1 ] && echo /tmp/feel.rec)" SBX_RECMIX="${SBX_RECMIX:-0}" \
+    SBX_TONES="$TONES" SBX_REC="${SBX_REC:-$([ "$FEEL" = 1 ] && echo /tmp/feel.rec)}" SBX_RECMIX="${SBX_RECMIX:-0}" \
     QT_QPA_PLATFORM="$PLATFORM" QT_QPA_EGLFS_INTEGRATION=eglfs_kms ENGINEX_BOOTVID=0 \
     LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=2 "${PANEL[@]}" \
     QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 \
@@ -681,6 +682,7 @@ if [ "$KIND" = az04 ] && [ "$engine_rc" = 134 ] && grep -aq 'DVSSBX|DONE' "$W/en
 cp "$R/tmp/dvs-leakage.txt" "$W/dvs-leakage.txt" 2>/dev/null || true
 cp "$R/tmp/feel.rec" "$R/tmp/feel.rec.idx" "$W/" 2>/dev/null || true
 cp "$R/run/enginex-dvs.json" "$W/enginex-dvs.json" 2>/dev/null || true
+cp "$R/tmp/heap-guard.txt" "$W/" 2>/dev/null || true
 cp "$R/tmp/hw.rec" "$R/tmp/ctlseq-trace.log" "$W/" 2>/dev/null || true
 cp "$R/tmp/dvs-status-snapshot.json" "$W/dvs-status-snapshot.json" 2>/dev/null || true
 echo "$engine_rc" > "$W/engine.rc"
