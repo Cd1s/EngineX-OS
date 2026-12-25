@@ -30726,38 +30726,47 @@ near(pos(), 26016, 'a CD is searched with buttons: where it says');
         self.run_node(r"""
 const LEN = 600000, posP = props['/Engine/Deck1/Track/TrackPosition'], rate = 44.1;
 props['/Engine/Deck1/Track/TrackLength'].unnormalized = LEN * rate;
-let slow = 0, still = 0, till = 0, due = [], asked = 0, rec = 100000, seq = 0, needle = 0, skipped = 0, speed = 1;
+let old = 0, places = [], slow = 0, still = 0, till = 0, due = [], asked = 0, rec = 100000, seq = 0, needle = 0, skipped = 0, speed = 1;
 Object.defineProperty(seek1, 'value', {get() { return 0 }, set(x) { asked++; till = clock + still; due.push([clock + slow, x * LEN * rate]) }});
 const pos = () => posP.unnormalized / rate, apart = () => pos() - rec;
 function on(ms) { for (const end = clock + ms; clock < end; clock += 16) { rec += 16 * speed; posP.unnormalized += 16 * speed * rate;
     for (; due.length && clock >= due[0][0]; due.shift()) posP.unnormalized = due[0][1];
+    places.push([clock, posP.unnormalized]); while (places.length > 1 && places[1][0] <= clock - old) places.shift();
     if (clock < till) continue; // the page itself stands still for a moment after a jump
     status(1, {signal: true, locked: true, stopped: speed === 0, pitch: speed, drive: true, heard: true, carrierHz: 1000, leadMs: 10000, needleSeq: seq, needleMs: needle, needleSkipMs: skipped, positionMs: rec});
-    for (let d = 1; d <= 4; d++) scDvsDriveDeck(d, clock) } }
+    const real = posP.unnormalized; if (old) posP.unnormalized = places[0][1];
+    for (let d = 1; d <= 4; d++) scDvsDriveDeck(d, clock);
+    posP.unnormalized = real } }
 function put(at) { rec = at; seq++; needle = at; skipped = 0; on(16) }
 function skip(by) { rec += by; seq++; skipped = by; needle = rec; on(16) }
 function stays(want, by, what) { assert.ok(Math.abs(apart() - want) < by, slow + ' ms late, ' + what + ': ' + (apart() - want).toFixed(0) + ' ms from where it was') }
+const near = () => 60 + (slow <= 250 ? slow * Math.abs(speed) : 0); // less than 0.25 s late: off by that once
 function dj(ms) { posP.unnormalized = ms * rate; on(16) } // a hot cue, a beat jump
 on(500);
 for (slow of [0, 30, 80, 150, 300, 400, 700, 1100, 1500]) for (speed of [1, 1.3, 0.8]) {
     put(1500); on(5200); stays(-1500, 260, 'put down in the lead-in');
     skip(-1800); on(5200); stays(-1500, 260, 'the needle skipped');
-    for (const by of [3600, -5400, 1800, 1800, -1800]) { skip(by); on(3500); stays(-1500, slow > 80 ? 60 : 110, 'the needle skipped ' + by) }
-    put(41500); on(4000); stays(-10000, 60 + (slow <= 80 ? slow : 0), 'put down further in');
-    const was = asked; skip(-1800); on(4000); if (slow >= 150) assert.equal(asked - was, 1, 'a unit that is late every time: one jump, and right');
-    let place = apart(); dj(pos() - 1000); on(300); skip(-1800); on(4000); stays(place - 1000, 60 + (slow <= 80 ? slow : 0), 'the DJ jumped back by a second, then a groove was skipped');
-    dj(200000); on(300); place = apart(); skip(3600); on(4000); stays(place, 60 + (slow <= 80 ? slow : 0), 'a hot cue, then two grooves on');
+    for (const by of [3600, -5400, 1800, 1800, -1800]) { skip(by); on(3500); stays(-1500, near(), 'the needle skipped ' + by) }
+    put(41500); on(4000); stays(-10000, near(), 'put down further in');
+    const was = asked; skip(-1800); on(4000); if (slow > 250) assert.equal(asked - was, 1, 'a unit that is late every time: one jump, and right');
+    let place = apart(); dj(pos() - 1000); on(300); skip(-1800); on(4000); stays(place - 1000, near(), 'the DJ jumped back by a second, then a groove was skipped');
+    dj(200000); on(300); place = apart(); skip(3600); on(4000); stays(place, near(), 'a hot cue, then two grooves on');
     put(60000); on(32); due = []; dj(200000); place = apart(); on(5000); stays(place, 1, 'the DJ jumped while Engine was on its way: that counts');
-    place = apart(); skip(-1800); on(4000); stays(place, 60 + (slow <= 80 ? slow : 0), 'and a groove skipped after it');
-    put(80000); on(100); skip(-1800); on(4500); stays(-10000, 60 + (slow <= 80 ? slow : 0), 'a hop before Engine is there');
+    place = apart(); skip(-1800); on(4000); stays(place, near(), 'and a groove skipped after it');
+    put(80000); on(100); skip(-1800); on(4500); stays(-10000, near(), 'a hop before Engine is there');
 }
 // Engine is there at once, only the page stands still after each jump (real Engine: 10 ms and 160 ms): nothing to aim ahead for, and nothing to put right.
 for (still of [160, 400, 900]) for (speed of [1, 1.3, -1]) {
     slow = 0; put(60000); on(3000); skip(-1800); on(3000); put(60000); on(3000);
     for (const by of [-1800, 3600, -5400]) { const was = asked; skip(by); on(3000); stays(-10000, 60, 'the page stood still for ' + still + ' ms'); assert.equal(asked - was, 1, 'one jump') }
-    slow = 200; for (let i = 0; i < 3; i++) { skip(-1800); on(3000) } stays(-10000, 60, 'late as well, the page stood still for ' + still + ' ms');
+    for (slow of [200, 350]) { put(80000); on(3000); for (let i = 0; i < 6; i++) { skip(-1800); on(3000) } stays(-10000, slow * 1.3 + 30, 'late as well while the page stood still for ' + still + ' ms: it cannot know, but it does not add up') }
+    slow = 0;
 }
 still = 0;
+// The page reads an old place, by up to 0.3 s (a full unit): a jump that came down right is left alone.
+for (old of [150, 300]) for (slow of [0, 400, 1500]) { put(60000); on(5500); skip(-1800); on(5500); skip(-1800); on(5500); stays(-10000, old + 60, 'read ' + old + ' ms late');
+    const was = asked; skip(3600); on(5500); stays(-10000, old + 60, 'read ' + old + ' ms late'); assert.equal(asked - was, 1, 'read ' + old + ' ms late, ' + slow + ': one jump') }
+old = 0;
 // Late once: put right once, and the next jump does not aim too far.
 speed = 1; slow = 0; put(60000); on(3000); skip(-1800); on(3000); slow = 1200; skip(1800); slow = 0; on(1300); stays(-10000, 60, 'late once');
 let was = asked; skip(-1800); on(2000); stays(-10000, 60, 'and in time again'); assert.equal(asked - was, 1);

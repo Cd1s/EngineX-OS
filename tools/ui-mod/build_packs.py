@@ -1979,7 +1979,7 @@ SERVICES_MAIN = """
 				en: root.scTr(p + "/ExternalScratchWheelScratchEnable"),
 				tc: root.scTr(p + "/ExternalScratchWheelTouch"),
 				mv: root.scTr(p + "/ExternalScratchWheelMove"),
-				engaged: false, everEngaged: false, heardAt: 0, prevEnable: false, frameAt: 0, rem: 0, seekAt: 0, lastNeedleSeq: 0, trip: null, needleApart: NaN, needleIs: NaN, late: [0, 0],
+				engaged: false, everEngaged: false, heardAt: 0, prevEnable: false, frameAt: 0, rem: 0, seekAt: 0, lastNeedleSeq: 0, trip: null, needleApart: NaN, needleIs: [], late: [0, 0],
 				ticksPerMs: root.scDvsTicksPerMs, targetMs: -1, prevPosMs: -1, calTicks: 0, calStartPos: -1
 			}
 		}
@@ -2094,10 +2094,11 @@ SERVICES_MAIN = """
 	}
 	// #506: how long Engine takes for a jump is the unit's affair: at once, or more than a second when a slow stick is still being read. Until it is there the
 	// track goes on with its record from where it was, and afterwards it is that much behind. So the page watches its own jump arrive: it aims ahead when
-	// the last two were late, and puts a track right once that came down far from its place. A jump to anywhere else is the DJ's.
+	// the last two were late by more than 0.25 s, and puts a track right that came down further than that from its place. Less than that could as well be this
+	// page, which reads an old place when the unit is busy. A jump to anywhere else is the DJ's.
 	function scDvsGo(st, now, goal, pitch, late) { // goal: where the track should be at this moment, ms
 		const rate = st.sr.value / 1000, lenMs = st.len.unnormalized / rate
-		const to = Math.max(0, Math.min(goal + (late > 100 ? Math.max(-2, Math.min(2, pitch)) * late : 0), Math.max(0, lenMs - 100)))
+		const to = Math.max(0, Math.min(goal + (late > 250 ? Math.max(-2, Math.min(2, pitch)) * late : 0), Math.max(0, lenMs - 100)))
 		st.trip = st.pos ? {to: to, ahead: to - goal, moved: 0, was: st.pos.unnormalized / rate, at: now, seen: now, before: st.trip ? st.trip.before.concat([st.trip.to]) : [], tries: 0} : null
 		st.seek.value = to / lenMs
 		st.seekAt = now
@@ -2107,12 +2108,14 @@ SERVICES_MAIN = """
 		const t = st.trip, dt = now - t.seen, step = Math.abs(posMs - t.was - pitch * dt) // beside the record's way
 		const cameTo = place => step > 100 + dt && Math.abs(posMs - place) < Math.min(step, 150 + 3 * dt) // not a place that the track just passes
 		if (cameTo(t.to)) {
-			// How far the record had gone on by then. This page stands still itself for a moment after a jump, and what the track did since its last look is known
-			// from the place alone: as far beyond the goal as it is now, it has played on from there.
-			const since = pitch * (now - t.at) - (posMs - t.to), gone = Math.abs(since - t.moved) < Math.abs(pitch) * dt + 30 ? since : t.moved
+			// How far had the record gone on by then? At least as far as the page saw it go. It stands still itself for a moment after a jump, and what the track
+			// did meanwhile follows from the place: as far beyond the goal as it is now, it has played on from there. But on a full unit the page reads an old
+			// place, and then this is too much. What was reckoned with is right if it lies between the two: only what is certain is put right.
+			const since = pitch * (now - t.at) - (posMs - t.to), most = Math.abs(since - t.moved) < Math.abs(pitch) * dt + 30 ? since : t.moved
+			const gone = Math.max(Math.min(t.moved, most), Math.min(Math.max(t.moved, most), t.ahead))
 			const off = t.ahead - gone // so far from its place it came down
 			st.trip = null
-			st.needleIs = st.needleApart + off
+			st.needleIs = [st.needleApart + off, st.needleApart + t.ahead - most]
 			st.late = [st.late[1], Math.max(0, Math.min(2000, Math.abs(pitch) > 0.2 ? gone / pitch : t.seen - t.at))]
 			if (Math.abs(off) <= 250 || t.tries >= 3) return
 			root.scDvsGo(st, now, posMs - off, pitch, st.late[1])
@@ -2193,12 +2196,12 @@ SERVICES_MAIN = """
 				// As long as the track is where the last drop took it, or on its way there, it belongs as far from the record as was meant then: what a
 				// jump came down beside that must not add up from groove to groove.
 				if (vinyl && held && skip && Math.abs(skip) < 20000 && st.pos) {
-					const ours = !!st.trip || Math.abs(rec + st.needleIs - posMs) < 250 || Math.abs(rec - skip + st.needleIs - posMs) < 250
+					const ours = !!st.trip || st.needleIs.some(is => Math.abs(rec + is - posMs) < 250 || Math.abs(rec - skip + is - posMs) < 250)
 					goal = ours ? rec + st.needleApart : posMs + skip
 				}
 				const target = Math.max(0, Math.min(goal, Math.max(0, lenMs - 100)))
 				st.needleApart = target - rec
-				st.needleIs = NaN
+				st.needleIs = []
 				root.scDvsGo(st, now, target, ds.stopped ? 0 : ds.pitch || 0, Math.min(st.late[0], st.late[1]))
 				st.frameAt = now
 				st.rem = 0
