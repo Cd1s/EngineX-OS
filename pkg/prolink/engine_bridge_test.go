@@ -921,3 +921,16 @@ func TestEngineBridgeLetsGoOfADriveBeingEjected(t *testing.T) {
 	}
 	bridgeWaitExportComplete(t, root)
 }
+
+// A song of an Engine library keeps its album on the way to a CDJ.
+func TestEngineBridgeKeepsTheAlbum(t *testing.T) {
+	bridgeNoStreams(t)
+	_, root, db := testlibrary.Create(t)
+	bridgeExec(t, db, `INSERT INTO Track(id,path,filename,title,album,length) VALUES(1,'../Music/a.wav','a.wav','Low Tide','Shore',4)`)
+	if err := prolink.SyncEngineToPioneerExport(root); err != nil {
+		t.Fatal(err)
+	}
+	if got := bridgeReadLibrary(t, root).Tracks[0]; got.Album != "Shore" {
+		t.Fatalf("the album is %q", got.Album)
+	}
+}

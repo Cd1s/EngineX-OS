@@ -104,8 +104,8 @@ func TestExportOverviewRoundTrip(t *testing.T) {
 				offset := sp.width - 3
 				at := func(i int) []byte { return data[i*sp.width+offset:][:3] }
 				switch mode {
-				case "three-band":
-					for i, x := range map[int][]byte{99: {255, 0, 0}, 399: {0, 210, 0}, 999: {0, 0, 242}, 98: {0, 0, 0}} {
+				case "three-band": // 255, 210 and 242 in the players' range (0..127), one factor for the whole song
+					for i, x := range map[int][]byte{99: {127, 0, 0}, 399: {0, 105, 0}, 999: {0, 0, 121}, 98: {0, 0, 0}} {
 						if !bytes.Equal(at(i), x) {
 							t.Fatalf("%s[%d]=%v want %v", sp.tag, i, at(i), x)
 						}
@@ -116,7 +116,7 @@ func TestExportOverviewRoundTrip(t *testing.T) {
 						want = w.Data
 					}
 					if mode == "rgb-only" {
-						want = []byte{255, 0, 0}
+						want = []byte{127, 0, 0}
 					}
 					for i := 0; i < 1200; i++ {
 						if !bytes.Equal(at(i), want) {
