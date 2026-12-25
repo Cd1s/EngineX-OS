@@ -30236,6 +30236,13 @@ class EngineXChoiceRowsTest(unittest.TestCase):
 
     LIST_ENTRY = "Skins/Embedded/Views/ControlCenter/Tabs/Preferences/Entries/Base/ListEntry.qml"
 
+    def test_default_as_a_choice_does_not_read_like_a_reset_button(self):
+        # Pad Mode Button 1 to 4: in Chinese the choice "Default" read "restore the defaults", as the button does that really resets something.
+        rows = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if "\t" in l}
+        self.assertEqual(rows["Default"][:2], ["默认", "預設"])
+        for choice, button in zip(rows["Default"], rows["Reset to Defaults"]):
+            self.assertNotEqual(choice, button)
+
     def test_engine_x_rows_are_not_forced_onto_a_stepper_and_keep_their_value_writes(self):
         rows = {
             "Waveform Style": (bp.WAVEFORM_ENTRY, "scSetWave(ids[index])"),
