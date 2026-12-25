@@ -456,7 +456,7 @@ def case_echo():
     say("INFO", "lights of pads 1-8", js("[1,2,3,4,5,6,7,8].map(n => lights[n])"))
     if js("Config.device.hardwarePadsCount") > 4:
         v = js("[1,2,3,4,5,6,7,8].map(n => lights[n])")
-        check(v[4:] == v[:4] and v[0] not in (None, "#000000", "black"), "pads 5-8 are lit like pads 1-4", v)
+        check(v[4:] == ["#74641b"] * 4 and v[0] not in (None, "#000000", "black", "#74641b"), "pads 5-8 have the waiting colour of Engine's own Stems FX", v)
     labels = js("find(o => o.objectName === 'Deck_Pad_Label' && shown(o)).map(o => o.text)")
     say("INFO", "pad names on the screen", labels)
     if js("Config.device.hardwarePadsCount") > 4 and labels:
