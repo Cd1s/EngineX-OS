@@ -407,7 +407,9 @@ static inline int dvs_rt_capture_tap_and_mute(struct dvs_rt_ring *ring,
         const unsigned mics = __atomic_load_n(&ring->mics, __ATOMIC_RELAXED);
         const uint32_t curve = __atomic_load_n(&ring->curve, __ATOMIC_ACQUIRE);
         for (unsigned d = 0u; d < 4u; d++) {
-            if ((curve & (UINT32_C(1) << d)) && rate && ring->curves[d].rate != rate) dvs_curve_set(&ring->curves[d], rate);
+            /* Not put on in this block, for the deck is off, on another input, or its record has a preamp: the next time it begins anew, without the sound of now. */
+            if (!(curve & active & (UINT32_C(1) << d)) || !mics || ch_l[d] != (mics - 1u) * 2u) ring->curves[d].rate = 0u;
+            else if (rate && ring->curves[d].rate != rate) dvs_curve_set(&ring->curves[d], rate);
             turn[d] = __atomic_load_n(&ring->queue[d].w, __ATOMIC_RELAXED);
             int carrier = (int)__atomic_load_n(&ring->carrier[d], __ATOMIC_RELAXED);
             /* 0: the record rests, or is not known yet. The tracker runs on, so its start is whole when the deck comes back. */

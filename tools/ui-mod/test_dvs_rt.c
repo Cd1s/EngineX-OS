@@ -370,6 +370,58 @@ static void test_cartridge_on_the_microphones(void) {
     tc_synth_close(&rec);
 }
 
+/* A loud record without a preamp was on the microphones, then one with a preamp or the deck was on AUX for a moment, or was off; now a quiet cartridge comes. The
+ * curve starts anew: what it still held of the loud one was ten times as loud as this record, and the tracker took it for a movement of the hand. */
+static void test_curve_starts_anew(void) {
+    enum { N = 256 };
+    struct tc_synth rec;
+    assert(tc_synth_open(&rec, "serato_2a", 40.0));
+    static struct dvs_rt_ring fresh;
+    static struct dvs_rt_slot slots[DVS_RT_SLOTS];
+    for (int way = 0; way < 3; way++) {
+        fresh_ring(&g_ring);
+        g_ring.active_mask = 2u;
+        g_ring.sounds = dvs_rt_sound_channels("RMZ2");
+        g_ring.pair[0] = 2u; g_ring.pair[1] = 1u; g_ring.pair[2] = g_ring.pair[3] = DVS_RT_PAIR_INVALID;
+        g_ring.mics = dvs_rt_mic_pair("RMZ2") + 1u;
+        g_ring.carrier[1] = 1000;
+        double at = 10000.0, l, r, worst = 0.0;
+        for (int k = 0; k < 60; k++) {
+            int32_t buf[N * 6], same[N * 6];
+            const int quiet = k >= 30, between = k == 28 || k == 29;
+            g_ring.curve = between && way == 0 ? 0u : 2u;
+            g_ring.pair[1] = between && way == 1 ? 2u : 1u;
+            g_ring.active_mask = between && way == 2 ? 0u : 2u;
+            g_ring.hush = 3u;
+            memset(buf, 0, sizeof buf);
+            for (int i = 0; i < N; i++) {
+                tc_synth_sample(&rec, at += 1000.0 / 44100.0, &l, &r);
+                const double level = quiet ? 0.02 : 0.9, thump = quiet ? 0.0 : 0.09 * sin(6.2831853 * 30.0 * (k * N + i) / 44100.0);
+                buf[i * 6] = (int32_t)(2147483000.0 * (level * l * (quiet ? 1.0 : 0.3) + thump));
+                buf[i * 6 + 1] = (int32_t)(2147483000.0 * (level * r * (quiet ? 1.0 : 0.3) - thump));
+            }
+            if (k == 30) { /* the same ring, but its curves have never been used */
+                fresh = g_ring;
+                fresh.slots = slots;
+                memset(fresh.curves, 0, sizeof fresh.curves);
+            }
+            memcpy(same, buf, sizeof buf);
+            const uint32_t from = g_ring.queue[1].w;
+            (void)dvs_rt_capture_tap_and_mute(&g_ring, buf, N, DVS_ALSA_FMT_S32_LE, 6u, 24u, 44100u);
+            if (k < 30) continue;
+            const uint32_t begin = fresh.queue[1].w;
+            (void)dvs_rt_capture_tap_and_mute(&fresh, same, N, DVS_ALSA_FMT_S32_LE, 6u, 24u, 44100u);
+            assert(g_ring.queue[1].w - from == N && fresh.queue[1].w - begin == N);
+            for (uint32_t i = 0; i < N; i++)
+                worst = fmax(worst, fabs((double)g_ring.queue[1].v[(from + i) & (DVS_MOTION_QUEUE - 1u)] - (double)fresh.queue[1].v[(begin + i) & (DVS_MOTION_QUEUE - 1u)]) * 44100.0 / 1000.0);
+        }
+        printf("  a quiet cartridge after a loud one, %s in between: the deck's speed is off by %.3f at most\n", way == 0 ? "a preamp" : way == 1 ? "AUX" : "DVS off", worst);
+        fflush(stdout);
+        assert(worst == 0.0);
+    }
+    tc_synth_close(&rec);
+}
+
 /* Concurrent SPSC producer + off-RT dvs_decoder consumer (TSan-clean proof). */
 static int g_prod_done;
 static int g_cons_locked;
@@ -469,6 +521,7 @@ int main(void) {
     test_zero_leakage_jc11_and_jp21();
     test_system_one();
     test_cartridge_on_the_microphones();
+    test_curve_starts_anew();
     test_concurrent_spsc_decode();
     printf("PASS: test_dvs_rt (board matrix, JC11/JP21 zero-leakage mute, concurrent SPSC decode)\n");
     return 0;
