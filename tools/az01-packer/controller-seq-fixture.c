@@ -18,7 +18,7 @@
  * works as that hardware does, by its own program: it is told how to work by SysEx 63 (0 = by itself, 1 = as a computer's sound card, 2 = Engine mixes),
  * answers 0 and 1, sends its lights again when that changes, and says how a CUE button stands (SysEx 4D, and note 13 when one is pressed, except for a
  * computer's channels). What it does then with the sound is dvs-sandbox-fixture.c's part, which asks enginex_sbx_mixer_way().
- * HTTP (GET, one request per connection): /note?ch=&note=&vel=  /cc?ch=&cc=&val=  /press?ch=&note=&ms=  /way (how the mixer works now)
+ * HTTP (GET, one request per connection): /note?ch=&note=&vel=  /cc?ch=&cc=&val=  /press?ch=&note=&ms=  /way[?set=] (how the mixer works now)  /cue[?set=] (its CUE states, bit 0 = CH1)
  * /mark?l=<label>  /count (number of output events so far).
  *   arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -Werror -shared -fPIC -o controller-seq-fixture.so \
  *       controller-seq-fixture.c -ldl -lpthread */
@@ -512,7 +512,7 @@ static unsigned from_hex(const char *hex, unsigned char *out, unsigned max) {
 }
 
 // ---- the mixer hardware of the PRIME 4s
-static int mixer_way, mixer_cue, mixer_line; // cue, line: bit 0 = CH1
+static int mixer_way, mixer_cue, mixer_line, mixer_solo; // cue, line: bit 0 = CH1
 int enginex_sbx_mixer_way(void) { return __atomic_load_n(&mixer_way, __ATOMIC_ACQUIRE); }
 // Caller holds mu. The lights it sends itself: SPLIT, CUE and the microphones' (note 13 of CH1-CH4 tells Engine how CUE stands, too).
 static void mixer_lights(int way) {
@@ -522,6 +522,13 @@ static void mixer_lights(int way) {
     for (unsigned char c = 0; c < 4; c++) inject_from(1, (const unsigned char[]){(unsigned char)(0x90 | c), 13, mixer_cue >> c & 1 ? 127 : 1}, 3);
     for (unsigned char n = 35; n < 40; n++) inject_from(1, (const unsigned char[]){0x9f, n, 1}, 3);
 }
+// Caller holds mu. Its own program turns CUE over at every press, whoever sends it and wherever the LINE switch stands (#506: seen in the simulator of that
+// program). With Cue Solo (CC 0x45) the others go off with it. As a computer's sound card it does not tell of a channel that is on USB, but turns it over.
+static void mixer_cue_pressed(int ch) {
+    mixer_cue ^= 1 << ch;
+    if (mixer_solo && mixer_cue >> ch & 1) mixer_cue = 1 << ch;
+    if (mixer_way != 1 || mixer_line >> ch & 1) inject_from(1, (const unsigned char[]){(unsigned char)(0x90 | ch), 13, mixer_cue >> ch & 1 ? 127 : 1}, 3);
+}
 // Caller holds mu: a button of the panel, which the mixer hears as well as Engine.
 static void mixer_hears_panel(const unsigned char *b) {
     if (!getenv("CTLSEQ_MIXER_IDENTITY") || (b[0] & 0xf0) != 0x90) return;
@@ -529,9 +536,7 @@ static void mixer_hears_panel(const unsigned char *b) {
     static const int line_of[4] = {21, 22, 23, 24}, channel_of[4] = {2, 0, 1, 3}; // LINE switches of CH3, CH1, CH2, CH4
     for (int k = 0; k < 4 && ch == 15; k++) if (b[1] == line_of[k]) mixer_line = (mixer_line & ~(1 << channel_of[k])) | (b[2] ? 1 << channel_of[k] : 0);
     if (ch > 3 || b[1] != 13 || !b[2]) return;
-    if (mixer_way == 1 && !(mixer_line >> ch & 1)) return; // the channel is a computer's, and so is its CUE button
-    mixer_cue ^= 1 << ch;
-    inject_from(1, (const unsigned char[]){b[0], 13, mixer_cue >> ch & 1 ? 127 : 1}, 3);
+    mixer_cue_pressed(ch);
 }
 // Caller holds mu.
 static void mixer_message(const unsigned char *b, unsigned n) {
@@ -541,6 +546,8 @@ static void mixer_message(const unsigned char *b, unsigned n) {
         if (k >= 6) inject_from(1, r, k);
         return;
     }
+    if (n == 3 && (b[0] & 0xfc) == 0x90 && b[1] == 13 && b[2]) mixer_cue_pressed(b[0] & 3); // Engine may press it as well as the panel
+    if (n == 3 && b[0] == 0xbf && b[1] == 0x45) mixer_solo = b[2] != 0;
     if (n < 10 || b[0] != 0xf0 || b[1] || b[2] != 0x02 || b[3] != 0x0b || b[5] != 0x08) return;
     if (b[6] == 0x63 && n == 11 && b[9] <= 2) {
         const int was = mixer_way, way = b[9];
@@ -639,7 +646,10 @@ static void *server(void *unused) {
                 char label[96];
                 snprintf(label, sizeof label, "%s", l ? l + 2 : "");
                 pthread_mutex_lock(&mu); trace_line("MARK", NULL, 0, label); pthread_mutex_unlock(&mu);
+            } else if (!strncmp(path, "/cue", 4)) { // the CUE states of the mixer hardware; ?set= as if they were there from before Engine started
+                pthread_mutex_lock(&mu); mixer_cue = qint(path, "set", mixer_cue) & 15; snprintf(body, sizeof body, "%d", mixer_cue); pthread_mutex_unlock(&mu);
             } else if (!strncmp(path, "/way", 4)) {
+                pthread_mutex_lock(&mu); mixer_way = qint(path, "set", mixer_way) & 3; pthread_mutex_unlock(&mu);
                 snprintf(body, sizeof body, "%d", enginex_sbx_mixer_way());
             } else if (!strncmp(path, "/count", 6)) {
                 pthread_mutex_lock(&mu); snprintf(body, sizeof body, "%llu", (unsigned long long)out_count); pthread_mutex_unlock(&mu);

@@ -245,9 +245,127 @@ quarantine() {
     # A fallback during this boot must also undo our earlier assignment binds.
     assign=${ENGINEX_ASSIGNMENT_DIR:-/usr/Engine/AssignmentFiles/PresetAssignmentFiles}
     patched=${ENGINEX_ASSIGNMENT_PATCHED:-/run/enginex-assignments}
-    for f in "$assign"/JP0[78]/*Assignments.qml "$assign"/JP1[34]/*Assignments.qml; do
+    for f in "$assign"/JP0[78]/*Assignments.qml "$assign"/JP1[34]/*Assignments.qml "$assign"/JC11*/JC11*_Mixer_*.qml; do
         [ -f "$patched/${f##*/}" ] || continue
         ! mountpoint -q "$f" || umount "$f" || :
+    done
+}
+# #506: PRIME 4 and PRIME 4+. CUE stands in two places there: in Engine, which lights the button and sends the decks to the headphones, and in the mixer
+# hardware, which sends the channels on LINE there by itself. A press reaches both and turns both over, wherever the LINE switch stands. Shift + CUE (Stems
+# levels), a CUE that Engine chooses by itself and a new start of Engine reach only one, and from then on the light is the wrong way round on LINE. Engine's
+# own files ask the hardware how CUE stands and write the answer to a path that Engine does not have (5.4.0). The copies bound here take it over at the start,
+# ask again after every change, and press once where two answers in a row say something else than Engine; if that does not help twice, Engine takes over what
+# the hardware has. Both files or none; only what the official ones use.
+mixer_cue_files() {
+    [ -r "${ENGINEX_PRODUCT_CODE_FILE:-/sys/firmware/devicetree/base/inmusic,product-code}" ] || return 0
+    cm_board_read
+    case $cm_board in JC11|JC11S) ;; *) return 0 ;; esac
+    assign=${ENGINEX_ASSIGNMENT_DIR:-/usr/Engine/AssignmentFiles/PresetAssignmentFiles}/$cm_board
+    patched=${ENGINEX_ASSIGNMENT_PATCHED:-/run/enginex-assignments}
+    _mc_files="$assign/${cm_board}_Mixer_Device.qml $assign/${cm_board}_Mixer_Assignments.qml"
+    for f in $_mc_files; do
+        [ -f "$f" ] || return 0
+        ! mountpoint -q "$f" || umount "$f" || return 0
+    done
+    mkdir -p "$patched" || return 0
+    for f in $_mc_files; do
+        p=$patched/${f##*/}
+        awk '
+/^    function sysExToIntList\(/ { # the device
+    print "    // EngineX #506: CUE here and in the mixer hardware"
+    print "    property bool scCueKnown: false"
+    print "    property int scCueLeft: 0"
+    print "    property int scCueWas: 0"
+    print "    property bool scCuePressed: false"
+    print "    property Timer scCueTimer: Timer {"
+    print "        interval: 120"
+    print "        onTriggered: Midi.sendSysEx(\"F0 00 02 0B 00 08 4D 00 00 F7\")"
+    print "    }"
+    print ""
+    print "    function scCueCheck() {"
+    print "        if (!scCueKnown) {"
+    print "            return"
+    print "        }"
+    print "        if (!scCuePressed) { // the hardware tells of our own presses as well: they are not a new change"
+    print "            scCueLeft = 6"
+    print "            scCueWas = 0"
+    print "        }"
+    print "        scCueTimer.restart()"
+    print "    }"
+    print ""
+    print "    function scCueAnswer(bits) {"
+    print "        const cue = [1, 2, 3, 4].map(n => Planck.getProperty(\"/Engine/Mixer/Channel%1/PFL\".arg(n)).translator)"
+    print "        const there = j => Boolean(bits & (1 << j))"
+    print "        scCuePressed = false"
+    print "        let off = 0"
+    print "        cue.forEach((c, j) => { off |= Boolean(c.state) !== there(j) ? 1 << j : 0 })"
+    print "        // Engine has just started, the unit perhaps not: what is in the headphones stays there. And where pressing twice did not help"
+    print "        // (Cue Solo allows one CUE only) the light goes by what is heard."
+    print "        if (!scCueKnown || (off !== 0 && off === scCueWas && scCueLeft < 3)) {"
+    print "            scCueKnown = true"
+    print "            scCueLeft = 0"
+    print "            cue.forEach((c, j) => { c.state = there(j) })"
+    print "            return"
+    print "        }"
+    print "        if (off !== 0 && scCueLeft <= 0) { // asked by somebody else"
+    print "            scCueCheck()"
+    print "            return"
+    print "        }"
+    print "        if (off !== 0 && off === scCueWas) {"
+    print "            for (const on of [true, false]) { // off first: with Cue Solo a press turns the others off"
+    print "                for (let j = 0; j < 4; j++) {"
+    print "                    if (off & (1 << j) && there(j) === on) {"
+    print "                        Midi.sendNoteOn(j, 13, 127)"
+    print "                        Midi.sendNoteOn(j, 13, 0)"
+    print "                    }"
+    print "                }"
+    print "            }"
+    print "            scCueWas = 0"
+    print "            scCuePressed = true"
+    print "        } else {"
+    print "            scCueWas = off"
+    print "        }"
+    print "        scCueLeft = off !== 0 ? scCueLeft - 1 : 0"
+    print "        if (scCueLeft > 0) {"
+    print "            scCueTimer.restart()"
+    print "        }"
+    print "    }"
+    print ""
+    parts++
+}
+/"\/Engine\/Deck%1\/PFL"\.arg\(j \+ 1\)/ { print "                if (j === 3) {"; print "                    scCueAnswer(cueInfo)"; print "                }"; parts++; next }
+/"\/Engine\/Deck%1\/PFL"\.arg\(index \+ 1\)/ { print "                    device.scCueCheck()"; parts++; next } # the assignments
+/^    Component\.onCompleted: \{$/ && FILENAME ~ /_Mixer_Assignments\.qml$/ {
+    print "    // EngineX #506: what can turn CUE over in one place only"
+    print "    Repeater {"
+    print "        model: 12"
+    print ""
+    print "        OutputAssignment {"
+    print "            properties: ({ cue: \"/Engine/Mixer/Channel%1/%2\".arg(index % 4 + 1).arg([\"PFL\", \"Line\", \"ChannelStrip/Mode\"][Math.floor(index / 4)]) })"
+    print "            function send() {"
+    print "                device.scCueCheck()"
+    print "            }"
+    print "        }"
+    print "    }"
+    print ""
+    parts++
+}
+{ print }
+END { exit parts == 2 ? 0 : 1 }' "$f" > "$p" || {
+            echo "engine-ui-guard: ${f##*/} is not the one we know: the CUE lights stay as they are officially" >&2
+            rm -f "$patched/${cm_board}"_Mixer_*.qml
+            return 0
+        }
+        # The same time at every start, so that Engine finds its compiled copy again, and never the official file's.
+        _mc_time=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null || echo 1700000000)
+        case $_mc_time in ''|*[!0-9]*) _mc_time=1700000000 ;; esac
+        [ "$_mc_time" -gt 600 ] || _mc_time=1700000000
+        touch -d "@$((_mc_time - 600))" "$p" 2>/dev/null || :
+    done
+    for f in $_mc_files; do
+        mount --bind "$patched/${f##*/}" "$f" && continue
+        for f in $_mc_files; do ! mountpoint -q "$f" || umount "$f" || :; done
+        return 0
     done
 }
 # mods_in_ui: Mods had their files in the interface of this start (the hook reads them in the Standard mode only).
@@ -628,6 +746,7 @@ accounts_add() {
     fi
 }
 case ${1:-} in
+mixer-cue) mixer_cue_files ;; # the sandboxes, which start Engine without `pre`
 runtime)
     ! safe_mode || exit 0
     exec "${ENGINEX_DEBLOAT:-/usr/local/bin/enginex-debloat}" --apply-runtime
@@ -1390,6 +1509,7 @@ pre|settings)
         esac
     fi
     fi
+    mixer_cue_files # #506
     # #49: the 4-deck layout (four_deck_waveform=1) makes Engine a non-player with a
     # "Left" (decks 1/3) and a "Right" (2/4) group, while the players' preset assignment
     # files drive the unnamed player group: PLAY, CUE and the wheel reached no deck. Each
