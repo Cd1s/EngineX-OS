@@ -2006,6 +2006,7 @@ SERVICES_MAIN = """
 				mv: root.scTr(p + "/ExternalScratchWheelMove"),
 				engaged: false, everEngaged: false, heardAt: 0, prevEnable: false, frameAt: 0, rem: 0, seekAt: 0, lastNeedleSeq: 0, trip: null, needleApart: NaN, needleIs: [], late: [0, 0],
 				wait: 0, waitThere: false, waitPaused: false, waitFrom: 0, recMs: -1, recOf: null, recAt: 0,
+				anew: true, placeAt: 0, unplacedAt: 0, placeless: false, placeOf: null, placeOfAt: 0, goAt: 0, leftAt: NaN,
 				ticksPerMs: root.scDvsTicksPerMs, targetMs: -1, prevPosMs: -1, calTicks: 0, calStartPos: -1
 			}
 		}
@@ -2025,6 +2026,8 @@ SERVICES_MAIN = """
 		if (st.en && !!st.en.state !== st.prevEnable) st.en.state = st.prevEnable
 		st.engaged = false
 		st.trip = null
+		st.goAt = 0
+		st.leftAt = st.sr && st.sr.value > 0 && st.pos ? st.pos.unnormalized / st.sr.value * 1000 : NaN
 		root.scDvsTellHold(d, false)
 		st.rem = 0
 		st.targetMs = -1
@@ -2032,7 +2035,9 @@ SERVICES_MAIN = """
 		st.calStartPos = -1
 	}
 	function scDvsReleaseAll() {
-		for (let d = 1; d <= 4; d++) { scDvsReleaseDeck(d); scDvsShowSpeed(d) }
+		for (let d = 1; d <= 4; d++) { scDvsOffFor(d); scDvsShowSpeed(d) }
+		scDvsSnap = ({}) // the last word of a record that nobody asks about any more: it may be somewhere else when DVS comes on again
+		scDvsLast = ""
 	}
 	// #537: the speed of the record that holds deck N, for its header (1 = as it was cut); 0 = Engine's own numbers stand. enginex-dvsd works it out
 	// over a turn of the platter, so it changes a few times when the turntable's pitch slider moves and otherwise rests. Display only: Engine's own
@@ -2107,11 +2112,11 @@ SERVICES_MAIN = """
 	property string scDvsLast: ""
 	property real scDvsLostAt: 0 // since when the service answers nothing at all (Date.now()); 0: it answers
 	// A deck that waits for its record goes by the record's place, and that is no news for the service: then the page asks for all of it, four times a second,
-	// and often in the last second. left: ms until the next of them starts; -1: none waits.
+	// and often in the last second, or while nobody knows yet where its record is. left: ms until the next of them starts; -1: none waits.
 	property real scDvsAskedAt: 0
 	function scDvsWaitLeft() {
 		let left = -1
-		for (let d = 1; d <= 4; d++) { const st = scDvsAt[d]; if (st && st.engaged && st.wait && (left < 0 || st.wait - st.recMs < left)) left = Math.max(0, st.wait - st.recMs) }
+		for (let d = 1; d <= 4; d++) { const st = scDvsAt[d]; if (st && st.unplacedAt) return 0; if (st && st.engaged && st.wait && (left < 0 || st.wait - st.recMs < left)) left = Math.max(0, st.wait - st.recMs) }
 		return left
 	}
 	function scDvsPollStatus(left) {
@@ -2221,7 +2226,7 @@ SERVICES_MAIN = """
 		st.needleIs = [-from]
 	}
 	// Returns whether it goes on waiting.
-	function scDvsWaits(d, st, now, posMs) {
+	function scDvsWaits(d, st, ds, now, posMs) {
 		const ps = root.scTr("/Engine/Deck" + d + "/PlayState"), plays = !!(ps && ps.state)
 		if (!plays) st.waitPaused = true
 		if (!st.waitThere && (Math.abs(posMs) <= 1 || Math.abs(posMs) < 20 && Math.abs(posMs - st.waitFrom) > 0.5)) {
@@ -2229,7 +2234,7 @@ SERVICES_MAIN = """
 			if (Math.abs(st.waitFrom) > 1) st.late = [st.late[1], Math.min(2000, now - st.seekAt)] // so long a jump takes on this drive
 		}
 		const wanted = st.waitPaused && plays || st.waitThere && Math.abs(posMs) > 150
-		if (!wanted && st.recMs < st.wait) {
+		if (!wanted && (st.recMs < st.wait || !ds.locked && now - st.placeAt < root.scDvsPlaceMs)) { // or the needle is somewhere else by now, and it is not read yet
 			if (st.waitThere && Math.abs(posMs) > 1 && now - st.seekAt > 400 && st.seek) { // it rolled on a little when it was let go
 				st.seek.value = 0
 				st.seekAt = now
@@ -2240,6 +2245,7 @@ SERVICES_MAIN = """
 		if (wanted) {
 			st.needleApart = (late ? 0 : posMs) - st.recMs
 			st.needleIs = [st.needleApart]
+			if (!ds.locked) st.goAt = now
 		}
 		st.wait = 0
 		st.targetMs = posMs
@@ -2257,9 +2263,44 @@ SERVICES_MAIN = """
 		if (st.recMs >= 0 && now - st.recAt < 1000) st.recMs = Math.max(0, st.recMs + pitch * (now - st.recAt))
 		if (st.recOf !== ds) {
 			st.recOf = ds
-			if (ds.locked && ds.positionMs >= 0) st.recMs = ds.positionMs
+			if (ds.locked && ds.positionMs >= 0) {
+				st.recMs = ds.positionMs
+				st.placeAt = now
+				st.placeless = false
+			}
 		}
 		st.recAt = now
+	}
+	// A record is heard, but not yet where it is: the needle has just come down, or its first moment can not be read. A track at its beginning may have to wait for
+	// "Track start", so it stays there, silent and let go, until the place is known: for three seconds at the most, and then no more until a place has been read (a
+	// record without places, a hum). PLAY has it at once. Where the track still stands as this record left it, the record stood under a hand and goes on now: no
+	// moment of the first beat may be lost then. One reading alone is no knowledge: when a needle comes down its old place can be read once more. Two that belong
+	// together are, or a needle drop that the decoder is sure of.
+	readonly property int scDvsPlaceMs: 3000
+	function scDvsPlaceless(st, ds, now, posMs, plays, fresh) {
+		if (st.placeless || st.wait || plays || !(posMs < 1000) || Math.abs(posMs - st.leftAt) < 20 || ds.locked && fresh) return false
+		if (!ds.locked) st.placeOf = null
+		else if (!st.placeOf) {
+			st.placeOf = ds
+			st.placeOfAt = now
+		} else if (ds !== st.placeOf && now - st.placeOfAt >= 40) {
+			if (Math.abs(ds.positionMs - st.placeOf.positionMs - (ds.pitch || 0) * (now - st.placeOfAt)) < 150) return false
+			st.placeOf = ds
+			st.placeOfAt = now
+		}
+		if (!st.unplacedAt) st.unplacedAt = now
+		if (now - st.unplacedAt < root.scDvsPlaceMs) return true
+		st.placeless = true
+		return false
+	}
+	// DVS is off for this deck: when it comes on again its record is the first one of an evening.
+	function scDvsOffFor(d) {
+		scDvsReleaseDeck(d)
+		const st = scDvsAt[d]
+		if (!st) return
+		st.wait = st.unplacedAt = 0
+		st.leftAt = NaN
+		st.anew = true
 	}
 	function scDvsHandBack(d) {
 		const st = scDvsAt[d]
@@ -2270,17 +2311,26 @@ SERVICES_MAIN = """
 	}
 	function scDvsDriveDeck(d, now) {
 		if (!root.scHasDvs || !root.scDvsOn[d]) {
-			scDvsReleaseDeck(d)
-			if (scDvsAt[d]) scDvsAt[d].wait = 0
+			scDvsOffFor(d)
 			return
 		}
 		const st = scDvsDeckProps(d)
-		if (!st.loaded || !st.loaded.state || !st.mv) { scDvsReleaseDeck(d); return }
+		if (!st.loaded || !st.loaded.state || !st.mv) {
+			scDvsReleaseDeck(d)
+			st.unplacedAt = 0
+			st.leftAt = NaN
+			return
+		}
 		const ds = scDvsSnap[d]
 		// A service that is gone for longer than it takes to start again: its last word is no record that turns, and the platter is the DJ's again.
-		const heard = !(root.scDvsLostAt > 0 && now - root.scDvsLostAt > 3000) && scDvsHeard(ds)
+		const gone = root.scDvsLostAt > 0 && now - root.scDvsLostAt > 3000, heard = !gone && scDvsHeard(ds)
+		if (gone) st.anew = true
 		if (heard) st.heardAt = now
-		if (!st.engaged && !heard) return
+		if (!st.engaged && !heard) {
+			st.placeOf = null
+			if (!(now - (st.heardAt || 0) < root.scDvsHandBackMs)) st.unplacedAt = 0
+			return
+		}
 		if (st.engaged && !heard && !(now - (st.heardAt || 0) < root.scDvsHandBackMs)) { scDvsHandBack(d); return }
 		if (!ds || !ds.active) {
 			st.frameAt = now; st.rem = 0
@@ -2292,10 +2342,17 @@ SERVICES_MAIN = """
 		scDvsRecordIs(st, ds, now)
 		const lead = ds.leadMs > 0 ? root.scDvsStartOf(d) * 1000 : 0
 		const fresh = ds.needleSeq > 0 && ds.needleSeq !== st.lastNeedleSeq && st.everEngaged // a needle was put down: further below
+		if (!st.engaged && srVal > 0 && lead > 0) {
+			const ps = root.scTr("/Engine/Deck" + d + "/PlayState"), plays = !!(ps && ps.state)
+			if (scDvsPlaceless(st, ds, now, posMs, plays, fresh)) return
+			if (plays && st.unplacedAt) st.goAt = now // pressed while the record was already heard; a deck that has been playing all along stops for the needle
+		}
+		st.unplacedAt = 0
+		st.placeOf = null
 		if (!st.engaged && !fresh) {
-			// The record stood while the track was waiting, or another one was loaded meanwhile: it goes on waiting. And the first record of an evening is no
-			// needle that comes down elsewhere: a track at its beginning (or at a cue in its first second, where Engine may load it) waits for it just the same.
-			const from = st.everEngaged ? st.wait : ds.locked ? lead : 0
+			// The record stood while the track was waiting, or another one was loaded meanwhile: it goes on waiting. And the first record of an evening, or after DVS
+			// was off or its service gone, is no needle that comes down elsewhere: a track at its beginning (or at a cue in its first second, where Engine may load it) waits for it just the same.
+			const from = st.wait || (st.anew && ds.locked ? lead : 0)
 			st.wait = 0
 			if (srVal > 0 && st.recMs >= 0 && st.recMs < from - 50 && posMs < 1000) scDvsWait(d, st, now, from, posMs)
 		}
@@ -2313,9 +2370,10 @@ SERVICES_MAIN = """
 			// The first timecode starts where the deck is; a needle drop while the deck was the jog's still seeks.
 			if (!st.everEngaged) st.lastNeedleSeq = ds.needleSeq || 0
 			st.everEngaged = true
+			st.anew = false
 		} else {
 			if (st.en && !st.en.state) st.en.state = true
-			if (st.wait && !(fresh && ds.locked) && scDvsWaits(d, st, now, posMs)) { st.frameAt = now; st.rem = 0; return }
+			if (st.wait && !(fresh && ds.locked) && scDvsWaits(d, st, ds, now, posMs)) { st.frameAt = now; st.rem = 0; return }
 			if (st.tc && !st.tc.state && !st.wait) st.tc.state = true
 		}
 		if (st.trip && posMs >= 0) root.scDvsArrive(st, now, posMs, ds.stopped ? 0 : ds.pitch || 0)
@@ -2345,6 +2403,13 @@ SERVICES_MAIN = """
 					goal = ours ? rec + st.needleApart : posMs + skip
 				}
 				st.wait = 0
+				if (vinyl && goal < -50 && st.goAt && now - st.goAt < root.scDvsPlaceMs) { // PLAY was first, and only now is it known where the record is
+					st.goAt = 0
+					st.needleApart = posMs - rec
+					st.needleIs = [st.needleApart]
+					st.frameAt = now
+					return
+				}
 				if (vinyl && goal < -50) {
 					st.recMs = rec
 					scDvsWait(d, st, now, rec - goal, posMs)
