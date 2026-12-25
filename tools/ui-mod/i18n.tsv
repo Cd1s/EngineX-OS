@@ -640,6 +640,7 @@ EQ	均衡器 (EQ)	等化器 (EQ)	EQ
 Mic Effects	麦克风效果组	麥克風效果組	Efectos de micrófono
 Mic FX	麦克风效果	麥克風效果	FX de micrófono
 Mic FX Amount	麦克风效果量	麥克風效果量	Cantidad de FX de micrófono
+Echo Beats	Echo 拍数	Echo 拍數	Beats del eco
 Mic Echo Beats	麦克风回声拍数	麥克風回聲拍數	Beats del eco de micrófono
 Mic FX Select	麦克风效果选择	麥克風效果選擇	Selección de FX de micrófono
 Mic 2 FX	麦克风 2 效果	麥克風 2 效果	FX del mic 2
@@ -979,6 +980,7 @@ Until dismissed	直到手动关闭	直到手動關閉	Hasta cerrarlo
 Hint Text Size	提示文字大小	提示文字大小	Tamaño del texto del aviso
 Small	小	小	Pequeño
 Medium	中	中	Mediano
+Med	中	中	Medio
 Extra Large	特大	特大	Extra grande
 Analyze	分析	分析	Analizar
 Queued	已排队	已排隊	En cola

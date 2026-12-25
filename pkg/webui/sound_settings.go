@@ -33,6 +33,8 @@ var (
 	// Mic 2 plays what Mic 1 plays unless it has a setting of its own.
 	uiMicFX2Types = []string{"same", "off", "reverb", "echo"}
 	uiMicFXBeats  = []string{"0.25", "0.5", "0.75", "1"}
+	// The official microphone echo of the 64-bit models (#547, mic_echo_beat.h): "off" is its own Slow, Med or Fast.
+	uiMicEchoBeats = []string{"off", "0.25", "0.5", "0.75", "1"}
 )
 
 func validOutputEQ(n int) bool { return n >= -outputEQMaxDB && n <= outputEQMaxDB }
@@ -80,6 +82,9 @@ func (v uiSettings) soundText() string {
 	}
 	if v.MicFX2Amount != 50 && v.MicFX2Amount >= 0 && v.MicFX2Amount <= 100 {
 		text += "mic_fx_2_amount=" + strconv.Itoa(v.MicFX2Amount) + "\n"
+	}
+	if v.MicEchoBeats != "off" && slices.Contains(uiMicEchoBeats, v.MicEchoBeats) {
+		text += "mic_echo_beats=" + v.MicEchoBeats + "\n"
 	}
 	return text
 }
@@ -136,6 +141,11 @@ func (v *uiSettings) updateSound(q url.Values) error {
 			return bad
 		}
 	}
+	if q.Has("micEchoBeats") {
+		if next.MicEchoBeats = q.Get("micEchoBeats"); !slices.Contains(uiMicEchoBeats, next.MicEchoBeats) {
+			return bad
+		}
+	}
 	*v = next
 	return nil
 }
@@ -155,7 +165,7 @@ func mic2Aux(c uiCapabilities) bool {
 // micFXTempoPath is in RAM: the tempo changes with every mix and must not wear the deck's storage.
 var micFXTempoPath = "/run/enginex/mic-fx-bpm"
 
-// micFXTempo keeps the lead deck's tempo where the hook reads it for the Mic FX Echo (POST /v1/enginex/mic-fx/tempo?bpm=).
+// micFXTempo keeps the lead deck's tempo where the hook reads it for the Mic FX Echo and for the official one on the beat (POST /v1/enginex/mic-fx/tempo?bpm=).
 func (s *Server) micFXTempo(w http.ResponseWriter, r *http.Request) {
 	io.Copy(io.Discard, http.MaxBytesReader(w, r.Body, 1024))
 	bpm, err := strconv.ParseFloat(strings.TrimSpace(r.URL.Query().Get("bpm")), 64)

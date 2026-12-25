@@ -30,7 +30,7 @@ var copyUIEnums = map[string][]string{
 	"jogNudgeCurve": uiJogNudgeCurves, "jogNudgeMax": uiJogNudgeMaxes, "srcMode": uiSrcModes, "trackSound": uiTrackSounds,
 	"pioneerFxFilter": uiPioneerFxOverrides, "pioneerFxEcho": uiPioneerFxOverrides, "pioneerFxWash": uiPioneerFxOverrides,
 	"pioneerFxNoise": uiPioneerFxOverrides, "pioneerFxReverb": uiPioneerFxOverrides,
-	"deckBarAction": uiDeckBarActions, "trackGain": uiTrackGains, "micFx": uiMicFXTypes, "micFxBeats": uiMicFXBeats, "micFx2": uiMicFX2Types,
+	"deckBarAction": uiDeckBarActions, "trackGain": uiTrackGains, "micFx": uiMicFXTypes, "micFxBeats": uiMicFXBeats, "micFx2": uiMicFX2Types, "micEchoBeats": uiMicEchoBeats,
 	"stemsEqPast": uiStemsEqPasts, "stemsHome": uiStemsHomes, "stemsComputers": uiStemsComputers,
 }
 
@@ -120,7 +120,10 @@ func copyUIForBoard(v uiSettings, board string) map[string]json.RawMessage {
 			delete(all, "micFx2")
 		}
 	}
-	if v.StemsEqPast != "only" { // the same for #541
+	if v.MicEchoBeats == "off" { // the same for #547
+		delete(all, "micEchoBeats")
+	}
+	if v.StemsEqPast != "only" { // and for #541
 		delete(all, "stemsEqPast")
 	}
 	if v.TrackSound != "stock" { // and for Track Sound (#464)
@@ -171,6 +174,8 @@ func copyUISupported(key, board string) bool {
 		return c.MicFX
 	case "micFx2", "micFx2Amount":
 		return c.MicFX2
+	case "micEchoBeats":
+		return c.MicEchoBeats
 	case "trackGain":
 		if board == "" {
 			return deviceCapabilities(deviceCompatible()).TrackGain

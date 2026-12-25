@@ -72,6 +72,7 @@
 #include "dsp_smooth.h"
 #include "master_limiter.h"
 #include "mic_fx.h"
+#include "mic_echo_beat.h"
 #include "output_eq.h"
 #include "phono_output.h"
 #include "dvs_rt.h"
@@ -2297,6 +2298,10 @@ static void mic_fx_settings(int type, int amount, int type2, int amount2, float 
 static void mic_fx_tempo_poll(void);
 static int mic_fx_echoes(void);
 static void mic_fx_aux_publish(void);
+// #547 the official microphone echo of the 64-bit models on the beat: mic_echo_beats= in settings.conf, see hook_mic_echo.
+static void mic_echo_settings(float beats);
+static int mic_echo_follows(void);
+static void mic_echo_tempo_poll(void);
 static int bt_out_pair;               // bt_out=: output pair sent to Bluetooth (default 0, the first)
 static unsigned pfx_time_ms;          // #162: zero OFF, otherwise 10..4000
 static const char *four_deck_settings = UI_ROOT "/settings.conf";
@@ -3877,7 +3882,7 @@ static int lim_poll_timeout(int inotify_ok) {
         int wake = track_gain_wake_ms();
         if (wake && timeout_ms > wake) timeout_ms = wake;
         /* the Mic FX Echo follows the lead deck's tempo */
-        if (mic_fx_echoes() && timeout_ms > 250) timeout_ms = 250;
+        if ((mic_fx_echoes() || mic_echo_follows()) && timeout_ms > 250) timeout_ms = 250;
     }
     return timeout_ms;
 }
@@ -3917,6 +3922,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     fx_selector_poll_mode(fs_event || !inotify_active);
     cfx_poll();
     mic_fx_tempo_poll();
+    mic_echo_tempo_poll();
     mic_fx_aux_publish();
     track_gain_poll();
     song_sound_poll();
@@ -3956,7 +3962,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     (void)stems_fx;
     int stems_solo = 0;
     int song_sound = 1;
-    float mic_beats = 0.5f;
+    float mic_beats = 0.5f, mic_echo = 0.0f;
 #if !defined(__aarch64__)
     uint32_t rev_off_tail = SC_REVERB_OFF_STOCK;
     uint32_t j_curve = SC_JOG_CURVE_STOCK, j_max = SC_JOG_MAX_100;
@@ -3985,6 +3991,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
             else if (!strncmp(line, "mic_fx=", 7)) mic_type = !strncmp(line + 7, "reverb", 6) ? SC_MFX_REVERB : !strncmp(line + 7, "echo", 4) ? SC_MFX_ECHO : SC_MFX_OFF;
             else if (!strncmp(line, "mic_fx_amount=", 14)) mic_amount = atoi(line + 14);
             else if (!strncmp(line, "mic_fx_beats=", 13)) mic_beats = (float)atof(line + 13);
+            else if (!strncmp(line, "mic_echo_beats=", 15)) mic_echo = (float)atof(line + 15);
             else if (!strncmp(line, "mic_fx_2=", 9)) mic2_type = !strncmp(line + 9, "off", 3) ? SC_MFX_OFF : !strncmp(line + 9, "reverb", 6) ? SC_MFX_REVERB : !strncmp(line + 9, "echo", 4) ? SC_MFX_ECHO : SC_MFX_SAME;
             else if (!strncmp(line, "mic_fx_2_amount=", 16)) mic2_amount = atoi(line + 16);
             else if (sc_tg_setting_line(line, &track_gain)) { /* parsed in place */ }
@@ -4065,6 +4072,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
         __atomic_store_n(&hp_gain_bits, loud_bits, __ATOMIC_RELAXED);
         __atomic_store_n(&hp_pair, phones, __ATOMIC_RELEASE);
         mic_fx_settings(mic_type, mic_amount, mic2_type, mic2_amount, mic_beats);
+        mic_echo_settings(mic_echo);
 #if !defined(__aarch64__)
         stem_fx_settings(stems_fx);
 #endif
@@ -4774,6 +4782,9 @@ struct engine_build {
     uint32_t keylock_reader_vtable, keylock_begin_fn, keylock_tempo_fn, keylock_read_fn;
     // air::FFmpegResampler, which stands in front of it when the song has another sample rate than the unit: the vtable, and what stands in slot 11, begin anew.
     uint32_t keylock_resampler_vtable, keylock_anew_fn;
+    // The official microphone echo (mic_echo_beat.h): the vtable of its class, what stands in slots 2 and 3, one block of sound with the effect on and
+    // with it off (an echo rings out), and the vtables of the echo inside it and of that one's list of beats. 0: not verified, not installed.
+    uint32_t mic_echo_vtable, mic_echo_on_fn, mic_echo_off_fn, mic_echo_inner_vtable, mic_echo_list_vtable;
     // #336 S5: zoomed waveform builder & tile render guards (HF_DSP_GUARDS).
     // LibrarianTrackData::startWaveformBuilder and RMSNodeCache::populateNode vtable
     // slots, target function offsets, and 8-byte code prefixes.
@@ -9000,15 +9011,92 @@ static int sclive_board(void) {
 
 // The lead deck's tempo for the Echo, written by stream-sync to a RAM file whenever it changes (POST /v1/enginex/mic-fx/tempo).
 static const char *mic_fx_tempo_path = "/run/enginex/mic-fx-bpm";
-static float mic_fx_bpm(void) {
+static float mic_fx_lead_bpm(void) { // 0: nothing has been said yet
     char text[32] = "";
-    float bpm = 120.0f;
-    if (alsa_read_trimmed_line(mic_fx_tempo_path, text, sizeof text)) {
-        float v = (float)atof(text);
-        if (v >= 30.0f && v <= 300.0f) bpm = v;
-    }
-    return bpm;
+    if (!alsa_read_trimmed_line(mic_fx_tempo_path, text, sizeof text)) return 0.0f;
+    const float v = (float)atof(text);
+    return v >= 30.0f && v <= 300.0f ? v : 0.0f;
 }
+static float mic_fx_bpm(void) {
+    const float bpm = mic_fx_lead_bpm();
+    return bpm > 0.0f ? bpm : 120.0f;
+}
+
+// #547: the official microphone echo of PRIME 4 G2 and SYSTEM ONE on the lead deck's beat (mic_echo_beat.h). Two entries in the table of functions of that
+// one class lead through here; no other effect does. The object is alive whenever Engine makes sound with it, so nothing of it is kept between blocks.
+// From the settings thread: the chosen part of a beat (0: the official speeds) and the lead deck's tempo. Until that is known the official speed goes on:
+// the tempo is first sent when a part of a beat is chosen, and half a second at some other tempo would be half a second beside the beat.
+static uint32_t meb_beats_bits, meb_bpm_bits;
+static int mic_echo_ready;
+static void mic_echo_tempo_poll(void) {
+    if (!mic_echo_follows()) return;
+    const float bpm = mic_fx_lead_bpm();
+    uint32_t bits;
+    memcpy(&bits, &bpm, sizeof bits);
+    __atomic_store_n(&meb_bpm_bits, bits, __ATOMIC_RELEASE);
+}
+static int mic_echo_follows(void) { return __atomic_load_n(&meb_beats_bits, __ATOMIC_RELAXED) != 0; }
+static void mic_echo_settings(float beats) {
+    uint32_t bits = 0;
+    if (mic_echo_ready && beats >= 0.125f && beats <= 4.0f) memcpy(&bits, &beats, sizeof bits);
+    __atomic_store_n(&meb_beats_bits, bits, __ATOMIC_RELEASE);
+    mic_echo_tempo_poll();
+}
+#if defined(__aarch64__)
+typedef void (*mic_echo_fn)(void *self, void *in, void *out, size_t frames);
+static mic_echo_fn mic_echo_on, mic_echo_off;
+static uintptr_t mic_echo_inner_class, mic_echo_list_class;
+enum { MEB_PARTS = 0xb0, MEB_DELAY = 0x258, MEB_LIST = 0x318, MEB_LIST_ROWS = 0x68, MEB_LIST_AT = 0x80, MEB_LIST_ROW = 0x28 };
+// What the official speed stands for, from the list of beats Engine chooses it in; our numbers are not in there.
+static float mic_echo_official(const char *echo) {
+    const char *list = *(const char *const *)(echo + MEB_LIST);
+    if (!list || *(const uintptr_t *)list != mic_echo_list_class) return 1.0f;
+    const char *const *rows = (const char *const *)(list + MEB_LIST_ROWS);
+    const uint64_t at = __atomic_load_n((const uint64_t *)(list + MEB_LIST_AT), __ATOMIC_ACQUIRE);
+    if (at >= (uint64_t)(rows[1] - rows[0]) / MEB_LIST_ROW) return 1.0f;
+    float beats;
+    memcpy(&beats, rows[0] + at * MEB_LIST_ROW, sizeof beats);
+    return beats > 0.0f && beats <= 4.0f ? beats : 1.0f;
+}
+static void mic_echo_block(void *self) {
+    static int ever; // since Engine started; the audio thread's own. Until then not even a number is read
+    const uint32_t beats_bits = __atomic_load_n(&meb_beats_bits, __ATOMIC_ACQUIRE);
+    if (!beats_bits && !ever) return;
+    ever = 1;
+    char *const *parts = (char *const *)((char *)self + MEB_PARTS), *echo = parts[0] != parts[1] ? *(char **)parts[0] : NULL;
+    if (!echo || *(const uintptr_t *)echo != mic_echo_inner_class) return;
+    float beats, bpm;
+    const uint32_t bpm_bits = __atomic_load_n(&meb_bpm_bits, __ATOMIC_ACQUIRE);
+    memcpy(&beats, &beats_bits, sizeof beats);
+    memcpy(&bpm, &bpm_bits, sizeof bpm);
+    sc_meb_block((struct sc_meb_delay *)(echo + MEB_DELAY), beats, bpm, mic_echo_official(echo));
+}
+static void hook_mic_echo_on(void *self, void *in, void *out, size_t frames) {
+    mic_echo_block(self);
+    mic_echo_on(self, in, out, frames);
+}
+static void hook_mic_echo_off(void *self, void *in, void *out, size_t frames) {
+    mic_echo_block(self);
+    mic_echo_off(self, in, out, frames);
+}
+static void install_mic_echo(uintptr_t base, size_t page) {
+    if (!hf_on(HF_DSP_GUARDS) || !build || !build->mic_echo_vtable) return;
+    uintptr_t *slots = (uintptr_t *)(base + build->mic_echo_vtable), *inner = (uintptr_t *)(base + build->mic_echo_inner_vtable);
+    if (strcmp(((const char *const *)slots[-1])[1], "N7Effects5MicFx4EchoE") || strcmp(((const char *const *)inner[-1])[1], "N7Effects4EchoE") || // the typeinfo; its second word is the name
+        slots[2] != base + build->mic_echo_on_fn || slots[3] != base + build->mic_echo_off_fn) {
+        fprintf(stderr, "engine-ui-hook: the microphone echo keeps the official speeds: not the Engine this was made for\n");
+        return;
+    }
+    mic_echo_on = (mic_echo_fn)slots[2];
+    mic_echo_off = (mic_echo_fn)slots[3];
+    mic_echo_inner_class = (uintptr_t)inner;
+    mic_echo_list_class = base + build->mic_echo_list_vtable;
+    patch_pointer(HF_DSP_GUARDS, slots + 2, (uintptr_t)hook_mic_echo_on, page);
+    patch_pointer(HF_DSP_GUARDS, slots + 3, (uintptr_t)hook_mic_echo_off, page);
+    mic_echo_ready = 1;
+    fprintf(stderr, "engine-ui-hook: the microphone echo can follow the lead deck's beat\n");
+}
+#endif
 
 static float mfx_beats = 0.5f; // settings thread only
 static int mic_fx_echoes(void) {
@@ -9584,6 +9672,7 @@ static const struct engine_build engine_builds[] = {
      .sync_step_slot = 0x2e2dd00, .sync_step_fn = 0xfa0e40, .sync_reset_fn = 0xf98ce8, .sync_ask_fn = 0xfc3644, .sync_ask_own_fn = 0xfccf0c, .sync_near_at = 0x18e251c, .double_fn = 0x18b1380, .sync_nearer_at = 0x1eda908,
      .keylock_vtable = 0x2e73b50, .keylock_core_vtable = {0x2f277e8, 0x2f27358, 0x2f279e8}, .keylock_curve_fn = {0x1dc3808, 0x1db7f18, 0x1dc4e00},
      .keylock_reader_vtable = 0x2e2fc38, .keylock_begin_fn = 0x18c9728, .keylock_tempo_fn = 0x18c9fa8, .keylock_read_fn = 0x18ca140, .keylock_resampler_vtable = 0x2e66be8, .keylock_anew_fn = 0x1930c40,
+     .mic_echo_vtable = 0x2e31b28, .mic_echo_on_fn = 0x1881ba4, .mic_echo_off_fn = 0x1881c20, .mic_echo_inner_vtable = 0x2e31248, .mic_echo_list_vtable = 0x2e1f8f8,
      .wf_start_slot = 0x2eed158, .wf_start_fn = 0x100c000,
      .wf_start_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xff, 0xc3, 0x04, 0xd1},
      .wf_pop_slot = 0x2dfc8b0, .wf_pop_fn = 0xbc52c0,
@@ -11456,6 +11545,9 @@ __attribute__((constructor)) static void edit_engine(void) {
     install_recorder_stop_guard(base, page);
     install_dvs_scratch(base, page);
     install_readonly_media_hooks(base, page);
+#if defined(__aarch64__)
+    install_mic_echo(base, page); // before the thread that reads the settings
+#endif
     int dsp_ready = hf_on(HF_DSP_GUARDS) && install_dsp_hooks(base, page);
     dsp_fx_mapped = dsp_ready; // BuildID and prologues verified: FX events can be mapped to their chains
     if (!dsp_ready && tg.player_mode && __atomic_load_n(&tg.installed, __ATOMIC_RELAXED)) {

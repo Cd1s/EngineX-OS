@@ -1899,6 +1899,11 @@ SERVICES_MAIN = """
 	// switch (Engine's selector: 0 = Mic 2, 1 = Aux).
 	readonly property var scMicAuxTr: scHasMicFx && scBoard === "JP21" ? root.scTr("/Engine/Mixer/AuxMic2/InputSelect") : null
 	readonly property bool scHasMic2Fx: scHasMicFx && scBoard === "JP21" && !(scMicAuxTr && scMicAuxTr.index === 1)
+	// #547: the official microphone echo of PRIME 4 G2 and SYSTEM ONE on the lead deck's beat (mic_echo_beat.h); "off" is the official speed.
+	property string scMicEchoBeats: "off"
+	readonly property bool scHasMicEchoBeats: scIsAZ04 && !scOff("dsp-guards") && !!PlanckGUI.views.micFx
+	readonly property var scMicEchoParts: ["0.25", "0.5", "0.75", "1"]
+	readonly property bool scMicEchoOn: scHasMicEchoBeats && scMicEchoParts.indexOf(scMicEchoBeats) >= 0
 	function scDb(n) { return (n > 0 ? "+" : "") + n + " dB" }
 	// A dragged slider moves its value at once and saves it when it rests (every save writes settings.conf).
 	property var scSlidePending: ({})
@@ -1926,7 +1931,7 @@ SERVICES_MAIN = """
 		onTriggered: root.scSlideFlush()
 	}
 	// The Mic FX Echo follows the lead deck: its tempo goes to a RAM file the audio hook reads, once it has settled.
-	readonly property var scMicTempoTr: scHasMicFx && (scMicFx === "echo" || scMic2Fx === "echo") ? root.scTr("/Engine/Master/MasterTempo") : null
+	readonly property var scMicTempoTr: (scHasMicFx && (scMicFx === "echo" || scMic2Fx === "echo")) || scMicEchoOn ? root.scTr("/Engine/Master/MasterTempo") : null
 	readonly property real scMicTempo: scMicTempoTr && scMicTempoTr.unnormalized > 0 ? scMicTempoTr.unnormalized : 0
 	onScMicTempoChanged: if (scMicTempo > 0) scMicTempoSend.restart()
 	Timer {
@@ -8700,6 +8705,7 @@ SERVICES_MAIN = """
 			else if (key === "micFxBeats" && val) scMicFxBeats = val
 			else if (key === "micFx2") scMic2Fx = ["off", "reverb", "echo"].indexOf(val) >= 0 ? val : "same"
 			else if (key === "micFx2Amount") scMic2FxAmount = parseInt(val) || 0
+			else if (key === "micEchoBeats") scMicEchoBeats = ["0.25", "0.5", "0.75", "1"].indexOf(val) >= 0 ? val : "off"
 			else if (key === "trackGain") scTrackGain = ["off", "0", "-3", "-6"].indexOf(val) >= 0 ? val : "off"
 			else if (key === "phonoA" || key === "phono_a") scPhonoA = scIsPlayerBoard ? (val || "line") : "line"
 			else if (key === "phonoB" || key === "phono_b") scPhonoB = scIsPlayerBoard ? (val || "line") : "line"
@@ -9301,6 +9307,7 @@ SERVICES_MAIN = """
 		scMicFx = ["reverb", "echo"].indexOf(String(v.micFx)) >= 0 ? String(v.micFx) : "off"
 		scMicFxBeats = String(v.micFxBeats || "0.5")
 		scMic2Fx = ["off", "reverb", "echo"].indexOf(String(v.micFx2)) >= 0 ? String(v.micFx2) : "same"
+		scMicEchoBeats = ["0.25", "0.5", "0.75", "1"].indexOf(String(v.micEchoBeats)) >= 0 ? String(v.micEchoBeats) : "off"
 		scTrackGain = ["off", "0", "-3", "-6"].indexOf(String(v.trackGain)) >= 0 ? String(v.trackGain) : "off"
 		scTrackGainLive = v.trackGainLive !== false
 		scTrackGainWatch = !!v.trackGainWatch
@@ -13204,6 +13211,32 @@ MIC_FX_ENTRIES = """
 			onSelected: function(index) { root.scCall("micFx2=" + ids[index]) }
 		},
 """ + slider_entry("Mic 2 FX Amount", "scMic2FxAmount", "micFx2Amount", 0, 100, 'root.scHasMic2Fx && (root.scMic2Fx === "reverb" || root.scMic2Fx === "echo")', 'root.scMic2FxAmount + "%"')
+
+# #547: MIXER -> Microphone on PRIME 4 G2 and SYSTEM ONE. Under the official Echo Speed a row with the parts of a beat of the lead deck. The two rows are
+# one choice: the official echo runs either at one of its own speeds or on the beat, so one button of both is lit, and an official speed takes the beat back.
+# A row of its own, because SYSTEM ONE's upright screen has no room for seven buttons beside the title.
+MIC_ECHO_SPEED = """        readonly property bool scOnBeat: root.scMicEchoOn && entry.effectName === "Echo"
+        currentValues: scOnBeat ? "" : entry.controller.micFxSpeeds[entry.effectsWithSpeedIndex]
+        onValueSelected: selectedValue => {
+            if (scOnBeat) root.scCall("micEchoBeats=off")
+            entry.controller.setMicFxSpeed(entry.effectsWithSpeedIndex, selectedValue)
+        }
+"""
+MIC_ECHO_BEATS = """        ElementsSettings.Separator {
+            visible: micEchoBeats.active
+        }
+        ElementsSettings.ConditionalEntry {
+            id: micEchoBeats
+            objectName: "EngineX_MicEchoBeats"
+            active: micFxSpeed.active && root.scHasMicEchoBeats && micFxSpeed.effectName === "Echo"
+            sourceComponent: ElementsSettings.ListEntry {
+                label: "Echo Beats"
+                values: ["1/4", "1/2", "3/4", "1"]
+                currentValues: root.scMicEchoOn ? values[root.scMicEchoParts.indexOf(root.scMicEchoBeats)] : ""
+                onValueSelected: selectedValue => root.scCall("micEchoBeats=" + root.scMicEchoParts[selectedValue])
+            }
+        }
+"""
 
 # SC LIVE 4 on WLAN: how long a StageLinQ app may stay silent before Engine drops it
 # (stagelinq-timeout). The UI hook reads stagelinq_timeout= when Engine starts, so a
@@ -20747,6 +20780,12 @@ def edits(dev: bool):
         ],
         v + "MixerMenu/Pages/MicrophonePage/Items/MixerMenuMicFxSpeed.qml": [
             ("        label: `${entry.effectName} Speed`\n", "        label: root.scT(`${entry.effectName} Speed`)\n"),
+            ("        currentValues: entry.controller.micFxSpeeds[entry.effectsWithSpeedIndex]\n"
+             "        onValueSelected: selectedValue => entry.controller.setMicFxSpeed(entry.effectsWithSpeedIndex, selectedValue)\n", MIC_ECHO_SPEED),
+        ],
+        v + "MixerMenu/Pages/MicrophonePage/Items/MicFxSpeeds.qml": [
+            ("            effectName: repeater.controller.micFxEffectsWithSpeed[index]\n        }\n",
+             "            effectName: repeater.controller.micFxEffectsWithSpeed[index]\n        }\n" + MIC_ECHO_BEATS),
         ],
         "Skins/UIKit/Elements/Settings/Entries/SwitchEntry.qml": [
             ("        onToggled: parent.clicked()\n",

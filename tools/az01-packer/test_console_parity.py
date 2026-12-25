@@ -787,6 +787,24 @@ class Fits(unittest.TestCase):
         self.assertEqual(sound["done"][0]["seen"], [True, "-10 dB", False])  # there, its value, and not marked as part of the Output EQ above it
         self.assertEqual(screen["done"][0]["seen"], [True])
 
+    def test_the_echo_beats_of_the_64_bit_models(self):
+        # #547: PRIME 4 G2 and SYSTEM ONE. The row fits, says what is chosen, sends a choice, and is there on no other model.
+        ui = {"board": "PRIME4G2", "outputEq": False, "micFx": "off", "micEchoBeats": "0.5", "capabilities": {"mixer": True, "trackGain": True, "stemsEq": True, "headphoneGain": True, "micEchoBeats": True}}
+        jobs = [{"what": "fits", "w": w, "lang": lang, "light": light, "state": [], "deck": [["ui", ui]], "places": ["s-deck.sound"]}
+                for w in (320, 390, 1280) for lang in ("en", "zh-Hans", "zh-Hant", "es") for light in ("night", "day")]
+        look = "[!!document.querySelector('[data-sound=echoBeat]').offsetHeight, $('micEchoBeats').value, !!document.querySelector('[data-sound=mic]').offsetHeight]"
+        seen = [{"what": "steps", "w": 390, "state": [], "deck": deck, "tasks": [{"answer": "yes", "steps": [["go", "s-deck.sound"]] + steps, "look": look}]}
+                for deck, steps in (([["ui", ui]], []), ([["ui", ui]], [["choose", "#micEchoBeats", "0.25"]]), ([], []))]
+        self.maxDiff = None
+        *fits, there, chosen, other = browse(PAGE.read_text(encoding="utf-8"), jobs + seen)
+        for job, a in zip(jobs, fits):
+            with self.subTest(width=job["w"], lang=job["lang"], light=job["light"]):
+                self.assertNotIn("error", a)
+                self.assertEqual("\n".join(a["found"]), "")
+        self.assertEqual(there["done"][0]["seen"], [True, "0.5", False])
+        self.assertIn(["POST", "/api/ui?micEchoBeats=0.25", ""], [r[:3] for r in chosen["done"][0]["log"]])
+        self.assertEqual(other["done"][0]["seen"][0], False)
+
     def test_names_from_outside_neither_become_markup_nor_push_the_page_apart(self):
         # Drives, accounts' playlists, songs, Mods and sets are named by other people; a thousand songs and five hundred Stems files are a normal evening.
         names = ["VERYLONGNAMEWITHOUTANYSPACEINIT0123456789VERYLONGNAMEWITHOUTANYSPACEINIT", "<b>Mo's</b> \"كارت\" <img src=x onerror=parent.postMessage('markup','*')>", "안녕하세요세계여러분모두반갑습니다", "🎧🔥" * 12, "Ordinary"]
