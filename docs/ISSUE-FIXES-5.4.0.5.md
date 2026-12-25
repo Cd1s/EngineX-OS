@@ -185,6 +185,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r8: #581 (sklempert), Glide to Original Tempo** | `tools/ui-mod/build_packs.py`, `pkg/webui/ui_settings.go`, `settings_descriptors.go` | 1256 | `dc1270adb`, `d46661352` | a deck that others follow, a long pitch fader |
 | **r8: #579, every entry of the sort menu on a linked player's lists** | `pkg/webui/rekordbox_sort.go`, `rekordbox_source.go`, `pkg/prolink/rekordbox_link.go`, `pkg/rekordbox`, `tools/ui-mod/build_packs.py` | 1257 | `93a8b8fc4`, `a914a2441` | a real CDJ-3000 and its stick |
 | **r8: #580, the search finds a linked player's and a computer's library** | `pkg/webui/rekordbox_search.go`, `pkg/prolink/rekordbox_catalog.go` | 1258 | `015e4cc70`, `182f8d355` | a real CDJ-3000, a large collection on a computer |
+| **r8: #578, Auto Mix beside Continue on every model** | `tools/ui-mod/auto_mix.h`, `auto_mix.qml`, `engine_ui_hook.c`, `build_packs.py`, `pkg/webui/auto_mix.go`, `ui_settings.go` | 1259-1263 | `84a12c6b6` | real faders and knobs under a hand, motor platters beside it, real music in a room, a player with a mixer of its own |
 
 ## 1b. Deferred to the next update
 
