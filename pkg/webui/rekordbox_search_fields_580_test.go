@@ -36,14 +36,14 @@ func TestSearchFoldsCapitalsAndAccents_580(t *testing.T) {
 	}
 }
 
-// slowRbxLink is a computer whose collection takes two seconds to read, a piece at a time.
-type slowRbxLink struct {
+// slowCatalogLink580 is a computer whose collection takes two seconds to read, a piece at a time.
+type slowCatalogLink580 struct {
 	fakeRbxLink
 	pieces  *atomic.Int32
 	putDown *atomic.Int32
 }
 
-func (l slowRbxLink) ReadCatalog(c *prolink.RekordboxCatalog, pause func() bool) error {
+func (l slowCatalogLink580) ReadCatalog(c *prolink.RekordboxCatalog, pause func() bool) error {
 	for l.pieces.Load() < 400 {
 		l.pieces.Add(1)
 		time.Sleep(5 * time.Millisecond)
@@ -63,7 +63,7 @@ func TestSearchReadOfAComputerStepsAsideForAList_580(t *testing.T) {
 	var pieces, putDown atomic.Int32
 	e := newRbxEnv(t, nil)
 	dialRekordbox = func(context.Context, net.IP, byte) (rbxLink, error) {
-		return slowRbxLink{pieces: &pieces, putDown: &putDown}, nil
+		return slowCatalogLink580{pieces: &pieces, putDown: &putDown}, nil
 	}
 	uuid := sortValueUUID(t, e.base, "Tracks") // opening the source starts the read
 	for i := 0; i < 200 && pieces.Load() == 0; i++ {
