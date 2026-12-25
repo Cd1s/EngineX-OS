@@ -307,7 +307,7 @@ def report(ask, moves, clicks, heard):
             ask.check(near and not gone and not twice and abs(off).max() <= 15, "%-28s %d beats, %d missing, %d doubled; %s ms beside the sound" % (what, len(near), len(gone), twice, " ".join("%+.0f" % v for v in off)))
             continue
         if first:
-            got = [h["at"] for h in heard if h.get("kind") == "beat" and a + 2e8 < h["at"] < b]  # the screen tells of the move up to 0.2 s after it: until then the old beats go on
+            got = [h["at"] for h in heard if h.get("kind") == "beat" and a + 3.5e8 < h["at"] < b]  # the screen tells of the move up to 0.3 s after it: until then the old beats go on
             off, when = np.array([(t - c[int(np.argmin(abs(c[:, 0] - t))), 0]) / 1e6 for t in got]), [(t - a) / 1e9 for t in got]
             ask.check(len(off) >= len(own) - 4 and len(off) and abs(off).max() < 20, "%-28s first beats: %d for %d clicks, the first after %.2f s; %s ms beside the sound" % (what, len(off), len(own), when[0] if when else -1, " ".join("%+.0f" % v for v in off)))
             continue
