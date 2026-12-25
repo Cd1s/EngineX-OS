@@ -614,6 +614,7 @@ def case_rows(names, ends):
         for k in (1, 2, 0, 2):  # a finger on each of the three
             js("tap(find(o => o.objectName === 'ControlCenter_Continue_%d')[0])" % k)
             seen_.append(until(lambda: js("root.scContinueMode"), lambda v: v == k, 8))
+            time.sleep(0.4)  # the finger has gone again
         check(seen_ == [1, 2, 0, 2], "%s: a finger on Continue, Auto Mix, Off, Auto Mix" % lang, seen_)
         cut = js("find(o=>String(o.objectName).startsWith('ControlCenter_Continue_')).map(b=>find(o=>typeof o.text==='string'&&'font' in o,b)[0])"
                  ".map(t=>[t.text,Math.round(t.paintedWidth),Math.round(t.width),t.fontInfo.pixelSize])")
