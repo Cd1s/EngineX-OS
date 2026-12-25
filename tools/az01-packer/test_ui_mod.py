@@ -21293,14 +21293,54 @@ assert.equal(scGlideTick(1, 150), false, 'Sync pressed again after it went off')
         row = entries[entries.index('text: "Glide Rate (BPM per bar)"'):]
         self.assertIn("scStopAtEnds: true", row[:row.index("onSelected")])
 
-    def _speed_new(self):
+    CONTROLS = "Skins/EngineOS/UI/CompositeControls/"
+    # The official pages with a pitch value, and the name each has for the deck.
+    PITCH = {CONTROLS + "Deck/DeckItem/SpeedInfo.qml": "scRecordDeck",
+             CONTROLS + "DeckPerformanceData/PortraitDeckPerformanceDataContent.qml": "scPitchValue.scDeckIdx",
+             CONTROLS + "Deck/DeckSharedItems/DeckSharedItems.qml": "scPitchValue.scDeckIdx"}
+
+    def _new(self, page):
         old_root = bp.ROOT
         try:
             bp.ROOT = "Skins/Embedded/"
             edits = bp.edits(False)
         finally:
             bp.ROOT = old_root
-        return "\n".join(new for _, new in edits[self.SPEED])
+        return "\n".join(new for _, new in edits[page])
+
+    def _speed_new(self):
+        return self._new(self.SPEED)
+
+    def test_every_pitch_value_can_be_held(self):
+        """Two decks beside each other draw it on another page than one wide deck, and Engine has two ways to build a deck: in the real
+        SC LIVE 4 Engine holding it did nothing in the layout most people play with (#581)."""
+        self.assertIn(self.SPEED, self.PITCH)
+        for page, deck in self.PITCH.items():
+            with self.subTest(page=page):
+                new = self._new(page)
+                self.assertEqual(new.count('objectName: "EngineX_GlideTap"'), 1)
+                self.assertIn("root.scGlideStart(%s, Date.now())" % deck, new)
+                self.assertIn("root.scGlideCancel(%s)" % deck, new)
+                self.assertRegex(new, r"margin: 1\d\n")  # the value is about 4 mm high
+
+    @needs_stock_qml
+    def test_no_other_official_page_draws_a_pitch_value(self):
+        qrc = LAB / "5.4.0/qrc"
+        self.assertEqual({p.relative_to(qrc).as_posix() for p in qrc.rglob("*.qml") if "Deck_SpeedInfo_PitchValue" in p.read_text(encoding="utf-8")}, set(self.PITCH))
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for the shown value")
+    def test_the_upright_header_shows_the_speed_of_a_control_record(self):
+        for page, data in ((p, d) for p, d in (("DeckPerformanceData/PortraitDeckPerformanceDataContent.qml", "deckData"),
+                                               ("Deck/DeckSharedItems/DeckSharedItems.qml", "deckSharedItems.deckData"))):
+            new = self._new(self.CONTROLS + page)
+            record, shown = (re.search(r"readonly property real %s: (.+)\n" % name, new).group(1) for name in ("scRecord", "scShownSpeed"))
+            text = re.search(r"text: (`.+`)", new).group(1)
+            js = "const at = (fader, speed) => { const deckSharedItems = {deckData: {speedState: fader}}, deckData = deckSharedItems.deckData, scDeckIdx = 2, " \
+                 "root = {scDvsSpeedOf: d => d === 2 ? speed : 0}, scRecord = %s, scShownSpeed = %s; return %s };\n" % (record, shown, text) \
+                 + "process.stdout.write([at(0, 0), at(2.5, 0), at(-100, 0), at(0, 1.04), at(3, 0.92)].join(' '))"
+            r = subprocess.run(["node", "-e", js], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stdout, "0.00% +2.50% -100% +4.00% -8.00%", data)
 
     def test_speedinfo_hold_starts_and_tap_cancels(self):
         new = self._speed_new()
@@ -21310,9 +21350,9 @@ assert.equal(scGlideTick(1, 150), false, 'Sync pressed again after it went off')
         self.assertIn("enabled: scGlideOk", tap)
         self.assertIn("longPressThreshold: 1.0", tap)                     # a brief accidental tap never starts a glide
         on_long = re.search(r"onLongPressed: (.+)", tap).group(1)
-        self.assertIn("root.scGlideStart(scDeckIdx, Date.now())", on_long)
+        self.assertIn("root.scGlideStart(scRecordDeck, Date.now())", on_long)
         on_tap = re.search(r"onTapped: (.+)", tap).group(1)
-        self.assertIn("root.scGlideCancel(scDeckIdx)", on_tap)
+        self.assertIn("root.scGlideCancel(scRecordDeck)", on_tap)
         self.assertNotIn("scGlideStart", on_tap)
         blink = new[new.index("SequentialAnimation {"):]
         self.assertIn("running: scGlideBlink", blink[:blink.index("\n    }\n")])
@@ -21325,11 +21365,11 @@ assert.equal(scGlideTick(1, 150), false, 'Sync pressed again after it went off')
         gate = re.search(r"readonly property bool scGlideOk: (.+)\n", new).group(1)
         blink = re.search(r"readonly property bool scGlideBlink: (.+)\n", new).group(1)
         js = "const out = [];\n"
-        for name, setup in (("off", "var root = {scGlideToOriginal: false, scGlideOn: {}}; var scDisplay; var scDeckIdx = 1;"),
-                            ("on", "var root = {scGlideToOriginal: true, scGlideOn: {1: {}}}; var scDeckIdx = 1;"),
-                            ("noroot", "var scDeckIdx = 1;"),
-                            ("nodeck", "var root = {scGlideToOriginal: true, scGlideOn: {}}; var scDeckIdx = 0;"),
-                            ("shadow", "var root = {scGlideToOriginal: true, scGlideOn: {1: {}}}; var scDisplay = {deck: 1}; var scDeckIdx = 1;")):
+        for name, setup in (("off", "var root = {scGlideToOriginal: false, scGlideOn: {}}; var scDisplay; var scRecordDeck = 1;"),
+                            ("on", "var root = {scGlideToOriginal: true, scGlideOn: {1: {}}}; var scRecordDeck = 1;"),
+                            ("noroot", "var scRecordDeck = 1;"),
+                            ("nodeck", "var root = {scGlideToOriginal: true, scGlideOn: {}}; var scRecordDeck = 0;"),
+                            ("shadow", "var root = {scGlideToOriginal: true, scGlideOn: {1: {}}}; var scDisplay = {deck: 1}; var scRecordDeck = 1;")):
             js += "out.push((() => { %s const scGlideOk = %s; const scGlideBlink = %s; return '%s:' + scGlideOk + ':' + scGlideBlink })());\n" % (setup, gate, blink, name)
         js += "process.stdout.write(out.join(' '))"
         r = subprocess.run(["node", "-e", js], capture_output=True, text=True)

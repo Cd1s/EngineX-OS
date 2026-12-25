@@ -23331,6 +23331,43 @@ def edits(dev: bool):
         anchor = ("        view: deckPerformanceDataContent.deckView." + view + "\n" +
                   ("        deckIndex: deckPerformanceDataContent.deckView.deckData.deckIndex\n" if control == "beatJump" else ""))
         scaled[performance].append((anchor + "        spacing: 6\n", anchor + "        spacing: 4\n"))
+    # Glide to Original Tempo (opt-in): hold a deck's pitch value 1 s to glide it back to 0 % (root scGlideStart), tap to stop; the value
+    # blinks meanwhile. Off by default: the handler is disabled. Three official pages draw that value: SpeedInfo beside the wide header,
+    # and a text of its own in the upright one, once for each of Engine's two ways to build a deck.
+    def glide_hold(pad, item, deck, text, extra=""):
+        return "".join(pad + line + "\n" for line in (
+            'readonly property bool scGlideOk: typeof root !== "undefined" && !!root && !!root.scGlideToOriginal && ' + deck + " > 0" + extra,
+            "readonly property bool scGlideBlink: scGlideOk && !!root.scGlideOn && !!root.scGlideOn[" + deck + "]",
+            "TapHandler {",
+            '    objectName: "EngineX_GlideTap"',
+            "    enabled: " + item + "scGlideOk",
+            "    margin: 12",  # the value is 27 to 32 pixels high, about 4 mm
+            "    longPressThreshold: 1.0",
+            "    onLongPressed: { if (root.scGlideCanStart(" + item + deck + ")) root.scGlideStart(" + item + deck + ", Date.now()) }",
+            "    onTapped: { if (root.scGlideActive(" + item + deck + ")) root.scGlideCancel(" + item + deck + ") }",
+            "}",
+            "SequentialAnimation {",
+            "    running: " + item + "scGlideBlink",
+            "    loops: Animation.Infinite",
+            "    NumberAnimation { target: " + text + '; property: "opacity"; to: 0.35; duration: 500 }',
+            "    NumberAnimation { target: " + text + '; property: "opacity"; to: 1; duration: 500 }',
+            "    onRunningChanged: if (!running) " + text + ".opacity = 1",
+            "}"))
+    for rel, deck, line in (
+        ("DeckPerformanceData/PortraitDeckPerformanceDataContent.qml", "deckData", "\n"),
+        ("Deck/DeckSharedItems/DeckSharedItems.qml", "deckSharedItems.deckData", ""),
+    ):
+        # #537 here too: a deck that follows a control record shows the record's %, not the fader's.
+        scaled[bj + rel] += [
+            ('            objectName: "Deck_SpeedInfo_PitchValue"\n',
+             '            id: scPitchValue\n            objectName: "Deck_SpeedInfo_PitchValue"\n'
+             "            readonly property int scDeckIdx: " + deck + ".deckIndex\n"
+             '            readonly property real scRecord: typeof root !== "undefined" && root && root.scDvsSpeedOf ? root.scDvsSpeedOf(scDeckIdx) : 0\n'
+             "            readonly property real scShownSpeed: scRecord > 0 ? (scRecord - 1) * 100 : " + deck + ".speedState\n"
+             + glide_hold(" " * 12, "scPitchValue.", "scDeckIdx", "scPitchValue") + line),
+            ('text: `${' + deck + '.speedState > 0 ? "+" : ""}${' + deck + ".speedState.toFixed(Math.abs(" + deck + ".speedState) === 100 ? 0 : 2)}%`",
+             'text: `${scShownSpeed > 0 ? "+" : ""}${scShownSpeed.toFixed(Math.abs(scShownSpeed) === 100 ? 0 : 2)}%`'),
+        ]
     # Size the right speed group (▲▼, range, pitch %) from the worst-case strings
     # ("±100" and "-100.00%") measured with TextMetrics in the active font when
     # speed*TextWidth is 0, while keeping stock >0 widths 100% unchanged.
@@ -23353,24 +23390,8 @@ def edits(dev: bool):
          '    TextMetrics { id: scStateWorstMetrics; font: speedStateText.font; text: "-100.00%" }\n'
          '    Binding { target: speedRangeText; property: "text"; when: scFineTempoBoard && scFineDeckVal > 0; value: scFineDeckVal < 0.5 ? "FINE 0" : ("FINE \\u00b1" + (typeof root !== "undefined" && root ? root.scFineTempoRange : 4) + "%") }\n'
          '    Binding { target: speedRangeText; property: "color"; when: scFineTempoBoard && scFineDeckVal > 0; value: scFineDeckVal < 0.5 ? "#ffb020" : "#4cd964" }\n'
-         # Glide to Original Tempo (opt-in): hold the pitch value 1 s to glide this deck back to 0 % (root scGlideStart), tap to
-         # stop; the pitch value blinks meanwhile. Off by default: the handler is disabled. Never on a shadow header (scDisplay).
-         '    readonly property bool scGlideOk: typeof root !== "undefined" && !!root && !!root.scGlideToOriginal && scDeckIdx > 0 && !(typeof scDisplay !== "undefined" && scDisplay)\n'
-         '    readonly property bool scGlideBlink: scGlideOk && !!root.scGlideOn && !!root.scGlideOn[scDeckIdx]\n'
-         '    TapHandler {\n'
-         '        objectName: "EngineX_GlideTap"\n'
-         '        enabled: scGlideOk\n'
-         '        longPressThreshold: 1.0\n'
-         '        onLongPressed: { if (root.scGlideCanStart(scDeckIdx)) root.scGlideStart(scDeckIdx, Date.now()) }\n'
-         '        onTapped: { if (root.scGlideActive(scDeckIdx)) root.scGlideCancel(scDeckIdx) }\n'
-         '    }\n'
-         '    SequentialAnimation {\n'
-         '        running: scGlideBlink\n'
-         '        loops: Animation.Infinite\n'
-         '        NumberAnimation { target: speedStateText; property: "opacity"; to: 0.35; duration: 500 }\n'
-         '        NumberAnimation { target: speedStateText; property: "opacity"; to: 1; duration: 500 }\n'
-         '        onRunningChanged: if (!running) speedStateText.opacity = 1\n'
-         '    }\n\n'
+         # Never on a shadow header (scDisplay).
+         + glide_hold("    ", "", "scRecordDeck", "speedStateText", ' && !(typeof scDisplay !== "undefined" && scDisplay)') + "\n"
          "    Text {\n        id: speedRangeText\n"),
         ("        Layout.minimumWidth: speedRangeTextWidth\n",
          "        Layout.minimumWidth: speedRangeTextWidth > 0 ? speedRangeTextWidth : Math.max(speedRangeTextWidth, Math.ceil(scRangeWorstMetrics.width), Math.ceil(scFineRangeWorstMetrics.width))\n"

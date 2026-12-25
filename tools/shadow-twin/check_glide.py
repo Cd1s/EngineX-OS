@@ -2,9 +2,9 @@
 """Glide to Original Tempo in the real Engine, with a finger on the pitch value (#581): how the tempo comes back, and when it must not move.
 
 One player (side A of the twin) with the card of check_eject.py (the official demo library). A finger holds the pitch value of a deck's header for a
-good second. What is written down every 25 ms on the screen: the deck's speed and tempo. Checked: nothing with the switch off; a constant rate per bar
-at every rate, in steps nobody hears, ending at exactly 0 %; a tap, another song and the pitch fader stop it; the deck that others follow stays; a deck
-that follows lets go of Sync first; a deck under a control record stays.
+good second. What is written down every 25 ms on the screen: the deck's speed and tempo. Checked: nothing with the switch off; every pitch value on every
+layout takes the finger; a constant rate per bar at every rate, in steps nobody hears, ending at exactly 0 %; a tap and another song stop it; the deck
+that others follow stays; a deck that follows lets go of Sync first; a deck under a control record stays.
 
     SHADOW_TWIN_WORK=/var/tmp/gl SHADOW_TWIN_BOARD=JP21 python3 tools/shadow-twin/check_glide.py [--demo FOLDER] [--pictures]
 Exit code 1 when a line says FAIL."""
@@ -22,10 +22,17 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import twin  # noqa: E402
 from check_link_ondemand import wait_for  # noqa: E402
-from check_track_screen import Screen  # noqa: E402
+from check_track_screen import HELP, Screen  # noqa: E402
 
 SIDE = "A"
-VALUE = "find(top, o => o.scGlideOk !== undefined && o.scDeckIdx === %d && o.width > 0)"
+DECK_OF = "(o => { for (let p = o; p; p = p.parent) { if (p.scRecordDeck > 0) return p.scRecordDeck; if (p.scDeckIdx > 0) return p.scDeckIdx } return 0 })"
+VALUE = "find(top, o => o.objectName === 'Deck_SpeedInfo_PitchValue' && o.width > 0 && " + DECK_OF + "(o) === %d)"
+VALUES = """(() => {""" + HELP + """ const out = {};
+ const go = o => { if (!o || o.visible === false || o.opacity === 0) return;
+  if (o.objectName === "Deck_SpeedInfo_PitchValue" && o.width > 0) { const d = """ + DECK_OF + """(o); (out[d] = out[d] || []).push([o.text, ...box(o)]) }
+  for (const c of o.children || []) go(c) };
+ go(top); return JSON.stringify({at: out, panel: [p.width, p.height]}) })()"""
+LAYOUTS = ("2deck", "4deck", "vertical", "1", "2", "3", "4", "5")
 WATCH = """(() => {
  const b = root.rtBench = root.rtBench || {look: null, notice: null};
  if (b.glide) { b.glide.stop(); b.glide.destroy() }
@@ -82,6 +89,33 @@ class Glide(Screen):
         wrong = [s for s in steps if (s > 1e-3 if down else s < -1e-3)]
         self.say(not wrong and max(map(abs, steps)) <= max(0.12, rate * 0.13), f"{what}: always the same way, largest step {max(map(abs, steps)):.3f} BPM", wrong[:5])
 
+    def layouts(self) -> None:
+        """Hold and tap each pitch value a DJ can see, in every layout."""
+        for view in LAYOUTS:
+            try:
+                twin.switch_view_one(SIDE, view)
+            except (TimeoutError, RuntimeError) as e:
+                print(f"     no layout {view}: {str(e)[:120]}", flush=True)
+                continue
+            time.sleep(1.5)
+            seen = twin.evj(SIDE, VALUES)
+            print(f"     {view}: {json.dumps(seen)}", flush=True)
+            if self.args.pictures:
+                print("picture", twin.grab_one(SIDE, f"glide-{view}")[0], flush=True)
+            for d in (int(k) for k in seen["at"] if int(k) in self.loaded):
+                self.speed(d, 0.75)
+                got = self.hold_value(d)
+                time.sleep(0.3)
+                on = self.deck(d)
+                self.finger(VALUE % d)
+                time.sleep(0.3)
+                off = self.deck(d)
+                self.say(bool(got) and on["glides"] and not off["glides"], f"{view}: deck {d}, hold and tap", [got, on, off])
+            for d in self.loaded:
+                self.speed(d, 0.5)
+        twin.switch_view_one(SIDE, "2deck")
+        time.sleep(1.5)
+
     def stays(self, d: int, what: str, held: float = 1.35) -> None:
         before = self.deck(d)
         got = self.hold_value(d, held)
@@ -97,7 +131,8 @@ class Glide(Screen):
         self.decks = (1, 3) if twin.BOARD in ("JP07", "JP13") else (1, 2)
         a, b = self.decks
         self.plug()
-        for i, d in enumerate(self.decks):
+        self.loaded = self.decks if twin.BOARD in ("JP07", "JP13", "JP20", "JP11", "NH08", "NH10") else (1, 2, 3, 4)
+        for i, d in enumerate(self.loaded):
             self.load(i, d)
         for d in self.decks:
             self.play(d)
@@ -107,6 +142,7 @@ class Glide(Screen):
         self.stays(a, "off as delivered: holding the value does nothing")
         self.switch(glideToOriginal="true", glideRate=1)
         time.sleep(0.5)
+        self.layouts()
         self.glide(a, 0.72, 1, f"deck {a} faster")
         self.switch(glideRate=5)
         self.glide(a, 0.2, 5, f"deck {a} slower, 5 per bar")
@@ -132,7 +168,7 @@ class Glide(Screen):
         self.hold_value(a)
         time.sleep(0.8)
         on = self.deck(a)
-        self.load(3, a)
+        self.load(5, a)
         wait_for(lambda: self.deck(a)["bpm"] > 0, timeout=20, label="the new song's tempo")
         now = self.deck(a)
         self.say(on["glides"] and not now["glides"], "another song on the deck: it is over", [on, now])
