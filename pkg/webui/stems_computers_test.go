@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -682,6 +683,11 @@ func TestAFinishedFileWaitsForWhoeverWritesOnTheDrive_548(t *testing.T) {
 		t.Skip("the lock is the unit's")
 	}
 	g := newFarmRig(t, "seconds=30 pace=20ms")
+	var synced atomic.Int32
+	farmTime(t, &stemsSyncFile, func(f *os.File) error {
+		synced.Add(1)
+		return f.Sync()
+	})
 	g.computer("Mac", 1)
 	unlock, err := rbstate.LockVolume(filepath.Join(g.media, "USB_DJ"), 0)
 	if err != nil {
@@ -697,8 +703,8 @@ func TestAFinishedFileWaitsForWhoeverWritesOnTheDrive_548(t *testing.T) {
 		t.Errorf("written meanwhile: %v, %+v", files, g.state().Computers)
 	}
 	unlock()
-	if v := g.over(); v.of(100) != "done made" || !g.good(100, 30) {
-		t.Errorf("%+v", v.Requests)
+	if v := g.over(); v.of(100) != "done made" || !g.good(100, 30) || synced.Load() != 1 {
+		t.Errorf("%+v, on the drive before it got its name: %d", v.Requests, synced.Load())
 	}
 }
 
@@ -879,6 +885,13 @@ func TestTheDriveIsReadWithCareWhileADeckPlays_548(t *testing.T) {
 	}
 	pin := &stemsPin{TrackPath: name, Drive: filepath.Join(g.media, "USB_DJ")}
 	pin.AudioSize, pin.AudioMTime, pin.AudioCTime = stemsAudioStamp(name)
+	for what, change := range map[string]func(*stemsPin){"size": func(p *stemsPin) { p.AudioSize++ }, "time": func(p *stemsPin) { p.AudioMTime-- }} {
+		other := *pin
+		change(&other)
+		if src, err := d.openStemsSource(ctx, &other); err != stemsWhyError(stemsWhyChanged) { // it was replaced since it was looked at
+			t.Errorf("a song of another %s is read: %v %v", what, src, err)
+		}
+	}
 	read := func() (pieces int, took time.Duration) {
 		src, err := d.openStemsSource(ctx, pin)
 		if err != nil {
@@ -951,6 +964,54 @@ func TestTheServiceEndsWithADriveThatHangs_548(t *testing.T) {
 	s.closeStemsComputers()
 	if took := time.Since(start); took < 200*time.Millisecond || took > 5*time.Second {
 		t.Errorf("it ended after %v", took)
+	}
+}
+
+// An Eject ends reading and writing at the next piece: an open file would keep the drive from going. And only songs are read, whatever a row names.
+func TestAnEjectEndsReadingAndWriting_548(t *testing.T) {
+	farmTime(t, &prolink.EjectingDir, t.TempDir())
+	g := newFarmRig(t, "seconds=30")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	d, over := g.s.newStemsDisk(ctx)
+	defer func() { cancel(); <-over }()
+	drive := filepath.Join(g.media, "USB_DJ")
+	pin := func(name string) *stemsPin {
+		p := &stemsPin{TrackPath: filepath.Join(g.music, name), Drive: drive}
+		p.AudioSize, p.AudioMTime, p.AudioCTime = stemsAudioStamp(p.TrackPath)
+		return p
+	}
+	if err := os.WriteFile(filepath.Join(g.music, "big.mp3"), make([]byte, 700<<10), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	src, err := d.openStemsSource(ctx, pin("big.mp3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := src.Read(make([]byte, stemsPieceFree)); n == 0 || err != nil {
+		t.Fatal(n, err)
+	}
+	part := &stemsPart{d: d, ctx: ctx, lib: g.lib, mount: drive, path: filepath.Join(g.ours, "x.1"+stemsPartSuffix)}
+	if err := os.WriteFile(prolink.EjectingMark(drive), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := io.Copy(io.Discard, src); !errors.Is(err, errStemsEject) {
+		t.Errorf("read on: %d bytes, %v", n, err)
+	}
+	src.close()
+	if _, err := part.Write(make([]byte, 100)); err != nil {
+		t.Fatal(err)
+	}
+	if err := part.finish(); !errors.Is(err, errStemsEject) {
+		t.Errorf("written: %v", err)
+	}
+	part.end()
+	g.clean()
+	if err := errors.Join(os.WriteFile(filepath.Join(g.music, "secret.txt"), []byte("no song"), 0o644), os.Symlink("secret.txt", filepath.Join(g.music, "link.mp3"))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.openStemsSource(ctx, pin("link.mp3")); err != stemsWhyError(stemsWhyAudioUnreadable) {
+		t.Errorf("no song, and it is read: %v", err)
 	}
 }
 

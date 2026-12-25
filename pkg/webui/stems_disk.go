@@ -30,12 +30,13 @@ const (
 )
 
 var (
-	stemsDiskRest    = 2                      // while a deck plays: so many times as long as the piece took
-	stemsDiskMost    = 4.0 * (1 << 20)        // and at most so many bytes in a second
-	stemsDiskPoll    = 50 * time.Millisecond  // while a deck loads
-	stemsLockedPause = time.Second            // while another part of us writes on the drive
-	stemsLockedMost  = 15 * time.Minute       // so long at most
-	stemsSyncRange   = syncStemsRange         // tests count
+	stemsDiskRest    = 2                     // while a deck plays: so many times as long as the piece took
+	stemsDiskMost    = 4.0 * (1 << 20)       // and at most so many bytes in a second
+	stemsDiskPoll    = 50 * time.Millisecond // while a deck loads
+	stemsLockedPause = time.Second           // while another part of us writes on the drive
+	stemsLockedMost  = 15 * time.Minute      // so long at most
+	stemsSyncRange   = syncStemsRange        // tests count
+	stemsSyncFile    = (*os.File).Sync
 	stemsInUsePause  = 500 * time.Millisecond // while Engine still reads the old Stems of a song
 )
 
@@ -322,7 +323,7 @@ func (w *stemsPart) finish() error {
 		return errors.New("an empty file")
 	}
 	return w.locked(0, func() error {
-		err := errors.Join(w.f.Sync(), w.f.Close())
+		err := errors.Join(stemsSyncFile(w.f), w.f.Close())
 		w.f = nil
 		return err
 	})
