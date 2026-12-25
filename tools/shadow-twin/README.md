@@ -191,3 +191,22 @@ Two linked players on panels that stand on their side. A USB drive goes in at a 
 ```bash
 SHADOW_TWIN_WORK=/var/tmp/row enginex-run sandbox -- python3 tools/shadow-twin/check_read_only_drive.py --shots
 ```
+
+## 7. Can a drive be ejected in every state, and who holds it if not? (`check_eject.py`)
+
+One player with the real Engine, stream-sync, the mount hook and the model's own `umount`, and an exFAT card with the demo library that every
+unit has (13 analysed songs with Stems). The drive service unmounts as edisksd does: it fails when somebody has something of the card open, and
+Engine asks again once a second, 30 times. A sampler reads every process's open files ten times a second.
+
+```sh
+SHADOW_TWIN_WORK=/var/tmp/ej SHADOW_TWIN_BOARD=JP21 enginex-run sandbox -- python3 tools/shadow-twin/check_eject.py --states idle,playing,stems --times 3
+```
+
+For many runs keep one Engine: `--up` starts it, `--attach --states ... --times 20` uses it, `--attach --restart` starts Engine again with the hook that
+lies in the overlay now. `--stock program` is the official program with our screens (every other feature of the hook off, stream-sync stopped),
+`--stock screens` the official screens as well, which take minutes to compile here. `--pair` is a second linked player (state `linked`), `--card kinds` a
+card with one song of each kind of file that nobody has analysed, `--card rekordbox` an export, `--fs vfat` a FAT32 card, `--drive protected` one whose write protection is on, `--drive internal` a built-in drive, `--demo` another model's demo
+library (that of the first players has two songs and no Stems). `--slow-analyzer 12` makes Engine's analyzer about as slow as on a unit.
+States: `idle`, `paused`, `playing`, `one`, `stems`, `just` (right after the loads), `many`, `after` (unloaded before), `preview` (one song plays, another
+is listened to), `listen` (only that), `search`, `slip`, `analysis` (Engine analyses the songs of the decks), `loudness`, `analyze`, `making` (Engine makes
+Stems of the card's songs, with a stand-in for the program that takes them apart), `linked`, and `held`: somebody else keeps a file open, so the Eject has to fail and the log has to say who it was.

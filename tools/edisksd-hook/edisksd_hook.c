@@ -4251,10 +4251,105 @@ static int unmount_dispatch_inner(struct libmnt_context *ctx,int (*real)(struct 
     free(v);
     pthread_mutex_unlock(&post_lock);in_hook=0;pthread_mutex_unlock(&view_lock);errno=saved;return rc;
 }
+// Who keeps a drive that does not let go (discussion 554): Engine asks for the unmount once a second, 30 times, and all it writes down
+// is "target is busy". One line for each program that has something of the drive open says the rest: the program, since when the
+// drive is refused, and the file. At the first refusal, when it is somebody else or another file, and every ten seconds.
+#ifndef HOLDER_PROC
+#define HOLDER_PROC "/proc"
+#endif
+#define HOLDERS 3
+#define HOLDERS_BUDGET_MS 400
+#define HOLDERS_AGAIN_MS 10000
+#define HOLDERS_PAUSE_MS 5000 // Engine tries once a second: after such a pause it is another Eject
+struct holder {int pid;unsigned more;char name[32],path[512];};
+static pthread_mutex_t holder_lock=PTHREAD_MUTEX_INITIALIZER;
+static struct {char target[PATH_MAX];uint64_t who;int64_t since,last,said;} refused;
+// The part of an open file's path behind the drive's folder; NULL: it is not on this drive.
+static const char *on_drive(const char *path,const char *target) {
+    size_t n=strlen(target);
+    return strncmp(path,target,n)||(path[n]&&path[n]!='/')?NULL:path[n]&&path[n+1]?path+n+1:"its folder";
+}
+static void holder_hit(struct holder *h,const char *path) {
+    if(h->path[0]){h->more++;return;}
+    snprintf(h->path,sizeof h->path,"%s",path);
+}
+// What the process has open on the drive. maps: files that are only mapped, which takes longer to read.
+static void holder_look(int pid,const char *target,int maps,struct holder *h) {
+    char p[PATH_MAX],to[PATH_MAX];const char *hit;
+    if(maps) {
+        snprintf(p,sizeof p,"%s/%d/maps",HOLDER_PROC,pid);
+        FILE *f=fopen(p,"re");if(!f)return;
+        while(!h->path[0]&&fgets(to,sizeof to,f)) {
+            char *at=strchr(to,'/');if(!at)continue;
+            at[strcspn(at,"\n")]=0;
+            if((hit=on_drive(at,target)))holder_hit(h,hit);
+        }
+        fclose(f);return;
+    }
+    snprintf(p,sizeof p,"%s/%d/fd",HOLDER_PROC,pid);
+    DIR *d=opendir(p);
+    for(struct dirent *e;d&&(e=readdir(d));) {
+        if(e->d_name[0]=='.')continue;
+        snprintf(p,sizeof p,"%s/%d/fd/%.20s",HOLDER_PROC,pid,e->d_name);
+        ssize_t n=readlink(p,to,sizeof to-1);
+        if(n>0&&(to[n]=0,hit=on_drive(to,target)))holder_hit(h,hit);
+    }
+    if(d)closedir(d);
+    for(int i=0;i<2;i++) {
+        snprintf(p,sizeof p,"%s/%d/%s",HOLDER_PROC,pid,i?"root":"cwd");
+        ssize_t n=readlink(p,to,sizeof to-1);
+        if(n>0&&(to[n]=0,hit=on_drive(to,target)))holder_hit(h,hit);
+    }
+}
+static unsigned find_holders(const char *target,struct holder out[HOLDERS]) {
+    unsigned n=0;int64_t end=now_ms()+HOLDERS_BUDGET_MS;
+    for(int maps=0;maps<2&&!n;maps++) {
+        DIR *d=opendir(HOLDER_PROC);if(!d)return 0;
+        for(struct dirent *e;n<HOLDERS&&(e=readdir(d))&&now_ms()<end;) {
+            char *rest;long pid=strtol(e->d_name,&rest,10);
+            if(e->d_name[0]<'1'||e->d_name[0]>'9'||*rest||pid>INT_MAX)continue;
+            struct holder h={.pid=(int)pid};
+            holder_look(h.pid,target,maps,&h);
+            if(!h.path[0])continue;
+            // As it was started: Engine calls its first thread SceneGraph, and all of our services are one program.
+            char p[PATH_MAX],line[PATH_MAX]="";snprintf(p,sizeof p,"%s/%d/cmdline",HOLDER_PROC,h.pid);
+            FILE *f=fopen(p,"re");
+            size_t got=0;if(f){got=fread(line,1,sizeof line-1,f);line[got]=0;fclose(f);}
+            const char *slash=strrchr(line,'/'),*name=slash?slash+1:*line?line:"?",*does=line+strlen(line)+1;
+            if(!strncmp(name,"enginex-suite",13)&&does<line+got&&*does&&*does!='-')name=does;
+            snprintf(h.name,sizeof h.name,"%.31s",name);
+            out[n++]=h;
+        }
+        closedir(d);
+    }
+    return n;
+}
+static void unmount_refused(const char *target) {
+    struct holder h[HOLDERS];
+    unsigned n=find_holders(target,h);
+    uint64_t who=UINT64_C(14695981039346656037);
+    for(unsigned i=0;i<n;i++)who=hash_bytes(hash_bytes(who,&h[i].pid,sizeof h[i].pid),h[i].path,strlen(h[i].path));
+    int64_t now=now_ms();
+    pthread_mutex_lock(&holder_lock);
+    if(strcmp(refused.target,target)||now-refused.last>HOLDERS_PAUSE_MS){snprintf(refused.target,sizeof refused.target,"%s",target);refused.since=now;refused.said=0;}
+    int say=!refused.said||who!=refused.who||now-refused.said>=HOLDERS_AGAIN_MS;
+    refused.last=now;refused.who=who;if(say)refused.said=now;
+    double s=(double)(now-refused.since)/1000;
+    pthread_mutex_unlock(&holder_lock);
+    if(!say)return;
+    if(!n)fprintf(stderr,"edisksd-hook: %s is still in use after %.0f s: no program has a file of it open\n",target,s);
+    for(unsigned i=0;i<n;i++) {
+        char more[24]="";if(h[i].more)snprintf(more,sizeof more," and %u more",h[i].more);
+        fprintf(stderr,"edisksd-hook: %s is still in use after %.0f s: %s (%d) has open: %s%s\n",target,s,h[i].name,h[i].pid,h[i].path,more);
+    }
+}
 static int unmount_dispatch(struct libmnt_context *ctx,int (*real)(struct libmnt_context *)) {
-    int pulled=0;
+    int pulled=0,eager=!ctx_asked_lazy(ctx);
+    const char *given=mnt_context_get_target(ctx);
+    char target[PATH_MAX]="";if(volume(given))snprintf(target,sizeof target,"%s",given); // libmount takes its own string away (see unmount_dispatch_inner)
     int rc=unmount_dispatch_inner(ctx,real,&pulled),saved=errno;
     if(!rc&&pulled&&mnt_context_get_status(ctx)==1)remove_pulled_mount_dir(mnt_context_get_target(ctx));
+    if(eager&&!pulled&&target[0]&&(rc||mnt_context_get_status(ctx)!=1)){in_hook=1;unmount_refused(target);in_hook=0;}
     reap_abandoned();
     errno=saved;return rc;
 }

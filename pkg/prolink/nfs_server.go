@@ -462,6 +462,21 @@ func EjectingMark(root string) string {
 	return filepath.Join(EjectingDir, fmt.Sprintf("enginex-ejecting-%016x", h.Sum64()))
 }
 
+// ejectingFor is how long after its last try an Eject goes on for sure: Engine tries once a second.
+const ejectingFor = 4 * time.Second
+
+// EjectingNow reports whether the drive mounted at root is being ejected in this moment. The mount hook makes the mark anew with each
+// of Engine's tries, one a second for half a minute, and it stays when they were in vain: an old mark holds nobody up. Whoever reads
+// a drive's files for longer than a moment asks this, and lets go (discussion 554).
+func EjectingNow(root string) bool {
+	st, err := os.Lstat(EjectingMark(root))
+	if err != nil {
+		return false
+	}
+	age := time.Since(st.ModTime())
+	return age > -ejectingFor && age < ejectingFor
+}
+
 // openRoot opens Root for one request, refusing it once another directory is there
 // (the stick was replaced or remounted elsewhere) or while Engine ejects it, so a
 // peer's reads cannot keep it busy. The caller closes it.
