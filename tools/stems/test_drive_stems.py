@@ -501,6 +501,25 @@ class SoundTests(Coded, unittest.TestCase):
         with av.open(p) as c:  # a newer FFmpeg takes the end off, Engine does not
             self.assertLessEqual(sum(f.samples for f in c.decode(audio=0)), y.shape[1])
 
+    def test_m4a_whose_lead_in_is_named_in_a_tag(self):
+        """iTunes and qaac write no edit list; the tag iTunSMPB has the encoder's delay. Engine takes it off, so the parts lay 48 ms behind the song."""
+        def box(kind, b):
+            return struct.pack('>I4s', 8 + len(b), kind) + b
+        p, x = self.coded('a.m4a', 'aac', bit_rate=256000, options={'aac_pns': '0'})
+        b = Path(p).read_bytes()
+        at = b.index(b'moov') - 4
+        self.assertEqual(at + struct.unpack('>I', b[at:at + 4])[0], len(b))  # it is the last box, so it can grow
+        self.assertEqual(b.count(b'edts'), 1)
+        for delay in (1024, 2112):
+            text = b' 00000000 %08X 00000000 %016X' % (delay, self.N) + b' 00000000' * 8
+            tag = box(b'----', box(b'mean', bytes(4) + b'com.apple.iTunes') + box(b'name', bytes(4) + b'iTunSMPB') + box(b'data', bytes([0, 0, 0, 1, 0, 0, 0, 0]) + text))
+            meta = box(b'meta', bytes(4) + box(b'hdlr', bytes(8) + b'mdirappl' + bytes(9)) + box(b'ilst', tag))
+            Path(p).write_bytes(b[:at] + box(b'moov', b[at + 8:].replace(b'edts', b'free').replace(b'udta', b'free') + box(b'udta', meta)))
+            with av.open(p) as c:
+                self.assertEqual(c.streams.audio[0].start_time, delay)  # FFmpeg reads the tag as it reads one of iTunes
+            _, y = self.heard(p)
+            self.assertEqual((y.shape[1], self.beside(x, y)), (-(-self.N // 1024) * 1024 + 1024 - delay, 1024 - delay))
+
     def test_a_damaged_place_is_not_guessed(self):
         p, _ = self.coded('a.mp3', 'libmp3lame', bit_rate=320000)
         b = bytearray(Path(p).read_bytes())
