@@ -672,6 +672,56 @@ static void test_master_limiter(void)
 }
 
 /* #64 Auto-Gain into the #58 limiter, the way hook_master_output runs them. */
+/* #506 sc_room: a mix that is too loud is turned down as a whole. */
+static void test_room(void)
+{
+    enum { B = 225 };
+    static float l[B], r[B];
+    static const unsigned rates[] = {44100, 48000, 96000};
+    for (unsigned k = 0; k < 3; k++) {
+        const unsigned rate = rates[k], second = rate / B;
+        struct sc_room s = {0};
+        /* As loud as may be: bit-exact. */
+        for (unsigned b = 0; b < second; b++) {
+            for (unsigned i = 0; i < B; i++) { l[i] = SC_ROOM_TOP * (i % 2 ? 1.0f : -1.0f); r[i] = 0.3f; }
+            sc_room_planar(&s, l, r, B, rate);
+            for (unsigned i = 0; i < B; i++) CHECK(l[i] == SC_ROOM_TOP * (i % 2 ? 1.0f : -1.0f) && r[i] == 0.3f);
+        }
+        /* A peak of three times that on every half second (one side only): 15 ms later both sides are turned down, and that is all that ever moves. */
+        float low = 9.0f, high = 0.0f, last = 1.0f;
+        for (unsigned b = 0; b < 12u * second; b++) {
+            const int beat = b % (second / 2u) < second / 50u + 1u;
+            for (unsigned i = 0; i < B; i++) { l[i] = beat && i % 2 ? 3.0f * SC_ROOM_TOP : 0.1f; r[i] = 0.1f; }
+            sc_room_planar(&s, l, r, B, rate);
+            const float g = r[B - 1] / 0.1f;
+            CHECK(l[0] == r[0]);
+            if (b < second / 2u) CHECK(g <= last + 1e-6f);
+            last = g;
+            if (b == second / 50u + 1u) CHECK(g < 0.36f && g > 0.333f); /* some 20 ms */
+            if (b > second / 2u) { if (g < low) low = g; if (g > high) high = g; }
+        }
+        CHECK(low > 0.333f && high < 0.3334f);
+        /* Quiet again: nothing for four seconds, then 2 dB a second, and at full level it is bit-exact again. */
+        unsigned waited = 0, rises = 0;
+        for (unsigned b = 0; b < 12u * second; b++) {
+            for (unsigned i = 0; i < B; i++) l[i] = r[i] = 0.1f;
+            sc_room_planar(&s, l, r, B, rate);
+            const float g = r[B - 1] / 0.1f;
+            if (g < 0.334f) waited++; else if (g < 1.0f) rises++;
+            if (b == 11u * second) CHECK(l[0] == 0.1f && s.gain == 1.0f);
+        }
+        const double w = (double)waited * B / rate, up = (double)rises * B / rate;
+        CHECK(w > 3.0 && w < 4.1 && up > 4.6 && up < 4.9); /* 9.54 dB */
+        /* Not a number and infinite do not move it, and neither do no buffers. */
+        for (unsigned i = 0; i < B; i++) l[i] = r[i] = 0.1f;
+        l[3] = NAN; r[4] = INFINITY; l[5] = -INFINITY;
+        sc_room_planar(&s, l, r, B, rate);
+        CHECK(s.gain == 1.0f && l[9] == 0.1f && r[9] == 0.1f);
+        sc_room_planar(NULL, l, r, B, rate); sc_room_planar(&s, NULL, r, B, rate); sc_room_planar(&s, l, NULL, B, rate); sc_room_planar(&s, l, r, B, 0);
+        CHECK(s.gain == 1.0f);
+    }
+}
+
 static float gain_run(struct sc_gain *g, struct sc_lim *lim, unsigned rate, float amp, int blocks, float *peak_out)
 {
     enum { B = 512 };
@@ -1275,6 +1325,7 @@ int main(void)
     test_flanger_threads();
     test_master_limiter();
     test_master_limiter_rate();
+    test_room();
     test_auto_gain();
     test_auto_gain_pumping();
     test_pioneer_fx();

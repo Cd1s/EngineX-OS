@@ -46,7 +46,8 @@ enum {
 };
 
 /* The hardware takes 20 dB off, and full scale is the end. A single track at full level comes out of Engine 18 dB below it, so giving back all 20 dB
- * would clip it. 14 dB leave 4 dB for what two decks add up to; the limiter takes the rest. The master is 6 dB quieter than without. */
+ * would clip it. 14 dB leave 4 dB for what two decks add up to. The master is 6 dB quieter than without. What is louder than that, a channel's gain at
+ * 2 o'clock, has no place here where Engine alone has 14 dB more: it is turned down as a whole (sc_room), the limiter only takes the first peak. */
 #define MI_GAIN 5.0f
 #define MI_LOW (MI_GAIN / 10.0f)
 
@@ -63,12 +64,13 @@ struct mixer_inputs {
     /* playback side */
     int now;                   /* what the output is sorted for */
     float level;               /* the fade, 0 to 1 */
-    float rise;                /* Engine's way: the decks come back from the quieter way, MI_LOW to 1 */
+    float rise;                /* Engine's way: the decks come back from the quieter way, MI_LOW (or what a loud mix was turned down to) to 1 */
     int rising;                /* and are not there yet */
     int lower;                 /* the second way has been heard since */
     uint32_t silent;           /* frames written since the fade ended */
     int loud;                  /* the last block had something to hear in it (above -48 dB) */
-    struct sc_lim lim[2];      /* master, headphones */
+    struct sc_room room[2];    /* master, headphones */
+    struct sc_lim lim[2];      /* of the same */
     float x[4][MI_CHUNK];
 };
 
@@ -149,6 +151,7 @@ static inline void mi_play(struct mixer_inputs *m, const int32_t *in, int32_t *o
                 m->x[2][i] = (float)f[4] * scale; m->x[3][i] = (float)f[5] * scale; /* headphones */
             }
             for (unsigned k = 0; k < 2; k++) {
+                sc_room_planar(&m->room[k], m->x[2 * k], m->x[2 * k + 1], n, rate);
                 sc_lim_set_rate(&m->lim[k], rate);
                 sc_lim_planar(&m->lim[k], m->x[2 * k], m->x[2 * k + 1], n);
             }
@@ -188,9 +191,11 @@ static inline void mi_play(struct mixer_inputs *m, const int32_t *in, int32_t *o
         MI_SET(m->rising, rising);
     }
     if (m->level <= 0.0f && m->now != want) { /* in silence only */
+        const float master = sc_room_gain(&m->room[0]), phones = sc_room_gain(&m->room[1]);
         m->lim[0].env = m->lim[1].env = 0.0f;
+        m->room[0] = m->room[1] = (struct sc_room){0};
         if (m->lower && !want) {
-            m->rise = MI_LOW;
+            m->rise = MI_LOW * (master < phones ? master : phones);
             MI_SET(m->rising, 1);
             MI_SET(m->lower, 0);
         }
