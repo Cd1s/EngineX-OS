@@ -266,3 +266,88 @@ func TestACDJLoadsAStreamingSongOfTheUnit(t *testing.T) {
 		}
 	}
 }
+
+// A unit without a streaming song shows a CDJ no card: a DJ who never streams would wonder what that second medium is. The card comes with
+// the first song and goes with the last one, without a new start, and our player keeps its number.
+func TestACDJSeesNoCardWithoutAStreamingSong(t *testing.T) {
+	state, stream := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(state, offlineLibraryFile), []byte(cdjIndex), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stream, "spotify-abc.ogg"), []byte("OggS, which no player reads"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cdj, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 63, 6, 2), Port: 50002})
+	if err != nil {
+		t.Skip("no loopback network:", err)
+	}
+	defer cdj.Close()
+	at := "127.63.6.1:0"
+	s := New(Config{StateDir: state, StreamDir: stream, UIDir: t.TempDir(), ProlinkExport: prolink.ExportConfig{AllowLinkOnly: true, IP: net.IPv4(127, 63, 6, 1), MAC: net.HardwareAddr{2, 0, 0, 0, 6, 1}, Name: "EngineX SC6000",
+		DBAddr: at, PortmapAddr: at, DiscoveryAddr: at, StatusAddr: at, BeatAddr: at, AnnounceAddr: "127.63.6.1:9", ProbeDuration: 20 * time.Millisecond}}, nil)
+	defer s.Close()
+	s.prolinkShareOn.Store(true)
+	if err := s.prolinkExport.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	st := s.prolinkExport.Status()
+	for end := time.Now().Add(5 * time.Second); st.Number == 0 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		st = s.prolinkExport.Status()
+	}
+	hello := make([]byte, 0x36)
+	copy(hello, "Qspt1WmJOL\x06\x00CDJ-3000")
+	hello[0x20], hello[0x21], hello[0x23], hello[0x24], hello[0x25], hello[0x34], hello[0x35] = 1, 3, 0x36, 1, 1, 1, 0x64
+	copy(hello[0x26:], []byte{2, 0, 0, 0, 6, 2, 127, 63, 6, 2})
+	question := make([]byte, 0x30)
+	copy(question, "Qspt1WmJOL\x05CDJ-3000")
+	question[0x21], question[0x2b], question[0x2f] = 1, st.Number, 2
+	discovery, _ := net.ResolveUDPAddr("udp4", st.DiscoveryAddress)
+	status, _ := net.ResolveUDPAddr("udp4", st.StatusAddress)
+	b := make([]byte, 2048)
+	// sees waits for a status that says there is a card, or there is none, and fails when the card is described while there is none
+	sees := func(what string, card bool) {
+		t.Helper()
+		same := 0
+		var last []byte
+		for end := time.Now().Add(12 * time.Second); time.Now().Before(end); {
+			_, _ = cdj.WriteToUDP(hello, discovery)
+			_, _ = cdj.WriteToUDP(question, status)
+			_ = cdj.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+			n, _, err := cdj.ReadFromUDP(b)
+			if err != nil || n < 0xc0 {
+				continue
+			}
+			if b[10] == 6 {
+				if !card && same > 0 {
+					t.Fatalf("%s: the card is described all the same", what)
+				}
+				continue
+			}
+			if b[10] != 0x0a {
+				continue
+			}
+			last = bytes.Clone(b[:n])
+			if (b[0x73] == 0) != card || (b[0x74]&2 != 0) != card || !card && (b[0x75] != 0 || b[0xb7] != 0) {
+				same = 0
+				continue
+			}
+			if same++; same == 3 {
+				if b[0x21] != st.Number {
+					t.Fatalf("%s: our number went from %d to %d", what, st.Number, b[0x21])
+				}
+				return
+			}
+		}
+		t.Fatalf("%s: the CDJ sees % x", what, last[min(len(last), 0x6a):min(len(last), 0xb8)])
+	}
+	sees("no song", false)
+	song := filepath.Join(stream, "soundcloud-77.wav")
+	if err := os.WriteFile(song, clickWAV(120, 2), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sees("the first song came", true)
+	if err := os.Remove(song); err != nil {
+		t.Fatal(err)
+	}
+	sees("the last song went", false)
+}
