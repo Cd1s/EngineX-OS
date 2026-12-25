@@ -64,7 +64,10 @@ struct sc_rbb_art {
     const char *stem;
     const char *aw;   // the picture's path under the mount: as on the stick when the bridge resolved it (R row)
     uint8_t state;    // 0 not opened yet, 1 a stock-size JPEG, 2 refused: Engine is never handed it
+    uint8_t size;     // SC_RBB_ART_*: which of rekordbox's two pictures is served, asked once per cover
 };
+
+enum { SC_RBB_ART_UNDECIDED = 0, SC_RBB_ART_LARGE, SC_RBB_ART_SMALL };
 
 struct sc_rbb_drive {
     int used;
@@ -499,6 +502,7 @@ static int sc_rbb_parse_index_buf(char *buf, size_t len, char uuid[64],
             arts[ai].stem = stem;
             arts[ai].aw = aw;
             arts[ai].state = 0;
+            arts[ai].size = SC_RBB_ART_UNDECIDED;
             ai++;
         } else if (line[0] == 'R' && line[1] == '\t' && !strcmp(line + 2, "1") && resolved_out) {
             *resolved_out = 1;
@@ -1240,7 +1244,21 @@ struct sc_rbb_art_ref {
     uint64_t gen;
     size_t idx;
     size_t mlen;
+    uint8_t size;
 };
+
+// rekordbox writes every cover twice: a1.jpg of 80 x 80, the one its databases name, and beside it a1_m.jpg of
+// 240 x 240 (older exports may lack it). Blown up on a jog wheel the small one is blurry (discussion 567). 1 with the
+// large one's path in place of the small one's; the ending is kept as it is written ("C00.JPG", "C00_m.JPG").
+static int sc_rbb_art_large(char full[PATH_MAX]) {
+    size_t n = strlen(full);
+    if (n < 5 || n + 3 > PATH_MAX || strcasecmp(full + n - 4, ".jpg") || full[n - 5] == '/') return 0;
+    if (n >= 6 && !strncasecmp(full + n - 6, "_m", 2)) return 0; // the export names the large one itself
+    memmove(full + n - 2, full + n - 4, 5);
+    full[n - 4] = '_';
+    full[n - 3] = 'm';
+    return 1;
+}
 
 static int sc_rbb_art_full(const struct sc_rbb_drive *d, const char *aw, char full[PATH_MAX]) {
     const char *rel = aw;
@@ -1253,7 +1271,8 @@ static int sc_rbb_art_full(const struct sc_rbb_drive *d, const char *aw, char fu
     return sc_rbb_join_rel(full, PATH_MAX, d->mount, rel);
 }
 
-// The cover the table names at path (an SC_RBB_K_ART path): 1 with its picture's path in full, 2 when the table
+// The cover the table names at path (an SC_RBB_K_ART path): 1 with its picture's path in full (the small one's as long
+// as nobody has asked for the large one, sc_rbb_cover_pick), 2 when the table
 // names it but it was refused (not a stock-size JPEG), 0 when it is no cover of a loaded table. A GUI thread uses
 // only a table already loaded (no I/O there); a realtime thread is never answered.
 static int sc_rbb_cover_lookup(const char *path, char full[PATH_MAX], struct sc_rbb_art_ref *ref) {
@@ -1276,7 +1295,8 @@ static int sc_rbb_cover_lookup(const char *path, char full[PATH_MAX], struct sc_
         const struct sc_rbb_art *a = sc_rbb_find_art_locked(d, stem);
         if (a && a->state == 2) {
             res = 2;
-        } else if (a && sc_rbb_art_full(d, a->aw, full)) {
+        } else if (a && sc_rbb_art_full(d, a->aw, full) &&
+                   (a->size != SC_RBB_ART_LARGE || sc_rbb_art_large(full))) {
             res = 1;
         }
         if (a && ref) {
@@ -1284,16 +1304,20 @@ static int sc_rbb_cover_lookup(const char *path, char full[PATH_MAX], struct sc_
             ref->gen = d->gen;
             ref->idx = (size_t)(a - d->arts);
             ref->mlen = d->mount_len;
+            ref->size = a->size;
         }
     }
     pthread_mutex_unlock(&sc_rbb_mu);
     return res;
 }
 
-static void sc_rbb_cover_note(const struct sc_rbb_art_ref *ref, uint8_t state) {
+static void sc_rbb_cover_note(const struct sc_rbb_art_ref *ref, uint8_t state, uint8_t size) {
     pthread_mutex_lock(&sc_rbb_mu);
     struct sc_rbb_drive *d = &sc_rbb_tbl[ref->slot];
-    if (d->used && d->has_index && d->gen == ref->gen && ref->idx < d->n_arts) d->arts[ref->idx].state = state;
+    if (d->used && d->has_index && d->gen == ref->gen && ref->idx < d->n_arts) {
+        d->arts[ref->idx].state = state;
+        d->arts[ref->idx].size = size;
+    }
     pthread_mutex_unlock(&sc_rbb_mu);
 }
 
@@ -1326,11 +1350,42 @@ static int sc_rbb_jpeg_fits(int fd, off_t size) {
     return 0;
 }
 
+// Which of the two pictures Engine gets, for every call alike: the first call for a cover opens the large one and checks
+// it (a stock-size JPEG), the answer is kept with the drive's table, and no later call looks for it again. full becomes
+// the served picture's path. Returns the large one, open, when it was just found (the caller closes it), else -1.
+static int sc_rbb_cover_pick(char full[PATH_MAX], struct sc_rbb_art_ref *ref, int cloexec) {
+    if (ref->size != SC_RBB_ART_UNDECIDED) return -1;
+    char large[PATH_MAX];
+    snprintf(large, sizeof large, "%s", full);
+    int fd = -1;
+    if (sc_rbb_art_large(large)) {
+        sc_rbb_in_hook++;
+        fd = sc_rbb_open_file_ro(large, ref->mlen, cloexec);
+        if (fd >= 0) {
+            struct stat st;
+            int fits = fstat(fd, &st) == 0 && sc_rbb_cover_fits_stat(st.st_mode, (uint64_t)st.st_size);
+            // Some 15 KB, one request to the drive. Without this the check below fetches the beginning and the decoder the
+            // rest: a second wait for each cover on a slow stick.
+            if (fits) (void)posix_fadvise(fd, 0, 0, POSIX_FADV_WILLNEED);
+            if (!fits || !sc_rbb_jpeg_fits(fd, st.st_size)) {
+                close(fd);
+                fd = -1;
+            }
+        }
+        sc_rbb_in_hook--;
+    }
+    ref->size = fd >= 0 ? SC_RBB_ART_LARGE : SC_RBB_ART_SMALL;
+    if (fd >= 0) snprintf(full, PATH_MAX, "%s", large);
+    sc_rbb_cover_note(ref, fd >= 0 ? 1 : 0, ref->size); // the small one is checked when it is opened
+    return fd;
+}
+
 // The picture, opened read-only (Engine's O_CLOEXEC and O_NONBLOCK kept): one open, then a stock-size JPEG check the
 // first time; a refused one is noted, so the table stops naming it. -1 with ENOENT when there is none to hand.
-static int sc_rbb_open_cover_at(const char *full, const struct sc_rbb_art_ref *ref, int flags) {
+static int sc_rbb_open_cover_at(char full[PATH_MAX], struct sc_rbb_art_ref *ref, int flags) {
+    int fd = sc_rbb_cover_pick(full, ref, (flags & O_CLOEXEC) != 0);
     sc_rbb_in_hook++;
-    int fd = sc_rbb_open_file_ro(full, ref->mlen, (flags & O_CLOEXEC) != 0);
+    if (fd < 0) fd = sc_rbb_open_file_ro(full, ref->mlen, (flags & O_CLOEXEC) != 0);
     int refuse = 0;
     if (fd >= 0) {
         struct stat st;
@@ -1345,11 +1400,11 @@ static int sc_rbb_open_cover_at(const char *full, const struct sc_rbb_art_ref *r
             fd = -1;
             refuse = 1;
         } else if (state != 1) {
-            sc_rbb_cover_note(ref, 1);
+            sc_rbb_cover_note(ref, 1, ref->size);
         }
     }
     sc_rbb_in_hook--;
-    if (refuse) sc_rbb_cover_note(ref, 2);
+    if (refuse) sc_rbb_cover_note(ref, 2, ref->size);
     if (fd < 0) {
         errno = ENOENT;
         return -1;
@@ -1372,9 +1427,14 @@ static int sc_rbb_open_artwork(const char *path, int flags) {
     return sc_rbb_open_cover_at(full, &ref, flags);
 }
 
-// The picture's path for a stat (lookup only: Engine's stat then goes to it, never through a symlink at its end).
+// The picture's path for a stat (Engine's stat then goes to it, never through a symlink at its end): the file an open
+// gets, so size, date and content belong together.
 static int sc_rbb_map_artwork(const char *path, char out[PATH_MAX]) {
-    return sc_rbb_kind(path) == SC_RBB_K_ART && sc_rbb_cover_lookup(path, out, NULL) == 1;
+    struct sc_rbb_art_ref ref;
+    if (sc_rbb_kind(path) != SC_RBB_K_ART || sc_rbb_cover_lookup(path, out, &ref) != 1) return 0;
+    int fd = sc_rbb_cover_pick(out, &ref, 1);
+    if (fd >= 0) close(fd);
+    return 1;
 }
 
 // The picture is there to hand: a regular file of a stock cover's size, the last component no symlink.

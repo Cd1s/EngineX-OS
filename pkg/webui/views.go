@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -40,7 +41,33 @@ func (s *Server) readViewsLocked() uiViews {
 	if v.Views == nil {
 		v.Views = map[string]map[string]any{}
 	}
+	for _, snap := range v.Views {
+		if style, ok := snap[viewNewerWave].(string); ok && snap["scWave"] == olderWaveform(style) {
+			snap["scWave"] = style
+		}
+		delete(snap, viewNewerWave)
+	}
 	return v
+}
+
+// viewNewerWave names, in views.json only, the waveform style of a view that versions before 5.4.0.5-r8 do not know.
+// They apply a view in one request with all its settings and refuse the whole of it over one unknown value; so scWave
+// holds the style they show for it, and this key, which they pass over, the real one.
+const viewNewerWave = "scWaveNewer"
+
+const maxViewSettings = 32
+
+// file is what views.json holds for v.
+func (v uiViews) file() ([]byte, error) {
+	out := uiViews{Active: v.Active, Views: make(map[string]map[string]any, len(v.Views))}
+	for slot, snap := range v.Views {
+		if style, ok := snap["scWave"].(string); ok && olderWaveform(style) != style && len(snap) < maxViewSettings {
+			snap = maps.Clone(snap)
+			snap["scWave"], snap[viewNewerWave] = olderWaveform(style), style
+		}
+		out.Views[slot] = snap
+	}
+	return json.Marshal(out)
 }
 
 // setActiveViewWaveformsLocked ensures the active view in views.json records 2 or 4
@@ -61,7 +88,7 @@ func (s *Server) setActiveViewWaveformsLocked(two bool) error {
 		snap["waveformCount"] = "4 Waveforms"
 	}
 	v.Views[key] = snap
-	b, err := json.Marshal(v)
+	b, err := v.file()
 	if err != nil {
 		return err
 	}
@@ -148,7 +175,7 @@ func (v uiViews) valid() error {
 		if n, err := strconv.Atoi(k); err != nil || n < 1 || n > 5 || k != strconv.Itoa(n) {
 			return errors.New("views: views are 1..5")
 		}
-		if len(snap) > 32 {
+		if len(snap) > maxViewSettings {
 			return errors.New("views: too many settings")
 		}
 		for name, val := range snap {
@@ -179,7 +206,7 @@ func (s *Server) viewsPost(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err)
 		return
 	}
-	b, _ := json.Marshal(v)
+	b, _ := v.file()
 	s.uiMu.Lock()
 	err := writeAtomic(s.uiDir(), viewsFile, b)
 	if err == nil && s.isPlayerOrUnmockedBoard() && hasFourDeckWaveformConf(s.uiDir()) {

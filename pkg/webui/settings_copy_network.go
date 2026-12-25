@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"sort"
@@ -167,6 +168,11 @@ func (s *Server) settingsCopyTransfer(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get(copyExtrasHeader) == "" {
 		bundle.Views, bundle.Midi = nil, nil
 	}
+	if _, older := copyWaveform(bundle.UI); older != "" && !strings.Contains(r.Header.Get(copyExtrasHeader), "waveforms") {
+		// An older version refuses the whole copy over a style it does not know.
+		bundle.UI = maps.Clone(bundle.UI)
+		bundle.UI["waveform"] = json.RawMessage(strconv.Quote(older))
+	}
 	respond(w, bundle)
 }
 
@@ -250,7 +256,7 @@ func (s *Server) copyPoll() error {
 	}()
 	req, _ := http.NewRequest(http.MethodGet, s.copyPeerURL(peer, "/api/settings-copy/transfer"), nil)
 	req.Header.Set("Authorization", "SettingsCopy "+token)
-	req.Header.Set(copyExtrasHeader, "1")
+	req.Header.Set(copyExtrasHeader, copyExtrasValue)
 	response, err := copyPeerHTTP.Do(req)
 	if err != nil {
 		return errors.New("could not reach source deck")

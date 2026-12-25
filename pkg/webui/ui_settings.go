@@ -264,7 +264,7 @@ func (t *writeSeqTracker) record(clientID string, seq int64) {
 var (
 	uiLanguages       = []string{"en", "zh-Hans", "zh-Hant", "es"}
 	uiKeyboardLayouts = []string{"en_US"}
-	uiWaveforms       = []string{"denon", "rgb", "3band"}
+	uiWaveforms       = []string{"denon", "rgb", "3band", "blue"}
 	// Built-in services migrate on by default; personal cloud storage requires an explicit opt-in.
 	uiServices       = []string{"tidal", "netease", "spotify", "deezer", "soundcloud", "beatport", "applemusic"}
 	allUIServices    = append(slices.Clone(uiServices), providers.GoogleDrive, providers.OneDrive)

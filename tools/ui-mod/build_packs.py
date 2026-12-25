@@ -13082,8 +13082,8 @@ import Planck 1.0
 import "Base"
 ListEntry {
 	text: "Waveform Style"
-	readonly property var ids: ["denon", "rgb", "3band"]
-	values: ["Denon", "RGB", "3-Band"]
+	readonly property var ids: ["denon", "rgb", "3band", "blue"]
+	values: ["Denon", "RGB", "3-Band", "Blue"]
 	currentValue: values[Math.max(0, ids.indexOf(root.scWave))]
 	onSelected: function(index) { root.scSetWave(ids[index]) }
 }
@@ -14463,14 +14463,14 @@ JOG_INVERT_ENTRIES = """
 """
 
 # Control Center: the CDJ-3000 "WAVEFORM COLOR" control, in a stock-size tile
-# (#45): a title over three joined segments, each with a colour swatch and a
+# (#45): a title over four joined segments, each with a colour swatch and a
 # name; the selected one is filled cyan. A tap switches at once, no RGB prompt.
 WAVE_TILE = """
 		Rectangle {
 			id: scWaveTile
 			objectName: "ControlCenter_WaveformStyle"
 			visible: !(typeof root !== "undefined" && root && root.scMinimalVisuals)
-			readonly property var ids: ["denon", "rgb", "3band"]
+			readonly property var ids: ["denon", "rgb", "3band", "blue"]
 			readonly property string current: ids.indexOf(root.scWave) >= 0 ? root.scWave : "denon"
 			width: 256
 			height: 104
@@ -14487,13 +14487,13 @@ WAVE_TILE = """
 				x: 12
 				y: 36
 				Repeater {
-					model: ["DENON", "RGB", "3BAND"]
+					model: ["DENON", "RGB", "3BAND", root.scT("Blue").toUpperCase()]
 					Rectangle {
 						id: seg
 						readonly property string waveId: scWaveTile.ids[index]
 						readonly property bool selected: scWaveTile.current === waveId
 						objectName: "ControlCenter_WaveformStyle_" + waveId
-						width: (scWaveTile.width - 24) / 3
+						width: (scWaveTile.width - 24) / 4
 						height: 56
 						color: selected ? "#00c3e3" : segTap.pressed ? "#6a6a6a" : "#4a4a4a"
 						border {
@@ -14504,7 +14504,7 @@ WAVE_TILE = """
 							id: swatch
 							anchors.horizontalCenter: parent.horizontalCenter
 							y: 10
-							width: 50
+							width: 44
 							height: 12
 							color: "#00c853"
 							border {
@@ -14523,12 +14523,13 @@ WAVE_TILE = """
 								GradientStop { position: 1.0; color: "#e040ff" }
 							}
 							Row {
-								visible: seg.waveId === "3band"
+								visible: seg.waveId === "3band" || seg.waveId === "blue"
+								readonly property bool blue: seg.waveId === "blue"
 								x: 1
 								y: 1
-								Rectangle { width: 14; height: 10; color: "@HIGH@" }
-								Rectangle { width: 14; height: 10; color: "@MID@" }
-								Rectangle { width: 20; height: 10; color: "@LOW@" }
+								Rectangle { width: 12; height: 10; color: parent.blue ? "@BLUE_HIGH@" : "@HIGH@" }
+								Rectangle { width: 12; height: 10; color: parent.blue ? "@BLUE_MID@" : "@MID@" }
+								Rectangle { width: 18; height: 10; color: parent.blue ? "@BLUE_LOW@" : "@LOW@" }
 							}
 						}
 						Text {
@@ -15523,20 +15524,26 @@ CC_FIT_EDITS = [
 BAND_COLORS = {"Low": "#0055e2", "Mid": "#ffa500", "High": "#ffffff"}
 BAND_FADE = {"Low": "#0055e2", "Mid": "#b46a06", "High": "#f0f4ff"}
 BAND_PAST = {"Low": "#00307f", "Mid": "#996300", "High": "#999999"}
+# Blue (discussion 567): the look of a CDJ-2000NXS, one family of blue. The same three bands as 3-Band: a kick stands
+# dark and wide, a hi-hat shines nearly white.
+BLUE_COLORS = {"Low": "#0d45dc", "Mid": "#2a8cff", "High": "#e6f6ff"}
+BLUE_FADE = {"Low": "#0d45dc", "Mid": "#1f6fe0", "High": "#a9dcff"}
+BLUE_PAST = {"Low": "#08247a", "Mid": "#17497f", "High": "#6f8799"}
 # rekordbox's saturated RGB primaries, in place of Engine's muted ones.
 RGB_COLORS = {"Low": "#ff1428", "Mid": "#00e632", "High": "#0078ff"}
 RGB_PAST = {"Low": "#7f0a14", "Mid": "#007319", "High": "#003c80"}
 
 
 # Vertical stretch of the Half overview strip a shadow deck draws from stream-sync's
-# tile. RGB draws each column at full amplitude; Denon and 3-Band stack the bands as
+# tile. RGB draws each column at full amplitude; Denon, 3-Band and Blue stack the bands as
 # separate, lower layers and need more.
 OVERVIEW_Y_SCALE_RGB = 1.3
 OVERVIEW_Y_SCALE_BANDS = 2.2
 
 
-def three_band(style_name, band, colors=BAND_COLORS):
-    return f'(root.scWave === "3band" ? "{colors[band]}" : Style.{style_name})'
+def band_style(style_name, band, colors=BAND_COLORS, blue=BLUE_COLORS):
+    """The colour of a band in the styles Engine draws with its Denon waveform: ours for 3-Band and Blue, else stock's."""
+    return f'(root.scWave === "3band" ? "{colors[band]}" : root.scWave === "blue" ? "{blue[band]}" : Style.{style_name})'
 
 
 # Read by the display-only shadow lane; the Browse encoder zooms the stock way.
@@ -17127,8 +17134,8 @@ def shadow_layer(text: str, kind: str, ring: bool = False) -> str:
     palette = []
     for band, prop in (("Low", "lowColor"), ("Mid", "midColor"), ("High", "highColor")):
         stock = f"waveform{band}{'Fade' if kind == 'waveform' else ''}Color"
-        colors = BAND_FADE if kind == "waveform" else BAND_COLORS
-        fallback = f'(rgb ? "{RGB_COLORS[band]}" : {three_band(stock, band, colors)})'
+        colors = (BAND_FADE, BLUE_FADE) if kind == "waveform" else (BAND_COLORS, BLUE_COLORS)
+        fallback = f'(rgb ? "{RGB_COLORS[band]}" : {band_style(stock, band, *colors)})'
         # 3-band lanes take the stock main colours. height*Color is the Fade set there
         # (45-60 % alpha): drawn alone, the whole lane looked greyed out and translucent.
         value = f'(!rgb && typeof owner.color{band}Color !== "undefined" ? owner.color{band}Color : typeof owner.height{band}Color !== "undefined" ? owner.height{band}Color : {fallback})' if kind == "waveform" else fallback
@@ -17139,7 +17146,7 @@ def shadow_layer(text: str, kind: str, ring: bool = False) -> str:
             # Engine's own waveform (the source's, handed on by its hook) is drawn as Engine draws it: from the faded colour of a band to
             # its full one by the strength in each block. In the RGB style both are the band's one colour.
             palette.append(f"readonly property color {prop[:-5]}Fade: !rgb && !owner.isRemoteDeck && typeof owner.height{band}Color !== \"undefined\" ? owner.height{band}Color : {prop}")
-        past = three_band(f"waveform{band}PastColor", band, BAND_PAST) if kind in ("waveform", "overview") else '"#000000"'
+        past = band_style(f"waveform{band}PastColor", band, BAND_PAST, BLUE_PAST) if kind in ("waveform", "overview") else '"#000000"'
         palette.append(f"readonly property color past{band}Color: {past}")
     # The stock overview RGB QSB hardcodes these same WaveFormItem defaults.
     for prop, native, default in (("saturation", "saturationRgbWave", 1.612), ("brightAmp", "brightAmpFactorRgbWave", 0.473), ("brightGain", "brightGainRgbWave", 2.405), ("brightFloor", "brightFloorRgbWave", 0.197)):
@@ -18959,10 +18966,10 @@ def edits(dev: bool):
     # patch, on 32-bit boards, whose Engine pipeline runs EngineX's processor) and the DJ keeps Official (Engine): stock streaming rows keep
     # stock's own Stems action there.
     stock_official_stems = 'typeof root !== "undefined" && root && (!root.scStemsTarget || root.scStemsTarget === "official") && typeof Config !== "undefined" && !!(Config.device && Config.device.hasStemsProEmbeddedRendering)'
-    wave = [(f"rgbMode ? Style.waveformRGB{b}Color : Style.waveform{b}FadeColor", f'rgbMode ? "{RGB_COLORS[b]}" : ' + three_band(f"waveform{b}FadeColor", b, BAND_FADE)) for b in BAND_COLORS]
-    wave += [(f"color{b}Color: Style.waveform{b}Color", f"color{b}Color: {three_band(f'waveform{b}Color', b)}") for b in BAND_COLORS]
-    overview = [(f"rgbMode ? Style.waveformRGB{b}Color : Style.waveform{b}Color", f'rgbMode ? "{RGB_COLORS[b]}" : ' + three_band(f"waveform{b}Color", b)) for b in BAND_COLORS]
-    overview += [(f"elapsed{b}Color: Style.waveform{b}PastColor", f'elapsed{b}Color: rgbMode ? "{RGB_PAST[b]}" : ' + three_band(f"waveform{b}PastColor", b, BAND_PAST)) for b in BAND_COLORS]
+    wave = [(f"rgbMode ? Style.waveformRGB{b}Color : Style.waveform{b}FadeColor", f'rgbMode ? "{RGB_COLORS[b]}" : ' + band_style(f"waveform{b}FadeColor", b, BAND_FADE, BLUE_FADE)) for b in BAND_COLORS]
+    wave += [(f"color{b}Color: Style.waveform{b}Color", f"color{b}Color: {band_style(f'waveform{b}Color', b)}") for b in BAND_COLORS]
+    overview = [(f"rgbMode ? Style.waveformRGB{b}Color : Style.waveform{b}Color", f'rgbMode ? "{RGB_COLORS[b]}" : ' + band_style(f"waveform{b}Color", b)) for b in BAND_COLORS]
+    overview += [(f"elapsed{b}Color: Style.waveform{b}PastColor", f'elapsed{b}Color: rgbMode ? "{RGB_PAST[b]}" : ' + band_style(f"waveform{b}PastColor", b, BAND_PAST, BLUE_PAST)) for b in BAND_COLORS]
     deck_overview = list(overview) + [
         # A shadow deck draws its source's slip line: the source's slip timeline in samples, 0 while slip is not active.
         ("    readonly property bool isSlipModeActive: !isRemoteDeck && pSlipActive && pSlipActive.translator\n        ? pSlipActive.translator.value\n        : false\n",
@@ -19535,7 +19542,7 @@ def edits(dev: bool):
         ],
         v + "ControlCenter/Tabs/ControlCenterTab.qml": [
             ("import QtQuick.Layouts 1.12\n", "import QtQuick.Layouts 1.12\nimport QtQuick.Controls 2.12\nimport Planck 1.0\nimport EngineOS.UI.Style 1.0\n"),
-            ("		DayModeEnable { }\n", "		DayModeEnable { }\n" + WAVE_TILE.replace("@LOW@", BAND_COLORS["Low"]).replace("@MID@", BAND_COLORS["Mid"]).replace("@HIGH@", BAND_COLORS["High"]) + UPFADER_ECHO_TILE + SYNC_TILE + COLOR_FX_TILE + MOD_TILES),
+            ("		DayModeEnable { }\n", "		DayModeEnable { }\n" + WAVE_TILE.replace("@LOW@", BAND_COLORS["Low"]).replace("@MID@", BAND_COLORS["Mid"]).replace("@HIGH@", BAND_COLORS["High"]).replace("@BLUE_LOW@", BLUE_COLORS["Low"]).replace("@BLUE_MID@", BLUE_COLORS["Mid"]).replace("@BLUE_HIGH@", BLUE_COLORS["High"]) + UPFADER_ECHO_TILE + SYNC_TILE + COLOR_FX_TILE + MOD_TILES),
             ('    objectName: "ControlCenter_TabContent"\n', '    objectName: "ControlCenter_TabContent"\n' + MOD_TILES_PAGE),
         ] + CC_FIT_EDITS,
         v + "ControlCenter/ControlCenterTabView.qml": [

@@ -11355,7 +11355,7 @@ class I18nTranslateRegressionTest(unittest.TestCase):
         "Track End Warning", "Off",
         "On Air Mode",
         "Sync Indicator", "Beat Phase", "Beat Keeper",
-        "Waveform Style", "Denon", "RGB", "3-Band", "Tri-Band",
+        "Waveform Style", "Denon", "RGB", "3-Band", "Blue", "Tri-Band",
         "RGB Waveform Creation",
         "RGB Waveforms and Track Overviews will be built when loading to deck.",
         "Track Overview Style", "Half", "Full",
@@ -14998,27 +14998,82 @@ assert.deepEqual(opened, ['deezer']);
 
 
 class ThreeBandPaletteTest(unittest.TestCase):
-    """3-Band is rekordbox's blue / orange / white, with brown quiet mids; Denon and RGB keep theirs."""
+    """3-Band is rekordbox's blue / orange / white, with brown quiet mids; Blue (discussion 567) one family of blue in the
+    same bands; Denon and RGB keep theirs."""
 
-    def test_three_band_colours_and_untouched_denon_and_rgb(self):
+    COLOURS = (  # band, rgb, rgb past, then main, fade and past of 3-Band and of Blue
+        ("Low", "#ff1428", "#7f0a14", ("#0055e2", "#0055e2", "#00307f"), tuple(p["Low"] for p in (bp.BLUE_COLORS, bp.BLUE_FADE, bp.BLUE_PAST))),
+        ("Mid", "#00e632", "#007319", ("#ffa500", "#b46a06", "#996300"), tuple(p["Mid"] for p in (bp.BLUE_COLORS, bp.BLUE_FADE, bp.BLUE_PAST))),
+        ("High", "#0078ff", "#003c80", ("#ffffff", "#f0f4ff", "#999999"), tuple(p["High"] for p in (bp.BLUE_COLORS, bp.BLUE_FADE, bp.BLUE_PAST))))
+
+    @staticmethod
+    def style(three, blue, stock):
+        return f'(root.scWave === "3band" ? "{three}" : root.scWave === "blue" ? "{blue}" : Style.{stock})'
+
+    def patches(self):
         old_root = bp.ROOT
         try:
             bp.ROOT = "Skins/Embedded/"
-            patches = bp.edits(False)
+            return bp.edits(False)
         finally:
             bp.ROOT = old_root
+
+    def test_three_band_colours_and_untouched_denon_and_rgb(self):
+        patches = self.patches()
         common = "Skins/Embedded/Views/Common/"
         wave = [new for _, new in patches[common + "Waveform/Waveform.qml"]]
         overview = [new for _, new in patches[common + "WaveformOverview/WaveformOverview.qml"]]
-        for band, rgb, rgb_past, main, fade, past in (
-                ("Low", "#ff1428", "#7f0a14", "#0055e2", "#0055e2", "#00307f"),
-                ("Mid", "#00e632", "#007319", "#ffa500", "#b46a06", "#996300"),
-                ("High", "#0078ff", "#003c80", "#ffffff", "#f0f4ff", "#999999")):
+        for band, rgb, rgb_past, (main, fade, past), (bmain, bfade, bpast) in self.COLOURS:
             with self.subTest(band=band):
-                self.assertIn(f'color{band}Color: (root.scWave === "3band" ? "{main}" : Style.waveform{band}Color)', wave)
-                self.assertIn(f'rgbMode ? "{rgb}" : (root.scWave === "3band" ? "{fade}" : Style.waveform{band}FadeColor)', wave)
-                self.assertIn(f'rgbMode ? "{rgb}" : (root.scWave === "3band" ? "{main}" : Style.waveform{band}Color)', overview)
-                self.assertIn(f'elapsed{band}Color: rgbMode ? "{rgb_past}" : (root.scWave === "3band" ? "{past}" : Style.waveform{band}PastColor)', overview)
+                self.assertIn(f'color{band}Color: {self.style(main, bmain, f"waveform{band}Color")}', wave)
+                self.assertIn(f'rgbMode ? "{rgb}" : {self.style(fade, bfade, f"waveform{band}FadeColor")}', wave)
+                self.assertIn(f'rgbMode ? "{rgb}" : {self.style(main, bmain, f"waveform{band}Color")}', overview)
+                self.assertIn(f'elapsed{band}Color: rgbMode ? "{rgb_past}" : {self.style(past, bpast, f"waveform{band}PastColor")}', overview)
+
+    def test_blue_reaches_the_shadow_decks_567(self):
+        """A shadow deck's tiles are drawn elsewhere, from the colours in their address: the large waveform's, the overview's, the played part's."""
+        stub = "import QtQuick 2.0\nItem {\n    id: lane\n    property int deckIndex: 1\n}\n"
+        wave, overview = (bp.shadow_layer(stub, kind) for kind in ("waveform", "overview"))
+        for band, _, _, (main, fade, past), (bmain, bfade, bpast) in self.COLOURS:
+            with self.subTest(band=band):
+                self.assertIn(self.style(fade, bfade, f"waveform{band}FadeColor"), wave)
+                self.assertIn(self.style(main, bmain, f"waveform{band}Color"), overview)
+                for layer in (wave, overview):
+                    self.assertIn(f'past{band}Color: {self.style(past, bpast, f"waveform{band}PastColor")}', layer)
+
+    def test_blue_is_one_family_of_blue_567(self):
+        def rgb(c):
+            return [int(c[i:i + 2], 16) for i in (1, 3, 5)]
+
+        def light(c):
+            r, g, b = ((v / 255) ** 2.2 for v in rgb(c))
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b
+        for palette in (bp.BLUE_COLORS, bp.BLUE_FADE, bp.BLUE_PAST):
+            low, mid, high = (palette[b] for b in ("Low", "Mid", "High"))
+            for c in (low, mid, high):
+                r, g, b = rgb(c)
+                self.assertTrue(r <= g <= b, f"{c} is no blue")
+            self.assertGreater(light(mid), 1.8 * light(low), "a mid beside a bass")
+            self.assertGreater(light(high), 1.8 * light(mid), "a hi-hat beside a mid")
+        for band in bp.BLUE_COLORS:  # the played part is clearly darker
+            self.assertLess(light(bp.BLUE_PAST[band]), 0.5 * light(bp.BLUE_COLORS[band]), band)
+
+    def test_the_four_styles_are_offered_together_567(self):
+        """The same four in the settings row, on the Control Center tile and in the service, in one order."""
+        ids = ["denon", "rgb", "3band", "blue"]
+        self.assertIn(f"readonly property var ids: {json.dumps(ids)}", bp.WAVEFORM_ENTRY)
+        self.assertIn(f"readonly property var ids: {json.dumps(ids)}", bp.WAVE_TILE)
+        self.assertIn('values: ["Denon", "RGB", "3-Band", "Blue"]', bp.WAVEFORM_ENTRY)
+        self.assertIn('model: ["DENON", "RGB", "3BAND", root.scT("Blue").toUpperCase()]', bp.WAVE_TILE)
+        self.assertIn("(scWaveTile.width - 24) / 4", bp.WAVE_TILE)
+        go = (REPO / "pkg/webui/ui_settings.go").read_text(encoding="utf-8")
+        self.assertRegex(go, r"uiWaveforms\s+= \[\]string\{" + ", ".join(f'"{i}"' for i in ids) + r"\}")
+        # Engine draws it as it draws Denon and 3-Band: only the RGB style is its other renderer.
+        self.assertIn('p.translator.index = v.waveform === "rgb" ? 1 : 0', bp.SERVICES_MAIN)
+        tile = next(new for _, new in self.patches()["Skins/Embedded/Views/ControlCenter/Tabs/ControlCenterTab.qml"] if "scWaveTile" in new)
+        self.assertNotRegex(tile, r"@(?:BLUE_)?(?:LOW|MID|HIGH)@")
+        for colour in bp.BLUE_COLORS.values():
+            self.assertIn(f'"{colour}"', tile)
 
 
 class LayerSwitchDeckSceneGraphTest(unittest.TestCase):

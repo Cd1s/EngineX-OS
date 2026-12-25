@@ -27,6 +27,7 @@ const (
 	// A receiver that knows the two parts asks for them. An older one refuses a bundle with fields it does not
 	// know, so it gets the bundle it always got; an older source ignores the header.
 	copyExtrasHeader = "X-EngineX-Copy-Extras"
+	copyExtrasValue  = "1, waveforms" // what a receiver takes: saved views and mappings; every waveform style (5.4.0.5-r8)
 
 	copyMidiMod         = "midi-controller-mapper"
 	copyMidiMaxPresets  = 16
@@ -156,7 +157,7 @@ func (s *Server) planCopyViewsLocked(next uiSettings, ui map[string]json.RawMess
 	if !changed {
 		return nil, nil
 	}
-	return json.Marshal(v)
+	return v.file()
 }
 
 type copyMidi struct {

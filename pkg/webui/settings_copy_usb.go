@@ -10,6 +10,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -23,6 +25,9 @@ type copyUSBProfile struct {
 	UI      map[string]json.RawMessage `json:"ui"`
 	Views   copyViews                  `json:"views,omitempty"` // an older EngineX ignores both
 	Midi    *copyMidi                  `json:"midi,omitempty"`
+	// The waveform style where versions before 5.4.0.5-r8 do not know it: they refuse the whole profile over it, so UI
+	// holds the one they show instead, and they pass over this.
+	Waveform string `json:"waveform,omitempty"`
 }
 
 func (s *Server) copyUSBRoot(drive string) (*os.Root, error) {
@@ -81,6 +86,9 @@ func (s *Server) readCopyUSB(in copyControl) (copyBundle, string, bool, error) {
 	available := readErr == nil && json.Unmarshal(manifest, &companion) == nil && companion.Version == 1 && companion.Hash == hash
 	if available {
 		bundle.Views, bundle.Midi = companion.Views, companion.Midi
+	}
+	if available && companion.Waveform != "" && slices.Contains(uiWaveforms, companion.Waveform) && companion.UI["waveform"] != nil {
+		companion.UI["waveform"] = json.RawMessage(strconv.Quote(companion.Waveform))
 	}
 	if available {
 		s.uiMu.Lock()
@@ -194,7 +202,11 @@ func (s *Server) exportCopyUSB(drive string) error {
 	s.uiMu.Lock()
 	ui := copyUIForOthers(s.loadUI())
 	s.uiMu.Unlock()
-	b, err := json.MarshalIndent(copyUSBProfile{Version: 1, Hash: copyUSBHash(native), UI: ui, Views: s.exportCopyViews(), Midi: s.exportCopyMidi()}, "", "    ")
+	profile := copyUSBProfile{Version: 1, Hash: copyUSBHash(native), UI: ui, Views: s.exportCopyViews(), Midi: s.exportCopyMidi()}
+	if style, older := copyWaveform(ui); older != "" {
+		profile.Waveform, ui["waveform"] = style, json.RawMessage(strconv.Quote(older))
+	}
+	b, err := json.MarshalIndent(profile, "", "    ")
 	if err != nil {
 		return err
 	}

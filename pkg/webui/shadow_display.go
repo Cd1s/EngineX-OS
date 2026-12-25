@@ -1290,7 +1290,7 @@ func bridgeDisplayArtwork(mount, artworkPath string) []byte {
 		return nil
 	}
 	defer root.Close()
-	openArt := func(rel string) []byte {
+	openOne := func(rel string) []byte {
 		f, oerr := root.Open(filepath.FromSlash(rel))
 		if oerr != nil {
 			return nil
@@ -1301,6 +1301,14 @@ func bridgeDisplayArtwork(mount, artworkPath string) []byte {
 			return b
 		}
 		return nil
+	}
+	openArt := func(rel string) []byte { // the larger of rekordbox's two pictures, as the other deck shows it
+		if large, ok := rbstate.LargeCoverPath(rel); ok {
+			if b := openOne(large); b != nil {
+				return b
+			}
+		}
+		return openOne(rel)
 	}
 	if b := openArt(clean); b != nil {
 		return b
