@@ -114,14 +114,14 @@ window.ENGINEX_INTRO = {
           "e": "Serato, Traktor and other timecode records and CDs. The unit finds the input and the kind of record by itself, and the timecode tone reaches no output."
         },
         {
-          "s": "PRIME 4、PRIME 4+ 与 PRIME 4 G2 可接两台唱机（CH3 和 CH4）；SC LIVE 4 与 SYSTEM ONE 可接一台（AUX，需要唱头放大器）。",
-          "t": "PRIME 4、PRIME 4+ 與 PRIME 4 G2 可接兩台唱盤（CH3 和 CH4）；SC LIVE 4 與 SYSTEM ONE 可接一台（AUX，需要唱頭放大器）。",
-          "e": "Two turntables on PRIME 4, PRIME 4+ and PRIME 4 G2 (CH3 and CH4). One on SC LIVE 4 and SYSTEM ONE (AUX, with a phono preamp)."
+          "s": "PRIME 4、PRIME 4+ 与 PRIME 4 G2 可接两台唱机（CH3 和 CH4），SC LIVE 4 与 SYSTEM ONE 也可接两台（AUX，以及两个麦克风输入）。",
+          "t": "PRIME 4、PRIME 4+ 與 PRIME 4 G2 可接兩台唱盤（CH3 和 CH4），SC LIVE 4 與 SYSTEM ONE 也可接兩台（AUX，以及兩個麥克風輸入）。",
+          "e": "Two turntables on PRIME 4, PRIME 4+ and PRIME 4 G2 (CH3 and CH4), and on SC LIVE 4 and SYSTEM ONE (AUX and the two microphone inputs)."
         },
         {
-          "s": "默认关闭，按碟轨开启：`配置 → 播放 → DVS 碟轨 1` 至 `4`（SC LIVE 4 与 SYSTEM ONE 只有碟轨 1）。",
-          "t": "預設關閉，按碟軌開啟：`設定檔 → 播放 → DVS 碟軌 1` 至 `4`（SC LIVE 4 與 SYSTEM ONE 只有碟軌 1）。",
-          "e": "Off by default, switched on per deck: `Profile → Playback → DVS Deck 1` to `4` (Deck 1 only on SC LIVE 4 and SYSTEM ONE)."
+          "s": "默认关闭，按碟轨开启：`配置 → 播放 → DVS 碟轨 1` 至 `4`（SC LIVE 4 与 SYSTEM ONE 为碟轨 1 和 2）。",
+          "t": "預設關閉，按碟軌開啟：`設定檔 → 播放 → DVS 碟軌 1` 至 `4`（SC LIVE 4 與 SYSTEM ONE 為碟軌 1 和 2）。",
+          "e": "Off by default, switched on per deck: `Profile → Playback → DVS Deck 1` to `4` (Deck 1 and 2 on SC LIVE 4 and SYSTEM ONE)."
         }
       ],
       "quote": {
@@ -555,32 +555,52 @@ window.ENGINEX_INTRO = {
     }
   },
   "news": {
-    "title": { "s": "{v} r7 的新内容", "t": "{v} r7 的新內容", "e": "New in {v} r7" },
+    "title": { "s": "{v} r8 的新内容", "t": "{v} r8 的新內容", "e": "New in {v} r8" },
     "items": [
       {
-        "s": "**唱机也能用 SLIP 和 Loop Roll**：松手后，歌曲就在它本来该到的位置，和没有唱片的碟轨一样。",
-        "t": "**唱盤也能用 SLIP 和 Loop Roll**：放手後，歌曲就在它本來該到的位置，和沒有唱片的碟軌一樣。",
-        "e": "**SLIP and loop rolls work with your turntables**: let go, and the song is where it would have been without them, as on a deck without a record."
+        "s": "**CDJ-3000 与碟机联机**：CDJ 能打开碟机里的磁盘，看到碟机的碟轨和拍子；碟机上的流媒体歌曲会作为一张 SD 卡出现在 CDJ 上。",
+        "t": "**CDJ-3000 與播放機連線**：CDJ 能開啟播放機裡的磁碟，看到播放機的碟軌和拍子；播放機上的串流歌曲會作為一張 SD 卡出現在 CDJ 上。",
+        "e": "**A CDJ-3000 beside your unit**: it opens the drive in your unit, sees your decks and their beats, and finds your streaming songs on an SD card."
       },
       {
-        "s": "**存储卡和 U 盘可以干净地拔出**：碟轨上有带 Stems 的歌曲时也能弹出；关机后 Windows 不再提示修复存储卡。",
-        "t": "**記憶卡和隨身碟可以乾淨地拔出**：碟軌上有帶 Stems 的歌曲時也能退出；關機後 Windows 不再提示修復記憶卡。",
-        "e": "**Cards and sticks come out cleanly**: Eject works while songs with Stems are on the decks, and after you turn the unit off, Windows no longer offers to repair the card."
+        "s": "**自动混音，所有机型**：在控制中心的 `连续播放` 旁边选择它，歌单的下一首就会对着拍子进歌。碰一下推子或转盘，就由你接管。",
+        "t": "**自動混音，所有機型**：在控制中心的 `連續播放` 旁邊選擇它，歌單的下一首就會對著拍子進歌。碰一下推桿或轉盤，就由你接管。",
+        "e": "**Auto Mix on every model**: choose it beside `Continue` in the Control Center, and the next song of your list comes in on the beat. Touch a fader or the jog wheel, and the decks are yours."
       },
       {
-        "s": "**网页控制台记得你的手机**：保持登录，可以用自己的 PIN 打开，还能把碟机的设置存成手机上的一个文件。",
-        "t": "**網頁主控台記得你的手機**：保持登入，可以用自己的 PIN 開啟，還能把播放機的設定存成手機上的一個檔案。",
-        "e": "**The Web Console remembers your phone**: it stays signed in, opens with a PIN of your own, and can save the unit's settings as a file on your phone."
+        "s": "**Mod 升级后照常可用**：更换界面的 Mod 不用再等作者为每个新版本重做。",
+        "t": "**Mod 升級後照常可用**：更換介面的 Mod 不用再等作者為每個新版本重做。",
+        "e": "**Mods survive an update**: a Mod that changes the screens keeps working in the next version, without waiting for its author."
       },
       {
-        "s": "**PRIME 4 G2 与 SYSTEM ONE：麦克风 Echo 跟拍**：按主导碟轨的 1/4、1/2、3/4 或 1 拍重复。",
-        "t": "**PRIME 4 G2 與 SYSTEM ONE：麥克風 Echo 跟拍**：按主導碟軌的 1/4、1/2、3/4 或 1 拍重複。",
-        "e": "**PRIME 4 G2 and SYSTEM ONE: the microphone's echo on the beat**: 1/4, 1/2, 3/4 or 1 beat of the deck that leads."
+        "s": "**SYSTEM ONE 与 SC LIVE 4：两台唱机**：第一台接 AUX，第二台接两个麦克风输入。",
+        "t": "**SYSTEM ONE 與 SC LIVE 4：兩台唱盤**：第一台接 AUX，第二台接兩個麥克風輸入。",
+        "e": "**Two turntables on SYSTEM ONE and SC LIVE 4**: the first one on AUX, the second one on the two microphone inputs."
       }
     ],
     "before": {
-      "title": { "s": "{v}、r2 至 r6 的新内容", "t": "{v}、r2 至 r6 的新內容", "e": "New in {v} and r2 to r6" },
+      "title": { "s": "{v}、r2 至 r7 的新内容", "t": "{v}、r2 至 r7 的新內容", "e": "New in {v} and r2 to r7" },
       "items": [
+        {
+          "s": "**唱机也能用 SLIP 和 Loop Roll**：松手后，歌曲就在它本来该到的位置，和没有唱片的碟轨一样。",
+          "t": "**唱盤也能用 SLIP 和 Loop Roll**：放手後，歌曲就在它本來該到的位置，和沒有唱片的碟軌一樣。",
+          "e": "**SLIP and loop rolls work with your turntables**: let go, and the song is where it would have been without them, as on a deck without a record."
+        },
+        {
+          "s": "**存储卡和 U 盘可以干净地拔出**：碟轨上有带 Stems 的歌曲时也能弹出；关机后 Windows 不再提示修复存储卡。",
+          "t": "**記憶卡和隨身碟可以乾淨地拔出**：碟軌上有帶 Stems 的歌曲時也能退出；關機後 Windows 不再提示修復記憶卡。",
+          "e": "**Cards and sticks come out cleanly**: Eject works while songs with Stems are on the decks, and after you turn the unit off, Windows no longer offers to repair the card."
+        },
+        {
+          "s": "**网页控制台记得你的手机**：保持登录，可以用自己的 PIN 打开，还能把碟机的设置存成手机上的一个文件。",
+          "t": "**網頁主控台記得你的手機**：保持登入，可以用自己的 PIN 開啟，還能把播放機的設定存成手機上的一個檔案。",
+          "e": "**The Web Console remembers your phone**: it stays signed in, opens with a PIN of your own, and can save the unit's settings as a file on your phone."
+        },
+        {
+          "s": "**PRIME 4 G2 与 SYSTEM ONE：麦克风 Echo 跟拍**：按主导碟轨的 1/4、1/2、3/4 或 1 拍重复。",
+          "t": "**PRIME 4 G2 與 SYSTEM ONE：麥克風 Echo 跟拍**：按主導碟軌的 1/4、1/2、3/4 或 1 拍重複。",
+          "e": "**PRIME 4 G2 and SYSTEM ONE: the microphone's echo on the beat**: 1/4, 1/2, 3/4 or 1 beat of the deck that leads."
+        },
         {
           "s": "**唱机变速，音调不变**：用时间码唱片控制碟轨时，Key Lock 现在也有效：推动唱机的变速推子，歌曲的音调保持不变。",
           "t": "**唱盤變速，音調不變**：用時間碼唱片控制碟軌時，Key Lock 現在也有效：推動唱盤的變速推桿，歌曲的音調保持不變。",
@@ -600,26 +620,6 @@ window.ENGINEX_INTRO = {
           "s": "**开机直接进入电脑模式**：在网页控制台打开 `开机进入电脑模式`，开机后直接进入官方的电脑模式，可以只用一次或始终如此，不必先等 DJ 软件启动。",
           "t": "**開機直接進入電腦模式**：在網頁主控台開啟 `開機進入電腦模式`，開機後直接進入官方的電腦模式，可以只用一次或一律如此，不必先等 DJ 軟體啟動。",
           "e": "**Straight into Computer Mode**: `Start in Computer Mode` in the Web Console takes the unit there when you switch it on, once or always, without waiting for the DJ software first."
-        },
-        {
-          "s": "**大文件夹几秒打开**：卡上文件夹很多时，开机后第一次打开大文件夹可能要近两分钟。现在插入磁盘时就会提前读好。",
-          "t": "**大資料夾幾秒開啟**：卡上資料夾很多時，開機後第一次開啟大資料夾可能要近兩分鐘。現在插入磁碟時就會提前讀好。",
-          "e": "**Big folders open in seconds**: on a card with many folders, opening a big one for the first time after a start could take almost two minutes. Now the unit reads the folders ahead when you put the drive in."
-        },
-        {
-          "s": "**没有互联网也能用 CDJ、NAS 和自己的服务器**：只接一根网线也能打开并播放，里面的 WAV、AIFF、ALAC 与 Ogg 歌曲现在也能载入。",
-          "t": "**沒有網際網路也能用 CDJ、NAS 和自己的伺服器**：只接一條網路線也能開啟並播放，裡面的 WAV、AIFF、ALAC 與 Ogg 歌曲現在也能載入。",
-          "e": "**A CDJ, a NAS or your own server works without internet**: they open and play with nothing but a cable, and their WAV, AIFF, ALAC and Ogg songs load now, too."
-        },
-        {
-          "s": "**唱机更稳**：快速倒带后歌曲不再跳走，推动变速推子时波形平滑变化，BPM 会随唱片一直降到 0。",
-          "t": "**唱盤更穩**：快速倒帶後歌曲不再跳走，推動變速推桿時波形平滑變化，BPM 會隨唱片一直降到 0。",
-          "e": "**Turntables**: a fast backspin no longer makes the song jump, the waveform glides when you move the pitch slider, and the BPM goes down with the record to 0."
-        },
-        {
-          "s": "**电脑分轨更可靠**：短歌曲的 Stems 完整了，电脑工作时不会睡眠；电脑不在时，列表会等它回来。",
-          "t": "**電腦分軌更可靠**：短歌曲的 Stems 完整了，電腦工作時不會睡眠；電腦不在時，清單會等它回來。",
-          "e": "**Stems made by your computer**: short songs are complete now, the computer stays awake while it works, and a list of songs waits for it when it is away."
         }
       ]
     },
