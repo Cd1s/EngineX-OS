@@ -13031,7 +13031,7 @@ MIC_FX_ENTRIES = """
 STAGELINQ_TIMEOUT_ENTRY = """
 		EntryBase.ListEntry {
 			text: "StageLinQ Timeout"
-			visible: root.scBoard === "JP21" && !root.scOff("stagelinq-timeout")
+			visible: ["JP20", "JP21"].indexOf(root.scBoard) >= 0 && !root.scOff("stagelinq-timeout")
 			readonly property var ids: [5, 10, 15, 20, 30]
 			values: ["5 s", "10 s", "15 s", "20 s", "30 s"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scStagelinqTimeout))]

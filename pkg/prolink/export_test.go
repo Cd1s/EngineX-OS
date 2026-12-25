@@ -859,6 +859,59 @@ func TestExportIdentityFollowsPeers(t *testing.T) {
 	}
 }
 
+// #577: an SC LIVE 2 has Wi-Fi inside and its cable in a USB adapter, which the kernel lists after Wi-Fi. The unit
+// announced itself on Wi-Fi alone, and rekordbox on the cable waited for a player that never came.
+func TestTheCableGoesBeforeWiFi(t *testing.T) {
+	iface := func(index int, name string, flags net.Flags, cidr string) linkInterface {
+		ip, n, err := net.ParseCIDR(cidr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n.IP = ip
+		return linkInterface{net.Interface{Index: index, Name: name, HardwareAddr: net.HardwareAddr{2, 0, 0, 0, 0, byte(index)}, Flags: flags}, []net.Addr{n}}
+	}
+	const up, live = net.FlagUp | net.FlagBroadcast, net.FlagUp | net.FlagBroadcast | net.FlagRunning
+	lo := iface(1, "lo", net.FlagUp|net.FlagLoopback|net.FlagRunning, "127.0.0.1/8")
+	wifi := iface(3, "wlan0", live, "192.168.77.187/24")
+	direct := iface(5, "enu1u2", live, "169.254.31.7/16")
+	router := iface(5, "enu1u2", live, "192.168.77.238/24")
+	old := linkInterfaces
+	defer func() { linkInterfaces = old }()
+	for _, c := range []struct {
+		name string
+		has  []linkInterface
+		seen []string
+		want string
+	}{
+		{"an adapter to a computer, nobody seen yet", []linkInterface{lo, wifi, direct}, nil, "169.254.31.7"},
+		{"the computer is seen", []linkInterface{lo, wifi, direct}, []string{"169.254.9.9"}, "169.254.31.7"},
+		{"the players are on Wi-Fi", []linkInterface{lo, wifi, direct}, []string{"192.168.77.50"}, "192.168.77.187"},
+		{"cable and Wi-Fi on one router", []linkInterface{lo, wifi, router}, []string{"192.168.77.50"}, "192.168.77.238"},
+		{"the same, nobody seen yet", []linkInterface{lo, wifi, router}, nil, "192.168.77.238"},
+		{"an adapter without a cable", []linkInterface{lo, wifi, iface(5, "enu1u2", up, "169.254.31.7/16")}, nil, "192.168.77.187"},
+		{"the unit's network to a computer on its USB port", []linkInterface{lo, iface(2, "usb0", live, "192.168.155.1/28"), wifi}, nil, "192.168.77.187"},
+		{"nothing but Wi-Fi", []linkInterface{lo, wifi}, nil, "192.168.77.187"},
+		{"a player with its own socket, as before", []linkInterface{lo, iface(2, "eth0", live, "169.254.10.1/16"), wifi}, nil, "169.254.10.1"},
+		{"and its players on Wi-Fi", []linkInterface{lo, iface(2, "eth0", live, "169.254.10.1/16"), wifi}, []string{"192.168.77.50"}, "192.168.77.187"},
+	} {
+		linkInterfaces = func() ([]linkInterface, error) { return slices.Clone(c.has), nil }
+		var peers func() []net.IP
+		if c.seen != nil {
+			peers = func() []net.IP {
+				var ips []net.IP
+				for _, ip := range c.seen {
+					ips = append(ips, net.ParseIP(ip))
+				}
+				return ips
+			}
+		}
+		got, mac, broadcast, network, err := exportIdentity(ExportConfig{Peers: peers})
+		if err != nil || got.String() != c.want || !network.Contains(broadcast) || mac == nil {
+			t.Errorf("%s: %v (%v, %v, %v), want %s", c.name, got, mac, broadcast, err, c.want)
+		}
+	}
+}
+
 // #49: the status packets carry the decks this player plays, and master is
 // handed over the Pro DJ Link way (0x26 request, 0x27 answer on the beat port).
 func TestExportDeckMasterAndHandoff(t *testing.T) {

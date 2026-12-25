@@ -600,15 +600,46 @@ func listenLinkUDP(address string, broadcast bool) (*net.UDPConn, error) {
 	return p.(*net.UDPConn), nil
 }
 
+// linkRank puts a cable before Wi-Fi. The kernel lists a network adapter in a USB socket after
+// Wi-Fi, because it came later: an SC LIVE 2 or SC LIVE 4 with one announced itself on Wi-Fi, and
+// what listened on its cable never heard of it (#577). Last comes what leads to no player: a socket
+// without a cable, and the unit's own network to a computer on its USB port.
+func linkRank(iface net.Interface) int {
+	switch {
+	case iface.Flags&net.FlagRunning == 0, strings.HasPrefix(iface.Name, "usb"):
+		return 2
+	case strings.HasPrefix(iface.Name, "wl"):
+		return 1
+	}
+	return 0
+}
+
+type linkInterface struct {
+	net.Interface
+	addresses []net.Addr
+}
+
+// linkInterfaces lists what the unit is connected with; tests put another unit's in its place.
+var linkInterfaces = func() ([]linkInterface, error) {
+	all, err := net.Interfaces()
+	var out []linkInterface
+	for _, iface := range all {
+		addresses, _ := iface.Addrs()
+		out = append(out, linkInterface{iface, addresses})
+	}
+	return out, err
+}
+
 // exportIdentity picks the interface to export on: the one whose subnet holds a
 // Pro DJ Link device we have seen (cfg.Peers, our own addresses ignored), else
-// the first usable one. A deck on Wi-Fi with a bare link-local eth0 then follows
-// the players to Wi-Fi, and a booth cable keeps eth0.
+// the first usable one, both in the order of linkRank. A deck on Wi-Fi with a bare
+// link-local eth0 then follows the players to Wi-Fi, and a booth cable keeps eth0.
 func exportIdentity(cfg ExportConfig) (net.IP, net.HardwareAddr, net.IP, *net.IPNet, error) {
-	interfaces, err := net.Interfaces()
+	interfaces, err := linkInterfaces()
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
+	slices.SortStableFunc(interfaces, func(a, b linkInterface) int { return linkRank(a.Interface) - linkRank(b.Interface) })
 	explicit := cfg.IP != nil && !cfg.IP.IsUnspecified()
 	var peers []net.IP
 	if cfg.Peers != nil && !explicit {
@@ -619,8 +650,7 @@ func exportIdentity(cfg ExportConfig) (net.IP, net.HardwareAddr, net.IP, *net.IP
 		if iface.Flags&net.FlagUp == 0 {
 			continue
 		}
-		addresses, _ := iface.Addrs()
-		for _, address := range addresses {
+		for _, address := range iface.addresses {
 			n, ok := address.(*net.IPNet)
 			if !ok || n.IP.To4() == nil {
 				continue

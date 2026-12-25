@@ -85,8 +85,9 @@ type uiCapabilities struct {
 	ParameterButtons bool `json:"parameterButtons"`
 	StemsEq          bool `json:"stemsEq"`
 	LineInAux        bool `json:"lineInAux"`
-	// StagelinqTimeout: the StageLinQ peer expiry site the UI hook can lengthen exists
-	// only in the SC LIVE 4's Engine (stagelinq-timeout, test_stagelinq_wlan.c).
+	// StagelinqTimeout: the StageLinQ peer expiry site the UI hook can lengthen exists only in the
+	// newer 32-bit Engine (stagelinq-timeout, test_stagelinq_wlan.c). Offered on its two models that
+	// have no network socket and were asked for: SC LIVE 4 and SC LIVE 2 (#577).
 	StagelinqTimeout bool `json:"stagelinqTimeout"`
 	Gen2             bool `json:"gen2"`
 	RemoteStems      bool `json:"remoteStems"`
@@ -152,7 +153,7 @@ func boardCapabilities(board string) uiCapabilities {
 		ParameterButtons: parameterButtonBoards[board],
 		StemsEq:          !isPlayer,
 		LineInAux:        board == "SCLIVE4",
-		StagelinqTimeout: board == "SCLIVE4",
+		StagelinqTimeout: board == "SCLIVE4" || board == "SCLIVE2",
 		Gen2:             dataBundleBoards[board],
 		RemoteStems:      true,
 		JogWheel:         !isPlayer && !motorizedBoards[board],
