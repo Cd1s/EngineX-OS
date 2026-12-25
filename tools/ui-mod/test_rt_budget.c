@@ -472,7 +472,9 @@ int main(void)
             failures += misses;
         }
     }
-    { /* SC LIVE 4 with two turntables: AUX in the upper halves of two words, MIC 1 and MIC 2 in the lower ones, all of it read and all of it silent for Engine */
+    /* SC LIVE 4 with two turntables: AUX in the upper halves of two words, MIC 1 and MIC 2 in the lower ones, all of it read and all of it silent for Engine. Once
+     * more with Deck 2's record straight from the cartridge: the missing curve of a preamp is put on in front of its tracker. */
+    for (int bare = 0; bare < 2; bare++) {
         static struct dvs_rt_ring both;
         static struct dvs_rt_slot slots[DVS_RT_SLOTS];
         static uint32_t words[512 * 2];
@@ -483,6 +485,8 @@ int main(void)
         both.packed_aux_mic = 1;
         both.active_mask = both.hush = 3u;
         both.carrier[0] = both.carrier[1] = 1000;
+        both.mics = bare ? 2u : 0u;
+        both.curve = bare ? 2u : 0u;
         for (int pass = 0; pass < PASSES; pass++) {
             uint64_t peak = 0;
             for (int b = 0, at = 0; b < BLOCKS; b++) {
@@ -506,7 +510,7 @@ int main(void)
             }
             if (peak < best) best = peak;
         }
-        report("dvs-rt-tap-aux-and-mics", 512, 5, budget, best, best > budget);
+        report(bare ? "dvs-rt-tap-aux-and-cartridge" : "dvs-rt-tap-aux-and-mics", 512, 5, budget, best, best > budget);
         failures += best > budget;
     }
     { /* PRIME 4 / PRIME 4+ with CH3 and CH4 for DVS: what the tap above gets on top, Engine's block limited and sorted, a captured one sorted back */

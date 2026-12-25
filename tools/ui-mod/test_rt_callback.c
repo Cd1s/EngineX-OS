@@ -836,6 +836,9 @@ static void audio_block(int channels, int frames) {
         both.slots = dvs_ring.slots;
         both.packed_aux_mic = 1;
         both.active_mask = both.hush = 3u;
+        both.mics = 2u; /* Deck 2's record comes straight from the cartridge, and now and then the missing curve begins anew */
+        static unsigned anew;
+        both.curve = ++anew % 50u ? 2u : 0u;
         both.tail = both.head;
         static int32_t words[MAX_FRAMES * 2];
         for (int i = 0; i < frames * 2; i++) words[i] = (int32_t)((uint32_t)rt_dvs_tone[(rt_dvs_at + (unsigned)i / 2u) % 48u][i & 1] & 0xffff0000u) | ((rt_dvs_tone[(rt_dvs_at + (unsigned)i / 2u) % 48u][i & 1] >> 16) & 0xffff);
