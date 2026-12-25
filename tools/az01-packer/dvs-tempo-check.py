@@ -9,7 +9,7 @@ against another deck at 0 %. A record that runs out takes the number along, down
 import time
 
 import numpy as np
-from dvs_ask import RATE, ramp, steady, turning
+from dvs_ask import BESIDE, RATE, ramp, steady, turning
 
 
 def watch(ask, d, until, every=0.15):
@@ -54,7 +54,7 @@ def run(ask):
     x, y = ask.js("[look(%d), look(%d)]" % (d, o))
     c = watch(ask, d, 14.8)
     x2, y2 = ask.js("[look(%d), look(%d)]" % (d, o))
-    heard = (x2["pos"] - x["pos"]) / (y2["pos"] - y["pos"])
+    heard = (x2["pos"] - x["pos"]) / (y2["pos"] - y["pos"]) * (BESIDE if ask.beside else 1.0)  # with SBX_BESIDE the other deck follows a record too
     ask.check(all(close(r, 1.04, 0.0008) for r in c) and abs(heard - 1.04) < 0.012, "settled at +4 %%: %s, the deck runs %.4f times" % (c[-1:], heard))
     ask.check(len({r[1:] for r in c}) <= 2, "still for 5 s: %s" % sorted({r[1:] for r in c}))
     ask.at(18.5)

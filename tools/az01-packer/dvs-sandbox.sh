@@ -33,7 +33,7 @@
 #   SBX_HOOK_OFF="<names>" (these features of the hook are off, as the official software has them: hook_features.h),
 #   SBX_NO_DRAW=1 (nothing is painted: a busy host's software renderer needs 100 ms and more for a picture, and the interface answers that much later),
 #   SBX_BESIDE=1 (JP21, RMZ2, any SBX_ASK script: the unit's other turntable plays its own record all the while, dvs_ask.py),
-#   SBX_STEMS=1 (the 32-bit models: Engine can make Stems, of four known tones) or SBX_DRIVE=1 (it has a drive to record to): dvs-stems-check.py,
+#   SBX_STEMS=1 (the 32-bit models: Engine can make Stems, of four known tones) or SBX_DRIVE=1 (it has a drive to record to; SBX_STICK=<folder>: with these files on it): dvs-stems-check.py, dvs-set-check.py,
 #   SBX_CUT=1 (JP21: the check says what the switch on the unit's back cuts off, dvs-missing-check.py),
 #   SBX_BOARD=JC11|JC11S|JP24|RMZ2|JP21 (JP24, RMZ2: the 64-bit Engine, the unit's own inputs on six channels; JP24: CH3 on pair 1, CH4 on pair 2; RMZ2: AUX on pair 1; JP21: SC LIVE 4, AUX in the upper halves of two words and MIC 1 / MIC 2 in the lower ones, with SBX_DECK=2 the record is on these; JP07, JP13, with SBX_ASK:
 #   SC5000 and SC6000, which have no DVS, for link-beat-check.py), SBX_IMG=<firmware image>, SBX_HOOK=<libengine-ui-hook.so> (default: built from this tree,
@@ -614,6 +614,7 @@ if [ "${SBX_STEMS:-0}" = 1 ]; then # Engine's Stems processor answers with four 
 fi
 if [ "${SBX_DRIVE:-0}" = 1 ]; then # for Engine's recorder. With it Engine keeps no analysis of a song here: no Stems then
     mkdir -p "$R/media"; mount -t tmpfs tmpfs "$R/media"; mkdir -p "$R/media/STICK"
+    [ -z "${SBX_STICK:-}" ] || cp -a "$SBX_STICK/." "$R/media/STICK/"
     EXTRA=(-extraDriveDir=/media/STICK)
 fi
 cp "$W/dvs-track.wav" "$R/data/music/dvs-track.wav"

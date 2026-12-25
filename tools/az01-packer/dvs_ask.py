@@ -308,6 +308,7 @@ class Ask:
         clock, worst, looks = np.array(self.beside_clock), 0.0, 0
         for n in range(1, self.starts + 1):
             c = clock[clock[:, 2] == n]
+            c = c[c[:, 1] < c[:, 1].max() - 0.05]  # the seconds are the first record's: when it is over they stand, and the other turntable goes on
             if len(c) < 200:
                 continue
             r = rows[(rows[:, 0] > c[0, 0] + 4.0) & (rows[:, 0] < c[-1, 0] - 0.3)]  # it has been found again, and the record has not stopped yet

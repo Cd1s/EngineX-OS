@@ -180,7 +180,7 @@ def stemmed_deck():
         have = browse()
         track = max(have, key=lambda r: int(r[0]))[0] if have else ""  # the newest row
         js("render(%s)" % json.dumps(track))
-        have = until(rows, lambda r: any(x[0] == track and x[1] == 3 for x in r), 120, 0.5)
+        have = until(rows, lambda r: any(x[0] == track and x[1] == 3 for x in r), max(120, int(os.environ.get("SFX_TRACK_SECONDS") or 0)), 0.5)
         if not check(any(x[0] == track and x[1] == 3 for x in have), "its Stems are rendered", have):
             return False
     track = [r[0] for r in have if r[1] == 3][0]

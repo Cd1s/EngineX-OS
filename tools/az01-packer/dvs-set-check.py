@@ -7,7 +7,12 @@ Every round has ten seconds. In the first six each record does something of its 
 put down elsewhere, or nothing), and on both decks buttons are pressed: Key Lock, SLIP with a held hot cue, loop rolls, loops, beat jumps, SYNC, PLAY, another song.
 In the last four both records turn evenly, and both decks have to go exactly as fast as their own one. Each input hears a hundredth of the other record as well, and
 for one round in ten one needle is up: its deck stands, however loud the other record is. At the end no block of sound was dropped, and Engine said nothing.
+SET_STEMS=1 (with SBX_STEMS=1): Deck 1 keeps a song with its Stems, and Stems pads are pressed on it. SET_RECORD=1 (with SBX_DRIVE=1): Engine's recorder runs all the
+time. With a drive the stand-in unit makes no Stems, and a 64-bit one never does. Both together, and SYSTEM ONE: SBX_DRIVE=1 SBX_STICK=<work dir>/stick, the drive of
+`SFX_CASES=ready SFX_TRACK_SECONDS=420 stem-fx-sandbox.sh <work dir> JP21`. And what the unit wrote into its log meanwhile is counted: nothing may repeat every few seconds.
 """
+import collections
+import glob
 import importlib.util
 import json
 import os
@@ -23,6 +28,9 @@ from dvs_ask import RATE, SECOND, UP, beats, ramp, steady
 here = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("two", here + "/dvs-two-check.py")
 two = importlib.util.module_from_spec(spec); spec.loader.exec_module(two)
+spec = importlib.util.spec_from_file_location("stems", here + "/dvs-stems-check.py")
+stems = importlib.util.module_from_spec(spec); spec.loader.exec_module(stems)
+STEMS, RECORD = os.environ.get("SET_STEMS") == "1", os.environ.get("SET_RECORD") == "1"
 ROUNDS, SEED, MOVES, ROUND = int(os.environ.get("SET_ROUNDS", "60")), int(os.environ.get("SET_SEED", "1")), 6.0, 10.0
 
 
@@ -82,13 +90,56 @@ def counters(ask):
     return {k: s[k] for k in ("ringDropped", "mmapDupFrames", "rate")}
 
 
+def said(ask, since=None):
+    """What Engine, our hook, the decoder and our service have written, without the bench's own lines; or how far they are."""
+    files = [ask.work + "/" + n for n in ("engine.log", "stream-sync.log")]
+    if since is None:
+        return [os.path.getsize(f) for f in files]
+    out = collections.Counter()
+    for f, at in zip(files, since):
+        with open(f, errors="replace") as h:
+            h.seek(at)
+            for line in h:
+                if line.strip() and "DVSSBX" not in line and "failed to create midi in port" not in line:  # the stand-in panel has room for so many handles only
+                    out[re.sub(r"0x[0-9a-f]+|[-+]?\d+(\.\d+)?", "#", line.strip())[:150]] += 1
+    return out
+
+
+def song_of_the_drive(ask):
+    """Deck 1 gets the song of the drive that has Stems there."""
+    for n in range(1, 9):
+        name = "/media/STICK/music/parts-%d.wav" % n
+        ask.js('const u = tr("/Client/Librarian/AddToDatabaseAndLoadToDeck1"); u.url = ""; u.url = "file://%s"' % name)
+        if stems.wait(lambda: ask.js('!!opt("/Engine/Deck1/Track/Stemmed").state && /parts-%d/.test(opt("/Engine/Deck1/Track/FileName").string)' % n), bool, 12):
+            return ask.check(True, "Deck 1 has %s with its Stems" % name)
+    raise RuntimeError("no song on the drive has Stems")
+
+
+def recorder(ask, on):
+    """Engine's own recorder, on until it is switched off; then the seconds that it wrote."""
+    if on:
+        ask.js("tr('/GUI/RecordingView').state = true")
+        if stems.wait(lambda: stems.rec(ask), lambda v: v in ("DriveSelect", "Ready"), 15) == "DriveSelect":
+            ask.js("tr('/Client/Librarian/DevicesController/RecordingDevices').string = '/media/STICK'")
+        stems.wait(lambda: stems.rec(ask), lambda v: v == "Ready", 15); stems.rec(ask, "Start")
+        ask.check(stems.rec(ask) == "Recording", "Engine's recorder runs: %s" % stems.rec(ask))
+        return ask.js("tr('/GUI/RecordingView').state = false")
+    ask.js("tr('/GUI/RecordingView').state = true"); still = stems.rec(ask); stems.rec(ask, "Stop")
+    size = max([os.path.getsize(f) for f in glob.glob(ask.root + "/media/STICK/Sessions/*")] or [0])
+    ask.check(still == "Recording" and size > 100000 * ROUNDS * ROUND, "and it ran to the end (%s): %d MB" % (still, size >> 20))
+
+
 def run(ask):
     rnd = random.Random(SEED)
     for name, bpm in (("a", 120), ("b", 126), ("c", 124), ("d", 128)):
         beats(ask.root + "/data/music/set-%s.wav" % name, bpm, 400)
     load = lambda d, name: ask.js('tr("/Client/Librarian/AddToDatabaseAndLoadToDeck%d").url = "file:///data/music/set-%s.wav"' % (d, name))
     ready = lambda d: ask.until('opt("/Engine/Deck%d/Track/SongLoaded").state && opt("/Engine/Deck%d/Track/SongAnalyzed").state' % (d, d), 120)
-    for d, others in ((1, "ca"), (2, "db")):  # all four are known, and the first one is on the deck
+    if STEMS and os.environ.get("SBX_STICK"):
+        song_of_the_drive(ask)
+    elif STEMS:
+        stems.songs(ask)
+    for d, others in ((2, "acdb"),) if STEMS else ((1, "ca"), (2, "db")):  # all four are known, and the first one is on the deck
         for name in others:
             load(d, name); time.sleep(1.0); ready(d)
     ask.settings(dvs_deck1="serato", dvs_deck2="traktor", dvs_start1=0, dvs_start2=0)
@@ -98,6 +149,9 @@ def run(ask):
     log = ask.work + "/engine.log"
     words = lambda: {re.sub(r"0x[0-9a-f]+|\d+", "#", line)[:110] for line in open(log, errors="replace") if re.search(r"\[(E|C|F)\]|assert|terminate|xrun|underrun", line)}
     before, pid = words(), ask.engine()[0]
+    if RECORD:
+        recorder(ask, True)
+    wrote = said(ask)
     ask.start(); ask.at(3.0)
     count, done, worst, late = counters(ask), {}, [0.0, 0.0], 0
     p = lambda d, what: '"/Engine/Deck%d/%s"' % (d, what)
@@ -127,6 +181,8 @@ def run(ask):
             press(d, rnd.choice(("Sync", "Sync", "UnSync")))
         elif what == "PLAY":
             put(d, "Play", True); time.sleep(0.4); put(d, "Play", False)
+        elif what == "another song" and STEMS and d == 1:
+            what = "a Stems pad"; stems.pad(ask, 1, rnd.choice(stems.PADS))
         elif what == "another song":
             load(d, rnd.choice("abcd"))
         return what
@@ -150,6 +206,7 @@ def run(ask):
         if k % 10 == 9:
             ask.say("     %3.0f s: worst so far %.4f and %.4f; %s" % (t + ROUND, worst[0], worst[1], counters(ask)))
     end = counters(ask)
+    log_ = said(ask, wrote)
     ask.say("     buttons: " + ", ".join("%s %d" % x for x in sorted(done.items())) + "; %d rounds were not looked at, the host was late" % late)
     ask.check(late <= ROUNDS // 5, "enough rounds were looked at")
     ask.say("     deck 1's record: %s; deck 2's: %s" % tuple({w: sum(x[0] == w for x in r[1]) for w in {x[0] for x in r[1]}} for r in (one, two_)))
@@ -158,4 +215,12 @@ def run(ask):
     ask.check(ask.engine()[0] == pid, "it is the same Engine")
     new = words() - before
     ask.check(not new, "Engine said nothing: %s" % sorted(new)[:6])
+    if STEMS:
+        ask.check(ask.js('!!opt("/Engine/Deck1/Track/Stemmed").state'), "Deck 1 has its Stems to the end")
+    if RECORD:
+        recorder(ask, False)
+    for line, n in log_.most_common(12):
+        ask.say("     in the log %4d times: %s" % (n, line))
+    often = {line: n for line, n in log_.items() if n > max(10, ROUNDS * ROUND / 20) and "the needle" not in line}  # each needle that is put down is a line, 40 and then one every 15 s
+    ask.check(not often, "%d lines in the log in %d minutes, none of them every few seconds: %s" % (sum(log_.values()), ROUNDS * ROUND / 60, often))
     ask.stop()
