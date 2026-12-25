@@ -1,0 +1,544 @@
+"""#576: Stems for a drive that is plugged into the computer (drive_stems.py). The model is a stand-in; the library, the drive and the files are real."""
+import contextlib
+import errno
+import io
+import os
+from pathlib import Path
+import sqlite3
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+import wave
+
+import numpy as np
+
+import drive_stems as d
+import worker
+
+try:
+    import av
+    import engine_aac
+    engine_aac.EngineEncoder(44100, 2)
+    HAVE_AV = True
+except (ImportError, RuntimeError):
+    HAVE_AV = False
+
+UUID = '11111111-aaaa-bbbb-cccc-222222222222'
+DESK = '99999999-aaaa-bbbb-cccc-000000000000'
+SCHEMA = '''CREATE TABLE Information (id INTEGER PRIMARY KEY, uuid TEXT);
+CREATE TABLE Track (id INTEGER PRIMARY KEY, length INTEGER, path TEXT, filename TEXT, title TEXT, artist TEXT, streamingSource TEXT, uri TEXT, dateAdded INTEGER,
+                    originDatabaseUuid TEXT, originTrackId INTEGER);'''
+
+
+def music(seconds, rate=44100, seed=1):
+    t = np.arange(int(seconds * rate)) / rate
+    g = np.random.default_rng(seed)
+    x = 0.3 * np.sin(2 * np.pi * 220 * t) + 0.05 * g.standard_normal(len(t))
+    return np.stack([x, 0.5 * x + 0.1 * np.sin(2 * np.pi * 331 * t)]).astype(np.float32)
+
+
+def wav(path, seconds=3.0, rate=44100, channels=2, seed=1):
+    x = (music(seconds, rate, seed)[:channels] * 32767).astype('<i2')
+    with wave.open(str(path), 'wb') as w:
+        w.setnchannels(channels)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(x.T.tobytes())
+    return x
+
+
+def quarters(x, rate):
+    return np.repeat(x[None] * np.float32(0.25), 4, axis=0)
+
+
+class FakeMaker(d.Maker):
+    """The real decoder, windows, encoder and file, with a model that gives each part a quarter of the song."""
+
+    def __init__(self, model='htdemucs_ft', separate=quarters):
+        self.model, self.worker, self.separate = model, worker, separate
+
+
+class PlainMaker:
+    """Without PyAV: only what lands on the drive."""
+    model = 'htdemucs'
+
+    def __init__(self, act=None):
+        self.act, self.made = act, []
+
+    def make(self, path, out, tell=lambda seconds: None):
+        out.write(b'half')
+        if self.act:
+            self.act(path, out)
+        out.write(b' and whole')
+        self.made.append(os.path.basename(path))
+        return 3.0
+
+
+class Drive(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.root = Path(t.name) / 'STICK'
+        self.lib = self.root / 'Engine Library'
+        (self.lib / 'Database2').mkdir(parents=True)
+        (self.root / 'music').mkdir()
+        self.db = sqlite3.connect(self.lib / 'Database2' / 'm.db')
+        self.addCleanup(self.db.close)
+        self.db.executescript(SCHEMA)
+        self.db.execute('INSERT INTO Information VALUES (1, ?)', (UUID.upper(),))
+        self.said = io.StringIO()
+
+    def song(self, id_, name=None, origin=(None, None), stream=None, **sound):
+        name = name or 'song%d.wav' % id_
+        if stream is None:
+            wav(self.root / 'music' / name, seed=id_, **sound)
+        self.db.execute('INSERT INTO Track VALUES (?, 3, ?, ?, ?, ?, ?, NULL, ?, ?, ?)',
+                        (id_, '../music/' + name, name, 'Title %d' % id_, 'Artist', stream, id_, origin[0], origin[1]))
+        self.db.commit()
+
+    def stems(self, where, name, content=b'x' * 10):
+        p = self.lib / where / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(content)
+        return p
+
+    def run_it(self, maker=None, **kw):
+        with contextlib.redirect_stdout(self.said):
+            return d.run(str(self.root), kw.pop('high', True), maker=maker or PlainMaker(), **kw)
+
+    def ours(self):
+        p = self.lib / '.enginex' / 'stems'
+        return sorted(os.listdir(p)) if p.is_dir() else []
+
+    def all_files(self):
+        return {str(p.relative_to(self.root)): (p.stat().st_size, p.stat().st_mtime_ns, p.read_bytes()) for p in self.root.rglob('*') if p.is_file()}
+
+
+class LibraryTests(Drive):
+    def test_only_songs_without_stems_and_the_names_a_unit_gives_them(self):
+        self.song(1)
+        self.song(2, origin=(DESK, 88))  # Engine DJ exported it: its Stems have the number it has there
+        self.song(3)
+        self.song(4)
+        self.song(5)
+        self.song(6, stream='TIDAL')
+        self.song(7, origin=(UUID, 7))
+        self.stems('Stems', '3 %s.stems' % UUID)
+        self.stems('.enginex/stems', '4 %s.stems' % UUID)
+        self.stems('.enginex/stems-old', '5 %s.stems.enginex' % UUID)  # it waits for new ones on a unit
+        self.stems('Stems', '7 %s.stems' % UUID, b'')  # a unit was switched off while it wrote
+        before = self.all_files()
+        made, left = self.run_it()
+        self.assertEqual((made, left), (3, {}))
+        self.assertEqual(self.ours(), ['1 %s.stems' % UUID, '4 %s.stems' % UUID, '7 %s.stems' % UUID, '88 %s.stems' % DESK, 'made.tsv'])
+        after = self.all_files()
+        self.assertEqual({k for k in before if k not in after}, {'Engine Library/Stems/7 %s.stems' % UUID})  # empty, and it would hide the new one
+        self.assertEqual({k: v for k, v in before.items() if k in after}, {k: after[k] for k in before if k in after}, 'nothing else on the drive changes')
+        self.assertEqual(self.run_it(), (0, {}))
+
+    def test_the_newest_songs_come_first(self):
+        for i in (1, 2, 3):
+            self.song(i)
+        m = PlainMaker()
+        self.run_it(m)
+        self.assertEqual(m.made, ['song3.wav', 'song2.wav', 'song1.wav'])
+
+    def test_the_list_says_what_made_them(self):
+        self.song(1)
+        self.run_it()
+        row = (self.lib / '.enginex/stems/made.tsv').read_text().split('\t')
+        self.assertEqual(row[1:], ['14', 'htdemucs', 'htdemucs', '1 %s.stems\n' % UUID])
+        self.assertGreater(int(row[0]), 1_700_000_000)
+
+    def test_a_library_in_use_or_none_at_all(self):
+        self.song(1)
+        for tail in ('-journal', '-wal'):
+            p = self.lib / 'Database2' / ('m.db' + tail)
+            p.write_bytes(b'something')
+            with self.assertRaisesRegex(d.Stop, 'open in another program'):
+                self.run_it()
+            p.write_bytes(b'')  # Engine leaves an empty one
+        self.assertEqual(self.run_it()[0], 1)
+        with tempfile.TemporaryDirectory() as other:
+            with self.assertRaisesRegex(d.Stop, 'no Engine library'):
+                d.run(other, True, maker=PlainMaker())
+            os.mkdir(os.path.join(other, 'PIONEER'))
+            with self.assertRaisesRegex(d.Stop, 'rekordbox drive has no Engine library yet'):
+                d.run(other, True, maker=PlainMaker())
+
+    def test_two_songs_under_one_name_are_left_out(self):
+        self.song(1, origin=(DESK, 5))
+        self.song(2, origin=(DESK, 5))
+        made, left = self.run_it()
+        self.assertEqual((made, list(left.values())), (0, [['Artist - Title 2']]))
+
+    def test_accents_in_another_spelling(self):
+        self.song(1, name='Cafe\u0301.wav')
+        self.db.execute("UPDATE Track SET path = '../music/Caf\u00e9.wav'")
+        self.db.commit()
+        self.assertEqual(self.run_it()[0], 1)
+
+    def test_two_computers_share_the_songs_and_join_them(self):
+        for i in range(1, 21):
+            self.song(i)
+        songs, _ = d.songs_of(str(self.lib))
+        halves = [{s.name for s in d.wanted(songs, str(self.lib), part=(i, 2))[0]} for i in (1, 2)]
+        self.assertFalse(halves[0] & halves[1])
+        self.assertEqual(len(halves[0] | halves[1]), 20)
+        self.assertGreater(min(map(len, halves)), 4)
+        import shutil
+        copy = self.root.parent / 'COPY'
+        shutil.copytree(self.root, copy)
+        self.run_it(part=(1, 2))
+        with contextlib.redirect_stdout(self.said):
+            d.run(str(copy), True, part=(2, 2), maker=PlainMaker())
+        self.assertIn('made-1of2.tsv', self.ours())
+        self.assertEqual(d.join(str(self.root), str(copy)), len(halves[1]))
+        self.assertEqual({n for n in self.ours() if n.endswith('.stems')}, halves[0] | halves[1])
+        self.assertEqual(self.run_it(), (0, {}))
+        self.assertEqual(len(d.stems_there(str(self.lib))[1]), 20, 'every one has its line')
+        db = sqlite3.connect(copy / 'Engine Library/Database2/m.db')
+        db.execute("UPDATE Information SET uuid = ?", (DESK,))
+        db.commit()
+        db.close()
+        with self.assertRaisesRegex(d.Stop, 'two different libraries'):
+            d.join(str(self.root), str(copy))
+
+
+class BetterTests(Drive):
+    def test_better_ones_replace_the_others_and_nothing_is_lost(self):
+        for i in (1, 2, 3, 4):
+            self.song(i)
+        unit = self.stems('Stems', '1 %s.stems' % UUID, b'made by the unit')
+        self.stems('.enginex/stems', '2 %s.stems' % UUID, b'standard of a computer')
+        self.stems('.enginex/stems', '3 %s.stems' % UUID, b'high')
+        self.stems('.enginex/stems', 'made.tsv', ('5\t22\thtdemucs\thtdemucs\t2 %s.stems\n5\t4\thtdemucs\thtdemucs_ft\t3 %s.stems\n' % (UUID, UUID)).encode())
+        with self.assertRaisesRegex(d.Stop, '--high-quality'):
+            self.run_it(high=False, better=True)
+        m = PlainMaker()
+        m.model = 'htdemucs_ft'
+        self.assertEqual(self.run_it(m, better=True), (3, {}))
+        self.assertEqual(m.made, ['song4.wav', 'song2.wav', 'song1.wav'], 'first the one without, and not the one that is High')
+        self.assertFalse(unit.exists(), 'it would hide the better ones')
+        self.assertEqual((self.lib / '.enginex/stems-old' / unit.name).read_bytes(), b'made by the unit', 'it waits where a unit looks for it')
+        self.assertEqual((self.lib / '.enginex/stems' / unit.name).read_bytes(), b'half and whole')
+        self.assertEqual(self.run_it(m, better=True), (0, {}))
+
+
+class TroubleTests(Drive):
+    """What a stop, a pulled drive or a full one leaves: no half file, no changed library, and the next start goes on."""
+
+    def after(self, act, words, songs=3, second=None):
+        for i in range(1, songs + 1):
+            self.song(i)
+        before = self.all_files()
+        left = {'n': 2}
+
+        def at_the_second(path, out):
+            left['n'] -= 1
+            if not left['n']:
+                act(path, out)
+        with self.assertRaisesRegex(d.Stop, words):
+            self.run_it(PlainMaker(at_the_second))
+        self.assertEqual(self.ours(), ['3 %s.stems' % UUID, 'made.tsv'])
+        self.assertEqual({k: v for k, v in self.all_files().items() if k in before}, before)
+        self.assertEqual(self.run_it(), (songs - 1, {}))
+
+    def test_ctrl_c(self):
+        def stop(path, out):
+            raise KeyboardInterrupt
+        self.after(stop, r'Stopped\. 1 song made, 2 left')
+
+    def test_the_drive_is_full(self):
+        def full(path, out):
+            raise OSError(errno.ENOSPC, 'No space left on device')
+        self.after(full, r'The drive is full\. 1 song made')
+
+    def test_no_room_is_said_before_the_work(self):
+        self.song(1)
+        m = PlainMaker()
+        with mock.patch.object(d, 'free', return_value=d.KEEP_FREE), self.assertRaisesRegex(d.Stop, 'The drive is full'):
+            self.run_it(m)
+        self.assertEqual((m.made, self.ours()), ([], []))
+
+    def test_the_drive_is_pulled(self):
+        away = self.root.parent / 'away'
+        for i in (1, 2):
+            self.song(i)
+
+        def pull(path, out):
+            if os.path.basename(path) == 'song1.wav':
+                os.rename(self.root, away)
+                raise OSError(errno.EIO, 'Input/output error')
+        with self.assertRaisesRegex(d.Stop, r'The drive is gone.* 1 song made'):
+            self.run_it(PlainMaker(pull))
+        os.rename(away, self.root)
+        self.assertIn('1 %s.stems.part' % UUID, self.ours(), 'nobody could take it away; it has no name that a unit reads')
+        self.assertEqual(self.run_it(), (1, {}))
+        self.assertEqual(self.ours(), ['1 %s.stems' % UUID, '2 %s.stems' % UUID, 'made.tsv'])
+
+    def test_another_drive_at_the_same_place(self):
+        self.song(1)
+
+        def swap(path, out):
+            db = sqlite3.connect(self.lib / 'Database2' / 'm.db')
+            db.execute('UPDATE Information SET uuid = ?', (DESK,))
+            db.commit()
+            db.close()
+        with self.assertRaisesRegex(d.Stop, 'The drive is gone'):
+            self.run_it(PlainMaker(swap))
+        self.assertEqual(self.ours(), [])
+
+    def test_one_song_that_fails_does_not_stop_the_others_but_three_do(self):
+        for i in range(1, 7):
+            self.song(i)
+
+        def bad(names):
+            def act(path, out):
+                if os.path.basename(path) in names:
+                    raise RuntimeError('no memory\nand more')
+            return act
+        made, left = self.run_it(PlainMaker(bad({'song5.wav', 'song3.wav'})))
+        self.assertEqual((made, left), (4, {'it did not work: no memory': ['Artist - Title 5', 'Artist - Title 3']}))
+        for n in self.ours():
+            os.remove(self.lib / '.enginex/stems' / n)
+        with self.assertRaisesRegex(d.Stop, 'Three songs in a row'):
+            self.run_it(PlainMaker(bad({'song5.wav', 'song4.wav', 'song3.wav'})))
+        self.assertEqual(self.ours(), ['6 %s.stems' % UUID, 'made.tsv'])
+
+    def test_a_song_whose_file_is_not_there(self):
+        self.song(1)
+        os.remove(self.root / 'music/song1.wav')
+        self.assertEqual(self.run_it(), (0, {'its file is not on the drive': ['Artist - Title 1']}))
+
+    @unittest.skipUnless(os.name == 'posix' and os.geteuid() != 0, 'root writes everywhere')
+    def test_a_drive_this_computer_cannot_write_to(self):
+        self.song(1)
+        os.chmod(self.lib, 0o555)
+        self.addCleanup(os.chmod, self.lib, 0o755)
+        with self.assertRaisesRegex(d.Stop, 'cannot write to the drive'):
+            self.run_it()
+
+    def test_a_line_that_was_cut_off_does_not_swallow_the_next_one(self):
+        self.song(1)
+        self.stems('.enginex/stems', 'made.tsv', b'5\t10\thtdemucs\thtdem')
+        self.run_it()
+        self.assertEqual(d.stems_there(str(self.lib))[1], {'1 %s.stems' % UUID: (14, 'htdemucs')})
+
+
+class LauncherTests(Drive):
+    def ask(self, typed, high=False, drives=None, wait=5):
+        r, w = os.pipe()
+        if typed is not None:
+            os.write(w, typed.encode())
+        out, err = io.StringIO(), io.StringIO()
+        with os.fdopen(r) as keys, mock.patch.object(sys, 'stdin', keys), mock.patch.object(d, 'drives', return_value=[str(self.root)] if drives is None else drives), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            d.offer(high, wait)
+        os.close(w)
+        return out.getvalue(), err.getvalue()
+
+    @unittest.skipUnless(os.name == 'posix', 'the keyboard of Windows is another one')
+    def test_one_question(self):
+        self.song(1)
+        self.song(2)
+        self.stems('Stems', '2 %s.stems' % UUID)
+        out, err = self.ask('\n')
+        self.assertEqual(out, '--drive\n%s\n' % self.root)
+        self.assertIn('[1] Make Stems for the drive "STICK" here, without a unit: 1 song without Stems\n  [2] Help the units in the network, as always\n', err)
+        self.assertEqual(self.ask('2\n')[0], '')
+        out, err = self.ask('2\n', high=True)
+        self.assertEqual(out, '--drive\n%s\n--better\n' % self.root)
+        self.assertIn('[2] Make better Stems (High) for the drive "STICK": 1 without and 1 song with other Stems', err)
+        out, err = self.ask(None, wait=0.05)  # a computer that starts this by itself with a drive in it
+        self.assertEqual(out, '')
+        self.assertIn('No answer', err)
+
+    def test_no_question_when_there_is_nothing_to_do(self):
+        self.assertEqual(self.ask('', drives=[]), ('', ''))
+        self.song(1)
+        self.stems('Stems', '1 %s.stems' % UUID)
+        self.assertEqual(self.ask(''), ('', ''))
+        self.db.close()
+        (self.lib / 'Database2/m.db').write_bytes(b'not a library')
+        self.assertEqual(self.ask(''), ('', ''))
+
+
+@unittest.skipUnless(HAVE_AV, 'needs PyAV')
+class SoundTests(unittest.TestCase):
+    """The length and the first sample that the real 5.4.0 Engine has of each kind of file (recorded in its Stems job, 2026-12-25)."""
+    N = 54445  # samples of the song
+
+    def coded(self, name, codec, rate=44100, layout='stereo', options=None, **kw):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        p = os.path.join(t.name, name)
+        x = music(2, rate)[:, :self.N]
+        with av.open(p, 'w', options=kw.get('box', {})) as c:
+            s = c.add_stream(codec, rate=rate, layout=layout, options=options or {})
+            if 'bit_rate' in kw:
+                s.bit_rate = kw['bit_rate']
+            ctx = s.codec_context
+            r = av.AudioResampler(format=ctx.format or 's16', layout=layout, rate=rate)
+            f = av.AudioFrame.from_ndarray(np.ascontiguousarray((x.T * 32767).astype('<i2')).reshape(1, -1), format='s16', layout='stereo')
+            f.sample_rate, f.pts = rate, 0
+            fifo = av.AudioFifo()
+            for g in r.resample(f) + r.resample(None):
+                fifo.write(g)
+            while True:
+                g = fifo.read(ctx.frame_size or 1024) or fifo.read(0, partial=True)
+                if g is None:
+                    break
+                for q in s.encode(g):
+                    c.mux(q)
+            for q in s.encode(None):
+                c.mux(q)
+        return p, x
+
+    def heard(self, p):
+        c = d.sound(p)
+        rate = next(c)
+        return rate, np.concatenate(list(c), axis=1)
+
+    def beside(self, x, y):
+        """How many samples y lies behind x."""
+        n = min(x.shape[1], y.shape[1])
+        a, b = x[0, :n], y[0, :n]
+        c = np.fft.irfft(np.conj(np.fft.rfft(a, 2 * n)) * np.fft.rfft(b, 2 * n))
+        k = int(np.argmax(c))
+        return k - 2 * n if k > n else k
+
+    def test_lossless_to_the_last_bit(self):
+        for name, codec in (('a.wav', 'pcm_s16le'), ('a.flac', 'flac'), ('a.m4a', 'alac'), ('a.aiff', 'pcm_s16be')):
+            with self.subTest(name):
+                p, x = self.coded(name, codec)
+                rate, y = self.heard(p)
+                self.assertEqual((rate, y.shape), (44100, (2, self.N)))
+                self.assertTrue(np.array_equal(y, (x * 32767).astype('<i2') / np.float32(32768)))
+
+    def test_mp3_with_a_header_has_the_songs_length_and_without_one_every_frame(self):
+        p, x = self.coded('a.mp3', 'libmp3lame', bit_rate=320000)
+        _, y = self.heard(p)
+        self.assertEqual((y.shape[1], self.beside(x, y)), (self.N, 0))
+        p, x = self.coded('b.mp3', 'libmp3lame', bit_rate=320000, box={'write_xing': '0'})
+        _, y = self.heard(p)
+        self.assertEqual((y.shape[1] % 1152, self.beside(x, y)), (0, 1105))  # nothing says how long the encoder's delay is, to Engine neither
+        with open(p, 'ab') as f:
+            f.write(b'LYRICSBEGIN' + bytes(range(1, 250)) * 9)  # what other programs leave at the end
+        self.assertEqual(self.heard(p)[1].shape, y.shape)
+
+    def test_m4a_and_ogg_keep_their_end(self):
+        p, x = self.coded('a.m4a', 'aac', bit_rate=256000, options={'aac_pns': '0'})
+        _, y = self.heard(p)
+        self.assertEqual((y.shape[1], self.beside(x, y)), (-(-self.N // 1024) * 1024, 0))
+        with av.open(p) as c:
+            usual = sum(f.samples for f in c.decode(audio=0))
+        self.assertLess(usual, y.shape[1], 'FFmpeg takes the end off, Engine does not')
+
+    def test_a_damaged_place_is_not_guessed(self):
+        p, _ = self.coded('a.mp3', 'libmp3lame', bit_rate=320000)
+        b = bytearray(open(p, 'rb').read())
+        b[len(b) // 2:len(b) // 2 + 3000] = bytes(i * 37 % 251 for i in range(3000))
+        open(p, 'wb').write(b)
+        with self.assertRaisesRegex(d.LeftOut, 'damaged'):
+            self.heard(p)
+
+    def test_what_engine_makes_no_stems_of(self):
+        with tempfile.TemporaryDirectory() as t:
+            p = os.path.join(t, 'a.wav')
+            for args, words in (({'channels': 1}, 'mono'), ({'rate': 192000, 'seconds': 0.2}, '192 kHz')):
+                wav(p, **args)
+                with self.assertRaisesRegex(d.LeftOut, words):
+                    self.heard(p)
+            open(p, 'wb').write(b'no song at all' * 100)
+            with self.assertRaisesRegex(d.LeftOut, 'cannot be opened'):
+                self.heard(p)
+
+
+@unittest.skipUnless(HAVE_AV, 'needs PyAV')
+class FileTests(Drive):
+    def packets(self, path):
+        """The packets of a Stems file as a unit gets them: found through the file's own table, the mark taken off."""
+        b = path.read_bytes()
+        z = b.rindex(b'stsz') + 4
+        n = struct.unpack_from('>I', b, z + 8)[0]
+        at, out = struct.unpack_from('>I', b, b.rindex(b'stco') + 12)[0], []
+        for size in struct.unpack_from('>%dI' % n, b, z + 12):
+            p = b[at:at + size]
+            self.assertEqual((size % 16, p[:16]), (0, d.MARK))
+            out.append(p[16:])
+            at += size
+        self.assertEqual(b[at + 4:at + 8], b'moov')
+        return out
+
+    def test_the_parts_lie_on_the_song(self):
+        for rate in (44100, 48000, 96000):
+            with self.subTest(rate):
+                self.db.execute('DELETE FROM Track')
+                self.song(rate, seconds=16.2, rate=rate)
+                self.assertEqual(self.run_it(FakeMaker()), (1, {}))
+                p = self.lib / '.enginex/stems' / ('%d %s.stems' % (rate, UUID))
+                x = music(16.2, rate, rate)
+                packets = self.packets(p)
+                self.assertEqual(len(packets), -(-x.shape[1] // 1024) + 1)
+                with av.open(str(p)) as c:
+                    s = c.streams.audio[0]
+                    self.assertEqual((s.codec_context.name, s.codec_context.channels, s.duration), ('aac', 8, (len(packets)) * 1024))
+                    dec = av.CodecContext.create('aac', 'r')
+                    dec.extradata = s.codec_context.extradata
+                    y = np.concatenate([f.to_ndarray() for q in packets for f in dec.decode(av.Packet(q))], axis=1)[:, 1024:][:, :x.shape[1]]
+                self.assertEqual(y.shape[1], x.shape[1])
+                for plane in y:  # every part is a quarter of the left or of the right side
+                    fit = [float(np.sum((plane - side / 4) ** 2) / np.sum((side / 4) ** 2)) for side in x]
+                    self.assertLess(min(fit), 0.02, 'a sample beside it would be 0.03 and more')
+
+    def test_the_container_is_the_one_engine_writes(self):
+        self.song(1, seconds=5)
+        self.run_it(FakeMaker())
+        b = (self.lib / '.enginex/stems' / ('1 %s.stems' % UUID)).read_bytes()
+        n = len(self.packets(self.lib / '.enginex/stems' / ('1 %s.stems' % UUID)))
+        self.assertEqual(b[:36], bytes.fromhex('0000001c6674797069736f6d0000020069736f6d69736f326d7034310000000866726565'))
+        # pieces of a file that the 5.4.0 Engine wrote (44.1 kHz)
+        for piece in ('000000856d703461000000000000000100000000000000000002001000000000ac4400000000004d6573647300000000038080803c000100048080802e40150000',
+                      '058080801c1200050848002008c8200e4c61766335382e3133342e31303056e500068080800102'.replace('200e', '200e'),
+                      '0000001a7367706401000000726f6c6c0000000200000001ffff', '0000002d68646c720000000000000000736f756e000000000000000000000000536f756e6448616e646c657200',
+                      '0000040000010000', '00000018737474730000000000000001%08x00000400' % n):
+            self.assertIn(bytes.fromhex(piece), b)
+        self.assertEqual(struct.unpack_from('>I', b, 36)[0] + 36, b.rindex(b'moov') - 4)
+
+    def test_a_model_that_fails_in_the_middle(self):
+        self.song(1, seconds=30)
+        calls = []
+
+        def breaks(x, rate):
+            calls.append(1)
+            if len(calls) == 2:
+                raise RuntimeError('out of memory')
+            return quarters(x, rate)
+        self.assertEqual(self.run_it(FakeMaker(separate=breaks)), (0, {'it did not work: out of memory': ['Artist - Title 1']}))
+        self.assertEqual(self.ours(), [])
+
+
+class ProgramTests(Drive):
+    def test_list_and_words(self):
+        self.song(1)
+        me = str(Path(d.__file__))
+        r = subprocess.run([sys.executable, me, '--drive', str(self.root), '--list'], capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout), (0, 'STICK: 1 song, 1 without Stems, 0 with Stems that a unit or Engine DJ made, or in Standard quality.\n'))
+        r = subprocess.run([sys.executable, me, '--drive', str(self.root / 'no such'), '--list'], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('There is no drive at', r.stdout)
+        for part in ('3/2', '0/2', 'x', '1/'):
+            self.assertEqual(subprocess.run([sys.executable, me, '--drive', str(self.root), '--part', part], capture_output=True).returncode, 2, part)
+
+    def test_the_mark_is_the_one_the_unit_looks_for(self):
+        h = Path(d.HERE).parent / 'ui-mod' / 'stems_plain.h'
+        self.assertIn('#define SC_STEMS_PLAIN "%s"' % d.MARK[:-1].decode(), h.read_text())
+        self.assertEqual(len(d.MARK), 16)
+
+
+if __name__ == '__main__':
+    unittest.main()
