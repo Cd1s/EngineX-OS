@@ -4,16 +4,19 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/binary"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/analyzer"
+	"github.com/Cd1s/EngineX-OS/pkg/compat"
 	"github.com/Cd1s/EngineX-OS/pkg/rekordbox"
 )
 
@@ -209,6 +212,49 @@ func TestCDJListsTheStreamingSongsOfTheUnit(t *testing.T) {
 	other := newCDJBench(t, state, stream)
 	if lib = other.library(); lib.Tracks[0].ID != low.ID {
 		t.Fatalf("the song's number went from %d to %d with a restart", low.ID, lib.Tracks[0].ID)
+	}
+}
+
+// SoundCloud and Beatport give AAC in pieces, which our downloads keep as they came and call .mp4. A CDJ gets it as the .m4a that it knows,
+// with a table of all packets at the start; an .mp4 that is no song stays away.
+func TestACDJGetsAACThatCameInPieces(t *testing.T) {
+	pieces, err := os.ReadFile("../deemixclient/testdata/pieces.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, stream := t.TempDir(), t.TempDir()
+	index := strings.ReplaceAll(cdjIndex, "soundcloud-77.wav", "soundcloud-77.mp4")
+	if err := os.WriteFile(filepath.Join(state, offlineLibraryFile), []byte(index), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b := newCDJBench(t, state, stream)
+	b.put("soundcloud-77.mp4", pieces)
+	b.put("netease-5.wav", clickWAV(100, 2))
+	b.put("soundcloud-78.mp4", pieces[:len(pieces)-3000]) // a piece is missing
+	lib := b.library()
+	if lib == nil || len(lib.Tracks) != 2 {
+		t.Fatalf("%+v", lib)
+	}
+	low := lib.Tracks[slices.IndexFunc(lib.Tracks, func(tr rekordbox.Track) bool { return tr.Title == "Low Tide" })]
+	if filepath.Ext(low.Path) != ".m4a" {
+		t.Fatal(low.Path)
+	}
+	a, err := b.c.Open(low.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.(*cdjFile).Close()
+	file := make([]byte, a.Size()+10)
+	n, err := a.ReadAt(file, 0, 0)
+	if int64(n) != low.FileSize || n < 30000 || err != io.EOF || bytes.Contains(file, []byte("moof")) {
+		t.Fatalf("%d bytes and %v, the list says %d", n, err, low.FileSize)
+	}
+	info, err := compat.AudioHeaderReader(bytes.NewReader(file), int64(n), low.Path)
+	if err != nil || info.Format != "aac" || info.SampleRate != 44100 || info.Duration < 12 || info.Duration > 12.1 || info.StartOffsetSamples != 0 {
+		t.Fatalf("%+v %v", info, err)
+	}
+	if got := b.c.SongOf(filepath.Join(stream, "soundcloud-77.mp4")); got != low.ID {
+		t.Fatal("the song a deck plays is not named")
 	}
 }
 
