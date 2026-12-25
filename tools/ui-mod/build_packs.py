@@ -25026,6 +25026,25 @@ def edits(dev: bool):
     readonly property QObjProperty scDeckTrackId: trackData.infoFromDeck && trackData.deckIndex > 0
         ? Planck.getProperty("/Engine/Deck%1/Track/TrackId".arg(trackData.deckIndex)) : null
     readonly property bool scMetadataEditable: trackData.infoFromDeck && trackData.deckIndex > 0
+    // #545: the number of the shown track when a list opened this screen and the track has Stems of its own on a drive, else null. Read from the
+    // list as fileMissing is, so it follows the selection, and again whenever the list says that something in it changed: the screen stays open while
+    // the Stems are deleted. Streamed tracks, network drives and a deck's own track have none to delete here.
+    property var scStemsTrack: null
+    onCurrentModelIndexChanged: scStemsTrack = scStemsTrackAt(currentModelIndex)
+    Connections {
+        target: trackInfo.visible ? trackInfo.collectionModel : null
+        function onDataChanged() { trackInfo.scStemsTrack = trackInfo.scStemsTrackAt(trackInfo.currentModelIndex) }
+    }
+
+    function scStemsTrackAt(index) {
+        if (!showTrackInfoFromList || showTrackInfoFromDeck || !collectionModel || !index) return null
+        if (Planck.librarianController.devicesController.isCurrentDeviceNetworkDrive) return null
+        const role = AbstractCollectionModel
+        if (Number(collectionModel.data(index, role.Stems)) !== 3) return null
+        if (collectionModel.data(index, role.IsStreamingTrack) || collectionModel.data(index, role.ProviderName)) return null
+        const track = collectionModel.data(index, role.TrackId)
+        return track > 0 ? track : null
+    }
 
     function scTranslatorString(prop) {
         return prop && prop.translator ? String(prop.translator.string || "") : ""
@@ -25321,6 +25340,48 @@ def edits(dev: bool):
          '                        text: trackInfo.scComment || " -"\n'
          '                        MouseArea { objectName: "TrackInfo_EditComment"; anchors.fill: parent; enabled: trackInfo.scMetadataEditable; onClicked: trackInfo.scOpenMetadata("Comment", trackInfo.scComment) }\n',
         ),
+        # #545: Delete Stems stands where the rating leaves room. root.scReRoute is the way of the Stems list's own swipe: it asks first, refuses a
+        # track that a deck holds, and acts on this library, this number and this file only.
+        ('                    Rectangle {\n                        id: ratingBorder\n',
+         '''                    Rectangle {
+                        objectName: "TrackInfo_DeleteStems"
+                        visible: trackInfo.scStemsTrack !== null
+                        anchors {
+                            right: parent.right
+                            rightMargin: 16
+                            verticalCenter: parent.verticalCenter
+                        }
+                        width: Math.min(scDeleteStemsText.implicitWidth + 48, parent.width - ratingBorder.width - 40)
+                        height: 56 // of the stars' own size: on an upright screen the row itself is only a few points high
+                        radius: 4
+                        color: scDeleteStemsTap.pressed ? Style.surface03Color : Style.surface02Color
+                        border.width: 1
+                        border.color: Style.systemRed01Color
+
+                        Text {
+                            id: scDeleteStemsText
+                            anchors.centerIn: parent
+                            width: Math.min(implicitWidth, parent.width - 16)
+                            horizontalAlignment: Text.AlignHCenter
+                            text: root.scT("Delete Stems")
+                            font: Style.fontH0
+                            color: Style.icon01Color
+                            elide: Text.ElideRight
+                        }
+
+                        MouseArea {
+                            id: scDeleteStemsTap
+                            anchors.fill: parent
+                            onClicked: {
+                                const track = trackInfo.scStemsTrack
+                                if (track !== null) root.scReRoute({stemState: 3, modelData: {stems: 3, trackId: track}}, false, false)
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        id: ratingBorder
+'''),
         ('                Item {\n                    Layout.fillWidth: true\n                    Layout.preferredHeight: trackInfo.isPortrait ? 380 : 248\n                }\n',
          '''                Item {
                     Layout.fillWidth: true
