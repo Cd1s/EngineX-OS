@@ -324,6 +324,7 @@ type Server struct {
 	authSweepAfter time.Time
 	authOverflow   authStrike      // shared penalty for untracked networks at capacity
 	consoles       consoleSessions // console sign-ins; the cookie carries one of these, not the code
+	pin            consolePIN      // the owner's own PIN, for the sign-in page only
 	relayRefresh   relayRefresher  // status probes, off the request path (BH-GC2-12)
 	relaySeen      lanStemsSeen    // their last answer, when stems-lan.json could not keep it
 
@@ -503,6 +504,8 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("GET /peer/servers/{kind}/{id}/search", s.handlePeerServerSearch)
 	s.mux.HandleFunc("GET /peer/servers/{kind}/{id}/track", s.handlePeerServerTrack)
 	s.mux.HandleFunc("GET /api/console-qr", s.consoleQR)
+	s.mux.HandleFunc("GET /api/signin", s.handleSignIn)
+	s.mux.HandleFunc("POST /api/signin", s.handleSignIn)
 	s.mux.HandleFunc("POST /api/sessions", s.createSession)
 	s.mux.HandleFunc("DELETE /api/sessions/{id}", s.deleteSession)
 	s.mux.HandleFunc("POST /api/sessions/{id}/login", s.beginLogin)
@@ -1276,9 +1279,11 @@ func (s *Server) tryCode(r *http.Request, code string) (ok, locked bool) {
 	if code == "" { // no credential sent is not a guess
 		return false, false
 	}
-	return s.tryAuthCheck(r, func() bool {
-		return subtle.ConstantTimeCompare([]byte(normalizeAccessCode(code)), []byte(normalizeAccessCode(s.cfg.AccessToken))) == 1
-	})
+	return s.tryAuthCheck(r, func() bool { return s.isAccessCode(code) })
+}
+
+func (s *Server) isAccessCode(code string) bool {
+	return subtle.ConstantTimeCompare([]byte(normalizeAccessCode(code)), []byte(normalizeAccessCode(s.cfg.AccessToken))) == 1
 }
 
 // authorized checks the bearer header or console cookie. A wrong cookie is
@@ -1289,6 +1294,10 @@ func (s *Server) authorized(w http.ResponseWriter, r *http.Request) (ok, locked 
 	if c, err := r.Cookie("stream_sync"); err == nil && v == "" {
 		v, cookie = c.Value, true
 		if s.consoles.valid(s.cfg.StateDir, v) {
+			// The browser keeps the cookie as long as the unit keeps the sign-in, also when it is closed (#470).
+			if s.consoles.renew(s.cfg.StateDir, v) || r.URL.Path == "/" {
+				sendConsoleCookie(w, r, v)
+			}
 			return true, false
 		}
 	}
@@ -1307,8 +1316,12 @@ func (s *Server) setConsoleCookie(w http.ResponseWriter, r *http.Request) bool {
 	if err != nil {
 		return false
 	}
-	http.SetCookie(w, &http.Cookie{Name: "stream_sync", Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil})
+	sendConsoleCookie(w, r, token)
 	return true
+}
+
+func sendConsoleCookie(w http.ResponseWriter, r *http.Request, token string) {
+	http.SetCookie(w, &http.Cookie{Name: "stream_sync", Value: token, Path: "/", MaxAge: int(consoleSessionTTL / time.Second), HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil})
 }
 
 var errAuthLocked = errors.New("too many wrong access codes, try again in a minute")
@@ -1470,10 +1483,10 @@ main{max-width:440px;margin:auto;padding:0 0 32px;overflow:hidden}h1,label,butto
 form,main>p{margin:0 20px 14px}label{display:block;font-size:21px;font-weight:720;line-height:1.2;letter-spacing:-.035em;margin:0 0 10px}
 #token{display:block;width:100%;height:62px;padding:0 16px;border:2px solid var(--e);border-radius:14px;background:var(--f);color:var(--tx);font-size:23px;font-weight:720;letter-spacing:.02em}#token::placeholder{color:var(--dim);opacity:.75}#token:focus{outline:0;border-color:var(--c0);box-shadow:0 0 0 2px var(--c0)}
 button{width:100%;min-height:54px;margin:12px 0 0;border:0;border-radius:16px 16px 34px 16px;background:var(--c0);color:#0f1a1e;font-size:16px;font-weight:720;letter-spacing:-.02em;cursor:pointer}button:focus-visible{outline:3px solid var(--tx);outline-offset:3px}button:disabled{opacity:.5}
-#loginError,#bootFallback{background:var(--c2);color:#0f1a1e;font-weight:600;border-radius:16px 16px 38px 16px;padding:14px 18px}#loginError{margin:12px 0 0}#hint{color:var(--dim);font-size:15px}
+#loginError,#bootFallback{background:var(--c2);color:#0f1a1e;font-weight:600;border-radius:16px 16px 38px 16px;padding:14px 18px}#loginError{margin:12px 0 0}#hint{color:var(--dim);font-size:15px}#other{background:none;color:var(--tx);border:2px solid var(--e)}
 </style>
 <main><div class="arch"><svg viewBox="0 0 390 432" aria-hidden="true"><path style="stroke:var(--c0)" d="M-13 432V230a208 208 0 0 1 416 0v202"/><path style="stroke:var(--c1)" d="M11.6 432V230a183.4 183.4 0 0 1 366.8 0v202"/><path style="stroke:var(--c2)" d="M36.2 432V230a158.8 158.8 0 0 1 317.6 0v202"/><path style="stroke:var(--c3)" d="M60.8 432V230a134.2 134.2 0 0 1 268.4 0v202"/><path style="stroke:var(--c4)" d="M85.4 432V230a109.6 109.6 0 0 1 219.2 0v202"/></svg><img src="/icons/enginex" width="146" height="146" alt=""><h1>EngineX OS</h1></div>
-<p id="bootFallback" role="status" hidden></p><form id="login" method="post" action="/login"><label for="token" id="label">Console Access Code</label><input id="token" name="token" type="text" placeholder="XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" required><p id="loginError" role="alert" hidden></p><button id="submit">Sign in</button></form><p id="hint">The Console Access Code is shown on the deck screen under Settings → About.</p></main><script>const l=(navigator.language||'en').toLowerCase();const t=l.startsWith('zh')?(l.includes('hant')||/-(tw|hk|mo)/.test(l)?['控制台存取碼','登入','控制台存取碼顯示在碟機螢幕的「設定 → 關於」中。']:['控制台访问码','登录','控制台访问码显示在碟机屏幕的「设置 → 关于」中。']):l.startsWith('es')?['Código de acceso a la consola','Iniciar sesión','El código de acceso a la consola se muestra en la pantalla del deck en Ajustes → Acerca de.']:null;if(t){document.documentElement.lang=l;document.getElementById('label').textContent=t[0];document.getElementById('submit').textContent=t[1];document.getElementById('hint').textContent=t[2]}` + consoleLoginScript + bootLoginNoticeScript + `</script></html>`
+<p id="bootFallback" role="status" hidden></p><form id="login" method="post" action="/login"><label for="token" id="label">Console Access Code</label><input id="token" name="token" type="text" placeholder="XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" required><p id="loginError" role="alert" hidden></p><button id="submit">Sign in</button><button id="other" type="button" hidden></button></form><p id="hint">The Console Access Code is shown on the deck screen under Settings → About.</p></main><script>const l=(navigator.language||'en').toLowerCase();const t=l.startsWith('zh')?(l.includes('hant')||/-(tw|hk|mo)/.test(l)?['控制台存取碼','登入','控制台存取碼顯示在碟機螢幕的「設定 → 關於」中。']:['控制台访问码','登录','控制台访问码显示在碟机屏幕的「设置 → 关于」中。']):l.startsWith('es')?['Código de acceso a la consola','Iniciar sesión','El código de acceso a la consola se muestra en la pantalla del deck en Ajustes → Acerca de.']:null;if(t){document.documentElement.lang=l;document.getElementById('label').textContent=t[0];document.getElementById('submit').textContent=t[1];document.getElementById('hint').textContent=t[2]}` + consoleLoginScript + bootLoginNoticeScript + `</script></html>`
 
 // consoleFont is the @font-face line of the console page, so that the sign-in page shows the same letters without a
 // second copy of them.
@@ -1494,7 +1507,7 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if ok, _ := s.authorized(w, r); !ok {
-		io.WriteString(w, strings.Replace(consoleLoginPage, "/*fontFace*/", consoleFont, 1))
+		io.WriteString(w, s.signInPage())
 		return
 	}
 	w.Header().Set("Vary", "Accept-Encoding")
@@ -1505,6 +1518,17 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 	}
 	b, _ := assets.ReadFile("index.html")
 	w.Write(b)
+}
+
+// signInPage is the sign-in page; with a PIN it asks for that first.
+func (s *Server) signInPage() string {
+	page := strings.Replace(consoleLoginPage, "/*fontFace*/", consoleFont, 1)
+	if set, rests := s.pin.state(s.cfg.StateDir); rests {
+		page = strings.Replace(page, `data-light="night"`, `data-light="night" data-pin="rests"`, 1)
+	} else if set {
+		page = strings.Replace(page, `data-light="night"`, `data-light="night" data-pin="set"`, 1)
+	}
+	return page
 }
 
 // consolePacked is the console page packed, made when the first phone asks: a quarter of the bytes over a booth's Wi-Fi or the relay.
@@ -1523,11 +1547,15 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, errors.New("invalid login"))
 		return
 	}
-	if ok, locked := s.tryCode(r, r.Form.Get("token")); locked {
-		fail(w, http.StatusTooManyRequests, errAuthLocked)
-		return
-	} else if !ok {
-		fail(w, 401, errors.New("invalid access code"))
+	typed := r.Form.Get("token")
+	if ok, locked := s.trySignIn(r, typed); !ok {
+		if set, rests := s.pin.state(s.cfg.StateDir); set && rests && consolePINLike(strings.TrimSpace(typed)) {
+			fail(w, http.StatusLocked, errConsolePINRests)
+		} else if locked {
+			fail(w, http.StatusTooManyRequests, errAuthLocked)
+		} else {
+			fail(w, 401, errors.New("invalid access code"))
+		}
 		return
 	}
 	if !s.setConsoleCookie(w, r) {
@@ -2353,17 +2381,25 @@ func ShutdownContext() (context.Context, context.CancelFunc) {
 // the API's JSON (#344). /login itself still answers JSON (401 wrong code, 429 too many tries, 5xx deck busy) for
 // other clients; a failed request means the deck cannot be reached. Order: en, zh-Hans, zh-Hant, es.
 const consoleLoginScript = `
+const loginPin=(document.documentElement.dataset||{}).pin;
 const loginLang=l.startsWith('zh')?(l.includes('hant')||/-(tw|hk|mo)/.test(l)?2:1):l.startsWith('es')?3:0;
 const loginErrors={
 wrong:['That access code is not right. Check the code on the deck under Settings → About and try again.','访问码不正确。请在碟机的「设置 → 关于」中核对后重试。','存取碼不正確。請在碟機的「設定 → 關於」中核對後重試。','El código de acceso no es correcto. Compruébalo en el deck en Ajustes → Acerca de y vuelve a intentarlo.'],
 locked:['Too many wrong codes. Wait a minute, then try again.','错误次数过多，请等一分钟后再试。','錯誤次數過多，請等一分鐘後再試。','Demasiados códigos incorrectos. Espera un minuto y vuelve a intentarlo.'],
 busy:['The deck is busy or cannot be reached. Check that it is on and connected, then try again.','碟机正忙或无法连接。请确认碟机已开机并已联网，然后重试。','碟機忙碌中或無法連線。請確認碟機已開機並已連上網路，然後重試。','El deck está ocupado o no responde. Comprueba que está encendido y conectado, y vuelve a intentarlo.'],
-failed:['Sign-in failed. Reload the page and try again.','登录失败，请刷新页面后重试。','登入失敗，請重新整理頁面後再試。','No se pudo iniciar sesión. Recarga la página y vuelve a intentarlo.']};
+failed:['Sign-in failed. Reload the page and try again.','登录失败，请刷新页面后重试。','登入失敗，請重新整理頁面後再試。','No se pudo iniciar sesión. Recarga la página y vuelve a intentarlo.'],
+pin:['That PIN is not right. Try again, or use the access code on the deck screen.','PIN 不正确。请重试，或改用碟机屏幕上的访问码。','PIN 不正確。請重試，或改用碟機螢幕上的存取碼。','El PIN no es correcto. Inténtalo de nuevo o usa el código de acceso de la pantalla del deck.'],
+rests:['Your PIN rests after ten wrong tries. Sign in with the access code once, then it works again.','PIN 连续输错十次，已暂停使用。请先用访问码登录一次，之后即可继续使用 PIN。','PIN 連續輸錯十次，已暫停使用。請先用存取碼登入一次，之後即可繼續使用 PIN。','Tu PIN está en pausa tras diez intentos fallidos. Entra una vez con el código de acceso y volverá a funcionar.']};
+const loginWords={pin:['Your PIN','您的 PIN','您的 PIN','Tu PIN'],code:['Console Access Code','控制台访问码','控制台存取碼','Código de acceso a la consola'],
+useCode:['Use the access code','使用访问码','使用存取碼','Usar el código de acceso'],usePin:['Use your PIN','使用 PIN','使用 PIN','Usar tu PIN']};
+let byPin=false;
+function askFor(pin){byPin=pin;const e=document.getElementById('token'),o=document.getElementById('other');e.value='';e.type=pin?'password':'text';e.inputMode=pin?'numeric':'text';e.placeholder=pin?'':'XXXX-XXXX';document.getElementById('label').textContent=loginWords[pin?'pin':'code'][loginLang];o.textContent=loginWords[pin?'useCode':'usePin'][loginLang];document.getElementById('hint').hidden=pin}
+if(loginPin==='set'){const o=document.getElementById('other');o.hidden=false;o.addEventListener('click',function(){document.getElementById('loginError').hidden=true;askFor(!byPin);document.getElementById('token').focus()});askFor(true)}else if(loginPin==='rests')showLoginError('rests');
 function showLoginError(kind){const e=document.getElementById('loginError');e.textContent=loginErrors[kind][loginLang];e.hidden=false}
 document.getElementById('login').addEventListener('submit',async function(ev){ev.preventDefault();const button=document.getElementById('submit');button.disabled=true;document.getElementById('loginError').hidden=true;
 try{const r=await fetch('/login',{method:'POST',body:new URLSearchParams({token:document.getElementById('token').value}),redirect:'manual',cache:'no-store'});
 if(r.type==='opaqueredirect'||r.ok){location.replace('/');return}
-showLoginError(r.status===401?'wrong':r.status===429?'locked':r.status>=500?'busy':'failed')}catch(e){showLoginError('busy')}finally{button.disabled=false}});
+showLoginError(r.status===401?byPin?'pin':'wrong':r.status===423?'rests':r.status===429?'locked':r.status>=500?'busy':'failed');if(r.status===423&&byPin)askFor(false)}catch(e){showLoginError('busy')}finally{button.disabled=false}});
 `
 
 // Public notice uses only the fixed booleans from /boot-status.
