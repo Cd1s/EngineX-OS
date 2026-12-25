@@ -190,6 +190,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r8: #511, only the tile of the pressed Stems pad blinks** | `tools/ui-mod/build_packs.py` (`scStemsFxTap`, `Pad.qml`) | 1267 | `3adec7132` | the half second on the glass |
 | **r8: #581, the glide on an upright screen and with a fader that has not moved** | `tools/ui-mod/build_packs.py`, `tools/shadow-twin/check_glide.py` | 1268 | `956407d90`, `7553eb9b5` | SYSTEM ONE |
 | **r8: #578, the full level of a deck while the service starts anew** | `tools/ui-mod/auto_mix.qml` | 1269 | `6c9daa4cb` | - |
+| **r8: #578, Sync Mode at Turn Off** | `tools/ui-mod/auto_mix.qml` | 1270 | `23a13b852` | Turn Off in the middle of a transition |
 
 ## 1b. Deferred to the next update
 
