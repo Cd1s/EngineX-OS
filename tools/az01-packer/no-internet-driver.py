@@ -402,10 +402,15 @@ def case_lost():
 
 def case_sorted():
     """#579: before, the list stayed as the CDJ has it, whatever was chosen."""
-    if not open_source("rekordbox$", r"CDJ-3000.*(Tracks|Matrix)", "Cable One", "Cable One"):
-        return
-    back_to_list()
     order = lambda: [r["song"] for r in js("rows()")["rows"]]
+    until(lambda: js("root.scSources"), lambda v: "rekordbox" in v, 40)
+    js("Planck.getProperty('/GUI/ShowBrowseView').translator.state = true")
+    js("(root.scQueueSortSave('playOrder', 'asc', false), 1)")
+    js("root.scOpen('rekordbox')")
+    seen = until(on_screen, lambda s: any(re.search(r"CDJ-3000.*Tracks", x) for x in s), 25)
+    title = next((x for x in seen if re.search(r"CDJ-3000.*Tracks", x)), None)
+    if not check(title and open_list(title, "Cable One"), "the CDJ's list is open", title):
+        return
     was = until(order, lambda s: len(s) == 4, 10)
     say("INFO", "as the CDJ has it", was)
     by_name, by_tempo = ["Cable One", "Cable Three", "Cable Two", "Zebra"], ["Zebra", "Cable One", "Cable Three", "Cable Two"]

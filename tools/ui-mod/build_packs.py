@@ -7581,7 +7581,9 @@ SERVICES_MAIN = """
 		if (!lib) return
 		const cc = collection || lib.currentCollectionController
 		const ctrl = lib.streamingInterfaceController
-		if (cc && cc.isCurrentCollectionStreamingPlaylist && ctrl && typeof ctrl.refreshStreamingTracklist === "function")
+		// Engine calls only some streamed lists a playlist: those of a CDJ, of rekordbox and of a server are "streaming" and no
+		// more, and stood as they were after every choice of the sort menu (#579). A list it cannot load again it leaves alone.
+		if (cc && (cc.isCurrentCollectionStreaming || cc.isCurrentCollectionStreamingPlaylist) && ctrl && typeof ctrl.refreshStreamingTracklist === "function")
 			ctrl.refreshStreamingTracklist()
 	}
 

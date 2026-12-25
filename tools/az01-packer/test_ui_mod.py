@@ -27956,11 +27956,16 @@ playlist.isCurrentCollectionStreamingPlaylist = true;
 scQueueSortSave('key', 'asc', true, null); turn(); reqs[4].answer(200); assert.equal(refreshes, 2);
 // A change that Engine makes by itself saves and loads nothing.
 scQueueSortSave('key', 'desc', false, null); turn(); reqs[5].answer(200); assert.equal(refreshes, 2);
+// #579: the list of a CDJ, as the real Engine describes it: streamed, but no playlist. It stood still after every choice.
+const cdj = { isCurrentCollectionStreaming: true, isCurrentCollectionStreamingPlaylist: false };
 // An Engine without the call, or without a library controller, does not break the menu.
 Planck.librarianController.streamingInterfaceController = {};
 scQueueSortSave('key', 'asc', true, null); turn(); reqs[6].answer(200); assert.equal(refreshes, 2);
 Planck.librarianController = null;
 scQueueSortSave('key', 'desc', true, null); turn(); reqs[7].answer(200); assert.equal(refreshes, 2);
+Planck.librarianController = { currentCollectionController: cdj, streamingInterfaceController: refresher };
+scQueueSortSave('bpm', 'desc', true, cdj); turn(); reqs[8].answer(200); assert.equal(refreshes, 3, 'the list of a CDJ is loaded again');
+scQueueSortSave('bpm', 'asc', true, null); turn(); reqs[9].answer(200); assert.equal(refreshes, 4, 'also from the One Library menu, which names no list');
 """)
 
     def test_root_sends_a_write_the_gateway_called_stale_once_more_and_then_gives_up(self):
