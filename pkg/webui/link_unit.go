@@ -10,7 +10,9 @@ package webui
 import (
 	"cmp"
 	"context"
+	"math"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,6 +26,67 @@ type linkUnit struct {
 	pressed int       // MASTER was pressed on this deck, and Engine makes it its master in a moment
 	until   time.Time // and no longer than that
 	files   [5]linkFile
+	lines   [5]linkLine
+}
+
+// linkLine is where a playing deck really is. The screen reads Engine's position ten times a second, and what it reads is up to 7 ms
+// old, now and then as old as the screen's last picture: 100 ms and more while it is busy, several times in a row after a hot cue. It
+// is never ahead by more than a few ms. Taken as it comes it sent a CDJ the same beat twice and beats up to 120 ms late. So the last
+// reports are carried on to now with the deck's speed and the second best counts: late ones do not, nor does a single one that is ahead.
+type linkLine struct {
+	song  string
+	speed float64
+	at    int64   // ms since 1970 of the last report
+	raw   float64 // and what it said
+	pos   []float64
+}
+
+const (
+	linkReports = 6    // a deck that falls behind (a hand on the platter) is followed after that many
+	linkMoved   = 30.0 // ms: a deck that is this far ahead was moved, one that is behind its last report as well
+	// linkSound is how much later than Engine says a place in the song is heard: what is played goes through the sound card's buffer.
+	// Measured with clicks at the output of the real Engine (link-beat-check.py); a unit's own sound card can differ by a few ms.
+	linkSound = 9 * time.Millisecond
+)
+
+// put takes a report and returns how much later than it says the deck is, in ms of the song.
+func (l *linkLine) put(song string, playing bool, speed float64, at int64, ms float64) float64 {
+	since, raw := float64(at-l.at), l.raw
+	l.raw = ms
+	if !playing || song != l.song || since < 0 || since > 2000 || speed <= 0 {
+		*l = linkLine{song: song, speed: speed, at: at, raw: ms}
+		if playing {
+			l.pos = append(l.pos, ms)
+		}
+		return 0
+	}
+	for i := range l.pos {
+		l.pos[i] += since * (l.speed + speed) / 2
+	}
+	l.speed, l.at = speed, at
+	if len(l.pos) == 0 || ms-l.now() > linkMoved || ms < raw-1 {
+		l.pos = l.pos[:0]
+	}
+	if n := len(l.pos); n >= linkReports {
+		l.pos = append(l.pos[:0], l.pos[n-linkReports+1:]...)
+	}
+	l.pos = append(l.pos, ms)
+	return l.now() - ms
+}
+
+func (l *linkLine) now() float64 {
+	best, second := math.Inf(-1), math.Inf(-1)
+	for _, v := range l.pos {
+		if v > best {
+			best, second = v, best
+		} else if v > second {
+			second = v
+		}
+	}
+	if len(l.pos) < 3 || best-second > linkMoved { // no second one that is as fresh
+		return best
+	}
+	return second
 }
 
 type linkFile struct {
@@ -61,6 +124,7 @@ func (s *Server) feedLinkUnit(decks []deckState) {
 	if s.prolinkExport == nil || !s.prolinkShareOn.Load() {
 		return
 	}
+	decks = slices.Clone(decks) // the clock that others read stays as it came
 	now := time.Now()
 	sh := s.shadow
 	sh.mu.Lock()
@@ -75,6 +139,16 @@ func (s *Server) feedLinkUnit(decks []deckState) {
 			u.pressed, u.until = d.Deck, now.Add(linkPressedFor)
 		}
 		u.presses[d.Deck] = d.MasterPress
+		speed := 1.0
+		if d.BPM > 0 && d.CurrentBPM > 0 {
+			speed = d.CurrentBPM / d.BPM
+		}
+		if late := u.lines[d.Deck].put(linkSong(*d), d.Playing && !d.Scratch && !d.Loading, speed, d.At, d.PositionMS); late != 0 {
+			d.PositionMS += late
+			if d.BPM > 0 {
+				d.Beat += late * d.BPM / 60000
+			}
+		}
 		if lead == nil || linkRank(*d) > linkRank(*lead) || linkRank(*d) == linkRank(*lead) && d.Deck == u.deck {
 			lead = d
 		}
@@ -94,7 +168,7 @@ func (s *Server) feedLinkUnit(decks []deckState) {
 	if lead != nil && linkRank(*lead) > 0 {
 		u.deck = lead.Deck
 		ex = prolink.ExportDeck{Playing: lead.Playing, Master: lead.Master != nil && *lead.Master, BPM: lead.BPM, Pitch: lead.Pitch, Beat: lead.Beat,
-			At: time.UnixMilli(lead.At), PositionMS: lead.PositionMS}
+			At: time.UnixMilli(lead.At).Add(linkSound), PositionMS: lead.PositionMS}
 		if lead.Pitch == 0 && lead.BPM > 0 && lead.CurrentBPM > 0 {
 			ex.Pitch = (lead.CurrentBPM/lead.BPM - 1) * 100
 		}
