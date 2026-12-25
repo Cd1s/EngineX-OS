@@ -46,6 +46,12 @@ type NFSServer struct {
 	// StreamDirs are served as /EngineX_Stream: a name is looked up in each
 	// directory in turn, each pinned like Root.
 	StreamDirs []string
+	// Streams is served as a second export, "/B/": the SD slot of our player. Root may be "" then.
+	Streams Streams
+	files   *streamFiles
+	// READs of songs that are still coming in, by asker and call: they are answered from a goroutine of their own, so the
+	// other players and the other songs never wait behind one, and a repeated call is not served twice.
+	waiting map[string]bool
 
 	mu      sync.Mutex
 	gen     uint32
@@ -69,14 +75,17 @@ func (s *NFSServer) Listen(pmAddr string) error {
 	if active {
 		return errors.New("prolink: nfs server already listening")
 	}
-	root, err := os.OpenRoot(s.Root)
-	if err != nil {
-		return err
-	}
-	rootInfo, err := root.Stat(".")
-	root.Close()
-	if err != nil {
-		return err
+	var rootInfo os.FileInfo
+	if s.Root != "" || s.Streams == nil {
+		root, err := os.OpenRoot(s.Root)
+		if err != nil {
+			return err
+		}
+		rootInfo, err = root.Stat(".")
+		root.Close()
+		if err != nil {
+			return err
+		}
 	}
 	pa, err := net.ResolveUDPAddr("udp4", pmAddr)
 	if err != nil {
@@ -104,6 +113,10 @@ func (s *NFSServer) Listen(pmAddr string) error {
 	s.paths, s.index = []string{""}, map[string]uint32{"": 0}
 	s.conns = []*net.UDPConn{pm, svc}
 	s.rootInfo = rootInfo
+	s.files, s.waiting = nil, map[string]bool{}
+	if s.Streams != nil {
+		s.files = &streamFiles{Streams: s.Streams}
+	}
 	s.streams = nil
 	for _, d := range s.StreamDirs {
 		if r, err := os.OpenRoot(d); err == nil {
@@ -148,8 +161,21 @@ func (s *NFSServer) Close() {
 		r.Close()
 	}
 	s.streams = nil
+	files := s.files
 	s.mu.Unlock()
+	if files != nil {
+		files.release()
+	}
 }
+
+const (
+	// streamReadWait is the longest a player waits for a piece of a song that is still coming in; then it is told that it cannot
+	// read it, its ordinary "cannot load". A real player waited 0.9 s for one READ and did not repeat it (S15a of Deep Symmetry's
+	// captures); longer is not known, so a song that comes in slowly gets one READ after the other, never a held one.
+	streamReadWait = 3 * time.Second
+	// streamReadsHeld is how many READs may wait at once.
+	streamReadsHeld = 24
+)
 
 func (s *NFSServer) serve(c *net.UDPConn, port uint32) {
 	buf := make([]byte, 9000)
@@ -162,9 +188,34 @@ func (s *NFSServer) serve(c *net.UDPConn, port uint32) {
 			time.Sleep(20 * time.Millisecond) // do not spin on a persistent error
 			continue
 		}
-		if reply := s.handle(buf[:n], port); reply != nil {
+		reply, late := s.answer(buf[:n], port)
+		if reply != nil {
 			_, _ = c.WriteToUDP(reply, addr)
 		}
+		if late == nil {
+			continue
+		}
+		call := addr.String() + "/" + string(buf[:min(n, 4)])
+		s.mu.Lock()
+		busy := s.waiting[call] || len(s.waiting) >= streamReadsHeld
+		if !busy {
+			s.waiting[call] = true
+			s.wg.Add(1)
+		}
+		s.mu.Unlock()
+		if busy {
+			continue
+		}
+		go func() {
+			defer s.wg.Done()
+			reply := late()
+			s.mu.Lock()
+			delete(s.waiting, call)
+			s.mu.Unlock()
+			if reply != nil {
+				_, _ = c.WriteToUDP(reply, addr)
+			}
+		}()
 	}
 }
 
@@ -176,8 +227,25 @@ func decodeUTF16LE(b []byte) string {
 	return string(utf16.Decode(u))
 }
 
-// handle answers one RPC call, or returns nil to drop it.
+// handle answers one RPC call, or returns nil to drop it. It waits for a song that is still coming in.
 func (s *NFSServer) handle(b []byte, port uint32) []byte {
+	reply, late := s.answer(b, port)
+	if late != nil {
+		return late()
+	}
+	return reply
+}
+
+// answer is handle without the waiting: late, when there is one, makes the reply once the bytes are here.
+func (s *NFSServer) answer(b []byte, port uint32) (reply []byte, late func() []byte) {
+	reply = s.call(b, port, &late)
+	if late != nil {
+		return nil, late
+	}
+	return reply, nil
+}
+
+func (s *NFSServer) call(b []byte, port uint32, late *func() []byte) []byte {
 	r := &reader{b: b}
 	xid := r.u32()
 	if r.u32() != 0 || r.u32() != 2 { // CALL, RPC v2
@@ -215,33 +283,38 @@ func (s *NFSServer) handle(b []byte, port uint32) []byte {
 			return nil
 		}
 		out.u32(0)
-		if p := decodeUTF16LE(dir); p != "/C/" && p != "/C" {
-			return out.u32(nfsNoEnt).Bytes()
+		switch p := decodeUTF16LE(dir); {
+		case (p == "/C/" || p == "/C") && (s.Root != "" || s.Streams == nil):
+			out.u32(nfsOK)
+			out.Write(s.fh(""))
+		case (p == "/B/" || p == "/B") && s.files != nil && s.files.current() != nil:
+			out.u32(nfsOK)
+			out.Write(s.fh(streamHandle))
+		default:
+			out.u32(nfsNoEnt)
 		}
-		out.u32(nfsOK)
-		out.Write(s.fh(""))
 		return out.Bytes()
 	case prog == rpcMount && vers == 1 && proc == 3: // UMNT
 		return accept(0)
 	case prog == rpcMount && vers == 1 && proc == 5: // EXPORT
 		out.u32(0) // SUCCESS
-		if s.Available == nil || s.Available() {
+		if s.files != nil && s.files.current() != nil {
+			out.u32(1).opaque(pioneerName("/B/")).u32(1).opaque([]byte("*")).u32(0)
+		}
+		if (s.Root != "" || s.Streams == nil) && (s.Available == nil || s.Available()) {
 			out.u32(1).opaque(pioneerName("/C/")).u32(1).opaque([]byte("*")).u32(0)
 		}
 		return out.u32(0).Bytes()
 	case prog == rpcNFS && vers == 2:
 		out.u32(0)
-		if s.Available != nil && !s.Available() {
-			return out.u32(nfsStale).Bytes()
-		}
-		return s.nfs(proc, r, out)
+		return s.nfs(proc, r, out, late)
 	case prog == rpcPortmap || prog == rpcMount || prog == rpcNFS:
 		return accept(3) // PROC_UNAVAIL
 	}
 	return accept(1) // PROG_UNAVAIL
 }
 
-func (s *NFSServer) nfs(proc uint32, r *reader, out *xdr) []byte {
+func (s *NFSServer) nfs(proc uint32, r *reader, out *xdr, late *func() []byte) []byte {
 	switch proc {
 	case 2, 8, 9, 10, 11, 12, 13, 14, 15: // SETATTR, WRITE, CREATE, REMOVE, RENAME, LINK, SYMLINK, MKDIR, RMDIR
 		return out.u32(nfsROFS).Bytes()
@@ -250,7 +323,10 @@ func (s *NFSServer) nfs(proc uint32, r *reader, out *xdr) []byte {
 	if r.err != nil {
 		return nil
 	}
-	if !ok {
+	if ok && strings.HasPrefix(rel, streamHandle) {
+		return s.nfsStream(proc, strings.TrimPrefix(strings.TrimPrefix(rel, streamHandle), "/"), r, out, late)
+	}
+	if !ok || s.Available != nil && !s.Available() {
 		return out.u32(nfsStale).Bytes()
 	}
 	switch proc {
@@ -335,6 +411,107 @@ func (s *NFSServer) nfs(proc uint32, r *reader, out *xdr) []byte {
 			return out.u32(nfsIO).Bytes()
 		}
 		out.u32(nfsOK).u32(nfsChunk).u32(uint32(fs.Bsize)).u32(uint32(min(uint64(fs.Blocks), uint64(1<<32-1)))).u32(uint32(min(uint64(fs.Bfree), uint64(1<<32-1)))).u32(uint32(min(uint64(fs.Bavail), uint64(1<<32-1))))
+	default:
+		out.Truncate(out.Len() - 4)
+		return out.u32(3).Bytes() // PROC_UNAVAIL
+	}
+	return out.Bytes()
+}
+
+// streamHandle stands in front of the paths of "/B/" in the table of handles; no path of a drive begins like that.
+const streamHandle = "\x00B"
+
+// nfsStream answers for the streaming songs.
+func (s *NFSServer) nfsStream(proc uint32, rel string, r *reader, out *xdr, late *func() []byte) []byte {
+	attr := func(out *xdr, p string, i streamInfo) {
+		kind, mode := uint32(1), uint32(0o100444)
+		if i.dir {
+			kind, mode = 2, 0o40555
+		}
+		size, t := uint32(min(i.size, 1<<32-1)), uint32(i.mod.Unix())
+		out.u32(kind).u32(mode).u32(1).u32(0).u32(0).u32(size).u32(4096).u32(0).u32((size + 511) / 512).u32(2).u32(fileID(p))
+		for i := 0; i < 3; i++ {
+			out.u32(t).u32(0)
+		}
+	}
+	switch proc {
+	case 1: // GETATTR
+		i, st := s.files.stat(rel)
+		if out.u32(st); st == nfsOK {
+			attr(out, rel, i)
+		}
+	case 4: // LOOKUP
+		name := decodeUTF16LE(r.opaque(1024))
+		if r.err != nil {
+			return nil
+		}
+		child, ok := s.files.lookup(rel, name)
+		if !ok {
+			return out.u32(nfsNoEnt).Bytes()
+		}
+		i, st := s.files.stat(child)
+		if out.u32(st); st == nfsOK {
+			out.Write(s.fh(streamHandle + "/" + child))
+			attr(out, child, i)
+		}
+	case 6: // READ
+		off, count := r.u32(), r.u32()
+		r.u32()
+		if r.err != nil {
+			return nil
+		}
+		i, st := s.files.stat(rel)
+		if st == nfsOK && i.dir {
+			st = nfsAccess
+		}
+		if st != nfsOK {
+			return out.u32(st).Bytes()
+		}
+		head := append([]byte(nil), out.Bytes()...)
+		reply := func(wait time.Duration) ([]byte, error) {
+			data, st, err := s.files.read(rel, int64(off), int(min(count, nfsChunk)), wait)
+			again := &xdr{}
+			again.Write(head)
+			if again.u32(st); st == nfsOK {
+				attr(again, rel, i)
+				again.opaque(data)
+			}
+			return again.Bytes(), err
+		}
+		b, err := reply(0)
+		if errors.Is(err, ErrNotYet) {
+			*late = func() []byte {
+				b, _ := reply(streamReadWait)
+				return b
+			}
+		}
+		return b
+	case 16: // READDIR
+		cookie, count := r.u32(), r.u32()
+		if r.err != nil {
+			return nil
+		}
+		t := s.files.current()
+		if t == nil {
+			return out.u32(nfsStale).Bytes()
+		}
+		names, ok := t.dirs[rel]
+		if !ok {
+			return out.u32(nfsNotDir).Bytes()
+		}
+		out.u32(nfsOK)
+		budget, eof := int(min(count, 8192))-16, uint32(1)
+		for i := int(min(uint64(cookie), uint64(len(names)))); i < len(names); i++ {
+			name := pioneerName(names[i])
+			if budget -= 16 + len(name) + 3; budget < 0 {
+				eof = 0
+				break
+			}
+			out.u32(1).u32(fileID(path.Join(rel, names[i]))).opaque(name).u32(uint32(i + 1))
+		}
+		out.u32(0).u32(eof)
+	case 17: // STATFS
+		out.u32(nfsOK).u32(nfsChunk).u32(4096).u32(1 << 20).u32(0).u32(0)
 	default:
 		out.Truncate(out.Len() - 4)
 		return out.u32(3).Bytes() // PROC_UNAVAIL
@@ -493,6 +670,26 @@ func (s *NFSServer) openRoot() (*os.Root, error) {
 		return nil, errors.New("prolink: export root replaced")
 	}
 	return fs, nil
+}
+
+// file is a whole small file of the drive (an analysis file, a cover), under the rules of every READ: no symlink, no other
+// directory at the same place, not while the drive is being ejected.
+func (s *NFSServer) file(rel string) ([]byte, error) {
+	fi, st := s.stat(rel)
+	if st != nfsOK || !fi.Mode().IsRegular() || fi.Size() > maxAnalysisFile {
+		return nil, os.ErrNotExist
+	}
+	fs, err := s.openRoot()
+	if err != nil {
+		return nil, err
+	}
+	f, err := fs.Open(rel)
+	fs.Close()
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return readBounded(f)
 }
 
 func (s *NFSServer) read(rel string, off, count uint32) ([]byte, uint32) {

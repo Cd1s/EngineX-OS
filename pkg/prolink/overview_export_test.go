@@ -54,8 +54,14 @@ func TestExportOverviewRoundTrip(t *testing.T) {
 							t.Fatal(got.Tag, got.EntryBytes)
 						}
 						data = got.Data
-					} else if got.Tag != w.Tag || !bytes.Equal(got.Data, w.Data) {
-						t.Fatal("changed/unexpected detail", got.Tag)
+					} else if got.Tag == w.Tag {
+						if !bytes.Equal(got.Data, w.Data) {
+							t.Fatal("changed detail", got.Tag)
+						}
+					} else if width := map[string]int{"PWV2": 1, "PWV3": 1, "PWV5": 2, "PWV7": 3}[got.Tag]; mode == "empty" || width == 0 || got.EntryBytes != uint32(width) {
+						t.Fatal("unexpected waveform", got.Tag, got.EntryBytes)
+					} else if columns := len(w.Data) / int(w.EntryBytes); got.Tag != "PWV2" && len(got.Data) != width*columns || got.Tag == "PWV2" && len(got.Data) != 100 {
+						t.Fatal("a made waveform has another length", got.Tag, len(got.Data)) // made from the one that was given, column by column
 					}
 				}
 				if mode == "empty" {
