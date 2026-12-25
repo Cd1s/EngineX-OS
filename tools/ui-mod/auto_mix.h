@@ -1,6 +1,6 @@
 /* Auto Mix (#578): how loud a deck is while the unit goes from one song to the next by itself. The pure part.
  *
- * Who does what. The UI pack decides when and on which decks (scAutoMix* in build_packs.py). stream-sync works the two places out from the library
+ * Who does what. The UI pack decides when and on which decks (scAm* in auto_mix.qml). stream-sync works the two places out from the library
  * (pkg/webui/auto_mix.go) and writes what each deck shall do into /run/enginex/auto-mix. The hook fades: a gain in the deck's own sound, where our
  * hook reads it anyway (hook_ls_stem_read, hook_ls_single). That is before Key Lock, before the channel and before the mixer chip of a PRIME 4, so no
  * fader, no EQ and no filter is moved, and it is the same on all 16 models, the two layers of a player included.

@@ -99,6 +99,7 @@ function unit(source, opts) {
             const m = /^\/Engine\/Deck(\d)\/(.*)$/.exec(p), c = /^\/Engine\/Mixer\/Channel(\d)\/(.*)$/.exec(p)
             if (m) return Number(m[1]) > o.decks ? null : props(Number(m[1]), m[2])
             if (c && c[2] === "Line") return {state: D[Number(c[1])].line}
+            if (c && c[2] === "Volume/Reverse") return {state: !!sim.mixer[c[1] + c[2]]}
             if (c && c[2].startsWith("Crossfader/Send")) return {state: !!sim.mixer[c[1] + c[2]]}
             if (c) return Number(c[1]) > o.decks ? null : {value: mix(Number(c[1]), c[2])}
             if (p.endsWith("CrossfaderPosition")) return {value: mix(0, "x")}

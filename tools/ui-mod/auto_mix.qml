@@ -130,7 +130,7 @@
 		const v = name => { const t = root.scTr("/Engine/Mixer/" + name); return t && typeof t.value === "number" ? t.value : -1 }
 		const on = name => { const t = root.scTr("/Engine/Mixer/" + name); return t ? !!t.state : null }
 		const level = v("Channel" + d + "/Volume/Level"), x = v("CrossfaderPosition")
-		if (level >= 0 && level < 0.25) return false
+		if (level >= 0 && (on("Channel" + d + "/Volume/Reverse") ? 1 - level : level) < 0.25) return false // SYSTEM ONE can turn its faders round
 		if (x < 0 || on("EnableXfader") === false) return true
 		const at = on("CrossfaderReverse") ? 1 - x : x
 		return !(at > 0.9 && on("Channel" + d + "/Crossfader/SendLeft")) && !(at < 0.1 && on("Channel" + d + "/Crossfader/SendRight"))
