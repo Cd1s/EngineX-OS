@@ -43,6 +43,7 @@ type Offer struct {
 	// A bool, not the list, so Offer stays comparable (LiveScheduler.SetRenderer compares snapshots).
 	HighQuality     bool `json:"high_quality,omitempty"`
 	QualityProtocol int  `json:"quality_protocol,omitempty"`
+	Stream          bool `json:"-"` // it has StreamPath (WithStream)
 }
 
 // Offers asks the renderer which separator it has free: Neural or "hpss"
@@ -64,7 +65,8 @@ func (c Client) Probe(ctx context.Context) (Offer, error) {
 	}
 	return Offer{Backend: cmp.Or(h.Backend, "hpss"), AAC2: h.AAC2,
 		Realtime: h.Realtime, RealtimeProtocol: h.RealtimeProtocol,
-		HighQuality: OffersQuality(offeredQualities(h.Quality, h.QualityProtocol), QualityHigh), QualityProtocol: h.QualityProtocol}, nil
+		HighQuality: OffersQuality(offeredQualities(h.Quality, h.QualityProtocol), QualityHigh), QualityProtocol: h.QualityProtocol,
+		Stream: h.stream}, nil
 }
 
 // State is the whole answer, as the console and the unit's screen keep it in stems-lan.json. A busy renderer is there, but not online.
@@ -88,6 +90,7 @@ type health struct {
 	RealtimeProtocol int      `json:"realtime_protocol,omitempty"`
 	Quality          []string `json:"quality,omitempty"`
 	QualityProtocol  int      `json:"quality_protocol,omitempty"`
+	stream           bool     // StreamHeader
 }
 
 // health: direct is true when the address is the renderer itself (a computer at home behind its own tunnel) and not a relay.
@@ -121,6 +124,7 @@ func (c Client) health(ctx context.Context) (h health, direct bool, err error) {
 		if resp.StatusCode != http.StatusOK || err != nil || !h.OK {
 			return health{}, false, fmt.Errorf("backend status %d", resp.StatusCode)
 		}
+		h.stream = resp.Header.Get(StreamHeader) == "1"
 		return h, direct, nil
 	}
 }
