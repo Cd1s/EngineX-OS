@@ -47,7 +47,7 @@ def turn(clicks):
     import urllib.request
     for _ in range(abs(clicks)):
         if CDJ:  # that sandbox has no panel: what JogOutput.qml does with the knob's bytes
-            js("(Planck.getProperty('/Qml/ControlFocus/Index').translator.%sValue(%f, 0, 1, false, false, 0), 1)" % ("inc" if clicks > 0 else "dec", 1 / 63))
+            js("(Planck.getProperty('/Qml/ControlFocus/Index').translator.%sValue(%f, 1, 0, false, false, 0), 1)" % ("inc" if clicks > 0 else "dec", 1 / 63))
             continue
         urllib.request.urlopen("http://127.0.0.1:8098/cc?ch=%d&cc=%d&val=%d" % (KNOB[0], KNOB[1], 1 if clicks > 0 else 127), timeout=5).read()
         time.sleep(0.05)
@@ -124,6 +124,7 @@ def walk(where):
     v1 = still()
     picture(where.replace(" ", "-") + "-2-turned-round")
     judge(top(v1) and v1["first"][1] != v0["first"][1], where + ": turned round at its top, it shows its new first song, selected", v1)
+    judge(js("Planck.getProperty('/Qml/ControlFocus/FocusArea').translator.string") == "Tracklist", where + ": the knob is still the list's")
     turn(2)
     v = still()
     judge(v["row"] == v["index"] == 2 and v["y"] < 46, where + ": the knob goes on from there", v)

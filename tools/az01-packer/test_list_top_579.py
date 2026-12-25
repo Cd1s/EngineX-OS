@@ -49,14 +49,17 @@ const view = { _row: 0, contentY: 0, rowHeight: 92, activeFocus: true, updateTra
     get currentRowIndex() { return this._row }, set currentRowIndex(v) { if (v !== this._row) { this._row = v; rowChanged() } },
     positionViewAtIndex(i) { const most = Math.max(0, order.length - SHOWN) * HEIGHT; this.contentY = Math.min(most, Math.max(0, i * HEIGHT < this.contentY ? i * HEIGHT : i * HEIGHT > this.contentY + (SHOWN - 1) * HEIGHT ? (i - SHOWN + 1) * HEIGHT : this.contentY)) } };
 const collectionController = { isCollectionJobRunning: false };
-const trackList = { visible: true, collectionController, activeFocus: true, updating: false, scStaysTop: false, scTopTurns: 0, focusArea: 'Tracklist', currentFocusArea: 'Tracklist', pCurrentIndex: { translator: row }, previewController: { stopPreview() {} },
+const trackList = { visible: true, collectionController, activeFocus: true, updating: false, scStaysTop: false, scTopTurns: 0, scTopQuiet: 0, scHasKnob: false, focusArea: 'Tracklist', get currentFocusArea() { return focus.string }, pCurrentIndex: { translator: row }, previewController: { stopPreview() {} },
     trackListView: view, get rowCount() { return order.length }, get currentRowIndex() { return view.currentRowIndex }, forceActiveFocus() {} };
+const focus = { _s: 'Tracklist', get string() { return this._s }, set string(v) { if (v !== this._s) { this._s = v; focusChanged() } } };
+trackList.pFocusArea = { translator: focus };
 const timer = { on: false, restart() { this.on = true } };
-const ids = { trackList, trackListView: view, scTopEnds: timer, root, Qt, Planck };
+const ids = { trackList, stop() { timer.on = false }, trackListView: view, scTopEnds: timer, root, Qt, Planck };
 Object.assign(trackList, { scTop: fn([trackList, ids], Q.top || none), scMoves: fn([trackList, ids], Q.moves || none), positionViewAtIndex: fn([trackList, ids], Q.position), positionViewAtCurrentIndex: fn([trackList, ids], Q.positionCurrent) });
 const inView = [view, trackList, ids];
 const rowChanged = fn(inView, body(Q.rowChanged)), indexChanged = fn(inView, Q.indexChanged), turned = fn(inView, Q.turned);
-const sorts = fn([trackList, ids], Q.sorts || none), tick = () => { if (timer.on) fn([trackList, ids], body(Q.tick))(); if (!trackList.scStaysTop) timer.on = false };
+const sorts = fn([trackList, ids], Q.sorts || none), once = () => { if (timer.on) fn([trackList, ids], body(Q.tick))(); settle() }, focusChanged = fn([trackList, ids], body(Q.focus));
+const tick = () => { for (let i = 0; i < 7; i++) once() }; // 0.7 s
 const key = down => { turned(); view.currentRowIndex += down ? 1 : -1 }; // the browse knob: ControlFocus says so, then the row moves
 const engineSorts = next => { const song = order[row.unnormalized]; order = next; row.unnormalized = order.indexOf(song); Qt.callLater(trackList.positionViewAtCurrentIndex) };
 const sort = (next = reversed(order)) => { sorts(); engineSorts(next); settle() };
@@ -94,7 +97,7 @@ class ListTopTest(unittest.TestCase):
         moved = t[t.index("target: trackList.pCurrentIndex ? trackList.pCurrentIndex.translator : null"):]
         knob = t[t.index("target: trackListView.pBrowseEncoderClick.translator"):]
         self.run_js({**self.new(t), "position": function(t, "positionViewAtIndex"), "positionCurrent": function(t, "positionViewAtCurrentIndex"),
-                     "rowChanged": binding(t, "onCurrentRowIndexChanged"), "indexChanged": function(moved, "onStateChanged"), "turned": function(knob, "onStateChanged")}, TRACKS + body)
+                     "focus": binding(t, "onCurrentFocusAreaChanged") if "onCurrentFocusAreaChanged" in t else "", "rowChanged": binding(t, "onCurrentRowIndexChanged"), "indexChanged": function(moved, "onStateChanged"), "turned": function(knob, "onStateChanged")}, TRACKS + body)
 
     def test_sorted_at_its_top_it_shows_the_new_first_songs(self):
         self.tracks(r"""
@@ -128,6 +131,12 @@ for (let i = 0; i < 5; i++) tick(); assert.equal(trackList.scStaysTop, true, 'th
 root.scListLoads = false; streaming.isRefreshingTracklist = true; const songs = order; order = []; tick(); tick(); assert.equal(trackList.scStaysTop, true);
 order = songs; row.unnormalized = 41; Qt.callLater(trackList.positionViewAtCurrentIndex); settle(); assert.deepEqual(at().slice(0, 3), [0, 0, 0], 'the list is here');
 streaming.isRefreshingTracklist = false; tick(); assert.equal(trackList.scStaysTop, false);
+// Engine takes the knob away from the empty list, and leaves it at the playlists.
+const comesAgain = () => { root.scListLoads = true; sort(); const songs = order; order = []; focus.string = 'Collections'; tick(); order = songs; root.scListLoads = false; };
+comesAgain(); once(); assert.equal(focus.string, 'Tracklist', 'the knob is back with the songs'); assert.deepEqual(at().slice(0, 3), [0, 0, 0]); tick();
+focus.string = 'Collections'; comesAgain(); tick(); assert.equal(focus.string, 'Collections', 'it was not here when the list was sorted');
+focus.string = 'Tracklist'; root.scListLoads = true; sort(); focus.string = 'Collections'; root.scListLoads = false; tick(); assert.equal(focus.string, 'Collections', 'the DJ went to the playlists');
+focus.string = 'Tracklist'; row.unnormalized = 30; comesAgain(); tick(); assert.equal(focus.string, 'Tracklist', 'further down the list too'); row.unnormalized = 0; view.contentY = 0;
 // The DJ goes on while it loads: that counts.
 root.scListLoads = true; sort(); key(true); key(true); key(true); tick(); settle(); assert.deepEqual(at().slice(0, 2), [3, 3]);
 """)
@@ -171,14 +180,14 @@ const model = { _v: 0, get currentIndex() { return this._v }, set currentIndex(v
 const ListView = { Contain: 1 }, verticalScrollBar = { flash() {} };
 const view = { contentY: 0, originY: 0, paging: false, get count() { return order.length }, get currentIndex() { return model.currentIndex }, contentListViewModel: model,
     positionViewAtIndex(i) { this.contentY = Math.max(0, i - SHOWN + 1) * HEIGHT }, positionViewAtBeginning() { this.contentY = 0 } };
-const contentListPane = { visible: true, scStaysTop: false, scTopTurns: 0, rowHeight: 88, awaitingRows: false, contentListView: view, contentListViewModel: model };
-const timer = { on: false, restart() { this.on = true } }, ids = { contentListPane, contentListView: view, scTopEnds: timer, root, Qt, Planck, ListView, verticalScrollBar };
+const contentListPane = { visible: true, scStaysTop: false, scTopTurns: 0, scTopQuiet: 0, rowHeight: 88, awaitingRows: false, contentListView: view, contentListViewModel: model };
+const timer = { on: false, restart() { this.on = true } }, ids = { stop() {}, contentListPane, contentListView: view, scTopEnds: timer, root, Qt, Planck, ListView, verticalScrollBar };
 contentListPane.scTop = fn([contentListPane, ids], Q.top || none); contentListPane.scMoves = fn([contentListPane, ids], Q.moves || none); model.isReady = true; model.isLoading = false;
 const changed = fn([view, contentListPane, ids], body(Q.moved)), show = fn([view, contentListPane, ids], Q.show), sorts = fn([contentListPane, ids], Q.sorts || none);
 const sort = () => { sorts(); const song = order[model.currentIndex]; order = reversed(order); model.currentIndex = order.indexOf(song); Qt.callLater(show); settle() };
 makeList(50);
 sort(); assert.deepEqual([model.currentIndex, view.contentY], [0, 0]);
-fn([contentListPane, ids], body(Q.tick))(); assert.equal(contentListPane.scStaysTop, false);
+for (let i = 0; i < 7; i++) fn([contentListPane, ids], body(Q.tick))(); assert.equal(contentListPane.scStaysTop, false);
 model.currentIndex = 30; sort(); assert.equal(model.currentIndex, 19); assert.ok(view.contentY > 0);
 """)
 

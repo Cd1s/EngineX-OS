@@ -20122,31 +20122,38 @@ def edits(dev: bool):
     # Engine goes to where the song that was selected is now, perhaps at the other end, and does so once more when a streamed list has come again. Whatever
     # it does is put right here, until the list is quiet or the DJ does something. Engine sorts in the background (`sorting`): what the DJ does before that is
     # done cannot count, the rows are still the old ones; but after two seconds it does, whatever job is running. Further down a list everything is as Engine has it.
-    def list_top(at_top, sorting, busy, top):
+    # A streamed list and one of a CDJ is empty while it is read again. Engine takes the knob away from an empty list, to the tree of playlists, and leaves
+    # it there: the next click would open another playlist. It comes back with the songs, if it was here.
+    def list_top(at_top, sorting, busy, top, sorts="", quiet=""):
         return ("    property bool scStaysTop: false\n"
+                "    property int scTopTurns: 0 // since the sort\n"
+                "    property int scTopQuiet: 0 // since nothing is on its way\n"
                 "    function scTop() {\n"
                 "        if (!scStaysTop) return\n"
                 + top +
                 "    }\n"
-                "    property int scTopTurns: 0\n"
-                "    function scMoves() { if (scTopTurns > 2 || !(" + sorting + ")) scStaysTop = false } // the DJ\n"
+                "    function scMoves() { if (scTopTurns > 20 || !(" + sorting + ")) scStaysTop = false } // the DJ\n"
                 "    Connections {\n"
                 "        target: root\n"
                 "        function onScListSorts() {\n"
                 "            scStaysTop = visible && " + at_top + "\n"
-                "            if (!scStaysTop) return\n"
-                "            scTopTurns = 0\n"
+                "            scTopTurns = scTopQuiet = 0\n"
+                + sorts +
                 "            scTopEnds.restart()\n"
                 "            Qt.callLater(scTop)\n"
                 "        }\n"
                 "    }\n"
                 "    Timer {\n"
                 "        id: scTopEnds\n"
-                "        interval: 700; repeat: true; running: scStaysTop\n"
+                "        interval: 100; repeat: true\n"
                 "        onTriggered: {\n"
                 "            scTopTurns++\n"
+                "            scTopQuiet = root.scListLoads || " + busy + " || (" + sorting + ") ? 0 : scTopQuiet + 1\n"
+                + quiet +
+                "            if (scTopQuiet < 7) return\n"
                 "            scTop()\n"
-                "            if (!root.scListLoads && !(" + busy + ") && !(" + sorting + ")) scStaysTop = false\n"
+                "            scStaysTop = false\n"
+                "            stop()\n"
                 "        }\n"
                 "    }\n")
     out.setdefault(v + "BrowseView/Components/TrackList.qml", []).extend([
@@ -20157,8 +20164,18 @@ def edits(dev: bool):
              "updating || Planck.librarianController.streamingInterfaceController.isRefreshingTracklist",
              "        if (rowCount > 0 && pCurrentIndex.translator.unnormalized !== 0) pCurrentIndex.translator.unnormalized = 0\n"
              "        trackListView.currentRowIndex = 0\n"
-             "        trackListView.positionViewAtIndex(0)\n")
-         + "    onCurrentFocusAreaChanged: scMoves()\n"),
+             "        trackListView.positionViewAtIndex(0)\n",
+             "            scHasKnob = visible && currentFocusArea === focusArea\n",
+             "            if (scTopQuiet > 0 && rowCount > 0 && scHasKnob) {\n"
+             "                scHasKnob = false\n"
+             "                if (visible && currentFocusArea !== focusArea) pFocusArea.translator.string = focusArea\n"
+             "            }\n")
+         + "    property bool scHasKnob: false // when it was sorted\n"
+         "    onCurrentFocusAreaChanged: {\n"
+         "        if (rowCount === 0 || currentFocusArea === focusArea) return\n"
+         "        scHasKnob = false\n"
+         "        scMoves()\n"
+         "    }\n"),
         ("    function positionViewAtIndex(index) {\n        trackListView.positionViewAtIndex(index)\n",
          "    function positionViewAtIndex(index) {\n        trackListView.positionViewAtIndex(scStaysTop ? 0 : index)\n"),
         ("            onMovementStarted: {\n", "            onMovementStarted: {\n                trackList.scMoves()\n"),
