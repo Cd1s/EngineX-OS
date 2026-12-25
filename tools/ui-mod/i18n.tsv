@@ -365,6 +365,8 @@ Reverse Left Jog Wheel	反转左侧转盘方向	反轉左側轉盤方向	Inverti
 Reverse Right Jog Wheel	反转右侧转盘方向	反轉右側轉盤方向	Invertir rueda jog derecha
 Sync Guard Tolerance	同步保护容差	同步保護容差	Tolerancia de Sync Guard
 Restore BPM on Sync Off	关闭 Sync 时恢复原 BPM	關閉 Sync 時還原原 BPM	Restaurar BPM al apagar Sync
+Glide to Original Tempo	平滑回到原速	平滑回到原速	Volver suave al tempo original
+Glide Rate (BPM per bar)	回速速率（每小节 BPM）	回速速率（每小節 BPM）	Velocidad de retorno (BPM por compás)
 Stems EQ	分轨 EQ	分軌 EQ	Stems EQ
 Stems EQ Mode	分轨 EQ 模式	分軌 EQ 模式	Modo Stems EQ
 Stems FX Pads	分轨效果打击垫	分軌效果打擊墊	Pads de Stems FX

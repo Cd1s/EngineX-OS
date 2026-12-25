@@ -8693,6 +8693,8 @@ SERVICES_MAIN = """
 			else if (key === "remoteLoad") scRemoteLoad = on
 			else if (key === "bpmDecimals") scBpmDecimals = parseInt(val) === 1 ? 1 : 2
 			else if (key === "restoreBpmOnUnsync") scRestoreBpmOnUnsync = on
+			else if (key === "glideToOriginal") scGlideToOriginal = on
+			else if (key === "glideRate") { const r = parseFloat(val); if (scGlideRates.indexOf(r) >= 0) scGlideRate = r }
 			else if (key === "masterLimiter") scMasterLimiter = on
 			else if (key === "autoGain") scAutoGain = on
 			else if (key === "outputEq") scOutputEq = on
@@ -9434,6 +9436,8 @@ SERVICES_MAIN = """
 			else if (v.fine_tempo_range !== undefined) { const r = parseInt(v.fine_tempo_range); if (!isNaN(r) && [1, 2, 4, 6, 8].indexOf(r) >= 0) scFineTempoRange = r }
 			if (v.restoreBpmOnUnsync !== undefined) scRestoreBpmOnUnsync = !!v.restoreBpmOnUnsync
 			else if (v.restore_bpm_on_unsync !== undefined) scRestoreBpmOnUnsync = v.restore_bpm_on_unsync === "1" || v.restore_bpm_on_unsync === 1 || v.restore_bpm_on_unsync === true
+			if (v.glideToOriginal !== undefined) scGlideToOriginal = !!v.glideToOriginal
+			if (v.glideRate !== undefined) { const r = parseFloat(v.glideRate); if (scGlideRates.indexOf(r) >= 0) scGlideRate = r }
 			if (v.mixstreamFx && typeof v.mixstreamFx !== "string" && v.mixstreamFx.length === 4) {
 				if (v.mixstreamFx.every(x => root.scMixstreamFxAll.indexOf(x) >= 0) && !scSameItems(root.scMixstreamFx, v.mixstreamFx)) root.scMixstreamFx = v.mixstreamFx
 			} else if (typeof v.mixstream_fx === "string") {
@@ -9606,6 +9610,7 @@ SERVICES_MAIN = """
 		let searchFields = ["song", "artist"]
 		root.scStagelinqTimeout = 5 // never written at 5 s (stock)
 		let restoreBpm = false // assigned once below: no Off/On blink on the controller's centre LED
+		let glide = false, glideRate = 1 // Glide to Original Tempo: a key the Web Console removed means its default
 		scTransitionHints = true
 		scHintSeconds = 15
 		scHintSize = 1
@@ -9664,6 +9669,8 @@ SERVICES_MAIN = """
 			else if (key === "fine_tempo_mode") root.scFineTempoMode = val === "1" || val === "true"
 			else if (key === "fine_tempo_range") { const r = parseInt(val); if (!isNaN(r) && [1, 2, 4, 6, 8].indexOf(r) >= 0) root.scFineTempoRange = r }
 			else if (key === "restore_bpm_on_unsync") restoreBpm = val === "1" || val === "true"
+			else if (key === "glide_to_original") glide = val === "1" || val === "true"
+			else if (key === "glide_rate") { const r = parseFloat(val); if (root.scGlideRates.indexOf(r) >= 0) glideRate = r }
 			else if (key === "mixstream_fx") {
 				const fx = val.split(",").map(s => s.trim()).filter(Boolean)
 				if (fx.length === 4 && fx.every(x => root.scMixstreamFxAll.indexOf(x) >= 0)) root.scMixstreamFx = fx
@@ -9698,6 +9705,8 @@ SERVICES_MAIN = """
 			}
 		}
 		root.scRestoreBpmOnUnsync = restoreBpm
+		root.scGlideToOriginal = glide
+		root.scGlideRate = glideRate
 		if (typeof scSyncReverseJog === "function") scSyncReverseJog(true)
 		if (typeof scSyncBpmDecimals === "function") scSyncBpmDecimals()
 		if (typeof scSyncMixstreamFxSlots === "function") scSyncMixstreamFxSlots()
@@ -13340,6 +13349,17 @@ def cfx_override_entry(type_id, label):
 CFX_OVERRIDE_ENTRIES = "".join(cfx_override_entry(t, l) for t, l in CFX_OVERRIDE_TYPES) + "\n"
 
 PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsync", "restoreBpmOnUnsync")
+    + switch_entry("Glide to Original Tempo", "scGlideToOriginal", "glideToOriginal") + """
+		EntryBase.ListEntry {
+			text: "Glide Rate (BPM per bar)"
+			visible: root.scGlideToOriginal
+			readonly property bool scStopAtEnds: true
+			readonly property var ids: [0.5, 1, 2, 5]
+			values: ["0.5", "1", "2", "5"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scGlideRate))]
+			onSelected: function(index) { root.scCall("glideRate=" + ids[index]) }
+		},
+"""
     + switch_entry("Master Soft Clipper", "scMasterLimiter", "masterLimiter", '\t\t\tvisible: !root.scOff("dsp-guards")\n')
     + switch_entry("Auto-Gain", "scAutoGain", "autoGain", '\t\t\tvisible: !root.scOff("dsp-guards")\n') + """
 		EntryBase.ListEntry {
@@ -14635,11 +14655,114 @@ SMART_SYNC_MAIN = """
 	readonly property real scBpmRestoreZone: 0.005
 	function scUnsyncRestoreBpm(d) {
 		if (!scRestoreBpmOnUnsync || (scFourDeckRole !== "" && scFourDeckRole.indexOf(String(d)) < 0)) return
+		if (scGlideOn[d]) return // Glide to Original Tempo pressed this UnSync: it glides, no snap
 		const pLoaded = root.scTr("/Engine/Deck" + d + "/Track/SongLoaded"), pSync = root.scTr("/Engine/Deck" + d + "/SyncMode")
 		const pMaster = root.scTr("/Engine/Deck" + d + "/DeckIsMaster"), pSpeed = root.scTr("/Engine/Deck" + d + "/Speed")
 		if (!pLoaded || !pSync || !pMaster || !pSpeed || !pLoaded.state || pSync.string !== "Off" || pMaster.state) return
 		// Speed is the effective rate, so at exactly 0.5 the deck already plays its own BPM.
 		if (Math.abs(pSpeed.softValue - 0.5) <= scBpmRestoreZone && pSpeed.value !== 0.5) pSpeed.value = 0.5
+	}
+	// Glide to Original Tempo (opt-in, default off): holding a deck header's pitch value (SpeedInfo,
+	// EngineX_GlideTap) turns Sync off and moves the deck's Speed back to 0.5, the track's original BPM,
+	// at scGlideRate BPM per bar, so every return sounds alike: a small offset ends in a bar or two, a
+	// large one takes longer. The remaining time is recomputed from the live CurrentBPM/OriginalBPM on
+	// every step, so a pitch range change mid-glide keeps the rate. A tap, a pitch fader move (softValue,
+	// the physical fader, as in #289), a track change or unload, or Sync engaging again stops it where
+	// it is. Same deck rules as #289: not on a LEAD deck other loaded decks follow, not on a slot this
+	// unit does not own, not with no track. One 50 ms Timer, running only while a glide is active.
+	property bool scGlideToOriginal: false
+	property real scGlideRate: 1
+	readonly property var scGlideRates: [0.5, 1, 2, 5]
+	readonly property real scGlideFaderMove: 0.001 // about 16 of the fader's 16384 codes: more than jitter
+	property var scGlideOn: ({}) // deck -> {soft, file, t0, last, off}; reassigned on start/stop so bindings follow
+	// Turned Off mid-glide: forget it, so turning it On again never resumes with a jump.
+	function scGlideSwitched() { if (!scGlideToOriginal && Object.keys(scGlideOn).length > 0) scGlideOn = ({}) }
+	onScGlideToOriginalChanged: scGlideSwitched()
+	readonly property real scGlideFallbackMs: 8000 // a track with no BPM (not analyzed) glides for a fixed time
+	function scGlideRemainingMs(curBpm, origBpm, rate) {
+		if (!(curBpm > 0) || !(origBpm > 0) || !(rate > 0)) return -1
+		return Math.abs(curBpm - origBpm) / rate * 240000 / curBpm
+	}
+	function scGlideStep(speed, remainingMs, dtMs) {
+		if (remainingMs <= dtMs) return 0.5
+		return speed + (0.5 - speed) * dtMs / remainingMs
+	}
+	function scGlideActive(d) { return !!scGlideOn[d] }
+	function scGlideCanStart(d) {
+		if (!scGlideToOriginal || !(d >= 1 && d <= 4) || (scFourDeckRole !== "" && scFourDeckRole.indexOf(String(d)) < 0)) return false
+		if (((scShadowEngineMask >> d) & 1) === 0 && root.scShadowVisible(d)) return false
+		const pLoaded = root.scTr("/Engine/Deck" + d + "/Track/SongLoaded"), pSpeed = root.scTr("/Engine/Deck" + d + "/Speed")
+		return !!pLoaded && !!pLoaded.state && !!pSpeed && !scGlideLeadsFollowers(d)
+	}
+	// Deck d is LEAD and another loaded deck is synced to it: its tempo would move them too.
+	function scGlideLeadsFollowers(d) {
+		const pMaster = root.scTr("/Engine/Deck" + d + "/DeckIsMaster")
+		if (!pMaster || !pMaster.state) return false
+		for (let o = 1; o <= 4; o++) {
+			const pSync = o === d ? null : root.scTr("/Engine/Deck" + o + "/SyncMode"), pL = o === d ? null : root.scTr("/Engine/Deck" + o + "/Track/SongLoaded")
+			if (pSync && pSync.string !== "Off" && pL && pL.state) return true
+		}
+		return false
+	}
+	function scGlideStart(d, now) {
+		if (!scGlideCanStart(d)) return false
+		const pSync = root.scTr("/Engine/Deck" + d + "/SyncMode"), pSpeed = root.scTr("/Engine/Deck" + d + "/Speed")
+		const pFile = root.scTr("/Engine/Deck" + d + "/Track/FileName")
+		if (pSync && pSync.string !== "Off") root.scPress("/Engine/Deck" + d + "/UnSync")
+		const on = Object.assign({}, scGlideOn)
+		on[d] = {soft: pSpeed.softValue, file: pFile && pFile.string ? pFile.string : "", t0: now, last: now, off: !(pSync && pSync.string !== "Off"), fb: -1}
+		scGlideOn = on
+		return true
+	}
+	function scGlideCancel(d) {
+		if (!scGlideOn[d]) return
+		const on = Object.assign({}, scGlideOn)
+		delete on[d]
+		scGlideOn = on
+	}
+	// One step of deck d's glide at time now (ms); false once it has ended (at 0 %, or stopped).
+	function scGlideTick(d, now) {
+		const g = scGlideOn[d]
+		if (!g) return false
+		const pLoaded = root.scTr("/Engine/Deck" + d + "/Track/SongLoaded"), pSpeed = root.scTr("/Engine/Deck" + d + "/Speed")
+		const pSync = root.scTr("/Engine/Deck" + d + "/SyncMode"), pFile = root.scTr("/Engine/Deck" + d + "/Track/FileName")
+		const pLoading = root.scTr("/Engine/Deck" + d + "/Track/SongLoading")
+		const synced = !!pSync && pSync.string !== "Off"
+		// Sync on again once it went off is the DJ's; one that never went off (the UnSync press is queued,
+		// scPressTimer) is waited for up to 2 s.
+		if (!scGlideToOriginal || !pLoaded || !pLoaded.state || !pSpeed || (pLoading && pLoading.state)
+				|| (pFile && pFile.string ? pFile.string : "") !== g.file
+				|| Math.abs(pSpeed.softValue - g.soft) > scGlideFaderMove || (synced && (g.off || now - g.t0 >= 2000))
+				|| scGlideLeadsFollowers(d)) {
+			scGlideCancel(d)
+			return false
+		}
+		const dt = Math.min(250, Math.max(0, now - g.last)) // a stalled Timer never turns into a jump
+		g.last = now
+		if (synced) return true
+		g.off = true
+		const pCur = root.scTr("/Engine/Deck" + d + "/CurrentBPM"), pOrig = root.scTr("/Engine/Deck" + d + "/OriginalBPM")
+		let remaining = scGlideRemainingMs(pCur ? pCur.unnormalized : 0, pOrig ? pOrig.unnormalized : 0, scGlideRate)
+		if (remaining < 0) { // no BPM: one fixed total from the first step, so it still ends
+			if (g.fb < 0) g.fb = scGlideFallbackMs
+			remaining = g.fb
+			g.fb = Math.max(0, g.fb - dt)
+		}
+		const next = scGlideStep(pSpeed.value, remaining, dt)
+		pSpeed.value = next
+		if (next !== 0.5) return true
+		scGlideCancel(d)
+		return false
+	}
+	Timer {
+		id: scGlideTimer
+		interval: 50
+		repeat: true
+		running: root.scGlideToOriginal && Object.keys(root.scGlideOn).length > 0
+		onTriggered: {
+			const now = Date.now()
+			for (const d of Object.keys(root.scGlideOn)) root.scGlideTick(Number(d), now)
+		}
 	}
 	// #447: Sync Guard Tolerance on subsequent track loads. Engine C++ drops SyncMode during unload and
 	// auto-re-engages it after the new track is analyzed without a Sync button press, warping the deck
@@ -23088,7 +23211,25 @@ def edits(dev: bool):
          '    TextMetrics { id: scFineRangeWorstMetrics; font: speedRangeText.font; text: scFineTempoBoard ? "FINE \\u00b18%" : "" }\n'
          '    TextMetrics { id: scStateWorstMetrics; font: speedStateText.font; text: "-100.00%" }\n'
          '    Binding { target: speedRangeText; property: "text"; when: scFineTempoBoard && scFineDeckVal > 0; value: scFineDeckVal < 0.5 ? "FINE 0" : ("FINE \\u00b1" + (typeof root !== "undefined" && root ? root.scFineTempoRange : 4) + "%") }\n'
-         '    Binding { target: speedRangeText; property: "color"; when: scFineTempoBoard && scFineDeckVal > 0; value: scFineDeckVal < 0.5 ? "#ffb020" : "#4cd964" }\n\n'
+         '    Binding { target: speedRangeText; property: "color"; when: scFineTempoBoard && scFineDeckVal > 0; value: scFineDeckVal < 0.5 ? "#ffb020" : "#4cd964" }\n'
+         # Glide to Original Tempo (opt-in): hold the pitch value 1 s to glide this deck back to 0 % (root scGlideStart), tap to
+         # stop; the pitch value blinks meanwhile. Off by default: the handler is disabled. Never on a shadow header (scDisplay).
+         '    readonly property bool scGlideOk: typeof root !== "undefined" && !!root && !!root.scGlideToOriginal && scDeckIdx > 0 && !(typeof scDisplay !== "undefined" && scDisplay)\n'
+         '    readonly property bool scGlideBlink: scGlideOk && !!root.scGlideOn && !!root.scGlideOn[scDeckIdx]\n'
+         '    TapHandler {\n'
+         '        objectName: "EngineX_GlideTap"\n'
+         '        enabled: scGlideOk\n'
+         '        longPressThreshold: 1.0\n'
+         '        onLongPressed: { if (root.scGlideCanStart(scDeckIdx)) root.scGlideStart(scDeckIdx, Date.now()) }\n'
+         '        onTapped: { if (root.scGlideActive(scDeckIdx)) root.scGlideCancel(scDeckIdx) }\n'
+         '    }\n'
+         '    SequentialAnimation {\n'
+         '        running: scGlideBlink\n'
+         '        loops: Animation.Infinite\n'
+         '        NumberAnimation { target: speedStateText; property: "opacity"; to: 0.35; duration: 500 }\n'
+         '        NumberAnimation { target: speedStateText; property: "opacity"; to: 1; duration: 500 }\n'
+         '        onRunningChanged: if (!running) speedStateText.opacity = 1\n'
+         '    }\n\n'
          "    Text {\n        id: speedRangeText\n"),
         ("        Layout.minimumWidth: speedRangeTextWidth\n",
          "        Layout.minimumWidth: speedRangeTextWidth > 0 ? speedRangeTextWidth : Math.max(speedRangeTextWidth, Math.ceil(scRangeWorstMetrics.width), Math.ceil(scFineRangeWorstMetrics.width))\n"

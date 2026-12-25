@@ -36,10 +36,11 @@ KNOWN = {
         "which work a phase or a tempo out of sight out as well; its waveform is the one that is built for both directions, as stock does, "
         "so with the Mod on a start takes a little longer. Its three files with the tempo are from before the header followed a control record (5.4.0.5 r2, #537): "
         "with the Mod on, a deck under DVS shows its own tempo and speed, as in 5.4.0.5; said in the release notes. Its Needle Lock is from before "
-        "5.4.0.5 r5: with the Mod on, SHIFT + tap does not pass it (#553), said there too",
+        "5.4.0.5 r5: with the Mod on, SHIFT + tap does not pass it (#553), said there too. Its pitch value is from before Glide to Original Tempo: "
+        "with the Mod on, holding the pitch value does not glide the deck back (12 lines), said on the docs site",
         {"Skins/Embedded/Items/Bpm.qml": 3, "Skins/Embedded/Views/MainView/PhaseMeter.qml": 2,
          "Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/BpmInfo.qml": 6,
-         "Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/SpeedInfo.qml": 7,
+         "Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/SpeedInfo.qml": 19,
          "Skins/EngineOS/UI/CompositeControls/Waveform/Waveform.qml": 5,
          "Skins/Embedded/Views/Common/WaveformOverview/WaveformOverviewWithNeedleLock.qml": 1}),
 }

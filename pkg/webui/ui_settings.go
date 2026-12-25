@@ -283,6 +283,7 @@ var (
 	// StageLinQ Timeout in s; 5 is Engine's own, the only ones the UI hook writes are the others.
 	uiStagelinqTimeouts = []int{5, 10, 15, 20, 30}
 	uiFineTempoRanges   = []int{1, 2, 4, 6, 8}
+	uiGlideRates        = []float64{0.5, 1, 2, 5} // Glide to Original Tempo: BPM change per bar
 	// UI Scale presets: the QML mod scales the loaded UI live (EmbeddedMain uiLoader).
 	uiUIScales = []int{110, 105, 100, 95, 90, 85, 80, 75}
 	// Keep style order stable across upgrades. Engine names are accepted only for legacy clients.
@@ -742,6 +743,8 @@ type uiSettings struct {
 	FineTempoMode        bool     `json:"fineTempoMode"`
 	FineTempoRange       int      `json:"fineTempoRange"`
 	RestoreBpmOnUnsync   bool     `json:"restoreBpmOnUnsync"` // #289: Sync off with the tempo control at 0 % returns the deck to the track's original BPM
+	GlideToOriginal      bool     `json:"glideToOriginal"`    // hold the deck header's pitch value: Sync off, then glide back to the original BPM
+	GlideRate            float64  `json:"glideRate"`          // the glide's tempo change in BPM per bar (uiGlideRates)
 	MixstreamFx          []string `json:"mixstreamFx"`
 	TrackGain            string   `json:"trackGain"`             // off | 0 | -3 | -6: Track Gain on Load level in dB (track_gain=, engine_ui_hook.c)
 	DeckBarAction        string   `json:"deckBarAction"`         // #381: slip | beatjump | off (deck_bar_action=, engine_ui_hook.c)
@@ -937,7 +940,7 @@ func (s *Server) loadUI() uiSettings {
 	known, saved, shadowModeSet, perfModeSet := uiServicesBeforeKnown, false, false, false
 	v := uiSettings{
 		Language: "en", KeyboardLayout: "en_US", Waveform: "denon", Sources: slices.Clone(uiServices), Scope: "deezer", Quality: qualityFLAC, NeteaseMode: neteaseOfficial, SpotifySource: "auto", StemsTarget: "official", StemsQuality: stemsQualityStandard, GitHubRepo: defaultGitHubRepo, FourDeckWaveform: false, FourDeckRole: "auto", ShadowMode: "auto", ProlinkWaveform: true, PerformanceMode: PerfModeStandard,
-		AIBeatgrid: false, TracklistWaveform: true, TapWaveformToPreview: false, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BootFilm: true, TrackArrows: true, LoudnessOnDrive: true, PauseHiddenWaveforms: uiPauseHiddenWaveformsDefault, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4,
+		AIBeatgrid: false, TracklistWaveform: true, TapWaveformToPreview: false, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BootFilm: true, TrackArrows: true, LoudnessOnDrive: true, PauseHiddenWaveforms: uiPauseHiddenWaveformsDefault, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4, GlideRate: 1,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxEngine: "new", ColorFxSlot: "all", UIScale: 100,
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, ReverbOffTail: "off", JogNudgeCurve: "stock", JogNudgeMax: "100", SrcMode: "sinc", TrackSound: "clean", PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
 		MicFX: "off", MicFXAmount: 50, MicFXBeats: "0.5", MicFX2: "same", MicFX2Amount: 50, MicEchoBeats: "off", StemsEqPast: "louder", StemsHome: "library", StemsComputers: stemsComputersOne,
@@ -1288,6 +1291,12 @@ func (s *Server) loadUI() uiSettings {
 			}
 		case "restore_bpm_on_unsync":
 			v.RestoreBpmOnUnsync = val == "1" || strings.EqualFold(val, "true")
+		case "glide_to_original":
+			v.GlideToOriginal = val == "1" || strings.EqualFold(val, "true")
+		case "glide_rate":
+			if f, err := strconv.ParseFloat(val, 64); err == nil && slices.Contains(uiGlideRates, f) {
+				v.GlideRate = f
+			}
 		case "mixstream_fx":
 			if fx, ok := parseMixstreamFx(val); ok {
 				v.MixstreamFx = fx
@@ -1768,6 +1777,12 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if v.RestoreBpmOnUnsync {
 		text += "restore_bpm_on_unsync=1\n"
+	}
+	if v.GlideToOriginal {
+		text += "glide_to_original=1\n"
+	}
+	if slices.Contains(uiGlideRates, v.GlideRate) && v.GlideRate != 1 {
+		text += "glide_rate=" + strconv.FormatFloat(v.GlideRate, 'g', -1, 64) + "\n"
 	}
 	if len(v.MixstreamFx) == len(uiMixstreamFxDefaults) && !slices.Equal(v.MixstreamFx, uiMixstreamFxDefaults) {
 		text += "mixstream_fx=" + strings.Join(v.MixstreamFx, ",") + "\n"
@@ -2921,6 +2936,24 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.RestoreBpmOnUnsync = b
+	}
+	if q.Has("glideToOriginal") {
+		b, ok := parseBoolParam(q.Get("glideToOriginal"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.GlideToOriginal = b
+	}
+	if q.Has("glideRate") {
+		f, err := strconv.ParseFloat(q.Get("glideRate"), 64)
+		if err != nil || !slices.Contains(uiGlideRates, f) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.GlideRate = f
 	}
 	if len(v.MixstreamFx) != len(uiMixstreamFxDefaults) {
 		v.MixstreamFx = slices.Clone(uiMixstreamFxDefaults)

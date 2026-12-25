@@ -1762,6 +1762,47 @@ func TestRestoreBpmOnUnsyncSetting(t *testing.T) {
 	}
 }
 
+func TestGlideToOriginalSettings(t *testing.T) {
+	dir := t.TempDir()
+	srv := httptest.NewServer(New(Config{UIDir: dir, StateDir: t.TempDir()}, nil))
+	defer srv.Close()
+	conf := func() string { b, _ := os.ReadFile(filepath.Join(dir, "settings.conf")); return string(b) }
+	code, def := uiPost(t, srv.URL, "")
+	if code != 200 || def.GlideToOriginal || def.GlideRate != 1 {
+		t.Fatalf("defaults must be Off and 1 BPM per bar: code=%d on=%v rate=%v", code, def.GlideToOriginal, def.GlideRate)
+	}
+	if c := conf(); strings.Contains(c, "glide_") {
+		t.Fatalf("defaults must not write keys: %q", c)
+	}
+	code, on := uiPost(t, srv.URL, "glideToOriginal=1&glideRate=0.5")
+	if code != 200 || !on.GlideToOriginal || on.GlideRate != 0.5 {
+		t.Fatalf("setting On at 0.5 failed: code=%d on=%v rate=%v", code, on.GlideToOriginal, on.GlideRate)
+	}
+	if c := conf(); !strings.Contains(c, "glide_to_original=1\n") || !strings.Contains(c, "glide_rate=0.5\n") {
+		t.Fatalf("On and the rate must be saved for the pack: %q", c)
+	}
+	code, again := uiPost(t, srv.URL, "")
+	if code != 200 || !again.GlideToOriginal || again.GlideRate != 0.5 {
+		t.Fatalf("settings must persist: code=%d on=%v rate=%v", code, again.GlideToOriginal, again.GlideRate)
+	}
+	for _, bad := range []string{"glideToOriginal=maybe", "glideRate=3", "glideRate=0", "glideRate=abc"} {
+		if code, _ = uiPost(t, srv.URL, bad); code != 400 {
+			t.Fatalf("%s must be refused, got %d", bad, code)
+		}
+	}
+	code, five := uiPost(t, srv.URL, "glideRate=5")
+	if code != 200 || five.GlideRate != 5 || !strings.Contains(conf(), "glide_rate=5\n") {
+		t.Fatalf("rate 5 failed: code=%d rate=%v conf=%q", code, five.GlideRate, conf())
+	}
+	code, off := uiPost(t, srv.URL, "glideToOriginal=0&glideRate=1")
+	if code != 200 || off.GlideToOriginal || off.GlideRate != 1 {
+		t.Fatalf("back to defaults failed: code=%d on=%v rate=%v", code, off.GlideToOriginal, off.GlideRate)
+	}
+	if c := conf(); strings.Contains(c, "glide_") {
+		t.Fatalf("defaults must remove the keys: %q", c)
+	}
+}
+
 func TestMixstreamPitchBendBeatJumpAndFxSlots(t *testing.T) {
 	dir := t.TempDir()
 	srv := httptest.NewServer(New(Config{UIDir: dir, StateDir: t.TempDir()}, nil))
