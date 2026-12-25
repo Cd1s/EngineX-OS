@@ -12990,11 +12990,14 @@ def switch_entry(text, flag, key, extra="", call="scCall"):
 
 
 def slider_entry(text, prop, key, lo, hi, shown, value_text):
-    """A setting on Engine's own slider row: the number follows the finger, the setting is saved and heard when the slider rests (scSlide)."""
+    """A setting on Engine's own slider row, with a longer slider and − and + beside the number (scSteps, #493): the number follows the
+    finger, the setting is saved and heard when the slider rests (scSlide)."""
     return (f'\n\t\tEntryBase.PrefsSliderEntry {{\n\t\t\ttext: "{text}"\n\t\t\tvisible: {shown}\n'
             f'\t\t\tfrom: {lo}\n\t\t\tto: {hi}\n\t\t\tstepSize: 1\n\t\t\tsnapMode: 1 // Slider.SnapAlways\n'
             f'\t\t\tsliderValue: root.{prop}\n\t\t\tsliderValueText: {value_text}\n'
-            f'\t\t\tonSliderMoved: root.scSlide("{key}", Math.round(value))\n\t\t}},\n')
+            f'\t\t\tonSliderMoved: root.scSlide("{key}", Math.round(value))\n'
+            f'\t\t\tscSteps: true\n'
+            f'\t\t\tonScStepped: direction => root.scSlide("{key}", Math.max({lo}, Math.min({hi}, root.{prop} + direction)))\n\t\t}},\n')
 
 
 # #511: Settings -> Mixer, where Engine shows its own Output Equalizer on the models that have it.
@@ -14031,9 +14034,92 @@ SLIDER_ROW_FIT = """    // The room a slider and its value take at the right (24
     readonly property real scValueRoom: sliderValueLoader.item ? 24 + sliderValueLoader.width + 8 : 60
     function scFits(sliderWidth) { return scLabelWidth <= width - 48 - 16 - scValueRoom - sliderWidth }
     readonly property bool scStacked: width > 0 && !scFits(PrefsComponentSizes.SliderWidths.Smaller)
-    readonly property real scSliderWidth: scStacked || scFits(PrefsComponentSizes.SliderWidths.Default) ? PrefsComponentSizes.SliderWidths.Default : PrefsComponentSizes.SliderWidths.Smaller
+    readonly property real scSliderWidth: scStacked || scFits(PrefsComponentSizes.SliderWidths.Default) ? scLongSlider : PrefsComponentSizes.SliderWidths.Smaller
     scLineShift: scStacked ? PrefsComponentSizes.Heights.Default / 2 : 0
     Layout.preferredHeight: scStacked ? 2 * PrefsComponentSizes.Heights.Default : PrefsComponentSizes.Heights.Default
+    // #493: the settings of ours (slider_entry) take a longer slider where the row has the room, and − and + beside the number: stock's 250 px
+    // are a third of a millimetre for one of 100 steps on a 7 inch screen. The official rows leave scSteps off and stay as they are.
+    property bool scSteps: false
+    signal scStepped(int direction)
+    readonly property real scLongSlider: scSteps ? Math.min(480, (scStacked ? width - 24 : width - 48 - 16 - scLabelWidth) - scValueRoom) : PrefsComponentSizes.SliderWidths.Default
+"""
+
+# The number of a slider row, as stock draws it, or between − and + (scSteps). A tap is one step; a finger that stays goes on counting. The step
+# is taken when the finger leaves, so that scrolling the page from there changes nothing.
+SLIDER_ROW_STEPS = """        sourceComponent: entry.scSteps ? scStepsItem : scNumberItem
+    }
+
+    Component {
+        id: scStepsItem
+        Row {
+            objectName: "EngineX_SliderSteps"
+            leftPadding: 16 // a finger that takes the slider's knob at its right end does not reach −
+            Repeater {
+                model: [-1, 0, 1]
+                Item {
+                    id: scStep
+                    readonly property int direction: modelData
+                    readonly property bool scCan: direction < 0 ? slider.value > slider.from : direction > 0 && slider.value < slider.to
+                    objectName: direction < 0 ? "EngineX_StepDown" : direction > 0 ? "EngineX_StepUp" : "EngineX_StepValue"
+                    width: direction ? 64 : 112
+                    height: PrefsComponentSizes.Heights.Default
+                    Rectangle {
+                        visible: scStep.direction !== 0
+                        anchors { fill: parent; topMargin: 8; bottomMargin: 8 }
+                        color: scStepTap.pressed && scStep.scCan ? "#6a6a6a" : "#4a4a4a"
+                        border { width: 1; color: "#a8a8a8" }
+                    }
+                    Text {
+                        visible: scStep.direction === 0
+                        anchors.centerIn: parent
+                        text: root.scT(entry.sliderValueText)
+                        font: Style.fontH2
+                        color: Style.font01Color
+                    }
+                    Rectangle { // −, and with the next one +
+                        visible: scStep.direction !== 0
+                        anchors.centerIn: parent
+                        width: 24
+                        height: 4
+                        color: scStep.scCan ? "#ffffff" : "#707070"
+                    }
+                    Rectangle {
+                        visible: scStep.direction > 0
+                        anchors.centerIn: parent
+                        width: 4
+                        height: 24
+                        color: scStep.scCan ? "#ffffff" : "#707070"
+                    }
+                    MouseArea {
+                        id: scStepTap
+                        anchors.fill: parent
+                        enabled: scStep.direction !== 0
+                        preventStealing: scStepHold.running
+                        pressAndHoldInterval: 400
+                        onClicked: if (scStep.scCan) entry.scStepped(scStep.direction)
+                        onPressAndHold: scStepHold.start()
+                        onReleased: scStepHold.stop()
+                        onCanceled: scStepHold.stop()
+                    }
+                    Timer {
+                        id: scStepHold
+                        interval: 80
+                        repeat: true
+                        triggeredOnStart: true
+                        onTriggered: {
+                            if (scStep.scCan) entry.scStepped(scStep.direction)
+                            else stop()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Component {
+        id: scNumberItem
+        Text {
+            width: 142
 """
 
 # #453 (UI Scale, long translations): the sub-tab bar of Profile and Settings. Stock sizes each tab to its label plus 64 px and lets a
@@ -20358,6 +20444,7 @@ def edits(dev: bool):
              "            rightMargin: sliderValueLoader.item ? 8 : 60\n            verticalCenter: parent.verticalCenter\n            verticalCenterOffset: entry.scLineShift\n        }\n        width: entry.scSliderWidth\n"),
             ("            right: parent.right\n            rightMargin: 24\n            verticalCenter: parent.verticalCenter\n",
              "            right: parent.right\n            rightMargin: 24\n            verticalCenter: parent.verticalCenter\n            verticalCenterOffset: entry.scLineShift\n"),
+            ("        sourceComponent: Text {\n            width: 142\n", SLIDER_ROW_STEPS),
         ],
         prefs + "Entries/OutputEQ.qml": [
             ('        buttonText: "Open"\n', '        buttonText: root.scT("Open")\n'),

@@ -519,6 +519,51 @@ Item {
             qHome("swiped"); qPage(p, "swipe")
         }
     }
+    // The sliders of EngineX's own settings (#493) with a finger on their step buttons: a tap is one step, a finger that stays counts on
+    // until it leaves, and a swipe that begins on a button scrolls the page and changes nothing.
+    function sliderSteps() {
+        if (!hasPack || typeof root.scCall !== "function") return
+        const list = pages.filter(function (p) { return /^settings/.test(p.name) })
+        if (!list.length) return
+        add("sliders on", 1500, function () { for (const q of ["outputEq=1", "micFx=reverb"]) root.scCall(q) })
+        for (const page of list) {
+            const p = page
+            qHome("sliders." + p.name); qPage(p, "sliders")
+            add("slider rows", 10, function () {
+                const rows = []
+                scan(topLayer(), function (x) { if (x.objectName === "EngineX_SliderSteps" && x.visible) rows.push(x) })
+                next(function () { for (const r of rows) sliderRow(p.name, r) })
+            })
+        }
+        add("sliders off", 700, function () { for (const q of ["outputEq=0", "micFx=off"]) root.scCall(q) })
+    }
+    function sliderRow(page, row) {
+        const entry = row.parent.parent, name = String(entry.text), lo = entry.from, hi = entry.to
+        const button = function (n) { return named(n, row) }
+        let v0 = 0, was = 0, at = null
+        const value = function () { return entry.sliderValue }
+        const touch = function (n) { const b = button(n), q = b.mapToItem(area, b.width / 2, b.height / 2); at = { x: q.x, y: q.y }; press(area, at.x, at.y) }
+        const tap = function (n) {
+            add("press", 60, function () { touch(n) })
+            add("release", 120, function () { release(area, at.x, at.y) })
+        }
+        add("into view", 300, function () {
+            const f = flick()
+            if (f) f.contentY = Math.max(f.originY, Math.min(f.contentHeight - f.height, row.mapToItem(f.contentItem, 0, 0).y - f.height / 2))
+        })
+        add("from", 1, function () { v0 = value() })
+        for (let i = 0; i < 3; i++) tap("EngineX_StepUp")
+        add("up?", 1, function () { expect(value() === Math.min(hi, v0 + 3), name + ": three taps on + went from " + v0 + " to " + value()); was = value() })
+        tap("EngineX_StepDown")
+        add("down?", 1, function () { expect(value() === was - 1, name + ": a tap on - went from " + was + " to " + value()); was = value() })
+        add("hold", 1300, function () { touch("EngineX_StepUp") })
+        add("held", 500, function () { release(area, at.x, at.y); say("SLIDER|" + page + "|" + name + "|from " + v0 + ", held to " + value() + "|slider=" + Math.round(entry.scSliderWidth)); expect(value() >= Math.min(hi, was + 5), name + ": a finger that stayed on + went only from " + was + " to " + value()); was = value() })
+        add("let go?", shots ? 350 : 1, function () { expect(value() === was, name + ": it went on counting without a finger, from " + was + " to " + value()); if (shots) shot("slider-" + name) })
+        add("swipe", 30, function () { touch("EngineX_StepDown") })
+        for (let i = 1; i <= 8; i++) { const n = i; add("move", 20, function () { move(area, at.x, at.y + n * 14) }) } // down: a swipe up closes the Control Center
+        add("swiped", 900, function () { release(area, at.x, at.y + 112) })
+        add("swiped?", 1, function () { expect(value() === was, name + ": scrolling the page from a button changed it from " + was + " to " + value()) })
+    }
     function tour() {
         toured = true
         if (skipTour) { add("no tour", 1, function () { monkeyEnd = Date.now() + seconds * 1000 }); return }
@@ -526,6 +571,7 @@ Item {
         trackInfoSteps()
         fxSteps()
         swipeSteps()
+        sliderSteps()
         tourPages(pages.filter(function (p) { return /^layer/.test(p.name) }))
         qHome("tour end")
         qAlive("tour end")

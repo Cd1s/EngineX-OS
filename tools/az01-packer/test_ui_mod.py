@@ -16881,7 +16881,7 @@ assert.equal(scCapFor(mins('es settings'), 300), 150);
     def test_a_slider_row_takes_the_smaller_slider_then_stacks_instead_of_running_under_it(self):
         text = self.patched(self.PREFS + "Entries/Base/PrefsSliderEntry.qml")
         prop = {}
-        for name in ("scValueRoom", "scStacked", "scSliderWidth"):
+        for name in ("scValueRoom", "scStacked", "scLongSlider", "scSliderWidth"):
             m = re.search(r"readonly property \w+ " + name + r": (.*)\n", text)
             self.assertIsNotNone(m, f"the slider row has no {name}: a long label still runs under its slider")
             prop[name] = m.group(1)
@@ -16902,7 +16902,9 @@ for (let scLabelWidth = 40; scLabelWidth <= 700; scLabelWidth += 3) {
     const sliderValueLoader = {item: hasValue ? {} : null, width: 142};
     const scValueRoom = %(scValueRoom)s;
     const scFits = (sliderWidth) => %(fits)s;
+    const scSteps = false; // an official row
     const scStacked = %(scStacked)s;
+    const scLongSlider = %(scLongSlider)s;
     const scSliderWidth = %(scSliderWidth)s;
     const where = `width ${width} label ${scLabelWidth} value ${hasValue}`;
     checked++;
@@ -16922,9 +16924,80 @@ for (let scLabelWidth = 40; scLabelWidth <= 700; scLabelWidth += 3) {
 // The rule must be exercised: all three outcomes happen, and a short label keeps stock's slider on every width.
 assert.ok(seen.stacked > 100 && seen.smaller > 20 && seen.normal > 100, JSON.stringify(seen));
 assert.ok(checked > 1500);
-""" % {"scValueRoom": prop["scValueRoom"], "fits": fits.group(1), "scStacked": prop["scStacked"], "scSliderWidth": prop["scSliderWidth"]}
+// #493: a setting of ours (scSteps) has − and + beside its number, 256 px instead of 142, and takes the room its row has, up to 480 px.
+const ours = {stacked: 0, smaller: 0, between: 0, longest: 0};
+for (const width of [679, 727, 752, 800, 1000, 1104])
+for (let scLabelWidth = 40; scLabelWidth <= 700; scLabelWidth += 3) {
+    const scSteps = true;
+    const sliderValueLoader = {item: {}, width: 256};
+    const scValueRoom = %(scValueRoom)s;
+    const scFits = (sliderWidth) => %(fits)s;
+    const scStacked = %(scStacked)s;
+    const scLongSlider = %(scLongSlider)s;
+    const scSliderWidth = %(scSliderWidth)s;
+    const where = `ours: width ${width} label ${scLabelWidth}: ${scSliderWidth}`;
+    const room = (scStacked ? width - 24 : width - 48 - 16 - scLabelWidth) - 288;
+    assert.ok(scSliderWidth <= room + 1e-9, where + ': runs into the label or out of the row');
+    assert.ok(scSliderWidth <= 480, where);
+    if (scStacked) { ours.stacked++; assert.ok(!scFits(186), where); assert.ok(scSliderWidth >= 250, where + ': its own line holds more than stock has'); }
+    else if (scSliderWidth === 186) { ours.smaller++; assert.ok(!scFits(250), where + ': narrowed without need'); }
+    else { assert.equal(scSliderWidth, Math.min(480, room), where + ': takes the room there is'); scSliderWidth === 480 ? ours.longest++ : ours.between++; }
+}
+assert.ok(ours.stacked > 50 && ours.smaller > 20 && ours.between > 50 && ours.longest > 50, JSON.stringify(ours));
+""" % {"scValueRoom": prop["scValueRoom"], "fits": fits.group(1), "scStacked": prop["scStacked"], "scLongSlider": prop["scLongSlider"],
+       "scSliderWidth": prop["scSliderWidth"]}
         result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_our_slider_rows_have_a_step_button_on_each_side_of_the_number_493(self):
+        text = self.patched(self.PREFS + "Entries/Base/PrefsSliderEntry.qml")
+        # An official row keeps the number stock draws; only a row that asks for it gets the buttons.
+        self.assertIn("property bool scSteps: false\n", text)
+        self.assertIn("sourceComponent: entry.scSteps ? scStepsItem : scNumberItem\n", text)
+        number = text[text.index("id: scNumberItem"):]
+        self.assertIn("width: 142\n            text: root.scT(entry.sliderValueText)\n            font: Style.fontH2\n", number)
+        steps = text[text.index("id: scStepsItem"):text.index("id: scNumberItem")]
+        # Taken when the finger leaves, so that a scroll that begins there changes nothing; a finger that stays counts on and is let go of.
+        self.assertIn("onClicked: if (scStep.scCan) entry.scStepped(scStep.direction)", steps)
+        self.assertIn("onPressAndHold: scStepHold.start()", steps)
+        for end in ("onReleased: scStepHold.stop()", "onCanceled: scStepHold.stop()"):
+            self.assertIn(end, steps)
+        self.assertNotIn("onPressed:", steps)
+        # As wide as a finger, over the whole height of the row (64 px are 7.5 mm on a 7 inch screen).
+        self.assertIn("width: direction ? 64 : 112\n", steps)
+        self.assertIn("leftPadding: 16 ", steps) # 16 + 64 + 112 + 64 = the 256 px of the rule above
+        self.assertIn("height: PrefsComponentSizes.Heights.Default\n", steps)
+        self.assertEqual(text.count("{"), text.count("}"))
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the steps")
+    def test_every_setting_of_ours_on_a_slider_steps_by_one_and_stops_at_its_ends_493(self):
+        source = bp.MIC_FX_ENTRIES + bp.OUTPUT_EQ_ENTRIES
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            mixer = next(v for k, v in bp.edits(False).items() if k.endswith("Preferences/MixerTabContent.qml"))
+        finally:
+            bp.ROOT = old_root
+        source += next(new for old, new in mixer if old == "HeadphoneGain {},")
+        rows = re.findall(r"EntryBase\.PrefsSliderEntry \{\n(.*?)\n\t\t\}", source, re.S)
+        self.assertEqual(len(rows), 6)
+        for row in rows:
+            label = re.search(r'text: "([^"]*)"', row).group(1)
+            self.assertIn("scSteps: true", row, label)
+            lo, hi = int(re.search(r"\bfrom: (-?\d+)", row).group(1)), int(re.search(r"\bto: (-?\d+)", row).group(1))
+            prop = re.search(r"sliderValue: root\.(\w+)", row).group(1)
+            moved = re.search(r'onSliderMoved: root\.scSlide\("(\w+)"', row).group(1)
+            script = f"""
+const assert = require('node:assert/strict')
+const root = {{ {prop}: {lo}, scSlide(key, value) {{ assert.equal(key, "{moved}"); this.{prop} = value }} }}
+const step = {re.search(r"onScStepped: (direction => .*)", row).group(1)}
+step(-1); assert.equal(root.{prop}, {lo}, 'below its lowest value')
+for (let v = {lo}; v < {hi}; v++) {{ step(1); assert.equal(root.{prop}, v + 1) }}
+step(1); assert.equal(root.{prop}, {hi}, 'above its highest value')
+step(-1); assert.equal(root.{prop}, {hi} - 1)
+"""
+            result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, label + "\n" + result.stderr)
 
     def test_the_save_button_is_sized_to_the_text_it_shows(self):
         text = self.patched(self.PREFS + "Entries/PrefsSavePreferences.qml")
