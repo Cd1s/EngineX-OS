@@ -317,6 +317,12 @@ func findEngine(programs []string) (pid int, start uint64, ok bool) {
 	return found[best].pid, found[best].st.start, true
 }
 
+// EngineRuns says whether the DJ software runs in this moment.
+func EngineRuns() bool {
+	_, _, ok := findEngine(enginePrograms)
+	return ok
+}
+
 func isEngineProgram(exe []byte, programs []string) bool {
 	for _, p := range programs {
 		if string(exe) == p {

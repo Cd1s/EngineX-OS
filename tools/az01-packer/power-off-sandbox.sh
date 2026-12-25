@@ -15,7 +15,7 @@
 # SUITE=<armhf enginex-suite> runs that build instead of the image's own.
 # Scenarios: turnoff (Turn Off while a write goes on), idle (Turn Off with nothing writing), reboot (a restart
 # while Engine runs), stubborn (a process that ignores SIGTERM sits on the drive), carried (the drive was
-# already dirty before this boot). Board: JC11S with a second-generation image or a PRIME 4+ rootfs, or
+# already dirty before this boot), evening (idle, with the log of a long set to save and our service as slow as on a unit). Board: JC11S with a second-generation image or a PRIME 4+ rootfs, or
 # BOARD=jp07. Prints OFF| lines; the console log stays in <dir>/console.txt.
 set -euo pipefail
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
@@ -235,6 +235,8 @@ for u in systemd-udevd.service systemd-udevd-control.socket systemd-udevd-kernel
          enginex-sd-highspeed.service enginex-sc6000-touch.service enginex-bootvid.service; do
     ln -sf /dev/null "$E/$u"
 done
+mkdir -p "$R/etc/systemd/journald.conf.d"
+printf '[Journal]\nStorage=volatile\nRateLimitIntervalSec=0\nRuntimeMaxUse=64M\n' > "$R/etc/systemd/journald.conf.d/zz-off.conf"
 printf '[Manager]\nLogTarget=console\nLogLevel=info\nShowStatus=no\n' > "$R/etc/systemd/system.conf.d/zz-off.conf"
 cat > "$E/enginex-off.target" <<'EOF'
 [Unit]
@@ -292,7 +294,7 @@ fi
     for _ in $(seq 300); do [ -f "$R/media/SSD/standin-session.bin" ] && break; sleep 0.1; done
     [ -f "$R/media/SSD/standin-session.bin" ] || die "the stand-in Engine never wrote to the drive"
     tokenfile=$R/data/enginex/state/access-token
-    if [ -s "$tokenfile" ] && [ "$SCENARIO" != idle ] && [ "$SCENARIO" != carried ]; then
+    if [ -s "$tokenfile" ] && [ "$SCENARIO" != idle ] && [ "$SCENARIO" != carried ] && [ "$SCENARIO" != evening ]; then
         for _ in $(seq 300); do grep -q ':1F90 00000000:0000 0A' "$R/proc/net/tcp" 2>/dev/null && break; sleep 0.1; done
         curl -sS --limit-rate 1M -H "Authorization: Bearer $(cat "$tokenfile")" -F "file=@$W/upload.flac" \
             "http://127.0.0.1:8080/api/drop?drive=SSD" > "$W/upload.out" 2>&1 &
@@ -300,7 +302,13 @@ fi
         kill -0 $! 2>/dev/null && say "a Wi-Fi Drop upload into the drive is running: $(du -sk "$R/media/SSD/Wi-Fi Drop" 2>/dev/null | cut -f1) KiB written" || say "upload ended early: $(head -c 200 "$W/upload.out")"
     fi
     [ "$SCENARIO" != stubborn ] || sc_run=$(timeout 30 chroot "$R" /usr/bin/env SYSTEMD_IGNORE_CHROOT=1 systemd-run --unit=zz-stubborn /usr/local/lib/enginex-test/stubborn 2>&1)
-    if [ "$SCENARIO" = idle ] || [ "$SCENARIO" = carried ]; then touch "$R/tmp/quiet"; sleep 7; fi
+    if [ "$SCENARIO" = idle ] || [ "$SCENARIO" = carried ] || [ "$SCENARIO" = evening ]; then touch "$R/tmp/quiet"; sleep 7; fi
+    if [ "$SCENARIO" = evening ]; then
+        for u in enginex-stream-sync stream-sync; do sc set-property --runtime $u.service CPUQuota=25% 2>/dev/null; done
+        awk 'BEGIN { for (i = 0; i < 40000; i++) printf "Info [Track] deck %d loaded song %d of the set, %d ms\n", i % 4 + 1, i, i * 7 % 900 }' |
+            timeout 60 chroot "$R" systemd-cat -t engine
+        say "lines in the log: $(timeout 60 chroot "$R" journalctl -b --no-pager -q 2>/dev/null | wc -l)"
+    fi
     sleep 2
     # Who has something on the drive at the moment of the Turn Off.
     say "holding the drive: $(for p in /proc/[0-9]*; do
@@ -310,5 +318,12 @@ fi
     t0=$(cut -d' ' -f1 /proc/uptime)
     echo "$t0" > "$W/off-start"
     if [ "$SCENARIO" = reboot ]; then sc reboot --no-block; say "systemctl reboot"; else touch "$R/tmp/turnoff"; say "Turn Off (Engine quits with reason Poweroff)"; fi
+    # The screen is dark as soon as Engine is gone. A card taken out before the drive is let go is taken out of a unit that has it open.
+    dark=
+    while grep -q " $R/media/SSD " /proc/self/mounts; do
+        [ -n "$dark" ] || pgrep -x SceneGraph >/dev/null || dark=$(cut -d' ' -f1 /proc/uptime)
+        sleep 0.02
+    done
+    say "the drive is let go $(awk -v a="$t0" -v d="${dark:-$t0}" '{printf "%.2f s after the Turn Off, %.2f s after Engine ended", $1-a, $1-d}' /proc/uptime)"
 ) &
 exec env container=enginex-sandbox SYSTEMD_LOG_TARGET=console chroot "$R" /usr/lib/systemd/systemd --unit=enginex-off.target --log-target=console --log-level=info </dev/null >"$R/dev/console" 2>&1

@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"syscall"
 	"time"
 
@@ -216,7 +217,8 @@ func StreamSync(args []string) error {
 		}
 	}
 	ui := webui.New(webui.Config{AccessToken: *token, PublicURL: *public, HTTPSAddr: *httpsListen, SpotifyClientID: *clientID, SpotifyRedirectURL: *redirect, SpotifyTokenPath: *spotifyToken, SpotifyBaseURL: *spotifyBaseURL, SpotifyAccountsURL: *spotifyAccountsURL, NeteaseURL: *netease, DeezerURL: *deezerURL, DeezerGatewayURL: *deezerGatewayURL, SoundCloudURL: *soundCloudURL, SoundCloudTokenURL: *soundCloudTokenURL, AppleMusicURL: *appleMusicURL, AppleMusicWebURL: *appleMusicWebURL, BeatportURL: *beatportURL, TidalAPIURL: *tidalAPIURL, TidalAuthURL: *tidalAuthURL, StateDir: *state, RelayURL: *relay, BPM: bpm, AppleMusicHelperURL: os.Getenv("ENGINEX_AM_HELPER"), AppleMusicHelperToken: os.Getenv("ENGINEX_AM_TOKEN"), ProlinkExport: prolink.ExportConfig{AllowLinkOnly: true}}, jobs)
-	defer ui.Close()
+	closeUI := sync.OnceFunc(ui.Close)
+	defer closeUI()
 
 	// 3-into-1 single resident daemon: manage embedded deemixd (start-on-first-use by default)
 	// and feature-gated Pro DJ Link in-process via event-driven reconciliation (zero polling timers).
@@ -297,11 +299,8 @@ func StreamSync(args []string) error {
 	webui.DropStaleStreamOverviews(build)
 	go watchEngineTemp(ctx)
 	go watchPersistentClock(ctx)
-	go ui.WatchCues(ctx)                               // #321: cue edits back to rekordbox sticks, a few seconds after Engine writes them
-	go driverest.Watch(ctx, func(target string) bool { // a card pulled at rest is not "in use" for Windows
-		_, err := os.Lstat(prolink.EjectingMark(target))
-		return err == nil
-	})
+	go ui.WatchCues(ctx)                         // #321: cue edits back to rekordbox sticks, a few seconds after Engine writes them
+	go driverest.Watch(ctx, prolink.EjectingNow) // a card pulled at rest is not "in use" for Windows
 	// #451: the journal is in RAM, so a compressed copy of this boot's log is saved to /data
 	// now and then and when stream-sync stops; the next boot's log download includes it.
 	logCopy := make(chan struct{})
@@ -323,10 +322,17 @@ func StreamSync(args []string) error {
 			return err
 		}
 	case <-ctx.Done():
+		// The drives first: the screen is dark by now, and the DJ takes the card out.
+		letGo, enough := context.WithTimeout(context.Background(), 10*time.Second)
+		defer enough()
+		drives := make(chan struct{})
+		go func() { driverest.Release(letGo, "/media", webui.EngineRuns); close(drives) }()
+		defer func() { <-drives }()
 		shutdown, cancel := webui.ShutdownContext()
 		defer cancel()
 		go forward.Shutdown(shutdown)
 		err = server.Shutdown(shutdown)
+		closeUI() // whoever still reads a song of a drive stops here; saving the log takes longer
 		// The last copy of the log is bounded by its own deadline (a few seconds).
 		select {
 		case <-logCopy:

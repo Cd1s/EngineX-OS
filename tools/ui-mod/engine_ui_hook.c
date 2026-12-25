@@ -72,11 +72,13 @@
 #include "dsp_smooth.h"
 #include "master_limiter.h"
 #include "mic_fx.h"
+#include "mic_echo_beat.h"
 #include "output_eq.h"
 #include "phono_output.h"
 #include "dvs_rt.h"
 #include "dvs_run.h"
 #include "dvs_read.h"
+#include "dvs_slip.h"
 #include "mixer_inputs.h"
 #include "trackgain.h"
 #include "pioneer_ms.h"
@@ -990,11 +992,14 @@ enum { DVS_SC_OWNER = 0x90, DVS_SC_DECK = 0xa8, DVS_SC_INDEX = 0xb0, DVS_SC_RATE
 /* From the control's owner to the deck's player, and the words of the time stretcher in it (its TimeStretchingModifier). */
 enum { DVS_OW_DECK = 0xa0, DVS_DE_PLAYS = 48, DVS_DE_PLAYER = 200, DVS_IN_PLAYS = 0x198, DVS_IN_TS = 0x360,
        DVS_TS_STRETCHER = 72, DVS_TS_TEMPO = 0x68, DVS_TS_TRIM = 0x78, DVS_TS_LOCK = 0xa8, DVS_TS_HELD = 0xa9, DVS_TS_PLAYS = 0x100, DVS_EV_RATIO = 2 };
+/* The player's second position (its SlipModeModifier): where the pointer to it stands, and its words. */
+enum { DVS_IN_SLIP = 448, DVS_SL_BPM = 80, DVS_SL_NUDGE = 120, DVS_SL_PLAYS = 96, DVS_SL_SCRATCH = 113, DVS_SL_ON = 132, DVS_EV_FLAG = 9 };
 #else
 enum { DVS_SC_OWNER = 0x50, DVS_SC_DECK = 0x64, DVS_SC_INDEX = 0x60, DVS_SC_RATE = 0x5c, DVS_SC_SPEED = 0x68,
        DVS_SC_ANGLE = 0x4070, DVS_SC_ANGLE_BEFORE = 0x4078, DVS_SC_MODE = 0x4094 };
 enum { DVS_OW_DECK = 0x60, DVS_DE_PLAYS = 24, DVS_DE_PLAYER = 120, DVS_IN_PLAYS = 0xf8, DVS_IN_TS = 0x248,
        DVS_TS_STRETCHER = 40, DVS_TS_TEMPO = 0x40, DVS_TS_TRIM = 0x50, DVS_TS_LOCK = 0x80, DVS_TS_HELD = 0x81, DVS_TS_PLAYS = 0xd0, DVS_EV_RATIO = 1 };
+enum { DVS_IN_SLIP = 288, DVS_SL_BPM = 48, DVS_SL_NUDGE = 88, DVS_SL_PLAYS = 64, DVS_SL_SCRATCH = 81, DVS_SL_ON = 100, DVS_EV_FLAG = 5 };
 #endif
 
 /* Key Lock on a deck that a record drives (dvs_run.h). The deck stays held, state 6, and its position goes on being the record's, sample by sample; for each of
@@ -1060,11 +1065,59 @@ static void dvs_key_rest(uint32_t bit, unsigned char *in, int held) {
     dvs_key_speed(ts, 0.0);
 }
 
+/* SLIP and loop rolls on a deck that a record drives (dvs_slip.h, #506). Engine's SlipModeModifier keeps a second position, which goes on by itself while a loop roll,
+ * or with SLIP on a held cue or a scratch, goes on; at the end the deck jumps to it. It is told by its own functions, and it alone, what is true of a record: the deck
+ * plays, so fast, and a scratch goes on only while a hand is on it. The speed is what the record did in the block that comes, so the second position goes with it to the
+ * sample. When the record has gone, its words are the player's again. */
+enum { SLIP_SPEED = 10, SLIP_PLAYS = 11, SLIP_SCRATCH = 12, SLIP_SWITCH = 16 }; /* slots of its vtable */
+static uintptr_t dvs_slip_class;         /* its vtable; 0: not this Engine */
+static struct dvs_slip dvs_slips[4];
+static uint32_t dvs_slipping;            /* bit per deck whose second position goes with the record */
+
+static unsigned char *dvs_slip_part(const unsigned char *in) {
+    unsigned char *p = dvs_slip_class ? *(unsigned char *const *)(const void *)(in + DVS_IN_SLIP) : NULL;
+    return p && *(const uintptr_t *)(const void *)p == dvs_slip_class ? p : NULL;
+}
+
+static void dvs_slip_tell(unsigned char *sl, unsigned slot, const void *what) {
+    ((void (*)(void *, const void *))(*(const uintptr_t *const *)(const void *)sl)[slot])(sl, what);
+}
+
+static void dvs_slip_drive(uint32_t bit, unsigned char *in, double speed, int hand) {
+    unsigned char *sl = dvs_slip_part(in);
+    if (!sl) return;
+    if ((__atomic_load_n(&dvs_slipping, __ATOMIC_RELAXED) & bit) == 0u) __atomic_fetch_or(&dvs_slipping, bit, __ATOMIC_RELAXED);
+    /* Its own speed is DVS_SL_BPM, the song's tempo with the fader in it, times this number and its nudge: the fader comes out again. */
+    const double own = *(const double *)(const void *)(in + DVS_IN_TS + DVS_TS_TEMPO) * *(const double *)(const void *)(sl + DVS_SL_NUDGE);
+    const double event[4] = {[DVS_EV_RATIO] = own > 0.01 ? speed / own : 0.0};
+    const unsigned char yes = 1u, scratch = hand != 0;
+    dvs_slip_tell(sl, SLIP_SPEED, event); /* first: whatever begins now begins with it */
+    if (sl[DVS_SL_SCRATCH] != scratch) dvs_slip_tell(sl, SLIP_SCRATCH, &scratch);
+    if (!sl[DVS_SL_PLAYS]) dvs_slip_tell(sl, SLIP_PLAYS, &yes);
+}
+
+/* The record has gone: the deck stays where it left it. SLIP is switched off and on again, for a switch that goes off is the one end after which nothing jumps back. */
+static void dvs_slip_rest(uint32_t bit, unsigned char *in, int held) {
+    if ((__atomic_load_n(&dvs_slipping, __ATOMIC_RELAXED) & bit) == 0u) return;
+    __atomic_fetch_and(&dvs_slipping, ~bit, __ATOMIC_RELAXED);
+    unsigned char *sl = dvs_slip_part(in);
+    if (!sl) return;
+    const unsigned char on = sl[DVS_SL_ON], plays = in[DVS_IN_PLAYS], scratch = held != 0;
+    unsigned char event[32] = {0};
+    const double alone[4] = {[DVS_EV_RATIO] = 1.0};
+    dvs_slip_tell(sl, SLIP_SWITCH, event);
+    dvs_slip_tell(sl, SLIP_SPEED, alone);
+    dvs_slip_tell(sl, SLIP_PLAYS, &plays);
+    dvs_slip_tell(sl, SLIP_SCRATCH, &scratch);
+    event[DVS_EV_FLAG] = on;
+    dvs_slip_tell(sl, SLIP_SWITCH, event);
+}
+
 static void hook_scratch_fill(void *self, uint32_t frames) {
     unsigned char *o = self;
     dvs_scratch_fill_orig(self, frames); /* takes the jog's own events off its queue: touches, ticks, release */
     uint32_t active = __atomic_load_n(&dvs_ring.active_mask, __ATOMIC_ACQUIRE);
-    if (!active && !__atomic_load_n(&dvs_keys, __ATOMIC_RELAXED)) return;
+    if (!active && !(__atomic_load_n(&dvs_keys, __ATOMIC_RELAXED) | __atomic_load_n(&dvs_slipping, __ATOMIC_RELAXED))) return;
     const unsigned char *owner = *(unsigned char *const *)(o + DVS_SC_OWNER);
     const unsigned char *deck = owner ? *(unsigned char *const *)(owner + DVS_SC_DECK) : NULL;
     if (!deck) return;
@@ -1077,7 +1130,11 @@ static void hook_scratch_fill(void *self, uint32_t frames) {
     struct dvs_motion_queue *q = &dvs_ring.queue[d];
     if (!carrier || !held || !frames || frames > DVS_SCRATCH_FRAMES) {
         dvs_run_reset(&dvs_runs[d]);
-        if (in) dvs_key_rest(bit, in, held);
+        dvs_slip_reset(&dvs_slips[d]);
+        if (in) {
+            dvs_key_rest(bit, in, held);
+            dvs_slip_rest(bit, in, held);
+        }
         if (active & bit) dvs_motion_skip(q);
         return;
     }
@@ -1088,6 +1145,8 @@ static void hook_scratch_fill(void *self, uint32_t frames) {
     if (in) {
         if (dvs_run_block(&dvs_runs[d], speeds, frames, (double)rate, in[DVS_IN_TS + DVS_TS_LOCK])) dvs_key_hold(d, in + DVS_IN_TS, dvs_runs[d].told);
         else dvs_key_rest(bit, in, 1);
+        const int hand = dvs_slip_block(&dvs_slips[d], speeds, frames, (double)rate);
+        dvs_slip_drive(bit, in, dvs_slips[d].speed, hand);
     }
     /* Engine works out the platter's rpm from these two before the next block; only ticks move the first one. */
     *(double *)(void *)(o + DVS_SC_ANGLE_BEFORE) = *(const double *)(const void *)(o + DVS_SC_ANGLE) - moved;
@@ -2239,6 +2298,10 @@ static void mic_fx_settings(int type, int amount, int type2, int amount2, float 
 static void mic_fx_tempo_poll(void);
 static int mic_fx_echoes(void);
 static void mic_fx_aux_publish(void);
+// #547 the official microphone echo of the 64-bit models on the beat: mic_echo_beats= in settings.conf, see hook_mic_echo.
+static void mic_echo_settings(float beats);
+static int mic_echo_follows(void);
+static void mic_echo_tempo_poll(void);
 static int bt_out_pair;               // bt_out=: output pair sent to Bluetooth (default 0, the first)
 static unsigned pfx_time_ms;          // #162: zero OFF, otherwise 10..4000
 static const char *four_deck_settings = UI_ROOT "/settings.conf";
@@ -3819,7 +3882,7 @@ static int lim_poll_timeout(int inotify_ok) {
         int wake = track_gain_wake_ms();
         if (wake && timeout_ms > wake) timeout_ms = wake;
         /* the Mic FX Echo follows the lead deck's tempo */
-        if (mic_fx_echoes() && timeout_ms > 250) timeout_ms = 250;
+        if ((mic_fx_echoes() || mic_echo_follows()) && timeout_ms > 250) timeout_ms = 250;
     }
     return timeout_ms;
 }
@@ -3859,6 +3922,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     fx_selector_poll_mode(fs_event || !inotify_active);
     cfx_poll();
     mic_fx_tempo_poll();
+    mic_echo_tempo_poll();
     mic_fx_aux_publish();
     track_gain_poll();
     song_sound_poll();
@@ -3898,7 +3962,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     (void)stems_fx;
     int stems_solo = 0;
     int song_sound = 1;
-    float mic_beats = 0.5f;
+    float mic_beats = 0.5f, mic_echo = 0.0f;
 #if !defined(__aarch64__)
     uint32_t rev_off_tail = SC_REVERB_OFF_STOCK;
     uint32_t j_curve = SC_JOG_CURVE_STOCK, j_max = SC_JOG_MAX_100;
@@ -3927,6 +3991,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
             else if (!strncmp(line, "mic_fx=", 7)) mic_type = !strncmp(line + 7, "reverb", 6) ? SC_MFX_REVERB : !strncmp(line + 7, "echo", 4) ? SC_MFX_ECHO : SC_MFX_OFF;
             else if (!strncmp(line, "mic_fx_amount=", 14)) mic_amount = atoi(line + 14);
             else if (!strncmp(line, "mic_fx_beats=", 13)) mic_beats = (float)atof(line + 13);
+            else if (!strncmp(line, "mic_echo_beats=", 15)) mic_echo = (float)atof(line + 15);
             else if (!strncmp(line, "mic_fx_2=", 9)) mic2_type = !strncmp(line + 9, "off", 3) ? SC_MFX_OFF : !strncmp(line + 9, "reverb", 6) ? SC_MFX_REVERB : !strncmp(line + 9, "echo", 4) ? SC_MFX_ECHO : SC_MFX_SAME;
             else if (!strncmp(line, "mic_fx_2_amount=", 16)) mic2_amount = atoi(line + 16);
             else if (sc_tg_setting_line(line, &track_gain)) { /* parsed in place */ }
@@ -4007,6 +4072,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
         __atomic_store_n(&hp_gain_bits, loud_bits, __ATOMIC_RELAXED);
         __atomic_store_n(&hp_pair, phones, __ATOMIC_RELEASE);
         mic_fx_settings(mic_type, mic_amount, mic2_type, mic2_amount, mic_beats);
+        mic_echo_settings(mic_echo);
 #if !defined(__aarch64__)
         stem_fx_settings(stems_fx);
 #endif
@@ -4694,7 +4760,8 @@ struct engine_build {
     // #333, #506: JogWheelScratchControl's vtable slot that fills the platter speeds of one block, and that function
     // (hook_scratch_fill). Its class name follows from the typeinfo in the vtable. 0: not verified, not installed.
     // dvs_ts_*: TimeStretchingModifier's handlers for ScratchEvents::Start and Stop and for NudgeEvents::Nudge (Key Lock with a record, dvs_run.h).
-    uint32_t dvs_scratch_slot, dvs_scratch_fn, dvs_ts_start_fn, dvs_ts_stop_fn, dvs_ts_nudge_fn;
+    // dvs_slip_vtable: SlipModeModifier, the player's second position for loop rolls and SLIP (dvs_slip.h).
+    uint32_t dvs_scratch_slot, dvs_scratch_fn, dvs_ts_start_fn, dvs_ts_stop_fn, dvs_ts_nudge_fn, dvs_slip_vtable;
     uint8_t recorder_wav_write_prefix_size;
     uchar recorder_wav_write_prefix[16];
     // #336 S9 (t/71431): LoopRegion::isLengthMultipleOf broken zero-rem divide and
@@ -4715,6 +4782,9 @@ struct engine_build {
     uint32_t keylock_reader_vtable, keylock_begin_fn, keylock_tempo_fn, keylock_read_fn;
     // air::FFmpegResampler, which stands in front of it when the song has another sample rate than the unit: the vtable, and what stands in slot 11, begin anew.
     uint32_t keylock_resampler_vtable, keylock_anew_fn;
+    // The official microphone echo (mic_echo_beat.h): the vtable of its class, what stands in slots 2 and 3, one block of sound with the effect on and
+    // with it off (an echo rings out), and the vtables of the echo inside it and of that one's list of beats. 0: not verified, not installed.
+    uint32_t mic_echo_vtable, mic_echo_on_fn, mic_echo_off_fn, mic_echo_inner_vtable, mic_echo_list_vtable;
     // #336 S5: zoomed waveform builder & tile render guards (HF_DSP_GUARDS).
     // LibrarianTrackData::startWaveformBuilder and RMSNodeCache::populateNode vtable
     // slots, target function offsets, and 8-byte code prefixes.
@@ -8941,15 +9011,92 @@ static int sclive_board(void) {
 
 // The lead deck's tempo for the Echo, written by stream-sync to a RAM file whenever it changes (POST /v1/enginex/mic-fx/tempo).
 static const char *mic_fx_tempo_path = "/run/enginex/mic-fx-bpm";
-static float mic_fx_bpm(void) {
+static float mic_fx_lead_bpm(void) { // 0: nothing has been said yet
     char text[32] = "";
-    float bpm = 120.0f;
-    if (alsa_read_trimmed_line(mic_fx_tempo_path, text, sizeof text)) {
-        float v = (float)atof(text);
-        if (v >= 30.0f && v <= 300.0f) bpm = v;
-    }
-    return bpm;
+    if (!alsa_read_trimmed_line(mic_fx_tempo_path, text, sizeof text)) return 0.0f;
+    const float v = (float)atof(text);
+    return v >= 30.0f && v <= 300.0f ? v : 0.0f;
 }
+static float mic_fx_bpm(void) {
+    const float bpm = mic_fx_lead_bpm();
+    return bpm > 0.0f ? bpm : 120.0f;
+}
+
+// #547: the official microphone echo of PRIME 4 G2 and SYSTEM ONE on the lead deck's beat (mic_echo_beat.h). Two entries in the table of functions of that
+// one class lead through here; no other effect does. The object is alive whenever Engine makes sound with it, so nothing of it is kept between blocks.
+// From the settings thread: the chosen part of a beat (0: the official speeds) and the lead deck's tempo. Until that is known the official speed goes on:
+// the tempo is first sent when a part of a beat is chosen, and half a second at some other tempo would be half a second beside the beat.
+static uint32_t meb_beats_bits, meb_bpm_bits;
+static int mic_echo_ready;
+static void mic_echo_tempo_poll(void) {
+    if (!mic_echo_follows()) return;
+    const float bpm = mic_fx_lead_bpm();
+    uint32_t bits;
+    memcpy(&bits, &bpm, sizeof bits);
+    __atomic_store_n(&meb_bpm_bits, bits, __ATOMIC_RELEASE);
+}
+static int mic_echo_follows(void) { return __atomic_load_n(&meb_beats_bits, __ATOMIC_RELAXED) != 0; }
+static void mic_echo_settings(float beats) {
+    uint32_t bits = 0;
+    if (mic_echo_ready && beats >= 0.125f && beats <= 4.0f) memcpy(&bits, &beats, sizeof bits);
+    __atomic_store_n(&meb_beats_bits, bits, __ATOMIC_RELEASE);
+    mic_echo_tempo_poll();
+}
+#if defined(__aarch64__)
+typedef void (*mic_echo_fn)(void *self, void *in, void *out, size_t frames);
+static mic_echo_fn mic_echo_on, mic_echo_off;
+static uintptr_t mic_echo_inner_class, mic_echo_list_class;
+enum { MEB_PARTS = 0xb0, MEB_DELAY = 0x258, MEB_LIST = 0x318, MEB_LIST_ROWS = 0x68, MEB_LIST_AT = 0x80, MEB_LIST_ROW = 0x28 };
+// What the official speed stands for, from the list of beats Engine chooses it in; our numbers are not in there.
+static float mic_echo_official(const char *echo) {
+    const char *list = *(const char *const *)(echo + MEB_LIST);
+    if (!list || *(const uintptr_t *)list != mic_echo_list_class) return 1.0f;
+    const char *const *rows = (const char *const *)(list + MEB_LIST_ROWS);
+    const uint64_t at = __atomic_load_n((const uint64_t *)(list + MEB_LIST_AT), __ATOMIC_ACQUIRE);
+    if (at >= (uint64_t)(rows[1] - rows[0]) / MEB_LIST_ROW) return 1.0f;
+    float beats;
+    memcpy(&beats, rows[0] + at * MEB_LIST_ROW, sizeof beats);
+    return beats > 0.0f && beats <= 4.0f ? beats : 1.0f;
+}
+static void mic_echo_block(void *self) {
+    static int ever; // since Engine started; the audio thread's own. Until then not even a number is read
+    const uint32_t beats_bits = __atomic_load_n(&meb_beats_bits, __ATOMIC_ACQUIRE);
+    if (!beats_bits && !ever) return;
+    ever = 1;
+    char *const *parts = (char *const *)((char *)self + MEB_PARTS), *echo = parts[0] != parts[1] ? *(char **)parts[0] : NULL;
+    if (!echo || *(const uintptr_t *)echo != mic_echo_inner_class) return;
+    float beats, bpm;
+    const uint32_t bpm_bits = __atomic_load_n(&meb_bpm_bits, __ATOMIC_ACQUIRE);
+    memcpy(&beats, &beats_bits, sizeof beats);
+    memcpy(&bpm, &bpm_bits, sizeof bpm);
+    sc_meb_block((struct sc_meb_delay *)(echo + MEB_DELAY), beats, bpm, mic_echo_official(echo));
+}
+static void hook_mic_echo_on(void *self, void *in, void *out, size_t frames) {
+    mic_echo_block(self);
+    mic_echo_on(self, in, out, frames);
+}
+static void hook_mic_echo_off(void *self, void *in, void *out, size_t frames) {
+    mic_echo_block(self);
+    mic_echo_off(self, in, out, frames);
+}
+static void install_mic_echo(uintptr_t base, size_t page) {
+    if (!hf_on(HF_DSP_GUARDS) || !build || !build->mic_echo_vtable) return;
+    uintptr_t *slots = (uintptr_t *)(base + build->mic_echo_vtable), *inner = (uintptr_t *)(base + build->mic_echo_inner_vtable);
+    if (strcmp(((const char *const *)slots[-1])[1], "N7Effects5MicFx4EchoE") || strcmp(((const char *const *)inner[-1])[1], "N7Effects4EchoE") || // the typeinfo; its second word is the name
+        slots[2] != base + build->mic_echo_on_fn || slots[3] != base + build->mic_echo_off_fn) {
+        fprintf(stderr, "engine-ui-hook: the microphone echo keeps the official speeds: not the Engine this was made for\n");
+        return;
+    }
+    mic_echo_on = (mic_echo_fn)slots[2];
+    mic_echo_off = (mic_echo_fn)slots[3];
+    mic_echo_inner_class = (uintptr_t)inner;
+    mic_echo_list_class = base + build->mic_echo_list_vtable;
+    patch_pointer(HF_DSP_GUARDS, slots + 2, (uintptr_t)hook_mic_echo_on, page);
+    patch_pointer(HF_DSP_GUARDS, slots + 3, (uintptr_t)hook_mic_echo_off, page);
+    mic_echo_ready = 1;
+    fprintf(stderr, "engine-ui-hook: the microphone echo can follow the lead deck's beat\n");
+}
+#endif
 
 static float mfx_beats = 0.5f; // settings thread only
 static int mic_fx_echoes(void) {
@@ -9514,7 +9661,7 @@ static const struct engine_build engine_builds[] = {
      .hide_stemmed_site = 0xeec0b0, .hide_stems_feat_slot = 0x3059830,
      .track_is_demo_slot = 69, .track_is_stemmed_slot = 66,
      .recorder_buf_site = 0x1abf6b0,
-     .dvs_scratch_slot = 0x2e2d460 + 0xc8, .dvs_scratch_fn = 0x10a1310, .dvs_ts_start_fn = 0x18dca60, .dvs_ts_stop_fn = 0x18dcb84, .dvs_ts_nudge_fn = 0x18bc340,
+     .dvs_scratch_slot = 0x2e2d460 + 0xc8, .dvs_scratch_fn = 0x10a1310, .dvs_ts_start_fn = 0x18dca60, .dvs_ts_stop_fn = 0x18dcb84, .dvs_ts_nudge_fn = 0x18bc340, .dvs_slip_vtable = 0x2e654f0,
      .tt_bpm_slot = 0x2eaeab0 + 0xd8, .tt_bpm_fn = 0xced5b0, .tt_task_slot = 0x2e76d38 + 0xa0, .tt_task_fn = 0x1279ce0,
      .tt_save = {0xff2fe0, 0x9c50a0}, .tt_invoker = 0x138,
      .recorder_writer_slot = 0x2edd728, .recorder_writer_fn = 0xe29cc0, .recorder_wav_write_fn = 0xe45c20,
@@ -9525,6 +9672,7 @@ static const struct engine_build engine_builds[] = {
      .sync_step_slot = 0x2e2dd00, .sync_step_fn = 0xfa0e40, .sync_reset_fn = 0xf98ce8, .sync_ask_fn = 0xfc3644, .sync_ask_own_fn = 0xfccf0c, .sync_near_at = 0x18e251c, .double_fn = 0x18b1380, .sync_nearer_at = 0x1eda908,
      .keylock_vtable = 0x2e73b50, .keylock_core_vtable = {0x2f277e8, 0x2f27358, 0x2f279e8}, .keylock_curve_fn = {0x1dc3808, 0x1db7f18, 0x1dc4e00},
      .keylock_reader_vtable = 0x2e2fc38, .keylock_begin_fn = 0x18c9728, .keylock_tempo_fn = 0x18c9fa8, .keylock_read_fn = 0x18ca140, .keylock_resampler_vtable = 0x2e66be8, .keylock_anew_fn = 0x1930c40,
+     .mic_echo_vtable = 0x2e31b28, .mic_echo_on_fn = 0x1881ba4, .mic_echo_off_fn = 0x1881c20, .mic_echo_inner_vtable = 0x2e31248, .mic_echo_list_vtable = 0x2e1f8f8,
      .wf_start_slot = 0x2eed158, .wf_start_fn = 0x100c000,
      .wf_start_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xff, 0xc3, 0x04, 0xd1},
      .wf_pop_slot = 0x2dfc8b0, .wf_pop_fn = 0xbc52c0,
@@ -9737,7 +9885,7 @@ static const struct engine_build engine_builds[] = {
      .hide_stemmed_site = 0xe2f254, .hide_stems_feat_slot = 0x2e094fc,
      .track_is_demo_slot = 69, .track_is_stemmed_slot = 66,
      .recorder_buf_site = 0x1a9ab58,
-     .dvs_scratch_slot = 0x2c903c0 + 0x64, .dvs_scratch_fn = 0xfe60ec, .dvs_ts_start_fn = 0x185fb38, .dvs_ts_stop_fn = 0x185fc98, .dvs_ts_nudge_fn = 0x183c3c8,
+     .dvs_scratch_slot = 0x2c903c0 + 0x64, .dvs_scratch_fn = 0xfe60ec, .dvs_ts_start_fn = 0x185fb38, .dvs_ts_stop_fn = 0x185fc98, .dvs_ts_nudge_fn = 0x183c3c8, .dvs_slip_vtable = 0x2ca7dc4,
      .tt_bpm_slot = 0x2cceb84 + 0x6c, .tt_bpm_fn = 0xc3be80, .tt_task_slot = 0x2cb3e5c + 0x50, .tt_task_fn = 0x11de058,
      .tt_save = {0xf11d40, 0x8884cc}, .tt_invoker = 0xac,
      .recorder_writer_slot = 0x2ce5420, .recorder_writer_fn = 0xd84a80, .recorder_wav_write_fn = 0xda21e8,
@@ -9813,7 +9961,7 @@ static const struct engine_build engine_builds[] = {
      .hide_stemmed_site = 0xe3e7e4, .hide_stems_feat_slot = 0x2e8b9e4,
      .track_is_demo_slot = 69, .track_is_stemmed_slot = 66,
      .recorder_buf_site = 0x1b1f82c,
-     .dvs_scratch_slot = 0x2d11b18 + 0x64, .dvs_scratch_fn = 0xff70a4, .dvs_ts_start_fn = 0x18b8fc0, .dvs_ts_stop_fn = 0x18b9120, .dvs_ts_nudge_fn = 0x1885c98,
+     .dvs_scratch_slot = 0x2d11b18 + 0x64, .dvs_scratch_fn = 0xff70a4, .dvs_ts_start_fn = 0x18b8fc0, .dvs_ts_stop_fn = 0x18b9120, .dvs_ts_nudge_fn = 0x1885c98, .dvs_slip_vtable = 0x2d29758,
      .tt_bpm_slot = 0x2d505a8 + 0x6c, .tt_bpm_fn = 0xc3ce08, .tt_task_slot = 0x2d3575c + 0x50, .tt_task_fn = 0x11eddf0,
      .tt_save = {0xf23370, 0x87f76c}, .tt_invoker = 0xac,
      .recorder_writer_slot = 0x2d68644, .recorder_writer_fn = 0xdbcd48, .recorder_wav_write_fn = 0xdac744,
@@ -11397,6 +11545,9 @@ __attribute__((constructor)) static void edit_engine(void) {
     install_recorder_stop_guard(base, page);
     install_dvs_scratch(base, page);
     install_readonly_media_hooks(base, page);
+#if defined(__aarch64__)
+    install_mic_echo(base, page); // before the thread that reads the settings
+#endif
     int dsp_ready = hf_on(HF_DSP_GUARDS) && install_dsp_hooks(base, page);
     dsp_fx_mapped = dsp_ready; // BuildID and prologues verified: FX events can be mapped to their chains
     if (!dsp_ready && tg.player_mode && __atomic_load_n(&tg.installed, __ATOMIC_RELAXED)) {
@@ -17834,6 +17985,8 @@ static void install_dvs_scratch(uintptr_t base, size_t page) {
         dvs_ts_start = (void (*)(void *, const void *))(base + build->dvs_ts_start_fn);
         dvs_ts_nudge = (void (*)(void *, const void *))(base + build->dvs_ts_nudge_fn);
         dvs_ts_stop = (void (*)(void *, const void *))(base + build->dvs_ts_stop_fn);
+        const uintptr_t *const slip = (const uintptr_t *)(base + build->dvs_slip_vtable);
+        if (build->dvs_slip_vtable && !strcmp(((const char *const *)slip[-1])[1], "16SlipModeModifier")) dvs_slip_class = (uintptr_t)slip;
     }
     __atomic_store_n(&dvs_scratch_fill_orig, (dvs_scratch_fill_fn)stock, __ATOMIC_RELEASE);
     patch_pointer(HF_DVS, slot, (uintptr_t)hook_scratch_fill, page);

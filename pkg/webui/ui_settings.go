@@ -109,6 +109,8 @@ type uiCapabilities struct {
 	MicFX         bool `json:"micFx"`
 	// MicFX2: a second microphone with a Mic FX setting of its own. SC LIVE 4 only: the SC LIVE 2 has one microphone input.
 	MicFX2 bool `json:"micFx2"`
+	// MicEchoBeats: the official microphone echo can follow the lead deck's beat (#547), on the models whose Engine has it open for everybody.
+	MicEchoBeats bool `json:"micEchoBeats"`
 	// HeadphoneGain: EngineX's own Headphone Gain (#540, headphoneGainBoards), where Engine mixes the headphones itself.
 	HeadphoneGain bool `json:"headphoneGain"`
 	// StemsFX: EngineX's own Stems FX pads (#511). The 64-bit models have Engine's.
@@ -170,6 +172,7 @@ func boardCapabilities(board string) uiCapabilities {
 		OutputEQBooth:    slices.Index(bluetoothLayers(board), "Booth") == 1,
 		MicFX:            board == "SCLIVE4" || board == "SCLIVE2",
 		MicFX2:           board == "SCLIVE4",
+		MicEchoBeats:     isAZ04,
 		HeadphoneGain:    headphoneGainBoards[board],
 		StemsFX:          !isAZ04,
 		Pads:             padsPerDeck(board),
@@ -595,6 +598,9 @@ type uiSettings struct {
 	// The echo's beats are one setting for both.
 	MicFX2       string `json:"micFx2"`
 	MicFX2Amount int    `json:"micFx2Amount"`
+	// MicEchoBeats (#547): the part of a beat of the lead deck after which the official microphone echo of PRIME 4 G2 and SYSTEM ONE repeats
+	// (mic_echo_beats=, engine_ui_hook.c); "off" (the default) is the speed chosen on the unit.
+	MicEchoBeats string `json:"micEchoBeats"`
 	// AIBeatgrid analyses tracks EngineX imports (downloads, streams, Wi-Fi Drop) with BeatGridX
 	// (pkg/beatgrid): O(1)-RAM NEON streaming DiagSSM + Solver v1.3 + AudioTimeline offset alignment
 	// across all formats and multi-hour sets. Never hijacks direct USB/SD OfflineAnalyzer loads and
@@ -934,7 +940,7 @@ func (s *Server) loadUI() uiSettings {
 		AIBeatgrid: false, TracklistWaveform: true, TapWaveformToPreview: false, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BootFilm: true, TrackArrows: true, LoudnessOnDrive: true, PauseHiddenWaveforms: uiPauseHiddenWaveformsDefault, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxEngine: "new", ColorFxSlot: "all", UIScale: 100,
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, ReverbOffTail: "off", JogNudgeCurve: "stock", JogNudgeMax: "100", SrcMode: "sinc", TrackSound: "clean", PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
-		MicFX: "off", MicFXAmount: 50, MicFXBeats: "0.5", MicFX2: "same", MicFX2Amount: 50, StemsEqPast: "louder", StemsHome: "library", StemsComputers: stemsComputersOne,
+		MicFX: "off", MicFXAmount: 50, MicFXBeats: "0.5", MicFX2: "same", MicFX2Amount: 50, MicEchoBeats: "off", StemsEqPast: "louder", StemsHome: "library", StemsComputers: stemsComputersOne,
 		TrackGain: uiTrackGainDefault, DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults), CustomPads: slices.Clone(uiCustomPadDefaults), ReadOnlyMedia: uiReadOnlyMediaDefault, ProfileLoadMode: uiProfileLoadDefault,
 		DVSDeck1: uiDVSDefault, DVSDeck2: uiDVSDefault, DVSDeck3: uiDVSDefault, DVSDeck4: uiDVSDefault,
 		DVSStart1: uiDVSStartDefault, DVSStart2: uiDVSStartDefault, DVSStart3: uiDVSStartDefault, DVSStart4: uiDVSStartDefault,
@@ -1053,6 +1059,10 @@ func (s *Server) loadUI() uiSettings {
 		case "mic_fx_2_amount":
 			if n, err := strconv.Atoi(val); err == nil && n >= 0 && n <= 100 {
 				v.MicFX2Amount = n
+			}
+		case "mic_echo_beats":
+			if slices.Contains(uiMicEchoBeats, val) {
+				v.MicEchoBeats = val
 			}
 		case "analysis_engine":
 			// The only line that selects the analyzer, as in the hook and the deck. The old ai_beatgrid switch of

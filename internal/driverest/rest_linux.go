@@ -191,8 +191,9 @@ func marked(v volume) (bool, error) {
 	return b[0]&inUse != 0, nil
 }
 
-// rest has the kernel take the volume's settings once more. Those of the mount itself (nosuid, noatime) are not touched, and
-// those of the volume are named as they are: one left out would go back to the kernel's own choice.
+// rest has the kernel take the volume's settings once more. Those of the mount itself (nosuid, noatime, sync) are not touched, the owner
+// and the masks the kernel keeps by itself (exfat_init_fs_context), and the volume's others are named as they are: one left out would
+// go back to the kernel's own choice.
 func rest(v volume) error {
 	fd, err := unix.Fspick(unix.AT_FDCWD, v.target, unix.FSPICK_CLOEXEC|unix.FSPICK_SYMLINK_NOFOLLOW|unix.FSPICK_NO_AUTOMOUNT)
 	if err != nil {

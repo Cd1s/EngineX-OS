@@ -1899,6 +1899,11 @@ SERVICES_MAIN = """
 	// switch (Engine's selector: 0 = Mic 2, 1 = Aux).
 	readonly property var scMicAuxTr: scHasMicFx && scBoard === "JP21" ? root.scTr("/Engine/Mixer/AuxMic2/InputSelect") : null
 	readonly property bool scHasMic2Fx: scHasMicFx && scBoard === "JP21" && !(scMicAuxTr && scMicAuxTr.index === 1)
+	// #547: the official microphone echo of PRIME 4 G2 and SYSTEM ONE on the lead deck's beat (mic_echo_beat.h); "off" is the official speed.
+	property string scMicEchoBeats: "off"
+	readonly property bool scHasMicEchoBeats: scIsAZ04 && !scOff("dsp-guards") && !!PlanckGUI.views.micFx
+	readonly property var scMicEchoParts: ["0.25", "0.5", "0.75", "1"]
+	readonly property bool scMicEchoOn: scHasMicEchoBeats && scMicEchoParts.indexOf(scMicEchoBeats) >= 0
 	function scDb(n) { return (n > 0 ? "+" : "") + n + " dB" }
 	// A dragged slider moves its value at once and saves it when it rests (every save writes settings.conf).
 	property var scSlidePending: ({})
@@ -1926,7 +1931,7 @@ SERVICES_MAIN = """
 		onTriggered: root.scSlideFlush()
 	}
 	// The Mic FX Echo follows the lead deck: its tempo goes to a RAM file the audio hook reads, once it has settled.
-	readonly property var scMicTempoTr: scHasMicFx && (scMicFx === "echo" || scMic2Fx === "echo") ? root.scTr("/Engine/Master/MasterTempo") : null
+	readonly property var scMicTempoTr: (scHasMicFx && (scMicFx === "echo" || scMic2Fx === "echo")) || scMicEchoOn ? root.scTr("/Engine/Master/MasterTempo") : null
 	readonly property real scMicTempo: scMicTempoTr && scMicTempoTr.unnormalized > 0 ? scMicTempoTr.unnormalized : 0
 	onScMicTempoChanged: if (scMicTempo > 0) scMicTempoSend.restart()
 	Timer {
@@ -2138,7 +2143,10 @@ SERVICES_MAIN = """
 			if (st.trip) st.trip.tries = t.tries + 1
 			return
 		}
-		if (t.before.some(cameTo)) t.was = posMs // the jump before this one
+		if (t.before.some(cameTo)) { // the jump before this one; the record has gone on meanwhile
+			t.moved += pitch * dt
+			t.was = posMs
+		}
 		if (Math.abs(posMs - t.was - pitch * dt) > 300 + 2 * dt || now - t.at > 4000) {
 			st.trip = null
 			return
@@ -6621,7 +6629,26 @@ SERVICES_MAIN = """
 		p.translator.state = scStemsFxOn
 		scStemsFxSynced = true
 	}
-	onScStemsFxOnChanged: scSyncStemsFx()
+	onScStemsFxOnChanged: {
+		scSyncStemsFx()
+		if (!scStemsFxOn) for (let n = 1; n <= 4; n++) for (let part = 1; part <= 4; part++) scStemsFxBack(n, part)
+	}
+	// The parts that went out by their FX pad, which that pad and its tile show: /GUI/Scripted/EngineXStemsFxOut<deck>, a sixteenth for the vocal, two for
+	// the melody, four for the bass, eight for the drums. The controller engine adds a part (scStemsFxWent); it is taken off here when it plays again,
+	// whatever brought it back: a pad, an EQ knob, a new song.
+	readonly property var scStemsFxOutPropRefs: [1, 2, 3, 4].map(n => Planck.createProperty("EngineXStemsFxOut" + n, 0.0, 0))
+	function scStemsFxOutProp(deck) {
+		const p = scStemsFxOutPropRefs[deck - 1] && Planck.getProperty("/GUI/Scripted/EngineXStemsFxOut" + deck)
+		return p && p.translator ? p.translator : null
+	}
+	function scStemsFxIsOut(deck, part) {
+		const p = scStemsFxOutProp(deck)
+		return !!p && (Math.round(p.value * 16) >> (part - 1) & 1) === 1
+	}
+	function scStemsFxBack(deck, part) {
+		const p = scStemsFxOutProp(deck)
+		if (p && scStemsFxIsOut(deck, part)) p.value = (Math.round(p.value * 16) & ~(1 << (part - 1))) / 16
+	}
 	Timer {
 		interval: 250; running: !root.scStemsFxSynced; repeat: true; triggeredOnStart: true
 		onTriggered: root.scSyncStemsFx()
@@ -6630,13 +6657,29 @@ SERVICES_MAIN = """
 	Repeater {
 		model: root.scStemsFxOn ? 4 : 0
 		delegate: Item {
+			id: scDeck
 			visible: false
+			readonly property int scDeckNumber: index + 1
 			readonly property string scDeckPath: "/Engine/Deck" + (index + 1) + "/"
 			readonly property var scView: Planck.getProperty(scDeckPath + "Pads/View")
 			readonly property bool scStemsPads: !!(scView && scView.translator) && scView.translator.string === "STEMS"
 			onScStemsPadsChanged: {
 				const p = scStemsPads ? null : Planck.getProperty(scDeckPath + "Stems/InstrumentalEcho")
 				if (p && p.translator) p.translator.state = true
+			}
+			Repeater {
+				model: ["Vocal", "Melody", "Bass", "Drums"]
+				delegate: Item {
+					visible: false
+					required property int index
+					required property string modelData
+					readonly property var scPart: Planck.getProperty(scDeck.scDeckPath + "Stems/" + modelData + "BackgroundActive")
+					readonly property var scHas: Planck.getProperty(scDeck.scDeckPath + "Stems/" + modelData + "State")
+					readonly property bool scPlays: !!(scPart && scPart.translator) && scPart.translator.state
+					readonly property bool scThere: !!(scHas && scHas.translator) && scHas.translator.state // false: a song without Stems
+					onScPlaysChanged: if (scPlays) root.scStemsFxBack(scDeck.scDeckNumber, index + 1)
+					onScThereChanged: if (!scThere) root.scStemsFxBack(scDeck.scDeckNumber, index + 1)
+				}
 			}
 		}
 	}
@@ -7514,6 +7557,9 @@ SERVICES_MAIN = """
 	// made in one turn of the event loop are merged and sent once; a newer request aborts the one before it, and only the
 	// newest answer loads the list again. Every write carries the client id and the next number of the shared write sequence
 	// of /v1/enginex/ui (X-UI-Client-Id, X-UI-Write-Seq), like the settings queue, so the gateway refuses a late one.
+	// #579: a sort control is pressed, and Engine has not sorted yet (LIST_TOP). A streamed list is asked for again, and is not here while scListLoads.
+	signal scListSorts()
+	readonly property bool scListLoads: scSortReload || scSortXhr !== null || scSortAgain.running
 	property int scSaveSeq: 0
 	property int scSortGen: 0
 	property int scSortTries: 0
@@ -7578,8 +7624,26 @@ SERVICES_MAIN = """
 		if (!lib) return
 		const cc = collection || lib.currentCollectionController
 		const ctrl = lib.streamingInterfaceController
-		if (cc && cc.isCurrentCollectionStreamingPlaylist && ctrl && typeof ctrl.refreshStreamingTracklist === "function")
-			ctrl.refreshStreamingTracklist()
+		// #579: whether the list can be asked for again says what Engine goes by for a pull at the list (TrackList.qml). isCurrentCollectionStreamingPlaylist
+		// is false in every playlist that was opened, so no list ever came again: each showed the order of the choice before.
+		const p = Planck.getProperty && Planck.getProperty("/Client/Librarian/Collections")
+		const lists = p && p.translator && p.translator.string === CollectionNameStreamingFiles ? lib.streamingFilesController : lib.streamingPlaylistsController
+		if (!cc || !(cc.isCurrentCollectionStreamingPlaylist || cc.isCurrentCollectionStreaming && lists && lists.canRefreshTracklist)) return
+		if (!ctrl || typeof ctrl.refreshStreamingTracklist !== "function") return
+		// Engine asks for the list itself when it is told to sort, and the save may be answered before that list is here.
+		if (ctrl.isTrackListUpdating) scSortAgain.wait(cc)
+		else ctrl.refreshStreamingTracklist()
+	}
+	Timer {
+		id: scSortAgain
+		property var collection: null
+		property int left: 0
+		function wait(list) { if (list !== collection || left <= 0) left = 100; collection = list; restart() }
+		interval: 200
+		onTriggered: {
+			if (--left > 0 && Planck.librarianController.currentCollectionController === collection) root.scReloadStreamList(collection)
+			if (!running) left = 0
+		}
 	}
 
 	// Deck art for a streamed track: Engine hands the 7" deck / MicroDeck "" or image://streaming/, so ask the gateway by title+artist.
@@ -8456,13 +8520,14 @@ SERVICES_MAIN = """
 		return out
 	}
 	function scUsbLoadingText() {
-		if (root.scUsbPrepareError) return root.scT(root.scUsbPrepareError)
+		// The newer models' card slot is a USB reader inside, so an SD card there looks like a stick to the service (discussion 554):
+		// no word for either kind.
+		if (root.scUsbPrepareError) return root.scT(String(root.scUsbPrepareError).replace(/^(USB|SD card) conversion /, "Loading "))
 		// A first import too large for the mount goes on after it, and a remount opens it (#301);
 		// Waiting keeps the existing banner visible until publication is safe.
 		if (root.scUsbPrepareState === "publishing") return root.scT("Opening rekordbox library…")
 		if (root.scUsbPrepareState === "waiting") return root.scT("Waiting for other decks to finish…")
-		const base = root.scUsbPrepareState === "importing" ? root.scT("Importing rekordbox library…") :
-			root.scUsbPrepareKind === "sd" ? root.scT("Loading SD card…") : root.scT("Loading USB…")
+		const base = root.scUsbPrepareState === "importing" ? root.scT("Importing rekordbox library…") : root.scT("Loading…")
 		if (root.scUsbPrepareTotal > 0) return base + " (" + root.scFormatCount(root.scUsbPrepareDone) + " / " + root.scFormatCount(root.scUsbPrepareTotal) + ")"
 		return base
 	}
@@ -8640,6 +8705,7 @@ SERVICES_MAIN = """
 			else if (key === "micFxBeats" && val) scMicFxBeats = val
 			else if (key === "micFx2") scMic2Fx = ["off", "reverb", "echo"].indexOf(val) >= 0 ? val : "same"
 			else if (key === "micFx2Amount") scMic2FxAmount = parseInt(val) || 0
+			else if (key === "micEchoBeats") scMicEchoBeats = ["0.25", "0.5", "0.75", "1"].indexOf(val) >= 0 ? val : "off"
 			else if (key === "trackGain") scTrackGain = ["off", "0", "-3", "-6"].indexOf(val) >= 0 ? val : "off"
 			else if (key === "phonoA" || key === "phono_a") scPhonoA = scIsPlayerBoard ? (val || "line") : "line"
 			else if (key === "phonoB" || key === "phono_b") scPhonoB = scIsPlayerBoard ? (val || "line") : "line"
@@ -9241,6 +9307,7 @@ SERVICES_MAIN = """
 		scMicFx = ["reverb", "echo"].indexOf(String(v.micFx)) >= 0 ? String(v.micFx) : "off"
 		scMicFxBeats = String(v.micFxBeats || "0.5")
 		scMic2Fx = ["off", "reverb", "echo"].indexOf(String(v.micFx2)) >= 0 ? String(v.micFx2) : "same"
+		scMicEchoBeats = ["0.25", "0.5", "0.75", "1"].indexOf(String(v.micEchoBeats)) >= 0 ? String(v.micEchoBeats) : "off"
 		scTrackGain = ["off", "0", "-3", "-6"].indexOf(String(v.trackGain)) >= 0 ? String(v.trackGain) : "off"
 		scTrackGainLive = v.trackGainLive !== false
 		scTrackGainWatch = !!v.trackGainWatch
@@ -13144,6 +13211,32 @@ MIC_FX_ENTRIES = """
 			onSelected: function(index) { root.scCall("micFx2=" + ids[index]) }
 		},
 """ + slider_entry("Mic 2 FX Amount", "scMic2FxAmount", "micFx2Amount", 0, 100, 'root.scHasMic2Fx && (root.scMic2Fx === "reverb" || root.scMic2Fx === "echo")', 'root.scMic2FxAmount + "%"')
+
+# #547: MIXER -> Microphone on PRIME 4 G2 and SYSTEM ONE. Under the official Echo Speed a row with the parts of a beat of the lead deck. The two rows are
+# one choice: the official echo runs either at one of its own speeds or on the beat, so one button of both is lit, and an official speed takes the beat back.
+# A row of its own, because SYSTEM ONE's upright screen has no room for seven buttons beside the title.
+MIC_ECHO_SPEED = """        readonly property bool scOnBeat: root.scMicEchoOn && entry.effectName === "Echo"
+        currentValues: scOnBeat ? "" : entry.controller.micFxSpeeds[entry.effectsWithSpeedIndex]
+        onValueSelected: selectedValue => {
+            if (scOnBeat) root.scCall("micEchoBeats=off")
+            entry.controller.setMicFxSpeed(entry.effectsWithSpeedIndex, selectedValue)
+        }
+"""
+MIC_ECHO_BEATS = """        ElementsSettings.Separator {
+            visible: micEchoBeats.active
+        }
+        ElementsSettings.ConditionalEntry {
+            id: micEchoBeats
+            objectName: "EngineX_MicEchoBeats"
+            active: micFxSpeed.active && root.scHasMicEchoBeats && micFxSpeed.effectName === "Echo"
+            sourceComponent: ElementsSettings.ListEntry {
+                label: "Echo Beats"
+                values: ["1/4", "1/2", "3/4", "1"]
+                currentValues: root.scMicEchoOn ? values[root.scMicEchoParts.indexOf(root.scMicEchoBeats)] : ""
+                onValueSelected: selectedValue => root.scCall("micEchoBeats=" + root.scMicEchoParts[selectedValue])
+            }
+        }
+"""
 
 # SC LIVE 4 on WLAN: how long a StageLinQ app may stay silent before Engine drops it
 # (stagelinq-timeout). The UI hook reads stagelinq_timeout= when Engine starts, so a
@@ -19915,6 +20008,7 @@ def edits(dev: bool):
             (
                 "        collectionController.sortColumn(sortRow.sortRole, sortRow.sortOrder, false)\n"
                 "    }\n",
+                "        if (typeof root !== \"undefined\" && root && root.scListSorts) root.scListSorts()\n"
                 "        collectionController.sortColumn(sortRow.sortRole, sortRow.sortOrder, false)\n"
                 "        scSaveStreamSort()\n"
                 "    }\n",
@@ -19931,6 +20025,7 @@ def edits(dev: bool):
             (
                 "                        collectionController.sortColumn(cell.role, sortOrder, false)\n"
                 "                        onScreen = false\n",
+                "                        if (!cell.active && !hybridMode && typeof root !== \"undefined\" && root && root.scListSorts) root.scListSorts()\n"
                 "                        if (sortRow && sortRow.isStreamingProviderWithSort) {\n"
                 "                            sortRow.sortRole = cell.role\n"
                 "                        }\n"
@@ -20032,6 +20127,7 @@ def edits(dev: bool):
         '                        if (cc && cc.isCurrentCollectionStreaming && typeof root !== "undefined" && root && typeof root.scQueueSortSave === "function")\n'
         '                            root.scQueueSortSave(modelData.field, "", true)\n'
         "                        if (sortMenuDialog.sortViewModel) {\n"
+        "                            if (modelData.field !== sortMenuDialog.sortViewModel.currentField && typeof root !== \"undefined\" && root && root.scListSorts) root.scListSorts()\n"
         "                            sortMenuDialog.sortViewModel.selectField(modelData.field)\n"
         "                        }\n"
         "                        onScreen = false\n"
@@ -20049,10 +20145,106 @@ def edits(dev: bool):
         "                var willBeAsc = !sortViewModel.isAscending\n"
         '                root.scQueueSortSave("", willBeAsc ? "asc" : "desc", true)\n'
         "            }\n"
+        "            if (typeof root !== \"undefined\" && root && root.scListSorts) root.scListSorts()\n"
         "            sortViewModel.toggleOrder()\n"
         "        }\n"
         "    }\n",
     )]
+    out["Skins/UIKit/Compounds/Library/SearchScreen.qml"] = [(
+        "                            searchScreen.sortViewModel.toggleOrder()\n",
+        "                            if (typeof root !== \"undefined\" && root && root.scListSorts) root.scListSorts()\n"
+        "                            searchScreen.sortViewModel.toggleOrder()\n",
+    )]
+    # #579: sorted while its first rows are in sight, a list shows its new first rows, and the first one is selected: the knob goes on from what the DJ sees.
+    # Engine goes to where the song that was selected is now, perhaps at the other end, and does so once more when a streamed list has come again. Whatever
+    # it does is put right here, until the list is quiet or the DJ does something. Engine sorts in the background (`sorting`): what the DJ does before that is
+    # done cannot count, the rows are still the old ones; but after two seconds it does, whatever job is running. Further down a list everything is as Engine has it.
+    # A streamed list and one of a CDJ is empty while it is read again. Engine takes the knob away from an empty list, to the tree of playlists, and leaves
+    # it there: the next click would open another playlist. It comes back with the songs, if it was here.
+    def list_top(at_top, sorting, busy, top, sorts="", quiet=""):
+        return ("    property bool scStaysTop: false\n"
+                "    property int scTopTurns: 0 // since the sort\n"
+                "    property int scTopQuiet: 0 // since nothing is on its way\n"
+                "    function scTop() {\n"
+                "        if (!scStaysTop) return\n"
+                + top +
+                "    }\n"
+                "    function scMoves() { if (scTopTurns > 20 || !(" + sorting + ")) scStaysTop = false } // the DJ\n"
+                "    Connections {\n"
+                "        target: root\n"
+                "        function onScListSorts() {\n"
+                "            scStaysTop = visible && " + at_top + "\n"
+                "            scTopTurns = scTopQuiet = 0\n"
+                + sorts +
+                "            scTopEnds.restart()\n"
+                "            Qt.callLater(scTop)\n"
+                "        }\n"
+                "    }\n"
+                "    Timer {\n"
+                "        id: scTopEnds\n"
+                "        interval: 100; repeat: true\n"
+                "        onTriggered: {\n"
+                "            scTopTurns++\n"
+                "            scTopQuiet = root.scListLoads || " + busy + " || (" + sorting + ") ? 0 : scTopQuiet + 1\n"
+                + quiet +
+                "            if (scTopQuiet < 7) return\n"
+                "            scTop()\n"
+                "            scStaysTop = false\n"
+                "            stop()\n"
+                "        }\n"
+                "    }\n")
+    out.setdefault(v + "BrowseView/Components/TrackList.qml", []).extend([
+        ("    signal sortingTriggered()\n",
+         "    signal sortingTriggered()\n" + list_top(
+             "rowCount > 0 && trackListView.contentY < trackListView.rowHeight / 2",
+             "collectionController.isCollectionJobRunning",
+             "updating || Planck.librarianController.streamingInterfaceController.isRefreshingTracklist",
+             "        if (rowCount > 0 && pCurrentIndex.translator.unnormalized !== 0) pCurrentIndex.translator.unnormalized = 0\n"
+             "        trackListView.currentRowIndex = 0\n"
+             "        trackListView.positionViewAtIndex(0)\n",
+             "            scHasKnob = visible && currentFocusArea === focusArea\n",
+             "            if (scTopQuiet > 0 && rowCount > 0 && scHasKnob) {\n"
+             "                scHasKnob = false\n"
+             "                if (visible && currentFocusArea !== focusArea) pFocusArea.translator.string = focusArea\n"
+             "            }\n")
+         + "    property bool scHasKnob: false // when it was sorted\n"
+         "    onCurrentFocusAreaChanged: {\n"
+         "        if (rowCount === 0 || currentFocusArea === focusArea) return\n"
+         "        scHasKnob = false\n"
+         "        scMoves()\n"
+         "    }\n"),
+        ("    function positionViewAtIndex(index) {\n        trackListView.positionViewAtIndex(index)\n",
+         "    function positionViewAtIndex(index) {\n        trackListView.positionViewAtIndex(scStaysTop ? 0 : index)\n"),
+        ("            onMovementStarted: {\n", "            onMovementStarted: {\n                trackList.scMoves()\n"),
+        ("            onRowClicked: mouse => {\n", "            onRowClicked: mouse => {\n                trackList.scMoves()\n"),
+        ("            Keys.onPressed: event => {\n", "            Keys.onPressed: event => {\n                trackList.scMoves()\n"),
+        ("                target: trackListView.pBrowseEncoderClick.translator\n                function onStateChanged() {\n",
+         "                target: trackListView.pBrowseEncoderClick.translator\n                function onStateChanged() {\n                    trackList.scMoves()\n"),
+        ("                target: trackListView.pScrollPage.translator\n                function onStateChanged() {\n",
+         "                target: trackListView.pScrollPage.translator\n                function onStateChanged() {\n                    trackList.scMoves()\n"),
+        ("                    if (trackListView.currentRowIndex !== trackList.pCurrentIndex.translator.unnormalized) {\n",
+         "                    if (trackList.scStaysTop) {\n                        Qt.callLater(trackList.scTop)\n"
+         "                    } else if (trackListView.currentRowIndex !== trackList.pCurrentIndex.translator.unnormalized) {\n"),
+        ("            onCurrentRowIndexChanged: {\n                if (visible) {\n",
+         "            onCurrentRowIndexChanged: {\n                if (trackList.scStaysTop && currentRowIndex !== 0) {\n                    Qt.callLater(trackList.scTop)\n"
+         "                } else if (visible) {\n"),
+    ])
+    out["Skins/UIKit/Compounds/Library/ContentListPane.qml"] = [
+        ("    ListView {\n        id: contentListView\n",
+         list_top("contentListView.count > 0 && contentListView.contentY - contentListView.originY < rowHeight / 2",
+                  "contentListViewModel && (!contentListViewModel.isReady || contentListViewModel.isLoading)", "awaitingRows",
+                  "        if (contentListView.count > 0 && contentListViewModel && contentListViewModel.currentIndex > 0) contentListViewModel.currentIndex = 0\n"
+                  "        contentListView.positionViewAtBeginning()\n")
+         + "    ListView {\n        id: contentListView\n        onMovementStarted: contentListPane.scMoves()\n"),
+        ("            if (!paging) {\n                positionViewAtIndex(currentIndex, ListView.Contain)\n",
+         "            if (contentListPane.scStaysTop && currentIndex > 0) {\n                Qt.callLater(contentListPane.scTop)\n"
+         "            } else if (!paging) {\n                positionViewAtIndex(currentIndex, ListView.Contain)\n"),
+        ("            if (currentIndex < 0) {\n                positionViewAtBeginning()\n",
+         "            if (currentIndex < 0 || contentListPane.scStaysTop) {\n                positionViewAtBeginning()\n"),
+        ("        Keys.onUpPressed: event => {\n", "        Keys.onUpPressed: event => {\n            contentListPane.scMoves()\n"),
+        ("        Keys.onDownPressed: event => {\n", "        Keys.onDownPressed: event => {\n            contentListPane.scMoves()\n"),
+        ("        function turnPage(pages) {\n", "        function turnPage(pages) {\n            contentListPane.scMoves()\n"),
+    ]
     # #99: five views kept by stream-sync (scView* in EmbeddedMain) and Save View.
     # The GUI takes one latched press at a time (scViewCycleProperty); presses
     # made before it ran wait in the module, so each press is one step.
@@ -20588,6 +20780,12 @@ def edits(dev: bool):
         ],
         v + "MixerMenu/Pages/MicrophonePage/Items/MixerMenuMicFxSpeed.qml": [
             ("        label: `${entry.effectName} Speed`\n", "        label: root.scT(`${entry.effectName} Speed`)\n"),
+            ("        currentValues: entry.controller.micFxSpeeds[entry.effectsWithSpeedIndex]\n"
+             "        onValueSelected: selectedValue => entry.controller.setMicFxSpeed(entry.effectsWithSpeedIndex, selectedValue)\n", MIC_ECHO_SPEED),
+        ],
+        v + "MixerMenu/Pages/MicrophonePage/Items/MicFxSpeeds.qml": [
+            ("            effectName: repeater.controller.micFxEffectsWithSpeed[index]\n        }\n",
+             "            effectName: repeater.controller.micFxEffectsWithSpeed[index]\n        }\n" + MIC_ECHO_BEATS),
         ],
         "Skins/UIKit/Elements/Settings/Entries/SwitchEntry.qml": [
             ("        onToggled: parent.clicked()\n",
@@ -20825,7 +21023,7 @@ def edits(dev: bool):
                             readonly property var tColor: scTr(job.color)
                             readonly property var tName: scTr(job.name)
                             readonly property bool there: job.text !== "" && (!job.on || !!(tOn && tOn.state))
-                            readonly property bool lit: there && !!(tActive && tActive.state)
+                            readonly property bool lit: there && (job.fx ? job.out : !!(tActive && tActive.state))
                             readonly property color light: tColor ? tColor.color : job.light || Style.surface02Color
                             objectName: "Deck_Custom_Tile"
                             Layout.fillWidth: true
@@ -20882,7 +21080,9 @@ def edits(dev: bool):
                         required property int index
                         // #511: with Stems FX on, tiles 5-8 of the Stems mode show the parts of tiles 1-4 as "Vocal FX" ...
                         scFxTile: index > 3 && padsLayout.padViewMode === "STEMS" && typeof root !== "undefined" && !!root.scStemsFxOn
-                        readonly property PadViewInterface view: pads.padViewDeckModeSelect.padViews[scFxTile ? index - 4 : index]
+                            || scFxOut && pads.padViewDeckModeSelect.padViews.length <= 4 // ... four tiles are both: "Vocal FX" while its part is out that way
+                        scFxOut: padsLayout.padViewMode === "STEMS" && typeof root !== "undefined" && !!root.scStemsFxOn && root.scStemsFxIsOut(pads.deckIndex, index % 4 + 1)
+                        readonly property PadViewInterface view: pads.padViewDeckModeSelect.padViews[scFxTile && index > 3 ? index - 4 : index]
                         model: view.model
                         padStyle: view.padStyle
                         scDeckIndex: pads.deckIndex
@@ -20978,6 +21178,9 @@ def edits(dev: bool):
             const part = { VOCAL: "Vocal", MELODY: "Melody", BASS: "Bass", DRUMS: "Drums" }[what], fx = job.indexOf("STEMFX_") === 0
             const own = fx ? Planck.getProperty(deck + "Stems/" + part + "Fx") : null, end = own && own.translator ? "Fx" : "", path = deck + "Stems/" + part + end
             if (fx && !end && !root.scStemsFxOn) return { text: "" }
+            const out = !end && root.scStemsFxOn && root.scStemsFxIsOut(deckIndex, ["VOCAL", "MELODY", "BASS", "DRUMS"].indexOf(what) + 1)
+            if (fx && !end || out && padViewDeckModeSelect.padViews.length <= 4) // EngineX's Stems FX (#511): as Pad.qml shows it in the Stems mode
+                return { text: part + " FX", on: path + "State", fx: true, out: out, light: out ? "#f4d338" : Qt.darker("#f4d338", 2.1) }
             return { text: part + (fx ? " FX" : ""), on: path + "State", color: path + "Color", active: path + "BackgroundActive" }
         }
         return { text: "" }
@@ -21209,6 +21412,32 @@ def edits(dev: bool):
         '    }\n'
         '    property var pStemsFx: Planck.getProperty("/GUI/Scripted/EngineXStemsFx")\n'
         '    readonly property bool scStemsFx: !!(pStemsFx && pStemsFx.translator && pStemsFx.translator.state)\n'
+        '    // #511: the colour Engine has for the pads of its own Stems FX (the 64-bit models), full while the part is out through the pad, else as Engine\n'
+        '    // darkens it: QColor::darker(210). A part, 1-4, is the pad it has in the Stems mode. Which ones are out that way: scStemsFxBack in main.qml.\n'
+        '    readonly property color scStemsFxColor: "#F4D338"\n'
+        '    property var pStemsFxOut: [1, 2, 3, 4].map(n => Planck.getProperty("/GUI/Scripted/EngineXStemsFxOut" + n))\n'
+        '    function scStemsFxMask(deckPath) {\n'
+        '        const p = pStemsFxOut[[2, 4, 8, 16].indexOf(scBeatJumpBit(deckPath))]\n'
+        '        return p && p.translator ? p.translator : null\n'
+        '    }\n'
+        '    function scStemsFxPadPart(deck, index, job) { // the part of an FX pad, 0: it is another pad\n'
+        '        if (job) return job.fx ? job.part : 0\n'
+        '        return scStemsFx && deck.padsModeIsStems && index > 3 ? index - 3 : 0\n'
+        '    }\n'
+        '    function scStemsFxIsOut(deckPath, part) {\n'
+        '        const t = part > 0 ? scStemsFxMask(deckPath) : null\n'
+        '        return !!t && (Math.round(t.value * 16) >> (part - 1) & 1) === 1\n'
+        '    }\n'
+        '    function scStemsFxPlays(deckPath, part) {\n'
+        '        const t = scPadTranslator(deckPath + "Stems/" + ["Vocal", "Melody", "Bass", "Drums"][part - 1] + "BackgroundActive")\n'
+        '        return !!t && t.state\n'
+        '    }\n'
+        '    function scStemsFxWent(deckPath, part, played) { // after a press on the FX pad: `played` is how the part was before it\n'
+        '        const t = scStemsFxMask(deckPath)\n'
+        '        if (!t) return\n'
+        '        const was = Math.round(t.value * 16), bit = 1 << (part - 1), next = played && !scStemsFxPlays(deckPath, part) ? was | bit : was & ~bit\n'
+        '        if (next !== was) t.value = next / 16\n'
+        '    }\n'
         '    property var pRestoreBpm: Planck.getProperty("/GUI/Scripted/EngineXRestoreBpm")\n'
         '    readonly property bool scRestoreBpmOnUnsync: !!(pRestoreBpm && pRestoreBpm.translator && pRestoreBpm.translator.state)\n'
         '    property int scBpmDecimals: 2\n'
@@ -21303,7 +21532,7 @@ def edits(dev: bool):
         '    }\n'
         '    function scPadJobOf(token, deckPath) {\n'
         '        const track = deckPath + "Track/", at = token.lastIndexOf("_"), kind = at < 0 ? token : token.slice(0, at), what = token.slice(at + 1)\n'
-        '        const job = { mode: "NONE", slot: 0, action: "", shift: "", state: "", color: "", active: "", label: "", enabled: "", jump: "", length: 0, fx: false, shiftFx: false, light: "", text: "" }\n'
+        '        const job = { mode: "NONE", slot: 0, action: "", shift: "", state: "", color: "", active: "", label: "", enabled: "", jump: "", length: 0, fx: false, shiftFx: false, part: 0, light: "", text: "" }\n'
         '        if (token.indexOf("CUE") === 0) {\n'
         '            const cue = track + "QuickCue" + token.slice(3)\n'
         '            job.mode = "CUES"\n'
@@ -21349,6 +21578,7 @@ def edits(dev: bool):
         '            if (kind === "STEMFX" && !fx && !scStemsFx) return job\n'
         '            job.mode = "STEMS"\n'
         '            job.fx = kind === "STEMFX" && !fx // EngineX\'s (#511)\n'
+        '            job.part = ["VOCAL", "MELODY", "BASS", "DRUMS"].indexOf(what) + 1\n'
         '            job.action = part + fx\n'
         '            if (kind === "STEM" && scStemsFx && Config.device.hardwarePadsCount <= 4) { // Shift + a Stems pad of a four-pad deck is its Stems FX (#511)\n'
         '                job.shift = part\n'
@@ -21371,7 +21601,7 @@ def edits(dev: bool):
         '    function scPadJobPress(job, deckPath, out, channel, value, timestamp) {\n'
         '        const enabled = scPadTranslator(job.enabled)\n'
         '        if (enabled && !enabled.state) return false\n'
-        '        let path = scGlobalConfig.shift ? job.shift : job.action\n'
+        '        let path = scGlobalConfig.shift ? job.shift : job.action, fxPart = 0\n'
         '        if (scGlobalConfig.leftParameter) {\n'
         '            path = job.mode === "CUES" ? deckPath + "Track/LoopRegion" + job.slot + "ActiveOnLoad" : ""\n'
         '        } else if (!scGlobalConfig.shift && job.jump) {\n'
@@ -21390,10 +21620,13 @@ def edits(dev: bool):
         '            const arm = scPadTranslator(deckPath + "Stems/AcapellaEcho")\n'
         '            if (!arm) return false\n'
         '            arm.state = true // tells the hook that the next press is an FX pad\'s (hook_sfx_arm)\n'
+        '            fxPart = job.part\n'
         '        }\n'
         '        if (!path) return false\n'
         '        out.path = path\n'
+        '        const played = fxPart > 0 && scStemsFxPlays(deckPath, fxPart)\n'
         '        out.press.setValue(channel, value, true, timestamp)\n'
+        '        if (fxPart) scStemsFxWent(deckPath, fxPart, played)\n'
         '        return true\n'
         '    }\n'
         '    function scPadJobRelease(out, channel, assignmentEnabled, timestamp) {\n'
@@ -21592,6 +21825,8 @@ def edits(dev: bool):
         '            scGlobalConfig.pPerfLibVisible = Planck.getProperty("/GUI/Scripted/EngineXPerfLibVisible")\n'
         '        if (!scGlobalConfig.pStemsFx || !scGlobalConfig.pStemsFx.translator)\n'
         '            scGlobalConfig.pStemsFx = Planck.getProperty("/GUI/Scripted/EngineXStemsFx")\n'
+        '        if (scGlobalConfig.scStemsFx && !scGlobalConfig.pStemsFxOut.every(p => p && p.translator))\n'
+        '            scGlobalConfig.pStemsFxOut = [1, 2, 3, 4].map(n => Planck.getProperty("/GUI/Scripted/EngineXStemsFxOut" + n))\n'
         '        if (!scGlobalConfig.pRestoreBpm || !scGlobalConfig.pRestoreBpm.translator)\n'
         '            scGlobalConfig.pRestoreBpm = Planck.getProperty("/GUI/Scripted/EngineXRestoreBpm")\n'
         '        const ready = !!(scGlobalConfig.pReverseJogReady && scGlobalConfig.pReverseJogReady.translator && scGlobalConfig.pReverseJogReady.translator.state)\n'
@@ -22221,8 +22456,10 @@ def edits(dev: bool):
         "        const arm = Planck.getProperty(deckConfig.activeDeckPath + \"Stems/AcapellaEcho\")\n"
         "        const pad = Planck.getProperty(deckConfig.activeDeckPath + \"Pads/Pad\" + part + \"/Action\")\n"
         "        if (!arm || !arm.translator || !pad || !pad.translator) return\n"
+        "        const played = globalConfig.scStemsFxPlays(deckConfig.activeDeckPath, part)\n"
         "        arm.translator.state = true // as stock's ActionOutput presses an action\n"
         "        pad.translator.state = true\n"
+        "        globalConfig.scStemsFxWent(deckConfig.activeDeckPath, part, played)\n"
         "    }\n"
         "    function scIsHotCueLoop(slot) {\n"
         "        if (deckConfig.padsMode !== \"CUES\" || slot < 1 || slot > 8) return false\n"
@@ -22316,6 +22553,7 @@ def edits(dev: bool):
         "                    readonly property QObjProperty pLabel: Planck.getProperty(actionPad.path + \"Label\")\n",
         "                    readonly property bool scFxPad: model.index > 3 && module.scStemsFxMode // #511\n"
         "                    readonly property var scJob: typeof globalConfig.scPadJob === \"function\" ? globalConfig.scPadJob(deckConfig, model.index + 1) : null\n"
+        "                    readonly property int scFxPart: typeof globalConfig.scStemsFxPadPart === \"function\" ? globalConfig.scStemsFxPadPart(deckConfig, model.index, scJob) : 0\n"
         "                    readonly property var pScJobLabel: scJob && scJob.label ? Planck.getProperty(scJob.label) : null\n"
         "                    readonly property var pScJobActive: scJob && scJob.active ? Planck.getProperty(scJob.active) : null\n"
         "                    readonly property var pScJobAction: scJob && scJob.action ? Planck.getProperty(scJob.action) : null\n"
@@ -22340,7 +22578,7 @@ def edits(dev: bool):
     ), (
         "                    invertDisplay: (pFlash && pFlash.translator && pFlash.translator.state) ||\n"
         "                        (pBackgroundActive && pBackgroundActive.translator && pBackgroundActive.translator.state)\n",
-        "                    invertDisplay: !module.scBeatJumpOn && !module.scCustomBeatJumpOn && (scJob\n"
+        "                    invertDisplay: !module.scBeatJumpOn && !module.scCustomBeatJumpOn && (scFxPart ? globalConfig.scStemsFxIsOut(deckConfig.activeDeckPath, scFxPart) : scJob\n"
         "                        ? !!(pScJobAction && pScJobAction.translator && pScJobAction.translator.state) || !!(pScJobActive && pScJobActive.translator && pScJobActive.translator.state) :\n"
         "                        (pFlash && pFlash.translator && pFlash.translator.state) ||\n"
         "                        (pBackgroundActive && pBackgroundActive.translator && pBackgroundActive.translator.state))\n",
@@ -23602,10 +23840,14 @@ def edits(dev: bool):
         ("                text: bpmInfoView && bpmInfoView.bpmFractionalText\n",
          '                text: bpmInfo.scBpmPending || (bpmInfo.scBpm2 && !bpmInfo.scBpm2.length) ? "" : bpmInfo.scBpm2 ? "." + bpmInfo.scBpm2[1] : bpmInfoView && bpmInfoView.bpmFractionalText\n'),
     ]
-    # #511: with Stems FX on, pads 5-8 of the Stems mode are lit like pads 1-4, whose parts they take out.
+    # #511: with Stems FX on, pads 5-8 of the Stems mode stand for the parts of pads 1-4. Like the pads of Engine's own Stems FX they have a colour of
+    # their own, dim while they wait and full while their part is out through them.
     stems_fx_led = ("    readonly property string padPath: deckConfig.activeDeckPath + \"Pads/Pad%1/\".arg(padIndex)\n",
                     "    readonly property string padPath: deckConfig.activeDeckPath + \"Pads/Pad%1/\".arg(index > 3 && deckConfig.padsModeIsStems &&\n"
                     "        typeof globalConfig !== \"undefined\" && !!globalConfig && !!globalConfig.scStemsFx ? index - 3 : padIndex)\n")
+    stems_fx_state = (
+        "    readonly property int scFxPart: typeof globalConfig !== \"undefined\" && !!globalConfig && typeof globalConfig.scStemsFxPadPart === \"function\" ? globalConfig.scStemsFxPadPart(deckConfig, index, scJob) : 0\n"
+        "    readonly property bool scFxOut: scFxPart > 0 && globalConfig.scStemsFxIsOut(deckConfig.activeDeckPath, scFxPart) && !(pBackgroundActive && pBackgroundActive.translator && pBackgroundActive.translator.state)\n")
     scaled["ControlSurfaceModules/ControlSurfaceModules/private/ActionPadRGBLed.qml"] = [
         stems_fx_led,
         ("    enabled: deckConfig.inDJMode\n", "    enabled: deckConfig.inDJMode\n" + pad_brt),
@@ -23613,6 +23855,7 @@ def edits(dev: bool):
         ("    readonly property int padIndex: index + 1\n",
          "    readonly property int padIndex: index + 1\n"
          "    readonly property var scJob: typeof globalConfig !== \"undefined\" && !!globalConfig && typeof globalConfig.scPadJob === \"function\" ? globalConfig.scPadJob(deckConfig, padIndex) : null\n"
+         + stems_fx_state +
          "    readonly property string scPadsMode: scJob ? scJob.mode : deckConfig.padsMode\n"
          "    readonly property var pScJobEnabled: scJob && scJob.enabled ? Planck.getProperty(scJob.enabled) : null\n"
          "    readonly property bool scPadsEnabled: !scJob ? deckConfig.padsEnabled : deckConfig.performanceModesEnabled && scJob.mode !== \"NONE\" && (!pScJobEnabled || !pScJobEnabled.translator || pScJobEnabled.translator.state)\n"
@@ -23635,10 +23878,10 @@ def edits(dev: bool):
          "    readonly property QObjProperty pPadFlashState: scPadProp(scJob && scJob.action, \"Flash\")\n"),
         ("    pColor: deckConfig.padsEnabled && !colorOverride && !deckConfig.padsModeIsSlicer\n"
          "        ? Planck.getProperty(padPath + \"Color\")\n",
-         "    pColor: !scBeatJumpOn && scPadsEnabled && !colorOverride && !deckConfig.padsModeIsSlicer\n"
+         "    pColor: !scBeatJumpOn && !scFxPart && scPadsEnabled && !colorOverride && !deckConfig.padsModeIsSlicer\n"
          "        ? scPadProp(scJob && scJob.color, \"Color\")\n"),
         ("    onColor: {\n        if (deckConfig.padsEnabled) {\n",
-         "    onColor: {\n        if (scBeatJumpOn) {\n            scBeatJumpColor\n        } else if (scJob && scJob.light) {\n            pBackgroundActive && pBackgroundActive.translator && pBackgroundActive.translator.state ? scJob.light : Qt.darker(scJob.light)\n        } else if (scPadsEnabled) {\n"),
+         "    onColor: {\n        if (scBeatJumpOn) {\n            scBeatJumpColor\n        } else if (scJob && scJob.light) {\n            pBackgroundActive && pBackgroundActive.translator && pBackgroundActive.translator.state ? scJob.light : Qt.darker(scJob.light)\n        } else if (scFxPart && scPadsEnabled) {\n            scFxOut ? globalConfig.scStemsFxColor : Qt.darker(globalConfig.scStemsFxColor, 2.1)\n        } else if (scPadsEnabled) {\n"),
         ("    offColor: {\n        if (deckConfig.padsEnabled) {\n            deckConfig.padsModeIsAutoLoop\n", "    offColor: {\n        if (scPadsEnabled) {\n            scPadsMode === \"AUTO\"\n"),
         ("                : deckConfig.padsModeIsStems\n", "                : scPadsMode === \"STEMS\"\n"),
         ("        if ((deckConfig.padsModeIsLoop && colorOverride) || (deckConfig.padsModeIsAutoLoop && padState)) {\n"
@@ -23665,6 +23908,7 @@ def edits(dev: bool):
         ("    readonly property int padIndex: index + 1\n",
          "    readonly property int padIndex: index + 1\n"
          "    readonly property var scJob: typeof globalConfig !== \"undefined\" && !!globalConfig && typeof globalConfig.scPadJob === \"function\" ? globalConfig.scPadJob(deckConfig, padIndex) : null\n"
+         + stems_fx_state +
          "    readonly property string scPadsMode: scJob ? scJob.mode : deckConfig.padsMode\n"
          "    readonly property var pScJobEnabled: scJob && scJob.enabled ? Planck.getProperty(scJob.enabled) : null\n"
          "    readonly property bool scPadsEnabled: !scJob ? deckConfig.padsEnabled : deckConfig.performanceModesEnabled && scJob.mode !== \"NONE\" && (!pScJobEnabled || !pScJobEnabled.translator || pScJobEnabled.translator.state)\n"
@@ -23689,6 +23933,7 @@ def edits(dev: bool):
         ("    readonly property int ledValue: {\n        if (deckConfig.padsEnabled) {\n",
          "    readonly property int ledValue: {\n        if (scBeatJumpOn) {\n            deckConfig.padsEnabled && index <= 1 ? 127 : 0\n        } else if (scCustomBeatJumpOn) {\n            deckConfig.padsEnabled && index <= 3 ? 127 : 0\n        } else if (scPadsMode === \"JUMP\") {\n            scPadsEnabled ? 127 : 0\n        } else if (scPadsEnabled) {\n"),
         ("            switch (deckConfig.padsMode) {\n", "            switch (scPadsMode) {\n"),
+        ("                        backgroundActive ? 127 : 1\n", "                        (scFxPart ? scFxOut : backgroundActive) ? 127 : 1\n"),
         ("    readonly property QObjProperty pAction: Planck.getProperty(padPath + \"Action\")\n", "    readonly property QObjProperty pAction: scPadProp(scJob && scJob.action, \"Action\")\n"),
         ("    readonly property QObjProperty pShiftAction: Planck.getProperty(padPath + \"ShiftAction\")\n", "    readonly property QObjProperty pShiftAction: scPadProp(scJob && scJob.shift, \"ShiftAction\")\n"),
         ("    readonly property QObjProperty pState: Planck.getProperty(padPath + \"State\")\n", "    readonly property QObjProperty pState: scPadProp(scJob && scJob.state, \"State\")\n"),
@@ -24156,7 +24401,8 @@ def edits(dev: bool):
          "    property int scDeckIndex: 0\n"
          "    property string scPadMode: \"\"\n"
          "    property int scSlotIndex: -1\n"
-         "    property bool scFxTile: false // #511\n"
+         "    property bool scFxTile: false // #511: a tile of EngineX's Stems FX, in the colour of Engine's own; scFxOut: its part is out through it\n"
+         "    property bool scFxOut: false\n"
          "    readonly property var pScPadOffset: scDeckIndex > 0 ? Planck.getProperty(\"/Engine/Deck\" + scDeckIndex + \"/Pads/IndexOffset\") : null\n"
          "    readonly property int scRealSlot: scSlotIndex >= 0 ? (scSlotIndex + 1 + (pScPadOffset && pScPadOffset.translator ? Math.round(pScPadOffset.translator.unnormalized) : 0)) : 0\n"
          "    readonly property var pScQcExists: pad.visible && scPadMode === \"CUES\" && scDeckIndex > 0 && scRealSlot >= 1 && scRealSlot <= 8\n"
@@ -24169,6 +24415,14 @@ def edits(dev: bool):
          "        ? Planck.getProperty(\"/Engine/Deck\" + scDeckIndex + \"/Track/LoopRegionInPosition\" + scRealSlot) : null\n"
          "    readonly property bool scIsHotCueLoop: !!(pScQcPos && pScQcPos.translator && pScLrIn && pScLrIn.translator &&\n"
          "        Math.abs(pScQcPos.translator.value - pScLrIn.translator.value) <= 512)\n"),
+        ("            height: parent ? parent.height : 0\n",
+         "            height: parent ? parent.height : 0\n"
+         "            readonly property bool scLit: pad.scFxTile ? pad.scFxOut : model.backgroundActive\n"
+         "            readonly property color scColor: !pad.scFxTile ? model.color : pad.scFxOut ? \"#F4D338\" : Qt.darker(\"#F4D338\", 2.1)\n"),
+        ("            border.color: model.colorizeBorder ? Style.alpha(model.color, 0.6) : Style.surface02Color\n",
+         "            border.color: model.colorizeBorder ? Style.alpha(scColor, 0.6) : Style.surface02Color\n"),
+        ("                color: model.empty ? Style.surface02Color : model.color\n                visible: model.backgroundActive || shouldFlash",
+         "                color: model.empty ? Style.surface02Color : parent.scColor\n                visible: parent.scLit || shouldFlash"),
         ("                property bool shouldFlash: model.flash &&\n",
          "                readonly property bool scPadVisible: pad.visible\n"
          "                onScPadVisibleChanged: if (!scPadVisible && flashAnimation.running) { flashAnimation.stop(); opacity = Qt.binding(function() { return model.empty ? 1 : 0.3 }) }\n"
@@ -24209,7 +24463,7 @@ def edits(dev: bool):
          "                text: scRawLabel.trim() !== \"\" ? scRawLabel + (pad.scFxTile ? \" FX\" : \"\")\n"
          "                    : (!model.empty && index === 0 && pad.scRealSlot >= 1 && pad.scPadMode === \"CUES\" ? (\"Cue \" + pad.scRealSlot)\n"
          "                    : (!model.empty && index === 0 && pad.scRealSlot >= 1 && pad.scPadMode === \"LOOPS\" ? (\"Loop \" + pad.scRealSlot) : scRawLabel))\n"
-         "                color: model.backgroundActive ? Style.font02Color : Style.font01Color\n"
+         "                color: parent.scLit ? Style.font02Color : Style.font01Color\n"
          "                Behavior on color {\n"
          "                    enabled: pad.visible\n"
          "                    ColorAnimation {\n"

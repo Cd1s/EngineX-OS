@@ -316,27 +316,43 @@ All 16 have Stems on the pads, streaming, rekordbox sticks, Pro DJ Link, read-on
 
 <a id="whats-new"></a>
 
-## New in 5.4.0.5 r6
+## New in 5.4.0.5 r7
+
+- **SLIP and loop rolls work with your turntables**: let go, and the song is where it would have been without them, as on a deck without a record.
+- **Cards and sticks come out cleanly**: Eject works while songs with Stems are on the decks, and after you turn the unit off, Windows no longer offers to repair the card.
+- **The Web Console remembers your phone**: it stays signed in, opens with a PIN of your own, and can save the unit's settings as a file on your phone.
+- **PRIME 4 G2 and SYSTEM ONE: the microphone's echo on the beat**: 1/4, 1/2, 3/4 or 1 beat of the deck that leads.
+
+### New in 5.4.0.5 and r2 to r6
 
 - **Key Lock works with your turntables**: a deck that follows a timecode record keeps the key of the song when you move the pitch slider of the turntable.
 - **Your computers make the Stems of a whole library**: plug the stick into one, without the unit, or let all computers in your network work at the same time.
 - **A pad mode of your own**: every pad gets its own job, a hot cue, a loop, a roll, a beat jump or a Stems part, set up on your phone.
 - **Straight into Computer Mode**: `Start in Computer Mode` in the Web Console takes the unit there when you switch it on, once or always, without waiting for the DJ software first.
-
-### New in 5.4.0.5 and r2 to r5
-
 - **Big folders open in seconds**: on a card with many folders, opening a big one for the first time after a start could take almost two minutes. Now the unit reads the folders ahead when you put the drive in.
 - **A CDJ, a NAS or your own server works without internet**: they open and play with nothing but a cable, and their WAV, AIFF, ALAC and Ogg songs load now, too.
 - **Turntables**: a fast backspin no longer makes the song jump, the waveform glides when you move the pitch slider, and the BPM goes down with the record to 0.
 - **Stems made by your computer**: short songs are complete now, the computer stays awake while it works, and a list of songs waits for it when it is away.
-- **LOAD pressed twice: one sound, without SYNC too**: both decks play the very same sample. In the official software the second deck is one sample behind, and the highs of the two together are thinner.
-- **Stems on the EQ knobs, smoother**: with **Only this part** a second part comes back by how far you turn its knob, and a song with Stems no longer keeps the EQ of the song before it.
-- **Automix on the PRIME GO**: `Automix DJ`, a community Mod by Loris Linic, is in the Mod Hub.
-- **The same song on two synced decks no longer sounds like a flanger**: both decks now make the same sound at the same moment, with Key Lock on and off.
 <!-- intro:end readme -->
 
 <details>
-<summary><b>All changes in 5.4.0.5 r6, r5, r4, r3, r2 and 5.4.0.5</b></summary>
+<summary><b>All changes in 5.4.0.5 r7, r6, r5, r4, r3, r2 and 5.4.0.5</b></summary>
+
+### 5.4.0.5 r7
+
+New functions and repairs after r6. Decks that already show 5.4.0.5 update in `Settings → About / Update → Update`, too. The version and the file names still read 5.4.0.5; your music, library and settings are kept. The changes of r7 were tested with the real Engine software on our test bench, not on a real unit yet.
+
+<!-- NEW-IN-5.4.0.5-r7: written by one list for the guide and the READMEs -->
+- **DVS: SLIP and loop rolls work**: while a deck follows a record, let go of a loop roll or slicer pad and the song is where it would have been, still in time. With SLIP on the same goes for a held hot cue, a scratch, or a hand that holds the record: about a tenth of a second after the record runs steadily again, the song is back. Pushing the record to match two songs still counts, and with SLIP off a scratch does what it always did.
+- **Eject works after a set**: with songs that have Stems on the decks, ejecting the drive ended in an error, because the decks played on from a copy while the Stems file on the drive stayed open. Now the drive can come out after about a second, and the decks play on, Stems included.
+- **Windows no longer offers to repair your card**: when you turn the unit off it lets go of its drives at once, and about ten seconds after the last write the "in use" mark is gone from an exFAT card or stick. Both took longer than with the official system. Ejecting a drive before you pull it out is still the safest way.
+- **The Web Console stays signed in, and takes a PIN of your own**: type the access code once, and a phone stays signed in until it hasn't been used for 30 days. Under **Live → Open this console on a phone** you can set a PIN of 4 to 12 digits to type instead of the access code, and sign out all other phones and computers.
+- **Your settings as a file on your phone**: in the Web Console tap **?**, then **Save and load my settings**. The file holds the EngineX settings of the unit, your `Custom` pads, saved views and MIDI presets. Load it again after a factory reset, or on a second unit. Passwords, sign-ins and the PIN are not in it.
+- **PRIME 4 G2 and SYSTEM ONE: the official microphone echo can follow the beat**: its repeats always counted at 120 BPM, whatever you played. Press **MIXER** and open **Microphone**: the new row `Echo Beats` sets them to 1/4, 1/2, 3/4 or 1 beat of the deck that leads, and they follow a change of tempo. The three official speeds are still there, and nothing changes until you choose.
+- **A sorted list stays at its top**: sort by another column or turn the order round at the top of a list, and you see the new first songs. Before, the list jumped to wherever the old song had gone. Further down, it still follows the song you are on.
+- **Playlists of a CDJ, of rekordbox and of streaming services follow the sort menu**: a CDJ's playlists did not change at all, and the others showed the order of the choice before. Now every tap counts. TIDAL's playlists and your favourites there sort by title, artist, length and date added.
+- **The Stems FX pads have a colour of their own**: with `Stems FX Pads` on, the pads that leave an echo are orange as on the PRIME 4 G2, dim while they wait and bright while they hold a part out. The plain Stems pads stay blue. On models whose pad lights have one colour only, the screen shows it.
+- **Two smaller things**: a needle that hops twice within a moment on a busy unit no longer leaves the song beside its record, and while the unit reads a rekordbox card it says `Loading…` instead of calling the card a USB drive.
 
 ### 5.4.0.5 r6
 

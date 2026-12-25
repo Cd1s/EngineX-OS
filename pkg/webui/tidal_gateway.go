@@ -996,7 +996,7 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 			return
 		}
 	}
-	transport := &tidalRetryTransport{base: g.tidalTransport(), backoff: tidalRetryBackoff}
+	transport := g.tidalOrder(r, clean, &tidalRetryTransport{base: g.tidalTransport(), backoff: tidalRetryBackoff})
 	listing := tidalListRequest(r.Method, clean)
 	number, loading := trackRequest(r.Method, clean)
 	proxy := &httputil.ReverseProxy{

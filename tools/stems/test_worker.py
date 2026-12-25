@@ -554,7 +554,7 @@ class WorkerTests(unittest.TestCase):
             env['PATH'] = f"{bin_dir}:/usr/bin:/bin"
 
             res = subprocess.run(['/bin/sh', str(script), '--with-tunnel', 'hpss'],
-                                 env=env, capture_output=True, text=True, timeout=10)
+                                 env=env, capture_output=True, text=True, timeout=180)  # it installs the packages: the network's time, not ours
             self.assertEqual(res.returncode, 0, res.stderr)
             argv = args_file.read_text().splitlines()
             idx = argv.index('-token-file')

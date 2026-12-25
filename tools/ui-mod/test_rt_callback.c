@@ -256,6 +256,24 @@ static void rt_dvs_deck(unsigned d, int frames, int channels) { /* its Stems, an
     }
 }
 static void rt_control_event(void *deck, const void *event) { (void)deck; (void)event; }
+/* And its second position for SLIP and loop rolls (dvs_slip.h): told the record's speed in every block, and the rest once. */
+static _Alignas(16) unsigned char rt_slip_part[4][512];
+static const void *rt_slip_table[24];
+static unsigned rt_slip_speeds, rt_slip_others;
+static void rt_slip_speed(void *sl, const void *e) { (void)sl; if (((const double *)e)[DVS_EV_RATIO] > 0.5) rt_slip_speeds++; }
+static void rt_slip_plays(void *sl, const void *e) { ((unsigned char *)sl)[DVS_SL_PLAYS] = *(const unsigned char *)e; rt_slip_others++; }
+static void rt_slip_scratch(void *sl, const void *e) { ((unsigned char *)sl)[DVS_SL_SCRATCH] = *(const unsigned char *)e; rt_slip_others++; }
+static void rt_slip_switch(void *sl, const void *e) { (void)sl; (void)e; rt_slip_others++; }
+static void rt_slip_init(void) {
+    rt_slip_table[SLIP_SPEED] = (const void *)(uintptr_t)rt_slip_speed; rt_slip_table[SLIP_PLAYS] = (const void *)(uintptr_t)rt_slip_plays;
+    rt_slip_table[SLIP_SCRATCH] = (const void *)(uintptr_t)rt_slip_scratch; rt_slip_table[SLIP_SWITCH] = (const void *)(uintptr_t)rt_slip_switch;
+    dvs_slip_class = (uintptr_t)rt_slip_table;
+    for (unsigned d = 0; d < 4; d++) {
+        *(const void **)(void *)rt_slip_part[d] = rt_slip_table;
+        *(double *)(void *)(rt_slip_part[d] + DVS_SL_BPM) = *(double *)(void *)(rt_slip_part[d] + DVS_SL_NUDGE) = 1.0;
+        *(void **)(void *)(rt_player[d] + DVS_IN_SLIP) = rt_slip_part[d];
+    }
+}
 static void rt_scratch_decks(int frames) {
     for (uint32_t d = 0u; d < 4u; d++) {
         *(unsigned char **)(void *)(rt_control[d] + DVS_SC_OWNER) = rt_owner[d];
@@ -376,6 +394,43 @@ static void rt_mic_block(int frames) {
     *(unsigned *)((char *)rt_mic_io + 0x140) = (unsigned)frames;
     mic_fx_process(NULL, rt_mic_io);
 }
+
+#if defined(__aarch64__)
+/* #547: the official microphone echo on the beat, with a stand-in for Engine's echo. The part of a beat, the tempo and the official speed change as it runs. */
+static struct rt_echo { uintptr_t class; char body[MEB_LIST + 64]; } rt_echo_inner;
+static struct { float beats; char name[MEB_LIST_ROW - 4]; } rt_echo_rows[3] = {{2, ""}, {1, ""}, {0.5f, ""}};
+static char rt_echo_list[0xf0] __attribute__((aligned(16))), rt_echo_self[0xe0] __attribute__((aligned(16)));
+static struct sc_meb_ring rt_echo_ring = {192100};
+static unsigned rt_echo_calls;
+static void rt_echo_engine(void *self, void *in, void *to, size_t frames) {
+    assert(self == rt_echo_self && in == pair && to == pair && frames);
+    rt_echo_calls++;
+}
+static void rt_mic_echo_block(int frames) {
+    static struct rt_echo *parts[1] = {&rt_echo_inner};
+    static unsigned blocks;
+    struct sc_meb_delay *d = (struct sc_meb_delay *)((char *)&rt_echo_inner + MEB_DELAY);
+    if (!blocks) {
+        *(void **)(rt_echo_self + MEB_PARTS) = parts;
+        *(void **)(rt_echo_self + MEB_PARTS + 8) = parts + 1;
+        *(const void **)(rt_echo_list + MEB_LIST_ROWS) = rt_echo_rows;
+        *(const void **)(rt_echo_list + MEB_LIST_ROWS + 8) = rt_echo_rows + 3;
+        *(void **)((char *)&rt_echo_inner + MEB_LIST) = rt_echo_list;
+        *(uintptr_t *)rt_echo_list = mic_echo_list_class = 2;
+        rt_echo_inner.class = mic_echo_inner_class = 1;
+        *d = (struct sc_meb_delay){.ring = &rt_echo_ring, .rate = 44100, .bpm = 120, .beats = 1};
+        mic_echo_on = mic_echo_off = rt_echo_engine;
+    }
+    const float beats = blocks % 7 == 6 ? 0 : 0.25f * (float)(1 + blocks % 4), bpm = 90 + (float)(blocks % 60);
+    __atomic_store_n((uint64_t *)(rt_echo_list + MEB_LIST_AT), blocks % 3, __ATOMIC_RELEASE);
+    memcpy(&meb_beats_bits, &beats, sizeof beats);
+    memcpy(&meb_bpm_bits, &bpm, sizeof bpm);
+    const unsigned before = rt_echo_calls;
+    (blocks & 1 ? hook_mic_echo_on : hook_mic_echo_off)(rt_echo_self, pair, pair, (size_t)frames);
+    assert(rt_echo_calls == before + 1 && d->beats == (beats > 0 ? beats : rt_echo_rows[blocks % 3].beats) && d->bpm == (beats > 0 ? bpm : 120));
+    blocks++;
+}
+#endif
 
 static uint32_t rt_one_read(double at, void *self, uint32_t channels, float *o) {
     (void)self; (void)channels;
@@ -688,6 +743,9 @@ static void audio_block(int channels, int frames) {
     rt_copy_max = 0;
     in_audio = 1;
     rt_mic_block(frames);
+#if defined(__aarch64__)
+    rt_mic_echo_block(frames);
+#endif
     assert(hook_master_output(NULL, NULL, 0, NULL, channels, out, frames) == (uint32_t)(four_deck_pad_on && channels == 4 ? 8 : channels));
     hook_autogate_process(owner, pair, pair, (uint32_t)frames);
     hook_dub_echo(owner, pair, pair, (uint32_t)frames);
@@ -814,6 +872,7 @@ static void *rt_contended_controls(void *unused) {
 int main(int argc, char **argv) {
     rt_keylock_init();
     rt_dvs_init();
+    rt_slip_init();
     rt_song_init();
     trip = argc > 1 && !strcmp(argv[1], "selftest");
     for (int i = 0; i < WAVE; i++) wave[i] = sinf((float)i * 6.2831853f / WAVE);
@@ -1162,6 +1221,8 @@ int main(int argc, char **argv) {
     unlink(product_path);
     assert(rt_kl_named > 100 && rt_kl_looked > 1000 && !rt_kl_missed); /* the speed that stands is the one the reader has */
     if (!trip) assert(rt_keys_held >= 4u * SIZES && rt_keys_held <= 4u * SIZES * PASSES && rt_keys_told > 100u * rt_keys_held); /* once each time, and told in every block */
+    fprintf(stderr, "rt-callback second positions: told the speed %u times, anything else %u times\n", rt_slip_speeds, rt_slip_others);
+    if (!trip) assert(rt_slip_speeds > 100000 / 64 && rt_slip_others >= 4 && rt_slip_others < 2 * rt_slip_speeds); /* the four decks' second positions go with their records, two of which come and go */
     if (!trip) assert(rt_dvs_read > 100000 && rt_dvs_not < rt_dvs_read / 50); /* the clean reading is what they get */
     if (!trip) { /* what that reading costs by itself: four decks on records with Key Lock, a block of 225 frames, the best of a few hundred */
         enum { FRAMES = 225 };

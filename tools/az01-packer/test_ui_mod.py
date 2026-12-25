@@ -13322,8 +13322,10 @@ class UsbPreparingFeedbackTest(unittest.TestCase):
     def test_translations(self):
         rows = [line.split("\t") for line in (REPO / "tools/ui-mod/i18n.tsv").read_text().splitlines()]
         self.assertIn(["Preparing USB…", "正在准备 USB…", "正在準備 USB…", "Preparando el USB…"], rows)
-        self.assertIn(["Loading USB…", "U盘载入中…", "隨身碟載入中…", "Cargando USB…"], rows)
-        self.assertIn(["Loading SD card…", "SD 卡载入中…", "SD 卡載入中…", "Cargando tarjeta SD…"], rows)
+        # One word for a stick and a card: the newer models' card slot is a USB reader, so a card there was called "USB" (discussion 554).
+        self.assertIn(["Loading…", "正在加载…", "正在載入…", "Cargando…"], rows)
+        self.assertIn(["Loading timed out", "载入超时", "載入逾時", "La carga ha tardado demasiado"], rows)
+        self.assertIn(["Loading failed", "载入失败", "載入失敗", "Error al cargar"], rows)
         # #301: a first import waits for safe automatic publication after the mount.
         self.assertIn(["Importing rekordbox library…", "正在导入 rekordbox 曲库…", "正在匯入 rekordbox 曲庫…", "Importando la biblioteca de rekordbox…"], rows)
         self.assertIn(["Opening rekordbox library…", "正在打开 rekordbox 曲库…", "正在開啟 rekordbox 曲庫…", "Abriendo la biblioteca de rekordbox…"], rows)
@@ -13342,9 +13344,11 @@ class UsbPreparingFeedbackTest(unittest.TestCase):
                      'visible: root.scUsbPreparing || root.scUsbPrepareError !== ""', 'Style.surface03Color', 'Style.active01Color',
                      'Style.font02Color', 'root.robotoMediumFontLoader.name', '#142',
                      'text: root.scUsbLoadingText()',
-                     'root.scT("Loading USB…")', 'root.scT("Loading SD card…")',
+                     'root.scT("Loading…")',
                      'scUsbPrepareState === "waiting"', 'root.scT("Waiting for other decks to finish…")'):
             self.assertIn(text, main)
+        for text in ("Loading USB", "Loading SD card"):
+            self.assertNotIn(text, main)
         banner = main.split('objectName: "EngineX_UsbPreparingBanner"' , 1)[1].split('\n\t\t}', 1)[0]
         self.assertNotIn('focus: true', banner)
         self.assertNotIn('prompts.post(', banner)
@@ -13372,12 +13376,9 @@ class UsbPreparingFeedbackTest(unittest.TestCase):
 
     def test_built_packs_both_versions(self):
         built = 0
-        expected_usb = {'en': 'Loading USB…', 'zh-Hans': 'U盘载入中…', 'zh-Hant': '隨身碟載入中…', 'es': 'Cargando USB…'}
-        expected_sd = {'en': 'Loading SD card…', 'zh-Hans': 'SD 卡载入中…', 'zh-Hant': 'SD 卡載入中…', 'es': 'Cargando tarjeta SD…'}
-        expected_usb_to = {'en': 'USB conversion timed out', 'zh-Hans': 'U盘载入超时', 'zh-Hant': '隨身碟載入逾時', 'es': 'Tiempo de espera de carga USB agotado'}
-        expected_usb_fail = {'en': 'USB conversion failed', 'zh-Hans': 'U盘载入失败', 'zh-Hant': '隨身碟載入失敗', 'es': 'Error al cargar el USB'}
-        expected_sd_to = {'en': 'SD card conversion timed out', 'zh-Hans': 'SD 卡载入超时', 'zh-Hant': 'SD 卡載入逾時', 'es': 'Tiempo de espera de carga de tarjeta SD agotado'}
-        expected_sd_fail = {'en': 'SD card conversion failed', 'zh-Hans': 'SD 卡载入失败', 'zh-Hant': 'SD 卡載入失敗', 'es': 'Error al cargar la tarjeta SD'}
+        expected_loading = {'en': 'Loading…', 'zh-Hans': '正在加载…', 'zh-Hant': '正在載入…', 'es': 'Cargando…'}
+        expected_to = {'en': 'Loading timed out', 'zh-Hans': '载入超时', 'zh-Hant': '載入逾時', 'es': 'La carga ha tardado demasiado'}
+        expected_fail = {'en': 'Loading failed', 'zh-Hans': '载入失败', 'zh-Hant': '載入失敗', 'es': 'Error al cargar'}
         for version, root in (("5.4.0", "Skins/Embedded/"),):
             qrc = LAB / version / "qrc"
             if not qrc.is_dir():
@@ -13394,12 +13395,9 @@ class UsbPreparingFeedbackTest(unittest.TestCase):
                     self.check_feedback(main_text, source.read_text())
                     dictionaries = json.loads(re.search(r"readonly property var scDicts: \((.+)\)", main_text).group(1))
                     lang_dict = json.loads(dictionaries[lang])
-                    self.assertEqual(lang_dict["Loading USB…"], expected_usb[lang])
-                    self.assertEqual(lang_dict["Loading SD card…"], expected_sd[lang])
-                    self.assertEqual(lang_dict["USB conversion timed out"], expected_usb_to[lang])
-                    self.assertEqual(lang_dict["USB conversion failed"], expected_usb_fail[lang])
-                    self.assertEqual(lang_dict["SD card conversion timed out"], expected_sd_to[lang])
-                    self.assertEqual(lang_dict["SD card conversion failed"], expected_sd_fail[lang])
+                    self.assertEqual(lang_dict["Loading…"], expected_loading[lang])
+                    self.assertEqual(lang_dict["Loading timed out"], expected_to[lang])
+                    self.assertEqual(lang_dict["Loading failed"], expected_fail[lang])
                     self.assertEqual(lang_dict["Waiting for other decks to finish…"], {
                         'en': 'Waiting for other decks to finish…', 'zh-Hans': '正在等待其他碟机完成…',
                         'zh-Hant': '正在等待其他播放機完成…', 'es': 'Esperando a que terminen los otros decks…'}[lang])
@@ -13468,7 +13466,7 @@ for (const [input, expected] of [[{usbPreparing: true}, true], [{usbPreparing: f
 }
 state.scApply({usbPreparing: true, usbPrepare: {state: 'loading', kind: 'sd', done: 1200, total: 21352}});
 assert.equal(state.scUsbPreparing, true);
-assert.equal(state.scUsbLoadingText(), 'Loading SD card… (1,200 / 21,352)');
+assert.equal(state.scUsbLoadingText(), 'Loading… (1,200 / 21,352)');
 state.scApply({usbPreparing: true, usbPrepare: {state: 'importing', kind: 'usb', done: 3200, total: 20000}});
 assert.equal(state.scUsbLoadingText(), 'Importing rekordbox library… (3,200 / 20,000)');
 state.scApply({usbPreparing: true, usbPrepare: {state: 'publishing', kind: 'usb'}});
@@ -13485,11 +13483,16 @@ state.Date.now = () => 16000;
 state.scUsbPrepareExpiryTick++;
 assert.equal(state.scUsbSourceInputIsBlocked(), false, 'stale publishing state expires client-side');
 state.scApply({usbPreparing: true, usbPrepare: {state: 'loading', kind: 'usb', done: 5, total: 9}});
-assert.equal(state.scUsbLoadingText(), 'Loading USB… (5 / 9)');
+assert.equal(state.scUsbLoadingText(), 'Loading… (5 / 9)');
 state.scApply({usbPreparing: false, usbPrepare: {state: 'error', kind: 'usb', error: 'bridge failed'}});
 assert.equal(state.scUsbPreparing, false);
 assert.equal(state.scUsbPrepareError, 'bridge failed');
 assert.equal(state.scUsbLoadingText(), 'bridge failed');
+for (const [error, shown] of [['USB conversion timed out', 'Loading timed out'], ['USB conversion failed', 'Loading failed'],
+                              ['SD card conversion timed out', 'Loading timed out'], ['SD card conversion failed', 'Loading failed']]) {
+    state.scApply({usbPreparing: false, usbPrepare: {state: 'error', kind: 'usb', error}});
+    assert.equal(state.scUsbLoadingText(), shown);
+}
 state.scApply({});
 assert.equal(state.scUsbPreparing, false);
 assert.equal(state.scUsbPrepareError, '');
@@ -21567,6 +21570,9 @@ assert.equal(jp11WithStems.state().view, 'CUES');
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
+STEMS_FX = ("scStemsFxMask", "scStemsFxPadPart", "scStemsFxIsOut", "scStemsFxPlays", "scStemsFxWent")  # GlobalAssignmentConfig.qml, #511
+
+
 @unittest.skipUnless(shutil.which("node"), "Node runs the generated handlers")
 class PlayerBeatJumpPadModeTest(unittest.TestCase):
     """The four players' Beat Jump pad mode (Shift + LOOP; pad 1 stock JumpBack, pad 2 stock JumpForward, pads 3-8
@@ -21686,6 +21692,7 @@ const ctx = { Planck, Config, device, deckConfig, LedType: { None: 0, Simple: 1,
 // GlobalAssignmentConfig, as generated: its Beat Jump part and the palette of the stock file.
 const G = @GLOBAL@;
 const globalConfig = { get shift() { return device.shift }, get leftParameter() { return device.leftParameter },
+    scStemsFx: false, scStemsFxColor: eval(G.fxColor), pStemsFxOut: [1, 2, 3, 4].map(n => Planck.getProperty('/GUI/Scripted/EngineXStemsFxOut' + n)),
     scBeatJumpPadsState: eval(G.state), scBeatJumpPadsPolled: eval(G.polled), scBeatJumpDecks: 0, pBeatJumpPads: Planck.getProperty('/GUI/Scripted/EngineXBeatJumpPads') };
 for (const [k, v] of Object.entries(G.palette)) globalConfig[k] = v;
 const gScopes = [globalConfig, Object.assign({ scGlobalConfig: globalConfig }, ctx)];
@@ -21707,7 +21714,8 @@ ctx.util = util;
         return {"palette": palette, "hardware": self.binding(g, "scBeatJumpHardware"), "pads": self.binding(g, "scBeatJumpPads"),
                 "state": self.binding(g, "scBeatJumpPadsState"), "polled": self.binding(g, "scBeatJumpPadsPolled"),
                 "onPads": self.binding(g, "onScBeatJumpPadsChanged"),
-                "functions": [{"name": n, "src": self.function(g, n)} for n in ("scBeatJumpBit", "scSetBeatJump", "scSyncBeatJumpPadsFromState")]}
+                "functions": [{"name": n, "src": self.function(g, n)} for n in ("scBeatJumpBit", "scSetBeatJump", "scSyncBeatJumpPadsFromState", "scPadTranslator", *STEMS_FX)],
+                "fxColor": self.binding(g, "scStemsFxColor")}
 
     def pads_parts(self, gen=True):
         """ActionPads: the module's Beat Jump part, the per-pad output and the stock ActionOutput of the qrc."""
@@ -22246,6 +22254,7 @@ console.log('ok');
         parts = {k: self.binding(led, k) for k in names}
         if gen:
             parts.update({k: self.binding(led, k) for k in ("scJob", "scPadsMode", "scPadsEnabled", "pScJobEnabled")})  # #573
+            parts.update({k: self.binding(led, k) for k in ("scFxPart", "scFxOut")})  # #511
             parts.update(on=self.binding(led, "scBeatJumpOn"), color=self.binding(led, "scBeatJumpColor"), prop=self.function(led, "scPadProp"))
         parts["private"] = {k: self.binding(coa, k) for k in ("activeState", "isPressed", "isEditable", "flashActive", "inColor", "outputColor")}
         return parts
@@ -22521,7 +22530,7 @@ console.log('ok');
 """)
         self.assertIn("ok", out)
 
-    def test_the_fx_pads_are_lit_and_named_like_their_part(self):
+    def test_the_fx_pads_are_lit_in_their_own_colour_and_named_like_their_part(self):
         out = self.node(self.LEDS + r"""
 Object.assign(deckConfig, { padsMode: 'STEMS', padsModeIsStems: true });
 const colours = ['#ff0000', '#00ff00', '#0000ff', '#ffff00'];
@@ -22536,22 +22545,144 @@ const off = row();
 globalConfig.scStemsFx = true;
 let on = row();
 assert.deepEqual(on.slice(0, 4), off.slice(0, 4), 'pads 1-4');
-assert.deepEqual(on.slice(4), off.slice(0, 4), 'pads 5-8 as pads 1-4');
-assert.notDeepEqual(off.slice(4), off.slice(0, 4), 'they are dark while the setting is off');
-translator('/Engine/Deck1/Pads/Pad2/State')._s = false; // the part is out: both of its pads show it
+const wait = 'darker(#F4D338,2.1)', full = '#F4D338'; // what the 64-bit Engine gives the pads of its own Stems FX
+assert.deepEqual(on.slice(4), Array(4).fill(wait), 'pads 5-8: Engine\'s Stems FX colour, dim while they wait');
+assert.deepEqual(off.slice(4), Array(4).fill('black'), 'they are dark while the setting is off');
+translator('/GUI/Scripted/EngineXStemsFxOut1').value = 2 / 16; // the melody went out by its FX pad
+assert.deepEqual(row(), [...off.slice(0, 4), wait, full, wait, wait]);
+translator('/Engine/Deck1/Pads/Pad2/BackgroundActive')._s = true; // it plays again, and the screen has not said so yet
+assert.deepEqual(row().slice(4), Array(4).fill(wait));
+translator('/Engine/Deck1/Pads/Pad2/BackgroundActive')._s = false;
+deckConfig.activeDeckPath = '/Engine/Deck3/';
+for (let n = 1; n < 5; n++) translator('/Engine/Deck3/Pads/Pad' + n + '/State')._s = true;
+assert.deepEqual(row().slice(4), Array(4).fill(wait), 'the other layer has its own'); deckConfig.activeDeckPath = '/Engine/Deck1/';
+translator('/Engine/Deck1/Pads/Pad2/State')._s = false; // a song without Stems: both of a part's pads are dark
 on = row();
-assert.equal(on[5], on[1]); assert.notEqual(on[5], off[1]);
+assert.equal(on[5], on[1]); assert.equal(on[5], 'black');
+deckConfig.padsEnabled = false; assert.deepEqual(row(), Array(8).fill('black')); deckConfig.padsEnabled = true;
 Object.assign(deckConfig, { padsMode: 'CUES', padsModeIsStems: false });
 assert.deepEqual(row(), (globalConfig.scStemsFx = false, row()), 'nothing changes in another pad mode');
 console.log('ok');
 """, GLOBAL=self.global_parts(), LEDS=self.led_parts())
         self.assertIn("ok", out)
-        simple = self.gen["private/ActionPadSimpleLed.qml"]  # four-pad decks: the same path, the same rule
+        # The models with lights of one colour have four pads a deck. Neither Engine's pads nor its Stems override buttons change their light with Shift,
+        # and nor does this one: it is the part's. A pad whose job is a Stems FX (Custom, #573) follows Engine's rule: 1 while it waits, 127 while the part is out.
+        simple = self.gen["private/ActionPadSimpleLed.qml"]
+        value = self.binding(simple, "ledValue")
+        self.assertIn("(scFxPart ? scFxOut : backgroundActive) ? 127 : 1", value)
+        out = self.node(r"""
+const light = (part, went, plays) => { const o = { scBeatJumpOn: false, scCustomBeatJumpOn: false, scPadsMode: 'STEMS', scPadsEnabled: true, padState: true, scFxPart: part, scFxOut: went, backgroundActive: plays };
+    getter(o, 'v', [o, ctx], @VALUE@); return o.v };
+assert.deepEqual([light(0, false, true), light(0, false, false)], [127, 1], 'a Stems pad');
+assert.deepEqual([light(1, false, true), light(1, false, false), light(1, true, false)], [1, 1, 127], 'a Stems FX pad');
+globalConfig.scStemsFx = true;
+assert.deepEqual([0, 3].map(i => globalConfig.scStemsFxPadPart({ padsModeIsStems: true }, i, null)), [0, 0]);
+assert.deepEqual([{ fx: true, part: 3 }, { fx: false, part: 3, shiftFx: true }].map(job => globalConfig.scStemsFxPadPart({}, 0, job)), [3, 0]);
+console.log('ok');
+""", GLOBAL=self.global_parts(), VALUE=value)
+        self.assertIn("ok", out)
         self.assertEqual(self.binding(simple, "padPath"), self.binding(self.gen["private/ActionPadRGBLed.qml"], "padPath"))
         pads = self.gen["ActionPads.qml"]
         self.assertIn('readonly property bool scFxPad: model.index > 3 && module.scStemsFxMode', pads)
         self.assertIn('Planck.getProperty(scPath + "Label")', pads)
         self.assertIn('pLabel.translator.string ? " FX" : ""', pads)
+        self.assertIn("(scFxPart ? globalConfig.scStemsFxIsOut(deckConfig.activeDeckPath, scFxPart) : scJob", pads)  # the display over the pad
+
+    def test_a_part_is_out_by_its_fx_pad_until_it_plays_again(self):
+        """The FX pad is full only for a part that this pad took out, and the plain pad's part stays dim there, whatever happened before."""
+        main = self.main
+        watch = main[main.index('model: ["Vocal", "Melody", "Bass", "Drums"]\n\t\t\t\tdelegate: Item {'):]
+        self.assertIn('scDeck.scDeckPath + "Stems/" + modelData + "BackgroundActive"', self.binding(watch, "scPart"))
+        self.assertIn('scDeck.scDeckPath + "Stems/" + modelData + "State"', self.binding(watch, "scHas"))
+        out = self.run_pads(r"""
+globalConfig.scStemsFx = true; stems(true);
+const NAMES = ['Vocal', 'Melody', 'Bass', 'Drums'], M = @MAIN@;
+const root = { scStemsFxOutPropRefs: [1, 1, 1, 1], scStemsFxOn: true, scSyncStemsFx() {} };
+for (const src of M.functions) root[/^function (\w+)/.exec(src)[1]] = fn([root, { Planck }], src);
+const settingChanged = fn([root, ctx], 'function () { eval(' + JSON.stringify(M.changed) + ') }');
+const part = (deck, k) => translator('/Engine/Deck' + deck + '/Stems/' + NAMES[k - 1] + 'BackgroundActive');
+const plays = (deck, k, on) => { // Engine's own switch, whoever turns it
+    const was = part(deck, k)._s; part(deck, k)._s = on;
+    if (on && !was) fn([{ scPlays: true, index: k - 1, scDeck: { scDeckNumber: deck } }, { root }], 'function () { ' + M.watch + ' }')();
+};
+for (const deck of [1, 3]) for (let k = 1; k <= 4; k++) {
+    plays(deck, k, true);
+    const t = translator('/Engine/Deck' + deck + '/Pads/Pad' + k + '/Action');
+    Object.defineProperty(t, 'state', { get: () => false, set: v => { if (v) plays(deck, k, !part(deck, k)._s) } });
+}
+const row = (deck = 1) => [1, 2, 3, 4].map(k => { const own = globalConfig.scStemsFxIsOut('/Engine/Deck' + deck + '/', k); assert.equal(root.scStemsFxIsOut(deck, k), own, 'pad and tile'); return own ? 1 : 0 });
+const fx = k => { press(k + 4); release(k + 4) }, plain = k => { translator(deckConfig.activeDeckPath + 'Pads/Pad' + k + '/Action').state = true };
+fx(1); assert.equal(part(1, 1)._s, false); assert.deepEqual(row(), [1, 0, 0, 0], 'out by the FX pad');
+plain(2); assert.deepEqual(row(), [1, 0, 0, 0], 'out by the plain pad: its FX pad stays dim');
+fx(4); assert.deepEqual(row(), [1, 0, 0, 1]);
+stems(false); stems(true); assert.deepEqual(row(), [1, 0, 0, 1], 'another pad mode and back');
+deckConfig.activeDeckPath = '/Engine/Deck3/'; assert.deepEqual(row(3), [0, 0, 0, 0]); fx(3); assert.deepEqual([row(), row(3)], [[1, 0, 0, 1], [0, 0, 1, 0]], 'the other layer');
+deckConfig.activeDeckPath = '/Engine/Deck1/';
+plain(1); assert.deepEqual(row(), [0, 0, 0, 1], 'the plain pad brings it back');
+plain(1); assert.deepEqual(row(), [0, 0, 0, 1], 'and takes it out as a plain mute');
+fx(1); assert.deepEqual(row(), [0, 0, 0, 1], 'the FX pad brings it back too');
+fx(1); fx(1); plain(1); assert.deepEqual(row(), [0, 0, 0, 1]);
+plays(1, 1, true); plays(1, 1, false); assert.deepEqual(row(), [0, 0, 0, 1], 'an EQ knob, down and up: no FX pad had to do with it');
+for (let k = 1; k <= 4; k++) plays(1, k, true); // a new song
+assert.deepEqual(row(), [0, 0, 0, 0]);
+fx(2); assert.deepEqual(row(), [0, 1, 0, 0]); // a song without Stems: no part plays, and none is out
+for (let k = 1; k <= 4; k++) { part(1, k)._s = false; fn([{ scThere: false, index: k - 1, scDeck: { scDeckNumber: 1 } }, { root }], 'function () { ' + M.gone + ' }')() }
+assert.deepEqual(row(), [0, 0, 0, 0]); for (let k = 1; k <= 4; k++) plays(1, k, true);
+part(1, 2)._s = true; translator('/Engine/Deck1/Pads/Pad2/Action'); Object.defineProperty(translator('/Engine/Deck1/Pads/Pad2/Action'), 'state', { get: () => false, set() {} });
+fx(2); assert.deepEqual(row(), [0, 0, 0, 0], 'a press that did nothing');
+fx(3); assert.deepEqual(row(), [0, 0, 1, 0]);
+root.scStemsFxOn = false; settingChanged(); assert.deepEqual([row(), row(3)], [[0, 0, 0, 0], [0, 0, 0, 0]], 'the setting off');
+console.log('ok');
+""".replace("@MAIN@", json.dumps({"functions": [self.function(main, n) for n in ("scStemsFxOutProp", "scStemsFxIsOut", "scStemsFxBack")],
+                                  "changed": self.binding(main, "onScStemsFxOnChanged"), "watch": self.binding(watch, "onScPlaysChanged"),
+                                  "gone": self.binding(watch, "onScThereChanged")})))
+        self.assertIn("ok", out)
+
+    def test_the_tiles_have_the_colours_of_the_pads(self):
+        packs = Path(self._tmp) / "packs/en/Skins"
+        tiles, tile = (packs / "Embedded/Items/Pads/Pads.qml").read_text(encoding="utf-8"), (packs / "EngineOS/UI/Controls/Pad.qml").read_text(encoding="utf-8")
+        delegate = tiles[tiles.index('objectName: "Deck_Pad"'):]
+        for user in ("border.color: model.colorizeBorder ? Style.alpha(scColor, 0.6)", "model.empty ? Style.surface02Color : parent.scColor", "visible: parent.scLit ||",
+                     "color: parent.scLit ? Style.font02Color : Style.font01Color"):
+            self.assertIn(user, tile)
+        out = self.node(r"""
+const went = new Set(), root = { scStemsFxOn: true, scStemsFxIsOut: (deck, k) => went.has(deck + '/' + k) }, T = @T@;
+const pads = { deckIndex: 3, padViewDeckModeSelect: { padViews: [] } }, padsLayout = { padViewMode: 'STEMS' };
+const own = { VOCAL: '#1571e2' };
+function tile(index) { // what a DJ sees: the label's end, lit or not, the colour, the pad it stands for
+    const pad = { index }, scopes = [pad, { pads, padsLayout, root }];
+    getter(pad, 'scFxOut', scopes, T.out); getter(pad, 'scFxTile', scopes, T.fx); getter(pad, 'view', scopes, T.view);
+    const cell = {}, look = [cell, { pad, model: pad.view, Qt: ctx.Qt }];
+    getter(cell, 'scLit', look, T.lit); getter(cell, 'scColor', look, T.color);
+    return [pad.view.n, pad.scFxTile, cell.scLit, String(cell.scColor)];
+}
+const row = () => pads.padViewDeckModeSelect.padViews.map((_, i) => tile(i)), wait = 'darker(#F4D338,2.1)', full = '#F4D338';
+const views = n => Array.from({ length: n }, (_, i) => ({ n: i + 1, color: i < 4 ? '#1571e2' : '#000000', backgroundActive: i < 4 && i !== 1 }));
+pads.padViewDeckModeSelect.padViews = views(8); // the melody is out
+const plain = views(4).map(v => [v.n, false, v.backgroundActive, v.color]);
+assert.deepEqual(row(), [...plain, ...[1, 2, 3, 4].map(n => [n, true, false, wait])]);
+went.add('3/2'); went.add('1/1');
+assert.deepEqual(row(), [...plain, ...[1, 2, 3, 4].map(n => [n, true, n === 2, n === 2 ? full : wait])], 'the melody went by its FX pad');
+pads.padViewDeckModeSelect.padViews = views(4);
+assert.deepEqual(row(), plain.map((x, i) => i === 1 ? [2, true, true, full] : x), 'four tiles: that one says so');
+root.scStemsFxOn = false; assert.deepEqual(row(), plain);
+root.scStemsFxOn = true; padsLayout.padViewMode = 'CUES'; assert.deepEqual(row(), plain, 'another pad mode');
+// The mode Custom (#573) has tiles of its own.
+const deck = { deckIndex: 3, scPadPage: 0, scRightDeck: false, padViewDeckModeSelect: { padViews: views(8) } };
+root.scT = t => t; root.scCustomPadsNow = ['STEMFX_MELODY', 'STEM_MELODY', 'STEMFX_BASS'];
+const P = { getProperty: path => ({ translator: /Fx$/.test(path) ? null : translator(path) }) };
+const job = fn([deck, { root, Planck: P, Qt: ctx.Qt }], T.job), look = i => { const j = job(i); return [j.text, !!j.fx, !!j.out, j.light || j.color] };
+const blue = '/Engine/Deck3/Stems/MelodyColor';
+assert.deepEqual([0, 1, 2].map(look), [['Melody FX', true, true, '#f4d338'], ['Melody', false, false, blue], ['Bass FX', true, false, 'darker(#f4d338,2.1)']]);
+deck.padViewDeckModeSelect.padViews = views(4);
+assert.deepEqual(look(1), ['Melody FX', true, true, '#f4d338'], 'four tiles');
+went.clear(); assert.deepEqual(look(1), ['Melody', false, false, blue]);
+root.scStemsFxOn = false; assert.equal(job(0).text, '');
+console.log('ok');
+""", GLOBAL=self.global_parts(), T={"out": self.binding(delegate, "scFxOut"), "fx": re.sub(r"\s*//.*", "", self.binding(delegate, "scFxTile")), "view": self.binding(delegate, "view"),
+                                         "lit": self.binding(tile, "scLit"), "color": self.binding(tile, "scColor"), "job": self.function(tiles, "scPadTile")})
+        self.assertIn("ok", out)
+        self.assertIn("lit: there && (job.fx ? job.out : !!(tActive && tActive.state))", tiles)
 
     def test_the_setting_reaches_the_controller_and_the_screen(self):
         main, controller = self.main, self.gen["GlobalAssignmentConfig.qml"]
@@ -22594,7 +22725,7 @@ console.log('ok');
         self.assertIn("ok", out)
         tiles = (Path(self._tmp) / "packs/en/Skins/Embedded/Items/Pads/Pads.qml").read_text(encoding="utf-8")
         self.assertIn('scFxTile: index > 3 && padsLayout.padViewMode === "STEMS" && typeof root !== "undefined" && !!root.scStemsFxOn', tiles)
-        self.assertIn("padViews[scFxTile ? index - 4 : index]", tiles)
+        self.assertIn("padViews[scFxTile && index > 3 ? index - 4 : index]", tiles)
         self.assertIn('scRawLabel + (pad.scFxTile ? " FX" : "")', (Path(self._tmp) / "packs/en/Skins/EngineOS/UI/Controls/Pad.qml").read_text(encoding="utf-8"))
         entries = bp.PLAYBACK_ENTRIES
         self.assertLess(entries.index('text: "Stems EQ Mode"'), entries.index('text: "Stems FX Pads"'))
@@ -27956,12 +28087,56 @@ playlist.isCurrentCollectionStreamingPlaylist = true;
 scQueueSortSave('key', 'asc', true, null); turn(); reqs[4].answer(200); assert.equal(refreshes, 2);
 // A change that Engine makes by itself saves and loads nothing.
 scQueueSortSave('key', 'desc', false, null); turn(); reqs[5].answer(200); assert.equal(refreshes, 2);
+// #579: the list of a CDJ, as the real Engine describes it: streamed, but no playlist. It stood still after every choice.
+const cdj = { isCurrentCollectionStreaming: true, isCurrentCollectionStreamingPlaylist: false };
 // An Engine without the call, or without a library controller, does not break the menu.
 Planck.librarianController.streamingInterfaceController = {};
 scQueueSortSave('key', 'asc', true, null); turn(); reqs[6].answer(200); assert.equal(refreshes, 2);
 Planck.librarianController = null;
 scQueueSortSave('key', 'desc', true, null); turn(); reqs[7].answer(200); assert.equal(refreshes, 2);
+Planck.librarianController = { currentCollectionController: cdj, streamingInterfaceController: refresher, streamingPlaylistsController: { canRefreshTracklist: true } };
+scQueueSortSave('bpm', 'desc', true, cdj); turn(); reqs[8].answer(200); assert.equal(refreshes, 3, 'the list of a CDJ is loaded again');
+scQueueSortSave('bpm', 'asc', true, null); turn(); reqs[9].answer(200); assert.equal(refreshes, 4, 'also from the One Library menu, which names no list');
 """)
+
+    def test_a_playlist_of_a_service_and_of_a_cdj_comes_again_as_engine_says_it_can(self):
+        """#579, measured in the real Engine: isCurrentCollectionStreamingPlaylist is false in a playlist of TIDAL, Deezer and a CDJ, while the list can be pulled
+        down to be loaded again (canRefreshTracklist). The list was never asked for again and showed the order chosen before."""
+        main = bp.SERVICES_MAIN
+        self.run_js(self.XHR + self.SAVER_HARNESS + self.saver() + """
+const CollectionNameStreamingFiles = 'files', lib = Planck.librarianController, api = lib.streamingInterfaceController;
+let place = 'playlists', waits = 0;
+var scSortAgain = { wait(x) { assert.equal(x, list); waits++ } };
+Planck.getProperty = () => ({ translator: { string: place } });
+const list = { isCurrentCollectionStreaming: true, isCurrentCollectionStreamingPlaylist: false };
+lib.streamingPlaylistsController = { canRefreshTracklist: true }; lib.streamingFilesController = { canRefreshTracklist: false };
+scQueueSortSave('bpm', 'desc', true, list); turn(); reqs[0].answer(200); assert.equal(refreshes, 1, 'asked for again');
+place = 'files'; scQueueSortSave('bpm', 'asc', true, list); turn(); reqs[1].answer(200); assert.equal(refreshes, 1, 'this one cannot be');
+place = 'playlists';
+scQueueSortSave('bpm', 'desc', true, { isCurrentCollectionStreaming: false }); turn(); reqs[2].answer(200); assert.equal(refreshes, 1, 'a list of a drive has no need of it');
+// Engine's own request is still on its way: after it.
+api.isTrackListUpdating = true; scQueueSortSave('bpm', 'asc', true, list); turn(); reqs[3].answer(200); assert.deepEqual([refreshes, waits], [1, 1]);
+api.isTrackListUpdating = false; scReloadStreamList(list); assert.deepEqual([refreshes, waits], [2, 1]);
+""")
+        again = main[main.index("id: scSortAgain"):][:700]
+        # Engine may never say that it is done (the CDJ has gone): asked five times a second, for twenty seconds at the most, and the list is not loaded meanwhile.
+        wait = re.search(r"function wait\(list\) \{.*?\}\n", again).group(0)
+        tick = re.search(r"onTriggered: \{\n(.*?)\n\t\t\}", again, re.S).group(1)
+        self.run_js("""
+const list = {}, Planck = { librarianController: { currentCollectionController: list } };
+var collection = null, left = 0, running = false, reloads = 0;
+function restart() { running = true }
+%s
+const root = { scReloadStreamList(x) { reloads++; wait(x) } }; // as it does while isTrackListUpdating
+wait(list);
+let ticks = 0;
+while (running) { assert.ok(++ticks < 1000, 'no end'); running = false; %s }
+assert.deepEqual([ticks, reloads, left], [100, 99, 0]);
+wait(list); running = false; Planck.librarianController.currentCollectionController = {}; { %s } assert.equal(running, false, 'another list is open');
+""" % (wait, tick, tick))
+        self.assertIn("root.scReloadStreamList(collection)", again)
+        self.assertIn("currentCollectionController === collection", again)  # another list may be open by now
+        self.assertIn("|| scSortAgain.running", main)
 
     def test_root_sends_a_write_the_gateway_called_stale_once_more_and_then_gives_up(self):
         self.run_js(self.XHR + self.SAVER_HARNESS + self.saver() + """
@@ -30932,6 +31107,10 @@ still = 0;
 for (old of [150, 300]) for (slow of [0, 400, 1500]) { put(60000); on(5500); skip(-1800); on(5500); skip(-1800); on(5500); stays(-10000, old + 60, 'read ' + old + ' ms late');
     const was = asked; skip(3600); on(5500); stays(-10000, old + 60, 'read ' + old + ' ms late'); assert.equal(asked - was, 1, 'read ' + old + ' ms late, ' + slow + ': one jump') }
 old = 0;
+// Two jumps on their way at once, the second later than reckoned with, and the page stands still while the first one arrives (real PRIME 4 Engine on a full host: 0.42 s off).
+slow = 1500; put(60000); on(5500); skip(1800); on(5500);
+put(41500); on(160); slow = 1950; skip(-1800); slow = 1500; on(1200); till = clock + 400; on(6000); stays(-10000, 60, 'two jumps on their way');
+slow = 0; put(60000); on(3000); skip(-1800); on(3000);
 // Late once: put right once, and the next jump does not aim too far.
 speed = 1; slow = 0; put(60000); on(3000); skip(-1800); on(3000); slow = 1200; skip(1800); slow = 0; on(1300); stays(-10000, 60, 'late once');
 let was = asked; skip(-1800); on(2000); stays(-10000, 60, 'and in time again'); assert.equal(asked - was, 1);
@@ -33196,6 +33375,107 @@ for (const [val, want] of [['off', 'off'], ['echo', 'echo'], ['same', 'same'], [
         self.assertIn('key === "micFx2Amount" ? scMic2FxAmount : undefined', source)
         slider = next(r for r in self.rows() if r["text"] == "Mic 2 FX Amount")["body"]
         self.assertIn('root.scSlide("micFx2Amount", Math.round(value))', slider)
+
+
+
+class MicEchoBeatsTests(unittest.TestCase):
+    """#547: MIXER -> Microphone on PRIME 4 G2 and SYSTEM ONE: under the official Echo Speed a row with parts of a beat of the lead deck."""
+
+    ITEMS = "Skins/Embedded/Views/MixerMenu/Pages/MicrophonePage/Items/"
+
+    def test_the_rows_in_the_real_packs(self):
+        qrc = LAB / "5.4.0/qrc"
+        if not qrc.is_dir():
+            self.skipTest("requires the stock 5.4.0 QML")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "packs"
+            packs_once.run([sys.executable, str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)], check=True, stdout=subprocess.DEVNULL)
+            speed = (out / "en" / self.ITEMS / "MixerMenuMicFxSpeed.qml").read_text(encoding="utf-8")
+            stock = (qrc / self.ITEMS / "MixerMenuMicFxSpeed.qml").read_text(encoding="utf-8")
+            self.assertIn(bp.MIC_ECHO_SPEED, speed)
+            # the official row has nothing but its own speeds, and stands there on the same condition
+            for line in ("        values: entry.controller.micFxAvailableSpeeds(effectName)\n", "    active: controller && effectName === controller.micFxEffectName\n"):
+                self.assertIn(line, stock)
+                self.assertIn(line, speed)
+            rows = (out / "en" / self.ITEMS / "MicFxSpeeds.qml").read_text(encoding="utf-8")
+            title = 'label: (Math.scI18n ? Math.scI18n.t("Echo Beats") : "Echo Beats")'  # the builder translates every title that stands there as text
+            self.assertLess(rows.index("MixerMenuMicFxSpeed {"), rows.index(bp.MIC_ECHO_BEATS.replace('label: "Echo Beats"', title)))
+        for word in ("Echo Speed", "Echo Beats", "Slow", "Med", "Fast"):
+            row = bp.load_dict()[word]
+            self.assertTrue(len(row) == 3 and all(row.values()), word)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the rules")
+    def test_one_choice_among_the_speeds_and_the_beats(self):
+        source = BUILD_PACKS.read_text(encoding="utf-8")
+
+        def rule(block, name):
+            m = re.search(r"^( +)(?:readonly property \w+ )?%s: (.+)$" % name, block, re.M)
+            if not m.group(2).endswith("{"):
+                return m.group(2)
+            return m.group(2) + block[m.end():block.index("\n" + m.group(1) + "}", m.end())] + "}"
+        speed, beats = bp.MIC_ECHO_SPEED, bp.MIC_ECHO_BEATS
+        script = r"""
+const assert = require('node:assert/strict');
+const parts = ["0.25", "0.5", "0.75", "1"];
+const run = (code, known) => new Function(...Object.keys(known), 'return ' + code)(...Object.values(known));
+function rows(has, chosen, official, name = 'Echo') {
+    const calls = [], root = {scHasMicEchoBeats: has, scMicEchoBeats: chosen, scMicEchoParts: parts, scCall: q => calls.push(q), scT: t => t};
+    root.scMicEchoOn = run(%(on)s, {scHasMicEchoBeats: has, scMicEchoParts: parts, scMicEchoBeats: chosen});
+    const entry = {effectName: name, effectsWithSpeedIndex: 0, controller: {micFxSpeeds: [official], setMicFxSpeed: (i, n) => calls.push([i, n])}};
+    const o = {root, entry, micFxSpeed: {active: true, effectName: name}};
+    o.scOnBeat = run(%(onBeat)s, o);
+    const r = {calls, speed: {lit: run(%(speedLit)s, o), tap: run(%(speedTap)s, o)}, there: run(%(there)s, o)};
+    o.values = run(%(values)s, o);
+    r.beats = {values: o.values, lit: run(%(beatsLit)s, o), tap: run(%(beatsTap)s, o)};
+    return r;
+}
+// every other model, and with the hook's part switched off: the official row alone
+let r = rows(false, '0.5', 'Med');
+assert.deepEqual([r.there, r.speed.lit], [false, 'Med']);
+r.speed.tap(2);
+assert.deepEqual(r.calls, [[0, 2]]);
+// an effect of another name keeps its own speeds, and has no row of beats
+r = rows(true, '0.5', 'Med', 'Delay');
+assert.deepEqual([r.there, r.speed.lit], [false, 'Med']);
+// the two models: the official speed is lit until a part of a beat is chosen
+r = rows(true, 'off', 'Med');
+assert.deepEqual([r.there, r.speed.lit, r.beats.lit, r.beats.values], [true, 'Med', '', ['1/4', '1/2', '3/4', '1']]);
+for (let i = 0; i < 4; i++) r.beats.tap(i);
+assert.deepEqual(r.calls, parts.map(p => 'micEchoBeats=' + p));
+r.calls.length = 0;
+r.speed.tap(0);
+assert.deepEqual(r.calls, [[0, 0]], 'an official speed alone is Engine\'s own');
+// then that part alone is lit, and an official speed takes it back, first
+parts.forEach((p, i) => {
+    r = rows(true, p, 'Fast');
+    assert.deepEqual([r.speed.lit, r.beats.lit], ['', ['1/4', '1/2', '3/4', '1'][i]]);
+    r.speed.tap(1);
+    assert.deepEqual(r.calls, ['micEchoBeats=off', [0, 1]]);
+});
+// what stream-sync reports, and what a tap sets at once
+for (const [v, want] of [[{}, 'off'], [{micEchoBeats: 'off'}, 'off'], [{micEchoBeats: '0.75'}, '0.75'], [{micEchoBeats: '1'}, '1'], [{micEchoBeats: '2'}, 'off']])
+    assert.equal(new Function('v', 'scMicEchoParts', 'let ' + %(applied)s + '; return scMicEchoBeats')(v, parts), want, JSON.stringify(v));
+for (const [val, want] of [['off', 'off'], ['0.25', '0.25'], ['x', 'off']])
+    assert.equal(new Function('key', 'val', 'scMicEchoParts', 'let scMicEchoBeats; ' + %(keyed)s + '; return scMicEchoBeats')('micEchoBeats', val, parts), want, val);
+// the lead deck's tempo is sent while a part of a beat is chosen, and for the SC LIVE's own echo as before
+const tr = o => run(%(tempo)s, {scHasMicFx: !!o.own, scMicFx: o.mic || 'off', scMic2Fx: o.mic2 || 'same', scMicEchoOn: !!o.on, root: {scTr: p => p}});
+assert.equal(tr({on: true}), '/Engine/Master/MasterTempo');
+assert.equal(tr({}), null);
+assert.equal(tr({own: true, mic: 'echo'}), '/Engine/Master/MasterTempo');
+assert.equal(tr({own: true, mic: 'reverb'}), null);
+// which models: the 64-bit ones, with Engine's own Mic FX there and the hook's part on
+const has = (az04, view, off) => run(%(has)s, {scIsAZ04: az04, scOff: n => off === n, PlanckGUI: {views: {micFx: view}}});
+assert.deepEqual([has(true, {}), has(false, {}), has(true, null), has(true, {}, 'dsp-guards')], [true, false, false, false]);
+""" % {k: json.dumps(v) for k, v in {
+            "on": re.search(r"readonly property bool scMicEchoOn: (.*)", source).group(1),
+            "onBeat": rule(speed, "scOnBeat"), "speedLit": rule(speed, "currentValues"), "speedTap": rule(speed, "onValueSelected"),
+            "there": rule(beats, "active"), "values": rule(beats, "values"), "beatsLit": rule(beats, "currentValues"), "beatsTap": rule(beats, "onValueSelected"),
+            "applied": re.search(r'^\t\tscMicEchoBeats = .*$', source, re.M).group(0).strip(),
+            "keyed": re.search(r'else (if \(key === "micEchoBeats"\) .*)$', source, re.M).group(1),
+            "tempo": re.search(r"readonly property var scMicTempoTr: (.*)", source).group(1),
+            "has": re.search(r"readonly property bool scHasMicEchoBeats: (.*)", source).group(1)}.items()}
+        result = subprocess.run(["node", "-"], input=script, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":

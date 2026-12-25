@@ -640,6 +640,7 @@ EQ	均衡器 (EQ)	等化器 (EQ)	EQ
 Mic Effects	麦克风效果组	麥克風效果組	Efectos de micrófono
 Mic FX	麦克风效果	麥克風效果	FX de micrófono
 Mic FX Amount	麦克风效果量	麥克風效果量	Cantidad de FX de micrófono
+Echo Beats	Echo 拍数	Echo 拍數	Beats del eco
 Mic Echo Beats	麦克风回声拍数	麥克風回聲拍數	Beats del eco de micrófono
 Mic FX Select	麦克风效果选择	麥克風效果選擇	Selección de FX de micrófono
 Mic 2 FX	麦克风 2 效果	麥克風 2 效果	FX del mic 2
@@ -684,15 +685,11 @@ Stock	原厂	原廠	Original
 Linked player	联机碟机	聯機碟機	Reproductor vinculado
 Line In: a linked player is shown on a channel while its input is Line or AUX; nothing is loaded and no deck is taken	线路输入：通道输入为 Line 或 AUX 时，该通道显示联机的碟机；不载入任何曲目，也不占用碟机	線路輸入：通道輸入為 Line 或 AUX 時，該通道顯示聯機的碟機；不載入任何曲目，也不佔用碟機	Entrada de línea: un reproductor vinculado se muestra en un canal mientras su entrada es Line o AUX; no se carga nada ni se ocupa ningún deck
 Preparing USB…	正在准备 USB…	正在準備 USB…	Preparando el USB…
-Loading USB…	U盘载入中…	隨身碟載入中…	Cargando USB…
-Loading SD card…	SD 卡载入中…	SD 卡載入中…	Cargando tarjeta SD…
 Importing rekordbox library…	正在导入 rekordbox 曲库…	正在匯入 rekordbox 曲庫…	Importando la biblioteca de rekordbox…
 Opening rekordbox library…	正在打开 rekordbox 曲库…	正在開啟 rekordbox 曲庫…	Abriendo la biblioteca de rekordbox…
 Waiting for other decks to finish…	正在等待其他碟机完成…	正在等待其他播放機完成…	Esperando a que terminen los otros decks…
-USB conversion timed out	U盘载入超时	隨身碟載入逾時	Tiempo de espera de carga USB agotado
-USB conversion failed	U盘载入失败	隨身碟載入失敗	Error al cargar el USB
-SD card conversion timed out	SD 卡载入超时	SD 卡載入逾時	Tiempo de espera de carga de tarjeta SD agotado
-SD card conversion failed	SD 卡载入失败	SD 卡載入失敗	Error al cargar la tarjeta SD
+Loading timed out	载入超时	載入逾時	La carga ha tardado demasiado
+Loading failed	载入失败	載入失敗	Error al cargar
 Output Source	输出来源	輸出來源	Fuente de salida
 Settings copy	复制设置	複製設定	Copia de ajustes
 Copy settings from another deck	从另一台设备复制设置	從另一台裝置複製設定	Copiar ajustes de otro deck
@@ -983,6 +980,7 @@ Until dismissed	直到手动关闭	直到手動關閉	Hasta cerrarlo
 Hint Text Size	提示文字大小	提示文字大小	Tamaño del texto del aviso
 Small	小	小	Pequeño
 Medium	中	中	Mediano
+Med	中	中	Medio
 Extra Large	特大	特大	Extra grande
 Analyze	分析	分析	Analizar
 Queued	已排队	已排隊	En cola

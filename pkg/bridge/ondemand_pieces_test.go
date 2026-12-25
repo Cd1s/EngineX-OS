@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/internal/testfixture"
+	"github.com/Cd1s/EngineX-OS/pkg/prolink"
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
 )
 
@@ -118,6 +119,28 @@ func TestOnDemandNamesTheFileThatEndsIt(t *testing.T) {
 	_, err := NewOnDemandBuilder().Build(context.Background(), OnDemandRequest{Mount: stick, EnginePath: "../" + tr.Rel, EngineID: tr.EngineID, EngineKey: -1})
 	if !errors.Is(err, ErrOnDemandDegraded) || !strings.Contains(err.Error(), ".DAT") || !strings.Contains(err.Error(), "beat grid") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// An Eject keeps everybody off the drive while Engine tries it. When it failed the DJ plays on from that drive, and the mark stays until the
+// drive is put in again: the songs loaded meanwhile came without cues, grid and waveform.
+func TestOnDemandAfterAnEjectThatFailed(t *testing.T) {
+	defer func(dir string) { prolink.EjectingDir = dir }(prolink.EjectingDir)
+	prolink.EjectingDir = t.TempDir()
+	stick, tr, _ := piecesStick(t)
+	req := OnDemandRequest{Mount: stick, EnginePath: "../" + tr.Rel, EngineID: tr.EngineID, EngineKey: -1}
+	if err := os.WriteFile(prolink.EjectingMark(stick), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewOnDemandBuilder().Build(context.Background(), req); !errors.Is(err, ErrOnDemandUnavailable) {
+		t.Fatalf("while Engine ejects the drive: %v", err)
+	}
+	ago := time.Now().Add(-30 * time.Second)
+	if err := os.Chtimes(prolink.EjectingMark(stick), ago, ago); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewOnDemandBuilder().Build(context.Background(), req); err != nil {
+		t.Fatalf("after an Eject that failed: %v", err)
 	}
 }
 

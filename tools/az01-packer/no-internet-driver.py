@@ -17,6 +17,7 @@ cases: cdj       the CDJ's stick opens and a song of it is on the deck
        service   Deezer, which does need the internet: Engine's own answer stays (with OFFLINE_NET=online it opens)
        kept      with OFFLINE_NET=online: a Deezer song that is on the unit already still loads once the internet is gone
        lost      the CDJ is open while the internet goes away and comes back
+       sorted    #579: the CDJ's list follows every choice of the sort menu, and turns round
        first     the first tap of a finger on the CDJ's row of the SOURCE page, on a unit that has not been online since it was switched on
                  (OFFLINE_LOGIN says what sign-in Engine finds, OFFLINE_STATE what ConnMan says)
        film      the same, then as in the reporter's film: Wi-Fi on, a tap, Wi-Fi off, a tap; then a drive and the CDJ again
@@ -41,7 +42,7 @@ if "--stick" in sys.argv:
     from rb_stick import Spec, write_stick
     write_stick(Path(sys.argv[sys.argv.index("--stick") + 1]), [
         Spec("cdj-one", "mp3", 124.0, 40.0, title="Cable One", folder="Contents"), Spec("cdj-two", "wav", 128.0, 40.0, title="Cable Two", folder="Contents"),
-        Spec("cdj-three", "aiff", 126.0, 40.0, title="Cable Three", folder="Contents")])
+        Spec("cdj-three", "aiff", 126.0, 40.0, title="Cable Three", folder="Contents"), Spec("cdj-four", "mp3", 100.0, 40.0, title="Zebra", folder="Contents")])
     sys.exit(0)
 NET = os.environ.get("OFFLINE_NET", "cable")
 # The hands and eyes of tidal-stems-driver.py: everything above its first case.
@@ -399,7 +400,29 @@ def case_lost():
         shot("%s-%s-lost-%s" % (a.board, NET, state))
 
 
-CASES = {"cdj": case_cdj, "wav": case_wav, "other": case_other, "webdav": case_webdav, "omni": case_omni, "library": case_library, "kinds": case_kinds, "service": case_service, "kept": case_kept, "lost": case_lost,
+def case_sorted():
+    """#579: before, the list stayed as the CDJ has it, whatever was chosen."""
+    order = lambda: [r["song"] for r in js("rows()")["rows"]]
+    until(lambda: js("root.scSources"), lambda v: "rekordbox" in v, 40)
+    js("Planck.getProperty('/GUI/ShowBrowseView').translator.state = true")
+    js("(root.scQueueSortSave('playOrder', 'asc', false), 1)")
+    js("root.scOpen('rekordbox')")
+    seen = until(on_screen, lambda s: any(re.search(r"CDJ-3000.*Tracks", x) for x in s), 25)
+    title = next((x for x in seen if re.search(r"CDJ-3000.*Tracks", x)), None)
+    if not check(title and open_list(title, "Cable One"), "the CDJ's list is open", title):
+        return
+    was = until(order, lambda s: len(s) == 4, 10)
+    say("INFO", "as the CDJ has it", was)
+    by_name, by_tempo = ["Cable One", "Cable Three", "Cable Two", "Zebra"], ["Zebra", "Cable One", "Cable Three", "Cable Two"]
+    for role, way, want in (("title", "asc", by_name), ("title", "desc", by_name[::-1]), ("bpm", "asc", by_tempo), ("bpm", "desc", by_tempo[::-1]), ("playOrder", "asc", was), ("playOrder", "desc", was[::-1])):
+        t = time.time()
+        js("(root.scQueueSortSave(%s, %s, true), 1)" % (quote(role), quote(way)))
+        got = until(order, lambda s: s == want, 12)
+        shot("%s-%s-sorted-%s-%s" % (a.board, NET, role, way))
+        check(got == want, "sorted by %s, %s: %.1f s" % (role, way, time.time() - t), got)
+
+
+CASES = {"sorted": case_sorted, "cdj": case_cdj, "wav": case_wav, "other": case_other, "webdav": case_webdav, "omni": case_omni, "library": case_library, "kinds": case_kinds, "service": case_service, "kept": case_kept, "lost": case_lost,
          "first": case_first, "film": case_film, "back": case_back, "later": case_later, "account": case_account, "nas": case_nas, "tapped": case_tapped, "double": case_double, "omnitap": case_omnitap}
 if not until(lambda: http("/agent/state")["up"], bool, 120, 1):
     say("FAIL", "Engine's UI did not come up")

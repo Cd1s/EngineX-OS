@@ -225,6 +225,24 @@ func TestTheKernelTakesTheMarkOff(t *testing.T) {
 		}
 		return on
 	}
+	// Every setting a volume can have stays as it is (the owner and the masks: the kernel keeps them, see rest).
+	for _, options := range []string{"noatime,uid=1000,gid=1000,fmask=0113,dmask=0002,allow_utime=0020,iocharset=utf8,errors=continue,discard",
+		"nosuid,nodev,noatime,sync,errors=remount-ro,time_offset=60,zero_size_dir", "relatime,keep_last_dots,sys_tz"} {
+		run("umount", target)
+		run("mount", "-t", "exfat", "-o", options, loop, target)
+		before := run("findmnt", "-n", "-o", "OPTIONS", target)
+		if err := os.WriteFile(filepath.Join(target, "x"), []byte(options), 0o644); err != nil || !mark() {
+			t.Fatalf("%s: a write did not mark the card: %v", options, err)
+		}
+		if err := rest(mine()); err != nil || mark() {
+			t.Fatalf("%s: %v, still marked %v", options, err, mark())
+		}
+		if after := run("findmnt", "-n", "-o", "OPTIONS", target); after != before {
+			t.Fatalf("the settings changed:\n%s\n%s", before, after)
+		}
+	}
+	run("umount", target)
+	put()
 	line := run("findmnt", "-n", "-o", "OPTIONS", target)
 	if mark() {
 		t.Fatal("a fresh card is marked")

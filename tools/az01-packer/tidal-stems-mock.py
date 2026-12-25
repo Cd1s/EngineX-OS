@@ -85,6 +85,13 @@ def playlist_json():
             "creator": {"id": USER}}
 
 
+def ordered(query, items):
+    """TIDAL's own sorting of a list: order=NAME, ARTIST, LENGTH, DATE or INDEX, orderDirection=ASC or DESC."""
+    key = {"NAME": lambda v: v["title"].lower(), "ARTIST": lambda v: v["artist"]["name"].lower(), "LENGTH": lambda v: v["duration"]}.get(query.get("order", ["INDEX"])[0])
+    items = sorted(items, key=key) if key else list(items)
+    return items[::-1] if query.get("orderDirection", ["ASC"])[0] == "DESC" else items
+
+
 def page(query, items):
     offset, limit = int(query.get("offset", ["0"])[0]), int(query.get("limit", ["100"])[0])
     return {"limit": limit, "offset": offset, "totalNumberOfItems": len(items), "items": items[offset:offset + limit]}
@@ -191,7 +198,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/v1/playlists/" + PLAYLIST:
             return self.answer(playlist_json())
         if re.fullmatch(r"/v1/playlists/%s/(tracks|items)" % PLAYLIST, path):
-            return self.answer(page(query, [wrapped(track_json(n)) for n in [*TRACKS, *range(FIRST, FIRST + ROWS)]]))
+            return self.answer(page(query, ordered(query, [wrapped(track_json(n)) for n in [*TRACKS, *range(FIRST, FIRST + ROWS)]])))
         if path == "/v1/search":
             words = query.get("query", [""])[0].lower().split()
             found = [track_json(n) for n in TRACKS

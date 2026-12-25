@@ -62,12 +62,15 @@ STANDS_FOR = {
 # Cards with a title to unfold that are pages, or parts of a page, now: there is no title to press. None of them asked the deck for anything.
 NOT_FOLDED = ["open #%s>summary" % i for i in ("cloudConfigCard", "cfCard", "communityMods", "gen2Card", "hfCard")]
 # What going to a place asks for. The old page did it when its Library section was opened, and while the relay card was open.
-PLACES_ASK = {"s-files": ["/api/stems/files", "/api/stems/requests"], "s-remote.relay": ["/api/relay"]}
+# #470: whether there is a PIN, and how many browsers are signed in, is asked for where it stands, not whenever the page is opened.
+PLACES_ASK = {"s-files": ["/api/stems/files", "/api/stems/requests"], "s-remote.relay": ["/api/relay"], "s-remote.reach": ["/api/signin"]}
 # Asked by a timer wherever the page is, as before: the helper's sign-in while it is open, the loudness run while it runs.
 ON_ITS_OWN = ["/api/applemusic", "/api/trackgain/backfill"]
 # Addresses of the deck that the old page did not know: address -> what it is for.
 REQUESTS_NEW = {"stems/missing": "#549: the songs that have no Stems, asked for only while that source is chosen in the Stems Manager",
                 "stems/look": "#549: how far the list that is being made is, asked for only while an answer takes longer than a second",
+                "settings-file": "discussion 554: the settings from a file on the phone, asked for only by a tap",
+                "signin": "#470: the owner's PIN, and signing the other browsers out",
                 "library/queue/discard": "#505: throws away the edits that wait for a drive's next insertion; the drive list says that they are there"}
 # A task that takes other steps now: (steps, reason). What it sends must still contain what it sent, in order.
 OTHER_STEPS = {
@@ -144,7 +147,7 @@ STATES = [[], ["apple", "remote", "tslogin", "quarantine", "fallback"], ["signed
 PLACES = """ s-music s-music.drop s-music.queue s-music.more s-music.netease s-music.spotify s-music.applemusic s-music.soundcloud s-music.deezer s-music.beatport s-music.googledrive s-music.onedrive
  s-music.tidal s-files s-files.stems s-files.prepare s-files.sets s-files.history s-files.relocate s-files.analyze s-files.traktor s-files.rekordbox s-files.bpm s-deck s-deck.sound s-deck.fx s-deck.stems
  s-deck.dvs s-deck.hands s-deck.screen s-deck.drives s-deck.share s-deck.copy s-remote s-remote.server s-remote.direct s-remote.reach s-remote.net s-remote.relay s-remote.ssh s-more s-more.community s-help
- s-help.features s-help.gen2""".split(" ")
+ s-help.backup s-help.features s-help.gen2""".split(" ")
 PLACES = [p.strip() for p in PLACES]
 CLOCK = 31_000  # milliseconds the page is watched for what it asks by itself
 
@@ -783,6 +786,24 @@ class Fits(unittest.TestCase):
                 self.assertEqual("\n".join(a["found"]), "")
         self.assertEqual(sound["done"][0]["seen"], [True, "-10 dB", False])  # there, its value, and not marked as part of the Output EQ above it
         self.assertEqual(screen["done"][0]["seen"], [True])
+
+    def test_the_echo_beats_of_the_64_bit_models(self):
+        # #547: PRIME 4 G2 and SYSTEM ONE. The row fits, says what is chosen, sends a choice, and is there on no other model.
+        ui = {"board": "PRIME4G2", "outputEq": False, "micFx": "off", "micEchoBeats": "0.5", "capabilities": {"mixer": True, "trackGain": True, "stemsEq": True, "headphoneGain": True, "micEchoBeats": True}}
+        jobs = [{"what": "fits", "w": w, "lang": lang, "light": light, "state": [], "deck": [["ui", ui]], "places": ["s-deck.sound"]}
+                for w in (320, 390, 1280) for lang in ("en", "zh-Hans", "zh-Hant", "es") for light in ("night", "day")]
+        look = "[!!document.querySelector('[data-sound=echoBeat]').offsetHeight, $('micEchoBeats').value, !!document.querySelector('[data-sound=mic]').offsetHeight]"
+        seen = [{"what": "steps", "w": 390, "state": [], "deck": deck, "tasks": [{"answer": "yes", "steps": [["go", "s-deck.sound"]] + steps, "look": look}]}
+                for deck, steps in (([["ui", ui]], []), ([["ui", ui]], [["choose", "#micEchoBeats", "0.25"]]), ([], []))]
+        self.maxDiff = None
+        *fits, there, chosen, other = browse(PAGE.read_text(encoding="utf-8"), jobs + seen)
+        for job, a in zip(jobs, fits):
+            with self.subTest(width=job["w"], lang=job["lang"], light=job["light"]):
+                self.assertNotIn("error", a)
+                self.assertEqual("\n".join(a["found"]), "")
+        self.assertEqual(there["done"][0]["seen"], [True, "0.5", False])
+        self.assertIn(["POST", "/api/ui?micEchoBeats=0.25", ""], [r[:3] for r in chosen["done"][0]["log"]])
+        self.assertEqual(other["done"][0]["seen"][0], False)
 
     def test_names_from_outside_neither_become_markup_nor_push_the_page_apart(self):
         # Drives, accounts' playlists, songs, Mods and sets are named by other people; a thousand songs and five hundred Stems files are a normal evening.
