@@ -191,6 +191,12 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r8: #581, the glide on an upright screen and with a fader that has not moved** | `tools/ui-mod/build_packs.py`, `tools/shadow-twin/check_glide.py` | 1268 | `956407d90`, `7553eb9b5` | SYSTEM ONE |
 | **r8: #578, the full level of a deck while the service starts anew** | `tools/ui-mod/auto_mix.qml` | 1269 | `6c9daa4cb` | - |
 | **r8: #578, Sync Mode at Turn Off** | `tools/ui-mod/auto_mix.qml` | 1270 | `23a13b852` | Turn Off in the middle of a transition |
+| **r8: #579, a CDJ-3000 opens the library in our unit** | `pkg/prolink/dbserver.go`, `dbsession.go`, `dbanswers.go`, `linknote.go`, `nfs_server.go` | 1271 | `b5e80b899`, `fa8ac5521` | a CDJ-3000 on the cable |
+| **r8: #579, a CDJ sees our decks: song, tempo, beat, place and MASTER, in every layout** | `pkg/prolink/export.go`, `export_song.go`, `pkg/webui/link_unit.go` | 1272 | `46043cfad` | the same, in the Stock layout |
+| **r8: #579, beats with the sound, once each** | `pkg/prolink/export_song.go`, `pkg/webui/link_unit.go`, `tools/az01-packer/link-beat-check.py` | 1273 | `fce89d045`, `9666aa0c1`, `662716576`, `b967cc558` | BEAT SYNC on the CDJ |
+| **r8: #579, the streaming songs on the unit as an SD card of our player** | `pkg/webui/cdj_streams.go`, `pkg/prolink/streams.go` | 1274, 1275 | `fe874b09d`, `9eb7e78e8`, `62dc49d69`, `fec95eb5e`, `85fe8d026`, `b8de70bfb` | an XDJ-AZ or XZ |
+| **r8: #579, analysis files and covers beside the readings, the end of the service** | `pkg/webui/cdj_streams.go`, `pkg/prolink` | 1276, 1277 | `e308c7aa1`, `4b29f3a36`, `8c5612075` | - |
+| **r8: #579, one reading of a song for all, heights of the waveforms, a named encrypted link** | `pkg/prolink/dbanswers.go`, `engine_bridge.go`, `linknote.go` | 1278, 1279, 1280 | `0839ffb70`, `f48890c5e` | firmware 3.64 |
 
 ## 1b. Deferred to the next update
 
