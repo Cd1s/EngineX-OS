@@ -544,7 +544,7 @@ class Says(unittest.TestCase):
             ([], there, seen), ([], there + [["slide", "[data-num=dvsStart1]", "23"]], seen), ([], there + [["choose", "#dvsDeck2", "traktor"]], seen),
             ([], there + [["choose", "#dvsDeck1", "off"]], seen), ([], [["deck", "ui", one], ["now:js", "api('ui').then(v => showUI(v))"], *there], seen), (["dvsoff"], [["deck", "ui", {"featuresOff": ["dvs"]}], ["now:js", "api('ui').then(v => showUI(v))"], *there], rows))
         self.assertEqual(first[0], [row(1, 17)])
-        self.assertRegex(first[1], r"^Track start: the first seconds of a control vinyl are the start of the track.* A control CD has no such part\.$")
+        self.assertRegex(first[1], r"^Track start: the track begins this far into a control vinyl.* PLAY starts it at once\. A control CD has no such part\.$")
         self.assertNotIn("Track start", first[2])
         self.assertEqual(moved[0], [row(1, 23)])
         self.assertEqual([r for r in log if r[0] == "POST"], [["POST", "/api/ui?dvsStart1=23", ""]])

@@ -2,7 +2,7 @@
 
     SBX_ASK=tools/az01-packer/dvs-lead-check.py tools/az01-packer/dvs-sandbox.sh <dir> serato_2a
 
-The first N seconds of a control vinyl are the start of the track; further in the track is N seconds behind the record. A control CD has no such part. The
+The track begins N seconds into a control vinyl; before that it waits at its beginning, further in it is N seconds behind the record. A control CD has no such part. The
 choice is each deck's own, and another one while the record plays counts from the next needle that is put down: nothing jumps. Track and record are read in
 the same moment. The settings are written as the Web Console writes them.
 """
@@ -29,12 +29,16 @@ def run(ask):
         ask.settings(**{"dvs_deck%d" % d: "auto", "dvs_start%d" % d: n})
         cd = record.endswith("_cd")
         first = 4.0 if record == "traktor_mk2_a" else 1.5  # its second generation takes longer to be recognised
-        long = ask.record(record, [(100.0, steady(1, first)), (UP, 0.5), (2.0, steady(1, 1.8)), (UP, 0.5), (n + 8.0, steady(1, 2.0))])
+        near = max(2.0, n - 2.0)  # two seconds before the track begins; dvs-start-check.py has all the other places
+        long = ask.record(record, [(100.0, steady(1, first)), (UP, 0.5), (near, steady(1, 1.8 + (n - near if n else 0))), (UP, 0.5), (n + 8.0, steady(1, 2.0))])
         ask.js("watch(%d)" % d); ask.start(); ask.at(long - 0.05)
         rows = ask.js("watchEnd()"); ask.stop()
-        got = apart(rows, 2.6, 3.7), apart(rows, n + 8.6, n + 9.9)
-        want = (0.0, 0.0) if cd else (-min(2.0, n), -float(n))
-        ask.check(all(abs(g - w) < NEAR for g, w in zip(got, want)), "%2d s, %-13s needle at 2 s: the track is %+.2f s from its record (%+.2f), needle at %d s: %+.2f (%+.2f)" % (n, record, got[0], want[0], n + 8, got[1], want[1]))
+        got = apart(rows, max(near, n) + 0.6, max(near, n) + 1.7), apart(rows, n + 8.6, n + 9.9)
+        want = 0.0 if cd else -float(n)
+        stands = [r[0] for r in rows if r[1] is not None and near + 0.7 < r[1] < n - 0.1]
+        waits = cd or not n or len(stands) >= 3 and max(map(abs, stands)) < 0.02
+        ask.check(waits and all(abs(g - want) < NEAR for g in got), "%2d s, %-13s needle at %d s: %s, then the track is %+.2f s from its record (%+.2f), needle at %d s: %+.2f"
+                  % (n, record, near, "it waits at its beginning" if stands and waits and not cd else "at once" if waits else "IT DOES NOT WAIT", got[0], want, n + 8, got[1]))
 
     ask.settings(**{"dvs_deck%d" % d: "auto", "dvs_start%d" % d: 5})
     ask.record("serato_2a", [(100.0, steady(1, 1.5)), (UP, 0.5), (40.0, steady(1, 14)), (UP, 0.5), (80.0, steady(1, 3))])

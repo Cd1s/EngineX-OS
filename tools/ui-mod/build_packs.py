@@ -1961,7 +1961,7 @@ SERVICES_MAIN = """
 	property string scDvsDeck2: "off"
 	property string scDvsDeck3: "off"
 	property string scDvsDeck4: "off"
-	// "Track start" (#333, #506): so many seconds at the beginning of a control vinyl are the start of the deck's track, 0 to 30 (0: the very first groove).
+	// "Track start" (#333, #506): so many seconds into a control vinyl the deck's track begins, 0 to 30 (0: the very first groove). Before that it waits.
 	property int scDvsStart1: 10
 	property int scDvsStart2: 10
 	property int scDvsStart3: 10
@@ -2005,6 +2005,7 @@ SERVICES_MAIN = """
 				tc: root.scTr(p + "/ExternalScratchWheelTouch"),
 				mv: root.scTr(p + "/ExternalScratchWheelMove"),
 				engaged: false, everEngaged: false, heardAt: 0, prevEnable: false, frameAt: 0, rem: 0, seekAt: 0, lastNeedleSeq: 0, trip: null, needleApart: NaN, needleIs: [], late: [0, 0],
+				wait: 0, waitThere: false, waitPaused: false, waitFrom: 0, recMs: -1, recOf: null, recAt: 0,
 				ticksPerMs: root.scDvsTicksPerMs, targetMs: -1, prevPosMs: -1, calTicks: 0, calStartPos: -1
 			}
 		}
@@ -2105,8 +2106,21 @@ SERVICES_MAIN = """
 	// stands still meanwhile (#506).
 	property string scDvsLast: ""
 	property real scDvsLostAt: 0 // since when the service answers nothing at all (Date.now()); 0: it answers
-	function scDvsPollStatus() {
+	// A deck that waits for its record goes by the record's place, and that is no news for the service: then the page asks for all of it, four times a second,
+	// and often in the last second. left: ms until the next of them starts; -1: none waits.
+	property real scDvsAskedAt: 0
+	function scDvsWaitLeft() {
+		let left = -1
+		for (let d = 1; d <= 4; d++) { const st = scDvsAt[d]; if (st && st.engaged && st.wait && (left < 0 || st.wait - st.recMs < left)) left = Math.max(0, st.wait - st.recMs) }
+		return left
+	}
+	function scDvsPollStatus(left) {
 		if (scDvsReq || typeof XMLHttpRequest !== "function") return
+		if (left >= 0) {
+			if (Date.now() - scDvsAskedAt < (left > 1000 ? 250 : 40)) return
+			scDvsLast = ""
+			scDvsAskedAt = Date.now()
+		}
 		const x = new XMLHttpRequest()
 		scDvsReq = x
 		x.onreadystatechange = function() {
@@ -2189,6 +2203,64 @@ SERVICES_MAIN = """
 		t.seen = now
 	}
 	// The timecode is gone: the deck stays where the record left it, paused, and the jog has it again.
+	// "Track start" (#506): the needle is in front of the place on the record where the track begins (st.wait, ms). Until the record gets there the track stands at
+	// its beginning, let go and paused, so nothing is heard; then the record has it from its very first moment. A needle that slides along the first grooves
+	// only waits longer or shorter. PLAY, or a cue that takes the track somewhere else, is the DJ who wants it now.
+	function scDvsWait(d, st, now, from, posMs) {
+		const ps = root.scTr("/Engine/Deck" + d + "/PlayState"), play = root.scTr("/Engine/Deck" + d + "/Play")
+		if (ps && ps.state && play) play.state = false
+		if (st.tc && st.tc.state) st.tc.state = false
+		// A track that stands there already is not sent there: on a slow drive that came seconds later, when the track was running.
+		if (st.seek && Math.abs(posMs) > 1) st.seek.value = 0
+		st.wait = from
+		st.waitFrom = posMs
+		st.waitThere = st.waitPaused = false
+		st.seekAt = now
+		st.trip = null
+		st.needleApart = -from
+		st.needleIs = [-from]
+	}
+	// Returns whether it goes on waiting.
+	function scDvsWaits(d, st, now, posMs) {
+		const ps = root.scTr("/Engine/Deck" + d + "/PlayState"), plays = !!(ps && ps.state)
+		if (!plays) st.waitPaused = true
+		if (!st.waitThere && (Math.abs(posMs) <= 1 || Math.abs(posMs) < 20 && Math.abs(posMs - st.waitFrom) > 0.5)) {
+			st.waitThere = true
+			if (Math.abs(st.waitFrom) > 1) st.late = [st.late[1], Math.min(2000, now - st.seekAt)] // so long a jump takes on this drive
+		}
+		const wanted = st.waitPaused && plays || st.waitThere && Math.abs(posMs) > 150
+		if (!wanted && st.recMs < st.wait) {
+			if (st.waitThere && Math.abs(posMs) > 1 && now - st.seekAt > 400 && st.seek) { // it rolled on a little when it was let go
+				st.seek.value = 0
+				st.seekAt = now
+			}
+			return true
+		}
+		const late = !st.waitThere && Math.abs(posMs) >= 20 // the jump to the beginning has not come yet: a slow drive
+		if (wanted) {
+			st.needleApart = (late ? 0 : posMs) - st.recMs
+			st.needleIs = [st.needleApart]
+		}
+		st.wait = 0
+		st.targetMs = posMs
+		st.calTicks = 0
+		st.calStartPos = -1
+		if (late) {
+			root.scDvsGo(st, now, st.recMs + st.needleApart, 1, Math.min(st.late[0], st.late[1]))
+			if (st.trip) st.trip.before = [0]
+		}
+		return false
+	}
+	// Where the record is now: the page hears of it only now and then.
+	function scDvsRecordIs(st, ds, now) {
+		const pitch = ds.stopped || !isFinite(ds.pitch) ? 0 : ds.pitch || 0
+		if (st.recMs >= 0 && now - st.recAt < 1000) st.recMs = Math.max(0, st.recMs + pitch * (now - st.recAt))
+		if (st.recOf !== ds) {
+			st.recOf = ds
+			if (ds.locked && ds.positionMs >= 0) st.recMs = ds.positionMs
+		}
+		st.recAt = now
+	}
 	function scDvsHandBack(d) {
 		const st = scDvsAt[d]
 		if (!st || !st.engaged) return
@@ -2197,7 +2269,11 @@ SERVICES_MAIN = """
 		scDvsReleaseDeck(d)
 	}
 	function scDvsDriveDeck(d, now) {
-		if (!root.scHasDvs || !root.scDvsOn[d]) { scDvsReleaseDeck(d); return }
+		if (!root.scHasDvs || !root.scDvsOn[d]) {
+			scDvsReleaseDeck(d)
+			if (scDvsAt[d]) scDvsAt[d].wait = 0
+			return
+		}
 		const st = scDvsDeckProps(d)
 		if (!st.loaded || !st.loaded.state || !st.mv) { scDvsReleaseDeck(d); return }
 		const ds = scDvsSnap[d]
@@ -2213,10 +2289,20 @@ SERVICES_MAIN = """
 		const srVal = st.sr ? st.sr.value : 0
 		const posMs = (srVal > 0 && st.pos) ? (st.pos.unnormalized / srVal * 1000) : -1
 		const held = st.engaged
+		scDvsRecordIs(st, ds, now)
+		const lead = ds.leadMs > 0 ? root.scDvsStartOf(d) * 1000 : 0
+		const fresh = ds.needleSeq > 0 && ds.needleSeq !== st.lastNeedleSeq && st.everEngaged // a needle was put down: further below
+		if (!st.engaged && !fresh) {
+			// The record stood while the track was waiting, or another one was loaded meanwhile: it goes on waiting. And the first record of an evening is no
+			// needle that comes down elsewhere: a track at its beginning (or at a cue in its first second, where Engine may load it) waits for it just the same.
+			const from = st.everEngaged ? st.wait : ds.locked ? lead : 0
+			st.wait = 0
+			if (srVal > 0 && st.recMs >= 0 && st.recMs < from - 50 && posMs < 1000) scDvsWait(d, st, now, from, posMs)
+		}
 		if (!st.engaged) {
 			st.prevEnable = st.en ? !!st.en.state : false
 			if (st.en && !st.en.state) st.en.state = true
-			if (st.tc && !st.tc.state) st.tc.state = true
+			if (st.tc && !st.tc.state && !st.wait && !(fresh && ds.locked && ds.needleMs < lead - 50)) st.tc.state = true
 			st.engaged = true
 			root.scDvsTellHold(d, true)
 			st.frameAt = now
@@ -2229,7 +2315,8 @@ SERVICES_MAIN = """
 			st.everEngaged = true
 		} else {
 			if (st.en && !st.en.state) st.en.state = true
-			if (st.tc && !st.tc.state) st.tc.state = true
+			if (st.wait && !(fresh && ds.locked) && scDvsWaits(d, st, now, posMs)) { st.frameAt = now; st.rem = 0; return }
+			if (st.tc && !st.tc.state && !st.wait) st.tc.state = true
 		}
 		if (st.trip && posMs >= 0) root.scDvsArrive(st, now, posMs, ds.stopped ? 0 : ds.pitch || 0)
 		// DVS off and on, or a decoder that started anew, counts from 0 again: without this its first needle drop was taken for the old one with that
@@ -2240,21 +2327,32 @@ SERVICES_MAIN = """
 			const len = st.len ? st.len.unnormalized : 0
 			if (srVal > 0 && len > 0 && st.seek && isFinite(ds.needleMs)) {
 				const lenMs = len / srVal * 1000
-				// #506: a vinyl has a lead-in (leadMs; none on a CD): put down in its first seconds ("Track start", 10 if nobody chose) the needle is at the
-				// start of the track, and the first beat can be scrubbed there; further in, the track is that much behind the record. It is read here and
-				// nowhere else: another choice while a record plays counts from the next needle that is put down. Engine takes no position before the start,
-				// but the record can be turned back past it. since: how far the record went on until this line had its turn; a busy unit was late by that much.
+				// #506: a vinyl has a lead-in (leadMs; none on a CD): the track begins so far into the record ("Track start", 10 s if nobody chose) and is that much
+				// behind it from there on. Put down before that place, the needle has some silence before it, in which the track waits (scDvsWait), and its first
+				// beat can be scrubbed; Engine takes no position before the start, but the record can be turned back past it. The choice is read here and
+				// nowhere else: another one while a record plays counts from the next needle that is put down. since: how far the record went on until this line
+				// had its turn; a busy unit was late by that much.
 				const since = ds.positionMs >= 0 && Math.abs(ds.positionMs - ds.needleMs) < 2000 ? ds.positionMs - ds.needleMs : 0
-				const vinyl = ds.leadMs > 0, lead = vinyl ? root.scDvsStartOf(d) * 1000 : 0, rec = ds.needleMs + since, skip = ds.needleSkipMs || 0
-				let goal = Math.max(0, ds.needleMs - lead) + since
+				const vinyl = ds.leadMs > 0, rec = ds.needleMs + since, skip = ds.needleSkipMs || 0
+				let goal = rec - lead
 				// That is a needle which was put down: a new place. One that skipped some grooves (1.8 s each) never left the record, and the track
 				// skips along by as much, wherever it is against the record: after a start in the lead-in, a hot cue, a loop. Where the track is
 				// still as far from the record as the last drop left it, nothing skipped: a wild spin was misread. A CD is searched with buttons.
 				// As long as the track is where the last drop took it, or on its way there, it belongs as far from the record as was meant then: what a
 				// jump came down beside that must not add up from groove to groove.
 				if (vinyl && held && skip && Math.abs(skip) < 20000 && st.pos) {
-					const ours = !!st.trip || st.needleIs.some(is => Math.abs(rec + is - posMs) < 250 || Math.abs(rec - skip + is - posMs) < 250)
+					const ours = !!st.trip || !!st.wait || st.needleIs.some(is => Math.abs(rec + is - posMs) < 250 || Math.abs(rec - skip + is - posMs) < 250)
 					goal = ours ? rec + st.needleApart : posMs + skip
+				}
+				st.wait = 0
+				if (vinyl && goal < -50) {
+					st.recMs = rec
+					scDvsWait(d, st, now, rec - goal, posMs)
+					st.frameAt = now
+					st.rem = 0
+					st.calTicks = 0
+					st.calStartPos = -1
+					return
 				}
 				const target = Math.max(0, Math.min(goal, Math.max(0, lenMs - 100)))
 				st.needleApart = target - rec
@@ -2323,7 +2421,7 @@ SERVICES_MAIN = """
 		interval: 16; repeat: true
 		running: root.scDvsAnyActive
 		onTriggered: {
-			root.scDvsPollStatus()
+			root.scDvsPollStatus(root.scDvsWaitLeft())
 			const now = Date.now()
 			for (let d = 1; d <= 4; d++) { root.scDvsDriveDeck(d, now); root.scDvsShowSpeed(d) }
 		}
@@ -13723,7 +13821,7 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			wrapMode: Text.WordWrap
 			color: "#9a9a9a"
 			font.pixelSize: 16
-			text: "Track start: the first seconds of a control vinyl are the start of the track, so there is a safe place for the needle. Choose more if your record's outer edge is hard to hit. A control CD has no such part."
+			text: "Track start: the track begins this far into a control vinyl. Put the needle down before that and the track waits at its beginning, in silence, until the record gets there: with 10 s and the needle at 3 s, for seven seconds. PLAY starts it at once. A control CD has no such part."
 		},
 """
     + switch_entry("Fader Echo", "scUpfaderEcho", "upfaderEcho", '\t\t\tvisible: root.scHasMixer && !root.scHasStockTransitionTile && !root.scHasHardwareFaderFxButtons && !root.scOff("dsp-guards")\n')
