@@ -142,6 +142,22 @@ func copyUIForBoard(v uiSettings, board string) map[string]json.RawMessage {
 	return all
 }
 
+// olderWaveform is the waveform style that versions before 5.4.0.5-r8 show for style: Blue (discussion 567) is Denon there.
+func olderWaveform(style string) string {
+	if style == "blue" {
+		return "denon"
+	}
+	return style
+}
+
+// copyWaveform is the style in ui and what an older version can take in its place, "" where that is the same.
+func copyWaveform(ui map[string]json.RawMessage) (style, older string) {
+	if json.Unmarshal(ui["waveform"], &style) != nil || olderWaveform(style) == style {
+		return style, ""
+	}
+	return style, olderWaveform(style)
+}
+
 func copyUISupported(key, board string) bool {
 	c := boardCapabilities(board)
 	switch key {
