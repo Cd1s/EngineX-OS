@@ -7222,10 +7222,12 @@ assert.equal(row('local', 'high', mac, false), false, 'the unit has one quality'
         script = """
 const assert = require('node:assert/strict');
 function unit(scOutputEq, scBoard, official) {
-    const sent = [], root = { scCall: q => sent.push(q) }, PlanckGUI = { views: { getOutputEQ: () => official } };
-    const scOutputEqTwice = %s;
+    const sent = [], later = [], root = { scCall: q => sent.push(q) }, PlanckGUI = { views: { getOutputEQ: () => official } }, Qt = { callLater: f => later.push(f) };
+    const scOutputEqTwice = root.scOutputEqTwice = %s;
     assert.equal(typeof scOutputEqTwice, 'boolean');
     %s
+    assert.equal(sent.length, 0, 'at once it would change the value that is being worked out: a binding loop on the unit');
+    later.forEach(f => f());
     return sent.join();
 }
 assert.equal(unit(true, 'JP24', { low: 0 }), 'outputEq=0', 'the official one is there: ours goes off');
