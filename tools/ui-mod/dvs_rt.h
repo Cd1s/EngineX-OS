@@ -37,6 +37,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "dvs_curve.h"
 #include "dvs_motion.h"
 
 enum {
@@ -86,6 +87,8 @@ struct dvs_rt_ring {
     int packed_aux_mic;    /* 1 on JP21 (upper 16b AUX | lower 16b MIC), else 0 */
     uint32_t hush;         /* bit p = pair p+1 is silent for Engine although no deck reads it (now). Published off-RT. */
     uint32_t sounds;       /* only the first so many channels carry sound; 0 = all */
+    uint32_t mics;         /* this pair, counted from 1, is two microphone inputs: a record there is quiet, and may come without a preamp. 0 = none */
+    uint32_t curve;        /* bit i = deck i+1's record comes without one (dvs_curve.h). Published off-RT. */
     uint32_t pair[4];      /* deck i+1 reads this physical pair, counted from 1; 0 = pair i+1. Published off-RT. */
     int32_t carrier[4];    /* deck i+1's record: carrier Hz, negative when it turns backwards; 0 = not known. Off-RT. */
     uint32_t dup_frames;   /* mmap frames already tapped by an earlier begin (relaxed) */
@@ -93,6 +96,7 @@ struct dvs_rt_ring {
     struct dvs_motion motion[4];
     struct dvs_motion_coef coef[4];
     struct dvs_motion_queue queue[4];
+    struct dvs_curve curves[4];
 };
 
 static inline int dvs_rt_ascii_eq_ci(const char *a, const char *b) {
@@ -333,6 +337,13 @@ static inline int16_t dvs_rt_channel(const uint8_t *fp, unsigned c, unsigned byt
     return dvs_rt_extract_sample(fp + (size_t)c * bytes, format, halves);
 }
 
+/* The same with everything the converter gives, in the same steps: a slowly moved record on a microphone input lies below one of them. */
+static inline float dvs_rt_fine(const uint8_t *fp, unsigned c, unsigned bytes, int format, int halves, int16_t rough) {
+    if (halves || format != DVS_ALSA_FMT_S32_LE) return (float)rough;
+    const uint8_t *p = fp + (size_t)c * bytes;
+    return (float)(int32_t)((uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24) * (1.0f / 65536.0f);
+}
+
 static inline unsigned dvs_rt_sample_bytes(int format) {
     switch (format) {
     case DVS_ALSA_FMT_S16_LE:   return 2u;
@@ -393,7 +404,10 @@ static inline int dvs_rt_capture_tap_and_mute(struct dvs_rt_ring *ring,
     if (bps > 0u && channels >= 2u && frame_bytes >= bps * channels) {
         if (rate) __atomic_store_n(&ring->sample_rate, rate, __ATOMIC_RELAXED);
         uint32_t turn[4];
+        const unsigned mics = __atomic_load_n(&ring->mics, __ATOMIC_RELAXED);
+        const uint32_t curve = __atomic_load_n(&ring->curve, __ATOMIC_ACQUIRE);
         for (unsigned d = 0u; d < 4u; d++) {
+            if ((curve & (UINT32_C(1) << d)) && rate && ring->curves[d].rate != rate) dvs_curve_set(&ring->curves[d], rate);
             turn[d] = __atomic_load_n(&ring->queue[d].w, __ATOMIC_RELAXED);
             int carrier = (int)__atomic_load_n(&ring->carrier[d], __ATOMIC_RELAXED);
             /* 0: the record rests, or is not known yet. The tracker runs on, so its start is whole when the deck comes back. */
@@ -434,8 +448,16 @@ static inline int dvs_rt_capture_tap_and_mute(struct dvs_rt_ring *ring,
                 /* A full ring only costs the decoder a block; the platter's motion never skips. */
                 for (unsigned d = 0u; d < 4u; d++) {
                     if ((active & (UINT32_C(1) << d)) == 0u || ch_r[d] >= nch) continue;
-                    dvs_motion_push(&ring->queue[d], &turn[d],
-                                    dvs_motion_sample(&ring->motion[d], &ring->coef[d], (float)v[ch_l[d]], (float)v[ch_r[d]]));
+                    float l = (float)v[ch_l[d]], r = (float)v[ch_r[d]];
+                    if (mics && ch_l[d] == (mics - 1u) * 2u) {
+                        l = DVS_CURVE_LIFT * dvs_rt_fine(fp, ch_l[d], bps, format, packed, v[ch_l[d]]);
+                        r = DVS_CURVE_LIFT * dvs_rt_fine(fp, ch_r[d], bps, format, packed, v[ch_r[d]]);
+                        if ((curve & (UINT32_C(1) << d)) && ring->curves[d].rate) {
+                            l = dvs_curve_sample(&ring->curves[d], 0u, l);
+                            r = dvs_curve_sample(&ring->curves[d], 1u, r);
+                        }
+                    }
+                    dvs_motion_push(&ring->queue[d], &turn[d], dvs_motion_sample(&ring->motion[d], &ring->coef[d], l, r));
                 }
             }
             if (slot) {
@@ -661,6 +683,8 @@ struct dvs_ipc_hdr {
     uint32_t at;              /* frames captured before this packet's; a jump means blocks were lost, not a needle drop */
     uint32_t dropped;         /* ring overruns since the hook loaded */
     uint32_t dup_frames;      /* mmap frames skipped as already tapped */
+    uint8_t  phono;           /* bit i: deck i+1's record is on a microphone input: quiet, and perhaps from a cartridge without a preamp */
+    uint8_t  pad2[3];
 };
 
 /* From enginex-dvsd, on the same connection, whenever it changes: which record each deck reads. */
@@ -668,6 +692,8 @@ struct dvs_ipc_reply {
     uint32_t magic;
     int32_t  carrier[4];      /* Hz at 33 1/3 rpm, negative when the record turns the other way; 0 = not recognised */
     uint8_t  pair[4];         /* the pair this was heard on (dvs_ipc_hdr.pair): an answer about another pair is stale */
+    uint8_t  curve;           /* bit i: deck i+1's record comes without a preamp (dvs_curve.h) */
+    uint8_t  pad[3];
 };
 
 #endif /* ENGINEX_DVS_RT_H */
