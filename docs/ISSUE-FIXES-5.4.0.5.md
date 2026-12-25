@@ -202,6 +202,10 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r8: #534, a Mod plays into the headphones and nowhere else** | `tools/ui-mod/mod_sound.h`, `mod_sound_reader.h`, `engine_ui_hook.c`, `pkg/mods/sound.go`, `pkg/webui` | 1284, 1285, 1286 | `ceb57639f`, `255f3e69b`, `3a6522917` | a browser Mod in the headphones while a deck plays to the room |
 | **r8: #534, guide and packer for Mods with a sound** | `docs/site/mods.js`, `docs/mods/src/helper-template` | 1287 | `255f3e69b` | - |
 | **r8: #576, High Stems for a drive** | `tools/stems/drive_stems.py` | 1288 | `fb9a6a68b` | - |
+| **r8: #333, a second turntable on SC LIVE 4, on the two microphone inputs** | `tools/ui-mod/dvs_rt.h`, `dvs_missing.h`, `engine_ui_hook.c`, `build_packs.py`, `pkg/webui/update.go` | 1289, 1290 | `fe9a139d7`, `caa68834e` | both records at both places of the MIC 2 / AUX switch |
+| **r8: #333, loud records are read, no block gets through at a change of the choice** | `third_party/xwax`, `tools/ui-mod/dvs_rt.h`, `engine_ui_hook.c` | 1291, 1292 | `616e3b812`, `62a5d36b7` | - |
+| **r8: #578, #333, Auto Mix and the glide leave a deck with a control record alone** | `tools/ui-mod/auto_mix.qml`, `build_packs.py` | 1293 | `927b56b9a` | - |
+| **r8: #333, a record that runs backwards at a microphone input** | `tools/dvs/dvs_decoder.c` | 1294 | `2c511f1e2` | a Traktor MK2 record played backwards |
 
 ## 1b. Deferred to the next update
 
