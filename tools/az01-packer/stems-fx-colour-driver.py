@@ -119,6 +119,26 @@ plain = lights_now()[:4]
 if not OWN:
     check(plain == off[:4], "the Stems pads keep their lights", plain)
 shot("%s-fx-1-all-play" % a.board)
+
+
+
+def blinks(press, k):
+    """The tiles that light up for a moment at a press. Those of an FX pad and of the plain pad have Engine's one model (a film of a real SC LIVE 4)."""
+    js("(probe.lights.blinked = [], 1)")
+    press(k)
+    return sorted(set(js("probe.lights.blinked")))
+
+
+if tiled and not OWN:
+    js("""(function(){ probe.lights.blinked = []; find(o => o.objectName === 'Deck_Pad_Color_Identifier' && shown(o)).forEach(function (o) {
+        const l = find(x => x.objectName === 'Deck_Pad_Label', o.parent)[0];
+        o.opacityChanged.connect(function () { if (o.opacity > 0.9) probe.lights.blinked.push(l ? l.text : '') }) }); return 1 })()""")
+    for k in (1, 3):
+        name = NAMES[k - 1]
+        for press, what, want in ((plain_pad, "its own pad", [name]), (fx_pad, "its FX pad", [name + " FX"])):
+            got = [blinks(press, k), blinks(press, k)]  # out, and back
+            check(got == [want] * 2 if not fours else all(x and set(x) <= {name, name + " FX"} for x in got), "the %s by %s, out and back: only that pad's tile blinks" % (name, what), got)
+    look("everything is back", [O] * 4, [I] * 4)
 fx_pad(1)
 look("the vocal out by its FX pad", [I, O, O, O], [O, I, I, I])
 plain_pad(3)
