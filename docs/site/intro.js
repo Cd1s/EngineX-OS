@@ -555,32 +555,52 @@ window.ENGINEX_INTRO = {
     }
   },
   "news": {
-    "title": { "s": "{v} r5 的新内容", "t": "{v} r5 的新內容", "e": "New in {v} r5" },
+    "title": { "s": "{v} r6 的新内容", "t": "{v} r6 的新內容", "e": "New in {v} r6" },
     "items": [
       {
-        "s": "**大文件夹几秒打开**：卡上文件夹很多时，开机后第一次打开大文件夹可能要近两分钟。现在插入磁盘时就会提前读好。",
-        "t": "**大資料夾幾秒開啟**：卡上資料夾很多時，開機後第一次開啟大資料夾可能要近兩分鐘。現在插入磁碟時就會提前讀好。",
-        "e": "**Big folders open in seconds**: on a card with many folders, opening a big one for the first time after a start could take almost two minutes. Now the unit reads the folders ahead when you put the drive in."
+        "s": "**唱机变速，音调不变**：用时间码唱片控制碟轨时，Key Lock 现在也有效：推动唱机的变速推子，歌曲的音调保持不变。",
+        "t": "**唱盤變速，音調不變**：用時間碼唱片控制碟軌時，Key Lock 現在也有效：推動唱盤的變速推桿，歌曲的音調保持不變。",
+        "e": "**Key Lock works with your turntables**: a deck that follows a timecode record keeps the key of the song when you move the pitch slider of the turntable."
       },
       {
-        "s": "**没有互联网也能用 CDJ、NAS 和自己的服务器**：只接一根网线也能打开并播放，里面的 WAV、AIFF、ALAC 与 Ogg 歌曲现在也能载入。",
-        "t": "**沒有網際網路也能用 CDJ、NAS 和自己的伺服器**：只接一條網路線也能開啟並播放，裡面的 WAV、AIFF、ALAC 與 Ogg 歌曲現在也能載入。",
-        "e": "**A CDJ, a NAS or your own server works without internet**: they open and play with nothing but a cable, and their WAV, AIFF, ALAC and Ogg songs load now, too."
+        "s": "**电脑给整个曲库制作 Stems**：把 U 盘插到电脑上，不需要碟机；或让网络里的所有电脑同时工作。",
+        "t": "**電腦為整個曲庫製作 Stems**：把隨身碟插到電腦上，不需要播放機；或讓網路裡的所有電腦同時工作。",
+        "e": "**Your computers make the Stems of a whole library**: plug the stick into one, without the unit, or let all computers in your network work at the same time."
       },
       {
-        "s": "**唱机更稳**：快速倒带后歌曲不再跳走，推动变速推子时波形平滑变化，BPM 会随唱片一直降到 0。",
-        "t": "**唱盤更穩**：快速倒帶後歌曲不再跳走，推動變速推桿時波形平滑變化，BPM 會隨唱片一直降到 0。",
-        "e": "**Turntables**: a fast backspin no longer makes the song jump, the waveform glides when you move the pitch slider, and the BPM goes down with the record to 0."
+        "s": "**自定义打击垫模式**：每个打击垫都有自己的功能，例如 Cue、循环、Roll、跳拍或某个分轨，在手机上设置。",
+        "t": "**自訂打擊墊模式**：每個打擊墊都有自己的功能，例如 Cue、循環、Roll、跳拍或某個分軌，在手機上設定。",
+        "e": "**A pad mode of your own**: every pad gets its own job, a hot cue, a loop, a roll, a beat jump or a Stems part, set up on your phone."
       },
       {
-        "s": "**电脑分轨更可靠**：短歌曲的 Stems 完整了，电脑工作时不会睡眠；电脑不在时，列表会等它回来。",
-        "t": "**電腦分軌更可靠**：短歌曲的 Stems 完整了，電腦工作時不會睡眠；電腦不在時，清單會等它回來。",
-        "e": "**Stems made by your computer**: short songs are complete now, the computer stays awake while it works, and a list of songs waits for it when it is away."
+        "s": "**开机直接进入电脑模式**：在网页控制台打开 `开机进入电脑模式`，开机后直接进入官方的电脑模式，可以只用一次或始终如此，不必先等 DJ 软件启动。",
+        "t": "**開機直接進入電腦模式**：在網頁主控台開啟 `開機進入電腦模式`，開機後直接進入官方的電腦模式，可以只用一次或一律如此，不必先等 DJ 軟體啟動。",
+        "e": "**Straight into Computer Mode**: `Start in Computer Mode` in the Web Console takes the unit there when you switch it on, once or always, without waiting for the DJ software first."
       }
     ],
     "before": {
-      "title": { "s": "{v}、r2、r3 与 r4 的新内容", "t": "{v}、r2、r3 與 r4 的新內容", "e": "New in {v}, r2, r3 and r4" },
+      "title": { "s": "{v}、r2 至 r5 的新内容", "t": "{v}、r2 至 r5 的新內容", "e": "New in {v} and r2 to r5" },
       "items": [
+        {
+          "s": "**大文件夹几秒打开**：卡上文件夹很多时，开机后第一次打开大文件夹可能要近两分钟。现在插入磁盘时就会提前读好。",
+          "t": "**大資料夾幾秒開啟**：卡上資料夾很多時，開機後第一次開啟大資料夾可能要近兩分鐘。現在插入磁碟時就會提前讀好。",
+          "e": "**Big folders open in seconds**: on a card with many folders, opening a big one for the first time after a start could take almost two minutes. Now the unit reads the folders ahead when you put the drive in."
+        },
+        {
+          "s": "**没有互联网也能用 CDJ、NAS 和自己的服务器**：只接一根网线也能打开并播放，里面的 WAV、AIFF、ALAC 与 Ogg 歌曲现在也能载入。",
+          "t": "**沒有網際網路也能用 CDJ、NAS 和自己的伺服器**：只接一條網路線也能開啟並播放，裡面的 WAV、AIFF、ALAC 與 Ogg 歌曲現在也能載入。",
+          "e": "**A CDJ, a NAS or your own server works without internet**: they open and play with nothing but a cable, and their WAV, AIFF, ALAC and Ogg songs load now, too."
+        },
+        {
+          "s": "**唱机更稳**：快速倒带后歌曲不再跳走，推动变速推子时波形平滑变化，BPM 会随唱片一直降到 0。",
+          "t": "**唱盤更穩**：快速倒帶後歌曲不再跳走，推動變速推桿時波形平滑變化，BPM 會隨唱片一直降到 0。",
+          "e": "**Turntables**: a fast backspin no longer makes the song jump, the waveform glides when you move the pitch slider, and the BPM goes down with the record to 0."
+        },
+        {
+          "s": "**电脑分轨更可靠**：短歌曲的 Stems 完整了，电脑工作时不会睡眠；电脑不在时，列表会等它回来。",
+          "t": "**電腦分軌更可靠**：短歌曲的 Stems 完整了，電腦工作時不會睡眠；電腦不在時，清單會等它回來。",
+          "e": "**Stems made by your computer**: short songs are complete now, the computer stays awake while it works, and a list of songs waits for it when it is away."
+        },
         {
           "s": "**连按两次 LOAD，不开 SYNC 也是同一个声音**：两个碟轨从同一个采样开始。官方软件中，第二个碟轨会晚一个采样，两轨叠加时高音变薄。",
           "t": "**連按兩次 LOAD，不開 SYNC 也是同一個聲音**：兩個碟軌從同一個取樣開始。官方軟體中，第二個碟軌會晚一個取樣，兩軌疊加時高音變薄。",
@@ -600,26 +620,6 @@ window.ENGINEX_INTRO = {
           "s": "**同一首歌放在两个同步的碟轨上，不再像开了 Flanger**：两个碟轨现在在同一时刻发出完全相同的声音，Key Lock 开或关都一样。",
           "t": "**同一首歌放在兩個同步的碟軌上，不再像開了 Flanger**：兩個碟軌現在在同一時刻發出完全相同的聲音，Key Lock 開或關都一樣。",
           "e": "**The same song on two synced decks no longer sounds like a flanger**: both decks now make the same sound at the same moment, with Key Lock on and off."
-        },
-        {
-          "s": "**变速时声音依然干净**：只要歌曲不按原速播放，官方 Engine 就会加入歌曲里没有的杂音，并削弱高音。现在所有机型都已修复，Key Lock 开或关都一样。",
-          "t": "**變速時聲音依然乾淨**：只要歌曲不按原速播放，官方 Engine 就會加入歌曲裡沒有的雜音，並削弱高音。現在所有機型都已修正，Key Lock 開或關都一樣。",
-          "e": "**Songs stay clean when you change the tempo**: as soon as a song does not play at its own speed, the official Engine adds tones that are not in it and takes treble away. Repaired on every model, with Key Lock on and off."
-        },
-        {
-          "s": "**联机碟机：新歌立即显示真实波形**：没有分析过的歌曲，另一台碟机几秒内就显示与源碟机相同的大波形。",
-          "t": "**連線播放機：新歌立即顯示真實波形**：沒有分析過的歌曲，另一台播放機幾秒內就顯示與來源播放機相同的大波形。",
-          "e": "**Linked players: a new song shows its real waveform at once**: for a song that nobody has analysed the other player has the same large waveform as the source within seconds."
-        },
-        {
-          "s": "**本机制作的 Stems 不再被电脑同步删除**：可以把它们保存在磁盘上我们自己的文件夹里。",
-          "t": "**本機製作的 Stems 不再被電腦同步刪除**：可以把它們儲存在磁碟上我們自己的資料夾裡。",
-          "e": "**Stems made on the deck survive the sync from the computer**: they can go into a folder of our own on the drive."
-        },
-        {
-          "s": "**同步的碟轨始终对齐**：修复官方 5.4.0 的一个错误，跳转、Hot Cue 或按下 SYNC 之后，同步的碟轨不再慢约 10 毫秒。",
-          "t": "**同步的碟軌始終對齊**：修正官方 5.4.0 的一個錯誤，跳轉、Hot Cue 或按下 SYNC 之後，同步的碟軌不再慢約 10 毫秒。",
-          "e": "**Synced decks stay exactly together**: a bug of the official 5.4.0 is repaired. After a jump, a hot cue or SYNC the second deck no longer plays about 10 milliseconds late."
         }
       ]
     },

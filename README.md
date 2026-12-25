@@ -316,27 +316,45 @@ All 16 have Stems on the pads, streaming, rekordbox sticks, Pro DJ Link, read-on
 
 <a id="whats-new"></a>
 
-## New in 5.4.0.5 r5
+## New in 5.4.0.5 r6
+
+- **Key Lock works with your turntables**: a deck that follows a timecode record keeps the key of the song when you move the pitch slider of the turntable.
+- **Your computers make the Stems of a whole library**: plug the stick into one, without the unit, or let all computers in your network work at the same time.
+- **A pad mode of your own**: every pad gets its own job, a hot cue, a loop, a roll, a beat jump or a Stems part, set up on your phone.
+- **Straight into Computer Mode**: `Start in Computer Mode` in the Web Console takes the unit there when you switch it on, once or always, without waiting for the DJ software first.
+
+### New in 5.4.0.5 and r2 to r5
 
 - **Big folders open in seconds**: on a card with many folders, opening a big one for the first time after a start could take almost two minutes. Now the unit reads the folders ahead when you put the drive in.
 - **A CDJ, a NAS or your own server works without internet**: they open and play with nothing but a cable, and their WAV, AIFF, ALAC and Ogg songs load now, too.
 - **Turntables**: a fast backspin no longer makes the song jump, the waveform glides when you move the pitch slider, and the BPM goes down with the record to 0.
 - **Stems made by your computer**: short songs are complete now, the computer stays awake while it works, and a list of songs waits for it when it is away.
-
-### New in 5.4.0.5, r2, r3 and r4
-
 - **LOAD pressed twice: one sound, without SYNC too**: both decks play the very same sample. In the official software the second deck is one sample behind, and the highs of the two together are thinner.
 - **Stems on the EQ knobs, smoother**: with **Only this part** a second part comes back by how far you turn its knob, and a song with Stems no longer keeps the EQ of the song before it.
 - **Automix on the PRIME GO**: `Automix DJ`, a community Mod by Loris Linic, is in the Mod Hub.
 - **The same song on two synced decks no longer sounds like a flanger**: both decks now make the same sound at the same moment, with Key Lock on and off.
-- **Songs stay clean when you change the tempo**: as soon as a song does not play at its own speed, the official Engine adds tones that are not in it and takes treble away. Repaired on every model, with Key Lock on and off.
-- **Linked players: a new song shows its real waveform at once**: for a song that nobody has analysed the other player has the same large waveform as the source within seconds.
-- **Stems made on the deck survive the sync from the computer**: they can go into a folder of our own on the drive.
-- **Synced decks stay exactly together**: a bug of the official 5.4.0 is repaired. After a jump, a hot cue or SYNC the second deck no longer plays about 10 milliseconds late.
 <!-- intro:end readme -->
 
 <details>
-<summary><b>All changes in 5.4.0.5 r5, r4, r3, r2 and 5.4.0.5</b></summary>
+<summary><b>All changes in 5.4.0.5 r6, r5, r4, r3, r2 and 5.4.0.5</b></summary>
+
+### 5.4.0.5 r6
+
+New functions and repairs after r5. Decks that already show 5.4.0.5 update in `Settings → About / Update → Update`, too. The version and the file names still read 5.4.0.5; your music, library and settings are kept. The changes of r6 were tested with the real Engine software on our test bench, not on a real unit yet.
+
+<!-- NEW-IN-5.4.0.5-r6: written by one list for the guide and the READMEs -->
+- **DVS: Key Lock works**: while a deck follows a record, Key Lock keeps the key of the song when you move the pitch slider of the turntable. Scratches and spins still sound like a record, and PLAY, CUE, hot cues, loops and SYNC do the same as without Key Lock.
+- **Stems for a stick or card that is plugged into your computer**: with the drive in the computer, start the `stems` helper of this version's installer package, and it asks whether to make the Stems of that drive here. It needs neither the unit nor the network. Stop it with Ctrl+C whenever you like, the next start goes on from there; two computers can share the work. **Update your units first**: these Stems play on units with r6 or newer, not with an older EngineX, the official system or Engine DJ.
+- **All your computers make Stems at the same time**: Web Console, **Deck → Stems → A list of the Stems Manager → All computers at once**. Every computer in your network that runs this version's `stems` helper takes a song of its own from the list of the Stems Manager; the unit only hands over the song files and saves the finished Stems. The Stems Manager shows what each computer is making and how long the whole list still takes. If one drops out, another takes over its song, and one that comes later joins in; while you play, the list takes only a small part of the drive's time. `One song at a time` stays the default. These Stems, too, play only on units with r6 or newer.
+- **A pad mode of your own**: set one `Pad mode slot` in the Web Console to `Custom`, then tap a pad in the picture and choose its job: a hot cue, a loop, a roll or a beat jump of the length you like, a Stems part on and off, `Vocal only`, `No vocal`, a Stems FX, or nothing. Three ready-made sets to begin with. Lights and SHIFT are those of the job's own mode, units with four pads a deck have a second page, and left and right can be different. Until you choose it, all other pad modes stay as they are.
+- **The unit can start straight in Computer Mode**: Web Console, **Deck → Screen and language → Start in Computer Mode**: `Next start only`, `Always`, or `With VIEW` (press VIEW a few times while the unit starts; holding it down does not count). Off by default. **Standalone** in Computer Mode brings the DJ software as before. For every model that has Computer Mode, which is all but PRIME 4 G2 and SYSTEM ONE.
+- **A network adapter in a USB socket counts like a built-in one**: the unit announced itself for Pro DJ Link on Wi-Fi only, because the adapter was plugged in later, and a computer on the cable that waited for a player never found it. Now the cable goes first. A cable straight to a computer or a CDJ no longer takes the internet away from Wi-Fi, and on one router linked players send their songs by the cable. The SC LIVE 2 has the **StageLinQ Timeout**, too.
+- **Without internet, a CDJ, rekordbox, a NAS and WebDAV open at the first tap after the start**: the repair in r5 only worked once the unit had been online since it was switched on; before that, a tap did nothing. Now they open and play from the first tap on.
+- **`Mic FX Amount` can be set exactly**: there is a − and a + on either side of the number. A tap is one step, holding it goes on counting, and the slider is almost twice as long. `Headphone Gain` and our Output EQ have them too, on the unit and in the Web Console.
+- **Smaller and faster updates**: the screens stand on the unit once instead of once for every language. An update writes about 17 MB less, and seven in ten files fewer.
+- **`Stems Quality` is on the unit's screen, too**: right under `Stems Processing`, as soon as a computer that can make the better ones (`High`) is there.
+- **One Output EQ on PRIME 4 G2 and SYSTEM ONE**: their software has an official one, and the Web Console offered ours as well, so both could run. Ours is gone there now, and one that is still on switches itself off. Use **Settings → Mixer → Output EQ** on the unit.
+- **Two Mods that change the same screen**: the card in the Web Console says which other Mod hides this one.
 
 ### 5.4.0.5 r5
 
