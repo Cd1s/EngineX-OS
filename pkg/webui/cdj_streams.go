@@ -39,7 +39,7 @@ const (
 	cdjKept        = 8               // analyses in memory
 	cdjAhead       = 12              // songs of an opened list that are prepared first
 	cdjWaveSeconds = 2 * 3600
-	cdjWayOut      = time.Second // how long Turn Off or an update waits for a song whose file does not answer
+	cdjWayOut      = time.Second // how long Turn Off or an update waits for a card that does not answer
 )
 
 // cdjPlays are the kinds of files that every player of the last ten years plays. Ogg and Opus are not among them.
@@ -127,7 +127,16 @@ func newCDJStreams(s *Server) *cdjStreams {
 	return c
 }
 
-func (c *cdjStreams) close() { c.wg.Wait() }
+// close waits for what is being done here, which ends some milliseconds after the service is told to. Where a card does not answer it never
+// does, and the process ends without it.
+func (c *cdjStreams) close() {
+	done := make(chan struct{})
+	go func() { c.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(cdjWayOut):
+	}
+}
 
 // begin is New's last word. Everything here that reads the Server (the stores, the gateway, the jobs) comes after it: without a first look
 // there is no song, and without a song nobody gets a cover, an analysis or a file.
@@ -780,28 +789,11 @@ func (c *cdjStreams) make(ctx context.Context, song *cdjSong, all bool) error {
 	if was != nil {
 		m = *was
 	}
-	// run ends with ctx at the next step of f, some milliseconds later. Where a card does not answer there is no next step: the service does
-	// not wait for that when it ends.
 	run := func(f func(t *resourceguard.Throttle) error) error {
-		done := make(chan error, 1)
-		go func() {
-			if c.s.jobs == nil || c.s.jobs.p.Guard == nil {
-				done <- f(nil)
-				return
-			}
-			done <- c.s.jobs.p.Guard.Run(ctx, f)
-		}()
-		select {
-		case err := <-done:
-			return err
-		case <-c.ctx.Done():
+		if c.s.jobs == nil || c.s.jobs.p.Guard == nil {
+			return f(nil)
 		}
-		select {
-		case err := <-done:
-			return err
-		case <-time.After(cdjWayOut):
-			return c.ctx.Err()
-		}
+		return c.s.jobs.p.Guard.Run(ctx, f)
 	}
 	if len(m.Bins) == 0 {
 		err := run(func(t *resourceguard.Throttle) error {
