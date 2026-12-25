@@ -76,6 +76,10 @@ jobs:
         run: >-
           go build -o tools\stems\enginex-stemsd.exe ./cmd/enginex-stemsd &&
           %USERPROFILE%\.enginex-stems\venv\Scripts\python.exe tools\stems\real_run.py network S:\ 127.0.0.1:17890 cmd.exe /c tools\stems\run-home-worker.bat demucs
+      - name: Over the internet, for a unit that is somewhere else
+        if: matrix.newest == 'can'
+        shell: cmd
+        run: '%USERPROFILE%\.enginex-stems\venv\Scripts\python.exe tools\stems\real_run.py somewhere cmd.exe /c tools\stems\run-home-worker.bat -WithTunnel'
       - name: The same songs in High, as a DJ asks for it (#576)
         if: matrix.newest == 'can'
         shell: powershell
@@ -136,6 +140,9 @@ jobs:
         run: |
           go build -o tools/stems/enginex-stemsd ./cmd/enginex-stemsd
           ~/.enginex-stems/venv/bin/python tools/stems/real_run.py network "$STICK" 127.0.0.1:17890 sh tools/stems/run-home-worker.command demucs
+      - name: Over the internet, for a unit that is somewhere else
+        if: matrix.python == '3.13'
+        run: ~/.enginex-stems/venv/bin/python tools/stems/real_run.py somewhere sh tools/stems/run-home-worker.command --with-tunnel
       - name: The same songs in High, as a DJ asks for it (#576)
         if: matrix.python == '3.13'
         run: |

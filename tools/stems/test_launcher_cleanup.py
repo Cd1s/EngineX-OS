@@ -13,7 +13,8 @@ import unittest
 class LauncherCleanup(unittest.TestCase):
     def test_worker_exit_stops_the_helper_and_preserves_status(self):
         script = Path(__file__).resolve().with_name('run-home-worker.sh')
-        for helper, rc in [('enginex-relay', 7), ('cloudflared', 0)]:
+        # Cloudflare's program is started and ended by enginex-stemsd itself (internal/stemsd, tunnel_test.go).
+        for helper, rc in [('enginex-relay', 7), ('enginex-relay', 0)]:
             with self.subTest(helper=helper), tempfile.TemporaryDirectory() as td:
                 home = Path(td)
                 bindir = home / 'venv' / 'bin'
