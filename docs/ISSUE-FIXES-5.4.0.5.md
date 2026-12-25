@@ -187,6 +187,9 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r8: #580, the search finds a linked player's and a computer's library** | `pkg/webui/rekordbox_search.go`, `pkg/prolink/rekordbox_catalog.go` | 1258 | `015e4cc70`, `182f8d355` | a real CDJ-3000, a large collection on a computer |
 | **r8: #578, Auto Mix beside Continue on every model** | `tools/ui-mod/auto_mix.h`, `auto_mix.qml`, `engine_ui_hook.c`, `build_packs.py`, `pkg/webui/auto_mix.go`, `ui_settings.go` | 1259-1263 | `84a12c6b6` | real faders and knobs under a hand, motor platters beside it, real music in a room, a player with a mixer of its own |
 | **r8: Mods, what a second reader found** | `internal/qmlpage`, `pkg/mods/mods.go`, `docs/site/mods.js`, `engine-ui-guard`, `pkg/webui/track_gain_queue.go` | 1264-1266 | `4279e886c`, `9d251127f`, `3928a7a7c` | - |
+| **r8: #511, only the tile of the pressed Stems pad blinks** | `tools/ui-mod/build_packs.py` (`scStemsFxTap`, `Pad.qml`) | 1267 | `3adec7132` | the half second on the glass |
+| **r8: #581, the glide on an upright screen and with a fader that has not moved** | `tools/ui-mod/build_packs.py`, `tools/shadow-twin/check_glide.py` | 1268 | `956407d90`, `7553eb9b5` | SYSTEM ONE |
+| **r8: #578, the full level of a deck while the service starts anew** | `tools/ui-mod/auto_mix.qml` | 1269 | `6c9daa4cb` | - |
 
 ## 1b. Deferred to the next update
 

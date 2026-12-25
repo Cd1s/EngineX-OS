@@ -170,7 +170,8 @@ fx_pad(4)
 look("the FX pad once more", [O] * 4, [I, I, O, I])
 fx_pad(2)
 if a.board in KNOBS and a.board not in ("JC11", "JC11S"):  # the Stems on the EQ knobs; a PRIME 4's knobs are its mixer hardware's, which is not here
-    ui("stemsEqMode=1"), time.sleep(2)
+    ui("stemsEqMode=1")  # the screen asks for its settings every two seconds
+    until(lambda: js("tr('/Engine/Mixer/Channel1/ChannelStrip/Mode').index"), lambda v: v == 1, 15)
     for cc in (4, 6, 8):
         knob(cc, 64)
     time.sleep(0.5), all_on()
