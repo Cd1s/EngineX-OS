@@ -84,13 +84,14 @@ type cdjAnalysis struct {
 	at, used time.Time
 }
 
+// cdjStreams' lock is asked for with every packet a CDJ gets, so nothing is read from a disk and nothing is made while it is held.
 type cdjStreams struct {
 	s    *Server
 	ctx  context.Context
 	open atomic.Bool // New is done: the exporter runs before that and asks at once
 
 	mu      sync.Mutex
-	ids     map[string]uint32 // "service:id" -> track id, for good
+	ids     map[string]uint32 // "service:id" -> track id, for good; ids and owner are look's own
 	owner   map[uint32]string
 	songs   map[uint32]*cdjSong
 	lib     *rekordbox.Library
@@ -102,6 +103,7 @@ type cdjStreams struct {
 	made    map[uint32]*cdjMade // the last few, and those that could not be written
 	order   []uint32            // of made, oldest first
 	facts   map[uint32]cdjFacts
+	keeps   int      // how often something was made; what was read from the disk before that is old
 	found   int      // how often a tempo or a key was found that a list did not have
 	want    []uint32 // to be prepared, the next one last
 	failed  map[uint32]time.Time
@@ -133,7 +135,7 @@ func (c *cdjStreams) begin() { c.open.Store(true) }
 
 // idOf is a song's track id, or a list's: the same after a restart and whatever else comes and goes, unlike a number handed out in turn. A
 // CDJ remembers songs by it, and asks for the list on its screen by it again when it scrolls.
-// Caller holds c.mu.
+// Only look calls it, and there is one look at a time.
 func (c *cdjStreams) idOf(key string) uint32 {
 	if id := c.ids[key]; id != 0 {
 		return id
@@ -194,8 +196,9 @@ func (c *cdjStreams) look() {
 	c.s.offline.mu.Unlock()
 
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.looking, c.stamp = false, stamp
+	before := c.songs
+	c.mu.Unlock()
+	var other []uint32 // songs that have another file now
 	lib, songs, byFile := &rekordbox.Library{Artwork: map[uint32]string{}}, map[uint32]*cdjSong{}, map[string]uint32{}
 	type row struct {
 		id  uint32
@@ -223,14 +226,13 @@ func (c *cdjStreams) look() {
 			}
 			song := &cdjSong{id: id, service: tv.Service, sid: tv.ID, title: tv.Title, artist: tv.Artist, path: tv.Path, size: st.Size(), mod: st.ModTime(), seconds: float64(tv.Duration), gwIDs: gw[key].GWIDs}
 			songs[id], byFile[tv.Path] = song, id
-			if old := c.songs[id]; old != nil && (old.size != song.size || !old.mod.Equal(song.mod)) { // another file under the same song
-				delete(c.kept, id)
-				delete(c.failed, id)
+			if old := before[id]; old != nil && (old.size != song.size || !old.mod.Equal(song.mod)) {
+				other = append(other, id)
 			}
 			hex := fmt.Sprintf("%08x", id)
 			t := rekordbox.Track{ID: id, Title: tv.Title, Artist: tv.Artist, Album: tv.Album, BPM: tv.BPM, Key: cdjKey(tv.Key), Duration: float64(tv.Duration), FileSize: st.Size(),
 				Path: "/Contents/" + svc.ID + "/" + hex + "/" + cdjFileName(tv.Artist, tv.Title) + ext, AnalysisPath: "/PIONEER/USBANLZ/P" + hex[:3] + "/" + hex + "/ANLZ0000.DAT", ArtworkPath: "/PIONEER/Artwork/" + hex[:3] + "/" + hex + ".jpg"}
-			if f, ok := c.factsLocked(song); ok {
+			if f, ok := c.factsOf(song); ok {
 				t.BPM, t.Key = cmp.Or(t.BPM, f.bpm), cmp.Or(t.Key, f.key)
 				if t.Duration == 0 {
 					t.Duration, song.seconds = f.seconds, f.seconds
@@ -285,6 +287,13 @@ func (c *cdjStreams) look() {
 				lib.Playlists[i].Tracks = append(lib.Playlists[i].Tracks, r.id)
 			}
 		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.looking, c.stamp = false, stamp
+	for _, id := range other {
+		delete(c.kept, id)
+		delete(c.failed, id)
 	}
 	c.songs, c.byFile = songs, byFile
 	c.lib = nil
@@ -462,11 +471,12 @@ func (c *cdjStreams) Analysis(id uint32, wait time.Duration) *rekordbox.Analysis
 // nothingMore reports a song of which no more can be had here.
 func (c *cdjStreams) nothingMore(song *cdjSong) bool {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if at := c.failed[song.id]; !at.IsZero() && time.Since(at) < 10*time.Minute {
+	at := c.failed[song.id]
+	c.mu.Unlock()
+	if !at.IsZero() && time.Since(at) < 10*time.Minute {
 		return true
 	}
-	f, ok := c.factsLocked(song)
+	f, ok := c.factsOf(song)
 	return ok && f.done
 }
 
@@ -480,8 +490,8 @@ func (c *cdjStreams) analysisOf(song *cdjSong) *cdjAnalysis {
 		c.mu.Unlock()
 		return a
 	}
-	m := c.madeLocked(song)
 	c.mu.Unlock()
+	m := c.madeOf(song)
 
 	var perf offlinePerfBlobs
 	var ok bool
@@ -541,35 +551,58 @@ func (c *cdjStreams) madePath(id uint32) string {
 	return filepath.Join(c.s.offlineStreamDir(), cdjMadeDir, fmt.Sprintf("%08x", id))
 }
 
-// madeLocked is what was made for the song's file as it is now, nil without any. Caller holds c.mu.
-func (c *cdjStreams) madeLocked(song *cdjSong) *cdjMade {
+// madeOf is what was made for the song's file as it is now, nil without any.
+func (c *cdjStreams) madeOf(song *cdjSong) *cdjMade {
+	c.mu.Lock()
 	m := c.made[song.id]
-	if m == nil {
-		f, err := os.Open(c.madePath(song.id))
-		if err != nil {
-			return nil
+	for m == nil {
+		keeps := c.keeps
+		c.mu.Unlock()
+		read := cdjReadMade(c.madePath(song.id))
+		c.mu.Lock()
+		if m = c.made[song.id]; m != nil {
+			break // it was made or read meanwhile
 		}
-		defer f.Close()
-		m = &cdjMade{}
-		if gob.NewDecoder(io.LimitReader(f, 8<<20)).Decode(m) != nil {
-			return nil
+		if keeps != c.keeps {
+			continue // and perhaps made and forgotten again
 		}
+		if read == nil {
+			c.facts[song.id] = cdjFacts{} // no such file; it is made here and nowhere else
+			break
+		}
+		m = read
 		c.rememberLocked(song.id, m)
 	}
-	if m.Size != song.size || m.Mod != song.mod.UnixNano() { // the file is another one: a cover was written into it, or it came anew
+	c.mu.Unlock()
+	if m == nil || m.Size != song.size || m.Mod != song.mod.UnixNano() { // the file is another one: a cover was written into it, or it came anew
 		return nil
 	}
 	return m
 }
 
-// factsLocked is what is known of the song's file as it is now. Caller holds c.mu.
-func (c *cdjStreams) factsLocked(song *cdjSong) (cdjFacts, bool) {
+func cdjReadMade(name string) *cdjMade {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	m := &cdjMade{}
+	if gob.NewDecoder(io.LimitReader(f, 8<<20)).Decode(m) != nil {
+		return nil
+	}
+	return m
+}
+
+// factsOf is what is known of the song's file as it is now.
+func (c *cdjStreams) factsOf(song *cdjSong) (cdjFacts, bool) {
+	c.mu.Lock()
 	f, ok := c.facts[song.id]
+	c.mu.Unlock()
 	if !ok {
-		if c.madeLocked(song) == nil && c.made[song.id] == nil {
-			c.facts[song.id] = cdjFacts{} // no such file; it is made here and nowhere else
-		}
+		c.madeOf(song)
+		c.mu.Lock()
 		f = c.facts[song.id]
+		c.mu.Unlock()
 	}
 	return f, f.size == song.size && f.mod == song.mod.UnixNano()
 }
@@ -599,6 +632,7 @@ func (c *cdjStreams) keep(song *cdjSong, m *cdjMade) {
 	if m.BPM > 0 || m.Key != "" {
 		c.found++
 	}
+	c.keeps++
 	c.rememberLocked(song.id, m)
 	if a := c.kept[song.id]; a != nil {
 		a.at = time.Time{}
@@ -700,8 +734,9 @@ func (c *cdjStreams) work() {
 		ahead := song == nil
 		if ahead && c.s.prolinkExport != nil && c.s.prolinkExport.HasPlayers() && c.lib != nil {
 			for _, id := range c.lib.Playlists[0].Tracks { // all songs, the last one that came first
-				if f, ok := c.factsLocked(c.songs[id]); c.failed[id].IsZero() && (!ok || !f.wave) {
-					song = c.songs[id]
+				v, f := c.songs[id], c.facts[id] // look has asked for the facts of each
+				if v != nil && c.failed[id].IsZero() && (!f.wave || f.size != v.size || f.mod != v.mod.UnixNano()) {
+					song = v
 					break
 				}
 			}
@@ -740,9 +775,7 @@ func (c *cdjStreams) work() {
 
 // make makes what the song has not: the fine waveform from its audio, then, when Engine never analysed it, grid, tempo and key.
 func (c *cdjStreams) make(ctx context.Context, song *cdjSong, all bool) error {
-	c.mu.Lock()
-	was := c.madeLocked(song)
-	c.mu.Unlock()
+	was := c.madeOf(song)
 	m := cdjMade{Size: song.size, Mod: song.mod.UnixNano()}
 	if was != nil {
 		m = *was

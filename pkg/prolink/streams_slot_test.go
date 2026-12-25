@@ -3,6 +3,7 @@ package prolink
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"net"
 	"os"
 	"strings"
@@ -410,5 +411,134 @@ func TestASongIsLetGoWhenNoPlayerHasIt(t *testing.T) {
 	}
 	if card.Library() != nil {
 		t.Fatal("a card without a song")
+	}
+}
+
+// slowUnit is a unit on whose card every look at a song's files takes long, whatever the time it is given, and whose analysis of a song
+// gets better while it is read.
+type slowUnit struct {
+	*store
+	slow time.Duration
+	a    atomic.Pointer[rekordbox.Analysis]
+	made atomic.Int32
+}
+
+func (u *slowUnit) Analysis(uint32, time.Duration) *rekordbox.Analysis {
+	u.made.Add(1)
+	time.Sleep(u.slow)
+	return u.a.Load()
+}
+func (u *slowUnit) Cover(uint32) []byte { time.Sleep(u.slow); return nil }
+
+func waveOf(level byte) *rekordbox.Analysis {
+	return &rekordbox.Analysis{DurationMS: 60000, Beats: []rekordbox.Beat{{Number: 1, BPM: 120}, {Number: 2, BPM: 120, TimeMS: 500}},
+		Waveforms: []rekordbox.Waveform{{Tag: "PWV7", EntryBytes: 3, Data: bytes.Repeat([]byte{level}, 27000)}}}
+}
+
+// A CDJ loads a song whose files have to be made here from a slow card; the song that another CDJ plays is read on without a stop.
+// The files that the first one reads in pieces are one and the same to their end, also when the analysis gets better meanwhile.
+func TestASongPlaysOnWhileTheFilesOfAnotherAreMade(t *testing.T) {
+	const host, base = "127.63.0.46", "PIONEER/USBANLZ/P001/00000001/ANLZ0000."
+	u := &slowUnit{store: newStore("one", "two"), slow: 300 * time.Millisecond}
+	u.a.Store(waveOf(20))
+	u.lib.Tracks[0].AnalysisPath = "/" + base + "DAT"
+	u.lib.Artwork = map[uint32]string{1: "/PIONEER/Artwork/001/00000001.jpg"}
+	s := &NFSServer{Streams: u}
+	if err := s.Listen(host + ":0"); err != nil {
+		t.Skip("no loopback network:", err)
+	}
+	defer s.Close()
+	plays, loads := newNFSPlayer(t, host, s), newNFSPlayer(t, host, s)
+	song, st := plays.walk("Contents/two.mp3")
+	if st != 0 {
+		t.Fatal("the song:", st)
+	}
+	done, longest := make(chan struct{}), make(chan time.Duration)
+	go func() {
+		most := time.Duration(0)
+		for off := 0; ; off = (off + 8<<10) % (64 << 10) {
+			select {
+			case <-done:
+				longest <- most
+				return
+			default:
+			}
+			from := time.Now()
+			if _, st := plays.read(song, off); st != 0 {
+				t.Errorf("the song that plays: state %d", st)
+			}
+			most = max(most, time.Since(from))
+		}
+	}()
+	_, _ = loads.walk("PIONEER/Artwork/001/00000001.jpg")
+	var first []byte
+	for _, ext := range []string{"DAT", "EXT", "2EX"} {
+		f, st := loads.walk(base + ext)
+		if st != 0 {
+			t.Fatalf("the %s: state %d", ext, st)
+		}
+		n, _ := loads.size(f)
+		var got []byte
+		for len(got) < n {
+			b, st := loads.read(f, len(got))
+			if st != 0 || len(b) == 0 {
+				t.Fatalf("the %s stops at %d of %d: state %d", ext, len(got), n, st)
+			}
+			if got = append(got, b...); ext == "2EX" && u.a.Load().Waveforms[0].Data[0] == 20 {
+				u.a.Store(waveOf(90)) // it got better, in the middle of a load
+			}
+		}
+		first = got
+	}
+	if bytes.Count(first, []byte{90}) > 1000 || bytes.Count(first, []byte{20}) < 27000 {
+		t.Fatal("the player got the first part of one waveform and the rest of another")
+	}
+	again, _ := loads.walk(base + "2EX")
+	if b, st := loads.read(again, 4096); st != 0 || bytes.Count(b, []byte{90}) < 8000 {
+		t.Fatalf("the next one who loads the song gets the old waveform: state %d", st)
+	}
+	close(done)
+	if most := <-longest; most > 200*time.Millisecond {
+		t.Fatalf("the song that plays waited %v for the files of another one", most)
+	}
+}
+
+// Many ask for the files of one song at the same time: they are made once.
+func TestTheFilesOfASongAreMadeOnce(t *testing.T) {
+	f := &streamFiles{Streams: newStore("one")}
+	t.Cleanup(f.release)
+	var made atomic.Int32
+	from := waveOf(1)
+	var wg sync.WaitGroup
+	for range 12 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			m, err := f.build("a.EXT", from, func() (map[string][]byte, error) {
+				made.Add(1)
+				time.Sleep(50 * time.Millisecond)
+				return map[string][]byte{"a.EXT": []byte("e"), "a.DAT": []byte("d")}, nil
+			})
+			if err != nil || string(m.b) != "e" {
+				t.Error("not the file:", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if n := made.Load(); n != 1 {
+		t.Fatalf("the files were made %d times", n)
+	}
+	// What is kept for the pieces has an end.
+	for i := range 40 {
+		_, _ = f.build("b", i, func() (map[string][]byte, error) {
+			return map[string][]byte{fmt.Sprint("b", i): make([]byte, 1<<20)}, nil
+		})
+	}
+	size := 0
+	for _, m := range f.made {
+		size += len(m.b)
+	}
+	if size > streamMadeBytes {
+		t.Fatalf("%d MB are kept", size>>20)
 	}
 }
