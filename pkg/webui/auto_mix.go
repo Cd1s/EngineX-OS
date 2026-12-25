@@ -22,7 +22,7 @@ import (
 // Auto Mix (#578): a second choice beside the official Continue. Continue plays the next song of the list when the last one has ended; Auto Mix lets
 // the next one come in on a free deck while the last one ends.
 //
-// The unit's screen decides when and on which decks (scAutoMix* in tools/ui-mod/build_packs.py), Engine picks the next song itself, and the hook fades
+// The unit's screen decides when and on which decks (scAm* in tools/ui-mod/auto_mix.qml), Engine picks the next song itself, and the hook fades
 // (tools/ui-mod/auto_mix.h). Here is what only the library knows, where a song's sound begins and ends and where its bars are, and the way to the hook.
 //
 // The idea of taking the place from beat grid and waveform is that of Automix DJ by Loris Linic (GPL-3.0-or-later), the community Mod for the PRIME GO.
