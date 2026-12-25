@@ -488,6 +488,7 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
 <dialog id="askDlg" aria-labelledby="askT"><div><h3 id="askT"></h3><p id="askP"></p><div class="bar"><button class="btn" id="askNo" type="button"></button><button class="btn primary" id="askYes" type="button"></button></div></div></dialog>
 <dialog id="langDlg" aria-labelledby="langT"><div><h3 id="langT" data-i18n="nLanguage"></h3><h4 data-i18n="nThisPage"></h4><div class="langs" role="group" data-i18n-aria="nThisPage"><button data-lang="en">English</button><button data-lang="zh-Hans">简体中文</button><button data-lang="zh-Hant">繁體中文</button><button data-lang="es">Español</button></div><h4 data-i18n="deckLang"></h4><div class="chips two" id="deckLangs"></div><h4 data-i18n="nLight"></h4><div class="chips" role="group" id="lights" data-i18n-aria="nLight"><button class="chip" type="button" data-set-light="night" data-i18n="nNight"></button><button class="chip" type="button" data-set-light="day" data-i18n="nDay"></button><button class="chip" type="button" data-set-light="auto" data-i18n="nAuto"></button></div><div class="bar"><button class="btn wide" id="langDone" type="button" data-i18n="nDone"></button></div></div></dialog>
 <script>
+try{sessionStorage.removeItem('signedIn')}catch(e){} // the note of the sign-in page (consoleLoginScript in server.go): here we are
 
 'use strict';
 const $=id=>document.getElementById(id);let current='',loginSession='',lastWave='',sessions=[],qrTimer=null,qrChecking=false,lastUI=null,lastDrives=[],redrawList=null,lastJobs=null;

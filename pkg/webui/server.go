@@ -325,6 +325,7 @@ type Server struct {
 	authSweepAfter time.Time
 	authOverflow   authStrike      // shared penalty for untracked networks at capacity
 	signInSaid     time.Time       // when the log last said why a browser is asked for the code
+	signInBack     time.Time       // the same for a page whose browser was signed in after all
 	consoles       consoleSessions // console sign-ins; the cookie carries one of these, not the code
 	pin            consolePIN      // the owner's own PIN, for the sign-in page only
 	relayRefresh   relayRefresher  // status probes, off the request path (BH-GC2-12)
@@ -1310,14 +1311,36 @@ func (s *Server) isAccessCode(code string) bool {
 	return subtle.ConstantTimeCompare([]byte(normalizeAccessCode(code)), []byte(normalizeAccessCode(s.cfg.AccessToken))) == 1
 }
 
+// consoleCookieNames are the names a console sign-in has in the browser, the one that is given out now first. HTTPS and plain HTTP have one each: a browser does
+// not send a cookie of HTTPS to plain HTTP, nor lets plain HTTP put another one of the same name in its place, and it knows no ports. Whoever had signed in
+// at :8443 once was asked for the code at :8080 on every visit. The last name is the one both had before.
+func consoleCookieNames(r *http.Request) []string {
+	if overHTTPS(r) {
+		return []string{"stream_sync_https", "stream_sync"}
+	}
+	return []string{"stream_sync_http", "stream_sync"}
+}
+
+// consoleCookie is the sign-in this browser sent: the first one the unit knows, or else the last one there is.
+func (s *Server) consoleCookie(r *http.Request) (value string, sent, known bool) {
+	for _, name := range consoleCookieNames(r) {
+		if c, err := r.Cookie(name); err == nil {
+			if value, sent = c.Value, true; s.consoles.valid(s.cfg.StateDir, value) {
+				return value, true, true
+			}
+		}
+	}
+	return value, sent, false
+}
+
 // authorized checks the bearer header or console cookie. A wrong cookie is
 // cleared so an open tab with a stale code stops counting toward the lockout.
 func (s *Server) authorized(w http.ResponseWriter, r *http.Request) (ok, locked bool) {
 	v := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	cookie := false
-	if c, err := r.Cookie("stream_sync"); err == nil && v == "" {
-		v, cookie = c.Value, true
-		if s.consoles.valid(s.cfg.StateDir, v) {
+	if v == "" {
+		var known bool
+		if v, cookie, known = s.consoleCookie(r); known {
 			// The browser keeps the cookie as long as the unit keeps the sign-in, also when it is closed (#470).
 			if s.consoles.renew(s.cfg.StateDir, v) || r.URL.Path == "/" {
 				sendConsoleCookie(w, r, v)
@@ -1326,7 +1349,9 @@ func (s *Server) authorized(w http.ResponseWriter, r *http.Request) (ok, locked 
 		}
 	}
 	if ok, locked = s.tryCode(r, v); !ok && cookie {
-		http.SetCookie(w, &http.Cookie{Name: "stream_sync", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: overHTTPS(r)})
+		for _, name := range consoleCookieNames(r) {
+			http.SetCookie(w, &http.Cookie{Name: name, Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: overHTTPS(r)})
+		}
 	} else if ok && cookie {
 		// A cookie from before sign-in sessions carried the code itself: replace it.
 		s.setConsoleCookie(w, r)
@@ -1345,7 +1370,7 @@ func (s *Server) setConsoleCookie(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func sendConsoleCookie(w http.ResponseWriter, r *http.Request, token string) {
-	http.SetCookie(w, &http.Cookie{Name: "stream_sync", Value: token, Path: "/", MaxAge: int(consoleSessionTTL / time.Second), HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: overHTTPS(r)})
+	http.SetCookie(w, &http.Cookie{Name: consoleCookieNames(r)[0], Value: token, Path: "/", MaxAge: int(consoleSessionTTL / time.Second), HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: overHTTPS(r)})
 }
 
 var errAuthLocked = errors.New("too many wrong access codes, try again in a minute")
@@ -1546,26 +1571,31 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 }
 
 // noteSignIn says in the log why a browser is asked for the code, at most once a minute (discussion 554). A phone that was signed in may have
-// lost its cookie (a private tab, HTTPS the last time and plain HTTP now), or the unit does not know it any more; nobody could tell which.
+// lost its cookie (a private tab), or the unit does not know it any more; nobody could tell which.
 func (s *Server) noteSignIn(r *http.Request) {
-	now := time.Now()
-	s.authMu.Lock()
-	said := !s.signInSaid.IsZero() && now.Sub(s.signInSaid) < time.Minute
-	if !said {
-		s.signInSaid = now
-	}
-	s.authMu.Unlock()
-	if said {
+	if !s.minuteSince(&s.signInSaid) {
 		return
 	}
 	why, by := "it sent no sign-in", "HTTP"
-	if _, err := r.Cookie("stream_sync"); err == nil {
+	if _, sent, _ := s.consoleCookie(r); sent {
 		why = "this unit does not know its sign-in, or it has ended"
 	}
 	if overHTTPS(r) {
 		by = "HTTPS"
 	}
 	log.Printf("console: a browser is asked for the code (%s): %s; %d signed in", by, why, s.consoles.count(s.cfg.StateDir))
+}
+
+// minuteSince reports whether last is a minute ago, and makes it now.
+func (s *Server) minuteSince(last *time.Time) bool {
+	now := time.Now()
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	if !last.IsZero() && now.Sub(*last) < time.Minute {
+		return false
+	}
+	*last = now
+	return true
 }
 
 // signInPage is the sign-in page; with a PIN it asks for that first.
@@ -2428,7 +2458,14 @@ func ShutdownContext() (context.Context, context.CancelFunc) {
 // The sign-in form posts with fetch, so a refused code shows a short message in the page's language instead of
 // the API's JSON (#344). /login itself still answers JSON (401 wrong code, 429 too many tries, 5xx deck busy) for
 // other clients; a failed request means the deck cannot be reached. Order: en, zh-Hans, zh-Hant, es.
+//
+// First it asks whether this browser is signed in already. A browser (Safari on an iPhone always) keeps the cookie back for a page that is opened from a QR code,
+// a message or another app, because it is SameSite=Strict, but sends it with what the page itself asks and opens: whoever was signed in had to type the code at
+// every scan (discussion 554). The console takes the note away again (index.html). If it is still there, the browser kept the cookie back here too: the form
+// shows, and nothing goes round in circles.
 const consoleLoginScript = `
+fetch('/api/signin?page',{cache:'no-store'}).then(function(r){let been;try{been=sessionStorage.getItem('signedIn');if(been)sessionStorage.removeItem('signedIn');else if(r.ok)sessionStorage.setItem('signedIn','1')}catch(e){return}
+if(r.ok&&!been)location.replace('/')}).catch(function(){});
 const loginPin=(document.documentElement.dataset||{}).pin;
 const loginLang=l.startsWith('zh')?(l.includes('hant')||/-(tw|hk|mo)/.test(l)?2:1):l.startsWith('es')?3:0;
 const loginErrors={

@@ -291,7 +291,7 @@ func TestConsoleHTTPSToggleLifecycleAndBothListeners(t *testing.T) {
 	}
 	var sessionCookie *http.Cookie
 	for _, c := range loginResp.Cookies() {
-		if c.Name == "stream_sync" {
+		if strings.HasPrefix(c.Name, "stream_sync") {
 			sessionCookie = c
 		}
 	}

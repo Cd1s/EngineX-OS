@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -48,7 +49,7 @@ func (c *signIn) do(method, target, body, cookie, ip string) *httptest.ResponseR
 
 func consoleCookie(w *httptest.ResponseRecorder) *http.Cookie {
 	for _, c := range w.Result().Cookies() {
-		if c.Name == "stream_sync" {
+		if strings.HasPrefix(c.Name, "stream_sync") {
 			return c
 		}
 	}
@@ -297,6 +298,146 @@ func TestSignOutAllOthers(t *testing.T) {
 	}
 }
 
+// cookieJar is a browser as far as cookies go: one jar for a host, whatever the port; a cookie of HTTPS neither goes out over plain HTTP nor lets plain HTTP put
+// another one of its name in its place.
+type cookieJar map[string]*http.Cookie
+
+func (j cookieJar) visit(s *Server, method, target, body string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, target, strings.NewReader(body))
+	r.RemoteAddr = "192.0.2.10:5555"
+	if strings.HasPrefix(body, "{") {
+		r.Header.Set("Content-Type", "application/json")
+	} else if body != "" {
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	for _, c := range j {
+		if r.TLS != nil || !c.Secure {
+			r.AddCookie(&http.Cookie{Name: c.Name, Value: c.Value})
+		}
+	}
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	for _, c := range w.Result().Cookies() {
+		if old := j[c.Name]; old != nil && old.Secure && r.TLS == nil {
+			continue
+		}
+		if c.MaxAge < 0 {
+			delete(j, c.Name)
+		} else {
+			j[c.Name] = c
+		}
+	}
+	return w
+}
+
+// Whoever had signed in at the HTTPS address once was asked for the code at the usual one on every visit, for a month: the browser kept the cookie of HTTPS, did
+// not send it there, and did not take another one of the same name.
+func TestASignInWithHTTPSLeavesPlainHTTPAlone(t *testing.T) {
+	const lan, tls, form = "http://192.0.2.1:8080", "https://192.0.2.1:8443", `action="/login"`
+	c := newSignIn(t, t.TempDir())
+	in := func(j cookieJar, at string) bool { return j.visit(c.s, "GET", at+"/api/ui", "").Code == 200 }
+	j := cookieJar{}
+	j.visit(c.s, "POST", tls+"/login", "token=ABCD-EFGH")
+	if !in(j, tls) || in(j, lan) {
+		t.Fatalf("signed in with HTTPS: %v there, %v without it", in(j, tls), in(j, lan))
+	}
+	j.visit(c.s, "POST", lan+"/login", "token=ABCD-EFGH")
+	if !in(j, lan) || !in(j, tls) {
+		t.Fatalf("signed in at both: HTTP %v, HTTPS %v", in(j, lan), in(j, tls))
+	}
+	// a cookie of HTTPS from an earlier version is in the way no longer
+	j = cookieJar{"stream_sync": {Name: "stream_sync", Value: "s." + strings.Repeat("ab", 32), Secure: true}}
+	j.visit(c.s, "POST", lan+"/login", "token=ABCD-EFGH")
+	if !in(j, lan) {
+		t.Error("an old cookie of HTTPS keeps this browser out")
+	}
+	// a sign-in from an earlier version goes on, under the new name from the first page on, and is this browser's when all others are signed out
+	_, mine := c.login("ABCD-EFGH", "192.0.2.10")
+	j = cookieJar{"stream_sync": {Name: "stream_sync", Value: mine}}
+	if w := j.visit(c.s, "GET", lan+"/", ""); strings.Contains(w.Body.String(), form) {
+		t.Fatal("a sign-in from an earlier version is asked for the code")
+	}
+	delete(j, "stream_sync")
+	if w := j.visit(c.s, "POST", lan+"/api/signin", `{"signOutOthers":true}`); w.Code != 200 || !in(j, lan) {
+		t.Errorf("all others out: %d, this one in: %v", w.Code, in(j, lan))
+	}
+	// what the unit does not know is taken out of the browser, under both names
+	j = cookieJar{}
+	for _, name := range consoleCookieNames(httptest.NewRequest("GET", lan+"/", nil)) {
+		j[name] = &http.Cookie{Name: name, Value: "s." + strings.Repeat("cd", 32)}
+	}
+	if w := j.visit(c.s, "GET", lan+"/", ""); !strings.Contains(w.Body.String(), form) || len(j) != 0 {
+		t.Errorf("an unknown sign-in: %d cookies are left", len(j))
+	}
+}
+
+// Discussion 554: a phone that opens the unit's QR code keeps its sign-in back for that page (the cookie is SameSite=Strict, and the page was opened by the
+// camera), so the DJ typed the code at every scan, 17 times on one unit. The sign-in page asks once by itself, which the browser does send the cookie with, and
+// goes on. A browser that is not signed in stays at the form, and one that keeps the cookie back all the same does not go round in circles.
+func TestTheSignInPageGoesOnForABrowserThatIsSignedIn(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	start, end := strings.Index(consoleLoginPage, "<script>"), strings.LastIndex(consoleLoginPage, "</script>")
+	dir := t.TempDir()
+	script, driver := filepath.Join(dir, "page.js"), filepath.Join(dir, "driver.js")
+	if err := os.WriteFile(script, []byte(consoleLoginPage[start+len("<script>"):end]), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const js = `
+const vm = require('node:vm');
+const script = require('node:fs').readFileSync(process.argv[2], 'utf8');
+const assert = require('node:assert');
+async function open(answer, storage) {
+  const els = {}, el = id => els[id] || (els[id] = {id, textContent: '', hidden: true, value: '', addEventListener() {}, focus() {}}), asked = [], went = [];
+  const ctx = {navigator: {language: 'en-US'}, document: {getElementById: el, documentElement: {lang: 'en', dataset: {}}}, location: {replace(u) { went.push(u); }}, URLSearchParams, setInterval() {}, console,
+    fetch: async (u, o) => { if (u === '/boot-status') return {ok: false, status: 404}; asked.push(u + ' ' + (o.method || 'GET')); if (answer === 0) throw new TypeError('Failed to fetch'); return {ok: answer === 200, status: answer}; }};
+  if (storage) ctx.sessionStorage = {getItem: k => k in storage ? storage[k] : null, setItem(k, v) { storage[k] = String(v); }, removeItem(k) { delete storage[k]; }};
+  vm.runInContext(script, vm.createContext(ctx));
+  await new Promise(r => setTimeout(r, 5));
+  assert.deepEqual(asked, ['/api/signin?page GET']);
+  return went;
+}
+(async () => {
+  const tab = {}, arrive = () => vm.runInNewContext(process.argv[3], {sessionStorage: {removeItem(k) { delete tab[k]; }}}); // the console's own line
+  assert.deepEqual(await open(200, tab), ['/']);
+  arrive();
+  assert.deepEqual(await open(200, tab), ['/'], 'the next scan in the same tab, at once');
+  assert.deepEqual(await open(200, tab), [], 'the cookie was kept back for the second page too: the form, no circle');
+  assert.deepEqual(await open(200, tab), ['/'], 'and the next time it tries again');
+  assert.deepEqual(await open(200, null), [], 'without the storage nobody knows whether it goes round in circles');
+  for (const answer of [401, 429, 500, 0]) assert.deepEqual(await open(answer, {}), [], 'answer ' + answer);
+})().catch(e => { console.error(String(e && e.stack || e)); process.exit(1); });
+`
+	if err := os.WriteFile(driver, []byte(js), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	page, _ := assets.ReadFile("index.html")
+	arrive := regexp.MustCompile(`(?m)^try\{sessionStorage\.removeItem\('signedIn'\)\}catch\(e\)\{\}`).FindString(string(page))
+	if out, err := exec.Command(node, driver, script, arrive).CombinedOutput(); err != nil || arrive == "" {
+		t.Fatalf("%v (the console takes the note away: %q)\n%s", err, arrive, out)
+	}
+
+	// and the unit's side: it answers a browser that is signed in, and the log says once a minute that this was one
+	var said bytes.Buffer
+	log.SetOutput(&said)
+	defer log.SetOutput(os.Stderr)
+	c := newSignIn(t, t.TempDir())
+	if w := c.do("GET", "/api/signin?page", "", "", "192.0.2.10"); w.Code != 401 || strings.Contains(said.String(), "was signed in") {
+		t.Errorf("nobody signed in: %d, %q", w.Code, said.String())
+	}
+	_, mine := c.login("ABCD-EFGH", "192.0.2.10")
+	for range 2 {
+		if w := c.do("GET", "/api/signin?page", "", mine, "192.0.2.10"); w.Code != 200 {
+			t.Errorf("signed in: %d", w.Code)
+		}
+	}
+	if n := strings.Count(said.String(), "console: that browser was signed in"); n != 1 {
+		t.Errorf("the log says it %d times: %q", n, said.String())
+	}
+}
+
 // The page's own script with a PIN: it asks for that first, with the digits of a phone, and the access code is one tap away.
 func TestTheSignInPageAsksForThePIN(t *testing.T) {
 	node, err := exec.LookPath("node")
@@ -319,7 +460,7 @@ function open(pin, lang) {
   let status = 401, sent = [], went = null;
   const ctx = vm.createContext({navigator: {language: lang}, document: {getElementById: el, documentElement: {lang: 'en', dataset: pin ? {pin} : {}}},
     location: {replace(u) { went = u; }}, URLSearchParams, setInterval() {}, console,
-    fetch: async (u, o) => u === '/boot-status' ? {ok: false, status: 404} : (sent.push(String(o.body)), {ok: false, status, type: status ? 'basic' : 'opaqueredirect', json: async () => ({})})});
+    fetch: async (u, o) => u === '/boot-status' || u === '/api/signin?page' ? {ok: false, status: 401} : (sent.push(String(o.body)), {ok: false, status, type: status ? 'basic' : 'opaqueredirect', json: async () => ({})})});
   vm.runInContext(script, ctx);
   return {el, sent, went: () => went, async type(text, answer) { status = answer; el('token').value = text; el('loginError').hidden = true; await el('login').listeners.submit({preventDefault() {}}); }};
 }

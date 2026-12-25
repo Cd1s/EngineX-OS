@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -208,12 +209,12 @@ func (s *Server) handleSignIn(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if v.SignOutOthers {
-			mine := ""
-			if c, err := r.Cookie("stream_sync"); err == nil {
-				mine = c.Value
-			}
+			mine, _, _ := s.consoleCookie(r)
 			s.consoles.keepOnly(s.cfg.StateDir, mine)
 		}
+	}
+	if r.URL.Query().Has("page") && s.minuteSince(&s.signInBack) { // the sign-in page asks (see consoleLoginScript)
+		log.Print("console: that browser was signed in: it keeps this back for a page that is opened from a QR code or another app, and went straight on")
 	}
 	set, rests := s.pin.state(s.cfg.StateDir)
 	respond(w, map[string]any{"pin": set, "rests": rests, "browsers": s.consoles.count(s.cfg.StateDir)})
