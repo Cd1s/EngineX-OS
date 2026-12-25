@@ -811,6 +811,49 @@ func TestASongThatComesAtTheSecondTry(t *testing.T) {
 	}
 }
 
+// A download whose line was cut begins again in the same file, which is empty then. A CDJ that reads in that moment gets its piece whole and
+// a little later, or is told that it is not here yet, and never a short one that looks like the end of the song.
+func TestALineThatIsCutGivesNoShortPiece(t *testing.T) {
+	file, err := os.Create(filepath.Join(t.TempDir(), "song.wav"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	song := clickWAV(120, 1)
+	f := &cdjFetch{file: file, total: int64(len(song)), users: 1}
+	stop, over := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(over)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			_, _ = file.WriteAt(song, 0)
+			_ = file.Truncate(0)
+		}
+	}()
+	a, piece := &cdjComing{f: f, file: file, total: f.total}, make([]byte, 32<<10)
+	whole := 0
+	for end := time.Now().Add(2 * time.Second); time.Now().Before(end); {
+		n, err := a.ReadAt(piece, 1000, 20*time.Millisecond)
+		if errors.Is(err, prolink.ErrNotYet) {
+			continue
+		}
+		if err != nil || !bytes.Equal(piece[:n], song[1000:1000+len(piece)]) {
+			t.Errorf("%d of %d bytes, %v", n, len(piece), err)
+			break
+		}
+		whole++
+	}
+	close(stop)
+	<-over
+	if whole == 0 && !t.Failed() {
+		t.Error("nothing was read")
+	}
+}
+
 // The lists of a service can have thousands of songs. The card is made anew with each song that is fetched, and every packet to a CDJ, each
 // beat too, asks for it meanwhile: it gets the one before, at once.
 func TestTheBeatsDoNotWaitForALongList(t *testing.T) {
