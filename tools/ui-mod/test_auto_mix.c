@@ -146,7 +146,7 @@ static void test_level(void)
         if (strange < low) low = strange;
         if (alike > high) high = alike;
         assert(fabsf(sqrtf(c * c + d * d) - 1.0f) < 1e-4f); /* songs that are not on the same beat: no hole at all */
-        if (i) assert(c > sc_am_curve((float)(i - 1) / 1000, 1));
+        if (i) assert(i < 990 ? c > sc_am_curve((float)(i - 1) / 1000, 1) : c >= sc_am_curve((float)(i - 1) / 1000, 1)); /* a sine is flat at its top */
         assert(fabsf(sc_am_sin(x) - sinf((float)M_PI / 2 * x)) < 1e-5f);
         if (i) assert(a > sc_am_curve((float)(i - 1) / 1000, 0));
     }
