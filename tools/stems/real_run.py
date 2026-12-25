@@ -7,8 +7,10 @@ what is needed, the real model, and the finished files. No test of the suites: i
 """
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import sys
+import tempfile
 import time
 import wave
 
@@ -34,7 +36,8 @@ def stick(root):
     root = Path(root)
     (root / 'Engine Library' / 'Database2').mkdir(parents=True)
     (root / 'Music').mkdir()
-    db = sqlite3.connect(root / 'Engine Library' / 'Database2' / 'm.db')
+    here = Path(tempfile.mkdtemp()) / 'm.db'  # written here and copied: a Mac refused SQLite's journal on a drive it had just met
+    db = sqlite3.connect(here)
     db.executescript('''CREATE TABLE Information (id INTEGER PRIMARY KEY, uuid TEXT);
 CREATE TABLE Track (id INTEGER PRIMARY KEY, length INTEGER, path TEXT, filename TEXT, title TEXT, artist TEXT, streamingSource TEXT, uri TEXT, dateAdded INTEGER,
                     originDatabaseUuid TEXT, originTrackId INTEGER);''')
@@ -49,6 +52,7 @@ CREATE TABLE Track (id INTEGER PRIMARY KEY, length INTEGER, path TEXT, filename 
         db.execute('INSERT INTO Track VALUES (?, 15, ?, ?, ?, ?, NULL, NULL, ?, NULL, NULL)', (i, '../Music/' + name, name, name[:-4], 'Artist', i))
     db.commit()
     db.close()
+    shutil.copyfile(here, root / 'Engine Library' / 'Database2' / 'm.db')
     print('stick:', sorted(os.listdir(root / 'Music')))
 
 
