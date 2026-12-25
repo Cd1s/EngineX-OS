@@ -75,16 +75,59 @@ func parseHeadphoneSound(raw json.RawMessage) (bool, error) {
 // level: what was stored, or the lowest one: the first time a Mod is heard it is quiet.
 func (s ModSound) level() int { return min(max(s.Level, 1), soundLevels) }
 
-// soundMods are the Mods that may play now, in the order of their IDs. Those a drive or a quarantine has taken away keep their setting.
+// canSound: the Mod is in use and asks for the headphones. One that is switched off, not valid or set aside takes nobody's place.
+func (mod Mod) canSound() bool {
+	return mod.HeadphoneSound && mod.Enabled && mod.Valid && !mod.Quarantined
+}
+
+// soundMods are the Mods in use that the DJ has allowed, in the order of their IDs. Those a drive or a quarantine has taken away keep their setting.
 func soundMods(list []Mod, state State) []Mod {
 	var on []Mod
 	for _, mod := range list {
-		if s := state.Mods[mod.ID].Sound; s != nil && s.On && mod.HeadphoneSound && mod.Enabled && mod.Valid && !mod.Quarantined {
+		if s := state.Mods[mod.ID].Sound; s != nil && s.On && mod.canSound() {
 			on = append(on, mod)
 		}
 	}
 	slices.SortFunc(on, func(a, b Mod) int { return strings.Compare(a.ID, b.ID) })
 	return on
+}
+
+// soundPlaces are those of them that play. More than the hook has room for come together when a Mod is switched on again that was allowed before: who has a
+// pipe keeps it, so nobody falls silent for a Mod that comes later, and that one waits until a place is free. After a restart nobody has one, and the first
+// by ID get them.
+func (m *Manager) soundPlaces(on []Mod) []Mod {
+	if len(on) <= maxSoundMods {
+		return on
+	}
+	var has, waits []Mod
+	for _, mod := range on {
+		if m.hasSoundPipe(mod.ID) {
+			has = append(has, mod)
+		} else {
+			waits = append(waits, mod)
+		}
+	}
+	places := append(has, waits...)[:maxSoundMods]
+	slices.SortFunc(places, func(a, b Mod) int { return strings.Compare(a.ID, b.ID) })
+	return places
+}
+
+func (m *Manager) hasSoundPipe(id string) bool {
+	st, err := os.Lstat(m.SoundPipe(id))
+	return err == nil && st.Mode().Type() == os.ModeNamedPipe
+}
+
+// markSoundWaits tells the card which Mods are allowed and have no place.
+func (m *Manager) markSoundWaits(list []Mod, state State) {
+	on := soundMods(list, state)
+	if len(on) <= maxSoundMods {
+		return
+	}
+	places := m.soundPlaces(on)
+	for i := range list {
+		same := func(mod Mod) bool { return mod.ID == list[i].ID }
+		list[i].SoundWaits = slices.ContainsFunc(on, same) && !slices.ContainsFunc(places, same)
+	}
 }
 
 // SetModSound is the switch and the level on the Mod's card. level 0 leaves it as it is.
@@ -111,6 +154,7 @@ func (m *Manager) SetModSound(id string, on *bool, level int) error {
 	if ms.Sound != nil {
 		sound = *ms.Sound
 	}
+	was := sound.On
 	if on != nil {
 		sound.On = *on
 	}
@@ -122,13 +166,7 @@ func (m *Manager) SetModSound(id string, on *bool, level int) error {
 		if !m.HasHeadphones() {
 			return ErrNoHeadphones
 		}
-		others := 0
-		for other, s := range state.Mods {
-			if other != id && s.Sound != nil && s.Sound.On && slices.ContainsFunc(list, func(mod Mod) bool { return mod.ID == other && mod.HeadphoneSound }) {
-				others++
-			}
-		}
-		if others >= maxSoundMods {
+		if !was && list[i].canSound() && len(soundMods(list, state)) >= maxSoundMods {
 			return fmt.Errorf("at most %d Mods can play into the headphones", maxSoundMods)
 		}
 	}
@@ -151,10 +189,7 @@ func (m *Manager) syncSoundLocked(list []Mod, state State) error {
 	phones := m.HasHeadphones()
 	var on []Mod
 	if phones && !m.isSafeModeQuarantinedState(state) {
-		on = soundMods(list, state)
-	}
-	if len(on) > maxSoundMods {
-		on = on[:maxSoundMods]
+		on = m.soundPlaces(soundMods(list, state))
 	}
 	if err := os.MkdirAll(filepath.Join(m.soundDir, ".state"), 0o755); err != nil {
 		return err
@@ -217,7 +252,7 @@ func (m *Manager) soundBeforeStart(mod Mod) {
 	word := "off"
 	if !m.HasHeadphones() {
 		word = "none"
-	} else if s := state.Mods[mod.ID].Sound; s != nil && s.On && !m.isSafeModeQuarantinedState(state) {
+	} else if s := state.Mods[mod.ID].Sound; s != nil && s.On && !m.isSafeModeQuarantinedState(state) && m.soundPlaceFor(mod.ID) {
 		if err := makeSoundPipe(filepath.Join(m.soundDir, mod.ID)); err == nil {
 			word = "on"
 		}
@@ -229,6 +264,21 @@ func (m *Manager) soundBeforeStart(mod Mod) {
 	if err != nil {
 		log.Printf("mods: %s: headphones: %v", mod.ID, err)
 	}
+}
+
+// soundPlaceFor: this Mod has its pipe, or fewer than all places are taken.
+func (m *Manager) soundPlaceFor(id string) bool {
+	if m.hasSoundPipe(id) {
+		return true
+	}
+	entries, err := os.ReadDir(m.soundDir)
+	taken := 0
+	for _, e := range entries {
+		if e.IsDir() && m.hasSoundPipe(e.Name()) {
+			taken++
+		}
+	}
+	return taken < maxSoundMods && (err == nil || errors.Is(err, os.ErrNotExist))
 }
 
 // makeSoundPipe puts a folder with a pipe in place in one step, unless one is there.

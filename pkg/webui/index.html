@@ -1042,6 +1042,7 @@ modSound:['Sound in the headphones','在耳机中播放声音','在耳機中播�
 modSoundSub:['This Mod asks to play into the headphones. Only you hear it: not Master, Booth or Zone, not the recording. It follows the headphone knob.','这个 Mod 请求在耳机中播放声音。只有你能听到：不会进入 Master、Booth、Zone，也不会进入录音。音量跟随耳机旋钮。','這個 Mod 請求在耳機中播放聲音。只有你聽得到：不會進入 Master、Booth、Zone，也不會進入錄音。音量跟隨耳機旋鈕。','Este Mod pide sonar en los auriculares. Solo lo oyes tú: ni Master, ni Booth, ni Zone, ni la grabación. Sigue el mando de auriculares.'],
 modSoundNone:['This Mod can play into the headphones, but this model has no headphone output.','这个 Mod 可以在耳机中播放声音，但这个机型没有耳机输出。','這個 Mod 可以在耳機中播放聲音，但這個機型沒有耳機輸出。','Este Mod puede sonar en los auriculares, pero este modelo no tiene salida de auriculares.'],
 modSoundOff:['This Mod can play into the headphones, but the EngineX sound functions are switched off on this unit.','这个 Mod 可以在耳机中播放声音，但这台机器上的 EngineX 声音功能已关闭。','這個 Mod 可以在耳機中播放聲音，但這台機器上的 EngineX 聲音功能已關閉。','Este Mod puede sonar en los auriculares, pero las funciones de sonido de EngineX están apagadas en este equipo.'],
+modSoundWaits:['Four other Mods play into the headphones already. This one is heard as soon as one of them is switched off.','已有四个其他 Mod 在耳机中播放。关闭其中一个后，就能听到这个 Mod。','已有四個其他 Mod 在耳機中播放。關閉其中一個後，就能聽到這個 Mod。','Ya hay otros cuatro Mods sonando en los auriculares. Este se oye en cuanto se apague uno de ellos.'],
 modSoundLevel:['Level {0} of 10','音量 {0} / 10','音量 {0} / 10','Nivel {0} de 10'],
 modSoundLevelName:['Level in the headphones','耳机音量','耳機音量','Nivel en los auriculares'],
 modEmpty:['No Mods yet','暂无 Mod','暫無 Mod','Aún no hay Mods'],
@@ -2054,7 +2055,7 @@ function renderMods(v){lastMods=v;const list=Array.isArray(v)?v:(v.mods||[]);$('
   box.append(row);if(installed&&m.headphoneSound&&m.valid!==false)box.append(modSoundRow(m,nm.textContent,v.headphones))}}
 // #534: a Mod that asks to play into the headphones has one switch and one level here, under its card. Off until the DJ allows it.
 function modSoundRow(m,name,phones){const id=m.id,s=m.sound||{},on=phones==='yes'&&!!s.on,row=document.createElement('div'),txt=document.createElement('div'),b=document.createElement('b'),sub=document.createElement('span');
- row.className='setting mod-sound';txt.className='txt';b.textContent=t('modSound');sub.className='sub';sub.textContent=t(phones==='none'?'modSoundNone':phones==='off'?'modSoundOff':'modSoundSub');txt.append(b,sub);row.append(txt);
+ row.className='setting mod-sound';txt.className='txt';b.textContent=t('modSound');sub.className='sub';sub.textContent=t(phones==='none'?'modSoundNone':phones==='off'?'modSoundOff':on&&m.soundWaits?'modSoundWaits':'modSoundSub');txt.append(b,sub);row.append(txt);
  if(phones!=='yes')return row;
  const send=q=>action(async()=>{try{await modPost({id,action:'sound',...q})}finally{await showMods()}});
  const sw=document.createElement('label'),c=document.createElement('input');sw.className='sw';c.type='checkbox';c.checked=on;c.setAttribute('aria-label',name+': '+t('modSound'));c.onchange=()=>send({on:c.checked});sw.append(c,document.createElement('span'));row.append(sw);

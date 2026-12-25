@@ -84,6 +84,8 @@ type Mod struct {
 	// HeadphoneSound: it asks to play into the headphones; Sound is what the DJ has set, nil before the first time.
 	HeadphoneSound bool      `json:"headphoneSound,omitempty"`
 	Sound          *ModSound `json:"sound,omitempty"`
+	// SoundWaits: it is allowed, and as many Mods as there is room for play already.
+	SoundWaits bool `json:"soundWaits,omitempty"`
 }
 
 // ModState tracks whether an individual mod is enabled or quarantined.
@@ -873,6 +875,7 @@ func (m *Manager) discoverLocked() ([]Mod, error) {
 	if result == nil {
 		result = make([]Mod, 0)
 	}
+	m.markSoundWaits(result, state)
 	return result, nil
 }
 

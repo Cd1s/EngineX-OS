@@ -40,6 +40,7 @@ type modItemResponse struct {
 	// HeadphoneSound: the Mod asks to play into the headphones (#534); Sound is the DJ's switch and level for it.
 	HeadphoneSound bool           `json:"headphoneSound,omitempty"`
 	Sound          *mods.ModSound `json:"sound,omitempty"`
+	SoundWaits     bool           `json:"soundWaits,omitempty"` // allowed, but four others play already
 }
 
 type modsListResponse struct {
@@ -139,6 +140,7 @@ func (s *Server) handleMods(w http.ResponseWriter, r *http.Request) {
 
 				HeadphoneSound: m.HeadphoneSound,
 				Sound:          m.Sound,
+				SoundWaits:     m.SoundWaits,
 			})
 			if m.HeadphoneSound && res.Headphones == "" {
 				res.Headphones = modHeadphones(mgr)

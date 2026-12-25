@@ -291,6 +291,156 @@ func TestModSoundForSoManyMods(t *testing.T) {
 	d.want("one for another", "1 m0\n3 m2\n4 m3\n5 m4\n", "m1", "off nothing", "m4", "on pipe")
 }
 
+// fullDeck: five Mods that ask, m0 to m3 allowed and in use, m4 in use and not allowed.
+func fullDeck(t *testing.T) *soundDeck {
+	d := newSoundDeck(t, "jp24")
+	for i := range maxSoundMods + 1 {
+		id := "m" + strconv.Itoa(i)
+		d.install(id, "1.0.0", asksForSound)
+		d.enable(id, true)
+		if i < maxSoundMods {
+			if err := d.allow(id, true, i+1); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := d.allow("m4", true, 5); err == nil {
+		t.Fatal("five Mods in use were allowed")
+	}
+	return d
+}
+
+func (d *soundDeck) waits() string {
+	d.Helper()
+	list, err := d.m.Discover()
+	if err != nil {
+		d.Fatal(err)
+	}
+	var ids []string
+	for _, mod := range list {
+		if mod.SoundWaits {
+			ids = append(ids, mod.ID)
+		}
+	}
+	return strings.Join(ids, " ")
+}
+
+// Only a Mod that is in use has one of the four places. What the DJ allowed once and does not use any more must not keep a Mod out that is in use.
+func TestModSoundPlacesAreForModsInUse(t *testing.T) {
+	for how, leaves := range map[string]func(d *soundDeck){
+		"switched off": func(d *soundDeck) { d.enable("m1", false) },
+		"set aside after a crash": func(d *soundDeck) {
+			d.m.mu.Lock()
+			defer d.m.mu.Unlock()
+			state := d.m.loadStateLocked()
+			ms := state.Mods["m1"]
+			ms.Quarantined = true
+			state.Mods["m1"] = ms
+			if err := d.m.saveStateLocked(state); err != nil {
+				d.Fatal(err)
+			}
+		},
+		"no longer valid": func(d *soundDeck) {
+			list, err := d.m.Discover()
+			if err != nil {
+				d.Fatal(err)
+			}
+			i := slices.IndexFunc(list, func(mod Mod) bool { return mod.ID == "m1" })
+			if err := os.Remove(filepath.Join(list[i].Dir, "start.sh")); err != nil {
+				d.Fatal(err)
+			}
+			if list, _ = d.m.Discover(); list[i].Valid {
+				d.Fatal("m1 is still valid")
+			}
+		},
+	} {
+		t.Run(how, func(t *testing.T) {
+			d := fullDeck(t)
+			leaves(d)
+			if err := d.allow("m4", true, 5); err != nil {
+				t.Fatalf("a fifth Mod, with three of the four in use: %v", err)
+			}
+			d.want("m1 is not in use", "1 m0\n3 m2\n4 m3\n5 m4\n", "m1", map[bool]string{true: "off nothing", false: " nothing"}[how == "set aside after a crash"], "m4", "on pipe")
+			if got := d.waits(); got != "" {
+				t.Errorf("%s waits", got)
+			}
+		})
+	}
+	t.Run("a Mod that is off may be allowed", func(t *testing.T) { // it takes no place as long as it is off
+		d := fullDeck(t)
+		d.enable("m4", false)
+		if err := d.allow("m4", true, 5); err != nil {
+			t.Fatal(err)
+		}
+		d.want("four play", "1 m0\n2 m1\n3 m2\n4 m3\n", "m4", " nothing")
+	})
+}
+
+// Five that are allowed and in use: one was off while another got its place, and comes back. The four that play go on, the late one waits, and says so.
+func TestModSoundALateOneWaitsForAPlace(t *testing.T) {
+	d := fullDeck(t)
+	d.enable("m0", false)
+	if err := d.allow("m4", true, 5); err != nil {
+		t.Fatal(err)
+	}
+	pipes := map[string]os.FileInfo{}
+	four := []string{"m1", "m2", "m3", "m4"}
+	for _, id := range four {
+		st, err := os.Lstat(d.m.SoundPipe(id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pipes[id] = st
+	}
+	untouched := func(when string) {
+		t.Helper()
+		for _, id := range four {
+			if st, err := os.Lstat(d.m.SoundPipe(id)); err != nil || !os.SameFile(st, pipes[id]) {
+				t.Errorf("%s: %s lost its pipe (%v)", when, id, err)
+			}
+		}
+	}
+	d.starts = nil
+	d.enable("m0", true)
+	d.want("m0 is back", "2 m1\n3 m2\n4 m3\n5 m4\n", "m0", "off nothing", "m4", "on pipe")
+	untouched("m0 is back")
+	if got := strings.Join(d.starts, ","); got != "off nothing" {
+		t.Errorf("the script of m0 found %q", got)
+	}
+	if got := d.waits(); got != "m0" {
+		t.Errorf("the card says that %q waits", got)
+	}
+	if err := d.allow("m0", true, 9); err != nil { // it is allowed: its level can be set, and it stays where it is
+		t.Errorf("level of the one that waits: %v", err)
+	}
+	if err := d.m.ApplyActiveOverlay(""); err != nil {
+		t.Fatal(err)
+	}
+	d.want("still", "2 m1\n3 m2\n4 m3\n5 m4\n", "m0", "off nothing")
+	untouched("still")
+
+	d.enable("m2", false)
+	d.want("a place is free", "9 m0\n2 m1\n4 m3\n5 m4\n", "m0", "on pipe", "m2", " nothing")
+	if got := d.waits(); got != "" {
+		t.Errorf("%s waits", got)
+	}
+
+	// a restart with five: four of them, and every script finds what is so afterwards
+	d.enable("m2", true)
+	if err := os.RemoveAll(d.m.soundDir); err != nil {
+		t.Fatal(err)
+	}
+	d.starts = nil
+	d.m.StartEnabled()
+	d.want("after a restart", "9 m0\n2 m1\n3 m2\n4 m3\n", "m3", "on pipe", "m4", "off nothing")
+	if got := strings.Join(d.starts, ","); got != "on pipe,on pipe,on pipe,on pipe,off nothing" {
+		t.Errorf("after a restart the scripts found %q", got)
+	}
+	if got := d.waits(); got != "m4" {
+		t.Errorf("after a restart %q waits", got)
+	}
+}
+
 // On a drive a Mod is what is in its folder now: allowed for that, not for whatever comes next under its name.
 func TestModSoundOfAModOnADrive(t *testing.T) {
 	media := t.TempDir()

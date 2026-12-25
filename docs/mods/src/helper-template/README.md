@@ -118,7 +118,7 @@ This needs EngineX OS 5.4.0.5 r8 or later. An older one ignores the entry: your 
 Then your script and your helper find two paths in their environment, and write 48 kHz, 16 bit (little endian), stereo into the first one:
 
 - `ENGINEX_MOD_SOUND`: a named pipe. It is there only while the DJ allows it.
-- `ENGINEX_MOD_SOUND_STATE`: a file with one word, for you to show: `on`, `off` (the DJ has not allowed it) or `none` (this unit has no
+- `ENGINEX_MOD_SOUND_STATE`: a file with one word, for you to show: `on`, `off` (the DJ has not allowed it, or four other Mods play already) or `none` (this unit has no
   headphones: SC5000, SC5000M, SC6000, SC6000M).
 
 `sound.go` in this folder is a complete example, a helper that plays a WAV file. In short:
@@ -148,7 +148,7 @@ What to know:
 - **Whole frames.** Write a multiple of 4 bytes. One program at a time.
 - **Level.** A full sample of yours is as loud as one of a song in the DJ's cue. The headphone knob and the level on your card act on it, and
   what is louder than a loud song is turned down. The first time the DJ hears you, the level is at its lowest.
-- Up to 4 Mods can have the headphones at the same time.
+- Up to 4 Mods can have the headphones at the same time. Another one waits, and gets its pipe when one of them is switched off.
 - **Keys.** Write `headphoneSound` exactly like this, and `true` without quotes.
 
 For every Mod, with tiles or without: at most 512 files in `qmlFiles` and `assets` together, 8 MiB of QML and 16 MiB of assets. On a USB

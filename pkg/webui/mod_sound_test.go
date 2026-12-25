@@ -87,7 +87,7 @@ func TestModSoundCard_534(t *testing.T) {
 	if !strings.Contains(string(page), `if(installed&&m.headphoneSound&&m.valid!==false)box.append(modSoundRow(m,nm.textContent,v.headphones))`) {
 		t.Error("the card does not ask the Mod")
 	}
-	for _, key := range []string{"modSound", "modSoundSub", "modSoundNone", "modSoundOff", "modSoundLevel", "modSoundLevelName"} {
+	for _, key := range []string{"modSound", "modSoundSub", "modSoundNone", "modSoundOff", "modSoundWaits", "modSoundLevel", "modSoundLevelName"} {
 		m := regexp.MustCompile(`(?m)^` + key + `:\[(.*)\],$`).FindSubmatch(page)
 		if m == nil || strings.Count(string(m[1]), "','") != 3 {
 			t.Errorf("%s is not there in four languages", key)
@@ -114,6 +114,7 @@ const show=r=>flat(r).map(e=>e.type==='checkbox'?'switch:'+e.checked:e.type==='r
  console.log(show(modSoundRow(m({on:true,level:4}),'Player','yes')));
  console.log(show(modSoundRow(m({on:true,level:4}),'Player','none')));
  console.log(show(modSoundRow(m({on:true,level:4}),'Player','off')));
+ console.log(show(modSoundRow({...m({on:true,level:4}),soundWaits:true},'Player','yes')));
  const r=flat(modSoundRow(m({on:true,level:4}),'Player','yes')),c=r.find(e=>e.type==='checkbox'),s=r.find(e=>e.type==='range');
  s.value='6';s.oninput();await s.onchange();c.checked=false;await c.onchange();
  console.log(sent.join(' '));
@@ -123,6 +124,7 @@ const show=r=>flat(r).map(e=>e.type==='checkbox'?'switch:'+e.checked:e.type==='r
 modSound|modSoundSub|modSoundLevel 4|switch:true|slider:1,10,4
 modSound|modSoundNone
 modSound|modSoundOff
+modSound|modSoundWaits|modSoundLevel 4|switch:true|slider:1,10,4
 {"id":"player","action":"sound","level":6} look {"id":"player","action":"sound","on":false} look
 `
 	if err != nil || string(out) != want {
