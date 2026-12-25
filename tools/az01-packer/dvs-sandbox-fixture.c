@@ -330,6 +330,47 @@ static unsigned wires_cut(void) {
     return *cut;
 }
 
+/* SBX_UNIT=1 (SYSTEM ONE): places 5 and 6 of a frame are no sound but the left and the right motor platter, as the chip behind that unit's front panel writes
+ * them: a 4-bit count of the marks that went past, and the time of the last one in 20 bits, 1/64 of a sample each. The check says in /tmp/unit (dvs_ask.py)
+ * how fast both turn, how loud the first and the second record are on their inputs, and how much an open input hisses. */
+static struct unit { double turns[2], loud[2], hiss, marks; } *unit;
+static void unit_open(void) {
+    static int asked;
+    if (asked) return;
+    asked = 1;
+    const int fd = env_uint("SBX_UNIT", 0u) ? open("/tmp/unit", O_CREAT | O_RDWR | O_CLOEXEC, 0644) : -1;
+    if (fd < 0) return;
+    void *m = ftruncate(fd, (off_t)sizeof *unit) == 0 ? mmap(NULL, sizeof *unit, PROT_READ, MAP_SHARED, fd, 0) : MAP_FAILED;
+    close(fd);
+    if (m != MAP_FAILED) unit = m;
+}
+static void unit_platters(int32_t *out, unsigned long frames) {
+    static double at[2], time_now;
+    static long mark[2];
+    static uint32_t word[2];
+    static uint32_t seed = 7u;
+    if (!unit || in_channels != 6u) return;
+    for (unsigned long i = 0; i < frames; i++, out += 6u, time_now += 1.0) {
+        for (unsigned p = 0u; p < 2u; p++) {
+            const double step = unit->turns[p] * unit->marks / hw_rate_hz;
+            at[p] += step;
+            const long now = (long)floor(at[p]);
+            if (now != mark[p]) { /* one word a sample, as there */
+                const double when = time_now + 1.0 - (step > 0.0 ? (at[p] - (double)now) / step : (at[p] - (double)now - 1.0) / step);
+                mark[p] = now;
+                word[p] = ((uint32_t)now & 15u) << 28 | ((uint32_t)(int64_t)(when * 64.0) & 0xfffffu) << 8;
+            }
+            out[4u + p] = (int32_t)word[p];
+        }
+        for (unsigned c = 0u; c < 4u && unit->hiss > 0.0; c++) {
+            double sum = -6.0;
+            for (int k = 0; k < 12; k++) { seed = seed * 1664525u + 1013904223u; sum += seed / 4294967296.0; }
+            const double v = (double)out[c] + sum * unit->hiss * 2147483648.0;
+            out[c] = v > 2147483647.0 ? 2147483647 : v < -2147483648.0 ? -2147483647 - 1 : (int32_t)v;
+        }
+    }
+}
+
 static void loop_read(int32_t *out, snd_pcm_sframes_t frames);
 /* SBX_TONES=1: capture channel c (0-based) carries its own steady tone, 311 + 137 * c Hz at -12 dBFS, so the output
  * shows which capture channels Engine really uses. */
@@ -524,6 +565,7 @@ snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t *pcm, void *buf, snd_pcm_uframes_t fra
     say_heard();
     if (tones_on()) { fill_tones(out, (unsigned long)rc); return rc; }
     if (mixer_on()) { mixer_capture(out, (unsigned long)rc); return rc; }
+    unit_open();
     /* The capture pairs, from 0, that the first and the second record are on. SBX_HALVES=1 (SC LIVE 4): two words a frame, pair 0 in their upper halves and
      * pair 1 in the lower ones, as the chip behind that unit's front panel puts its four converter channels together. */
     const int halves = env_uint("SBX_HALVES", 0u) != 0u;
@@ -554,6 +596,12 @@ snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t *pcm, void *buf, snd_pcm_uframes_t fra
                 if (al > cap_peak_in) cap_peak_in = al;
                 if (ar > cap_peak_in) cap_peak_in = ar;
                 int32_t *f = out + i * in_channels + (halves ? 0u : p * 2u);
+                if (unit && unit->loud[p != pair] > 0.0) { /* with all 24 bits of the converter */
+                    const double loud = unit->loud[p != pair] * 65536.0;
+                    f[0] = (int32_t)(fmax(-32768.0 * 65536.0, fmin(32767.0 * 65536.0, l * loud)) / 256.0) * 256;
+                    f[1] = (int32_t)(fmax(-32768.0 * 65536.0, fmin(32767.0 * 65536.0, r * loud)) / 256.0) * 256;
+                    continue;
+                }
                 const unsigned up = halves && p == 1u ? 0u : 16u;
                 f[0] |= (int32_t)((uint32_t)(uint16_t)l << up);
                 f[1] |= (int32_t)((uint32_t)(uint16_t)r << up);
@@ -564,6 +612,7 @@ snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t *pcm, void *buf, snd_pcm_uframes_t fra
         loop_read(out, rc);
     }
     if (recmix_on()) recmix_fill(out, (unsigned long)rc);
+    unit_platters(out, (unsigned long)rc);
     return rc;
 }
 

@@ -79,6 +79,21 @@ static inline void tc_synth_sample(const struct tc_synth *s, double cyc, double 
     *r = (f & TIMECODER_SWITCH_PRIMARY) ? sec : prim;
 }
 
+/* What the cartridge gave a phono preamp that made `pcm` of it, in place: the RIAA curve turned round (3180, 318 and 75 us; the preamp's own end at 3.18 us),
+ * against the level at 1 kHz. */
+static inline void tc_without_preamp(double *pcm, size_t frames, double rate) {
+    const double up = 1.0 / 9.8981, zero[2] = {2.0 * rate * 3180e-6, 2.0 * rate * 75e-6}, pole[2] = {2.0 * rate * 318e-6, 2.0 * rate * 3.18e-6};
+    for (int c = 0; c < 2; c++)
+        for (int k = 0; k < 2; k++) {
+            double x1 = 0.0, y1 = 0.0;
+            for (size_t i = 0; i < frames; i++) {
+                const double x = pcm[i * 2 + (size_t)c], y = ((1.0 + zero[k]) * x + (1.0 - zero[k]) * x1 - (1.0 - pole[k]) * y1) / (1.0 + pole[k]);
+                x1 = x; y1 = y;
+                pcm[i * 2 + (size_t)c] = k ? y : y * up;
+            }
+        }
+}
+
 /* A turntable through a phono input: level follows the needle's speed (flat above half speed), channel gain and azimuth
  * errors, surface noise, turntable rumble and mains hum. `level` is the peak at playing speed. `input_hz`: the input's sampling
  * rate, for a record that is spun: the pickup falls off from 20 kHz on, and the converter's filter ends at half the rate, so the tone

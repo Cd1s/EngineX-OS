@@ -29,6 +29,7 @@
 
 #include "dvs_decoder.h"
 #include "timecoder.h"
+#include "tc_synth.h"
 
 #include <assert.h>
 #include <math.h>
@@ -326,6 +327,49 @@ static void test_system_one(void) {
         }
 }
 
+/* SYSTEM ONE, Deck 2: a cartridge of 6 mV straight on the microphone inputs (110 mV are full scale), the hand moves the record at a twentieth of its speed and
+ * then lets it play. The audio thread follows it to a hundredth, once the decoder has said that a preamp is missing. The same on an ordinary input stands still:
+ * its level is far below what a tracker takes for a record there. */
+static void test_cartridge_on_the_microphones(void) {
+    enum { N = 256, SLOW = 44100 * 2, ALL = SLOW + 44100 };
+    struct tc_synth rec;
+    assert(tc_synth_open(&rec, "serato_2a", 40.0));
+    double *raw = malloc(ALL * 2u * sizeof *raw), at = 10000.0, l, r;
+    assert(raw);
+    for (int i = 0; i < ALL; i++) {
+        tc_synth_sample(&rec, at += (i < SLOW ? 0.05 : 1.0) * 1000.0 / 44100.0, &l, &r);
+        raw[i * 2] = l * (i < SLOW ? 0.5 : 1.0); raw[i * 2 + 1] = r * (i < SLOW ? 0.5 : 1.0);
+    }
+    tc_without_preamp(raw, ALL, 44100.0);
+    for (int way = 0; way < 3; way++) { /* as it is; the decoder has not said so yet; an ordinary input */
+        fresh_ring(&g_ring);
+        g_ring.active_mask = 2u;
+        g_ring.sounds = dvs_rt_sound_channels("RMZ2");
+        g_ring.pair[0] = 2u; g_ring.pair[1] = 1u; g_ring.pair[2] = g_ring.pair[3] = DVS_RT_PAIR_INVALID;
+        g_ring.mics = way == 2 ? 0u : dvs_rt_mic_pair("RMZ2") + 1u;
+        g_ring.curve = way == 0 ? 2u : 0u;
+        g_ring.carrier[1] = 1000;
+        int32_t buf[N * 6];
+        double went[2] = {0.0, 0.0};
+        uint32_t seen = __atomic_load_n(&g_ring.queue[1].w, __ATOMIC_RELAXED);
+        for (int i = 0; i + N <= ALL; i += N) {
+            memset(buf, 0, sizeof buf);
+            for (int k = 0; k < N; k++)
+                for (int c = 0; c < 2; c++) buf[k * 6 + c] = (int32_t)(2147483648.0 * 6.0 / 110.0 * 0.5 * raw[(i + k) * 2 + c]);
+            assert(dvs_rt_capture_tap_and_mute(&g_ring, buf, N, DVS_ALSA_FMT_S32_LE, 6u, 24u, 44100u));
+            for (const uint32_t w = __atomic_load_n(&g_ring.queue[1].w, __ATOMIC_RELAXED); seen != w; seen++)
+                went[i >= SLOW] += (double)g_ring.queue[1].v[seen & (DVS_MOTION_QUEUE - 1u)];
+        }
+        const double slow = went[0] / (0.05 * 1000.0 * SLOW / 44100.0), play = went[1] / (1000.0 * (ALL - SLOW) / 44100.0);
+        printf("  cartridge on %s: %.3f of the way at a twentieth of the speed, %.3f at playing speed\n", way == 2 ? "an ordinary input" : way ? "the microphones, not yet known" : "the microphones", slow, play);
+        if (way == 0) assert(fabs(slow - 1.0) < 0.03 && fabs(play - 1.0) < 0.01);
+        else if (way == 2) assert(fabs(slow) < 0.5);
+        else assert(fabs(play - 1.0) < 0.02);
+    }
+    free(raw);
+    tc_synth_close(&rec);
+}
+
 /* Concurrent SPSC producer + off-RT dvs_decoder consumer (TSan-clean proof). */
 static int g_prod_done;
 static int g_cons_locked;
@@ -424,6 +468,7 @@ int main(void) {
     test_unavailable_pair_is_not_reported_muted();
     test_zero_leakage_jc11_and_jp21();
     test_system_one();
+    test_cartridge_on_the_microphones();
     test_concurrent_spsc_decode();
     printf("PASS: test_dvs_rt (board matrix, JC11/JP21 zero-leakage mute, concurrent SPSC decode)\n");
     return 0;
