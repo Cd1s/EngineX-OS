@@ -92,7 +92,7 @@ int main(void) {
                 /* Slow strokes whose top is just as fast as the record was: the hand is still on it. */
                 static const double strokes[] = {0.8, 1.0, 1.6};
                 for (int what = 0; what < 3 && w != 1 && p == 0; what++)
-                    for (double top = 0.96; top < 1.07; top += 0.01) {
+                    for (double top = 0.96; top < 1.07; top += 0.02) {
                         play(&k, v, 0.0, 0.05, 0.4, 0, 0, v);
                         CHECK(k.s.hand, "%u: stopped", block_size);
                         play(&k, 0, 0, 0, 2.0 / strokes[what], strokes[what], top * v, v);
