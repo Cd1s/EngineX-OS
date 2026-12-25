@@ -161,7 +161,8 @@
 		for (let d = 1; d <= 4; d++) {
 			const look = looks[d]
 			if (!look) continue
-			const h = scAm.heard[d] || (scAm.heard[d] = {song: look.song, ms: 0, at: now, touched: 0, pos: look.pos})
+			const h = scAm.heard[d] || (scAm.heard[d] = {song: look.song, ms: 0, at: now, touched: 0, ownUntil: 0, pos: look.pos})
+			let touched = false
 			if (h.song !== look.song) {
 				h.song = look.song; h.ms = 0
 				delete scAm.played[d]; delete scAm.ours[d] // also when it is the same one again: somebody has loaded it
@@ -171,13 +172,14 @@
 					// On a deck that was emptied while it played Engine starts the next song by itself, also when PLAY is off there since. Nobody asked for it.
 					if (look.plays) scAmPlay(d, false)
 				}
-				else h.touched = now
+				else touched = true
 			}
 			else if (look.plays) h.ms += Math.min(1000, now - h.at)
-			else if (Math.abs(look.pos - h.pos) > 5 && scAm.into !== d) h.touched = now // it stands, and its place moves: a hand
+			else if (Math.abs(look.pos - h.pos) > 5 && scAm.into !== d) touched = true // it stands, and its place moves: a hand
 			if (h.ms >= scAmPlayedMs) scAm.played[d] = look.song
 			const hands = scAmHand(d)
-			if (scAmMoved(h.hands, hands)) h.touched = now
+			if (scAmMoved(h.hands, hands)) touched = true
+			if (touched && now >= h.ownUntil) h.touched = now
 			h.hands = hands; h.at = now; h.pos = look.pos
 			// After a transition that the DJ took over, the old song runs out beside the new one. Continue would play another one there.
 			if (scAm.guard[d] && (scAm.guard[d] !== look.song || !look.plays)) delete scAm.guard[d]
@@ -435,6 +437,7 @@
 		w.plays = b.plays
 		if (gone < scAm.ms + 40 && a.pos < scAm.plan.toMs + 60) return
 		scAm.phase = "close"; scAm.at = now
+		scAm.heard[scAm.out].ownUntil = now + 2000 // our own stop, and its pitch put back, are no hand: the deck is free for the next song at once
 		scAmPlay(scAm.out, false)
 	}
 	function scAmClose(a, b, now) {

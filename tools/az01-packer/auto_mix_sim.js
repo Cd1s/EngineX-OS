@@ -65,7 +65,8 @@ function unit(source, opts) {
         case "Track/TrackId": return {string: s ? String(s.id) : ""}
         case "Track/TrackNetworkPath": case "Track/FileName": return {string: ""}
         case "PlayState": return {state: sim.stale ? sim.stale[d].plays : x.plays}
-        case "Play": return {get state() { return x.plays }, set state(v) { sim.log.push([sim.now, (v ? "play " : "stop ") + d]); x.plays = v && !!s; if (s && !v) x.latch = false
+        case "Play": return {get state() { return x.plays }, set state(v) { sim.log.push([sim.now, (v ? "play " : "stop ") + d]); if (s && !v) x.latch = false
+            if (!v) sim.later.push([sim.now + 40, () => { x.plays = false }]); else x.plays = !!s // a stop takes a moment
             if (v && x.sync !== "Off") { const m = D.findIndex((y, i) => y && i !== d && y.master && y.plays); if (m > 0) x.speed = Math.max(0, Math.min(1, 0.5 + (bpm(m) / s.bpm - 1) * 50 / o.range)) } }}
         case "OriginalBPM": return {unnormalized: s ? s.bpm : 0}
         case "CurrentBPM": return {unnormalized: bpm(d)}

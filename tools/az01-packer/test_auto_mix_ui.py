@@ -210,6 +210,17 @@ u.root.scPress("/Engine/Deck2/Unload"); u.until(s => s.starts.length === 2); u.r
 assert.deepEqual(u.starts.map(s => s[3]), ["continue", "by itself"]); assert.equal(u.deck[2].plays, false); assert.ok(!(u.blip > 300), "heard for " + u.blip)
 """)
 
+    def test_our_own_stop_is_no_hand(self):
+        self.sim(self.LIST + """
+// two decks: the one whose song has just gone out is free at once, also with its pitch put back. The DJ skips to near the end of the new song right away
+const u = make({decks: 2, list}); u.begin(1, 0); u.until(s => s.starts.length === 1); u.until(s => s.root.scAm.phase === "wait"); u.run(1000)
+u.deck[2].pos = 74000 - 8000 - 7000; const n = u.said("press Track/NextTrack").length; u.run(1500)
+assert.equal(u.said("press Track/NextTrack").length, n + 1); u.until(s => s.starts.length === 2); assert.equal(u.starts[1][3], "mix")
+// a hand on that deck a moment later still counts
+const v = make({decks: 2, list}); v.begin(1, 0); v.until(s => s.starts.length === 1); v.until(s => s.root.scAm.phase === "wait"); v.run(2500); v.deck[1].pos = 5000
+v.deck[2].pos = 40000; const m = v.said("press Track/NextTrack").length; v.run(6000); assert.equal(v.said("press Track/NextTrack").length, m); v.run(3000); assert.equal(v.said("press Track/NextTrack").length, m + 1)
+""")
+
     def test_a_song_that_is_loaded_again_by_hand_stays(self):
         self.sim(self.LIST + """
 // deck 2 has played it to the end; the DJ takes it from the list once more, to play it again: it is theirs now
