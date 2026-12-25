@@ -93,7 +93,13 @@ func TestPlayWAV(t *testing.T) {
 
 	f = listen()
 	go func() { // the DJ switches it off after a moment
-		_, _ = io.ReadFull(f, make([]byte, 4096))
+		for n := 0; n < 4096; { // before somebody writes a pipe says that it has ended, and that is no reason to go
+			k, err := f.Read(make([]byte, 1000))
+			if err != nil && err != io.EOF {
+				break
+			}
+			n += k
+		}
 		f.Close()
 	}()
 	refused(good, "switched the sound off")
