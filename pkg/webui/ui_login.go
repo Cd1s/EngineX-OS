@@ -468,12 +468,9 @@ func (s *Server) loginStart(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		flow.key, flow.Target = q.Key, q.URL
-	} else if base, _ := s.relaySettings(); base != "" && provider != "applemusic" {
+	} else if base, _ := s.relaySettings(); base != "" && provider != "applemusic" && s.relayRegister(r.Context(), flow) {
 		// The relay has no Apple Music page; that login stays on the deck's own page.
-		// The relay opens a session by itself when a phone arrives first, so a
-		// failed registration here does not stop the QR code from working.
 		flow.viaRelay = true
-		s.relayRegister(r.Context(), flow)
 		flow.Target = s.relayPage(flow)
 	} else {
 		s.uiMu.Lock()
