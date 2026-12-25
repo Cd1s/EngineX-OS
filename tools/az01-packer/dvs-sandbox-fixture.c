@@ -38,6 +38,8 @@
 #define M_PI 3.14159265358979323846
 #endif
 
+#include "../shadow-twin/no_draw.h"
+
 typedef struct _snd_pcm snd_pcm_t;
 typedef unsigned long snd_pcm_uframes_t;
 typedef long snd_pcm_sframes_t;
@@ -312,6 +314,22 @@ static void say_heard(void) {
     if (fd >= 0 && pwrite(fd, &at, sizeof at, 0) < 0) fd = -1;
 }
 
+/* SBX_CUT=1: the check that turns the unit's switch also says here what that switch cuts off in the wire: bit 0 AUX, bit 1 MIC 1, bit 2 MIC 2. */
+static unsigned wires_cut(void) {
+    static volatile const uint8_t *cut;
+    if (!cut) {
+        static const uint8_t none;
+        cut = &none;
+        const int fd = env_uint("SBX_CUT", 0u) ? open("/tmp/cut", O_CREAT | O_RDWR | O_CLOEXEC, 0644) : -1;
+        if (fd >= 0) {
+            void *m = ftruncate(fd, 1) == 0 ? mmap(NULL, 1, PROT_READ, MAP_SHARED, fd, 0) : MAP_FAILED;
+            if (m != MAP_FAILED) cut = m;
+            close(fd);
+        }
+    }
+    return *cut;
+}
+
 static void loop_read(int32_t *out, snd_pcm_sframes_t frames);
 /* SBX_TONES=1: capture channel c (0-based) carries its own steady tone, 311 + 137 * c Hz at -12 dBFS, so the output
  * shows which capture channels Engine really uses. */
@@ -506,31 +524,39 @@ snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t *pcm, void *buf, snd_pcm_uframes_t fra
     say_heard();
     if (tones_on()) { fill_tones(out, (unsigned long)rc); return rc; }
     if (mixer_on()) { mixer_capture(out, (unsigned long)rc); return rc; }
-    unsigned pair = env_uint("SBX_DVS_PAIR", 0u);
+    /* The capture pairs, from 0, that the first and the second record are on. SBX_HALVES=1 (SC LIVE 4): two words a frame, pair 0 in their upper halves and
+     * pair 1 in the lower ones, as the chip behind that unit's front panel puts its four converter channels together. */
+    const int halves = env_uint("SBX_HALVES", 0u) != 0u;
+    const int multi = scen_pair3_pcm != NULL;
+    const unsigned cut = halves ? wires_cut() : 0u;
     if (in_channels < 2u) in_channels = 2u;
-    if (pair * 2u + 1u >= in_channels) pair = 0u;
-    int multi = scen_pair3_pcm != NULL;
+    const unsigned pairs = halves ? 2u : in_channels / 2u, second = env_uint("SBX_PAIR2", 2u);
+    unsigned pair = multi ? env_uint("SBX_PAIR1", 1u) : env_uint("SBX_DVS_PAIR", 0u);
+    if (pair >= pairs) pair = 0u;
     if (check_trigger() && ((scen_pcm && scen_pos < scen_frames) ||
                             (scen_pair3_pcm && scen_pair3_pos < scen_pair3_frames))) {
         cap_blocks_fed++;
         for (snd_pcm_sframes_t i = 0; i < rc; i++) {
             for (unsigned c = 0u; c < in_channels; c++) out[i * in_channels + c] = 0;
-            for (unsigned p = 0u; p < 4u && p * 2u + 1u < in_channels; p++) {
+            for (unsigned p = 0u; p < 4u && p < pairs; p++) {
                 int16_t *src = NULL;
                 size_t *pos = NULL, limit = 0;
-                if (multi && p == 1u) { src = scen_pcm; pos = &scen_pos; limit = scen_frames; }
-                else if (multi && p == 2u) { src = scen_pair3_pcm; pos = &scen_pair3_pos; limit = scen_pair3_frames; }
-                else if (!multi && p == pair) { src = scen_pcm; pos = &scen_pos; limit = scen_frames; }
+                if (p == pair) { src = scen_pcm; pos = &scen_pos; limit = scen_frames; }
+                else if (multi && p == second) { src = scen_pair3_pcm; pos = &scen_pair3_pos; limit = scen_pair3_frames; }
                 if (!src || !pos || *pos >= limit) continue;
                 int16_t l = src[*pos * 2 + 0], r = src[*pos * 2 + 1];
                 (*pos)++;
-                if (p == 1u || (!multi && p == pair)) cap_frames_fed++;
+                if (cut & (p == 0u ? 1u : 2u)) l = 0;
+                if (cut & (p == 0u ? 1u : 4u)) r = 0;
+                if (p == pair) cap_frames_fed++;
                 int32_t al = l < 0 ? -(int32_t)l : (int32_t)l;
                 int32_t ar = r < 0 ? -(int32_t)r : (int32_t)r;
                 if (al > cap_peak_in) cap_peak_in = al;
                 if (ar > cap_peak_in) cap_peak_in = ar;
-                out[i * in_channels + p * 2u + 0u] = (int32_t)((uint32_t)(uint16_t)l << 16);
-                out[i * in_channels + p * 2u + 1u] = (int32_t)((uint32_t)(uint16_t)r << 16);
+                int32_t *f = out + i * in_channels + (halves ? 0u : p * 2u);
+                const unsigned up = halves && p == 1u ? 0u : 16u;
+                f[0] |= (int32_t)((uint32_t)(uint16_t)l << up);
+                f[1] |= (int32_t)((uint32_t)(uint16_t)r << up);
             }
         }
     } else {
@@ -685,6 +711,24 @@ __attribute__((destructor)) static void on_exit_flush(void) {
     if (audit_inited) flush_leak_log();
 }
 
+/* SBX_LEVELS=<file>: what reaches the sockets, period by period, for a check that has to be sure of every single one: a row of float32, the seconds of the
+ * record that were heard, whether it turns, and the greatest sample of each output channel since the row before. */
+static void say_levels(const int32_t *data, unsigned long frames) {
+    static int fd = -2;
+    if (fd == -2) {
+        const char *path = getenv("SBX_LEVELS");
+        fd = path && *path ? open(path, O_CREAT | O_WRONLY | O_APPEND | O_CLOEXEC, 0644) : -1;
+    }
+    if (fd < 0) return;
+    float row[2u + 8u] = {(float)((double)scen_pos / clock_hz), (float)__atomic_load_n(&trigger_active, __ATOMIC_ACQUIRE)};
+    for (unsigned long i = 0; i < frames; i++)
+        for (unsigned c = 0u; c < out_channels && c < 8u; c++) {
+            const float v = fabsf((float)data[i * out_channels + c] / 2147483648.0f);
+            if (v > row[2u + c]) row[2u + c] = v;
+        }
+    if (write(fd, row, sizeof row) != (ssize_t)sizeof row) fd = -1;
+}
+
 /* SBX_CLICKS=<file>: one line for every click that output 1 plays, "<ns since 1970 at which it is heard> <samples in the next 40 ms that are loud>": where it
  * rises out of 40 ms of quiet and is loud within 3 ms. A period is heard one buffer after there was room for it, as on a unit's sound card
  * (link-beat-check.py). */
@@ -737,6 +781,7 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buf, snd_pcm_uframe
     snapshot_dvs_status();
     pace_stream(0, frames);
     if (buf && frames) hear_clicks((const int32_t *)buf, frames);
+    if (buf && frames) say_levels((const int32_t *)buf, frames);
     return real_writei(pcm, buf, frames);
 }
 

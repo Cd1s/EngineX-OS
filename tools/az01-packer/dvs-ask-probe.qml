@@ -46,6 +46,14 @@ Item {
     property var taken: null
     function watch(d) { seen = []; watched = d }
     function watchEnd() { watched = 0; return seen }
+    // Where two decks stand, read in one moment, for as long as `pair` is a list: [clock, deck 1, deck 2]
+    property var pair: null
+    Timer { interval: 30; repeat: true; running: probe.pair !== null; onTriggered: probe.pair.push([Date.now(), ms(1, "TrackPosition"), ms(2, "TrackPosition")]) }
+    // The deck of the other turntable, for the whole of a script (SBX_BESIDE)
+    property var far: null
+    property int farDeck: 0
+    Timer { interval: 400; repeat: true; running: probe.far !== null; onTriggered: probe.far.push([Date.now(), ms(probe.farDeck, "TrackPosition")]) }
+    function pairEnd() { const p = pair; pair = null; return p }
     // The decoder's own words, asked for here: the page's copy (scDvsSnap) is up to 2 s old while nothing has changed that the page goes by.
     property var fresh: ({})
     property var freshReq: null

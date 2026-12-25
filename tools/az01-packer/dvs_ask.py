@@ -5,6 +5,8 @@
 
 The script has run(ask). `ask` puts songs on decks, turns records under a hand, writes settings and asks the interface in JavaScript
 (dvs-ask-probe.qml). SBX_KEYLOCK=1 or 0: Key Lock on or off for every deck that gets a song; a deck follows its record the same way with both (#333).
+SBX_BESIDE=1 (JP21, RMZ2): the unit's other turntable plays all the time as well: Deck 1 follows a record on AUX while Deck 2 on the microphone inputs is looked at,
+or the other way round. Its fader is down, its record never changes, and at the end it is checked that its deck went evenly with it through all of the script.
 SBX_HOLD=1: the unit stays up afterwards; put JavaScript into <work dir>/ask.js and read <work dir>/ask.out.
 """
 import http.server
@@ -59,6 +61,9 @@ def turning(speed, seconds, wow=0.0010, flutter=0.0006):
 
 
 UP = None  # the needle is up
+BESIDE = 1.03  # how fast the other turntable turns (SBX_BESIDE)
+MICS = ("JP21", "RMZ2")  # Deck 2's turntable is on MIC 1 and MIC 2 there, and its setting has a name of its own (ui_settings.go)
+SECOND = "/tmp/dvs-pair3.wav"  # what the other turntable's input hears
 
 
 class Ask:
@@ -70,6 +75,9 @@ class Ask:
         self.turn = 0.0
         self.lock, self.failed, self.rate_in = threading.Lock(), [], RATE
         self.log = open(work + "/ask.log", "a")
+        self.beside = (1 if deck == 2 else 2) if os.environ.get("SBX_BESIDE") == "1" and board in MICS else 0
+        self.beside_clock = []  # when, how much of the records had been heard, and which start of them it was
+        self.starts = 0
         me = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -148,11 +156,16 @@ class Ask:
             return {}
 
     def settings(self, **kv):
+        if self.beside:
+            kv.setdefault("dvs_deck%d" % self.beside, "traktor")
         with open(self.conf + ".new", "w") as f:
-            f.write("lang=en\n" + "".join("%s=%s\n" % p for p in kv.items()))
+            f.write("lang=en\n" + "".join("%s=%s\n" % ("dvs_mics" if k == "dvs_deck2" and self.board in MICS else k, v) for k, v in kv.items()))
         os.rename(self.conf + ".new", self.conf)
         want = kv.get("dvs_deck%d" % self.deck, "off")
         self.until('pack()["scDvsDeck%d"] === "%s"' % (self.deck, want), 20)  # the interface asks for the settings every few seconds
+        for d in range(1, 5):
+            if d != self.deck and "dvs_deck%d" % d in kv:
+                self.until('pack()["scDvsDeck%d"] === "%s"' % (d, kv["dvs_deck%d" % d]), 20)
         for d in range(1, 5):
             if "dvs_start%d" % d in kv:
                 self.until('pack()["scDvsStart%d"] === %d' % (d, kv["dvs_start%d" % d]), 20)
@@ -195,6 +208,9 @@ class Ask:
         with wave.open(self.root + name + ".new", "wb") as w:
             w.setnchannels(2); w.setsampwidth(2); w.setframerate(RATE); w.writeframes(pcm.tobytes())
         os.rename(self.root + name + ".new", self.root + name)
+        if self.beside and name != SECOND:
+            seconds, name = len(pcm) / 2 / RATE + 60.0, SECOND
+            self.record("traktor_b", [(30.0, steady(BESIDE, seconds))], SECOND)
         return len(pcm) / 2 / RATE
 
     def input_rate(self):
@@ -213,7 +229,37 @@ class Ask:
         except OSError:
             return 0.0
 
+    def beside_begin(self):
+        self.song(self.beside, 126, 600)
+        for line in open(self.conf):  # the mode the bench has begun with, for the scripts that keep it; and the other deck's beside it
+            if line.split("=")[0] in ("dvs_deck%d" % self.deck, "dvs_mics" if self.deck == 2 else ""):
+                self.settings(**{"dvs_deck%d" % self.deck: line.strip().split("=")[1]})
+                break
+        self.js("const l = opt('/Engine/Mixer/Channel%d/Volume/Level'); if (l) l.value = 0; far = []; farDeck = %d; 1" % (self.beside, self.beside))
+
+        def listen():
+            while True:
+                if os.path.exists(self.trigger):
+                    self.beside_clock.append((time.time(), self.heard(), self.starts))
+                time.sleep(0.02)
+        threading.Thread(target=listen, daemon=True).start()
+
+    def beside_end(self):
+        rows = np.array(self.js("(function () { const f = far; far = null; return f })()"), float) / 1000
+        clock, worst, looks = np.array(self.beside_clock), 0.0, 0
+        for n in range(1, self.starts + 1):
+            c = clock[clock[:, 2] == n]
+            if len(c) < 200:
+                continue
+            r = rows[(rows[:, 0] > c[0, 0] + 4.0) & (rows[:, 0] < c[-1, 0] - 0.3)]  # it has been found again, and the record has not stopped yet
+            off = r[:, 1] - BESIDE * np.interp(r[:, 0], c[:, 0], c[:, 1])
+            if len(off) > 5:  # one look alone may be an old one, when the interface was busy with a new song; a deck that slips stays beside its record
+                off = np.median([off[:-2], off[1:-1], off[2:]], axis=0)
+                worst, looks = max(worst, float(np.abs(off - np.median(off)).max())), looks + len(off)
+        self.check(looks > 20 and worst < 0.15, "the other turntable all the while: Deck %d went with its own record, never more than %.3f s off it, in %d looks" % (self.beside, worst, looks))
+
     def start(self):
+        self.starts += 1
         if os.environ.get("SBX_SLIP") == "1":  # any check once more with SLIP on: a needle that is put down elsewhere stays there (#506)
             self.js('tr("/Engine/Deck%d/Track/SlipMode").state = true' % self.deck)
         open(self.trigger, "w").close()
@@ -287,7 +333,11 @@ def main():
         check = importlib.util.module_from_spec(spec)
         sys.modules["dvs_ask"] = sys.modules["__main__"]
         spec.loader.exec_module(check)
+        if ask.beside:
+            ask.beside_begin()
         check.run(ask)
+        if ask.beside:
+            ask.beside_end()
         ask.say("FAILED: %d" % len(ask.failed) if ask.failed else "PASS")
         rc = 1 if ask.failed else 0
     except Exception as e:  # said, and the sandbox ends
