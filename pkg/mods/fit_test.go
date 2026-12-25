@@ -22,8 +22,8 @@ func TestFitTheScreensOfThePackages(t *testing.T) {
 		t.Skip("MODS_FIT is not set")
 	}
 	set := pages{ui: arg[0]}
-	if set.history("Skins/Embedded/EmbeddedMain.qml").Old == nil {
-		t.Fatal("the interface folder does not know the screens of older versions: ", set.historyFile())
+	if err := set.load(); err != nil || len(set.old) == 0 {
+		t.Fatal("the interface folder does not know the screens of older versions: ", err)
 	}
 	packages, _ := filepath.Glob(filepath.Join(arg[1], "*.tar.gz"))
 	for _, file := range packages {

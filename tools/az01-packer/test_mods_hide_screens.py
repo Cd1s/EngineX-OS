@@ -28,25 +28,14 @@ MODS = REPO / "docs/mods"
 # "<id> <version>" -> (why it is known, {file: how many lines it hides or brings back}, None for a Mod that draws every screen its own
 # way). A new version of a Mod is looked at anew, and a number is raised only after a look at the lines the failure prints.
 KNOWN = {
-    "settings-polish 1.1.0": (
-        "its list row is from 5.4.0.3: the - and + steppers run round at their ends again (#475, #519)",
-        {"Skins/Embedded/Views/ControlCenter/Tabs/Preferences/Entries/Base/ListEntry.qml": 12}),
-    "prime4-steady-leds 0.1.0": (
-        "its LED file is the stock one of 5.3.0: no LED update after FX Off on Track Load (#481)",
-        {"ControlSurfaceModules/ControlSurfaceModules/DJFxActivate.qml": 36}),
     "xdj-az-ui-theme 3.1.3": (
         "a theme that draws its screens anew: no Track Gain badge, no Tap waveform to preview, hidden Beat FX are listed (#457)", None),
     "practice-mode 1.0.1": (
-        "hides nothing a DJ sees: one line in each file does the same in other words (#530), and three are ours from before 5.4.0.5, "
-        "which work a phase or a tempo out of sight out as well; its waveform is the one that is built for both directions, as stock does, "
-        "so with the Mod on a start takes a little longer. Its three files with the tempo are from before the header followed a control record (5.4.0.5 r2, #537): "
-        "with the Mod on, a deck under DVS shows its own tempo and speed, as in 5.4.0.5; said in the release notes. Its Needle Lock is from before "
-        "5.4.0.5 r5: with the Mod on, SHIFT + tap does not pass it (#553), said there too. Its pitch value is from before Glide to Original Tempo: "
-        "with the Mod on, holding the pitch value does not glide the deck back (12 lines), said on the docs site",
-        {"Skins/Embedded/Items/Bpm.qml": 3, "Skins/Embedded/Views/MainView/PhaseMeter.qml": 2,
-         "Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/BpmInfo.qml": 6,
-         "Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/SpeedInfo.qml": 19,
-         "Skins/EngineOS/UI/CompositeControls/Waveform/Waveform.qml": 5,
+        "one line in each of four files, which its author has changed too, so theirs stays: the phase meter does the same in other words "
+        "(#530); a deck under a control record shows its own tempo as in 5.4.0.5 (#537); SHIFT + tap does not pass its Needle Lock (#553). "
+        "The last two are said in the release notes",
+        {"Skins/Embedded/Items/Bpm.qml": 1, "Skins/Embedded/Views/MainView/PhaseMeter.qml": 1,
+         "Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/BpmInfo.qml": 1,
          "Skins/Embedded/Views/Common/WaveformOverview/WaveformOverviewWithNeedleLock.qml": 1}),
 }
 
