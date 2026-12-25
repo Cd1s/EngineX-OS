@@ -198,6 +198,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r8: #579, analysis files and covers beside the readings, the end of the service** | `pkg/webui/cdj_streams.go`, `pkg/prolink` | 1276, 1277 | `e308c7aa1`, `4b29f3a36`, `8c5612075` | - |
 | **r8: #579, one reading of a song for all, heights of the waveforms, a named encrypted link** | `pkg/prolink/dbanswers.go`, `engine_bridge.go`, `linknote.go` | 1278, 1279, 1280 | `0839ffb70`, `f48890c5e` | firmware 3.64 |
 | **r8: #333, the angle of nothing** | `tools/ui-mod/dvs_motion.h` | 1281 | `4732b7296` | - |
+| **r8: #579, beats on time while the unit analyses songs** | `pkg/resourceguard`, `pkg/prolink/export.go`, `pkg/webui/link_unit.go` | 1282, 1283 | `842d4ec6b`, `3a017ecc2`, `6d801eaba` | BEAT SYNC on the CDJ in the first minutes, while the unit prepares its streaming songs |
 
 ## 1b. Deferred to the next update
 
