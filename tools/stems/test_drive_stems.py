@@ -260,7 +260,7 @@ class TroubleTests(Drive):
     def test_no_room_is_said_before_the_work(self):
         self.song(1)
         m = PlainMaker()
-        with mock.patch.object(d, 'free', return_value=d.KEEP_FREE), self.assertRaisesRegex(d.Stop, 'The drive is full'):
+        with mock.patch.object(d, 'free', return_value=d.KEEP_FREE), self.assertRaisesRegex(d.Stop, 'no room for the next song: 256 MB are free'):
             self.run_it(m)
         self.assertEqual((m.made, self.ours()), ([], []))
 
@@ -445,9 +445,8 @@ class SoundTests(unittest.TestCase):
         p, x = self.coded('a.m4a', 'aac', bit_rate=256000, options={'aac_pns': '0'})
         _, y = self.heard(p)
         self.assertEqual((y.shape[1], self.beside(x, y)), (-(-self.N // 1024) * 1024, 0))
-        with av.open(p) as c:
-            usual = sum(f.samples for f in c.decode(audio=0))
-        self.assertLess(usual, y.shape[1], 'FFmpeg takes the end off, Engine does not')
+        with av.open(p) as c:  # a newer FFmpeg takes the end off, Engine does not
+            self.assertLessEqual(sum(f.samples for f in c.decode(audio=0)), y.shape[1])
 
     def test_a_damaged_place_is_not_guessed(self):
         p, _ = self.coded('a.mp3', 'libmp3lame', bit_rate=320000)
@@ -501,7 +500,9 @@ class FileTests(Drive):
                     self.assertAlmostEqual(s.duration, x.shape[1], delta=rate / 1000)  # the song's, without the encoder's delay
                     dec = av.CodecContext.create('aac', 'r')
                     dec.extradata = s.codec_context.extradata
-                    y = np.concatenate([f.to_ndarray() for q in packets for f in dec.decode(av.Packet(q))], axis=1)[:, 1024:][:, :x.shape[1]]
+                    frames = [f for q in packets for f in dec.decode(av.Packet(q))]
+                    packed = av.AudioResampler(format='flt', layout=frames[0].layout.name, rate=rate)  # an older PyAV cannot give eight planes (engine_aac.py)
+                    y = np.concatenate([g.to_ndarray().reshape(-1, 8) for f in frames for g in packed.resample(f)]).T[:, 1024:][:, :x.shape[1]]
                 self.assertEqual(y.shape[1], x.shape[1])
                 for plane in y:  # every part is a quarter of the left or of the right side
                     left = {k: min(float(np.sum((plane[8:-8] - side[8 + k:len(side) - 8 + k] / 4) ** 2)) for side in x) for k in range(-3, 4)}

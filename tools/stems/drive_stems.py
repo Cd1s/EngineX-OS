@@ -544,8 +544,7 @@ def run(drive, high, better=False, part=(1, 1), maker=None):
             if not file:
                 still_there(lib, uuid)
                 raise LeftOut('its file is not on the drive')
-            if free(ours) < KEEP_FREE + (s.seconds or usual) * BYTES_PER_SECOND:
-                raise Stop('The drive is full. %s made; make room and start this again.' % count(made))
+            room(ours, (s.seconds or usual) * BYTES_PER_SECOND, made)
             stamp = os.stat(file)
             with open(tmp, 'wb') as f:
                 seconds = maker.make(file, f, tell)
@@ -592,6 +591,13 @@ def free(d):
     return shutil.disk_usage(d).free
 
 
+def room(d, size, made):
+    left = free(d)
+    if left < KEEP_FREE + size:
+        raise Stop('There is no room for the next song: %d MB are free on the drive, and %d MB of them stay free for the library. %s made; make room and '
+                   'start this again.' % (left >> 20, KEEP_FREE >> 20, count(made)))
+
+
 def still_there(lib, uuid, made=None):
     """Is this still the drive we began with? Another one may lie at the same place meanwhile."""
     try:
@@ -628,8 +634,7 @@ def join(drive, other):
     os.makedirs(ours, exist_ok=True)
     for name in sorted(k for k, v in theirs.items() if v == 'ours' and k not in there):
         tmp, size = os.path.join(ours, name + '.part'), os.path.getsize(os.path.join(src, OURS, name))
-        if free(ours) < KEEP_FREE + size:
-            raise Stop('The drive is full. %s copied.' % count(n, 'file'))
+        room(ours, size, n)
         try:
             with open(os.path.join(src, OURS, name), 'rb') as a, open(tmp, 'wb') as b:
                 shutil.copyfileobj(a, b, 1 << 20)
