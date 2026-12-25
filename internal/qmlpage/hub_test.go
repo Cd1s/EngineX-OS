@@ -2,14 +2,17 @@ package qmlpage
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
 // QMLPAGE_HUB=<versions>:<official pages>:<Mods>:<newest>[:<out>] shows what becomes of every page of every Mod in the newest version.
+// With <out> Qt's own qmllint (Debian: qt6-declarative-dev-tools) reads each of them: Engine refuses a whole screen over one mistake.
 func TestHubMods(t *testing.T) {
 	arg := filepath.SplitList(os.Getenv("QMLPAGE_HUB"))
 	if len(arg) < 4 {
@@ -58,6 +61,15 @@ func TestHubMods(t *testing.T) {
 				out := filepath.Join(arg[4], m.ID+"-"+m.Version, dst)
 				os.MkdirAll(filepath.Dir(out), 0o755)
 				os.WriteFile(out, []byte(got), 0o644)
+				said, err := exec.Command("/usr/lib/qt6/bin/qmllint", "--bare", out).CombinedOutput()
+				if errors.Is(err, os.ErrNotExist) {
+					t.Fatal("qmllint is not installed: ", err)
+				}
+				for line := range strings.Lines(string(said)) {
+					if strings.Contains(line, "Expected token") || strings.Contains(line, "Unexpected token") || strings.Contains(line, "Failed to parse") {
+						t.Errorf("%s %s: %s", m.ID, m.Version, strings.TrimSpace(line))
+					}
+				}
 			}
 		}
 		if sum.Len() > 0 {

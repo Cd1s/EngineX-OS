@@ -251,3 +251,53 @@ func TestNearestFindsTheVersionAPageWasMadeOf(t *testing.T) {
 		t.Error("no version, no answer")
 	}
 }
+
+// Two statements that theirs has in one line and ours in two (the XDJ-AZ theme 3.1.3 on 5.4.0.5: Engine refused the whole page), and
+// the other way round. Between two words the line break is ours' where the words are.
+func TestLineBreaksAreOursAtOurWords(t *testing.T) {
+	page := func(code string) string { return "Item {\n\tfunction draw() {" + code + "}\n}\n" }
+	for name, c := range map[string]struct{ old, theirs, ours, want string }{
+		"new statement before one in the same line": {
+			page(" query = low + mid\n\t\tlast = 1 "), page(" query = low + mid + blue\n\t\tlast = 1 "),
+			page("\n\t\tconst fade = wave ? low : \"\"\n\t\tquery = low + mid + fade\n\t\tlast = 1 "), ""},
+		"new statement before a line that theirs changed": {
+			page(" query = low; last = 1 "), page(" query = blue; last = 1 "),
+			page("\n\t\tconst fade = wave ? low : \"\"\n\t\tquery = low; last = 1 "), page("\n const fade = wave ? low : \"\"\n query = blue; last = 1 ")},
+		"new line before a line that theirs changed": {
+			page("\n\t\tlow = 1\n\t\tquery = low + 1\n\t"), page("\n\t\tlow = 1\n\t\tquery = (low || blue) + 1\n\t"),
+			page("\n\t\tlow = 1\n\t\tconst fade = wave ? low : \"\"\n\t\tquery = low + 1 + fade\n\t"),
+			page("\n low = 1\n const fade = wave ? low : \"\"\n query = (low || blue) + 1 + fade\n")},
+		"a statement less": {
+			page(" a = 1\n\t\tb = 2; c = 3; d = 4 "), page(" a = 1\n\t\tb = 2; c = 3; d = 5 "),
+			page("\n\t\ta = 1\n\t\tc = 3; d = 4 "), page(" a = 1\n c = 3; d = 5 ")},
+		"a word in the place of a statement": {
+			page(" go()\n\t\tmove(1); x = 1 "), page(" go()\n\t\tmove(1); x = 2 "),
+			page(" return move(1); x = 1 "), page(" return move(1); x = 2 ")},
+	} {
+		got, r, err := Carry(c.old, c.theirs, c.ours)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if c.want == "" { // both changed the same words: theirs stays
+			if len(r.Left) != 1 || strings.Contains(got, "fade") {
+				t.Errorf("%s: left %q\n%s", name, r.Left, got)
+			}
+			continue
+		}
+		if squeeze(got) != squeeze(c.want) {
+			t.Errorf("%s:\n%s\nwanted\n%s", name, got, c.want)
+		}
+	}
+}
+
+// squeeze takes white space together, a line break is still one.
+func squeeze(s string) string {
+	var out []string
+	for _, line := range strings.Split(s, "\n") {
+		if line = strings.Join(strings.Fields(line), " "); line != "" {
+			out = append(out, line)
+		}
+	}
+	return strings.Join(out, "\n")
+}

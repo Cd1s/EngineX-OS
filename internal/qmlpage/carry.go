@@ -530,20 +530,49 @@ func (c *carrier) mix(b, m, n *member) (string, bool) {
 				}
 				continue
 			}
-			switch { // theirs is as it was: ours in its place
-			case len(their) > 0 && len(our) > 0:
-				changes = append(changes, change{c.m.toks[mu[s.m0].first].start, c.m.toks[mu[s.m1-1].last].end, c.n.text(nu[s.n0].first, nu[s.n1-1].last)})
-			case len(our) > 0 && s.m0 > 0: // something new, behind a word
-				at := c.m.toks[mu[s.m0-1].last].end
-				changes = append(changes, change{at, at, c.n.src[c.n.toks[nu[s.n0].first-1].end:c.n.toks[nu[s.n1-1].last].end]})
-			case len(our) > 0:
-				at := c.m.toks[mu[0].first].start
-				changes = append(changes, change{at, at, c.n.text(nu[s.n0].first, nu[s.n1-1].last) + " "})
-			case s.m0 > 0: // something has gone
-				changes = append(changes, change{c.m.toks[mu[s.m0-1].last].end, c.m.toks[mu[s.m1-1].last].end, ""})
+			// Theirs is as it was: ours in its place. The words on both sides are the same in both, and whether a line begins between
+			// them and the new words is as ours has it: theirs may have written in one line what ours has in two.
+			var ch change
+			var before, behind int // the first words of the new piece and of what follows it, in theirs
+			switch {
+			case len(their) > 0:
+				before, behind = mu[s.m0].first, mu[s.m1-1].last+1
+				ch = change{from: c.m.toks[before].start, to: c.m.toks[behind-1].end}
+			case s.m0 > 0:
+				before = mu[s.m0-1].last + 1
+				behind = before
+				ch = change{from: c.m.toks[before-1].end, to: c.m.toks[before-1].end}
 			default:
-				changes = append(changes, change{c.m.toks[mu[s.m0].first].start, c.m.toks[mu[s.m1-1].last].end, ""})
+				before, behind = mu[0].first, mu[0].first
+				ch = change{from: c.m.toks[before].start, to: c.m.toks[before].start}
 			}
+			if len(our) > 0 {
+				ch.text = c.n.text(nu[s.n0].first, nu[s.n1-1].last)
+			}
+			follows := s.n1 < len(nu) && s.m1 < len(mu) && (s.m0 > 0 || len(our) > 0) // there is a word behind it that must stand apart from the one before
+			switch {
+			case s.m0 == 0 || s.n0 == 0:
+			case len(our) == 0:
+				ch.from = c.m.toks[before-1].end
+			case len(their) == 0:
+				ch.text = c.n.src[c.n.toks[nu[s.n0].first-1].end:c.n.toks[nu[s.n1-1].last].end]
+			case c.n.toks[nu[s.n0].first].nl && !c.m.toks[before].nl:
+				ch.text = "\n" + ch.text
+			case !c.n.toks[nu[s.n0].first].nl && c.m.toks[before].nl && c.m.blank(before):
+				ch.from, ch.text = c.m.toks[before-1].end, " "+ch.text
+			}
+			if follows {
+				first := len(their) == 0 && s.m0 == 0 // right before that word: its line break is in front of the new ones
+				switch line := c.n.toks[nu[s.n1].first].nl; {
+				case line && (first || !c.m.toks[behind].nl):
+					ch.text += "\n"
+				case first:
+					ch.text += " "
+				case !line && c.m.toks[behind].nl && c.m.blank(behind):
+					ch.to, ch.text = c.m.toks[behind].start, ch.text+" "
+				}
+			}
+			changes = append(changes, ch)
 		}
 		return true
 	}
@@ -567,6 +596,11 @@ func (c *carrier) mix(b, m, n *member) (string, bool) {
 		return "", false
 	}
 	return out.String(), true
+}
+
+// blank: only white space lies in front of the word, no comment.
+func (p *page) blank(i int) bool {
+	return i > 0 && strings.TrimSpace(p.src[p.toks[i-1].end:p.toks[i].start]) == ""
 }
 
 // glue appends text and keeps two words from becoming one.
