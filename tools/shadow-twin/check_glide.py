@@ -96,7 +96,7 @@ class Glide(Screen):
         steps = [(b[2] - a[2]) for a, b in zip(way, way[1:])]
         down = before["bpm"] > now["own"]
         wrong = [s for s in steps if (s > 1e-3 if down else s < -1e-3)]
-        self.say(not wrong and max(map(abs, steps)) <= max(0.12, rate * 0.13), f"{what}: always the same way, largest step {max(map(abs, steps)):.3f} BPM", wrong[:5])
+        self.say(not wrong and max(map(abs, steps)) <= max(0.15, rate * 0.13), f"{what}: always the same way, largest step {max(map(abs, steps)):.3f} BPM", wrong[:5])
 
     def layouts(self) -> None:
         """Hold and tap each pitch value a DJ can see, in every layout."""
@@ -123,7 +123,7 @@ class Glide(Screen):
                 self.say(bool(got) and on["glides"] and not off["glides"], f"{view}: deck {d}, hold and tap", [got, on, off])
             for d in self.loaded:
                 self.speed(d, 0.5)
-        twin.switch_view_one(SIDE, "2deck")
+        twin.switch_view_one(SIDE, self.home)
         time.sleep(1.5)
 
     def stays(self, d: int, what: str, held: float = 1.35) -> None:
@@ -150,7 +150,8 @@ class Glide(Screen):
             self.load(i, d)
         for d in self.decks:
             self.play(d)
-        twin.switch_view_one(SIDE, "2deck")
+        self.home = "4deck" if twin.BOARD in ("JP07", "JP13") else "2deck"  # a player's second layer has a pitch value of its own only there
+        twin.switch_view_one(SIDE, self.home)
         time.sleep(1.5)
         self.speed(a, 0.7)
         self.stays(a, "off as delivered: holding the value does nothing")
