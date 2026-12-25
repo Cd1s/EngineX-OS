@@ -6,7 +6,7 @@ Rows marked **`[NO AUTOMATED TEST]`** in the verification column do not yet have
 
 ---
 
-## Regression Table (1271 Rows)
+## Regression Table (1272 Rows)
 
 | # | Behaviour that must keep working | Issue / commit that fixed it | How it is checked (automated test name, or exact real-deck / sandbox step) | Release gate / deck acceptance / recording coverage |
 | --- | --- | --- | --- | --- |
@@ -1281,6 +1281,7 @@ Rows marked **`[NO AUTOMATED TEST]`** in the verification column do not yet have
 | 1278 | **Players that ask for one song together share one reading of its files** (each connection read and parsed all three for itself, up to 48 at once), and what we answer on the status port is for our own network only. | `#579` | `TestPlayersThatAskTogetherShareOneReading`, `TestTheMediumIsToldOnTheLinkOnly` | None beyond the rows above. |
 | 1279 | **Waveform heights in the range of the players, and the album of an Engine library song** (Engine's bytes go to 255, rekordbox writes 0 to 127; an XDJ-AZ was reported to restart on larger ones). | `#579` | `TestWaveformHeightsStayInThePlayersRange`, `TestExportOverviewRoundTrip`, `TestEngineBridgeKeepsTheAlbum` | An Engine drive on an XDJ-AZ or a CDJ-3000: the waveforms look like those of a rekordbox stick, the album is in the song's details. |
 | 1280 | **An encrypted or unknown form of Pro DJ Link is named, not ignored** (CDJ-3000 firmware 3.64, withdrawn): one log line with sizes and first bytes, no address, and a sentence in Web Console > Pro DJ Link > Diagnosis; the connection is closed properly. We decrypt nothing. | `#579` | `TestAnUnknownFormOfTheLinkIsNoted` | Only if a player with such a firmware is at hand: the diagnosis says that it speaks a form we do not know. |
+| 1281 | **A deck that follows a control record never gets a speed that is no number** (second reader: when both channels are silent to the last bit in exactly the sample in which a tone would be heard, its angle is 0 / 0, and that would have stayed in the deck's speed until the record is taken off; nobody has seen it) | `#333` | `tools/ui-mod/test_dvs_motion.c` (`no_angle`), 64 and 32 bit | - |
 
 ## Automated Test Gaps (`[NO AUTOMATED TEST]`)
 1. **Row 1 — Manual cross-unit `MASTER` handoff across all play/pause combinations (`L1 ↔ R2`) (`[NO AUTOMATED TEST]`)**: `test_shadow_master.c` and `ShadowMasterBackTest` verify that silent shadow slots are excluded from `MASTER` election and surrender `MASTER`, and `MasterLedStockTest` pins stock non-master dim level `1`, but no automated dual-Engine test currently exercises manual `MASTER` button presses between two real decks across all four play/pause combinations (`both playing`, `one paused`, `both paused`) to assert that the prior master's LED returns to stock dim level `1` and only one `LEAD` badge remains lit.
