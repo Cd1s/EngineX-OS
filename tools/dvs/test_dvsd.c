@@ -22,6 +22,7 @@
 
 #define _GNU_SOURCE /* sched_setaffinity */
 
+#include "dvs_cores.h"
 #include "timecoder.h"
 #include "../ui-mod/dvs_rt.h"
 #include "tc_synth.h"
@@ -340,6 +341,12 @@ int main(int argc, char **argv) {
         return test_finish(1);
     }
     test_fd = fd;
+
+    for (long n = 1; n <= 16; n++)
+        if (dvs_cores(n) & 1u << 3 || (n == 4 && dvs_cores(n) != 0x05u) || (n == 8 && dvs_cores(n) != 0xf0u) || (n != 4 && n != 8 && dvs_cores(n))) {
+            fprintf(stderr, "FAIL: %ld cores: enginex-dvsd would go to %x\n", n, dvs_cores(n));
+            return test_finish(1);
+        }
 
     /* On a unit with four cores the service keeps off core 3, Engine's sound output, and core 1, the decoders of all decks (#506), and the log of a unit says so.
      * It listens before it is set, so this looks for a while. */

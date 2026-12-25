@@ -3452,7 +3452,16 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         env = dict(self.env, ENGINEX_CUSTOM=str(dest), ENGINEX_TIMESTAMP_FILE=str(self.tmp / 'no-ts'),
                    ENGINEX_CONFIG_DIR=str(root / '.config'), ENGINEX_PID1_COMM=str(self.pid1_systemd()),
                    ENGINEX_STREAMING_ACCOUNTS=str(self.tmp / 'StreamingAccounts.json'),
-                   ENGINEX_PRODUCT_CODE_FILE=str(self.tmp / 'no-product-code'))
+                   ENGINEX_PRODUCT_CODE_FILE=str(self.tmp / 'no-product-code'), ENGINEX_CPU_PRESENT=str(self.tmp / 'cpus'))
+        # Eight cores: the group lets enginex-dvsd go to the fast ones, for Engine's sound output is on core 3 (#506). All else of ours keeps its CPUAffinity.
+        (self.tmp / 'cpus').write_text('0-7\n')
+        res = subprocess.run(['sh', str(ba)], env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn('\nAllowedCPUs=3-7\n', (units / 'enginex-background.slice').read_text())
+        for unit in units.glob('*.service'):
+            if 'Slice=enginex-background.slice' in unit.read_text():
+                self.assertIn('\nCPUAffinity=3\n', unit.read_text(), unit.name)
+        (self.tmp / 'cpus').write_text('0-3\n')
         res = subprocess.run(['sh', str(ba)], env=env, capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
         self.host_commands.write_text('')
@@ -3461,7 +3470,7 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         self.assertTrue((src / 'bin/enginex-perf-tune').stat().st_mode & 0o100)
 
         slice_text = (units / 'enginex-background.slice').read_text()
-        for line in ('AllowedCPUs=3', 'CPUWeight=10', 'IOWeight=10'):
+        for line in ('AllowedCPUs=3\n', 'CPUWeight=10', 'IOWeight=10'):
             self.assertIn(line, slice_text)
 
         guardian_text = (units / 'engine-guardian.service').read_text()

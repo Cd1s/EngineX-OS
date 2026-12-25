@@ -14,6 +14,7 @@
 
 #define _GNU_SOURCE /* sched_setscheduler */
 
+#include "dvs_cores.h"
 #include "dvs_decoder.h"
 #include "../ui-mod/dvs_rt.h"
 #include "../ui-mod/dvs_missing.h"
@@ -246,17 +247,15 @@ static int rate_valid(uint32_t rate) {
  * work is short (well under a millisecond per block) except for a lookup table (0.3 s on a fast host): that one stops for
  * 4 ms in every 8, so nothing else on this CPU ever waits longer than 4 ms.
  *
- * And not on the core of Engine's sound output (#506). The 32-bit Engine, on the units with four cores, ties AudioOut to core 3, where it takes up to two
- * thirds of the time, and the decoders of all decks to core 1. With two records on core 3 as well, one of them not recognised, real-time work fills it: since
- * Linux 6.12 the kernel then takes the core away from every real-time thread, 50 ms in a second (fair_server), for the ordinary tasks that wait. AudioOut
- * among them, and the sound has a hole. Cores 0 and 2 have the room. The log says where it really runs. */
+ * And not on the core of Engine's sound output (#506, dvs_cores.h). The log says where it really runs. */
 static void run_steady(void) {
     const char *stays = NULL;
-    if (sysconf(_SC_NPROCESSORS_CONF) == 4) {
+    const unsigned want = dvs_cores(sysconf(_SC_NPROCESSORS_CONF));
+    if (want) {
         cpu_set_t cores;
         CPU_ZERO(&cores);
-        CPU_SET(0, &cores);
-        CPU_SET(2, &cores);
+        for (int c = 0; c < 8; c++)
+            if (want >> c & 1u) CPU_SET(c, &cores);
         if (sched_setaffinity(0, sizeof cores, &cores) != 0) stays = strerror(errno);
     }
     struct sched_param sp;
