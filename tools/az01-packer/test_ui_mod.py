@@ -21170,6 +21170,16 @@ scDvsOn[1] = true;
 assert.equal(scGlideTick(1, 100), false);
 assert.equal(scGlideActive(1), false);
 assert.equal(decks[1].speed, at); assert.equal(writes.length, n);
+// Deck 2 the same, whose turntable is on the microphone inputs of SC LIVE 4 and SYSTEM ONE; and Deck 1 beside it is as free as ever.
+scDvsOn[1] = false;
+deck(2, {speed: 0.6}); scDvsOn[2] = true;
+assert.equal(scGlideStart(2, 0), false);
+scDvsOn[2] = false;
+assert.equal(scGlideStart(2, 0), true); assert.equal(scGlideStart(1, 0), true); assert.equal(scGlideTick(2, 50), true);
+const at2 = decks[2].speed;
+scDvsOn[2] = true;
+assert.equal(scGlideTick(2, 100), false); assert.equal(scGlideActive(2), false); assert.equal(decks[2].speed, at2);
+assert.equal(scGlideTick(1, 100), true);
 """)
 
     def test_settings_rows_parse_sites_and_i18n(self):
