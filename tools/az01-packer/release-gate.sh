@@ -398,6 +398,15 @@ SH
     fi
     check "$name: stream-sync listens on :8080" wait_for 120 curl -sf -o /dev/null http://127.0.0.1:8080$N_API/ui
     check "$name: UI hook loaded the $LANG_PACK pack" wait_for "$ENGINE_START" grep -aq "packs/$LANG_PACK: [0-9]* files" "$W/$name-engine.log"
+    # A Mod brings copies of the screens of the version its author had. The new version has to know the screens of the one before, or
+    # such a Mod loses what is new on them, or does not come up (tools/ui-mod/page_history.py, pkg/mods).
+    if [ "$name" = old ]; then
+        rm -rf "$W/old-pages"
+        cp -a "$ui/packs/en" "$W/old-pages" || :
+    elif [ "$name" = new ]; then
+        check "new: the screens of $OLDV are known, a Mod made for it keeps working" \
+            python3 -I "$REPO/tools/ui-mod/page_history.py" check "$ui/packs/pages.json.gz" "$ui/packs/en" "$W/old-pages"
+    fi
     in_root $N_ETC/engine-ui-guard post >> "$W/$name-boot.log" 2>&1 || :
 
     # Engine removes a stale /tmp/update-file-url while it starts: a deck owner can only
