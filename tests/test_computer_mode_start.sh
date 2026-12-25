@@ -63,7 +63,7 @@ stand_in engine <<'SH'
 echo engine >> "$T_CALLS.engine"
 [ "${T_CRASH:-}" != 1 ] || exit 17
 cp "$ENGINEX_UI_DIR/boot-token" "$ENGINEX_UI_DIR/boot-ready"
-echo Poweroff > "$ENGINEX_QUIT_REASON_FILE"
+echo "${T_REASON:-Poweroff}" > "$ENGINEX_QUIT_REASON_FILE"
 SH
 export PATH=$B:$PATH T_CALLS=$W/calls T_PANEL=$W/panel T_MOUNTS=$W/mounts
 export ENGINEX_UI_DIR=$U ENGINEX_PRIMARY_UI_DIR=$U ENGINEX_LEGACY_UI_DIR=$W/legacy ENGINEX_GUARD_RUN_DIR=$R/guard ENGINEX_GUARD_PRE_MARK=$R/pre-mark
@@ -192,6 +192,15 @@ want 'no safe mode' no test -e "$U/safe-mode"
 kill "${pids[-1]}"; wait "${pids[-1]}" 2>/dev/null || :
 boot; start; want 'power cut after the minute: Computer Mode again' in_computer_mode
 echo 'PASS always: once per power-on, never stuck'
+
+# an update chosen after Exit goes its way: the reason reaches the official script, and the updated unit starts in Computer Mode again
+rm -f "$try"; boot; start; want 'always' in_computer_mode; over; rm -f "$W/reason"
+T_REASON=UpdateFromUrl start
+[ "$rc" = 0 ] && grep -qx UpdateFromUrl "$W/reason" || fail 'an update after Exit'
+over; want 'the update is still asked for' grep -qx UpdateFromUrl "$W/reason"
+want 'and no crash is counted' no test -e "$U/last-crash"
+boot; start; want 'always, after the update' in_computer_mode; over
+echo 'PASS an update after Exit'
 
 # planck-remote-screen that crashes: the official script starts it again for ever, `watch` ends that. Also when it never runs.
 for how in crash never; do

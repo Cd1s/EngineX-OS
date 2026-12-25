@@ -72,6 +72,12 @@ unit_root() {
     mount -t tmpfs tmpfs "$R/sys"
     mkdir -p "$R/sys/fs/cgroup" "$R/sys/firmware/devicetree/base/chosen"
     for n in class devices bus; do mkdir "$R/sys/$n"; mount --bind "/sys/$n" "$R/sys/$n"; mount -o remount,bind,ro "$R/sys/$n"; done
+    if [ "$BOARD" = NH10 ]; then # it has a battery, and without one its Engine switches the unit off (as fx-led-sandbox.sh)
+        mount -t tmpfs tmpfs "$R/sys/class/power_supply"
+        n=$R/sys/class/power_supply; mkdir "$n/az01-ac-power" "$n/sbs-3-000b"
+        echo Mains > "$n/az01-ac-power/type"; echo 1 > "$n/az01-ac-power/online"
+        echo Battery > "$n/sbs-3-000b/type"; echo Full > "$n/sbs-3-000b/status"; echo 1 > "$n/sbs-3-000b/present"; echo 100 > "$n/sbs-3-000b/capacity"
+    fi
     printf '%s' "$BOARD" > "$R/sys/firmware/devicetree/base/inmusic,product-code"
     printf 'inmusic,%s\0rockchip,%s\0' "${BOARD,,}" "$SOC" > "$R/sys/firmware/devicetree/base/compatible"
     printf 'enginex-start\n' > "$R/sys/firmware/devicetree/base/serial-number"
