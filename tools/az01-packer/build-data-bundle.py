@@ -860,12 +860,16 @@ if [ -x "$bin_dir/engine-ui-guard" ] && [ -f /usr/Engine/Scripts/engine ]; then
     fi
 fi
 
+# PRIME 4 G2 and SYSTEM ONE have eight cores and a kernel that enforces AllowedCPUs. Everything of ours stays on core 3 by its own CPUAffinity; only
+# enginex-dvsd leaves it for the four fast cores, because Engine's sound output is on core 3 (#506, tools/dvs/dvs_cores.h).
+background_cpus=3
+[ "$(cat "${ENGINEX_CPU_PRESENT:-/sys/devices/system/cpu/present}" 2>/dev/null)" != 0-7 ] || background_cpus=3-7
 cat <<EOF > /run/systemd/system/enginex-background.slice
 [Unit]
 Description=EngineX background work on CPU3
 
 [Slice]
-AllowedCPUs=3
+AllowedCPUs=$background_cpus
 CPUWeight=10
 IOWeight=10
 EOF
