@@ -44,9 +44,17 @@ func isWordPart(r rune) bool {
 	return isWordStart(r) || unicode.IsDigit(r) || r == '\u200c' || r == '\u200d'
 }
 
+// deepest: how many objects, statements or texts may stand inside of each other. Each costs stack, and no page needs this many.
+const deepest = 400
+
 func scan(src string) ([]tok, error) {
-	var out []tok
-	nl := true
+	out, _, err := words(src, 0, 0)
+	return out, err
+}
+
+// words reads the words from i on: those of a whole page, or (deep > 0) of a ${…} in a text, up to the "}" that ends it.
+func words(src string, i, deep int) (out []tok, end int, err error) {
+	nl, open := true, 0
 	add := func(k tokKind, from, to int) int {
 		out = append(out, tok{k, nl, from, to})
 		nl = false
@@ -65,7 +73,7 @@ func scan(src string) ([]tok, error) {
 		}
 		return false
 	}
-	for i := 0; i < len(src); {
+	for i < len(src) {
 		c := src[i]
 		switch {
 		case c == '\n':
@@ -82,20 +90,20 @@ func scan(src string) ([]tok, error) {
 		case strings.HasPrefix(src[i:], "/*"):
 			n := strings.Index(src[i+2:], "*/")
 			if n < 0 {
-				return nil, at(src, i, "a comment without an end")
+				return nil, i, at(src, i, "a comment without an end")
 			}
 			nl = nl || strings.Contains(src[i:i+n+4], "\n")
 			i += n + 4
 		case c == '"' || c == '\'':
 			end, err := skipText(src, i)
 			if err != nil {
-				return nil, err
+				return nil, i, err
 			}
 			i = add(tokText, i, end)
 		case c == '`':
-			end, err := skipTemplate(src, i)
+			end, err := skipTemplate(src, i, deep)
 			if err != nil {
-				return nil, err
+				return nil, i, err
 			}
 			i = add(tokText, i, end)
 		case c >= '0' && c <= '9' || c == '.' && i+1 < len(src) && src[i+1] >= '0' && src[i+1] <= '9':
@@ -108,13 +116,13 @@ func scan(src string) ([]tok, error) {
 		case c == '/' && pattern():
 			end, err := skipPattern(src, i)
 			if err != nil {
-				return nil, err
+				return nil, i, err
 			}
 			i = add(tokText, i, end)
 		default:
 			r, size := utf8.DecodeRuneInString(src[i:])
 			if r == utf8.RuneError && size <= 1 {
-				return nil, at(src, i, "not UTF-8")
+				return nil, i, at(src, i, "not UTF-8")
 			}
 			if isWordStart(r) {
 				j := i + size
@@ -133,7 +141,7 @@ func scan(src string) ([]tok, error) {
 				continue
 			}
 			if r >= utf8.RuneSelf || !strings.ContainsRune("{}()[];,<>+-*/%&|^!~?:=.@", r) {
-				return nil, at(src, i, fmt.Sprintf("%q does not belong here", r))
+				return nil, i, at(src, i, fmt.Sprintf("%q does not belong here", r))
 			}
 			n := 1
 			for l := 4; l > 1 && n == 1; l-- {
@@ -144,10 +152,22 @@ func scan(src string) ([]tok, error) {
 					}
 				}
 			}
+			if deep > 0 && n == 1 {
+				if r == '{' {
+					open++
+				} else if r == '}' {
+					if open--; open < 0 {
+						return out, i + 1, nil
+					}
+				}
+			}
 			i = add(tokPunct, i, i+n)
 		}
 	}
-	return out, nil
+	if deep > 0 {
+		return nil, i, at(src, i, "a text without an end")
+	}
+	return out, i, nil
 }
 
 func at(src string, i int, what string) error {
@@ -188,36 +208,25 @@ func skipPattern(src string, i int) (int, error) {
 	return 0, at(src, i, "a pattern without an end")
 }
 
-func skipTemplate(src string, i int) (int, error) {
-	for j := i + 1; j < len(src); j++ {
+// skipTemplate: what stands in ${…} is code like any other, with texts, patterns and comments of its own.
+func skipTemplate(src string, i, deep int) (int, error) {
+	if deep >= deepest {
+		return 0, at(src, i, "too many texts inside of each other")
+	}
+	for j := i + 1; j < len(src); {
 		switch {
 		case src[j] == '\\':
-			j++
+			j += 2
 		case src[j] == '`':
 			return j + 1, nil
 		case strings.HasPrefix(src[j:], "${"):
-			depth := 1
-			for j += 2; j < len(src) && depth > 0; {
-				var err error
-				switch c := src[j]; {
-				case c == '{':
-					depth++
-					j++
-				case c == '}':
-					depth--
-					j++
-				case c == '"' || c == '\'':
-					j, err = skipText(src, j)
-				case c == '`':
-					j, err = skipTemplate(src, j)
-				default:
-					j++
-				}
-				if err != nil {
-					return 0, err
-				}
+			_, end, err := words(src, j+2, deep+1)
+			if err != nil {
+				return 0, err
 			}
-			j--
+			j = end
+		default:
+			j++
 		}
 	}
 	return 0, at(src, i, "a text without an end")

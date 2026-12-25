@@ -239,6 +239,13 @@ MODS_FIT=fails fit_runs 1 'a Mod that cannot be made ready'
 grep -q "the Mods' screens could not be made" "$W/mods-fit.out" || fail 'the log does not say why the Mods are missing'
 [ ! -e "$ENGINEX_UI_DIR/mods-quarantined" ] || fail 'a failed update of the screens must not switch the Mods off for good'
 fit_runs 1 'the start after that'
+# A unit whose interface lies in a second folder: the screens of the first one are for the interface before as well.
+export ENGINEX_PRIMARY_UI_DIR=$W/mods-fit-primary; mkdir -p "$ENGINEX_PRIMARY_UI_DIR/mods-overlay/Skins" "$ENGINEX_UI_DIR/active/Skins"
+echo 'Item { objectName: "pack-0" }' > "$ENGINEX_PRIMARY_UI_DIR/mods-overlay/Skins/Theme.qml"
+echo pack-3b > "$ENGINEX_UI_DIR/.pack-id"
+MODS_FIT=fails fit_runs 1 'a Mod that cannot be made ready, in two folders'
+[ ! -e "$ENGINEX_PRIMARY_UI_DIR/mods-overlay" ] && ! grep -qs pack-0 "$ENGINEX_UI_DIR/active/Skins/Theme.qml" || fail 'the screens of the interface before came from the other folder'
+export ENGINEX_PRIMARY_UI_DIR=$ENGINEX_UI_DIR
 echo pack-4 > "$ENGINEX_UI_DIR/.pack-id"
 : > "$ENGINEX_UI_DIR/mods-quarantined"; fit_runs 0 'Mods in quarantine'; rm "$ENGINEX_UI_DIR/mods-quarantined"
 : > "$ENGINEX_UI_DIR/safe-mode"; fit_runs 0 'the stock interface'

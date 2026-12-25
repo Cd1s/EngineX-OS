@@ -289,14 +289,17 @@ func (q *trackGainQueue) urgentWaiting() bool {
 	return len(q.urgent) > 0
 }
 
-// waitIdle blocks until no deck needs the disk for a job (bulk: one of the backfill's). ok is false when the queue is
-// closing; preempted is true when a preemptible job stopped waiting because a load's job came in (that one must not
-// wait behind a backfill that waits).
-func (q *trackGainQueue) waitIdle(bulk, preemptible bool) (ok, preempted bool) {
+// waitIdle blocks until no deck needs the disk for a job (bulk: one of the backfill's), and until the drive its file lies
+// on is not being ejected. ok is false when the queue is closing; preempted is true when a preemptible job stopped waiting
+// because a load's job came in (that one must not wait behind a backfill that waits).
+func (q *trackGainQueue) waitIdle(file string, bulk, preemptible bool) (ok, preempted bool) {
 	for {
 		wait, why := false, ""
 		if q.busy != nil {
 			wait, why = q.busy(bulk)
+		}
+		if !wait && file != "" && q.leaving != nil && q.leaving(file) { // Engine tries to unmount the drive: not one file of it is opened
+			wait, why = true, "drive ejecting"
 		}
 		q.setPaused(why)
 		if !wait {
@@ -372,15 +375,7 @@ func (q *trackGainQueue) process(t *resourceguard.Throttle, job *trackGainJob) b
 			q.failedTotal++
 		}
 	}
-	ok, preempted := q.waitIdle(job.bulk, job.bulk)
-	for ok && !preempted && q.leaving != nil && q.leaving(job.file) { // Engine tries to unmount the drive: not one file of it is opened
-		q.setPaused("drive ejecting")
-		select {
-		case <-q.ctx.Done():
-		case <-time.After(q.holdPoll):
-		}
-		ok, preempted = q.waitIdle(job.bulk, job.bulk)
-	}
+	ok, preempted := q.waitIdle(job.file, job.bulk, job.bulk)
 	if preempted {
 		q.requeue(job)
 		return false

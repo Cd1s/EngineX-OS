@@ -960,7 +960,7 @@ pre|settings)
         grep -q '"enabled": *true' "$UI/mods-state.json" 2>/dev/null || return 0
         run_mods_overlay --ui-dir "$UI" --media-root "${ENGINEX_BOOT_MEDIA_ROOT:-/media}" 2>&1 && return 0
         echo "engine-ui-guard: the Mods' screens could not be made for this interface: this start is without them" >&2
-        rm -rf "$UI/mods-overlay" 2>/dev/null || :
+        rm -rf "$UI/mods-overlay" "$primary_ui/mods-overlay" 2>/dev/null || : # the second is taken where the first is missing
     }
     run_guardian_tool() {
         if [ -z "${ENGINEX_ENGINE_GUARDIAN:-}" ] && suite_marked_bin; then
@@ -1137,7 +1137,7 @@ pre|settings)
                     cd "$overlay" && find . -type f -name '*.qml' | while IFS= read -r f; do
                         rel=${f#./}
                         mkdir -p "$target/$(dirname "$rel")"
-                        cp -p "$overlay/$rel" "$target/$rel"
+                        cp -p "$overlay/$rel" "$target/$rel" || rm -f "$target/$rel" # a full disk: better the official page than half of one
                     done
                 )
             done

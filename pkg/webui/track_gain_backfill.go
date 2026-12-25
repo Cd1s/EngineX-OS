@@ -168,7 +168,7 @@ func (s *Server) trackGainScan(ctx context.Context, t *resourceguard.Throttle, q
 		}
 		if q.busy != nil && time.Since(last) >= q.holdPoll {
 			// Not preempted by a load's job: the scan only reads the library and stats files.
-			if ok, _ := q.waitIdle(true, false); !ok {
+			if ok, _ := q.waitIdle("", true, false); !ok {
 				return false
 			}
 			last = time.Now()

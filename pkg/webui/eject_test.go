@@ -197,10 +197,27 @@ func TestLoudnessLetsGoOfADriveBeingEjected(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if st := q.backfillStatus(); st.Paused != "drive ejecting" {
-		t.Errorf("status %+v", st)
+	for end := time.Now().Add(100 * time.Millisecond); time.Now().Before(end); { // and the page says so all the time, without a flicker
+		if st := q.backfillStatus(); st.Paused != "drive ejecting" {
+			t.Fatalf("status %+v", st)
+		}
 	}
+	// A song that a DJ loads from another drive does not wait behind it.
 	short.Store(true)
+	other := filepath.Join(t.TempDir(), "loaded.wav")
+	if err := os.WriteFile(other, []byte("a song"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b.try(t, 0)
+	q.enqueue(&trackGainJob{key: trackGainKey{tgLibUUID, 9}, file: other})
+	soon(t, "the loaded song waits for the drive that is being ejected", func() bool {
+		b.try(t, 0)
+		_, ok := analyzer.LookupLoudnessEntry(tgLibUUID, 9)
+		return ok
+	})
+	if _, one := analyzer.LookupLoudnessEntry(tgLibUUID, 1); one || opened.Load() != 2 {
+		t.Fatalf("a song of the drive was read meanwhile (%d songs opened)", opened.Load())
+	}
 	b.try(t, time.Minute) // it stayed in
 	soon(t, "the songs are not measured", func() bool {
 		_, one := analyzer.LookupLoudnessEntry(tgLibUUID, 1)

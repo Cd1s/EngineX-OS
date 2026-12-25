@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -540,6 +541,7 @@ func TestMods_Security_BracketBalancing(t *testing.T) {
 		{"valid_nested", "Item { Rectangle { width: (10 + 20) } }\n", true},
 		{"valid_strings_with_braces", "Item { Text { text: \"Hello (world) {test}\" } }\n", true},
 		{"valid_comments_with_braces", "Item {\n // { ( unmatched in single-line comment\n /* ( unmatched in multi-line */\n}\n", true},
+		{"valid_patterns_with_braces", "Item {\n property var a: /}/\n property var b: [/[/{(]/g, /\"/]\n text: `${/`/.test(a)}`\n}\n", true},
 		{"invalid_unclosed_brace", "Item {\n", false},
 		{"invalid_extra_brace", "Item { }\n}\n", false},
 		{"invalid_unbalanced_paren", "Item { (\n}\n", false},
@@ -571,6 +573,70 @@ func TestMods_Security_BracketBalancing(t *testing.T) {
 				t.Errorf("case %s: got valid=%v, want %v (error: %q)", tc.name, target.Valid, tc.valid, target.Error)
 			}
 		})
+	}
+}
+
+// Two files of one Mod for the same screen: only one could be there. It was found when the screens were laid out, and then no Mod had its screens.
+func TestTwoFilesForOnePlaceAreRefused(t *testing.T) {
+	mediaRoot, uiDir := t.TempDir(), t.TempDir()
+	modsDir := filepath.Join(mediaRoot, "USB", "mods")
+	createTestMod(t, modsDir, "good", "Skins/Good.qml", "Item {}\n")
+	createTestMod(t, modsDir, "twice", "Skins/Twice.qml", "Item {}\n")
+	dir := filepath.Join(modsDir, "twice")
+	if err := os.WriteFile(filepath.Join(dir, "b.qml"), []byte("Item { x: 1 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(Manifest{ID: "twice", QMLFiles: map[string]string{"view.qml": "Skins/Twice.qml", "b.qml": "Skins/./Twice.qml"}})
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewManager(mediaRoot, uiDir)
+	if err := mgr.SetModEnabled("good", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.SetModEnabled("twice", true); err == nil {
+		t.Error("the Mod with two files for one screen was switched on")
+	}
+	list, err := mgr.Discover()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mod := range list {
+		if mod.ID == "twice" && (mod.Valid || !strings.Contains(mod.Error, "both go to")) {
+			t.Errorf("valid=%v, %q", mod.Valid, mod.Error)
+		}
+	}
+	if err := mgr.ApplyActiveOverlay(""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(uiDir, "mods-overlay/Skins/Good.qml")); err != nil {
+		t.Error(err)
+	}
+}
+
+// A screen is put in place whole or not at all: what cannot be written leaves the one that was there.
+func TestAScreenIsCopiedWholeOrNotAtAll(t *testing.T) {
+	dir := t.TempDir()
+	src, dst := filepath.Join(dir, "new.qml"), filepath.Join(dir, "ui/Main.qml")
+	if err := errors.Join(os.WriteFile(src, []byte("Item { new: 1 }"), 0o644), os.MkdirAll(filepath.Dir(dst), 0o755), os.WriteFile(dst, []byte("Item { old: 1 }"), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyFile(dir, dst); err == nil { // reading fails in the middle of the copy
+		t.Error("a directory was copied")
+	}
+	if got, _ := os.ReadFile(dst); string(got) != "Item { old: 1 }" {
+		t.Errorf("after a copy that failed: %q", got)
+	}
+	before, _ := os.Stat(dst)
+	if err := copyFile(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := os.Stat(dst)
+	if got, _ := os.ReadFile(dst); string(got) != "Item { new: 1 }" || os.SameFile(before, after) {
+		t.Errorf("written into the file that Engine may be reading: %q", got)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, "ui/*")); len(left) != 1 {
+		t.Errorf("left behind: %v", left)
 	}
 }
 

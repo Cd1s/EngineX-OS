@@ -14,6 +14,7 @@ type page struct {
 	toks   []tok
 	header []*member
 	root   *node
+	deep   int // objects and statements around the one that is being read
 }
 
 // node is an object or a group of properties: a type (or a name such as "anchors") and what stands between its braces.
@@ -97,6 +98,20 @@ func parse(src string) (*page, error) {
 	return p, nil
 }
 
+// Balanced: every text, comment and bracket of a page has its end. It does not say that Engine can use the page.
+func Balanced(src string) error {
+	toks, err := scan(src)
+	p := &page{src: src, toks: toks}
+	for i := 0; err == nil && i < len(toks); {
+		if toks[i].kind != tokPunct || !strings.Contains("(){}[]", p.word(i)) {
+			i++
+			continue
+		}
+		i, err = p.group(i)
+	}
+	return err
+}
+
 // importKey: what is imported and under which name; the version number is what may differ.
 func (p *page) importKey(m *member) string {
 	key := ""
@@ -162,7 +177,19 @@ func (p *page) object(i int) (*node, int, error) {
 	return p.body(n, i)
 }
 
+// deeper: another object or statement begins inside of this one; the caller takes it back when it has been read.
+func (p *page) deeper(i int) error {
+	if p.deep++; p.deep > deepest {
+		return p.fail(i, "too much inside of each other")
+	}
+	return nil
+}
+
 func (p *page) body(n *node, i int) (*node, int, error) {
+	defer func() { p.deep-- }()
+	if err := p.deeper(i); err != nil {
+		return nil, i, err
+	}
 	n.open = i
 	for i++; ; {
 		if i >= len(p.toks) {
@@ -392,6 +419,10 @@ func (p *page) group(i int) (int, error) {
 
 // statement reads one statement of code and gives the word after it, a closing ";" not included.
 func (p *page) statement(i int) (int, error) {
+	defer func() { p.deep-- }()
+	if err := p.deeper(i); err != nil {
+		return 0, err
+	}
 	head := func(i int) (int, error) { // the (…) of if, for, while, switch, with
 		if p.word(i) != "(" {
 			return 0, p.fail(i, "( was expected")

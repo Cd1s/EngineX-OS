@@ -105,6 +105,46 @@ func TestParseRefusesWhatItCannotRead(t *testing.T) {
 	}
 }
 
+// What stands in ${…} is code: its texts, patterns and comments may hold any sign.
+func TestCodeInATextIsReadAsCode(t *testing.T) {
+	for _, value := range []string{"`${/`/.test(v) ? \"tick\" : 'no'}`", "`${/* } */ v}`", "`${/}/.exec(v)}`", "`a${ [1, {b: \"}\"}].map(x => { return `${x}}` }) }b`",
+		"`${v // }\n}`", "`\\`${v}`", "`${/[`}/]/g.test(v)}$`"} {
+		p, err := parse("Item {\n    text: " + value + "\n    other: 1\n}")
+		if err != nil {
+			t.Errorf("%s: %v", value, err)
+		} else if got := keys(p.root); got != "text, other" {
+			t.Errorf("%s: read as %s", value, got)
+		}
+	}
+}
+
+// Each level costs stack: a page that never ends going deeper is refused instead of ending the program.
+func TestWhatGoesTooDeepIsRefused(t *testing.T) {
+	const n = 100000
+	for what, src := range map[string]string{
+		"objects":    strings.Repeat("Item{", n) + strings.Repeat("}", n),
+		"groups":     "Item{" + strings.Repeat("a{", n) + strings.Repeat("}", n) + "}",
+		"values":     strings.Repeat("Item{a:", n) + "1" + strings.Repeat("}", n),
+		"components": strings.Repeat("Item{component A:", n) + "Item{}" + strings.Repeat("}", n),
+		"statements": "Item{a:" + strings.Repeat("if(a)", n) + "a}",
+		"others":     "Item{a:" + strings.Repeat("if(a)a;else ", n) + "a}",
+		"loops":      "Item{a:" + strings.Repeat("do ", n) + "a}",
+		"texts":      "Item{a:" + strings.Repeat("`${", n) + strings.Repeat("}`", n) + "}",
+	} {
+		if _, err := parse(src); err == nil {
+			t.Errorf("%s: %d of them inside of each other were read", what, n)
+		}
+	}
+	// Lists that hold something else at their end are code; they are not read again and again on the way back.
+	src := strings.Repeat("Item{a:[", 300) + "1" + strings.Repeat(",1]}", 300)
+	if _, err := parse(src); err != nil {
+		t.Error(err)
+	}
+	if _, err := parse(strings.Repeat("Item{", 300) + strings.Repeat("}", 300)); err != nil {
+		t.Error(err)
+	}
+}
+
 // Every page there is: the Mods of the Hub, our own ones, and, where QMLPAGE_CORPUS names folders, the official ones and those of
 // every version. Reading must also be complete: each word belongs to exactly one entry.
 func TestParseReadsEveryPage(t *testing.T) {
@@ -119,8 +159,9 @@ func TestParseReadsEveryPage(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if filepath.Base(path) == "settings_copy.qml" { // a piece that build_packs.py puts into a page
-				return nil
+			switch filepath.Base(path) {
+			case "settings_copy.qml", "auto_mix.qml": // pieces that build_packs.py puts into a page
+				data = []byte("import QtQuick\nItem {\n" + string(data) + "\n}\n")
 			}
 			n++
 			p, err := parse(string(data))

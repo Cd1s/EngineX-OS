@@ -29,6 +29,8 @@ import (
 	"syscall"
 	"time"
 	"unicode/utf8"
+
+	"github.com/Cd1s/EngineX-OS/internal/qmlpage"
 )
 
 // Manifest defines the metadata and files of an external mod on a USB drive.
@@ -457,6 +459,21 @@ func checkModSize(modDir string, m *Manifest) error {
 	return nil
 }
 
+// checkModTargets refuses two files for one place: only one of them could be there, and which one would be chance.
+func checkModTargets(m *Manifest) error {
+	from := map[string]string{}
+	for _, files := range []map[string]string{m.QMLFiles, m.Assets} {
+		for src, dst := range files {
+			page := filepath.ToSlash(filepath.Clean(dst))
+			if other, ok := from[page]; ok {
+				return fmt.Errorf("%q and %q both go to %q", min(src, other), max(src, other), page)
+			}
+			from[page] = src
+		}
+	}
+	return nil
+}
+
 func mappedBytes(modDir string, m *Manifest) (qml, assets int64) {
 	sum := func(files map[string]string) (n int64) {
 		for src := range files {
@@ -496,6 +513,9 @@ func ValidateMod(modDir string, m *Manifest) error {
 	}
 
 	if err := checkModSize(modDir, m); err != nil {
+		return err
+	}
+	if err := checkModTargets(m); err != nil {
 		return err
 	}
 	for src, dst := range m.QMLFiles {
@@ -616,7 +636,7 @@ func validateQMLMapping(modDir, evalModDir, src, dst string) error {
 	if !utf8.Valid(content) {
 		return fmt.Errorf("QML source file %q is not valid UTF-8", src)
 	}
-	if err := validateQMLBrackets(content); err != nil {
+	if err := qmlpage.Balanced(string(content)); err != nil {
 		return fmt.Errorf("QML source file %q has invalid syntax: %w", src, err)
 	}
 
@@ -640,95 +660,6 @@ func validateScript(modDir, evalModDir, script string) error {
 		}
 	} else {
 		return fmt.Errorf("cannot resolve script %q: %w", script, err)
-	}
-	return nil
-}
-
-func validateQMLBrackets(data []byte) error {
-	var stack []byte
-	n := len(data)
-	i := 0
-	for i < n {
-		b := data[i]
-
-		// Single-line comment //
-		if b == '/' && i+1 < n && data[i+1] == '/' {
-			i += 2
-			for i < n && data[i] != '\n' {
-				i++
-			}
-			continue
-		}
-
-		// Multi-line comment /* ... */
-		if b == '/' && i+1 < n && data[i+1] == '*' {
-			i += 2
-			closed := false
-			for i+1 < n {
-				if data[i] == '*' && data[i+1] == '/' {
-					i += 2
-					closed = true
-					break
-				}
-				i++
-			}
-			if !closed {
-				return errors.New("unclosed multi-line comment in QML")
-			}
-			continue
-		}
-
-		// Strings: ", ', `
-		if b == '"' || b == '\'' || b == '`' {
-			quote := b
-			i++
-			closed := false
-			for i < n {
-				if data[i] == '\\' && i+1 < n {
-					i += 2
-					continue
-				}
-				if data[i] == quote {
-					i++
-					closed = true
-					break
-				}
-				i++
-			}
-			if !closed {
-				return fmt.Errorf("unclosed string literal (%c) in QML", quote)
-			}
-			continue
-		}
-
-		// Brackets
-		if b == '{' || b == '(' {
-			stack = append(stack, b)
-		} else if b == '}' {
-			if len(stack) == 0 {
-				return errors.New("unbalanced '}' in QML: unexpected closing brace")
-			}
-			top := stack[len(stack)-1]
-			if top != '{' {
-				return fmt.Errorf("mismatched closing brace '}': expected match for '%c'", top)
-			}
-			stack = stack[:len(stack)-1]
-		} else if b == ')' {
-			if len(stack) == 0 {
-				return errors.New("unbalanced ')' in QML: unexpected closing parenthesis")
-			}
-			top := stack[len(stack)-1]
-			if top != '(' {
-				return fmt.Errorf("mismatched closing parenthesis ')': expected match for '%c'", top)
-			}
-			stack = stack[:len(stack)-1]
-		}
-
-		i++
-	}
-
-	if len(stack) > 0 {
-		return fmt.Errorf("unclosed '%c' in QML", stack[len(stack)-1])
 	}
 	return nil
 }
@@ -1912,6 +1843,7 @@ func (m *Manager) syncKeyboardOverlay(overlayDir string, appliedFiles []string) 
 	return os.WriteFile(filepath.Join(root, "manifest"), []byte(strings.Join(files, "\n")+"\n"), 0644)
 }
 
+// copyFile puts the whole copy in the place of dst, or leaves dst as it was: a full disk never leaves half a screen behind.
 func copyFile(src, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
 		return err
@@ -1922,16 +1854,24 @@ func copyFile(src, dst string) error {
 	}
 	defer in.Close()
 
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	part := dst + ".part"
+	out, err := os.OpenFile(part, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
 	if err != nil {
 		return err
 	}
-	defer out.Close()
-
-	if _, err := io.Copy(out, in); err != nil {
-		return err
+	if _, err = io.Copy(out, in); err == nil {
+		err = out.Sync()
 	}
-	return out.Sync()
+	if closeErr := out.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(part, dst)
+	}
+	if err != nil {
+		_ = os.Remove(part)
+	}
+	return err
 }
 
 func copyDir(src, dst string) error {
