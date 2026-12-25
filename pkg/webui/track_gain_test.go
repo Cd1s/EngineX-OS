@@ -78,7 +78,7 @@ func tgServer(t *testing.T) (*httptest.Server, string, string) {
 	s.shadow.mediaRoot = media
 	s.shadow.dataRoot = t.TempDir()
 	srv := httptest.NewServer(s)
-	t.Cleanup(srv.Close)
+	t.Cleanup(func() { srv.Close(); s.Close() }) // its queue still reads the folders above, which change back after this
 	return srv, ui, media
 }
 
