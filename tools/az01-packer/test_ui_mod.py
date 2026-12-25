@@ -22217,7 +22217,8 @@ console.log('ok');
                  "pFlashState", "pBackgroundActive", "pPadFlashState", "samplerIndex", "pSamplerFlash", "padPath", "padIndex", "enabled"]
         parts = {k: self.binding(led, k) for k in names}
         if gen:
-            parts.update(on=self.binding(led, "scBeatJumpOn"), color=self.binding(led, "scBeatJumpColor"))
+            parts.update({k: self.binding(led, k) for k in ("scJob", "scPadsMode", "scPadsEnabled", "pScJobEnabled")})  # #573
+            parts.update(on=self.binding(led, "scBeatJumpOn"), color=self.binding(led, "scBeatJumpColor"), prop=self.function(led, "scPadProp"))
         parts["private"] = {k: self.binding(coa, k) for k in ("activeState", "isPressed", "isEditable", "flashActive", "inColor", "outputColor")}
         return parts
 
@@ -22226,7 +22227,8 @@ const L = @LEDS@;
 function ledFor(index) {
     const led = { index, note: 32 + index, usePressed: false, pressedColor: 'white', flashToColor: 'white' };
     const scopes = [led, ctx];
-    for (const [k, v] of Object.entries(L)) if (!['private', 'on', 'color'].includes(k)) getter(led, k, scopes, v);
+    for (const [k, v] of Object.entries(L)) if (!['private', 'on', 'color', 'prop'].includes(k)) getter(led, k, scopes, v);
+    if (L.prop) led.scPadProp = fn(scopes, L.prop);
     if (L.on) { getter(led, 'scBeatJumpOn', scopes, L.on); getter(led, 'scBeatJumpColor', scopes, L.color) }
     getter(led, 'pPressed', scopes, 'pAction');
     getter(led, 'pEditable', scopes, 'pAction');
@@ -25469,7 +25471,7 @@ prop('/Engine/Deck1/Track/LoopRegion2BackgroundActive').translator._s = true;
 const evalBlock = (scopes, expr) => fn(scopes, 'function () {{ return eval(' + JSON.stringify(expr) + ') }}')();
 const evalSimple = (padIdx, flashState) => {{
     deckConfig.tempoSyncedFlashState = flashState;
-    const s = {{ index: padIdx - 1, padIndex: padIdx, scBeatJumpOn: false, scCustomBeatJumpOn: false, scHotCueSlot: padIdx, padState: true, isPressed: false, backgroundActive: false, flashActive: false, isShiftPressed: false }};
+    const s = {{ index: padIdx - 1, padIndex: padIdx, scJob: null, scPadsMode: deckConfig.padsMode, scPadsEnabled: deckConfig.padsEnabled, scBeatJumpOn: false, scCustomBeatJumpOn: false, scHotCueSlot: padIdx, padState: true, isPressed: false, backgroundActive: false, flashActive: false, isShiftPressed: false }};
     s.scHotCueLoopActive = fn([s, {{ Planck, deckConfig }}], 'function () ' + {json.dumps(sim_active)})();
     return evalBlock([s, {{ Planck, deckConfig }}], {json.dumps(sim_val)});
 }};
@@ -25478,7 +25480,7 @@ assert.equal(evalSimple(1, false), 0, 'Simple LED active HCL flash off');
 assert.equal(evalSimple(2, false), 127, 'Simple LED unrelated memory loop stays steady lit');
 assert.equal(evalSimple(3, false), 127, 'Simple LED plain cue stays steady lit');
 
-const evalRgbFlash = (expr, padIdx) => evalBlock([{{ padIndex: padIdx, colorOverride: false, padState: true, pSamplerFlash: 'SAMPLER', pPadFlashState: 'PAD_FLASH', perQuadrantColors: false }}, {{ Planck, deckConfig }}], expr);
+const evalRgbFlash = (expr, padIdx) => evalBlock([{{ padIndex: padIdx, scJob: null, scPadsMode: deckConfig.padsMode, colorOverride: false, padState: true, pSamplerFlash: 'SAMPLER', pPadFlashState: 'PAD_FLASH', perQuadrantColors: false }}, {{ Planck, deckConfig }}], expr);
 assert.equal(evalRgbFlash({json.dumps(rgb_flash)}, 1), 'TEMPO_FLASH', 'RGB LED active HCL pulses tempo-synced');
 assert.equal(evalRgbFlash({json.dumps(rgb_flash)}, 2), 'PAD_FLASH', 'RGB LED unrelated memory loop stays stock');
 assert.equal(evalRgbFlash({json.dumps(quad_flash)}, 1), 'TEMPO_FLASH', 'Quad RGB LED active HCL pulses tempo-synced');
@@ -25899,6 +25901,7 @@ const mod = {{
     scLoopColorProp: prop('/Engine/Deck1/PadModeButton1Color'),
     scResetStemsPage() {{ if (deckConfig.padsModeIsStems) deckConfig.pPadIndexOffset.translator.unnormalized = 0; }},
     get scCustomBeatJumpOn() {{ return g.scIsCustomBeatJump(deckConfig.activeDeckPath); }},
+    scCustomPadsOn: false,
     get scHasCustomPadModes() {{ return g.scHasCustomPadModes; }},
 }};
 Object.defineProperty(mod, 'scCustomOwnerIndex', {{ get: fn([mod, {{ globalConfig: g, deckConfig }}], 'function () ' + {json.dumps(owner_expr)}) }});
@@ -25966,12 +25969,12 @@ assert.deepEqual(writes, [
 
 // RGB LEDs & Simple LEDs light Pads 1..4 in custom Beat Jump mode (Pads 5..8 dark)
 const rgbColors = [0, 1, 2, 3, 4].map(index => {{
-    const sc = [{{ index }}, {{ globalConfig: g, deckConfig }}];
+    const sc = [{{ index, scJob: null }}, {{ globalConfig: g, deckConfig }}];
     assert.equal(fn(sc, 'function () {{ return (' + {json.dumps(rgb_on)} + ') }}')(), true);
     return fn(sc, 'function () {{ return (' + {json.dumps(rgb_col)} + ') }}')();
 }});
 assert.deepEqual(rgbColors, ['#4B88E1', '#47C957', '#ECC622', '#FFFFFF', 'black']);
-const simVals = [0, 1, 2, 3, 4].map(index => fn([{{ index, scBeatJumpOn: false, scCustomBeatJumpOn: true }}, {{ deckConfig }}], 'function () {{ return eval(' + JSON.stringify({json.dumps(sim_val)}) + ') }}')());
+const simVals = [0, 1, 2, 3, 4].map(index => fn([{{ index, scJob: null, scBeatJumpOn: false, scCustomBeatJumpOn: true }}, {{ deckConfig }}], 'function () {{ return eval(' + JSON.stringify({json.dumps(sim_val)}) + ') }}')());
 assert.deepEqual(simVals, [127, 127, 127, 127, 0]);
 
 // Pressing Default Button 0 exits custom Beat Jump and triggers stock PadModeButton0Pressed
@@ -32918,7 +32921,7 @@ class Issue533BeatJumpOnScreenTest(unittest.TestCase):
         self.node("""
 const values = {};
 let lastSeen = '0000';
-const g = { scBeatJumpPads: false, scBeatJumpShown: [0, 0, 0, 0], _custom: 0, _hard: 0 };
+const g = { scBeatJumpPads: false, scBeatJumpShown: [0, 0, 0, 0], scCustomPadDecks: 0, _custom: 0, _hard: 0 };
 const prop = path => ({ translator: { get value() { return values[path] || 0 }, set value(v) { values[path] = v; notify() } } });
 g.pBeatJumpShow = [1, 2, 3, 4].map(n => prop('/GUI/Scripted/EngineXBeatJumpDeck' + n));
 const Planck = { getProperty: prop };

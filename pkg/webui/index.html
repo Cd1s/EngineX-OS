@@ -39,6 +39,7 @@ body:not(.sub1) #s-music .pgs .pausedHint{display:none!important}.offline .rib d
 .rg .txt{display:flex;flex-wrap:wrap;gap:0 12px;flex:1 1 100%}.rg input[type=range]{flex:1 1 40%;min-width:0}.nu{flex:none;font-size:24px}.rg .txt b,.rg .txt .ex{flex:1}.rg .txt .ex b{flex:0 1 auto}.rg .txt .sub{margin:0;font-size:16px;font-weight:600;color:var(--tx);white-space:nowrap}.rg .txt .sub[data-i18n]{order:1;flex:1 1 100%;font-weight:400;color:var(--dim);white-space:normal}#beatFxHideRow:not(.open)+#beatFxHideList{display:none}#failRing{flex:none}#stemsProblems .row::before{content:"×";flex:none;width:30px;height:30px;border-radius:50%;background:var(--s2);font:700 24px/27px var(--ui);text-align:center}#stemsProblems>b{display:block;margin:0 4px 6px}.kid{padding-left:30px}.kid::before{content:"";position:absolute;left:14px;top:14px;bottom:14px;width:5px;border-radius:3px;background:var(--a)}
 .chips,.multi,.seg{display:flex;flex-wrap:wrap;gap:6px;flex:1 1 100%}.chip,.seg button,.multi label,.langs button{min-height:46px;padding:10px 15px;border-radius:12px;background:var(--s2);font-weight:600;font-size:15px;line-height:1.2;display:inline-flex;align-items:center;gap:8px;cursor:pointer}.chip[aria-pressed=true],.seg button.on,.langs button.on{background:var(--a);color:var(--ink)}
 .chip[aria-pressed=true]::before,.seg button.on::before,.langs button.on::before{content:"";flex:none;width:9px;height:9px;border-radius:50%;background:var(--ink);box-shadow:0 0 0 2.5px var(--a),0 0 0 5px var(--ink);margin:0 4px}.chip{min-width:46px}.hero>span{min-width:0}.chip,.tag,.multi label,.hero>span{max-width:100%;word-break:break-word}.chip:disabled{opacity:.45;cursor:default}#cfUrl{padding:12px 0}.two .chip,.langs button{flex:1 1 calc(50% - 6px);min-height:56px}.four{display:grid;grid-template-columns:repeat(4,1fr)}.four .chip{padding:10px 6px;justify-content:center}.long .chip{flex:1 1 100%;min-height:54px}
+.cpads,.cpick{display:grid;gap:10px;flex:1 1 100%;min-width:0}.cpads small,.cpick small{display:block}#customPadsRow .chips{display:flex}.cpr{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin-top:4px}.cpr+.cpr{margin-top:6px}.cpad{min-height:64px;padding:8px 4px;border-radius:8px;background:var(--s2);border-bottom:5px solid var(--k,var(--edge));font-size:13px;line-height:1.2;text-align:center;overflow-wrap:anywhere}.cpad b{display:block;font-size:15px}.cpad.dark{opacity:.6}.cpad[aria-pressed=true]{outline:3px solid var(--tx);outline-offset:-3px}
 .sw{position:relative;width:60px;height:44px;flex:none;display:block}.sw input{position:absolute;top:0;left:0;opacity:0;width:100%;height:100%;margin:0;cursor:pointer}.sw span{position:absolute;left:1px;right:1px;top:6px;height:32px;border-radius:16px;background:var(--s2);pointer-events:none;transition:background-color .15s}.sw span::after{content:"";position:absolute;left:4px;top:4px;width:24px;height:24px;border-radius:50%;border:5px solid var(--tx);transition:transform .15s}.sw input:checked+span{background:var(--a)}.sw input:checked+span::after{transform:translateX(26px);border-color:var(--ink)}.sw input:focus-visible+span{outline:3px solid var(--tx);outline-offset:3px}.sw input:disabled+span{opacity:.4}
 .ck,.multi input{-webkit-appearance:none;appearance:none;position:relative;flex:none;width:44px;height:44px;margin:-4px 0 -4px -8px;cursor:pointer}.ck::before{content:"";position:absolute;left:8px;top:8px;width:28px;height:28px;border-radius:50%;border:3px solid var(--edge)}.ck:checked::before{border:0;background:var(--a)}.ck:checked::after,.multi input:checked::after{content:"";position:absolute;left:18px;top:13px;width:9px;height:15px;border:solid var(--ink);border-width:0 3.6px 3.6px 0;transform:rotate(43deg)}.ck:disabled{cursor:default}.ck:disabled::before{border-style:dotted;opacity:.6}
 .multi label{position:relative;padding:0 14px 0 4px}.multi input{width:36px;margin:0}.multi input::before{content:"";position:absolute;left:8px;top:11px;width:22px;height:22px;border-radius:7px;border:3px solid var(--edge)}.multi input:checked::before{border:0;background:var(--a)}.multi input:checked::after{left:15px;top:14px;width:7px;height:13px}.multi input:disabled{opacity:.5}
@@ -354,6 +355,8 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
   <div class="setting"><div class="txt"><b data-i18n="tPadModeSlot2"></b><span class="sub" data-i18n="sPadModeSlot"></span></div><select id="padModeSlot2" data-i18n-aria="tPadModeSlot2"></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tPadModeSlot3"></b><span class="sub" data-i18n="sPadModeSlot"></span></div><select id="padModeSlot3" data-i18n-aria="tPadModeSlot3"></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tPadModeSlot4"></b><span class="sub" data-i18n="sPadModeSlot"></span></div><select id="padModeSlot4" data-i18n-aria="tPadModeSlot4"></select></div>
+  <div class="setting" id="customPadsRow" hidden><div class="txt"><b data-i18n="tCustomPads"></b><span class="sub" id="customPadsHint" data-i18n="sCustomPads"></span></div><div class="chips" id="cpSets" role="group" data-i18n-aria="cpSets"></div><div class="cpads" id="customPadsGrid"></div><div class="cpick" id="customPadsPick" hidden></div></div>
+  <div class="setting" id="customSplitRow" hidden><div class="txt"><b data-i18n="tCustomSplit"></b><span class="sub" data-i18n="sCustomSplit"></span></div><label class="sw"><input type="checkbox" data-toggle="customPadsSplit"><span></span></label></div>
  </div><small class="lead end" data-lack hidden></small></div>
  <div class="pg" data-pg="screen" data-t="nScreen"><h2 class="pt" data-i18n="nScreen"></h2><div class="set">
   <div class="setting"><div class="txt"><b data-i18n="deckLang"></b><span class="sub" data-i18n="deckLangSub"></span></div><select id="deckLang" data-seg="lang" data-i18n-aria="deckLang"><option value="en">English</option><option value="zh-Hans">简体中文</option><option value="zh-Hant">繁體中文</option><option value="es">Español</option></select></div>
@@ -897,6 +900,38 @@ padFixed:['Slicer Loop','Slicer Loop','Slicer Loop','Slicer Loop'],
 padSampler:['Sampler','采样器','取樣器','Sampler'],
 padStems:['Stems','分轨','分軌','Stems'],
 padBeatJump:['Beat Jump','Beat Jump','Beat Jump','Beat Jump'],
+padCustom:['Custom','自定义','自訂','Personalizado'],
+tCustomPads:['Pads in Custom','自定义模式的打击垫','自訂模式的打擊墊','Pads en Personalizado'],
+sCustomPads:['Tap a pad, then choose what it does. Or begin with a ready-made set.','点一个打击垫，再选它的功能。也可以先用一套现成的。','點一個打擊墊，再選它的功能。也可以先用一套現成的。','Toca un pad y elige qué hace. O empieza con un juego preparado.'],
+cpSets:['Ready-made sets','现成的组合','現成的組合','Juegos preparados'],
+cpSetMix:['Cue, loop, Stems','Cue、循环、分轨','Cue、循環、分軌','Cue, loop, Stems'],
+cpSetCues:['Two cues, vocal only, loop','两个 Cue、只留人声、循环','兩個 Cue、只留人聲、循環','Dos cues, solo voz, loop'],
+cpSetStems:['Stems and rolls','分轨与 Roll','分軌與 Roll','Stems y rolls'],
+cpLeft:['Left deck','左侧碟机','左側碟機','Deck izquierdo'],
+cpRight:['Right deck','右侧碟机','右側碟機','Deck derecho'],
+cpPage2:['Second page: press the pad mode button again.','第二页：再按一次打击垫模式键。','第二頁：再按一次打擊墊模式鍵。','Segunda página: pulsa otra vez el botón de modo de pads.'],
+cpPage2Bank:['Second page: the BANK button.','第二页：BANK 键。','第二頁：BANK 鍵。','Segunda página: botón BANK.'],
+cpPad:['Pad {0}','打击垫 {0}','打擊墊 {0}','Pad {0}'],
+cpCue:['Hot Cue','Hot Cue','Hot Cue','Hot Cue'],
+cpLoop:['Loop','循环','循環','Loop'],
+cpRoll:['Roll','Roll','Roll','Roll'],
+cpBack:['Jump −','跳拍 −','跳拍 −','Salto −'],
+cpFwd:['Jump +','跳拍 +','跳拍 +','Salto +'],
+cpStem:['Stem','分轨','分軌','Stem'],
+cpFx:['Stems FX','分轨效果','分軌效果','Stems FX'],
+cpNone:['Nothing','无','無','Nada'],
+cpDeckLength:['Deck’s length','碟机设定的长度','碟機設定的長度','Longitud del deck'],
+cpVocal:['Vocal','人声','人聲','Voz'],
+cpMelody:['Melody','旋律','旋律','Melodía'],
+cpBass:['Bass','贝斯','貝斯','Bajo'],
+cpDrums:['Drums','鼓','鼓','Batería'],
+cpAcapella:['Vocal only','只留人声','只留人聲','Solo voz'],
+cpInstrumental:['No vocal','去掉人声','去掉人聲','Sin voz'],
+cpBeats:['Lengths are in beats.','长度以拍为单位。','長度以拍為單位。','Las longitudes son en tiempos.'],
+cpNoRoll:['This pad stays dark: the unit has this Roll length only with “Roll pad: hide triplets” the other way.','这个打击垫不亮：需要切换“Roll 打击垫：隐藏三连音”后，碟机才有这个 Roll 长度。','這個打擊墊不亮：需要切換「Roll 打擊墊：隱藏三連音」後，碟機才有這個 Roll 長度。','Este pad queda apagado: el equipo solo tiene esta longitud de Roll con “Pad Roll: ocultar tresillos” al revés.'],
+cpNoFx:['This pad stays dark until Stems FX Pads is on: on the unit, Profile → Playback.','在碟机上打开“分轨效果打击垫”（配置 → 播放）后，这个打击垫才会亮。','在碟機上開啟「分軌效果打擊墊」（設定檔 → 播放）後，這個打擊墊才會亮。','Este pad queda apagado hasta activar Pads de Stems FX: en el equipo, Perfil → Reproducción.'],
+tCustomSplit:['Left and right different','左右两侧不同','左右兩側不同','Izquierda y derecha distintas'],
+sCustomSplit:['Off: both decks have the same pads.','关闭：两侧的打击垫相同。','關閉：兩側的打擊墊相同。','Desactivado: los dos decks tienen los mismos pads.'],
 tBtOut:['Bluetooth speaker output','蓝牙音箱输出','藍牙喇叭輸出','Salida para altavoz Bluetooth'],
 sBtOut:['Bluetooth speaker output adds delay; use it for monitoring.','蓝牙音箱输出会有延迟；仅用于监听。','藍牙喇叭輸出會有延遲；僅用於監聽。','La salida Bluetooth añade retraso; úsala para monitorizar.'],
 btMaster:['Master','Master 主输出','Master 主輸出','Salida principal (Master)'],
@@ -1623,10 +1658,56 @@ async function showBt(){lastBt=await api('bluetooth');renderBt()}
 $('btOut').onchange=()=>action(async()=>{lastBt=await post('bluetooth',{assignLayer:$('btOut').value});renderBt()});
 // The four FX slots offer all 26 Engine Beat FX (names as Engine spells them); the four pad-mode slots offer the pad modes.
 const MIXSTREAM_FX=['Echo','Echo Out','Swell Verb','Delay','Flanger','Phaser','Hold Echo','Ping Pong','Recycler','Roll','Stutter Out','Riser','Pitch Down','Scale Down','Reverb','LFO Verb','Reverb Drop','Reverse Verb','Reverb Rise','Flanger (-)','Flex Gate','BeatBreak','LFO Filter','Backspin','Brake','Crush'];
-const PAD_MODES=[['Default','padDefault'],['CUES','padCues'],['LOOPS','padLoops'],['AUTO','padAuto'],['ROLL','padRoll'],['SLICER','padSlicer'],['FIXED','padFixed'],['SAMPLER','padSampler'],['STEMS','padStems'],['BEAT_JUMP','padBeatJump']];
+const PAD_MODES=[['Default','padDefault'],['CUES','padCues'],['LOOPS','padLoops'],['AUTO','padAuto'],['ROLL','padRoll'],['SLICER','padSlicer'],['FIXED','padFixed'],['SAMPLER','padSampler'],['STEMS','padStems'],['BEAT_JUMP','padBeatJump'],['CUSTOM','padCustom']];
 for(let i=1;i<=4;i++){
  for(const n of MIXSTREAM_FX){const o=document.createElement('option');o.value=o.textContent=n;$('mixstreamFx'+i).append(o)}
  for(const [v,k] of PAD_MODES){const o=document.createElement('option');o.value=v;o.dataset.i18n=k;o.textContent=t(k);$('padModeSlot'+i).append(o)}
+}
+// #573, the pad mode Custom: a job for each pad. v.customPads has pads 1-8 of the left deck and then of the right one, which counts with
+// customPadsSplit; a four-pad deck has 5-8 on its second page. The jobs are uiCustomPadJobs (ui_settings.go).
+const PAD_LENGTHS=['1/32','1/16','1/8','1/4','1/2','1','2','4','8','16','32','64'],PAD_ROLLS=['1/32','1/16','1/8','1/4T','1/4','1/2T','1/2','1T','1','2','4'],PAD_PARTS={VOCAL:'cpVocal',MELODY:'cpMelody',BASS:'cpBass',DRUMS:'cpDrums',ACAPELLA:'cpAcapella',INSTRUMENTAL:'cpInstrumental'};
+const PAD_KINDS=[ // name, colour, the jobs, the one it begins with
+ ['cpCue','--c0',[1,2,3,4,5,6,7,8].map(n=>['CUE'+n,''+n]),'CUE1'],['cpLoop','--c4',PAD_LENGTHS.map(n=>['LOOP_'+n,n]),'LOOP_4'],['cpRoll','--c4',PAD_ROLLS.map(n=>['ROLL_'+n,n]),'ROLL_1/2'],
+ ['cpBack','--c1',[['JUMP_BACK','']].concat(PAD_LENGTHS.map(n=>['JUMP_BACK_'+n,n])),'JUMP_BACK_4'],['cpFwd','--c1',[['JUMP_FWD','']].concat(PAD_LENGTHS.map(n=>['JUMP_FWD_'+n,n])),'JUMP_FWD_4'],
+ ['cpStem','--c3',Object.keys(PAD_PARTS).map(n=>['STEM_'+n,n]),'STEM_VOCAL'],['cpFx','--c2',Object.keys(PAD_PARTS).slice(0,4).map(n=>['STEMFX_'+n,n]),'STEMFX_VOCAL'],['cpNone','--edge',[['NONE','']],'NONE']];
+const PAD_SETS=[['cpSetMix',['CUE1','LOOP_4','STEM_DRUMS','STEM_VOCAL','CUE2','ROLL_1/2','JUMP_BACK','JUMP_FWD']],
+ ['cpSetCues',['CUE1','CUE2','STEM_ACAPELLA','LOOP_4','CUE3','CUE4','JUMP_BACK_4','JUMP_FWD_4']],
+ ['cpSetStems',['STEM_VOCAL','STEM_DRUMS','ROLL_1/2','ROLL_1/4','STEM_MELODY','STEM_BASS','LOOP_1','LOOP_4']]];
+let cpAt=-1; // the pad that is being set: 0-15
+const padKind=job=>PAD_KINDS.find(k=>k[2].some(x=>x[0]===job))||PAD_KINDS[7];
+function padWhat(kind,job){const x=(kind[2].find(x=>x[0]===job)||['',''])[1];return PAD_PARTS[x]?t(PAD_PARTS[x]):x||(job.startsWith('JUMP')?t('cpDeckLength'):'')}
+function padDark(job){ // why the unit does not have this job now
+ const v=lastUI,caps=v.capabilities||{},rolls=v.rollHideTriplets?PAD_ROLLS.filter(n=>!n.endsWith('T')):PAD_ROLLS.slice(2,10);
+ if(job.startsWith('ROLL_')&&!rolls.includes(job.slice(5)))return 'cpNoRoll';
+ return job.startsWith('STEMFX_')&&!caps.engineStemsFx&&!v.stemsFx?'cpNoFx':''}
+function cpButton(cls,text,on,go){const b=document.createElement('button');b.type='button';b.className=cls;b.textContent=text;b.setAttribute('aria-pressed',on);b.onclick=go;return b}
+function cpSend(list){return action(async()=>showUI(await post('ui?customPads='+encodeURIComponent(list.join(',')))))}
+function cpSet(job){const list=lastUI.customPads.slice();list[cpAt]=job;return cpSend(list)}
+function renderCustomPads(v){
+ const caps=v.capabilities||{},pads=Array.isArray(v.customPads)&&v.customPads.length===16?v.customPads:null,on=!!pads&&(v.padModeSlots||[]).includes('CUSTOM'),split=on&&!!v.customPadsSplit&&caps.mixer!==false,four=caps.pads===4;
+ $('customPadsRow').hidden=!on;$('customSplitRow').hidden=!on||caps.mixer===false;
+ if(!on)return;
+ if(!split&&cpAt>7)cpAt-=8;
+ const side=cpAt>7?8:0,had=document.activeElement&&document.activeElement.closest('#customPadsRow')?document.activeElement.dataset.cp:'';
+ const keep=(e,id)=>{e.dataset.cp=id;return e};
+ $('cpSets').replaceChildren(...PAD_SETS.map(([k,jobs])=>keep(cpButton('chip',t(k),jobs.every((x,i)=>pads[side+i]===x),()=>{const list=lastUI.customPads.slice();list.splice(side,8,...jobs);cpSend(list)}),k)));
+ const out=[];
+ for(const d of split?[0,8]:[0]){
+  const deck=document.createElement('div'),row=from=>{const r=document.createElement('div');r.className='cpr';for(let i=from;i<from+4;i++){
+   const job=pads[d+i],kind=padKind(job),b=cpButton('cpad'+(job==='NONE'||padDark(job)?' dark':''),'',cpAt===d+i,()=>{cpAt=cpAt===d+i?-1:d+i;renderCustomPads(lastUI)}),name=document.createElement('b'),what=padWhat(kind,job);
+   name.textContent=t(kind[0]);b.append(name,what);b.style.setProperty('--k','var('+kind[1]+')');b.setAttribute('aria-label',(split?t(d?'cpRight':'cpLeft')+', ':'')+t('cpPad',i+1)+': '+t(kind[0])+' '+what);r.append(keep(b,'pad'+(d+i)))}return r},say=k=>{const e=document.createElement('small');e.textContent=t(k);return e};
+  if(split)deck.append(say(d?'cpRight':'cpLeft'));
+  deck.append(row(0));if(four)deck.append(say(v.board==='SCLIVE2'?'cpPage2Bank':'cpPage2'));deck.append(row(4));out.push(deck)}
+ $('customPadsGrid').replaceChildren(...out);
+ const pick=$('customPadsPick');pick.hidden=cpAt<0;
+ if(cpAt>=0){
+  const job=pads[cpAt],kind=padKind(job),title=document.createElement('b'),kinds=document.createElement('div'),whats=document.createElement('div'),note=document.createElement('small'),dark=padDark(job);
+  title.textContent=(split?t(cpAt>7?'cpRight':'cpLeft')+', ':'')+t('cpPad',cpAt%8+1);kinds.className=whats.className='chips';
+  for(const k of PAD_KINDS)if(k[0]!=='cpFx'||caps.stemsFx!==false||caps.engineStemsFx)kinds.append(keep(cpButton('chip',t(k[0]),k===kind,()=>k===kind||cpSet(k[3])),k[0]));
+  for(const [x] of kind[2])if(kind[2].length>1&&(x===job||padDark(x)!=='cpNoRoll'))whats.append(keep(cpButton('chip',padWhat(kind,x),x===job,()=>x===job||cpSet(x)),x));
+  note.textContent=dark?t(dark):/^(LOOP|ROLL|JUMP)_/.test(job)?t('cpBeats'):'';if(dark)note.className='warnt';
+  pick.replaceChildren(title,kinds,whats,note)}
+ if(had){const e=$('customPadsRow').querySelector('[data-cp="'+had+'"]');if(e)e.focus()}
 }
 // Color FX: Color FX Button (color_fx_slot=: All, Per Sweep FX, one button), the global style (pioneer_fx=) and with
 // Per Sweep FX a style per Sweep FX button (pioneer_fx_<type>=), in the deck's order.
@@ -1719,6 +1800,7 @@ function showUI(v,quiet){if(lastUI&&v.epoch&&v.epoch===lastUI.epoch&&v.rev<lastU
  tg('apfsShadow').closest('.setting').hidden=!caps.apfsShadow;
  const padSlots=Array.isArray(v.padModeSlots)&&v.padModeSlots.length===4?v.padModeSlots:['Default','Default','Default','Default'];
  for(let i=1;i<=4;i++)setVal('padModeSlot'+i,padSlots[i-1]||'Default');
+ renderCustomPads(v);
  // Color FX rows only where the hook installed the channel knobs (its ready marker), and only for the Sweep FX buttons this
  // model has (CFX_BOARD_TYPES; a saved color_fx_slot of a missing button still shows). Per Sweep FX: the global style is
  // disabled and shows Off (its saved value is kept), the per-button rows are enabled only then.

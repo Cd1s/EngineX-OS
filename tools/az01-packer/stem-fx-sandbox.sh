@@ -16,6 +16,7 @@
 #   SFX_NO_DRAW=1        the screen is not painted: much faster on a busy host, but no screenshots
 #   SFX_REPO=<checkout>  take the hook, the pack and stream-sync from another checkout (fail-before runs)
 #   SFX_PRELOAD=<so>     one more library for Engine, for a trace; SFX_SETTINGS='key=value\n...' extra settings.conf lines
+#   SFX_PANEL64=1        the 64-bit boards get their panel too (custom-pads-driver.py); without it their pads are pressed in the probe
 #   SFX_SLOW=<ms>        every read of a Stems file takes that long, while the case `slow` runs (stem-fx-slow.c)
 #   SFX_DRIVER=<py>      another driver than stem-fx-driver.py (gig-driver.py: a set on four decks; sync-land-driver.py: two decks in Sync); SFX_SONGS=<folder>  its songs, put on the drive
 #   SFX_STICK=<dir>      the drive is a copy of this directory instead of the work directory's own; SFX_BEFORE='<command>' is run in the unit's root before
@@ -67,7 +68,7 @@ if [ "${2:-}" != --inner ]; then
     fixtures() { # the programs that stand around Engine: <directory> <compiler>
         "$2" -O2 -Wall -Wextra -Werror -shared -fPIC -o "$W/$1/alsa.so" "$HERE/../shadow-twin/alsa_null_fixture.c" -ldl -lpthread
         "$2" -O2 -Wall -Wextra -Werror -shared -fPIC -o "$W/$1/identity.so" "$HERE/cc-fit-identity.c"
-        [ "$1" = bin64 ] || "$2" -O2 -Wall -Wextra -Werror -shared -fPIC -o "$W/$1/ctlseq.so" "$HERE/controller-seq-fixture.c" -ldl -lpthread
+        "$2" -O2 -Wall -Wextra -Werror -shared -fPIC -o "$W/$1/ctlseq.so" "$HERE/controller-seq-fixture.c" -ldl -lpthread
         "$2" -O2 -Wall -Wextra -Werror -shared -fPIC -o "$W/$1/slow.so" "$HERE/stem-fx-slow.c" -ldl
     }
     hook() { CROSS=$2 OUT=$W/$1/libengine-ui-hook.so sh "$REPO/tools/ui-mod/build.sh" > "$W/$1-hook.log" 2>&1; }
@@ -183,7 +184,7 @@ done
 preload=/mnt/ex/alsa.so:/mnt/ex/libengine-ui-hook.so
 [ "$kind" = gen1 ] || preload=/mnt/ex/identity.so:$preload
 panel=
-if [ "$kind" != az04 ]; then # the panel's MIDI: the board's own controller file gets the pads as notes
+if [ "$kind" != az04 ] || [ "${SFX_PANEL64:-0}" = 1 ]; then # the panel's MIDI: the board's own controller file gets the pads as notes
     preload=$preload:/mnt/ex/ctlseq.so
     panel=$(python3 -I "$HERE/panel_identity.py" "$R" "$b")
 fi

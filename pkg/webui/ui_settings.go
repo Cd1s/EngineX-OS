@@ -113,6 +113,9 @@ type uiCapabilities struct {
 	HeadphoneGain bool `json:"headphoneGain"`
 	// StemsFX: EngineX's own Stems FX pads (#511). The 64-bit models have Engine's.
 	StemsFX bool `json:"stemsFx"`
+	// Pads: performance pads of a deck, 4 or 8. EngineStemsFX: Engine's own Stems FX.
+	Pads          int  `json:"pads"`
+	EngineStemsFX bool `json:"engineStemsFx"`
 	// FaderFXKeys: the unit has its own Fader FX buttons (PRIME 4 G2, SYSTEM ONE), so there is no Fader Echo switch of ours.
 	FaderFXKeys bool `json:"faderFxKeys"`
 	// ChannelFX: every channel has its own effect, which FX Off on Track Load switches off (#468). The other mixers share two effect units.
@@ -138,6 +141,7 @@ func boardCapabilities(board string) uiCapabilities {
 			DVSDecks:         4,
 			OutputEQ:         true,
 			StemsFX:          true,
+			Pads:             8,
 			ChannelFX:        true,
 		}
 	}
@@ -168,10 +172,21 @@ func boardCapabilities(board string) uiCapabilities {
 		MicFX2:           board == "SCLIVE4",
 		HeadphoneGain:    headphoneGainBoards[board],
 		StemsFX:          !isAZ04,
+		Pads:             padsPerDeck(board),
+		EngineStemsFX:    isAZ04,
 		FaderFXKeys:      isAZ04,
 		ChannelFX:        !isPlayer && !sharedFXBoards[board],
 		ComputerMode:     computerModeBoard(board),
 	}
+}
+
+// padsPerDeck: PRIME GO / GO+, SC LIVE 2 and the Mixstreams have four pads a deck, every other model eight (Engine's hardwarePadsCount).
+func padsPerDeck(board string) int {
+	switch board {
+	case "PRIMEGO", "PRIMEGOPLUS", "SCLIVE2", "MIXSTREAMPRO", "MIXSTREAMPROPLUS", "MIXSTREAMPROGO":
+		return 4
+	}
+	return 8
 }
 
 // deviceCapabilities derives hardware capabilities from /sys/firmware/devicetree/base/compatible.
@@ -319,7 +334,13 @@ var (
 	uiProfileLoadDefault = "ask"
 	// padModeSlots (#381): the four Pad Mode slots, each a pad mode name or Default (the stock mode of that slot).
 	uiPadModeSlotDefaults = []string{"Default", "Default", "Default", "Default"}
-	uiPadModeSlotChoices  = []string{"Default", "CUES", "LOOPS", "AUTO", "ROLL", "SLICER", "FIXED", "SAMPLER", "STEMS", "BEAT_JUMP"}
+	uiPadModeSlotChoices  = []string{"Default", "CUES", "LOOPS", "AUTO", "ROLL", "SLICER", "FIXED", "SAMPLER", "STEMS", "BEAT_JUMP", "CUSTOM"}
+	// customPads (#573): what each pad does in the pad mode "Custom": pads 1-8 of the left deck, then of the right one, which counts only
+	// with customPadsSplit. Four-pad decks have 5-8 on their second page. The same list is PAD_JOBS in tools/ui-mod/build_packs.py.
+	uiPadLengths        = []string{"1/32", "1/16", "1/8", "1/4", "1/2", "1", "2", "4", "8", "16", "32", "64"}
+	uiPadRolls          = []string{"1/32", "1/16", "1/8", "1/4T", "1/4", "1/2T", "1/2", "1T", "1", "2", "4"}
+	uiCustomPadJobs     = customPadJobs()
+	uiCustomPadDefaults = slices.Repeat([]string{"CUE1", "LOOP_4", "STEM_DRUMS", "STEM_VOCAL", "CUE2", "ROLL_1/2", "JUMP_BACK", "JUMP_FWD"}, 2)
 	// Stock Search.qml menuRoles order (5.3.0 & 5.0.4). Embedded Engine resets search
 	// constraints to Title + Artist on every start; settings.conf persists custom selections.
 	uiSearchFields        = []string{"song", "artist", "album", "length", "key", "comment", "bpm", "genre", "label", "year", "dateImported", "filename"}
@@ -477,6 +498,31 @@ func parseChoiceList(val string, count int, choices []string) ([]string, bool) {
 
 func parseMixstreamFx(val string) ([]string, bool) {
 	return parseChoiceList(val, len(uiMixstreamFxDefaults), uiMixstreamFxChoices)
+}
+
+func customPadJobs() []string {
+	jobs := []string{"NONE"}
+	for n := 1; n <= 8; n++ {
+		jobs = append(jobs, "CUE"+strconv.Itoa(n))
+	}
+	with := func(kind string, of []string) {
+		for _, n := range of {
+			jobs = append(jobs, kind+n)
+		}
+	}
+	parts := []string{"VOCAL", "MELODY", "BASS", "DRUMS"}
+	with("LOOP_", uiPadLengths)
+	with("ROLL_", uiPadRolls)
+	jobs = append(jobs, "JUMP_BACK", "JUMP_FWD") // by the length set on the deck
+	with("JUMP_BACK_", uiPadLengths)
+	with("JUMP_FWD_", uiPadLengths)
+	with("STEM_", append(slices.Clone(parts), "ACAPELLA", "INSTRUMENTAL")) // only the vocal; all but the vocal
+	with("STEMFX_", parts)
+	return jobs
+}
+
+func parseCustomPads(val string) ([]string, bool) {
+	return parseChoiceList(val, len(uiCustomPadDefaults), uiCustomPadJobs)
 }
 
 func parsePadModeSlots(val string) ([]string, bool) {
@@ -697,6 +743,8 @@ type uiSettings struct {
 	BeatFxHidden         []string `json:"beatFxHidden"`          // #509: Beat FX hidden from the deck's effects lists (beatfx_hidden=, beatfx_hide.go)
 	BeatFxNames          []string `json:"beatFxNames,omitempty"` // #509: this board's list as the deck's UI pack reported it (not saved)
 	PadModeSlots         []string `json:"padModeSlots"`          // #381: the four Pad Mode slots (pad_mode_slots=, engine_ui_hook.c)
+	CustomPads           []string `json:"customPads"`            // #573: the pads of the mode "Custom" (custom_pads=, uiCustomPadJobs)
+	CustomPadsSplit      bool     `json:"customPadsSplit"`       // #573: the right deck has pads of its own (custom_pads_split=1)
 	JogInvertLeft        bool     `json:"jogInvertLeft"`
 	JogInvertRight       bool     `json:"jogInvertRight"`
 	SdHighSpeed          bool     `json:"sdHighSpeed"`
@@ -887,7 +935,7 @@ func (s *Server) loadUI() uiSettings {
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxEngine: "new", ColorFxSlot: "all", UIScale: 100,
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, ReverbOffTail: "off", JogNudgeCurve: "stock", JogNudgeMax: "100", SrcMode: "sinc", TrackSound: "clean", PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
 		MicFX: "off", MicFXAmount: 50, MicFXBeats: "0.5", MicFX2: "same", MicFX2Amount: 50, StemsEqPast: "louder", StemsHome: "library", StemsComputers: stemsComputersOne,
-		TrackGain: uiTrackGainDefault, DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults), ReadOnlyMedia: uiReadOnlyMediaDefault, ProfileLoadMode: uiProfileLoadDefault,
+		TrackGain: uiTrackGainDefault, DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults), CustomPads: slices.Clone(uiCustomPadDefaults), ReadOnlyMedia: uiReadOnlyMediaDefault, ProfileLoadMode: uiProfileLoadDefault,
 		DVSDeck1: uiDVSDefault, DVSDeck2: uiDVSDefault, DVSDeck3: uiDVSDefault, DVSDeck4: uiDVSDefault,
 		DVSStart1: uiDVSStartDefault, DVSStart2: uiDVSStartDefault, DVSStart3: uiDVSStartDefault, DVSStart4: uiDVSStartDefault,
 		PioneerFxFilter: "off", PioneerFxNoise: "off", PioneerFxEcho: "off", PioneerFxWash: "off", PioneerFxReverb: "off",
@@ -1250,6 +1298,12 @@ func (s *Server) loadUI() uiSettings {
 			if slots, ok := parsePadModeSlots(val); ok {
 				v.PadModeSlots = slots
 			}
+		case "custom_pads":
+			if pads, ok := parseCustomPads(val); ok {
+				v.CustomPads = pads
+			}
+		case "custom_pads_split":
+			v.CustomPadsSplit = val == "1"
 		case "jog_invert_left":
 			v.JogInvertLeft = val == "1" || strings.EqualFold(val, "true")
 		case "jog_invert_right":
@@ -1722,6 +1776,12 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if len(v.PadModeSlots) == len(uiPadModeSlotDefaults) && !slices.Equal(v.PadModeSlots, uiPadModeSlotDefaults) {
 		text += "pad_mode_slots=" + strings.Join(v.PadModeSlots, ",") + "\n"
+	}
+	if len(v.CustomPads) == len(uiCustomPadDefaults) && !slices.Equal(v.CustomPads, uiCustomPadDefaults) {
+		text += "custom_pads=" + strings.Join(v.CustomPads, ",") + "\n"
+	}
+	if v.CustomPadsSplit {
+		text += "custom_pads_split=1\n"
 	}
 	if v.JogInvertLeft {
 		text += "jog_invert_left=1\n"
@@ -2930,6 +2990,24 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			}
 			v.PadModeSlots[i] = slot
 		}
+	}
+	if q.Has("customPads") {
+		pads, ok := parseCustomPads(q.Get("customPads"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.CustomPads = pads
+	}
+	if q.Has("customPadsSplit") {
+		b, ok := parseBoolParam(q.Get("customPadsSplit"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.CustomPadsSplit = b
 	}
 	jogSupported := boardCapabilities(imagePrefix(deviceCompatible())).JogWheel && !s.isLegacy504Pack()
 	if q.Has("jogInvertLeft") {
