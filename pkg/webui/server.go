@@ -328,6 +328,7 @@ type Server struct {
 	pin            consolePIN      // the owner's own PIN, for the sign-in page only
 	relayRefresh   relayRefresher  // status probes, off the request path (BH-GC2-12)
 	relaySeen      lanStemsSeen    // their last answer, when stems-lan.json could not keep it
+	relayMissed    atomic.Int32    // questions in a row that the relay did not answer
 
 	httpsMu   sync.Mutex
 	httpsSrv  *http.Server

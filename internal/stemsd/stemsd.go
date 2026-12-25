@@ -56,6 +56,7 @@ func Main() {
 	announce := flag.Bool("lan-announce", true, "answer LAN discovery probes on UDP 17891 (never when listening on loopback)")
 	highQuality := flag.Bool("high-quality", true, "offer the High Stems quality (htdemucs_ft) when its weights are installed on this computer")
 	wholeSongs := flag.Bool("songs", true, "make the Stems of whole songs that decks hand out from a list to all computers (needs drive_stems.py beside the worker)")
+	tunnel := flag.String("tunnel", "", "also serve units that are somewhere else, through a Cloudflare Quick Tunnel with a password; the value is the folder for the password and Cloudflare's program")
 	minFree := flag.Int("min-free-mb", -1, "free memory a render needs to start, in MB (default off on macOS; 2048 for htdemucs and 512 for hpss on other OSes; 0: off)")
 	flag.Parse()
 	set := map[string]bool{}
@@ -126,6 +127,11 @@ func Main() {
 		} else {
 			go stems.Announce(ctx, mc, beacon)
 			fmt.Fprintln(os.Stderr, "answering mDNS for _enginex-stems._tcp.local.")
+		}
+	}
+	if *tunnel != "" {
+		if err := openTunnel(ctx, *tunnel, b, os.Stderr, sayTunnel(os.Stderr)); err != nil {
+			fmt.Fprintln(os.Stderr, "EngineX OS: no tunnel, only the units in this network are served:", err)
 		}
 	}
 	shutdownDone := make(chan struct{})

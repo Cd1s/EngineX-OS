@@ -2,12 +2,13 @@
 # Turn this computer (macOS or Linux; Windows: WSL with mirrored networking)
 # into the Stems renderer (and optional domain-free Cloudflare Quick Tunnel relay)
 # for EngineX OS decks. Decks on the same LAN find it automatically (UDP 17891),
-# and --with-tunnel starts a zero-config https://*.trycloudflare.com public relay.
+# and --with-tunnel also serves a unit that is somewhere else, over the internet: it
+# shows an address (https://*.trycloudflare.com) and a password for the unit.
 #
 #   tools/stems/run-home-worker.sh                        # default: install demucs (htdemucs) and use it
 #   tools/stems/run-home-worker.sh --engine auto|torch|mlx # select the neural implementation
 #   tools/stems/run-home-worker.sh hpss                   # fast spectral split, numpy + scipy only
-#   tools/stems/run-home-worker.sh --with-tunnel [hpss]   # also launch domain-free Cloudflare Quick Tunnel
+#   tools/stems/run-home-worker.sh --with-tunnel          # also for a unit that is somewhere else (Cloudflare Quick Tunnel)
 #   tools/stems/run-home-worker.sh --high-quality          # also fetch htdemucs_ft (Demucs' four-model bag) so
 #                                                          # decks set to Stems quality High can use it
 #   tools/stems/run-home-worker.sh --drive /Volumes/STICK  # #576: the Stems of the songs on a drive that is plugged into this
@@ -95,7 +96,7 @@ case "$backend" in demucs|htdemucs|engine|auto|hpss) ;; *) echo "invalid Stems b
 if [ "$switch_mode" = 1 ]; then
   saved=
   [ -f "$home_dir/mode.conf" ] && saved=$(cat "$home_dir/mode.conf" 2>/dev/null || true)
-  printf '%s\n' '[1] Official Engine DJ Stems (engine)' '[2] HTDemucs Neural (demucs)' '[3] HPSS Lightweight (hpss)'
+  printf '%s\n' '[1] Official Engine DJ Stems (engine)' '[2] HTDemucs Neural (demucs)' '[3] HPSS Lightweight (hpss)' '[4] HTDemucs for a unit that is somewhere else, over the internet'
   printf 'Choose Stems mode [%s]: ' "${saved:-2}"
   IFS= read -r choice || choice=
   [ -n "$choice" ] || choice=${saved:-2}
@@ -103,10 +104,11 @@ if [ "$switch_mode" = 1 ]; then
     1|engine|official) backend=engine ;;
     2|demucs|htdemucs) backend=demucs ;;
     3|hpss) backend=hpss ;;
+    4) backend=demucs with_tunnel=1 ;; # for today: the next start does not open it by itself
     *) echo 'invalid Switch Mode selection' >&2; exit 2 ;;
   esac
   mkdir -p "$home_dir"
-  printf '%s\n' "$backend" > "$home_dir/mode.conf"
+  [ "$choice" = 4 ] || printf '%s\n' "$backend" > "$home_dir/mode.conf"
 fi
 engine=$(printf '%s' "$engine" | tr '[:upper:]' '[:lower:]')
 case "$engine" in
@@ -316,6 +318,7 @@ if [ -z "$relay_bin" ]; then
 fi
 
 token_file=""
+tunnel_dir=
 tunnel_pid=
 worker_pid=
 stop_children() {
@@ -326,48 +329,24 @@ stop_children() {
 }
 if [ "$with_tunnel" = "1" ]; then
   mkdir -p "$home_dir"
-  token_file="$home_dir/stems-token"
-  if [ ! -s "$token_file" ]; then
-    (umask 077 && "$py" -c 'import secrets; print(secrets.token_hex(16))' > "$token_file")
-  fi
-  chmod 600 "$token_file"
   if [ -n "$relay_bin" ] && [ -x "$relay_bin" ]; then
+    token_file="$home_dir/stems-token"
+    if [ ! -s "$token_file" ]; then
+      (umask 077 && "$py" -c 'import secrets; print(secrets.token_hex(16))' > "$token_file")
+    fi
+    chmod 600 "$token_file"
     echo "EngineX OS: starting enginex-relay with domain-free Cloudflare Quick Tunnel (-public auto)..." >&2
     "$relay_bin" -public auto -stems-target http://127.0.0.1:17890 -stems-token-file "$token_file" -state "$home_dir/relay-state" &
     tunnel_pid=$!
+    trap stop_children EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
   else
-    cf_bin=$(command -v cloudflared || echo "$home_dir/bin/cloudflared")
-    if [ ! -x "$cf_bin" ]; then
-      mkdir -p "$home_dir/bin"
-      arch=$(uname -m)
-      case "$(uname -s):$arch" in
-        Linux:aarch64|Linux:arm64) cf_asset="cloudflared-linux-arm64" ;;
-        Linux:armv*)               cf_asset="cloudflared-linux-arm" ;;
-        Linux:x86_64|Linux:amd64)  cf_asset="cloudflared-linux-amd64" ;;
-        *)                         cf_asset="" ;;
-      esac
-      if [ -n "$cf_asset" ]; then
-        echo "EngineX OS: downloading $cf_asset for domain-free Quick Tunnel..." >&2
-        curl -fsSL "https://github.com/cloudflare/cloudflared/releases/latest/download/$cf_asset" -o "$home_dir/bin/cloudflared" && chmod 755 "$home_dir/bin/cloudflared"
-        cf_bin="$home_dir/bin/cloudflared"
-      fi
-    fi
-    if [ -x "$cf_bin" ]; then
-      echo "EngineX OS: starting Cloudflare Quick Tunnel for enginex-stemsd (http://127.0.0.1:17890)..." >&2
-      echo "EngineX OS: tunnel bearer token stored in $token_file (set this as your deck Relay Password; LAN decks stay zero-config)" >&2
-      "$cf_bin" tunnel --no-autoupdate --url http://127.0.0.1:17890 &
-      tunnel_pid=$!
-    else
-      echo "EngineX OS: install cloudflared or enginex-relay to use --with-tunnel on this platform" >&2
-      exit 1
-    fi
+    tunnel_dir=$home_dir # enginex-stemsd opens it itself, says address and password, and lets nobody in without
   fi
-  trap stop_children EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-  trap 'exit 129' HUP
 elif [ -z "$drive" ]; then
-  echo "EngineX OS: LAN Stems worker starting (tip: pass --with-tunnel to also launch a domain-free Cloudflare Quick Tunnel)" >&2
+  echo "EngineX OS: LAN Stems worker starting (tip: --with-tunnel also serves a unit that is somewhere else, over the internet)" >&2
 fi
 
 if [ "$high_quality" = 1 ] && [ -n "$prepared" ]; then
@@ -408,6 +387,7 @@ esac
 set -- "$bin" -listen 0.0.0.0:17890 -token-file "$token_file" -python "$py" -worker "$here/worker.py" -backend "$backend" -sessions "$sessions"
 [ "$backend" = engine ] && set -- "$@" -engine-stems-bin "$engine_stems_bin"
 [ -n "$min_free" ] && set -- "$@" $min_free
+[ -n "$tunnel_dir" ] && set -- "$@" -tunnel "$tunnel_dir"
 # With no helper, retain the direct exec. Otherwise keep the shell alive:
 # exec discards the EXIT trap, leaving the helper behind when stemsd exits.
 [ -n "$tunnel_pid" ] || exec "$@"

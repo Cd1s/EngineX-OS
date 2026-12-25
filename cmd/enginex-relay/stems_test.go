@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/internal/stems"
+	"github.com/gorilla/websocket"
 )
 
 const (
@@ -712,4 +714,58 @@ func TestStemsRelaySegmentRejectsOversizedBody(t *testing.T) {
 	if w.Code != http.StatusRequestEntityTooLarge || calls.Load() != 0 {
 		t.Fatalf("oversized segment status=%d calls=%d, want 413/0", w.Code, calls.Load())
 	}
+}
+
+// Cloudflare holds an ordinary request back until it is complete, also in front of this relay (its own Quick Tunnel): a session passes inside a WebSocket,
+// with the same password at the door and on the request inside, and both sides talk while the upload is open.
+func TestStemsRelaySessionInsideAWebSocket(t *testing.T) {
+	f := newStemsFixture(t, shellProtocolWorker)
+	at := "ws" + strings.TrimPrefix(f.relay.URL, "http") + "/enginex" + stems.StreamPath
+	if _, resp, err := websocket.DefaultDialer.Dial(at, http.Header{"Authorization": {"Bearer wrong"}}); err == nil || resp == nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("without the password: %+v %v", resp, err)
+	}
+	open := func() (say func(string), hear func(until string) string) {
+		ws, _, err := websocket.DefaultDialer.Dial(at, http.Header{"Authorization": {"Bearer " + defaultPassword}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ws.Close() })
+		ws.SetReadDeadline(time.Now().Add(5 * time.Second))
+		var got string
+		return func(s string) {
+				if err := ws.WriteMessage(websocket.BinaryMessage, []byte(s)); err != nil {
+					t.Fatal(err)
+				}
+			}, func(until string) string {
+				for !strings.Contains(got, until) {
+					_, b, err := ws.ReadMessage()
+					if err != nil {
+						t.Fatalf("waiting for %q after %q: %v", until, got, err)
+					}
+					got += string(b)
+				}
+				return got
+			}
+	}
+	say, hear := open()
+	say("GET /healthz/stems HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+	if got := hear("}"); !strings.HasPrefix(got, "HTTP/1.1 401 ") {
+		t.Fatalf("inside, without the password: %s", got)
+	}
+	say, hear = open()
+	say("GET /healthz/stems HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer " + defaultPassword + "\r\nConnection: close\r\n\r\n")
+	if got := hear("}"); !strings.HasPrefix(got, "HTTP/1.1 200 ") || !strings.Contains(got, stems.StreamHeader+": 1") {
+		t.Fatalf("the relay does not say that it has the way: %s", got)
+	}
+	say, hear = open()
+	chunk := func(s string) { say(fmt.Sprintf("%x\r\n%s\r\n", len(s), s)) }
+	say("POST /v1/engine HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer " + defaultPassword + "\r\nX-Stems-Protocol: " + stems.Protocol +
+		"\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+	hear(strings.TrimSpace(testGreeting)) // while the upload is open
+	chunk("numChannels=2\nsampleRate=44100\nmaxBlockSize=1024\n\n")
+	hear("numReturnChannels=8")
+	chunk("action=done\n\n")
+	hear("returnFrames=0")
+	say("0\r\n\r\n")
+	waitSlotFree(t, f.backend)
 }

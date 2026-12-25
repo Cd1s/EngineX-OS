@@ -10,6 +10,8 @@
 #                                                          # plugged into this PC, without a deck (-Better, -Quality high|standard,
 #                                                          # -Part 1/2, -Join F:\, -List: see drive_stems.py)
 # Started by hand with such a drive plugged in and no argument, it asks which of the two it shall do.
+#   powershell -ExecutionPolicy Bypass -File tools\stems\run-home-worker.ps1 -WithTunnel   # also for a unit that is somewhere else, over
+#                                                          # the internet: it shows an address (https://*.trycloudflare.com) and a password
 #
 # Needs Python 3 (python.org or the py launcher) and enginex-stemsd.exe (in
 # PATH, next to this script, or $env:ENGINEX_STEMSD). Packages go into
@@ -21,6 +23,7 @@ param(
     [Alias('FromEngineInstaller', 'FromEngineImg', 'EngineUrl')][string]$EngineStemsPackage = $(if ($env:ENGINEX_ENGINE_STEMS_PACKAGE) { $env:ENGINEX_ENGINE_STEMS_PACKAGE } elseif ($env:ENGINEX_OFFICIAL_STEMS_PACKAGE) { $env:ENGINEX_OFFICIAL_STEMS_PACKAGE } else { '' }),
     [switch]$Switch,
     [switch]$AllowPublicFirewall,
+    [Alias('Tunnel')][switch]$WithTunnel = ($env:ENGINEX_WITH_TUNNEL -eq '1'),
     # #507: also fetch htdemucs_ft (Demucs' four-model bag; same terms as the htdemucs weights) for decks set to High.
     [switch]$HighQuality = ($env:ENGINEX_STEMS_HIGH_QUALITY -eq '1'),
     [string]$Drive = '',
@@ -58,6 +61,7 @@ if ($Switch) {
     Write-Host '[1] Official Engine DJ Stems (engine)'
     Write-Host '[2] HTDemucs Neural (demucs)'
     Write-Host '[3] HPSS Lightweight (hpss)'
+    Write-Host '[4] HTDemucs for a unit that is somewhere else, over the internet'
     $choice = Read-Host "Choose Stems mode [$saved]"
     if (-not $choice) { $choice = $saved }
     switch ($choice.ToLower()) {
@@ -68,10 +72,11 @@ if ($Switch) {
         'demucs' { $Backend = 'demucs' }
         '3' { $Backend = 'hpss' }
         'hpss' { $Backend = 'hpss' }
+        '4' { $Backend = 'demucs'; $WithTunnel = [switch]$true } # for today: the next start does not open it by itself
         default { throw 'invalid Switch Mode selection' }
     }
     New-Item -ItemType Directory -Force -Path $home_ | Out-Null
-    Set-Content -Path $modeFile -Value $Backend
+    if ($choice -ne '4') { Set-Content -Path $modeFile -Value $Backend }
 }
 if ($Backend -eq 'official') { $Backend = 'engine' }
 
@@ -286,5 +291,6 @@ try {
 
 $daemonArgs = @('-listen', '0.0.0.0:17890', '-token-file=', '-python', $py, '-worker', $worker, '-backend', $Backend, '-sessions', '2')
 if ($Backend -eq 'engine') { $daemonArgs += @('-engine-stems-bin', $EngineStemsBin) }
+if ($WithTunnel) { $daemonArgs += @('-tunnel', $home_) }
 & $bin @daemonArgs
 exit $LASTEXITCODE

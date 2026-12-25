@@ -59,6 +59,7 @@ type LANState struct {
 	Qualities        []string  `json:"quality,omitempty"` // #507: Stems qualities offered (absent: Standard only)
 	Online           bool      `json:"online"`
 	Relay            bool      `json:"relay,omitempty"`
+	Direct           bool      `json:"direct,omitempty"` // with Relay: the address is a computer's own, not a relay, and has no pages for signing in
 	Checked          time.Time `json:"checked"`
 }
 
