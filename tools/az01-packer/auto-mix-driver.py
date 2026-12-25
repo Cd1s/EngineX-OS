@@ -596,6 +596,8 @@ def case_emptied(names, ends):
     js("(root.scPress('/Engine/Deck2/Unload'), 1)")
     gone = until(lambda: tr("/Engine/Deck2/Track/SongLoaded"), lambda v: not v, 8, 0.1)
     say("INFO", "deck 2 after it was emptied", ["loaded", gone, "plays", tr("/Engine/Deck2/PlayState"), "%.1f s" % (time.time() - t0)])
+    if gone:  # an SC LIVE 4 keeps a deck that plays: its song is the DJ's own then, and stays
+        return quiet_decks()
     tr("/Engine/Deck2/Play", False)
     w = Watch()
     w.start()
