@@ -92,8 +92,10 @@ static inline void sc_lim_planar(struct sc_lim *s, float *l, float *r, unsigned 
 /* #506: a mix that is too loud for what comes after it is turned down, and stays down, so that the limiter above bends its first peak and not every beat.
  * The loudest peak of the last four seconds decides (a bar is over in two, so between two kicks nothing moves): it may be SC_ROOM_TOP, full scale, where the
  * limiter's curve takes a third of a dB off the highest tips and nobody hears it. Down within some 15 ms; up again by 2 dB a second when those four seconds have
- * become quieter. A mix that never gets there passes bit-exact, and nothing is delayed. Same rules as above: no lookahead, no allocation, no libm. */
+ * become quieter. It never goes below SC_ROOM_LEAST: the way in question carries at most five times full scale, and a single broken sample beyond all that must
+ * not switch the music off, nor bring the gain to 0, which means "not started". A mix that never gets there passes bit-exact, and nothing is delayed. Same rules as above: no lookahead, no allocation, no libm. */
 #define SC_ROOM_TOP 1.0f
+#define SC_ROOM_LEAST 0.1f   /* -20 dB */
 #define SC_ROOM_DOWN 200.0f  /* 1/s: a time constant of 5 ms */
 #define SC_ROOM_UP 0.23026f  /* 1/s: 2 dB a second */
 enum { SC_ROOM_PARTS = 8 };  /* half a second each */
@@ -106,6 +108,8 @@ struct sc_room {
 
 static inline float sc_room_gain(const struct sc_room *s) { return s->gain > 0.0f ? s->gain : 1.0f; }
 
+static inline float sc_room_want(float most) { return most < SC_ROOM_TOP / SC_ROOM_LEAST ? SC_ROOM_TOP / most : SC_ROOM_LEAST; }
+
 static inline void sc_room_planar(struct sc_room *s, float *l, float *r, unsigned frames, unsigned rate)
 {
     if (!s || !l || !r || !rate)
@@ -114,14 +118,14 @@ static inline void sc_room_planar(struct sc_room *s, float *l, float *r, unsigne
     for (unsigned k = 0; k < SC_ROOM_PARTS; k++)
         if (s->top[k] > most) most = s->top[k];
     const float down = SC_ROOM_DOWN / (float)rate, up = 1.0f + SC_ROOM_UP / (float)rate;
-    float want = SC_ROOM_TOP / most;
+    float want = sc_room_want(most);
     for (unsigned i = 0; i < frames; i++) {
         const float a = l[i] < 0.0f ? -l[i] : l[i], b = r[i] < 0.0f ? -r[i] : r[i], peak = a > b ? a : b;
         if (peak > top && peak <= 3.0e38f) { /* infinite, or not a number: silence after the limiter */
             top = peak;
             if (peak > most) {
                 most = peak;
-                want = SC_ROOM_TOP / most;
+                want = sc_room_want(most);
             }
         }
         if (gain > want)
