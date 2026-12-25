@@ -91,9 +91,12 @@ static void test_settings(void) {
     settings("mic_echo_beats=1\n");
     lead(90);
     assert(tempo() == 90);
-    write_file(lead_path, "0\n"); /* a tempo that cannot be: Engine's own 120 */
+    write_file(lead_path, "0\n"); /* a tempo that cannot be, and none yet: no number is made up */
     mic_echo_tempo_poll();
-    assert(tempo() == 120);
+    assert(tempo() == 0);
+    unlink(lead_path);
+    mic_echo_tempo_poll();
+    assert(tempo() == 0 && mic_fx_bpm() == 120); /* the SC LIVE's own echo has no other speed to go on with */
     settings("mic_echo_beats=off\n");
     puts("mic echo: the setting: PASS");
 }
@@ -252,6 +255,15 @@ static void test_engine(const char *path) {
         speed(echo, (t + c) % 3);
         on_the_beat(echo, choices[c].beats * 60 / tempos[t], what);
     }
+
+    /* The first choice after the start: until the lead deck's tempo is there, the official speed goes on, then the beat. */
+    unlink(lead_path);
+    settings("mic_echo_beats=0.25\n");
+    speed(echo, SLOW);
+    on_the_beat(echo, 1, "a quarter chosen, no tempo known yet, the official Slow");
+    lead(128);
+    on_the_beat(echo, 0.25 * 60 / 128, "and once it is");
+    lead(174);
 
     /* Two echoes: each is set back by itself when the beat is taken back. */
     char *two[2] = {make_echo(&(struct ring){{0}}, RATE), make_echo(&(struct ring){{0}}, RATE)};

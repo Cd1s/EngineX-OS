@@ -8949,23 +8949,26 @@ static int sclive_board(void) {
 
 // The lead deck's tempo for the Echo, written by stream-sync to a RAM file whenever it changes (POST /v1/enginex/mic-fx/tempo).
 static const char *mic_fx_tempo_path = "/run/enginex/mic-fx-bpm";
-static float mic_fx_bpm(void) {
+static float mic_fx_lead_bpm(void) { // 0: nothing has been said yet
     char text[32] = "";
-    float bpm = 120.0f;
-    if (alsa_read_trimmed_line(mic_fx_tempo_path, text, sizeof text)) {
-        float v = (float)atof(text);
-        if (v >= 30.0f && v <= 300.0f) bpm = v;
-    }
-    return bpm;
+    if (!alsa_read_trimmed_line(mic_fx_tempo_path, text, sizeof text)) return 0.0f;
+    const float v = (float)atof(text);
+    return v >= 30.0f && v <= 300.0f ? v : 0.0f;
+}
+static float mic_fx_bpm(void) {
+    const float bpm = mic_fx_lead_bpm();
+    return bpm > 0.0f ? bpm : 120.0f;
 }
 
 // #547: the official microphone echo of PRIME 4 G2 and SYSTEM ONE on the lead deck's beat (mic_echo_beat.h). Two entries in the table of functions of that
 // one class lead through here; no other effect does. The object is alive whenever Engine makes sound with it, so nothing of it is kept between blocks.
-static uint32_t meb_beats_bits, meb_bpm_bits; // the chosen part of a beat (0: the official speeds) and the lead deck's tempo, from the settings thread
+// From the settings thread: the chosen part of a beat (0: the official speeds) and the lead deck's tempo. Until that is known the official speed goes on:
+// the tempo is first sent when a part of a beat is chosen, and half a second at some other tempo would be half a second beside the beat.
+static uint32_t meb_beats_bits, meb_bpm_bits;
 static int mic_echo_ready;
 static void mic_echo_tempo_poll(void) {
     if (!mic_echo_follows()) return;
-    const float bpm = mic_fx_bpm();
+    const float bpm = mic_fx_lead_bpm();
     uint32_t bits;
     memcpy(&bits, &bpm, sizeof bits);
     __atomic_store_n(&meb_bpm_bits, bits, __ATOMIC_RELEASE);

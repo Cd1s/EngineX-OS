@@ -6,7 +6,7 @@ repeats are looked up in what the sound card was given.
   SFX_CASES='look official beats move switch' SFX_DRIVER=$PWD/tools/az01-packer/mic-echo-driver.py bash tools/az01-packer/stem-fx-sandbox.sh <work-dir> JP24 RMZ2
   the official software: the same with SFX_STOCK=1 SFX_CASES='look official voice'
 
-The first run that needs songs lets Engine analyse them; the work directory keeps that drive.
+Run the case `drive` alone, first and once for a work directory: Engine analyses the songs, and the work directory keeps that drive for all other runs.
 
 cases: look      Engine's own Mic FX is there; pictures of MIXER -> Microphone in four languages
        official  Slow, Med and Fast: the repeats at 90 and 128 BPM on the lead deck
@@ -174,9 +174,19 @@ def fits(r):
     return r["label"] and min(b[2] for b in r["buttons"]) - r["label"][1] >= 8 and max(b[2] + b[3] for b in r["buttons"]) <= r["row"][0] + r["row"][1] + 1
 
 
+def heard_of():
+    """The lead deck's tempo has settled and is where the audio side reads it. On a unit that takes half a second, on a busy host longer."""
+    want = lambda: tr("/Engine/Master/MasterTempo", field="unnormalized") or 0
+    said = lambda: float(open(a.root + "/run/enginex/mic-fx-bpm").read() or 0) if os.path.exists(a.root + "/run/enginex/mic-fx-bpm") else 0
+    until(lambda: abs(want() - said()) < 0.02, bool, 15, 0.1)
+    time.sleep(0.6)
+
+
 def touch(text):
     v = js("tap(find(o=>o.objectName==='ListEntryButton'&&o.text===%s&&shown(o),find(o=>o.objectName===%s&&o.active)[0])[0])" % (json.dumps(text), json.dumps("EngineX_MicEchoBeats" if text in PARTS_OF_A_BEAT else SPEED)))
     time.sleep(1.2)
+    if text in PARTS_OF_A_BEAT:
+        heard_of()
     return v
 
 
@@ -221,6 +231,11 @@ def case_voice():
     out, _ = say_into(np.concatenate([voice(4.0), np.zeros(RATE // 2)]))
     np.save(a.out + "/voice.npy", out)
     say("INFO", "a voice with the official speed is kept", {"frames": len(out), "loudest": round(float(np.abs(out).max()), 4)})
+
+
+def case_drive():
+    for bpm in SONGS:
+        lead(bpm)
 
 
 def case_beats():
