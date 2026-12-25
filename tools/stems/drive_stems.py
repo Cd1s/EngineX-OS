@@ -22,6 +22,7 @@ The parts have to lie on the same sample as the song on the unit. What Engine ma
 kind of file that was not, or that Engine makes no Stems for, is left out and named.
 """
 import argparse
+import contextlib
 import errno
 import hashlib
 import os
@@ -655,9 +656,14 @@ def answer(seconds):
     return sys.stdin.readline() if select.select([sys.stdin], [], [], seconds)[0] else None
 
 
-def offer(high, wait=60.0):
+def high_file():
+    """Remembers that High is installed here: to ask the model itself takes many seconds, too long for a question."""
+    return os.path.join(os.environ.get('ENGINEX_STEMS_HOME') or os.path.join(os.path.expanduser('~'), '.enginex-stems'), 'high.ok')
+
+
+def offer(wait=60.0):
     """A drive is plugged in: its Stems now, or the units in the network as always? Prints the arguments for this program, or nothing."""
-    ways = []
+    ways, high = [], os.path.exists(high_file())
     for d in drives():
         try:
             lib = library_of(d)
@@ -695,10 +701,9 @@ def main(argv=None):
     p.add_argument('--join', metavar='DRIVE', help='copy the Stems that this other drive with the same library has')
     p.add_argument('--list', action='store_true', help='say what there is to do, and make nothing')
     p.add_argument('--offer', action='store_true', help=argparse.SUPPRESS)
-    p.add_argument('--high-ready', action='store_true', help=argparse.SUPPRESS)  # the launcher has looked
     a = p.parse_args(argv)
     if a.offer:
-        offer(a.high_ready)
+        offer()
         return 0
     try:
         n, _, of = a.part.partition('/')
@@ -727,11 +732,19 @@ def main(argv=None):
         signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
         sys.path.insert(0, HERE)
         import worker
-        high = a.quality == 'high' or a.quality is None and 'high' in ask_worker()
-        if a.quality == 'high' and 'high' not in ask_worker():
-            raise Stop('High quality is not installed on this computer: start the helper once with --high-quality (-HighQuality on Windows).')
         if worker.available_engine() is None:
             raise Stop('The model is not installed on this computer. Start this with run-home-worker, it installs what is needed.')
+        try:
+            from engine_aac import EngineEncoder
+            EngineEncoder(44100, 2)
+        except RuntimeError as e:
+            raise Stop('This computer cannot write Stems files (%s). Start this with run-home-worker, it installs what is needed.' % e)
+        high = a.quality != 'standard' and 'high' in ask_worker()
+        if a.quality == 'high' and not high:
+            raise Stop('High quality is not installed on this computer: start the helper once with --high-quality (-HighQuality on Windows).')
+        if high:
+            with contextlib.suppress(OSError):
+                open(high_file(), 'w').close()
         held = awake()  # noqa: F841  (kept until the end)
         made, left_out = run(a.drive, high, a.better, part)
     except Stop as e:

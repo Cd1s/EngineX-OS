@@ -335,9 +335,12 @@ class LauncherTests(Drive):
         if typed is not None:
             os.write(w, typed.encode())
         out, err = io.StringIO(), io.StringIO()
-        with os.fdopen(r) as keys, mock.patch.object(sys, 'stdin', keys), mock.patch.object(d, 'drives', return_value=[str(self.root)] if drives is None else drives), \
+        home = self.root.parent / 'home'
+        home.mkdir(exist_ok=True)
+        (home / 'high.ok').touch() if high else (home / 'high.ok').unlink(missing_ok=True)
+        with os.fdopen(r) as keys, mock.patch.dict(os.environ, {'ENGINEX_STEMS_HOME': str(home)}), mock.patch.object(sys, 'stdin', keys), mock.patch.object(d, 'drives', return_value=[str(self.root)] if drives is None else drives), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            d.offer(high, wait)
+            d.offer(wait)
         os.close(w)
         return out.getvalue(), err.getvalue()
 
