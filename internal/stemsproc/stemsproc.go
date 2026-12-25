@@ -321,7 +321,7 @@ func runTargetWithReceipt(ctx context.Context, target string, client stems.Clien
 				v := src.view()
 				var fellBack bool
 				choice := qualityFor(ctx, offer.HighQuality, "remote stems ("+client.Source+")")
-				ctx := stems.WithQuality(ctx, choice)
+				ctx := stems.WithStream(stems.WithQuality(ctx, choice), offer.Stream)
 				if waits != nil {
 					ctx = stems.WithReturn(ctx, waits.returning(nil))
 				}

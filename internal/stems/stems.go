@@ -154,13 +154,14 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 	if link != nil {
 		encode = wantEncode
 	}
-	req, e := newEngineRequest(ctx, endpoint, secret, up, 1, encode)
+	address, dial := wayTo(ctx, endpoint, secret)
+	req, e := newEngineRequest(ctx, address, secret, up, 1, encode)
 	if e != nil {
 		return e
 	}
 	var conn atomic.Pointer[idleConn] // one request per Proxy (req.Close): its connection, for the journal's why
 	tr := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-		c, err := dialStems(ctx, network, addr)
+		c, err := dial(ctx, network, addr)
 		if err != nil {
 			return nil, err
 		}
@@ -424,7 +425,8 @@ func resumeRenderer(callerCtx context.Context, endpoint, secret string, pipe *pi
 		up.resume(gen, replay)
 
 		rctx, rcancel := context.WithCancel(callerCtx)
-		req, e := newEngineRequest(rctx, endpoint, secret, up, gen, "")
+		address, dial := wayTo(rctx, endpoint, secret)
+		req, e := newEngineRequest(rctx, address, secret, up, gen, "")
 		if e != nil {
 			rcancel()
 			return e
@@ -438,7 +440,7 @@ func resumeRenderer(callerCtx context.Context, endpoint, secret string, pipe *pi
 		}
 		var answered atomic.Bool
 		tr := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			c, err := dialStems(ctx, network, addr)
+			c, err := dial(ctx, network, addr)
 			if err != nil {
 				return nil, err
 			}
@@ -1018,7 +1020,12 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+	if r.Method == "GET" && r.URL.Path == StreamPath {
+		StreamHandler(b).ServeHTTP(w, r)
+		return
+	}
 	if r.Method == "GET" && r.URL.Path == "/healthz" {
+		w.Header().Set(StreamHeader, "1")
 		name, separator := cmp.Or(b.Name, "hpss"), "spectral-hpss-approximation"
 		if name != "hpss" {
 			separator = name
