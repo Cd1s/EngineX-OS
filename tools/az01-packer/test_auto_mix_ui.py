@@ -147,6 +147,14 @@ v.until(s => s.starts.length === 2) // the first one is that song itself
 assert.deepEqual(v.starts[1].slice(1), [2, 2, "mix"])
 """)
 
+    def test_the_song_that_was_taken_off_that_deck_is_the_next_one(self):
+        self.sim(self.LIST + """
+// deck 2 was emptied, and Engine still has the path of its last song: the next one, which is that same song, has come all the same
+const u = make({decks: 2, list}); u.begin(1, 0); u.deck[2].song = list[1]; u.run(1000); u.deck[2].song = null
+u.until(s => s.starts.length === 1)
+assert.deepEqual(u.starts[0].slice(1), [2, 2, "mix"])
+""")
+
     def test_a_copy_a_record_and_a_cd_player_are_not_free(self):
         self.sim(self.LIST + """
 let u = make({decks: 4, list, copies: [2]}); u.begin(1, 0); u.root.scDvsOn = [false, false, false, false, true]; u.until(s => s.starts.length === 1)

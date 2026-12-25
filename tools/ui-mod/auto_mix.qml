@@ -73,7 +73,7 @@
 			loaded: !!g("Track/SongLoaded").state && known,
 			loading: !!g("Track/SongLoading").state,
 			plays: !!g("PlayState").state,
-			song: String(g("Track/TrackUri").string || g("Track/TrackNetworkPath").string || g("Track/FileName").string || ""),
+			song: !g("Track/SongLoaded").state ? "" : String(g("Track/TrackUri").string || g("Track/TrackNetworkPath").string || g("Track/FileName").string || ""), // the path stays when a deck is emptied
 			len: known ? len / hz * 1000 : 0,
 			pos: known ? pos / hz * 1000 : 0,
 			own: own, bpm: bpm, rate: own > 0 && bpm > 0 ? bpm / own : 1,

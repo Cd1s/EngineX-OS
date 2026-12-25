@@ -54,13 +54,14 @@ function unit(source, opts) {
     sim.beat = beatOf; sim.bpm = bpm
     const props = (d, n) => {
         const x = D[d], s = x.song, rate = 44100
+        if (s) x.name = uri(s) // Engine leaves the last song's path there when the deck is emptied
         switch (n) {
         case "Track/SampleRate": return {value: s ? rate : 0}
         case "Track/TrackLength": return {unnormalized: s ? s.len / 1000 * rate : 0}
         case "Track/TrackPosition": return {unnormalized: x.pos / 1000 * rate}
         case "Track/SongLoaded": return {state: !!s}
         case "Track/SongLoading": return {state: !!x.coming}
-        case "Track/TrackUri": return {string: uri(s)}
+        case "Track/TrackUri": return {string: x.name || ""}
         case "Track/TrackId": return {string: s ? String(s.id) : ""}
         case "Track/TrackNetworkPath": case "Track/FileName": return {string: ""}
         case "PlayState": return {state: x.plays}
