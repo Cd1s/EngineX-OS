@@ -33219,7 +33219,8 @@ class MicEchoBeatsTests(unittest.TestCase):
                 self.assertIn(line, stock)
                 self.assertIn(line, speed)
             rows = (out / "en" / self.ITEMS / "MicFxSpeeds.qml").read_text(encoding="utf-8")
-            self.assertLess(rows.index("MixerMenuMicFxSpeed {"), rows.index(bp.MIC_ECHO_BEATS))
+            title = 'label: (Math.scI18n ? Math.scI18n.t("Echo Beats") : "Echo Beats")'  # the builder translates every title that stands there as text
+            self.assertLess(rows.index("MixerMenuMicFxSpeed {"), rows.index(bp.MIC_ECHO_BEATS.replace('label: "Echo Beats"', title)))
         for word in ("Echo Speed", "Echo Beats", "Slow", "Med", "Fast"):
             row = bp.load_dict()[word]
             self.assertTrue(len(row) == 3 and all(row.values()), word)

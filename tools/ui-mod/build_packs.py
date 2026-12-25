@@ -8645,7 +8645,7 @@ SERVICES_MAIN = """
 			else if (key === "micFxBeats" && val) scMicFxBeats = val
 			else if (key === "micFx2") scMic2Fx = ["off", "reverb", "echo"].indexOf(val) >= 0 ? val : "same"
 			else if (key === "micFx2Amount") scMic2FxAmount = parseInt(val) || 0
-			else if (key === "micEchoBeats") scMicEchoBeats = scMicEchoParts.indexOf(val) >= 0 ? val : "off"
+			else if (key === "micEchoBeats") scMicEchoBeats = ["0.25", "0.5", "0.75", "1"].indexOf(val) >= 0 ? val : "off"
 			else if (key === "trackGain") scTrackGain = ["off", "0", "-3", "-6"].indexOf(val) >= 0 ? val : "off"
 			else if (key === "phonoA" || key === "phono_a") scPhonoA = scIsPlayerBoard ? (val || "line") : "line"
 			else if (key === "phonoB" || key === "phono_b") scPhonoB = scIsPlayerBoard ? (val || "line") : "line"
@@ -9247,7 +9247,7 @@ SERVICES_MAIN = """
 		scMicFx = ["reverb", "echo"].indexOf(String(v.micFx)) >= 0 ? String(v.micFx) : "off"
 		scMicFxBeats = String(v.micFxBeats || "0.5")
 		scMic2Fx = ["off", "reverb", "echo"].indexOf(String(v.micFx2)) >= 0 ? String(v.micFx2) : "same"
-		scMicEchoBeats = scMicEchoParts.indexOf(String(v.micEchoBeats)) >= 0 ? String(v.micEchoBeats) : "off"
+		scMicEchoBeats = ["0.25", "0.5", "0.75", "1"].indexOf(String(v.micEchoBeats)) >= 0 ? String(v.micEchoBeats) : "off"
 		scTrackGain = ["off", "0", "-3", "-6"].indexOf(String(v.trackGain)) >= 0 ? String(v.trackGain) : "off"
 		scTrackGainLive = v.trackGainLive !== false
 		scTrackGainWatch = !!v.trackGainWatch
@@ -13170,7 +13170,7 @@ MIC_ECHO_BEATS = """        ElementsSettings.Separator {
             objectName: "EngineX_MicEchoBeats"
             active: micFxSpeed.active && root.scHasMicEchoBeats && micFxSpeed.effectName === "Echo"
             sourceComponent: ElementsSettings.ListEntry {
-                label: root.scT("Echo Beats")
+                label: "Echo Beats"
                 values: ["1/4", "1/2", "3/4", "1"]
                 currentValues: root.scMicEchoOn ? values[root.scMicEchoParts.indexOf(root.scMicEchoBeats)] : ""
                 onValueSelected: selectedValue => root.scCall("micEchoBeats=" + root.scMicEchoParts[selectedValue])
