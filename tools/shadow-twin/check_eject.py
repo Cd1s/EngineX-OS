@@ -86,6 +86,8 @@ def drive_service(root: str, port: str, fs: str, same_name: str, *images: str) -
     from http.server import BaseHTTPRequestHandler, HTTPServer
     import edisksd_fixture as fx
 
+    fs, *kind = fs.split(":")
+
     def note(**what) -> None:
         print(json.dumps({"t": time.time(), **what}), flush=True)
 
@@ -102,6 +104,10 @@ def drive_service(root: str, port: str, fs: str, same_name: str, *images: str) -
         def values(self):
             v = super().values()
             v[fx.FS]["Type"] = fs
+            if "protected" in kind:
+                v[fx.BLOCK]["ReadOnly"] = True
+            if "internal" in kind:
+                v[fx.BLOCK].update({"ConnectionBus": "ata", "Removable": False, "SysPath": "/sys/devices/platform/sata/ata1/block/sda/sda1"})
             return v
 
         def tell(self):
@@ -113,7 +119,7 @@ def drive_service(root: str, port: str, fs: str, same_name: str, *images: str) -
 
         def go_in(self, done, fail):
             at = time.monotonic()
-            loop = subprocess.run(["losetup", "-f", "--show", str(self.image)], check=True, capture_output=True, text=True).stdout.strip()
+            loop = subprocess.run(["losetup", *(["-r"] if "protected" in kind else []), "-f", "--show", str(self.image)], check=True, capture_output=True, text=True).stdout.strip()
             dev, point = Path(root) / "dev" / self.node, self.folder()
             dev.unlink(missing_ok=True)
             subprocess.run(["mknod", str(dev), "b", "7", loop.removeprefix("/dev/loop")], check=True)
@@ -360,7 +366,7 @@ class Eject(Bench):
             self.in_ns("mount", "--bind", str(tmp / "suite"), str(root / "usr/local/bin" / name))
         log = twin.WORK / "drives.log"
         subprocess.Popen(["nsenter", "-t", str(twin.init_pid_of(SIDE)), "-m", "-n", "-p", "--", sys.executable, str(Path(__file__).resolve()), "--drive-service",
-                          str(root), str(PORT), self.args.fs, "same" if self.args.same_name else "new", str(image)], stdout=log.open("w"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+                          str(root), str(PORT), ":".join([self.args.fs, *self.args.drive]), "same" if self.args.same_name else "new", str(image)], stdout=log.open("w"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
         wait_for(lambda: "ready" in log.read_text(), timeout=20, label="the drive service")
 
     def up(self) -> None:
@@ -793,6 +799,7 @@ def main() -> int:
     ap.add_argument("--demo", default="", help="the folder DemoDevice of another model's software (that of the first players has two songs, without Stems)")
     ap.add_argument("--slow-analyzer", type=float, default=1.0, metavar="TIMES", help="Engine's analyzer so many times slower than on this host")
     ap.add_argument("--fresh", action="store_true", help="with --attach: a new copy of the card")
+    ap.add_argument("--drive", action="append", default=[], choices=("protected", "internal"), help="the card's write protection is on; the drive is built in (both: say it twice)")
     ap.add_argument("--same-name", action="store_true", help="the drive is /dev/sda1 at every insert (with --up or --restart)")
     ap.add_argument("--pair", action="store_true", help="with --up: a second player, linked (states linked, ...)")
     ap.add_argument("--stock", default="", choices=("program", "screens"), help="the official software (with --up or --restart)")

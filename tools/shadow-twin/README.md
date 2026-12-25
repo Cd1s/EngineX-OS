@@ -205,7 +205,7 @@ SHADOW_TWIN_WORK=/var/tmp/ej SHADOW_TWIN_BOARD=JP21 enginex-run sandbox -- pytho
 For many runs keep one Engine: `--up` starts it, `--attach --states ... --times 20` uses it, `--attach --restart` starts Engine again with the hook that
 lies in the overlay now. `--stock program` is the official program with our screens (every other feature of the hook off, stream-sync stopped),
 `--stock screens` the official screens as well, which take minutes to compile here. `--pair` is a second linked player (state `linked`), `--card kinds` a
-card with one song of each kind of file that nobody has analysed, `--card rekordbox` an export, `--fs vfat` a FAT32 card, `--demo` another model's demo
+card with one song of each kind of file that nobody has analysed, `--card rekordbox` an export, `--fs vfat` a FAT32 card, `--drive protected` one whose write protection is on, `--drive internal` a built-in drive, `--demo` another model's demo
 library (that of the first players has two songs and no Stems). `--slow-analyzer 12` makes Engine's analyzer about as slow as on a unit.
 States: `idle`, `paused`, `playing`, `one`, `stems`, `just` (right after the loads), `many`, `after` (unloaded before), `preview` (one song plays, another
 is listened to), `listen` (only that), `search`, `slip`, `analysis` (Engine analyses the songs of the decks), `loudness`, `analyze`, `making` (Engine makes
