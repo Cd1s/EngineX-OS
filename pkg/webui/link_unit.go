@@ -39,22 +39,28 @@ type linkLine struct {
 	at    int64   // ms since 1970 of the last report
 	raw   float64 // and what it said
 	pos   []float64
+	need  int // reports before the place counts
 }
 
 const (
-	linkReports = 6    // a deck that falls behind (a hand on the platter) is followed after that many
-	linkMoved   = 30.0 // ms: a deck that is this far ahead was moved, one that is behind its last report as well
+	linkReports = 6     // a deck that falls behind (a hand on the platter) is followed after that many
+	linkMoved   = 30.0  // ms: a deck that is this far ahead was moved, one that is behind its last report as well
+	linkAgree   = 10.0  // ms: two fresh reports are never further apart
+	linkOnBeat  = 12.0  // ms: a jump that is so near to a number of whole beats is one, as a loop that starts again: the beats go on
+	linkSure    = 5     // reports before the place counts: up to four in a row can be from the last picture, all equally late
+	linkOld     = 400.0 // ms: no picture is older. A report that is less than this ahead of the others shows that those were old
 	// linkSound is how much later than Engine says a place in the song is heard: what is played goes through the sound card's buffer.
 	// Measured with clicks at the output of the real Engine (link-beat-check.py); a unit's own sound card can differ by a few ms.
 	linkSound = 9 * time.Millisecond
 )
 
-// put takes a report and returns how much later than it says the deck is, in ms of the song.
-func (l *linkLine) put(song string, playing bool, speed float64, at int64, ms float64) float64 {
+// put takes a report and returns how much later than it says the deck is, in ms of the song. beat is the length of one there, 0 when
+// the tempo is not known.
+func (l *linkLine) put(song string, playing bool, speed float64, at int64, ms, beat float64) float64 {
 	since, raw := float64(at-l.at), l.raw
 	l.raw = ms
 	if !playing || song != l.song || since < 0 || since > 2000 || speed <= 0 {
-		*l = linkLine{song: song, speed: speed, at: at, raw: ms}
+		*l = linkLine{song: song, speed: speed, at: at, raw: ms, need: linkSure}
 		if playing {
 			l.pos = append(l.pos, ms)
 		}
@@ -64,7 +70,15 @@ func (l *linkLine) put(song string, playing bool, speed float64, at int64, ms fl
 		l.pos[i] += since * (l.speed + speed) / 2
 	}
 	l.speed, l.at = speed, at
-	if len(l.pos) == 0 || ms-l.now() > linkMoved || ms < raw-1 {
+	if ahead := ms - l.now(); len(l.pos) > 0 && beat > 0 && math.Abs(ahead) > beat/2 && math.Abs(ahead-math.Round(ahead/beat)*beat) <= linkOnBeat {
+		for i := range l.pos {
+			l.pos[i] += math.Round(ahead/beat) * beat
+		}
+	} else if len(l.pos) == 0 || ahead > linkMoved || ms < raw-1 {
+		l.need = linkSure
+		if len(l.pos) > 0 && ahead > linkMoved && ahead < linkOld {
+			l.need = 2 // a fresh one after old ones: the next one that agrees settles it
+		}
 		l.pos = l.pos[:0]
 	}
 	if n := len(l.pos); n >= linkReports {
@@ -74,8 +88,24 @@ func (l *linkLine) put(song string, playing bool, speed float64, at int64, ms fl
 	return l.now() - ms
 }
 
+// sure reports that the last reports agree on where the deck is. Until then a CDJ gets no beat and no place: after PLAY, a load, a jump and
+// when the first CDJ comes, for about half a second. A beat that is missing moves no player, a wrong one does.
+func (l *linkLine) sure() bool {
+	best, second := l.top()
+	return len(l.pos) >= max(2, l.need) && best-second <= linkAgree || len(l.pos) == linkReports && best-second <= linkMoved
+}
+
 func (l *linkLine) now() float64 {
-	best, second := math.Inf(-1), math.Inf(-1)
+	best, second := l.top()
+	if len(l.pos) < 3 || best-second > linkMoved { // no second one that is as fresh
+		return best
+	}
+	return second
+}
+
+// top are the two reports that put the deck furthest ahead.
+func (l *linkLine) top() (best, second float64) {
+	best, second = math.Inf(-1), math.Inf(-1)
 	for _, v := range l.pos {
 		if v > best {
 			best, second = v, best
@@ -83,10 +113,7 @@ func (l *linkLine) now() float64 {
 			second = v
 		}
 	}
-	if len(l.pos) < 3 || best-second > linkMoved { // no second one that is as fresh
-		return best
-	}
-	return second
+	return best, second
 }
 
 type linkFile struct {
@@ -143,10 +170,14 @@ func (s *Server) feedLinkUnit(decks []deckState) {
 		if d.BPM > 0 && d.CurrentBPM > 0 {
 			speed = d.CurrentBPM / d.BPM
 		}
-		if late := u.lines[d.Deck].put(linkSong(*d), d.Playing && !d.Scratch && !d.Loading, speed, d.At, d.PositionMS); late != 0 {
+		beat := 0.0
+		if d.BPM > 0 {
+			beat = 60000 / d.BPM
+		}
+		if late := u.lines[d.Deck].put(linkSong(*d), d.Playing && !d.Scratch && !d.Loading, speed, d.At, d.PositionMS, beat); late != 0 {
 			d.PositionMS += late
-			if d.BPM > 0 {
-				d.Beat += late * d.BPM / 60000
+			if beat > 0 {
+				d.Beat += late / beat
 			}
 		}
 		if lead == nil || linkRank(*d) > linkRank(*lead) || linkRank(*d) == linkRank(*lead) && d.Deck == u.deck {
@@ -168,7 +199,7 @@ func (s *Server) feedLinkUnit(decks []deckState) {
 	if lead != nil && linkRank(*lead) > 0 {
 		u.deck = lead.Deck
 		ex = prolink.ExportDeck{Playing: lead.Playing, Master: lead.Master != nil && *lead.Master, BPM: lead.BPM, Pitch: lead.Pitch, Beat: lead.Beat,
-			At: time.UnixMilli(lead.At).Add(linkSound), PositionMS: lead.PositionMS}
+			At: time.UnixMilli(lead.At).Add(linkSound), PositionMS: lead.PositionMS, Unsure: lead.Playing && !u.lines[lead.Deck].sure()}
 		if lead.Pitch == 0 && lead.BPM > 0 && lead.CurrentBPM > 0 {
 			ex.Pitch = (lead.CurrentBPM/lead.BPM - 1) * 100
 		}

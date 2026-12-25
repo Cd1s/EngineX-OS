@@ -1130,7 +1130,7 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 	masterDeck, masterPress, masterPlaying := 0, 0, false
 	for i, d := range own {
 		master := d.Master != nil && *d.Master
-		one := prolink.ExportDeck{Number: byte(d.Deck), Playing: d.Playing, Master: master, BPM: d.BPM, Pitch: d.Pitch, Beat: d.Beat, At: time.UnixMilli(d.At),
+		one := prolink.ExportDeck{Number: byte(d.Deck), Playing: d.Playing, Master: master, BPM: d.BPM, Pitch: d.Pitch, Beat: d.Beat, At: time.UnixMilli(d.At), // the place comes from the waveform on the screen, which Engine draws as the sound is heard
 			Source: d.rbx.Source, Slot: d.rbx.Slot, Type: d.rbx.Type, Track: d.rbx.Track, File: cmp.Or(d.libraryPath, d.Path), PositionMS: d.PositionMS}
 		players = append(players, one)
 		if master {

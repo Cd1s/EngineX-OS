@@ -5903,6 +5903,37 @@ const b=bodies[bodies.length-1][0], seen=b.positionMs+(now-b.at)*(1+b.pitch/100)
 assert(Math.abs(seen-truth())<=8, 'peer line off by '+(seen-truth()));
 """)
 
+    def test_the_beat_that_is_sent_belongs_to_the_place_that_is_sent(self):
+        # The screen's copy of Engine's position and beat counter is now and then a whole picture old. The place is sent from the deck's
+        # line, which knows better; the beat beside it was the old one, and a CDJ on the link got single beats 130 ms late (#579).
+        self.js(r"""
+let bodies=[], t0=now, playing=false, late=0;
+globalThis.XMLHttpRequest=class {
+    constructor(){this.readyState=0;}
+    open(m,url){this.url=url;this.readyState=1;}
+    send(body){if(!this.url.endsWith('/alive'))bodies.push(JSON.parse(body)[0]);this.readyState=4;this.status=200;}
+};
+globalThis.scShadowPoll=()=>{};
+scFourDeckRole='1';
+let lock=false;
+const at=()=>playing?Math.max(0,now-t0-late):0;
+globalThis.scTr=path=>({
+    get value(){return path.endsWith('/SampleRate')?48000:0},
+    get unnormalized(){return path.endsWith('/TrackPosition')?at()*48:path.endsWith('/BeatNumber')?at()*128/60000%4:path.endsWith('/OriginalBPM')||path.endsWith('/CurrentBPM')?128:0},
+    get state(){return path.endsWith('/SongLoaded')||(path.endsWith('/PlayState')&&playing)||(path.endsWith('/KeyLock')&&lock)},
+    get string(){return path.endsWith('/TrackUri')?'file:///a.mp3':path.endsWith('/SpeedState')?'0.00':''}, color:'#ffffff'});
+const tick=ms=>{for(let t=0;t<ms;t+=40){now+=40;scShadowTick();}};
+tick(400); playing=true; t0=now; tick(6000);
+const n=bodies.length; late=38; lock=true; now+=40; scShadowTick(); // Key Lock goes on: a post, from an old picture
+assert(bodies.length>n, 'nothing was sent');
+const b=bodies[bodies.length-1], want=b.positionMs*128/60000%4, off=(b.beat-want+6)%4-2;
+assert(Math.abs(b.positionMs-(now-t0))<5, 'the place is '+(b.positionMs-(now-t0))+' ms off');
+assert(Math.abs(off*60000/128)<2, 'the beat is '+Math.round(off*60000/128)+' ms beside the place');
+playing=false; late=0; tick(600);
+const rest=bodies[bodies.length-1];
+assert(rest.beat>=0&&rest.beat<4);
+""")
+
     def test_late_song_name_is_not_cached_empty(self):
         self.js(r"""
 let bodies=[], title='';
