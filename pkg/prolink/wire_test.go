@@ -56,7 +56,7 @@ func TestCapturedWire(t *testing.T) {
 	s.Library.Tracks = []rekordbox.Track{{ID: 200, FileSize: 7633531, Path: m.args[3].text(), AnalysisPath: "/not-a-second-item.DAT"}}
 	s.tracks = map[uint32]rekordbox.Track{200: s.Library.Tracks[0]}
 	items, err = s.query(dbMessage{kind: 0x2102, args: []dbField{dbNumber(0x01080301), dbNumber(200)}})
-	if err != nil || len(items) != 1 || !bytes.Equal((dbMessage{m.tx, 0x4101, items[0].fields()}).bytes(), path) {
+	if err != nil || len(items) != 6 || !bytes.Equal((dbMessage{m.tx, 0x4101, items[4].fields()}).bytes(), path) {
 		t.Fatal("audio path differs from captured hardware")
 	}
 	keep := fixture("keepalive")

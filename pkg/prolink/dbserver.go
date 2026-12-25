@@ -15,6 +15,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -140,6 +141,9 @@ func (m dbMessage) bytes() []byte {
 	}
 	b = (dbField{tag: 0x14, data: tags}).appendTo(b)
 	for _, f := range m.args {
+		if f.tag == 0x14 && len(f.data) == 0 {
+			continue // an empty blob is left off the wire: a player reads the next field in its place
+		}
 		b = f.appendTo(b)
 	}
 	return b
@@ -179,14 +183,14 @@ func readDBMessageMax(r io.Reader, maxBlob uint32) (dbMessage, error) {
 
 type dbItem struct {
 	parent, id, kind, position, art uint32
-	flags, keyID, bpm               uint32
+	flags, keyID, bpm, last         uint32
 	label, secondary, keyName       string
 	cdj3000                         bool
 }
 
 func (i dbItem) fields() []dbField {
 	a, b := dbString(i.label), dbString(i.secondary)
-	fields := []dbField{dbNumber(i.parent), dbNumber(i.id), dbNumber(uint32(len(a.data))), a, dbNumber(uint32(len(b.data))), b, dbNumber(i.kind), dbNumber(i.flags), dbNumber(i.art), dbNumber(i.position), dbNumber(0), dbNumber(0)}
+	fields := []dbField{dbNumber(i.parent), dbNumber(i.id), dbNumber(uint32(len(a.data))), a, dbNumber(uint32(len(b.data))), b, dbNumber(i.kind), dbNumber(i.flags), dbNumber(i.art), dbNumber(i.position), dbNumber(i.last), dbNumber(0)}
 	if i.cdj3000 {
 		key := dbString(i.keyName)
 		fields = append(fields, dbNumber(i.keyID), dbNumber(uint32(len(key.data))), key, dbNumber(i.bpm))
@@ -200,83 +204,257 @@ func (i dbItem) fields() []dbField {
 type DBServer struct {
 	Library    *rekordbox.Library
 	Root       string
-	Number     func() byte // zero means probing, collision, or unavailable media
+	Number     func() byte                      // zero means probing, collision, or unavailable media
+	Streams    Streams                          // the songs of our SD slot, nil: there is none
+	Read       func(rel string) ([]byte, error) // a file of Root; nil: read it there
 	mu         sync.Mutex
 	listener   net.Listener
 	clients    map[net.Conn]bool
 	tracks     map[uint32]rekordbox.Track
 	trackItems []dbItem
+	streamed   *dbMedium // the last Library of Streams, prepared
+	answers    answerCache
 	wg         sync.WaitGroup
 }
 
-func (s *DBServer) analysisReply(m dbMessage) (dbMessage, bool) {
-	want := map[uint16]uint16{0x2003: 0x4002, 0x2004: 0x4402, 0x2104: 0x4702, 0x2204: 0x4602, 0x2904: 0x4a02, 0x2b04: 0x4e02, 0x2c04: 0x4f02}
-	replyKind, ok := want[m.kind]
-	if !ok || s.Library == nil || s.Root == "" || len(m.args) < 2 {
-		return dbMessage{}, false
-	}
-	id := m.args[1].n
-	if m.kind == 0x2004 && len(m.args) > 2 {
-		id = m.args[2].n
-	}
-	var blob []byte
-	if m.kind == 0x2003 {
-		for _, t := range s.Library.Tracks {
-			item := s.trackItem(t, 0)
-			if item.art == id && t.ArtworkPath != "" {
-				blob, _ = os.ReadFile(filepath.Join(s.Root, filepath.FromSlash(strings.TrimPrefix(t.ArtworkPath, "/"))))
-				break
-			}
-		}
-	} else if t, found := s.tracks[id]; found {
-		blob = s.analysisBlob(t, m.kind)
-	}
-	args := []dbField{dbNumber(uint32(m.kind)), dbNumber(0), dbNumber(uint32(len(blob))), {tag: 0x14, data: blob}}
-	if m.kind == 0x2104 || m.kind == 0x2204 || m.kind == 0x2904 || m.kind == 0x2b04 || m.kind == 0x2c04 {
-		args = append(args, dbNumber(0))
-	}
-	return dbMessage{tx: m.tx, kind: replyKind, args: args}, true
+// dbMedium is one slot's library, prepared for the questions of a player.
+type dbMedium struct {
+	slot   byte
+	lib    *rekordbox.Library
+	tracks map[uint32]rekordbox.Track
+	items  []dbItem // every song by title
+	keys   map[string]uint32
+	art    map[string]uint32
 }
 
-func (s *DBServer) analysisBlob(t rekordbox.Track, kind uint16) []byte {
-	path := filepath.Join(s.Root, filepath.FromSlash(strings.TrimPrefix(t.AnalysisPath, "/")))
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil
-	}
-	a, err := rekordbox.ParseAnalysis(b)
-	if err != nil {
-		return nil
-	}
-	if kind == 0x2204 {
-		out := make([]byte, 20)
-		binary.LittleEndian.PutUint32(out[4:], uint32(len(a.Beats)))
-		for _, beat := range a.Beats {
-			entry := make([]byte, 16)
-			entry[0] = byte(beat.Number)
-			binary.LittleEndian.PutUint16(entry[2:], uint16(math.Round(beat.BPM*100)))
-			binary.LittleEndian.PutUint32(entry[4:], beat.TimeMS)
-			for i := 8; i < len(entry); i++ {
-				entry[i] = 0xff
-			}
-			out = append(out, entry...)
-		}
-		return out
-	}
-	want := map[uint16]string{0x2004: "PWV4", 0x2904: "PWV7"}[kind]
-	for _, w := range a.Waveforms {
-		if want == "" || w.Tag == want {
-			return append([]byte(nil), w.Data...)
+const (
+	slotSD  = 2 // our streaming songs (Streams)
+	slotUSB = 3 // the drive that is exported
+)
+
+func newDBMedium(slot byte, lib *rekordbox.Library) *dbMedium {
+	m := &dbMedium{slot: slot, lib: lib, tracks: make(map[uint32]rekordbox.Track, len(lib.Tracks)), keys: make(map[string]uint32, len(lib.Keys)), art: make(map[string]uint32, len(lib.Artwork))}
+	for id, name := range lib.Keys {
+		if old, ok := m.keys[name]; !ok || id < old {
+			m.keys[name] = id
 		}
 	}
-	if kind == 0x2104 {
-		return make([]byte, 0)
+	for id, path := range lib.Artwork {
+		if old, ok := m.art[path]; !ok || id < old {
+			m.art[path] = id
+		}
+	}
+	m.items = make([]dbItem, 0, len(lib.Tracks))
+	for _, t := range lib.Tracks {
+		m.tracks[t.ID] = t
+		m.items = append(m.items, m.item(t, 0))
+	}
+	sort.SliceStable(m.items, func(i, j int) bool {
+		return strings.ToUpper(m.items[i].label) < strings.ToUpper(m.items[j].label)
+	})
+	return m
+}
+
+// medium is what our player has in slot; nil: nothing.
+func (s *DBServer) medium(slot byte) *dbMedium {
+	switch {
+	case slot == slotUSB && s.Library != nil:
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.tracks == nil {
+			m := newDBMedium(slotUSB, s.Library)
+			s.tracks, s.trackItems = m.tracks, m.items
+		}
+		return &dbMedium{slot: slotUSB, lib: s.Library, tracks: s.tracks, items: s.trackItems}
+	case slot == slotSD && s.Streams != nil:
+		lib := s.Streams.Library()
+		if lib == nil {
+			return nil
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.streamed == nil || s.streamed.lib != lib {
+			s.streamed = newDBMedium(slotSD, lib)
+		}
+		return s.streamed
 	}
 	return nil
 }
 
+// answerCache keeps the analyses asked for last: a player asks for one song's in half a dozen requests, and goes on asking after the
+// stick was pulled while the song plays from memory.
+type answerCache struct {
+	mu   sync.Mutex
+	keys []answerKey // the oldest first
+	of   map[answerKey]*trackAnalysis
+}
+
+type answerKey struct {
+	slot byte
+	id   uint32
+	path string
+}
+
+const answersKept = 8
+
+func (c *answerCache) get(k answerKey) *trackAnalysis {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	a := c.of[k]
+	if a != nil {
+		c.keys = append(slices.DeleteFunc(c.keys, func(o answerKey) bool { return o == k }), k)
+	}
+	return a
+}
+
+func (c *answerCache) put(k answerKey, a *trackAnalysis) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.of == nil {
+		c.of = map[answerKey]*trackAnalysis{}
+	}
+	c.keys = append(slices.DeleteFunc(c.keys, func(o answerKey) bool { return o == k }), k)
+	c.of[k] = a
+	for len(c.keys) > answersKept {
+		delete(c.of, c.keys[0])
+		c.keys = c.keys[1:]
+	}
+}
+
+// streamAnalysisWait is how long an answer waits for a streamed song's analysis that is being made. The player shows its other lists
+// meanwhile late, but it does not give up.
+const streamAnalysisWait = 700 * time.Millisecond
+
+// analysis is what the files of song t say, nil without any.
+func (s *DBServer) analysis(m *dbMedium, t rekordbox.Track, wait time.Duration) *trackAnalysis {
+	if m.slot == slotSD {
+		a := s.Streams.Analysis(t.ID, wait)
+		if a == nil {
+			return nil
+		}
+		k := answerKey{m.slot, t.ID, fmt.Sprintf("%p", a)}
+		if kept := s.answers.get(k); kept != nil {
+			return kept
+		}
+		kept := analysisOf(t.Path, a)
+		if kept != nil {
+			kept.of = a // keeps the address in the key this analysis' own
+			s.answers.put(k, kept)
+		}
+		return kept
+	}
+	k := answerKey{m.slot, t.ID, t.AnalysisPath}
+	if kept := s.answers.get(k); kept != nil {
+		return kept
+	}
+	if t.AnalysisPath == "" {
+		return nil
+	}
+	a := readTrackAnalysis(t.AnalysisPath, s.read)
+	if a != nil {
+		s.answers.put(k, a)
+	}
+	return a
+}
+
+// read is a file of the exported drive.
+func (s *DBServer) read(path string) ([]byte, error) {
+	rel, ok := SafeRel(path)
+	if !ok || s.Root == "" && s.Read == nil {
+		return nil, os.ErrNotExist
+	}
+	if s.Read != nil {
+		return s.Read(filepath.ToSlash(rel))
+	}
+	f, err := os.Open(filepath.Join(s.Root, rel))
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return readBounded(f)
+}
+
+// cover is a picture of a medium as the player wants it: 80 or 240 pixels.
+func (s *DBServer) cover(m *dbMedium, id uint32, large bool) []byte {
+	if m.slot == slotSD {
+		return playerCover(s.Streams.Cover(id), large)
+	}
+	path := m.lib.Artwork[id]
+	if path == "" {
+		return nil
+	}
+	if large { // rekordbox writes the larger one beside it
+		if b, err := s.read(strings.TrimSuffix(path, filepath.Ext(path)) + "_m" + filepath.Ext(path)); err == nil {
+			return playerCover(b, large)
+		}
+	}
+	b, _ := s.read(path)
+	return playerCover(b, large)
+}
+
+// analysisReply answers what a player asks about one song, ok false for another request.
+func (s *DBServer) analysisReply(m dbMessage) (dbMessage, bool) {
+	want := map[uint16]uint16{0x2003: 0x4002, 0x2004: 0x4402, 0x2104: 0x4702, 0x2204: 0x4602, 0x2504: 0x4502, 0x2904: 0x4a02, 0x2b04: 0x4e02, 0x2c04: 0x4f02}
+	replyKind, ok := want[m.kind]
+	if !ok || len(m.args) < 2 {
+		return dbMessage{}, false
+	}
+	med := s.medium(byte(m.args[0].n >> 8))
+	if med == nil {
+		return dbMessage{}, false
+	}
+	id := m.args[1].n
+	if m.kind == 0x2004 {
+		if len(m.args) < 3 {
+			return dbMessage{}, false
+		}
+		id = m.args[2].n
+	}
+	args := []dbField{dbNumber(uint32(m.kind)), dbNumber(0)}
+	blob := func(b []byte) []dbField { return append(args, dbNumber(uint32(len(b))), dbField{tag: 0x14, data: b}) }
+	reply := func(fields []dbField) (dbMessage, bool) {
+		return dbMessage{tx: m.tx, kind: replyKind, args: fields}, true
+	}
+	if m.kind == 0x2003 {
+		return reply(blob(s.cover(med, id, len(m.args) > 2 && m.args[2].n == 1)))
+	}
+	var a *trackAnalysis
+	if t, found := med.tracks[id]; found {
+		wait := time.Duration(0)
+		if m.kind != 0x2004 && m.kind != 0x2104 && m.kind != 0x2b04 { // these come before the player has begun to read the song
+			wait = streamAnalysisWait
+		}
+		a = s.analysis(med, t, wait)
+	}
+	if a == nil {
+		a = &trackAnalysis{Analysis: &rekordbox.Analysis{}}
+	}
+	switch m.kind {
+	case 0x2004:
+		return reply(blob(a.preview()))
+	case 0x2104:
+		return reply(append(args, a.cueArgs()...))
+	case 0x2204:
+		return reply(append(blob(a.grid()), dbNumber(0)))
+	case 0x2504:
+		return reply(blob(a.vbrIndex()))
+	case 0x2904:
+		return reply(blob(a.detail()))
+	case 0x2b04:
+		return reply(append(args, a.cueArgsColor()...))
+	}
+	var section []byte // 0x2c04: the section and the file are named as numbers, their letters from the low byte up
+	if len(m.args) >= 4 {
+		letters := func(n uint32) string {
+			return strings.TrimRight(string([]byte{byte(n), byte(n >> 8), byte(n >> 16), byte(n >> 24)}), "\x00")
+		}
+		section = a.section(letters(m.args[2].n), letters(m.args[3].n))
+	}
+	return reply(append(blob(section), dbNumber(0)))
+}
+
 func (s *DBServer) Listen(address string) error {
-	if s.Library == nil {
+	if s.Library == nil && s.Streams == nil {
 		return errors.New("prolink: dbserver needs a Rekordbox library")
 	}
 	s.mu.Lock()
@@ -285,17 +463,12 @@ func (s *DBServer) Listen(address string) error {
 	if active {
 		return errors.New("prolink: dbserver already listening")
 	}
-	tracks := make(map[uint32]rekordbox.Track, len(s.Library.Tracks))
-	for _, t := range s.Library.Tracks {
-		tracks[t.ID] = t
+	var tracks map[uint32]rekordbox.Track
+	var trackItems []dbItem
+	if s.Library != nil {
+		usb := newDBMedium(slotUSB, s.Library)
+		tracks, trackItems = usb.tracks, usb.items
 	}
-	trackItems := make([]dbItem, 0, len(s.Library.Tracks))
-	for _, t := range s.Library.Tracks {
-		trackItems = append(trackItems, s.trackItem(t, 0))
-	}
-	sort.SliceStable(trackItems, func(i, j int) bool {
-		return strings.ToUpper(trackItems[i].label) < strings.ToUpper(trackItems[j].label)
-	})
 	l, err := net.Listen("tcp4", address)
 	if err != nil {
 		return err
@@ -438,10 +611,11 @@ func (s *DBServer) serve(c net.Conn, port uint16) {
 			continue
 		}
 		valid := len(m.args) > 0
-		for _, f := range m.args {
-			valid = valid && f.tag == 0x11
+		for i, f := range m.args {
+			// The preview's request (0x2004) ends with a blob that is named and never sent.
+			valid = valid && (f.tag == 0x11 || i > 0 && i == len(m.args)-1 && f.tag == 0x14 && len(f.data) == 0)
 		}
-		if !valid || byte(m.args[0].n>>16) > 0x0f || byte(m.args[0].n>>24) != requester || byte(m.args[0].n>>8) != 3 || byte(m.args[0].n) != 1 {
+		if !valid || byte(m.args[0].n>>16) > 0x0f || byte(m.args[0].n>>24) != requester || byte(m.args[0].n) != 1 || s.medium(byte(m.args[0].n>>8)) == nil {
 			if unavailable() != nil {
 				return
 			}
@@ -479,7 +653,34 @@ func (s *DBServer) serve(c net.Conn, port uint16) {
 			}
 			continue
 		}
+		if m.kind == 0x3e03 { // asked once when a player opens us: its answer from a player is an empty text
+			if reply(0x4b02, dbNumber(uint32(m.kind)), dbNumber(0), dbNumber(2), dbString("")) != nil {
+				return
+			}
+			continue
+		}
+		if m.kind == 0x3100 { // where a row stands in the list shown there
+			at := uint32(0)
+			if len(m.args) > 1 {
+				for i, item := range menus[m.args[0].n] {
+					if item.id == m.args[1].n {
+						at = uint32(i)
+						break
+					}
+				}
+			}
+			if reply(0x4000, dbNumber(uint32(m.kind)), dbNumber(at)) != nil {
+				return
+			}
+			continue
+		}
 		items, err := s.query(m)
+		if errors.Is(err, errNoSuchTrack) {
+			if reply(0x4000, dbNumber(uint32(m.kind)), dbNumber(0xffffffff)) != nil {
+				return
+			}
+			continue
+		}
 		if err != nil {
 			if unavailable() != nil {
 				return
@@ -507,27 +708,54 @@ func (s *DBServer) serve(c net.Conn, port uint16) {
 	}
 }
 
-func (s *DBServer) trackItem(t rekordbox.Track, position uint32) dbItem {
+// item is a song's row in a list.
+func (m *dbMedium) item(t rekordbox.Track, position uint32) dbItem {
 	item := dbItem{id: t.ID, kind: 0x0001_0004, label: t.Title, secondary: t.Artist, position: position, flags: 0x0100_0000, bpm: uint32(math.Round(t.BPM * 100)), cdj3000: true}
-	for id, name := range s.Library.Keys {
-		if name == t.Key {
-			item.keyID, item.keyName = id, name
-			break
-		}
+	if id, ok := m.keyID(t.Key); ok {
+		item.keyID, item.keyName = id, t.Key
 	}
-	for id, path := range s.Library.Artwork {
-		if path == t.ArtworkPath {
-			item.art = id
-			break
-		}
-	}
+	item.art = m.artID(t.ArtworkPath)
 	return item
 }
 
+func (m *dbMedium) keyID(name string) (uint32, bool) {
+	if m.keys != nil {
+		id, ok := m.keys[name]
+		return id, ok
+	}
+	for id, key := range m.lib.Keys {
+		if key == name {
+			return id, true
+		}
+	}
+	return 0, false
+}
+
+func (m *dbMedium) artID(path string) uint32 {
+	if path == "" {
+		return 0
+	}
+	if m.art != nil {
+		return m.art[path]
+	}
+	for id, p := range m.lib.Artwork {
+		if p == path {
+			return id
+		}
+	}
+	return 0
+}
+
+var errNoSuchTrack = errors.New("prolink: no such track")
+
 func (s *DBServer) query(m dbMessage) ([]dbItem, error) {
 	items := make([]dbItem, 0)
-	track := func(t rekordbox.Track, position uint32) dbItem {
-		return s.trackItem(t, position)
+	if len(m.args) == 0 {
+		return nil, fmt.Errorf("prolink: unavailable dbserver query 0x%04x", m.kind)
+	}
+	med := s.medium(byte(m.args[0].n >> 8))
+	if med == nil {
+		return nil, fmt.Errorf("prolink: no medium for dbserver query 0x%04x", m.kind)
 	}
 	switch m.kind {
 	case 0x1000:
@@ -539,7 +767,7 @@ func (s *DBServer) query(m dbMessage) ([]dbItem, error) {
 		if len(m.args) != 2 {
 			break
 		}
-		return s.trackItems, nil
+		return med.items, nil
 	case 0x1105:
 		if len(m.args) != 4 {
 			break
@@ -548,14 +776,14 @@ func (s *DBServer) query(m dbMessage) ([]dbItem, error) {
 		if folder == 1 {
 			if id != 0 {
 				found := false
-				for _, p := range s.Library.Playlists {
+				for _, p := range med.lib.Playlists {
 					found = found || p.ID == id && p.Folder
 				}
 				if !found {
 					break
 				}
 			}
-			for _, p := range s.Library.Playlists {
+			for _, p := range med.lib.Playlists {
 				if p.ParentID == id {
 					kind := uint32(8)
 					if p.Folder {
@@ -567,13 +795,16 @@ func (s *DBServer) query(m dbMessage) ([]dbItem, error) {
 			return items, nil
 		}
 		if folder == 0 {
-			for _, p := range s.Library.Playlists {
+			for _, p := range med.lib.Playlists {
 				if p.ID != id || p.Folder {
 					continue
 				}
+				if s.Streams != nil && med.slot == slotSD {
+					s.Streams.Opened(id)
+				}
 				for i, tid := range p.Tracks {
-					if t, ok := s.tracks[tid]; ok {
-						items = append(items, track(t, uint32(i+1)))
+					if t, ok := med.tracks[tid]; ok {
+						items = append(items, med.item(t, uint32(i+1)))
 					}
 				}
 				return items, nil
@@ -583,19 +814,23 @@ func (s *DBServer) query(m dbMessage) ([]dbItem, error) {
 		if len(m.args) != 2 {
 			break
 		}
-		t, ok := s.tracks[m.args[1].n]
+		t, ok := med.tracks[m.args[1].n]
 		if !ok {
-			break
+			return nil, errNoSuchTrack
 		}
-		{
-			if m.kind == 0x2102 {
-				// Get Track Information returns one audio path item. ANLZ paths
-				// come from export.pdb over NFS, not an invented second item.
-				items = append(items, dbItem{parent: uint32(t.FileSize), id: t.ID, kind: 0, label: t.Path})
-				return items, nil
+		seconds, tempo := uint32(math.Round(t.Duration)), uint32(math.Round(t.BPM*100))
+		if m.kind == 0x2102 {
+			if med.slot == slotSD {
+				s.Streams.Loading(t.ID)
 			}
-			return []dbItem{{id: t.ID, kind: 4, label: t.Title}, {kind: 7, label: t.Artist}, {kind: 2, label: t.Album}, {kind: 0xb, id: uint32(math.Round(t.Duration))}, {kind: 0xd, id: uint32(math.Round(t.BPM * 100))}, {kind: 0xf, label: t.Key}, {kind: 0x23, label: t.Comment}}, nil
+			// The six rows of a real player, the audio file the fifth of them.
+			return []dbItem{{id: 1, kind: 4}, {id: seconds, kind: 0xb}, {id: tempo, kind: 0xd}, {id: t.ID, kind: 0x23, label: t.Comment},
+				{parent: uint32(min(t.FileSize, math.MaxUint32)), id: t.ID, kind: 0, label: t.Path}, {id: 1, kind: 0x2f}}, nil
 		}
+		keyID, _ := med.keyID(t.Key)
+		return []dbItem{{parent: 1, id: t.ID, kind: 4, label: t.Title, flags: 0x0100_0000, art: med.artID(t.ArtworkPath), last: 0x100}, {parent: 1, kind: 7, label: t.Artist}, {parent: 1, kind: 2, label: t.Album},
+			{kind: 0xb, id: seconds}, {kind: 0xd, id: tempo}, {id: t.ID, kind: 0x23, label: t.Comment}, {parent: 1, id: keyID, kind: 0xf, label: t.Key},
+			{kind: 0xa, id: uint32(min(5, max(0, t.Rating)))}, {kind: 0x13}, {parent: 1, kind: 6, label: t.Genre}}, nil
 	}
 	return nil, fmt.Errorf("prolink: unavailable dbserver query 0x%04x", m.kind)
 }

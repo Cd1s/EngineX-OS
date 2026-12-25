@@ -46,6 +46,9 @@ type ExportConfig struct {
 	// and no local Rekordbox/Engine drive is mounted yet, advertising no
 	// local media until Rebind upgrades on drive arrival.
 	AllowLinkOnly bool
+	// Streams are the unit's streaming songs, offered as the SD slot of our player beside whatever drive is in. With it the
+	// export of a drive holds the drive's songs only; nil: the downloads are a folder of the drive's export, as they were.
+	Streams Streams
 }
 
 type ExportStatus struct {
@@ -360,7 +363,7 @@ func (e *Exporter) Rebind() error {
 		return nil
 	}
 	if e.cfg.Root == "" {
-		roots := mountedExports()
+		roots := e.cfg.drives()
 		if len(roots) == 0 {
 			if e.cfg.AllowLinkOnly {
 				if !ipChanged && linkOnly {
@@ -384,6 +387,16 @@ func (e *Exporter) Rebind() error {
 	e.run = r
 	return nil
 }
+
+// drives are the drives whose library can be exported now.
+func (c ExportConfig) drives() []string {
+	roots := mountedExports()
+	if c.Streams != nil { // the downloads have a slot of their own and need no folder on the unit
+		roots = slices.DeleteFunc(slices.Clone(roots), func(root string) bool { return root == StreamExportRoot })
+	}
+	return roots
+}
+
 func (e *Exporter) Status() ExportStatus {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -459,6 +472,7 @@ const exportFirmware = "3.30"
 const firmwareWait = 500 * time.Millisecond
 
 type exportRun struct {
+	streams           Streams // our SD slot, nil: there is none
 	nfs               *NFSServer
 	db                *DBServer
 	discovery, status *net.UDPConn
@@ -710,7 +724,7 @@ func startExport(cfg ExportConfig, deck ExportDeck, decks []ExportDeck) (*export
 	root := cfg.Root
 	linkOnly := false
 	if root == "" {
-		roots := mountedExports()
+		roots := cfg.drives()
 		if len(roots) == 0 {
 			if !cfg.AllowLinkOnly {
 				return nil, errors.New("prolink: mount a Rekordbox USB export first")
@@ -742,10 +756,13 @@ func startExport(cfg ExportConfig, deck ExportDeck, decks []ExportDeck) (*export
 			return nil, errors.New("prolink: export root must be a real directory")
 		}
 		// An Engine-only drive gets an export.pdb for the CDJs; a real rekordbox export is left alone.
-		if err := SyncEngineToPioneerExport(root); err != nil {
+		if err := syncEngineExport(root, cfg.Streams == nil); err != nil {
 			return nil, err
 		}
-		nfs = &NFSServer{Root: root, StreamDirs: StreamDirs}
+		nfs = &NFSServer{Root: root}
+		if cfg.Streams == nil {
+			nfs.StreamDirs = StreamDirs
+		}
 		resolveExportPDB := func(pdir string) (string, error) {
 			rel := ""
 			for _, part := range []string{pdir, "rekordbox", "export.pdb"} {
@@ -821,7 +838,13 @@ func startExport(cfg ExportConfig, deck ExportDeck, decks []ExportDeck) (*export
 		}
 		return net.JoinHostPort(ip.String(), port)
 	}
-	r := &exportRun{network: network, observe: cfg.Observe, nfs: nfs, deck: deck, decks: decks, ip: ip, mac: mac, lib: lib, pdb: pdb, pdbInfo: pdbInfo, capacity: capacity, free: free, peers: make(map[string]exportPeer), mounted: !linkOnly, linkOnly: linkOnly, done: make(chan struct{}), wake: make(chan struct{}, 1), beatWake: make(chan struct{}, 1), statusWake: make(chan struct{}, 1)}
+	if cfg.Streams != nil {
+		if nfs == nil {
+			nfs = &NFSServer{}
+		}
+		nfs.Streams = cfg.Streams
+	}
+	r := &exportRun{streams: cfg.Streams, network: network, observe: cfg.Observe, nfs: nfs, deck: deck, decks: decks, ip: ip, mac: mac, lib: lib, pdb: pdb, pdbInfo: pdbInfo, capacity: capacity, free: free, peers: make(map[string]exportPeer), mounted: !linkOnly, linkOnly: linkOnly, done: make(chan struct{}), wake: make(chan struct{}, 1), beatWake: make(chan struct{}, 1), statusWake: make(chan struct{}, 1)}
 	if nfs != nil {
 		nfs.Available = r.mediaAvailable
 	}
@@ -849,13 +872,13 @@ func startExport(cfg ExportConfig, deck ExportDeck, decks []ExportDeck) (*export
 		return nil, err
 	}
 	r.media = &net.UDPAddr{IP: r.announce.IP, Port: 50002}
-	if !linkOnly {
+	if nfs != nil {
 		if err = nfs.Listen(address(cfg.PortmapAddr, "111")); err != nil {
 			r.status.Close()
 			r.discovery.Close()
 			return nil, err
 		}
-		r.db = &DBServer{Library: lib, Root: root, Number: r.number}
+		r.db = &DBServer{Library: lib, Root: root, Number: r.number, Streams: cfg.Streams, Read: nfs.file}
 		if err = r.db.Listen(address(cfg.DBAddr, "12523")); err != nil {
 			nfs.Close()
 			r.status.Close()
@@ -1192,8 +1215,13 @@ func (r *exportRun) receiveMedia(c *net.UDPConn) {
 		if r.network.Contains(addr.IP) {
 			r.heardLocked(addr.IP, b[:n])
 		}
-		if b[10] == 5 && r.player != 0 && !r.linkOnly && r.mounted && r.nfs != nil && r.lib != nil && b[0x2b] == r.player && b[0x2f] == 3 {
-			r.sendLocked(r.status, r.mediaPacket(), addr)
+		if b[10] == 5 && r.player != 0 && b[0x2b] == r.player {
+			switch {
+			case b[0x2f] == slotUSB && r.driveLocked():
+				r.sendLocked(r.status, r.mediaPacket(), addr)
+			case b[0x2f] == slotSD && r.streamedLocked() != nil:
+				r.sendLocked(r.status, r.streamMediaPacket(), addr)
+			}
 		}
 		r.mu.Unlock()
 	}
@@ -1511,8 +1539,11 @@ func (r *exportRun) announceLoop(probe time.Duration) {
 		}
 		r.mu.Unlock()
 		r.mu.Lock()
-		if r.player != 0 && !r.linkOnly && r.mounted && r.nfs != nil && r.lib != nil {
+		if r.player != 0 && r.driveLocked() {
 			r.sendLocked(r.status, r.mediaPacket(), r.media)
+		}
+		if r.player != 0 && r.streamedLocked() != nil {
+			r.sendLocked(r.status, r.streamMediaPacket(), r.media)
 		}
 		r.mu.Unlock()
 	}
@@ -1562,6 +1593,41 @@ func (r *exportRun) mediaPacket() []byte {
 	return b
 }
 
+// driveLocked: our player's USB slot holds a drive. Caller holds r.mu.
+func (r *exportRun) driveLocked() bool {
+	return !r.linkOnly && r.mounted && r.nfs != nil && r.lib != nil
+}
+
+// streamedLocked is what our player's SD slot holds, nil: it is empty. Caller holds r.mu.
+func (r *exportRun) streamedLocked() *rekordbox.Library {
+	if r.streams == nil {
+		return nil
+	}
+	return r.streams.Library()
+}
+
+// streamMediaPacket is the media information of the streaming songs. A CDJ-2000nexus says the date of its export and "1000" with it.
+func (r *exportRun) streamMediaPacket() []byte {
+	b := linkPacket(6, 0xc0, 11)
+	b[0x21] = r.player
+	binary.BigEndian.PutUint16(b[0x22:], 0x9c)
+	b[0x27], b[0x2b] = r.player, slotSD
+	text := func(at int, s string) {
+		for i, u := range utf16.Encode([]rune(s)) {
+			binary.BigEndian.PutUint16(b[at+2*i:], u)
+		}
+	}
+	text(0x2c, StreamFolder)
+	text(0x6c, time.Now().Format("2006-01-02"))
+	text(0x84, "1000")
+	lib := r.streamedLocked()
+	binary.BigEndian.PutUint16(b[0xa6:], uint16(min(len(lib.Tracks), 65535)))
+	b[0xaa] = 1
+	binary.BigEndian.PutUint16(b[0xae:], uint16(min(len(lib.Playlists), 65535)))
+	binary.BigEndian.PutUint64(b[0xb0:], 32<<30)
+	return b
+}
+
 // Real captures and Beat Link use 0x11c bytes for the extended legacy status
 // layout (not 0x110, which is the offset of its final row). Advertise this
 // common layout; native CDJ-3000 status extensions are not implemented.
@@ -1589,8 +1655,14 @@ func (r *exportRun) statusFor(n byte, d ExportDeck, unit bool) []byte {
 	// "Linked to player with older firmware" whatever 7c-7f say (prolink-go, #198).
 	// 0xb7: a CDJ-3000's media presence, the USB bit (we only send while mounted).
 	b[0xb6], b[0xb7] = 1, 2
+	b[0x74] = 1                      // which kinds of media the players have, as two CDJ-2000nexus say it (S15b): 1 USB, 2 SD
 	if r.linkOnly || n != r.player { // media-less link mode, or non-primary deck player
-		b[0x6f], b[0x75], b[0xb7] = 4, 0, 0
+		b[0x6f], b[0x74], b[0x75], b[0xb7] = 4, 0, 0, 0
+	}
+	if n == r.player && r.streamedLocked() != nil { // the streaming songs are our SD card
+		b[0x73], b[0x75] = 0, 1
+		b[0x74] |= 2
+		b[0xb7] |= 1
 	}
 	for _, off := range []int{0x8c, 0x98, 0xc0, 0xc4} {
 		binary.BigEndian.PutUint32(b[off:], 0x00100000)

@@ -469,7 +469,7 @@ func TestEngineBridgeNativePerformance(t *testing.T) {
 		t.Fatal(err)
 	}
 	at := bytes.Index(rawDAT, []byte("PQTZ"))
-	if at < 0 || binary.BigEndian.Uint32(rawDAT[at+4:]) != 24 || binary.BigEndian.Uint32(rawDAT[at+16:]) != 0x00800000 {
+	if at < 0 || binary.BigEndian.Uint32(rawDAT[at+4:]) != 24 || binary.BigEndian.Uint32(rawDAT[at+16:]) != 0x00080000 { // crate-digger, python-prodj-link and rekordbox.BuildPQTZ
 		t.Fatal("PQTZ wire header differs from the documented byte layout")
 	}
 	wantTimes := []uint32{0, 500, 1000, 1500, 2167, 2833, 3500}
@@ -510,13 +510,13 @@ func TestEngineBridgeNativePerformance(t *testing.T) {
 			t.Errorf("extended cue: %+v", got[1])
 		}
 	}
-	if len(dat.Waveforms) != 1 || dat.Waveforms[0].Tag != "PWAV" || dat.Waveforms[0].EntryBytes != 1 || len(dat.Waveforms[0].Data) != 400 {
+	if len(dat.Waveforms) != 2 || dat.Waveforms[1].Tag != "PWV2" || len(dat.Waveforms[1].Data) != 100 || dat.Waveforms[0].Tag != "PWAV" || dat.Waveforms[0].EntryBytes != 1 || len(dat.Waveforms[0].Data) != 400 {
 		t.Fatalf("missing preview PWAV waveform: %+v", dat.Waveforms)
 	}
-	if len(ext.Waveforms) != 2 || len(two.Waveforms) != 2 {
+	if len(ext.Waveforms) != 3 || len(two.Waveforms) != 2 || ext.Waveforms[0].Tag != "PWV3" || len(ext.Waveforms[0].Data) != len(ext.Waveforms[1].Data)/2 {
 		t.Fatal("missing measured waveforms")
 	}
-	w5, w4 := ext.Waveforms[0], ext.Waveforms[1]
+	w5, w4 := ext.Waveforms[1], ext.Waveforms[2]
 	w7, w6 := two.Waveforms[0], two.Waveforms[1]
 	if w5.Tag != "PWV5" || w5.EntryBytes != 2 || len(w5.Data) != 600*2 || w4.Tag != "PWV4" || w4.EntryBytes != 6 || len(w4.Data) != 1200*6 ||
 		w7.Tag != "PWV7" || len(w7.Data) != 600*3 || w6.Tag != "PWV6" || w6.EntryBytes != 3 || len(w6.Data) != 1200*3 {
