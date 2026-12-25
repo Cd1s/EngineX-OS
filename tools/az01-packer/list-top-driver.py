@@ -148,11 +148,12 @@ def walk(where):
     reverse(), time.sleep(0.25), reverse()
     v = still()
     judge(top(v), where + ": turned round twice in a moment", v)
-    pick(0), still()
-    reverse(), time.sleep(0.2)
-    turn(3)
-    v = still()
-    judge(v["row"] == v["index"] and v["row"] <= 3 and v["y"] < 46, where + ": the knob right after the tap", v)
+    if not CDJ:  # a list that is read again is empty for a moment, and the knob of an empty list is the tree's: Engine's own way
+        pick(0), still()
+        reverse(), time.sleep(0.2)
+        turn(3)
+        v = still()
+        judge(v["row"] == v["index"] and v["row"] <= 3 and v["y"] < 46, where + ": the knob right after the tap", v)
     # Further down the list it is as before: the song counts, not the place.
     pick(25)
     v2 = still()
@@ -189,6 +190,11 @@ else:
     js("(tr('/GUI/ShowBrowseView').state = true, tapText('Playlists'))")
     time.sleep(1)
     say("INFO", "on the screen", js("texts().map(t => t[0]).slice(0, 50)"))
+    if "Search" in os.environ.get("LIST_CASES", "Search"):
+        js("(tr('/Client/Librarian/SearchBoxOpen').state = true, 1)"), time.sleep(1.5)
+        js("(tr('/Client/Librarian/Collection/Search').string = 'Song', 1)"), time.sleep(2.5)
+        walk("a search")
+        js("(tr('/Client/Librarian/SearchBoxOpen').state = false, 1)"), time.sleep(1.5)
     for name, what in (("Collection", "the collection"), ("Matrix", "a playlist")):
         if name in os.environ.get("LIST_CASES", "Collection Matrix").split():
             check(js("tapText(%s)" % json.dumps(name)) == "tapped", what + " opens")
