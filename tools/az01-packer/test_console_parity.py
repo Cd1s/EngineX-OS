@@ -62,12 +62,14 @@ STANDS_FOR = {
 # Cards with a title to unfold that are pages, or parts of a page, now: there is no title to press. None of them asked the deck for anything.
 NOT_FOLDED = ["open #%s>summary" % i for i in ("cloudConfigCard", "cfCard", "communityMods", "gen2Card", "hfCard")]
 # What going to a place asks for. The old page did it when its Library section was opened, and while the relay card was open.
-PLACES_ASK = {"s-files": ["/api/stems/files", "/api/stems/requests"], "s-remote.relay": ["/api/relay"]}
+# #470: whether there is a PIN, and how many browsers are signed in, is asked for where it stands, not whenever the page is opened.
+PLACES_ASK = {"s-files": ["/api/stems/files", "/api/stems/requests"], "s-remote.relay": ["/api/relay"], "s-remote.reach": ["/api/signin"]}
 # Asked by a timer wherever the page is, as before: the helper's sign-in while it is open, the loudness run while it runs.
 ON_ITS_OWN = ["/api/applemusic", "/api/trackgain/backfill"]
 # Addresses of the deck that the old page did not know: address -> what it is for.
 REQUESTS_NEW = {"stems/missing": "#549: the songs that have no Stems, asked for only while that source is chosen in the Stems Manager",
                 "stems/look": "#549: how far the list that is being made is, asked for only while an answer takes longer than a second",
+                "signin": "#470: the owner's PIN, and signing the other browsers out",
                 "library/queue/discard": "#505: throws away the edits that wait for a drive's next insertion; the drive list says that they are there"}
 # A task that takes other steps now: (steps, reason). What it sends must still contain what it sent, in order.
 OTHER_STEPS = {

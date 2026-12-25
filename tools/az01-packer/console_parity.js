@@ -24,6 +24,7 @@
     drives: () => [{name: 'DJ-STICK', kind: 'usb', free: 42 * 2 ** 30, total: 119 * 2 ** 30}, {name: 'CLUB-SD', kind: 'sd', free: 9 * 2 ** 30, total: 59 * 2 ** 30}, {name: 'az01-internal', kind: 'internal', free: 11 * 2 ** 30, total: 14 * 2 ** 30}],
     relay: () => ({relayUrl: 'https://relay.example.com', deemixPasswordSet: true, lanStems: {online: true, hostname: 'STUDIO-PC', backend: 'htdemucs'}}),
     tunnel: () => has('remote') ? {enabled: true, status: 'running', publicUrl: 'https://amber-river-lens.example.com'} : {enabled: false, status: 'stopped'},
+    signin: () => ({pin: has('pin'), rests: has('pinrests'), browsers: 3}),
     spotify: () => ({set: true, clientId: '65b7…87bd', redirectUri: 'http://127.0.0.1:4381/login'}), 'cloud/config': () => ({}),
     applemusic: () => has('apple') ? {configured: true, online: true, signedIn: false, loginState: '2fa', helperUrl: 'http://studio-pc.lan:8091', tokenSet: true, loginPageUrl: 'http://studio-pc.lan:8091/'} : {configured: true, online: true, signedIn: false, loginState: 'signed-out', helperUrl: 'http://studio-pc.lan:8091'},
     bluetooth: () => ({layers: ['Master', 'Booth', 'Zone'], assignLayer: 'Master'}), bpm: () => ({soundcloudSet: true}), nas: () => ({protocol: 'webdav', url: 'https://nas.lan:5006/music/dj', username: 'dj', hasPassword: true, enabled: true}),
