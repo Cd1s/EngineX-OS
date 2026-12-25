@@ -222,12 +222,12 @@ def two_decks(ask, a, b):
     a.put("one"); b.put("two"); assert a.has("one", 90) and b.has("two", 90)
     ask.settings(dvs_deck1="auto", dvs_deck2="auto", dvs_start1=0, dvs_start2=0)
     a.set("Track/KeyLock", True); b.set("Track/KeyLock", True)
-    ask.record("traktor_a", [(50.0, steady(0.97, 40))], "/tmp/dvs-pair3.wav"); ask.record("serato_2a", [(50.0, steady(SPEED, 40))]); ask.start(); ask.at(5.0)
-    was = a.look(), b.look()
+    ask.record("traktor_a", [(50.0, steady(0.97, 110))], "/tmp/dvs-pair3.wav"); ask.record("serato_2a", [(50.0, steady(SPEED, 110))]); ask.start(); ask.at(5.0)
+    was, apart = (a.look(), b.look()), lambda x: x[6] and x[6][0]  # None: its record was not heard in that moment
     ask.check(all(x[0] is False and abs(x[5] - v) < 0.03 for x, v in zip(sorted(was, key=lambda x: -x[5]), (SPEED, 0.97))), "two records: %s" % show(was))
     for name, do in (("PLAY on and off", lambda: (a.set("Play", True), time.sleep(0.5), a.set("Play", False))), ("CUE", lambda: a.press("Track/CueAction", 0.3)), ("another song", lambda: (a.put("two"), a.has("two")))):
         do(); time.sleep(0.8); now = a.look(), b.look()
-        ask.check(same([None, now[1][:6] + [now[1][6][0]]], [None, was[1][:6] + [was[1][6][0]]]) and abs(now[0][5] - was[0][5]) < 0.03 and not now[0][0], "%s on one deck: both go on with their records: %s" % (name, show(now)))
+        ask.check(same([None, now[1][:6] + [apart(now[1])]], [None, was[1][:6] + [apart(was[1])]]) and abs(now[0][5] - was[0][5]) < 0.03 and not now[0][0], "%s on one deck: both go on with their records: %s" % (name, show(now)))
     ask.stop(3.0)
 
 
