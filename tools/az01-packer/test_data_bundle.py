@@ -375,6 +375,30 @@ class DataBundleTest(unittest.TestCase):
             self.assertTrue(log.exists(), why)
             log.unlink()
 
+    def test_lklfuse_from_sources_that_lay_there_is_not_kept(self):
+        """fetch takes a tree that is there as it is, whatever it holds: such a program must not go into later releases."""
+        script = Path(__file__).resolve().parents[2] / 'prototypes/hfs-lkl/build_lklfuse.sh'
+        tools = self.tmp / 'cross'
+        tools.mkdir()
+        for name, body in {
+            'fake-gcc': 'echo gcc', 'fake-ld': 'echo ld', 'fake-strip': ':', 'fake-readelf': '[ "$1" = -h ] && echo "  Machine:   ARM"; exit 0',
+            'git': 'for x; do last=$x; done; case " $* " in *" clone "*) mkdir -p "$last/.git" ;; esac',
+            'flock': ':', 'meson': ':', 'ninja': 'mkdir -p "$BUILD_ROOT/sysroot-armhf/lib" "$BUILD_ROOT/sysroot-armhf/include/fuse3"; : > "$BUILD_ROOT/sysroot-armhf/lib/libfuse3.a"; : > "$BUILD_ROOT/sysroot-armhf/include/fuse3/fuse.h"',
+            'make': 'echo program > "$BUILD_ROOT/out-lkl/tools/lkl/lklfuse"; chmod 755 "$BUILD_ROOT/out-lkl/tools/lkl/lklfuse"',
+        }.items():
+            (tools / name).write_text('#!/bin/sh\n' + body + '\n')
+            (tools / name).chmod(0o755)
+        for there, kept in ((False, 1), (True, 0)):
+            work = self.tmp / ('there' if there else 'empty')
+            if there:
+                (work / 'build/src/lkl-linux/.git').mkdir(parents=True)
+            env = dict(os.environ, PATH='%s:%s' % (tools, os.environ['PATH']), CROSS_COMPILE='fake-', HOME=str(self.tmp),
+                       LKLFUSE_CACHE=str(work / 'kept'), BUILD_ROOT=str(work / 'build'), OUTPUT_ROOT=str(work / 'out'))
+            r = subprocess.run(['bash', str(script), 'all'], env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual((work / 'out/bin/lklfuse').read_text(), 'program\n')
+            self.assertEqual(len(list(work.glob('kept/*/SHA256SUMS'))), kept, r.stderr)
+
     def test_apfs_fuse_is_packaged_for_every_gen2_model(self):
         """Read-only APFS: the edisksd hook runs bin/apfs-fuse on 32-bit Gen-2; AZ04 kernels have no FUSE."""
         def elf(machine, cls, dynamic):

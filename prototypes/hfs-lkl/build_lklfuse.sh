@@ -154,7 +154,7 @@ EOF
 }
 
 run_all_cached() {
-    local key cdir tmp
+    local key cdir tmp own=1
     key=$(cache_key)
     cdir=$CACHE/$key
     if [[ -s $cdir/SHA256SUMS ]] && (cd "$cdir" && sha256sum --status -c SHA256SUMS) && is_lklfuse "$cdir/lklfuse"; then
@@ -163,10 +163,15 @@ run_all_cached() {
         echo "build_lklfuse: cache hit ($cdir)" >&2
         return 0
     fi
+    [[ -e $SRC ]] && own=
     do_fetch
     do_libfuse
     do_lklfuse
     is_lklfuse "$OUT/bin/lklfuse" || die "not a 32-bit ARM program with its own libfuse3: $OUT/bin/lklfuse"
+    if [[ -z $own ]]; then # fetch takes a tree that is there as it is: nobody knows whether it is the pinned one
+        echo "build_lklfuse: not kept, $SRC was there before" >&2
+        return 0
+    fi
     mkdir -p "$CACHE"
     tmp=$(mktemp -d "$CACHE/.$key.XXXXXX")
     install -m 0755 "$OUT/bin/lklfuse" "$tmp/lklfuse"
