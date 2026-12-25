@@ -22,7 +22,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -76,7 +76,7 @@ def holders(volume: str, pids=None, maps: bool = True) -> list:
     return out
 
 
-def drive_service(root: str, port: str, fs: str, *images: str) -> None:
+def drive_service(root: str, port: str, fs: str, same_name: str, *images: str) -> None:
     """Runs in player A's namespaces. A drive is an image; Mount and Unmount run the model's own programs with the hook, as edisksd's libmount does."""
     import dbus
     import dbus.service
@@ -166,10 +166,15 @@ def drive_service(root: str, port: str, fs: str, *images: str) -> None:
     manager = fx.Manager(bus, root, os.path.dirname(images[0]))
     manager.sources = [Path(i) for i in images]
 
+    inserts = [0]
+
     def plug(name):
-        number = next(i for i, p in enumerate(manager.sources) if p.stem == name)
+        # Engine never forgets a device: one that comes back under its old name is mounted and looked through once more for every time it was
+        # in before (1.5 s each here). So each insert gets a name of its own, sda1, sdb1 ..., unless that is what is looked at (--same-name).
+        image = next(p for p in manager.sources if p.stem == name)
         if name not in manager.drives:
-            d = manager.drives[name] = Real(bus, root, manager.sources[number], number)
+            d = manager.drives[name] = Real(bus, root, image, 0 if same_name == "same" else inserts[0] % 26)
+            inserts[0] += 1
             manager.InterfacesAdded(dbus.ObjectPath(d.path), d.values())
 
     class Control(BaseHTTPRequestHandler):
@@ -190,9 +195,10 @@ if len(sys.argv) > 1 and sys.argv[1] == "--drive-service":
     drive_service(*sys.argv[2:])
     sys.exit(0)
 
+os.environ.setdefault("SHADOW_TWIN_NO_DRAW", "1")  # nobody looks at the screen: the time is Engine's
 import rb_stick  # noqa: E402
 import twin  # noqa: E402
-from check_link_ondemand import browse_rows, list_sources, start_side_custom, wait_for, wait_ui_pack_ready  # noqa: E402
+from check_link_ondemand import browse_rows, list_sources, select_source, start_side_custom, wait_for, wait_ui_pack_ready  # noqa: E402
 from check_rb_no_reanalysis import Bench, console_ready, squeeze  # noqa: E402
 
 SIDE = "A"
@@ -204,6 +210,10 @@ STATE = """(() => {
   g(t + "/Track/SongAnalyzed").state ? 1 : 0, Math.round((g(t + "/Track/TrackPosition").value || 0) / 441) / 100, String(g(t + "/Track/FileName").string || "")]) }
  return JSON.stringify(out);
 })()"""
+
+
+PRESS = """(() => { const t = Planck.getProperty("%s").translator, k = Qt.createQmlObject("import QtQml; Timer { interval: 120; running: true }", root);
+ t.state = false; t.state = true; k.triggered.connect(() => { t.state = false; k.destroy() }); return "pressed" })()"""
 
 
 class Sampler(threading.Thread):
@@ -324,10 +334,11 @@ class Eject(Bench):
         shutil.copy2(twin.WORK / "bin/enginex-suite", tmp / "suite")
         self.in_ns("rm", "-rf", str(root / "run/enginex-hfs-views"))
         self.in_ns("cp", "-f", str(tmp / "suite"), str(root / "usr/local/bin/enginex-suite"))
-        self.in_ns("mount", "--bind", str(tmp / "suite"), str(root / "usr/local/bin/rb-bridge"))
+        for name in ("rb-bridge", "engine-guardian"):
+            self.in_ns("mount", "--bind", str(tmp / "suite"), str(root / "usr/local/bin" / name))
         log = twin.WORK / "drives.log"
         subprocess.Popen(["nsenter", "-t", str(twin.init_pid_of(SIDE)), "-m", "-n", "-p", "--", sys.executable, str(Path(__file__).resolve()), "--drive-service",
-                          str(root), str(PORT), self.args.fs, str(image)], stdout=log.open("w"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+                          str(root), str(PORT), self.args.fs, "same" if self.args.same_name else "new", str(image)], stdout=log.open("w"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
         wait_for(lambda: "ready" in log.read_text(), timeout=20, label="the drive service")
 
     def up(self) -> None:
@@ -337,9 +348,11 @@ class Eject(Bench):
         twin.setup_network()
         twin.write_instance_configs(SIDE, "auto", *self.build)
         twin.start_namespace_holder(SIDE, self.build[0])
+        if self.args.pair:
+            twin.write_instance_configs("B", "auto", *self.build)
+            twin.start_namespace_holder("B", self.build[0])
         self.service(self.make_card())
-        start_side_custom(SIDE, self.build[0], extra_env=self.args.engine_env)
-        wait_ui_pack_ready(SIDE, evj_fn=console_ready if twin.GEN2 else None)
+        self.begin()
 
     # --- what a DJ does ---------------------------------------------------------------------------------------------
 
@@ -364,7 +377,7 @@ class Eject(Bench):
         twin.ev(SIDE, f"root.rtTr('/Engine/Deck{deck}/Play').state = false; root.rtTr('/GUI/ShowBrowseView').state = true; "
                       f"root.rtTr('/Client/Librarian/{shown['who']}/CurrentIndex').unnormalized = {at}; 'at'")
         time.sleep(0.15)
-        twin.ev(SIDE, f"root.rtPress('/Client/Librarian/LoadToDeck{deck}'); 'load'")
+        self.press(f"/Client/Librarian/LoadToDeck{deck}")
         if wait:
             wait_for(lambda: (d := self.state()["decks"][deck - 1])[0] and squeeze(d[4]) == squeeze(Path(path).name), timeout=30, interval=0.2, label=f"{title} on deck {deck}")
 
@@ -378,15 +391,26 @@ class Eject(Bench):
             size = self.sizes[name] = int(self.in_ns("stat", "-c", "%s", str(twin.WORK / SIDE / "root/media" / VOLUME / path)).stdout)
         wait_for(lambda: any(f.stat().st_size == size for f in folder.iterdir() if f.name.partition("_")[2] == name), timeout=30, interval=0.2, label=f"the copy of {name}")
 
+    @staticmethod
+    def press(path: str) -> None:
+        twin.ev(SIDE, PRESS % path)
+
+    def ask(self, method: str, path: str, body: dict | None = None) -> str:
+        """The Web Console, or a part of the screen, asks stream-sync."""
+        r = subprocess.run(["nsenter", "-t", str(twin.init_pid_of(SIDE)), "-n", "--", "curl", "-s", "-X", method, f"http://127.0.0.1:8080{path}",
+                            *(["-H", "Content-Type: application/json", "-d", json.dumps(body)] if body is not None else [])], capture_output=True, text=True)
+        return r.stdout[:600]
+
     def play(self, deck: int, on: bool = True) -> None:
         twin.ev(SIDE, f"root.rtTr('/Engine/Deck{deck}/Play').state = {'true' if on else 'false'}; 'play'")
 
     def unload(self) -> None:
-        for n in (1, 2):
-            twin.ev(SIDE, f"root.rtTr('/Engine/Deck{n}/Play').state = false; root.rtPress('/Engine/Deck{n}/Unload'); 'out'")
+        for n in self.decks:
+            self.play(n, False)
+            self.press(f"/Engine/Deck{n}/Unload")
         time.sleep(1.0)
 
-    def eject(self, limit: float = 42.0) -> dict:
+    def eject(self, state: str = "", limit: float = 42.0) -> dict:
         """The eject button, and "Eject anyway" when Engine asks."""
         got = {"asked": 0}
         t0 = time.time()
@@ -398,7 +422,7 @@ class Eject(Bench):
             s = self.state()
             if s["failed"]:
                 got["failed"] = True
-                twin.ev(SIDE, "root.rtPress('/Client/Librarian/DevicesController/CancelEjection'); 'ok'")
+                self.press("/Client/Librarian/DevicesController/CancelEjection")
                 break
             if s["blocker"] and s["going"] and got["asked"] < 3 and time.time() > pressed + (0 if not got["asked"] else 3):
                 got["blocker"] = s["blocker"]
@@ -408,6 +432,9 @@ class Eject(Bench):
             time.sleep(0.1)
         tries = [d for d in self.said(t0) if d["did"] == "unmount"]
         got["went"] = not self.mounted()
+        if not got["went"]:
+            time.sleep(3)
+            got["listed"] = any(VOLUME in json.dumps(x) for x in list_sources(SIDE))  # does Engine still offer the card?
         got["s"] = round((tries[-1]["t"] if tries else time.time()) - pressed, 2)
         got["refused"] = sum(1 for d in tries if d["rc"])
         held = collections.Counter()
@@ -418,15 +445,53 @@ class Eject(Bench):
         got["said"] = sorted({re.sub(r"^.*?/bin/umount: ", "", ln)[:300] for d in tries if d["rc"] for ln in d["said"].splitlines()})[:6]
         time.sleep(1.2)
         a = self.state()["decks"]
+        got["copies"] = sum("/inMusicTempFiles/" in p for pid in self.engine() for _, p in links(pid, False))
         time.sleep(1.0)
-        got["decks"] = [["empty", "loaded", "stuck", "plays"][x[0] + 2 * x[1] if not x[1] or y[3] == x[3] else 3] if x[0] else "empty" for x, y in zip(a, self.state()["decks"])][:2]
+        if state == "stems":  # and the parts still answer when the card is out
+            for deck, part in zip(self.decks, ("Vocal", "Drums")):
+                self.press(f"/Engine/Deck{deck}/Stems/{part}")
+            time.sleep(0.5)
+            got["parts"] = self.parts()
+        if self.args.pair:
+            at = self.other - 1
+            b = twin.evj("B", STATE)["decks"][at]
+            time.sleep(0.6)
+            got["B"] = "plays" if b[1] and twin.evj("B", STATE)["decks"][at][3] != b[3] else "loaded" if b[0] else "empty"
+        b = self.state()["decks"]
+        got["decks"] = ["empty" if not x[0] else "plays" if x[1] and y[3] != x[3] else "stuck" if x[1] else "loaded" for x, y in ((a[n - 1], b[n - 1]) for n in self.decks)]
         return got
+
+    def engine(self) -> list[str]:
+        """Engine's process, by its number on the host."""
+        space = os.readlink(f"/proc/{twin.init_pid_of(SIDE)}/ns/mnt")
+        out = []
+        for p in os.listdir("/proc"):
+            with suppress(OSError):
+                if p.isdigit() and os.readlink(f"/proc/{p}/ns/mnt") == space and name_of(p) == "Engine":
+                    out.append(p)
+        return out
+
+    def official(self) -> None:
+        """The official software: its own screens, none of our services, and of our hook only what the stand-in sound card needs."""
+        import dj_set
+        dj_set.SRC[:] = [self.build[0]]
+        dj_set.VOL[SIDE] = "none"  # the folder it names to Engine as a drive has to exist
+        self.in_ns("mkdir", "-p", str(twin.WORK / SIDE / "root/media/none"))
+        dj_set.start_stock(SIDE)
+
+    def begin(self) -> None:
+        if self.args.stock:
+            self.official()
+            return
+        for side in ("A", "B") if self.args.pair else (SIDE,):
+            start_side_custom(side, self.build[0], extra_env=self.args.engine_env)
+            wait_ui_pack_ready(side, evj_fn=console_ready if twin.GEN2 else None)
 
     # --- the states -------------------------------------------------------------------------------------------------
 
     def ready_two(self, i: int, copies: bool = True) -> tuple[int, int]:
         a, b = i * 2 % len(self.songs), (i * 2 + 1) % len(self.songs)
-        for deck, song in ((1, a), (2, b)):
+        for deck, song in zip(self.decks, (a, b)):
             self.load(song, deck)
         if copies:
             for song in (a, b):
@@ -442,8 +507,8 @@ class Eject(Bench):
 
     def in_playing(self, i):
         self.ready_two(i)
-        self.play(1)
-        self.play(2)
+        for deck in self.decks:
+            self.play(deck)
         time.sleep(3)
 
     def in_one(self, i):
@@ -463,9 +528,84 @@ class Eject(Bench):
     def in_many(self, i):
         """An evening's worth of loads in short."""
         for k in range(self.args.loads):
-            self.load((i + k) % len(self.songs), 1 + k % 2)
-            self.play(1 + k % 2)
+            self.load((i + k) % len(self.songs), self.decks[k % 2])
+            self.play(self.decks[k % 2])
         time.sleep(4)
+
+    def in_stems(self, i):
+        """Parts of both songs are off: Engine plays the Stems file, not the song."""
+        self.in_playing(i)
+        for deck, part in zip(self.decks, ("Vocal", "Drums")):
+            self.press(f"/Engine/Deck{deck}/Stems/{part}")
+        wait_for(lambda: self.parts() == [False, False], timeout=8, interval=0.2, label="the parts are off")
+        time.sleep(1.5)
+
+    def parts(self) -> list:
+        """Are the vocals of the first deck and the drums of the second on?"""
+        a, b = self.decks
+        return twin.evj(SIDE, f"JSON.stringify([root.rtTr('/Engine/Deck{a}/Stems/VocalBackgroundActive'), root.rtTr('/Engine/Deck{b}/Stems/DrumsBackgroundActive')].map(t => !!t && t.state))")
+
+    def in_slip(self, i):
+        """Jumps, a loop and Slip while it plays."""
+        self.in_playing(i)
+        for path in ("BeatJumpForwards", "Slip", "Track/Loop/QuickLoop1"):
+            with suppress(RuntimeError, TimeoutError):
+                self.press("/Engine/Deck1/" + path)
+        time.sleep(1)
+
+    def in_preview(self, i):
+        """A song of the list is listened to in the headphones, another one plays."""
+        a, b = i * 2 % len(self.songs), (i * 2 + 1) % len(self.songs)
+        self.load(a, 1)
+        self.copied(a)
+        self.play(1)
+        shown = browse_rows(SIDE)
+        twin.ev(SIDE, f"root.rtTr('/GUI/ShowBrowseView').state = true; root.rtTr('/Client/Librarian/{shown['who']}/CurrentIndex').unnormalized = {b}; 'at'")
+        time.sleep(0.4)
+        twin.ev(SIDE, "Planck.librarianController.previewController.togglePreview(); 'listen'")
+        time.sleep(1.5 + i % 3)
+
+    def in_held(self, i):
+        """Somebody else has a file of the card open for longer than Engine tries: the Eject has to fail, and to say who it was."""
+        self.unload()
+        song = str(twin.WORK / SIDE / "root/media" / VOLUME / self.songs[0][1])
+        subprocess.Popen(["nsenter", "-t", str(twin.init_pid_of(SIDE)), "-m", "-p", "--", "sh", "-c", 'exec sleep 45 < "$1"', "sh", song], stdin=subprocess.DEVNULL)
+        time.sleep(0.5)
+
+    def in_search(self, i):
+        self.in_playing(i)
+        for word in ("a", "te", "ten"):
+            twin.ev(SIDE, f"Planck.getProperty('/Client/Librarian/Collection/Search').translator.string = '{word}'; 'search'")
+            time.sleep(0.3)
+
+    def in_loudness(self, i):
+        """The Web Console measures the loudness of the whole library; the decks are empty."""
+        self.unload()
+        subprocess.run(twin.ns_chroot_cmd(SIDE, "rm -rf /data/enginex/loudness"), check=False)
+        self.in_ns("sh", "-c", f"rm -rf '{twin.WORK / SIDE / 'root/media' / VOLUME}/Engine Library/.enginex/loudness'")
+        print("  backfill:", self.ask("POST", "/v1/enginex/trackgain/backfill")[:200], flush=True)
+        time.sleep(4)
+
+    def in_analyze(self, i):
+        """The Web Console analyses a folder of the card (--card kinds); the decks are empty."""
+        self.unload()
+        print("  analyze:", self.ask("POST", "/v1/enginex/library/analyze", {"path": f"/media/{VOLUME}/Contents"})[:200], flush=True)
+        time.sleep(4)
+
+    def in_linked(self, i):
+        """(--pair) The other player plays a song of this card over the Link, and both show each other's deck."""
+        self.in_playing(i)
+        song = (i * 2 + 2) % len(self.songs)
+        title = self.songs[song][0]
+        shown = select_source("B", VOLUME, 1)
+        shown = wait_for(lambda: (b := browse_rows("B")) and len(b["rows"]) >= len(self.songs) and b, timeout=20, label="the card on B") or shown
+        at = next(r["i"] for r in shown["rows"] if any(squeeze(v.partition(":")[2]) == squeeze(title[:40]) for v in r["vals"]))
+        twin.ev("B", f"root.rtTr('/Engine/Deck{self.other}/Play').state = false; root.rtTr('/Client/Librarian/{shown['who']}/CurrentIndex').unnormalized = {at}; 'at'")
+        time.sleep(0.2)
+        twin.ev("B", PRESS % f"/Client/Librarian/LoadToDeck{self.other}")
+        wait_for(lambda: squeeze(twin.evj("B", STATE)["decks"][self.other - 1][4]) == squeeze(Path(self.songs[song][1]).name), timeout=40, interval=0.3, label="B has the song")
+        twin.ev("B", f"root.rtTr('/Engine/Deck{self.other}/Play').state = true; 'play'")
+        time.sleep(i % 4)  # at once, and when the song is over there
 
     def in_after(self, i):
         """What the reporter does when it did not go: songs played, unloaded, then ejected."""
@@ -475,6 +615,9 @@ class Eject(Bench):
     def run(self) -> int:
         self.build = twin.prepare_build_source(local=True)
         self.sizes: dict[str, int] = {}
+        # A player shows the linked one on its other decks (shadow decks): its own are 1 and 3 on the left one, 2 and 4 on the right one.
+        layers = twin.BOARD in ("JP07", "JP13") and not self.args.stock
+        self.decks, self.other = ((1, 3), 2) if layers else ((1, 2), 1)
         self.songs = self.songs_of_card() if self.args.attach else []
         if not self.args.attach:
             self.up()
@@ -484,9 +627,13 @@ class Eject(Bench):
                 return 0
         elif self.args.restart:
             self.tell("pull")
+            time.sleep(1)
             self.stop()
-            start_side_custom(SIDE, self.build[0], extra_env=self.args.engine_env)
-            wait_ui_pack_ready(SIDE, evj_fn=console_ready if twin.GEN2 else None)
+            subprocess.run(["pkill", "-f", f"[-]-drive-service {twin.WORK}/{SIDE}/root "], check=False)
+            if not self.args.stock:
+                self.in_ns("rm", "-rf", str(twin.WORK / SIDE / "data/inMusicTempFiles"), check=False)
+            self.service(twin.WORK / "drives" / f"{VOLUME}.img")
+            self.begin()
         if self.args.attach and ((twin.WORK / "drives/card").read_text() != f"{self.args.card}-{self.args.fs}.pristine" or self.args.fresh):
             self.tell("pull")
             wait_for(lambda: not self.mounted(), timeout=20, label="the card is out")
@@ -498,9 +645,11 @@ class Eject(Bench):
             for i in range(self.args.times):
                 since = time.time()
                 try:
+                    at = time.time()
                     self.plug()
+                    came = round(time.time() - at, 1)
                     getattr(self, "in_" + state)(i + self.args.first)
-                    got = self.eject()
+                    got = {"in": came, **self.eject(state)}
                 except (AssertionError, TimeoutError, RuntimeError) as e:
                     got = {"went": False, "error": f"{type(e).__name__}: {str(e)[:500]}"}
                 got = {"state": state, "n": i, **got, "long": [x for x in sampler.long(since) if x[1] != "?"][:14]}
@@ -533,6 +682,9 @@ def main() -> int:
     ap.add_argument("--fs", default="exfat", choices=("exfat", "vfat"))
     ap.add_argument("--card", default="demo", choices=("demo", "kinds", "rekordbox"), help="what is on the card (make_card)")
     ap.add_argument("--fresh", action="store_true", help="with --attach: a new copy of the card")
+    ap.add_argument("--same-name", action="store_true", help="the drive is /dev/sda1 at every insert (with --up or --restart)")
+    ap.add_argument("--pair", action="store_true", help="with --up: a second player, linked (states linked, ...)")
+    ap.add_argument("--stock", action="store_true", help="the official software (with --up or --restart)")
     ap.add_argument("--mount-hook", default="", help="a built mount hook to use instead of this tree's")
     ap.add_argument("--engine-env", default="")
     ap.add_argument("--up", action="store_true")

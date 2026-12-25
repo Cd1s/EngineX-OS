@@ -191,3 +191,18 @@ Two linked players on panels that stand on their side. A USB drive goes in at a 
 ```bash
 SHADOW_TWIN_WORK=/var/tmp/row enginex-run sandbox -- python3 tools/shadow-twin/check_read_only_drive.py --shots
 ```
+
+## 7. Can a drive be ejected in every state, and who holds it if not? (`check_eject.py`)
+
+One player with the real Engine, stream-sync, the mount hook and the model's own `umount`, and an exFAT card with the demo library that every
+unit has (13 analysed songs with Stems). The drive service unmounts as edisksd does: it fails when somebody has something of the card open, and
+Engine asks again once a second, 30 times. A sampler reads every process's open files ten times a second.
+
+```sh
+SHADOW_TWIN_WORK=/var/tmp/ej SHADOW_TWIN_BOARD=JP21 enginex-run sandbox -- python3 tools/shadow-twin/check_eject.py --states idle,playing,stems --times 3
+```
+
+For many runs keep one Engine: `--up` starts it, `--attach --states ... --times 20` uses it, `--attach --restart` starts Engine again with the hook that
+lies in the overlay now. `--stock` is the official software, `--pair` a second linked player (state `linked`), `--card kinds` a card with one song of
+each kind of file that nobody has analysed, `--card rekordbox` an export, `--fs vfat` a FAT32 card. States: `idle`, `paused`, `playing`, `one`,
+`stems`, `just` (right after the loads), `many`, `after` (unloaded before), `preview`, `search`, `slip`, `loudness`, `analyze`, `linked`.
