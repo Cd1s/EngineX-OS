@@ -1199,6 +1199,7 @@ class OnOffSwitchCompatibilityTest(unittest.TestCase):
             "scSdHighSpeed": "sdHighSpeed", "scRemoteAccess": "remoteAccess",
             "scRestoreBpmOnUnsync": "restoreBpmOnUnsync",
             "scGlideToOriginal": "glideToOriginal",
+            "scAutoMixSync": "autoMixSync", "scAutoMixReturn": "autoMixReturn",  # #578
             "scShowConsole": "consoleDecks",
             "scShareDecks": "shareDecks", "scDriveProtect": "driveProtect",
             "scApfsShadow": "apfsShadow",  # #444 AZ04 opt-in read-only APFS
@@ -30971,6 +30972,7 @@ for (const [width, narrow] of [[679, true], [752, true], [1003, true], [976, fal
         "UI Scale": [75, 80, 85, 90, 95, 100, 105, 110],
         "Pad LED Brightness": [20, 40, 60, 80, 100],
         "StageLinQ Timeout": [5, 10, 15, 20, 30],
+        "Auto Mix Length": ["2 Bars", "4 Bars", "8 Bars"],
         "Hint Duration": [5, 10, 15, 30, 60, "Until dismissed"],
         "Hint Text Size": ["Small", "Medium", "Large", "Extra Large"],
         "PX Delay Time (ms)": [10, 18, 33, 60, 110, 200, 364, 500, 663, 1207, 2197, 4000],

@@ -63,7 +63,7 @@ WAITING = (
     ("line-keep",),
     ("rekordbox/priority",),
     ("preview/read",),  # reads the track from its drive
-    ("trackgain",),  # a deck's load: the drive's library
+    ("trackgain", "automix/song"),  # a deck's load: the drive's library
     ("update",),  # GitHub
     ("servers/", "tunnel"),  # tries the server the DJ typed in
     ("login",),  # a service's own sign-in server
@@ -73,7 +73,7 @@ WAITING = (
     ("settings-copy", "deck-share"),  # another player, a USB stick
     ("art",),  # covers, from the service's own server
 )
-AT_ONCE = ("analyzer/deck-state", "art/gen", "bluetooth", "boot", "boot/ready", "console-qr", "debug/shadow", "decks/alive", "dvs/status",
+AT_ONCE = ("analyzer/deck-state", "art/gen", "automix/fade", "bluetooth", "boot", "boot/ready", "console-qr", "debug/shadow", "decks/alive", "dvs/status",
            "load-row", "login/qr", "media/prompt/reply", "media/read-only", "mic-fx/tempo", "rekordbox/list", "rekordbox/nav", "remote-load", "shadow/display",
            "shadow/position-feed", "stems/requests/result", "trackgain/status", "ui", "ui-busy", "views")
 SERVICE = "http://127.0.0.1:8080/v1/enginex/"
@@ -1113,6 +1113,7 @@ FX_JOG_TARGET = r'''
 
 HERE = Path(__file__).resolve().parent
 SETTINGS_COPY_MAIN = (HERE / "settings_copy.qml").read_text(encoding="utf-8")
+AUTO_MIX_MAIN = (HERE / "auto_mix.qml").read_text(encoding="utf-8")  # #578
 # The deck skin of the official 5.4.0 base (main checks the qrc has it).
 ROOT = "Skins/Embedded/"
 # Engine's own placeholder of a list row without a cover, in the qrc (AlbumArt.qml, scRowArt).
@@ -8796,6 +8797,10 @@ SERVICES_MAIN = """
 			else if (key === "micFx2") scMic2Fx = ["off", "reverb", "echo"].indexOf(val) >= 0 ? val : "same"
 			else if (key === "micFx2Amount") scMic2FxAmount = parseInt(val) || 0
 			else if (key === "micEchoBeats") scMicEchoBeats = ["0.25", "0.5", "0.75", "1"].indexOf(val) >= 0 ? val : "off"
+			else if (key === "autoMix") scAutoMix = on
+			else if (key === "autoMixSync") scAutoMixSync = on
+			else if (key === "autoMixBars") scAutoMixBars = [2, 4, 8].indexOf(parseInt(val)) >= 0 ? parseInt(val) : 4
+			else if (key === "autoMixReturn") scAutoMixReturn = on
 			else if (key === "trackGain") scTrackGain = ["off", "0", "-3", "-6"].indexOf(val) >= 0 ? val : "off"
 			else if (key === "phonoA" || key === "phono_a") scPhonoA = scIsPlayerBoard ? (val || "line") : "line"
 			else if (key === "phonoB" || key === "phono_b") scPhonoB = scIsPlayerBoard ? (val || "line") : "line"
@@ -9400,6 +9405,13 @@ SERVICES_MAIN = """
 		scMicEchoBeats = ["0.25", "0.5", "0.75", "1"].indexOf(String(v.micEchoBeats)) >= 0 ? String(v.micEchoBeats) : "off"
 		scTrackGain = ["off", "0", "-3", "-6"].indexOf(String(v.trackGain)) >= 0 ? String(v.trackGain) : "off"
 		scTrackGainLive = v.trackGainLive !== false
+		scAutoMixMod = !!v.autoMixMod
+		scAutoMixSync = v.autoMixSync !== false
+		scAutoMixBars = [2, 4, 8].indexOf(Number(v.autoMixBars)) >= 0 ? Number(v.autoMixBars) : 4
+		scAutoMixReturn = v.autoMixReturn !== false
+		if (v.autoMix && !scAutoMix && scAutoMixKnown && scAmContinue) scAmContinue.state = true // chosen in the Web Console: it stands on Continue
+		scAutoMix = !!v.autoMix
+		scAutoMixKnown = true
 		scTrackGainWatch = !!v.trackGainWatch
 		scPhonoA = scIsPlayerBoard ? (v.phonoA || "line") : "line"
 		scPhonoB = scIsPlayerBoard ? (v.phonoB || "line") : "line"
@@ -9692,6 +9704,7 @@ SERVICES_MAIN = """
 		root.scBeatJumpPads = false // off unless beat_jump_pads=1, on the four players too (they have physical Beat Jump buttons)
 		root.scDeckBarAction = "slip"
 		root.scTrackGain = "off"
+		root.scAutoMix = false; root.scAutoMixSync = true; root.scAutoMixBars = 4; root.scAutoMixReturn = true
 		root.scRollHideTriplets = false
 		root.scBeatFxHidden = []
 		root.scPadModeSlots = ["Default", "Default", "Default", "Default"]
@@ -9767,6 +9780,10 @@ SERVICES_MAIN = """
 				const fx = val.split(",").map(s => s.trim()).filter(Boolean)
 				if (fx.length === 4 && fx.every(x => root.scMixstreamFxAll.indexOf(x) >= 0)) root.scMixstreamFx = fx
 			}
+			else if (key === "auto_mix") root.scAutoMix = val === "1"
+			else if (key === "auto_mix_sync") root.scAutoMixSync = val !== "0"
+			else if (key === "auto_mix_bars") root.scAutoMixBars = ["2", "4", "8"].indexOf(val) >= 0 ? parseInt(val) : 4
+			else if (key === "auto_mix_return") root.scAutoMixReturn = val !== "0"
 			else if (key === "track_gain") root.scTrackGain = ["off", "0", "-3", "-6"].indexOf(val) >= 0 ? val : "off"
 			else if (key === "deck_bar_action") root.scDeckBarAction = ["slip", "beatjump", "off"].indexOf(val) >= 0 ? val : "slip"
 			else if (key === "roll_hide_triplets") root.scRollHideTriplets = val === "1" || val.toLowerCase() === "true"
@@ -14746,6 +14763,7 @@ SMART_SYNC_MAIN = """
 	// (SpeedSlider.qml, scBpmRestoreZone there) uses the same zone.
 	readonly property real scBpmRestoreZone: 0.005
 	function scUnsyncRestoreBpm(d) {
+		if (root.scAmKeepSpeed === d) { root.scAmKeepSpeed = 0; return } // #578: Auto Mix has switched SYNC off, and brings the tempo back by itself or keeps it
 		if (!scRestoreBpmOnUnsync || (scFourDeckRole !== "" && scFourDeckRole.indexOf(String(d)) < 0)) return
 		if (scGlideOn[d]) return // Glide to Original Tempo pressed this UnSync: it glides, no snap
 		const pLoaded = root.scTr("/Engine/Deck" + d + "/Track/SongLoaded"), pSync = root.scTr("/Engine/Deck" + d + "/SyncMode")
@@ -15229,6 +15247,93 @@ SMART_SYNC_MAIN = """
 
 # Control Center: Engine's own Sync Mode preference (Bar / Beat /
 # Tempo) as a Control Center tile, next to SMART_SYNC_MAIN.
+# #578: the official tile Continue as three buttons on the same place and of the same size, so that the third choice, Auto Mix, stands where the other two are.
+# One tap still switches Continue off, and nobody gets Auto Mix by a tap that means Off. Minimal Visuals keeps the official tile.
+CONTINUE_TILE = """        CCContinue { visible: root.scMinimalVisuals }
+		Rectangle {
+			id: scContinueTile
+			objectName: "ControlCenter_Continue"
+			visible: !root.scMinimalVisuals
+			width: 256
+			height: 104
+			radius: 16
+			color: Style.surface03Color
+			Text {
+				x: 14
+				y: 8
+				text: root.scT("Continue")
+				font: Style.fontH4
+				color: Style.font01Color
+			}
+			Row {
+				x: 12
+				y: 36
+				Repeater {
+					model: ["Off", "Continue", "Auto Mix"]
+					Rectangle {
+						objectName: "ControlCenter_Continue_" + index
+						width: index === 0 ? 84 : 74 // "Desactivado" is the longest word
+						height: 56
+						opacity: index === 2 && root.scAutoMixMod ? 0.35 : 1
+						color: root.scContinueMode === index ? "#00c3e3" : continueTap.pressed ? "#6a6a6a" : "#4a4a4a"
+						border {
+							width: 1
+							color: "#a8a8a8"
+						}
+						Text {
+							anchors.fill: parent
+							anchors.margins: 3
+							text: root.scT(modelData).toUpperCase()
+							font: Style.fontH5
+							fontSizeMode: Text.HorizontalFit
+							minimumPixelSize: 9
+							horizontalAlignment: Text.AlignHCenter
+							verticalAlignment: Text.AlignVCenter
+							color: "#ffffff"
+						}
+						MouseArea {
+							id: continueTap
+							anchors.fill: parent
+							onClicked: root.scContinueChoose(index)
+						}
+					}
+				}
+			}
+		}
+"""
+
+# #578: Settings -> Playback. The official settings pages have no row for Continue (its file is there, no page uses it). The three settings of Auto Mix
+# stand under it only while it is chosen.
+AUTO_MIX_ENTRIES = """
+		EntryBase.ListEntry {
+			text: "Continue"
+			objectName: "EngineX_Continue"
+			values: root.scAutoMixMod ? ["Off", "Continue"] : ["Off", "Continue", "Auto Mix"]
+			currentValue: values[root.scContinueMode]
+			onSelected: function(index) { root.scContinueChoose(index) }
+		},
+		Text {
+			objectName: "EngineX_AutoMixHint"
+			visible: root.scContinueMode === 2 || root.scAutoMixMod
+			Layout.fillWidth: true
+			Layout.preferredHeight: implicitHeight
+			leftPadding: 24; rightPadding: 24
+			wrapMode: Text.WordWrap
+			color: "#9a9a9a"
+			font.pixelSize: 16
+			text: root.scT(root.scAutoMixMod ? "Automix DJ (a Mod) is on. Switch it off to use Auto Mix" : "The next song of the list comes in on a free deck with its fader up. Touch a deck or a fader and it lets go")
+		},""" + switch_entry("Auto Mix in Time", "scAutoMixSync", "autoMixSync", "\t\t\tvisible: root.scContinueMode === 2\n") + """
+		EntryBase.ListEntry {
+			text: "Auto Mix Length"
+			visible: root.scContinueMode === 2
+			readonly property var ids: [2, 4, 8]
+			values: ["2 Bars", "4 Bars", "8 Bars"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scAutoMixBars))]
+			readonly property bool scStopAtEnds: true
+			onSelected: function(index) { root.scCall("autoMixBars=" + ids[index]) }
+		},
+""" + switch_entry("Back to Own BPM", "scAutoMixReturn", "autoMixReturn", "\t\t\tvisible: root.scContinueMode === 2 && root.scAutoMixSync\n")
+
 SYNC_TILE = """
 		Rectangle {
 			id: scSyncTile
@@ -19204,7 +19309,7 @@ def edits(dev: bool):
                      .replace("@TIDAL_PAIRING@", TIDAL_PAIRING_530)
                      .replace("@TIDAL_LOGIN_PENDING@", "\tproperty bool scTidalLoginPending: false")
                      .replace("@SERVER_INPUT@", SERVER_INPUT))
-    services = (services_main + FX_CONTROLLER + SETTINGS_COPY_MAIN).replace("@ICONS@", "Skins/UIKit/Icons") \
+    services = (services_main + FX_CONTROLLER + SETTINGS_COPY_MAIN + AUTO_MIX_MAIN).replace("@ICONS@", "Skins/UIKit/Icons") \
         .replace("@ART_PLACEHOLDER@", ART_PLACEHOLDER_53) + SMART_SYNC_MAIN
     out = PatchDict({
         # #339: while /Engine/Bluetooth/DeckNumber names a deck, that deck's controller is not in DJ mode
@@ -19665,7 +19770,7 @@ def edits(dev: bool):
             ("Display", "TrackOverviewStyle", DISPLAY_ENTRIES),
         ]) + [
             ("Services", "SpotifyEnable", SERVICES_ENTRIES),
-            ("Playback", "KeySyncMode", PLAYBACK_ENTRIES.replace('\n\t\tEntryBase.ListEntry {\n\t\t\ttext: "Color FX Button"', STEMS_EQ_DECKS_ENTRY + '\n\t\tEntryBase.ListEntry {\n\t\t\ttext: "Color FX Button"', 1)),
+            ("Playback", "KeySyncMode", (AUTO_MIX_ENTRIES + PLAYBACK_ENTRIES).replace('\n\t\tEntryBase.ListEntry {\n\t\t\ttext: "Color FX Button"', STEMS_EQ_DECKS_ENTRY + '\n\t\tEntryBase.ListEntry {\n\t\t\ttext: "Color FX Button"', 1)),
             ("Safety", "KeyAdjust", SAFETY_ENTRIES),
             ("Library", "CollectionBrowseBehavior", LIBRARY_ENTRIES),
         ]},
@@ -19760,6 +19865,7 @@ def edits(dev: bool):
         ],
         v + "ControlCenter/Tabs/ControlCenterTab.qml": [
             ("import QtQuick.Layouts 1.12\n", "import QtQuick.Layouts 1.12\nimport QtQuick.Controls 2.12\nimport Planck 1.0\nimport EngineOS.UI.Style 1.0\n"),
+            ("        CCContinue {}\n", CONTINUE_TILE),
             ("		DayModeEnable { }\n", "		DayModeEnable { }\n" + WAVE_TILE.replace("@LOW@", BAND_COLORS["Low"]).replace("@MID@", BAND_COLORS["Mid"]).replace("@HIGH@", BAND_COLORS["High"]).replace("@BLUE_LOW@", BLUE_COLORS["Low"]).replace("@BLUE_MID@", BLUE_COLORS["Mid"]).replace("@BLUE_HIGH@", BLUE_COLORS["High"]) + UPFADER_ECHO_TILE + SYNC_TILE + COLOR_FX_TILE + MOD_TILES),
             ('    objectName: "ControlCenter_TabContent"\n', '    objectName: "ControlCenter_TabContent"\n' + MOD_TILES_PAGE),
         ] + CC_FIT_EDITS,

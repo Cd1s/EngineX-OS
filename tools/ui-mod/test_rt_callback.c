@@ -440,9 +440,13 @@ static uint32_t rt_one_read(double at, void *self, uint32_t channels, float *o) 
 /* Deck 1 plays Live Stems with a part out: one block with key lock, the next one frame at a time, faster, as Engine reads without key lock.
  * Not in the blocks of MAX_FRAMES, which are longer than any Engine asks for: deck 4 is read that way too, and the clears of both decks' echo
  * pieces, 9 KB each there, would not fit under the 64 KB for everything together. */
+static struct sc_am_feed rt_am_feed;
 static void rt_live_deck(int frames) {
     static unsigned blocks;
     static double at;
+    if (blocks % 40 == 0) /* #578: Auto Mix fades every deck in and out all the time */
+        for (unsigned d = 0; d < SC_AM_DECKS; d++)
+            rt_am_feed.want[d] = (struct sc_am_want){.seq = 2, .serial = blocks / 40 + 1, .kind = 1 + (blocks / 40 + d) % 3, .ms = 150, .keep_ms = 60, .apart = d % 2, .posted_ns = UINT64_MAX};
     if (blocks++ & 1 || frames == MAX_FRAMES) {
 #if defined(__aarch64__)
         assert(hook_ls_stem_read(ls_rt_sas, pair, 2u, 0, (uint32_t)frames) == 1);
@@ -898,6 +902,8 @@ int main(int argc, char **argv) {
 #endif
     hook_test_clock = fake_clock;
     bt_send_orig = fake_sender;
+    am_feed = &rt_am_feed;
+    am_ready = 1;
     stream_rate = 44100;
     gain_enabled = lim_enabled = 1;
     oeq_pairs = 2; /* #511 Output EQ on Main and Booth, every band turned */

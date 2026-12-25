@@ -51,6 +51,7 @@ static void report(const char *path, unsigned frames, unsigned ms,
 #include "mic_fx.h"
 #include "mic_echo_beat.h"
 #include "stem_fx.h"
+#include "auto_mix.h"
 #include "phono_output.h"
 #include "jog_nudge.h"
 #include "src_mode.h"
@@ -200,6 +201,33 @@ static unsigned mic_echo_blocks(void)
     }
     assert(delay.want > 0 && (uint64_t)delay.want < ring.room);
     report("mic-echo-beat", 225, 0, budget, least, least > budget);
+    return least > budget;
+}
+
+/* #578: Auto Mix with all four decks on their way, two read in pieces and two frame by frame. A hundredth of a block is all it may take. */
+static unsigned auto_mix_blocks(void)
+{
+    static struct sc_am_deck decks[SC_AM_DECKS];
+    static struct sc_am_feed feed;
+    enum { FRAMES = 225 };
+    const uint64_t budget = (uint64_t)FRAMES * 1000000000u / 96000u / 100u;
+    uint64_t least = UINT64_MAX, now = 1000000000u;
+    for (unsigned pass = 0; pass < 64u; ++pass) {
+        for (unsigned d = 0; d < SC_AM_DECKS; ++d)
+            feed.want[d] = (struct sc_am_want){.seq = 2, .serial = pass + 1, .kind = 1 + (pass + d) % 3, .ms = 700, .keep_ms = 500, .apart = (pass + d) % 2, .posted_ns = now};
+        uint64_t start = now_ns();
+        for (unsigned block = 0; block < BLOCKS; ++block, now += 4687500u) {
+            sc_am_block(decks, &feed, now, 0);
+            for (unsigned d = 0; d < 2; ++d) sc_am_planar(&decks[d], (float *[2]){samples[d][0], samples[d][1]}, 2, FRAMES);
+            for (unsigned d = 2; d < 4; ++d)
+                for (unsigned i = 0; i < FRAMES; ++i) sc_am_frame(&decks[d], &samples[d][0][2 * i], 2);
+        }
+        uint64_t elapsed = (now_ns() - start) / BLOCKS;
+        if (elapsed < least) least = elapsed;
+        observed = samples[0][0][7] + samples[3][0][7];
+    }
+    assert(feed.told[3].serial == 64);
+    report("auto-mix-4-decks", FRAMES, 0, budget, least, least > budget);
     return least > budget;
 }
 
@@ -384,6 +412,7 @@ int main(void)
     failures += song_blocks();
     failures += keylock_blocks();
     failures += mic_echo_blocks();
+    failures += auto_mix_blocks();
     dvs_budget_ring.active_mask = 1u;
     dvs_budget_ring.packed_aux_mic = 0;
     {

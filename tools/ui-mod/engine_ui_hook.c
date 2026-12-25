@@ -114,6 +114,7 @@ static struct sc_tap4_shm *live_tap4; // 4ch master bus SHM ring; mapped by live
 #include "stem_fx.h"
 #include "sync_phase.h"
 #include "stem_solo.h"
+#include "auto_mix.h"
 #include "keylock_curve.h"
 #include "stems_home.h"
 #include "stems_plain.h"
@@ -2279,6 +2280,7 @@ static void stems_ahead(void);
 #endif
 // #541: past 12 o'clock an EQ knob on the Stems leaves only its own part (stems_eq_past=only), see stem_solo_settings.
 static void stem_solo_settings(int on);
+static void auto_mix_settings(int on); // #578
 // #464: what a song sounds like when its tempo or its rate is changed (track_sound=clean, the default, or stock), see hook_song_frame.
 static int song_sound_of(const char *value);
 static void song_sound_settings(int clean);
@@ -3961,6 +3963,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     int stems_fx = 0; // the AArch64 build has no use for it
     (void)stems_fx;
     int stems_solo = 0;
+    int auto_mix = 0;
     int song_sound = 1;
     float mic_beats = 0.5f, mic_echo = 0.0f;
 #if !defined(__aarch64__)
@@ -3987,6 +3990,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
             else if (!strncmp(line, "output_eq_high=", 15)) eq_db[2] = atoi(line + 15);
             else if (!strncmp(line, "stems_fx=1", 10)) stems_fx = 1;
             else if (!strncmp(line, "stems_eq_past=only", 18)) stems_solo = 1;
+            else if (!strcmp(line, "auto_mix=1\n") || !strcmp(line, "auto_mix=1")) auto_mix = 1;
             else if (!strncmp(line, "track_sound=", 12)) song_sound = song_sound_of(line + 12);
             else if (!strncmp(line, "mic_fx=", 7)) mic_type = !strncmp(line + 7, "reverb", 6) ? SC_MFX_REVERB : !strncmp(line + 7, "echo", 4) ? SC_MFX_ECHO : SC_MFX_OFF;
             else if (!strncmp(line, "mic_fx_amount=", 14)) mic_amount = atoi(line + 14);
@@ -4078,6 +4082,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
 #endif
         stem_solo_settings(stems_solo);
         song_sound_settings(song_sound);
+        auto_mix_settings(auto_mix);
     }
     __atomic_store_n(&tg_level, hf_on(HF_TRACK_GAIN) ? track_gain : SC_TG_OFF, __ATOMIC_RELAXED);
     __atomic_store_n(&phono_is_player, player_bypass, __ATOMIC_RELEASE);
@@ -6555,12 +6560,21 @@ static int hp_gain_block(int pair, float *l, float *r, unsigned frames, unsigned
     return hp_limit;
 }
 
+/* Auto Mix (#578, auto_mix.h): the gain of each deck while the unit goes from one song to the next. The output callback moves it on, and the decks'
+ * render threads take it with every piece of sound they read (auto_mix_piece, auto_mix_one). Nothing of it runs until the setting has been on once. */
+static struct sc_am_deck am_decks[SC_AM_DECKS];
+static struct sc_am_feed *am_feed; // the mapped file, written before am_ready
+static uint64_t am_epoch;          // when it was switched on: what an earlier Engine was asked is not for this one
+static int am_ready;
+
 static uint32_t hook_master_output(void *host, void *context, int in_channels, const float *const *in,
                                    int out_channels, float *const *out, int frames) {
     audio_callback_fn orig = (audio_callback_fn)dsp_originals[DSP_MASTER];
     uint32_t rc;
     struct timespec began, done; // what the whole block takes, for song_guard.h
     clock_gettime(CLOCK_MONOTONIC, &began);
+    if (out && out_channels > 0 && frames > 0 && __atomic_load_n(&am_ready, __ATOMIC_ACQUIRE)) // #578, before the decks are calculated
+        sc_am_block(am_decks, am_feed, (uint64_t)began.tv_sec * 1000000000u + (uint64_t)began.tv_nsec, am_epoch);
     bt_send_seen = 0;
     unsigned encodes = __atomic_load_n(&bt_encodes, __ATOMIC_ACQUIRE);
     bt_idle = encodes != bt_seen ? 0 : bt_idle < BT_IDLE ? bt_idle + 1 : BT_IDLE;
@@ -7224,8 +7238,21 @@ static void ls_here(struct ls_hook_deck *d, int64_t place) {
     __atomic_store_n(&d->place_tick, __atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED), __ATOMIC_RELEASE);
 }
 
-static int hook_ls_stem_read(void *self, float *const *channels, uint32_t num_channels,
-                             int64_t start_sample, uint32_t num_frames) {
+// #578: the last thing that is done to a deck's sound here, behind its Stems and their echo.
+static void auto_mix_piece(const void *sas, float *const *channels, uint32_t num_channels, uint32_t frames) {
+    if (!channels || !__atomic_load_n(&am_ready, __ATOMIC_ACQUIRE)) return;
+    for (unsigned i = 0; i < LS_INDEX_DECKS && i < SC_AM_DECKS; i++)
+        if (__atomic_load_n(&ls_hook_decks[i].sas, __ATOMIC_ACQUIRE) == sas) {
+            sc_am_planar(&am_decks[i], channels, num_channels, frames);
+            return;
+        }
+}
+static void auto_mix_one(unsigned deck, float *out, uint32_t channels) { // the same without Key Lock: one output frame
+    if (deck < SC_AM_DECKS && __atomic_load_n(&am_ready, __ATOMIC_ACQUIRE)) sc_am_frame(&am_decks[deck], out, channels);
+}
+
+static int ls_read_sound(void *self, float *const *channels, uint32_t num_channels,
+                         int64_t start_sample, uint32_t num_frames) {
     int ret = ls_stem_read_original(self, channels, num_channels, start_sample, num_frames);
     if (!ret || !self || !channels || num_channels == 0 || num_frames == 0 || !channels[0] || !build)
         return ret;
@@ -7285,6 +7312,11 @@ static int hook_ls_stem_read(void *self, float *const *channels, uint32_t num_ch
 #endif
 
     ls_release(d);
+    return ret;
+}
+static int hook_ls_stem_read(void *self, float *const *channels, uint32_t num_channels, int64_t start_sample, uint32_t num_frames) {
+    int ret = ls_read_sound(self, channels, num_channels, start_sample, num_frames);
+    if (ret) auto_mix_piece(self, channels, num_channels, num_frames);
     return ret;
 }
 
@@ -7461,6 +7493,7 @@ static uint32_t hook_ls_single(double at, void *self, uint32_t channels, float *
     sfx_one(self, slot, at, out);
 #endif
     if (slot) ls_release(&ls_hook_decks[i]);
+    auto_mix_one(i, out, channels);
     return ret;
 }
 
@@ -7477,6 +7510,30 @@ static void ls_take_single(size_t page) {
     if (!ls_single_slot || *ls_single_slot == (uintptr_t)hook_ls_single) return;
     patch_pointer(HF_STEMS, ls_single_slot, (uintptr_t)hook_ls_single, page);
     fprintf(stderr, "engine-ui-hook: decks without key lock are read through hook_ls_single\n");
+}
+
+/* #578, the settings thread. From the first time the setting is on the decks are read through auto_mix_piece and auto_mix_one for good: a render thread
+ * may be in them. Nobody asks anything of a deck while the setting is off, and then its sound is not touched. The file is made here, so it is there
+ * when the first question comes; stream-sync writes into it and never makes it anew. */
+static void auto_mix_settings(int on) {
+    if (!on || am_ready || !hf_on(HF_STEMS) || !__atomic_load_n(&ls_hooks_installed, __ATOMIC_ACQUIRE) || !ls_single_slot) return;
+    if (mkdir(SC_AM_DIR, 0755) && errno != EEXIST) return;
+    int fd = open(SC_AM_PATH, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (fd < 0) return;
+    struct stat st;
+    void *map = MAP_FAILED;
+    // posix_fallocate: a hole on a full RAM disk must not be written through the map
+    if (!fstat(fd, &st) && (st.st_size >= (off_t)sizeof(struct sc_am_feed) || !posix_fallocate(fd, 0, sizeof(struct sc_am_feed))))
+        map = mmap(NULL, sizeof(struct sc_am_feed), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, 0);
+    close(fd);
+    if (map == MAP_FAILED) return;
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    am_epoch = (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+    am_feed = map;
+    ls_take_single((size_t)sysconf(_SC_PAGESIZE));
+    __atomic_store_n(&am_ready, 1, __ATOMIC_RELEASE);
+    fprintf(stderr, "engine-ui-hook: Auto Mix on\n");
 }
 
 /* Whether the output runs, for the main thread before it uses a deck's objects (stems_ahead, stems_look). While Engine quits, its decks are destroyed
@@ -7816,13 +7873,15 @@ static void sfx_run(struct sfx_deck *d, const void *sas, int mixing, int64_t now
 static int hook_sfx_read(void *self, float *const *channels, uint32_t num_channels, int64_t start, uint32_t frames) {
     struct sfx_deck *d = frames ? sfx_deck_of(self) : NULL;
     if (d) sfx_read_begin(d, self, start, frames);
-    int ret = hook_ls_stem_read(self, channels, num_channels, start, frames);
-    if (!d || d->taped) return ret;
-    struct sfx_source src;
-    int mixing;
-    const int stems = sfx_stems(self, &src, &mixing);
-    sfx_tape(d, &src, d->start, frames);
-    if (stems && ret && num_channels >= 2 && channels && channels[0] && channels[1]) sfx_run(d, self, mixing, d->tape.total - frames, channels[0], channels[1], frames);
+    int ret = ls_read_sound(self, channels, num_channels, start, frames);
+    if (d && !d->taped) {
+        struct sfx_source src;
+        int mixing;
+        const int stems = sfx_stems(self, &src, &mixing);
+        sfx_tape(d, &src, d->start, frames);
+        if (stems && ret && num_channels >= 2 && channels && channels[0] && channels[1]) sfx_run(d, self, mixing, d->tape.total - frames, channels[0], channels[1], frames);
+    }
+    if (ret) auto_mix_piece(self, channels, num_channels, frames);
     return ret;
 }
 
