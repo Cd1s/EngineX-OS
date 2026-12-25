@@ -1903,6 +1903,7 @@ SERVICES_MAIN = """
 	property string scMicEchoBeats: "off"
 	readonly property bool scHasMicEchoBeats: scIsAZ04 && !scOff("dsp-guards") && !!PlanckGUI.views.micFx
 	readonly property var scMicEchoParts: ["0.25", "0.5", "0.75", "1"]
+	readonly property bool scMicEchoOn: scHasMicEchoBeats && scMicEchoParts.indexOf(scMicEchoBeats) >= 0
 	function scDb(n) { return (n > 0 ? "+" : "") + n + " dB" }
 	// A dragged slider moves its value at once and saves it when it rests (every save writes settings.conf).
 	property var scSlidePending: ({})
@@ -1930,7 +1931,7 @@ SERVICES_MAIN = """
 		onTriggered: root.scSlideFlush()
 	}
 	// The Mic FX Echo follows the lead deck: its tempo goes to a RAM file the audio hook reads, once it has settled.
-	readonly property var scMicTempoTr: (scHasMicFx && (scMicFx === "echo" || scMic2Fx === "echo")) || (scHasMicEchoBeats && scMicEchoBeats !== "off") ? root.scTr("/Engine/Master/MasterTempo") : null
+	readonly property var scMicTempoTr: (scHasMicFx && (scMicFx === "echo" || scMic2Fx === "echo")) || scMicEchoOn ? root.scTr("/Engine/Master/MasterTempo") : null
 	readonly property real scMicTempo: scMicTempoTr && scMicTempoTr.unnormalized > 0 ? scMicTempoTr.unnormalized : 0
 	onScMicTempoChanged: if (scMicTempo > 0) scMicTempoSend.restart()
 	Timer {
@@ -13151,25 +13152,29 @@ MIC_FX_ENTRIES = """
 		},
 """ + slider_entry("Mic 2 FX Amount", "scMic2FxAmount", "micFx2Amount", 0, 100, 'root.scHasMic2Fx && (root.scMic2Fx === "reverb" || root.scMic2Fx === "echo")', 'root.scMic2FxAmount + "%"')
 
-# #547: MIXER -> Microphone -> Echo Speed on PRIME 4 G2 and SYSTEM ONE. The official speeds work as always; a part of a beat is a setting of ours that
-# the hook gives to the same echo, and an official speed takes it back. More than four choices would make the row a spin box: it stays buttons.
-MIC_ECHO_SPEEDS = """        readonly property var scSpeeds: entry.controller.micFxAvailableSpeeds(entry.effectName)
-        readonly property bool scBeats: root.scHasMicEchoBeats && entry.effectName === "Echo"
-        style: scBeats || values.length <= 4 ? ElementsSettings.ListEntryStyles.Style.Row : ElementsSettings.ListEntryStyles.Style.SpinBox
-        values: {
-            const all = []
-            for (let i = 0; i < scSpeeds.length; i++) all.push(scSpeeds[i])
-            return scBeats ? all.concat(["1/4", "1/2", "3/4", "1"]) : all
-        }
-        currentValues: scBeats && root.scMicEchoBeats !== "off" ? values[scSpeeds.length + root.scMicEchoParts.indexOf(root.scMicEchoBeats)] : entry.controller.micFxSpeeds[entry.effectsWithSpeedIndex]
+# #547: MIXER -> Microphone on PRIME 4 G2 and SYSTEM ONE. Under the official Echo Speed a row with the parts of a beat of the lead deck. The two rows are
+# one choice: the official echo runs either at one of its own speeds or on the beat, so one button of both is lit, and an official speed takes the beat back.
+# A row of its own, because SYSTEM ONE's upright screen has no room for seven buttons beside the title.
+MIC_ECHO_SPEED = """        readonly property bool scOnBeat: root.scMicEchoOn && entry.effectName === "Echo"
+        currentValues: scOnBeat ? "" : entry.controller.micFxSpeeds[entry.effectsWithSpeedIndex]
         onValueSelected: selectedValue => {
-            const part = selectedValue - scSpeeds.length
-            if (part >= 0) {
-                root.scCall("micEchoBeats=" + root.scMicEchoParts[part])
-                return
-            }
-            if (scBeats && root.scMicEchoBeats !== "off") root.scCall("micEchoBeats=off")
+            if (scOnBeat) root.scCall("micEchoBeats=off")
             entry.controller.setMicFxSpeed(entry.effectsWithSpeedIndex, selectedValue)
+        }
+"""
+MIC_ECHO_BEATS = """        ElementsSettings.Separator {
+            visible: micEchoBeats.active
+        }
+        ElementsSettings.ConditionalEntry {
+            id: micEchoBeats
+            objectName: "EngineX_MicEchoBeats"
+            active: micFxSpeed.active && root.scHasMicEchoBeats && micFxSpeed.effectName === "Echo"
+            sourceComponent: ElementsSettings.ListEntry {
+                label: root.scT("Echo Beats")
+                values: ["1/4", "1/2", "3/4", "1"]
+                currentValues: root.scMicEchoOn ? values[root.scMicEchoParts.indexOf(root.scMicEchoBeats)] : ""
+                onValueSelected: selectedValue => root.scCall("micEchoBeats=" + root.scMicEchoParts[selectedValue])
+            }
         }
 """
 
@@ -20616,9 +20621,12 @@ def edits(dev: bool):
         ],
         v + "MixerMenu/Pages/MicrophonePage/Items/MixerMenuMicFxSpeed.qml": [
             ("        label: `${entry.effectName} Speed`\n", "        label: root.scT(`${entry.effectName} Speed`)\n"),
-            # #547: after the official speeds the parts of a beat of the lead deck, one choice in one row.
-            ("        values: entry.controller.micFxAvailableSpeeds(effectName)\n        currentValues: entry.controller.micFxSpeeds[entry.effectsWithSpeedIndex]\n"
-             "        onValueSelected: selectedValue => entry.controller.setMicFxSpeed(entry.effectsWithSpeedIndex, selectedValue)\n", MIC_ECHO_SPEEDS),
+            ("        currentValues: entry.controller.micFxSpeeds[entry.effectsWithSpeedIndex]\n"
+             "        onValueSelected: selectedValue => entry.controller.setMicFxSpeed(entry.effectsWithSpeedIndex, selectedValue)\n", MIC_ECHO_SPEED),
+        ],
+        v + "MixerMenu/Pages/MicrophonePage/Items/MicFxSpeeds.qml": [
+            ("            effectName: repeater.controller.micFxEffectsWithSpeed[index]\n        }\n",
+             "            effectName: repeater.controller.micFxEffectsWithSpeed[index]\n        }\n" + MIC_ECHO_BEATS),
         ],
         "Skins/UIKit/Elements/Settings/Entries/SwitchEntry.qml": [
             ("        onToggled: parent.clicked()\n",
