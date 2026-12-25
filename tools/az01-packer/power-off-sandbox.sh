@@ -310,5 +310,12 @@ fi
     t0=$(cut -d' ' -f1 /proc/uptime)
     echo "$t0" > "$W/off-start"
     if [ "$SCENARIO" = reboot ]; then sc reboot --no-block; say "systemctl reboot"; else touch "$R/tmp/turnoff"; say "Turn Off (Engine quits with reason Poweroff)"; fi
+    # The screen is dark as soon as Engine is gone. A card taken out before the drive is let go is taken out of a unit that has it open.
+    dark=
+    while grep -q " $R/media/SSD " /proc/self/mounts; do
+        [ -n "$dark" ] || pgrep -x SceneGraph >/dev/null || dark=$(cut -d' ' -f1 /proc/uptime)
+        sleep 0.02
+    done
+    say "the drive is let go $(awk -v a="$t0" -v d="${dark:-$t0}" '{printf "%.2f s after the Turn Off, %.2f s after Engine ended", $1-a, $1-d}' /proc/uptime)"
 ) &
 exec env container=enginex-sandbox SYSTEMD_LOG_TARGET=console chroot "$R" /usr/lib/systemd/systemd --unit=enginex-off.target --log-target=console --log-level=info </dev/null >"$R/dev/console" 2>&1
