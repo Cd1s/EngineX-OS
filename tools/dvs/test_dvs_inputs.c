@@ -9,6 +9,7 @@
  *   gcc -std=c11 -O2 -Wall -Wextra -Werror -Itools/dvs -Itools/ui-mod -Ithird_party/xwax tools/dvs/test_dvs_inputs.c tools/dvs/dvs_decoder.c \
  *       third_party/xwax/[a-z]*.c -lm -o test-dvs-inputs && ./test-dvs-inputs
  *   ./test-dvs-inputs -t [record ...]     the table of limits, a line for each record
+ *   ./test-dvs-inputs -b [record record]  how much of a second two decoders need for a second of sound: a cartridge without a preamp on both
  *
  * Without -t: the microphone inputs of the SYSTEM ONE as its manual describes them (110 mV at most, -2.5 dB at 20 Hz, -5 dB at 20 kHz, 102 dB of range with
  * their fixed 25 dB of gain), with a cartridge on them directly, a DI box, a preamp that is far too loud, and cables that are wired the other way round.
@@ -22,6 +23,7 @@
 #include "tc_synth.h"
 
 #include <stdio.h>
+#include <time.h>
 #include <unistd.h>
 
 #define RATE 44100
@@ -296,7 +298,63 @@ static struct input microphones(double mv) {
     return (struct input){.mic = 1, .level = millivolts(mv), .bass = 17.6, .treble = 13600.0, .noise = -102.0, .differ = 1.0, .hum = millivolts(0.03), .cross = -60.0};
 }
 
+/* Two records at once, a minute of them: playing, scratched, spun back, standing. Straight from the cartridge, or through a preamp on an ordinary input. The
+ * thread's own time counts, not the clock on the wall. */
+static int how_long(const char *const names[2], int raw_too) {
+    enum { SECONDS = 60, BLOCK = 256 };
+    static int16_t pcm[2][SECONDS * RATE * 2];
+    static const double moves[][2] = {{1.0, 8.0}, {-1.0, 1.0}, {2.0, 1.0}, {0.1, 2.0}, {-6.0, 1.0}, {1.0, 5.0}, {0.0, 2.0}};
+    struct dvs_decoder *dec[2];
+    dvs_state_t st[2];
+    for (int d = 0; d < 2; d++) {
+        struct input raw = microphones(6.0 + d);
+        struct deck cuts;
+        raw.raw = raw.mic = raw_too;
+        if (!raw_too) raw.level = -12.0;
+        lay_out(names[d], cut, 0.0);
+        memset(&cuts, 0, sizeof cuts);
+        cuts.dec = dvs_decoder_create(RATE, DVS_MODE_AUTO, NULL, raw_too != 0, NULL); /* only to make the sound: one() plays it to a deck */
+        cuts.at = 30.0; cuts.rng = 9u; cuts.hp = 1.0 / (1.0 + 2 * M_PI * raw.bass / RATE); cuts.lpk = 1.0 - exp(-2 * M_PI * raw.treble / RATE);
+        dvs_motion_coef_set(&cuts.k, RATE, 0);
+        size_t n = 0;
+        for (size_t m = 0; n < SECONDS * RATE; m = (m + 1u) % (sizeof moves / sizeof *moves))
+            for (int i = 0; i < (int)(moves[m][1] * RATE) && n < SECONDS * RATE; i++, n++) {
+                const unsigned k = cuts.fill;
+                cuts.v += (moves[m][0] - cuts.v) * 0.001;
+                if (cuts.at > 55.0) cuts.at = 25.0;
+                one(&cuts, &raw, cuts.v);
+                memcpy(pcm[d] + n * 2, cuts.block + k * 2u, 4);
+            }
+        dvs_decoder_destroy(cuts.dec);
+        dec[d] = dvs_decoder_create(RATE, DVS_MODE_AUTO, NULL, raw_too != 0, NULL);
+    }
+    double all = 0.0, worst = 0.0, known[2] = {0.0, 0.0};
+    int curved[2] = {0, 0};
+    for (size_t at = 0; at + BLOCK <= SECONDS * RATE; at += BLOCK) {
+        struct timespec a, b;
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &a);
+        for (int d = 0; d < 2; d++) dvs_decoder_process(dec[d], pcm[d] + at * 2, BLOCK, &st[d]);
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &b);
+        const double ms = (double)(b.tv_sec - a.tv_sec) * 1e3 + (double)(b.tv_nsec - a.tv_nsec) / 1e6;
+        all += ms;
+        if (ms > worst && at > RATE) worst = ms; /* in the first second each record's table is built */
+        for (int d = 0; d < 2; d++) { known[d] += st[d].locked; curved[d] = st[d].curve; }
+    }
+    const double blocks = (double)(SECONDS * RATE / BLOCK);
+    printf("%s and %s, %s (curve %d %d, place known in %.0f %% and %.0f %% of the blocks): %.2f ms for a second of sound, the longest block %.3f of its %.2f ms\n",
+           names[0], names[1], raw_too ? "straight from the cartridge" : "through a preamp, ordinary inputs", curved[0], curved[1], 100.0 * known[0] / blocks, 100.0 * known[1] / blocks, all / SECONDS, worst, 1000.0 * BLOCK / RATE);
+    return curved[0] != raw_too || curved[1] != raw_too;
+}
+
 int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "-b")) {
+        cut_n = (size_t)(LONG * FINE);
+        for (int c = 0; c < 2; c++) if (!(cut[0][c] = malloc(cut_n * sizeof(float))) || !(cut[1][c] = malloc(cut_n * sizeof(float)))) return 2;
+        sieves();
+        const char *const names[2] = {argc > 3 ? argv[2] : "serato_2a", argc > 3 ? argv[3] : "traktor_mk2_a"};
+        const int plain = how_long(names, 0);
+        return how_long(names, 1) || plain;
+    }
     const int table = argc > 1 && !strcmp(argv[1], "-t");
     cut_n = (size_t)(LONG * FINE);
     for (int c = 0; c < 2; c++) {

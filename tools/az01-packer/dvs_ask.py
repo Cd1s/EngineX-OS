@@ -246,19 +246,27 @@ class Ask:
             self.hands[deck] = speed
 
     def motors(self):
-        """SYSTEM ONE's platters: Engine tells the front panel to start a motor (controller 24 of channel 5 or 6) and to stop it (25); it takes 0.3 s."""
-        trace, at, on, now = self.root + "/tmp/ctlseq-trace.log", 0, [0, 0], [0.0, 0.0]
+        """SYSTEM ONE's platters: Engine tells the front panel to start a motor (controller 24 of channel 5 or 6), to stop it (25), and how fast (33 and 32, 14
+        bits), which it reckons for a motor that is 22 % too steep (MotorizedTimecode.qml). A platter takes 0.3 s to its speed."""
+        trace, at, on, now, fast, high = self.root + "/tmp/ctlseq-trace.log", 0, [0, 0], [0.0, 0.0], [1.0, 1.0], [0, 0]
         while True:
             try:
                 with open(trace, errors="replace") as f:
                     f.seek(at)
-                    for d, what in re.findall(r"OUT B([45]) (18|19) 7F", f.read()):
-                        on[int(d) - 4] = int(what == "18")
-                    at = f.tell()
+                    lines = f.read().rsplit("\n", 1)
+                    at += len(lines[0]) + 1 if len(lines) > 1 else 0
+                for d, what, value in re.findall(r"OUT B([45]) (18|19|20|21) ([0-7][0-9A-F])", lines[0] if len(lines) > 1 else ""):
+                    d, value = int(d) - 4, int(value, 16)
+                    if what in ("18", "19"):
+                        on[d] = int(what == "18")
+                    elif what == "21":
+                        high[d] = value
+                    else:
+                        fast[d] = ((high[d] << 7 | value) / 8191 + 0.22) / 1.22
             except OSError:
                 pass
             for p in (0, 1):
-                want = self.hands.get(p + 1, on[p])
+                want = self.hands.get(p + 1, on[p] * fast[p])
                 step = 2.0 if p + 1 in self.hands else 0.03
                 now[p] += max(-step, min(step, want - now[p]))
                 self.unit[p] = now[p] * 100 / 180
