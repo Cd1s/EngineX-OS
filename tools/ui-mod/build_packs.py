@@ -15101,7 +15101,7 @@ AUTO_MIX_ENTRIES = """
 			wrapMode: Text.WordWrap
 			color: "#9a9a9a"
 			font.pixelSize: 16
-			text: root.scAutoMixMod ? "Automix DJ (a Mod) is on. Switch it off to use Auto Mix" : "The next song of the list comes in on a free deck. Touch a deck or a fader and it lets go"
+			text: root.scT(root.scAutoMixMod ? "Automix DJ (a Mod) is on. Switch it off to use Auto Mix" : "The next song of the list comes in on a free deck. Touch a deck or a fader and it lets go")
 		},""" + switch_entry("Auto Mix in Time", "scAutoMixSync", "autoMixSync", "\t\t\tvisible: root.scContinueMode === 2\n") + """
 		EntryBase.ListEntry {
 			text: "Auto Mix Length"

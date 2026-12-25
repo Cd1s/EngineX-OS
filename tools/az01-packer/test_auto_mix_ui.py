@@ -1,5 +1,7 @@
 """Auto Mix (#578): when, on which deck and with which song, and how it lets go. The page's own functions (tools/ui-mod/auto_mix.qml) run in node against a
 simulated unit (auto_mix_sim.js). What Engine really does is proven in the real Engine (auto-mix-driver.py)."""
+import importlib.util
+import re
 import shutil
 import subprocess
 import unittest
@@ -7,6 +9,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PAGE = HERE.parent / "ui-mod/auto_mix.qml"
+spec = importlib.util.spec_from_file_location("build_packs_578", HERE.parent / "ui-mod/build_packs.py")
+bp = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bp)
 
 
 @unittest.skipUnless(shutil.which("node"), "node required")
@@ -234,6 +239,49 @@ const u = make({list}); u.begin(1, 0); u.until(s => s.root.scAm.phase === "mix")
 u.run(40000)
 assert.ok(u.deck.every(d => !d || d.gain === 1))
 """)
+
+    def test_the_three_choices_and_the_official_switch(self):
+        self.sim("""
+const u = make({list: []}), r = u.root, calls = () => u.log.splice(0).map(l => l[1])
+const run = (name, src) => new Function("root", "with (root) { return (" + src + ") }")(r)
+const line = name => new RegExp("property (?:bool|int) " + name + ": (.*?)(?: // .*)?$", "m").exec(source)[1]
+const mode = () => run("", line("scContinueMode")), on = () => run("", line("scAutoMixOn"))
+r.scAmContinue = {state: false}; r.scAutoMix = false; r.scAutoMixMod = false
+delete r.scAutoMixOn
+const tap = m => { r.scContinueChoose(m); for (const c of calls()) { assert.match(c, /^call autoMix=[01]$/); r.scAutoMix = c.endsWith("1") } }
+assert.deepEqual([mode(), on()], [0, false])
+tap(1); assert.deepEqual([mode(), r.scAmContinue.state, r.scAutoMix, on()], [1, true, false, false], "Continue as it always was")
+tap(2); assert.deepEqual([mode(), r.scAmContinue.state, r.scAutoMix, on()], [2, true, true, true])
+r.scAmContinue.state = false; assert.deepEqual([mode(), on()], [0, false], "Continue switched off anywhere else")
+r.scAmContinue.state = true; tap(0); assert.deepEqual([mode(), r.scAmContinue.state, r.scAutoMix], [0, false, false])
+tap(2); r.scAutoMixMod = true; assert.deepEqual([mode(), on()], [1, false], "the Mod Automix DJ is on: ours stays out of the way")
+r.scAutoMix = false; tap(2); assert.equal(r.scAutoMix, false)
+""")
+
+    def test_where_the_choice_stands(self):
+        edits = bp.edits(False)
+        tab = next(v for k, v in edits.items() if k.endswith("ControlCenter/Tabs/ControlCenterTab.qml"))
+        old, tile = next(e for e in tab if e[0] == "        CCContinue {}\n")
+        self.assertIn("CCContinue { visible: root.scMinimalVisuals }", tile, "the official tile stays there for Minimal Visuals")
+        self.assertIn('model: ["Off", "Continue", "Auto Mix"]', tile)
+        self.assertRegex(tile, r"width: 256\n\t\t\theight: 104\n", "the size of every official tile")
+        page = "".join(new for k, v in edits.items() if k.endswith("Preferences/PlaybackTabContent.qml") for _, new in v)
+        for name in ("EngineX_Continue", "EngineX_AutoMixHint"):
+            self.assertEqual(page.count('"%s"' % name), 1)
+        for text, shown in (("Auto Mix in Time", "root.scContinueMode === 2"), ("Auto Mix Length", "root.scContinueMode === 2"),
+                            ("Back to Own BPM", "root.scContinueMode === 2 && root.scAutoMixSync")):
+            row = page[page.index('text: "%s"' % text):]
+            self.assertEqual(re.search(r"visible: (.*)", row).group(1), shown, text)
+        words = {ln.split("\t")[0]: ln.rstrip("\n").split("\t") for ln in (HERE.parent / "ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines()}
+        for text in ["Continue", "Auto Mix", "Off", "2 Bars", "4 Bars", "8 Bars", "Auto Mix in Time", "Auto Mix Length", "Back to Own BPM"] + \
+                re.findall(r'"((?:Automix DJ|The next song)[^"]+)"', page):
+            self.assertEqual(len([w for w in words.get(text, []) if w]), 4, text)
+
+    def test_the_requests_have_their_addresses(self):
+        page = bp.share_requests(PAGE.read_text(encoding="utf-8"))
+        self.assertNotIn("new XMLHttpRequest()", page)
+        self.assertIn('"http://127.0.0.1:8080/v1/enginex/automix/fade?', page, "answered from memory: it must never wait behind a slow stick")
+        self.assertIn('"%s?bars=' % bp.OWN_ADDRESS["automix/song"].rstrip("/") if bp.OWN_ADDRESS["automix/song"].endswith("song") else '"%sautomix/song?bars=' % bp.OWN_ADDRESS["automix/song"], page)
 
 
 if __name__ == "__main__":
