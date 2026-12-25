@@ -329,9 +329,14 @@ __attribute__((visibility("default"))) void uimk_crash_more(FILE *to, int sig, s
     if (!out_file) out_file = open_out();
     say("HEAP-GUARD CRASH signal %d address %p at %u ms, %u blocks\n", sig, info ? info->si_addr : NULL, ms_now(), pool_n);
     const mcontext_t *c = &((ucontext_t *)context)->uc_mcontext;
+#if defined(__aarch64__)
+    uintptr_t *frame = (uintptr_t *)c->sp, code[2] = {c->pc, c->regs[30]};
+    for (int i = 0; i < 31; i += 4) say("  x%d %llx %llx %llx %llx\n", i, c->regs[i], c->regs[i + 1], c->regs[i + 2], i + 3 < 31 ? c->regs[i + 3] : c->sp);
+#else
     uintptr_t *frame = (uintptr_t *)c->arm_sp, code[2] = {c->arm_pc, c->arm_lr};
     say("  r0 %lx r1 %lx r2 %lx r3 %lx r4 %lx r5 %lx r6 %lx r7 %lx r8 %lx r9 %lx r10 %lx fp %lx ip %lx sp %lx lr %lx pc %lx\n", c->arm_r0, c->arm_r1, c->arm_r2, c->arm_r3, c->arm_r4,
         c->arm_r5, c->arm_r6, c->arm_r7, c->arm_r8, c->arm_r9, c->arm_r10, c->arm_fp, c->arm_ip, c->arm_sp, c->arm_lr, c->arm_pc);
+#endif
     chain("pc and lr", code, 2);
     chain("stack", frame, 400);
     if (got) { look_over_all("at the crash"); for (uint32_t i = kept_a; i != kept_z; i++) look_kept(&kept[i % KEEP]); }

@@ -30,14 +30,16 @@ int main(int c, char **v) {
 
 @unittest.skipUnless(shutil.which(CC) and platform.machine() == "aarch64", "needs the ARM build host")
 class HeapGuardTests(unittest.TestCase):
+    CC = CC
+
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory(prefix="heap-guard-")
         cls.addClassCleanup(cls.tmp.cleanup)
         d = Path(cls.tmp.name)
         (d / "prog.c").write_text(PROGRAM, encoding="utf-8")
-        subprocess.run([CC, "-O0", "-w", "-fno-builtin", "-o", str(d / "prog"), str(d / "prog.c")], check=True)
-        subprocess.run([CC, "-O2", "-Wall", "-Wextra", "-shared", "-fPIC", "-fno-omit-frame-pointer", "-o", str(d / "guard.so"),
+        subprocess.run([cls.CC, "-O0", "-w", "-fno-builtin", "-o", str(d / "prog"), str(d / "prog.c")], check=True)
+        subprocess.run([cls.CC, "-O2", "-Wall", "-Wextra", "-shared", "-fPIC", "-fno-omit-frame-pointer", "-o", str(d / "guard.so"),
                         str(Path(__file__).with_name("heap-guard.c")), "-ldl", "-lpthread"], check=True)
 
     def run_guarded(self, what):
@@ -64,6 +66,12 @@ class HeapGuardTests(unittest.TestCase):
 
     def test_a_sound_program_gives_no_report(self):
         self.assertEqual(self.run_guarded("ok"), "")
+
+
+@unittest.skipUnless(shutil.which("gcc") and platform.machine() == "aarch64", "needs the ARM build host")
+class HeapGuard64Tests(HeapGuardTests):
+    """The same for the 64-bit Engine (PRIME 4 G2, SYSTEM ONE)."""
+    CC = "gcc"
 
 
 if __name__ == "__main__":

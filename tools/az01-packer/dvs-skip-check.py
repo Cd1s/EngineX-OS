@@ -1,11 +1,13 @@
 """A needle that skips, a deck that hums, and a needle put back beside its groove (#506), in the real Engine.
 
-    SBX_ASK=tools/az01-packer/dvs-skip-check.py tools/az01-packer/dvs-sandbox.sh <dir> serato_2a
+    [SBX_LATE=1.5] SBX_ASK=tools/az01-packer/dvs-skip-check.py tools/az01-packer/dvs-sandbox.sh <dir> serato_2a
 
 A needle that skips some grooves moves the track by as much, however far the track is from its record at that moment: it started in the lead-in, or went to a
 hot cue; also when a hand holds the record. A needle that was lifted is a new place, 10 s behind the record, also right beside the old one after a long while, and
 where it hops right after it came down. And while a record stands with the needle on it, the hum of a badly earthed deck is no needle drop. Track and record are
 read in the same moment.
+SBX_LATE: each jump the page asks for reaches Engine so many seconds later, as when a slow stick is still being read or the unit has much to do. The track has to come to the
+same places, some seconds later.
 """
 import json
 import os
@@ -17,6 +19,11 @@ from dvs_ask import RATE, UP, ramp, steady
 
 GROOVE = 1.8  # s
 NEAR = 0.35  # s: Engine takes a moment to go there and the record goes on; on a very busy host this long, on an idle one 0.05
+LATE = float(os.environ.get("SBX_LATE") or 0)
+MORE, WAIT = 2 * LATE, 2 * LATE + 0.5 if LATE else 0  # s: what the first late jump needs to be put right; and from when on after a needle drop the places count
+SLOW = """(function () { const st = pack().scDvsDeckProps(%d), real = st.seek, due = [], w = Qt.createQmlObject('import QtQml; Timer { interval: 5; repeat: true; running: true }', probe, 'late')
+  w.triggered.connect(function () { while (due.length && Date.now() >= due[0][0]) real.value = due.shift()[1] })
+  st.seek = {get value() { return real.value }, set value(v) { due.push([Date.now() + %d, v]) }} })()"""
 
 
 def hum(ask, start, end, size, hz, apart, name="/tmp/dvs-scenario.wav"):
@@ -34,9 +41,11 @@ def hum(ask, start, end, size, hz, apart, name="/tmp/dvs-scenario.wav"):
 
 def takes(rows):
     """[needle drops so far, track - record in the middle of it, how much that moved] for every needle count, and for every jump of the track in between."""
-    out = []
-    for track, rec, drops, speed, *_ in rows:
-        if rec is None or abs(speed) < 0.5:
+    out, last, since = [], None, 0
+    for track, rec, drops, speed, _, at in rows:
+        if drops != last:
+            last, since = drops, at
+        if rec is None or abs(speed) < 0.5 or at - since < WAIT * 1000:
             continue
         apart = track - rec
         if not out or out[-1][0] != drops or abs(apart - np.median(out[-1][1][-5:])) > 0.5:
@@ -65,11 +74,15 @@ def run(ask):
     d = ask.deck
     ask.song(d, 120, 240)
     ask.seek(d, 60); time.sleep(0.3)
+    if LATE:
+        ask.js(SLOW % (d, LATE * 1000))
 
-    rows = play(ask, [(100.0, steady(1, 1.5)), (UP, 0.6),
-                      (1.5, steady(1, 6)), (7.5 - GROOVE, steady(1, 3)), (8.7 + 2 * GROOVE, steady(1, 3)), (15.3 - 3 * GROOVE, steady(1, 5)),  # 2.1, 8.1, 11.1, 14.1
-                      (14.9 + GROOVE, steady(1, 3)), (UP, 1), (40.0, steady(1, 2)), (42.0 - GROOVE, steady(1, 4))], 28.5,                       # 19.1, 22.1, 23.1, 25.1
-                act=(16.5, lambda: ask.seek(d, 100)))
+    moves, place = [(100.0, steady(1, 1.5)), (UP, 0.6)], 1.5
+    for grooves, seconds in ((0, 6), (-1, 3), (2, 3), (-3, 5), (1, 3)):  # at 2.1, 8.1, 11.1, 14.1, 19.1
+        place += grooves * GROOVE; moves.append((place, steady(1, seconds + MORE))); place += seconds + MORE
+    down = place + 20.3  # 40.0 without SBX_LATE, 10 s behind it is the track; nearer it would be a needle that skipped
+    rows = play(ask, moves + [(UP, 1), (down, steady(1, 2 + MORE)), (down + 2 + MORE - GROOVE, steady(1, 4 + MORE))], 28.5 + 7 * MORE,  # 23.1, 25.1
+                act=(16.5 + 4 * MORE, lambda: ask.seek(d, 100)))
     got = takes(rows)
     ask.say("needle drops, track - record, spread:", "; ".join("%d %.2f %.2f" % g for g in got))
     first = [g for g in got if -2.2 < g[1] < -1.3]
@@ -87,15 +100,15 @@ def run(ask):
     ask.check(last and last[-1] is got[-1] and max(g[1] for g in last) - min(g[1] for g in last) < 0.3 and last[0][0] == last[-1][0],
               "a record stands for 20 s, its needle on it, while the deck hums (100 Hz, -48 dBFS): no needle drop, the track goes on from there (%s)" % ", ".join("%.2f" % g[1] for g in last))
 
-    got = takes(play(ask, [(100.0, steady(1, 1.5)), (UP, 0.5), (30.0, steady(1, 4)), (UP, 15), (34.6, steady(1, 3))], 24.0))
+    got = takes(play(ask, [(100.0, steady(1, 1.5)), (UP, 0.5), (30.0, steady(1, 4 + MORE)), (UP, 15), (34.6 + MORE, steady(1, 3 + MORE))], 24.0 + 2 * MORE))
     ask.say("needle drops, track - record, spread:", "; ".join("%d %.2f %.2f" % g for g in got))
     ask.check(len(got) >= 2 and got[-1][0] == got[-2][0] + 1 and abs(got[-1][1] - got[-2][1]) < NEAR and abs(got[-1][1] + 10) < NEAR,
               "up for 15 s and put down 0.6 s further on: seen, the track is where the record is (%.2f, before %.2f)" % (got[-1][1], got[-2][1] if len(got) > 1 else 0))
 
     # A hand stops the record, the needle jumps a groove under it, and the hand lets go; then the needle is lifted, put down at 40 s and hops a groove back at once.
-    stops = 1.5 + 4 + 0.03
-    held = [(1.5, np.concatenate([steady(1, 4), ramp(1, 0, 0.06), steady(0, 0.5)])), (stops - GROOVE, np.concatenate([steady(0, 0.2), ramp(0, 1, 0.1), steady(1, 3)]))]
-    got = takes(play(ask, [(100.0, steady(1, 1.5)), (UP, 0.6)] + held + [(UP, 0.8), (40.0, steady(1, 0.15)), (40.15 - GROOVE, steady(1, 4))], 14.6))
+    stops = 1.5 + 4 + MORE + 0.03
+    held = [(1.5, np.concatenate([steady(1, 4 + MORE), ramp(1, 0, 0.06), steady(0, 0.5)])), (stops - GROOVE, np.concatenate([steady(0, 0.2), ramp(0, 1, 0.1), steady(1, 3 + 2 * MORE)]))]
+    got = takes(play(ask, [(100.0, steady(1, 1.5)), (UP, 0.6)] + held + [(UP, 0.8), (40.0, steady(1, 0.15)), (40.15 - GROOVE, steady(1, 4 + MORE))], 14.6 + 4 * MORE))
     ask.say("needle drops, track - record, spread:", "; ".join("%d %.2f %.2f" % g for g in got))
     first = [g[1] for g in got if g[1] > -5]
     ask.check(len(first) >= 2 and max(first) - min(first) < NEAR, "a groove skipped under a hand that holds the record: the track stays as far from its record (%s)" % ", ".join("%.2f" % v for v in first))

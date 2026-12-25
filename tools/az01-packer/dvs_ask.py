@@ -4,7 +4,8 @@
     dvs_ask.py <script.py> <sandbox root> <work dir> <board> <deck>
 
 The script has run(ask). `ask` puts songs on decks, turns records under a hand, writes settings and asks the interface in JavaScript
-(dvs-ask-probe.qml). SBX_HOLD=1: the unit stays up afterwards; put JavaScript into <work dir>/ask.js and read <work dir>/ask.out.
+(dvs-ask-probe.qml). SBX_KEYLOCK=1 or 0: Key Lock on or off for every deck that gets a song; a deck follows its record the same way with both (#333).
+SBX_HOLD=1: the unit stays up afterwards; put JavaScript into <work dir>/ask.js and read <work dir>/ask.out.
 """
 import http.server
 import importlib.util
@@ -165,6 +166,9 @@ class Ask:
         beats(self.root + name, bpm, seconds)
         self.js('tr("/Client/Librarian/AddToDatabaseAndLoadToDeck%d").url = "file://%s"' % (d, name))
         self.until('opt("/Engine/Deck%d/Track/SongLoaded").state && opt("/Engine/Deck%d/Track/SongAnalyzed").state && ms(%d, "TrackLength") > 1000' % (d, d, d), 90)
+        if os.environ.get("SBX_KEYLOCK"):
+            self.js('tr("/Engine/Deck%d/Track/KeyLock").state = %s' % (d, "true" if os.environ["SBX_KEYLOCK"] == "1" else "false"))
+            self.say("     deck %d: Key Lock is %s" % (d, "on" if self.js('opt("/Engine/Deck%d/Track/KeyLock").state' % d) else "off"))
 
     def seek(self, d, seconds):
         self.js('tr("/Engine/Deck%d/Track/SetSongPosition").value = %f / ms(%d, "TrackLength")' % (d, seconds * 1000, d))
