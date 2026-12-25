@@ -6,6 +6,10 @@
 Reads dvs_scratch_slot / dvs_scratch_fn from engine_ui_hook.c and checks, in the stock Engine file itself, that the slot
 belongs to the vtable of JogWheelScratchControl (by its typeinfo name) and holds that function. Engines that are not in
 the directory are skipped; without any the test is skipped.
+
+Key Lock on a deck that a record drives (#333) calls three handlers of the player's TimeStretchingModifier itself: "a scratch has started" sets its byte "held",
+"a scratch is over" clears it and asks for "plays", and "nudged" multiplies the event's number by the tempo and the trim. That is read here from their first
+instructions, with the offsets the hook uses.
 """
 import os
 import re
@@ -21,10 +25,16 @@ CLASS = b"22JogWheelScratchControl\0"
 def rows():
     text = HOOK.read_text(encoding="utf-8")
     out = {}
-    for m in re.finditer(r"\.dvs_scratch_slot = (0x[0-9a-f]+) \+ (0x[0-9a-f]+), \.dvs_scratch_fn = (0x[0-9a-f]+)", text):
+    for m in re.finditer(r"\.dvs_scratch_slot = (0x[0-9a-f]+) \+ (0x[0-9a-f]+), \.dvs_scratch_fn = (0x[0-9a-f]+), \.dvs_ts_start_fn = (0x[0-9a-f]+), \.dvs_ts_stop_fn = (0x[0-9a-f]+), \.dvs_ts_nudge_fn = (0x[0-9a-f]+),", text):
         name = re.findall(r'\{(?:\.name = )?"(5\.\d\.\d[\w.-]*)"', text[:m.start()])[-1]
         out[name] = tuple(int(x, 16) for x in m.groups())
     return out
+
+
+def words(wide):
+    """The hook's own offsets of the stretcher's words, for 64 and for 32 bit."""
+    found = re.findall(r"DVS_TS_TEMPO = (\w+), DVS_TS_TRIM = (\w+), DVS_TS_LOCK = (\w+), DVS_TS_HELD = (\w+), DVS_TS_PLAYS = (\w+), DVS_EV_RATIO = (\d+)", HOOK.read_text(encoding="utf-8"))
+    return [int(x, 0) for x in found[0 if wide else 1]]
 
 
 class Engine:
@@ -53,6 +63,28 @@ class Engine:
     def off(self, v):
         return next(o + v - a for a, o, n in self.load if a <= v < a + n)
 
+    def bytes_at(self, at, count, op):
+        """[(offset, register that holds the address)] of the first LDRB / STRB with an offset in the next `count` instructions."""
+        out = []
+        for i in range(count):
+            w = struct.unpack_from("<I", self.d, self.off(at + i * 4))[0]
+            if self.wide and w >> 22 == (0xe5 if op == "ldrb" else 0xe4):
+                out.append(w >> 10 & 0xfff)
+            elif not self.wide and w >> 20 & 0xff == (0x5d if op == "ldrb" else 0x5c):
+                out.append(w & 0xfff)
+        return out
+
+    def doubles_at(self, at, count, op):
+        """[(register that holds the address, offset)] of the doubles loaded or stored in the next `count` instructions."""
+        out = []
+        for i in range(count):
+            w = struct.unpack_from("<I", self.d, self.off(at + i * 4))[0]
+            if self.wide and w >> 22 == (0x3f5 if op == "load" else 0x3f4):
+                out.append((w >> 5 & 31, (w >> 10 & 0xfff) * 8))
+            elif not self.wide and w & 0x0fb00f00 == (0x0d900b00 if op == "load" else 0x0d800b00):
+                out.append((w >> 16 & 15, (w & 0xff) * 4))
+        return out
+
     def pointer(self, v):
         return self.rela.get(v, 0) if self.wide else struct.unpack_from("<I", self.d, self.off(v))[0]
 
@@ -68,13 +100,20 @@ class DvsScratchSiteTest(unittest.TestCase):
             self.skipTest("no stock Engine files (ENGINEX_ENGINES)")
         for name, path in found.items():
             with self.subTest(engine=name):
-                e, (vtable, slot, fn) = Engine(path), rows()[name]
+                e, (vtable, slot, fn, start, stop, nudge) = Engine(path), rows()[name]
                 word = 8 if e.wide else 4
                 typeinfo = e.pointer(vtable - word)
                 label = e.off(e.pointer(typeinfo + word))
                 self.assertEqual(e.d[label:label + len(CLASS)], CLASS)
                 self.assertEqual(slot, 25 * word)
                 self.assertEqual(e.pointer(vtable + slot), fn)
+                tempo, trim, lock, held, plays, ratio = words(e.wide)
+                self.assertEqual(e.bytes_at(start, 9, "strb")[:1], [held], "a scratch has started: held")
+                self.assertEqual(e.bytes_at(stop, 12, "strb")[:1], [held], "a scratch is over: not held")
+                self.assertEqual(e.bytes_at(stop, 26, "ldrb").count(plays), 2, "and it asks whether the deck plays")
+                self.assertIn(lock, e.bytes_at(stop, 26, "ldrb"), "and for Key Lock")
+                self.assertIn((1, ratio * 8), e.doubles_at(nudge, 12, "load"), "nudged: the event's number")
+                self.assertTrue({(0, tempo), (0, trim)} <= set(e.doubles_at(nudge, 12, "load")), "times tempo and trim")
 
 
 if __name__ == "__main__":

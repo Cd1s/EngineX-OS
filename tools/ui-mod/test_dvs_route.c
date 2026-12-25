@@ -213,7 +213,7 @@ static void test_deck_finds_its_record(const char *dir) {
 }
 
 /* JogWheelScratchControl as hook_scratch_fill sees it. */
-static unsigned char control[0x4200] __attribute__((aligned(16))), owner[0x100] __attribute__((aligned(16))), deck_object[0x100] __attribute__((aligned(16)));
+static unsigned char control[0x4400] __attribute__((aligned(16))), owner[0x100] __attribute__((aligned(16))), deck_object[0x100] __attribute__((aligned(16)));
 static void stock_fill(void *self, uint32_t frames) {
     double *v = (double *)(void *)((unsigned char *)self + DVS_SC_SPEED);
     for (uint32_t i = 0; i < frames; i++) v[i] = 7.0;
@@ -260,6 +260,112 @@ static void test_scratch_buffer(const char *dir) {
     capture_block(2, 1000.0, 0.0, 0); worker_turn(1000);
     fill(6, 3, 256, &first); assert(fill(6, 3, 256, &first) == 0.0); /* the record stops, the deck stops */
     assert(dvs_scratch_decks == 0x8u);
+    __atomic_store_n(&dvs_scratch_fill_orig, (dvs_scratch_fill_fn)0, __ATOMIC_RELEASE);
+}
+
+/* Key Lock on a deck that follows its record (#333): only the time stretcher is told, by its own handlers, and it has to be told right. The player around it is
+ * filled with a pattern: not a byte of it may change, for that is what PLAY, CUE, the hot cues and LOAD go by. */
+static unsigned char player[0x1000] __attribute__((aligned(16))), player_was[0x1000], owner_deck[0x100] __attribute__((aligned(16))), deck_plays[0x100] __attribute__((aligned(16)));
+static char told[64];
+static double told_speed;
+static void note(char c) { size_t n = strlen(told); if (n + 1 < sizeof told) { told[n] = c; told[n + 1] = 0; } }
+static unsigned char *const TS = player + DVS_IN_TS;
+static void ts_start(void *ts, const void *event) { (void)event; assert(ts == TS); note('s'); TS[DVS_TS_HELD] = 1; }
+static void ts_stop(void *ts, const void *event) { (void)event; assert(ts == TS && TS[DVS_TS_PLAYS] == 1); note('e'); TS[DVS_TS_HELD] = 0; } /* it only begins on a deck that plays */
+static void ts_nudge(void *ts, const void *event) {
+    assert(ts == TS);
+    told_speed = ((const double *)event)[DVS_EV_RATIO] * *(double *)(void *)(TS + DVS_TS_TEMPO) * *(double *)(void *)(TS + DVS_TS_TRIM);
+}
+
+/* One block with the record at this speed; the position is moved by the record, to the last bit as without Key Lock. */
+static void key_block(double speed, int lock) {
+    static double plain[256];
+    capture_block(2, 1000.0, speed, 0); worker_turn(1000);
+    struct dvs_motion_queue before = dvs_ring.queue[3];
+    memcpy(player_was, player, sizeof player);
+    TS[DVS_TS_LOCK] = player_was[DVS_IN_TS + DVS_TS_LOCK] = (unsigned char)lock;
+    hook_scratch_fill(control, 256);
+    memcpy(plain, control + DVS_SC_SPEED, sizeof plain);
+    dvs_ring.queue[3] = before; /* the same block once more, without a stretcher */
+    void (*stop)(void *, const void *) = dvs_ts_stop;
+    dvs_ts_stop = NULL; hook_scratch_fill(control, 256); dvs_ts_stop = stop;
+    assert(!memcmp(plain, control + DVS_SC_SPEED, sizeof plain) && *(int *)(void *)(control + DVS_SC_MODE) == DVS_SCRATCH_HELD);
+    for (size_t i = 0; i < sizeof player; i++) if (i != DVS_IN_TS + DVS_TS_HELD && i != DVS_IN_TS + DVS_TS_PLAYS) assert(player[i] == player_was[i]);
+}
+
+static void test_key_lock(const char *dir) {
+    bind_jc11(dir, 3); /* Deck 4 */
+    memset(&inputs, 0, sizeof inputs);
+    memset(control, 0, sizeof control);
+    memset(dvs_runs, 0, sizeof dvs_runs);
+    for (size_t i = 0; i < sizeof player; i++) player[i] = (unsigned char)(i * 37 + 11);
+    *(double *)(void *)(TS + DVS_TS_TEMPO) = 1.06; /* the deck's fader stands at +6 % */
+    *(double *)(void *)(TS + DVS_TS_TRIM) = 1.0;
+    TS[DVS_TS_LOCK] = 0; TS[DVS_TS_HELD] = 1; TS[DVS_TS_PLAYS] = 0; player[DVS_IN_PLAYS] = 0;
+    *(unsigned char **)(void *)(control + DVS_SC_OWNER) = owner;
+    *(unsigned char **)(void *)(owner + DVS_SC_DECK) = deck_object;
+    *(unsigned char **)(void *)(owner + DVS_OW_DECK) = owner_deck;
+    *(unsigned char **)(void *)(owner_deck + DVS_DE_PLAYS) = deck_plays;
+    *(unsigned char **)(void *)(deck_plays + DVS_DE_PLAYER) = player;
+    *(uint32_t *)(void *)(deck_object + DVS_SC_INDEX) = 3u;
+    *(float *)(void *)(control + DVS_SC_RATE) = 44100.0f;
+    *(int *)(void *)(control + DVS_SC_MODE) = DVS_SCRATCH_HELD;
+    __atomic_store_n(&dvs_scratch_fill_orig, stock_fill, __ATOMIC_RELEASE);
+    dvs_ts_start = ts_start; dvs_ts_stop = ts_stop; dvs_ts_nudge = ts_nudge;
+
+    for (int i = 0; i < 300; i++) key_block(1.03, 0);
+    assert(!told[0] && !dvs_keys && !TS[DVS_TS_PLAYS]); /* Key Lock off: nobody is told anything */
+    key_block(1.03, 1);
+    assert(!strcmp(told, "e") && dvs_keys == 8u && !TS[DVS_TS_HELD]);
+    for (int i = 0; i < 400; i++) { key_block(1.03, 1); assert(__builtin_fabs(told_speed - 1.03) < 0.001); }
+    *(double *)(void *)(TS + DVS_TS_TEMPO) = 0.94; /* the fader moves: the record counts */
+    for (int i = 0; i < 40; i++) { key_block(1.03, 1); assert(__builtin_fabs(told_speed - 1.03) < 0.001); }
+    assert(!strcmp(told, "e"));
+    player[DVS_IN_PLAYS] = 1; /* PLAY, and off again: the DJ's, and nothing to it */
+    for (int i = 0; i < 40; i++) key_block(1.03, 1);
+    player[DVS_IN_PLAYS] = 0; TS[DVS_TS_PLAYS] = 0;
+    for (int i = 0; i < 40; i++) key_block(1.03, 1);
+    assert(!strcmp(told, "e") && TS[DVS_TS_PLAYS] == 1 && player[DVS_IN_PLAYS] == 0);
+
+    told[0] = 0;
+    int late = 0;
+    while (!told[0]) { key_block(0.0, 1); assert(++late < 4); } /* a hand stops it: at once */
+    assert(!strcmp(told, "s") && !dvs_keys && TS[DVS_TS_HELD] && !TS[DVS_TS_PLAYS] && __builtin_fabs(told_speed - 0.94) < 1e-9); /* as if nothing had been */
+    told[0] = 0;
+    for (int i = 0; i < 300; i++) key_block(1.03, 1);
+    assert(!strcmp(told, "e"));
+
+    /* Engine tells it itself that a scratch starts anew (the page touches the platter again): once more from the beginning of the block. */
+    TS[DVS_TS_HELD] = 1; told[0] = 0;
+    key_block(1.03, 1);
+    assert(!strcmp(told, "e") && !TS[DVS_TS_HELD]);
+    /* Key Lock goes off while the record runs. */
+    told[0] = 0;
+    key_block(1.03, 0);
+    assert(!strcmp(told, "s") && !dvs_keys);
+    for (int i = 0; i < 300; i++) key_block(1.03, 1);
+    /* The deck is let go of by Engine itself (the record has gone, the platter is the DJ's): it has told the stretcher; the rest is put back. */
+    told[0] = 0;
+    *(int *)(void *)(control + DVS_SC_MODE) = 0;
+    hook_scratch_fill(control, 256);
+    assert(!told[0] && !dvs_keys && !TS[DVS_TS_PLAYS] && __builtin_fabs(told_speed - 0.94) < 1e-9);
+    *(int *)(void *)(control + DVS_SC_MODE) = DVS_SCRATCH_HELD; TS[DVS_TS_HELD] = 1;
+    for (int i = 0; i < 300; i++) key_block(1.03, 1);
+    /* DVS is switched off while the record runs. */
+    told[0] = 0;
+    __atomic_store_n(&dvs_ring.active_mask, 0u, __ATOMIC_RELEASE);
+    hook_scratch_fill(control, 256);
+    assert(!strcmp(told, "s") && !dvs_keys && !TS[DVS_TS_PLAYS]);
+    told[0] = 0;
+    hook_scratch_fill(control, 256);
+    assert(!told[0]);
+    /* A deck without a player: nothing to tell, and it follows its record. */
+    bind_jc11(dir, 3);
+    *(unsigned char **)(void *)(deck_plays + DVS_DE_PLAYER) = NULL;
+    for (int i = 0; i < 300; i++) { capture_block(2, 1000.0, 1.03, 0); worker_turn(1000); hook_scratch_fill(control, 256); }
+    assert(!told[0] && !dvs_keys);
+    dvs_ts_start = dvs_ts_stop = dvs_ts_nudge = NULL;
+    memset(control, 0, sizeof control);
     __atomic_store_n(&dvs_scratch_fill_orig, (dvs_scratch_fill_fn)0, __ATOMIC_RELEASE);
 }
 
@@ -369,6 +475,7 @@ int main(void) {
     test_channel_peaks_and_mute(dir);
     test_deck_finds_its_record(dir);
     test_scratch_buffer(dir);
+    test_key_lock(dir);
     test_mmap_single_tap(dir);
     char cmd[400];
     snprintf(cmd, sizeof cmd, "rm -rf -- '%s'", dir);

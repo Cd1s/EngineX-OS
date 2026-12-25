@@ -189,6 +189,12 @@ static unsigned rt_dvs_at;
 static unsigned char rt_control[4][0x4200] __attribute__((aligned(16))), rt_owner[4][0x100] __attribute__((aligned(16))),
     rt_deck[4][0x100] __attribute__((aligned(16)));
 static void rt_scratch_stock(void *self, uint32_t frames) { (void)self; (void)frames; }
+/* Key Lock on a deck that a record drives (dvs_run.h): Engine's player with its time stretcher, and the three handlers. */
+static unsigned char rt_player[4][0x1000] __attribute__((aligned(16))), rt_plays[4][2][0x100] __attribute__((aligned(16)));
+static unsigned rt_keys_held, rt_keys_told;
+static void rt_ts_start(void *ts, const void *event) { (void)event; ((unsigned char *)ts)[DVS_TS_HELD] = 1; }
+static void rt_ts_stop(void *ts, const void *event) { (void)event; ((unsigned char *)ts)[DVS_TS_HELD] = 0; rt_keys_held++; }
+static void rt_ts_nudge(void *ts, const void *event) { (void)ts; rt_keys_told += ((const double *)event)[DVS_EV_RATIO] > 0.9; }
 static void rt_control_event(void *deck, const void *event) { (void)deck; (void)event; }
 static void rt_scratch_decks(int frames) {
     for (uint32_t d = 0u; d < 4u; d++) {
@@ -197,6 +203,14 @@ static void rt_scratch_decks(int frames) {
         *(uint32_t *)(void *)(rt_deck[d] + DVS_SC_INDEX) = d;
         *(float *)(void *)(rt_control[d] + DVS_SC_RATE) = 48000.0f;
         *(int *)(void *)(rt_control[d] + DVS_SC_MODE) = DVS_SCRATCH_HELD;
+        unsigned char *ts = rt_player[d] + DVS_IN_TS;
+        *(unsigned char **)(void *)(rt_owner[d] + DVS_OW_DECK) = rt_plays[d][0];
+        *(unsigned char **)(void *)(rt_plays[d][0] + DVS_DE_PLAYS) = rt_plays[d][1];
+        *(unsigned char **)(void *)(rt_plays[d][1] + DVS_DE_PLAYER) = rt_player[d];
+        *(double *)(void *)(ts + DVS_TS_TEMPO) = *(double *)(void *)(ts + DVS_TS_TRIM) = 1.0;
+        if (!dvs_ts_stop || !(dvs_keys & (1u << d))) ts[DVS_TS_HELD] = 1;
+        ts[DVS_TS_LOCK] = d < 2u; /* two with Key Lock, two without */
+        dvs_ts_start = rt_ts_start; dvs_ts_nudge = rt_ts_nudge; dvs_ts_stop = rt_ts_stop;
         dvs_ring.carrier[d] = 1000;
         hook_scratch_fill(rt_control[d], (uint32_t)frames);
     }
@@ -662,7 +676,12 @@ static void audio_block(int channels, int frames) {
             }
         }
     }
+    /* This is a second input: tapped as well, it would come in between the record's tone. In the four-deck layout the decks hear their record alone, and two of them
+     * keep the key. */
+    const uint32_t records = dvs_ring.active_mask;
+    if (four_deck_pad_on) dvs_ring.active_mask = 0u;
     rt_mixer_inputs(frames);
+    dvs_ring.active_mask = records;
     rt_scratch_decks(frames);
     rt_song_decks(frames);
     const size_t others = rt_copy_bytes; /* the key lock part has a limit of its own, so that the one for all the rest stays as it was */
@@ -1079,6 +1098,7 @@ int main(int argc, char **argv) {
     alsa_pcm_forget_capture(&rt_capture_handle);
     unlink(product_path);
     assert(rt_kl_named > 100 && rt_kl_looked > 1000 && !rt_kl_missed); /* the speed that stands is the one the reader has */
+    if (!trip) assert(rt_keys_held >= 2u * SIZES && rt_keys_held <= 2u * SIZES * PASSES && rt_keys_told > 100u * rt_keys_held); /* once each time, and told in every block */
     printf("rt-callback blocks=%u misses=%u worst_ns=%llu of budget_ns=%llu banned=%u %s\n", blocks, misses, worst, worst_budget, banned, banned_name);
     if (trip) return banned && !strcmp(banned_name, "usleep") ? EXIT_SUCCESS : EXIT_FAILURE;
     return banned || misses ? EXIT_FAILURE : EXIT_SUCCESS;
