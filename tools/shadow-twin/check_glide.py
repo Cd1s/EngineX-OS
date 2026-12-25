@@ -13,6 +13,7 @@ import argparse
 import json
 import math
 import os
+import subprocess
 import sys
 import time
 from contextlib import suppress
@@ -50,6 +51,11 @@ DECK = """JSON.stringify((d => ({speed: root.rtTr(d + "Speed").value, fader: roo
 
 
 class Glide(Screen):
+    def ask(self, method: str, path: str, body=None, whole: bool = False) -> str:
+        if not whole:
+            return super().ask(method, path, body)
+        return subprocess.run(["nsenter", "-t", str(twin.init_pid_of(SIDE)), "-n", "--", "curl", "-s", "-X", method, f"http://127.0.0.1:8080{path}"], capture_output=True, text=True).stdout
+
     def deck(self, d: int) -> dict:
         return twin.evj(SIDE, DECK % {"d": d})
 
@@ -219,12 +225,14 @@ class Glide(Screen):
             f, l = self.deck(b), self.deck(a)
             self.say(f["sync"] == "Off" and f["speed"] == 0.5 and abs(f["bpm"] - f["own"]) < 0.02, "the deck that follows lets go of Sync and glides to its own tempo", f)
             self.say(abs(l["speed"] - lead["speed"]) < 1e-6, "and the other one keeps its own", [lead, l])
-        # a control record
+        # a control record: only where there is an input for one
         self.speed(a, 0.7)
-        twin.ev(SIDE, f"root.scDvsOn = Object.assign({{}}, root.scDvsOn, {{{a}: true}}); 'record'")
-        time.sleep(0.2)
-        self.stays(a, "a deck under a control record belongs to the turntable")
-        twin.ev(SIDE, f"root.scDvsOn = Object.assign({{}}, root.scDvsOn, {{{a}: false}}); 'record'")
+        if '"dvs":true' in self.ask("GET", "/v1/enginex/ui", whole=True).replace(" ", ""):
+            self.ask("POST", f"/v1/enginex/ui?dvsDeck{a}=auto")
+            wait_for(lambda: twin.evj(SIDE, f"JSON.stringify(!!root.scDvsOn[{a}])"), timeout=20, label="DVS is on")
+            self.stays(a, "a deck under a control record belongs to the turntable")
+            self.ask("POST", f"/v1/enginex/ui?dvsDeck{a}=off")
+            wait_for(lambda: twin.evj(SIDE, f"JSON.stringify(!root.scDvsOn[{a}])"), timeout=20, label="DVS is off")
         self.switch(glideToOriginal="false")
         self.stays(a, "switched off again: nothing")
         for d in self.decks:
