@@ -89,6 +89,13 @@ for (const name in touches) {
   assert.deepEqual([u.deck[1].plays, u.deck[2].plays], [true, true], name + ": both play on")
   assert.equal(u.said("stop").length, stops, name)
 }
+// SYNC in a plain fade, on either deck: it is not ours, so it is the DJ's
+for (const d of [1, 2]) {
+  const u = make({list}); u.root.scAutoMixSync = false; u.begin(1, 0)
+  u.until(s => s.root.scAm.phase === "mix"); u.run(3000); assert.equal(u.root.scAm.inTime, false)
+  u.deck[d].sync = "BeatOrBarSync"; u.run(200)
+  assert.equal(u.root.scAm.phase, "wait", "SYNC on deck " + d); assert.deepEqual([u.deck[1].gain, u.deck[2].gain], [1, 1])
+}
 // PLAY and CUE: the DJ stops one, the other one is there at once
 for (const d of [1, 2]) {
   const u = make({list}); u.begin(1, 0)

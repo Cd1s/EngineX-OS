@@ -329,7 +329,7 @@
 		if (scAm.inTime && b.sync !== "BeatOrBarSync") { scAm.inTime = false; scAmSyncBack() }
 		scAm.phase = "mix"; scAm.at = now; scAm.ms = ms; scAm.taken = false
 		scAm.hands[1] = scAmHand(scAm.out); scAm.hands[2] = scAmHand(scAm.into)
-		scAm.last = {at: now, a: a.pos, b: -1, plays: false}
+		scAm.last = {at: now, a: a.pos, b: -1, plays: false, syncA: a.sync, syncB: b.sync}
 		scAmPlay(scAm.into, true)
 		scAmFade("d" + scAm.out + "=out:" + ms + ":8000&d" + scAm.into + "=in:" + ms + (scAm.inTime ? "" : "&apart=1"), ok => { root.scAm.taken = ok; if (!ok) root.scAmLetGo("the hook does not answer") })
 	}
@@ -341,10 +341,10 @@
 		if (a.song !== scAm.song || b.song !== scAm.ours[scAm.into]) return scAmLetGo("a song was loaded")
 		if (!b.plays && (w.plays || gone > 1500)) return scAmLetGo(w.plays ? "the new song was stopped" : "the new song did not start")
 		if (!a.plays && gone < scAm.ms - 300) return scAmLetGo("the old song was stopped")
-		if (scAm.inTime && gone > 700 && b.sync === "Off") return scAmLetGo("SYNC was pressed")
+		if (gone > 700 && (a.sync !== w.syncA || b.sync !== w.syncB)) return scAmLetGo("SYNC was pressed")
 		if (a.plays && Math.abs(a.pos - w.a - step * a.rate) > 350) return scAmLetGo("a jump on the old deck")
 		if (w.plays && w.b >= 0 && gone > 700 && Math.abs(b.pos - w.b - step * b.rate) > 350) return scAmLetGo("a jump on the new deck")
-		scAm.last = {at: now, a: a.pos, b: b.pos, plays: b.plays}
+		scAm.last = {at: now, a: a.pos, b: b.pos, plays: b.plays, syncA: w.syncA, syncB: w.syncB}
 		if (gone < scAm.ms + 40 && a.pos < scAm.plan.toMs + 60) return
 		scAm.phase = "close"; scAm.at = now
 		scAmPlay(scAm.out, false)
