@@ -336,7 +336,17 @@ func TestMasterOfAUnitInTheStockLayout(t *testing.T) {
 	beat := r.beatConn().LocalAddr().String()
 	r.mu.Unlock()
 	p.say(t, beat, answer)
-	time.Sleep(30 * time.Millisecond)
+	for heard := false; !heard; time.Sleep(time.Millisecond) {
+		r.mu.Lock()
+		if heard = r.askUntil.IsZero(); heard {
+			r.wasMaster = false // no status of ours has gone out yet
+		}
+		r.mu.Unlock()
+	}
+	e.SetUnit(deck(true), false) // before the CDJ has heard us: it says that it is master until then
+	if !ours() {
+		t.Fatal("the CDJ gave MASTER to us, and we gave it back")
+	}
 	master(false)
 	e.SetUnit(deck(true), false)
 	if !ours() {
@@ -375,5 +385,50 @@ func TestAnUnknownFormOfTheLinkIsNoted(t *testing.T) {
 	}
 	if UnknownFormAt().IsZero() {
 		t.Fatal("not noted")
+	}
+}
+
+// A new report that puts the deck a few ms back over a beat that was already told does not tell that beat again.
+func TestABeatIsToldOnce(t *testing.T) {
+	r := &exportRun{players: []byte{4}, player: 4, done: make(chan struct{}), beatWake: make(chan struct{}, 1), name: "EngineX SC6000"}
+	cdj, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 63, 9, 2), Port: 50001})
+	if err != nil {
+		t.Skip("no loopback network:", err)
+	}
+	defer cdj.Close()
+	if r.beat, err = net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 63, 9, 1)}); err != nil {
+		t.Skip("no loopback network:", err)
+	}
+	defer r.beat.Close()
+	r.peers = map[string]exportPeer{"a": {number: 1, name: "CDJ-3000", seen: time.Now(), ip: net.IPv4(127, 63, 9, 2), sixPlayer: true}}
+	start := time.Now()
+	report := func(early float64) { // 120 BPM, early or late by some ms
+		now := time.Now()
+		r.mu.Lock()
+		r.deck = ExportDeck{Playing: true, Master: true, BPM: 120, Beat: math.Mod(now.Sub(start).Seconds()*2+early/500, 4), At: now}
+		r.mu.Unlock()
+		r.wakeBeat()
+	}
+	report(0)
+	r.wg.Add(1)
+	go r.beatLoop()
+	got := make(chan time.Time, 64)
+	go func() {
+		b := make([]byte, 512)
+		for {
+			if _, _, err := cdj.ReadFromUDP(b); err != nil {
+				return
+			}
+			got <- time.Now()
+		}
+	}()
+	for i := 0; time.Since(start) < 2300*time.Millisecond; i++ {
+		time.Sleep(6 * time.Millisecond)
+		report([]float64{6, -14, 3, -20}[i%4])
+	}
+	close(r.done)
+	r.wg.Wait()
+	if n := len(got); n != 4 {
+		t.Fatalf("4 beats went by, the CDJ heard %d", n)
 	}
 }

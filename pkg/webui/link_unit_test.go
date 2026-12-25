@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"math"
 	"net"
 	"net/http/httptest"
 	"os"
@@ -142,4 +143,47 @@ func testLibraryOf(t *testing.T, root string) *rekordbox.Library {
 		t.Fatal(err)
 	}
 	return lib
+}
+
+// What the screen reads of a playing deck is now and then as old as its last picture. The reports here are those of the real Engine
+// under load: the line stays within a few ms all the same, and goes with the deck when that is moved.
+func TestTheUnitsPlaceInTheSongIsNotTheScreensLastPicture(t *testing.T) {
+	const start = int64(1_700_000_000_000)
+	late := []float64{4, 3, 3, 88, 3, 6, 2, 101, 110, 4, 1, 4, 0, 117, 2, 7, 2, 1, 95, 94, 96, 3, 5, 0, 200, 4, 2, 180, 1, 3}
+	var l linkLine
+	before := 0.0
+	for i, d := range late {
+		now := start + int64(i)*100
+		real := 5000 + float64(i)*100*1.08
+		said := max(real-d*1.08, before) // an old picture, never one from before the last report's
+		before = said
+		if got := said + l.put("a", true, 1.08, now, said); i > 2 && math.Abs(got-real) > 7 {
+			t.Fatalf("report %d is %.0f ms old, and the deck is taken to be %.1f ms from where it is", i, d, got-real)
+		}
+	}
+	at := start + int64(len(late))*100
+	for _, c := range []struct {
+		what string
+		ms   float64
+	}{{"a jump ahead", 90000}, {"a loop goes back", 88125}, {"a hot cue", 1000}} {
+		for i := range 4 {
+			if got := c.ms + float64(i)*100 + l.put("a", true, 1, at, c.ms+float64(i)*100); math.Abs(got-c.ms-float64(i)*100) > 7 {
+				t.Fatalf("%s: the deck is taken to be at %.0f, it is at %.0f", c.what, got, c.ms+float64(i)*100)
+			}
+			at += 100
+		}
+	}
+	// A hand on the platter: the deck falls behind for good, a little with each report.
+	ms := 1400.0
+	for range 12 {
+		ms += 90
+		l.put("a", true, 1, at, ms)
+		at += 100
+	}
+	if off := l.now() - ms; off > 55 {
+		t.Fatalf("a slowed deck is taken to be %.0f ms ahead of where it is", off)
+	}
+	if late := l.put("a", false, 1, at, 500); late != 0 {
+		t.Fatal("a deck that stands is where it says:", late)
+	}
 }

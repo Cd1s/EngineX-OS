@@ -174,7 +174,10 @@ func (r *exportRun) beatPacketOf(n byte, d ExportDeck, inBar int, next [6]float6
 // parked without a timer unless a deck is playing with at least one Pro DJ Link peer present.
 func (r *exportRun) beatLoop() {
 	defer r.wg.Done()
-	const playPoll = 5 * time.Millisecond
+	const (
+		playPoll  = 5 * time.Millisecond
+		beatAgain = 60.0 // ms
+	)
 	var tick *time.Ticker
 	var tickC <-chan time.Time
 	defer func() {
@@ -208,6 +211,9 @@ func (r *exportRun) beatLoop() {
 				playing = true
 				is := beatSeen{inBar, number}
 				was, known := last[n]
+				if known && is != was && is.inBar == (was.inBar+3)%4 && (is.number == 0 || is.number+1 == was.number) && next[0] < beatAgain*(1+d.Pitch/100) {
+					continue // a new report put the deck a few ms back over a beat that was already told
+				}
 				if last[n] = is; !known || is == was { // not on the first sample: that is mid-beat
 					continue
 				}
@@ -579,6 +585,7 @@ type exportRun struct {
 	masters                  map[byte]time.Time // player number -> when its status last claimed master
 	wasMaster                bool
 	asked, claimAt, askUntil time.Time
+	granted                  time.Time // when a player last handed it to us; it says that it is master until it has heard us
 	syncN, syncMax           uint32
 	ip                       net.IP
 	mac                      net.HardwareAddr
@@ -1494,7 +1501,7 @@ func (r *exportRun) heardLocked(ip net.IP, b []byte) {
 	case r.oursLocked(to):
 		// It hands master to us: claim it now. The request is settled, so a late
 		// or repeated answer to it changes nothing any more.
-		r.yielded, r.claimAt, r.askUntil = false, time.Time{}, time.Time{}
+		r.yielded, r.claimAt, r.askUntil, r.granted = false, time.Time{}, time.Time{}, now
 	case r.handoff != 0 && number == r.handoff:
 		r.yielded, r.handoff, r.askUntil = true, 0, time.Time{} // the player we agreed to has taken it
 	case r.deck.Master && !r.yielded && r.handoff == 0 && !bytes.HasPrefix(b[11:], []byte("EngineX")):
@@ -1541,7 +1548,8 @@ func (r *exportRun) receiveBeats() {
 		if n >= 0x2c && string(b[:10]) == magic && b[10] == 0x27 && b[0x2b] == 1 && r.network.Contains(addr.IP) {
 			r.mu.Lock()
 			if time.Now().Before(r.askUntil) { // an answer to our request, once
-				r.yielded, r.claimAt, r.askUntil = false, time.Time{}, time.Time{} // the master agreed: claim it now
+				r.yielded, r.claimAt, r.askUntil, r.granted = false, time.Time{}, time.Time{}, time.Now() // the master agreed: claim it now
+				r.wakeStatus()
 			}
 			r.mu.Unlock()
 			continue

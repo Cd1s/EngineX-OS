@@ -160,12 +160,12 @@ func (r *exportRun) beatOf(d ExportDeck, now time.Time) (inBar int, frac float64
 	}
 	// Without a grid of the song: Engine's own beat, which goes on at the deck's tempo.
 	since := now.Sub(d.At)
-	if d.At.IsZero() || d.Beat < 0 || since > 2*time.Second {
+	if d.At.IsZero() || d.Beat < -1 || since > 2*time.Second {
 		return 0, 0, next, 0, false
 	}
 	pos := d.Beat + max(0, since.Seconds())*d.BPM*(1+d.Pitch/100)/60
 	whole := math.Floor(pos)
-	inBar, frac = int(whole)%4, pos-whole
+	inBar, frac = (int(whole)%4+4)%4, pos-whole
 	step := 60000 / d.BPM
 	for k, n := range []int{1, 2, 4 - inBar, 4, 8 - inBar, 8} {
 		next[k] = (float64(n) - frac) * step
@@ -283,7 +283,7 @@ func (e *Exporter) SetUnit(d ExportDeck, pressed bool) {
 			for ip := range r.masterIPsLocked(now) {
 				ask = append(ask, net.ParseIP(ip))
 			}
-		case held && !r.wasMaster && !now.Before(r.askUntil):
+		case held && !r.wasMaster && !now.Before(r.askUntil) && now.Sub(r.granted) > masterWait:
 			r.yielded = true
 		case !held && r.yielded && d.Playing && r.handoff == 0:
 			r.yielded = false
