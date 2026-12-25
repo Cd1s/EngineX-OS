@@ -177,12 +177,21 @@ def prepare(count=len(SONGS)):
             return v
         except sqlite3.Error:
             return {}
-    for k, name in enumerate(names):
-        if rows_().get(name, (0, False))[1]:
-            continue
-        d = DECKS[k % 2]
-        js("load(%s, %d)" % (json.dumps("/media/STICK/music/" + name), d))
-        until(lambda: rows_().get(name, (0, False))[1], bool, 45, 0.3)
+    # Into the library first, then from the list to a deck: by its path a deck takes a song before the library has it, and the analysis of a short one is lost.
+    for name in names:
+        if name not in rows_():
+            js("importTrack(%s)" % json.dumps("/media/STICK/music/" + name))
+            until(rows_, lambda v: name in v, 15, 0.2)
+    for k in range(4 * count):
+        have = rows_()
+        left = [n for n in names if not have.get(n, (0, False))[1]]
+        if not left:
+            break
+        browse()
+        name, d = left[k % len(left)], DECKS[k % 2]
+        if row_to(name):
+            tap("/Client/Librarian/LoadToDeck%d" % d)
+            until(lambda: rows_().get(name, (0, False))[1], bool, 12, 0.3)
     time.sleep(2)
     have = rows_()
     if check(all(have.get(n, (0, False))[1] for n in names), "%d songs are in the library, analysed" % count, [n for n in names if not have.get(n, (0, False))[1]]):
