@@ -175,6 +175,11 @@ func (r *exportRun) beatPacketOf(n byte, d ExportDeck, inBar int, next [6]float6
 	return b
 }
 
+var (
+	punctual   = resourceguard.Punctual // tests put another one in its place
+	unpunctual sync.Once                // said, for all links of this process
+)
+
 // beatLoop sends a beat packet to the players each time one of our decks that play crosses a beat, as every player does. It stays
 // parked without a timer unless a deck is playing with at least one Pro DJ Link peer present.
 func (r *exportRun) beatLoop() {
@@ -186,7 +191,11 @@ func (r *exportRun) beatLoop() {
 	// A thread of its own, which ends with this loop. The others of the service have the lowest priority, and the kernel lets one that wakes up
 	// for a beat wait until those that compute had their turn: 15 to 50 ms while a song is analysed.
 	runtime.LockOSThread()
-	resourceguard.Punctual()
+	if err := punctual(); err != nil {
+		unpunctual.Do(func() {
+			log.Printf("prolink: our beats can be late for the CDJs while songs are analysed, their thread got no ordinary priority: %v", err)
+		})
+	}
 	type beatSeen struct {
 		inBar  int
 		number uint32
