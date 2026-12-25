@@ -59,13 +59,14 @@ func (g *guardianEdits) hooks() *dbhealer.QueuedEdits {
 				g.put(enginedb.PendingTime, "")
 			}
 		},
-		PutBack: func() {
+		PutBack: func() error {
 			if err := enginedb.RequeuePending(g.hold, g.mount, g.done); err != nil {
-				g.log.queuedErr = fmt.Errorf("applied edits not queued again before the library is restored: %w", err)
-				return
+				g.log.queuedErr = fmt.Errorf("applied edits not queued again for the restored library: %w", err)
+				return err
 			}
 			g.done = enginedb.Pending{}
-			g.log.queued = 0
+			g.log.queued, g.log.queuedErr = 0, nil
+			return nil
 		},
 	}
 }

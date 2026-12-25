@@ -2,6 +2,7 @@ package dbhealer
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ type fakeEdits struct {
 	calls   []string
 	waiting bool
 	apply   func()
+	noRoom  int // how often the drive does not take the queue back
 }
 
 func (e *fakeEdits) hooks() *QueuedEdits {
@@ -28,7 +30,15 @@ func (e *fakeEdits) hooks() *QueuedEdits {
 		NotApplied: func(why QueuedEditsWhy) {
 			e.calls = append(e.calls, []string{"no time", "damaged", "not checked"}[why])
 		},
-		PutBack: func() { e.calls, e.waiting = append(e.calls, "put back"), true },
+		PutBack: func() error {
+			if e.noRoom > 0 {
+				e.noRoom--
+				e.calls = append(e.calls, "no room")
+				return errors.New("no space left on device")
+			}
+			e.calls, e.waiting = append(e.calls, "put back"), true
+			return nil
+		},
 	}
 }
 
@@ -46,8 +56,18 @@ func healWithEdits(t *testing.T, mount string, budget time.Duration, e *fakeEdit
 // The edits were written, and then the library proves damaged and is restored from its snapshot,
 // which does not have them. They go back into the queue before it is replaced and are applied again.
 func TestQueuedEditsSurviveARestoreLaterInTheSameHeal(t *testing.T) {
+	editsSurviveARestore(t, &fakeEdits{waiting: true}, "apply, put back, apply")
+}
+
+// The same, and the drive does not take the queue at that moment: with the older copy in place the edits
+// stood nowhere any more. It is asked again behind the restore.
+func TestQueuedEditsAreKeptAtTheSecondTry(t *testing.T) {
+	editsSurviveARestore(t, &fakeEdits{waiting: true, noRoom: 1}, "apply, no room, put back, apply")
+}
+
+func editsSurviveARestore(t *testing.T, e *fakeEdits, want string) {
+	t.Helper()
 	mount, path := seedVerifiedS4Library(t, 30, 4)
-	e := &fakeEdits{waiting: true}
 	e.apply = func() {
 		if len(e.calls) > 1 {
 			return
@@ -65,7 +85,7 @@ func TestQueuedEditsSurviveARestoreLaterInTheSameHeal(t *testing.T) {
 		}
 	}
 	r := healWithEdits(t, mount, time.Minute, e)
-	if got := strings.Join(e.calls, ", "); got != "apply, put back, apply" || !r.RestoredFromBackup {
+	if got := strings.Join(e.calls, ", "); got != want || !r.RestoredFromBackup {
 		t.Fatalf("calls %q, restored %v", got, r.RestoredFromBackup)
 	}
 	if tracks, lists, _ := queryCounts(t, path); tracks != 30 || lists != 4 {

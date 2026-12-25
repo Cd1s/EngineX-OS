@@ -701,8 +701,9 @@ type QueuedEdits struct {
 	Apply func(ctx context.Context) error
 	// NotApplied is told when the library was not fit for them, and why.
 	NotApplied func(why QueuedEditsWhy)
-	// PutBack is called before an older copy of the library takes the place of the one Apply wrote to.
-	PutBack func()
+	// PutBack is called before an older copy of the library takes the place of the one Apply wrote to,
+	// and once more after it when it failed.
+	PutBack func() error
 }
 
 // QueuedEditsWhy is why queued edits were not applied to a mounted library.
@@ -1172,13 +1173,17 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 
 	editsApplied := false
 	// restoreSnapshot is restoreMainSnapshot, for a library that may hold queued edits by now: they
-	// go back into the queue before it is replaced, never after, and the next attempt applies them.
+	// go back into the queue before it is replaced, and the next attempt applies them. A drive that
+	// does not take the queue then (full, or busy with the damaged file) is asked again behind the restore:
+	// the edits stand nowhere else any more.
 	restoreSnapshot := func(reason string) (string, dbSnapshotMeta, bool, error) {
-		if editsApplied {
-			opts.QueuedEdits.PutBack()
-			editsApplied = false
+		back := !editsApplied || opts.QueuedEdits.PutBack() == nil
+		editsApplied = false
+		quarantined, meta, ok, err := restoreMainSnapshot(ctx, mount, path, reason)
+		if !back {
+			_ = opts.QueuedEdits.PutBack() // says in the journal what it could not keep
 		}
-		return restoreMainSnapshot(ctx, mount, path, reason)
+		return quarantined, meta, ok, err
 	}
 
 	var lastManifestLoaded bool
