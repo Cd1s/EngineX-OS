@@ -1198,6 +1198,7 @@ class OnOffSwitchCompatibilityTest(unittest.TestCase):
             "scTransitionHints": "transitionHints",
             "scSdHighSpeed": "sdHighSpeed", "scRemoteAccess": "remoteAccess",
             "scRestoreBpmOnUnsync": "restoreBpmOnUnsync",
+            "scAutoMixSync": "autoMixSync", "scAutoMixReturn": "autoMixReturn",  # #578
             "scShowConsole": "consoleDecks",
             "scShareDecks": "shareDecks", "scDriveProtect": "driveProtect",
             "scApfsShadow": "apfsShadow",  # #444 AZ04 opt-in read-only APFS
