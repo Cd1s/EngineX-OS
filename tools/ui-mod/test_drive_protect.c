@@ -9,6 +9,8 @@
 int hook_test_engine = 1;
 #define SC_DP_TEST_ROOT "/tmp/enginex-test-drive-protect"
 #define SC_DP_TEMP_DIR SC_DP_TEST_ROOT "/inMusicTempFiles"
+#define SC_DP_MEDIA SC_DP_TEST_ROOT "/media/"
+#define SC_DP_STEMS_WAIT_MS 400u
 static char stems_bundle_file[4096], stems_bin_file[4096];
 #define STEMS_BUNDLE_PROCESSOR stems_bundle_file
 #define STEMS_BUNDLE_BIN_PROCESSOR stems_bin_file
@@ -358,6 +360,81 @@ static void test_eject(void) {
     puts("drive-protect Eject anyway: a deck kept only when every copy is complete, never a sampler slot; the Eject goes on once only kept decks use the drive: PASS");
 }
 
+/* 554: the Stems of a song are a file of their own, with an entry of their own. A deck that was kept went on holding the
+ * Stems file on the drive, all of Engine's 30 tries to unmount it failed, and unloading the deck helped. */
+static void *stems_arrive(void *task) {
+    usleep(150000);
+    __atomic_store_n(&((struct fake_task *)task)->state, 4, __ATOMIC_RELEASE);
+    return NULL;
+}
+
+static void test_eject_lets_go_of_the_stems(void) {
+    static char track[] = SC_DP_TEST_ROOT "/media/CARD/Music/a.m4a", other[] = SC_DP_TEST_ROOT "/media/CARD/Music/b.m4a";
+    static char stems[] = SC_DP_TEST_ROOT "/media/CARD/Engine Library/Stems/1 f3e19cd6.stems";
+    static char stems2[] = SC_DP_TEST_ROOT "/media/CARD/Engine Library/Stems/2 f3e19cd6.stems";
+    static char next[] = SC_DP_TEST_ROOT "/media/CARD2/Engine Library/Stems/1 f3e19cd6.stems"; /* a drive whose name begins alike */
+    struct fake_task t_song = {{0}, 4}, t_stems = {{0}, 4}, t_stems2 = {{0}, 4}, t_other = {{0}, 2}, t_next = {{0}, 4};
+    struct fake_cf song = {{0}, &t_song, 0}, st = {{0}, &t_stems, 0}, st2 = {{0}, &t_stems2, 0}, oth = {{0}, &t_other, 0}, nx = {{0}, &t_next, 0};
+    struct fake_node n[5];
+    fake_node_init(&n[0], &st, stems);
+    fake_node_init(&n[1], &song, track);
+    fake_node_init(&n[2], &st2, stems2); /* what another deck plays */
+    fake_node_init(&n[3], &oth, other);  /* a song whose copy is on its way: a preview, an analysis */
+    fake_node_init(&n[4], &nx, next);
+    fake_map(n, 5);
+    char d[SC_DP_DRIVE_MAX];
+    assert(sc_dp_drive_of(track, d) && !strcmp(d, SC_DP_TEST_ROOT "/media/CARD/"));
+    assert(!sc_dp_drive_of(SC_DP_TEST_ROOT "/media/CARD", d) && !*d && !sc_dp_drive_of(SC_DP_TEST_ROOT "/media//a", d) && !sc_dp_drive_of("/data/music/a.m4a", d));
+
+    mkdir(SC_DP_TEST_ROOT "/media", 0700); mkdir(SC_DP_TEST_ROOT "/media/CARD", 0700); mkdir(SC_DP_TEST_ROOT "/media/CARD/Music", 0700);
+    FILE *f = fopen(track, "wb"); assert(f && fwrite("ftyp", 1, 4, f) == 4); fclose(f);
+    static const char copy_name[] = SC_DP_TEMP_DIR "/abcd-1234_a.m4a";
+    f = fopen(copy_name, "wb"); assert(f && fwrite("ftyp", 1, 4, f) == 4); fclose(f);
+    int copy_fd = open(copy_name, O_RDONLY); assert(copy_fd >= 0);
+    struct { const char *ptr; size_t len; char sso[16]; } s = {track, strlen(track), {0}};
+    static char job[0x200];
+    void *capture[2] = {NULL, job};
+    const void *drive = job + DP_JOB_PATH_OFF;
+    uint32_t deck = 0;
+    dp_eject_cb_orig = fake_stock_cb; dp_eject_blocker_orig = fake_blocker;
+    dp_map_mutex = &fake_mtx; dp_map_header = fake_header; dp_rb_increment = hook_test_rb_increment;
+    fake_stock_answer = 1; fake_blocked = 1;
+    __atomic_store_n(&drive_protect_enabled, 1, __ATOMIC_RELEASE);
+
+    /* The deck is kept, the Eject goes on, and nothing whole of the drive stays open; another drive's files do. */
+    (void)hook_eject_blocker(NULL, drive);
+    assert(hook_eject_check_track_on_deck(capture, &deck, &s) == 0);
+    assert(hook_eject_blocker(NULL, drive) == 0);
+    assert(song.released && st.released == 1 && st2.released == 1 && !oth.released && !nx.released);
+
+    /* A deck that is not kept, and the Eject of a drive nothing was kept for: no file is let go of under anybody. */
+    song.released = st.released = st2.released = 0;
+    t_song.state = 3;
+    assert(hook_eject_check_track_on_deck(capture, &deck, &s) == 1);
+    assert(hook_eject_blocker(NULL, drive) == 1 && !song.released && !st.released && !st2.released);
+    t_song.state = 4;
+
+    /* The Stems are still on their way: they come in a moment, and are waited for. */
+    pthread_t arrive;
+    t_stems.state = 2;
+    assert(!pthread_create(&arrive, NULL, stems_arrive, &t_stems));
+    assert(hook_eject_check_track_on_deck(capture, &deck, &s) == 0);
+    pthread_join(arrive, NULL);
+    assert(hook_eject_blocker(NULL, drive) == 0 && st.released == 1);
+    /* They do not come (a slow or a full unit): the deck unloads, as in stock, and the drive is free. */
+    t_stems.state = 2;
+    song.released = st.released = 0;
+    uint64_t from = dp_now_ns();
+    assert(hook_eject_check_track_on_deck(capture, &deck, &s) == 1 && !song.released);
+    uint64_t took = (dp_now_ns() - from) / 1000000u;
+    assert(took >= 350 && took < 2000);
+    assert(hook_eject_blocker(NULL, drive) == 1 && !st.released);
+
+    close(copy_fd); unlink(copy_name); unlink(track);
+    dp_eject_cb_orig = NULL; dp_eject_blocker_orig = NULL; dp_map_mutex = NULL; dp_map_header = NULL; dp_rb_increment = NULL;
+    puts("drive-protect Eject anyway: a kept deck's Stems let go of the drive as well (554): PASS");
+}
+
 /* ------------------------------------------------------------------ the note thunk, run */
 /* A stand-in cache factory with the real prologue records what its body receives; redirected through
  * the note thunk and called for real, every argument (and on AArch64 x8, the result's address) must
@@ -598,6 +675,7 @@ int main(int argc, char **argv) {
     test_fdatasync();
     test_copy_open();
     test_eject();
+    test_eject_lets_go_of_the_stems();
     test_note_thunk_runs();
     for (int i = 1; i < argc; i++) test_engine_site(argv[i]);
     if (argc == 1) puts("drive-protect: no Engine image given, site checks skipped");

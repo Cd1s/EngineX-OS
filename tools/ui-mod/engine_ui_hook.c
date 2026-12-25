@@ -17373,6 +17373,7 @@ static _Bool hook_eject_check_track_on_deck(void *capture, const uint32_t *deck_
     if (!unload || !dp_active() || !capture) return unload;
     const void *job = ((void *const *)capture)[1];
     int keep = 0;
+    char drive[SC_DP_DRIVE_MAX] = "";
     const char *path = track_str ? *(const char *const *)track_str : NULL;
     size_t len = track_str ? *(const size_t *)((const char *)track_str + sizeof(void *)) : 0;
     if (deck_idx && *deck_idx < DP_DECKS && path && len && len < PATH_MAX && path[0] == '/') {
@@ -17380,11 +17381,14 @@ static _Bool hook_eject_check_track_on_deck(void *capture, const uint32_t *deck_
         memcpy(buf, path, len);
         buf[len] = 0;
         struct stat st;
+        sc_dp_drive_of(buf, drive);
         keep = !stat(buf, &st) && S_ISREG(st.st_mode) && st.st_size > 0 && sc_dp_copy_open(DP_FD_DIR, buf) &&
+               sc_dp_stems_copied(dp_map_mutex, dp_map_header, dp_rb_increment, drive) &&
                sc_dp_release_if_fully_cached(dp_map_mutex, dp_map_header, dp_rb_increment, buf, len, (uint64_t)st.st_size);
     }
     sc_dp_note_deck(job, keep, dp_now_ns());
     if (!keep) return 1;
+    sc_dp_note_drive(job, drive);
     fprintf(stderr, "engine-ui-hook: drive-protect: deck %u keeps playing its local copy after Eject anyway\n",
             deck_idx ? (unsigned)(*deck_idx + 1u) : 0u);
     return 0;
@@ -17398,8 +17402,10 @@ static uint32_t hook_eject_blocker(void *devices, const void *drive_path) {
     uint32_t blocked = dp_eject_blocker_orig(devices, drive_path);
     if (!drive_path || !dp_active()) return blocked;
     const void *job = (const char *)drive_path - DP_JOB_PATH_OFF;
-    if (sc_dp_take_pass(job, dp_now_ns()) && (blocked & 1u)) {
+    char drive[SC_DP_DRIVE_MAX];
+    if (sc_dp_take_pass(job, dp_now_ns(), drive) && (blocked & 1u)) {
         blocked &= ~1u;
+        sc_dp_release_drive(dp_map_mutex, dp_map_header, dp_rb_increment, drive, 1); // their Stems, too
         fprintf(stderr, "engine-ui-hook: drive-protect: only decks playing their local copy use the drive, "
                         "Eject continues\n");
     }
