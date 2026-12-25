@@ -14,12 +14,13 @@
  *   7. blocks lost on the way are not taken for a needle drop, a real jump is;
  *   8. the speed for the screen and the record's lead-in are in the file (#537, #506);
  *   9. a Traktor MK2 table is built once, also across a reconnect of the hook;
- *  10. a record on a microphone input, straight from the cartridge and with one plug wired the other way round, is known, and the hook is told so.
+ *  10. a record on a microphone input, straight from the cartridge and with one plug wired the other way round, is known, and the hook is told so;
+ *  11. it keeps off the core of Engine's sound output, wherever stream-sync starts it (#506).
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE /* sched_setaffinity */
 
 #include "timecoder.h"
 #include "../ui-mod/dvs_rt.h"
@@ -27,6 +28,7 @@
 
 #include <errno.h>
 #include <math.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -278,6 +280,14 @@ static int send_pcm_two(int fd, const int16_t *pcm_a, const int16_t *pcm_b,
     return 0;
 }
 
+/* where stream-sync starts it (CPUAffinity=3) */
+static void on_core_3(void) {
+    cpu_set_t cores;
+    CPU_ZERO(&cores);
+    CPU_SET(3, &cores);
+    (void)sched_setaffinity(0, sizeof cores, &cores);
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "usage: %s /path/to/enginex-dvsd\n", argv[0]);
@@ -309,6 +319,7 @@ int main(int argc, char **argv) {
         if (max_fd > 65536) max_fd = 65536;
         for (int fd = 3; fd < max_fd; fd++) close(fd);
         if (!freopen(test_log, "w", stderr)) _exit(126);
+        on_core_3();
         execl(bin, bin, "--sock", sock, "--status", status, (char *)NULL);
         _exit(127);
     }
@@ -329,6 +340,29 @@ int main(int argc, char **argv) {
         return test_finish(1);
     }
     test_fd = fd;
+
+    /* On a unit with four cores the service keeps off core 3, Engine's sound output, and core 1, the decoders of all decks (#506), and the log of a unit says so.
+     * It listens before it is set, so this looks for a while. */
+    if (sysconf(_SC_NPROCESSORS_CONF) == 4) {
+        cpu_set_t cores;
+        char said[4096] = "";
+        int off = 0, told = 0;
+        for (int i = 0; i < 100 && !(off && told); i++) {
+            if (i) sleep_us(10000);
+            CPU_ZERO(&cores);
+            off = sched_getaffinity(pid, sizeof cores, &cores) == 0 && CPU_COUNT(&cores) && !CPU_ISSET(3, &cores) && !CPU_ISSET(1, &cores);
+            told = read_file(test_log, said, sizeof said) >= 0 && strstr(said, "enginex-dvsd: runs on core 0 2\n");
+        }
+        if (!off) {
+            fprintf(stderr, "FAIL: enginex-dvsd may run on core 3 (%d) or 1 (%d): with Engine's output thread it fills that core, and the sound gets holes\n",
+                    CPU_ISSET(3, &cores) != 0, CPU_ISSET(1, &cores) != 0);
+            return test_finish(1);
+        }
+        if (!told) {
+            fprintf(stderr, "FAIL: the log does not say which cores enginex-dvsd runs on\n");
+            return test_finish(1);
+        }
+    }
 
     unsigned sr = 44100;
     size_t nframes = sr * 2; /* 2 seconds */
