@@ -7,6 +7,8 @@ The script has run(ask). `ask` puts songs on decks, turns records under a hand, 
 (dvs-ask-probe.qml). SBX_KEYLOCK=1 or 0: Key Lock on or off for every deck that gets a song; a deck follows its record the same way with both (#333).
 SBX_BESIDE=1 (JP21, RMZ2): the unit's other turntable plays all the time as well: Deck 1 follows a record on AUX while Deck 2 on the microphone inputs is looked at,
 or the other way round. Its fader is down, its record never changes, and at the end it is checked that its deck went evenly with it through all of the script.
+SBX_CARTRIDGE=<mV> (RMZ2): the record on the microphone inputs comes straight from the cartridge, so loud and without the curve of a phono preamp.
+SYSTEM ONE's motor platters are there: they turn when Engine starts their motors, and `ask.platter(deck, speed)` is a hand on one.
 SBX_HOLD=1: the unit stays up afterwards; put JavaScript into <work dir>/ask.js and read <work dir>/ask.out.
 """
 import http.server
@@ -63,7 +65,18 @@ def turning(speed, seconds, wow=0.0010, flutter=0.0006):
 UP = None  # the needle is up
 BESIDE = 1.03  # how fast the other turntable turns (SBX_BESIDE)
 MICS = ("JP21", "RMZ2")  # Deck 2's turntable is on MIC 1 and MIC 2 there, and its setting has a name of its own (ui_settings.go)
+MARKS = 3600  # on a motor platter of the SYSTEM ONE
 SECOND = "/tmp/dvs-pair3.wav"  # what the other turntable's input hears
+
+
+def without_preamp(pcm):
+    """What the cartridge gave a phono preamp that made this of it (RIAA: 3180, 318 and 75 us), as loud at 1 kHz."""
+    n = 1 << int(np.ceil(np.log2(len(pcm) + RATE)))
+    w = 2j * np.pi * np.fft.rfftfreq(n, 1 / RATE)
+    curve = lambda w: (1 + w * 318e-6) / (1 + w * 3180e-6) / (1 + w * 75e-6)
+    out = np.fft.irfft(np.fft.rfft(pcm.reshape(-1, 2).astype(float), n, axis=0) / (curve(w) / abs(curve(2j * np.pi * 1000)))[:, None], n, axis=0)[:len(pcm) // 2]
+    top = np.percentile(np.abs(out), 99.5)
+    return np.clip(np.round(out * (16000 / top)), -32768, 32767).astype("<i2").reshape(-1), 16000 / 32768
 
 
 class Ask:
@@ -78,6 +91,13 @@ class Ask:
         self.beside = (1 if deck == 2 else 2) if os.environ.get("SBX_BESIDE") == "1" and board in MICS else 0
         self.beside_clock = []  # when, how much of the records had been heard, and which start of them it was
         self.starts = 0
+        # SYSTEM ONE: turns a second of the left and the right motor platter, how loud the first and the second record are on their inputs, an input's hiss, and
+        # how many marks a platter has (the bench's own part, dvs-sandbox-fixture.c)
+        self.unit = np.memmap(root + "/tmp/unit", "<f8", "w+", shape=(6,)) if board == "RMZ2" else None
+        if self.unit is not None:
+            self.unit[:] = (0, 0, 1, 1, 10 ** (-102 / 20), MARKS)
+            self.hands, self.cartridge = {}, float(os.environ.get("SBX_CARTRIDGE", "0"))
+            threading.Thread(target=self.motors, daemon=True).start()
         me = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -205,6 +225,9 @@ class Ask:
             subprocess.run([self.work + "/gen_record", profile, str(start or 0), raw, wav, *([needle] if needle else [])], check=True)
             pcm.append(np.fromfile(wav, "<i2")[22:])
         pcm = np.concatenate(pcm)
+        if self.unit is not None and self.cartridge and (name == SECOND) == (self.deck == 1):  # on the microphone inputs, where 110 mV is all they take
+            pcm, top = without_preamp(pcm)
+            self.unit[3 if name == SECOND else 2] = self.cartridge / 110 / top
         with wave.open(self.root + name + ".new", "wb") as w:
             w.setnchannels(2); w.setsampwidth(2); w.setframerate(RATE); w.writeframes(pcm.tobytes())
         os.rename(self.root + name + ".new", self.root + name)
@@ -212,6 +235,32 @@ class Ask:
             seconds, name = len(pcm) / 2 / RATE + 60.0, SECOND
             self.record("traktor_b", [(30.0, steady(BESIDE, seconds))], SECOND)
         return len(pcm) / 2 / RATE
+
+    def platter(self, deck, speed):
+        """A hand turns this platter so fast (1.0 = 33 1/3 rpm); None: it is left to its motor."""
+        if speed is None:
+            self.hands.pop(deck, None)
+        else:
+            self.hands[deck] = speed
+
+    def motors(self):
+        """SYSTEM ONE's platters: Engine tells the front panel to start a motor (controller 24 of channel 5 or 6) and to stop it (25); it takes 0.3 s."""
+        trace, at, on, now = self.root + "/tmp/ctlseq-trace.log", 0, [0, 0], [0.0, 0.0]
+        while True:
+            try:
+                with open(trace, errors="replace") as f:
+                    f.seek(at)
+                    for d, what in re.findall(r"OUT B([45]) (18|19) 7F", f.read()):
+                        on[int(d) - 4] = int(what == "18")
+                    at = f.tell()
+            except OSError:
+                pass
+            for p in (0, 1):
+                want = self.hands.get(p + 1, on[p])
+                step = 2.0 if p + 1 in self.hands else 0.03
+                now[p] += max(-step, min(step, want - now[p]))
+                self.unit[p] = now[p] * 100 / 180
+            time.sleep(0.01)
 
     def input_rate(self):
         """The unit's own capture rate; the records are written for it (gen_record cuts them for 44.1 kHz)."""
