@@ -21,6 +21,8 @@ type dvsSupervisor struct {
 	running bool
 	cancel  context.CancelFunc
 	done    chan struct{}
+	clocks  bool       // a deck follows a record: the clocks were set for that
+	tune    sync.Mutex // one run of enginex-perf-tune after the other, each reads the settings as they are then
 }
 
 func dvsAnyActive(v uiSettings) bool {
@@ -56,6 +58,17 @@ func findDVSDBin() string {
 
 func (s *Server) syncDVSProcess(v uiSettings) {
 	want := dvsAnyActive(v) && boardCapabilities(s.board).DVS
+	s.dvs.mu.Lock()
+	changed := s.dvs.clocks != want
+	s.dvs.clocks = want
+	s.dvs.mu.Unlock()
+	if changed { // the settings are written by now (#506: the official clocks while a deck follows a record)
+		go func() {
+			s.dvs.tune.Lock()
+			defer s.dvs.tune.Unlock()
+			applyPerfTuneLive(context.Background())
+		}()
+	}
 	if !want {
 		s.stopDVSProcess()
 		return

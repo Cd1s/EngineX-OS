@@ -2581,6 +2581,32 @@ ok 'enginex-suite-exec keys a symlinked archive on its target, falls back silent
     has 1608000 "$pm/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq"
     has ondemand "$pm/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"
 
+    # 4b. #506: while a deck follows a record both clocks are the official ones, in Standard as well: cool and on mains, and back when DVS is off. Turbo stays capped.
+    for dvs in dvs_deck3=traktor dvs_deck1=serato dvs_mics=serato; do
+        printf 'performance_mode=standard\n%s\ndvs_deck4=off\n' "$dvs" > "$pm/ui/settings.conf"
+        run_pm_perf --if-changed
+        has performance "$pm/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"
+        has performance "$pm/sys/class/devfreq/ffa30000.gpu/governor"
+        has 1608000 "$pm/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq"
+        printf 'performance_mode=standard\ndvs_deck3=off\ndvs_start3=5\n' > "$pm/ui/settings.conf"
+        run_pm_perf --if-changed
+        has ondemand "$pm/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"
+        has simple_ondemand "$pm/sys/class/devfreq/ffa30000.gpu/governor"
+    done
+    printf 'dvs_deck3=traktor\n' > "$pm/ui/settings.conf"
+    printf '86000\n' > "$pm/sys/class/thermal/thermal_zone0/temp"
+    run_pm_perf --if-changed
+    has ondemand "$pm/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"
+    printf '74000\n' > "$pm/sys/class/thermal/thermal_zone0/temp"
+    mkdir -p "$pm/sys/class/power_supply/ac" "$pm/sys/class/power_supply/bat"
+    printf 'Mains\n' > "$pm/sys/class/power_supply/ac/type"; printf '0\n' > "$pm/sys/class/power_supply/ac/online"
+    printf 'Battery\n' > "$pm/sys/class/power_supply/bat/type"; printf 'Discharging\n' > "$pm/sys/class/power_supply/bat/status"
+    run_pm_perf --if-changed
+    has ondemand "$pm/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"
+    rm -rf "$pm/sys/class/power_supply"
+    run_pm_perf --if-changed
+    has performance "$pm/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"
+
     # 5. engine-ui-guard pre: Ultra forces SoundSwitchViewEnabled=false reversibly, skips fake TIDAL,
     #    and clears turbo-enabled on crash / unclean boot.
     printf 'engine_lighting=1\nperformance_mode=ultra\n' > "$pm/ui/settings.conf"
