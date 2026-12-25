@@ -31,8 +31,9 @@ import (
 var (
 	tunnelDownloads = "https://github.com/cloudflare/cloudflared/releases/latest/download/" // tests put their own here
 	tunnelAddress   = regexp.MustCompile(`https://[a-z0-9-]+\.trycloudflare\.com`)
-	tunnelAgain     = 5 * time.Second // from its end to its next start; twice as long each time, five minutes at most
-	tunnelLook      = 2 * time.Second // from one look for the address to the next
+	tunnelAgain     = 5 * time.Second      // from its end to its next start; twice as long each time, five minutes at most
+	tunnelOld       = 180 * 24 * time.Hour // Cloudflare serves a program for a year after it came out
+	tunnelLook      = 2 * time.Second      // from one look for the address to the next
 	tunnelLookup    = askCloudflare
 )
 
@@ -49,7 +50,7 @@ func tunnelAsset(goos, arch string) (string, error) {
 	return "", fmt.Errorf("Cloudflare has no program for %s/%s", goos, arch)
 }
 
-// tunnelProgram is cloudflared: the one that is installed here, else the one of the last time, else it is fetched once (20 to 60 MB) into dir/bin.
+// tunnelProgram is cloudflared: the one that is installed here, else the one in dir/bin, which is fetched the first time (20 to 60 MB) and twice a year.
 func tunnelProgram(ctx context.Context, dir string, log io.Writer) (string, error) {
 	if p, err := exec.LookPath("cloudflared"); err == nil {
 		return p, nil
@@ -59,15 +60,20 @@ func tunnelProgram(ctx context.Context, dir string, log io.Writer) (string, erro
 		name += ".exe"
 	}
 	path := filepath.Join(dir, "bin", name)
-	if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() && st.Size() > 0 {
+	st, err := os.Stat(path)
+	there := err == nil && st.Mode().IsRegular() && st.Size() > 0
+	if there && time.Since(st.ModTime()) < tunnelOld {
 		return path, nil
 	}
 	asset, err := tunnelAsset(runtime.GOOS, runtime.GOARCH)
 	if err != nil {
 		return "", err
 	}
-	fmt.Fprintln(log, "EngineX OS: this is the first time: fetching Cloudflare's program for the tunnel ("+asset+")")
-	return path, fetchTunnel(ctx, asset, path)
+	fmt.Fprintln(log, "EngineX OS: fetching Cloudflare's program for the tunnel ("+asset+")")
+	if err = fetchTunnel(ctx, asset, path); err != nil && there {
+		return path, nil // the old one may still do
+	}
+	return path, err
 }
 
 // fetchTunnel puts Cloudflare's program at path; it is there as a whole or not at all.
