@@ -2431,7 +2431,15 @@ func (s *Server) ownCover(ctx context.Context, d deckState) ([]byte, error) {
 		if export, ok := rbstate.BrowseArtworkPath(filepath.Join(lib, "Database2"), base64.RawURLEncoding.EncodeToString(sum)); ok && len(sum) == 20 {
 			if r, err := compat.NewResolver(filepath.Dir(lib)); err == nil {
 				if rp, err := r.ResolveContext(ctx, export); err == nil {
-					if pic, err := enginedb.ReadArtworkFile(r.FullPath(rp)); err == nil {
+					full := r.FullPath(rp)
+					if large, ok := rbstate.LargeCoverPath(full); ok {
+						if st, err := os.Lstat(large); err == nil && st.Mode().IsRegular() {
+							if pic, err := enginedb.ReadArtworkFile(large); err == nil && validDisplayArtwork(pic) {
+								return pic, nil
+							}
+						}
+					}
+					if pic, err := enginedb.ReadArtworkFile(full); err == nil {
 						return pic, nil
 					}
 				}
