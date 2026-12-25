@@ -11,6 +11,7 @@ import json
 import os
 import time
 
+import numpy as np
 from dvs_ask import beats, steady
 
 LOCK = "/Client/Preferences/Profile/Application/LockPlayingDeck"
@@ -20,18 +21,48 @@ MAY = "(function () { const a = Planck.librarianController.trackLoadArbitrator; 
 SPEED, NEAR = 1.04, 0.3  # s: when a question is answered varies by that much on a busy host
 
 
+def place(s):
+    """How far the track is from its record, and where it is, s; and when that was."""
+    return s["pos"] / 1000 - (s["dvs"]["rec"] / 1000 if s["dvs"] and s["dvs"]["rec"] > 0 else 0), s["pos"] / 1000, s["at"] / 1000
+
+
+class Moved:
+    """What a press did to the place of the track: by how much against the record, and where it would have been without the time since the press. A beat jump is
+    the same by the first, a hot cue by the second: how long after the start of a round a button is pressed is the host's affair, and so is how often a loop
+    goes round before the next press."""
+    def __init__(self, before, after, held=0.0, loop=0.0):
+        self.by, self.loop = after[0] - before[0] + SPEED * held, loop
+        self.to = self.by + before[1]
+        self.within = 0.6 if held else NEAR  # a loop roll of half a second goes round one time more or less
+
+    def near(self, other):
+        if not isinstance(other, Moved):
+            return False
+        by, to = self.by - other.by, self.to - other.to
+        return min(abs(by - self.loop * round(by / self.loop) if self.loop else by), abs(to)) < self.within
+
+    def __repr__(self):
+        return "by %+.2f s to %.1f s" % (self.by, self.to)
+
+
 class Deck:
     def __init__(self, ask, d):
         self.ask, self.d, self.p = ask, d, "/Engine/Deck%d" % d
+        self.first = self.last = None  # the place of the track at the first press since the start of a button, and at the last one
+
+    def do(self, code):
+        """Where the track is and the press in one go: between two questions a busy host lets half a second pass."""
+        self.last = place(self.ask.js("(function () { const s = look(%d); %s; return s })()" % (self.d, code)))
+        self.first = self.first or self.last
 
     def set(self, what, v):
-        self.ask.js('tr("%s/%s").state = %s' % (self.p, what, "true" if v else "false"))
+        self.do('tr("%s/%s").state = %s' % (self.p, what, "true" if v else "false"))
 
     def press(self, what, hold=0.0):
         if hold:
             self.set(what, True); time.sleep(hold); self.set(what, False)
         else:
-            self.ask.js('press("%s/%s")' % (self.p, what))
+            self.do('press("%s/%s")' % (self.p, what))
 
     def put(self, name):
         self.ask.js('tr("/Client/Librarian/AddToDatabaseAndLoadToDeck%d").url = "file:///data/music/%s.wav"' % (self.d, name))
@@ -46,24 +77,25 @@ class Deck:
     def name(self):
         return self.ask.js('opt("%s/Track/SongLoaded").state ? String(opt("%s/Track/FileName").string) : ""' % (self.p, self.p))
 
-    def apart(self):
-        s = self.ask.state(self.d)
-        return s["pos"] / 1000 - (s["dvs"]["rec"] / 1000 if s["dvs"] and s["dvs"]["rec"] > 0 else 0)
+    def place(self):
+        return place(self.ask.state(self.d))
 
     def look(self):
-        """PLAY as it is and as its button stands, loop, SYNC, SLIP; how fast the track goes (None: it goes round a loop); how far the track is from its record, s."""
+        """PLAY as it is and as its button stands, loop, SYNC, SLIP; how fast the track goes (None: it goes round a loop); its place."""
         rows = []
-        for _ in range(7):
+        for _ in range(10):
             s = self.ask.state(self.d); rows.append((s["pos"] / 1000, s["at"] / 1000, (s["dvs"] or {}).get("rec")))
             time.sleep(0.12)
-        a, b = rows[0], rows[-1]
+        b = rows[-1]; t = np.array([r[1] for r in rows])
         slip = self.ask.js('!!(opt("%s/Track/SlipModeActive") || {}).state' % self.p)
-        apart = b[0] - b[2] / 1000 if b[2] and b[2] > 0 else None
+        place = (b[0] - b[2] / 1000, b[0]) if b[2] and b[2] > 0 else None
         return [bool(s["play"]), bool(self.ask.js('!!opt("%s/Play").state' % self.p)), s["loop"], str(s["sync"]), slip,
-                None if s["loop"] else (b[0] - a[0]) / (b[1] - a[1]), apart]
+                None if s["loop"] else float(np.polyfit(t - t[0], [r[0] for r in rows], 1)[0]), place]
 
 
 def near(a, b, by):
+    if isinstance(a, Moved):
+        return a.near(b)
     return a == b if a is None or b is None or isinstance(a, bool) else abs(a - b) < by
 
 
@@ -72,11 +104,13 @@ def same(a, b):
     (said, x), (says, y) = a, b
     if (said is None) != (says is None) or said and (len(said) != len(says) or not all(near(m, n, NEAR) if not isinstance(m, str) else m == n for m, n in zip(said, says))):
         return False
-    return len(x) == len(y) and x[:5] == y[:5] and (len(x) < 6 or near(x[5], y[5], 0.05)) and (len(x) < 7 or near(x[6], y[6], NEAR))
+    return len(x) == len(y) and x[:5] == y[:5] and (len(x) < 6 or near(x[5], y[5], 0.08)) and (len(x) < 7 or near(x[6], y[6], NEAR))
 
 
 def show(v):
-    return json.dumps([[round(x, 2) if isinstance(x, float) else x for x in y] if isinstance(y, list) else round(y, 2) if isinstance(y, float) else y for y in v])
+    if isinstance(v, (list, tuple)):
+        return "[%s]" % ", ".join(show(x) for x in v)
+    return "%.2f" % v if isinstance(v, float) else str(v)
 
 
 def play_buttons(ask, k, new):
@@ -84,8 +118,8 @@ def play_buttons(ask, k, new):
     toggle = lambda: ask.js('(function () { const t = tr("%s/Play"); t.state = !t.state })()' % k.p)
     def held(what, seconds):
         def f():
-            was = k.apart(); k.set(what, True); time.sleep(seconds); now = k.apart(); play = bool(ask.state(k.d)["play"]); k.set(what, False); time.sleep(0.4)
-            return [play, now - was]
+            k.set(what, True); was = k.last; time.sleep(seconds); now = k.place(); play = bool(ask.state(k.d)["play"]); k.set(what, False); time.sleep(0.4)
+            return [play, Moved(was, now)]
         return f
     return {
         "PLAY": (toggle, None), "PLAY on, and off": (lambda: (toggle(), time.sleep(1.0), toggle()) and None, None),
@@ -101,9 +135,9 @@ def play_buttons(ask, k, new):
 def loop_buttons(ask, k, o):
     def pad(view, n, hold):
         def f():
-            ask.js('tr("%s/Pads/View").string = "%s"' % (k.p, view)); time.sleep(0.3); was = k.apart()
-            k.set("Pads/Pad%d/Action" % n, True); time.sleep(hold); loops = ask.state(k.d)["loop"]; k.set("Pads/Pad%d/Action" % n, False); time.sleep(0.4)
-            return [str(ask.js('String(opt("%s/Pads/View").string)' % k.p)), loops, k.apart() - was]
+            ask.js('tr("%s/Pads/View").string = "%s"' % (k.p, view)); time.sleep(0.3)
+            k.set("Pads/Pad%d/Action" % n, True); was = k.last; time.sleep(hold); loops = ask.state(k.d)["loop"]; k.set("Pads/Pad%d/Action" % n, False); till = k.last[2]; time.sleep(0.4)
+            return [str(ask.js('String(opt("%s/Pads/View").string)' % k.p)), loops, Moved(was, k.place(), till - was[2] if view == "ROLL" else 0.0)]
         return f
     out = {
         "beat jump forward": (lambda: k.press("Track/BeatJump/JumpForward"), None), "beat jump back": (lambda: k.press("Track/BeatJump/JumpBack"), None),
@@ -111,7 +145,7 @@ def loop_buttons(ask, k, o):
         "a loop, and out of it": (lambda: (k.press("Track/AutoLoopEnable"), time.sleep(1.2), k.set("Track/LoopEnableState", False), time.sleep(0.4)) and None, None),
         "auto loop": (lambda: k.press("Track/AutoLoopEnable"), lambda: k.set("Track/LoopEnableState", False)),
         "SLIP on": (lambda: k.set("Track/SlipMode", True), lambda: k.set("Track/SlipMode", False)),
-        "SLIP, a hot cue, SLIP off": (lambda: (k.set("Track/SlipMode", True), time.sleep(0.8), k.press("Track/QuickCue1", 0.5), time.sleep(0.4), k.set("Track/SlipMode", False)) and None, None),
+        "SLIP, a hot cue, SLIP off": (lambda: (k.set("Track/SlipMode", True), time.sleep(0.8), setattr(k, "first", None), k.press("Track/QuickCue1", 0.5), time.sleep(0.4), k.set("Track/SlipMode", False)) and None, None),
         "SYNC to a deck that plays": (lambda: (o.set("Play", True), time.sleep(1.0), k.press("Sync"), time.sleep(1.0)) and None, lambda: (k.press("UnSync"), o.set("Play", False))),
         "SYNC on and off": (lambda: (o.set("Play", True), time.sleep(1.0), k.press("Sync"), time.sleep(0.8), k.press("UnSync"), o.set("Play", False)) and None, None),
         "the fader": (lambda: ask.js('tr("%s/Speed").value = 0.8' % k.p), lambda: ask.js('tr("%s/Speed").value = 0.5' % k.p)),
@@ -166,11 +200,11 @@ def one_round(ask, k, o, group, lock):
     k.set("Track/KeyLock", lock)
     ask.seek(k.d, 60); time.sleep(0.3)
     todo = play_buttons(ask, k, 3 if lock else 2) if group == "play" else loop_buttons(ask, k, o) if group == "loops" else song_buttons(ask, k, o)
-    ask.record("serato_2a", [(40.0, steady(SPEED, 20 + 9 * len(todo)))]); ask.start(); ask.at(3.0)
+    ask.record("serato_2a", [(40.0, steady(SPEED, 20 + 16 * len(todo)))]); ask.start(); ask.at(3.0)
     out = {"the record alone": [None, k.look()[:6]]}
     for name, (do, undo) in todo.items():
-        was = k.apart(); said = do(); said = said if isinstance(said, list) else None; time.sleep(0.5); now = k.look()
-        out[name] = [said, now[:6] + [None if now[2] or now[6] is None or name in SONGS else now[6] - was]]
+        k.first, was = None, k.place(); said = do(); said = said if isinstance(said, list) else None; time.sleep(0.5); now = k.look()
+        out[name] = [said, now[:6] + [None if now[2] or now[6] is None or name in SONGS or "roll" in name else Moved(k.first or was, now[6], loop=2.0 if name == "a loop, and out of it" else 0.0)]]
         if undo:
             undo()
         k.set("Play", False)

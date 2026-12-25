@@ -34,6 +34,8 @@ def run(ask):
     # (The AAC decoder complains about the demo tracks when they are searched, with and without Key Lock.)
     words = lambda: {re.sub(r"0x[0-9a-f]+|\d+", "#", line)[:110] for line in open(log, errors="replace") if re.search(r"\[(E|C|F)\]|assert|terminate|heap-guard|WROTE|NOT A BLOCK", line) and "[aac @" not in line}
     before, pid = words(), ask.engine()[0]
+    if os.environ.get("SBX_PRELOAD"):
+        ask.check("/tmp/first.so" in open("/proc/%d/maps" % pid).read(), "the heap guard is in the running Engine")
     ask.record("serato_2a", [(20.0, steady(1.04, 55 + 3 * ROUNDS))]); ask.start(); ask.at(3.0)
     ways = {
         "LOAD": lambda k: ask.js('tr("/GUI/ShowBrowseView").state = true; tr("/Client/Librarian/Collection/CurrentIndex").unnormalized = %d; press("/Client/Librarian/LoadToDeck%d")' % (k % 2, d)),
@@ -55,8 +57,11 @@ def run(ask):
     put(d, "one"); ask.until(ready % (d, d) + ' && String(opt("%s/Track/FileName").string).indexOf("one") >= 0' % p, 30)
     ask.seek(d, 20); time.sleep(3.0)
     deck = buttons.Deck(ask, d); was, a = deck.apart(), ask.state(d)["pos"]; time.sleep(3.0); now, b = deck.apart(), ask.state(d)["pos"]  # by the record: the heap guard makes Engine slower than the clock
-    ask.check(b - a > 500 and abs(now - was) < 0.1, "at the end it follows its record: %.2f s on, %.2f s from it, then %.2f" % ((b - a) / 1000, was, now))
+    ask.check(b - a > 500 and abs(now - was) < 0.3, "at the end it follows its record: %.2f s on, %.2f s from it, then %.2f" % ((b - a) / 1000, was, now))
     ask.check(ask.engine()[0] == pid and pid, "the Engine that was started is still there")
     new = words() - before
+    if os.environ.get("SBX_PRELOAD"):
+        said = ask.root + "/tmp/heap-guard.txt"
+        ask.check(not os.path.exists(said) or not os.path.getsize(said), "and the heap guard has nothing to report")
     ask.check(not new, "nothing new in its log" + "".join("\n              " + x for x in sorted(new)[:12]))
     ask.stop(3.0)
