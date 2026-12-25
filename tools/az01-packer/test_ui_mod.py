@@ -21567,6 +21567,9 @@ assert.equal(jp11WithStems.state().view, 'CUES');
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
+STEMS_FX = ("scStemsFxMask", "scStemsFxPadPart", "scStemsFxIsOut", "scStemsFxPlays", "scStemsFxWent")  # GlobalAssignmentConfig.qml, #511
+
+
 @unittest.skipUnless(shutil.which("node"), "Node runs the generated handlers")
 class PlayerBeatJumpPadModeTest(unittest.TestCase):
     """The four players' Beat Jump pad mode (Shift + LOOP; pad 1 stock JumpBack, pad 2 stock JumpForward, pads 3-8
@@ -21686,6 +21689,7 @@ const ctx = { Planck, Config, device, deckConfig, LedType: { None: 0, Simple: 1,
 // GlobalAssignmentConfig, as generated: its Beat Jump part and the palette of the stock file.
 const G = @GLOBAL@;
 const globalConfig = { get shift() { return device.shift }, get leftParameter() { return device.leftParameter },
+    scStemsFx: false, scStemsFxColor: eval(G.fxColor), pStemsFxOut: [1, 2, 3, 4].map(n => Planck.getProperty('/GUI/Scripted/EngineXStemsFxOut' + n)),
     scBeatJumpPadsState: eval(G.state), scBeatJumpPadsPolled: eval(G.polled), scBeatJumpDecks: 0, pBeatJumpPads: Planck.getProperty('/GUI/Scripted/EngineXBeatJumpPads') };
 for (const [k, v] of Object.entries(G.palette)) globalConfig[k] = v;
 const gScopes = [globalConfig, Object.assign({ scGlobalConfig: globalConfig }, ctx)];
@@ -21707,7 +21711,8 @@ ctx.util = util;
         return {"palette": palette, "hardware": self.binding(g, "scBeatJumpHardware"), "pads": self.binding(g, "scBeatJumpPads"),
                 "state": self.binding(g, "scBeatJumpPadsState"), "polled": self.binding(g, "scBeatJumpPadsPolled"),
                 "onPads": self.binding(g, "onScBeatJumpPadsChanged"),
-                "functions": [{"name": n, "src": self.function(g, n)} for n in ("scBeatJumpBit", "scSetBeatJump", "scSyncBeatJumpPadsFromState")]}
+                "functions": [{"name": n, "src": self.function(g, n)} for n in ("scBeatJumpBit", "scSetBeatJump", "scSyncBeatJumpPadsFromState", "scPadTranslator", *STEMS_FX)],
+                "fxColor": self.binding(g, "scStemsFxColor")}
 
     def pads_parts(self, gen=True):
         """ActionPads: the module's Beat Jump part, the per-pad output and the stock ActionOutput of the qrc."""
@@ -22246,6 +22251,7 @@ console.log('ok');
         parts = {k: self.binding(led, k) for k in names}
         if gen:
             parts.update({k: self.binding(led, k) for k in ("scJob", "scPadsMode", "scPadsEnabled", "pScJobEnabled")})  # #573
+            parts.update({k: self.binding(led, k) for k in ("scFxPart", "scFxOut")})  # #511
             parts.update(on=self.binding(led, "scBeatJumpOn"), color=self.binding(led, "scBeatJumpColor"), prop=self.function(led, "scPadProp"))
         parts["private"] = {k: self.binding(coa, k) for k in ("activeState", "isPressed", "isEditable", "flashActive", "inColor", "outputColor")}
         return parts
@@ -22521,7 +22527,7 @@ console.log('ok');
 """)
         self.assertIn("ok", out)
 
-    def test_the_fx_pads_are_lit_and_named_like_their_part(self):
+    def test_the_fx_pads_are_lit_in_their_own_colour_and_named_like_their_part(self):
         out = self.node(self.LEDS + r"""
 Object.assign(deckConfig, { padsMode: 'STEMS', padsModeIsStems: true });
 const colours = ['#ff0000', '#00ff00', '#0000ff', '#ffff00'];
@@ -22536,22 +22542,139 @@ const off = row();
 globalConfig.scStemsFx = true;
 let on = row();
 assert.deepEqual(on.slice(0, 4), off.slice(0, 4), 'pads 1-4');
-assert.deepEqual(on.slice(4), off.slice(0, 4), 'pads 5-8 as pads 1-4');
-assert.notDeepEqual(off.slice(4), off.slice(0, 4), 'they are dark while the setting is off');
-translator('/Engine/Deck1/Pads/Pad2/State')._s = false; // the part is out: both of its pads show it
+const wait = 'darker(#F4D338,2.1)', full = '#F4D338'; // what the 64-bit Engine gives the pads of its own Stems FX
+assert.deepEqual(on.slice(4), Array(4).fill(wait), 'pads 5-8: Engine\'s Stems FX colour, dim while they wait');
+assert.deepEqual(off.slice(4), Array(4).fill('black'), 'they are dark while the setting is off');
+translator('/GUI/Scripted/EngineXStemsFxOut1').value = 2 / 16; // the melody went out by its FX pad
+assert.deepEqual(row(), [...off.slice(0, 4), wait, full, wait, wait]);
+translator('/Engine/Deck1/Pads/Pad2/BackgroundActive')._s = true; // it plays again, and the screen has not said so yet
+assert.deepEqual(row().slice(4), Array(4).fill(wait));
+translator('/Engine/Deck1/Pads/Pad2/BackgroundActive')._s = false;
+deckConfig.activeDeckPath = '/Engine/Deck3/';
+for (let n = 1; n < 5; n++) translator('/Engine/Deck3/Pads/Pad' + n + '/State')._s = true;
+assert.deepEqual(row().slice(4), Array(4).fill(wait), 'the other layer has its own'); deckConfig.activeDeckPath = '/Engine/Deck1/';
+translator('/Engine/Deck1/Pads/Pad2/State')._s = false; // a song without Stems: both of a part's pads are dark
 on = row();
-assert.equal(on[5], on[1]); assert.notEqual(on[5], off[1]);
+assert.equal(on[5], on[1]); assert.equal(on[5], 'black');
+deckConfig.padsEnabled = false; assert.deepEqual(row(), Array(8).fill('black')); deckConfig.padsEnabled = true;
 Object.assign(deckConfig, { padsMode: 'CUES', padsModeIsStems: false });
 assert.deepEqual(row(), (globalConfig.scStemsFx = false, row()), 'nothing changes in another pad mode');
 console.log('ok');
 """, GLOBAL=self.global_parts(), LEDS=self.led_parts())
         self.assertIn("ok", out)
-        simple = self.gen["private/ActionPadSimpleLed.qml"]  # four-pad decks: the same path, the same rule
+        # The models with lights of one colour have four pads a deck. Neither Engine's pads nor its Stems override buttons change their light with Shift,
+        # and nor does this one: it is the part's. A pad whose job is a Stems FX (Custom, #573) follows Engine's rule: 1 while it waits, 127 while the part is out.
+        simple = self.gen["private/ActionPadSimpleLed.qml"]
+        value = self.binding(simple, "ledValue")
+        self.assertIn("(scFxPart ? scFxOut : backgroundActive) ? 127 : 1", value)
+        out = self.node(r"""
+const light = (part, went, plays) => { const o = { scBeatJumpOn: false, scCustomBeatJumpOn: false, scPadsMode: 'STEMS', scPadsEnabled: true, padState: true, scFxPart: part, scFxOut: went, backgroundActive: plays };
+    getter(o, 'v', [o, ctx], @VALUE@); return o.v };
+assert.deepEqual([light(0, false, true), light(0, false, false)], [127, 1], 'a Stems pad');
+assert.deepEqual([light(1, false, true), light(1, false, false), light(1, true, false)], [1, 1, 127], 'a Stems FX pad');
+globalConfig.scStemsFx = true;
+assert.deepEqual([0, 3].map(i => globalConfig.scStemsFxPadPart({ padsModeIsStems: true }, i, null)), [0, 0]);
+assert.deepEqual([{ fx: true, part: 3 }, { fx: false, part: 3, shiftFx: true }].map(job => globalConfig.scStemsFxPadPart({}, 0, job)), [3, 0]);
+console.log('ok');
+""", GLOBAL=self.global_parts(), VALUE=value)
+        self.assertIn("ok", out)
         self.assertEqual(self.binding(simple, "padPath"), self.binding(self.gen["private/ActionPadRGBLed.qml"], "padPath"))
         pads = self.gen["ActionPads.qml"]
         self.assertIn('readonly property bool scFxPad: model.index > 3 && module.scStemsFxMode', pads)
         self.assertIn('Planck.getProperty(scPath + "Label")', pads)
         self.assertIn('pLabel.translator.string ? " FX" : ""', pads)
+        self.assertIn("(scFxPart ? globalConfig.scStemsFxIsOut(deckConfig.activeDeckPath, scFxPart) : scJob", pads)  # the display over the pad
+
+    def test_a_part_is_out_by_its_fx_pad_until_it_plays_again(self):
+        """The FX pad is full only for a part that this pad took out, and the plain pad's part stays dim there, whatever happened before."""
+        main = self.main
+        watch = main[main.index('model: ["Vocal", "Melody", "Bass", "Drums"]\n\t\t\t\tdelegate: Item {'):]
+        self.assertIn('scDeck.scDeckPath + "Stems/" + modelData + "BackgroundActive"', self.binding(watch, "scPart"))
+        out = self.run_pads(r"""
+globalConfig.scStemsFx = true; stems(true);
+const NAMES = ['Vocal', 'Melody', 'Bass', 'Drums'], M = @MAIN@;
+const root = { scStemsFxOutPropRefs: [1, 1, 1, 1], scStemsFxOn: true, scSyncStemsFx() {} };
+for (const src of M.functions) root[/^function (\w+)/.exec(src)[1]] = fn([root, { Planck }], src);
+const settingChanged = fn([root, ctx], 'function () { eval(' + JSON.stringify(M.changed) + ') }');
+const part = (deck, k) => translator('/Engine/Deck' + deck + '/Stems/' + NAMES[k - 1] + 'BackgroundActive');
+const plays = (deck, k, on) => { // Engine's own switch, whoever turns it
+    const was = part(deck, k)._s; part(deck, k)._s = on;
+    if (on && !was) fn([{ scPlays: true, index: k - 1, scDeck: { scDeckNumber: deck } }, { root }], 'function () { ' + M.watch + ' }')();
+};
+for (const deck of [1, 3]) for (let k = 1; k <= 4; k++) {
+    plays(deck, k, true);
+    const t = translator('/Engine/Deck' + deck + '/Pads/Pad' + k + '/Action');
+    Object.defineProperty(t, 'state', { get: () => false, set: v => { if (v) plays(deck, k, !part(deck, k)._s) } });
+}
+const row = (deck = 1) => [1, 2, 3, 4].map(k => { const own = globalConfig.scStemsFxIsOut('/Engine/Deck' + deck + '/', k); assert.equal(root.scStemsFxIsOut(deck, k), own, 'pad and tile'); return own ? 1 : 0 });
+const fx = k => { press(k + 4); release(k + 4) }, plain = k => { translator(deckConfig.activeDeckPath + 'Pads/Pad' + k + '/Action').state = true };
+fx(1); assert.equal(part(1, 1)._s, false); assert.deepEqual(row(), [1, 0, 0, 0], 'out by the FX pad');
+plain(2); assert.deepEqual(row(), [1, 0, 0, 0], 'out by the plain pad: its FX pad stays dim');
+fx(4); assert.deepEqual(row(), [1, 0, 0, 1]);
+stems(false); stems(true); assert.deepEqual(row(), [1, 0, 0, 1], 'another pad mode and back');
+deckConfig.activeDeckPath = '/Engine/Deck3/'; assert.deepEqual(row(3), [0, 0, 0, 0]); fx(3); assert.deepEqual([row(), row(3)], [[1, 0, 0, 1], [0, 0, 1, 0]], 'the other layer');
+deckConfig.activeDeckPath = '/Engine/Deck1/';
+plain(1); assert.deepEqual(row(), [0, 0, 0, 1], 'the plain pad brings it back');
+plain(1); assert.deepEqual(row(), [0, 0, 0, 1], 'and takes it out as a plain mute');
+fx(1); assert.deepEqual(row(), [0, 0, 0, 1], 'the FX pad brings it back too');
+fx(1); fx(1); plain(1); assert.deepEqual(row(), [0, 0, 0, 1]);
+plays(1, 1, true); plays(1, 1, false); assert.deepEqual(row(), [0, 0, 0, 1], 'an EQ knob, down and up: no FX pad had to do with it');
+for (let k = 1; k <= 4; k++) plays(1, k, true); // a new song
+assert.deepEqual(row(), [0, 0, 0, 0]);
+part(1, 2)._s = true; translator('/Engine/Deck1/Pads/Pad2/Action'); Object.defineProperty(translator('/Engine/Deck1/Pads/Pad2/Action'), 'state', { get: () => false, set() {} });
+fx(2); assert.deepEqual(row(), [0, 0, 0, 0], 'a press that did nothing');
+fx(3); assert.deepEqual(row(), [0, 0, 1, 0]);
+root.scStemsFxOn = false; settingChanged(); assert.deepEqual([row(), row(3)], [[0, 0, 0, 0], [0, 0, 0, 0]], 'the setting off');
+console.log('ok');
+""".replace("@MAIN@", json.dumps({"functions": [self.function(main, n) for n in ("scStemsFxOutProp", "scStemsFxIsOut", "scStemsFxBack")],
+                                  "changed": self.binding(main, "onScStemsFxOnChanged"), "watch": self.binding(watch, "onScPlaysChanged")})))
+        self.assertIn("ok", out)
+
+    def test_the_tiles_have_the_colours_of_the_pads(self):
+        packs = Path(self._tmp) / "packs/en/Skins"
+        tiles, tile = (packs / "Embedded/Items/Pads/Pads.qml").read_text(encoding="utf-8"), (packs / "EngineOS/UI/Controls/Pad.qml").read_text(encoding="utf-8")
+        delegate = tiles[tiles.index('objectName: "Deck_Pad"'):]
+        for user in ("border.color: model.colorizeBorder ? Style.alpha(scColor, 0.6)", "model.empty ? Style.surface02Color : parent.scColor", "visible: parent.scLit ||",
+                     "color: parent.scLit ? Style.font02Color : Style.font01Color"):
+            self.assertIn(user, tile)
+        out = self.node(r"""
+const went = new Set(), root = { scStemsFxOn: true, scStemsFxIsOut: (deck, k) => went.has(deck + '/' + k) }, T = @T@;
+const pads = { deckIndex: 3, padViewDeckModeSelect: { padViews: [] } }, padsLayout = { padViewMode: 'STEMS' };
+const own = { VOCAL: '#1571e2' };
+function tile(index) { // what a DJ sees: the label's end, lit or not, the colour, the pad it stands for
+    const pad = { index }, scopes = [pad, { pads, padsLayout, root }];
+    getter(pad, 'scFxOut', scopes, T.out); getter(pad, 'scFxTile', scopes, T.fx); getter(pad, 'view', scopes, T.view);
+    const cell = {}, look = [cell, { pad, model: pad.view, Qt: ctx.Qt }];
+    getter(cell, 'scLit', look, T.lit); getter(cell, 'scColor', look, T.color);
+    return [pad.view.n, pad.scFxTile, cell.scLit, String(cell.scColor)];
+}
+const row = () => pads.padViewDeckModeSelect.padViews.map((_, i) => tile(i)), wait = 'darker(#F4D338,2.1)', full = '#F4D338';
+const views = n => Array.from({ length: n }, (_, i) => ({ n: i + 1, color: i < 4 ? '#1571e2' : '#000000', backgroundActive: i < 4 && i !== 1 }));
+pads.padViewDeckModeSelect.padViews = views(8); // the melody is out
+const plain = views(4).map(v => [v.n, false, v.backgroundActive, v.color]);
+assert.deepEqual(row(), [...plain, ...[1, 2, 3, 4].map(n => [n, true, false, wait])]);
+went.add('3/2'); went.add('1/1');
+assert.deepEqual(row(), [...plain, ...[1, 2, 3, 4].map(n => [n, true, n === 2, n === 2 ? full : wait])], 'the melody went by its FX pad');
+pads.padViewDeckModeSelect.padViews = views(4);
+assert.deepEqual(row(), plain.map((x, i) => i === 1 ? [2, true, true, full] : x), 'four tiles: that one says so');
+root.scStemsFxOn = false; assert.deepEqual(row(), plain);
+root.scStemsFxOn = true; padsLayout.padViewMode = 'CUES'; assert.deepEqual(row(), plain, 'another pad mode');
+// The mode Custom (#573) has tiles of its own.
+const deck = { deckIndex: 3, scPadPage: 0, scRightDeck: false, padViewDeckModeSelect: { padViews: views(8) } };
+root.scT = t => t; root.scCustomPadsNow = ['STEMFX_MELODY', 'STEM_MELODY', 'STEMFX_BASS'];
+const P = { getProperty: path => ({ translator: /Fx$/.test(path) ? null : translator(path) }) };
+const job = fn([deck, { root, Planck: P, Qt: ctx.Qt }], T.job), look = i => { const j = job(i); return [j.text, !!j.fx, !!j.out, j.light || j.color] };
+const blue = '/Engine/Deck3/Stems/MelodyColor';
+assert.deepEqual([0, 1, 2].map(look), [['Melody FX', true, true, '#f4d338'], ['Melody', false, false, blue], ['Bass FX', true, false, 'darker(#f4d338,2.1)']]);
+deck.padViewDeckModeSelect.padViews = views(4);
+assert.deepEqual(look(1), ['Melody FX', true, true, '#f4d338'], 'four tiles');
+went.clear(); assert.deepEqual(look(1), ['Melody', false, false, blue]);
+root.scStemsFxOn = false; assert.equal(job(0).text, '');
+console.log('ok');
+""", GLOBAL=self.global_parts(), T={"out": self.binding(delegate, "scFxOut"), "fx": re.sub(r"\s*//.*", "", self.binding(delegate, "scFxTile")), "view": self.binding(delegate, "view"),
+                                         "lit": self.binding(tile, "scLit"), "color": self.binding(tile, "scColor"), "job": self.function(tiles, "scPadTile")})
+        self.assertIn("ok", out)
+        self.assertIn("lit: there && (job.fx ? job.out : !!(tActive && tActive.state))", tiles)
 
     def test_the_setting_reaches_the_controller_and_the_screen(self):
         main, controller = self.main, self.gen["GlobalAssignmentConfig.qml"]
@@ -22594,7 +22717,7 @@ console.log('ok');
         self.assertIn("ok", out)
         tiles = (Path(self._tmp) / "packs/en/Skins/Embedded/Items/Pads/Pads.qml").read_text(encoding="utf-8")
         self.assertIn('scFxTile: index > 3 && padsLayout.padViewMode === "STEMS" && typeof root !== "undefined" && !!root.scStemsFxOn', tiles)
-        self.assertIn("padViews[scFxTile ? index - 4 : index]", tiles)
+        self.assertIn("padViews[scFxTile && index > 3 ? index - 4 : index]", tiles)
         self.assertIn('scRawLabel + (pad.scFxTile ? " FX" : "")', (Path(self._tmp) / "packs/en/Skins/EngineOS/UI/Controls/Pad.qml").read_text(encoding="utf-8"))
         entries = bp.PLAYBACK_ENTRIES
         self.assertLess(entries.index('text: "Stems EQ Mode"'), entries.index('text: "Stems FX Pads"'))
