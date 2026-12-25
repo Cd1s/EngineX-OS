@@ -219,6 +219,44 @@ esac
         np.testing.assert_allclose(y[2], x * 0.1, atol=1e-6)
         np.testing.assert_allclose(y.sum(axis=0), x, atol=1e-6)
 
+    def test_a_graphics_chip_that_took_too_long_gets_the_window_once_more_in_shorter_pieces(self):
+        # As GitHub's rented Mac said it, 2026-12-25: the song was left out, though nothing was wrong with it.
+        gave_up = '[METAL] Command buffer execution failed: Caused GPU Timeout Error (00000002:kIOGPUCommandBufferCallbackErrorTimeout).'
+        for late, works, word in ((1, True, gave_up), (2, False, gave_up), (1, False, '[METAL] Insufficient Memory')):
+            splits = []
+
+            class LateSeparator:
+                def __init__(self, **kw):
+                    self.model = SimpleNamespace(segment=7.8)
+                    self.samplerate = 44100
+                    self.split = kw['split']
+
+                def update_parameter(self, *, split):
+                    self.split = split
+
+                def separate_tensor(self, mix):
+                    splits.append(self.split)
+                    if len(splits) <= late:
+                        raise RuntimeError(word)
+                    return mix, {k: mix * 0.2 for k in ('vocals', 'bass', 'drums')}
+
+            x, err = np.ones((2, 32), dtype=np.float32), io.StringIO()
+            with self.subTest(late=late, word=word), \
+                 mock.patch.dict(os.environ, {'STEMS_DEMUCS_ENGINE': 'mlx'}, clear=True), \
+                 mock.patch.dict(sys.modules, {'demucs_mlx.api': SimpleNamespace(Separator=LateSeparator)}), \
+                 mock.patch.object(worker, '_model', None), \
+                 redirect_stderr(err):
+                sep = worker.load_demucs_mlx(allow_torch_fallback=False)
+                if works:
+                    np.testing.assert_allclose(sep(x, 44100)[0], x * 0.2, atol=1e-6)
+                    sep(x, 44100)
+                    self.assertEqual(splits, [False, True, True])  # and it stays with short pieces
+                    self.assertEqual(err.getvalue().count('took too long'), 1)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, 'METAL'):
+                        sep(x, 44100)
+                    self.assertEqual(len(splits), late)
+
     def test_mlx_runtime_window_failure_falls_back_to_torch_in_auto_mode(self):
         mlx_calls = []
         torch_calls = []

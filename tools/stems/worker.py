@@ -631,6 +631,12 @@ def _mlx_stem_array(value, channels):
     return a
 
 
+def _graphics_gave_up(exc):
+    """macOS ends a job of the graphics chip that takes too long: "[METAL] Command buffer execution failed: Caused GPU Timeout Error"."""
+    text = str(exc).lower()
+    return 'timeout' in text and ('metal' in text or 'gpu' in text)
+
+
 def load_demucs_mlx(allow_torch_fallback=None):
     """Pure open-source Apple Silicon MLX htdemucs separator (demucs-mlx)."""
     global _model, _model_name
@@ -659,7 +665,7 @@ def load_demucs_mlx(allow_torch_fallback=None):
     always_split = is_model_bag(sep.model)
     if allow_torch_fallback is None:
         allow_torch_fallback = preferred_engine() == 'auto' and torch_demucs_available()
-    fallback = {'torch': None}
+    fallback = {'torch': None, 'short': False}
 
     def separate(x, rate):
         global _model
@@ -667,20 +673,15 @@ def load_demucs_mlx(allow_torch_fallback=None):
             return fallback['torch'](x, rate)
         channels, n = x.shape
         try:
-            mix = np.ascontiguousarray(x, dtype=np.float32)
-            if channels == 1:
-                mix = np.repeat(mix, 2, axis=0)
-            rate_i = int(round(rate))
-            if rate_i != sep.samplerate:
-                mix = _resample_np(mix, rate_i, sep.samplerate)
-            use_split = always_split or _demucs_needs_split(mix.shape[-1], seg_samples, sep.samplerate, shifts)
-            if sep.split != use_split:
-                sep.update_parameter(split=use_split)
-            _, stems = sep.separate_tensor(mix)
-            y = np.stack([_mlx_stem_array(stems[s], 2) for s in ('vocals', 'bass', 'drums')])
-            if rate_i != sep.samplerate:
-                y = _resample_np(y, sep.samplerate, rate_i)
-            y = y[..., :n]
+            try:
+                y = on_graphics(x, rate)
+            except Exception as exc:
+                # A Mac that is busy with something else is late once; the song is fine (GitHub's rented Mac left one out, 2026-12-25).
+                if fallback['short'] or not _graphics_gave_up(exc):
+                    raise
+                print('The graphics chip took too long. Once more, in shorter pieces from here on.', file=sys.stderr, flush=True)
+                fallback['short'] = True
+                y = on_graphics(x, rate)
         except Exception as exc:
             if not allow_torch_fallback:
                 raise
@@ -693,6 +694,23 @@ def load_demucs_mlx(allow_torch_fallback=None):
         if channels == 1:
             y = y.mean(axis=1, keepdims=True)
         return np.concatenate((y, (x - y.sum(axis=0))[None]))
+
+    def on_graphics(x, rate):
+        channels, n = x.shape
+        mix = np.ascontiguousarray(x, dtype=np.float32)
+        if channels == 1:
+            mix = np.repeat(mix, 2, axis=0)
+        rate_i = int(round(rate))
+        if rate_i != sep.samplerate:
+            mix = _resample_np(mix, rate_i, sep.samplerate)
+        use_split = always_split or fallback['short'] or _demucs_needs_split(mix.shape[-1], seg_samples, sep.samplerate, shifts)
+        if sep.split != use_split:
+            sep.update_parameter(split=use_split)
+        _, stems = sep.separate_tensor(mix)
+        y = np.stack([_mlx_stem_array(stems[s], 2) for s in ('vocals', 'bass', 'drums')])
+        if rate_i != sep.samplerate:
+            y = _resample_np(y, sep.samplerate, rate_i)
+        return y[..., :n]
 
     return separate
 
