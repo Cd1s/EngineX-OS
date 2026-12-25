@@ -149,14 +149,20 @@ static void check(const char *path) {
         snprintf(text, sizeof text, "scope=%s\r\nomni_source=0\n", internet[i]);
         choose(text);
         assert(needed(&controller, &tidal) == 1 && !browser_is_on(&controller, "TIDAL"));
-        snprintf(text, sizeof text, "scope=%s\nomni_source=1\n", internet[i]); // the drives are listed in every source then
-        choose(text);
-        assert(needed(&controller, &tidal) == 0 && browser_is_on(&controller, "TIDAL"));
+        const int drives = strcmp(internet[i], "tidal") && strcmp(internet[i], "applemusic"); // OmniSource lists the drives in every other source
+        for (int turn = 0; turn < 2; turn++) {
+            snprintf(text, sizeof text, turn ? "omni_source=1\nscope=%s\n" : "scope=%s\nomni_source=1\n", internet[i]);
+            choose(text);
+            assert(needed(&controller, &tidal) == !drives && browser_is_on(&controller, "TIDAL") == drives);
+        }
     }
     unlink(settings);
     assert(needed(&controller, &tidal) == 1);
 
     // A LOAD goes by the song, not by the source that is open, and so does the transfer that follows it. TIDAL's own song before it is still refused.
+    choose("scope=tidal\nomni_source=1\n"); // a drive's song from History while TIDAL is chosen
+    assert(load("streaming://TIDAL/Track/1900000000") == 0 && load("streaming://TIDAL/Track/77640617") == 6);
+    net_approved = 0;
     choose("scope=tidal\n");
     assert(!net_approved && load("streaming://TIDAL/Track/77640617") == 6 && !net_approved && needed(&controller, &tidal) == 1);
     assert(load("streaming://TIDAL/Track/1900000000") == 0 && seen_deck == 3);

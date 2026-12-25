@@ -24,6 +24,8 @@ cases: cdj       the CDJ's stick opens and a song of it is on the deck
        later     OFFLINE_CABLE=later OFFLINE_STATE=idle: the unit is on, then the CDJ's cable is plugged in
        account   OFFLINE_LOGIN=tidal: the CDJ without internet, then the DJ's own TIDAL with it, still signed in
        tapped    a finger on Deezer and on TIDAL, which do need the internet: Engine's own message comes
+       double    two taps in a row on the CDJ, and on Deezer: one message
+       omnitap   TIDAL_SETTINGS='omni_source=1' and the stick of `omni`: TIDAL refuses, Deezer shows the drives' lists
        nas       as `first` for the WebDAV server (OFFLINE_NET=wifi)
 """
 import json
@@ -103,15 +105,18 @@ def carrier():
               " provider: String(Planck.librarianController.streamingInterfaceController.selectedProviderName || '')})")
 
 
-def finger_on(name, wait=40):
-    """Opens the SOURCE page as its button does and taps a row there with a finger."""
+def finger_on(name, wait=40, twice=False):
+    """Opens the SOURCE page as its button does and taps a row there with a finger; twice: once more on the same place, whatever is there then."""
     js("(v => { if (!v.visible) v.onQuickSourceButtonClicked(); return 1 })(PlanckGUI.views.sourceScreenView)")
     row = "find(o => typeof o.text === 'string' && /%s/i.test(o.text) && 'font' in o && shown(o))[0]" % name
     seen = until(lambda: js("!!(%s)" % row), bool, wait)
     time.sleep(1)
     if not seen:
         return False
-    return js("tap(%s)" % row) == "tapped"
+    if not twice:
+        return js("tap(%s)" % row) == "tapped"
+    at = js("(b => [b.x + b.w / 2, b.y + b.h / 2])(box(%s))" % row)
+    return [js("at(%d, %d)" % tuple(at)) for _ in range(2)] == ["tapped"] * 2
 
 
 def first_tap(name, playlist, what, seconds=12):
@@ -198,6 +203,7 @@ def case_back():
 def case_account():
     """OFFLINE_LOGIN=tidal, a TIDAL account of the DJ's own: still signed in after the CDJ was used without internet."""
     stored = lambda: json.load(open(a.root + "/data/enginex/state/tidal-auth.json")).get("refreshToken", "")
+    check(stored().startswith("sandbox-refresh"), "the DJ's account is on the unit")
     case_first()
     check(js("root.scTidalLoggedIn"), "the DJ's TIDAL account is known without internet")
     network("online")
@@ -214,15 +220,63 @@ def case_nas():
         say("INFO", "on the screen", on_screen()[:30])
 
 
+NO_CONNECTION = "No network connection was detected."
+
+
+def refused(name, what, twice=False):
+    """A tap on a service that needs the internet: Engine's message was not there before it, comes after it, once, and is gone after its OK."""
+    clear()
+    if not check(NO_CONNECTION not in on_screen(), "%s: no message is up before the tap" % what) or not check(finger_on(name, twice=twice), "%s: the row is tapped" % what):
+        return
+    t = time.time()
+    seen = until(on_screen, lambda s: NO_CONNECTION in s, 25)
+    took = time.time() - t
+    if twice:
+        time.sleep(2)  # a second message would come now
+        seen = on_screen()
+    shot("%s-%s-tapped-%s" % (a.board, NET, re.sub(r"\W+", "-", what)))
+    if check(seen.count(NO_CONNECTION) == 1, "%s: Engine says that there is no connection (%.1f s)" % (what, took), {"now": carrier(), "screen": seen[:30]}):
+        check(tap("Ok") and NO_CONNECTION not in until(on_screen, lambda s: NO_CONNECTION not in s, 5), "%s: its OK closes it, and there is no second one" % what)
+    clear()
+
+
 def case_tapped():
     for name in ("Deezer", "TIDAL"):
-        finger_on("^%s$" % name)
-        t = time.time()
-        seen = until(on_screen, lambda s: any("etwork connection" in t for t in s), 25)
-        took = time.time() - t
-        shot("%s-%s-tapped-%s" % (a.board, NET, name))
-        check(any("etwork connection" in t for t in seen), "%s: a tap says that there is no connection (%.1f s)" % (name, took), {"now": carrier(), "screen": seen[:30]})
-        clear()
+        refused("^%s$" % name, name)
+
+
+def case_double():
+    """Two taps in a row, as an impatient DJ does."""
+    before = carrier()
+    check(finger_on("^rekordbox", twice=True), "two taps on the CDJ")
+    seen = until(on_screen, lambda s: any(re.search(CDJ, x) for x in s), 12)
+    time.sleep(3)
+    check(any(re.search(CDJ, x) for x in seen) and any(re.search(CDJ, x) for x in on_screen()), "the CDJ is open after two taps, and stays", {"before": before, "after": carrier()})
+    refused("^Deezer$", "Deezer, two taps", twice=True)
+
+
+def case_omnitap():
+    """OmniSource on (as for `omni`): a finger on a service without internet. TIDAL has no drives in it and says so; the others show the drives' lists."""
+    refused("^TIDAL$", "TIDAL, OmniSource")
+    if not check(finger_on("^Deezer$"), "Deezer, OmniSource: the row is tapped"):
+        return
+    t, last, drives, slowest = time.time(), None, None, 0
+    while time.time() - t < 15:
+        asked_at = time.time()
+        seen = on_screen()
+        slowest = max(slowest, time.time() - asked_at)
+        at = time.time() - t
+        drives = drives if drives is not None or not any(x.startswith("[USB") for x in seen) else at
+        now = [x for i, x in enumerate(seen) if x not in seen[:i] and not re.match(r"\d\d:\d\d|Layer|Deck", x)]
+        if now != last:
+            say("INFO", "Deezer, OmniSource: %.1f s" % at, now)
+            last = now
+        time.sleep(0.3)
+    shot("%s-%s-omnitap-Deezer" % (a.board, NET))
+    limit = 5 if NET == "cable" else 13  # on dead Wi-Fi Deezer's name is looked for first, 10 s
+    check(drives is not None and drives < limit and slowest < 2, "Deezer, OmniSource: the drive's lists are there after %s, slowest answer %.1f s"
+          % ("15 s: never" if drives is None else "%.1f s" % drives, slowest), carrier())
+    refused("^TIDAL$", "TIDAL from there, OmniSource")
 
 
 def case_cdj():
@@ -346,7 +400,7 @@ def case_lost():
 
 
 CASES = {"cdj": case_cdj, "wav": case_wav, "other": case_other, "webdav": case_webdav, "omni": case_omni, "library": case_library, "kinds": case_kinds, "service": case_service, "kept": case_kept, "lost": case_lost,
-         "first": case_first, "film": case_film, "back": case_back, "later": case_later, "account": case_account, "nas": case_nas, "tapped": case_tapped}
+         "first": case_first, "film": case_film, "back": case_back, "later": case_later, "account": case_account, "nas": case_nas, "tapped": case_tapped, "double": case_double, "omnitap": case_omnitap}
 if not until(lambda: http("/agent/state")["up"], bool, 120, 1):
     say("FAIL", "Engine's UI did not come up")
     sys.exit(1)

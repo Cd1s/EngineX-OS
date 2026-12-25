@@ -15,7 +15,7 @@
  * only for the provider we show our sources in:
  *   - a LOAD: a song with a number of ours (from SC_LS_FIRST_ID up; TIDAL has none there) goes on, stream-sync has it or says why not. The
  *     transfer of its file, for which Engine asks again without naming the song, goes on for SC_LS_TRANSFER_SECONDS after that;
- *   - anything else: the source chosen in settings.conf (scope=) decides, and OmniSource (omni_source=1) shows local drives in every one.
+ *   - anything else: the source chosen in settings.conf (scope=) decides, and OmniSource (omni_source=1) shows local drives in it.
  * TIDAL itself and the other services keep Engine's answer.
  *
  * Nothing here runs on the audio thread. The hooked functions are listed per build (engine_build.ls_net_*) and left alone when their
@@ -41,19 +41,23 @@ static int sc_ls_scope_local(const char *scope) {
     return 0;
 }
 
-/* The source on show, read from settings.conf when Engine asks: a tap on a source writes it there first. */
+/* The source on show, read from settings.conf when Engine asks: a tap on a source writes it there first. OmniSource lists the drives in every
+ * source but two: what is open in TIDAL is answered by TIDAL itself, and Apple Music is left as it is (playlists in pkg/webui/tidal_gateway.go).
+ * Without internet those two have nothing to show, so they keep Engine's "No connection". */
 static int sc_ls_shown_local(const char *settings) {
     FILE *f = fopen(settings, "re");
     if (!f) return 0;
     char line[1024];
-    int scope = 0, omni = 0;
+    int scope = 0, omni = 0, drives = 1;
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
-        if (!strncmp(line, "scope=", 6)) scope = sc_ls_scope_local(line + 6);
-        else if (!strncmp(line, "omni_source=", 12)) omni = !strcmp(line + 12, "1") || !strcasecmp(line + 12, "true");
+        if (!strncmp(line, "scope=", 6)) {
+            scope = sc_ls_scope_local(line + 6);
+            drives = strcmp(line + 6, "tidal") && strcmp(line + 6, "applemusic");
+        } else if (!strncmp(line, "omni_source=", 12)) omni = !strcmp(line + 12, "1") || !strcasecmp(line + 12, "true");
     }
     fclose(f);
-    return scope || omni;
+    return scope || (omni && drives);
 }
 
 /* A track's address (streaming://TIDAL/Track/<number>) with a number that stream-sync gave out. */

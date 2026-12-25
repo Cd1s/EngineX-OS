@@ -2,6 +2,7 @@
 #   OFFLINE_NET=cable   nothing but a cable to a computed CDJ-3000 (tools/prolink-interop/cdj-peer): link-local addresses, no DHCP, no DNS
 #   OFFLINE_NET=wifi    that cable, and a Wi-Fi with a router that leads nowhere: a default route and a DNS server that never answer
 #   OFFLINE_NET=online  that Wi-Fi, and a real way out (what Engine asks for is the stand-in's)
+#   OFFLINE_LOGIN=tidal (default) an invented TIDAL account of the DJ's own, saved by Engine in an earlier session
 #   OFFLINE_LOGIN=none  the DJ has no TIDAL account in Engine
 #   OFFLINE_LOGIN=own   Engine has our stand-in's sign-in, as engine-ui-guard puts it there at every start (what most units have)
 #   OFFLINE_LOGIN=out   that sign-in without its tokens, as Engine leaves it when it signs out
@@ -49,9 +50,11 @@ if [ "$net" != online ]; then
     WORLD=http://no-internet.example:$PORT # no such name until the driver's network("online") gives it an address
 fi
 case ${OFFLINE_LOGIN:-tidal} in
+    tidal) printf '{\n    "TIDAL": "{\\"provider\\":\\"TIDAL\\",\\"providerType\\":\\"TIDAL\\",\\"accessToken\\":\\"sandbox-access\\",\\"refreshToken\\":\\"sandbox-refresh\\"}"\n}\n' > "$R/data/StreamingAccounts.json" ;;
     none) rm -f "$R/data/StreamingAccounts.json" ;;
     own) printf '{\n    "TIDAL": "{\\"provider\\":\\"TIDAL\\",\\"providerType\\":\\"TIDAL\\",\\"accessToken\\":\\"enginex\\",\\"refreshToken\\":\\"enginex\\"}"\n}\n' > "$R/data/StreamingAccounts.json" ;;
     out) printf '{\n    "TIDAL": "{\\"provider\\":\\"TIDAL\\",\\"providerType\\":\\"TIDAL\\"}"\n}\n' > "$R/data/StreamingAccounts.json" ;;
+    *) echo "OFFLINE_LOGIN=$OFFLINE_LOGIN: tidal, own, out or none" >&2; exit 2 ;;
 esac
 in_peer "$W/cdj-peer" -ip 169.254.20.2 -root "$W/cdj-stick" 2> "$O/cdj.log" &
 sync_args+=(--embed-prolink=true --prolink-state-file /tmp/enginex-prolink.json)
