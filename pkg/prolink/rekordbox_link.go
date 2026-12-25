@@ -54,6 +54,7 @@ type RekordboxTrack struct {
 	BPM           float64
 	Key           string
 	DurationMS    int64
+	Rating        int // stars, 0 to 5; a computer is only asked for them when a list is sorted by them (Ratings)
 }
 
 // RekordboxLink is one dbserver session with a computer running rekordbox. Not for
@@ -288,6 +289,24 @@ func (l *RekordboxLink) trackList(kind uint16, args func(sort uint32) []uint32) 
 		}
 	}
 	return tracks, nil
+}
+
+// Ratings are the stars (1 to 5) of a playlist's tracks, or of the whole collection's, by track id.
+// The order "by rating" (sort 5) names them in the row's Parent, as the tempo order does with the
+// tempo; the high byte of the row's kind is 0x0a.
+func (l *RekordboxLink) Ratings(playlist uint32, collection bool) (map[uint32]int, error) {
+	kind, args := uint16(0x1105), []uint32{5, playlist, 0}
+	if collection {
+		kind, args = 0x1004, []uint32{5}
+	}
+	rows, err := l.menu(kind, args...)
+	stars := map[uint32]int{}
+	for _, r := range rows {
+		if r.Kind>>8 == 0x0a && r.Parent >= 1 && r.Parent <= 5 {
+			stars[r.ID] = int(r.Parent)
+		}
+	}
+	return stars, err
 }
 
 // Path asks where a track's audio file is on the computer.

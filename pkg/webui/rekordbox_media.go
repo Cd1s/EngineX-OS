@@ -189,7 +189,7 @@ func openMedia(ctx context.Context, ip net.IP, slot byte) (*mediaLink, error) {
 func (l *mediaLink) Close() {}
 
 func (l *mediaLink) row(t *rekordbox.Track) prolink.RekordboxTrack {
-	return prolink.RekordboxTrack{ID: t.ID, Title: t.Title, Artist: t.Artist, BPM: t.BPM, Key: t.Key, DurationMS: int64(t.Duration * 1000)}
+	return prolink.RekordboxTrack{ID: t.ID, Title: t.Title, Artist: t.Artist, BPM: t.BPM, Key: t.Key, DurationMS: int64(t.Duration * 1000), Rating: t.Rating}
 }
 
 func (l *mediaLink) Tracks() ([]prolink.RekordboxTrack, error) {
