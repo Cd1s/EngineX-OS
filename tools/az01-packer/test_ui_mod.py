@@ -22590,6 +22590,7 @@ console.log('ok');
         main = self.main
         watch = main[main.index('model: ["Vocal", "Melody", "Bass", "Drums"]\n\t\t\t\tdelegate: Item {'):]
         self.assertIn('scDeck.scDeckPath + "Stems/" + modelData + "BackgroundActive"', self.binding(watch, "scPart"))
+        self.assertIn('scDeck.scDeckPath + "Stems/" + modelData + "State"', self.binding(watch, "scHas"))
         out = self.run_pads(r"""
 globalConfig.scStemsFx = true; stems(true);
 const NAMES = ['Vocal', 'Melody', 'Bass', 'Drums'], M = @MAIN@;
@@ -22621,13 +22622,17 @@ fx(1); fx(1); plain(1); assert.deepEqual(row(), [0, 0, 0, 1]);
 plays(1, 1, true); plays(1, 1, false); assert.deepEqual(row(), [0, 0, 0, 1], 'an EQ knob, down and up: no FX pad had to do with it');
 for (let k = 1; k <= 4; k++) plays(1, k, true); // a new song
 assert.deepEqual(row(), [0, 0, 0, 0]);
+fx(2); assert.deepEqual(row(), [0, 1, 0, 0]); // a song without Stems: no part plays, and none is out
+for (let k = 1; k <= 4; k++) { part(1, k)._s = false; fn([{ scThere: false, index: k - 1, scDeck: { scDeckNumber: 1 } }, { root }], 'function () { ' + M.gone + ' }')() }
+assert.deepEqual(row(), [0, 0, 0, 0]); for (let k = 1; k <= 4; k++) plays(1, k, true);
 part(1, 2)._s = true; translator('/Engine/Deck1/Pads/Pad2/Action'); Object.defineProperty(translator('/Engine/Deck1/Pads/Pad2/Action'), 'state', { get: () => false, set() {} });
 fx(2); assert.deepEqual(row(), [0, 0, 0, 0], 'a press that did nothing');
 fx(3); assert.deepEqual(row(), [0, 0, 1, 0]);
 root.scStemsFxOn = false; settingChanged(); assert.deepEqual([row(), row(3)], [[0, 0, 0, 0], [0, 0, 0, 0]], 'the setting off');
 console.log('ok');
 """.replace("@MAIN@", json.dumps({"functions": [self.function(main, n) for n in ("scStemsFxOutProp", "scStemsFxIsOut", "scStemsFxBack")],
-                                  "changed": self.binding(main, "onScStemsFxOnChanged"), "watch": self.binding(watch, "onScPlaysChanged")})))
+                                  "changed": self.binding(main, "onScStemsFxOnChanged"), "watch": self.binding(watch, "onScPlaysChanged"),
+                                  "gone": self.binding(watch, "onScThereChanged")})))
         self.assertIn("ok", out)
 
     def test_the_tiles_have_the_colours_of_the_pads(self):

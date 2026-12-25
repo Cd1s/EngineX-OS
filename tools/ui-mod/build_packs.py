@@ -6666,8 +6666,11 @@ SERVICES_MAIN = """
 					required property int index
 					required property string modelData
 					readonly property var scPart: Planck.getProperty(scDeck.scDeckPath + "Stems/" + modelData + "BackgroundActive")
+					readonly property var scHas: Planck.getProperty(scDeck.scDeckPath + "Stems/" + modelData + "State")
 					readonly property bool scPlays: !!(scPart && scPart.translator) && scPart.translator.state
+					readonly property bool scThere: !!(scHas && scHas.translator) && scHas.translator.state // false: a song without Stems
 					onScPlaysChanged: if (scPlays) root.scStemsFxBack(scDeck.scDeckNumber, index + 1)
+					onScThereChanged: if (!scThere) root.scStemsFxBack(scDeck.scDeckNumber, index + 1)
 				}
 			}
 		}

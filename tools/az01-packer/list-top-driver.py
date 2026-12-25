@@ -29,7 +29,7 @@ source = open(os.path.join(HERE, base), encoding="utf-8").read()
 cut = "\ndef case_rows" if CDJ else "if not until(lambda: seen[0], bool, 150, 1):"
 exec(compile(source[:source.index(cut)], base, "exec"))
 OLD = os.environ.get("LIST_OLD") == "1"
-KNOB = {"JP13": (0, 6), "JP07": (0, 6), "JP21": (15, 5), "NH08": (15, 5), "NH10": (15, 5), "RMZ2": (15, 0)}[a.board]
+KNOB = {"JP13": (0, 6), "JP07": (0, 6), "JP21": (15, 5), "NH08": (15, 5), "NH10": (15, 5), "RMZ2": (4, 0)}[a.board]
 LIST = "find(o => o.objectName === 'Browser_TrackList')[0]"
 wrong = 0
 
@@ -46,6 +46,9 @@ def judge(ok, text, detail=""):
 def turn(clicks):
     import urllib.request
     for _ in range(abs(clicks)):
+        if CDJ:  # that sandbox has no panel: what JogOutput.qml does with the knob's bytes
+            js("(Planck.getProperty('/Qml/ControlFocus/Index').translator.%sValue(%f, 0, 1, false, false, 0), 1)" % ("inc" if clicks > 0 else "dec", 1 / 63))
+            continue
         urllib.request.urlopen("http://127.0.0.1:8098/cc?ch=%d&cc=%d&val=%d" % (KNOB[0], KNOB[1], 1 if clicks > 0 else 127), timeout=5).read()
         time.sleep(0.05)
     time.sleep(0.4)
@@ -57,14 +60,14 @@ def state():
               " here: (r.find(o => o.isCurrentRow) || { modelData: { song: '' } }).modelData.song, busy: !!t.updating } })()" % LIST)
 
 
-def still(seconds=12):
+def still(seconds=25 if CDJ else 12):
     """The list once nothing moves any more."""
     last, since, end = None, time.time(), time.time() + seconds
     while time.time() < end:
         v = state()
         if v != last:
             last, since = v, time.time()
-        elif v and v["n"] and not v["busy"] and time.time() - since > (2.5 if CDJ else 0.9):
+        elif v and v["n"] and not v["busy"] and time.time() - since > (6 if CDJ else 0.9):
             break
         time.sleep(0.15)
     return last
@@ -162,15 +165,17 @@ def walk(where):
 
 
 if CDJ:
-    until(lambda: js("!!root"), bool, 150, 1)
+    if not until(lambda: http("/agent/state")["up"], bool, 120, 1):
+        say("FAIL", "Engine's UI did not come up")
+        sys.exit(1)
     clear()
-    v = until(lambda: js("root.scSources"), lambda v: any(re.match("CDJ", s) for s in v), 60)
-    name = next((s for s in v if re.match("CDJ", s)), None)
-    check(name, "the CDJ is there", v)
+    until(lambda: js("root.scUiLoaded"), bool, 30)
+    until(lambda: js("Planck.librarianController.devicesController.getCurrentDevicePath()"), lambda v: v.endswith("STICK"), 20)
+    time.sleep(3)
     js("Planck.getProperty('/GUI/ShowBrowseView').translator.state = true")
-    js("root.scOpen(%s)" % quote(name))
-    title = next((x for x in until(on_screen, lambda s: any(re.search("Matrix", x) for x in s), 40) if re.search("Matrix", x)), None)
-    check(title and open_list(title, "Song"), "its list opens", title)
+    js("root.scOpen('rekordbox')")
+    title = next((x for x in until(on_screen, lambda s: any(re.search("CDJ-3000.*(Tracks|Matrix)", x) for x in s), 40) if re.search("CDJ-3000.*(Tracks|Matrix)", x)), None)
+    check(title and open_list(title, "Song"), "the CDJ's list opens", title)
     time.sleep(3)
     walk("a CDJ")
 else:

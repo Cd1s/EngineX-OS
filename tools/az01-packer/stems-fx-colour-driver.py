@@ -55,6 +55,12 @@ def plain_pad(k):
     note(CH, PAD + k - 1, 127), time.sleep(0.15), note(CH, PAD + k - 1, 0), time.sleep(0.5)
 
 
+def all_on():
+    for k in range(1, 5):
+        if not plays()[k - 1]:
+            plain_pad(k)
+
+
 def lights_now():
     time.sleep(0.4), lights.read()
     return [lights.pad(n) for n in range(1, 5 if fours else 9)]
@@ -160,6 +166,14 @@ if a.board in KNOBS:  # the Stems on the EQ knobs
 all_on()
 fx_pad(2)
 look("the melody out by its FX pad", [O, I, O, O], [I, O, I, I])
+js("load('/media/STICK/music/parts-1.wav', 1)")
+time.sleep(4)
+v = [plays(), went()]
+say("INFO", "the same song loaded again: what plays, what is out by an FX pad", v)
+if not OWN:
+    check(not any(p and w for p, w in zip(*v)), "a song with Stems loaded over it: nothing that plays is said to be out", v)
+all_on()
+fx_pad(2)
 js("load('/media/STICK/music/other.wav', 1)")
 v = until(lambda: js("deck(1)"), lambda v: v["loaded"] and not v["stemmed"], 10, 0.1)
 time.sleep(1)
